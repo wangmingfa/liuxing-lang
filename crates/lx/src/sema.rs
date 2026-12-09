@@ -205,7 +205,11 @@ struct FnInfo {
 
 #[derive(Clone, Debug, Default)]
 struct MethodInfo {
-    generics: Vec<String>,
+    /// 方法自己声明的类型参数（`fn f<U>`）
+    own_generics: Vec<String>,
+    /// 来自 `impl Pair<T>` 目标类型的参数
+    target_generics: Vec<String>,
+    bounds: Vec<(String, Vec<String>)>,
     self_kind: Option<SelfKind>,
     params: Vec<Ty>,
     ret: Ty,
@@ -579,7 +583,8 @@ impl Checker {
                         }
                     }
                     for m in &b.methods {
-                        let mut generics = generic_names(&m.generics);
+                        let own_generics = generic_names(&m.generics);
+                        let mut generics = own_generics.clone();
                         for g in &tgens {
                             if !generics.contains(g) {
                                 generics.push(g.clone());
@@ -616,7 +621,9 @@ impl Checker {
                             self.methods.insert(
                                 (name.clone(), m.name.clone()),
                                 MethodInfo {
-                                    generics,
+                                    own_generics: own_generics.clone(),
+                                    target_generics: tgens.clone(),
+                                    bounds: generic_bounds(&m.generics),
                                     self_kind,
                                     params,
                                     ret,
@@ -2310,15 +2317,15 @@ impl Checker {
             }
             return Ty::Error;
         };
-        if !m.generics.is_empty() {
+        if !m.target_generics.is_empty() {
             let margs = ty_args(&deref, &key);
             if !margs.is_empty() {
                 m.params = m
                     .params
                     .iter()
-                    .map(|p| substitute(&m.generics, &margs, p))
+                    .map(|p| substitute(&m.target_generics, &margs, p))
                     .collect();
-                m.ret = substitute(&m.generics, &margs, &m.ret);
+                m.ret = substitute(&m.target_generics, &margs, &m.ret);
             }
         }
         match m.self_kind {
@@ -2350,11 +2357,29 @@ impl Checker {
             }
             return m.ret.clone();
         }
-        for (a, p) in args.iter().zip(m.params.iter()) {
-            let at = self.expr(a, Some(p));
-            self.eq_or_report(&at, p, "参数类型不匹配");
+        if m.own_generics.is_empty() {
+            for (a, p) in args.iter().zip(m.params.iter()) {
+                let at = self.expr(a, Some(p));
+                self.eq_or_report(&at, p, "参数类型不匹配");
+            }
+            return m.ret.clone();
         }
-        m.ret.clone()
+        // 方法自身的 `U`：从实参推断，检查 bound，再替换签名
+        let mut actual = Vec::new();
+        for (a, p) in args.iter().zip(m.params.iter()) {
+            self.point += 1;
+            self.fn_end = self.fn_end.max(self.point);
+            let at = self.expr(a, Some(p));
+            actual.push(at);
+        }
+        let info = FnInfo {
+            generics: m.own_generics.clone(),
+            bounds: m.bounds.clone(),
+            params: m.params.clone(),
+            ret: m.ret.clone(),
+            span: m.span,
+        };
+        self.check_generic_call(&info, &m.params, &actual, base)
     }
 
     fn struct_lit(&mut self, path: &Path, fields: &[FieldInit], expected: Option<&Ty>) -> Ty {
@@ -3282,6 +3307,25 @@ mod tests {
                  println(len(a))\n\
                  println(len(a))\n\
                  println(a[0].x)\n\
+             }",
+        );
+        assert!(c.is_empty(), "实际：{c:?}");
+    }
+
+    #[test]
+    fn generic_method_own_type_param_is_inferred() {
+        let c = codes(
+            "struct Pair<T> { a: T, b: T }\n\
+             impl Pair<T> {\n\
+                 fn map<U>(self, f: fn(T): U): Pair<U> {\n\
+                     Pair { a: f(self.a), b: f(self.b) }\n\
+                 }\n\
+             }\n\
+             fn to_f64(x: i32): f64 { x as f64 }\n\
+             fn main() {\n\
+                 let p = Pair { a: 1, b: 2 }\n\
+                 let q = p.map(to_f64)\n\
+                 println(q.a)\n\
              }",
         );
         assert!(c.is_empty(), "实际：{c:?}");

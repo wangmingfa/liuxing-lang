@@ -96,6 +96,7 @@ struct FnSig {
 
 #[derive(Clone)]
 struct MethodSig {
+    self_ty: String,
     self_kind: SelfKind,
     params: Vec<CTy>,
     ret: CTy,
@@ -123,6 +124,7 @@ pub struct Codegen {
     closure_types: Vec<String>,
     cap_map: HashMap<String, (String, CTy)>,
     lambda_id: usize,
+    block_id: usize,
     diags: Vec<Diag>,
     env: HashMap<String, CTy>,
     ret: CTy,
@@ -181,6 +183,7 @@ pub fn generate(prog: &Program) -> (String, Vec<Diag>) {
         closure_types: Vec::new(),
         cap_map: HashMap::new(),
         lambda_id: 0,
+        block_id: 0,
         diags: Vec::new(),
         env: HashMap::new(),
         ret: CTy::Unit,
@@ -488,6 +491,7 @@ impl Codegen {
                     self.methods.insert(
                         (ty_name.clone(), m.name.clone()),
                         MethodSig {
+                            self_ty: ty_name.clone(),
                             self_kind,
                             params,
                             ret,
@@ -582,7 +586,7 @@ impl Codegen {
                     if !self.methods.contains_key(&(ty.clone(), m.name.clone())) {
                         continue;
                     }
-                    bodies.push_str(&self.gen_method(&ty, m));
+                    bodies.push_str(&self.gen_method(&ty, &ty, m));
                 }
             }
         }
@@ -664,7 +668,7 @@ impl Codegen {
                 sig.ret.c(),
                 ty,
                 m,
-                method_params(&ty, sig)
+                method_params(sig.self_ty.clone().as_str(), sig)
             );
         }
         self.out.push('\n');
@@ -716,8 +720,8 @@ impl Codegen {
         s
     }
 
-    fn gen_method(&mut self, ty: &str, m: &FnDecl) -> String {
-        let sig = self.methods[&(ty.to_string(), m.name.clone())].clone();
+    fn gen_method(&mut self, prefix: &str, self_ty: &str, m: &FnDecl) -> String {
+        let sig = self.methods[&(prefix.to_string(), m.name.clone())].clone();
         self.env.clear();
         self.ret = sig.ret.clone();
         self.depth = 1;
@@ -726,15 +730,15 @@ impl Codegen {
             s,
             "static {} {}_{}({}) {{",
             sig.ret.c(),
-            ty,
+            prefix,
             m.name,
-            method_params(ty, &sig)
+            method_params(self_ty, &sig)
         );
-        let self_ty = match sig.self_kind {
-            SelfKind::Value => CTy::Named(ty.to_string()),
-            _ => CTy::Ref(Box::new(CTy::Named(ty.to_string())), true),
+        let self_cty = match sig.self_kind {
+            SelfKind::Value => CTy::Named(self_ty.to_string()),
+            _ => CTy::Ref(Box::new(CTy::Named(self_ty.to_string())), true),
         };
-        self.env.insert("self".into(), self_ty);
+        self.env.insert("self".into(), self_cty);
         let mut idx = 0;
         for p in &m.params {
             if p.self_kind.is_some() {
@@ -824,16 +828,139 @@ impl Codegen {
         Some(cname)
     }
 
+    /// 为某次方法调用实例化泛型方法（目标类型实参 + 方法自身实参）
+    /// 把普通函数（签名不带 `void*`）包成 `lx_closure` 可调用的 thunk
+    fn fn_closure_thunk(&mut self, name: &str) -> Option<String> {
+        let sig = self.fns.get(name)?.clone();
+        let id = format!("lx_fnwrap{}", self.lambda_id);
+        self.lambda_id += 1;
+        let mut params = vec!["void *_env".to_string()];
+        let mut args = Vec::new();
+        for (i, t) in sig.params.iter().enumerate() {
+            params.push(format!("{} a{i}", t.c()));
+            args.push(format!("a{i}"));
+        }
+        let call = format!("lx_{name}({})", args.join(", "));
+        let body = if sig.ret == CTy::Unit {
+            format!("    {call};\n")
+        } else {
+            format!("    return {call};\n")
+        };
+        self.lambdas.push((
+            id.clone(),
+            format!("{} {id}({})", sig.ret.c(), params.join(", ")),
+            body,
+        ));
+        Some(format!(
+            "((lx_closure){{ .fn = (void*)&{id}, .env = NULL }})"
+        ))
+    }
+
+    fn instantiate_generic_method(
+        &mut self,
+        ty: &str,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Option<String> {
+        let base = self.inst_base.get(ty)?.clone();
+        let (tgens, f) = self.generic_methods.get(&(base, name.to_string()))?.clone();
+        let iargs = self.inst_args.get(ty).cloned().unwrap_or_default();
+        let mut map: HashMap<String, CTy> = tgens.iter().cloned().zip(iargs).collect();
+        let own: Vec<String> = f.generics.iter().map(|g| g.name.clone()).collect();
+        if own.is_empty() {
+            let prefix = ty.to_string();
+            self.instantiate_method(&prefix, ty, &f, map);
+            return Some(prefix);
+        }
+        let mut arg_tys: Vec<Option<CTy>> = args.iter().map(|a| self.peek_ty(a)).collect();
+        let decl_params: Vec<&Type> = f
+            .params
+            .iter()
+            .filter(|p| p.self_kind.is_none())
+            .filter_map(|p| p.ty.as_ref())
+            .collect();
+        // 闭包字面量：按声明形参（`fn(T): U`）绑定参数类型，再窥探体类型得到 U
+        for (i, a) in args.iter().enumerate() {
+            if arg_tys[i].is_some() {
+                continue;
+            }
+            let ExprKind::Closure { params, body, .. } = &a.kind else {
+                continue;
+            };
+            let Some(Type::Fn { params: tys, .. }) = decl_params.get(i) else {
+                continue;
+            };
+            let saved_subst = std::mem::replace(&mut self.subst, map.clone());
+            let mut ptys = Vec::new();
+            for t in tys {
+                match self.cty_of(t) {
+                    Some(c) => ptys.push(c),
+                    None => {
+                        ptys.clear();
+                        break;
+                    }
+                }
+            }
+            self.subst = saved_subst;
+            if ptys.len() != params.len() {
+                continue;
+            }
+            let saved_env = self.env.clone();
+            for (p, t) in params.iter().zip(ptys.iter()) {
+                if let Some(n) = &p.name {
+                    self.env.insert(n.clone(), t.clone());
+                }
+            }
+            let rt = match body {
+                ClosureBody::Expr(e) => self.peek_ty(e),
+                ClosureBody::Block(b) => self.peek_block_tail(b),
+            };
+            self.env = saved_env;
+            if let Some(rt) = rt {
+                arg_tys[i] = Some(CTy::Closure {
+                    params: ptys,
+                    ret: Box::new(rt),
+                });
+            }
+        }
+        for (pt, at) in decl_params.iter().zip(arg_tys.iter()) {
+            if let Some(at) = at {
+                self.unify_type(pt, at, &own, &mut map);
+            }
+        }
+        let mut prefix = ty.to_string();
+        for g in &own {
+            match map.get(g) {
+                Some(t) => {
+                    prefix.push_str("__");
+                    prefix.push_str(&self.mangle(t));
+                }
+                None => {
+                    self.err(
+                        "LX0250",
+                        format!("无法从实参推断方法 `{name}` 的泛型参数 `{g}`"),
+                        span,
+                    );
+                    return None;
+                }
+            }
+        }
+        self.instantiate_method(&prefix, ty, &f, map);
+        Some(prefix)
+    }
+
     /// 按接收者的具体类型实参生成泛型方法（`impl Pair<T>`）
-    fn instantiate_method(&mut self, cname: &str, f: &FnDecl, generics: &[String], args: &[CTy]) {
-        if self.methods.contains_key(&(cname.to_string(), f.name.clone())) {
+    fn instantiate_method(
+        &mut self,
+        prefix: &str,
+        self_ty: &str,
+        f: &FnDecl,
+        map: HashMap<String, CTy>,
+    ) {
+        if self.methods.contains_key(&(prefix.to_string(), f.name.clone())) {
             return;
         }
-        let map: HashMap<String, CTy> = generics
-            .iter()
-            .cloned()
-            .zip(args.iter().cloned())
-            .collect();
         let saved_subst = std::mem::replace(&mut self.subst, map);
         let saved_env = std::mem::take(&mut self.env);
         let saved_ret = self.ret.clone();
@@ -855,7 +982,7 @@ impl Codegen {
                 None => {
                     self.err(
                         "LX0250",
-                        format!("泛型方法 `{}.{}` 的参数类型无法落到 C 类型", cname, f.name),
+                        format!("泛型方法 `{}.{}` 的参数类型无法落到 C 类型", prefix, f.name),
                         f.span,
                     );
                     ok = false;
@@ -869,10 +996,10 @@ impl Codegen {
         };
         if ok {
             self.methods.insert(
-                (cname.to_string(), f.name.clone()),
-                MethodSig { self_kind, params, ret },
+                (prefix.to_string(), f.name.clone()),
+                MethodSig { self_ty: self_ty.to_string(), self_kind, params, ret },
             );
-            let body = self.gen_method(cname, f);
+            let body = self.gen_method(prefix, self_ty, f);
             self.mono_bodies.push(body);
         }
 
@@ -969,11 +1096,6 @@ impl Codegen {
             (Type::Path { path, args }, _)
                 if args.is_empty() && path.len() == 1 && generics.iter().any(|g| *g == path[0]) =>
             {
-                // 已在当前单态化替换环境里确定的参数，直接采用
-                if let Some(t) = self.subst.get(&path[0]).cloned() {
-                    map.entry(path[0].clone()).or_insert(t);
-                    return;
-                }
                 map.entry(path[0].clone()).or_insert_with(|| a.clone());
             }
             (Type::Path { path, args: targs }, CTy::Named(cname))
@@ -1124,6 +1246,50 @@ impl Codegen {
             s.push_str(&self.gen_stmt(st));
         }
         s
+    }
+
+    /// 把块当表达式求值（match 分支 `{ ... }` / 块值）
+    /// 末尾未写分号的表达式作为值，整体是 GNU 语句表达式。
+    fn gen_block_value(
+        &mut self,
+        b: &Block,
+        expected: Option<CTy>,
+        span: Span,
+    ) -> (String, Option<CTy>) {
+        let saved_env = self.env.clone();
+        let var = format!("m_blk{}", self.block_id);
+        self.block_id += 1;
+        let ret = expected.clone();
+        let mut code = String::from("__extension__ ({\n");
+        if let Some(w) = &ret {
+            let _ = writeln!(code, "    {} {};", w.c(), var);
+        }
+        self.depth += 1;
+        let n = b.stmts.len();
+        let mut val_ty = None;
+        for (i, st) in b.stmts.iter().enumerate() {
+            if i + 1 == n {
+                if let StmtKind::Expr { expr, semi: false } = &st.kind {
+                    let (x, t) = self.expr_expect(expr, ret.clone());
+                    if let Some(w) = &ret {
+                        let _ = writeln!(code, "{} = {};", var, coerce(&t, w, x));
+                        val_ty = Some(w.clone());
+                    } else {
+                        let _ = writeln!(code, "{}{};", self.indent(), x);
+                    }
+                    continue;
+                }
+            }
+            code.push_str(&self.gen_stmt(st));
+        }
+        self.depth -= 1;
+        if val_ty.is_none() && ret.is_some() {
+            let _ = writeln!(code, "    {};", var);
+        }
+        code.push_str("})");
+        self.env = saved_env;
+        let _ = span;
+        (code, val_ty)
     }
 
     fn gen_stmt(&mut self, st: &Stmt) -> String {
@@ -1343,10 +1509,16 @@ impl Codegen {
         ret: &Option<Type>,
         body: &ClosureBody,
         span: Span,
+        expected: Option<CTy>,
     ) -> (String, Option<CTy>) {
         let mut ptypes = Vec::new();
-        for p in params {
-            match p.ty.as_ref().and_then(|t| self.cty_of(t)) {
+        for (i, p) in params.iter().enumerate() {
+            let annotated = p.ty.as_ref().and_then(|t| self.cty_of(t));
+            let want = match &expected {
+                Some(CTy::Closure { params: ps, .. }) => ps.get(i).cloned(),
+                _ => None,
+            };
+            match annotated.or(want) {
                 Some(t) => ptypes.push(t),
                 None => {
                     self.err("LX0251", "代码生成要求闭包参数标注类型", span);
@@ -1386,6 +1558,8 @@ impl Codegen {
 
         let saved_env = self.env.clone();
         let saved_caps = self.cap_map.clone();
+        let saved_ret = self.ret.clone();
+        let saved_depth = self.depth;
         for (p, t) in params.iter().zip(ptypes.iter()) {
             if let Some(n) = &p.name {
                 self.env.insert(n.clone(), t.clone());
@@ -1428,6 +1602,8 @@ impl Codegen {
         let rty = ann_ret.or(bt).unwrap_or(CTy::Unit);
         self.env = saved_env;
         self.cap_map = saved_caps;
+        self.ret = saved_ret;
+        self.depth = saved_depth;
 
         let ptr_params = {
             let mut v = vec!["void *_env".to_string()];
@@ -1464,12 +1640,28 @@ impl Codegen {
         )
     }
 
-    /// 只推断块尾表达式的类型，不生成代码
+    /// 只推断块尾表达式的类型，不生成代码（会临时绑定块内 `let`）
     fn peek_block_tail(&mut self, b: &Block) -> Option<CTy> {
-        match b.stmts.last().map(|s| &s.kind) {
+        let saved = self.env.clone();
+        let n = b.stmts.len();
+        for (i, st) in b.stmts.iter().enumerate() {
+            if i + 1 == n {
+                break;
+            }
+            if let StmtKind::Let { pat, init, .. } = &st.kind {
+                if let Pat::Binding(name) = pat {
+                    if let Some(t) = self.peek_ty(init) {
+                        self.env.insert(name.clone(), t);
+                    }
+                }
+            }
+        }
+        let out = match b.stmts.last().map(|s| &s.kind) {
             Some(StmtKind::Expr { expr, semi: false }) => self.peek_ty(expr),
             _ => None,
-        }
+        };
+        self.env = saved;
+        out
     }
 
     fn peek_ty(&mut self, e: &Expr) -> Option<CTy> {
@@ -1487,7 +1679,17 @@ impl Codegen {
                 if let Some((_, t)) = self.cap_map.get(n) {
                     return Some(t.clone());
                 }
-                self.env.get(n).cloned()
+                if let Some(t) = self.env.get(n) {
+                    return Some(t.clone());
+                }
+                // 函数名作为值（方法泛型参数 `U` 的推断依赖它）
+                if let Some(sig) = self.fns.get(n) {
+                    return Some(CTy::Closure {
+                        params: sig.params.clone(),
+                        ret: Box::new(sig.ret.clone()),
+                    });
+                }
+                None
             }
             ExprKind::Group(inner) => self.peek_ty(inner),
             ExprKind::Unary { op, expr } => match op {
@@ -1940,8 +2142,20 @@ impl Codegen {
                 if let Some((x, t)) = self.cap_map.get(name) {
                     return (x.clone(), Some(t.clone()));
                 }
-                let t = self.env.get(name).cloned();
-                (format!("v_{name}"), t)
+                if let Some(t) = self.env.get(name).cloned() {
+                    return (format!("v_{name}"), Some(t));
+                }
+                // 函数名作为值：生成 `lx_<name>`，调用点再包成 lx_closure
+                if let Some(sig) = self.fns.get(name) {
+                    return (
+                        format!("lx_{name}"),
+                        Some(CTy::Closure {
+                            params: sig.params.clone(),
+                            ret: Box::new(sig.ret.clone()),
+                        }),
+                    );
+                }
+                (format!("v_{name}"), None)
             }
             ExprKind::Path(p) if p.len() == 2 => {
                 if let Some(g) = self.generic_enums.get(&p[0]).cloned() {
@@ -1987,6 +2201,7 @@ impl Codegen {
                 }
                 ("0".into(), Some(CTy::I32))
             }
+            ExprKind::Block(b) => self.gen_block_value(b, expected.cloned(), e.span),
             ExprKind::SelfExpr => ("v_self".to_string(), self.env.get("self").cloned()),
             ExprKind::Group(inner) => self.expr(inner),
             ExprKind::Unary { op, expr } => {
@@ -2226,7 +2441,9 @@ impl Codegen {
                     Some(CTy::Named(cname)),
                 )
             }
-            ExprKind::Closure { params, ret, body } => self.closure(params, ret, body, e.span),
+            ExprKind::Closure { params, ret, body } => {
+                self.closure(params, ret, body, e.span, expected.cloned())
+            }
             ExprKind::Call { callee, args } => self.call(callee, args, e.span),
             other => {
                 let _ = other;
@@ -2364,16 +2581,13 @@ impl Codegen {
             let (b, bt) = self.expr(base);
             let recv = bt.unwrap_or(CTy::I32).deref();
             if let Some(ty) = recv.named().map(|s| s.to_string()) {
-                if !self.methods.contains_key(&(ty.clone(), name.clone())) {
-                    let base = self.inst_base.get(&ty).cloned();
-                    let gm = base
-                        .and_then(|b| self.generic_methods.get(&(b, name.clone())).cloned());
-                    if let Some((gens, f)) = gm {
-                        let iargs = self.inst_args.get(&ty).cloned().unwrap_or_default();
-                        self.instantiate_method(&ty, &f, &gens, &iargs);
-                    }
-                }
-                if let Some(sig) = self.methods.get(&(ty.clone(), name.clone())).cloned() {
+                let prefix = if self.methods.contains_key(&(ty.clone(), name.clone())) {
+                    ty.clone()
+                } else {
+                    self.instantiate_generic_method(&ty, name, args, span)
+                        .unwrap_or_else(|| ty.clone())
+                };
+                if let Some(sig) = self.methods.get(&(prefix.clone(), name.clone())).cloned() {
                     let recv = if matches!(sig.self_kind, SelfKind::Value) {
                         b.clone()
                     } else if is_place_expr(base) {
@@ -2382,12 +2596,28 @@ impl Codegen {
                         // C 不能对右值取地址；用复合字面量数组造一个左值再取址
                         format!("&(({ty}[]){{ {b} }})[0]")
                     };
-                    let mut out = format!("{ty}_{name}({recv}");
+                    let mut out = format!("{prefix}_{name}({recv}");
                     for (i, a) in args.iter().enumerate() {
-                        let (x, at) = self.expr(a);
                         let want = sig.params.get(i).cloned().unwrap_or(CTy::I32);
+                        let (x, at) = self.expr_expect(a, Some(want.clone()));
                         out.push_str(", ");
-                        out.push_str(&coerce(&at, &want, x));
+                        let x = match (&want, &a.kind) {
+                            (CTy::Closure { .. }, ExprKind::Path(p))
+                                if p.len() == 1
+                                    && !self.env.contains_key(&p[0])
+                                    && !self.cap_map.contains_key(&p[0])
+                                    && self.fns.contains_key(&p[0]) =>
+                            {
+                                self.fn_closure_thunk(&p[0]).unwrap_or_else(|| {
+                                    format!(
+                                        "((lx_closure){{ .fn = (void*)&lx_{}, .env = NULL }})",
+                                        p[0]
+                                    )
+                                })
+                            }
+                            _ => coerce(&at, &want, x),
+                        };
+                        out.push_str(&x);
                     }
                     out.push(')');
                     return (out, Some(sig.ret));
@@ -2568,11 +2798,11 @@ fn fn_params(sig: &FnSig) -> String {
         .join(", ")
 }
 
-fn method_params(ty: &str, sig: &MethodSig) -> String {
+fn method_params(self_ty: &str, sig: &MethodSig) -> String {
     let self_part = match sig.self_kind {
-        SelfKind::Value => format!("{ty} v_self"),
-        SelfKind::Ref => format!("const {ty} *v_self"),
-        SelfKind::RefMut => format!("{ty} *v_self"),
+        SelfKind::Value => format!("{self_ty} v_self"),
+        SelfKind::Ref => format!("const {self_ty} *v_self"),
+        SelfKind::RefMut => format!("{self_ty} *v_self"),
     };
     let mut parts = vec![self_part];
     for (i, t) in sig.params.iter().enumerate() {
@@ -2746,6 +2976,59 @@ mod tests {
         assert!(c.contains("((Pair__i32){"));
         assert!(c.contains("static Pair__f64 lx_mk__f64"));
         assert!(!c.contains("typedef struct Pair {"), "不应生成未特化的 Pair");
+    }
+
+    #[test]
+    fn monomorphizes_method_own_type_param() {
+        let (c, d) = gen_c(
+            "struct Pair<T> { a: T, b: T }\n\
+             impl Pair<T> {\n\
+                 fn map<U>(self, f: fn(T): U): Pair<U> {\n\
+                     Pair { a: f(self.a), b: f(self.b) }\n\
+                 }\n\
+             }\n\
+             fn to_f64(x: i32): f64 { x as f64 }\n\
+             fn main() {\n\
+                 let p = Pair { a: 1, b: 2 }\n\
+                 let q = p.map(to_f64)\n\
+                 println(q.a)\n\
+                 let r = Pair { a: 1, b: 2 }\n\
+                 let s = r.map((v) => v * 2)\n\
+                 println(s.a)\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("Pair__i32__f64_map"));
+        assert!(c.contains("static Pair__f64 Pair__i32__f64_map"));
+        assert!(c.contains("Pair__i32__i32_map"), "闭包实参应推断出 U=i32");
+        assert!(c.contains("lx_fnwrap"), "普通函数需要 thunk 包成 lx_closure");
+        assert!(c.contains("lx_lambda"), "闭包字面量应生成 lambda");
+    }
+
+    #[test]
+    fn match_arm_block_bodies() {
+        let (c, d) = gen_c(
+            "enum Maybe<T> { None, Some(T) }\n\
+             fn describe<T: Display>(m: Maybe<T>) {\n\
+                 match m {\n\
+                     Maybe::Some(x) => { println(x) },\n\
+                     Maybe::None => { println(\"none\") },\n\
+                 }\n\
+             }\n\
+             fn value(m: Maybe<i32>): i32 {\n\
+                 match m {\n\
+                     Maybe::Some(x) => { let y = x + 1\n y },\n\
+                     Maybe::None => { 0 },\n\
+                 }\n\
+             }\n\
+             fn main() {\n\
+                 let a = Maybe::Some(3)\n\
+                 describe(a)\n\
+                 println(value(Maybe::Some(4)))\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("m_blk"), "块值应走语句表达式");
     }
 
     #[test]

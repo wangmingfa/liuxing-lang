@@ -1,4 +1,4 @@
-// 泛型方法：`impl Pair<T>` / `impl Maybe<T>`，按接收者实参单态化
+// 泛型方法：`impl Pair<T>` / `impl Maybe<T>`，含方法自身泛型 `U` 与块状 match 分支
 
 struct Pair<T> {
     a: T,
@@ -9,6 +9,9 @@ impl Pair<T> {
     fn first(&self): T { self.a }
     fn swap(self): Pair<T> {
         Pair { a: self.b, b: self.a }
+    }
+    fn map<U>(self, f: fn(T): U): Pair<U> {
+        Pair { a: f(self.a), b: f(self.b) }
     }
 }
 
@@ -30,7 +33,20 @@ impl Maybe<T> {
             Maybe::None => fallback,
         }
     }
+    fn map<U>(self, f: fn(T): U): Maybe<U> {
+        match self {
+            Maybe::Some(x) => {
+                let y = f(x)
+                Maybe::Some(y)
+            },
+            Maybe::None => {
+                Maybe::None
+            },
+        }
+    }
 }
+
+fn to_f64(x: i32): f64 { x as f64 }
 
 fn main() {
     let p = Pair { a: 1, b: 2 }
@@ -38,14 +54,39 @@ fn main() {
     let q = p.swap()
     println(q.first())
 
-    let r = Pair { a: 1.5, b: 2.5 }
-    println(r.swap().first())
+    // 方法自带泛型 U：i32 -> f64
+    let r = Pair { a: 1, b: 2 }
+    let rf = r.map(to_f64)
+    println(rf.a)
+    println(rf.b)
 
-    let m = Maybe::Some("lx")
-    println(m.is_some())
-    println(m.unwrap_or("none"))
+    let m = Maybe::Some(3)
+    let mf = m.map(to_f64)
+    match mf {
+        Maybe::Some(v) => println(v),
+        Maybe::None => println("none"),
+    }
 
     let n: Maybe<i32> = Maybe::None
     println(n.is_some())
     println(n.unwrap_or(-1))
+
+    let nf = Maybe::Some(2)
+    let nf2 = nf.map((v) => v * 2)
+    match nf2 {
+        Maybe::Some(v) => {
+            println("mapped")
+            println(v)
+        },
+        Maybe::None => println("none"),
+    }
+
+    // 块体闭包：形参类型来自 `fn(T): U`，U 由块尾类型推断
+    let rr = Pair { a: 1, b: 2 }
+    let rc = rr.map((x) => {
+        let y = x + 10
+        y
+    })
+    println(rc.a)
+    println(rc.b)
 }
