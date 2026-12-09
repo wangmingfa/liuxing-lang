@@ -359,6 +359,7 @@ pub fn check(prog: &Program) -> Vec<Diag> {
         cur_bounds: Vec::new(),
     };
     c.declare(prog);
+    c.install_builtin_types();
     c.signatures(prog);
     c.bodies(prog);
     c.resolve_borrows();
@@ -366,6 +367,24 @@ pub fn check(prog: &Program) -> Vec<Diag> {
 }
 
 impl Checker {
+    /// 预置内建泛型类型。用户定义同名类型时以用户的为准（SPEC §11）
+    fn install_builtin_types(&mut self) {
+        if !self.enums.contains_key("Option") {
+            self.enums.insert(
+                "Option".into(),
+                EnumInfo {
+                    generics: vec!["T".into()],
+                    variants: vec![
+                        ("Some".into(), VarFields::Tuple(vec![Ty::Param("T".into())])),
+                        ("None".into(), VarFields::Unit),
+                    ],
+                    is_copy: false,
+                    span: Span::default(),
+                },
+            );
+        }
+    }
+
     // ---- 诊断 ----------------------------------------------------------
 
     fn err(&mut self, code: &'static str, msg: impl Into<String>) {
@@ -2357,6 +2376,28 @@ impl Checker {
                         Ty::Bool
                     };
                 }
+                "fill" | "swap" => {
+                    if name == "fill" && !self.class(&e).is_copy() {
+                        self.err(
+                            "LX0250",
+                            format!("`fill` 要求元素类型可复制，实际是 {}", self.class(&e).name()),
+                        );
+                    }
+                    let want = if name == "fill" { 1 } else { 2 };
+                    if args.len() != want {
+                        self.err("LX0210", format!("`{name}` 需要 {want} 个参数"));
+                    }
+                    if let Some(idx) = self.root_local(base) {
+                        self.require_writable(idx);
+                    }
+                    if let Some((local, path)) = self.place_path(base) {
+                        self.access(local, path, AccessKind::Write);
+                    }
+                    for a in args.iter().take(want) {
+                        let _ = self.expr(a, if name == "swap" { Some(&Ty::Int(IntTy::Usize)) } else { Some(&e) });
+                    }
+                    return Ty::Unit;
+                }
                 _ => {
                     let _ = e;
                 }
@@ -2412,11 +2453,22 @@ impl Checker {
                         return Ty::Unit;
                     }
                     "pop" => {
-                        self.err(
-                            "LX0250",
-                            "v0 暂不支持 `vec::pop`：`Option<T>` 尚未内建，可用 `v[v.len() - 1]` 读取",
-                        );
-                        return Ty::Error;
+                        if !args.is_empty() {
+                            self.err("LX0210", "`pop` 不接受参数");
+                        }
+                        if let Some(idx) = self.root_local(base) {
+                            self.require_writable(idx);
+                        }
+                        self.point += 1;
+                        if let Some((local, path)) = self.place_path(base) {
+                            self.access(local, path, AccessKind::Write);
+                        }
+                        self.point += 1;
+                        let _ = self.borrow(base, true);
+                        return Ty::Named {
+                            name: "Option".into(),
+                            args: vec![elem],
+                        };
                     }
                     _ => {}
                 }
@@ -3742,5 +3794,48 @@ fn main() {
 }
 "#;
         assert!(codes(src).contains(&"LX0217"), "{:?}", codes(src));
+    }
+
+    #[test]
+    fn vec_pop_and_option_match_are_ok() {
+        let src = r#"
+fn main() {
+    let mut v: vec<i32> = vec::new()
+    v.push(1)
+    let o = v.pop()
+    match o {
+        Option::Some(x) => println(x),
+        Option::None => println(0),
+    }
+}
+"#;
+        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
+    }
+
+    #[test]
+    fn slice_fill_and_swap_are_ok() {
+        let src = r#"
+fn main() {
+    let mut a = [1, 2, 3, 4]
+    let s = &mut a[..]
+    s.fill(7)
+    s.swap(0, 3)
+    println(s[0])
+}
+"#;
+        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
+    }
+
+    #[test]
+    fn slice_fill_rejects_non_copy_element() {
+        let src = r#"
+struct Point { x: i32, y: i32 }
+fn main() {
+    let mut a = [Point { x: 1, y: 2 }]
+    let s = &mut a[..]
+    s.fill(Point { x: 3, y: 4 })
+}
+"#;
+        assert!(codes(src).contains(&"LX0250"), "{:?}", codes(src));
     }
 }

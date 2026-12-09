@@ -203,9 +203,32 @@ pub fn generate(prog: &Program) -> (String, Vec<Diag>) {
         ret: CTy::Unit,
         depth: 1,
     };
+    // 内建 Option 必须在收集签名前可见，vec::pop 的返回类型依赖它
+    g.generic_enums.insert("Option".into(), builtin_option_enum());
     g.collect(prog);
     g.emit(prog);
     (g.out, g.diags)
+}
+
+/// 内建 `Option<T>`：`Some(T)` 在前、`None` 在后，和语义层的预置定义一致
+fn builtin_option_enum() -> EnumDecl {
+    EnumDecl {
+        span: Span::default(),
+        is_pub: false,
+        is_copy: false,
+        name: "Option".into(),
+        generics: vec![GenericParam { name: "T".into(), bounds: Vec::new() }],
+        variants: vec![
+            VariantDecl {
+                name: "Some".into(),
+                fields: VariantFields::Tuple(vec![Type::Path {
+                    path: vec!["T".into()],
+                    args: Vec::new(),
+                }]),
+            },
+            VariantDecl { name: "None".into(), fields: VariantFields::Unit },
+        ],
+    }
 }
 
 fn sanitize(s: &str) -> String {
@@ -668,6 +691,10 @@ impl Codegen {
             let _ = writeln!(self.out, "}} {name};\n");
         }
 
+        // vec 的 pop 返回 Option<T>，先保证每个 vec 元素类型的 Option 已实例化
+        for elem in self.vec_order.clone() {
+            let _ = self.instantiate_enum("Option", &[elem]);
+        }
         for name in self.enum_order.clone() {
             let Some(def) = self.enums.get(&name) else {
                 continue;
@@ -717,7 +744,18 @@ impl Codegen {
             let _ = writeln!(self.out, "        v->data = nd; v->cap = nc;");
             let _ = writeln!(self.out, "    }}");
             let _ = writeln!(self.out, "    (({e} *)v->data)[v->len++] = x;");
-            let _ = writeln!(self.out, "}}\n");
+            let _ = writeln!(self.out, "}}");
+            if let Some(opt) = self.instantiate_enum("Option", &[elem.clone()]) {
+                let def = self.enums.get(&opt).cloned();
+                let some = def.as_ref().and_then(|d| d.variants.iter().position(|v| v.name == "Some")).unwrap_or(0);
+                let none = def.as_ref().and_then(|d| d.variants.iter().position(|v| v.name == "None")).unwrap_or(1);
+                let _ = writeln!(self.out, "static {opt} {name}_pop({name} *v) {{");
+                let _ = writeln!(self.out, "    {opt} r;");
+                let _ = writeln!(self.out, "    if (v->len == 0) {{ r.tag = {none}; return r; }}");
+                let _ = writeln!(self.out, "    v->len -= 1;");
+                let _ = writeln!(self.out, "    r.tag = {some}; r.u.Some.f0 = (({e} *)v->data)[v->len]; return r;");
+                let _ = writeln!(self.out, "}}\n");
+            }
         }
         for elem in self.slice_order.clone() {
             let name = format!("lx_slice_{}", self.mangle(&elem));
@@ -727,7 +765,9 @@ impl Codegen {
             let _ = writeln!(self.out, "    {name} s; s.data = (char*)p + lo * sizeof({e}); s.len = hi - lo; return s;");
             let _ = writeln!(self.out, "}}");
             let _ = writeln!(self.out, "static int64_t {name}_len(const {name} *v) {{ return v->len; }}");
-            let _ = writeln!(self.out, "static void {name}_check(const {name} *v, int64_t i) {{ if (i < 0 || i >= v->len) {{ fprintf(stderr, \"panic: slice index out of bounds\\n\"); exit(1); }} }}\n");
+            let _ = writeln!(self.out, "static void {name}_check(const {name} *v, int64_t i) {{ if (i < 0 || i >= v->len) {{ fprintf(stderr, \"panic: slice index out of bounds\\n\"); exit(1); }} }}");
+            let _ = writeln!(self.out, "static void {name}_fill({name} s, {e} x) {{ for (int64_t i = 0; i < s.len; i++) (({e} *)s.data)[i] = x; }}");
+            let _ = writeln!(self.out, "static void {name}_swap({name} s, int64_t i, int64_t j) {{ {name}_check(&s, i); {name}_check(&s, j); {e} t = (({e} *)s.data)[i]; (({e} *)s.data)[i] = (({e} *)s.data)[j]; (({e} *)s.data)[j] = t; }}\n");
         }
         // 函数体生成期间会触发泛型单态化，补上实例化出来的函数体
         for b in self.mono_bodies.clone() {
@@ -3146,6 +3186,26 @@ impl Codegen {
                     "is_empty" => {
                         return (format!("({sname}_len(&{b}) == 0)"), Some(CTy::Bool));
                     }
+                    "fill" => {
+                        let Some(a) = args.first() else {
+                            self.err("LX0251", "`fill` 需要 1 个参数", span);
+                            return ("0".into(), Some(CTy::Unit));
+                        };
+                        let (x, xt) = self.expr_expect(a, Some(elem.clone()));
+                        let x = coerce(&xt, &elem, x);
+                        return (format!("{sname}_fill({b}, {x})"), Some(CTy::Unit));
+                    }
+                    "swap" => {
+                        if args.len() != 2 {
+                            self.err("LX0251", "`swap` 需要 2 个参数", span);
+                            return ("0".into(), Some(CTy::Unit));
+                        }
+                        let (i, it) = self.expr_expect(&args[0], Some(CTy::I64));
+                        let (j, jt) = self.expr_expect(&args[1], Some(CTy::I64));
+                        let i = coerce(&it, &CTy::I64, i);
+                        let j = coerce(&jt, &CTy::I64, j);
+                        return (format!("{sname}_swap({b}, {i}, {j})"), Some(CTy::Unit));
+                    }
                     _ => {}
                 }
             }
@@ -3175,8 +3235,14 @@ impl Codegen {
                         );
                     }
                     "pop" => {
-                        self.err("LX0250", "v0 暂不支持 `vec::pop`（Option 尚未内建）", span);
-                        return ("0".into(), Some(CTy::I32));
+                        if !args.is_empty() {
+                            self.err("LX0251", "`pop` 不接受参数", span);
+                        }
+                        let opt = self.instantiate_enum("Option", &[elem.clone()]);
+                        return (
+                            format!("{vname}_pop(&{b})"),
+                            opt.map(CTy::Named),
+                        );
                     }
                     _ => {}
                 }
@@ -3876,5 +3942,25 @@ mod tests {
         assert!(c.contains("typedef struct lx_slice_i32"), "实际：{c}");
         assert!(c.contains("lx_fill"), "实际：{c}");
         assert!(!c.contains("(&lx_slice"), "`&mut [T]` 应保持胖指针，不应取地址：{c}");
+    }
+
+    #[test]
+    fn vec_pop_option_and_slice_helpers_are_emitted() {
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 let mut v: vec<i32> = vec::new()\n\
+                 v.push(1)\n\
+                 let o = v.pop()\n\
+                 match o { Option::Some(x) => println(x), Option::None => println(0) }\n\
+                 let mut a = [1, 2, 3]\n\
+                 let s = &mut a[..]\n\
+                 s.fill(7)\n\
+                 s.swap(0, 2)\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("typedef struct Option__i32"), "实际：{c}");
+        assert!(c.contains("lx_vec_i32_pop") && c.contains(".u.Some.f0"), "实际：{c}");
+        assert!(c.contains("lx_slice_i32_fill") && c.contains("lx_slice_i32_swap"), "实际：{c}");
     }
 }

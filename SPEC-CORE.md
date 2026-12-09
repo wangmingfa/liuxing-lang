@@ -1,6 +1,6 @@
 # Liuxing 核心语言规范：语法与类型系统
 
-**版本：** v0.22（v0 已冻结，M3 借用/span/trait 约束/代码生成（含捕获闭包、泛型函数/struct/enum/方法单态化、方法自带泛型、块状 match 分支、if 作为值、关联函数、vec<T>、切片、print/println）已落地）  
+**版本：** v0.23（v0 已冻结，M3 借用/span/trait 约束/代码生成（含捕获闭包、泛型函数/struct/enum/方法单态化、方法自带泛型、块状 match 分支、if 作为值、关联函数、vec<T>、切片、print/println）已落地）  
 **项目：** Liuxing Programming Language（流星）  
 **命令名：** `lx`  
 **源文件扩展名：** `.lx`  
@@ -30,6 +30,7 @@
 | v0.20 | 新增 §6.8 `vec<T>` 的 v0 代码生成（void* 缓冲 + len/cap、单态化运行时、`new/push/len/is_empty/clear/下标/for`）；§11.1 标注 `pop` 与切片暂未落地 |
 | v0.21 | 新增 §6.9 切片 `&v[lo..hi]` / `&[T]` 的 v0 代码生成（胖指针 `lx_slice_T`、范围/越界检查、下标、`len`/`is_empty`、`for`）；§5.2 切片借用纳入 push 冲突；§8.4 口径修正 |
 | v0.22 | 补全可变切片 `&mut [T]`：`&mut v[..]` 生成同一胖指针、`s[i]` 可写入、可作函数形参与返回；借用检查把可变切片借用挂到容器，切片存活期间直接改容器报 LX0217；索引读纳入 NLL 最后使用点 |
+| v0.23 | 新增切片方法 `fill`/`swap`（`&mut [T]`，`fill` 要求元素可复制）；补全 `vec::pop` 与内建 `Option<T>` 代码生成（`Option__T` 标签联合、`Some/None` 变体、`match` 可解构） |
 
 ---
 
@@ -473,7 +474,7 @@ let h = fn(a: i32, b: i32): i32 { return a + b }
 10. **函数值实参**：把普通函数（如 `to_f64`）传给 `fn(T): U` 形参时，生成一个不带捕获的 thunk（`lx_fnwrapN(void*, …)`）再包成 `lx_closure`，避免直接强转函数指针导致调用约定不匹配。
 11. **关联函数**：`impl Point { fn new(x: i32, y: i32): Point { … } }` 用 `Point::new(1, 2)` 调用，生成 `static Point Point_new(...)`。`impl Pair<T>` 的关联函数先按实参推断目标类型（`Pair::new(1, 2)` → `Pair__i32`），再生成 `Pair__i32_new`；方法自己带泛型时继续在名字后追加 `__<U>`。关联函数没有 `self`，C 签名不含接收者。
 12. **右值接收者**：`r.swap().first()` 这类对临时值调用 `&self` 方法时，C 端不能用 `&expr` 取址，生成 `&((T[]){ expr })[0]`（C99 复合字面量数组）；左值仍用 `&expr`。
-13. **仍未覆盖**：`defer`、`?`、`vec::pop`（依赖 `Option<T>`）仍不支持；切片见 §6.9。
+13. **仍未覆盖**：`defer`、`?` 仍不支持；`vec::pop` 见 §6.8，切片见 §6.9。
 
 ## 6.8 `vec<T>` 的 v0 代码生成
 
@@ -493,7 +494,7 @@ static void lx_vec_i32_push(lx_vec_i32 *v, int32_t x);
 4. `len` 返回 `usize`（C 端 `int64_t`），`is_empty` 返回 `bool`，`clear` 只把 `len` 置 0。
 5. `v[i]` 生成 GNU 语句表达式：先 `check` 边界（越界 panic），再取 `&((T*)v->data)[i]`，整个表达式是左值，因此读和 `v[i] = x` 赋值共用同一条路径；下标只求值一次。
 6. `for x in v` 生成按索引的 C 循环，先把句柄拷到临时变量，再把元素拷出绑定 `v_x`。
-7. `vec::pop` 需要 `Option<T>`，v0 内建了语法层面的 `Option` 类型但代码生成尚未落地，暂不支持；可先用 `v[v.len() - 1]` 读取。切片见 §6.9。
+7. `pop` 需要 `&mut self`，清空后返回 `Option<T>`；运行时生成 `lx_vec_T_pop`：空时返回 `None`，否则 `len -= 1` 并把尾部元素写进 `Option__T` 的 `Some` 载荷。`Option<T>` 是预置泛型 enum（`Some(T)` / `None`），按 §6.7 的单态化规则生成 `Option__i32` 等 typedef，可直接 `match`。切片见 §6.9。
 
 ## 6.9 切片的 v0 代码生成
 
@@ -515,6 +516,7 @@ static void lx_slice_i32_check(lx_slice_i32 s, int64_t i);
 7. 切片 typedef 在 `vec` typedef 之后、struct/enum typedef 之前输出（`void*` 不依赖元素 typedef）；运行时 helper 在 enum typedef 之后与 vec helper 并列输出。
 8. 借用检查把 `&v[..]` / `&mut v[..]` 的借用目标记为容器 `v` 本身（路径为空），因此 `push` 或直接写 `v[i]` 与切片借用重叠，按 §5.2 第 9 条报 LX0217。
 9. **可变切片**：`&mut [T]` 与 `&[T]` 共用 `lx_slice_T` 表示，区别只在语义层。`let s = &mut a[..]` 后可 `s[i] = x`、`s[i].field = x`、把 `s` 传给 `&mut [T]` 形参、或从函数返回；C 端 `s[i]` 仍是 `&((T*)s.data)[i]` 这个左值，写入不需要额外转换。`&mut [T]` 的绑定本身不必 `let mut s`（改写的是它指向的数据，不是切换指向）。
+10. **切片方法**：每个元素类型另生成 `_fill` 与 `_swap`。`s.fill(x)` → `lx_slice_T_fill(s, x)`，循环写每个元素，要求 `T` 是 Copy/Share（非 Copy 报 LX0250）；`s.swap(i, j)` → `lx_slice_T_swap(s, i, j)`，先用 `_check` 检查两个下标，再用临时变量交换，对 Move 类型也成立。两者都要求接收者可写：`&[T]` 上调用报 LX0204。
 
 # 7. 语句
 
@@ -616,6 +618,7 @@ let tail = &v[1..]        // &[i32]
 - 切片是 `{ void *data, int64_t len }` 胖指针；`&v[..]` 不复制元素，指向原缓冲区。
 - `T` 可为标量、struct、enum、数组元素或 `vec` 元素。
 - 切片支持 `s[i]`（返回元素左值）、`s.len()`、`s.is_empty()`、`for x in s`。
+- `&mut [T]` 专有方法：`s.fill(x)`（写满，要求元素可复制）、`s.swap(i, j)`（交换两个元素，带越界检查）。
 - 持有 `&v[..]` / `&mut v[..]` 期间对 `v` 调用 `push` 或直接写 `v[i]` 报 LX0217（扩容会让切片悬空）。
 - `&mut [T]` 已支持：`let s = &mut a[..]` 后可 `s[i] = x`、作为 `&mut [T]` 形参传递、从函数返回；切片再切片同样可用。
 
@@ -702,6 +705,15 @@ match shape {
 
 预置类型：`Option<T>`（`Some`/`None`）、`Result<T, E>`（`Ok`/`Err`）、`Range<T>`、`str`、`vec<T>`。`Option`/`Result` 由编译器预置，用户可自行定义同名类型但会遮蔽。
 
+`Option<T>` 等价于 `enum Option<T> { Some(T), None }`，v0 已纳入代码生成，可直接用 `match` 解构：
+
+```lx
+match v.pop() {
+    Option::Some(x) => println(x),
+    Option::None => println(0),
+}
+```
+
 ## 11.1 `vec<T>`（v0 纳入）
 
 `vec<T>` 是 GC 管理的可增长数组，句柄为 Unique（只可移动）。
@@ -726,7 +738,7 @@ let slice = &v[..]          // &[i32]
 
 规则：`push`/`pop` 需要 `&mut self`，与已存在的元素借用冲突；`vec` 扩容会搬移元素，因此持有 `&v[i]` 或 `&v[..]` 期间不得 `push`，由借用检查器按 §5.2 第 7 条拦截。元素搬移只发生在缓冲区扩容，与 GC 的非移动性无关（GC 从不移动对象）。
 
-v0 代码生成的实际实现见 §6.8 与 §6.9：`vec::new`、`push`、`len`、`is_empty`、`clear`、下标、`for` 与切片 `&v[..]` 已落地；`pop`（依赖 `Option<T>`）暂未落地。
+v0 代码生成的实际实现见 §6.8 与 §6.9：`vec::new`、`push`、`pop`、`len`、`is_empty`、`clear`、下标、`for` 与切片 `&v[..]` / `&mut [T]` 已落地；`pop` 返回的 `Option<T>` 可直接 `match`。
 
 标准库（`open`/`close`/`read` 等）不在本文范围。
 

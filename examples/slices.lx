@@ -53,4 +53,11 @@ fn main() {
     fill(&mut b[..], 9)
     println(b[0])
     println(b[2])
+
+    let mut c = [1, 2, 3, 4]
+    let t = &mut c[..]
+    t.swap(0, 3)
+    println(t[0])
+    t.fill(5)
+    println(t[0])
 }

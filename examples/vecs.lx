@@ -9,6 +9,15 @@ fn main() {
     println(v.len())
     println(v[0])
     println(v[2])
+    match v.pop() {
+        Option::Some(x) => println(x),
+        Option::None => println(0),
+    }
+    match v.pop() {
+        Option::Some(x) => println(x),
+        Option::None => println(0),
+    }
+    println(v.len())
 
     let mut pts: vec<Point> = vec::new()
     pts.push(Point { x: 1, y: 2 })
