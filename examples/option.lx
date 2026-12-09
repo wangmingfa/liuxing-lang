@@ -29,4 +29,16 @@ fn main() {
         Option::Some(x) => println(x),
         Option::None => println(-1),
     }
+
+    // Option -> Result
+    let mut p: vec<i32> = vec::new()
+    p.push(5)
+    match p.pop().ok_or("empty") {
+        Result::Ok(x) => println(x),
+        Result::Err(e) => println(e),
+    }
+    match p.pop().ok_or_else(() => "empty") {
+        Result::Ok(x) => println(x),
+        Result::Err(e) => println(e),
+    }
 }

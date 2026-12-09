@@ -2493,6 +2493,52 @@ impl Checker {
                         }
                         return Ty::Bool;
                     }
+                    "ok_or" => {
+                        if args.len() != 1 {
+                            self.err("LX0210", "`ok_or` 需要 1 个参数");
+                        }
+                        if let Some((local, path)) = self.place_path(base) {
+                            self.access(local, path, AccessKind::Move);
+                        }
+                        let err_ty = match args.first() {
+                            Some(a) => self.expr(a, None),
+                            None => Ty::Error,
+                        };
+                        if err_ty.is_error() {
+                            return Ty::Error;
+                        }
+                        return Ty::Named {
+                            name: "Result".into(),
+                            args: vec![elem, err_ty],
+                        };
+                    }
+                    "ok_or_else" => {
+                        if args.len() != 1 {
+                            self.err("LX0210", "`ok_or_else` 需要 1 个参数");
+                        }
+                        if let Some((local, path)) = self.place_path(base) {
+                            self.access(local, path, AccessKind::Move);
+                        }
+                        let at = match args.first() {
+                            Some(a) => self.expr(a, None),
+                            None => Ty::Error,
+                        };
+                        let err_ty = match at {
+                            Ty::Error => return Ty::Error,
+                            Ty::Fn { params, ret, .. } if params.is_empty() => *ret,
+                            other => {
+                                self.err(
+                                    "LX0211",
+                                    format!("`ok_or_else` 需要无参且返回错误类型的函数，实际是 {}", other.render()),
+                                );
+                                return Ty::Error;
+                            }
+                        };
+                        return Ty::Named {
+                            name: "Result".into(),
+                            args: vec![elem, err_ty],
+                        };
+                    }
                     "unwrap" => {
                         self.err(
                             "LX0250",
@@ -4181,6 +4227,26 @@ fn main() {
     println(get(2).unwrap_or(-1))
     println(get(-2).unwrap_or_else(() => -2))
     println(get(4).expect("need ok"))
+}
+"#;
+        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
+    }
+
+    #[test]
+    fn option_ok_or_are_checked() {
+        let src = r#"
+fn errmsg(): str { "empty" }
+fn main() {
+    let mut v: vec<i32> = vec::new()
+    v.push(1)
+    match v.pop().ok_or("empty") {
+        Result::Ok(x) => println(x),
+        Result::Err(e) => println(e),
+    }
+    match v.pop().ok_or_else(errmsg) {
+        Result::Ok(x) => println(x),
+        Result::Err(e) => println(e),
+    }
 }
 "#;
         assert!(diags_of(src).is_empty(), "{:?}", codes(src));

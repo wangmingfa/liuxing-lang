@@ -1,6 +1,6 @@
 # Liuxing 核心语言规范：语法与类型系统
 
-**版本：** v0.28（v0 已冻结，M3 借用/span/trait 约束/代码生成（含捕获闭包、泛型函数/struct/enum/方法单态化、方法自带泛型、块状 match 分支、if 作为值、关联函数、vec<T>、切片、`Option`/`Result` 与 `?`、`Result` 安全方法与 `ok`/`err` 转换、`defer`、print/println）已落地）
+**版本：** v0.29（v0 已冻结，M3 借用/span/trait 约束/代码生成（含捕获闭包、泛型函数/struct/enum/方法单态化、方法自带泛型、块状 match 分支、if 作为值、关联函数、vec<T>、切片、`Option`/`Result` 与 `?`、`Option`/`Result` 双向转换、`Result` 安全方法、`defer`、print/println）已落地）
 **项目：** Liuxing Programming Language（流星）  
 **命令名：** `lx`  
 **源文件扩展名：** `.lx`  
@@ -36,6 +36,7 @@
 | v0.26 | `defer` 代码生成：按词法作用域逆序清理，覆盖正常退出、`return`、`break`、`continue`；返回值先求值到临时变量再执行清理 |
 | v0.27 | 新增 `Result` 安全方法 `is_ok`/`is_err`/`unwrap_or`/`unwrap_or_else`/`expect`（不提供裸 `unwrap`/`unwrap_err`，LX0250） |
 | v0.28 | 新增 `Result` 转换方法 `ok()`/`err()`：把 `Result<T, E>` 转成 `Option<T>`/`Option<E>`，`Ok`/`Err` 对应 `Some`，另一分支为 `None` |
+| v0.29 | 新增 `Option` 转换方法 `ok_or(E)`/`ok_or_else(fn(): E)`：把 `Option<T>` 转成 `Result<T, E>`，`Some` 对应 `Ok`，`None` 对应 `Err` |
 
 ---
 
@@ -500,7 +501,7 @@ static void lx_vec_i32_push(lx_vec_i32 *v, int32_t x);
 5. `v[i]` 生成 GNU 语句表达式：先 `check` 边界（越界 panic），再取 `&((T*)v->data)[i]`，整个表达式是左值，因此读和 `v[i] = x` 赋值共用同一条路径；下标只求值一次。
 6. `for x in v` 生成按索引的 C 循环，先把句柄拷到临时变量，再把元素拷出绑定 `v_x`。
 7. `pop` 需要 `&mut self`，清空后返回 `Option<T>`；运行时生成 `lx_vec_T_pop`：空时返回 `None`，否则 `len -= 1` 并把尾部元素写进 `Option__T` 的 `Some` 载荷。`Option<T>` 是预置泛型 enum（`Some(T)` / `None`），按 §6.7 的单态化规则生成 `Option__i32` 等 typedef，可直接 `match`。切片见 §6.9。
-8. **Option 方法**：`unwrap_or` 生成语句表达式，先求默认值再按 `tag` 取 `Some` 载荷；`unwrap_or_else` 只在 `None` 时创建并调用 `fn(): T` 闭包；`expect` 先保存消息，`None` 时打印 `panic: <消息>` 并 `exit(1)`；`is_some`/`is_none` 比较 `tag`。裸 `unwrap` 在语义层直接报 LX0250，不进入代码生成。
+8. **Option 方法**：`unwrap_or` 生成语句表达式，先求默认值再按 `tag` 取 `Some` 载荷；`unwrap_or_else` 只在 `None` 时创建并调用 `fn(): T` 闭包；`expect` 先保存消息，`None` 时打印 `panic: <消息>` 并 `exit(1)`；`is_some`/`is_none` 比较 `tag`。`ok_or(E)`/`ok_or_else(fn(): E)` 按 §6.7 单态化出 `Result__T__E`：`Some` 转 `Ok(T)`，`None` 转 `Err(E)`；`ok_or` 的参数先求值，`ok_or_else` 只在 `None` 时调用闭包。裸 `unwrap` 在语义层直接报 LX0250，不进入代码生成。
 9. **`?`**：操作数可以是 `Option<T>` 或 `Result<T, E>`。`Option` 要求外层返回 `Option<U>`，`tag` 不是 `Some` 时直接 `return` 一个 `None`，否则产出载荷。`Result` 要求外层返回同错误类型的 `Result<U, E>`，`tag` 不是 `Ok` 时用当前 `Err` 载荷构造返回值并提前返回，否则产出 `Ok` 载荷；成功值和错误值都要与返回类型兼容。
 10. **`Result<T, E>`**：预置泛型 enum `Ok(T)` / `Err(E)`，按 §6.7 单态化为 `Result__i32__s` 等 typedef，可直接构造、`match` 解构并配合 `?`。变体构造允许从外层期望类型补齐载荷推断不到的泛型参数（如 `return Result::Err("bad")` 里的 `T`）。v0 不提供裸 `unwrap`/`unwrap_err`；安全方法见下条。
 11. **`Result` 安全方法与转换**：`is_ok`/`is_err` 比较 `tag`；`unwrap_or` 先求默认值，`Ok` 时用 `Ok` 载荷覆盖；`unwrap_or_else` 只在 `Err` 时创建并调用 `fn(): T` 闭包；`expect` 先保存消息，`Err` 时打印 `panic: <消息>` 并 `exit(1)`。`ok()`/`err()` 按 §6.7 单态化出 `Option__T`/`Option__E`：`Ok` 转 `Some(T)`、`Err` 转 `None`，反过来 `Err` 转 `Some(E)`、`Ok` 转 `None`。裸 `unwrap`/`unwrap_err` 在语义层直接报 LX0250，不进入代码生成。

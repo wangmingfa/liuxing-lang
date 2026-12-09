@@ -3403,6 +3403,64 @@ impl Codegen {
                         match name.as_str() {
                             "is_some" => return (format!("(({b}).tag == {some})"), Some(CTy::Bool)),
                             "is_none" => return (format!("(({b}).tag == {none})"), Some(CTy::Bool)),
+                            "ok_or" => {
+                                let Some(a) = args.first() else {
+                                    self.err("LX0251", "`ok_or` 需要 1 个参数", span);
+                                    return ("0".into(), Some(CTy::I32));
+                                };
+                                let (x, xt) = self.expr(a);
+                                let err_ty = xt.unwrap_or(CTy::I32);
+                                let Some(res) = self.instantiate_enum("Result", &[elem.clone(), err_ty.clone()]) else {
+                                    return ("0".into(), Some(CTy::I32));
+                                };
+                                let def = self.enums.get(&res).cloned();
+                                let rok = def.as_ref().and_then(|d| d.variants.iter().position(|v| v.name == "Ok")).unwrap_or(0);
+                                let rerr = def.as_ref().and_then(|d| d.variants.iter().position(|v| v.name == "Err")).unwrap_or(1);
+                                let id = self.block_id; self.block_id += 1;
+                                let tmp = format!("_opt{id}");
+                                let rv = format!("_res{id}");
+                                let ev = format!("_e{id}");
+                                return (
+                                    format!("__extension__ ({{ {opt} {tmp} = {b}; {} {ev} = {x}; {res} {rv}; if ({tmp}.tag == {some}) {{ {rv}.tag = {rok}; {rv}.u.Ok.f0 = {tmp}.u.Some.f0; }} else {{ {rv}.tag = {rerr}; {rv}.u.Err.f0 = {ev}; }} {rv}; }})", err_ty.c()),
+                                    Some(CTy::Named(res)),
+                                );
+                            }
+                            "ok_or_else" => {
+                                let Some(a) = args.first() else {
+                                    self.err("LX0251", "`ok_or_else` 需要 1 个参数", span);
+                                    return ("0".into(), Some(CTy::I32));
+                                };
+                                let (f, ft) = self.expr(a);
+                                let err_ty = match &ft {
+                                    Some(CTy::Closure { ret, .. }) => (**ret).clone(),
+                                    _ => CTy::I32,
+                                };
+                                let f = match &a.kind {
+                                    ExprKind::Path(p)
+                                        if p.len() == 1
+                                            && !self.env.contains_key(&p[0])
+                                            && !self.cap_map.contains_key(&p[0])
+                                            && self.fns.contains_key(&p[0]) =>
+                                    {
+                                        self.fn_closure_thunk(&p[0]).unwrap_or(f)
+                                    }
+                                    _ => f,
+                                };
+                                let Some(res) = self.instantiate_enum("Result", &[elem.clone(), err_ty.clone()]) else {
+                                    return ("0".into(), Some(CTy::I32));
+                                };
+                                let def = self.enums.get(&res).cloned();
+                                let rok = def.as_ref().and_then(|d| d.variants.iter().position(|v| v.name == "Ok")).unwrap_or(0);
+                                let rerr = def.as_ref().and_then(|d| d.variants.iter().position(|v| v.name == "Err")).unwrap_or(1);
+                                let id = self.block_id; self.block_id += 1;
+                                let tmp = format!("_opt{id}");
+                                let rv = format!("_res{id}");
+                                let fc = format!("_f{id}");
+                                return (
+                                    format!("__extension__ ({{ {opt} {tmp} = {b}; {res} {rv}; if ({tmp}.tag == {some}) {{ {rv}.tag = {rok}; {rv}.u.Ok.f0 = {tmp}.u.Some.f0; }} else {{ lx_closure {fc} = {f}; {rv}.tag = {rerr}; {rv}.u.Err.f0 = (({} (*)(void*)){fc}.fn)({fc}.env); }} {rv}; }})", err_ty.c()),
+                                    Some(CTy::Named(res)),
+                                );
+                            }
                             "unwrap_or" => {
                                 let Some(a) = args.first() else {
                                     self.err("LX0251", "`unwrap_or` 需要 1 个参数", span);
@@ -4391,6 +4449,28 @@ mod tests {
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(c.contains("_res") && c.contains(".u.Ok.f0"), "实际：{c}");
         assert!(c.contains("_f") && c.contains(".env"), "实际：{c}");
+    }
+
+    #[test]
+    fn option_ok_or_are_emitted() {
+        let (c, d) = gen_c(
+            "fn errmsg(): str { \"empty\" }\n\
+             fn main() {\n\
+                 let mut v: vec<i32> = vec::new()\n\
+                 v.push(1)\n\
+                 match v.pop().ok_or(\"empty\") {\n\
+                     Result::Ok(x) => println(x),\n\
+                     Result::Err(e) => println(e),\n\
+                 }\n\
+                 match v.pop().ok_or_else(errmsg) {\n\
+                     Result::Ok(x) => println(x),\n\
+                     Result::Err(e) => println(e),\n\
+                 }\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("Result__i32__s") && c.contains("u.Ok.f0"), "实际：{c}");
+        assert!(c.contains("u.Err.f0") && c.contains("lx_closure"), "实际：{c}");
     }
 
     #[test]
