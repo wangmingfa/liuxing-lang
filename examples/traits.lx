@@ -1,0 +1,31 @@
+// trait 约束：impl 注册 + 泛型调用点检查 + print 的 Display 要求
+
+trait Measurable {
+    fn measure(&self): f64
+}
+
+struct Circle { r: f64 }
+
+impl Display for Circle {
+    fn to_string(self): str {
+        "circle"
+    }
+}
+
+impl Measurable for Circle {
+    fn measure(&self): f64 {
+        self.r * self.r
+    }
+}
+
+fn show<T: Display>(v: T) {
+    print(v)
+}
+
+fn main() {
+    let c = Circle { r: 2.5 }
+    print(c.measure())
+    print(c)
+    show(7)
+    show("ok")
+}

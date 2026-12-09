@@ -1,0 +1,306 @@
+//! `lx` 命令行入口：`check`（词法/语法/语义）与 `build`/`run`（生成 C99）。
+
+// M1 阶段 AST 的多数字段只被 dump 使用、部分仅为后续阶段预留。
+#![allow(dead_code)]
+
+mod ast;
+mod codegen;
+mod diagnostics;
+mod lexer;
+mod parser;
+mod sema;
+
+use std::process::ExitCode;
+
+const USAGE: &str = "\
+lx — Liuxing 编译器（流星）
+
+用法：
+  lx <子命令> [参数...]
+
+子命令：
+  check <文件.lx> [--dump-ast] [--syntax-only]
+        只做词法/语法/语义检查，不生成代码。
+        --dump-ast     额外打印 AST
+        --syntax-only  只跑词法+语法，跳过语义
+  build <文件.lx> [-o <可执行>] [--emit-c [<输出.c>]]
+        生成可执行文件，默认放在源文件同目录、与源文件同名（Windows 上补 .exe）
+        -o <名字>          指定可执行文件名或路径
+        --emit-c [<路径>]   只生成 C99 源码（默认 <同名>.c），不编译
+  run   <文件.lx>
+        生成 C99 → 调用 cc 编译到临时目录 → 运行 → 清理，透传程序退出码
+
+  --help, -h      显示本帮助
+  --version, -V   显示版本
+
+尚未实现（会以退出码 2 结束）：
+  fmt   源码格式化
+  test  运行测试
+  doc   生成文档
+  new   新建项目
+
+环境变量：
+  CC                 指定 C 编译器（默认 cc，macOS 上即 clang）
+  CARGO_TARGET_DIR   指定 Rust 构建产物目录（默认由 CARGO_HOME/config.toml 决定）
+  LX_BIN             指定现成的 lx 可执行文件（仅 lx.sh 用）
+  LX_PROFILE=release 用 release 构建（仅 lx.sh 用）
+
+退出码：
+  0  成功
+  1  编译/语义/代码生成错误
+  2  用法错误或子命令未实现
+  N  `lx run` 时被运行程序的退出码
+
+示例：
+  lx check examples/shape.lx --dump-ast
+  lx build examples/hello.lx                    # → examples/hello
+  lx build examples/hello.lx --emit-c --c /tmp/hello.c
+  lx run   examples/closures.lx
+";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(|s| s.as_str()) {
+        Some("--help" | "-h") | None => {
+            print!("{USAGE}");
+            ExitCode::SUCCESS
+        }
+        Some("--version" | "-V") => {
+            println!("lx {}", env!("CARGO_PKG_VERSION"));
+            ExitCode::SUCCESS
+        }
+        Some("check") => check(&args[1..]),
+        Some("build") => build(&args[1..], false),
+        Some("run") => build(&args[1..], true),
+        Some(other) => {
+            eprintln!("error: 未知命令 `{other}`\n\n{USAGE}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn check(args: &[String]) -> ExitCode {
+    let mut dump = false;
+    let mut syntax_only = false;
+    let mut file: Option<&String> = None;
+    for a in args {
+        match a.as_str() {
+            "--dump-ast" | "--dump" => dump = true,
+            "--syntax-only" => syntax_only = true,
+            other if other.starts_with('-') => {
+                eprintln!("error: 未知选项 `{other}`");
+                return ExitCode::from(2);
+            }
+            _ => file = Some(a),
+        }
+    }
+    let Some(path) = file else {
+        eprintln!("error: `check` 需要一个源文件路径");
+        return ExitCode::from(2);
+    };
+
+    let src = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: 无法读取 `{path}`: {e}");
+            return ExitCode::from(2);
+        }
+    };
+
+    let mut diags = Vec::new();
+    let tokens = lexer::lex(&src, &mut diags);
+    let program = parser::parse_program(&tokens, &mut diags);
+    // 语法有错就不再跑语义，避免级联噪声
+    if !syntax_only && diags.is_empty() {
+        let sema_diags = sema::check(&program);
+        diags.extend(sema_diags);
+    }
+
+    for d in &diags {
+        eprintln!("{}", diagnostics::render(path, &src, d));
+    }
+
+    if diags.is_empty() {
+        let stage = if syntax_only { "词法与语法" } else { "词法、语法与语义" };
+        println!("{}: {stage}检查通过（{} 个记号）", path, tokens.len());
+        if dump {
+            print!("{}", ast::dump_program(&program));
+        }
+        ExitCode::SUCCESS
+    } else {
+        eprintln!("\n{} 个错误", diags.len());
+        ExitCode::FAILURE
+    }
+}
+
+/// `build` / `run`：前端检查 → 生成 C → （run 时）调用 cc 编译并执行
+fn build(args: &[String], run: bool) -> ExitCode {
+    let mut out: Option<String> = None;      // -o：可执行文件名/路径
+    let mut c_out: Option<String> = None;    // --c：C 源码输出路径
+    let mut emit_c = false;                  // 只吐 C，不编译
+    let mut file: Option<&String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--emit-c" | "--emit" => emit_c = true,
+            "--c" => {
+                emit_c = true;
+                i += 1;
+                match args.get(i) {
+                    Some(p) => c_out = Some(p.clone()),
+                    None => {
+                        eprintln!("error: `--c` 需要一个输出路径");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "-o" | "--out" => {
+                i += 1;
+                match args.get(i) {
+                    Some(p) => out = Some(p.clone()),
+                    None => {
+                        eprintln!("error: `-o` 需要一个可执行文件名");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            other if other.starts_with('-') => {
+                eprintln!("error: 未知选项 `{other}`");
+                return ExitCode::from(2);
+            }
+            _ => file = Some(&args[i]),
+        }
+        i += 1;
+    }
+    let Some(path) = file else {
+        eprintln!("error: `{}` 需要一个源文件路径", if run { "run" } else { "build" });
+        return ExitCode::from(2);
+    };
+    if run && (emit_c || out.is_some()) {
+        eprintln!("error: `run` 不接受 `--c`/`--emit-c`/`-o`；要留产物请用 `lx build`");
+        return ExitCode::from(2);
+    }
+
+    let src = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: 无法读取 `{path}`: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let mut diags = Vec::new();
+    let tokens = lexer::lex(&src, &mut diags);
+    let program = parser::parse_program(&tokens, &mut diags);
+    if !diags.is_empty() {
+        for d in &diags {
+            eprintln!("{}", diagnostics::render(path, &src, d));
+        }
+        eprintln!("\n{} 个错误", diags.len());
+        return ExitCode::FAILURE;
+    }
+    diags.extend(sema::check(&program));
+    if !diags.is_empty() {
+        for d in &diags {
+            eprintln!("{}", diagnostics::render(path, &src, d));
+        }
+        eprintln!("\n{} 个错误，未生成代码", diags.len());
+        return ExitCode::FAILURE;
+    }
+
+    let (c_src, cg_diags) = codegen::generate(&program);
+    if !cg_diags.is_empty() {
+        for d in &cg_diags {
+            eprintln!("{}", diagnostics::render(path, &src, d));
+        }
+        eprintln!(
+            "\n{} 个代码生成错误（超出 M3.4 覆盖范围，见 README「代码生成覆盖范围」）",
+            cg_diags.len()
+        );
+        return ExitCode::FAILURE;
+    }
+
+    // 产物路径
+    let src_path = std::path::Path::new(path);
+    let stem = src_path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "out".to_string());
+    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
+
+    // 只生成 C：--emit-c / --c
+    if emit_c {
+        let c_path = c_out
+            .clone()
+            .unwrap_or_else(|| src_path.with_extension("c").to_string_lossy().to_string());
+        if let Err(e) = std::fs::write(&c_path, &c_src) {
+            eprintln!("error: 写入 `{c_path}` 失败: {e}");
+            return ExitCode::FAILURE;
+        }
+        println!("{path}: 已生成 C99 → {c_path}");
+        return ExitCode::SUCCESS;
+    }
+
+    // 编译成可执行：中间 C 一律放临时目录，源码树里不留垃圾
+    let c_path = std::env::temp_dir().join(format!("lx-{stem}-{}.c", std::process::id()));
+    if let Err(e) = std::fs::write(&c_path, &c_src) {
+        eprintln!("error: 写入临时文件 `{}` 失败: {e}", c_path.display());
+        return ExitCode::FAILURE;
+    }
+
+    let exe_path = if run {
+        std::env::temp_dir().join(format!("lx-{stem}-{}", std::process::id()))
+    } else {
+        match &out {
+            Some(p) => std::path::PathBuf::from(p),
+            None => {
+                let mut p = src_path.with_extension("");
+                if cfg!(windows) {
+                    p = p.with_extension("exe");
+                }
+                p
+            }
+        }
+    };
+
+    let status = std::process::Command::new(&cc)
+        .args(["-std=c99", "-O1", "-o"])
+        .arg(&exe_path)
+        .arg(&c_path)
+        .status();
+    match status {
+        Ok(s) if s.success() => {}
+        Ok(s) => {
+            eprintln!("error: `{cc}` 编译失败（退出码 {:?}）", s.code());
+            eprintln!("       中间 C 源码保留在 `{}`，可手动检查", c_path.display());
+            return ExitCode::FAILURE;
+        }
+        Err(e) => {
+            eprintln!("error: 无法执行 `{cc}`: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
+
+    if run {
+        // 运行 → 清理临时产物 → 透传退出码
+        let status = std::process::Command::new(&exe_path).status();
+        let _ = std::fs::remove_file(&exe_path);
+        let _ = std::fs::remove_file(&c_path);
+        match status {
+            Ok(s) => {
+                if s.success() {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::from(s.code().unwrap_or(1) as u8)
+                }
+            }
+            Err(e) => {
+                eprintln!("error: 运行生成的可执行文件失败: {e}");
+                ExitCode::FAILURE
+            }
+        }
+    } else {
+        let _ = std::fs::remove_file(&c_path);
+        println!("{path}: 已生成可执行文件 → {}", exe_path.display());
+        ExitCode::SUCCESS
+    }
+}

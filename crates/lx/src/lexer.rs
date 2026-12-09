@@ -1,0 +1,843 @@
+//! 词法分析（SPEC-CORE §2）。
+//!
+//! 约定：
+//! - `(` `[` 内部不产生 Newline 记号，其余位置换行都产生 Newline；
+//! - 语句分隔由 Newline 或 `;` 完成，二者等价；
+//! - `<<` / `>>` 不合并成单一记号：词法只产出单个 `<` / `>`，
+//!   由语法分析在表达式位置按相邻性合并，避免与泛型闭合冲突。
+
+use crate::diagnostics::{Diag, Span};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Tok {
+    Ident(String),
+    Int { raw: String, suffix: Option<String> },
+    Float(String),
+    Str(String),
+    Char(char),
+
+    // 关键字
+    Fn,
+    Let,
+    Mut,
+    Struct,
+    Enum,
+    Impl,
+    Trait,
+    Copy,
+    Mod,
+    Use,
+    Pub,
+    Const,
+    Defer,
+    Return,
+    If,
+    Else,
+    Match,
+    While,
+    Loop,
+    For,
+    In,
+    Break,
+    Continue,
+    True,
+    False,
+    SelfKw,
+    As,
+
+    // 保留字（SPEC §2.3）
+    Dyn,
+    Move,
+    Ref,
+    Where,
+    Async,
+    Await,
+    Unsafe,
+
+    // 分隔与标点
+    LParen,
+    RParen,
+    LBrace,
+    RBrace,
+    LBracket,
+    RBracket,
+    Comma,
+    Semi,
+    Colon,
+    ColonColon,
+    Dot,
+    DotDot,
+    DotDotEq,
+    FatArrow,
+
+    // 运算符
+    Eq,
+    EqEq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Percent,
+    Amp,
+    AmpAmp,
+    Pipe,
+    PipePipe,
+    Caret,
+    Bang,
+    Question,
+    PlusEq,
+    MinusEq,
+    StarEq,
+    SlashEq,
+
+    Underscore,
+    Newline,
+    Eof,
+}
+
+impl Tok {
+    pub fn describe(&self) -> String {
+        match self {
+            Tok::Ident(s) => format!("标识符 `{s}`"),
+            Tok::Int { raw, .. } => format!("整数 `{raw}`"),
+            Tok::Float(raw) => format!("浮点数 `{raw}`"),
+            Tok::Str(_) => "字符串字面量".to_string(),
+            Tok::Char(_) => "字符字面量".to_string(),
+            Tok::Newline => "换行".to_string(),
+            Tok::Eof => "文件结尾".to_string(),
+            other => format!("`{}`", other.text()),
+        }
+    }
+
+    /// 源码中的文本形式，供报错使用。
+    pub fn text(&self) -> &'static str {
+        use Tok::*;
+        match self {
+            Fn => "fn",
+            Let => "let",
+            Mut => "mut",
+            Struct => "struct",
+            Enum => "enum",
+            Impl => "impl",
+            Trait => "trait",
+            Copy => "copy",
+            Mod => "mod",
+            Use => "use",
+            Pub => "pub",
+            Const => "const",
+            Defer => "defer",
+            Return => "return",
+            If => "if",
+            Else => "else",
+            Match => "match",
+            While => "while",
+            Loop => "loop",
+            For => "for",
+            In => "in",
+            Break => "break",
+            Continue => "continue",
+            True => "true",
+            False => "false",
+            SelfKw => "self",
+            As => "as",
+            Dyn => "dyn",
+            Move => "move",
+            Ref => "ref",
+            Where => "where",
+            Async => "async",
+            Await => "await",
+            Unsafe => "unsafe",
+            LParen => "(",
+            RParen => ")",
+            LBrace => "{",
+            RBrace => "}",
+            LBracket => "[",
+            RBracket => "]",
+            Comma => ",",
+            Semi => ";",
+            Colon => ":",
+            ColonColon => "::",
+            Dot => ".",
+            DotDot => "..",
+            DotDotEq => "..=",
+            FatArrow => "=>",
+            Eq => "=",
+            EqEq => "==",
+            Ne => "!=",
+            Lt => "<",
+            Le => "<=",
+            Gt => ">",
+            Ge => ">=",
+            Plus => "+",
+            Minus => "-",
+            Star => "*",
+            Slash => "/",
+            Percent => "%",
+            Amp => "&",
+            AmpAmp => "&&",
+            Pipe => "|",
+            PipePipe => "||",
+            Caret => "^",
+            Bang => "!",
+            Question => "?",
+            PlusEq => "+=",
+            MinusEq => "-=",
+            StarEq => "*=",
+            SlashEq => "/=",
+            Underscore => "_",
+            Newline => "换行",
+            Eof => "文件结尾",
+            Ident(_) => "标识符",
+            Int { .. } => "整数",
+            Float(_) => "浮点数",
+            Str(_) => "字符串",
+            Char(_) => "字符",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Token {
+    pub tok: Tok,
+    pub span: Span,
+}
+
+fn keyword(s: &str) -> Option<Tok> {
+    Some(match s {
+        "fn" => Tok::Fn,
+        "let" => Tok::Let,
+        "mut" => Tok::Mut,
+        "struct" => Tok::Struct,
+        "enum" => Tok::Enum,
+        "impl" => Tok::Impl,
+        "trait" => Tok::Trait,
+        "copy" => Tok::Copy,
+        "mod" => Tok::Mod,
+        "use" => Tok::Use,
+        "pub" => Tok::Pub,
+        "const" => Tok::Const,
+        "defer" => Tok::Defer,
+        "return" => Tok::Return,
+        "if" => Tok::If,
+        "else" => Tok::Else,
+        "match" => Tok::Match,
+        "while" => Tok::While,
+        "loop" => Tok::Loop,
+        "for" => Tok::For,
+        "in" => Tok::In,
+        "break" => Tok::Break,
+        "continue" => Tok::Continue,
+        "true" => Tok::True,
+        "false" => Tok::False,
+        "self" => Tok::SelfKw,
+        "as" => Tok::As,
+        "dyn" => Tok::Dyn,
+        "move" => Tok::Move,
+        "ref" => Tok::Ref,
+        "where" => Tok::Where,
+        "async" => Tok::Async,
+        "await" => Tok::Await,
+        "unsafe" => Tok::Unsafe,
+        _ => return None,
+    })
+}
+
+const INT_SUFFIXES: &[&str] = &[
+    "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "isize", "usize",
+];
+const FLOAT_SUFFIXES: &[&str] = &["f32", "f64"];
+
+pub fn lex(src: &str, diags: &mut Vec<Diag>) -> Vec<Token> {
+    let mut lx = Lexer {
+        src,
+        pos: 0,
+        depth: 0,
+        tokens: Vec::new(),
+        diags,
+    };
+    lx.run();
+    lx.tokens
+}
+
+struct Lexer<'a, 'd> {
+    src: &'a str,
+    pos: usize,
+    depth: i32,
+    tokens: Vec<Token>,
+    diags: &'d mut Vec<Diag>,
+}
+
+impl Lexer<'_, '_> {
+    fn bytes(&self) -> &[u8] {
+        self.src.as_bytes()
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes().get(self.pos).copied()
+    }
+
+    fn peek_at(&self, n: usize) -> Option<u8> {
+        self.bytes().get(self.pos + n).copied()
+    }
+
+    fn bump(&mut self) -> Option<u8> {
+        let b = self.peek()?;
+        self.pos += 1;
+        Some(b)
+    }
+
+    fn add(&mut self, tok: Tok, start: usize) {
+        let span = Span::new(start, self.pos);
+        self.tokens.push(Token { tok, span });
+    }
+
+    fn run(&mut self) {
+        loop {
+            // 空白与注释
+            loop {
+                match self.peek() {
+                    Some(b' ' | b'\t' | b'\r') => {
+                        self.pos += 1;
+                    }
+                    Some(b'\n') => {
+                        let start = self.pos;
+                        self.pos += 1;
+                        if self.depth == 0 {
+                            self.add(Tok::Newline, start);
+                        }
+                    }
+                    Some(b'/') if self.peek_at(1) == Some(b'/') => {
+                        while let Some(b) = self.peek() {
+                            if b == b'\n' {
+                                break;
+                            }
+                            self.pos += 1;
+                        }
+                    }
+                    Some(b'/') if self.peek_at(1) == Some(b'*') => {
+                        self.block_comment();
+                    }
+                    _ => break,
+                }
+            }
+
+            let Some(b) = self.peek() else {
+                let span = Span::new(self.pos, self.pos);
+                self.tokens.push(Token { tok: Tok::Eof, span });
+                break;
+            };
+
+            let start = self.pos;
+            match b {
+                b'"' => self.string_lit(start),
+                b'\'' => self.char_lit(start),
+                b'0'..=b'9' => self.number(start),
+                b'a'..=b'z' | b'A'..=b'Z' | b'_' => self.ident(start),
+                _ => self.punct(start),
+            }
+        }
+    }
+
+    fn block_comment(&mut self) {
+        let start = self.pos;
+        self.pos += 2;
+        let mut level = 1;
+        while level > 0 {
+            match (self.peek(), self.peek_at(1)) {
+                (Some(b'/'), Some(b'*')) => {
+                    self.pos += 2;
+                    level += 1;
+                }
+                (Some(b'*'), Some(b'/')) => {
+                    self.pos += 2;
+                    level -= 1;
+                }
+                (Some(_), _) => {
+                    self.pos += 1;
+                }
+                (None, _) => {
+                    let span = Span::new(start, self.pos);
+                    self.diags.push(Diag::new("LX0002", "块注释没有闭合", span));
+                    return;
+                }
+            }
+        }
+    }
+
+    fn ident(&mut self, start: usize) {
+        while let Some(b) = self.peek() {
+            if b.is_ascii_alphanumeric() || b == b'_' {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+        let text = &self.src[start..self.pos];
+        let tok = if text == "_" {
+            Tok::Underscore
+        } else {
+            keyword(text).unwrap_or_else(|| Tok::Ident(text.to_string()))
+        };
+        self.add(tok, start);
+    }
+
+    fn number(&mut self, start: usize) {
+        let mut is_float = false;
+
+        if self.peek() == Some(b'0') {
+            match self.peek_at(1) {
+                Some(b'x' | b'X') => {
+                    self.pos += 2;
+                    self.digits(16);
+                    self.int_tail(start);
+                    return;
+                }
+                Some(b'o' | b'O') => {
+                    self.pos += 2;
+                    self.digits(8);
+                    self.int_tail(start);
+                    return;
+                }
+                Some(b'b' | b'B') => {
+                    self.pos += 2;
+                    self.digits(2);
+                    self.int_tail(start);
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        self.digits(10);
+
+        // 小数点：仅当后面紧跟数字，避免把 `1..3` 吃成浮点
+        if self.peek() == Some(b'.') && self.peek_at(1).is_some_and(|b| b.is_ascii_digit()) {
+            is_float = true;
+            self.pos += 1;
+            self.digits(10);
+        }
+
+        // 指数
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            let next = self.peek_at(1);
+            let next2 = self.peek_at(2);
+            let signed = matches!(next, Some(b'+' | b'-'));
+            let has_digit = if signed {
+                next2.is_some_and(|b| b.is_ascii_digit())
+            } else {
+                next.is_some_and(|b| b.is_ascii_digit())
+            };
+            if has_digit {
+                is_float = true;
+                self.pos += 1;
+                if signed {
+                    self.pos += 1;
+                }
+                self.digits(10);
+            }
+        }
+
+        let raw = self.src[start..self.pos].to_string();
+        let suffix = self.suffix();
+
+        if let Some(ref s) = suffix
+            && FLOAT_SUFFIXES.contains(&s.as_str())
+        {
+            is_float = true;
+        }
+
+        let tok = if is_float {
+            Tok::Float(raw)
+        } else {
+            Tok::Int { raw, suffix }
+        };
+        self.add(tok, start);
+    }
+
+    fn int_tail(&mut self, start: usize) {
+        let raw = self.src[start..self.pos].to_string();
+        let suffix = self.suffix();
+        self.add(Tok::Int { raw, suffix }, start);
+    }
+
+    fn suffix(&mut self) -> Option<String> {
+        let sstart = self.pos;
+        while let Some(b) = self.peek() {
+            if b.is_ascii_alphanumeric() || b == b'_' {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+        if sstart == self.pos {
+            return None;
+        }
+        let s = self.src[sstart..self.pos].to_string();
+        if !INT_SUFFIXES.contains(&s.as_str()) && !FLOAT_SUFFIXES.contains(&s.as_str()) {
+            let span = Span::new(sstart, self.pos);
+            self.diags.push(Diag::new(
+                "LX0001",
+                format!("未知的字面量后缀 `{s}`"),
+                span,
+            ));
+        }
+        Some(s)
+    }
+
+    fn digits(&mut self, radix: u32) {
+        while let Some(b) = self.peek() {
+            let ok = match radix {
+                2 => (b'0'..=b'1').contains(&b),
+                8 => (b'0'..=b'7').contains(&b),
+                16 => b.is_ascii_hexdigit(),
+                _ => b.is_ascii_digit(),
+            };
+            if ok || b == b'_' {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn string_lit(&mut self, start: usize) {
+        self.pos += 1;
+        let mut value = String::new();
+        let mut closed = false;
+        while let Some(b) = self.peek() {
+            match b {
+                b'"' => {
+                    self.pos += 1;
+                    closed = true;
+                    break;
+                }
+                b'\\' => {
+                    self.pos += 1;
+                    match self.escape() {
+                        Some(c) => value.push(c),
+                        None => break,
+                    }
+                }
+                b'\n' => break,
+                _ => {
+                    let (c, len) = self.next_char();
+                    value.push(c);
+                    self.pos += len;
+                }
+            }
+        }
+        if !closed {
+            let span = Span::new(start, self.pos);
+            self.diags
+                .push(Diag::new("LX0003", "字符串字面量没有闭合", span));
+        }
+        self.add(Tok::Str(value), start);
+    }
+
+    fn char_lit(&mut self, start: usize) {
+        self.pos += 1;
+        let mut value: Option<char> = None;
+        let mut closed = false;
+        loop {
+            let Some(b) = self.peek() else { break };
+            match b {
+                b'\'' => {
+                    self.pos += 1;
+                    closed = true;
+                    break;
+                }
+                b'\\' => {
+                    self.pos += 1;
+                    match self.escape() {
+                        Some(c) if value.is_none() => value = Some(c),
+                        _ => {
+                            value = None;
+                            break;
+                        }
+                    }
+                }
+                b'\n' => break,
+                _ => {
+                    let (c, len) = self.next_char();
+                    if value.is_some() {
+                        value = None;
+                        break;
+                    }
+                    value = Some(c);
+                    self.pos += len;
+                }
+            }
+        }
+        let span = Span::new(start, self.pos);
+        match value {
+            Some(c) if closed => self.add(Tok::Char(c), start),
+            _ => {
+                self.diags
+                    .push(Diag::new("LX0004", "字符字面量不合法", span));
+                let end = self.pos;
+                self.tokens.push(Token {
+                    tok: Tok::Char('\0'),
+                    span: Span::new(start, end),
+                });
+            }
+        }
+    }
+
+    fn escape(&mut self) -> Option<char> {
+        let b = self.bump()?;
+        let c = match b {
+            b'n' => '\n',
+            b'r' => '\r',
+            b't' => '\t',
+            b'\\' => '\\',
+            b'"' => '"',
+            b'\'' => '\'',
+            b'0' => '\0',
+            b'u' => {
+                if self.bump() != Some(b'{') {
+                    let span = Span::new(self.pos, self.pos);
+                    self.diags
+                        .push(Diag::new("LX0005", "`\\u` 后应为 `{十六进制}`", span));
+                    return None;
+                }
+                let mut hex = String::new();
+                while let Some(b) = self.peek() {
+                    if b == b'}' {
+                        self.pos += 1;
+                        break;
+                    }
+                    hex.push(b as char);
+                    self.pos += 1;
+                }
+                match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+                    Some(c) => c,
+                    None => {
+                        let span = Span::new(self.pos, self.pos);
+                        self.diags.push(Diag::new(
+                            "LX0005",
+                            format!("无效的 Unicode 转义 `\\u{{{hex}}}`"),
+                            span,
+                        ));
+                        return None;
+                    }
+                }
+            }
+            other => {
+                let span = Span::new(self.pos - 1, self.pos);
+                self.diags.push(Diag::new(
+                    "LX0005",
+                    format!("未知的转义 `\\{}`", other as char),
+                    span,
+                ));
+                return None;
+            }
+        };
+        Some(c)
+    }
+
+    fn next_char(&self) -> (char, usize) {
+        let rest = &self.src[self.pos..];
+        let c = rest.chars().next().unwrap_or('\0');
+        (c, c.len_utf8())
+    }
+
+    fn punct(&mut self, start: usize) {
+        let b = self.bump().expect("punct 至少一个字节");
+        let n = self.peek();
+        let tok = match b {
+            b'(' => {
+                self.depth += 1;
+                Tok::LParen
+            }
+            b')' => {
+                self.depth = (self.depth - 1).max(0);
+                Tok::RParen
+            }
+            b'[' => {
+                self.depth += 1;
+                Tok::LBracket
+            }
+            b']' => {
+                self.depth = (self.depth - 1).max(0);
+                Tok::RBracket
+            }
+            b'{' => Tok::LBrace,
+            b'}' => Tok::RBrace,
+            b',' => Tok::Comma,
+            b';' => Tok::Semi,
+            b':' => {
+                if n == Some(b':') {
+                    self.pos += 1;
+                    Tok::ColonColon
+                } else {
+                    Tok::Colon
+                }
+            }
+            b'.' => {
+                if n == Some(b'.') && self.peek_at(1) == Some(b'=') {
+                    self.pos += 2;
+                    Tok::DotDotEq
+                } else if n == Some(b'.') {
+                    self.pos += 1;
+                    Tok::DotDot
+                } else {
+                    Tok::Dot
+                }
+            }
+            b'=' => match n {
+                Some(b'=') => {
+                    self.pos += 1;
+                    Tok::EqEq
+                }
+                Some(b'>') => {
+                    self.pos += 1;
+                    Tok::FatArrow
+                }
+                _ => Tok::Eq,
+            },
+            b'!' => {
+                if n == Some(b'=') {
+                    self.pos += 1;
+                    Tok::Ne
+                } else {
+                    Tok::Bang
+                }
+            }
+            b'<' => {
+                if n == Some(b'=') {
+                    self.pos += 1;
+                    Tok::Le
+                } else {
+                    Tok::Lt
+                }
+            }
+            b'>' => {
+                if n == Some(b'=') {
+                    self.pos += 1;
+                    Tok::Ge
+                } else {
+                    Tok::Gt
+                }
+            }
+            b'+' => {
+                if n == Some(b'=') {
+                    self.pos += 1;
+                    Tok::PlusEq
+                } else {
+                    Tok::Plus
+                }
+            }
+            b'-' => {
+                if n == Some(b'=') {
+                    self.pos += 1;
+                    Tok::MinusEq
+                } else {
+                    Tok::Minus
+                }
+            }
+            b'*' => {
+                if n == Some(b'=') {
+                    self.pos += 1;
+                    Tok::StarEq
+                } else {
+                    Tok::Star
+                }
+            }
+            b'/' => {
+                if n == Some(b'=') {
+                    self.pos += 1;
+                    Tok::SlashEq
+                } else {
+                    Tok::Slash
+                }
+            }
+            b'%' => Tok::Percent,
+            b'&' => {
+                if n == Some(b'&') {
+                    self.pos += 1;
+                    Tok::AmpAmp
+                } else {
+                    Tok::Amp
+                }
+            }
+            b'|' => {
+                if n == Some(b'|') {
+                    self.pos += 1;
+                    Tok::PipePipe
+                } else {
+                    Tok::Pipe
+                }
+            }
+            b'^' => Tok::Caret,
+            b'?' => Tok::Question,
+            other => {
+                let span = Span::new(start, self.pos);
+                self.diags.push(Diag::new(
+                    "LX0006",
+                    format!("无法识别的字符 `{}`", other as char),
+                    span,
+                ));
+                return;
+            }
+        };
+        self.add(tok, start);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lex_all(src: &str) -> (Vec<Token>, Vec<Diag>) {
+        let mut d = Vec::new();
+        let toks = lex(src, &mut d);
+        (toks, d)
+    }
+
+    #[test]
+    fn lexes_keywords_and_ops() {
+        let (toks, diags) = lex_all("fn main() { let mut x = 1 }\n");
+        assert!(diags.is_empty());
+        assert!(toks.iter().any(|t| t.tok == Tok::Fn));
+        assert!(toks.iter().any(|t| t.tok == Tok::Mut));
+        assert!(toks.iter().any(|t| t.tok == Tok::Newline));
+        assert_eq!(toks.last().unwrap().tok, Tok::Eof);
+    }
+
+    #[test]
+    fn suppresses_newline_inside_parens() {
+        let (toks, _) = lex_all("f(\n1,\n2\n)\n");
+        let newlines = toks.iter().filter(|t| t.tok == Tok::Newline).count();
+        assert_eq!(newlines, 1, "只有参数表之后那一个换行");
+    }
+
+    #[test]
+    fn lexes_numbers() {
+        let (toks, diags) = lex_all("0xFF 1_000 42i64 1.5 1e9 1..3 1.5f32");
+        assert!(diags.is_empty(), "{diags:?}");
+        assert!(matches!(toks[0].tok, Tok::Int { ref raw, .. } if raw == "0xFF"));
+        assert!(toks.iter().any(|t| t.tok == Tok::DotDot));
+    }
+
+    #[test]
+    fn lexes_escaped_string() {
+        let (toks, diags) = lex_all(r#""a\nb\u{1F600}""#);
+        assert!(diags.is_empty());
+        match &toks[0].tok {
+            Tok::Str(s) => assert_eq!(s, "a\nb😀"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn reports_unterminated_string() {
+        let (_, diags) = lex_all("\"abc");
+        assert_eq!(diags.len(), 1);
+        assert_eq!(diags[0].code, "LX0003");
+    }
+}

@@ -1,0 +1,45 @@
+struct Point {
+    x: f64,
+    y: f64
+}
+
+enum Shape {
+    Circle(Point, f64),
+    Rect(Point, Point),
+}
+
+fn dist(a: &Point, b: &Point): f64 {
+    let dx = a.x - b.x
+    let dy = a.y - b.y
+    dx * dx + dy * dy
+}
+
+impl Shape {
+    fn area(&self): f64 {
+        match self {
+            Shape::Circle(_, r) => 3.14159 * r * r,
+            Shape::Rect(a, b) => dist(&a, &b),
+        }
+    }
+}
+
+fn main() {
+    let shapes = [
+        Shape::Circle(Point { x: 0.0, y: 0.0 }, 2.0),
+        Shape::Rect(Point { x: 0.0, y: 0.0 }, Point { x: 3.0, y: 4.0 }),
+    ]
+
+    let mut total = 0.0
+    let mut i = 0
+    while i < 2 {
+        total += shapes[i].area()
+        i += 1
+    }
+
+    for _ in 0..2 {
+        print("shape")
+    }
+
+    let squared = (x: f64) => x * x
+    print("done")
+}

@@ -1,0 +1,1538 @@
+//! 递归下降语法分析（SPEC-CORE §3）。
+//!
+//! 换行规则：Newline 只在 `(` `[` 之外产生；表达式在遇到 Newline 时自然结束
+//! （二元运算符必须与左操作数同一行），块内语句由 Newline 或 `;` 分隔。
+
+use crate::ast::*;
+use crate::diagnostics::{Diag, Span};
+use crate::lexer::{Tok, Token};
+
+pub fn parse_program(toks: &[Token], diags: &mut Vec<Diag>) -> Program {
+    let mut p = Parser {
+        toks,
+        pos: 0,
+        diags,
+        allow_struct: true,
+    };
+    p.program()
+}
+
+struct Parser<'t, 'd> {
+    toks: &'t [Token],
+    pos: usize,
+    diags: &'d mut Vec<Diag>,
+    allow_struct: bool,
+}
+
+struct PErr {
+    span: Span,
+}
+
+type PResult<T> = Result<T, PErr>;
+
+impl Parser<'_, '_> {
+    // ---- 基元 ------------------------------------------------------------
+
+    fn tok(&self) -> &Tok {
+        &self.toks[self.pos.min(self.toks.len() - 1)].tok
+    }
+
+    fn tok_at(&self, n: usize) -> &Tok {
+        let i = (self.pos + n).min(self.toks.len() - 1);
+        &self.toks[i].tok
+    }
+
+    fn span(&self) -> Span {
+        self.toks[self.pos.min(self.toks.len() - 1)].span
+    }
+
+    /// 上一个已消费记号的 span。
+    fn prev_span(&self) -> Span {
+        let i = self.pos.saturating_sub(1);
+        self.toks.get(i).map(|t| t.span).unwrap_or_default()
+    }
+
+    /// 以“起点 span 到上一个已消费记号”覆盖整个表达式节点。
+    fn node(&self, kind: ExprKind, start: Span) -> Expr {
+        Expr::new(kind, start.merge(self.prev_span()))
+    }
+
+    fn bin(&self, op: BinOp, lhs: Expr, rhs: Expr) -> Expr {
+        let span = lhs.span.merge(rhs.span);
+        Expr::new(
+            ExprKind::Binary {
+                op,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            },
+            span,
+        )
+    }
+
+    fn bump(&mut self) -> Token {
+        let t = self.toks[self.pos.min(self.toks.len() - 1)].clone();
+        if self.pos < self.toks.len() - 1 {
+            self.pos += 1;
+        }
+        t
+    }
+
+    fn at(&self, t: &Tok) -> bool {
+        self.tok() == t
+    }
+
+    fn eat(&mut self, t: &Tok) -> bool {
+        if self.at(t) {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn ident(&mut self, what: &str) -> PResult<String> {
+        if let Tok::Ident(name) = self.tok().clone() {
+            self.bump();
+            Ok(name)
+        } else {
+            self.error("LX1001", format!("期望{what}"))
+        }
+
+    }
+
+    fn error<T>(&mut self, code: &'static str, msg: impl Into<String>) -> PResult<T> {
+        let span = self.span();
+        let msg = msg.into();
+        self.diags.push(Diag::new(code, msg, span));
+        Err(PErr { span })
+    }
+
+    fn expect(&mut self, t: Tok, what: &str) -> PResult<Token> {
+        if self.at(&t) {
+            Ok(self.bump())
+        } else {
+            let got = self.tok().describe();
+            self.error("LX1002", format!("期望{what}，实际是{got}"))
+        }
+    }
+
+    fn separators(&mut self) {
+        while matches!(self.tok(), Tok::Newline | Tok::Semi) {
+            self.bump();
+        }
+    }
+
+    fn at_item_start(&self) -> bool {
+        matches!(
+            self.tok(),
+            Tok::Pub
+                | Tok::Copy
+                | Tok::Fn
+                | Tok::Struct
+                | Tok::Enum
+                | Tok::Trait
+                | Tok::Impl
+                | Tok::Mod
+                | Tok::Use
+                | Tok::Const
+                | Tok::Let
+        )
+    }
+
+    // ---- 程序与项 --------------------------------------------------------
+
+    fn program(&mut self) -> Program {
+        let mut items = Vec::new();
+        loop {
+            self.separators();
+            if matches!(self.tok(), Tok::Eof) {
+                break;
+            }
+            let before = self.pos;
+            match self.item() {
+                Ok(item) => items.push(item),
+                Err(_) => {
+                    self.recover_item();
+                    if self.pos == before {
+                        self.pos += 1;
+                    }
+                }
+            }
+        }
+        Program { items }
+    }
+
+    fn recover_item(&mut self) {
+        if matches!(self.tok(), Tok::Eof) {
+            return;
+        }
+        self.pos += 1;
+        while !self.at_item_start() && !matches!(self.tok(), Tok::Eof) {
+            self.pos += 1;
+        }
+    }
+    fn item(&mut self) -> PResult<Item> {
+        let mut is_pub = false;
+        if self.eat(&Tok::Pub) {
+            is_pub = true;
+        }
+        let is_copy = self.eat(&Tok::Copy);
+        match self.tok().clone() {
+            Tok::Fn => Ok(Item::Fn(self.fn_decl(is_pub)?)),
+            Tok::Struct => self.struct_decl(is_pub, is_copy),
+            Tok::Enum => self.enum_decl(is_pub, is_copy),
+            Tok::Trait => self.trait_decl(is_pub),
+            Tok::Impl => self.impl_block(),
+            Tok::Mod => self.mod_decl(),
+            Tok::Use => self.use_decl(),
+            Tok::Const => self.const_decl(is_pub),
+            Tok::Let => {
+                let g = self.global_let(is_pub)?;
+                Ok(Item::GlobalLet(g))
+            }
+            other => {
+                let d = other.describe();
+                self.error("LX1003", format!("这里需要一个顶层项，实际是{d}"))
+            }
+        }
+    }
+
+    fn generics(&mut self) -> PResult<Vec<GenericParam>> {
+        let mut out = Vec::new();
+        if !self.eat(&Tok::Lt) {
+            return Ok(out);
+        }
+        loop {
+            if self.eat(&Tok::Gt) {
+                break;
+            }
+            let name = self.ident("泛型参数名")?;
+            let mut bounds = Vec::new();
+            if self.eat(&Tok::Colon) {
+                bounds.push(self.path()?);
+                while self.eat(&Tok::Plus) {
+                    bounds.push(self.path()?);
+                }
+            }
+            out.push(GenericParam { name, bounds });
+            if self.eat(&Tok::Comma) {
+                continue;
+            }
+            self.expect(Tok::Gt, "`>`")?;
+            break;
+        }
+        Ok(out)
+    }
+
+    fn fn_decl(&mut self, is_pub: bool) -> PResult<FnDecl> {
+        let span = self.span();
+        self.expect(Tok::Fn, "`fn`")?;
+        let name = self.ident("函数名")?;
+        let generics = self.generics()?;
+        let params = self.params()?;
+        let ret = if self.eat(&Tok::Colon) {
+            Some(self.ty()?)
+        } else {
+            None
+        };
+        self.separators();
+        let body = self.block()?;
+        Ok(FnDecl {
+            span,
+            is_pub,
+            name,
+            generics,
+            params,
+            ret,
+            body,
+        })
+    }
+
+    fn params(&mut self) -> PResult<Vec<Param>> {
+        self.expect(Tok::LParen, "`(`")?;
+        let mut out = Vec::new();
+        loop {
+            if self.eat(&Tok::RParen) {
+                break;
+            }
+            out.push(self.param()?);
+            if self.eat(&Tok::Comma) {
+                continue;
+            }
+            self.expect(Tok::RParen, "`)`")?;
+            break;
+        }
+        Ok(out)
+    }
+
+    fn param(&mut self) -> PResult<Param> {
+        // self / &self / &mut self
+        if self.at(&Tok::SelfKw) {
+            self.bump();
+            return Ok(Param {
+                name: None,
+                self_kind: Some(SelfKind::Value),
+                is_mut: false,
+                ty: None,
+            });
+        }
+        if self.at(&Tok::Amp) {
+            if matches!(self.tok_at(1), Tok::SelfKw) {
+                self.bump();
+                self.bump();
+                return Ok(Param {
+                    name: None,
+                    self_kind: Some(SelfKind::Ref),
+                    is_mut: false,
+                    ty: None,
+                });
+            }
+            if matches!(self.tok_at(1), Tok::Mut) && matches!(self.tok_at(2), Tok::SelfKw) {
+                self.pos += 3;
+                return Ok(Param {
+                    name: None,
+                    self_kind: Some(SelfKind::RefMut),
+                    is_mut: false,
+                    ty: None,
+                });
+            }
+        }
+        let is_mut = self.eat(&Tok::Mut);
+        let name = self.ident("参数名")?;
+        let ty = if self.eat(&Tok::Colon) {
+            Some(self.ty()?)
+        } else {
+            None
+        };
+        Ok(Param {
+            name: Some(name),
+            self_kind: None,
+            is_mut,
+            ty,
+        })
+    }
+
+    fn struct_decl(&mut self, is_pub: bool, is_copy: bool) -> PResult<Item> {
+        let span = self.span();
+        self.expect(Tok::Struct, "`struct`")?;
+        let name = self.ident("结构体名")?;
+        let generics = self.generics()?;
+        self.separators();
+        let fields = if self.eat(&Tok::LBrace) {
+            let mut fs = Vec::new();
+            loop {
+                self.separators();
+                if self.eat(&Tok::RBrace) {
+                    break;
+                }
+                fs.push(self.field_decl()?);
+                if self.eat(&Tok::Comma) {
+                    continue;
+                }
+                self.separators();
+                self.expect(Tok::RBrace, "`}`")?;
+                break;
+            }
+            fs
+        } else {
+            self.expect(Tok::LParen, "`{` 或 `(`")?;
+            let mut fs = Vec::new();
+            loop {
+                if self.eat(&Tok::RParen) {
+                    break;
+                }
+                let ty = self.ty()?;
+                fs.push(FieldDecl {
+                    is_pub: false,
+                    name: fs.len().to_string(),
+                    ty,
+                });
+                if self.eat(&Tok::Comma) {
+                    continue;
+                }
+                self.expect(Tok::RParen, "`)`")?;
+                break;
+            }
+            fs
+        };
+        Ok(Item::Struct(StructDecl {
+            span,
+            is_pub,
+            is_copy,
+            name,
+            generics,
+            fields,
+        }))
+    }
+
+    fn field_decl(&mut self) -> PResult<FieldDecl> {
+        let is_pub = self.eat(&Tok::Pub);
+        let name = self.ident("字段名")?;
+        self.expect(Tok::Colon, "`:`")?;
+        let ty = self.ty()?;
+        Ok(FieldDecl { is_pub, name, ty })
+    }
+
+    fn enum_decl(&mut self, is_pub: bool, is_copy: bool) -> PResult<Item> {
+        let span = self.span();
+        self.expect(Tok::Enum, "`enum`")?;
+        let name = self.ident("枚举名")?;
+        let generics = self.generics()?;
+        self.separators();
+        self.expect(Tok::LBrace, "`{`")?;
+        let mut variants = Vec::new();
+        loop {
+            self.separators();
+            if self.eat(&Tok::RBrace) {
+                break;
+            }
+            let vname = self.ident("变体名")?;
+            let fields = if self.eat(&Tok::LParen) {
+                let mut ts = Vec::new();
+                loop {
+                    if self.eat(&Tok::RParen) {
+                        break;
+                    }
+                    ts.push(self.ty()?);
+                    if self.eat(&Tok::Comma) {
+                        continue;
+                    }
+                    self.expect(Tok::RParen, "`)`")?;
+                    break;
+                }
+                VariantFields::Tuple(ts)
+            } else if self.eat(&Tok::LBrace) {
+                let mut fs = Vec::new();
+                loop {
+                    self.separators();
+                    if self.eat(&Tok::RBrace) {
+                        break;
+                    }
+                    fs.push(self.field_decl()?);
+                    if self.eat(&Tok::Comma) {
+                        continue;
+                    }
+                    self.separators();
+                    self.expect(Tok::RBrace, "`}`")?;
+                    break;
+                }
+                VariantFields::Struct(fs)
+            } else {
+                VariantFields::Unit
+            };
+            variants.push(VariantDecl { name: vname, fields });
+            if self.eat(&Tok::Comma) {
+                continue;
+            }
+            self.separators();
+            self.expect(Tok::RBrace, "`}`")?;
+            break;
+        }
+        Ok(Item::Enum(EnumDecl {
+            span,
+            is_pub,
+            is_copy,
+            name,
+            generics,
+            variants,
+        }))
+    }
+
+    fn trait_decl(&mut self, is_pub: bool) -> PResult<Item> {
+        self.expect(Tok::Trait, "`trait`")?;
+        let name = self.ident("trait 名")?;
+        self.separators();
+        self.expect(Tok::LBrace, "`{`")?;
+        let mut methods = Vec::new();
+        loop {
+            self.separators();
+            if self.eat(&Tok::RBrace) {
+                break;
+            }
+            self.expect(Tok::Fn, "`fn`")?;
+            let mname = self.ident("方法名")?;
+            let params = self.params()?;
+            let ret = if self.eat(&Tok::Colon) {
+                Some(self.ty()?)
+            } else {
+                None
+            };
+            methods.push(FnSig {
+                name: mname,
+                params,
+                ret,
+            });
+        }
+        Ok(Item::Trait(TraitDecl {
+            is_pub,
+            name,
+            methods,
+        }))
+    }
+
+    fn impl_block(&mut self) -> PResult<Item> {
+        self.expect(Tok::Impl, "`impl`")?;
+        // 两种写法：`impl Type { .. }` 与 `impl Trait for Type { .. }`
+        let first = self.ty()?;
+        let (target, trait_path) = if self.eat(&Tok::For) {
+            let trait_path = match first {
+                Type::Path { path, args } if args.is_empty() => Some(path),
+                _ => {
+                    self.diags.push(Diag::new(
+                        "LX1011",
+                        "`impl Trait for Type` 里 `for` 前面必须是 trait 名",
+                        self.prev_span(),
+                    ));
+                    None
+                }
+            };
+            (self.ty()?, trait_path)
+        } else {
+            (first, None)
+        };
+        self.separators();
+        self.expect(Tok::LBrace, "`{`")?;
+        let mut methods = Vec::new();
+        loop {
+            self.separators();
+            if self.eat(&Tok::RBrace) {
+                break;
+            }
+            methods.push(self.fn_decl(false)?);
+        }
+        Ok(Item::Impl(ImplBlock {
+            target,
+            trait_path,
+            methods,
+        }))
+    }
+
+    fn mod_decl(&mut self) -> PResult<Item> {
+        self.expect(Tok::Mod, "`mod`")?;
+        let name = self.ident("模块名")?;
+        self.separators();
+        let items = if self.eat(&Tok::Semi) {
+            None
+        } else {
+            self.expect(Tok::LBrace, "`{` 或 `;`")?;
+            let mut items = Vec::new();
+            loop {
+                self.separators();
+                if self.eat(&Tok::RBrace) {
+                    break;
+                }
+                let before = self.pos;
+                match self.item() {
+                    Ok(i) => items.push(i),
+                    Err(_) => {
+                        self.recover_item();
+                        if self.pos == before {
+                            self.pos += 1;
+                        }
+                    }
+                }
+            }
+            Some(items)
+        };
+        Ok(Item::Mod(ModDecl { name, items }))
+    }
+
+    fn use_decl(&mut self) -> PResult<Item> {
+        self.expect(Tok::Use, "`use`")?;
+        let path = self.path()?;
+        let alias = if self.eat(&Tok::As) {
+            Some(self.ident("别名")?)
+        } else {
+            None
+        };
+        self.eat(&Tok::Semi);
+        Ok(Item::Use(UseDecl { path, alias }))
+    }
+
+    fn const_decl(&mut self, is_pub: bool) -> PResult<Item> {
+        self.expect(Tok::Const, "`const`")?;
+        let name = self.ident("常量名")?;
+        self.expect(Tok::Colon, "`:`")?;
+        let ty = self.ty()?;
+        self.expect(Tok::Eq, "`=`")?;
+        let value = self.expr()?;
+        self.eat(&Tok::Semi);
+        Ok(Item::Const(ConstDecl {
+            is_pub,
+            name,
+            ty,
+            value,
+        }))
+    }
+
+    fn global_let(&mut self, is_pub: bool) -> PResult<GlobalLet> {
+        self.expect(Tok::Let, "`let`")?;
+        let is_mut = self.eat(&Tok::Mut);
+        let name = self.ident("变量名")?;
+        let ty = if self.eat(&Tok::Colon) {
+            Some(self.ty()?)
+        } else {
+            None
+        };
+        self.expect(Tok::Eq, "`=`")?;
+        let value = self.expr()?;
+        self.eat(&Tok::Semi);
+        Ok(GlobalLet {
+            is_pub,
+            is_mut,
+            name,
+            ty,
+            value,
+        })
+    }
+
+    // ---- 语句 ------------------------------------------------------------
+
+    fn block(&mut self) -> PResult<Block> {
+        self.expect(Tok::LBrace, "`{`")?;
+        let mut stmts = Vec::new();
+        loop {
+            self.separators();
+            if self.eat(&Tok::RBrace) {
+                break;
+            }
+            if matches!(self.tok(), Tok::Eof) {
+                return self.error("LX1004", "块没有闭合，缺少 `}`");
+            }
+            let before = self.pos;
+            match self.stmt() {
+                Ok(s) => stmts.push(s),
+                Err(_) => {
+                    self.recover_stmt();
+                    if self.pos == before {
+                        self.pos += 1;
+                    }
+                }
+            }
+        }
+        Ok(Block { stmts })
+    }
+
+    fn recover_stmt(&mut self) {
+        if matches!(self.tok(), Tok::Eof | Tok::RBrace) {
+            return;
+        }
+        self.pos += 1;
+        while !matches!(
+            self.tok(),
+            Tok::Newline | Tok::Semi | Tok::RBrace | Tok::Eof
+        ) {
+            self.pos += 1;
+        }
+    }
+
+    fn stmt(&mut self) -> PResult<Stmt> {
+        let span = self.span();
+        let kind = self.stmt_kind()?;
+        Ok(Stmt { kind, span })
+    }
+
+    fn stmt_kind(&mut self) -> PResult<StmtKind> {
+        match self.tok().clone() {
+            Tok::Let => self.let_stmt(),
+            Tok::Defer => {
+                self.bump();
+                let e = self.expr()?;
+                Ok(StmtKind::Defer(e))
+            }
+            Tok::Return => {
+                self.bump();
+                let e = if matches!(self.tok(), Tok::Newline | Tok::Semi | Tok::RBrace | Tok::Eof)
+                {
+                    None
+                } else {
+                    Some(self.expr()?)
+                };
+                Ok(StmtKind::Return(e))
+            }
+            Tok::Break => {
+                self.bump();
+                Ok(StmtKind::Break)
+            }
+            Tok::Continue => {
+                self.bump();
+                Ok(StmtKind::Continue)
+            }
+            Tok::While => {
+                self.bump();
+                let cond = self.cond_expr()?;
+                self.separators();
+                let body = self.block()?;
+                Ok(StmtKind::While { cond, body })
+            }
+            Tok::Loop => {
+                self.bump();
+                self.separators();
+                let body = self.block()?;
+                Ok(StmtKind::Loop(body))
+            }
+            Tok::For => {
+                self.bump();
+                let pat = self.pat()?;
+                self.expect(Tok::In, "`in`")?;
+                let iter = self.cond_expr()?;
+                self.separators();
+                let body = self.block()?;
+                Ok(StmtKind::For { pat, iter, body })
+            }
+            _ => self.expr_or_assign(),
+        }
+    }
+
+    fn let_stmt(&mut self) -> PResult<StmtKind> {
+        self.expect(Tok::Let, "`let`")?;
+        let is_mut = self.eat(&Tok::Mut);
+        let pat = self.pat()?;
+        let ty = if self.eat(&Tok::Colon) {
+            Some(self.ty()?)
+        } else {
+            None
+        };
+        self.expect(Tok::Eq, "`=`")?;
+        let init = self.expr()?;
+        self.eat(&Tok::Semi);
+        Ok(StmtKind::Let {
+            pat,
+            ty,
+            init,
+            is_mut,
+        })
+    }
+
+    fn expr_or_assign(&mut self) -> PResult<StmtKind> {
+        let place = self.expr()?;
+        let op = match self.tok() {
+            Tok::Eq => Some(AssignOp::Assign),
+            Tok::PlusEq => Some(AssignOp::Add),
+            Tok::MinusEq => Some(AssignOp::Sub),
+            Tok::StarEq => Some(AssignOp::Mul),
+            Tok::SlashEq => Some(AssignOp::Div),
+            _ => None,
+        };
+        match op {
+            Some(op) => {
+                let span = self.span();
+                if !is_place(&place) {
+                    self.diags.push(Diag::new(
+                        "LX1005",
+                        "赋值号左边必须是变量、字段、下标或解引用",
+                        span,
+                    ));
+                }
+                self.bump();
+                let value = self.expr()?;
+                Ok(StmtKind::Assign { place, op, value })
+            }
+            None => {
+                let semi = self.eat(&Tok::Semi);
+                Ok(StmtKind::Expr { expr: place, semi })
+            }
+        }
+    }
+
+    // ---- 类型 ------------------------------------------------------------
+
+    fn ty(&mut self) -> PResult<Type> {
+        match self.tok().clone() {
+            Tok::Amp => {
+                self.bump();
+                let mutable = self.eat(&Tok::Mut);
+                let inner = self.ty()?;
+                Ok(Type::Ref {
+                    mutable,
+                    inner: Box::new(inner),
+                })
+            }
+            Tok::LBracket => {
+                self.bump();
+                let elem = self.ty()?;
+                if self.eat(&Tok::Semi) {
+                    let len = self.expr()?;
+                    self.expect(Tok::RBracket, "`]`")?;
+                    Ok(Type::Array {
+                        elem: Box::new(elem),
+                        len: Box::new(len),
+                    })
+                } else {
+                    self.expect(Tok::RBracket, "`]`")?;
+                    Ok(Type::Slice(Box::new(elem)))
+                }
+            }
+            Tok::LParen => {
+                self.bump();
+                if self.eat(&Tok::RParen) {
+                    return Ok(Type::Tuple(Vec::new()));
+                }
+                let first = self.ty()?;
+                if self.eat(&Tok::Comma) {
+                    let mut items = vec![first];
+                    loop {
+                        if self.eat(&Tok::RParen) {
+                            break;
+                        }
+                        items.push(self.ty()?);
+                        if self.eat(&Tok::Comma) {
+                            continue;
+                        }
+                        self.expect(Tok::RParen, "`)`")?;
+                        break;
+                    }
+                    Ok(Type::Tuple(items))
+                } else {
+                    self.expect(Tok::RParen, "`)`")?;
+                    Ok(first)
+                }
+            }
+            Tok::Fn => {
+                self.bump();
+                let is_mut = self.eat(&Tok::Mut);
+                self.expect(Tok::LParen, "`(`")?;
+                let mut params = Vec::new();
+                loop {
+                    if self.eat(&Tok::RParen) {
+                        break;
+                    }
+                    params.push(self.ty()?);
+                    if self.eat(&Tok::Comma) {
+                        continue;
+                    }
+                    self.expect(Tok::RParen, "`)`")?;
+                    break;
+                }
+                let ret = if self.eat(&Tok::Colon) {
+                    Some(Box::new(self.ty()?))
+                } else {
+                    None
+                };
+                Ok(Type::Fn {
+                    is_mut,
+                    params,
+                    ret,
+                })
+            }
+            Tok::Bang => {
+                self.bump();
+                Ok(Type::Never)
+            }
+            Tok::Dyn => {
+                self.bump();
+                Ok(Type::Dyn(self.path()?))
+            }
+            Tok::Ident(_) => {
+                let path = self.path()?;
+                let args = self.generic_args()?;
+                Ok(Type::Path { path, args })
+            }
+            other => {
+                let d = other.describe();
+                self.error("LX1006", format!("这里需要一个类型，实际是{d}"))
+            }
+        }
+    }
+
+    fn generic_args(&mut self) -> PResult<Vec<Type>> {
+        let mut args = Vec::new();
+        if !self.eat(&Tok::Lt) {
+            return Ok(args);
+        }
+        loop {
+            if self.eat(&Tok::Gt) {
+                break;
+            }
+            args.push(self.ty()?);
+            if self.eat(&Tok::Comma) {
+                continue;
+            }
+            self.expect(Tok::Gt, "`>`")?;
+            break;
+        }
+        Ok(args)
+    }
+
+    fn path(&mut self) -> PResult<Path> {
+        let mut segs = vec![self.ident("路径段")?];
+        while self.eat(&Tok::ColonColon) {
+            segs.push(self.ident("路径段")?);
+        }
+        Ok(segs)
+    }
+
+    // ---- 表达式 ----------------------------------------------------------
+
+    fn cond_expr(&mut self) -> PResult<Expr> {
+        let saved = self.allow_struct;
+        self.allow_struct = false;
+        let r = self.expr();
+        self.allow_struct = saved;
+        r
+    }
+
+    fn expr(&mut self) -> PResult<Expr> {
+        self.range_expr()
+    }
+
+    fn range_expr(&mut self) -> PResult<Expr> {
+        let start = self.span();
+        let lhs = self.or_expr()?;
+        let inclusive = match self.tok() {
+            Tok::DotDot => false,
+            Tok::DotDotEq => true,
+            _ => return Ok(lhs),
+        };
+        self.bump();
+        let hi = if matches!(
+            self.tok(),
+            Tok::RBracket | Tok::RParen | Tok::Comma | Tok::FatArrow | Tok::Newline
+                | Tok::Semi | Tok::LBrace | Tok::Eof
+        ) {
+            None
+        } else {
+            Some(Box::new(self.or_expr()?))
+        };
+        Ok(self.node(
+            ExprKind::Range {
+                lo: Some(Box::new(lhs)),
+                hi,
+                inclusive,
+            },
+            start,
+        ))
+    }
+
+    fn or_expr(&mut self) -> PResult<Expr> {
+        let mut lhs = self.and_expr()?;
+        while self.at(&Tok::PipePipe) {
+            self.bump();
+            let rhs = self.and_expr()?;
+            lhs = self.bin(BinOp::Or, lhs, rhs);
+        }
+        Ok(lhs)
+    }
+
+    fn and_expr(&mut self) -> PResult<Expr> {
+        let mut lhs = self.cmp_expr()?;
+        while self.at(&Tok::AmpAmp) {
+            self.bump();
+            let rhs = self.cmp_expr()?;
+            lhs = self.bin(BinOp::And, lhs, rhs);
+        }
+        Ok(lhs)
+    }
+
+    fn cmp_expr(&mut self) -> PResult<Expr> {
+        let lhs = self.bitor_expr()?;
+        let op = match self.tok() {
+            Tok::EqEq => BinOp::Eq,
+            Tok::Ne => BinOp::Ne,
+            Tok::Le => BinOp::Le,
+            Tok::Ge => BinOp::Ge,
+            Tok::Lt => BinOp::Lt,
+            Tok::Gt => BinOp::Gt,
+            _ => return Ok(lhs),
+        };
+        self.bump();
+        let rhs = self.bitor_expr()?;
+        Ok(self.bin(op, lhs, rhs))
+    }
+
+    fn bitor_expr(&mut self) -> PResult<Expr> {
+        let mut lhs = self.bitxor_expr()?;
+        while self.at(&Tok::Pipe) {
+            self.bump();
+            let rhs = self.bitxor_expr()?;
+            lhs = self.bin(BinOp::BitOr, lhs, rhs);
+        }
+        Ok(lhs)
+    }
+
+    fn bitxor_expr(&mut self) -> PResult<Expr> {
+        let mut lhs = self.bitand_expr()?;
+        while self.at(&Tok::Caret) {
+            self.bump();
+            let rhs = self.bitand_expr()?;
+            lhs = self.bin(BinOp::BitXor, lhs, rhs);
+        }
+        Ok(lhs)
+    }
+
+    fn bitand_expr(&mut self) -> PResult<Expr> {
+        let mut lhs = self.shift_expr()?;
+        while self.at(&Tok::Amp) {
+            self.bump();
+            let rhs = self.shift_expr()?;
+            lhs = self.bin(BinOp::BitAnd, lhs, rhs);
+        }
+        Ok(lhs)
+    }
+
+    fn adjacent(&self, n: usize) -> bool {
+        if self.pos + n + 1 >= self.toks.len() {
+            return false;
+        }
+        self.toks[self.pos + n].span.end == self.toks[self.pos + n + 1].span.start
+    }
+
+    fn shift_expr(&mut self) -> PResult<Expr> {
+        let mut lhs = self.add_expr()?;
+        loop {
+            let op = if self.at(&Tok::Lt) && matches!(self.tok_at(1), Tok::Lt) && self.adjacent(0)
+            {
+                Some(BinOp::Shl)
+            } else if self.at(&Tok::Gt) && matches!(self.tok_at(1), Tok::Gt) && self.adjacent(0)
+            {
+                Some(BinOp::Shr)
+            } else {
+                None
+            };
+            let Some(op) = op else { break };
+            self.pos += 2;
+            let rhs = self.add_expr()?;
+            lhs = self.bin(op, lhs, rhs);
+        }
+        Ok(lhs)
+    }
+
+    fn add_expr(&mut self) -> PResult<Expr> {
+        let mut lhs = self.mul_expr()?;
+        loop {
+            let op = match self.tok() {
+                Tok::Plus => BinOp::Add,
+                Tok::Minus => BinOp::Sub,
+                _ => break,
+            };
+            self.bump();
+            let rhs = self.mul_expr()?;
+            lhs = self.bin(op, lhs, rhs);
+        }
+        Ok(lhs)
+    }
+
+    fn mul_expr(&mut self) -> PResult<Expr> {
+        let mut lhs = self.cast_expr()?;
+        loop {
+            let op = match self.tok() {
+                Tok::Star => BinOp::Mul,
+                Tok::Slash => BinOp::Div,
+                Tok::Percent => BinOp::Rem,
+                _ => break,
+            };
+            self.bump();
+            let rhs = self.cast_expr()?;
+            lhs = self.bin(op, lhs, rhs);
+        }
+        Ok(lhs)
+    }
+
+    fn cast_expr(&mut self) -> PResult<Expr> {
+        let mut e = self.unary_expr()?;
+        while self.at(&Tok::As) {
+            self.bump();
+            let ty = self.ty()?;
+            let start = e.span;
+            e = self.node(ExprKind::Cast { expr: Box::new(e), ty }, start);
+        }
+        Ok(e)
+    }
+
+    fn unary_expr(&mut self) -> PResult<Expr> {
+        let start = self.span();
+        let op = match self.tok() {
+            Tok::Minus => Some(UnOp::Neg),
+            Tok::Bang => Some(UnOp::Not),
+            Tok::Star => Some(UnOp::Deref),
+            Tok::Amp => {
+                if matches!(self.tok_at(1), Tok::Mut) {
+                    Some(UnOp::RefMut)
+                } else {
+                    Some(UnOp::Ref)
+                }
+            }
+            _ => None,
+        };
+        match op {
+            Some(op) => {
+                self.bump();
+                if op == UnOp::RefMut {
+                    self.bump();
+                }
+                let expr = self.unary_expr()?;
+                Ok(self.node(ExprKind::Unary { op, expr: Box::new(expr) }, start))
+            }
+            None => self.postfix_expr(),
+        }
+    }
+
+    fn postfix_expr(&mut self) -> PResult<Expr> {
+        let mut e = self.primary_expr()?;
+        loop {
+            match self.tok() {
+                Tok::LParen => {
+                    self.bump();
+                    let mut args = Vec::new();
+                    loop {
+                        if self.eat(&Tok::RParen) {
+                            break;
+                        }
+                        args.push(self.expr()?);
+                        if self.eat(&Tok::Comma) {
+                            continue;
+                        }
+                        self.expect(Tok::RParen, "`)`")?;
+                        break;
+                    }
+                    let start = e.span;
+                    e = self.node(ExprKind::Call { callee: Box::new(e), args }, start);
+                }
+                Tok::LBracket => {
+                    self.bump();
+                    e = self.index_or_slice(e)?;
+                }
+                Tok::Dot => {
+                    self.bump();
+                    let name = self.ident("字段名")?;
+                    let start = e.span;
+                    e = self.node(ExprKind::Field { base: Box::new(e), name }, start);
+                }
+                Tok::Question => {
+                    self.bump();
+                    let start = e.span;
+                    e = self.node(ExprKind::Try(Box::new(e)), start);
+                }
+                _ => break,
+            }
+        }
+        Ok(e)
+    }
+
+    fn index_or_slice(&mut self, base: Expr) -> PResult<Expr> {
+        // `[` 已消费
+        let lo = if matches!(self.tok(), Tok::RBracket | Tok::DotDot | Tok::DotDotEq) {
+            None
+        } else {
+            Some(Box::new(self.or_expr()?))
+        };
+        let inclusive = match self.tok() {
+            Tok::DotDot => false,
+            Tok::DotDotEq => true,
+            Tok::RBracket => {
+                let index = match lo {
+                    Some(lo) => *lo,
+                    None => return self.error("LX1007", "空下标 `[]`"),
+                };
+                self.bump();
+                let start = base.span;
+                return Ok(self.node(
+                    ExprKind::Index {
+                        base: Box::new(base),
+                        index: Box::new(index),
+                    },
+                    start,
+                ));
+            }
+            _ => return self.error("LX1008", "下标里出现了意外的记号"),
+        };
+        self.bump();
+        let hi = if self.at(&Tok::RBracket) {
+            None
+        } else {
+            Some(Box::new(self.or_expr()?))
+        };
+        self.expect(Tok::RBracket, "`]`")?;
+        let start = base.span;
+        Ok(self.node(
+            ExprKind::Slice {
+                base: Box::new(base),
+                lo,
+                hi,
+                inclusive,
+            },
+            start,
+        ))
+    }
+
+    fn primary_expr(&mut self) -> PResult<Expr> {
+        match self.tok().clone() {
+            Tok::Int { raw, suffix } => {
+                let sp = self.span();
+                self.bump();
+                Ok(Expr::new(ExprKind::Int { raw, suffix }, sp))
+            }
+            Tok::Float(raw) => {
+                let sp = self.span();
+                self.bump();
+                Ok(Expr::new(ExprKind::Float(raw), sp))
+            }
+            Tok::Str(s) => {
+                let sp = self.span();
+                self.bump();
+                Ok(Expr::new(ExprKind::Str(s), sp))
+            }
+            Tok::Char(c) => {
+                let sp = self.span();
+                self.bump();
+                Ok(Expr::new(ExprKind::Char(c), sp))
+            }
+            Tok::True => {
+                let sp = self.span();
+                self.bump();
+                Ok(Expr::new(ExprKind::Bool(true), sp))
+            }
+            Tok::False => {
+                let sp = self.span();
+                self.bump();
+                Ok(Expr::new(ExprKind::Bool(false), sp))
+            }
+            Tok::SelfKw => {
+                let sp = self.span();
+                self.bump();
+                Ok(Expr::new(ExprKind::SelfExpr, sp))
+            }
+            Tok::Ident(_) => {
+                let sp = self.span();
+                let path = self.path()?;
+                if self.allow_struct && self.at(&Tok::LBrace) {
+                    self.struct_lit(path)
+                } else {
+                    Ok(Expr::new(ExprKind::Path(path), sp))
+                }
+            }
+            Tok::LParen => {
+                if self.closure_ahead() {
+                    self.closure()
+                } else {
+                    self.paren_or_tuple()
+                }
+            }
+            Tok::LBracket => {
+                let sp = self.span();
+                self.bump();
+                self.array_lit(sp)
+            }
+            Tok::If => self.if_expr(),
+            Tok::Match => self.match_expr(),
+            Tok::LBrace => {
+                let sp = self.span();
+                let block = self.block()?;
+                Ok(self.node(ExprKind::Block(block), sp))
+            }
+            other => {
+                let d = other.describe();
+                self.error("LX1009", format!("这里需要一个表达式，实际是{d}"))
+            }
+        }
+    }
+
+    fn paren_or_tuple(&mut self) -> PResult<Expr> {
+        let start = self.span();
+        self.expect(Tok::LParen, "`(`")?;
+        if self.eat(&Tok::RParen) {
+            return Ok(self.node(ExprKind::Tuple(Vec::new()), start));
+        }
+        let first = self.expr()?;
+        if self.eat(&Tok::Comma) {
+            let mut items = vec![first];
+            loop {
+                if self.eat(&Tok::RParen) {
+                    break;
+                }
+                items.push(self.expr()?);
+                if self.eat(&Tok::Comma) {
+                    continue;
+                }
+                self.expect(Tok::RParen, "`)`")?;
+                break;
+            }
+            Ok(self.node(ExprKind::Tuple(items), start))
+        } else {
+            self.expect(Tok::RParen, "`)`")?;
+            Ok(self.node(ExprKind::Group(Box::new(first)), start))
+        }
+    }
+
+    fn array_lit(&mut self, start: Span) -> PResult<Expr> {
+        if self.eat(&Tok::RBracket) {
+            return Ok(self.node(ExprKind::Array(Vec::new()), start));
+        }
+        let first = self.expr()?;
+        if self.eat(&Tok::Semi) {
+            let count = self.expr()?;
+            self.expect(Tok::RBracket, "`]`")?;
+            return Ok(self.node(
+                ExprKind::ArrayRepeat {
+                    elem: Box::new(first),
+                    count: Box::new(count),
+                },
+                start,
+            ));
+        }
+        let mut items = vec![first];
+        while self.eat(&Tok::Comma) {
+            if self.eat(&Tok::RBracket) {
+                return Ok(self.node(ExprKind::Array(items), start));
+            }
+            items.push(self.expr()?);
+        }
+        self.expect(Tok::RBracket, "`]`")?;
+        Ok(self.node(ExprKind::Array(items), start))
+    }
+
+    fn if_expr(&mut self) -> PResult<Expr> {
+        let start = self.span();
+        self.expect(Tok::If, "`if`")?;
+        let cond = self.cond_expr()?;
+        self.separators();
+        let then_block = self.block()?;
+        self.separators();
+        let else_ = if self.eat(&Tok::Else) {
+            self.separators();
+            if self.at(&Tok::If) {
+                Some(Box::new(self.if_expr()?))
+            } else {
+                let b = self.block()?;
+                Some(Box::new(self.node(ExprKind::Block(b), self.prev_span())))
+            }
+        } else {
+            None
+        };
+        Ok(self.node(
+            ExprKind::If {
+                cond: Box::new(cond),
+                then_block,
+                else_,
+            },
+            start,
+        ))
+    }
+
+    fn match_expr(&mut self) -> PResult<Expr> {
+        let start = self.span();
+        self.expect(Tok::Match, "`match`")?;
+        let scrutinee = self.cond_expr()?;
+        self.separators();
+        self.expect(Tok::LBrace, "`{`")?;
+        let mut arms = Vec::new();
+        loop {
+            self.separators();
+            if self.eat(&Tok::RBrace) {
+                break;
+            }
+            let pat = self.pat()?;
+            let guard = if self.eat(&Tok::If) {
+                Some(self.expr()?)
+            } else {
+                None
+            };
+            self.expect(Tok::FatArrow, "`=>`")?;
+            self.separators();
+            let body = self.expr()?;
+            arms.push(MatchArm { pat, guard, body });
+            self.eat(&Tok::Comma);
+            self.separators();
+        }
+        Ok(self.node(
+            ExprKind::Match {
+                scrutinee: Box::new(scrutinee),
+                arms,
+            },
+            start,
+        ))
+    }
+
+    fn struct_lit(&mut self, path: Path) -> PResult<Expr> {
+        self.expect(Tok::LBrace, "`{`")?;
+        let mut fields = Vec::new();
+        loop {
+            self.separators();
+            if self.eat(&Tok::RBrace) {
+                break;
+            }
+            let name = self.ident("字段名")?;
+            let value = if self.eat(&Tok::Colon) {
+                Some(self.expr()?)
+            } else {
+                None
+            };
+            fields.push(FieldInit { name, value });
+            if self.eat(&Tok::Comma) {
+                continue;
+            }
+            self.separators();
+            self.expect(Tok::RBrace, "`}`")?;
+            break;
+        }
+        Ok(self.node(ExprKind::StructLit { path, fields }, self.prev_span()))
+    }
+
+    // ---- 闭包 ------------------------------------------------------------
+
+    fn closure_ahead(&self) -> bool {
+        let mut i = self.pos;
+        let mut depth = 0i32;
+        loop {
+            match self.toks.get(i).map(|t| &t.tok) {
+                Some(Tok::LParen) => depth += 1,
+                Some(Tok::RParen) => {
+                    depth -= 1;
+                    if depth == 0 {
+                        i += 1;
+                        break;
+                    }
+                }
+                Some(Tok::Eof) | None => return false,
+                _ => {}
+            }
+            i += 1;
+        }
+        while matches!(self.toks.get(i).map(|t| &t.tok), Some(Tok::Newline)) {
+            i += 1;
+        }
+        match self.toks.get(i).map(|t| &t.tok) {
+            Some(Tok::FatArrow) => true,
+            Some(Tok::Colon) => {
+                i += 1;
+                let mut n = 0;
+                while n < 48 {
+                    match self.toks.get(i).map(|t| &t.tok) {
+                        Some(Tok::FatArrow) => return true,
+                        Some(Tok::Newline)
+                        | Some(Tok::Semi)
+                        | Some(Tok::LBrace)
+                        | Some(Tok::Comma)
+                        | Some(Tok::RBrace)
+                        | Some(Tok::Eof)
+                        | None => return false,
+                        _ => {
+                            i += 1;
+                            n += 1;
+                        }
+                    }
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    fn closure(&mut self) -> PResult<Expr> {
+        let start = self.span();
+        let params = self.params()?;
+        let ret = if self.eat(&Tok::Colon) {
+            Some(self.ty()?)
+        } else {
+            None
+        };
+        self.expect(Tok::FatArrow, "`=>`")?;
+        self.separators();
+        let body = if self.at(&Tok::LBrace) {
+            ClosureBody::Block(self.block()?)
+        } else {
+            ClosureBody::Expr(Box::new(self.expr()?))
+        };
+        Ok(self.node(ExprKind::Closure { params, ret, body }, start))
+    }
+
+    // ---- 模式 ------------------------------------------------------------
+
+    fn pat(&mut self) -> PResult<Pat> {
+        let first = self.pat_atom()?;
+        if !self.at(&Tok::Pipe) {
+            return Ok(first);
+        }
+        let mut parts = vec![first];
+        while self.eat(&Tok::Pipe) {
+            parts.push(self.pat_atom()?);
+        }
+        Ok(Pat::Or(parts))
+    }
+
+    fn pat_atom(&mut self) -> PResult<Pat> {
+        match self.tok().clone() {
+            Tok::Underscore => {
+                self.bump();
+                Ok(Pat::Wild)
+            }
+            Tok::Int { .. } | Tok::Str(_) | Tok::Char(_) | Tok::True | Tok::False => {
+                let e = self.primary_expr()?;
+                Ok(Pat::Literal(Box::new(e)))
+            }
+            Tok::Minus => {
+                self.bump();
+                let sp = self.prev_span();
+                let e = self.primary_expr()?;
+                Ok(Pat::Literal(Box::new(Expr::new(
+                    ExprKind::Unary {
+                        op: UnOp::Neg,
+                        expr: Box::new(e),
+                    },
+                    sp,
+                ))))
+            }
+            Tok::LParen => {
+                self.bump();
+                let mut items = Vec::new();
+                loop {
+                    if self.eat(&Tok::RParen) {
+                        break;
+                    }
+                    items.push(self.pat()?);
+                    if self.eat(&Tok::Comma) {
+                        continue;
+                    }
+                    self.expect(Tok::RParen, "`)`")?;
+                    break;
+                }
+                if items.len() == 1 {
+                    Ok(items.pop().expect("len == 1"))
+                } else {
+                    Ok(Pat::Tuple(items))
+                }
+            }
+            Tok::Ident(_) => {
+                let path = self.path()?;
+                if self.eat(&Tok::LParen) {
+                    let mut fields = Vec::new();
+                    loop {
+                        if self.eat(&Tok::RParen) {
+                            break;
+                        }
+                        fields.push(self.pat()?);
+                        if self.eat(&Tok::Comma) {
+                            continue;
+                        }
+                        self.expect(Tok::RParen, "`)`")?;
+                        break;
+                    }
+                    Ok(Pat::Variant {
+                        path,
+                        fields: Some(fields),
+                    })
+                } else if path.len() == 1
+                    && path[0].chars().next().is_some_and(|c| c.is_lowercase() || c == '_')
+                {
+                    Ok(Pat::Binding(path[0].clone()))
+                } else {
+                    Ok(Pat::Variant { path, fields: None })
+                }
+            }
+            other => {
+                let d = other.describe();
+                self.error("LX1010", format!("这里需要一个模式，实际是{d}"))
+            }
+        }
+    }
+}
+
+fn is_place(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Path(_) | ExprKind::Field { .. } | ExprKind::Index { .. } => true,
+        // `*r = v`：解引用引用后写入被指向的位置
+        ExprKind::Unary { op: UnOp::Deref, .. } => true,
+        ExprKind::Group(inner) => is_place(inner),
+        _ => false,
+    }
+}

@@ -1,0 +1,52 @@
+struct Point {
+    x: f64,
+    y: f64
+}
+
+fn dist(a: &Point, b: &Point): f64 {
+    let dx = a.x - b.x
+    let dy = a.y - b.y
+    dx * dx + dy * dy
+}
+
+impl Point {
+    fn scale(&mut self, k: f64) {
+        self.x *= k
+        self.y *= k
+    }
+
+    fn norm2(&self): f64 {
+        self.x * self.x + self.y * self.y
+    }
+}
+
+fn main() {
+    let mut p = Point { x: 3.0, y: 4.0 }
+    print(p.x)
+    print(p.norm2())
+
+    p.scale(2.0)
+    print(p.norm2())
+
+    let origin = Point { x: 0.0, y: 0.0 }
+    print(dist(&p, &origin))
+
+    let pts = [
+        Point { x: 1.0, y: 1.0 },
+        Point { x: 2.0, y: 2.0 },
+        Point { x: 3.0, y: 3.0 },
+    ]
+    print(len(pts))
+
+    let mut i: usize = 0
+    let mut sum = 0.0
+    while i < len(pts) {
+        sum += pts[i].x
+        i += 1
+    }
+    print(sum)
+
+    for j in 0..3 {
+        print(j)
+    }
+}

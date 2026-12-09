@@ -1,0 +1,14 @@
+/target
+# lx build 默认把 C 写在源文件同目录
+/examples/*.c
+/*.c
+# lx build 默认把可执行文件放在示例目录
+/examples/hello
+/examples/scalars
+/examples/records
+/examples/enums
+/examples/shape
+/examples/borrows
+/examples/closure
+/examples/closures
+/examples/traits

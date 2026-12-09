@@ -1,0 +1,845 @@
+//! AST 定义与树状打印（供 `lx check --dump-ast` 使用）。
+//!
+//! AST 刻意保持「语法形状」，不做名字解析与类型标注；
+//! 语义阶段（类型检查、借用检查）会在此基础上另建 HIR。
+
+use crate::diagnostics::Span;
+
+pub type Path = Vec<String>;
+
+#[derive(Debug, Clone, Default)]
+pub struct Program {
+    pub items: Vec<Item>,
+}
+
+#[derive(Debug, Clone)]
+pub enum Item {
+    Fn(FnDecl),
+    Struct(StructDecl),
+    Enum(EnumDecl),
+    Trait(TraitDecl),
+    Impl(ImplBlock),
+    Mod(ModDecl),
+    Use(UseDecl),
+    Const(ConstDecl),
+    GlobalLet(GlobalLet),
+}
+
+#[derive(Debug, Clone)]
+pub struct FnDecl {
+    pub span: Span,
+    pub is_pub: bool,
+    pub name: String,
+    pub generics: Vec<GenericParam>,
+    pub params: Vec<Param>,
+    pub ret: Option<Type>,
+    pub body: Block,
+}
+
+#[derive(Debug, Clone)]
+pub struct GenericParam {
+    pub name: String,
+    pub bounds: Vec<Path>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelfKind {
+    Value,
+    Ref,
+    RefMut,
+}
+
+#[derive(Debug, Clone)]
+pub struct Param {
+    pub name: Option<String>,
+    pub self_kind: Option<SelfKind>,
+    pub is_mut: bool,
+    pub ty: Option<Type>,
+}
+
+#[derive(Debug, Clone)]
+pub struct StructDecl {
+    pub span: Span,
+    pub is_pub: bool,
+    pub is_copy: bool,
+    pub name: String,
+    pub generics: Vec<GenericParam>,
+    pub fields: Vec<FieldDecl>,
+}
+
+#[derive(Debug, Clone)]
+pub struct FieldDecl {
+    pub is_pub: bool,
+    pub name: String,
+    pub ty: Type,
+}
+
+#[derive(Debug, Clone)]
+pub struct EnumDecl {
+    pub span: Span,
+    pub is_pub: bool,
+    pub is_copy: bool,
+    pub name: String,
+    pub generics: Vec<GenericParam>,
+    pub variants: Vec<VariantDecl>,
+}
+
+#[derive(Debug, Clone)]
+pub struct VariantDecl {
+    pub name: String,
+    pub fields: VariantFields,
+}
+
+#[derive(Debug, Clone)]
+pub enum VariantFields {
+    Unit,
+    Tuple(Vec<Type>),
+    Struct(Vec<FieldDecl>),
+}
+
+#[derive(Debug, Clone)]
+pub struct TraitDecl {
+    pub is_pub: bool,
+    pub name: String,
+    pub methods: Vec<FnSig>,
+}
+
+#[derive(Debug, Clone)]
+pub struct FnSig {
+    pub name: String,
+    pub params: Vec<Param>,
+    pub ret: Option<Type>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ImplBlock {
+    pub target: Type,
+    pub trait_path: Option<Path>,
+    pub methods: Vec<FnDecl>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ModDecl {
+    pub name: String,
+    pub items: Option<Vec<Item>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct UseDecl {
+    pub path: Path,
+    pub alias: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ConstDecl {
+    pub is_pub: bool,
+    pub name: String,
+    pub ty: Type,
+    pub value: Expr,
+}
+
+#[derive(Debug, Clone)]
+pub struct GlobalLet {
+    pub is_pub: bool,
+    pub is_mut: bool,
+    pub name: String,
+    pub ty: Option<Type>,
+    pub value: Expr,
+}
+
+#[derive(Debug, Clone)]
+pub struct Block {
+    pub stmts: Vec<Stmt>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssignOp {
+    Assign,
+    Add,
+    Sub,
+    Mul,
+    Div,
+}
+
+#[derive(Debug, Clone)]
+pub struct Stmt {
+    pub kind: StmtKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum StmtKind {
+    Let {
+        pat: Pat,
+        ty: Option<Type>,
+        init: Expr,
+        is_mut: bool,
+    },
+    Defer(Expr),
+    Assign {
+        place: Expr,
+        op: AssignOp,
+        value: Expr,
+    },
+    Return(Option<Expr>),
+    Break,
+    Continue,
+    While {
+        cond: Expr,
+        body: Block,
+    },
+    Loop(Block),
+    For {
+        pat: Pat,
+        iter: Expr,
+        body: Block,
+    },
+    Expr {
+        expr: Expr,
+        /// 该表达式语句是否写了 `;`。块值 = 最后一条未写分号的表达式语句。
+        semi: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnOp {
+    Neg,
+    Not,
+    Ref,
+    RefMut,
+    Deref,
+}
+
+impl UnOp {
+    pub fn text(self) -> &'static str {
+        match self {
+            UnOp::Neg => "-",
+            UnOp::Not => "!",
+            UnOp::Ref => "&",
+            UnOp::RefMut => "&mut",
+            UnOp::Deref => "*",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    And,
+    Or,
+    BitOr,
+    BitXor,
+    BitAnd,
+    Shl,
+    Shr,
+}
+
+impl BinOp {
+    pub fn text(self) -> &'static str {
+        match self {
+            BinOp::Add => "+",
+            BinOp::Sub => "-",
+            BinOp::Mul => "*",
+            BinOp::Div => "/",
+            BinOp::Rem => "%",
+            BinOp::Eq => "==",
+            BinOp::Ne => "!=",
+            BinOp::Lt => "<",
+            BinOp::Le => "<=",
+            BinOp::Gt => ">",
+            BinOp::Ge => ">=",
+            BinOp::And => "&&",
+            BinOp::Or => "||",
+            BinOp::BitOr => "|",
+            BinOp::BitXor => "^",
+            BinOp::BitAnd => "&",
+            BinOp::Shl => "<<",
+            BinOp::Shr => ">>",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub span: Span,
+}
+
+impl Expr {
+    pub fn new(kind: ExprKind, span: Span) -> Self {
+        Expr { kind, span }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum ExprKind {
+    Int { raw: String, suffix: Option<String> },
+    Float(String),
+    Str(String),
+    Char(char),
+    Bool(bool),
+    Path(Path),
+    SelfExpr,
+    Unary { op: UnOp, expr: Box<Expr> },
+    Binary { op: BinOp, lhs: Box<Expr>, rhs: Box<Expr> },
+    Call { callee: Box<Expr>, args: Vec<Expr> },
+    Index { base: Box<Expr>, index: Box<Expr> },
+    Slice { base: Box<Expr>, lo: Option<Box<Expr>>, hi: Option<Box<Expr>>, inclusive: bool },
+    Field { base: Box<Expr>, name: String },
+    Try(Box<Expr>),
+    Cast { expr: Box<Expr>, ty: Type },
+    Tuple(Vec<Expr>),
+    Array(Vec<Expr>),
+    ArrayRepeat { elem: Box<Expr>, count: Box<Expr> },
+    Block(Block),
+    If { cond: Box<Expr>, then_block: Block, else_: Option<Box<Expr>> },
+    Match { scrutinee: Box<Expr>, arms: Vec<MatchArm> },
+    Closure { params: Vec<Param>, ret: Option<Type>, body: ClosureBody },
+    StructLit { path: Path, fields: Vec<FieldInit> },
+    Range {
+        lo: Option<Box<Expr>>,
+        hi: Option<Box<Expr>>,
+        inclusive: bool,
+    },
+    Group(Box<Expr>),
+}
+
+#[derive(Debug, Clone)]
+pub enum ClosureBody {
+    Expr(Box<Expr>),
+    Block(Block),
+}
+
+#[derive(Debug, Clone)]
+pub struct FieldInit {
+    pub name: String,
+    pub value: Option<Expr>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MatchArm {
+    pub pat: Pat,
+    pub guard: Option<Expr>,
+    pub body: Expr,
+}
+
+#[derive(Debug, Clone)]
+pub enum Pat {
+    Wild,
+    Binding(String),
+    Literal(Box<Expr>),
+    Tuple(Vec<Pat>),
+    Variant { path: Path, fields: Option<Vec<Pat>> },
+    Or(Vec<Pat>),
+}
+
+#[derive(Debug, Clone)]
+pub enum Type {
+    Path { path: Path, args: Vec<Type> },
+    Ref { mutable: bool, inner: Box<Type> },
+    Array { elem: Box<Type>, len: Box<Expr> },
+    Slice(Box<Type>),
+    Tuple(Vec<Type>),
+    Fn { is_mut: bool, params: Vec<Type>, ret: Option<Box<Type>> },
+    Dyn(Path),
+    Never,
+}
+
+impl Type {
+    pub fn render(&self) -> String {
+        match self {
+            Type::Path { path, args } => {
+                let mut s = path.join("::");
+                if !args.is_empty() {
+                    s.push('<');
+                    for (i, a) in args.iter().enumerate() {
+                        if i > 0 {
+                            s.push_str(", ");
+                        }
+                        s.push_str(&a.render());
+                    }
+                    s.push('>');
+                }
+                s
+            }
+            Type::Ref { mutable, inner } => {
+                if *mutable {
+                    format!("&mut {}", inner.render())
+                } else {
+                    format!("&{}", inner.render())
+                }
+            }
+            Type::Array { elem, len } => {
+                let l = match &len.kind {
+                    ExprKind::Int { raw, .. } => raw.clone(),
+                    _ => "?".to_string(),
+                };
+                format!("[{}; {}]", elem.render(), l)
+            }
+            Type::Slice(inner) => format!("[{}]", inner.render()),
+            Type::Tuple(items) => {
+                let mut s = String::from("(");
+                for (i, t) in items.iter().enumerate() {
+                    if i > 0 {
+                        s.push_str(", ");
+                    }
+                    s.push_str(&t.render());
+                }
+                s.push(')');
+                s
+            }
+            Type::Fn { is_mut, params, ret } => {
+                let mut s = String::from("fn");
+                if *is_mut {
+                    s.push_str(" mut");
+                }
+                s.push('(');
+                for (i, p) in params.iter().enumerate() {
+                    if i > 0 {
+                        s.push_str(", ");
+                    }
+                    s.push_str(&p.render());
+                }
+                s.push(')');
+                if let Some(r) = ret {
+                    s.push_str(": ");
+                    s.push_str(&r.render());
+                }
+                s
+            }
+            Type::Dyn(p) => format!("dyn {}", p.join("::")),
+            Type::Never => "!".to_string(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 树状打印
+// ---------------------------------------------------------------------------
+
+struct Dumper {
+    out: String,
+}
+
+impl Dumper {
+    fn line(&mut self, depth: usize, s: impl AsRef<str>) {
+        for _ in 0..depth {
+            self.out.push_str("  ");
+        }
+        self.out.push_str(s.as_ref());
+        self.out.push('\n');
+    }
+}
+
+pub fn dump_program(p: &Program) -> String {
+    let mut d = Dumper {
+        out: String::new(),
+    };
+    d.line(0, "Program");
+    for item in &p.items {
+        dump_item(&mut d, 1, item);
+    }
+    d.out
+}
+
+fn dump_item(d: &mut Dumper, depth: usize, item: &Item) {
+    match item {
+        Item::Fn(f) => dump_fn(d, depth, f),
+        Item::Struct(s) => {
+            d.line(
+                depth,
+                format!(
+                    "Struct {}{} fields={}",
+                    if s.is_pub { "pub " } else { "" },
+                    s.name,
+                    s.fields.len()
+                ),
+            );
+            for fld in &s.fields {
+                d.line(
+                    depth + 1,
+                    format!("Field {}: {}", fld.name, fld.ty.render()),
+                );
+            }
+        }
+        Item::Enum(e) => {
+            d.line(depth, format!("Enum {} variants={}", e.name, e.variants.len()));
+            for v in &e.variants {
+                match &v.fields {
+                    VariantFields::Unit => d.line(depth + 1, format!("Variant {}", v.name)),
+                    VariantFields::Tuple(ts) => {
+                        let names: Vec<String> = ts.iter().map(|t| t.render()).collect();
+                        d.line(
+                            depth + 1,
+                            format!("Variant {}({})", v.name, names.join(", ")),
+                        );
+                    }
+                    VariantFields::Struct(fs) => {
+                        d.line(depth + 1, format!("Variant {}{{ … }}", v.name));
+                        for f in fs {
+                            d.line(depth + 2, format!("Field {}: {}", f.name, f.ty.render()));
+                        }
+                    }
+                }
+            }
+        }
+        Item::Trait(t) => {
+            d.line(depth, format!("Trait {} methods={}", t.name, t.methods.len()));
+            for m in &t.methods {
+                d.line(
+                    depth + 1,
+                    format!("Sig {} params={}", m.name, m.params.len()),
+                );
+            }
+        }
+        Item::Impl(i) => {
+            let head = match &i.trait_path {
+                Some(p) => format!("Impl {} for {}", p.join("::"), i.target.render()),
+                None => format!("Impl {}", i.target.render()),
+            };
+            d.line(depth, head);
+            for m in &i.methods {
+                dump_fn(d, depth + 1, m);
+            }
+        }
+        Item::Mod(m) => {
+            let inner = m.items.as_ref().map_or(0, |v| v.len());
+            d.line(depth, format!("Mod {} items={}", m.name, inner));
+            if let Some(items) = &m.items {
+                for it in items {
+                    dump_item(d, depth + 1, it);
+                }
+            }
+        }
+        Item::Use(u) => {
+            let mut s = format!("Use {}", u.path.join("::"));
+            if let Some(a) = &u.alias {
+                s.push_str(&format!(" as {a}"));
+            }
+            d.line(depth, s);
+        }
+        Item::Const(c) => {
+            d.line(depth, format!("Const {}: {}", c.name, c.ty.render()));
+            dump_expr(d, depth + 1, &c.value);
+        }
+        Item::GlobalLet(g) => {
+            let ty = g.ty.as_ref().map(|t| t.render()).unwrap_or("?".into());
+            d.line(
+                depth,
+                format!("GlobalLet {}{}: {}", if g.is_mut { "mut " } else { "" }, g.name, ty),
+            );
+            dump_expr(d, depth + 1, &g.value);
+        }
+    }
+}
+
+fn dump_fn(d: &mut Dumper, depth: usize, f: &FnDecl) {
+    let ret = f.ret.as_ref().map(|t| t.render()).unwrap_or("()".into());
+    d.line(
+        depth,
+        format!(
+            "Fn {}{} params={} -> {}",
+            if f.is_pub { "pub " } else { "" },
+            f.name,
+            f.params.len(),
+            ret
+        ),
+    );
+    for p in &f.params {
+        let what = match p.self_kind {
+            Some(SelfKind::Value) => "self".to_string(),
+            Some(SelfKind::Ref) => "&self".to_string(),
+            Some(SelfKind::RefMut) => "&mut self".to_string(),
+            None => {
+                let n = p.name.clone().unwrap_or_default();
+                let t = p.ty.as_ref().map(|t| t.render()).unwrap_or("?".into());
+                format!("{}{}: {}", if p.is_mut { "mut " } else { "" }, n, t)
+            }
+        };
+        d.line(depth + 1, format!("Param {what}"));
+    }
+    dump_block(d, depth + 1, &f.body);
+}
+
+fn dump_block(d: &mut Dumper, depth: usize, b: &Block) {
+    d.line(depth, format!("Block stmts={}", b.stmts.len()));
+    for s in &b.stmts {
+        dump_stmt(d, depth + 1, s);
+    }
+}
+
+fn dump_stmt(d: &mut Dumper, depth: usize, s: &Stmt) {
+    match &s.kind {
+        StmtKind::Let {
+            pat,
+            ty,
+            init,
+            is_mut,
+        } => {
+            let t = ty.as_ref().map(|t| t.render()).unwrap_or("?".into());
+            d.line(
+                depth,
+                format!(
+                    "Let {}{}: {}",
+                    if *is_mut { "mut " } else { "" },
+                    pat_text(pat),
+                    t
+                ),
+            );
+            dump_expr(d, depth + 1, init);
+        }
+        StmtKind::Defer(e) => {
+            d.line(depth, "Defer");
+            dump_expr(d, depth + 1, e);
+        }
+        StmtKind::Assign { place, op, value } => {
+            let op = match op {
+                AssignOp::Assign => "=",
+                AssignOp::Add => "+=",
+                AssignOp::Sub => "-=",
+                AssignOp::Mul => "*=",
+                AssignOp::Div => "/=",
+            };
+            d.line(depth, format!("Assign {op}"));
+            dump_expr(d, depth + 1, place);
+            dump_expr(d, depth + 1, value);
+        }
+        StmtKind::Return(e) => {
+            d.line(depth, "Return");
+            if let Some(e) = e {
+                dump_expr(d, depth + 1, e);
+            }
+        }
+        StmtKind::Break => d.line(depth, "Break"),
+        StmtKind::Continue => d.line(depth, "Continue"),
+        StmtKind::While { cond, body } => {
+            d.line(depth, "While");
+            dump_expr(d, depth + 1, cond);
+            dump_block(d, depth + 1, body);
+        }
+        StmtKind::Loop(body) => {
+            d.line(depth, "Loop");
+            dump_block(d, depth + 1, body);
+        }
+        StmtKind::For { pat, iter, body } => {
+            d.line(depth, format!("For {}", pat_text(pat)));
+            dump_expr(d, depth + 1, iter);
+            dump_block(d, depth + 1, body);
+        }
+        StmtKind::Expr { expr, semi } => {
+            d.line(depth, if *semi { "ExprStmt ;" } else { "ExprStmt" });
+            dump_expr(d, depth + 1, expr);
+        }
+    }
+}
+
+fn dump_expr(d: &mut Dumper, depth: usize, e: &Expr) {
+    match &e.kind {
+        ExprKind::Int { raw, suffix } => {
+            let s = match suffix {
+                Some(s) => format!("Int {raw}{s}"),
+                None => format!("Int {raw}"),
+            };
+            d.line(depth, s);
+        }
+        ExprKind::Float(raw) => d.line(depth, format!("Float {raw}")),
+        ExprKind::Str(s) => d.line(depth, format!("Str {s:?}")),
+        ExprKind::Char(c) => d.line(depth, format!("Char {c:?}")),
+        ExprKind::Bool(b) => d.line(depth, format!("Bool {b}")),
+        ExprKind::Path(p) => d.line(depth, format!("Path {}", p.join("::"))),
+        ExprKind::SelfExpr => d.line(depth, "Self"),
+        ExprKind::Unary { op, expr } => {
+            d.line(depth, format!("Unary {}", op.text()));
+            dump_expr(d, depth + 1, expr);
+        }
+        ExprKind::Binary { op, lhs, rhs } => {
+            d.line(depth, format!("Binary {}", op.text()));
+            dump_expr(d, depth + 1, lhs);
+            dump_expr(d, depth + 1, rhs);
+        }
+        ExprKind::Call { callee, args } => {
+            d.line(depth, format!("Call args={}", args.len()));
+            dump_expr(d, depth + 1, callee);
+            for a in args {
+                dump_expr(d, depth + 1, a);
+            }
+        }
+        ExprKind::Index { base, index } => {
+            d.line(depth, "Index");
+            dump_expr(d, depth + 1, base);
+            dump_expr(d, depth + 1, index);
+        }
+        ExprKind::Slice {
+            base,
+            lo,
+            hi,
+            inclusive,
+        } => {
+            d.line(depth, format!("Slice inclusive={inclusive}"));
+            dump_expr(d, depth + 1, base);
+            if let Some(lo) = lo {
+                dump_expr(d, depth + 1, lo);
+            }
+            if let Some(hi) = hi {
+                dump_expr(d, depth + 1, hi);
+            }
+        }
+        ExprKind::Field { base, name } => {
+            d.line(depth, format!("Field .{name}"));
+            dump_expr(d, depth + 1, base);
+        }
+        ExprKind::Try(e) => {
+            d.line(depth, "Try");
+            dump_expr(d, depth + 1, e);
+        }
+        ExprKind::Cast { expr, ty } => {
+            d.line(depth, format!("Cast as {}", ty.render()));
+            dump_expr(d, depth + 1, expr);
+        }
+        ExprKind::Tuple(items) => {
+            d.line(depth, format!("Tuple len={}", items.len()));
+            for i in items {
+                dump_expr(d, depth + 1, i);
+            }
+        }
+        ExprKind::Array(items) => {
+            d.line(depth, format!("Array len={}", items.len()));
+            for i in items {
+                dump_expr(d, depth + 1, i);
+            }
+        }
+        ExprKind::ArrayRepeat { elem, count } => {
+            d.line(depth, "ArrayRepeat");
+            dump_expr(d, depth + 1, elem);
+            dump_expr(d, depth + 1, count);
+        }
+        ExprKind::Block(b) => dump_block(d, depth, b),
+        ExprKind::If {
+            cond,
+            then_block,
+            else_,
+        } => {
+            d.line(depth, "If");
+            dump_expr(d, depth + 1, cond);
+            dump_block(d, depth + 1, then_block);
+            if let Some(e) = else_ {
+                d.line(depth + 1, "Else");
+                dump_expr(d, depth + 2, e);
+            }
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            d.line(depth, format!("Match arms={}", arms.len()));
+            dump_expr(d, depth + 1, scrutinee);
+            for arm in arms {
+                d.line(depth + 1, format!("Arm {}", pat_text(&arm.pat)));
+                dump_expr(d, depth + 2, &arm.body);
+            }
+        }
+        ExprKind::Closure {
+            params,
+            ret,
+            body,
+        } => {
+            let r = ret.as_ref().map(|t| t.render()).unwrap_or("?".into());
+            d.line(
+                depth,
+                format!("Closure params={} -> {}", params.len(), r),
+            );
+            for p in params {
+                let what = match p.self_kind {
+                    Some(k) => format!("{k:?}"),
+                    None => {
+                        let n = p.name.clone().unwrap_or_default();
+                        let t = p.ty.as_ref().map(|t| t.render()).unwrap_or("?".into());
+                        format!("{n}: {t}")
+                    }
+                };
+                d.line(depth + 1, format!("Param {what}"));
+            }
+            match body {
+                ClosureBody::Expr(e) => dump_expr(d, depth + 1, e),
+                ClosureBody::Block(b) => dump_block(d, depth + 1, b),
+            }
+        }
+        ExprKind::StructLit { path, fields } => {
+            d.line(depth, format!("StructLit {}", path.join("::")));
+            for f in fields {
+                match &f.value {
+                    Some(v) => {
+                        d.line(depth + 1, format!("Field {}", f.name));
+                        dump_expr(d, depth + 2, v);
+                    }
+                    None => d.line(depth + 1, format!("Field {} (shorthand)", f.name)),
+                }
+            }
+        }
+        ExprKind::Group(inner) => {
+            d.line(depth, "Group");
+            dump_expr(d, depth + 1, inner);
+        }
+        ExprKind::Range { lo, hi, inclusive } => {
+            d.line(depth, format!("Range inclusive={inclusive}"));
+            if let Some(lo) = lo {
+                dump_expr(d, depth + 1, lo);
+            }
+            if let Some(hi) = hi {
+                dump_expr(d, depth + 1, hi);
+            }
+        }
+    }
+}
+
+pub fn pat_text(p: &Pat) -> String {
+    match p {
+        Pat::Wild => "_".to_string(),
+        Pat::Binding(n) => n.clone(),
+        Pat::Literal(e) => match &e.kind {
+            ExprKind::Int { raw, .. } => raw.clone(),
+            ExprKind::Float(f) => f.clone(),
+            ExprKind::Str(s) => format!("{s:?}"),
+            ExprKind::Char(c) => format!("{c:?}"),
+            ExprKind::Bool(b) => b.to_string(),
+            _ => "<literal>".to_string(),
+        },
+        Pat::Tuple(items) => {
+            let mut s = String::from("(");
+            for (i, p) in items.iter().enumerate() {
+                if i > 0 {
+                    s.push_str(", ");
+                }
+                s.push_str(&pat_text(p));
+            }
+            s.push(')');
+            s
+        }
+        Pat::Variant { path, fields } => {
+            let mut s = path.join("::");
+            if let Some(fs) = fields {
+                s.push('(');
+                for (i, p) in fs.iter().enumerate() {
+                    if i > 0 {
+                        s.push_str(", ");
+                    }
+                    s.push_str(&pat_text(p));
+                }
+                s.push(')');
+            }
+            s
+        }
+        Pat::Or(parts) => parts
+            .iter()
+            .map(pat_text)
+            .collect::<Vec<_>>()
+            .join(" | "),
+    }
+}

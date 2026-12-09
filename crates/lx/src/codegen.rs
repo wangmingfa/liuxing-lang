@@ -1,0 +1,1999 @@
+//! M3.4：从 AST 直接生成 C99。
+//!
+//! 覆盖（第一阶段 + 第二阶段）：
+//! - 顶层 `fn`；参数/返回类型：标量、`str`、struct、`&T`（含 `&self`）、定长数组
+//! - struct 定义、结构体字面量、字段读写（含通过 `&T` 的 `->` 访问）
+//! - `impl Type` 的固有方法（`self` / `&self` / `&mut self`），`x.m()` 转 `Type_m(&v_x, …)`
+//! - 数组字面量、下标、`len`；`for i in a..b`
+//! - 语句：let / 赋值与复合赋值 / return / if / while / loop / break / continue / 块 / for-range
+//! - 表达式：字面量、算术比较逻辑位运算、一元 `-`/`!`、`&`/`&mut`/`*`、`as` 数值转换、调用
+//! - 内建：`print` / `panic` / `assert`
+//!
+//! 其余（enum + match、闭包、泛型、`vec<T>`、切片、`defer`、`?`）报 LX0250/LX0251。
+
+use std::collections::HashMap;
+use std::fmt::Write as _;
+
+use crate::ast::*;
+use crate::diagnostics::{Diag, Span};
+
+#[derive(Clone, PartialEq, Debug)]
+enum CTy {
+    I32,
+    I64,
+    F64,
+    Bool,
+    Char,
+    Str,
+    Unit,
+    Named(String),
+    Ref(Box<CTy>, bool),            // (inner, mutable)
+    Array(Box<CTy>, Option<usize>), // elem, len
+    Closure {
+        params: Vec<CTy>,
+        ret: Box<CTy>,
+    },
+}
+
+impl CTy {
+    /// 作为类型名（标量、struct、指针）
+    fn c(&self) -> String {
+        match self {
+            CTy::I32 => "int32_t".into(),
+            CTy::I64 => "int64_t".into(),
+            CTy::F64 => "double".into(),
+            CTy::Bool => "bool".into(),
+            CTy::Char => "char".into(),
+            CTy::Str => "const char *".into(),
+            CTy::Unit => "void".into(),
+            CTy::Named(n) => n.clone(),
+            CTy::Ref(inner, mutable) => {
+                let q = if *mutable { "" } else { "const " };
+                format!("{q}{} *", inner.c())
+            }
+            CTy::Array(elem, _) => elem.c(),
+            CTy::Closure { .. } => "lx_closure".into(),
+        }
+    }
+
+    fn is_num(&self) -> bool {
+        matches!(self, CTy::I32 | CTy::I64 | CTy::F64)
+    }
+
+    fn deref(&self) -> CTy {
+        match self {
+            CTy::Ref(inner, _) => (**inner).clone(),
+            other => other.clone(),
+        }
+    }
+
+    fn named(&self) -> Option<&str> {
+        match self {
+            CTy::Named(n) => Some(n),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct EnumDef {
+    variants: Vec<VariantDef>,
+}
+
+#[derive(Clone)]
+struct VariantDef {
+    name: String,
+    tuple: Vec<CTy>,
+    named: Vec<(String, CTy)>,
+}
+
+#[derive(Clone)]
+struct FnSig {
+    params: Vec<CTy>,
+    ret: CTy,
+}
+
+#[derive(Clone)]
+struct MethodSig {
+    self_kind: SelfKind,
+    params: Vec<CTy>,
+    ret: CTy,
+}
+
+pub struct Codegen {
+    structs: HashMap<String, Vec<(String, CTy)>>,
+    enums: HashMap<String, EnumDef>,
+    struct_order: Vec<String>,
+    fns: HashMap<String, FnSig>,
+    fn_order: Vec<String>,
+    methods: HashMap<(String, String), MethodSig>,
+    out: String,
+    lambdas: Vec<(String, String, String)>,
+    closure_types: Vec<String>,
+    cap_map: HashMap<String, (String, CTy)>,
+    lambda_id: usize,
+    diags: Vec<Diag>,
+    env: HashMap<String, CTy>,
+    ret: CTy,
+    depth: usize,
+}
+
+pub fn generate(prog: &Program) -> (String, Vec<Diag>) {
+    let mut g = Codegen {
+        structs: HashMap::new(),
+        enums: HashMap::new(),
+        struct_order: Vec::new(),
+        fns: HashMap::new(),
+        fn_order: Vec::new(),
+        methods: HashMap::new(),
+        out: String::new(),
+        lambdas: Vec::new(),
+        closure_types: Vec::new(),
+        cap_map: HashMap::new(),
+        lambda_id: 0,
+        diags: Vec::new(),
+        env: HashMap::new(),
+        ret: CTy::Unit,
+        depth: 1,
+    };
+    g.collect(prog);
+    g.emit(prog);
+    (g.out, g.diags)
+}
+
+fn scalar_of(name: &str) -> Option<CTy> {
+    Some(match name {
+        "i32" | "u32" => CTy::I32,
+        "i64" | "usize" | "u64" => CTy::I64,
+        "f32" | "f64" => CTy::F64,
+        "bool" => CTy::Bool,
+        "char" => CTy::Char,
+        "str" => CTy::Str,
+        _ => return None,
+    })
+}
+
+fn array_len(e: &Expr) -> Option<usize> {
+    match &e.kind {
+        ExprKind::Int { raw, .. } => raw.replace('_', "").parse().ok(),
+        _ => None,
+    }
+}
+
+impl Codegen {
+    fn err(&mut self, code: &'static str, msg: impl Into<String>, span: Span) {
+        self.diags.push(Diag::new(code, msg, span));
+    }
+
+    fn cty_of(&self, t: &Type) -> Option<CTy> {
+        match t {
+            Type::Path { path, args } if args.is_empty() => {
+                let name = path.last()?;
+                if let Some(s) = scalar_of(name) {
+                    Some(s)
+                } else if self.structs.contains_key(name) || self.enums.contains_key(name) {
+                    Some(CTy::Named(name.clone()))
+                } else {
+                    None
+                }
+            }
+            Type::Ref { mutable, inner } => Some(CTy::Ref(Box::new(self.cty_of(inner)?), *mutable)),
+            Type::Array { elem, len } => {
+                let e = self.cty_of(elem)?;
+                Some(CTy::Array(Box::new(e), array_len(len)))
+            }
+            Type::Fn { params, ret, .. } => {
+                let mut ps = Vec::new();
+                for p in params {
+                    ps.push(self.cty_of(p)?);
+                }
+                Some(CTy::Closure {
+                    params: ps,
+                    ret: Box::new(match ret {
+                        Some(r) => self.cty_of(r)?,
+                        None => CTy::Unit,
+                    }),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    // ---- 收集 -------------------------------------------------------------
+
+    fn collect(&mut self, prog: &Program) {
+        for item in &prog.items {
+            let Item::Struct(s) = item else { continue };
+            if !s.generics.is_empty() {
+                self.err(
+                    "LX0250",
+                    format!("代码生成暂不支持泛型 struct `{}`", s.name),
+                    s.span,
+                );
+                continue;
+            }
+            let mut fields = Vec::new();
+            let mut ok = true;
+            for f in &s.fields {
+                match self.cty_of(&f.ty) {
+                    Some(t) => fields.push((f.name.clone(), t)),
+                    None => {
+                        self.err(
+                            "LX0250",
+                            format!(
+                                "代码生成暂不支持字段 `{}.{}: {}`",
+                                s.name,
+                                f.name,
+                                f.ty.render()
+                            ),
+                            s.span,
+                        );
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if ok {
+                self.structs.insert(s.name.clone(), fields);
+                self.struct_order.push(s.name.clone());
+            }
+        }
+
+        for item in &prog.items {
+            let Item::Enum(e) = item else { continue };
+            if !e.generics.is_empty() {
+                self.err(
+                    "LX0250",
+                    format!("代码生成暂不支持泛型 enum `{}`", e.name),
+                    e.span,
+                );
+                continue;
+            }
+            let mut variants = Vec::new();
+            let mut ok = true;
+            for v in &e.variants {
+                match &v.fields {
+                    VariantFields::Unit => variants.push(VariantDef {
+                        name: v.name.clone(),
+                        tuple: Vec::new(),
+                        named: Vec::new(),
+                    }),
+                    VariantFields::Tuple(ts) => {
+                        let mut tuple = Vec::new();
+                        for t in ts {
+                            match self.cty_of(t) {
+                                Some(c) => tuple.push(c),
+                                None => {
+                                    self.err(
+                                        "LX0250",
+                                        format!(
+                                            "代码生成暂不支持变体 `{}::{}` 的字段类型 `{}`",
+                                            e.name,
+                                            v.name,
+                                            t.render()
+                                        ),
+                                        e.span,
+                                    );
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if !ok {
+                            break;
+                        }
+                        variants.push(VariantDef {
+                            name: v.name.clone(),
+                            tuple,
+                            named: Vec::new(),
+                        })
+                    }
+                    VariantFields::Struct(fs) => {
+                        let mut named = Vec::new();
+                        for f in fs {
+                            match self.cty_of(&f.ty) {
+                                Some(c) => named.push((f.name.clone(), c)),
+                                None => {
+                                    self.err(
+                                        "LX0250",
+                                        format!(
+                                            "代码生成暂不支持变体 `{}::{}` 的字段 `{}`",
+                                            e.name, v.name, f.name
+                                        ),
+                                        e.span,
+                                    );
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if !ok {
+                            break;
+                        }
+                        variants.push(VariantDef {
+                            name: v.name.clone(),
+                            tuple: Vec::new(),
+                            named,
+                        })
+                    }
+                }
+            }
+            if ok {
+                self.enums.insert(e.name.clone(), EnumDef { variants });
+            }
+        }
+
+        for item in &prog.items {
+            let Item::Fn(f) = item else { continue };
+            if self.collect_fn(f) {
+                let sig = self.fn_sig(f);
+                self.fns.insert(f.name.clone(), sig);
+                self.fn_order.push(f.name.clone());
+            }
+        }
+
+        for item in &prog.items {
+            let Item::Impl(b) = item else { continue };
+            if b.trait_path.is_some() {
+                continue; // trait impl 的代码生成留到后续（Display/Eq 走内建）
+            }
+            let ty_name = match self.cty_of(&b.target) {
+                Some(CTy::Named(n)) => n,
+                _ => {
+                    self.err(
+                        "LX0251",
+                        "代码生成暂不支持该 impl 目标类型",
+                        Span::default(),
+                    );
+                    continue;
+                }
+            };
+            for m in &b.methods {
+                let self_kind = m
+                    .params
+                    .iter()
+                    .find_map(|p| p.self_kind)
+                    .unwrap_or(SelfKind::Value);
+                let mut params = Vec::new();
+                let mut ok = true;
+                for p in &m.params {
+                    if p.self_kind.is_some() {
+                        continue;
+                    }
+                    match p.ty.as_ref().and_then(|t| self.cty_of(t)) {
+                        Some(t) => params.push(t),
+                        None => {
+                            self.err(
+                                "LX0250",
+                                format!(
+                                    "代码生成暂不支持方法 `{}.{}` 的参数类型",
+                                    ty_name, m.name
+                                ),
+                                m.span,
+                            );
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                let ret = match &m.ret {
+                    Some(t) => match self.cty_of(t) {
+                        Some(c) => c,
+                        None => {
+                            self.err(
+                                "LX0250",
+                                format!(
+                                    "代码生成暂不支持方法 `{}.{}` 的返回类型",
+                                    ty_name, m.name
+                                ),
+                                m.span,
+                            );
+                            ok = false;
+                            CTy::Unit
+                        }
+                    },
+                    None => CTy::Unit,
+                };
+                if !m.generics.is_empty() {
+                    self.err("LX0250", "代码生成暂不支持泛型方法", m.span);
+                    continue;
+                }
+                if ok {
+                    self.methods.insert(
+                        (ty_name.clone(), m.name.clone()),
+                        MethodSig {
+                            self_kind,
+                            params,
+                            ret,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    fn collect_fn(&mut self, f: &FnDecl) -> bool {
+        if !f.generics.is_empty() {
+            self.err("LX0250", "代码生成暂不支持泛型函数", f.span);
+            return false;
+        }
+        for p in &f.params {
+            if p.self_kind.is_some() {
+                self.err("LX0250", "代码生成暂不支持方法（self 参数）", f.span);
+                return false;
+            }
+            if p.ty.as_ref().and_then(|t| self.cty_of(t)).is_none() {
+                self.err("LX0250", "代码生成暂不支持该参数类型", f.span);
+                return false;
+            }
+        }
+        if let Some(t) = &f.ret {
+            if self.cty_of(t).is_none() {
+                self.err(
+                    "LX0250",
+                    format!("代码生成暂不支持返回类型 `{}`", t.render()),
+                    f.span,
+                );
+                return false;
+            }
+        }
+        true
+    }
+
+    fn fn_sig(&self, f: &FnDecl) -> FnSig {
+        FnSig {
+            params: f
+                .params
+                .iter()
+                .map(|p| self.cty_of(p.ty.as_ref().unwrap()).unwrap())
+                .collect(),
+            ret: f
+                .ret
+                .as_ref()
+                .and_then(|t| self.cty_of(t))
+                .unwrap_or(CTy::Unit),
+        }
+    }
+
+    // ---- 输出 -------------------------------------------------------------
+
+    fn emit(&mut self, prog: &Program) {
+        self.out.push_str(
+            "/* 由 lx 生成（M3.4） */\n\
+             #include <stdint.h>\n\
+             #include <stdbool.h>\n\
+             #include <stdio.h>\n\
+             #include <stdlib.h>\n\
+             #include <string.h>\n\n\
+             typedef struct lx_closure { void *fn; void *env; } lx_closure;\n\n",
+        );
+
+        for name in self.struct_order.clone() {
+            let fields = self.structs[&name].clone();
+            let _ = writeln!(self.out, "typedef struct {name} {{");
+            for (fname, fty) in fields {
+                match &fty {
+                    CTy::Array(elem, Some(n)) => {
+                        let _ = writeln!(self.out, "    {} {}[{}];", elem.c(), fname, n);
+                    }
+                    _ => {
+                        let _ = writeln!(self.out, "    {} {};", fty.c(), fname);
+                    }
+                }
+            }
+            let _ = writeln!(self.out, "}} {name};\n");
+        }
+
+        for item in &prog.items {
+            let Item::Enum(e) = item else { continue };
+            let Some(def) = self.enums.get(&e.name) else {
+                continue;
+            };
+            if def.variants.iter().all(|v| v.tuple.is_empty() && v.named.is_empty()) {
+                let _ = writeln!(self.out, "typedef struct {} {{ int32_t tag; }} {};\n", e.name, e.name);
+                continue;
+            }
+            let _ = writeln!(self.out, "typedef struct {} {{", e.name);
+            let _ = writeln!(self.out, "    int32_t tag;");
+            let _ = writeln!(self.out, "    union {{");
+            for v in &def.variants {
+                let fields: Vec<(String, CTy)> = if !v.named.is_empty() {
+                    v.named.clone()
+                } else {
+                    v.tuple
+                        .iter()
+                        .enumerate()
+                        .map(|(i, t)| (format!("f{i}"), t.clone()))
+                        .collect()
+                };
+                if fields.is_empty() {
+                    continue;
+                }
+                let body = fields
+                    .iter()
+                    .map(|(f, t)| format!("{} {};", t.c(), f))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let _ = writeln!(self.out, "        struct {{ {} }} {};", body, v.name);
+            }
+            let _ = writeln!(self.out, "    }} u;");
+            let _ = writeln!(self.out, "}} {};\n", e.name);
+        }
+
+        for name in self.fn_order.clone() {
+            let sig = self.fns[&name].clone();
+            let _ = writeln!(
+                self.out,
+                "static {} lx_{}({});",
+                sig.ret.c(),
+                name,
+                fn_params(&sig)
+            );
+        }
+        let mut method_keys: Vec<(String, String)> =
+            self.methods.keys().cloned().collect();
+        method_keys.sort();
+        for (ty, m) in method_keys {
+            let sig = &self.methods[&(ty.clone(), m.clone())];
+            let _ = writeln!(
+                self.out,
+                "static {} {}_{}({});",
+                sig.ret.c(),
+                ty,
+                m,
+                method_params(&ty, sig)
+            );
+        }
+        self.out.push('\n');
+
+        // 函数体先全部生成（闭包会在这期间被收集）
+        let mut bodies = String::new();
+        for item in &prog.items {
+            if let Item::Fn(f) = item {
+                if self.fns.contains_key(&f.name) {
+                    bodies.push_str(&self.gen_fn(f));
+                }
+            }
+        }
+        for item in &prog.items {
+            if let Item::Impl(b) = item {
+                if b.trait_path.is_some() {
+                    continue;
+                }
+                let Some(CTy::Named(ty)) = self.cty_of(&b.target) else {
+                    continue;
+                };
+                for m in &b.methods {
+                    if !self.methods.contains_key(&(ty.clone(), m.name.clone())) {
+                        continue;
+                    }
+                    bodies.push_str(&self.gen_method(&ty, m));
+                }
+            }
+        }
+        for t in self.closure_types.clone() {
+            self.out.push_str(&t);
+        }
+        for (name, sig, body) in self.lambdas.clone() {
+            let _ = writeln!(self.out, "static {sig} {{\n{body}}}\n");
+            let _ = name;
+        }
+        self.out.push_str(&bodies);
+
+        if self.fns.contains_key("main") {
+            self.out
+                .push_str("int main(void) {\n    lx_main();\n    return 0;\n}\n");
+        } else {
+            self.out.push_str("int main(void) { return 0; }\n");
+        }
+    }
+
+    fn gen_fn(&mut self, f: &FnDecl) -> String {
+        let sig = self.fns[&f.name].clone();
+        self.env.clear();
+        self.ret = sig.ret.clone();
+        self.depth = 1;
+        let mut s = String::new();
+        let _ = writeln!(s, "static {} lx_{}({}) {{", sig.ret.c(), f.name, fn_params(&sig));
+        for (i, p) in f.params.iter().enumerate() {
+            let Some(name) = &p.name else { continue };
+            let t = sig.params[i].clone();
+            self.env.insert(name.clone(), t.clone());
+            self.bind_param(&mut s, &t, name, &format!("a{i}"));
+        }
+        s.push_str(&self.gen_block(&f.body));
+        s.push_str("}\n\n");
+        s
+    }
+
+    fn gen_method(&mut self, ty: &str, m: &FnDecl) -> String {
+        let sig = self.methods[&(ty.to_string(), m.name.clone())].clone();
+        self.env.clear();
+        self.ret = sig.ret.clone();
+        self.depth = 1;
+        let mut s = String::new();
+        let _ = writeln!(
+            s,
+            "static {} {}_{}({}) {{",
+            sig.ret.c(),
+            ty,
+            m.name,
+            method_params(ty, &sig)
+        );
+        let self_ty = match sig.self_kind {
+            SelfKind::Value => CTy::Named(ty.to_string()),
+            _ => CTy::Ref(Box::new(CTy::Named(ty.to_string())), true),
+        };
+        self.env.insert("self".into(), self_ty);
+        let mut idx = 0;
+        for p in &m.params {
+            if p.self_kind.is_some() {
+                continue;
+            }
+            let Some(name) = &p.name else { continue };
+            let t = sig.params[idx].clone();
+            self.env.insert(name.clone(), t.clone());
+            self.bind_param(&mut s, &t, name, &format!("a{idx}"));
+            idx += 1;
+        }
+        s.push_str(&self.gen_block(&m.body));
+        s.push_str("}\n\n");
+        s
+    }
+
+    fn bind_param(&mut self, s: &mut String, t: &CTy, name: &str, arg: &str) {
+        match t {
+            CTy::Closure { .. } => {
+                let _ = writeln!(s, "    lx_closure v_{} = {};", name, arg);
+            }
+            CTy::Array(elem, len) => {
+                let _ = writeln!(s, "    {} v_{}[{}];", elem.c(), name, len.unwrap_or(1));
+                let _ = writeln!(s, "    memcpy(v_{}, {}, sizeof(v_{}));", name, arg, name);
+            }
+            _ => {
+                let _ = writeln!(s, "    {} v_{} = {};", t.c(), name, arg);
+            }
+        }
+    }
+
+    fn indent(&self) -> String {
+        "    ".repeat(self.depth)
+    }
+
+    fn gen_block(&mut self, b: &Block) -> String {
+        let mut s = String::new();
+        let n = b.stmts.len();
+        for (i, st) in b.stmts.iter().enumerate() {
+            if i + 1 == n && self.ret != CTy::Unit {
+                if let StmtKind::Expr { expr, semi: false } = &st.kind {
+                    if !matches!(expr.kind, ExprKind::If { .. } | ExprKind::Block(_)) {
+                        let r = self.ret.clone();
+                        let (e, t) = self.expr_expect(expr, Some(r.clone()));
+                        let _ = writeln!(s, "{}return {};", self.indent(), coerce(&t, &r, e));
+                        continue;
+                    }
+                }
+            }
+            s.push_str(&self.gen_stmt(st));
+        }
+        s
+    }
+
+    fn gen_stmt(&mut self, st: &Stmt) -> String {
+        let mut s = String::new();
+        match &st.kind {
+            StmtKind::Let { pat, ty, init, .. } => {
+                let annotated = ty.as_ref().and_then(|t| self.cty_of(t));
+                let (e, inferred) = self.expr_expect(init, annotated.clone());
+                let want = annotated.or(inferred);
+                let Some(t) = want else {
+                    self.err("LX0251", "代码生成无法推断变量类型", st.span);
+                    return s;
+                };
+                let Pat::Binding(name) = pat else {
+                    self.err("LX0251", "代码生成暂不支持复杂 let 模式", st.span);
+                    return s;
+                };
+                self.env.insert(name.clone(), t.clone());
+                match &t {
+                    CTy::Closure { .. } => {
+                        let _ = writeln!(
+                            s,
+                            "{}lx_closure v_{} = {};",
+                            self.indent(),
+                            name,
+                            e
+                        );
+                    }
+                    CTy::Array(elem, Some(n)) => {
+                        let _ = writeln!(
+                            s,
+                            "{}{} v_{}[{}] = {};",
+                            self.indent(),
+                            elem.c(),
+                            name,
+                            n,
+                            e
+                        );
+                    }
+                    _ => {
+                        let _ = writeln!(s, "{}{} v_{} = {};", self.indent(), t.c(), name, e);
+                    }
+                }
+            }
+            StmtKind::Assign { place, op, value } => {
+                let (l, _) = self.expr(place);
+                let (r, _) = self.expr(value);
+                let o = match op {
+                    AssignOp::Assign => "=",
+                    AssignOp::Add => "+=",
+                    AssignOp::Sub => "-=",
+                    AssignOp::Mul => "*=",
+                    AssignOp::Div => "/=",
+                };
+                let _ = writeln!(s, "{}{} {} {};", self.indent(), l, o, r);
+            }
+            StmtKind::Return(e) => match e {
+                Some(e) => {
+                    let r = self.ret.clone();
+                    let (v, vt) = self.expr_expect(e, Some(r.clone()));
+                    let _ = writeln!(s, "{}return {};", self.indent(), coerce(&vt, &r, v));
+                }
+                None => {
+                    let _ = writeln!(s, "{}return;", self.indent());
+                }
+            },
+            StmtKind::Expr { expr, .. } => match &expr.kind {
+                ExprKind::If {
+                    cond,
+                    then_block,
+                    else_,
+                } => s.push_str(&self.gen_if_chain(cond, then_block, else_.as_deref(), true)),
+                ExprKind::Block(b) => {
+                    let _ = writeln!(s, "{}{{", self.indent());
+                    self.depth += 1;
+                    s.push_str(&self.gen_block(b));
+                    self.depth -= 1;
+                    let _ = writeln!(s, "{}}}", self.indent());
+                }
+                ExprKind::Match { .. } => {
+                    let (c, _) = self.gen_match(expr, None, st.span);
+                    let _ = writeln!(s, "{}{};", self.indent(), c);
+                }
+                _ => {
+                    let (e, _) = self.expr(expr);
+                    let _ = writeln!(s, "{}{};", self.indent(), e);
+                }
+            },
+            StmtKind::While { cond, body } => {
+                let (c, _) = self.expr(cond);
+                let _ = writeln!(s, "{}while ({}) {{", self.indent(), c);
+                self.depth += 1;
+                s.push_str(&self.gen_block(body));
+                self.depth -= 1;
+                let _ = writeln!(s, "{}}}", self.indent());
+            }
+            StmtKind::Loop(body) => {
+                let _ = writeln!(s, "{}while (1) {{", self.indent());
+                self.depth += 1;
+                s.push_str(&self.gen_block(body));
+                self.depth -= 1;
+                let _ = writeln!(s, "{}}}", self.indent());
+            }
+            StmtKind::For { pat, iter, body } => {
+                let (lo, hi, inclusive) = match &iter.kind {
+                    ExprKind::Range { lo, hi, inclusive } => (lo, hi, inclusive),
+                    _ => {
+                        self.err("LX0251", "代码生成只支持 `for i in a..b`", st.span);
+                        return s;
+                    }
+                };
+                let (Some(lo), Some(hi)) = (lo, hi) else {
+                    self.err("LX0251", "代码生成暂不支持开区间迭代", st.span);
+                    return s;
+                };
+                let name = match pat {
+                    Pat::Binding(n) => n.clone(),
+                    Pat::Wild => format!("__d{}", self.depth),
+                    _ => {
+                        self.err("LX0251", "代码生成暂不支持复杂 for 模式", st.span);
+                        return s;
+                    }
+                };
+                let (l, lt) = self.expr(lo);
+                let (h, ht) = self.expr(hi);
+                let it = lt.filter(|t| t.is_num()).unwrap_or(CTy::I32);
+                let cmp = if *inclusive { "<=" } else { "<" };
+                if matches!(pat, Pat::Binding(_)) {
+                    self.env.insert(name.clone(), it.clone());
+                }
+                let _ = writeln!(
+                    s,
+                    "{}for ({} v_{} = {}; v_{} {} {}; v_{} += 1) {{",
+                    self.indent(),
+                    it.c(),
+                    name,
+                    l,
+                    name,
+                    cmp,
+                    coerce(&ht, &it, h),
+                    name
+                );
+                self.depth += 1;
+                s.push_str(&self.gen_block(body));
+                self.depth -= 1;
+                let _ = writeln!(s, "{}}}", self.indent());
+            }
+            StmtKind::Break => {
+                let _ = writeln!(s, "{}break;", self.indent());
+            }
+            StmtKind::Continue => {
+                let _ = writeln!(s, "{}continue;", self.indent());
+            }
+            other => {
+                let _ = other;
+                self.err("LX0251", "代码生成暂不支持该语句", st.span);
+            }
+        }
+        s
+    }
+
+    fn gen_if_chain(
+        &mut self,
+        cond: &Expr,
+        then_block: &Block,
+        else_: Option<&Expr>,
+        first: bool,
+    ) -> String {
+        let (c, _) = self.expr(cond);
+        let mut s = String::new();
+        if first {
+            s.push_str(&self.indent());
+        }
+        let _ = writeln!(s, "if ({}) {{", c);
+        self.depth += 1;
+        s.push_str(&self.gen_block(then_block));
+        self.depth -= 1;
+        match else_ {
+            None => {
+                let _ = writeln!(s, "{}}}", self.indent());
+            }
+            Some(Expr {
+                kind:
+                    ExprKind::If {
+                        cond,
+                        then_block,
+                        else_,
+                    },
+                ..
+            }) => {
+                let _ = write!(s, "{}}} else ", self.indent());
+                s.push_str(&self.gen_if_chain(cond, then_block, else_.as_deref(), false));
+            }
+            Some(Expr {
+                kind: ExprKind::Block(b),
+                ..
+            }) => {
+                let _ = writeln!(s, "{}}} else {{", self.indent());
+                self.depth += 1;
+                s.push_str(&self.gen_block(b));
+                self.depth -= 1;
+                let _ = writeln!(s, "{}}}", self.indent());
+            }
+            Some(_) => {
+                self.err("LX0251", "代码生成暂不支持该 `else` 形式", Span::default());
+                let _ = writeln!(s, "{}}}", self.indent());
+            }
+        }
+        s
+    }
+
+    // ---- 表达式 ---------------------------------------------------------
+
+    fn closure(
+        &mut self,
+        params: &[Param],
+        ret: &Option<Type>,
+        body: &ClosureBody,
+        span: Span,
+    ) -> (String, Option<CTy>) {
+        let mut ptypes = Vec::new();
+        for p in params {
+            match p.ty.as_ref().and_then(|t| self.cty_of(t)) {
+                Some(t) => ptypes.push(t),
+                None => {
+                    self.err("LX0251", "代码生成要求闭包参数标注类型", span);
+                    return ("0".into(), None);
+                }
+            }
+        }
+        // 捕获：自由变量中能在当前环境找到的
+        let mut bound: Vec<String> = params.iter().filter_map(|p| p.name.clone()).collect();
+        let mut free = Vec::new();
+        match body {
+            ClosureBody::Expr(e) => self.free_vars(e, &mut bound, &mut free),
+            ClosureBody::Block(b) => self.free_vars_block(b, &mut bound, &mut free),
+        }
+        let mut captures: Vec<(String, CTy)> = Vec::new();
+        for n in &free {
+            if let Some(t) = self.env.get(n) {
+                if !captures.iter().any(|(x, _)| x == n) {
+                    captures.push((n.clone(), t.clone()));
+                }
+            }
+        }
+
+        self.lambda_id += 1;
+        let id = self.lambda_id;
+        let name = format!("lx_lambda_{id}");
+        let env_name = format!("lx_env_{id}");
+        if !captures.is_empty() {
+            let mut def = String::new();
+            let _ = writeln!(def, "typedef struct {env_name} {{");
+            for (n, t) in &captures {
+                let _ = writeln!(def, "    {} {};", t.c(), n);
+            }
+            let _ = writeln!(def, "}} {env_name};\n");
+            self.closure_types.push(def);
+        }
+
+        let saved_env = self.env.clone();
+        let saved_caps = self.cap_map.clone();
+        for (p, t) in params.iter().zip(ptypes.iter()) {
+            if let Some(n) = &p.name {
+                self.env.insert(n.clone(), t.clone());
+            }
+        }
+        if !captures.is_empty() {
+            for (n, t) in &captures {
+                self.cap_map.insert(
+                    n.clone(),
+                    (format!("(({env_name}*)_env)->{n}"), t.clone()),
+                );
+            }
+        }
+        let mut prologue = String::new();
+        if !captures.is_empty() {
+            // 只需 _env 参数存在即可
+        } else {
+            let _ = writeln!(prologue, "    (void)_env;");
+        }
+        for (i, p) in params.iter().enumerate() {
+            if let Some(n) = &p.name {
+                let _ = writeln!(prologue, "    {} v_{} = a{};", ptypes[i].c(), n, i);
+            }
+        }
+        let ann_ret = ret.as_ref().and_then(|t| self.cty_of(t));
+        let (body_src, bt) = match body {
+            ClosureBody::Expr(e) => {
+                let (x, t) = self.expr(e);
+                (format!("{prologue}    return {};\n", x), t)
+            }
+            ClosureBody::Block(b) => {
+                self.depth = 1;
+                let tail = ann_ret.clone().or_else(|| self.peek_block_tail(b));
+                self.ret = tail.clone().unwrap_or(CTy::Unit);
+                let mut s = prologue;
+                s.push_str(&self.gen_block(b));
+                (s, tail)
+            }
+        };
+        let rty = ann_ret.or(bt).unwrap_or(CTy::Unit);
+        self.env = saved_env;
+        self.cap_map = saved_caps;
+
+        let ptr_params = {
+            let mut v = vec!["void *_env".to_string()];
+            for (i, t) in ptypes.iter().enumerate() {
+                v.push(format!("{} a{i}", t.c()));
+            }
+            v.join(", ")
+        };
+        let sig = format!(
+            "{} {}({})",
+            rty.c(),
+            name,
+            ptr_params
+        );
+        self.lambdas.push((name.clone(), sig, body_src));
+
+        let lit = if captures.is_empty() {
+            format!("((lx_closure){{ .fn = (void*)&{name}, .env = NULL }})")
+        } else {
+            let mut assigns = String::new();
+            for (n, _) in &captures {
+                let _ = writeln!(assigns, "        e->{n} = v_{n};");
+            }
+            format!(
+                "__extension__ ({{ {env_name} *e = ({env_name}*)malloc(sizeof({env_name}));\n{assigns}        (lx_closure){{ .fn = (void*)&{name}, .env = e }}; }})"
+            )
+        };
+        (
+            lit,
+            Some(CTy::Closure {
+                params: ptypes,
+                ret: Box::new(rty),
+            }),
+        )
+    }
+
+    /// 只推断块尾表达式的类型，不生成代码
+    fn peek_block_tail(&mut self, b: &Block) -> Option<CTy> {
+        match b.stmts.last().map(|s| &s.kind) {
+            Some(StmtKind::Expr { expr, semi: false }) => self.peek_ty(expr),
+            _ => None,
+        }
+    }
+
+    fn peek_ty(&mut self, e: &Expr) -> Option<CTy> {
+        match &e.kind {
+            ExprKind::Int { suffix, .. } => Some(match suffix.as_deref() {
+                Some("i64") | Some("usize") => CTy::I64,
+                _ => CTy::I32,
+            }),
+            ExprKind::Float(_) => Some(CTy::F64),
+            ExprKind::Str(_) => Some(CTy::Str),
+            ExprKind::Char(_) => Some(CTy::Char),
+            ExprKind::Bool(_) => Some(CTy::Bool),
+            ExprKind::Path(p) if p.len() == 1 => {
+                let n = &p[0];
+                if let Some((_, t)) = self.cap_map.get(n) {
+                    return Some(t.clone());
+                }
+                self.env.get(n).cloned()
+            }
+            ExprKind::Group(inner) => self.peek_ty(inner),
+            ExprKind::Unary { op, expr } => match op {
+                UnOp::Not => Some(CTy::Bool),
+                UnOp::Neg => self.peek_ty(expr),
+                UnOp::Deref => self.peek_ty(expr).map(|t| t.deref()),
+                UnOp::Ref | UnOp::RefMut => Some(CTy::Ref(Box::new(self.peek_ty(expr)?), *op == UnOp::RefMut)),
+            },
+            ExprKind::Binary { op, lhs, rhs } => {
+                let cmp = matches!(
+                    op,
+                    BinOp::Eq
+                        | BinOp::Ne
+                        | BinOp::Lt
+                        | BinOp::Le
+                        | BinOp::Gt
+                        | BinOp::Ge
+                        | BinOp::And
+                        | BinOp::Or
+                );
+                if cmp {
+                    return Some(CTy::Bool);
+                }
+                let l = self.peek_ty(lhs);
+                let r = self.peek_ty(rhs);
+                match (l, r) {
+                    (Some(a), Some(b)) if a == CTy::F64 || b == CTy::F64 => Some(CTy::F64),
+                    (Some(a), _) => Some(a),
+                    (_, Some(b)) => Some(b),
+                    _ => None,
+                }
+            }
+            ExprKind::Cast { ty, .. } => self.cty_of(ty),
+            ExprKind::Field { base, name } => {
+                let b = self.peek_ty(base)?;
+                self.field_of(&b, name)
+            }
+            ExprKind::Index { base, .. } => match self.peek_ty(base)? {
+                CTy::Array(elem, _) => Some(*elem),
+                _ => None,
+            },
+            ExprKind::StructLit { path, .. } => path.last().cloned().map(CTy::Named),
+            ExprKind::Array(items) => {
+                let t = items.first().and_then(|i| self.peek_ty(i))?;
+                Some(CTy::Array(Box::new(t), Some(items.len())))
+            }
+            ExprKind::Call { callee, .. } => match &callee.kind {
+                ExprKind::Path(p) if p.len() == 1 => {
+                    let n = &p[0];
+                    if let Some((_, CTy::Closure { ret, .. })) = self.cap_map.get(n).cloned() {
+                        return Some(*ret);
+                    }
+                    match self.env.get(n).cloned() {
+                        Some(CTy::Closure { ret, .. }) => return Some(*ret),
+                        _ => {}
+                    }
+                    match n.as_str() {
+                        "print" | "assert" => Some(CTy::Unit),
+                        "panic" => Some(CTy::Unit),
+                        "len" => Some(CTy::I64),
+                        _ => self.fns.get(n).map(|f| f.ret.clone()),
+                    }
+                }
+                ExprKind::Field { base, name } => {
+                    let b = self.peek_ty(base)?.deref();
+                    let ty = b.named()?.to_string();
+                    self.methods
+                        .get(&(ty, name.clone()))
+                        .map(|m| m.ret.clone())
+                }
+                _ => None,
+            },
+            ExprKind::If { then_block, .. } => self.peek_block_tail(then_block),
+            ExprKind::Match { arms, .. } => arms.first().and_then(|a| self.peek_ty(&a.body)),
+            ExprKind::Block(b) => self.peek_block_tail(b),
+            _ => None,
+        }
+    }
+
+    fn free_vars(&mut self, e: &Expr, bound: &mut Vec<String>, out: &mut Vec<String>) {
+        match &e.kind {
+            ExprKind::Path(p) if p.len() == 1 => {
+                if !bound.iter().any(|b| b == &p[0]) {
+                    out.push(p[0].clone());
+                }
+            }
+            ExprKind::Path(_) => {}
+            ExprKind::Closure { params, body, .. } => {
+                let saved = bound.clone();
+                for p in params {
+                    if let Some(n) = &p.name {
+                        bound.push(n.clone());
+                    }
+                }
+                match body {
+                    ClosureBody::Expr(e) => self.free_vars(e, bound, out),
+                    ClosureBody::Block(b) => self.free_vars_block(b, bound, out),
+                }
+                *bound = saved;
+            }
+            ExprKind::Unary { expr, .. } => self.free_vars(expr, bound, out),
+            ExprKind::Binary { lhs, rhs, .. } => {
+                self.free_vars(lhs, bound, out);
+                self.free_vars(rhs, bound, out);
+            }
+            ExprKind::Call { callee, args } => {
+                self.free_vars(callee, bound, out);
+                for a in args {
+                    self.free_vars(a, bound, out);
+                }
+            }
+            ExprKind::Index { base, index } => {
+                self.free_vars(base, bound, out);
+                self.free_vars(index, bound, out);
+            }
+            ExprKind::Field { base, .. } => self.free_vars(base, bound, out),
+            ExprKind::Cast { expr, .. } | ExprKind::Group(expr) | ExprKind::Try(expr) => {
+                self.free_vars(expr, bound, out)
+            }
+            ExprKind::Tuple(items) | ExprKind::Array(items) => {
+                for i in items {
+                    self.free_vars(i, bound, out);
+                }
+            }
+            ExprKind::ArrayRepeat { elem, count } => {
+                self.free_vars(elem, bound, out);
+                self.free_vars(count, bound, out);
+            }
+            ExprKind::StructLit { fields, .. } => {
+                for f in fields {
+                    if let Some(v) = &f.value {
+                        self.free_vars(v, bound, out);
+                    }
+                }
+            }
+            ExprKind::If { cond, then_block, else_ } => {
+                self.free_vars(cond, bound, out);
+                self.free_vars_block(then_block, bound, out);
+                if let Some(e) = else_ {
+                    self.free_vars(e, bound, out);
+                }
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                self.free_vars(scrutinee, bound, out);
+                for a in arms {
+                    self.free_vars(&a.body, bound, out);
+                }
+            }
+            ExprKind::Block(b) => self.free_vars_block(b, bound, out),
+            ExprKind::Range { lo, hi, .. } => {
+                if let Some(l) = lo {
+                    self.free_vars(l, bound, out);
+                }
+                if let Some(h) = hi {
+                    self.free_vars(h, bound, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn free_vars_block(&mut self, b: &Block, bound: &mut Vec<String>, out: &mut Vec<String>) {
+        for st in &b.stmts {
+            match &st.kind {
+                StmtKind::Let { pat, init, .. } => {
+                    self.free_vars(init, bound, out);
+                    if let Pat::Binding(n) = pat {
+                        bound.push(n.clone());
+                    }
+                }
+                StmtKind::Assign { place, value, .. } => {
+                    self.free_vars(place, bound, out);
+                    self.free_vars(value, bound, out);
+                }
+                StmtKind::Return(Some(e)) | StmtKind::Defer(e) => self.free_vars(e, bound, out),
+                StmtKind::While { cond, body } => {
+                    self.free_vars(cond, bound, out);
+                    self.free_vars_block(body, bound, out);
+                }
+                StmtKind::Loop(body) => self.free_vars_block(body, bound, out),
+                StmtKind::For { pat, iter, body } => {
+                    self.free_vars(iter, bound, out);
+                    if let Pat::Binding(n) = pat {
+                        bound.push(n.clone());
+                    }
+                    self.free_vars_block(body, bound, out);
+                }
+                StmtKind::Expr { expr, .. } => match &expr.kind {
+                    ExprKind::If {
+                        cond,
+                        then_block,
+                        else_,
+                    } => {
+                        self.free_vars(cond, bound, out);
+                        self.free_vars_block(then_block, bound, out);
+                        if let Some(e) = else_ {
+                            self.free_vars(e, bound, out);
+                        }
+                    }
+                    _ => self.free_vars(expr, bound, out),
+                },
+                _ => {}
+            }
+        }
+    }
+
+    fn variant_def(&self, path: &[String]) -> Option<(String, usize, VariantDef)> {
+        if path.len() != 2 {
+            return None;
+        }
+        let def = self.enums.get(&path[0])?;
+        let idx = def.variants.iter().position(|v| v.name == path[1])?;
+        Some((path[0].clone(), idx, def.variants[idx].clone()))
+    }
+
+    /// `match` 降级成 `switch (tag)`；作为值使用时借助 GNU 语句表达式
+    fn gen_match(&mut self, e: &Expr, expected: Option<CTy>, span: Span) -> (String, Option<CTy>) {
+        let ExprKind::Match { scrutinee, arms } = &e.kind else {
+            return ("0".into(), None);
+        };
+        let (s, st) = self.expr(scrutinee);
+        let sty = st.clone().unwrap_or(CTy::I32);
+        let ename = match sty.deref().named() {
+            Some(n) if self.enums.contains_key(n) => n.to_string(),
+            _ => {
+                self.err("LX0250", "代码生成只支持对 enum 做 `match`", span);
+                return ("0".into(), Some(CTy::I32));
+            }
+        };
+        let is_ref = matches!(sty, CTy::Ref(..));
+        let ret_ty = expected.clone();
+        let saved_env = self.env.clone();
+        let mut code = String::from("__extension__ ({\n");
+        let _ = writeln!(
+            code,
+            "    {} m_scrut = {}{};",
+            ename,
+            if is_ref { "*" } else { "" },
+            s
+        );
+        if let Some(t) = &ret_ty {
+            let _ = writeln!(code, "    {} m_val;", t.c());
+        }
+        let _ = writeln!(code, "    switch (m_scrut.tag) {{");
+        let variants = self.enums[&ename].variants.clone();
+        let mut seen = vec![false; variants.len()];
+        let mut has_default = false;
+        for arm in arms {
+            if arm.guard.is_some() {
+                self.err("LX0251", "代码生成暂不支持 `match` 分支守卫", span);
+                continue;
+            }
+            match &arm.pat {
+                Pat::Wild | Pat::Binding(_) => {
+                    has_default = true;
+                    let bind = match &arm.pat {
+                        Pat::Binding(name) => {
+                            let t = CTy::Named(ename.clone());
+                            self.env.insert(name.clone(), t.clone());
+                            format!("            {} v_{} = m_scrut;\n", t.c(), name)
+                        }
+                        _ => String::new(),
+                    };
+                    self.depth += 1;
+                    let (b, bt) = self.expr_expect(&arm.body, ret_ty.clone());
+                    self.depth -= 1;
+                    let body = arm_value(&b, &bt, &ret_ty);
+                    let _ = write!(code, "        default: {{\n{}{}\n        }}\n", bind, body);
+                }
+                Pat::Variant { path, fields } => {
+                    let Some((_, idx, vdef)) = self.variant_def(path) else {
+                        self.err("LX0251", "代码生成找不到该变体", span);
+                        continue;
+                    };
+                    seen[idx] = true;
+                    let _ = writeln!(code, "        case {idx}: {{");
+                    let bind = self.bind_fields(&vdef, fields, span);
+                    code.push_str(&bind);
+                    self.depth += 1;
+                    let (b, bt) = self.expr_expect(&arm.body, ret_ty.clone());
+                    self.depth -= 1;
+                    let body = arm_value(&b, &bt, &ret_ty);
+                    let _ = writeln!(code, "            {}\n            break;\n        }}", body);
+                }
+                _ => {
+                    self.err("LX0251", "代码生成暂不支持该 `match` 模式", span);
+                }
+            }
+        }
+        if !has_default {
+            let _ = writeln!(code, "        default: break;");
+        }
+        let _ = writeln!(code, "    }}");
+        match &ret_ty {
+            Some(_) => {
+                let _ = writeln!(code, "    m_val;");
+            }
+            None => {
+                let _ = writeln!(code, "    (void)0;");
+            }
+        }
+        code.push_str("})");
+        self.env = saved_env;
+        (code, ret_ty)
+    }
+
+    fn bind_fields(&mut self, vdef: &VariantDef, fields: &Option<Vec<Pat>>, span: Span) -> String {
+        let mut s = String::new();
+        let Some(pats) = fields else {
+            return s;
+        };
+        let named = !vdef.named.is_empty();
+        for (i, p) in pats.iter().enumerate() {
+            let (fname, fty) = if named {
+                match vdef.named.get(i) {
+                    Some((n, t)) => (n.clone(), t.clone()),
+                    None => break,
+                }
+            } else {
+                match vdef.tuple.get(i) {
+                    Some(t) => (format!("f{i}"), t.clone()),
+                    None => break,
+                }
+            };
+            match p {
+                Pat::Wild => {}
+                Pat::Binding(name) => {
+                    self.env.insert(name.clone(), fty.clone());
+                    let _ = writeln!(
+                        s,
+                        "            {} v_{} = m_scrut.u.{}.{};",
+                        fty.c(),
+                        name,
+                        vdef.name,
+                        fname
+                    );
+                }
+                _ => {
+                    self.err("LX0251", "代码生成暂不支持嵌套模式", span);
+                }
+            }
+        }
+        s
+    }
+
+    fn field_of(&self, base: &CTy, name: &str) -> Option<CTy> {
+        let ty = base.deref();
+        let n = ty.named()?;
+        self.structs
+            .get(n)?
+            .iter()
+            .find(|(f, _)| f == name)
+            .map(|(_, t)| t.clone())
+    }
+
+    fn expr(&mut self, e: &Expr) -> (String, Option<CTy>) {
+        self.expr_expect(e, None)
+    }
+
+    /// 在“有期望类型”的位置求值（`match` 作为值时必须走这里）
+    fn expr_expect(&mut self, e: &Expr, expected: Option<CTy>) -> (String, Option<CTy>) {
+        if let ExprKind::Match { .. } = &e.kind {
+            return self.gen_match(e, expected, e.span);
+        }
+        self.expr_kind(e)
+    }
+
+    fn expr_kind(&mut self, e: &Expr) -> (String, Option<CTy>) {
+        match &e.kind {
+            ExprKind::Int { raw, suffix } => {
+                let digits = raw.replace('_', "");
+                match suffix.as_deref() {
+                    Some("i64") | Some("usize") => (format!("INT64_C({digits})"), Some(CTy::I64)),
+                    Some("f64") | Some("f32") => (digits, Some(CTy::F64)),
+                    _ => (digits, Some(CTy::I32)),
+                }
+            }
+            ExprKind::Float(raw) => (raw.replace('_', ""), Some(CTy::F64)),
+            ExprKind::Str(s) => (format!("\"{}\"", c_escape(s)), Some(CTy::Str)),
+            ExprKind::Char(c) => (format!("'{}'", c_char(*c)), Some(CTy::Char)),
+            ExprKind::Bool(b) => (b.to_string(), Some(CTy::Bool)),
+            ExprKind::Path(p) if p.len() == 1 => {
+                let name = &p[0];
+                if let Some((x, t)) = self.cap_map.get(name) {
+                    return (x.clone(), Some(t.clone()));
+                }
+                let t = self.env.get(name).cloned();
+                (format!("v_{name}"), t)
+            }
+            ExprKind::Path(p) if p.len() == 2 => {
+                if let Some((ename, idx, vdef)) = self.variant_def(p) {
+                    if vdef.tuple.is_empty() && vdef.named.is_empty() {
+                        return (
+                            format!("(({ename}){{ .tag = {idx} }})"),
+                            Some(CTy::Named(ename)),
+                        );
+                    }
+                    self.err(
+                        "LX0250",
+                        format!("变体 `{}` 需要构造参数", vdef.name),
+                        e.span,
+                    );
+                }
+                ("0".into(), Some(CTy::I32))
+            }
+            ExprKind::SelfExpr => ("v_self".to_string(), self.env.get("self").cloned()),
+            ExprKind::Group(inner) => self.expr(inner),
+            ExprKind::Unary { op, expr } => {
+                let (x, t) = self.expr(expr);
+                match op {
+                    UnOp::Neg => (format!("(-{x})"), t),
+                    UnOp::Not => (format!("(!{x})"), Some(CTy::Bool)),
+                    UnOp::Ref | UnOp::RefMut => {
+                        let inner = t.unwrap_or(CTy::I32);
+                        (
+                            format!("(&{x})"),
+                            Some(CTy::Ref(Box::new(inner), *op == UnOp::RefMut)),
+                        )
+                    }
+                    UnOp::Deref => {
+                        let inner = t.map(|t| t.deref()).unwrap_or(CTy::I32);
+                        (format!("(*{x})"), Some(inner))
+                    }
+                }
+            }
+            ExprKind::Binary { op, lhs, rhs } => {
+                let (l, lt) = self.expr(lhs);
+                let (r, rt) = self.expr(rhs);
+                let o = match op {
+                    BinOp::Add => "+",
+                    BinOp::Sub => "-",
+                    BinOp::Mul => "*",
+                    BinOp::Div => "/",
+                    BinOp::Rem => "%",
+                    BinOp::And => "&&",
+                    BinOp::Or => "||",
+                    BinOp::Eq => "==",
+                    BinOp::Ne => "!=",
+                    BinOp::Lt => "<",
+                    BinOp::Le => "<=",
+                    BinOp::Gt => ">",
+                    BinOp::Ge => ">=",
+                    BinOp::BitAnd => "&",
+                    BinOp::BitOr => "|",
+                    BinOp::BitXor => "^",
+                    BinOp::Shl => "<<",
+                    BinOp::Shr => ">>",
+                };
+                let cmp = matches!(
+                    op,
+                    BinOp::Eq
+                        | BinOp::Ne
+                        | BinOp::Lt
+                        | BinOp::Le
+                        | BinOp::Gt
+                        | BinOp::Ge
+                        | BinOp::And
+                        | BinOp::Or
+                );
+                let t = if cmp {
+                    Some(CTy::Bool)
+                } else {
+                    match (&lt, &rt) {
+                        (Some(a), Some(b)) if a.is_num() && b.is_num() => {
+                            if a == &CTy::F64 || b == &CTy::F64 {
+                                Some(CTy::F64)
+                            } else if a == &CTy::I64 || b == &CTy::I64 {
+                                Some(CTy::I64)
+                            } else {
+                                Some(CTy::I32)
+                            }
+                        }
+                        _ => lt.clone().or(rt.clone()),
+                    }
+                };
+                (format!("({l} {o} {r})"), t)
+            }
+            ExprKind::Cast { expr, ty } => {
+                let (x, _) = self.expr(expr);
+                match self.cty_of(ty) {
+                    Some(t) if t.is_num() => (format!("(({}){})", t.c(), x), Some(t)),
+                    _ => {
+                        self.err("LX0251", "代码生成暂不支持该类型转换", e.span);
+                        (x, None)
+                    }
+                }
+            }
+            ExprKind::Field { base, name } => {
+                let (b, bt) = self.expr(base);
+                let Some(bt) = bt else {
+                    self.err("LX0251", "代码生成无法推断字段访问的类型", e.span);
+                    return (format!("{b}.{name}"), None);
+                };
+                let ft = self.field_of(&bt, name);
+                if ft.is_none() {
+                    self.err("LX0251", format!("代码生成找不到字段 `{name}`"), e.span);
+                }
+                let arrow = matches!(bt, CTy::Ref(..));
+                (format!("{b}{}{name}", if arrow { "->" } else { "." }), ft)
+            }
+            ExprKind::Index { base, index } => {
+                let (b, bt) = self.expr(base);
+                let (i, _) = self.expr(index);
+                let et = match bt {
+                    Some(CTy::Array(elem, _)) => Some(*elem),
+                    Some(other) => {
+                        let _ = other;
+                        self.err("LX0251", "代码生成暂不支持该类型下标", e.span);
+                        None
+                    }
+                    None => None,
+                };
+                (format!("{b}[{i}]"), et)
+            }
+            ExprKind::Array(items) => {
+                let mut ty = None;
+                let mut parts = Vec::new();
+                for it in items {
+                    let (x, t) = self.expr(it);
+                    if ty.is_none() {
+                        ty = t.clone();
+                    }
+                    parts.push((x, t));
+                }
+                let et = ty.clone().unwrap_or(CTy::I32);
+                let n = items.len();
+                let at = CTy::Array(Box::new(et.clone()), Some(n));
+                let body = parts
+                    .iter()
+                    .map(|(x, t)| coerce(t, &et, x.clone()))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                (format!("(({}[{}]){{{}}})", et.c(), n, body), Some(at))
+            }
+            ExprKind::ArrayRepeat { elem, count } => {
+                let (x, t) = self.expr(elem);
+                let (c, _) = self.expr(count);
+                let et = t.unwrap_or(CTy::I32);
+                let at = CTy::Array(Box::new(et.clone()), array_len(count));
+                (
+                    format!("(({}[{}]){{[0 ... (int)(({}) - 1)] = {}}})", et.c(), c, c, x),
+                    Some(at),
+                )
+            }
+            ExprKind::StructLit { path, fields } => {
+                let Some(name) = path.last().cloned() else {
+                    self.err("LX0251", "空的结构体字面量路径", e.span);
+                    return ("0".into(), None);
+                };
+                let Some(def) = self.structs.get(&name).cloned() else {
+                    self.err(
+                        "LX0250",
+                        format!("代码生成暂不支持该构造（`{name}` 不是已知 struct）"),
+                        e.span,
+                    );
+                    return ("0".into(), Some(CTy::I32));
+                };
+                let mut parts = Vec::new();
+                for fi in fields {
+                    let Some(fty) = def
+                        .iter()
+                        .find(|(f, _)| f == &fi.name)
+                        .map(|(_, t)| t.clone())
+                    else {
+                        self.err("LX0251", format!("代码生成找不到字段 `{}`", fi.name), e.span);
+                        continue;
+                    };
+                    let v = match &fi.value {
+                        Some(v) => {
+                            let (x, vt) = self.expr(v);
+                            coerce(&vt, &fty, x)
+                        }
+                        None => {
+                            let t = self.env.get(&fi.name).cloned();
+                            coerce(&t, &fty, format!("v_{}", fi.name))
+                        }
+                    };
+                    parts.push(format!(".{} = {}", fi.name, v));
+                }
+                (
+                    format!("(({name}){{{}}})", parts.join(", ")),
+                    Some(CTy::Named(name)),
+                )
+            }
+            ExprKind::Closure { params, ret, body } => self.closure(params, ret, body, e.span),
+            ExprKind::Call { callee, args } => self.call(callee, args, e.span),
+            other => {
+                let _ = other;
+                self.err("LX0250", "代码生成暂不支持该表达式", e.span);
+                ("0".to_string(), Some(CTy::I32))
+            }
+        }
+    }
+
+    fn call(&mut self, callee: &Expr, args: &[Expr], span: Span) -> (String, Option<CTy>) {
+        if let ExprKind::Path(p) = &callee.kind {
+            if p.len() == 1 {
+                if let Some(CTy::Closure { params, ret }) = self.env.get(&p[0]).cloned() {
+                    let mut cast_params = vec!["void*".to_string()];
+                    for t in &params {
+                        cast_params.push(t.c());
+                    }
+                    let mut out = format!(
+                        "(({} (*)({}))v_{}.fn)(v_{}.env",
+                        ret.c(),
+                        cast_params.join(", "),
+                        p[0],
+                        p[0]
+                    );
+                    for (i, a) in args.iter().enumerate() {
+                        let (x, at) = self.expr(a);
+                        let want = params.get(i).cloned().unwrap_or(CTy::I32);
+                        out.push_str(", ");
+                        out.push_str(&coerce(&at, &want, x));
+                    }
+                    out.push(')');
+                    return (out, Some(*ret));
+                }
+            }
+        }
+        if let ExprKind::Path(p) = &callee.kind {
+            if let Some((ename, idx, vdef)) = self.variant_def(p) {
+                let fields: Vec<(String, CTy)> = if !vdef.named.is_empty() {
+                    vdef.named.clone()
+                } else {
+                    vdef.tuple
+                        .iter()
+                        .enumerate()
+                        .map(|(i, t)| (format!("f{i}"), t.clone()))
+                        .collect()
+                };
+                if fields.len() != args.len() {
+                    self.err(
+                        "LX0251",
+                        format!("变体 `{}` 需要 {} 个字段，实际 {}", vdef.name, fields.len(), args.len()),
+                        span,
+                    );
+                    return ("0".into(), Some(CTy::Named(ename)));
+                }
+                let mut inits = Vec::new();
+                for (i, a) in args.iter().enumerate() {
+                    let (x, at) = self.expr(a);
+                    let fty = fields[i].1.clone();
+                    inits.push(format!(".{} = {}", fields[i].0, coerce(&at, &fty, x)));
+                }
+                return (
+                    format!("(({ename}){{ .tag = {idx}, .u.{} = {{ {} }} }})", vdef.name, inits.join(", ")),
+                    Some(CTy::Named(ename)),
+                );
+            }
+        }
+        if let ExprKind::Field { base, name } = &callee.kind {
+            let (b, bt) = self.expr(base);
+            let recv = bt.unwrap_or(CTy::I32).deref();
+            if let Some(ty) = recv.named() {
+                if let Some(sig) = self.methods.get(&(ty.to_string(), name.clone())).cloned() {
+                    let mut out = format!("{ty}_{name}(&{b}");
+                    for (i, a) in args.iter().enumerate() {
+                        let (x, at) = self.expr(a);
+                        let want = sig.params.get(i).cloned().unwrap_or(CTy::I32);
+                        out.push_str(", ");
+                        out.push_str(&coerce(&at, &want, x));
+                    }
+                    out.push(')');
+                    return (out, Some(sig.ret));
+                }
+            }
+        }
+        let name = match &callee.kind {
+            ExprKind::Path(p) if p.len() == 1 => p[0].clone(),
+            _ => {
+                self.err("LX0250", "代码生成只支持直接函数调用", span);
+                return ("0".to_string(), None);
+            }
+        };
+        match name.as_str() {
+            "print" => (self.print_call(args), Some(CTy::Unit)),
+            "panic" => {
+                let (x, _) = match args.first() {
+                    Some(a) => self.expr(a),
+                    None => ("\"panic\"".to_string(), Some(CTy::Str)),
+                };
+                (
+                    format!("(fprintf(stderr, \"panic: %s\\n\", {x}), exit(1), (void)0)"),
+                    Some(CTy::Unit),
+                )
+            }
+            "assert" => {
+                let (x, _) = match args.first() {
+                    Some(a) => self.expr(a),
+                    None => ("0".to_string(), Some(CTy::Bool)),
+                };
+                (
+                    format!("(({x}) || (fprintf(stderr, \"assert failed\\n\"), exit(1), 0))"),
+                    Some(CTy::Unit),
+                )
+            }
+            "len" => {
+                let Some(a) = args.first() else {
+                    self.err("LX0251", "`len` 缺少实参", span);
+                    return ("0".into(), Some(CTy::I64));
+                };
+                let (x, t) = self.expr(a);
+                match t {
+                    Some(CTy::Array(_, Some(n))) => (format!("INT64_C({n})"), Some(CTy::I64)),
+                    Some(CTy::Array(elem, None)) => (
+                        format!("((int64_t)(sizeof({x}) / sizeof({})))", elem.c()),
+                        Some(CTy::I64),
+                    ),
+                    _ => {
+                        self.err("LX0251", "代码生成只支持对定长数组取 len", span);
+                        ("INT64_C(0)".into(), Some(CTy::I64))
+                    }
+                }
+            }
+            _ => {
+                let Some(sig) = self.fns.get(&name).cloned() else {
+                    self.err("LX0250", format!("未知函数 `{name}`"), span);
+                    return ("0".to_string(), None);
+                };
+                let mut out = format!("lx_{name}(");
+                for (i, a) in args.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    let (x, at) = self.expr(a);
+                    let want = sig.params.get(i).cloned().unwrap_or(CTy::I32);
+                    out.push_str(&coerce(&at, &want, x));
+                }
+                out.push(')');
+                (out, Some(sig.ret))
+            }
+        }
+    }
+
+    fn print_call(&mut self, args: &[Expr]) -> String {
+        let mut fmt = String::new();
+        let mut vals: Vec<(String, CTy)> = Vec::new();
+        for a in args {
+            let (x, t) = self.expr(a);
+            let t = t.unwrap_or(CTy::I32);
+            fmt.push_str(match t {
+                CTy::I32 => "%d",
+                CTy::I64 => "%lld",
+                CTy::F64 => "%g",
+                CTy::Bool => "%s",
+                CTy::Char => "%c",
+                CTy::Str => "%s",
+                CTy::Unit => "",
+                _ => {
+                    self.err("LX0251", "`print` 暂不支持该类型", Span::default());
+                    ""
+                }
+            });
+            vals.push((x, t));
+        }
+        if !args.is_empty() {
+            fmt.push_str("\\n");
+        }
+        let mut s = format!("printf(\"{fmt}\"");
+        for (x, t) in vals {
+            s.push_str(", ");
+            if t == CTy::Bool {
+                s.push_str(&format!("({x} ? \"true\" : \"false\")"));
+            } else {
+                s.push_str(&x);
+            }
+        }
+        s.push(')');
+        s
+    }
+}
+
+fn arm_value(body: &str, bt: &Option<CTy>, ret_ty: &Option<CTy>) -> String {
+    match ret_ty {
+        Some(r) => format!("m_val = {};", coerce(bt, r, body.to_string())),
+        None => format!("{};", body),
+    }
+}
+
+fn fn_params(sig: &FnSig) -> String {
+    if sig.params.is_empty() {
+        return "void".into();
+    }
+    sig.params
+        .iter()
+        .enumerate()
+        .map(|(i, t)| match t {
+            CTy::Array(elem, _) => format!("{} a{i}[]", elem.c()),
+            _ => format!("{} a{i}", t.c()),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn method_params(ty: &str, sig: &MethodSig) -> String {
+    let self_part = match sig.self_kind {
+        SelfKind::Value => format!("{ty} v_self"),
+        SelfKind::Ref => format!("const {ty} *v_self"),
+        SelfKind::RefMut => format!("{ty} *v_self"),
+    };
+    let mut parts = vec![self_part];
+    for (i, t) in sig.params.iter().enumerate() {
+        parts.push(match t {
+            CTy::Array(elem, _) => format!("{} a{i}[]", elem.c()),
+            _ => format!("{} a{i}", t.c()),
+        });
+    }
+    parts.join(", ")
+}
+
+/// 隐式转换：只在需要收窄/提升时加 C 强转
+fn coerce(from: &Option<CTy>, to: &CTy, x: String) -> String {
+    match (from, to) {
+        (Some(a), b) if a == b => x,
+        (Some(CTy::I32), CTy::F64) | (Some(CTy::I32), CTy::I64) => x,
+        (Some(CTy::F64), CTy::I32) => format!("((int32_t){x})"),
+        (Some(CTy::F64), CTy::I64) => format!("((int64_t){x})"),
+        (Some(CTy::I64), CTy::I32) => format!("((int32_t){x})"),
+        _ => x,
+    }
+}
+
+fn c_escape(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn c_char(c: char) -> String {
+    match c {
+        '\'' => "\\'".to_string(),
+        '\\' => "\\\\".to_string(),
+        '\n' => "\\n".to_string(),
+        '\t' => "\\t".to_string(),
+        other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lexer::lex;
+    use crate::parser::parse_program;
+
+    fn gen_c(src: &str) -> (String, Vec<Diag>) {
+        let mut diags = Vec::new();
+        let toks = lex(src, &mut diags);
+        let prog = parse_program(&toks, &mut diags);
+        assert!(diags.is_empty(), "语法错误：{diags:?}");
+        generate(&prog)
+    }
+
+    #[test]
+    fn emits_c_for_scalars() {
+        let (c, d) = gen_c(
+            "fn add(a: i32, b: i32): i32 { a + b }\n\
+             fn main() {\n\
+                 let x = 2\n\
+                 print(add(x, 3))\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("static int32_t lx_add"));
+        assert!(c.contains("printf(\"%d\\n\""));
+        assert!(c.contains("int main(void)"));
+    }
+
+    #[test]
+    fn emits_c_for_struct_and_method() {
+        let (c, d) = gen_c(
+            "struct Point { x: f64, y: f64 }\n\
+             impl Point {\n\
+                 fn norm(&self): f64 { self.x * self.x + self.y * self.y }\n\
+             }\n\
+             fn main() {\n\
+                 let mut p = Point { x: 3.0, y: 4.0 }\n\
+                 p.x = 1.0\n\
+                 print(p.norm())\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("typedef struct Point"));
+        assert!(c.contains("Point_norm"));
+        assert!(c.contains("v_self->x"));
+    }
+
+    #[test]
+    fn emits_c_for_enum_and_match() {
+        let (c, d) = gen_c(
+            "struct P { x: f64 }\n\
+             enum E { A(P, f64), B, }\n\
+             impl E {\n\
+                 fn score(&self): f64 {\n\
+                     match self {\n\
+                         E::A(_, r) => r,\n\
+                         E::B => 0.0,\n\
+                     }\n\
+                 }\n\
+             }\n\
+             fn main() {\n\
+                 let a = E::A(P { x: 1.0 }, 2.0)\n\
+                 print(a.score())\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("typedef struct E"));
+        assert!(c.contains("union"));
+        assert!(c.contains("switch (m_scrut.tag)"));
+        assert!(c.contains(".u.A"));
+    }
+
+    #[test]
+    fn noncapturing_closure_becomes_fn_pointer() {
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 let f = (x: f64) => x * 2.0\n\
+                 print(f(3.0))\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("lx_lambda_1(void *_env, double a0)"));
+        assert!(c.contains("v_f.fn"));
+    }
+
+    #[test]
+    fn capturing_closure_gets_environment_struct() {
+        let (c, d) = gen_c(
+            "fn make(start: i32): fn mut(): i32 {\n\
+                 let mut count = start\n\
+                 return () => {\n count += 1\n count }\n\
+             }\n\
+             fn main() {\n let mut c = make(1)\n print(c())\n print(c())\n }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("typedef struct lx_env_1"));
+        assert!(c.contains("malloc(sizeof(lx_env_1))"));
+        assert!(c.contains(".fn = (void*)&lx_lambda_1"));
+        assert!(c.contains("v_c.fn"));
+    }
+
+    #[test]
+    fn unsupported_construct_reports_diagnostic() {
+        let (_, d) = gen_c("fn main() {\n for x in [1, 2] {\n print(x)\n }\n }");
+        assert!(d.iter().any(|x| x.code == "LX0250" || x.code == "LX0251"));
+    }
+}

@@ -1,0 +1,15 @@
+// 闭包工厂模式（DESIGN §7 / P1-09）
+fn create_counter(start: i32): fn mut(): i32 {
+    let mut count = start
+    return () => {
+        count += 1
+        count
+    }
+}
+
+fn main() {
+    let mut counter = create_counter(0)
+    print("counter created")
+    counter();
+    counter();
+}

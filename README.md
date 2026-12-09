@@ -1,0 +1,166 @@
+# Liuxing（流星）· `lx`
+
+一门系统级编程语言。设计文档 `DESIGN.md`（v0.3），核心语言规范 `SPEC-CORE.md`（v0.12 冻结，§17 为诊断码表）。
+
+## 当前进度
+
+| 模块 | 状态 |
+| --- | --- |
+| 词法分析 `lexer.rs` | ✅ 完整（5 个单元测试） |
+| 语法分析 `parser.rs` | ✅ 完整（递归下降，按 SPEC §3 EBNF） |
+| AST 与 dump `ast.rs` | ✅ 覆盖 SPEC 全部构造；项/语句/表达式均带 span |
+| 语义分析 `sema.rs` | ✅ M2：名字解析、类型检查、移动/复制、闭包捕获 |
+| 借用检查（NLL 近似、字段级部分移动） | ✅ M3.1：借用区间判定 + 冲突配对（LX0216/LX0217） |
+| AST 子表达式 span（`Expr { kind, span }`） | ✅ M3.2 |
+| trait 约束校验（Display/Eq + 泛型 bound） | ✅ M3.3 |
+| 代码生成 `codegen.rs`（AST → C99） | ✅ M3.4：标量、struct、enum + `match`、方法、数组、闭包（含捕获） |
+| CLI `main.rs` | ✅ `lx check` / `lx build` / `lx run` |
+
+测试：`cargo test` 共 37 个（5 词法 + 6 代码生成 + 26 语义，含 NLL、字段级部分移动、span 精度、trait 约束、`self` 字段写入、`print`/`len` 只读实参与闭包环境）。
+
+## 构建与运行
+
+Rust 用的是本机已有的 rustup 工具链（`/Volumes/Data/AppData/rust`，rustc/cargo 1.100.1），`~/.zshrc` 里已导出 `RUSTUP_HOME`/`CARGO_HOME`/`PATH`，交互式终端直接可用。非交互 shell（脚本、CI、Agent）先加载：
+
+```sh
+cd /Volumes/Data/Projects/liuxing-lang
+source env.sh
+
+cargo build
+cargo test
+cargo run -p lx -- check examples/scalars.lx --dump-ast
+```
+
+注意：`CARGO_HOME/config.toml` 把 `build.target-dir` 指到了 `/Volumes/Data/AppData/rust/target`（为省系统盘），所以产物**不在** `./target/`。要用二进制就直接 `cargo run -p lx -- …`，或写全路径 `/Volumes/Data/AppData/rust/target/debug/lx`。
+
+没有 `rust-toolchain.toml`，不绑定具体版本。
+
+## CLI
+
+```
+lx check <文件.lx> [--dump-ast] [--syntax-only]   词法 + 语法 + 语义检查
+lx build <文件.lx> [-o <可执行>] [--emit-c [<输出.c>]]
+                                                  前端检查 → C99 → cc 编译 → 可执行
+lx run   <文件.lx>                                生成 C99 → cc 编译 → 运行 → 清理
+```
+
+`lx build` 默认把可执行文件放在**源文件同目录、同名**（`examples/hello.lx` → `examples/hello`），`-o` 可改名或换路径；`--emit-c`（或 `--c <路径>`）只生成 C99 源码、不编译，用于看中间产物或自己调 `cc` 参数。
+
+`lx run` 用 `$CC`（缺省 `cc`，macOS 上是 clang）编译到临时目录，跑完删除可执行文件和中间 `.c`。`run` 不接受 `--c`/`-o`，要留产物请用 `build`。
+
+产物位置：`build` 的中间 `.c` 也在临时目录，源码树里只有最终可执行文件；`--emit-c` 才会在源码旁留 `.c`。
+
+退出码：0 通过 / 程序返回 0，1 有诊断或程序返回非 0，2 用法错误。
+
+```sh
+lx run examples/hello.lx
+# → Hello, Liuxing
+# → 3
+```
+
+## 用 `lx.sh` 当“已安装的 lx”
+
+仓库根目录的 `lx.sh` 把构建 + 运行包在一起，用法跟正式发布的 `lx` 一样，可从任意目录调用：
+
+```sh
+./lx.sh check examples/shape.lx --dump-ast
+./lx.sh build examples/hello.lx                  # → examples/hello
+./lx.sh build examples/hello.lx --emit-c         # → examples/hello.c（只看 C）
+./lx.sh run   examples/hello.lx          # → Hello, Liuxing / 3
+```
+
+- 自动加载 `env.sh` 里的 Rust 工具链（交互式 zsh 已有的话不会重复设置）。
+- 二进制缺失或源码比它新时，自动 `cargo build -q`；之后直接执行，不再构建。
+- 参数原样转发给编译器，**退出码也原样透传**，能直接用在脚本和 CI 里。
+- `./lx.sh --help` 打印完整命令表（子命令、各自参数、环境变量、退出码）；帮助文案只有一份、放在编译器里，脚本不会和二进制写成两套。
+- `LX_BIN=/path/to/lx` 可指定现成二进制（跳过构建）；`LX_PROFILE=release` 用 release 构建。
+- 尚未实现的子命令（`fmt`/`test`/`doc`/`new`）会打印说明并以退出码 2 结束——格式化器还没做，别指望它现在能排版源码。
+
+## 目录
+
+```
+Cargo.toml            workspace
+crates/lx/
+  src/main.rs         CLI（check / build / run）
+  src/lexer.rs        词法（Newline 记号、`(`/`[` 内抑制换行）
+  src/parser.rs       递归下降语法分析
+  src/ast.rs          AST 定义 + tree dump
+  src/sema.rs         语义分析（名字解析 / 类型 / 移动 / 捕获 / 借用 / trait）
+  src/codegen.rs      AST → C99（M3.4 第一阶段）
+  src/diagnostics.rs  错误渲染
+examples/
+  hello.lx            函数、let、print（可 `lx run`）
+  scalars.lx          整数/浮点/bool、while、loop、if、递归调用（可 `lx run`）
+  records.lx          struct、`impl` 方法、`&T` 参数、数组、下标、`for-range`（可 `lx run`）
+  enums.lx            enum 三种变体形态 + `match` 面积计算 + enum 数组（可 `lx run`）
+  shape.lx            struct/enum/impl/match/while/for/range/无捕获闭包（可 `lx run`）
+  borrows.lx          部分移动 + NLL + `*r = 2`（可 `lx run`）
+  closure.lx          闭包工厂 `fn mut(): i32`（DESIGN §7 / P1-09）（可 `lx run`）
+  closures.lx         捕获闭包：计数器（`fn mut`）与加法器（`fn`）（可 `lx run`）
+  traits.lx           trait 声明、`impl Display`、泛型 bound（泛型暂不能生成）
+env.sh                非交互 shell 的工具链路径
+```
+
+## 代码生成覆盖范围（M3.4）
+
+直接把 AST 降成 C99，不经过 MIR，够跑通标量与记录程序：
+
+- **函数**：顶层 `fn` 与 `impl Type` 的固有方法；参数/返回类型：`i32`/`i64`/`usize`/`f64`/`f32`/`bool`/`char`/`str`、struct、`&T`/`&mut T`、定长数组。泛型、闭包、`vec<T>`、切片暂不支持。
+- **struct**：`typedef struct Name { … } Name`，字段可为标量、嵌套 struct、定长数组；结构体字面量生成 C99 指派初始化 `(Point){ .x = …, .y = … }`。
+- **enum**：标签联合 `typedef struct Shape { int32_t tag; union { struct { … } Circle; … } u; }`；构造 `Shape::Circle(p, r)` → `((Shape){ .tag = 0, .u.Circle = { .f0 = p, .f1 = r } })`；纯 unit 的 enum 只保留 `tag`。
+- **match**：降级成 `switch (m_scrut.tag)`，元组变体字段绑定为 `T v_name = m_scrut.u.V.fN;`；作为值使用时借助 Clang/GCC 的语句表达式 `__extension__ ({ … })`，因此 `match` 是函数尾表达式时能直接返回。
+- **闭包**：统一表示 `typedef struct lx_closure { void *fn; void *env; }`。无捕获闭包 `.env = NULL`；有捕获闭包生成 `lx_env_N` 结构体并 `malloc` 到堆，捕获变量按值拷入，闭包体内读写作 `((lx_env_N*)_env)->name`；调用统一走 `((R (*)(void*, …))v_f.fn)(v_f.env, …)`。
+- **方法**：`impl Type` 里的 `self`/`&self`/`&mut self` 方法生成 `static <ret> Type_m(<self>, …)`；`x.m(a)` 生成 `Type_m(&v_x, a)`，方法体内 `self.x` 生成 `v_self->x`。
+- **引用**：`&x` 生成 `&v_x`，`*r` 生成 `(*r)`，`a.x` 经引用自动用 `->`。
+- **数组**：字面量生成复合字面量 `((T[n]){…})`，`a[i]` 直接下标，`len(a)` 折叠成常量 `n`（因为数组定长）。
+- **语句**：`let`（简单名字绑定）、赋值与复合赋值、`return`、`while`、`loop`、`for i in a..b`、`if`/`else if`/`else`、`break`/`continue`。
+- **内建**：`print`（`%d`/`%lld`/`%g`/`%s`/`%c`，`bool` 打 `true`/`false`，自动换行）、`panic`、`assert`、`len`。
+- **布局约定**：lx 局部变量在 C 里叫 `v_<名字>`，函数叫 `lx_<名字>`；`fn main` 被包装进真正的 `int main(void)`。
+- 超出范围的构造报 `LX0250`/`LX0251` 并拒绝生成，而不是产出错误的 C 代码。
+
+## 语义分析覆盖范围（M2/M3）
+
+**名字解析**：局部变量（含遮蔽）、函数、常量、全局、struct 字段、enum 变体、`Type::method` 与 `x.method()` 两种方法解析、`self`。重复定义报 LX0231。
+
+**类型检查**：字面量按期望类型取整型宽度（缺省 i32 / f64）；算术要求同类型；比较要求 Copy/Share 且同型（浮点可直接 `==`）；`as` 只放行数字互转与 `char`↔`u32`；struct/enum 是名义类型；泛型用实参替换检查（不做单态化展开）。
+
+**四类复制语义**：Copy / Share(`str`) / Move(struct、enum) / Unique(`vec<T>`、`&mut`、`fn mut`)。非 Copy 值在赋值、传参、返回、字段构造、数组元素、模式移出时被标记移动，再用报 LX0201；`copy struct|enum` 的字段不是 Copy/Share 时报 LX0205。
+
+**闭包**：捕获按自由变量自动判定；任一捕获被写（赋值、`&mut`、可变方法）即判为 `fn mut`，否则 `fn`；无捕获自然退化为 `fn`。`fn mut` 是 Unique：拷贝即移动，调用的句柄必须是可变位置。
+
+**借用**：`&mut` 的目标必须是可变位置（LX0204）；同一语句内重复 `&mut` 同一变量报 LX0216；借用期间读/写/移动同一位置报 LX0216/LX0217；借用区间到"持有者最后一次访问"为止（逃逸到函数末尾）；字段级部分移动。`&mut T → &T` 的协变已实现。
+
+**trait**：`trait` 声明与 `impl Trait for Type` 登记；`Display`/`Eq`/`IntoIterator` 三个内建 trait 按类型规则判定；泛型函数在调用点推断实参类型并检查 `T: A + B`。
+
+## 已知限制（不要在当前阶段当成 bug）
+
+1. **NLL 是区间近似**：给语句与调用实参编号顺序点，借用区间取 `[创建点, 持有者最后一次访问点]`，逃逸则到函数末尾；不做流敏感分割（循环体、分支边都会把区间撑到最保守），因此可能比真实 NLL 多报。
+2. **从借用里读字段的绑定**被标成"借用视图"：可以读、不能改、不能移出。v0 用这个近似代替 match ergonomics 的精确规则。
+3. **下标与解引用路径不区分元素**：`v[0]` 与 `v[1]` 都记为 `[]` 段，`*r` 记为 `*` 段，重叠判定偏保守。
+4. **诊断定位粒度**：表达式级错误已精确到子表达式（`Expr` 带 span），但项级（`fn`/`struct`/`impl`）与部分语句级错误仍落在整个项/语句上。
+5. **泛型：调用点推断 + 约束检查已做**，但 `impl` 方法不校验是否与 `trait` 声明签名一致；同一泛型参数在返回类型里出现多次时只按第一个实参推断。
+6. **match 不做穷尽性检查**，也不检查不可达分支。
+7. **`defer` 只做类型检查**，不检查它在 `return`/`panic` 路径上的执行顺序。
+8. **代码生成还没覆盖的**：泛型、`vec<T>`/切片、`defer`、`?`、`Type::method` 关联函数、trait impl 的方法体；`let` 只支持简单名字绑定；`if` 作为值（`let x = if …`）未实现。这些会报 LX0250/LX0251。
+13. **闭包环境是“按值捕获 + 堆分配”**：`fn mut` 闭包连续调用能看到累加，但外层原变量不会被闭包改写（与 DESIGN §6 的可变借用语义有偏差）；环境用 `malloc` 分配，GC 未实现前只分配不释放。
+12. **`match` 用语句表达式实现**：依赖 Clang/GCC 的 `__extension__ ({ … })`，不是标准 C99；MSVC 或 `-pedantic-errors` 会拒绝。后续想彻底标准化就要引入 MIR 或临时变量提升。
+9. **代码生成没有类型转换表**：只在 i64→i32、f64→整数等收窄处加 C 强转，其余靠 C 隐式提升；浮点 `%` 会被 C 拒绝。
+10. **运行时空缺**：无 GC、无闭包环境、无字符串/vec 运行时；DESIGN §13–§20 的内容尚未实现。
+11. **`print`/`len` 只读实参（v0 新口径，见 SPEC §11）**：`print(a)`、`len(a)` 不移动 `a`；但函数调用传 Move 类型仍按值移动。
+
+## 语法要点（与实现一致）
+
+- 语句以换行分隔，`;` 可选；块值 = 最后一条不带 `;` 的表达式语句，因此函数末尾的 `counter()` 需要写 `counter();` 才是 `()`。
+- 二元运算符必须与左操作数同一行，跨行表达式要加括号。
+- 闭包只有一种写法：`(args) => expr` 或 `(args) => { ... }`，无参写作 `() => ...`；参数类型可省，但只在有 `fn(...)` 期望类型时才能推断。
+- `fn mut(...)` 表示会修改捕获环境的闭包类型（标记在 `fn` 之后）。
+- `<<`/`>>` 在词法层是两个 `Lt`/`Gt`，语法层按相邻性合并，`vec<vec<i32>>` 与 `a >> b` 都能解析。
+- 结构体字面量不能出现在 `if`/`while`/`match` 条件位置（需加括号）。
+- `&self` 方法里 `match self { Shape::Circle(_, r) => … }` 会自动解引用；从借用里绑定的字段只能读。
+
+## 下一步
+
+1. M3.4 第二阶段：结构体/枚举的内存布局、字段与下标、数组/`vec<T>` 的运行时、`for` 与 `match` 的代码生成。
+2. M4：闭包升格（环境结构体 + `fn` 指针，P1-05/P1-09）、`defer` 与 `?` 的运行时、字符串运行时。
+3. M5：DESIGN §15–§19 的 GC（精确非移动 STW、root stack、size class 分配器）接进生成代码。
+4. 之后才考虑 MIR 与 LLVM 后端；当前 AST → C 是刻意选的最小路径。

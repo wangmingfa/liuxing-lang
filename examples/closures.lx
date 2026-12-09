@@ -1,0 +1,23 @@
+// 捕获闭包：环境结构体 + 函数指针（DESIGN §7 / P1-09）
+fn create_counter(start: i32): fn mut(): i32 {
+    let mut count = start
+    return () => {
+        count += 1
+        count
+    }
+}
+
+fn make_adder(base: i32): fn(i32): i32 {
+    return (x: i32) => base + x
+}
+
+fn main() {
+    let mut c = create_counter(10)
+    print(c())
+    print(c())
+    print(c())
+
+    let add5 = make_adder(5)
+    print(add5(1))
+    print(add5(2))
+}

@@ -1,0 +1,45 @@
+// 标量闭环示例：整数、浮点、bool、while、if、复合赋值、字符串拼接前的最小用法
+fn fib(n: i32): i32 {
+    let mut a = 0
+    let mut b = 1
+    let mut i = 0
+    while i < n {
+        let t = a + b
+        a = b
+        b = t
+        i += 1
+    }
+    a
+}
+
+fn sign(x: f64): i32 {
+    if x < 0.0 {
+        return -1
+    }
+    if x > 0.0 {
+        return 1
+    }
+    0
+}
+
+fn max(a: i32, b: i32): i32 {
+    if a > b { a } else { b }
+}
+
+fn main() {
+    print(fib(10))
+    print(sign(-2.5))
+    print(max(3, 7))
+
+    let flag = 1 < 2
+    print(flag)
+
+    let mut n = 0
+    loop {
+        n += 1
+        if n >= 3 {
+            break
+        }
+    }
+    print(n)
+}

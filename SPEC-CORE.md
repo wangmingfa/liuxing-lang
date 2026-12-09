@@ -1,0 +1,784 @@
+# Liuxing 核心语言规范：语法与类型系统
+
+**版本：** v0.12（v0 已冻结，M3 借用/span/trait 约束/代码生成（含捕获闭包）已落地）  
+**项目：** Liuxing Programming Language（流星）  
+**命令名：** `lx`  
+**源文件扩展名：** `.lx`  
+**依赖文档：** `DESIGN.md` v0.3（闭包系统与 GC，Patch-01 已生效）
+
+**修订记录：**
+
+| 版本 | 内容 |
+|---|---|
+| v0.3 | 初版草案：词法、EBNF、类型系统、所有权与借用 |
+| v0.4 | 冻结：§16 六项待确认事项按推荐值确认（D-01 至 D-06），补充 `vec<T>` 接口（§11.1），分配失败统一为 panic |
+| v0.5 | 追加 §17 附录 B 诊断码表（M2 语义检查实际使用的码）；正文未改 |
+| v0.6 | §5.2 补 v0 实现口径（顺序点区间、字段路径重叠、闭包环境借用）；LX0216/LX0217 释义按实际实现更新 |
+| v0.7 | AST 的 `Expr` 拆为 `Expr { kind, span }`，诊断定位到子表达式；语言语义不变 |
+| v0.8 | §4.3 补 trait 约束的 v0 实现口径；§17 增 LX0247/LX0249，标注 LX0248 保留；§12.7 补浮点 |
+| v0.9 | §17 增 LX0250/LX0251（M3.4 代码生成器的覆盖边界） |
+| v0.10 | §11 补内建 `print`/`len` 的只读实参口径（不移动、不消耗） |
+| v0.11 | §17 补 LX0250 覆盖说明：enum 标签联合、`match` 与无捕获闭包已纳入代码生成 |
+| v0.12 | §6.6 补 v0 代码生成的闭包表示（`lx_closure` + 堆环境）与已知偏差 |
+
+---
+
+# 目录
+
+1. 范围与约束
+2. 词法
+3. 语法
+4. 类型系统
+5. 所有权与借用
+6. 闭包
+7. 语句
+8. 表达式
+9. 模式匹配
+10. 模块与可见性
+11. 内建项
+12. 数值与运算语义
+13. 错误处理
+14. 编译流程与入口
+15. 与 DESIGN.md 的对应
+16. 已确认决议
+
+---
+
+# 1. 范围与约束
+
+本文冻结 v0 的**语法**与**类型系统**，供 Parser、类型检查器与 C 后端使用。不包含标准库细节、GC 实现与代码生成（见 `DESIGN.md`）。
+
+必须服从的既有决议：
+
+| 来源 | 约束 |
+|---|---|
+| DESIGN §2.2 | 返回类型统一用 `:`，不用 `->` |
+| DESIGN §3.1 | 捕获全自动，无捕获列表、无 `move`/`ref` 关键字 |
+| DESIGN §4.1 | 逃逸自动提升，提升为移动（Patch-01 P1-03） |
+| DESIGN §5.1 | 普通函数与闭包统一 `fn(...)` 类型 |
+| DESIGN §24.1 | 可变闭包唯一句柄，不可复制 |
+| DESIGN §24.2 | 函数类型两态：`fn(...)` / `fn mut(...)` |
+| DESIGN §24.9 | 嵌套返回隐式线性移交 |
+| DESIGN §13 | 托管对象由精确非移动 Mark-Sweep 回收，无手动 GC |
+
+设计取向：语法保持少而正交，语义可静态判定；不引入异常、不引入析构函数、不引入用户可见生命周期标注。
+
+# 2. 词法
+
+## 2.1 源文件
+
+- 扩展名 `.lx`，UTF-8 编码。
+- 行注释 `//` 到行尾；块注释 `/* ... */` 可嵌套。
+- 空白与注释不作为记号。
+
+## 2.2 标识符与命名约定
+
+- 标识符：`[A-Za-z_][A-Za-z0-9_]*`，ASCII 限定。
+- 约定（编译器不强制）：值与小写 `snake_case`；类型 `PascalCase`；常量 `SCREAMING_SNAKE`。
+
+## 2.3 关键字
+
+```text
+let   mut    fn     struct  enum    impl    trait   copy
+mod   use    pub    const   defer   return  if      else
+match while  loop   for     in      break   continue
+true  false  self   as
+```
+
+保留字（v0 不可作为标识符使用，也不产生语法）：`dyn`、`move`、`ref`、`where`、`async`、`await`、`unsafe`。
+
+## 2.4 字面量
+
+| 形式 | 示例 | 类型 |
+|---|---|---|
+| 十进制整数 | `42`、`1_000` | 默认 `i32`，可由上下文或后缀确定 |
+| 十六/八/二进制 | `0xFF`、`0o17`、`0b1010` | 同上 |
+| 整数后缀 | `42i64`、`7u8`、`9usize` | 指定类型 |
+| 浮点 | `1.0`、`1e9`、`1.5f32` | 默认 `f64` |
+| 布尔 | `true`、`false` | `bool` |
+| 字符 | `'a'`、`'\n'`、`'\u{1F600}'` | `char` |
+| 字符串 | `"hello"`、`"a\nb"` | `str` |
+
+字符串转义：`\n`、`\r`、`\t`、`\\`、`\"`、`\'`、`\0`、`\u{...}`。无原始字符串，无反引号插值（格式化留待标准库）。
+
+## 2.5 记号与分隔
+
+- 运算符与标点：`+ - * / % == != < <= > >= && || ! & = += -= *= /= . :: , : ; ( ) [ ] { } => .. ..= << >> | ^ ?`
+- 语句以换行分隔；`;` 可选，含义与换行相同。
+- 行尾若处于未闭合的括号或未完成的中缀表达式，允许续行。
+- 类型上下文中连续的两个 `>`（如 `vec<vec<i32>>`）按两个独立记号解析。
+
+# 3. 语法
+
+约定：`{ x }` 表示重复零次或多次，`[ x ]` 表示可选，`|` 表示选择。
+
+## 3.1 程序与项
+
+```ebnf
+program      = { item } ;
+
+item         = mod_decl | use_decl | fn_decl | struct_decl
+             | enum_decl | trait_decl | impl_block
+             | const_decl | global_let ;
+
+mod_decl     = "pub"? "mod" ident ( ";" | "{" { item } "}" ) ;
+use_decl     = "use" path [ "as" ident ] [ ";" ] ;
+fn_decl      = "pub"? "fn" ident [ generic_params ] "(" [ params ] ")" [ ":" type ] block ;
+params       = param { "," param } ;
+param        = self_param | [ "mut" ] ident ":" type ;
+self_param   = [ "&" [ "mut" ] ] "self" ;
+
+struct_decl  = "pub"? [ "copy" ] "struct" ident [ generic_params ]
+               ( "{" [ fields ] "}" | "(" types ")" ) ;
+fields       = field { "," field } ;
+field        = "pub"? ident ":" type ;
+
+enum_decl    = "pub"? [ "copy" ] "enum" ident [ generic_params ] "{" variants "}" ;
+variants     = variant { "," variant } ;
+variant      = ident [ "(" types ")" | "{" fields "}" ] ;
+
+trait_decl   = "pub"? "trait" ident "{" { fn_signature } "}" ;
+fn_signature = "fn" ident "(" [ params ] ")" [ ":" type ] ;
+
+impl_block   = "impl" type [ "for" type ] "{" { fn_decl } "}" ;
+
+const_decl   = "pub"? "const" ident ":" type "=" expr [ ";" ] ;
+global_let   = "pub"? "let" "mut"? ident [ ":" type ] "=" expr [ ";" ] ;
+
+generic_params = "<" generic_param { "," generic_param } ">" ;
+generic_param  = ident [ ":" bound { "+" bound } ] ;
+bound          = path ;
+```
+
+约束：`global_let` 只能出现在模块顶层；`mut` 在顶层表示线程受限的全局可变量（DESIGN §24.5）。
+
+## 3.2 语句
+
+```ebnf
+block        = "{" { stmt } "}" ;
+stmt         = let_stmt | defer_stmt | assign_stmt | return_stmt
+             | break_stmt | continue_stmt | loop_stmt | expr_stmt ;
+
+let_stmt     = "let" [ "mut" ] pattern [ ":" type ] "=" expr [ ";" ] ;
+defer_stmt   = "defer" expr [ ";" ] ;
+assign_stmt  = place ( "=" | "+=" | "-=" | "*=" | "/=" ) expr [ ";" ] ;
+return_stmt  = "return" [ expr ] [ ";" ] ;
+break_stmt   = "break" [ ";" ] ;
+continue_stmt= "continue" [ ";" ] ;
+loop_stmt    = while_stmt | loop_while | for_stmt ;
+while_stmt   = "while" expr block ;
+loop_while   = "loop" block ;
+for_stmt     = "for" pattern "in" expr block ;
+expr_stmt    = expr [ ";" ] ;
+
+place        = path { "." ident | "[" expr "]" } ;
+```
+
+`let` 必须带初始化表达式；v0 不提供延迟初始化。
+
+## 3.3 表达式
+
+```ebnf
+expr         = range_expr ;
+range_expr   = or_expr [ ( ".." | "..=" ) or_expr ] ;
+or_expr      = and_expr { "||" and_expr } ;
+and_expr     = cmp_expr { "&&" cmp_expr } ;
+cmp_expr     = bitor_expr [ cmp_op bitor_expr ] ;
+cmp_op       = "==" | "!=" | "<" | "<=" | ">" | ">=" ;
+bitor_expr   = bitxor_expr { "|" bitxor_expr } ;
+bitxor_expr  = bitand_expr { "^" bitand_expr } ;
+bitand_expr  = shift_expr { "&" shift_expr } ;
+shift_expr   = add_expr { ( "<<" | ">>" ) add_expr } ;
+add_expr     = mul_expr { ( "+" | "-" ) mul_expr } ;
+mul_expr     = cast_expr { ( "*" | "/" | "%" ) cast_expr } ;
+cast_expr    = unary_expr { "as" type } ;
+unary_expr   = ( "-" | "!" | "&" [ "mut" ] | "*" ) unary_expr | postfix_expr ;
+postfix_expr = primary { call | index | field | "?" } ;
+
+call         = "(" [ args ] ")" ;
+args         = expr { "," expr } ;
+index        = "[" [ or_expr ] [ ( ".." | "..=" ) [ or_expr ] ] "]" ;
+field        = "." ident ;
+
+primary      = literal | path | self_expr | paren_or_tuple | array_lit
+             | if_expr | match_expr | block | closure | struct_lit ;
+
+self_expr    = "self" ;
+paren_or_tuple = "(" ")" | "(" expr ")" | "(" expr "," [ exprs ] ")" ;
+array_lit    = "[" [ exprs ] "]" | "[" expr ";" expr "]" ;
+exprs        = expr { "," expr } [ "," ] ;
+
+if_expr      = "if" expr_no_struct block [ "else" ( if_expr | block ) ] ;
+match_expr   = "match" expr_no_struct "{" { match_arm } "}" ;
+match_arm    = pattern [ "if" expr ] "=>" expr [ "," ] ;
+
+closure      = "(" [ params ] ")" [ ":" type ] "=>" ( expr | block )
+             | "fn" "(" [ params ] ")" [ ":" type ] block ;
+
+struct_lit   = path "{" [ struct_fields ] "}" ;
+struct_fields= struct_field { "," struct_field } [ "," ] ;
+struct_field = ident [ ":" expr ] ;      // 省略时取同名变量
+```
+
+约束：`if`/`while`/`match` 的条件位置使用 `expr_no_struct`，禁止裸结构体字面量（需加括号），避免与块混淆。
+
+## 3.4 类型
+
+```ebnf
+type         = primitive
+             | path_type
+             | "&" [ "mut" ] type
+             | "[" type ";" expr "]"
+             | "[" type "]"
+             | "(" [ type { "," type } [ "," ] ] ")"
+             | "fn" [ "mut" ] "(" [ types ] ")" [ ":" type ]
+             | "dyn" path ;              // 保留，v0 不支持
+
+primitive    = "i8" | "i16" | "i32" | "i64"
+             | "u8" | "u16" | "u32" | "u64"
+             | "isize" | "usize" | "f32" | "f64"
+             | "bool" | "char" | "str" | "!" ;
+
+path_type    = ident { "::" ident } [ generic_args ] ;
+generic_args = "<" type { "," type } ">" ;
+types        = type { "," type } ;
+```
+
+`?` 只能用于返回 `Option`/`Result` 的函数体。
+
+# 4. 类型系统
+
+## 4.1 类型总表与复制类别
+
+每个类型必属以下四类之一：
+
+| 类别 | 含义 | 赋值/传参 | 可复制 |
+|---|---|---|---|
+| **Copy** | 位级值 | 复制 | 是 |
+| **Share** | 不可变托管句柄 | 复制句柄 | 是 |
+| **Move** | 值语义但不可复制 | 移动，源失效 | 否 |
+| **Unique** | 唯一托管句柄 | 移动，源失效 | 否 |
+
+| 类型 | 类别 | 说明 |
+|---|---|---|
+| `i8`–`i64`、`u8`–`u64`、`isize`、`usize` | Copy | 定宽整数，`isize`/`usize` 为指针宽度 |
+| `f32`、`f64` | Copy | IEEE-754 |
+| `bool` | Copy | |
+| `char` | Copy | Unicode 标量值 |
+| `()` | Copy | 单位类型 |
+| `!` | — | 无值；可协变到任意类型 |
+| `&T` | Copy | 共享借用，句柄可复制 |
+| `&mut T` | Unique | 独占借用，只可移动 |
+| `[T; N]` | 由 `T` 决定 | `T` 为 Copy/Share 则 Copy，否则 Move；内联存储 |
+| `[T]` | — | 无独立值，仅以 `&[T]` / `&mut [T]` 形态出现 |
+| `(T1, ..., Tn)` | 由元素决定 | 全 Copy/Share 则 Copy，否则 Move |
+| `struct` / `enum`（无 `copy`） | Move | 整体移动 |
+| `copy struct` / `copy enum` | Copy | 要求所有字段为 Copy 或 Share |
+| `str` | Share | 不可变 UTF-8 字符串，GC 托管，自由复制 |
+| `vec<T>` | Unique | 可增长数组，GC 托管，唯一句柄 |
+| `fn(T1, ...): R` | Copy | 函数指针 + NULL 环境 |
+| `fn mut(T1, ...): R` | Unique | 函数指针 + 捕获环境所有权 |
+
+规则：
+
+1. `copy` 必须显式声明（DESIGN §24.3 的“提升即移动”要求默认 Move，避免隐式大对象复制）。
+2. `Share` 与 `Copy` 在移动语义上表现一致（都可自由复制），区别只在存储位置；`Share` 句柄的复制不改变对象身份。
+3. `Unique` 句柄不可复制，只能移动或以 `&mut` 借出（DESIGN §24.1）。`&mut` 本身也是 Unique。
+4. struct/enum 的字段类型决定其可用性：`copy` 声明与实际字段不符时报错。
+
+## 4.2 函数类型与闭包类型
+
+```lx
+fn(i32, i32): i32        // 普通函数、无捕获闭包、只读捕获闭包
+fn mut(i32, i32): i32    // 含可变捕获的闭包
+```
+
+判定规则（DESIGN §24.2）：
+
+1. 捕获集合含可变捕获（含传递捕获）即带 `mut`。
+2. 无捕获闭包退化为普通函数（DESIGN §10），类型永远不带 `mut`。
+3. 两态之间无隐式转换，任一方向都不行。
+4. `fn` 可自由复制；`fn mut` 只可移动，或以 `&mut` 借出（写 `&mut fn mut(...)`）。
+5. 抽象类型里不出现 `Fn`/`FnMut`/`FnOnce`，只有 `fn(...)` 一个名字加一个标记位。
+
+## 4.3 泛型与 trait
+
+```lx
+fn map<T, U>(f: fn(T): U, xs: &[T]): vec<U> { ... }
+
+trait Display {
+    fn to_str(self): str
+}
+
+impl Display for i32 {
+    fn to_str(self): str { ... }
+}
+```
+
+规则：
+
+1. 泛型采用**单态化**：每个实参组合生成一份代码，无运行时泛型信息。
+2. 约束写作 `T: Display + Eq`；约束只用于静态分派，不产生 `dyn`。
+3. 方法解析：先固有 `impl Type`，再 trait `impl`；同名冲突报错，需显式限定 `Type::method`。
+4. `dyn Trait` 保留字，v0 不支持 trait object。
+5. 内建 trait 只有三个：`Display`（供 `print` 使用）、`Eq`（供 `==` 使用）、`IntoIterator`（供 `for` 使用）。
+
+**v0 实现口径（已落地）**
+
+1. `impl Trait for Type` 的 trait 名必须已在程序里用 `trait` 声明，或是上面三个内建 trait；否则报 `LX0249`。
+2. 泛型函数在调用点做单态推断：把参数类型模式与实参类型对齐推出 `T` 的实际类型；推不出时保留 `T`，不要求显式 turbofish。
+3. 推断结果逐个检查声明的约束 `T: A + B`，不满足报 `LX0249`；函数体内部对 `T` 的 `print`/`==` 只按声明过的约束放行。
+4. 内建规则：`Display` = 整数/浮点/`bool`/`char`/`str` + 有 `impl Display` 的类型；`Eq` = 整数/`bool`/`char`/`str`/引用/数组/元组 + 有 `impl Eq` 的类型（浮点不算 `Eq`，但可直接 `==`，见 §12.6）；`IntoIterator` = 数组/切片/`vec<T>`/`Range` + 有 `impl IntoIterator` 的类型。
+5. 不检查 `impl` 方法是否与 `trait` 声明的方法签名一致（v0 已知缺口，见 README）。
+
+## 4.4 类型等价与转换
+
+- struct/enum 为名义类型：名字与泛型实参都相同才等价，结构相同不算同一类型。
+- 无任何隐式数值转换；`i32` 与 `i64` 之间必须 `as`。
+- 允许的隐式转换只有两种：`&mut T` 到 `&T`（子类型）、以及重借用（`&mut T` 到更短生命周期的 `&mut T`）。
+- `as` 规则：整数间截断/扩展；整数与浮点互转（浮点转整数向零取整，越界为 panic）；`char` 与 `u32` 互转（`u32` 转 `char` 越界 panic）；`bool` 不可 `as`。
+- 类型推断为局部双向推断：函数签名必须显式标注类型；函数体内局部变量与闭包参数可省略类型，由上下文推断，推断失败即报错。
+
+# 5. 所有权与借用
+
+## 5.1 移动
+
+1. 除 Copy/Share 外，赋值、传参、返回、结构体构造都会移动值；移动后源不可再用。
+2. 移动是浅层的：结构体字段整体移动，不递归复制。
+3. 字段级部分移动：`let Point { x, .. } = p` 或 `let x = p.x` 可移出单个 Copy 字段；移出非 Copy 字段后，整体不可再用，其余字段仍可单独使用。
+4. 已移动的值再次使用报错 `LX0201`。
+
+## 5.2 借用规则
+
+与 DESIGN §3.2 一致，外加字段粒度：
+
+1. `&T` 可同时存在多个；`&mut T` 在同一时刻只能有一个。
+2. `&T` 与 `&mut T` 不得同时指向重叠路径。
+3. 借用随最后一次使用结束（NLL），不按词法块结束。
+4. `&mut T` 可自动重借用为更短的 `&mut T` 或 `&T`。
+5. 结构体与闭包环境按字段独立借用（DESIGN §8.1）；重叠路径按普通冲突规则处理。
+6. 不能在可变借用期间通过其他别名访问同一对象。
+7. 被借用的值在借用存续期间不得移动、不得重新赋值、不得离开作用域。
+8. `vec<T>` 的 `push` 等需要 `&mut self`，会与同时存在的元素借用冲突（按第 2、6 条报错）。
+
+**v0 实现口径（顺序点近似，已落地于 `sema.rs` 的 `resolve_borrows`）**
+
+编译器不建完整控制流图，而是给每条语句、每个调用实参分配一个递增的"顺序点"，用区间近似借用存活期：
+
+1. 借用区间 = `[创建点, end]`，其中 `end = max(持有该借用的局部在其上最后一次被访问的顺序点, 创建语句末尾的顺序点)`。
+2. 借用交给 `return`、存入结构体或其它逃逸位置时，`end` 直接取函数末尾（`fn_end`）。
+3. 闭包捕获的环境借用以闭包变量为持有者，区间到该闭包变量的最后一次使用为止；闭包体内部另属一个 region，不与外层事件配对。
+4. 路径重叠用前缀比较：`p.a` 与 `p.a.v` 重叠，`p.a` 与 `p.b` 不重叠；下标统一记为 `[]` 段，因此 `v[0]` 与 `v[1]` 视为重叠（保守）；解引用记为 `*` 段。
+5. 这是"线性近似"，比真实 NLL 保守：循环体会把区间撑到整个循环，跳转边不做流敏感分析。M3 之后的 region 推断再收紧。
+
+## 5.3 生命周期推断
+
+v0 不要求用户书写生命周期标注，由编译器推断 region。函数签名的省略规则：
+
+1. 返回值不含引用：各参数的 region 互不相关，按调用点推断。
+2. 返回值含引用且**恰好一个**参数含引用：返回值绑定该参数（`self` 优先）。
+3. 返回值含引用且**多个**参数含引用：报错 `LX0202`，要求改为 `self` 方法、或返回 GC 句柄、或拆分函数。
+4. 返回值引用指向 GC 托管对象时视为 `'gc`：只要调用方持有该引用并将其纳入根集合，对象就存活（DESIGN §16.2）。这条是 v0 能去掉生命周期标注的关键。
+5. 返回引用指向栈上对象（非 GC）必须满足第 2 条，否则悬空。
+
+## 5.4 三层生命周期的分工
+
+| 概念 | 由谁保证 |
+|---|---|
+| Storage Lifetime（存储有效期） | 栈对象由作用域保证；GC 对象由可达性保证 |
+| Borrow Lifetime（引用可用期） | 借用检查器（NLL + region 推断） |
+| Object Lifetime（对象存在期） | GC（仅托管对象） |
+
+借用检查保证“引用在借用期内合法”，GC 保证“托管对象在可达期内不回收”。二者不互相替代：GC 不能让悬空的栈引用变合法，借用检查也不能阻止已被根引用的对象被回收（它本来就不会被回收）。
+
+# 6. 闭包
+
+## 6.1 两种语法
+
+```lx
+let f = (x) => x * 2
+let g = (x: i32): i32 => x * 2
+let h = fn(a: i32, b: i32): i32 { return a + b }
+```
+
+- 单表达式体用 `=>` 后直接跟表达式；块体用 `=> { ... }` 或 `fn(...) { ... }`。
+- 参数类型、返回类型均可省略，由上下文推断。
+
+## 6.2 捕获（Auto）
+
+| 使用方式 | 捕获形式 | 结果类型 |
+|---|---|---|
+| 只读、类型为 Copy/Share | 值捕获（复制） | `fn(...)` |
+| 只读、类型为 Move/Unique | 共享借用 `&T` | `fn(...)` |
+| 修改外部变量 | 可变借用 `&mut T` | `fn mut(...)` |
+| 闭包内部新建的状态 | 环境拥有 | 视是否修改而定 |
+| 嵌套访问外层变量 | 传递捕获 | 同上 |
+
+用户不写捕获列表；捕获由编译器从使用方式推导（DESIGN §3.1）。
+
+## 6.3 环境与提升
+
+1. 一次捕获的所有变量放在同一个连续环境对象中（DESIGN §9.1）。
+2. 环境不逃逸时优先栈分配；逃逸时整体提升到 GC 堆，且被引用变量本身随之迁移（DESIGN §24.3）。
+3. 提升后旧栈槽与旧引用全部失效，报错 `LX0102`。
+
+## 6.4 唯一性与线性返回
+
+1. 可变闭包的值唯一，不可复制（DESIGN §24.1）。
+2. 调用可变闭包时，编译器在调用表达式内建立环境独占借用；调用结束归还。
+3. 内层闭包作为返回值逃逸时，所有权在逃逸点转移；返回方对已转移字段降为只读（DESIGN §24.9）。
+4. 同一次调用内新建的状态可随返回值一起逃逸，不受“已移出”限制。
+5. 重复移交同一预存状态报错 `LX0103`。
+
+## 6.5 调用与优化
+
+| 场景 | 生成的调用 |
+|---|---|
+| 编译期已知普通函数 / 无捕获闭包 | 直接调用 |
+| 编译期已知有捕获闭包 | 直接调用并传环境 |
+| 运行期目标未知 | 经 `LxFunction` 间接调用 |
+| 可内联 | 内联 |
+| 可去虚拟化 | 去虚拟化 |
+
+## 6.6 v0 代码生成口径（M3.4）
+
+1. 统一表示：`typedef struct lx_closure { void *fn; void *env; }`。`fn` 的真实签名是 `R (*)(void *_env, 参数…)`，调用点按 `lx_closure` 里存的参数/返回类型强转。
+2. 无捕获闭包：`.env = NULL`，`fn` 直接指向生成的静态函数。
+3. 有捕获闭包：每个闭包字面量生成一个 `lx_env_N` 结构体，`malloc` 到堆上，字段按值拷入；环境在 GC 落地前**不会释放**（已知泄漏，见 README 限制）。
+4. 捕获变量在闭包体内读写作 `((lx_env_N*)_env)->name`，因此 `fn mut` 闭包连续调用能看到累加结果；但按值拷入意味着**外层变量本身不会被闭包改动**（与 DESIGN “可变借用外层” 的语义有偏差，v0 记录为已知偏差）。
+5. 捕获变量的类型必须是代码生成可表示的类型（标量 / struct / enum / 数组 / 闭包）；`vec<T>` 与切片仍不支持。
+
+# 7. 语句
+
+## 7.1 `let`
+
+```lx
+let x = 1
+let name: str = "Liuxing"
+let mut count = 0
+let Point { x, y } = p
+```
+
+- 必须初始化；`mut` 表示变量可重新赋值（与 TYPE 的 Unique 无关）。
+- 模式解构即部分移动，规则见 §5.1 第 3 条。
+
+## 7.2 `defer`
+
+```lx
+let f = open("data.txt")
+defer f.close()
+```
+
+1. `defer` 的参数必须是类型为 `()` 的调用表达式。
+2. 同一作用域内多个 `defer` 按逆序执行。
+3. 在正常退出、`return`、`break`、`continue` 时执行。
+4. `panic` 直接终止进程，不执行 `defer`（v0 无 unwind，见 §13）。
+5. `defer` 体中不得借用返回值所依赖的对象；违反按借用冲突报错。
+
+## 7.3 赋值
+
+```lx
+count = count + 1
+count += 1
+```
+
+- 赋值目标是 place（变量、字段、索引）；不是表达式，没有值。
+- `&mut` 独占期内不得赋值给被借用的 place。
+
+## 7.4 控制流
+
+```lx
+while i < 10 { i += 1 }
+
+loop {
+    if done() { break }
+}
+
+for x in 0..10 { print(x) }
+for p in points { print(p.x) }
+```
+
+- `..` 为左闭右开区间，`..=` 为闭区间；区间类型为 `Range<T>` / `RangeInclusive<T>`，`for` 接受任何实现了 `IntoIterator` 的类型（数组、切片、`vec`、区间）。
+- `break`/`continue` 作用于最内层循环；v0 不支持标签。
+- `loop` 除非通过 `break` 退出，否则类型为 `!`。
+
+# 8. 表达式
+
+## 8.1 块值规则
+
+1. 块的值 = 最后一条**未写分号**的表达式语句的值。
+2. 写了分号、或最后一条是 `let`/`while`/赋值等语句时，块值为 `()`。
+3. 函数体块的值必须与声明的返回类型一致；显式 `return` 优先。
+
+```lx
+fn abs(x: i32): i32 {
+    if x < 0 { -x } else { x }     // if 作为块的最后表达式
+}
+```
+
+## 8.2 `if` 与 `match` 作表达式
+
+- `if` 作表达式时必须带 `else`，两分支类型必须一致。
+- `if` 作语句（无 `else` 或类型为 `()`）时不产生值。
+- `match` 是表达式，各臂类型一致，枚举必须穷尽。
+
+## 8.3 调用与方法
+
+- `f(a, b)`：调用函数值；实参按值传递（Copy/Share 复制，其余移动）。
+- `v.push(x)`：等价于 `push(&mut v, x)`；`s.area()` 等价于 `area(s)`（按 `self` 形式决定借用）。
+- `self` 形参三态：`self`（按值，Move）、`&self`（共享）、`&mut self`（独占）。
+
+## 8.4 索引与切片
+
+```lx
+let a = [1, 2, 3]
+let first = a[0]
+let mid = &a[1..3]        // &[i32]
+```
+
+- 索引越界 panic；切片区间越界 panic。
+- `&mut v[..]` 产生 `&mut [T]`。
+
+## 8.5 结构体与枚举构造
+
+```lx
+let p = Point { x: 1.0, y: 2.0 }
+let q = Point { x, y }              // 字段名省略
+let s = Shape::Circle(p, 1.5)
+let o = Option::Some(3)
+```
+
+- `copy struct` 与普通 struct 构造语法相同。
+- 枚举变体用 `Type::Variant`。
+
+## 8.6 运算符优先级（由低到高）
+
+| 层级 | 运算符 | 结合性 |
+|---|---|---|
+| 1 | `\|\|` | 左 |
+| 2 | `&&` | 左 |
+| 3 | `==` `!=` `<` `<=` `>` `>=` | 仅一层，不做链式比较 |
+| 4 | `\|` | 左 |
+| 5 | `^` | 左 |
+| 6 | `&` | 左 |
+| 7 | `<<` `>>` | 左 |
+| 8 | `+` `-` | 左 |
+| 9 | `*` `/` `%` | 左 |
+| 10 | `as` | 左 |
+| 11 | `-` `!` `&` `&mut` `*`（一元） | 右 |
+| 12 | 调用、索引、字段、`?` | 左 |
+
+`a < b < c` 是语法错误，必须写成 `a < b && b < c`。
+
+# 9. 模式匹配
+
+```ebnf
+pattern      = "_"
+             | literal
+             | ident                       // 绑定
+             | path "::" ident [ "(" patterns ")" | "{" field_pats "}" ]
+             | "(" patterns ")"
+             | pattern "|" pattern ;       // 或模式
+patterns     = pattern { "," pattern } ;
+field_pats   = ident [ ":" pattern ] { "," ident [ ":" pattern ] } ;
+```
+
+规则：
+
+1. 枚举 `match` 必须穷尽：所有变体覆盖，或含 `_` / 绑定兜底。
+2. 绑定默认按值（移动）；`&` 模式产生借用。
+3. 或模式各分支必须绑定同名同类型变量。
+4. 不允许不可反驳模式出现在 `let` 以外的位置以外的地方（`let` 中允许，冲突时报错）。
+
+示例：
+
+```lx
+match shape {
+    Shape::Circle(_, r) => 3.14159 * r * r,
+    Shape::Rect(a, b) => (b.x - a.x) * (b.y - a.y),
+}
+```
+
+# 10. 模块与可见性
+
+1. 文件即模块：`mod foo;` 依次查找 `foo.lx` 与 `foo/mod.lx`。
+2. 目录根为 `main.lx`；`mod` 声明显式声明子模块。
+3. 路径：`crate::a::b::Item`、`self::`、`super::`。
+4. `use std::str` 引入名字，可 `as` 重命名。
+5. 可见性：默认私有；`pub` 可加在 item、字段、变体上；v0 不做 `pub(crate)`。
+6. 顶层 `let mut` 为全局可变量，默认线程受限（DESIGN §24.5）；`const` 必须常量求值。
+
+# 11. 内建项
+
+| 名称 | 类型 | 说明 |
+|---|---|---|
+| `print` | `fn(T) where T: Display` | 输出一行 |
+| `panic` | `fn(str): !` | 终止进程，打印信息 |
+| `assert` | `fn(bool, str)` | 条件不成立时 panic |
+| `len` | 方法 `.len(): usize` | 数组、切片、`vec`、`str` |
+
+**v0 口径：** `len` 另有自由函数形式 `len(x)`（等价于只读取长度）；`print` 与 `len` 都以**只读**方式使用实参，不移动、不消耗——`print(a)`、`len(a)` 之后 `a` 仍然可用。这使 `len(arr)` 可以放在循环条件里。
+
+预置类型：`Option<T>`（`Some`/`None`）、`Result<T, E>`（`Ok`/`Err`）、`Range<T>`、`str`、`vec<T>`。`Option`/`Result` 由编译器预置，用户可自行定义同名类型但会遮蔽。
+
+## 11.1 `vec<T>`（v0 纳入）
+
+`vec<T>` 是 GC 管理的可增长数组，句柄为 Unique（只可移动）。
+
+```lx
+let mut v = vec::new()
+v.push(1)
+v.push(2)
+let n = v.len()
+let first = v[0]
+let last = v.pop()          // Option<i32>
+let slice = &v[..]          // &[i32]
+```
+
+| 成员 | 签名 | 说明 |
+|---|---|---|
+| `vec::new` | `fn(): vec<T>` | 空数组 |
+| `push` | `fn(&mut self, T)` | 追加；触发扩容时可能分配 |
+| `pop` | `fn(&mut self): Option<T>` | 尾部弹出 |
+| `len` | `fn(&self): usize` | 元素数 |
+| `[i]` | `fn(&self, usize): &T` | 越界 panic |
+
+规则：`push`/`pop` 需要 `&mut self`，与已存在的元素借用冲突；`vec` 扩容会搬移元素，因此持有 `&v[i]` 或 `&v[..]` 期间不得 `push`，由借用检查器按 §5.2 第 7 条拦截。元素搬移只发生在缓冲区扩容，与 GC 的非移动性无关（GC 从不移动对象）。
+
+标准库（`open`/`close`/`read` 等）不在本文范围。
+
+# 12. 数值与运算语义
+
+1. 无符号整数默认 `u32`，有符号默认 `i32`；上下文可决定字面量类型。
+2. 整数溢出在 debug 与 release 下均 panic（确定性优先）；显式环绕用 `wrapping_add` 等方法。
+3. 除零 panic；整数除法向零截断；`%` 符号跟随被除数。
+4. 移位：右操作数必须小于位宽，否则 panic；有符号右移为算术移位。
+5. 位运算仅对整数，`bool` 用 `&&`/`||`/`!`。
+6. 浮点遵循 IEEE-754：`NaN != NaN`，`+0.0 == -0.0`；浮点可比较、可 `==`，但不实现 `Eq`，因此不能用在要求 `Eq` 的泛型位置。
+7. 比较仅对 Copy 标量、`str`、引用、浮点、以及实现了 `Eq` 的类型（浮点参与 `==` 靠 IEEE 规则，不满足 `Eq` 约束）。
+
+# 13. 错误处理
+
+1. 无异常、无 unwind。
+2. 可恢复错误走 `Result<T, E>`，`?` 在错误时提前返回 `Err`，要求所在函数返回同类型 `Result`。
+3. `Option<T>` 用 `match` 或 `?`（`?` 于 `Option` 返回 `None`）。
+4. `panic` 立即终止进程，退出码非零；`defer` 不执行。
+5. **分配失败**：运行时先触发一次 GC 重试，仍失败则 `panic("out of memory")` 终止。v0 不把内存失败做成可恢复错误，理由见 §16。
+
+# 14. 编译流程与入口
+
+```text
+lx check  file.lx           # 只做词法/语法/类型/借用检查
+lx build  file.lx --c out.c # 生成 C 源文件
+lx run    file.lx           # 生成、调用 cc 编译、运行
+lx fmt / lx doc             # 后续
+```
+
+入口：`fn main()`，无参数，返回 `()`；退出码 0。
+
+流水线（对应 DESIGN §21）：
+
+```text
+Source → Lexer → Parser → AST
+       → Type Checker → Capture Analysis → Borrow Checker
+       → Lifetime Inference → Escape Analysis
+       → HIR → MIR → 优化 → C Backend
+   ⇒ C 源文件 + GC 描述符 + Root Slot + Safepoint 插入 ⇒ cc
+```
+
+# 15. 与 DESIGN.md 的对应
+
+| DESIGN 决议 | 本文落点 |
+|---|---|
+| 返回类型 `:`（§2.2） | §3.1 `fn_decl`、§3.3 `closure` |
+| Auto 捕获（§3.1） | §6.2 捕获表 |
+| Promote（§4.1） | §6.3 提升 |
+| 统一 `fn(...)`（§5.1） | §4.2 |
+| Call（§5.2） | §8.3 调用规则 |
+| Shared Environment（§6） | §4.1 `Share` 类别与 §6.4 |
+| Transitive Capture（§7） | §6.2 末行 |
+| Field-level Borrowing（§8.1） | §5.2 第 5 条 |
+| Single Contiguous Environment（§9.1） | §6.3 第 1 条 |
+| 无捕获退化（§10） | §4.2 第 2 条、§6.5 |
+| P1-01 唯一句柄（§24.1） | §4.1 Unique 类别、§6.4 |
+| P1-02 `fn mut`（§24.2） | §4.2 |
+| P1-03 提升即移动（§24.3） | §6.3 第 2 条 |
+| P1-05 顶层可变量（§24.5） | §3.1 `global_let`、§10 第 6 条 |
+| P1-06 `defer`（§24.6） | §7.2 |
+| P1-09 线性返回（§24.9） | §6.4 第 3–5 条 |
+| Non-moving Precise GC（§13） | §5.4、§13 第 5 条 |
+
+# 16. 已确认决议
+
+§16 原列六项待确认事项已按推荐值确认，记录如下。决议优先于正文中的描述性文字；实施时如遇冲突，以本表为准。
+
+| 编号 | 决议 | 落点 |
+|---|---|---|
+| D-01 | 分配失败先 GC 重试一次，仍失败 `panic("out of memory")` 终止；不提供可恢复的 `OutOfMemory` | §13 第 5 条、DESIGN §24.7 |
+| D-02 | `vec<T>` 纳入 v0，句柄 Unique，`push`/`pop` 需 `&mut self`，扩容期间禁止持有元素借用 | §4.1、§11.1 |
+| D-03 | 分号可选；块值取最后一条未写分号的表达式语句 | §2.5、§8.1 |
+| D-04 | `if`/`match` 可作表达式；`if` 作表达式必须带 `else` 且两分支同型 | §8.2 |
+| D-05 | 泛型采用单态化；v0 不做 `dyn Trait`，所有分派静态解析 | §4.3 |
+| D-06 | 返回引用而参数中有多个引用时直接报错 `LX0202`，不提供生命周期标注 | §5.3 第 3 条 |
+
+对上表的说明：
+
+- **D-01** 改变了 DESIGN 原文“转成可捕获 `OutOfMemory`”的说法。改的理由：可捕获内存失败要求每个分配点携带错误通道，在没有 unwind 的 C 后端会污染所有内部接口；v0 用终止换实现简洁，恢复能力留到引入 unwind 或 allocator 返回码之后。
+- **D-02** 的副作用是 `vec` 必须在 `Unique` 语义下参与借用检查；扩容搬移元素与 GC 的非移动性不冲突，后者只保证对象地址稳定。
+- **D-06** 是去掉生命周期标注的代价：这类签名在 Rust 里需要显式标注，Liuxing v0 选择拒绝而不是引入标注语法。需要跨多引用的场景改用 `self` 方法或返回 GC 句柄。
+
+剩余的**设计空白**（非本条决议范围）见 `DESIGN.md` §24.8 与本文未覆盖的标准库、FFI、线程同步部分。实现进度见 `README.md`。
+
+# 17. 附录 B：诊断码表
+
+词法 `LX0xxx`、语法 `LX1xxx`、语义 `LX2xxx`。下表为 M2 已实现的语义码，新增码只能往后追加，不复用。
+
+| 码 | 含义 | 章节 |
+|---|---|---|
+| LX0201 | 使用已移动的值 | §5.1 第 4 条 |
+| LX0202 | 返回引用但参数中有多个引用 | §5.3 第 3 条 |
+| LX0203 | 这里不是可赋值/可借用的位置 | §5.1 |
+| LX0204 | 不可变变量被赋值或可变借用（缺 `let mut`） | §5.2 |
+| LX0205 | `copy` 声明的字段/变体含不可复制类型 | §4.1 第 4 条 |
+| LX0206 | 未定义的名字 | §4.3 |
+| LX0207 | 未知类型 | §4.3 |
+| LX0208 | 类型没有该字段 | §4.3 |
+| LX0209 | 枚举没有该变体 | §4.3 |
+| LX0210 | 参数个数不匹配 | §4.2 |
+| LX0211 | 类型不匹配 | §4 |
+| LX0212 | 构造时缺少字段 | §4.3 |
+| LX0213 | 构造时字段不存在 | §4.3 |
+| LX0214 | 借用的数据被修改 / 闭包参数类型无法推断 | §5.2、§4.2 |
+| LX0215 | （保留：可变借用需要可变变量） | §5.2 |
+| LX0216 | 冲突借用：`&mut` 借用存续期间读取同一位置 | §5.2 第 1、2、6 条 |
+| LX0217 | 借用存续期间移动或改写同一位置 | §5.2 第 2、7 条 |
+| LX0218 | （保留：`fn mut` 被复制） | §4.2 第 4 条 |
+| LX0219 | （保留：私有字段访问） | §10 |
+| LX0220 | 类型上没有该方法 | §4.3 第 3 条 |
+| LX0221 | 运算符类型不符 | §9 |
+| LX0223 | 函数返回类型不符 | §3.4 |
+| LX0224 | `?` 用于非 Result/Option | §12 |
+| LX0225 | v0 不支持 `dyn` | §4.3 第 4 条 |
+| LX0227 | 该类型不能用于 `for` 迭代 | §8.4 |
+| LX0228 | `*` 作用于非引用 | §5.2 |
+| LX0229 | 下标不是整数 | §9 |
+| LX0230 | 该类型不能下标访问 | §9 |
+| LX0231 | 名字重复定义 | §10 |
+| LX0232 | 函数/方法参数缺少类型 | §2 |
+| LX0234 | 结构体变体必须用花括号构造 | §4.3 |
+| LX0235 | 非法 `as` 转换 | §4.4 |
+| LX0236 | `if` 产生值但缺 `else` | §8.2（D-04） |
+| LX0238 | `vec` 类型实参个数不对 | §4.1 |
+| LX0239 | 数组长度不是整数字面量 | §4.1 |
+| LX0240 | `break`/`continue` 不在循环内 | §8.4 |
+| LX0241 | 元组模式形状不匹配 | §8.3 |
+| LX0242 | 变体模式的字段个数不对 | §8.3 |
+| LX0243 | `self` 出现在方法外 | §4.3 |
+| LX0244 | 该类型不是 Copy/Share，不能直接比较 | §4.4 |
+| LX0245 | 调用了非函数类型 | §4.2 |
+| LX0246 | 该类型上不能调用方法 | §4.3 |
+| LX0247 | 类型未实现 `Display`（不能 `print`） | §4.3 第 5 条 |
+| LX0248 | 保留（原计划用于 `Eq` 专用报错，实际复用 LX0244） | — |
+| LX0249 | 泛型约束不满足 / `impl` 里的 trait 未定义 | §4.3 v0 口径 |
+| LX0250 | 代码生成暂不支持该构造（捕获闭包/泛型/`vec`/切片等，M3.4 覆盖边界） | §18/M3.4 |
+| LX0251 | 代码生成无法处理该语句或表达式（复杂模式、无法推断类型等） | §18/M3.4 |
