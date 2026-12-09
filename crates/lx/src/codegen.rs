@@ -2333,6 +2333,24 @@ impl Codegen {
                 CTy::Array(elem, _) => Some(*elem),
                 _ => None,
             },
+            ExprKind::Closure { params, ret, body } => {
+                let mut ps = Vec::new();
+                for p in params {
+                    let t = p.ty.as_ref().and_then(|t| self.cty_of(t))?;
+                    ps.push(t);
+                }
+                let rt = match ret {
+                    Some(t) => self.cty_of(t)?,
+                    None => match body {
+                        ClosureBody::Expr(e) => self.peek_ty(e)?,
+                        ClosureBody::Block(b) => self.peek_block_tail(b)?,
+                    },
+                };
+                Some(CTy::Closure {
+                    params: ps,
+                    ret: Box::new(rt),
+                })
+            }
             ExprKind::StructLit { path, fields } => self.peek_struct_lit(path, fields),
             ExprKind::Array(items) => {
                 let t = items.first().and_then(|i| self.peek_ty(i))?;
@@ -4726,6 +4744,18 @@ mod tests {
         assert!(c.contains("m_scrut.u.One.f0"), "实际：{c}");
         assert!(c.contains("e->x = _cell_x"), "实际：{c}");
         assert!(!c.contains("v_x"), "不应再生成栈变量：{c}");
+    }
+
+    #[test]
+    fn closure_returning_closure_is_inferred() {
+        let (c, d) = gen_c(
+            "fn main() {\n let make = () => {\n let mut y = 1\n\
+             let mut g = () => { y += 1; y }\n g\n }\n\
+             let mut h = make()\n println(h())\n println(h())\n }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("lx_closure v_h"), "返回闭包应推成闭包类型：{c}");
+        assert!(c.contains("v_h.fn"), "实际：{c}");
     }
 
     #[test]

@@ -3833,6 +3833,22 @@ mod tests {
     }
 
     #[test]
+    fn closure_returning_closure_is_ok() {
+        let c = codes(
+            "fn main() {\n\
+                 let make = () => {\n\
+                     let mut y = 1\n\
+                     let mut g = () => { y += 1; y }\n\
+                     g\n\
+                 }\n\
+                 let mut h = make()\n\
+                 println(h())\n\
+             }",
+        );
+        assert!(c.is_empty(), "实际：{c:?}");
+    }
+
+    #[test]
     fn for_over_range() {
         let c = codes("fn main() {\n for i in 0..3 {\n print(\"x\")\n }\n }");
         assert!(c.is_empty(), "实际：{c:?}");
