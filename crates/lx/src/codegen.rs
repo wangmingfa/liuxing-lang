@@ -1734,8 +1734,8 @@ impl Codegen {
                 }
             },
             StmtKind::While { cond, body } => {
-                let (c, _) = self.expr(cond);
-                let _ = writeln!(s, "{}while ({}) {{", self.indent(), c);
+                let c = self.cond_string(cond);
+                let _ = writeln!(s, "{}while {} {{", self.indent(), c);
                 self.depth += 1;
                 s.push_str(&self.gen_loop_body(body));
                 self.depth -= 1;
@@ -1903,6 +1903,33 @@ impl Codegen {
         s
     }
 
+    /// 条件表达式已经自带一层括号时直接复用，避免 `if ((a == b))` 触发
+    /// `-Wparentheses-equality`；简单路径/字段才补一层括号。
+    fn cond_string(&mut self, cond: &Expr) -> String {
+        let (c, _) = self.expr(cond);
+        let effective = match &cond.kind {
+            ExprKind::Group(inner) => inner.as_ref(),
+            _ => cond,
+        };
+        if matches!(
+            effective.kind,
+            ExprKind::Binary { .. }
+                | ExprKind::Unary { .. }
+                | ExprKind::Call { .. }
+                | ExprKind::Cast { .. }
+                | ExprKind::Try(_)
+                | ExprKind::If { .. }
+                | ExprKind::Match { .. }
+                | ExprKind::Closure { .. }
+                | ExprKind::Slice { .. }
+                | ExprKind::Block(_)
+        ) {
+            c
+        } else {
+            format!("({c})")
+        }
+    }
+
     fn gen_if_chain(
         &mut self,
         cond: &Expr,
@@ -1910,12 +1937,12 @@ impl Codegen {
         else_: Option<&Expr>,
         first: bool,
     ) -> String {
-        let (c, _) = self.expr(cond);
+        let c = self.cond_string(cond);
         let mut s = String::new();
         if first {
             s.push_str(&self.indent());
         }
-        let _ = writeln!(s, "if ({}) {{", c);
+        let _ = writeln!(s, "if {} {{", c);
         self.depth += 1;
         s.push_str(&self.gen_block(then_block));
         self.depth -= 1;
@@ -4573,6 +4600,16 @@ mod tests {
         assert!(c.contains("_cell_f"), "闭包变量应提升：{c}");
         assert!(c.contains("(*_cell_f"), "调用应走堆单元：{c}");
         assert!(c.contains(".fn"), "实际：{c}");
+    }
+
+    #[test]
+    fn if_condition_has_single_parens() {
+        let (c, d) = gen_c(
+            "fn main() {\n let i = 1\n if i == 1 { println(\"one\") }\n }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(!c.contains("if (("), "不应出现重复括号：{c}");
+        assert!(c.contains("if (v_i == 1)"), "实际：{c}");
     }
 
     #[test]
