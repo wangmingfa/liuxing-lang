@@ -1618,7 +1618,27 @@ impl Checker {
         // 诊断定位到子表达式本身，而不是整条语句
         let saved = self.cur_span;
         self.cur_span = e.span;
-        let ty = self.expr_inner(e, expected);
+        let mut ty = self.expr_inner(e, expected);
+        // 无参数构造（如 `Maybe::None`）靠期望类型补齐泛型实参
+        if let (Ty::Named { name, args }, Some(Ty::Named { name: en, args: ea })) = (&ty, expected) {
+            if args.is_empty() && name == en && !ea.is_empty() {
+                ty = Ty::Named { name: name.clone(), args: ea.clone() };
+            }
+        }
+        // 泛型 enum 的实参确实无法确定时尽早报错（典型是 `let x = Maybe::None`）
+        if let Ty::Named { name, args } = &ty {
+            if args.is_empty()
+                && name != "Self"
+                && self.enums.get(name).map(|i| !i.generics.is_empty()).unwrap_or(false)
+            {
+                self.cur_span = e.span;
+                self.err(
+                    "LX0252",
+                    format!("无法推断 `{name}` 的泛型实参，请写出类型标注"),
+                );
+                ty = Ty::Error;
+            }
+        }
         if let Some((local, path)) = self.place_path(e) {
             // 经引用访问字段是“重借用”，不是移动句柄；移出非 Copy 字段则不允许
             let through_ref = matches!(self.locals[local].ty, Ty::Ref { .. }) && !path.is_empty();
@@ -2075,6 +2095,45 @@ impl Checker {
     }
 
     fn call(&mut self, callee: &Expr, args: &[Expr]) -> Ty {
+        // 泛型 enum 的变体构造：从实参推断类型实参
+        if let ExprKind::Path(p) = &callee.kind {
+            if p.len() == 2 {
+                if let Some(info) = self.enums.get(&p[0]).cloned() {
+                    if !info.generics.is_empty() {
+                        if let Some((_, vf)) = info.variants.iter().find(|(n, _)| *n == p[1]).cloned() {
+                            if let VarFields::Tuple(ts) = vf {
+                                let mut inferred = HashMap::new();
+                                let mut actual = Vec::new();
+                                for (a, t) in args.iter().zip(ts.iter()) {
+                                    let hint = substitute(&info.generics, &[], t);
+                                    let at = self.expr(a, Some(&hint));
+                                    unify(t, &at, &mut inferred);
+                                    actual.push((at, t.clone()));
+                                }
+                                let mut type_args = Vec::new();
+                                for gn in &info.generics {
+                                    match inferred.get(gn) {
+                                        Some(t) => type_args.push(t.clone()),
+                                        None => {
+                                            self.err(
+                                                "LX0252",
+                                                format!("无法从变体载荷推断 `{}` 的泛型实参 `{gn}`", p[0]),
+                                            );
+                                            type_args.push(Ty::Error);
+                                        }
+                                    }
+                                }
+                                for (at, t) in &actual {
+                                    let want = substitute(&info.generics, &type_args, t);
+                                    self.eq_or_report(at, &want, "变体载荷类型不匹配");
+                                }
+                                return Ty::Named { name: p[0].clone(), args: type_args };
+                            }
+                        }
+                    }
+                }
+            }
+        }
         // 方法调用：base.name(args)
         if let ExprKind::Field { base, name } = &callee.kind {
             return self.method_call(base, name, args);
@@ -3173,6 +3232,31 @@ mod tests {
              }",
         );
         assert!(c.is_empty(), "实际：{c:?}");
+    }
+
+    #[test]
+    fn generic_enum_infers_from_payload() {
+        let c = codes(
+            "enum Maybe<T> { None, Some(T) }\n\
+             fn main() {\n\
+                 let a = Maybe::Some(3)\n\
+                 let b: Maybe<i32> = Maybe::None\n\
+                 match a { Maybe::Some(x) => print(x), Maybe::None => print(0) }\n\
+                 match b { Maybe::Some(x) => print(x), Maybe::None => print(-1) }\n\
+             }",
+        );
+        assert!(c.is_empty(), "实际：{c:?}");
+    }
+
+    #[test]
+    fn generic_enum_without_context_reports_lx0252() {
+        let c = codes(
+            "enum Maybe<T> { None, Some(T) }\n\
+             fn main() {\n\
+                 let a = Maybe::None\n\
+             }",
+        );
+        assert_eq!(c, vec!["LX0252"], "实际：{c:?}");
     }
 
     #[test]

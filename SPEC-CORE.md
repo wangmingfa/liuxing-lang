@@ -1,6 +1,6 @@
 # Liuxing 核心语言规范：语法与类型系统
 
-**版本：** v0.14（v0 已冻结，M3 借用/span/trait 约束/代码生成（含捕获闭包、泛型函数/struct 单态化）已落地）  
+**版本：** v0.15（v0 已冻结，M3 借用/span/trait 约束/代码生成（含捕获闭包、泛型函数/struct/enum 单态化）已落地）  
 **项目：** Liuxing Programming Language（流星）  
 **命令名：** `lx`  
 **源文件扩展名：** `.lx`  
@@ -22,6 +22,7 @@
 | v0.12 | §6.6 补 v0 代码生成的闭包表示（`lx_closure` + 堆环境）与已知偏差 |
 | v0.13 | 新增 §6.7 泛型单态化的 v0 口径（调用点推断、名字修饰、递归复用、未覆盖项） |
 | v0.14 | §6.7 增补泛型 struct 单态化（字段/期望类型推断、`Pair__i32` 命名、嵌套实例）；§17 增 LX0252 |
+| v0.15 | §6.7 增补泛型 enum 单态化（载荷推断/期望类型、`Maybe__i32` 命名、`match` 分支字段替换）；LX0252 覆盖 enum |
 
 ---
 
@@ -459,7 +460,8 @@ let h = fn(a: i32, b: i32): i32 { return a + b }
 5. **名字修饰**：`i32`/`i64`/`f64`/`b`/`c`/`s`/`u` 分别对应标量；`Named` 为 `T<类型名>`；不可变引用 `cr…`、可变引用 `mr…`；定长数组 `a<N>_<elem>`；闭包 `fn`。非字母数字字符替换为 `_`。
 6. **`print` 与自定义类型**：`print(x)` 在 `x` 是 struct 时查找 `Type_to_string`（来自 `impl Display`，`self`/`&self` 均可），生成 `printf("%s", Type_to_string(...))`；没有该方法仍报 LX0251。trait impl 的方法体与固有方法一样会被生成。
 7. **泛型 struct**：`struct Pair<T> { a: T, b: T }` 在首次出现某个实参组合时生成独立 typedef，命名规则同函数（`Pair__i32`、`Pair__TPair__i32`），支持嵌套实例与泛型函数返回 `Pair<T>`。字段实参的推断来源有两处：字段初值的类型，以及上下文期望类型（如 `let p: Pair<i32> = Pair { … }`）；两处都没有就报 LX0252。
-8. **仍未覆盖**：泛型 enum（`enum Maybe<T>`）、泛型方法（`impl T { fn f<U> }`）；这些继续报 LX0250。`vec<T>`/切片、`defer`、`?`、关联函数仍不支持。
+8. **泛型 enum**：`enum Maybe<T> { None, Some(T) }` 首次出现实参组合时生成独立 typedef（`Maybe__i32`、`Maybe__f64`、`Maybe__s`）。实参推断来源有两处：变体载荷的类型（`Maybe::Some(3)` → `Maybe<i32>`），以及上下文期望类型（`let m: Maybe<i32> = Maybe::None`）；两处都没有就报 LX0252。`match` 绑定的载荷字段按 `substitute` 后的类型生成。
+9. **仍未覆盖**：泛型方法（`impl T { fn f<U> }`）；继续报 LX0250。`vec<T>`/切片、`defer`、`?`、关联函数仍不支持。
 
 # 7. 语句
 
@@ -795,4 +797,4 @@ Source → Lexer → Parser → AST
 | LX0249 | 泛型约束不满足 / `impl` 里的 trait 未定义 | §4.3 v0 口径 |
 | LX0250 | 代码生成暂不支持该构造（捕获闭包/泛型/`vec`/切片等，M3.4 覆盖边界） | §18/M3.4 |
 | LX0251 | 代码生成无法处理该语句或表达式（复杂模式、无法推断类型等） | §18/M3.4 |
-| LX0252 | 泛型 struct 字面量无法从字段初值/期望类型推断出实参 | §6.7/M3.6 |
+| LX0252 | 泛型 struct/enum 的实参无法从字段初值、变体载荷或期望类型推断 | §6.7/M3.6–M3.7 |

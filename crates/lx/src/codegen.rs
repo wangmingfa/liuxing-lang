@@ -110,6 +110,9 @@ pub struct Codegen {
     methods: HashMap<(String, String), MethodSig>,
     generic_fns: HashMap<String, FnDecl>,
     generic_structs: HashMap<String, StructDecl>,
+    generic_enums: HashMap<String, EnumDecl>,
+    inst_args: HashMap<String, Vec<CTy>>,
+    enum_order: Vec<String>,
     instantiated: std::collections::HashSet<String>,
     mono_bodies: Vec<String>,
     subst: HashMap<String, CTy>,
@@ -134,6 +137,9 @@ pub fn generate(prog: &Program) -> (String, Vec<Diag>) {
         methods: HashMap::new(),
         generic_fns: HashMap::new(),
         generic_structs: HashMap::new(),
+        generic_enums: HashMap::new(),
+        inst_args: HashMap::new(),
+        enum_order: Vec::new(),
         instantiated: std::collections::HashSet::new(),
         mono_bodies: Vec::new(),
         subst: HashMap::new(),
@@ -200,6 +206,13 @@ impl Codegen {
                         ats.push(self.cty_of(a)?);
                     }
                     return self.instantiate_struct(name, &ats).map(CTy::Named);
+                }
+                if self.generic_enums.contains_key(name) {
+                    let mut ats = Vec::new();
+                    for a in args {
+                        ats.push(self.cty_of(a)?);
+                    }
+                    return self.instantiate_enum(name, &ats).map(CTy::Named);
                 }
                 None
             }
@@ -275,11 +288,8 @@ impl Codegen {
         for item in &prog.items {
             let Item::Enum(e) = item else { continue };
             if !e.generics.is_empty() {
-                self.err(
-                    "LX0250",
-                    format!("代码生成暂不支持泛型 enum `{}`", e.name),
-                    e.span,
-                );
+                // 泛型 enum 等具体实参组合出现时再实例化
+                self.generic_enums.insert(e.name.clone(), e.clone());
                 continue;
             }
             let mut variants = Vec::new();
@@ -353,6 +363,7 @@ impl Codegen {
             }
             if ok {
                 self.enums.insert(e.name.clone(), EnumDef { variants });
+                self.enum_order.push(e.name.clone());
             }
         }
 
@@ -545,16 +556,15 @@ impl Codegen {
             let _ = writeln!(self.out, "}} {name};\n");
         }
 
-        for item in &prog.items {
-            let Item::Enum(e) = item else { continue };
-            let Some(def) = self.enums.get(&e.name) else {
+        for name in self.enum_order.clone() {
+            let Some(def) = self.enums.get(&name) else {
                 continue;
             };
             if def.variants.iter().all(|v| v.tuple.is_empty() && v.named.is_empty()) {
-                let _ = writeln!(self.out, "typedef struct {} {{ int32_t tag; }} {};\n", e.name, e.name);
+                let _ = writeln!(self.out, "typedef struct {} {{ int32_t tag; }} {};\n", name, name);
                 continue;
             }
-            let _ = writeln!(self.out, "typedef struct {} {{", e.name);
+            let _ = writeln!(self.out, "typedef struct {} {{", name);
             let _ = writeln!(self.out, "    int32_t tag;");
             let _ = writeln!(self.out, "    union {{");
             for v in &def.variants {
@@ -578,7 +588,7 @@ impl Codegen {
                 let _ = writeln!(self.out, "        struct {{ {} }} {};", body, v.name);
             }
             let _ = writeln!(self.out, "    }} u;");
-            let _ = writeln!(self.out, "}} {};\n", e.name);
+            let _ = writeln!(self.out, "}} {};\n", name);
         }
 
         // 函数体生成期间会触发泛型单态化，补上实例化出来的函数体
@@ -761,7 +771,88 @@ impl Codegen {
             return None;
         }
         self.structs.insert(cname.clone(), fields);
+        self.inst_args.insert(cname.clone(), args.to_vec());
         self.struct_order.push(cname.clone());
+        Some(cname)
+    }
+
+    fn instantiate_enum(&mut self, base: &str, args: &[CTy]) -> Option<String> {
+        let g = self.generic_enums.get(base)?.clone();
+        if g.generics.len() != args.len() {
+            self.err(
+                "LX0250",
+                format!("泛型 enum `{base}` 需要 {} 个类型实参，实际 {}", g.generics.len(), args.len()),
+                g.span,
+            );
+            return None;
+        }
+        let mut cname = sanitize(base);
+        for a in args {
+            cname.push_str("__");
+            cname.push_str(&self.mangle(a));
+        }
+        if self.enums.contains_key(&cname) {
+            return Some(cname);
+        }
+        let map: HashMap<String, CTy> = g
+            .generics
+            .iter()
+            .map(|p| p.name.clone())
+            .zip(args.iter().cloned())
+            .collect();
+        let saved = std::mem::replace(&mut self.subst, map);
+        let mut variants = Vec::new();
+        let mut ok = true;
+        for v in &g.variants {
+            let mut tuple = Vec::new();
+            let mut named = Vec::new();
+            match &v.fields {
+                VariantFields::Unit => {}
+                VariantFields::Tuple(ts) => {
+                    for t in ts {
+                        match self.cty_of(t) {
+                            Some(c) => tuple.push(c),
+                            None => {
+                                self.err(
+                                    "LX0250",
+                                    format!("泛型 enum `{base}` 的变体 `{}` 载荷无法落到 C 类型", v.name),
+                                    g.span,
+                                );
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                }
+                VariantFields::Struct(fs) => {
+                    for f in fs {
+                        match self.cty_of(&f.ty) {
+                            Some(c) => named.push((f.name.clone(), c)),
+                            None => {
+                                self.err(
+                                    "LX0250",
+                                    format!("泛型 enum `{base}` 的变体 `{}` 字段无法落到 C 类型", v.name),
+                                    g.span,
+                                );
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if !ok {
+                break;
+            }
+            variants.push(VariantDef { name: v.name.clone(), tuple, named });
+        }
+        self.subst = saved;
+        if !ok {
+            return None;
+        }
+        self.enums.insert(cname.clone(), EnumDef { variants });
+        self.inst_args.insert(cname.clone(), args.to_vec());
+        self.enum_order.push(cname.clone());
         Some(cname)
     }
 
@@ -772,6 +863,15 @@ impl Codegen {
                 if args.is_empty() && path.len() == 1 && generics.iter().any(|g| *g == path[0]) =>
             {
                 map.entry(path[0].clone()).or_insert_with(|| a.clone());
+            }
+            (Type::Path { path, args: targs }, CTy::Named(cname))
+                if !targs.is_empty() && path.len() == 1 =>
+            {
+                if let Some(inst) = self.inst_args.get(cname) {
+                    for (t, a) in targs.iter().zip(inst.iter()) {
+                        self.unify_type(t, a, generics, map);
+                    }
+                }
             }
             (Type::Ref { inner, .. }, CTy::Ref(ai, _)) => {
                 self.unify_type(inner, ai, generics, map);
@@ -1323,6 +1423,24 @@ impl Codegen {
                 Some(CTy::Array(Box::new(t), Some(items.len())))
             }
             ExprKind::Call { callee, args } => match &callee.kind {
+                ExprKind::Path(p) if p.len() == 2 => {
+                    let g = self.generic_enums.get(&p[0]).cloned()?;
+                    let v = g.variants.iter().find(|v| v.name == p[1])?.clone();
+                    let VariantFields::Tuple(ts) = &v.fields else { return None };
+                    let gens: Vec<String> = g.generics.iter().map(|gp| gp.name.clone()).collect();
+                    let arg_tys: Vec<Option<CTy>> = args.iter().map(|a| self.peek_ty(a)).collect();
+                    let mut map = HashMap::new();
+                    for (t, at) in ts.iter().zip(arg_tys.iter()) {
+                        if let Some(at) = at {
+                            self.unify_type(t, at, &gens, &mut map);
+                        }
+                    }
+                    let mut ats = Vec::new();
+                    for gn in &gens {
+                        ats.push(map.get(gn)?.clone());
+                    }
+                    self.instantiate_enum(&p[0], &ats).map(CTy::Named)
+                }
                 ExprKind::Path(p) if p.len() == 1 => {
                     let n = &p[0];
                     if let Some((_, CTy::Closure { ret, .. })) = self.cap_map.get(n).cloned() {
@@ -1527,9 +1645,16 @@ impl Codegen {
         if path.len() != 2 {
             return None;
         }
-        let def = self.enums.get(&path[0])?;
+        self.variant_def_in(&path[0], path)
+    }
+
+    fn variant_def_in(&self, ename: &str, path: &[String]) -> Option<(String, usize, VariantDef)> {
+        if path.len() != 2 {
+            return None;
+        }
+        let def = self.enums.get(ename)?;
         let idx = def.variants.iter().position(|v| v.name == path[1])?;
-        Some((path[0].clone(), idx, def.variants[idx].clone()))
+        Some((ename.to_string(), idx, def.variants[idx].clone()))
     }
 
     /// `match` 降级成 `switch (tag)`；作为值使用时借助 GNU 语句表达式
@@ -1587,7 +1712,7 @@ impl Codegen {
                     let _ = write!(code, "        default: {{\n{}{}\n        }}\n", bind, body);
                 }
                 Pat::Variant { path, fields } => {
-                    let Some((_, idx, vdef)) = self.variant_def(path) else {
+                    let Some((_, idx, vdef)) = self.variant_def_in(&ename, path) else {
                         self.err("LX0251", "代码生成找不到该变体", span);
                         continue;
                     };
@@ -1681,10 +1806,10 @@ impl Codegen {
         if let ExprKind::Match { .. } = &e.kind {
             return self.gen_match(e, expected, e.span);
         }
-        self.expr_kind(e)
+        self.expr_kind(e, expected.as_ref())
     }
 
-    fn expr_kind(&mut self, e: &Expr) -> (String, Option<CTy>) {
+    fn expr_kind(&mut self, e: &Expr, expected: Option<&CTy>) -> (String, Option<CTy>) {
         match &e.kind {
             ExprKind::Int { raw, suffix } => {
                 let digits = raw.replace('_', "");
@@ -1707,6 +1832,34 @@ impl Codegen {
                 (format!("v_{name}"), t)
             }
             ExprKind::Path(p) if p.len() == 2 => {
+                if let Some(g) = self.generic_enums.get(&p[0]).cloned() {
+                    if let Some(v) = g.variants.iter().find(|v| v.name == p[1]) {
+                        if matches!(v.fields, VariantFields::Unit) {
+                            if let Some(CTy::Named(cname)) = expected {
+                                if let Some(def) = self.enums.get(cname).cloned() {
+                                    if let Some(idx) = def.variants.iter().position(|d| d.name == p[1]) {
+                                        return (
+                                            format!("(({cname}){{ .tag = {idx} }})"),
+                                            Some(CTy::Named(cname.clone())),
+                                        );
+                                    }
+                                }
+                            }
+                            self.err(
+                                "LX0250",
+                                format!("泛型 enum 的无载荷变体 `{}::{}` 需要类型标注才能确定实参", p[0], p[1]),
+                                e.span,
+                            );
+                            return ("0".into(), Some(CTy::I32));
+                        }
+                        self.err(
+                            "LX0250",
+                            format!("变体 `{}` 需要构造参数", v.name),
+                            e.span,
+                        );
+                        return ("0".into(), Some(CTy::I32));
+                    }
+                }
                 if let Some((ename, idx, vdef)) = self.variant_def(p) {
                     if vdef.tuple.is_empty() && vdef.named.is_empty() {
                         return (
@@ -1981,6 +2134,73 @@ impl Codegen {
             }
         }
         if let ExprKind::Path(p) = &callee.kind {
+            // 泛型 enum 变体构造：从载荷推断实参，先实例化再生成
+            if let Some(g) = self.generic_enums.get(&p[0]).cloned() {
+                if let Some(v) = g.variants.iter().find(|v| v.name == p[1]).cloned() {
+                    let VariantFields::Tuple(ts) = &v.fields else {
+                        self.err(
+                            "LX0250",
+                            format!("泛型 enum 的结构体变体 `{}` 暂不支持代码生成", v.name),
+                            span,
+                        );
+                        return ("0".into(), Some(CTy::I32));
+                    };
+                    let gens: Vec<String> = g.generics.iter().map(|gp| gp.name.clone()).collect();
+                    let arg_tys: Vec<Option<CTy>> = args.iter().map(|a| self.peek_ty(a)).collect();
+                    let mut map = HashMap::new();
+                    for (t, at) in ts.iter().zip(arg_tys.iter()) {
+                        if let Some(at) = at {
+                            self.unify_type(t, at, &gens, &mut map);
+                        }
+                    }
+                    let mut ats = Vec::new();
+                    let mut missing = false;
+                    for gn in &gens {
+                        match map.get(gn) {
+                            Some(t) => ats.push(t.clone()),
+                            None => {
+                                self.err(
+                                    "LX0252",
+                                    format!("无法从变体载荷推断 `{}` 的泛型实参 `{gn}`", p[0]),
+                                    span,
+                                );
+                                missing = true;
+                                ats.push(CTy::I32);
+                            }
+                        }
+                    }
+                    if missing {
+                        return ("0".into(), Some(CTy::I32));
+                    }
+                    let Some(cname) = self.instantiate_enum(&p[0], &ats) else {
+                        return ("0".into(), Some(CTy::I32));
+                    };
+                    let def = self.enums[&cname].clone();
+                    let Some(idx) = def.variants.iter().position(|d| d.name == v.name) else {
+                        self.err("LX0251", "代码生成找不到该变体", span);
+                        return ("0".into(), Some(CTy::Named(cname)));
+                    };
+                    let vdef = def.variants[idx].clone();
+                    if vdef.tuple.len() != args.len() {
+                        self.err(
+                            "LX0251",
+                            format!("变体 `{}` 需要 {} 个字段，实际 {}", vdef.name, vdef.tuple.len(), args.len()),
+                            span,
+                        );
+                        return ("0".into(), Some(CTy::Named(cname)));
+                    }
+                    let mut inits = Vec::new();
+                    for (i, a) in args.iter().enumerate() {
+                        let (x, at) = self.expr(a);
+                        let fty = vdef.tuple[i].clone();
+                        inits.push(format!(".f{i} = {}", coerce(&at, &fty, x)));
+                    }
+                    return (
+                        format!("(({cname}){{ .tag = {idx}, .u.{} = {{ {} }} }})", vdef.name, inits.join(", ")),
+                        Some(CTy::Named(cname)),
+                    );
+                }
+            }
             if let Some((ename, idx, vdef)) = self.variant_def(p) {
                 let fields: Vec<(String, CTy)> = if !vdef.named.is_empty() {
                     vdef.named.clone()
@@ -2380,6 +2600,29 @@ mod tests {
         assert!(c.contains("((Pair__i32){"));
         assert!(c.contains("static Pair__f64 lx_mk__f64"));
         assert!(!c.contains("typedef struct Pair {"), "不应生成未特化的 Pair");
+    }
+
+    #[test]
+    fn monomorphizes_generic_enum() {
+        let (c, d) = gen_c(
+            "enum Maybe<T> { None, Some(T) }\n\
+             fn unwrap_or<T>(m: Maybe<T>, d: T): T {\n\
+                 match m { Maybe::Some(x) => x, Maybe::None => d }\n\
+             }\n\
+             fn main() {\n\
+                 let a = Maybe::Some(7)\n\
+                 let b: Maybe<i32> = Maybe::None\n\
+                 print(unwrap_or(a, 0))\n\
+                 print(unwrap_or(b, -1))\n\
+                 let f = Maybe::Some(2.5)\n\
+                 print(unwrap_or(f, 0.0))\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("typedef struct Maybe__i32"));
+        assert!(c.contains("typedef struct Maybe__f64"));
+        assert!(c.contains("((Maybe__i32){ .tag = 1"));
+        assert!(!c.contains("typedef struct Maybe {"), "不应生成未特化的 Maybe");
     }
 
     #[test]
