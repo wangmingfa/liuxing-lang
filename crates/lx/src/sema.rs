@@ -843,6 +843,7 @@ impl Checker {
                 path.push(name.clone());
                 (i, path)
             }),
+            ExprKind::Slice { base, .. } => self.place_path(base),
             ExprKind::Index { base, .. } => self.place_path(base).map(|(i, mut path)| {
                 path.push("[]".to_string());
                 (i, path)
@@ -2329,6 +2330,27 @@ impl Checker {
     fn method_call(&mut self, base: &Expr, name: &str, args: &[Expr]) -> Ty {
         let recv = self.expr_nc(base, None);
         let deref = strip_ref(&recv);
+        if let Ty::Slice(elem) = &deref {
+            let e = (**elem).clone();
+            match name {
+                "len" | "is_empty" => {
+                    if !args.is_empty() {
+                        self.err("LX0210", format!("`{name}` 不接受参数"));
+                    }
+                    if let Some((local, path)) = self.place_path(base) {
+                        self.access(local, path, AccessKind::Read);
+                    }
+                    return if name == "len" {
+                        Ty::Int(IntTy::Usize)
+                    } else {
+                        Ty::Bool
+                    };
+                }
+                _ => {
+                    let _ = e;
+                }
+            }
+        }
         let Some(key) = type_key(&deref) else {
             self.err("LX0246", format!("{} 上不能调用方法", deref.render()));
             for a in args {
@@ -2363,6 +2385,12 @@ impl Checker {
                         return Ty::Unit;
                     }
                     "push" => {
+                        // 先记一次写访问，再开始可变借用；顺序点错开避免自己和自己冲突
+                        self.point += 1;
+                        if let Some((local, path)) = self.place_path(base) {
+                            self.access(local, path, AccessKind::Write);
+                        }
+                        self.point += 1;
                         let _ = self.borrow(base, true);
                         if args.len() != 1 {
                             self.err("LX0210", "`push` 需要 1 个参数");
@@ -3627,6 +3655,42 @@ mod tests {
              }",
         );
         assert!(c.contains(&"LX0204"), "实际：{c:?}");
+    }
+
+
+
+        #[test]
+        fn slices_are_checked() {
+        let src = r#"
+    fn sum(s: &[i32]): i32 {
+        let mut t = 0
+        for x in s { t += x }
+        t
+    }
+    fn main() {
+        let a = [1, 2, 3, 4]
+        let mid = &a[1..3]
+        println(mid.len())
+        println(mid[0])
+        println(sum(&a[..]))
+        println(sum(&a[..=1]))
+    }
+    "#;
+        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
+    }
+
+        #[test]
+        fn slice_borrow_blocks_vec_growth() {
+        let src = r#"
+    fn main() {
+        let mut v: vec<i32> = vec::new()
+        v.push(1)
+        let s = &v[..]
+        v.push(2)
+        println(s.len())
+    }
+    "#;
+        assert!(codes(src).contains(&"LX0217"), "{:?}", codes(src));
     }
 
 }

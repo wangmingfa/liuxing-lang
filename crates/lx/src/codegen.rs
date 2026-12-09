@@ -36,6 +36,8 @@ enum CTy {
     },
     /// 动态数组句柄：`lx_vec_<elem>`
     Vec(Box<CTy>),
+    /// 切片胖指针：`lx_slice_<elem>`
+    Slice(Box<CTy>),
 }
 
 impl CTy {
@@ -57,6 +59,7 @@ impl CTy {
             CTy::Array(elem, _) => elem.c(),
             CTy::Closure { .. } => "lx_closure".into(),
             CTy::Vec(elem) => format!("lx_vec_{}", mangle_ty(elem)),
+            CTy::Slice(elem) => format!("lx_slice_{}", mangle_ty(elem)),
         }
     }
 
@@ -127,6 +130,8 @@ pub struct Codegen {
     closure_types: Vec<String>,
     vec_order: Vec<CTy>,
     vecs: std::collections::HashSet<String>,
+    slice_order: Vec<CTy>,
+    slices: std::collections::HashSet<String>,
     cap_map: HashMap<String, (String, CTy)>,
     lambda_id: usize,
     block_id: usize,
@@ -188,6 +193,8 @@ pub fn generate(prog: &Program) -> (String, Vec<Diag>) {
         closure_types: Vec::new(),
         vec_order: Vec::new(),
         vecs: std::collections::HashSet::new(),
+        slice_order: Vec::new(),
+        slices: std::collections::HashSet::new(),
         cap_map: HashMap::new(),
         lambda_id: 0,
         block_id: 0,
@@ -221,6 +228,7 @@ fn mangle_ty(t: &CTy) -> String {
         CTy::Array(e, n) => format!("a{}_{}", n.unwrap_or(0), mangle_ty(e)),
         CTy::Closure { .. } => "fn".into(),
         CTy::Vec(e) => format!("vc{}", mangle_ty(e)),
+        CTy::Slice(e) => format!("sl{}", mangle_ty(e)),
     }
 }
 
@@ -291,7 +299,16 @@ impl Codegen {
                     None
                 }
             }
+            Type::Ref { mutable, inner } if matches!(**inner, Type::Slice(_)) => {
+                let _ = mutable;
+                self.cty_of(inner)
+            }
             Type::Ref { mutable, inner } => Some(CTy::Ref(Box::new(self.cty_of(inner)?), *mutable)),
+            Type::Slice(inner) => {
+                let elem = self.cty_of(inner)?;
+                self.ensure_slice(&elem);
+                Some(CTy::Slice(Box::new(elem)))
+            }
             Type::Array { elem, len } => {
                 let e = self.cty_of(elem)?;
                 Some(CTy::Array(Box::new(e), array_len(len)))
@@ -627,6 +644,13 @@ impl Codegen {
                 "typedef struct {name} {{ void *data; int64_t len; int64_t cap; }} {name};\n"
             );
         }
+        for elem in self.slice_order.clone() {
+            let name = format!("lx_slice_{}", self.mangle(&elem));
+            let _ = writeln!(
+                self.out,
+                "typedef struct {name} {{ void *data; int64_t len; }} {name};\n"
+            );
+        }
         // 泛型实例化可能在生成函数体时新增 struct，typedef 放到这里统一吐
         for name in self.struct_order.clone() {
             let fields = self.structs[&name].clone();
@@ -694,6 +718,16 @@ impl Codegen {
             let _ = writeln!(self.out, "    }}");
             let _ = writeln!(self.out, "    (({e} *)v->data)[v->len++] = x;");
             let _ = writeln!(self.out, "}}\n");
+        }
+        for elem in self.slice_order.clone() {
+            let name = format!("lx_slice_{}", self.mangle(&elem));
+            let e = elem.c();
+            let _ = writeln!(self.out, "static {name} {name}_range(void *p, int64_t n, int64_t lo, int64_t hi) {{");
+            let _ = writeln!(self.out, "    if (lo < 0 || hi < lo || hi > n) {{ fprintf(stderr, \"panic: slice out of bounds\\n\"); exit(1); }}");
+            let _ = writeln!(self.out, "    {name} s; s.data = (char*)p + lo * sizeof({e}); s.len = hi - lo; return s;");
+            let _ = writeln!(self.out, "}}");
+            let _ = writeln!(self.out, "static int64_t {name}_len(const {name} *v) {{ return v->len; }}");
+            let _ = writeln!(self.out, "static void {name}_check(const {name} *v, int64_t i) {{ if (i < 0 || i >= v->len) {{ fprintf(stderr, \"panic: slice index out of bounds\\n\"); exit(1); }} }}\n");
         }
         // 函数体生成期间会触发泛型单态化，补上实例化出来的函数体
         for b in self.mono_bodies.clone() {
@@ -812,6 +846,14 @@ impl Codegen {
     }
 
     // ---- 泛型单态化 ------------------------------------------------------
+
+    fn ensure_slice(&mut self, elem: &CTy) -> String {
+        let name = format!("lx_slice_{}", self.mangle(elem));
+        if self.slices.insert(name.clone()) {
+            self.slice_order.push(elem.clone());
+        }
+        name
+    }
 
     fn ensure_vec(&mut self, elem: &CTy) -> String {
         let name = format!("lx_vec_{}", self.mangle(elem));
@@ -1455,6 +1497,49 @@ impl Codegen {
                 // `for x in vec`：按索引遍历，元素拷出后绑定
                 if matches!(&iter.kind, ExprKind::Path(_)) {
                     let (b, bt) = self.expr(iter);
+                    if let Some(CTy::Slice(elem)) = bt {
+                        let elem = *elem;
+                        let name = match pat {
+                            Pat::Binding(n) => n.clone(),
+                            Pat::Wild => format!("__w{}", self.block_id),
+                            _ => {
+                                self.err("LX0251", "代码生成暂不支持复杂 for 模式", st.span);
+                                return s;
+                            }
+                        };
+                        self.block_id += 1;
+                        let sname = self.ensure_slice(&elem);
+                        let idx = format!("__i{}", self.block_id);
+                        let tmp = format!("__s{}", self.block_id);
+                        self.block_id += 1;
+                        let _ = writeln!(s, "{}{} {} = {};", self.indent(), sname, tmp, b);
+                        let _ = writeln!(
+                            s,
+                            "{}for (int64_t {} = 0; {} < {}.len; {} += 1) {{",
+                            self.indent(),
+                            idx,
+                            idx,
+                            tmp,
+                            idx
+                        );
+                        if matches!(pat, Pat::Binding(_)) {
+                            self.env.insert(name.clone(), elem.clone());
+                            let _ = writeln!(
+                                s,
+                                "    {} v_{} = (({} *){}.data)[{}];",
+                                elem.c(),
+                                name,
+                                elem.c(),
+                                tmp,
+                                idx
+                            );
+                        }
+                        self.depth += 1;
+                        s.push_str(&self.gen_loop_body(body));
+                        self.depth -= 1;
+                        let _ = writeln!(s, "{}}}", self.indent());
+                        return s;
+                    }
                     if let Some(CTy::Vec(elem)) = bt {
                         let elem = *elem;
                         let name = match pat {
@@ -1808,7 +1893,14 @@ impl Codegen {
                 UnOp::Not => Some(CTy::Bool),
                 UnOp::Neg => self.peek_ty(expr),
                 UnOp::Deref => self.peek_ty(expr).map(|t| t.deref()),
-                UnOp::Ref | UnOp::RefMut => Some(CTy::Ref(Box::new(self.peek_ty(expr)?), *op == UnOp::RefMut)),
+                UnOp::Ref | UnOp::RefMut => {
+                    let inner = self.peek_ty(expr)?;
+                    if matches!(inner, CTy::Slice(_)) {
+                        Some(inner)
+                    } else {
+                        Some(CTy::Ref(Box::new(inner), *op == UnOp::RefMut))
+                    }
+                }
             },
             ExprKind::Binary { op, lhs, rhs } => {
                 let cmp = matches!(
@@ -2454,6 +2546,12 @@ impl Codegen {
                 match op {
                     UnOp::Neg => (format!("(-{x})"), t),
                     UnOp::Not => (format!("(!{x})"), Some(CTy::Bool)),
+                    UnOp::Ref | UnOp::RefMut
+                        if matches!(&expr.kind, ExprKind::Slice { .. })
+                            || matches!(t, Some(CTy::Slice(_))) =>
+                    {
+                        (x, t)
+                    }
                     UnOp::Ref | UnOp::RefMut => {
                         let inner = t.unwrap_or(CTy::I32);
                         (
@@ -2542,11 +2640,54 @@ impl Codegen {
                 let arrow = matches!(bt, CTy::Ref(..));
                 (format!("{b}{}{name}", if arrow { "->" } else { "." }), ft)
             }
+            ExprKind::Slice { base, lo, hi, inclusive } => {
+                let (b, bt) = self.expr(base);
+                let (data, n, et) = match bt {
+                    Some(CTy::Array(elem, Some(n))) => (format!("(void*)({b})"), n.to_string(), *elem),
+                    Some(CTy::Vec(elem)) => (format!("({b}).data"), format!("({b}).len"), *elem),
+                    Some(CTy::Slice(elem)) => (format!("({b}).data"), format!("({b}).len"), *elem),
+                    _ => {
+                        self.err("LX0251", "代码生成只支持对数组或 vec 取切片", e.span);
+                        ("NULL".into(), "0".into(), CTy::I32)
+                    }
+                };
+                let name = self.ensure_slice(&et);
+                let lo_s = match lo {
+                    Some(x) => self.expr(x).0,
+                    None => "0".into(),
+                };
+                let hi_s = match hi {
+                    Some(x) => {
+                        let h = self.expr(x).0;
+                        if *inclusive {
+                            format!("(({h}) + 1)")
+                        } else {
+                            h
+                        }
+                    }
+                    None => n.clone(),
+                };
+                return (
+                    format!("{name}_range({data}, {n}, (int64_t)({lo_s}), (int64_t)({hi_s}))"),
+                    Some(CTy::Slice(Box::new(et))),
+                );
+            }
             ExprKind::Index { base, index } => {
                 let (b, bt) = self.expr(base);
                 let (i, _) = self.expr(index);
                 let et = match bt {
                     Some(CTy::Array(elem, _)) => Some(*elem),
+                    Some(CTy::Slice(elem)) => {
+                        let elem = *elem;
+                        let sname = self.ensure_slice(&elem);
+                        return (
+                            format!(
+                                "(*({{ {sname} *_s = &({b}); int64_t _i = (int64_t)({i}); {sname}_check(_s, _i); &((({} *)_s->data)[_i]); }}))",
+                                elem.c()
+                            ),
+                            Some(elem),
+                        );
+                    }
                     Some(CTy::Vec(elem)) => {
                         let elem = *elem;
                         let vname = self.ensure_vec(&elem);
@@ -2997,6 +3138,17 @@ impl Codegen {
         if let ExprKind::Field { base, name } = &callee.kind {
             let (b, bt) = self.expr(base);
             let recv = bt.unwrap_or(CTy::I32).deref();
+            if let CTy::Slice(elem) = &recv {
+                let elem = (**elem).clone();
+                let sname = self.ensure_slice(&elem);
+                match name.as_str() {
+                    "len" => return (format!("{sname}_len(&{b})"), Some(CTy::I64)),
+                    "is_empty" => {
+                        return (format!("({sname}_len(&{b}) == 0)"), Some(CTy::Bool));
+                    }
+                    _ => {}
+                }
+            }
             if let CTy::Vec(elem) = &recv {
                 let elem = (**elem).clone();
                 let vname = self.ensure_vec(&elem);
@@ -3672,4 +3824,38 @@ mod tests {
         assert!(c.contains("return v_v;"), "块尾 vec 应作为返回值");
     }
 
+    #[test]
+    fn slice_typedef_and_range_are_emitted() {
+        let (c, d) = gen_c(
+            "fn sum(s: &[i32]): i32 {\n\
+                 let mut t = 0\n\
+                 for x in s { t += x }\n\
+                 t\n\
+             }\n\
+             fn main() {\n\
+                 let a = [1, 2, 3, 4]\n\
+                 println(sum(&a[1..3]))\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("typedef struct lx_slice_i32"), "实际：{c}");
+        assert!(c.contains("lx_slice_i32_range"), "实际：{c}");
+        assert!(c.contains("lx_slice_i32_check"), "实际：{c}");
+    }
+
+    #[test]
+    fn slice_index_and_len_generate_checks() {
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 let a = [5, 6, 7]\n\
+                 let s = &a[..]\n\
+                 println(s.len())\n\
+                 println(s[1])\n\
+                 println(s.is_empty())\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("_check") && c.contains(".data"), "实际：{c}");
+        assert!(c.contains("_len"), "实际：{c}");
+    }
 }

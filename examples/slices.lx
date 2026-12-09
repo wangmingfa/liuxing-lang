@@ -1,0 +1,44 @@
+// 切片：&a[lo..hi]、&v[..]、&[T] 形参、切片下标与 len/is_empty
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+fn sum(s: &[i32]): i32 {
+    let mut total = 0
+    for x in s {
+        total += x
+    }
+    total
+}
+
+fn first_x(s: &[Point]): i32 {
+    s[0].x
+}
+
+fn tail(s: &[i32]): &[i32] {
+    &s[1..]
+}
+
+fn main() {
+    let a = [10, 20, 30, 40, 50]
+    let mid = &a[1..4]
+    println(mid.len())
+    println(sum(mid))
+    println(sum(&a[..=2]))
+    println(sum(tail(mid)))
+
+    let mut v: vec<i32> = vec::new()
+    v.push(7)
+    v.push(8)
+    v.push(9)
+    println(sum(&v[1..]))
+
+    println(sum(&v[..]))
+
+    let pts = [Point { x: 3, y: 0 }, Point { x: 5, y: 0 }]
+    println(first_x(&pts[..]))
+
+    let empty = &a[2..2]
+    println(empty.is_empty())
+}
