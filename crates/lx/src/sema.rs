@@ -1192,7 +1192,18 @@ impl Checker {
                     Ty::Unit
                 }
                 StmtKind::Defer(e) => {
-                    let _ = self.expr(e, None);
+                    if !matches!(e.kind, ExprKind::Call { .. }) {
+                        self.err("LX0210", "`defer` 的参数必须是调用表达式");
+                        let _ = self.expr(e, None);
+                    } else {
+                        let t = self.expr(e, None);
+                        if !matches!(t, Ty::Unit | Ty::Never | Ty::Error) {
+                            self.err(
+                                "LX0211",
+                                format!("`defer` 的调用必须返回 ()，实际是 {}", t.render()),
+                            );
+                        }
+                    }
                     Ty::Unit
                 }
                 StmtKind::Assign { place, op, value } => {
@@ -4066,5 +4077,43 @@ fn f(r: Result<i32, str>): Result<i32, i32> {
 }
 "#;
         assert!(codes(src).contains(&"LX0211"), "{:?}", codes(src));
+    }
+
+    #[test]
+    fn defer_requires_unit_call() {
+        let src = r#"
+fn f(): i32 { 1 }
+fn main() {
+    defer 1
+    defer f()
+}
+"#;
+        let got = codes(src);
+        assert!(got.contains(&"LX0210"), "{got:?}");
+        assert_eq!(got.iter().filter(|c| **c == "LX0211").count(), 1, "{got:?}");
+    }
+
+    #[test]
+    fn defer_cleanup_in_return_and_loop_is_ok() {
+        let src = r#"
+fn log(x: str) { println(x) }
+fn f(ok: bool): i32 {
+    defer log("cleanup")
+    if !ok { return -1 }
+    42
+}
+fn main() {
+    defer log("outer")
+    let mut i = 0
+    while i < 2 {
+        defer log("loop")
+        i += 1
+        if i == 1 { continue }
+        break
+    }
+    println(f(true))
+}
+"#;
+        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
     }
 }

@@ -10,7 +10,7 @@
 //! - 内建：`print` / `panic` / `assert`
 //!
 //! M3.5：泛型函数在调用点推断具体类型并单态化；泛型 struct 按实参生成独立 typedef（M3.6）；trait impl 方法体生成，`print` 走 Display 的 to_string。
-//! v0 其余未覆盖项（`defer`、`Result` 方法族等）报 LX0250/LX0251。
+//! v0 其余未覆盖项（`Result` 方法族等）报 LX0250/LX0251。
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -138,6 +138,12 @@ pub struct Codegen {
     diags: Vec<Diag>,
     env: HashMap<String, CTy>,
     ret: CTy,
+    /// 当前函数/方法/闭包的真实返回类型；循环体会把 `ret` 临时降为 ()
+    fn_ret: CTy,
+    /// 按词法作用域收集的 defer 清理表达式，后进先出
+    defers: Vec<Vec<String>>,
+    /// 进入循环体时的 defer 栈深度；break/continue 只清理循环体内的作用域
+    loop_defers: Vec<usize>,
     depth: usize,
 }
 
@@ -201,6 +207,9 @@ pub fn generate(prog: &Program) -> (String, Vec<Diag>) {
         diags: Vec::new(),
         env: HashMap::new(),
         ret: CTy::Unit,
+        fn_ret: CTy::Unit,
+        defers: Vec::new(),
+        loop_defers: Vec::new(),
         depth: 1,
     };
     // 内建 Option/Result 必须在收集签名前可见，vec::pop 与 `?` 的返回类型依赖它们
@@ -858,9 +867,13 @@ impl Codegen {
         // 泛型单态化会在生成调用者函数体途中递归进来，必须还原上下文
         let saved_env = std::mem::take(&mut self.env);
         let saved_ret = self.ret.clone();
+        let saved_fn_ret = self.fn_ret.clone();
         let saved_depth = self.depth;
+        let saved_defers = std::mem::take(&mut self.defers);
+        let saved_loops = std::mem::take(&mut self.loop_defers);
         self.env.clear();
         self.ret = sig.ret.clone();
+        self.fn_ret = sig.ret.clone();
         self.depth = 1;
         let mut s = String::new();
         let _ = writeln!(s, "static {} lx_{}({}) {{", sig.ret.c(), cname, fn_params(sig));
@@ -874,14 +887,21 @@ impl Codegen {
         s.push_str("}\n\n");
         self.env = saved_env;
         self.ret = saved_ret;
+        self.fn_ret = saved_fn_ret;
         self.depth = saved_depth;
+        self.defers = saved_defers;
+        self.loop_defers = saved_loops;
         s
     }
 
     fn gen_method(&mut self, prefix: &str, self_ty: &str, m: &FnDecl) -> String {
         let sig = self.methods[&(prefix.to_string(), m.name.clone())].clone();
+        let saved_fn_ret = self.fn_ret.clone();
+        let saved_defers = std::mem::take(&mut self.defers);
+        let saved_loops = std::mem::take(&mut self.loop_defers);
         self.env.clear();
         self.ret = sig.ret.clone();
+        self.fn_ret = sig.ret.clone();
         self.depth = 1;
         let mut s = String::new();
         let _ = writeln!(
@@ -913,6 +933,9 @@ impl Codegen {
         }
         s.push_str(&self.gen_block(&m.body));
         s.push_str("}\n\n");
+        self.defers = saved_defers;
+        self.loop_defers = saved_loops;
+        self.fn_ret = saved_fn_ret;
         s
     }
 
@@ -1392,30 +1415,92 @@ impl Codegen {
         "    ".repeat(self.depth)
     }
 
+    /// 从第 `from` 层作用域开始，逆序把 defer 清理写进 `out`
+    fn append_defers(&self, from: usize, out: &mut String) {
+        for scope in self.defers.iter().skip(from).rev() {
+            for expr in scope.iter().rev() {
+                let _ = writeln!(out, "{}{};", self.indent(), expr);
+            }
+        }
+    }
+
+    /// 正常退出当前词法作用域：先补上清理，再弹出该层
+    fn finish_defer_scope(&mut self, out: &mut String) {
+        let scope = self.defers.pop().unwrap_or_default();
+        for expr in scope.iter().rev() {
+            let _ = writeln!(out, "{}{};", self.indent(), expr);
+        }
+    }
+
+    /// 生成带 defer 清理的 `return`
+    fn gen_return(&mut self, e: Option<&Expr>, out: &mut String) {
+        let has_defers = self.defers.iter().any(|s| !s.is_empty());
+        if !has_defers {
+            match e {
+                Some(e) if self.fn_ret != CTy::Unit => {
+                    let r = self.fn_ret.clone();
+                    let (v, vt) = self.expr_expect(e, Some(r.clone()));
+                    let _ = writeln!(out, "{}return {};", self.indent(), coerce(&vt, &r, v));
+                }
+                Some(e) => {
+                    let (v, _) = self.expr(e);
+                    let _ = writeln!(out, "{}{};", self.indent(), v);
+                }
+                None => {
+                    let _ = writeln!(out, "{}return;", self.indent());
+                }
+            }
+            return;
+        }
+        let r = self.fn_ret.clone();
+        match e {
+            Some(e) if r != CTy::Unit => {
+                let (v, vt) = self.expr_expect(e, Some(r.clone()));
+                let tmp = format!("_ret{}", self.block_id);
+                self.block_id += 1;
+                let _ = writeln!(out, "{}{} {} = {};", self.indent(), r.c(), tmp, coerce(&vt, &r, v));
+                self.append_defers(0, out);
+                let _ = writeln!(out, "{}return {};", self.indent(), tmp);
+            }
+            Some(e) => {
+                let (v, _) = self.expr(e);
+                let _ = writeln!(out, "{}{};", self.indent(), v);
+                self.append_defers(0, out);
+                let _ = writeln!(out, "{}return;", self.indent());
+            }
+            None => {
+                self.append_defers(0, out);
+                let _ = writeln!(out, "{}return;", self.indent());
+            }
+        }
+    }
+
     /// 循环体：块尾表达式不能当成函数返回值
     fn gen_loop_body(&mut self, b: &Block) -> String {
         let saved = std::mem::replace(&mut self.ret, CTy::Unit);
+        self.loop_defers.push(self.defers.len());
         let s = self.gen_block(b);
+        self.loop_defers.pop();
         self.ret = saved;
         s
     }
 
     fn gen_block(&mut self, b: &Block) -> String {
+        self.defers.push(Vec::new());
         let mut s = String::new();
         let n = b.stmts.len();
         for (i, st) in b.stmts.iter().enumerate() {
             if i + 1 == n && self.ret != CTy::Unit {
                 if let StmtKind::Expr { expr, semi: false } = &st.kind {
                     if !matches!(expr.kind, ExprKind::Block(_)) {
-                        let r = self.ret.clone();
-                        let (e, t) = self.expr_expect(expr, Some(r.clone()));
-                        let _ = writeln!(s, "{}return {};", self.indent(), coerce(&t, &r, e));
+                        self.gen_return(Some(expr), &mut s);
                         continue;
                     }
                 }
             }
             s.push_str(&self.gen_stmt(st));
         }
+        self.finish_defer_scope(&mut s);
         s
     }
 
@@ -1428,6 +1513,7 @@ impl Codegen {
         span: Span,
     ) -> (String, Option<CTy>) {
         let saved_env = self.env.clone();
+        self.defers.push(Vec::new());
         let var = format!("m_blk{}", self.block_id);
         self.block_id += 1;
         let ret = expected.clone();
@@ -1453,6 +1539,7 @@ impl Codegen {
             }
             code.push_str(&self.gen_stmt(st));
         }
+        self.finish_defer_scope(&mut code);
         self.depth -= 1;
         if val_ty.is_none() && ret.is_some() {
             let _ = writeln!(code, "    {};", var);
@@ -1517,16 +1604,13 @@ impl Codegen {
                 };
                 let _ = writeln!(s, "{}{} {} {};", self.indent(), l, o, r);
             }
-            StmtKind::Return(e) => match e {
-                Some(e) => {
-                    let r = self.ret.clone();
-                    let (v, vt) = self.expr_expect(e, Some(r.clone()));
-                    let _ = writeln!(s, "{}return {};", self.indent(), coerce(&vt, &r, v));
+            StmtKind::Defer(e) => {
+                let (x, _) = self.expr(e);
+                if let Some(scope) = self.defers.last_mut() {
+                    scope.push(x);
                 }
-                None => {
-                    let _ = writeln!(s, "{}return;", self.indent());
-                }
-            },
+            }
+            StmtKind::Return(e) => self.gen_return(e.as_ref(), &mut s),
             StmtKind::Expr { expr, .. } => match &expr.kind {
                 ExprKind::If {
                     cond,
@@ -1706,14 +1790,14 @@ impl Codegen {
                 let _ = writeln!(s, "{}}}", self.indent());
             }
             StmtKind::Break => {
+                let base = self.loop_defers.last().copied().unwrap_or(0);
+                self.append_defers(base, &mut s);
                 let _ = writeln!(s, "{}break;", self.indent());
             }
             StmtKind::Continue => {
+                let base = self.loop_defers.last().copied().unwrap_or(0);
+                self.append_defers(base, &mut s);
                 let _ = writeln!(s, "{}continue;", self.indent());
-            }
-            other => {
-                let _ = other;
-                self.err("LX0251", "代码生成暂不支持该语句", st.span);
             }
         }
         s
@@ -1827,7 +1911,10 @@ impl Codegen {
         let saved_env = self.env.clone();
         let saved_caps = self.cap_map.clone();
         let saved_ret = self.ret.clone();
+        let saved_fn_ret = self.fn_ret.clone();
         let saved_depth = self.depth;
+        let saved_defers = std::mem::take(&mut self.defers);
+        let saved_loops = std::mem::take(&mut self.loop_defers);
         for (p, t) in params.iter().zip(ptypes.iter()) {
             if let Some(n) = &p.name {
                 self.env.insert(n.clone(), t.clone());
@@ -1862,6 +1949,7 @@ impl Codegen {
                 self.depth = 1;
                 let tail = ann_ret.clone().or_else(|| self.peek_block_tail(b));
                 self.ret = tail.clone().unwrap_or(CTy::Unit);
+                self.fn_ret = tail.clone().unwrap_or(CTy::Unit);
                 let mut s = prologue;
                 s.push_str(&self.gen_block(b));
                 (s, tail)
@@ -1871,7 +1959,10 @@ impl Codegen {
         self.env = saved_env;
         self.cap_map = saved_caps;
         self.ret = saved_ret;
+        self.fn_ret = saved_fn_ret;
         self.depth = saved_depth;
+        self.defers = saved_defers;
+        self.loop_defers = saved_loops;
 
         let ptr_params = {
             let mut v = vec!["void *_env".to_string()];
@@ -2356,6 +2447,7 @@ impl Codegen {
 
     /// 块内语句 + 块尾赋给 target
     fn gen_value_body(&mut self, b: &Block, target: Option<(&str, &CTy)>) -> String {
+        self.defers.push(Vec::new());
         let mut s = String::new();
         let n = b.stmts.len();
         let mut consumed = false;
@@ -2377,6 +2469,7 @@ impl Codegen {
         if target.is_some() && !consumed {
             self.err("LX0236", "`if` 分支缺少值", Span::default());
         }
+        self.finish_defer_scope(&mut s);
         s
     }
 
@@ -4177,5 +4270,42 @@ mod tests {
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(c.contains("Result__i32__s"), "实际：{c}");
         assert!(c.contains(".u.Ok.f0") && c.contains(".u.Err"), "实际：{c}");
+    }
+
+    #[test]
+    fn defer_cleanup_is_emitted_on_return_and_break() {
+        let (c, d) = gen_c(
+            "fn log(x: str) { println(x) }\n\
+             fn f(): i32 {\n\
+                 defer log(\"cleanup\")\n\
+                 1\n\
+             }\n\
+             fn g(): i32 {\n\
+                 while true {\n\
+                     defer log(\"g-loop\")\n\
+                     return 7\n\
+                 }\n\
+                 0\n\
+             }\n\
+             fn main() {\n\
+                 defer log(\"outer\")\n\
+                 println(f())\n\
+                 println(g())\n\
+                 while true {\n\
+                     defer log(\"loop\")\n\
+                     break\n\
+                 }\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        let cleanup = c.find("lx_log(\"cleanup\")").expect("应生成 cleanup");
+        let ret = c.find("return _ret").expect("应生成 return 临时值");
+        assert!(cleanup < ret, "defer 应在 return 之前执行：{c}");
+        let loop_cleanup = c.find("lx_log(\"loop\")").expect("应生成 loop cleanup");
+        let brk = c.rfind("break;").expect("应生成 break");
+        assert!(loop_cleanup < brk, "defer 应在 break 之前执行：{c}");
+        assert!(c.contains("lx_log(\"outer\")"), "实际：{c}");
+        assert!(c.contains("lx_log(\"g-loop\")"), "循环内 return 也应清理：{c}");
+        assert!(c.contains("= 7;"), "循环内 return 的值应进临时变量：{c}");
     }
 }

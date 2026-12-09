@@ -1,6 +1,6 @@
 # Liuxing 核心语言规范：语法与类型系统
 
-**版本：** v0.25（v0 已冻结，M3 借用/span/trait 约束/代码生成（含捕获闭包、泛型函数/struct/enum/方法单态化、方法自带泛型、块状 match 分支、if 作为值、关联函数、vec<T>、切片、`Option`/`Result` 与 `?`、print/println）已落地）
+**版本：** v0.26（v0 已冻结，M3 借用/span/trait 约束/代码生成（含捕获闭包、泛型函数/struct/enum/方法单态化、方法自带泛型、块状 match 分支、if 作为值、关联函数、vec<T>、切片、`Option`/`Result` 与 `?`、`defer`、print/println）已落地）
 **项目：** Liuxing Programming Language（流星）  
 **命令名：** `lx`  
 **源文件扩展名：** `.lx`  
@@ -33,6 +33,7 @@
 | v0.23 | 新增切片方法 `fill`/`swap`（`&mut [T]`，`fill` 要求元素可复制）；补全 `vec::pop` 与内建 `Option<T>` 代码生成（`Option__T` 标签联合、`Some/None` 变体、`match` 可解构） |
 | v0.24 | 新增 `Option` 方法 `unwrap_or`/`unwrap_or_else`/`expect`/`is_some`/`is_none`；`?` 在返回 `Option` 的函数中落地（None 提前返回）；不提供裸 `unwrap`（LX0250） |
 | v0.25 | 内建 `Result<T, E>` 代码生成（`Ok`/`Err`、`match`、`Result__T__E` 单态化）；`?` 在返回 `Result` 的函数中落地（Err 提前返回并校验错误类型） |
+| v0.26 | `defer` 代码生成：按词法作用域逆序清理，覆盖正常退出、`return`、`break`、`continue`；返回值先求值到临时变量再执行清理 |
 
 ---
 
@@ -476,7 +477,7 @@ let h = fn(a: i32, b: i32): i32 { return a + b }
 10. **函数值实参**：把普通函数（如 `to_f64`）传给 `fn(T): U` 形参时，生成一个不带捕获的 thunk（`lx_fnwrapN(void*, …)`）再包成 `lx_closure`，避免直接强转函数指针导致调用约定不匹配。
 11. **关联函数**：`impl Point { fn new(x: i32, y: i32): Point { … } }` 用 `Point::new(1, 2)` 调用，生成 `static Point Point_new(...)`。`impl Pair<T>` 的关联函数先按实参推断目标类型（`Pair::new(1, 2)` → `Pair__i32`），再生成 `Pair__i32_new`；方法自己带泛型时继续在名字后追加 `__<U>`。关联函数没有 `self`，C 签名不含接收者。
 12. **右值接收者**：`r.swap().first()` 这类对临时值调用 `&self` 方法时，C 端不能用 `&expr` 取址，生成 `&((T[]){ expr })[0]`（C99 复合字面量数组）；左值仍用 `&expr`。
-13. **仍未覆盖**：`defer` 仍不支持；`Option`/`Result` 的 `?` 见 §6.8，`vec::pop` 见 §6.8，切片见 §6.9。
+13. **仍未覆盖**：`Result` 的方法族等；`Option`/`Result` 的 `?` 见 §6.8，`vec::pop` 见 §6.8，切片见 §6.9，`defer` 见 §6.10。
 
 ## 6.8 `vec<T>` 的 v0 代码生成
 
@@ -523,6 +524,26 @@ static void lx_slice_i32_check(lx_slice_i32 s, int64_t i);
 9. **可变切片**：`&mut [T]` 与 `&[T]` 共用 `lx_slice_T` 表示，区别只在语义层。`let s = &mut a[..]` 后可 `s[i] = x`、`s[i].field = x`、把 `s` 传给 `&mut [T]` 形参、或从函数返回；C 端 `s[i]` 仍是 `&((T*)s.data)[i]` 这个左值，写入不需要额外转换。`&mut [T]` 的绑定本身不必 `let mut s`（改写的是它指向的数据，不是切换指向）。
 10. **切片方法**：每个元素类型另生成 `_fill` 与 `_swap`。`s.fill(x)` → `lx_slice_T_fill(s, x)`，循环写每个元素，要求 `T` 是 Copy/Share（非 Copy 报 LX0250）；`s.swap(i, j)` → `lx_slice_T_swap(s, i, j)`，先用 `_check` 检查两个下标，再用临时变量交换，对 Move 类型也成立。两者都要求接收者可写：`&[T]` 上调用报 LX0204。
 
+## 6.10 `defer` 的 v0 代码生成
+
+`defer` 不生成 C 的 `defer`（C 没有），而是在代码生成阶段把被延迟的调用收集到当前词法作用域的清理列表，最后按后进先出执行：
+
+1. 进入每个块（函数体、`if` 分支、`match` 分支块、循环体、普通 `{}` 块）时压入一层清理栈；正常走到块尾时逆序发射该层清理。
+2. `return` 之前发射所有仍存活作用域的清理；如果有返回值，先把返回值求值到 `_retN` 临时变量，再执行清理，最后 `return _retN;`，保证返回值先于清理确定。
+3. `break` / `continue` 只发射循环体内部各层的清理，不执行循环外的 `defer`；嵌套循环按最内层循环确定清理边界。
+4. 同一作用域内多个 `defer` 逆序；内层作用域先于外层。
+5. v0 在**作用域退出点**求值 `defer` 的调用表达式，变量取退出时的值，不做 `defer` 语句点的实参快照。
+6. `panic` 直接 `exit(1)`，不执行任何 `defer`（v0 无 unwind）。
+7. 函数/方法/闭包各自有独立的清理栈；泛型实例化递归生成函数体时不会污染外层函数的 defer。
+
+```lx
+fn read_config(path: str): str {
+    let f = open(path)
+    defer f.close()
+    f.read()
+}
+```
+
 # 7. 语句
 
 ## 7.1 `let`
@@ -549,6 +570,7 @@ defer f.close()
 3. 在正常退出、`return`、`break`、`continue` 时执行。
 4. `panic` 直接终止进程，不执行 `defer`（v0 无 unwind，见 §13）。
 5. `defer` 体中不得借用返回值所依赖的对象；违反按借用冲突报错。
+6. **v0 实现**：`defer` 在作用域退出点求值调用表达式（变量取退出时的值），正常退出、`return`、`break`、`continue` 都执行；`panic` 不执行。代码生成细节见 §6.10。
 
 ## 7.3 赋值
 
