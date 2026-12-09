@@ -2506,6 +2506,81 @@ impl Checker {
                     _ => {}
                 }
             }
+            if tyname == "Result" && tyargs.len() == 2 {
+                let elem = tyargs[0].clone();
+                let _err = tyargs[1].clone();
+                match name {
+                    "unwrap_or" => {
+                        if args.len() != 1 {
+                            self.err("LX0210", "`unwrap_or` 需要 1 个参数");
+                        }
+                        if let Some((local, path)) = self.place_path(base) {
+                            self.access(local, path, AccessKind::Move);
+                        }
+                        if let Some(a) = args.first() {
+                            let at = self.expr(a, Some(&elem));
+                            self.eq_or_report(&at, &elem, "`unwrap_or` 的默认值类型不匹配");
+                        }
+                        return elem;
+                    }
+                    "unwrap_or_else" => {
+                        if args.len() != 1 {
+                            self.err("LX0210", "`unwrap_or_else` 需要 1 个参数");
+                        }
+                        if let Some((local, path)) = self.place_path(base) {
+                            self.access(local, path, AccessKind::Move);
+                        }
+                        if let Some(a) = args.first() {
+                            let want = Ty::Fn {
+                                is_mut: false,
+                                params: Vec::new(),
+                                ret: Box::new(elem.clone()),
+                            };
+                            let at = self.expr(a, Some(&want));
+                            if !self.compatible(&at, &want) {
+                                self.err(
+                                    "LX0211",
+                                    format!("`unwrap_or_else` 需要无参且返回 {} 的函数，实际是 {}", elem.render(), at.render()),
+                                );
+                            }
+                        }
+                        return elem;
+                    }
+                    "expect" => {
+                        if args.len() != 1 {
+                            self.err("LX0210", "`expect` 需要 1 个参数");
+                        }
+                        if let Some((local, path)) = self.place_path(base) {
+                            self.access(local, path, AccessKind::Move);
+                        }
+                        if let Some(a) = args.first() {
+                            let at = self.expr(a, Some(&Ty::Str));
+                            self.eq_or_report(&at, &Ty::Str, "`expect` 的消息必须是 str");
+                        }
+                        return elem;
+                    }
+                    "is_ok" | "is_err" => {
+                        if !args.is_empty() {
+                            self.err("LX0210", format!("`{name}` 不接受参数"));
+                        }
+                        if let Some((local, path)) = self.place_path(base) {
+                            self.access(local, path, AccessKind::Read);
+                        }
+                        return Ty::Bool;
+                    }
+                    "unwrap" | "unwrap_err" => {
+                        self.err(
+                            "LX0250",
+                            "v0 不提供裸 `unwrap`/`unwrap_err`：请用 `unwrap_or`/`unwrap_or_else` 兜底，或用 `expect` 显式断言并给出原因",
+                        );
+                        for a in args {
+                            let _ = self.expr(a, None);
+                        }
+                        return elem;
+                    }
+                    _ => {}
+                }
+            }
         }
         if let Ty::Slice(elem) = &deref {
             let e = (**elem).clone();
@@ -4077,6 +4152,37 @@ fn f(r: Result<i32, str>): Result<i32, i32> {
 }
 "#;
         assert!(codes(src).contains(&"LX0211"), "{:?}", codes(src));
+    }
+
+    #[test]
+    fn result_methods_are_checked() {
+        let src = r#"
+fn get(n: i32): Result<i32, str> {
+    if n < 0 { return Result::Err("bad") }
+    Result::Ok(n + 1)
+}
+fn main() {
+    let a: Result<i32, str> = Result::Ok(3)
+    println(a.is_ok())
+    println(a.is_err())
+    println(get(2).unwrap_or(-1))
+    println(get(-2).unwrap_or_else(() => -2))
+    println(get(4).expect("need ok"))
+}
+"#;
+        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
+    }
+
+    #[test]
+    fn result_bare_unwrap_is_rejected() {
+        let src = r#"
+fn main() {
+    let a: Result<i32, str> = Result::Ok(1)
+    let x = a.unwrap()
+    println(x)
+}
+"#;
+        assert!(codes(src).contains(&"LX0250"), "{:?}", codes(src));
     }
 
     #[test]

@@ -34,4 +34,13 @@ fn main() {
         Result::Ok(x) => println(x),
         Result::Err(e) => println(e),
     }
+
+    // 安全方法：不提供裸 unwrap，用兜底值或显式 expect
+    let ok: Result<i32, str> = Result::Ok(3)
+    println(ok.is_ok())
+    println(ok.is_err())
+    println(get(2).unwrap_or(-1))
+    println(get(-2).unwrap_or(-1))
+    println(get(2).unwrap_or_else(() => -2))
+    println(get(4).expect("need ok"))
 }

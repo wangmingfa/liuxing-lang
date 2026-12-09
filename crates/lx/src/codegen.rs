@@ -3466,6 +3466,83 @@ impl Codegen {
                     }
                 }
             }
+            if let CTy::Named(tyname) = &recv {
+                if let Some(targs) = self.inst_args.get(tyname).cloned() {
+                    if targs.len() == 2
+                        && (self.inst_base.get(tyname).map(|b| b == "Result").unwrap_or(false)
+                            || tyname.starts_with("Result__"))
+                    {
+                        let elem = targs[0].clone();
+                        let res = tyname.clone();
+                        let def = self.enums.get(&res).cloned();
+                        let ok = def.as_ref().and_then(|d| d.variants.iter().position(|v| v.name == "Ok")).unwrap_or(0);
+                        let err = def.as_ref().and_then(|d| d.variants.iter().position(|v| v.name == "Err")).unwrap_or(1);
+                        match name.as_str() {
+                            "is_ok" => return (format!("(({b}).tag == {ok})"), Some(CTy::Bool)),
+                            "is_err" => return (format!("(({b}).tag == {err})"), Some(CTy::Bool)),
+                            "unwrap_or" => {
+                                let Some(a) = args.first() else {
+                                    self.err("LX0251", "`unwrap_or` 需要 1 个参数", span);
+                                    return ("0".into(), Some(elem));
+                                };
+                                let id = self.block_id; self.block_id += 1;
+                                let (x, xt) = self.expr_expect(a, Some(elem.clone()));
+                                let x = coerce(&xt, &elem, x);
+                                let tmp = format!("_res{id}");
+                                let r = format!("_r{id}");
+                                return (
+                                    format!("__extension__ ({{ {res} {tmp} = {b}; {} {r} = {x}; if ({tmp}.tag == {ok}) {r} = {tmp}.u.Ok.f0; {r}; }})", elem.c()),
+                                    Some(elem),
+                                );
+                            }
+                            "unwrap_or_else" => {
+                                let Some(a) = args.first() else {
+                                    self.err("LX0251", "`unwrap_or_else` 需要 1 个参数", span);
+                                    return ("0".into(), Some(elem));
+                                };
+                                let id = self.block_id; self.block_id += 1;
+                                let want = CTy::Closure { params: Vec::new(), ret: Box::new(elem.clone()) };
+                                let (f, ft) = self.expr_expect(a, Some(want.clone()));
+                                let f = match (&want, &a.kind) {
+                                    (CTy::Closure { .. }, ExprKind::Path(p))
+                                        if p.len() == 1
+                                            && !self.env.contains_key(&p[0])
+                                            && !self.cap_map.contains_key(&p[0])
+                                            && self.fns.contains_key(&p[0]) =>
+                                    {
+                                        self.fn_closure_thunk(&p[0])
+                                            .unwrap_or_else(|| coerce(&ft, &want, f))
+                                    }
+                                    _ => coerce(&ft, &want, f),
+                                };
+                                let tmp = format!("_res{id}");
+                                let r = format!("_r{id}");
+                                let fc = format!("_f{id}");
+                                return (
+                                    format!("__extension__ ({{ {res} {tmp} = {b}; {} {r}; if ({tmp}.tag == {ok}) {r} = {tmp}.u.Ok.f0; else {{ lx_closure {fc} = {f}; {r} = (({} (*)(void*)){fc}.fn)({fc}.env); }} {r}; }})", elem.c(), elem.c()),
+                                    Some(elem),
+                                );
+                            }
+                            "expect" => {
+                                let Some(a) = args.first() else {
+                                    self.err("LX0251", "`expect` 需要 1 个参数", span);
+                                    return ("0".into(), Some(elem));
+                                };
+                                let id = self.block_id; self.block_id += 1;
+                                let (m, mt) = self.expr_expect(a, Some(CTy::Str));
+                                let m = coerce(&mt, &CTy::Str, m);
+                                let tmp = format!("_res{id}");
+                                let msg = format!("_m{id}");
+                                return (
+                                    format!("__extension__ ({{ {res} {tmp} = {b}; const char *{msg} = {m}; if ({tmp}.tag == {err}) {{ fprintf(stderr, \"panic: %s\\n\", {msg}); exit(1); }} {tmp}.u.Ok.f0; }})"),
+                                    Some(elem),
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
             if let CTy::Vec(elem) = &recv {
                 let elem = (**elem).clone();
                 let vname = self.ensure_vec(&elem);
@@ -4270,6 +4347,27 @@ mod tests {
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(c.contains("Result__i32__s"), "实际：{c}");
         assert!(c.contains(".u.Ok.f0") && c.contains(".u.Err"), "实际：{c}");
+    }
+
+    #[test]
+    fn result_methods_are_emitted() {
+        let (c, d) = gen_c(
+            "fn get(n: i32): Result<i32, str> {\n\
+                 if n < 0 { return Result::Err(\"bad\") }\n\
+                 Result::Ok(n + 1)\n\
+             }\n\
+             fn main() {\n\
+                 let a: Result<i32, str> = Result::Ok(3)\n\
+                 println(a.is_ok())\n\
+                 println(a.is_err())\n\
+                 println(get(2).unwrap_or(-1))\n\
+                 println(get(-2).unwrap_or_else(() => -2))\n\
+                 println(get(4).expect(\"need ok\"))\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("_res") && c.contains(".u.Ok.f0"), "实际：{c}");
+        assert!(c.contains("_f") && c.contains(".env"), "实际：{c}");
     }
 
     #[test]
