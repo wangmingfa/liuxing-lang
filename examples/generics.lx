@@ -1,0 +1,20 @@
+// 泛型单态化：同一份 `id<T>` 在调用点生成 i32/f64/str/Point/bool 五个特化
+
+struct Point { x: f64 }
+
+fn id<T>(v: T): T {
+    v
+}
+
+fn show<T: Display>(v: T) {
+    print(v)
+}
+
+fn main() {
+    show(id(7))
+    show(id(2.5))
+    show(id("lx"))
+    let p = id(Point { x: 1.5 })
+    print(p.x)
+    show(id(true))
+}

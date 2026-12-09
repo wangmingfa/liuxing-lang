@@ -9,7 +9,8 @@
 //! - 表达式：字面量、算术比较逻辑位运算、一元 `-`/`!`、`&`/`&mut`/`*`、`as` 数值转换、调用
 //! - 内建：`print` / `panic` / `assert`
 //!
-//! 其余（enum + match、闭包、泛型、`vec<T>`、切片、`defer`、`?`）报 LX0250/LX0251。
+//! M3.5：泛型函数在调用点推断具体类型并单态化；trait impl 方法体生成，`print` 走 Display 的 to_string。
+//! 其余（泛型 struct/enum/方法、`vec<T>`、切片、`defer`、`?`）报 LX0250/LX0251。
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -107,6 +108,10 @@ pub struct Codegen {
     fns: HashMap<String, FnSig>,
     fn_order: Vec<String>,
     methods: HashMap<(String, String), MethodSig>,
+    generic_fns: HashMap<String, FnDecl>,
+    instantiated: std::collections::HashSet<String>,
+    mono_bodies: Vec<String>,
+    subst: HashMap<String, CTy>,
     out: String,
     lambdas: Vec<(String, String, String)>,
     closure_types: Vec<String>,
@@ -126,6 +131,10 @@ pub fn generate(prog: &Program) -> (String, Vec<Diag>) {
         fns: HashMap::new(),
         fn_order: Vec::new(),
         methods: HashMap::new(),
+        generic_fns: HashMap::new(),
+        instantiated: std::collections::HashSet::new(),
+        mono_bodies: Vec::new(),
+        subst: HashMap::new(),
         out: String::new(),
         lambdas: Vec::new(),
         closure_types: Vec::new(),
@@ -139,6 +148,12 @@ pub fn generate(prog: &Program) -> (String, Vec<Diag>) {
     g.collect(prog);
     g.emit(prog);
     (g.out, g.diags)
+}
+
+fn sanitize(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect()
 }
 
 fn scalar_of(name: &str) -> Option<CTy> {
@@ -166,6 +181,14 @@ impl Codegen {
     }
 
     fn cty_of(&self, t: &Type) -> Option<CTy> {
+        // 泛型实例化期间，`T` 直接解析成已经推断好的具体类型
+        if let Type::Path { path, args } = t {
+            if args.is_empty() && path.len() == 1 {
+                if let Some(c) = self.subst.get(&path[0]) {
+                    return Some(c.clone());
+                }
+            }
+        }
         match t {
             Type::Path { path, args } if args.is_empty() => {
                 let name = path.last()?;
@@ -334,9 +357,7 @@ impl Codegen {
 
         for item in &prog.items {
             let Item::Impl(b) = item else { continue };
-            if b.trait_path.is_some() {
-                continue; // trait impl 的代码生成留到后续（Display/Eq 走内建）
-            }
+            // trait impl 的方法体也生成（`print` 通过 Display 的 to_string 生效）
             let ty_name = match self.cty_of(&b.target) {
                 Some(CTy::Named(n)) => n,
                 _ => {
@@ -414,7 +435,14 @@ impl Codegen {
 
     fn collect_fn(&mut self, f: &FnDecl) -> bool {
         if !f.generics.is_empty() {
-            self.err("LX0250", "代码生成暂不支持泛型函数", f.span);
+            // 泛型函数先存着，调用点推断出具体类型后再单态化生成
+            for p in &f.params {
+                if p.self_kind.is_some() {
+                    self.err("LX0250", "代码生成暂不支持泛型方法（self 参数）", f.span);
+                    return false;
+                }
+            }
+            self.generic_fns.insert(f.name.clone(), f.clone());
             return false;
         }
         for p in &f.params {
@@ -520,6 +548,33 @@ impl Codegen {
             let _ = writeln!(self.out, "}} {};\n", e.name);
         }
 
+        // 函数体先全部生成（闭包会在这期间被收集）
+        let mut bodies = String::new();
+        for item in &prog.items {
+            if let Item::Fn(f) = item {
+                if self.fns.contains_key(&f.name) {
+                    bodies.push_str(&self.gen_fn(f));
+                }
+            }
+        }
+        for item in &prog.items {
+            if let Item::Impl(b) = item {
+                let Some(CTy::Named(ty)) = self.cty_of(&b.target) else {
+                    continue;
+                };
+                for m in &b.methods {
+                    if !self.methods.contains_key(&(ty.clone(), m.name.clone())) {
+                        continue;
+                    }
+                    bodies.push_str(&self.gen_method(&ty, m));
+                }
+            }
+        }
+        // 函数体生成期间会触发泛型单态化，补上实例化出来的函数体
+        for b in self.mono_bodies.clone() {
+            bodies.push_str(&b);
+        }
+
         for name in self.fn_order.clone() {
             let sig = self.fns[&name].clone();
             let _ = writeln!(
@@ -546,31 +601,6 @@ impl Codegen {
         }
         self.out.push('\n');
 
-        // 函数体先全部生成（闭包会在这期间被收集）
-        let mut bodies = String::new();
-        for item in &prog.items {
-            if let Item::Fn(f) = item {
-                if self.fns.contains_key(&f.name) {
-                    bodies.push_str(&self.gen_fn(f));
-                }
-            }
-        }
-        for item in &prog.items {
-            if let Item::Impl(b) = item {
-                if b.trait_path.is_some() {
-                    continue;
-                }
-                let Some(CTy::Named(ty)) = self.cty_of(&b.target) else {
-                    continue;
-                };
-                for m in &b.methods {
-                    if !self.methods.contains_key(&(ty.clone(), m.name.clone())) {
-                        continue;
-                    }
-                    bodies.push_str(&self.gen_method(&ty, m));
-                }
-            }
-        }
         for t in self.closure_types.clone() {
             self.out.push_str(&t);
         }
@@ -590,11 +620,16 @@ impl Codegen {
 
     fn gen_fn(&mut self, f: &FnDecl) -> String {
         let sig = self.fns[&f.name].clone();
+        self.gen_fn_named(&f.name, f, &sig)
+    }
+
+    /// 用给定的 C 函数名生成函数体（泛型单态化会传入 `f__i32` 之类的名字）
+    fn gen_fn_named(&mut self, cname: &str, f: &FnDecl, sig: &FnSig) -> String {
         self.env.clear();
         self.ret = sig.ret.clone();
         self.depth = 1;
         let mut s = String::new();
-        let _ = writeln!(s, "static {} lx_{}({}) {{", sig.ret.c(), f.name, fn_params(&sig));
+        let _ = writeln!(s, "static {} lx_{}({}) {{", sig.ret.c(), cname, fn_params(sig));
         for (i, p) in f.params.iter().enumerate() {
             let Some(name) = &p.name else { continue };
             let t = sig.params[i].clone();
@@ -639,6 +674,137 @@ impl Codegen {
         s.push_str(&self.gen_block(&m.body));
         s.push_str("}\n\n");
         s
+    }
+
+    // ---- 泛型单态化 ------------------------------------------------------
+
+    fn mangle(&self, t: &CTy) -> String {
+        match t {
+            CTy::I32 => "i32".into(),
+            CTy::I64 => "i64".into(),
+            CTy::F64 => "f64".into(),
+            CTy::Bool => "b".into(),
+            CTy::Char => "c".into(),
+            CTy::Str => "s".into(),
+            CTy::Unit => "u".into(),
+            CTy::Named(n) => format!("T{}", sanitize(n)),
+            CTy::Ref(inner, m) => {
+                format!("{}r{}", if *m { "m" } else { "c" }, self.mangle(inner))
+            }
+            CTy::Array(e, n) => format!("a{}_{}", n.unwrap_or(0), self.mangle(e)),
+            CTy::Closure { .. } => "fn".into(),
+        }
+    }
+
+    /// 把声明里的 `T` 和实参类型对上；v0 只做参数位置的一层/嵌套推断
+    fn unify_type(&self, t: &Type, a: &CTy, generics: &[String], map: &mut HashMap<String, CTy>) {
+        match (t, a) {
+            (Type::Path { path, args }, _)
+                if args.is_empty() && path.len() == 1 && generics.iter().any(|g| *g == path[0]) =>
+            {
+                map.entry(path[0].clone()).or_insert_with(|| a.clone());
+            }
+            (Type::Ref { inner, .. }, CTy::Ref(ai, _)) => {
+                self.unify_type(inner, ai, generics, map);
+            }
+            (Type::Array { elem, .. }, CTy::Array(e, _)) => {
+                self.unify_type(elem, e, generics, map);
+            }
+            (Type::Fn { params, ret, .. }, CTy::Closure { params: ps, ret: r }) => {
+                for (pt, at) in params.iter().zip(ps) {
+                    self.unify_type(pt, at, generics, map);
+                }
+                if let Some(rt) = ret {
+                    self.unify_type(rt, r, generics, map);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn infer_generic(&self, f: &FnDecl, arg_tys: &[Option<CTy>]) -> HashMap<String, CTy> {
+        let gens: Vec<String> = f.generics.iter().map(|g| g.name.clone()).collect();
+        let mut map = HashMap::new();
+        for (i, p) in f.params.iter().enumerate() {
+            let Some(pt) = p.ty.as_ref() else { continue };
+            let Some(Some(at)) = arg_tys.get(i) else { continue };
+            self.unify_type(pt, at, &gens, &mut map);
+        }
+        map
+    }
+
+    /// 首次见到某个具体类型组合时生成一份特化函数，返回调用名
+    fn instantiate_generic(
+        &mut self,
+        name: &str,
+        map: &HashMap<String, CTy>,
+        span: Span,
+    ) -> Option<String> {
+        let Some(f) = self.generic_fns.get(name).cloned() else {
+            return None;
+        };
+        for g in &f.generics {
+            if !map.contains_key(&g.name) {
+                self.err(
+                    "LX0250",
+                    format!("无法从实参推断泛型参数 `{}`（v0 单态化需要参数可推断）", g.name),
+                    span,
+                );
+                return None;
+            }
+        }
+        let mut cname = name.to_string();
+        for g in &f.generics {
+            cname.push_str("__");
+            cname.push_str(&self.mangle(&map[&g.name]));
+        }
+        if self.instantiated.contains(&cname) {
+            return Some(cname);
+        }
+        let saved = std::mem::replace(&mut self.subst, map.clone());
+        let mut params = Vec::new();
+        let mut ok = true;
+        for p in &f.params {
+            match p.ty.as_ref().and_then(|t| self.cty_of(t)) {
+                Some(t) => params.push(t),
+                None => {
+                    self.err(
+                        "LX0250",
+                        format!("泛型实例 `{cname}` 的参数类型无法落到 C 类型"),
+                        span,
+                    );
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        let ret = match &f.ret {
+            Some(t) => match self.cty_of(t) {
+                Some(c) => c,
+                None => {
+                    self.err(
+                        "LX0250",
+                        format!("泛型实例 `{cname}` 的返回类型无法落到 C 类型"),
+                        span,
+                    );
+                    ok = false;
+                    CTy::Unit
+                }
+            },
+            None => CTy::Unit,
+        };
+        if !ok {
+            self.subst = saved;
+            return None;
+        }
+        let sig = FnSig { params, ret };
+        self.instantiated.insert(cname.clone());
+        self.fns.insert(cname.clone(), sig.clone());
+        self.fn_order.push(cname.clone());
+        let body = self.gen_fn_named(&cname, &f, &sig);
+        self.mono_bodies.push(body);
+        self.subst = saved;
+        Some(cname)
     }
 
     fn bind_param(&mut self, s: &mut String, t: &CTy, name: &str, arg: &str) {
@@ -1087,7 +1253,7 @@ impl Codegen {
                 let t = items.first().and_then(|i| self.peek_ty(i))?;
                 Some(CTy::Array(Box::new(t), Some(items.len())))
             }
-            ExprKind::Call { callee, .. } => match &callee.kind {
+            ExprKind::Call { callee, args } => match &callee.kind {
                 ExprKind::Path(p) if p.len() == 1 => {
                     let n = &p[0];
                     if let Some((_, CTy::Closure { ret, .. })) = self.cap_map.get(n).cloned() {
@@ -1096,6 +1262,21 @@ impl Codegen {
                     match self.env.get(n).cloned() {
                         Some(CTy::Closure { ret, .. }) => return Some(*ret),
                         _ => {}
+                    }
+                    if let Some(f) = self.generic_fns.get(n).cloned() {
+                        let tys: Vec<Option<CTy>> =
+                            args.iter().map(|a| self.peek_ty(a)).collect();
+                        let map = self.infer_generic(&f, &tys);
+                        for g in &f.generics {
+                            if !map.contains_key(&g.name) {
+                                return None;
+                            }
+                        }
+                        let Some(rt) = f.ret.as_ref() else { return Some(CTy::Unit) };
+                        let saved = std::mem::replace(&mut self.subst, map);
+                        let out = self.cty_of(rt);
+                        self.subst = saved;
+                        return out;
                     }
                     match n.as_str() {
                         "print" | "assert" => Some(CTy::Unit),
@@ -1697,7 +1878,12 @@ impl Codegen {
             let recv = bt.unwrap_or(CTy::I32).deref();
             if let Some(ty) = recv.named() {
                 if let Some(sig) = self.methods.get(&(ty.to_string(), name.clone())).cloned() {
-                    let mut out = format!("{ty}_{name}(&{b}");
+                    let recv = if matches!(sig.self_kind, SelfKind::Value) {
+                        b.clone()
+                    } else {
+                        format!("&{b}")
+                    };
+                    let mut out = format!("{ty}_{name}({recv}");
                     for (i, a) in args.iter().enumerate() {
                         let (x, at) = self.expr(a);
                         let want = sig.params.get(i).cloned().unwrap_or(CTy::I32);
@@ -1757,6 +1943,29 @@ impl Codegen {
                 }
             }
             _ => {
+                // 泛型函数：先按实参推断类型参数，再取（或生成）特化实例
+                if let Some(f) = self.generic_fns.get(&name).cloned() {
+                    let mut vals = Vec::new();
+                    for a in args {
+                        vals.push(self.expr(a));
+                    }
+                    let tys: Vec<Option<CTy>> = vals.iter().map(|(_, t)| t.clone()).collect();
+                    let map = self.infer_generic(&f, &tys);
+                    let Some(cname) = self.instantiate_generic(&name, &map, span) else {
+                        return ("0".to_string(), None);
+                    };
+                    let sig = self.fns[&cname].clone();
+                    let mut out = format!("lx_{cname}(");
+                    for (i, (x, at)) in vals.into_iter().enumerate() {
+                        if i > 0 {
+                            out.push_str(", ");
+                        }
+                        let want = sig.params.get(i).cloned().unwrap_or(CTy::I32);
+                        out.push_str(&coerce(&at, &want, x));
+                    }
+                    out.push(')');
+                    return (out, Some(sig.ret));
+                }
                 let Some(sig) = self.fns.get(&name).cloned() else {
                     self.err("LX0250", format!("未知函数 `{name}`"), span);
                     return ("0".to_string(), None);
@@ -1782,6 +1991,23 @@ impl Codegen {
         for a in args {
             let (x, t) = self.expr(a);
             let t = t.unwrap_or(CTy::I32);
+            // 自定义类型走 Display：调用它的 to_string
+            if let CTy::Named(n) = &t {
+                if let Some(sig) = self
+                    .methods
+                    .get(&(n.clone(), "to_string".to_string()))
+                    .cloned()
+                {
+                    fmt.push_str("%s");
+                    let arg = if matches!(sig.self_kind, SelfKind::Value) {
+                        x.clone()
+                    } else {
+                        format!("&{x}")
+                    };
+                    vals.push((format!("{n}_to_string({arg})"), CTy::Str));
+                    continue;
+                }
+            }
             fmt.push_str(match t {
                 CTy::I32 => "%d",
                 CTy::I64 => "%lld",
@@ -1791,7 +2017,11 @@ impl Codegen {
                 CTy::Str => "%s",
                 CTy::Unit => "",
                 _ => {
-                    self.err("LX0251", "`print` 暂不支持该类型", Span::default());
+                    self.err(
+                        "LX0251",
+                        "`print` 暂不支持该类型（自定义类型需要 `impl Display` 提供 `to_string`）",
+                        Span::default(),
+                    );
                     ""
                 }
             });
@@ -1960,6 +2190,55 @@ mod tests {
         assert!(c.contains("union"));
         assert!(c.contains("switch (m_scrut.tag)"));
         assert!(c.contains(".u.A"));
+    }
+
+    #[test]
+    fn monomorphizes_generic_function() {
+        let (c, d) = gen_c(
+            "fn id<T>(v: T): T { v }\n\
+             fn main() {\n\
+                 print(id(3))\n\
+                 print(id(2.5))\n\
+                 print(id(\"s\"))\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("static int32_t lx_id__i32"));
+        assert!(c.contains("static double lx_id__f64"));
+        assert!(c.contains("static const char * lx_id__s"));
+        assert!(c.contains("lx_id__i32(v_3)") || c.contains("lx_id__i32(3)"));
+        assert!(c.matches("static int32_t lx_id__i32").count() >= 2, "应有前向声明+定义");
+    }
+
+    #[test]
+    fn generic_call_inside_generic_function() {
+        let (c, d) = gen_c(
+            "fn show<T: Display>(v: T) { print(v) }\n\
+             fn twice<T: Display>(v: T) { show(v) show(v) }\n\
+             fn main() { twice(1) twice(\"x\") }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("lx_twice__i32"));
+        assert!(c.contains("lx_twice__s"));
+        assert!(c.contains("lx_show__i32"));
+        assert!(c.contains("lx_show__s"));
+    }
+
+    #[test]
+    fn trait_impl_method_and_print_display() {
+        let (c, d) = gen_c(
+            "struct C { r: f64 }\n\
+             impl Display for C {\n\
+                 fn to_string(self): str { \"c\" }\n\
+             }\n\
+             fn main() {\n\
+                 let x = C { r: 1.0 }\n\
+                 print(x)\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("static const char * C_to_string"));
+        assert!(c.contains("C_to_string(v_x)"));
     }
 
     #[test]
