@@ -1,0 +1,27 @@
+// M4.4：str 运行时（缓存长度、比较、拼接）
+struct Person {
+    name: str,
+    age: i32,
+}
+
+fn main() {
+    let a = "hello"
+    let b = " world"
+    println(len(a))
+    println(a.len())
+    println(a.is_empty())
+
+    let c = a + b
+    println(c)
+    println(len(c))
+    println(c.is_empty())
+
+    println(a == "hello")
+    println(a != b)
+    println(a < b)
+    println("abc" <= "abd")
+
+    let p = Person { name: "Liuxing", age: 1 }
+    println(p.name)
+    println(len(p.name))
+}

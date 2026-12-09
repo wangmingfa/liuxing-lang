@@ -49,7 +49,7 @@ impl CTy {
             CTy::F64 => "double".into(),
             CTy::Bool => "bool".into(),
             CTy::Char => "char".into(),
-            CTy::Str => "const char *".into(),
+            CTy::Str => "lx_str".into(),
             CTy::Unit => "void".into(),
             CTy::Named(n) => n.clone(),
             CTy::Ref(inner, mutable) => {
@@ -682,13 +682,39 @@ impl Codegen {
 
     fn emit(&mut self, prog: &Program) {
         self.out.push_str(
-            "/* 由 lx 生成（M3.4） */\n\
+            "/* 由 lx 生成（M4.4） */\n\
              #include <stdint.h>\n\
              #include <stdbool.h>\n\
              #include <stdio.h>\n\
              #include <stdlib.h>\n\
              #include <string.h>\n\n\
-             typedef struct lx_closure { void *fn; void *env; } lx_closure;\n\n",
+             typedef struct lx_closure { void *fn; void *env; } lx_closure;\n\
+             typedef struct lx_str { const char *data; int64_t len; } lx_str;\n\
+             static int64_t lx_str_len(lx_str s) { return s.len; }\n\
+             static bool lx_str_eq(lx_str a, lx_str b) {\n\
+                 if (a.len != b.len) return false;\n\
+                 return a.len == 0 || memcmp(a.data, b.data, (size_t)a.len) == 0;\n\
+             }\n\
+             static int32_t lx_str_cmp(lx_str a, lx_str b) {\n\
+                 int64_t n = a.len < b.len ? a.len : b.len;\n\
+                 for (int64_t i = 0; i < n; i += 1) {\n\
+                     unsigned char x = (unsigned char)a.data[i];\n\
+                     unsigned char y = (unsigned char)b.data[i];\n\
+                     if (x != y) return x < y ? -1 : 1;\n\
+                 }\n\
+                 if (a.len < b.len) return -1;\n\
+                 if (a.len > b.len) return 1;\n\
+                 return 0;\n\
+             }\n\
+             static lx_str lx_str_concat(lx_str a, lx_str b) {\n\
+                 int64_t n = a.len + b.len;\n\
+                 char *p = malloc((size_t)n + 1);\n\
+                 if (!p) { fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }\n\
+                 memcpy(p, a.data, (size_t)a.len);\n\
+                 memcpy(p + a.len, b.data, (size_t)b.len);\n\
+                 p[n] = '\\0';\n\
+                 return (lx_str){ p, n };\n\
+             }\n\n",
         );
 
         // 函数体先全部生成（闭包会在这期间被收集）
@@ -2002,7 +2028,11 @@ impl Codegen {
                 | ExprKind::Slice { .. }
                 | ExprKind::Block(_)
         ) {
-            c
+            if c.starts_with('(') && c.ends_with(')') {
+                c
+            } else {
+                format!("({c})")
+            }
         } else {
             format!("({c})")
         }
@@ -2870,7 +2900,11 @@ impl Codegen {
     ) -> String {
         let (c, _) = self.expr_expect(cond, Some(CTy::Bool));
         let mut s = String::new();
-        let _ = writeln!(s, "    if ({}) {{", c);
+        if c.starts_with('(') && c.ends_with(')') {
+            let _ = writeln!(s, "    if {} {{", c);
+        } else {
+            let _ = writeln!(s, "    if ({c}) {{");
+        }
         self.depth += 1;
         s.push_str(&self.gen_value_body(b, target));
         self.depth -= 1;
@@ -3079,7 +3113,14 @@ impl Codegen {
                 }
             }
             ExprKind::Float(raw) => (raw.replace('_', ""), Some(CTy::F64)),
-            ExprKind::Str(s) => (format!("\"{}\"", c_escape(s)), Some(CTy::Str)),
+            ExprKind::Str(s) => (
+                format!(
+                    "((lx_str){{ \"{}\", INT64_C({}) }})",
+                    c_escape(s),
+                    s.len()
+                ),
+                Some(CTy::Str),
+            ),
             ExprKind::Char(c) => (format!("'{}'", c_char(*c)), Some(CTy::Char)),
             ExprKind::Bool(b) => (b.to_string(), Some(CTy::Bool)),
             ExprKind::Path(p) if p.len() == 1 => {
@@ -3212,6 +3253,21 @@ impl Codegen {
                         | BinOp::And
                         | BinOp::Or
                 );
+                if lt == Some(CTy::Str) && rt == Some(CTy::Str) {
+                    return match op {
+                        BinOp::Add => (format!("lx_str_concat({l}, {r})"), Some(CTy::Str)),
+                        BinOp::Eq => (format!("lx_str_eq({l}, {r})"), Some(CTy::Bool)),
+                        BinOp::Ne => (format!("(!lx_str_eq({l}, {r}))"), Some(CTy::Bool)),
+                        BinOp::Lt => (format!("(lx_str_cmp({l}, {r}) < 0)"), Some(CTy::Bool)),
+                        BinOp::Le => (format!("(lx_str_cmp({l}, {r}) <= 0)"), Some(CTy::Bool)),
+                        BinOp::Gt => (format!("(lx_str_cmp({l}, {r}) > 0)"), Some(CTy::Bool)),
+                        BinOp::Ge => (format!("(lx_str_cmp({l}, {r}) >= 0)"), Some(CTy::Bool)),
+                        _ => {
+                            self.err("LX0251", "字符串只支持 `+` 拼接与比较", e.span);
+                            ("0".into(), Some(CTy::Bool))
+                        }
+                    };
+                }
                 let t = if cmp {
                     Some(CTy::Bool)
                 } else {
@@ -3482,8 +3538,24 @@ impl Codegen {
                     };
                     let v = match &fi.value {
                         Some(v) => {
-                            let (x, vt) = self.expr(v);
-                            coerce(&vt, &fty, x)
+                            if let (CTy::Array(elem, Some(n)), ExprKind::Array(items)) = (&fty, &v.kind) {
+                                let mut elems = Vec::new();
+                                for item in items {
+                                    let (x, vt) = self.expr(item);
+                                    elems.push(coerce(&vt, elem, x));
+                                }
+                                if items.len() != *n {
+                                    self.err(
+                                        "LX0251",
+                                        format!("数组字段 `{}` 需要 {n} 个元素", fi.name),
+                                        v.span,
+                                    );
+                                }
+                                format!("{{ {} }}", elems.join(", "))
+                            } else {
+                                let (x, vt) = self.expr(v);
+                                coerce(&vt, &fty, x)
+                            }
                         }
                         None => {
                             let t = self.env.get(&fi.name).cloned();
@@ -3824,6 +3896,16 @@ impl Codegen {
             let (b, bt) = self.expr(base);
             let by_ref = matches!(&bt, Some(CTy::Ref(..)));
             let recv = bt.unwrap_or(CTy::I32).deref();
+            if recv == CTy::Str {
+                let arg = if by_ref { format!("*{b}") } else { b.clone() };
+                match name.as_str() {
+                    "len" => return (format!("lx_str_len({arg})"), Some(CTy::I64)),
+                    "is_empty" => {
+                        return (format!("(lx_str_len({arg}) == 0)"), Some(CTy::Bool));
+                    }
+                    _ => {}
+                }
+            }
             if let CTy::Slice(elem) = &recv {
                 let elem = (**elem).clone();
                 let sname = self.ensure_slice(&elem);
@@ -3979,7 +4061,7 @@ impl Codegen {
                                 let tmp = format!("_opt{id}");
                                 let msg = format!("_m{id}");
                                 return (
-                                    format!("__extension__ ({{ {opt} {tmp} = {b}; const char *{msg} = {m}; if ({tmp}.tag == {none}) {{ fprintf(stderr, \"panic: %s\\n\", {msg}); exit(1); }} {tmp}.u.Some.f0; }})"),
+                                    format!("__extension__ ({{ {opt} {tmp} = {b}; const char *{msg} = ({m}).data; if ({tmp}.tag == {none}) {{ fprintf(stderr, \"panic: %s\\n\", {msg}); exit(1); }} {tmp}.u.Some.f0; }})"),
                                     Some(elem),
                                 );
                             }
@@ -4079,7 +4161,7 @@ impl Codegen {
                                 let tmp = format!("_res{id}");
                                 let msg = format!("_m{id}");
                                 return (
-                                    format!("__extension__ ({{ {res} {tmp} = {b}; const char *{msg} = {m}; if ({tmp}.tag == {err}) {{ fprintf(stderr, \"panic: %s\\n\", {msg}); exit(1); }} {tmp}.u.Ok.f0; }})"),
+                                    format!("__extension__ ({{ {res} {tmp} = {b}; const char *{msg} = ({m}).data; if ({tmp}.tag == {err}) {{ fprintf(stderr, \"panic: %s\\n\", {msg}); exit(1); }} {tmp}.u.Ok.f0; }})"),
                                     Some(elem),
                                 );
                             }
@@ -4190,10 +4272,10 @@ impl Codegen {
             "panic" => {
                 let (x, _) = match args.first() {
                     Some(a) => self.expr(a),
-                    None => ("\"panic\"".to_string(), Some(CTy::Str)),
+                    None => ("((lx_str){ \"panic\", INT64_C(5) })".to_string(), Some(CTy::Str)),
                 };
                 (
-                    format!("(fprintf(stderr, \"panic: %s\\n\", {x}), exit(1), (void)0)"),
+                    format!("(fprintf(stderr, \"panic: %s\\n\", ({x}).data), exit(1), (void)0)"),
                     Some(CTy::Unit),
                 )
             }
@@ -4219,6 +4301,7 @@ impl Codegen {
                         format!("((int64_t)(sizeof({x}) / sizeof({})))", elem.c()),
                         Some(CTy::I64),
                     ),
+                    Some(CTy::Str) => (format!("lx_str_len({x})"), Some(CTy::I64)),
                     _ => {
                         self.err("LX0251", "代码生成只支持对定长数组取 len", span);
                         ("INT64_C(0)".into(), Some(CTy::I64))
@@ -4320,6 +4403,8 @@ impl Codegen {
             s.push_str(", ");
             if t == CTy::Bool {
                 s.push_str(&format!("({x} ? \"true\" : \"false\")"));
+            } else if t == CTy::Str {
+                s.push_str(&format!("({x}).data"));
             } else {
                 s.push_str(&x);
             }
@@ -4493,7 +4578,7 @@ mod tests {
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(c.contains("static int32_t lx_id__i32"));
         assert!(c.contains("static double lx_id__f64"));
-        assert!(c.contains("static const char * lx_id__s"));
+        assert!(c.contains("static lx_str lx_id__s"));
         assert!(c.contains("lx_id__i32(v_3)") || c.contains("lx_id__i32(3)"));
         assert!(c.matches("static int32_t lx_id__i32").count() >= 2, "应有前向声明+定义");
     }
@@ -4645,7 +4730,7 @@ mod tests {
              }",
         );
         assert!(d.is_empty(), "实际：{d:?}");
-        assert!(c.contains("static const char * C_to_string"));
+        assert!(c.contains("static lx_str C_to_string"));
         assert!(c.contains("C_to_string(v_x)"));
     }
 
@@ -4744,6 +4829,35 @@ mod tests {
         assert!(c.contains("m_scrut.u.One.f0"), "实际：{c}");
         assert!(c.contains("e->x = _cell_x"), "实际：{c}");
         assert!(!c.contains("v_x"), "不应再生成栈变量：{c}");
+    }
+
+    #[test]
+    fn struct_array_field_uses_brace_initializer() {
+        let (c, d) = gen_c(
+            "struct Tag { tags: [str; 2] }\n\
+             fn main() {\n let t = Tag { tags: [\"a\", \"bb\"] }\n\
+             println(len(t.tags[1]))\n }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("lx_str tags[2]"), "实际：{c}");
+        assert!(c.contains(".tags = {"), "数组字段必须用花括号初始化：{c}");
+        assert!(!c.contains(".tags = (("), "不能把复合字面量赋给数组字段：{c}");
+    }
+
+    #[test]
+    fn string_runtime_helpers_and_ops() {
+        let (c, d) = gen_c(
+            "fn main() {\n let a = \"hi\"\n let b = \"!\"\n let c = a + b\n\
+             println(len(c))\n println(c.len())\n println(a < b)\n\
+             if a == \"hi\" { println(\"eq\") }\n }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("typedef struct lx_str"), "实际：{c}");
+        assert!(c.contains("lx_str_concat("), "实际：{c}");
+        assert!(c.contains("lx_str_eq("), "实际：{c}");
+        assert!(c.contains("lx_str_cmp("), "实际：{c}");
+        assert!(c.contains("lx_str_len("), "实际：{c}");
+        assert!(c.contains("if (lx_str_eq("), "字符串条件必须有外层括号：{c}");
     }
 
     #[test]
@@ -5115,14 +5229,14 @@ mod tests {
              }",
         );
         assert!(d.is_empty(), "实际：{d:?}");
-        let cleanup = c.find("lx_log(\"cleanup\")").expect("应生成 cleanup");
+        let cleanup = c.find("\"cleanup\"").expect("应生成 cleanup");
         let ret = c.find("return _ret").expect("应生成 return 临时值");
         assert!(cleanup < ret, "defer 应在 return 之前执行：{c}");
-        let loop_cleanup = c.find("lx_log(\"loop\")").expect("应生成 loop cleanup");
+        let loop_cleanup = c.find("\"loop\"").expect("应生成 loop cleanup");
         let brk = c.rfind("break;").expect("应生成 break");
         assert!(loop_cleanup < brk, "defer 应在 break 之前执行：{c}");
-        assert!(c.contains("lx_log(\"outer\")"), "实际：{c}");
-        assert!(c.contains("lx_log(\"g-loop\")"), "循环内 return 也应清理：{c}");
+        assert!(c.contains("\"outer\""), "实际：{c}");
+        assert!(c.contains("\"g-loop\""), "循环内 return 也应清理：{c}");
         assert!(c.contains("= 7;"), "循环内 return 的值应进临时变量：{c}");
     }
 }

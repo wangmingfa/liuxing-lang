@@ -2195,6 +2195,9 @@ impl Checker {
                 let l = self.expr(lhs, None);
                 let r = self.expr(rhs, Some(&l));
                 self.eq_or_report(&r, &l, "算术运算两边的类型不一致");
+                if op == Add && matches!(l, Ty::Str) && matches!(r, Ty::Str) {
+                    return Ty::Str;
+                }
                 if !self.is_numeric(&l) {
                     self.err(
                         "LX0221",
@@ -2639,6 +2642,24 @@ impl Checker {
                     }
                     _ => {}
                 }
+            }
+        }
+        if matches!(deref, Ty::Str) {
+            match name {
+                "len" | "is_empty" => {
+                    if !args.is_empty() {
+                        self.err("LX0210", format!("`{name}` 不接受参数"));
+                    }
+                    if let Some((local, path)) = self.place_path(base) {
+                        self.access(local, path, AccessKind::Read);
+                    }
+                    return if name == "len" {
+                        Ty::Int(IntTy::Usize)
+                    } else {
+                        Ty::Bool
+                    };
+                }
+                _ => {}
             }
         }
         if let Ty::Slice(elem) = &deref {
@@ -3827,6 +3848,23 @@ mod tests {
                  println(f())\n\
                  println(f())\n\
                  println(x)\n\
+             }",
+        );
+        assert!(c.is_empty(), "实际：{c:?}");
+    }
+
+    #[test]
+    fn string_concat_and_len_are_ok() {
+        let c = codes(
+            "fn main() {\n\
+                 let a = \"hello\"\n\
+                 let b = \" world\"\n\
+                 let c = a + b\n\
+                 println(len(c))\n\
+                 println(c.len())\n\
+                 println(c.is_empty())\n\
+                 println(a == \"hello\")\n\
+                 println(a < b)\n\
              }",
         );
         assert!(c.is_empty(), "实际：{c:?}");

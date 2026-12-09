@@ -1,6 +1,6 @@
 # Liuxing 核心语言规范：语法与类型系统
 
-**版本：** v0.32（v0 已冻结，M3 借用/span/trait 约束/代码生成（含捕获闭包、泛型函数/struct/enum/方法单态化、方法自带泛型、块状 match 分支、if 作为值、关联函数、vec<T>、切片、`Option`/`Result` 与 `?`、`Option`/`Result` 双向转换、`Result` 安全方法、`defer`、print/println；M4.1 闭包捕获变量堆提升，M4.2 `for`/`match` 绑定捕获提升，M4.3 闭包返回闭包类型推断）已落地）
+**版本：** v0.33（v0 已冻结，M3 借用/span/trait 约束/代码生成（含捕获闭包、泛型函数/struct/enum/方法单态化、方法自带泛型、块状 match 分支、if 作为值、关联函数、vec<T>、切片、`Option`/`Result` 与 `?`、`Option`/`Result` 双向转换、`Result` 安全方法、`defer`、print/println；M4.1 闭包捕获变量堆提升，M4.2 `for`/`match` 绑定捕获提升，M4.3 闭包返回闭包类型推断，M4.4 字符串运行时）已落地）
 **项目：** Liuxing Programming Language（流星）  
 **命令名：** `lx`  
 **源文件扩展名：** `.lx`  
@@ -40,6 +40,7 @@
 | v0.30 | M4.1：闭包捕获的参数/简单 `let` 变量提升为堆单元，外层与闭包共享状态；环境结构体保存指向捕获存储的指针 |
 | v0.31 | M4.2：`for` 绑定、`match` 分支绑定也提升为堆单元；范围循环每次迭代新建单元 |
 | v0.32 | M4.3：闭包返回闭包时，尾表达式闭包参与返回类型推断；支持工厂返回带捕获环境的闭包 |
+| v0.33 | M4.4：`str` 运行时 `lx_str`（data+len）、字面量带长度、`len`/`.len()`/`.is_empty()`、`str + str` 拼接、按字节的相等与字典序比较 |
 
 ---
 
@@ -294,7 +295,7 @@ types        = type { "," type } ;
 | `(T1, ..., Tn)` | 由元素决定 | 全 Copy/Share 则 Copy，否则 Move |
 | `struct` / `enum`（无 `copy`） | Move | 整体移动 |
 | `copy struct` / `copy enum` | Copy | 要求所有字段为 Copy 或 Share |
-| `str` | Share | 不可变 UTF-8 字符串，GC 托管，自由复制 |
+| `str` | Share | 不可变 UTF-8 字符串，运行时表示为 `lx_str`（`data` + 字节长度），自由复制；拼接分配新缓冲 |
 | `vec<T>` | Unique | 可增长数组，GC 托管，唯一句柄 |
 | `fn(T1, ...): R` | Copy | 函数指针 + NULL 环境 |
 | `fn mut(T1, ...): R` | Unique | 函数指针 + 捕获环境所有权 |
@@ -576,6 +577,21 @@ M4.3 解决“闭包体尾表达式是闭包”时返回类型丢失的问题：
 4. 返回的闭包仍是普通 `lx_closure` 值；它的捕获单元在堆上，因此 `make()` 返回后环境仍然有效。
 5. 未标注参数、且没有期望类型可用的内层闭包仍无法推断参数类型；递归闭包（闭包体引用自身）仍不支持。
 
+## 6.13 字符串运行时（M4.4）
+
+`str` 在 C 代码生成中的运行时表示：
+
+```c
+typedef struct lx_str { const char *data; int64_t len; } lx_str;
+```
+
+1. 字符串字面量生成复合字面量 `((lx_str){ "hello", INT64_C(5) })`，长度取源字符串的字节长度。
+2. 运行时 helper：`lx_str_len` 返回 `len`；`lx_str_eq` 先比长度再 `memcmp`；`lx_str_cmp` 按字节做字典序比较并返回 `-1/0/1`；`lx_str_concat` 用 `malloc` 分配 `a.len + b.len + 1`，复制两段并补 `\0`，失败时打印 `panic: out of memory` 后退出。
+3. `len(s)` 与 `s.len()` 生成 `lx_str_len(s)`；`s.is_empty()` 生成 `(lx_str_len(s) == 0)`。
+4. `s1 + s2` 生成 `lx_str_concat`；`==`/`!=` 走 `lx_str_eq`，`< <= > >=` 走 `lx_str_cmp`。长度按字节计，不是 Unicode 标量数量。
+5. `print`/`println`、`panic`、`Option::expect`/`Result::expect` 输出字符串时取 `.data`；结构体字段、数组元素、闭包捕获、函数参数/返回值中的 `str` 都随 `CTy::Str` 变成 `lx_str`。
+6. `str` 拼接目前只分配不释放，尚未接入 GC；这与 M4.1 闭包环境的现状一致。
+
 # 7. 语句
 
 ## 7.1 `let`
@@ -759,6 +775,7 @@ match shape {
 | `panic` | `fn(str): !` | 终止进程，打印信息 |
 | `assert` | `fn(bool, str)` | 条件不成立时 panic |
 | `len` | 方法 `.len(): usize` | 数组、切片、`vec`、`str` |
+| `is_empty` | 方法 `.is_empty(): bool` | 切片、`vec`、`str` |
 
 **v0 口径：** `len` 另有自由函数形式 `len(x)`（等价于只读取长度）；`print`、`println` 与 `len` 都以**只读**方式使用实参，不移动、不消耗——`print(a)`、`println(a)`、`len(a)` 之后 `a` 仍然可用。这使 `len(arr)` 可以放在循环条件里。
 
@@ -836,6 +853,7 @@ v0 代码生成的实际实现见 §6.8 与 §6.9：`vec::new`、`push`、`pop`�
 5. 位运算仅对整数，`bool` 用 `&&`/`||`/`!`。
 6. 浮点遵循 IEEE-754：`NaN != NaN`，`+0.0 == -0.0`；浮点可比较、可 `==`，但不实现 `Eq`，因此不能用在要求 `Eq` 的泛型位置。
 7. 比较仅对 Copy 标量、`str`、引用、浮点、以及实现了 `Eq` 的类型（浮点参与 `==` 靠 IEEE 规则，不满足 `Eq` 约束）。
+8. `str + str` 表示拼接，返回新 `str`，分配新缓冲；`str` 的 `len` 与比较均按**字节**处理，`< <= > >=` 按字节字典序。
 
 # 13. 错误处理
 
