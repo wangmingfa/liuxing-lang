@@ -733,6 +733,7 @@ impl Checker {
                         f.span,
                     );
                 }
+                Some(SelfKind::Static) => {}
                 Some(SelfKind::RefMut) => {
                     let inner = impl_target.clone().unwrap_or(Ty::Error);
                     self.declare_local(
@@ -2117,6 +2118,11 @@ impl Checker {
         // 泛型 enum 的变体构造：从实参推断类型实参
         if let ExprKind::Path(p) = &callee.kind {
             if p.len() == 2 {
+                if let Some(m) = self.methods.get(&(p[0].clone(), p[1].clone())).cloned() {
+                    if m.self_kind.is_none() {
+                        return self.assoc_call(&p[0], &p[1], &m, args, callee);
+                    }
+                }
                 if let Some(info) = self.enums.get(&p[0]).cloned() {
                     if !info.generics.is_empty() {
                         if let Some((_, vf)) = info.variants.iter().find(|(n, _)| *n == p[1]).cloned() {
@@ -2317,6 +2323,16 @@ impl Checker {
             }
             return Ty::Error;
         };
+        if m.self_kind.is_none() {
+            self.err(
+                "LX0246",
+                format!("`{key}::{name}` 是没有 `self` 的关联函数，请用 `{key}::{name}(...)` 调用"),
+            );
+            for a in args {
+                let _ = self.expr(a, None);
+            }
+            return m.ret.clone();
+        }
         if !m.target_generics.is_empty() {
             let margs = ty_args(&deref, &key);
             if !margs.is_empty() {
@@ -2337,6 +2353,7 @@ impl Checker {
                     self.access(local, path, AccessKind::Read);
                 }
             }
+            Some(SelfKind::Static) => {}
             Some(SelfKind::Value) => {
                 let ct = self.class(&deref);
                 if !ct.is_copy() {
@@ -2380,6 +2397,78 @@ impl Checker {
             span: m.span,
         };
         self.check_generic_call(&info, &m.params, &actual, base)
+    }
+
+    /// `Type::func(args)`：没有 `self` 的关联函数
+    fn assoc_call(
+        &mut self,
+        tyname: &str,
+        name: &str,
+        m: &MethodInfo,
+        args: &[Expr],
+        callee: &Expr,
+    ) -> Ty {
+        if args.len() != m.params.len() {
+            self.err(
+                "LX0210",
+                format!(
+                    "关联函数 `{tyname}::{name}` 需要 {} 个参数，实际给了 {}",
+                    m.params.len(),
+                    args.len()
+                ),
+            );
+            for a in args {
+                let _ = self.expr(a, None);
+            }
+            return m.ret.clone();
+        }
+        let mut map: HashMap<String, Ty> = HashMap::new();
+        let mut actual = Vec::new();
+        if m.target_generics.is_empty() {
+            for (a, p) in args.iter().zip(m.params.iter()) {
+                actual.push(self.expr(a, Some(p)));
+            }
+        } else {
+            for (a, p) in args.iter().zip(m.params.iter()) {
+                let at = self.expr(a, None);
+                unify(p, &at, &mut map);
+                actual.push(at);
+            }
+            for g in &m.target_generics {
+                if !map.contains_key(g) {
+                    self.err(
+                        "LX0250",
+                        format!("无法从实参推断 `{tyname}` 的泛型实参 `{g}`"),
+                    );
+                    return Ty::Error;
+                }
+            }
+        }
+        let targs: Vec<Ty> = m
+            .target_generics
+            .iter()
+            .map(|g| map.get(g).cloned().unwrap_or(Ty::Error))
+            .collect();
+        let params: Vec<Ty> = m
+            .params
+            .iter()
+            .map(|p| substitute(&m.target_generics, &targs, p))
+            .collect();
+        let ret = substitute(&m.target_generics, &targs, &m.ret);
+        if m.own_generics.is_empty() {
+            for (a, p) in actual.iter().zip(params.iter()) {
+                self.eq_or_report(a, p, "参数类型不匹配");
+            }
+            return ret;
+        }
+        let info = FnInfo {
+            generics: m.own_generics.clone(),
+            bounds: m.bounds.clone(),
+            params: params.clone(),
+            ret: ret.clone(),
+            span: m.span,
+        };
+        self.check_generic_call(&info, &params, &actual, callee)
     }
 
     fn struct_lit(&mut self, path: &Path, fields: &[FieldInit], expected: Option<&Ty>) -> Ty {
@@ -3388,4 +3477,50 @@ mod tests {
         );
         assert!(c.is_empty(), "实际：{c:?}");
     }
+    #[test]
+    fn if_as_value_and_associated_function_are_ok() {
+        let c = codes(
+            "struct P { x: i32, y: i32 }\n\
+             impl P {\n\
+                 fn new(x: i32, y: i32): P { P { x: x, y: y } }\n\
+             }\n\
+             fn main() {\n\
+                 let p = P::new(1, 2)\n\
+                 let v = if p.x > 0 { 1 } else if p.y > 0 { 2 } else { 3 }\n\
+                 print(v)\n\
+             }",
+        );
+        assert!(c.is_empty(), "实际：{c:?}");
+    }
+
+    #[test]
+    fn generic_associated_function_infers_target() {
+        let c = codes(
+            "struct Pair<T> { a: T, b: T }\n\
+             impl Pair<T> {\n\
+                 fn new(a: T, b: T): Pair<T> { Pair { a: a, b: b } }\n\
+             }\n\
+             fn main() {\n\
+                 let p = Pair::new(1, 2)\n\
+                 print(p.a)\n\
+             }",
+        );
+        assert!(c.is_empty(), "实际：{c:?}");
+    }
+
+    #[test]
+    fn associated_function_cannot_be_called_as_method() {
+        let c = codes(
+            "struct P { x: i32 }\n\
+             impl P {\n\
+                 fn new(x: i32): P { P { x: x } }\n\
+             }\n\
+             fn main() {\n\
+                 let p = P { x: 1 }\n\
+                 let q = p.new(2)\n\
+             }",
+        );
+        assert!(c.contains(&"LX0246"), "实际：{c:?}");
+    }
+
 }

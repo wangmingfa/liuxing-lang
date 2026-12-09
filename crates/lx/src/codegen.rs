@@ -442,7 +442,7 @@ impl Codegen {
                     .params
                     .iter()
                     .find_map(|p| p.self_kind)
-                    .unwrap_or(SelfKind::Value);
+                    .unwrap_or(SelfKind::Static);
                 let mut params = Vec::new();
                 let mut ok = true;
                 for p in &m.params {
@@ -735,10 +735,13 @@ impl Codegen {
             method_params(self_ty, &sig)
         );
         let self_cty = match sig.self_kind {
-            SelfKind::Value => CTy::Named(self_ty.to_string()),
-            _ => CTy::Ref(Box::new(CTy::Named(self_ty.to_string())), true),
+            SelfKind::Value => Some(CTy::Named(self_ty.to_string())),
+            SelfKind::Static => None,
+            _ => Some(CTy::Ref(Box::new(CTy::Named(self_ty.to_string())), true)),
         };
-        self.env.insert("self".into(), self_cty);
+        if let Some(t) = self_cty {
+            self.env.insert("self".into(), t);
+        }
         let mut idx = 0;
         for p in &m.params {
             if p.self_kind.is_some() {
@@ -970,7 +973,7 @@ impl Codegen {
             .params
             .iter()
             .find_map(|p| p.self_kind)
-            .unwrap_or(SelfKind::Value);
+            .unwrap_or(SelfKind::Static);
         let mut params = Vec::new();
         let mut ok = true;
         for p in &f.params {
@@ -1235,7 +1238,7 @@ impl Codegen {
         for (i, st) in b.stmts.iter().enumerate() {
             if i + 1 == n && self.ret != CTy::Unit {
                 if let StmtKind::Expr { expr, semi: false } = &st.kind {
-                    if !matches!(expr.kind, ExprKind::If { .. } | ExprKind::Block(_)) {
+                    if !matches!(expr.kind, ExprKind::Block(_)) {
                         let r = self.ret.clone();
                         let (e, t) = self.expr_expect(expr, Some(r.clone()));
                         let _ = writeln!(s, "{}return {};", self.indent(), coerce(&t, &r, e));
@@ -1738,6 +1741,17 @@ impl Codegen {
             }
             ExprKind::Call { callee, args } => match &callee.kind {
                 ExprKind::Path(p) if p.len() == 2 => {
+                    if let Some(sig) = self.methods.get(&(p[0].clone(), p[1].clone())).cloned() {
+                        if matches!(sig.self_kind, SelfKind::Static) {
+                            return Some(sig.ret);
+                        }
+                    }
+                    if let Some(prefix) = self.instantiate_generic_assoc(&p[0], &p[1], args, callee.span)
+                    {
+                        if let Some(sig) = self.methods.get(&(prefix, p[1].clone())).cloned() {
+                            return Some(sig.ret);
+                        }
+                    }
                     let g = self.generic_enums.get(&p[0]).cloned()?;
                     let v = g.variants.iter().find(|v| v.name == p[1])?.clone();
                     let VariantFields::Tuple(ts) = &v.fields else { return None };
@@ -1969,6 +1983,128 @@ impl Codegen {
         let def = self.enums.get(ename)?;
         let idx = def.variants.iter().position(|v| v.name == path[1])?;
         Some((ename.to_string(), idx, def.variants[idx].clone()))
+    }
+
+    /// `if` 作为值：GNU 语句表达式里先声明临时变量，两个分支各自赋值
+    fn gen_if_value(
+        &mut self,
+        cond: &Expr,
+        then_block: &Block,
+        else_: Option<&Expr>,
+        expected: Option<CTy>,
+        span: Span,
+    ) -> (String, Option<CTy>) {
+        let want = match expected.clone() {
+            Some(t) if t != CTy::Unit => Some(t),
+            Some(_) => None,
+            None => {
+                let saved = self.env.clone();
+                let t = self.peek_block_tail(then_block);
+                self.env = saved;
+                t.filter(|t| *t != CTy::Unit)
+            }
+        };
+        let Some(want) = want else {
+            // Unit：只求值副作用
+            let saved_ret = std::mem::replace(&mut self.ret, CTy::Unit);
+            let mut code = String::from("__extension__ ({\n");
+            code.push_str(&self.gen_if_chain(cond, then_block, else_, true));
+            code.push_str("})");
+            self.ret = saved_ret;
+            return (code, Some(CTy::Unit));
+        };
+        let var = format!("m_if{}", self.block_id);
+        self.block_id += 1;
+        let mut code = String::from("__extension__ ({\n");
+        let _ = writeln!(code, "    {} {};", want.c(), var);
+        let saved_ret = std::mem::replace(&mut self.ret, CTy::Unit);
+        code.push_str(&self.gen_value_branch(cond, then_block, Some((&var, &want))));
+        match else_ {
+            Some(Expr { kind: ExprKind::Block(b), .. }) => {
+                let _ = writeln!(code, "    else {{");
+                self.depth += 1;
+                code.push_str(&self.gen_value_body(b, Some((&var, &want))));
+                self.depth -= 1;
+                let _ = writeln!(code, "    }}");
+            }
+            Some(e @ Expr { kind: ExprKind::If { .. }, .. }) => {
+                let (v, _) = self.gen_if_value(
+                    match &e.kind {
+                        ExprKind::If { cond, .. } => cond,
+                        _ => unreachable!(),
+                    },
+                    match &e.kind {
+                        ExprKind::If { then_block, .. } => then_block,
+                        _ => unreachable!(),
+                    },
+                    match &e.kind {
+                        ExprKind::If { else_, .. } => else_.as_deref(),
+                        _ => None,
+                    },
+                    Some(want.clone()),
+                    e.span,
+                );
+                let _ = writeln!(code, "    else {{");
+                let _ = writeln!(code, "        {} = {};", var, v);
+                let _ = writeln!(code, "    }}");
+            }
+            Some(e) => {
+                let (v, vt) = self.expr_expect(e, Some(want.clone()));
+                let _ = writeln!(code, "    else {{");
+                let _ = writeln!(code, "        {} = {};", var, coerce(&vt, &want, v));
+                let _ = writeln!(code, "    }}");
+            }
+            None => {
+                self.err("LX0236", "`if` 作为值时必须带 `else` 分支", span);
+            }
+        }
+        self.ret = saved_ret;
+        let _ = writeln!(code, "    {};", var);
+        code.push_str("})");
+        (code, Some(want))
+    }
+
+    /// 生成 `if (...) { ... }`，块尾赋给 target（None 表示丢弃）
+    fn gen_value_branch(
+        &mut self,
+        cond: &Expr,
+        b: &Block,
+        target: Option<(&str, &CTy)>,
+    ) -> String {
+        let (c, _) = self.expr_expect(cond, Some(CTy::Bool));
+        let mut s = String::new();
+        let _ = writeln!(s, "    if ({}) {{", c);
+        self.depth += 1;
+        s.push_str(&self.gen_value_body(b, target));
+        self.depth -= 1;
+        let _ = writeln!(s, "    }}");
+        s
+    }
+
+    /// 块内语句 + 块尾赋给 target
+    fn gen_value_body(&mut self, b: &Block, target: Option<(&str, &CTy)>) -> String {
+        let mut s = String::new();
+        let n = b.stmts.len();
+        let mut consumed = false;
+        for (i, st) in b.stmts.iter().enumerate() {
+            if i + 1 == n {
+                if let (Some((var, want)), StmtKind::Expr { expr, semi: false }) = (target, &st.kind) {
+                    let (v, vt) = self.expr_expect(expr, Some(want.clone()));
+                    let _ = writeln!(s, "{}{} = {};", self.indent(), var, coerce(&vt, want, v));
+                    consumed = true;
+                    continue;
+                }
+                // 分支以 return 结束：不需要给临时变量赋值
+                if matches!(st.kind, StmtKind::Return(_)) {
+                    consumed = true;
+                }
+            }
+            s.push_str(&self.gen_stmt(st));
+        }
+        if target.is_some() && !consumed {
+            self.err("LX0236", "`if` 分支缺少值", Span::default());
+        }
+        s
     }
 
     /// `match` 降级成 `switch (tag)`；作为值使用时借助 GNU 语句表达式
@@ -2444,6 +2580,9 @@ impl Codegen {
             ExprKind::Closure { params, ret, body } => {
                 self.closure(params, ret, body, e.span, expected.cloned())
             }
+            ExprKind::If { cond, then_block, else_ } => {
+                self.gen_if_value(cond, then_block, else_.as_deref(), expected.cloned(), e.span)
+            }
             ExprKind::Call { callee, args } => self.call(callee, args, e.span),
             other => {
                 let _ = other;
@@ -2451,6 +2590,126 @@ impl Codegen {
                 ("0".to_string(), Some(CTy::I32))
             }
         }
+    }
+
+    fn emit_assoc(
+        &mut self,
+        prefix: &str,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> (String, Option<CTy>) {
+        let Some(sig) = self.methods.get(&(prefix.to_string(), name.to_string())).cloned() else {
+            self.err("LX0251", "代码生成找不到关联函数", span);
+            return ("0".into(), Some(CTy::I32));
+        };
+        if args.len() != sig.params.len() {
+            self.err(
+                "LX0251",
+                format!("关联函数 `{prefix}::{name}` 参数个数不匹配"),
+                span,
+            );
+        }
+        let mut out = format!("{prefix}_{name}(");
+        for (i, a) in args.iter().enumerate() {
+            let want = sig.params.get(i).cloned().unwrap_or(CTy::I32);
+            let (x, at) = self.expr_expect(a, Some(want.clone()));
+            if i > 0 {
+                out.push_str(", ");
+            }
+            let x = match (&want, &a.kind) {
+                (CTy::Closure { .. }, ExprKind::Path(p))
+                    if p.len() == 1
+                        && !self.env.contains_key(&p[0])
+                        && !self.cap_map.contains_key(&p[0])
+                        && self.fns.contains_key(&p[0]) =>
+                {
+                    self.fn_closure_thunk(&p[0]).unwrap_or_else(|| {
+                        format!(
+                            "((lx_closure){{ .fn = (void*)&lx_{}, .env = NULL }})",
+                            p[0]
+                        )
+                    })
+                }
+                _ => coerce(&at, &want, x),
+            };
+            out.push_str(&x);
+        }
+        out.push(')');
+        (out, Some(sig.ret))
+    }
+
+    /// `Pair::new(...)`：从实参推断 impl 目标的类型实参，再实例化
+    fn instantiate_generic_assoc(
+        &mut self,
+        ty: &str,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Option<String> {
+        let base = self.inst_base.get(ty).cloned().unwrap_or(ty.to_string());
+        let (tgens, f) = self.generic_methods.get(&(base.clone(), name.to_string()))?.clone();
+        if f.params.iter().any(|p| p.self_kind.is_some()) {
+            return None;
+        }
+        let decl: Vec<&Type> = f
+            .params
+            .iter()
+            .filter(|p| p.self_kind.is_none())
+            .filter_map(|p| p.ty.as_ref())
+            .collect();
+        let mut map: HashMap<String, CTy> = HashMap::new();
+        for (t, a) in decl.iter().zip(args.iter()) {
+            if let Some(at) = self.peek_ty(a) {
+                self.unify_type(t, &at, &tgens, &mut map);
+            }
+        }
+        let mut iargs = Vec::new();
+        for g in &tgens {
+            match map.get(g) {
+                Some(t) => iargs.push(t.clone()),
+                None => {
+                    self.err(
+                        "LX0250",
+                        format!("无法从实参推断 `{ty}` 的泛型实参 `{g}`"),
+                        span,
+                    );
+                    return None;
+                }
+            }
+        }
+        let concrete = if self.generic_structs.contains_key(&base) {
+            self.instantiate_struct(&base, &iargs)?
+        } else {
+            self.instantiate_enum(&base, &iargs)?
+        };
+        let own: Vec<String> = f.generics.iter().map(|g| g.name.clone()).collect();
+        if !own.is_empty() {
+            for (t, a) in decl.iter().zip(args.iter()) {
+                if let Some(at) = self.peek_ty(a) {
+                    self.unify_type(t, &at, &own, &mut map);
+                }
+            }
+        }
+        let mut prefix = concrete.clone();
+        for g in &own {
+            match map.get(g) {
+                Some(t) => {
+                    prefix.push_str("__");
+                    prefix.push_str(&self.mangle(t));
+                }
+                None => {
+                    self.err(
+                        "LX0250",
+                        format!("无法从实参推断关联函数 `{ty}::{name}` 的泛型参数 `{g}`"),
+                        span,
+                    );
+                    return None;
+                }
+            }
+        }
+        self.instantiate_method(&prefix, &concrete, &f, map);
+        Some(prefix)
     }
 
     fn call(&mut self, callee: &Expr, args: &[Expr], span: Span) -> (String, Option<CTy>) {
@@ -2476,6 +2735,19 @@ impl Codegen {
                     }
                     out.push(')');
                     return (out, Some(*ret));
+                }
+            }
+        }
+        // Type::func(args)：没有 self 的关联函数
+        if let ExprKind::Path(p) = &callee.kind {
+            if p.len() == 2 {
+                if let Some(sig) = self.methods.get(&(p[0].clone(), p[1].clone())).cloned() {
+                    if matches!(sig.self_kind, SelfKind::Static) {
+                        return self.emit_assoc(&p[0], &p[1], args, span);
+                    }
+                }
+                if let Some(prefix) = self.instantiate_generic_assoc(&p[0], &p[1], args, span) {
+                    return self.emit_assoc(&prefix, &p[1], args, span);
                 }
             }
         }
@@ -2799,12 +3071,13 @@ fn fn_params(sig: &FnSig) -> String {
 }
 
 fn method_params(self_ty: &str, sig: &MethodSig) -> String {
-    let self_part = match sig.self_kind {
-        SelfKind::Value => format!("{self_ty} v_self"),
-        SelfKind::Ref => format!("const {self_ty} *v_self"),
-        SelfKind::RefMut => format!("{self_ty} *v_self"),
-    };
-    let mut parts = vec![self_part];
+    let mut parts = Vec::new();
+    match sig.self_kind {
+        SelfKind::Value => parts.push(format!("{self_ty} v_self")),
+        SelfKind::Ref => parts.push(format!("const {self_ty} *v_self")),
+        SelfKind::RefMut => parts.push(format!("{self_ty} *v_self")),
+        SelfKind::Static => {}
+    }
     for (i, t) in sig.params.iter().enumerate() {
         parts.push(match t {
             CTy::Array(elem, _) => format!("{} a{i}[]", elem.c()),
@@ -3129,4 +3402,43 @@ mod tests {
         let (_, d) = gen_c("fn main() {\n for x in [1, 2] {\n print(x)\n }\n }");
         assert!(d.iter().any(|x| x.code == "LX0250" || x.code == "LX0251"));
     }
+    #[test]
+    fn if_expression_generates_value() {
+        let (c, d) = gen_c(
+            "fn pick(n: i32): i32 {\n\
+                 if n > 0 { 1 } else { 0 }\n\
+             }\n\
+             fn main() {\n\
+                 let v = if pick(1) > 0 { 10 } else { 20 }\n\
+                 println(v)\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("m_if"), "if 值应借用语句表达式承接");
+        assert!(c.contains("return __extension__"), "块尾 if 应作为返回值");
+    }
+
+    #[test]
+    fn associated_function_emits_and_generic_target_instantiates() {
+        let (c, d) = gen_c(
+            "struct Point { x: i32, y: i32 }\n\
+             impl Point {\n\
+                 fn new(x: i32, y: i32): Point { Point { x: x, y: y } }\n\
+             }\n\
+             struct Pair<T> { a: T, b: T }\n\
+             impl Pair<T> {\n\
+                 fn new(a: T, b: T): Pair<T> { Pair { a: a, b: b } }\n\
+             }\n\
+             fn main() {\n\
+                 let p = Point::new(1, 2)\n\
+                 println(p.x)\n\
+                 let q = Pair::new(3, 4)\n\
+                 println(q.a)\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("static Point Point_new"), "实际：{c}");
+        assert!(c.contains("static Pair__i32 Pair__i32_new"), "实际：{c}");
+    }
+
 }

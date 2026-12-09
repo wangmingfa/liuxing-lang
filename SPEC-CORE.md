@@ -1,6 +1,6 @@
 # Liuxing 核心语言规范：语法与类型系统
 
-**版本：** v0.18（v0 已冻结，M3 借用/span/trait 约束/代码生成（含捕获闭包、泛型函数/struct/enum/方法单态化、方法自带泛型、块状 match 分支、print/println）已落地）  
+**版本：** v0.19（v0 已冻结，M3 借用/span/trait 约束/代码生成（含捕获闭包、泛型函数/struct/enum/方法单态化、方法自带泛型、块状 match 分支、if 作为值、关联函数、print/println）已落地）  
 **项目：** Liuxing Programming Language（流星）  
 **命令名：** `lx`  
 **源文件扩展名：** `.lx`  
@@ -26,6 +26,7 @@
 | v0.16 | §6.7 增补泛型方法单态化（`impl Pair<T>`、按接收者实参生成 `Pair__i32_method`、右值接收者取址） |
 | v0.17 | §11 `print` 不再自动换行，新增 `println`（末尾换行）；两者都要求 `Display`、只读实参 |
 | v0.18 | §6.7 方法自带泛型 `fn map<U>`（从实参/闭包体推断 `U`、`Pair__i32__f64_map`）；§8.2 `match` 分支可写块，块尾表达式作为臂值 |
+| v0.19 | §8.2 `if` 作为值纳入代码生成（语句表达式承接、`else if` 链）；§6.7 关联函数 `Type::func(args)`（含泛型 impl 目标推断）；§8.3 补关联函数不能当方法调用 |
 
 ---
 
@@ -466,8 +467,9 @@ let h = fn(a: i32, b: i32): i32 { return a + b }
 8. **泛型 enum**：`enum Maybe<T> { None, Some(T) }` 首次出现实参组合时生成独立 typedef（`Maybe__i32`、`Maybe__f64`、`Maybe__s`）。实参推断来源有两处：变体载荷的类型（`Maybe::Some(3)` → `Maybe<i32>`），以及上下文期望类型（`let m: Maybe<i32> = Maybe::None`）；两处都没有就报 LX0252。`match` 绑定的载荷字段按 `substitute` 后的类型生成。
 9. **泛型方法**：`impl Pair<T> { fn first(&self): T { … } }` 里的 `T` 来自目标类型实参；方法自己还可以带 `fn map<U>(self, f: fn(T): U): Pair<U>`。实例化时先按接收者实参替换 `T`，再用实参类型推断 `U`（`map(to_f64)` → `U = f64`），C 名为 `<具体类型>__<U 修饰>_<方法>`（`Pair__i32__f64_map`）；`U` 的 bound 与泛型函数一样用 LX0249 检查，推断不出报 LX0250。实参是闭包字面量时同样成立：形参类型取自声明的 `fn(T): U`，`U` 取闭包体（表达式或块尾）的类型，如 `p.map((v) => v * 2)` → `U = i32`。
 10. **函数值实参**：把普通函数（如 `to_f64`）传给 `fn(T): U` 形参时，生成一个不带捕获的 thunk（`lx_fnwrapN(void*, …)`）再包成 `lx_closure`，避免直接强转函数指针导致调用约定不匹配。
-10. **右值接收者**：`r.swap().first()` 这类对临时值调用 `&self` 方法时，C 端不能用 `&expr` 取址，生成 `&((T[]){ expr })[0]`（C99 复合字面量数组）；左值仍用 `&expr`。
-11. **仍未覆盖**：`vec<T>`/切片、`defer`、`?`、关联函数仍不支持。
+11. **关联函数**：`impl Point { fn new(x: i32, y: i32): Point { … } }` 用 `Point::new(1, 2)` 调用，生成 `static Point Point_new(...)`。`impl Pair<T>` 的关联函数先按实参推断目标类型（`Pair::new(1, 2)` → `Pair__i32`），再生成 `Pair__i32_new`；方法自己带泛型时继续在名字后追加 `__<U>`。关联函数没有 `self`，C 签名不含接收者。
+12. **右值接收者**：`r.swap().first()` 这类对临时值调用 `&self` 方法时，C 端不能用 `&expr` 取址，生成 `&((T[]){ expr })[0]`（C99 复合字面量数组）；左值仍用 `&expr`。
+13. **仍未覆盖**：`vec<T>`/切片、`defer`、`?` 仍不支持。
 
 # 7. 语句
 
@@ -539,8 +541,9 @@ fn abs(x: i32): i32 {
 
 ## 8.2 `if` 与 `match` 作表达式
 
-- `if` 作表达式时必须带 `else`，两分支类型必须一致。
+- `if` 作表达式时必须带 `else`，两分支类型必须一致；`else if` 可连续书写。
 - `if` 作语句（无 `else` 或类型为 `()`）时不产生值。
+- 代码生成把 `if` 值降级为 GNU 语句表达式：先声明同型临时变量，两个分支各自给块尾赋值，整体以该变量为值；`else if` 递归嵌套。
 - `match` 是表达式，各臂类型一致，枚举必须穷尽。
 - 分支体可以是单个表达式，也可以写块 `{ … }`；块尾未写分号的表达式是臂值（v0.18 代码生成已支持），块内可先 `let` 再给值。
 
@@ -549,6 +552,7 @@ fn abs(x: i32): i32 {
 - `f(a, b)`：调用函数值；实参按值传递（Copy/Share 复制，其余移动）。
 - `v.push(x)`：等价于 `push(&mut v, x)`；`s.area()` 等价于 `area(s)`（按 `self` 形式决定借用）。
 - `self` 形参三态：`self`（按值，Move）、`&self`（共享）、`&mut self`（独占）。
+- 没有 `self` 的方法用 `Type::func(args)` 调用（关联函数）：`Point::new(1, 2)`、`Pair::new(1, 2)`。`impl Pair<T>` 的关联函数从实参推断 `T`（`Pair__i32_new`）；`p.new(...)` 这种写法报 LX0246。
 
 ## 8.4 索引与切片
 

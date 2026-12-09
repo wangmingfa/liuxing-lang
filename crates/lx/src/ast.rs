@@ -47,6 +47,8 @@ pub enum SelfKind {
     Value,
     Ref,
     RefMut,
+    /// 关联函数：没有 self 接收者
+    Static,
 }
 
 #[derive(Debug, Clone)]
@@ -560,6 +562,7 @@ fn dump_fn(d: &mut Dumper, depth: usize, f: &FnDecl) {
             Some(SelfKind::Value) => "self".to_string(),
             Some(SelfKind::Ref) => "&self".to_string(),
             Some(SelfKind::RefMut) => "&mut self".to_string(),
+            Some(SelfKind::Static) => String::new(),
             None => {
                 let n = p.name.clone().unwrap_or_default();
                 let t = p.ty.as_ref().map(|t| t.render()).unwrap_or("?".into());
