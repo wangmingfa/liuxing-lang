@@ -383,6 +383,20 @@ impl Checker {
                 },
             );
         }
+        if !self.enums.contains_key("Result") {
+            self.enums.insert(
+                "Result".into(),
+                EnumInfo {
+                    generics: vec!["T".into(), "E".into()],
+                    variants: vec![
+                        ("Ok".into(), VarFields::Tuple(vec![Ty::Param("T".into())])),
+                        ("Err".into(), VarFields::Tuple(vec![Ty::Param("E".into())])),
+                    ],
+                    is_copy: false,
+                    span: Span::default(),
+                },
+            );
+        }
     }
 
     // ---- 诊断 ----------------------------------------------------------
@@ -1815,6 +1829,11 @@ impl Checker {
                                     "LX0211",
                                     format!("`?` 的成功值类型 {} 与返回类型 {} 不一致", args[0].render(), ra[0].render()),
                                 );
+                            } else if !self.compatible(&args[1], &ra[1]) {
+                                self.err(
+                                    "LX0211",
+                                    format!("`?` 的错误值类型 {} 与返回类型 {} 不一致", args[1].render(), ra[1].render()),
+                                );
                             }
                         } else {
                             self.err(
@@ -2214,6 +2233,15 @@ impl Checker {
                         if let Some((_, vf)) = info.variants.iter().find(|(n, _)| *n == p[1]).cloned() {
                             if let VarFields::Tuple(ts) = vf {
                                 let mut inferred = HashMap::new();
+                                // 先用外层期望类型补齐当前变体载荷推断不到的类型参数，
+                                // 例如 `Result::Err("bad")` 的 `T` 只能来自返回类型。
+                                if let Some(Ty::Named { name, args: want }) = expected {
+                                    if name == &p[0] && want.len() == info.generics.len() {
+                                        for (g, t) in info.generics.iter().zip(want.iter()) {
+                                            inferred.insert(g.clone(), t.clone());
+                                        }
+                                    }
+                                }
                                 let mut actual = Vec::new();
                                 for (a, t) in args.iter().zip(ts.iter()) {
                                     let hint = substitute(&info.generics, &[], t);
@@ -3997,5 +4025,46 @@ fn main() {
 }
 "#;
         assert!(codes(src).contains(&"LX0224"), "{:?}", codes(src));
+    }
+
+    #[test]
+    fn result_question_and_constructors_are_ok() {
+        let src = r#"
+fn get(n: i32): Result<i32, str> {
+    if n < 0 {
+        return Result::Err("bad")
+    }
+    Result::Ok(n + 1)
+}
+fn plus(v: &mut vec<i32>): Result<i32, str> {
+    let a = get(v.pop().unwrap_or(0))?
+    let b = get(v.pop().unwrap_or(1))?
+    Result::Ok(a + b)
+}
+fn main() {
+    let r: Result<i32, str> = Result::Ok(7)
+    match r {
+        Result::Ok(x) => println(x),
+        Result::Err(e) => println(e),
+    }
+    let mut v: vec<i32> = vec::new()
+    match plus(&mut v) {
+        Result::Ok(x) => println(x),
+        Result::Err(e) => println(e),
+    }
+}
+"#;
+        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
+    }
+
+    #[test]
+    fn result_question_checks_error_type() {
+        let src = r#"
+fn f(r: Result<i32, str>): Result<i32, i32> {
+    let x = r?
+    Result::Ok(x)
+}
+"#;
+        assert!(codes(src).contains(&"LX0211"), "{:?}", codes(src));
     }
 }

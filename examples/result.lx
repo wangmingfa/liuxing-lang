@@ -1,0 +1,37 @@
+// Result<T, E>：Ok/Err 构造、match 解构与 `?` 提前返回
+fn get(n: i32): Result<i32, str> {
+    if n < 0 {
+        return Result::Err("bad")
+    }
+    Result::Ok(n + 1)
+}
+
+fn plus(v: &mut vec<i32>): Result<i32, str> {
+    let a = get(v.pop().unwrap_or(0))?
+    let b = get(v.pop().unwrap_or(1))?
+    Result::Ok(a + b)
+}
+
+fn main() {
+    let r: Result<i32, str> = Result::Ok(7)
+    match r {
+        Result::Ok(x) => println(x),
+        Result::Err(e) => println(e),
+    }
+    match get(4) {
+        Result::Ok(x) => println(x),
+        Result::Err(e) => println(e),
+    }
+    match get(-1) {
+        Result::Ok(x) => println(x),
+        Result::Err(e) => println(e),
+    }
+
+    let mut v: vec<i32> = vec::new()
+    v.push(4)
+    v.push(5)
+    match plus(&mut v) {
+        Result::Ok(x) => println(x),
+        Result::Err(e) => println(e),
+    }
+}

@@ -10,7 +10,7 @@
 //! - 内建：`print` / `panic` / `assert`
 //!
 //! M3.5：泛型函数在调用点推断具体类型并单态化；泛型 struct 按实参生成独立 typedef（M3.6）；trait impl 方法体生成，`print` 走 Display 的 to_string。
-//! 其余（泛型 struct/enum/方法、`vec<T>`、切片、`defer`、`?`）报 LX0250/LX0251。
+//! v0 其余未覆盖项（`defer`、`Result` 方法族等）报 LX0250/LX0251。
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -203,8 +203,9 @@ pub fn generate(prog: &Program) -> (String, Vec<Diag>) {
         ret: CTy::Unit,
         depth: 1,
     };
-    // 内建 Option 必须在收集签名前可见，vec::pop 的返回类型依赖它
+    // 内建 Option/Result 必须在收集签名前可见，vec::pop 与 `?` 的返回类型依赖它们
     g.generic_enums.insert("Option".into(), builtin_option_enum());
+    g.generic_enums.insert("Result".into(), builtin_result_enum());
     g.collect(prog);
     g.emit(prog);
     (g.out, g.diags)
@@ -227,6 +228,36 @@ fn builtin_option_enum() -> EnumDecl {
                 }]),
             },
             VariantDecl { name: "None".into(), fields: VariantFields::Unit },
+        ],
+    }
+}
+
+/// 内建 `Result<T, E>`：`Ok(T)` 在前、`Err(E)` 在后，和语义层的预置定义一致
+fn builtin_result_enum() -> EnumDecl {
+    EnumDecl {
+        span: Span::default(),
+        is_pub: false,
+        is_copy: false,
+        name: "Result".into(),
+        generics: vec![
+            GenericParam { name: "T".into(), bounds: Vec::new() },
+            GenericParam { name: "E".into(), bounds: Vec::new() },
+        ],
+        variants: vec![
+            VariantDecl {
+                name: "Ok".into(),
+                fields: VariantFields::Tuple(vec![Type::Path {
+                    path: vec!["T".into()],
+                    args: Vec::new(),
+                }]),
+            },
+            VariantDecl {
+                name: "Err".into(),
+                fields: VariantFields::Tuple(vec![Type::Path {
+                    path: vec!["E".into()],
+                    args: Vec::new(),
+                }]),
+            },
         ],
     }
 }
@@ -2716,28 +2747,48 @@ impl Codegen {
             ExprKind::Try(inner) => {
                 let (x, xt) = self.expr(inner);
                 let Some(CTy::Named(oname)) = xt.clone() else {
-                    self.err("LX0250", "`?` 的操作数不是 Option", e.span);
+                    self.err("LX0250", "`?` 的操作数不是 Option 或 Result", e.span);
                     return ("0".into(), Some(CTy::I32));
                 };
                 let Some(args) = self.inst_args.get(&oname).cloned() else {
                     self.err("LX0250", format!("`?` 无法解析 `{oname}` 的类型实参"), e.span);
                     return ("0".into(), Some(CTy::I32));
                 };
+                let base = self.inst_base.get(&oname).cloned().unwrap_or_default();
                 let elem = args.first().cloned().unwrap_or(CTy::I32);
                 let CTy::Named(rname) = self.ret.clone() else {
-                    self.err("LX0250", "`?` 只能用于返回 Option 的函数", e.span);
+                    self.err("LX0250", "`?` 只能用于返回 Option 或 Result 的函数", e.span);
                     return ("0".into(), Some(elem));
                 };
-                let def = self.enums.get(&oname).cloned();
-                let some = def.as_ref().and_then(|d| d.variants.iter().position(|v| v.name == "Some")).unwrap_or(0);
-                let rdef = self.enums.get(&rname).cloned();
-                let rnone = rdef.as_ref().and_then(|d| d.variants.iter().position(|v| v.name == "None")).unwrap_or(1);
                 let id = self.block_id; self.block_id += 1;
                 let tmp = format!("_try{id}");
-                return (
-                    format!("__extension__ ({{ {oname} {tmp} = {x}; if ({tmp}.tag != {some}) return (({rname}){{ .tag = {rnone} }}); {tmp}.u.Some.f0; }})"),
-                    Some(elem),
-                );
+                if base == "Option" {
+                    let def = self.enums.get(&oname).cloned();
+                    let some = def.as_ref().and_then(|d| d.variants.iter().position(|v| v.name == "Some")).unwrap_or(0);
+                    let rdef = self.enums.get(&rname).cloned();
+                    let rnone = rdef.as_ref().and_then(|d| d.variants.iter().position(|v| v.name == "None")).unwrap_or(1);
+                    return (
+                        format!("__extension__ ({{ {oname} {tmp} = {x}; if ({tmp}.tag != {some}) return (({rname}){{ .tag = {rnone} }}); {tmp}.u.Some.f0; }})"),
+                        Some(elem),
+                    );
+                }
+                if base == "Result" {
+                    let def = self.enums.get(&oname).cloned();
+                    let ok = def.as_ref().and_then(|d| d.variants.iter().position(|v| v.name == "Ok")).unwrap_or(0);
+                    let rbase = self.inst_base.get(&rname).cloned().unwrap_or_default();
+                    if rbase != "Result" {
+                        self.err("LX0250", "`?` 只能用于返回 Result 的函数", e.span);
+                        return ("0".into(), Some(elem));
+                    }
+                    let rdef = self.enums.get(&rname).cloned();
+                    let rerr = rdef.as_ref().and_then(|d| d.variants.iter().position(|v| v.name == "Err")).unwrap_or(1);
+                    return (
+                        format!("__extension__ ({{ {oname} {tmp} = {x}; if ({tmp}.tag != {ok}) return (({rname}){{ .tag = {rerr}, .u = {tmp}.u }}); {tmp}.u.Ok.f0; }})"),
+                        Some(elem),
+                    );
+                }
+                self.err("LX0250", format!("`?` 不支持 `{oname}` 这个类型"), e.span);
+                return ("0".into(), Some(elem));
             }
             ExprKind::Index { base, index } => {
                 let (b, bt) = self.expr(base);
@@ -3119,6 +3170,16 @@ impl Codegen {
                     let gens: Vec<String> = g.generics.iter().map(|gp| gp.name.clone()).collect();
                     let arg_tys: Vec<Option<CTy>> = args.iter().map(|a| self.peek_ty(a)).collect();
                     let mut map = HashMap::new();
+                    // 例如 `Result::Err("bad")` 的 `T` 只能由外层期望类型提供。
+                    if let Some(CTy::Named(en)) = expected {
+                        if self.inst_base.get(&en).map(|b| b == &p[0]).unwrap_or(false) {
+                            if let Some(ats) = self.inst_args.get(&en).cloned() {
+                                for (g, at) in gens.iter().zip(ats) {
+                                    map.entry(g.clone()).or_insert(at);
+                                }
+                            }
+                        }
+                    }
                     for (t, at) in ts.iter().zip(arg_tys.iter()) {
                         if let Some(at) = at {
                             self.unify_type(t, at, &gens, &mut map);
@@ -4096,5 +4157,25 @@ mod tests {
         assert!(c.contains("_try") && c.contains(".u.Some.f0"), "实际：{c}");
         assert!(c.contains("lx_vec_i32_pop"), "实际：{c}");
         assert!(c.contains("_opt") && c.contains(".tag =="), "实际：{c}");
+    }
+
+    #[test]
+    fn result_constructors_and_question_are_emitted() {
+        let (c, d) = gen_c(
+            "fn get(n: i32): Result<i32, str> {\n\
+                 if n < 0 { return Result::Err(\"bad\") }\n\
+                 Result::Ok(n + 1)\n\
+             }\n\
+             fn main() {\n\
+                 let r: Result<i32, str> = Result::Ok(7)\n\
+                 match r {\n\
+                     Result::Ok(x) => println(x),\n\
+                     Result::Err(e) => println(e),\n\
+                 }\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("Result__i32__s"), "实际：{c}");
+        assert!(c.contains(".u.Ok.f0") && c.contains(".u.Err"), "实际：{c}");
     }
 }

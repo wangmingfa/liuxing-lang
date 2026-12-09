@@ -1,6 +1,6 @@
 # Liuxing 核心语言规范：语法与类型系统
 
-**版本：** v0.24（v0 已冻结，M3 借用/span/trait 约束/代码生成（含捕获闭包、泛型函数/struct/enum/方法单态化、方法自带泛型、块状 match 分支、if 作为值、关联函数、vec<T>、切片、`Option` 方法、`?`、print/println）已落地）  
+**版本：** v0.25（v0 已冻结，M3 借用/span/trait 约束/代码生成（含捕获闭包、泛型函数/struct/enum/方法单态化、方法自带泛型、块状 match 分支、if 作为值、关联函数、vec<T>、切片、`Option`/`Result` 与 `?`、print/println）已落地）
 **项目：** Liuxing Programming Language（流星）  
 **命令名：** `lx`  
 **源文件扩展名：** `.lx`  
@@ -32,6 +32,7 @@
 | v0.22 | 补全可变切片 `&mut [T]`：`&mut v[..]` 生成同一胖指针、`s[i]` 可写入、可作函数形参与返回；借用检查把可变切片借用挂到容器，切片存活期间直接改容器报 LX0217；索引读纳入 NLL 最后使用点 |
 | v0.23 | 新增切片方法 `fill`/`swap`（`&mut [T]`，`fill` 要求元素可复制）；补全 `vec::pop` 与内建 `Option<T>` 代码生成（`Option__T` 标签联合、`Some/None` 变体、`match` 可解构） |
 | v0.24 | 新增 `Option` 方法 `unwrap_or`/`unwrap_or_else`/`expect`/`is_some`/`is_none`；`?` 在返回 `Option` 的函数中落地（None 提前返回）；不提供裸 `unwrap`（LX0250） |
+| v0.25 | 内建 `Result<T, E>` 代码生成（`Ok`/`Err`、`match`、`Result__T__E` 单态化）；`?` 在返回 `Result` 的函数中落地（Err 提前返回并校验错误类型） |
 
 ---
 
@@ -475,7 +476,7 @@ let h = fn(a: i32, b: i32): i32 { return a + b }
 10. **函数值实参**：把普通函数（如 `to_f64`）传给 `fn(T): U` 形参时，生成一个不带捕获的 thunk（`lx_fnwrapN(void*, …)`）再包成 `lx_closure`，避免直接强转函数指针导致调用约定不匹配。
 11. **关联函数**：`impl Point { fn new(x: i32, y: i32): Point { … } }` 用 `Point::new(1, 2)` 调用，生成 `static Point Point_new(...)`。`impl Pair<T>` 的关联函数先按实参推断目标类型（`Pair::new(1, 2)` → `Pair__i32`），再生成 `Pair__i32_new`；方法自己带泛型时继续在名字后追加 `__<U>`。关联函数没有 `self`，C 签名不含接收者。
 12. **右值接收者**：`r.swap().first()` 这类对临时值调用 `&self` 方法时，C 端不能用 `&expr` 取址，生成 `&((T[]){ expr })[0]`（C99 复合字面量数组）；左值仍用 `&expr`。
-13. **仍未覆盖**：`defer`、`Result` 的 `?` 仍不支持；`Option` 的 `?` 见 §6.8，`vec::pop` 见 §6.8，切片见 §6.9。
+13. **仍未覆盖**：`defer` 仍不支持；`Option`/`Result` 的 `?` 见 §6.8，`vec::pop` 见 §6.8，切片见 §6.9。
 
 ## 6.8 `vec<T>` 的 v0 代码生成
 
@@ -497,7 +498,8 @@ static void lx_vec_i32_push(lx_vec_i32 *v, int32_t x);
 6. `for x in v` 生成按索引的 C 循环，先把句柄拷到临时变量，再把元素拷出绑定 `v_x`。
 7. `pop` 需要 `&mut self`，清空后返回 `Option<T>`；运行时生成 `lx_vec_T_pop`：空时返回 `None`，否则 `len -= 1` 并把尾部元素写进 `Option__T` 的 `Some` 载荷。`Option<T>` 是预置泛型 enum（`Some(T)` / `None`），按 §6.7 的单态化规则生成 `Option__i32` 等 typedef，可直接 `match`。切片见 §6.9。
 8. **Option 方法**：`unwrap_or` 生成语句表达式，先求默认值再按 `tag` 取 `Some` 载荷；`unwrap_or_else` 只在 `None` 时创建并调用 `fn(): T` 闭包；`expect` 先保存消息，`None` 时打印 `panic: <消息>` 并 `exit(1)`；`is_some`/`is_none` 比较 `tag`。裸 `unwrap` 在语义层直接报 LX0250，不进入代码生成。
-9. **`?`**：操作数必须是 `Option<T>` 且外层函数返回 `Option<U>`（`T` 与 `U` 兼容）。生成语句表达式：把操作数拷到临时变量，`tag` 不是 `Some` 时直接 `return` 一个 `None` 的返回类型，否则产出 `Some` 载荷。`Result` 的 `?` 尚未落地。
+9. **`?`**：操作数可以是 `Option<T>` 或 `Result<T, E>`。`Option` 要求外层返回 `Option<U>`，`tag` 不是 `Some` 时直接 `return` 一个 `None`，否则产出载荷。`Result` 要求外层返回同错误类型的 `Result<U, E>`，`tag` 不是 `Ok` 时用当前 `Err` 载荷构造返回值并提前返回，否则产出 `Ok` 载荷；成功值和错误值都要与返回类型兼容。
+10. **`Result<T, E>`**：预置泛型 enum `Ok(T)` / `Err(E)`，按 §6.7 单态化为 `Result__i32__s` 等 typedef，可直接构造、`match` 解构并配合 `?`。变体构造允许从外层期望类型补齐载荷推断不到的泛型参数（如 `return Result::Err("bad")` 里的 `T`）。v0 暂不提供 `Result` 的 `unwrap` 方法族。
 
 ## 6.9 切片的 v0 代码生成
 
@@ -725,6 +727,23 @@ match v.pop() {
 | `is_some` / `is_none` | `fn(&self): bool` | 只读判断，不移动 |
 
 **v0 不提供裸 `unwrap`**：直接调用报 LX0250，避免把“可能为空”隐式变成 panic 点；需要断言时用 `expect("原因")`。
+
+`Result<T, E>` 等价于 `enum Result<T, E> { Ok(T), Err(E) }`，同样已纳入代码生成：
+
+```lx
+fn get(n: i32): Result<i32, str> {
+    if n < 0 { return Result::Err("bad") }
+    Result::Ok(n + 1)
+}
+
+fn plus(a: i32, b: i32): Result<i32, str> {
+    let x = get(a)?
+    let y = get(b)?
+    Result::Ok(x + y)
+}
+```
+
+`match` 用 `Result::Ok(x)` / `Result::Err(e)` 解构；`?` 只允许在返回 `Result` 的函数中使用，且错误类型必须与返回类型一致。
 
 ## 11.1 `vec<T>`（v0 纳入）
 
