@@ -563,7 +563,8 @@ impl Checker {
                     );
                 }
                 Item::Impl(b) => {
-                    let target = self.lower_ty(&b.target, &[], b.target_span());
+                    let tgens: Vec<String> = impl_target_generics(&b.target);
+                    let target = self.lower_ty(&b.target, &tgens, b.target_span());
                     let key = type_key(&target);
                     if let (Some(tr), Some(k)) = (&b.trait_path, &key) {
                         let tr_name = tr.last().cloned().unwrap_or_default();
@@ -578,7 +579,12 @@ impl Checker {
                         }
                     }
                     for m in &b.methods {
-                        let generics = generic_names(&m.generics);
+                        let mut generics = generic_names(&m.generics);
+                        for g in &tgens {
+                            if !generics.contains(g) {
+                                generics.push(g.clone());
+                            }
+                        }
                         let mut params = Vec::new();
                         let mut self_kind = None;
                         for p in &m.params {
@@ -645,11 +651,12 @@ impl Checker {
     fn bodies(&mut self, prog: &Program) {
         for item in &prog.items {
             match item {
-                Item::Fn(f) => self.check_fn(f, None),
+                Item::Fn(f) => self.check_fn(f, None, &[]),
                 Item::Impl(b) => {
-                    let target = self.lower_ty(&b.target, &[], b.target_span());
+                    let tgens = impl_target_generics(&b.target);
+                    let target = self.lower_ty(&b.target, &tgens, b.target_span());
                     for m in &b.methods {
-                        self.check_fn(m, Some(target.clone()));
+                        self.check_fn(m, Some(target.clone()), &tgens);
                     }
                 }
                 Item::Const(c) => {
@@ -673,12 +680,17 @@ impl Checker {
         }
     }
 
-    fn check_fn(&mut self, f: &FnDecl, impl_target: Option<Ty>) {
+    fn check_fn(&mut self, f: &FnDecl, impl_target: Option<Ty>, extra_generics: &[String]) {
         let info = match self.fns.get(&f.name) {
             Some(i) => i.clone(),
             None => FnInfo::default(),
         };
-        let generics = generic_names(&f.generics);
+        let mut generics = generic_names(&f.generics);
+        for g in extra_generics {
+            if !generics.contains(g) {
+                generics.push(g.clone());
+            }
+        }
         let ret = f
             .ret
             .as_ref()
@@ -2287,7 +2299,7 @@ impl Checker {
             }
             return Ty::Error;
         };
-        let Some(m) = self.methods.get(&(key.clone(), name.to_string())).cloned() else {
+        let Some(mut m) = self.methods.get(&(key.clone(), name.to_string())).cloned() else {
             self.err(
                 "LX0220",
                 format!("类型 `{key}` 上没有方法 `{name}`"),
@@ -2297,6 +2309,17 @@ impl Checker {
             }
             return Ty::Error;
         };
+        if !m.generics.is_empty() {
+            let margs = ty_args(&deref, &key);
+            if !margs.is_empty() {
+                m.params = m
+                    .params
+                    .iter()
+                    .map(|p| substitute(&m.generics, &margs, p))
+                    .collect();
+                m.ret = substitute(&m.generics, &margs, &m.ret);
+            }
+        }
         match m.self_kind {
             Some(SelfKind::RefMut) => {
                 let _ = self.borrow(base, true);
@@ -2861,6 +2884,23 @@ fn ty_args(t: &Ty, _name: &str) -> Vec<Ty> {
     }
 }
 
+
+/// `impl Pair<T>` 目标类型里的类型参数名（只认最简单的单段路径）
+fn impl_target_generics(t: &crate::ast::Type) -> Vec<String> {
+    match t {
+        crate::ast::Type::Path { args, .. } if !args.is_empty() => args
+            .iter()
+            .filter_map(|a| match a {
+                crate::ast::Type::Path { path, args } if args.is_empty() && path.len() == 1 => {
+                    Some(path[0].clone())
+                }
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 fn type_key(t: &Ty) -> Option<String> {
     match strip_ref(t) {
         Ty::Named { name, .. } => Some(name),
@@ -3229,6 +3269,23 @@ mod tests {
                  print(len(a))\n\
                  print(len(a))\n\
                  print(a[0].x)\n\
+             }",
+        );
+        assert!(c.is_empty(), "实际：{c:?}");
+    }
+
+    #[test]
+    fn generic_impl_method_substitutes_receiver_args() {
+        let c = codes(
+            "struct Pair<T> { a: T, b: T }\n\
+             impl Pair<T> {\n\
+                 fn first(&self): T { self.a }\n\
+                 fn swap(self): Pair<T> { Pair { a: self.b, b: self.a } }\n\
+             }\n\
+             fn main() {\n\
+                 let p = Pair { a: 1, b: 2 }\n\
+                 print(p.first())\n\
+                 print(p.swap().first())\n\
              }",
         );
         assert!(c.is_empty(), "实际：{c:?}");

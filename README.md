@@ -13,10 +13,10 @@
 | 借用检查（NLL 近似、字段级部分移动） | ✅ M3.1：借用区间判定 + 冲突配对（LX0216/LX0217） |
 | AST 子表达式 span（`Expr { kind, span }`） | ✅ M3.2 |
 | trait 约束校验（Display/Eq + 泛型 bound） | ✅ M3.3 |
-| 代码生成 `codegen.rs`（AST → C99） | ✅ M3.4：标量、struct、enum + `match`、方法、数组、闭包（含捕获）；M3.5：泛型单态化、trait impl 方法体、`print` 走 Display；M3.6：泛型 struct；M3.7：泛型 enum + `match` |
+| 代码生成 `codegen.rs`（AST → C99） | ✅ M3.4：标量、struct、enum + `match`、方法、数组、闭包（含捕获）；M3.5：泛型单态化、trait impl 方法体、`print` 走 Display；M3.6：泛型 struct；M3.7：泛型 enum + `match`；M3.8：泛型方法 |
 | CLI `main.rs` | ✅ `lx check` / `lx build` / `lx run` |
 
-测试：`cargo test` 共 44 个（5 词法 + 11 代码生成 + 28 语义，含 NLL、字段级部分移动、span 精度、trait 约束、`self` 字段写入、`print`/`len` 只读实参与闭包环境）。
+测试：`cargo test` 共 46 个（5 词法 + 12 代码生成 + 29 语义，含 NLL、字段级部分移动、span 精度、trait 约束、`self` 字段写入、`print`/`len` 只读实参与闭包环境）。
 
 ## 构建与运行
 
@@ -101,14 +101,15 @@ examples/
   generics.lx         `id<T>` 在 5 种具体类型上单态化 + `show<T: Display>`（可 `lx run`）
   generic_structs.lx  `Pair<T>` 字段推断/期望类型/嵌套实例/泛型函数返回（可 `lx run`）
   generic_enums.lx    `Maybe<T>` 载荷推断/`match` 分支/`Maybe__i32`/`__f64`/`__s`（可 `lx run`）
+  generic_methods.lx  `impl Pair<T>` / `impl Maybe<T>`、按接收者实参单态化、右值接收者（可 `lx run`）
 env.sh                非交互 shell 的工具链路径
 ```
 
-## 代码生成覆盖范围（M3.4–M3.7）
+## 代码生成覆盖范围（M3.4–M3.8）
 
 直接把 AST 降成 C99，不经过 MIR，够跑通标量与记录程序：
 
-- **函数**：顶层 `fn` 与 `impl Type` 的固有方法；参数/返回类型：`i32`/`i64`/`usize`/`f64`/`f32`/`bool`/`char`/`str`、struct、`&T`/`&mut T`、定长数组、泛型函数、泛型 struct 与泛型 enum（单态化）。`vec<T>`、切片、泛型方法暂不支持。
+- **函数**：顶层 `fn` 与 `impl Type` 的固有方法；参数/返回类型：`i32`/`i64`/`usize`/`f64`/`f32`/`bool`/`char`/`str`、struct、`&T`/`&mut T`、定长数组、泛型函数、泛型 struct、泛型 enum 与泛型方法（单态化）。`vec<T>`、切片、方法自身泛型参数暂不支持。
 - **struct**：`typedef struct Name { … } Name`，字段可为标量、嵌套 struct、定长数组；结构体字面量生成 C99 指派初始化 `(Point){ .x = …, .y = … }`。泛型 struct 每个实参组合生成独立 typedef（`Pair__i32`、`Pair__TPair__i32`），实参从字段初值或期望类型推断。
 - **enum**：标签联合 `typedef struct Shape { int32_t tag; union { struct { … } Circle; … } u; }`；构造 `Shape::Circle(p, r)` → `((Shape){ .tag = 0, .u.Circle = { .f0 = p, .f1 = r } })`；纯 unit 的 enum 只保留 `tag`。
 - **match**：降级成 `switch (m_scrut.tag)`，元组变体字段绑定为 `T v_name = m_scrut.u.V.fN;`；作为值使用时借助 Clang/GCC 的语句表达式 `__extension__ ({ … })`，因此 `match` 是函数尾表达式时能直接返回。
@@ -141,10 +142,10 @@ env.sh                非交互 shell 的工具链路径
 2. **从借用里读字段的绑定**被标成"借用视图"：可以读、不能改、不能移出。v0 用这个近似代替 match ergonomics 的精确规则。
 3. **下标与解引用路径不区分元素**：`v[0]` 与 `v[1]` 都记为 `[]` 段，`*r` 记为 `*` 段，重叠判定偏保守。
 4. **诊断定位粒度**：表达式级错误已精确到子表达式（`Expr` 带 span），但项级（`fn`/`struct`/`impl`）与部分语句级错误仍落在整个项/语句上。
-5. **泛型：调用点推断 + 约束检查 + 单态化生成已做**；函数只从参数位置推断（返回类型不反推），泛型 struct/enum 从字段初值、变体载荷或期望类型推断，不做跨函数传播；泛型方法仍不支持；`impl` 方法不校验是否与 `trait` 声明签名一致。
+5. **泛型：调用点推断 + 约束检查 + 单态化生成已做**；函数只从参数位置推断（返回类型不反推），泛型 struct/enum 从字段初值、变体载荷或期望类型推断，不做跨函数传播；泛型方法按接收者实参单态化，但不支持方法自身再带 `fn f<U>`；`impl` 方法不校验是否与 `trait` 声明签名一致。
 6. **match 不做穷尽性检查**，也不检查不可达分支。
 7. **`defer` 只做类型检查**，不检查它在 `return`/`panic` 路径上的执行顺序。
-8. **代码生成还没覆盖的**：泛型方法、`vec<T>`/切片、`defer`、`?`、`Type::method` 关联函数；`let` 只支持简单名字绑定；`if` 作为值（`let x = if …`）未实现。这些会报 LX0250/LX0251。
+8. **代码生成还没覆盖的**：方法自身泛型参数、`vec<T>`/切片、`defer`、`?`、`Type::method` 关联函数；`let` 只支持简单名字绑定；`if` 作为值（`let x = if …`）未实现。这些会报 LX0250/LX0251。
 13. **闭包环境是“按值捕获 + 堆分配”**：`fn mut` 闭包连续调用能看到累加，但外层原变量不会被闭包改写（与 DESIGN §6 的可变借用语义有偏差）；环境用 `malloc` 分配，GC 未实现前只分配不释放。
 12. **`match` 用语句表达式实现**：依赖 Clang/GCC 的 `__extension__ ({ … })`，不是标准 C99；MSVC 或 `-pedantic-errors` 会拒绝。后续想彻底标准化就要引入 MIR 或临时变量提升。
 9. **代码生成没有类型转换表**：只在 i64→i32、f64→整数等收窄处加 C 强转，其余靠 C 隐式提升；浮点 `%` 会被 C 拒绝。

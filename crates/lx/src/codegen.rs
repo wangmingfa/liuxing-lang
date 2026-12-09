@@ -111,6 +111,8 @@ pub struct Codegen {
     generic_fns: HashMap<String, FnDecl>,
     generic_structs: HashMap<String, StructDecl>,
     generic_enums: HashMap<String, EnumDecl>,
+    generic_methods: HashMap<(String, String), (Vec<String>, FnDecl)>,
+    inst_base: HashMap<String, String>,
     inst_args: HashMap<String, Vec<CTy>>,
     enum_order: Vec<String>,
     instantiated: std::collections::HashSet<String>,
@@ -127,6 +129,35 @@ pub struct Codegen {
     depth: usize,
 }
 
+
+
+fn is_place_expr(e: &Expr) -> bool {
+    matches!(
+        e.kind,
+        ExprKind::Path(_)
+            | ExprKind::Field { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::Unary { op: UnOp::Deref, .. }
+            | ExprKind::Group(_)
+            | ExprKind::SelfExpr
+    )
+}
+
+fn impl_target_generics(t: &Type) -> Vec<String> {
+    match t {
+        Type::Path { args, .. } if !args.is_empty() => args
+            .iter()
+            .filter_map(|a| match a {
+                Type::Path { path, args } if args.is_empty() && path.len() == 1 => {
+                    Some(path[0].clone())
+                }
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 pub fn generate(prog: &Program) -> (String, Vec<Diag>) {
     let mut g = Codegen {
         structs: HashMap::new(),
@@ -138,6 +169,8 @@ pub fn generate(prog: &Program) -> (String, Vec<Diag>) {
         generic_fns: HashMap::new(),
         generic_structs: HashMap::new(),
         generic_enums: HashMap::new(),
+        generic_methods: HashMap::new(),
+        inst_base: HashMap::new(),
         inst_args: HashMap::new(),
         enum_order: Vec::new(),
         instantiated: std::collections::HashSet::new(),
@@ -378,6 +411,17 @@ impl Codegen {
 
         for item in &prog.items {
             let Item::Impl(b) = item else { continue };
+            if let Type::Path { path, args } = &b.target {
+                if !args.is_empty() {
+                    let base = path.last().cloned().unwrap_or_default();
+                    let gens = impl_target_generics(&b.target);
+                    for m in &b.methods {
+                        self.generic_methods
+                            .insert((base.clone(), m.name.clone()), (gens.clone(), m.clone()));
+                    }
+                    continue;
+                }
+            }
             // trait impl 的方法体也生成（`print` 通过 Display 的 to_string 生效）
             let ty_name = match self.cty_of(&b.target) {
                 Some(CTy::Named(n)) => n,
@@ -528,6 +572,9 @@ impl Codegen {
         }
         for item in &prog.items {
             if let Item::Impl(b) = item {
+                if matches!(&b.target, Type::Path { args, .. } if !args.is_empty()) {
+                    continue;
+                }
                 let Some(CTy::Named(ty)) = self.cty_of(&b.target) else {
                     continue;
                 };
@@ -772,8 +819,67 @@ impl Codegen {
         }
         self.structs.insert(cname.clone(), fields);
         self.inst_args.insert(cname.clone(), args.to_vec());
+        self.inst_base.insert(cname.clone(), base.to_string());
         self.struct_order.push(cname.clone());
         Some(cname)
+    }
+
+    /// 按接收者的具体类型实参生成泛型方法（`impl Pair<T>`）
+    fn instantiate_method(&mut self, cname: &str, f: &FnDecl, generics: &[String], args: &[CTy]) {
+        if self.methods.contains_key(&(cname.to_string(), f.name.clone())) {
+            return;
+        }
+        let map: HashMap<String, CTy> = generics
+            .iter()
+            .cloned()
+            .zip(args.iter().cloned())
+            .collect();
+        let saved_subst = std::mem::replace(&mut self.subst, map);
+        let saved_env = std::mem::take(&mut self.env);
+        let saved_ret = self.ret.clone();
+        let saved_depth = self.depth;
+
+        let self_kind = f
+            .params
+            .iter()
+            .find_map(|p| p.self_kind)
+            .unwrap_or(SelfKind::Value);
+        let mut params = Vec::new();
+        let mut ok = true;
+        for p in &f.params {
+            if p.self_kind.is_some() {
+                continue;
+            }
+            match p.ty.as_ref().and_then(|t| self.cty_of(t)) {
+                Some(t) => params.push(t),
+                None => {
+                    self.err(
+                        "LX0250",
+                        format!("泛型方法 `{}.{}` 的参数类型无法落到 C 类型", cname, f.name),
+                        f.span,
+                    );
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        let ret = match &f.ret {
+            Some(t) => self.cty_of(t).unwrap_or(CTy::Unit),
+            None => CTy::Unit,
+        };
+        if ok {
+            self.methods.insert(
+                (cname.to_string(), f.name.clone()),
+                MethodSig { self_kind, params, ret },
+            );
+            let body = self.gen_method(cname, f);
+            self.mono_bodies.push(body);
+        }
+
+        self.subst = saved_subst;
+        self.env = saved_env;
+        self.ret = saved_ret;
+        self.depth = saved_depth;
     }
 
     fn instantiate_enum(&mut self, base: &str, args: &[CTy]) -> Option<String> {
@@ -852,6 +958,7 @@ impl Codegen {
         }
         self.enums.insert(cname.clone(), EnumDef { variants });
         self.inst_args.insert(cname.clone(), args.to_vec());
+        self.inst_base.insert(cname.clone(), base.to_string());
         self.enum_order.push(cname.clone());
         Some(cname)
     }
@@ -862,6 +969,11 @@ impl Codegen {
             (Type::Path { path, args }, _)
                 if args.is_empty() && path.len() == 1 && generics.iter().any(|g| *g == path[0]) =>
             {
+                // 已在当前单态化替换环境里确定的参数，直接采用
+                if let Some(t) = self.subst.get(&path[0]).cloned() {
+                    map.entry(path[0].clone()).or_insert(t);
+                    return;
+                }
                 map.entry(path[0].clone()).or_insert_with(|| a.clone());
             }
             (Type::Path { path, args: targs }, CTy::Named(cname))
@@ -2019,8 +2131,25 @@ impl Codegen {
                     self.err("LX0251", "空的结构体字面量路径", e.span);
                     return ("0".into(), None);
                 };
+                // 期望类型已经给出具体实例（函数返回 `Pair<T>` 且 T 已替换）时直接用
+                let expected_cn = match expected {
+                    Some(CTy::Named(cn))
+                        if self.inst_base.get(cn).map(|b| b == &name).unwrap_or(false) =>
+                    {
+                        Some(cn.clone())
+                    }
+                    _ => None,
+                };
                 // 泛型 struct：按字段初值的类型推断实参，再生成/取回具体 typedef
-                let (cname, def) = if let Some(g) = self.generic_structs.get(&name).cloned() {
+                let (cname, def) = if let Some(cn) = expected_cn {
+                    match self.structs.get(&cn).cloned() {
+                        Some(fields) => (cn, fields),
+                        None => {
+                            self.err("LX0250", format!("未知的具体类型 `{cn}`"), e.span);
+                            return ("0".into(), None);
+                        }
+                    }
+                } else if let Some(g) = self.generic_structs.get(&name).cloned() {
                     let gens: Vec<String> = g.generics.iter().map(|p| p.name.clone()).collect();
                     let mut map = HashMap::new();
                     for fi in fields {
@@ -2234,12 +2363,24 @@ impl Codegen {
         if let ExprKind::Field { base, name } = &callee.kind {
             let (b, bt) = self.expr(base);
             let recv = bt.unwrap_or(CTy::I32).deref();
-            if let Some(ty) = recv.named() {
-                if let Some(sig) = self.methods.get(&(ty.to_string(), name.clone())).cloned() {
+            if let Some(ty) = recv.named().map(|s| s.to_string()) {
+                if !self.methods.contains_key(&(ty.clone(), name.clone())) {
+                    let base = self.inst_base.get(&ty).cloned();
+                    let gm = base
+                        .and_then(|b| self.generic_methods.get(&(b, name.clone())).cloned());
+                    if let Some((gens, f)) = gm {
+                        let iargs = self.inst_args.get(&ty).cloned().unwrap_or_default();
+                        self.instantiate_method(&ty, &f, &gens, &iargs);
+                    }
+                }
+                if let Some(sig) = self.methods.get(&(ty.clone(), name.clone())).cloned() {
                     let recv = if matches!(sig.self_kind, SelfKind::Value) {
                         b.clone()
-                    } else {
+                    } else if is_place_expr(base) {
                         format!("&{b}")
+                    } else {
+                        // C 不能对右值取地址；用复合字面量数组造一个左值再取址
+                        format!("&(({ty}[]){{ {b} }})[0]")
                     };
                     let mut out = format!("{ty}_{name}({recv}");
                     for (i, a) in args.iter().enumerate() {
@@ -2600,6 +2741,30 @@ mod tests {
         assert!(c.contains("((Pair__i32){"));
         assert!(c.contains("static Pair__f64 lx_mk__f64"));
         assert!(!c.contains("typedef struct Pair {"), "不应生成未特化的 Pair");
+    }
+
+    #[test]
+    fn monomorphizes_generic_method() {
+        let (c, d) = gen_c(
+            "struct Pair<T> { a: T, b: T }\n\
+             impl Pair<T> {\n\
+                 fn first(&self): T { self.a }\n\
+                 fn swap(self): Pair<T> { Pair { a: self.b, b: self.a } }\n\
+             }\n\
+             fn main() {\n\
+                 let p = Pair { a: 1, b: 2 }\n\
+                 print(p.first())\n\
+                 let r = Pair { a: 1.5, b: 2.5 }\n\
+                 print(r.swap().first())\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("Pair__i32_first"));
+        assert!(c.contains("Pair__f64_swap"));
+        assert!(c.contains("Pair__f64_first"));
+        assert!(!c.contains("Pair_first"), "不应生成未特化的方法");
+        // 右值接收者不能直接取地址，必须走复合字面量数组
+        assert!(c.contains("&((Pair__f64[]){"));
     }
 
     #[test]

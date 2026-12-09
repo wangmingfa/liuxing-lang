@@ -1,6 +1,6 @@
 # Liuxing 核心语言规范：语法与类型系统
 
-**版本：** v0.15（v0 已冻结，M3 借用/span/trait 约束/代码生成（含捕获闭包、泛型函数/struct/enum 单态化）已落地）  
+**版本：** v0.16（v0 已冻结，M3 借用/span/trait 约束/代码生成（含捕获闭包、泛型函数/struct/enum/方法单态化）已落地）  
 **项目：** Liuxing Programming Language（流星）  
 **命令名：** `lx`  
 **源文件扩展名：** `.lx`  
@@ -23,6 +23,7 @@
 | v0.13 | 新增 §6.7 泛型单态化的 v0 口径（调用点推断、名字修饰、递归复用、未覆盖项） |
 | v0.14 | §6.7 增补泛型 struct 单态化（字段/期望类型推断、`Pair__i32` 命名、嵌套实例）；§17 增 LX0252 |
 | v0.15 | §6.7 增补泛型 enum 单态化（载荷推断/期望类型、`Maybe__i32` 命名、`match` 分支字段替换）；LX0252 覆盖 enum |
+| v0.16 | §6.7 增补泛型方法单态化（`impl Pair<T>`、按接收者实参生成 `Pair__i32_method`、右值接收者取址） |
 
 ---
 
@@ -461,7 +462,9 @@ let h = fn(a: i32, b: i32): i32 { return a + b }
 6. **`print` 与自定义类型**：`print(x)` 在 `x` 是 struct 时查找 `Type_to_string`（来自 `impl Display`，`self`/`&self` 均可），生成 `printf("%s", Type_to_string(...))`；没有该方法仍报 LX0251。trait impl 的方法体与固有方法一样会被生成。
 7. **泛型 struct**：`struct Pair<T> { a: T, b: T }` 在首次出现某个实参组合时生成独立 typedef，命名规则同函数（`Pair__i32`、`Pair__TPair__i32`），支持嵌套实例与泛型函数返回 `Pair<T>`。字段实参的推断来源有两处：字段初值的类型，以及上下文期望类型（如 `let p: Pair<i32> = Pair { … }`）；两处都没有就报 LX0252。
 8. **泛型 enum**：`enum Maybe<T> { None, Some(T) }` 首次出现实参组合时生成独立 typedef（`Maybe__i32`、`Maybe__f64`、`Maybe__s`）。实参推断来源有两处：变体载荷的类型（`Maybe::Some(3)` → `Maybe<i32>`），以及上下文期望类型（`let m: Maybe<i32> = Maybe::None`）；两处都没有就报 LX0252。`match` 绑定的载荷字段按 `substitute` 后的类型生成。
-9. **仍未覆盖**：泛型方法（`impl T { fn f<U> }`）；继续报 LX0250。`vec<T>`/切片、`defer`、`?`、关联函数仍不支持。
+9. **泛型方法**：`impl Pair<T> { fn first(&self): T { … } }` 里的 `T` 来自目标类型实参。方法在首次以某个具体接收者类型调用时实例化，C 名为 `<具体类型>_<方法>`（`Pair__i32_first`）；签名里的 `T`、`Pair<T>` 返回类型都按接收者实参替换。
+10. **右值接收者**：`r.swap().first()` 这类对临时值调用 `&self` 方法时，C 端不能用 `&expr` 取址，生成 `&((T[]){ expr })[0]`（C99 复合字面量数组）；左值仍用 `&expr`。
+11. **仍未覆盖**：方法自身的泛型参数（`fn f<U>`）、`vec<T>`/切片、`defer`、`?`、关联函数仍不支持。
 
 # 7. 语句
 

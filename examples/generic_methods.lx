@@ -1,0 +1,51 @@
+// 泛型方法：`impl Pair<T>` / `impl Maybe<T>`，按接收者实参单态化
+
+struct Pair<T> {
+    a: T,
+    b: T,
+}
+
+impl Pair<T> {
+    fn first(&self): T { self.a }
+    fn swap(self): Pair<T> {
+        Pair { a: self.b, b: self.a }
+    }
+}
+
+enum Maybe<T> {
+    None,
+    Some(T),
+}
+
+impl Maybe<T> {
+    fn is_some(&self): bool {
+        match self {
+            Maybe::Some(_) => true,
+            Maybe::None => false,
+        }
+    }
+    fn unwrap_or(self, fallback: T): T {
+        match self {
+            Maybe::Some(x) => x,
+            Maybe::None => fallback,
+        }
+    }
+}
+
+fn main() {
+    let p = Pair { a: 1, b: 2 }
+    print(p.first())
+    let q = p.swap()
+    print(q.first())
+
+    let r = Pair { a: 1.5, b: 2.5 }
+    print(r.swap().first())
+
+    let m = Maybe::Some("lx")
+    print(m.is_some())
+    print(m.unwrap_or("none"))
+
+    let n: Maybe<i32> = Maybe::None
+    print(n.is_some())
+    print(n.unwrap_or(-1))
+}
