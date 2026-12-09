@@ -740,7 +740,7 @@ impl Checker {
         // 泛型参数在当前函数内可用（较低优先级，仅作类型名）
         let _ = &info.generics;
 
-        let body_ty = self.block(&f.body);
+        let body_ty = self.block(&f.body, Some(&ret));
         if !ret.is_error() && !body_ty.is_error() && !self.compatible(&body_ty, &ret) {
             self.err_at(
                 "LX0223",
@@ -1120,7 +1120,7 @@ impl Checker {
 
     // ---- 语句与块 ------------------------------------------------------
 
-    fn block(&mut self, b: &Block) -> Ty {
+    fn block(&mut self, b: &Block, expected: Option<&Ty>) -> Ty {
         self.scopes.push(HashMap::new());
         let mut value = Ty::Unit;
         let n = b.stmts.len();
@@ -1165,13 +1165,13 @@ impl Checker {
                     let c = self.expr(cond, Some(&Ty::Bool));
                     self.expect(&c, &Ty::Bool, "`while` 条件必须是 bool");
                     let saved_loop = std::mem::replace(&mut self.in_loop, true);
-                    let _ = self.block(body);
+                    let _ = self.block(body, None);
                     self.in_loop = saved_loop;
                     Ty::Unit
                 }
                 StmtKind::Loop(body) => {
                     let saved_loop = std::mem::replace(&mut self.in_loop, true);
-                    let _ = self.block(body);
+                    let _ = self.block(body, None);
                     self.in_loop = saved_loop;
                     Ty::Never
                 }
@@ -1180,7 +1180,8 @@ impl Checker {
                     Ty::Unit
                 }
                 StmtKind::Expr { expr, semi } => {
-                    let ty = self.expr(expr, None);
+                    let want = if i + 1 == n && !*semi { expected } else { None };
+                    let ty = self.expr(expr, want);
                     if i + 1 == n && !*semi { ty } else { Ty::Unit }
                 }
             };
@@ -1314,7 +1315,7 @@ impl Checker {
         self.scopes.push(HashMap::new());
         self.bind_pat(pat, &elem, false, false);
         let saved = std::mem::replace(&mut self.in_loop, true);
-        let _ = self.block(body);
+        let _ = self.block(body, None);
         self.in_loop = saved;
         self.scopes.pop();
     }
@@ -1797,11 +1798,11 @@ impl Checker {
                 };
                 Ty::Array(Box::new(t), n)
             }
-            ExprKind::Block(b) => self.block(b),
+            ExprKind::Block(b) => self.block(b, expected),
             ExprKind::If { cond, then_block, else_ } => {
                 let c = self.expr(cond, Some(&Ty::Bool));
                 self.expect(&c, &Ty::Bool, "`if` 条件必须是 bool");
-                let t = self.block(then_block);
+                let t = self.block(then_block, expected);
                 match else_ {
                     Some(e) => {
                         let f = self.expr(e, Some(&t));
@@ -1845,7 +1846,7 @@ impl Checker {
             ExprKind::Closure { params, ret, body } => {
                 self.check_closure(params, ret.as_ref(), body, expected)
             }
-            ExprKind::StructLit { path, fields } => self.struct_lit(path, fields),
+            ExprKind::StructLit { path, fields } => self.struct_lit(path, fields, expected),
             ExprKind::Range { lo, hi, inclusive } => {
                 let _ = inclusive;
                 let want = match expected {
@@ -2273,7 +2274,7 @@ impl Checker {
         m.ret.clone()
     }
 
-    fn struct_lit(&mut self, path: &Path, fields: &[FieldInit]) -> Ty {
+    fn struct_lit(&mut self, path: &Path, fields: &[FieldInit], expected: Option<&Ty>) -> Ty {
         let (name, variant) = if path.len() >= 2 {
             (path[path.len() - 2].clone(), Some(path[path.len() - 1].clone()))
         } else {
@@ -2287,28 +2288,28 @@ impl Checker {
                 return Ty::Error;
             };
             let mut used = vec![false; info.fields.len()];
+            // 先把每个字段的初值类型求出来，再据此推断泛型实参
+            let mut got: Vec<(usize, Ty)> = Vec::new();
             for f in fields {
                 match info.fields.iter().position(|(n, _)| *n == f.name) {
                     Some(i) => {
                         used[i] = true;
                         let want = info.fields[i].1.clone();
-                        match &f.value {
-                            Some(v) => {
-                                let got = self.expr(v, Some(&want));
-                                self.eq_or_report(&got, &want, "字段初值类型不匹配");
-                            }
+                        let g = match &f.value {
+                            Some(v) => self.expr(v, Some(&want)),
                             None => {
                                 if let Some(idx) = self.lookup_local(&f.name) {
-                                    let got = self.read_local(idx, false);
-                                    self.eq_or_report(&got, &want, "字段初值类型不匹配");
+                                    self.read_local(idx, false)
                                 } else {
                                     self.err(
                                         "LX0206",
                                         format!("未定义的名字 `{}`", f.name),
                                     );
+                                    Ty::Error
                                 }
                             }
-                        }
+                        };
+                        got.push((i, g));
                     }
                     None => self.err(
                         "LX0213",
@@ -2316,12 +2317,41 @@ impl Checker {
                     ),
                 }
             }
+            let mut inferred = HashMap::new();
+            // 期望类型是 `Pair<T>` 时先把泛型实参填进去，字段再校正
+            if let Some(Ty::Named { name: en, args: ea }) = expected {
+                if *en == name && ea.len() == info.generics.len() {
+                    for (gn, a) in info.generics.iter().zip(ea.iter()) {
+                        inferred.insert(gn.clone(), a.clone());
+                    }
+                }
+            }
+            for (i, g) in &got {
+                unify(&info.fields[*i].1, g, &mut inferred);
+            }
+            let mut args = Vec::new();
+            for gname in &info.generics {
+                match inferred.get(gname) {
+                    Some(t) => args.push(t.clone()),
+                    None => {
+                        self.err(
+                            "LX0252",
+                            format!("无法从字段初值推断 `{name}` 的泛型实参 `{gname}`"),
+                        );
+                        args.push(Ty::Error);
+                    }
+                }
+            }
+            for (i, g) in &got {
+                let want = substitute(&info.generics, &args, &info.fields[*i].1);
+                self.eq_or_report(g, &want, "字段初值类型不匹配");
+            }
             for (i, (n, _)) in info.fields.iter().enumerate() {
                 if !used[i] {
                     self.err("LX0212", format!("构造 `{name}` 缺少字段 `{n}`"));
                 }
             }
-            return Ty::Named { name, args: Vec::new() };
+            return Ty::Named { name, args };
         }
 
         // 结构体变体
@@ -2426,7 +2456,7 @@ impl Checker {
         let saved_ret = std::mem::replace(&mut self.ret_ty, ret_ty.clone());
         let body_ty = match body {
             ClosureBody::Expr(e) => self.expr(e, Some(&ret_ty)),
-            ClosureBody::Block(b) => self.block(b),
+            ClosureBody::Block(b) => self.block(b, Some(&ret_ty)),
         };
         self.ret_ty = saved_ret;
         let frame = self.frames.pop();

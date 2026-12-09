@@ -9,7 +9,7 @@
 //! - 表达式：字面量、算术比较逻辑位运算、一元 `-`/`!`、`&`/`&mut`/`*`、`as` 数值转换、调用
 //! - 内建：`print` / `panic` / `assert`
 //!
-//! M3.5：泛型函数在调用点推断具体类型并单态化；trait impl 方法体生成，`print` 走 Display 的 to_string。
+//! M3.5：泛型函数在调用点推断具体类型并单态化；泛型 struct 按实参生成独立 typedef（M3.6）；trait impl 方法体生成，`print` 走 Display 的 to_string。
 //! 其余（泛型 struct/enum/方法、`vec<T>`、切片、`defer`、`?`）报 LX0250/LX0251。
 
 use std::collections::HashMap;
@@ -109,6 +109,7 @@ pub struct Codegen {
     fn_order: Vec<String>,
     methods: HashMap<(String, String), MethodSig>,
     generic_fns: HashMap<String, FnDecl>,
+    generic_structs: HashMap<String, StructDecl>,
     instantiated: std::collections::HashSet<String>,
     mono_bodies: Vec<String>,
     subst: HashMap<String, CTy>,
@@ -132,6 +133,7 @@ pub fn generate(prog: &Program) -> (String, Vec<Diag>) {
         fn_order: Vec::new(),
         methods: HashMap::new(),
         generic_fns: HashMap::new(),
+        generic_structs: HashMap::new(),
         instantiated: std::collections::HashSet::new(),
         mono_bodies: Vec::new(),
         subst: HashMap::new(),
@@ -180,7 +182,7 @@ impl Codegen {
         self.diags.push(Diag::new(code, msg, span));
     }
 
-    fn cty_of(&self, t: &Type) -> Option<CTy> {
+    fn cty_of(&mut self, t: &Type) -> Option<CTy> {
         // 泛型实例化期间，`T` 直接解析成已经推断好的具体类型
         if let Type::Path { path, args } = t {
             if args.is_empty() && path.len() == 1 {
@@ -190,6 +192,17 @@ impl Codegen {
             }
         }
         match t {
+            Type::Path { path, args } if !args.is_empty() => {
+                let name = path.last()?;
+                if self.generic_structs.contains_key(name) {
+                    let mut ats = Vec::new();
+                    for a in args {
+                        ats.push(self.cty_of(a)?);
+                    }
+                    return self.instantiate_struct(name, &ats).map(CTy::Named);
+                }
+                None
+            }
             Type::Path { path, args } if args.is_empty() => {
                 let name = path.last()?;
                 if let Some(s) = scalar_of(name) {
@@ -228,11 +241,8 @@ impl Codegen {
         for item in &prog.items {
             let Item::Struct(s) = item else { continue };
             if !s.generics.is_empty() {
-                self.err(
-                    "LX0250",
-                    format!("代码生成暂不支持泛型 struct `{}`", s.name),
-                    s.span,
-                );
+                // 泛型 struct 先登记，等用到某个具体实参组合再生成 typedef
+                self.generic_structs.insert(s.name.clone(), s.clone());
                 continue;
             }
             let mut fields = Vec::new();
@@ -468,7 +478,7 @@ impl Codegen {
         true
     }
 
-    fn fn_sig(&self, f: &FnDecl) -> FnSig {
+    fn fn_sig(&mut self, f: &FnDecl) -> FnSig {
         FnSig {
             params: f
                 .params
@@ -496,6 +506,29 @@ impl Codegen {
              typedef struct lx_closure { void *fn; void *env; } lx_closure;\n\n",
         );
 
+        // 函数体先全部生成（闭包会在这期间被收集）
+        let mut bodies = String::new();
+        for item in &prog.items {
+            if let Item::Fn(f) = item {
+                if self.fns.contains_key(&f.name) {
+                    bodies.push_str(&self.gen_fn(f));
+                }
+            }
+        }
+        for item in &prog.items {
+            if let Item::Impl(b) = item {
+                let Some(CTy::Named(ty)) = self.cty_of(&b.target) else {
+                    continue;
+                };
+                for m in &b.methods {
+                    if !self.methods.contains_key(&(ty.clone(), m.name.clone())) {
+                        continue;
+                    }
+                    bodies.push_str(&self.gen_method(&ty, m));
+                }
+            }
+        }
+        // 泛型实例化可能在生成函数体时新增 struct，typedef 放到这里统一吐
         for name in self.struct_order.clone() {
             let fields = self.structs[&name].clone();
             let _ = writeln!(self.out, "typedef struct {name} {{");
@@ -548,28 +581,6 @@ impl Codegen {
             let _ = writeln!(self.out, "}} {};\n", e.name);
         }
 
-        // 函数体先全部生成（闭包会在这期间被收集）
-        let mut bodies = String::new();
-        for item in &prog.items {
-            if let Item::Fn(f) = item {
-                if self.fns.contains_key(&f.name) {
-                    bodies.push_str(&self.gen_fn(f));
-                }
-            }
-        }
-        for item in &prog.items {
-            if let Item::Impl(b) = item {
-                let Some(CTy::Named(ty)) = self.cty_of(&b.target) else {
-                    continue;
-                };
-                for m in &b.methods {
-                    if !self.methods.contains_key(&(ty.clone(), m.name.clone())) {
-                        continue;
-                    }
-                    bodies.push_str(&self.gen_method(&ty, m));
-                }
-            }
-        }
         // 函数体生成期间会触发泛型单态化，补上实例化出来的函数体
         for b in self.mono_bodies.clone() {
             bodies.push_str(&b);
@@ -625,6 +636,10 @@ impl Codegen {
 
     /// 用给定的 C 函数名生成函数体（泛型单态化会传入 `f__i32` 之类的名字）
     fn gen_fn_named(&mut self, cname: &str, f: &FnDecl, sig: &FnSig) -> String {
+        // 泛型单态化会在生成调用者函数体途中递归进来，必须还原上下文
+        let saved_env = std::mem::take(&mut self.env);
+        let saved_ret = self.ret.clone();
+        let saved_depth = self.depth;
         self.env.clear();
         self.ret = sig.ret.clone();
         self.depth = 1;
@@ -638,6 +653,9 @@ impl Codegen {
         }
         s.push_str(&self.gen_block(&f.body));
         s.push_str("}\n\n");
+        self.env = saved_env;
+        self.ret = saved_ret;
+        self.depth = saved_depth;
         s
     }
 
@@ -694,6 +712,57 @@ impl Codegen {
             CTy::Array(e, n) => format!("a{}_{}", n.unwrap_or(0), self.mangle(e)),
             CTy::Closure { .. } => "fn".into(),
         }
+    }
+
+    /// 把一个 `struct Pair<T>` 按具体类型实参生成独立 typedef
+    fn instantiate_struct(&mut self, base: &str, args: &[CTy]) -> Option<String> {
+        let g = self.generic_structs.get(base)?.clone();
+        if g.generics.len() != args.len() {
+            self.err(
+                "LX0250",
+                format!("泛型 struct `{base}` 需要 {} 个类型实参，实际 {}", g.generics.len(), args.len()),
+                g.span,
+            );
+            return None;
+        }
+        let mut cname = sanitize(base);
+        for a in args {
+            cname.push_str("__");
+            cname.push_str(&self.mangle(a));
+        }
+        if self.structs.contains_key(&cname) {
+            return Some(cname);
+        }
+        let map: HashMap<String, CTy> = g
+            .generics
+            .iter()
+            .map(|p| p.name.clone())
+            .zip(args.iter().cloned())
+            .collect();
+        let saved = std::mem::replace(&mut self.subst, map);
+        let mut fields = Vec::new();
+        let mut ok = true;
+        for f in &g.fields {
+            match self.cty_of(&f.ty) {
+                Some(t) => fields.push((f.name.clone(), t)),
+                None => {
+                    self.err(
+                        "LX0250",
+                        format!("泛型 struct `{base}` 的字段 `{}` 无法落到 C 类型", f.name),
+                        g.span,
+                    );
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        self.subst = saved;
+        if !ok {
+            return None;
+        }
+        self.structs.insert(cname.clone(), fields);
+        self.struct_order.push(cname.clone());
+        Some(cname)
     }
 
     /// 把声明里的 `T` 和实参类型对上；v0 只做参数位置的一层/嵌套推断
@@ -1248,7 +1317,7 @@ impl Codegen {
                 CTy::Array(elem, _) => Some(*elem),
                 _ => None,
             },
-            ExprKind::StructLit { path, .. } => path.last().cloned().map(CTy::Named),
+            ExprKind::StructLit { path, fields } => self.peek_struct_lit(path, fields),
             ExprKind::Array(items) => {
                 let t = items.first().and_then(|i| self.peek_ty(i))?;
                 Some(CTy::Array(Box::new(t), Some(items.len())))
@@ -1299,6 +1368,32 @@ impl Codegen {
             ExprKind::Block(b) => self.peek_block_tail(b),
             _ => None,
         }
+    }
+
+    fn peek_struct_lit(&mut self, path: &Path, fields: &[FieldInit]) -> Option<CTy> {
+        let name = path.last()?.clone();
+        let Some(g) = self.generic_structs.get(&name).cloned() else {
+            return Some(CTy::Named(name));
+        };
+        let gens: Vec<String> = g.generics.iter().map(|p| p.name.clone()).collect();
+        let mut map = HashMap::new();
+        for fi in fields {
+            let Some(decl) = g.fields.iter().find(|f| f.name == fi.name) else {
+                continue;
+            };
+            let at = match &fi.value {
+                Some(v) => self.peek_ty(v),
+                None => self.env.get(&fi.name).cloned(),
+            };
+            if let Some(at) = at {
+                self.unify_type(&decl.ty, &at, &gens, &mut map);
+            }
+        }
+        let mut args = Vec::new();
+        for gn in &gens {
+            args.push(map.get(gn)?.clone());
+        }
+        self.instantiate_struct(&name, &args).map(CTy::Named)
     }
 
     fn free_vars(&mut self, e: &Expr, bound: &mut Vec<String>, out: &mut Vec<String>) {
@@ -1771,13 +1866,56 @@ impl Codegen {
                     self.err("LX0251", "空的结构体字面量路径", e.span);
                     return ("0".into(), None);
                 };
-                let Some(def) = self.structs.get(&name).cloned() else {
-                    self.err(
-                        "LX0250",
-                        format!("代码生成暂不支持该构造（`{name}` 不是已知 struct）"),
-                        e.span,
-                    );
-                    return ("0".into(), Some(CTy::I32));
+                // 泛型 struct：按字段初值的类型推断实参，再生成/取回具体 typedef
+                let (cname, def) = if let Some(g) = self.generic_structs.get(&name).cloned() {
+                    let gens: Vec<String> = g.generics.iter().map(|p| p.name.clone()).collect();
+                    let mut map = HashMap::new();
+                    for fi in fields {
+                        let Some(decl) = g.fields.iter().find(|f| f.name == fi.name) else {
+                            continue;
+                        };
+                        let at = match &fi.value {
+                            Some(v) => self.peek_ty(v),
+                            None => self.env.get(&fi.name).cloned(),
+                        };
+                        if let Some(at) = at {
+                            self.unify_type(&decl.ty, &at, &gens, &mut map);
+                        }
+                    }
+                    let mut args = Vec::new();
+                    let mut ok = true;
+                    for gn in &gens {
+                        match map.get(gn) {
+                            Some(t) => args.push(t.clone()),
+                            None => {
+                                self.err(
+                                    "LX0250",
+                                    format!("无法从字段初值推断 `{name}` 的泛型实参 `{gn}`"),
+                                    e.span,
+                                );
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    if !ok {
+                        return ("0".into(), Some(CTy::I32));
+                    }
+                    let Some(cn) = self.instantiate_struct(&name, &args) else {
+                        return ("0".into(), Some(CTy::I32));
+                    };
+                    let d = self.structs.get(&cn).cloned().unwrap_or_default();
+                    (cn, d)
+                } else {
+                    let Some(def) = self.structs.get(&name).cloned() else {
+                        self.err(
+                            "LX0250",
+                            format!("代码生成暂不支持该构造（`{name}` 不是已知 struct）"),
+                            e.span,
+                        );
+                        return ("0".into(), Some(CTy::I32));
+                    };
+                    (name.clone(), def)
                 };
                 let mut parts = Vec::new();
                 for fi in fields {
@@ -1802,8 +1940,8 @@ impl Codegen {
                     parts.push(format!(".{} = {}", fi.name, v));
                 }
                 (
-                    format!("(({name}){{{}}})", parts.join(", ")),
-                    Some(CTy::Named(name)),
+                    format!("(({cname}){{{}}})", parts.join(", ")),
+                    Some(CTy::Named(cname)),
                 )
             }
             ExprKind::Closure { params, ret, body } => self.closure(params, ret, body, e.span),
@@ -2222,6 +2360,26 @@ mod tests {
         assert!(c.contains("lx_twice__s"));
         assert!(c.contains("lx_show__i32"));
         assert!(c.contains("lx_show__s"));
+    }
+
+    #[test]
+    fn monomorphizes_generic_struct() {
+        let (c, d) = gen_c(
+            "struct Pair<T> { a: T, b: T }\n\
+             fn mk<T>(x: T, y: T): Pair<T> { Pair { a: x, b: y } }\n\
+             fn main() {\n\
+                 let p: Pair<i32> = Pair { a: 1, b: 2 }\n\
+                 print(p.b)\n\
+                 let q = mk(2.5, 3.5)\n\
+                 print(q.b)\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("typedef struct Pair__i32"));
+        assert!(c.contains("typedef struct Pair__f64"));
+        assert!(c.contains("((Pair__i32){"));
+        assert!(c.contains("static Pair__f64 lx_mk__f64"));
+        assert!(!c.contains("typedef struct Pair {"), "不应生成未特化的 Pair");
     }
 
     #[test]
