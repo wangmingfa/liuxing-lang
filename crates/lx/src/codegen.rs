@@ -3473,6 +3473,7 @@ impl Codegen {
                             || tyname.starts_with("Result__"))
                     {
                         let elem = targs[0].clone();
+                        let err_ty = targs[1].clone();
                         let res = tyname.clone();
                         let def = self.enums.get(&res).cloned();
                         let ok = def.as_ref().and_then(|d| d.variants.iter().position(|v| v.name == "Ok")).unwrap_or(0);
@@ -3480,6 +3481,28 @@ impl Codegen {
                         match name.as_str() {
                             "is_ok" => return (format!("(({b}).tag == {ok})"), Some(CTy::Bool)),
                             "is_err" => return (format!("(({b}).tag == {err})"), Some(CTy::Bool)),
+                            "ok" | "err" => {
+                                let is_ok = name == "ok";
+                                let inner = if is_ok { elem.clone() } else { err_ty.clone() };
+                                let Some(opt) = self.instantiate_enum("Option", &[inner.clone()]) else {
+                                    return ("0".into(), Some(CTy::I32));
+                                };
+                                let def = self.enums.get(&opt).cloned();
+                                let some = def.as_ref().and_then(|d| d.variants.iter().position(|v| v.name == "Some")).unwrap_or(0);
+                                let none = def.as_ref().and_then(|d| d.variants.iter().position(|v| v.name == "None")).unwrap_or(1);
+                                let id = self.block_id; self.block_id += 1;
+                                let tmp = format!("_res{id}");
+                                let o = format!("_opt{id}");
+                                let (src_tag, src_field) = if is_ok {
+                                    (ok.to_string(), "u.Ok.f0")
+                                } else {
+                                    (err.to_string(), "u.Err.f0")
+                                };
+                                return (
+                                    format!("__extension__ ({{ {res} {tmp} = {b}; {opt} {o}; if ({tmp}.tag == {src_tag}) {{ {o}.tag = {some}; {o}.u.Some.f0 = {tmp}.{src_field}; }} else {{ {o}.tag = {none}; }} {o}; }})"),
+                                    Some(CTy::Named(opt)),
+                                );
+                            }
                             "unwrap_or" => {
                                 let Some(a) = args.first() else {
                                     self.err("LX0251", "`unwrap_or` 需要 1 个参数", span);
@@ -4368,6 +4391,24 @@ mod tests {
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(c.contains("_res") && c.contains(".u.Ok.f0"), "实际：{c}");
         assert!(c.contains("_f") && c.contains(".env"), "实际：{c}");
+    }
+
+    #[test]
+    fn result_ok_err_are_emitted() {
+        let (c, d) = gen_c(
+            "fn get(n: i32): Result<i32, str> {\n\
+                 if n < 0 { return Result::Err(\"bad\") }\n\
+                 Result::Ok(n + 1)\n\
+             }\n\
+             fn main() {\n\
+                 let a: Result<i32, str> = Result::Ok(3)\n\
+                 match a.ok() { Option::Some(x) => println(x), Option::None => println(-1) }\n\
+                 match get(-1).err() { Option::Some(e) => println(e), Option::None => println(\"none\") }\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("Option__i32") && c.contains("Option__s"), "实际：{c}");
+        assert!(c.contains("u.Some.f0 = _res") && c.contains("u.Err.f0"), "实际：{c}");
     }
 
     #[test]

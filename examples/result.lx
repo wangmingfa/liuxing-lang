@@ -43,4 +43,14 @@ fn main() {
     println(get(-2).unwrap_or(-1))
     println(get(2).unwrap_or_else(() => -2))
     println(get(4).expect("need ok"))
+
+    // 转换方法：Result -> Option
+    match get(2).ok() {
+        Option::Some(x) => println(x),
+        Option::None => println(-1),
+    }
+    match get(-1).err() {
+        Option::Some(e) => println(e),
+        Option::None => println("none"),
+    }
 }

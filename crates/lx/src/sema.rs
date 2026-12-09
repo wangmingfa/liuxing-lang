@@ -2508,7 +2508,7 @@ impl Checker {
             }
             if tyname == "Result" && tyargs.len() == 2 {
                 let elem = tyargs[0].clone();
-                let _err = tyargs[1].clone();
+                let err = tyargs[1].clone();
                 match name {
                     "unwrap_or" => {
                         if args.len() != 1 {
@@ -2567,6 +2567,19 @@ impl Checker {
                             self.access(local, path, AccessKind::Read);
                         }
                         return Ty::Bool;
+                    }
+                    "ok" | "err" => {
+                        if !args.is_empty() {
+                            self.err("LX0210", format!("`{name}` 不接受参数"));
+                        }
+                        if let Some((local, path)) = self.place_path(base) {
+                            self.access(local, path, AccessKind::Move);
+                        }
+                        let inner = if name == "ok" { elem } else { err };
+                        return Ty::Named {
+                            name: "Option".into(),
+                            args: vec![inner],
+                        };
                     }
                     "unwrap" | "unwrap_err" => {
                         self.err(
@@ -4168,6 +4181,28 @@ fn main() {
     println(get(2).unwrap_or(-1))
     println(get(-2).unwrap_or_else(() => -2))
     println(get(4).expect("need ok"))
+}
+"#;
+        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
+    }
+
+    #[test]
+    fn result_conversions_are_checked() {
+        let src = r#"
+fn get(n: i32): Result<i32, str> {
+    if n < 0 { return Result::Err("bad") }
+    Result::Ok(n + 1)
+}
+fn main() {
+    let a: Result<i32, str> = Result::Ok(3)
+    match a.ok() {
+        Option::Some(x) => println(x),
+        Option::None => println(-1),
+    }
+    match get(-1).err() {
+        Option::Some(e) => println(e),
+        Option::None => println("none"),
+    }
 }
 "#;
         assert!(diags_of(src).is_empty(), "{:?}", codes(src));
