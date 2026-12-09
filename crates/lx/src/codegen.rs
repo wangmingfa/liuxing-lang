@@ -2115,12 +2115,13 @@ impl Codegen {
                     self.free_vars(a, bound, out);
                 }
             }
+            ExprKind::Try(inner) => self.free_vars(inner, bound, out),
             ExprKind::Index { base, index } => {
                 self.free_vars(base, bound, out);
                 self.free_vars(index, bound, out);
             }
             ExprKind::Field { base, .. } => self.free_vars(base, bound, out),
-            ExprKind::Cast { expr, .. } | ExprKind::Group(expr) | ExprKind::Try(expr) => {
+            ExprKind::Cast { expr, .. } | ExprKind::Group(expr) => {
                 self.free_vars(expr, bound, out)
             }
             ExprKind::Tuple(items) | ExprKind::Array(items) => {
@@ -2712,6 +2713,32 @@ impl Codegen {
                     Some(CTy::Slice(Box::new(et))),
                 );
             }
+            ExprKind::Try(inner) => {
+                let (x, xt) = self.expr(inner);
+                let Some(CTy::Named(oname)) = xt.clone() else {
+                    self.err("LX0250", "`?` 的操作数不是 Option", e.span);
+                    return ("0".into(), Some(CTy::I32));
+                };
+                let Some(args) = self.inst_args.get(&oname).cloned() else {
+                    self.err("LX0250", format!("`?` 无法解析 `{oname}` 的类型实参"), e.span);
+                    return ("0".into(), Some(CTy::I32));
+                };
+                let elem = args.first().cloned().unwrap_or(CTy::I32);
+                let CTy::Named(rname) = self.ret.clone() else {
+                    self.err("LX0250", "`?` 只能用于返回 Option 的函数", e.span);
+                    return ("0".into(), Some(elem));
+                };
+                let def = self.enums.get(&oname).cloned();
+                let some = def.as_ref().and_then(|d| d.variants.iter().position(|v| v.name == "Some")).unwrap_or(0);
+                let rdef = self.enums.get(&rname).cloned();
+                let rnone = rdef.as_ref().and_then(|d| d.variants.iter().position(|v| v.name == "None")).unwrap_or(1);
+                let id = self.block_id; self.block_id += 1;
+                let tmp = format!("_try{id}");
+                return (
+                    format!("__extension__ ({{ {oname} {tmp} = {x}; if ({tmp}.tag != {some}) return (({rname}){{ .tag = {rnone} }}); {tmp}.u.Some.f0; }})"),
+                    Some(elem),
+                );
+            }
             ExprKind::Index { base, index } => {
                 let (b, bt) = self.expr(base);
                 let (i, _) = self.expr(index);
@@ -3177,6 +3204,7 @@ impl Codegen {
         }
         if let ExprKind::Field { base, name } = &callee.kind {
             let (b, bt) = self.expr(base);
+            let by_ref = matches!(&bt, Some(CTy::Ref(..)));
             let recv = bt.unwrap_or(CTy::I32).deref();
             if let CTy::Slice(elem) = &recv {
                 let elem = (**elem).clone();
@@ -3209,17 +3237,97 @@ impl Codegen {
                     _ => {}
                 }
             }
+            if let CTy::Named(tyname) = &recv {
+                if let Some(elem) = self.inst_args.get(tyname).and_then(|a| a.first()).cloned() {
+                    if self.inst_base.get(tyname).map(|b| b == "Option").unwrap_or(false)
+                        || tyname.starts_with("Option__")
+                    {
+                        let opt = tyname.clone();
+                        let def = self.enums.get(&opt).cloned();
+                        let some = def.as_ref().and_then(|d| d.variants.iter().position(|v| v.name == "Some")).unwrap_or(0);
+                        let none = def.as_ref().and_then(|d| d.variants.iter().position(|v| v.name == "None")).unwrap_or(1);
+                        match name.as_str() {
+                            "is_some" => return (format!("(({b}).tag == {some})"), Some(CTy::Bool)),
+                            "is_none" => return (format!("(({b}).tag == {none})"), Some(CTy::Bool)),
+                            "unwrap_or" => {
+                                let Some(a) = args.first() else {
+                                    self.err("LX0251", "`unwrap_or` 需要 1 个参数", span);
+                                    return ("0".into(), Some(elem));
+                                };
+                                let id = self.block_id; self.block_id += 1;
+                                let (x, xt) = self.expr_expect(a, Some(elem.clone()));
+                                let x = coerce(&xt, &elem, x);
+                                let tmp = format!("_opt{id}");
+                                let r = format!("_r{id}");
+                                return (
+                                    format!("__extension__ ({{ {opt} {tmp} = {b}; {} {r} = {x}; if ({tmp}.tag == {some}) {r} = {tmp}.u.Some.f0; {r}; }})", elem.c()),
+                                    Some(elem),
+                                );
+                            }
+                            "unwrap_or_else" => {
+                                let Some(a) = args.first() else {
+                                    self.err("LX0251", "`unwrap_or_else` 需要 1 个参数", span);
+                                    return ("0".into(), Some(elem));
+                                };
+                                let id = self.block_id; self.block_id += 1;
+                                let want = CTy::Closure { params: Vec::new(), ret: Box::new(elem.clone()) };
+                                let (f, ft) = self.expr_expect(a, Some(want.clone()));
+                                let f = match (&want, &a.kind) {
+                                    (CTy::Closure { .. }, ExprKind::Path(p))
+                                        if p.len() == 1
+                                            && !self.env.contains_key(&p[0])
+                                            && !self.cap_map.contains_key(&p[0])
+                                            && self.fns.contains_key(&p[0]) =>
+                                    {
+                                        self.fn_closure_thunk(&p[0])
+                                            .unwrap_or_else(|| coerce(&ft, &want, f))
+                                    }
+                                    _ => coerce(&ft, &want, f),
+                                };
+                                let tmp = format!("_opt{id}");
+                                let r = format!("_r{id}");
+                                let fc = format!("_f{id}");
+                                return (
+                                    format!("__extension__ ({{ {opt} {tmp} = {b}; {} {r}; if ({tmp}.tag == {some}) {r} = {tmp}.u.Some.f0; else {{ lx_closure {fc} = {f}; {r} = (({} (*)(void*)){fc}.fn)({fc}.env); }} {r}; }})", elem.c(), elem.c()),
+                                    Some(elem),
+                                );
+                            }
+                            "expect" => {
+                                let Some(a) = args.first() else {
+                                    self.err("LX0251", "`expect` 需要 1 个参数", span);
+                                    return ("0".into(), Some(elem));
+                                };
+                                let id = self.block_id; self.block_id += 1;
+                                let (m, mt) = self.expr_expect(a, Some(CTy::Str));
+                                let m = coerce(&mt, &CTy::Str, m);
+                                let tmp = format!("_opt{id}");
+                                let msg = format!("_m{id}");
+                                return (
+                                    format!("__extension__ ({{ {opt} {tmp} = {b}; const char *{msg} = {m}; if ({tmp}.tag == {none}) {{ fprintf(stderr, \"panic: %s\\n\", {msg}); exit(1); }} {tmp}.u.Some.f0; }})"),
+                                    Some(elem),
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
             if let CTy::Vec(elem) = &recv {
                 let elem = (**elem).clone();
                 let vname = self.ensure_vec(&elem);
                 match name.as_str() {
                     "len" => {
-                        return (format!("{vname}_len(&{b})"), Some(CTy::I64));
+                        let arg = if by_ref { b.clone() } else { format!("&{b}") };
+                        return (format!("{vname}_len({arg})"), Some(CTy::I64));
                     }
                     "is_empty" => {
-                        return (format!("({vname}_len(&{b}) == 0)"), Some(CTy::Bool));
+                        let arg = if by_ref { b.clone() } else { format!("&{b}") };
+                        return (format!("({vname}_len({arg}) == 0)"), Some(CTy::Bool));
                     }
                     "clear" => {
+                        if by_ref {
+                            return (format!("(({b})->len = 0, (void)0)"), Some(CTy::Unit));
+                        }
                         return (format!("(({b}).len = 0, (void)0)"), Some(CTy::Unit));
                     }
                     "push" => {
@@ -3229,8 +3337,9 @@ impl Codegen {
                         };
                         let (x, xt) = self.expr_expect(a, Some(elem.clone()));
                         let x = coerce(&xt, &elem, x);
+                        let recv_arg = if by_ref { b.clone() } else { format!("&{b}") };
                         return (
-                            format!("{vname}_push(&{b}, {x})"),
+                            format!("{vname}_push({recv_arg}, {x})"),
                             Some(CTy::Unit),
                         );
                     }
@@ -3239,8 +3348,9 @@ impl Codegen {
                             self.err("LX0251", "`pop` 不接受参数", span);
                         }
                         let opt = self.instantiate_enum("Option", &[elem.clone()]);
+                        let recv_arg = if by_ref { b.clone() } else { format!("&{b}") };
                         return (
-                            format!("{vname}_pop(&{b})"),
+                            format!("{vname}_pop({recv_arg})"),
                             opt.map(CTy::Named),
                         );
                     }
@@ -3962,5 +4072,29 @@ mod tests {
         assert!(c.contains("typedef struct Option__i32"), "实际：{c}");
         assert!(c.contains("lx_vec_i32_pop") && c.contains(".u.Some.f0"), "实际：{c}");
         assert!(c.contains("lx_slice_i32_fill") && c.contains("lx_slice_i32_swap"), "实际：{c}");
+    }
+
+    #[test]
+    fn option_methods_and_question_are_emitted() {
+        let (c, d) = gen_c(
+            "fn take(v: &mut vec<i32>): Option<i32> {\n\
+                 let x = v.pop()?\n\
+                 Option::Some(x + 1)\n\
+             }\n\
+             fn main() {\n\
+                 let mut v: vec<i32> = vec::new()\n\
+                 v.push(1)\n\
+                 let a = v.pop().unwrap_or(0)\n\
+                 let b = v.pop().unwrap_or_else(() => 42)\n\
+                 let c = v.pop().is_none()\n\
+                 println(a)\n\
+                 println(b)\n\
+                 println(c)\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("_try") && c.contains(".u.Some.f0"), "实际：{c}");
+        assert!(c.contains("lx_vec_i32_pop"), "实际：{c}");
+        assert!(c.contains("_opt") && c.contains(".tag =="), "实际：{c}");
     }
 }

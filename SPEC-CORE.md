@@ -1,6 +1,6 @@
 # Liuxing 核心语言规范：语法与类型系统
 
-**版本：** v0.23（v0 已冻结，M3 借用/span/trait 约束/代码生成（含捕获闭包、泛型函数/struct/enum/方法单态化、方法自带泛型、块状 match 分支、if 作为值、关联函数、vec<T>、切片、print/println）已落地）  
+**版本：** v0.24（v0 已冻结，M3 借用/span/trait 约束/代码生成（含捕获闭包、泛型函数/struct/enum/方法单态化、方法自带泛型、块状 match 分支、if 作为值、关联函数、vec<T>、切片、`Option` 方法、`?`、print/println）已落地）  
 **项目：** Liuxing Programming Language（流星）  
 **命令名：** `lx`  
 **源文件扩展名：** `.lx`  
@@ -31,6 +31,7 @@
 | v0.21 | 新增 §6.9 切片 `&v[lo..hi]` / `&[T]` 的 v0 代码生成（胖指针 `lx_slice_T`、范围/越界检查、下标、`len`/`is_empty`、`for`）；§5.2 切片借用纳入 push 冲突；§8.4 口径修正 |
 | v0.22 | 补全可变切片 `&mut [T]`：`&mut v[..]` 生成同一胖指针、`s[i]` 可写入、可作函数形参与返回；借用检查把可变切片借用挂到容器，切片存活期间直接改容器报 LX0217；索引读纳入 NLL 最后使用点 |
 | v0.23 | 新增切片方法 `fill`/`swap`（`&mut [T]`，`fill` 要求元素可复制）；补全 `vec::pop` 与内建 `Option<T>` 代码生成（`Option__T` 标签联合、`Some/None` 变体、`match` 可解构） |
+| v0.24 | 新增 `Option` 方法 `unwrap_or`/`unwrap_or_else`/`expect`/`is_some`/`is_none`；`?` 在返回 `Option` 的函数中落地（None 提前返回）；不提供裸 `unwrap`（LX0250） |
 
 ---
 
@@ -474,7 +475,7 @@ let h = fn(a: i32, b: i32): i32 { return a + b }
 10. **函数值实参**：把普通函数（如 `to_f64`）传给 `fn(T): U` 形参时，生成一个不带捕获的 thunk（`lx_fnwrapN(void*, …)`）再包成 `lx_closure`，避免直接强转函数指针导致调用约定不匹配。
 11. **关联函数**：`impl Point { fn new(x: i32, y: i32): Point { … } }` 用 `Point::new(1, 2)` 调用，生成 `static Point Point_new(...)`。`impl Pair<T>` 的关联函数先按实参推断目标类型（`Pair::new(1, 2)` → `Pair__i32`），再生成 `Pair__i32_new`；方法自己带泛型时继续在名字后追加 `__<U>`。关联函数没有 `self`，C 签名不含接收者。
 12. **右值接收者**：`r.swap().first()` 这类对临时值调用 `&self` 方法时，C 端不能用 `&expr` 取址，生成 `&((T[]){ expr })[0]`（C99 复合字面量数组）；左值仍用 `&expr`。
-13. **仍未覆盖**：`defer`、`?` 仍不支持；`vec::pop` 见 §6.8，切片见 §6.9。
+13. **仍未覆盖**：`defer`、`Result` 的 `?` 仍不支持；`Option` 的 `?` 见 §6.8，`vec::pop` 见 §6.8，切片见 §6.9。
 
 ## 6.8 `vec<T>` 的 v0 代码生成
 
@@ -495,6 +496,8 @@ static void lx_vec_i32_push(lx_vec_i32 *v, int32_t x);
 5. `v[i]` 生成 GNU 语句表达式：先 `check` 边界（越界 panic），再取 `&((T*)v->data)[i]`，整个表达式是左值，因此读和 `v[i] = x` 赋值共用同一条路径；下标只求值一次。
 6. `for x in v` 生成按索引的 C 循环，先把句柄拷到临时变量，再把元素拷出绑定 `v_x`。
 7. `pop` 需要 `&mut self`，清空后返回 `Option<T>`；运行时生成 `lx_vec_T_pop`：空时返回 `None`，否则 `len -= 1` 并把尾部元素写进 `Option__T` 的 `Some` 载荷。`Option<T>` 是预置泛型 enum（`Some(T)` / `None`），按 §6.7 的单态化规则生成 `Option__i32` 等 typedef，可直接 `match`。切片见 §6.9。
+8. **Option 方法**：`unwrap_or` 生成语句表达式，先求默认值再按 `tag` 取 `Some` 载荷；`unwrap_or_else` 只在 `None` 时创建并调用 `fn(): T` 闭包；`expect` 先保存消息，`None` 时打印 `panic: <消息>` 并 `exit(1)`；`is_some`/`is_none` 比较 `tag`。裸 `unwrap` 在语义层直接报 LX0250，不进入代码生成。
+9. **`?`**：操作数必须是 `Option<T>` 且外层函数返回 `Option<U>`（`T` 与 `U` 兼容）。生成语句表达式：把操作数拷到临时变量，`tag` 不是 `Some` 时直接 `return` 一个 `None` 的返回类型，否则产出 `Some` 载荷。`Result` 的 `?` 尚未落地。
 
 ## 6.9 切片的 v0 代码生成
 
@@ -714,6 +717,15 @@ match v.pop() {
 }
 ```
 
+| 方法 | 签名 | 说明 |
+|---|---|---|
+| `unwrap_or` | `fn(self, T): T` | 空时返回给定的默认值；默认值先求值 |
+| `unwrap_or_else` | `fn(self, fn(): T): T` | 空时调用闭包/函数生成默认值 |
+| `expect` | `fn(self, str): T` | 空时 panic，消息必须写明原因 |
+| `is_some` / `is_none` | `fn(&self): bool` | 只读判断，不移动 |
+
+**v0 不提供裸 `unwrap`**：直接调用报 LX0250，避免把“可能为空”隐式变成 panic 点；需要断言时用 `expect("原因")`。
+
 ## 11.1 `vec<T>`（v0 纳入）
 
 `vec<T>` 是 GC 管理的可增长数组，句柄为 Unique（只可移动）。
@@ -875,6 +887,6 @@ Source → Lexer → Parser → AST
 | LX0247 | 类型未实现 `Display`（不能 `print`/`println`） | §4.3 第 5 条 |
 | LX0248 | 保留（原计划用于 `Eq` 专用报错，实际复用 LX0244） | — |
 | LX0249 | 泛型约束不满足 / `impl` 里的 trait 未定义 | §4.3 v0 口径 |
-| LX0250 | 代码生成暂不支持该构造（捕获闭包/泛型/`vec`/切片等，M3.4 覆盖边界） | §18/M3.4 |
+| LX0250 | 代码生成不支持或明确拒绝的构造（`Option::unwrap`、非 Copy 的 `fill` 等） | §6.8/§18 |
 | LX0251 | 代码生成无法处理该语句或表达式（复杂模式、无法推断类型等） | §18/M3.4 |
 | LX0252 | 泛型 struct/enum 的实参无法从字段初值、变体载荷或期望类型推断 | §6.7/M3.6–M3.7 |

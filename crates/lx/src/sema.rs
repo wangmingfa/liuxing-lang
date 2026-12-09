@@ -1801,12 +1801,44 @@ impl Checker {
                 self.field_ty(&b, name)
             }
             ExprKind::Try(inner) => {
-                let t = self.expr_nc(inner, None);
+                let t = self.expr(inner, None);
                 match &t {
                     Ty::Named { name, args } if name == "Result" && args.len() == 2 => {
+                        if let Ty::Named { name: rn, args: ra } = &self.ret_ty {
+                            if rn != "Result" || ra.len() != 2 {
+                                self.err(
+                                    "LX0224",
+                                    format!("`?` 只能用于返回 Result 的函数，当前返回 {}", self.ret_ty.render()),
+                                );
+                            } else if !self.compatible(&args[0], &ra[0]) {
+                                self.err(
+                                    "LX0211",
+                                    format!("`?` 的成功值类型 {} 与返回类型 {} 不一致", args[0].render(), ra[0].render()),
+                                );
+                            }
+                        } else {
+                            self.err(
+                                "LX0224",
+                                format!("`?` 只能用于返回 Result 的函数，当前返回 {}", self.ret_ty.render()),
+                            );
+                        }
                         args[0].clone()
                     }
                     Ty::Named { name, args } if name == "Option" && args.len() == 1 => {
+                        match &self.ret_ty {
+                            Ty::Named { name: rn, args: ra } if rn == "Option" && ra.len() == 1 => {
+                                if !self.compatible(&args[0], &ra[0]) {
+                                    self.err(
+                                        "LX0211",
+                                        format!("`?` 的成功值类型 {} 与返回类型 {} 不一致", args[0].render(), ra[0].render()),
+                                    );
+                                }
+                            }
+                            other => self.err(
+                                "LX0224",
+                                format!("`?` 只能用于返回 Option 的函数，当前返回 {}", other.render()),
+                            ),
+                        }
                         args[0].clone()
                     }
                     Ty::Error => Ty::Error,
@@ -2360,6 +2392,82 @@ impl Checker {
     fn method_call(&mut self, base: &Expr, name: &str, args: &[Expr]) -> Ty {
         let recv = self.expr_nc(base, None);
         let deref = strip_ref(&recv);
+        if let Ty::Named { name: tyname, args: tyargs } = &deref {
+            if tyname == "Option" && tyargs.len() == 1 {
+                let elem = tyargs[0].clone();
+                match name {
+                    "unwrap_or" => {
+                        if args.len() != 1 {
+                            self.err("LX0210", "`unwrap_or` 需要 1 个参数");
+                        }
+                        if let Some((local, path)) = self.place_path(base) {
+                            self.access(local, path, AccessKind::Move);
+                        }
+                        if let Some(a) = args.first() {
+                            let at = self.expr(a, Some(&elem));
+                            self.eq_or_report(&at, &elem, "`unwrap_or` 的默认值类型不匹配");
+                        }
+                        return elem;
+                    }
+                    "unwrap_or_else" => {
+                        if args.len() != 1 {
+                            self.err("LX0210", "`unwrap_or_else` 需要 1 个参数");
+                        }
+                        if let Some((local, path)) = self.place_path(base) {
+                            self.access(local, path, AccessKind::Move);
+                        }
+                        if let Some(a) = args.first() {
+                            let want = Ty::Fn {
+                                is_mut: false,
+                                params: Vec::new(),
+                                ret: Box::new(elem.clone()),
+                            };
+                            let at = self.expr(a, Some(&want));
+                            if !self.compatible(&at, &want) {
+                                self.err(
+                                    "LX0211",
+                                    format!("`unwrap_or_else` 需要无参且返回 {} 的函数，实际是 {}", elem.render(), at.render()),
+                                );
+                            }
+                        }
+                        return elem;
+                    }
+                    "expect" => {
+                        if args.len() != 1 {
+                            self.err("LX0210", "`expect` 需要 1 个参数");
+                        }
+                        if let Some((local, path)) = self.place_path(base) {
+                            self.access(local, path, AccessKind::Move);
+                        }
+                        if let Some(a) = args.first() {
+                            let at = self.expr(a, Some(&Ty::Str));
+                            self.eq_or_report(&at, &Ty::Str, "`expect` 的消息必须是 str");
+                        }
+                        return elem;
+                    }
+                    "is_some" | "is_none" => {
+                        if !args.is_empty() {
+                            self.err("LX0210", format!("`{name}` 不接受参数"));
+                        }
+                        if let Some((local, path)) = self.place_path(base) {
+                            self.access(local, path, AccessKind::Read);
+                        }
+                        return Ty::Bool;
+                    }
+                    "unwrap" => {
+                        self.err(
+                            "LX0250",
+                            "v0 不提供裸 `unwrap`：请用 `unwrap_or`/`unwrap_or_else` 兜底，或用 `expect(\"原因\")` 显式断言",
+                        );
+                        for a in args {
+                            let _ = self.expr(a, None);
+                        }
+                        return elem;
+                    }
+                    _ => {}
+                }
+            }
+        }
         if let Ty::Slice(elem) = &deref {
             let e = (**elem).clone();
             match name {
@@ -3837,5 +3945,57 @@ fn main() {
 }
 "#;
         assert!(codes(src).contains(&"LX0250"), "{:?}", codes(src));
+    }
+
+    #[test]
+    fn option_fallbacks_and_question_are_ok() {
+        let src = r#"
+fn first_plus_one(v: &mut vec<i32>): Option<i32> {
+    let x = v.pop()?
+    Option::Some(x + 1)
+}
+fn main() {
+    let mut v: vec<i32> = vec::new()
+    v.push(1)
+    v.push(2)
+    let a = v.pop().unwrap_or(0)
+    let b = v.pop().unwrap_or_else(() => 42)
+    v.push(5)
+    let c = v.pop().expect("must have one")
+    println(a)
+    println(b)
+    println(c)
+    println(v.pop().is_some())
+    match first_plus_one(&mut v) {
+        Option::Some(x) => println(x),
+        Option::None => println(-1),
+    }
+}
+"#;
+        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
+    }
+
+    #[test]
+    fn bare_unwrap_is_rejected() {
+        let src = r#"
+fn main() {
+    let mut v: vec<i32> = vec::new()
+    v.push(1)
+    println(v.pop().unwrap())
+}
+"#;
+        assert!(codes(src).contains(&"LX0250"), "{:?}", codes(src));
+    }
+
+    #[test]
+    fn question_needs_option_return() {
+        let src = r#"
+fn main() {
+    let mut v: vec<i32> = vec::new()
+    let x = v.pop()?
+    println(x)
+}
+"#;
+        assert!(codes(src).contains(&"LX0224"), "{:?}", codes(src));
     }
 }

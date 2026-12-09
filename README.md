@@ -1,6 +1,6 @@
 # Liuxing（流星）· `lx`
 
-一门系统级编程语言。设计文档 `DESIGN.md`（v0.3），核心语言规范 `SPEC-CORE.md`（v0.23 冻结，§17 为诊断码表）。
+一门系统级编程语言。设计文档 `DESIGN.md`（v0.3），核心语言规范 `SPEC-CORE.md`（v0.24 冻结，§17 为诊断码表）。
 
 ## 当前进度
 
@@ -13,10 +13,10 @@
 | 借用检查（NLL 近似、字段级部分移动） | ✅ M3.1：借用区间判定 + 冲突配对（LX0216/LX0217） |
 | AST 子表达式 span（`Expr { kind, span }`） | ✅ M3.2 |
 | trait 约束校验（Display/Eq + 泛型 bound） | ✅ M3.3 |
-| 代码生成 `codegen.rs`（AST → C99） | ✅ M3.4：标量、struct、enum + `match`、方法、数组、闭包（含捕获）；M3.5：泛型单态化、trait impl 方法体、`print` 走 Display；M3.6：泛型 struct；M3.7：泛型 enum + `match`；M3.8：泛型方法；M3.9：方法自带泛型 `U` + 块状 `match` 分支；M3.10：`if` 作为值、关联函数 `Type::func`；M3.11：`vec<T>`（new/push/len/is_empty/clear/下标/for）；M3.12：切片 `&v[lo..hi]` / `&[T]`（范围/下标/len/is_empty/for、push 冲突检查）；M3.13：可变切片 `&mut [T]`（写入/形参/返回、容器写冲突检查）；M3.14：切片方法 `fill`/`swap`、`vec::pop` + 内建 `Option<T>` |
+| 代码生成 `codegen.rs`（AST → C99） | ✅ M3.4：标量、struct、enum + `match`、方法、数组、闭包（含捕获）；M3.5：泛型单态化、trait impl 方法体、`print` 走 Display；M3.6：泛型 struct；M3.7：泛型 enum + `match`；M3.8：泛型方法；M3.9：方法自带泛型 `U` + 块状 `match` 分支；M3.10：`if` 作为值、关联函数 `Type::func`；M3.11：`vec<T>`（new/push/len/is_empty/clear/下标/for）；M3.12：切片 `&v[lo..hi]` / `&[T]`（范围/下标/len/is_empty/for、push 冲突检查）；M3.13：可变切片 `&mut [T]`（写入/形参/返回、容器写冲突检查）；M3.14：切片方法 `fill`/`swap`、`vec::pop` + 内建 `Option<T>`；M3.15：`Option` 的 `unwrap_or`/`unwrap_or_else`/`expect`/`is_some`/`is_none` 与 `?` 传播（不做裸 `unwrap`） |
 | CLI `main.rs` | ✅ `lx check` / `lx build` / `lx run` |
 
-测试：`cargo test` 共 72 个（5 词法 + 23 代码生成 + 44 语义，含 NLL、字段级部分移动、span 精度、trait 约束、`self` 字段写入、`print`/`println`/`len` 只读实参与闭包环境）。
+测试：`cargo test` 共 76 个（5 词法 + 24 代码生成 + 47 语义，含 NLL、字段级部分移动、span 精度、trait 约束、`self` 字段写入、`print`/`println`/`len` 只读实参与闭包环境）。
 
 ## 构建与运行
 
@@ -104,12 +104,13 @@ examples/
   generic_methods.lx  `impl Pair<T>` / `impl Maybe<T>`、`fn map<U>`（含闭包实参）、块状 `match` 分支、右值接收者（可 `lx run`）
   if_expr.lx          `if` 作为值（含 `else if` 链、块内 `let`）、`Point::new` / `Pair::new` 关联函数（可 `lx run`）
   vecs.lx             `vec<T>`：new/push/pop/下标赋值/len/for，含 `Option` 解构、`vec<Point>` 与 `vec<f64>`（可 `lx run`）
+  option.lx           `Option`：unwrap_or / unwrap_or_else / expect / is_some / is_none、`?` 提前返回（可 `lx run`）
   slices.lx           切片：`&a[1..4]` / `&a[..]` / `&a[..=2]` / `&v[1..]`、`&[T]` 与 `&mut [T]` 形参、`s[i]` 读写、`len`/`is_empty`、`fill`/`swap`（可 `lx run`）
   print_lines.lx      `print` 不换行 / `println` 末尾换行 / 无参 `println()`（可 `lx run`）
 env.sh                非交互 shell 的工具链路径
 ```
 
-## 代码生成覆盖范围（M3.4–M3.12）
+## 代码生成覆盖范围（M3.4–M3.15）
 
 直接把 AST 降成 C99，不经过 MIR，够跑通标量与记录程序：
 
@@ -122,7 +123,7 @@ env.sh                非交互 shell 的工具链路径
 - **引用**：`&x` 生成 `&v_x`，`*r` 生成 `(*r)`，`a.x` 经引用自动用 `->`。
 - **数组**：字面量生成复合字面量 `((T[n]){…})`，`a[i]` 直接下标，`len(a)` 折叠成常量 `n`（因为数组定长）。
 - **切片**：`{ void *data, int64_t len }` 胖指针 `lx_slice_T`；`&a[lo..hi]` / `&v[..]` / `&a[..=n]` 生成 `lx_slice_T_range` 并做区间检查；`s[i]` 带越界检查、可作左值读写；`&mut [T]` 形参/返回共用同一表示；`s.len()`/`s.is_empty()`；`&mut [T]` 另有 `fill`/`swap`；`for x in s`。`&slice`/`&mut slice` 是恒等操作，不再取地址。
-- **Option / pop**：预置 `enum Option<T> { Some(T), None }` 按泛型 enum 单态化成 `Option__i32` 等；`v.pop()` 生成 `lx_vec_T_pop`，空时 `None`，否则取尾部元素装进 `Some`，可直接 `match`。
+- **Option / pop**：预置 `enum Option<T> { Some(T), None }` 按泛型 enum 单态化成 `Option__i32` 等；`v.pop()` 生成 `lx_vec_T_pop`，空时 `None`，否则取尾部元素装进 `Some`，可直接 `match`。`unwrap_or`/`unwrap_or_else`/`expect`/`is_some`/`is_none` 与 `?` 已落地；裸 `unwrap` 报 LX0250。
 - **语句**：`let`（简单名字绑定）、赋值与复合赋值、`return`、`while`、`loop`、`for i in a..b`、`if`/`else if`/`else`、`break`/`continue`。
 - **内建**：`print`（不换行）、`println`（末尾换行），格式符 `%d`/`%lld`/`%g`/`%s`/`%c`，`bool` 打 `true`/`false`；另有 `panic`、`assert`、`len`。
 - **布局约定**：lx 局部变量在 C 里叫 `v_<名字>`，函数叫 `lx_<名字>`；`fn main` 被包装进真正的 `int main(void)`。
