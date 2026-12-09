@@ -7,7 +7,7 @@ fn id<T>(v: T): T {
 }
 
 fn show<T: Display>(v: T) {
-    print(v)
+    println(v)
 }
 
 fn main() {
@@ -15,6 +15,6 @@ fn main() {
     show(id(2.5))
     show(id("lx"))
     let p = id(Point { x: 1.5 })
-    print(p.x)
+    println(p.x)
     show(id(true))
 }

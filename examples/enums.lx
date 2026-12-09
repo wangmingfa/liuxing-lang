@@ -27,7 +27,7 @@ impl Shape {
 
 fn main() {
     let c = Shape::Circle(Point { x: 0.0, y: 0.0 }, 2.0)
-    print(c.area())
+    println(c.area())
 
     let shapes = [
         Shape::Circle(Point { x: 0.0, y: 0.0 }, 1.0),
@@ -41,5 +41,5 @@ fn main() {
         total += shapes[i].area()
         i += 1
     }
-    print(total)
+    println(total)
 }

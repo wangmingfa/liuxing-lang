@@ -37,9 +37,9 @@ fn main() {
     }
 
     for _ in 0..2 {
-        print("shape")
+        println("shape")
     }
 
     let squared = (x: f64) => x * x
-    print("done")
+    println("done")
 }

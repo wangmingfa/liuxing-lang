@@ -4,6 +4,6 @@ fn add(a: i32, b: i32): i32 {
 
 fn main() {
     let greet = "Hello, Liuxing"
-    print(greet)
-    print(add(1, 2))
+    println(greet)
+    println(add(1, 2))
 }

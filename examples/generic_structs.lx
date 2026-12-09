@@ -8,15 +8,15 @@ fn mkpair<T>(x: T, y: T): Pair<T> {
 
 fn main() {
     let p: Pair<i32> = Pair { a: 1, b: 2 }
-    print(p.a)
-    print(p.b)
+    println(p.a)
+    println(p.b)
 
     let q = mkpair(2.5, 3.5)
-    print(q.b)
+    println(q.b)
 
     let nested: Pair<Pair<i32>> = Pair {
         a: Pair { a: 1, b: 2 },
         b: Pair { a: 3, b: 4 },
     }
-    print(nested.b.a)
+    println(nested.b.a)
 }

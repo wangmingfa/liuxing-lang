@@ -1578,7 +1578,7 @@ impl Codegen {
                         return out;
                     }
                     match n.as_str() {
-                        "print" | "assert" => Some(CTy::Unit),
+                        "print" | "println" | "assert" => Some(CTy::Unit),
                         "panic" => Some(CTy::Unit),
                         "len" => Some(CTy::I64),
                         _ => self.fns.get(n).map(|f| f.ret.clone()),
@@ -2402,7 +2402,8 @@ impl Codegen {
             }
         };
         match name.as_str() {
-            "print" => (self.print_call(args), Some(CTy::Unit)),
+            "print" => (self.print_call(args, false), Some(CTy::Unit)),
+            "println" => (self.print_call(args, true), Some(CTy::Unit)),
             "panic" => {
                 let (x, _) = match args.first() {
                     Some(a) => self.expr(a),
@@ -2484,7 +2485,7 @@ impl Codegen {
         }
     }
 
-    fn print_call(&mut self, args: &[Expr]) -> String {
+    fn print_call(&mut self, args: &[Expr], newline: bool) -> String {
         let mut fmt = String::new();
         let mut vals: Vec<(String, CTy)> = Vec::new();
         for a in args {
@@ -2500,8 +2501,10 @@ impl Codegen {
                     fmt.push_str("%s");
                     let arg = if matches!(sig.self_kind, SelfKind::Value) {
                         x.clone()
-                    } else {
+                    } else if is_place_expr(a) {
                         format!("&{x}")
+                    } else {
+                        format!("&(({n}[]){{ {x} }})[0]")
                     };
                     vals.push((format!("{n}_to_string({arg})"), CTy::Str));
                     continue;
@@ -2518,7 +2521,7 @@ impl Codegen {
                 _ => {
                     self.err(
                         "LX0251",
-                        "`print` 暂不支持该类型（自定义类型需要 `impl Display` 提供 `to_string`）",
+                        "`print`/`println` 暂不支持该类型（自定义类型需要 `impl Display` 提供 `to_string`）",
                         Span::default(),
                     );
                     ""
@@ -2526,7 +2529,7 @@ impl Codegen {
             });
             vals.push((x, t));
         }
-        if !args.is_empty() {
+        if newline {
             fmt.push_str("\\n");
         }
         let mut s = format!("printf(\"{fmt}\"");
@@ -2639,11 +2642,13 @@ mod tests {
              fn main() {\n\
                  let x = 2\n\
                  print(add(x, 3))\n\
+                 println(add(x, 4))\n\
              }",
         );
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(c.contains("static int32_t lx_add"));
-        assert!(c.contains("printf(\"%d\\n\""));
+        assert!(c.contains("printf(\"%d\""), "print 不应带换行");
+        assert!(c.contains("printf(\"%d\\n\""), "println 应带换行");
         assert!(c.contains("int main(void)"));
     }
 

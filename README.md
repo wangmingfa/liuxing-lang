@@ -16,7 +16,7 @@
 | 代码生成 `codegen.rs`（AST → C99） | ✅ M3.4：标量、struct、enum + `match`、方法、数组、闭包（含捕获）；M3.5：泛型单态化、trait impl 方法体、`print` 走 Display；M3.6：泛型 struct；M3.7：泛型 enum + `match`；M3.8：泛型方法 |
 | CLI `main.rs` | ✅ `lx check` / `lx build` / `lx run` |
 
-测试：`cargo test` 共 46 个（5 词法 + 12 代码生成 + 29 语义，含 NLL、字段级部分移动、span 精度、trait 约束、`self` 字段写入、`print`/`len` 只读实参与闭包环境）。
+测试：`cargo test` 共 47 个（5 词法 + 12 代码生成 + 30 语义，含 NLL、字段级部分移动、span 精度、trait 约束、`self` 字段写入、`print`/`println`/`len` 只读实参与闭包环境）。
 
 ## 构建与运行
 
@@ -89,7 +89,7 @@ crates/lx/
   src/codegen.rs      AST → C99（M3.4 + M3.5 单态化）
   src/diagnostics.rs  错误渲染
 examples/
-  hello.lx            函数、let、print（可 `lx run`）
+  hello.lx            函数、let、println（可 `lx run`）
   scalars.lx          整数/浮点/bool、while、loop、if、递归调用（可 `lx run`）
   records.lx          struct、`impl` 方法、`&T` 参数、数组、下标、`for-range`（可 `lx run`）
   enums.lx            enum 三种变体形态 + `match` 面积计算 + enum 数组（可 `lx run`）
@@ -102,6 +102,7 @@ examples/
   generic_structs.lx  `Pair<T>` 字段推断/期望类型/嵌套实例/泛型函数返回（可 `lx run`）
   generic_enums.lx    `Maybe<T>` 载荷推断/`match` 分支/`Maybe__i32`/`__f64`/`__s`（可 `lx run`）
   generic_methods.lx  `impl Pair<T>` / `impl Maybe<T>`、按接收者实参单态化、右值接收者（可 `lx run`）
+  print_lines.lx      `print` 不换行 / `println` 末尾换行 / 无参 `println()`（可 `lx run`）
 env.sh                非交互 shell 的工具链路径
 ```
 
@@ -118,7 +119,7 @@ env.sh                非交互 shell 的工具链路径
 - **引用**：`&x` 生成 `&v_x`，`*r` 生成 `(*r)`，`a.x` 经引用自动用 `->`。
 - **数组**：字面量生成复合字面量 `((T[n]){…})`，`a[i]` 直接下标，`len(a)` 折叠成常量 `n`（因为数组定长）。
 - **语句**：`let`（简单名字绑定）、赋值与复合赋值、`return`、`while`、`loop`、`for i in a..b`、`if`/`else if`/`else`、`break`/`continue`。
-- **内建**：`print`（`%d`/`%lld`/`%g`/`%s`/`%c`，`bool` 打 `true`/`false`，自动换行）、`panic`、`assert`、`len`。
+- **内建**：`print`（不换行）、`println`（末尾换行），格式符 `%d`/`%lld`/`%g`/`%s`/`%c`，`bool` 打 `true`/`false`；另有 `panic`、`assert`、`len`。
 - **布局约定**：lx 局部变量在 C 里叫 `v_<名字>`，函数叫 `lx_<名字>`；`fn main` 被包装进真正的 `int main(void)`。
 - 超出范围的构造报 `LX0250`/`LX0251` 并拒绝生成，而不是产出错误的 C 代码。
 
@@ -150,7 +151,7 @@ env.sh                非交互 shell 的工具链路径
 12. **`match` 用语句表达式实现**：依赖 Clang/GCC 的 `__extension__ ({ … })`，不是标准 C99；MSVC 或 `-pedantic-errors` 会拒绝。后续想彻底标准化就要引入 MIR 或临时变量提升。
 9. **代码生成没有类型转换表**：只在 i64→i32、f64→整数等收窄处加 C 强转，其余靠 C 隐式提升；浮点 `%` 会被 C 拒绝。
 10. **运行时空缺**：无 GC、无闭包环境、无字符串/vec 运行时；DESIGN §13–§20 的内容尚未实现。
-11. **`print`/`len` 只读实参（v0 新口径，见 SPEC §11）**：`print(a)`、`len(a)` 不移动 `a`；但函数调用传 Move 类型仍按值移动。
+11. **`print`/`println`/`len` 只读实参（v0 口径，见 SPEC §11）**：三者都不移动实参；但函数调用传 Move 类型仍按值移动。
 
 ## 语法要点（与实现一致）
 

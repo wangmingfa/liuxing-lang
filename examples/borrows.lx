@@ -11,11 +11,11 @@ fn main() {
     let mut p = P { a: Inner { v: 1 }, b: Inner { v: 2 } }
     let a = p.a            // 只移出 p.a，p.b 仍可用
     bump(&mut p.b)         // 对 p.b 的可变借用，语句结束即失效
-    print(a.v + p.b.v)
+    println(a.v + p.b.v)
 
     let mut x = 1
     let r = &mut x
     *r = 2
     x = 3                  // r 最后一次使用已过，此时改写合法
-    print(x)
+    println(x)
 }

@@ -13,11 +13,11 @@ fn make_adder(base: i32): fn(i32): i32 {
 
 fn main() {
     let mut c = create_counter(10)
-    print(c())
-    print(c())
-    print(c())
+    println(c())
+    println(c())
+    println(c())
 
     let add5 = make_adder(5)
-    print(add5(1))
-    print(add5(2))
+    println(add5(1))
+    println(add5(2))
 }

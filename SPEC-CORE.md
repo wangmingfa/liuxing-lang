@@ -1,6 +1,6 @@
 # Liuxing 核心语言规范：语法与类型系统
 
-**版本：** v0.16（v0 已冻结，M3 借用/span/trait 约束/代码生成（含捕获闭包、泛型函数/struct/enum/方法单态化）已落地）  
+**版本：** v0.17（v0 已冻结，M3 借用/span/trait 约束/代码生成（含捕获闭包、泛型函数/struct/enum/方法单态化、print/println）已落地）  
 **项目：** Liuxing Programming Language（流星）  
 **命令名：** `lx`  
 **源文件扩展名：** `.lx`  
@@ -24,6 +24,7 @@
 | v0.14 | §6.7 增补泛型 struct 单态化（字段/期望类型推断、`Pair__i32` 命名、嵌套实例）；§17 增 LX0252 |
 | v0.15 | §6.7 增补泛型 enum 单态化（载荷推断/期望类型、`Maybe__i32` 命名、`match` 分支字段替换）；LX0252 覆盖 enum |
 | v0.16 | §6.7 增补泛型方法单态化（`impl Pair<T>`、按接收者实参生成 `Pair__i32_method`、右值接收者取址） |
+| v0.17 | §11 `print` 不再自动换行，新增 `println`（末尾换行）；两者都要求 `Display`、只读实参 |
 
 ---
 
@@ -459,7 +460,7 @@ let h = fn(a: i32, b: i32): i32 { return a + b }
 3. **只生成一次**：同一定义 + 同一类型组合只特化一次；泛型函数内部再调用泛型函数时按当时的替换环境继续推断，递归调用命中已实例化名字，不会无限展开。
 4. **约束不重复检查**：`T: Display` 之类的 bound 在语义阶段（M3.3）已校验；代码生成信任该结论，只负责把 `T` 换成具体 C 类型。
 5. **名字修饰**：`i32`/`i64`/`f64`/`b`/`c`/`s`/`u` 分别对应标量；`Named` 为 `T<类型名>`；不可变引用 `cr…`、可变引用 `mr…`；定长数组 `a<N>_<elem>`；闭包 `fn`。非字母数字字符替换为 `_`。
-6. **`print` 与自定义类型**：`print(x)` 在 `x` 是 struct 时查找 `Type_to_string`（来自 `impl Display`，`self`/`&self` 均可），生成 `printf("%s", Type_to_string(...))`；没有该方法仍报 LX0251。trait impl 的方法体与固有方法一样会被生成。
+6. **`print`/`println` 与自定义类型**：两者在 `x` 是 struct 时查找 `Type_to_string`（来自 `impl Display`，`self`/`&self` 均可），生成 `printf("%s", Type_to_string(...))`；没有该方法仍报 LX0251。trait impl 的方法体与固有方法一样会被生成。
 7. **泛型 struct**：`struct Pair<T> { a: T, b: T }` 在首次出现某个实参组合时生成独立 typedef，命名规则同函数（`Pair__i32`、`Pair__TPair__i32`），支持嵌套实例与泛型函数返回 `Pair<T>`。字段实参的推断来源有两处：字段初值的类型，以及上下文期望类型（如 `let p: Pair<i32> = Pair { … }`）；两处都没有就报 LX0252。
 8. **泛型 enum**：`enum Maybe<T> { None, Some(T) }` 首次出现实参组合时生成独立 typedef（`Maybe__i32`、`Maybe__f64`、`Maybe__s`）。实参推断来源有两处：变体载荷的类型（`Maybe::Some(3)` → `Maybe<i32>`），以及上下文期望类型（`let m: Maybe<i32> = Maybe::None`）；两处都没有就报 LX0252。`match` 绑定的载荷字段按 `substitute` 后的类型生成。
 9. **泛型方法**：`impl Pair<T> { fn first(&self): T { … } }` 里的 `T` 来自目标类型实参。方法在首次以某个具体接收者类型调用时实例化，C 名为 `<具体类型>_<方法>`（`Pair__i32_first`）；签名里的 `T`、`Pair<T>` 返回类型都按接收者实参替换。
@@ -630,12 +631,13 @@ match shape {
 
 | 名称 | 类型 | 说明 |
 |---|---|---|
-| `print` | `fn(T) where T: Display` | 输出一行 |
+| `print` | `fn(T) where T: Display` | 输出，**不换行**；多个实参按顺序拼接，不加分隔 |
+| `println` | `fn(T) where T: Display` | 输出并在末尾加一个换行；无参 `println()` 只输出换行 |
 | `panic` | `fn(str): !` | 终止进程，打印信息 |
 | `assert` | `fn(bool, str)` | 条件不成立时 panic |
 | `len` | 方法 `.len(): usize` | 数组、切片、`vec`、`str` |
 
-**v0 口径：** `len` 另有自由函数形式 `len(x)`（等价于只读取长度）；`print` 与 `len` 都以**只读**方式使用实参，不移动、不消耗——`print(a)`、`len(a)` 之后 `a` 仍然可用。这使 `len(arr)` 可以放在循环条件里。
+**v0 口径：** `len` 另有自由函数形式 `len(x)`（等价于只读取长度）；`print`、`println` 与 `len` 都以**只读**方式使用实参，不移动、不消耗——`print(a)`、`println(a)`、`len(a)` 之后 `a` 仍然可用。这使 `len(arr)` 可以放在循环条件里。
 
 预置类型：`Option<T>`（`Some`/`None`）、`Result<T, E>`（`Ok`/`Err`）、`Range<T>`、`str`、`vec<T>`。`Option`/`Result` 由编译器预置，用户可自行定义同名类型但会遮蔽。
 
@@ -795,7 +797,7 @@ Source → Lexer → Parser → AST
 | LX0244 | 该类型不是 Copy/Share，不能直接比较 | §4.4 |
 | LX0245 | 调用了非函数类型 | §4.2 |
 | LX0246 | 该类型上不能调用方法 | §4.3 |
-| LX0247 | 类型未实现 `Display`（不能 `print`） | §4.3 第 5 条 |
+| LX0247 | 类型未实现 `Display`（不能 `print`/`println`） | §4.3 第 5 条 |
 | LX0248 | 保留（原计划用于 `Eq` 专用报错，实际复用 LX0244） | — |
 | LX0249 | 泛型约束不满足 / `impl` 里的 trait 未定义 | §4.3 v0 口径 |
 | LX0250 | 代码生成暂不支持该构造（捕获闭包/泛型/`vec`/切片等，M3.4 覆盖边界） | §18/M3.4 |

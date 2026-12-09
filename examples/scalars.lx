@@ -27,12 +27,12 @@ fn max(a: i32, b: i32): i32 {
 }
 
 fn main() {
-    print(fib(10))
-    print(sign(-2.5))
-    print(max(3, 7))
+    println(fib(10))
+    println(sign(-2.5))
+    println(max(3, 7))
 
     let flag = 1 < 2
-    print(flag)
+    println(flag)
 
     let mut n = 0
     loop {
@@ -41,5 +41,5 @@ fn main() {
             break
         }
     }
-    print(n)
+    println(n)
 }

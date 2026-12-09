@@ -19,13 +19,13 @@ impl Measurable for Circle {
 }
 
 fn show<T: Display>(v: T) {
-    print(v)
+    println(v)
 }
 
 fn main() {
     let c = Circle { r: 2.5 }
-    print(c.measure())
-    print(c)
+    println(c.measure())
+    println(c)
     show(7)
     show("ok")
 }

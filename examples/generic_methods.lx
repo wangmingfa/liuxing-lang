@@ -34,18 +34,18 @@ impl Maybe<T> {
 
 fn main() {
     let p = Pair { a: 1, b: 2 }
-    print(p.first())
+    println(p.first())
     let q = p.swap()
-    print(q.first())
+    println(q.first())
 
     let r = Pair { a: 1.5, b: 2.5 }
-    print(r.swap().first())
+    println(r.swap().first())
 
     let m = Maybe::Some("lx")
-    print(m.is_some())
-    print(m.unwrap_or("none"))
+    println(m.is_some())
+    println(m.unwrap_or("none"))
 
     let n: Maybe<i32> = Maybe::None
-    print(n.is_some())
-    print(n.unwrap_or(-1))
+    println(n.is_some())
+    println(n.unwrap_or(-1))
 }

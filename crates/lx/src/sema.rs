@@ -1927,7 +1927,7 @@ impl Checker {
             }
             // 内建
             match name.as_str() {
-                "print" => {
+                "print" | "println" => {
                     return Ty::Fn {
                         is_mut: false,
                         params: vec![Ty::Param("T".into())],
@@ -2169,7 +2169,7 @@ impl Checker {
         match callee_ty {
             Ty::Fn { is_mut, params, ret } => {
                 let is_builtin = match callee_name.as_deref() {
-                    Some("print") | Some("len") => true,
+                    Some("print") | Some("println") | Some("len") => true,
                     None => true,
                     _ => false,
                 };
@@ -2177,13 +2177,14 @@ impl Checker {
                     // 内建 print/len：参数个数任意；二者都只读实参，不移动
                     for a in args {
                         let at = self.expr_nc(a, None);
-                        if callee_name.as_deref() == Some("print")
+                        if matches!(callee_name.as_deref(), Some("print") | Some("println"))
                             && !at.is_error()
                             && !self.satisfies(&at, "Display")
                         {
+                            let fname = callee_name.as_deref().unwrap_or("print");
                             self.err(
                                 "LX0247",
-                                format!("{} 没有实现 Display，不能 `print`", at.render()),
+                                format!("{} 没有实现 Display，不能 `{fname}`", at.render()),
                             );
                         }
                     }
@@ -3261,14 +3262,26 @@ mod tests {
     }
 
     #[test]
+    fn println_requires_display() {
+        let c = codes(
+            "struct P { x: i32 }\n\
+             fn main() {\n\
+                 let p = P { x: 1 }\n\
+                 println(p)\n\
+             }",
+        );
+        assert_eq!(c, vec!["LX0247"], "实际：{c:?}");
+    }
+
+    #[test]
     fn print_and_len_do_not_move() {
         let c = codes(
             "struct P { x: f64 }\n\
              fn main() {\n\
                  let a = [P { x: 1.0 }, P { x: 2.0 }]\n\
-                 print(len(a))\n\
-                 print(len(a))\n\
-                 print(a[0].x)\n\
+                 println(len(a))\n\
+                 println(len(a))\n\
+                 println(a[0].x)\n\
              }",
         );
         assert!(c.is_empty(), "实际：{c:?}");

@@ -12,16 +12,16 @@ fn unwrap_or<T>(m: Maybe<T>, fallback: T): T {
 
 fn describe<T: Display>(m: Maybe<T>) {
     match m {
-        Maybe::Some(x) => print(x),
-        Maybe::None => print("none"),
+        Maybe::Some(x) => println(x),
+        Maybe::None => println("none"),
     }
 }
 
 fn main() {
     let a = Maybe::Some(7)
     let b: Maybe<i32> = Maybe::None
-    print(unwrap_or(a, 0))
-    print(unwrap_or(b, -1))
+    println(unwrap_or(a, 0))
+    println(unwrap_or(b, -1))
     describe(Maybe::Some(2.5))
     describe(Maybe::Some("lx"))
     let n: Maybe<i32> = Maybe::None
