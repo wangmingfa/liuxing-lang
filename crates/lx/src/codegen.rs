@@ -1472,6 +1472,53 @@ impl Codegen {
         }
     }
 
+    /// 若变量被内层闭包捕获，就在当前位置分配堆单元并登记映射；
+    /// 返回 true 表示已经生成声明，调用方不要再生成普通 `v_name`。
+    fn bind_captured(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        name: &str,
+        t: &CTy,
+        init: &str,
+    ) -> bool {
+        if !self.captured_now.contains(name) {
+            return false;
+        }
+        self.cell_id += 1;
+        let cell = format!("_cell_{}_{}", name, self.cell_id);
+        let decl = self.cell_decl(t, &cell);
+        let _ = writeln!(out, "{indent}{decl} = malloc(sizeof(*{cell}));");
+        match t {
+            CTy::Array(..) => {
+                let _ = writeln!(out, "{indent}memcpy(*{cell}, {init}, sizeof(*{cell}));");
+            }
+            _ => {
+                let _ = writeln!(out, "{indent}*{cell} = {init};");
+            }
+        }
+        self.var_expr.insert(name.to_string(), format!("(*{cell})"));
+        self.var_cell.insert(name.to_string(), cell);
+        true
+    }
+
+    fn collect_pat_names(pat: &Pat, out: &mut Vec<String>) {
+        match pat {
+            Pat::Binding(n) => out.push(n.clone()),
+            Pat::Tuple(ps) | Pat::Or(ps) => {
+                for p in ps {
+                    Self::collect_pat_names(p, out);
+                }
+            }
+            Pat::Variant { fields: Some(ps), .. } => {
+                for p in ps {
+                    Self::collect_pat_names(p, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn bind_param(&mut self, s: &mut String, t: &CTy, name: &str, arg: &str) {
         match t {
             CTy::Closure { .. } => {
@@ -1777,22 +1824,29 @@ impl Codegen {
                             tmp,
                             idx
                         );
+                        let saved_env = self.env.clone();
+                        let saved_var_expr = self.var_expr.clone();
+                        let saved_var_cell = self.var_cell.clone();
                         if matches!(pat, Pat::Binding(_)) {
                             self.env.insert(name.clone(), elem.clone());
-                            let _ = writeln!(
-                                s,
-                                "    {} v_{} = (({} *){}.data)[{}];",
-                                elem.c(),
-                                name,
+                            let init = format!(
+                                "(({} *){}.data)[{}]",
                                 elem.c(),
                                 tmp,
                                 idx
                             );
+                            let indent = format!("{}    ", self.indent());
+                            if !self.bind_captured(&mut s, &indent, &name, &elem, &init) {
+                                let _ = writeln!(s, "{}{} v_{} = {};", indent, elem.c(), name, init);
+                            }
                         }
                         self.depth += 1;
                         s.push_str(&self.gen_loop_body(body));
                         self.depth -= 1;
                         let _ = writeln!(s, "{}}}", self.indent());
+                        self.env = saved_env;
+                        self.var_expr = saved_var_expr;
+                        self.var_cell = saved_var_cell;
                         return s;
                     }
                     if let Some(CTy::Vec(elem)) = bt {
@@ -1827,22 +1881,29 @@ impl Codegen {
                             tmp,
                             idx
                         );
+                        let saved_env = self.env.clone();
+                        let saved_var_expr = self.var_expr.clone();
+                        let saved_var_cell = self.var_cell.clone();
                         if matches!(pat, Pat::Binding(_)) {
                             self.env.insert(name.clone(), elem.clone());
-                            let _ = writeln!(
-                                s,
-                                "    {} v_{} = (({} *){}.data)[{}];",
-                                elem.c(),
-                                name,
+                            let init = format!(
+                                "(({} *){}.data)[{}]",
                                 elem.c(),
                                 tmp,
                                 idx
                             );
+                            let indent = format!("{}    ", self.indent());
+                            if !self.bind_captured(&mut s, &indent, &name, &elem, &init) {
+                                let _ = writeln!(s, "{}{} v_{} = {};", indent, elem.c(), name, init);
+                            }
                         }
                         self.depth += 1;
                         s.push_str(&self.gen_loop_body(body));
                         self.depth -= 1;
                         let _ = writeln!(s, "{}}}", self.indent());
+                        self.env = saved_env;
+                        self.var_expr = saved_var_expr;
+                        self.var_cell = saved_var_cell;
                         return s;
                     }
                 }
@@ -1869,25 +1930,42 @@ impl Codegen {
                 let (h, ht) = self.expr(hi);
                 let it = lt.filter(|t| t.is_num()).unwrap_or(CTy::I32);
                 let cmp = if *inclusive { "<=" } else { "<" };
+                let saved_env = self.env.clone();
+                let saved_var_expr = self.var_expr.clone();
+                let saved_var_cell = self.var_cell.clone();
                 if matches!(pat, Pat::Binding(_)) {
                     self.env.insert(name.clone(), it.clone());
                 }
+                let captured = matches!(pat, Pat::Binding(_)) && self.captured_now.contains(&name);
+                let loop_var = if captured {
+                    self.block_id += 1;
+                    format!("__idx{}", self.block_id)
+                } else {
+                    format!("v_{}", name)
+                };
                 let _ = writeln!(
                     s,
-                    "{}for ({} v_{} = {}; v_{} {} {}; v_{} += 1) {{",
+                    "{}for ({} {} = {}; {} {} {}; {} += 1) {{",
                     self.indent(),
                     it.c(),
-                    name,
+                    loop_var,
                     l,
-                    name,
+                    loop_var,
                     cmp,
                     coerce(&ht, &it, h),
-                    name
+                    loop_var
                 );
+                if captured {
+                    let indent = format!("{}    ", self.indent());
+                    self.bind_captured(&mut s, &indent, &name, &it, &loop_var);
+                }
                 self.depth += 1;
                 s.push_str(&self.gen_loop_body(body));
                 self.depth -= 1;
                 let _ = writeln!(s, "{}}}", self.indent());
+                self.env = saved_env;
+                self.var_expr = saved_var_expr;
+                self.var_cell = saved_var_cell;
             }
             StmtKind::Break => {
                 let base = self.loop_defers.last().copied().unwrap_or(0);
@@ -2441,7 +2519,16 @@ impl Codegen {
             ExprKind::Match { scrutinee, arms } => {
                 self.free_vars(scrutinee, bound, out);
                 for a in arms {
+                    let saved = bound.clone();
+                    let mut names = Vec::new();
+                    Self::collect_pat_names(&a.pat, &mut names);
+                    for n in names {
+                        if !bound.iter().any(|b| b == &n) {
+                            bound.push(n);
+                        }
+                    }
                     self.free_vars(&a.body, bound, out);
+                    *bound = saved;
                 }
             }
             ExprKind::Block(b) => self.free_vars_block(b, bound, out),
@@ -2462,8 +2549,12 @@ impl Codegen {
             match &st.kind {
                 StmtKind::Let { pat, init, .. } => {
                     self.free_vars(init, bound, out);
-                    if let Pat::Binding(n) = pat {
-                        bound.push(n.clone());
+                    let mut names = Vec::new();
+                    Self::collect_pat_names(pat, &mut names);
+                    for n in names {
+                        if !bound.iter().any(|b| b == &n) {
+                            bound.push(n);
+                        }
                     }
                 }
                 StmtKind::Assign { place, value, .. } => {
@@ -2478,8 +2569,12 @@ impl Codegen {
                 StmtKind::Loop(body) => self.free_vars_block(body, bound, out),
                 StmtKind::For { pat, iter, body } => {
                     self.free_vars(iter, bound, out);
-                    if let Pat::Binding(n) = pat {
-                        bound.push(n.clone());
+                    let mut names = Vec::new();
+                    Self::collect_pat_names(pat, &mut names);
+                    for n in names {
+                        if !bound.iter().any(|b| b == &n) {
+                            bound.push(n);
+                        }
                     }
                     self.free_vars_block(body, bound, out);
                 }
@@ -2507,9 +2602,7 @@ impl Codegen {
         for st in &b.stmts {
             match &st.kind {
                 StmtKind::Let { pat, init, .. } => {
-                    if let Pat::Binding(n) = pat {
-                        out.push(n.clone());
-                    }
+                    Self::collect_pat_names(pat, out);
                     self.collect_let_names_expr(init, out);
                 }
                 StmtKind::Assign { place, value, .. } => {
@@ -2524,7 +2617,8 @@ impl Codegen {
                     self.collect_let_names_block(body, out);
                 }
                 StmtKind::Loop(body) => self.collect_let_names_block(body, out),
-                StmtKind::For { iter, body, .. } => {
+                StmtKind::For { pat, iter, body } => {
+                    Self::collect_pat_names(pat, out);
                     self.collect_let_names_expr(iter, out);
                     self.collect_let_names_block(body, out);
                 }
@@ -2551,6 +2645,7 @@ impl Codegen {
             ExprKind::Match { scrutinee, arms } => {
                 self.collect_let_names_expr(scrutinee, out);
                 for a in arms {
+                    Self::collect_pat_names(&a.pat, out);
                     if let Some(g) = &a.guard {
                         self.collect_let_names_expr(g, out);
                     }
@@ -2810,6 +2905,8 @@ impl Codegen {
         let is_ref = matches!(sty, CTy::Ref(..));
         let ret_ty = expected.clone();
         let saved_env = self.env.clone();
+        let saved_var_expr = self.var_expr.clone();
+        let saved_var_cell = self.var_cell.clone();
         let mut code = String::from("__extension__ ({\n");
         let _ = writeln!(
             code,
@@ -2837,7 +2934,11 @@ impl Codegen {
                         Pat::Binding(name) => {
                             let t = CTy::Named(ename.clone());
                             self.env.insert(name.clone(), t.clone());
-                            format!("            {} v_{} = m_scrut;\n", t.c(), name)
+                            let mut b = String::new();
+                            if !self.bind_captured(&mut b, "            ", name, &t, "m_scrut") {
+                                let _ = writeln!(b, "            {} v_{} = m_scrut;", t.c(), name);
+                            }
+                            b
                         }
                         _ => String::new(),
                     };
@@ -2881,6 +2982,8 @@ impl Codegen {
         }
         code.push_str("})");
         self.env = saved_env;
+        self.var_expr = saved_var_expr;
+        self.var_cell = saved_var_cell;
         (code, ret_ty)
     }
 
@@ -2906,14 +3009,16 @@ impl Codegen {
                 Pat::Wild => {}
                 Pat::Binding(name) => {
                     self.env.insert(name.clone(), fty.clone());
-                    let _ = writeln!(
-                        s,
-                        "            {} v_{} = m_scrut.u.{}.{};",
-                        fty.c(),
-                        name,
-                        vdef.name,
-                        fname
-                    );
+                    let init = format!("m_scrut.u.{}.{}", vdef.name, fname);
+                    if !self.bind_captured(&mut s, "            ", name, &fty, &init) {
+                        let _ = writeln!(
+                            s,
+                            "            {} v_{} = {};",
+                            fty.c(),
+                            name,
+                            init
+                        );
+                    }
                 }
                 _ => {
                     self.err("LX0251", "代码生成暂不支持嵌套模式", span);
@@ -4570,6 +4675,71 @@ mod tests {
         assert!(c.contains("int32_t *x;"), "闭包环境应保存指针：{c}");
         assert!(c.contains("e->x = _cell_x"), "实际：{c}");
         assert!(c.contains("(*((lx_env_") && c.contains(")->x)"), "实际：{c}");
+    }
+
+    #[test]
+    fn for_range_binding_capture_is_lifted() {
+        let (c, d) = gen_c(
+            "fn main() {\n for i in 0..3 {\n let f = () => i\n println(f())\n }\n }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("_cell_i"), "循环变量应提升：{c}");
+        assert!(c.contains("__idx"), "捕获后应使用临时循环变量：{c}");
+        assert!(c.contains("e->i = _cell_i"), "实际：{c}");
+        assert!(!c.contains("v_i"), "不应再生成栈变量：{c}");
+    }
+
+    #[test]
+    fn for_vec_binding_capture_is_lifted() {
+        let (c, d) = gen_c(
+            "fn main() {\n let mut v: vec<i32> = vec::new()\n v.push(1)\n\
+             for x in v {\n let f = () => x\n println(f())\n }\n }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("_cell_x"), "vec 元素绑定应提升：{c}");
+        assert!(c.contains("e->x = _cell_x"), "实际：{c}");
+        assert!(!c.contains("v_x"), "不应再生成栈变量：{c}");
+    }
+
+    #[test]
+    fn for_slice_binding_capture_is_lifted() {
+        let (c, d) = gen_c(
+            "fn main() {\n let a = [10, 20, 30]\n let s = &a[..]\n\
+             for x in s {\n let f = () => x\n println(f())\n }\n }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("_cell_x"), "元素绑定应提升：{c}");
+        assert!(c.contains("e->x = _cell_x"), "实际：{c}");
+        assert!(!c.contains("v_x"), "不应再生成栈变量：{c}");
+    }
+
+    #[test]
+    fn match_binding_capture_is_lifted() {
+        let (c, d) = gen_c(
+            "enum Slot { Empty, One(i32) }\n\
+             fn main() {\n let s = Slot::One(7)\n\
+             match s {\n Slot::One(x) => {\n let f = () => x\n println(f())\n },\n\
+             Slot::Empty => println(0),\n }\n }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("_cell_x"), "match 绑定应提升：{c}");
+        assert!(c.contains("m_scrut.u.One.f0"), "实际：{c}");
+        assert!(c.contains("e->x = _cell_x"), "实际：{c}");
+        assert!(!c.contains("v_x"), "不应再生成栈变量：{c}");
+    }
+
+    #[test]
+    fn match_whole_binding_capture_is_lifted() {
+        let (c, d) = gen_c(
+            "enum Slot { Empty, One(i32) }\n\
+             fn main() {\n let s = Slot::One(7)\n\
+             match s {\n v => {\n let f = () => v\n\
+             match f() {\n Slot::One(n) => println(n),\n Slot::Empty => println(0),\n }\n },\n }\n }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("_cell_v"), "整体绑定应提升：{c}");
+        assert!(c.contains("*_cell_v") && c.contains("= m_scrut"), "实际：{c}");
+        assert!(c.contains("e->v = _cell_v"), "实际：{c}");
     }
 
     #[test]
