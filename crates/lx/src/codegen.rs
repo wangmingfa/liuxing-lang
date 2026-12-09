@@ -12,7 +12,7 @@
 //! M3.5：泛型函数在调用点推断具体类型并单态化；泛型 struct 按实参生成独立 typedef（M3.6）；trait impl 方法体生成，`print` 走 Display 的 to_string。
 //! v0 其余未覆盖项（`Result` 方法族等）报 LX0250/LX0251。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use crate::ast::*;
@@ -133,6 +133,17 @@ pub struct Codegen {
     slice_order: Vec<CTy>,
     slices: std::collections::HashSet<String>,
     cap_map: HashMap<String, (String, CTy)>,
+    /// 当前函数/闭包中“被捕获”的局部变量；这些变量的存储提升为堆单元
+    captured_now: HashSet<String>,
+    /// 变量名 -> 引用表达式（通常是 `(*_cell_x)`）
+    var_expr: HashMap<String, String>,
+    /// 变量名 -> 堆单元指针表达式，供闭包环境保存
+    var_cell: HashMap<String, String>,
+    /// 捕获分析模式：遇到闭包时把 bound 重置为闭包参数，以便收集闭包捕获
+    capture_scan: bool,
+    /// 捕获分析中当前嵌套闭包深度；只有深度 > 0 才把路径加入捕获集合
+    capture_depth: usize,
+    cell_id: usize,
     lambda_id: usize,
     block_id: usize,
     diags: Vec<Diag>,
@@ -202,6 +213,12 @@ pub fn generate(prog: &Program) -> (String, Vec<Diag>) {
         slice_order: Vec::new(),
         slices: std::collections::HashSet::new(),
         cap_map: HashMap::new(),
+        captured_now: HashSet::new(),
+        var_expr: HashMap::new(),
+        var_cell: HashMap::new(),
+        capture_scan: false,
+        capture_depth: 0,
+        cell_id: 0,
         lambda_id: 0,
         block_id: 0,
         diags: Vec::new(),
@@ -871,17 +888,29 @@ impl Codegen {
         let saved_depth = self.depth;
         let saved_defers = std::mem::take(&mut self.defers);
         let saved_loops = std::mem::take(&mut self.loop_defers);
+        let saved_captured = std::mem::take(&mut self.captured_now);
+        let saved_var_expr = std::mem::take(&mut self.var_expr);
+        let saved_var_cell = std::mem::take(&mut self.var_cell);
         self.env.clear();
         self.ret = sig.ret.clone();
         self.fn_ret = sig.ret.clone();
         self.depth = 1;
         let mut s = String::new();
         let _ = writeln!(s, "static {} lx_{}({}) {{", sig.ret.c(), cname, fn_params(sig));
+        self.captured_now = self.captured_in_block(&f.params, &f.body);
         for (i, p) in f.params.iter().enumerate() {
             let Some(name) = &p.name else { continue };
             let t = sig.params[i].clone();
             self.env.insert(name.clone(), t.clone());
-            self.bind_param(&mut s, &t, name, &format!("a{i}"));
+            if self.captured_now.contains(name) {
+                self.cell_id += 1;
+                let cell = format!("_cell_{}_{}", name, self.cell_id);
+                self.var_expr.insert(name.clone(), format!("(*{cell})"));
+                self.var_cell.insert(name.clone(), cell.clone());
+                self.alloc_cell(&mut s, &t, &cell, &format!("a{i}"));
+            } else {
+                self.bind_param(&mut s, &t, name, &format!("a{i}"));
+            }
         }
         s.push_str(&self.gen_block(&f.body));
         s.push_str("}\n\n");
@@ -891,6 +920,9 @@ impl Codegen {
         self.depth = saved_depth;
         self.defers = saved_defers;
         self.loop_defers = saved_loops;
+        self.captured_now = saved_captured;
+        self.var_expr = saved_var_expr;
+        self.var_cell = saved_var_cell;
         s
     }
 
@@ -899,10 +931,14 @@ impl Codegen {
         let saved_fn_ret = self.fn_ret.clone();
         let saved_defers = std::mem::take(&mut self.defers);
         let saved_loops = std::mem::take(&mut self.loop_defers);
+        let saved_captured = std::mem::take(&mut self.captured_now);
+        let saved_var_expr = std::mem::take(&mut self.var_expr);
+        let saved_var_cell = std::mem::take(&mut self.var_cell);
         self.env.clear();
         self.ret = sig.ret.clone();
         self.fn_ret = sig.ret.clone();
         self.depth = 1;
+        self.captured_now = self.captured_in_block(&m.params, &m.body);
         let mut s = String::new();
         let _ = writeln!(
             s,
@@ -928,13 +964,24 @@ impl Codegen {
             let Some(name) = &p.name else { continue };
             let t = sig.params[idx].clone();
             self.env.insert(name.clone(), t.clone());
-            self.bind_param(&mut s, &t, name, &format!("a{idx}"));
+            if self.captured_now.contains(name) {
+                self.cell_id += 1;
+                let cell = format!("_cell_{}_{}", name, self.cell_id);
+                self.var_expr.insert(name.clone(), format!("(*{cell})"));
+                self.var_cell.insert(name.clone(), cell.clone());
+                self.alloc_cell(&mut s, &t, &cell, &format!("a{idx}"));
+            } else {
+                self.bind_param(&mut s, &t, name, &format!("a{idx}"));
+            }
             idx += 1;
         }
         s.push_str(&self.gen_block(&m.body));
         s.push_str("}\n\n");
         self.defers = saved_defers;
         self.loop_defers = saved_loops;
+        self.captured_now = saved_captured;
+        self.var_expr = saved_var_expr;
+        self.var_cell = saved_var_cell;
         self.fn_ret = saved_fn_ret;
         s
     }
@@ -1396,6 +1443,35 @@ impl Codegen {
         Some(cname)
     }
 
+    /// 被捕获变量的堆单元声明：数组用 `T (*cell)[n]`，其余 `T *cell`
+    fn cell_decl(&self, t: &CTy, cell: &str) -> String {
+        match t {
+            CTy::Array(elem, Some(n)) => format!("{} (*{})[{}]", elem.c(), cell, n),
+            _ => format!("{} *{}", t.c(), cell),
+        }
+    }
+
+    /// 闭包环境里保存指向捕获存储的指针；数组需要保持数组指针类型
+    fn capture_field_decl(&self, t: &CTy, name: &str) -> String {
+        match t {
+            CTy::Array(elem, Some(n)) => format!("{} (*{})[{}];", elem.c(), name, n),
+            _ => format!("{} *{};", t.c(), name),
+        }
+    }
+
+    fn alloc_cell(&mut self, s: &mut String, t: &CTy, cell: &str, init: &str) {
+        let decl = self.cell_decl(t, cell);
+        let _ = writeln!(s, "    {} = malloc(sizeof(*{}));", decl, cell);
+        match t {
+            CTy::Array(..) => {
+                let _ = writeln!(s, "    memcpy(*{}, {}, sizeof(*{}));", cell, init, cell);
+            }
+            _ => {
+                let _ = writeln!(s, "    *{} = {};", cell, init);
+            }
+        }
+    }
+
     fn bind_param(&mut self, s: &mut String, t: &CTy, name: &str, arg: &str) {
         match t {
             CTy::Closure { .. } => {
@@ -1566,6 +1642,30 @@ impl Codegen {
                     return s;
                 };
                 self.env.insert(name.clone(), t.clone());
+                if self.captured_now.contains(name) {
+                    self.cell_id += 1;
+                    let cell = format!("_cell_{}_{}", name, self.cell_id);
+                    let decl = self.cell_decl(&t, &cell);
+                    let _ = writeln!(s, "{}{} = malloc(sizeof(*{}));", self.indent(), decl, cell);
+                    match &t {
+                        CTy::Array(..) => {
+                            let _ = writeln!(
+                                s,
+                                "{}memcpy(*{}, {}, sizeof(*{}));",
+                                self.indent(),
+                                cell,
+                                e,
+                                cell
+                            );
+                        }
+                        _ => {
+                            let _ = writeln!(s, "{}*{} = {};", self.indent(), cell, e);
+                        }
+                    }
+                    self.var_expr.insert(name.clone(), format!("(*{cell})"));
+                    self.var_cell.insert(name.clone(), cell);
+                    return s;
+                }
                 match &t {
                     CTy::Closure { .. } => {
                         let _ = writeln!(
@@ -1893,16 +1993,26 @@ impl Codegen {
                 }
             }
         }
+        for (n, _) in &captures {
+            if !self.var_cell.contains_key(n) {
+                self.err(
+                    "LX0251",
+                    format!("闭包捕获 `{n}` 的存储暂未提升：M4 只支持捕获参数和 `let` 绑定"),
+                    span,
+                );
+            }
+        }
 
         self.lambda_id += 1;
         let id = self.lambda_id;
         let name = format!("lx_lambda_{id}");
         let env_name = format!("lx_env_{id}");
+        let captured_closure = self.captured_in_closure(params, body);
         if !captures.is_empty() {
             let mut def = String::new();
             let _ = writeln!(def, "typedef struct {env_name} {{");
             for (n, t) in &captures {
-                let _ = writeln!(def, "    {} {};", t.c(), n);
+                let _ = writeln!(def, "    {}", self.capture_field_decl(t, n));
             }
             let _ = writeln!(def, "}} {env_name};\n");
             self.closure_types.push(def);
@@ -1915,6 +2025,9 @@ impl Codegen {
         let saved_depth = self.depth;
         let saved_defers = std::mem::take(&mut self.defers);
         let saved_loops = std::mem::take(&mut self.loop_defers);
+        let saved_captured = std::mem::replace(&mut self.captured_now, captured_closure);
+        let saved_var_expr = self.var_expr.clone();
+        let saved_var_cell = self.var_cell.clone();
         for (p, t) in params.iter().zip(ptypes.iter()) {
             if let Some(n) = &p.name {
                 self.env.insert(n.clone(), t.clone());
@@ -1922,10 +2035,12 @@ impl Codegen {
         }
         if !captures.is_empty() {
             for (n, t) in &captures {
+                let ptr = format!("(({env_name}*)_env)->{n}");
                 self.cap_map.insert(
                     n.clone(),
-                    (format!("(({env_name}*)_env)->{n}"), t.clone()),
+                    (format!("(*{ptr})"), t.clone()),
                 );
+                self.var_cell.insert(n.clone(), ptr);
             }
         }
         let mut prologue = String::new();
@@ -1936,7 +2051,15 @@ impl Codegen {
         }
         for (i, p) in params.iter().enumerate() {
             if let Some(n) = &p.name {
-                let _ = writeln!(prologue, "    {} v_{} = a{};", ptypes[i].c(), n, i);
+                if self.captured_now.contains(n) {
+                    self.cell_id += 1;
+                    let cell = format!("_cell_{}_{}", n, self.cell_id);
+                    self.var_expr.insert(n.clone(), format!("(*{cell})"));
+                    self.var_cell.insert(n.clone(), cell.clone());
+                    self.alloc_cell(&mut prologue, &ptypes[i], &cell, &format!("a{i}"));
+                } else {
+                    let _ = writeln!(prologue, "    {} v_{} = a{};", ptypes[i].c(), n, i);
+                }
             }
         }
         let ann_ret = ret.as_ref().and_then(|t| self.cty_of(t));
@@ -1963,6 +2086,9 @@ impl Codegen {
         self.depth = saved_depth;
         self.defers = saved_defers;
         self.loop_defers = saved_loops;
+        self.captured_now = saved_captured;
+        self.var_expr = saved_var_expr;
+        self.var_cell = saved_var_cell;
 
         let ptr_params = {
             let mut v = vec!["void *_env".to_string()];
@@ -1984,7 +2110,12 @@ impl Codegen {
         } else {
             let mut assigns = String::new();
             for (n, _) in &captures {
-                let _ = writeln!(assigns, "        e->{n} = v_{n};");
+                let cell = self
+                    .var_cell
+                    .get(n)
+                    .cloned()
+                    .unwrap_or_else(|| format!("&v_{n}"));
+                let _ = writeln!(assigns, "        e->{n} = {cell};");
             }
             format!(
                 "__extension__ ({{ {env_name} *e = ({env_name}*)malloc(sizeof({env_name}));\n{assigns}        (lx_closure){{ .fn = (void*)&{name}, .env = e }}; }})"
@@ -2208,21 +2339,32 @@ impl Codegen {
     fn free_vars(&mut self, e: &Expr, bound: &mut Vec<String>, out: &mut Vec<String>) {
         match &e.kind {
             ExprKind::Path(p) if p.len() == 1 => {
-                if !bound.iter().any(|b| b == &p[0]) {
+                if !bound.iter().any(|b| b == &p[0])
+                    && (!self.capture_scan || self.capture_depth > 0)
+                {
                     out.push(p[0].clone());
                 }
             }
             ExprKind::Path(_) => {}
             ExprKind::Closure { params, body, .. } => {
                 let saved = bound.clone();
-                for p in params {
-                    if let Some(n) = &p.name {
-                        bound.push(n.clone());
+                if self.capture_scan {
+                    // 捕获分析：闭包只看自己的参数；depth>0 时才收集外层变量
+                    *bound = params.iter().filter_map(|p| p.name.clone()).collect();
+                    self.capture_depth += 1;
+                } else {
+                    for p in params {
+                        if let Some(n) = &p.name {
+                            bound.push(n.clone());
+                        }
                     }
                 }
                 match body {
                     ClosureBody::Expr(e) => self.free_vars(e, bound, out),
                     ClosureBody::Block(b) => self.free_vars_block(b, bound, out),
+                }
+                if self.capture_scan {
+                    self.capture_depth -= 1;
                 }
                 *bound = saved;
             }
@@ -2331,6 +2473,157 @@ impl Codegen {
                 _ => {}
             }
         }
+    }
+
+    /// 收集函数/块里所有简单 `let` 绑定的名字（用于捕获提升白名单）
+    fn collect_let_names_block(&self, b: &Block, out: &mut Vec<String>) {
+        for st in &b.stmts {
+            match &st.kind {
+                StmtKind::Let { pat, init, .. } => {
+                    if let Pat::Binding(n) = pat {
+                        out.push(n.clone());
+                    }
+                    self.collect_let_names_expr(init, out);
+                }
+                StmtKind::Assign { place, value, .. } => {
+                    self.collect_let_names_expr(place, out);
+                    self.collect_let_names_expr(value, out);
+                }
+                StmtKind::Return(Some(e)) | StmtKind::Defer(e) => {
+                    self.collect_let_names_expr(e, out)
+                }
+                StmtKind::While { cond, body } => {
+                    self.collect_let_names_expr(cond, out);
+                    self.collect_let_names_block(body, out);
+                }
+                StmtKind::Loop(body) => self.collect_let_names_block(body, out),
+                StmtKind::For { iter, body, .. } => {
+                    self.collect_let_names_expr(iter, out);
+                    self.collect_let_names_block(body, out);
+                }
+                StmtKind::Expr { expr, .. } => self.collect_let_names_expr(expr, out),
+                _ => {}
+            }
+        }
+    }
+
+    fn collect_let_names_expr(&self, e: &Expr, out: &mut Vec<String>) {
+        match &e.kind {
+            ExprKind::Closure { body, .. } => match body {
+                ClosureBody::Expr(e) => self.collect_let_names_expr(e, out),
+                ClosureBody::Block(b) => self.collect_let_names_block(b, out),
+            },
+            ExprKind::Block(b) => self.collect_let_names_block(b, out),
+            ExprKind::If { cond, then_block, else_ } => {
+                self.collect_let_names_expr(cond, out);
+                self.collect_let_names_block(then_block, out);
+                if let Some(e) = else_ {
+                    self.collect_let_names_expr(e, out);
+                }
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                self.collect_let_names_expr(scrutinee, out);
+                for a in arms {
+                    if let Some(g) = &a.guard {
+                        self.collect_let_names_expr(g, out);
+                    }
+                    self.collect_let_names_expr(&a.body, out);
+                }
+            }
+            ExprKind::Unary { expr, .. } => self.collect_let_names_expr(expr, out),
+            ExprKind::Binary { lhs, rhs, .. } => {
+                self.collect_let_names_expr(lhs, out);
+                self.collect_let_names_expr(rhs, out);
+            }
+            ExprKind::Call { callee, args } => {
+                self.collect_let_names_expr(callee, out);
+                for a in args {
+                    self.collect_let_names_expr(a, out);
+                }
+            }
+            ExprKind::Index { base, index } => {
+                self.collect_let_names_expr(base, out);
+                self.collect_let_names_expr(index, out);
+            }
+            ExprKind::Slice { base, lo, hi, .. } => {
+                self.collect_let_names_expr(base, out);
+                if let Some(x) = lo {
+                    self.collect_let_names_expr(x, out);
+                }
+                if let Some(x) = hi {
+                    self.collect_let_names_expr(x, out);
+                }
+            }
+            ExprKind::Field { base, .. } => self.collect_let_names_expr(base, out),
+            ExprKind::Try(inner) | ExprKind::Cast { expr: inner, .. } | ExprKind::Group(inner) => {
+                self.collect_let_names_expr(inner, out)
+            }
+            ExprKind::Tuple(items) | ExprKind::Array(items) => {
+                for i in items {
+                    self.collect_let_names_expr(i, out);
+                }
+            }
+            ExprKind::ArrayRepeat { elem, count } => {
+                self.collect_let_names_expr(elem, out);
+                self.collect_let_names_expr(count, out);
+            }
+            ExprKind::StructLit { fields, .. } => {
+                for f in fields {
+                    if let Some(v) = &f.value {
+                        self.collect_let_names_expr(v, out);
+                    }
+                }
+            }
+            ExprKind::Range { lo, hi, .. } => {
+                if let Some(x) = lo {
+                    self.collect_let_names_expr(x, out);
+                }
+                if let Some(x) = hi {
+                    self.collect_let_names_expr(x, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn captured_in_block(&mut self, params: &[Param], body: &Block) -> HashSet<String> {
+        let mut locals: Vec<String> = params.iter().filter_map(|p| p.name.clone()).collect();
+        self.collect_let_names_block(body, &mut locals);
+        let saved = self.capture_scan;
+        let saved_depth = self.capture_depth;
+        self.capture_scan = true;
+        self.capture_depth = 0;
+        let mut bound = Vec::new();
+        let mut free = Vec::new();
+        self.free_vars_block(body, &mut bound, &mut free);
+        self.capture_scan = saved;
+        self.capture_depth = saved_depth;
+        free.into_iter()
+            .filter(|n| locals.iter().any(|l| l == n))
+            .collect()
+    }
+
+    fn captured_in_closure(&mut self, params: &[Param], body: &ClosureBody) -> HashSet<String> {
+        let mut locals: Vec<String> = params.iter().filter_map(|p| p.name.clone()).collect();
+        match body {
+            ClosureBody::Expr(e) => self.collect_let_names_expr(e, &mut locals),
+            ClosureBody::Block(b) => self.collect_let_names_block(b, &mut locals),
+        }
+        let saved = self.capture_scan;
+        let saved_depth = self.capture_depth;
+        self.capture_scan = true;
+        self.capture_depth = 0;
+        let mut bound = Vec::new();
+        let mut free = Vec::new();
+        match body {
+            ClosureBody::Expr(e) => self.free_vars(e, &mut bound, &mut free),
+            ClosureBody::Block(b) => self.free_vars_block(b, &mut bound, &mut free),
+        }
+        self.capture_scan = saved;
+        self.capture_depth = saved_depth;
+        free.into_iter()
+            .filter(|n| locals.iter().any(|l| l == n))
+            .collect()
     }
 
     fn variant_def(&self, path: &[String]) -> Option<(String, usize, VariantDef)> {
@@ -2645,7 +2938,12 @@ impl Codegen {
                     return (x.clone(), Some(t.clone()));
                 }
                 if let Some(t) = self.env.get(name).cloned() {
-                    return (format!("v_{name}"), Some(t));
+                    let x = self
+                        .var_expr
+                        .get(name)
+                        .cloned()
+                        .unwrap_or_else(|| format!("v_{name}"));
+                    return (x, Some(t));
                 }
                 // 函数名作为值：生成 `lx_<name>`，调用点再包成 lx_closure
                 if let Some(sig) = self.fns.get(name) {
@@ -3039,7 +3337,12 @@ impl Codegen {
                         }
                         None => {
                             let t = self.env.get(&fi.name).cloned();
-                            coerce(&t, &fty, format!("v_{}", fi.name))
+                            let x = self
+                                .var_expr
+                                .get(&fi.name)
+                                .cloned()
+                                .unwrap_or_else(|| format!("v_{}", fi.name));
+                            coerce(&t, &fty, x)
                         }
                     };
                     parts.push(format!(".{} = {}", fi.name, v));
@@ -3213,16 +3516,27 @@ impl Codegen {
         if let ExprKind::Path(p) = &callee.kind {
             if p.len() == 1 {
                 if let Some(CTy::Closure { params, ret }) = self.env.get(&p[0]).cloned() {
+                    let var = self
+                        .var_expr
+                        .get(&p[0])
+                        .cloned()
+                        .or_else(|| self.cap_map.get(&p[0]).map(|(x, _)| x.clone()))
+                        .unwrap_or_else(|| format!("v_{}", p[0]));
+                    let var = if var.starts_with("v_")
+                        && var[2..].chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    {
+                        var
+                    } else {
+                        format!("({var})")
+                    };
                     let mut cast_params = vec!["void*".to_string()];
                     for t in &params {
                         cast_params.push(t.c());
                     }
                     let mut out = format!(
-                        "(({} (*)({}))v_{}.fn)(v_{}.env",
+                        "(({} (*)({})){var}.fn)({var}.env",
                         ret.c(),
                         cast_params.join(", "),
-                        p[0],
-                        p[0]
                     );
                     for (i, a) in args.iter().enumerate() {
                         let (x, at) = self.expr(a);
@@ -4212,6 +4526,53 @@ mod tests {
         assert!(c.contains("malloc(sizeof(lx_env_1))"));
         assert!(c.contains(".fn = (void*)&lx_lambda_1"));
         assert!(c.contains("v_c.fn"));
+    }
+
+    #[test]
+    fn closure_capture_is_lifted_to_heap_cell() {
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 let mut x = 0\n\
+                 let mut f = () => { x += 1; x }\n\
+                 println(f())\n\
+                 println(x)\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("_cell_x"), "实际：{c}");
+        assert!(c.contains("int32_t *x;"), "闭包环境应保存指针：{c}");
+        assert!(c.contains("e->x = _cell_x"), "实际：{c}");
+        assert!(c.contains("(*((lx_env_") && c.contains(")->x)"), "实际：{c}");
+    }
+
+    #[test]
+    fn uncaptured_closure_param_stays_on_stack() {
+        let (c, d) = gen_c(
+            "fn apply(f: fn(i32): i32, x: i32): i32 {\n f(x)\n }\n\
+             fn main() {\n let g = (x: i32) => x + 1\n println(apply(g, 1))\n }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(!c.contains("_cell_f"), "不应提升未捕获参数：{c}");
+        assert!(c.contains("v_f.fn"), "实际：{c}");
+    }
+
+    #[test]
+    fn captured_closure_can_be_called() {
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 let mut n = 1\n\
+                 let f = (x: i32) => x + n\n\
+                 let mut g = () => {\n\
+                     println(f(2))\n\
+                     n += 1\n\
+                 }\n\
+                 g()\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("_cell_f"), "闭包变量应提升：{c}");
+        assert!(c.contains("(*_cell_f"), "调用应走堆单元：{c}");
+        assert!(c.contains(".fn"), "实际：{c}");
     }
 
     #[test]

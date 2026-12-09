@@ -3819,6 +3819,20 @@ mod tests {
     }
 
     #[test]
+    fn closure_shared_capture_is_ok() {
+        let c = codes(
+            "fn main() {\n\
+                 let mut x = 0\n\
+                 let mut f = () => { x += 1; x }\n\
+                 println(f())\n\
+                 println(f())\n\
+                 println(x)\n\
+             }",
+        );
+        assert!(c.is_empty(), "实际：{c:?}");
+    }
+
+    #[test]
     fn for_over_range() {
         let c = codes("fn main() {\n for i in 0..3 {\n print(\"x\")\n }\n }");
         assert!(c.is_empty(), "实际：{c:?}");

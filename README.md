@@ -1,6 +1,6 @@
 # Liuxing（流星）· `lx`
 
-一门系统级编程语言。设计文档 `DESIGN.md`（v0.3），核心语言规范 `SPEC-CORE.md`（v0.29 冻结，§17 为诊断码表）。
+一门系统级编程语言。设计文档 `DESIGN.md`（v0.3），核心语言规范 `SPEC-CORE.md`（v0.30 冻结，§17 为诊断码表）。
 
 ## 当前进度
 
@@ -13,10 +13,10 @@
 | 借用检查（NLL 近似、字段级部分移动） | ✅ M3.1：借用区间判定 + 冲突配对（LX0216/LX0217） |
 | AST 子表达式 span（`Expr { kind, span }`） | ✅ M3.2 |
 | trait 约束校验（Display/Eq + 泛型 bound） | ✅ M3.3 |
-| 代码生成 `codegen.rs`（AST → C99） | ✅ M3.4：标量、struct、enum + `match`、方法、数组、闭包（含捕获）；M3.5：泛型单态化、trait impl 方法体、`print` 走 Display；M3.6：泛型 struct；M3.7：泛型 enum + `match`；M3.8：泛型方法；M3.9：方法自带泛型 `U` + 块状 `match` 分支；M3.10：`if` 作为值、关联函数 `Type::func`；M3.11：`vec<T>`（new/push/len/is_empty/clear/下标/for）；M3.12：切片 `&v[lo..hi]` / `&[T]`（范围/下标/len/is_empty/for、push 冲突检查）；M3.13：可变切片 `&mut [T]`（写入/形参/返回、容器写冲突检查）；M3.14：切片方法 `fill`/`swap`、`vec::pop` + 内建 `Option<T>`；M3.15：`Option` 的 `unwrap_or`/`unwrap_or_else`/`expect`/`is_some`/`is_none` 与 `?` 传播（不做裸 `unwrap`）；M3.16：内建 `Result<T,E>` 代码生成（`Ok`/`Err`、`match`、`Result__T__E`）与 `Result` 的 `?` 提前返回；M3.17：`defer` 代码生成（词法作用域逆序清理，覆盖 return/break/continue）；M3.18：`Result` 安全方法族 `is_ok`/`is_err`/`unwrap_or`/`unwrap_or_else`/`expect`（不做裸 `unwrap`/`unwrap_err`）；M3.19：`Result` 转换方法 `ok`/`err` -> `Option`；M3.20：`Option::ok_or`/`ok_or_else` -> `Result` |
+| 代码生成 `codegen.rs`（AST → C99） | ✅ M3.4：标量、struct、enum + `match`、方法、数组、闭包（含捕获）；M3.5：泛型单态化、trait impl 方法体、`print` 走 Display；M3.6：泛型 struct；M3.7：泛型 enum + `match`；M3.8：泛型方法；M3.9：方法自带泛型 `U` + 块状 `match` 分支；M3.10：`if` 作为值、关联函数 `Type::func`；M3.11：`vec<T>`（new/push/len/is_empty/clear/下标/for）；M3.12：切片 `&v[lo..hi]` / `&[T]`（范围/下标/len/is_empty/for、push 冲突检查）；M3.13：可变切片 `&mut [T]`（写入/形参/返回、容器写冲突检查）；M3.14：切片方法 `fill`/`swap`、`vec::pop` + 内建 `Option<T>`；M3.15：`Option` 的 `unwrap_or`/`unwrap_or_else`/`expect`/`is_some`/`is_none` 与 `?` 传播（不做裸 `unwrap`）；M3.16：内建 `Result<T,E>` 代码生成（`Ok`/`Err`、`match`、`Result__T__E`）与 `Result` 的 `?` 提前返回；M3.17：`defer` 代码生成（词法作用域逆序清理，覆盖 return/break/continue）；M3.18：`Result` 安全方法族 `is_ok`/`is_err`/`unwrap_or`/`unwrap_or_else`/`expect`（不做裸 `unwrap`/`unwrap_err`）；M3.19：`Result` 转换方法 `ok`/`err` -> `Option`；M3.20：`Option::ok_or`/`ok_or_else` -> `Result`；M4.1：闭包捕获变量堆提升（外层与闭包共享状态） |
 | CLI `main.rs` | ✅ `lx check` / `lx build` / `lx run` |
 
-测试：`cargo test` 共 89 个（5 词法 + 29 代码生成 + 55 语义，含 NLL、字段级部分移动、span 精度、trait 约束、`self` 字段写入、`print`/`println`/`len` 只读实参与闭包环境）。
+测试：`cargo test` 共 93 个（5 词法 + 32 代码生成 + 56 语义，含 NLL、字段级部分移动、span 精度、trait 约束、`self` 字段写入、`print`/`println`/`len` 只读实参与闭包环境）。
 
 ## 构建与运行
 
@@ -97,6 +97,7 @@ examples/
   borrows.lx          部分移动 + NLL + `*r = 2`（可 `lx run`）
   closure.lx          闭包工厂 `fn mut(): i32`（DESIGN §7 / P1-09）（可 `lx run`）
   closures.lx         捕获闭包：计数器（`fn mut`）与加法器（`fn`）（可 `lx run`）
+  closure_shared.lx   捕获变量堆提升：外层读闭包修改、两个计数器实例相互独立（可 `lx run`）
   traits.lx           trait 声明、`impl Display`/`impl Measurable`、泛型 `show<T: Display>`
   generics.lx         `id<T>` 在 5 种具体类型上单态化 + `show<T: Display>`（可 `lx run`）
   generic_structs.lx  `Pair<T>` 字段推断/期望类型/嵌套实例/泛型函数返回（可 `lx run`）
@@ -155,10 +156,10 @@ env.sh                非交互 shell 的工具链路径
 6. **match 不做穷尽性检查**，也不检查不可达分支。
 7. **`defer` 在退出点求值**：v0 不保存 `defer` 语句点的实参快照，清理调用读取的是作用域退出时的变量值；`panic` 路径不执行 `defer`（无 unwind）。
 8. **代码生成暂未覆盖的**：复杂 `let` 模式、`match` 分支守卫/嵌套模式、开区间 `for` 等；这些会报 LX0250/LX0251。
-13. **闭包环境是“按值捕获 + 堆分配”**：`fn mut` 闭包连续调用能看到累加，但外层原变量不会被闭包改写（与 DESIGN §6 的可变借用语义有偏差）；环境用 `malloc` 分配，GC 未实现前只分配不释放。
+13. **M4.1 捕获提升**：参数和简单 `let` 绑定的捕获变量会提升为堆单元，闭包环境保存指针，外层与闭包共享同一份状态；`malloc` 尚未接入 GC，只分配不释放。`for`/`match` 绑定的捕获暂不提升，代码生成报 LX0251。
 12. **`match` 用语句表达式实现**：依赖 Clang/GCC 的 `__extension__ ({ … })`，不是标准 C99；MSVC 或 `-pedantic-errors` 会拒绝。后续想彻底标准化就要引入 MIR 或临时变量提升。
 9. **代码生成没有类型转换表**：只在 i64→i32、f64→整数等收窄处加 C 强转，其余靠 C 隐式提升；浮点 `%` 会被 C 拒绝。
-10. **运行时空缺**：无 GC、无闭包环境、无字符串/vec 运行时；DESIGN §13–§20 的内容尚未实现。
+10. **运行时空缺**：无 GC、无字符串运行时；闭包环境已用 `malloc` 但尚未纳入 GC；DESIGN §13–§20 的其余内容尚未实现。
 11. **`print`/`println`/`len` 只读实参（v0 口径，见 SPEC §11）**：三者都不移动实参；但函数调用传 Move 类型仍按值移动。
 
 ## 语法要点（与实现一致）
