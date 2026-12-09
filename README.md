@@ -1,6 +1,6 @@
 # Liuxing（流星）· `lx`
 
-一门系统级编程语言。设计文档 `DESIGN.md`（v0.3），核心语言规范 `SPEC-CORE.md`（v0.21 冻结，§17 为诊断码表）。
+一门系统级编程语言。设计文档 `DESIGN.md`（v0.3），核心语言规范 `SPEC-CORE.md`（v0.22 冻结，§17 为诊断码表）。
 
 ## 当前进度
 
@@ -13,10 +13,10 @@
 | 借用检查（NLL 近似、字段级部分移动） | ✅ M3.1：借用区间判定 + 冲突配对（LX0216/LX0217） |
 | AST 子表达式 span（`Expr { kind, span }`） | ✅ M3.2 |
 | trait 约束校验（Display/Eq + 泛型 bound） | ✅ M3.3 |
-| 代码生成 `codegen.rs`（AST → C99） | ✅ M3.4：标量、struct、enum + `match`、方法、数组、闭包（含捕获）；M3.5：泛型单态化、trait impl 方法体、`print` 走 Display；M3.6：泛型 struct；M3.7：泛型 enum + `match`；M3.8：泛型方法；M3.9：方法自带泛型 `U` + 块状 `match` 分支；M3.10：`if` 作为值、关联函数 `Type::func`；M3.11：`vec<T>`（new/push/len/is_empty/clear/下标/for）；M3.12：切片 `&v[lo..hi]` / `&[T]`（范围/下标/len/is_empty/for、push 冲突检查） |
+| 代码生成 `codegen.rs`（AST → C99） | ✅ M3.4：标量、struct、enum + `match`、方法、数组、闭包（含捕获）；M3.5：泛型单态化、trait impl 方法体、`print` 走 Display；M3.6：泛型 struct；M3.7：泛型 enum + `match`；M3.8：泛型方法；M3.9：方法自带泛型 `U` + 块状 `match` 分支；M3.10：`if` 作为值、关联函数 `Type::func`；M3.11：`vec<T>`（new/push/len/is_empty/clear/下标/for）；M3.12：切片 `&v[lo..hi]` / `&[T]`（范围/下标/len/is_empty/for、push 冲突检查）；M3.13：可变切片 `&mut [T]`（写入/形参/返回、容器写冲突检查） |
 | CLI `main.rs` | ✅ `lx check` / `lx build` / `lx run` |
 
-测试：`cargo test` 共 65 个（5 词法 + 21 代码生成 + 39 语义，含 NLL、字段级部分移动、span 精度、trait 约束、`self` 字段写入、`print`/`println`/`len` 只读实参与闭包环境）。
+测试：`cargo test` 共 68 个（5 词法 + 22 代码生成 + 41 语义，含 NLL、字段级部分移动、span 精度、trait 约束、`self` 字段写入、`print`/`println`/`len` 只读实参与闭包环境）。
 
 ## 构建与运行
 
@@ -104,7 +104,7 @@ examples/
   generic_methods.lx  `impl Pair<T>` / `impl Maybe<T>`、`fn map<U>`（含闭包实参）、块状 `match` 分支、右值接收者（可 `lx run`）
   if_expr.lx          `if` 作为值（含 `else if` 链、块内 `let`）、`Point::new` / `Pair::new` 关联函数（可 `lx run`）
   vecs.lx             `vec<T>`：new/push/下标赋值/len/for，含 `vec<Point>` 与 `vec<f64>`（可 `lx run`）
-  slices.lx           切片：`&a[1..4]` / `&a[..]` / `&a[..=2]` / `&v[1..]`、`&[T]` 形参、`s[i]`、`len`/`is_empty`（可 `lx run`）
+  slices.lx           切片：`&a[1..4]` / `&a[..]` / `&a[..=2]` / `&v[1..]`、`&[T]` 与 `&mut [T]` 形参、`s[i]` 读写、`len`/`is_empty`（可 `lx run`）
   print_lines.lx      `print` 不换行 / `println` 末尾换行 / 无参 `println()`（可 `lx run`）
 env.sh                非交互 shell 的工具链路径
 ```
@@ -113,7 +113,7 @@ env.sh                非交互 shell 的工具链路径
 
 直接把 AST 降成 C99，不经过 MIR，够跑通标量与记录程序：
 
-- **函数**：顶层 `fn` 与 `impl Type` 的固有方法；参数/返回类型：`i32`/`i64`/`usize`/`f64`/`f32`/`bool`/`char`/`str`、struct、`&T`/`&mut T`、定长数组、泛型函数、泛型 struct、泛型 enum 与泛型方法（含方法自身 `U`）都单态化；`match` 分支可写块，`if` 可作值；关联函数 `Type::new(...)`（含 `impl Pair<T>` 的目标类型推断）。`vec<T>` 已支持 `new/push/len/is_empty/clear/下标/for`；切片 `&v[lo..hi]` / `&[T]` 已支持范围、下标、`len`/`is_empty`、`for`；`vec::pop` 暂不支持。
+- **函数**：顶层 `fn` 与 `impl Type` 的固有方法；参数/返回类型：`i32`/`i64`/`usize`/`f64`/`f32`/`bool`/`char`/`str`、struct、`&T`/`&mut T`、定长数组、泛型函数、泛型 struct、泛型 enum 与泛型方法（含方法自身 `U`）都单态化；`match` 分支可写块，`if` 可作值；关联函数 `Type::new(...)`（含 `impl Pair<T>` 的目标类型推断）。`vec<T>` 已支持 `new/push/len/is_empty/clear/下标/for`；切片 `&v[lo..hi]` / `&[T]` / `&mut [T]` 已支持范围、下标读写、`len`/`is_empty`、`for`；`vec::pop` 暂不支持。
 - **struct**：`typedef struct Name { … } Name`，字段可为标量、嵌套 struct、定长数组；结构体字面量生成 C99 指派初始化 `(Point){ .x = …, .y = … }`。泛型 struct 每个实参组合生成独立 typedef（`Pair__i32`、`Pair__TPair__i32`），实参从字段初值或期望类型推断。
 - **enum**：标签联合 `typedef struct Shape { int32_t tag; union { struct { … } Circle; … } u; }`；构造 `Shape::Circle(p, r)` → `((Shape){ .tag = 0, .u.Circle = { .f0 = p, .f1 = r } })`；纯 unit 的 enum 只保留 `tag`。
 - **match**：降级成 `switch (m_scrut.tag)`，元组变体字段绑定为 `T v_name = m_scrut.u.V.fN;`；作为值使用时借助 Clang/GCC 的语句表达式 `__extension__ ({ … })`，因此 `match` 是函数尾表达式时能直接返回。
@@ -121,7 +121,7 @@ env.sh                非交互 shell 的工具链路径
 - **方法**：`impl Type` 里的 `self`/`&self`/`&mut self` 方法生成 `static <ret> Type_m(<self>, …)`；`x.m(a)` 生成 `Type_m(&v_x, a)`，方法体内 `self.x` 生成 `v_self->x`。
 - **引用**：`&x` 生成 `&v_x`，`*r` 生成 `(*r)`，`a.x` 经引用自动用 `->`。
 - **数组**：字面量生成复合字面量 `((T[n]){…})`，`a[i]` 直接下标，`len(a)` 折叠成常量 `n`（因为数组定长）。
-- **切片**：`{ void *data, int64_t len }` 胖指针 `lx_slice_T`；`&a[lo..hi]` / `&v[..]` / `&a[..=n]` 生成 `lx_slice_T_range` 并做区间检查；`s[i]` 带越界检查、可作左值；`s.len()`/`s.is_empty()`；`for x in s`。`&slice` 是恒等操作，不再取地址。
+- **切片**：`{ void *data, int64_t len }` 胖指针 `lx_slice_T`；`&a[lo..hi]` / `&v[..]` / `&a[..=n]` 生成 `lx_slice_T_range` 并做区间检查；`s[i]` 带越界检查、可作左值读写；`&mut [T]` 形参/返回共用同一表示；`s.len()`/`s.is_empty()`；`for x in s`。`&slice`/`&mut slice` 是恒等操作，不再取地址。
 - **语句**：`let`（简单名字绑定）、赋值与复合赋值、`return`、`while`、`loop`、`for i in a..b`、`if`/`else if`/`else`、`break`/`continue`。
 - **内建**：`print`（不换行）、`println`（末尾换行），格式符 `%d`/`%lld`/`%g`/`%s`/`%c`，`bool` 打 `true`/`false`；另有 `panic`、`assert`、`len`。
 - **布局约定**：lx 局部变量在 C 里叫 `v_<名字>`，函数叫 `lx_<名字>`；`fn main` 被包装进真正的 `int main(void)`。

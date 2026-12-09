@@ -1398,7 +1398,12 @@ impl Checker {
                 if !self.is_int(&i) {
                     self.err("LX0229", "下标必须是整数");
                 }
-                self.index_ty(&b)
+                let t = self.index_ty(&b);
+                // 下标读取也算对底层位置的一次读，用于确定借用最后使用点
+                if let Some((local, path)) = self.place_path(e) {
+                    self.access(local, path, AccessKind::Read);
+                }
+                t
             }
             ExprKind::Unary { op: UnOp::Deref, expr } => {
                 let inner = self.expr_nc_read(expr);
@@ -1509,6 +1514,8 @@ impl Checker {
                 let _ = self.read_local(idx, true);
                 self.require_writable(idx);
             }
+            // 借用表达式自身的读取先发生，借用区间从表达式完成后的顺序点开始
+            self.point += 1;
             let id = self.borrows.len();
             self.borrows.push(Borr {
                 local: idx,
@@ -1750,7 +1757,11 @@ impl Checker {
                 if !self.is_int(&i) {
                     self.err("LX0229", "下标必须是整数");
                 }
-                self.index_ty(&b)
+                let t = self.index_ty(&b);
+                if let Some((local, path)) = self.place_path(e) {
+                    self.access(local, path, AccessKind::Read);
+                }
+                t
             }
             ExprKind::Slice { base, lo, hi, inclusive } => {
                 let b = self.expr_nc(base, None);
@@ -2965,6 +2976,13 @@ impl Checker {
                 out.push(Diag::new(code, msg, b.span));
             }
         }
+        // 同一个借用若同时有读冲突和写冲突，只保留更严重的 LX0217
+        let writes: Vec<usize> = out
+            .iter()
+            .filter(|d| d.code == "LX0217")
+            .map(|d| d.span.start)
+            .collect();
+        out.retain(|d| d.code != "LX0216" || !writes.contains(&d.span.start));
         // 同一位置可能被多条借用重复报告，按 (码, span) 去重
         out.sort_by_key(|d| (d.code, d.span.start));
         out.dedup_by(|a, b| a.code == b.code && a.span == b.span);
@@ -3659,38 +3677,70 @@ mod tests {
 
 
 
-        #[test]
-        fn slices_are_checked() {
+    #[test]
+    fn slices_are_checked() {
         let src = r#"
-    fn sum(s: &[i32]): i32 {
-        let mut t = 0
-        for x in s { t += x }
-        t
-    }
-    fn main() {
-        let a = [1, 2, 3, 4]
-        let mid = &a[1..3]
-        println(mid.len())
-        println(mid[0])
-        println(sum(&a[..]))
-        println(sum(&a[..=1]))
-    }
-    "#;
+fn sum(s: &[i32]): i32 {
+    let mut t = 0
+    for x in s { t += x }
+    t
+}
+fn main() {
+    let a = [1, 2, 3, 4]
+    let mid = &a[1..3]
+    println(mid.len())
+    println(mid[0])
+    println(sum(&a[..]))
+    println(sum(&a[..=1]))
+}
+"#;
         assert!(diags_of(src).is_empty(), "{:?}", codes(src));
     }
 
-        #[test]
-        fn slice_borrow_blocks_vec_growth() {
+    #[test]
+    fn slice_borrow_blocks_vec_growth() {
         let src = r#"
-    fn main() {
-        let mut v: vec<i32> = vec::new()
-        v.push(1)
-        let s = &v[..]
-        v.push(2)
-        println(s.len())
-    }
-    "#;
+fn main() {
+    let mut v: vec<i32> = vec::new()
+    v.push(1)
+    let s = &v[..]
+    v.push(2)
+    println(s.len())
+}
+"#;
         assert!(codes(src).contains(&"LX0217"), "{:?}", codes(src));
     }
 
+    #[test]
+    fn mutable_slice_allows_writes() {
+        let src = r#"
+fn fill(s: &mut [i32], v: i32) {
+    let n = s.len() as i32
+    for i in 0..n { s[i] = v }
+}
+fn main() {
+    let mut a = [1, 2, 3]
+    let s = &mut a[..]
+    s[0] = 9
+    println(s[0])
+    let mut b = [0, 0, 0]
+    fill(&mut b[..], 7)
+    println(b[2])
+}
+"#;
+        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
+    }
+
+    #[test]
+    fn mutable_slice_blocks_container_write() {
+        let src = r#"
+fn main() {
+    let mut a = [1, 2, 3]
+    let s = &mut a[..]
+    a[0] = 5
+    println(s[0])
+}
+"#;
+        assert!(codes(src).contains(&"LX0217"), "{:?}", codes(src));
+    }
 }

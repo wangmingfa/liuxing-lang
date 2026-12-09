@@ -4,6 +4,13 @@ struct Point {
     y: i32,
 }
 
+fn fill(s: &mut [i32], v: i32) {
+    let n = s.len() as i32
+    for i in 0..n {
+        s[i] = v
+    }
+}
+
 fn sum(s: &[i32]): i32 {
     let mut total = 0
     for x in s {
@@ -41,4 +48,9 @@ fn main() {
 
     let empty = &a[2..2]
     println(empty.is_empty())
+
+    let mut b = [1, 2, 3]
+    fill(&mut b[..], 9)
+    println(b[0])
+    println(b[2])
 }

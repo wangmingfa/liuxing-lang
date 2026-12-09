@@ -3858,4 +3858,23 @@ mod tests {
         assert!(c.contains("_check") && c.contains(".data"), "实际：{c}");
         assert!(c.contains("_len"), "实际：{c}");
     }
+
+    #[test]
+    fn mutable_slice_writes_and_param() {
+        let (c, d) = gen_c(
+            "fn fill(s: &mut [i32], v: i32) {\n\
+                 let n = s.len() as i32\n\
+                 for i in 0..n { s[i] = v }\n\
+             }\n\
+             fn main() {\n\
+                 let mut a = [1, 2, 3]\n\
+                 fill(&mut a[..], 9)\n\
+                 println(a[0])\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("typedef struct lx_slice_i32"), "实际：{c}");
+        assert!(c.contains("lx_fill"), "实际：{c}");
+        assert!(!c.contains("(&lx_slice"), "`&mut [T]` 应保持胖指针，不应取地址：{c}");
+    }
 }
