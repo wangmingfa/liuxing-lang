@@ -1,6 +1,6 @@
 # Liuxing 核心语言规范：语法与类型系统
 
-**版本：** v0.19（v0 已冻结，M3 借用/span/trait 约束/代码生成（含捕获闭包、泛型函数/struct/enum/方法单态化、方法自带泛型、块状 match 分支、if 作为值、关联函数、print/println）已落地）  
+**版本：** v0.20（v0 已冻结，M3 借用/span/trait 约束/代码生成（含捕获闭包、泛型函数/struct/enum/方法单态化、方法自带泛型、块状 match 分支、if 作为值、关联函数、vec<T>、print/println）已落地）  
 **项目：** Liuxing Programming Language（流星）  
 **命令名：** `lx`  
 **源文件扩展名：** `.lx`  
@@ -27,6 +27,7 @@
 | v0.17 | §11 `print` 不再自动换行，新增 `println`（末尾换行）；两者都要求 `Display`、只读实参 |
 | v0.18 | §6.7 方法自带泛型 `fn map<U>`（从实参/闭包体推断 `U`、`Pair__i32__f64_map`）；§8.2 `match` 分支可写块，块尾表达式作为臂值 |
 | v0.19 | §8.2 `if` 作为值纳入代码生成（语句表达式承接、`else if` 链）；§6.7 关联函数 `Type::func(args)`（含泛型 impl 目标推断）；§8.3 补关联函数不能当方法调用 |
+| v0.20 | 新增 §6.8 `vec<T>` 的 v0 代码生成（void* 缓冲 + len/cap、单态化运行时、`new/push/len/is_empty/clear/下标/for`）；§11.1 标注 `pop` 与切片暂未落地 |
 
 ---
 
@@ -469,7 +470,27 @@ let h = fn(a: i32, b: i32): i32 { return a + b }
 10. **函数值实参**：把普通函数（如 `to_f64`）传给 `fn(T): U` 形参时，生成一个不带捕获的 thunk（`lx_fnwrapN(void*, …)`）再包成 `lx_closure`，避免直接强转函数指针导致调用约定不匹配。
 11. **关联函数**：`impl Point { fn new(x: i32, y: i32): Point { … } }` 用 `Point::new(1, 2)` 调用，生成 `static Point Point_new(...)`。`impl Pair<T>` 的关联函数先按实参推断目标类型（`Pair::new(1, 2)` → `Pair__i32`），再生成 `Pair__i32_new`；方法自己带泛型时继续在名字后追加 `__<U>`。关联函数没有 `self`，C 签名不含接收者。
 12. **右值接收者**：`r.swap().first()` 这类对临时值调用 `&self` 方法时，C 端不能用 `&expr` 取址，生成 `&((T[]){ expr })[0]`（C99 复合字面量数组）；左值仍用 `&expr`。
-13. **仍未覆盖**：`vec<T>`/切片、`defer`、`?` 仍不支持。
+13. **仍未覆盖**：切片、`defer`、`?`、`vec::pop`（依赖 `Option<T>`）仍不支持。
+
+## 6.8 `vec<T>` 的 v0 代码生成
+
+每个元素类型生成一套独立运行时，命名 `lx_vec_<mangled>`：
+
+```c
+typedef struct lx_vec_i32 { void *data; int64_t len; int64_t cap; } lx_vec_i32;
+static lx_vec_i32 lx_vec_i32_new(void);
+static int64_t lx_vec_i32_len(const lx_vec_i32 *v);
+static void lx_vec_i32_check(const lx_vec_i32 *v, int64_t i);
+static void lx_vec_i32_push(lx_vec_i32 *v, int32_t x);
+```
+
+1. 句柄按值传递，内部 `data` 是 `void*`，元素访问时强转为 `T*`；因此 vec 的 typedef 不依赖元素 struct 的 typedef，可统一先于 struct/enum 输出。
+2. `vec::new()` 的类型从上下文期望类型取（`let v: vec<i32> = vec::new()`）；没有期望类型报 LX0252。生成 `lx_vec_i32_new()`。
+3. `push` 首次容量 4，之后翻倍；`realloc` 失败打印 `panic: out of memory` 并 `exit(1)`。`push` 需要 `&mut self`，不可变绑定报 LX0204。
+4. `len` 返回 `usize`（C 端 `int64_t`），`is_empty` 返回 `bool`，`clear` 只把 `len` 置 0。
+5. `v[i]` 生成 GNU 语句表达式：先 `check` 边界（越界 panic），再取 `&((T*)v->data)[i]`，整个表达式是左值，因此读和 `v[i] = x` 赋值共用同一条路径；下标只求值一次。
+6. `for x in v` 生成按索引的 C 循环，先把句柄拷到临时变量，再把元素拷出绑定 `v_x`。
+7. `vec::pop` 需要 `Option<T>`，v0 尚未内建 `Option`，暂不支持；可先用 `v[v.len() - 1]` 读取。切片 `&v[..]` 同样暂未落地。
 
 # 7. 语句
 
@@ -671,6 +692,8 @@ let slice = &v[..]          // &[i32]
 | `[i]` | `fn(&self, usize): &T` | 越界 panic |
 
 规则：`push`/`pop` 需要 `&mut self`，与已存在的元素借用冲突；`vec` 扩容会搬移元素，因此持有 `&v[i]` 或 `&v[..]` 期间不得 `push`，由借用检查器按 §5.2 第 7 条拦截。元素搬移只发生在缓冲区扩容，与 GC 的非移动性无关（GC 从不移动对象）。
+
+v0 代码生成的实际实现见 §6.8：`vec::new`、`push`、`len`、`is_empty`、`clear`、下标与 `for` 已落地；`pop`（依赖 `Option<T>`）与切片 `&v[..]` 暂未落地。
 
 标准库（`open`/`close`/`read` 等）不在本文范围。
 

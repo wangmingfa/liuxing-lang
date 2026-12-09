@@ -1742,7 +1742,7 @@ impl Checker {
             }
             ExprKind::Unary { op, expr } => self.unary(*op, expr, expected),
             ExprKind::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs),
-            ExprKind::Call { callee, args } => self.call(callee, args),
+            ExprKind::Call { callee, args } => self.call(callee, args, expected),
             ExprKind::Index { base, index } => {
                 let b = self.expr_nc(base, None);
                 let i = self.expr(index, None);
@@ -2114,7 +2114,30 @@ impl Checker {
         }
     }
 
-    fn call(&mut self, callee: &Expr, args: &[Expr]) -> Ty {
+    fn call(&mut self, callee: &Expr, args: &[Expr], expected: Option<&Ty>) -> Ty {
+        // 内建 `vec::new()`：类型从上下文期望类型取
+        if let ExprKind::Path(p) = &callee.kind {
+            if p.len() == 2 && p[0] == "vec" && p[1] == "new" {
+                if !args.is_empty() {
+                    self.err("LX0210", "`vec::new` 不接受参数");
+                    for a in args {
+                        let _ = self.expr(a, None);
+                    }
+                }
+                return match expected {
+                    Some(Ty::Named { name, args: ts }) if name == "vec" && ts.len() == 1 => {
+                        Ty::Named { name: "vec".into(), args: ts.clone() }
+                    }
+                    _ => {
+                        self.err(
+                            "LX0252",
+                            "无法推断 `vec::new()` 的元素类型，请标注变量类型（如 `let v: vec<i32> = vec::new()`）",
+                        );
+                        Ty::Error
+                    }
+                };
+            }
+        }
         // 泛型 enum 的变体构造：从实参推断类型实参
         if let ExprKind::Path(p) = &callee.kind {
             if p.len() == 2 {
@@ -2313,6 +2336,53 @@ impl Checker {
             }
             return Ty::Error;
         };
+        if let Ty::Named { name: tname, args: targs } = &deref {
+            if tname == "vec" && targs.len() == 1 {
+                let elem = targs[0].clone();
+                match name {
+                    "len" | "is_empty" => {
+                        if !args.is_empty() {
+                            self.err("LX0210", format!("`{name}` 不接受参数"));
+                        }
+                        if let Some((local, path)) = self.place_path(base) {
+                            self.access(local, path, AccessKind::Read);
+                        }
+                        return if name == "len" {
+                            Ty::Int(IntTy::Usize)
+                        } else {
+                            Ty::Bool
+                        };
+                    }
+                    "clear" => {
+                        if !args.is_empty() {
+                            self.err("LX0210", "`clear` 不接受参数");
+                        }
+                        if let Some(idx) = self.root_local(base) {
+                            self.require_writable(idx);
+                        }
+                        return Ty::Unit;
+                    }
+                    "push" => {
+                        let _ = self.borrow(base, true);
+                        if args.len() != 1 {
+                            self.err("LX0210", "`push` 需要 1 个参数");
+                            return Ty::Unit;
+                        }
+                        let at = self.expr(&args[0], Some(&elem));
+                        self.eq_or_report(&at, &elem, "`push` 参数类型不匹配");
+                        return Ty::Unit;
+                    }
+                    "pop" => {
+                        self.err(
+                            "LX0250",
+                            "v0 暂不支持 `vec::pop`：`Option<T>` 尚未内建，可用 `v[v.len() - 1]` 读取",
+                        );
+                        return Ty::Error;
+                    }
+                    _ => {}
+                }
+            }
+        }
         let Some(mut m) = self.methods.get(&(key.clone(), name.to_string())).cloned() else {
             self.err(
                 "LX0220",
@@ -3521,6 +3591,42 @@ mod tests {
              }",
         );
         assert!(c.contains(&"LX0246"), "实际：{c:?}");
+    }
+
+    #[test]
+    fn vec_methods_and_iteration_are_ok() {
+        let c = codes(
+            "fn main() {\n\
+                 let mut v: vec<i32> = vec::new()\n\
+                 v.push(1)\n\
+                 let n = v.len()\n\
+                 v[0] = 2\n\
+                 let mut s = 0\n\
+                 for x in v { s += x }\n\
+             }",
+        );
+        assert!(c.is_empty(), "实际：{c:?}");
+    }
+
+    #[test]
+    fn vec_new_without_context_reports_lx0252() {
+        let c = codes(
+            "fn main() {\n\
+                 let v = vec::new()\n\
+             }",
+        );
+        assert_eq!(c, vec!["LX0252"], "实际：{c:?}");
+    }
+
+    #[test]
+    fn vec_push_requires_mut_binding() {
+        let c = codes(
+            "fn main() {\n\
+                 let v: vec<i32> = vec::new()\n\
+                 v.push(1)\n\
+             }",
+        );
+        assert!(c.contains(&"LX0204"), "实际：{c:?}");
     }
 
 }

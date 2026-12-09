@@ -1,0 +1,24 @@
+struct Point { x: i32, y: i32 }
+
+fn main() {
+    let mut v: vec<i32> = vec::new()
+    for i in 0..5 {
+        v.push(i * i)
+    }
+    v[2] = 100
+    println(v.len())
+    println(v[0])
+    println(v[2])
+
+    let mut pts: vec<Point> = vec::new()
+    pts.push(Point { x: 1, y: 2 })
+    pts.push(Point { x: 3, y: 4 })
+    for p in pts {
+        println(p.x + p.y)
+    }
+
+    let mut fs: vec<f64> = vec::new()
+    fs.push(1.5)
+    fs.push(2.5)
+    println(fs[0] + fs[1])
+}

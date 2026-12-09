@@ -34,6 +34,8 @@ enum CTy {
         params: Vec<CTy>,
         ret: Box<CTy>,
     },
+    /// 动态数组句柄：`lx_vec_<elem>`
+    Vec(Box<CTy>),
 }
 
 impl CTy {
@@ -54,6 +56,7 @@ impl CTy {
             }
             CTy::Array(elem, _) => elem.c(),
             CTy::Closure { .. } => "lx_closure".into(),
+            CTy::Vec(elem) => format!("lx_vec_{}", mangle_ty(elem)),
         }
     }
 
@@ -122,6 +125,8 @@ pub struct Codegen {
     out: String,
     lambdas: Vec<(String, String, String)>,
     closure_types: Vec<String>,
+    vec_order: Vec<CTy>,
+    vecs: std::collections::HashSet<String>,
     cap_map: HashMap<String, (String, CTy)>,
     lambda_id: usize,
     block_id: usize,
@@ -181,6 +186,8 @@ pub fn generate(prog: &Program) -> (String, Vec<Diag>) {
         out: String::new(),
         lambdas: Vec::new(),
         closure_types: Vec::new(),
+        vec_order: Vec::new(),
+        vecs: std::collections::HashSet::new(),
         cap_map: HashMap::new(),
         lambda_id: 0,
         block_id: 0,
@@ -198,6 +205,23 @@ fn sanitize(s: &str) -> String {
     s.chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .collect()
+}
+
+fn mangle_ty(t: &CTy) -> String {
+    match t {
+        CTy::I32 => "i32".into(),
+        CTy::I64 => "i64".into(),
+        CTy::F64 => "f64".into(),
+        CTy::Bool => "b".into(),
+        CTy::Char => "c".into(),
+        CTy::Str => "s".into(),
+        CTy::Unit => "u".into(),
+        CTy::Named(n) => format!("T{}", sanitize(n)),
+        CTy::Ref(inner, m) => format!("{}r{}", if *m { "m" } else { "c" }, mangle_ty(inner)),
+        CTy::Array(e, n) => format!("a{}_{}", n.unwrap_or(0), mangle_ty(e)),
+        CTy::Closure { .. } => "fn".into(),
+        CTy::Vec(e) => format!("vc{}", mangle_ty(e)),
+    }
 }
 
 fn scalar_of(name: &str) -> Option<CTy> {
@@ -236,6 +260,11 @@ impl Codegen {
         match t {
             Type::Path { path, args } if !args.is_empty() => {
                 let name = path.last()?;
+                if name == "vec" {
+                    let elem = self.cty_of(args.first()?)?;
+                    self.ensure_vec(&elem);
+                    return Some(CTy::Vec(Box::new(elem)));
+                }
                 if self.generic_structs.contains_key(name) {
                     let mut ats = Vec::new();
                     for a in args {
@@ -590,6 +619,14 @@ impl Codegen {
                 }
             }
         }
+        // vec 句柄只需要 void*，可以放在 struct 之前
+        for elem in self.vec_order.clone() {
+            let name = format!("lx_vec_{}", self.mangle(&elem));
+            let _ = writeln!(
+                self.out,
+                "typedef struct {name} {{ void *data; int64_t len; int64_t cap; }} {name};\n"
+            );
+        }
         // 泛型实例化可能在生成函数体时新增 struct，typedef 放到这里统一吐
         for name in self.struct_order.clone() {
             let fields = self.structs[&name].clone();
@@ -642,6 +679,22 @@ impl Codegen {
             let _ = writeln!(self.out, "}} {};\n", name);
         }
 
+        for elem in self.vec_order.clone() {
+            let name = format!("lx_vec_{}", self.mangle(&elem));
+            let e = elem.c();
+            let _ = writeln!(self.out, "static {name} {name}_new(void) {{ {name} v = {{NULL, 0, 0}}; return v; }}");
+            let _ = writeln!(self.out, "static int64_t {name}_len(const {name} *v) {{ return v->len; }}");
+            let _ = writeln!(self.out, "static void {name}_check(const {name} *v, int64_t i) {{ if (i < 0 || i >= v->len) {{ fprintf(stderr, \"panic: vec index out of bounds\\n\"); exit(1); }} }}");
+            let _ = writeln!(self.out, "static void {name}_push({name} *v, {e} x) {{");
+            let _ = writeln!(self.out, "    if (v->len == v->cap) {{");
+            let _ = writeln!(self.out, "        int64_t nc = v->cap ? v->cap * 2 : 4;");
+            let _ = writeln!(self.out, "        void *nd = realloc(v->data, (size_t)nc * sizeof({e}));");
+            let _ = writeln!(self.out, "        if (!nd) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }}");
+            let _ = writeln!(self.out, "        v->data = nd; v->cap = nc;");
+            let _ = writeln!(self.out, "    }}");
+            let _ = writeln!(self.out, "    (({e} *)v->data)[v->len++] = x;");
+            let _ = writeln!(self.out, "}}\n");
+        }
         // 函数体生成期间会触发泛型单态化，补上实例化出来的函数体
         for b in self.mono_bodies.clone() {
             bodies.push_str(&b);
@@ -760,22 +813,16 @@ impl Codegen {
 
     // ---- 泛型单态化 ------------------------------------------------------
 
-    fn mangle(&self, t: &CTy) -> String {
-        match t {
-            CTy::I32 => "i32".into(),
-            CTy::I64 => "i64".into(),
-            CTy::F64 => "f64".into(),
-            CTy::Bool => "b".into(),
-            CTy::Char => "c".into(),
-            CTy::Str => "s".into(),
-            CTy::Unit => "u".into(),
-            CTy::Named(n) => format!("T{}", sanitize(n)),
-            CTy::Ref(inner, m) => {
-                format!("{}r{}", if *m { "m" } else { "c" }, self.mangle(inner))
-            }
-            CTy::Array(e, n) => format!("a{}_{}", n.unwrap_or(0), self.mangle(e)),
-            CTy::Closure { .. } => "fn".into(),
+    fn ensure_vec(&mut self, elem: &CTy) -> String {
+        let name = format!("lx_vec_{}", self.mangle(elem));
+        if self.vecs.insert(name.clone()) {
+            self.vec_order.push(elem.clone());
         }
+        name
+    }
+
+    fn mangle(&self, t: &CTy) -> String {
+        mangle_ty(t)
     }
 
     /// 把一个 `struct Pair<T>` 按具体类型实参生成独立 typedef
@@ -1232,6 +1279,14 @@ impl Codegen {
         "    ".repeat(self.depth)
     }
 
+    /// 循环体：块尾表达式不能当成函数返回值
+    fn gen_loop_body(&mut self, b: &Block) -> String {
+        let saved = std::mem::replace(&mut self.ret, CTy::Unit);
+        let s = self.gen_block(b);
+        self.ret = saved;
+        s
+    }
+
     fn gen_block(&mut self, b: &Block) -> String {
         let mut s = String::new();
         let n = b.stmts.len();
@@ -1385,22 +1440,76 @@ impl Codegen {
                 let (c, _) = self.expr(cond);
                 let _ = writeln!(s, "{}while ({}) {{", self.indent(), c);
                 self.depth += 1;
-                s.push_str(&self.gen_block(body));
+                s.push_str(&self.gen_loop_body(body));
                 self.depth -= 1;
                 let _ = writeln!(s, "{}}}", self.indent());
             }
             StmtKind::Loop(body) => {
                 let _ = writeln!(s, "{}while (1) {{", self.indent());
                 self.depth += 1;
-                s.push_str(&self.gen_block(body));
+                s.push_str(&self.gen_loop_body(body));
                 self.depth -= 1;
                 let _ = writeln!(s, "{}}}", self.indent());
             }
             StmtKind::For { pat, iter, body } => {
+                // `for x in vec`：按索引遍历，元素拷出后绑定
+                if matches!(&iter.kind, ExprKind::Path(_)) {
+                    let (b, bt) = self.expr(iter);
+                    if let Some(CTy::Vec(elem)) = bt {
+                        let elem = *elem;
+                        let name = match pat {
+                            Pat::Binding(n) => n.clone(),
+                            Pat::Wild => format!("__w{}", self.block_id),
+                            _ => {
+                                self.err("LX0251", "代码生成暂不支持复杂 for 模式", st.span);
+                                return s;
+                            }
+                        };
+                        self.block_id += 1;
+                        let vname = self.ensure_vec(&elem);
+                        let idx = format!("__i{}", self.block_id);
+                        let tmp = format!("__v{}", self.block_id);
+                        self.block_id += 1;
+                        let _ = writeln!(
+                            s,
+                            "{}{} {} = {};",
+                            self.indent(),
+                            vname,
+                            tmp,
+                            b
+                        );
+                        let _ = writeln!(
+                            s,
+                            "{}for (int64_t {} = 0; {} < {}.len; {} += 1) {{",
+                            self.indent(),
+                            idx,
+                            idx,
+                            tmp,
+                            idx
+                        );
+                        if matches!(pat, Pat::Binding(_)) {
+                            self.env.insert(name.clone(), elem.clone());
+                            let _ = writeln!(
+                                s,
+                                "    {} v_{} = (({} *){}.data)[{}];",
+                                elem.c(),
+                                name,
+                                elem.c(),
+                                tmp,
+                                idx
+                            );
+                        }
+                        self.depth += 1;
+                        s.push_str(&self.gen_loop_body(body));
+                        self.depth -= 1;
+                        let _ = writeln!(s, "{}}}", self.indent());
+                        return s;
+                    }
+                }
                 let (lo, hi, inclusive) = match &iter.kind {
                     ExprKind::Range { lo, hi, inclusive } => (lo, hi, inclusive),
                     _ => {
-                        self.err("LX0251", "代码生成只支持 `for i in a..b`", st.span);
+                        self.err("LX0251", "代码生成只支持 `for i in a..b` 或 `for x in vec`", st.span);
                         return s;
                     }
                 };
@@ -1436,7 +1545,7 @@ impl Codegen {
                     name
                 );
                 self.depth += 1;
-                s.push_str(&self.gen_block(body));
+                s.push_str(&self.gen_loop_body(body));
                 self.depth -= 1;
                 let _ = writeln!(s, "{}}}", self.indent());
             }
@@ -2438,6 +2547,17 @@ impl Codegen {
                 let (i, _) = self.expr(index);
                 let et = match bt {
                     Some(CTy::Array(elem, _)) => Some(*elem),
+                    Some(CTy::Vec(elem)) => {
+                        let elem = *elem;
+                        let vname = self.ensure_vec(&elem);
+                        return (
+                            format!(
+                                "(*({{ {vname} *_v = &({b}); int64_t _i = (int64_t)({i}); {vname}_check(_v, _i); &((({} *)_v->data)[_i]); }}))",
+                                elem.c()
+                            ),
+                            Some(elem),
+                        );
+                    }
                     Some(other) => {
                         let _ = other;
                         self.err("LX0251", "代码生成暂不支持该类型下标", e.span);
@@ -2583,7 +2703,7 @@ impl Codegen {
             ExprKind::If { cond, then_block, else_ } => {
                 self.gen_if_value(cond, then_block, else_.as_deref(), expected.cloned(), e.span)
             }
-            ExprKind::Call { callee, args } => self.call(callee, args, e.span),
+            ExprKind::Call { callee, args } => self.call(callee, args, e.span, expected.cloned()),
             other => {
                 let _ = other;
                 self.err("LX0250", "代码生成暂不支持该表达式", e.span);
@@ -2712,7 +2832,32 @@ impl Codegen {
         Some(prefix)
     }
 
-    fn call(&mut self, callee: &Expr, args: &[Expr], span: Span) -> (String, Option<CTy>) {
+    fn call(
+        &mut self,
+        callee: &Expr,
+        args: &[Expr],
+        span: Span,
+        expected: Option<CTy>,
+    ) -> (String, Option<CTy>) {
+        // 内建 `vec::new()`
+        if let ExprKind::Path(p) = &callee.kind {
+            if p.len() == 2 && p[0] == "vec" && p[1] == "new" {
+                if !args.is_empty() {
+                    self.err("LX0251", "`vec::new` 不接受参数", span);
+                }
+                if let Some(CTy::Vec(elem)) = expected {
+                    let elem = *elem;
+                    let name = self.ensure_vec(&elem);
+                    return (format!("{name}_new()"), Some(CTy::Vec(Box::new(elem))));
+                }
+                self.err(
+                    "LX0252",
+                    "无法推断 `vec::new()` 的元素类型，请标注变量类型",
+                    span,
+                );
+                return ("0".into(), Some(CTy::I32));
+            }
+        }
         if let ExprKind::Path(p) = &callee.kind {
             if p.len() == 1 {
                 if let Some(CTy::Closure { params, ret }) = self.env.get(&p[0]).cloned() {
@@ -2852,6 +2997,38 @@ impl Codegen {
         if let ExprKind::Field { base, name } = &callee.kind {
             let (b, bt) = self.expr(base);
             let recv = bt.unwrap_or(CTy::I32).deref();
+            if let CTy::Vec(elem) = &recv {
+                let elem = (**elem).clone();
+                let vname = self.ensure_vec(&elem);
+                match name.as_str() {
+                    "len" => {
+                        return (format!("{vname}_len(&{b})"), Some(CTy::I64));
+                    }
+                    "is_empty" => {
+                        return (format!("({vname}_len(&{b}) == 0)"), Some(CTy::Bool));
+                    }
+                    "clear" => {
+                        return (format!("(({b}).len = 0, (void)0)"), Some(CTy::Unit));
+                    }
+                    "push" => {
+                        let Some(a) = args.first() else {
+                            self.err("LX0251", "`push` 需要 1 个参数", span);
+                            return ("0".into(), Some(CTy::Unit));
+                        };
+                        let (x, xt) = self.expr_expect(a, Some(elem.clone()));
+                        let x = coerce(&xt, &elem, x);
+                        return (
+                            format!("{vname}_push(&{b}, {x})"),
+                            Some(CTy::Unit),
+                        );
+                    }
+                    "pop" => {
+                        self.err("LX0250", "v0 暂不支持 `vec::pop`（Option 尚未内建）", span);
+                        return ("0".into(), Some(CTy::I32));
+                    }
+                    _ => {}
+                }
+            }
             if let Some(ty) = recv.named().map(|s| s.to_string()) {
                 let prefix = if self.methods.contains_key(&(ty.clone(), name.clone())) {
                     ty.clone()
@@ -3439,6 +3616,60 @@ mod tests {
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(c.contains("static Point Point_new"), "实际：{c}");
         assert!(c.contains("static Pair__i32 Pair__i32_new"), "实际：{c}");
+    }
+
+    #[test]
+    fn vec_runtime_and_index_are_emitted() {
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 let mut v: vec<i32> = vec::new()\n\
+                 v.push(1)\n\
+                 v.push(2)\n\
+                 v[0] = 9\n\
+                 println(v.len())\n\
+                 println(v[0])\n\
+                 let mut s = 0\n\
+                 for x in v { s += x }\n\
+                 println(s)\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("typedef struct lx_vec_i32"), "实际：{c}");
+        assert!(c.contains("lx_vec_i32_push"), "实际：{c}");
+        assert!(c.contains("lx_vec_i32_check"), "实际：{c}");
+        assert!(c.contains("for (int64_t __i"), "实际：{c}");
+        assert!(c.contains(".data"), "下标应通过 data 指针访问");
+    }
+
+    #[test]
+    fn vec_of_struct_uses_struct_element_type() {
+        let (c, d) = gen_c(
+            "struct P { x: i32 }\n\
+             fn main() {\n\
+                 let mut v: vec<P> = vec::new()\n\
+                 v.push(P { x: 1 })\n\
+                 println(v[0].x)\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("lx_vec_TP"), "实际：{c}");
+        assert!(c.contains("sizeof(P)"), "实际：{c}");
+    }
+
+    #[test]
+    fn vec_return_function_keeps_loop_body_as_statement() {
+        let (c, d) = gen_c(
+            "fn make(n: i32): vec<i32> {\n\
+                 let mut v: vec<i32> = vec::new()\n\
+                 for i in 0..n { v.push(i) }\n\
+                 v\n\
+             }\n\
+             fn main() { println(make(3).len()) }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("static lx_vec_i32 lx_make"), "实际：{c}");
+        assert!(!c.contains("return lx_vec_i32_push"), "循环体不应把 push 当返回值");
+        assert!(c.contains("return v_v;"), "块尾 vec 应作为返回值");
     }
 
 }
