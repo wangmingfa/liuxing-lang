@@ -1145,6 +1145,25 @@ impl Codegen {
         ))
     }
 
+    /// 实参落在闭包形参上、而实参是普通函数名时，需要包一层带 `void *env` 的 thunk；
+    /// 否则 C 侧会把 `int32_t (int32_t)` 直接塞进 `lx_closure`。其余情况走常规 coerce。
+    fn closure_arg(&mut self, a: &Expr, x: String, at: &Option<CTy>, want: &CTy) -> String {
+        if matches!(want, CTy::Closure { .. }) {
+            if let ExprKind::Path(p) = &a.kind {
+                if p.len() == 1
+                    && !self.env.contains_key(&p[0])
+                    && !self.cap_map.contains_key(&p[0])
+                    && self.fns.contains_key(&p[0])
+                {
+                    if let Some(thunk) = self.fn_closure_thunk(&p[0]) {
+                        return thunk;
+                    }
+                }
+            }
+        }
+        coerce(at, want, x)
+    }
+
     fn instantiate_generic_method(
         &mut self,
         ty: &str,
@@ -3672,22 +3691,7 @@ impl Codegen {
             if i > 0 {
                 out.push_str(", ");
             }
-            let x = match (&want, &a.kind) {
-                (CTy::Closure { .. }, ExprKind::Path(p))
-                    if p.len() == 1
-                        && !self.env.contains_key(&p[0])
-                        && !self.cap_map.contains_key(&p[0])
-                        && self.fns.contains_key(&p[0]) =>
-                {
-                    self.fn_closure_thunk(&p[0]).unwrap_or_else(|| {
-                        format!(
-                            "((lx_closure){{ .fn = (void*)&lx_{}, .env = NULL }})",
-                            p[0]
-                        )
-                    })
-                }
-                _ => coerce(&at, &want, x),
-            };
+            let x = self.closure_arg(a, x, &at, &want);
             out.push_str(&x);
         }
         out.push(')');
@@ -4403,7 +4407,8 @@ impl Codegen {
                     }
                     let (x, at) = self.expr(a);
                     let want = sig.params.get(i).cloned().unwrap_or(CTy::I32);
-                    out.push_str(&coerce(&at, &want, x));
+                    let x = self.closure_arg(a, x, &at, &want);
+                    out.push_str(&x);
                 }
                 out.push(')');
                 (out, Some(sig.ret))
@@ -4759,6 +4764,23 @@ mod tests {
         assert!(c.contains("Pair__i32__i32_map"), "闭包实参应推断出 U=i32");
         assert!(c.contains("lx_fnwrap"), "普通函数需要 thunk 包成 lx_closure");
         assert!(c.contains("lx_lambda"), "闭包字面量应生成 lambda");
+    }
+
+    #[test]
+    fn free_fn_arg_to_closure_param_gets_thunk() {
+        // 普通函数名传给 fn(...) 形参：必须包成带 void* env 的 thunk，
+        // 不能把 `int32_t (int32_t)` 直接塞进 lx_closure。
+        let (c, d) = gen_c(
+            "fn apply(f: fn(i32): i32, x: i32): i32 { f(x) }\n\
+             fn square(x: i32): i32 { x * x }\n\
+             fn main() { println(apply(square, 3)) }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("lx_fnwrap"), "普通函数实参要包成 lx_closure thunk");
+        assert!(
+            !c.contains("lx_apply(lx_square"),
+            "函数指针不能直接当 lx_closure 实参：{c}"
+        );
     }
 
     #[test]
