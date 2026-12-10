@@ -1,6 +1,6 @@
 # Liuxing 核心语言规范：语法与类型系统
 
-**版本：** v0.34（v0 已冻结，M3 借用/span/trait 约束/代码生成（含捕获闭包、泛型函数/struct/enum/方法单态化、方法自带泛型、块状 match 分支、if 作为值、关联函数、vec<T>、切片、`Option`/`Result` 与 `?`、`Option`/`Result` 双向转换、`Result` 安全方法、`defer`、print/println；M4.1 闭包捕获变量堆提升，M4.2 `for`/`match` 绑定捕获提升，M4.3 闭包返回闭包类型推断，M4.4 字符串运行时，M4.5 模板插值/多行字符串/字符串切片）已落地）
+**版本：** v0.35（v0 已冻结，M3 借用/span/trait 约束/代码生成（含捕获闭包、泛型函数/struct/enum/方法单态化、方法自带泛型、块状 match 分支、if 作为值、关联函数、vec<T>、切片、`Option`/`Result` 与 `?`、`Option`/`Result` 双向转换、`Result` 安全方法、`defer`、print/println；M4.1 闭包捕获变量堆提升，M4.2 `for`/`match` 绑定捕获提升，M4.3 闭包返回闭包类型推断，M4.4 字符串运行时，M4.5 模板插值/多行字符串/字符串切片；v0.35 不再支持自由函数 `len(x)`，统一 `.len()`，数组也支持）已落地）
 **项目：** Liuxing Programming Language（流星）  
 **命令名：** `lx`  
 **源文件扩展名：** `.lx`  
@@ -42,6 +42,7 @@
 | v0.32 | M4.3：闭包返回闭包时，尾表达式闭包参与返回类型推断；支持工厂返回带捕获环境的闭包 |
 | v0.33 | M4.4：`str` 运行时 `lx_str`（data+len）、字面量带长度、`len`/`.len()`/`.is_empty()`、`str + str` 拼接、按字节的相等与字典序比较 |
 | v0.34 | M4.5：反引号模板 `${expr}` 插值、三引号多行字符串、`s[lo..hi]` 字符串范围切片、内建 `to_string` |
+| v0.35 | 不再支持自由函数 `len(x)`，统一为 `.len()`；数组也支持 `.len()`/`.is_empty()`；误用 `len(x)` 报 LX0260 并提示 `.len()` |
 
 ---
 
@@ -590,7 +591,7 @@ typedef struct lx_str { const char *data; int64_t len; } lx_str;
 
 1. 字符串字面量生成复合字面量 `((lx_str){ "hello", INT64_C(5) })`，长度取源字符串的字节长度。
 2. 运行时 helper：`lx_str_len` 返回 `len`；`lx_str_eq` 先比长度再 `memcmp`；`lx_str_cmp` 按字节做字典序比较并返回 `-1/0/1`；`lx_str_concat` 用 `malloc` 分配 `a.len + b.len + 1`，复制两段并补 `\0`，失败时打印 `panic: out of memory` 后退出。
-3. `len(s)` 与 `s.len()` 生成 `lx_str_len(s)`；`s.is_empty()` 生成 `(lx_str_len(s) == 0)`。
+3. `s.len()` 生成 `lx_str_len(s)`；`s.is_empty()` 生成 `(lx_str_len(s) == 0)`。
 4. `s1 + s2` 生成 `lx_str_concat`；`==`/`!=` 走 `lx_str_eq`，`< <= > >=` 走 `lx_str_cmp`。长度按字节计，不是 Unicode 标量数量。
 5. `print`/`println`、`panic`、`Option::expect`/`Result::expect` 输出字符串时统一用 `%.*s` 配 `(int)len` 与 `data`，因此字符串切片不会打印超出切片长度的尾部；结构体字段、数组元素、闭包捕获、函数参数/返回值中的 `str` 都随 `CTy::Str` 变成 `lx_str`。
 6. `str` 拼接目前只分配不释放，尚未接入 GC；这与 M4.1 闭包环境的现状一致。
@@ -784,7 +785,7 @@ match shape {
 | `is_empty` | 方法 `.is_empty(): bool` | 切片、`vec`、`str` |
 | `to_string` | `fn(T) where T: Display: str` | 把值转成 `str`；模板插值使用 |
 
-**v0 口径：** `len` 另有自由函数形式 `len(x)`（等价于只读取长度）；`print`、`println` 与 `len` 都以**只读**方式使用实参，不移动、不消耗——`print(a)`、`println(a)`、`len(a)` 之后 `a` 仍然可用。这使 `len(arr)` 可以放在循环条件里。
+**v0 口径：** `len` 只保留方法形式 `.len()`，不再提供自由函数 `len(x)`；`print`、`println` 以**只读**方式使用实参，不移动、不消耗——`print(a)`、`println(a)` 之后 `a` 仍然可用。`a.len()` 也可以放在循环条件里。
 
 预置类型：`Option<T>`（`Some`/`None`）、`Result<T, E>`（`Ok`/`Err`）、`Range<T>`、`str`、`vec<T>`。`Option`/`Result` 由编译器预置，用户可自行定义同名类型但会遮蔽。
 
@@ -989,3 +990,4 @@ Source → Lexer → Parser → AST
 | LX0250 | 代码生成不支持或明确拒绝的构造（`Option::unwrap`、非 Copy 的 `fill` 等） | §6.8/§18 |
 | LX0251 | 代码生成无法处理该语句或表达式（复杂模式、无法推断类型等） | §18/M3.4 |
 | LX0252 | 泛型 struct/enum 的实参无法从字段初值、变体载荷或期望类型推断 | §6.7/M3.6–M3.7 |
+| LX0260 | 不支持自由函数 `len(x)`，要求改用 `x.len()` | §11.2 |

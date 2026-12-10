@@ -2473,7 +2473,6 @@ impl Codegen {
                     match n.as_str() {
                         "print" | "println" | "assert" => Some(CTy::Unit),
                         "panic" => Some(CTy::Unit),
-                        "len" => Some(CTy::I64),
                         _ => self.fns.get(n).map(|f| f.ret.clone()),
                     }
                 }
@@ -3965,6 +3964,18 @@ impl Codegen {
                     _ => {}
                 }
             }
+            if let CTy::Array(elem, n) = &recv {
+                let arr = if by_ref { format!("(*{b})") } else { b.clone() };
+                let count = match n {
+                    Some(n) => format!("INT64_C({n})"),
+                    None => format!("((int64_t)(sizeof({arr}) / sizeof({})))", elem.c()),
+                };
+                match name.as_str() {
+                    "len" => return (count, Some(CTy::I64)),
+                    "is_empty" => return (format!("({count} == INT64_C(0))"), Some(CTy::Bool)),
+                    _ => {}
+                }
+            }
             if let CTy::Slice(elem) = &recv {
                 let elem = (**elem).clone();
                 let sname = self.ensure_slice(&elem);
@@ -4356,25 +4367,6 @@ impl Codegen {
                     format!("(({x}) || (fprintf(stderr, \"assert failed\\n\"), exit(1), 0))"),
                     Some(CTy::Unit),
                 )
-            }
-            "len" => {
-                let Some(a) = args.first() else {
-                    self.err("LX0251", "`len` 缺少实参", span);
-                    return ("0".into(), Some(CTy::I64));
-                };
-                let (x, t) = self.expr(a);
-                match t {
-                    Some(CTy::Array(_, Some(n))) => (format!("INT64_C({n})"), Some(CTy::I64)),
-                    Some(CTy::Array(elem, None)) => (
-                        format!("((int64_t)(sizeof({x}) / sizeof({})))", elem.c()),
-                        Some(CTy::I64),
-                    ),
-                    Some(CTy::Str) => (format!("lx_str_len({x})"), Some(CTy::I64)),
-                    _ => {
-                        self.err("LX0251", "代码生成只支持对定长数组取 len", span);
-                        ("INT64_C(0)".into(), Some(CTy::I64))
-                    }
-                }
             }
             _ => {
                 // 泛型函数：先按实参推断类型参数，再取（或生成）特化实例
@@ -4961,7 +4953,7 @@ mod tests {
         let (c, d) = gen_c(
             "struct Tag { tags: [str; 2] }\n\
              fn main() {\n let t = Tag { tags: [\"a\", \"bb\"] }\n\
-             println(len(t.tags[1]))\n }",
+             println(t.tags[1].len())\n }",
         );
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(c.contains("lx_str tags[2]"), "实际：{c}");
@@ -4970,10 +4962,20 @@ mod tests {
     }
 
     #[test]
+    fn array_len_and_is_empty_methods() {
+        let (c, d) = gen_c(
+            "fn main() {\n let a = [1, 2, 3]\n println(a.len())\n println(a.is_empty())\n }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("INT64_C(3)"), "数组 .len() 应折叠为常量：{c}");
+        assert!(c.contains("(INT64_C(3) == INT64_C(0))"), "数组 .is_empty() 应折叠：{c}");
+    }
+
+    #[test]
     fn string_runtime_helpers_and_ops() {
         let (c, d) = gen_c(
             "fn main() {\n let a = \"hi\"\n let b = \"!\"\n let c = a + b\n\
-             println(len(c))\n println(c.len())\n println(a < b)\n\
+             println(c.len())\n println(a < b)\n\
              if a == \"hi\" { println(\"eq\") }\n }",
         );
         assert!(d.is_empty(), "实际：{d:?}");

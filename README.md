@@ -16,7 +16,7 @@
 | 代码生成 `codegen.rs`（AST → C99） | ✅ M3.4：标量、struct、enum + `match`、方法、数组、闭包（含捕获）；M3.5：泛型单态化、trait impl 方法体、`print` 走 Display；M3.6：泛型 struct；M3.7：泛型 enum + `match`；M3.8：泛型方法；M3.9：方法自带泛型 `U` + 块状 `match` 分支；M3.10：`if` 作为值、关联函数 `Type::func`；M3.11：`vec<T>`（new/push/len/is_empty/clear/下标/for）；M3.12：切片 `&v[lo..hi]` / `&[T]`（范围/下标/len/is_empty/for、push 冲突检查）；M3.13：可变切片 `&mut [T]`（写入/形参/返回、容器写冲突检查）；M3.14：切片方法 `fill`/`swap`、`vec::pop` + 内建 `Option<T>`；M3.15：`Option` 的 `unwrap_or`/`unwrap_or_else`/`expect`/`is_some`/`is_none` 与 `?` 传播（不做裸 `unwrap`）；M3.16：内建 `Result<T,E>` 代码生成（`Ok`/`Err`、`match`、`Result__T__E`）与 `Result` 的 `?` 提前返回；M3.17：`defer` 代码生成（词法作用域逆序清理，覆盖 return/break/continue）；M3.18：`Result` 安全方法族 `is_ok`/`is_err`/`unwrap_or`/`unwrap_or_else`/`expect`（不做裸 `unwrap`/`unwrap_err`）；M3.19：`Result` 转换方法 `ok`/`err` -> `Option`；M3.20：`Option::ok_or`/`ok_or_else` -> `Result`；M4.1：闭包捕获变量堆提升（外层与闭包共享状态）；M4.2：`for`/`match` 绑定捕获提升；M4.3：闭包返回闭包的类型推断；M4.4：字符串运行时（`lx_str` 长度/比较/拼接、`str.len()`/`is_empty()`）；M4.5：反引号模板插值、三引号多行字符串、字符串范围切片 |
 | CLI `main.rs` | ✅ `lx check` / `lx build` / `lx run` |
 
-测试：`cargo test` 共 108 个（6 词法 + 42 代码生成 + 60 语义，含 NLL、字段级部分移动、span 精度、trait 约束、`self` 字段写入、`print`/`println`/`len` 只读实参与闭包环境）。
+测试：`cargo test` 共 110 个（6 词法 + 43 代码生成 + 61 语义，含 NLL、字段级部分移动、span 精度、trait 约束、`self` 字段写入、`print`/`println` 只读实参与闭包环境）。
 
 ## 构建与运行
 
@@ -127,12 +127,12 @@ env.sh                非交互 shell 的工具链路径
 - **闭包**：统一表示 `typedef struct lx_closure { void *fn; void *env; }`。无捕获闭包 `.env = NULL`；有捕获闭包生成 `lx_env_N` 结构体并 `malloc` 到堆，捕获变量按值拷入，闭包体内读写作 `((lx_env_N*)_env)->name`；调用统一走 `((R (*)(void*, …))v_f.fn)(v_f.env, …)`。
 - **方法**：`impl Type` 里的 `self`/`&self`/`&mut self` 方法生成 `static <ret> Type_m(<self>, …)`；`x.m(a)` 生成 `Type_m(&v_x, a)`，方法体内 `self.x` 生成 `v_self->x`。
 - **引用**：`&x` 生成 `&v_x`，`*r` 生成 `(*r)`，`a.x` 经引用自动用 `->`。
-- **数组**：字面量生成复合字面量 `((T[n]){…})`，`a[i]` 直接下标，`len(a)` 折叠成常量 `n`（因为数组定长）；结构体数组字段用花括号初始化。
-- **字符串**：`str` 生成 `lx_str { const char *data; int64_t len; }`，字面量带字节长度；`len(s)` / `s.len()` / `s.is_empty()`、`s1 + s2` 拼接、`==`/`!=` 与 `< <= > >=` 按字节字典序比较；拼接用 `lx_str_concat` 分配新缓冲（尚未接 GC）。反引号模板 `` `hello ${name}` `` 在 parser 展开为 `str + to_string(expr)`；三引号 `"""..."""` 保留原始多行内容；`s[lo..hi]` 走 `lx_str_slice`，下标按字节并做越界检查。
+- **数组**：字面量生成复合字面量 `((T[n]){…})`，`a[i]` 直接下标，`a.len()` 折叠成常量 `n`（因为数组定长）；结构体数组字段用花括号初始化。
+- **字符串**：`str` 生成 `lx_str { const char *data; int64_t len; }`，字面量带字节长度；`s.len()` / `s.is_empty()`、`s1 + s2` 拼接、`==`/`!=` 与 `< <= > >=` 按字节字典序比较；拼接用 `lx_str_concat` 分配新缓冲（尚未接 GC）。反引号模板 `` `hello ${name}` `` 在 parser 展开为 `str + to_string(expr)`；三引号 `"""..."""` 保留原始多行内容；`s[lo..hi]` 走 `lx_str_slice`，下标按字节并做越界检查。
 - **切片**：`{ void *data, int64_t len }` 胖指针 `lx_slice_T`；`&a[lo..hi]` / `&v[..]` / `&a[..=n]` 生成 `lx_slice_T_range` 并做区间检查；`s[i]` 带越界检查、可作左值读写；`&mut [T]` 形参/返回共用同一表示；`s.len()`/`s.is_empty()`；`&mut [T]` 另有 `fill`/`swap`；`for x in s`。`&slice`/`&mut slice` 是恒等操作，不再取地址。
 - **Option / Result / pop**：预置 `enum Option<T> { Some(T), None }` 按泛型 enum 单态化成 `Option__i32` 等；`v.pop()` 生成 `lx_vec_T_pop`，空时 `None`，否则取尾部元素装进 `Some`，可直接 `match`。`unwrap_or`/`unwrap_or_else`/`expect`/`is_some`/`is_none` 与 `?` 已落地；裸 `unwrap` 报 LX0250。`Result<T,E>` 的 `Ok`/`Err`、`match`、`Result` 的 `?` 以及 `is_ok`/`is_err`/`unwrap_or`/`unwrap_or_else`/`expect` 安全方法族与双向转换（`ok`/`err`、`ok_or`/`ok_or_else`）已落地；裸 `unwrap`/`unwrap_err` 报 LX0250。`defer` 按词法作用域收集调用，在正常退出、`return`、`break`、`continue` 时逆序清理。
 - **语句**：`let`（简单名字绑定）、赋值与复合赋值、`return`、`defer`（词法作用域逆序清理）、`while`、`loop`、`for i in a..b`、`if`/`else if`/`else`、`break`/`continue`。
-- **内建**：`print`（不换行）、`println`（末尾换行），格式符 `%d`/`%lld`/`%g`/`%c`，`str` 用 `%.*s` 按长度输出，`bool` 打 `true`/`false`；另有 `panic`、`assert`、`len`、`to_string`。
+- **内建**：`print`（不换行）、`println`（末尾换行），格式符 `%d`/`%lld`/`%g`/`%c`，`str` 用 `%.*s` 按长度输出，`bool` 打 `true`/`false`；另有 `panic`、`assert`、`to_string`。
 - **布局约定**：lx 局部变量在 C 里叫 `v_<名字>`，函数叫 `lx_<名字>`；`fn main` 被包装进真正的 `int main(void)`。
 - 超出范围的构造报 `LX0250`/`LX0251` 并拒绝生成，而不是产出错误的 C 代码。
 
@@ -164,7 +164,7 @@ env.sh                非交互 shell 的工具链路径
 12. **`match` 用语句表达式实现**：依赖 Clang/GCC 的 `__extension__ ({ … })`，不是标准 C99；MSVC 或 `-pedantic-errors` 会拒绝。后续想彻底标准化就要引入 MIR 或临时变量提升。
 9. **代码生成没有类型转换表**：只在 i64→i32、f64→整数等收窄处加 C 强转，其余靠 C 隐式提升；浮点 `%` 会被 C 拒绝。
 10. **运行时空缺**：无 GC；字符串运行时已提供 `lx_str`（`data` + `len`），但 `str` 拼接、插值和格式化都只 `malloc` 不释放；闭包环境同样只分配不释放；DESIGN §13–§20 的其余内容尚未实现。
-11. **`print`/`println`/`len` 只读实参（v0 口径，见 SPEC §11）**：三者都不移动实参；但函数调用传 Move 类型仍按值移动。
+11. **`print`/`println` 只读实参（v0 口径，见 SPEC §11）**：两者都不移动实参；但函数调用传 Move 类型仍按值移动。
 
 ## 语法要点（与实现一致）
 

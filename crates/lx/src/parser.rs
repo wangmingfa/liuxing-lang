@@ -117,6 +117,149 @@ fn skip_quoted(raw: &str, start: usize, quote: u8) -> Option<usize> {
     None
 }
 
+/// `d\`` 模板的编译期 dedent 计划：只记录需要从原文跳过的字节区间。
+struct DedentPlan {
+    skips: Vec<(usize, usize)>,
+}
+
+impl DedentPlan {
+    fn new(raw: &str) -> Self {
+        let bytes = raw.as_bytes();
+        let len = raw.len();
+        if len == 0 {
+            return Self { skips: Vec::new() };
+        }
+        // 标记 `${...}` 内部区间；表达式源码不参与模板输出的缩进计算。
+        let mut in_expr = vec![false; len];
+        let mut i = 0usize;
+        while i < len {
+            if bytes[i] == b'\\' {
+                i += 1;
+                if i < len {
+                    let (_, n) = raw[i..].chars().next().map(|c| (c, c.len_utf8())).unwrap();
+                    i += n;
+                }
+                continue;
+            }
+            if bytes[i] == b'$' && i + 1 < len && bytes[i + 1] == b'{' {
+                if let Some(end) = template_expr_end(raw, i + 2) {
+                    for mask in in_expr.iter_mut().take(end + 1).skip(i) {
+                        *mask = true;
+                    }
+                    i = end + 1;
+                    continue;
+                }
+            }
+            let (_, n) = raw[i..].chars().next().map(|c| (c, c.len_utf8())).unwrap();
+            i += n;
+        }
+
+        let mut skips: Vec<(usize, usize)> = Vec::new();
+        if bytes[0] == b'\n' {
+            skips.push((0, 1));
+        }
+
+        let mut line_starts: Vec<usize> = vec![0];
+        for (idx, b) in bytes.iter().enumerate() {
+            if *b == b'\n' && idx + 1 < len {
+                line_starts.push(idx + 1);
+            }
+        }
+
+        let mut common: Option<String> = None;
+        let mut prefix_ranges: Vec<(usize, String)> = Vec::new();
+        for &start in &line_starts {
+            if start >= len {
+                continue;
+            }
+            if in_expr[start] {
+                // 行首就是 `${` 时，这一行的可见缩进是 0；
+                // 若行首位于表达式源码内部，则这一行不是模板输出行，直接忽略。
+                if bytes[start] == b'$' && start + 1 < len && bytes[start + 1] == b'{' {
+                    common = Some(String::new());
+                }
+                continue;
+            }
+            let mut p = start;
+            while p < len && !in_expr[p] && matches!(bytes[p], b' ' | b'\t') {
+                p += 1;
+            }
+            let blank = p >= len || bytes[p] == b'\n';
+            if blank {
+                continue;
+            }
+            let pref = &raw[start..p];
+            prefix_ranges.push((start, pref.to_string()));
+            common = Some(match common {
+                Some(cur) => common_ws_prefix(&cur, pref),
+                None => pref.to_string(),
+            });
+        }
+
+        let n = common.map(|p| p.len()).unwrap_or(0);
+        if n > 0 {
+            for (start, pref) in prefix_ranges {
+                if pref.len() >= n {
+                    skips.push((start, start + n));
+                }
+            }
+        }
+
+        // 去掉结尾换行；如果最后一行只有空白（常见于闭合反引号前），整行去掉。
+        let last_line = raw.rfind('\n').map(|p| p + 1).unwrap_or(0);
+        let last_blank = last_line < len
+            && !in_expr[last_line]
+            && bytes[last_line..]
+                .iter()
+                .all(|b| *b == b' ' || *b == b'\t');
+        let mut end = len;
+        if last_blank {
+            end = last_line;
+            if end > 0 && bytes[end - 1] == b'\n' {
+                end -= 1;
+            }
+        } else if bytes[len - 1] == b'\n' {
+            end = len - 1;
+        }
+        if end < len {
+            skips.push((end, len));
+        }
+
+        // 合并重叠区间，保证 skip_at 只需看一个区间。
+        skips.sort_by_key(|(start, _)| *start);
+        let mut merged: Vec<(usize, usize)> = Vec::new();
+        for (start, end) in skips {
+            if end <= start {
+                continue;
+            }
+            match merged.last_mut() {
+                Some((_, last_end)) if start <= *last_end => {
+                    *last_end = (*last_end).max(end);
+                }
+                _ => merged.push((start, end)),
+            }
+        }
+        Self { skips: merged }
+    }
+
+    fn skip_at(&self, i: usize) -> Option<usize> {
+        self.skips
+            .iter()
+            .find(|(start, end)| *start == i && *end > i)
+            .map(|(start, end)| end - start)
+    }
+}
+
+fn common_ws_prefix(a: &str, b: &str) -> String {
+    let n = a
+        .bytes()
+        .zip(b.bytes())
+        .take_while(|(x, y)| x == y)
+        .count();
+    a[..n].to_string()
+}
+
+
 struct PErr {
     span: Span,
 }
@@ -1249,12 +1392,23 @@ impl Parser<'_, '_> {
     }
 
     /// 把模板字符串展开为 `"文本" + to_string(表达式) + ...`，复用已有的 str 拼接。
-    fn template_expr(&mut self, raw: &str, content_start: usize, span: Span) -> PResult<Expr> {
+    fn template_expr(
+        &mut self,
+        raw: &str,
+        content_start: usize,
+        span: Span,
+        dedent: bool,
+    ) -> PResult<Expr> {
+        let plan = if dedent { Some(DedentPlan::new(raw)) } else { None };
         let mut parts: Vec<Expr> = Vec::new();
         let mut text = String::new();
         let bytes = raw.as_bytes();
         let mut i = 0usize;
         while i < raw.len() {
+            if let Some(n) = plan.as_ref().and_then(|p| p.skip_at(i)) {
+                i += n;
+                continue;
+            }
             if bytes[i] == b'\\' {
                 if i + 1 < raw.len() {
                     let next = raw[i + 1..].chars().next().unwrap();
@@ -1340,10 +1494,10 @@ impl Parser<'_, '_> {
                 self.bump();
                 Ok(Expr::new(ExprKind::Str(s), sp))
             }
-            Tok::Template { raw, content_start } => {
+            Tok::Template { raw, content_start, dedent } => {
                 let sp = self.span();
                 self.bump();
-                self.template_expr(&raw, content_start, sp)
+                self.template_expr(&raw, content_start, sp, dedent)
             }
             Tok::Char(c) => {
                 let sp = self.span();

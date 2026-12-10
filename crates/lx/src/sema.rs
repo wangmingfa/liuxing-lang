@@ -2080,13 +2080,6 @@ impl Checker {
                         ret: Box::new(Ty::Unit),
                     }
                 }
-                "len" => {
-                    return Ty::Fn {
-                        is_mut: false,
-                        params: vec![Ty::Param("T".into())],
-                        ret: Box::new(Ty::Int(IntTy::Usize)),
-                    }
-                }
                 "to_string" => {
                     return Ty::Fn {
                         is_mut: false,
@@ -2333,6 +2326,13 @@ impl Checker {
             ExprKind::Path(p) if p.len() == 1 => Some(p[0].clone()),
             _ => None,
         };
+        if callee_name.as_deref() == Some("len") {
+            self.err("LX0260", "不支持 `len(x)` 语法，请改用 `x.len()`");
+            for a in args {
+                let _ = self.expr_nc(a, None);
+            }
+            return Ty::Error;
+        }
         // Enum::Variant(...) 或普通函数
         let callee_ty = match &callee.kind {
             ExprKind::Path(p) => {
@@ -2368,12 +2368,12 @@ impl Checker {
                     return Ty::Str;
                 }
                 let is_builtin = match callee_name.as_deref() {
-                    Some("print") | Some("println") | Some("len") => true,
+                    Some("print") | Some("println") => true,
                     None => true,
                     _ => false,
                 };
                 if is_builtin && params.len() == 1 && params[0] == Ty::Param("T".into()) {
-                    // 内建 print/len：参数个数任意；二者都只读实参，不移动
+                    // 内建 print/println：参数个数任意；只读实参，不移动
                     for a in args {
                         let at = self.expr_nc(a, None);
                         if matches!(callee_name.as_deref(), Some("print") | Some("println"))
@@ -2761,6 +2761,24 @@ impl Checker {
                 _ => {
                     let _ = e;
                 }
+            }
+        }
+        if let Ty::Array(_, _) = &deref {
+            match name {
+                "len" | "is_empty" => {
+                    if !args.is_empty() {
+                        self.err("LX0210", format!("`{name}` 不接受参数"));
+                    }
+                    if let Some((local, path)) = self.place_path(base) {
+                        self.access(local, path, AccessKind::Read);
+                    }
+                    return if name == "len" {
+                        Ty::Int(IntTy::Usize)
+                    } else {
+                        Ty::Bool
+                    };
+                }
+                _ => {}
             }
         }
         let Some(key) = type_key(&deref) else {
@@ -3918,7 +3936,6 @@ mod tests {
                  let a = \"hello\"\n\
                  let b = \" world\"\n\
                  let c = a + b\n\
-                 println(len(c))\n\
                  println(c.len())\n\
                  println(c.is_empty())\n\
                  println(a == \"hello\")\n\
@@ -3988,17 +4005,28 @@ b"""
     }
 
     #[test]
-    fn print_and_len_do_not_move() {
+    fn print_does_not_move() {
         let c = codes(
             "struct P { x: f64 }\n\
              fn main() {\n\
                  let a = [P { x: 1.0 }, P { x: 2.0 }]\n\
-                 println(len(a))\n\
-                 println(len(a))\n\
+                 println(a.len())\n\
+                 println(a.len())\n\
                  println(a[0].x)\n\
              }",
         );
         assert!(c.is_empty(), "实际：{c:?}");
+    }
+
+    #[test]
+    fn free_len_is_rejected_with_hint() {
+        let c = codes(
+            "fn main() {\n\
+                 let a = [1, 2]\n\
+                 println(len(a))\n\
+             }",
+        );
+        assert_eq!(c, vec!["LX0260"], "实际：{c:?}");
     }
 
     #[test]

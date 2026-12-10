@@ -1,39 +1,109 @@
-// M4.4/M4.5：str 运行时、模板插值、多行字符串与切片
+// M4.4/M4.5：字符串字面量、模板、dedent 与切片
+//
+// 语法总览：
+//   'a'           char
+//   "hello"       普通字符串
+//   `hi ${name}`  普通模板 / 多行字符串，保留原始空白
+//   d`...`        编译期 dedent 模板
 struct Person {
     name: str,
     age: i32,
 }
 
+impl Display for Person {
+    fn to_string(&self): str {
+        `${self.name}(${self.age})`
+    }
+}
+
 fn main() {
+    // 1. 普通字符串和转义
     let a = "hello"
     let b = " world"
-    println(len(a))
+    let escaped = "tab:\t newline:\n quote:\" done"
+    let literal_interp = "这里的 ${name} 不会被插值"
+    println(a)
+    println(escaped)
+    println(literal_interp)
     println(a.len())
     println(a.is_empty())
 
+    // 2. 字符字面量
+    let letter = 'A'
+    let newline = '\n'
+    println(letter)
+    print(newline)
+    println("字符换行结束")
+
+    // 3. 拼接、比较、to_string
     let c = a + b
     println(c)
-    println(len(c))
-    println(c.is_empty())
-
     println(a == "hello")
     println(a != b)
     println(a < b)
     println("abc" <= "abd")
+    println(to_string(42))
+    println(to_string(3.5))
+    println(to_string(true))
 
+    // 4. 结构体字段、Display 插值
     let p = Person { name: "Liuxing", age: 1 }
     println(p.name)
-    println(len(p.name))
+    println(p.name.len())
+    println(`${p}`)
 
+    // 5. 普通模板：支持插值，保留原始空白
     let name = "Liuxing"
     let n = 7
-    println(`hello, ${name}! n = ${n}`)
+    let pi = 3.5
+    let ok = true
+    println(`hello, ${name}! n=${n}, pi=${pi}, ok=${ok}, char=${letter}`)
 
-    let poem = """first line
-second line"""
-    println(poem)
-    println(len(poem))
+    // 6. 模板转义：反引号、字面量 ${}
+    let escapes = `literal \${name}, backtick \` ok`
+    println(escapes)
 
+    // 7. 普通模板跨行：开头换行和缩进都保留
+    let raw_block = `
+    第一行
+      第二行
+    `
+    print("raw=[")
+    print(raw_block)
+    println("]")
+
+    // 8. d 模板：编译期 dedent，去掉开头/结尾换行和公共缩进
+    let html = d`
+        <!doctype html>
+        <html>
+          <body>Hello, ${name}! n=${n}</body>
+        </html>
+    `
+    print("html=[")
+    print(html)
+    println("]")
+    println(html.len())
+
+    // 9. d 模板里的 JSON：双引号无需转义
+    let json = d`
+        {
+          "name": "${name}",
+          "age": ${n},
+          "ok": ${ok}
+        }
+    `
+    println(json)
+
+    // 10. d 模板：空行、行首插值
+    let lines = d`
+        ${name}
+        ${n}
+
+        end
+    `
+    println(lines)
+
+    // 11. 字符串范围切片、单字节索引、& 切片
     let s = "abcdef"
     println(s[1..4])
     println(s[..3])
@@ -41,4 +111,19 @@ second line"""
     println(s[1..=3])
     println(s[2])
     println(&s[1..4])
+    println(s[1..4].len())
+    println(s.is_empty())
+
+    // 12. 数组也用 .len() / .is_empty()
+    let arr = [1, 2, 3]
+    println(arr.len())
+    println(arr.is_empty())
+
+    // 13. 空字符串与空模板
+    let empty = ""
+    let empty_template = ``
+    let empty_dedent = d``
+    println(empty.len())
+    println(empty_template.len())
+    println(empty_dedent.len())
 }

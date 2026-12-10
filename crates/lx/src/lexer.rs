@@ -15,7 +15,7 @@ pub enum Tok {
     Float(String),
     Str(String),
     /// 反引号模板或多行三引号字符串；保留原始内容，交由 parser 解析插值。
-    Template { raw: String, content_start: usize },
+    Template { raw: String, content_start: usize, dedent: bool },
     Char(char),
 
     // 关键字
@@ -357,7 +357,8 @@ impl Lexer<'_, '_> {
                         self.string_lit(start)
                     }
                 }
-                b'`' => self.template_lit(start),
+                b'd' if self.peek_at(1) == Some(b'`') => self.template_lit(start, true),
+                b'`' => self.template_lit(start, false),
                 b'\'' => self.char_lit(start),
                 b'0'..=b'9' => self.number(start),
                 b'a'..=b'z' | b'A'..=b'Z' | b'_' => self.ident(start),
@@ -590,14 +591,15 @@ impl Lexer<'_, '_> {
             Tok::Template {
                 raw,
                 content_start,
+                dedent: false,
             },
             start,
         );
     }
 
     /// 反引号模板字符串：保留原始内容，反引号可用 `\`` 转义。
-    fn template_lit(&mut self, start: usize) {
-        self.pos += 1;
+    fn template_lit(&mut self, start: usize, dedent: bool) {
+        self.pos += if dedent { 2 } else { 1 };
         let content_start = self.pos;
         let mut raw = String::new();
         let mut closed = false;
@@ -633,6 +635,7 @@ impl Lexer<'_, '_> {
             Tok::Template {
                 raw,
                 content_start,
+                dedent,
             },
             start,
         );

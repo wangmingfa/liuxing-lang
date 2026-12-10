@@ -37,7 +37,7 @@ fn main() {
 
     let mut total = 0.0
     let mut i: usize = 0
-    while i < len(shapes) {
+    while i < shapes.len() {
         total += shapes[i].area()
         i += 1
     }
