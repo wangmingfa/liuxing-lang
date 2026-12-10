@@ -291,12 +291,18 @@ struct Want {
     line: usize,
     /// 期望的逐行输出；空表示这一行不该产生输出
     wants: Vec<String>,
+    /// `// 输出 4 行`：只断言行数，不比对内容（多行文本写不进行尾注释）
+    count: Option<usize>,
 }
 
 /// 从块里提取所有输出期望。任一行无法判定就返回 `None`（整块不校验）。
 fn expect_lines(b: &Block) -> Option<Vec<Want>> {
     let mut out = Vec::new();
     for (off, l) in b.code.lines().enumerate() {
+        // 整行注释不产生输出；被注释掉的 `// println(...)` 也不算
+        if l.trim_start().starts_with("//") {
+            continue;
+        }
         // `print` 不换行，会把相邻输出拼在一起，行对齐无从谈起
         if l.contains("print(") && !l.contains("println(") {
             return None;
@@ -311,8 +317,11 @@ fn expect_lines(b: &Block) -> Option<Vec<Want>> {
             None => return None,
         };
         let mut wants = Vec::new();
-        if comment.contains("本分支不执行") {
-            // 这一行不产生输出
+        let mut count = None;
+        if comment.contains("本分支不执行") || comment.contains("不产生输出") {
+            // 这一行不产生输出：未命中的分支、未调用的闭包、panic 之前的求值等
+        } else if let Some(n) = count_hint(comment) {
+            count = Some(n);
         } else if let Some(rest) = comment.split("依次输出").nth(1) {
             wants = literals(rest)?;
         } else {
@@ -321,9 +330,24 @@ fn expect_lines(b: &Block) -> Option<Vec<Want>> {
             let raw = raw.split('（').next().unwrap_or("").trim();
             wants = literals(raw)?;
         }
-        out.push(Want { line: md_line, wants });
+        out.push(Want { line: md_line, wants, count });
     }
     Some(out)
+}
+
+/// `输出 4 行` / `输出 4 行 <ul> 片段`：只断言行数，不比对内容。
+fn count_hint(comment: &str) -> Option<usize> {
+    let rest = comment.strip_prefix("输出")?.trim_start();
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        return None;
+    }
+    let tail = rest[digits.len()..].trim_start();
+    if tail.starts_with('行') {
+        digits.parse().ok()
+    } else {
+        None
+    }
 }
 
 /// 把注释里的一段文本拆成期望输出行；含中文（即“说明性文字”）时判定不可校验。
@@ -380,6 +404,14 @@ fn printfn_in_non_main(b: &Block) -> bool {
 }
 
 fn verify_block(b: &Block, path: &str, idx: usize) -> Verdict {
+    // 反例块本来就编译不过，校验对象是诊断而不是运行输出
+    if b.has_flag("should-fail") {
+        return Verdict::Skip("反例块，只校验诊断".to_string());
+    }
+    // 多个 defer 后登记先执行，输出顺序与代码行顺序对不上，无法逐行对齐
+    if b.code.matches("defer println").count() > 1 {
+        return Verdict::Skip("按 defer 逆序执行，输出与代码行序不同".to_string());
+    }
     // 没有 fn main 的块（含包 main 的片段）可以跑；纯项块链接不出 main
     if shape(b) == Shape::Items {
         return Verdict::Skip("没有 fn main".to_string());
@@ -405,6 +437,20 @@ fn verify_block(b: &Block, path: &str, idx: usize) -> Verdict {
     let mut bad = Vec::new();
     let mut checked = 0usize;
     for w in &wants {
+        if let Some(n) = w.count {
+            if cur + n > lines.len() {
+                bad.push(format!(
+                    "error: 输出行数不足\n  --> {path}:{}\n   注释期望 {n} 行，但只剩 {} 行",
+                    w.line,
+                    lines.len() - cur.min(lines.len())
+                ));
+                cur = usize::MAX;
+                break;
+            }
+            checked += n;
+            cur += n;
+            continue;
+        }
         for exp in &w.wants {
             checked += 1;
             match lines.get(cur) {
@@ -629,6 +675,37 @@ mod tests {
         assert_eq!(wants.len(), 2);
         assert_eq!(wants[0].wants, vec!["1".to_string()]);
         assert_eq!(wants[1].line, 3, "行号应映射回 .md");
+    }
+
+    #[test]
+    fn expect_lines_ignores_commented_out_println() {
+        let md = "```lx\nprintln(1)  // 输出 1\n// println(2)\n```\n";
+        let blocks = extract(md);
+        let wants = expect_lines(&blocks[0]).expect("应当可判定");
+        assert_eq!(wants.len(), 1);
+        assert_eq!(wants[0].wants, vec!["1".to_string()]);
+    }
+
+    #[test]
+    fn expect_lines_accepts_no_output_marker() {
+        let md = "```lx\nlet f = () => println(1)  // 不产生输出，仅定义\nprintln(2)  // 输出 2\n```\n";
+        let blocks = extract(md);
+        let wants = expect_lines(&blocks[0]).expect("应当可判定");
+        assert_eq!(wants.len(), 2);
+        assert!(wants[0].wants.is_empty());
+        assert_eq!(wants[1].wants, vec!["2".to_string()]);
+    }
+
+    #[test]
+    fn expect_lines_accepts_line_count_hint() {
+        let md = "```lx\nprintln(x)  // 输出 4 行 <ul> 片段\n```\n";
+        let blocks = extract(md);
+        let wants = expect_lines(&blocks[0]).expect("应当可判定");
+        assert_eq!(wants[0].count, Some(4));
+        assert!(wants[0].wants.is_empty());
+        // 纯数字不是行数断言
+        assert_eq!(count_hint("输出 42"), None);
+        assert_eq!(count_hint("输出 2 行"), Some(2));
     }
 
     #[test]
