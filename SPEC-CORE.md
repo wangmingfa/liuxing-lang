@@ -1,6 +1,6 @@
 # Liuxing 核心语言规范：语法与类型系统
 
-**版本：** v0.33（v0 已冻结，M3 借用/span/trait 约束/代码生成（含捕获闭包、泛型函数/struct/enum/方法单态化、方法自带泛型、块状 match 分支、if 作为值、关联函数、vec<T>、切片、`Option`/`Result` 与 `?`、`Option`/`Result` 双向转换、`Result` 安全方法、`defer`、print/println；M4.1 闭包捕获变量堆提升，M4.2 `for`/`match` 绑定捕获提升，M4.3 闭包返回闭包类型推断，M4.4 字符串运行时）已落地）
+**版本：** v0.34（v0 已冻结，M3 借用/span/trait 约束/代码生成（含捕获闭包、泛型函数/struct/enum/方法单态化、方法自带泛型、块状 match 分支、if 作为值、关联函数、vec<T>、切片、`Option`/`Result` 与 `?`、`Option`/`Result` 双向转换、`Result` 安全方法、`defer`、print/println；M4.1 闭包捕获变量堆提升，M4.2 `for`/`match` 绑定捕获提升，M4.3 闭包返回闭包类型推断，M4.4 字符串运行时，M4.5 模板插值/多行字符串/字符串切片）已落地）
 **项目：** Liuxing Programming Language（流星）  
 **命令名：** `lx`  
 **源文件扩展名：** `.lx`  
@@ -41,6 +41,7 @@
 | v0.31 | M4.2：`for` 绑定、`match` 分支绑定也提升为堆单元；范围循环每次迭代新建单元 |
 | v0.32 | M4.3：闭包返回闭包时，尾表达式闭包参与返回类型推断；支持工厂返回带捕获环境的闭包 |
 | v0.33 | M4.4：`str` 运行时 `lx_str`（data+len）、字面量带长度、`len`/`.len()`/`.is_empty()`、`str + str` 拼接、按字节的相等与字典序比较 |
+| v0.34 | M4.5：反引号模板 `${expr}` 插值、三引号多行字符串、`s[lo..hi]` 字符串范围切片、内建 `to_string` |
 
 ---
 
@@ -119,8 +120,10 @@ true  false  self   as
 | 布尔 | `true`、`false` | `bool` |
 | 字符 | `'a'`、`'\n'`、`'\u{1F600}'` | `char` |
 | 字符串 | `"hello"`、`"a\nb"` | `str` |
+| 模板字符串 | `` `hello ${name}` `` | `str`，支持 `${expr}` 插值与跨行 |
+| 多行字符串 | `"""第一行\n第二行"""` | `str`，保留原始换行与反斜杠 |
 
-字符串转义：`\n`、`\r`、`\t`、`\\`、`\"`、`\'`、`\0`、`\u{...}`。无原始字符串，无反引号插值（格式化留待标准库）。
+普通字符串转义：`\n`、`\r`、`\t`、`\\`、`\"`、`\'`、`\0`、`\u{...}`。反引号模板字符串保留原始文本，支持 `${expr}` 插值，`\`` / `\${` 可转义反引号和插值起始符；三引号字符串保留原始换行/反斜杠，也支持 `${expr}`。模板插值在语法层展开为 `str + to_string(expr)`。
 
 ## 2.5 记号与分隔
 
@@ -477,7 +480,7 @@ let h = fn(a: i32, b: i32): i32 { return a + b }
 3. **只生成一次**：同一定义 + 同一类型组合只特化一次；泛型函数内部再调用泛型函数时按当时的替换环境继续推断，递归调用命中已实例化名字，不会无限展开。
 4. **约束不重复检查**：`T: Display` 之类的 bound 在语义阶段（M3.3）已校验；代码生成信任该结论，只负责把 `T` 换成具体 C 类型。
 5. **名字修饰**：`i32`/`i64`/`f64`/`b`/`c`/`s`/`u` 分别对应标量；`Named` 为 `T<类型名>`；不可变引用 `cr…`、可变引用 `mr…`；定长数组 `a<N>_<elem>`；闭包 `fn`。非字母数字字符替换为 `_`。
-6. **`print`/`println` 与自定义类型**：两者在 `x` 是 struct 时查找 `Type_to_string`（来自 `impl Display`，`self`/`&self` 均可），生成 `printf("%s", Type_to_string(...))`；没有该方法仍报 LX0251。trait impl 的方法体与固有方法一样会被生成。
+6. **`print`/`println` 与自定义类型**：两者在 `x` 是 struct 时查找 `Type_to_string`（来自 `impl Display`，`self`/`&self` 均可），字符串结果按 `lx_str` 的 `len` 用 `printf("%.*s", (int)len, data)` 输出；没有该方法仍报 LX0251。trait impl 的方法体与固有方法一样会被生成。
 7. **泛型 struct**：`struct Pair<T> { a: T, b: T }` 在首次出现某个实参组合时生成独立 typedef，命名规则同函数（`Pair__i32`、`Pair__TPair__i32`），支持嵌套实例与泛型函数返回 `Pair<T>`。字段实参的推断来源有两处：字段初值的类型，以及上下文期望类型（如 `let p: Pair<i32> = Pair { … }`）；两处都没有就报 LX0252。
 8. **泛型 enum**：`enum Maybe<T> { None, Some(T) }` 首次出现实参组合时生成独立 typedef（`Maybe__i32`、`Maybe__f64`、`Maybe__s`）。实参推断来源有两处：变体载荷的类型（`Maybe::Some(3)` → `Maybe<i32>`），以及上下文期望类型（`let m: Maybe<i32> = Maybe::None`）；两处都没有就报 LX0252。`match` 绑定的载荷字段按 `substitute` 后的类型生成。
 9. **泛型方法**：`impl Pair<T> { fn first(&self): T { … } }` 里的 `T` 来自目标类型实参；方法自己还可以带 `fn map<U>(self, f: fn(T): U): Pair<U>`。实例化时先按接收者实参替换 `T`，再用实参类型推断 `U`（`map(to_f64)` → `U = f64`），C 名为 `<具体类型>__<U 修饰>_<方法>`（`Pair__i32__f64_map`）；`U` 的 bound 与泛型函数一样用 LX0249 检查，推断不出报 LX0250。实参是闭包字面量时同样成立：形参类型取自声明的 `fn(T): U`，`U` 取闭包体（表达式或块尾）的类型，如 `p.map((v) => v * 2)` → `U = i32`。
@@ -577,7 +580,7 @@ M4.3 解决“闭包体尾表达式是闭包”时返回类型丢失的问题：
 4. 返回的闭包仍是普通 `lx_closure` 值；它的捕获单元在堆上，因此 `make()` 返回后环境仍然有效。
 5. 未标注参数、且没有期望类型可用的内层闭包仍无法推断参数类型；递归闭包（闭包体引用自身）仍不支持。
 
-## 6.13 字符串运行时（M4.4）
+## 6.13 字符串运行时与模板（M4.4/M4.5）
 
 `str` 在 C 代码生成中的运行时表示：
 
@@ -589,8 +592,11 @@ typedef struct lx_str { const char *data; int64_t len; } lx_str;
 2. 运行时 helper：`lx_str_len` 返回 `len`；`lx_str_eq` 先比长度再 `memcmp`；`lx_str_cmp` 按字节做字典序比较并返回 `-1/0/1`；`lx_str_concat` 用 `malloc` 分配 `a.len + b.len + 1`，复制两段并补 `\0`，失败时打印 `panic: out of memory` 后退出。
 3. `len(s)` 与 `s.len()` 生成 `lx_str_len(s)`；`s.is_empty()` 生成 `(lx_str_len(s) == 0)`。
 4. `s1 + s2` 生成 `lx_str_concat`；`==`/`!=` 走 `lx_str_eq`，`< <= > >=` 走 `lx_str_cmp`。长度按字节计，不是 Unicode 标量数量。
-5. `print`/`println`、`panic`、`Option::expect`/`Result::expect` 输出字符串时取 `.data`；结构体字段、数组元素、闭包捕获、函数参数/返回值中的 `str` 都随 `CTy::Str` 变成 `lx_str`。
+5. `print`/`println`、`panic`、`Option::expect`/`Result::expect` 输出字符串时统一用 `%.*s` 配 `(int)len` 与 `data`，因此字符串切片不会打印超出切片长度的尾部；结构体字段、数组元素、闭包捕获、函数参数/返回值中的 `str` 都随 `CTy::Str` 变成 `lx_str`。
 6. `str` 拼接目前只分配不释放，尚未接入 GC；这与 M4.1 闭包环境的现状一致。
+7. 反引号模板 `` `文本${expr}文本` `` 保留原始文本，支持 `${expr}` 插值；模板内的 `\`` 与 `\${` 分别转义反引号和插值起始符。插值由 parser 展开为 `文本 + to_string(expr) + ...`，因此复用 `str` 拼接与 `Display`。
+8. 三引号 `"""..."""` 为多行原始字符串：保留换行、缩进和反斜杠字面量；也支持 `${expr}` 插值。不做自动去首尾换行或 dedent。
+9. `s[lo..hi]` / `s[..hi]` / `s[lo..]` / `s[lo..=hi]` 生成 `lx_str_slice`，按**字节**下标并检查 `0 <= lo <= hi <= len`；越界 panic。切片不复制数据，输出时用 `%.*s` 按 `len` 截断。`&s[lo..hi]` 的 `&str` 形式也归约为同一个 `str` 切片值。`s[i]` 生成 `lx_str_at`，返回第 `i` 个字节的 `char`，越界 panic；`str` 不可按字节写入。
 
 # 7. 语句
 
@@ -776,6 +782,7 @@ match shape {
 | `assert` | `fn(bool, str)` | 条件不成立时 panic |
 | `len` | 方法 `.len(): usize` | 数组、切片、`vec`、`str` |
 | `is_empty` | 方法 `.is_empty(): bool` | 切片、`vec`、`str` |
+| `to_string` | `fn(T) where T: Display: str` | 把值转成 `str`；模板插值使用 |
 
 **v0 口径：** `len` 另有自由函数形式 `len(x)`（等价于只读取长度）；`print`、`println` 与 `len` 都以**只读**方式使用实参，不移动、不消耗——`print(a)`、`println(a)`、`len(a)` 之后 `a` 仍然可用。这使 `len(arr)` 可以放在循环条件里。
 
@@ -854,6 +861,7 @@ v0 代码生成的实际实现见 §6.8 与 §6.9：`vec::new`、`push`、`pop`�
 6. 浮点遵循 IEEE-754：`NaN != NaN`，`+0.0 == -0.0`；浮点可比较、可 `==`，但不实现 `Eq`，因此不能用在要求 `Eq` 的泛型位置。
 7. 比较仅对 Copy 标量、`str`、引用、浮点、以及实现了 `Eq` 的类型（浮点参与 `==` 靠 IEEE 规则，不满足 `Eq` 约束）。
 8. `str + str` 表示拼接，返回新 `str`，分配新缓冲；`str` 的 `len` 与比较均按**字节**处理，`< <= > >=` 按字节字典序。
+9. `str` 的范围切片 `s[lo..hi]` 返回 `str`，不复制底层字节；`lo`/`hi` 按字节计并要求 `0 <= lo <= hi <= s.len`。
 
 # 13. 错误处理
 

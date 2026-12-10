@@ -14,6 +14,8 @@ pub enum Tok {
     Int { raw: String, suffix: Option<String> },
     Float(String),
     Str(String),
+    /// 反引号模板或多行三引号字符串；保留原始内容，交由 parser 解析插值。
+    Template { raw: String, content_start: usize },
     Char(char),
 
     // 关键字
@@ -107,6 +109,7 @@ impl Tok {
             Tok::Int { raw, .. } => format!("整数 `{raw}`"),
             Tok::Float(raw) => format!("浮点数 `{raw}`"),
             Tok::Str(_) => "字符串字面量".to_string(),
+            Tok::Template { .. } => "模板字符串".to_string(),
             Tok::Char(_) => "字符字面量".to_string(),
             Tok::Newline => "换行".to_string(),
             Tok::Eof => "文件结尾".to_string(),
@@ -196,6 +199,7 @@ impl Tok {
             Int { .. } => "整数",
             Float(_) => "浮点数",
             Str(_) => "字符串",
+            Template { .. } => "模板字符串",
             Char(_) => "字符",
         }
     }
@@ -253,8 +257,15 @@ const INT_SUFFIXES: &[&str] = &[
 const FLOAT_SUFFIXES: &[&str] = &["f32", "f64"];
 
 pub fn lex(src: &str, diags: &mut Vec<Diag>) -> Vec<Token> {
+    lex_at(src, 0, diags)
+}
+
+/// 从 `src` 的词法片段生成 token，span 统一加上 `base` 偏移。
+/// 用于模板字符串里 `${ ... }` 子表达式的独立词法分析。
+pub fn lex_at(src: &str, base: usize, diags: &mut Vec<Diag>) -> Vec<Token> {
     let mut lx = Lexer {
         src,
+        base,
         pos: 0,
         depth: 0,
         tokens: Vec::new(),
@@ -266,6 +277,7 @@ pub fn lex(src: &str, diags: &mut Vec<Diag>) -> Vec<Token> {
 
 struct Lexer<'a, 'd> {
     src: &'a str,
+    base: usize,
     pos: usize,
     depth: i32,
     tokens: Vec<Token>,
@@ -291,8 +303,12 @@ impl Lexer<'_, '_> {
         Some(b)
     }
 
+    fn sp(&self, start: usize, end: usize) -> Span {
+        Span::new(self.base + start, self.base + end)
+    }
+
     fn add(&mut self, tok: Tok, start: usize) {
-        let span = Span::new(start, self.pos);
+        let span = self.sp(start, self.pos);
         self.tokens.push(Token { tok, span });
     }
 
@@ -327,14 +343,21 @@ impl Lexer<'_, '_> {
             }
 
             let Some(b) = self.peek() else {
-                let span = Span::new(self.pos, self.pos);
+                let span = self.sp(self.pos, self.pos);
                 self.tokens.push(Token { tok: Tok::Eof, span });
                 break;
             };
 
             let start = self.pos;
             match b {
-                b'"' => self.string_lit(start),
+                b'"' => {
+                    if self.peek_at(1) == Some(b'"') && self.peek_at(2) == Some(b'"') {
+                        self.triple_string(start)
+                    } else {
+                        self.string_lit(start)
+                    }
+                }
+                b'`' => self.template_lit(start),
                 b'\'' => self.char_lit(start),
                 b'0'..=b'9' => self.number(start),
                 b'a'..=b'z' | b'A'..=b'Z' | b'_' => self.ident(start),
@@ -361,7 +384,7 @@ impl Lexer<'_, '_> {
                     self.pos += 1;
                 }
                 (None, _) => {
-                    let span = Span::new(start, self.pos);
+                    let span = self.sp(start, self.pos);
                     self.diags.push(Diag::new("LX0002", "块注释没有闭合", span));
                     return;
                 }
@@ -479,7 +502,7 @@ impl Lexer<'_, '_> {
         }
         let s = self.src[sstart..self.pos].to_string();
         if !INT_SUFFIXES.contains(&s.as_str()) && !FLOAT_SUFFIXES.contains(&s.as_str()) {
-            let span = Span::new(sstart, self.pos);
+            let span = self.sp(sstart, self.pos);
             self.diags.push(Diag::new(
                 "LX0001",
                 format!("未知的字面量后缀 `{s}`"),
@@ -532,11 +555,87 @@ impl Lexer<'_, '_> {
             }
         }
         if !closed {
-            let span = Span::new(start, self.pos);
+            let span = self.sp(start, self.pos);
             self.diags
                 .push(Diag::new("LX0003", "字符串字面量没有闭合", span));
         }
         self.add(Tok::Str(value), start);
+    }
+
+    /// 三引号多行字符串：保留原始内容（不处理反斜杠转义），可包含换行与单个/两个引号。
+    fn triple_string(&mut self, start: usize) {
+        self.pos += 3;
+        let content_start = self.pos;
+        let mut raw = String::new();
+        let mut closed = false;
+        while self.peek().is_some() {
+            if self.peek() == Some(b'"')
+                && self.peek_at(1) == Some(b'"')
+                && self.peek_at(2) == Some(b'"')
+            {
+                self.pos += 3;
+                closed = true;
+                break;
+            }
+            let (c, len) = self.next_char();
+            raw.push(c);
+            self.pos += len;
+        }
+        if !closed {
+            let span = self.sp(start, self.pos);
+            self.diags
+                .push(Diag::new("LX0003", "多行字符串没有闭合", span));
+        }
+        self.add(
+            Tok::Template {
+                raw,
+                content_start,
+            },
+            start,
+        );
+    }
+
+    /// 反引号模板字符串：保留原始内容，反引号可用 `\`` 转义。
+    fn template_lit(&mut self, start: usize) {
+        self.pos += 1;
+        let content_start = self.pos;
+        let mut raw = String::new();
+        let mut closed = false;
+        while let Some(b) = self.peek() {
+            match b {
+                b'`' => {
+                    self.pos += 1;
+                    closed = true;
+                    break;
+                }
+                b'\\' => {
+                    raw.push('\\');
+                    self.pos += 1;
+                    if self.peek().is_some() {
+                        let (c, len) = self.next_char();
+                        raw.push(c);
+                        self.pos += len;
+                    }
+                }
+                _ => {
+                    let (c, len) = self.next_char();
+                    raw.push(c);
+                    self.pos += len;
+                }
+            }
+        }
+        if !closed {
+            let span = self.sp(start, self.pos);
+            self.diags
+                .push(Diag::new("LX0003", "模板字符串没有闭合", span));
+        }
+        self.add(
+            Tok::Template {
+                raw,
+                content_start,
+            },
+            start,
+        );
     }
 
     fn char_lit(&mut self, start: usize) {
@@ -573,7 +672,7 @@ impl Lexer<'_, '_> {
                 }
             }
         }
-        let span = Span::new(start, self.pos);
+        let span = self.sp(start, self.pos);
         match value {
             Some(c) if closed => self.add(Tok::Char(c), start),
             _ => {
@@ -582,7 +681,7 @@ impl Lexer<'_, '_> {
                 let end = self.pos;
                 self.tokens.push(Token {
                     tok: Tok::Char('\0'),
-                    span: Span::new(start, end),
+                    span: self.sp(start, end),
                 });
             }
         }
@@ -600,7 +699,7 @@ impl Lexer<'_, '_> {
             b'0' => '\0',
             b'u' => {
                 if self.bump() != Some(b'{') {
-                    let span = Span::new(self.pos, self.pos);
+                    let span = self.sp(self.pos, self.pos);
                     self.diags
                         .push(Diag::new("LX0005", "`\\u` 后应为 `{十六进制}`", span));
                     return None;
@@ -617,7 +716,7 @@ impl Lexer<'_, '_> {
                 match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
                     Some(c) => c,
                     None => {
-                        let span = Span::new(self.pos, self.pos);
+                        let span = self.sp(self.pos, self.pos);
                         self.diags.push(Diag::new(
                             "LX0005",
                             format!("无效的 Unicode 转义 `\\u{{{hex}}}`"),
@@ -628,7 +727,7 @@ impl Lexer<'_, '_> {
                 }
             }
             other => {
-                let span = Span::new(self.pos - 1, self.pos);
+                let span = self.sp(self.pos - 1, self.pos);
                 self.diags.push(Diag::new(
                     "LX0005",
                     format!("未知的转义 `\\{}`", other as char),
@@ -776,7 +875,7 @@ impl Lexer<'_, '_> {
             b'^' => Tok::Caret,
             b'?' => Tok::Question,
             other => {
-                let span = Span::new(start, self.pos);
+                let span = self.sp(start, self.pos);
                 self.diags.push(Diag::new(
                     "LX0006",
                     format!("无法识别的字符 `{}`", other as char),
@@ -832,6 +931,23 @@ mod tests {
             Tok::Str(s) => assert_eq!(s, "a\nb😀"),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn lexes_template_and_multiline_string() {
+        let (toks, diags) = lex_all("`hi ${name}`\n\"\"\"a\nb\"\"\"");
+        assert!(diags.is_empty(), "{diags:?}");
+        match &toks[0].tok {
+            Tok::Template { raw, .. } => assert_eq!(raw, "hi ${name}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(
+            toks.iter().any(|t| matches!(
+                &t.tok,
+                Tok::Template { raw, .. } if raw == "a\nb"
+            )),
+            "应保留三引号内的换行：{toks:?}"
+        );
     }
 
     #[test]

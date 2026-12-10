@@ -5,7 +5,7 @@
 
 use crate::ast::*;
 use crate::diagnostics::{Diag, Span};
-use crate::lexer::{Tok, Token};
+use crate::lexer::{Tok, Token, lex_at};
 
 pub fn parse_program(toks: &[Token], diags: &mut Vec<Diag>) -> Program {
     let mut p = Parser {
@@ -17,11 +17,104 @@ pub fn parse_program(toks: &[Token], diags: &mut Vec<Diag>) -> Program {
     p.program()
 }
 
+/// 解析单个表达式片段；模板字符串的 `${ ... }` 用这个入口。
+pub fn parse_expr_tokens(toks: &[Token], diags: &mut Vec<Diag>) -> Option<Expr> {
+    let mut p = Parser {
+        toks,
+        pos: 0,
+        diags,
+        allow_struct: true,
+    };
+    let e = match p.expr() {
+        Ok(e) => e,
+        Err(_) => return None,
+    };
+    p.separators();
+    if !matches!(p.tok(), Tok::Eof) {
+        let got = p.tok().describe();
+        let _: PResult<()> = p.error("LX1009", format!("模板插值里有多余的记号：{got}"));
+        return None;
+    }
+    Some(e)
+}
+
 struct Parser<'t, 'd> {
     toks: &'t [Token],
     pos: usize,
     diags: &'d mut Vec<Diag>,
     allow_struct: bool,
+}
+
+/// 找到模板插值 `${ ... }` 的匹配 `}`，跳过字符串/字符/嵌套模板。
+fn template_expr_end(raw: &str, start: usize) -> Option<usize> {
+    let bytes = raw.as_bytes();
+    let mut i = start;
+    let mut depth = 1usize;
+    while i < raw.len() {
+        match bytes[i] {
+            b'"' => i = skip_quoted(raw, i, b'"')?,
+            b'\'' => i = skip_quoted(raw, i, b'\'')?,
+            b'`' => i = skip_quoted(raw, i, b'`')?,
+            b'{' => {
+                depth += 1;
+                i += 1;
+            }
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+                i += 1;
+            }
+            b'/' if i + 1 < raw.len() && bytes[i + 1] == b'/' => {
+                i += 2;
+                while i < raw.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if i + 1 < raw.len() && bytes[i + 1] == b'*' => {
+                i += 2;
+                while i + 1 < raw.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(raw.len());
+            }
+            b'\\' => {
+                i += 1;
+                if i < raw.len() {
+                    let (_, len) = raw[i..].chars().next().map(|c| (c, c.len_utf8())).unwrap();
+                    i += len;
+                }
+            }
+            _ => {
+                let (_, len) = raw[i..].chars().next().map(|c| (c, c.len_utf8())).unwrap();
+                i += len;
+            }
+        }
+    }
+    None
+}
+
+fn skip_quoted(raw: &str, start: usize, quote: u8) -> Option<usize> {
+    let bytes = raw.as_bytes();
+    let mut i = start + 1;
+    while i < raw.len() {
+        match bytes[i] {
+            b if b == quote => return Some(i + 1),
+            b'\\' => {
+                i += 1;
+                if i < raw.len() {
+                    let (_, len) = raw[i..].chars().next().map(|c| (c, c.len_utf8())).unwrap();
+                    i += len;
+                }
+            }
+            _ => {
+                let (_, len) = raw[i..].chars().next().map(|c| (c, c.len_utf8())).unwrap();
+                i += len;
+            }
+        }
+    }
+    None
 }
 
 struct PErr {
@@ -1155,6 +1248,81 @@ impl Parser<'_, '_> {
         ))
     }
 
+    /// 把模板字符串展开为 `"文本" + to_string(表达式) + ...`，复用已有的 str 拼接。
+    fn template_expr(&mut self, raw: &str, content_start: usize, span: Span) -> PResult<Expr> {
+        let mut parts: Vec<Expr> = Vec::new();
+        let mut text = String::new();
+        let bytes = raw.as_bytes();
+        let mut i = 0usize;
+        while i < raw.len() {
+            if bytes[i] == b'\\' {
+                if i + 1 < raw.len() {
+                    let next = raw[i + 1..].chars().next().unwrap();
+                    if matches!(next, '`' | '$' | '\\') {
+                        text.push(next);
+                        i += 1 + next.len_utf8();
+                        continue;
+                    }
+                }
+                text.push('\\');
+                i += 1;
+                continue;
+            }
+            if bytes[i] == b'$' && i + 1 < raw.len() && bytes[i + 1] == b'{' {
+                if !text.is_empty() {
+                    parts.push(Expr::new(ExprKind::Str(std::mem::take(&mut text)), span));
+                }
+                let expr_start = i + 2;
+                let Some(end) = template_expr_end(raw, expr_start) else {
+                    self.diags.push(Diag::new(
+                        "LX1009",
+                        "模板插值 `${` 没有闭合",
+                        span,
+                    ));
+                    return Err(PErr { span });
+                };
+                let fragment = &raw[expr_start..end];
+                let trimmed = fragment.trim();
+                if trimmed.is_empty() {
+                    self.diags.push(Diag::new("LX1009", "模板插值不能为空", span));
+                    return Err(PErr { span });
+                }
+                let lead = fragment.len() - fragment.trim_start().len();
+                let toks = lex_at(trimmed, content_start + expr_start + lead, self.diags);
+                let Some(expr) = parse_expr_tokens(&toks, self.diags) else {
+                    return Err(PErr { span });
+                };
+                let call = Expr::new(
+                    ExprKind::Call {
+                        callee: Box::new(Expr::new(
+                            ExprKind::Path(vec!["to_string".to_string()]),
+                            span,
+                        )),
+                        args: vec![expr],
+                    },
+                    span,
+                );
+                parts.push(call);
+                i = end + 1;
+                continue;
+            }
+            let (c, len) = raw[i..].chars().next().map(|c| (c, c.len_utf8())).unwrap();
+            text.push(c);
+            i += len;
+        }
+        if !text.is_empty() {
+            parts.push(Expr::new(ExprKind::Str(text), span));
+        }
+        let mut iter = parts.into_iter();
+        let Some(mut acc) = iter.next() else {
+            return Ok(Expr::new(ExprKind::Str(String::new()), span));
+        };
+        for p in iter {
+            acc = self.bin(BinOp::Add, acc, p);
+        }
+        Ok(acc)
+    }
+
     fn primary_expr(&mut self) -> PResult<Expr> {
         match self.tok().clone() {
             Tok::Int { raw, suffix } => {
@@ -1171,6 +1339,11 @@ impl Parser<'_, '_> {
                 let sp = self.span();
                 self.bump();
                 Ok(Expr::new(ExprKind::Str(s), sp))
+            }
+            Tok::Template { raw, content_start } => {
+                let sp = self.span();
+                self.bump();
+                self.template_expr(&raw, content_start, sp)
             }
             Tok::Char(c) => {
                 let sp = self.span();

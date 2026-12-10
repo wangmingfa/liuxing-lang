@@ -714,6 +714,36 @@ impl Codegen {
                  memcpy(p + a.len, b.data, (size_t)b.len);\n\
                  p[n] = '\\0';\n\
                  return (lx_str){ p, n };\n\
+             }\n\
+             static lx_str lx_str_slice(lx_str s, int64_t lo, int64_t hi) {\n\
+                 if (lo < 0 || hi < lo || hi > s.len) { fprintf(stderr, \"panic: string slice out of bounds\\n\"); exit(1); }\n\
+                 return (lx_str){ s.data + lo, hi - lo };\n\
+             }\n\
+             static lx_str lx_str_from_i64(int64_t v) {\n\
+                 char buf[32];\n\
+                 int n = snprintf(buf, sizeof buf, \"%lld\", (long long)v);\n\
+                 char *p = malloc((size_t)n + 1);\n\
+                 if (!p) { fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }\n\
+                 memcpy(p, buf, (size_t)n + 1);\n\
+                 return (lx_str){ p, n };\n\
+             }\n\
+             static lx_str lx_str_from_f64(double v) {\n\
+                 char buf[32];\n\
+                 int n = snprintf(buf, sizeof buf, \"%g\", v);\n\
+                 char *p = malloc((size_t)n + 1);\n\
+                 if (!p) { fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }\n\
+                 memcpy(p, buf, (size_t)n + 1);\n\
+                 return (lx_str){ p, n };\n\
+             }\n\
+             static lx_str lx_str_from_char(char c) {\n\
+                 char *p = malloc(2);\n\
+                 if (!p) { fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }\n\
+                 p[0] = c; p[1] = '\\0';\n\
+                 return (lx_str){ p, 1 };\n\
+             }\n\
+             static char lx_str_at(lx_str s, int64_t i) {\n\
+                 if (i < 0 || i >= s.len) { fprintf(stderr, \"panic: string index out of bounds\\n\"); exit(1); }\n\
+                 return s.data[i];\n\
              }\n\n",
         );
 
@@ -3311,6 +3341,26 @@ impl Codegen {
             }
             ExprKind::Slice { base, lo, hi, inclusive } => {
                 let (b, bt) = self.expr(base);
+                if bt == Some(CTy::Str) {
+                    let id = self.block_id;
+                    self.block_id += 1;
+                    let tmp = format!("_ss{id}");
+                    let lo_s = match lo {
+                        Some(x) => self.expr(x).0,
+                        None => "0".into(),
+                    };
+                    let hi_s = match hi {
+                        Some(x) => {
+                            let h = self.expr(x).0;
+                            if *inclusive { format!("(({h}) + 1)") } else { h }
+                        }
+                        None => format!("{tmp}.len"),
+                    };
+                    return (
+                        format!("__extension__ ({{ lx_str {tmp} = {b}; lx_str_slice({tmp}, (int64_t)({lo_s}), (int64_t)({hi_s})); }})"),
+                        Some(CTy::Str),
+                    );
+                }
                 let (data, n, et) = match bt {
                     Some(CTy::Array(elem, Some(n))) => (format!("(void*)({b})"), n.to_string(), *elem),
                     Some(CTy::Vec(elem)) => (format!("({b}).data"), format!("({b}).len"), *elem),
@@ -3412,6 +3462,15 @@ impl Codegen {
                                 elem.c()
                             ),
                             Some(elem),
+                        );
+                    }
+                    Some(CTy::Str) => {
+                        let id = self.block_id;
+                        self.block_id += 1;
+                        let tmp = format!("_sid{id}");
+                        return (
+                            format!("__extension__ ({{ lx_str {tmp} = {b}; lx_str_at({tmp}, (int64_t)({i})); }})"),
+                            Some(CTy::Char),
                         );
                     }
                     Some(other) => {
@@ -4061,7 +4120,7 @@ impl Codegen {
                                 let tmp = format!("_opt{id}");
                                 let msg = format!("_m{id}");
                                 return (
-                                    format!("__extension__ ({{ {opt} {tmp} = {b}; const char *{msg} = ({m}).data; if ({tmp}.tag == {none}) {{ fprintf(stderr, \"panic: %s\\n\", {msg}); exit(1); }} {tmp}.u.Some.f0; }})"),
+                                    format!("__extension__ ({{ {opt} {tmp} = {b}; lx_str {msg} = {m}; if ({tmp}.tag == {none}) {{ fprintf(stderr, \"panic: %.*s\\n\", (int){msg}.len, {msg}.data); exit(1); }} {tmp}.u.Some.f0; }})"),
                                     Some(elem),
                                 );
                             }
@@ -4161,7 +4220,7 @@ impl Codegen {
                                 let tmp = format!("_res{id}");
                                 let msg = format!("_m{id}");
                                 return (
-                                    format!("__extension__ ({{ {res} {tmp} = {b}; const char *{msg} = ({m}).data; if ({tmp}.tag == {err}) {{ fprintf(stderr, \"panic: %s\\n\", {msg}); exit(1); }} {tmp}.u.Ok.f0; }})"),
+                                    format!("__extension__ ({{ {res} {tmp} = {b}; lx_str {msg} = {m}; if ({tmp}.tag == {err}) {{ fprintf(stderr, \"panic: %.*s\\n\", (int){msg}.len, {msg}.data); exit(1); }} {tmp}.u.Ok.f0; }})"),
                                     Some(elem),
                                 );
                             }
@@ -4269,13 +4328,22 @@ impl Codegen {
         match name.as_str() {
             "print" => (self.print_call(args, false), Some(CTy::Unit)),
             "println" => (self.print_call(args, true), Some(CTy::Unit)),
+            "to_string" => {
+                let Some(a) = args.first() else {
+                    self.err("LX0251", "`to_string` 缺少实参", span);
+                    return ("((lx_str){ \"\", INT64_C(0) })".into(), Some(CTy::Str));
+                };
+                let (x, t) = self.expr(a);
+                let t = t.unwrap_or(CTy::I32);
+                (self.to_string_expr(a, x, t), Some(CTy::Str))
+            }
             "panic" => {
                 let (x, _) = match args.first() {
                     Some(a) => self.expr(a),
                     None => ("((lx_str){ \"panic\", INT64_C(5) })".to_string(), Some(CTy::Str)),
                 };
                 (
-                    format!("(fprintf(stderr, \"panic: %s\\n\", ({x}).data), exit(1), (void)0)"),
+                    format!("(fprintf(stderr, \"panic: %.*s\\n\", (int)({x}).len, ({x}).data), exit(1), (void)0)"),
                     Some(CTy::Unit),
                 )
             }
@@ -4351,38 +4419,87 @@ impl Codegen {
         }
     }
 
+    /// 把任意 Display 值转成 `lx_str`，供模板插值与 `to_string` 复用。
+    fn to_string_expr(&mut self, a: &Expr, x: String, t: CTy) -> String {
+        match t {
+            CTy::Str => x,
+            CTy::Bool => format!(
+                "(({x}) ? ((lx_str){{ \"true\", INT64_C(4) }}) : ((lx_str){{ \"false\", INT64_C(5) }}))"
+            ),
+            CTy::I32 | CTy::I64 => format!("lx_str_from_i64((int64_t)({x}))"),
+            CTy::F64 => format!("lx_str_from_f64({x})"),
+            CTy::Char => format!("lx_str_from_char({x})"),
+            CTy::Named(n) => {
+                if let Some(sig) = self.methods.get(&(n.clone(), "to_string".to_string())).cloned() {
+                    let arg = if matches!(sig.self_kind, SelfKind::Value) {
+                        x
+                    } else if is_place_expr(a) {
+                        format!("&{x}")
+                    } else {
+                        format!("&(({}[]){{ {x} }})[0]", n)
+                    };
+                    format!("{n}_to_string({arg})")
+                } else {
+                    self.err(
+                        "LX0251",
+                        format!("类型 `{n}` 没有实现 Display，不能插值"),
+                        a.span,
+                    );
+                    "((lx_str){ \"\", INT64_C(0) })".into()
+                }
+            }
+            other => {
+                self.err(
+                    "LX0251",
+                    format!("{} 不支持字符串插值", other.c()),
+                    a.span,
+                );
+                "((lx_str){ \"\", INT64_C(0) })".into()
+            }
+        }
+    }
+
     fn print_call(&mut self, args: &[Expr], newline: bool) -> String {
         let mut fmt = String::new();
         let mut vals: Vec<(String, CTy)> = Vec::new();
-        for a in args {
+        let mut decls: Vec<String> = Vec::new();
+        let id = self.block_id;
+        self.block_id += 1;
+        for (i, a) in args.iter().enumerate() {
             let (x, t) = self.expr(a);
             let t = t.unwrap_or(CTy::I32);
+            let mut value = (x, t);
             // 自定义类型走 Display：调用它的 to_string
-            if let CTy::Named(n) = &t {
+            if let CTy::Named(n) = &value.1 {
                 if let Some(sig) = self
                     .methods
                     .get(&(n.clone(), "to_string".to_string()))
                     .cloned()
                 {
-                    fmt.push_str("%s");
                     let arg = if matches!(sig.self_kind, SelfKind::Value) {
-                        x.clone()
+                        value.0.clone()
                     } else if is_place_expr(a) {
-                        format!("&{x}")
+                        format!("&{}", value.0)
                     } else {
-                        format!("&(({n}[]){{ {x} }})[0]")
+                        format!("&(({n}[]){{ {} }})[0]", value.0)
                     };
-                    vals.push((format!("{n}_to_string({arg})"), CTy::Str));
-                    continue;
+                    value = (format!("{n}_to_string({arg})"), CTy::Str);
                 }
             }
-            fmt.push_str(match t {
+            if value.1 == CTy::Str {
+                // 先求值到临时变量，避免 `printf` 为了 len/data 重复求值表达式。
+                let var = format!("_ps{id}_{i}");
+                decls.push(format!("lx_str {var} = {};", value.0));
+                fmt.push_str("%.*s");
+                vals.push((var, CTy::Str));
+                continue;
+            }
+            fmt.push_str(match value.1 {
                 CTy::I32 => "%d",
                 CTy::I64 => "%lld",
                 CTy::F64 => "%g",
                 CTy::Bool => "%s",
                 CTy::Char => "%c",
-                CTy::Str => "%s",
                 CTy::Unit => "",
                 _ => {
                     self.err(
@@ -4393,24 +4510,32 @@ impl Codegen {
                     ""
                 }
             });
-            vals.push((x, t));
+            vals.push(value);
         }
         if newline {
             fmt.push_str("\\n");
         }
-        let mut s = format!("printf(\"{fmt}\"");
+        let mut printf = format!("printf(\"{fmt}\"");
         for (x, t) in vals {
-            s.push_str(", ");
+            printf.push_str(", ");
             if t == CTy::Bool {
-                s.push_str(&format!("({x} ? \"true\" : \"false\")"));
+                printf.push_str(&format!("({x} ? \"true\" : \"false\")"));
             } else if t == CTy::Str {
-                s.push_str(&format!("({x}).data"));
+                printf.push_str(&format!("(int)({x}).len, ({x}).data"));
             } else {
-                s.push_str(&x);
+                printf.push_str(&x);
             }
         }
-        s.push(')');
-        s
+        printf.push(')');
+        if decls.is_empty() {
+            printf
+        } else {
+            format!(
+                "__extension__ ({{ {} {}; (void)0; }})",
+                decls.join(" "),
+                printf
+            )
+        }
     }
 }
 
@@ -4858,6 +4983,26 @@ mod tests {
         assert!(c.contains("lx_str_cmp("), "实际：{c}");
         assert!(c.contains("lx_str_len("), "实际：{c}");
         assert!(c.contains("if (lx_str_eq("), "字符串条件必须有外层括号：{c}");
+    }
+
+    #[test]
+    fn template_interpolation_and_string_slice_codegen() {
+        let (c, d) = gen_c(
+            r#"fn main() {
+                let name = "x"
+                let n = 1
+                println(`hi ${name} ${n}`)
+                let s = """a
+b"""
+                println(s[1..2])
+                println(s[1])
+            }"#,
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("lx_str_from_i64"), "整数插值应转字符串：{c}");
+        assert!(c.contains("lx_str_at"), "字符串单下标应生成 lx_str_at：{c}");
+        assert!(c.contains("lx_str_slice("), "字符串切片应走运行时 helper：{c}");
+        assert!(c.contains("%.*s"), "字符串输出应按 len 截断：{c}");
     }
 
     #[test]

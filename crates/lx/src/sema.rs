@@ -1475,6 +1475,13 @@ impl Checker {
     fn place_write(&mut self, e: &Expr) {
         let write_span = self.cur_span;
         if let Some((idx, path)) = self.place_path(e) {
+            if let ExprKind::Index { base, .. } = &e.kind {
+                let bt = self.place_read(base);
+                if matches!(strip_ref(&bt), Ty::Str) {
+                    self.err("LX0203", "字符串不能按字节写入");
+                    return;
+                }
+            }
             let _ = self.read_local(idx, true);
             self.require_writable(idx);
             self.cur_span = write_span;
@@ -1503,8 +1510,12 @@ impl Checker {
                 }
             }
             ExprKind::Index { base, index } => {
-                let _ = self.place_read(base);
+                let bt = self.place_read(base);
                 let _ = self.expr(index, None);
+                if matches!(strip_ref(&bt), Ty::Str) {
+                    self.err("LX0203", "字符串不能按字节写入");
+                    return;
+                }
                 match self.root_local(base) {
                     Some(idx) => self.require_writable(idx),
                     None => self.err("LX0203", "这里不是可赋值的目标"),
@@ -1574,6 +1585,11 @@ impl Checker {
                 region: self.region(),
             });
             self.pending_borrows.push(id);
+        }
+        if !mutable && matches!(inner, Ty::Str) && matches!(e.kind, ExprKind::Slice { .. }) {
+            // `str` 是 Share 类型，字符串切片不需要再套一层引用；
+            // `&s[lo..hi]` 与 Rust 的 &str 用法对应到同一个 `str` 值。
+            return Ty::Str;
         }
         Ty::Ref {
             mutable,
@@ -1810,11 +1826,26 @@ impl Checker {
             ExprKind::Slice { base, lo, hi, inclusive } => {
                 let b = self.expr_nc(base, None);
                 let _ = inclusive;
+                let mut bad_bounds = false;
                 if let Some(lo) = lo {
-                    let _ = self.expr(lo, None);
+                    let t = self.expr(lo, None);
+                    if !t.is_error() && !self.is_int(&t) {
+                        self.err("LX0229", "切片下标必须是整数");
+                        bad_bounds = true;
+                    }
                 }
                 if let Some(hi) = hi {
-                    let _ = self.expr(hi, None);
+                    let t = self.expr(hi, None);
+                    if !t.is_error() && !self.is_int(&t) {
+                        self.err("LX0229", "切片下标必须是整数");
+                        bad_bounds = true;
+                    }
+                }
+                if matches!(b, Ty::Str) {
+                    if bad_bounds {
+                        return Ty::Error;
+                    }
+                    return Ty::Str;
                 }
                 match self.index_ty(&b) {
                     Ty::Error => Ty::Error,
@@ -2054,6 +2085,13 @@ impl Checker {
                         is_mut: false,
                         params: vec![Ty::Param("T".into())],
                         ret: Box::new(Ty::Int(IntTy::Usize)),
+                    }
+                }
+                "to_string" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Param("T".into())],
+                        ret: Box::new(Ty::Str),
                     }
                 }
                 _ => {}
@@ -2309,6 +2347,26 @@ impl Checker {
         };
         match callee_ty {
             Ty::Fn { is_mut, params, ret } => {
+                if callee_name.as_deref() == Some("to_string") {
+                    if args.len() != 1 {
+                        self.err(
+                            "LX0210",
+                            "`to_string` 需要 1 个参数",
+                        );
+                        for a in args {
+                            let _ = self.expr(a, None);
+                        }
+                        return Ty::Str;
+                    }
+                    let at = self.expr_nc(&args[0], None);
+                    if !at.is_error() && !self.satisfies(&at, "Display") {
+                        self.err(
+                            "LX0247",
+                            format!("{} 没有实现 Display，不能插值", at.render()),
+                        );
+                    }
+                    return Ty::Str;
+                }
                 let is_builtin = match callee_name.as_deref() {
                     Some("print") | Some("println") | Some("len") => true,
                     None => true,
@@ -3868,6 +3926,31 @@ mod tests {
              }",
         );
         assert!(c.is_empty(), "实际：{c:?}");
+    }
+
+    #[test]
+    fn template_interpolation_and_string_slice_are_ok() {
+        let c = codes(
+            r#"fn main() {
+                let name = "x"
+                let n = 1
+                println(`hi ${name} ${n}`)
+                let s = """a
+b"""
+                println(s[1..2])
+                println(s[..1])
+                println(s[1..])
+                println(&s[1..2])
+                println(s[0])
+            }"#,
+        );
+        assert!(c.is_empty(), "实际：{c:?}");
+    }
+
+    #[test]
+    fn string_index_is_read_only() {
+        let c = codes("fn main() {\n let mut s = \"abc\"\n s[0] = 'x'\n }");
+        assert!(c.contains(&"LX0203"), "实际：{c:?}");
     }
 
     #[test]
