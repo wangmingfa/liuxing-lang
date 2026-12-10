@@ -14,3 +14,7 @@
 /examples/traits
 /examples/generics
 /examples/generic_structs
+
+# Zed 扩展开发：本地 grammar 镜像与构建产物
+/extensions/.grammar-repo
+/extensions/zed-lx/target

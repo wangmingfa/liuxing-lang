@@ -1,0 +1,24 @@
+id = "lx"
+name = "Liuxing"
+version = "0.1.0"
+schema_version = 1
+description = "Liuxing language support (syntax highlighting, outline, go-to-definition)."
+repository = "https://github.com/wmf/liuxing-lang"
+authors = ["wmf"]
+
+languages = ["languages/lx"]
+capabilities = []
+
+[lib]
+kind = "Rust"
+version = "0.7.0"
+
+[grammars.lx]
+repository = "file:///Volumes/Data/Projects/liuxing-lang/extensions/.grammar-repo"
+rev = "288b32ebd660187291ebbe49d161255fc4796436"
+
+[language_servers.lx-lsp]
+name = "Liuxing LSP"
+languages = ["Liuxing"]
+
+[language_servers.lx-lsp.language_ids]
