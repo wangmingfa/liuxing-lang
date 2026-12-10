@@ -53,6 +53,7 @@ lx — Liuxing 编译器（流星）
   LX_PROFILE=release 用 release 构建（仅 lx.sh 用）
   LX_GC_THRESHOLD  覆盖 GC 阈值初值（字节，非法值退回 262144；见 DESIGN §19.2）
   LX_GC_STATS      非空时程序退出前在 stderr 打一行 GC 统计（runs/live/committed/…）
+  LX_GC_REUSE=0    关闭 GC 空闲链复用（调试用，让 ASan 能抓到悬垂读）；缺省启用
 
 退出码：
   0  成功

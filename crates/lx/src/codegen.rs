@@ -1038,6 +1038,9 @@ impl Codegen {
         self.out.push_str(
             r#"
 #define LX_GC_ON __LX_GC_ON__
+/* 空闲链复用会让"读到已释放又被复用的块"变成静默读到零值，ASan 抓不到。
+   LX_GC_REUSE=0 退回直接 free，配合 -fsanitize=address 复现悬垂读。 */
+#define LX_GC_REUSE __LX_GC_REUSE__
 /* C11.2 留下的口径：按累计分配字节触发，而不是按分配次数——缓冲托管之后
    单次分配可以是几 MB，按次数计数会让一整个几何增长序列都堆到下一轮。 */
 /* C11.3 按 DESIGN §19.2 改成自适应：回收后按存活堆比例抬阈值，
@@ -1051,14 +1054,34 @@ impl Codegen {
 #define LX_GC_MIN_GROWTH (1 << 18)
 #define LX_GC_GROWTH_PCT 50
 
+/* C11.4：对象头压到一个 size_t（原来 next + size + marked 占 24 字节，是海量
+   小字符串场景下开回收反而更占内存的主因）。标记位占用最低位——所有登记尺寸
+   都向上取到 16 的倍数，低 4 位天然是 0。侵入式链表一并去掉：对象统一挂在
+   lx_gc_objs 数组上，而它原本每次回收都要重建的"排序起点索引"就是同一份表。 */
 typedef struct lx_gc_hdr {
-    struct lx_gc_hdr *next;
     size_t size;
-    int marked;
 } lx_gc_hdr;
+#define LX_GC_MARK 1u
+#define LX_GC_BYTES(h) ((h)->size & ~(size_t)LX_GC_MARK)
+#define LX_GC_MARKED(h) (((h)->size & (size_t)LX_GC_MARK) != 0)
+#define LX_GC_SET_MARKED(h) ((h)->size |= (size_t)LX_GC_MARK)
+#define LX_GC_CLR_MARKED(h) ((h)->size &= ~(size_t)LX_GC_MARK)
 #define LX_GC_PAYLOAD(o) ((void *)((unsigned char *)(o) + sizeof(lx_gc_hdr)))
 
-static lx_gc_hdr *lx_gc_all;
+static lx_gc_hdr **lx_gc_objs;
+static size_t lx_gc_objs_n;
+static size_t lx_gc_objs_cap;
+/* DESIGN §20.2 固定尺寸等级：16B 起、16B 一级、512B 封顶，超过走裸分配路径。
+   清扫下来的块按等级挂进空闲链，链头写在块自己的 payload 里（payload 至少
+   16 字节，放得下一个指针）。§24.7 建议"16B 起、约 1.25 倍递增"，但同一份
+   建议又要求 16B 对齐，小尺寸段两种取法本来就是同一批数，所以做成等差。 */
+#define LX_GC_CLASS_MIN 16
+#define LX_GC_CLASS_STEP 16
+#define LX_GC_CLASS_MAX 512
+#define LX_GC_NCLASSES (LX_GC_CLASS_MAX / LX_GC_CLASS_STEP)
+static lx_gc_hdr *lx_gc_free[LX_GC_NCLASSES];
+static size_t lx_gc_reused;
+static size_t lx_gc_pool_bytes;
 static lx_gc_hdr **lx_gc_tab;
 static size_t lx_gc_tab_cap;
 static size_t lx_gc_live_count(void);
@@ -1076,9 +1099,6 @@ static void **lx_gc_rb;
 static size_t *lx_gc_rw;
 static size_t lx_gc_top;
 static size_t lx_gc_rcap;
-static lx_gc_hdr **lx_gc_starts;
-static size_t lx_gc_starts_n;
-static size_t lx_gc_starts_cap;
 static void **lx_gc_keepbuf;
 static size_t lx_gc_keep_n;
 static size_t lx_gc_keep_cap;
@@ -1163,7 +1183,20 @@ static lx_gc_hdr **lx_gc_slot(const void *payload) {
     return &lx_gc_tab[i];
 }
 
-/* 重建索引：必须遍历存活链表，不能复用旧表——清扫后旧表里还留着
+/* 登记数组扩容：先留好位置再 malloc，避免分配成功却没地方登记。
+   表项本身是 GC 指针，但这份数组只在回收内部使用、每次回收都由分配路径
+   重新写满，不参与扫描，所以不需要登记成根。 */
+static int lx_gc_obj_reserve(void) {
+    if (lx_gc_objs_n + 1 <= lx_gc_objs_cap) return 1;
+    size_t nc = lx_gc_objs_cap ? lx_gc_objs_cap * 2 : 64;
+    lx_gc_hdr **nx = (lx_gc_hdr **)realloc(lx_gc_objs, nc * sizeof(lx_gc_hdr *));
+    if (!nx) return 0;
+    lx_gc_objs = nx;
+    lx_gc_objs_cap = nc;
+    return 1;
+}
+
+/* 重建索引：必须遍历存活对象表，不能复用旧表——清扫后旧表里还留着
    已释放对象的指针，照抄会把悬垂表项当成有效对象。 */
 static void lx_gc_rebuild(void) {
     size_t n = 1024;
@@ -1172,7 +1205,8 @@ static void lx_gc_rebuild(void) {
     lx_gc_tab = (lx_gc_hdr **)calloc(n, sizeof(lx_gc_hdr *));
     lx_gc_tab_cap = n;
     size_t mask = n - 1;
-    for (lx_gc_hdr *h = lx_gc_all; h; h = h->next) {
+    for (size_t k = 0; k < lx_gc_objs_n; k += 1) {
+        lx_gc_hdr *h = lx_gc_objs[k];
         size_t j = lx_gc_hash(LX_GC_PAYLOAD(h)) & mask;
         while (lx_gc_tab[j]) j = (j + 1) & mask;
         lx_gc_tab[j] = h;
@@ -1191,30 +1225,21 @@ static int lx_gc_cmp_start(const void *a, const void *b) {
 }
 
 static void lx_gc_build_starts(void) {
-    size_t n = 0;
-    for (lx_gc_hdr *h = lx_gc_all; h; h = h->next) n += 1;
-    if (n + 1 > lx_gc_starts_cap) {
-        lx_gc_starts_cap = n * 2 + 32;
-        lx_gc_starts = (lx_gc_hdr **)realloc(lx_gc_starts, lx_gc_starts_cap * sizeof(lx_gc_hdr *));
-    }
-    n = 0;
-    for (lx_gc_hdr *h = lx_gc_all; h; h = h->next) lx_gc_starts[n++] = h;
-    if (n > 1) qsort(lx_gc_starts, n, sizeof(lx_gc_hdr *), lx_gc_cmp_start);
-    lx_gc_starts_n = n;
+    if (lx_gc_objs_n > 1) qsort(lx_gc_objs, lx_gc_objs_n, sizeof(lx_gc_hdr *), lx_gc_cmp_start);
 }
 
 static lx_gc_hdr *lx_gc_find_containing(void *w) {
     size_t lo = 0;
-    size_t hi = lx_gc_starts_n;
+    size_t hi = lx_gc_objs_n;
     while (lo < hi) {
         size_t mid = (lo + hi) / 2;
-        if (LX_GC_PAYLOAD(lx_gc_starts[mid]) <= w) lo = mid + 1; else hi = mid;
+        if (LX_GC_PAYLOAD(lx_gc_objs[mid]) <= w) lo = mid + 1; else hi = mid;
     }
     if (lo == 0) return 0;
-    lx_gc_hdr *h = lx_gc_starts[lo - 1];
+    lx_gc_hdr *h = lx_gc_objs[lo - 1];
     unsigned char *base = (unsigned char *)LX_GC_PAYLOAD(h);
     unsigned char *p = (unsigned char *)w;
-    if (p >= base && p < base + h->size) return h;
+    if (p >= base && p < base + LX_GC_BYTES(h)) return h;
     return 0;
 }
 
@@ -1222,8 +1247,8 @@ static void lx_gc_mark_word(void *w) {
     if (!w) return;
     lx_gc_hdr *h = *lx_gc_slot(w);
     if (!h) h = lx_gc_find_containing(w);
-    if (!h || h->marked) return;
-    h->marked = 1;
+    if (!h || LX_GC_MARKED(h)) return;
+    LX_GC_SET_MARKED(h);
     if (lx_gc_wl_n == lx_gc_wl_cap) {
         lx_gc_wl_cap *= 2;
         lx_gc_wl = (lx_gc_hdr **)realloc(lx_gc_wl, lx_gc_wl_cap * sizeof(lx_gc_hdr *));
@@ -1247,7 +1272,7 @@ static void lx_gc_mark_all(void) {
         lx_gc_scan(lx_gc_rb[i], lx_gc_rw[i]);
     while (lx_gc_wl_n) {
         lx_gc_hdr *h = lx_gc_wl[--lx_gc_wl_n];
-        lx_gc_scan(LX_GC_PAYLOAD(h), h->size / sizeof(void *));
+        lx_gc_scan(LX_GC_PAYLOAD(h), LX_GC_BYTES(h) / sizeof(void *));
     }
 }
 
@@ -1255,22 +1280,31 @@ void lx_gc_collect(void) {
     if (!LX_GC_ON || lx_gc_live == 0) return;
     lx_gc_boot_once();
     lx_gc_runs += 1;
-    for (lx_gc_hdr *h = lx_gc_all; h; h = h->next) h->marked = 0;
+    for (size_t i = 0; i < lx_gc_objs_n; i += 1) LX_GC_CLR_MARKED(lx_gc_objs[i]);
     lx_gc_wl_n = 0;
     /* 标记之前重建起点索引：上一轮回收之后新分配的对象还没进索引，而视图指针
        要靠它解析；标记结束后不再查这份表，残留的已释放项无害。 */
     lx_gc_build_starts();
     lx_gc_mark_all();
-    lx_gc_hdr *keep = 0;
     size_t alive = 0;
     size_t dead = 0;
-    lx_gc_hdr *h = lx_gc_all;
-    while (h) {
-        lx_gc_hdr *nxt = h->next;
-        if (h->marked) { h->next = keep; keep = h; alive += 1; } else { dead += h->size + sizeof(lx_gc_hdr); free(h); }
-        h = nxt;
+    /* 数组就地压实：保序，所以压实之后起点索引仍然是排好序的 */
+    for (size_t i = 0; i < lx_gc_objs_n; i += 1) {
+        lx_gc_hdr *h = lx_gc_objs[i];
+        if (LX_GC_MARKED(h)) { lx_gc_objs[alive] = h; alive += 1; } else {
+            size_t bs = LX_GC_BYTES(h);
+            dead += bs + sizeof(lx_gc_hdr);
+            if (LX_GC_REUSE && bs <= (size_t)LX_GC_CLASS_MAX) {
+                /* 归还同级空闲链，不还给分配器 */
+                int c = (int)((bs - LX_GC_CLASS_MIN) / LX_GC_CLASS_STEP);
+                *(lx_gc_hdr **)LX_GC_PAYLOAD(h) = lx_gc_free[c];
+                lx_gc_free[c] = h;
+            } else {
+                free(h);
+            }
+        }
     }
-    lx_gc_all = keep;
+    lx_gc_objs_n = alive;
     lx_gc_live = alive;
     lx_gc_committed -= dead;
     lx_gc_freed += dead;
@@ -1285,22 +1319,22 @@ void lx_gc_collect(void) {
    "只提供自动 GC"，不向语言层开放手动回收接口，但允许诊断工具。 */
 static void lx_gc_report(void) {
     if (!getenv("LX_GC_STATS")) return;
-    fprintf(stderr, "lx gc: runs=%zu live=%zu committed=%zu freed=%zu peak=%zu threshold=%zu\n",
-            lx_gc_runs, lx_gc_live_count(), lx_gc_committed, lx_gc_freed, lx_gc_peak, lx_gc_threshold);
+    fprintf(stderr, "lx gc: runs=%zu live=%zu committed=%zu freed=%zu peak=%zu threshold=%zu reused=%zu pool=%zu\n",
+            lx_gc_runs, lx_gc_live_count(), lx_gc_committed, lx_gc_freed, lx_gc_peak, lx_gc_threshold, lx_gc_reused, lx_gc_pool_bytes);
 }
 
 /* 程序结束统一释放托管对象，让 ASan/valgrind 的输出只剩真正的越界与悬垂。 */
 static void lx_gc_free_all(void) {
-    lx_gc_hdr *h = lx_gc_all;
-    while (h) {
-        lx_gc_hdr *nxt = h->next;
-        free(h);
-        h = nxt;
+    for (size_t i = 0; i < lx_gc_objs_n; i += 1) free(lx_gc_objs[i]);
+    /* 空闲链上的块也要还回去，否则 ASan 只看到一堆假泄漏 */
+    for (int c = 0; c < LX_GC_NCLASSES; c += 1) {
+        lx_gc_hdr *f = lx_gc_free[c];
+        while (f) { lx_gc_hdr *nx = *(lx_gc_hdr **)LX_GC_PAYLOAD(f); free(f); f = nx; }
+        lx_gc_free[c] = 0;
     }
-    lx_gc_all = 0;
     lx_gc_live = 0;
     lx_gc_committed = 0;
-    lx_gc_starts_n = 0;
+    lx_gc_objs_n = 0;
 }
 
 static size_t lx_gc_live_count(void) { return lx_gc_live; }
@@ -1324,9 +1358,33 @@ static void lx_gc_pop_to(size_t top) {
     if (top < lx_gc_top) lx_gc_top = top;
 }
 
+/* 分配收尾：登记对象表、清零 payload、挂进哈希。新建块和复用块走同一条路，
+   省得两处写歪——复用块上一轮留下的还是老数据，必须重刷。 */
+static void *lx_gc_finish(lx_gc_hdr *h) {
+    if (!lx_gc_obj_reserve()) {
+        fprintf(stderr, "panic: out of memory\n");
+        exit(1);
+    }
+    size_t size = LX_GC_BYTES(h);
+    void *p = LX_GC_PAYLOAD(h);
+    memset(p, 0, size);
+    lx_gc_objs[lx_gc_objs_n++] = h;
+    lx_gc_live += 1;
+    if (!LX_GC_ON) return p;
+    lx_gc_committed += size + sizeof(lx_gc_hdr);
+    if (lx_gc_committed > lx_gc_peak) lx_gc_peak = lx_gc_committed;
+    size_t need = (lx_gc_live + 1) * 10;
+    if (need > lx_gc_tab_cap * 7) lx_gc_rebuild();
+    *lx_gc_slot(p) = h;
+    return p;
+}
+
 static void *lx_gc_alloc(size_t size) {
     lx_gc_boot_once();
-    if (size < 16) size = 16;
+    /* 一律向上取到 16 的倍数：标记位借用最低位，尺寸必须保证低位为空
+       （lx_gc_new(17) 这类奇数字节数请求不取整就会串位）；16 也是
+       DESIGN §24.7 给 v0 定的对齐/最小等级。 */
+    size = (size + 15) & ~(size_t)15;
     /* 回收必须在把新对象挂上链表之前发生：此刻调用方还没登记它的根
        （DESIGN §15.3），若先挂再回收，新对象会被自己的触发回收抹掉。 */
     size_t total = sizeof(lx_gc_hdr) + size;
@@ -1338,23 +1396,23 @@ static void *lx_gc_alloc(size_t size) {
         size_t need = lx_gc_committed + total * 2;
         if (need > lx_gc_threshold) lx_gc_threshold = need;
     }
+    /* §20.2：同级有空闲块就复用，不再问分配器要内存，已提交字节也不变 */
+    if (LX_GC_REUSE && size <= (size_t)LX_GC_CLASS_MAX) {
+        int cls = (int)((size - LX_GC_CLASS_MIN) / LX_GC_CLASS_STEP);
+        lx_gc_hdr *f = lx_gc_free[cls];
+        if (f) {
+            lx_gc_free[cls] = *(lx_gc_hdr **)LX_GC_PAYLOAD(f);
+            f->size = size;
+            lx_gc_reused += 1;
+            return lx_gc_finish(f);
+        }
+    }
     lx_gc_hdr *h = (lx_gc_hdr *)malloc(total);
     if (!h && LX_GC_ON) { lx_gc_collect(); h = (lx_gc_hdr *)malloc(total); }
     if (!h) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
     h->size = size;
-    h->marked = 0;
-    h->next = lx_gc_all;
-    lx_gc_all = h;
-    void *p = LX_GC_PAYLOAD(h);
-    memset(p, 0, size);
-    if (!LX_GC_ON) return p;
-    size_t need = (lx_gc_live + 1) * 10;
-    if (need > lx_gc_tab_cap * 7) lx_gc_rebuild();
-    *lx_gc_slot(p) = h;
-    lx_gc_live += 1;
-    lx_gc_committed += total;
-    if (lx_gc_committed > lx_gc_peak) lx_gc_peak = lx_gc_committed;
-    return p;
+    lx_gc_pool_bytes += total;
+    return lx_gc_finish(h);
 }
 
 /* 分配即兜根：对象还没落进任何已登记的栈槽之前，靠 keepbuf 撑到本作用域结束。
@@ -1703,12 +1761,17 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
             self.out.push_str("int main(void) { return 0; }\n");
         }
 
-        // 类型实例化完成后才能判断"托管指针是否会藏进 GC 扫不到的缓冲区"，
-        // 命中就整体停用 GC（退回普通 malloc + 不回收的既有语义）。
+        // 类型实例化完成后才能兜底：仍有托管指针被塞进 GC 扫不到的缓冲区时
+        // 停用回收。C11.2 之后三类表都托管了，这条路径实际不会再触发。
         let th = parse_gc_threshold(std::env::var("LX_GC_THRESHOLD").ok().as_deref());
         self.out = self.out.replace("__LX_GC_THRESHOLD__", &th.to_string());
         let flag = if self.gc_blocked() { "0" } else { "1" };
         self.out = self.out.replace("__LX_GC_ON__", flag);
+        let reuse = match std::env::var("LX_GC_REUSE").ok().as_deref() {
+            Some("0") => "0",
+            _ => "1",
+        };
+        self.out = self.out.replace("__LX_GC_REUSE__", reuse);
     }
 
     /// struct / 元组 typedef 的依赖顺序：被引用的类型先定义
@@ -9653,6 +9716,69 @@ b"""
         );
     }
 
+    /// C11.4：对象头压到一个 size_t（标记位占用最低位，尺寸一律 16 的倍数），
+    /// 侵入式链表换成统一登记数组，并按 §20.2 上固定尺寸等级 + 空闲链复用
+    #[test]
+    fn gc_header_is_packed_and_uses_size_classes() {
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 let mut v: Vec<i32> = Vec::new()\n\
+                 v.push(7)\n\
+                 let mut m: Map<i32, i32> = Map::new()\n\
+                 m.insert(1, 2)\n\
+                 println(v[0] + m.get_or(1, 0))\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        // 头里不再有 next，标记位挤进 size 的最低位
+        assert!(
+            !c.contains("struct lx_gc_hdr *next;") && !c.contains("int marked;"),
+            "对象头没压下来：{}",
+            c.lines()
+                .skip_while(|l| !l.contains("typedef struct lx_gc_hdr"))
+                .take(4)
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+        assert!(
+            c.contains("#define LX_GC_BYTES(h) ((h)->size & ~(size_t)LX_GC_MARK)")
+                && c.contains("size = (size + 15) & ~(size_t)15;"),
+            "标记位需要 16 对齐的尺寸才成立"
+        );
+        // 侵入式链表去掉后，登记数组是唯一对象表
+        assert!(
+            !c.contains("lx_gc_hdr *lx_gc_all")
+                && !c.contains("h->next")
+                && c.contains("static lx_gc_hdr **lx_gc_objs;"),
+            "侵入式链表还没去掉（注意 lx_gc_alloc 里含 lx_gc_all 子串，别用裸串判断）"
+        );
+        // §20.2 固定等级与空闲链
+        assert!(
+            c.contains("#define LX_GC_CLASS_MAX 512")
+                && c.contains("static lx_gc_hdr *lx_gc_free[LX_GC_NCLASSES];"),
+            "缺少固定尺寸等级"
+        );
+        assert!(
+            c.contains("lx_gc_free[cls] = *(lx_gc_hdr **)LX_GC_PAYLOAD(f);")
+                && c.contains("lx_gc_reused += 1;"),
+            "分配没有走同级空闲链复用"
+        );
+        assert!(
+            c.contains("*(lx_gc_hdr **)LX_GC_PAYLOAD(h) = lx_gc_free[c];"),
+            "清扫没有归还空闲链"
+        );
+        // 新建块与复用块共用同一段收尾，登记不可能只写一半
+        assert!(
+            c.contains("return lx_gc_finish(f);") && c.contains("return lx_gc_finish(h);"),
+            "两条分配路径没有共用收尾"
+        );
+        // 退出时清空空闲链，ASan 才只剩真问题
+        assert!(
+            c.contains("for (int c = 0; c < LX_GC_NCLASSES; c += 1) {"),
+            "空闲链没有随程序退出释放"
+        );
+    }
+
     /// C11.3：阈值走 DESIGN §19.2 的存活堆比例增长，比较口径是已提交字节，
     /// 另外补上大对象处理、分配失败先 GC 重试、以及 `LX_GC_STATS` 诊断
     #[test]
@@ -9751,7 +9877,8 @@ b"""
             "索引没有在 marking 之前重建：build={build_at} mark={mark_at}"
         );
         assert!(
-            c.contains("#define LX_GC_THRESHOLD 262144") && c.contains("lx_gc_committed += total"),
+            c.contains("#define LX_GC_THRESHOLD 262144")
+                && c.contains("lx_gc_committed += size + sizeof(lx_gc_hdr)"),
             "GC 阈值未按已提交字节累计"
         );
         assert!(
