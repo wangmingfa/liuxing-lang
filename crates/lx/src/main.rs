@@ -177,6 +177,16 @@ fn check_file(path: &str, dump: bool, syntax_only: bool, verify: bool) -> u8 {
 }
 
 /// `build` / `run`：前端检查 → 生成 C → （run 时）调用 cc 编译并执行
+/// 临时可执行文件文件名：Windows 必须带 `.exe`，否则 CreateProcess 拒绝执行。
+fn temp_exe_file_name(stem: &str, pid: u32, windows: bool) -> String {
+    let base = format!("lx-{stem}-{pid}");
+    if windows {
+        format!("{base}.exe")
+    } else {
+        base
+    }
+}
+
 fn build(args: &[String], run: bool) -> u8 {
     let mut out: Option<String> = None;      // -o：可执行文件名/路径
     let mut c_out: Option<String> = None;    // --c：C 源码输出路径
@@ -304,7 +314,9 @@ fn build(args: &[String], run: bool) -> u8 {
     }
 
     let exe_path = if run {
-        std::env::temp_dir().join(format!("lx-{stem}-{}", std::process::id()))
+        // Windows 下 CreateProcess 拒绝执行无扩展名的文件；build 分支已按
+        // cfg!(windows) 补 .exe，run 的临时路径也要对齐，否则 run 必失败。
+        std::env::temp_dir().join(temp_exe_file_name(&stem, std::process::id(), cfg!(windows)))
     } else {
         match &out {
             Some(p) => std::path::PathBuf::from(p),
@@ -397,4 +409,19 @@ fn run_cmd(args: &[String]) -> u8 {
         }
     }
     rc
+}
+
+#[cfg(test)]
+mod tests {
+    use super::temp_exe_file_name;
+
+    #[test]
+    fn temp_exe_name_has_no_extension_on_unix() {
+        assert_eq!(temp_exe_file_name("hello", 42, false), "lx-hello-42");
+    }
+
+    #[test]
+    fn temp_exe_name_has_exe_extension_on_windows() {
+        assert_eq!(temp_exe_file_name("hello", 42, true), "lx-hello-42.exe");
+    }
 }

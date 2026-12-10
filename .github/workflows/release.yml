@@ -58,6 +58,9 @@ jobs:
             target: macos-x86_64
           - os: macos-latest
             target: macos-aarch64
+          - os: windows-latest
+            target: windows-x86_64
+            archive: zip
     steps:
       - uses: actions/checkout@v4
 
@@ -74,20 +77,25 @@ jobs:
           target="${{ matrix.target }}"
           pkg="lx-${version}-${target}"
           mkdir -p "dist/$pkg"
-          cp target/release/lx "dist/$pkg/"
-          cp README.md LICENSE "dist/$pkg/"
-          tar -czf "${pkg}.tar.gz" -C dist "$pkg"
-          echo "期待的校验和："
-          if command -v shasum >/dev/null 2>&1; then
-            shasum -a 256 "${pkg}.tar.gz"
+          # Windows 产物是 lx.exe，其余平台是 lx。
+          if [ "${{ matrix.archive }}" = "zip" ]; then
+            cp target/release/lx.exe "dist/$pkg/"
+            cp README.md LICENSE "dist/$pkg/"
+            powershell -NoProfile -Command "Compress-Archive -Path 'dist/$pkg' -DestinationPath '${pkg}.zip'"
+            echo "产物：${pkg}.zip"
           else
-            sha256sum "${pkg}.tar.gz"
+            cp target/release/lx "dist/$pkg/"
+            cp README.md LICENSE "dist/$pkg/"
+            tar -czf "${pkg}.tar.gz" -C dist "$pkg"
+            echo "产物：${pkg}.tar.gz"
           fi
 
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}
-          path: lx-*.tar.gz
+          path: |
+            lx-*.tar.gz
+            lx-*.zip
           if-no-files-found: error
           retention-days: 7
 
@@ -103,8 +111,9 @@ jobs:
       - name: 汇总产物
         run: |
           mkdir -p artifacts
-          find dist -name '*.tar.gz' -exec cp {} artifacts/ \;
+          find dist \( -name '*.tar.gz' -o -name '*.zip' \) -exec cp {} artifacts/ \;
           ls -lh artifacts/
+          test "$(find artifacts -type f | wc -l)" -eq 4
 
       - name: 创建 Release 并上传
         env:
@@ -112,6 +121,6 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          gh release create "$TAG" artifacts/*.tar.gz \
+          gh release create "$TAG" artifacts/*.tar.gz artifacts/*.zip \
             --title "Liuxing $VERSION" \
             --generate-notes

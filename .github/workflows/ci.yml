@@ -22,10 +22,24 @@ jobs:
   test:
     name: 测试 (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15-intel, macos-latest]
+        include:
+          - os: ubuntu-latest
+            cc: cc
+          - os: macos-15-intel
+            cc: cc
+          - os: macos-latest
+            cc: cc
+          # Windows runner 自带 MinGW gcc（C:\mingw64\bin 在 PATH），但无 `cc` 别名。
+          - os: windows-latest
+            cc: gcc
+    env:
+      CC: ${{ matrix.cc }}
     steps:
       - uses: actions/checkout@v4
 
@@ -41,20 +55,24 @@ jobs:
             target
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
 
+      - name: 确认 C 编译器
+        run: ${{ matrix.cc }} --version
+
       - name: 构建
         run: cargo build --locked --workspace
 
       - name: 单元测试
         run: cargo test --locked --workspace
 
+      # 用 cargo run 而非 lx.sh：lx.sh 拼二进制路径时没带 .exe，Windows 上会找不到。
       - name: 文档代码块校验
-        # lx.sh 会按需构建；--verify-output 真的执行并核对 `// 输出` 注释。
-        run: ./lx.sh check docs/*.md --verify-output
+        # --verify-output 真的执行并核对 `// 输出` 注释。
+        run: cargo run --locked --quiet -p lx -- check docs/*.md --verify-output
 
       - name: 示例冒烟（覆盖 run → cc → 执行）
         run: |
-          ./lx.sh run examples/hello.lx
-          ./lx.sh run examples/iter_lazy.lx
+          cargo run --locked --quiet -p lx -- run examples/hello.lx
+          cargo run --locked --quiet -p lx -- run examples/iter_lazy.lx
 
   grammar:
     name: Tree-sitter 语料

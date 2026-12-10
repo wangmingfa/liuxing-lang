@@ -124,8 +124,8 @@ CI 里跑 `lx check docs/*.md` 即可挡住“改了语言行为、文档没跟�
 
 GitHub Actions 配置在 `.github/workflows/`：
 
-- `ci.yml`：`push main`、`pull_request`、手动触发都跑。必过门禁是三平台（`ubuntu-latest`、`macos-15-intel`、`macos-latest`）的 `cargo build` / `cargo test`、教程代码块的 `lx check docs/*.md --verify-output`、示例冒烟，以及 tree-sitter 语料测试。`rustfmt` / `clippy` 单独一个 job，**只报告、不阻断**——存量告警清理完再转为门禁。
-- `release.yml`：推 `v*` tag 或在 Actions 页面手动输入版本号触发。先校验 tag／输入版本与 `crates/lx/Cargo.toml` 一致，再三平台构建 `lx`，最后汇总上传到一个 GitHub Release。
+- `ci.yml`：`push main`、`pull_request`、手动触发都跑。必过门禁是四平台（`ubuntu-latest`、`macos-15-intel`、`macos-latest`、`windows-latest`）的 `cargo build` / `cargo test`、教程代码块的 `lx check docs/*.md --verify-output`、示例冒烟，以及 tree-sitter 语料测试。Windows runner 只有 MinGW 的 `gcc`、没有 `cc` 别名，job 里显式设 `CC=gcc`；调用编译器统一走 `cargo run`，避开 `lx.sh` 不带 `.exe` 的路径问题。`rustfmt` / `clippy` 单独一个 job，**只报告、不阻断**——存量告警清理完再转为门禁。
+- `release.yml`：推 `v*` tag 或在 Actions 页面手动输入版本号触发。先校验 tag／输入版本与 `crates/lx/Cargo.toml` 一致，再四平台构建 `lx`，最后汇总上传到一个 GitHub Release。
 
 发布一个版本：
 
@@ -134,9 +134,10 @@ GitHub Actions 配置在 `.github/workflows/`：
 git tag v0.1.0
 git push origin v0.1.0
 # → 自动产出 lx-0.1.0-{linux-x86_64,macos-x86_64,macos-aarch64}.tar.gz
+#           及 lx-0.1.0-windows-x86_64.zip
 ```
 
-每个包内含 `lx` 二进制、`README.md`、`LICENSE`；解压后把 `lx` 放进 `PATH` 即可。手动触发适合重发产物：在 Actions 页选 Release workflow → Run workflow，输入与 `Cargo.toml` 相同的版本号；若该 tag 的 Release 已存在，`gh release create` 会失败，需先删除旧 Release 再重跑。
+每个包内含 `lx` 二进制（Windows 上是 `lx.exe`）、`README.md`、`LICENSE`；解压后把 `lx` 放进 `PATH` 即可。Windows 用户需自备 MinGW `gcc`（runner 上验证过 GCC 15.2.0 可用），因为 `lx run` / `build` 靠外部 C 编译器把生成的 C99 编成可执行；生成的 C 依赖 GCC/Clang 的语句表达式 `__extension__ ({ … })`，MSVC 不可用。手动触发适合重发产物：在 Actions 页选 Release workflow → Run workflow，输入与 `Cargo.toml` 相同的版本号；若该 tag 的 Release 已存在，`gh release create` 会失败，需先删除旧 Release 再重跑。
 
 ## 编辑器扩展（Zed / VSCode）
 
