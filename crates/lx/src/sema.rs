@@ -1044,6 +1044,14 @@ impl Checker {
                         let a = self.lower_ty(&args[0], generics, span);
                         return Ty::Named { name: "Vec".into(), args: vec![a] };
                     }
+                    "Iter" => {
+                        if args.len() != 1 {
+                            self.err_at("LX0238", "`Iter<T>` 需要 1 个类型实参", span);
+                            return Ty::Error;
+                        }
+                        let a = self.lower_ty(&args[0], generics, span);
+                        return Ty::Named { name: "Iter".into(), args: vec![a] };
+                    }
                     "Map" => {
                         if args.len() != 2 {
                             self.err_at("LX0238", "`Map<K, V>` 需要 2 个类型实参", span);
@@ -1152,6 +1160,10 @@ impl Checker {
             Ty::Named { name, args } => {
                 if name == "Vec" {
                     return Class::Unique;
+                }
+                // 迭代器句柄只是 {状态指针, next 函数指针}，复制句柄等于共享游标
+                if name == "Iter" {
+                    return Class::Copy;
                 }
                 if name == "Map" || name == "Set" {
                     return Class::Unique;
@@ -1386,7 +1398,11 @@ impl Checker {
         };
 
         let is_direct_ref = direct_ref(init);
-        if is_direct_ref {
+        // 迭代器句柄也是借用的载体：`let it = v.iter()` 之后写 v 应当冲突，
+        // 而 `let n = v.iter().count()` 的迭代器止于本语句，不登记借用。
+        let binds_iter = matches!(&bind_ty, Ty::Named { name, args }
+            if name == "Iter" && args.len() == 1);
+        if is_direct_ref || binds_iter {
             let pending = std::mem::take(&mut self.pending_borrows);
             for id in pending {
                 self.borrows[id].carriers.push(new_local);
@@ -1489,6 +1505,9 @@ impl Checker {
                 Some(args[0].clone())
             }
             Ty::Named { name, args } if name == "Vec" && args.len() == 1 => {
+                Some(args[0].clone())
+            }
+            Ty::Named { name, args } if name == "Iter" && args.len() == 1 => {
                 Some(args[0].clone())
             }
             Ty::Array(e, _) => Some((**e).clone()),
@@ -1770,7 +1789,7 @@ impl Checker {
                         }
                     }
                     Ty::Named { name, args }
-                        if name == "Vec" && args.len() == 1 =>
+                        if (name == "Vec" || name == "Iter") && args.len() == 1 =>
                     {
                         for p in items.iter() {
                             self.bind_pat(p, &args[0], mutable, was_borrowed);
@@ -3516,6 +3535,201 @@ impl Checker {
                             args: vec![pair],
                         };
                     }
+                    "iter" => {
+                        if !args.is_empty() {
+                            self.err("LX0210", "`iter` 不接受参数");
+                        }
+                        if let Some((local, path)) = self.place_path(base) {
+                            self.access(local, path, AccessKind::Read);
+                        }
+                        // 惰性迭代器按引用遍历源向量，等价于一次不可变借用：
+                        // 迭代器存活期间再写向量（push/clear/下标赋值）会落 LX0217。
+                        let _ = self.borrow(base, false);
+                        return Ty::Named {
+                            name: "Iter".into(),
+                            args: vec![elem],
+                        };
+                    }
+                    _ => {}
+                }
+            }
+            if tname == "Iter" && targs.len() == 1 {
+                let elem = targs[0].clone();
+                // 每次消费迭代器都算对它的一次使用：借用存续区间靠这个点往后推，
+                // 否则 `let it = v.iter()` 的共享借用会在下一次写 v 之前就"结束"了。
+                if let Some((local, path)) = self.place_path(base) {
+                    self.access(local, path, AccessKind::Read);
+                }
+                match name {
+                    "next" => {
+                        if !args.is_empty() {
+                            self.err("LX0210", "`next` 不接受参数");
+                        }
+                        return Ty::Named {
+                            name: "Option".into(),
+                            args: vec![elem],
+                        };
+                    }
+                    "collect" => {
+                        if !args.is_empty() {
+                            self.err("LX0210", "`collect` 不接受参数");
+                        }
+                        return Ty::Named {
+                            name: "Vec".into(),
+                            args: vec![elem],
+                        };
+                    }
+                    "count" => {
+                        if !args.is_empty() {
+                            self.err("LX0210", "`count` 不接受参数");
+                        }
+                        return Ty::Int(IntTy::Usize);
+                    }
+                    "map" => {
+                        if args.len() != 1 {
+                            self.err("LX0210", "`map` 需要 1 个闭包参数");
+                        }
+                        // 与 Vec::map 同一套反推：结果元素类型取自闭包体
+                        let out = args
+                            .first()
+                            .map(|a| self.closure_ret_of(a, &[elem.clone()], name))
+                            .unwrap_or(Ty::Error);
+                        return Ty::Named {
+                            name: "Iter".into(),
+                            args: vec![out],
+                        };
+                    }
+                    "filter" => {
+                        if args.len() != 1 {
+                            self.err("LX0210", "`filter` 需要 1 个闭包参数");
+                        }
+                        let want = Ty::Fn {
+                            is_mut: false,
+                            params: vec![elem.clone()],
+                            ret: Box::new(Ty::Bool),
+                        };
+                        if let Some(a) = args.first() {
+                            let at = self.expr(a, Some(&want));
+                            if !self.fn_shape_ok(&at, &want) {
+                                self.err("LX0211", "`filter` 需要一个 `fn(T): bool` 闭包");
+                            }
+                        }
+                        return Ty::Named {
+                            name: "Iter".into(),
+                            args: vec![elem],
+                        };
+                    }
+                    "take" | "skip" => {
+                        if args.len() != 1 {
+                            self.err("LX0210", format!("`{name}` 需要 1 个数量参数"));
+                        }
+                        if let Some(a) = args.first() {
+                            let t = self.expr(a, None);
+                            if !t.is_error() && !self.is_int(&t) {
+                                self.err("LX0229", format!("`{name}` 的数量必须是整数"));
+                            }
+                        }
+                        return Ty::Named {
+                            name: "Iter".into(),
+                            args: vec![elem],
+                        };
+                    }
+                    "enumerate" => {
+                        if !args.is_empty() {
+                            self.err("LX0210", "`enumerate` 不接受参数");
+                        }
+                        let pair = Ty::Tuple(vec![Ty::Int(IntTy::Usize), elem]);
+                        return Ty::Named {
+                            name: "Iter".into(),
+                            args: vec![pair],
+                        };
+                    }
+                    "zip" => {
+                        if args.len() != 1 {
+                            self.err("LX0210", "`zip` 需要 1 个参数");
+                        }
+                        let other = args
+                            .first()
+                            .map(|a| self.expr(a, None))
+                            .unwrap_or(Ty::Error);
+                        let o = match &other {
+                            Ty::Named { name: n2, args: a2 }
+                                if n2 == "Iter" && a2.len() == 1 =>
+                            {
+                                a2[0].clone()
+                            }
+                            Ty::Error => Ty::Error,
+                            _ => {
+                                self.err(
+                                    "LX0211",
+                                    format!("`zip` 需要一个 `Iter<U>`，实际是 `{}`", other.render()),
+                                );
+                                Ty::Unit
+                            }
+                        };
+                        let pair = Ty::Tuple(vec![elem, o]);
+                        return Ty::Named {
+                            name: "Iter".into(),
+                            args: vec![pair],
+                        };
+                    }
+                    "fold" => {
+                        if args.len() != 2 {
+                            self.err("LX0210", "`fold` 需要 2 个参数（初值与闭包）");
+                            return Ty::Error;
+                        }
+                        let acc = self.expr(&args[0], None);
+                        let want = Ty::Fn {
+                            is_mut: false,
+                            params: vec![acc.clone(), elem.clone()],
+                            ret: Box::new(acc.clone()),
+                        };
+                        let at = self.expr(&args[1], Some(&want));
+                        if !self.fn_shape_ok(&at, &want) {
+                            self.err(
+                                "LX0211",
+                                format!("`fold` 需要一个 `fn({}, T): {}` 闭包", acc.render(), acc.render()),
+                            );
+                        }
+                        return acc;
+                    }
+                    "for_each" => {
+                        if args.len() != 1 {
+                            self.err("LX0210", "`for_each` 需要 1 个闭包参数");
+                        }
+                        let want = Ty::Fn {
+                            is_mut: false,
+                            params: vec![elem.clone()],
+                            ret: Box::new(Ty::Unit),
+                        };
+                        if let Some(a) = args.first() {
+                            let at = self.expr(a, Some(&want));
+                            if !self.fn_shape_ok(&at, &want) {
+                                self.err("LX0211", "`for_each` 需要一个 `fn(T)` 闭包");
+                            }
+                        }
+                        return Ty::Unit;
+                    }
+                    "any" | "all" => {
+                        if args.len() != 1 {
+                            self.err("LX0210", format!("`{name}` 需要 1 个闭包参数"));
+                        }
+                        let want = Ty::Fn {
+                            is_mut: false,
+                            params: vec![elem.clone()],
+                            ret: Box::new(Ty::Bool),
+                        };
+                        if let Some(a) = args.first() {
+                            let at = self.expr(a, Some(&want));
+                            if !self.fn_shape_ok(&at, &want) {
+                                self.err(
+                                    "LX0211",
+                                    format!("`{name}` 需要一个 `fn(T): bool` 闭包"),
+                                );
+                            }
+                        }
+                        return Ty::Bool;
+                    }
                     _ => {}
                 }
             }
@@ -4174,7 +4388,7 @@ impl Checker {
             },
             "IntoIterator" => match t {
                 Ty::Array(..) | Ty::Slice(_) => true,
-                Ty::Named { name, .. } if name == "Vec" || name == "Range" => true,
+                Ty::Named { name, .. } if name == "Vec" || name == "Range" || name == "Iter" => true,
                 Ty::Named { name, .. } => self
                     .trait_impls
                     .get(name)
@@ -5943,6 +6157,59 @@ fn main() {
             c.contains(&"LX0211"),
             "闭包参数标注与元素类型不符应报 LX0211：{c:?}"
         );
+    }
+
+    /// B9.2b：惰性链的类型由链上各适配器逐段决定
+    #[test]
+    fn iter_chain_types() {
+        let ok = codes(&format!(
+            "{} let it: Iter<bool> = v.iter().map((x) => x > 1) }}",
+            vec_decl()
+        ));
+        assert!(ok.is_empty(), "实际：{ok:?}");
+        // 链上元素类型换掉了，标错就报 LX0211
+        let bad = codes(&format!(
+            "{} let it: Iter<i32> = v.iter().map((x) => x > 1) }}",
+            vec_decl()
+        ));
+        assert!(
+            bad.contains(&"LX0211"),
+            "反推元素类型与标注不符应报 LX0211：{bad:?}"
+        );
+        // collect 落回 Vec<T>
+        let c = codes(&format!(
+            "{} let w: Vec<i32> = v.iter().filter((x) => x > 1).collect() }}",
+            vec_decl()
+        ));
+        assert!(c.is_empty(), "实际：{c:?}");
+        // zip 只接受迭代器
+        let z = codes(&format!("{} let w = v.iter().zip(3) }}", vec_decl()));
+        assert!(z.contains(&"LX0211"), "zip 参数非 Iter 应报 LX0211：{z:?}");
+        // count 是 usize，不能当 i32 用
+        let n = codes(&format!(
+            "{} let mut a: i32 = 0 a = v.iter().count() }}",
+            vec_decl()
+        ));
+        assert!(n.contains(&"LX0211"), "count 返回 usize：{n:?}");
+    }
+
+    /// B9.2b：迭代器按引用遍历源向量，存活期间的写入要挡住
+    #[test]
+    fn iter_borrows_source_vec_until_last_use() {
+        let live = codes(&format!(
+            "{} let it = v.iter() v.push(4) println(it.count()) }}",
+            vec_decl()
+        ));
+        assert!(
+            live.contains(&"LX0217"),
+            "迭代器存活期间写源向量应报 LX0217：{live:?}"
+        );
+        // 同语句内消费完，借用随之结束，后面的写合法
+        let done = codes(&format!(
+            "{} let n = v.iter().count() v.push(4) println(n) }}",
+            vec_decl()
+        ));
+        assert!(done.is_empty(), "迭代器已耗尽，后续写入不该报错：{done:?}");
     }
 
     #[test]
