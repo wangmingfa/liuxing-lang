@@ -341,6 +341,8 @@ pub enum Pat {
     Binding(String),
     Literal(Box<Expr>),
     Tuple(Vec<Pat>),
+    /// 结构体模式：`Point { x: 0, y, .. }`
+    Struct { path: Path, fields: Vec<(String, Pat)>, rest: bool },
     Variant { path: Path, fields: Option<Vec<Pat>> },
     Or(Vec<Pat>),
 }
@@ -837,6 +839,33 @@ pub fn pat_text(p: &Pat) -> String {
                 }
                 s.push(')');
             }
+            s
+        }
+        Pat::Struct { path, fields, rest } => {
+            let mut s = path.join("::");
+            s.push_str("{ ");
+            let mut first = true;
+            for (name, p) in fields {
+                if !first {
+                    s.push_str(", ");
+                }
+                first = false;
+                match p {
+                    Pat::Binding(n) if n == name => s.push_str(name),
+                    _ => {
+                        s.push_str(name);
+                        s.push_str(": ");
+                        s.push_str(&pat_text(p));
+                    }
+                }
+            }
+            if *rest {
+                if !first {
+                    s.push_str(", ");
+                }
+                s.push_str("..");
+            }
+            s.push_str(" }");
             s
         }
         Pat::Or(parts) => parts

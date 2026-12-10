@@ -49,6 +49,7 @@ enum CTy {
 enum TdItem {
     Struct(String),
     Tuple(Vec<CTy>),
+    Enum(String),
 }
 
 impl CTy {
@@ -852,9 +853,15 @@ impl Codegen {
                 "typedef struct {name} {{ void *data; int64_t len; }} {name};\n"
             );
         }
-        // struct 与元组的 typedef 互相引用时按依赖排序（元组可以含 struct，struct 也可以含元组）
+        // Vec 的 pop 返回 Option<T>，先保证每个 Vec 元素类型的 Option 已实例化
+        for elem in self.vec_order.clone() {
+            let _ = self.instantiate_enum("Option", &[elem]);
+        }
+        // struct / 元组 / 枚举的 typedef 互相引用时按依赖排序（元组可含 struct 或枚举，
+        // struct 与枚举载荷也可含元组）
         for item in self.typedef_order() {
             match item {
+                TdItem::Enum(name) => self.emit_enum_tag(&name),
                 TdItem::Tuple(items) => {
                     let name = tuple_name(&items);
                     let _ = write!(self.out, "typedef struct {name} {{");
@@ -882,52 +889,6 @@ impl Codegen {
             }
         }
 
-        // Vec 的 pop 返回 Option<T>，先保证每个 Vec 元素类型的 Option 已实例化
-        for elem in self.vec_order.clone() {
-            let _ = self.instantiate_enum("Option", &[elem]);
-        }
-        for name in self.enum_order.clone() {
-            let Some(def) = self.enums.get(&name) else {
-                continue;
-            };
-            if def
-                .variants
-                .iter()
-                .all(|v| v.tuple.is_empty() && v.named.is_empty())
-            {
-                let _ = writeln!(
-                    self.out,
-                    "typedef struct {} {{ int32_t tag; }} {};\n",
-                    name, name
-                );
-                continue;
-            }
-            let _ = writeln!(self.out, "typedef struct {} {{", name);
-            let _ = writeln!(self.out, "    int32_t tag;");
-            let _ = writeln!(self.out, "    union {{");
-            for v in &def.variants {
-                let fields: Vec<(String, CTy)> = if !v.named.is_empty() {
-                    v.named.clone()
-                } else {
-                    v.tuple
-                        .iter()
-                        .enumerate()
-                        .map(|(i, t)| (format!("f{i}"), t.clone()))
-                        .collect()
-                };
-                if fields.is_empty() {
-                    continue;
-                }
-                let body = fields
-                    .iter()
-                    .map(|(f, t)| format!("{} {};", t.c(), f))
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                let _ = writeln!(self.out, "        struct {{ {} }} {};", body, v.name);
-            }
-            let _ = writeln!(self.out, "    }} u;");
-            let _ = writeln!(self.out, "}} {};\n", name);
-        }
 
         for elem in self.vec_order.clone() {
             let name = format!("lx_vec_{}", self.mangle(&elem));
@@ -1067,6 +1028,50 @@ impl Codegen {
     }
 
     /// struct / 元组 typedef 的依赖顺序：被引用的类型先定义
+    /// 枚举的 C typedef：无载荷变体只带 tag；带载荷的按 union 布局
+    fn emit_enum_tag(&mut self, name: &str) {
+        let Some(def) = self.enums.get(name).cloned() else {
+            return;
+        };
+        if def
+            .variants
+            .iter()
+            .all(|v| v.tuple.is_empty() && v.named.is_empty())
+        {
+            let _ = writeln!(
+                self.out,
+                "typedef struct {} {{ int32_t tag; }} {};\n",
+                name, name
+            );
+            return;
+        }
+        let _ = writeln!(self.out, "typedef struct {} {{", name);
+        let _ = writeln!(self.out, "    int32_t tag;");
+        let _ = writeln!(self.out, "    union {{");
+        for v in &def.variants {
+            let fields: Vec<(String, CTy)> = if !v.named.is_empty() {
+                v.named.clone()
+            } else {
+                v.tuple
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| (format!("f{i}"), t.clone()))
+                    .collect()
+            };
+            if fields.is_empty() {
+                continue;
+            }
+            let body = fields
+                .iter()
+                .map(|(f, t)| format!("{} {};", t.c(), f))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let _ = writeln!(self.out, "        struct {{ {} }} {};", body, v.name);
+        }
+        let _ = writeln!(self.out, "    }} u;");
+        let _ = writeln!(self.out, "}} {};\n", name);
+    }
+
     fn typedef_order(&self) -> Vec<TdItem> {
         let mut order = Vec::new();
         let mut done: HashSet<String> = HashSet::new();
@@ -1076,6 +1081,9 @@ impl Codegen {
         for items in self.tuple_order.clone() {
             self.td_visit(TdItem::Tuple(items), &mut order, &mut done);
         }
+        for name in self.enum_order.clone() {
+            self.td_visit(TdItem::Enum(name), &mut order, &mut done);
+        }
         order
     }
 
@@ -1083,6 +1091,7 @@ impl Codegen {
         let key = match &item {
             TdItem::Struct(n) => n.clone(),
             TdItem::Tuple(items) => tuple_name(items),
+            TdItem::Enum(n) => format!("enum {n}"),
         };
         if !done.insert(key) {
             return;
@@ -1106,6 +1115,22 @@ impl Codegen {
                 }
                 out
             }
+            TdItem::Enum(n) => self
+                .enums
+                .get(n)
+                .map(|d| {
+                    let mut out = Vec::new();
+                    for v in &d.variants {
+                        for t in &v.tuple {
+                            self.td_deps(t, &mut out);
+                        }
+                        for (_, t) in &v.named {
+                            self.td_deps(t, &mut out);
+                        }
+                    }
+                    out
+                })
+                .unwrap_or_default(),
         };
         for d in deps {
             self.td_visit(d, order, done);
@@ -1118,6 +1143,8 @@ impl Codegen {
             CTy::Named(n) => {
                 if self.structs.contains_key(n) {
                     out.push(TdItem::Struct(n.clone()));
+                } else if self.enums.contains_key(n) {
+                    out.push(TdItem::Enum(n.clone()));
                 }
             }
             CTy::Tuple(items) => out.push(TdItem::Tuple(items.clone())),
@@ -2013,12 +2040,19 @@ impl Codegen {
                     return s;
                 };
                 // `let (a, b) = expr`：先落到临时变量，再按模式拆开绑定
-                if matches!(pat, Pat::Tuple(_)) {
+                if matches!(pat, Pat::Tuple(_) | Pat::Struct { .. }) {
                     self.block_id += 1;
                     let tmp = format!("__tup{}", self.block_id);
                     let _ = writeln!(s, "{}{} {} = {};", self.indent(), t.c(), tmp, e);
                     let indent = self.indent();
-                    let (_, binds) = self.bind_pat_at(&pat, &t, &tmp, &indent, st.span);
+                    let (conds, binds) = self.bind_pat_at(&pat, &t, &tmp, &indent, st.span);
+                    if !conds.is_empty() {
+                        self.err(
+                            "LX0251",
+                            "`let` 模式必须对所有值成立，不能包含字面量判断",
+                            st.span,
+                        );
+                    }
                     s.push_str(&binds);
                     return s;
                 }
@@ -2623,6 +2657,22 @@ impl Codegen {
     }
 
     /// 只推断块尾表达式的类型，不生成代码（会临时绑定块内 `let`）
+    /// `match` 作值用但外部没给期望类型时，从分支体里猜结果类型
+    fn infer_match_ret(&mut self, arms: &[MatchArm]) -> Option<CTy> {
+        for a in arms {
+            let t = match &a.body.kind {
+                ExprKind::Block(b) => self.peek_block_tail(b),
+                _ => self.peek_ty(&a.body),
+            };
+            if let Some(t) = t {
+                if t != CTy::Unit {
+                    return Some(t);
+                }
+            }
+        }
+        None
+    }
+
     fn peek_block_tail(&mut self, b: &Block) -> Option<CTy> {
         let saved = self.env.clone();
         let n = b.stmts.len();
@@ -3324,26 +3374,29 @@ impl Codegen {
         let ExprKind::Match { scrutinee, arms } = &e.kind else {
             return ("0".into(), None);
         };
-        // 守卫必须按 arm 顺序逐个判断：同一个 tag 可能有多个 arm，
-        // `switch` 无法表达“守卫失败后继续尝试下一条”，这里改用 if 链。
-        // 守卫或嵌套变体模式都无法用 `switch` 表达，统一走 if 链。
-        if arms
-            .iter()
-            .any(|a| a.guard.is_some() || Self::pat_forces_chain(&a.pat))
-        {
-            return self.gen_guarded_match(e, expected, span);
-        }
         let (s, st) = self.expr(scrutinee);
         let sty = st.clone().unwrap_or(CTy::I32);
         let ename = match sty.deref().named() {
-            Some(n) if self.enums.contains_key(n) => n.to_string(),
-            _ => {
-                self.err("LX0250", "代码生成只支持对 enum 做 `match`", span);
-                return ("0".into(), Some(CTy::I32));
-            }
+            Some(n) if self.enums.contains_key(n) => Some(n.to_string()),
+            _ => None,
         };
+        // 元组、结构体、标量这些被匹配值没有 tag，只能按模式逐分支比较；
+        // 守卫要按 arm 顺序逐个判断（同一个 tag 可能有多个 arm，`switch` 表达不了
+        // “守卫失败后继续尝试下一条”）；结构体模式同理。统一走 if 链。
+        let need_chain = ename.is_none()
+            || arms
+                .iter()
+                .any(|a| a.guard.is_some() || Self::pat_forces_chain(&a.pat));
+        if need_chain {
+            return self.gen_guarded_match(e, expected, span, s, sty);
+        }
+        let ename = ename.unwrap();
         let is_ref = matches!(sty, CTy::Ref(..));
-        let ret_ty = expected.clone();
+        let ret_ty = match expected.clone() {
+            Some(t) if t != CTy::Unit => Some(t),
+            Some(_) => None,
+            None => self.infer_match_ret(arms),
+        };
         let saved_env = self.env.clone();
         let saved_var_expr = self.var_expr.clone();
         let saved_var_cell = self.var_cell.clone();
@@ -3428,31 +3481,66 @@ impl Codegen {
     }
 
     /// 带守卫的 `match`：按源码顺序生成 if 链，守卫失败就继续试下一条。
+    /// 表达式的生成结果常自带一层最外层括号；拼进 `if (...)` 前剥掉，
+    /// 否则 `if ((a == b))` 会触发 clang 的 -Wparentheses-equality
+    fn unparen(x: &str) -> &str {
+        let t = x.trim();
+        if !t.starts_with('(') || !t.ends_with(')') {
+            return t;
+        }
+        let mut depth = 0i32;
+        for (i, ch) in t.char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                _ => {}
+            }
+            if depth == 0 && i + 1 < t.chars().count() {
+                return t; // 首尾括号不是同一对
+            }
+        }
+        t[1..t.len() - 1].trim()
+    }
+
     fn gen_guarded_match(
         &mut self,
         e: &Expr,
         expected: Option<CTy>,
         span: Span,
+        s: String,
+        sty: CTy,
     ) -> (String, Option<CTy>) {
-        let ExprKind::Match { scrutinee, arms } = &e.kind else {
+        let ExprKind::Match { arms, .. } = &e.kind else {
             return ("0".into(), None);
         };
-        let (s, st) = self.expr(scrutinee);
-        let sty = st.clone().unwrap_or(CTy::I32);
-        let ename = match sty.deref().named() {
-            Some(n) if self.enums.contains_key(n) => n.to_string(),
-            _ => {
-                self.err("LX0250", "代码生成只支持对 enum 做 `match`", span);
-                return ("0".into(), Some(CTy::I32));
-            }
-        };
+        let dty = sty.deref();
+        // 数组/Vec/切片等没法整体落到临时变量再逐字段比较，明确拒绝
+        if !matches!(
+            dty,
+            CTy::I32
+                | CTy::U32
+                | CTy::I64
+                | CTy::F64
+                | CTy::Bool
+                | CTy::Char
+                | CTy::Str
+                | CTy::Named(_)
+                | CTy::Tuple(_)
+        ) {
+            self.err("LX0250", "`match` 的被匹配值不支持该类型", span);
+            return ("0".into(), Some(CTy::I32));
+        }
         let is_ref = matches!(sty, CTy::Ref(..));
-        let ret_ty = expected.clone();
+        let ret_ty = match expected.clone() {
+            Some(t) if t != CTy::Unit => Some(t),
+            Some(_) => None,
+            None => self.infer_match_ret(arms),
+        };
         let mut code = String::from("__extension__ ({\n");
         let _ = writeln!(
             code,
             "    {} m_scrut = {}{};",
-            ename,
+            dty.c(),
             if is_ref { "*" } else { "" },
             s
         );
@@ -3470,13 +3558,8 @@ impl Codegen {
             let arm_var_cell = self.var_cell.clone();
             // 一层层展开模式：每层 tag 判断用 `&&` 串起来，`&&` 短路保证内层
             // 只在外层 tag 命中后才读 union 里的字段。
-            let (conds, bind) = self.bind_pat_at(
-                &arm.pat,
-                &CTy::Named(ename.clone()),
-                "m_scrut",
-                "        ",
-                span,
-            );
+            let (conds, bind) =
+                self.bind_pat_at(&arm.pat, &sty, "m_scrut", "        ", span);
             // 条件项本身已是 `(值).tag == n` 这种形式，`==` 优先级高于 `&&`，
             // 直接拼即可；再套一层括号会触发 C 的 -Wparentheses。
             let cond = if conds.is_empty() {
@@ -3489,6 +3572,7 @@ impl Codegen {
             match &arm.guard {
                 Some(g) => {
                     let (gx, _gt) = self.expr_expect(g, Some(CTy::Bool));
+                    let gx = Self::unparen(&gx).to_string();
                     let _ = writeln!(code, "        if ({gx}) {{");
                     self.depth += 1;
                     let (b, bt) = self.expr_expect(&arm.body, ret_ty.clone());
@@ -3513,6 +3597,16 @@ impl Codegen {
             self.env = arm_env;
             self.var_expr = arm_var_expr;
             self.var_cell = arm_var_cell;
+        }
+        // 没有 `_`/绑定兜底分支时补一个运行期防落空（枚举由穷尽性检查保证到不了这里）
+        if !arms
+            .iter()
+            .any(|a| a.guard.is_none() && matches!(a.pat, Pat::Wild | Pat::Binding(_)))
+        {
+            let _ = writeln!(
+                code,
+                "    {{ fprintf(stderr, \"panic: `match` 没有匹配的分支\\n\"); exit(1); }}"
+            );
         }
         let _ = writeln!(code, "    {}: ;", end_label);
         match &ret_ty {
@@ -3614,9 +3708,75 @@ impl Codegen {
                 }
                 (conds, binds)
             }
+            Pat::Struct { path, fields, .. } => {
+                let dty = ty.deref();
+                let CTy::Named(n) = &dty else {
+                    self.err("LX0251", "结构体模式的目标不是结构体或枚举", span);
+                    return (Vec::new(), String::new());
+                };
+                // 枚举的具名字段变体：`Color::Red { r: 0, .. }` 先比 tag 再比字段
+                if self.enums.contains_key(n) {
+                    let Some((_, idx, vdef)) = self.variant_def_in(n, path) else {
+                        self.err("LX0251", "代码生成找不到该变体", span);
+                        return (Vec::new(), String::new());
+                    };
+                    let mut conds = vec![format!("({value}).tag == {idx}")];
+                    let mut binds = String::new();
+                    for (fname, p) in fields {
+                        let Some((_, fty)) = vdef.named.iter().find(|(k, _)| k == fname) else {
+                            self.err(
+                                "LX0251",
+                                format!("变体 `{}` 没有字段 `{fname}`", vdef.name),
+                                span,
+                            );
+                            continue;
+                        };
+                        let sub = format!("({value}).u.{}.{fname}", vdef.name);
+                        let (c, b) = self.bind_pat_at(p, fty, &sub, indent, span);
+                        conds.extend(c);
+                        binds.push_str(&b);
+                    }
+                    return (conds, binds);
+                }
+                let Some(fs) = self.structs.get(n).cloned() else {
+                    self.err("LX0251", format!("未知类型 `{n}`"), span);
+                    return (Vec::new(), String::new());
+                };
+                let mut conds = Vec::new();
+                let mut binds = String::new();
+                for (fname, p) in fields {
+                    let Some((_, fty)) = fs.iter().find(|(k, _)| k == fname) else {
+                        self.err("LX0251", format!("`{n}` 没有字段 `{fname}`"), span);
+                        continue;
+                    };
+                    let sub = format!("({value}).{fname}");
+                    let (c, b) = self.bind_pat_at(p, fty, &sub, indent, span);
+                    conds.extend(c);
+                    binds.push_str(&b);
+                }
+                (conds, binds)
+            }
             Pat::Literal(e) => {
+                let dty = ty.deref();
+                if !matches!(
+                    dty,
+                    CTy::I32
+                        | CTy::U32
+                        | CTy::I64
+                        | CTy::F64
+                        | CTy::Bool
+                        | CTy::Char
+                        | CTy::Str
+                ) {
+                    self.err(
+                        "LX0251",
+                        format!("`{}` 类型不能用字面量模式比较", dty.c()),
+                        span,
+                    );
+                    return (Vec::new(), String::new());
+                }
                 let (x, _) = self.expr(e);
-                let cond = match ty.deref() {
+                let cond = match dty {
                     CTy::Str => format!("lx_str_eq({value}, {x})"),
                     _ => format!("({value}) == ({x})"),
                 };
@@ -3667,7 +3827,7 @@ impl Codegen {
     /// 该模式是否必须走 if 链：字段里有字面量/嵌套变体等 `switch` 表达不了的东西
     fn pat_forces_chain(pat: &Pat) -> bool {
         match pat {
-            Pat::Literal(_) | Pat::Tuple(_) => true,
+            Pat::Literal(_) | Pat::Tuple(_) | Pat::Struct { .. } => true,
             Pat::Variant { fields, .. } => match fields {
                 Some(ps) => ps
                     .iter()
@@ -4191,6 +4351,54 @@ impl Codegen {
                     self.err("LX0251", "空的结构体字面量路径", e.span);
                     return ("0".into(), None);
                 };
+                // 枚举的具名字段变体构造：`Color::Rgb { r: 255, g: 0, b: 0 }`
+                if path.len() == 2 {
+                    if let Some((_, idx, vdef)) = self.variant_def_in(&path[0], path) {
+                        if !vdef.named.is_empty() {
+                            let mut parts = Vec::new();
+                            for (fname, fty) in &vdef.named {
+                                let Some(fi) = fields.iter().find(|f| &f.name == fname) else {
+                                    self.err("LX0251", format!("缺少字段 `{fname}`"), e.span);
+                                    continue;
+                                };
+                                let v = match &fi.value {
+                                    Some(v) => {
+                                        let (x, vt) = self.expr(v);
+                                        coerce(&vt, fty, x)
+                                    }
+                                    None => {
+                                        let t = self.env.get(fname).cloned();
+                                        let x = self
+                                            .var_expr
+                                            .get(fname)
+                                            .cloned()
+                                            .unwrap_or_else(|| format!("v_{fname}"));
+                                        coerce(&t, fty, x)
+                                    }
+                                };
+                                parts.push(format!(".{fname} = {v}"));
+                            }
+                            for fi in fields {
+                                if !vdef.named.iter().any(|(n, _)| n == &fi.name) {
+                                    self.err(
+                                        "LX0251",
+                                        format!("变体 `{}` 没有字段 `{}`", vdef.name, fi.name),
+                                        e.span,
+                                    );
+                                }
+                            }
+                            return (
+                                format!(
+                                    "(({}){{ .tag = {idx}, .u.{} = {{ {} }} }})",
+                                    path[0],
+                                    vdef.name,
+                                    parts.join(", ")
+                                ),
+                                Some(CTy::Named(path[0].clone())),
+                            );
+                        }
+                    }
+                }
                 // 期望类型已经给出具体实例（函数返回 `Pair<T>` 且 T 已替换）时直接用
                 let expected_cn = match expected {
                     Some(CTy::Named(cn))
@@ -5587,7 +5795,7 @@ mod tests {
             "有守卫时应使用 if 链：{c}"
         );
         assert!(c.contains("(m_scrut).tag == 0"), "应按 tag 判断：{c}");
-        assert!(c.contains("if ((v_n < 0))"), "应生成守卫条件：{c}");
+        assert!(c.contains("if (v_n < 0)"), "应生成守卫条件：{c}");
         assert!(c.contains("goto m_end_"), "每个分支执行完应跳到末尾：{c}");
     }
 
@@ -5628,7 +5836,7 @@ mod tests {
              fn main() { println(pick(Outer::Wrap(Inner::A(20)))) }",
         );
         assert!(d.is_empty(), "实际：{d:?}");
-        assert!(c.contains("if ((v_v > 10))"), "守卫条件应作用在内层绑定上：{c}");
+        assert!(c.contains("if (v_v > 10)"), "守卫条件应作用在内层绑定上：{c}");
         assert!(!c.contains("switch (m_scrut.tag)"), "嵌套 + 守卫必须走 if 链：{c}");
     }
 
@@ -6158,6 +6366,112 @@ b"""
         );
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(c.contains("== (0)") || c.contains("(0) =="), "实际：{c}");
+    }
+
+    #[test]
+    fn tuple_match_generates_field_comparisons() {
+        // 非枚举被匹配值：没有 tag，按成员逐条 if 比较
+        let (c, d) = gen_c(
+            "fn f(t: (i32, i32)): i32 {\n\
+                 match t {\n\
+                     (0, y) => { y },\n\
+                     (x, _) => { x },\n\
+                 }\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("(m_scrut).f0) == (0)") || c.contains("(m_scrut).f0 == (0)"), "应按 .f0 比较：{c}");
+        assert!(!c.contains("switch (m_scrut.tag)"), "元组不应走 switch：{c}");
+    }
+
+    #[test]
+    fn struct_match_binds_named_members() {
+        let (c, d) = gen_c(
+            "struct P { x: i32, y: i32 }\n\
+             fn f(p: P): i32 {\n\
+                 match p {\n\
+                     P { x: 0, y, .. } => { y },\n\
+                     P { x, .. } => { x },\n\
+                 }\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("(m_scrut).x) == (0)") || c.contains("(m_scrut).x == (0)"), "应比较字段 x：{c}");
+        assert!(c.contains("v_y = (m_scrut).y") || c.contains("v_y = ((m_scrut).y)"), "应绑定字段 y：{c}");
+    }
+
+    #[test]
+    fn enum_named_variant_pattern_and_construction_roundtrip() {
+        let (c, d) = gen_c(
+            "enum C { Rgb { r: i32, g: i32, b: i32 }, Named(str) }\n\
+             fn f(c: C): i32 {\n\
+                 match c {\n\
+                     C::Rgb { r: 255, .. } => 1,\n\
+                     C::Rgb { r, g: 0, b: 0 } => { r },\n\
+                     C::Named(s) => 0 - 1,\n\
+                     _ => 0,\n\
+                 }\n\
+             }\n\
+             fn main() { println(f(C::Rgb { r: 8, g: 0, b: 0 })) }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains(".tag == 0"), "具名变体模式要先比 tag：{c}");
+        assert!(c.contains(".u.Rgb.r"), "应展开到 union 字段：{c}");
+        assert!(
+            c.contains(".tag = 0, .u.Rgb = { .r = 8, .g = 0, .b = 0 }"),
+            "构造应生成复合字面量：{c}"
+        );
+    }
+
+    #[test]
+    fn match_as_let_value_infers_type() {
+        // `match` 作 let 初值：无期望类型时从分支体推断
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 let t = (1, 2)\n\
+                 let r = match t {\n\
+                     (1, _) => \"one\",\n\
+                     _ => \"other\",\n\
+                 }\n\
+                 println(r)\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("m_val;"), "match 作值应产出语句表达式值：{c}");
+    }
+
+    #[test]
+    fn match_without_fallback_arm_gets_runtime_panic() {
+        // 没有 `_`/绑定兜底时补运行期防落空（元组不做穷尽性检查）
+        let (c, d) = gen_c(
+            "fn f(t: (i32, i32)) {\n\
+                 match t {\n\
+                     (7, 8) => { println(1) },\n\
+                 }\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("没有匹配的分支"), "应生成落空 panic：{c}");
+    }
+
+    #[test]
+    fn enum_typedef_ordered_before_tuple_using_it() {
+        // 元组含枚举时，枚举 typedef 必须排在元组 typedef 前
+        let (c, d) = gen_c(
+            "enum Flag { Yes(i32), No }\n\
+             fn f(t: (Flag, i32)): i32 {\n\
+                 match t {\n\
+                     (Flag::Yes(v), n) => { v + n },\n\
+                     (Flag::No, n) => { n },\n\
+                 }\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        let e = c.find("} Flag;").expect("应有 Flag typedef");
+        let t = c.find("lx_tup_").expect("应有元组 typedef");
+        assert!(e < t, "枚举 typedef 应在元组之前：{c}");
+        assert!(c.contains("(m_scrut).f1"), "元组成员比较：{c}");
+        assert!(c.contains(".f0).tag == 0"), "枚举成员比 tag：{c}");
     }
 
     #[test]

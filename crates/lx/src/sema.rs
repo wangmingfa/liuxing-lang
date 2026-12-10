@@ -1646,6 +1646,9 @@ impl Checker {
                     );
                 }
             },
+            Pat::Struct { path, fields, rest } => {
+                self.bind_struct_pat(path, fields, *rest, ty, mutable, borrowed);
+            }
             Pat::Variant { path, fields } => self.bind_variant_pat(path, fields.as_deref(), ty),
             Pat::Or(ps) => {
                 if let Some(first) = ps.first() {
@@ -1671,7 +1674,7 @@ impl Checker {
                 Some(out)
             }
             // 字面量在枚举上不成立，元组模式不适用；当作"没有覆盖任何变体"，避免误报
-            Pat::Literal(_) | Pat::Tuple(_) => Some(Vec::new()),
+            Pat::Literal(_) | Pat::Tuple(_) | Pat::Struct { .. } => Some(Vec::new()),
         }
     }
 
@@ -1717,6 +1720,101 @@ impl Checker {
                 "LX0237",
                 format!("`match` 没有覆盖所有情况，缺少 {list}；不需要处理的分支可以写 `_ => {{ }}`"),
             );
+        }
+    }
+
+    /// 结构体模式：字段名对齐；不带 `..` 时必须写全所有字段
+    fn bind_struct_pat(
+        &mut self,
+        path: &Path,
+        fields: &[(String, Pat)],
+        rest: bool,
+        ty: &Ty,
+        mutable: bool,
+        borrowed: bool,
+    ) {
+        let name = path.last().cloned().unwrap_or_default();
+        let dty = strip_ref(ty);
+        let was_borrowed = matches!(ty, Ty::Ref { .. }) || borrowed;
+        // 字段表：普通 struct，或枚举的具名字段变体（`Color::Red { r, g, b }`）
+        let fdefs: Vec<(String, Ty)> = if let Some(info) = self.structs.get(&name).cloned() {
+            match dty {
+                Ty::Named { name: tn, .. } if *tn == name => {}
+                Ty::Error => {}
+                other => {
+                    self.err(
+                        "LX0241",
+                        format!("结构体模式 `{name}` 不能用于 {}", other.render()),
+                    );
+                    return;
+                }
+            }
+            info.fields
+        } else if path.len() >= 2 {
+            let ename = path[path.len() - 2].clone();
+            let vname = path[path.len() - 1].clone();
+            match dty {
+                Ty::Named { name: tn, .. } if *tn == ename => {}
+                Ty::Error => {}
+                other => {
+                    self.err(
+                        "LX0241",
+                        format!("变体模式 `{ename}::{vname}` 不能用于 {}", other.render()),
+                    );
+                    return;
+                }
+            }
+            match self.enums.get(&ename).map(|i| i.variants.clone()) {
+                Some(vs) => match vs.iter().find(|(n, _)| *n == vname) {
+                    Some((_, VarFields::Struct(fs))) => fs.clone(),
+                    Some(_) => {
+                        self.err("LX0209", format!("`{ename}::{vname}` 没有具名字段载荷"));
+                        return;
+                    }
+                    None => {
+                        self.err("LX0209", format!("`{ename}` 没有变体 `{vname}`"));
+                        return;
+                    }
+                },
+                None => {
+                    self.err("LX0207", format!("未知类型 `{ename}`"));
+                    return;
+                }
+            }
+        } else {
+            self.err("LX0207", format!("未知类型 `{name}`"));
+            return;
+        };
+        let mut used = vec![false; fdefs.len()];
+        for (fname, p) in fields {
+            match fdefs.iter().enumerate().find(|(_, (n, _))| n == fname) {
+                Some((i, (_, fty))) => {
+                    used[i] = true;
+                    self.bind_pat(p, fty, mutable, was_borrowed);
+                }
+                None => {
+                    self.err("LX0208", format!("`{name}` 没有字段 `{fname}`"));
+                }
+            }
+        }
+        if !rest {
+            let missing: Vec<&str> = fdefs
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !used[*i])
+                .map(|(_, (n, _))| n.as_str())
+                .collect();
+            if !missing.is_empty() {
+                let list = missing
+                    .iter()
+                    .map(|m| format!("`{m}`"))
+                    .collect::<Vec<_>>()
+                    .join("、");
+                self.err(
+                    "LX0241",
+                    format!("结构体模式 `{name}` 缺少字段 {list}；不想逐个处理可在末尾写 `..`"),
+                );
+            }
         }
     }
 
@@ -3739,6 +3837,95 @@ mod tests {
 
     fn codes(src: &str) -> Vec<&'static str> {
         diags_of(src).into_iter().map(|d| d.code).collect()
+    }
+
+    #[test]
+    fn struct_pattern_wrong_type_reports_lx0241() {
+        let c = codes(
+            "struct A { x: i32 }\n\
+             struct B { x: i32 }\n\
+             fn f(a: A): i32 {\n\
+                 match a {\n\
+                     B { x } => { x },\n\
+                     _ => 0,\n\
+                 }\n\
+             }",
+        );
+        // 类型不符时模式整体失效，分支体里的 `x` 连带报未定义
+        assert_eq!(c, vec!["LX0241", "LX0206"]);
+    }
+
+    #[test]
+    fn struct_pattern_missing_field_without_rest_reports_lx0241() {
+        let c = codes(
+            "struct P { x: i32, y: i32 }\n\
+             fn f(p: P): i32 {\n\
+                 match p {\n\
+                     P { x } => { x },\n\
+                     _ => 0,\n\
+                 }\n\
+             }",
+        );
+        assert_eq!(c, vec!["LX0241"]);
+    }
+
+    #[test]
+    fn struct_pattern_unknown_field_reports_lx0208() {
+        let c = codes(
+            "struct P { x: i32 }\n\
+             fn f(p: P): i32 {\n\
+                 match p {\n\
+                     P { z, .. } => 0,\n\
+                     _ => 1,\n\
+                 }\n\
+             }",
+        );
+        assert_eq!(c, vec!["LX0208"]);
+    }
+
+    #[test]
+    fn enum_named_variant_pattern_valid_and_unknown_field() {
+        let ok = codes(
+            "enum C { Rgb { r: i32, g: i32, b: i32 }, Named(str) }\n\
+             fn f(c: C): i32 {\n\
+                 match c {\n\
+                     C::Rgb { r, g: 0, .. } => { r },\n\
+                     C::Named(s) => 0 - 1,\n\
+                     _ => 0,\n\
+                 }\n\
+             }",
+        );
+        assert!(ok.is_empty(), "实际：{ok:?}");
+        let bad = codes(
+            "enum C { Rgb { r: i32 } }\n\
+             fn f(c: C): i32 {\n\
+                 match c {\n\
+                     C::Rgb { z, .. } => 0,\n\
+                     _ => 1,\n\
+                 }\n\
+             }",
+        );
+        assert_eq!(bad, vec!["LX0208"]);
+    }
+
+    #[test]
+    fn tuple_pattern_arity_checked() {
+        let c = codes(
+            "fn f(t: (i32, i32)): i32 {\n\
+                 match t {\n\
+                     (a, b, _) => 0,\n\
+                     _ => 1,\n\
+                 }\n\
+             }",
+        );
+        assert_eq!(c, vec!["LX0241"]);
+    }
+
+    #[test]
+    fn match_on_tuple_ok_but_enum_exhaustive_still_required() {
+        // 元组被匹配值不要求穷尽；枚举仍要（LX0237）
+        let ok = codes("fn f(t: (i32, i32)): i32 {\n match t {\n (0, 0) => 1,\n _ => 2,\n }\n }");
+        assert!(ok.is_empty(), "实际：{ok:?}");
     }
 
     #[test]

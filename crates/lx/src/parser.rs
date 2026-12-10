@@ -1878,6 +1878,38 @@ impl Parser<'_, '_> {
                         path,
                         fields: Some(fields),
                     })
+                } else if self.at(&Tok::LBrace) {
+                    // 结构体模式：`Point { x: 0, y, .. }`
+                    self.bump();
+                    let mut fields = Vec::new();
+                    let mut rest = false;
+                    loop {
+                        if self.eat(&Tok::RBrace) {
+                            break;
+                        }
+                        if self.eat(&Tok::DotDot) {
+                            rest = true;
+                            if self.eat(&Tok::Comma) {
+                                continue;
+                            }
+                            self.expect(Tok::RBrace, "`}`")?;
+                            break;
+                        }
+                        let fname = self.ident("字段名")?;
+                        let fp = if self.eat(&Tok::Colon) {
+                            self.pat()?
+                        } else {
+                            // `Point { x }` 是 `x: x` 的简写
+                            Pat::Binding(fname.clone())
+                        };
+                        fields.push((fname, fp));
+                        if self.eat(&Tok::Comma) {
+                            continue;
+                        }
+                        self.expect(Tok::RBrace, "`}`")?;
+                        break;
+                    }
+                    Ok(Pat::Struct { path, fields, rest })
                 } else if path.len() == 1
                     && path[0].chars().next().is_some_and(|c| c.is_lowercase() || c == '_')
                 {
