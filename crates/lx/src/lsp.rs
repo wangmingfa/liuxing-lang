@@ -531,6 +531,67 @@ fn expanded_diags(src: &str, path: &str, resolver: &dyn Resolver) -> Vec<Diag> {
     mine
 }
 
+/// 把编辑器里未保存的缓冲区叠加到真实文件系统之上。
+///
+/// `expand_file` 展开子模块时会读文件；如果直接读磁盘，编辑器里刚改、还没保存的
+/// 子模块内容就看不到，诊断会滞后一拍。这里按 URI 优先取内存中的文档文本。
+struct Overlay<'a> {
+    inner: &'a dyn Resolver,
+    docs: &'a std::collections::HashMap<String, Doc>,
+}
+
+impl Resolver for Overlay<'_> {
+    fn locate(&self, dir: &str, name: &str) -> Option<String> {
+        self.inner.locate(dir, name)
+    }
+
+    fn read(&self, path: &str) -> Option<String> {
+        if let Some(doc) = self.docs.get(&path_to_uri(path)) {
+            return Some(doc.text.clone());
+        }
+        self.inner.read(path)
+    }
+}
+
+/// `src`（位于 `path`）的模块依赖闭包里是否含 `target`。
+///
+/// 中间模块可能没被编辑器打开，只按"已打开文档的直接父"找会断链，所以这里沿 `mod`
+/// 声明一路展开；`Resolver` 传入的是 Overlay，因此读到的是编辑器缓冲区的最新内容。
+fn depends_on(src: &str, path: &str, target: &str, resolver: &dyn Resolver) -> bool {
+    let mut stack = vec![(src.to_string(), path.to_string())];
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    while let Some((text, here)) = stack.pop() {
+        if !seen.insert(here.clone()) {
+            continue;
+        }
+        let Some(dir) = parent_dir(&here) else {
+            continue;
+        };
+        for (_, _, name) in crate::module::bare_mods(&text) {
+            let Some(child) = resolver.locate(&dir, &name) else {
+                continue;
+            };
+            if child == target {
+                return true;
+            }
+            if let Some(child_text) = resolver.read(&child) {
+                stack.push((child_text, child));
+            }
+        }
+    }
+    false
+}
+
+fn diags_equal(a: &[Diag], b: &[Diag]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(x, y)| {
+            x.code == y.code
+                && x.msg == y.msg
+                && x.span.start == y.span.start
+                && x.span.end == y.span.end
+        })
+}
+
 struct Scan<'a> {
     src: &'a str,
     toks: &'a [Token],
@@ -925,15 +986,73 @@ impl Server {
 
     fn refresh(&mut self, uri: &str, text: String, version: i64) -> Vec<(String, Json)> {
         let mut doc = analyze(&text);
+        doc.version = version;
         // 符号表/idents/paths 仍来自单文件分析（span 是原文坐标，跳转/悬停依赖它）。
         // 诊断改用模块展开后的全文重算，`mod NAME;` 不再被误报为语法错误或未定义名字；
         // 经 SourceMap 还原后只留当前文件的诊断，子模块错误归子模块文件。
+        let mut edited_path = None;
         if let Some(path) = uri_to_path(uri) {
-            doc.diags = expanded_diags(&text, &path, self.resolver.as_ref());
+            doc.diags = {
+                let overlay = Overlay {
+                    inner: self.resolver.as_ref(),
+                    docs: &self.docs,
+                };
+                expanded_diags(&text, &path, &overlay)
+            };
+            edited_path = Some(path);
         }
-        let diags = publish_diagnostics(uri, version, &doc);
+        let mut notes = vec![(
+            "textDocument/publishDiagnostics".to_string(),
+            publish_diagnostics(uri, version, &doc),
+        )];
         self.docs.insert(uri.to_string(), doc);
-        vec![("textDocument/publishDiagnostics".to_string(), diags)]
+
+        // 反向依赖：找出**依赖闭包里含本文件**的其它已打开文档，逐一重算诊断。
+        // 改了子模块后，引用它的父文件检查结论可能变化，不重推的话编辑器里会留下过期诊断。
+        // 注意中间模块可能没被打开（如 main -> shape -> poly），所以不能只看直接父文件，
+        // 要沿 `mod` 声明走完整条链；读取一律经过 Overlay，看到的是编辑器里的最新内容。
+        if let Some(path) = edited_path {
+            let overlay = Overlay {
+                inner: self.resolver.as_ref(),
+                docs: &self.docs,
+            };
+            let mut affected: Vec<String> = Vec::new();
+            for (other_uri, other_doc) in &self.docs {
+                if other_uri == uri {
+                    continue;
+                }
+                let Some(other_path) = uri_to_path(other_uri) else {
+                    continue;
+                };
+                if depends_on(&other_doc.text, &other_path, &path, &overlay) {
+                    affected.push(other_uri.clone());
+                }
+            }
+            for puri in affected {
+                let Some(ppath) = uri_to_path(&puri) else {
+                    continue;
+                };
+                let Some((ptext, pversion)) = self.docs.get(&puri).map(|d| (d.text.clone(), d.version))
+                else {
+                    continue;
+                };
+                let fresh = {
+                    let overlay = Overlay {
+                        inner: self.resolver.as_ref(),
+                        docs: &self.docs,
+                    };
+                    expanded_diags(&ptext, &ppath, &overlay)
+                };
+                if let Some(pdoc) = self.docs.get_mut(&puri) {
+                    if !diags_equal(&pdoc.diags, &fresh) {
+                        pdoc.diags = fresh;
+                        let json = publish_diagnostics(&puri, pversion, pdoc);
+                        notes.push(("textDocument/publishDiagnostics".to_string(), json));
+                    }
+                }
+            }
+        }
+        notes
     }
 
     fn on_open(&mut self, params: &Json) -> Reply {
@@ -1643,6 +1762,96 @@ mod tests {
         fn read(&self, path: &str) -> Option<String> {
             self.0.get(path).cloned()
         }
+    }
+
+    /// 模拟 didChange（full sync），返回本次产生的通知。
+    fn change_uri_src(srv: &mut Server, uri: &str, src: &str) -> Vec<(String, Json)> {
+        let params = Json::obj(vec![
+            (
+                "textDocument",
+                Json::obj(vec![("uri", Json::str(uri)), ("version", Json::num(2))]),
+            ),
+            (
+                "contentChanges",
+                Json::Arr(vec![Json::obj(vec![("text", Json::str(src.to_string()))])]),
+            ),
+        ]);
+        let req = Json::obj(vec![
+            ("jsonrpc", Json::str("2.0")),
+            ("method", Json::str("textDocument/didChange")),
+            ("params", params),
+        ]);
+        srv.handle(&req).notify
+    }
+
+    /// 取出某个 uri 的 publishDiagnostics 里的诊断码列表。
+    fn codes_for(notify: &[(String, Json)], uri: &str) -> Option<Vec<String>> {
+        notify
+            .iter()
+            .find(|(method, p)| {
+                method == "textDocument/publishDiagnostics"
+                    && p.get("uri").and_then(|u| u.as_str()) == Some(uri)
+            })
+            .map(|(_, p)| match p.get("diagnostics") {
+                Some(Json::Arr(xs)) => xs
+                    .iter()
+                    .map(|d| {
+                        d.get("code")
+                            .and_then(|c| c.as_str())
+                            .unwrap_or("")
+                            .to_string()
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            })
+    }
+
+    #[test]
+    fn editing_child_module_refreshes_open_parent() {
+        let mut srv = multi_file_server();
+        let main = "file:///proj/main.lx";
+        let geom = "file:///proj/geom.lx";
+        // 内容与磁盘一致时打开子模块，父文件诊断没有变化，不应重推。
+        let same = "fn tri_area(base: i32, h: i32): i32 { base * h / 2 }\n";
+        let n = open_uri_src(&mut srv, geom, same);
+        assert!(
+            codes_for(&n, main).is_none(),
+            "诊断未变时不应给父文件重推"
+        );
+
+        // 改名后父文件的 `geom::tri_area` 失效。这里**没有写磁盘**，
+        // 父文件能算出错误正说明展开读的是编辑器缓冲区（Overlay）而不是磁盘旧内容。
+        let n = change_uri_src(
+            &mut srv,
+            geom,
+            "fn tri_area2(base: i32, h: i32): i32 { base * h / 2 }\n",
+        );
+        let codes = codes_for(&n, main).expect("父文件应收到重推的诊断");
+        assert!(
+            codes.iter().any(|c| c.starts_with("LX")),
+            "父文件应报出未定义名字：{codes:?}"
+        );
+    }
+
+    #[test]
+    fn nested_module_edit_refreshes_through_chain() {
+        let mut srv = multi_file_server();
+        let main = "file:///proj/main.lx";
+        let poly = "file:///proj/shape/poly.lx";
+        // main -> shape -> poly：改最里层，main 的诊断要跟着变。
+        let n = change_uri_src(&mut srv, poly, "fn name2(): str { \"x\" }\n");
+        let codes = codes_for(&n, main).expect("main 经 shape 的传递依赖应收到诊断");
+        assert!(!codes.is_empty(), "main 的 shape::poly::name 应变为未定义");
+    }
+
+    #[test]
+    fn unrelated_file_edit_does_not_notify_parents() {
+        let mut srv = multi_file_server();
+        let other = "file:///proj/other.lx";
+        let n = open_uri_src(&mut srv, other, "fn z(): i32 { 1 }\n");
+        assert_eq!(n.len(), 1, "打开无关文件只应推自己的诊断");
+        let n = change_uri_src(&mut srv, other, "fn z(): i32 { 2 }\n");
+        assert_eq!(n.len(), 1, "无关文件的改动不应触发父文件重推");
     }
 
     fn multi_file_server() -> Server {

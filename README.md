@@ -162,7 +162,7 @@ git push origin v0.1.0
 
 ## 编辑器扩展（Zed / VSCode）
 
-`extensions/` 下有 Zed 与 VSCode 两套扩展，共用编译器内置的 `lx lsp`（诊断、悬停、跳转、大纲）。跳转支持跨文件限定名：`main.lx` 里 `mod shape;` 后，`shape::make_rect(...)` 会跳到 `shape/mod.lx`（或 `shape.lx`）的定义；嵌套模块 `shape::poly::name()` 逐层定位，inline `mod util {}` 仍在本文件内解析。诊断按模块展开后的源码计算，再经 `SourceMap` 还原到各原文件，因此 `mod NAME;` 不会被误报为语法错误；子文件的诊断归子文件，不混入父文件。安装与开发说明见 `extensions/README.md`。
+`extensions/` 下有 Zed 与 VSCode 两套扩展，共用编译器内置的 `lx lsp`（诊断、悬停、跳转、大纲）。跳转支持跨文件限定名：`main.lx` 里 `mod shape;` 后，`shape::make_rect(...)` 会跳到 `shape/mod.lx`（或 `shape.lx`）的定义；嵌套模块 `shape::poly::name()` 逐层定位，inline `mod util {}` 仍在本文件内解析。诊断按模块展开后的源码计算，再经 `SourceMap` 还原到各原文件，因此 `mod NAME;` 不会被误报为语法错误；子文件的诊断归子文件，不混入父文件。改动子模块时，依赖它的已打开文件会连带重算诊断（含 `main -> shape -> poly` 这种多跳链，中间模块不必打开）；展开读的是编辑器缓冲区，所以**未保存**的改动也会立即反映到父文件诊断里。安装与开发说明见 `extensions/README.md`。
 
 VSCode 从源码软链安装（改扩展时最方便）：
 
@@ -318,4 +318,4 @@ env.sh                非交互 shell 的工具链路径
 1. C11.5：512B 以上的大对象路径（§24.7 的按页分配 / 独立 mmap）、`lx_gc_blocking_enter/exit`（§24.8）、GC 堆上限与 RSS 联动、分代假设是否成立。
 2. 模块系统 v2：`use ... as` 别名（`LX0273`）、类型位置的限定名（`m::T`）、模块独立编译单元。
 3. 模式匹配补齐：`|` 分支带绑定、数组模式开头的 `..`（`[.., last]`）。
-4. 工具链与编辑器：Zed/VSCode 扩展语法随语言特性持续对齐；跨模块诊断的增量联动（改子模块时触发父文件重检）尚未做；`lx test`/`doc`/`new` 仍是占位子命令。
+4. 工具链与编辑器：Zed/VSCode 扩展语法随语言特性持续对齐；`lx test`/`doc`/`new` 仍是占位子命令。
