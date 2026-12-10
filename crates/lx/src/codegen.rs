@@ -4933,9 +4933,13 @@ static void __N___clear(__N__ *m) {
                         .as_ref()
                         .and_then(|d| d.variants.iter().position(|v| v.name == "None"))
                         .unwrap_or(1);
+                    // `?` 提前返回同样是函数出口，必须先跑已登记的 defer
+                    let mut dsp = String::new();
+                    self.append_defers(0, &mut dsp);
+                    let dsp = dsp.replace('\n', " ");
                     return (
                         format!(
-                            "__extension__ ({{ {oname} {tmp} = {x}; if ({tmp}.tag != {some}) return (({rname}){{ .tag = {rnone} }}); {tmp}.u.Some.f0; }})"
+                            "__extension__ ({{ {oname} {tmp} = {x}; if ({tmp}.tag != {some}) {{ {dsp} return (({rname}){{ .tag = {rnone} }}); }} {tmp}.u.Some.f0; }})"
                         ),
                         Some(elem),
                     );
@@ -4956,9 +4960,12 @@ static void __N___clear(__N__ *m) {
                         .as_ref()
                         .and_then(|d| d.variants.iter().position(|v| v.name == "Err"))
                         .unwrap_or(1);
+                    let mut dsp = String::new();
+                    self.append_defers(0, &mut dsp);
+                    let dsp = dsp.replace('\n', " ");
                     return (
                         format!(
-                            "__extension__ ({{ {oname} {tmp} = {x}; if ({tmp}.tag != {ok}) return (({rname}){{ .tag = {rerr}, .u = {tmp}.u }}); {tmp}.u.Ok.f0; }})"
+                            "__extension__ ({{ {oname} {tmp} = {x}; if ({tmp}.tag != {ok}) {{ {dsp} return (({rname}){{ .tag = {rerr}, .u = {tmp}.u }}); }} {tmp}.u.Ok.f0; }})"
                         ),
                         Some(elem),
                     );
@@ -7989,6 +7996,50 @@ b"""
     }
 
     #[test]
+    /// `?` 传播是函数出口之一，必须与 `return` 一样先跑已登记的 defer
+    #[test]
+    fn try_operator_runs_defer_before_propagating() {
+        let (c, d) = gen_c(
+            "fn inner(): Result<i32, str> { Result::Err(\"bad\") }\n\
+             fn f(): Result<i32, str> {\n\
+                 defer println(\"try-cleanup\")\n\
+                 let x = inner()?\n\
+                 Result::Ok(x)\n\
+             }\n\
+             fn main() { println(f().is_ok()) }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        // 只看 f 的函数体，别的函数里也有 `return ((Result`
+        // 注意要用定义（`lx_f(void) {`），前置声明会先匹配到
+        let at = c.find("lx_f(void) {").expect("应有 lx_f 定义");
+        let body = &c[at..];
+        let cleanup = body.find("\"try-cleanup\"").expect("应生成 try-cleanup");
+        let prop = body.find("return ((Result").expect("应生成 ? 的提前 return");
+        assert!(
+            cleanup < prop,
+            "? 传播前应先执行 defer（cleanup@{cleanup} vs return@{prop}）"
+        );
+    }
+
+    #[test]
+    fn try_operator_on_option_runs_defer() {
+        let (c, d) = gen_c(
+            "fn none(): Option<i32> { Option::None }\n\
+             fn g(): Option<i32> {\n\
+                 defer println(\"opt-cleanup\")\n\
+                 let x = none()?\n\
+                 Option::Some(x)\n\
+             }\n\
+             fn main() { println(g().is_none()) }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        let at = c.find("lx_g(void) {").expect("应有 lx_g 定义");
+        let body = &c[at..];
+        let cleanup = body.find("\"opt-cleanup\"").expect("应生成 opt-cleanup");
+        let prop = body.find("return ((Option").expect("应生成 ? 的提前 return");
+        assert!(cleanup < prop, "Option 的 ? 也应先跑 defer");
+    }
+
     fn defer_cleanup_is_emitted_on_return_and_break() {
         let (c, d) = gen_c(
             "fn log(x: str) { println(x) }\n\
