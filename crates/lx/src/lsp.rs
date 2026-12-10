@@ -2,13 +2,16 @@
 //!
 //! 能力：full-sync 文档管理、词法/语法/语义诊断实时推送、hover、
 //! 顶层符号（函数/结构体/枚举/变体/方法/常量）跳转与 documentSymbol。
+//! 诊断按模块展开后的全文计算并经 SourceMap 还原到各原文件，`mod NAME;`
+//! 不再误报语法错误，子模块错误也不混入父文件；符号表仍取单文件原文
+//! （span 是原文坐标，跳转/悬停依赖它）。
 //! definition/hover 支持 `mod NAME;` 声明的跨文件限定名（`a::b::c`）：
 //! 沿模块链用 module::Resolver 定位文件，inline mod 仍在本文件内解析。
 //! 手写 JSON 层保持 lx 零依赖；分发逻辑与 IO 分离以便单测。
 
 use crate::diagnostics::{Diag, Span};
 use crate::lexer::{lex, Tok, Token};
-use crate::module::{FsResolver, Resolver};
+use crate::module::{FsResolver, Resolver, expand_file};
 use crate::parser::parse_program;
 
 // ---------------------------------------------------------------------------
@@ -504,6 +507,30 @@ pub fn analyze(src: &str) -> Doc {
     }
 }
 
+/// 用模块展开后的全文重做诊断，再经 SourceMap 还原到各原文件的局部 span；
+/// 只返回属于 `path` 的诊断——子模块的诊断归子模块，不混进当前文件。
+///
+/// 展开失败（找不到模块/循环引用）时，`ModuleError` 的 span 本就是相对当前
+/// 文件原文的，直接转成一条诊断报在当前文件即可。
+fn expanded_diags(src: &str, path: &str, resolver: &dyn Resolver) -> Vec<Diag> {
+    let (expanded, sm) = match expand_file(src, path, resolver) {
+        Ok(v) => v,
+        Err(e) => return vec![Diag::new(e.code, e.msg, e.span)],
+    };
+    let mut all = Vec::new();
+    let toks = lex(&expanded, &mut all);
+    let prog = parse_program(&toks, &mut all);
+    all.extend(crate::sema::check(&prog));
+    let mut mine = Vec::new();
+    for d in all {
+        let (dpath, span) = sm.map_span(d.span);
+        if dpath == path {
+            mine.push(Diag::new(d.code, d.msg, span));
+        }
+    }
+    mine
+}
+
 struct Scan<'a> {
     src: &'a str,
     toks: &'a [Token],
@@ -897,7 +924,13 @@ impl Server {
     }
 
     fn refresh(&mut self, uri: &str, text: String, version: i64) -> Vec<(String, Json)> {
-        let doc = analyze(&text);
+        let mut doc = analyze(&text);
+        // 符号表/idents/paths 仍来自单文件分析（span 是原文坐标，跳转/悬停依赖它）。
+        // 诊断改用模块展开后的全文重算，`mod NAME;` 不再被误报为语法错误或未定义名字；
+        // 经 SourceMap 还原后只留当前文件的诊断，子模块错误归子模块文件。
+        if let Some(path) = uri_to_path(uri) {
+            doc.diags = expanded_diags(&text, &path, self.resolver.as_ref());
+        }
         let diags = publish_diagnostics(uri, version, &doc);
         self.docs.insert(uri.to_string(), doc);
         vec![("textDocument/publishDiagnostics".to_string(), diags)]
@@ -1520,6 +1553,77 @@ mod tests {
         assert!(!xs.is_empty(), "应有诊断");
         assert!(xs[0].get("code").and_then(|c| c.as_str()).unwrap_or("").starts_with("LX"));
         assert_eq!(xs[0].get("severity").and_then(|v| v.as_i64()), Some(1));
+    }
+
+    fn open_uri_src(srv: &mut Server, uri: &str, src: &str) -> Vec<(String, Json)> {
+        let params = Json::obj(vec![(
+            "textDocument",
+            Json::obj(vec![
+                ("uri", Json::str(uri)),
+                ("version", Json::num(1)),
+                ("text", Json::str(src.to_string())),
+            ]),
+        )]);
+        let req = Json::obj(vec![
+            ("jsonrpc", Json::str("2.0")),
+            ("method", Json::str("textDocument/didOpen")),
+            ("params", params),
+        ]);
+        srv.handle(&req).notify
+    }
+
+    fn diag_codes(notify: &[(String, Json)]) -> Vec<String> {
+        let params = &notify[0].1;
+        match params.get("diagnostics").expect("diagnostics") {
+            Json::Arr(xs) => xs
+                .iter()
+                .map(|d| d.get("code").and_then(|c| c.as_str()).unwrap_or("").to_string())
+                .collect(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn mod_decl_no_longer_reports_syntax_or_undefined_errors() {
+        // 单文件 analyze 会把 `mod geom;` 误报成 LX1002 并追加一串未定义名字；
+        // 走模块展开后这些误报应消失（main 自身代码无错）。
+        let mut srv = multi_file_server();
+        let main = "file:///proj/main.lx";
+        let src = files_main_text();
+        let codes = diag_codes(&open_uri_src(&mut srv, main, &src));
+        assert!(
+            codes.iter().all(|c| !c.starts_with("LX1002")),
+            "不应有语法误报：{codes:?}"
+        );
+        // 单文件分析作对照：确实会误报
+        let single = analyze(&src);
+        assert!(
+            single.diags.iter().any(|d| d.code.starts_with("LX1002")),
+            "单文件分析应能复现旧误报，作为对照"
+        );
+    }
+
+    #[test]
+    fn child_module_error_is_not_reported_on_parent_file() {
+        // 子模块里制造一个类型错误：诊断 span 归 geom.lx，不应算到 main 头上。
+        let main_src = "mod geom;\nfn main() { geom::f() }\n";
+        let geom_src = "fn f() { let x: i32 = \"bad\" }\n";
+        let mut files = std::collections::HashMap::new();
+        files.insert("/proj/main.lx".to_string(), main_src.to_string());
+        files.insert("/proj/geom.lx".to_string(), geom_src.to_string());
+        let file_map = files.clone();
+        let mut srv = Server::with_resolver(Box::new(MemResolver(files)));
+
+        let main_codes = diag_codes(&open_uri_src(&mut srv, "file:///proj/main.lx", main_src));
+        assert!(main_codes.is_empty(), "main 不应承载子模块错误：{main_codes:?}");
+
+        // 直接打开 geom.lx 则能看到自己的错误（用独立 server，避免上面的 doc 缓存干扰）
+        let mut srv2 = Server::with_resolver(Box::new(MemResolver(file_map)));
+        let geom_codes = diag_codes(&open_uri_src(&mut srv2, "file:///proj/geom.lx", geom_src));
+        assert!(
+            geom_codes.iter().any(|c| c.starts_with("LX")),
+            "geom.lx 应能看到自己的类型错误：{geom_codes:?}"
+        );
     }
 
     // ---- 跨文件跳转：内存文件系统 ----

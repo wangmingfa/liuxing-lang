@@ -93,6 +93,26 @@ impl SourceMap {
         best
     }
 
+    /// 把合并源码坐标下的 span 还原成 (所属原文件路径, 该文件内的局部 span)。
+    /// 与 [`SourceMap::render`] 同一套 lookup 语义；落在 `mod NAME {` 包裹行或
+    /// `// # 路径` 标记行上的 span 归到根文件。供 LSP 生成结构化诊断用。
+    pub fn map_span(&self, span: Span) -> (&str, Span) {
+        match self.lookup(span.start) {
+            Some(c) => {
+                let s = span.start.saturating_sub(c.exp_start) + c.local_start;
+                let e = span.end.saturating_sub(c.exp_start) + c.local_start;
+                let s = s.min(c.src.len());
+                let e = e.min(c.src.len()).max(s);
+                (&c.path, Span::new(s, e))
+            }
+            None => {
+                let s = span.start.min(self.root_src.len());
+                let e = span.end.min(self.root_src.len()).max(s);
+                (&self.root_path, Span::new(s, e))
+            }
+        }
+    }
+
     /// 把合并源码坐标下的诊断翻译回原文件并渲染。
     pub fn render(&self, d: &Diag) -> String {
         match self.lookup(d.span.start) {
