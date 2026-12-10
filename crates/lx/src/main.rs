@@ -20,11 +20,12 @@ lx — Liuxing 编译器（流星）
   lx <子命令> [参数...]
 
 子命令：
-  check <文件>... [--dump-ast] [--syntax-only]
+  check <文件>... [--dump-ast] [--syntax-only] [--verify-output]
         只做词法/语法/语义检查，不生成代码。
         文件可以是 .lx，也可以是 .md（抽取其中所有 ```lx 代码块逐块检查）
-        --dump-ast     额外打印 AST
-        --syntax-only  只跑词法+语法，跳过语义
+        --dump-ast       额外打印 AST
+        --syntax-only    只跑词法+语法，跳过语义
+        --verify-output  仅对 .md：把每块真正跑一遍，核对行尾的 `// 输出` 注释
   build <文件.lx> [-o <可执行>] [--emit-c [<输出.c>]]
         生成可执行文件，默认放在源文件同目录、与源文件同名（Windows 上补 .exe）
         -o <名字>          指定可执行文件名或路径
@@ -57,6 +58,7 @@ lx — Liuxing 编译器（流星）
 示例：
   lx check examples/shape.lx --dump-ast
   lx check docs/*.md                            # 检查教程里所有 lx 代码块
+  lx check docs/*.md --verify-output            # 再核对每行 `// 输出` 注释
   lx build examples/hello.lx                    # → examples/hello
   lx build examples/hello.lx --emit-c --c /tmp/hello.c
   lx run   examples/closures.lx
@@ -92,11 +94,13 @@ fn is_markdown(path: &str) -> bool {
 fn check(args: &[String]) -> u8 {
     let mut dump = false;
     let mut syntax_only = false;
+    let mut verify = false;
     let mut files: Vec<&String> = Vec::new();
     for a in args {
         match a.as_str() {
             "--dump-ast" | "--dump" => dump = true,
             "--syntax-only" => syntax_only = true,
+            "--verify-output" | "--verify" => verify = true,
             other if other.starts_with('-') => {
                 eprintln!("error: 未知选项 `{other}`");
                 return 2;
@@ -111,12 +115,12 @@ fn check(args: &[String]) -> u8 {
 
     let mut rc = 0u8;
     for path in files {
-        rc = rc.max(check_file(path, dump, syntax_only));
+        rc = rc.max(check_file(path, dump, syntax_only, verify));
     }
     rc
 }
 
-fn check_file(path: &str, dump: bool, syntax_only: bool) -> u8 {
+fn check_file(path: &str, dump: bool, syntax_only: bool, verify: bool) -> u8 {
     let src = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
@@ -126,7 +130,7 @@ fn check_file(path: &str, dump: bool, syntax_only: bool) -> u8 {
     };
 
     if is_markdown(path) {
-        return docmd::check_md(path, &src, syntax_only);
+        return docmd::check_md(path, &src, syntax_only, verify);
     }
 
     let mut diags = Vec::new();

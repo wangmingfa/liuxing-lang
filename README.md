@@ -64,6 +64,19 @@ lx run examples/hello.lx
 
 教程 `docs/` 里的示例是活的：`lx check docs/*.md` 把每个 lx 围栏块当成独立编译单元检查，`lx run docs/*.md` 把能运行的那部分真的跑一遍。诊断行号直接指向 `.md` 里的真实行，不是块内偏移。
 
+再带上 `--verify-output`，会把每块真的执行一遍，逐行核对行尾的 `// 输出` 注释。注释里写的就是实际结果，改了语言行为却忘了改注释时会直接报错。目前 18 章有 38 个块、86 行输出参与核对。
+
+注释写法：
+
+| 写法 | 含义 |
+| --- | --- |
+| `// 输出 3`、`// 输出 "hello"` | 该行恰好产生一行输出，字符串带引号 |
+| `// 依次输出 0 1 2` | 循环之类一次产生多行 |
+| `// 本分支不执行` | 该行不该有输出 |
+| `// 输出 25（dist 返回平方和）` | 中文括号是解释，比对的是括号前的 `25` |
+
+以下情况不参与核对，输出里会标“输出未校验”：注释含中文说明（如 `// 输出传入的标签`）、函数体里有 `println`（行数取决于调用次数）、用了不换行的 `print`、以及超出代码生成覆盖范围的块。
+
 围栏可以带标记：
 
 | 标记 | 含义 |
@@ -92,6 +105,7 @@ CI 里跑 `lx check docs/*.md` 即可挡住“改了语言行为、文档没跟�
 ./lx.sh build examples/hello.lx                  # → examples/hello
 ./lx.sh build examples/hello.lx --emit-c         # → examples/hello.c（只看 C）
 ./lx.sh run   examples/hello.lx          # → Hello, Liuxing / 3
+./lx.sh check docs/*.md --verify-output  # 检查教程并核对每行输出注释
 ```
 
 - 自动加载 `env.sh` 里的 Rust 工具链（交互式 zsh 已有的话不会重复设置）。
