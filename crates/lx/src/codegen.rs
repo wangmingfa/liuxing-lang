@@ -46,6 +46,10 @@ enum CTy {
     Tuple(Vec<CTy>),
 }
 
+/// C11：GC 作用域标记的清理条目。它借 defer 机制在每条出口上还原根栈，
+/// 但不算"用户写了 defer"，否则所有 return 都会被迫走临时值路径。
+const GC_POP: &str = "lx_gc_scope_pop()";
+
 /// typedef 输出项（按依赖排序）
 #[derive(Clone, Debug)]
 enum TdItem {
@@ -149,6 +153,8 @@ pub struct Codegen {
     out: String,
     lambdas: Vec<(String, String, String)>,
     closure_types: Vec<String>,
+    /// C11：根区间标记的编号，避免嵌套作用域变量名冲突
+    gc_id: usize,
     vec_order: Vec<CTy>,
     vecs: std::collections::HashSet<String>,
     slice_order: Vec<CTy>,
@@ -264,6 +270,7 @@ pub fn generate(prog: &Program) -> (String, Vec<Diag>) {
         out: String::new(),
         lambdas: Vec::new(),
         closure_types: Vec::new(),
+        gc_id: 0,
         vec_order: Vec::new(),
         vecs: std::collections::HashSet::new(),
         slice_order: Vec::new(),
@@ -995,6 +1002,232 @@ impl Codegen {
                  return s.data[i];\n\
              }\n\n",
         );
+        // C11：GC 运行时。只接管带指针的对象（闭包环境、捕获单元），
+        // 字符串/Vec/Map 的数据缓冲仍是普通 malloc，不参与引用扫描。
+        // 根集合是显式的栈槽区间（DESIGN §16.1：不做 C 栈保守扫描）；
+        // 未标记对象才释放，漏登记只会超额存活，不会提前释放。
+        self.out.push_str(
+            r#"
+#define LX_GC_ON __LX_GC_ON__
+#define LX_GC_THRESHOLD 4096
+
+typedef struct lx_gc_hdr {
+    struct lx_gc_hdr *next;
+    size_t size;
+    int marked;
+} lx_gc_hdr;
+#define LX_GC_PAYLOAD(o) ((void *)((unsigned char *)(o) + sizeof(lx_gc_hdr)))
+
+static lx_gc_hdr *lx_gc_all;
+static lx_gc_hdr **lx_gc_tab;
+static size_t lx_gc_tab_cap;
+static size_t lx_gc_live;
+static size_t lx_gc_since;
+static lx_gc_hdr **lx_gc_wl;
+static size_t lx_gc_wl_n;
+static size_t lx_gc_wl_cap;
+static void **lx_gc_rb;
+static size_t *lx_gc_rw;
+static size_t lx_gc_top;
+static size_t lx_gc_rcap;
+static void **lx_gc_keepbuf;
+static size_t lx_gc_keep_n;
+static size_t lx_gc_keep_cap;
+static int lx_gc_boot;
+
+/* 一个作用域一个标记：进出时成对使用，退出路径靠它 retiring 根 */
+typedef struct lx_gc_mark {
+    size_t keep;
+    size_t top;
+} lx_gc_mark;
+
+static void lx_gc_boot_once(void) {
+    if (lx_gc_boot) return;
+    lx_gc_boot = 1;
+    lx_gc_tab_cap = 1024;
+    lx_gc_tab = (lx_gc_hdr **)calloc(lx_gc_tab_cap, sizeof(lx_gc_hdr *));
+    lx_gc_rcap = 128;
+    lx_gc_rb = (void **)malloc(lx_gc_rcap * sizeof(void *));
+    lx_gc_rw = (size_t *)malloc(lx_gc_rcap * sizeof(size_t));
+    lx_gc_wl_cap = 128;
+    lx_gc_wl = (lx_gc_hdr **)malloc(lx_gc_wl_cap * sizeof(lx_gc_hdr *));
+    lx_gc_keep_cap = 64;
+    lx_gc_keepbuf = (void **)malloc(lx_gc_keep_cap * sizeof(void *));
+}
+
+static lx_gc_mark lx_gc_enter(void) {
+    lx_gc_mark m;
+    m.keep = lx_gc_keep_n;
+    m.top = lx_gc_top;
+    return m;
+}
+
+static void lx_gc_leave(lx_gc_mark m) {
+    if (m.keep < lx_gc_keep_n) lx_gc_keep_n = m.keep;
+    if (m.top < lx_gc_top) lx_gc_top = m.top;
+}
+
+/* 影子标记栈：进入作用域 push、离开 pop，不需要具名局部变量 */
+static lx_gc_mark *lx_gc_mstack;
+static size_t lx_gc_msp;
+static size_t lx_gc_mcap;
+
+static void lx_gc_scope_push(void) {
+    if (!LX_GC_ON) return;
+    lx_gc_boot_once();
+    if (lx_gc_msp == lx_gc_mcap) {
+        lx_gc_mcap = lx_gc_mcap * 2 + 16;
+        lx_gc_mstack = (lx_gc_mark *)realloc(lx_gc_mstack, lx_gc_mcap * sizeof(lx_gc_mark));
+    }
+    lx_gc_mstack[lx_gc_msp++] = lx_gc_enter();
+}
+
+static void lx_gc_scope_pop(void) {
+    if (!LX_GC_ON || lx_gc_msp == 0) return;
+    lx_gc_msp -= 1;
+    lx_gc_leave(lx_gc_mstack[lx_gc_msp]);
+}
+
+/* 按值保留：对象刚分配出来、还没落进任何已登记的栈槽时用它兜住。
+   缓冲本身在堆上，所以条目永不悬垂，最多是超额存活。 */
+static void lx_gc_keep(void *payload) {
+    if (!LX_GC_ON || !payload) return;
+    lx_gc_boot_once();
+    if (lx_gc_keep_n == lx_gc_keep_cap) {
+        lx_gc_keep_cap *= 2;
+        lx_gc_keepbuf = (void **)realloc(lx_gc_keepbuf, lx_gc_keep_cap * sizeof(void *));
+    }
+    lx_gc_keepbuf[lx_gc_keep_n++] = payload;
+}
+
+static size_t lx_gc_hash(const void *payload) {
+    size_t x = (size_t)payload;
+    x = (x >> 4) * (size_t)0x9e3779b97f4a7c15ULL;
+    return x ^ (x >> 29);
+}
+
+static lx_gc_hdr **lx_gc_slot(const void *payload) {
+    size_t mask = lx_gc_tab_cap - 1;
+    size_t i = lx_gc_hash(payload) & mask;
+    while (lx_gc_tab[i] && LX_GC_PAYLOAD(lx_gc_tab[i]) != payload)
+        i = (i + 1) & mask;
+    return &lx_gc_tab[i];
+}
+
+/* 重建索引：必须遍历存活链表，不能复用旧表——清扫后旧表里还留着
+   已释放对象的指针，照抄会把悬垂表项当成有效对象。 */
+static void lx_gc_rebuild(void) {
+    size_t n = 1024;
+    while (n / 2 < lx_gc_live * 2 + 8) n *= 2;
+    lx_gc_hdr **old = lx_gc_tab;
+    lx_gc_tab = (lx_gc_hdr **)calloc(n, sizeof(lx_gc_hdr *));
+    lx_gc_tab_cap = n;
+    size_t mask = n - 1;
+    for (lx_gc_hdr *h = lx_gc_all; h; h = h->next) {
+        size_t j = lx_gc_hash(LX_GC_PAYLOAD(h)) & mask;
+        while (lx_gc_tab[j]) j = (j + 1) & mask;
+        lx_gc_tab[j] = h;
+    }
+    free(old);
+}
+
+static void lx_gc_mark_word(void *w) {
+    if (!w) return;
+    lx_gc_hdr *h = *lx_gc_slot(w);
+    if (!h || h->marked) return;
+    h->marked = 1;
+    if (lx_gc_wl_n == lx_gc_wl_cap) {
+        lx_gc_wl_cap *= 2;
+        lx_gc_wl = (lx_gc_hdr **)realloc(lx_gc_wl, lx_gc_wl_cap * sizeof(lx_gc_hdr *));
+    }
+    lx_gc_wl[lx_gc_wl_n++] = h;
+}
+
+static void lx_gc_scan(const void *base, size_t words) {
+    const unsigned char *p = (const unsigned char *)base;
+    size_t w = sizeof(void *);
+    for (size_t i = 0; i + w <= words * w; i += w) {
+        void *v;
+        memcpy(&v, p + i, w);
+        lx_gc_mark_word(v);
+    }
+}
+
+static void lx_gc_mark_all(void) {
+    lx_gc_scan(lx_gc_keepbuf, lx_gc_keep_n);
+    for (size_t i = 0; i < lx_gc_top; i += 1)
+        lx_gc_scan(lx_gc_rb[i], lx_gc_rw[i]);
+    while (lx_gc_wl_n) {
+        lx_gc_hdr *h = lx_gc_wl[--lx_gc_wl_n];
+        lx_gc_scan(LX_GC_PAYLOAD(h), h->size / sizeof(void *));
+    }
+}
+
+void lx_gc_collect(void) {
+    if (!LX_GC_ON || lx_gc_live == 0) return;
+    lx_gc_boot_once();
+    lx_gc_since = 0;
+    for (lx_gc_hdr *h = lx_gc_all; h; h = h->next) h->marked = 0;
+    lx_gc_wl_n = 0;
+    lx_gc_mark_all();
+    lx_gc_hdr *keep = 0;
+    size_t alive = 0;
+    lx_gc_hdr *h = lx_gc_all;
+    while (h) {
+        lx_gc_hdr *nxt = h->next;
+        if (h->marked) { h->next = keep; keep = h; alive += 1; } else { free(h); }
+        h = nxt;
+    }
+    lx_gc_all = keep;
+    lx_gc_live = alive;
+    lx_gc_rebuild();
+}
+
+static size_t lx_gc_live_count(void) { return lx_gc_live; }
+
+static size_t lx_gc_push(void *base, size_t words) {
+    size_t top = lx_gc_top;
+    if (!LX_GC_ON || words == 0) return top;
+    lx_gc_boot_once();
+    if (lx_gc_top == lx_gc_rcap) {
+        lx_gc_rcap *= 2;
+        lx_gc_rb = (void **)realloc(lx_gc_rb, lx_gc_rcap * sizeof(void *));
+        lx_gc_rw = (size_t *)realloc(lx_gc_rw, lx_gc_rcap * sizeof(size_t));
+    }
+    lx_gc_rb[lx_gc_top] = base;
+    lx_gc_rw[lx_gc_top] = words;
+    lx_gc_top += 1;
+    return lx_gc_top;
+}
+
+static void lx_gc_pop_to(size_t top) {
+    if (top < lx_gc_top) lx_gc_top = top;
+}
+
+static void *lx_gc_alloc(size_t size) {
+    lx_gc_boot_once();
+    if (size < 16) size = 16;
+    /* 回收必须在把新对象挂上链表之前发生：此刻调用方还没登记它的根
+       （DESIGN §15.3），若先挂再回收，新对象会被自己的触发回收抹掉。 */
+    if (LX_GC_ON && lx_gc_since >= (size_t)LX_GC_THRESHOLD) lx_gc_collect();
+    lx_gc_hdr *h = (lx_gc_hdr *)malloc(sizeof(lx_gc_hdr) + size);
+    h->size = size;
+    h->marked = 0;
+    h->next = lx_gc_all;
+    lx_gc_all = h;
+    void *p = LX_GC_PAYLOAD(h);
+    memset(p, 0, size);
+    if (!LX_GC_ON) return p;
+    size_t need = (lx_gc_live + 1) * 10;
+    if (need > lx_gc_tab_cap * 7) lx_gc_rebuild();
+    *lx_gc_slot(p) = h;
+    lx_gc_live += 1;
+    lx_gc_since += 1;
+    return p;
+}
+
+"#,
+        );
         // B7：字符串方法运行期。trim 系列返回原缓冲的视图（不额外分配），
         // to_upper/lower/repeat/replace 复制出新缓冲；index_of/count/starts_with/
         // ends_with/contains 只读不分配。大小写仅处理 ASCII 字节，其余原样透传。
@@ -1304,6 +1537,11 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
         } else {
             self.out.push_str("int main(void) { return 0; }\n");
         }
+
+        // 类型实例化完成后才能判断"托管指针是否会藏进 GC 扫不到的缓冲区"，
+        // 命中就整体停用 GC（退回普通 malloc + 不回收的既有语义）。
+        let flag = if self.gc_blocked() { "0" } else { "1" };
+        self.out = self.out.replace("__LX_GC_ON__", flag);
     }
 
     /// struct / 元组 typedef 的依赖顺序：被引用的类型先定义
@@ -2229,6 +2467,102 @@ static void __N___clear(__N__ *m) {
     }
 
     /// 闭包环境里保存指向捕获存储的指针；数组需要保持数组指针类型
+    /// 块进入时取一次根栈标记，并把它作为该作用域**最先**登记的清理动作，
+    /// 于是既有的 defer 机制会在块尾 / return / break / continue / `?` 每条
+    /// 出口上还原根栈——漏还原只会超额存活，不会悬垂、不会提前释放。
+    fn gc_scope(&mut self, s: &mut String) {
+        self.gc_id += 1;
+        let _ = writeln!(s, "{}lx_gc_scope_push();", self.indent());
+        if let Some(top) = self.defers.last_mut() {
+            top.push(GC_POP.to_string());
+        }
+    }
+
+    /// 同上，但还原动作由调用方显式安排（`__extension__ ({ ... })` 的取值
+    /// 规则是"最后一个表达式语句"，把 pop 留到块尾会把块值变成 void）。
+    fn gc_scope_anon(&mut self, s: &mut String) {
+        self.gc_id += 1;
+        let _ = writeln!(s, "{}lx_gc_scope_push();", self.indent());
+    }
+
+    fn gc_scope_close(&mut self, s: &mut String) {
+        let _ = writeln!(s, "{}{GC_POP};", self.indent());
+    }
+
+    /// 把一段栈槽登记成根：这个局部/形参的槽位里可能出现托管指针
+    fn gc_root(&mut self, s: &mut String, t: &CTy, slot: &str) {
+        if !self.may_hold_ptr(t) {
+            return;
+        }
+        let _ = writeln!(
+            s,
+            "{}lx_gc_push(&{slot}, sizeof({slot}) / sizeof(void *));",
+            self.indent()
+        );
+    }
+
+    /// C11：该类型的值里是否可能出现托管指针（闭包环境 / 捕获单元地址）。
+    /// 栈上这类槽位要登记成根；若它会藏进未追踪的堆缓冲，则整体停用 GC。
+    fn holds_ptr(&self, t: &CTy, seen: &mut Vec<String>) -> bool {
+        match t {
+            CTy::Closure { params, ret } => {
+                params.iter().any(|p| self.holds_ptr(p, seen)) || self.holds_ptr(ret, seen)
+                    || true
+            }
+            CTy::Ref(inner, _) | CTy::Slice(inner) | CTy::Vec(inner) | CTy::Array(inner, _) => {
+                self.holds_ptr(inner, seen)
+            }
+            CTy::Map(k, v) => self.holds_ptr(k, seen) || self.holds_ptr(v, seen),
+            CTy::Tuple(ts) => ts.iter().any(|x| self.holds_ptr(x, seen)),
+            CTy::Named(n) => {
+                if seen.iter().any(|x| x == n) {
+                    return false;
+                }
+                seen.push(n.clone());
+                if let Some(fs) = self.structs.get(n) {
+                    if fs.iter().any(|(_, t)| self.holds_ptr(t, seen)) {
+                        return true;
+                    }
+                }
+                if let Some(def) = self.enums.get(n) {
+                    for v in &def.variants {
+                        if v.tuple.iter().any(|t| self.holds_ptr(t, seen)) {
+                            return true;
+                        }
+                        if v.named.iter().any(|(_, t)| self.holds_ptr(t, seen)) {
+                            return true;
+                        }
+                    }
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    fn may_hold_ptr(&self, t: &CTy) -> bool {
+        self.holds_ptr(t, &mut Vec::new())
+    }
+
+    /// 托管指针若被写进 GC 扫不到的缓冲区（Vec/Map/切片的数据区），
+    /// 回收就会提前释放仍被引用的对象。检测到这种实例化时整体停用 GC，
+    /// 退回普通 malloc + 不回收的既有语义（安全，但与现状一样不省内存）。
+    fn gc_blocked(&self) -> bool {
+        if self.vec_order.iter().any(|t| self.may_hold_ptr(t)) {
+            return true;
+        }
+        if self
+            .slice_order
+            .iter()
+            .any(|t| self.may_hold_ptr(t))
+        {
+            return true;
+        }
+        self.map_order
+            .iter()
+            .any(|(k, v)| self.may_hold_ptr(k) || self.may_hold_ptr(v))
+    }
+
     fn capture_field_decl(&self, t: &CTy, name: &str) -> String {
         match t {
             CTy::Array(elem, Some(n)) => format!("{} (*{})[{}];", elem.c(), name, n),
@@ -2238,7 +2572,7 @@ static void __N___clear(__N__ *m) {
 
     fn alloc_cell(&mut self, s: &mut String, t: &CTy, cell: &str, init: &str) {
         let decl = self.cell_decl(t, cell);
-        let _ = writeln!(s, "    {} = malloc(sizeof(*{}));", decl, cell);
+        let _ = writeln!(s, "    {} = lx_gc_alloc(sizeof(*{}));", decl, cell);
         match t {
             CTy::Array(..) => {
                 let _ = writeln!(s, "    memcpy(*{}, {}, sizeof(*{}));", cell, init, cell);
@@ -2247,6 +2581,8 @@ static void __N___clear(__N__ *m) {
                 let _ = writeln!(s, "    *{} = {};", cell, init);
             }
         }
+        // 捕获单元是托管对象，落进环境之前先按值兜住
+        let _ = writeln!(s, "    lx_gc_keep({cell});");
     }
 
     /// 若变量被内层闭包捕获，就在当前位置分配堆单元并登记映射；
@@ -2265,7 +2601,7 @@ static void __N___clear(__N__ *m) {
         self.cell_id += 1;
         let cell = format!("_cell_{}_{}", name, self.cell_id);
         let decl = self.cell_decl(t, &cell);
-        let _ = writeln!(out, "{indent}{decl} = malloc(sizeof(*{cell}));");
+        let _ = writeln!(out, "{indent}{decl} = lx_gc_alloc(sizeof(*{cell}));");
         match t {
             CTy::Array(..) => {
                 let _ = writeln!(out, "{indent}memcpy(*{cell}, {init}, sizeof(*{cell}));");
@@ -2274,6 +2610,7 @@ static void __N___clear(__N__ *m) {
                 let _ = writeln!(out, "{indent}*{cell} = {init};");
             }
         }
+        let _ = writeln!(out, "{indent}lx_gc_keep({cell});");
         self.var_expr.insert(name.to_string(), format!("(*{cell})"));
         self.var_cell.insert(name.to_string(), cell);
         true
@@ -2316,6 +2653,8 @@ static void __N___clear(__N__ *m) {
                 let _ = writeln!(s, "    {} v_{} = {};", t.c(), name, arg);
             }
         }
+        let slot = format!("v_{name}");
+        self.gc_root(s, t, &slot);
     }
 
     fn indent(&self) -> String {
@@ -2340,13 +2679,35 @@ static void __N___clear(__N__ *m) {
     }
 
     /// 生成带 defer 清理的 `return`
+    /// 提前离开函数时逐层还原 GC 作用域标记（快速路径不走 defer 队列）
+    fn gc_pops_for_return(&self, out: &mut String) {
+        for _ in 0..self.gc_pending() {
+            let _ = writeln!(out, "{}{GC_POP};", self.indent());
+        }
+    }
+
+    fn gc_pending(&self) -> usize {
+        self.defers
+            .iter()
+            .flatten()
+            .filter(|e| e.as_str() == GC_POP)
+            .count()
+    }
+
     fn gen_return(&mut self, e: Option<&Expr>, out: &mut String) {
-        let has_defers = self.defers.iter().any(|s| !s.is_empty());
+        let has_defers = self
+            .defers
+            .iter()
+            .any(|s| s.iter().any(|e| e.as_str() != GC_POP));
         if !has_defers {
+            let gc = self.gc_pending();
             match e {
                 Some(e) if self.fn_ret != CTy::Unit => {
                     let r = self.fn_ret.clone();
                     let (v, vt) = self.expr_expect(e, Some(r.clone()));
+                    if gc > 0 {
+                        self.gc_pops_for_return(out);
+                    }
                     let _ = writeln!(out, "{}return {};", self.indent(), coerce(&vt, &r, v));
                 }
                 Some(e) => {
@@ -2354,6 +2715,9 @@ static void __N___clear(__N__ *m) {
                     let _ = writeln!(out, "{}{};", self.indent(), v);
                 }
                 None => {
+                    if gc > 0 {
+                        self.gc_pops_for_return(out);
+                    }
                     let _ = writeln!(out, "{}return;", self.indent());
                 }
             }
@@ -2405,6 +2769,7 @@ static void __N___clear(__N__ *m) {
     fn gen_block(&mut self, b: &Block) -> String {
         self.defers.push(Vec::new());
         let mut s = String::new();
+        self.gc_scope(&mut s);
         let n = b.stmts.len();
         for (i, st) in b.stmts.iter().enumerate() {
             if i + 1 == n && self.ret != CTy::Unit {
@@ -2435,6 +2800,8 @@ static void __N___clear(__N__ *m) {
         self.block_id += 1;
         let ret = expected.clone();
         let mut code = String::from("__extension__ ({\n");
+        self.gc_scope_anon(&mut code);
+        let mut gc_closed = false;
         if let Some(w) = &ret {
             let _ = writeln!(code, "    {} {};", w.c(), var);
         }
@@ -2444,6 +2811,8 @@ static void __N___clear(__N__ *m) {
         for (i, st) in b.stmts.iter().enumerate() {
             if i + 1 == n {
                 if let StmtKind::Expr { expr, semi: false } = &st.kind {
+                    self.gc_scope_close(&mut code);
+                    gc_closed = true;
                     let (x, t) = self.expr_expect(expr, ret.clone());
                     if let Some(w) = &ret {
                         let _ = writeln!(code, "{} = {};", var, coerce(&t, w, x));
@@ -2457,6 +2826,9 @@ static void __N___clear(__N__ *m) {
                 }
             }
             code.push_str(&self.gen_stmt(st));
+        }
+        if !gc_closed {
+            self.gc_scope_close(&mut code);
         }
         self.finish_defer_scope(&mut code);
         self.depth -= 1;
@@ -2495,6 +2867,7 @@ static void __N___clear(__N__ *m) {
                         );
                     }
                     s.push_str(&binds);
+                    self.gc_root(&mut s, &t, &tmp);
                     return s;
                 }
                 let Pat::Binding(name) = pat else {
@@ -2506,7 +2879,8 @@ static void __N___clear(__N__ *m) {
                     self.cell_id += 1;
                     let cell = format!("_cell_{}_{}", name, self.cell_id);
                     let decl = self.cell_decl(&t, &cell);
-                    let _ = writeln!(s, "{}{} = malloc(sizeof(*{}));", self.indent(), decl, cell);
+                    let _ = writeln!(s, "{}{} = lx_gc_alloc(sizeof(*{}));", self.indent(), decl, cell);
+                    let _ = writeln!(s, "{}lx_gc_keep({});", self.indent(), cell);
                     match &t {
                         CTy::Array(..) => {
                             let _ = writeln!(
@@ -2545,6 +2919,7 @@ static void __N___clear(__N__ *m) {
                         let _ = writeln!(s, "{}{} v_{} = {};", self.indent(), t.c(), name, e);
                     }
                 }
+                self.gc_root(&mut s, &t, &format!("v_{name}"));
             }
             StmtKind::Assign { place, op, value } => {
                 let (l, _) = self.expr(place);
@@ -3098,7 +3473,7 @@ static void __N___clear(__N__ *m) {
                 let _ = writeln!(assigns, "        e->{n} = {cell};");
             }
             format!(
-                "__extension__ ({{ {env_name} *e = ({env_name}*)malloc(sizeof({env_name}));\n{assigns}        (lx_closure){{ .fn = (void*)&{name}, .env = e }}; }})"
+                "__extension__ ({{ {env_name} *e = ({env_name}*)lx_gc_alloc(sizeof({env_name}));\n        lx_gc_keep(e);\n{assigns}        (lx_closure){{ .fn = (void*)&{name}, .env = e }}; }})"
             )
         };
         (
@@ -7088,7 +7463,7 @@ mod tests {
         );
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(c.contains("typedef struct lx_env_1"));
-        assert!(c.contains("malloc(sizeof(lx_env_1))"));
+        assert!(c.contains("lx_gc_alloc(sizeof(lx_env_1))"));
         assert!(c.contains(".fn = (void*)&lx_lambda_1"));
         assert!(c.contains("v_c.fn"));
     }
@@ -7997,6 +8372,113 @@ b"""
 
     #[test]
     /// `?` 传播是函数出口之一，必须与 `return` 一样先跑已登记的 defer
+    /// C11：闭包环境与捕获单元走托管分配，分配后立刻按值兜住根
+    #[test]
+    fn closure_env_and_cells_are_gc_managed() {
+        let (c, d) = gen_c(
+            "fn mk(k: i32): fn(i32): i32 {\n\
+                 let base = k\n\
+                 (x: i32) => x + base\n\
+             }\n\
+             fn main() { let f = mk(1); println(f(2)) }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("lx_gc_alloc(sizeof(lx_env_"),
+            "闭包环境应走托管分配：{c}"
+        );
+        assert!(c.contains("lx_gc_keep(e)"), "环境分配后应立即兜根");
+        assert!(
+            c.contains("lx_gc_alloc(sizeof(*_cell_"),
+            "捕获单元应走托管分配"
+        );
+        assert!(c.contains("lx_gc_keep(_cell_"), "捕获单元应登记为根");
+    }
+
+    /// C11：可能持有托管指针的栈槽要登记成根，作用域进出成对还原
+    #[test]
+    fn closure_slots_and_scopes_are_registered_as_roots() {
+        let (c, d) = gen_c(
+            "fn mk(k: i32): fn(i32): i32 {\n\
+                 (x: i32) => x + k\n\
+             }\n\
+             fn main() { let f = mk(1); println(f(2)) }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("lx_gc_scope_push();"), "块进入应取根栈标记");
+        assert!(c.contains("lx_gc_scope_pop();"), "块退出应还原根栈");
+        assert!(
+            c.contains("lx_gc_push(&v_f, sizeof(v_f) / sizeof(void *));"),
+            "闭包局部变量应登记为根区间"
+        );
+        // 纯标量局部不参与扫描（DESIGN §14.1）
+        let (plain, _) = gen_c("fn main() { let n = 1\n println(n) }");
+        assert!(
+            !plain.contains("lx_gc_push(&v_n"),
+            "整数局部不该登记根"
+        );
+    }
+
+    /// C11：`?` 传播的出口也要还原根栈，否则根栈会越过已死的栈帧
+    #[test]
+    fn try_propagation_restores_gc_scope() {
+        let (c, d) = gen_c(
+            "fn maybe(): Option<i32> { Option::None }\n\
+             fn f(): Option<i32> {\n\
+                 let g = mk()\n\
+                 let v = maybe()?\n\
+                 Option::Some(v)\n\
+             }\n\
+             fn mk(): fn(i32): i32 { (x: i32) => x }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        let at = c.find("lx_f(void) {").expect("应有 lx_f 定义");
+        let body = &c[at..];
+        let pop = body
+            .find("lx_gc_scope_pop();")
+            .expect("函数体应有根栈还原");
+        let prop = body
+            .find("return ((Option")
+            .expect("应有 ? 的提前 return");
+        assert!(
+            body[..prop].contains("lx_gc_scope_pop()"),
+            "? 传播前应先还原根栈：{body}"
+        );
+        let _ = (pop, at);
+    }
+
+    /// C11：托管指针可能藏进 GC 扫不到的缓冲区时，整体停用回收
+    #[test]
+    fn gc_disabled_when_closures_escape_into_containers() {
+        let (c, d) = gen_c(
+            "fn mk(k: i32): fn(i32): i32 {\n\
+                 (x: i32) => x + k\n\
+             }\n\
+             fn main() {\n\
+                 let mut v: Vec<fn(i32): i32> = Vec::new();\n\
+                 v.push(mk(1))\n\
+                 println(v.len())\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("#define LX_GC_ON 0"),
+            "Vec<闭包> 应停用 GC：{}",
+            c.lines().find(|l| l.contains("LX_GC_ON")).unwrap_or("")
+        );
+        let (plain, d2) = gen_c(
+            "fn mk(k: i32): fn(i32): i32 {\n\
+                 (x: i32) => x + k\n\
+             }\n\
+             fn main() { let f = mk(1); println(f(2)) }",
+        );
+        assert!(d2.is_empty(), "实际：{d2:?}");
+        assert!(
+            plain.contains("#define LX_GC_ON 1"),
+            "普通闭包程序应启用 GC"
+        );
+    }
+
     #[test]
     fn try_operator_runs_defer_before_propagating() {
         let (c, d) = gen_c(

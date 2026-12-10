@@ -1,0 +1,56 @@
+// C11：闭包环境进入 GC。下面这个循环每轮都新建一个捕获环境，
+// 旧环境在离开循环体的词法作用域后就不再被任何根引用，可以被回收。
+fn adder(base: i32): fn(i32): i32 {
+    (x: i32) => x + base
+}
+
+// 计数器捕获可变状态：环境里存的是堆单元，多次调用共享同一份状态
+fn counter(start: i32): fn mut(): i32 {
+    let mut n = start
+    () => {
+        n += 1
+        n
+    }
+}
+
+// 返回闭包的闭包：内层环境引用外层环境，回收要顺着这条链走
+fn outer(k: i32): fn(i32): fn(i32): i32 {
+    (a: i32) => {
+        let base = a + k
+        (b: i32) => base + b
+    }
+}
+
+fn main() {
+    // 压力循环：足够多的分配会触发若干次回收
+    let mut total = 0
+    let mut i = 0
+    while i < 5000 {
+        let f = adder(i)
+        total += f(1)
+        i += 1
+    }
+    println(total)
+
+    let mut c = counter(0)
+    println(c())
+    println(c())
+
+    let g = outer(100)
+    let h = g(1)
+    println(h(2))
+
+    // `?` 提前返回同样会还原根栈
+    let mut keep = 0
+    let mut j = 0
+    while true {
+        let mut p = counter(j)
+        j += 1
+        if j > 3 {
+            break
+        }
+        keep += p()
+    }
+    println(keep)
+    println(j)
+}
