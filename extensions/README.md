@@ -20,6 +20,31 @@
 
 LSP 是仓库内的轻量 Python 服务：`zed-lx/lsp/lx-lsp.py`。扩展启动它时以当前工作区根目录拼接路径，因此请把 `liuxing-lang` 仓库根目录作为 Zed 工作区打开。
 
+## 修改后要不要重新构建
+
+| 改了什么 | 要做什么 |
+| --- | --- |
+| `languages/lx/*.scm`、`config.toml` | 不用构建，Zed 运行时读查询文件，重开窗口或 `zed: reload extensions` 即可 |
+| `lsp/lx-lsp.py` | 不用构建，重启语言服务器（改完保存后 Zed 一般会自动重启） |
+| `zed-lx/src/lib.rs` | `cargo build --release --target wasm32-wasip2`，再复制 `extension.wasm` 到已安装目录 |
+| `tree-sitter-lx/grammar.js` | 跑 `tree-sitter-lx/build-wasm.sh` 重新生成 `lx.wasm` |
+
+`lx.wasm` 已经提交在仓库里，所以只改高亮、缩进、LSP 的话本机不需要任何 wasm 工具链。
+
+## 重新生成 grammar 的 wasm
+
+```bash
+extensions/tree-sitter-lx/build-wasm.sh
+```
+
+脚本用数据盘上的工具链（不占系统盘）：
+
+- `/Volumes/Data/Binaries/wasi-sdk`：wasi-sdk 34 的 clang，负责把 `parser.c` 编成 wasm
+- `/Volumes/Data/Binaries/tree-sitter-cli/tree-sitter`：tree-sitter 0.27 的 CLI
+- `~/.cache/tree-sitter/binaryen`：软链到 `/Volumes/Data/Binaries/binaryen`，tree-sitter 用它优化 wasm
+
+换机器时，装好 tree-sitter CLI 和 wasi-sdk，用 `LX_BINARIES=<目录> TREE_SITTER_CLI=<路径> build-wasm.sh` 覆盖默认位置即可。注意 tree-sitter 认的环境变量是 `TREE_SITTER_WASI_SDK_PATH`，只设 `WASI_SDK_PATH` 它会自己去联网下载 clang。
+
 ## 测试 LSP
 
 ```bash
