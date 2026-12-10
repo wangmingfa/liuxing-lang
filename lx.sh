@@ -5,7 +5,7 @@
 #   ./lx.sh check examples/shape.lx
 #   ./lx.sh build examples/hello.lx --c /tmp/hello.c
 #   ./lx.sh run   examples/hello.lx
-#   ./lx.sh fmt   examples/hello.lx        # 尚未实现，见下方说明
+#   ./lx.sh fmt   examples/hello.lx        # 就地格式化；--check 只检查
 #
 # 脚本会：定位仓库 → 准备 Rust 工具链 → 必要时重新构建 → 原样转发参数 → 透传退出码。
 # 可以从任意目录调用，路径按仓库位置解析：/path/to/lx.sh run foo.lx
@@ -93,9 +93,8 @@ case "${1:-}" in
         usage
         exit 0
         ;;
-    fmt|test|doc|new|init)
-        printf 'lx.sh: 子命令 `%s` 尚未实现（当前只支持 check / build / run）。\n' "$1" >&2
-        printf '       格式化器要等 M4 之后再做；现在可以用 `lx.sh check <文件>` 看诊断。\n' >&2
+    test|doc|new|init)
+        printf 'lx.sh: 子命令 `%s` 尚未实现（当前支持 check / build / run / fmt / lsp）。\n' "$1" >&2
         exit 2
         ;;
 esac

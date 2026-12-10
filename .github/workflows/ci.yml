@@ -115,5 +115,11 @@ jobs:
         continue-on-error: true
         run: cargo clippy --locked --workspace --all-targets
 
+      - name: lx fmt 检查（示例源码）
+        continue-on-error: true
+        run: |
+          cargo build --locked -p lx
+          ./target/debug/lx fmt --check examples/*.lx && echo "示例源码格式规范"
+
       - name: 提示
         run: echo "::notice::fmt / clippy 当前只报告、不阻断；清理完存量告警后再转为门禁。"

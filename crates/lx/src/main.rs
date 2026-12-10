@@ -7,6 +7,7 @@ mod ast;
 mod codegen;
 mod diagnostics;
 mod docmd;
+mod fmt;
 mod lexer;
 mod lsp;
 mod module;
@@ -36,12 +37,16 @@ lx — Liuxing 编译器（流星）
   run   <文件>...
         生成 C99 → 调用 cc 编译到临时目录 → 运行 → 清理，透传程序退出码
         .md 文件只运行含顶层 fn main 的代码块，其余跳过
+  fmt   <文件.lx>... [--check] [--stdout]
+        重排缩进与行内空格，不改变换行结构；字面量与跨行注释原样保留
+        --check          只检查，不写文件；有差异时退出码为 1
+        --stdout         结果写到标准输出，不落盘（只接受单个文件）
+        就地格式化（默认）会覆盖源文件；源码有词法错误时跳过该文件并回到退出码 1
 
   --help, -h      显示本帮助
   --version, -V   显示版本
 
 尚未实现（会以退出码 2 结束）：
-  fmt   源码格式化
   test  运行测试
   doc   生成文档
   new   新建项目
@@ -70,6 +75,8 @@ lx — Liuxing 编译器（流星）
   lx run   examples/closures.lx
   lx run   examples/multi_file/main.lx     # 跨文件模块：只跑入口
   lx run   docs/03.variables.md                 # 只跑含 fn main 的块
+  lx fmt   examples/*.lx                        # 就地格式化
+  lx fmt   examples/hello.lx --check            # 只检查是否需要格式化
   lx lsp                                    # 语言服务器（stdio，供 Zed 等编辑器接入）
 ";
 
@@ -87,6 +94,7 @@ fn main() -> ExitCode {
         Some("check") => ExitCode::from(check(&args[1..])),
         Some("build") => ExitCode::from(build(&args[1..], false)),
         Some("run") => ExitCode::from(run_cmd(&args[1..])),
+        Some("fmt") => ExitCode::from(fmt_cmd(&args[1..])),
         Some("lsp") => ExitCode::from(lsp::serve()),
         Some(other) => {
             eprintln!("error: 未知命令 `{other}`\n\n{USAGE}");
@@ -125,6 +133,69 @@ fn check(args: &[String]) -> u8 {
     let mut rc = 0u8;
     for path in files {
         rc = rc.max(check_file(path, dump, syntax_only, verify));
+    }
+    rc
+}
+
+fn fmt_cmd(args: &[String]) -> u8 {
+    let mut check_only = false;
+    let mut to_stdout = false;
+    let mut files: Vec<&String> = Vec::new();
+    for a in args {
+        match a.as_str() {
+            "--check" => check_only = true,
+            "--stdout" | "-" => to_stdout = true,
+            other if other.starts_with('-') => {
+                eprintln!("error: 未知选项 `{other}`");
+                return 2;
+            }
+            _ => files.push(a),
+        }
+    }
+    if files.is_empty() {
+        eprintln!("error: `fmt` 需要一个源文件路径");
+        return 2;
+    }
+    if to_stdout && (check_only || files.len() != 1) {
+        eprintln!("error: `--stdout` 只接受单个文件，且不能与 `--check` 同用");
+        return 2;
+    }
+
+    let mut rc = 0u8;
+    for path in files {
+        if is_markdown(path) {
+            eprintln!("error: `fmt` 暂不支持 Markdown（{path}）；其中的 ```lx 代码块请先用 `lx check` 校验");
+            rc = rc.max(2);
+            continue;
+        }
+        let raw = match std::fs::read_to_string(path) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("error: 无法读取 `{path}`：{e}");
+                rc = rc.max(2);
+                continue;
+            }
+        };
+        // 词法错误时不做重排：span 不可信，硬改会毁掉源码。
+        let Some(out) = fmt::format(&raw) else {
+            eprintln!("error: `{path}` 有词法错误，未格式化（先跑 `lx check {path}`）");
+            rc = rc.max(1);
+            continue;
+        };
+        if out == raw {
+            continue;
+        }
+        if check_only {
+            println!("需要格式化: {path}");
+            rc = rc.max(1);
+        } else if to_stdout {
+            print!("{out}");
+        } else if let Err(e) = std::fs::write(path, &out) {
+            eprintln!("error: 无法写入 `{path}`：{e}");
+            rc = rc.max(2);
+        } else {
+            println!("已格式化: {path}");
+        }
     }
     rc
 }
