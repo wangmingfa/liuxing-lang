@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # 必过门禁：编译器、文档示例、tree-sitter 语料。
+  test:
+    name: 测试 (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15-intel, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 缓存 cargo 产物
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: 构建
+        run: cargo build --locked --workspace
+
+      - name: 单元测试
+        run: cargo test --locked --workspace
+
+      - name: 文档代码块校验
+        # lx.sh 会按需构建；--verify-output 真的执行并核对 `// 输出` 注释。
+        run: ./lx.sh check docs/*.md --verify-output
+
+      - name: 示例冒烟（覆盖 run → cc → 执行）
+        run: |
+          ./lx.sh run examples/hello.lx
+          ./lx.sh run examples/iter_lazy.lx
+
+  grammar:
+    name: Tree-sitter 语料
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: 安装 tree-sitter CLI
+        run: npm install --global tree-sitter-cli@0.27.2
+
+      - name: 运行语料测试
+        working-directory: extensions/tree-sitter-lx
+        run: tree-sitter test
+
+  # 仅报告，不阻断合并。fmt / clippy 存量问题清理完成后再改为门禁。
+  quality:
+    name: 代码质量（仅报告）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Rust stable（含 rustfmt / clippy）
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: rustfmt 检查
+        continue-on-error: true
+        run: cargo fmt --all --check
+
+      - name: clippy 检查
+        continue-on-error: true
+        run: cargo clippy --locked --workspace --all-targets
+
+      - name: 提示
+        run: echo "::notice::fmt / clippy 当前只报告、不阻断；清理完存量告警后再转为门禁。"

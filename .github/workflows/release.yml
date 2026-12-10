@@ -1,0 +1,117 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '发布版本号（不带 v 前缀，例如 0.1.0），须与 crates/lx/Cargo.toml 一致'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  # 先校验版本，避免 tag 与 Cargo.toml 漂移；同时给下游一个统一版本号。
+  prepare:
+    name: 校验版本
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 读取并校验版本号
+        id: version
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            version="${{ inputs.version }}"
+          else
+            version="${GITHUB_REF_NAME#v}"
+          fi
+          crate_version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' crates/lx/Cargo.toml | head -1)
+          echo "tag 版本: $version"
+          echo "Cargo.toml 版本: $crate_version"
+          if [ "$version" != "$crate_version" ]; then
+            echo "::error::版本号不一致：tag/输入为 $version，crates/lx/Cargo.toml 为 $crate_version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: 构建 (${{ matrix.target }})
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x86_64
+          - os: macos-15-intel
+            target: macos-x86_64
+          - os: macos-latest
+            target: macos-aarch64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 构建 release
+        run: cargo build --locked --release -p lx
+
+      - name: 打包
+        shell: bash
+        run: |
+          version="${{ needs.prepare.outputs.version }}"
+          target="${{ matrix.target }}"
+          pkg="lx-${version}-${target}"
+          mkdir -p "dist/$pkg"
+          cp target/release/lx "dist/$pkg/"
+          cp README.md LICENSE "dist/$pkg/"
+          tar -czf "${pkg}.tar.gz" -C dist "$pkg"
+          echo "期待的校验和："
+          if command -v shasum >/dev/null 2>&1; then
+            shasum -a 256 "${pkg}.tar.gz"
+          else
+            sha256sum "${pkg}.tar.gz"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: lx-*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: 创建 GitHub Release
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+
+      - name: 汇总产物
+        run: |
+          mkdir -p artifacts
+          find dist -name '*.tar.gz' -exec cp {} artifacts/ \;
+          ls -lh artifacts/
+
+      - name: 创建 Release 并上传
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          gh release create "$TAG" artifacts/*.tar.gz \
+            --title "Liuxing $VERSION" \
+            --generate-notes
