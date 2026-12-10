@@ -4,7 +4,6 @@
 //! 顶层符号（函数/结构体/枚举/变体/方法/常量）跳转与 documentSymbol。
 //! 手写 JSON 层保持 lx 零依赖；分发逻辑与 IO 分离以便单测。
 
-use crate::ast::{EnumDecl, ImplBlock, Item, StructDecl, TraitDecl};
 use crate::diagnostics::{Diag, Span};
 use crate::lexer::{lex, Tok, Token};
 use crate::parser::parse_program;
