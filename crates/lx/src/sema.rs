@@ -90,12 +90,22 @@ pub enum Ty {
     Float(FloatTy),
     Str,
     /// 名义类型：struct / enum / 泛型实参化的内建容器（`Vec`、`Range`、`Option`、`Result`）
-    Named { name: String, args: Vec<Ty> },
-    Ref { mutable: bool, inner: Box<Ty> },
+    Named {
+        name: String,
+        args: Vec<Ty>,
+    },
+    Ref {
+        mutable: bool,
+        inner: Box<Ty>,
+    },
     Array(Box<Ty>, usize),
     Slice(Box<Ty>),
     Tuple(Vec<Ty>),
-    Fn { is_mut: bool, params: Vec<Ty>, ret: Box<Ty> },
+    Fn {
+        is_mut: bool,
+        params: Vec<Ty>,
+        ret: Box<Ty>,
+    },
     /// 泛型参数占位（仅在检查泛型签名时出现）
     Param(String),
     Error,
@@ -149,7 +159,11 @@ impl Ty {
                 let inner: Vec<String> = items.iter().map(|t| t.render()).collect();
                 format!("({})", inner.join(", "))
             }
-            Ty::Fn { is_mut, params, ret } => {
+            Ty::Fn {
+                is_mut,
+                params,
+                ret,
+            } => {
                 let inner: Vec<String> = params.iter().map(|t| t.render()).collect();
                 format!(
                     "fn{}({}): {}",
@@ -433,11 +447,7 @@ impl Checker {
             match item {
                 Item::Fn(f) => {
                     if self.fns.contains_key(&f.name) {
-                        self.err_at(
-                            "LX0231",
-                            format!("函数 `{}` 重复定义", f.name),
-                            f.span,
-                        );
+                        self.err_at("LX0231", format!("函数 `{}` 重复定义", f.name), f.span);
                     }
                     self.fns.insert(f.name.clone(), FnInfo::default());
                 }
@@ -474,7 +484,9 @@ impl Checker {
                     let _ = self.globals.insert(g.name.clone(), (Ty::Error, g.is_mut));
                 }
                 Item::Mod(m) => {
-                    let dummy = Program { items: m.items.clone().unwrap_or_default() };
+                    let dummy = Program {
+                        items: m.items.clone().unwrap_or_default(),
+                    };
                     self.declare(&dummy);
                 }
                 _ => {}
@@ -540,10 +552,7 @@ impl Checker {
                             VariantFields::Struct(fs) => VarFields::Struct(
                                 fs.iter()
                                     .map(|f| {
-                                        (
-                                            f.name.clone(),
-                                            self.lower_ty(&f.ty, &generics, e.span),
-                                        )
+                                        (f.name.clone(), self.lower_ty(&f.ty, &generics, e.span))
                                     })
                                     .collect(),
                             ),
@@ -589,11 +598,7 @@ impl Checker {
                             Some(t) => params.push(self.lower_ty(t, &generics, f.span)),
                             None => {
                                 if p.self_kind.is_none() {
-                                    self.err_at(
-                                        "LX0232",
-                                        "函数参数必须标注类型",
-                                        f.span,
-                                    );
+                                    self.err_at("LX0232", "函数参数必须标注类型", f.span);
                                 }
                                 params.push(Ty::Error);
                             }
@@ -623,12 +628,13 @@ impl Checker {
                         let tr_name = tr.last().cloned().unwrap_or_default();
                         // trait 必须已声明（内建的 Display/Eq/IntoIterator 始终可用）
                         if !self.traits.contains_key(&tr_name) {
-                            self.err_at("LX0249", format!("未定义的 trait `{tr_name}`"), b.target_span());
+                            self.err_at(
+                                "LX0249",
+                                format!("未定义的 trait `{tr_name}`"),
+                                b.target_span(),
+                            );
                         } else {
-                            self.trait_impls
-                                .entry(k.clone())
-                                .or_default()
-                                .push(tr_name);
+                            self.trait_impls.entry(k.clone()).or_default().push(tr_name);
                         }
                     }
                     for m in &b.methods {
@@ -697,7 +703,9 @@ impl Checker {
                     self.globals.insert(g.name.clone(), (ty, g.is_mut));
                 }
                 Item::Mod(m) => {
-                    let dummy = Program { items: m.items.clone().unwrap_or_default() };
+                    let dummy = Program {
+                        items: m.items.clone().unwrap_or_default(),
+                    };
                     self.signatures(&dummy);
                 }
                 _ => {}
@@ -735,15 +743,15 @@ impl Checker {
             );
         }
         if u.alias.is_some() {
-            self.err("LX0273", "`use ... as 别名` 暂未实现；扁平命名空间下直接用原名即可");
+            self.err(
+                "LX0273",
+                "`use ... as 别名` 暂未实现；扁平命名空间下直接用原名即可",
+            );
         }
         self.cur_span = saved;
     }
 
-
     // ---- 第三遍：函数体 -------------------------------------------------
-
-
 
     fn bodies(&mut self, prog: &Program) {
         for item in &prog.items {
@@ -764,12 +772,18 @@ impl Checker {
                 }
                 Item::GlobalLet(g) => {
                     self.cur_span = Span::default();
-                    let want = self.globals.get(&g.name).map(|(t, _)| t.clone()).unwrap_or(Ty::Error);
+                    let want = self
+                        .globals
+                        .get(&g.name)
+                        .map(|(t, _)| t.clone())
+                        .unwrap_or(Ty::Error);
                     let got = self.expr(&g.value, Some(&want));
                     self.eq_or_report(&got, &want, "全局变量初值类型与标注不符");
                 }
                 Item::Mod(m) => {
-                    let dummy = Program { items: m.items.clone().unwrap_or_default() };
+                    let dummy = Program {
+                        items: m.items.clone().unwrap_or_default(),
+                    };
                     self.bodies(&dummy);
                 }
                 Item::Use(u) => self.check_use(u),
@@ -779,6 +793,17 @@ impl Checker {
     }
 
     fn check_fn(&mut self, f: &FnDecl, impl_target: Option<Ty>, extra_generics: &[String]) {
+        if f.is_async && f.name != "drop" {
+            // 规范第 16 章的 async 尚未落地；先挡住，避免按同步函数静默编译出错误语义
+            self.err_at(
+                "LX0301",
+                format!(
+                    "`async fn {}` 尚未实现（规范第 16 章）；当前请写成同步函数",
+                    f.name
+                ),
+                f.span,
+            );
+        }
         let info = match self.fns.get(&f.name) {
             Some(i) => i.clone(),
             None => FnInfo::default(),
@@ -891,7 +916,10 @@ impl Checker {
             decl_span: span,
         });
         if !name.is_empty() {
-            self.scopes.last_mut().expect("scope").insert(name.to_string(), idx);
+            self.scopes
+                .last_mut()
+                .expect("scope")
+                .insert(name.to_string(), idx);
         }
     }
 
@@ -944,7 +972,10 @@ impl Checker {
                 (i, path)
             }),
             // `*r.a` 与 `(*r).a` 都归到 r 名下的 `*` 路径
-            ExprKind::Unary { op: UnOp::Deref, expr } => self.place_path(expr).map(|(i, mut path)| {
+            ExprKind::Unary {
+                op: UnOp::Deref,
+                expr,
+            } => self.place_path(expr).map(|(i, mut path)| {
                 path.push("*".to_string());
                 (i, path)
             }),
@@ -987,7 +1018,11 @@ impl Checker {
                         format!(
                             "使用了已移动的值{}（此前移动的路径：{}）",
                             path_text(),
-                            if hit.is_empty() { "整体".to_string() } else { hit.join(".") }
+                            if hit.is_empty() {
+                                "整体".to_string()
+                            } else {
+                                hit.join(".")
+                            }
                         ),
                         span,
                     ));
@@ -1003,7 +1038,11 @@ impl Checker {
                         format!(
                             "使用了已移动的值{}（此前移动的路径：{}）",
                             path_text(),
-                            if hit.is_empty() { "整体".to_string() } else { hit.join(".") }
+                            if hit.is_empty() {
+                                "整体".to_string()
+                            } else {
+                                hit.join(".")
+                            }
                         ),
                         span,
                     ));
@@ -1015,10 +1054,11 @@ impl Checker {
                         self.locals[local].moved.clear();
                     } else {
                         let p = path.clone();
-                        self.locals[local]
-                            .moved
-                            .retain(|m| !(m.len() >= p.len() && m.iter().zip(p.iter()).all(|(a, b)| a == b))
-                                     && !(p.len() > m.len() && p.iter().zip(m.iter()).all(|(a, b)| a == b)));
+                        self.locals[local].moved.retain(|m| {
+                            !(m.len() >= p.len() && m.iter().zip(p.iter()).all(|(a, b)| a == b))
+                                && !(p.len() > m.len()
+                                    && p.iter().zip(m.iter()).all(|(a, b)| a == b))
+                        });
                     }
                 }
             }
@@ -1050,15 +1090,14 @@ impl Checker {
                     "str" => return Ty::Str,
                     "Vec" => {
                         if args.len() != 1 {
-                            self.err_at(
-                                "LX0238",
-                                "`Vec<T>` 需要 1 个类型实参",
-                                span,
-                            );
+                            self.err_at("LX0238", "`Vec<T>` 需要 1 个类型实参", span);
                             return Ty::Error;
                         }
                         let a = self.lower_ty(&args[0], generics, span);
-                        return Ty::Named { name: "Vec".into(), args: vec![a] };
+                        return Ty::Named {
+                            name: "Vec".into(),
+                            args: vec![a],
+                        };
                     }
                     "Iter" => {
                         if args.len() != 1 {
@@ -1066,7 +1105,10 @@ impl Checker {
                             return Ty::Error;
                         }
                         let a = self.lower_ty(&args[0], generics, span);
-                        return Ty::Named { name: "Iter".into(), args: vec![a] };
+                        return Ty::Named {
+                            name: "Iter".into(),
+                            args: vec![a],
+                        };
                     }
                     "Map" => {
                         if args.len() != 2 {
@@ -1075,7 +1117,10 @@ impl Checker {
                         }
                         let k = self.lower_ty(&args[0], generics, span);
                         let v = self.lower_ty(&args[1], generics, span);
-                        return Ty::Named { name: "Map".into(), args: vec![k, v] };
+                        return Ty::Named {
+                            name: "Map".into(),
+                            args: vec![k, v],
+                        };
                     }
                     "Set" => {
                         if args.len() != 1 {
@@ -1083,20 +1128,32 @@ impl Checker {
                             return Ty::Error;
                         }
                         let t = self.lower_ty(&args[0], generics, span);
-                        return Ty::Named { name: "Set".into(), args: vec![t] };
+                        return Ty::Named {
+                            name: "Set".into(),
+                            args: vec![t],
+                        };
                     }
                     _ => {}
                 }
                 if generics.iter().any(|g| *g == name) {
                     return Ty::Param(name);
                 }
-                let lowered: Vec<Ty> = args.iter().map(|a| self.lower_ty(a, generics, span)).collect();
+                let lowered: Vec<Ty> = args
+                    .iter()
+                    .map(|a| self.lower_ty(a, generics, span))
+                    .collect();
                 if self.structs.contains_key(&name) || self.enums.contains_key(&name) {
-                    return Ty::Named { name, args: lowered };
+                    return Ty::Named {
+                        name,
+                        args: lowered,
+                    };
                 }
                 if self.methods.keys().any(|(t, _)| *t == name) {
                     // 内建/原始类型上的 impl 目标（如 impl Display for i32）
-                    return Ty::Named { name, args: lowered };
+                    return Ty::Named {
+                        name,
+                        args: lowered,
+                    };
                 }
                 self.err_at("LX0207", format!("未知类型 `{name}`"), span);
                 Ty::Error
@@ -1122,12 +1179,22 @@ impl Checker {
                 }
             }
             Type::Slice(inner) => Ty::Slice(Box::new(self.lower_ty(inner, generics, span))),
-            Type::Tuple(items) => {
-                Ty::Tuple(items.iter().map(|t| self.lower_ty(t, generics, span)).collect())
-            }
-            Type::Fn { is_mut, params, ret } => Ty::Fn {
+            Type::Tuple(items) => Ty::Tuple(
+                items
+                    .iter()
+                    .map(|t| self.lower_ty(t, generics, span))
+                    .collect(),
+            ),
+            Type::Fn {
+                is_mut,
+                params,
+                ret,
+            } => Ty::Fn {
                 is_mut: *is_mut,
-                params: params.iter().map(|t| self.lower_ty(t, generics, span)).collect(),
+                params: params
+                    .iter()
+                    .map(|t| self.lower_ty(t, generics, span))
+                    .collect(),
                 ret: Box::new(
                     ret.as_ref()
                         .map(|t| self.lower_ty(t, generics, span))
@@ -1223,8 +1290,14 @@ impl Checker {
                     && a1.iter().zip(a2).all(|(x, y)| self.compatible(x, y))
             }
             (
-                Ty::Ref { mutable: m1, inner: i1 },
-                Ty::Ref { mutable: m2, inner: i2 },
+                Ty::Ref {
+                    mutable: m1,
+                    inner: i1,
+                },
+                Ty::Ref {
+                    mutable: m2,
+                    inner: i2,
+                },
             ) => {
                 // &mut T 可协变为 &T
                 (*m1 || !*m2) && self.compatible(i1, i2)
@@ -1235,8 +1308,16 @@ impl Checker {
                 t1.len() == t2.len() && t1.iter().zip(t2).all(|(x, y)| self.compatible(x, y))
             }
             (
-                Ty::Fn { is_mut: m1, params: p1, ret: r1 },
-                Ty::Fn { is_mut: m2, params: p2, ret: r2 },
+                Ty::Fn {
+                    is_mut: m1,
+                    params: p1,
+                    ret: r1,
+                },
+                Ty::Fn {
+                    is_mut: m2,
+                    params: p2,
+                    ret: r2,
+                },
             ) => {
                 m1 == m2
                     && p1.len() == p2.len()
@@ -1281,7 +1362,12 @@ impl Checker {
             self.pending_borrows.clear();
             self.pending_captures.clear();
             value = match &st.kind {
-                StmtKind::Let { pat, ty, init, is_mut } => {
+                StmtKind::Let {
+                    pat,
+                    ty,
+                    init,
+                    is_mut,
+                } => {
                     self.let_stmt(pat, ty.as_ref(), init, *is_mut);
                     Ty::Unit
                 }
@@ -1350,7 +1436,10 @@ impl Checker {
                     let c = self.expr(cond, Some(&Ty::Bool));
                     self.expect(&c, &Ty::Bool, "`while` 条件必须是 bool");
                     let saved_loop = std::mem::replace(&mut self.in_loop, true);
-                    self.break_stack.push(BreakTarget { is_value: false, ty: None });
+                    self.break_stack.push(BreakTarget {
+                        is_value: false,
+                        ty: None,
+                    });
                     let _ = self.block(body, None);
                     self.break_stack.pop();
                     self.in_loop = saved_loop;
@@ -1358,7 +1447,10 @@ impl Checker {
                 }
                 StmtKind::Loop(body) => {
                     let saved_loop = std::mem::replace(&mut self.in_loop, true);
-                    self.break_stack.push(BreakTarget { is_value: false, ty: None });
+                    self.break_stack.push(BreakTarget {
+                        is_value: false,
+                        ty: None,
+                    });
                     let _ = self.block(body, None);
                     self.break_stack.pop();
                     self.in_loop = saved_loop;
@@ -1488,10 +1580,7 @@ impl Checker {
             }
             None => {
                 if !self.compatible(&Ty::Unit, &ret) {
-                    self.err(
-                        "LX0223",
-                        format!("函数返回 {}，但这里返回空", ret.render()),
-                    );
+                    self.err("LX0223", format!("函数返回 {}，但这里返回空", ret.render()));
                 }
             }
         }
@@ -1533,7 +1622,10 @@ impl Checker {
         self.scopes.push(HashMap::new());
         self.bind_pat(pat, &elem, false, false);
         let saved = std::mem::replace(&mut self.in_loop, true);
-        self.break_stack.push(BreakTarget { is_value: false, ty: None });
+        self.break_stack.push(BreakTarget {
+            is_value: false,
+            ty: None,
+        });
         let _ = self.block(body, None);
         self.break_stack.pop();
         self.in_loop = saved;
@@ -1542,15 +1634,9 @@ impl Checker {
 
     fn iter_elem(&self, t: &Ty) -> Option<Ty> {
         match t {
-            Ty::Named { name, args } if name == "Range" && args.len() == 1 => {
-                Some(args[0].clone())
-            }
-            Ty::Named { name, args } if name == "Vec" && args.len() == 1 => {
-                Some(args[0].clone())
-            }
-            Ty::Named { name, args } if name == "Iter" && args.len() == 1 => {
-                Some(args[0].clone())
-            }
+            Ty::Named { name, args } if name == "Range" && args.len() == 1 => Some(args[0].clone()),
+            Ty::Named { name, args } if name == "Vec" && args.len() == 1 => Some(args[0].clone()),
+            Ty::Named { name, args } if name == "Iter" && args.len() == 1 => Some(args[0].clone()),
             Ty::Array(e, _) => Some((**e).clone()),
             Ty::Slice(e) => Some((**e).clone()),
             Ty::Ref { inner, .. } => match &**inner {
@@ -1570,7 +1656,10 @@ impl Checker {
             ExprKind::Group(inner) => self.root_local(inner),
             ExprKind::Field { base, .. } => self.root_local(base),
             ExprKind::Index { base, .. } => self.root_local(base),
-            ExprKind::Unary { op: UnOp::Deref, expr } => self.root_local(expr),
+            ExprKind::Unary {
+                op: UnOp::Deref,
+                expr,
+            } => self.root_local(expr),
             _ => None,
         }
     }
@@ -1607,7 +1696,10 @@ impl Checker {
                 }
                 t
             }
-            ExprKind::Unary { op: UnOp::Deref, expr } => {
+            ExprKind::Unary {
+                op: UnOp::Deref,
+                expr,
+            } => {
                 let inner = self.expr_nc_read(expr);
                 // 解引用算一次对“引用值”的读，用于确定借用的最后使用点
                 if let Some((local, path)) = self.place_path(expr) {
@@ -1647,15 +1739,13 @@ impl Checker {
             return;
         }
         match &e.kind {
-            ExprKind::Path(p) if p.len() == 1 => {
-                match self.lookup_local(&p[0]) {
-                    Some(idx) => {
-                        let _ = self.read_local(idx, true);
-                        self.check_mutable(idx);
-                    }
-                    None => self.err("LX0203", "这里不是可赋值的目标"),
+            ExprKind::Path(p) if p.len() == 1 => match self.lookup_local(&p[0]) {
+                Some(idx) => {
+                    let _ = self.read_local(idx, true);
+                    self.check_mutable(idx);
                 }
-            }
+                None => self.err("LX0203", "这里不是可赋值的目标"),
+            },
             ExprKind::Field { base, .. } => {
                 let root = self.root_local(base);
                 match root {
@@ -1679,12 +1769,14 @@ impl Checker {
                     None => self.err("LX0203", "这里不是可赋值的目标"),
                 }
             }
-            ExprKind::Unary { op: UnOp::Deref, expr } => match self.place_read(expr) {
+            ExprKind::Unary {
+                op: UnOp::Deref,
+                expr,
+            } => match self.place_read(expr) {
                 Ty::Ref { mutable: true, .. } | Ty::Error => {}
-                Ty::Ref { mutable: false, .. } => self.err(
-                    "LX0204",
-                    "不能通过共享引用 `&` 修改数据（需要 `&mut`）",
-                ),
+                Ty::Ref { mutable: false, .. } => {
+                    self.err("LX0204", "不能通过共享引用 `&` 修改数据（需要 `&mut`）")
+                }
                 _ => self.err("LX0228", "`*` 只能作用于引用"),
             },
             ExprKind::Group(inner) => self.place_write(inner),
@@ -1696,10 +1788,9 @@ impl Checker {
     fn require_writable(&mut self, idx: usize) {
         match self.locals[idx].ty.clone() {
             Ty::Ref { mutable: true, .. } => {}
-            Ty::Ref { mutable: false, .. } => self.err(
-                "LX0204",
-                "不能通过共享引用 `&` 修改数据（需要 `&mut`）",
-            ),
+            Ty::Ref { mutable: false, .. } => {
+                self.err("LX0204", "不能通过共享引用 `&` 修改数据（需要 `&mut`）")
+            }
             _ => self.check_mutable(idx),
         }
     }
@@ -1718,7 +1809,10 @@ impl Checker {
         let inner = self.place_read_borrow(e);
         // `&mut x` 的借用目标是 `x`，不是这个借用表达式本身
         let target: &Expr = match &e.kind {
-            ExprKind::Unary { op: UnOp::Ref | UnOp::RefMut, expr } => &**expr,
+            ExprKind::Unary {
+                op: UnOp::Ref | UnOp::RefMut,
+                expr,
+            } => &**expr,
             ExprKind::Group(g) => &**g,
             _ => e,
         };
@@ -1794,7 +1888,11 @@ impl Checker {
                 Ty::Tuple(ts) => {
                     self.err(
                         "LX0241",
-                        format!("元组模式形状不匹配：模式 {} 项，类型 {}", ps.len(), ts.len()),
+                        format!(
+                            "元组模式形状不匹配：模式 {} 项，类型 {}",
+                            ps.len(),
+                            ts.len()
+                        ),
                     );
                 }
                 Ty::Error => {}
@@ -1928,7 +2026,9 @@ impl Checker {
                 .join("、");
             self.err(
                 "LX0237",
-                format!("`match` 没有覆盖所有情况，缺少 {list}；不需要处理的分支可以写 `_ => {{ }}`"),
+                format!(
+                    "`match` 没有覆盖所有情况，缺少 {list}；不需要处理的分支可以写 `_ => {{ }}`"
+                ),
             );
         }
     }
@@ -2029,7 +2129,11 @@ impl Checker {
     }
 
     fn bind_variant_pat(&mut self, path: &Path, fields: Option<&[Pat]>, ty: &Ty) {
-        let enum_name = if path.len() >= 2 { path[path.len() - 2].clone() } else { String::new() };
+        let enum_name = if path.len() >= 2 {
+            path[path.len() - 2].clone()
+        } else {
+            String::new()
+        };
         let variant = path.last().cloned().unwrap_or_default();
         if enum_name.is_empty() {
             self.err("LX0209", format!("未限定的变体模式 `{variant}`"));
@@ -2081,16 +2185,24 @@ impl Checker {
         self.cur_span = e.span;
         let mut ty = self.expr_inner(e, expected);
         // 无参数构造（如 `Maybe::None`）靠期望类型补齐泛型实参
-        if let (Ty::Named { name, args }, Some(Ty::Named { name: en, args: ea })) = (&ty, expected) {
+        if let (Ty::Named { name, args }, Some(Ty::Named { name: en, args: ea })) = (&ty, expected)
+        {
             if args.is_empty() && name == en && !ea.is_empty() {
-                ty = Ty::Named { name: name.clone(), args: ea.clone() };
+                ty = Ty::Named {
+                    name: name.clone(),
+                    args: ea.clone(),
+                };
             }
         }
         // 泛型 enum 的实参确实无法确定时尽早报错（典型是 `let x = Maybe::None`）
         if let Ty::Named { name, args } = &ty {
             if args.is_empty()
                 && name != "Self"
-                && self.enums.get(name).map(|i| !i.generics.is_empty()).unwrap_or(false)
+                && self
+                    .enums
+                    .get(name)
+                    .map(|i| !i.generics.is_empty())
+                    .unwrap_or(false)
             {
                 self.cur_span = e.span;
                 self.err(
@@ -2196,7 +2308,12 @@ impl Checker {
                 }
                 t
             }
-            ExprKind::Slice { base, lo, hi, inclusive } => {
+            ExprKind::Slice {
+                base,
+                lo,
+                hi,
+                inclusive,
+            } => {
                 let b = self.expr_nc(base, None);
                 let _ = inclusive;
                 let mut bad_bounds = false;
@@ -2237,23 +2354,37 @@ impl Checker {
                             if rn != "Result" || ra.len() != 2 {
                                 self.err(
                                     "LX0224",
-                                    format!("`?` 只能用于返回 Result 的函数，当前返回 {}", self.ret_ty.render()),
+                                    format!(
+                                        "`?` 只能用于返回 Result 的函数，当前返回 {}",
+                                        self.ret_ty.render()
+                                    ),
                                 );
                             } else if !self.compatible(&args[0], &ra[0]) {
                                 self.err(
                                     "LX0211",
-                                    format!("`?` 的成功值类型 {} 与返回类型 {} 不一致", args[0].render(), ra[0].render()),
+                                    format!(
+                                        "`?` 的成功值类型 {} 与返回类型 {} 不一致",
+                                        args[0].render(),
+                                        ra[0].render()
+                                    ),
                                 );
                             } else if !self.compatible(&args[1], &ra[1]) {
                                 self.err(
                                     "LX0211",
-                                    format!("`?` 的错误值类型 {} 与返回类型 {} 不一致", args[1].render(), ra[1].render()),
+                                    format!(
+                                        "`?` 的错误值类型 {} 与返回类型 {} 不一致",
+                                        args[1].render(),
+                                        ra[1].render()
+                                    ),
                                 );
                             }
                         } else {
                             self.err(
                                 "LX0224",
-                                format!("`?` 只能用于返回 Result 的函数，当前返回 {}", self.ret_ty.render()),
+                                format!(
+                                    "`?` 只能用于返回 Result 的函数，当前返回 {}",
+                                    self.ret_ty.render()
+                                ),
                             );
                         }
                         args[0].clone()
@@ -2264,13 +2395,20 @@ impl Checker {
                                 if !self.compatible(&args[0], &ra[0]) {
                                     self.err(
                                         "LX0211",
-                                        format!("`?` 的成功值类型 {} 与返回类型 {} 不一致", args[0].render(), ra[0].render()),
+                                        format!(
+                                            "`?` 的成功值类型 {} 与返回类型 {} 不一致",
+                                            args[0].render(),
+                                            ra[0].render()
+                                        ),
                                     );
                                 }
                             }
                             other => self.err(
                                 "LX0224",
-                                format!("`?` 只能用于返回 Option 的函数，当前返回 {}", other.render()),
+                                format!(
+                                    "`?` 只能用于返回 Option 的函数，当前返回 {}",
+                                    other.render()
+                                ),
                             ),
                         }
                         args[0].clone()
@@ -2337,8 +2475,10 @@ impl Checker {
             }
             ExprKind::Loop(b) => {
                 let saved_loop = std::mem::replace(&mut self.in_loop, true);
-                self.break_stack
-                    .push(BreakTarget { is_value: true, ty: expected.cloned() });
+                self.break_stack.push(BreakTarget {
+                    is_value: true,
+                    ty: expected.cloned(),
+                });
                 // 循环体的尾表达式不作为 loop 的取值，值只来自 `break 值`
                 let _ = self.block(b, None);
                 let t = self.break_stack.pop().unwrap().ty;
@@ -2346,7 +2486,11 @@ impl Checker {
                 t.unwrap_or(Ty::Never)
             }
             ExprKind::Block(b) => self.block(b, expected),
-            ExprKind::If { cond, then_block, else_ } => {
+            ExprKind::If {
+                cond,
+                then_block,
+                else_,
+            } => {
                 let c = self.expr(cond, Some(&Ty::Bool));
                 self.expect(&c, &Ty::Bool, "`if` 条件必须是 bool");
                 let t = self.block(then_block, expected);
@@ -2457,28 +2601,28 @@ impl Checker {
                         is_mut: false,
                         params: vec![Ty::Param("T".into())],
                         ret: Box::new(Ty::Unit),
-                    }
+                    };
                 }
                 "panic" => {
                     return Ty::Fn {
                         is_mut: false,
                         params: vec![Ty::Str],
                         ret: Box::new(Ty::Never),
-                    }
+                    };
                 }
                 "assert" => {
                     return Ty::Fn {
                         is_mut: false,
                         params: vec![Ty::Bool],
                         ret: Box::new(Ty::Unit),
-                    }
+                    };
                 }
                 "to_string" => {
                     return Ty::Fn {
                         is_mut: false,
                         params: vec![Ty::Param("T".into())],
                         ret: Box::new(Ty::Str),
-                    }
+                    };
                 }
                 _ => {}
             }
@@ -2499,7 +2643,10 @@ impl Checker {
             if let Some((_, vf)) = info.variants.iter().find(|(n, _)| n == b) {
                 match vf {
                     VarFields::Unit => {
-                        return Ty::Named { name: a.clone(), args: Vec::new() };
+                        return Ty::Named {
+                            name: a.clone(),
+                            args: Vec::new(),
+                        };
                     }
                     VarFields::Tuple(ts) => {
                         // 变体构造器：当作函数
@@ -2599,10 +2746,7 @@ impl Checker {
                 let r = self.expr(rhs, Some(&l));
                 self.eq_or_report(&r, &l, "比较两边的类型不一致");
                 if !(self.is_numeric(&l) || matches!(l, Ty::Char | Ty::Str)) {
-                    self.err(
-                        "LX0221",
-                        format!("{} 不能做大小比较", l.render()),
-                    );
+                    self.err("LX0221", format!("{} 不能做大小比较", l.render()));
                 }
                 Ty::Bool
             }
@@ -2623,10 +2767,7 @@ impl Checker {
                     return Ty::Str;
                 }
                 if !self.is_numeric(&l) {
-                    self.err(
-                        "LX0221",
-                        format!("算术运算符不能作用于 {}", l.render()),
-                    );
+                    self.err("LX0221", format!("算术运算符不能作用于 {}", l.render()));
                     return Ty::Error;
                 }
                 l
@@ -2646,7 +2787,10 @@ impl Checker {
                 }
                 return match expected {
                     Some(Ty::Named { name, args: ts }) if name == "Vec" && ts.len() == 1 => {
-                        Ty::Named { name: "Vec".into(), args: ts.clone() }
+                        Ty::Named {
+                            name: "Vec".into(),
+                            args: ts.clone(),
+                        }
                     }
                     _ => {
                         self.err(
@@ -2666,7 +2810,10 @@ impl Checker {
                 }
                 return match expected {
                     Some(Ty::Named { name, args: ts }) if name == "Map" && ts.len() == 2 => {
-                        Ty::Named { name: "Map".into(), args: ts.clone() }
+                        Ty::Named {
+                            name: "Map".into(),
+                            args: ts.clone(),
+                        }
                     }
                     _ => {
                         self.err(
@@ -2686,7 +2833,10 @@ impl Checker {
                 }
                 return match expected {
                     Some(Ty::Named { name, args: ts }) if name == "Set" && ts.len() == 1 => {
-                        Ty::Named { name: "Set".into(), args: ts.clone() }
+                        Ty::Named {
+                            name: "Set".into(),
+                            args: ts.clone(),
+                        }
                     }
                     _ => {
                         self.err(
@@ -2708,7 +2858,9 @@ impl Checker {
                 }
                 if let Some(info) = self.enums.get(&p[0]).cloned() {
                     if !info.generics.is_empty() {
-                        if let Some((_, vf)) = info.variants.iter().find(|(n, _)| *n == p[1]).cloned() {
+                        if let Some((_, vf)) =
+                            info.variants.iter().find(|(n, _)| *n == p[1]).cloned()
+                        {
                             if let VarFields::Tuple(ts) = vf {
                                 let mut inferred = HashMap::new();
                                 // 先用外层期望类型补齐当前变体载荷推断不到的类型参数，
@@ -2722,11 +2874,8 @@ impl Checker {
                                 }
                                 // 期望类型已知的类型参数直接替换进载荷提示，
                                 // 这样 `Option::Some(Option::None)` 的内层也能推断出实参。
-                                let mut hints: Vec<Ty> = info
-                                    .generics
-                                    .iter()
-                                    .map(|g| Ty::Param(g.clone()))
-                                    .collect();
+                                let mut hints: Vec<Ty> =
+                                    info.generics.iter().map(|g| Ty::Param(g.clone())).collect();
                                 if let Some(Ty::Named { name, args: want }) = expected {
                                     if name == &p[0] && want.len() == info.generics.len() {
                                         hints = want.clone();
@@ -2746,7 +2895,10 @@ impl Checker {
                                         None => {
                                             self.err(
                                                 "LX0252",
-                                                format!("无法从变体载荷推断 `{}` 的泛型实参 `{gn}`", p[0]),
+                                                format!(
+                                                    "无法从变体载荷推断 `{}` 的泛型实参 `{gn}`",
+                                                    p[0]
+                                                ),
                                             );
                                             type_args.push(Ty::Error);
                                         }
@@ -2756,7 +2908,10 @@ impl Checker {
                                     let want = substitute(&info.generics, &type_args, t);
                                     self.eq_or_report(at, &want, "变体载荷类型不匹配");
                                 }
-                                return Ty::Named { name: p[0].clone(), args: type_args };
+                                return Ty::Named {
+                                    name: p[0].clone(),
+                                    args: type_args,
+                                };
                             }
                         }
                     }
@@ -2791,13 +2946,14 @@ impl Checker {
             _ => self.expr_nc(callee, None),
         };
         match callee_ty {
-            Ty::Fn { is_mut, params, ret } => {
+            Ty::Fn {
+                is_mut,
+                params,
+                ret,
+            } => {
                 if callee_name.as_deref() == Some("to_string") {
                     if args.len() != 1 {
-                        self.err(
-                            "LX0210",
-                            "`to_string` 需要 1 个参数",
-                        );
+                        self.err("LX0210", "`to_string` 需要 1 个参数");
                         for a in args {
                             let _ = self.expr(a, None);
                         }
@@ -2867,7 +3023,8 @@ impl Checker {
                             self.check_mutable(idx);
                             if let Some(f) = self.frames.last_mut() {
                                 if self.locals[idx].decl_depth <= f.base_depth {
-                                    if let Some(e) = f.captures.iter_mut().find(|(i, _)| *i == idx) {
+                                    if let Some(e) = f.captures.iter_mut().find(|(i, _)| *i == idx)
+                                    {
                                         e.1 = true;
                                     } else {
                                         f.captures.push((idx, true));
@@ -2887,10 +3044,7 @@ impl Checker {
                 Ty::Error
             }
             other => {
-                self.err(
-                    "LX0245",
-                    format!("{} 不是可调用的函数类型", other.render()),
-                );
+                self.err("LX0245", format!("{} 不是可调用的函数类型", other.render()));
                 for a in args {
                     let _ = self.expr(a, None);
                 }
@@ -2937,7 +3091,11 @@ impl Checker {
     fn method_call(&mut self, base: &Expr, name: &str, args: &[Expr]) -> Ty {
         let recv = self.expr_nc(base, None);
         let deref = strip_ref(&recv);
-        if let Ty::Named { name: tyname, args: tyargs } = &deref {
+        if let Ty::Named {
+            name: tyname,
+            args: tyargs,
+        } = &deref
+        {
             if tyname == "Option" && tyargs.len() == 1 {
                 let elem = tyargs[0].clone();
                 match name {
@@ -2971,7 +3129,11 @@ impl Checker {
                             if !self.compatible(&at, &want) {
                                 self.err(
                                     "LX0211",
-                                    format!("`unwrap_or_else` 需要无参且返回 {} 的函数，实际是 {}", elem.render(), at.render()),
+                                    format!(
+                                        "`unwrap_or_else` 需要无参且返回 {} 的函数，实际是 {}",
+                                        elem.render(),
+                                        at.render()
+                                    ),
                                 );
                             }
                         }
@@ -3035,7 +3197,10 @@ impl Checker {
                             other => {
                                 self.err(
                                     "LX0211",
-                                    format!("`ok_or_else` 需要无参且返回错误类型的函数，实际是 {}", other.render()),
+                                    format!(
+                                        "`ok_or_else` 需要无参且返回错误类型的函数，实际是 {}",
+                                        other.render()
+                                    ),
                                 );
                                 return Ty::Error;
                             }
@@ -3092,7 +3257,11 @@ impl Checker {
                             if !self.compatible(&at, &want) {
                                 self.err(
                                     "LX0211",
-                                    format!("`unwrap_or_else` 需要无参且返回 {} 的函数，实际是 {}", elem.render(), at.render()),
+                                    format!(
+                                        "`unwrap_or_else` 需要无参且返回 {} 的函数，实际是 {}",
+                                        elem.render(),
+                                        at.render()
+                                    ),
                                 );
                             }
                         }
@@ -3271,7 +3440,10 @@ impl Checker {
                     if name == "fill" && !self.class(&e).is_copy() {
                         self.err(
                             "LX0250",
-                            format!("`fill` 要求元素类型可复制，实际是 {}", self.class(&e).name()),
+                            format!(
+                                "`fill` 要求元素类型可复制，实际是 {}",
+                                self.class(&e).name()
+                            ),
                         );
                     }
                     let want = if name == "fill" { 1 } else { 2 };
@@ -3285,13 +3457,20 @@ impl Checker {
                         self.access(local, path, AccessKind::Write);
                     }
                     for a in args.iter().take(want) {
-                        let _ = self.expr(a, if name == "swap" { Some(&Ty::Int(IntTy::Usize)) } else { Some(&e) });
+                        let _ = self.expr(
+                            a,
+                            if name == "swap" {
+                                Some(&Ty::Int(IntTy::Usize))
+                            } else {
+                                Some(&e)
+                            },
+                        );
                     }
                     return Ty::Unit;
                 }
                 // ---- B9.2c：切片上的组合子（检查与 Vec 共用，结果落回 Vec）----
-                "for_each" | "any" | "all" | "filter" | "fold" | "map" | "reduce"
-                | "take" | "skip" | "enumerate" | "zip" | "iter" => {
+                "for_each" | "any" | "all" | "filter" | "fold" | "map" | "reduce" | "take"
+                | "skip" | "enumerate" | "zip" | "iter" => {
                     return self.seq_methods(name, args, &e, base);
                 }
                 _ => {
@@ -3324,7 +3503,11 @@ impl Checker {
             }
             return Ty::Error;
         };
-        if let Ty::Named { name: tname, args: targs } = &deref {
+        if let Ty::Named {
+            name: tname,
+            args: targs,
+        } = &deref
+        {
             if tname == "Vec" && targs.len() == 1 {
                 let elem = targs[0].clone();
                 match name {
@@ -3385,8 +3568,8 @@ impl Checker {
                         };
                     }
                     // ---- B9.2c：组合子与 `iter` 交给公共实现（Vec / 切片共用）----
-                    "for_each" | "any" | "all" | "filter" | "fold" | "map" | "reduce"
-                    | "take" | "skip" | "enumerate" | "zip" | "iter" => {
+                    "for_each" | "any" | "all" | "filter" | "fold" | "map" | "reduce" | "take"
+                    | "skip" | "enumerate" | "zip" | "iter" => {
                         return self.seq_methods(name, args, &elem, base);
                     }
                     _ => {}
@@ -3492,16 +3675,17 @@ impl Checker {
                             .map(|a| self.expr(a, None))
                             .unwrap_or(Ty::Error);
                         let o = match &other {
-                            Ty::Named { name: n2, args: a2 }
-                                if n2 == "Iter" && a2.len() == 1 =>
-                            {
+                            Ty::Named { name: n2, args: a2 } if n2 == "Iter" && a2.len() == 1 => {
                                 a2[0].clone()
                             }
                             Ty::Error => Ty::Error,
                             _ => {
                                 self.err(
                                     "LX0211",
-                                    format!("`zip` 需要一个 `Iter<U>`，实际是 `{}`", other.render()),
+                                    format!(
+                                        "`zip` 需要一个 `Iter<U>`，实际是 `{}`",
+                                        other.render()
+                                    ),
                                 );
                                 Ty::Unit
                             }
@@ -3527,7 +3711,11 @@ impl Checker {
                         if !self.fn_shape_ok(&at, &want) {
                             self.err(
                                 "LX0211",
-                                format!("`fold` 需要一个 `fn({}, T): {}` 闭包", acc.render(), acc.render()),
+                                format!(
+                                    "`fold` 需要一个 `fn({}, T): {}` 闭包",
+                                    acc.render(),
+                                    acc.render()
+                                ),
                             );
                         }
                         return acc;
@@ -3561,10 +3749,7 @@ impl Checker {
                         if let Some(a) = args.first() {
                             let at = self.expr(a, Some(&want));
                             if !self.fn_shape_ok(&at, &want) {
-                                self.err(
-                                    "LX0211",
-                                    format!("`{name}` 需要一个 `fn(T): bool` 闭包"),
-                                );
+                                self.err("LX0211", format!("`{name}` 需要一个 `fn(T): bool` 闭包"));
                             }
                         }
                         return Ty::Bool;
@@ -3774,10 +3959,7 @@ impl Checker {
             }
         }
         let Some(mut m) = self.methods.get(&(key.clone(), name.to_string())).cloned() else {
-            self.err(
-                "LX0220",
-                format!("类型 `{key}` 上没有方法 `{name}`"),
-            );
+            self.err("LX0220", format!("类型 `{key}` 上没有方法 `{name}`"));
             for a in args {
                 let _ = self.expr(a, None);
             }
@@ -3827,7 +4009,11 @@ impl Checker {
         if args.len() != m.params.len() {
             self.err(
                 "LX0210",
-                format!("方法 `{name}` 需要 {} 个参数，实际给了 {}", m.params.len(), args.len()),
+                format!(
+                    "方法 `{name}` 需要 {} 个参数，实际给了 {}",
+                    m.params.len(),
+                    args.len()
+                ),
             );
             for a in args {
                 let _ = self.expr(a, None);
@@ -3933,7 +4119,10 @@ impl Checker {
 
     fn struct_lit(&mut self, path: &Path, fields: &[FieldInit], expected: Option<&Ty>) -> Ty {
         let (name, variant) = if path.len() >= 2 {
-            (path[path.len() - 2].clone(), Some(path[path.len() - 1].clone()))
+            (
+                path[path.len() - 2].clone(),
+                Some(path[path.len() - 1].clone()),
+            )
         } else {
             (path[0].clone(), None)
         };
@@ -3958,20 +4147,14 @@ impl Checker {
                                 if let Some(idx) = self.lookup_local(&f.name) {
                                     self.read_local(idx, false)
                                 } else {
-                                    self.err(
-                                        "LX0206",
-                                        format!("未定义的名字 `{}`", f.name),
-                                    );
+                                    self.err("LX0206", format!("未定义的名字 `{}`", f.name));
                                     Ty::Error
                                 }
                             }
                         };
                         got.push((i, g));
                     }
-                    None => self.err(
-                        "LX0213",
-                        format!("结构体 `{name}` 没有字段 `{}`", f.name),
-                    ),
+                    None => self.err("LX0213", format!("结构体 `{name}` 没有字段 `{}`", f.name)),
                 }
             }
             let mut inferred = HashMap::new();
@@ -4017,15 +4200,9 @@ impl Checker {
             self.err("LX0207", format!("未知类型 `{name}`"));
             return Ty::Error;
         };
-        let Some((_, VarFields::Struct(fs))) = info
-            .variants
-            .iter()
-            .find(|(n, _)| *n == vname)
+        let Some((_, VarFields::Struct(fs))) = info.variants.iter().find(|(n, _)| *n == vname)
         else {
-            self.err(
-                "LX0209",
-                format!("`{name}` 没有结构体变体 `{vname}`"),
-            );
+            self.err("LX0209", format!("`{name}` 没有结构体变体 `{vname}`"));
             return Ty::Error;
         };
         let fs = fs.clone();
@@ -4050,10 +4227,7 @@ impl Checker {
                         }
                     }
                 }
-                None => self.err(
-                    "LX0213",
-                    format!("变体 `{vname}` 没有字段 `{}`", f.name),
-                ),
+                None => self.err("LX0213", format!("变体 `{vname}` 没有字段 `{}`", f.name)),
             }
         }
         for (i, (n, _)) in fs.iter().enumerate() {
@@ -4061,7 +4235,10 @@ impl Checker {
                 self.err("LX0212", format!("构造 `{vname}` 缺少字段 `{n}`"));
             }
         }
-        Ty::Named { name, args: Vec::new() }
+        Ty::Named {
+            name,
+            args: Vec::new(),
+        }
     }
 
     fn check_closure(
@@ -4072,9 +4249,7 @@ impl Checker {
         expected: Option<&Ty>,
     ) -> Ty {
         let expected_fn = match expected {
-            Some(Ty::Fn { params, ret, .. }) => {
-                Some((params.clone(), Some((**ret).clone())))
-            }
+            Some(Ty::Fn { params, ret, .. }) => Some((params.clone(), Some((**ret).clone()))),
             _ => None,
         };
         self.check_closure_inner(params, ret, body, expected_fn)
@@ -4091,228 +4266,227 @@ impl Checker {
     fn seq_methods(&mut self, name: &str, args: &[Expr], elem: &Ty, base: &Expr) -> Ty {
         let elem = elem.clone();
         match name {
-    // ---- B9 v1：急切组合子（仅 Vec；结果类型可确定，不做惰性迭代器）----
-    "for_each" => {
-        if args.len() != 1 {
-            self.err("LX0210", "`for_each` 需要 1 个闭包参数");
-        }
-        if let Some((local, path)) = self.place_path(base) {
-            self.access(local, path, AccessKind::Read);
-        }
-        let want = Ty::Fn {
-            is_mut: false,
-            params: vec![elem.clone()],
-            ret: Box::new(Ty::Unit),
-        };
-        if let Some(a) = args.first() {
-            let at = self.expr(a, Some(&want));
-            if !self.fn_shape_ok(&at, &want) {
-                self.err("LX0211", "`for_each` 需要一个 `fn(T)` 闭包");
+            // ---- B9 v1：急切组合子（仅 Vec；结果类型可确定，不做惰性迭代器）----
+            "for_each" => {
+                if args.len() != 1 {
+                    self.err("LX0210", "`for_each` 需要 1 个闭包参数");
+                }
+                if let Some((local, path)) = self.place_path(base) {
+                    self.access(local, path, AccessKind::Read);
+                }
+                let want = Ty::Fn {
+                    is_mut: false,
+                    params: vec![elem.clone()],
+                    ret: Box::new(Ty::Unit),
+                };
+                if let Some(a) = args.first() {
+                    let at = self.expr(a, Some(&want));
+                    if !self.fn_shape_ok(&at, &want) {
+                        self.err("LX0211", "`for_each` 需要一个 `fn(T)` 闭包");
+                    }
+                }
+                return Ty::Unit;
             }
-        }
-        return Ty::Unit;
-    }
-    "any" | "all" => {
-        if args.len() != 1 {
-            self.err("LX0210", format!("`{name}` 需要 1 个闭包参数"));
-        }
-        if let Some((local, path)) = self.place_path(base) {
-            self.access(local, path, AccessKind::Read);
-        }
-        let want = Ty::Fn {
-            is_mut: false,
-            params: vec![elem.clone()],
-            ret: Box::new(Ty::Bool),
-        };
-        if let Some(a) = args.first() {
-            let at = self.expr(a, Some(&want));
-            if !self.fn_shape_ok(&at, &want) {
-                self.err(
-                    "LX0211",
-                    format!("`{name}` 需要一个 `fn(T): bool` 闭包"),
-                );
+            "any" | "all" => {
+                if args.len() != 1 {
+                    self.err("LX0210", format!("`{name}` 需要 1 个闭包参数"));
+                }
+                if let Some((local, path)) = self.place_path(base) {
+                    self.access(local, path, AccessKind::Read);
+                }
+                let want = Ty::Fn {
+                    is_mut: false,
+                    params: vec![elem.clone()],
+                    ret: Box::new(Ty::Bool),
+                };
+                if let Some(a) = args.first() {
+                    let at = self.expr(a, Some(&want));
+                    if !self.fn_shape_ok(&at, &want) {
+                        self.err("LX0211", format!("`{name}` 需要一个 `fn(T): bool` 闭包"));
+                    }
+                }
+                return Ty::Bool;
             }
-        }
-        return Ty::Bool;
-    }
-    "filter" => {
-        if args.len() != 1 {
-            self.err("LX0210", "`filter` 需要 1 个闭包参数");
-        }
-        if let Some((local, path)) = self.place_path(base) {
-            self.access(local, path, AccessKind::Read);
-        }
-        let want = Ty::Fn {
-            is_mut: false,
-            params: vec![elem.clone()],
-            ret: Box::new(Ty::Bool),
-        };
-        if let Some(a) = args.first() {
-            let at = self.expr(a, Some(&want));
-            if !self.fn_shape_ok(&at, &want) {
-                self.err("LX0211", "`filter` 需要一个 `fn(T): bool` 闭包");
+            "filter" => {
+                if args.len() != 1 {
+                    self.err("LX0210", "`filter` 需要 1 个闭包参数");
+                }
+                if let Some((local, path)) = self.place_path(base) {
+                    self.access(local, path, AccessKind::Read);
+                }
+                let want = Ty::Fn {
+                    is_mut: false,
+                    params: vec![elem.clone()],
+                    ret: Box::new(Ty::Bool),
+                };
+                if let Some(a) = args.first() {
+                    let at = self.expr(a, Some(&want));
+                    if !self.fn_shape_ok(&at, &want) {
+                        self.err("LX0211", "`filter` 需要一个 `fn(T): bool` 闭包");
+                    }
+                }
+                return Ty::Named {
+                    name: "Vec".into(),
+                    args: vec![elem.clone()],
+                };
             }
-        }
-        return Ty::Named {
-            name: "Vec".into(),
-            args: vec![elem.clone()],
-        };
-    }
-    "fold" => {
-        if args.len() != 2 {
-            self.err("LX0210", "`fold` 需要 2 个参数（初值与闭包）");
-            return Ty::Error;
-        }
-        if let Some((local, path)) = self.place_path(base) {
-            self.access(local, path, AccessKind::Read);
-        }
-        let acc = self.expr(&args[0], None);
-        let want = Ty::Fn {
-            is_mut: false,
-            params: vec![acc.clone(), elem.clone()],
-            ret: Box::new(acc.clone()),
-        };
-        let at = self.expr(&args[1], Some(&want));
-        if !self.fn_shape_ok(&at, &want) {
-            self.err(
-                "LX0211",
-                format!("`fold` 需要一个 `fn({}, T): {}` 闭包", acc.render(), acc.render()),
-            );
-        }
-        return acc;
-    }
-    // map 的结果元素类型来自闭包体的返回值，不是容器元素类型，
-    // 所以要先按参数类型检查闭包、再把推断出的返回类型用作新元素类型
-    "map" => {
-        if args.len() != 1 {
-            self.err("LX0210", "`map` 需要 1 个闭包参数");
-        }
-        if let Some((local, path)) = self.place_path(base) {
-            self.access(local, path, AccessKind::Read);
-        }
-        let out = args
-            .first()
-            .map(|a| self.closure_ret_of(a, &[elem.clone()], name))
-            .unwrap_or(Ty::Error);
-        return Ty::Named {
-            name: "Vec".into(),
-            args: vec![out],
-        };
-    }
-    "reduce" => {
-        if args.len() != 1 {
-            self.err("LX0210", "`reduce` 需要 1 个闭包参数");
-        }
-        if let Some((local, path)) = self.place_path(base) {
-            self.access(local, path, AccessKind::Read);
-        }
-        let given = vec![elem.clone(), elem.clone()];
-        let out = args
-            .first()
-            .map(|a| self.closure_ret_of(a, &given, name))
-            .unwrap_or(Ty::Error);
-        if !self.compatible(&out, &elem) && !out.is_error() {
-            self.err(
-                "LX0211",
-                format!(
-                    "`reduce` 的闭包返回值 {} 与元素类型 {} 不符",
-                    out.render(),
-                    elem.render()
-                ),
-            );
-        }
-        return Ty::Named {
-            name: "Option".into(),
-            args: vec![elem.clone()],
-        };
-    }
-    "take" | "skip" => {
-        if args.len() != 1 {
-            self.err("LX0210", format!("`{name}` 需要 1 个数量参数"));
-        }
-        if let Some((local, path)) = self.place_path(base) {
-            self.access(local, path, AccessKind::Read);
-        }
-        if let Some(a) = args.first() {
-            let n = self.expr(a, None);
-            if !matches!(n, Ty::Int(_) | Ty::Error) {
-                self.err("LX0211", format!("`{name}` 的数量参数需要整数类型"));
+            "fold" => {
+                if args.len() != 2 {
+                    self.err("LX0210", "`fold` 需要 2 个参数（初值与闭包）");
+                    return Ty::Error;
+                }
+                if let Some((local, path)) = self.place_path(base) {
+                    self.access(local, path, AccessKind::Read);
+                }
+                let acc = self.expr(&args[0], None);
+                let want = Ty::Fn {
+                    is_mut: false,
+                    params: vec![acc.clone(), elem.clone()],
+                    ret: Box::new(acc.clone()),
+                };
+                let at = self.expr(&args[1], Some(&want));
+                if !self.fn_shape_ok(&at, &want) {
+                    self.err(
+                        "LX0211",
+                        format!(
+                            "`fold` 需要一个 `fn({}, T): {}` 闭包",
+                            acc.render(),
+                            acc.render()
+                        ),
+                    );
+                }
+                return acc;
             }
-        }
-        return Ty::Named {
-            name: "Vec".into(),
-            args: vec![elem.clone()],
-        };
-    }
-    "enumerate" => {
-        if !args.is_empty() {
-            self.err("LX0210", "`enumerate` 不接受参数");
-        }
-        if let Some((local, path)) = self.place_path(base) {
-            self.access(local, path, AccessKind::Read);
-        }
-        let pair = Ty::Tuple(vec![Ty::Int(IntTy::Usize), elem.clone()]);
-        return Ty::Named {
-            name: "Vec".into(),
-            args: vec![pair],
-        };
-    }
-    "zip" => {
-        if args.len() != 1 {
-            self.err("LX0210", "`zip` 需要 1 个 `Vec` 或切片参数");
-        }
-        if let Some((local, path)) = self.place_path(base) {
-            self.access(local, path, AccessKind::Read);
-        }
-        let other_raw = args
-            .first()
-            .map(|a| self.expr(a, None))
-            .unwrap_or(Ty::Error);
-        // 参数可以是 `Vec<U>`，也可以是切片（含 `&[U]` 引用形态）：句柄字段同名
-        let other = match &other_raw {
-            Ty::Ref { inner, .. } => (**inner).clone(),
-            t => t.clone(),
-        };
-        let o = match &other {
-            Ty::Named { name: n2, args: a2 }
-                if n2 == "Vec" && a2.len() == 1 =>
-            {
-                a2[0].clone()
+            // map 的结果元素类型来自闭包体的返回值，不是容器元素类型，
+            // 所以要先按参数类型检查闭包、再把推断出的返回类型用作新元素类型
+            "map" => {
+                if args.len() != 1 {
+                    self.err("LX0210", "`map` 需要 1 个闭包参数");
+                }
+                if let Some((local, path)) = self.place_path(base) {
+                    self.access(local, path, AccessKind::Read);
+                }
+                let out = args
+                    .first()
+                    .map(|a| self.closure_ret_of(a, &[elem.clone()], name))
+                    .unwrap_or(Ty::Error);
+                return Ty::Named {
+                    name: "Vec".into(),
+                    args: vec![out],
+                };
             }
-            Ty::Slice(u) => u.as_ref().clone(),
-            Ty::Error => Ty::Error,
-            _ => {
-                self.err(
-                    "LX0211",
-                    format!(
-                        "`zip` 需要一个 `Vec<U>` 或 `&[U]`，实际是 `{}`",
-                        other_raw.render()
-                    ),
-                );
-                Ty::Unit
+            "reduce" => {
+                if args.len() != 1 {
+                    self.err("LX0210", "`reduce` 需要 1 个闭包参数");
+                }
+                if let Some((local, path)) = self.place_path(base) {
+                    self.access(local, path, AccessKind::Read);
+                }
+                let given = vec![elem.clone(), elem.clone()];
+                let out = args
+                    .first()
+                    .map(|a| self.closure_ret_of(a, &given, name))
+                    .unwrap_or(Ty::Error);
+                if !self.compatible(&out, &elem) && !out.is_error() {
+                    self.err(
+                        "LX0211",
+                        format!(
+                            "`reduce` 的闭包返回值 {} 与元素类型 {} 不符",
+                            out.render(),
+                            elem.render()
+                        ),
+                    );
+                }
+                return Ty::Named {
+                    name: "Option".into(),
+                    args: vec![elem.clone()],
+                };
             }
-        };
-        let pair = Ty::Tuple(vec![elem, o]);
-        return Ty::Named {
-            name: "Vec".into(),
-            args: vec![pair],
-        };
-    }
-    "iter" => {
-        if !args.is_empty() {
-            self.err("LX0210", "`iter` 不接受参数");
-        }
-        if let Some((local, path)) = self.place_path(base) {
-            self.access(local, path, AccessKind::Read);
-        }
-        // 惰性迭代器按引用遍历源向量，等价于一次不可变借用：
-        // 迭代器存活期间再写向量（push/clear/下标赋值）会落 LX0217。
-        let _ = self.borrow(base, false);
-        return Ty::Named {
-            name: "Iter".into(),
-            args: vec![elem.clone()],
-        };
-    }
+            "take" | "skip" => {
+                if args.len() != 1 {
+                    self.err("LX0210", format!("`{name}` 需要 1 个数量参数"));
+                }
+                if let Some((local, path)) = self.place_path(base) {
+                    self.access(local, path, AccessKind::Read);
+                }
+                if let Some(a) = args.first() {
+                    let n = self.expr(a, None);
+                    if !matches!(n, Ty::Int(_) | Ty::Error) {
+                        self.err("LX0211", format!("`{name}` 的数量参数需要整数类型"));
+                    }
+                }
+                return Ty::Named {
+                    name: "Vec".into(),
+                    args: vec![elem.clone()],
+                };
+            }
+            "enumerate" => {
+                if !args.is_empty() {
+                    self.err("LX0210", "`enumerate` 不接受参数");
+                }
+                if let Some((local, path)) = self.place_path(base) {
+                    self.access(local, path, AccessKind::Read);
+                }
+                let pair = Ty::Tuple(vec![Ty::Int(IntTy::Usize), elem.clone()]);
+                return Ty::Named {
+                    name: "Vec".into(),
+                    args: vec![pair],
+                };
+            }
+            "zip" => {
+                if args.len() != 1 {
+                    self.err("LX0210", "`zip` 需要 1 个 `Vec` 或切片参数");
+                }
+                if let Some((local, path)) = self.place_path(base) {
+                    self.access(local, path, AccessKind::Read);
+                }
+                let other_raw = args
+                    .first()
+                    .map(|a| self.expr(a, None))
+                    .unwrap_or(Ty::Error);
+                // 参数可以是 `Vec<U>`，也可以是切片（含 `&[U]` 引用形态）：句柄字段同名
+                let other = match &other_raw {
+                    Ty::Ref { inner, .. } => (**inner).clone(),
+                    t => t.clone(),
+                };
+                let o = match &other {
+                    Ty::Named { name: n2, args: a2 } if n2 == "Vec" && a2.len() == 1 => {
+                        a2[0].clone()
+                    }
+                    Ty::Slice(u) => u.as_ref().clone(),
+                    Ty::Error => Ty::Error,
+                    _ => {
+                        self.err(
+                            "LX0211",
+                            format!(
+                                "`zip` 需要一个 `Vec<U>` 或 `&[U]`，实际是 `{}`",
+                                other_raw.render()
+                            ),
+                        );
+                        Ty::Unit
+                    }
+                };
+                let pair = Ty::Tuple(vec![elem, o]);
+                return Ty::Named {
+                    name: "Vec".into(),
+                    args: vec![pair],
+                };
+            }
+            "iter" => {
+                if !args.is_empty() {
+                    self.err("LX0210", "`iter` 不接受参数");
+                }
+                if let Some((local, path)) = self.place_path(base) {
+                    self.access(local, path, AccessKind::Read);
+                }
+                // 惰性迭代器按引用遍历源向量，等价于一次不可变借用：
+                // 迭代器存活期间再写向量（push/clear/下标赋值）会落 LX0217。
+                let _ = self.borrow(base, false);
+                return Ty::Named {
+                    name: "Iter".into(),
+                    args: vec![elem.clone()],
+                };
+            }
             _ => Ty::Error,
         }
     }
@@ -4324,9 +4498,7 @@ impl Checker {
         };
         match at {
             Ty::Fn {
-                params: p,
-                ret: r,
-                ..
+                params: p, ret: r, ..
             } => {
                 if p.len() != params.len() {
                     return false;
@@ -4399,7 +4571,6 @@ impl Checker {
         body: &ClosureBody,
         expected_fn: Option<(Vec<Ty>, Option<Ty>)>,
     ) -> Ty {
-
         let mut param_tys = Vec::new();
         for (i, p) in params.iter().enumerate() {
             let ann = p.ty.as_ref().map(|t| self.lower_ty(t, &[], self.cur_span));
@@ -4514,7 +4685,9 @@ impl Checker {
             },
             "IntoIterator" => match t {
                 Ty::Array(..) | Ty::Slice(_) => true,
-                Ty::Named { name, .. } if name == "Vec" || name == "Range" || name == "Iter" => true,
+                Ty::Named { name, .. } if name == "Vec" || name == "Range" || name == "Iter" => {
+                    true
+                }
                 Ty::Named { name, .. } => self
                     .trait_impls
                     .get(name)
@@ -4577,10 +4750,7 @@ impl Checker {
                 match info.fields.iter().find(|(n, _)| n == name) {
                     Some((_, t)) => return substitute(&info.generics, args, t),
                     None => {
-                        self.err(
-                            "LX0208",
-                            format!("结构体 `{tyname}` 没有字段 `{name}`"),
-                        );
+                        self.err("LX0208", format!("结构体 `{tyname}` 没有字段 `{name}`"));
                         return Ty::Error;
                     }
                 }
@@ -4589,10 +4759,7 @@ impl Checker {
         if inner.is_error() {
             return Ty::Error;
         }
-        self.err(
-            "LX0208",
-            format!("{} 没有字段 `{name}`", inner.render()),
-        );
+        self.err("LX0208", format!("{} 没有字段 `{name}`", inner.render()));
         Ty::Error
     }
 
@@ -4604,10 +4771,7 @@ impl Checker {
             Ty::Str => Ty::Char,
             Ty::Error => Ty::Error,
             other => {
-                self.err(
-                    "LX0230",
-                    format!("{} 不能被下标访问", other.render()),
-                );
+                self.err("LX0230", format!("{} 不能被下标访问", other.render()));
                 Ty::Error
             }
         }
@@ -4637,11 +4801,24 @@ impl Checker {
             for (k, b) in self.borrows.iter().enumerate() {
                 eprintln!(
                     "BORROW #{k} local={} path={:?} mut={} start={} min_end={} end={} escaped={} carriers={:?} region={} -> 区间 [{},{}]",
-                    b.local, b.path, b.mutable, b.start, b.min_end, b.end, b.escaped, b.carriers, b.region, b.start, ends[k]
+                    b.local,
+                    b.path,
+                    b.mutable,
+                    b.start,
+                    b.min_end,
+                    b.end,
+                    b.escaped,
+                    b.carriers,
+                    b.region,
+                    b.start,
+                    ends[k]
                 );
             }
             for a in &access_clone {
-                eprintln!("ACCESS local={} path={:?} point={} kind={:?} region={}", a.local, a.path, a.point, a.kind, a.region);
+                eprintln!(
+                    "ACCESS local={} path={:?} point={} kind={:?} region={}",
+                    a.local, a.path, a.point, a.kind, a.region
+                );
             }
         }
         let mut out: Vec<Diag> = Vec::new();
@@ -4667,22 +4844,16 @@ impl Checker {
                         "`&mut` 借用存续期间读取了同一位置{}（借用开始于第 {} 个顺序点）",
                         path_text, b.start
                     ),
-                    (true, _) => format!(
-                        "`&mut` 借用存续期间移动或改写了同一位置{}",
-                        path_text
-                    ),
+                    (true, _) => format!("`&mut` 借用存续期间移动或改写了同一位置{}", path_text),
                     (false, AccessKind::Read) => continue,
-                    (false, _) => format!(
-                        "共享借用存续期间移动或改写了同一位置{}",
-                        path_text
-                    ),
+                    (false, _) => format!("共享借用存续期间移动或改写了同一位置{}", path_text),
                 };
-                let code: &'static str = if a.kind == AccessKind::Move || a.kind == AccessKind::Write
-                {
-                    "LX0217"
-                } else {
-                    "LX0216"
-                };
+                let code: &'static str =
+                    if a.kind == AccessKind::Move || a.kind == AccessKind::Write {
+                        "LX0217"
+                    } else {
+                        "LX0216"
+                    };
                 out.push(Diag::new(code, msg, b.span));
             }
         }
@@ -4719,7 +4890,9 @@ impl Checker {
         use Ty::*;
         match (from, to) {
             (Error, _) | (_, Error) => true,
-            (Int(_), Int(_)) | (Int(_), Float(_)) | (Float(_), Int(_)) | (Float(_), Float(_)) => true,
+            (Int(_), Int(_)) | (Int(_), Float(_)) | (Float(_), Int(_)) | (Float(_), Float(_)) => {
+                true
+            }
             (Char, Int(IntTy::U32)) | (Int(IntTy::U32), Char) => true,
             _ => false,
         }
@@ -4733,7 +4906,10 @@ impl Checker {
 /// 初始化表达式是否直接产生一个借用（`&x`、`&mut x`，可带括号）。
 fn direct_ref(e: &Expr) -> bool {
     match &e.kind {
-        ExprKind::Unary { op: UnOp::Ref | UnOp::RefMut, .. } => true,
+        ExprKind::Unary {
+            op: UnOp::Ref | UnOp::RefMut,
+            ..
+        } => true,
         ExprKind::Group(inner) => direct_ref(inner),
         _ => false,
     }
@@ -4785,17 +4961,22 @@ fn unify(pat: &Ty, act: &Ty, out: &mut HashMap<String, Ty>) {
                 unify(p, a, out);
             }
         }
-        (
-            Ty::Named { name: pn, args: pa },
-            Ty::Named { name: an, args: aa },
-        ) if pn == an => {
+        (Ty::Named { name: pn, args: pa }, Ty::Named { name: an, args: aa }) if pn == an => {
             for (p, a) in pa.iter().zip(aa.iter()) {
                 unify(p, a, out);
             }
         }
         (
-            Ty::Fn { params: pp, ret: pr, .. },
-            Ty::Fn { params: ap, ret: ar, .. },
+            Ty::Fn {
+                params: pp,
+                ret: pr,
+                ..
+            },
+            Ty::Fn {
+                params: ap,
+                ret: ar,
+                ..
+            },
         ) => {
             for (p, a) in pp.iter().zip(ap.iter()) {
                 unify(p, a, out);
@@ -4824,7 +5005,6 @@ fn ty_args(t: &Ty, _name: &str) -> Vec<Ty> {
         _ => Vec::new(),
     }
 }
-
 
 /// `impl Pair<T>` 目标类型里的类型参数名（只认最简单的单段路径）
 fn impl_target_generics(t: &crate::ast::Type) -> Vec<String> {
@@ -4871,10 +5051,22 @@ fn substitute(generics: &[String], args: &[Ty], t: &Ty) -> Ty {
         },
         Ty::Array(e, n) => Ty::Array(Box::new(substitute(generics, args, e)), *n),
         Ty::Slice(e) => Ty::Slice(Box::new(substitute(generics, args, e))),
-        Ty::Tuple(items) => Ty::Tuple(items.iter().map(|i| substitute(generics, args, i)).collect()),
-        Ty::Fn { is_mut, params, ret } => Ty::Fn {
+        Ty::Tuple(items) => Ty::Tuple(
+            items
+                .iter()
+                .map(|i| substitute(generics, args, i))
+                .collect(),
+        ),
+        Ty::Fn {
+            is_mut,
+            params,
+            ret,
+        } => Ty::Fn {
             is_mut: *is_mut,
-            params: params.iter().map(|p| substitute(generics, args, p)).collect(),
+            params: params
+                .iter()
+                .map(|p| substitute(generics, args, p))
+                .collect(),
             ret: Box::new(substitute(generics, args, ret)),
         },
         Ty::Named { name, args: a } => Ty::Named {
@@ -4898,7 +5090,6 @@ impl ImplBlock {
 // ---------------------------------------------------------------------------
 // 测试
 // ---------------------------------------------------------------------------
-
 
 // ---------------------------------------------------------------------------
 // 析构分析（规范 §3、§8.1 的 P1/P2、§8.5 的定义级诊断）
@@ -4951,10 +5142,7 @@ impl Checker {
                     return true;
                 }
                 match Self::builtin_container_args(name) {
-                    Some(n) => args
-                        .iter()
-                        .take(n)
-                        .any(|a| self.ty_needs_release(a, rel)),
+                    Some(n) => args.iter().take(n).any(|a| self.ty_needs_release(a, rel)),
                     // 用户泛型 struct：字段含 Ty::Param，单态化后才能定；此处按不含处理（§3.5）
                     None => false,
                 }
@@ -4984,7 +5172,9 @@ impl Checker {
             for item in items {
                 match item {
                     Item::Impl(b) => {
-                        let Some(key) = lower(&b.target) else { continue };
+                        let Some(key) = lower(&b.target) else {
+                            continue;
+                        };
                         for m in &b.methods {
                             match m.name.as_str() {
                                 "drop" => {
@@ -4993,7 +5183,9 @@ impl Checker {
                                     if *n > 1 {
                                         out.push((
                                             "E0202",
-                                            format!("类型 `{key}` 重复定义 `drop`（§2.1：至多一个）"),
+                                            format!(
+                                                "类型 `{key}` 重复定义 `drop`（§2.1：至多一个）"
+                                            ),
                                             m.span,
                                         ));
                                         continue;
@@ -5068,11 +5260,8 @@ impl Checker {
                 &mut decl_diags,
             );
         }
-        self.diags.extend(
-            decl_diags
-                .into_iter()
-                .map(|(c, m, s)| Diag::new(c, m, s)),
-        );
+        self.diags
+            .extend(decl_diags.into_iter().map(|(c, m, s)| Diag::new(c, m, s)));
 
         // NeedsRelease 的不动点：种子是用户定义 drop 的类型，沿字段包含关系向上传播。
         // 用不动点而不是递归，是为了让互递归的类型（`struct A { b: B }` / `struct B { a: A }`）
@@ -5084,7 +5273,11 @@ impl Checker {
                 if rel.contains(name) {
                     continue;
                 }
-                if info.fields.iter().any(|(_, t)| self.ty_needs_release(t, &rel)) {
+                if info
+                    .fields
+                    .iter()
+                    .any(|(_, t)| self.ty_needs_release(t, &rel))
+                {
                     rel.insert(name.clone());
                     changed = true;
                 }
@@ -5221,7 +5414,8 @@ fn walk_drop_expr(e: &Expr, out: &mut Vec<(&'static str, String, Span)>) {
                 ExprKind::Path(p) if p.last().map(|s| s.as_str()) == Some("spawn") => {
                     out.push((
                         "E0210",
-                        "`drop` 内不得 spawn 新任务（§2.3 第 1 条）：drop 结束时 self 已失效".into(),
+                        "`drop` 内不得 spawn 新任务（§2.3 第 1 条）：drop 结束时 self 已失效"
+                            .into(),
                         e.span,
                     ));
                 }
@@ -5314,7 +5508,6 @@ fn walk_drop_expr(e: &Expr, out: &mut Vec<(&'static str, String, Span)>) {
         _ => {}
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -5830,7 +6023,8 @@ mod tests {
 
     #[test]
     fn fn_returns_value() {
-        let c = codes("fn add(a: i32, b: i32): i32 {\n a + b\n }\nfn main() {\n print(add(1, 2))\n }");
+        let c =
+            codes("fn add(a: i32, b: i32): i32 {\n a + b\n }\nfn main() {\n print(add(1, 2))\n }");
         assert!(c.is_empty(), "实际：{c:?}");
     }
 
@@ -5989,10 +6183,7 @@ mod tests {
                  }\n\
              }",
         );
-        assert!(
-            field.contains(&"LX0217"),
-            "字段向量同样要挡住：{field:?}"
-        );
+        assert!(field.contains(&"LX0217"), "字段向量同样要挡住：{field:?}");
         // 只读遍历、循环之后再写、快照遍历、按下标遍历都合法
         let ok = codes(
             "fn main() {\n\
@@ -6431,8 +6622,6 @@ b"""
         assert!(c.contains(&"LX0204"), "实际：{c:?}");
     }
 
-
-
     #[test]
     fn slices_are_checked() {
         let src = r#"
@@ -6767,19 +6956,22 @@ fn main() {
     #[test]
     fn str_index_of_is_signed_count_is_usize() {
         // index_of 可为 -1，返回有符号；赋值给 i64 合法
-        assert!(diags_of(
-            "fn main(){ let p: i64 = \"abc\".index_of(\"b\"); println(p) }"
-        )
-        .is_empty());
+        assert!(
+            diags_of("fn main(){ let p: i64 = \"abc\".index_of(\"b\"); println(p) }").is_empty()
+        );
         // count 返回 usize
-        assert!(diags_of("fn main(){ let n: usize = \"abc\".count(\"b\"); println(n) }")
-            .is_empty());
+        assert!(
+            diags_of("fn main(){ let n: usize = \"abc\".count(\"b\"); println(n) }").is_empty()
+        );
     }
 
     #[test]
     fn str_method_bad_arg_type_reports() {
         // 谓词参数必须是 str
-        assert_eq!(codes("fn main(){ println(\"a\".contains(5)) }"), vec!["LX0211"]);
+        assert_eq!(
+            codes("fn main(){ println(\"a\".contains(5)) }"),
+            vec!["LX0211"]
+        );
         // repeat 次数必须是整数
         assert!(codes("fn main(){ println(\"a\".repeat(\"x\")) }").contains(&"LX0211"));
     }
@@ -6825,9 +7017,7 @@ fn main() {
     #[test]
     fn map_new_needs_annotation() {
         // 无标注时无法推断键值类型
-        assert!(
-            codes("fn main(){ let m = Map::new(); println(m.len()) }").contains(&"LX0252")
-        );
+        assert!(codes("fn main(){ let m = Map::new(); println(m.len()) }").contains(&"LX0252"));
     }
 
     #[test]
@@ -6854,8 +7044,10 @@ fn main() {
     #[test]
     fn set_get_or_is_unknown_method() {
         // Set 没有 get_or，落到未知方法错误
-        assert!(codes("fn main(){ let mut s: Set<i32> = Set::new(); println(s.get_or(1,2)); }")
-            .contains(&"LX0220"));
+        assert!(
+            codes("fn main(){ let mut s: Set<i32> = Set::new(); println(s.get_or(1,2)); }")
+                .contains(&"LX0220")
+        );
     }
 
     #[test]
@@ -7123,7 +7315,20 @@ fn main() {
         ));
         assert!(pair.is_empty(), "实际：{pair:?}");
         // take 的数量参数需要整数
-        let t = codes(&format!("{} let w: Vec<i32> = v.take(2usize) }}", vec_decl()));
+        let t = codes(&format!(
+            "{} let w: Vec<i32> = v.take(2usize) }}",
+            vec_decl()
+        ));
         assert!(t.is_empty(), "实际：{t:?}");
+    }
+
+    #[test]
+    fn async_fn_is_reported_as_unimplemented() {
+        // 规范第 16 章尚未实现：async fn 不能静默按同步函数编译
+        let c = codes(
+            "async fn tick(): i32 { 1 }\n\
+             fn main() { println(1) }",
+        );
+        assert_eq!(c, vec!["LX0301"]);
     }
 }
