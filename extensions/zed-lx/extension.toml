@@ -3,7 +3,7 @@ name = "Liuxing"
 version = "0.1.0"
 schema_version = 1
 description = "Liuxing language support (syntax highlighting, outline, go-to-definition)."
-repository = "https://github.com/wmf/liuxing-lang"
+repository = "https://github.com/wangmingfa/liuxing-lang"
 authors = ["wmf"]
 
 languages = ["languages/lx"]
