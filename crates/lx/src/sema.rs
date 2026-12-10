@@ -5,7 +5,7 @@
 
 use crate::ast::*;
 use crate::diagnostics::{Diag, Span};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 // ---------------------------------------------------------------------------
 // 类型
@@ -340,6 +340,8 @@ pub struct Checker {
     trait_impls: HashMap<String, Vec<String>>,
     /// 当前正在检查的函数/方法的泛型约束
     cur_bounds: Vec<(String, Vec<String>)>,
+    /// 规范 §8.1 P1/P2：每个具名类型的析构信息（DropKind + NeedsRelease + MustClose）
+    drop_infos: HashMap<String, DropInfo>,
 }
 
 pub fn check(prog: &Program) -> Vec<Diag> {
@@ -369,10 +371,12 @@ pub fn check(prog: &Program) -> Vec<Diag> {
         traits: builtin_traits(),
         trait_impls: HashMap::new(),
         cur_bounds: Vec::new(),
+        drop_infos: HashMap::new(),
     };
     c.declare(prog);
     c.install_builtin_types();
     c.signatures(prog);
+    c.drop_analysis(prog);
     c.bodies(prog);
     c.resolve_borrows();
     c.diags
@@ -656,7 +660,10 @@ impl Checker {
                             .map(|t| self.lower_ty(t, &generics, m.span))
                             .unwrap_or(Ty::Unit);
                         if let Some(name) = &key {
-                            if self.methods.contains_key(&(name.clone(), m.name.clone())) {
+                            if self.methods.contains_key(&(name.clone(), m.name.clone()))
+                                && m.name != "drop"
+                            {
+                                // 重复的 drop 由 drop_analysis 统一报 E0202（§2.1），避免同一处两码
                                 self.err_at(
                                     "LX0231",
                                     format!("类型 `{name}` 上方法 `{}` 重复定义", m.name),
@@ -733,7 +740,10 @@ impl Checker {
         self.cur_span = saved;
     }
 
+
     // ---- 第三遍：函数体 -------------------------------------------------
+
+
 
     fn bodies(&mut self, prog: &Program) {
         for item in &prog.items {
@@ -841,6 +851,10 @@ impl Checker {
         // 泛型参数在当前函数内可用（较低优先级，仅作类型名）
         let _ = &info.generics;
 
+        if f.name == "drop" && impl_target.is_some() {
+            // §8.1 P5：drop 体的禁令与 moved-out 检查
+            self.check_drop_body(&f.body);
+        }
         let body_ty = self.block(&f.body, Some(&ret));
         if !ret.is_error() && !body_ty.is_error() && !self.compatible(&body_ty, &ret) {
             self.err_at(
@@ -4885,6 +4899,423 @@ impl ImplBlock {
 // 测试
 // ---------------------------------------------------------------------------
 
+
+// ---------------------------------------------------------------------------
+// 析构分析（规范 §3、§8.1 的 P1/P2、§8.5 的定义级诊断）
+// ---------------------------------------------------------------------------
+
+/// 规范 §8.1 P1 的 `DropKind`。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropKind {
+    /// 无 `drop()` 且字段都不需要释放：不合成 glue（§3.6）
+    None,
+    /// 用户自定义 `drop()`（§3.2）
+    User,
+    /// 编译器按字段合成的 glue（§3.1）
+    Auto,
+}
+
+impl Default for DropKind {
+    fn default() -> Self {
+        DropKind::None
+    }
+}
+
+/// 规范 §8.2 的 `DropInfo`（P1 + P2 的结果）。
+#[derive(Clone, Debug, Default)]
+pub struct DropInfo {
+    pub kind: DropKind,
+    /// `NeedsRelease(T)`：只影响 glue 与检查，不影响任何函数签名（§3.4）
+    pub needs_release: bool,
+    /// 字段声明顺序，供逆序释放生成（§4.4）
+    pub field_order: Vec<String>,
+    /// `MustClose`：类型上声明了 `close()`，未关闭时给 `W0101`（§6.7）
+    pub must_close: bool,
+}
+
+impl Checker {
+    /// 容器/内建泛型：释放责任由元素类型决定（§3.5）
+    fn builtin_container_args(name: &str) -> Option<usize> {
+        Some(match name {
+            "Vec" | "Set" | "Iter" | "Option" => 1,
+            "Map" | "Result" => 2,
+            _ => return None,
+        })
+    }
+
+    /// `NeedsRelease(ty)`，`rel` 是已确定有释放责任的具名类型集合
+    fn ty_needs_release(&self, t: &Ty, rel: &HashSet<String>) -> bool {
+        match t {
+            Ty::Named { name, args } => {
+                if rel.contains(name) {
+                    return true;
+                }
+                match Self::builtin_container_args(name) {
+                    Some(n) => args
+                        .iter()
+                        .take(n)
+                        .any(|a| self.ty_needs_release(a, rel)),
+                    // 用户泛型 struct：字段含 Ty::Param，单态化后才能定；此处按不含处理（§3.5）
+                    None => false,
+                }
+            }
+            Ty::Array(e, _) => self.ty_needs_release(e, rel),
+            Ty::Tuple(items) => items.iter().any(|t| self.ty_needs_release(t, rel)),
+            // 引用不拥有被指向对象（§7.5）
+            Ty::Ref { .. } | Ty::Slice(_) => false,
+            _ => false,
+        }
+    }
+
+    /// P1+P2：收集 DropKind / NeedsRelease / MustClose，并做定义级检查。
+    fn drop_analysis(&mut self, prog: &Program) {
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        let mut user_drop: HashSet<String> = HashSet::new();
+        let mut must_close: HashSet<String> = HashSet::new();
+
+        fn walk(
+            items: &[Item],
+            lower: &mut dyn FnMut(&Type) -> Option<String>,
+            seen: &mut HashMap<String, usize>,
+            user_drop: &mut HashSet<String>,
+            must_close: &mut HashSet<String>,
+            out: &mut Vec<(&'static str, String, Span)>,
+        ) {
+            for item in items {
+                match item {
+                    Item::Impl(b) => {
+                        let Some(key) = lower(&b.target) else { continue };
+                        for m in &b.methods {
+                            match m.name.as_str() {
+                                "drop" => {
+                                    let n = seen.entry(key.clone()).or_insert(0);
+                                    *n += 1;
+                                    if *n > 1 {
+                                        out.push((
+                                            "E0202",
+                                            format!("类型 `{key}` 重复定义 `drop`（§2.1：至多一个）"),
+                                            m.span,
+                                        ));
+                                        continue;
+                                    }
+                                    if m.is_async {
+                                        out.push((
+                                            "E0201",
+                                            "v1 不支持 `async fn drop()`；异步收尾请使用 close()（§2.3、§2.4）"
+                                                .into(),
+                                            m.span,
+                                        ));
+                                    }
+                                    let extra = m.params.iter().any(|p| p.self_kind.is_none());
+                                    if extra || m.ret.is_some() || m.is_pub {
+                                        out.push((
+                                            "E0203",
+                                            "`drop` 不得声明参数、返回类型，也不得声明为 pub（§2.1）"
+                                                .into(),
+                                            m.span,
+                                        ));
+                                    }
+                                    user_drop.insert(key.clone());
+                                }
+                                "close" => {
+                                    must_close.insert(key.clone());
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    Item::Mod(m) => {
+                        if let Some(inner) = &m.items {
+                            walk(inner, lower, seen, user_drop, must_close, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let mut decl_diags = Vec::new();
+        {
+            let structs = &self.structs;
+            let enums = &self.enums;
+            let mut lower = |t: &Type| -> Option<String> {
+                let gens = impl_target_generics(t);
+                let ty = match t {
+                    Type::Path { path, args } if args.is_empty() && path.len() == 1 => {
+                        let name = &path[0];
+                        if structs.contains_key(name) || enums.contains_key(name) {
+                            Some(Ty::Named {
+                                name: name.clone(),
+                                args: Vec::new(),
+                            })
+                        } else {
+                            None
+                        }
+                    }
+                    _ => {
+                        let _ = gens;
+                        None
+                    }
+                };
+                ty.and_then(|t| type_key(&t))
+            };
+            walk(
+                &prog.items,
+                &mut lower,
+                &mut seen,
+                &mut user_drop,
+                &mut must_close,
+                &mut decl_diags,
+            );
+        }
+        self.diags.extend(
+            decl_diags
+                .into_iter()
+                .map(|(c, m, s)| Diag::new(c, m, s)),
+        );
+
+        // NeedsRelease 的不动点：种子是用户定义 drop 的类型，沿字段包含关系向上传播。
+        // 用不动点而不是递归，是为了让互递归的类型（`struct A { b: B }` / `struct B { a: A }`）
+        // 也能收敛，不会无限展开。
+        let mut rel: HashSet<String> = user_drop.clone();
+        loop {
+            let mut changed = false;
+            for (name, info) in self.structs.iter() {
+                if rel.contains(name) {
+                    continue;
+                }
+                if info.fields.iter().any(|(_, t)| self.ty_needs_release(t, &rel)) {
+                    rel.insert(name.clone());
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+
+        for (name, info) in self.structs.iter() {
+            let kind = if user_drop.contains(name) {
+                DropKind::User
+            } else if rel.contains(name) {
+                DropKind::Auto
+            } else {
+                DropKind::None
+            };
+            self.drop_infos.insert(
+                name.clone(),
+                DropInfo {
+                    kind,
+                    needs_release: rel.contains(name),
+                    field_order: info.fields.iter().map(|(n, _)| n.clone()).collect(),
+                    must_close: must_close.contains(name),
+                },
+            );
+        }
+        for name in must_close {
+            // 只声明 close 而没有 drop 的类型也要记录 MustClose（§6.7）
+            if let Some(d) = self.drop_infos.get_mut(&name) {
+                d.must_close = true;
+            }
+        }
+    }
+
+    // ---- `drop` 体的禁令检查（§2.3、§7.1；对应 §8.1 的 P5）----------------
+
+    fn check_drop_body(&mut self, body: &Block) {
+        let mut hits: Vec<(&'static str, String, Span)> = Vec::new();
+        walk_drop_block(body, &mut hits);
+        for (code, msg, span) in hits {
+            self.diags.push(Diag::new(code, msg, span));
+        }
+    }
+}
+
+/// `self` / `self.a.b` 这类以 self 为根的接收者
+fn rooted_at_self(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Index { base, .. } => rooted_at_self(base),
+        ExprKind::SelfExpr => true,
+        ExprKind::Field { base, .. } => rooted_at_self(base),
+        ExprKind::Unary {
+            op: UnOp::Deref,
+            expr,
+        } => rooted_at_self(expr),
+        ExprKind::Group(inner) => rooted_at_self(inner),
+        _ => false,
+    }
+}
+
+fn walk_drop_block(b: &Block, out: &mut Vec<(&'static str, String, Span)>) {
+    for st in &b.stmts {
+        walk_drop_stmt(st, out);
+    }
+}
+
+fn walk_drop_stmt(st: &Stmt, out: &mut Vec<(&'static str, String, Span)>) {
+    match &st.kind {
+        StmtKind::Let { init, .. } => {
+            // §7.1：只允许静态可确定的字段路径，动态索引部分移动报 E0304
+            if let ExprKind::Index { base, .. } = &init.kind
+                && rooted_at_self(base)
+            {
+                out.push((
+                    "E0304",
+                    "`drop` 内不得用动态索引把字段移出（§7.1）：请先取出整个字段或改用字段路径"
+                        .into(),
+                    init.span,
+                ));
+            }
+            walk_drop_expr(init, out);
+        }
+        StmtKind::Defer(e) => walk_drop_expr(e, out),
+        StmtKind::Assign { place, value, .. } => {
+            walk_drop_expr(place, out);
+            walk_drop_expr(value, out);
+        }
+        StmtKind::Return(Some(e)) => {
+            // §2.3 第 4 条：drop 不得返回业务值 / 向外传播错误
+            out.push((
+                "E0213",
+                "`drop` 不得返回业务值或向外传播错误（§2.3）：错误通道是 close()".into(),
+                st.span,
+            ));
+            walk_drop_expr(e, out);
+        }
+        StmtKind::Return(None) => {}
+        StmtKind::Break(Some(e)) => walk_drop_expr(e, out),
+        StmtKind::Break(None) | StmtKind::Continue => {}
+        StmtKind::While { cond, body } => {
+            walk_drop_expr(cond, out);
+            walk_drop_block(body, out);
+        }
+        StmtKind::Loop(body) => walk_drop_block(body, out),
+        StmtKind::For { iter, body, .. } => {
+            walk_drop_expr(iter, out);
+            walk_drop_block(body, out);
+        }
+        StmtKind::Expr { expr, .. } => walk_drop_expr(expr, out),
+    }
+}
+
+fn walk_drop_expr(e: &Expr, out: &mut Vec<(&'static str, String, Span)>) {
+    match &e.kind {
+        ExprKind::Call { callee, args } => {
+            match &callee.kind {
+                ExprKind::Field { base, name } if name == "drop" => {
+                    let msg = if matches!(base.kind, ExprKind::SelfExpr) {
+                        "`drop` 内不得递归调用自身的 `drop()`（§2.3 第 3 条）"
+                    } else {
+                        "`drop` 内不得手动调用字段的 `drop()`（§2.3 第 3 条）；需要接管释放时机请把字段 move 成局部量（§4.8）"
+                    };
+                    out.push(("E0212", msg.into(), e.span));
+                }
+                ExprKind::Field { base, name } if name == "close" && rooted_at_self(base) => {
+                    out.push((
+                        "E0211",
+                        "`drop` 内不得调用自身的 `close()`（§2.3 第 2 条）：close 是业务侧显式路径，drop 是兜底"
+                            .into(),
+                        e.span,
+                    ));
+                }
+                ExprKind::Path(p) if p.last().map(|s| s.as_str()) == Some("spawn") => {
+                    out.push((
+                        "E0210",
+                        "`drop` 内不得 spawn 新任务（§2.3 第 1 条）：drop 结束时 self 已失效".into(),
+                        e.span,
+                    ));
+                }
+                _ => {}
+            }
+            walk_drop_expr(callee, out);
+            for a in args {
+                walk_drop_expr(a, out);
+            }
+        }
+        ExprKind::Try(inner) => {
+            out.push((
+                "E0213",
+                "`drop` 不得向外传播错误（§2.3 第 4 条）：`?` 在清理路径上没有可返回的错误位置"
+                    .into(),
+                e.span,
+            ));
+            walk_drop_expr(inner, out);
+        }
+        ExprKind::Unary { expr, .. } => walk_drop_expr(expr, out),
+        ExprKind::Binary { lhs, rhs, .. } => {
+            walk_drop_expr(lhs, out);
+            walk_drop_expr(rhs, out);
+        }
+        ExprKind::Index { base, index } => {
+            walk_drop_expr(base, out);
+            walk_drop_expr(index, out);
+        }
+        ExprKind::Slice { base, lo, hi, .. } => {
+            walk_drop_expr(base, out);
+            if let Some(x) = lo {
+                walk_drop_expr(x, out);
+            }
+            if let Some(x) = hi {
+                walk_drop_expr(x, out);
+            }
+        }
+        ExprKind::Field { base, .. } => walk_drop_expr(base, out),
+        ExprKind::Cast { expr, .. } => walk_drop_expr(expr, out),
+        ExprKind::Tuple(items) | ExprKind::Array(items) => {
+            for i in items {
+                walk_drop_expr(i, out);
+            }
+        }
+        ExprKind::ArrayRepeat { elem, count } => {
+            walk_drop_expr(elem, out);
+            walk_drop_expr(count, out);
+        }
+        ExprKind::Block(b) | ExprKind::Loop(b) => walk_drop_block(b, out),
+        ExprKind::If {
+            cond,
+            then_block,
+            else_,
+        } => {
+            walk_drop_expr(cond, out);
+            walk_drop_block(then_block, out);
+            if let Some(e) = else_ {
+                walk_drop_expr(e, out);
+            }
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            walk_drop_expr(scrutinee, out);
+            for a in arms {
+                if let Some(g) = &a.guard {
+                    walk_drop_expr(g, out);
+                }
+                walk_drop_expr(&a.body, out);
+            }
+        }
+        ExprKind::Closure { body, .. } => match body {
+            ClosureBody::Expr(e) => walk_drop_expr(e, out),
+            ClosureBody::Block(b) => walk_drop_block(b, out),
+        },
+        ExprKind::StructLit { fields, .. } => {
+            for f in fields {
+                if let Some(v) = &f.value {
+                    walk_drop_expr(v, out);
+                }
+            }
+        }
+        ExprKind::Range { lo, hi, .. } => {
+            if let Some(x) = lo {
+                walk_drop_expr(x, out);
+            }
+            if let Some(x) = hi {
+                walk_drop_expr(x, out);
+            }
+        }
+        ExprKind::Group(inner) => walk_drop_expr(inner, out),
+        _ => {}
+    }
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::check;
@@ -5183,6 +5614,127 @@ mod tests {
                      println(\"yes\")\n\
                  }\n\
              }",
+        );
+        assert!(c.is_empty(), "实际：{c:?}");
+    }
+
+    // ---- 析构（规范 v1.1 §2、§3、§7）----------------------------------
+
+    #[test]
+    fn struct_body_drop_is_a_lifecycle_method() {
+        // 规范 §2.1 的写法：drop 写在类型体内、无参、体内用 self
+        let c = codes(
+            "struct File { fd: i32\n\
+             \n\
+                 fn drop() {\n\
+                     println(self.fd)\n\
+                 }\n\
+             }\n\
+             fn main() {\n\
+                 let f = File { fd: 3 }\n\
+                 println(f.fd)\n\
+             }",
+        );
+        assert!(c.is_empty(), "实际：{c:?}");
+    }
+
+    #[test]
+    fn duplicate_drop_reports_e0202() {
+        let c = codes(
+            "struct R { v: i32 }\n\
+             impl R {\n\
+                 fn drop() { println(self.v) }\n\
+                 fn drop() { println(1) }\n\
+             }\n\
+             fn main() { let r = R { v: 1 }; println(r.v) }",
+        );
+        assert_eq!(c, vec!["E0202"], "重复 drop 只报一次 E0202");
+    }
+
+    #[test]
+    fn async_drop_reports_e0201() {
+        let c = codes(
+            "struct A { v: i32 }\n\
+             impl A { async fn drop() { println(self.v) } }\n\
+             fn main() { let a = A { v: 1 }; println(a.v) }",
+        );
+        assert!(c.contains(&"E0201"), "实际：{c:?}");
+    }
+
+    #[test]
+    fn drop_with_params_or_return_reports_e0203() {
+        let c = codes(
+            "struct A { v: i32 }\n\
+             impl A { fn drop(x: i32): i32 { x } }\n\
+             fn main() { let a = A { v: 1 }; println(a.v) }",
+        );
+        assert_eq!(c, vec!["E0203"], "实际：{c:?}");
+    }
+
+    #[test]
+    fn drop_calling_own_close_reports_e0211() {
+        let c = codes(
+            "struct A { v: i32 }\n\
+             impl A {\n\
+                 fn close(&mut self): i32 { self.v }\n\
+                 fn drop() { self.close() }\n\
+             }\n\
+             fn main() { let a = A { v: 1 }; println(a.v) }",
+        );
+        assert!(c.contains(&"E0211"), "实际：{c:?}");
+    }
+
+    #[test]
+    fn drop_calling_field_drop_reports_e0212() {
+        let c = codes(
+            "struct Inner { v: i32 }\n\
+             impl Inner { fn drop() { println(self.v) } }\n\
+             struct Outer { inner: Inner }\n\
+             impl Outer { fn drop() { self.inner.drop() } }\n\
+             fn main() { let o = Outer { inner: Inner { v: 1 } }; println(o.inner.v) }",
+        );
+        assert!(c.contains(&"E0212"), "实际：{c:?}");
+    }
+
+    #[test]
+    fn drop_with_try_or_return_value_reports_e0213() {
+        let c = codes(
+            "struct A { v: i32 }\n\
+             impl A {\n\
+                 fn helper(&mut self): i32 { self.v }\n\
+                 fn drop() { let x = self.helper()? }\n\
+             }\n\
+             fn main() { let a = A { v: 1 }; println(a.v) }",
+        );
+        assert!(c.contains(&"E0213"), "实际：{c:?}");
+
+        let c = codes(
+            "struct B { v: i32 }\n\
+             impl B { fn drop() { return 1 } }\n\
+             fn main() { let b = B { v: 1 }; println(b.v) }",
+        );
+        assert!(c.contains(&"E0213"), "实际：{c:?}");
+    }
+
+    #[test]
+    fn drop_moving_by_dynamic_index_reports_e0304() {
+        let c = codes(
+            "struct V { items: [i32; 3] }\n\
+             impl V { fn drop() { let x = self.items[0]; println(x) } }\n\
+             fn main() { let v = V { items: [1, 2, 3] }; println(v.items[0]) }",
+        );
+        assert!(c.contains(&"E0304"), "实际：{c:?}");
+    }
+
+    #[test]
+    fn drop_may_move_field_to_local() {
+        // §4.8 / §7.1：字段 move 成局部量是合法通道
+        let c = codes(
+            "struct Inner { v: i32 }\n\
+             impl Inner { fn drop() { println(self.v) } }\n\
+             struct Outer { inner: Inner }\n\
+             impl Outer { fn drop() { let i = self.inner; println(i.v) } }\n\
+             fn main() { let o = Outer { inner: Inner { v: 1 } }; println(o.inner.v) }",
         );
         assert!(c.is_empty(), "实际：{c:?}");
     }
