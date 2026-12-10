@@ -56,7 +56,8 @@ module.exports = grammar({
   ],
 
   rules: {
-    source_file: $ => repeat(choice($._nl, $._item)),
+    // 顶层除项之外也接受裸语句：文档片段块（`n += 1`）、速查表、粘贴半截代码都不至于整片变 ERROR。
+    source_file: $ => repeat(choice($._nl, $._item, $._statement)),
 
     _nl: $ => /\n+/,
 
@@ -201,16 +202,17 @@ module.exports = grammar({
       optional(';'),
     ),
 
-    global_let: $ => seq(
+    // 顶层 `let` 优先按 global_let 解析（下面 source_file 也允许裸语句，两者前缀重叠）。
+    global_let: $ => prec(1, seq(
       optional('pub'),
       'let',
       optional('mut'),
       field('name', $.identifier),
       optional(seq(':', $.type)),
       '=',
-      $._expression,
+      choice($._expression, $.block),
       optional(';'),
-    ),
+    )),
 
     // `mod foo;` / `mod foo { ... }`：与 crates/lx/src/parser.rs 的 mod_decl 一致
     mod_decl: $ => seq(
@@ -238,7 +240,12 @@ module.exports = grammar({
 
     block: $ => seq('{', repeat(choice($._nl, $._statement)), '}'),
 
+    // 作用域块语句（`{ let y = 1; ... }`）。必须换行打头：
+    // 否则 `let p = P { a: 1 }` 会被拆成 `P` + 块，结构体字面量就没了。
+    block_statement: $ => prec(1, seq($._nl, $.block)),
+
     _statement: $ => choice(
+      $.block_statement,
       $.let_statement,
       $.defer_statement,
       $.return_statement,
@@ -256,7 +263,7 @@ module.exports = grammar({
       field('pattern', $.pattern),
       optional(seq(':', $.type)),
       '=',
-      field('value', $._expression),
+      field('value', choice($._expression, $.block)),
       optional(';'),
     ),
 
@@ -367,6 +374,7 @@ module.exports = grammar({
       $.closure_expression,
       $.struct_literal,
       $.array_literal,
+      $.tuple_expression,
       $.parenthesized_expression,
       $.path,
       $.self,
@@ -385,6 +393,17 @@ module.exports = grammar({
     boolean_literal: $ => choice('true', 'false'),
 
     parenthesized_expression: $ => seq('(', $._expression, ')'),
+
+    // 元组表达式要求至少一个逗号（`(a, b)`），这样 `(a)` 只会是括号表达式，无需动态歧义。
+    tuple_expression: $ => seq(
+      '(',
+      $._expression,
+      ',',
+      $._expression,
+      repeat(seq(',', $._expression)),
+      optional(','),
+      ')',
+    ),
 
     unary_expression: $ => prec(PREC.unary, seq(
       field('operator', choice('-', '!', '&', '&mut', '*')),
@@ -439,7 +458,8 @@ module.exports = grammar({
     field_expression: $ => prec(PREC.index, seq(
       field('object', $._expression),
       '.',
-      field('field', $.identifier),
+      // 元组取元素用 `t.0`、`t.1`：字段位置可以是数字
+      field('field', choice($.identifier, $.number_literal)),
     )),
 
     index_expression: $ => prec(PREC.index, seq(
@@ -466,13 +486,14 @@ module.exports = grammar({
       '}',
     ),
 
-    match_arm: $ => seq(
+    // 分支体里的块归 match_arm，不再当作"块表达式"（两者前缀相同，靠优先级定胜负）。
+    match_arm: $ => prec(1, seq(
       field('pattern', $.pattern),
       optional(seq('if', field('guard', $._expression))),
       '=>',
       field('body', choice($._expression, $.block)),
       optional(','),
-    ),
+    )),
 
     closure_expression: $ => prec.right(PREC.closure, seq(
       '(',
@@ -495,10 +516,14 @@ module.exports = grammar({
       '}',
     )),
 
-    struct_field_initializer: $ => seq(
+    // `Rect { w: 1 }` 与简写 `Rect { w, h }`（字段名同名变量）都合法。
+    struct_field_initializer: $ => choice(
+      seq(
+        field('name', $.identifier),
+        ':',
+        field('value', $._expression),
+      ),
       field('name', $.identifier),
-      ':',
-      field('value', $._expression),
     ),
 
     array_literal: $ => seq(
@@ -529,7 +554,13 @@ module.exports = grammar({
       $.slice_type,
       $.function_type,
       $.unit_type,
+      $.tuple_type,
     ),
+
+    // 元组类型 `(i32, str)`；`()` 由 unit_type 负责。
+    tuple_type: $ => prec(1, seq('(', $._type_list, ')')),
+
+    _type_list: $ => seq($.type, seq(',', $.type), repeat(seq(',', $.type)), optional(',')),
 
     primitive_type: $ => choice(
       'i32', 'i64', 'usize', 'u32', 'u64',
@@ -576,11 +607,20 @@ module.exports = grammar({
 
     identifier: $ => /[A-Za-z_][A-Za-z0-9_]*/,
 
-    number_literal: $ => token(choice(
-      /0x[0-9a-fA-F_]+/,
-      /0o[0-7_]+/,
-      /0b[01_]+/,
-      /[0-9][0-9_]*(\.[0-9_]+)?([eE][+-]?[0-9]+)?/,
+    // 整数/浮点字面量可带类型后缀（SPEC §4）：`42i64`、`9usize`、`1.5f32`。
+    // 后缀必须是合法类型名，否则 `0xFF` 后面的标识符就会被吞掉。
+    number_literal: $ => token(seq(
+      choice(
+        /0x[0-9a-fA-F_]+/,
+        /0o[0-7_]+/,
+        /0b[01_]+/,
+        /[0-9][0-9_]*(\.[0-9_]+)?([eE][+-]?[0-9]+)?/,
+      ),
+      optional(choice(
+        'i8', 'i16', 'i32', 'i64', 'isize',
+        'u8', 'u16', 'u32', 'u64', 'usize',
+        'f32', 'f64',
+      )),
     )),
 
     string_literal: $ => token(seq(

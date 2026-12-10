@@ -39,7 +39,35 @@ function validateStaticFiles() {
   };
   walk(grammar);
   assert(regexCount > 10, `TextMate 正则太少：${regexCount}`);
+  validateSnippets(packageJson);
   console.log(`静态文件 OK（${regexCount} 条正则）`);
+}
+
+/** 校验 snippets：清单里注册的路径存在、每个 snippet 都有唯一前缀和 body。 */
+function validateSnippets(packageJson) {
+  const entries = packageJson.contributes && packageJson.contributes.snippets;
+  assert(Array.isArray(entries) && entries.length > 0, 'package.json 未注册 snippets');
+  for (const entry of entries) {
+    assert.strictEqual(entry.language, 'lx');
+    const snippets = loadJson(entry.path.replace(/^\.\//, ''));
+    const names = Object.keys(snippets);
+    assert(names.length >= 15, `snippet 太少：${names.length}`);
+    const prefixes = new Set();
+    for (const name of names) {
+      const snip = snippets[name];
+      assert(Array.isArray(snip.prefix) || typeof snip.prefix === 'string', `${name}: 缺 prefix`);
+      assert(Array.isArray(snip.body), `${name}: body 必须是行数组`);
+      assert(snip.body.length > 0, `${name}: body 为空`);
+      for (const p of [].concat(snip.prefix)) {
+        assert(typeof p === 'string' && p.length > 0, `${name}: 空前缀`);
+        assert(!prefixes.has(p), `${name}: 前缀重复 ${p}`);
+        prefixes.add(p);
+      }
+      // snippet 里 `$$` 是非法转义，`${` 后面必须跟数字或合法占位符
+      const text = snip.body.join('\n');
+      assert(!/\$\$/.test(text), `${name}: 出现非法 \$\$`);
+    }
+  }
 }
 
 function waitFor(predicate, timeoutMs) {

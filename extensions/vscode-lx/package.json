@@ -65,7 +65,13 @@
           "description": "lx 可执行文件（需已安装）；留空时按 PATH 中的 lx、工作区根目录的 lx.sh、扩展所在仓库的 lx.sh 顺序查找。"
         }
       }
-    }
+    },
+    "snippets": [
+      {
+        "language": "lx",
+        "path": "./snippets/lx.json"
+      }
+    ]
   },
   "scripts": {
     "test": "node test/smoke.js",

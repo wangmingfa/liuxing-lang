@@ -2,8 +2,13 @@
 [
   "fn" "let" "mut" "struct" "enum" "trait" "impl" "pub" "copy" "const"
   "defer" "return" "break" "continue" "while" "loop" "for" "in"
-  "if" "else" "match" "as"
+  "if" "else" "match" "as" "mod" "use"
 ] @keyword
+
+; 保留字（SPEC §2.3）：语法保留、语义未启用，单独标出避免被当成普通标识符
+[
+  "dyn" "move" "ref" "where" "async" "await" "unsafe"
+] @keyword.reserved
 
 [
   "true" "false"
@@ -38,6 +43,8 @@
 (call_expression function: (path (identifier) @function.call))
 (method_call_expression method: (identifier) @function.method)
 (field_expression field: (identifier) @property)
+; 元组取元素：`t.0` / `t.1`
+(field_expression field: (number_literal) @property)
 (path (identifier) @variable)
 
 ; Literals

@@ -1,0 +1,273 @@
+{
+  "fn main": {
+    "prefix": [
+      "fnmain",
+      "main"
+    ],
+    "body": [
+      "fn main() {",
+      "    $0",
+      "}"
+    ],
+    "description": "程序入口 fn main"
+  },
+  "function": {
+    "prefix": [
+      "fn"
+    ],
+    "body": [
+      "fn ${1:name}(${2:arg}: ${3:i32}): ${4:${3:i32}} {",
+      "    $0",
+      "}"
+    ],
+    "description": "函数定义（lx 用 `: T` 标注返回类型，不是 `->`）"
+  },
+  "generic function": {
+    "prefix": [
+      "fngen",
+      "fngeneric"
+    ],
+    "body": [
+      "fn ${1:name}<${2:T}>(${3:arg}: ${2:T}): ${2:T} {",
+      "    $0",
+      "}"
+    ],
+    "description": "泛型函数"
+  },
+  "struct": {
+    "prefix": [
+      "struct"
+    ],
+    "body": [
+      "struct ${1:Name} {",
+      "    ${2:field}: ${3:i32},",
+      "}"
+    ],
+    "description": "结构体定义"
+  },
+  "enum": {
+    "prefix": [
+      "enum"
+    ],
+    "body": [
+      "enum ${1:Name} {",
+      "    ${2:None},",
+      "    ${3:Some}(${4:i32}),",
+      "}"
+    ],
+    "description": "枚举定义"
+  },
+  "impl block": {
+    "prefix": [
+      "impl"
+    ],
+    "body": [
+      "impl ${1:Name} {",
+      "    fn ${2:method}(self): ${3:i32} {",
+      "        $0",
+      "    }",
+      "}"
+    ],
+    "description": "impl 方法与关联函数"
+  },
+  "trait": {
+    "prefix": [
+      "trait"
+    ],
+    "body": [
+      "trait ${1:Name} {",
+      "    fn ${2:method}(self): ${3:i32}",
+      "}"
+    ],
+    "description": "trait 定义"
+  },
+  "trait impl": {
+    "prefix": [
+      "implfor"
+    ],
+    "body": [
+      "impl ${1:Name} for ${2:Type} {",
+      "    fn ${3:method}(self): ${4:i32} {",
+      "        $0",
+      "    }",
+      "}"
+    ],
+    "description": "为类型实现 trait"
+  },
+  "match": {
+    "prefix": [
+      "match"
+    ],
+    "body": [
+      "match ${1:value} {",
+      "    ${2:pattern} => ${3:result},",
+      "    _ => ${4:fallback},",
+      "}"
+    ],
+    "description": "match 表达式"
+  },
+  "match with guard": {
+    "prefix": [
+      "matchguard"
+    ],
+    "body": [
+      "match ${1:value} {",
+      "    ${2:pattern} if ${3:cond} => ${4:result},",
+      "    _ => ${5:fallback},",
+      "}"
+    ],
+    "description": "带守卫的 match 分支"
+  },
+  "or pattern": {
+    "prefix": [
+      "orpattern"
+    ],
+    "body": [
+      "${1:A} | ${2:B} => ${3:result},"
+    ],
+    "description": "`|` 合并分支（绑定变量必须一致）"
+  },
+  "if / else": {
+    "prefix": [
+      "if",
+      "ifelse"
+    ],
+    "body": [
+      "if ${1:cond} {",
+      "    $2",
+      "} else {",
+      "    $0",
+      "}"
+    ],
+    "description": "if / else（可作表达式）"
+  },
+  "while": {
+    "prefix": [
+      "while"
+    ],
+    "body": [
+      "while ${1:cond} {",
+      "    $0",
+      "}"
+    ],
+    "description": "while 循环"
+  },
+  "for in": {
+    "prefix": [
+      "for"
+    ],
+    "body": [
+      "for ${1:item} in ${2:items} {",
+      "    $0",
+      "}"
+    ],
+    "description": "for 遍历"
+  },
+  "loop with value": {
+    "prefix": [
+      "loop"
+    ],
+    "body": [
+      "let ${1:result} = loop {",
+      "    $2",
+      "    break ${3:value};",
+      "};"
+    ],
+    "description": "`loop` 作表达式，`break 值` 作为结果"
+  },
+  "let": {
+    "prefix": [
+      "let"
+    ],
+    "body": [
+      "let ${1:x}: ${2:i32} = ${3:0};"
+    ],
+    "description": "带类型的绑定"
+  },
+  "let mut": {
+    "prefix": [
+      "letmut"
+    ],
+    "body": [
+      "let mut ${1:x} = ${2:Vec::new()};"
+    ],
+    "description": "可变绑定"
+  },
+  "vec new": {
+    "prefix": [
+      "vec"
+    ],
+    "body": [
+      "let mut ${1:v}: Vec<${2:i32}> = Vec::new();",
+      "${1:v}.push(${3:1});"
+    ],
+    "description": "新建可增长的 Vec 并 push 一个元素"
+  },
+  "iter chain": {
+    "prefix": [
+      "iter"
+    ],
+    "body": [
+      "${1:v}.iter().map((${2:x}) => ${3:x * 2}).take(${4:3}).for_each((${5:y}) => println(${5:y}))"
+    ],
+    "description": "惰性迭代器链（Iter<T>）"
+  },
+  "println": {
+    "prefix": [
+      "println",
+      "print"
+    ],
+    "body": [
+      "println(${1:\"${2:text}\"});"
+    ],
+    "description": "输出一行"
+  },
+  "template string": {
+    "prefix": [
+      "tmpl",
+      "dstr"
+    ],
+    "body": [
+      "`\\${$0}`"
+    ],
+    "description": "模板字符串（`${}` 插值；前缀 d 表示按缩进去除）"
+  },
+  "question mark": {
+    "prefix": [
+      "try"
+    ],
+    "body": [
+      "${1:expr}?"
+    ],
+    "description": "`?` 传播 Err / None"
+  },
+  "defer": {
+    "prefix": [
+      "defer"
+    ],
+    "body": [
+      "defer ${1:println(\"cleanup\")};"
+    ],
+    "description": "defer：作用域结束时执行"
+  },
+  "mod file": {
+    "prefix": [
+      "modf"
+    ],
+    "body": [
+      "mod ${1:name};"
+    ],
+    "description": "引入文件模块 name.lx 或 name/mod.lx"
+  },
+  "mod inline": {
+    "prefix": [
+      "modi"
+    ],
+    "body": [
+      "mod ${1:name} {",
+      "    $0",
+      "}"
+    ],
+    "description": "内联模块"
+  }
+}

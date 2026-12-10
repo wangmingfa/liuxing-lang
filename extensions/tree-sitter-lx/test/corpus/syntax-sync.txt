@@ -190,3 +190,186 @@ fn answer(): i32 {
             (break_statement
               (literal
                 (number_literal)))))))))
+
+==================
+数字字面量带类型后缀
+==================
+
+let a = 42i64
+let b = 9usize
+let c = 1.5f32
+
+---
+
+(source_file
+  (global_let
+    (identifier)
+    (literal
+      (number_literal)))
+  (global_let
+    (identifier)
+    (literal
+      (number_literal)))
+  (global_let
+    (identifier)
+    (literal
+      (number_literal))))
+
+==================
+顶层裸语句（文档片段块）
+==================
+
+let mut n = 0
+n += 1
+n = n * 2
+
+---
+
+(source_file
+  (global_let
+    (identifier)
+    (literal
+      (number_literal)))
+  (assignment_statement
+    (identifier)
+    (literal
+      (number_literal)))
+  (assignment_statement
+    (identifier)
+    (binary_expression
+      (path
+        (identifier))
+      (literal
+        (number_literal)))))
+
+==================
+元组：类型、字面量、下标
+==================
+
+fn add(t: (i32, str)): i32 {
+    let u = (1, "x")
+    u.0 + t.0
+}
+
+---
+
+(source_file
+  (function_item
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type
+          (tuple_type
+            (type
+              (primitive_type))
+            (type
+              (primitive_type))))))
+    (type
+      (primitive_type))
+    (block
+      (let_statement
+        (pattern
+          (identifier))
+        (tuple_expression
+          (literal
+            (number_literal))
+          (literal
+            (string_literal))))
+      (expression_statement
+        (binary_expression
+          (field_expression
+            (path
+              (identifier))
+            (number_literal))
+          (field_expression
+            (path
+              (identifier))
+            (number_literal)))))))
+
+==================
+块表达式与独立块语句
+==================
+
+fn main() {
+    let x = {
+        let a = 1
+        a + 1
+    }
+    {
+        let y = x
+        println(y)
+    }
+}
+
+---
+
+(source_file
+  (function_item
+    (identifier)
+    (parameters)
+    (block
+      (let_statement
+        (pattern
+          (identifier))
+        (block
+          (let_statement
+            (pattern
+              (identifier))
+            (literal
+              (number_literal)))
+          (expression_statement
+            (binary_expression
+              (path
+                (identifier))
+              (literal
+                (number_literal))))))
+      (block_statement
+        (block
+          (let_statement
+            (pattern
+              (identifier))
+            (path
+              (identifier)))
+          (expression_statement
+            (call_expression
+              (identifier)
+              (arguments
+                (path
+                  (identifier))))))))))
+
+==================
+结构体字段简写
+==================
+
+fn make(w: i32, h: i32): Rect {
+    Rect { w, h }
+}
+
+---
+
+(source_file
+  (function_item
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type
+          (primitive_type)))
+      (parameter
+        (identifier)
+        (type
+          (primitive_type))))
+    (type
+      (named_type
+        (path
+          (identifier))))
+    (block
+      (expression_statement
+        (struct_literal
+          (path
+            (identifier))
+          (struct_field_initializer
+            (identifier))
+          (struct_field_initializer
+            (identifier)))))))

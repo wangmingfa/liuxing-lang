@@ -31,10 +31,53 @@ ln -sfn "$PWD/extensions/vscode-lx" ~/.vscode/extensions/wmf.liuxing-lang-0.0.1
 ## 当前能力
 
 - Zed：Tree-sitter 语法高亮、括号匹配、自动缩进、代码大纲
-- VSCode：TextMate 语法高亮、括号/引号配对、注释与缩进规则
-- 两者共用 `lx lsp`：实时诊断、同文件内的定义跳转、悬停签名、分层文档符号
+- VSCode：TextMate 语法高亮、括号/引号配对、注释与缩进规则、25 条 snippet（`fn`/`struct`/`match`/`iter`/`defer` 等）
+- 两者共用 `lx lsp`：实时诊断、跨文件定义跳转、悬停签名、分层文档符号；改子模块时父文件诊断会连带刷新
 
 LSP 服务器是编译器自带的 `lx lsp` 子命令（Rust，复用词法/语法/语义分析，不再依赖 Python）。`lib.rs` 启动时按 PATH 里的 `lx` → 仓库根 `lx.sh` 的顺序定位；两者都找不到时直接报错，不会静默不启动。
+
+## 发布
+
+### Zed
+
+1. 把 `tree-sitter-lx/grammar.js` 与 `src/` 放进**公开**仓库（例如 `github.com/wangmingfa/tree-sitter-lx`），提交后取 commit SHA。
+2. 改 `zed-lx/extension.toml`：`repository` 换成该公开 URL，`rev` 换成第 1 步的 SHA。
+3. 本地先用 `zed: install dev extension` 验证；确认无误后把 `zed-lx/` 作为子模块提 PR 到 `zed-industries/extensions`。
+
+`.grammar-repo` 是 `file://` 本地镜像，它的 commit 只能本机用，**不能**当发布 rev。
+
+### VSCode
+
+```sh
+cd extensions/vscode-lx
+npm run package                      # 先本地打包自测
+npx --yes @vscode/vsce login wmf     # 用 Azure DevOps PAT 登录（只需一次）
+npx --yes @vscode/vsce publish --no-dependencies
+```
+
+`package.json` 的 `publisher` 必须是 Azure DevOps 里真实存在的 publisher；版本号每次发布前递增。下架/回滚用 `npx --yes @vscode/vsce unpublish wmf.liuxing-lang`（市场有冷却期，慎用）。
+
+### 发布前检查单
+
+```sh
+cd extensions/tree-sitter-lx && tree-sitter test          # 语料全绿
+grep -c 'ERROR\|MISSING' test/corpus/*.txt                # 期望树里不该有 ERROR
+cd .. && node vscode-lx/test/smoke.js                     # 扩展协议冒烟
+cd .. && ./lx.sh fmt --check examples/*.lx                # 示例格式零差异
+```
+
+再确认 `extension.toml` 的 `rev` 与公开 grammar 仓库 HEAD 一致，两份 README 里的安装命令能直接复制运行。
+
+## 已知语法限制
+
+Tree-sitter 语法覆盖了当前语言全部构造（`examples/*.lx` 全部零 `ERROR`，`docs/` 里 210 个代码块中 209 个零 `ERROR`）。唯一剩下的缺口是**括号内跨行续写**：
+
+```lx
+let total = (1
+    + 2)
+```
+
+编译器接受（词法在 `(` 里不产生换行记号），但 Tree-sitter 把换行当显式记号，括号内放不下行首运算符。这种写法只影响高亮，不影响编译与 LSP。
 
 ## 修改后要不要重新构建
 

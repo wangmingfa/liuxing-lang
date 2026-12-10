@@ -150,6 +150,11 @@
           "name": "keyword.control.lx"
         },
         {
+          "comment": "保留字（SPEC §2.3）：可用作标识符但语义保留，单独着色以示区别",
+          "match": "\\b(dyn|move|ref|where|async|await|unsafe)\\b",
+          "name": "keyword.reserved.lx"
+        },
+        {
           "match": "\\b(self|Self)\\b",
           "name": "variable.language.lx"
         }

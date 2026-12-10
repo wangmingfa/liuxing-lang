@@ -5,7 +5,8 @@
 ## 功能
 
 - `.lx` 文件关联、括号/引号配对、注释与缩进规则
-- 语法高亮：关键字、类型、字面量、函数/方法调用、字符串模板 `${}` 插值、`d` 模板前缀
+- 语法高亮：关键字（含 `dyn`/`move`/`ref`/`where`/`async`/`await`/`unsafe` 等保留字）、类型、字面量、函数/方法调用、字符串模板 `${}` 插值、`d` 模板前缀
+- snippet：`fn`/`fnmain`/`struct`/`enum`/`impl`/`trait`/`match`/`matchguard`/`for`/`loop`/`iter`/`defer`/`modf` 等 25 条，`.lx` 里直接输入前缀即可
 - 诊断（`LX0xxx`）、悬停签名、跳转定义、文档大纲（顶层 + 子符号）
 - 命令面板 `Liuxing: 重启语言服务器`
 
