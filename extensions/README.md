@@ -19,3 +19,10 @@
 - LSP：同文件内的定义跳转、引用查找、悬停、分层文档符号
 
 LSP 是仓库内的轻量 Python 服务：`zed-lx/lsp/lx-lsp.py`。扩展启动它时以当前工作区根目录拼接路径，因此请把 `liuxing-lang` 仓库根目录作为 Zed 工作区打开。
+
+## 测试 LSP
+
+```bash
+cd extensions/zed-lx/lsp
+python3 -m unittest test_lx_lsp.py -v
+```
