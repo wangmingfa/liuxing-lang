@@ -26,11 +26,21 @@ function commaSep1(rule) {
   return seq(rule, repeat(seq(',', rule)), optional(','));
 }
 
+function commaSepNl($, rule) {
+  return optional(seq(
+    optional($._nl),
+    rule,
+    repeat(seq(',', optional($._nl), rule)),
+    optional(','),
+    optional($._nl),
+  ));
+}
+
 module.exports = grammar({
   name: 'lx',
 
   extras: $ => [
-    /\s/,
+    /[ \t\r]/,
     $.line_comment,
     $.block_comment,
   ],
@@ -45,7 +55,9 @@ module.exports = grammar({
   ],
 
   rules: {
-    source_file: $ => repeat($._item),
+    source_file: $ => repeat(choice($._nl, $._item)),
+
+    _nl: $ => /\n+/,
 
     _item: $ => choice(
       $.function_item,
@@ -73,7 +85,7 @@ module.exports = grammar({
 
     parameters: $ => seq(
       '(',
-      commaSep(choice($.self_parameter, $.parameter)),
+      commaSepNl($, choice($.self_parameter, $.parameter)),
       ')',
     ),
 
@@ -117,7 +129,7 @@ module.exports = grammar({
 
     field_declaration_list: $ => seq(
       '{',
-      commaSep($.field_declaration),
+      commaSepNl($, $.field_declaration),
       '}',
     ),
 
@@ -141,7 +153,7 @@ module.exports = grammar({
       field('name', $.identifier),
       optional($.type_parameters),
       '{',
-      commaSep($.enum_variant),
+      commaSepNl($, $.enum_variant),
       '}',
     ),
 
@@ -155,7 +167,7 @@ module.exports = grammar({
       'trait',
       field('name', $.identifier),
       '{',
-      repeat($.function_signature),
+      repeat(choice($._nl, $.function_signature)),
       '}',
     ),
 
@@ -171,7 +183,7 @@ module.exports = grammar({
       field('type', $.type),
       optional(seq('for', field('trait', $.type))),
       '{',
-      repeat($.function_item),
+      repeat(choice($._nl, $.function_item)),
       '}',
     ),
 
@@ -201,7 +213,7 @@ module.exports = grammar({
     // 块与语句
     // -----------------------------------------------------------------
 
-    block: $ => seq('{', repeat($._statement), '}'),
+    block: $ => seq('{', repeat(choice($._nl, $._statement)), '}'),
 
     _statement: $ => choice(
       $.let_statement,
@@ -385,7 +397,7 @@ module.exports = grammar({
       ']',
     )),
 
-    arguments: $ => seq('(', commaSep($._expression), ')'),
+    arguments: $ => seq('(', commaSepNl($, $._expression), ')'),
 
     if_expression: $ => prec.right(seq(
       'if',
@@ -398,7 +410,7 @@ module.exports = grammar({
       'match',
       field('scrutinee', $._expression),
       '{',
-      repeat($.match_arm),
+      repeat(choice($._nl, $.match_arm)),
       '}',
     ),
 
@@ -426,9 +438,7 @@ module.exports = grammar({
     struct_literal: $ => prec(-1, seq(
       field('name', $.path),
       '{',
-      $.struct_field_initializer,
-      repeat(seq(',', $.struct_field_initializer)),
-      optional(','),
+      commaSepNl($, $.struct_field_initializer),
       '}',
     )),
 
@@ -441,7 +451,7 @@ module.exports = grammar({
     array_literal: $ => seq(
       '[',
       choice(
-        seq(commaSep($._expression)),
+        seq(commaSepNl($, $._expression)),
         seq($._expression, ';', $._expression),
       ),
       ']',
