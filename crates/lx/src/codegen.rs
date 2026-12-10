@@ -1754,8 +1754,30 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
             );
         }
         // 函数体生成期间会触发泛型单态化，补上实例化出来的函数体
-        for b in self.mono_bodies.clone() {
+        for b in self.mono_bodies.drain(..) {
             bodies.push_str(&b);
+        }
+        // 泛型实例的 drop：即使没有调用点也要实例化，否则 glue 没有可调的函数
+        for ty in self.struct_order.clone() {
+            if !ty.contains("__") {
+                continue;
+            }
+            let Some(base) = self.inst_base.get(&ty).cloned() else {
+                continue;
+            };
+            if !self
+                .generic_methods
+                .contains_key(&(base, "drop".to_string()))
+            {
+                continue;
+            }
+            if self.methods.contains_key(&(ty.clone(), "drop".to_string())) {
+                continue;
+            }
+            self.instantiate_generic_method(&ty, "drop", &[], Span::default());
+            for b in self.mono_bodies.drain(..) {
+                bodies.push_str(&b);
+            }
         }
 
         for name in self.fn_order.clone() {
@@ -1790,11 +1812,45 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
             .into_iter()
             .filter(|t| self.glue_needed(t))
             .collect();
+        let vec_drops: Vec<CTy> = self
+            .vec_order
+            .clone()
+            .into_iter()
+            .filter(|e| self.needs_release(e))
+            .collect();
+        let map_drops: Vec<(CTy, CTy)> = self
+            .map_order
+            .clone()
+            .into_iter()
+            .filter(|(k, v)| self.needs_release(k) || self.needs_release(v))
+            .collect();
         for t in &glue_types {
             let _ = writeln!(
                 self.out,
                 "static void lx_drop_{t}({t} *p, lx_cleanup_report *r);"
             );
+        }
+        for e in &vec_drops {
+            let m = self.mangle(e);
+            let _ = writeln!(
+                self.out,
+                "static void lx_drop_vec_{m}(lx_vec_{m} v, lx_cleanup_report *r);"
+            );
+        }
+        for (k, v) in &map_drops {
+            let n = format!("lx_map_{}_{}", self.mangle(k), self.mangle(v));
+            let _ = writeln!(
+                self.out,
+                "static void lx_drop_{n}({n} m, lx_cleanup_report *r);"
+            );
+        }
+        for e in &vec_drops {
+            let g = self.vec_drop_helper(e);
+            self.out.push_str(&g);
+        }
+        for (k, v) in &map_drops {
+            let g = self.map_drop_helper(k, v);
+            self.out.push_str(&g);
         }
         for t in &glue_types {
             let g = self.emit_drop_glue(t);
@@ -2601,8 +2657,25 @@ static int lx_eq___MK__(__KC__ a, __KC__ b) { return a == b; }
         let mv = mangle_ty(v);
         let name = format!("lx_map_{mk}_{mv}");
         let tpl = r#"
-typedef struct __N__ { __KC__ *keys; __VC__ *vals; unsigned char *st; int64_t len; int64_t filled; int64_t cap; } __N__;
-static __N__ __N___new(void) { __N__ m; m.keys = 0; m.vals = 0; m.st = 0; m.len = 0; m.filled = 0; m.cap = 0; return m; }
+typedef struct __N__ { __KC__ *keys; __VC__ *vals; unsigned char *st; __KC__ *ord; int64_t ordlen; int64_t ordcap; int64_t len; int64_t filled; int64_t cap; } __N__;
+static __N__ __N___new(void) { __N__ m; m.keys = 0; m.vals = 0; m.st = 0; m.ord = 0; m.ordlen = 0; m.ordcap = 0; m.len = 0; m.filled = 0; m.cap = 0; return m; }
+/* §4.5：插入序账本，析构按逆插入序进行；表扩容只重排槽位，不影响这里的键序 */
+static void __N___ord_push(__N__ *m, __KC__ k) {
+    if (m->ordlen == m->ordcap) {
+        int64_t nc = m->ordcap ? m->ordcap * 2 : 8;
+        __KC__ *no = (__KC__ *)lx_gc_new((size_t)nc * sizeof(__KC__));
+        if (!no) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+        for (int64_t i = 0; i < m->ordlen; i += 1) no[i] = m->ord[i];
+        m->ord = no; m->ordcap = nc;
+    }
+    m->ord[m->ordlen] = k;
+    m->ordlen += 1;
+}
+static void __N___ord_remove(__N__ *m, __KC__ k) {
+    for (int64_t i = 0; i < m->ordlen; i += 1) {
+        if (__EQ__(m->ord[i], k)) { m->ord[i] = m->ord[m->ordlen - 1]; m->ordlen -= 1; return; }
+    }
+}
 static int64_t __N___slot(const __N__ *m, __KC__ k, int *found) {
     int64_t mask = m->cap - 1;
     int64_t i = (int64_t)(__HH__(k) & (uint64_t)mask);
@@ -2646,7 +2719,7 @@ static int __N___insert(__N__ *m, __KC__ k, __VC__ v) {
     int64_t i = __N___slot(m, k, &found);
     if (m->st[i] == 0) m->filled += 1;
     m->st[i] = 1; m->keys[i] = k; m->vals[i] = v;
-    if (!found) m->len += 1;
+    if (!found) { m->len += 1; __N___ord_push(m, k); }
     return found ? 0 : 1;
 }
 static __VC__ __N___get_or(const __N__ *m, __KC__ k, __VC__ d) {
@@ -2663,12 +2736,14 @@ static int __N___remove(__N__ *m, __KC__ k) {
     int found = 0; int64_t i = __N___slot(m, k, &found);
     if (!found) return 0;
     m->st[i] = 2; m->len -= 1;
+    __N___ord_remove(m, k);
     return 1;
 }
 static int64_t __N___len(const __N__ *m) { return m->len; }
 static void __N___clear(__N__ *m) {
-    if (!LX_GC_ON) { free(m->keys); free(m->vals); free(m->st); }
-    m->keys = 0; m->vals = 0; m->st = 0; m->len = 0; m->filled = 0; m->cap = 0;
+    if (!LX_GC_ON) { free(m->keys); free(m->vals); free(m->st); free(m->ord); }
+    m->keys = 0; m->vals = 0; m->st = 0; m->ord = 0; m->ordlen = 0; m->ordcap = 0;
+    m->len = 0; m->filled = 0; m->cap = 0;
 }
 "#;
         let code = tpl
@@ -3457,6 +3532,10 @@ static void __N___clear(__N__ *m) {
                 r
             }
             CTy::Array(elem, _) => self.cty_needs_release(elem, seen),
+            CTy::Vec(elem) => self.cty_needs_release(elem, seen),
+            CTy::Map(k, v) => {
+                self.cty_needs_release(k, seen) || self.cty_needs_release(v, seen)
+            }
             CTy::Tuple(items) => items.iter().any(|i| self.cty_needs_release(i, seen)),
             _ => false,
         }
@@ -3469,7 +3548,13 @@ static void __N___clear(__N__ *m) {
 
     /// 用户 drop() 体内 move 出 self 的字段路径（§7.2 的 moved-out 集合）。
     fn drop_moved_paths(&self, ty: &str) -> Vec<Vec<String>> {
-        let Some(f) = self.drop_bodies.get(ty) else {
+        let body = self.drop_bodies.get(ty).or_else(|| {
+            // 泛型实例 `Holder__L` 的 drop 体登记在基名 `Holder` 上
+            self.inst_base
+                .get(ty)
+                .and_then(|b| self.drop_bodies.get(b))
+        });
+        let Some(f) = body else {
             return Vec::new();
         };
         let mut out = Vec::new();
@@ -3522,6 +3607,16 @@ static void __N___clear(__N__ *m) {
                     self.emit_drop_of(out, &format!("{base}.f{i}"), item, &[], rep);
                 }
             }
+            CTy::Vec(elem) => {
+                // §4.5：元素按逆插入序析构；push 追加到尾部，插入序即下标序
+                let name = format!("lx_drop_vec_{}", self.mangle(elem));
+                let _ = writeln!(out, "{name}({base}, {rep});");
+            }
+            CTy::Map(k, v) => {
+                let mk = self.mangle(k);
+                let mv = self.mangle(v);
+                let _ = writeln!(out, "lx_drop_lx_map_{mk}_{mv}({base}, {rep});");
+            }
             _ => {}
         }
     }
@@ -3563,7 +3658,7 @@ static void __N___clear(__N__ *m) {
 
     /// 该类型是否需要生成 glue：有用户 drop，或含需要释放的字段；泛型实例化暂不生成。
     fn glue_needed(&self, ty: &str) -> bool {
-        if ty.contains("__") || self.structs.get(ty).is_none() {
+        if self.structs.get(ty).is_none() {
             return false;
         }
         if self.has_user_drop(ty) {
@@ -3572,6 +3667,53 @@ static void __N___clear(__N__ *m) {
         self.structs[ty]
             .iter()
             .any(|(_, f)| self.needs_release(f))
+    }
+
+    /// §4.5：Vec 元素按逆插入序（push 追加到尾部）释放
+    fn vec_drop_helper(&self, elem: &CTy) -> String {
+        let m = self.mangle(elem);
+        let t = elem.c();
+        let mut body = String::new();
+        self.emit_drop_of(&mut body, &format!("(({t} *)v.data)[_i]"), elem, &[], "r");
+        let mut s = format!(
+            "static void lx_drop_vec_{m}(lx_vec_{m} v, lx_cleanup_report *r) {{\n"
+        );
+        if body.is_empty() {
+            s.push_str("    (void)v; (void)r;\n");
+        } else {
+            s.push_str("    for (int64_t _i = v.len - 1; _i >= 0; _i -= 1) {\n");
+            for line in body.lines() {
+                s.push_str(&format!("        {}\n", line.trim_start()));
+            }
+            s.push_str("    }\n");
+        }
+        s.push_str("}\n");
+        s
+    }
+
+    /// §4.5：Map 元素按逆插入序释放；插入序由运行时的 ord 数组记录
+    fn map_drop_helper(&self, k: &CTy, v: &CTy) -> String {
+        let n = format!("lx_map_{}_{}", self.mangle(k), self.mangle(v));
+        let mut body = String::new();
+        self.emit_drop_of(&mut body, "m.keys[_s]", k, &[], "r");
+        self.emit_drop_of(&mut body, "m.vals[_s]", v, &[], "r");
+        let mut s = format!("static void lx_drop_{n}({n} m, lx_cleanup_report *r) {{\n");
+        if body.is_empty() {
+            s.push_str("    (void)m; (void)r;\n");
+        } else {
+            s.push_str("    for (int64_t _i = m.ordlen - 1; _i >= 0; _i -= 1) {\n");
+            s.push_str("        int _f = 0;\n");
+            s.push_str(&format!(
+                "        int64_t _s = {n}_slot(&m, m.ord[_i], &_f);\n"
+            ));
+            s.push_str("        if (!_f) { continue; }\n");
+            for line in body.lines() {
+                s.push_str(&format!("        {}\n", line.trim_start()));
+            }
+            s.push_str("    }\n");
+        }
+        s.push_str("}\n");
+        s
     }
 
     fn register_drop_local(&mut self, name: &str, slot: &str, ty: &CTy) {
@@ -10959,5 +11101,79 @@ b"""
         assert!(c.contains("uint32_t overflow;"));
         assert!(c.contains("} else { r->overflow += 1; }"));
         assert!(c.contains("static uint32_t lx_cleanup_total"));
+    }
+
+    // ---- §4.5 容器元素析构 与 泛型实例 glue ------------------------------
+
+    const CONT_SRC: &str = "struct L { n: i32 }\n\
+        impl L {\n\
+            fn drop() { println(self.n) }\n\
+        }\n";
+
+    #[test]
+    fn vec_elements_are_dropped_in_reverse_insertion_order() {
+        let (c, d) = gen_c(&format!(
+            "{CONT_SRC}struct Bag {{ items: Vec<L> }}\n\
+             fn main() {{\n\
+                 let mut v: Vec<L> = Vec::new()\n\
+                 v.push(L {{ n: 1 }})\n\
+                 let b = Bag {{ items: v }}\n\
+             }}"
+        ));
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("static void lx_drop_vec_TL(lx_vec_TL v, lx_cleanup_report *r)"),
+            "{c}"
+        );
+        assert!(
+            c.contains("for (int64_t _i = v.len - 1; _i >= 0; _i -= 1) {"),
+            "元素应按逆插入序释放：{c}"
+        );
+        // 结构体字段上的容器同样走容器 helper
+        assert!(c.contains("lx_drop_vec_TL(p->items, r);"), "{c}");
+    }
+
+    #[test]
+    fn map_runtime_records_insertion_order() {
+        let (c, d) = gen_c(&format!(
+            "{CONT_SRC}fn main() {{\n\
+                 let mut m: Map<i32, L> = Map::new()\n\
+                 m.insert(1, L {{ n: 1 }})\n\
+                 m.insert(2, L {{ n: 2 }})\n\
+                 m.remove(1)\n\
+             }}"
+        ));
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("int32_t *keys; L *vals; unsigned char *st; int32_t *ord;"),
+            "表结构应带插入序账本：{c}"
+        );
+        assert!(c.contains("lx_map_i32_TL_ord_push(m, k);"), "{c}");
+        assert!(c.contains("lx_map_i32_TL_ord_remove(m, k);"), "{c}");
+        // 析构按账本逆序，并跳过已被 remove 的键
+        assert!(
+            c.contains("static void lx_drop_lx_map_i32_TL(lx_map_i32_TL m, lx_cleanup_report *r)"),
+            "{c}"
+        );
+        assert!(c.contains("for (int64_t _i = m.ordlen - 1; _i >= 0; _i -= 1) {"), "{c}");
+        assert!(c.contains("if (!_f) { continue; }"), "{c}");
+    }
+
+    #[test]
+    fn generic_instance_glue_is_generated() {
+        let (c, d) = gen_c(&format!(
+            "{CONT_SRC}struct Holder<T> {{ item: T, tag: i32 }}\n\
+             fn main() {{\n\
+                 let h: Holder<L> = Holder {{ item: L {{ n: 9 }}, tag: 0 }}\n\
+             }}"
+        ));
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("static void lx_drop_Holder__TL(Holder__TL *p, lx_cleanup_report *r)"),
+            "泛型实例也要有 glue：{c}"
+        );
+        assert!(c.contains("lx_drop_L(&p->item, r);"), "{c}");
+        // 局部量按字段内联释放（无用户 drop 的类型不必多绕一层 glue）
+        assert!(c.contains("lx_drop_L(&v_h.item, &_lx_rep);"), "{c}");
     }
 }
