@@ -1485,6 +1485,27 @@ impl Checker {
 
     fn for_stmt(&mut self, pat: &Pat, iter: &Expr, body: &Block) {
         let it = self.expr_nc(iter, None);
+        // `for x in v`（v 是 Vec）在代码生成里把句柄复制成循环局部，整个循环体
+        // 都沿用这份副本的 `data`/`len`。循环体内 push 触发 realloc 之后，副本里
+        // 的 `data` 就是悬垂指针（实测 ASan: heap-use-after-free）。因此按一次
+        // 贯穿循环体的共享借用处理：体内改写源向量报 LX0217，只读不受影响。
+        if matches!(&it, Ty::Named { name, args } if name == "Vec" && args.len() == 1) {
+            if let Some((local, path)) = self.place_path(iter) {
+                self.borrows.push(Borr {
+                    local,
+                    path,
+                    mutable: false,
+                    start: self.point,
+                    end: self.point,
+                    escaped: false,
+                    min_end: self.point,
+                    carriers: Vec::new(),
+                    span: iter.span,
+                    region: self.region(),
+                    scope: self.scopes.len(),
+                });
+            }
+        }
         let elem = match self.iter_elem(&it) {
             Some(t) => t,
             None => {
@@ -5374,6 +5395,62 @@ mod tests {
              }",
         );
         assert!(c.is_empty(), "实际：{c:?}");
+    }
+
+    #[test]
+    fn for_over_vec_shares_source_for_the_whole_body() {
+        // 循环体沿用 `for` 复制出去的句柄，push 触发 realloc 后句柄里的 data
+        // 悬垂（实测 ASan: heap-use-after-free），所以体内改写源向量必须挡住。
+        let bad = codes(
+            "fn main() {\n\
+                 let mut v: Vec<i32> = Vec::new()\n\
+                 v.push(1)\n\
+                 for x in v {\n\
+                     v.push(x)\n\
+                 }\n\
+             }",
+        );
+        assert!(
+            bad.contains(&"LX0217"),
+            "循环体内 push 源向量应报 LX0217：{bad:?}"
+        );
+        let field = codes(
+            "struct B { v: Vec<i32> }\n\
+             fn main() {\n\
+                 let mut b = B { v: Vec::new() }\n\
+                 b.v.push(1)\n\
+                 for x in b.v {\n\
+                     b.v.push(x)\n\
+                 }\n\
+             }",
+        );
+        assert!(
+            field.contains(&"LX0217"),
+            "字段向量同样要挡住：{field:?}"
+        );
+        // 只读遍历、循环之后再写、快照遍历、按下标遍历都合法
+        let ok = codes(
+            "fn main() {\n\
+                 let mut v: Vec<i32> = Vec::new()\n\
+                 v.push(1)\n\
+                 let mut t: i32 = 0\n\
+                 for x in v {\n\
+                     t += x\n\
+                 }\n\
+                 v.push(t)\n\
+                 let s = v.iter().collect()\n\
+                 for y in s {\n\
+                     v.push(y)\n\
+                 }\n\
+                 let n = v.len()\n\
+                 for i in 0..n {\n\
+                     let a = v[i]\n\
+                     v.push(a)\n\
+                 }\n\
+                 println(v.len())\n\
+             }",
+        );
+        assert!(ok.is_empty(), "只读/快照/下标遍历不该报错：{ok:?}");
     }
 
     #[test]

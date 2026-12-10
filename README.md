@@ -16,7 +16,7 @@
 | 代码生成 `codegen.rs`（AST → C99） | ✅ M3.4：标量、struct、enum + `match`、方法、数组、闭包（含捕获）；M3.5：泛型单态化、trait impl 方法体、`print` 走 Display；M3.6：泛型 struct；M3.7：泛型 enum + `match`；M3.8：泛型方法；M3.9：方法自带泛型 `U` + 块状 `match` 分支；M3.10：`if` 作为值、关联函数 `Type::func`；M3.11：`Vec<T>`（new/push/len/is_empty/clear/下标/for）；M3.12：切片 `&v[lo..hi]` / `&[T]`（范围/下标/len/is_empty/for、push 冲突检查）；M3.13：可变切片 `&mut [T]`（写入/形参/返回、容器写冲突检查）；M3.14：切片方法 `fill`/`swap`、`Vec::pop` + 内建 `Option<T>`；M3.15：`Option` 的 `unwrap_or`/`unwrap_or_else`/`expect`/`is_some`/`is_none` 与 `?` 传播（不做裸 `unwrap`）；M3.16：内建 `Result<T,E>` 代码生成（`Ok`/`Err`、`match`、`Result__T__E`）与 `Result` 的 `?` 提前返回；M3.17：`defer` 代码生成（词法作用域逆序清理，覆盖 return/break/continue/`?`）；M3.18：`Result` 安全方法族 `is_ok`/`is_err`/`unwrap_or`/`unwrap_or_else`/`expect`（不做裸 `unwrap`/`unwrap_err`）；M3.19：`Result` 转换方法 `ok`/`err` -> `Option`；M3.20：`Option::ok_or`/`ok_or_else` -> `Result`；M4.1：闭包捕获变量堆提升（外层与闭包共享状态）；M4.2：`for`/`match` 绑定捕获提升；M4.3：闭包返回闭包的类型推断；M4.4：字符串运行时（`lx_str` 长度/比较/拼接、`str.len()`/`is_empty()`）；M4.5：反引号模板插值、字符串范围切片；M4.6：`d` 模板编译期 dedent、统一 `.len()`；M4.7：`Vec` 急切迭代器组合子（`for_each`/`filter`/`fold`/`any`/`all`，闭包实参在语句表达式内展开一次循环）；M4.8：`Vec` 组合子补齐 `map`（结果元素类型由闭包体反推）/`reduce`/`take`/`skip`/`enumerate`/`zip`；M4.11：切片组合子（`&[T]`/`&mut [T]` 上 `for_each`/`any`/`all`/`fold`/`map`/`filter`/`reduce`/`take`/`skip`/`enumerate`/`zip`/`iter`，与 `Vec` 共用一份展开，结果落回 `Vec`）；M4.12：`Map`/`Set` 的迭代入口（`keys()`/`values()`/`pairs()`/`iter()` 产 `Iter` 句柄，跳过空槽与墓碑）；M4.10：同名重复绑定（遮蔽）与块作用域隔离（异型/同型都换 C 槽位，块结束恢复名字表）；M4.9：惰性迭代器链 `Iter<T>`（`v.iter()` + `map`/`filter`/`take`/`skip`/`enumerate`/`zip` 适配器，`next`/`collect`/`fold`/`count`/`for_each`/`any`/`all` 与 `for x in it` 消费）；C11.1：闭包环境进入 GC（非移动标记-清除 + 显式根区间，作用域式根） |
 | CLI `main.rs` | ✅ `lx check` / `lx build` / `lx run` / `lx lsp` |
 
-测试：`cargo test` 共 243 个（104 代码生成 + 109 语义 + 9 模块解析 + 其余词法/文档/LSP，含 NLL、字段级部分移动、span 精度、trait 约束、`self` 字段写入、`print`/`println` 只读实参、闭包环境与 `Vec` 组合子展开、`map` 元素类型反推、惰性链的状态与 `next` 展开、迭代器借用冲突、遮蔽重绑定的槽位与块作用域恢复、切片与 Map/Set 迭代的借用冲突、GC 根登记与启用开关）。
+测试：`cargo test` 共 244 个（104 代码生成 + 110 语义 + 9 模块解析 + 其余词法/文档/LSP，含 NLL、字段级部分移动、span 精度、trait 约束、`self` 字段写入、`print`/`println` 只读实参、闭包环境与 `Vec` 组合子展开、`map` 元素类型反推、惰性链的状态与 `next` 展开、迭代器借用冲突、遮蔽重绑定的槽位与块作用域恢复、切片与 Map/Set 迭代的借用冲突、GC 根登记与启用开关）。
 
 ## 构建与运行
 
@@ -120,6 +120,24 @@ CI 里跑 `lx check docs/*.md` 即可挡住“改了语言行为、文档没跟�
 - `LX_BIN=/path/to/lx` 可指定现成二进制（跳过构建）；`LX_PROFILE=release` 用 release 构建。
 - 尚未实现的子命令（`fmt`/`test`/`doc`/`new`）会打印说明并以退出码 2 结束——格式化器还没做，别指望它现在能排版源码。
 
+## CI 与发布
+
+GitHub Actions 配置在 `.github/workflows/`：
+
+- `ci.yml`：`push main`、`pull_request`、手动触发都跑。必过门禁是三平台（`ubuntu-latest`、`macos-15-intel`、`macos-latest`）的 `cargo build` / `cargo test`、教程代码块的 `lx check docs/*.md --verify-output`、示例冒烟，以及 tree-sitter 语料测试。`rustfmt` / `clippy` 单独一个 job，**只报告、不阻断**——存量告警清理完再转为门禁。
+- `release.yml`：推 `v*` tag 或在 Actions 页面手动输入版本号触发。先校验 tag／输入版本与 `crates/lx/Cargo.toml` 一致，再三平台构建 `lx`，最后汇总上传到一个 GitHub Release。
+
+发布一个版本：
+
+```sh
+# 1. 改 crates/lx/Cargo.toml 的 version（如 0.1.0），提交并推送
+git tag v0.1.0
+git push origin v0.1.0
+# → 自动产出 lx-0.1.0-{linux-x86_64,macos-x86_64,macos-aarch64}.tar.gz
+```
+
+每个包内含 `lx` 二进制、`README.md`、`LICENSE`；解压后把 `lx` 放进 `PATH` 即可。手动触发适合重发产物：在 Actions 页选 Release workflow → Run workflow，输入与 `Cargo.toml` 相同的版本号；若该 tag 的 Release 已存在，`gh release create` 会失败，需先删除旧 Release 再重跑。
+
 ## 编辑器扩展（Zed / VSCode）
 
 `extensions/` 下有 Zed 与 VSCode 两套扩展，共用编译器内置的 `lx lsp`（诊断、悬停、跳转、大纲）。安装与开发说明见 `extensions/README.md`。
@@ -209,6 +227,7 @@ env.sh                非交互 shell 的工具链路径
 - **字符串**：`str` 生成 `lx_str { const char *data; int64_t len; }`，字面量带字节长度；`s.len()` / `s.is_empty()`、`s1 + s2` 拼接、`==`/`!=` 与 `< <= > >=` 按字节字典序比较；拼接用 `lx_str_concat` 分配新缓冲（尚未接 GC）。**方法库**（B7，全部按字节、大小写只动 ASCII）：`trim`/`trim_start`/`trim_end` 返回原串视图（`lx_str_trim*`，不分配）、`to_upper`/`to_lower` 复制新串、`starts_with`/`ends_with`/`contains` 返回 `bool`、`index_of`（返回 `i64`，未命中 `-1`）/`count`（返回 `usize`，非重叠）返回整数、`replace(from,to)`（非重叠、从左到右）/`repeat(n)`（`n<0` 视作 0）返回新串，对应 `lx_str_starts_with`/`lx_str_index_of`/`lx_str_replace` 等运行期 helper；这些方法可在 sema 内建分支按参数个数/类型校验（谓词参数须 `str`、`repeat` 次数须整数，否则 LX0211；个数错报 LX0210）。反引号模板 `` `hello ${name}` `` 在 parser 展开为 `str + to_string(expr)`；`d` 模板在 parser 阶段做编译期 dedent，纯字面量折叠为常量 C 字符串；`s[lo..hi]` 走 `lx_str_slice`，下标按字节并做越界检查。
 - **切片**：`{ void *data, int64_t len }` 胖指针 `lx_slice_T`；`&a[lo..hi]` / `&v[..]` / `&a[..=n]` 生成 `lx_slice_T_range` 并做区间检查；`s[i]` 带越界检查、可作左值读写；`&mut [T]` 形参/返回共用同一表示；`s.len()`/`s.is_empty()`；`&mut [T]` 另有 `fill`/`swap`；`for x in s`。`&slice`/`&mut slice` 是恒等操作，不再取地址。
 - **Map / Set（B8 / B9.2c）**：`Map<K, V>` 落地成 `lx_map_<K>_<V>` 开放地址哈希表（`keys`/`vals` 平行数组 + `st` 状态字节，容量为 2 的幂、负载 0.75 触发重排、删除置墓碑复用）；`Set<T>` 复用同一句柄，等价 `lx_map_<T>_b`（值恒 `true`），方法按参数个数与名称区分。键类型 v1 限整数/`char`/`bool`/`str`——整数走混列哈希（`lx_hash_<K>`）、字符串走 FNV-1a（`lx_hash_s`），相等分别用 `==` 与 `lx_str_eq`；值可为任意类型（含 struct，按值存于 `vals` 数组）。方法：`Map::new`/`insert`(bool 是否新建)/`get_or(k, default)->V`/`contains_key->bool`/`remove->bool`/`len`/`is_empty`/`clear`；`Set::new`/`insert->bool`/`contains->bool`/`remove->bool`/`len`/`is_empty`/`clear`。`new` 须标注类型（否则 LX0252）；容器是 Unique，`insert`/`remove`/`clear` 要求 `let mut`。v1 不提供 `get()->Option`、迭代（`for`/`keys()`/`values()`）。
+- **借用区间的语句末尾拉伸**：限定在创建借用的那条内层语句，块 / 循环 / `if` 不再把块内借用整体撑到块末尾（`sema.rs` 的 `Borr.scope`）；`for x in v` 按贯穿循环体的共享借用处理，体内改写源向量报 `LX0217`（`for_over_vec_shares_source_for_the_whole_body`、`mut_calls_in_nested_scope_do_not_conflict`）。
 - **迭代器组合子（B9 / B9.2 / B9.2c）**：`Vec<T>` 与切片上提供急切组合子 `for_each(f)`、`filter(f)->Vec<T>`、`map(f)->Vec<U>`、`fold(init, f)->A`、`reduce(f)->Option<T>`、`take(n)/skip(n)->Vec<T>`、`enumerate()->Vec<(usize, T)>`、`zip(w)->Vec<(T, U)>`、`any(f)->bool`、`all(f)->bool`，闭包实参沿用 M4 的闭包机制（可捕获外层变量，也可在 `for_each` 里改外层变量）。代码生成把一个方法调用展开为 GCC 语句表达式 `__extension__ ({ … })`：内部把接收者与闭包各绑定到一个临时，再跑一次 `for` 循环；`filter`/`map` 往新建的 `lx_vec_<…>` 里 `push`，`fold` 以 `A(*)(void*, A, T)` 回填累加器，`reduce` 额外带一个 `_has` 标记以区分空表（空表落 `Option::None`，复用内建 `Option` 的单态化实例），`take`/`skip` 先把数量夹紧到 `[0, len]`，`enumerate`/`zip` 用 `ensure_tuple` 生成的元组按 `.f0`/`.f1` 装配，`any`/`all` 命中即 `break` 短路。`map` 的结果元素类型是**反推**出来的：语义分析把闭包拆成"参数类型已知、返回类型待定"（`check_closure_given_params`），用容器元素类型填参数、跑完闭包体取回真实返回类型，再据此单态化新向量；`fold` 取初值类型、`filter` 取元素类型、`any`/`all` 为 `bool`。限制：急切组合子只做 `Vec`，不支持把其返回的临时向量直接再点方法（先绑定变量）。
 
 - **惰性迭代器链（B9.2b）**：`v.iter()` 返回 `Iter<T>`，落地成 C 结构 `lx_iter_<T> { void *st; bool (*nx)(void *, T *out); }`——一个指向堆状态的指针加一个 `next` 函数指针。适配器（`map`/`filter`/`take`/`skip`/`enumerate`/`zip`）在调用点生成一个专属状态结构体（`lx_is<N>`，记下上游句柄、闭包与游标）并返回新句柄，**不推进**；消费端（`next`/`collect`/`fold`/`count`/`for_each`/`any`/`all`，以及 `for x in it`）才展开 `while (h.nx(h.st, &out))` 循环。因为句柄是可复制的小结构，链式调用能直接接下去（`.map(f).filter(g).take(3)`），这是急切 `Vec` 组合子做不到的。`Iter` 的元素类型在语义层跟着链逐段传递，`map` 同样走闭包体反推。源向量的存活由借用系统保证：`iter()` 登记一次共享借用，句柄存活期间写源向量报 `LX0217`（同语句就地消费完不受影响）。状态对象走 `lx_gc_alloc` 并把句柄登记成 GC 根，所以链上闭包捕获的环境在句柄活着时一定不被回收。v1 只支持从 `Vec` 起链，`Map`/`Set`/切片/字符串的迭代器、以及 `.chain()`/`.rev()`/`.step_by()` 等仍未提供。
