@@ -1655,6 +1655,71 @@ impl Checker {
         }
     }
 
+    /// 一个模式在顶层覆盖到的变体名；`None` 表示它能匹配任意值（通配或绑定）
+    fn pat_covers_variants(pat: &Pat) -> Option<Vec<String>> {
+        match pat {
+            Pat::Wild | Pat::Binding(_) => None,
+            Pat::Variant { path, .. } => Some(vec![path.last().cloned().unwrap_or_default()]),
+            Pat::Or(ps) => {
+                let mut out = Vec::new();
+                for p in ps {
+                    match Self::pat_covers_variants(p) {
+                        None => return None,
+                        Some(mut v) => out.append(&mut v),
+                    }
+                }
+                Some(out)
+            }
+            // 字面量在枚举上不成立，元组模式不适用；当作"没有覆盖任何变体"，避免误报
+            Pat::Literal(_) | Pat::Tuple(_) => Some(Vec::new()),
+        }
+    }
+
+    /// 穷尽性检查：只看枚举的被匹配值，且只看顶层变体（嵌套模式与标量不做深究）
+    fn check_match_exhaustive(&mut self, scrutinee: &Ty, arms: &[MatchArm]) {
+        // 只检查枚举；标量、元组等不检查，避免误报
+        let mut ty = scrutinee;
+        while let Ty::Ref { inner, .. } = ty {
+            ty = inner;
+        }
+        let Ty::Named { name, .. } = ty else {
+            return;
+        };
+        let Some(info) = self.enums.get(name).cloned() else {
+            return;
+        };
+
+        let mut covered: Vec<String> = Vec::new();
+        for arm in arms {
+            // 带守卫的分支不保证命中，保守地不算覆盖
+            if arm.guard.is_some() {
+                continue;
+            }
+            match Self::pat_covers_variants(&arm.pat) {
+                None => return,
+                Some(mut v) => covered.append(&mut v),
+            }
+        }
+
+        let missing: Vec<String> = info
+            .variants
+            .iter()
+            .map(|(n, _)| n.clone())
+            .filter(|n| !covered.iter().any(|c| c == n))
+            .collect();
+        if !missing.is_empty() {
+            let list = missing
+                .iter()
+                .map(|n| format!("`{name}::{n}`"))
+                .collect::<Vec<_>>()
+                .join("、");
+            self.err(
+                "LX0237",
+                format!("`match` 没有覆盖所有情况，缺少 {list}；不需要处理的分支可以写 `_ => {{ }}`"),
+            );
+        }
+    }
+
     fn bind_variant_pat(&mut self, path: &Path, fields: Option<&[Pat]>, ty: &Ty) {
         let enum_name = if path.len() >= 2 { path[path.len() - 2].clone() } else { String::new() };
         let variant = path.last().cloned().unwrap_or_default();
@@ -2005,6 +2070,7 @@ impl Checker {
                     }
                     self.scopes.pop();
                 }
+                self.check_match_exhaustive(&s, arms);
                 result.unwrap_or(Ty::Unit)
             }
             ExprKind::Closure { params, ret, body } => {
@@ -3671,6 +3737,45 @@ mod tests {
 
     fn codes(src: &str) -> Vec<&'static str> {
         diags_of(src).into_iter().map(|d| d.code).collect()
+    }
+
+    #[test]
+    fn match_missing_variant_reports_lx0237() {
+        let c = codes(
+            "enum Shape { Circle(f64), Square(f64) }\n\
+             fn area(s: Shape): f64 {\n\
+                 match s {\n\
+                     Shape::Circle(r) => { r },\n\
+                 }\n\
+             }",
+        );
+        assert_eq!(c, vec!["LX0237"]);
+    }
+
+    #[test]
+    fn match_with_wildcard_is_exhaustive() {
+        let c = codes(
+            "enum Shape { Circle(f64), Square(f64) }\n\
+             fn area(s: Shape): f64 {\n\
+                 match s {\n\
+                     Shape::Circle(r) => { r },\n\
+                     _ => { 0.0 },\n\
+                 }\n\
+             }",
+        );
+        assert!(c.is_empty(), "实际：{c:?}");
+    }
+
+    #[test]
+    fn match_option_needs_none_arm() {
+        let c = codes(
+            "fn f(o: Option<i32>): i32 {\n\
+                 match o {\n\
+                     Option::Some(x) => { x },\n\
+                 }\n\
+             }",
+        );
+        assert_eq!(c, vec!["LX0237"]);
     }
 
     #[test]
