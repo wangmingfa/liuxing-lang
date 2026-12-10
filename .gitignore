@@ -18,3 +18,5 @@
 # Zed 扩展开发：本地 grammar 镜像与构建产物
 /extensions/.grammar-repo
 /extensions/zed-lx/target
+# VSCode 扩展打包产物（本地开发不需要打包）
+/extensions/vscode-lx/*.vsix

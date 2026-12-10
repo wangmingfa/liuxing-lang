@@ -120,6 +120,31 @@ CI 里跑 `lx check docs/*.md` 即可挡住“改了语言行为、文档没跟�
 - `LX_BIN=/path/to/lx` 可指定现成二进制（跳过构建）；`LX_PROFILE=release` 用 release 构建。
 - 尚未实现的子命令（`fmt`/`test`/`doc`/`new`）会打印说明并以退出码 2 结束——格式化器还没做，别指望它现在能排版源码。
 
+## 编辑器扩展（Zed / VSCode）
+
+`extensions/` 下有 Zed 与 VSCode 两套扩展，共用编译器内置的 `lx lsp`（诊断、悬停、跳转、大纲）。安装与开发说明见 `extensions/README.md`。
+
+VSCode 从源码软链安装（改扩展时最方便）：
+
+```sh
+mkdir -p ~/.vscode/extensions
+ln -sfn /Volumes/Data/Projects/liuxing-lang/extensions/vscode-lx \
+  ~/.vscode/extensions/wmf.liuxing-lang-0.0.1
+```
+
+VSIX 打包与安装：
+
+```sh
+cd extensions/vscode-lx
+npm run package                      # 用 npx 调 vsce，不生成 node_modules
+# → liuxing-lang-0.0.1.vsix（被 .gitignore 忽略）
+
+code --install-extension liuxing-lang-0.0.1.vsix --force
+code --uninstall-extension wmf.liuxing-lang       # 卸载
+```
+
+没有 `code` 命令时，在 VSCode 扩展面板选 `…` → `Install from VSIX...`，手动选生成的 `.vsix`。安装后重开窗口；语言服务器按 `lx.languageServer.path` → PATH 里的 `lx` → 仓库根 `lx.sh` 的顺序定位。详情见 `extensions/vscode-lx/README.md`。
+
 ## 目录
 
 ```

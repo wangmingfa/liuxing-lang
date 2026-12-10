@@ -1,0 +1,74 @@
+{
+  "name": "liuxing-lang",
+  "displayName": "Liuxing (lx)",
+  "description": "Liuxing 语言支持：语法高亮、诊断、悬停、跳转与大纲（复用编译器内置 lx lsp）",
+  "version": "0.0.1",
+  "publisher": "wmf",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/wangmingfa/liuxing-lang.git",
+    "directory": "extensions/vscode-lx"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:lx",
+    "onCommand:lx.restartLanguageServer"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "lx",
+        "aliases": [
+          "Liuxing",
+          "lx"
+        ],
+        "extensions": [
+          ".lx"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "lx",
+        "scopeName": "source.lx",
+        "path": "./syntaxes/lx.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "lx.restartLanguageServer",
+        "title": "Liuxing: 重启语言服务器"
+      }
+    ],
+    "configuration": {
+      "title": "Liuxing",
+      "properties": {
+        "lx.languageServer.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "是否启动 lx lsp。关闭后只保留语法高亮。"
+        },
+        "lx.languageServer.path": {
+          "type": "string",
+          "default": "",
+          "description": "lx 可执行文件（需已安装）；留空时按 PATH 中的 lx、工作区根目录的 lx.sh、扩展所在仓库的 lx.sh 顺序查找。"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "test": "node test/smoke.js",
+    "package": "npx --yes @vscode/vsce package --no-dependencies"
+  }
+}

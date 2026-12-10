@@ -1,0 +1,215 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Liuxing",
+  "scopeName": "source.lx",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#templates" },
+    { "include": "#strings" },
+    { "include": "#characters" },
+    { "include": "#declarations" },
+    { "include": "#keywords" },
+    { "include": "#types" },
+    { "include": "#constants" },
+    { "include": "#numbers" },
+    { "include": "#calls" },
+    { "include": "#operators" },
+    { "include": "#punctuation" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.lx",
+          "match": "//.*$"
+        },
+        {
+          "name": "comment.block.lx",
+          "begin": "/\\*",
+          "end": "\\*/",
+          "patterns": [
+            {
+              "name": "comment.block.documentation.lx",
+              "match": "(?<=/\\*\\*).*?(?=\\*/)"
+            }
+          ]
+        }
+      ]
+    },
+    "templates": {
+      "patterns": [
+        {
+          "name": "string.template.dedent.lx",
+          "begin": "(?<!\\w)(d)(`)",
+          "beginCaptures": {
+            "1": { "name": "keyword.operator.template.dedent.lx" },
+            "2": { "name": "punctuation.definition.string.begin.lx" }
+          },
+          "end": "`",
+          "endCaptures": {
+            "0": { "name": "punctuation.definition.string.end.lx" }
+          },
+          "patterns": [
+            { "include": "#template-escapes" },
+            { "include": "#interpolation" }
+          ]
+        },
+        {
+          "name": "string.template.lx",
+          "begin": "`",
+          "beginCaptures": {
+            "0": { "name": "punctuation.definition.string.begin.lx" }
+          },
+          "end": "`",
+          "endCaptures": {
+            "0": { "name": "punctuation.definition.string.end.lx" }
+          },
+          "patterns": [
+            { "include": "#template-escapes" },
+            { "include": "#interpolation" }
+          ]
+        }
+      ]
+    },
+    "template-escapes": {
+      "name": "constant.character.escape.lx",
+      "match": "\\\\(?:[`$\\\"nrt0]|u\\{[0-9a-fA-F]+\\})"
+    },
+    "interpolation": {
+      "name": "meta.interpolation.lx",
+      "begin": "\\$\\{",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.template-expression.begin.lx" }
+      },
+      "end": "\\}",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.template-expression.end.lx" }
+      },
+      "patterns": [
+        { "include": "$self" }
+      ]
+    },
+    "strings": {
+      "name": "string.quoted.double.lx",
+      "begin": "\"",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.string.begin.lx" }
+      },
+      "end": "\"",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.string.end.lx" }
+      },
+      "patterns": [
+        { "include": "#string-escapes" }
+      ]
+    },
+    "string-escapes": {
+      "name": "constant.character.escape.lx",
+      "match": "\\\\."
+    },
+    "characters": {
+      "name": "string.quoted.single.lx",
+      "begin": "'",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.char.begin.lx" }
+      },
+      "end": "'",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.char.end.lx" }
+      },
+      "patterns": [
+        { "include": "#string-escapes" }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(fn)\\s+([A-Za-z_]\\w*)(?=\\s*(<[^>]*>)?\\s*\\()",
+          "captures": {
+            "1": { "name": "keyword.declaration.function.lx" },
+            "2": { "name": "entity.name.function.lx" }
+          }
+        },
+        {
+          "match": "\\b(struct|enum|trait|impl)\\s+([A-Za-z_]\\w*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.type.lx" },
+            "2": { "name": "entity.name.type.lx" }
+          }
+        },
+        {
+          "match": "\\b(let|const|static|mod|use|pub|copy|mut)\\b",
+          "name": "keyword.declaration.lx"
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "match": "\\b(if|else|while|loop|for|in|match|return|break|continue|defer|as)\\b",
+          "name": "keyword.control.lx"
+        },
+        {
+          "match": "\\b(self|Self)\\b",
+          "name": "variable.language.lx"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "match": "\\b(i8|i16|i32|i64|isize|u8|u16|u32|u64|usize|f32|f64|bool|char|str)\\b",
+          "name": "support.type.primitive.lx"
+        },
+        {
+          "match": "\\b(Vec|Map|Set|Option|Result)\\b",
+          "name": "support.type.collection.lx"
+        },
+        {
+          "match": "\\b(Some|None|Ok|Err)\\b",
+          "name": "entity.name.type.variant.lx"
+        }
+      ]
+    },
+    "constants": {
+      "name": "constant.language.lx",
+      "match": "\\b(true|false)\\b"
+    },
+    "numbers": {
+      "name": "constant.numeric.lx",
+      "match": "(?<![\\w.])(0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+|[0-9][0-9_]*(?:\\.[0-9_]+)?(?:[eE][+-]?[0-9]+)?)(?![\\w.])"
+    },
+    "calls": {
+      "patterns": [
+        {
+          "match": "(?<=\\.)\\s*([A-Za-z_]\\w*)(?=\\s*\\()",
+          "captures": {
+            "1": { "name": "entity.name.function.method.lx" }
+          }
+        },
+        {
+          "match": "(?<![\\w.])([A-Za-z_]\\w*)(?=\\s*\\()",
+          "captures": {
+            "1": { "name": "entity.name.function.call.lx" }
+          }
+        }
+      ]
+    },
+    "operators": {
+      "name": "keyword.operator.lx",
+      "match": "(\\?|=>|::|\\.\\.=|\\.\\.|==|!=|<=|>=|&&|\\|\\||<<|>>|\\+=|-=|\\*=|/=|\\+|-|\\*|/|%|<|>|=|!|&|\\||\\^|~)"
+    },
+    "punctuation": {
+      "patterns": [
+        {
+          "name": "punctuation.definition.block.lx",
+          "match": "[{}\\[\\]()]"
+        },
+        {
+          "name": "punctuation.separator.lx",
+          "match": "[,;:.]"
+        }
+      ]
+    }
+  }
+}
