@@ -1,0 +1,41 @@
+// Map<K, V> 与 Set<T>：按键哈希查找的容器（v1 不支持迭代）
+
+struct Counter { n: i32 }
+
+fn main() {
+    // —— Map：字符串名 -> 年龄 ——
+    let mut ages: Map<str, i32> = Map::new()
+    println(ages.insert("alice", 30))     // true  新建
+    println(ages.insert("bob", 25))       // true  新建
+    println(ages.insert("alice", 31))     // false 覆盖已有键
+    println(ages.len())                   // 2
+    println(ages.contains_key("bob"))     // true
+    println(ages.contains_key("carol"))   // false
+    println(ages.get_or("alice", 0))      // 31（覆盖后的值）
+    println(ages.get_or("carol", -1))     // -1（缺省返回默认值，无需 Option）
+    println(ages.remove("bob"))           // true
+    println(ages.remove("bob"))           // false（已删）
+    println(ages.is_empty())              // false
+
+    // —— Map：整型键 + 结构体值 ——
+    let mut cs: Map<i32, Counter> = Map::new()
+    cs.insert(1, Counter { n: 100 })
+    let got = cs.get_or(1, Counter { n: 0 })
+    println(got.n)                        // 100
+
+    // —— Set：字符串去重 ——
+    let mut seen: Set<str> = Set::new()
+    println(seen.insert("x"))             // true
+    println(seen.insert("x"))             // false（重复）
+    seen.insert("y")
+    println(seen.len())                   // 2
+    println(seen.contains("y"))           // true
+
+    // —— 大量插入触发多次扩容，取回旧值 ——
+    let mut sq: Map<i64, i64> = Map::new()
+    let mut i: i64 = 0
+    while i < 200 { sq.insert(i, i * i); i += 1 }
+    println(sq.len())                     // 200
+    println(sq.get_or(12, 0))             // 144
+    println(sq.get_or(199, 0))            // 39601
+}

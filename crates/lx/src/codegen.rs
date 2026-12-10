@@ -40,6 +40,8 @@ enum CTy {
     Vec(Box<CTy>),
     /// 切片胖指针：`lx_slice_<elem>`
     Slice(Box<CTy>),
+    /// 哈希表句柄：`lx_map_<key>_<val>`（Set 复用同一句柄，值恒为 bool）
+    Map(Box<CTy>, Box<CTy>),
     /// 元组：按元素类型单态化成 `lx_tup_<mangle...>`
     Tuple(Vec<CTy>),
 }
@@ -73,6 +75,7 @@ impl CTy {
             CTy::Closure { .. } => "lx_closure".into(),
             CTy::Vec(elem) => format!("lx_vec_{}", mangle_ty(elem)),
             CTy::Slice(elem) => format!("lx_slice_{}", mangle_ty(elem)),
+            CTy::Map(k, v) => format!("lx_map_{}_{}", mangle_ty(k), mangle_ty(v)),
             CTy::Tuple(items) => tuple_name(items),
         }
     }
@@ -150,6 +153,9 @@ pub struct Codegen {
     vecs: std::collections::HashSet<String>,
     slice_order: Vec<CTy>,
     slices: std::collections::HashSet<String>,
+    map_order: Vec<(CTy, CTy)>,
+    maps: std::collections::HashSet<String>,
+    key_helpers: std::collections::HashSet<String>,
     tuple_order: Vec<Vec<CTy>>,
     tuples: std::collections::HashSet<String>,
     cap_map: HashMap<String, (String, CTy)>,
@@ -262,6 +268,9 @@ pub fn generate(prog: &Program) -> (String, Vec<Diag>) {
         vecs: std::collections::HashSet::new(),
         slice_order: Vec::new(),
         slices: std::collections::HashSet::new(),
+        map_order: Vec::new(),
+        maps: std::collections::HashSet::new(),
+        key_helpers: std::collections::HashSet::new(),
         tuple_order: Vec::new(),
         tuples: std::collections::HashSet::new(),
         cap_map: HashMap::new(),
@@ -377,6 +386,7 @@ fn mangle_ty(t: &CTy) -> String {
         CTy::Closure { .. } => "fn".into(),
         CTy::Vec(e) => format!("vc{}", mangle_ty(e)),
         CTy::Slice(e) => format!("sl{}", mangle_ty(e)),
+        CTy::Map(k, v) => format!("mp{}_{}", mangle_ty(k), mangle_ty(v)),
         CTy::Tuple(items) => format!(
             "t{}",
             items.iter().map(mangle_ty).collect::<Vec<_>>().join("_")
@@ -399,6 +409,9 @@ fn tuple_depth(items: &[CTy]) -> usize {
         .map(|t| match t {
             CTy::Tuple(inner) => 1 + tuple_depth(inner),
             CTy::Array(e, _) | CTy::Vec(e) | CTy::Slice(e) => tuple_depth(std::slice::from_ref(e)),
+            CTy::Map(k, v) => {
+                tuple_depth(&[(**k).clone(), (**v).clone()])
+            }
             CTy::Ref(e, _) => tuple_depth(std::slice::from_ref(e)),
             _ => 0,
         })
@@ -447,6 +460,18 @@ impl Codegen {
                     let elem = self.cty_of(args.first()?)?;
                     self.ensure_vec(&elem);
                     return Some(CTy::Vec(Box::new(elem)));
+                }
+                if name == "Map" && args.len() == 2 {
+                    let k = self.cty_of(&args[0])?;
+                    let v = self.cty_of(&args[1])?;
+                    self.ensure_map(&k, &v);
+                    return Some(CTy::Map(Box::new(k), Box::new(v)));
+                }
+                if name == "Set" && args.len() == 1 {
+                    // Set<T> 复用 Map<T, bool> 句柄，值恒为 true
+                    let k = self.cty_of(args.first()?)?;
+                    self.ensure_map(&k, &CTy::Bool);
+                    return Some(CTy::Map(Box::new(k), Box::new(CTy::Bool)));
                 }
                 if self.generic_structs.contains_key(name) {
                     let mut ats = Vec::new();
@@ -1192,6 +1217,12 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
                 let _ = writeln!(self.out, "}}\n");
             }
         }
+        // B8：哈希表句柄（Map 与 Set 共用，Set 的值恒为 bool）。放在 struct/enum
+        // typedef 之后，值类型可以是指向已定义结构体的指针。
+        for (k, v) in self.map_order.clone() {
+            self.emit_key_helpers(&k);
+            self.emit_map_runtime(&k, &v);
+        }
         for elem in self.slice_order.clone() {
             let name = format!("lx_slice_{}", self.mangle(&elem));
             let e = elem.c();
@@ -1548,6 +1579,129 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
             self.vec_order.push(elem.clone());
         }
         name
+    }
+
+    /// 登记一个哈希表实例（Set 走 (k, Bool)），返回 C 句柄名
+    fn ensure_map(&mut self, k: &CTy, v: &CTy) -> String {
+        let name = format!("lx_map_{}_{}", self.mangle(k), self.mangle(v));
+        if self.maps.insert(name.clone()) {
+            self.map_order.push((k.clone(), v.clone()));
+        }
+        name
+    }
+
+    /// 为某个键类型生成一次性哈希/相等 helper（按 mangle 去重）。
+    /// 只覆盖整数 / bool / char / str；其它键类型在语义层前不会走到这里。
+    fn emit_key_helpers(&mut self, k: &CTy) {
+        let mk = mangle_ty(k);
+        if !self.key_helpers.insert(mk.clone()) {
+            return;
+        }
+        let kc = k.c();
+        let tpl: &str = if matches!(k, CTy::Str) {
+            r#"
+static uint64_t lx_hash___MK__(lx_str s) {
+    uint64_t h = 14695981039346656037ULL;
+    for (int64_t i = 0; i < s.len; i += 1) { h ^= (unsigned char)s.data[i]; h *= 1099511628211ULL; }
+    return h;
+}
+static int lx_eq___MK__(lx_str a, lx_str b) { return lx_str_eq(a, b); }
+"#
+        } else {
+            r#"
+static uint64_t lx_hash___MK__(__KC__ k) {
+    uint64_t x = (uint64_t)(k);
+    x ^= x >> 33; x *= 0xff51afd7ed558ccdULL; x ^= x >> 33;
+    return x;
+}
+static int lx_eq___MK__(__KC__ a, __KC__ b) { return a == b; }
+"#
+        };
+        let code = tpl.replace("__MK__", &mk).replace("__KC__", &kc);
+        self.out.push_str(&code);
+    }
+
+    /// 生成一个 (K,V) 哈希表的 typedef 与全部运行期函数（Map/Set 共用）。
+    fn emit_map_runtime(&mut self, k: &CTy, v: &CTy) {
+        let mk = mangle_ty(k);
+        let mv = mangle_ty(v);
+        let name = format!("lx_map_{mk}_{mv}");
+        let tpl = r#"
+typedef struct __N__ { __KC__ *keys; __VC__ *vals; unsigned char *st; int64_t len; int64_t filled; int64_t cap; } __N__;
+static __N__ __N___new(void) { __N__ m; m.keys = 0; m.vals = 0; m.st = 0; m.len = 0; m.filled = 0; m.cap = 0; return m; }
+static int64_t __N___slot(const __N__ *m, __KC__ k, int *found) {
+    int64_t mask = m->cap - 1;
+    int64_t i = (int64_t)(__HH__(k) & (uint64_t)mask);
+    int64_t tomb = -1;
+    for (;;) {
+        int s = m->st[i];
+        if (s == 1) { if (__EQ__(m->keys[i], k)) { *found = 1; return i; } }
+        else if (s == 2) { if (tomb < 0) tomb = i; }
+        else { *found = 0; return tomb >= 0 ? tomb : i; }
+        i = (i + 1) & mask;
+    }
+}
+static void __N___grow(__N__ *m) {
+    int64_t nc = m->cap ? m->cap * 2 : 8;
+    __KC__ *nk = malloc((size_t)nc * sizeof(__KC__));
+    __VC__ *nv = malloc((size_t)nc * sizeof(__VC__));
+    unsigned char *ns = calloc((size_t)nc, 1);
+    if (!nk || !nv || !ns) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+    int64_t oldcap = m->cap; __KC__ *ok = m->keys; __VC__ *ov = m->vals; unsigned char *os = m->st;
+    m->keys = nk; m->vals = nv; m->st = ns; m->cap = nc;
+    int64_t filled = 0;
+    if (oldcap > 0) {
+        int64_t mask = nc - 1;
+        for (int64_t j = 0; j < oldcap; j += 1) {
+            if (os[j] == 1) {
+                int64_t i = (int64_t)(__HH__(ok[j]) & (uint64_t)mask);
+                while (ns[i] == 1) i = (i + 1) & mask;
+                ns[i] = 1; nk[i] = ok[j]; nv[i] = ov[j]; filled += 1;
+            }
+        }
+        free(ok); free(ov); free(os);
+    }
+    m->filled = filled;
+}
+static int __N___insert(__N__ *m, __KC__ k, __VC__ v) {
+    if (m->cap == 0) __N___grow(m);
+    if ((m->filled + 1) * 4 >= m->cap * 3) __N___grow(m);
+    int found = 0;
+    int64_t i = __N___slot(m, k, &found);
+    if (m->st[i] == 0) m->filled += 1;
+    m->st[i] = 1; m->keys[i] = k; m->vals[i] = v;
+    if (!found) m->len += 1;
+    return found ? 0 : 1;
+}
+static __VC__ __N___get_or(const __N__ *m, __KC__ k, __VC__ d) {
+    if (m->cap == 0) return d;
+    int found = 0; int64_t i = __N___slot(m, k, &found);
+    return found ? m->vals[i] : d;
+}
+static int __N___contains(const __N__ *m, __KC__ k) {
+    if (m->cap == 0) return 0;
+    int found = 0; __N___slot(m, k, &found); return found;
+}
+static int __N___remove(__N__ *m, __KC__ k) {
+    if (m->cap == 0) return 0;
+    int found = 0; int64_t i = __N___slot(m, k, &found);
+    if (!found) return 0;
+    m->st[i] = 2; m->len -= 1;
+    return 1;
+}
+static int64_t __N___len(const __N__ *m) { return m->len; }
+static void __N___clear(__N__ *m) {
+    free(m->keys); free(m->vals); free(m->st);
+    m->keys = 0; m->vals = 0; m->st = 0; m->len = 0; m->filled = 0; m->cap = 0;
+}
+"#;
+        let code = tpl
+            .replace("__N__", &name)
+            .replace("__KC__", &k.c())
+            .replace("__VC__", &v.c())
+            .replace("__HH__", &format!("lx_hash_{mk}"))
+            .replace("__EQ__", &format!("lx_eq_{mk}"));
+        self.out.push_str(&code);
     }
 
     fn mangle(&self, t: &CTy) -> String {
@@ -5233,6 +5387,25 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
                 );
                 return ("0".into(), Some(CTy::I32));
             }
+            if p.len() == 2 && (p[0] == "Map" || p[0] == "Set") && p[1] == "new" {
+                if !args.is_empty() {
+                    self.err("LX0251", format!("`{}::new` 不接受参数", p[0]), span);
+                }
+                if let Some(CTy::Map(k, v)) = expected {
+                    let (k, v) = (*k, *v);
+                    let name = self.ensure_map(&k, &v);
+                    return (
+                        format!("{name}_new()"),
+                        Some(CTy::Map(Box::new(k), Box::new(v))),
+                    );
+                }
+                self.err(
+                    "LX0252",
+                    format!("无法推断 `{}::new()` 的类型，请标注变量类型", p[0]),
+                    span,
+                );
+                return ("0".into(), Some(CTy::I32));
+            }
         }
         if let ExprKind::Path(p) = &callee.kind {
             if p.len() == 1 {
@@ -5880,6 +6053,78 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
                         let opt = self.instantiate_enum("Option", &[elem.clone()]);
                         let recv_arg = if by_ref { b.clone() } else { format!("&{b}") };
                         return (format!("{vname}_pop({recv_arg})"), opt.map(CTy::Named));
+                    }
+                    _ => {}
+                }
+            }
+            // B8：Map/Set 方法（Set 的 recv 即 Map(K, Bool)）。键值类型来自 CTy::Map。
+            if let CTy::Map(k, v) = &recv {
+                let (k, v) = ((**k).clone(), (**v).clone());
+                let mname = self.ensure_map(&k, &v);
+                let recv_arg = if by_ref { b.clone() } else { format!("&{b}") };
+                match name.as_str() {
+                    "len" => return (format!("{mname}_len({recv_arg})"), Some(CTy::I64)),
+                    "is_empty" => {
+                        return (format!("({mname}_len({recv_arg}) == 0)"), Some(CTy::Bool))
+                    }
+                    "clear" => return (format!("{mname}_clear({recv_arg})"), Some(CTy::Unit)),
+                    "contains_key" | "contains" => {
+                        if args.len() != 1 {
+                            self.err("LX0251", format!("`{name}` 需要 1 个参数"), span);
+                            return ("0".into(), Some(CTy::Bool));
+                        }
+                        let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
+                        let kk = coerce(&kt, &k, kk);
+                        return (
+                            format!("{mname}_contains({recv_arg}, {kk})"),
+                            Some(CTy::Bool),
+                        );
+                    }
+                    "get_or" => {
+                        if args.len() != 2 {
+                            self.err("LX0251", "`get_or` 需要 2 个参数", span);
+                            return ("0".into(), Some(v));
+                        }
+                        let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
+                        let kk = coerce(&kt, &k, kk);
+                        let (dd, dt) = self.expr_expect(&args[1], Some(v.clone()));
+                        let dd = coerce(&dt, &v, dd);
+                        return (
+                            format!("{mname}_get_or({recv_arg}, {kk}, {dd})"),
+                            Some(v),
+                        );
+                    }
+                    "insert" => {
+                        let recv_ins = recv_arg.clone();
+                        if args.len() == 1 {
+                            // Set 语义：值恒 true，返回是否新建
+                            let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
+                            let kk = coerce(&kt, &k, kk);
+                            return (
+                                format!("{mname}_insert({recv_ins}, {kk}, true)"),
+                                Some(CTy::Bool),
+                            );
+                        } else if args.len() == 2 {
+                            let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
+                            let kk = coerce(&kt, &k, kk);
+                            let (vv, vt) = self.expr_expect(&args[1], Some(v.clone()));
+                            let vv = coerce(&vt, &v, vv);
+                            return (
+                                format!("{mname}_insert({recv_ins}, {kk}, {vv})"),
+                                Some(CTy::Bool),
+                            );
+                        }
+                        self.err("LX0251", "`insert` 需要 1 或 2 个参数", span);
+                        return ("0".into(), Some(CTy::Bool));
+                    }
+                    "remove" => {
+                        if args.len() != 1 {
+                            self.err("LX0251", "`remove` 需要 1 个参数", span);
+                            return ("0".into(), Some(CTy::Bool));
+                        }
+                        let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
+                        let kk = coerce(&kt, &k, kk);
+                        return (format!("{mname}_remove({recv_arg}, {kk})"), Some(CTy::Bool));
                     }
                     _ => {}
                 }
@@ -7866,5 +8111,80 @@ b"""
             c.contains("lx_str_len(lx_str_trim_start("),
             "链式调用应嵌套生成：{c}"
         );
+    }
+
+    // ---- B8：Map/Set 代码生成 ----
+
+    #[test]
+    fn map_methods_emit_runtime() {
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 let mut m: Map<i32, str> = Map::new()\n\
+                 m.insert(1, \"one\")\n\
+                 println(m.get_or(1, \"?\"))\n\
+                 println(m.contains_key(2))\n\
+                 println(m.remove(1))\n\
+                 println(m.len())\n\
+                 m.clear()\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        // 句柄 typedef + 运行期函数
+        assert!(
+            c.contains("typedef struct lx_map_i32_s {"),
+            "应有 lx_map_i32_s 句柄：{c}"
+        );
+        for f in [
+            "lx_map_i32_s_new",
+            "lx_map_i32_s_insert",
+            "lx_map_i32_s_get_or",
+            "lx_map_i32_s_contains",
+            "lx_map_i32_s_remove",
+            "lx_map_i32_s_clear",
+            "lx_hash_i32",
+            "lx_eq_i32",
+        ] {
+            assert!(c.contains(f), "缺少运行期函数 {f}：{c}");
+        }
+        assert!(c.contains("lx_map_i32_s_insert("), "insert 调用：{c}");
+        assert!(c.contains("lx_map_i32_s_get_or("), "get_or 调用：{c}");
+    }
+
+    #[test]
+    fn set_reuses_map_runtime_with_bool_value() {
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 let mut s: Set<i32> = Set::new()\n\
+                 println(s.insert(7))\n\
+                 println(s.contains(7))\n\
+                 println(s.len())\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        // Set<i32> == Map<i32, bool>，复用 lx_map_i32_b 句柄
+        assert!(
+            c.contains("typedef struct lx_map_i32_b {"),
+            "Set 应复用 bool 值的 map 句柄：{c}"
+        );
+        // insert(k) 单参 → 传入恒 true
+        assert!(
+            c.contains("lx_map_i32_b_insert(") && c.contains(", true)"),
+            "Set.insert 应以 true 作占位值：{c}"
+        );
+    }
+
+    #[test]
+    fn str_key_map_uses_fnv_hash() {
+        let (c, _d) = gen_c(
+            "fn main() {\n\
+                 let mut m: Map<str, i32> = Map::new()\n\
+                 m.insert(\"k\", 1)\n\
+                 println(m.get_or(\"k\", 0))\n\
+             }",
+        );
+        // 字符串键走 FNV helper + lx_str_eq
+        assert!(c.contains("static uint64_t lx_hash_s(lx_str s)"), "{c}");
+        assert!(c.contains("lx_eq_s"), "{c}");
+        assert!(c.contains("lx_map_s_i32"), "应有 lx_map_s_i32 句柄：{c}");
     }
 }

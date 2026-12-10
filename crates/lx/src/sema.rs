@@ -1008,6 +1008,23 @@ impl Checker {
                         let a = self.lower_ty(&args[0], generics, span);
                         return Ty::Named { name: "Vec".into(), args: vec![a] };
                     }
+                    "Map" => {
+                        if args.len() != 2 {
+                            self.err_at("LX0238", "`Map<K, V>` 需要 2 个类型实参", span);
+                            return Ty::Error;
+                        }
+                        let k = self.lower_ty(&args[0], generics, span);
+                        let v = self.lower_ty(&args[1], generics, span);
+                        return Ty::Named { name: "Map".into(), args: vec![k, v] };
+                    }
+                    "Set" => {
+                        if args.len() != 1 {
+                            self.err_at("LX0238", "`Set<T>` 需要 1 个类型实参", span);
+                            return Ty::Error;
+                        }
+                        let t = self.lower_ty(&args[0], generics, span);
+                        return Ty::Named { name: "Set".into(), args: vec![t] };
+                    }
                     _ => {}
                 }
                 if generics.iter().any(|g| *g == name) {
@@ -1098,6 +1115,9 @@ impl Checker {
             }
             Ty::Named { name, args } => {
                 if name == "Vec" {
+                    return Class::Unique;
+                }
+                if name == "Map" || name == "Set" {
                     return Class::Unique;
                 }
                 if name == "str" {
@@ -2540,6 +2560,46 @@ impl Checker {
                     }
                 };
             }
+            if p.len() == 2 && p[0] == "Map" && p[1] == "new" {
+                if !args.is_empty() {
+                    self.err("LX0210", "`Map::new` 不接受参数");
+                    for a in args {
+                        let _ = self.expr(a, None);
+                    }
+                }
+                return match expected {
+                    Some(Ty::Named { name, args: ts }) if name == "Map" && ts.len() == 2 => {
+                        Ty::Named { name: "Map".into(), args: ts.clone() }
+                    }
+                    _ => {
+                        self.err(
+                            "LX0252",
+                            "无法推断 `Map::new()` 的键值类型，请标注变量类型（如 `let m: Map<i32, str> = Map::new()`）",
+                        );
+                        Ty::Error
+                    }
+                };
+            }
+            if p.len() == 2 && p[0] == "Set" && p[1] == "new" {
+                if !args.is_empty() {
+                    self.err("LX0210", "`Set::new` 不接受参数");
+                    for a in args {
+                        let _ = self.expr(a, None);
+                    }
+                }
+                return match expected {
+                    Some(Ty::Named { name, args: ts }) if name == "Set" && ts.len() == 1 => {
+                        Ty::Named { name: "Set".into(), args: ts.clone() }
+                    }
+                    _ => {
+                        self.err(
+                            "LX0252",
+                            "无法推断 `Set::new()` 的元素类型，请标注变量类型（如 `let s: Set<i32> = Set::new()`）",
+                        );
+                        Ty::Error
+                    }
+                };
+            }
         }
         // 泛型 enum 的变体构造：从实参推断类型实参
         if let ExprKind::Path(p) = &callee.kind {
@@ -3221,6 +3281,153 @@ impl Checker {
                             name: "Option".into(),
                             args: vec![elem],
                         };
+                    }
+                    _ => {}
+                }
+            }
+            if tname == "Map" && targs.len() == 2 {
+                let key = targs[0].clone();
+                let val = targs[1].clone();
+                match name {
+                    "len" | "is_empty" => {
+                        if !args.is_empty() {
+                            self.err("LX0210", format!("`{name}` 不接受参数"));
+                        }
+                        if let Some((local, path)) = self.place_path(base) {
+                            self.access(local, path, AccessKind::Read);
+                        }
+                        return if name == "len" {
+                            Ty::Int(IntTy::Usize)
+                        } else {
+                            Ty::Bool
+                        };
+                    }
+                    "clear" => {
+                        if !args.is_empty() {
+                            self.err("LX0210", "`clear` 不接受参数");
+                        }
+                        if let Some(idx) = self.root_local(base) {
+                            self.require_writable(idx);
+                        }
+                        return Ty::Unit;
+                    }
+                    "insert" => {
+                        self.point += 1;
+                        if let Some((local, path)) = self.place_path(base) {
+                            self.access(local, path, AccessKind::Write);
+                        }
+                        self.point += 1;
+                        let _ = self.borrow(base, true);
+                        if args.len() != 2 {
+                            self.err("LX0210", "`insert` 需要 2 个参数");
+                            return Ty::Bool;
+                        }
+                        let kt = self.expr(&args[0], Some(&key));
+                        self.eq_or_report(&kt, &key, "`insert` 的键类型不匹配");
+                        let vt = self.expr(&args[1], Some(&val));
+                        self.eq_or_report(&vt, &val, "`insert` 的值类型不匹配");
+                        return Ty::Bool;
+                    }
+                    "get_or" => {
+                        if args.len() != 2 {
+                            self.err("LX0210", "`get_or` 需要 2 个参数");
+                        }
+                        if let Some((local, path)) = self.place_path(base) {
+                            self.access(local, path, AccessKind::Read);
+                        }
+                        if let Some(a) = args.first() {
+                            let kt = self.expr(a, Some(&key));
+                            self.eq_or_report(&kt, &key, "`get_or` 的键类型不匹配");
+                        }
+                        let mut default = Ty::Error;
+                        if let Some(a) = args.get(1) {
+                            default = self.expr(a, Some(&val));
+                            self.eq_or_report(&default, &val, "`get_or` 的默认值类型不匹配");
+                        }
+                        return if default.is_error() { val } else { default };
+                    }
+                    "contains_key" => {
+                        if args.len() != 1 {
+                            self.err("LX0210", "`contains_key` 需要 1 个参数");
+                        }
+                        if let Some((local, path)) = self.place_path(base) {
+                            self.access(local, path, AccessKind::Read);
+                        }
+                        if let Some(a) = args.first() {
+                            let kt = self.expr(a, Some(&key));
+                            self.eq_or_report(&kt, &key, "`contains_key` 的键类型不匹配");
+                        }
+                        return Ty::Bool;
+                    }
+                    "remove" => {
+                        if args.len() != 1 {
+                            self.err("LX0210", "`remove` 需要 1 个参数");
+                        }
+                        if let Some(idx) = self.root_local(base) {
+                            self.require_writable(idx);
+                        }
+                        self.point += 1;
+                        if let Some((local, path)) = self.place_path(base) {
+                            self.access(local, path, AccessKind::Write);
+                        }
+                        self.point += 1;
+                        let _ = self.borrow(base, true);
+                        if let Some(a) = args.first() {
+                            let kt = self.expr(a, Some(&key));
+                            self.eq_or_report(&kt, &key, "`remove` 的键类型不匹配");
+                        }
+                        return Ty::Bool;
+                    }
+                    _ => {}
+                }
+            }
+            if tname == "Set" && targs.len() == 1 {
+                let elem = targs[0].clone();
+                match name {
+                    "len" | "is_empty" => {
+                        if !args.is_empty() {
+                            self.err("LX0210", format!("`{name}` 不接受参数"));
+                        }
+                        if let Some((local, path)) = self.place_path(base) {
+                            self.access(local, path, AccessKind::Read);
+                        }
+                        return if name == "len" {
+                            Ty::Int(IntTy::Usize)
+                        } else {
+                            Ty::Bool
+                        };
+                    }
+                    "clear" => {
+                        if !args.is_empty() {
+                            self.err("LX0210", "`clear` 不接受参数");
+                        }
+                        if let Some(idx) = self.root_local(base) {
+                            self.require_writable(idx);
+                        }
+                        return Ty::Unit;
+                    }
+                    "insert" | "contains" | "remove" => {
+                        let mutating = name != "contains";
+                        if args.len() != 1 {
+                            self.err("LX0210", format!("`{name}` 需要 1 个参数"));
+                            return Ty::Bool;
+                        }
+                        if mutating {
+                            if let Some(idx) = self.root_local(base) {
+                                self.require_writable(idx);
+                            }
+                            self.point += 1;
+                            if let Some((local, path)) = self.place_path(base) {
+                                self.access(local, path, AccessKind::Write);
+                            }
+                            self.point += 1;
+                            let _ = self.borrow(base, true);
+                        } else if let Some((local, path)) = self.place_path(base) {
+                            self.access(local, path, AccessKind::Read);
+                        }
+                        let et = self.expr(&args[0], Some(&elem));
+                        self.eq_or_report(&et, &elem, &format!("`{name}` 的元素类型不匹配"));
+                        return Ty::Bool;
                     }
                     _ => {}
                 }
@@ -5236,5 +5443,84 @@ fn main() {
     fn str_unknown_method_still_errors() {
         // 不在白名单里的方法仍走未知方法错误
         assert!(codes("fn main(){ println(\"a\".nonsense()) }").contains(&"LX0220"));
+    }
+
+    // ---- B8：Map/Set ----
+
+    #[test]
+    fn map_set_typecheck_clean() {
+        let src = "struct P { x: i32 }\n\
+            fn main() {\n\
+                let mut m: Map<i32, str> = Map::new()\n\
+                println(m.insert(1, \"one\"))\n\
+                println(m.contains_key(1))\n\
+                println(m.get_or(1, \"x\"))\n\
+                println(m.remove(1))\n\
+                println(m.len())\n\
+                m.clear()\n\
+                let mut s: Set<char> = Set::new()\n\
+                println(s.insert('a'))\n\
+                println(s.contains('a'))\n\
+                let mut pm: Map<i32, P> = Map::new()\n\
+                pm.insert(2, P { x: 1 })\n\
+                let g = pm.get_or(2, P { x: 0 })\n\
+                println(g.x)\n\
+            }";
+        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
+    }
+
+    #[test]
+    fn map_new_needs_annotation() {
+        // 无标注时无法推断键值类型
+        assert!(
+            codes("fn main(){ let m = Map::new(); println(m.len()) }").contains(&"LX0252")
+        );
+    }
+
+    #[test]
+    fn map_insert_get_or_type_mismatch_reports() {
+        // insert 值类型不匹配 → LX0211
+        assert!(
+            codes("fn main(){ let mut m: Map<i32,i32> = Map::new(); m.insert(1, \"x\"); }")
+                .contains(&"LX0211")
+        );
+        // get_or 默认值类型不匹配 → LX0211
+        assert!(
+            codes(
+                "fn main(){ let mut m: Map<i32,i32> = Map::new(); println(m.get_or(1, \"x\")); }"
+            )
+            .contains(&"LX0211")
+        );
+        // get_or 参数个数错 → LX0210
+        assert!(
+            codes("fn main(){ let mut m: Map<i32,i32> = Map::new(); println(m.get_or(1)); }")
+                .contains(&"LX0210")
+        );
+    }
+
+    #[test]
+    fn set_get_or_is_unknown_method() {
+        // Set 没有 get_or，落到未知方法错误
+        assert!(codes("fn main(){ let mut s: Set<i32> = Set::new(); println(s.get_or(1,2)); }")
+            .contains(&"LX0220"));
+    }
+
+    #[test]
+    fn map_is_unique_and_move_works() {
+        // Map 是 Unique：整体 move 到另一个绑定合法，之后原绑定不可再用
+        assert!(diags_of(
+            "fn main(){ let mut m: Map<i32,i32> = Map::new(); m.insert(1,2); let n = m; println(n.len()); }"
+        )
+        .is_empty());
+        // 移动后再用原变量报 LX0201
+        assert!(codes(
+            "fn main(){ let mut m: Map<i32,i32> = Map::new(); m.insert(1,2); let n = m; println(m.len()); }"
+        )
+        .contains(&"LX0201"));
+        // 非 mut 绑定调用 insert（可变借用）报错
+        assert!(
+            codes("fn main(){ let m: Map<i32,i32> = Map::new(); m.insert(1,2); }")
+                .contains(&"LX0204")
+        );
     }
 }
