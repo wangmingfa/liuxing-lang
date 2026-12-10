@@ -5225,6 +5225,19 @@ mod tests {
         assert!(c.contains(&"LX0204"), "实际：{c:?}");
     }
 
+    /// DESIGN §19.3 的决议是"只提供自动 GC"，运行时的 `lx_gc_collect` 只是内部
+    /// 函数，不能变成 lx 源码里能点到的名字
+    #[test]
+    fn no_manual_gc_entry_in_language() {
+        for name in ["lx_gc_collect", "gc_collect", "lx_gc_report"] {
+            let c = codes(&format!("fn main() {{ {name}() }}"));
+            assert!(
+                c.contains(&"LX0206"),
+                "`{name}` 不该是语言层可见的名字：{c:?}"
+            );
+        }
+    }
+
     #[test]
     fn unknown_name_is_error() {
         let c = codes("fn main() {\n let x = nope\n }");

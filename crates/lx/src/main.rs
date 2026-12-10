@@ -51,6 +51,8 @@ lx — Liuxing 编译器（流星）
   CARGO_TARGET_DIR   指定 Rust 构建产物目录（默认由 CARGO_HOME/config.toml 决定）
   LX_BIN             指定现成的 lx 可执行文件（仅 lx.sh 用）
   LX_PROFILE=release 用 release 构建（仅 lx.sh 用）
+  LX_GC_THRESHOLD  覆盖 GC 阈值初值（字节，非法值退回 262144；见 DESIGN §19.2）
+  LX_GC_STATS      非空时程序退出前在 stderr 打一行 GC 统计（runs/live/committed/…）
 
 退出码：
   0  成功

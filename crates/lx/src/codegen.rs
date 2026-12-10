@@ -246,6 +246,18 @@ fn flatten_mod_items(items: &[Item]) -> Vec<Item> {
     out
 }
 
+/// C11.3：GC 阈值初值的编译期口径（DESIGN §24.7 说 G/M 允许按分配速率调整，
+/// CLI 参数要动 `main.rs`，那批文件正被另一处改动占着，先走环境变量）。
+/// 非法、为 0、小于 4096 或大到不像话都退回默认值，不做诊断。
+fn parse_gc_threshold(raw: Option<&str>) -> usize {
+    const DEFAULT: usize = 1 << 18;
+    let Some(text) = raw else { return DEFAULT };
+    match text.trim().parse::<usize>() {
+        Ok(v) if (4096..=(1usize << 40)).contains(&v) => v,
+        _ => DEFAULT,
+    }
+}
+
 pub fn generate(prog: &Program) -> (String, Vec<Diag>) {
     // 把 `mod { … }` 里的项就地摊平到顶层（与语义层的“限定名退化为最后一段”一致），
     // 之后按普通顶层项注册 / 生成。C 符号名取内层函数自身名字（`m::f` → `lx_f`）。
@@ -1026,9 +1038,18 @@ impl Codegen {
         self.out.push_str(
             r#"
 #define LX_GC_ON __LX_GC_ON__
-/* 累计分配 *字节数* 触发回收。缓冲托管之后单次分配可以是几 MB，按分配
-   次数计数会让一整个几何增长的序列都堆到下一轮，所以按字节预算。 */
-#define LX_GC_THRESHOLD (1 << 18)
+/* C11.2 留下的口径：按累计分配字节触发，而不是按分配次数——缓冲托管之后
+   单次分配可以是几 MB，按次数计数会让一整个几何增长序列都堆到下一轮。 */
+/* C11.3 按 DESIGN §19.2 改成自适应：回收后按存活堆比例抬阈值，
+   H_next = L + max(L × G, M)。比较口径是"已提交字节"而非存活字节
+   （§24.7 P1-07：非移动 GC 的堆不缩，只看存活会低估）。
+   G = 50%、M = 256KB。§24.7 给 M 的建议初值是 16MiB，那是按服务端堆算的，
+   本实现的典型工作集在几 MB 量级，M 取 16MiB 等于永远不回收，所以收敛到
+   与初值同量级；G 落在 §24.7 允许的 0.25–1.0 区间内。
+   初值可由编译期环境变量 LX_GC_THRESHOLD 覆盖（单位字节，见 parse_gc_threshold）。 */
+#define LX_GC_THRESHOLD __LX_GC_THRESHOLD__
+#define LX_GC_MIN_GROWTH (1 << 18)
+#define LX_GC_GROWTH_PCT 50
 
 typedef struct lx_gc_hdr {
     struct lx_gc_hdr *next;
@@ -1040,8 +1061,14 @@ typedef struct lx_gc_hdr {
 static lx_gc_hdr *lx_gc_all;
 static lx_gc_hdr **lx_gc_tab;
 static size_t lx_gc_tab_cap;
+static size_t lx_gc_live_count(void);
+
 static size_t lx_gc_live;
-static size_t lx_gc_since;
+static size_t lx_gc_committed;
+static size_t lx_gc_threshold = LX_GC_THRESHOLD;
+static size_t lx_gc_runs;
+static size_t lx_gc_freed;
+static size_t lx_gc_peak;
 static lx_gc_hdr **lx_gc_wl;
 static size_t lx_gc_wl_n;
 static size_t lx_gc_wl_cap;
@@ -1227,7 +1254,7 @@ static void lx_gc_mark_all(void) {
 void lx_gc_collect(void) {
     if (!LX_GC_ON || lx_gc_live == 0) return;
     lx_gc_boot_once();
-    lx_gc_since = 0;
+    lx_gc_runs += 1;
     for (lx_gc_hdr *h = lx_gc_all; h; h = h->next) h->marked = 0;
     lx_gc_wl_n = 0;
     /* 标记之前重建起点索引：上一轮回收之后新分配的对象还没进索引，而视图指针
@@ -1236,15 +1263,30 @@ void lx_gc_collect(void) {
     lx_gc_mark_all();
     lx_gc_hdr *keep = 0;
     size_t alive = 0;
+    size_t dead = 0;
     lx_gc_hdr *h = lx_gc_all;
     while (h) {
         lx_gc_hdr *nxt = h->next;
-        if (h->marked) { h->next = keep; keep = h; alive += 1; } else { free(h); }
+        if (h->marked) { h->next = keep; keep = h; alive += 1; } else { dead += h->size + sizeof(lx_gc_hdr); free(h); }
         h = nxt;
     }
     lx_gc_all = keep;
     lx_gc_live = alive;
+    lx_gc_committed -= dead;
+    lx_gc_freed += dead;
+    /* §19.2：下一轮的触发线抬到"当前已提交 + 按比例的增长量" */
+    size_t grow = (lx_gc_committed * (size_t)LX_GC_GROWTH_PCT) / 100;
+    if (grow < (size_t)LX_GC_MIN_GROWTH) grow = (size_t)LX_GC_MIN_GROWTH;
+    lx_gc_threshold = lx_gc_committed + grow;
     lx_gc_rebuild();
+}
+
+/* 内存统计只走 stderr、只在 LX_GC_STATS 非空时输出：DESIGN §19.3 的决议是
+   "只提供自动 GC"，不向语言层开放手动回收接口，但允许诊断工具。 */
+static void lx_gc_report(void) {
+    if (!getenv("LX_GC_STATS")) return;
+    fprintf(stderr, "lx gc: runs=%zu live=%zu committed=%zu freed=%zu peak=%zu threshold=%zu\n",
+            lx_gc_runs, lx_gc_live_count(), lx_gc_committed, lx_gc_freed, lx_gc_peak, lx_gc_threshold);
 }
 
 /* 程序结束统一释放托管对象，让 ASan/valgrind 的输出只剩真正的越界与悬垂。 */
@@ -1257,6 +1299,7 @@ static void lx_gc_free_all(void) {
     }
     lx_gc_all = 0;
     lx_gc_live = 0;
+    lx_gc_committed = 0;
     lx_gc_starts_n = 0;
 }
 
@@ -1286,8 +1329,17 @@ static void *lx_gc_alloc(size_t size) {
     if (size < 16) size = 16;
     /* 回收必须在把新对象挂上链表之前发生：此刻调用方还没登记它的根
        （DESIGN §15.3），若先挂再回收，新对象会被自己的触发回收抹掉。 */
-    if (LX_GC_ON && lx_gc_since >= (size_t)LX_GC_THRESHOLD) lx_gc_collect();
-    lx_gc_hdr *h = (lx_gc_hdr *)malloc(sizeof(lx_gc_hdr) + size);
+    size_t total = sizeof(lx_gc_hdr) + size;
+    /* 触发比较已提交字节 + 本次需求，而不是累计分配量（§24.7） */
+    if (LX_GC_ON && lx_gc_committed + total >= lx_gc_threshold) lx_gc_collect();
+    /* §19.1 末句：大对象单独照顾——一块就吃掉阈值一半以上时，回收完还不够
+       留余量，会连着几轮空转，这里抬一次阈值让它过。 */
+    if (LX_GC_ON && total * 2 >= lx_gc_threshold) {
+        size_t need = lx_gc_committed + total * 2;
+        if (need > lx_gc_threshold) lx_gc_threshold = need;
+    }
+    lx_gc_hdr *h = (lx_gc_hdr *)malloc(total);
+    if (!h && LX_GC_ON) { lx_gc_collect(); h = (lx_gc_hdr *)malloc(total); }
     if (!h) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
     h->size = size;
     h->marked = 0;
@@ -1300,7 +1352,8 @@ static void *lx_gc_alloc(size_t size) {
     if (need > lx_gc_tab_cap * 7) lx_gc_rebuild();
     *lx_gc_slot(p) = h;
     lx_gc_live += 1;
-    lx_gc_since += size;
+    lx_gc_committed += total;
+    if (lx_gc_committed > lx_gc_peak) lx_gc_peak = lx_gc_committed;
     return p;
 }
 
@@ -1645,13 +1698,15 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
 
         if self.fns.contains_key("main") {
             self.out
-                .push_str("int main(void) {\n    lx_main();\n    lx_gc_free_all();\n    return 0;\n}\n");
+                .push_str("int main(void) {\n    lx_main();\n    lx_gc_report();\n    lx_gc_free_all();\n    return 0;\n}\n");
         } else {
             self.out.push_str("int main(void) { return 0; }\n");
         }
 
         // 类型实例化完成后才能判断"托管指针是否会藏进 GC 扫不到的缓冲区"，
         // 命中就整体停用 GC（退回普通 malloc + 不回收的既有语义）。
+        let th = parse_gc_threshold(std::env::var("LX_GC_THRESHOLD").ok().as_deref());
+        self.out = self.out.replace("__LX_GC_THRESHOLD__", &th.to_string());
         let flag = if self.gc_blocked() { "0" } else { "1" };
         self.out = self.out.replace("__LX_GC_ON__", flag);
     }
@@ -9598,6 +9653,67 @@ b"""
         );
     }
 
+    /// C11.3：阈值走 DESIGN §19.2 的存活堆比例增长，比较口径是已提交字节，
+    /// 另外补上大对象处理、分配失败先 GC 重试、以及 `LX_GC_STATS` 诊断
+    #[test]
+    fn gc_threshold_is_adaptive() {
+        let (c, d) = gen_c(
+            "fn mk(k: i32): fn(i32): i32 {\n\
+                 (x: i32) => x + k\n\
+             }\n\
+             fn main() {\n\
+                 let f = mk(1)\n\
+                 println(f(2))\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        // §19.2：H_next = L + max(L × G, M)
+        assert!(
+            c.contains("#define LX_GC_GROWTH_PCT 50")
+                && c.contains("#define LX_GC_MIN_GROWTH (1 << 18)")
+                && c.contains("size_t grow = (lx_gc_committed * (size_t)LX_GC_GROWTH_PCT) / 100;")
+                && c.contains("if (grow < (size_t)LX_GC_MIN_GROWTH) grow = (size_t)LX_GC_MIN_GROWTH;")
+                && c.contains("lx_gc_threshold = lx_gc_committed + grow;"),
+            "缺少 §19.2 的自适应阈值公式"
+        );
+        // §24.7 P1-07：与已提交字节比较，不是累计分配量，也不是存活字节
+        assert!(
+            c.contains("lx_gc_committed + total >= lx_gc_threshold"),
+            "触发口径不是已提交字节"
+        );
+        // §19.1 末句：单块就吃掉阈值一半以上时抬一次阈值
+        assert!(
+            c.contains("if (LX_GC_ON && total * 2 >= lx_gc_threshold)"),
+            "缺少大对象分配的特殊处理"
+        );
+        // §24.7：分配失败先回收重试一次，再 panic 终止
+        assert!(
+            c.contains("if (!h && LX_GC_ON) { lx_gc_collect(); h = (lx_gc_hdr *)malloc(total); }"),
+            "分配失败没有先 GC 重试"
+        );
+        // §19.3 允许内存统计与诊断，但不向语言层开放手动回收
+        assert!(
+            c.contains("if (!getenv(\"LX_GC_STATS\")) return;") && c.contains("lx_gc_report();"),
+            "缺少 LX_GC_STATS 诊断输出"
+        );
+        assert!(
+            !c.contains("    lx_gc_collect();\n    lx_gc_free_all();"),
+            "main 里不该出现手动回收调用"
+        );
+    }
+
+    #[test]
+    fn gc_threshold_env_is_validated() {
+        assert_eq!(parse_gc_threshold(None), 1 << 18);
+        assert_eq!(parse_gc_threshold(Some("1048576")), 1048576);
+        assert_eq!(parse_gc_threshold(Some("  65536 ")), 65536);
+        assert_eq!(parse_gc_threshold(Some("0")), 1 << 18);
+        assert_eq!(parse_gc_threshold(Some("4095")), 1 << 18);
+        assert_eq!(parse_gc_threshold(Some("abc")), 1 << 18);
+        assert_eq!(parse_gc_threshold(Some("-1")), 1 << 18);
+        assert_eq!(parse_gc_threshold(Some("200000000000000000000")), 1 << 18);
+    }
+
     /// C11.2：字符串、`Vec` 缓冲区、`Map` 的三张表都改成 GC 对象，
     /// 并给运行时补上"按对象起点二分解析内部指针"的能力
     #[test]
@@ -9635,8 +9751,8 @@ b"""
             "索引没有在 marking 之前重建：build={build_at} mark={mark_at}"
         );
         assert!(
-            c.contains("#define LX_GC_THRESHOLD") && c.contains("lx_gc_since += size"),
-            "GC 阈值未按字节预算累计"
+            c.contains("#define LX_GC_THRESHOLD 262144") && c.contains("lx_gc_committed += total"),
+            "GC 阈值未按已提交字节累计"
         );
         assert!(
             c.contains("nd = lx_gc_alloc((size_t)nc * sizeof")
