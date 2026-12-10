@@ -970,6 +970,96 @@ impl Codegen {
                  return s.data[i];\n\
              }\n\n",
         );
+        // B7：字符串方法运行期。trim 系列返回原缓冲的视图（不额外分配），
+        // to_upper/lower/repeat/replace 复制出新缓冲；index_of/count/starts_with/
+        // ends_with/contains 只读不分配。大小写仅处理 ASCII 字节，其余原样透传。
+        self.out.push_str(
+            r#"
+static int lx_str_is_ws(char c) { return c==' '||c=='\t'||c=='\n'||c=='\r'; }
+static lx_str lx_str_trim_start(lx_str s) {
+    int64_t lo = 0;
+    while (lo < s.len && lx_str_is_ws(s.data[lo])) lo += 1;
+    return (lx_str){ s.data + lo, s.len - lo };
+}
+static lx_str lx_str_trim_end(lx_str s) {
+    int64_t hi = s.len;
+    while (hi > 0 && lx_str_is_ws(s.data[hi - 1])) hi -= 1;
+    return (lx_str){ s.data, hi };
+}
+static lx_str lx_str_trim(lx_str s) { return lx_str_trim_end(lx_str_trim_start(s)); }
+static lx_str lx_str_to_lower(lx_str s) {
+    char *p = malloc((size_t)s.len + 1);
+    if (!p) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+    for (int64_t i = 0; i < s.len; i += 1) {
+        unsigned char c = (unsigned char)s.data[i];
+        p[i] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : (char)c;
+    }
+    p[s.len] = '\0';
+    return (lx_str){ p, s.len };
+}
+static lx_str lx_str_to_upper(lx_str s) {
+    char *p = malloc((size_t)s.len + 1);
+    if (!p) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+    for (int64_t i = 0; i < s.len; i += 1) {
+        unsigned char c = (unsigned char)s.data[i];
+        p[i] = (c >= 'a' && c <= 'z') ? (char)(c - 32) : (char)c;
+    }
+    p[s.len] = '\0';
+    return (lx_str){ p, s.len };
+}
+static bool lx_str_starts_with(lx_str s, lx_str pre) {
+    return pre.len <= s.len && memcmp(s.data, pre.data, (size_t)pre.len) == 0;
+}
+static bool lx_str_ends_with(lx_str s, lx_str suf) {
+    return suf.len <= s.len && memcmp(s.data + (s.len - suf.len), suf.data, (size_t)suf.len) == 0;
+}
+static int64_t lx_str_index_of(lx_str s, lx_str sub) {
+    if (sub.len == 0) return 0;
+    if (sub.len > s.len) return -1;
+    for (int64_t i = 0; i + sub.len <= s.len; i += 1)
+        if (memcmp(s.data + i, sub.data, (size_t)sub.len) == 0) return i;
+    return -1;
+}
+static bool lx_str_contains(lx_str s, lx_str sub) { return lx_str_index_of(s, sub) >= 0; }
+static int64_t lx_str_count(lx_str s, lx_str sub) {
+    if (sub.len == 0) return 0;
+    int64_t n = 0;
+    for (int64_t i = 0; i + sub.len <= s.len; ) {
+        if (memcmp(s.data + i, sub.data, (size_t)sub.len) == 0) { n += 1; i += sub.len; }
+        else { i += 1; }
+    }
+    return n;
+}
+static lx_str lx_str_repeat(lx_str s, int64_t n) {
+    if (n < 0) n = 0;
+    int64_t total = s.len * n;
+    char *p = malloc((size_t)total + 1);
+    if (!p) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+    for (int64_t k = 0; k < n; k += 1) memcpy(p + k * s.len, s.data, (size_t)s.len);
+    p[total] = '\0';
+    return (lx_str){ p, total };
+}
+static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
+    if (from.len == 0) return (lx_str){ s.data, s.len };
+    int64_t cnt = 0;
+    for (int64_t i = 0; i + from.len <= s.len; ) {
+        if (memcmp(s.data + i, from.data, (size_t)from.len) == 0) { cnt += 1; i += from.len; }
+        else { i += 1; }
+    }
+    int64_t total = (s.len - cnt * from.len) + cnt * to.len;
+    char *p = malloc((size_t)total + 1);
+    if (!p) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+    int64_t w = 0;
+    for (int64_t i = 0; i < s.len; ) {
+        if (i + from.len <= s.len && memcmp(s.data + i, from.data, (size_t)from.len) == 0) {
+            memcpy(p + w, to.data, (size_t)to.len); w += to.len; i += from.len;
+        } else { p[w] = s.data[i]; w += 1; i += 1; }
+    }
+    p[total] = '\0';
+    return (lx_str){ p, total };
+}
+"#,
+        );
 
         // 函数体先全部生成（闭包会在这期间被收集）
         let mut bodies = String::new();
@@ -5333,6 +5423,61 @@ impl Codegen {
                     "is_empty" => {
                         return (format!("(lx_str_len({arg}) == 0)"), Some(CTy::Bool));
                     }
+                    "trim" => return (format!("lx_str_trim({arg})"), Some(CTy::Str)),
+                    "trim_start" => {
+                        return (format!("lx_str_trim_start({arg})"), Some(CTy::Str))
+                    }
+                    "trim_end" => return (format!("lx_str_trim_end({arg})"), Some(CTy::Str)),
+                    "to_upper" => return (format!("lx_str_to_upper({arg})"), Some(CTy::Str)),
+                    "to_lower" => return (format!("lx_str_to_lower({arg})"), Some(CTy::Str)),
+                    "starts_with" | "ends_with" | "contains" | "index_of" | "count" => {
+                        if args.len() != 1 {
+                            self.err("LX0251", format!("`{name}` 需要 1 个参数"), span);
+                            return (format!("lx_str_len({arg})"), Some(CTy::I64));
+                        }
+                        let (sub, st) = self.expr_expect(&args[0], Some(CTy::Str));
+                        let sub = coerce(&st, &CTy::Str, sub);
+                        let out = match name.as_str() {
+                            "starts_with" => (
+                                format!("lx_str_starts_with({arg}, {sub})"),
+                                Some(CTy::Bool),
+                            ),
+                            "ends_with" => (
+                                format!("lx_str_ends_with({arg}, {sub})"),
+                                Some(CTy::Bool),
+                            ),
+                            "contains" => (
+                                format!("lx_str_contains({arg}, {sub})"),
+                                Some(CTy::Bool),
+                            ),
+                            "index_of" => (
+                                format!("lx_str_index_of({arg}, {sub})"),
+                                Some(CTy::I64),
+                            ),
+                            _ => (format!("lx_str_count({arg}, {sub})"), Some(CTy::I64)),
+                        };
+                        return out;
+                    }
+                    "replace" => {
+                        if args.len() != 2 {
+                            self.err("LX0251", "`replace` 需要 2 个参数", span);
+                            return (arg, Some(CTy::Str));
+                        }
+                        let (f, ft) = self.expr_expect(&args[0], Some(CTy::Str));
+                        let f = coerce(&ft, &CTy::Str, f);
+                        let (t2, tt) = self.expr_expect(&args[1], Some(CTy::Str));
+                        let t2 = coerce(&tt, &CTy::Str, t2);
+                        return (format!("lx_str_replace({arg}, {f}, {t2})"), Some(CTy::Str));
+                    }
+                    "repeat" => {
+                        if args.len() != 1 {
+                            self.err("LX0251", "`repeat` 需要 1 个参数", span);
+                            return (arg, Some(CTy::Str));
+                        }
+                        let (n, nt) = self.expr_expect(&args[0], Some(CTy::I64));
+                        let n = coerce(&nt, &CTy::I64, n);
+                        return (format!("lx_str_repeat({arg}, {n})"), Some(CTy::Str));
+                    }
                     _ => {}
                 }
             }
@@ -7679,6 +7824,47 @@ b"""
         assert!(
             d.iter().any(|x| x.code == "LX0250"),
             "未知限定函数应报 LX0250：{d:?}"
+        );
+    }
+
+    // ---- B7：字符串方法代码生成 ----
+
+    #[test]
+    fn str_methods_emit_runtime_calls() {
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 println(\"  hi  \".trim())\n\
+                 println(\"abc\".contains(\"b\"))\n\
+                 println(\"abc\".index_of(\"c\"))\n\
+                 println(\"ab\".repeat(3))\n\
+                 println(\"a-b\".replace(\"-\", \"+\"))\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        // 运行期 helper 定义存在
+        assert!(c.contains("static lx_str lx_str_trim("), "{c}");
+        assert!(c.contains("static bool lx_str_contains("), "{c}");
+        assert!(c.contains("static int64_t lx_str_index_of("), "{c}");
+        // 调用点被翻译为对应 helper
+        assert!(c.contains("lx_str_trim("), "{c}");
+        assert!(c.contains("lx_str_contains("), "{c}");
+        assert!(c.contains("lx_str_index_of("), "{c}");
+        assert!(c.contains("lx_str_repeat("), "{c}");
+        assert!(c.contains("lx_str_replace("), "{c}");
+    }
+
+    #[test]
+    fn str_method_chain_nests_calls() {
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 println(\" x \".trim_start().len())\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        // 链式：len 套在 trim_start 结果之上
+        assert!(
+            c.contains("lx_str_len(lx_str_trim_start("),
+            "链式调用应嵌套生成：{c}"
         );
     }
 }

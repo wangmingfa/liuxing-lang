@@ -1,0 +1,40 @@
+// 字符串方法库：裁剪、大小写、查找、替换、重复（按字节处理）
+
+fn title_case(s: str): str {
+    // 链式：先去首尾空白，再转大写
+    return s.trim().to_upper()
+}
+
+fn main() {
+    let raw = "  Hello, Liuxing  "
+
+    // 裁剪：trim / trim_start / trim_end（返回原串的视图，不额外拷贝）
+    println(raw.trim())                 // Hello, Liuxing
+    println(raw.trim_start().len())     // 16（去掉两个前导空格，尾部空格仍在）
+    println(raw.trim_end())             // "  Hello, Liuxing"（尾部空格已去）
+
+    // 大小写：仅 ASCII 字母，其余字节原样透传
+    println("Hello".to_lower())         // hello
+    println(title_case("  mixed Case  ")) // MIXED CASE
+
+    // 前缀 / 后缀 / 包含
+    println("liuxing.lx".starts_with("liu"))   // true
+    println("liuxing.lx".ends_with(".lx"))     // true
+    println("liuxing.lx".contains("xing"))     // true
+
+    // 查找：index_of 返回字节下标，找不到为 -1
+    println("banana".index_of("na"))    // 2
+    println("banana".index_of("zz"))    // -1
+
+    // 计数（非重叠）
+    println("banana".count("na"))       // 2
+
+    // 替换（非重叠、从左到右）与重复
+    println("a-b-c".replace("-", "+"))  // a+b+c
+    println("ab".repeat(3))             // ababab
+
+    // 方法可与 len / 下标 / 拼接自由组合
+    let parts = "x,y,z".replace(",", " ")
+    println(parts)                      // x y z
+    println(parts.len() + 0)            // 5
+}

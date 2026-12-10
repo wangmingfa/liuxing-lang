@@ -3005,6 +3005,92 @@ impl Checker {
                         Ty::Bool
                     };
                 }
+                // B7：无参、返回 str 的方法（trim 系列 / ASCII 大小写）
+                "trim" | "trim_start" | "trim_end" | "to_upper" | "to_lower" => {
+                    if !args.is_empty() {
+                        self.err("LX0210", format!("`{name}` 不接受参数"));
+                        for a in args {
+                            let _ = self.expr_nc(a, None);
+                        }
+                    }
+                    if let Some((local, path)) = self.place_path(base) {
+                        self.access(local, path, AccessKind::Read);
+                    }
+                    return Ty::Str;
+                }
+                // B7：接受一个 str 参数、返回 bool 的谓词
+                "starts_with" | "ends_with" | "contains" => {
+                    if args.len() != 1 {
+                        self.err("LX0210", format!("`{name}` 需要 1 个参数"));
+                    }
+                    if let Some((local, path)) = self.place_path(base) {
+                        self.access(local, path, AccessKind::Read);
+                    }
+                    if let Some(a) = args.first() {
+                        let at = self.expr(a, Some(&Ty::Str));
+                        self.eq_or_report(&at, &Ty::Str, &format!("`{name}` 的参数必须是 str"));
+                    }
+                    return Ty::Bool;
+                }
+                // B7：查找/计数，位置可为 -1 故返回 i64，计数返回 usize
+                "index_of" => {
+                    if args.len() != 1 {
+                        self.err("LX0210", "`index_of` 需要 1 个参数");
+                    }
+                    if let Some((local, path)) = self.place_path(base) {
+                        self.access(local, path, AccessKind::Read);
+                    }
+                    if let Some(a) = args.first() {
+                        let at = self.expr(a, Some(&Ty::Str));
+                        self.eq_or_report(&at, &Ty::Str, "`index_of` 的参数必须是 str");
+                    }
+                    return Ty::Int(IntTy::I64);
+                }
+                "count" => {
+                    if args.len() != 1 {
+                        self.err("LX0210", "`count` 需要 1 个参数");
+                    }
+                    if let Some((local, path)) = self.place_path(base) {
+                        self.access(local, path, AccessKind::Read);
+                    }
+                    if let Some(a) = args.first() {
+                        let at = self.expr(a, Some(&Ty::Str));
+                        self.eq_or_report(&at, &Ty::Str, "`count` 的参数必须是 str");
+                    }
+                    return Ty::Int(IntTy::Usize);
+                }
+                // B7：replace 收两个 str，repeat 收一个整数
+                "replace" => {
+                    if args.len() != 2 {
+                        self.err("LX0210", "`replace` 需要 2 个参数");
+                    }
+                    if let Some((local, path)) = self.place_path(base) {
+                        self.access(local, path, AccessKind::Read);
+                    }
+                    for a in args {
+                        let at = self.expr(a, Some(&Ty::Str));
+                        self.eq_or_report(&at, &Ty::Str, "`replace` 的参数必须是 str");
+                    }
+                    return Ty::Str;
+                }
+                "repeat" => {
+                    if args.len() != 1 {
+                        self.err("LX0210", "`repeat` 需要 1 个参数");
+                    }
+                    if let Some((local, path)) = self.place_path(base) {
+                        self.access(local, path, AccessKind::Read);
+                    }
+                    if let Some(a) = args.first() {
+                        let at = self.expr(a, None);
+                        if !at.is_error() && !matches!(at, Ty::Int(_)) {
+                            self.err(
+                                "LX0211",
+                                format!("`repeat` 的次数必须是整数，实际是 {}", at.render()),
+                            );
+                        }
+                    }
+                    return Ty::Str;
+                }
                 _ => {}
             }
         }
@@ -5099,5 +5185,56 @@ fn main() {
 }
 "#;
         assert!(diags_of(src).is_empty(), "{:?}", codes(src));
+    }
+
+    // ---- B7：字符串方法库 ----
+
+    #[test]
+    fn str_methods_typecheck_clean() {
+        let src = "fn main() {\n\
+            let s = \"  Hi  \"\n\
+            println(s.trim().to_upper())\n\
+            println(s.contains(\"Hi\"))\n\
+            println(s.starts_with(\"  \"))\n\
+            println(s.index_of(\"H\"))\n\
+            println(s.count(\"i\"))\n\
+            println(s.replace(\" \", \"-\"))\n\
+            println(s.repeat(2))\n\
+        }";
+        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
+    }
+
+    #[test]
+    fn str_index_of_is_signed_count_is_usize() {
+        // index_of 可为 -1，返回有符号；赋值给 i64 合法
+        assert!(diags_of(
+            "fn main(){ let p: i64 = \"abc\".index_of(\"b\"); println(p) }"
+        )
+        .is_empty());
+        // count 返回 usize
+        assert!(diags_of("fn main(){ let n: usize = \"abc\".count(\"b\"); println(n) }")
+            .is_empty());
+    }
+
+    #[test]
+    fn str_method_bad_arg_type_reports() {
+        // 谓词参数必须是 str
+        assert_eq!(codes("fn main(){ println(\"a\".contains(5)) }"), vec!["LX0211"]);
+        // repeat 次数必须是整数
+        assert!(codes("fn main(){ println(\"a\".repeat(\"x\")) }").contains(&"LX0211"));
+    }
+
+    #[test]
+    fn str_method_bad_arg_count_reports() {
+        // 无参方法传了参数
+        assert!(codes("fn main(){ println(\"a\".trim(1)) }").contains(&"LX0210"));
+        // replace 需要 2 个参数
+        assert!(codes("fn main(){ println(\"a\".replace(\"b\")) }").contains(&"LX0210"));
+    }
+
+    #[test]
+    fn str_unknown_method_still_errors() {
+        // 不在白名单里的方法仍走未知方法错误
+        assert!(codes("fn main(){ println(\"a\".nonsense()) }").contains(&"LX0220"));
     }
 }

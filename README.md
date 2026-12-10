@@ -174,7 +174,7 @@ env.sh                非交互 shell 的工具链路径
 - **模块**：`mod { … }`（可嵌套）在代码生成阶段被递归**摊平到顶层**——模块内的 `fn`/`struct`/`enum`/`impl`/`trait`/常量提升到外层，`mod` 本身消失，C 符号取内层自身名字（`mod m { fn f }` → `lx_f`）。限定名调用 `m::f(...)` 与语义层一致地按**最后一段**解析：先命中 `Vec::new`/变体构造/关联函数等特殊形态，否则查末段是否为已注册的顶层/泛型函数，命中即调用其实例（泛型 `bx::id::<T>` 正常单态化），未命中报 `LX0250`。`pub` 暂不作为可见性强制检查；类型位置的限定名（`m::Rect` 注解）与跨文件 `use`/`import` 尚未支持，类型请直接写摊平后的顶层名。
 - **引用**：`&x` 生成 `&v_x`，`*r` 生成 `(*r)`，`a.x` 经引用自动用 `->`。
 - **数组**：字面量生成复合字面量 `((T[n]){…})`，`a[i]` 直接下标，`a.len()` 折叠成常量 `n`（因为数组定长）；结构体数组字段用花括号初始化；`for x in a` 先取首元素指针 `T *__a = (a)` 再按 `n` 索引（长度编译期已知，不会每轮重算数组表达式）。
-- **字符串**：`str` 生成 `lx_str { const char *data; int64_t len; }`，字面量带字节长度；`s.len()` / `s.is_empty()`、`s1 + s2` 拼接、`==`/`!=` 与 `< <= > >=` 按字节字典序比较；拼接用 `lx_str_concat` 分配新缓冲（尚未接 GC）。反引号模板 `` `hello ${name}` `` 在 parser 展开为 `str + to_string(expr)`；`d` 模板在 parser 阶段做编译期 dedent，纯字面量折叠为常量 C 字符串；`s[lo..hi]` 走 `lx_str_slice`，下标按字节并做越界检查。
+- **字符串**：`str` 生成 `lx_str { const char *data; int64_t len; }`，字面量带字节长度；`s.len()` / `s.is_empty()`、`s1 + s2` 拼接、`==`/`!=` 与 `< <= > >=` 按字节字典序比较；拼接用 `lx_str_concat` 分配新缓冲（尚未接 GC）。**方法库**（B7，全部按字节、大小写只动 ASCII）：`trim`/`trim_start`/`trim_end` 返回原串视图（`lx_str_trim*`，不分配）、`to_upper`/`to_lower` 复制新串、`starts_with`/`ends_with`/`contains` 返回 `bool`、`index_of`（返回 `i64`，未命中 `-1`）/`count`（返回 `usize`，非重叠）返回整数、`replace(from,to)`（非重叠、从左到右）/`repeat(n)`（`n<0` 视作 0）返回新串，对应 `lx_str_starts_with`/`lx_str_index_of`/`lx_str_replace` 等运行期 helper；这些方法可在 sema 内建分支按参数个数/类型校验（谓词参数须 `str`、`repeat` 次数须整数，否则 LX0211；个数错报 LX0210）。反引号模板 `` `hello ${name}` `` 在 parser 展开为 `str + to_string(expr)`；`d` 模板在 parser 阶段做编译期 dedent，纯字面量折叠为常量 C 字符串；`s[lo..hi]` 走 `lx_str_slice`，下标按字节并做越界检查。
 - **切片**：`{ void *data, int64_t len }` 胖指针 `lx_slice_T`；`&a[lo..hi]` / `&v[..]` / `&a[..=n]` 生成 `lx_slice_T_range` 并做区间检查；`s[i]` 带越界检查、可作左值读写；`&mut [T]` 形参/返回共用同一表示；`s.len()`/`s.is_empty()`；`&mut [T]` 另有 `fill`/`swap`；`for x in s`。`&slice`/`&mut slice` 是恒等操作，不再取地址。
 - **Option / Result / pop**：预置 `enum Option<T> { Some(T), None }` 按泛型 enum 单态化成 `Option__i32` 等；`v.pop()` 生成 `lx_vec_T_pop`，空时 `None`，否则取尾部元素装进 `Some`，可直接 `match`。`unwrap_or`/`unwrap_or_else`/`expect`/`is_some`/`is_none` 与 `?` 已落地；裸 `unwrap` 报 LX0250。`Result<T,E>` 的 `Ok`/`Err`、`match`、`Result` 的 `?` 以及 `is_ok`/`is_err`/`unwrap_or`/`unwrap_or_else`/`expect` 安全方法族与双向转换（`ok`/`err`、`ok_or`/`ok_or_else`）已落地；裸 `unwrap`/`unwrap_err` 报 LX0250。`defer` 按词法作用域收集调用，在正常退出、`return`、`break`、`continue` 时逆序清理。
 - **语句**：`let`（简单名字绑定）、赋值与复合赋值、`return`、`defer`（词法作用域逆序清理）、`while`、`loop`、`for i in a..b`、`for x in 数组/Vec/切片`、`if`/`else if`/`else`、`break`/`continue`；块表达式 `let x = { …; expr }` 的类型由尾表达式推断，生成 `__extension__ ({ … })`。`loop` 作表达式时可 `break 值` 产出结果（`let x = loop { … break v }`），编译成语句表达式里的 `while (1)` + 结果变量，带值 `break` 先写结果再跑本轮 `defer` 再跳出；`while`/`for` 与语句位置的 `loop` 不带值（`break 值` 报 `LX0240`）。
@@ -211,6 +211,7 @@ env.sh                非交互 shell 的工具链路径
 9. **代码生成没有类型转换表**：只在 i64→i32、f64→整数等收窄处加 C 强转，其余靠 C 隐式提升；浮点 `%` 会被 C 拒绝。
 10. **运行时空缺**：无 GC；字符串运行时已提供 `lx_str`（`data` + `len`），但 `str` 拼接、插值和格式化都只 `malloc` 不释放；闭包环境同样只分配不释放；DESIGN §13–§20 的其余内容尚未实现。
 11. **`print`/`println` 只读实参（v0 口径，见 SPEC §11）**：两者都不移动实参；但函数调用传 Move 类型仍按值移动。
+14. **字符串方法按字节工作**：B7 提供的 `trim*`/`to_upper`/`to_lower`/`starts_with`/`ends_with`/`contains`/`index_of`/`count`/`replace`/`repeat` 都以字节为单位，大小写只转换 ASCII 字母，非 ASCII（含中文）原样透传；暂无 Unicode 大小写折叠、按码点的 `chars`/`lines`、`split`、`trim_matches(自定义字符集)`，也没有字符串迭代器组合子（属于 B9 迭代器范围）。`trim` 系列返回的是指向原缓冲的视图，调用方须保证其存活。
 
 ## 语法要点（与实现一致）
 
@@ -221,6 +222,7 @@ env.sh                非交互 shell 的工具链路径
 - 反引号模板 `` `hello ${name}` `` 支持 `${表达式}` 插值，模板内可用 `\`` 和 `\${` 转义反引号与插值起始符；模板可跨行。
 - `d` 模板写作 `d\`...\``，`d` 必须紧贴反引号；parser 在编译期去掉开头/结尾换行和公共前导缩进，纯字面量折叠为常量，插值表达式结果不参与 dedent。
 - 字符串范围切片写成 `s[lo..hi]` / `s[..hi]` / `s[lo..]` / `s[lo..=hi]`，按字节下标并做越界检查；`&s[lo..hi]` 也等价于 `str` 切片。`s[i]` 返回第 `i` 个字节的 `char`，只读。
+- `str` 方法：`.len()`（字节数，`usize`）、`.is_empty()`，以及 `trim`/`trim_start`/`trim_end`（去空白，返回视图）、`to_upper`/`to_lower`（仅 ASCII）、`starts_with`/`ends_with`/`contains`（返回 `bool`）、`index_of`（返回 `i64`，未命中 `-1`）、`count`（非重叠计数，`usize`）、`replace(from, to)`、`repeat(n)`。均按字节，可链式调用。
 - `<<`/`>>` 在词法层是两个 `Lt`/`Gt`，语法层按相邻性合并，`Vec<Vec<i32>>` 与 `a >> b` 都能解析。
 - 结构体字面量不能出现在 `if`/`while`/`match` 条件位置（需加括号）。
 - `&self` 方法里 `match self { Shape::Circle(_, r) => … }` 会自动解引用；从借用里绑定的字段只能读。
