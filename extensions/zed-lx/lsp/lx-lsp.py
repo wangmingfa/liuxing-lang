@@ -24,6 +24,7 @@ KEYWORDS = {
 DOCS: dict[str, str] = {}
 ROOT_URI = None
 SHUTDOWN = False
+current_uri = ""
 
 
 def uri_to_path(uri: str) -> Path | None:
@@ -265,15 +266,79 @@ def location(uri: str, decl, text: str):
     }
 
 
+def find_references(text: str, line: int, character: int):
+    hit = word_at(text, line, character)
+    if not hit:
+        return []
+    word = hit[0]
+    lines = text.splitlines()
+    refs = []
+    for i, raw in enumerate(lines):
+        code = re.sub(r"//.*$", "", raw)
+        for m in re.finditer(r"\b" + re.escape(word) + r"\b", code):
+            refs.append({
+                "uri": current_uri,
+                "range": {
+                    "start": {"line": i, "character": m.start()},
+                    "end": {"line": i, "character": m.end()},
+                },
+            })
+    return refs
+
+
 def document_symbols(text: str):
     lines = text.splitlines()
     symbols = []
+
+    def make(name, kind, line_no, end_line):
+        return {
+            "name": name,
+            "kind": kind,
+            "range": {"start": {"line": line_no, "character": 0}, "end": {"line": end_line, "character": len(lines[end_line])}},
+            "selectionRange": {"start": {"line": line_no, "character": lines[line_no].find(name)}, "end": {"line": line_no, "character": lines[line_no].find(name) + len(name)}},
+        }
+
+    def child_symbols(start_line, end_line, parent_kind):
+        children = []
+        for j in range(start_line + 1, min(end_line, len(lines) - 1) + 1):
+            raw = re.sub(r"//.*$", "", lines[j])
+            if not raw.strip():
+                continue
+            stripped = raw.strip()
+            indent = len(raw) - len(raw.lstrip())
+            if indent == 0:
+                continue
+            fm = re.match(r"(?:pub\s+)?fn\s+([A-Za-z_]\w*)", stripped)
+            if fm:
+                child_end = block_end(lines, j) if "{" in raw else j
+                children.append(make(fm.group(1), 6, j, child_end))
+                continue
+            if parent_kind in (10, 22):
+                vm = re.match(r"([A-Za-z_]\w*)\s*(?:\(|,|$)", stripped)
+                if vm:
+                    children.append(make(vm.group(1), 22, j, j))
+                    continue
+            if parent_kind in (23, 8):
+                fm = re.match(r"(?:pub\s+)?([A-Za-z_]\w*)\s*:\s", stripped)
+                if fm:
+                    children.append(make(fm.group(1), 8, j, j))
+                    continue
+            sm = re.match(r"(?:pub\s+)?fn\s+([A-Za-z_]\w*)", stripped)
+            if sm:
+                children.append(make(sm.group(1), 12, j, block_end(lines, j) if "{" in raw else j))
+        return children
+
     i = 0
     while i < len(lines):
         line = re.sub(r"//.*$", "", lines[i])
         stripped = line.strip()
-        m = re.match(r"(?:pub\s+)?fn\s+([A-Za-z_]\w*)", stripped)
+        indent = len(line) - len(line.lstrip())
+        if indent != 0:
+            i += 1
+            continue
+        m = None
         kind = None
+        m = re.match(r"(?:pub\s+)?fn\s+([A-Za-z_]\w*)", stripped)
         if m:
             kind = 12
         else:
@@ -289,24 +354,27 @@ def document_symbols(text: str):
                     if m:
                         kind = 11
                     else:
-                        m = re.match(r"(?:pub\s+)?const\s+([A-Za-z_]\w*)", stripped)
+                        m = re.match(r"impl\s+([^\s{]+)", stripped)
                         if m:
-                            kind = 14
+                            kind = 5
                         else:
-                            m = re.match(r"(?:pub\s+)?let\s+(?:mut\s+)?([A-Za-z_]\w*)", stripped)
+                            m = re.match(r"(?:pub\s+)?const\s+([A-Za-z_]\w*)", stripped)
                             if m:
-                                kind = 13
+                                kind = 14
+                            else:
+                                m = re.match(r"(?:pub\s+)?let\s+(?:mut\s+)?([A-Za-z_]\w*)", stripped)
+                                if m:
+                                    kind = 13
         if not m:
             i += 1
             continue
         name = m.group(1)
         end = block_end(lines, i) if "{" in line else i
-        sym = {
-            "name": name,
-            "kind": kind,
-            "range": {"start": {"line": i, "character": 0}, "end": {"line": end, "character": len(lines[end])}},
-            "selectionRange": {"start": {"line": i, "character": line.find(name)}, "end": {"line": i, "character": line.find(name) + len(name)}},
-        }
+        sym = make(name, kind, i, end)
+        if kind in (5, 10, 11, 22, 23):
+            children = child_symbols(i, end, kind)
+            if children:
+                sym["children"] = children
         symbols.append(sym)
         i = end + 1 if end > i else i + 1
     return symbols
@@ -324,7 +392,7 @@ def hover(text: str, line: int, character: int):
 
 
 def handle(msg):
-    global ROOT_URI, SHUTDOWN
+    global ROOT_URI, SHUTDOWN, current_uri
     method = msg.get("method")
     req_id = msg.get("id")
     params = msg.get("params") or {}
@@ -336,6 +404,7 @@ def handle(msg):
                 "textDocumentSync": 1,
                 "definitionProvider": True,
                 "documentSymbolProvider": True,
+                "referencesProvider": True,
                 "hoverProvider": True,
             },
             "serverInfo": {"name": "lx-lsp", "version": "0.1.0"},
@@ -366,8 +435,16 @@ def handle(msg):
         doc = params.get("textDocument", {})
         pos = params.get("position", {})
         text = text_of(doc.get("uri", ""))
+        current_uri = doc.get("uri", "")
         d = find_definition(text, pos.get("line", 0), pos.get("character", 0))
         send_result(req_id, location(doc.get("uri", ""), d, text) if d else None)
+        return
+    if method == "textDocument/references":
+        doc = params.get("textDocument", {})
+        pos = params.get("position", {})
+        text = text_of(doc.get("uri", ""))
+        current_uri = doc.get("uri", "")
+        send_result(req_id, find_references(text, pos.get("line", 0), pos.get("character", 0)))
         return
     if method == "textDocument/documentSymbol":
         doc = params.get("textDocument", {})
