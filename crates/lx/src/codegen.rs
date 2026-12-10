@@ -1984,6 +1984,11 @@ impl Codegen {
                     Self::collect_pat_names(p, out);
                 }
             }
+            Pat::Array { items, .. } => {
+                for p in items {
+                    Self::collect_pat_names(p, out);
+                }
+            }
             Pat::Variant {
                 fields: Some(ps), ..
             } => {
@@ -3644,7 +3649,12 @@ impl Codegen {
             return ("0".into(), None);
         };
         let dty = sty.deref();
-        // 数组/Vec/切片等没法整体落到临时变量再逐字段比较，明确拒绝
+        // 数组/切片/Vec 也纳入 if 链：静态数组按元素指针别名访问，
+        // Vec/切片的句柄结构体可整体拷贝（含 .data/.len）
+        let arr_alias = match &dty {
+            CTy::Array(elem, Some(_)) => Some((**elem).clone()),
+            _ => None,
+        };
         if !matches!(
             dty,
             CTy::I32
@@ -3656,24 +3666,50 @@ impl Codegen {
                 | CTy::Str
                 | CTy::Named(_)
                 | CTy::Tuple(_)
-        ) {
+                | CTy::Array(..)
+                | CTy::Vec(_)
+                | CTy::Slice(_)
+        ) || matches!(dty, CTy::Array(_, None))
+        {
             self.err("LX0250", "`match` 的被匹配值不支持该类型", span);
             return ("0".into(), Some(CTy::I32));
         }
         let is_ref = matches!(sty, CTy::Ref(..));
+        let mut code = String::from("__extension__ ({\n");
         let ret_ty = match expected.clone() {
             Some(t) if t != CTy::Unit => Some(t),
             Some(_) => None,
-            None => self.infer_match_ret(arms),
+            None => {
+                // 先按各分支模式把绑定变量登记进 env，`infer_match_ret` 才能推断
+                // `match t { (0, b) => b, (a, ..) => a }` 这种以绑定变量作结果
+                // 的分支返回类型；推断完立即回滚，避免跨 arm 泄漏绑定名。
+                let saved = self.env.clone();
+                for arm in arms {
+                    self.seed_pat_binds(&arm.pat, &sty, span);
+                }
+                let t = self.infer_match_ret(arms);
+                self.env = saved;
+                t
+            }
         };
-        let mut code = String::from("__extension__ ({\n");
-        let _ = writeln!(
-            code,
-            "    {} m_scrut = {}{};",
-            dty.c(),
-            if is_ref { "*" } else { "" },
-            s
-        );
+        // C 数组名衰减为指针，故静态数组用 `const elem *` 别名接住
+        if let Some(elem) = &arr_alias {
+            let _ = writeln!(
+                code,
+                "    const {} *m_scrut = {}{};",
+                elem.c(),
+                if is_ref { "*" } else { "" },
+                s
+            );
+        } else {
+            let _ = writeln!(
+                code,
+                "    {} m_scrut = {}{};",
+                dty.c(),
+                if is_ref { "*" } else { "" },
+                s
+            );
+        }
         if let Some(t) = &ret_ty {
             let _ = writeln!(code, "    {} m_val;", t.c());
         }
@@ -3752,6 +3788,82 @@ impl Codegen {
         self.var_expr = saved_var_expr;
         self.var_cell = saved_var_cell;
         (code, ret_ty)
+    }
+
+    /// 只读地按模式把 `Pat::Binding` 的名字连同其类型登记进 `self.env`，
+    /// 供 `infer_match_ret` 在真正展开绑定前推断以绑定变量作结果的分支类型。
+    /// 导航逻辑与 `bind_pat_at` 保持一致，但不生成任何代码。
+    fn seed_pat_binds(&mut self, pat: &Pat, ty: &CTy, span: Span) {
+        match pat {
+            Pat::Binding(name) => {
+                self.env.insert(name.clone(), ty.deref());
+            }
+            Pat::Tuple(ps) => {
+                let CTy::Tuple(items) = ty.deref() else { return };
+                for (i, p) in ps.iter().enumerate() {
+                    if let Some(it) = items.get(i) {
+                        self.seed_pat_binds(p, it, span);
+                    }
+                }
+            }
+            Pat::Array { items, .. } => {
+                let dty = ty.deref();
+                let elem = match &dty {
+                    CTy::Array(e, _) | CTy::Vec(e) | CTy::Slice(e) => (**e).clone(),
+                    _ => return,
+                };
+                for p in items {
+                    self.seed_pat_binds(p, &elem, span);
+                }
+            }
+            Pat::Variant { path, fields } => {
+                let dty = ty.deref();
+                let Some(n) = dty.named() else { return };
+                if !self.enums.contains_key(n) {
+                    return;
+                }
+                let Some((_, _, vdef)) = self.variant_def_in(n, path) else {
+                    return;
+                };
+                let Some(pats) = fields else { return };
+                let named = !vdef.named.is_empty();
+                for (i, p) in pats.iter().enumerate() {
+                    let fty = if named {
+                        vdef.named.get(i).map(|(_, t)| t.clone())
+                    } else {
+                        vdef.tuple.get(i).cloned()
+                    };
+                    if let Some(t) = fty {
+                        self.seed_pat_binds(p, &t, span);
+                    }
+                }
+            }
+            Pat::Struct { path, fields, .. } => {
+                let CTy::Named(n) = ty.deref() else { return };
+                if self.enums.contains_key(&n) {
+                    let Some((_, _, vdef)) = self.variant_def_in(&n, path) else {
+                        return;
+                    };
+                    for (fname, p) in fields {
+                        if let Some((_, fty)) = vdef.named.iter().find(|(k, _)| k == fname) {
+                            self.seed_pat_binds(p, fty, span);
+                        }
+                    }
+                } else if let Some(fs) = self.structs.get(&n).cloned() {
+                    for (fname, p) in fields {
+                        if let Some((_, fty)) = fs.iter().find(|(k, _)| k == fname) {
+                            self.seed_pat_binds(p, fty, span);
+                        }
+                    }
+                }
+            }
+            Pat::Or(alts) => {
+                for a in alts {
+                    self.seed_pat_binds(a, ty, span);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// 递归展开一个模式：返回（条件项, 绑定语句）
@@ -3833,6 +3945,57 @@ impl Codegen {
                 for (i, p) in ps.iter().enumerate() {
                     let sub = format!("({value}).f{i}");
                     let (c, b) = self.bind_pat_at(p, &items[i], &sub, indent, span);
+                    conds.extend(c);
+                    binds.push_str(&b);
+                }
+                (conds, binds)
+            }
+            Pat::Array { items, rest } => {
+                let d = ty.deref();
+                let (elem, dynamic) = match &d {
+                    CTy::Array(e, Some(n)) => {
+                        if !*rest && items.len() != *n {
+                            self.err(
+                                "LX0241",
+                                format!("数组模式 {} 项，类型有 {} 项", items.len(), n),
+                                span,
+                            );
+                            return (Vec::new(), String::new());
+                        }
+                        if *rest && items.len() > *n {
+                            self.err(
+                                "LX0241",
+                                format!("数组模式至少 {} 项，类型只有 {} 项", items.len(), n),
+                                span,
+                            );
+                            return (Vec::new(), String::new());
+                        }
+                        ((**e).clone(), false)
+                    }
+                    CTy::Vec(e) | CTy::Slice(e) => ((**e).clone(), true),
+                    _ => {
+                        self.err("LX0251", "数组模式的目标不是数组 / 切片 / Vec", span);
+                        return (Vec::new(), String::new());
+                    }
+                };
+                // `value` 对静态数组是元素指针别名、对 Vec/切片是句柄结构体
+                let mut conds = Vec::new();
+                let mut binds = String::new();
+                if dynamic {
+                    let len = if *rest {
+                        format!("({value}).len >= (int64_t){}", items.len())
+                    } else {
+                        format!("({value}).len == (int64_t){}", items.len())
+                    };
+                    conds.push(len);
+                }
+                for (i, p) in items.iter().enumerate() {
+                    let sub = if dynamic {
+                        format!("(({}*)({value}).data)[{i}]", elem.c())
+                    } else {
+                        format!("({value})[{i}]")
+                    };
+                    let (c, b) = self.bind_pat_at(p, &elem, &sub, indent, span);
                     conds.extend(c);
                     binds.push_str(&b);
                 }
@@ -3973,7 +4136,9 @@ impl Codegen {
     /// 该模式是否必须走 if 链：字段里有字面量/嵌套变体等 `switch` 表达不了的东西
     fn pat_forces_chain(pat: &Pat) -> bool {
         match pat {
-            Pat::Literal(_) | Pat::Tuple(_) | Pat::Struct { .. } | Pat::Or(_) => true,
+            Pat::Literal(_) | Pat::Tuple(_) | Pat::Struct { .. } | Pat::Or(_) | Pat::Array { .. } => {
+                true
+            }
             Pat::Variant { fields, .. } => match fields {
                 Some(ps) => ps
                     .iter()
@@ -6585,6 +6750,79 @@ b"""
              }",
         );
         assert!(d.iter().any(|x| x.code == "LX0251"), "实际：{d:?}");
+    }
+
+    #[test]
+    fn vec_pattern_emits_len_guard_and_data_index() {
+        // Vec：句柄整体拷贝，运行期先查 .len（短路保护后面的 .data 读取）再取元素
+        let (c, d) = gen_c(
+            "fn f(v: Vec<i32>): i32 {\n\
+                 match v {\n\
+                     [7] => { 1 },\n\
+                     [h, ..] => { h },\n\
+                 }\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("lx_vec_i32 m_scrut ="), "Vec 句柄拷贝进 m_scrut：{c}");
+        assert!(c.contains("(m_scrut).len == (int64_t)1"), "定长分支查相等：{c}");
+        assert!(c.contains("(m_scrut).len >= (int64_t)1"), "带 .. 分支查大于等于：{c}");
+        assert!(
+            c.contains("((int32_t*)(m_scrut).data)[0]"),
+            "元素经 void* 转元素指针访问：{c}"
+        );
+    }
+
+    #[test]
+    fn fixed_array_pattern_uses_pointer_alias_without_len() {
+        // 静态数组：m_scrut 用元素指针别名，长度编译期已知，不生成运行期 .len 检查
+        let (c, d) = gen_c(
+            "fn g(a: [i32; 3]): i32 {\n\
+                 match a {\n\
+                     [0, 0, 0] => { 0 },\n\
+                     [x, ..] => { x },\n\
+                 }\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("const int32_t *m_scrut ="), "数组名衰减为指针别名：{c}");
+        assert!(c.contains("(m_scrut)[0]"), "元素用指针下标：{c}");
+        assert!(!c.contains("(m_scrut).len"), "静态数组不该有运行期长度检查：{c}");
+        assert!(
+            c.contains("(m_scrut)[2]"),
+            "定长模式展开到第三项：{c}"
+        );
+    }
+
+    #[test]
+    fn match_binding_body_infers_let_type() {
+        // 回归：`let x = match …` 且所有分支结果都是模式绑定变量时，
+        // 需在推断返回类型前把绑定登记进 env（元组/数组都受影响）
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 let mut v: Vec<i32> = Vec::new()\n\
+                 v.push(5)\n\
+                 let head = match v {\n\
+                     [h, ..] => { h },\n\
+                 }\n\
+                 println(head)\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("int32_t m_val"), "let 类型应被推断为 i32：{c}");
+        assert!(c.contains("int32_t v_h"), "元素绑定 h：{c}");
+    }
+
+    #[test]
+    fn array_pattern_shape_errors() {
+        // 固定数组长度不符在语义层报 LX0241；标量误用数组模式由代码生成兜底报 LX0251
+        let (_, d1) = gen_c("fn g(a: [i32; 3]): i32 { match a { [x, y, z, w] => x, [..] => 0 } }");
+        assert!(d1.iter().any(|x| x.code == "LX0241"), "长度不符应 LX0241：{d1:?}");
+        let (_, d2) = gen_c("fn g(n: i32): i32 { match n { [x] => x, _ => 0 } }");
+        assert!(
+            d2.iter().any(|x| x.code == "LX0241" || x.code == "LX0251"),
+            "标量数组模式应报错：{d2:?}"
+        );
     }
 
     #[test]

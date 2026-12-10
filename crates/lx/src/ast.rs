@@ -345,6 +345,8 @@ pub enum Pat {
     Struct { path: Path, fields: Vec<(String, Pat)>, rest: bool },
     Variant { path: Path, fields: Option<Vec<Pat>> },
     Or(Vec<Pat>),
+    /// 数组 / 切片 / `Vec` 模式：`[0, 1, ..]`（`..` 只能出现在末尾，表示忽略其余元素）
+    Array { items: Vec<Pat>, rest: bool },
 }
 
 impl Pat {
@@ -354,6 +356,7 @@ impl Pat {
             Pat::Binding(_) => true,
             Pat::Wild | Pat::Literal(_) => false,
             Pat::Tuple(ps) | Pat::Or(ps) => ps.iter().any(Pat::binds),
+            Pat::Array { items, .. } => items.iter().any(Pat::binds),
             Pat::Variant {
                 fields: Some(ps), ..
             } => ps.iter().any(Pat::binds),
@@ -841,6 +844,23 @@ pub fn pat_text(p: &Pat) -> String {
                 s.push_str(&pat_text(p));
             }
             s.push(')');
+            s
+        }
+        Pat::Array { items, rest } => {
+            let mut s = String::from("[");
+            for (i, p) in items.iter().enumerate() {
+                if i > 0 {
+                    s.push_str(", ");
+                }
+                s.push_str(&pat_text(p));
+            }
+            if *rest {
+                if !items.is_empty() {
+                    s.push_str(", ");
+                }
+                s.push_str("..");
+            }
+            s.push(']');
             s
         }
         Pat::Variant { path, fields } => {

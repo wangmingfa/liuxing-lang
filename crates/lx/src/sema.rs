@@ -1646,6 +1646,47 @@ impl Checker {
                     );
                 }
             },
+            Pat::Array { items, rest } => {
+                let was_borrowed = matches!(ty, Ty::Ref { .. }) || borrowed;
+                match strip_ref(ty) {
+                    Ty::Array(e, n) => {
+                        if !*rest && items.len() != n {
+                            self.err(
+                                "LX0241",
+                                format!("数组模式 {} 项，类型有 {} 项", items.len(), n),
+                            );
+                        } else if *rest && items.len() > n {
+                            self.err(
+                                "LX0241",
+                                format!("数组模式至少 {} 项，类型只有 {} 项", items.len(), n),
+                            );
+                        } else {
+                            for p in items.iter() {
+                                self.bind_pat(p, &e, mutable, was_borrowed);
+                            }
+                        }
+                    }
+                    Ty::Slice(e) => {
+                        for p in items.iter() {
+                            self.bind_pat(p, &e, mutable, was_borrowed);
+                        }
+                    }
+                    Ty::Named { name, args }
+                        if name == "Vec" && args.len() == 1 =>
+                    {
+                        for p in items.iter() {
+                            self.bind_pat(p, &args[0], mutable, was_borrowed);
+                        }
+                    }
+                    Ty::Error => {}
+                    other => {
+                        self.err(
+                            "LX0241",
+                            format!("{} 不能用于数组模式（需数组 / 切片 / Vec）", other.render()),
+                        );
+                    }
+                }
+            }
             Pat::Struct { path, fields, rest } => {
                 self.bind_struct_pat(path, fields, *rest, ty, mutable, borrowed);
             }
@@ -1681,8 +1722,10 @@ impl Checker {
                 }
                 Some(out)
             }
-            // 字面量在枚举上不成立，元组模式不适用；当作"没有覆盖任何变体"，避免误报
-            Pat::Literal(_) | Pat::Tuple(_) | Pat::Struct { .. } => Some(Vec::new()),
+            // 字面量在枚举上不成立，元组/数组模式不适用；当作"没有覆盖任何变体"，避免误报
+            Pat::Literal(_) | Pat::Tuple(_) | Pat::Struct { .. } | Pat::Array { .. } => {
+                Some(Vec::new())
+            }
         }
     }
 

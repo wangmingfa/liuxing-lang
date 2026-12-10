@@ -1859,6 +1859,35 @@ impl Parser<'_, '_> {
                     Ok(Pat::Tuple(items))
                 }
             }
+            Tok::LBracket => {
+                // 数组 / 切片 / Vec 模式：`[0, 1, ..]`，`..` 只能在末尾
+                self.bump();
+                let mut items = Vec::new();
+                let mut rest = false;
+                loop {
+                    if self.eat(&Tok::RBracket) {
+                        break;
+                    }
+                    if self.eat(&Tok::DotDot) {
+                        rest = true;
+                        if self.eat(&Tok::Comma) {
+                            continue;
+                        }
+                        self.expect(Tok::RBracket, "`]`")?;
+                        break;
+                    }
+                    if rest {
+                        return self.error("LX1010", "`..` 之后的数组模式只能再接 `]`");
+                    }
+                    items.push(self.pat()?);
+                    if self.eat(&Tok::Comma) {
+                        continue;
+                    }
+                    self.expect(Tok::RBracket, "`]`")?;
+                    break;
+                }
+                Ok(Pat::Array { items, rest })
+            }
             Tok::Ident(_) => {
                 let path = self.path()?;
                 if self.eat(&Tok::LParen) {
