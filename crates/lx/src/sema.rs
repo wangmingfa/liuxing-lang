@@ -3282,6 +3282,96 @@ impl Checker {
                             args: vec![elem],
                         };
                     }
+                    // ---- B9 v1：急切组合子（仅 Vec；结果类型可确定，不做惰性迭代器）----
+                    "for_each" => {
+                        if args.len() != 1 {
+                            self.err("LX0210", "`for_each` 需要 1 个闭包参数");
+                        }
+                        if let Some((local, path)) = self.place_path(base) {
+                            self.access(local, path, AccessKind::Read);
+                        }
+                        let want = Ty::Fn {
+                            is_mut: false,
+                            params: vec![elem.clone()],
+                            ret: Box::new(Ty::Unit),
+                        };
+                        if let Some(a) = args.first() {
+                            let at = self.expr(a, Some(&want));
+                            if !self.compatible(&at, &want) {
+                                self.err("LX0211", "`for_each` 需要一个 `fn(T)` 闭包");
+                            }
+                        }
+                        return Ty::Unit;
+                    }
+                    "any" | "all" => {
+                        if args.len() != 1 {
+                            self.err("LX0210", format!("`{name}` 需要 1 个闭包参数"));
+                        }
+                        if let Some((local, path)) = self.place_path(base) {
+                            self.access(local, path, AccessKind::Read);
+                        }
+                        let want = Ty::Fn {
+                            is_mut: false,
+                            params: vec![elem.clone()],
+                            ret: Box::new(Ty::Bool),
+                        };
+                        if let Some(a) = args.first() {
+                            let at = self.expr(a, Some(&want));
+                            if !self.compatible(&at, &want) {
+                                self.err(
+                                    "LX0211",
+                                    format!("`{name}` 需要一个 `fn(T): bool` 闭包"),
+                                );
+                            }
+                        }
+                        return Ty::Bool;
+                    }
+                    "filter" => {
+                        if args.len() != 1 {
+                            self.err("LX0210", "`filter` 需要 1 个闭包参数");
+                        }
+                        if let Some((local, path)) = self.place_path(base) {
+                            self.access(local, path, AccessKind::Read);
+                        }
+                        let want = Ty::Fn {
+                            is_mut: false,
+                            params: vec![elem.clone()],
+                            ret: Box::new(Ty::Bool),
+                        };
+                        if let Some(a) = args.first() {
+                            let at = self.expr(a, Some(&want));
+                            if !self.compatible(&at, &want) {
+                                self.err("LX0211", "`filter` 需要一个 `fn(T): bool` 闭包");
+                            }
+                        }
+                        return Ty::Named {
+                            name: "Vec".into(),
+                            args: vec![elem],
+                        };
+                    }
+                    "fold" => {
+                        if args.len() != 2 {
+                            self.err("LX0210", "`fold` 需要 2 个参数（初值与闭包）");
+                            return Ty::Error;
+                        }
+                        if let Some((local, path)) = self.place_path(base) {
+                            self.access(local, path, AccessKind::Read);
+                        }
+                        let acc = self.expr(&args[0], None);
+                        let want = Ty::Fn {
+                            is_mut: false,
+                            params: vec![acc.clone(), elem.clone()],
+                            ret: Box::new(acc.clone()),
+                        };
+                        let at = self.expr(&args[1], Some(&want));
+                        if !self.compatible(&at, &want) {
+                            self.err(
+                                "LX0211",
+                                format!("`fold` 需要一个 `fn({}, T): {}` 闭包", acc.render(), acc.render()),
+                            );
+                        }
+                        return acc;
+                    }
                     _ => {}
                 }
             }
@@ -5522,5 +5612,53 @@ fn main() {
             codes("fn main(){ let m: Map<i32,i32> = Map::new(); m.insert(1,2); }")
                 .contains(&"LX0204")
         );
+    }
+
+    fn vec_decl() -> String {
+        "fn main(){ let mut v: Vec<i32> = Vec::new(); v.push(3); ".to_string()
+    }
+
+    #[test]
+    fn combinator_wrong_argcount() {
+        // fold 需要 2 个参数
+        let c = codes(&format!("{} v.fold(0) }}", vec_decl()));
+        assert!(c.contains(&"LX0210"), "实际：{c:?}");
+        // any 需要 1 个闭包参数
+        let c2 = codes(&format!("{} v.any() }}", vec_decl()));
+        assert!(c2.contains(&"LX0210"), "实际：{c2:?}");
+    }
+
+    #[test]
+    fn combinator_closure_ret_must_be_bool() {
+        // filter 的闭包应返回 bool，这里返回 i32 → LX0211
+        let c = codes(&format!("{} v.filter((x) => x) }}", vec_decl()));
+        assert!(c.contains(&"LX0211"), "实际：{c:?}");
+    }
+
+    #[test]
+    fn combinator_arg_must_be_fn() {
+        // for_each 需要一个函数，传入整数 → LX0211
+        let c = codes(&format!("{} v.for_each(1) }}", vec_decl()));
+        assert!(c.contains(&"LX0211"), "实际：{c:?}");
+    }
+
+    #[test]
+    fn combinator_valid_no_diag() {
+        let c = codes(&format!(
+            "{} println(v.filter((x) => x > 2).len()); \
+               println(v.fold(0, (a, x) => a + x)); \
+               println(v.any((x) => x > 1)); \
+               println(v.all((x) => x >= 0)); \
+               v.for_each((x) => {{ let y = x * 2; }}) }}",
+            vec_decl()
+        ));
+        assert!(c.is_empty(), "合法组合子不应报错：{c:?}");
+    }
+
+    #[test]
+    fn combinator_unknown_still_lx0220() {
+        // map 属后续，未知方法仍落 LX0220
+        let c = codes(&format!("{} v.map((x) => x) }}", vec_decl()));
+        assert!(c.contains(&"LX0220"), "实际：{c:?}");
     }
 }

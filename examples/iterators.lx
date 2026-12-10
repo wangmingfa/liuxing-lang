@@ -1,0 +1,43 @@
+// 迭代器组合子（急切版，作用于 Vec）
+// filter / fold / any / all / for_each
+fn main() {
+    // 造一个 0..9 的向量
+    let mut v: Vec<i32> = Vec::new();
+    let mut i: i32 = 0;
+    while i < 10 {
+        v.push(i);
+        i = i + 1;
+    }
+
+    // filter：保留满足谓词的元素，返回新 Vec
+    let evens = v.filter((x) => x % 2 == 0);
+    println(evens.len());
+
+    // fold：把元素折叠成一个累加值
+    let sum = v.fold(0, (acc, x) => acc + x);
+    println(sum);
+
+    // 求最大值（块闭包，尾表达式即返回值）
+    let mx = v.fold(-1, (acc, x) => {
+        if x > acc {
+            return x;
+        }
+        acc
+    });
+    println(mx);
+
+    // any / all：存在性与全称性判断，短路求值
+    println(v.any((x) => x > 7));
+    println(v.all((x) => x >= 0));
+    println(v.all((x) => x > 3));
+
+    // 捕获外部变量的谓词
+    let lim = 4usize;
+    let mut words: Vec<str> = Vec::new();
+    words.push("apple");
+    words.push("fig");
+    words.push("banana");
+    words.push("kiwi");
+    let longs = words.filter((s) => s.len() > lim);
+    println(longs.len());
+}

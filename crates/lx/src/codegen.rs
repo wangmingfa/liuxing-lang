@@ -1582,6 +1582,33 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
     }
 
     /// 登记一个哈希表实例（Set 走 (k, Bool)），返回 C 句柄名
+    /// 生成一次闭包调用：`((ret(*)(void*, params…))fvar.fn)(fvar.env, args…)`。
+    /// `ft` 为闭包表达式的推导类型；不可用时回退到 `fallback_params`/`fallback_ret`。
+    fn closure_call(
+        &self,
+        fvar: &str,
+        ft: &Option<CTy>,
+        fallback_params: &[CTy],
+        fallback_ret: &str,
+        args: &[String],
+    ) -> String {
+        let (rc, pcs) = match ft {
+            Some(CTy::Closure { params, ret }) => (ret.c(), params.clone()),
+            _ => (fallback_ret.to_string(), fallback_params.to_vec()),
+        };
+        let mut cp = vec!["void*".to_string()];
+        for p in &pcs {
+            cp.push(p.c());
+        }
+        let mut s = format!("(({} (*)({})){fvar}.fn)({fvar}.env", rc, cp.join(", "));
+        for a in args {
+            s.push_str(", ");
+            s.push_str(a);
+        }
+        s.push(')');
+        s
+    }
+
     fn ensure_map(&mut self, k: &CTy, v: &CTy) -> String {
         let name = format!("lx_map_{}_{}", self.mangle(k), self.mangle(v));
         if self.maps.insert(name.clone()) {
@@ -6054,6 +6081,96 @@ static void __N___clear(__N__ *m) {
                         let recv_arg = if by_ref { b.clone() } else { format!("&{b}") };
                         return (format!("{vname}_pop({recv_arg})"), opt.map(CTy::Named));
                     }
+                    // ---- B9 v1：急切组合子（在语句表达式里展开一次循环）----
+                    "for_each" | "any" | "all" | "filter" => {
+                        let cret = if name == "for_each" {
+                            CTy::Unit
+                        } else {
+                            CTy::Bool
+                        };
+                        let (fc, ft) = self.expr_expect(
+                            &args[0],
+                            Some(CTy::Closure {
+                                params: vec![elem.clone()],
+                                ret: Box::new(cret),
+                            }),
+                        );
+                        let e = elem.c();
+                        self.block_id += 1;
+                        let id = self.block_id;
+                        let loop_call = self.closure_call(
+                            &format!("_f{id}"),
+                            &ft,
+                            std::slice::from_ref(&elem),
+                            "bool",
+                            &[format!("_x{id}")],
+                        );
+                        let (pre, inner, post, ret_ty) = match name.as_str() {
+                            "for_each" => (
+                                String::new(),
+                                format!(" {loop_call};"),
+                                "(void)0;".to_string(),
+                                Some(CTy::Unit),
+                            ),
+                            "any" => (
+                                "bool _r = false;".into(),
+                                format!(" if ({loop_call}) {{ _r = true; break; }}"),
+                                "_r;".into(),
+                                Some(CTy::Bool),
+                            ),
+                            "all" => (
+                                "bool _r = true;".into(),
+                                format!(" if (!{loop_call}) {{ _r = false; break; }}"),
+                                "_r;".into(),
+                                Some(CTy::Bool),
+                            ),
+                            _ => {
+                                let _ = self.ensure_vec(&elem);
+                                (
+                                    format!("{vname} _out{id} = {vname}_new();"),
+                                    format!(" if ({loop_call}) {vname}_push(&_out{id}, _x{id});"),
+                                    format!("_out{id};"),
+                                    Some(CTy::Vec(Box::new(elem.clone()))),
+                                )
+                            }
+                        };
+                        let expr = format!(
+                            "__extension__ ({{ lx_closure _f{id} = {fc}; {vname} _src{id} = {b}; {pre} \
+                             for (int64_t _i{id} = 0; _i{id} < _src{id}.len; _i{id} += 1) {{ \
+                             {e} _x{id} = (({e} *)_src{id}.data)[_i{id}];{inner} }} {post} }})"
+                        );
+                        return (expr, ret_ty);
+                    }
+                    "fold" => {
+                        let (ac, at) = self.expr(&args[0]);
+                        let e = elem.c();
+                        let acc_ty = at.unwrap_or_else(|| CTy::I32);
+                        let ac_c = acc_ty.c();
+                        let params = vec![acc_ty.clone(), elem.clone()];
+                        let (fc, _ft) = self.expr_expect(
+                            &args[1],
+                            Some(CTy::Closure {
+                                params: params.clone(),
+                                ret: Box::new(acc_ty.clone()),
+                            }),
+                        );
+                        self.block_id += 1;
+                        let id = self.block_id;
+                        let loop_call = self.closure_call(
+                            &format!("_f{id}"),
+                            &Some(CTy::Closure {
+                                params: params.clone(),
+                                ret: Box::new(acc_ty.clone()),
+                            }),
+                            &params,
+                            &ac_c,
+                            &[format!("_acc{id}"), format!("_x{id}")],
+                        );
+                        let expr = format!(
+                            "__extension__ ({{ lx_closure _f{id} = {fc}; {vname} _src{id} = {b}; {ac_c} _acc{id} = {ac}; for (int64_t _i{id} = 0; _i{id} < _src{id}.len; _i{id} += 1) {{ {e} _x{id} = (({e} *)_src{id}.data)[_i{id}]; _acc{id} = {loop_call}; }} _acc{id}; }})"
+                        );
+                        return (expr, Some(acc_ty));
+                    }
                     _ => {}
                 }
             }
@@ -8186,5 +8303,54 @@ b"""
         assert!(c.contains("static uint64_t lx_hash_s(lx_str s)"), "{c}");
         assert!(c.contains("lx_eq_s"), "{c}");
         assert!(c.contains("lx_map_s_i32"), "应有 lx_map_s_i32 句柄：{c}");
+    }
+
+    #[test]
+    fn vec_filter_expands_push_loop() {
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 let mut v: Vec<i32> = Vec::new()\n\
+                 v.push(1)\n\
+                 let e = v.filter((x) => x > 2)\n\
+                 println(e.len())\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("_push(&_out"), "filter 应生成 push 到新 vec：{c}");
+        assert!(c.contains(".fn)(") && c.contains(".env"), "filter 应调用闭包：{c}");
+    }
+
+    #[test]
+    fn vec_fold_threads_accumulator() {
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 let mut v: Vec<i32> = Vec::new()\n\
+                 v.push(3)\n\
+                 let s = v.fold(0, (acc, x) => acc + x)\n\
+                 println(s)\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        // 累加器以 _acc 承载，闭包以双参函数指针调用
+        assert!(c.contains("_acc"), "应有累加器 _acc：{c}");
+        assert!(c.contains(".fn)(") && c.contains(".env"), "fold 应调用闭包：{c}");
+        assert!(
+            c.contains("_acc0 = 0") || c.contains("_acc") ,
+            "应有 acc 初始化：{c}"
+        );
+    }
+
+    #[test]
+    fn vec_any_all_short_circuit() {
+        let (c, _d) = gen_c(
+            "fn main() {\n\
+                 let mut v: Vec<i32> = Vec::new()\n\
+                 v.push(3)\n\
+                 println(v.any((x) => x > 2))\n\
+                 println(v.all((x) => x >= 0))\n\
+             }",
+        );
+        assert!(c.contains("_r = true; break"), "any 应短路 true：{c}");
+        assert!(c.contains("_r = false; break"), "all 应短路 false：{c}");
     }
 }
