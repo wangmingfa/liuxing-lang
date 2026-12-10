@@ -21,6 +21,8 @@ use crate::diagnostics::{Diag, Span};
 #[derive(Clone, PartialEq, Debug)]
 enum CTy {
     I32,
+    /// 32 位无符号：`u32` 落地成真正的 `uint32_t`
+    U32,
     I64,
     F64,
     Bool,
@@ -45,6 +47,7 @@ impl CTy {
     fn c(&self) -> String {
         match self {
             CTy::I32 => "int32_t".into(),
+            CTy::U32 => "uint32_t".into(),
             CTy::I64 => "int64_t".into(),
             CTy::F64 => "double".into(),
             CTy::Bool => "bool".into(),
@@ -64,7 +67,7 @@ impl CTy {
     }
 
     fn is_num(&self) -> bool {
-        matches!(self, CTy::I32 | CTy::I64 | CTy::F64)
+        matches!(self, CTy::I32 | CTy::U32 | CTy::I64 | CTy::F64)
     }
 
     fn deref(&self) -> CTy {
@@ -312,6 +315,7 @@ fn sanitize(s: &str) -> String {
 fn mangle_ty(t: &CTy) -> String {
     match t {
         CTy::I32 => "i32".into(),
+        CTy::U32 => "u32".into(),
         CTy::I64 => "i64".into(),
         CTy::F64 => "f64".into(),
         CTy::Bool => "b".into(),
@@ -329,7 +333,8 @@ fn mangle_ty(t: &CTy) -> String {
 
 fn scalar_of(name: &str) -> Option<CTy> {
     Some(match name {
-        "i32" | "u32" => CTy::I32,
+        "i32" => CTy::I32,
+        "u32" => CTy::U32,
         "i64" | "usize" | "u64" => CTy::I64,
         "f32" | "f64" => CTy::F64,
         "bool" => CTy::Bool,
@@ -3420,7 +3425,20 @@ impl Codegen {
                 match suffix.as_deref() {
                     Some("i64") | Some("usize") => (format!("INT64_C({digits})"), Some(CTy::I64)),
                     Some("f64") | Some("f32") => (digits, Some(CTy::F64)),
-                    _ => (digits, Some(CTy::I32)),
+                    // 无后缀的字面量跟随期望宽度：`u32 + 1` 里的 `1` 应当是 `u32`，
+                    // 否则 C 里会退化成 unsigned int 与 int 混算，宽度与符号都对不上。
+                    Some(_) => match expected {
+                        Some(CTy::U32) => (digits, Some(CTy::U32)),
+                        Some(CTy::I64) => (digits, Some(CTy::I64)),
+                        Some(CTy::F64) => (digits, Some(CTy::F64)),
+                        _ => (digits, Some(CTy::I32)),
+                    },
+                    None => match expected {
+                        Some(CTy::U32) => (digits, Some(CTy::U32)),
+                        Some(CTy::I64) => (digits, Some(CTy::I64)),
+                        Some(CTy::F64) => (digits, Some(CTy::F64)),
+                        _ => (digits, Some(CTy::I32)),
+                    },
                 }
             }
             ExprKind::Float(raw) => (raw.replace('_', ""), Some(CTy::F64)),
@@ -3528,8 +3546,14 @@ impl Codegen {
                 }
             }
             ExprKind::Binary { op, lhs, rhs } => {
-                let (l, lt) = self.expr(lhs);
-                let (r, rt) = self.expr(rhs);
+                // 一侧是 u32、另一侧是字面量时，字面量按 u32 落地，避免 32 位无符号与 int 混算
+                let want = match (self.peek_ty(lhs), self.peek_ty(rhs)) {
+                    (Some(a), Some(b)) if a == b => Some(a),
+                    (Some(CTy::U32), Some(_)) | (Some(_), Some(CTy::U32)) => Some(CTy::U32),
+                    _ => None,
+                };
+                let (l, lt) = self.expr_expect(lhs, want.clone());
+                let (r, rt) = self.expr_expect(rhs, want);
                 let o = match op {
                     BinOp::Add => "+",
                     BinOp::Sub => "-",
@@ -3581,9 +3605,15 @@ impl Codegen {
                 } else {
                     match (&lt, &rt) {
                         (Some(a), Some(b)) if a.is_num() && b.is_num() => {
-                            if a == &CTy::F64 || b == &CTy::F64 {
+                            if a == b {
+                                // 同类型运算保持类型，`u32 + u32` 仍是 `u32`
+                                Some(a.clone())
+                            } else if a == &CTy::F64 || b == &CTy::F64 {
                                 Some(CTy::F64)
                             } else if a == &CTy::I64 || b == &CTy::I64 {
+                                Some(CTy::I64)
+                            } else if a == &CTy::U32 || b == &CTy::U32 {
+                                // u32 与 i32 混算（来自字面量）：提升到 i64，避免符号位混淆
                                 Some(CTy::I64)
                             } else {
                                 Some(CTy::I32)
@@ -4859,6 +4889,7 @@ impl Codegen {
                 "(({x}) ? ((lx_str){{ \"true\", INT64_C(4) }}) : ((lx_str){{ \"false\", INT64_C(5) }}))"
             ),
             CTy::I32 | CTy::I64 => format!("lx_str_from_i64((int64_t)({x}))"),
+            CTy::U32 => format!("lx_str_from_i64((int64_t)(uint32_t)({x}))"),
             CTy::F64 => format!("lx_str_from_f64({x})"),
             CTy::Char => format!("lx_str_from_char({x})"),
             CTy::Named(n) => {
@@ -4928,6 +4959,7 @@ impl Codegen {
             }
             fmt.push_str(match value.1 {
                 CTy::I32 => "%d",
+                CTy::U32 => "%u",
                 CTy::I64 => "%lld",
                 CTy::F64 => "%g",
                 CTy::Bool => "%s",
@@ -5014,10 +5046,18 @@ fn method_params(self_ty: &str, sig: &MethodSig) -> String {
 fn coerce(from: &Option<CTy>, to: &CTy, x: String) -> String {
     match (from, to) {
         (Some(a), b) if a == b => x,
-        (Some(CTy::I32), CTy::F64) | (Some(CTy::I32), CTy::I64) => x,
+        // 字面量与窄类型提升：C 侧隐式转换即可，不需要显式强转
+        (Some(CTy::I32), CTy::F64)
+        | (Some(CTy::I32), CTy::I64)
+        | (Some(CTy::I32), CTy::U32)
+        | (Some(CTy::U32), CTy::F64)
+        | (Some(CTy::U32), CTy::I64) => x,
         (Some(CTy::F64), CTy::I32) => format!("((int32_t){x})"),
+        (Some(CTy::F64), CTy::U32) => format!("((uint32_t){x})"),
         (Some(CTy::F64), CTy::I64) => format!("((int64_t){x})"),
         (Some(CTy::I64), CTy::I32) => format!("((int32_t){x})"),
+        (Some(CTy::I64), CTy::U32) => format!("((uint32_t){x})"),
+        (Some(CTy::U32), CTy::I32) => format!("((int32_t){x})"),
         _ => x,
     }
 }
@@ -5963,7 +6003,7 @@ b"""
         );
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(
-            c.contains("int32_t v_code = ((int32_t)'A')"),
+            c.contains("uint32_t v_code = ((uint32_t)'A')"),
             "char 转 u32：{c}"
         );
         assert!(
@@ -5986,6 +6026,21 @@ b"""
         );
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(c.contains("__extension__ ({"), "块值应生成语句表达式：{c}");
+    }
+
+    #[test]
+    fn u32_is_unsigned_in_c() {
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 let big: u32 = 4000000000\n\
+                 println(big)\n\
+                 println(big / 2)\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("uint32_t v_big"), "u32 应落地成 uint32_t：{c}");
+        assert!(c.contains("printf(\"%u\\n\""), "u32 应按无符号打印：{c}");
+        assert!(c.contains("(v_big / 2)"), "字面量应跟随 u32 宽度：{c}");
     }
 
     #[test]
