@@ -1,0 +1,49 @@
+// `mod` 分组与限定名调用：用 `::` 跨模块调用函数、构造记录
+
+mod util {
+    pub fn square(x: i32): i32 { x * x }
+    pub fn add(a: i32, b: i32): i32 { a + b }
+
+    // 嵌套模块
+    mod inner {
+        pub fn triple(x: i32): i32 { x * 3 }
+    }
+
+    // 模块内部可直接调用兄弟函数，也可用限定名调用子模块
+    pub fn combo(x: i32): i32 { add(square(x), inner::triple(x)) }
+}
+
+mod geo {
+    pub struct Rect { w: i32, h: i32 }
+
+    impl Rect {
+        fn area(&self): i32 { self.w * self.h }
+    }
+
+    pub fn make(w: i32, h: i32): Rect { Rect { w: w, h: h } }
+}
+
+mod boxed {
+    pub fn id<T>(x: T): T { x }
+}
+
+fn main() {
+    // 限定名调用模块函数
+    println(util::square(5))        // 25
+    println(util::add(2, 3))        // 5
+
+    // 跨两层模块
+    println(util::inner::triple(4)) // 12
+
+    // 模块内组合调用
+    println(util::combo(3))         // square(3)+triple(3)=9+9=18
+
+    // 模块内的 struct：工厂函数 + impl 方法
+    let r = geo::make(3, 4)
+    println(r.area())               // 12
+    println(geo::make(2, 5).area()) // 10
+
+    // 模块内的泛型函数（可推断的类型参数）
+    println(boxed::id(42))          // 42
+    println(boxed::id("hi"))        // hi
+}

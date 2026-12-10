@@ -211,7 +211,31 @@ fn impl_target_generics(t: &Type) -> Vec<String> {
     }
 }
 
+/// 递归摊平 `mod`：把模块内的 fn / struct / enum / impl / trait / const / let
+/// 提升到外层，`mod` 本身消失（v0 不保留模块命名空间，与语义层解析一致）。
+fn flatten_mod_items(items: &[Item]) -> Vec<Item> {
+    let mut out = Vec::new();
+    for it in items {
+        match it {
+            Item::Mod(m) => {
+                if let Some(inner) = &m.items {
+                    out.extend(flatten_mod_items(inner));
+                }
+            }
+            other => out.push(other.clone()),
+        }
+    }
+    out
+}
+
 pub fn generate(prog: &Program) -> (String, Vec<Diag>) {
+    // 把 `mod { … }` 里的项就地摊平到顶层（与语义层的“限定名退化为最后一段”一致），
+    // 之后按普通顶层项注册 / 生成。C 符号名取内层函数自身名字（`m::f` → `lx_f`）。
+    let flat_items = flatten_mod_items(&prog.items);
+    let flat_prog = Program {
+        items: flat_items,
+    };
+    let prog = &flat_prog;
     let mut g = Codegen {
         structs: HashMap::new(),
         enums: HashMap::new(),
@@ -5761,6 +5785,17 @@ impl Codegen {
         }
         let name = match &callee.kind {
             ExprKind::Path(p) if p.len() == 1 => p[0].clone(),
+            ExprKind::Path(p) if p.len() >= 2 => {
+                // 模块限定名 `m::f`：前面已处理过 Vec::new / 变体构造 / 关联函数，
+                // 落到这里的两段路径按语义层一致地取最后一段，且必须是已注册函数
+                let last = p[p.len() - 1].clone();
+                if self.fns.contains_key(&last) || self.generic_fns.contains_key(&last) {
+                    last
+                } else {
+                    self.err("LX0250", "代码生成只支持直接函数调用", span);
+                    return ("0".to_string(), None);
+                }
+            }
             _ => {
                 self.err("LX0250", "代码生成只支持直接函数调用", span);
                 return ("0".to_string(), None);
@@ -7560,5 +7595,90 @@ b"""
         );
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(c.contains("lx_apply("), "应生成对 apply 的调用：{c}");
+    }
+
+    // ---- A3：mod 限定名调用的代码生成 ----
+
+    #[test]
+    fn mod_qualified_call_lifts_inner_fn() {
+        let (c, d) = gen_c(
+            "mod m {\n\
+                 pub fn f(x: i32): i32 { x + 1 }\n\
+             }\n\
+             fn main() {\n\
+                 println(m::f(1))\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        // mod 内的 f 被摊平为顶层函数，符号取内层名
+        assert!(
+            c.contains("static int32_t lx_f(int32_t"),
+            "mod 内函数应生成 lx_f：{c}"
+        );
+        assert!(
+            c.contains("lx_f(1)"),
+            "m::f(1) 应调用 lx_f(1)：{c}"
+        );
+    }
+
+    #[test]
+    fn nested_mod_and_mixed_calls() {
+        let (c, d) = gen_c(
+            "mod outer {\n\
+                 mod inner {\n\
+                     pub fn deep(x: i32): i32 { x * 3 }\n\
+                 }\n\
+                 pub fn helper(x: i32): i32 { x + 10 }\n\
+                 pub fn use_inner(x: i32): i32 { helper(inner::deep(x)) }\n\
+             }\n\
+             fn top(x: i32): i32 { x * 2 }\n\
+             fn main() {\n\
+                 println(outer::inner::deep(2))\n\
+                 println(outer::use_inner(1))\n\
+                 println(top(4))\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        for sym in ["lx_deep", "lx_helper", "lx_use_inner", "lx_top"] {
+            assert!(c.contains(sym), "缺少 {sym}：{c}");
+        }
+        // 限定调用与顶层直调最终都落到内层符号名
+        assert!(c.contains("lx_deep(2)"), "限定调用应解析到 lx_deep：{c}");
+        assert!(c.contains("lx_use_inner(1)"), "{c}");
+    }
+
+    #[test]
+    fn mod_generic_qualified_call() {
+        let (c, d) = gen_c(
+            "mod bx {\n\
+                 pub fn id<T>(x: T): T { x }\n\
+             }\n\
+             fn main() {\n\
+                 println(bx::id(42))\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        // 泛型 mod 函数限定调用应触发单态化实例，而非报“只支持直接函数调用”
+        assert!(
+            c.contains("lx_id__i32(42)"),
+            "bx::id(42) 应生成单态化实例调用 lx_id__i32(42)：{c}"
+        );
+    }
+
+    #[test]
+    fn qualified_call_unknown_fn_still_errors() {
+        let (_c, d) = gen_c(
+            "mod m {\n\
+                 pub fn f(x: i32): i32 { x }\n\
+             }\n\
+             fn main() {\n\
+                 println(m::nope(1))\n\
+             }",
+        );
+        // 末段不是已注册函数时，仍应报 LX0250（而非静默生成错误代码）
+        assert!(
+            d.iter().any(|x| x.code == "LX0250"),
+            "未知限定函数应报 LX0250：{d:?}"
+        );
     }
 }
