@@ -8,6 +8,7 @@ mod codegen;
 mod diagnostics;
 mod docmd;
 mod lexer;
+mod lsp;
 mod parser;
 mod sema;
 
@@ -63,6 +64,7 @@ lx — Liuxing 编译器（流星）
   lx build examples/hello.lx --emit-c --c /tmp/hello.c
   lx run   examples/closures.lx
   lx run   docs/03.variables.md                 # 只跑含 fn main 的块
+  lx lsp                                    # 语言服务器（stdio，供 Zed 等编辑器接入）
 ";
 
 fn main() -> ExitCode {
@@ -79,6 +81,7 @@ fn main() -> ExitCode {
         Some("check") => ExitCode::from(check(&args[1..])),
         Some("build") => ExitCode::from(build(&args[1..], false)),
         Some("run") => ExitCode::from(run_cmd(&args[1..])),
+        Some("lsp") => ExitCode::from(lsp::serve()),
         Some(other) => {
             eprintln!("error: 未知命令 `{other}`\n\n{USAGE}");
             ExitCode::from(2)

@@ -14,7 +14,7 @@
 | AST 子表达式 span（`Expr { kind, span }`） | ✅ M3.2 |
 | trait 约束校验（Display/Eq + 泛型 bound） | ✅ M3.3 |
 | 代码生成 `codegen.rs`（AST → C99） | ✅ M3.4：标量、struct、enum + `match`、方法、数组、闭包（含捕获）；M3.5：泛型单态化、trait impl 方法体、`print` 走 Display；M3.6：泛型 struct；M3.7：泛型 enum + `match`；M3.8：泛型方法；M3.9：方法自带泛型 `U` + 块状 `match` 分支；M3.10：`if` 作为值、关联函数 `Type::func`；M3.11：`Vec<T>`（new/push/len/is_empty/clear/下标/for）；M3.12：切片 `&v[lo..hi]` / `&[T]`（范围/下标/len/is_empty/for、push 冲突检查）；M3.13：可变切片 `&mut [T]`（写入/形参/返回、容器写冲突检查）；M3.14：切片方法 `fill`/`swap`、`Vec::pop` + 内建 `Option<T>`；M3.15：`Option` 的 `unwrap_or`/`unwrap_or_else`/`expect`/`is_some`/`is_none` 与 `?` 传播（不做裸 `unwrap`）；M3.16：内建 `Result<T,E>` 代码生成（`Ok`/`Err`、`match`、`Result__T__E`）与 `Result` 的 `?` 提前返回；M3.17：`defer` 代码生成（词法作用域逆序清理，覆盖 return/break/continue）；M3.18：`Result` 安全方法族 `is_ok`/`is_err`/`unwrap_or`/`unwrap_or_else`/`expect`（不做裸 `unwrap`/`unwrap_err`）；M3.19：`Result` 转换方法 `ok`/`err` -> `Option`；M3.20：`Option::ok_or`/`ok_or_else` -> `Result`；M4.1：闭包捕获变量堆提升（外层与闭包共享状态）；M4.2：`for`/`match` 绑定捕获提升；M4.3：闭包返回闭包的类型推断；M4.4：字符串运行时（`lx_str` 长度/比较/拼接、`str.len()`/`is_empty()`）；M4.5：反引号模板插值、字符串范围切片；M4.6：`d` 模板编译期 dedent、统一 `.len()` |
-| CLI `main.rs` | ✅ `lx check` / `lx build` / `lx run` |
+| CLI `main.rs` | ✅ `lx check` / `lx build` / `lx run` / `lx lsp` |
 
 测试：`cargo test` 共 110 个（6 词法 + 43 代码生成 + 61 语义，含 NLL、字段级部分移动、span 精度、trait 约束、`self` 字段写入、`print`/`println` 只读实参与闭包环境）。
 
@@ -42,6 +42,7 @@ lx check <文件>... [--dump-ast] [--syntax-only]    词法 + 语法 + 语义检
 lx build <文件.lx> [-o <可执行>] [--emit-c [<输出.c>]]
                                                   前端检查 → C99 → cc 编译 → 可执行
 lx run   <文件>...                                生成 C99 → cc 编译 → 运行 → 清理
+lx lsp                                            语言服务器（stdio），供编辑器接入诊断/悬停/跳转
 ```
 
 `check` 和 `run` 都接受多个文件，`.md` 也行：会把文档里的 lx 围栏块抽出来逐块处理，见下节「文档代码块」。

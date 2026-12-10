@@ -18,16 +18,16 @@
 
 - Tree-sitter 语法高亮
 - 括号匹配、自动缩进、代码大纲
-- LSP：同文件内的定义跳转、引用查找、悬停、分层文档符号
+- LSP：实时诊断、同文件内的定义跳转、悬停签名、分层文档符号
 
-LSP 是仓库内的轻量 Python 服务：`zed-lx/lsp/lx-lsp.py`。`lib.rs` 先按扩展自身目录找 `lsp/lx-lsp.py`，再从工作区根逐级向上找 `extensions/zed-lx/lsp/`，所以工作区打开仓库根、仓库子目录或扩展目录本身都能启动；两处都找不到时直接报错，不再静默不启动。
+LSP 服务器是编译器自带的 `lx lsp` 子命令（Rust，复用词法/语法/语义分析，不再依赖 Python）。`lib.rs` 启动时按 PATH 里的 `lx` → 仓库根 `lx.sh` 的顺序定位；两者都找不到时直接报错，不会静默不启动。
 
 ## 修改后要不要重新构建
 
 | 改了什么 | 要做什么 |
 | --- | --- |
 | `languages/lx/*.scm`、`config.toml` | 不用构建，Zed 运行时读查询文件，重开窗口或 `zed: reload extensions` 即可 |
-| `lsp/lx-lsp.py` | 不用构建，重启语言服务器（改完保存后 Zed 一般会自动重启） |
+| `crates/lx/src/lsp.rs`（`lx lsp`） | `cargo build` 或直接用 `lx.sh`（自动按需重建），再重启语言服务器 |
 | `zed-lx/src/lib.rs` | `cargo build --release --target wasm32-wasip2`，再复制 `extension.wasm` 到已安装目录 |
 | `tree-sitter-lx/grammar.js` | 跑 `tree-sitter-lx/build-wasm.sh` 重新生成 `lx.wasm`，再跑 `extensions/sync-dev-grammar.sh` 同步 grammar 镜像与 `rev` |
 | `tree-sitter-lx/test/corpus/*.txt` | `cd extensions/tree-sitter-lx && tree-sitter test`（改期望树用 `--update`） |
@@ -51,7 +51,8 @@ extensions/sync-dev-grammar.sh   # 同步 grammar 镜像并刷新 extension.toml
 
 ## 测试 LSP
 
+LSP 与编译器同仓库同测试：
+
 ```bash
-cd extensions/zed-lx/lsp
-python3 -m unittest test_lx_lsp.py -v
+cargo test lsp::
 ```
