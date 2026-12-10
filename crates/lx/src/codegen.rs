@@ -3296,17 +3296,19 @@ impl Codegen {
                     }
                     ("1".to_string(), b)
                 }
-                Pat::Variant { path, fields } => {
-                    let Some((_, idx, vdef)) = self.variant_def_in(&ename, path) else {
+                Pat::Variant { path, fields } => match self.variant_def_in(&ename, path) {
+                    Some((_, idx, vdef)) => {
+                        let bind = self.bind_fields(&vdef, fields, span, "        ");
+                        (format!("m_scrut.tag == {idx}"), bind)
+                    }
+                    None => {
                         self.err("LX0251", "代码生成找不到该变体", span);
-                        continue;
-                    };
-                    let bind = self.bind_fields(&vdef, fields, span, "        ");
-                    (format!("m_scrut.tag == {idx}"), bind)
-                }
+                        ("0".to_string(), String::new())
+                    }
+                },
                 _ => {
                     self.err("LX0251", "代码生成暂不支持该 `match` 模式", span);
-                    continue;
+                    ("0".to_string(), String::new())
                 }
             };
             let _ = writeln!(code, "    if ({cond}) {{");

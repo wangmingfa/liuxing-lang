@@ -167,7 +167,7 @@ env.sh                非交互 shell 的工具链路径
 - **函数**：顶层 `fn` 与 `impl Type` 的固有方法；参数/返回类型：`i32`/`i64`/`usize`/`f64`/`f32`/`bool`/`char`/`str`、struct、`&T`/`&mut T`、定长数组、泛型函数、泛型 struct、泛型 enum 与泛型方法（含方法自身 `U`）都单态化；`match` 分支可写块，`if` 可作值；关联函数 `Type::new(...)`（含 `impl Pair<T>` 的目标类型推断）。`Vec<T>` 已支持 `new/push/pop/len/is_empty/clear/下标/for`，`pop` 返回内建 `Option<T>` 可 `match`；切片 `&v[lo..hi]` / `&[T]` / `&mut [T]` 已支持范围、下标读写、`len`/`is_empty`、`fill`/`swap`、`for`。
 - **struct**：`typedef struct Name { … } Name`，字段可为标量、嵌套 struct、定长数组；结构体字面量生成 C99 指派初始化 `(Point){ .x = …, .y = … }`。泛型 struct 每个实参组合生成独立 typedef（`Pair__i32`、`Pair__TPair__i32`），实参从字段初值或期望类型推断。
 - **enum**：标签联合 `typedef struct Shape { int32_t tag; union { struct { … } Circle; … } u; }`；构造 `Shape::Circle(p, r)` → `((Shape){ .tag = 0, .u.Circle = { .f0 = p, .f1 = r } })`；纯 unit 的 enum 只保留 `tag`。
-- **match**：降级成 `switch (m_scrut.tag)`，元组变体字段绑定为 `T v_name = m_scrut.u.V.fN;`；作为值使用时借助 Clang/GCC 的语句表达式 `__extension__ ({ … })`，因此 `match` 是函数尾表达式时能直接返回。
+- **match**：无守卫时降级成 `switch (m_scrut.tag)`，元组变体字段绑定为 `T v_name = m_scrut.u.V.fN;`；有守卫时按源码顺序生成 if 链，守卫失败会继续尝试下一条分支；作为值使用时借助 Clang/GCC 的语句表达式 `__extension__ ({ … })`，因此 `match` 是函数尾表达式时能直接返回。
 - **闭包**：参数类型可省略，按调用处形参 `fn(T): U` 的期望类型逐个推断；统一表示 `typedef struct lx_closure { void *fn; void *env; }`。无捕获闭包 `.env = NULL`；有捕获闭包生成 `lx_env_N` 结构体并 `malloc` 到堆，捕获变量按值拷入，闭包体内读写作 `((lx_env_N*)_env)->name`；调用统一走 `((R (*)(void*, …))v_f.fn)(v_f.env, …)`。
 - **方法**：`impl Type` 里的 `self`/`&self`/`&mut self` 方法生成 `static <ret> Type_m(<self>, …)`；`x.m(a)` 生成 `Type_m(&v_x, a)`，方法体内 `self.x` 生成 `v_self->x`。
 - **引用**：`&x` 生成 `&v_x`，`*r` 生成 `(*r)`，`a.x` 经引用自动用 `->`。
@@ -203,7 +203,7 @@ env.sh                非交互 shell 的工具链路径
 5. **泛型：调用点推断 + 约束检查 + 单态化生成已做**；函数只从参数位置推断（返回类型不反推），泛型 struct/enum 从字段初值、变体载荷或期望类型推断，不做跨函数传播；泛型方法先按接收者实参替换 `T`，再从实参推断自己的 `U`；`impl` 方法不校验是否与 `trait` 声明签名一致。
 6. **match 不做穷尽性检查**，也不检查不可达分支。
 7. **`defer` 在退出点求值**：v0 不保存 `defer` 语句点的实参快照，清理调用读取的是作用域退出时的变量值；`panic` 路径不执行 `defer`（无 unwind）。
-8. **代码生成暂未覆盖的**：复杂 `let` 模式、`match` 分支守卫/嵌套模式、开区间 `for` 等；这些会报 LX0250/LX0251。
+8. **代码生成暂未覆盖的**：复杂 `let` 模式、`match` 嵌套模式、开区间 `for` 等；这些会报 LX0250/LX0251。`match` 分支守卫已支持。
 13. **M4.1/M4.2 捕获提升**：参数、简单 `let`、`for` 绑定和 `match` 分支绑定的捕获变量都会提升为堆单元，闭包环境保存指针，外层与闭包共享同一份状态；`for` 每次迭代新建捕获单元。`malloc` 尚未接入 GC，只分配不释放；复杂嵌套解构仍不支持。
 12. **`match` 用语句表达式实现**：依赖 Clang/GCC 的 `__extension__ ({ … })`，不是标准 C99；MSVC 或 `-pedantic-errors` 会拒绝。后续想彻底标准化就要引入 MIR 或临时变量提升。
 9. **代码生成没有类型转换表**：只在 i64→i32、f64→整数等收窄处加 C 强转，其余靠 C 隐式提升；浮点 `%` 会被 C 拒绝。
