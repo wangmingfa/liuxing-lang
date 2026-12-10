@@ -696,6 +696,41 @@ impl Checker {
         }
     }
 
+    /// 校验 `use a::b::c;`。
+    ///
+    /// v1 是**扁平命名空间**：`mod` 里的项本来就会注册到全局表（见 A3），所以 `use`
+    /// 只做存在性校验、不做名字绑定；别名需要 codegen 侧的名字映射，尚未实现。
+    fn check_use(&mut self, u: &UseDecl) {
+        let saved = self.cur_span;
+        self.cur_span = u.span;
+        let last = match u.path.last() {
+            Some(l) => l.clone(),
+            None => {
+                self.cur_span = saved;
+                return;
+            }
+        };
+        let found = self.fns.contains_key(&last)
+            || self.structs.contains_key(&last)
+            || self.enums.contains_key(&last)
+            || self.consts.contains_key(&last)
+            || self.globals.contains_key(&last)
+            || self.traits.contains_key(&last);
+        if !found {
+            self.err(
+                "LX0272",
+                format!(
+                    "`use {}` 无法解析：没有同名的函数、类型或常量",
+                    u.path.join("::")
+                ),
+            );
+        }
+        if u.alias.is_some() {
+            self.err("LX0273", "`use ... as 别名` 暂未实现；扁平命名空间下直接用原名即可");
+        }
+        self.cur_span = saved;
+    }
+
     // ---- 第三遍：函数体 -------------------------------------------------
 
     fn bodies(&mut self, prog: &Program) {
@@ -725,6 +760,7 @@ impl Checker {
                     let dummy = Program { items: m.items.clone().unwrap_or_default() };
                     self.bodies(&dummy);
                 }
+                Item::Use(u) => self.check_use(u),
                 _ => {}
             }
         }
@@ -5612,6 +5648,25 @@ fn main() {
             codes("fn main(){ let m: Map<i32,i32> = Map::new(); m.insert(1,2); }")
                 .contains(&"LX0204")
         );
+    }
+
+    #[test]
+    fn use_of_unknown_name_reports_lx0272() {
+        let c = codes("use geo::Nope;\nfn main() {}");
+        assert!(c.contains(&"LX0272"), "实际：{c:?}");
+    }
+
+    #[test]
+    fn use_alias_reports_lx0273() {
+        let c = codes("fn f() {}\nuse root::f as g;\nfn main() { f() }");
+        assert!(c.contains(&"LX0273"), "实际：{c:?}");
+        assert!(!c.contains(&"LX0272"), "被 use 的名字本身存在：{c:?}");
+    }
+
+    #[test]
+    fn use_of_known_name_is_accepted() {
+        let c = codes("fn f(): i32 { 1 }\nuse f;\nfn main() { println(f()) }");
+        assert!(c.is_empty(), "合法 use 不应报错：{c:?}");
     }
 
     fn vec_decl() -> String {

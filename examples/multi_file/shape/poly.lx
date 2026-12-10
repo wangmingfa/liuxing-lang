@@ -1,0 +1,4 @@
+// 模块 shape::poly：最内层
+fn name(): str {
+    "rectangle"
+}

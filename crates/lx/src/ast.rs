@@ -130,6 +130,8 @@ pub struct ModDecl {
 pub struct UseDecl {
     pub path: Path,
     pub alias: Option<String>,
+    /// 整条 `use` 语句的位置，供 `use` 校验诊断定位
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]

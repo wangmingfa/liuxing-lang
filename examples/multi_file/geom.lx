@@ -1,0 +1,4 @@
+// 模块 geom：三角形面积
+fn tri_area(base: i32, h: i32): i32 {
+    base * h / 2
+}

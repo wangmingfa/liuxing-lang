@@ -774,6 +774,7 @@ impl Parser<'_, '_> {
     }
 
     fn use_decl(&mut self) -> PResult<Item> {
+        let start = self.span();
         self.expect(Tok::Use, "`use`")?;
         let path = self.path()?;
         let alias = if self.eat(&Tok::As) {
@@ -782,7 +783,8 @@ impl Parser<'_, '_> {
             None
         };
         self.eat(&Tok::Semi);
-        Ok(Item::Use(UseDecl { path, alias }))
+        let span = start.merge(self.prev_span());
+        Ok(Item::Use(UseDecl { path, alias, span }))
     }
 
     fn const_decl(&mut self, is_pub: bool) -> PResult<Item> {

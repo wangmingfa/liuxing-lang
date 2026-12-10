@@ -1,0 +1,21 @@
+// 模块 shape：目录形式（shape/mod.lx），内部还能再嵌 mod
+mod poly;
+
+pub struct Rect {
+    w: i32,
+    h: i32,
+}
+
+impl Rect {
+    fn area(self): i32 {
+        self.w * self.h
+    }
+}
+
+fn make_rect(w: i32, h: i32): Rect {
+    Rect { w, h }
+}
+
+fn describe(): str {
+    poly::name()
+}

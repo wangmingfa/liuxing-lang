@@ -1,0 +1,12 @@
+// 跨文件模块（C10）：`mod NAME;` 会去磁盘找 NAME.lx 或 NAME/mod.lx 并展开。
+// 入口只跑 main.lx，其余文件自动加载：
+//   lx run examples/multi_file/main.lx
+mod geom;
+mod shape;
+
+fn main() {
+    let r = shape::make_rect(3, 4);
+    println(r.area());
+    println(geom::tri_area(6, 2));
+    println(shape::describe());
+}

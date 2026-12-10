@@ -9,6 +9,7 @@ mod diagnostics;
 mod docmd;
 mod lexer;
 mod lsp;
+mod module;
 mod parser;
 mod sema;
 
@@ -24,6 +25,7 @@ lx — Liuxing 编译器（流星）
   check <文件>... [--dump-ast] [--syntax-only] [--verify-output]
         只做词法/语法/语义检查，不生成代码。
         文件可以是 .lx，也可以是 .md（抽取其中所有 ```lx 代码块逐块检查）
+        .lx 里的 `mod NAME;` 会自动去磁盘加载 NAME.lx / NAME/mod.lx（只给入口文件即可）
         --dump-ast       额外打印 AST
         --syntax-only    只跑词法+语法，跳过语义
         --verify-output  仅对 .md：把每块真正跑一遍，核对行尾的 `// 输出` 注释
@@ -63,6 +65,7 @@ lx — Liuxing 编译器（流星）
   lx build examples/hello.lx                    # → examples/hello
   lx build examples/hello.lx --emit-c --c /tmp/hello.c
   lx run   examples/closures.lx
+  lx run   examples/multi_file/main.lx     # 跨文件模块：只跑入口
   lx run   docs/03.variables.md                 # 只跑含 fn main 的块
   lx lsp                                    # 语言服务器（stdio，供 Zed 等编辑器接入）
 ";
@@ -124,7 +127,7 @@ fn check(args: &[String]) -> u8 {
 }
 
 fn check_file(path: &str, dump: bool, syntax_only: bool, verify: bool) -> u8 {
-    let src = match std::fs::read_to_string(path) {
+    let raw = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("error: 无法读取 `{path}`: {e}");
@@ -133,8 +136,19 @@ fn check_file(path: &str, dump: bool, syntax_only: bool, verify: bool) -> u8 {
     };
 
     if is_markdown(path) {
-        return docmd::check_md(path, &src, syntax_only, verify);
+        return docmd::check_md(path, &raw, syntax_only, verify);
     }
+
+    // 跨文件模块：先把 `mod NAME;` 展开成 inline 块，后续各阶段无需感知多文件。
+    // `sm` 负责把合并坐标的诊断翻译回原文件与行号。
+    let (src, sm) = match module::expand_file(&raw, path, &module::FsResolver) {
+        Ok(v) => v,
+        Err(e) => {
+            let d = diagnostics::Diag::new(e.code, e.msg, e.span);
+            eprintln!("{}", diagnostics::render(&e.path, &e.src, &d));
+            return 1;
+        }
+    };
 
     let mut diags = Vec::new();
     let tokens = lexer::lex(&src, &mut diags);
@@ -146,7 +160,7 @@ fn check_file(path: &str, dump: bool, syntax_only: bool, verify: bool) -> u8 {
     }
 
     for d in &diags {
-        eprintln!("{}", diagnostics::render(path, &src, d));
+        eprintln!("{}", sm.render(d));
     }
 
     if diags.is_empty() {
@@ -214,11 +228,20 @@ fn build(args: &[String], run: bool) -> u8 {
         return 2;
     }
 
-    let src = match std::fs::read_to_string(path) {
+    let raw = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("error: 无法读取 `{path}`: {e}");
             return 2;
+        }
+    };
+    // 跨文件模块展开（见 `mod module`）：合并源码 + 来源映射
+    let (src, sm) = match module::expand_file(&raw, path, &module::FsResolver) {
+        Ok(v) => v,
+        Err(e) => {
+            let d = diagnostics::Diag::new(e.code, e.msg, e.span);
+            eprintln!("{}", diagnostics::render(&e.path, &e.src, &d));
+            return 1;
         }
     };
     let mut diags = Vec::new();
@@ -226,7 +249,7 @@ fn build(args: &[String], run: bool) -> u8 {
     let program = parser::parse_program(&tokens, &mut diags);
     if !diags.is_empty() {
         for d in &diags {
-            eprintln!("{}", diagnostics::render(path, &src, d));
+            eprintln!("{}", sm.render(d));
         }
         eprintln!("\n{} 个错误", diags.len());
         return 1;
@@ -234,7 +257,7 @@ fn build(args: &[String], run: bool) -> u8 {
     diags.extend(sema::check(&program));
     if !diags.is_empty() {
         for d in &diags {
-            eprintln!("{}", diagnostics::render(path, &src, d));
+            eprintln!("{}", sm.render(d));
         }
         eprintln!("\n{} 个错误，未生成代码", diags.len());
         return 1;
@@ -243,7 +266,7 @@ fn build(args: &[String], run: bool) -> u8 {
     let (c_src, cg_diags) = codegen::generate(&program);
     if !cg_diags.is_empty() {
         for d in &cg_diags {
-            eprintln!("{}", diagnostics::render(path, &src, d));
+            eprintln!("{}", sm.render(d));
         }
         eprintln!(
             "\n{} 个代码生成错误（超出 M3.4 覆盖范围，见 README「代码生成覆盖范围」）",
