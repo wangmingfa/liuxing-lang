@@ -158,15 +158,16 @@ pub struct Codegen {
     depth: usize,
 }
 
-
-
 fn is_place_expr(e: &Expr) -> bool {
     matches!(
         e.kind,
         ExprKind::Path(_)
             | ExprKind::Field { .. }
             | ExprKind::Index { .. }
-            | ExprKind::Unary { op: UnOp::Deref, .. }
+            | ExprKind::Unary {
+                op: UnOp::Deref,
+                ..
+            }
             | ExprKind::Group(_)
             | ExprKind::SelfExpr
     )
@@ -230,8 +231,10 @@ pub fn generate(prog: &Program) -> (String, Vec<Diag>) {
         depth: 1,
     };
     // 内建 Option/Result 必须在收集签名前可见，Vec::pop 与 `?` 的返回类型依赖它们
-    g.generic_enums.insert("Option".into(), builtin_option_enum());
-    g.generic_enums.insert("Result".into(), builtin_result_enum());
+    g.generic_enums
+        .insert("Option".into(), builtin_option_enum());
+    g.generic_enums
+        .insert("Result".into(), builtin_result_enum());
     g.collect(prog);
     g.emit(prog);
     (g.out, g.diags)
@@ -244,7 +247,10 @@ fn builtin_option_enum() -> EnumDecl {
         is_pub: false,
         is_copy: false,
         name: "Option".into(),
-        generics: vec![GenericParam { name: "T".into(), bounds: Vec::new() }],
+        generics: vec![GenericParam {
+            name: "T".into(),
+            bounds: Vec::new(),
+        }],
         variants: vec![
             VariantDecl {
                 name: "Some".into(),
@@ -253,7 +259,10 @@ fn builtin_option_enum() -> EnumDecl {
                     args: Vec::new(),
                 }]),
             },
-            VariantDecl { name: "None".into(), fields: VariantFields::Unit },
+            VariantDecl {
+                name: "None".into(),
+                fields: VariantFields::Unit,
+            },
         ],
     }
 }
@@ -266,8 +275,14 @@ fn builtin_result_enum() -> EnumDecl {
         is_copy: false,
         name: "Result".into(),
         generics: vec![
-            GenericParam { name: "T".into(), bounds: Vec::new() },
-            GenericParam { name: "E".into(), bounds: Vec::new() },
+            GenericParam {
+                name: "T".into(),
+                bounds: Vec::new(),
+            },
+            GenericParam {
+                name: "E".into(),
+                bounds: Vec::new(),
+            },
         ],
         variants: vec![
             VariantDecl {
@@ -580,10 +595,7 @@ impl Codegen {
                         None => {
                             self.err(
                                 "LX0250",
-                                format!(
-                                    "代码生成暂不支持方法 `{}.{}` 的参数类型",
-                                    ty_name, m.name
-                                ),
+                                format!("代码生成暂不支持方法 `{}.{}` 的参数类型", ty_name, m.name),
                                 m.span,
                             );
                             ok = false;
@@ -597,10 +609,7 @@ impl Codegen {
                         None => {
                             self.err(
                                 "LX0250",
-                                format!(
-                                    "代码生成暂不支持方法 `{}.{}` 的返回类型",
-                                    ty_name, m.name
-                                ),
+                                format!("代码生成暂不支持方法 `{}.{}` 的返回类型", ty_name, m.name),
                                 m.span,
                             );
                             ok = false;
@@ -812,8 +821,16 @@ impl Codegen {
             let Some(def) = self.enums.get(&name) else {
                 continue;
             };
-            if def.variants.iter().all(|v| v.tuple.is_empty() && v.named.is_empty()) {
-                let _ = writeln!(self.out, "typedef struct {} {{ int32_t tag; }} {};\n", name, name);
+            if def
+                .variants
+                .iter()
+                .all(|v| v.tuple.is_empty() && v.named.is_empty())
+            {
+                let _ = writeln!(
+                    self.out,
+                    "typedef struct {} {{ int32_t tag; }} {};\n",
+                    name, name
+                );
                 continue;
             }
             let _ = writeln!(self.out, "typedef struct {} {{", name);
@@ -846,41 +863,89 @@ impl Codegen {
         for elem in self.vec_order.clone() {
             let name = format!("lx_vec_{}", self.mangle(&elem));
             let e = elem.c();
-            let _ = writeln!(self.out, "static {name} {name}_new(void) {{ {name} v = {{NULL, 0, 0}}; return v; }}");
-            let _ = writeln!(self.out, "static int64_t {name}_len(const {name} *v) {{ return v->len; }}");
-            let _ = writeln!(self.out, "static void {name}_check(const {name} *v, int64_t i) {{ if (i < 0 || i >= v->len) {{ fprintf(stderr, \"panic: vec index out of bounds\\n\"); exit(1); }} }}");
+            let _ = writeln!(
+                self.out,
+                "static {name} {name}_new(void) {{ {name} v = {{NULL, 0, 0}}; return v; }}"
+            );
+            let _ = writeln!(
+                self.out,
+                "static int64_t {name}_len(const {name} *v) {{ return v->len; }}"
+            );
+            let _ = writeln!(
+                self.out,
+                "static void {name}_check(const {name} *v, int64_t i) {{ if (i < 0 || i >= v->len) {{ fprintf(stderr, \"panic: vec index out of bounds\\n\"); exit(1); }} }}"
+            );
             let _ = writeln!(self.out, "static void {name}_push({name} *v, {e} x) {{");
             let _ = writeln!(self.out, "    if (v->len == v->cap) {{");
             let _ = writeln!(self.out, "        int64_t nc = v->cap ? v->cap * 2 : 4;");
-            let _ = writeln!(self.out, "        void *nd = realloc(v->data, (size_t)nc * sizeof({e}));");
-            let _ = writeln!(self.out, "        if (!nd) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }}");
+            let _ = writeln!(
+                self.out,
+                "        void *nd = realloc(v->data, (size_t)nc * sizeof({e}));"
+            );
+            let _ = writeln!(
+                self.out,
+                "        if (!nd) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }}"
+            );
             let _ = writeln!(self.out, "        v->data = nd; v->cap = nc;");
             let _ = writeln!(self.out, "    }}");
             let _ = writeln!(self.out, "    (({e} *)v->data)[v->len++] = x;");
             let _ = writeln!(self.out, "}}");
             if let Some(opt) = self.instantiate_enum("Option", &[elem.clone()]) {
                 let def = self.enums.get(&opt).cloned();
-                let some = def.as_ref().and_then(|d| d.variants.iter().position(|v| v.name == "Some")).unwrap_or(0);
-                let none = def.as_ref().and_then(|d| d.variants.iter().position(|v| v.name == "None")).unwrap_or(1);
+                let some = def
+                    .as_ref()
+                    .and_then(|d| d.variants.iter().position(|v| v.name == "Some"))
+                    .unwrap_or(0);
+                let none = def
+                    .as_ref()
+                    .and_then(|d| d.variants.iter().position(|v| v.name == "None"))
+                    .unwrap_or(1);
                 let _ = writeln!(self.out, "static {opt} {name}_pop({name} *v) {{");
                 let _ = writeln!(self.out, "    {opt} r;");
-                let _ = writeln!(self.out, "    if (v->len == 0) {{ r.tag = {none}; return r; }}");
+                let _ = writeln!(
+                    self.out,
+                    "    if (v->len == 0) {{ r.tag = {none}; return r; }}"
+                );
                 let _ = writeln!(self.out, "    v->len -= 1;");
-                let _ = writeln!(self.out, "    r.tag = {some}; r.u.Some.f0 = (({e} *)v->data)[v->len]; return r;");
+                let _ = writeln!(
+                    self.out,
+                    "    r.tag = {some}; r.u.Some.f0 = (({e} *)v->data)[v->len]; return r;"
+                );
                 let _ = writeln!(self.out, "}}\n");
             }
         }
         for elem in self.slice_order.clone() {
             let name = format!("lx_slice_{}", self.mangle(&elem));
             let e = elem.c();
-            let _ = writeln!(self.out, "static {name} {name}_range(void *p, int64_t n, int64_t lo, int64_t hi) {{");
-            let _ = writeln!(self.out, "    if (lo < 0 || hi < lo || hi > n) {{ fprintf(stderr, \"panic: slice out of bounds\\n\"); exit(1); }}");
-            let _ = writeln!(self.out, "    {name} s; s.data = (char*)p + lo * sizeof({e}); s.len = hi - lo; return s;");
+            let _ = writeln!(
+                self.out,
+                "static {name} {name}_range(void *p, int64_t n, int64_t lo, int64_t hi) {{"
+            );
+            let _ = writeln!(
+                self.out,
+                "    if (lo < 0 || hi < lo || hi > n) {{ fprintf(stderr, \"panic: slice out of bounds\\n\"); exit(1); }}"
+            );
+            let _ = writeln!(
+                self.out,
+                "    {name} s; s.data = (char*)p + lo * sizeof({e}); s.len = hi - lo; return s;"
+            );
             let _ = writeln!(self.out, "}}");
-            let _ = writeln!(self.out, "static int64_t {name}_len(const {name} *v) {{ return v->len; }}");
-            let _ = writeln!(self.out, "static void {name}_check(const {name} *v, int64_t i) {{ if (i < 0 || i >= v->len) {{ fprintf(stderr, \"panic: slice index out of bounds\\n\"); exit(1); }} }}");
-            let _ = writeln!(self.out, "static void {name}_fill({name} s, {e} x) {{ for (int64_t i = 0; i < s.len; i++) (({e} *)s.data)[i] = x; }}");
-            let _ = writeln!(self.out, "static void {name}_swap({name} s, int64_t i, int64_t j) {{ {name}_check(&s, i); {name}_check(&s, j); {e} t = (({e} *)s.data)[i]; (({e} *)s.data)[i] = (({e} *)s.data)[j]; (({e} *)s.data)[j] = t; }}\n");
+            let _ = writeln!(
+                self.out,
+                "static int64_t {name}_len(const {name} *v) {{ return v->len; }}"
+            );
+            let _ = writeln!(
+                self.out,
+                "static void {name}_check(const {name} *v, int64_t i) {{ if (i < 0 || i >= v->len) {{ fprintf(stderr, \"panic: slice index out of bounds\\n\"); exit(1); }} }}"
+            );
+            let _ = writeln!(
+                self.out,
+                "static void {name}_fill({name} s, {e} x) {{ for (int64_t i = 0; i < s.len; i++) (({e} *)s.data)[i] = x; }}"
+            );
+            let _ = writeln!(
+                self.out,
+                "static void {name}_swap({name} s, int64_t i, int64_t j) {{ {name}_check(&s, i); {name}_check(&s, j); {e} t = (({e} *)s.data)[i]; (({e} *)s.data)[i] = (({e} *)s.data)[j]; (({e} *)s.data)[j] = t; }}\n"
+            );
         }
         // 函数体生成期间会触发泛型单态化，补上实例化出来的函数体
         for b in self.mono_bodies.clone() {
@@ -897,8 +962,7 @@ impl Codegen {
                 fn_params(&sig)
             );
         }
-        let mut method_keys: Vec<(String, String)> =
-            self.methods.keys().cloned().collect();
+        let mut method_keys: Vec<(String, String)> = self.methods.keys().cloned().collect();
         method_keys.sort();
         for (ty, m) in method_keys {
             let sig = &self.methods[&(ty.clone(), m.clone())];
@@ -952,7 +1016,13 @@ impl Codegen {
         self.fn_ret = sig.ret.clone();
         self.depth = 1;
         let mut s = String::new();
-        let _ = writeln!(s, "static {} lx_{}({}) {{", sig.ret.c(), cname, fn_params(sig));
+        let _ = writeln!(
+            s,
+            "static {} lx_{}({}) {{",
+            sig.ret.c(),
+            cname,
+            fn_params(sig)
+        );
         self.captured_now = self.captured_in_block(&f.params, &f.body);
         for (i, p) in f.params.iter().enumerate() {
             let Some(name) = &p.name else { continue };
@@ -1070,7 +1140,11 @@ impl Codegen {
         if g.generics.len() != args.len() {
             self.err(
                 "LX0250",
-                format!("泛型 struct `{base}` 需要 {} 个类型实参，实际 {}", g.generics.len(), args.len()),
+                format!(
+                    "泛型 struct `{base}` 需要 {} 个类型实参，实际 {}",
+                    g.generics.len(),
+                    args.len()
+                ),
                 g.span,
             );
             return None;
@@ -1266,7 +1340,10 @@ impl Codegen {
         f: &FnDecl,
         map: HashMap<String, CTy>,
     ) {
-        if self.methods.contains_key(&(prefix.to_string(), f.name.clone())) {
+        if self
+            .methods
+            .contains_key(&(prefix.to_string(), f.name.clone()))
+        {
             return;
         }
         let saved_subst = std::mem::replace(&mut self.subst, map);
@@ -1305,7 +1382,12 @@ impl Codegen {
         if ok {
             self.methods.insert(
                 (prefix.to_string(), f.name.clone()),
-                MethodSig { self_ty: self_ty.to_string(), self_kind, params, ret },
+                MethodSig {
+                    self_ty: self_ty.to_string(),
+                    self_kind,
+                    params,
+                    ret,
+                },
             );
             let body = self.gen_method(prefix, self_ty, f);
             self.mono_bodies.push(body);
@@ -1322,7 +1404,11 @@ impl Codegen {
         if g.generics.len() != args.len() {
             self.err(
                 "LX0250",
-                format!("泛型 enum `{base}` 需要 {} 个类型实参，实际 {}", g.generics.len(), args.len()),
+                format!(
+                    "泛型 enum `{base}` 需要 {} 个类型实参，实际 {}",
+                    g.generics.len(),
+                    args.len()
+                ),
                 g.span,
             );
             return None;
@@ -1356,7 +1442,10 @@ impl Codegen {
                             None => {
                                 self.err(
                                     "LX0250",
-                                    format!("泛型 enum `{base}` 的变体 `{}` 载荷无法落到 C 类型", v.name),
+                                    format!(
+                                        "泛型 enum `{base}` 的变体 `{}` 载荷无法落到 C 类型",
+                                        v.name
+                                    ),
                                     g.span,
                                 );
                                 ok = false;
@@ -1372,7 +1461,10 @@ impl Codegen {
                             None => {
                                 self.err(
                                     "LX0250",
-                                    format!("泛型 enum `{base}` 的变体 `{}` 字段无法落到 C 类型", v.name),
+                                    format!(
+                                        "泛型 enum `{base}` 的变体 `{}` 字段无法落到 C 类型",
+                                        v.name
+                                    ),
                                     g.span,
                                 );
                                 ok = false;
@@ -1385,7 +1477,11 @@ impl Codegen {
             if !ok {
                 break;
             }
-            variants.push(VariantDef { name: v.name.clone(), tuple, named });
+            variants.push(VariantDef {
+                name: v.name.clone(),
+                tuple,
+                named,
+            });
         }
         self.subst = saved;
         if !ok {
@@ -1438,7 +1534,9 @@ impl Codegen {
         let mut map = HashMap::new();
         for (i, p) in f.params.iter().enumerate() {
             let Some(pt) = p.ty.as_ref() else { continue };
-            let Some(Some(at)) = arg_tys.get(i) else { continue };
+            let Some(Some(at)) = arg_tys.get(i) else {
+                continue;
+            };
             self.unify_type(pt, at, &gens, &mut map);
         }
         map
@@ -1458,7 +1556,10 @@ impl Codegen {
             if !map.contains_key(&g.name) {
                 self.err(
                     "LX0250",
-                    format!("无法从实参推断泛型参数 `{}`（v0 单态化需要参数可推断）", g.name),
+                    format!(
+                        "无法从实参推断泛型参数 `{}`（v0 单态化需要参数可推断）",
+                        g.name
+                    ),
                     span,
                 );
                 return None;
@@ -1585,7 +1686,9 @@ impl Codegen {
                     Self::collect_pat_names(p, out);
                 }
             }
-            Pat::Variant { fields: Some(ps), .. } => {
+            Pat::Variant {
+                fields: Some(ps), ..
+            } => {
                 for p in ps {
                     Self::collect_pat_names(p, out);
                 }
@@ -1656,7 +1759,14 @@ impl Codegen {
                 let (v, vt) = self.expr_expect(e, Some(r.clone()));
                 let tmp = format!("_ret{}", self.block_id);
                 self.block_id += 1;
-                let _ = writeln!(out, "{}{} {} = {};", self.indent(), r.c(), tmp, coerce(&vt, &r, v));
+                let _ = writeln!(
+                    out,
+                    "{}{} {} = {};",
+                    self.indent(),
+                    r.c(),
+                    tmp,
+                    coerce(&vt, &r, v)
+                );
                 self.append_defers(0, out);
                 let _ = writeln!(out, "{}return {};", self.indent(), tmp);
             }
@@ -1731,6 +1841,8 @@ impl Codegen {
                         val_ty = Some(w.clone());
                     } else {
                         let _ = writeln!(code, "{}{};", self.indent(), x);
+                        // 没有期望类型时，块值类型就是尾表达式的类型，供外层 `let x = { .. }` 推断
+                        val_ty = t;
                     }
                     continue;
                 }
@@ -1790,13 +1902,7 @@ impl Codegen {
                 }
                 match &t {
                     CTy::Closure { .. } => {
-                        let _ = writeln!(
-                            s,
-                            "{}lx_closure v_{} = {};",
-                            self.indent(),
-                            name,
-                            e
-                        );
+                        let _ = writeln!(s, "{}lx_closure v_{} = {};", self.indent(), name, e);
                     }
                     CTy::Array(elem, Some(n)) => {
                         let _ = writeln!(
@@ -1871,6 +1977,52 @@ impl Codegen {
                 let _ = writeln!(s, "{}}}", self.indent());
             }
             StmtKind::For { pat, iter, body } => {
+                // `for x in 数组`（含数组字面量）：长度编译期已知，数组表达式在 C 里退化为首元素指针
+                if let Some(CTy::Array(elem, Some(n))) = self.peek_ty(iter) {
+                    let elem = *elem;
+                    let name = match pat {
+                        Pat::Binding(n) => n.clone(),
+                        Pat::Wild => format!("__w{}", self.block_id),
+                        _ => {
+                            self.err("LX0251", "代码生成暂不支持复杂 for 模式", st.span);
+                            return s;
+                        }
+                    };
+                    self.block_id += 1;
+                    let ptr = format!("__a{}", self.block_id);
+                    let idx = format!("__i{}", self.block_id);
+                    self.block_id += 1;
+                    let (b, _) = self.expr(iter);
+                    let _ = writeln!(s, "{}{} *{} = ({});", self.indent(), elem.c(), ptr, b);
+                    let _ = writeln!(
+                        s,
+                        "{}for (int64_t {} = 0; {} < {}; {} += 1) {{",
+                        self.indent(),
+                        idx,
+                        idx,
+                        n,
+                        idx
+                    );
+                    let saved_env = self.env.clone();
+                    let saved_var_expr = self.var_expr.clone();
+                    let saved_var_cell = self.var_cell.clone();
+                    if matches!(pat, Pat::Binding(_)) {
+                        self.env.insert(name.clone(), elem.clone());
+                        let init = format!("{}[{}]", ptr, idx);
+                        let indent = format!("{}    ", self.indent());
+                        if !self.bind_captured(&mut s, &indent, &name, &elem, &init) {
+                            let _ = writeln!(s, "{}{} v_{} = {};", indent, elem.c(), name, init);
+                        }
+                    }
+                    self.depth += 1;
+                    s.push_str(&self.gen_loop_body(body));
+                    self.depth -= 1;
+                    let _ = writeln!(s, "{}}}", self.indent());
+                    self.env = saved_env;
+                    self.var_expr = saved_var_expr;
+                    self.var_cell = saved_var_cell;
+                    return s;
+                }
                 // `for x in Vec`：按索引遍历，元素拷出后绑定
                 if matches!(&iter.kind, ExprKind::Path(_)) {
                     let (b, bt) = self.expr(iter);
@@ -1904,15 +2056,11 @@ impl Codegen {
                         let saved_var_cell = self.var_cell.clone();
                         if matches!(pat, Pat::Binding(_)) {
                             self.env.insert(name.clone(), elem.clone());
-                            let init = format!(
-                                "(({} *){}.data)[{}]",
-                                elem.c(),
-                                tmp,
-                                idx
-                            );
+                            let init = format!("(({} *){}.data)[{}]", elem.c(), tmp, idx);
                             let indent = format!("{}    ", self.indent());
                             if !self.bind_captured(&mut s, &indent, &name, &elem, &init) {
-                                let _ = writeln!(s, "{}{} v_{} = {};", indent, elem.c(), name, init);
+                                let _ =
+                                    writeln!(s, "{}{} v_{} = {};", indent, elem.c(), name, init);
                             }
                         }
                         self.depth += 1;
@@ -1939,14 +2087,7 @@ impl Codegen {
                         let idx = format!("__i{}", self.block_id);
                         let tmp = format!("__v{}", self.block_id);
                         self.block_id += 1;
-                        let _ = writeln!(
-                            s,
-                            "{}{} {} = {};",
-                            self.indent(),
-                            vname,
-                            tmp,
-                            b
-                        );
+                        let _ = writeln!(s, "{}{} {} = {};", self.indent(), vname, tmp, b);
                         let _ = writeln!(
                             s,
                             "{}for (int64_t {} = 0; {} < {}.len; {} += 1) {{",
@@ -1961,15 +2102,11 @@ impl Codegen {
                         let saved_var_cell = self.var_cell.clone();
                         if matches!(pat, Pat::Binding(_)) {
                             self.env.insert(name.clone(), elem.clone());
-                            let init = format!(
-                                "(({} *){}.data)[{}]",
-                                elem.c(),
-                                tmp,
-                                idx
-                            );
+                            let init = format!("(({} *){}.data)[{}]", elem.c(), tmp, idx);
                             let indent = format!("{}    ", self.indent());
                             if !self.bind_captured(&mut s, &indent, &name, &elem, &init) {
-                                let _ = writeln!(s, "{}{} v_{} = {};", indent, elem.c(), name, init);
+                                let _ =
+                                    writeln!(s, "{}{} v_{} = {};", indent, elem.c(), name, init);
                             }
                         }
                         self.depth += 1;
@@ -1985,7 +2122,11 @@ impl Codegen {
                 let (lo, hi, inclusive) = match &iter.kind {
                     ExprKind::Range { lo, hi, inclusive } => (lo, hi, inclusive),
                     _ => {
-                        self.err("LX0251", "代码生成只支持 `for i in a..b` 或 `for x in Vec`", st.span);
+                        self.err(
+                            "LX0251",
+                            "代码生成只支持 `for i in a..b` 或 `for x in Vec`",
+                            st.span,
+                        );
                         return s;
                     }
                 };
@@ -2220,10 +2361,8 @@ impl Codegen {
         if !captures.is_empty() {
             for (n, t) in &captures {
                 let ptr = format!("(({env_name}*)_env)->{n}");
-                self.cap_map.insert(
-                    n.clone(),
-                    (format!("(*{ptr})"), t.clone()),
-                );
+                self.cap_map
+                    .insert(n.clone(), (format!("(*{ptr})"), t.clone()));
                 self.var_cell.insert(n.clone(), ptr);
             }
         }
@@ -2281,12 +2420,7 @@ impl Codegen {
             }
             v.join(", ")
         };
-        let sig = format!(
-            "{} {}({})",
-            rty.c(),
-            name,
-            ptr_params
-        );
+        let sig = format!("{} {}({})", rty.c(), name, ptr_params);
         self.lambdas.push((name.clone(), sig, body_src));
 
         let lit = if captures.is_empty() {
@@ -2442,7 +2576,8 @@ impl Codegen {
                             return Some(sig.ret);
                         }
                     }
-                    if let Some(prefix) = self.instantiate_generic_assoc(&p[0], &p[1], args, callee.span)
+                    if let Some(prefix) =
+                        self.instantiate_generic_assoc(&p[0], &p[1], args, callee.span)
                     {
                         if let Some(sig) = self.methods.get(&(prefix, p[1].clone())).cloned() {
                             return Some(sig.ret);
@@ -2450,7 +2585,9 @@ impl Codegen {
                     }
                     let g = self.generic_enums.get(&p[0]).cloned()?;
                     let v = g.variants.iter().find(|v| v.name == p[1])?.clone();
-                    let VariantFields::Tuple(ts) = &v.fields else { return None };
+                    let VariantFields::Tuple(ts) = &v.fields else {
+                        return None;
+                    };
                     let gens: Vec<String> = g.generics.iter().map(|gp| gp.name.clone()).collect();
                     let arg_tys: Vec<Option<CTy>> = args.iter().map(|a| self.peek_ty(a)).collect();
                     let mut map = HashMap::new();
@@ -2475,15 +2612,16 @@ impl Codegen {
                         _ => {}
                     }
                     if let Some(f) = self.generic_fns.get(n).cloned() {
-                        let tys: Vec<Option<CTy>> =
-                            args.iter().map(|a| self.peek_ty(a)).collect();
+                        let tys: Vec<Option<CTy>> = args.iter().map(|a| self.peek_ty(a)).collect();
                         let map = self.infer_generic(&f, &tys);
                         for g in &f.generics {
                             if !map.contains_key(&g.name) {
                                 return None;
                             }
                         }
-                        let Some(rt) = f.ret.as_ref() else { return Some(CTy::Unit) };
+                        let Some(rt) = f.ret.as_ref() else {
+                            return Some(CTy::Unit);
+                        };
                         let saved = std::mem::replace(&mut self.subst, map);
                         let out = self.cty_of(rt);
                         self.subst = saved;
@@ -2498,9 +2636,7 @@ impl Codegen {
                 ExprKind::Field { base, name } => {
                     let b = self.peek_ty(base)?.deref();
                     let ty = b.named()?.to_string();
-                    self.methods
-                        .get(&(ty, name.clone()))
-                        .map(|m| m.ret.clone())
+                    self.methods.get(&(ty, name.clone())).map(|m| m.ret.clone())
                 }
                 _ => None,
             },
@@ -2586,9 +2722,7 @@ impl Codegen {
                 self.free_vars(index, bound, out);
             }
             ExprKind::Field { base, .. } => self.free_vars(base, bound, out),
-            ExprKind::Cast { expr, .. } | ExprKind::Group(expr) => {
-                self.free_vars(expr, bound, out)
-            }
+            ExprKind::Cast { expr, .. } | ExprKind::Group(expr) => self.free_vars(expr, bound, out),
             ExprKind::Tuple(items) | ExprKind::Array(items) => {
                 for i in items {
                     self.free_vars(i, bound, out);
@@ -2605,7 +2739,11 @@ impl Codegen {
                     }
                 }
             }
-            ExprKind::If { cond, then_block, else_ } => {
+            ExprKind::If {
+                cond,
+                then_block,
+                else_,
+            } => {
                 self.free_vars(cond, bound, out);
                 self.free_vars_block(then_block, bound, out);
                 if let Some(e) = else_ {
@@ -2731,7 +2869,11 @@ impl Codegen {
                 ClosureBody::Block(b) => self.collect_let_names_block(b, out),
             },
             ExprKind::Block(b) => self.collect_let_names_block(b, out),
-            ExprKind::If { cond, then_block, else_ } => {
+            ExprKind::If {
+                cond,
+                then_block,
+                else_,
+            } => {
                 self.collect_let_names_expr(cond, out);
                 self.collect_let_names_block(then_block, out);
                 if let Some(e) = else_ {
@@ -2895,14 +3037,22 @@ impl Codegen {
         let saved_ret = std::mem::replace(&mut self.ret, CTy::Unit);
         code.push_str(&self.gen_value_branch(cond, then_block, Some((&var, &want))));
         match else_ {
-            Some(Expr { kind: ExprKind::Block(b), .. }) => {
+            Some(Expr {
+                kind: ExprKind::Block(b),
+                ..
+            }) => {
                 let _ = writeln!(code, "    else {{");
                 self.depth += 1;
                 code.push_str(&self.gen_value_body(b, Some((&var, &want))));
                 self.depth -= 1;
                 let _ = writeln!(code, "    }}");
             }
-            Some(e @ Expr { kind: ExprKind::If { .. }, .. }) => {
+            Some(
+                e @ Expr {
+                    kind: ExprKind::If { .. },
+                    ..
+                },
+            ) => {
                 let (v, _) = self.gen_if_value(
                     match &e.kind {
                         ExprKind::If { cond, .. } => cond,
@@ -2940,12 +3090,7 @@ impl Codegen {
     }
 
     /// 生成 `if (...) { ... }`，块尾赋给 target（None 表示丢弃）
-    fn gen_value_branch(
-        &mut self,
-        cond: &Expr,
-        b: &Block,
-        target: Option<(&str, &CTy)>,
-    ) -> String {
+    fn gen_value_branch(&mut self, cond: &Expr, b: &Block, target: Option<(&str, &CTy)>) -> String {
         let (c, _) = self.expr_expect(cond, Some(CTy::Bool));
         let mut s = String::new();
         if c.starts_with('(') && c.ends_with(')') {
@@ -2968,7 +3113,9 @@ impl Codegen {
         let mut consumed = false;
         for (i, st) in b.stmts.iter().enumerate() {
             if i + 1 == n {
-                if let (Some((var, want)), StmtKind::Expr { expr, semi: false }) = (target, &st.kind) {
+                if let (Some((var, want)), StmtKind::Expr { expr, semi: false }) =
+                    (target, &st.kind)
+                {
                     let (v, vt) = self.expr_expect(expr, Some(want.clone()));
                     let _ = writeln!(s, "{}{} = {};", self.indent(), var, coerce(&vt, want, v));
                     consumed = true;
@@ -2993,6 +3140,11 @@ impl Codegen {
         let ExprKind::Match { scrutinee, arms } = &e.kind else {
             return ("0".into(), None);
         };
+        // 守卫必须按 arm 顺序逐个判断：同一个 tag 可能有多个 arm，
+        // `switch` 无法表达“守卫失败后继续尝试下一条”，这里改用 if 链。
+        if arms.iter().any(|a| a.guard.is_some()) {
+            return self.gen_guarded_match(e, expected, span);
+        }
         let (s, st) = self.expr(scrutinee);
         let sty = st.clone().unwrap_or(CTy::I32);
         let ename = match sty.deref().named() {
@@ -3055,7 +3207,7 @@ impl Codegen {
                     };
                     seen[idx] = true;
                     let _ = writeln!(code, "        case {idx}: {{");
-                    let bind = self.bind_fields(&vdef, fields, span);
+                    let bind = self.bind_fields(&vdef, fields, span, "            ");
                     code.push_str(&bind);
                     self.depth += 1;
                     let (b, bt) = self.expr_expect(&arm.body, ret_ty.clone());
@@ -3087,7 +3239,124 @@ impl Codegen {
         (code, ret_ty)
     }
 
-    fn bind_fields(&mut self, vdef: &VariantDef, fields: &Option<Vec<Pat>>, span: Span) -> String {
+    /// 带守卫的 `match`：按源码顺序生成 if 链，守卫失败就继续试下一条。
+    fn gen_guarded_match(
+        &mut self,
+        e: &Expr,
+        expected: Option<CTy>,
+        span: Span,
+    ) -> (String, Option<CTy>) {
+        let ExprKind::Match { scrutinee, arms } = &e.kind else {
+            return ("0".into(), None);
+        };
+        let (s, st) = self.expr(scrutinee);
+        let sty = st.clone().unwrap_or(CTy::I32);
+        let ename = match sty.deref().named() {
+            Some(n) if self.enums.contains_key(n) => n.to_string(),
+            _ => {
+                self.err("LX0250", "代码生成只支持对 enum 做 `match`", span);
+                return ("0".into(), Some(CTy::I32));
+            }
+        };
+        let is_ref = matches!(sty, CTy::Ref(..));
+        let ret_ty = expected.clone();
+        let mut code = String::from("__extension__ ({\n");
+        let _ = writeln!(
+            code,
+            "    {} m_scrut = {}{};",
+            ename,
+            if is_ref { "*" } else { "" },
+            s
+        );
+        if let Some(t) = &ret_ty {
+            let _ = writeln!(code, "    {} m_val;", t.c());
+        }
+        self.block_id += 1;
+        let end_label = format!("m_end_{}", self.block_id);
+        let saved_env = self.env.clone();
+        let saved_var_expr = self.var_expr.clone();
+        let saved_var_cell = self.var_cell.clone();
+        for arm in arms {
+            let arm_env = self.env.clone();
+            let arm_var_expr = self.var_expr.clone();
+            let arm_var_cell = self.var_cell.clone();
+            let (cond, bind) = match &arm.pat {
+                Pat::Wild => ("1".to_string(), String::new()),
+                Pat::Binding(name) => {
+                    let t = CTy::Named(ename.clone());
+                    self.env.insert(name.clone(), t.clone());
+                    let mut b = String::new();
+                    if !self.bind_captured(&mut b, "        ", name, &t, "m_scrut") {
+                        let _ = writeln!(b, "        {} v_{} = m_scrut;", t.c(), name);
+                    }
+                    ("1".to_string(), b)
+                }
+                Pat::Variant { path, fields } => {
+                    let Some((_, idx, vdef)) = self.variant_def_in(&ename, path) else {
+                        self.err("LX0251", "代码生成找不到该变体", span);
+                        continue;
+                    };
+                    let bind = self.bind_fields(&vdef, fields, span, "        ");
+                    (format!("m_scrut.tag == {idx}"), bind)
+                }
+                _ => {
+                    self.err("LX0251", "代码生成暂不支持该 `match` 模式", span);
+                    continue;
+                }
+            };
+            let _ = writeln!(code, "    if ({cond}) {{");
+            code.push_str(&bind);
+            match &arm.guard {
+                Some(g) => {
+                    let (gx, _gt) = self.expr_expect(g, Some(CTy::Bool));
+                    let _ = writeln!(code, "        if ({gx}) {{");
+                    self.depth += 1;
+                    let (b, bt) = self.expr_expect(&arm.body, ret_ty.clone());
+                    self.depth -= 1;
+                    let body = arm_value(&b, &bt, &ret_ty);
+                    let _ = writeln!(
+                        code,
+                        "            {}\n            goto {};",
+                        body, end_label
+                    );
+                    let _ = writeln!(code, "        }}");
+                }
+                None => {
+                    self.depth += 1;
+                    let (b, bt) = self.expr_expect(&arm.body, ret_ty.clone());
+                    self.depth -= 1;
+                    let body = arm_value(&b, &bt, &ret_ty);
+                    let _ = writeln!(code, "        {}\n        goto {};", body, end_label);
+                }
+            }
+            let _ = writeln!(code, "    }}");
+            self.env = arm_env;
+            self.var_expr = arm_var_expr;
+            self.var_cell = arm_var_cell;
+        }
+        let _ = writeln!(code, "    {}: ;", end_label);
+        match &ret_ty {
+            Some(_) => {
+                let _ = writeln!(code, "    m_val;");
+            }
+            None => {
+                let _ = writeln!(code, "    (void)0;");
+            }
+        }
+        code.push_str("})");
+        self.env = saved_env;
+        self.var_expr = saved_var_expr;
+        self.var_cell = saved_var_cell;
+        (code, ret_ty)
+    }
+
+    fn bind_fields(
+        &mut self,
+        vdef: &VariantDef,
+        fields: &Option<Vec<Pat>>,
+        span: Span,
+        indent: &str,
+    ) -> String {
         let mut s = String::new();
         let Some(pats) = fields else {
             return s;
@@ -3110,14 +3379,8 @@ impl Codegen {
                 Pat::Binding(name) => {
                     self.env.insert(name.clone(), fty.clone());
                     let init = format!("m_scrut.u.{}.{}", vdef.name, fname);
-                    if !self.bind_captured(&mut s, "            ", name, &fty, &init) {
-                        let _ = writeln!(
-                            s,
-                            "            {} v_{} = {};",
-                            fty.c(),
-                            name,
-                            init
-                        );
+                    if !self.bind_captured(&mut s, indent, name, &fty, &init) {
+                        let _ = writeln!(s, "{indent}{} v_{} = {};", fty.c(), name, init);
                     }
                 }
                 _ => {
@@ -3162,11 +3425,7 @@ impl Codegen {
             }
             ExprKind::Float(raw) => (raw.replace('_', ""), Some(CTy::F64)),
             ExprKind::Str(s) => (
-                format!(
-                    "((lx_str){{ \"{}\", INT64_C({}) }})",
-                    c_escape(s),
-                    s.len()
-                ),
+                format!("((lx_str){{ \"{}\", INT64_C({}) }})", c_escape(s), s.len()),
                 Some(CTy::Str),
             ),
             ExprKind::Char(c) => (format!("'{}'", c_char(*c)), Some(CTy::Char)),
@@ -3202,7 +3461,9 @@ impl Codegen {
                         if matches!(v.fields, VariantFields::Unit) {
                             if let Some(CTy::Named(cname)) = expected {
                                 if let Some(def) = self.enums.get(cname).cloned() {
-                                    if let Some(idx) = def.variants.iter().position(|d| d.name == p[1]) {
+                                    if let Some(idx) =
+                                        def.variants.iter().position(|d| d.name == p[1])
+                                    {
                                         return (
                                             format!("(({cname}){{ .tag = {idx} }})"),
                                             Some(CTy::Named(cname.clone())),
@@ -3212,16 +3473,15 @@ impl Codegen {
                             }
                             self.err(
                                 "LX0250",
-                                format!("泛型 enum 的无载荷变体 `{}::{}` 需要类型标注才能确定实参", p[0], p[1]),
+                                format!(
+                                    "泛型 enum 的无载荷变体 `{}::{}` 需要类型标注才能确定实参",
+                                    p[0], p[1]
+                                ),
                                 e.span,
                             );
                             return ("0".into(), Some(CTy::I32));
                         }
-                        self.err(
-                            "LX0250",
-                            format!("变体 `{}` 需要构造参数", v.name),
-                            e.span,
-                        );
+                        self.err("LX0250", format!("变体 `{}` 需要构造参数", v.name), e.span);
                         return ("0".into(), Some(CTy::I32));
                     }
                 }
@@ -3337,7 +3597,10 @@ impl Codegen {
             ExprKind::Cast { expr, ty } => {
                 let (x, _) = self.expr(expr);
                 match self.cty_of(ty) {
-                    Some(t) if t.is_num() => (format!("(({}){})", t.c(), x), Some(t)),
+                    // `char` 在 C 里就是一字节整数，`u32 as char` / `'A' as u32` 直接强转
+                    Some(t) if t.is_num() || matches!(t, CTy::Char) => {
+                        (format!("(({}){})", t.c(), x), Some(t))
+                    }
                     _ => {
                         self.err("LX0251", "代码生成暂不支持该类型转换", e.span);
                         (x, None)
@@ -3357,7 +3620,12 @@ impl Codegen {
                 let arrow = matches!(bt, CTy::Ref(..));
                 (format!("{b}{}{name}", if arrow { "->" } else { "." }), ft)
             }
-            ExprKind::Slice { base, lo, hi, inclusive } => {
+            ExprKind::Slice {
+                base,
+                lo,
+                hi,
+                inclusive,
+            } => {
                 let (b, bt) = self.expr(base);
                 if bt == Some(CTy::Str) {
                     let id = self.block_id;
@@ -3370,17 +3638,25 @@ impl Codegen {
                     let hi_s = match hi {
                         Some(x) => {
                             let h = self.expr(x).0;
-                            if *inclusive { format!("(({h}) + 1)") } else { h }
+                            if *inclusive {
+                                format!("(({h}) + 1)")
+                            } else {
+                                h
+                            }
                         }
                         None => format!("{tmp}.len"),
                     };
                     return (
-                        format!("__extension__ ({{ lx_str {tmp} = {b}; lx_str_slice({tmp}, (int64_t)({lo_s}), (int64_t)({hi_s})); }})"),
+                        format!(
+                            "__extension__ ({{ lx_str {tmp} = {b}; lx_str_slice({tmp}, (int64_t)({lo_s}), (int64_t)({hi_s})); }})"
+                        ),
                         Some(CTy::Str),
                     );
                 }
                 let (data, n, et) = match bt {
-                    Some(CTy::Array(elem, Some(n))) => (format!("(void*)({b})"), n.to_string(), *elem),
+                    Some(CTy::Array(elem, Some(n))) => {
+                        (format!("(void*)({b})"), n.to_string(), *elem)
+                    }
                     Some(CTy::Vec(elem)) => (format!("({b}).data"), format!("({b}).len"), *elem),
                     Some(CTy::Slice(elem)) => (format!("({b}).data"), format!("({b}).len"), *elem),
                     _ => {
@@ -3416,7 +3692,11 @@ impl Codegen {
                     return ("0".into(), Some(CTy::I32));
                 };
                 let Some(args) = self.inst_args.get(&oname).cloned() else {
-                    self.err("LX0250", format!("`?` 无法解析 `{oname}` 的类型实参"), e.span);
+                    self.err(
+                        "LX0250",
+                        format!("`?` 无法解析 `{oname}` 的类型实参"),
+                        e.span,
+                    );
                     return ("0".into(), Some(CTy::I32));
                 };
                 let base = self.inst_base.get(&oname).cloned().unwrap_or_default();
@@ -3425,30 +3705,47 @@ impl Codegen {
                     self.err("LX0250", "`?` 只能用于返回 Option 或 Result 的函数", e.span);
                     return ("0".into(), Some(elem));
                 };
-                let id = self.block_id; self.block_id += 1;
+                let id = self.block_id;
+                self.block_id += 1;
                 let tmp = format!("_try{id}");
                 if base == "Option" {
                     let def = self.enums.get(&oname).cloned();
-                    let some = def.as_ref().and_then(|d| d.variants.iter().position(|v| v.name == "Some")).unwrap_or(0);
+                    let some = def
+                        .as_ref()
+                        .and_then(|d| d.variants.iter().position(|v| v.name == "Some"))
+                        .unwrap_or(0);
                     let rdef = self.enums.get(&rname).cloned();
-                    let rnone = rdef.as_ref().and_then(|d| d.variants.iter().position(|v| v.name == "None")).unwrap_or(1);
+                    let rnone = rdef
+                        .as_ref()
+                        .and_then(|d| d.variants.iter().position(|v| v.name == "None"))
+                        .unwrap_or(1);
                     return (
-                        format!("__extension__ ({{ {oname} {tmp} = {x}; if ({tmp}.tag != {some}) return (({rname}){{ .tag = {rnone} }}); {tmp}.u.Some.f0; }})"),
+                        format!(
+                            "__extension__ ({{ {oname} {tmp} = {x}; if ({tmp}.tag != {some}) return (({rname}){{ .tag = {rnone} }}); {tmp}.u.Some.f0; }})"
+                        ),
                         Some(elem),
                     );
                 }
                 if base == "Result" {
                     let def = self.enums.get(&oname).cloned();
-                    let ok = def.as_ref().and_then(|d| d.variants.iter().position(|v| v.name == "Ok")).unwrap_or(0);
+                    let ok = def
+                        .as_ref()
+                        .and_then(|d| d.variants.iter().position(|v| v.name == "Ok"))
+                        .unwrap_or(0);
                     let rbase = self.inst_base.get(&rname).cloned().unwrap_or_default();
                     if rbase != "Result" {
                         self.err("LX0250", "`?` 只能用于返回 Result 的函数", e.span);
                         return ("0".into(), Some(elem));
                     }
                     let rdef = self.enums.get(&rname).cloned();
-                    let rerr = rdef.as_ref().and_then(|d| d.variants.iter().position(|v| v.name == "Err")).unwrap_or(1);
+                    let rerr = rdef
+                        .as_ref()
+                        .and_then(|d| d.variants.iter().position(|v| v.name == "Err"))
+                        .unwrap_or(1);
                     return (
-                        format!("__extension__ ({{ {oname} {tmp} = {x}; if ({tmp}.tag != {ok}) return (({rname}){{ .tag = {rerr}, .u = {tmp}.u }}); {tmp}.u.Ok.f0; }})"),
+                        format!(
+                            "__extension__ ({{ {oname} {tmp} = {x}; if ({tmp}.tag != {ok}) return (({rname}){{ .tag = {rerr}, .u = {tmp}.u }}); {tmp}.u.Ok.f0; }})"
+                        ),
                         Some(elem),
                     );
                 }
@@ -3487,7 +3784,9 @@ impl Codegen {
                         self.block_id += 1;
                         let tmp = format!("_sid{id}");
                         return (
-                            format!("__extension__ ({{ lx_str {tmp} = {b}; lx_str_at({tmp}, (int64_t)({i})); }})"),
+                            format!(
+                                "__extension__ ({{ lx_str {tmp} = {b}; lx_str_at({tmp}, (int64_t)({i})); }})"
+                            ),
                             Some(CTy::Char),
                         );
                     }
@@ -3526,7 +3825,13 @@ impl Codegen {
                 let et = t.unwrap_or(CTy::I32);
                 let at = CTy::Array(Box::new(et.clone()), array_len(count));
                 (
-                    format!("(({}[{}]){{[0 ... (int)(({}) - 1)] = {}}})", et.c(), c, c, x),
+                    format!(
+                        "(({}[{}]){{[0 ... (int)(({}) - 1)] = {}}})",
+                        et.c(),
+                        c,
+                        c,
+                        x
+                    ),
                     Some(at),
                 )
             }
@@ -3610,12 +3915,18 @@ impl Codegen {
                         .find(|(f, _)| f == &fi.name)
                         .map(|(_, t)| t.clone())
                     else {
-                        self.err("LX0251", format!("代码生成找不到字段 `{}`", fi.name), e.span);
+                        self.err(
+                            "LX0251",
+                            format!("代码生成找不到字段 `{}`", fi.name),
+                            e.span,
+                        );
                         continue;
                     };
                     let v = match &fi.value {
                         Some(v) => {
-                            if let (CTy::Array(elem, Some(n)), ExprKind::Array(items)) = (&fty, &v.kind) {
+                            if let (CTy::Array(elem, Some(n)), ExprKind::Array(items)) =
+                                (&fty, &v.kind)
+                            {
                                 let mut elems = Vec::new();
                                 for item in items {
                                     let (x, vt) = self.expr(item);
@@ -3654,9 +3965,17 @@ impl Codegen {
             ExprKind::Closure { params, ret, body } => {
                 self.closure(params, ret, body, e.span, expected.cloned())
             }
-            ExprKind::If { cond, then_block, else_ } => {
-                self.gen_if_value(cond, then_block, else_.as_deref(), expected.cloned(), e.span)
-            }
+            ExprKind::If {
+                cond,
+                then_block,
+                else_,
+            } => self.gen_if_value(
+                cond,
+                then_block,
+                else_.as_deref(),
+                expected.cloned(),
+                e.span,
+            ),
             ExprKind::Call { callee, args } => self.call(callee, args, e.span, expected.cloned()),
             other => {
                 let _ = other;
@@ -3673,7 +3992,11 @@ impl Codegen {
         args: &[Expr],
         span: Span,
     ) -> (String, Option<CTy>) {
-        let Some(sig) = self.methods.get(&(prefix.to_string(), name.to_string())).cloned() else {
+        let Some(sig) = self
+            .methods
+            .get(&(prefix.to_string(), name.to_string()))
+            .cloned()
+        else {
             self.err("LX0251", "代码生成找不到关联函数", span);
             return ("0".into(), Some(CTy::I32));
         };
@@ -3707,7 +4030,10 @@ impl Codegen {
         span: Span,
     ) -> Option<String> {
         let base = self.inst_base.get(ty).cloned().unwrap_or(ty.to_string());
-        let (tgens, f) = self.generic_methods.get(&(base.clone(), name.to_string()))?.clone();
+        let (tgens, f) = self
+            .generic_methods
+            .get(&(base.clone(), name.to_string()))?
+            .clone();
         if f.params.iter().any(|p| p.self_kind.is_some()) {
             return None;
         }
@@ -3807,7 +4133,9 @@ impl Codegen {
                         .or_else(|| self.cap_map.get(&p[0]).map(|(x, _)| x.clone()))
                         .unwrap_or_else(|| format!("v_{}", p[0]));
                     let var = if var.starts_with("v_")
-                        && var[2..].chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                        && var[2..]
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '_')
                     {
                         var
                     } else {
@@ -3907,7 +4235,12 @@ impl Codegen {
                     if vdef.tuple.len() != args.len() {
                         self.err(
                             "LX0251",
-                            format!("变体 `{}` 需要 {} 个字段，实际 {}", vdef.name, vdef.tuple.len(), args.len()),
+                            format!(
+                                "变体 `{}` 需要 {} 个字段，实际 {}",
+                                vdef.name,
+                                vdef.tuple.len(),
+                                args.len()
+                            ),
                             span,
                         );
                         return ("0".into(), Some(CTy::Named(cname)));
@@ -3919,7 +4252,11 @@ impl Codegen {
                         inits.push(format!(".f{i} = {}", coerce(&at, &fty, x)));
                     }
                     return (
-                        format!("(({cname}){{ .tag = {idx}, .u.{} = {{ {} }} }})", vdef.name, inits.join(", ")),
+                        format!(
+                            "(({cname}){{ .tag = {idx}, .u.{} = {{ {} }} }})",
+                            vdef.name,
+                            inits.join(", ")
+                        ),
                         Some(CTy::Named(cname)),
                     );
                 }
@@ -3937,7 +4274,12 @@ impl Codegen {
                 if fields.len() != args.len() {
                     self.err(
                         "LX0251",
-                        format!("变体 `{}` 需要 {} 个字段，实际 {}", vdef.name, fields.len(), args.len()),
+                        format!(
+                            "变体 `{}` 需要 {} 个字段，实际 {}",
+                            vdef.name,
+                            fields.len(),
+                            args.len()
+                        ),
                         span,
                     );
                     return ("0".into(), Some(CTy::Named(ename)));
@@ -3949,7 +4291,11 @@ impl Codegen {
                     inits.push(format!(".{} = {}", fields[i].0, coerce(&at, &fty, x)));
                 }
                 return (
-                    format!("(({ename}){{ .tag = {idx}, .u.{} = {{ {} }} }})", vdef.name, inits.join(", ")),
+                    format!(
+                        "(({ename}){{ .tag = {idx}, .u.{} = {{ {} }} }})",
+                        vdef.name,
+                        inits.join(", ")
+                    ),
                     Some(CTy::Named(ename)),
                 );
             }
@@ -4013,16 +4359,30 @@ impl Codegen {
             }
             if let CTy::Named(tyname) = &recv {
                 if let Some(elem) = self.inst_args.get(tyname).and_then(|a| a.first()).cloned() {
-                    if self.inst_base.get(tyname).map(|b| b == "Option").unwrap_or(false)
+                    if self
+                        .inst_base
+                        .get(tyname)
+                        .map(|b| b == "Option")
+                        .unwrap_or(false)
                         || tyname.starts_with("Option__")
                     {
                         let opt = tyname.clone();
                         let def = self.enums.get(&opt).cloned();
-                        let some = def.as_ref().and_then(|d| d.variants.iter().position(|v| v.name == "Some")).unwrap_or(0);
-                        let none = def.as_ref().and_then(|d| d.variants.iter().position(|v| v.name == "None")).unwrap_or(1);
+                        let some = def
+                            .as_ref()
+                            .and_then(|d| d.variants.iter().position(|v| v.name == "Some"))
+                            .unwrap_or(0);
+                        let none = def
+                            .as_ref()
+                            .and_then(|d| d.variants.iter().position(|v| v.name == "None"))
+                            .unwrap_or(1);
                         match name.as_str() {
-                            "is_some" => return (format!("(({b}).tag == {some})"), Some(CTy::Bool)),
-                            "is_none" => return (format!("(({b}).tag == {none})"), Some(CTy::Bool)),
+                            "is_some" => {
+                                return (format!("(({b}).tag == {some})"), Some(CTy::Bool));
+                            }
+                            "is_none" => {
+                                return (format!("(({b}).tag == {none})"), Some(CTy::Bool));
+                            }
                             "ok_or" => {
                                 let Some(a) = args.first() else {
                                     self.err("LX0251", "`ok_or` 需要 1 个参数", span);
@@ -4030,18 +4390,30 @@ impl Codegen {
                                 };
                                 let (x, xt) = self.expr(a);
                                 let err_ty = xt.unwrap_or(CTy::I32);
-                                let Some(res) = self.instantiate_enum("Result", &[elem.clone(), err_ty.clone()]) else {
+                                let Some(res) = self
+                                    .instantiate_enum("Result", &[elem.clone(), err_ty.clone()])
+                                else {
                                     return ("0".into(), Some(CTy::I32));
                                 };
                                 let def = self.enums.get(&res).cloned();
-                                let rok = def.as_ref().and_then(|d| d.variants.iter().position(|v| v.name == "Ok")).unwrap_or(0);
-                                let rerr = def.as_ref().and_then(|d| d.variants.iter().position(|v| v.name == "Err")).unwrap_or(1);
-                                let id = self.block_id; self.block_id += 1;
+                                let rok = def
+                                    .as_ref()
+                                    .and_then(|d| d.variants.iter().position(|v| v.name == "Ok"))
+                                    .unwrap_or(0);
+                                let rerr = def
+                                    .as_ref()
+                                    .and_then(|d| d.variants.iter().position(|v| v.name == "Err"))
+                                    .unwrap_or(1);
+                                let id = self.block_id;
+                                self.block_id += 1;
                                 let tmp = format!("_opt{id}");
                                 let rv = format!("_res{id}");
                                 let ev = format!("_e{id}");
                                 return (
-                                    format!("__extension__ ({{ {opt} {tmp} = {b}; {} {ev} = {x}; {res} {rv}; if ({tmp}.tag == {some}) {{ {rv}.tag = {rok}; {rv}.u.Ok.f0 = {tmp}.u.Some.f0; }} else {{ {rv}.tag = {rerr}; {rv}.u.Err.f0 = {ev}; }} {rv}; }})", err_ty.c()),
+                                    format!(
+                                        "__extension__ ({{ {opt} {tmp} = {b}; {} {ev} = {x}; {res} {rv}; if ({tmp}.tag == {some}) {{ {rv}.tag = {rok}; {rv}.u.Ok.f0 = {tmp}.u.Some.f0; }} else {{ {rv}.tag = {rerr}; {rv}.u.Err.f0 = {ev}; }} {rv}; }})",
+                                        err_ty.c()
+                                    ),
                                     Some(CTy::Named(res)),
                                 );
                             }
@@ -4066,18 +4438,30 @@ impl Codegen {
                                     }
                                     _ => f,
                                 };
-                                let Some(res) = self.instantiate_enum("Result", &[elem.clone(), err_ty.clone()]) else {
+                                let Some(res) = self
+                                    .instantiate_enum("Result", &[elem.clone(), err_ty.clone()])
+                                else {
                                     return ("0".into(), Some(CTy::I32));
                                 };
                                 let def = self.enums.get(&res).cloned();
-                                let rok = def.as_ref().and_then(|d| d.variants.iter().position(|v| v.name == "Ok")).unwrap_or(0);
-                                let rerr = def.as_ref().and_then(|d| d.variants.iter().position(|v| v.name == "Err")).unwrap_or(1);
-                                let id = self.block_id; self.block_id += 1;
+                                let rok = def
+                                    .as_ref()
+                                    .and_then(|d| d.variants.iter().position(|v| v.name == "Ok"))
+                                    .unwrap_or(0);
+                                let rerr = def
+                                    .as_ref()
+                                    .and_then(|d| d.variants.iter().position(|v| v.name == "Err"))
+                                    .unwrap_or(1);
+                                let id = self.block_id;
+                                self.block_id += 1;
                                 let tmp = format!("_opt{id}");
                                 let rv = format!("_res{id}");
                                 let fc = format!("_f{id}");
                                 return (
-                                    format!("__extension__ ({{ {opt} {tmp} = {b}; {res} {rv}; if ({tmp}.tag == {some}) {{ {rv}.tag = {rok}; {rv}.u.Ok.f0 = {tmp}.u.Some.f0; }} else {{ lx_closure {fc} = {f}; {rv}.tag = {rerr}; {rv}.u.Err.f0 = (({} (*)(void*)){fc}.fn)({fc}.env); }} {rv}; }})", err_ty.c()),
+                                    format!(
+                                        "__extension__ ({{ {opt} {tmp} = {b}; {res} {rv}; if ({tmp}.tag == {some}) {{ {rv}.tag = {rok}; {rv}.u.Ok.f0 = {tmp}.u.Some.f0; }} else {{ lx_closure {fc} = {f}; {rv}.tag = {rerr}; {rv}.u.Err.f0 = (({} (*)(void*)){fc}.fn)({fc}.env); }} {rv}; }})",
+                                        err_ty.c()
+                                    ),
                                     Some(CTy::Named(res)),
                                 );
                             }
@@ -4086,13 +4470,17 @@ impl Codegen {
                                     self.err("LX0251", "`unwrap_or` 需要 1 个参数", span);
                                     return ("0".into(), Some(elem));
                                 };
-                                let id = self.block_id; self.block_id += 1;
+                                let id = self.block_id;
+                                self.block_id += 1;
                                 let (x, xt) = self.expr_expect(a, Some(elem.clone()));
                                 let x = coerce(&xt, &elem, x);
                                 let tmp = format!("_opt{id}");
                                 let r = format!("_r{id}");
                                 return (
-                                    format!("__extension__ ({{ {opt} {tmp} = {b}; {} {r} = {x}; if ({tmp}.tag == {some}) {r} = {tmp}.u.Some.f0; {r}; }})", elem.c()),
+                                    format!(
+                                        "__extension__ ({{ {opt} {tmp} = {b}; {} {r} = {x}; if ({tmp}.tag == {some}) {r} = {tmp}.u.Some.f0; {r}; }})",
+                                        elem.c()
+                                    ),
                                     Some(elem),
                                 );
                             }
@@ -4101,8 +4489,12 @@ impl Codegen {
                                     self.err("LX0251", "`unwrap_or_else` 需要 1 个参数", span);
                                     return ("0".into(), Some(elem));
                                 };
-                                let id = self.block_id; self.block_id += 1;
-                                let want = CTy::Closure { params: Vec::new(), ret: Box::new(elem.clone()) };
+                                let id = self.block_id;
+                                self.block_id += 1;
+                                let want = CTy::Closure {
+                                    params: Vec::new(),
+                                    ret: Box::new(elem.clone()),
+                                };
                                 let (f, ft) = self.expr_expect(a, Some(want.clone()));
                                 let f = match (&want, &a.kind) {
                                     (CTy::Closure { .. }, ExprKind::Path(p))
@@ -4120,7 +4512,11 @@ impl Codegen {
                                 let r = format!("_r{id}");
                                 let fc = format!("_f{id}");
                                 return (
-                                    format!("__extension__ ({{ {opt} {tmp} = {b}; {} {r}; if ({tmp}.tag == {some}) {r} = {tmp}.u.Some.f0; else {{ lx_closure {fc} = {f}; {r} = (({} (*)(void*)){fc}.fn)({fc}.env); }} {r}; }})", elem.c(), elem.c()),
+                                    format!(
+                                        "__extension__ ({{ {opt} {tmp} = {b}; {} {r}; if ({tmp}.tag == {some}) {r} = {tmp}.u.Some.f0; else {{ lx_closure {fc} = {f}; {r} = (({} (*)(void*)){fc}.fn)({fc}.env); }} {r}; }})",
+                                        elem.c(),
+                                        elem.c()
+                                    ),
                                     Some(elem),
                                 );
                             }
@@ -4129,13 +4525,16 @@ impl Codegen {
                                     self.err("LX0251", "`expect` 需要 1 个参数", span);
                                     return ("0".into(), Some(elem));
                                 };
-                                let id = self.block_id; self.block_id += 1;
+                                let id = self.block_id;
+                                self.block_id += 1;
                                 let (m, mt) = self.expr_expect(a, Some(CTy::Str));
                                 let m = coerce(&mt, &CTy::Str, m);
                                 let tmp = format!("_opt{id}");
                                 let msg = format!("_m{id}");
                                 return (
-                                    format!("__extension__ ({{ {opt} {tmp} = {b}; lx_str {msg} = {m}; if ({tmp}.tag == {none}) {{ fprintf(stderr, \"panic: %.*s\\n\", (int){msg}.len, {msg}.data); exit(1); }} {tmp}.u.Some.f0; }})"),
+                                    format!(
+                                        "__extension__ ({{ {opt} {tmp} = {b}; lx_str {msg} = {m}; if ({tmp}.tag == {none}) {{ fprintf(stderr, \"panic: %.*s\\n\", (int){msg}.len, {msg}.data); exit(1); }} {tmp}.u.Some.f0; }})"
+                                    ),
                                     Some(elem),
                                 );
                             }
@@ -4147,28 +4546,46 @@ impl Codegen {
             if let CTy::Named(tyname) = &recv {
                 if let Some(targs) = self.inst_args.get(tyname).cloned() {
                     if targs.len() == 2
-                        && (self.inst_base.get(tyname).map(|b| b == "Result").unwrap_or(false)
+                        && (self
+                            .inst_base
+                            .get(tyname)
+                            .map(|b| b == "Result")
+                            .unwrap_or(false)
                             || tyname.starts_with("Result__"))
                     {
                         let elem = targs[0].clone();
                         let err_ty = targs[1].clone();
                         let res = tyname.clone();
                         let def = self.enums.get(&res).cloned();
-                        let ok = def.as_ref().and_then(|d| d.variants.iter().position(|v| v.name == "Ok")).unwrap_or(0);
-                        let err = def.as_ref().and_then(|d| d.variants.iter().position(|v| v.name == "Err")).unwrap_or(1);
+                        let ok = def
+                            .as_ref()
+                            .and_then(|d| d.variants.iter().position(|v| v.name == "Ok"))
+                            .unwrap_or(0);
+                        let err = def
+                            .as_ref()
+                            .and_then(|d| d.variants.iter().position(|v| v.name == "Err"))
+                            .unwrap_or(1);
                         match name.as_str() {
                             "is_ok" => return (format!("(({b}).tag == {ok})"), Some(CTy::Bool)),
                             "is_err" => return (format!("(({b}).tag == {err})"), Some(CTy::Bool)),
                             "ok" | "err" => {
                                 let is_ok = name == "ok";
                                 let inner = if is_ok { elem.clone() } else { err_ty.clone() };
-                                let Some(opt) = self.instantiate_enum("Option", &[inner.clone()]) else {
+                                let Some(opt) = self.instantiate_enum("Option", &[inner.clone()])
+                                else {
                                     return ("0".into(), Some(CTy::I32));
                                 };
                                 let def = self.enums.get(&opt).cloned();
-                                let some = def.as_ref().and_then(|d| d.variants.iter().position(|v| v.name == "Some")).unwrap_or(0);
-                                let none = def.as_ref().and_then(|d| d.variants.iter().position(|v| v.name == "None")).unwrap_or(1);
-                                let id = self.block_id; self.block_id += 1;
+                                let some = def
+                                    .as_ref()
+                                    .and_then(|d| d.variants.iter().position(|v| v.name == "Some"))
+                                    .unwrap_or(0);
+                                let none = def
+                                    .as_ref()
+                                    .and_then(|d| d.variants.iter().position(|v| v.name == "None"))
+                                    .unwrap_or(1);
+                                let id = self.block_id;
+                                self.block_id += 1;
                                 let tmp = format!("_res{id}");
                                 let o = format!("_opt{id}");
                                 let (src_tag, src_field) = if is_ok {
@@ -4177,7 +4594,9 @@ impl Codegen {
                                     (err.to_string(), "u.Err.f0")
                                 };
                                 return (
-                                    format!("__extension__ ({{ {res} {tmp} = {b}; {opt} {o}; if ({tmp}.tag == {src_tag}) {{ {o}.tag = {some}; {o}.u.Some.f0 = {tmp}.{src_field}; }} else {{ {o}.tag = {none}; }} {o}; }})"),
+                                    format!(
+                                        "__extension__ ({{ {res} {tmp} = {b}; {opt} {o}; if ({tmp}.tag == {src_tag}) {{ {o}.tag = {some}; {o}.u.Some.f0 = {tmp}.{src_field}; }} else {{ {o}.tag = {none}; }} {o}; }})"
+                                    ),
                                     Some(CTy::Named(opt)),
                                 );
                             }
@@ -4186,13 +4605,17 @@ impl Codegen {
                                     self.err("LX0251", "`unwrap_or` 需要 1 个参数", span);
                                     return ("0".into(), Some(elem));
                                 };
-                                let id = self.block_id; self.block_id += 1;
+                                let id = self.block_id;
+                                self.block_id += 1;
                                 let (x, xt) = self.expr_expect(a, Some(elem.clone()));
                                 let x = coerce(&xt, &elem, x);
                                 let tmp = format!("_res{id}");
                                 let r = format!("_r{id}");
                                 return (
-                                    format!("__extension__ ({{ {res} {tmp} = {b}; {} {r} = {x}; if ({tmp}.tag == {ok}) {r} = {tmp}.u.Ok.f0; {r}; }})", elem.c()),
+                                    format!(
+                                        "__extension__ ({{ {res} {tmp} = {b}; {} {r} = {x}; if ({tmp}.tag == {ok}) {r} = {tmp}.u.Ok.f0; {r}; }})",
+                                        elem.c()
+                                    ),
                                     Some(elem),
                                 );
                             }
@@ -4201,8 +4624,12 @@ impl Codegen {
                                     self.err("LX0251", "`unwrap_or_else` 需要 1 个参数", span);
                                     return ("0".into(), Some(elem));
                                 };
-                                let id = self.block_id; self.block_id += 1;
-                                let want = CTy::Closure { params: Vec::new(), ret: Box::new(elem.clone()) };
+                                let id = self.block_id;
+                                self.block_id += 1;
+                                let want = CTy::Closure {
+                                    params: Vec::new(),
+                                    ret: Box::new(elem.clone()),
+                                };
                                 let (f, ft) = self.expr_expect(a, Some(want.clone()));
                                 let f = match (&want, &a.kind) {
                                     (CTy::Closure { .. }, ExprKind::Path(p))
@@ -4220,7 +4647,11 @@ impl Codegen {
                                 let r = format!("_r{id}");
                                 let fc = format!("_f{id}");
                                 return (
-                                    format!("__extension__ ({{ {res} {tmp} = {b}; {} {r}; if ({tmp}.tag == {ok}) {r} = {tmp}.u.Ok.f0; else {{ lx_closure {fc} = {f}; {r} = (({} (*)(void*)){fc}.fn)({fc}.env); }} {r}; }})", elem.c(), elem.c()),
+                                    format!(
+                                        "__extension__ ({{ {res} {tmp} = {b}; {} {r}; if ({tmp}.tag == {ok}) {r} = {tmp}.u.Ok.f0; else {{ lx_closure {fc} = {f}; {r} = (({} (*)(void*)){fc}.fn)({fc}.env); }} {r}; }})",
+                                        elem.c(),
+                                        elem.c()
+                                    ),
                                     Some(elem),
                                 );
                             }
@@ -4229,13 +4660,16 @@ impl Codegen {
                                     self.err("LX0251", "`expect` 需要 1 个参数", span);
                                     return ("0".into(), Some(elem));
                                 };
-                                let id = self.block_id; self.block_id += 1;
+                                let id = self.block_id;
+                                self.block_id += 1;
                                 let (m, mt) = self.expr_expect(a, Some(CTy::Str));
                                 let m = coerce(&mt, &CTy::Str, m);
                                 let tmp = format!("_res{id}");
                                 let msg = format!("_m{id}");
                                 return (
-                                    format!("__extension__ ({{ {res} {tmp} = {b}; lx_str {msg} = {m}; if ({tmp}.tag == {err}) {{ fprintf(stderr, \"panic: %.*s\\n\", (int){msg}.len, {msg}.data); exit(1); }} {tmp}.u.Ok.f0; }})"),
+                                    format!(
+                                        "__extension__ ({{ {res} {tmp} = {b}; lx_str {msg} = {m}; if ({tmp}.tag == {err}) {{ fprintf(stderr, \"panic: %.*s\\n\", (int){msg}.len, {msg}.data); exit(1); }} {tmp}.u.Ok.f0; }})"
+                                    ),
                                     Some(elem),
                                 );
                             }
@@ -4270,10 +4704,7 @@ impl Codegen {
                         let (x, xt) = self.expr_expect(a, Some(elem.clone()));
                         let x = coerce(&xt, &elem, x);
                         let recv_arg = if by_ref { b.clone() } else { format!("&{b}") };
-                        return (
-                            format!("{vname}_push({recv_arg}, {x})"),
-                            Some(CTy::Unit),
-                        );
+                        return (format!("{vname}_push({recv_arg}, {x})"), Some(CTy::Unit));
                     }
                     "pop" => {
                         if !args.is_empty() {
@@ -4281,10 +4712,7 @@ impl Codegen {
                         }
                         let opt = self.instantiate_enum("Option", &[elem.clone()]);
                         let recv_arg = if by_ref { b.clone() } else { format!("&{b}") };
-                        return (
-                            format!("{vname}_pop({recv_arg})"),
-                            opt.map(CTy::Named),
-                        );
+                        return (format!("{vname}_pop({recv_arg})"), opt.map(CTy::Named));
                     }
                     _ => {}
                 }
@@ -4355,10 +4783,15 @@ impl Codegen {
             "panic" => {
                 let (x, _) = match args.first() {
                     Some(a) => self.expr(a),
-                    None => ("((lx_str){ \"panic\", INT64_C(5) })".to_string(), Some(CTy::Str)),
+                    None => (
+                        "((lx_str){ \"panic\", INT64_C(5) })".to_string(),
+                        Some(CTy::Str),
+                    ),
                 };
                 (
-                    format!("(fprintf(stderr, \"panic: %.*s\\n\", (int)({x}).len, ({x}).data), exit(1), (void)0)"),
+                    format!(
+                        "(fprintf(stderr, \"panic: %.*s\\n\", (int)({x}).len, ({x}).data), exit(1), (void)0)"
+                    ),
                     Some(CTy::Unit),
                 )
             }
@@ -4406,8 +4839,9 @@ impl Codegen {
                     if i > 0 {
                         out.push_str(", ");
                     }
-                    let (x, at) = self.expr(a);
                     let want = sig.params.get(i).cloned().unwrap_or(CTy::I32);
+                    // 期望类型先交给实参：闭包参数类型、整数字面量宽度都靠它推断
+                    let (x, at) = self.expr_expect(a, Some(want.clone()));
                     let x = self.closure_arg(a, x, &at, &want);
                     out.push_str(&x);
                 }
@@ -4428,7 +4862,11 @@ impl Codegen {
             CTy::F64 => format!("lx_str_from_f64({x})"),
             CTy::Char => format!("lx_str_from_char({x})"),
             CTy::Named(n) => {
-                if let Some(sig) = self.methods.get(&(n.clone(), "to_string".to_string())).cloned() {
+                if let Some(sig) = self
+                    .methods
+                    .get(&(n.clone(), "to_string".to_string()))
+                    .cloned()
+                {
                     let arg = if matches!(sig.self_kind, SelfKind::Value) {
                         x
                     } else if is_place_expr(a) {
@@ -4447,11 +4885,7 @@ impl Codegen {
                 }
             }
             other => {
-                self.err(
-                    "LX0251",
-                    format!("{} 不支持字符串插值", other.c()),
-                    a.span,
-                );
+                self.err("LX0251", format!("{} 不支持字符串插值", other.c()), a.span);
                 "((lx_str){ \"\", INT64_C(0) })".into()
             }
         }
@@ -4689,6 +5123,35 @@ mod tests {
     }
 
     #[test]
+    fn match_guard_falls_through_to_next_arm() {
+        let (c, d) = gen_c(
+            "enum Sign { Neg(i32), Zero, Pos(i32), }\n\
+             fn classify(s: Sign): i32 {\n\
+                 match s {\n\
+                     Sign::Neg(n) if n < 0 => 0 - n,\n\
+                     Sign::Neg(n) => n,\n\
+                     Sign::Pos(n) if n > 0 => n,\n\
+                     Sign::Pos(_) => 0,\n\
+                     Sign::Zero => 0,\n\
+                 }\n\
+             }\n\
+             fn main() {\n\
+                 println(classify(Sign::Pos(5)))\n\
+                 println(classify(Sign::Neg(-3)))\n\
+                 println(classify(Sign::Pos(-2)))\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            !c.contains("switch (m_scrut.tag)"),
+            "有守卫时应使用 if 链：{c}"
+        );
+        assert!(c.contains("if (m_scrut.tag == 0)"), "应按 tag 判断：{c}");
+        assert!(c.contains("if ((v_n < 0))"), "应生成守卫条件：{c}");
+        assert!(c.contains("goto m_end_"), "每个分支执行完应跳到末尾：{c}");
+    }
+
+    #[test]
     fn monomorphizes_generic_function() {
         let (c, d) = gen_c(
             "fn id<T>(v: T): T { v }\n\
@@ -4703,7 +5166,10 @@ mod tests {
         assert!(c.contains("static double lx_id__f64"));
         assert!(c.contains("static lx_str lx_id__s"));
         assert!(c.contains("lx_id__i32(v_3)") || c.contains("lx_id__i32(3)"));
-        assert!(c.matches("static int32_t lx_id__i32").count() >= 2, "应有前向声明+定义");
+        assert!(
+            c.matches("static int32_t lx_id__i32").count() >= 2,
+            "应有前向声明+定义"
+        );
     }
 
     #[test]
@@ -4737,7 +5203,10 @@ mod tests {
         assert!(c.contains("typedef struct Pair__f64"));
         assert!(c.contains("((Pair__i32){"));
         assert!(c.contains("static Pair__f64 lx_mk__f64"));
-        assert!(!c.contains("typedef struct Pair {"), "不应生成未特化的 Pair");
+        assert!(
+            !c.contains("typedef struct Pair {"),
+            "不应生成未特化的 Pair"
+        );
     }
 
     #[test]
@@ -4763,7 +5232,10 @@ mod tests {
         assert!(c.contains("Pair__i32__f64_map"));
         assert!(c.contains("static Pair__f64 Pair__i32__f64_map"));
         assert!(c.contains("Pair__i32__i32_map"), "闭包实参应推断出 U=i32");
-        assert!(c.contains("lx_fnwrap"), "普通函数需要 thunk 包成 lx_closure");
+        assert!(
+            c.contains("lx_fnwrap"),
+            "普通函数需要 thunk 包成 lx_closure"
+        );
         assert!(c.contains("lx_lambda"), "闭包字面量应生成 lambda");
     }
 
@@ -4777,7 +5249,10 @@ mod tests {
              fn main() { println(apply(square, 3)) }",
         );
         assert!(d.is_empty(), "实际：{d:?}");
-        assert!(c.contains("lx_fnwrap"), "普通函数实参要包成 lx_closure thunk");
+        assert!(
+            c.contains("lx_fnwrap"),
+            "普通函数实参要包成 lx_closure thunk"
+        );
         assert!(
             !c.contains("lx_apply(lx_square"),
             "函数指针不能直接当 lx_closure 实参：{c}"
@@ -4863,7 +5338,10 @@ mod tests {
         assert!(c.contains("typedef struct Maybe__i32"));
         assert!(c.contains("typedef struct Maybe__f64"));
         assert!(c.contains("((Maybe__i32){ .tag = 1"));
-        assert!(!c.contains("typedef struct Maybe {"), "不应生成未特化的 Maybe");
+        assert!(
+            !c.contains("typedef struct Maybe {"),
+            "不应生成未特化的 Maybe"
+        );
     }
 
     #[test]
@@ -4926,14 +5404,16 @@ mod tests {
         assert!(c.contains("_cell_x"), "实际：{c}");
         assert!(c.contains("int32_t *x;"), "闭包环境应保存指针：{c}");
         assert!(c.contains("e->x = _cell_x"), "实际：{c}");
-        assert!(c.contains("(*((lx_env_") && c.contains(")->x)"), "实际：{c}");
+        assert!(
+            c.contains("(*((lx_env_") && c.contains(")->x)"),
+            "实际：{c}"
+        );
     }
 
     #[test]
     fn for_range_binding_capture_is_lifted() {
-        let (c, d) = gen_c(
-            "fn main() {\n for i in 0..3 {\n let f = () => i\n println(f())\n }\n }",
-        );
+        let (c, d) =
+            gen_c("fn main() {\n for i in 0..3 {\n let f = () => i\n println(f())\n }\n }");
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(c.contains("_cell_i"), "循环变量应提升：{c}");
         assert!(c.contains("__idx"), "捕获后应使用临时循环变量：{c}");
@@ -4990,17 +5470,22 @@ mod tests {
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(c.contains("lx_str tags[2]"), "实际：{c}");
         assert!(c.contains(".tags = {"), "数组字段必须用花括号初始化：{c}");
-        assert!(!c.contains(".tags = (("), "不能把复合字面量赋给数组字段：{c}");
+        assert!(
+            !c.contains(".tags = (("),
+            "不能把复合字面量赋给数组字段：{c}"
+        );
     }
 
     #[test]
     fn array_len_and_is_empty_methods() {
-        let (c, d) = gen_c(
-            "fn main() {\n let a = [1, 2, 3]\n println(a.len())\n println(a.is_empty())\n }",
-        );
+        let (c, d) =
+            gen_c("fn main() {\n let a = [1, 2, 3]\n println(a.len())\n println(a.is_empty())\n }");
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(c.contains("INT64_C(3)"), "数组 .len() 应折叠为常量：{c}");
-        assert!(c.contains("(INT64_C(3) == INT64_C(0))"), "数组 .is_empty() 应折叠：{c}");
+        assert!(
+            c.contains("(INT64_C(3) == INT64_C(0))"),
+            "数组 .is_empty() 应折叠：{c}"
+        );
     }
 
     #[test]
@@ -5016,7 +5501,10 @@ mod tests {
         assert!(c.contains("lx_str_eq("), "实际：{c}");
         assert!(c.contains("lx_str_cmp("), "实际：{c}");
         assert!(c.contains("lx_str_len("), "实际：{c}");
-        assert!(c.contains("if (lx_str_eq("), "字符串条件必须有外层括号：{c}");
+        assert!(
+            c.contains("if (lx_str_eq("),
+            "字符串条件必须有外层括号：{c}"
+        );
     }
 
     #[test]
@@ -5035,7 +5523,10 @@ b"""
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(c.contains("lx_str_from_i64"), "整数插值应转字符串：{c}");
         assert!(c.contains("lx_str_at"), "字符串单下标应生成 lx_str_at：{c}");
-        assert!(c.contains("lx_str_slice("), "字符串切片应走运行时 helper：{c}");
+        assert!(
+            c.contains("lx_str_slice("),
+            "字符串切片应走运行时 helper：{c}"
+        );
         assert!(c.contains("%.*s"), "字符串输出应按 len 截断：{c}");
     }
 
@@ -5061,7 +5552,10 @@ b"""
         );
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(c.contains("_cell_v"), "整体绑定应提升：{c}");
-        assert!(c.contains("*_cell_v") && c.contains("= m_scrut"), "实际：{c}");
+        assert!(
+            c.contains("*_cell_v") && c.contains("= m_scrut"),
+            "实际：{c}"
+        );
         assert!(c.contains("e->v = _cell_v"), "实际：{c}");
     }
 
@@ -5097,9 +5591,7 @@ b"""
 
     #[test]
     fn if_condition_has_single_parens() {
-        let (c, d) = gen_c(
-            "fn main() {\n let i = 1\n if i == 1 { println(\"one\") }\n }",
-        );
+        let (c, d) = gen_c("fn main() {\n let i = 1\n if i == 1 { println(\"one\") }\n }");
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(!c.contains("if (("), "不应出现重复括号：{c}");
         assert!(c.contains("if (v_i == 1)"), "实际：{c}");
@@ -5107,7 +5599,8 @@ b"""
 
     #[test]
     fn unsupported_construct_reports_diagnostic() {
-        let (_, d) = gen_c("fn main() {\n for x in [1, 2] {\n print(x)\n }\n }");
+        // 开区间 `for i in 0..` 前端放行，代码生成尚未实现，应当报 LX0251
+        let (_, d) = gen_c("fn main() {\n for i in 0.. {\n print(i)\n }\n }");
         assert!(d.iter().any(|x| x.code == "LX0250" || x.code == "LX0251"));
     }
     #[test]
@@ -5199,7 +5692,10 @@ b"""
         );
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(c.contains("static lx_vec_i32 lx_make"), "实际：{c}");
-        assert!(!c.contains("return lx_vec_i32_push"), "循环体不应把 push 当返回值");
+        assert!(
+            !c.contains("return lx_vec_i32_push"),
+            "循环体不应把 push 当返回值"
+        );
         assert!(c.contains("return v_v;"), "块尾 Vec 应作为返回值");
     }
 
@@ -5254,7 +5750,10 @@ b"""
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(c.contains("typedef struct lx_slice_i32"), "实际：{c}");
         assert!(c.contains("lx_fill"), "实际：{c}");
-        assert!(!c.contains("(&lx_slice"), "`&mut [T]` 应保持胖指针，不应取地址：{c}");
+        assert!(
+            !c.contains("(&lx_slice"),
+            "`&mut [T]` 应保持胖指针，不应取地址：{c}"
+        );
     }
 
     #[test]
@@ -5273,8 +5772,14 @@ b"""
         );
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(c.contains("typedef struct Option__i32"), "实际：{c}");
-        assert!(c.contains("lx_vec_i32_pop") && c.contains(".u.Some.f0"), "实际：{c}");
-        assert!(c.contains("lx_slice_i32_fill") && c.contains("lx_slice_i32_swap"), "实际：{c}");
+        assert!(
+            c.contains("lx_vec_i32_pop") && c.contains(".u.Some.f0"),
+            "实际：{c}"
+        );
+        assert!(
+            c.contains("lx_slice_i32_fill") && c.contains("lx_slice_i32_swap"),
+            "实际：{c}"
+        );
     }
 
     #[test]
@@ -5360,8 +5865,14 @@ b"""
              }",
         );
         assert!(d.is_empty(), "实际：{d:?}");
-        assert!(c.contains("Result__i32__s") && c.contains("u.Ok.f0"), "实际：{c}");
-        assert!(c.contains("u.Err.f0") && c.contains("lx_closure"), "实际：{c}");
+        assert!(
+            c.contains("Result__i32__s") && c.contains("u.Ok.f0"),
+            "实际：{c}"
+        );
+        assert!(
+            c.contains("u.Err.f0") && c.contains("lx_closure"),
+            "实际：{c}"
+        );
     }
 
     #[test]
@@ -5378,8 +5889,14 @@ b"""
              }",
         );
         assert!(d.is_empty(), "实际：{d:?}");
-        assert!(c.contains("Option__i32") && c.contains("Option__s"), "实际：{c}");
-        assert!(c.contains("u.Some.f0 = _res") && c.contains("u.Err.f0"), "实际：{c}");
+        assert!(
+            c.contains("Option__i32") && c.contains("Option__s"),
+            "实际：{c}"
+        );
+        assert!(
+            c.contains("u.Some.f0 = _res") && c.contains("u.Err.f0"),
+            "实际：{c}"
+        );
     }
 
     #[test]
@@ -5417,5 +5934,69 @@ b"""
         assert!(c.contains("\"outer\""), "实际：{c}");
         assert!(c.contains("\"g-loop\""), "循环内 return 也应清理：{c}");
         assert!(c.contains("= 7;"), "循环内 return 的值应进临时变量：{c}");
+    }
+
+    #[test]
+    fn for_loop_over_array_uses_element_pointer() {
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 let a = [10, 20, 30]\n\
+                 for x in a {\n\
+                     println(x)\n\
+                 }\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("int32_t *__a"), "数组遍历应先取首元素指针：{c}");
+        assert!(c.contains("int64_t __i"), "数组遍历应按索引循环：{c}");
+        assert!(c.contains("< 3;"), "上界应是数组长度：{c}");
+    }
+
+    #[test]
+    fn cast_between_char_and_u32() {
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 let code: u32 = 'A' as u32\n\
+                 let back = code as char\n\
+                 println(back)\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("int32_t v_code = ((int32_t)'A')"),
+            "char 转 u32：{c}"
+        );
+        assert!(
+            c.contains("char v_back = ((char)v_code)"),
+            "u32 转 char：{c}"
+        );
+    }
+
+    #[test]
+    fn block_value_infers_tail_type() {
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 let x = {\n\
+                     let a = 1\n\
+                     let b = 2\n\
+                     a + b\n\
+                 }\n\
+                 println(x)\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("__extension__ ({"), "块值应生成语句表达式：{c}");
+    }
+
+    #[test]
+    fn closure_param_type_inferred_from_callee_signature() {
+        let (c, d) = gen_c(
+            "fn apply(f: fn(i32): i32, x: i32): i32 { f(x) }\n\
+             fn main() {\n\
+                 println(apply((x) => x + 1, 4))\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("lx_apply("), "应生成对 apply 的调用：{c}");
     }
 }

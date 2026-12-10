@@ -168,14 +168,14 @@ env.sh                非交互 shell 的工具链路径
 - **struct**：`typedef struct Name { … } Name`，字段可为标量、嵌套 struct、定长数组；结构体字面量生成 C99 指派初始化 `(Point){ .x = …, .y = … }`。泛型 struct 每个实参组合生成独立 typedef（`Pair__i32`、`Pair__TPair__i32`），实参从字段初值或期望类型推断。
 - **enum**：标签联合 `typedef struct Shape { int32_t tag; union { struct { … } Circle; … } u; }`；构造 `Shape::Circle(p, r)` → `((Shape){ .tag = 0, .u.Circle = { .f0 = p, .f1 = r } })`；纯 unit 的 enum 只保留 `tag`。
 - **match**：降级成 `switch (m_scrut.tag)`，元组变体字段绑定为 `T v_name = m_scrut.u.V.fN;`；作为值使用时借助 Clang/GCC 的语句表达式 `__extension__ ({ … })`，因此 `match` 是函数尾表达式时能直接返回。
-- **闭包**：统一表示 `typedef struct lx_closure { void *fn; void *env; }`。无捕获闭包 `.env = NULL`；有捕获闭包生成 `lx_env_N` 结构体并 `malloc` 到堆，捕获变量按值拷入，闭包体内读写作 `((lx_env_N*)_env)->name`；调用统一走 `((R (*)(void*, …))v_f.fn)(v_f.env, …)`。
+- **闭包**：参数类型可省略，按调用处形参 `fn(T): U` 的期望类型逐个推断；统一表示 `typedef struct lx_closure { void *fn; void *env; }`。无捕获闭包 `.env = NULL`；有捕获闭包生成 `lx_env_N` 结构体并 `malloc` 到堆，捕获变量按值拷入，闭包体内读写作 `((lx_env_N*)_env)->name`；调用统一走 `((R (*)(void*, …))v_f.fn)(v_f.env, …)`。
 - **方法**：`impl Type` 里的 `self`/`&self`/`&mut self` 方法生成 `static <ret> Type_m(<self>, …)`；`x.m(a)` 生成 `Type_m(&v_x, a)`，方法体内 `self.x` 生成 `v_self->x`。
 - **引用**：`&x` 生成 `&v_x`，`*r` 生成 `(*r)`，`a.x` 经引用自动用 `->`。
-- **数组**：字面量生成复合字面量 `((T[n]){…})`，`a[i]` 直接下标，`a.len()` 折叠成常量 `n`（因为数组定长）；结构体数组字段用花括号初始化。
+- **数组**：字面量生成复合字面量 `((T[n]){…})`，`a[i]` 直接下标，`a.len()` 折叠成常量 `n`（因为数组定长）；结构体数组字段用花括号初始化；`for x in a` 先取首元素指针 `T *__a = (a)` 再按 `n` 索引（长度编译期已知，不会每轮重算数组表达式）。
 - **字符串**：`str` 生成 `lx_str { const char *data; int64_t len; }`，字面量带字节长度；`s.len()` / `s.is_empty()`、`s1 + s2` 拼接、`==`/`!=` 与 `< <= > >=` 按字节字典序比较；拼接用 `lx_str_concat` 分配新缓冲（尚未接 GC）。反引号模板 `` `hello ${name}` `` 在 parser 展开为 `str + to_string(expr)`；`d` 模板在 parser 阶段做编译期 dedent，纯字面量折叠为常量 C 字符串；`s[lo..hi]` 走 `lx_str_slice`，下标按字节并做越界检查。
 - **切片**：`{ void *data, int64_t len }` 胖指针 `lx_slice_T`；`&a[lo..hi]` / `&v[..]` / `&a[..=n]` 生成 `lx_slice_T_range` 并做区间检查；`s[i]` 带越界检查、可作左值读写；`&mut [T]` 形参/返回共用同一表示；`s.len()`/`s.is_empty()`；`&mut [T]` 另有 `fill`/`swap`；`for x in s`。`&slice`/`&mut slice` 是恒等操作，不再取地址。
 - **Option / Result / pop**：预置 `enum Option<T> { Some(T), None }` 按泛型 enum 单态化成 `Option__i32` 等；`v.pop()` 生成 `lx_vec_T_pop`，空时 `None`，否则取尾部元素装进 `Some`，可直接 `match`。`unwrap_or`/`unwrap_or_else`/`expect`/`is_some`/`is_none` 与 `?` 已落地；裸 `unwrap` 报 LX0250。`Result<T,E>` 的 `Ok`/`Err`、`match`、`Result` 的 `?` 以及 `is_ok`/`is_err`/`unwrap_or`/`unwrap_or_else`/`expect` 安全方法族与双向转换（`ok`/`err`、`ok_or`/`ok_or_else`）已落地；裸 `unwrap`/`unwrap_err` 报 LX0250。`defer` 按词法作用域收集调用，在正常退出、`return`、`break`、`continue` 时逆序清理。
-- **语句**：`let`（简单名字绑定）、赋值与复合赋值、`return`、`defer`（词法作用域逆序清理）、`while`、`loop`、`for i in a..b`、`if`/`else if`/`else`、`break`/`continue`。
+- **语句**：`let`（简单名字绑定）、赋值与复合赋值、`return`、`defer`（词法作用域逆序清理）、`while`、`loop`、`for i in a..b`、`for x in 数组/Vec/切片`、`if`/`else if`/`else`、`break`/`continue`；块表达式 `let x = { …; expr }` 的类型由尾表达式推断，生成 `__extension__ ({ … })`。
 - **内建**：`print`（不换行）、`println`（末尾换行），格式符 `%d`/`%lld`/`%g`/`%c`，`str` 用 `%.*s` 按长度输出，`bool` 打 `true`/`false`；另有 `panic`、`assert`、`to_string`。
 - **布局约定**：lx 局部变量在 C 里叫 `v_<名字>`，函数叫 `lx_<名字>`；`fn main` 被包装进真正的 `int main(void)`。
 - 超出范围的构造报 `LX0250`/`LX0251` 并拒绝生成，而不是产出错误的 C 代码。
