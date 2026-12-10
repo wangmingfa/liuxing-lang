@@ -1,6 +1,6 @@
 # Liuxing 核心语言规范：语法与类型系统
 
-**版本：** v0.40（v0.40 新增 §6.15 惰性迭代器链 `Iter<T>`：`Vec<T>::iter()` + 适配器 + 消费端，语法与类型系统口径见该节；v0.39 把 `u32` 从 `int32_t` 改为 `uint32_t`，是无符号语义的修正；v0.38 补齐四处代码生成覆盖：`for x in 数组`、`char ↔ u32` 互转、块值类型推断、闭包参数按形参推断，均无语义变化；v0.37 仅统一预置容器类型名大小写：`Vec<T>`、`Vec::new()`，无语义变化；v0.36 口径为 v0 已冻结，M3 借用/span/trait 约束/代码生成（含捕获闭包、泛型函数/struct/enum/方法单态化、方法自带泛型、块状 match 分支、if 作为值、关联函数、Vec<T>、切片、`Option`/`Result` 与 `?`、`Option`/`Result` 双向转换、`Result` 安全方法、`defer`、print/println；M4.1 闭包捕获变量堆提升，M4.2 `for`/`match` 绑定捕获提升，M4.3 闭包返回闭包类型推断，M4.4 字符串运行时，M4.5 模板插值/字符串切片，M4.6 `d` 模板编译期 dedent；v0.35 不再支持自由函数 `len(x)`，统一 `.len()`，数组也支持）已落地）
+**版本：** v0.41（v0.41 把 §6.15 的入口从 `Vec<T>` 扩到切片与 `Map`/`Set`（`keys()`/`values()`/`pairs()`、`Set::iter()`），急切组合子改由 `{data,len}` 句柄共用，`zip` 参数接受 `Vec` 或切片；v0.40 新增 §6.15 惰性迭代器链 `Iter<T>`：`Vec<T>::iter()` + 适配器 + 消费端，语法与类型系统口径见该节；v0.39 把 `u32` 从 `int32_t` 改为 `uint32_t`，是无符号语义的修正；v0.38 补齐四处代码生成覆盖：`for x in 数组`、`char ↔ u32` 互转、块值类型推断、闭包参数按形参推断，均无语义变化；v0.37 仅统一预置容器类型名大小写：`Vec<T>`、`Vec::new()`，无语义变化；v0.36 口径为 v0 已冻结，M3 借用/span/trait 约束/代码生成（含捕获闭包、泛型函数/struct/enum/方法单态化、方法自带泛型、块状 match 分支、if 作为值、关联函数、Vec<T>、切片、`Option`/`Result` 与 `?`、`Option`/`Result` 双向转换、`Result` 安全方法、`defer`、print/println；M4.1 闭包捕获变量堆提升，M4.2 `for`/`match` 绑定捕获提升，M4.3 闭包返回闭包类型推断，M4.4 字符串运行时，M4.5 模板插值/字符串切片，M4.6 `d` 模板编译期 dedent；v0.35 不再支持自由函数 `len(x)`，统一 `.len()`，数组也支持）已落地）
 **项目：** Liuxing Programming Language（流星）  
 **命令名：** `lx`  
 **源文件扩展名：** `.lx`  
@@ -47,6 +47,7 @@
 | v0.37 | 语言层预置容器类型名统一为 `PascalCase`：`vec<T>` → `Vec<T>`、`vec::new()` → `Vec::new()`、`vec::pop` → `Vec::pop`；C 侧生成符号与运行时仍为 `lx_vec_*`，不随语言层改名 |
 | v0.38 | 新增 §6.14：`for x in 数组`、`char ↔ u32` 的 `as`、块值类型由尾表达式推断、闭包参数按形参 `fn(T): U` 推断，四项纳入代码生成 |
 | v0.39 | `u32` 由 `int32_t` 改为真正的 `uint32_t`（无符号打印 `%u`、无符号回绕），无后缀整数字面量跟随期望宽度 |
+| v0.41 | B9.2c：§6.15 的入口扩到切片（`&[T]`/`&mut [T]`）与 `Map`/`Set`（`keys()`/`values()`/`pairs()`、`Set::iter()`）；急切组合子由 `Vec` 一处实现改为按 `{data,len}` 句柄共用；`zip` 参数接受 `Vec` 或切片 |
 | v0.40 | 新增 §6.15：`Vec<T>::iter()` 返回惰性 `Iter<T>`；`map`/`filter`/`take`/`skip`/`enumerate`/`zip` 只登记状态，`next`/`collect`/`fold`/`count`/`for_each`/`any`/`all` 与 `for` 才是消费端 |
 
 ---
@@ -612,18 +613,20 @@ typedef struct lx_str { const char *data; int64_t len; } lx_str;
 3. 块表达式作为值：`let x = { …; expr }` 在没有标注类型时，块值类型取尾表达式的类型；生成 `__extension__ ({ … })`，与 `match` 作值的表示一致。
 4. 闭包字面量作实参：实参按被调形参的 `fn(T): U` 类型传入期望类型；闭包参数未标注时逐个取期望类型的 `params[i]`，因此 `apply((x) => x + 1, 4)` 合法，不再要求写成 `(x: i32)`。
 
-## 6.15 惰性迭代器链 `Iter<T>`（B9.2）
+## 6.15 惰性迭代器链 `Iter<T>`（B9.2 / B9.2c）
 
-`Vec<T>::iter()` 返回 `Iter<T>`，是与 `Vec<T>` 不同的类型：句柄里只保存迭代状态指针与 `next` 函数指针，不复制元素、不直接消费源向量。
+入口方法返回 `Iter<T>`，是与源容器不同的类型：句柄里只保存迭代状态指针与 `next` 函数指针，不复制元素、不直接消费源容器。除 `Vec<T>::iter()` 外，切片（`&[T]`/`&mut [T]`）的 `iter()`、`Map<K,V>` 的 `keys()`/`values()`/`pairs()`、`Set<T>` 的 `iter()`（`keys()` 为别名）都产出同一套句柄，因此下表所有适配器与消费端对它们一律可用。
 
 | 类别 | 写法 | 结果类型 |
 |---|---|---|
-| 入口 | `v.iter()` | `Iter<T>` |
+| 入口 | `v.iter()` / 切片 `s.iter()` | `Iter<T>` |
+| 入口 | `m.keys()` / `m.values()` / `m.pairs()` | `Iter<K>` / `Iter<V>` / `Iter<(K, V)>` |
+| 入口 | `s.iter()`（`Set<T>`） | `Iter<T>` |
 | 适配器 | `.map(f)`（`f: fn(T): U`） | `Iter<U>`，`U` 由闭包体反推 |
 | 适配器 | `.filter(f)`（`f: fn(T): bool`） | `Iter<T>` |
 | 适配器 | `.take(n)` / `.skip(n)`（`n` 为整数） | `Iter<T>`，`n` 夹紧到实际长度 |
 | 适配器 | `.enumerate()` | `Iter<(usize, T)>` |
-| 适配器 | `.zip(w)`（`w: Iter<U>`） | `Iter<(T, U)>`，长度取较短一侧 |
+| 适配器 | `.zip(w)`（`w: Iter<U>`） | `Iter<(T, U)>`，长度取较短一侧；急切 `v.zip(w)` 的 `w` 可以是 `Vec<U>` 或切片 |
 | 消费 | `.next()` | `Option<T>`，取一个元素并推进游标 |
 | 消费 | `.collect()` | `Vec<T>` |
 | 消费 | `.fold(init, f)` / `.count()` | 累加值 `A` / `usize` |
@@ -636,7 +639,10 @@ typedef struct lx_str { const char *data; int64_t len; } lx_str;
 2. `Iter<T>` 按共享引用读源向量，语义等同于一次共享借用：迭代器存活期间写源向量（`push`/`clear`/下标赋值）报 `LX0217`；同一语句里就地消费完不受影响。
 3. 复制句柄（`let b = a`）得到同一个游标，两者共享进度；重新遍历要再次调用 `iter()`。同一个迭代器被消费两次是接着上次的位置继续。
 4. 迭代器状态分配在堆上并交给 C11 的 GC 管理；链上闭包捕获的环境在句柄存活期间保持可达。
-5. v0 只提供 `Vec<T>` 上的入口，不支持 `Map`/`Set` 迭代，也不支持惰性迭代器的 `reduce`（用急切 `v.reduce(f)` 或 `fold`）。
+5. `Map`/`Set` 的迭代顺序由哈希桶位置决定，不保证插入序；`next` 会跳过空槽与 `remove` 留下的墓碑，因此已删除的键值不会被吐出。
+6. `Map` 上没有 `iter()`：同名方法在 `Map`（键）与 `Set`（元素）上含义不同，无法只靠接收者区分，故 `iter` 只给 `Set`，`Map` 上写 `m.iter()` 报 `LX0220` 并提示改用 `keys()`/`values()`/`pairs()`。
+7. 切片与 `Map`/`Set` 上的急切组合子（`map`/`filter`/`take`/`skip`/`enumerate`/`zip`）结果一律落回新的 `Vec`——切片与哈希表没有可复用的线性存储。
+8. v0 不支持惰性迭代器的 `reduce`（用急切 `v.reduce(f)` 或 `fold`），也不支持字符串上的迭代器组合子（`split`/`chars`/`lines`）。
 
 # 7. 语句
 
