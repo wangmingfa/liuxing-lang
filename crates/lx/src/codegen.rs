@@ -2748,6 +2748,28 @@ static void __N___clear(__N__ *m) {
         }
     }
 
+    /// 给一次绑定分配 C 变量名并登记类型。
+    ///
+    /// 同一作用域里重复绑定（shadow）**不能**复用 `v_{name}`：哪怕类型完全相同，
+    /// C 里同一个块内出现两次 `int32_t v_a` 也是 redefinition。这里给重复绑定换一个
+    /// 带序号的名字，并记进 `var_expr`——读侧本来就是先查 `var_expr` 再退回 `v_{name}`，
+    /// 于是后续读写自动落到新槽位；旧的那个 C 变量仍在原地，只是被遮住了。
+    fn declare_slot(&mut self, name: &str, ty: &CTy) -> String {
+        let dup = self.env.contains_key(name);
+        self.env.insert(name.to_string(), ty.clone());
+        // 新绑定一律清掉上一个槽位的间接映射（捕获堆单元/改名），否则会串到新变量上
+        self.var_expr.remove(name);
+        self.var_cell.remove(name);
+        if dup {
+            self.block_id += 1;
+            let slot = format!("v_{name}_r{}", self.block_id);
+            self.var_expr.insert(name.to_string(), slot.clone());
+            slot
+        } else {
+            format!("v_{name}")
+        }
+    }
+
     fn bind_param(&mut self, s: &mut String, t: &CTy, name: &str, arg: &str) {
         match t {
             CTy::Closure { .. } => {
@@ -2875,6 +2897,12 @@ static void __N___clear(__N__ *m) {
     }
 
     fn gen_block(&mut self, b: &Block) -> String {
+        // C 侧块本身有 `{ }` 作用域，但 self.env / var_expr / var_cell 是跨语句的表，
+        // 必须一起存回。否则块内的同名绑定会在块结束后继续污染外层：
+        // 名字解析到已出作用域的槽位，或者按块内的类型去打印块外的变量。
+        let saved_env = self.env.clone();
+        let saved_var_expr = self.var_expr.clone();
+        let saved_var_cell = self.var_cell.clone();
         self.defers.push(Vec::new());
         let mut s = String::new();
         self.gc_scope(&mut s);
@@ -2891,6 +2919,9 @@ static void __N___clear(__N__ *m) {
             s.push_str(&self.gen_stmt(st));
         }
         self.finish_defer_scope(&mut s);
+        self.env = saved_env;
+        self.var_expr = saved_var_expr;
+        self.var_cell = saved_var_cell;
         s
     }
 
@@ -2903,6 +2934,8 @@ static void __N___clear(__N__ *m) {
         span: Span,
     ) -> (String, Option<CTy>) {
         let saved_env = self.env.clone();
+        let saved_var_expr = self.var_expr.clone();
+        let saved_var_cell = self.var_cell.clone();
         self.defers.push(Vec::new());
         let var = format!("m_blk{}", self.block_id);
         self.block_id += 1;
@@ -2945,6 +2978,8 @@ static void __N___clear(__N__ *m) {
         }
         code.push_str("})");
         self.env = saved_env;
+        self.var_expr = saved_var_expr;
+        self.var_cell = saved_var_cell;
         let _ = span;
         (code, val_ty)
     }
@@ -2982,7 +3017,7 @@ static void __N___clear(__N__ *m) {
                     self.err("LX0251", "代码生成暂不支持复杂 let 模式", st.span);
                     return s;
                 };
-                self.env.insert(name.clone(), t.clone());
+                let slot = self.declare_slot(name, &t);
                 if self.captured_now.contains(name) {
                     self.cell_id += 1;
                     let cell = format!("_cell_{}_{}", name, self.cell_id);
@@ -3010,24 +3045,21 @@ static void __N___clear(__N__ *m) {
                 }
                 match &t {
                     CTy::Closure { .. } => {
-                        let _ = writeln!(s, "{}lx_closure v_{} = {};", self.indent(), name, e);
+                        let _ = writeln!(s, "{}lx_closure {slot} = {e};", self.indent());
                     }
                     CTy::Array(elem, Some(n)) => {
                         let _ = writeln!(
                             s,
-                            "{}{} v_{}[{}] = {};",
+                            "{}{} {slot}[{n}] = {e};",
                             self.indent(),
-                            elem.c(),
-                            name,
-                            n,
-                            e
+                            elem.c()
                         );
                     }
                     _ => {
-                        let _ = writeln!(s, "{}{} v_{} = {};", self.indent(), t.c(), name, e);
+                        let _ = writeln!(s, "{}{} {slot} = {e};", self.indent(), t.c());
                     }
                 }
-                self.gc_root(&mut s, &t, &format!("v_{name}"));
+                self.gc_root(&mut s, &t, &slot);
             }
             StmtKind::Assign { place, op, value } => {
                 let (l, _) = self.expr(place);
@@ -4837,9 +4869,9 @@ static void __N___clear(__N__ *m) {
             Pat::Wild => (Vec::new(), String::new()),
             Pat::Binding(name) => {
                 let mut b = String::new();
-                self.env.insert(name.clone(), ty.clone());
+                let slot = self.declare_slot(name, ty);
                 if !self.bind_captured(&mut b, indent, name, ty, value) {
-                    let _ = writeln!(b, "{indent}{} v_{} = {};", ty.c(), name, value);
+                    let _ = writeln!(b, "{indent}{} {slot} = {value};", ty.c());
                 }
                 (Vec::new(), b)
             }
@@ -7782,6 +7814,50 @@ mod tests {
         assert!(c.contains("printf(\"%d\""), "print 不应带换行");
         assert!(c.contains("printf(\"%d\\n\""), "println 应带换行");
         assert!(c.contains("int main(void)"));
+    }
+
+    #[test]
+    fn shadow_rebind_in_same_scope_gets_new_slot() {
+        // 同一作用域重复绑定是语言允许的，但 C 不能有两个同名声明——
+        // 哪怕类型相同（`int32_t v_a` 写两遍）也是 redefinition。
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                let a = 1\n\
+                let b = a\n\
+                let a = true\n\
+                let m: i32 = 4\n\
+                let m = m * 2\n\
+                println(b)\n\
+                println(a)\n\
+                println(m)\n\
+            }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert_eq!(c.matches("int32_t v_a = 1;").count(), 1);
+        assert!(!c.contains("bool v_a = "), "shadow 复用了同名 C 变量：{c}");
+        assert!(c.contains("bool v_a_r"), "重复绑定应换名：{c}");
+        // 读侧必须跟着换名，而 shadow 之前那次读取仍指旧槽
+        assert!(c.contains("printf(\"%s\\n\", (v_a_r"), "读不到新槽位：{c}");
+        assert!(c.contains("(v_m * 2)"), "初始化仍应读上一个绑定：{c}");
+        assert!(c.contains("printf(\"%d\\n\", v_m_r"), "自引用 shadow 后要读新槽：{c}");
+    }
+
+    #[test]
+    fn nested_block_bindings_do_not_leak_out() {
+        // 块结束后必须把类型表恢复回去：否则块外的同名变量会按块内的类型打印，
+        // 值直接错（曾把整数 1 打成 "true"）。
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                let x = 1\n\
+                { let x = true }\n\
+                println(x)\n\
+            }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("printf(\"%d\\n\", v_x)"),
+            "块内绑定污染了外层类型：{c}"
+        );
     }
 
     #[test]
