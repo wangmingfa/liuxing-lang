@@ -22,6 +22,8 @@ jobs:
   test:
     name: 测试 (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    # 正常 1~2 分钟；设 15 分钟上限，防止 GC 压测在单个 runner 上挂死拖满默认 360 分钟
+    timeout-minutes: 15
     defaults:
       run:
         shell: bash
@@ -41,13 +43,13 @@ jobs:
     env:
       CC: ${{ matrix.cc }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: 安装 Rust stable
         uses: dtolnay/rust-toolchain@stable
 
       - name: 缓存 cargo 产物
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             ~/.cargo/registry
@@ -77,10 +79,11 @@ jobs:
   grammar:
     name: Tree-sitter 语料
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: '20'
 
@@ -95,8 +98,9 @@ jobs:
   quality:
     name: 代码质量（仅报告）
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: 安装 Rust stable（含 rustfmt / clippy）
         uses: dtolnay/rust-toolchain@stable
