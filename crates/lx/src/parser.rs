@@ -888,7 +888,13 @@ impl Parser<'_, '_> {
             }
             Tok::Break => {
                 self.bump();
-                Ok(StmtKind::Break)
+                let e = if matches!(self.tok(), Tok::Newline | Tok::Semi | Tok::RBrace | Tok::Eof)
+                {
+                    None
+                } else {
+                    Some(self.expr()?)
+                };
+                Ok(StmtKind::Break(e))
             }
             Tok::Continue => {
                 self.bump();
@@ -1572,6 +1578,7 @@ impl Parser<'_, '_> {
             }
             Tok::If => self.if_expr(),
             Tok::Match => self.match_expr(),
+            Tok::Loop => self.loop_expr(),
             Tok::LBrace => {
                 let sp = self.span();
                 let block = self.block()?;
@@ -1646,6 +1653,14 @@ impl Parser<'_, '_> {
         }
         self.expect(Tok::RBracket, "`]`")?;
         Ok(self.node(ExprKind::Array(items), start))
+    }
+
+    fn loop_expr(&mut self) -> PResult<Expr> {
+        let start = self.span();
+        self.expect(Tok::Loop, "`loop`")?;
+        self.separators();
+        let body = self.block()?;
+        Ok(self.node(ExprKind::Loop(body), start))
     }
 
     fn if_expr(&mut self) -> PResult<Expr> {

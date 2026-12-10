@@ -175,6 +175,9 @@ pub struct Codegen {
     defers: Vec<Vec<String>>,
     /// 进入循环体时的 defer 栈深度；break/continue 只清理循环体内的作用域
     loop_defers: Vec<usize>,
+    /// 循环栈：`Some((结果变量名, 类型))` 表示 `loop` 表达式，带值 `break` 写入该
+    /// 结果变量；`None` 表示 while / for / 语句式 loop 等无值循环
+    break_lvals: Vec<Option<(String, CTy)>>,
     depth: usize,
 }
 
@@ -252,6 +255,7 @@ pub fn generate(prog: &Program) -> (String, Vec<Diag>) {
         fn_ret: CTy::Unit,
         defers: Vec::new(),
         loop_defers: Vec::new(),
+        break_lvals: Vec::new(),
         depth: 1,
     };
     // 内建 Option/Result 必须在收集签名前可见，Vec::pop 与 `?` 的返回类型依赖它们
@@ -1297,6 +1301,7 @@ impl Codegen {
         let saved_depth = self.depth;
         let saved_defers = std::mem::take(&mut self.defers);
         let saved_loops = std::mem::take(&mut self.loop_defers);
+        let saved_breaks = std::mem::take(&mut self.break_lvals);
         let saved_captured = std::mem::take(&mut self.captured_now);
         let saved_var_expr = std::mem::take(&mut self.var_expr);
         let saved_var_cell = std::mem::take(&mut self.var_cell);
@@ -1335,6 +1340,7 @@ impl Codegen {
         self.depth = saved_depth;
         self.defers = saved_defers;
         self.loop_defers = saved_loops;
+        self.break_lvals = saved_breaks;
         self.captured_now = saved_captured;
         self.var_expr = saved_var_expr;
         self.var_cell = saved_var_cell;
@@ -1346,6 +1352,7 @@ impl Codegen {
         let saved_fn_ret = self.fn_ret.clone();
         let saved_defers = std::mem::take(&mut self.defers);
         let saved_loops = std::mem::take(&mut self.loop_defers);
+        let saved_breaks = std::mem::take(&mut self.break_lvals);
         let saved_captured = std::mem::take(&mut self.captured_now);
         let saved_var_expr = std::mem::take(&mut self.var_expr);
         let saved_var_cell = std::mem::take(&mut self.var_cell);
@@ -1394,6 +1401,7 @@ impl Codegen {
         s.push_str("}\n\n");
         self.defers = saved_defers;
         self.loop_defers = saved_loops;
+        self.break_lvals = saved_breaks;
         self.captured_now = saved_captured;
         self.var_expr = saved_var_expr;
         self.var_cell = saved_var_cell;
@@ -2090,7 +2098,10 @@ impl Codegen {
     fn gen_loop_body(&mut self, b: &Block) -> String {
         let saved = std::mem::replace(&mut self.ret, CTy::Unit);
         self.loop_defers.push(self.defers.len());
+        // 语句式 while/for/loop 不接带值 break
+        self.break_lvals.push(None);
         let s = self.gen_block(b);
+        self.break_lvals.pop();
         self.loop_defers.pop();
         self.ret = saved;
         s
@@ -2526,7 +2537,18 @@ impl Codegen {
                 self.var_expr = saved_var_expr;
                 self.var_cell = saved_var_cell;
             }
-            StmtKind::Break => {
+            StmtKind::Break(val) => {
+                // 带值 break：先写入 `loop` 表达式的结果变量，再跑循环体内 defer，最后跳出
+                if let Some(v) = val {
+                    if let Some(Some((name, ty))) = self.break_lvals.last().cloned() {
+                        let (ve, _) = self.expr_expect(v, Some(ty.clone()));
+                        let ve = Self::unparen(&ve).to_string();
+                        let _ = writeln!(s, "{}{name} = {ve};", self.indent());
+                    } else {
+                        // 非 `loop` 表达式里的带值 break（语义层已报错），仅求值副作用
+                        let _ = self.expr(v);
+                    }
+                }
                 let base = self.loop_defers.last().copied().unwrap_or(0);
                 self.append_defers(base, &mut s);
                 let _ = writeln!(s, "{}break;", self.indent());
@@ -2693,6 +2715,7 @@ impl Codegen {
         let saved_depth = self.depth;
         let saved_defers = std::mem::take(&mut self.defers);
         let saved_loops = std::mem::take(&mut self.loop_defers);
+        let saved_breaks = std::mem::take(&mut self.break_lvals);
         let saved_captured = std::mem::replace(&mut self.captured_now, captured_closure);
         let saved_var_expr = self.var_expr.clone();
         let saved_var_cell = self.var_cell.clone();
@@ -2752,6 +2775,7 @@ impl Codegen {
         self.depth = saved_depth;
         self.defers = saved_defers;
         self.loop_defers = saved_loops;
+        self.break_lvals = saved_breaks;
         self.captured_now = saved_captured;
         self.var_expr = saved_var_expr;
         self.var_cell = saved_var_cell;
@@ -3372,6 +3396,108 @@ impl Codegen {
     }
 
     /// `if` 作为值：GNU 语句表达式里先声明临时变量，两个分支各自赋值
+    /// `loop { … break v … }` 作表达式的代码生成：GNU 语句表达式，结果变量由
+    /// 带值 `break` 写入，`break` 后先跑循环体内 `defer` 再跳出。
+    /// 结果类型来自期望类型，或扫描首个 `break 值`；都拿不到则要求标注。
+    fn gen_loop_value(
+        &mut self,
+        b: &Block,
+        expected: Option<CTy>,
+        span: Span,
+    ) -> (String, Option<CTy>) {
+        let (seen_val, peeked) = self.scan_loop_break_ty(b);
+        let want = match expected {
+            Some(t) if t != CTy::Unit => Some(t),
+            _ => peeked,
+        };
+        let Some(want) = want else {
+            if seen_val {
+                self.err(
+                    "LX0251",
+                    "无法推断 `loop` 表达式的结果类型，请给接收变量标注类型",
+                    span,
+                );
+            }
+            // 无结果（无限 / 丢弃）：按无值 while(1) 生成
+            let saved_ret = std::mem::replace(&mut self.ret, CTy::Unit);
+            self.loop_defers.push(self.defers.len());
+            self.break_lvals.push(None);
+            let mut code = String::from("__extension__ ({\n    while (1) {\n");
+            self.depth += 1;
+            code.push_str(&self.gen_block(b));
+            self.depth -= 1;
+            code.push_str("    }\n    (void)0;\n})");
+            self.break_lvals.pop();
+            self.loop_defers.pop();
+            self.ret = saved_ret;
+            return (code, Some(CTy::Unit));
+        };
+        let var = format!("m_loop{}", self.block_id);
+        self.block_id += 1;
+        let mut code = String::from("__extension__ ({\n");
+        let _ = writeln!(code, "    {} {};", want.c(), var);
+        let saved_ret = std::mem::replace(&mut self.ret, CTy::Unit);
+        self.loop_defers.push(self.defers.len());
+        self.break_lvals
+            .push(Some((var.clone(), want.clone())));
+        self.depth += 1;
+        let _ = writeln!(code, "    while (1) {{");
+        code.push_str(&self.gen_block(b));
+        let _ = writeln!(code, "    }}");
+        self.depth -= 1;
+        self.break_lvals.pop();
+        self.loop_defers.pop();
+        self.ret = saved_ret;
+        let _ = writeln!(code, "    {var};");
+        code.push_str("})");
+        (code, Some(want))
+    }
+
+    /// 扫描 `loop` 体内直接（含 `if` 分支）出现的带值 `break`：
+    /// 返回是否见过带值 break，以及首个能静态推断出的类型。不进入嵌套循环。
+    fn scan_loop_break_ty(&mut self, b: &Block) -> (bool, Option<CTy>) {
+        let mut seen = false;
+        let mut ty = None;
+        for st in &b.stmts {
+            match &st.kind {
+                StmtKind::Break(Some(e)) => {
+                    seen = true;
+                    if ty.is_none() {
+                        if let Some(t) = self.peek_ty(e) {
+                            if t != CTy::Unit {
+                                ty = Some(t);
+                            }
+                        }
+                    }
+                }
+                StmtKind::Expr { expr, .. } => {
+                    if let ExprKind::If {
+                        then_block, else_, ..
+                    } = &expr.kind
+                    {
+                        let (s1, t1) = self.scan_loop_break_ty(then_block);
+                        seen |= s1;
+                        if ty.is_none() {
+                            ty = t1;
+                        }
+                        if let Some(el) = else_ {
+                            if let ExprKind::Block(nb) = &el.kind {
+                                let (s2, t2) = self.scan_loop_break_ty(nb);
+                                seen |= s2;
+                                if ty.is_none() {
+                                    ty = t2;
+                                }
+                            }
+                        }
+                    }
+                }
+                // 不进入嵌套 while / for / loop，交给它们各自的 break
+                _ => {}
+            }
+        }
+        (seen, ty)
+    }
+
     fn gen_if_value(
         &mut self,
         cond: &Expr,
@@ -4835,6 +4961,7 @@ impl Codegen {
             ExprKind::Closure { params, ret, body } => {
                 self.closure(params, ret, body, e.span, expected.cloned())
             }
+            ExprKind::Loop(b) => self.gen_loop_value(b, expected.cloned(), e.span),
             ExprKind::If {
                 cond,
                 then_block,
@@ -6823,6 +6950,48 @@ b"""
             d2.iter().any(|x| x.code == "LX0241" || x.code == "LX0251"),
             "标量数组模式应报错：{d2:?}"
         );
+    }
+
+    #[test]
+    fn loop_value_emits_statement_expr_with_result_var() {
+        // `let x = loop { … break n*2 }`：语句表达式 + 结果变量，break 处赋值再跳出
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 let mut n = 0\n\
+                 let x = loop {\n\
+                     n += 1\n\
+                     if n == 3 { break n * 2 }\n\
+                 }\n\
+                 println(x)\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("int32_t m_loop"), "应有 int32 结果变量：{c}");
+        assert!(c.contains("while (1) {"), "值 loop 编译成 while(1)：{c}");
+        assert!(c.contains("m_loop0 = v_n * 2;"), "带值 break 写入结果变量：{c}");
+        // 结果变量在语句表达式末尾被取出
+        assert!(c.contains("m_loop0;"), "末尾取出结果：{c}");
+    }
+
+    #[test]
+    fn loop_value_runs_defer_before_break() {
+        // break 值先写入结果变量，再执行循环体内的 defer，最后跳出
+        let (c, d) = gen_c(
+            "fn bump() { print(1) }\n\
+             fn main() {\n\
+                 let v = loop {\n\
+                     defer bump()\n\
+                     break 7\n\
+                 }\n\
+                 println(v)\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        // 结果变量编号会随程序变化，按内容片段判序
+        let assign = c.find("= 7;").unwrap();
+        let defer = c.find("lx_bump();").unwrap();
+        let brk = c.find("break;").unwrap();
+        assert!(assign < defer && defer < brk, "顺序应为 赋值<defer<break：{c}");
     }
 
     #[test]

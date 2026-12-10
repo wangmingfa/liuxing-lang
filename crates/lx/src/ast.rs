@@ -184,7 +184,8 @@ pub enum StmtKind {
         value: Expr,
     },
     Return(Option<Expr>),
-    Break,
+    /// `break` / `break 值`：带值时用于把 `loop` 当表达式取值
+    Break(Option<Expr>),
     Continue,
     While {
         cond: Expr,
@@ -304,6 +305,8 @@ pub enum ExprKind {
     Array(Vec<Expr>),
     ArrayRepeat { elem: Box<Expr>, count: Box<Expr> },
     Block(Block),
+    /// `loop { … break v … }` 作为产生 `v` 的表达式（`StmtKind::Loop` 是无值语句形式）
+    Loop(Block),
     If { cond: Box<Expr>, then_block: Block, else_: Option<Box<Expr>> },
     Match { scrutinee: Box<Expr>, arms: Vec<MatchArm> },
     Closure { params: Vec<Param>, ret: Option<Type>, body: ClosureBody },
@@ -644,7 +647,14 @@ fn dump_stmt(d: &mut Dumper, depth: usize, s: &Stmt) {
                 dump_expr(d, depth + 1, e);
             }
         }
-        StmtKind::Break => d.line(depth, "Break"),
+        StmtKind::Break(val) => {
+            if let Some(v) = val {
+                d.line(depth, "Break");
+                dump_expr(d, depth + 1, v);
+            } else {
+                d.line(depth, "Break");
+            }
+        }
         StmtKind::Continue => d.line(depth, "Continue"),
         StmtKind::While { cond, body } => {
             d.line(depth, "While");
@@ -748,6 +758,10 @@ fn dump_expr(d: &mut Dumper, depth: usize, e: &Expr) {
             dump_expr(d, depth + 1, count);
         }
         ExprKind::Block(b) => dump_block(d, depth, b),
+        ExprKind::Loop(b) => {
+            d.line(depth, "LoopExpr");
+            dump_block(d, depth + 1, b);
+        }
         ExprKind::If {
             cond,
             then_block,

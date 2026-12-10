@@ -295,6 +295,13 @@ struct Frame {
     captures: Vec<(usize, bool)>,
 }
 
+/// 循环上下文：只有 `loop` 表达式（`is_value`）能接收带值的 `break`，
+/// `ty` 累积首个（或期望的）break 值类型，供后续分支一致性检查。
+struct BreakTarget {
+    is_value: bool,
+    ty: Option<Ty>,
+}
+
 pub struct Checker {
     diags: Vec<Diag>,
     fns: HashMap<String, FnInfo>,
@@ -311,6 +318,8 @@ pub struct Checker {
     /// 当前语句（或项）的 span，所有表达式级诊断用它定位
     cur_span: Span,
     in_loop: bool,
+    /// 循环栈：区分是否 `loop` 表达式（可带 `break 值`）以及已见的 break 值类型
+    break_stack: Vec<BreakTarget>,
     /// 顺序点，每处理一条语句 +1
     point: usize,
     /// 当前函数已到达的最大顺序点
@@ -347,6 +356,7 @@ pub fn check(prog: &Program) -> Vec<Diag> {
         frames: Vec::new(),
         cur_span: Span::default(),
         in_loop: false,
+        break_stack: Vec::new(),
         point: 0,
         fn_end: 0,
         accesses: Vec::new(),
@@ -1214,9 +1224,35 @@ impl Checker {
                     self.return_stmt(e.as_ref());
                     Ty::Never
                 }
-                StmtKind::Break => {
-                    if !self.in_loop {
+                StmtKind::Break(val) => {
+                    let in_any = self.in_loop || !self.break_stack.is_empty();
+                    if !in_any {
                         self.err("LX0240", "`break` 不在循环内");
+                        if let Some(v) = val {
+                            let _ = self.expr(v, None);
+                        }
+                    } else if let Some(v) = val {
+                        let is_value = self.break_stack.last().is_some_and(|b| b.is_value);
+                        if !is_value {
+                            self.err("LX0240", "带值的 `break` 只能用在 `loop` 表达式里");
+                            let _ = self.expr(v, None);
+                        } else {
+                            let want = self.break_stack.last().unwrap().ty.clone();
+                            let vt = self.expr(v, want.as_ref());
+                            let prev = {
+                                let top = self.break_stack.last_mut().unwrap();
+                                match &top.ty {
+                                    Some(t) => Some(t.clone()),
+                                    None => {
+                                        top.ty = Some(vt.clone());
+                                        None
+                                    }
+                                }
+                            };
+                            if let Some(t) = prev {
+                                self.eq_or_report(&vt, &t, "`loop` 的多个 `break` 值类型不一致");
+                            }
+                        }
                     }
                     Ty::Never
                 }
@@ -1230,13 +1266,17 @@ impl Checker {
                     let c = self.expr(cond, Some(&Ty::Bool));
                     self.expect(&c, &Ty::Bool, "`while` 条件必须是 bool");
                     let saved_loop = std::mem::replace(&mut self.in_loop, true);
+                    self.break_stack.push(BreakTarget { is_value: false, ty: None });
                     let _ = self.block(body, None);
+                    self.break_stack.pop();
                     self.in_loop = saved_loop;
                     Ty::Unit
                 }
                 StmtKind::Loop(body) => {
                     let saved_loop = std::mem::replace(&mut self.in_loop, true);
+                    self.break_stack.push(BreakTarget { is_value: false, ty: None });
                     let _ = self.block(body, None);
+                    self.break_stack.pop();
                     self.in_loop = saved_loop;
                     Ty::Never
                 }
@@ -1380,7 +1420,9 @@ impl Checker {
         self.scopes.push(HashMap::new());
         self.bind_pat(pat, &elem, false, false);
         let saved = std::mem::replace(&mut self.in_loop, true);
+        self.break_stack.push(BreakTarget { is_value: false, ty: None });
         let _ = self.block(body, None);
+        self.break_stack.pop();
         self.in_loop = saved;
         self.scopes.pop();
     }
@@ -2175,6 +2217,16 @@ impl Checker {
                     _ => 0,
                 };
                 Ty::Array(Box::new(t), n)
+            }
+            ExprKind::Loop(b) => {
+                let saved_loop = std::mem::replace(&mut self.in_loop, true);
+                self.break_stack
+                    .push(BreakTarget { is_value: true, ty: expected.cloned() });
+                // 循环体的尾表达式不作为 loop 的取值，值只来自 `break 值`
+                let _ = self.block(b, None);
+                let t = self.break_stack.pop().unwrap().ty;
+                self.in_loop = saved_loop;
+                t.unwrap_or(Ty::Never)
             }
             ExprKind::Block(b) => self.block(b, expected),
             ExprKind::If { cond, then_block, else_ } => {
@@ -3424,12 +3476,16 @@ impl Checker {
             let name = p.name.clone().unwrap_or_else(|| format!("_{i}"));
             self.declare_local(&name, param_tys[i].clone(), p.is_mut, false, self.cur_span);
         }
-        // 闭包体不参与外层 return
+        // 闭包体不参与外层 return；也不能借用外层循环的 break/continue
         let saved_ret = std::mem::replace(&mut self.ret_ty, ret_ty.clone());
+        let saved_loop = std::mem::replace(&mut self.in_loop, false);
+        let saved_breaks = std::mem::take(&mut self.break_stack);
         let body_ty = match body {
             ClosureBody::Expr(e) => self.expr(e, Some(&ret_ty)),
             ClosureBody::Block(b) => self.block(b, Some(&ret_ty)),
         };
+        self.break_stack = saved_breaks;
+        self.in_loop = saved_loop;
         self.ret_ty = saved_ret;
         let frame = self.frames.pop();
         let mut is_mut = false;
@@ -3904,6 +3960,73 @@ mod tests {
         );
         // 类型不符时模式整体失效，分支体里的 `x` 连带报未定义
         assert_eq!(c, vec!["LX0241", "LX0206"]);
+    }
+
+    #[test]
+    fn loop_expr_with_break_value_is_accepted() {
+        // 正值用例：`loop` 作表达式 + 带值 break，且类型从 break 推断
+        let c = codes(
+            "fn main() {\n\
+                 let mut n = 0\n\
+                 let x = loop {\n\
+                     n += 1\n\
+                     if n == 3 { break n * 2 }\n\
+                 }\n\
+                 println(x)\n\
+             }",
+        );
+        assert_eq!(c, Vec::<&str>::new());
+    }
+
+    #[test]
+    fn break_value_in_statement_loop_is_rejected() {
+        // 语句式 loop（无值）里的带值 break → LX0240
+        let c = codes("fn main() { loop { break 5 } }");
+        assert!(c.contains(&"LX0240"), "实际：{c:?}");
+    }
+
+    #[test]
+    fn break_value_in_while_is_rejected() {
+        let c = codes(
+            "fn main() {\n\
+                 let mut i = 0\n\
+                 while i < 3 {\n\
+                     i += 1\n\
+                     break i\n\
+                 }\n\
+             }",
+        );
+        assert!(c.contains(&"LX0240"), "while 带值 break：{c:?}");
+    }
+
+    #[test]
+    fn multiple_break_values_type_mismatch_is_rejected() {
+        let c = codes(
+            "fn main() {\n\
+                 let x = loop {\n\
+                     if true { break 1 }\n\
+                     break \"s\"\n\
+                 }\n\
+                 println(x)\n\
+             }",
+        );
+        assert!(c.contains(&"LX0211"), "多个 break 值类型不一致：{c:?}");
+    }
+
+    #[test]
+    fn closure_body_cannot_break_outer_loop() {
+        // 闭包块体里的 break 不得泄漏到外层 loop
+        let c = codes(
+            "fn main() {\n\
+                 let x = loop {\n\
+                     let f = (): i32 => { break 1 }\n\
+                     f()\n\
+                     break 2\n\
+                 }\n\
+                 println(x)\n\
+             }",
+        );
+        assert!(c.contains(&"LX0240"), "闭包内 break 越界：{c:?}");
     }
 
     #[test]
