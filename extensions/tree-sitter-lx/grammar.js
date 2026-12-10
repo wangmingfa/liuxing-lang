@@ -49,8 +49,9 @@ module.exports = grammar({
 
   conflicts: $ => [
     [$.return_statement],
+    [$.break_statement],
     [$.closure_parameter, $.path],
-    [$.pattern, $.path],
+    [$._pattern_atom, $.path],
     [$.named_type],
   ],
 
@@ -244,7 +245,6 @@ module.exports = grammar({
       $.break_statement,
       $.continue_statement,
       $.while_statement,
-      $.loop_statement,
       $.for_statement,
       $.assignment_statement,
       $.expression_statement,
@@ -264,7 +264,7 @@ module.exports = grammar({
 
     return_statement: $ => seq('return', optional($._expression), optional(';')),
 
-    break_statement: $ => seq('break', optional(';')),
+    break_statement: $ => seq('break', optional($._expression), optional(';')),
 
     continue_statement: $ => seq('continue', optional(';')),
 
@@ -302,14 +302,43 @@ module.exports = grammar({
     // 模式
     // -----------------------------------------------------------------
 
-    pattern: $ => choice(
+    // `|` 并模式：`pat_atom ('|' pat_atom)*`，与 parser.rs 的 pat() 一致
+    pattern: $ => seq($._pattern_atom, repeat(seq('|', $._pattern_atom))),
+
+    _pattern_atom: $ => choice(
       $.identifier,
       $.wildcard_pattern,
+      $.literal,
       $.path_pattern,
       $.tuple_pattern,
+      $.array_pattern,
+      $.struct_pattern,
     ),
 
     wildcard_pattern: $ => '_',
+
+    // 数组 / 切片 / Vec 模式：`[x, y, ..]`，`..` 只在末尾
+    array_pattern: $ => seq(
+      '[',
+      optional(choice(
+        '..',
+        seq(commaSep1($.pattern), optional(seq(',', '..'))),
+      )),
+      ']',
+    ),
+
+    // 结构体 / 具名字段变体模式：`Point { x: 0, y, .. }`
+    struct_pattern: $ => seq(
+      field('path', $.path),
+      '{',
+      commaSepNl($, choice($.struct_pattern_field, '..')),
+      '}',
+    ),
+
+    struct_pattern_field: $ => seq(
+      field('name', $.identifier),
+      optional(seq(':', field('pattern', $.pattern))),
+    ),
 
     path_pattern: $ => prec(PREC.call, seq(
       $.path,
@@ -333,6 +362,7 @@ module.exports = grammar({
       $.index_expression,
       $.range_expression,
       $.if_expression,
+      $.loop_statement,
       $.match_expression,
       $.closure_expression,
       $.struct_literal,
@@ -438,6 +468,7 @@ module.exports = grammar({
 
     match_arm: $ => seq(
       field('pattern', $.pattern),
+      optional(seq('if', field('guard', $._expression))),
       '=>',
       field('body', choice($._expression, $.block)),
       optional(','),

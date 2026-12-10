@@ -21,6 +21,9 @@ if [ ! -x "$BINARIES/wasi-sdk/bin/clang" ]; then
     exit 1
 fi
 
+# 先按 grammar.js 重新生成 parser.c / node-types.json，再编译 wasm
+"$TS" generate
+
 # tree-sitter 认的是 TREE_SITTER_WASI_SDK_PATH；WASI_SDK_PATH 保持兼容
 WASI_SDK_PATH="$BINARIES/wasi-sdk" \
 TREE_SITTER_WASI_SDK_PATH="$BINARIES/wasi-sdk" \

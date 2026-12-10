@@ -45,7 +45,7 @@ LSP 服务器是编译器自带的 `lx lsp` 子命令（Rust，复用词法/语�
 | `zed-lx/src/lib.rs` | `cargo build --release --target wasm32-wasip2`，再复制 `extension.wasm` 到已安装目录 |
 | `vscode-lx/syntaxes/*.json`、`vscode-lx/language-configuration.json` | 不用构建，重载 VSCode 窗口即可 |
 | `vscode-lx/extension.js`、`vscode-lx/lsp-client.js` | 重启 VSCode 窗口，或执行 `Liuxing: 重启语言服务器` |
-| `tree-sitter-lx/grammar.js` | 跑 `tree-sitter-lx/build-wasm.sh` 重新生成 `lx.wasm`，再跑 `extensions/sync-dev-grammar.sh` 同步 grammar 镜像与 `rev` |
+| `tree-sitter-lx/grammar.js` | 跑 `tree-sitter-lx/build-wasm.sh`（内部先 `tree-sitter generate` 再编 wasm），再跑 `extensions/sync-dev-grammar.sh` 同步 grammar 镜像与 `rev` |
 | `tree-sitter-lx/test/corpus/*.txt` | `cd extensions/tree-sitter-lx && tree-sitter test`（改期望树用 `--update`） |
 
 `lx.wasm` 已经提交在仓库里，所以只改高亮、缩进、LSP 的话本机不需要任何 wasm 工具链。

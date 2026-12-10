@@ -44,6 +44,10 @@
           "named": true
         },
         {
+          "type": "loop_statement",
+          "named": true
+        },
+        {
           "type": "match_expression",
           "named": true
         },
@@ -127,6 +131,10 @@
           "named": true
         },
         {
+          "type": "loop_statement",
+          "named": true
+        },
+        {
           "type": "match_expression",
           "named": true
         },
@@ -160,6 +168,21 @@
         },
         {
           "type": "unary_expression",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "array_pattern",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "pattern",
           "named": true
         }
       ]
@@ -207,6 +230,10 @@
         },
         {
           "type": "literal",
+          "named": true
+        },
+        {
+          "type": "loop_statement",
           "named": true
         },
         {
@@ -345,6 +372,10 @@
             "named": true
           },
           {
+            "type": "loop_statement",
+            "named": true
+          },
+          {
             "type": "match_expression",
             "named": true
           },
@@ -426,6 +457,10 @@
           },
           {
             "type": "literal",
+            "named": true
+          },
+          {
+            "type": "loop_statement",
             "named": true
           },
           {
@@ -585,6 +620,10 @@
             "named": true
           },
           {
+            "type": "loop_statement",
+            "named": true
+          },
+          {
             "type": "match_expression",
             "named": true
           },
@@ -661,10 +700,6 @@
           "named": true
         },
         {
-          "type": "loop_statement",
-          "named": true
-        },
-        {
           "type": "return_statement",
           "named": true
         },
@@ -683,7 +718,89 @@
   {
     "type": "break_statement",
     "named": true,
-    "fields": {}
+    "fields": {},
+    "children": {
+      "multiple": false,
+      "required": false,
+      "types": [
+        {
+          "type": "array_literal",
+          "named": true
+        },
+        {
+          "type": "binary_expression",
+          "named": true
+        },
+        {
+          "type": "call_expression",
+          "named": true
+        },
+        {
+          "type": "cast_expression",
+          "named": true
+        },
+        {
+          "type": "closure_expression",
+          "named": true
+        },
+        {
+          "type": "field_expression",
+          "named": true
+        },
+        {
+          "type": "if_expression",
+          "named": true
+        },
+        {
+          "type": "index_expression",
+          "named": true
+        },
+        {
+          "type": "literal",
+          "named": true
+        },
+        {
+          "type": "loop_statement",
+          "named": true
+        },
+        {
+          "type": "match_expression",
+          "named": true
+        },
+        {
+          "type": "method_call_expression",
+          "named": true
+        },
+        {
+          "type": "parenthesized_expression",
+          "named": true
+        },
+        {
+          "type": "path",
+          "named": true
+        },
+        {
+          "type": "range_expression",
+          "named": true
+        },
+        {
+          "type": "self",
+          "named": true
+        },
+        {
+          "type": "struct_literal",
+          "named": true
+        },
+        {
+          "type": "try_expression",
+          "named": true
+        },
+        {
+          "type": "unary_expression",
+          "named": true
+        }
+      ]
+    }
   },
   {
     "type": "call_expression",
@@ -767,6 +884,10 @@
           },
           {
             "type": "literal",
+            "named": true
+          },
+          {
+            "type": "loop_statement",
             "named": true
           },
           {
@@ -855,6 +976,10 @@
           },
           {
             "type": "literal",
+            "named": true
+          },
+          {
+            "type": "loop_statement",
             "named": true
           },
           {
@@ -993,6 +1118,10 @@
           "named": true
         },
         {
+          "type": "loop_statement",
+          "named": true
+        },
+        {
           "type": "match_expression",
           "named": true
         },
@@ -1082,6 +1211,10 @@
         },
         {
           "type": "literal",
+          "named": true
+        },
+        {
+          "type": "loop_statement",
           "named": true
         },
         {
@@ -1255,6 +1388,10 @@
           "named": true
         },
         {
+          "type": "loop_statement",
+          "named": true
+        },
+        {
           "type": "match_expression",
           "named": true
         },
@@ -1389,6 +1526,10 @@
             "named": true
           },
           {
+            "type": "loop_statement",
+            "named": true
+          },
+          {
             "type": "match_expression",
             "named": true
           },
@@ -1480,6 +1621,10 @@
           },
           {
             "type": "literal",
+            "named": true
+          },
+          {
+            "type": "loop_statement",
             "named": true
           },
           {
@@ -1689,6 +1834,10 @@
           "named": true
         },
         {
+          "type": "loop_statement",
+          "named": true
+        },
+        {
           "type": "match_expression",
           "named": true
         },
@@ -1773,6 +1922,10 @@
           },
           {
             "type": "literal",
+            "named": true
+          },
+          {
+            "type": "loop_statement",
             "named": true
           },
           {
@@ -1920,6 +2073,10 @@
             "named": true
           },
           {
+            "type": "loop_statement",
+            "named": true
+          },
+          {
             "type": "match_expression",
             "named": true
           },
@@ -1995,6 +2152,10 @@
           },
           {
             "type": "literal",
+            "named": true
+          },
+          {
+            "type": "loop_statement",
             "named": true
           },
           {
@@ -2089,6 +2250,10 @@
           },
           {
             "type": "literal",
+            "named": true
+          },
+          {
+            "type": "loop_statement",
             "named": true
           },
           {
@@ -2241,6 +2406,92 @@
             "named": true
           },
           {
+            "type": "loop_statement",
+            "named": true
+          },
+          {
+            "type": "match_expression",
+            "named": true
+          },
+          {
+            "type": "method_call_expression",
+            "named": true
+          },
+          {
+            "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "path",
+            "named": true
+          },
+          {
+            "type": "range_expression",
+            "named": true
+          },
+          {
+            "type": "self",
+            "named": true
+          },
+          {
+            "type": "struct_literal",
+            "named": true
+          },
+          {
+            "type": "try_expression",
+            "named": true
+          },
+          {
+            "type": "unary_expression",
+            "named": true
+          }
+        ]
+      },
+      "guard": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "array_literal",
+            "named": true
+          },
+          {
+            "type": "binary_expression",
+            "named": true
+          },
+          {
+            "type": "call_expression",
+            "named": true
+          },
+          {
+            "type": "cast_expression",
+            "named": true
+          },
+          {
+            "type": "closure_expression",
+            "named": true
+          },
+          {
+            "type": "field_expression",
+            "named": true
+          },
+          {
+            "type": "if_expression",
+            "named": true
+          },
+          {
+            "type": "index_expression",
+            "named": true
+          },
+          {
+            "type": "literal",
+            "named": true
+          },
+          {
+            "type": "loop_statement",
+            "named": true
+          },
+          {
             "type": "match_expression",
             "named": true
           },
@@ -2332,6 +2583,10 @@
           },
           {
             "type": "literal",
+            "named": true
+          },
+          {
+            "type": "loop_statement",
             "named": true
           },
           {
@@ -2446,6 +2701,10 @@
           },
           {
             "type": "literal",
+            "named": true
+          },
+          {
+            "type": "loop_statement",
             "named": true
           },
           {
@@ -2655,6 +2914,10 @@
           "named": true
         },
         {
+          "type": "loop_statement",
+          "named": true
+        },
+        {
           "type": "match_expression",
           "named": true
         },
@@ -2732,15 +2995,27 @@
     "named": true,
     "fields": {},
     "children": {
-      "multiple": false,
+      "multiple": true,
       "required": true,
       "types": [
+        {
+          "type": "array_pattern",
+          "named": true
+        },
         {
           "type": "identifier",
           "named": true
         },
         {
+          "type": "literal",
+          "named": true
+        },
+        {
           "type": "path_pattern",
+          "named": true
+        },
+        {
+          "type": "struct_pattern",
           "named": true
         },
         {
@@ -2801,6 +3076,10 @@
           },
           {
             "type": "literal",
+            "named": true
+          },
+          {
+            "type": "loop_statement",
             "named": true
           },
           {
@@ -2879,6 +3158,10 @@
           },
           {
             "type": "literal",
+            "named": true
+          },
+          {
+            "type": "loop_statement",
             "named": true
           },
           {
@@ -2978,6 +3261,10 @@
         },
         {
           "type": "literal",
+          "named": true
+        },
+        {
+          "type": "loop_statement",
           "named": true
         },
         {
@@ -3147,6 +3434,10 @@
             "named": true
           },
           {
+            "type": "loop_statement",
+            "named": true
+          },
+          {
             "type": "match_expression",
             "named": true
           },
@@ -3247,6 +3538,58 @@
     }
   },
   {
+    "type": "struct_pattern",
+    "named": true,
+    "fields": {
+      "path": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "path",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "struct_pattern_field",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "struct_pattern_field",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "pattern": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "pattern",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "trait_bound",
     "named": true,
     "fields": {},
@@ -3329,6 +3672,10 @@
           },
           {
             "type": "literal",
+            "named": true
+          },
+          {
+            "type": "loop_statement",
             "named": true
           },
           {
@@ -3541,6 +3888,10 @@
             "named": true
           },
           {
+            "type": "loop_statement",
+            "named": true
+          },
+          {
             "type": "match_expression",
             "named": true
           },
@@ -3689,6 +4040,10 @@
           },
           {
             "type": "literal",
+            "named": true
+          },
+          {
+            "type": "loop_statement",
             "named": true
           },
           {

@@ -1,0 +1,192 @@
+==================
+match 守卫
+==================
+
+fn classify(x: i32): i32 {
+    match x {
+        0 if x == 0 => 1,
+        _ => 2,
+    }
+}
+
+---
+
+(source_file
+  (function_item
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type
+          (primitive_type))))
+    (type
+      (primitive_type))
+    (block
+      (expression_statement
+        (match_expression
+          (path
+            (identifier))
+          (match_arm
+            (pattern
+              (literal
+                (number_literal)))
+            (binary_expression
+              (path
+                (identifier))
+              (literal
+                (number_literal)))
+            (literal
+              (number_literal)))
+          (match_arm
+            (pattern
+              (wildcard_pattern))
+            (literal
+              (number_literal))))))))
+
+==================
+`|` 并模式与结构体模式
+==================
+
+struct P { x: i32, y: i32 }
+
+fn zone(p: P): i32 {
+    match p {
+        P { x: 0, .. } | P { y: 0, .. } => 1,
+        _ => 2,
+    }
+}
+
+---
+
+(source_file
+  (struct_item
+    (identifier)
+    (field_declaration_list
+      (field_declaration
+        (identifier)
+        (type
+          (primitive_type)))
+      (field_declaration
+        (identifier)
+        (type
+          (primitive_type)))))
+  (function_item
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type
+          (named_type
+            (path
+              (identifier))))))
+    (type
+      (primitive_type))
+    (block
+      (expression_statement
+        (match_expression
+          (path
+            (identifier))
+          (match_arm
+            (pattern
+              (struct_pattern
+                (path
+                  (identifier))
+                (struct_pattern_field
+                  (identifier)
+                  (pattern
+                    (literal
+                      (number_literal)))))
+              (struct_pattern
+                (path
+                  (identifier))
+                (struct_pattern_field
+                  (identifier)
+                  (pattern
+                    (literal
+                      (number_literal))))))
+            (literal
+              (number_literal)))
+          (match_arm
+            (pattern
+              (wildcard_pattern))
+            (literal
+              (number_literal))))))))
+
+==================
+数组模式
+==================
+
+fn head(a: [i32; 3]): i32 {
+    match a {
+        [0, ..] => 0,
+        [x, y, ..] => x + y,
+    }
+}
+
+---
+
+(source_file
+  (function_item
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type
+          (array_type
+            (type
+              (primitive_type))
+            (literal
+              (number_literal))))))
+    (type
+      (primitive_type))
+    (block
+      (expression_statement
+        (match_expression
+          (path
+            (identifier))
+          (match_arm
+            (pattern
+              (array_pattern
+                (pattern
+                  (literal
+                    (number_literal)))))
+            (literal
+              (number_literal)))
+          (match_arm
+            (pattern
+              (array_pattern
+                (pattern
+                  (identifier))
+                (pattern
+                  (identifier))))
+            (binary_expression
+              (path
+                (identifier))
+              (path
+                (identifier)))))))))
+
+==================
+break 带值 / loop 表达式
+==================
+
+fn answer(): i32 {
+    loop {
+        break 42
+    }
+}
+
+---
+
+(source_file
+  (function_item
+    (identifier)
+    (parameters)
+    (type
+      (primitive_type))
+    (block
+      (expression_statement
+        (loop_statement
+          (block
+            (break_statement
+              (literal
+                (number_literal)))))))))
