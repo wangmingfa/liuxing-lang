@@ -1651,8 +1651,16 @@ impl Checker {
             }
             Pat::Variant { path, fields } => self.bind_variant_pat(path, fields.as_deref(), ty),
             Pat::Or(ps) => {
-                if let Some(first) = ps.first() {
-                    self.bind_pat(first, ty, mutable, borrowed);
+                if ps.iter().any(Pat::binds) {
+                    self.err(
+                        "LX0251",
+                        "`|` 组合的模式暂不支持内部绑定变量（各分支绑定不同来源，v0 未实现）",
+                    );
+                    return;
+                }
+                // 无绑定：每个分支都要查（变体名存在性、字面量类型）
+                for alt in ps {
+                    self.bind_pat(alt, ty, mutable, borrowed);
                 }
             }
         }
@@ -3965,6 +3973,65 @@ mod tests {
              }",
         );
         assert_eq!(c, vec!["LX0237"]);
+    }
+
+    #[test]
+    fn or_pattern_binds_are_rejected() {
+        // 各分支绑定不同来源，v0 明确拒绝
+        let c = codes(
+            "enum E { Some(i32), None }\n\
+             fn f(e: E): i32 {\n\
+                 match e {\n\
+                     E::Some(x) | E::None => { 1 },\n\
+                     _ => { 0 },\n\
+                 }\n\
+             }",
+        );
+        assert_eq!(c, vec!["LX0251"]);
+    }
+
+    #[test]
+    fn or_pattern_covers_variants_for_exhaustiveness() {
+        // 或模式的顶层覆盖 = 各分支覆盖并集，穷尽性应通过
+        let c = codes(
+            "enum E { A, B, C }\n\
+             fn f(e: E): i32 {\n\
+                 match e {\n\
+                     E::A | E::B => { 1 },\n\
+                     E::C => { 2 },\n\
+                 }\n\
+             }",
+        );
+        assert!(c.is_empty(), "实际：{c:?}");
+    }
+
+    #[test]
+    fn or_pattern_unknown_variant_is_reported() {
+        // 每个分支都要查（旧实现只查第一个，会漏掉后分支的错名）
+        let c = codes(
+            "enum E { A, B, C }\n\
+             fn f(e: E): i32 {\n\
+                 match e {\n\
+                     E::A | E::Zz => { 1 },\n\
+                     _ => { 2 },\n\
+                 }\n\
+             }",
+        );
+        assert_eq!(c, vec!["LX0209"]);
+    }
+
+    #[test]
+    fn or_pattern_literal_type_is_checked() {
+        // 字面量分支类型也要核对
+        let c = codes(
+            "fn f(n: i32): i32 {\n\
+                 match n {\n\
+                     1 | 2 => { 9 },\n\
+                     _ => { 0 },\n\
+                 }\n\
+             }",
+        );
+        assert!(c.is_empty(), "实际：{c:?}");
     }
 
     #[test]

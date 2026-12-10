@@ -347,6 +347,22 @@ pub enum Pat {
     Or(Vec<Pat>),
 }
 
+impl Pat {
+    /// 模式是否（递归地）引入绑定变量
+    pub fn binds(&self) -> bool {
+        match self {
+            Pat::Binding(_) => true,
+            Pat::Wild | Pat::Literal(_) => false,
+            Pat::Tuple(ps) | Pat::Or(ps) => ps.iter().any(Pat::binds),
+            Pat::Variant {
+                fields: Some(ps), ..
+            } => ps.iter().any(Pat::binds),
+            Pat::Variant { .. } => false,
+            Pat::Struct { fields, .. } => fields.iter().any(|(_, p)| p.binds()),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Type {
     Path { path: Path, args: Vec<Type> },

@@ -3912,9 +3912,25 @@ impl Codegen {
                 };
                 (vec![cond], String::new())
             }
-            _ => {
-                self.err("LX0251", "代码生成暂不支持该 `match` 模式", span);
-                (Vec::new(), String::new())
+            Pat::Or(alts) => {
+                // v0：`|` 组合要求各分支都不引入绑定（`0 | 1`、`Ok | Err(_)` 可以，
+                // `Some(x) | None` 不行——分支不同，x 的来源字段也不同）
+                if alts.iter().any(Pat::binds) {
+                    self.err("LX0251", "`|` 组合的模式暂不支持内部绑定变量", span);
+                    return (Vec::new(), String::new());
+                }
+                let mut alt_conds = Vec::new();
+                for a in alts {
+                    let (c, _) = self.bind_pat_at(a, ty, value, indent, span);
+                    // 单条件项自身已带必要的括号；多条件先 `&&` 再括起，防 `||` 优先级串味
+                    alt_conds.push(if c.len() <= 1 {
+                        c.into_iter().next().unwrap_or_else(|| "1".to_string())
+                    } else {
+                        format!("({})", c.join(" && "))
+                    });
+                }
+                // 整体再括一层：作为外层 `&&` 链的一项时优先级才正确
+                (vec![format!("({})", alt_conds.join(" || "))], String::new())
             }
         }
     }
@@ -3957,7 +3973,7 @@ impl Codegen {
     /// 该模式是否必须走 if 链：字段里有字面量/嵌套变体等 `switch` 表达不了的东西
     fn pat_forces_chain(pat: &Pat) -> bool {
         match pat {
-            Pat::Literal(_) | Pat::Tuple(_) | Pat::Struct { .. } => true,
+            Pat::Literal(_) | Pat::Tuple(_) | Pat::Struct { .. } | Pat::Or(_) => true,
             Pat::Variant { fields, .. } => match fields {
                 Some(ps) => ps
                     .iter()
@@ -6512,6 +6528,63 @@ b"""
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(c.contains("(m_scrut).f0) == (0)") || c.contains("(m_scrut).f0 == (0)"), "应按 .f0 比较：{c}");
         assert!(!c.contains("switch (m_scrut.tag)"), "元组不应走 switch：{c}");
+    }
+
+    #[test]
+    fn or_patterns_generate_disjunction() {
+        // 标量字面量 `1 | 2`：if 链里拼 `||`，不走 switch
+        let (c, d) = gen_c(
+            "fn f(n: i32): str {\n\
+                 match n {\n\
+                     1 | 2 => { \"a\" },\n\
+                     _ => { \"b\" },\n\
+                 }\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("(m_scrut) == (1) || (m_scrut) == (2)"), "应生成 || 析取：{c}");
+        assert!(!c.contains("switch (m_scrut.tag)"), "不该走 switch：{c}");
+    }
+
+    #[test]
+    fn enum_or_pattern_and_str_literals() {
+        // 枚举变体析取（含带字段）与字符串字面量析取
+        let (c, d) = gen_c(
+            "enum E { A, B(i32), C }\n\
+             fn f(e: E): i32 {\n\
+                 match e {\n\
+                     E::A | E::C | E::B(0) => { 1 },\n\
+                     _ => { 0 },\n\
+                 }\n\
+             }\n\
+             fn g(s: str): i32 {\n\
+                 match s {\n\
+                     \"on\" | \"开\" => { 1 },\n\
+                     _ => { 0 },\n\
+                 }\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("(m_scrut).tag == 0 ||"), "tag 析取：{c}");
+        assert!(c.contains("(m_scrut).tag == 1 &&"), "带字段分支要 && 内连：{c}");
+        // 字符串字面量编译成 ((lx_str){...}) 复合字面量，两个比较用 || 连
+        let a1 = "lx_str_eq(m_scrut, ((lx_str){ \"on\"";
+        let a2 = " || lx_str_eq(m_scrut, ((lx_str){ \"开\"";
+        assert!(c.contains(a1) && c.contains(a2), "str 用 lx_str_eq 析取：{c}");
+    }
+
+    #[test]
+    fn or_pattern_with_binding_reports_lx0251() {
+        let (_, d) = gen_c(
+            "enum E { Some(i32), None }\n\
+             fn f(e: E): i32 {\n\
+                 match e {\n\
+                     E::Some(x) | E::None => { x },\n\
+                     _ => { 0 },\n\
+                 }\n\
+             }",
+        );
+        assert!(d.iter().any(|x| x.code == "LX0251"), "实际：{d:?}");
     }
 
     #[test]

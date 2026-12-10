@@ -1,0 +1,66 @@
+// `|` 组合模式：多个模式并进同一条 match 分支（各分支不能带绑定）
+
+enum Level { Trace, Debug, Info, Warn, Error }
+
+enum Shape {
+    Circle(f64),
+    Rect { w: f64, h: f64 },
+    Square(f64),
+}
+
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+fn loudness(l: Level): str {
+    match l {
+        Level::Warn | Level::Error => "loud",
+        Level::Trace | Level::Debug | Level::Info => "quiet",
+    }
+}
+
+// 无变体字段的分支也能和带字段的并列（按值比较，不绑定）
+fn is_degenerate(s: Shape): str {
+    match s {
+        Shape::Rect { w: 0.0, .. } | Shape::Rect { h: 0.0, .. } => "flat-rect",
+        Shape::Circle(0.0) | Shape::Square(0.0) => "zero",
+        _ => "solid",
+    }
+}
+
+// 元组、标量一样可以用 `|`
+fn zone(p: Point): str {
+    match p {
+        Point { x: 0, y: 0 } => "origin",
+        Point { x: 0, .. } | Point { y: 0, .. } => "axis",
+        _ => "quadrant",
+    }
+}
+
+fn band(n: i32): str {
+    match n {
+        0 | 1 => "base",
+        2 | 3 | 4 => "low",
+        _ if n > 100 => "huge",
+        _ => "mid",
+    }
+}
+
+fn main() {
+    println(loudness(Level::Warn))
+    println(loudness(Level::Info))
+
+    println(is_degenerate(Shape::Rect { w: 0.0, h: 5.0 }))
+    println(is_degenerate(Shape::Circle(0.0)))
+    println(is_degenerate(Shape::Rect { w: 2.0, h: 3.0 }))
+
+    println(zone(Point { x: 0, y: 0 }))
+    println(zone(Point { x: 0, y: 7 }))
+    println(zone(Point { x: 3, y: 3 }))
+
+    println(band(1))
+    println(band(4))
+    println(band(50))
+    println(band(200))
+}

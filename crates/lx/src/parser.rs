@@ -1823,7 +1823,7 @@ impl Parser<'_, '_> {
                 self.bump();
                 Ok(Pat::Wild)
             }
-            Tok::Int { .. } | Tok::Str(_) | Tok::Char(_) | Tok::True | Tok::False => {
+            Tok::Int { .. } | Tok::Float(_) | Tok::Str(_) | Tok::Char(_) | Tok::True | Tok::False => {
                 let e = self.primary_expr()?;
                 Ok(Pat::Literal(Box::new(e)))
             }
