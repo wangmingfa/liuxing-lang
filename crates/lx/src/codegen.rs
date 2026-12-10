@@ -4386,12 +4386,13 @@ impl Codegen {
                     };
                     let sig = self.fns[&cname].clone();
                     let mut out = format!("lx_{cname}(");
-                    for (i, (x, at)) in vals.into_iter().enumerate() {
+                    for (i, (a, (x, at))) in args.iter().zip(vals.into_iter()).enumerate() {
                         if i > 0 {
                             out.push_str(", ");
                         }
                         let want = sig.params.get(i).cloned().unwrap_or(CTy::I32);
-                        out.push_str(&coerce(&at, &want, x));
+                        let x = self.closure_arg(a, x, &at, &want);
+                        out.push_str(&x);
                     }
                     out.push(')');
                     return (out, Some(sig.ret));
@@ -4781,6 +4782,15 @@ mod tests {
             !c.contains("lx_apply(lx_square"),
             "函数指针不能直接当 lx_closure 实参：{c}"
         );
+
+        // 泛型函数特化之后同样要包 thunk
+        let (c2, d2) = gen_c(
+            "fn apply<T>(f: fn(T): T, x: T): T { f(x) }\n\
+             fn square(x: i32): i32 { x * x }\n\
+             fn main() { println(apply(square, 3)) }",
+        );
+        assert!(d2.is_empty(), "实际：{d2:?}");
+        assert!(c2.contains("lx_fnwrap"), "泛型函数的实参也要包 thunk：{c2}");
     }
 
     #[test]
