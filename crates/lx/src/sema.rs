@@ -286,6 +286,8 @@ struct Borr {
     carriers: Vec<usize>,
     span: Span,
     region: usize,
+    /// 创建时的词法作用域深度：语句末尾的拉伸只在同一深度生效
+    scope: usize,
 }
 
 #[derive(Default)]
@@ -1359,10 +1361,13 @@ impl Checker {
                 }
             };
             self.cur_span = saved;
-            // 本语句创建的借用至少活到语句末尾
+            // 本语句创建的借用至少活到语句末尾。限定 `b.scope` 与当前深度一致：
+            // 块/循环/if 作为一条语句时，内层语句已经按各自语句末尾定过区间，
+            // 外层再拉伸会把整块当作一条语句，让块内前后两次 `&mut` 方法调用互撞。
             let stmt_end = self.point;
+            let here = self.scopes.len();
             for b in &mut self.borrows {
-                if b.start >= stmt_start && b.min_end < stmt_end {
+                if b.start >= stmt_start && b.scope == here && b.min_end < stmt_end {
                     b.min_end = stmt_end;
                 }
             }
@@ -1439,6 +1444,7 @@ impl Checker {
                 carriers: vec![new_local],
                 span: self.cur_span,
                 region: self.region(),
+                scope: self.scopes.len(),
             });
             self.carriers.entry(new_local).or_default().push(id);
         }
@@ -1700,6 +1706,7 @@ impl Checker {
                 carriers: Vec::new(),
                 span: borrow_span,
                 region: self.region(),
+                scope: self.scopes.len(),
             });
             self.pending_borrows.push(id);
         }
@@ -4591,6 +4598,17 @@ impl Checker {
             })
             .collect();
 
+        if std::env::var("LX_BORROW_DEBUG").is_ok() {
+            for (k, b) in self.borrows.iter().enumerate() {
+                eprintln!(
+                    "BORROW #{k} local={} path={:?} mut={} start={} min_end={} end={} escaped={} carriers={:?} region={} -> 区间 [{},{}]",
+                    b.local, b.path, b.mutable, b.start, b.min_end, b.end, b.escaped, b.carriers, b.region, b.start, ends[k]
+                );
+            }
+            for a in &access_clone {
+                eprintln!("ACCESS local={} path={:?} point={} kind={:?} region={}", a.local, a.path, a.point, a.kind, a.region);
+            }
+        }
         let mut out: Vec<Diag> = Vec::new();
         for (k, b) in self.borrows.iter().enumerate() {
             let end = ends[k];
@@ -5356,6 +5374,74 @@ mod tests {
              }",
         );
         assert!(c.is_empty(), "实际：{c:?}");
+    }
+
+    #[test]
+    fn mut_calls_in_nested_scope_do_not_conflict() {
+        // 块 / 循环 / if 作为外层的一条语句时，"借用至少活到语句末尾"只能按
+        // 创建它的那条语句拉伸；按整块拉伸会让块内前后两次 `&mut` 方法调用互撞。
+        let block = codes(
+            "fn main() {\n\
+                 {\n\
+                     let mut w: Vec<i32> = Vec::new()\n\
+                     w.push(1)\n\
+                     w.push(2)\n\
+                     println(w.len())\n\
+                 }\n\
+             }",
+        );
+        assert!(block.is_empty(), "块内两次 push 不该报错：{block:?}");
+        let case = codes(
+            "fn main() {\n\
+                 let mut t: i32 = 0\n\
+                 while t < 2 {\n\
+                     let mut m: Map<i32, i32> = Map::new()\n\
+                     m.insert(t, t)\n\
+                     m.insert(t + 8, t)\n\
+                     t += 1\n\
+                 }\n\
+                 println(t)\n\
+             }",
+        );
+        assert!(case.is_empty(), "循环里两次 insert 不该报错：{case:?}");
+        let branch = codes(
+            "fn main() {\n\
+                 let mut v: Vec<i32> = Vec::new()\n\
+                 if v.is_empty() {\n\
+                     v.push(1)\n\
+                     v.push(2)\n\
+                 }\n\
+                 println(v.len())\n\
+             }",
+        );
+        assert!(branch.is_empty(), "分支里两次 push 不该报错：{branch:?}");
+        // 反向：块内借用真的跨过后续访问时仍要报，载体外推不受本次修复影响。
+        let bad = codes(
+            "fn main() {\n\
+                 let mut v: Vec<i32> = Vec::new()\n\
+                 {\n\
+                     let it = v.iter()\n\
+                     v.push(1)\n\
+                     println(it.count())\n\
+                 }\n\
+             }",
+        );
+        assert!(
+            bad.contains(&"LX0217"),
+            "块内迭代器存活期间写源向量应报 LX0217：{bad:?}"
+        );
+        let same = codes(
+            "fn main() {\n\
+                 {\n\
+                     let mut v: Vec<i32> = Vec::new()\n\
+                     v.push(v.len())\n\
+                 }\n\
+             }",
+        );
+        assert!(
+            same.contains(&"LX0216") || same.contains(&"LX0217"),
+            "块内同一语句的可变借用与读取仍应冲突：{same:?}"
+        );
     }
 
     #[test]
