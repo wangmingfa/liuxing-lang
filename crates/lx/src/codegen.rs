@@ -136,6 +136,10 @@ pub struct Codegen {
     inst_base: HashMap<String, String>,
     inst_args: HashMap<String, Vec<CTy>>,
     enum_order: Vec<String>,
+    /// 已声明的非泛型枚举名字（struct 字段可能在枚举实体收集前引用它们）
+    enum_decls: std::collections::HashSet<String>,
+    /// 已声明的非泛型 struct 名字（同理，也支持 `Vec<Node>` 这种自引用字段）
+    struct_decls: std::collections::HashSet<String>,
     instantiated: std::collections::HashSet<String>,
     mono_bodies: Vec<String>,
     subst: HashMap<String, CTy>,
@@ -219,6 +223,8 @@ pub fn generate(prog: &Program) -> (String, Vec<Diag>) {
         inst_base: HashMap::new(),
         inst_args: HashMap::new(),
         enum_order: Vec::new(),
+        enum_decls: std::collections::HashSet::new(),
+        struct_decls: std::collections::HashSet::new(),
         instantiated: std::collections::HashSet::new(),
         mono_bodies: Vec::new(),
         subst: HashMap::new(),
@@ -434,7 +440,11 @@ impl Codegen {
                 let name = path.last()?;
                 if let Some(s) = scalar_of(name) {
                     Some(s)
-                } else if self.structs.contains_key(name) || self.enums.contains_key(name) {
+                } else if self.structs.contains_key(name)
+                    || self.struct_decls.contains(name)
+                    || self.enums.contains_key(name)
+                    || self.enum_decls.contains(name)
+                {
                     Some(CTy::Named(name.clone()))
                 } else {
                     None
@@ -484,12 +494,131 @@ impl Codegen {
 
     // ---- 收集 -------------------------------------------------------------
 
+    /// struct / 枚举字段若构成同尺寸引用环，C 里就是无限大的类型；
+    /// 在生成前先明确报 LX0250，而不是吐一份编译不过的 C
+    fn check_field_cycles(&mut self, prog: &Program) {
+        fn named_deps(t: &CTy, out: &mut Vec<String>) {
+            match t {
+                CTy::Named(n) => out.push(n.clone()),
+                CTy::Tuple(ts) => {
+                    for x in ts {
+                        named_deps(x, out);
+                    }
+                }
+                CTy::Array(e, _) => named_deps(e, out),
+                // Vec / Slice / Ref 都是指针间接引用，可以成环
+                _ => {}
+            }
+        }
+        let mut adj: HashMap<String, Vec<String>> = HashMap::new();
+        for (n, fields) in &self.structs {
+            let e = adj.entry(n.clone()).or_default();
+            for (_, t) in fields {
+                named_deps(t, e);
+            }
+        }
+        for (n, def) in &self.enums {
+            let e = adj.entry(n.clone()).or_default();
+            for v in &def.variants {
+                for t in v.tuple.iter().chain(v.named.iter().map(|(_, t)| t)) {
+                    named_deps(t, e);
+                }
+            }
+        }
+        let mut spans: HashMap<String, Span> = HashMap::new();
+        for item in &prog.items {
+            match item {
+                Item::Struct(st) => {
+                    spans.insert(st.name.clone(), st.span);
+                }
+                Item::Enum(en) => {
+                    spans.insert(en.name.clone(), en.span);
+                }
+                _ => {}
+            }
+        }
+        fn walk(
+            cur: &str,
+            adj: &HashMap<String, Vec<String>>,
+            state: &mut HashMap<String, usize>,
+            path: &mut Vec<String>,
+            found: &mut Vec<Vec<String>>,
+        ) {
+            state.insert(cur.to_string(), 0);
+            path.push(cur.to_string());
+            for k in adj.get(cur).cloned().unwrap_or_default() {
+                match state.get(k.as_str()).copied() {
+                    Some(0) => {
+                        if let Some(pos) = path.iter().position(|x| *x == k) {
+                            let mut cyc = path[pos..].to_vec();
+                            cyc.push(k.clone());
+                            found.push(cyc);
+                        }
+                    }
+                    None => walk(&k, adj, state, path, found),
+                    _ => {}
+                }
+            }
+            path.pop();
+            state.insert(cur.to_string(), 1);
+        }
+        let mut state: HashMap<String, usize> = HashMap::new();
+        let nodes: Vec<String> = adj.keys().cloned().collect();
+        for n in nodes {
+            if !state.contains_key(&n) {
+                let mut path = Vec::new();
+                let mut found = Vec::new();
+                walk(&n, &adj, &mut state, &mut path, &mut found);
+                let mut reported: std::collections::HashSet<String> =
+                    std::collections::HashSet::new();
+                for cyc in found {
+                    let mut key = cyc.clone();
+                    key.sort();
+                    key.dedup();
+                    let key = key.join("->");
+                    if !reported.insert(key) {
+                        continue;
+                    }
+                    let span = spans
+                        .get(&cyc[0])
+                        .copied()
+                        .unwrap_or_default();
+                    self.err(
+                        "LX0250",
+                        format!("字段类型形成循环（内存大小无限）：{}", cyc.join(" -> ")),
+                        span,
+                    );
+                }
+            }
+        }
+    }
+
     fn collect(&mut self, prog: &Program) {
+        // 先把泛型定义和枚举名字登记齐：struct 字段可以引用同程序里声明在后
+        // 面的枚举，`cty_of` 判定“这是个已知类型名”只需要名字在册
+        for item in &prog.items {
+            match item {
+                Item::Struct(st) => {
+                    if !st.generics.is_empty() {
+                        self.generic_structs.insert(st.name.clone(), st.clone());
+                    } else {
+                        self.struct_decls.insert(st.name.clone());
+                    }
+                }
+                Item::Enum(en) => {
+                    if !en.generics.is_empty() {
+                        self.generic_enums.insert(en.name.clone(), en.clone());
+                    } else {
+                        self.enum_decls.insert(en.name.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
         for item in &prog.items {
             let Item::Struct(s) = item else { continue };
             if !s.generics.is_empty() {
-                // 泛型 struct 先登记，等用到某个具体实参组合再生成 typedef
-                self.generic_structs.insert(s.name.clone(), s.clone());
+                // 泛型 struct 等用到某个具体实参组合再生成 typedef
                 continue;
             }
             let mut fields = Vec::new();
@@ -523,7 +652,6 @@ impl Codegen {
             let Item::Enum(e) = item else { continue };
             if !e.generics.is_empty() {
                 // 泛型 enum 等具体实参组合出现时再实例化
-                self.generic_enums.insert(e.name.clone(), e.clone());
                 continue;
             }
             let mut variants = Vec::new();
@@ -600,6 +728,8 @@ impl Codegen {
                 self.enum_order.push(e.name.clone());
             }
         }
+
+        self.check_field_cycles(prog);
 
         for item in &prog.items {
             let Item::Fn(f) = item else { continue };
@@ -4363,7 +4493,7 @@ impl Codegen {
                                 };
                                 let v = match &fi.value {
                                     Some(v) => {
-                                        let (x, vt) = self.expr(v);
+                                        let (x, vt) = self.expr_expect(v, Some(fty.clone()));
                                         coerce(&vt, fty, x)
                                     }
                                     None => {
@@ -4500,7 +4630,7 @@ impl Codegen {
                                 }
                                 format!("{{ {} }}", elems.join(", "))
                             } else {
-                                let (x, vt) = self.expr(v);
+                                let (x, vt) = self.expr_expect(v, Some(fty.clone()));
                                 coerce(&vt, &fty, x)
                             }
                         }
@@ -6472,6 +6602,65 @@ b"""
         assert!(e < t, "枚举 typedef 应在元组之前：{c}");
         assert!(c.contains("(m_scrut).f1"), "元组成员比较：{c}");
         assert!(c.contains(".f0).tag == 0"), "枚举成员比 tag：{c}");
+    }
+
+    #[test]
+    fn struct_field_can_be_enum_declared_later() {
+        // 枚举声明在 struct 之后也能当字段；typedef 依赖排序保证 Flag 先于 Pair
+        let (c, d) = gen_c(
+            "struct Pair { b: Flag }\n\
+             enum Flag { Yes(i32), No }\n\
+             fn probe(pr: Pair): i32 {\n\
+                 match pr.b {\n\
+                     Flag::Yes(v) => { v },\n\
+                     Flag::No => 0 - 1,\n\
+                 }\n\
+             }\n\
+             fn main() { println(probe(Pair { b: Flag::Yes(7) })) }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        let e = c.find("} Flag;").expect("Flag typedef");
+        let t = c.find("} Pair;").expect("Pair typedef");
+        assert!(e < t, "枚举 typedef 应在 struct 之前：{c}");
+        assert!(c.contains("Flag m_scrut = v_pr.b;"), "应把字段值取进 m_scrut：{c}");
+    }
+
+    #[test]
+    fn struct_generic_enum_field_infers_from_expected() {
+        // 字段声明 `Option<i32>`；构造时裸 `Option::None` 依期望类型落地
+        let (c, d) = gen_c(
+            "struct Cfg { opt: Option<i32> }\n\
+             fn main() {\n\
+                 let c = Cfg { opt: Option::None }\n\
+                 println(c.opt.unwrap_or(3))\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("Option__i32 opt;"), "字段应用实例化类型：{c}");
+    }
+
+    #[test]
+    fn recursive_struct_via_vec_is_allowed() {
+        // `Vec` 是堆间接，自引用节点合法
+        let (c, d) = gen_c(
+            "struct Node { kids: Vec<Node> }\n\
+             fn main() {\n\
+                 let n = Node { kids: Vec::new() }\n\
+                 println(n.kids.len())\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("lx_vec_"), "应生成 Vec 实例：{c}");
+    }
+
+    #[test]
+    fn direct_field_cycle_reports_lx0250() {
+        // 同尺寸成环是无限大的 C 类型，必须报诊断而不是吐坏 C
+        let (_c, d) = gen_c("struct M { n: N }\n struct N { m: M }\n fn main() { print(1) }");
+        assert!(
+            d.iter().any(|x| x.code == "LX0250" && x.msg.contains("循环")),
+            "应报字段循环：{d:?}"
+        );
     }
 
     #[test]
