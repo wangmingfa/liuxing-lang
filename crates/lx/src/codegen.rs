@@ -960,6 +960,9 @@ impl Codegen {
              #include <string.h>\n\n\
              typedef struct lx_closure { void *fn; void *env; } lx_closure;\n\
              typedef struct lx_str { const char *data; int64_t len; } lx_str;\n\
+             /* 后面的字符串/切片 helper 要用托管分配口，而 GC 运行时更靠后输出，\n\
+                这里先行声明。 */\n\
+             static void *lx_gc_new(size_t n);\n\
              static int64_t lx_str_len(lx_str s) { return s.len; }\n\
              static bool lx_str_eq(lx_str a, lx_str b) {\n\
                  if (a.len != b.len) return false;\n\
@@ -978,7 +981,7 @@ impl Codegen {
              }\n\
              static lx_str lx_str_concat(lx_str a, lx_str b) {\n\
                  int64_t n = a.len + b.len;\n\
-                 char *p = malloc((size_t)n + 1);\n\
+                 char *p = lx_gc_new((size_t)n + 1);\n\
                  if (!p) { fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }\n\
                  memcpy(p, a.data, (size_t)a.len);\n\
                  memcpy(p + a.len, b.data, (size_t)b.len);\n\
@@ -992,7 +995,7 @@ impl Codegen {
              static lx_str lx_str_from_i64(int64_t v) {\n\
                  char buf[32];\n\
                  int n = snprintf(buf, sizeof buf, \"%lld\", (long long)v);\n\
-                 char *p = malloc((size_t)n + 1);\n\
+                 char *p = lx_gc_new((size_t)n + 1);\n\
                  if (!p) { fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }\n\
                  memcpy(p, buf, (size_t)n + 1);\n\
                  return (lx_str){ p, n };\n\
@@ -1000,13 +1003,13 @@ impl Codegen {
              static lx_str lx_str_from_f64(double v) {\n\
                  char buf[32];\n\
                  int n = snprintf(buf, sizeof buf, \"%g\", v);\n\
-                 char *p = malloc((size_t)n + 1);\n\
+                 char *p = lx_gc_new((size_t)n + 1);\n\
                  if (!p) { fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }\n\
                  memcpy(p, buf, (size_t)n + 1);\n\
                  return (lx_str){ p, n };\n\
              }\n\
              static lx_str lx_str_from_char(char c) {\n\
-                 char *p = malloc(2);\n\
+                 char *p = lx_gc_new(2);\n\
                  if (!p) { fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }\n\
                  p[0] = c; p[1] = '\\0';\n\
                  return (lx_str){ p, 1 };\n\
@@ -1023,7 +1026,9 @@ impl Codegen {
         self.out.push_str(
             r#"
 #define LX_GC_ON __LX_GC_ON__
-#define LX_GC_THRESHOLD 4096
+/* 累计分配 *字节数* 触发回收。缓冲托管之后单次分配可以是几 MB，按分配
+   次数计数会让一整个几何增长的序列都堆到下一轮，所以按字节预算。 */
+#define LX_GC_THRESHOLD (1 << 18)
 
 typedef struct lx_gc_hdr {
     struct lx_gc_hdr *next;
@@ -1044,6 +1049,9 @@ static void **lx_gc_rb;
 static size_t *lx_gc_rw;
 static size_t lx_gc_top;
 static size_t lx_gc_rcap;
+static lx_gc_hdr **lx_gc_starts;
+static size_t lx_gc_starts_n;
+static size_t lx_gc_starts_cap;
 static void **lx_gc_keepbuf;
 static size_t lx_gc_keep_n;
 static size_t lx_gc_keep_cap;
@@ -1145,9 +1153,48 @@ static void lx_gc_rebuild(void) {
     free(old);
 }
 
+/* 排序起点索引：切片与字符串视图指向对象 *内部*（`v.data + k`、`s.data + lo`），
+   按 payload 起点做精确哈希一定查不到。查不到时再二分找 "最后一个起点 <= w"，
+   落在 [start, start+size) 内即认定指向该对象。宁多活一轮也不提前释放。 */
+static int lx_gc_cmp_start(const void *a, const void *b) {
+    const void *pa = LX_GC_PAYLOAD(*(lx_gc_hdr *const *)a);
+    const void *pb = LX_GC_PAYLOAD(*(lx_gc_hdr *const *)b);
+    if (pa == pb) return 0;
+    return pa < pb ? -1 : 1;
+}
+
+static void lx_gc_build_starts(void) {
+    size_t n = 0;
+    for (lx_gc_hdr *h = lx_gc_all; h; h = h->next) n += 1;
+    if (n + 1 > lx_gc_starts_cap) {
+        lx_gc_starts_cap = n * 2 + 32;
+        lx_gc_starts = (lx_gc_hdr **)realloc(lx_gc_starts, lx_gc_starts_cap * sizeof(lx_gc_hdr *));
+    }
+    n = 0;
+    for (lx_gc_hdr *h = lx_gc_all; h; h = h->next) lx_gc_starts[n++] = h;
+    if (n > 1) qsort(lx_gc_starts, n, sizeof(lx_gc_hdr *), lx_gc_cmp_start);
+    lx_gc_starts_n = n;
+}
+
+static lx_gc_hdr *lx_gc_find_containing(void *w) {
+    size_t lo = 0;
+    size_t hi = lx_gc_starts_n;
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        if (LX_GC_PAYLOAD(lx_gc_starts[mid]) <= w) lo = mid + 1; else hi = mid;
+    }
+    if (lo == 0) return 0;
+    lx_gc_hdr *h = lx_gc_starts[lo - 1];
+    unsigned char *base = (unsigned char *)LX_GC_PAYLOAD(h);
+    unsigned char *p = (unsigned char *)w;
+    if (p >= base && p < base + h->size) return h;
+    return 0;
+}
+
 static void lx_gc_mark_word(void *w) {
     if (!w) return;
     lx_gc_hdr *h = *lx_gc_slot(w);
+    if (!h) h = lx_gc_find_containing(w);
     if (!h || h->marked) return;
     h->marked = 1;
     if (lx_gc_wl_n == lx_gc_wl_cap) {
@@ -1183,6 +1230,9 @@ void lx_gc_collect(void) {
     lx_gc_since = 0;
     for (lx_gc_hdr *h = lx_gc_all; h; h = h->next) h->marked = 0;
     lx_gc_wl_n = 0;
+    /* 标记之前重建起点索引：上一轮回收之后新分配的对象还没进索引，而视图指针
+       要靠它解析；标记结束后不再查这份表，残留的已释放项无害。 */
+    lx_gc_build_starts();
     lx_gc_mark_all();
     lx_gc_hdr *keep = 0;
     size_t alive = 0;
@@ -1195,6 +1245,19 @@ void lx_gc_collect(void) {
     lx_gc_all = keep;
     lx_gc_live = alive;
     lx_gc_rebuild();
+}
+
+/* 程序结束统一释放托管对象，让 ASan/valgrind 的输出只剩真正的越界与悬垂。 */
+static void lx_gc_free_all(void) {
+    lx_gc_hdr *h = lx_gc_all;
+    while (h) {
+        lx_gc_hdr *nxt = h->next;
+        free(h);
+        h = nxt;
+    }
+    lx_gc_all = 0;
+    lx_gc_live = 0;
+    lx_gc_starts_n = 0;
 }
 
 static size_t lx_gc_live_count(void) { return lx_gc_live; }
@@ -1225,6 +1288,7 @@ static void *lx_gc_alloc(size_t size) {
        （DESIGN §15.3），若先挂再回收，新对象会被自己的触发回收抹掉。 */
     if (LX_GC_ON && lx_gc_since >= (size_t)LX_GC_THRESHOLD) lx_gc_collect();
     lx_gc_hdr *h = (lx_gc_hdr *)malloc(sizeof(lx_gc_hdr) + size);
+    if (!h) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
     h->size = size;
     h->marked = 0;
     h->next = lx_gc_all;
@@ -1236,7 +1300,15 @@ static void *lx_gc_alloc(size_t size) {
     if (need > lx_gc_tab_cap * 7) lx_gc_rebuild();
     *lx_gc_slot(p) = h;
     lx_gc_live += 1;
-    lx_gc_since += 1;
+    lx_gc_since += size;
+    return p;
+}
+
+/* 分配即兜根：对象还没落进任何已登记的栈槽之前，靠 keepbuf 撑到本作用域结束。
+   缓冲的分配点全部走这里，否则中途一次回收就能把刚分配的块收走。 */
+static void *lx_gc_new(size_t n) {
+    void *p = lx_gc_alloc(n);
+    lx_gc_keep(p);
     return p;
 }
 
@@ -1260,7 +1332,7 @@ static lx_str lx_str_trim_end(lx_str s) {
 }
 static lx_str lx_str_trim(lx_str s) { return lx_str_trim_end(lx_str_trim_start(s)); }
 static lx_str lx_str_to_lower(lx_str s) {
-    char *p = malloc((size_t)s.len + 1);
+    char *p = lx_gc_new((size_t)s.len + 1);
     if (!p) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
     for (int64_t i = 0; i < s.len; i += 1) {
         unsigned char c = (unsigned char)s.data[i];
@@ -1270,7 +1342,7 @@ static lx_str lx_str_to_lower(lx_str s) {
     return (lx_str){ p, s.len };
 }
 static lx_str lx_str_to_upper(lx_str s) {
-    char *p = malloc((size_t)s.len + 1);
+    char *p = lx_gc_new((size_t)s.len + 1);
     if (!p) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
     for (int64_t i = 0; i < s.len; i += 1) {
         unsigned char c = (unsigned char)s.data[i];
@@ -1305,7 +1377,7 @@ static int64_t lx_str_count(lx_str s, lx_str sub) {
 static lx_str lx_str_repeat(lx_str s, int64_t n) {
     if (n < 0) n = 0;
     int64_t total = s.len * n;
-    char *p = malloc((size_t)total + 1);
+    char *p = lx_gc_new((size_t)total + 1);
     if (!p) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
     for (int64_t k = 0; k < n; k += 1) memcpy(p + k * s.len, s.data, (size_t)s.len);
     p[total] = '\0';
@@ -1319,7 +1391,7 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
         else { i += 1; }
     }
     int64_t total = (s.len - cnt * from.len) + cnt * to.len;
-    char *p = malloc((size_t)total + 1);
+    char *p = lx_gc_new((size_t)total + 1);
     if (!p) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
     int64_t w = 0;
     for (int64_t i = 0; i < s.len; ) {
@@ -1439,9 +1511,18 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
             let _ = writeln!(self.out, "static void {name}_push({name} *v, {e} x) {{");
             let _ = writeln!(self.out, "    if (v->len == v->cap) {{");
             let _ = writeln!(self.out, "        int64_t nc = v->cap ? v->cap * 2 : 4;");
+            // C11.2：托管模式下数据缓冲是 GC 对象，不能再用 realloc——换一块会
+            // 让对象起点变化，切片/字符串视图指向的旧区间就成了悬垂指针。这里
+            // 改成"新块 + 拷贝"，旧块不再被引用，下一轮回收自然释放。
             let _ = writeln!(
                 self.out,
-                "        void *nd = realloc(v->data, (size_t)nc * sizeof({e}));"
+                "        void *nd;"
+            );
+            let _ = writeln!(
+                self.out,
+                "        if (LX_GC_ON) {{ nd = lx_gc_alloc((size_t)nc * sizeof({e})); \
+                if (v->data) memcpy(nd, v->data, (size_t)v->cap * sizeof({e})); \
+                lx_gc_keep(nd); }} else {{ nd = realloc(v->data, (size_t)nc * sizeof({e})); }}"
             );
             let _ = writeln!(
                 self.out,
@@ -1564,7 +1645,7 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
 
         if self.fns.contains_key("main") {
             self.out
-                .push_str("int main(void) {\n    lx_main();\n    return 0;\n}\n");
+                .push_str("int main(void) {\n    lx_main();\n    lx_gc_free_all();\n    return 0;\n}\n");
         } else {
             self.out.push_str("int main(void) { return 0; }\n");
         }
@@ -2337,9 +2418,9 @@ static int64_t __N___slot(const __N__ *m, __KC__ k, int *found) {
 }
 static void __N___grow(__N__ *m) {
     int64_t nc = m->cap ? m->cap * 2 : 8;
-    __KC__ *nk = malloc((size_t)nc * sizeof(__KC__));
-    __VC__ *nv = malloc((size_t)nc * sizeof(__VC__));
-    unsigned char *ns = calloc((size_t)nc, 1);
+    __KC__ *nk = (__KC__ *)lx_gc_new((size_t)nc * sizeof(__KC__));
+    __VC__ *nv = (__VC__ *)lx_gc_new((size_t)nc * sizeof(__VC__));
+    unsigned char *ns = (unsigned char *)lx_gc_new((size_t)nc);
     if (!nk || !nv || !ns) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
     int64_t oldcap = m->cap; __KC__ *ok = m->keys; __VC__ *ov = m->vals; unsigned char *os = m->st;
     m->keys = nk; m->vals = nv; m->st = ns; m->cap = nc;
@@ -2353,7 +2434,9 @@ static void __N___grow(__N__ *m) {
                 ns[i] = 1; nk[i] = ok[j]; nv[i] = ov[j]; filled += 1;
             }
         }
-        free(ok); free(ov); free(os);
+        /* 托管模式下旧表不 free：还被句柄副本或视图引用的，二分索引会把
+           它们标成存活；没人引用的留给下一轮回收。GC 关闭时行为同修前。 */
+        if (!LX_GC_ON) { free(ok); free(ov); free(os); }
     }
     m->filled = filled;
 }
@@ -2385,7 +2468,7 @@ static int __N___remove(__N__ *m, __KC__ k) {
 }
 static int64_t __N___len(const __N__ *m) { return m->len; }
 static void __N___clear(__N__ *m) {
-    free(m->keys); free(m->vals); free(m->st);
+    if (!LX_GC_ON) { free(m->keys); free(m->vals); free(m->st); }
     m->keys = 0; m->vals = 0; m->st = 0; m->len = 0; m->filled = 0; m->cap = 0;
 }
 "#;
@@ -2920,7 +3003,7 @@ static void __N___clear(__N__ *m) {
 
     /// 把一段栈槽登记成根：这个局部/形参的槽位里可能出现托管指针
     fn gc_root(&mut self, s: &mut String, t: &CTy, slot: &str) {
-        if !self.may_hold_ptr(t) {
+        if !self.needs_root(t) {
             return;
         }
         let _ = writeln!(
@@ -2977,23 +3060,58 @@ static void __N___clear(__N__ *m) {
         self.holds_ptr(t, &mut Vec::new())
     }
 
-    /// 托管指针若被写进 GC 扫不到的缓冲区（Vec/Map/切片的数据区），
-    /// 回收就会提前释放仍被引用的对象。检测到这种实例化时整体停用 GC，
-    /// 退回普通 malloc + 不回收的既有语义（安全，但与现状一样不省内存）。
+    /// C11.2：该类型的槽位里可能出现 *任何* 指向 GC 对象的指针——闭包环境、
+    /// 字符串缓冲、`Vec`/`Map` 的数据区、迭代器状态。凡是的局部与临时都要登记
+    /// 成根，否则缓冲被回收之后句柄里就是悬垂指针。与 `holds_ptr` 的区别：
+    /// `holds_ptr` 只关心"闭包指针"，用来判断能否被藏进未扫描的缓冲。
+    fn needs_root(&self, t: &CTy) -> bool {
+        self.root_scan(t, &mut Vec::new())
+    }
+
+    fn root_scan(&self, t: &CTy, seen: &mut Vec<String>) -> bool {
+        match t {
+            CTy::Closure { .. } | CTy::Str | CTy::Vec(_) | CTy::Map(..) | CTy::Slice(_)
+            | CTy::Ref(..) => true,
+            CTy::Array(e, _) => self.root_scan(e, seen),
+            CTy::Tuple(ts) => ts.iter().any(|x| self.root_scan(x, seen)),
+            CTy::Named(n) => {
+                if n.starts_with("lx_iter_") {
+                    return true;
+                }
+                if seen.iter().any(|x| x == n) {
+                    return false;
+                }
+                seen.push(n.clone());
+                if let Some(fs) = self.structs.get(n) {
+                    if fs.iter().any(|(_, ft)| self.root_scan(ft, seen)) {
+                        return true;
+                    }
+                }
+                if let Some(def) = self.enums.get(n) {
+                    for v in &def.variants {
+                        if v.tuple.iter().any(|t| self.root_scan(t, seen)) {
+                            return true;
+                        }
+                        if v.named.iter().any(|(_, t)| self.root_scan(t, seen)) {
+                            return true;
+                        }
+                    }
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// C11.1 里，闭包指针一旦进了 `Vec`/`Map`/切片的数据区就扫不到，只能整体
+    /// 停用 GC。C11.2 把这些缓冲本身变成被扫描、被回收的对象（`lx_gc_scan` 逐字
+    /// 遍历 payload，指针照原样能被认出来），所以这条兜底不再需要。
+    /// 保留判定入口：将来出现真正扫不到的存放位置时在这里加回。
     fn gc_blocked(&self) -> bool {
-        if self.vec_order.iter().any(|t| self.may_hold_ptr(t)) {
-            return true;
-        }
-        if self
-            .slice_order
-            .iter()
-            .any(|t| self.may_hold_ptr(t))
-        {
-            return true;
-        }
-        self.map_order
-            .iter()
-            .any(|(k, v)| self.may_hold_ptr(k) || self.may_hold_ptr(v))
+        let _ = &self.vec_order;
+        let _ = &self.slice_order;
+        let _ = &self.map_order;
+        false
     }
 
     fn capture_field_decl(&self, t: &CTy, name: &str) -> String {
@@ -9480,6 +9598,70 @@ b"""
         );
     }
 
+    /// C11.2：字符串、`Vec` 缓冲区、`Map` 的三张表都改成 GC 对象，
+    /// 并给运行时补上"按对象起点二分解析内部指针"的能力
+    #[test]
+    fn buffers_are_gc_managed() {
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 let mut a = \"ab\" + \"cd\"\n\
+                 let b = a.trim()\n\
+                 let mut v: Vec<i32> = Vec::new()\n\
+                 v.push(1)\n\
+                 let mut m: Map<i32, str> = Map::new()\n\
+                 m.insert(1, b)\n\
+                 println(v.len() + m.len())\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("static void *lx_gc_new(size_t n);"),
+            "缺少 lx_gc_new 前向声明"
+        );
+        assert!(
+            c.contains("lx_gc_new") && !c.contains("char *nb = (char *)malloc("),
+            "字符串拼接仍在使用裸 malloc"
+        );
+        assert!(
+            c.contains("static int lx_gc_cmp_start(")
+                && c.contains("static void lx_gc_build_starts(void)")
+                && c.contains("h = lx_gc_find_containing(w)"),
+            "缺少对象起点二分索引"
+        );
+        let mark_at = c.find("lx_gc_mark_all();").unwrap_or(0);
+        let build_at = c.find("lx_gc_build_starts();").unwrap_or(usize::MAX);
+        assert!(
+            mark_at != 0 && build_at < mark_at,
+            "索引没有在 marking 之前重建：build={build_at} mark={mark_at}"
+        );
+        assert!(
+            c.contains("#define LX_GC_THRESHOLD") && c.contains("lx_gc_since += size"),
+            "GC 阈值未按字节预算累计"
+        );
+        assert!(
+            c.contains("nd = lx_gc_alloc((size_t)nc * sizeof")
+                && c.contains("lx_gc_keep(nd)"),
+            "Vec 缓冲区未纳入 GC"
+        );
+        // 托管分支只换块，不释放旧块（旧块成了垃圾，下一轮回收处理）；
+        // realloc 只保留在非托管模式下，语义与 C11.1 一致
+        assert!(
+            c.contains("nd = realloc(v->data,") && !c.contains("free(v->data)"),
+            "Vec 增长在托管模式下不该主动释放旧缓冲区"
+        );
+        assert!(
+            c.matches("if (!LX_GC_ON) {").count() >= 2,
+            "Map 扩容/清空在托管模式下不该 free 旧表"
+        );
+        assert!(
+            c.contains("(int32_t *)lx_gc_new((size_t)nc * sizeof(int32_t))")
+                && c.contains("(unsigned char *)lx_gc_new((size_t)nc)")
+                && c.contains("char *p = lx_gc_new((size_t)n + 1);"),
+            "Map 的键表/状态表与字符串缓冲未纳入 GC"
+        );
+        assert!(c.contains("lx_gc_free_all();"), "main 末尾没有回收残留对象");
+    }
+
     /// C11：`?` 传播的出口也要还原根栈，否则根栈会越过已死的栈帧
     #[test]
     fn try_propagation_restores_gc_scope() {
@@ -9508,9 +9690,10 @@ b"""
         let _ = (pop, at);
     }
 
-    /// C11：托管指针可能藏进 GC 扫不到的缓冲区时，整体停用回收
+    /// C11.2：闭包进了 `Vec`/`Map` 也照样能被扫到（缓冲本身是 GC 对象），
+    /// 不再需要像 C11.1 那样整体停用回收
     #[test]
-    fn gc_disabled_when_closures_escape_into_containers() {
+    fn closures_in_containers_keep_gc_enabled() {
         let (c, d) = gen_c(
             "fn mk(k: i32): fn(i32): i32 {\n\
                  (x: i32) => x + k\n\
@@ -9523,8 +9706,8 @@ b"""
         );
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(
-            c.contains("#define LX_GC_ON 0"),
-            "Vec<闭包> 应停用 GC：{}",
+            c.contains("#define LX_GC_ON 1"),
+            "C11.2 之后缓冲本身被扫描，Vec<闭包> 不该再停用 GC：{}",
             c.lines().find(|l| l.contains("LX_GC_ON")).unwrap_or("")
         );
         let (plain, d2) = gen_c(
