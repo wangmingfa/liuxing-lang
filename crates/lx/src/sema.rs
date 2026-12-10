@@ -3333,7 +3333,7 @@ impl Checker {
                         };
                         if let Some(a) = args.first() {
                             let at = self.expr(a, Some(&want));
-                            if !self.compatible(&at, &want) {
+                            if !self.fn_shape_ok(&at, &want) {
                                 self.err("LX0211", "`for_each` 需要一个 `fn(T)` 闭包");
                             }
                         }
@@ -3353,7 +3353,7 @@ impl Checker {
                         };
                         if let Some(a) = args.first() {
                             let at = self.expr(a, Some(&want));
-                            if !self.compatible(&at, &want) {
+                            if !self.fn_shape_ok(&at, &want) {
                                 self.err(
                                     "LX0211",
                                     format!("`{name}` 需要一个 `fn(T): bool` 闭包"),
@@ -3376,7 +3376,7 @@ impl Checker {
                         };
                         if let Some(a) = args.first() {
                             let at = self.expr(a, Some(&want));
-                            if !self.compatible(&at, &want) {
+                            if !self.fn_shape_ok(&at, &want) {
                                 self.err("LX0211", "`filter` 需要一个 `fn(T): bool` 闭包");
                             }
                         }
@@ -3400,13 +3400,121 @@ impl Checker {
                             ret: Box::new(acc.clone()),
                         };
                         let at = self.expr(&args[1], Some(&want));
-                        if !self.compatible(&at, &want) {
+                        if !self.fn_shape_ok(&at, &want) {
                             self.err(
                                 "LX0211",
                                 format!("`fold` 需要一个 `fn({}, T): {}` 闭包", acc.render(), acc.render()),
                             );
                         }
                         return acc;
+                    }
+                    // map 的结果元素类型来自闭包体的返回值，不是容器元素类型，
+                    // 所以要先按参数类型检查闭包、再把推断出的返回类型用作新元素类型
+                    "map" => {
+                        if args.len() != 1 {
+                            self.err("LX0210", "`map` 需要 1 个闭包参数");
+                        }
+                        if let Some((local, path)) = self.place_path(base) {
+                            self.access(local, path, AccessKind::Read);
+                        }
+                        let out = args
+                            .first()
+                            .map(|a| self.closure_ret_of(a, &[elem.clone()], name))
+                            .unwrap_or(Ty::Error);
+                        return Ty::Named {
+                            name: "Vec".into(),
+                            args: vec![out],
+                        };
+                    }
+                    "reduce" => {
+                        if args.len() != 1 {
+                            self.err("LX0210", "`reduce` 需要 1 个闭包参数");
+                        }
+                        if let Some((local, path)) = self.place_path(base) {
+                            self.access(local, path, AccessKind::Read);
+                        }
+                        let given = vec![elem.clone(), elem.clone()];
+                        let out = args
+                            .first()
+                            .map(|a| self.closure_ret_of(a, &given, name))
+                            .unwrap_or(Ty::Error);
+                        if !self.compatible(&out, &elem) && !out.is_error() {
+                            self.err(
+                                "LX0211",
+                                format!(
+                                    "`reduce` 的闭包返回值 {} 与元素类型 {} 不符",
+                                    out.render(),
+                                    elem.render()
+                                ),
+                            );
+                        }
+                        return Ty::Named {
+                            name: "Option".into(),
+                            args: vec![elem],
+                        };
+                    }
+                    "take" | "skip" => {
+                        if args.len() != 1 {
+                            self.err("LX0210", format!("`{name}` 需要 1 个数量参数"));
+                        }
+                        if let Some((local, path)) = self.place_path(base) {
+                            self.access(local, path, AccessKind::Read);
+                        }
+                        if let Some(a) = args.first() {
+                            let n = self.expr(a, None);
+                            if !matches!(n, Ty::Int(_) | Ty::Error) {
+                                self.err("LX0211", format!("`{name}` 的数量参数需要整数类型"));
+                            }
+                        }
+                        return Ty::Named {
+                            name: "Vec".into(),
+                            args: vec![elem],
+                        };
+                    }
+                    "enumerate" => {
+                        if !args.is_empty() {
+                            self.err("LX0210", "`enumerate` 不接受参数");
+                        }
+                        if let Some((local, path)) = self.place_path(base) {
+                            self.access(local, path, AccessKind::Read);
+                        }
+                        let pair = Ty::Tuple(vec![Ty::Int(IntTy::Usize), elem]);
+                        return Ty::Named {
+                            name: "Vec".into(),
+                            args: vec![pair],
+                        };
+                    }
+                    "zip" => {
+                        if args.len() != 1 {
+                            self.err("LX0210", "`zip` 需要 1 个 `Vec` 参数");
+                        }
+                        if let Some((local, path)) = self.place_path(base) {
+                            self.access(local, path, AccessKind::Read);
+                        }
+                        let other = args
+                            .first()
+                            .map(|a| self.expr(a, None))
+                            .unwrap_or(Ty::Error);
+                        let o = match &other {
+                            Ty::Named { name: n2, args: a2 }
+                                if n2 == "Vec" && a2.len() == 1 =>
+                            {
+                                a2[0].clone()
+                            }
+                            Ty::Error => Ty::Error,
+                            _ => {
+                                self.err(
+                                    "LX0211",
+                                    format!("`zip` 需要一个 `Vec<U>`，实际是 `{}`", other.render()),
+                                );
+                                Ty::Unit
+                            }
+                        };
+                        let pair = Ty::Tuple(vec![elem, o]);
+                        return Ty::Named {
+                            name: "Vec".into(),
+                            args: vec![pair],
+                        };
                     }
                     _ => {}
                 }
@@ -3858,9 +3966,99 @@ impl Checker {
         expected: Option<&Ty>,
     ) -> Ty {
         let expected_fn = match expected {
-            Some(Ty::Fn { params, ret, .. }) => Some((params.clone(), (**ret).clone())),
+            Some(Ty::Fn { params, ret, .. }) => {
+                Some((params.clone(), Some((**ret).clone())))
+            }
             _ => None,
         };
+        self.check_closure_inner(params, ret, body, expected_fn)
+    }
+
+    /// 组合子闭包的形状校验：只比对参数与返回类型。
+    /// `is_mut` 取决于闭包是否可变捕获外层变量（`sum += x` 这类写法），
+    /// 而这些组合子对两种形态都能调用，不能拿它当类型不匹配。
+    fn fn_shape_ok(&mut self, at: &Ty, want: &Ty) -> bool {
+        let (params, ret) = match want {
+            Ty::Fn { params, ret, .. } => (params, ret),
+            _ => return self.compatible(at, want),
+        };
+        match at {
+            Ty::Fn {
+                params: p,
+                ret: r,
+                ..
+            } => {
+                if p.len() != params.len() {
+                    return false;
+                }
+                p.iter()
+                    .zip(params.iter())
+                    .all(|(a, b)| self.compatible(a, b) || a.is_error())
+                    && (self.compatible(r, ret) || r.is_error())
+            }
+            _ => false,
+        }
+    }
+
+    /// 组合子专用：按给定的参数类型检查闭包，返回它推断出来的返回类型。
+    /// 参数标注与容器元素类型不符时同样报 LX0211。
+    fn closure_ret_of(&mut self, a: &Expr, given: &[Ty], who: &str) -> Ty {
+        let t = match &a.kind {
+            ExprKind::Closure { params, ret, body } => {
+                self.check_closure_given_params(params, ret.as_ref(), body, given)
+            }
+            _ => self.expr(a, None),
+        };
+        match t {
+            Ty::Fn { params, ret, .. } => {
+                for (i, p) in params.iter().enumerate() {
+                    if let Some(g) = given.get(i) {
+                        if !self.compatible(p, g) && !p.is_error() {
+                            self.err(
+                                "LX0211",
+                                format!(
+                                    "`{who}` 的闭包第 {} 个参数类型 {} 与元素类型 {} 不符",
+                                    i + 1,
+                                    p.render(),
+                                    g.render()
+                                ),
+                            );
+                        }
+                    }
+                }
+                *ret
+            }
+            Ty::Error => Ty::Error,
+            other => {
+                self.err(
+                    "LX0211",
+                    format!("`{who}` 需要一个闭包，实际是 `{}`", other.render()),
+                );
+                Ty::Error
+            }
+        }
+    }
+
+    /// 参数类型已经定下来、返回类型要等闭包体算出来才知道。
+    /// `map` 这类组合子的结果元素类型就是这么反推出来的。
+    fn check_closure_given_params(
+        &mut self,
+        params: &[Param],
+        ret: Option<&Type>,
+        body: &ClosureBody,
+        given: &[Ty],
+    ) -> Ty {
+        self.check_closure_inner(params, ret, body, Some((given.to_vec(), None)))
+    }
+
+    /// `expected_fn` 的第二项是 `None` 表示"只约束参数、返回类型待推断"
+    fn check_closure_inner(
+        &mut self,
+        params: &[Param],
+        ret: Option<&Type>,
+        body: &ClosureBody,
+        expected_fn: Option<(Vec<Ty>, Option<Ty>)>,
+    ) -> Ty {
 
         let mut param_tys = Vec::new();
         for (i, p) in params.iter().enumerate() {
@@ -3878,10 +4076,13 @@ impl Checker {
             };
             param_tys.push(ty);
         }
-        let declared_ret = match (ret.map(|t| self.lower_ty(t, &[], self.cur_span)), expected_fn.as_ref()) {
+        let declared_ret = match (
+            ret.map(|t| self.lower_ty(t, &[], self.cur_span)),
+            expected_fn.as_ref(),
+        ) {
             (Some(t), _) => Some(t),
-            (None, Some((_, r))) => Some(r.clone()),
-            (None, None) => None,
+            (None, Some((_, Some(r)))) => Some(r.clone()),
+            _ => None,
         };
         let ret_ty = declared_ret.clone().unwrap_or(Ty::Unit);
 
@@ -5712,8 +5913,69 @@ fn main() {
 
     #[test]
     fn combinator_unknown_still_lx0220() {
-        // map 属后续，未知方法仍落 LX0220
-        let c = codes(&format!("{} v.map((x) => x) }}", vec_decl()));
+        // find 仍未实现，未知方法仍落 LX0220
+        let c = codes(&format!("{} v.find((x) => x) }}", vec_decl()));
         assert!(c.contains(&"LX0220"), "实际：{c:?}");
+    }
+
+    /// map 的结果元素类型由闭包体反推，不是容器元素类型
+    #[test]
+    fn map_infers_element_type_from_closure_body() {
+        let ok = codes(&format!(
+            "{} let w: Vec<bool> = v.map((x) => x > 1) }}",
+            vec_decl()
+        ));
+        assert!(ok.is_empty(), "反推出的元素类型应可用于标注：{ok:?}");
+        let bad = codes(&format!(
+            "{} let w: Vec<i32> = v.map((x) => x > 1) }}",
+            vec_decl()
+        ));
+        assert!(
+            bad.contains(&"LX0211"),
+            "反推类型与标注不符应报 LX0211：{bad:?}"
+        );
+    }
+
+    #[test]
+    fn map_closure_param_must_match_elem() {
+        let c = codes(&format!("{} let w = v.map((x: str) => x) }}", vec_decl()));
+        assert!(
+            c.contains(&"LX0211"),
+            "闭包参数标注与元素类型不符应报 LX0211：{c:?}"
+        );
+    }
+
+    #[test]
+    fn reduce_and_zip_combinator_types() {
+        // reduce 返回 Option<T>，空表不报错
+        let ok = codes(&format!(
+            "{} let r: Option<i32> = v.reduce((a, b) => a + b) }}",
+            vec_decl()
+        ));
+        assert!(ok.is_empty(), "实际：{ok:?}");
+        // reduce 的闭包返回值必须与元素类型一致
+        let bad = codes(&format!(
+            "{} let r = v.reduce((a, b) => a > b) }}",
+            vec_decl()
+        ));
+        assert!(
+            bad.contains(&"LX0211"),
+            "reduce 返回值类型不符应报 LX0211：{bad:?}"
+        );
+        // zip 需要另一个 Vec
+        let notvec = codes(&format!("{} let w = v.zip(3) }}", vec_decl()));
+        assert!(
+            notvec.contains(&"LX0211"),
+            "zip 参数不是 Vec 应报 LX0211：{notvec:?}"
+        );
+        // enumerate 产出 (usize, T) 对
+        let pair = codes(&format!(
+            "{} let w: Vec<(usize, i32)> = v.enumerate() }}",
+            vec_decl()
+        ));
+        assert!(pair.is_empty(), "实际：{pair:?}");
+        // take 的数量参数需要整数
+        let t = codes(&format!("{} let w: Vec<i32> = v.take(2usize) }}", vec_decl()));
+        assert!(t.is_empty(), "实际：{t:?}");
     }
 }

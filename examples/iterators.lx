@@ -1,5 +1,5 @@
 // 迭代器组合子（急切版，作用于 Vec）
-// filter / fold / any / all / for_each
+// filter / fold / reduce / map / take / skip / enumerate / zip / any / all / for_each
 fn main() {
     // 造一个 0..9 的向量
     let mut v: Vec<i32> = Vec::new();
@@ -40,4 +40,40 @@ fn main() {
     words.push("kiwi");
     let longs = words.filter((s) => s.len() > lim);
     println(longs.len());
+
+    // map：结果元素类型由闭包体反推，这里得到 Vec<bool>
+    let flags = v.map((x) => x > 5);
+    let mut hot = 0;
+    flags.for_each((b) => { if b { hot = hot + 1 } });
+    println(hot);
+
+    // map 到 str
+    let labels = v.map((x) => "n");
+    println(labels.len());
+
+    // reduce 不需要初值，空表会得到 None
+    let biggest = v.reduce((a, b) => {
+        if a > b { a } else { b }
+    });
+    println(biggest.unwrap_or(-1));
+    let mut empty: Vec<i32> = Vec::new();
+    println(empty.reduce((a, b) => a + b).is_none());
+
+    // take / skip 的数量会夹紧到实际长度
+    let head = v.take(3);
+    let tail = v.skip(7);
+    println(head.len());
+    println(tail.len());
+    let clamped = v.take(99);
+    println(clamped.len());
+
+    // enumerate / zip 产出元组元素
+    let pairs = v.enumerate();
+    let first = pairs[0];
+    println(first.0);
+    println(first.1);
+    let zipped = v.zip(labels);
+    let third = zipped[2];
+    println(third.1);
+    println(zipped.len());
 }

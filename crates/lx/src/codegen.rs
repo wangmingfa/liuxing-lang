@@ -6523,6 +6523,186 @@ static void __N___clear(__N__ *m) {
                         );
                         return (expr, ret_ty);
                     }
+                    // map 的元素类型是闭包体的返回类型，不是容器元素类型：
+                    // 传入的期望 ret 只是占位，字面量生成时会用推断出的真实类型
+                    "map" => {
+                        let Some(a) = args.first() else {
+                            self.err("LX0251", "`map` 需要 1 个闭包参数", span);
+                            return ("0".into(), Some(CTy::Vec(Box::new(elem.clone()))));
+                        };
+                        let (fc, ft) = self.expr_expect(
+                            a,
+                            Some(CTy::Closure {
+                                params: vec![elem.clone()],
+                                ret: Box::new(CTy::Unit),
+                            }),
+                        );
+                        let out = match &ft {
+                            Some(CTy::Closure { ret, .. }) => (**ret).clone(),
+                            _ => CTy::Unit,
+                        };
+                        let oname = self.ensure_vec(&out);
+                        let e = elem.c();
+                        self.block_id += 1;
+                        let id = self.block_id;
+                        let call = self.closure_call(
+                            &format!("_f{id}"),
+                            &ft,
+                            std::slice::from_ref(&elem),
+                            &out.c(),
+                            &[format!("_x{id}")],
+                        );
+                        return (
+                            format!(
+                                "__extension__ ({{ lx_closure _f{id} = {fc}; {vname} _src{id} = {b}; \
+                                 {oname} _out{id} = {oname}_new(); \
+                                 for (int64_t _i{id} = 0; _i{id} < _src{id}.len; _i{id} += 1) {{ \
+                                 {e} _x{id} = (({e} *)_src{id}.data)[_i{id}]; \
+                                 {oname}_push(&_out{id}, {call}); }} _out{id}; }})"
+                            ),
+                            Some(CTy::Vec(Box::new(out))),
+                        );
+                    }
+                    "take" | "skip" => {
+                        let Some(a) = args.first() else {
+                            self.err("LX0251", format!("`{name}` 需要 1 个数量参数"), span);
+                            return ("0".into(), Some(CTy::Vec(Box::new(elem.clone()))));
+                        };
+                        let (nc, _nt) = self.expr(a);
+                        let e = elem.c();
+                        self.block_id += 1;
+                        let id = self.block_id;
+                        let clamp = format!(
+                            "int64_t _n{id} = (int64_t)({nc}); if (_n{id} < 0) _n{id} = 0; \
+                             if (_n{id} > _src{id}.len) _n{id} = _src{id}.len;"
+                        );
+                        let (lo, hi) = if name == "take" {
+                            (format!("0"), format!("_n{id}"))
+                        } else {
+                            (format!("_n{id}"), format!("_src{id}.len"))
+                        };
+                        return (
+                            format!(
+                                "__extension__ ({{ {vname} _src{id} = {b}; {clamp} \
+                                 {vname} _out{id} = {vname}_new(); \
+                                 for (int64_t _i{id} = {lo}; _i{id} < {hi}; _i{id} += 1) {{ \
+                                 {vname}_push(&_out{id}, (({e} *)_src{id}.data)[_i{id}]); }} \
+                                 _out{id}; }})"
+                            ),
+                            Some(CTy::Vec(Box::new(elem.clone()))),
+                        );
+                    }
+                    "enumerate" => {
+                        if !args.is_empty() {
+                            self.err("LX0251", "`enumerate` 不接受参数", span);
+                        }
+                        let e = elem.c();
+                        // usize 在代码生成里落地成 int64_t（与标量映射表一致）
+                        let pt = vec![CTy::I64, elem.clone()];
+                        let pname = self.ensure_tuple(&pt);
+                        let oname = self.ensure_vec(&CTy::Tuple(pt.clone()));
+                        self.block_id += 1;
+                        let id = self.block_id;
+                        return (
+                            format!(
+                                "__extension__ ({{ {vname} _src{id} = {b}; {oname} _out{id} = {oname}_new(); \
+                                 for (int64_t _i{id} = 0; _i{id} < _src{id}.len; _i{id} += 1) {{ \
+                                 {pname} _p{id} = (({pname}){{ .f0 = _i{id}, .f1 = (({e} *)_src{id}.data)[_i{id}] }}); \
+                                 {oname}_push(&_out{id}, _p{id}); }} _out{id}; }})"
+                            ),
+                            Some(CTy::Vec(Box::new(CTy::Tuple(pt)))),
+                        );
+                    }
+                    "zip" => {
+                        let Some(a) = args.first() else {
+                            self.err("LX0251", "`zip` 需要 1 个 Vec 参数", span);
+                            return ("0".into(), Some(CTy::Vec(Box::new(CTy::Tuple(vec![
+                                elem.clone(),
+                                CTy::Unit,
+                            ])))));
+                        };
+                        let (oc, ot) = self.expr(a);
+                        let other = match &ot {
+                            Some(CTy::Vec(t)) => (**t).clone(),
+                            _ => {
+                                self.err(
+                                    "LX0251",
+                                    "`zip` 只支持另一个 `Vec` 作为参数",
+                                    span,
+                                );
+                                CTy::Unit
+                            }
+                        };
+                        let pt = vec![elem.clone(), other.clone()];
+                        let pname = self.ensure_tuple(&pt);
+                        let oname = self.ensure_vec(&CTy::Tuple(pt.clone()));
+                        let ovname = self.ensure_vec(&other);
+                        let (e, o) = (elem.c(), other.c());
+                        self.block_id += 1;
+                        let id = self.block_id;
+                        return (
+                            format!(
+                                "__extension__ ({{ {vname} _src{id} = {b}; {ovname} _osrc{id} = {oc}; \
+                                 int64_t _n{id} = _src{id}.len < _osrc{id}.len ? _src{id}.len : _osrc{id}.len; \
+                                 {oname} _out{id} = {oname}_new(); \
+                                 for (int64_t _i{id} = 0; _i{id} < _n{id}; _i{id} += 1) {{ \
+                                 {pname} _p{id} = (({pname}){{ .f0 = (({e} *)_src{id}.data)[_i{id}], \
+                                 .f1 = (({o} *)_osrc{id}.data)[_i{id}] }}); \
+                                 {oname}_push(&_out{id}, _p{id}); }} _out{id}; }})"
+                            ),
+                            Some(CTy::Vec(Box::new(CTy::Tuple(pt)))),
+                        );
+                    }
+                    "reduce" => {
+                        let Some(a) = args.first() else {
+                            self.err("LX0251", "`reduce` 需要 1 个闭包参数", span);
+                            return ("0".into(), Some(CTy::Unit));
+                        };
+                        let params = vec![elem.clone(), elem.clone()];
+                        let (fc, ft) = self.expr_expect(
+                            a,
+                            Some(CTy::Closure {
+                                params: params.clone(),
+                                ret: Box::new(elem.clone()),
+                            }),
+                        );
+                        let Some(opt) = self.instantiate_enum("Option", &[elem.clone()]) else {
+                            self.err("LX0251", "`reduce` 需要内建 `Option`", span);
+                            return ("0".into(), Some(CTy::Unit));
+                        };
+                        let def = self.enums.get(&opt).cloned();
+                        let some = def
+                            .as_ref()
+                            .and_then(|d| d.variants.iter().position(|v| v.name == "Some"))
+                            .unwrap_or(0);
+                        let none = def
+                            .as_ref()
+                            .and_then(|d| d.variants.iter().position(|v| v.name == "None"))
+                            .unwrap_or(1);
+                        let e = elem.c();
+                        self.block_id += 1;
+                        let id = self.block_id;
+                        let call = self.closure_call(
+                            &format!("_f{id}"),
+                            &ft,
+                            &params,
+                            &e,
+                            &[format!("_acc{id}"), format!("_x{id}")],
+                        );
+                        return (
+                            format!(
+                                "__extension__ ({{ lx_closure _f{id} = {fc}; {vname} _src{id} = {b}; \
+                                 {e} _acc{id}; bool _has{id} = false; \
+                                 for (int64_t _i{id} = 0; _i{id} < _src{id}.len; _i{id} += 1) {{ \
+                                 {e} _x{id} = (({e} *)_src{id}.data)[_i{id}]; \
+                                 if (!_has{id}) {{ _acc{id} = _x{id}; _has{id} = true; }} \
+                                 else {{ _acc{id} = {call}; }} }} \
+                                 {opt} _r{id}; if (_has{id}) {{ _r{id}.tag = {some}; _r{id}.u.Some.f0 = _acc{id}; }} \
+                                 else {{ _r{id}.tag = {none}; }} _r{id}; }})"
+                            ),
+                            Some(CTy::Named(opt)),
+                        );
+                    }
                     "fold" => {
                         let (ac, at) = self.expr(&args[0]);
                         let e = elem.c();
@@ -8372,6 +8552,69 @@ b"""
 
     #[test]
     /// `?` 传播是函数出口之一，必须与 `return` 一样先跑已登记的 defer
+    /// B9.2：map 的新元素类型来自闭包体推断，不是容器元素类型
+    #[test]
+    fn map_uses_inferred_element_type() {
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 let mut v: Vec<i32> = Vec::new();\n\
+                 v.push(1)\n\
+                 let w = v.map((x) => x > 0)\n\
+                 println(w.len())\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("lx_vec_b_push(&_out"),
+            "map 应生成 bool 元素的新向量：{}",
+            c.lines()
+                .find(|l| l.contains(".map") || l.contains("_out"))
+                .unwrap_or("")
+        );
+        // 反推成 str 时同样按 str 建向量
+        let (c2, d2) = gen_c(
+            "fn main() {\n\
+                 let mut v: Vec<i32> = Vec::new();\n\
+                 let w = v.map((x) => \"a\")\n\
+                 println(w.len())\n\
+             }",
+        );
+        assert!(d2.is_empty(), "实际：{d2:?}");
+        assert!(c2.contains("lx_vec_s_new()"), "map 到 str 应建 str 向量");
+    }
+
+    #[test]
+    fn eager_chain_combinators_expand_in_statement_expr() {
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 let mut v: Vec<i32> = Vec::new();\n\
+                 let t = v.take(2)\n\
+                 let s = v.skip(1)\n\
+                 let e = v.enumerate()\n\
+                 let z = v.zip(v)\n\
+                 let r = v.reduce((a, b) => a + b)\n\
+                 println(t.len())\n\
+                 println(s.len())\n\
+                 println(e.len())\n\
+                 println(z.len())\n\
+                 match r {\n\
+                     Option::Some(x) => println(x),\n\
+                     Option::None => println(0),\n\
+                 }\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        // take/skip：数量夹紧到 [0, len]
+        assert!(c.contains("if (_n"), "take/skip 应夹紧数量：{c}");
+        // enumerate/zip：元组元素按 .f0/.f1 装配
+        assert!(c.contains(".f0 = _i"), "enumerate 应写入下标");
+        assert!(c.contains(".f1 = ((int32_t *)_osrc"), "zip 应写入另一侧元素");
+        assert!(c.contains("lx_tup_"), "enumerate/zip 应生成元组类型");
+        // reduce：空表产出 None，非空 Some
+        assert!(c.contains("_has"), "reduce 需要空表标记");
+        assert!(c.contains("Option__i32 _r"), "reduce 应返回 Option");
+    }
+
     /// C11：闭包环境与捕获单元走托管分配，分配后立刻按值兜住根
     #[test]
     fn closure_env_and_cells_are_gc_managed() {
