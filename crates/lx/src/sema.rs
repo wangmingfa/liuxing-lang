@@ -3633,6 +3633,36 @@ mod tests {
     }
 
     #[test]
+    fn struct_literal_inside_parens_in_condition_is_ok() {
+        // 条件位置禁止裸结构体字面量，但括号把 `{` 隔开了，括号内应当允许（与 Rust 一致）
+        let c = codes(
+            "struct P { x: i32 }\n\
+             fn main() {\n\
+                 let p = P { x: 1 }\n\
+                 if (P { x: 2 }).x > 0 {\n\
+                     println(p.x)\n\
+                 }\n\
+             }",
+        );
+        assert!(c.is_empty(), "实际：{c:?}");
+    }
+
+    #[test]
+    fn struct_literal_inside_call_args_in_condition_is_ok() {
+        // 调用参数由 `(` `,` 分隔，不再和语句块混淆
+        let c = codes(
+            "struct P { x: i32 }\n\
+             fn f(p: P): i32 { p.x }\n\
+             fn main() {\n\
+                 if f(P { x: 1 }) > 0 {\n\
+                     println(\"yes\")\n\
+                 }\n\
+             }",
+        );
+        assert!(c.is_empty(), "实际：{c:?}");
+    }
+
+    #[test]
     fn move_then_use_is_error() {
         let c = codes(
             "struct S { a: i32 }\n\

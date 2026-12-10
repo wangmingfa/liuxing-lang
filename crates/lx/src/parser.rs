@@ -1309,18 +1309,12 @@ impl Parser<'_, '_> {
             match self.tok() {
                 Tok::LParen => {
                     self.bump();
-                    let mut args = Vec::new();
-                    loop {
-                        if self.eat(&Tok::RParen) {
-                            break;
-                        }
-                        args.push(self.expr()?);
-                        if self.eat(&Tok::Comma) {
-                            continue;
-                        }
-                        self.expect(Tok::RParen, "`)`")?;
-                        break;
-                    }
+                    // 参数被 `(` `,` 分开，内部允许结构体字面量（与 Rust 一致）
+                    let saved = self.allow_struct;
+                    self.allow_struct = true;
+                    let r = self.call_args();
+                    self.allow_struct = saved;
+                    let args = r?;
                     let start = e.span;
                     e = self.node(ExprKind::Call { callee: Box::new(e), args }, start);
                 }
@@ -1343,6 +1337,22 @@ impl Parser<'_, '_> {
             }
         }
         Ok(e)
+    }
+
+    fn call_args(&mut self) -> PResult<Vec<Expr>> {
+        let mut args = Vec::new();
+        loop {
+            if self.eat(&Tok::RParen) {
+                break;
+            }
+            args.push(self.expr()?);
+            if self.eat(&Tok::Comma) {
+                continue;
+            }
+            self.expect(Tok::RParen, "`)`")?;
+            break;
+        }
+        Ok(args)
     }
 
     fn index_or_slice(&mut self, base: Expr) -> PResult<Expr> {
@@ -1557,6 +1567,16 @@ impl Parser<'_, '_> {
     fn paren_or_tuple(&mut self) -> PResult<Expr> {
         let start = self.span();
         self.expect(Tok::LParen, "`(`")?;
+        // 括号把结构体字面量的 `{` 和语句块隔开了，内部不再需要 allow_struct=false。
+        // 与 Rust 一致：`if (Point { x: 1 }).x > 0 {}` 可以解析。
+        let saved = self.allow_struct;
+        self.allow_struct = true;
+        let r = self.paren_or_tuple_body(start);
+        self.allow_struct = saved;
+        r
+    }
+
+    fn paren_or_tuple_body(&mut self, start: Span) -> PResult<Expr> {
         if self.eat(&Tok::RParen) {
             return Ok(self.node(ExprKind::Tuple(Vec::new()), start));
         }

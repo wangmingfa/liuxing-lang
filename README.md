@@ -38,11 +38,13 @@ cargo run -p lx -- check examples/scalars.lx --dump-ast
 ## CLI
 
 ```
-lx check <文件.lx> [--dump-ast] [--syntax-only]   词法 + 语法 + 语义检查
+lx check <文件>... [--dump-ast] [--syntax-only]    词法 + 语法 + 语义检查
 lx build <文件.lx> [-o <可执行>] [--emit-c [<输出.c>]]
                                                   前端检查 → C99 → cc 编译 → 可执行
-lx run   <文件.lx>                                生成 C99 → cc 编译 → 运行 → 清理
+lx run   <文件>...                                生成 C99 → cc 编译 → 运行 → 清理
 ```
+
+`check` 和 `run` 都接受多个文件，`.md` 也行：会把文档里的 lx 围栏块抽出来逐块处理，见下节「文档代码块」。
 
 `lx build` 默认把可执行文件放在**源文件同目录、同名**（`examples/hello.lx` → `examples/hello`），`-o` 可改名或换路径；`--emit-c`（或 `--c <路径>`）只生成 C99 源码、不编译，用于看中间产物或自己调 `cc` 参数。
 
@@ -57,6 +59,29 @@ lx run examples/hello.lx
 # → Hello, Liuxing
 # → 3
 ```
+
+## 文档代码块
+
+教程 `docs/` 里的示例是活的：`lx check docs/*.md` 把每个 lx 围栏块当成独立编译单元检查，`lx run docs/*.md` 把能运行的那部分真的跑一遍。诊断行号直接指向 `.md` 里的真实行，不是块内偏移。
+
+围栏可以带标记：
+
+| 标记 | 含义 |
+| --- | --- |
+| `lx` | 默认。能独立编译就检查，不能就按片段处理 |
+| `lx no-run` | 纯示意（语法速查表、占位符），整块跳过 |
+| `lx should-fail` | 反面示例，必须检查报错；通过反而算失败 |
+
+每块的判定规则：
+
+- 含顶层 `fn main`：完整检查，`run` 时执行并打印 stdout。
+- 只含 `fn`/`struct`/`enum`/`impl` 等项：完整检查（库式代码，不需要 main）。
+- 纯语句片段：包进 `fn main` 后检查；诊断出现未定义名字/类型（`LX0206`/`LX0207`/`LX0249`）时视为“引用了上文块”，跳过而不报错。
+- 项和语句混在同一块：lx 不支持嵌套 `fn`，无法独立成编译单元，跳过。
+
+`run` 里分三种结果：正常执行、失败（前端或 `cc` 报错）、超出代码生成覆盖范围（前端过了但 C99 生成不了，属实现限制，不计为文档错误）。
+
+CI 里跑 `lx check docs/*.md` 即可挡住“改了语言行为、文档没跟上”。
 
 ## 用 `lx.sh` 当“已安装的 lx”
 

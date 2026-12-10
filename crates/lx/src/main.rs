@@ -6,6 +6,7 @@
 mod ast;
 mod codegen;
 mod diagnostics;
+mod docmd;
 mod lexer;
 mod parser;
 mod sema;
@@ -19,16 +20,18 @@ lx — Liuxing 编译器（流星）
   lx <子命令> [参数...]
 
 子命令：
-  check <文件.lx> [--dump-ast] [--syntax-only]
+  check <文件>... [--dump-ast] [--syntax-only]
         只做词法/语法/语义检查，不生成代码。
+        文件可以是 .lx，也可以是 .md（抽取其中所有 ```lx 代码块逐块检查）
         --dump-ast     额外打印 AST
         --syntax-only  只跑词法+语法，跳过语义
   build <文件.lx> [-o <可执行>] [--emit-c [<输出.c>]]
         生成可执行文件，默认放在源文件同目录、与源文件同名（Windows 上补 .exe）
         -o <名字>          指定可执行文件名或路径
         --emit-c [<路径>]   只生成 C99 源码（默认 <同名>.c），不编译
-  run   <文件.lx>
+  run   <文件>...
         生成 C99 → 调用 cc 编译到临时目录 → 运行 → 清理，透传程序退出码
+        .md 文件只运行含顶层 fn main 的代码块，其余跳过
 
   --help, -h      显示本帮助
   --version, -V   显示版本
@@ -53,9 +56,11 @@ lx — Liuxing 编译器（流星）
 
 示例：
   lx check examples/shape.lx --dump-ast
+  lx check docs/*.md                            # 检查教程里所有 lx 代码块
   lx build examples/hello.lx                    # → examples/hello
   lx build examples/hello.lx --emit-c --c /tmp/hello.c
   lx run   examples/closures.lx
+  lx run   docs/03.variables.md                 # 只跑含 fn main 的块
 ";
 
 fn main() -> ExitCode {
@@ -69,9 +74,9 @@ fn main() -> ExitCode {
             println!("lx {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
-        Some("check") => check(&args[1..]),
-        Some("build") => build(&args[1..], false),
-        Some("run") => build(&args[1..], true),
+        Some("check") => ExitCode::from(check(&args[1..])),
+        Some("build") => ExitCode::from(build(&args[1..], false)),
+        Some("run") => ExitCode::from(run_cmd(&args[1..])),
         Some(other) => {
             eprintln!("error: 未知命令 `{other}`\n\n{USAGE}");
             ExitCode::from(2)
@@ -79,33 +84,50 @@ fn main() -> ExitCode {
     }
 }
 
-fn check(args: &[String]) -> ExitCode {
+fn is_markdown(path: &str) -> bool {
+    let p = path.to_ascii_lowercase();
+    p.ends_with(".md") || p.ends_with(".markdown")
+}
+
+fn check(args: &[String]) -> u8 {
     let mut dump = false;
     let mut syntax_only = false;
-    let mut file: Option<&String> = None;
+    let mut files: Vec<&String> = Vec::new();
     for a in args {
         match a.as_str() {
             "--dump-ast" | "--dump" => dump = true,
             "--syntax-only" => syntax_only = true,
             other if other.starts_with('-') => {
                 eprintln!("error: 未知选项 `{other}`");
-                return ExitCode::from(2);
+                return 2;
             }
-            _ => file = Some(a),
+            _ => files.push(a),
         }
     }
-    let Some(path) = file else {
+    if files.is_empty() {
         eprintln!("error: `check` 需要一个源文件路径");
-        return ExitCode::from(2);
-    };
+        return 2;
+    }
 
+    let mut rc = 0u8;
+    for path in files {
+        rc = rc.max(check_file(path, dump, syntax_only));
+    }
+    rc
+}
+
+fn check_file(path: &str, dump: bool, syntax_only: bool) -> u8 {
     let src = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("error: 无法读取 `{path}`: {e}");
-            return ExitCode::from(2);
+            return 2;
         }
     };
+
+    if is_markdown(path) {
+        return docmd::check_md(path, &src, syntax_only);
+    }
 
     let mut diags = Vec::new();
     let tokens = lexer::lex(&src, &mut diags);
@@ -126,15 +148,15 @@ fn check(args: &[String]) -> ExitCode {
         if dump {
             print!("{}", ast::dump_program(&program));
         }
-        ExitCode::SUCCESS
+        0
     } else {
         eprintln!("\n{} 个错误", diags.len());
-        ExitCode::FAILURE
+        1
     }
 }
 
 /// `build` / `run`：前端检查 → 生成 C → （run 时）调用 cc 编译并执行
-fn build(args: &[String], run: bool) -> ExitCode {
+fn build(args: &[String], run: bool) -> u8 {
     let mut out: Option<String> = None;      // -o：可执行文件名/路径
     let mut c_out: Option<String> = None;    // --c：C 源码输出路径
     let mut emit_c = false;                  // 只吐 C，不编译
@@ -150,7 +172,7 @@ fn build(args: &[String], run: bool) -> ExitCode {
                     Some(p) => c_out = Some(p.clone()),
                     None => {
                         eprintln!("error: `--c` 需要一个输出路径");
-                        return ExitCode::from(2);
+                        return 2;
                     }
                 }
             }
@@ -160,13 +182,13 @@ fn build(args: &[String], run: bool) -> ExitCode {
                     Some(p) => out = Some(p.clone()),
                     None => {
                         eprintln!("error: `-o` 需要一个可执行文件名");
-                        return ExitCode::from(2);
+                        return 2;
                     }
                 }
             }
             other if other.starts_with('-') => {
                 eprintln!("error: 未知选项 `{other}`");
-                return ExitCode::from(2);
+                return 2;
             }
             _ => file = Some(&args[i]),
         }
@@ -174,18 +196,22 @@ fn build(args: &[String], run: bool) -> ExitCode {
     }
     let Some(path) = file else {
         eprintln!("error: `{}` 需要一个源文件路径", if run { "run" } else { "build" });
-        return ExitCode::from(2);
+        return 2;
     };
     if run && (emit_c || out.is_some()) {
         eprintln!("error: `run` 不接受 `--c`/`--emit-c`/`-o`；要留产物请用 `lx build`");
-        return ExitCode::from(2);
+        return 2;
+    }
+    if is_markdown(path) {
+        eprintln!("error: `build` 不支持 Markdown 文件；`.md` 请用 `lx check` 或 `lx run`");
+        return 2;
     }
 
     let src = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("error: 无法读取 `{path}`: {e}");
-            return ExitCode::from(2);
+            return 2;
         }
     };
     let mut diags = Vec::new();
@@ -196,7 +222,7 @@ fn build(args: &[String], run: bool) -> ExitCode {
             eprintln!("{}", diagnostics::render(path, &src, d));
         }
         eprintln!("\n{} 个错误", diags.len());
-        return ExitCode::FAILURE;
+        return 1;
     }
     diags.extend(sema::check(&program));
     if !diags.is_empty() {
@@ -204,7 +230,7 @@ fn build(args: &[String], run: bool) -> ExitCode {
             eprintln!("{}", diagnostics::render(path, &src, d));
         }
         eprintln!("\n{} 个错误，未生成代码", diags.len());
-        return ExitCode::FAILURE;
+        return 1;
     }
 
     let (c_src, cg_diags) = codegen::generate(&program);
@@ -216,7 +242,7 @@ fn build(args: &[String], run: bool) -> ExitCode {
             "\n{} 个代码生成错误（超出 M3.4 覆盖范围，见 README「代码生成覆盖范围」）",
             cg_diags.len()
         );
-        return ExitCode::FAILURE;
+        return 1;
     }
 
     // 产物路径
@@ -234,17 +260,17 @@ fn build(args: &[String], run: bool) -> ExitCode {
             .unwrap_or_else(|| src_path.with_extension("c").to_string_lossy().to_string());
         if let Err(e) = std::fs::write(&c_path, &c_src) {
             eprintln!("error: 写入 `{c_path}` 失败: {e}");
-            return ExitCode::FAILURE;
+            return 1;
         }
         println!("{path}: 已生成 C99 → {c_path}");
-        return ExitCode::SUCCESS;
+        return 0;
     }
 
     // 编译成可执行：中间 C 一律放临时目录，源码树里不留垃圾
     let c_path = std::env::temp_dir().join(format!("lx-{stem}-{}.c", std::process::id()));
     if let Err(e) = std::fs::write(&c_path, &c_src) {
         eprintln!("error: 写入临时文件 `{}` 失败: {e}", c_path.display());
-        return ExitCode::FAILURE;
+        return 1;
     }
 
     let exe_path = if run {
@@ -272,11 +298,11 @@ fn build(args: &[String], run: bool) -> ExitCode {
         Ok(s) => {
             eprintln!("error: `{cc}` 编译失败（退出码 {:?}）", s.code());
             eprintln!("       中间 C 源码保留在 `{}`，可手动检查", c_path.display());
-            return ExitCode::FAILURE;
+            return 1;
         }
         Err(e) => {
             eprintln!("error: 无法执行 `{cc}`: {e}");
-            return ExitCode::FAILURE;
+            return 1;
         }
     }
 
@@ -288,19 +314,57 @@ fn build(args: &[String], run: bool) -> ExitCode {
         match status {
             Ok(s) => {
                 if s.success() {
-                    ExitCode::SUCCESS
+                    0
                 } else {
-                    ExitCode::from(s.code().unwrap_or(1) as u8)
+                    s.code().unwrap_or(1) as u8
                 }
             }
             Err(e) => {
                 eprintln!("error: 运行生成的可执行文件失败: {e}");
-                ExitCode::FAILURE
+                1
             }
         }
     } else {
         let _ = std::fs::remove_file(&c_path);
         println!("{path}: 已生成可执行文件 → {}", exe_path.display());
-        ExitCode::SUCCESS
+        0
     }
+}
+
+/// `run`：支持多个文件；`.md` 走文档代码块分支，`.lx` 走单文件编译运行
+fn run_cmd(args: &[String]) -> u8 {
+    let mut files: Vec<String> = Vec::new();
+    for a in args {
+        match a.as_str() {
+            "--emit-c" | "--emit" | "--c" | "-o" | "--out" => {
+                eprintln!("error: `run` 不接受 `--c`/`--emit-c`/`-o`；要留产物请用 `lx build`");
+                return 2;
+            }
+            other if other.starts_with('-') => {
+                eprintln!("error: 未知选项 `{other}`");
+                return 2;
+            }
+            _ => files.push(a.clone()),
+        }
+    }
+    if files.is_empty() {
+        eprintln!("error: `run` 需要一个源文件路径");
+        return 2;
+    }
+
+    let mut rc = 0u8;
+    for path in &files {
+        if is_markdown(path) {
+            match std::fs::read_to_string(path) {
+                Ok(src) => rc = rc.max(docmd::run_md(path, &src)),
+                Err(e) => {
+                    eprintln!("error: 无法读取 `{path}`: {e}");
+                    rc = rc.max(2);
+                }
+            }
+        } else {
+            rc = rc.max(build(std::slice::from_ref(path), true));
+        }
+    }
+    rc
 }
