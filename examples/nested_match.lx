@@ -1,0 +1,26 @@
+// 嵌套模式与守卫：一层层展开枚举载荷，内层 tag 由 && 串联判断
+enum Inner {
+    A(i32),
+    B,
+}
+
+enum Outer {
+    Wrap(Inner),
+    Empty,
+}
+
+fn pick(o: Outer): i32 {
+    match o {
+        Outer::Wrap(Inner::A(v)) if v > 10 => v * 2,
+        Outer::Wrap(Inner::A(v)) => v,
+        Outer::Wrap(Inner::B) => 0 - 1,
+        Outer::Empty => 0 - 2,
+    }
+}
+
+fn main() {
+    println(pick(Outer::Wrap(Inner::A(20))))
+    println(pick(Outer::Wrap(Inner::A(3))))
+    println(pick(Outer::Wrap(Inner::B)))
+    println(pick(Outer::Empty))
+}

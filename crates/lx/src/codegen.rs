@@ -2135,8 +2135,12 @@ impl Codegen {
                         return s;
                     }
                 };
-                let (Some(lo), Some(hi)) = (lo, hi) else {
-                    self.err("LX0251", "代码生成暂不支持开区间迭代", st.span);
+                let Some(hi) = hi else {
+                    self.err(
+                        "LX0251",
+                        "代码生成暂不支持无上界的 `for i in n..`（会无限循环），请写 `for i in n..m`",
+                        st.span,
+                    );
                     return s;
                 };
                 let name = match pat {
@@ -2147,9 +2151,27 @@ impl Codegen {
                         return s;
                     }
                 };
-                let (l, lt) = self.expr(lo);
+                // `for i in ..n` 等价于 `0..n`
+                let (l, lt) = match lo {
+                    Some(e) => self.expr(e),
+                    None => ("0".to_string(), Some(CTy::I32)),
+                };
                 let (h, ht) = self.expr(hi);
-                let it = lt.filter(|t| t.is_num()).unwrap_or(CTy::I32);
+                // 两端类型不同时取更“宽”的那一边：`0..v.len()` 的循环变量应是 int64_t
+                let it = match (lt.clone(), ht.clone()) {
+                    (Some(a), Some(b)) if a.is_num() && b.is_num() => {
+                        if a == b {
+                            a
+                        } else if a == CTy::I32 {
+                            b
+                        } else {
+                            a
+                        }
+                    }
+                    (Some(a), _) if a.is_num() => a,
+                    (_, Some(b)) if b.is_num() => b,
+                    _ => CTy::I32,
+                };
                 let cmp = if *inclusive { "<=" } else { "<" };
                 let saved_env = self.env.clone();
                 let saved_var_expr = self.var_expr.clone();
@@ -3147,7 +3169,11 @@ impl Codegen {
         };
         // 守卫必须按 arm 顺序逐个判断：同一个 tag 可能有多个 arm，
         // `switch` 无法表达“守卫失败后继续尝试下一条”，这里改用 if 链。
-        if arms.iter().any(|a| a.guard.is_some()) {
+        // 守卫或嵌套变体模式都无法用 `switch` 表达，统一走 if 链。
+        if arms
+            .iter()
+            .any(|a| a.guard.is_some() || Self::pat_is_nested(&a.pat))
+        {
             return self.gen_guarded_match(e, expected, span);
         }
         let (s, st) = self.expr(scrutinee);
@@ -3285,31 +3311,21 @@ impl Codegen {
             let arm_env = self.env.clone();
             let arm_var_expr = self.var_expr.clone();
             let arm_var_cell = self.var_cell.clone();
-            let (cond, bind) = match &arm.pat {
-                Pat::Wild => ("1".to_string(), String::new()),
-                Pat::Binding(name) => {
-                    let t = CTy::Named(ename.clone());
-                    self.env.insert(name.clone(), t.clone());
-                    let mut b = String::new();
-                    if !self.bind_captured(&mut b, "        ", name, &t, "m_scrut") {
-                        let _ = writeln!(b, "        {} v_{} = m_scrut;", t.c(), name);
-                    }
-                    ("1".to_string(), b)
-                }
-                Pat::Variant { path, fields } => match self.variant_def_in(&ename, path) {
-                    Some((_, idx, vdef)) => {
-                        let bind = self.bind_fields(&vdef, fields, span, "        ");
-                        (format!("m_scrut.tag == {idx}"), bind)
-                    }
-                    None => {
-                        self.err("LX0251", "代码生成找不到该变体", span);
-                        ("0".to_string(), String::new())
-                    }
-                },
-                _ => {
-                    self.err("LX0251", "代码生成暂不支持该 `match` 模式", span);
-                    ("0".to_string(), String::new())
-                }
+            // 一层层展开模式：每层 tag 判断用 `&&` 串起来，`&&` 短路保证内层
+            // 只在外层 tag 命中后才读 union 里的字段。
+            let (conds, bind) = self.bind_pat_at(
+                &arm.pat,
+                &CTy::Named(ename.clone()),
+                "m_scrut",
+                "        ",
+                span,
+            );
+            // 条件项本身已是 `(值).tag == n` 这种形式，`==` 优先级高于 `&&`，
+            // 直接拼即可；再套一层括号会触发 C 的 -Wparentheses。
+            let cond = if conds.is_empty() {
+                "1".to_string()
+            } else {
+                conds.join(" && ")
             };
             let _ = writeln!(code, "    if ({cond}) {{");
             code.push_str(&bind);
@@ -3357,6 +3373,74 @@ impl Codegen {
         (code, ret_ty)
     }
 
+    /// 递归展开一个模式：返回（条件项, 绑定语句）
+    ///
+    /// `value` 是模式要匹配的 C 表达式（可能带 `(...)`），嵌套变体模式会继续向下展开，
+    /// 每层把自己的 tag 判断追加到条件里，交给外层用 `&&` 串起来。
+    fn bind_pat_at(
+        &mut self,
+        pat: &Pat,
+        ty: &CTy,
+        value: &str,
+        indent: &str,
+        span: Span,
+    ) -> (Vec<String>, String) {
+        match pat {
+            Pat::Wild => (Vec::new(), String::new()),
+            Pat::Binding(name) => {
+                let mut b = String::new();
+                self.env.insert(name.clone(), ty.clone());
+                if !self.bind_captured(&mut b, indent, name, ty, value) {
+                    let _ = writeln!(b, "{indent}{} v_{} = {};", ty.c(), name, value);
+                }
+                (Vec::new(), b)
+            }
+            Pat::Variant { path, fields } => {
+                let dty = ty.deref();
+                let inner = match dty.named() {
+                    Some(n) if self.enums.contains_key(n) => n.to_string(),
+                    _ => {
+                        self.err("LX0251", "嵌套模式的目标不是枚举，暂不支持", span);
+                        return (Vec::new(), String::new());
+                    }
+                };
+                let Some((_, idx, vdef)) = self.variant_def_in(&inner, path) else {
+                    self.err("LX0251", "代码生成找不到该变体", span);
+                    return (Vec::new(), String::new());
+                };
+                let mut conds = vec![format!("({value}).tag == {idx}")];
+                let mut binds = String::new();
+                let Some(pats) = fields else {
+                    return (conds, binds);
+                };
+                let named = !vdef.named.is_empty();
+                for (i, p) in pats.iter().enumerate() {
+                    let (fname, fty) = if named {
+                        match vdef.named.get(i) {
+                            Some((n, t)) => (n.clone(), t.clone()),
+                            None => break,
+                        }
+                    } else {
+                        match vdef.tuple.get(i) {
+                            Some(t) => (format!("f{i}"), t.clone()),
+                            None => break,
+                        }
+                    };
+                    let sub = format!("({value}).u.{}.{}", vdef.name, fname);
+                    let (c, b) = self.bind_pat_at(p, &fty, &sub, indent, span);
+                    conds.extend(c);
+                    binds.push_str(&b);
+                }
+                (conds, binds)
+            }
+            _ => {
+                self.err("LX0251", "代码生成暂不支持该 `match` 模式", span);
+                (Vec::new(), String::new())
+            }
+        }
+    }
+
+    /// `switch` 分支里绑定变体字段；出现嵌套模式时说明不该走这个路径
     fn bind_fields(
         &mut self,
         vdef: &VariantDef,
@@ -3381,21 +3465,25 @@ impl Codegen {
                     None => break,
                 }
             };
-            match p {
-                Pat::Wild => {}
-                Pat::Binding(name) => {
-                    self.env.insert(name.clone(), fty.clone());
-                    let init = format!("m_scrut.u.{}.{}", vdef.name, fname);
-                    if !self.bind_captured(&mut s, indent, name, &fty, &init) {
-                        let _ = writeln!(s, "{indent}{} v_{} = {};", fty.c(), name, init);
-                    }
-                }
-                _ => {
-                    self.err("LX0251", "代码生成暂不支持嵌套模式", span);
-                }
+            let init = format!("m_scrut.u.{}.{}", vdef.name, fname);
+            let (conds, b) = self.bind_pat_at(p, &fty, &init, indent, span);
+            if !conds.is_empty() {
+                self.err("LX0251", "嵌套模式需要走 if 链，不应进入 switch", span);
             }
+            s.push_str(&b);
         }
         s
+    }
+
+    /// 模式里是否含嵌套变体（只看模式形状，不看类型）
+    fn pat_is_nested(pat: &Pat) -> bool {
+        match pat {
+            Pat::Variant { fields, .. } => match fields {
+                Some(ps) => ps.iter().any(|p| matches!(p, Pat::Variant { .. })),
+                None => false,
+            },
+            _ => false,
+        }
     }
 
     fn field_of(&self, base: &CTy, name: &str) -> Option<CTy> {
@@ -4279,8 +4367,9 @@ impl Codegen {
                     }
                     let mut inits = Vec::new();
                     for (i, a) in args.iter().enumerate() {
-                        let (x, at) = self.expr(a);
+                        // 载荷字段类型作为期望类型，嵌套的无载荷变体（`Some(None)`）才能定位实参
                         let fty = vdef.tuple[i].clone();
+                        let (x, at) = self.expr_expect(a, Some(fty.clone()));
                         inits.push(format!(".f{i} = {}", coerce(&at, &fty, x)));
                     }
                     return (
@@ -4318,8 +4407,8 @@ impl Codegen {
                 }
                 let mut inits = Vec::new();
                 for (i, a) in args.iter().enumerate() {
-                    let (x, at) = self.expr(a);
                     let fty = fields[i].1.clone();
+                    let (x, at) = self.expr_expect(a, Some(fty.clone()));
                     inits.push(format!(".{} = {}", fields[i].0, coerce(&at, &fty, x)));
                 }
                 return (
@@ -5188,9 +5277,77 @@ mod tests {
             !c.contains("switch (m_scrut.tag)"),
             "有守卫时应使用 if 链：{c}"
         );
-        assert!(c.contains("if (m_scrut.tag == 0)"), "应按 tag 判断：{c}");
+        assert!(c.contains("(m_scrut).tag == 0"), "应按 tag 判断：{c}");
         assert!(c.contains("if ((v_n < 0))"), "应生成守卫条件：{c}");
         assert!(c.contains("goto m_end_"), "每个分支执行完应跳到末尾：{c}");
+    }
+
+    #[test]
+    fn nested_variant_pattern_checks_inner_tag() {
+        let (c, d) = gen_c(
+            "enum Inner { A(i32), B, }\n\
+             enum Outer { Wrap(Inner), Empty, }\n\
+             fn pick(o: Outer): i32 {\n\
+                 match o {\n\
+                     Outer::Wrap(Inner::A(v)) => v,\n\
+                     Outer::Wrap(Inner::B) => 0 - 1,\n\
+                     Outer::Empty => 0 - 2,\n\
+                 }\n\
+             }\n\
+             fn main() { println(pick(Outer::Wrap(Inner::A(5)))) }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("(m_scrut).tag == 0 && ((m_scrut).u.Wrap.f0).tag == 0"),
+            "嵌套模式应把两层 tag 用 && 串起来：{c}"
+        );
+        assert!(c.contains("v_v = ((m_scrut).u.Wrap.f0).u.A.f0"), "内层字段应彻底展开：{c}");
+    }
+
+    #[test]
+    fn nested_pattern_with_guard() {
+        let (c, d) = gen_c(
+            "enum Inner { A(i32), B, }\n\
+             enum Outer { Wrap(Inner), Empty, }\n\
+             fn pick(o: Outer): i32 {\n\
+                 match o {\n\
+                     Outer::Wrap(Inner::A(v)) if v > 10 => v * 2,\n\
+                     Outer::Wrap(Inner::A(v)) => v,\n\
+                     _ => 0,\n\
+                 }\n\
+             }\n\
+             fn main() { println(pick(Outer::Wrap(Inner::A(20)))) }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("if ((v_v > 10))"), "守卫条件应作用在内层绑定上：{c}");
+        assert!(!c.contains("switch (m_scrut.tag)"), "嵌套 + 守卫必须走 if 链：{c}");
+    }
+
+    #[test]
+    fn for_loop_over_open_range_starts_at_zero() {
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 let mut sum = 0\n\
+                 for i in ..4 { sum += i }\n\
+                 println(sum)\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("= 0; v_i < 4;"), "`..4` 应从 0 开始：{c}");
+    }
+
+    #[test]
+    fn for_loop_range_end_follows_len_type() {
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 let a = [5, 6, 7]\n\
+                 let mut total = 0\n\
+                 for i in 0..a.len() { total += a[i] }\n\
+                 println(total)\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("int64_t v_i"), "`0..len()` 的循环变量应是 int64_t：{c}");
     }
 
     #[test]

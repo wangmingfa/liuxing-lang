@@ -1114,6 +1114,20 @@ impl Parser<'_, '_> {
 
     fn range_expr(&mut self) -> PResult<Expr> {
         let start = self.span();
+        // 前缀 `..hi`：只有上界的区间，等价于 `0..hi` 用在 `for` 里
+        if matches!(self.tok(), Tok::DotDot | Tok::DotDotEq) {
+            let inclusive = matches!(self.tok(), Tok::DotDotEq);
+            self.bump();
+            let hi = Box::new(self.or_expr()?);
+            return Ok(self.node(
+                ExprKind::Range {
+                    lo: None,
+                    hi: Some(hi),
+                    inclusive,
+                },
+                start,
+            ));
+        }
         let lhs = self.or_expr()?;
         let inclusive = match self.tok() {
             Tok::DotDot => false,

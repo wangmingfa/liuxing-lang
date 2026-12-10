@@ -2019,7 +2019,7 @@ impl Checker {
                     }
                     _ => None,
                 };
-                let lt = match lo {
+                let mut lt = match lo {
                     Some(l) => self.expr(l, want.as_ref()),
                     None => want.clone().unwrap_or(Ty::Int(IntTy::I32)),
                 };
@@ -2027,6 +2027,15 @@ impl Checker {
                     Some(h) => self.expr(h, Some(&lt)),
                     None => lt.clone(),
                 };
+                // 无后缀整数字面量跟随另一端：`0..v.len()` 里的 `0` 应该是 `usize`
+                if lt != ht {
+                    if let (Some(l), true) = (lo, is_int_literal(lo.as_deref())) {
+                        if matches!(ht, Ty::Int(_)) {
+                            self.expr(l, None);
+                            lt = ht.clone();
+                        }
+                    }
+                }
                 self.eq_or_report(&ht, &lt, "range 两端类型不一致");
                 Ty::Named {
                     name: "Range".into(),
@@ -2287,9 +2296,21 @@ impl Checker {
                                         }
                                     }
                                 }
+                                // 期望类型已知的类型参数直接替换进载荷提示，
+                                // 这样 `Option::Some(Option::None)` 的内层也能推断出实参。
+                                let mut hints: Vec<Ty> = info
+                                    .generics
+                                    .iter()
+                                    .map(|g| Ty::Param(g.clone()))
+                                    .collect();
+                                if let Some(Ty::Named { name, args: want }) = expected {
+                                    if name == &p[0] && want.len() == info.generics.len() {
+                                        hints = want.clone();
+                                    }
+                                }
                                 let mut actual = Vec::new();
                                 for (a, t) in args.iter().zip(ts.iter()) {
-                                    let hint = substitute(&info.generics, &[], t);
+                                    let hint = substitute(&info.generics, &hints, t);
                                     let at = self.expr(a, Some(&hint));
                                     unify(t, &at, &mut inferred);
                                     actual.push((at, t.clone()));
@@ -3572,6 +3593,11 @@ fn type_key(t: &Ty) -> Option<String> {
         Ty::Str => Some("str".into()),
         _ => None,
     }
+}
+
+/// 是否是无后缀整数字面量（`0` 这种可以跟随上下文的写法）
+fn is_int_literal(e: Option<&Expr>) -> bool {
+    matches!(e.map(|e| &e.kind), Some(ExprKind::Int { suffix: None, .. }))
 }
 
 fn substitute(generics: &[String], args: &[Ty], t: &Ty) -> Ty {
