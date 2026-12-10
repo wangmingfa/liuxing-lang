@@ -2489,6 +2489,64 @@
     }
   },
   {
+    "type": "mod_decl",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "const_item",
+          "named": true
+        },
+        {
+          "type": "enum_item",
+          "named": true
+        },
+        {
+          "type": "function_item",
+          "named": true
+        },
+        {
+          "type": "global_let",
+          "named": true
+        },
+        {
+          "type": "impl_item",
+          "named": true
+        },
+        {
+          "type": "mod_decl",
+          "named": true
+        },
+        {
+          "type": "struct_item",
+          "named": true
+        },
+        {
+          "type": "trait_item",
+          "named": true
+        },
+        {
+          "type": "use_decl",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "named_type",
     "named": true,
     "fields": {},
@@ -3016,11 +3074,19 @@
           "named": true
         },
         {
+          "type": "mod_decl",
+          "named": true
+        },
+        {
           "type": "struct_item",
           "named": true
         },
         {
           "type": "trait_item",
+          "named": true
+        },
+        {
+          "type": "use_decl",
           "named": true
         }
       ]
@@ -3546,6 +3612,32 @@
     "fields": {}
   },
   {
+    "type": "use_decl",
+    "named": true,
+    "fields": {
+      "alias": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "path": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "path",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "while_statement",
     "named": true,
     "fields": {
@@ -3910,6 +4002,10 @@
     "named": false
   },
   {
+    "type": "mod",
+    "named": false
+  },
+  {
     "type": "mut",
     "named": false
   },
@@ -3967,6 +4063,10 @@
   },
   {
     "type": "u8",
+    "named": false
+  },
+  {
+    "type": "use",
     "named": false
   },
   {

@@ -15,7 +15,7 @@ version = "0.7.0"
 
 [grammars.lx]
 repository = "file:///Volumes/Data/Projects/liuxing-lang/extensions/.grammar-repo"
-rev = "a08c2f55719e38a3e017c0ae6de74be099d38cf3"
+rev = "bd828c8abc3337cfed6c40e0ec1d16845b6021d4"
 
 [language_servers.lx-lsp]
 name = "Liuxing LSP"

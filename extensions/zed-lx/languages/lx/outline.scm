@@ -2,7 +2,7 @@
 (struct_item name: (identifier) @name) @item
 (enum_item name: (identifier) @name) @item
 (trait_item name: (identifier) @name) @item
-(impl_item type: (type) @name) @item
+(impl_item type: (_) @name) @item
 (const_item name: (identifier) @name) @item
 (global_let name: (identifier) @name) @item
 (enum_variant name: (identifier) @name) @item

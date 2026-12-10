@@ -1,0 +1,175 @@
+==================
+函数与参数
+==================
+
+fn add(a: i32, b: i32): i32 {
+    a + b
+}
+
+---
+
+(source_file
+  (function_item
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type
+          (primitive_type)))
+      (parameter
+        (identifier)
+        (type
+          (primitive_type))))
+    (type
+      (primitive_type))
+    (block
+      (expression_statement
+        (binary_expression
+          (path
+            (identifier))
+          (path
+            (identifier)))))))
+
+==================
+结构体
+==================
+
+pub copy struct Point {
+    x: i32,
+}
+
+---
+
+(source_file
+  (struct_item
+    (identifier)
+    (field_declaration_list
+      (field_declaration
+        (identifier)
+        (type
+          (primitive_type))))))
+
+==================
+枚举
+==================
+
+enum Shape {
+    Circle(i32),
+    Empty,
+}
+
+---
+
+(source_file
+  (enum_item
+    (identifier)
+    (enum_variant
+      (identifier)
+      (tuple_field_declaration_list
+        (type
+          (primitive_type))))
+    (enum_variant
+      (identifier))))
+
+==================
+trait 与方法签名
+==================
+
+trait Display {
+    fn fmt(self): str
+}
+
+---
+
+(source_file
+  (trait_item
+    (identifier)
+    (function_signature
+      (identifier)
+      (parameters
+        (self_parameter))
+      (type
+        (primitive_type)))))
+
+==================
+固有 impl
+==================
+
+impl Point {
+    fn len(self): i32 {
+        1
+    }
+}
+
+---
+
+(source_file
+  (impl_item
+    (type
+      (named_type
+        (path
+          (identifier))))
+    (function_item
+      (identifier)
+      (parameters
+        (self_parameter))
+      (type
+        (primitive_type))
+      (block
+        (expression_statement
+          (literal
+            (number_literal)))))))
+
+==================
+trait impl
+==================
+
+impl Display for Point {
+    fn fmt(self): str {
+        "p"
+    }
+}
+
+---
+
+(source_file
+  (impl_item
+    (type
+      (named_type
+        (path
+          (identifier))))
+    (type
+      (named_type
+        (path
+          (identifier))))
+    (function_item
+      (identifier)
+      (parameters
+        (self_parameter))
+      (type
+        (primitive_type))
+      (block
+        (expression_statement
+          (literal
+            (string_literal)))))))
+
+==================
+常量与全局 let
+==================
+
+pub const MAX: i32 = 10;
+let mut counter = 0;
+
+---
+
+(source_file
+  (const_item
+    (identifier)
+    (type
+      (primitive_type))
+    (literal
+      (number_literal)))
+  (global_let
+    (identifier)
+    (literal
+      (number_literal))))

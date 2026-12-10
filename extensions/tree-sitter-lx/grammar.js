@@ -67,6 +67,8 @@ module.exports = grammar({
       $.impl_item,
       $.const_item,
       $.global_let,
+      $.mod_decl,
+      $.use_decl,
     ),
 
     // -----------------------------------------------------------------
@@ -206,6 +208,26 @@ module.exports = grammar({
       optional(seq(':', $.type)),
       '=',
       $._expression,
+      optional(';'),
+    ),
+
+    // `mod foo;` / `mod foo { ... }`：与 crates/lx/src/parser.rs 的 mod_decl 一致
+    mod_decl: $ => seq(
+      optional('pub'),
+      'mod',
+      field('name', $.identifier),
+      choice(
+        ';',
+        seq('{', repeat(choice($._nl, $._item)), '}'),
+      ),
+    ),
+
+    // `use crate::a::b;` / `use a::b as c`：与 parser.rs 的 use_decl 一致
+    use_decl: $ => seq(
+      optional('pub'),
+      'use',
+      field('path', $.path),
+      optional(seq('as', field('alias', $.identifier))),
       optional(';'),
     ),
 

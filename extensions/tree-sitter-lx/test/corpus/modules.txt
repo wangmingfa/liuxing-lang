@@ -1,0 +1,77 @@
+==================
+use 引入
+==================
+
+use std::str
+
+---
+
+(source_file
+  (use_decl
+    (path
+      (identifier)
+      (identifier))))
+
+==================
+use 重命名
+==================
+
+use crate::a::b as c
+
+---
+
+(source_file
+  (use_decl
+    (path
+      (identifier)
+      (identifier)
+      (identifier))
+    (identifier)))
+
+==================
+mod 内联块
+==================
+
+mod math {
+    pub fn add(a: i32, b: i32): i32 {
+        a + b
+    }
+}
+
+---
+
+(source_file
+  (mod_decl
+    (identifier)
+    (function_item
+      (identifier)
+      (parameters
+        (parameter
+          (identifier)
+          (type
+            (primitive_type)))
+        (parameter
+          (identifier)
+          (type
+            (primitive_type))))
+      (type
+        (primitive_type))
+      (block
+        (expression_statement
+          (binary_expression
+            (path
+              (identifier))
+            (path
+              (identifier))))))))
+
+==================
+mod 声明
+==================
+
+pub mod empty;
+
+---
+
+(source_file
+  (mod_decl
+    (identifier)))
