@@ -40,6 +40,8 @@ enum CTy {
     Vec(Box<CTy>),
     /// 切片胖指针：`lx_slice_<elem>`
     Slice(Box<CTy>),
+    /// 元组：按元素类型单态化成 `lx_tup_<mangle...>`
+    Tuple(Vec<CTy>),
 }
 
 impl CTy {
@@ -63,6 +65,7 @@ impl CTy {
             CTy::Closure { .. } => "lx_closure".into(),
             CTy::Vec(elem) => format!("lx_vec_{}", mangle_ty(elem)),
             CTy::Slice(elem) => format!("lx_slice_{}", mangle_ty(elem)),
+            CTy::Tuple(items) => tuple_name(items),
         }
     }
 
@@ -135,6 +138,8 @@ pub struct Codegen {
     vecs: std::collections::HashSet<String>,
     slice_order: Vec<CTy>,
     slices: std::collections::HashSet<String>,
+    tuple_order: Vec<Vec<CTy>>,
+    tuples: std::collections::HashSet<String>,
     cap_map: HashMap<String, (String, CTy)>,
     /// 当前函数/闭包中“被捕获”的局部变量；这些变量的存储提升为堆单元
     captured_now: HashSet<String>,
@@ -216,6 +221,8 @@ pub fn generate(prog: &Program) -> (String, Vec<Diag>) {
         vecs: std::collections::HashSet::new(),
         slice_order: Vec::new(),
         slices: std::collections::HashSet::new(),
+        tuple_order: Vec::new(),
+        tuples: std::collections::HashSet::new(),
         cap_map: HashMap::new(),
         captured_now: HashSet::new(),
         var_expr: HashMap::new(),
@@ -328,7 +335,33 @@ fn mangle_ty(t: &CTy) -> String {
         CTy::Closure { .. } => "fn".into(),
         CTy::Vec(e) => format!("vc{}", mangle_ty(e)),
         CTy::Slice(e) => format!("sl{}", mangle_ty(e)),
+        CTy::Tuple(items) => format!(
+            "t{}",
+            items.iter().map(mangle_ty).collect::<Vec<_>>().join("_")
+        ),
     }
+}
+
+/// 元组类型名：`lx_tup_<元素 mangled 名>`
+fn tuple_name(items: &[CTy]) -> String {
+    format!(
+        "lx_tup_{}",
+        items.iter().map(mangle_ty).collect::<Vec<_>>().join("_")
+    )
+}
+
+/// 元组里嵌套元组的最深层数，用来保证 typedef 先定义内层
+fn tuple_depth(items: &[CTy]) -> usize {
+    items
+        .iter()
+        .map(|t| match t {
+            CTy::Tuple(inner) => 1 + tuple_depth(inner),
+            CTy::Array(e, _) | CTy::Vec(e) | CTy::Slice(e) => tuple_depth(std::slice::from_ref(e)),
+            CTy::Ref(e, _) => tuple_depth(std::slice::from_ref(e)),
+            _ => 0,
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 fn scalar_of(name: &str) -> Option<CTy> {
@@ -408,6 +441,17 @@ impl Codegen {
                 let elem = self.cty_of(inner)?;
                 self.ensure_slice(&elem);
                 Some(CTy::Slice(Box::new(elem)))
+            }
+            Type::Tuple(items) => {
+                if items.is_empty() {
+                    return Some(CTy::Unit);
+                }
+                let mut ts = Vec::new();
+                for item in items {
+                    ts.push(self.cty_of(item)?);
+                }
+                self.ensure_tuple(&ts);
+                Some(CTy::Tuple(ts))
             }
             Type::Array { elem, len } => {
                 let e = self.cty_of(elem)?;
@@ -801,6 +845,17 @@ impl Codegen {
                 "typedef struct {name} {{ void *data; int64_t len; }} {name};\n"
             );
         }
+        // 元组按嵌套深度排序，保证内层类型先定义
+        let mut tuple_order = self.tuple_order.clone();
+        tuple_order.sort_by_key(|items| tuple_depth(items));
+        for items in tuple_order {
+            let name = tuple_name(&items);
+            let _ = write!(self.out, "typedef struct {name} {{");
+            for (i, t) in items.iter().enumerate() {
+                let _ = write!(self.out, " {} f{i};", t.c());
+            }
+            let _ = writeln!(self.out, " }} {name};\n");
+        }
         // 泛型实例化可能在生成函数体时新增 struct，typedef 放到这里统一吐
         for name in self.struct_order.clone() {
             let fields = self.structs[&name].clone();
@@ -1123,6 +1178,15 @@ impl Codegen {
         let name = format!("lx_slice_{}", self.mangle(elem));
         if self.slices.insert(name.clone()) {
             self.slice_order.push(elem.clone());
+        }
+        name
+    }
+
+    /// 登记一个元组类型，返回它的 C 结构体名
+    fn ensure_tuple(&mut self, items: &[CTy]) -> String {
+        let name = tuple_name(items);
+        if self.tuples.insert(name.clone()) {
+            self.tuple_order.push(items.to_vec());
         }
         name
     }
@@ -1876,6 +1940,16 @@ impl Codegen {
                     self.err("LX0251", "代码生成无法推断变量类型", st.span);
                     return s;
                 };
+                // `let (a, b) = expr`：先落到临时变量，再按模式拆开绑定
+                if matches!(pat, Pat::Tuple(_)) {
+                    self.block_id += 1;
+                    let tmp = format!("__tup{}", self.block_id);
+                    let _ = writeln!(s, "{}{} {} = {};", self.indent(), t.c(), tmp, e);
+                    let indent = self.indent();
+                    let (_, binds) = self.bind_pat_at(&pat, &t, &tmp, &indent, st.span);
+                    s.push_str(&binds);
+                    return s;
+                }
                 let Pat::Binding(name) = pat else {
                     self.err("LX0251", "代码生成暂不支持复杂 let 模式", st.span);
                     return s;
@@ -2135,14 +2209,7 @@ impl Codegen {
                         return s;
                     }
                 };
-                let Some(hi) = hi else {
-                    self.err(
-                        "LX0251",
-                        "代码生成暂不支持无上界的 `for i in n..`（会无限循环），请写 `for i in n..m`",
-                        st.span,
-                    );
-                    return s;
-                };
+                // 无上界的 `for i in n..` 就是无限循环，靠 `break` 退出
                 let name = match pat {
                     Pat::Binding(n) => n.clone(),
                     Pat::Wild => format!("__d{}", self.depth),
@@ -2156,7 +2223,10 @@ impl Codegen {
                     Some(e) => self.expr(e),
                     None => ("0".to_string(), Some(CTy::I32)),
                 };
-                let (h, ht) = self.expr(hi);
+                let (h, ht) = match hi {
+                    Some(e) => self.expr(e),
+                    None => (String::new(), None),
+                };
                 // 两端类型不同时取更“宽”的那一边：`0..v.len()` 的循环变量应是 int64_t
                 let it = match (lt.clone(), ht.clone()) {
                     (Some(a), Some(b)) if a.is_num() && b.is_num() => {
@@ -2172,6 +2242,8 @@ impl Codegen {
                     (_, Some(b)) if b.is_num() => b,
                     _ => CTy::I32,
                 };
+                // 有上界才比较；无上界留空 → `for (i = n; ; i += 1)`
+                let bound = hi.is_some();
                 let cmp = if *inclusive { "<=" } else { "<" };
                 let saved_env = self.env.clone();
                 let saved_var_expr = self.var_expr.clone();
@@ -2186,16 +2258,19 @@ impl Codegen {
                 } else {
                     format!("v_{}", name)
                 };
+                let cond = if bound {
+                    format!("{} {} {}", loop_var, cmp, coerce(&ht, &it, h))
+                } else {
+                    String::new()
+                };
                 let _ = writeln!(
                     s,
-                    "{}for ({} {} = {}; {} {} {}; {} += 1) {{",
+                    "{}for ({} {} = {}; {}; {} += 1) {{",
                     self.indent(),
                     it.c(),
                     loop_var,
                     l,
-                    loop_var,
-                    cmp,
-                    coerce(&ht, &it, h),
+                    cond,
                     loop_var
                 );
                 if captured {
@@ -2595,6 +2670,16 @@ impl Codegen {
             ExprKind::Array(items) => {
                 let t = items.first().and_then(|i| self.peek_ty(i))?;
                 Some(CTy::Array(Box::new(t), Some(items.len())))
+            }
+            ExprKind::Tuple(items) => {
+                if items.is_empty() {
+                    return Some(CTy::Unit);
+                }
+                let mut ts = Vec::new();
+                for item in items {
+                    ts.push(self.peek_ty(item)?);
+                }
+                Some(CTy::Tuple(ts))
             }
             ExprKind::Call { callee, args } => match &callee.kind {
                 ExprKind::Path(p) if p.len() == 2 => {
@@ -3172,7 +3257,7 @@ impl Codegen {
         // 守卫或嵌套变体模式都无法用 `switch` 表达，统一走 if 链。
         if arms
             .iter()
-            .any(|a| a.guard.is_some() || Self::pat_is_nested(&a.pat))
+            .any(|a| a.guard.is_some() || Self::pat_forces_chain(&a.pat))
         {
             return self.gen_guarded_match(e, expected, span);
         }
@@ -3433,6 +3518,38 @@ impl Codegen {
                 }
                 (conds, binds)
             }
+            Pat::Tuple(ps) => {
+                let dty = ty.deref();
+                let CTy::Tuple(items) = &dty else {
+                    self.err("LX0251", "元组模式的目标不是元组", span);
+                    return (Vec::new(), String::new());
+                };
+                if items.len() != ps.len() {
+                    self.err(
+                        "LX0241",
+                        format!("元组模式有 {} 项，值有 {} 项", ps.len(), items.len()),
+                        span,
+                    );
+                    return (Vec::new(), String::new());
+                }
+                let mut conds = Vec::new();
+                let mut binds = String::new();
+                for (i, p) in ps.iter().enumerate() {
+                    let sub = format!("({value}).f{i}");
+                    let (c, b) = self.bind_pat_at(p, &items[i], &sub, indent, span);
+                    conds.extend(c);
+                    binds.push_str(&b);
+                }
+                (conds, binds)
+            }
+            Pat::Literal(e) => {
+                let (x, _) = self.expr(e);
+                let cond = match ty.deref() {
+                    CTy::Str => format!("lx_str_eq({value}, {x})"),
+                    _ => format!("({value}) == ({x})"),
+                };
+                (vec![cond], String::new())
+            }
             _ => {
                 self.err("LX0251", "代码生成暂不支持该 `match` 模式", span);
                 (Vec::new(), String::new())
@@ -3475,11 +3592,14 @@ impl Codegen {
         s
     }
 
-    /// 模式里是否含嵌套变体（只看模式形状，不看类型）
-    fn pat_is_nested(pat: &Pat) -> bool {
+    /// 该模式是否必须走 if 链：字段里有字面量/嵌套变体等 `switch` 表达不了的东西
+    fn pat_forces_chain(pat: &Pat) -> bool {
         match pat {
+            Pat::Literal(_) | Pat::Tuple(_) => true,
             Pat::Variant { fields, .. } => match fields {
-                Some(ps) => ps.iter().any(|p| matches!(p, Pat::Variant { .. })),
+                Some(ps) => ps
+                    .iter()
+                    .any(|p| !matches!(p, Pat::Wild | Pat::Binding(_))),
                 None => false,
             },
             _ => false,
@@ -3488,6 +3608,12 @@ impl Codegen {
 
     fn field_of(&self, base: &CTy, name: &str) -> Option<CTy> {
         let ty = base.deref();
+        // 元组字段按位置命名：`.0` → `f0`
+        if let CTy::Tuple(items) = &ty {
+            if let Ok(i) = name.parse::<usize>() {
+                return items.get(i).cloned();
+            }
+        }
         let n = ty.named()?;
         self.structs
             .get(n)?
@@ -3738,7 +3864,11 @@ impl Codegen {
                     self.err("LX0251", format!("代码生成找不到字段 `{name}`"), e.span);
                 }
                 let arrow = matches!(bt, CTy::Ref(..));
-                (format!("{b}{}{name}", if arrow { "->" } else { "." }), ft)
+                let fname = match bt.deref() {
+                    CTy::Tuple(_) => format!("f{name}"),
+                    _ => name.clone(),
+                };
+                (format!("{b}{}{fname}", if arrow { "->" } else { "." }), ft)
             }
             ExprKind::Slice {
                 base,
@@ -3938,6 +4068,35 @@ impl Codegen {
                     .collect::<Vec<_>>()
                     .join(", ");
                 (format!("(({}[{}]){{{}}})", et.c(), n, body), Some(at))
+            }
+            ExprKind::Tuple(items) => {
+                // 空元组就是 unit
+                if items.is_empty() {
+                    return ("(void)0".into(), Some(CTy::Unit));
+                }
+                let mut parts = Vec::new();
+                let mut ts = Vec::new();
+                for it in items {
+                    // 期望类型里对应的元素类型交给元素表达式，`(None, 0)` 这类才好推断
+                    let want = match expected {
+                        Some(CTy::Tuple(want_ts)) if want_ts.len() == items.len() => {
+                            Some(want_ts[ts.len()].clone())
+                        }
+                        _ => None,
+                    };
+                    let (x, t) = self.expr_expect(it, want.clone());
+                    let t = t.or(want).unwrap_or(CTy::I32);
+                    parts.push(x);
+                    ts.push(t);
+                }
+                let name = self.ensure_tuple(&ts);
+                let body = parts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, x)| format!(".f{i} = {x}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                (format!("(({name}){{ {body} }})"), Some(CTy::Tuple(ts)))
             }
             ExprKind::ArrayRepeat { elem, count } => {
                 let (x, t) = self.expr(elem);
@@ -5797,10 +5956,55 @@ b"""
     }
 
     #[test]
-    fn unsupported_construct_reports_diagnostic() {
-        // 开区间 `for i in 0..` 前端放行，代码生成尚未实现，应当报 LX0251
-        let (_, d) = gen_c("fn main() {\n for i in 0.. {\n print(i)\n }\n }");
-        assert!(d.iter().any(|x| x.code == "LX0250" || x.code == "LX0251"));
+    fn tuple_generates_struct_and_field_access() {
+        let (c, d) = gen_c(
+            "fn divmod(a: i32, b: i32): (i32, i32) { (a / b, a % b) }\n\
+             fn main() {\n\
+                 let t = divmod(17, 5)\n\
+                 println(t.1)\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("typedef struct lx_tup_i32_i32"), "实际：{c}");
+        assert!(c.contains(".f0 = "), "实际：{c}");
+        assert!(c.contains(".f1"), "实际：{c}");
+    }
+
+    #[test]
+    fn let_tuple_pattern_destructures() {
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 let (a, b) = (1, 2)\n\
+                 println(a + b)\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains(".f0"), "实际：{c}");
+        assert!(c.contains(".f1"), "实际：{c}");
+    }
+
+    #[test]
+    fn literal_pattern_in_variant_uses_comparison() {
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 let x: Option<i32> = Option::Some(1)\n\
+                 match x {\n\
+                     Option::Some(0) => { println(\"zero\") },\n\
+                     Option::Some(n) => { println(n) },\n\
+                     Option::None => { println(\"none\") }\n\
+                 }\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("== (0)") || c.contains("(0) =="), "实际：{c}");
+    }
+
+    #[test]
+    fn open_range_for_generates_unbounded_loop() {
+        // `for i in 0..` 没有上界：条件留空，靠 break 退出
+        let (c, d) = gen_c("fn main() {\n for i in 0.. {\n print(i)\n }\n }");
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("for (int32_t v_i = 0; ; v_i += 1)"), "实际：{c}");
     }
     #[test]
     fn if_expression_generates_value() {

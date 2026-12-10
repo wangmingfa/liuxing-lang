@@ -1,0 +1,36 @@
+// 元组：打包、取元素、解构、作参数与返回值
+
+struct Rec {
+    pair: (i32, i32),
+    tag: str,
+}
+
+fn divmod(a: i32, b: i32): (i32, i32) {
+    (a / b, a % b)
+}
+
+fn add(t: (i32, i32)): i32 {
+    t.0 + t.1
+}
+
+fn main() {
+    let t = divmod(17, 5)
+    println(t.0)
+    println(t.1)
+
+    let (q, r) = divmod(17, 5)
+    println(q)
+    println(r)
+
+    let (n, inner) = (1, (2, 3))
+    println(n)
+    println(inner.1)
+
+    let rec = Rec { pair: (3, 4), tag: "ok" }
+    println(rec.tag)
+    println(add(rec.pair))
+
+    let mut m = (1, 2)
+    m.0 = 10
+    println(add(m))
+}

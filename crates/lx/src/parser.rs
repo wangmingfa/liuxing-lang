@@ -1338,7 +1338,13 @@ impl Parser<'_, '_> {
                 }
                 Tok::Dot => {
                     self.bump();
-                    let name = self.ident("字段名")?;
+                    // 元组按位置取字段：`t.0`
+                    let name = if let Tok::Int { raw, suffix: None } = self.tok().clone() {
+                        self.bump();
+                        raw
+                    } else {
+                        self.ident("字段名")?
+                    };
                     let start = e.span;
                     e = self.node(ExprKind::Field { base: Box::new(e), name }, start);
                 }

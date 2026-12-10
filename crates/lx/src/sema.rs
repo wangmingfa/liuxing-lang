@@ -3324,6 +3324,21 @@ impl Checker {
 
     fn field_ty(&mut self, base: &Ty, name: &str) -> Ty {
         let inner = strip_ref(base);
+        // 元组按位置取字段：`t.0`、`t.1`
+        if let Ty::Tuple(items) = &inner {
+            if let Ok(i) = name.parse::<usize>() {
+                return match items.get(i) {
+                    Some(t) => t.clone(),
+                    None => {
+                        self.err(
+                            "LX0208",
+                            format!("元组只有 {} 个元素，没有 `.{}`", items.len(), name),
+                        );
+                        Ty::Error
+                    }
+                };
+            }
+        }
         if let Ty::Named { name: tyname, args } = &inner {
             if let Some(info) = self.structs.get(tyname).cloned() {
                 match info.fields.iter().find(|(n, _)| n == name) {
