@@ -1,4 +1,4 @@
-// Map<K, V> 与 Set<T>：按键哈希查找的容器（v1 不支持迭代）
+// Map<K, V> 与 Set<T>：按键哈希查找的容器（迭代入口见 collections_iter.lx）
 
 struct Counter { n: i32 }
 
