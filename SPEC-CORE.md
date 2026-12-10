@@ -1,6 +1,6 @@
 # Liuxing 核心语言规范：语法与类型系统
 
-**版本：** v0.36（v0 已冻结，M3 借用/span/trait 约束/代码生成（含捕获闭包、泛型函数/struct/enum/方法单态化、方法自带泛型、块状 match 分支、if 作为值、关联函数、vec<T>、切片、`Option`/`Result` 与 `?`、`Option`/`Result` 双向转换、`Result` 安全方法、`defer`、print/println；M4.1 闭包捕获变量堆提升，M4.2 `for`/`match` 绑定捕获提升，M4.3 闭包返回闭包类型推断，M4.4 字符串运行时，M4.5 模板插值/字符串切片，M4.6 `d` 模板编译期 dedent；v0.35 不再支持自由函数 `len(x)`，统一 `.len()`，数组也支持）已落地）
+**版本：** v0.37（v0.37 仅统一预置容器类型名大小写：`Vec<T>`、`Vec::new()`，无语义变化；v0.36 口径为 v0 已冻结，M3 借用/span/trait 约束/代码生成（含捕获闭包、泛型函数/struct/enum/方法单态化、方法自带泛型、块状 match 分支、if 作为值、关联函数、Vec<T>、切片、`Option`/`Result` 与 `?`、`Option`/`Result` 双向转换、`Result` 安全方法、`defer`、print/println；M4.1 闭包捕获变量堆提升，M4.2 `for`/`match` 绑定捕获提升，M4.3 闭包返回闭包类型推断，M4.4 字符串运行时，M4.5 模板插值/字符串切片，M4.6 `d` 模板编译期 dedent；v0.35 不再支持自由函数 `len(x)`，统一 `.len()`，数组也支持）已落地）
 **项目：** Liuxing Programming Language（流星）  
 **命令名：** `lx`  
 **源文件扩展名：** `.lx`  
@@ -11,7 +11,7 @@
 | 版本 | 内容 |
 |---|---|
 | v0.3 | 初版草案：词法、EBNF、类型系统、所有权与借用 |
-| v0.4 | 冻结：§16 六项待确认事项按推荐值确认（D-01 至 D-06），补充 `vec<T>` 接口（§11.1），分配失败统一为 panic |
+| v0.4 | 冻结：§16 六项待确认事项按推荐值确认（D-01 至 D-06），补充 `Vec<T>` 接口（§11.1），分配失败统一为 panic |
 | v0.5 | 追加 §17 附录 B 诊断码表（M2 语义检查实际使用的码）；正文未改 |
 | v0.6 | §5.2 补 v0 实现口径（顺序点区间、字段路径重叠、闭包环境借用）；LX0216/LX0217 释义按实际实现更新 |
 | v0.7 | AST 的 `Expr` 拆为 `Expr { kind, span }`，诊断定位到子表达式；语言语义不变 |
@@ -27,10 +27,10 @@
 | v0.17 | §11 `print` 不再自动换行，新增 `println`（末尾换行）；两者都要求 `Display`、只读实参 |
 | v0.18 | §6.7 方法自带泛型 `fn map<U>`（从实参/闭包体推断 `U`、`Pair__i32__f64_map`）；§8.2 `match` 分支可写块，块尾表达式作为臂值 |
 | v0.19 | §8.2 `if` 作为值纳入代码生成（语句表达式承接、`else if` 链）；§6.7 关联函数 `Type::func(args)`（含泛型 impl 目标推断）；§8.3 补关联函数不能当方法调用 |
-| v0.20 | 新增 §6.8 `vec<T>` 的 v0 代码生成（void* 缓冲 + len/cap、单态化运行时、`new/push/len/is_empty/clear/下标/for`）；§11.1 标注 `pop` 与切片暂未落地 |
+| v0.20 | 新增 §6.8 `Vec<T>` 的 v0 代码生成（void* 缓冲 + len/cap、单态化运行时、`new/push/len/is_empty/clear/下标/for`）；§11.1 标注 `pop` 与切片暂未落地 |
 | v0.21 | 新增 §6.9 切片 `&v[lo..hi]` / `&[T]` 的 v0 代码生成（胖指针 `lx_slice_T`、范围/越界检查、下标、`len`/`is_empty`、`for`）；§5.2 切片借用纳入 push 冲突；§8.4 口径修正 |
 | v0.22 | 补全可变切片 `&mut [T]`：`&mut v[..]` 生成同一胖指针、`s[i]` 可写入、可作函数形参与返回；借用检查把可变切片借用挂到容器，切片存活期间直接改容器报 LX0217；索引读纳入 NLL 最后使用点 |
-| v0.23 | 新增切片方法 `fill`/`swap`（`&mut [T]`，`fill` 要求元素可复制）；补全 `vec::pop` 与内建 `Option<T>` 代码生成（`Option__T` 标签联合、`Some/None` 变体、`match` 可解构） |
+| v0.23 | 新增切片方法 `fill`/`swap`（`&mut [T]`，`fill` 要求元素可复制）；补全 `Vec::pop` 与内建 `Option<T>` 代码生成（`Option__T` 标签联合、`Some/None` 变体、`match` 可解构） |
 | v0.24 | 新增 `Option` 方法 `unwrap_or`/`unwrap_or_else`/`expect`/`is_some`/`is_none`；`?` 在返回 `Option` 的函数中落地（None 提前返回）；不提供裸 `unwrap`（LX0250） |
 | v0.25 | 内建 `Result<T, E>` 代码生成（`Ok`/`Err`、`match`、`Result__T__E` 单态化）；`?` 在返回 `Result` 的函数中落地（Err 提前返回并校验错误类型） |
 | v0.26 | `defer` 代码生成：按词法作用域逆序清理，覆盖正常退出、`return`、`break`、`continue`；返回值先求值到临时变量再执行清理 |
@@ -44,6 +44,7 @@
 | v0.34 | M4.5：反引号模板 `${expr}` 插值、`s[lo..hi]` 字符串范围切片、内建 `to_string` |
 | v0.35 | 不再支持自由函数 `len(x)`，统一为 `.len()`；数组也支持 `.len()`/`.is_empty()`；误用 `len(x)` 报 LX0260 并提示 `.len()` |
 | v0.36 | M4.6：`d` 前缀模板在 parser 阶段做编译期 dedent（去首尾换行/公共缩进，插值表达式不参与）；三引号不再是推荐写法 |
+| v0.37 | 语言层预置容器类型名统一为 `PascalCase`：`vec<T>` → `Vec<T>`、`vec::new()` → `Vec::new()`、`vec::pop` → `Vec::pop`；C 侧生成符号与运行时仍为 `lx_vec_*`，不随语言层改名 |
 
 ---
 
@@ -99,6 +100,7 @@
 
 - 标识符：`[A-Za-z_][A-Za-z0-9_]*`，ASCII 限定。
 - 约定（编译器不强制）：值与小写 `snake_case`；类型 `PascalCase`；常量 `SCREAMING_SNAKE`。
+- 预置原始类型（`i32`、`f64`、`bool`、`char`、`str`）沿用内建类型的全小写写法；预置泛型容器（`Vec`、`Option`、`Result`、`Range`）与用户类型同一风格，用 `PascalCase`。
 
 ## 2.3 关键字
 
@@ -132,7 +134,7 @@ true  false  self   as
 - 运算符与标点：`+ - * / % == != < <= > >= && || ! & = += -= *= /= . :: , : ; ( ) [ ] { } => .. ..= << >> | ^ ?`
 - 语句以换行分隔；`;` 可选，含义与换行相同。
 - 行尾若处于未闭合的括号或未完成的中缀表达式，允许续行。
-- 类型上下文中连续的两个 `>`（如 `vec<vec<i32>>`）按两个独立记号解析。
+- 类型上下文中连续的两个 `>`（如 `Vec<Vec<i32>>`）按两个独立记号解析。
 
 # 3. 语法
 
@@ -301,7 +303,7 @@ types        = type { "," type } ;
 | `struct` / `enum`（无 `copy`） | Move | 整体移动 |
 | `copy struct` / `copy enum` | Copy | 要求所有字段为 Copy 或 Share |
 | `str` | Share | 不可变 UTF-8 字符串，运行时表示为 `lx_str`（`data` + 字节长度），自由复制；拼接分配新缓冲 |
-| `vec<T>` | Unique | 可增长数组，GC 托管，唯一句柄 |
+| `Vec<T>` | Unique | 可增长数组，GC 托管，唯一句柄 |
 | `fn(T1, ...): R` | Copy | 函数指针 + NULL 环境 |
 | `fn mut(T1, ...): R` | Unique | 函数指针 + 捕获环境所有权 |
 
@@ -330,7 +332,7 @@ fn mut(i32, i32): i32    // 含可变捕获的闭包
 ## 4.3 泛型与 trait
 
 ```lx
-fn map<T, U>(f: fn(T): U, xs: &[T]): vec<U> { ... }
+fn map<T, U>(f: fn(T): U, xs: &[T]): Vec<U> { ... }
 
 trait Display {
     fn to_str(self): str
@@ -354,7 +356,7 @@ impl Display for i32 {
 1. `impl Trait for Type` 的 trait 名必须已在程序里用 `trait` 声明，或是上面三个内建 trait；否则报 `LX0249`。
 2. 泛型函数在调用点做单态推断：把参数类型模式与实参类型对齐推出 `T` 的实际类型；推不出时保留 `T`，不要求显式 turbofish。
 3. 推断结果逐个检查声明的约束 `T: A + B`，不满足报 `LX0249`；函数体内部对 `T` 的 `print`/`==` 只按声明过的约束放行。
-4. 内建规则：`Display` = 整数/浮点/`bool`/`char`/`str` + 有 `impl Display` 的类型；`Eq` = 整数/`bool`/`char`/`str`/引用/数组/元组 + 有 `impl Eq` 的类型（浮点不算 `Eq`，但可直接 `==`，见 §12.6）；`IntoIterator` = 数组/切片/`vec<T>`/`Range` + 有 `impl IntoIterator` 的类型。
+4. 内建规则：`Display` = 整数/浮点/`bool`/`char`/`str` + 有 `impl Display` 的类型；`Eq` = 整数/`bool`/`char`/`str`/引用/数组/元组 + 有 `impl Eq` 的类型（浮点不算 `Eq`，但可直接 `==`，见 §12.6）；`IntoIterator` = 数组/切片/`Vec<T>`/`Range` + 有 `impl IntoIterator` 的类型。
 5. 不检查 `impl` 方法是否与 `trait` 声明的方法签名一致（v0 已知缺口，见 README）。
 
 ## 4.4 类型等价与转换
@@ -385,7 +387,7 @@ impl Display for i32 {
 5. 结构体与闭包环境按字段独立借用（DESIGN §8.1）；重叠路径按普通冲突规则处理。
 6. 不能在可变借用期间通过其他别名访问同一对象。
 7. 被借用的值在借用存续期间不得移动、不得重新赋值、不得离开作用域。
-8. `vec<T>` 的 `push` 等需要 `&mut self`，会与同时存在的元素借用冲突（按第 2、6 条报错）。
+8. `Vec<T>` 的 `push` 等需要 `&mut self`，会与同时存在的元素借用冲突（按第 2、6 条报错）。
 9. `&v[lo..hi]`、`&mut v[..]` 等切片借用目标是底层容器 `v`（数组同理是数组本身），不是临时切片值；因此在切片存活期间对 `v` 调用 `push`、直接写 `v[i]` 都报 LX0217。
 
 **v0 实现口径（顺序点近似，已落地于 `sema.rs` 的 `resolve_borrows`）**
@@ -473,7 +475,7 @@ let h = fn(a: i32, b: i32): i32 { return a + b }
 2. 无捕获闭包：`.env = NULL`，`fn` 直接指向生成的静态函数。
 3. 有捕获闭包：每个闭包字面量生成一个 `lx_env_N` 结构体，`malloc` 到堆上；环境字段保存指向捕获存储的指针（见 §6.11），环境在 GC 落地前**不会释放**（已知泄漏，见 README 限制）。
 4. 捕获变量在闭包体内读写作 `(*((lx_env_N*)_env)->name)`；被捕获变量本身已提升为堆单元，外层同一变量也走同一单元，因此外层与闭包共享状态，`fn mut` 的累加对外层可见。
-5. 捕获变量的类型必须是代码生成可表示的类型（标量 / struct / enum / 数组 / 闭包）；数组按数组指针保存，`vec<T>` 保存句柄指针（底层缓冲共享），切片仍不支持捕获。
+5. 捕获变量的类型必须是代码生成可表示的类型（标量 / struct / enum / 数组 / 闭包）；数组按数组指针保存，`Vec<T>` 保存句柄指针（底层缓冲共享），切片仍不支持捕获。
 
 ## 6.7 v0 泛型单态化口径（M3.5）
 
@@ -489,9 +491,9 @@ let h = fn(a: i32, b: i32): i32 { return a + b }
 10. **函数值实参**：把普通函数（如 `to_f64`）传给 `fn(T): U` 形参时，生成一个不带捕获的 thunk（`lx_fnwrapN(void*, …)`）再包成 `lx_closure`，避免直接强转函数指针导致调用约定不匹配。
 11. **关联函数**：`impl Point { fn new(x: i32, y: i32): Point { … } }` 用 `Point::new(1, 2)` 调用，生成 `static Point Point_new(...)`。`impl Pair<T>` 的关联函数先按实参推断目标类型（`Pair::new(1, 2)` → `Pair__i32`），再生成 `Pair__i32_new`；方法自己带泛型时继续在名字后追加 `__<U>`。关联函数没有 `self`，C 签名不含接收者。
 12. **右值接收者**：`r.swap().first()` 这类对临时值调用 `&self` 方法时，C 端不能用 `&expr` 取址，生成 `&((T[]){ expr })[0]`（C99 复合字面量数组）；左值仍用 `&expr`。
-13. **仍未覆盖**：复杂 `let` 模式、`match` 分支守卫/嵌套模式、开区间 `for` 等；`Option`/`Result` 的 `?` 见 §6.8，`vec::pop` 见 §6.8，切片见 §6.9，`defer` 见 §6.10。
+13. **仍未覆盖**：复杂 `let` 模式、`match` 分支守卫/嵌套模式、开区间 `for` 等；`Option`/`Result` 的 `?` 见 §6.8，`Vec::pop` 见 §6.8，切片见 §6.9，`defer` 见 §6.10。
 
-## 6.8 `vec<T>` 的 v0 代码生成
+## 6.8 `Vec<T>` 的 v0 代码生成
 
 每个元素类型生成一套独立运行时，命名 `lx_vec_<mangled>`：
 
@@ -503,8 +505,8 @@ static void lx_vec_i32_check(const lx_vec_i32 *v, int64_t i);
 static void lx_vec_i32_push(lx_vec_i32 *v, int32_t x);
 ```
 
-1. 句柄按值传递，内部 `data` 是 `void*`，元素访问时强转为 `T*`；因此 vec 的 typedef 不依赖元素 struct 的 typedef，可统一先于 struct/enum 输出。
-2. `vec::new()` 的类型从上下文期望类型取（`let v: vec<i32> = vec::new()`）；没有期望类型报 LX0252。生成 `lx_vec_i32_new()`。
+1. 句柄按值传递，内部 `data` 是 `void*`，元素访问时强转为 `T*`；因此 Vec 的 typedef 不依赖元素 struct 的 typedef，可统一先于 struct/enum 输出。
+2. `Vec::new()` 的类型从上下文期望类型取（`let v: Vec<i32> = Vec::new()`）；没有期望类型报 LX0252。生成 `lx_vec_i32_new()`。
 3. `push` 首次容量 4，之后翻倍；`realloc` 失败打印 `panic: out of memory` 并 `exit(1)`。`push` 需要 `&mut self`，不可变绑定报 LX0204。
 4. `len` 返回 `usize`（C 端 `int64_t`），`is_empty` 返回 `bool`，`clear` 只把 `len` 置 0。
 5. `v[i]` 生成 GNU 语句表达式：先 `check` 边界（越界 panic），再取 `&((T*)v->data)[i]`，整个表达式是左值，因此读和 `v[i] = x` 赋值共用同一条路径；下标只求值一次。
@@ -527,12 +529,12 @@ static void lx_slice_i32_check(lx_slice_i32 s, int64_t i);
 ```
 
 1. `&a[lo..hi]` / `&v[lo..hi]` 生成 `lx_slice_T_range(base, n, lo, hi)`；`lo` 缺省 0，`hi` 缺省 `n`，`..=` 时 `hi = h + 1`。越界打印 `panic: slice out of bounds` 并 `exit(1)`。
-2. 数组切片的基址是数组名（退化为 `void*`），长度是编译期常量；`vec` 切片用 `(v).data` / `(v).len`；对切片再切片直接用其 `.data` / `.len`。
+2. 数组切片的基址是数组名（退化为 `void*`），长度是编译期常量；`Vec` 切片用 `(v).data` / `(v).len`；对切片再切片直接用其 `.data` / `.len`。
 3. `&slice` / `&mut slice` 不取地址：切片表达式本身已经是胖指针值，引用对切片是恒等操作（C 端不再套 `&`）。
 4. `s[i]` 生成 GNU 语句表达式：先把切片拷到临时变量，求值下标一次，`_check` 越界检查后取 `&((T*)s.data)[i]`，整个表达式是左值。
 5. `s.len()` → `_len(s)`，`s.is_empty()` → `len == 0`；语义层把 `&[T]` 归为 `[T]` 以便方法解析。
 6. `for x in s` 生成按索引的 C 循环：先拷切片临时变量，再逐元素拷贝绑定 `v_x`。
-7. 切片 typedef 在 `vec` typedef 之后、struct/enum typedef 之前输出（`void*` 不依赖元素 typedef）；运行时 helper 在 enum typedef 之后与 vec helper 并列输出。
+7. 切片 typedef 在 `Vec` typedef 之后、struct/enum typedef 之前输出（`void*` 不依赖元素 typedef）；运行时 helper 在 enum typedef 之后与 Vec helper 并列输出。
 8. 借用检查把 `&v[..]` / `&mut v[..]` 的借用目标记为容器 `v` 本身（路径为空），因此 `push` 或直接写 `v[i]` 与切片借用重叠，按 §5.2 第 9 条报 LX0217。
 9. **可变切片**：`&mut [T]` 与 `&[T]` 共用 `lx_slice_T` 表示，区别只在语义层。`let s = &mut a[..]` 后可 `s[i] = x`、`s[i].field = x`、把 `s` 传给 `&mut [T]` 形参、或从函数返回；C 端 `s[i]` 仍是 `&((T*)s.data)[i]` 这个左值，写入不需要额外转换。`&mut [T]` 的绑定本身不必 `let mut s`（改写的是它指向的数据，不是切换指向）。
 10. **切片方法**：每个元素类型另生成 `_fill` 与 `_swap`。`s.fill(x)` → `lx_slice_T_fill(s, x)`，循环写每个元素，要求 `T` 是 Copy/Share（非 Copy 报 LX0250）；`s.swap(i, j)` → `lx_slice_T_swap(s, i, j)`，先用 `_check` 检查两个下标，再用临时变量交换，对 Move 类型也成立。两者都要求接收者可写：`&[T]` 上调用报 LX0204。
@@ -566,8 +568,8 @@ M4.1 的目标不是完整 GC 环境，而是先让“外层与闭包共享同�
 3. 闭包环境 `lx_env_N` 不再按值保存捕获值，而是保存指向捕获存储的指针（如 `int32_t *x;`）；闭包体通过 `(*((lx_env_N*)_env)->x)` 读写。
 4. 因此 `let mut x = 0; let mut f = () => { x += 1 }; f(); println(x)` 输出 `1`，两个闭包捕获同一个 `x` 时也共享累加结果。
 5. 每次函数/闭包调用各自分配自己的捕获单元；`create_counter` 两次调用得到的计数器状态彼此独立。
-6. 数组捕获使用 `T (*cell)[n]` 的堆单元与数组指针字段；`vec<T>` 保存句柄指针，底层缓冲仍共享。
-7. `for` 的范围绑定用临时循环变量驱动，并在每次迭代开头为绑定分配新单元；切片/vec 循环的元素绑定同样在迭代体开头提升。`match` 的分支绑定在进入对应 `case` 时分配。
+6. 数组捕获使用 `T (*cell)[n]` 的堆单元与数组指针字段；`Vec<T>` 保存句柄指针，底层缓冲仍共享。
+7. `for` 的范围绑定用临时循环变量驱动，并在每次迭代开头为绑定分配新单元；切片/Vec 循环的元素绑定同样在迭代体开头提升。`match` 的分支绑定在进入对应 `case` 时分配。
 8. `for` 每次迭代的闭包捕获该次迭代的单元，多个迭代产生的闭包不会共享同一个循环变量。
 9. 只有真正被内层闭包引用的绑定才提升；只在当前层直接使用的参数/绑定保持普通栈变量。
 10. 复杂嵌套模式（嵌套 `match`、复杂 `let` 解构等）仍不支持，代码生成报 LX0251；捕获单元与环境结构体都用 `malloc`，GC 落地前只分配不释放。
@@ -651,7 +653,7 @@ for x in 0..10 { print(x) }
 for p in points { print(p.x) }
 ```
 
-- `..` 为左闭右开区间，`..=` 为闭区间；区间类型为 `Range<T>` / `RangeInclusive<T>`，`for` 接受任何实现了 `IntoIterator` 的类型（数组、切片、`vec`、区间）。
+- `..` 为左闭右开区间，`..=` 为闭区间；区间类型为 `Range<T>` / `RangeInclusive<T>`，`for` 接受任何实现了 `IntoIterator` 的类型（数组、切片、`Vec`、区间）。
 - `break`/`continue` 作用于最内层循环；v0 不支持标签。
 - `loop` 除非通过 `break` 退出，否则类型为 `!`。
 
@@ -692,14 +694,14 @@ let first = a[0]
 let mid = &a[1..4]        // &[i32]
 let all = &a[..]          // &[i32]
 let head = &a[..=2]       // &[i32]，含下标 2
-let mut v: vec<i32> = vec::new()
+let mut v: Vec<i32> = Vec::new()
 v.push(1)
 let tail = &v[1..]        // &[i32]
 ```
 
 - 索引越界 panic；切片区间越界 panic（`lo > hi` 或 `hi > len`）。
 - 切片是 `{ void *data, int64_t len }` 胖指针；`&v[..]` 不复制元素，指向原缓冲区。
-- `T` 可为标量、struct、enum、数组元素或 `vec` 元素。
+- `T` 可为标量、struct、enum、数组元素或 `Vec` 元素。
 - 切片支持 `s[i]`（返回元素左值）、`s.len()`、`s.is_empty()`、`for x in s`。
 - `&mut [T]` 专有方法：`s.fill(x)`（写满，要求元素可复制）、`s.swap(i, j)`（交换两个元素，带越界检查）。
 - 持有 `&v[..]` / `&mut v[..]` 期间对 `v` 调用 `push` 或直接写 `v[i]` 报 LX0217（扩容会让切片悬空）。
@@ -782,13 +784,13 @@ match shape {
 | `println` | `fn(T) where T: Display` | 输出并在末尾加一个换行；无参 `println()` 只输出换行 |
 | `panic` | `fn(str): !` | 终止进程，打印信息 |
 | `assert` | `fn(bool, str)` | 条件不成立时 panic |
-| `len` | 方法 `.len(): usize` | 数组、切片、`vec`、`str` |
-| `is_empty` | 方法 `.is_empty(): bool` | 切片、`vec`、`str` |
+| `len` | 方法 `.len(): usize` | 数组、切片、`Vec`、`str` |
+| `is_empty` | 方法 `.is_empty(): bool` | 切片、`Vec`、`str` |
 | `to_string` | `fn(T) where T: Display: str` | 把值转成 `str`；模板插值使用 |
 
 **v0 口径：** `len` 只保留方法形式 `.len()`，不再提供自由函数 `len(x)`；`print`、`println` 以**只读**方式使用实参，不移动、不消耗——`print(a)`、`println(a)` 之后 `a` 仍然可用。`a.len()` 也可以放在循环条件里。
 
-预置类型：`Option<T>`（`Some`/`None`）、`Result<T, E>`（`Ok`/`Err`）、`Range<T>`、`str`、`vec<T>`。`Option`/`Result` 由编译器预置，用户可自行定义同名类型但会遮蔽。
+预置类型：`Option<T>`（`Some`/`None`）、`Result<T, E>`（`Ok`/`Err`）、`Range<T>`、`str`、`Vec<T>`。`Option`/`Result` 由编译器预置，用户可自行定义同名类型但会遮蔽。
 
 `Option<T>` 等价于 `enum Option<T> { Some(T), None }`，v0 已纳入代码生成，可直接用 `match` 解构：
 
@@ -825,12 +827,12 @@ fn plus(a: i32, b: i32): Result<i32, str> {
 
 `match` 用 `Result::Ok(x)` / `Result::Err(e)` 解构；`?` 只允许在返回 `Result` 的函数中使用，且错误类型必须与返回类型一致。
 
-## 11.1 `vec<T>`（v0 纳入）
+## 11.1 `Vec<T>`（v0 纳入）
 
-`vec<T>` 是 GC 管理的可增长数组，句柄为 Unique（只可移动）。
+`Vec<T>` 是 GC 管理的可增长数组，句柄为 Unique（只可移动）。
 
 ```lx
-let mut v = vec::new()
+let mut v = Vec::new()
 v.push(1)
 v.push(2)
 let n = v.len()
@@ -841,15 +843,15 @@ let slice = &v[..]          // &[i32]
 
 | 成员 | 签名 | 说明 |
 |---|---|---|
-| `vec::new` | `fn(): vec<T>` | 空数组 |
+| `Vec::new` | `fn(): Vec<T>` | 空数组 |
 | `push` | `fn(&mut self, T)` | 追加；触发扩容时可能分配 |
 | `pop` | `fn(&mut self): Option<T>` | 尾部弹出 |
 | `len` | `fn(&self): usize` | 元素数 |
 | `[i]` | `fn(&self, usize): &T` | 越界 panic |
 
-规则：`push`/`pop` 需要 `&mut self`，与已存在的元素借用冲突；`vec` 扩容会搬移元素，因此持有 `&v[i]` 或 `&v[..]` 期间不得 `push`，由借用检查器按 §5.2 第 7 条拦截。元素搬移只发生在缓冲区扩容，与 GC 的非移动性无关（GC 从不移动对象）。
+规则：`push`/`pop` 需要 `&mut self`，与已存在的元素借用冲突；`Vec` 扩容会搬移元素，因此持有 `&v[i]` 或 `&v[..]` 期间不得 `push`，由借用检查器按 §5.2 第 7 条拦截。元素搬移只发生在缓冲区扩容，与 GC 的非移动性无关（GC 从不移动对象）。
 
-v0 代码生成的实际实现见 §6.8 与 §6.9：`vec::new`、`push`、`pop`、`len`、`is_empty`、`clear`、下标、`for` 与切片 `&v[..]` / `&mut [T]` 已落地；`pop` 返回的 `Option<T>` 可直接 `match`。
+v0 代码生成的实际实现见 §6.8 与 §6.9：`Vec::new`、`push`、`pop`、`len`、`is_empty`、`clear`、下标、`for` 与切片 `&v[..]` / `&mut [T]` 已落地；`pop` 返回的 `Option<T>` 可直接 `match`。
 
 标准库（`open`/`close`/`read` 等）不在本文范围。
 
@@ -923,7 +925,7 @@ Source → Lexer → Parser → AST
 | 编号 | 决议 | 落点 |
 |---|---|---|
 | D-01 | 分配失败先 GC 重试一次，仍失败 `panic("out of memory")` 终止；不提供可恢复的 `OutOfMemory` | §13 第 5 条、DESIGN §24.7 |
-| D-02 | `vec<T>` 纳入 v0，句柄 Unique，`push`/`pop` 需 `&mut self`，扩容期间禁止持有元素借用 | §4.1、§11.1 |
+| D-02 | `Vec<T>` 纳入 v0，句柄 Unique，`push`/`pop` 需 `&mut self`，扩容期间禁止持有元素借用 | §4.1、§11.1 |
 | D-03 | 分号可选；块值取最后一条未写分号的表达式语句 | §2.5、§8.1 |
 | D-04 | `if`/`match` 可作表达式；`if` 作表达式必须带 `else` 且两分支同型 | §8.2 |
 | D-05 | 泛型采用单态化；v0 不做 `dyn Trait`，所有分派静态解析 | §4.3 |
@@ -932,7 +934,7 @@ Source → Lexer → Parser → AST
 对上表的说明：
 
 - **D-01** 改变了 DESIGN 原文“转成可捕获 `OutOfMemory`”的说法。改的理由：可捕获内存失败要求每个分配点携带错误通道，在没有 unwind 的 C 后端会污染所有内部接口；v0 用终止换实现简洁，恢复能力留到引入 unwind 或 allocator 返回码之后。
-- **D-02** 的副作用是 `vec` 必须在 `Unique` 语义下参与借用检查；扩容搬移元素与 GC 的非移动性不冲突，后者只保证对象地址稳定。
+- **D-02** 的副作用是 `Vec` 必须在 `Unique` 语义下参与借用检查；扩容搬移元素与 GC 的非移动性不冲突，后者只保证对象地址稳定。
 - **D-06** 是去掉生命周期标注的代价：这类签名在 Rust 里需要显式标注，Liuxing v0 选择拒绝而不是引入标注语法。需要跨多引用的场景改用 `self` 方法或返回 GC 句柄。
 
 剩余的**设计空白**（非本条决议范围）见 `DESIGN.md` §24.8 与本文未覆盖的标准库、FFI、线程同步部分。实现进度见 `README.md`。
@@ -976,7 +978,7 @@ Source → Lexer → Parser → AST
 | LX0234 | 结构体变体必须用花括号构造 | §4.3 |
 | LX0235 | 非法 `as` 转换 | §4.4 |
 | LX0236 | `if` 产生值但缺 `else` | §8.2（D-04） |
-| LX0238 | `vec` 类型实参个数不对 | §4.1 |
+| LX0238 | `Vec` 类型实参个数不对 | §4.1 |
 | LX0239 | 数组长度不是整数字面量 | §4.1 |
 | LX0240 | `break`/`continue` 不在循环内 | §8.4 |
 | LX0241 | 元组模式形状不匹配 | §8.3 |

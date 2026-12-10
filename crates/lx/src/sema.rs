@@ -89,7 +89,7 @@ pub enum Ty {
     Int(IntTy),
     Float(FloatTy),
     Str,
-    /// 名义类型：struct / enum / 泛型实参化的内建容器（`vec`、`Range`、`Option`、`Result`）
+    /// 名义类型：struct / enum / 泛型实参化的内建容器（`Vec`、`Range`、`Option`、`Result`）
     Named { name: String, args: Vec<Ty> },
     Ref { mutable: bool, inner: Box<Ty> },
     Array(Box<Ty>, usize),
@@ -986,17 +986,17 @@ impl Checker {
                     "bool" => return Ty::Bool,
                     "char" => return Ty::Char,
                     "str" => return Ty::Str,
-                    "vec" => {
+                    "Vec" => {
                         if args.len() != 1 {
                             self.err_at(
                                 "LX0238",
-                                "`vec<T>` 需要 1 个类型实参",
+                                "`Vec<T>` 需要 1 个类型实参",
                                 span,
                             );
                             return Ty::Error;
                         }
                         let a = self.lower_ty(&args[0], generics, span);
-                        return Ty::Named { name: "vec".into(), args: vec![a] };
+                        return Ty::Named { name: "Vec".into(), args: vec![a] };
                     }
                     _ => {}
                 }
@@ -1087,7 +1087,7 @@ impl Checker {
                 }
             }
             Ty::Named { name, args } => {
-                if name == "vec" {
+                if name == "Vec" {
                     return Class::Unique;
                 }
                 if name == "str" {
@@ -1390,7 +1390,7 @@ impl Checker {
             Ty::Named { name, args } if name == "Range" && args.len() == 1 => {
                 Some(args[0].clone())
             }
-            Ty::Named { name, args } if name == "vec" && args.len() == 1 => {
+            Ty::Named { name, args } if name == "Vec" && args.len() == 1 => {
                 Some(args[0].clone())
             }
             Ty::Array(e, _) => Some((**e).clone()),
@@ -2242,23 +2242,23 @@ impl Checker {
     }
 
     fn call(&mut self, callee: &Expr, args: &[Expr], expected: Option<&Ty>) -> Ty {
-        // 内建 `vec::new()`：类型从上下文期望类型取
+        // 内建 `Vec::new()`：类型从上下文期望类型取
         if let ExprKind::Path(p) = &callee.kind {
-            if p.len() == 2 && p[0] == "vec" && p[1] == "new" {
+            if p.len() == 2 && p[0] == "Vec" && p[1] == "new" {
                 if !args.is_empty() {
-                    self.err("LX0210", "`vec::new` 不接受参数");
+                    self.err("LX0210", "`Vec::new` 不接受参数");
                     for a in args {
                         let _ = self.expr(a, None);
                     }
                 }
                 return match expected {
-                    Some(Ty::Named { name, args: ts }) if name == "vec" && ts.len() == 1 => {
-                        Ty::Named { name: "vec".into(), args: ts.clone() }
+                    Some(Ty::Named { name, args: ts }) if name == "Vec" && ts.len() == 1 => {
+                        Ty::Named { name: "Vec".into(), args: ts.clone() }
                     }
                     _ => {
                         self.err(
                             "LX0252",
-                            "无法推断 `vec::new()` 的元素类型，请标注变量类型（如 `let v: vec<i32> = vec::new()`）",
+                            "无法推断 `Vec::new()` 的元素类型，请标注变量类型（如 `let v: Vec<i32> = Vec::new()`）",
                         );
                         Ty::Error
                     }
@@ -2789,7 +2789,7 @@ impl Checker {
             return Ty::Error;
         };
         if let Ty::Named { name: tname, args: targs } = &deref {
-            if tname == "vec" && targs.len() == 1 {
+            if tname == "Vec" && targs.len() == 1 {
                 let elem = targs[0].clone();
                 match name {
                     "len" | "is_empty" => {
@@ -3260,7 +3260,7 @@ impl Checker {
             },
             "IntoIterator" => match t {
                 Ty::Array(..) | Ty::Slice(_) => true,
-                Ty::Named { name, .. } if name == "vec" || name == "Range" => true,
+                Ty::Named { name, .. } if name == "Vec" || name == "Range" => true,
                 Ty::Named { name, .. } => self
                     .trait_impls
                     .get(name)
@@ -3331,7 +3331,7 @@ impl Checker {
         match strip_ref(base) {
             Ty::Array(e, _) => (*e).clone(),
             Ty::Slice(e) => (*e).clone(),
-            Ty::Named { name, args } if name == "vec" && args.len() == 1 => args[0].clone(),
+            Ty::Named { name, args } if name == "Vec" && args.len() == 1 => args[0].clone(),
             Ty::Str => Ty::Char,
             Ty::Error => Ty::Error,
             other => {
@@ -4155,7 +4155,7 @@ b"""
     fn vec_methods_and_iteration_are_ok() {
         let c = codes(
             "fn main() {\n\
-                 let mut v: vec<i32> = vec::new()\n\
+                 let mut v: Vec<i32> = Vec::new()\n\
                  v.push(1)\n\
                  let n = v.len()\n\
                  v[0] = 2\n\
@@ -4170,7 +4170,7 @@ b"""
     fn vec_new_without_context_reports_lx0252() {
         let c = codes(
             "fn main() {\n\
-                 let v = vec::new()\n\
+                 let v = Vec::new()\n\
              }",
         );
         assert_eq!(c, vec!["LX0252"], "实际：{c:?}");
@@ -4180,7 +4180,7 @@ b"""
     fn vec_push_requires_mut_binding() {
         let c = codes(
             "fn main() {\n\
-                 let v: vec<i32> = vec::new()\n\
+                 let v: Vec<i32> = Vec::new()\n\
                  v.push(1)\n\
              }",
         );
@@ -4213,7 +4213,7 @@ fn main() {
     fn slice_borrow_blocks_vec_growth() {
         let src = r#"
 fn main() {
-    let mut v: vec<i32> = vec::new()
+    let mut v: Vec<i32> = Vec::new()
     v.push(1)
     let s = &v[..]
     v.push(2)
@@ -4260,7 +4260,7 @@ fn main() {
     fn vec_pop_and_option_match_are_ok() {
         let src = r#"
 fn main() {
-    let mut v: vec<i32> = vec::new()
+    let mut v: Vec<i32> = Vec::new()
     v.push(1)
     let o = v.pop()
     match o {
@@ -4302,12 +4302,12 @@ fn main() {
     #[test]
     fn option_fallbacks_and_question_are_ok() {
         let src = r#"
-fn first_plus_one(v: &mut vec<i32>): Option<i32> {
+fn first_plus_one(v: &mut Vec<i32>): Option<i32> {
     let x = v.pop()?
     Option::Some(x + 1)
 }
 fn main() {
-    let mut v: vec<i32> = vec::new()
+    let mut v: Vec<i32> = Vec::new()
     v.push(1)
     v.push(2)
     let a = v.pop().unwrap_or(0)
@@ -4331,7 +4331,7 @@ fn main() {
     fn bare_unwrap_is_rejected() {
         let src = r#"
 fn main() {
-    let mut v: vec<i32> = vec::new()
+    let mut v: Vec<i32> = Vec::new()
     v.push(1)
     println(v.pop().unwrap())
 }
@@ -4343,7 +4343,7 @@ fn main() {
     fn question_needs_option_return() {
         let src = r#"
 fn main() {
-    let mut v: vec<i32> = vec::new()
+    let mut v: Vec<i32> = Vec::new()
     let x = v.pop()?
     println(x)
 }
@@ -4360,7 +4360,7 @@ fn get(n: i32): Result<i32, str> {
     }
     Result::Ok(n + 1)
 }
-fn plus(v: &mut vec<i32>): Result<i32, str> {
+fn plus(v: &mut Vec<i32>): Result<i32, str> {
     let a = get(v.pop().unwrap_or(0))?
     let b = get(v.pop().unwrap_or(1))?
     Result::Ok(a + b)
@@ -4371,7 +4371,7 @@ fn main() {
         Result::Ok(x) => println(x),
         Result::Err(e) => println(e),
     }
-    let mut v: vec<i32> = vec::new()
+    let mut v: Vec<i32> = Vec::new()
     match plus(&mut v) {
         Result::Ok(x) => println(x),
         Result::Err(e) => println(e),
@@ -4416,7 +4416,7 @@ fn main() {
         let src = r#"
 fn errmsg(): str { "empty" }
 fn main() {
-    let mut v: vec<i32> = vec::new()
+    let mut v: Vec<i32> = Vec::new()
     v.push(1)
     match v.pop().ok_or("empty") {
         Result::Ok(x) => println(x),

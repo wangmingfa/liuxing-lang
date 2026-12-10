@@ -13,7 +13,7 @@
 | 借用检查（NLL 近似、字段级部分移动） | ✅ M3.1：借用区间判定 + 冲突配对（LX0216/LX0217） |
 | AST 子表达式 span（`Expr { kind, span }`） | ✅ M3.2 |
 | trait 约束校验（Display/Eq + 泛型 bound） | ✅ M3.3 |
-| 代码生成 `codegen.rs`（AST → C99） | ✅ M3.4：标量、struct、enum + `match`、方法、数组、闭包（含捕获）；M3.5：泛型单态化、trait impl 方法体、`print` 走 Display；M3.6：泛型 struct；M3.7：泛型 enum + `match`；M3.8：泛型方法；M3.9：方法自带泛型 `U` + 块状 `match` 分支；M3.10：`if` 作为值、关联函数 `Type::func`；M3.11：`vec<T>`（new/push/len/is_empty/clear/下标/for）；M3.12：切片 `&v[lo..hi]` / `&[T]`（范围/下标/len/is_empty/for、push 冲突检查）；M3.13：可变切片 `&mut [T]`（写入/形参/返回、容器写冲突检查）；M3.14：切片方法 `fill`/`swap`、`vec::pop` + 内建 `Option<T>`；M3.15：`Option` 的 `unwrap_or`/`unwrap_or_else`/`expect`/`is_some`/`is_none` 与 `?` 传播（不做裸 `unwrap`）；M3.16：内建 `Result<T,E>` 代码生成（`Ok`/`Err`、`match`、`Result__T__E`）与 `Result` 的 `?` 提前返回；M3.17：`defer` 代码生成（词法作用域逆序清理，覆盖 return/break/continue）；M3.18：`Result` 安全方法族 `is_ok`/`is_err`/`unwrap_or`/`unwrap_or_else`/`expect`（不做裸 `unwrap`/`unwrap_err`）；M3.19：`Result` 转换方法 `ok`/`err` -> `Option`；M3.20：`Option::ok_or`/`ok_or_else` -> `Result`；M4.1：闭包捕获变量堆提升（外层与闭包共享状态）；M4.2：`for`/`match` 绑定捕获提升；M4.3：闭包返回闭包的类型推断；M4.4：字符串运行时（`lx_str` 长度/比较/拼接、`str.len()`/`is_empty()`）；M4.5：反引号模板插值、字符串范围切片；M4.6：`d` 模板编译期 dedent、统一 `.len()` |
+| 代码生成 `codegen.rs`（AST → C99） | ✅ M3.4：标量、struct、enum + `match`、方法、数组、闭包（含捕获）；M3.5：泛型单态化、trait impl 方法体、`print` 走 Display；M3.6：泛型 struct；M3.7：泛型 enum + `match`；M3.8：泛型方法；M3.9：方法自带泛型 `U` + 块状 `match` 分支；M3.10：`if` 作为值、关联函数 `Type::func`；M3.11：`Vec<T>`（new/push/len/is_empty/clear/下标/for）；M3.12：切片 `&v[lo..hi]` / `&[T]`（范围/下标/len/is_empty/for、push 冲突检查）；M3.13：可变切片 `&mut [T]`（写入/形参/返回、容器写冲突检查）；M3.14：切片方法 `fill`/`swap`、`Vec::pop` + 内建 `Option<T>`；M3.15：`Option` 的 `unwrap_or`/`unwrap_or_else`/`expect`/`is_some`/`is_none` 与 `?` 传播（不做裸 `unwrap`）；M3.16：内建 `Result<T,E>` 代码生成（`Ok`/`Err`、`match`、`Result__T__E`）与 `Result` 的 `?` 提前返回；M3.17：`defer` 代码生成（词法作用域逆序清理，覆盖 return/break/continue）；M3.18：`Result` 安全方法族 `is_ok`/`is_err`/`unwrap_or`/`unwrap_or_else`/`expect`（不做裸 `unwrap`/`unwrap_err`）；M3.19：`Result` 转换方法 `ok`/`err` -> `Option`；M3.20：`Option::ok_or`/`ok_or_else` -> `Result`；M4.1：闭包捕获变量堆提升（外层与闭包共享状态）；M4.2：`for`/`match` 绑定捕获提升；M4.3：闭包返回闭包的类型推断；M4.4：字符串运行时（`lx_str` 长度/比较/拼接、`str.len()`/`is_empty()`）；M4.5：反引号模板插值、字符串范围切片；M4.6：`d` 模板编译期 dedent、统一 `.len()` |
 | CLI `main.rs` | ✅ `lx check` / `lx build` / `lx run` |
 
 测试：`cargo test` 共 110 个（6 词法 + 43 代码生成 + 61 语义，含 NLL、字段级部分移动、span 精度、trait 约束、`self` 字段写入、`print`/`println` 只读实参与闭包环境）。
@@ -106,7 +106,7 @@ examples/
   generic_enums.lx    `Maybe<T>` 载荷推断/`match` 分支/`Maybe__i32`/`__f64`/`__s`（可 `lx run`）
   generic_methods.lx  `impl Pair<T>` / `impl Maybe<T>`、`fn map<U>`（含闭包实参）、块状 `match` 分支、右值接收者（可 `lx run`）
   if_expr.lx          `if` 作为值（含 `else if` 链、块内 `let`）、`Point::new` / `Pair::new` 关联函数（可 `lx run`）
-  vecs.lx             `vec<T>`：new/push/pop/下标赋值/len/for，含 `Option` 解构、`vec<Point>` 与 `vec<f64>`（可 `lx run`）
+  vecs.lx             `Vec<T>`：new/push/pop/下标赋值/len/for，含 `Option` 解构、`Vec<Point>` 与 `Vec<f64>`（可 `lx run`）
   option.lx           `Option`：unwrap_or / unwrap_or_else / expect / is_some / is_none、`?` 提前返回（可 `lx run`）
   result.lx           `Result`：Ok/Err 构造、match 解构、`?` 提前返回（可 `lx run`）
   defer.lx            `defer`：逆序清理、return/continue 路径（可 `lx run`）
@@ -121,7 +121,7 @@ env.sh                非交互 shell 的工具链路径
 
 直接把 AST 降成 C99，不经过 MIR，够跑通标量与记录程序：
 
-- **函数**：顶层 `fn` 与 `impl Type` 的固有方法；参数/返回类型：`i32`/`i64`/`usize`/`f64`/`f32`/`bool`/`char`/`str`、struct、`&T`/`&mut T`、定长数组、泛型函数、泛型 struct、泛型 enum 与泛型方法（含方法自身 `U`）都单态化；`match` 分支可写块，`if` 可作值；关联函数 `Type::new(...)`（含 `impl Pair<T>` 的目标类型推断）。`vec<T>` 已支持 `new/push/pop/len/is_empty/clear/下标/for`，`pop` 返回内建 `Option<T>` 可 `match`；切片 `&v[lo..hi]` / `&[T]` / `&mut [T]` 已支持范围、下标读写、`len`/`is_empty`、`fill`/`swap`、`for`。
+- **函数**：顶层 `fn` 与 `impl Type` 的固有方法；参数/返回类型：`i32`/`i64`/`usize`/`f64`/`f32`/`bool`/`char`/`str`、struct、`&T`/`&mut T`、定长数组、泛型函数、泛型 struct、泛型 enum 与泛型方法（含方法自身 `U`）都单态化；`match` 分支可写块，`if` 可作值；关联函数 `Type::new(...)`（含 `impl Pair<T>` 的目标类型推断）。`Vec<T>` 已支持 `new/push/pop/len/is_empty/clear/下标/for`，`pop` 返回内建 `Option<T>` 可 `match`；切片 `&v[lo..hi]` / `&[T]` / `&mut [T]` 已支持范围、下标读写、`len`/`is_empty`、`fill`/`swap`、`for`。
 - **struct**：`typedef struct Name { … } Name`，字段可为标量、嵌套 struct、定长数组；结构体字面量生成 C99 指派初始化 `(Point){ .x = …, .y = … }`。泛型 struct 每个实参组合生成独立 typedef（`Pair__i32`、`Pair__TPair__i32`），实参从字段初值或期望类型推断。
 - **enum**：标签联合 `typedef struct Shape { int32_t tag; union { struct { … } Circle; … } u; }`；构造 `Shape::Circle(p, r)` → `((Shape){ .tag = 0, .u.Circle = { .f0 = p, .f1 = r } })`；纯 unit 的 enum 只保留 `tag`。
 - **match**：降级成 `switch (m_scrut.tag)`，元组变体字段绑定为 `T v_name = m_scrut.u.V.fN;`；作为值使用时借助 Clang/GCC 的语句表达式 `__extension__ ({ … })`，因此 `match` 是函数尾表达式时能直接返回。
@@ -143,7 +143,7 @@ env.sh                非交互 shell 的工具链路径
 
 **类型检查**：字面量按期望类型取整型宽度（缺省 i32 / f64）；算术要求同类型；比较要求 Copy/Share 且同型（浮点可直接 `==`）；`as` 只放行数字互转与 `char`↔`u32`；struct/enum 是名义类型；泛型用实参替换检查（不做单态化展开）。
 
-**四类复制语义**：Copy / Share(`str`) / Move(struct、enum) / Unique(`vec<T>`、`&mut`、`fn mut`)。非 Copy 值在赋值、传参、返回、字段构造、数组元素、模式移出时被标记移动，再用报 LX0201；`copy struct|enum` 的字段不是 Copy/Share 时报 LX0205。
+**四类复制语义**：Copy / Share(`str`) / Move(struct、enum) / Unique(`Vec<T>`、`&mut`、`fn mut`)。非 Copy 值在赋值、传参、返回、字段构造、数组元素、模式移出时被标记移动，再用报 LX0201；`copy struct|enum` 的字段不是 Copy/Share 时报 LX0205。
 
 **闭包**：捕获按自由变量自动判定；任一捕获被写（赋值、`&mut`、可变方法）即判为 `fn mut`，否则 `fn`；无捕获自然退化为 `fn`。`fn mut` 是 Unique：拷贝即移动，调用的句柄必须是可变位置。
 
@@ -176,13 +176,13 @@ env.sh                非交互 shell 的工具链路径
 - 反引号模板 `` `hello ${name}` `` 支持 `${表达式}` 插值，模板内可用 `\`` 和 `\${` 转义反引号与插值起始符；模板可跨行。
 - `d` 模板写作 `d\`...\``，`d` 必须紧贴反引号；parser 在编译期去掉开头/结尾换行和公共前导缩进，纯字面量折叠为常量，插值表达式结果不参与 dedent。
 - 字符串范围切片写成 `s[lo..hi]` / `s[..hi]` / `s[lo..]` / `s[lo..=hi]`，按字节下标并做越界检查；`&s[lo..hi]` 也等价于 `str` 切片。`s[i]` 返回第 `i` 个字节的 `char`，只读。
-- `<<`/`>>` 在词法层是两个 `Lt`/`Gt`，语法层按相邻性合并，`vec<vec<i32>>` 与 `a >> b` 都能解析。
+- `<<`/`>>` 在词法层是两个 `Lt`/`Gt`，语法层按相邻性合并，`Vec<Vec<i32>>` 与 `a >> b` 都能解析。
 - 结构体字面量不能出现在 `if`/`while`/`match` 条件位置（需加括号）。
 - `&self` 方法里 `match self { Shape::Circle(_, r) => … }` 会自动解引用；从借用里绑定的字段只能读。
 
 ## 下一步
 
-1. M3.4 第二阶段：结构体/枚举的内存布局、字段与下标、数组/`vec<T>` 的运行时、`for` 与 `match` 的代码生成。
+1. M3.4 第二阶段：结构体/枚举的内存布局、字段与下标、数组/`Vec<T>` 的运行时、`for` 与 `match` 的代码生成。
 2. M4 已完成：闭包捕获提升、嵌套闭包返回、字符串运行时、模板插值与字符串切片；下一步接入 GC。
 3. M5：DESIGN §15–§19 的 GC（精确非移动 STW、root stack、size class 分配器）接进生成代码。
 4. 之后才考虑 MIR 与 LLVM 后端；当前 AST → C 是刻意选的最小路径。

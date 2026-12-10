@@ -229,7 +229,7 @@ pub fn generate(prog: &Program) -> (String, Vec<Diag>) {
         loop_defers: Vec::new(),
         depth: 1,
     };
-    // 内建 Option/Result 必须在收集签名前可见，vec::pop 与 `?` 的返回类型依赖它们
+    // 内建 Option/Result 必须在收集签名前可见，Vec::pop 与 `?` 的返回类型依赖它们
     g.generic_enums.insert("Option".into(), builtin_option_enum());
     g.generic_enums.insert("Result".into(), builtin_result_enum());
     g.collect(prog);
@@ -348,7 +348,7 @@ impl Codegen {
         match t {
             Type::Path { path, args } if !args.is_empty() => {
                 let name = path.last()?;
-                if name == "vec" {
+                if name == "Vec" {
                     let elem = self.cty_of(args.first()?)?;
                     self.ensure_vec(&elem);
                     return Some(CTy::Vec(Box::new(elem)));
@@ -772,7 +772,7 @@ impl Codegen {
                 }
             }
         }
-        // vec 句柄只需要 void*，可以放在 struct 之前
+        // Vec 句柄只需要 void*，可以放在 struct 之前
         for elem in self.vec_order.clone() {
             let name = format!("lx_vec_{}", self.mangle(&elem));
             let _ = writeln!(
@@ -804,7 +804,7 @@ impl Codegen {
             let _ = writeln!(self.out, "}} {name};\n");
         }
 
-        // vec 的 pop 返回 Option<T>，先保证每个 vec 元素类型的 Option 已实例化
+        // Vec 的 pop 返回 Option<T>，先保证每个 Vec 元素类型的 Option 已实例化
         for elem in self.vec_order.clone() {
             let _ = self.instantiate_enum("Option", &[elem]);
         }
@@ -1852,7 +1852,7 @@ impl Codegen {
                 let _ = writeln!(s, "{}}}", self.indent());
             }
             StmtKind::For { pat, iter, body } => {
-                // `for x in vec`：按索引遍历，元素拷出后绑定
+                // `for x in Vec`：按索引遍历，元素拷出后绑定
                 if matches!(&iter.kind, ExprKind::Path(_)) {
                     let (b, bt) = self.expr(iter);
                     if let Some(CTy::Slice(elem)) = bt {
@@ -1966,7 +1966,7 @@ impl Codegen {
                 let (lo, hi, inclusive) = match &iter.kind {
                     ExprKind::Range { lo, hi, inclusive } => (lo, hi, inclusive),
                     _ => {
-                        self.err("LX0251", "代码生成只支持 `for i in a..b` 或 `for x in vec`", st.span);
+                        self.err("LX0251", "代码生成只支持 `for i in a..b` 或 `for x in Vec`", st.span);
                         return s;
                     }
                 };
@@ -3365,7 +3365,7 @@ impl Codegen {
                     Some(CTy::Vec(elem)) => (format!("({b}).data"), format!("({b}).len"), *elem),
                     Some(CTy::Slice(elem)) => (format!("({b}).data"), format!("({b}).len"), *elem),
                     _ => {
-                        self.err("LX0251", "代码生成只支持对数组或 vec 取切片", e.span);
+                        self.err("LX0251", "代码生成只支持对数组或 Vec 取切片", e.span);
                         ("NULL".into(), "0".into(), CTy::I32)
                     }
                 };
@@ -3774,11 +3774,11 @@ impl Codegen {
         span: Span,
         expected: Option<CTy>,
     ) -> (String, Option<CTy>) {
-        // 内建 `vec::new()`
+        // 内建 `Vec::new()`
         if let ExprKind::Path(p) = &callee.kind {
-            if p.len() == 2 && p[0] == "vec" && p[1] == "new" {
+            if p.len() == 2 && p[0] == "Vec" && p[1] == "new" {
                 if !args.is_empty() {
-                    self.err("LX0251", "`vec::new` 不接受参数", span);
+                    self.err("LX0251", "`Vec::new` 不接受参数", span);
                 }
                 if let Some(CTy::Vec(elem)) = expected {
                     let elem = *elem;
@@ -3787,7 +3787,7 @@ impl Codegen {
                 }
                 self.err(
                     "LX0252",
-                    "无法推断 `vec::new()` 的元素类型，请标注变量类型",
+                    "无法推断 `Vec::new()` 的元素类型，请标注变量类型",
                     span,
                 );
                 return ("0".into(), Some(CTy::I32));
@@ -4912,11 +4912,11 @@ mod tests {
     #[test]
     fn for_vec_binding_capture_is_lifted() {
         let (c, d) = gen_c(
-            "fn main() {\n let mut v: vec<i32> = vec::new()\n v.push(1)\n\
+            "fn main() {\n let mut v: Vec<i32> = Vec::new()\n v.push(1)\n\
              for x in v {\n let f = () => x\n println(f())\n }\n }",
         );
         assert!(d.is_empty(), "实际：{d:?}");
-        assert!(c.contains("_cell_x"), "vec 元素绑定应提升：{c}");
+        assert!(c.contains("_cell_x"), "Vec 元素绑定应提升：{c}");
         assert!(c.contains("e->x = _cell_x"), "实际：{c}");
         assert!(!c.contains("v_x"), "不应再生成栈变量：{c}");
     }
@@ -5121,7 +5121,7 @@ b"""
     fn vec_runtime_and_index_are_emitted() {
         let (c, d) = gen_c(
             "fn main() {\n\
-                 let mut v: vec<i32> = vec::new()\n\
+                 let mut v: Vec<i32> = Vec::new()\n\
                  v.push(1)\n\
                  v.push(2)\n\
                  v[0] = 9\n\
@@ -5145,7 +5145,7 @@ b"""
         let (c, d) = gen_c(
             "struct P { x: i32 }\n\
              fn main() {\n\
-                 let mut v: vec<P> = vec::new()\n\
+                 let mut v: Vec<P> = Vec::new()\n\
                  v.push(P { x: 1 })\n\
                  println(v[0].x)\n\
              }",
@@ -5158,8 +5158,8 @@ b"""
     #[test]
     fn vec_return_function_keeps_loop_body_as_statement() {
         let (c, d) = gen_c(
-            "fn make(n: i32): vec<i32> {\n\
-                 let mut v: vec<i32> = vec::new()\n\
+            "fn make(n: i32): Vec<i32> {\n\
+                 let mut v: Vec<i32> = Vec::new()\n\
                  for i in 0..n { v.push(i) }\n\
                  v\n\
              }\n\
@@ -5168,7 +5168,7 @@ b"""
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(c.contains("static lx_vec_i32 lx_make"), "实际：{c}");
         assert!(!c.contains("return lx_vec_i32_push"), "循环体不应把 push 当返回值");
-        assert!(c.contains("return v_v;"), "块尾 vec 应作为返回值");
+        assert!(c.contains("return v_v;"), "块尾 Vec 应作为返回值");
     }
 
     #[test]
@@ -5229,7 +5229,7 @@ b"""
     fn vec_pop_option_and_slice_helpers_are_emitted() {
         let (c, d) = gen_c(
             "fn main() {\n\
-                 let mut v: vec<i32> = vec::new()\n\
+                 let mut v: Vec<i32> = Vec::new()\n\
                  v.push(1)\n\
                  let o = v.pop()\n\
                  match o { Option::Some(x) => println(x), Option::None => println(0) }\n\
@@ -5248,12 +5248,12 @@ b"""
     #[test]
     fn option_methods_and_question_are_emitted() {
         let (c, d) = gen_c(
-            "fn take(v: &mut vec<i32>): Option<i32> {\n\
+            "fn take(v: &mut Vec<i32>): Option<i32> {\n\
                  let x = v.pop()?\n\
                  Option::Some(x + 1)\n\
              }\n\
              fn main() {\n\
-                 let mut v: vec<i32> = vec::new()\n\
+                 let mut v: Vec<i32> = Vec::new()\n\
                  v.push(1)\n\
                  let a = v.pop().unwrap_or(0)\n\
                  let b = v.pop().unwrap_or_else(() => 42)\n\
@@ -5315,7 +5315,7 @@ b"""
         let (c, d) = gen_c(
             "fn errmsg(): str { \"empty\" }\n\
              fn main() {\n\
-                 let mut v: vec<i32> = vec::new()\n\
+                 let mut v: Vec<i32> = Vec::new()\n\
                  v.push(1)\n\
                  match v.pop().ok_or(\"empty\") {\n\
                      Result::Ok(x) => println(x),\n\
