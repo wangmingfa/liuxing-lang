@@ -3324,6 +3324,8 @@ impl Checker {
         match tr {
             "Display" => match t {
                 Ty::Int(_) | Ty::Float(_) | Ty::Str | Ty::Char | Ty::Bool => true,
+                // 元组逐元素可 Display 时整体可 Display，如 `(1, "hi")`
+                Ty::Tuple(items) => items.iter().all(|i| self.satisfies(i, "Display")),
                 Ty::Named { name, .. } => self
                     .trait_impls
                     .get(name)

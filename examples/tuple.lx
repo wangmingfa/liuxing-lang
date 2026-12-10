@@ -30,6 +30,9 @@ fn main() {
     println(rec.tag)
     println(add(rec.pair))
 
+    println(t)
+    println((1, (2, 3)))
+
     let mut m = (1, 2)
     m.0 = 10
     println(add(m))

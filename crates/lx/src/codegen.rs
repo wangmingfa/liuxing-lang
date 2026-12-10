@@ -44,6 +44,13 @@ enum CTy {
     Tuple(Vec<CTy>),
 }
 
+/// typedef 输出项（按依赖排序）
+#[derive(Clone, Debug)]
+enum TdItem {
+    Struct(String),
+    Tuple(Vec<CTy>),
+}
+
 impl CTy {
     /// 作为类型名（标量、struct、指针）
     fn c(&self) -> String {
@@ -845,32 +852,34 @@ impl Codegen {
                 "typedef struct {name} {{ void *data; int64_t len; }} {name};\n"
             );
         }
-        // 元组按嵌套深度排序，保证内层类型先定义
-        let mut tuple_order = self.tuple_order.clone();
-        tuple_order.sort_by_key(|items| tuple_depth(items));
-        for items in tuple_order {
-            let name = tuple_name(&items);
-            let _ = write!(self.out, "typedef struct {name} {{");
-            for (i, t) in items.iter().enumerate() {
-                let _ = write!(self.out, " {} f{i};", t.c());
-            }
-            let _ = writeln!(self.out, " }} {name};\n");
-        }
-        // 泛型实例化可能在生成函数体时新增 struct，typedef 放到这里统一吐
-        for name in self.struct_order.clone() {
-            let fields = self.structs[&name].clone();
-            let _ = writeln!(self.out, "typedef struct {name} {{");
-            for (fname, fty) in fields {
-                match &fty {
-                    CTy::Array(elem, Some(n)) => {
-                        let _ = writeln!(self.out, "    {} {}[{}];", elem.c(), fname, n);
+        // struct 与元组的 typedef 互相引用时按依赖排序（元组可以含 struct，struct 也可以含元组）
+        for item in self.typedef_order() {
+            match item {
+                TdItem::Tuple(items) => {
+                    let name = tuple_name(&items);
+                    let _ = write!(self.out, "typedef struct {name} {{");
+                    for (i, t) in items.iter().enumerate() {
+                        let _ = write!(self.out, " {} f{i};", t.c());
                     }
-                    _ => {
-                        let _ = writeln!(self.out, "    {} {};", fty.c(), fname);
+                    let _ = writeln!(self.out, " }} {name};\n");
+                }
+                // 泛型实例化可能在生成函数体时新增 struct，typedef 放到这里统一吐
+                TdItem::Struct(name) => {
+                    let fields = self.structs[&name].clone();
+                    let _ = writeln!(self.out, "typedef struct {name} {{");
+                    for (fname, fty) in fields {
+                        match &fty {
+                            CTy::Array(elem, Some(n)) => {
+                                let _ = writeln!(self.out, "    {} {}[{}];", elem.c(), fname, n);
+                            }
+                            _ => {
+                                let _ = writeln!(self.out, "    {} {};", fty.c(), fname);
+                            }
+                        }
                     }
+                    let _ = writeln!(self.out, "}} {name};\n");
                 }
             }
-            let _ = writeln!(self.out, "}} {name};\n");
         }
 
         // Vec 的 pop 返回 Option<T>，先保证每个 Vec 元素类型的 Option 已实例化
@@ -1044,13 +1053,76 @@ impl Codegen {
             let _ = writeln!(self.out, "static {sig} {{\n{body}}}\n");
             let _ = name;
         }
+        let (tuple_protos, tuple_defs) = self.tuple_to_string_fns();
+        self.out.push_str(&tuple_protos);
         self.out.push_str(&bodies);
+        self.out.push_str(&tuple_defs);
 
         if self.fns.contains_key("main") {
             self.out
                 .push_str("int main(void) {\n    lx_main();\n    return 0;\n}\n");
         } else {
             self.out.push_str("int main(void) { return 0; }\n");
+        }
+    }
+
+    /// struct / 元组 typedef 的依赖顺序：被引用的类型先定义
+    fn typedef_order(&self) -> Vec<TdItem> {
+        let mut order = Vec::new();
+        let mut done: HashSet<String> = HashSet::new();
+        for name in self.struct_order.clone() {
+            self.td_visit(TdItem::Struct(name), &mut order, &mut done);
+        }
+        for items in self.tuple_order.clone() {
+            self.td_visit(TdItem::Tuple(items), &mut order, &mut done);
+        }
+        order
+    }
+
+    fn td_visit(&self, item: TdItem, order: &mut Vec<TdItem>, done: &mut HashSet<String>) {
+        let key = match &item {
+            TdItem::Struct(n) => n.clone(),
+            TdItem::Tuple(items) => tuple_name(items),
+        };
+        if !done.insert(key) {
+            return;
+        }
+        let deps: Vec<TdItem> = match &item {
+            TdItem::Struct(n) => self
+                .structs
+                .get(n)
+                .map(|fields| {
+                    let mut out = Vec::new();
+                    for (_, t) in fields {
+                        self.td_deps(t, &mut out);
+                    }
+                    out
+                })
+                .unwrap_or_default(),
+            TdItem::Tuple(items) => {
+                let mut out = Vec::new();
+                for t in items {
+                    self.td_deps(t, &mut out);
+                }
+                out
+            }
+        };
+        for d in deps {
+            self.td_visit(d, order, done);
+        }
+        order.push(item);
+    }
+
+    fn td_deps(&self, t: &CTy, out: &mut Vec<TdItem>) {
+        match t {
+            CTy::Named(n) => {
+                if self.structs.contains_key(n) {
+                    out.push(TdItem::Struct(n.clone()));
+                }
+            }
+            CTy::Tuple(items) => out.push(TdItem::Tuple(items.clone())),
+            CTy::Array(elem, _) => self.td_deps(elem, out),
+            _ => {}
         }
     }
 
@@ -5131,6 +5203,79 @@ impl Codegen {
         }
     }
 
+    /// 该 C 类型能否转成字符串（元组要求元素都可转）
+    fn displayable(&self, t: &CTy) -> bool {
+        match t {
+            CTy::Str
+            | CTy::Bool
+            | CTy::I32
+            | CTy::I64
+            | CTy::U32
+            | CTy::F64
+            | CTy::Char => true,
+            CTy::Tuple(items) => items.iter().all(|i| self.displayable(i)),
+            CTy::Named(n) => self
+                .methods
+                .contains_key(&(n.clone(), "to_string".to_string())),
+            _ => false,
+        }
+    }
+
+    /// 把 `x`（类型 `t` 的 C 左值）转成 `lx_str` 表达式
+    fn display_of(&self, t: &CTy, x: &str) -> Option<String> {
+        Some(match t {
+            CTy::Str => x.to_string(),
+            CTy::Bool => format!(
+                "({x} ? ((lx_str){{ \"true\", INT64_C(4) }}) : ((lx_str){{ \"false\", INT64_C(5) }}))"
+            ),
+            CTy::I32 | CTy::I64 => format!("lx_str_from_i64((int64_t)({x}))"),
+            CTy::U32 => format!("lx_str_from_i64((int64_t)(uint32_t)({x}))"),
+            CTy::F64 => format!("lx_str_from_f64({x})"),
+            CTy::Char => format!("lx_str_from_char({x})"),
+            CTy::Named(n) => {
+                let sig = self.methods.get(&(n.clone(), "to_string".to_string()))?;
+                if matches!(sig.self_kind, SelfKind::Value) {
+                    format!("{n}_to_string({x})")
+                } else {
+                    format!("{n}_to_string(&{x})")
+                }
+            }
+            CTy::Tuple(_) => format!("{}_to_string({x})", t.c()),
+            _ => return None,
+        })
+    }
+
+    /// 元组的 `to_string` 辅助函数：先出原型，函数体放在所有用户函数之后
+    fn tuple_to_string_fns(&self) -> (String, String) {
+        let mut protos = String::new();
+        let mut defs = String::new();
+        let mut order = self.tuple_order.clone();
+        order.sort_by_key(|items| tuple_depth(items));
+        for items in order {
+            if !items.iter().all(|i| self.displayable(i)) {
+                continue;
+            }
+            let name = tuple_name(&items);
+            protos.push_str(&format!("static lx_str {name}_to_string({name} v);\n"));
+            defs.push_str(&format!("static lx_str {name}_to_string({name} v) {{\n"));
+            defs.push_str("    lx_str r = (lx_str){ \"(\", INT64_C(1) };\n");
+            for (i, t) in items.iter().enumerate() {
+                if i > 0 {
+                    defs.push_str(
+                        "    r = lx_str_concat(r, (lx_str){ \", \", INT64_C(2) });\n",
+                    );
+                }
+                let Some(e) = self.display_of(t, &format!("v.f{i}")) else {
+                    continue;
+                };
+                defs.push_str(&format!("    r = lx_str_concat(r, {e});\n"));
+            }
+            defs.push_str("    r = lx_str_concat(r, (lx_str){ \")\", INT64_C(1) });\n");
+            defs.push_str("    return r;\n}\n");
+        }
+        (protos, defs)
+    }
+
     /// 把任意 Display 值转成 `lx_str`，供模板插值与 `to_string` 复用。
     fn to_string_expr(&mut self, a: &Expr, x: String, t: CTy) -> String {
         match t {
@@ -5142,6 +5287,7 @@ impl Codegen {
             CTy::U32 => format!("lx_str_from_i64((int64_t)(uint32_t)({x}))"),
             CTy::F64 => format!("lx_str_from_f64({x})"),
             CTy::Char => format!("lx_str_from_char({x})"),
+            CTy::Tuple(_) => format!("{}_to_string({x})", t.c()),
             CTy::Named(n) => {
                 if let Some(sig) = self
                     .methods
@@ -5198,6 +5344,10 @@ impl Codegen {
                     };
                     value = (format!("{n}_to_string({arg})"), CTy::Str);
                 }
+            }
+            // 元组走逐元素拼接的辅助函数
+            if let CTy::Tuple(_) = &value.1 {
+                value = (format!("{}_to_string({})", value.1.c(), value.0), CTy::Str);
             }
             if value.1 == CTy::Str {
                 // 先求值到临时变量，避免 `printf` 为了 len/data 重复求值表达式。
@@ -5981,6 +6131,17 @@ b"""
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(c.contains(".f0"), "实际：{c}");
         assert!(c.contains(".f1"), "实际：{c}");
+    }
+
+    #[test]
+    fn tuple_print_builds_string_via_helper() {
+        let (c, d) = gen_c("fn main() {\n let t = (1, \"hi\")\n println(t)\n }");
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("static lx_str lx_tup_i32_s_to_string(lx_tup_i32_s v);"),
+            "实际：{c}"
+        );
+        assert!(c.contains("lx_str_concat"), "实际：{c}");
     }
 
     #[test]
