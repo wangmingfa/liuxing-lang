@@ -140,7 +140,7 @@ fn parent_dir(path: &str) -> String {
 
 /// 找出所有 `mod NAME;` / `pub mod NAME;`（仅分号形式；inline 块原样保留）。
 /// 返回 (起始偏移, 结束偏移, 模块名)。
-fn bare_mods(src: &str) -> Vec<(usize, usize, String)> {
+pub(crate) fn bare_mods(src: &str) -> Vec<(usize, usize, String)> {
     let mut diags = Vec::new();
     let toks = lex(src, &mut diags);
     // 词法错误留给后续正式解析去报，避免重复噪声

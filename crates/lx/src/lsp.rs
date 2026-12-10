@@ -2,10 +2,13 @@
 //!
 //! 能力：full-sync 文档管理、词法/语法/语义诊断实时推送、hover、
 //! 顶层符号（函数/结构体/枚举/变体/方法/常量）跳转与 documentSymbol。
+//! definition/hover 支持 `mod NAME;` 声明的跨文件限定名（`a::b::c`）：
+//! 沿模块链用 module::Resolver 定位文件，inline mod 仍在本文件内解析。
 //! 手写 JSON 层保持 lx 零依赖；分发逻辑与 IO 分离以便单测。
 
 use crate::diagnostics::{Diag, Span};
 use crate::lexer::{lex, Tok, Token};
+use crate::module::{FsResolver, Resolver};
 use crate::parser::parse_program;
 
 // ---------------------------------------------------------------------------
@@ -404,7 +407,16 @@ pub struct Doc {
     pub syms: Vec<Symbol>,
     /// 词法 token 流（悬停/跳转按位置取词用）
     pub idents: Vec<(String, Span)>,
+    /// 文档里出现的限定路径 `a::b::c`：每段连同其 span，供跨模块跳转用
+    pub paths: Vec<QualifiedPath>,
     pub starts: Vec<usize>,
+}
+
+/// 一条 `Ident (:: Ident)*` 路径及其整体 span。
+#[derive(Debug, Clone)]
+pub struct QualifiedPath {
+    pub parts: Vec<String>,
+    pub span: Span,
 }
 
 /// 从 token 流里找 `span` 起点之后第一个叫 `name` 的标识符（即声明处名字）
@@ -432,6 +444,41 @@ fn head_snippet(src: &str, span: Span) -> String {
     }
 }
 
+/// 从 token 流里提取 `a::b::c` 形式的限定路径（至少两段）。
+/// 只收集 `Ident (ColonColon Ident)+`，单段标识符不在此列（仍走 idents 查找）。
+fn qualified_paths(toks: &[Token]) -> Vec<QualifiedPath> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 2 < toks.len() {
+        let Tok::Ident(first) = &toks[i].tok else {
+            i += 1;
+            continue;
+        };
+        if toks[i + 1].tok != Tok::ColonColon || !matches!(toks[i + 2].tok, Tok::Ident(_)) {
+            i += 1;
+            continue;
+        }
+        // 已确认 toks[i] 与 toks[i+2] 都是 Ident，中间是 ::
+        let Tok::Ident(second) = &toks[i + 2].tok else { unreachable!() };
+        let mut parts = vec![first.clone(), second.clone()];
+        let mut j = i + 2; // 当前已收进 parts 的最后一段 Ident 的下标
+        while j + 2 < toks.len() && toks[j + 1].tok == Tok::ColonColon {
+            if let Tok::Ident(s) = &toks[j + 2].tok {
+                parts.push(s.clone());
+                j += 2;
+            } else {
+                break;
+            }
+        }
+        out.push(QualifiedPath {
+            parts,
+            span: Span::new(toks[i].span.start, toks[j].span.end),
+        });
+        i = j + 1;
+    }
+    out
+}
+
 pub fn analyze(src: &str) -> Doc {
     let mut diags = Vec::new();
     let tokens = lex(src, &mut diags);
@@ -444,6 +491,7 @@ pub fn analyze(src: &str) -> Doc {
             _ => None,
         })
         .collect();
+    let paths = qualified_paths(&tokens);
     let syms = scan_symbols(src, &tokens);
     Doc {
         text: src.to_string(),
@@ -451,6 +499,7 @@ pub fn analyze(src: &str) -> Doc {
         diags,
         syms,
         idents,
+        paths,
         starts: line_starts(src),
     }
 }
@@ -760,13 +809,24 @@ impl Reply {
 
 pub struct Server {
     pub docs: std::collections::HashMap<String, Doc>,
+    /// 模块文件定位器；注入 trait 以便用内存文件系统单测跨文件跳转
+    resolver: Box<dyn Resolver>,
+    /// 编辑器打开的工作区根路径（从 didOpen 的文件路径推导），用于兜底解析模块
+    workspace_root: Option<String>,
     shutdown: bool,
 }
 
 impl Server {
     pub fn new() -> Server {
+        Server::with_resolver(Box::new(FsResolver))
+    }
+
+    /// 注入自定义 resolver（测试用内存文件系统，生产用 FsResolver）。
+    pub fn with_resolver(resolver: Box<dyn Resolver>) -> Server {
         Server {
             docs: std::collections::HashMap::new(),
+            resolver,
+            workspace_root: None,
             shutdown: false,
         }
     }
@@ -933,14 +993,24 @@ impl Server {
             return Reply::ok(Json::Null);
         };
         let off = byte_of_lsp(&doc.text, &doc.starts, line, col);
-        let name = word_in(&doc.idents, off);
-        let Some(name) = name else {
+        let Some(target) = self.resolve_target(&uri, off) else {
             return Reply::ok(Json::Null);
         };
-        let Some(sym) = Self::find_sym(doc, &name) else {
-            return Reply::ok(Json::Null);
+        let text = format!("```lx\n{}\n```", target.detail);
+        // range 指向请求文档里光标所在的名字：跨文件时目标 span 属于另一文件，
+        // 不能拿来计算行号，改用光标处标识符/限定路径的 span。
+        let span = if target.text.is_some() {
+            qualified_path_at(&doc.paths, off)
+                .map(|p| p.span)
+                .or_else(|| {
+                    word_in(&doc.idents, off).and_then(|name| {
+                        doc.idents.iter().find(|(n, _)| *n == name).map(|(_, s)| *s)
+                    })
+                })
+                .unwrap_or(target.span)
+        } else {
+            target.span
         };
-        let text = format!("```lx\n{}\n```", sym.detail);
         Reply::ok(Json::obj(vec![
             (
                 "contents",
@@ -951,7 +1021,7 @@ impl Server {
             ),
             (
                 "range",
-                range_json(&doc.text, &doc.starts, sym.name_span).get("range").cloned().unwrap_or(Json::Null),
+                range_json(&doc.text, &doc.starts, span).get("range").cloned().unwrap_or(Json::Null),
             ),
         ]))
     }
@@ -965,15 +1035,21 @@ impl Server {
             return Reply::ok(Json::Null);
         };
         let off = byte_of_lsp(&doc.text, &doc.starts, line, col);
-        let Some(name) = word_in(&doc.idents, off) else {
+        let Some(target) = self.resolve_target(&uri, off) else {
             return Reply::ok(Json::Null);
         };
-        let Some(sym) = Self::find_sym(doc, &name) else {
-            return Reply::ok(Json::Null);
+        // 跨文件用目标文档行表，同文件用请求文档行表
+        let target_starts;
+        let (src, starts) = match &target.text {
+            Some(t) => {
+                target_starts = line_starts(t);
+                (t.as_str(), target_starts.as_slice())
+            }
+            None => (doc.text.as_str(), doc.starts.as_slice()),
         };
-        let mut r = range_json(&doc.text, &doc.starts, sym.name_span);
+        let mut r = range_json(src, starts, target.span);
         if let Json::Obj(kv) = &mut r {
-            kv.insert(0, ("uri".to_string(), Json::str(uri)));
+            kv.insert(0, ("uri".to_string(), Json::str(target.uri)));
         }
         Reply::ok(Json::Arr(vec![r]))
     }
@@ -1037,6 +1113,105 @@ fn word_in(idents: &[(String, Span)], off: usize) -> Option<String> {
                 .find(|(_, sp)| off > sp.start && off <= sp.end)
         })
         .map(|(n, _)| n.clone())
+}
+
+// ---------------------------------------------------------------------------
+// 跨文件符号解析
+// ---------------------------------------------------------------------------
+
+/// `file:///a/b.lx` → `/a/b.lx`；非 file scheme 返回 None。
+fn uri_to_path(uri: &str) -> Option<String> {
+    let rest = uri.strip_prefix("file://")?;
+    // Windows：`file:///C:/x` 的 rest 是 `/C:/x`，去掉开头的斜杠
+    if rest.starts_with('/') && rest.as_bytes().get(2) == Some(&b':') {
+        return Some(rest[1..].to_string());
+    }
+    Some(rest.to_string())
+}
+
+/// `/a/b.lx` → `file:///a/b.lx`；Windows `C:/x` → `file:///C:/x`。
+fn path_to_uri(path: &str) -> String {
+    if path.starts_with('/') {
+        format!("file://{path}")
+    } else {
+        format!("file:///{path}")
+    }
+}
+
+fn parent_dir(path: &str) -> Option<String> {
+    match path.rfind('/') {
+        Some(0) => Some("/".to_string()),
+        Some(i) => Some(path[..i].to_string()),
+        None => None,
+    }
+}
+
+/// 光标 off 落在哪个限定路径上（`a::b::c`），返回路径段。
+fn qualified_path_at<'a>(paths: &'a [QualifiedPath], off: usize) -> Option<&'a QualifiedPath> {
+    paths
+        .iter()
+        .find(|p| off >= p.span.start && off < p.span.end)
+        .or_else(|| paths.iter().find(|p| off > p.span.start && off <= p.span.end))
+}
+
+/// 跳转解析结果：目标 uri + 目标文档原文（同文件时为空）+ 符号 span + hover 详情。
+struct Target {
+    uri: String,
+    /// 跨文件时为目标文档原文，同文件时为 None（调用方用当前 doc）
+    text: Option<String>,
+    span: Span,
+    detail: String,
+}
+
+impl Server {
+    /// 解析光标处的符号。优先当前文件（兼容 inline mod 与同文件符号），
+    /// 未命中且光标在限定路径上时，沿 `mod` 链跨文件查找。
+    fn resolve_target(&self, uri: &str, off: usize) -> Option<Target> {
+        let doc = self.docs.get(uri)?;
+        // 1) 当前文件：单个标识符命中符号表（保持原有行为）
+        if let Some(name) = word_in(&doc.idents, off) {
+            if let Some(sym) = Self::find_sym(doc, &name) {
+                return Some(Target {
+                    uri: uri.to_string(),
+                    text: None,
+                    span: sym.name_span,
+                    detail: sym.detail.clone(),
+                });
+            }
+        }
+        // 2) 跨文件：光标落在限定路径 a::b::c 上
+        let qp = qualified_path_at(&doc.paths, off)?;
+        self.resolve_qualified(uri, doc, qp)
+    }
+
+    /// 沿限定路径解析跨文件符号。
+    /// `a::b::c`：a、b 是模块链，c 是最终符号。第一段必须是当前文件用
+    /// `mod a;` 声明的文件模块（inline `mod a {}` 不走这里，其符号已在当前 doc）。
+    fn resolve_qualified(&self, uri: &str, doc: &Doc, qp: &QualifiedPath) -> Option<Target> {
+        if qp.parts.len() < 2 {
+            return None;
+        }
+        let file_mods = crate::module::bare_mods(&doc.text);
+        if !file_mods.iter().any(|(_, _, n)| n == &qp.parts[0]) {
+            return None; // 第一段不是本文件的文件模块 → inline mod 或类型路径，不跨文件
+        }
+        let mut path = uri_to_path(uri)?;
+        // 逐段定位模块：mod a; 相对声明文件所在目录解析。
+        for seg in &qp.parts[..qp.parts.len() - 1] {
+            let dir = parent_dir(&path)?;
+            path = self.resolver.locate(&dir, seg)?;
+        }
+        let text = self.resolver.read(&path)?;
+        let target_doc = analyze(&text);
+        let leaf = qp.parts.last()?;
+        let sym = Self::find_sym(&target_doc, leaf)?;
+        Some(Target {
+            uri: path_to_uri(&path),
+            text: Some(text),
+            span: sym.name_span,
+            detail: sym.detail.clone(),
+        })
+    }
 }
 
 fn pos_params(params: &Json) -> Option<(String, u32, u32)> {
@@ -1345,6 +1520,173 @@ mod tests {
         assert!(!xs.is_empty(), "应有诊断");
         assert!(xs[0].get("code").and_then(|c| c.as_str()).unwrap_or("").starts_with("LX"));
         assert_eq!(xs[0].get("severity").and_then(|v| v.as_i64()), Some(1));
+    }
+
+    // ---- 跨文件跳转：内存文件系统 ----
+
+    #[derive(Clone)]
+    struct MemResolver(std::collections::HashMap<String, String>);
+
+    impl Resolver for MemResolver {
+        fn locate(&self, dir: &str, name: &str) -> Option<String> {
+            for cand in [format!("{dir}/{name}.lx"), format!("{dir}/{name}/mod.lx")] {
+                if self.0.contains_key(&cand) {
+                    return Some(cand);
+                }
+            }
+            None
+        }
+        fn read(&self, path: &str) -> Option<String> {
+            self.0.get(path).cloned()
+        }
+    }
+
+    fn multi_file_server() -> Server {
+        let mut files = std::collections::HashMap::new();
+        files.insert(
+            "/proj/main.lx".to_string(),
+            "mod geom;\nmod shape;\nfn main() { shape::make_rect(3, 4); geom::tri_area(6, 2); shape::poly::name(); }\n".to_string(),
+        );
+        files.insert(
+            "/proj/geom.lx".to_string(),
+            "fn tri_area(base: i32, h: i32): i32 { base * h / 2 }\n".to_string(),
+        );
+        files.insert(
+            "/proj/shape/mod.lx".to_string(),
+            "mod poly;\npub struct Rect { w: i32, h: i32 }\nfn make_rect(w: i32, h: i32): Rect { Rect { w, h } }\nfn describe(): str { poly::name() }\n".to_string(),
+        );
+        files.insert(
+            "/proj/shape/poly.lx".to_string(),
+            "fn name(): str { \"rectangle\" }\n".to_string(),
+        );
+        let mut srv = Server::with_resolver(Box::new(MemResolver(files)));
+        let params = Json::obj(vec![(
+            "textDocument",
+            Json::obj(vec![
+                ("uri", Json::str("file:///proj/main.lx")),
+                ("version", Json::num(1)),
+                ("text", Json::str(files_main_text())),
+            ]),
+        )]);
+        let req = Json::obj(vec![
+            ("jsonrpc", Json::str("2.0")),
+            ("method", Json::str("textDocument/didOpen")),
+            ("params", params),
+        ]);
+        let _ = srv.handle(&req);
+        srv
+    }
+
+    fn files_main_text() -> String {
+        "mod geom;\nmod shape;\nfn main() { shape::make_rect(3, 4); geom::tri_area(6, 2); shape::poly::name(); }\n".to_string()
+    }
+
+    fn pos_at(uri: &str, id: i64, method: &str, line: u32, ch: u32) -> Json {
+        Json::obj(vec![
+            ("jsonrpc", Json::str("2.0")),
+            ("id", Json::num(id)),
+            ("method", Json::str(method)),
+            (
+                "params",
+                Json::obj(vec![
+                    ("textDocument", Json::obj(vec![("uri", Json::str(uri))])),
+                    (
+                        "position",
+                        Json::obj(vec![
+                            ("line", Json::num(line)),
+                            ("character", Json::num(ch)),
+                        ]),
+                    ),
+                ]),
+            ),
+        ])
+    }
+
+    fn definition_loc(reply: Reply) -> (String, i64) {
+        let arr = reply.response.expect("definition 结果");
+        match &arr {
+            Json::Arr(xs) => {
+                let item = xs.first().expect("至少一个位置");
+                let uri = item.get("uri").and_then(|u| u.as_str()).unwrap_or("").to_string();
+                let line = item
+                    .get("range")
+                    .and_then(|r| r.get("start"))
+                    .and_then(|s| s.get("line"))
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(-1);
+                (uri, line)
+            }
+            other => panic!("应为数组：{other:?}"),
+        }
+    }
+
+    #[test]
+    fn cross_file_definition_single_and_nested() {
+        let mut srv = multi_file_server();
+        let main = "file:///proj/main.lx";
+        // 第 3 行 `shape::make_rect(...)`：make_rect 起点
+        let src = srv.docs[main].text.clone();
+        let off = src.find("make_rect").unwrap();
+        let (line, ch) = {
+            let d = &srv.docs[main];
+            lsp_pos_of(&d.text, &d.starts, off)
+        };
+        let (uri, ln) = definition_loc(srv.handle(&pos_at(main, 1, "textDocument/definition", line, ch)));
+        assert_eq!(uri, "file:///proj/shape/mod.lx");
+        assert_eq!(ln, 2, "make_rect 在 shape/mod.lx 第 3 行（0 基 2）");
+
+        // `geom::tri_area`
+        let off = src.find("tri_area").unwrap();
+        let (line, ch) = {
+            let d = &srv.docs[main];
+            lsp_pos_of(&d.text, &d.starts, off)
+        };
+        let (uri, ln) = definition_loc(srv.handle(&pos_at(main, 2, "textDocument/definition", line, ch)));
+        assert_eq!(uri, "file:///proj/geom.lx");
+        assert_eq!(ln, 0);
+
+        // 三层限定路径 `shape::poly::name` → shape/mod.lx → poly.lx
+        let off = src.find("name()").unwrap();
+        let (line, ch) = {
+            let d = &srv.docs[main];
+            lsp_pos_of(&d.text, &d.starts, off)
+        };
+        let (uri, ln) = definition_loc(srv.handle(&pos_at(main, 5, "textDocument/definition", line, ch)));
+        assert_eq!(uri, "file:///proj/shape/poly.lx", "嵌套模块链应逐层 locate");
+        assert_eq!(ln, 0);
+    }
+
+    #[test]
+    fn cross_file_hover_uses_target_detail() {
+        let mut srv = multi_file_server();
+        let main = "file:///proj/main.lx";
+        let src = srv.docs[main].text.clone();
+        let off = src.find("make_rect").unwrap();
+        let (line, ch) = {
+            let d = &srv.docs[main];
+            lsp_pos_of(&d.text, &d.starts, off)
+        };
+        let rep = srv.handle(&pos_at(main, 3, "textDocument/hover", line, ch));
+        let val = rep
+            .response
+            .and_then(|r| r.get("contents").and_then(|c| c.get("value")).and_then(|v| v.as_str()).map(str::to_string))
+            .unwrap_or_default();
+        assert!(val.contains("fn make_rect"), "跨文件 hover 应显示目标签名：{val}");
+    }
+
+    #[test]
+    fn inline_mod_still_resolves_in_same_file() {
+        let mut srv = Server::new();
+        let src = "mod util {\n    pub fn square(x: i32): i32 { x * x }\n}\nfn main() { println(util::square(5)) }\n";
+        open_src(&mut srv, src);
+        let off = src.rfind("square").unwrap();
+        let (line, ch) = {
+            let d = &srv.docs["file:///t.lx"];
+            lsp_pos_of(&d.text, &d.starts, off)
+        };
+        let (uri, ln) = definition_loc(srv.handle(&pos_at("file:///t.lx", 4, "textDocument/definition", line, ch)));
+        assert_eq!(uri, "file:///t.lx", "inline mod 不应跨文件");
+        assert_eq!(ln, 1, "square 声明在第 2 行（0 基 1）");
     }
 
     #[test]
