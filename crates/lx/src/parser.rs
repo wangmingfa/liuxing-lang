@@ -14,7 +14,8 @@ pub fn parse_program(toks: &[Token], diags: &mut Vec<Diag>) -> Program {
         diags,
         allow_struct: true,
     };
-    p.program()
+    let p = crate::ast::lower_struct_methods(p.program());
+    crate::ast::normalize_lifecycle_methods(p)
 }
 
 /// 解析单个表达式片段；模板字符串的 `${ ... }` 用这个入口。
@@ -414,7 +415,7 @@ impl Parser<'_, '_> {
         }
         let is_copy = self.eat(&Tok::Copy);
         match self.tok().clone() {
-            Tok::Fn => Ok(Item::Fn(self.fn_decl(is_pub)?)),
+            Tok::Fn | Tok::Async => Ok(Item::Fn(self.fn_decl(is_pub)?)),
             Tok::Struct => self.struct_decl(is_pub, is_copy),
             Tok::Enum => self.enum_decl(is_pub, is_copy),
             Tok::Trait => self.trait_decl(is_pub),
@@ -462,6 +463,7 @@ impl Parser<'_, '_> {
 
     fn fn_decl(&mut self, is_pub: bool) -> PResult<FnDecl> {
         let span = self.span();
+        let is_async = self.eat(&Tok::Async);
         self.expect(Tok::Fn, "`fn`")?;
         let name = self.ident("函数名")?;
         let generics = self.generics()?;
@@ -476,6 +478,7 @@ impl Parser<'_, '_> {
         Ok(FnDecl {
             span,
             is_pub,
+            is_async,
             name,
             generics,
             params,
@@ -554,6 +557,7 @@ impl Parser<'_, '_> {
         let name = self.ident("结构体名")?;
         let generics = self.generics()?;
         self.separators();
+        let mut methods = Vec::new();
         let fields = if self.eat(&Tok::LBrace) {
             let mut fs = Vec::new();
             loop {
@@ -561,13 +565,24 @@ impl Parser<'_, '_> {
                 if self.eat(&Tok::RBrace) {
                     break;
                 }
+                // 规范 §2.1：方法可以直接写在类型体内（`fn drop() { … }`）。
+                // 这里按语法形状收下，出口处由 lower_struct_methods 展开成 impl。
+                if matches!(self.tok(), Tok::Fn | Tok::Async) {
+                    methods.push(self.fn_decl(false)?);
+                    continue;
+                }
                 fs.push(self.field_decl()?);
                 if self.eat(&Tok::Comma) {
                     continue;
                 }
                 self.separators();
-                self.expect(Tok::RBrace, "`}`")?;
-                break;
+                if self.eat(&Tok::RBrace) {
+                    break;
+                }
+                if matches!(self.tok(), Tok::Fn | Tok::Async) {
+                    continue;
+                }
+                continue;
             }
             fs
         } else {
@@ -598,6 +613,7 @@ impl Parser<'_, '_> {
             name,
             generics,
             fields,
+            methods,
         }))
     }
 

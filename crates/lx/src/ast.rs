@@ -29,6 +29,8 @@ pub enum Item {
 pub struct FnDecl {
     pub span: Span,
     pub is_pub: bool,
+    /// `async fn`：v1.1 第 16 章的语法入口。除 `drop` 定义检查（E0201）外尚未实现。
+    pub is_async: bool,
     pub name: String,
     pub generics: Vec<GenericParam>,
     pub params: Vec<Param>,
@@ -67,6 +69,9 @@ pub struct StructDecl {
     pub name: String,
     pub generics: Vec<GenericParam>,
     pub fields: Vec<FieldDecl>,
+    /// 写在类型体内的方法（规范 §2.1 的 `struct File { fd, fn drop() { … } }` 形式）。
+    /// 解析后由 `lower_struct_methods` 展开成 `impl Type { … }`。
+    pub methods: Vec<FnDecl>,
 }
 
 #[derive(Debug, Clone)]
@@ -926,4 +931,100 @@ pub fn pat_text(p: &Pat) -> String {
             .collect::<Vec<_>>()
             .join(" | "),
     }
+}
+
+trait IntoProgram {
+    fn into_program(self) -> Program;
+}
+
+impl IntoProgram for Vec<Item> {
+    fn into_program(self) -> Program {
+        Program { items: self }
+    }
+}
+
+/// 把类型体内声明的方法展开成 `impl Type { … }`。
+///
+/// 规范 §2.1 / §3.2 的 `drop()` 写在 `struct` 体内，而编译器的其余阶段
+/// （语义登记、代码生成、泛型实例化）只认 `impl` 块。这里在解析出口做一次
+/// 纯语法改写：方法体原样搬过去，位置信息不变，后续阶段不必知道两种写法。
+pub fn lower_struct_methods(prog: Program) -> Program {
+    let mut items = Vec::with_capacity(prog.items.len());
+    for item in prog.items {
+        match item {
+            Item::Struct(s) => {
+                let target = Type::Path {
+                    path: vec![s.name.clone()],
+                    args: s
+                        .generics
+                        .iter()
+                        .map(|g| Type::Path {
+                            path: vec![g.name.clone()],
+                            args: Vec::new(),
+                        })
+                        .collect(),
+                };
+                let methods = s.methods.clone();
+                items.push(Item::Struct(s));
+                if !methods.is_empty() {
+                    items.push(Item::Impl(ImplBlock {
+                        target,
+                        trait_path: None,
+                        methods,
+                    }));
+                }
+            }
+            Item::Mod(m) => {
+                let inner = ModDecl {
+                    name: m.name,
+                    items: m
+                        .items
+                        .map(|items| lower_struct_methods(Program { items }).items),
+                };
+                items.push(Item::Mod(inner));
+            }
+            other => items.push(other),
+        }
+    }
+    Program { items }
+}
+
+/// 生命周期方法的接收者归一化。
+///
+/// 规范 §2.1 规定 `drop()` 写成「无参、体内用 self」的形式（语义等价
+/// `fn drop(&mut self)`），§13 的示例里 `fn close()` 也是这个写法。编译器其余
+/// 阶段只认显式接收者，所以这里在解析出口补一个隐含的 `&mut self`：
+/// 只对 `drop` / `close` 且参数表为空的声明生效，用户显式写接收者时保持原样。
+pub fn normalize_lifecycle_methods(prog: Program) -> Program {
+    fn fix(m: &mut FnDecl) {
+        let lifecycle = m.name == "drop" || m.name == "close";
+        if !lifecycle || !m.params.is_empty() {
+            return;
+        }
+        m.params.push(Param {
+            name: None,
+            self_kind: Some(SelfKind::RefMut),
+            is_mut: false,
+            ty: None,
+        });
+    }
+    fn walk(items: Vec<Item>) -> Vec<Item> {
+        items
+            .into_iter()
+            .map(|item| match item {
+                Item::Impl(mut b) => {
+                    for m in &mut b.methods {
+                        fix(m);
+                    }
+                    Item::Impl(b)
+                }
+                Item::Mod(m) => Item::Mod(ModDecl {
+                    name: m.name,
+                    items: m.items.map(walk),
+                }),
+                other => other,
+            })
+            .collect()
+    }
+    walk(prog.items).into_program()
 }

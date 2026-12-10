@@ -129,6 +129,18 @@ struct MethodSig {
     ret: CTy,
 }
 
+/// 一个待析构的局部量（规范 §4.2：形参与局部量共用同一条逆序链）。
+struct LocalDrop {
+    /// 源码名，供 moved-out 标记定位
+    name: String,
+    /// C 侧左值表达式（捕获提升的变量是 `(*_cell_x)`）
+    slot: String,
+    ty: CTy,
+    /// 已移出的字段路径（`[]` 视为整体移出）
+    moved: Vec<Vec<String>>,
+    whole: bool,
+}
+
 pub struct Codegen {
     structs: HashMap<String, Vec<(String, CTy)>>,
     enums: HashMap<String, EnumDef>,
@@ -191,6 +203,10 @@ pub struct Codegen {
     fn_ret: CTy,
     /// 按词法作用域收集的 defer 清理表达式，后进先出
     defers: Vec<Vec<String>>,
+    /// 与 defers 平行的待析构局部量栈（初始化顺序，释放时逆序，§4.2）
+    cleanups: Vec<Vec<LocalDrop>>,
+    /// 类型名 -> 用户 drop() 声明，供 glue 分析 moved-out 字段（§8.1 P5）
+    drop_bodies: HashMap<String, FnDecl>,
     /// 进入循环体时的 defer 栈深度；break/continue 只清理循环体内的作用域
     loop_defers: Vec<usize>,
     /// 循环栈：`Some((结果变量名, 类型))` 表示 `loop` 表达式，带值 `break` 写入该
@@ -316,6 +332,8 @@ pub fn generate(prog: &Program) -> (String, Vec<Diag>) {
         ret: CTy::Unit,
         fn_ret: CTy::Unit,
         defers: Vec::new(),
+        cleanups: Vec::new(),
+        drop_bodies: HashMap::new(),
         loop_defers: Vec::new(),
         break_lvals: Vec::new(),
         depth: 1,
@@ -852,6 +870,10 @@ impl Codegen {
                 }
             };
             for m in &b.methods {
+                if m.name == "drop" {
+                    // glue 需要 drop 体来算出 moved-out 字段集合（§7.2）
+                    self.drop_bodies.insert(ty_name.clone(), m.clone());
+                }
                 let self_kind = m
                     .params
                     .iter()
@@ -972,6 +994,25 @@ impl Codegen {
              #include <string.h>\n\n\
              typedef struct lx_closure { void *fn; void *env; } lx_closure;\n\
              typedef struct lx_str { const char *data; int64_t len; } lx_str;\n\
+             /* §9 清理报告：定长、不分配、槽位满后只计数 */\n\
+             typedef struct lx_cleanup_rec { uint16_t site; uint8_t kind; int32_t code; } lx_cleanup_rec;\n\
+             #define LX_CLEANUP_SLOTS 8\n\
+             typedef struct lx_cleanup_report {\n\
+                 lx_cleanup_rec slot[LX_CLEANUP_SLOTS];\n\
+                 uint8_t len;\n\
+                 uint32_t overflow;\n\
+             } lx_cleanup_report;\n\
+             static void lx_cleanup_push(lx_cleanup_report *r, uint16_t site, uint8_t kind, int32_t code) {\n\
+                 if (r->len < LX_CLEANUP_SLOTS) {\n\
+                     r->slot[r->len].site = site;\n\
+                     r->slot[r->len].kind = kind;\n\
+                     r->slot[r->len].code = code;\n\
+                     r->len += 1;\n\
+                 } else { r->overflow += 1; }\n\
+             }\n\
+             static uint32_t lx_cleanup_total(const lx_cleanup_report *r) {\n\
+                 return (uint32_t)r->len + r->overflow;\n\
+             }\n\
              /* 后面的字符串/切片 helper 要用托管分配口，而 GC 运行时更靠后输出，\n\
                 这里先行声明。 */\n\
              static void *lx_gc_new(size_t n);\n\
@@ -1742,6 +1783,25 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
         }
         self.out.push('\n');
 
+        // drop glue（§8.3）：先给全部需要的类型发原型，再发定义，互相引用无需排序
+        let glue_types: Vec<String> = self
+            .struct_order
+            .clone()
+            .into_iter()
+            .filter(|t| self.glue_needed(t))
+            .collect();
+        for t in &glue_types {
+            let _ = writeln!(
+                self.out,
+                "static void lx_drop_{t}({t} *p, lx_cleanup_report *r);"
+            );
+        }
+        for t in &glue_types {
+            let g = self.emit_drop_glue(t);
+            self.out.push_str(&g);
+        }
+        self.out.push('\n');
+
         for t in self.closure_types.clone() {
             self.out.push_str(&t);
         }
@@ -1913,6 +1973,7 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
         let saved_fn_ret = self.fn_ret.clone();
         let saved_depth = self.depth;
         let saved_defers = std::mem::take(&mut self.defers);
+        let saved_cleanups = std::mem::take(&mut self.cleanups);
         let saved_loops = std::mem::take(&mut self.loop_defers);
         let saved_breaks = std::mem::take(&mut self.break_lvals);
         let saved_captured = std::mem::take(&mut self.captured_now);
@@ -1930,7 +1991,9 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
             cname,
             fn_params(sig)
         );
+        s.push_str("    lx_cleanup_report _lx_rep = {{0}, 0, 0};\n");
         self.captured_now = self.captured_in_block(&f.params, &f.body);
+        self.cleanups.push(Vec::new());
         for (i, p) in f.params.iter().enumerate() {
             let Some(name) = &p.name else { continue };
             let t = sig.params[i].clone();
@@ -1944,14 +2007,22 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
             } else {
                 self.bind_param(&mut s, &t, name, &format!("a{i}"));
             }
+            // §4.2：形参先于函数体局部量初始化，因此最后释放
+            self.register_drop_local(name, &format!("v_{name}"), &t);
         }
         s.push_str(&self.gen_block(&f.body));
+        if let Some(scope) = self.cleanups.pop() {
+            for ld in scope.iter().rev() {
+                self.emit_local_drop(&mut s, ld, "    ");
+            }
+        }
         s.push_str("}\n\n");
         self.env = saved_env;
         self.ret = saved_ret;
         self.fn_ret = saved_fn_ret;
         self.depth = saved_depth;
         self.defers = saved_defers;
+        self.cleanups = saved_cleanups;
         self.loop_defers = saved_loops;
         self.break_lvals = saved_breaks;
         self.captured_now = saved_captured;
@@ -1964,6 +2035,7 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
         let sig = self.methods[&(prefix.to_string(), m.name.clone())].clone();
         let saved_fn_ret = self.fn_ret.clone();
         let saved_defers = std::mem::take(&mut self.defers);
+        let saved_cleanups = std::mem::take(&mut self.cleanups);
         let saved_loops = std::mem::take(&mut self.loop_defers);
         let saved_breaks = std::mem::take(&mut self.break_lvals);
         let saved_captured = std::mem::take(&mut self.captured_now);
@@ -1974,6 +2046,7 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
         self.fn_ret = sig.ret.clone();
         self.depth = 1;
         self.captured_now = self.captured_in_block(&m.params, &m.body);
+        self.cleanups.push(Vec::new());
         let mut s = String::new();
         let _ = writeln!(
             s,
@@ -1983,6 +2056,7 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
             m.name,
             method_params(self_ty, &sig)
         );
+        s.push_str("    lx_cleanup_report _lx_rep = {{0}, 0, 0};\n");
         let self_cty = match sig.self_kind {
             SelfKind::Value => Some(CTy::Named(self_ty.to_string())),
             SelfKind::Static => None,
@@ -2008,11 +2082,18 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
             } else {
                 self.bind_param(&mut s, &t, name, &format!("a{idx}"));
             }
+            self.register_drop_local(name, &format!("v_{name}"), &t);
             idx += 1;
         }
         s.push_str(&self.gen_block(&m.body));
+        if let Some(scope) = self.cleanups.pop() {
+            for ld in scope.iter().rev() {
+                self.emit_local_drop(&mut s, ld, "    ");
+            }
+        }
         s.push_str("}\n\n");
         self.defers = saved_defers;
+        self.cleanups = saved_cleanups;
         self.loop_defers = saved_loops;
         self.break_lvals = saved_breaks;
         self.captured_now = saved_captured;
@@ -3348,6 +3429,249 @@ static void __N___clear(__N__ *m) {
         self.gc_root(s, t, &slot);
     }
 
+
+    // ---- 析构代码生成（规范 §3、§4、§7.2）--------------------------------
+
+    fn has_user_drop(&self, ty: &str) -> bool {
+        self.methods.contains_key(&(ty.to_string(), "drop".to_string()))
+    }
+
+    /// 类型是否拥有需要释放的资源（§3.4 的 NeedsRelease）。引用、容器与标量不拥有：
+    /// v1 的堆内存回收仍归 GC，drop 只负责作用域退出时的确定性清理动作。
+    fn cty_needs_release(&self, t: &CTy, seen: &mut Vec<String>) -> bool {
+        match t {
+            CTy::Named(name) => {
+                if self.has_user_drop(name) {
+                    return true;
+                }
+                if seen.iter().any(|n| n == name) {
+                    return false;
+                }
+                let Some(fields) = self.structs.get(name) else {
+                    return false;
+                };
+                let fields = fields.clone();
+                seen.push(name.clone());
+                let r = fields.iter().any(|(_, f)| self.cty_needs_release(f, seen));
+                seen.pop();
+                r
+            }
+            CTy::Array(elem, _) => self.cty_needs_release(elem, seen),
+            CTy::Tuple(items) => items.iter().any(|i| self.cty_needs_release(i, seen)),
+            _ => false,
+        }
+    }
+
+    fn needs_release(&self, t: &CTy) -> bool {
+        let mut seen = Vec::new();
+        self.cty_needs_release(t, &mut seen)
+    }
+
+    /// 用户 drop() 体内 move 出 self 的字段路径（§7.2 的 moved-out 集合）。
+    fn drop_moved_paths(&self, ty: &str) -> Vec<Vec<String>> {
+        let Some(f) = self.drop_bodies.get(ty) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        collect_self_moves_block(&f.body, &mut out);
+        out
+    }
+
+    /// 生成左值 `base` 的析构动作，跳过 `moved` 中的路径（§4.4 逆声明顺序、§7.2）。
+    fn emit_drop_of(
+        &self,
+        out: &mut String,
+        base: &str,
+        ty: &CTy,
+        moved: &[Vec<String>],
+        rep: &str,
+    ) {
+        match ty {
+            CTy::Named(name) => {
+                if self.has_user_drop(name) {
+                    let _ = writeln!(out, "lx_drop_{name}(&{base}, {rep});");
+                    return;
+                }
+                let Some(fields) = self.structs.get(name) else {
+                    return;
+                };
+                let fields = fields.clone();
+                for (fname, fty) in fields.iter().rev() {
+                    if moved
+                        .iter()
+                        .any(|p| p.is_empty() || p.first().is_some_and(|x| x == fname))
+                    {
+                        continue;
+                    }
+                    let sub: Vec<Vec<String>> = moved
+                        .iter()
+                        .filter(|p| p.first().is_some_and(|x| x == fname))
+                        .map(|p| p[1..].to_vec())
+                        .filter(|p| !p.is_empty())
+                        .collect();
+                    self.emit_drop_of(out, &format!("{base}.{fname}"), fty, &sub, rep);
+                }
+            }
+            CTy::Array(elem, Some(n)) => {
+                for i in (0..*n).rev() {
+                    self.emit_drop_of(out, &format!("{base}[{i}]"), elem, &[], rep);
+                }
+            }
+            CTy::Tuple(items) => {
+                for (i, item) in items.iter().enumerate().rev() {
+                    self.emit_drop_of(out, &format!("{base}.f{i}"), item, &[], rep);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// 一个类型的 drop_in_place glue（§8.3）：用户析构 → 逆序字段释放，moved-out 跳过。
+    fn emit_drop_glue(&self, ty: &str) -> String {
+        let mut s = String::new();
+        let moved = self.drop_moved_paths(ty);
+        let _ = writeln!(s, "static void lx_drop_{ty}({ty} *p, lx_cleanup_report *r) {{");
+        if self.has_user_drop(ty) {
+            let _ = writeln!(s, "    {ty}_drop(p);   /* §3.2 阶段 1：用户析构 */");
+        }
+        let fields = self.structs.get(ty).cloned().unwrap_or_default();
+        let mut any = false;
+        let mut body = String::new();
+        for (fname, fty) in fields.iter().rev() {
+            if moved.iter().any(|p| p.first().is_some_and(|x| x == fname)) {
+                continue;
+            }
+            if !self.needs_release(fty) {
+                continue;
+            }
+            let mut one = String::new();
+            self.emit_drop_of(&mut one, &format!("p->{fname}"), fty, &[], "r");
+            if !one.is_empty() {
+                any = true;
+                for line in one.lines() {
+                    let _ = writeln!(body, "    {}", line.trim_start());
+                }
+            }
+        }
+        if !any && !self.has_user_drop(ty) {
+            let _ = writeln!(s, "    (void)p; (void)r;");
+        }
+        s.push_str(&body);
+        s.push_str("}\n");
+        s
+    }
+
+    /// 该类型是否需要生成 glue：有用户 drop，或含需要释放的字段；泛型实例化暂不生成。
+    fn glue_needed(&self, ty: &str) -> bool {
+        if ty.contains("__") || self.structs.get(ty).is_none() {
+            return false;
+        }
+        if self.has_user_drop(ty) {
+            return true;
+        }
+        self.structs[ty]
+            .iter()
+            .any(|(_, f)| self.needs_release(f))
+    }
+
+    fn register_drop_local(&mut self, name: &str, slot: &str, ty: &CTy) {
+        if !self.needs_release(ty) {
+            return;
+        }
+        let Some(scope) = self.cleanups.last_mut() else {
+            return;
+        };
+        scope.push(LocalDrop {
+            name: name.to_string(),
+            slot: slot.to_string(),
+            ty: ty.clone(),
+            moved: Vec::new(),
+            whole: false,
+        });
+    }
+
+    fn mark_field_moved(&mut self, name: &str, path: Vec<String>) {
+        for scope in self.cleanups.iter_mut().rev() {
+            for ld in scope.iter_mut().rev() {
+                if ld.name == name {
+                    if path.is_empty() {
+                        ld.whole = true;
+                    } else {
+                        ld.moved.push(path);
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
+    /// 值位置的表达式里，若把某个局部量（或它的字段）整体搬走，就记为已移出（§7.2）。
+    /// 保守方向：宁可少 drop 一次，也不重复 drop。
+    fn mark_moves_in_expr(&mut self, e: &Expr) {
+        match &e.kind {
+            ExprKind::Path(_) | ExprKind::Field { .. } => {
+                if let Some((root, path)) = place_root(e) {
+                    self.mark_field_moved(&root, path);
+                }
+            }
+            ExprKind::Unary {
+                op: UnOp::Ref | UnOp::RefMut,
+                ..
+            } => {}
+            ExprKind::Unary { expr, .. } => self.mark_moves_in_expr(expr),
+            ExprKind::Group(x) => self.mark_moves_in_expr(x),
+            ExprKind::Cast { expr, .. } => self.mark_moves_in_expr(expr),
+            ExprKind::Binary { lhs, rhs, .. } => {
+                self.mark_moves_in_expr(lhs);
+                self.mark_moves_in_expr(rhs);
+            }
+            ExprKind::Call { callee, args } => {
+                if !matches!(callee.kind, ExprKind::Field { .. }) {
+                    self.mark_moves_in_expr(callee);
+                }
+                for a in args {
+                    self.mark_moves_in_expr(a);
+                }
+            }
+            ExprKind::StructLit { fields, .. } => {
+                for f in fields {
+                    if let Some(v) = &f.value {
+                        self.mark_moves_in_expr(v);
+                    }
+                }
+            }
+            ExprKind::Array(items) | ExprKind::Tuple(items) => {
+                for i in items {
+                    self.mark_moves_in_expr(i);
+                }
+            }
+            ExprKind::Index { index, .. } => self.mark_moves_in_expr(index),
+            _ => {}
+        }
+    }
+
+    /// 从第 `from` 层作用域开始，逆序把局部量的析构写进 `out`（§8.4 的 locals 段）。
+    fn append_cleanups(&mut self, from: usize, out: &mut String) {
+        let indent = self.indent();
+        for i in (from..self.cleanups.len()).rev() {
+            let scope = std::mem::take(&mut self.cleanups[i]);
+            for ld in scope.iter().rev() {
+                self.emit_local_drop(out, ld, &indent);
+            }
+        }
+    }
+
+    fn emit_local_drop(&self, out: &mut String, ld: &LocalDrop, indent: &str) {
+        if ld.whole {
+            return;
+        }
+        let mut one = String::new();
+        self.emit_drop_of(&mut one, &ld.slot, &ld.ty, &ld.moved, "&_lx_rep");
+        for line in one.lines() {
+            let _ = writeln!(out, "{indent}{}", line.trim_start());
+        }
+    }
+
     fn indent(&self) -> String {
         "    ".repeat(self.depth)
     }
@@ -3361,11 +3685,16 @@ static void __N___clear(__N__ *m) {
         }
     }
 
-    /// 正常退出当前词法作用域：先补上清理，再弹出该层
+    /// 正常退出当前词法作用域：先执行 defer（§4.7），再逆序释放局部量，最后弹出该层
     fn finish_defer_scope(&mut self, out: &mut String) {
         let scope = self.defers.pop().unwrap_or_default();
         for expr in scope.iter().rev() {
             let _ = writeln!(out, "{}{};", self.indent(), expr);
+        }
+        let drops = self.cleanups.pop().unwrap_or_default();
+        let indent = self.indent();
+        for ld in drops.iter().rev() {
+            self.emit_local_drop(out, ld, &indent);
         }
     }
 
@@ -3386,10 +3715,14 @@ static void __N___clear(__N__ *m) {
     }
 
     fn gen_return(&mut self, e: Option<&Expr>, out: &mut String) {
+        if let Some(e) = e {
+            self.mark_moves_in_expr(e);
+        }
         let has_defers = self
             .defers
             .iter()
-            .any(|s| s.iter().any(|e| e.as_str() != GC_POP));
+            .any(|s| s.iter().any(|e| e.as_str() != GC_POP))
+            || self.cleanups.iter().any(|s| !s.is_empty());
         if !has_defers {
             let gc = self.gc_pending();
             match e {
@@ -3429,16 +3762,19 @@ static void __N___clear(__N__ *m) {
                     coerce(&vt, &r, v)
                 );
                 self.append_defers(0, out);
+                self.append_cleanups(0, out);
                 let _ = writeln!(out, "{}return {};", self.indent(), tmp);
             }
             Some(e) => {
                 let (v, _) = self.expr(e);
                 let _ = writeln!(out, "{}{};", self.indent(), v);
                 self.append_defers(0, out);
+                self.append_cleanups(0, out);
                 let _ = writeln!(out, "{}return;", self.indent());
             }
             None => {
                 self.append_defers(0, out);
+                self.append_cleanups(0, out);
                 let _ = writeln!(out, "{}return;", self.indent());
             }
         }
@@ -3465,6 +3801,7 @@ static void __N___clear(__N__ *m) {
         let saved_var_expr = self.var_expr.clone();
         let saved_var_cell = self.var_cell.clone();
         self.defers.push(Vec::new());
+        self.cleanups.push(Vec::new());
         let mut s = String::new();
         self.gc_scope(&mut s);
         let n = b.stmts.len();
@@ -3498,6 +3835,7 @@ static void __N___clear(__N__ *m) {
         let saved_var_expr = self.var_expr.clone();
         let saved_var_cell = self.var_cell.clone();
         self.defers.push(Vec::new());
+        self.cleanups.push(Vec::new());
         let var = format!("m_blk{}", self.block_id);
         self.block_id += 1;
         let ret = expected.clone();
@@ -3604,6 +3942,13 @@ static void __N___clear(__N__ *m) {
                     self.var_cell.insert(name.clone(), cell);
                     return s;
                 }
+                self.mark_moves_in_expr(init);
+                let slot_ref = self
+                    .var_expr
+                    .get(name)
+                    .cloned()
+                    .unwrap_or_else(|| slot.clone());
+                self.register_drop_local(name, &slot_ref, &t);
                 match &t {
                     CTy::Closure { .. } => {
                         let _ = writeln!(s, "{}lx_closure {slot} = {e};", self.indent());
@@ -3623,6 +3968,7 @@ static void __N___clear(__N__ *m) {
                 self.gc_root(&mut s, &t, &slot);
             }
             StmtKind::Assign { place, op, value } => {
+                self.mark_moves_in_expr(value);
                 let (l, _) = self.expr(place);
                 let (r, _) = self.expr(value);
                 let o = match op {
@@ -3641,7 +3987,9 @@ static void __N___clear(__N__ *m) {
                 }
             }
             StmtKind::Return(e) => self.gen_return(e.as_ref(), &mut s),
-            StmtKind::Expr { expr, .. } => match &expr.kind {
+            StmtKind::Expr { expr, .. } => {
+                self.mark_moves_in_expr(expr);
+                match &expr.kind {
                 ExprKind::If {
                     cond,
                     then_block,
@@ -3662,7 +4010,8 @@ static void __N___clear(__N__ *m) {
                     let (e, _) = self.expr(expr);
                     let _ = writeln!(s, "{}{};", self.indent(), e);
                 }
-            },
+                }
+            }
             StmtKind::While { cond, body } => {
                 let c = self.cond_string(cond);
                 let _ = writeln!(s, "{}while {} {{", self.indent(), c);
@@ -3973,11 +4322,13 @@ static void __N___clear(__N__ *m) {
                 }
                 let base = self.loop_defers.last().copied().unwrap_or(0);
                 self.append_defers(base, &mut s);
+                self.append_cleanups(base, &mut s);
                 let _ = writeln!(s, "{}break;", self.indent());
             }
             StmtKind::Continue => {
                 let base = self.loop_defers.last().copied().unwrap_or(0);
                 self.append_defers(base, &mut s);
+                self.append_cleanups(base, &mut s);
                 let _ = writeln!(s, "{}continue;", self.indent());
             }
         }
@@ -4136,6 +4487,7 @@ static void __N___clear(__N__ *m) {
         let saved_fn_ret = self.fn_ret.clone();
         let saved_depth = self.depth;
         let saved_defers = std::mem::take(&mut self.defers);
+        let saved_cleanups = std::mem::take(&mut self.cleanups);
         let saved_loops = std::mem::take(&mut self.loop_defers);
         let saved_breaks = std::mem::take(&mut self.break_lvals);
         let saved_captured = std::mem::replace(&mut self.captured_now, captured_closure);
@@ -4196,6 +4548,7 @@ static void __N___clear(__N__ *m) {
         self.fn_ret = saved_fn_ret;
         self.depth = saved_depth;
         self.defers = saved_defers;
+        self.cleanups = saved_cleanups;
         self.loop_defers = saved_loops;
         self.break_lvals = saved_breaks;
         self.captured_now = saved_captured;
@@ -5025,6 +5378,7 @@ static void __N___clear(__N__ *m) {
     /// 块内语句 + 块尾赋给 target
     fn gen_value_body(&mut self, b: &Block, target: Option<(&str, &CTy)>) -> String {
         self.defers.push(Vec::new());
+        self.cleanups.push(Vec::new());
         let mut s = String::new();
         let n = b.stmts.len();
         let mut consumed = false;
@@ -8032,6 +8386,129 @@ fn arm_value(body: &str, bt: &Option<CTy>, ret_ty: &Option<CTy>) -> String {
     }
 }
 
+
+/// 以 `self` 为根的静态字段路径；动态索引/调用一律返回 None（§7.1）。
+fn self_field_path(e: &Expr) -> Option<Vec<String>> {
+    match &e.kind {
+        ExprKind::SelfExpr => Some(Vec::new()),
+        ExprKind::Field { base, name } => {
+            let mut p = self_field_path(base)?;
+            p.push(name.clone());
+            Some(p)
+        }
+        ExprKind::Group(x) => self_field_path(x),
+        _ => None,
+    }
+}
+
+fn collect_self_moves_block(b: &Block, out: &mut Vec<Vec<String>>) {
+    for st in &b.stmts {
+        collect_self_moves_stmt(st, out);
+    }
+}
+
+fn collect_self_moves_stmt(st: &Stmt, out: &mut Vec<Vec<String>>) {
+    match &st.kind {
+        StmtKind::Let { init, .. } => {
+            if let Some(p) = self_field_path(init)
+                && !p.is_empty()
+            {
+                out.push(p);
+            }
+            collect_self_moves_expr(init, out);
+        }
+        StmtKind::Expr { expr, .. } => collect_self_moves_expr(expr, out),
+        StmtKind::Assign { value, .. } => collect_self_moves_expr(value, out),
+        StmtKind::Defer(e) => collect_self_moves_expr(e, out),
+        StmtKind::Return(Some(e)) | StmtKind::Break(Some(e)) => collect_self_moves_expr(e, out),
+        StmtKind::While { cond, body } => {
+            collect_self_moves_expr(cond, out);
+            collect_self_moves_block(body, out);
+        }
+        StmtKind::Loop(body) => collect_self_moves_block(body, out),
+        StmtKind::For { iter, body, .. } => {
+            collect_self_moves_expr(iter, out);
+            collect_self_moves_block(body, out);
+        }
+        _ => {}
+    }
+}
+
+fn collect_self_moves_expr(e: &Expr, out: &mut Vec<Vec<String>>) {
+    match &e.kind {
+        ExprKind::Block(b) | ExprKind::Loop(b) => collect_self_moves_block(b, out),
+        ExprKind::If {
+            cond,
+            then_block,
+            else_,
+        } => {
+            collect_self_moves_expr(cond, out);
+            collect_self_moves_block(then_block, out);
+            if let Some(e) = else_ {
+                collect_self_moves_expr(e, out);
+            }
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            collect_self_moves_expr(scrutinee, out);
+            for a in arms {
+                if let Some(g) = &a.guard {
+                    collect_self_moves_expr(g, out);
+                }
+                collect_self_moves_expr(&a.body, out);
+            }
+        }
+        ExprKind::Closure { body, .. } => match body {
+            ClosureBody::Expr(x) => collect_self_moves_expr(x, out),
+            ClosureBody::Block(b) => collect_self_moves_block(b, out),
+        },
+        ExprKind::Call { callee, args } => {
+            collect_self_moves_expr(callee, out);
+            for a in args {
+                collect_self_moves_expr(a, out);
+            }
+        }
+        ExprKind::Binary { lhs, rhs, .. } => {
+            collect_self_moves_expr(lhs, out);
+            collect_self_moves_expr(rhs, out);
+        }
+        ExprKind::StructLit { fields, .. } => {
+            for f in fields {
+                if let Some(v) = &f.value {
+                    collect_self_moves_expr(v, out);
+                }
+            }
+        }
+        ExprKind::Array(items) | ExprKind::Tuple(items) => {
+            for i in items {
+                collect_self_moves_expr(i, out);
+            }
+        }
+        ExprKind::Unary { expr, .. } => collect_self_moves_expr(expr, out),
+        ExprKind::Index { base, index } => {
+            collect_self_moves_expr(base, out);
+            collect_self_moves_expr(index, out);
+        }
+        ExprKind::Try(x) => collect_self_moves_expr(x, out),
+        ExprKind::Cast { expr, .. } => collect_self_moves_expr(expr, out),
+        ExprKind::Group(x) => collect_self_moves_expr(x, out),
+        _ => {}
+    }
+}
+
+/// 值位置表达式以哪个局部量为根（`a`、`a.b`、`a.b.c`），动态索引不算。
+fn place_root(e: &Expr) -> Option<(String, Vec<String>)> {
+    match &e.kind {
+        ExprKind::Path(p) if p.len() == 1 => Some((p[0].clone(), Vec::new())),
+        ExprKind::Field { base, name } => {
+            let (root, mut path) = place_root(base)?;
+            path.push(name.clone());
+            Some((root, path))
+        }
+        ExprKind::Group(x) => place_root(x),
+        _ => None,
+    }
+}
+
 fn fn_params(sig: &FnSig) -> String {
     if sig.params.is_empty() {
         return "void".into();
@@ -10372,5 +10849,115 @@ b"""
         );
         assert!(c.contains("_r = true; break"), "any 应短路 true：{c}");
         assert!(c.contains("_r = false; break"), "all 应短路 false：{c}");
+    }
+
+    // ---- 析构代码生成（规范 §3、§4、§7.2）--------------------------------
+
+    const DROP_SRC: &str = "struct L { n: i32 }\n\
+        impl L {\n\
+            fn drop() { println(self.n) }\n\
+        }\n\
+        struct S { first: L, second: L }\n\
+        impl S {\n\
+            fn drop() { println(0) }\n\
+        }\n";
+
+    fn after(c: &str, needle: &str) -> usize {
+        c.find(needle).unwrap_or_else(|| panic!("找不到 {needle}"))
+    }
+
+    #[test]
+    fn glue_releases_fields_in_reverse_declaration_order() {
+        let (c, d) = gen_c(&format!(
+            "{DROP_SRC}fn main() {{ let s = S {{ first: L {{ n: 1 }}, second: L {{ n: 2 }} }} }}"
+        ));
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("static void lx_drop_S(S *p, lx_cleanup_report *r)"));
+        // §4.4：用户析构先跑，再按声明逆序释放字段（second 在 first 之前）
+        let user = after(&c, "S_drop(p);");
+        let second = after(&c, "lx_drop_L(&p->second, r);");
+        let first = after(&c, "lx_drop_L(&p->first, r);");
+        assert!(user < second && second < first, "顺序不对：{user} {second} {first}");
+    }
+
+    #[test]
+    fn scope_exit_drops_locals_in_reverse_and_after_defers() {
+        let (c, d) = gen_c(&format!(
+            "{DROP_SRC}fn main() {{\n\
+                 let a = L {{ n: 1 }}\n\
+                 defer println(9)\n\
+                 let b = L {{ n: 2 }}\n\
+             }}"
+        ));
+        assert!(d.is_empty(), "实际：{d:?}");
+        // §4.7：同一作用域先跑 defer，再逆序释放（b 先于 a）
+        let defer_at = after(&c, "printf(\"%d\\n\", 9);");
+        let b_at = after(&c, "lx_drop_L(&v_b, &_lx_rep);");
+        let a_at = after(&c, "lx_drop_L(&v_a, &_lx_rep);");
+        assert!(defer_at < b_at && b_at < a_at, "顺序不对：{defer_at} {b_at} {a_at}");
+    }
+
+    #[test]
+    fn moved_local_is_dropped_only_once() {
+        let (c, d) = gen_c(&format!(
+            "{DROP_SRC}fn take(x: L): i32 {{ 0 }}\n\
+             fn main() {{\n\
+                 let m = L {{ n: 5 }}\n\
+                 take(m)\n\
+             }}"
+        ));
+        assert!(d.is_empty(), "实际：{d:?}");
+        // 移出后 main 里不应再释放 v_m（形参 x 在 take 内部释放）
+        assert!(
+            !c.contains("lx_drop_L(&v_m, &_lx_rep);"),
+            "m 已移出，不应重复释放：{c}"
+        );
+        assert!(c.contains("lx_drop_L(&v_x, &_lx_rep);"), "形参应按 §4.2 释放");
+    }
+
+    #[test]
+    fn field_moved_out_in_drop_body_is_skipped_by_glue() {
+        let (c, d) = gen_c(
+            "struct L { n: i32 }\n\
+             impl L { fn drop() { println(self.n) } }\n\
+             struct P { spare: L, active: L }\n\
+             impl P {\n\
+                 fn drop() {\n\
+                     let c = self.active\n\
+                     println(1)\n\
+                 }\n\
+             }\n\
+             fn main() { let p = P { spare: L { n: 1 }, active: L { n: 2 } } }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        // §7.2：drop 体内已移出的字段不再由 glue 释放
+        assert!(c.contains("lx_drop_L(&p->spare, r);"), "{c}");
+        assert!(
+            !c.contains("lx_drop_L(&p->active, r);"),
+            "active 已在 drop 体移出，glue 不应再释放：{c}"
+        );
+    }
+
+    #[test]
+    fn params_are_released_after_body_locals() {
+        let (c, d) = gen_c(&format!(
+            "{DROP_SRC}fn work(p: L): i32 {{\n\
+                 let q = L {{ n: 1 }}\n\
+                 0\n\
+             }}"
+        ));
+        assert!(d.is_empty(), "实际：{d:?}");
+        let q_at = after(&c, "lx_drop_L(&v_q, &_lx_rep);");
+        let p_at = after(&c, "lx_drop_L(&v_p, &_lx_rep);");
+        assert!(q_at < p_at, "形参应最后释放：{q_at} {p_at}");
+    }
+
+    #[test]
+    fn cleanup_report_is_fixed_size_and_counts_overflow() {
+        let (c, _d) = gen_c(DROP_SRC);
+        assert!(c.contains("#define LX_CLEANUP_SLOTS 8"));
+        assert!(c.contains("uint32_t overflow;"));
+        assert!(c.contains("} else { r->overflow += 1; }"));
+        assert!(c.contains("static uint32_t lx_cleanup_total"));
     }
 }

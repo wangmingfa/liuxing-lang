@@ -1,0 +1,29 @@
+// 析构顺序（规范 §3、§4）：用户 drop → 逆序字段 → defer 先于局部量 → 形参最后
+struct Logger { name: str }
+
+impl Logger {
+    fn drop() {
+        println(self.name)
+    }
+}
+
+struct Server { logger: Logger, conn: Logger }
+
+impl Server {
+    fn drop() {
+        println("server")
+    }
+}
+
+fn work(tag: Logger) {
+    let a = Logger { name: "local-a" }
+    defer println("deferred")
+    let b = Logger { name: "local-b" }
+    println("work-body")
+}
+
+fn main() {
+    work(Logger { name: "param" })
+    let s = Server { logger: Logger { name: "log" }, conn: Logger { name: "conn" } }
+    println("main-body")
+}
