@@ -169,6 +169,52 @@ a
     assert_eq!(stdout, want, "stderr:\n{stderr}");
 }
 
+/// core/map.lx：`impl Map<K,V>` 的判定组合子与就地改写（`&mut self` 走指针接收者）
+#[test]
+fn core_map_methods_match_expectation() {
+    let entry = repo_root().join("tests/core/map_core.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = "\
+6
+true
+false
+true
+false
+2
+0
+2
+false
+3
+0
+true
+3
+20
+3
+1
+true
+1
+1
+1
+false
+false
+true
+0
+0
+";
+    assert_eq!(stdout, want, "stderr:\n{stderr}");
+}
+
 /// 内建容器 impl 的 `&mut self` 必须作用在调用方句柄上（Vec/Map 各一）
 #[test]
 fn container_mut_receiver_writes_through() {

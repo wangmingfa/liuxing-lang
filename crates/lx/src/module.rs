@@ -170,6 +170,7 @@ const CORE_FILES: &[(&str, &str)] = &[
     ("str", include_str!("../../../core/str.lx")),
     ("vec", include_str!("../../../core/vec.lx")),
     ("char", include_str!("../../../core/char.lx")),
+    ("map", include_str!("../../../core/map.lx")),
 ];
 
 /// `core` 是标准库保留的命名空间
