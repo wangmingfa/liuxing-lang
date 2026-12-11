@@ -1,0 +1,36 @@
+// §16.7 竞速（M8）：`race(a, b)` 每次 poll 先 a 后 b，先 Ready 者胜，
+// 落败分支就地丢弃（同步清理）。偏差：规范本意是库函数（泛型 + trait），
+// v0 没有 trait 泛型支撑，所以做成内建挂起源（README 已知限制 30）。
+//
+// 预期输出：5 / 3
+
+async fn nowTask(): i32 {
+    5
+}
+
+async fn quickTask(): i32 {
+    sleep(10.ms).await
+    3
+}
+
+async fn sleepyTask(): i32 {
+    sleep(200.ms).await
+    7
+}
+
+async fn versusImmediate(): i32 {
+    race(nowTask(), sleepyTask()).await     // a 立即 Ready → 5
+}
+
+async fn versusSleepy(): i32 {
+    race(sleepyTask(), quickTask()).await   // b 先醒 → 3（不按位置挑）
+}
+
+fn main() {
+    task_group {
+        let a = spawn versusImmediate().await
+        println(a.await)
+        let b = spawn versusSleepy().await
+        println(b.await)
+    }
+}

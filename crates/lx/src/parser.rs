@@ -1506,6 +1506,28 @@ impl Parser<'_, '_> {
                 }
                 Tok::Dot => {
                     self.bump();
+                    // M8（§16.7）：时长字面量后缀（`5.seconds`、`30.ms`）在这里折算成毫秒整数（i64）。
+                    // v1 不建立 Duration/Deadline 单位类型，时长就是毫秒数（见 README 已知限制）。
+                    if let ExprKind::Int {
+                        raw,
+                        suffix: None,
+                    } = &e.kind
+                        && let Tok::Ident(unit) = self.tok().clone()
+                        && let Some(scale) = duration_scale(&unit)
+                    {
+                        self.bump();
+                        if let Some(v) = parse_int_i64(raw) {
+                            let span = e.span;
+                            e = self.node(
+                                ExprKind::Int {
+                                    raw: v.saturating_mul(scale).to_string(),
+                                    suffix: Some("i64".into()),
+                                },
+                                span,
+                            );
+                            continue;
+                        }
+                    }
                     // §17.4：`h.await` —— await 是保留关键字，这里按后缀语法收下
                     if matches!(self.tok(), Tok::Await) {
                         self.bump();
@@ -2317,5 +2339,29 @@ fn is_place(e: &Expr) -> bool {
         } => true,
         ExprKind::Group(inner) => is_place(inner),
         _ => false,
+    }
+}
+
+/// M8：时长单位后缀 → 毫秒倍数（`5.seconds` / `30.ms`）。
+fn duration_scale(unit: &str) -> Option<i64> {
+    match unit {
+        "ms" | "millis" => Some(1),
+        "second" | "seconds" => Some(1000),
+        "minute" | "minutes" => Some(60 * 1000),
+        "hour" | "hours" => Some(60 * 60 * 1000),
+        _ => None,
+    }
+}
+
+fn parse_int_i64(raw: &str) -> Option<i64> {
+    let t = raw.replace('_', "");
+    if let Some(h) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+        i64::from_str_radix(h, 16).ok()
+    } else if let Some(o) = t.strip_prefix("0o").or_else(|| t.strip_prefix("0O")) {
+        i64::from_str_radix(o, 8).ok()
+    } else if let Some(b) = t.strip_prefix("0b").or_else(|| t.strip_prefix("0B")) {
+        i64::from_str_radix(b, 2).ok()
+    } else {
+        t.parse::<i64>().ok()
     }
 }

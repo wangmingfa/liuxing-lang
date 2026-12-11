@@ -114,6 +114,13 @@ pub enum Ty {
     Error,
 }
 
+/// M8：内建挂起源名单——真挂起传染与 await 判定都以此为种子。
+/// codegen 侧有一份同名名单（`compute_suspending`），
+/// 两边不一致时 LX0251 fail loud。
+pub(crate) fn is_suspend_origin(name: &str) -> bool {
+    matches!(name, "yield_now" | "sleep" | "with_timeout" | "race")
+}
+
 impl Default for Ty {
     fn default() -> Ty {
         Ty::Unit
@@ -556,7 +563,7 @@ impl Checker {
                 if susp.contains(caller) {
                     continue;
                 }
-                if callees.iter().any(|c| c == "yield_now" || susp.contains(c)) {
+                if callees.iter().any(|c| is_suspend_origin(c) || susp.contains(c)) {
                     susp.insert(caller.clone());
                     changed = true;
                 }
@@ -568,7 +575,7 @@ impl Checker {
         let sites = std::mem::take(&mut self.await_sites);
         for site in sites {
             let Some(callee) = site.callee else { continue };
-            if !(callee == "yield_now" || susp.contains(&callee)) {
+            if !(is_suspend_origin(&callee) || susp.contains(&callee)) {
                 continue;
             }
             if !site.stmt_site || site.nested {
@@ -618,6 +625,20 @@ impl Checker {
                         ("Ok".into(), VarFields::Tuple(vec![Ty::Param("T".into())])),
                         ("Err".into(), VarFields::Tuple(vec![Ty::Param("E".into())])),
                     ],
+                    is_copy: false,
+                    span: Span::default(),
+                },
+            );
+        }
+        // M8（§16.7）：超时错误的落地形状。规范写 `Result<T, Timeout<E>>`，
+        // 但 v1 的 `Future<T>` 只有一个类型参数、拿不到内层错误类型，`Timeout<E>`
+        // 现状下不可表达。取用户拍板的方案 a：内建单变体 `Timeout { Expired }`。
+        if !self.enums.contains_key("Timeout") {
+            self.enums.insert(
+                "Timeout".into(),
+                EnumInfo {
+                    generics: Vec::new(),
+                    variants: vec![("Expired".into(), VarFields::Unit)],
                     is_copy: false,
                     span: Span::default(),
                 },
@@ -3791,6 +3812,14 @@ impl Checker {
                         ret: Box::new(Ty::Bool),
                     };
                 }
+                // §17.20：计时器观测（调试用）——当前已注册、尚未触发或取消的计时器数。
+                "pending_timers" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![],
+                        ret: Box::new(Ty::Int(IntTy::I64)),
+                    };
+                }
                 "cleanup_spill" => {
                     return Ty::Fn {
                         is_mut: false,
@@ -4186,6 +4215,110 @@ impl Checker {
                 }
             }
             return Ty::Future(Box::new(Ty::Unit));
+        }
+        // M8（§16.7）：计时器系挂起源。`sleep(ms)` 产出 `Future<()>`，
+        // `deadline_in(ms)` 产出单调时钟的绝对毫秒时刻（v1 用 i64 承载，
+        // 不建立 Duration/Deadline 名义类型）。
+        if callee_name.as_deref() == Some("sleep") {
+            if args.len() != 1 {
+                self.err("LX0210", "`sleep` 需要 1 个时长实参（毫秒）");
+            }
+            for a in args {
+                let _ = self.expr_nc(a, None);
+            }
+            return Ty::Future(Box::new(Ty::Unit));
+        }
+        if callee_name.as_deref() == Some("deadline_in") {
+            if args.len() != 1 {
+                self.err("LX0210", "`deadline_in` 需要 1 个时长实参（毫秒）");
+            }
+            for a in args {
+                let _ = self.expr_nc(a, None);
+            }
+            return Ty::Int(IntTy::I64);
+        }
+        // M8（§16.7）：超时与竞速组合子。两者都收 Future、返回 Future，因此
+        // 结果可继续 `.await`，也可再套一层。
+        //   with_timeout(deadline: i64, f: Future<T>) -> Future<Result<T, Timeout>>
+        //   race(a: Future<T>, b: Future<T>)            -> Future<T>
+        if matches!(
+            callee_name.as_deref(),
+            Some("with_timeout") | Some("race")
+        ) {
+            let is_timeout = callee_name.as_deref() == Some("with_timeout");
+            if args.len() != 2 {
+                self.err(
+                    "LX0210",
+                    if is_timeout {
+                        "`with_timeout` 需要 2 个实参：deadline（毫秒时刻）与 Future"
+                    } else {
+                        "`race` 需要 2 个 Future 实参"
+                    },
+                );
+            }
+            let mut tys = Vec::new();
+            for a in args {
+                tys.push(self.expr_nc(a, None));
+            }
+            let bad = |c: &mut Self, ty: &Ty, want_future: bool| -> Ty {
+                if want_future {
+                    c.err(
+                        "LX0251",
+                        "`with_timeout` 的第二个实参必须是 Future（如 `fetch(url)`）",
+                    );
+                } else {
+                    c.err("LX0251", "`race` 的实参必须是 Future（如 `fetch(url)`）");
+                }
+                let _ = ty;
+                Ty::Error
+            };
+            if is_timeout {
+                if let Some(d) = tys.first().cloned() {
+                    self.expect(
+                        &d,
+                        &Ty::Int(IntTy::I64),
+                        "`with_timeout` 的 deadline 实参",
+                    );
+                }
+                let inner = match tys.get(1).cloned() {
+                    Some(Ty::Future(out)) => *out,
+                    Some(Ty::Error) | None => Ty::Error,
+                    Some(other) => bad(self, &other, true),
+                };
+                return Ty::Future(Box::new(Ty::Named {
+                    name: "Result".into(),
+                    args: vec![
+                        inner,
+                        Ty::Named {
+                            name: "Timeout".into(),
+                            args: Vec::new(),
+                        },
+                    ],
+                }));
+            }
+            let first = match tys.first().cloned() {
+                Some(Ty::Future(out)) => *out,
+                Some(Ty::Error) | None => Ty::Error,
+                Some(other) => bad(self, &other, false),
+            };
+            let second = match tys.get(1).cloned() {
+                Some(Ty::Future(out)) => *out,
+                Some(Ty::Error) | None => Ty::Error,
+                Some(other) => bad(self, &other, false),
+            };
+            if !matches!(first, Ty::Error) && !matches!(second, Ty::Error) {
+                self.expect(
+                    &second,
+                    &first,
+                    "`race` 两个分支的 Future 输出类型必须一致",
+                );
+            }
+            let out = if matches!(first, Ty::Error) {
+                second
+            } else {
+                first
+            };
+            return Ty::Future(Box::new(out));
         }
         // Enum::Variant(...) 或普通函数
         let callee_ty = match &callee.kind {
@@ -10400,6 +10533,124 @@ fn main() { println(0) }
     }
 
     // ---- M7（§16.3 真挂起）：yield_now 内建 / E0408 / E0409 -------------
+
+    #[test]
+    fn duration_literal_folds_to_ms() {
+        // M8：`5.seconds` 在语法层折算成 5000（i64），不需要运行时单位类型
+        let src = "fn main() {\n    println(5.seconds)\n    println(30.ms)\n}";
+        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
+    }
+
+    #[test]
+    fn sleep_await_in_task_body_is_fine() {
+        let src = r#"
+async fn tick(ms: i64): i32 {
+    sleep(ms).await
+    1
+}
+fn main() {
+    task_group {
+        let h = spawn tick(10.ms).await
+        let v = h.await
+        println(v)
+    }
+}
+"#;
+        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
+    }
+
+    #[test]
+    fn sleep_outside_async_context_e0404() {
+        let src = "fn main() {\n    let v = sleep(10.ms).await\n}";
+        let got = codes(src);
+        assert!(got.contains(&"E0404"), "{got:?}");
+    }
+
+    #[test]
+    fn sleep_wrong_args() {
+        let src = "fn main() {\n    let f = sleep()\n    println(1)\n}";
+        let got = codes(src);
+        assert!(got.contains(&"LX0210"), "{got:?}");
+    }
+
+    #[test]
+    fn with_timeout_and_race_types() {
+        // M8（§16.7）：`with_timeout(d, f) -> Future<Result<T, Timeout>>`，
+        // `race(a, b) -> Future<T>`；两者都能继续 await。
+        let src = r#"
+async fn slow(): i32 {
+    sleep(20.ms).await
+    1
+}
+async fn quick(): i32 {
+    2
+}
+async fn pick(): i32 {
+    let r = with_timeout(deadline_in(10.ms), slow()).await
+    let a = race(slow(), quick()).await
+    a
+}
+fn main() {
+    task_group {
+        let h = spawn pick().await
+        println(h.await)
+    }
+}
+"#;
+        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
+    }
+
+    #[test]
+    fn with_timeout_rejects_bad_args() {
+        // deadline 必须是 i64（LX0211），内层必须是 Future（LX0251）
+        let src = r#"
+async fn slow(): i32 {
+    sleep(1.ms).await
+    1
+}
+fn main() {
+    let a = with_timeout(deadline_in(1.ms), 3)
+    let b = with_timeout("now", slow())
+}
+"#;
+        let got = codes(src);
+        assert!(got.contains(&"LX0251"), "{got:?}");
+        assert!(got.contains(&"LX0211"), "{got:?}");
+    }
+
+    #[test]
+    fn race_rejects_mismatched_and_non_future() {
+        let src = r#"
+async fn a(): i32 {
+    1
+}
+async fn b(): str {
+    "x"
+}
+fn main() {
+    let f = race(a(), b())
+    let g = race(1, 2)
+}
+"#;
+        let got = codes(src);
+        assert!(got.contains(&"LX0211"), "{got:?}");
+        assert!(got.contains(&"LX0251"), "{got:?}");
+    }
+
+    #[test]
+    fn with_timeout_wrong_arity() {
+        let src = r#"
+async fn a(): i32 {
+    1
+}
+fn main() {
+    let f = with_timeout(deadline_in(1.ms))
+    let g = race(a())
+}
+"#;
+        let got = codes(src);
+        assert!(got.iter().filter(|c| **c == "LX0210").count() >= 2, "{got:?}");
+    }
 
     #[test]
     fn yield_now_await_in_task_body_is_fine() {

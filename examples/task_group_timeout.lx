@@ -1,0 +1,30 @@
+// §17.7 超时取消（看门狗）：等待窗口过后 cancel 组内任务。
+// 取消是协作式的——被取消任务的 `sleep` 立刻 Ready（不伪造结果），
+// 任务照常返回自己算出的值，只是不再把剩余时间睡满。
+
+async fn nap(ms: i64, n: i64): i64 {
+    sleep(ms)
+    n
+}
+
+fn watchdog(): i64 {
+    task_group {
+        let slow = spawn nap(1500, 1).await
+        let quick = spawn nap(300, 2).await
+        // 平台只给 200ms：窗口一到就取消慢任务
+        sleep(200)
+        slow.cancel()
+        let vs: i64 = slow.await
+        let vq: i64 = quick.await
+        println(vs)
+        vq
+    }
+}
+
+fn main() {
+    let t0 = deadline_in(0)
+    println(watchdog())
+    let dt = deadline_in(0) - t0
+    println(dt < 800)
+    println(0)
+}
