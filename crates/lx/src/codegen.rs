@@ -9847,6 +9847,74 @@ static void __N___clear(__N__ *m) {
                     _ => {}
                 }
             }
+            // 标准库（S1）：标量数值方法。接收者先绑到临时，副作用表达式只求值一次。
+            if matches!(&recv, CTy::I32 | CTy::U32 | CTy::I64 | CTy::F64) {
+                let arg = if by_ref { format!("*{b}") } else { b.clone() };
+                let ct = recv.c();
+                let is_float = matches!(&recv, CTy::F64);
+                match name.as_str() {
+                    "abs" => {
+                        let zero = if is_float { "0.0" } else { "0" };
+                        return (
+                            format!(
+                                "__extension__ ({{ {ct} _v = {arg}; (_v < {zero}) ? -_v : _v; }})"
+                            ),
+                            Some(recv),
+                        );
+                    }
+                    "min" | "max" => {
+                        if args.len() != 1 {
+                            self.err("LX0251", format!("`{name}` 需要 1 个参数"), span);
+                            return (arg, Some(recv));
+                        }
+                        let (o, ot) = self.expr_expect(&args[0], Some(recv.clone()));
+                        let o = coerce(&ot, &recv, o);
+                        let op = if name == "min" { "<" } else { ">" };
+                        return (
+                            format!(
+                                "__extension__ ({{ {ct} _a = {arg}; {ct} _b = {o}; \
+                                 (_a {op} _b) ? _a : _b; }})"
+                            ),
+                            Some(recv),
+                        );
+                    }
+                    "clamp" => {
+                        if args.len() != 2 {
+                            self.err("LX0251", "`clamp` 需要 2 个参数", span);
+                            return (arg, Some(recv));
+                        }
+                        let (lo, lt) = self.expr_expect(&args[0], Some(recv.clone()));
+                        let lo = coerce(&lt, &recv, lo);
+                        let (hi, ht) = self.expr_expect(&args[1], Some(recv.clone()));
+                        let hi = coerce(&ht, &recv, hi);
+                        return (
+                            format!(
+                                "__extension__ ({{ {ct} _v = {arg}; {ct} _lo = {lo}; {ct} _hi = {hi}; \
+                                 (_v < _lo) ? _lo : ((_v > _hi) ? _hi : _v); }})"
+                            ),
+                            Some(recv),
+                        );
+                    }
+                    "pow" if !is_float => {
+                        if args.len() != 1 {
+                            self.err("LX0251", "`pow` 需要 1 个指数参数", span);
+                            return (arg, Some(recv));
+                        }
+                        let (e, et) = self.expr_expect(&args[0], Some(CTy::U32));
+                        let e = coerce(&et, &CTy::U32, e);
+                        return (
+                            format!(
+                                "__extension__ ({{ int64_t _b = (int64_t)({arg}); \
+                                 int64_t _e = (int64_t)({e}); int64_t _r = 1; \
+                                 while (_e > 0) {{ if ((_e & 1) != 0) _r *= _b; _b *= _b; _e >>= 1; }} \
+                                 ({ct})_r; }})"
+                            ),
+                            Some(recv),
+                        );
+                    }
+                    _ => {}
+                }
+            }
             if let CTy::Array(elem, n) = &recv {
                 let arr = if by_ref { format!("(*{b})") } else { b.clone() };
                 let count = match n {
@@ -14015,6 +14083,42 @@ b"""
             c.contains("lx_str_len(lx_str_trim_start("),
             "链式调用应嵌套生成：{c}"
         );
+    }
+
+    // ---- S1：标量数值方法 ----
+
+    #[test]
+    fn scalar_methods_emit_statement_expressions() {
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 let a: i32 = -7\n\
+                 println(a.abs())\n\
+                 println(a.min(3))\n\
+                 println(a.max(3))\n\
+                 println(a.clamp(-5, 5))\n\
+                 println(a.pow(2))\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        // 接收者先落临时，避免副作用表达式被求值两次
+        assert!(c.contains("int32_t _v ="), "{c}");
+        assert!(c.contains("int32_t _lo ="), "{c}");
+        assert!(c.contains("(_a < _b) ? _a : _b"), "{c}");
+        assert!(c.contains("(_a > _b) ? _a : _b"), "{c}");
+        // 整数幂按快速幂展开，不依赖 libm
+        assert!(c.contains("while (_e > 0)"), "{c}");
+        assert!(!c.contains("pow("), "不应调用 libm 的 pow：{c}");
+    }
+
+    #[test]
+    fn scalar_methods_bind_receiver_once() {
+        // f() 这类有副作用的接收者只能出现一次
+        let (c, d) = gen_c(
+            "fn pick(): i32 { -3 }\n\
+             fn main() { println(pick().abs()) }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert_eq!(c.matches("lx_pick()").count(), 1, "{c}");
     }
 
     // ---- B8：Map/Set 代码生成 ----

@@ -4218,6 +4218,111 @@ impl Checker {
                 _ => {}
             }
         }
+        // 标准库（S1）：标量数值方法。全部“同类型进出”，不做隐式提升：
+        // `x.abs()` / `x.min(y)` / `x.max(y)` / `x.clamp(lo, hi)`；整数另有 `pow(e: u32)`。
+        if let Ty::Int(it) = &deref {
+            let it = *it;
+            match name {
+                "abs" => {
+                    if !args.is_empty() {
+                        self.err("LX0210", "`abs` 不接受参数");
+                    }
+                    if !it.is_signed() {
+                        self.err(
+                            "LX0251",
+                            format!("`{}` 不可能为负，没有 `abs`；直接用它自己即可", it.name()),
+                        );
+                        return Ty::Error;
+                    }
+                    if let Some((local, path)) = self.place_path(base) {
+                        self.access(local, path, AccessKind::Read);
+                    }
+                    return deref.clone();
+                }
+                "min" | "max" => {
+                    if args.len() != 1 {
+                        self.err("LX0210", format!("`{name}` 需要 1 个参数"));
+                    }
+                    if let Some((local, path)) = self.place_path(base) {
+                        self.access(local, path, AccessKind::Read);
+                    }
+                    if let Some(a) = args.first() {
+                        let at = self.expr(a, Some(&deref));
+                        self.eq_or_report(&at, &deref, &format!("`{name}` 的另一侧类型不匹配"));
+                    }
+                    return deref.clone();
+                }
+                "clamp" => {
+                    if args.len() != 2 {
+                        self.err("LX0210", "`clamp` 需要 2 个参数");
+                    }
+                    if let Some((local, path)) = self.place_path(base) {
+                        self.access(local, path, AccessKind::Read);
+                    }
+                    for a in args {
+                        let at = self.expr(a, Some(&deref));
+                        self.eq_or_report(&at, &deref, "`clamp` 的边界类型不匹配");
+                    }
+                    return deref.clone();
+                }
+                "pow" => {
+                    if args.len() != 1 {
+                        self.err("LX0210", "`pow` 需要 1 个指数参数");
+                    }
+                    if let Some((local, path)) = self.place_path(base) {
+                        self.access(local, path, AccessKind::Read);
+                    }
+                    if let Some(a) = args.first() {
+                        let want = Ty::Int(IntTy::U32);
+                        let at = self.expr(a, Some(&want));
+                        self.eq_or_report(&at, &want, "`pow` 的指数必须是 `u32`");
+                    }
+                    return deref.clone();
+                }
+                _ => {}
+            }
+        }
+        // 浮点目前只给 abs/min/max/clamp；`pow` 要 libm，等运行库补 `-lm` 再说。
+        if let Ty::Float(_) = &deref {
+            match name {
+                "abs" => {
+                    if !args.is_empty() {
+                        self.err("LX0210", "`abs` 不接受参数");
+                    }
+                    if let Some((local, path)) = self.place_path(base) {
+                        self.access(local, path, AccessKind::Read);
+                    }
+                    return deref.clone();
+                }
+                "min" | "max" => {
+                    if args.len() != 1 {
+                        self.err("LX0210", format!("`{name}` 需要 1 个参数"));
+                    }
+                    if let Some((local, path)) = self.place_path(base) {
+                        self.access(local, path, AccessKind::Read);
+                    }
+                    if let Some(a) = args.first() {
+                        let at = self.expr(a, Some(&deref));
+                        self.eq_or_report(&at, &deref, &format!("`{name}` 的另一侧类型不匹配"));
+                    }
+                    return deref.clone();
+                }
+                "clamp" => {
+                    if args.len() != 2 {
+                        self.err("LX0210", "`clamp` 需要 2 个参数");
+                    }
+                    if let Some((local, path)) = self.place_path(base) {
+                        self.access(local, path, AccessKind::Read);
+                    }
+                    for a in args {
+                        let at = self.expr(a, Some(&deref));
+                        self.eq_or_report(&at, &deref, "`clamp` 的边界类型不匹配");
+                    }
+                    return deref.clone();
+                }
+                _ => {}
+            }
+        }
         if let Ty::Slice(elem) = &deref {
             let e = (**elem).clone();
             match name {
@@ -8756,6 +8861,47 @@ fn main() {
     fn str_unknown_method_still_errors() {
         // 不在白名单里的方法仍走未知方法错误
         assert!(codes("fn main(){ println(\"a\".nonsense()) }").contains(&"LX0220"));
+    }
+
+    // ---- S1：标量数值方法 ----
+
+    #[test]
+    fn scalar_numeric_methods_typecheck_clean() {
+        let src = "fn main() {\n\
+            let a: i32 = -7\n\
+            println(a.abs())\n\
+            println(a.min(3))\n\
+            println(a.max(3))\n\
+            println(a.clamp(-5, 5))\n\
+            println(a.pow(2))\n\
+            let f: f64 = -2.5\n\
+            println(f.abs())\n\
+            println(f.min(0.0))\n\
+            println(f.max(0.0))\n\
+            println(f.clamp(-1.0, 1.0))\n\
+        }";
+        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
+    }
+
+    #[test]
+    fn scalar_abs_on_unsigned_reports() {
+        assert!(codes("fn main(){ let u: u32 = 5; println(u.abs()) }").contains(&"LX0251"));
+        assert!(codes("fn main(){ let n: usize = 5; println(n.abs()) }").contains(&"LX0251"));
+    }
+
+    #[test]
+    fn scalar_method_arg_type_reports() {
+        // min/max/clamp 要求同类型，不做隐式提升
+        assert!(codes("fn main(){ let a: i32 = 1; println(a.min(2.0)) }").contains(&"LX0211"));
+        // pow 的指数必须是 u32
+        assert!(codes("fn main(){ println(2_i32.pow(\"x\")) }").contains(&"LX0211"));
+    }
+
+    #[test]
+    fn scalar_method_bad_arity_reports() {
+        assert!(codes("fn main(){ println(1_i32.abs(1)) }").contains(&"LX0210"));
+        assert!(codes("fn main(){ println(1_i32.clamp(0)) }").contains(&"LX0210"));
+        assert!(codes("fn main(){ println(1_i32.pow()) }").contains(&"LX0210"));
     }
 
     // ---- B8：Map/Set ----
