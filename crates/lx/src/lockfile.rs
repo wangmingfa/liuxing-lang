@@ -86,17 +86,19 @@ pub fn sync(
 /// 目录 → 目录的相对路径（`/p/app` → `/p/json` 得 `../json`）；
 /// 绝对 / 相对路径都按分量比较，`to` 是绝对而 `from` 不是就原样返回。
 fn rel_path(from: &str, to: &str) -> String {
-    if to.starts_with('/') && !from.starts_with('/') {
-        return to.to_string();
+    let from = crate::paths::normalize(from);
+    let to = crate::paths::normalize(to);
+    if crate::paths::is_abs(&to) && !crate::paths::is_abs(&from) {
+        return to;
     }
-    let a = comps(from);
-    let b = comps(to);
+    let a = comps(&from);
+    let b = comps(&to);
     let mut i = 0;
     while i < a.len() && i < b.len() && a[i] == b[i] {
         i += 1;
     }
     let mut parts: Vec<String> = vec!["..".to_string(); a.len() - i];
-    parts.extend(b[i..].iter().map(|s| s.to_string()));
+    parts.extend(b[i..].iter().cloned());
     if parts.is_empty() {
         ".".to_string()
     } else {
@@ -105,15 +107,16 @@ fn rel_path(from: &str, to: &str) -> String {
 }
 
 /// 路径分量（跳过空段与 `.`，`..` 回退一级）。
-fn comps(p: &str) -> Vec<&str> {
-    let mut v: Vec<&str> = Vec::new();
-    for seg in p.split('/') {
+fn comps(p: &str) -> Vec<String> {
+    let n = crate::paths::normalize(p);
+    let mut v: Vec<String> = Vec::new();
+    for seg in n.split('/') {
         match seg {
             "" | "." => {}
             ".." => {
                 v.pop();
             }
-            s => v.push(s),
+            s => v.push(s.to_string()),
         }
     }
     v

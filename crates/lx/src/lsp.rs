@@ -2529,7 +2529,9 @@ mod tests {
             definition_loc(srv.handle(&pos_at(&uri, 1, "textDocument/definition", line, ch)));
         assert_eq!(
             target,
-            path_to_uri(&pkg.join("src/root.lx").to_string_lossy())
+            path_to_uri(&crate::paths::normalize(
+                &pkg.join("src/root.lx").to_string_lossy()
+            ))
         );
         assert_eq!(ln, 0);
         let _ = std::fs::remove_dir_all(&root);

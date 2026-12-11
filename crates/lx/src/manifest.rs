@@ -1047,7 +1047,10 @@ mod tests {
         std::fs::write(format!("{app}/lx.toml"), "[deps]\nlibpkg = \"../libpkg\"\n").unwrap();
         std::fs::write(format!("{app}/main.lx"), "fn main() {}\n").unwrap();
         let g = load_graph(&format!("{app}/main.lx")).unwrap();
-        assert_eq!(g.pkgs[1].lib, format!("{dep}/root.lx"));
+        assert_eq!(
+            g.pkgs[1].lib,
+            crate::paths::normalize(&format!("{dep}/root.lx"))
+        );
         // 没写 [lib] path 的包仍然落到 lib.lx
         assert_eq!(g.pkgs[0].lib, "", "入口包没有库根（入口文件自己就是根）");
         let _ = std::fs::remove_dir_all(&root);
