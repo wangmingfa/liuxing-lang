@@ -559,7 +559,11 @@ fn exec_block(b: &Block, path: &str, idx: usize) -> RunResult {
         return RunResult::Failed;
     }
 
-    let (c_src, cg_diags) = codegen::generate(&program);
+    // §9.3：站点表按文档内偏移还原行号（unit_source 已用空行对齐到 md 行号）
+    let (c_src, cg_diags) = codegen::generate_located(
+        &program,
+        &|off| (path.to_string(), diagnostics::line_col(&src, off).0),
+    );
     if !cg_diags.is_empty() {
         return RunResult::Unsupported(render(path, &src, &cg_diags));
     }

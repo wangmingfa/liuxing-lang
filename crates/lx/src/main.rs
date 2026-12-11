@@ -395,7 +395,8 @@ fn build(args: &[String], run: bool) -> u8 {
         return 1;
     }
 
-    let (c_src, cg_diags) = codegen::generate(&program);
+    // §9.3：站点表需要把字节偏移还原成 文件:行
+    let (c_src, cg_diags) = codegen::generate_located(&program, &|off| sm.locate(off));
     if !cg_diags.is_empty() {
         for d in &cg_diags {
             eprintln!("{}", sm.render(d));
@@ -687,7 +688,7 @@ fn test_one_file(
         return 0;
     }
 
-    let (c_src, cg_diags) = codegen::generate_tests(&program, &names);
+    let (c_src, cg_diags) = codegen::generate_tests_located(&program, &names, &|off| sm.locate(off));
     if !cg_diags.is_empty() {
         for d in &cg_diags {
             eprintln!("{}", sm.render(d));
