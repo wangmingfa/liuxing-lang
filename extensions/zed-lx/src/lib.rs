@@ -4,40 +4,26 @@ struct LxExtension;
 
 /// 定位 `lx` 可执行文件（`lx lsp` 内置语言服务器）。
 ///
-/// 顺序：PATH 里的 `lx` → 仓库根 `lx.sh`（自动备好工具链并按需重建）。
+/// 顺序：PATH 里的 `lx` → 仓库根的 `lx.sh`（自动备好工具链并按需重建）。
 /// 两者都找不到时报错，而不是静默不启动。
+///
+/// 注意：扩展跑在 wasm 沙箱里，`std::fs` 看不到宿主机文件
+/// （`Path::is_file()` 恒为 false，曾因此误报“没有 lx.sh”），
+/// 所以仓库里有没有 `lx.sh` 必须用宿主的 `worktree.read_text_file` 去问。
 fn locate_lx(worktree: &Worktree) -> Option<(String, Vec<String>)> {
     if let Some(path) = worktree.which("lx") {
         return Some((path, vec!["lsp".to_string()]));
     }
 
-    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
-    if let Ok(dir) = std::env::current_dir() {
-        candidates.push(dir.join("lx.sh"));
-        candidates.push(dir.join("..").join("..").join("lx.sh"));
-    }
-    let root = worktree.root_path();
-    let mut current = std::path::Path::new(&root);
-    loop {
-        candidates.push(current.join("lx.sh"));
-        candidates.push(
-            current
-                .join("extensions")
-                .join("zed-lx")
-                .join("..")
-                .join("..")
-                .join("lx.sh"),
-        );
-        match current.parent() {
-            Some(parent) => current = parent,
-            None => break,
-        }
+    if worktree.read_text_file("lx.sh").is_ok() {
+        let script = std::path::Path::new(&worktree.root_path()).join("lx.sh");
+        return Some((
+            script.to_string_lossy().into_owned(),
+            vec!["lsp".to_string()],
+        ));
     }
 
-    candidates
-        .into_iter()
-        .find(|path| path.is_file())
-        .map(|path| (path.to_string_lossy().into_owned(), vec!["lsp".to_string()]))
+    None
 }
 
 impl zed::Extension for LxExtension {
@@ -52,7 +38,8 @@ impl zed::Extension for LxExtension {
     ) -> Result<zed::Command> {
         let (command, args) = locate_lx(worktree).ok_or_else(|| {
             format!(
-                "找不到 lx：PATH 里没有 `lx`，工作区根（{}）及其上级也没有 lx.sh",
+                "找不到 lx：PATH 里没有 `lx`，工作区根（{}）下也没有 lx.sh。\
+                 装上 lx（或把仓库的 lx.sh 软链成 PATH 里的 `lx`）再重开文件。",
                 worktree.root_path()
             )
         })?;

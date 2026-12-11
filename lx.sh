@@ -15,7 +15,12 @@
 #   LX_PROFILE=release  用 release 构建
 set -eu
 
-ROOT=$(cd -- "$(dirname -- "$0")" && pwd)
+# 解析脚本自身路径：允许被软链到 PATH 里（如 ~/.cargo/bin/lx 或 /Volumes/Data/Binaries/bin/lx）
+SELF=$(cd -- "$(dirname -- "$0")" && pwd)/$(basename -- "$0")
+while [ -L "$SELF" ]; do
+    SELF=$(cd -- "$(dirname -- "$SELF")" && pwd)/$(readlink -- "$SELF")
+done
+ROOT=$(cd -- "$(dirname -- "$SELF")" && pwd)
 BIN_NAME=lx
 
 # ---- 工具链 ---------------------------------------------------------------
