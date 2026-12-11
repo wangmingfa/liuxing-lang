@@ -349,7 +349,7 @@ env.sh                非交互 shell 的工具链路径
 - **无条件参与编译**：`impl str` 是全局扩展，任何程序里的 `"abc".len()` 都得看到它，不能按「本文件有没有引用」决定加不加载。
 - **用户优先**：core 先注册、用户后注册，同名方法由用户覆盖（`sema` 的 `overrides_core` 放行，`codegen` 只生成用户那份声明），所以 `impl str { fn chars }` 依旧能接管。
 - **`core` 是保留名**：用户写 `core.lx` 或 `mod core { … }` 报 `LX0295`；诊断路径显示成 `@core/str.lx`。
-- **改完必须重建编译器**：`include_str!` 是编译期嵌入，改 `core/*.lx` 后不 `cargo build -p lx` 会跑到旧副本。
+- **改完必须重建编译器**：`include_str!` 是编译期嵌入，改 `core/*.lx` 后不 `cargo build -p lx` 会跑到旧副本。外置盘（exFAT/NTFS/网络盘）上文件 mtime 精度低，cargo 可能认定没变而不重编 `module.rs`，改完 core 用 `touch crates/lx/src/module.rs && cargo build -p lx` 更稳妥。
 
 `core/str.lx` 当前覆盖 23 个方法，语义与内建逐项对齐：`chars` / `lines` / `split` / `split_whitespace` / `trim` / `trim_start` / `trim_end` / `starts_with` / `ends_with` / `contains` / `index_of` / `rindex_of` / `count` / `replace` / `repeat` / `strip_prefix` / `strip_suffix` / `is_ascii` / `len_chars` / `to_bytes` / `ascii_case_eq` / `to_upper` / `to_lower`；另有 5 个模块内私有辅助：`core_is_ws`、`core_fold_byte`、`core_matches_at`、`core_index_of`、`core_utf8_decode`（UTF-8 解码，坏字节落 U+FFFD）。
 
