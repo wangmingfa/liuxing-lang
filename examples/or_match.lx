@@ -1,4 +1,5 @@
-// `|` 组合模式：多个模式并进同一条 match 分支（各分支不能带绑定）
+// `|` 组合模式：多个模式并进同一条 match 分支。
+// 各备选绑同名变量时，整条分支共用一段分支体（C17.1）。
 
 enum Level { Trace, Debug, Info, Warn, Error }
 
@@ -20,7 +21,24 @@ fn loudness(l: Level): str {
     }
 }
 
-// 无变体字段的分支也能和带字段的并列（按值比较，不绑定）
+// 各备选绑定同名变量：Circle(r) | Square(r) 共用 `r * r`
+fn area(s: Shape): f64 {
+    match s {
+        Shape::Circle(r) | Shape::Square(r) => r * r,
+        Shape::Rect { w: w, h: h } => w * h,
+    }
+}
+
+// 守卫也按备选各判一次
+fn size(s: Shape): str {
+    match s {
+        Shape::Circle(r) | Shape::Square(r) if r > 2.0 => "big",
+        Shape::Circle(_) | Shape::Square(_) => "small",
+        Shape::Rect { .. } => "rect",
+    }
+}
+
+// 带字段的模式也能并列（按值比较，不绑定）
 fn is_degenerate(s: Shape): str {
     match s {
         Shape::Rect { w: 0.0, .. } | Shape::Rect { h: 0.0, .. } => "flat-rect",
@@ -50,6 +68,14 @@ fn band(n: i32): str {
 fn main() {
     println(loudness(Level::Warn))
     println(loudness(Level::Info))
+
+    println(area(Shape::Circle(3.0)))
+    println(area(Shape::Square(4.0)))
+    println(area(Shape::Rect { w: 2.0, h: 3.0 }))
+
+    println(size(Shape::Circle(3.0)))
+    println(size(Shape::Square(1.0)))
+    println(size(Shape::Rect { w: 9.0, h: 9.0 }))
 
     println(is_degenerate(Shape::Rect { w: 0.0, h: 5.0 }))
     println(is_degenerate(Shape::Circle(0.0)))

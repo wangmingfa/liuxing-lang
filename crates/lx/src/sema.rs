@@ -2447,10 +2447,11 @@ impl Checker {
                 }
                 Some(out)
             }
+            // 具名字段变体模式（`Shape::Rect { w, h }`）也记它最后一段；
+            // 普通结构体模式（`Point { x, y }`）的最后一段不会等于任何变体名，按没覆盖算
+            Pat::Struct { path, .. } => Some(vec![path.last().cloned().unwrap_or_default()]),
             // 字面量在枚举上不成立，元组/数组模式不适用；当作"没有覆盖任何变体"，避免误报
-            Pat::Literal(_) | Pat::Tuple(_) | Pat::Struct { .. } | Pat::Array { .. } => {
-                Some(Vec::new())
-            }
+            Pat::Literal(_) | Pat::Tuple(_) | Pat::Array { .. } => Some(Vec::new()),
         }
     }
 
@@ -6614,6 +6615,27 @@ mod tests {
                  match e {\n\
                      E::A | E::B => { 1 },\n\
                      E::C => { 2 },\n\
+                 }\n\
+             }",
+        );
+        assert!(c.is_empty(), "实际：{c:?}");
+    }
+
+    #[test]
+    fn struct_variant_pattern_counts_for_exhaustiveness() {
+        // 具名字段变体模式（`Rect { w, h }` / `Rect { .. }`）要算进覆盖，否则误报 LX0237
+        let c = codes(
+            "enum Shape { Circle(f64), Rect { w: f64, h: f64 } }\n\
+             fn f(s: Shape): f64 {\n\
+                 match s {\n\
+                     Shape::Circle(r) => { r },\n\
+                     Shape::Rect { w: w, h: h } => { w * h },\n\
+                 }\n\
+             }\n\
+             fn g(s: Shape): str {\n\
+                 match s {\n\
+                     Shape::Circle(_) => { \"c\" },\n\
+                     Shape::Rect { .. } => { \"r\" },\n\
                  }\n\
              }",
         );
