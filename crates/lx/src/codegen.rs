@@ -6111,6 +6111,18 @@ static void __N___clear(__N__ *m) {
     }
 
     fn gen_block(&mut self, b: &Block) -> String {
+        self.gen_block_impl(b, true)
+    }
+
+    /// 语句位置的块（if 分支、裸块语句）：块尾表达式求值后丢弃，
+    /// 不能当成函数返回值。曾经这里共用 gen_block，`if c { v.push(1) }`
+    /// 会生成 `return lx_vec_push(...)`：unit 函数里静默提前返回，非 unit 函数
+    /// 直接 C 编译失败。
+    fn gen_stmt_block(&mut self, b: &Block) -> String {
+        self.gen_block_impl(b, false)
+    }
+
+    fn gen_block_impl(&mut self, b: &Block, tail_is_return: bool) -> String {
         // C 侧块本身有 `{ }` 作用域，但 self.env / var_expr / var_cell 是跨语句的表，
         // 必须一起存回。否则块内的同名绑定会在块结束后继续污染外层：
         // 名字解析到已出作用域的槽位，或者按块内的类型去打印块外的变量。
@@ -6123,7 +6135,7 @@ static void __N___clear(__N__ *m) {
         self.gc_scope(&mut s);
         let n = b.stmts.len();
         for (i, st) in b.stmts.iter().enumerate() {
-            if i + 1 == n && self.ret != CTy::Unit {
+            if tail_is_return && i + 1 == n && self.ret != CTy::Unit {
                 if let StmtKind::Expr { expr, semi: false } = &st.kind {
                     if !matches!(expr.kind, ExprKind::Block(_)) {
                         self.gen_return(Some(expr), &mut s);
@@ -6340,7 +6352,7 @@ static void __N___clear(__N__ *m) {
                     ExprKind::Block(b) => {
                         let _ = writeln!(s, "{}{{", self.indent());
                         self.depth += 1;
-                        s.push_str(&self.gen_block(b));
+                        s.push_str(&self.gen_stmt_block(b));
                         self.depth -= 1;
                         let _ = writeln!(s, "{}}}", self.indent());
                     }
@@ -6772,7 +6784,7 @@ static void __N___clear(__N__ *m) {
         }
         let _ = writeln!(s, "if {} {{", c);
         self.depth += 1;
-        s.push_str(&self.gen_block(then_block));
+        s.push_str(&self.gen_stmt_block(then_block));
         self.depth -= 1;
         match else_ {
             None => {
@@ -6796,7 +6808,7 @@ static void __N___clear(__N__ *m) {
             }) => {
                 let _ = writeln!(s, "{}}} else {{", self.indent());
                 self.depth += 1;
-                s.push_str(&self.gen_block(b));
+                s.push_str(&self.gen_stmt_block(b));
                 self.depth -= 1;
                 let _ = writeln!(s, "{}}}", self.indent());
             }
@@ -11709,6 +11721,13 @@ fn c_char(c: char) -> String {
         '\\' => "\\\\".to_string(),
         '\n' => "\\n".to_string(),
         '\t' => "\\t".to_string(),
+        // `\r`/`\0` 以及不可打印字节必须转义：直接写进 C 源码会把字面量截断
+        // （`'\r'` 会在 `'` 之间插入真回车，整行 C 语法就崩了）。
+        '\r' => "\\r".to_string(),
+        '\0' => "\\0".to_string(),
+        other if (other as u32) < 0x20 || (other as u32) > 0x7E => {
+            format!("\\x{:02X}", other as u32)
+        }
         other => other.to_string(),
     }
 }
@@ -14465,6 +14484,34 @@ b"""
         );
         assert!(d.is_empty(), "实际：{d:?}");
         assert_eq!(c.matches("lx_pick()").count(), 1, "{c}");
+    }
+
+    #[test]
+    fn char_literal_escapes_control_bytes() {
+        // `'\r'` 若原样写进 C，`'` 之间插入真回车会把字面量截断，整行语法崩掉
+        let (c, d) = gen_c("fn main() { let a = '\\r'; println(a as u32) }");
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains(r"'\r'"), "{c}");
+        assert!(!c.contains("'\r'"), "字符字面量里不应出现真回车：{c}");
+    }
+
+    #[test]
+    fn if_branch_tail_expr_is_not_returned() {
+        // 语句位置的 if 分支，块尾表达式求值后丢弃；曾经生成 `return <void 调用>`
+        let (c, d) = gen_c(
+            "fn h(): i64 {\n\
+                 let mut out: Vec<i64> = Vec::new()\n\
+                 if out.len() == 0 { out.push(5) } else { out.push(6) }\n\
+                 return out[0]\n\
+             }\n\
+             fn main() { println(h()) }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            !c.contains("return lx_vec_i64_push"),
+            "语句位置的 if 分支不应把块尾表达式当返回值：{c}"
+        );
+        assert!(c.contains("lx_vec_i64_push"), "{c}");
     }
 
     // ---- S2：字符串解析与切分 ----
