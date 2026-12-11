@@ -348,6 +348,9 @@ pub struct Checker {
     use_bindings: HashMap<String, Vec<String>>,
     /// 标了 `pub` 的项的全路径键（跨模块可见；没标只在本模块及子模块可见）
     pub_keys: std::collections::HashSet<String>,
+    /// 依赖别名（`lx.toml [deps]`）。这些名字是**别的包**的根，
+    /// `@` 与裸名字向上查找都到包边界为止。
+    pkg_deps: Vec<String>,
     fns: HashMap<String, FnInfo>,
     methods: HashMap<(String, String), MethodInfo>,
     structs: HashMap<String, StructInfo>,
@@ -401,6 +404,7 @@ pub fn check(prog: &Program) -> Vec<Diag> {
         mod_path: Vec::new(),
         use_bindings: HashMap::new(),
         pub_keys: std::collections::HashSet::new(),
+        pkg_deps: prog.pkg_deps.clone(),
         fns: HashMap::new(),
         methods: HashMap::new(),
         structs: HashMap::new(),
@@ -498,12 +502,26 @@ impl Checker {
     ///
     /// `@a::b` 从包根算；`self::`/`super::` 相对当前模块；不带头的路径先按
     /// 当前模块、逐级祖先、最后包根去找（依赖别名的前缀留到 C13.4）。
+    /// 当前包的根在模块路径里的长度：入口包是 0，依赖包是 1（别名那一段）。
+    fn pkg_root_len(&self) -> usize {
+        match self.mod_path.first() {
+            Some(first) if self.pkg_deps.contains(first) => 1,
+            _ => 0,
+        }
+    }
+
     fn path_keys(&self, segs: &[String]) -> Vec<String> {
         let Some(head) = segs.first() else {
             return Vec::new();
         };
+        let floor = self.pkg_root_len();
         match head.as_str() {
-            "@" => vec![segs[1..].join("::")],
+            "@" => {
+                // `@` 永远指**当前包**的根：入口包是空前缀，依赖包里是别名的下一层
+                let mut v = self.mod_path[..floor].to_vec();
+                v.extend_from_slice(&segs[1..]);
+                vec![v.join("::")]
+            }
             "self" => {
                 let mut v = self.mod_path.clone();
                 v.extend_from_slice(&segs[1..]);
@@ -513,14 +531,16 @@ impl Checker {
                 let n = segs.iter().take_while(|s| s.as_str() == "super").count();
                 let mut base = self.mod_path.clone();
                 for _ in 0..n {
-                    base.pop();
+                    if base.len() > floor {
+                        base.pop();
+                    }
                 }
                 base.extend_from_slice(&segs[n..]);
                 vec![base.join("::")]
             }
             _ => {
                 let mut out = Vec::new();
-                for i in (0..=self.mod_path.len()).rev() {
+                for i in (floor..=self.mod_path.len()).rev() {
                     let mut v = self.mod_path[..i].to_vec();
                     v.extend_from_slice(segs);
                     out.push(v.join("::"));
@@ -533,7 +553,7 @@ impl Checker {
     /// 裸名字的候选键：模块链 + `use` 绑定
     fn name_keys(&self, name: &str) -> Vec<String> {
         let mut out = Vec::new();
-        for i in (0..=self.mod_path.len()).rev() {
+        for i in (self.pkg_root_len()..=self.mod_path.len()).rev() {
             let mut v = self.mod_path[..i].to_vec();
             v.push(name.to_string());
             out.push(v.join("::"));
@@ -697,6 +717,7 @@ impl Checker {
                 Item::Mod(m) => {
                     let dummy = Program {
                         items: m.items.clone().unwrap_or_default(),
+                        pkg_deps: Vec::new(),
                     };
                     self.mod_path.push(m.name.clone());
                     self.declare(&dummy);
@@ -918,6 +939,7 @@ impl Checker {
                 Item::Mod(m) => {
                     let dummy = Program {
                         items: m.items.clone().unwrap_or_default(),
+                        pkg_deps: Vec::new(),
                     };
                     self.mod_path.push(m.name.clone());
                     self.signatures(&dummy);
@@ -998,6 +1020,7 @@ impl Checker {
                 Item::Mod(m) => {
                     let dummy = Program {
                         items: m.items.clone().unwrap_or_default(),
+                        pkg_deps: Vec::new(),
                     };
                     self.mod_path.push(m.name.clone());
                     self.bodies(&dummy);
@@ -6190,6 +6213,16 @@ mod tests {
         diags_of(src).into_iter().map(|d| d.code).collect()
     }
 
+    /// 带依赖别名的检查：模拟 `lx.toml [deps]` 展开后的程序
+    fn codes_with_deps(src: &str, deps: &[&str]) -> Vec<&'static str> {
+        let mut diags = Vec::new();
+        let toks = lex(src, &mut diags);
+        let mut prog = parse_program(&toks, &mut diags);
+        assert!(diags.is_empty(), "语法错误：{diags:?}");
+        prog.pkg_deps = deps.iter().map(|d| d.to_string()).collect();
+        check(&prog).into_iter().map(|d| d.code).collect()
+    }
+
     #[test]
     fn test_attr_rejects_params_return_and_main() {
         let c = codes("#[test]\nfn t(x: i32) {\n    assert(x > 0)\n}");
@@ -6218,6 +6251,36 @@ mod tests {
             "mod m {\n  pub fn f(): i32 { 1 }\n}\nfn main() {\n  let a = @m::f()\n  let b = self::m::f()\n  println(a + b)\n}",
         );
         assert!(c.is_empty(), "{c:?}");
+    }
+
+    #[test]
+    fn dep_package_at_sign_points_to_its_own_root() {
+        // 依赖展开后长这样：根模块内容在 `mod json { … }` 里，`json::util` 是它的子模块。
+        // 依赖内部的 `@util::twice` 必须落到 `json::util::twice`，而不是入口包的 `util`。
+        let src = "mod json {\n  pub fn parse(): i32 { @util::twice() }\n  mod util {\n    pub fn twice(): i32 { 2 }\n  }\n}\nuse json::parse;\nfn main() { println(parse()) }";
+        assert!(codes_with_deps(src, &["json"]).is_empty(), "{:?}", codes_with_deps(src, &["json"]));
+    }
+
+    #[test]
+    fn dep_inner_at_does_not_escape_into_entry_package() {
+        // 入口包根有 `util`，但依赖里的 `@util` 只看它自己的根
+        let src = "mod util {\n  pub fn twice(): i32 { 2 }\n}\nmod json {\n  pub fn parse(): i32 { @util::twice() }\n}\nuse json::parse;\nfn main() { println(parse()) }";
+        let c = codes_with_deps(src, &["json"]);
+        assert!(c.contains(&"LX0206"), "{c:?}");
+    }
+
+    #[test]
+    fn dep_bare_name_does_not_reach_entry_package() {
+        let src = "fn helper(): i32 { 1 }\nmod json {\n  pub fn bad(): i32 { helper() }\n}\nuse json::bad;\nfn main() { println(bad()) }";
+        let c = codes_with_deps(src, &["json"]);
+        assert!(c.contains(&"LX0206"), "{c:?}");
+    }
+
+    #[test]
+    fn dep_public_items_are_visible_entry_private_not() {
+        // 依赖的 pub 项可以给入口包用；依赖反过来看不到入口包的私有项（上面那条）
+        let src = "mod json {\n  pub fn parse(): i32 { 1 }\n}\nfn main() { println(json::parse()) }";
+        assert!(codes_with_deps(src, &["json"]).is_empty());
     }
 
     #[test]

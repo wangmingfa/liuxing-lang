@@ -140,15 +140,32 @@ struct LoadedFile {
 }
 
 /// 从入口文件出发，按 `@` / `self::` / `super::` 引用按需加载模块文件，
-/// 返回合并源码与来源映射。
+/// 返回合并源码与来源映射。没有依赖（不读 `lx.toml`）时的简写。
 pub fn expand_file(
     src: &str,
     path: &str,
     res: &dyn Resolver,
 ) -> Result<(String, SourceMap), ModuleError> {
+    expand_file_with(src, path, res, &BTreeMap::new())
+}
+
+/// 带依赖的展开：`deps` 是 `lx.toml [deps]` 里的「别名 → 依赖目录」。
+///
+/// 依赖的根模块文件是 `<目录>/lib.lx`，其余 `<目录>/a/b.lx` 就是 `<别名>::a::b`；
+/// 依赖内部照常用 `@`（指它自己的包根）与 `self::`/`super::`。
+pub fn expand_file_with(
+    src: &str,
+    path: &str,
+    res: &dyn Resolver,
+    deps: &BTreeMap<String, String>,
+) -> Result<(String, SourceMap), ModuleError> {
     let dir = parent_dir(path);
     let mut loaded: BTreeMap<String, LoadedFile> = BTreeMap::new();
-    load_module(&dir, &[], path, src, res, &mut loaded, 0)?;
+    let pkg = Pkg {
+        prefix: Vec::new(),
+        root: dir,
+    };
+    load_module(&pkg, &[], path, src, res, deps, &mut loaded, 0)?;
 
     let mut out = String::new();
     let mut chunks: Vec<Chunk> = Vec::new();
@@ -176,16 +193,32 @@ fn module_file(root: &str, segs: &[String]) -> String {
     format!("{}/{}.lx", root, segs.join("/"))
 }
 
+/// 一个包在模块树里的位置：`prefix` 是它在合并源码里的键前缀（入口包为空、
+/// 依赖包为 `[别名]`），`root` 是它的文件系统根目录。
+struct Pkg {
+    prefix: Vec<String>,
+    root: String,
+}
+
+impl Pkg {
+    fn key(&self, rel: &[String]) -> String {
+        let mut v = self.prefix.clone();
+        v.extend_from_slice(rel);
+        v.join("::")
+    }
+}
+
 fn load_module(
-    root: &str,
-    segs: &[String],
+    pkg: &Pkg,
+    rel: &[String],
     path: &str,
     src: &str,
     res: &dyn Resolver,
+    deps: &BTreeMap<String, String>,
     loaded: &mut BTreeMap<String, LoadedFile>,
     depth: usize,
 ) -> Result<(), ModuleError> {
-    let key = segs.join("::");
+    let key = pkg.key(rel);
     if loaded.contains_key(&key) {
         return Ok(());
     }
@@ -205,63 +238,168 @@ fn load_module(
             src: Rc::from(src),
         },
     );
-    for target in scan_refs(src, segs) {
+    // 包内引用（`@` / `self::` / `super::`）：目标是本包内的模块路径
+    for target in scan_refs(src, rel) {
         if target.is_empty() {
             continue;
         }
-        if loaded.contains_key(&target.join("::")) {
-            continue;
-        }
-        let cand = module_file(root, &target);
-        let Some(text) = res.read(&cand) else {
-            // 引用里多出来的一段可能是项名而不是模块，文件不存在就跳过。
-            continue;
-        };
-        // 同一层里既写了 `mod a { … }` 又有 `a.lx`：两份定义会拼成嵌套 `a::a`，
-        // 名字对不上（还会带出一堆莫名其妙的报错），直接挡住。
-        let rel = if target.starts_with(segs) {
-            &target[segs.len()..]
-        } else {
-            &target[..]
-        };
-        if let Some(first) = rel.first() {
-            if inline_mod_names(src).contains(first.as_str()) {
-                return Err(ModuleError::new(
-                    "LX0276",
-                    format!(
-                        "模块 `{first}` 在当前文件里有内联定义，同时又存在同名文件 `{cand}`；请删掉其中一个"
-                    ),
-                    path,
-                    src,
-                    Span::new(0, 0),
-                ));
-            }
-        }
-        // `@a::b::c` 只要 `a/b/c.lx` 存在就足够，中间的 `a`、`a::b` 不必有同名文件；
-        // 但模块树要靠它们串起来，所以先补齐祖先节点（有文件就真读，没有就占位）。
-        for i in 1..target.len() {
-            let segs_i: Vec<String> = target[..i].to_vec();
-            let key = segs_i.join("::");
-            if loaded.contains_key(&key) {
-                continue;
-            }
-            let cand = module_file(root, &segs_i);
-            match res.read(&cand) {
-                Some(text) => load_module(root, &segs_i, &cand, &text, res, loaded, depth + 1)?,
-                None => {
-                    loaded.insert(
-                        key,
-                        LoadedFile {
-                            path: String::new(),
-                            src: Rc::from(""),
-                        },
-                    );
+        if pkg.prefix.is_empty() {
+            if let Some(first) = target.first() {
+                if deps.contains_key(first) {
+                    return Err(ModuleError::new(
+                        "LX0279",
+                        format!(
+                            "模块 `{first}` 与 `lx.toml` 里的依赖别名同名；本地模块和依赖请换一个名字"
+                        ),
+                        path,
+                        src,
+                        Span::new(0, 0),
+                    ));
                 }
             }
         }
-        load_module(root, &target, &cand, &text, res, loaded, depth + 1)?;
+        load_target(pkg, &target, path, src, res, deps, loaded, depth)?;
+    }
+    // 依赖引用：裸首段就是 `[deps]` 里的别名（`json::parse`、`use json::parse;`）
+    if pkg.prefix.is_empty() {
+        for (alias, rest) in scan_dep_refs(src, deps) {
+            let Some(dep_root) = deps.get(&alias) else {
+                continue;
+            };
+            let dep = Pkg {
+                prefix: vec![alias.clone()],
+                root: dep_root.clone(),
+            };
+            // 依赖根模块（`lib.lx`）：即使没有这个文件也要占一个锚点节点，
+            // 否则 `emit` 找不到 `别名` 这一层。
+            if !loaded.contains_key(&alias) {
+                let lib = format!("{}/lib.lx", dep.root);
+                match res.read(&lib) {
+                    Some(text) => {
+                        load_module(&dep, &[], &lib, &text, res, deps, loaded, depth + 1)?
+                    }
+                    None => {
+                        loaded.insert(
+                            alias.clone(),
+                            LoadedFile {
+                                path: String::new(),
+                                src: Rc::from(""),
+                            },
+                        );
+                    }
+                }
+            }
+            load_target(&dep, &rest, path, src, res, deps, loaded, depth)?;
+        }
     }
     Ok(())
+}
+
+/// 加载 `pkg` 里的模块 `target`（含祖先占位），文件不存在就当它是个项名、跳过。
+fn load_target(
+    pkg: &Pkg,
+    target: &[String],
+    importer_path: &str,
+    importer_src: &str,
+    res: &dyn Resolver,
+    deps: &BTreeMap<String, String>,
+    loaded: &mut BTreeMap<String, LoadedFile>,
+    depth: usize,
+) -> Result<(), ModuleError> {
+    if target.is_empty() || loaded.contains_key(&pkg.key(target)) {
+        return Ok(());
+    }
+    let cand = module_file(&pkg.root, target);
+    let Some(text) = res.read(&cand) else {
+        // 引用里多出来的一段可能是项名而不是模块，文件不存在就跳过。
+        return Ok(());
+    };
+    // 同一层里既写了 `mod a { … }` 又有 `a.lx`：两份定义会拼成嵌套 `a::a`，
+    // 名字对不上（还会带出一堆莫名其妙的报错），直接挡住。
+    if let Some(first) = target.first() {
+        if inline_mod_names(importer_src).contains(first.as_str()) {
+            return Err(ModuleError::new(
+                "LX0276",
+                format!(
+                    "模块 `{first}` 在当前文件里有内联定义，同时又存在同名文件 `{cand}`；请删掉其中一个"
+                ),
+                importer_path,
+                importer_src,
+                Span::new(0, 0),
+            ));
+        }
+    }
+    // `@a::b::c` 只要 `a/b/c.lx` 存在就足够，中间的 `a`、`a::b` 不必有同名文件；
+    // 但模块树要靠它们串起来，所以先补齐祖先节点（有文件就真读，没有就占位）。
+    for i in 1..target.len() {
+        let anc = &target[..i];
+        let ak = pkg.key(anc);
+        if loaded.contains_key(&ak) {
+            continue;
+        }
+        let acand = module_file(&pkg.root, anc);
+        match res.read(&acand) {
+            Some(t) => load_module(pkg, anc, &acand, &t, res, deps, loaded, depth + 1)?,
+            None => {
+                loaded.insert(
+                    ak,
+                    LoadedFile {
+                        path: String::new(),
+                        src: Rc::from(""),
+                    },
+                );
+            }
+        }
+    }
+    load_module(pkg, target, &cand, &text, res, deps, loaded, depth + 1)
+}
+
+/// 扫描源码里「裸首段就是依赖别名」的路径（`json::parse`、`use json::a::b;`）。
+/// 返回 `(别名, 别名之后的模块路径)`。
+fn scan_dep_refs(src: &str, deps: &BTreeMap<String, String>) -> Vec<(String, Vec<String>)> {
+    if deps.is_empty() {
+        return Vec::new();
+    }
+    let mut diags = Vec::new();
+    let toks = lex(src, &mut diags);
+    if !diags.is_empty() {
+        return Vec::new();
+    }
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    let mut i = 0;
+    while i < toks.len() {
+        let Tok::Ident(name) = &toks[i].tok else {
+            i += 1;
+            continue;
+        };
+        if !deps.contains_key(name) {
+            i += 1;
+            continue;
+        }
+        // 只认路径的开头（前一个记号不是 `::`）
+        if i > 0 && matches!(toks[i - 1].tok, Tok::ColonColon) {
+            i += 1;
+            continue;
+        }
+        let mut segs = vec![name.clone()];
+        let mut j = i + 1;
+        while j + 1 < toks.len() && matches!(toks[j].tok, Tok::ColonColon) {
+            match &toks[j + 1].tok {
+                Tok::Ident(n) => {
+                    segs.push(n.clone());
+                    j += 2;
+                }
+                _ => break,
+            }
+        }
+        let alias = segs[0].clone();
+        let rest: Vec<String> = segs[1..].to_vec();
+        if !out.iter().any(|(a, r)| *a == alias && *r == rest) {
+            out.push((alias, rest));
+        }
+        i = j.max(i + 1);
+    }
+    out
 }
 
 /// 把加载好的模块树拼成 inline `mod` 文本，并记录每段内容的来源。
@@ -486,6 +624,45 @@ mod tests {
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
         )
+    }
+
+    #[test]
+    fn loads_dependency_package_under_alias_prefix() {
+        let res = map(&[
+            (
+                "/p/json/lib.lx",
+                "pub fn parse(): i32 { @util::twice() }\n",
+            ),
+            ("/p/json/util.lx", "pub fn twice(): i32 { 2 }\n"),
+        ]);
+        let mut deps = BTreeMap::new();
+        deps.insert("json".to_string(), "/p/json".to_string());
+        let (out, _sm) = expand_file_with(
+            "fn main() { println(json::parse()) }\n",
+            "/p/main.lx",
+            &res,
+            &deps,
+        )
+        .unwrap();
+        assert!(out.contains("mod json {"), "依赖应包成 mod json：{out}");
+        assert!(out.contains("// # /p/json/lib.lx"), "{out}");
+        assert!(out.contains("mod util {"), "{out}");
+        assert!(out.contains("// # /p/json/util.lx"), "{out}");
+    }
+
+    #[test]
+    fn dep_alias_must_not_collide_with_local_mod() {
+        let res = map(&[("/p/json/lib.lx", "pub fn parse(): i32 { 1 }\n")]);
+        let mut deps = BTreeMap::new();
+        deps.insert("json".to_string(), "/p/json".to_string());
+        let err = expand_file_with(
+            "mod json {\n  pub fn f(): i32 { 1 }\n}\nfn main() { println(@json::f()) }\n",
+            "/p/main.lx",
+            &res,
+            &deps,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "LX0279");
     }
 
     #[test]

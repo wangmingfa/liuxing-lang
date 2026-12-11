@@ -513,13 +513,16 @@ pub fn analyze(src: &str) -> Doc {
 /// 展开失败（找不到模块/循环引用）时，`ModuleError` 的 span 本就是相对当前
 /// 文件原文的，直接转成一条诊断报在当前文件即可。
 fn expanded_diags(src: &str, path: &str, resolver: &dyn Resolver) -> Vec<Diag> {
-    let (expanded, sm) = match expand_file(src, path, resolver) {
+    // 编辑器里也按 `lx.toml` 的依赖解析，否则依赖引用的文件加载不进来
+    let man = crate::manifest::load_for(path).unwrap_or_default();
+    let (expanded, sm) = match crate::module::expand_file_with(src, path, resolver, &man.deps) {
         Ok(v) => v,
         Err(e) => return vec![Diag::new(e.code, e.msg, e.span)],
     };
     let mut all = Vec::new();
     let toks = lex(&expanded, &mut all);
-    let prog = parse_program(&toks, &mut all);
+    let mut prog = parse_program(&toks, &mut all);
+    prog.pkg_deps = man.dep_aliases();
     all.extend(crate::sema::check(&prog));
     let mut mine = Vec::new();
     for d in all {

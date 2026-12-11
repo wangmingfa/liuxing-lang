@@ -10,6 +10,9 @@ pub type Path = Vec<String>;
 #[derive(Debug, Clone, Default)]
 pub struct Program {
     pub items: Vec<Item>,
+    /// 依赖别名（来自 `lx.toml [deps]`）。语义分析与改名器靠它判断
+    /// 「路径首段是别的包」：`@`/裸名向上查找到包边界为止。
+    pub pkg_deps: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -952,7 +955,10 @@ trait IntoProgram {
 
 impl IntoProgram for Vec<Item> {
     fn into_program(self) -> Program {
-        Program { items: self }
+        Program {
+            items: self,
+            pkg_deps: Vec::new(),
+        }
     }
 }
 
@@ -992,14 +998,23 @@ pub fn lower_struct_methods(prog: Program) -> Program {
                     name: m.name,
                     items: m
                         .items
-                        .map(|items| lower_struct_methods(Program { items }).items),
+                        .map(|items| {
+                            lower_struct_methods(Program {
+                                items,
+                                pkg_deps: Vec::new(),
+                            })
+                            .items
+                        }),
                 };
                 items.push(Item::Mod(inner));
             }
             other => items.push(other),
         }
     }
-    Program { items }
+    Program {
+        items,
+        pkg_deps: Vec::new(),
+    }
 }
 
 /// 生命周期方法的接收者归一化。

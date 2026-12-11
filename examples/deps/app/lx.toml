@@ -1,0 +1,5 @@
+[package]
+name = "deps-demo"
+
+[deps]
+json = "../json"
