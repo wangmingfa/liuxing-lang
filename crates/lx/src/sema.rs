@@ -6335,11 +6335,11 @@ impl Checker {
             },
             // 大小比较能力。v1 只有标量与 `str`：代码生成直接落 C 的 `<`，
             // `str` 走 `lx_str_cmp`；结构体等自定义类型暂不能排序。
+            // 只列代码生成真能比较的类型：数组/元组/引用落的是结构体或指针，
+            // `a < b` 会直接漏到 C 编译器，所以这里一律不给（引用取内层也不行，
+            // C 的指针比较比的是地址）。
             "Ord" => match t {
                 Ty::Int(_) | Ty::Float(_) | Ty::Char | Ty::Bool | Ty::Str => true,
-                Ty::Ref { inner, .. } => self.satisfies(inner, "Ord"),
-                Ty::Array(e, _) => self.satisfies(e, "Ord"),
-                Ty::Tuple(items) => items.iter().all(|i| self.satisfies(i, "Ord")),
                 Ty::Named { name, .. } => self
                     .trait_impls
                     .get(name)
