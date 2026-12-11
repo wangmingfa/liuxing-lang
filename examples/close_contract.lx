@@ -54,6 +54,16 @@ fn probe(): Result<(), str> {
     Result::Ok(())
 }
 
+// 路径 3：`defer` 里 close 失败 —— 错误写进当前作用域的清理报告
+// （§9.2 `CloseFailed`，记录 `kind` 与 `code`），不改变函数返回值：
+// 作用域退出时没有可返回的错误位置（§6.5）。这正是它与 `close()?` 的差别。
+fn upload_bad_fd(): i32 {
+    let mut c = Conn { fd: -1, closed: false }
+    defer c.close()
+    println("  body: attempted on bad fd")
+    0
+}
+
 fn main() {
     println("--defer, success--")
     match upload(true) {
@@ -72,6 +82,9 @@ fn main() {
         Result::Ok(_) => println("  probe ok"),
         Result::Err(e) => println(e),
     }
+
+    println("--defer, close fails--")
+    println(upload_bad_fd())
 
     println("--idempotent--")
     let mut d = Conn { fd: 3, closed: false }
