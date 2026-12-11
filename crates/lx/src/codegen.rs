@@ -209,6 +209,9 @@ pub struct Codegen {
     drop_bodies: HashMap<String, FnDecl>,
     /// 进入循环体时的 defer 栈深度；break/continue 只清理循环体内的作用域
     loop_defers: Vec<usize>,
+    /// 进入循环体时的析构栈深度。必须独立记录：函数体入口会先压一层只含形参的
+    /// cleanups 作用域，因此 `cleanups` 与 `defers` 的层号并不相等（§4.2、§8.4）
+    loop_cleanups: Vec<usize>,
     /// 循环栈：`Some((结果变量名, 类型))` 表示 `loop` 表达式，带值 `break` 写入该
     /// 结果变量；`None` 表示 while / for / 语句式 loop 等无值循环
     break_lvals: Vec<Option<(String, CTy)>>,
@@ -335,6 +338,7 @@ pub fn generate(prog: &Program) -> (String, Vec<Diag>) {
         cleanups: Vec::new(),
         drop_bodies: HashMap::new(),
         loop_defers: Vec::new(),
+        loop_cleanups: Vec::new(),
         break_lvals: Vec::new(),
         depth: 1,
     };
@@ -2031,6 +2035,7 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
         let saved_defers = std::mem::take(&mut self.defers);
         let saved_cleanups = std::mem::take(&mut self.cleanups);
         let saved_loops = std::mem::take(&mut self.loop_defers);
+        let saved_loop_cleanups = std::mem::take(&mut self.loop_cleanups);
         let saved_breaks = std::mem::take(&mut self.break_lvals);
         let saved_captured = std::mem::take(&mut self.captured_now);
         let saved_var_expr = std::mem::take(&mut self.var_expr);
@@ -2080,6 +2085,7 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
         self.defers = saved_defers;
         self.cleanups = saved_cleanups;
         self.loop_defers = saved_loops;
+        self.loop_cleanups = saved_loop_cleanups;
         self.break_lvals = saved_breaks;
         self.captured_now = saved_captured;
         self.var_expr = saved_var_expr;
@@ -2093,6 +2099,7 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
         let saved_defers = std::mem::take(&mut self.defers);
         let saved_cleanups = std::mem::take(&mut self.cleanups);
         let saved_loops = std::mem::take(&mut self.loop_defers);
+        let saved_loop_cleanups = std::mem::take(&mut self.loop_cleanups);
         let saved_breaks = std::mem::take(&mut self.break_lvals);
         let saved_captured = std::mem::take(&mut self.captured_now);
         let saved_var_expr = std::mem::take(&mut self.var_expr);
@@ -2151,6 +2158,7 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
         self.defers = saved_defers;
         self.cleanups = saved_cleanups;
         self.loop_defers = saved_loops;
+        self.loop_cleanups = saved_loop_cleanups;
         self.break_lvals = saved_breaks;
         self.captured_now = saved_captured;
         self.var_expr = saved_var_expr;
@@ -3793,10 +3801,13 @@ static void __N___clear(__N__ *m) {
     }
 
     /// 从第 `from` 层作用域开始，逆序把局部量的析构写进 `out`（§8.4 的 locals 段）。
-    fn append_cleanups(&mut self, from: usize, out: &mut String) {
+    ///
+    /// 只读：登记的清理计划不能被「某一条出口」消费掉。同一条 `drop_plan` 会出现在
+    /// 所有出口上（§8.4），而生成顺序上后出现的出口（例如函数尾部）仍然可达，
+    /// 若在此处取空就会把后续出口的释放漏掉（§4.2 早退规则失效）。
+    fn append_cleanups(&self, from: usize, out: &mut String) {
         let indent = self.indent();
-        for i in (from..self.cleanups.len()).rev() {
-            let scope = std::mem::take(&mut self.cleanups[i]);
+        for scope in self.cleanups.iter().skip(from).rev() {
             for ld in scope.iter().rev() {
                 self.emit_local_drop(out, ld, &indent);
             }
@@ -3926,11 +3937,13 @@ static void __N___clear(__N__ *m) {
     fn gen_loop_body(&mut self, b: &Block) -> String {
         let saved = std::mem::replace(&mut self.ret, CTy::Unit);
         self.loop_defers.push(self.defers.len());
+        self.loop_cleanups.push(self.cleanups.len());
         // 语句式 while/for/loop 不接带值 break
         self.break_lvals.push(None);
         let s = self.gen_block(b);
         self.break_lvals.pop();
         self.loop_defers.pop();
+        self.loop_cleanups.pop();
         self.ret = saved;
         s
     }
@@ -4149,8 +4162,34 @@ static void __N___clear(__N__ *m) {
                     let _ = writeln!(s, "{}{};", self.indent(), c);
                 }
                 _ => {
-                    let (e, _) = self.expr(expr);
-                    let _ = writeln!(s, "{}{};", self.indent(), e);
+                    let (e, t) = self.expr(expr);
+                    // §4.3：语句结束时释放临时拥有值。place 表达式（局部量、字段、下标）
+                    // 指向既有存储，不是临时值，不能被释放。
+                    let mut bare = expr;
+                    while let ExprKind::Group(inner) = &bare.kind {
+                        bare = inner;
+                    }
+                    let tmp_ty = t
+                        .filter(|t| self.needs_release(t))
+                        .filter(|_| !is_place_expr(bare));
+                    if let Some(t) = tmp_ty {
+                        self.block_id += 1;
+                        let tmp = format!("_tmp{}", self.block_id);
+                        let decl = match &t {
+                            CTy::Closure { .. } => format!("lx_closure {tmp}"),
+                            CTy::Array(elem, Some(n)) => format!("{} {tmp}[{n}]", elem.c()),
+                            _ => format!("{} {tmp}", t.c()),
+                        };
+                        let _ = writeln!(s, "{}{decl} = {e};", self.indent());
+                        let indent = self.indent();
+                        let mut dropped = String::new();
+                        self.emit_drop_of(&mut dropped, &tmp, &t, &[], "&_lx_rep");
+                        for line in dropped.lines() {
+                            let _ = writeln!(s, "{indent}{}", line.trim_start());
+                        }
+                    } else {
+                        let _ = writeln!(s, "{}{};", self.indent(), e);
+                    }
                 }
                 }
             }
@@ -4463,14 +4502,16 @@ static void __N___clear(__N__ *m) {
                     }
                 }
                 let base = self.loop_defers.last().copied().unwrap_or(0);
+                let cleanup_base = self.loop_cleanups.last().copied().unwrap_or(0);
                 self.append_defers(base, &mut s);
-                self.append_cleanups(base, &mut s);
+                self.append_cleanups(cleanup_base, &mut s);
                 let _ = writeln!(s, "{}break;", self.indent());
             }
             StmtKind::Continue => {
                 let base = self.loop_defers.last().copied().unwrap_or(0);
+                let cleanup_base = self.loop_cleanups.last().copied().unwrap_or(0);
                 self.append_defers(base, &mut s);
-                self.append_cleanups(base, &mut s);
+                self.append_cleanups(cleanup_base, &mut s);
                 let _ = writeln!(s, "{}continue;", self.indent());
             }
         }
@@ -4631,6 +4672,7 @@ static void __N___clear(__N__ *m) {
         let saved_defers = std::mem::take(&mut self.defers);
         let saved_cleanups = std::mem::take(&mut self.cleanups);
         let saved_loops = std::mem::take(&mut self.loop_defers);
+        let saved_loop_cleanups = std::mem::take(&mut self.loop_cleanups);
         let saved_breaks = std::mem::take(&mut self.break_lvals);
         let saved_captured = std::mem::replace(&mut self.captured_now, captured_closure);
         let saved_var_expr = self.var_expr.clone();
@@ -4648,10 +4690,11 @@ static void __N___clear(__N__ *m) {
                 self.var_cell.insert(n.clone(), ptr);
             }
         }
-        let mut prologue = String::new();
-        if !captures.is_empty() {
+        // 闭包体也是一个函数出口：形参、局部量同样按 §4.2 逆序释放，
+        // 因此先声明清理报告，否则释放调用会引用未声明的 `_lx_rep`
+        let mut prologue = String::from("    lx_cleanup_report _lx_rep = {{0}, 0, 0};\n");
+        if captures.is_empty() {
             // 只需 _env 参数存在即可
-        } else {
             let _ = writeln!(prologue, "    (void)_env;");
         }
         for (i, p) in params.iter().enumerate() {
@@ -4692,6 +4735,7 @@ static void __N___clear(__N__ *m) {
         self.defers = saved_defers;
         self.cleanups = saved_cleanups;
         self.loop_defers = saved_loops;
+        self.loop_cleanups = saved_loop_cleanups;
         self.break_lvals = saved_breaks;
         self.captured_now = saved_captured;
         self.var_expr = saved_var_expr;
@@ -5338,6 +5382,7 @@ static void __N___clear(__N__ *m) {
             // 无结果（无限 / 丢弃）：按无值 while(1) 生成
             let saved_ret = std::mem::replace(&mut self.ret, CTy::Unit);
             self.loop_defers.push(self.defers.len());
+            self.loop_cleanups.push(self.cleanups.len());
             self.break_lvals.push(None);
             let mut code = String::from("__extension__ ({\n    while (1) {\n");
             self.depth += 1;
@@ -5346,6 +5391,7 @@ static void __N___clear(__N__ *m) {
             code.push_str("    }\n    (void)0;\n})");
             self.break_lvals.pop();
             self.loop_defers.pop();
+            self.loop_cleanups.pop();
             self.ret = saved_ret;
             return (code, Some(CTy::Unit));
         };
@@ -5355,6 +5401,7 @@ static void __N___clear(__N__ *m) {
         let _ = writeln!(code, "    {} {};", want.c(), var);
         let saved_ret = std::mem::replace(&mut self.ret, CTy::Unit);
         self.loop_defers.push(self.defers.len());
+        self.loop_cleanups.push(self.cleanups.len());
         self.break_lvals
             .push(Some((var.clone(), want.clone())));
         self.depth += 1;
@@ -5364,6 +5411,7 @@ static void __N___clear(__N__ *m) {
         self.depth -= 1;
         self.break_lvals.pop();
         self.loop_defers.pop();
+        self.loop_cleanups.pop();
         self.ret = saved_ret;
         let _ = writeln!(code, "    {var};");
         code.push_str("})");
@@ -6556,9 +6604,11 @@ static void __N___clear(__N__ *m) {
                         .as_ref()
                         .and_then(|d| d.variants.iter().position(|v| v.name == "None"))
                         .unwrap_or(1);
-                    // `?` 提前返回同样是函数出口，必须先跑已登记的 defer
+                    // `?` 提前返回同样是函数出口，必须先跑已登记的 defer，再按 §4.2
+                    // 逆序释放已初始化的局部量（含形参），最后才把 Err 交回去
                     let mut dsp = String::new();
                     self.append_defers(0, &mut dsp);
+                    self.append_cleanups(0, &mut dsp);
                     let dsp = dsp.replace('\n', " ");
                     return (
                         format!(
@@ -6585,6 +6635,7 @@ static void __N___clear(__N__ *m) {
                         .unwrap_or(1);
                     let mut dsp = String::new();
                     self.append_defers(0, &mut dsp);
+                    self.append_cleanups(0, &mut dsp);
                     let dsp = dsp.replace('\n', " ");
                     return (
                         format!(
@@ -11037,6 +11088,80 @@ b"""
         let b_at = after(&c, "lx_drop_L(&v_b, &_lx_rep);");
         let a_at = after(&c, "lx_drop_L(&v_a, &_lx_rep);");
         assert!(defer_at < b_at && b_at < a_at, "顺序不对：{defer_at} {b_at} {a_at}");
+    }
+
+    #[test]
+    fn try_propagation_drops_initialized_locals_in_reverse() {
+        let (c, d) = gen_c(&format!(
+            "{DROP_SRC}fn g(): Result<i32, str> {{ Result::Err(\"x\") }}\n\
+             fn f(): Result<i32, str> {{\n\
+                 let a = L {{ n: 1 }}\n\
+                 let b = L {{ n: 2 }}\n\
+                 let v = g()?\n\
+                 Result::Ok(v)\n\
+             }}\n\
+             fn main() {{ println(1) }}"
+        ));
+        assert!(d.is_empty(), "实际：{d:?}");
+        // §4.2：`?` 同样是出口，必须先释放已初始化的局部量（b 先于 a），再交出 Err
+        let line = c
+            .lines()
+            .find(|l| l.contains("_try") && l.contains("return"))
+            .expect("应生成 `?` 的提前返回分支");
+        let b_at = line.find("lx_drop_L(&v_b").expect("`?` 分支缺少 v_b 的释放");
+        let a_at = line.find("lx_drop_L(&v_a").expect("`?` 分支缺少 v_a 的释放");
+        assert!(b_at < a_at, "`?` 分支应逆序释放：{line}");
+    }
+
+    #[test]
+    fn statement_temporary_is_dropped_at_statement_end() {
+        let (c, d) = gen_c(&format!(
+            "{DROP_SRC}fn mk(): L {{ L {{ n: 7 }} }}\n\
+             fn main() {{\n\
+                 mk()\n\
+                 println(1)\n\
+             }}"
+        ));
+        assert!(d.is_empty(), "实际：{d:?}");
+        // §4.3：语句产生的临时拥有值在该语句结束时释放，早于后续语句
+        let tmp_at = after(&c, "lx_drop_L(&_tmp");
+        let print_at = after(&c, "printf(\"%d\\n\", 1);");
+        assert!(tmp_at < print_at, "临时值应在语句结束处释放：{c}");
+    }
+
+    #[test]
+    fn break_only_drops_scopes_inside_the_loop_body() {
+        let (c, d) = gen_c(&format!(
+            "{DROP_SRC}fn main() {{\n\
+                 let a = L {{ n: 1 }}\n\
+                 let mut i = 0\n\
+                 while i < 2 {{\n\
+                     let b = L {{ n: 2 }}\n\
+                     break\n\
+                 }}\n\
+             }}"
+        ));
+        assert!(d.is_empty(), "实际：{d:?}");
+        // §4.2：break 只是循环体出口，外层局部量 a 仍归函数出口释放，只能出现一次
+        assert_eq!(
+            c.matches("lx_drop_L(&v_a, &_lx_rep);").count(),
+            1,
+            "外层局部量不应在 break 上被释放：{c}"
+        );
+        assert!(c.contains("lx_drop_L(&v_b, &_lx_rep);"), "{c}");
+    }
+
+    #[test]
+    fn place_expression_statement_is_not_dropped_as_temporary() {
+        let (c, d) = gen_c(&format!(
+            "{DROP_SRC}fn main() {{\n\
+                 let a = L {{ n: 1 }}\n\
+                 a.n\n\
+             }}"
+        ));
+        assert!(d.is_empty(), "实际：{d:?}");
+        // `a.n` 是 place（i32），语句本身不产生需要释放的临时值
+        assert!(!c.contains("_tmp"), "place 语句不应合成临时值：{c}");
     }
 
     #[test]
