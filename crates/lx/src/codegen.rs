@@ -140,6 +140,7 @@ struct MethodSig {
 }
 
 /// 一个待析构的局部量（规范 §4.2：形参与局部量共用同一条逆序链）。
+#[derive(Clone)]
 struct LocalDrop {
     /// 源码名，供 moved-out 标记定位
     name: String,
@@ -228,6 +229,11 @@ pub struct Codegen {
     /// `match` 分支绑定是否接管载荷所有权（§7.2）：为真时 `Pat::Binding` 会登记析构，
     /// 由分支作用域负责释放；`let` 解构仍保持「拷贝视图、不参与析构」
     bind_owns: bool,
+    /// §7.3：`drop()` 体顶层需释放的局部量已 hoist 到函数顶部。
+    /// 键是 C 侧槽位名，值是初始化标志的下标（`_lx_hN`）
+    drop_hoist: Option<HashMap<String, usize>>,
+    /// §7.3：`drop()` 体内 `return` 改为跳到统一出口（顶层清理在出口执行）
+    drop_ret_label: Option<String>,
     depth: usize,
     /// `Some(测试函数名列表)` 时生成测试驱动 `main`（`lx test`）；`None` 走普通入口
     tests: Option<Vec<String>>,
@@ -398,6 +404,8 @@ fn generate_impl(prog: &Program, tests: Option<Vec<String>>) -> (String, Vec<Dia
         loop_cleanups: Vec::new(),
         break_lvals: Vec::new(),
         bind_owns: false,
+        drop_hoist: None,
+        drop_ret_label: None,
         depth: 1,
         tests,
     };
@@ -2308,6 +2316,106 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
         s
     }
 
+    /// §7.3：`drop()` 体内 move 出的字段会成为普通局部量，规范要求
+    /// 「`drop()` 体发生 Panic 时，这些局部量在展开过程中照常释放」。
+    ///
+    /// 普通 `let` 的释放只在正常出口发射，而 Panic 走 longjmp 会直接跳过它。
+    /// 这里把函数体顶层需要释放的局部量 hoist 到函数顶部声明，用 setjmp 兜住
+    /// 整个函数体，让正常与展开两条路径汇合到同一段清理（§7.2、§7.3）。
+    fn gen_drop_body(&mut self, body: &Block) -> String {
+        // 第一遍按原样生成，只为拿到「函数体顶层需要释放哪些局部量」
+        let saved_env = self.env.clone();
+        let saved_var_expr = self.var_expr.clone();
+        let saved_var_cell = self.var_cell.clone();
+        let saved_block = self.block_id;
+        self.defers.push(Vec::new());
+        self.cleanups.push(Vec::new());
+        for st in &body.stmts {
+            let _ = self.gen_stmt(st);
+        }
+        let defers = self.defers.pop().unwrap_or_default();
+        let drops = self.cleanups.pop().unwrap_or_default();
+        drop(defers);
+        self.env = saved_env;
+        self.var_expr = saved_var_expr;
+        self.var_cell = saved_var_cell;
+        self.block_id = saved_block;
+
+        // 栈数组无法「先声明后整体赋值」，含数组时保持原样；其余按初始化顺序 hoist
+        if drops.is_empty() || drops.iter().any(|ld| matches!(ld.ty, CTy::Array(..))) {
+            return self.gen_block(body);
+        }
+        let hoisted: Vec<LocalDrop> = drops;
+
+        let mut out = String::new();
+        for (i, ld) in hoisted.iter().enumerate() {
+            let _ = writeln!(out, "    {};", self.drop_slot_decl(&ld.ty, &ld.slot));
+            let _ = writeln!(out, "    unsigned char _lx_h{i} = 0;");
+        }
+
+        // 第二遍：hoist 模式下生成函数体（`let` 落成「赋值 + 置标志」）。
+        // §7.3：每条语句各自一层保护边界——Panic 被捕获并延迟，随后跳到出口
+        // 统一释放：既不会漏掉局部量，也不让后续语句带伤继续执行。
+        let mut hoist: HashMap<String, usize> = HashMap::new();
+        for (i, ld) in hoisted.iter().enumerate() {
+            hoist.insert(ld.slot.clone(), i);
+        }
+        self.drop_hoist = Some(hoist);
+        self.drop_ret_label = Some("_lx_drop_cleanup".to_string());
+        self.defers.push(Vec::new());
+        self.cleanups.push(Vec::new());
+        self.gc_scope(&mut out);
+        for st in &body.stmts {
+            let code = self.gen_stmt(st);
+            out.push_str("    LX_GUARD(_lx_rep, 0, {\n");
+            for line in code.lines() {
+                let _ = writeln!(out, "        {line}");
+            }
+            out.push_str("    };);\n");
+            out.push_str("    if (lx_panicking) goto _lx_drop_cleanup;\n");
+        }
+        let body_defers = self.defers.pop().unwrap_or_default();
+        let _ = self.cleanups.pop();
+        self.drop_hoist = None;
+        self.drop_ret_label = None;
+
+        out.push_str("_lx_drop_cleanup: ;\n");
+        out.push_str("    lx_gc_scope_pop();\n");
+        // §6.5：顶层 defer 在正常与展开两条路径汇合后执行
+        for expr in body_defers.iter().rev() {
+            if expr.as_str() == GC_POP {
+                continue;
+            }
+            let _ = writeln!(out, "    LX_GUARD(_lx_rep, 0, {expr};);");
+        }
+        // §7.3：hoist 的局部量按逆序释放，每个都先看「是否已初始化」
+        for (i, ld) in hoisted.iter().enumerate().rev() {
+            if ld.whole {
+                continue;
+            }
+            let mut one = String::new();
+            self.emit_drop_of(&mut one, &ld.slot, &ld.ty, &ld.moved, "&_lx_rep");
+            if one.is_empty() {
+                continue;
+            }
+            let _ = writeln!(out, "    if (_lx_h{i}) {{");
+            for line in one.lines() {
+                let _ = writeln!(out, "    {}", Self::guard_call("_lx_rep", line));
+            }
+            let _ = writeln!(out, "    }}");
+        }
+        out.push_str("    LX_RETHROW_IF_PANICKING();\n");
+        out
+    }
+
+    /// hoist 局部量的声明（不带初始化）：`()` 用 1 字节占位，闭包是结构体
+    fn drop_slot_decl(&self, t: &CTy, slot: &str) -> String {
+        match t {
+            CTy::Closure { .. } => format!("lx_closure {slot}"),
+            _ => format!("{} {slot}", t.c_slot()),
+        }
+    }
+
     fn gen_method(&mut self, prefix: &str, self_ty: &str, m: &FnDecl) -> String {
         let sig = self.methods[&(prefix.to_string(), m.name.clone())].clone();
         let saved_fn_ret = self.fn_ret.clone();
@@ -2363,7 +2471,11 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
             self.register_drop_local(name, &format!("v_{name}"), &t);
             idx += 1;
         }
-        s.push_str(&self.gen_block(&m.body));
+        if m.name == "drop" {
+            s.push_str(&self.gen_drop_body(&m.body));
+        } else {
+            s.push_str(&self.gen_block(&m.body));
+        }
         if let Some(scope) = self.cleanups.pop() {
             self.emit_drops_rooted(&[scope.as_slice()], &mut s, "    ");
         }
@@ -4444,6 +4556,16 @@ static void __N___clear(__N__ *m) {
         if let Some(e) = e {
             self.mark_moves_in_expr(e);
         }
+        // §7.3：`drop()` 体内的 `return` 统一跳到出口——函数体顶层（已 hoist）
+        // 的清理必须在出口执行，这里只收尾嵌套作用域（跳过形参与函数体两层）
+        if let Some(label) = self.drop_ret_label.clone() {
+            self.append_defers(2, out);
+            self.append_cleanups(2, out);
+            // 语句级保护边界还压着栈，跳出去之前先还原（§7.3）
+            let _ = writeln!(out, "{}lx_unwind_top = lx_unwind_top->prev;", self.indent());
+            let _ = writeln!(out, "{}goto {label};", self.indent());
+            return;
+        }
         let has_defers = self
             .defers
             .iter()
@@ -4675,6 +4797,20 @@ static void __N___clear(__N__ *m) {
                     return s;
                 }
                 self.mark_moves_in_expr(init);
+                // §7.3：`drop()` 体顶层的局部量已 hoist 到函数顶部声明，
+                // 这里只做赋值并置「已初始化」标志，释放统一在出口执行
+                if self.depth == 1
+                    && let Some(i) = self
+                        .drop_hoist
+                        .as_ref()
+                        .and_then(|h| h.get(&slot))
+                        .copied()
+                {
+                    let _ = writeln!(s, "{}{} = {};", self.indent(), slot, e);
+                    let _ = writeln!(s, "{}_lx_h{i} = 1;", self.indent());
+                    self.gc_root(&mut s, &t, &slot);
+                    return s;
+                }
                 let slot_ref = self
                     .var_expr
                     .get(name)
@@ -12676,5 +12812,41 @@ b"""
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(c.contains("LX_GUARD(_lx_rep, 0, lx_note(););"), "{c}");
         assert!(!c.contains("lx_cleanup_push(&_lx_rep, 0, LX_CK_CLOSE"), "{c}");
+    }
+
+    #[test]
+    fn drop_body_local_survives_panic() {
+        // §7.3：drop 体内 move 出的局部量在 Panic 展开时仍要释放
+        let (c, d) = gen_c(
+            "struct D { n: i32 }\n\
+             impl D { fn drop() { println(1) } }\n\
+             struct S { d: D }\n\
+             impl S { fn drop() { let x = self.d panic(\"boom\") } }\n\
+             fn main() { }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        // 局部量 hoist 到函数顶部，配一个「已初始化」标志
+        assert!(c.contains("D v_x;"), "{c}");
+        assert!(c.contains("unsigned char _lx_h0 = 0;"), "{c}");
+        assert!(c.contains("_lx_h0 = 1;"), "{c}");
+        // 每条语句各自一层保护边界，Panic 后跳到统一出口
+        assert!(c.contains("if (lx_panicking) goto _lx_drop_cleanup;"), "{c}");
+        assert!(c.contains("_lx_drop_cleanup: ;"), "{c}");
+        // 出口按标志释放，再重抛
+        assert!(c.contains("if (_lx_h0) {"), "{c}");
+        assert!(c.contains("lx_drop_D(&v_x, &_lx_rep)"), "{c}");
+    }
+
+    #[test]
+    fn drop_body_without_release_keeps_plain_block() {
+        // 没有需要释放的局部量时不引入额外结构
+        let (c, d) = gen_c(
+            "struct S { n: i32 }\n\
+             impl S { fn drop() { println(1) } }\n\
+             fn main() { }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(!c.contains("_lx_h0"), "{c}");
+        assert!(!c.contains("goto _lx_drop_cleanup"), "{c}");
     }
 }

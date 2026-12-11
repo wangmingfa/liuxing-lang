@@ -5576,8 +5576,30 @@ fn rooted_at_self(e: &Expr) -> bool {
     }
 }
 
-fn walk_drop_block(b: &Block, out: &mut Vec<(&'static str, String, Span)>) {
-    for st in &b.stmts {
+/// §7.4：表达式里是否出现从 `self` 派生的借用（`&self.a`、`&mut self.a.b`）。
+/// 只认「直接出现在逃逸位置」的形状：借用本身、元组/数组元素、括号与 `as`。
+fn has_self_borrow(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Unary {
+            op: UnOp::Ref | UnOp::RefMut,
+            expr,
+        } => rooted_at_self(expr),
+        ExprKind::Group(inner) => has_self_borrow(inner),
+        ExprKind::Tuple(items) | ExprKind::Array(items) => items.iter().any(has_self_borrow),
+        ExprKind::Cast { expr, .. } => has_self_borrow(expr),
+        _ => false,
+    }
+}
+
+/// 会「把实参留下来」的容器/注册表方法：把借用交给它们等于延长寿命（§7.4）
+fn is_storing_method(name: &str) -> bool {
+    matches!(
+        name,
+        "insert" | "push" | "append" | "set" | "add" | "put" | "store" | "register"
+    )
+}
+
+fn walk_drop_block(b: &Block, out: &mut Vec<(&'static str, String, Span)>) {    for st in &b.stmts {
         walk_drop_stmt(st, out);
     }
 }
@@ -5600,16 +5622,40 @@ fn walk_drop_stmt(st: &Stmt, out: &mut Vec<(&'static str, String, Span)>) {
         }
         StmtKind::Defer(e) => walk_drop_expr(e, out),
         StmtKind::Assign { place, value, .. } => {
+            // §7.4：把从 self 派生的借用存进字段/元素，等于自引用
+            if matches!(
+                &place.kind,
+                ExprKind::Field { .. } | ExprKind::Index { .. }
+            ) && rooted_at_self(place)
+                && has_self_borrow(value)
+            {
+                out.push((
+                    "E0302",
+                    "`drop` 内不得把从 self 派生的借用存进自身（§7.4）：借用只在本次调用内有效"
+                        .into(),
+                    value.span,
+                ));
+            }
             walk_drop_expr(place, out);
             walk_drop_expr(value, out);
         }
         StmtKind::Return(Some(e)) => {
-            // §2.3 第 4 条：drop 不得返回业务值 / 向外传播错误
-            out.push((
-                "E0213",
-                "`drop` 不得返回业务值或向外传播错误（§2.3）：错误通道是 close()".into(),
-                st.span,
-            ));
+            if has_self_borrow(e) {
+                // §7.4：借用不得作为返回值逃逸（比「不得返回业务值」更具体）
+                out.push((
+                    "E0302",
+                    "`drop` 内从 self 派生的借用不得作为返回值逃逸（§7.4）：借用只在本次调用内有效"
+                        .into(),
+                    e.span,
+                ));
+            } else {
+                // §2.3 第 4 条：drop 不得返回业务值 / 向外传播错误
+                out.push((
+                    "E0213",
+                    "`drop` 不得返回业务值或向外传播错误（§2.3）：错误通道是 close()".into(),
+                    st.span,
+                ));
+            }
             walk_drop_expr(e, out);
         }
         StmtKind::Return(None) => {}
@@ -5657,6 +5703,19 @@ fn walk_drop_expr(e: &Expr, out: &mut Vec<(&'static str, String, Span)>) {
                     ));
                 }
                 _ => {}
+            }
+            // §7.4：把从 self 派生的借用交给容器/注册表，寿命会超出本次调用
+            if let ExprKind::Field { name, .. } = &callee.kind
+                && is_storing_method(name)
+                && args.iter().any(has_self_borrow)
+            {
+                out.push((
+                    "E0302",
+                    format!(
+                        "`drop` 内不得把从 self 派生的借用交给 `{name}`（§7.4）：借用会在本次调用结束后失效"
+                    ),
+                    e.span,
+                ));
             }
             walk_drop_expr(callee, out);
             for a in args {
@@ -7716,5 +7775,48 @@ fn main() {
         // 合规签名不报 LX0215
         let ok = codes(&format!("{CONN} fn main() {{ println(1) }}"));
         assert!(!ok.contains(&"LX0215"), "{ok:?}");
+    }
+
+    #[test]
+    fn drop_body_rejects_borrow_escape() {
+        // §7.4：从 self 派生的借用不得作为返回值逃逸
+        let ret = codes(
+            "struct L { n: i32 }\n\
+             struct S { l: L }\n\
+             impl S { fn drop() { return &self.l } }\n\
+             fn main() { }",
+        );
+        assert!(ret.contains(&"E0302"), "{ret:?}");
+
+        // 存进自身字段：等于自引用
+        let into_field = codes(
+            "struct L { n: i32 }\n\
+             struct S { l: L, cached: &L }\n\
+             impl S { fn drop() { self.cached = &self.l } }\n\
+             fn main() { }",
+        );
+        assert!(into_field.contains(&"E0302"), "{into_field:?}");
+
+        // 交给容器：寿命会超出本次调用
+        let into_vec = codes(
+            "struct L { n: i32 }\n\
+             struct S { l: L, refs: Vec<&L> }\n\
+             impl S { fn drop() { self.refs.push(&self.l) } }\n\
+             fn main() { }",
+        );
+        assert!(into_vec.contains(&"E0302"), "{into_vec:?}");
+    }
+
+    #[test]
+    fn drop_body_allows_stack_local_borrow() {
+        // §7.4 允许：本调用栈内传递、构造临时值
+        let c = codes(
+            "struct L { n: i32 }\n\
+             struct S { l: L }\n\
+             fn use_ref(l: &L) { println(l.n) }\n\
+             impl S { fn drop() { let r = &self.l use_ref(r) println(r.n) } }\n\
+             fn main() { }",
+        );
+        assert!(!c.contains(&"E0302"), "{c:?}");
     }
 }

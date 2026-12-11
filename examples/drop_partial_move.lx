@@ -1,0 +1,41 @@
+// §7 借用与 move 规则（§7.1-7.4）
+//
+// 7.1 `drop()` 体内允许把字段 move 成局部量，仅限静态字段路径
+//     （`self.items[0]` 这种动态索引会报 E0304）
+// 7.2 已移出的字段跳过 glue 的自动释放
+// 7.3 move 出的值按普通局部量释放，早于 glue 的字段释放
+// 7.4 从 self 派生的借用不得逃逸（E0302）；本调用栈内传递不受限
+//
+// 预期输出：body / tracing logger / log / db / server closing /
+//           database released / logger released
+
+struct Database { name: str }
+impl Database { fn drop() { println("  database released") } }
+
+struct Logger { name: str }
+impl Logger { fn drop() { println("  logger released") } }
+
+struct Server { logger: Logger, database: Database }
+
+// 7.4 允许：借用只在本调用栈内使用，不外存
+fn trace(l: &Logger) {
+    println("  tracing logger")
+    println(l.name)
+}
+
+impl Server {
+    fn drop() {
+        // 7.1：直接字段 move 成局部量
+        let db = self.database
+        trace(&self.logger)
+        println(db.name)
+        println("  server closing")
+        // 7.3：db 在这里（drop 体退出时）释放；
+        // 7.2：glue 随后只释放 logger，不会重复释放 database
+    }
+}
+
+fn main() {
+    let s = Server { logger: Logger { name: "log" }, database: Database { name: "db" } }
+    println("body")
+}
