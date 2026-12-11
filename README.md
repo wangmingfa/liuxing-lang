@@ -228,6 +228,7 @@ examples/
   drop_exits.lx       出口释放：`?` 提前返回释放已初始化局部量、语句级临时值在语句末释放（§4.2、§4.3）（可 `lx run`）
   enum_drop.lx        枚举载荷析构：按 tag 分派活跃变体、载荷逆声明序递归（§3.5）（可 `lx run`）
   match_move.lx       `match` 的 move 追踪：分支绑定接管载荷、被匹配值按掩码让位（§7.2）（可 `lx run`）
+  close_contract.lx   `close()` 契约：幂等收尾、defer 注册、未关闭告警 W0101（§6）（可 `lx run`）
   drop_gc.lx          析构期间的 GC 根：析构体内分配触发回收，被析构对象自己的缓冲仍存活（可 `lx run`）
   tests.lx            `#[test]` 测试函数：assert 通过/失败、Vec 与字符串断言（`lx test` 运行）
   gc_closures.lx        GC：闭包环境/捕获单元的分配与回收压力（可 `lx run`）

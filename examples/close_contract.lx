@@ -1,0 +1,101 @@
+// §6 close() 契约与 W0101
+//
+// `close()` 负责协议级收尾（flush、优雅关闭、远端释放），可失败、可重试；
+// `drop()` 只做底层释放兜底。忘记 `close()` 不会泄漏 OS 资源，但会缺收尾，
+// 编译器对 `MustClose` 类型给告警 W0101。
+//
+// 本示例跑通三条合规路径，并演示幂等与状态查询。
+
+struct Conn {
+    fd: i32,
+    closed: bool,
+}
+
+impl Conn {
+    // §6.1：同步、`&mut self`、返回 `Result<(), E>`；§6.3：必须幂等
+    fn close(&mut self): Result<(), str> {
+        if self.closed {
+            return Result::Ok(())
+        }
+        if self.fd < 0 {
+            return Result::Err("bad fd")
+        }
+        self.closed = true
+        println("  close: flushed")
+        Result::Ok(())
+    }
+
+    fn is_closed(&self): bool {
+        self.closed
+    }
+
+    // 底层释放兜底：不改变关闭状态，只保证句柄不泄漏（§6.2）
+    fn drop() {
+        println("  drop: released")
+    }
+}
+
+// 路径 1：`defer` —— 正常返回与早退都收尾（§6.5 标准形式）
+fn upload(ok: bool): Result<i32, str> {
+    let mut c = Conn { fd: 1, closed: false }
+    defer c.close()
+    if !ok {
+        return Result::Err("upload failed")
+    }
+    println("  body: uploaded")
+    Result::Ok(0)
+}
+
+// 路径 2：显式 `close()?` —— 失败直接上抛（`Result<(), E>` 的 `?` 产出 `()`）
+fn probe(): Result<(), str> {
+    let mut c = Conn { fd: 2, closed: false }
+    c.close()?
+    println("  closed: yes")
+    Result::Ok(())
+}
+
+fn main() {
+    println("--defer, success--")
+    match upload(true) {
+        Result::Ok(v) => println(v),
+        Result::Err(e) => println(e),
+    }
+
+    println("--defer, early exit--")
+    match upload(false) {
+        Result::Ok(v) => println(v),
+        Result::Err(e) => println(e),
+    }
+
+    println("--explicit close--")
+    match probe() {
+        Result::Ok(_) => println("  probe ok"),
+        Result::Err(e) => println(e),
+    }
+
+    println("--idempotent--")
+    let mut d = Conn { fd: 3, closed: false }
+    match d.close() {
+        Result::Ok(_) => println("  first ok"),
+        Result::Err(e) => println(e),
+    }
+    match d.close() {
+        Result::Ok(_) => println("  second ok"),
+        Result::Err(e) => println(e),
+    }
+    println(d.is_closed())
+
+    println("--handover--")
+    let e = Conn { fd: 4, closed: false }
+    handover(e)
+
+    // `d` 没有 defer，`drop()` 兜底在 main 出口统一执行（§6.2）
+    println("--exit--")
+}
+
+// 移交给其它持有者：所有权转移，接收方负责收尾
+fn handover(c: Conn) {
+    let mut x = c
+    defer x.close()
+    println("  handover: accepted")
+}
