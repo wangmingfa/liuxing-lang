@@ -2845,7 +2845,21 @@ void lx_rt_shutdown(void) {
 typedef struct lx_future {
     int (*fn)(void *env, void *ret, void *waker);
     void *env;
+    /* §16.7：future 级取消（v0 只由组合子内部与 sleep 使用，没有语言级
+       `cancel(future)` 入口）。置位后不再注册新计时器；再次 poll 立即
+       Ready，产出与「已到期 / 已产出」一致——幂等，可重复 poll。 */
+    int cancelled;
+    /* 取消钩子：解除本 future 持有的计时器注册，并向下递归到内层 future。
+       NULL = 无事可做（yield_now / 状态机 future 无计时器）。 */
+    void (*cancel)(void *env);
 } lx_future;
+
+/* 幂等：只置位一次，钩子只跑一次。 */
+static void lx_future_cancel(lx_future *f) {
+    if (!f || f->cancelled) return;
+    f->cancelled = 1;
+    if (f->cancel) f->cancel(f->env);
+}
 
 /* M7：waker 唤醒 = 把挂起的任务重新提交执行器注入队列（任何工作线程都可
    取走——挂起态搬移就是重新入队，搬移的是任务指针，状态机值在 GC 堆上
@@ -3362,6 +3376,15 @@ static void lx_timer_cancel(int64_t tok) {
     }
 }
 
+/* §17.20：已注册、尚未触发或取消的计时器数量（观测用：验证取消真的把
+   计时器摘掉了，而不是留一个陈旧唤醒）。持堆锁读取，多线程安全。 */
+static int64_t lx_timer_pending(void) __attribute__((unused));
+static int64_t lx_timer_pending(void) {
+    pthread_mutex_lock(&lx_tim_mtx);
+    int64_t n = lx_tim_len;
+    pthread_mutex_unlock(&lx_tim_mtx);
+    return n;
+}
 typedef struct lx_sleep_env {
     int64_t deadline;   /* \u5355\u8c03\u6beb\u79d2\u7edd\u5bf9\u65f6\u523b */
     int64_t tok;        /* \u6ce8\u518c\u4ee4\u724c（0 = \u672a\u6ce8\u518c） */
@@ -3373,6 +3396,7 @@ typedef struct lx_sleep_env {
 static int lx_sleep_poll(void *envv, void *ret, void *w) {
     lx_sleep_env *e = (lx_sleep_env *)envv;
     (void)ret;
+    if (e->st == 2) return 0; /* 幂等：已取消/已触发后再 poll 立即 Ready */
     if (e->st != 2 && lx_check_cancelled()) {
         /* §10.2：取消点在 .await——睡到一半被取消就不必等满时长，也不伪造
            结果：只把这一次 sleep 提前收尾，任务体自己决定下一步。 */
@@ -3395,6 +3419,14 @@ static int lx_sleep_poll(void *envv, void *ret, void *w) {
     return 0;
 }
 
+/* `sleep` 的取消钩子：解除计时器注册并直接置 Ready——取消点与 poll 里的
+   检查走同一条终态（不伪造结果，只是不再睡满剩余时长）。 */
+static void lx_sleep_cancel(void *envv) {
+    lx_sleep_env *e = (lx_sleep_env *)envv;
+    if (e->tok) { lx_timer_cancel(e->tok); e->tok = 0; }
+    e->st = 2;
+}
+
 /* M8（§16.7）：组合子 future 的站点无关外壳。结果槽按站点不同
    （`Result<T, Timeout>` 或竞速的 `T`），所以 poll 函数是站点级的，
    外壳与状态统一。 */
@@ -3408,6 +3440,21 @@ typedef struct lx_race_env {
     lx_future *a;
     lx_future *b;
 } lx_race_env;
+
+/* §16.7：组合子 future 的取消钩子——向下递归到内层 future（它们的计时器
+   一并解除），再撤掉自己的看门狗。两个分支都取消后，wrapper 再 poll 时
+   内层已立即 Ready，走正常路径产出（with_timeout 拿到 Ok(内层值)、race
+   取 a 的值），无需额外状态。 */
+static void lx_wt_cancel(void *envv) {
+    lx_wt_env *e = (lx_wt_env *)envv;
+    lx_future_cancel(e->inner);
+    if (e->tok) { lx_timer_cancel(e->tok); e->tok = 0; }
+}
+static void lx_race_cancel(void *envv) {
+    lx_race_env *e = (lx_race_env *)envv;
+    lx_future_cancel(e->a);
+    lx_future_cancel(e->b);
+}
 
 /* 任务体收尾：pending 归零时唤醒 drain */
 static void lx_task_group_task_done(lx_task_group *g) {
@@ -4622,7 +4669,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         }
         let (x, _) = self.expr(&args[0]);
         let code = format!(
-            "__extension__ ({{\n    int64_t _d = lx_deadline_in((int64_t)({x}));\n    lx_sleep_env *_se = (lx_sleep_env *)lx_gc_alloc(sizeof(lx_sleep_env));\n    lx_gc_keep((void *)_se);\n    _se->deadline = _d; _se->tok = 0; _se->st = 0;\n    lx_future *_f = (lx_future *)lx_gc_alloc(sizeof(lx_future));\n    lx_gc_keep((void *)_f);\n    _f->fn = &lx_sleep_poll;\n    _f->env = (void *)_se;\n    _f;\n}})"
+            "__extension__ ({{\n    int64_t _d = lx_deadline_in((int64_t)({x}));\n    lx_sleep_env *_se = (lx_sleep_env *)lx_gc_alloc(sizeof(lx_sleep_env));\n    lx_gc_keep((void *)_se);\n    _se->deadline = _d; _se->tok = 0; _se->st = 0;\n    lx_future *_f = (lx_future *)lx_gc_alloc(sizeof(lx_future));\n    lx_gc_keep((void *)_f);\n    _f->fn = &lx_sleep_poll;\n    _f->env = (void *)_se;\n    _f->cancelled = 0;\n    _f->cancel = &lx_sleep_cancel;\n    _f;\n}})"
         );
         (code, Some(CTy::Future(Box::new(CTy::Unit))))
     }
@@ -4710,6 +4757,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let _ = writeln!(body, "    }}");
         let _ = writeln!(body, "    return 0;");
         let _ = writeln!(body, "lx_wt_expire_{id}:");
+        let _ = writeln!(body, "    lx_future_cancel(e->inner); /* §16.7：超时 = 取消内层，解除它自己的计时器注册 */");
         let _ = writeln!(body, "    if (e->tok) {{ lx_timer_cancel(e->tok); e->tok = 0; }}");
         let _ = writeln!(body, "    if (_ret) {{");
         let _ = writeln!(body, "        {ret_c} *_r = ({ret_c} *)_ret;");
@@ -4730,6 +4778,8 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let _ = writeln!(code, "    lx_future *_wf = (lx_future *)lx_gc_alloc(sizeof(lx_future) + sizeof({ret_c}));");
         let _ = writeln!(code, "    lx_gc_keep((void *)_wf);");
         let _ = writeln!(code, "    _wf->fn = &{poll};");
+        let _ = writeln!(code, "    _wf->cancelled = 0;");
+        let _ = writeln!(code, "    _wf->cancel = &lx_wt_cancel;");
         let _ = writeln!(code, "    _wf->env = (void *)_we;");
         let _ = writeln!(code, "    _wf;");
         let _ = writeln!(code, "}})");
@@ -4788,10 +4838,12 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let _ = writeln!(body, "        for (;;) {{");
         let _ = writeln!(body, "            if (!e->a->fn(e->a->env, (char *)e->a + sizeof(lx_future), (void *)0)) {{");
         let _ = writeln!(body, "{ca}");
+        let _ = writeln!(body, "    lx_future_cancel(e->b); /* §16.7：落败分支就地取消，不留陈旧唤醒 */");
         let _ = writeln!(body, "                return 0;");
         let _ = writeln!(body, "            }}");
         let _ = writeln!(body, "            if (!e->b->fn(e->b->env, (char *)e->b + sizeof(lx_future), (void *)0)) {{");
         let _ = writeln!(body, "{cb}");
+        let _ = writeln!(body, "    lx_future_cancel(e->a); /* §16.7：落败分支就地取消，不留陈旧唤醒 */");
         let _ = writeln!(body, "                return 0;");
         let _ = writeln!(body, "            }}");
         let _ = writeln!(body, "            lx_sleep_blocking(1);");
@@ -4799,10 +4851,12 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let _ = writeln!(body, "    }}");
         let _ = writeln!(body, "    if (!e->a->fn(e->a->env, (char *)e->a + sizeof(lx_future), _w)) {{");
         let _ = writeln!(body, "{ca}");
+        let _ = writeln!(body, "    lx_future_cancel(e->b); /* §16.7：落败分支就地取消，不留陈旧唤醒 */");
         let _ = writeln!(body, "        return 0;");
         let _ = writeln!(body, "    }}");
         let _ = writeln!(body, "    if (!e->b->fn(e->b->env, (char *)e->b + sizeof(lx_future), _w)) {{");
         let _ = writeln!(body, "{cb}");
+        let _ = writeln!(body, "    lx_future_cancel(e->a); /* §16.7：落败分支就地取消，不留陈旧唤醒 */");
         let _ = writeln!(body, "        return 0;");
         let _ = writeln!(body, "    }}");
         let _ = writeln!(body, "    return 1;");
@@ -4823,6 +4877,8 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let _ = writeln!(code, "    lx_future *_rf = (lx_future *)lx_gc_alloc({slot});");
         let _ = writeln!(code, "    lx_gc_keep((void *)_rf);");
         let _ = writeln!(code, "    _rf->fn = &{poll};");
+        let _ = writeln!(code, "    _rf->cancelled = 0;");
+        let _ = writeln!(code, "    _rf->cancel = &lx_race_cancel;");
         let _ = writeln!(code, "    _rf->env = (void *)_re;");
         let _ = writeln!(code, "    _rf;");
         let _ = writeln!(code, "}})");
@@ -4858,7 +4914,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             if !args.is_empty() {
                 self.err("LX0210", "`yield_now` 不需要参数", base.span);
             }
-            let code = "__extension__ ({\n    int *_ys = (int *)lx_gc_alloc(sizeof(int));\n    lx_gc_keep((void *)_ys);\n    *_ys = 0;\n    lx_future *_f = (lx_future *)lx_gc_alloc(sizeof(lx_future));\n    lx_gc_keep((void *)_f);\n    _f->fn = &lx_yieldnow_poll;\n    _f->env = (void *)_ys;\n    _f;\n})";
+            let code = "__extension__ ({\n    int *_ys = (int *)lx_gc_alloc(sizeof(int));\n    lx_gc_keep((void *)_ys);\n    *_ys = 0;\n    lx_future *_f = (lx_future *)lx_gc_alloc(sizeof(lx_future));\n    lx_gc_keep((void *)_f);\n    _f->fn = &lx_yieldnow_poll;\n    _f->env = (void *)_ys;\n    _f->cancelled = 0;\n    _f->cancel = (void (*)(void *))0;\n    _f;\n})";
             return (code.into(), Some(CTy::Future(Box::new(CTy::Unit))));
         }
         if name == "sleep" {
@@ -4906,7 +4962,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             format!("sizeof(lx_future) + sizeof({})", ret.c())
         };
         let code = format!(
-            "__extension__ ({{\n    {env_name} *_e = ({env_name} *)lx_gc_alloc(sizeof({env_name}));\n    lx_gc_keep((void *)_e);\n{inits}    _e->_state = 0;\n{p_nulls}    lx_future *_f = (lx_future *)lx_gc_alloc({ret_size_c});\n    lx_gc_keep((void *)_f);\n    _f->fn = &lx_{name}_poll;\n    _f->env = (void *)_e;\n    _f;\n}})"
+            "__extension__ ({{\n    {env_name} *_e = ({env_name} *)lx_gc_alloc(sizeof({env_name}));\n    lx_gc_keep((void *)_e);\n{inits}    _e->_state = 0;\n{p_nulls}    lx_future *_f = (lx_future *)lx_gc_alloc({ret_size_c});\n    lx_gc_keep((void *)_f);\n    _f->fn = &lx_{name}_poll;\n    _f->env = (void *)_e;\n    _f->cancelled = 0;\n    _f->cancel = (void (*)(void *))0;\n    _f;\n}})"
         );
         (code, Some(CTy::Future(Box::new(ret))))
     }
@@ -13042,6 +13098,8 @@ static void __N___clear(__N__ *m) {
             "println" => (self.print_call(args, true), Some(CTy::Unit)),
             // §17.7：协作式取消检查点（TLS 读当前任务/组的取消标志）
             "check_cancelled" => ("lx_check_cancelled()".into(), Some(CTy::Bool)),
+            // §17.20：计时器观测（调试）——已注册、尚未触发或取消的计时器数
+            "pending_timers" => ("lx_timer_pending()".into(), Some(CTy::I64)),
             "to_string" => {
                 let Some(a) = args.first() else {
                     self.err("LX0251", "`to_string` 缺少实参", span);
@@ -13133,7 +13191,7 @@ static void __N___clear(__N__ *m) {
                     }
                 }
                 (
-                    "__extension__ ({\n    int *_ys = (int *)lx_gc_alloc(sizeof(int));\n    lx_gc_keep((void *)_ys);\n    *_ys = 0;\n    lx_future *_f = (lx_future *)lx_gc_alloc(sizeof(lx_future));\n    lx_gc_keep((void *)_f);\n    _f->fn = &lx_yieldnow_poll;\n    _f->env = (void *)_ys;\n    _f;\n})"
+                    "__extension__ ({\n    int *_ys = (int *)lx_gc_alloc(sizeof(int));\n    lx_gc_keep((void *)_ys);\n    *_ys = 0;\n    lx_future *_f = (lx_future *)lx_gc_alloc(sizeof(lx_future));\n    lx_gc_keep((void *)_f);\n    _f->fn = &lx_yieldnow_poll;\n    _f->env = (void *)_ys;\n    _f->cancelled = 0;\n    _f->cancel = (void (*)(void *))0;\n    _f;\n})"
                         .into(),
                     Some(CTy::Future(Box::new(CTy::Unit))),
                 )
@@ -13250,7 +13308,7 @@ static void __N___clear(__N__ *m) {
                         format!("sizeof(lx_future) + sizeof({})", ret.c())
                     };
                     let code = format!(
-                        "__extension__ ({{\n    lx_future *_f{id} = (lx_future *)lx_gc_alloc({ret_size_c});\n    lx_gc_keep((void *)_f{id});\n{env_alloc}    _f{id}->fn = &{tramp};\n    _f{id}->env = {env_ptr};\n    _f{id};\n}})"
+                        "__extension__ ({{\n    lx_future *_f{id} = (lx_future *)lx_gc_alloc({ret_size_c});\n    lx_gc_keep((void *)_f{id});\n{env_alloc}    _f{id}->fn = &{tramp};\n    _f{id}->env = {env_ptr};\n    _f{id}->cancelled = 0;\n    _f{id}->cancel = (void (*)(void *))0;\n    _f{id};\n}})"
                     );
                     // trampoline：env 结构与调用点的 _fe{id} 同布局（都由 sig
                     // 参数类型生成），经 void* 传接
@@ -15797,6 +15855,50 @@ fn main() {
         assert!(a_i < b_i, "race 分支顺序不对");
         assert!(c.contains("memcpy(_ret, (char *)e->a + sizeof(lx_future), sizeof(int32_t));"));
         assert!(c.contains("memcpy(_ret, (char *)e->b + sizeof(lx_future), sizeof(int32_t));"));
+    }
+
+    /// M8（§16.7）：future 级取消——`lx_future` 带 `cancelled` 位与 `cancel` 钩子，
+    /// 超时 / 落败分支就地取消内层（摘掉计时器，不留陈旧唤醒）；取消后重复 poll 幂等。
+    #[test]
+    fn future_cancel_hook_wired() {
+        let src = r#"
+async fn slow(): i32 {
+    sleep(50.ms).await
+    1
+}
+async fn quick(): i32 {
+    2
+}
+async fn pick(): i32 {
+    let r = with_timeout(deadline_in(10.ms), slow()).await
+    race(slow(), quick()).await
+}
+fn main() {
+    task_group {
+        let h = spawn pick().await
+        println(h.await)
+        println(pending_timers())
+    }
+}
+"#;
+        let (c, d) = gen_c(src);
+        assert!(d.is_empty(), "实际：{d:?}");
+        // 结构：状态位 + 钩子（取消必须可重入且幂等）
+        assert!(c.contains("int cancelled;"), "lx_future 缺少 cancelled 位");
+        assert!(c.contains("void (*cancel)(void *env);"), "lx_future 缺少 cancel 钩子");
+        assert!(c.contains("if (!f || f->cancelled) return;"), "取消未做幂等短路");
+        // 三个构造点各自挂自己的钩子
+        assert!(c.contains("_f->cancel = &lx_sleep_cancel;"), "sleep 未挂 cancel");
+        assert!(c.contains("_wf->cancel = &lx_wt_cancel;"), "with_timeout 未挂 cancel");
+        assert!(c.contains("_rf->cancel = &lx_race_cancel;"), "race 未挂 cancel");
+        // 超时 = 取消内层；race 胜者取消落败分支
+        assert!(c.contains("lx_future_cancel(e->inner);"), "超时未取消内层");
+        assert!(c.contains("lx_future_cancel(e->a);"), "race 未取消 a");
+        assert!(c.contains("lx_future_cancel(e->b);"), "race 未取消 b");
+        // 取消后重复 poll 幂等：sleep 的 st == 2 直接 Ready
+        assert!(c.contains("if (e->st == 2) return 0;"), "sleep 取消后未短路");
+        // 可观测性：内建 pending_timers() 直通运行时
+        assert!(c.contains("lx_timer_pending()"), "缺少 pending_timers 映射");
     }
 
     /// M7 状态机里匹配绑定没有 C 声明可写：载荷绑定必须只赋值（槽位是 e->v_*）。

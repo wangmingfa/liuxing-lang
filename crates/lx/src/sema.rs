@@ -3783,6 +3783,14 @@ impl Checker {
                         ret: Box::new(Ty::Bool),
                     };
                 }
+                // §17.20：计时器观测（调试用）——当前已注册、尚未触发或取消的计时器数。
+                "pending_timers" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![],
+                        ret: Box::new(Ty::Int(IntTy::I64)),
+                    };
+                }
                 "cleanup_spill" => {
                     return Ty::Fn {
                         is_mut: false,
