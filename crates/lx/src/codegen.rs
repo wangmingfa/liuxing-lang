@@ -1054,16 +1054,20 @@ impl Codegen {
              #include <stdbool.h>\n\
              #include <stdio.h>\n\
              #include <stdlib.h>\n\
-             #include <string.h>\n\n\
+             #include <string.h>\n\
+             #include <setjmp.h>\n\n\
              typedef struct lx_closure { void *fn; void *env; } lx_closure;\n\
              typedef struct lx_str { const char *data; int64_t len; } lx_str;\n\
              /* §9 清理报告：定长、不分配、槽位满后只计数 */\n\
+             enum { LX_CK_RELEASE = 1, LX_CK_CLOSE = 2, LX_CK_PANIC = 3, LX_CK_STALL = 4 };\n\
              typedef struct lx_cleanup_rec { uint16_t site; uint8_t kind; int32_t code; } lx_cleanup_rec;\n\
              #define LX_CLEANUP_SLOTS 8\n\
              typedef struct lx_cleanup_report {\n\
                  lx_cleanup_rec slot[LX_CLEANUP_SLOTS];\n\
                  uint8_t len;\n\
                  uint32_t overflow;\n\
+                 lx_str panic_msg;   /* §9.2 first_panic：首个清理期 Panic 的载荷 */\n\
+                 uint8_t has_panic;\n\
              } lx_cleanup_report;\n\
              static void lx_cleanup_push(lx_cleanup_report *r, uint16_t site, uint8_t kind, int32_t code) {\n\
                  if (r->len < LX_CLEANUP_SLOTS) {\n\
@@ -1076,6 +1080,48 @@ impl Codegen {
              static uint32_t lx_cleanup_total(const lx_cleanup_report *r) {\n\
                  return (uint32_t)r->len + r->overflow;\n\
              }\n\
+             /* §5 Panic：清理期的 Panic 被延迟——记录后继续释放，全部处理完再重抛。\n\
+                `lx_panicking` 为真表示已有 Panic 在传播（尚未到顶层），此时再 Panic\n\
+                即 §5.3 的双重 Panic，直接 abort，不再尝试展开。 */\n\
+             typedef struct lx_unwind_frame { struct lx_unwind_frame *prev; jmp_buf jb; } lx_unwind_frame;\n\
+             static __thread lx_unwind_frame *lx_unwind_top;\n\
+             static __thread int lx_panicking;\n\
+             static __thread lx_str lx_panic_msg;\n\
+             static void lx_panic_rethrow(void) {\n\
+                 if (lx_unwind_top) longjmp(lx_unwind_top->jb, 1);\n\
+                 fflush(stderr);\n\
+                 fprintf(stderr, \"panic: %.*s\\n\", (int)lx_panic_msg.len, lx_panic_msg.data);\n\
+                 exit(101);\n\
+             }\n\
+             static void lx_panic_raise(lx_str msg) {\n\
+                 if (lx_panicking) {\n\
+                     fflush(stderr);\n\
+                     fprintf(stderr, \"panic during cleanup: %.*s\\n\", (int)msg.len, msg.data);\n\
+                     abort();\n\
+                 }\n\
+                 lx_panicking = 1;\n\
+                 lx_panic_msg = msg;\n\
+                 lx_panic_rethrow();\n\
+             }\n\
+             /* 保护边界捕获到 Panic：写一条 DropPanicked，首个载荷存进报告（§5.2、§9.2） */\n\
+             static void lx_cleanup_caught(lx_cleanup_report *r, uint16_t site) {\n\
+                 if (!r->has_panic) {\n\
+                     lx_cleanup_push(r, site, LX_CK_PANIC, 0);\n\
+                     r->has_panic = 1;\n\
+                     r->panic_msg = lx_panic_msg;\n\
+                 }\n\
+             }\n\
+             /* §5.1 / §8.3 单次释放的保护边界：失败或 Panic 都不得中断同一计划中的其它释放 */\n\
+             #define LX_GUARD(rep, site, call) \\\n\
+                 do { \\\n\
+                     lx_unwind_frame _lx_g; \\\n\
+                     _lx_g.prev = lx_unwind_top; \\\n\
+                     lx_unwind_top = &_lx_g; \\\n\
+                     if (setjmp(_lx_g.jb) == 0) { call; lx_unwind_top = _lx_g.prev; } \\\n\
+                     else { lx_unwind_top = _lx_g.prev; lx_cleanup_caught(&(rep), (site)); } \\\n\
+                 } while (0)\n\
+             /* 清理计划跑完后，把延迟的 Panic 继续向上抛（§5.2） */\n\
+             #define LX_RETHROW_IF_PANICKING() do { if (lx_panicking) lx_panic_rethrow(); } while (0)\n\
              /* 后面的字符串/切片 helper 要用托管分配口，而 GC 运行时更靠后输出，\n\
                 这里先行声明。 */\n\
              static void *lx_gc_new(size_t n);\n\
@@ -2223,7 +2269,7 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
             cname,
             fn_params(sig)
         );
-        s.push_str("    lx_cleanup_report _lx_rep = {{0}, 0, 0};\n");
+        s.push_str("    lx_cleanup_report _lx_rep = {0};\n");
         self.captured_now = self.captured_in_block(&f.params, &f.body);
         self.cleanups.push(Vec::new());
         for (i, p) in f.params.iter().enumerate() {
@@ -2288,7 +2334,7 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
             m.name,
             method_params(self_ty, &sig)
         );
-        s.push_str("    lx_cleanup_report _lx_rep = {{0}, 0, 0};\n");
+        s.push_str("    lx_cleanup_report _lx_rep = {0};\n");
         let self_cty = match sig.self_kind {
             SelfKind::Value => Some(CTy::Named(self_ty.to_string())),
             SelfKind::Static => None,
@@ -3850,7 +3896,10 @@ static void __N___clear(__N__ *m) {
             "static void lx_drop_{ty}_skip({ty} *p, lx_cleanup_report *r, uint64_t _skip) {{"
         );
         if self.has_user_drop(ty) {
-            let _ = writeln!(s, "    {ty}_drop(p);   /* §3.2 阶段 1：用户析构 */");
+            let _ = writeln!(
+                s,
+                "    LX_GUARD((*r), 0, {ty}_drop(p););   /* §3.2 阶段 1：用户析构 */"
+            );
         }
         let fields = self.structs.get(ty).cloned().unwrap_or_default();
         let mut any = false;
@@ -3868,7 +3917,7 @@ static void __N___clear(__N__ *m) {
                 any = true;
                 let _ = writeln!(body, "    if (!(_skip & (1ull << {k}))) {{");
                 for line in one.lines() {
-                    let _ = writeln!(body, "        {}", line.trim_start());
+                    let _ = writeln!(body, "        {}", Self::guard_call("(*r)", line));
                 }
                 let _ = writeln!(body, "    }}");
             }
@@ -3877,6 +3926,8 @@ static void __N___clear(__N__ *m) {
             let _ = writeln!(s, "    (void)p; (void)r; (void)_skip;");
         }
         s.push_str(&body);
+        // §5.2：字段全部处理完后，把延迟的 Panic 重抛给调用点
+        let _ = writeln!(s, "    LX_RETHROW_IF_PANICKING();");
         s.push_str("}\n");
         let _ = writeln!(
             s,
@@ -3968,9 +4019,9 @@ static void __N___clear(__N__ *m) {
                 );
                 let _ = write!(one, "        if (!(_skip & (1ull << {k}))) {{ ");
                 for line in sub.lines() {
-                    let _ = write!(one, "{} ", line.trim_start());
+                    let _ = write!(one, "{}", Self::guard_call("(*r)", line));
                 }
-                let _ = writeln!(one, "}}");
+                let _ = writeln!(one, " }}");
             }
             if one.is_empty() {
                 continue;
@@ -3984,11 +4035,16 @@ static void __N___clear(__N__ *m) {
             "static void lx_drop_{ty}_skip({ty} *p, lx_cleanup_report *r, uint64_t _skip) {{\n"
         );
         if self.has_user_drop(ty) {
-            let _ = writeln!(s, "    {ty}_drop(p);   /* §3.2 阶段 1：用户析构 */");
+            let _ = writeln!(
+                s,
+                "    LX_GUARD((*r), 0, {ty}_drop(p););   /* §3.2 阶段 1：用户析构 */"
+            );
         }
         if !any {
             if !self.has_user_drop(ty) {
                 s.push_str("    (void)p; (void)r; (void)_skip;\n");
+            } else {
+                s.push_str("    LX_RETHROW_IF_PANICKING();\n");
             }
             s.push_str("}\n");
             let _ = writeln!(
@@ -4001,7 +4057,7 @@ static void __N___clear(__N__ *m) {
         s.push_str("    switch (p->tag) {\n");
         s.push_str(&cases);
         s.push_str("    default: break;\n    }\n");
-        s.push_str("    (void)r;\n}\n");
+        s.push_str("    (void)r;\n    LX_RETHROW_IF_PANICKING();\n}\n");
         let _ = writeln!(
             s,
             "static void lx_drop_{ty}({ty} *p, lx_cleanup_report *r) {{ lx_drop_{ty}_skip(p, r, 0); }}"
@@ -4046,10 +4102,11 @@ static void __N___clear(__N__ *m) {
         } else {
             s.push_str("    for (int64_t _i = v.len - 1; _i >= 0; _i -= 1) {\n");
             for line in body.lines() {
-                s.push_str(&format!("        {}\n", line.trim_start()));
+                s.push_str(&format!("        {}\n", Self::guard_call("(*r)", line)));
             }
             s.push_str("    }\n");
         }
+        s.push_str("    LX_RETHROW_IF_PANICKING();\n");
         s.push_str("}\n");
         s
     }
@@ -4071,10 +4128,11 @@ static void __N___clear(__N__ *m) {
             ));
             s.push_str("        if (!_f) { continue; }\n");
             for line in body.lines() {
-                s.push_str(&format!("        {}\n", line.trim_start()));
+                s.push_str(&format!("        {}\n", Self::guard_call("(*r)", line)));
             }
             s.push_str("    }\n");
         }
+        s.push_str("    LX_RETHROW_IF_PANICKING();\n");
         s.push_str("}\n");
         s
     }
@@ -4245,11 +4303,22 @@ static void __N___clear(__N__ *m) {
                 );
             }
             for line in one.lines() {
-                let _ = writeln!(out, "{indent}{}", line.trim_start());
+                let _ = writeln!(out, "{indent}{}", Self::guard_call("_lx_rep", line));
             }
             let _ = writeln!(out, "{indent}lx_gc_scope_pop();");
         }
+        if !out.is_empty() {
+            // §5.2：分支的清理跑完后，延迟的 Panic 继续向上抛
+            let _ = writeln!(out, "{indent}LX_RETHROW_IF_PANICKING();");
+        }
         out
+    }
+
+    /// 把一行释放语句包进 `LX_GUARD`；去掉行尾分号再补，避免生成 `;;`
+    fn guard_call(rep: &str, line: &str) -> String {
+        let l = line.trim();
+        let l = l.strip_suffix(';').unwrap_or(l);
+        format!("LX_GUARD({rep}, 0, {l};);")
     }
 
     fn emit_local_drop(&self, out: &mut String, ld: &LocalDrop, indent: &str) {
@@ -4258,8 +4327,14 @@ static void __N___clear(__N__ *m) {
         }
         let mut one = String::new();
         self.emit_drop_of(&mut one, &ld.slot, &ld.ty, &ld.moved, "&_lx_rep");
+        if one.is_empty() {
+            return;
+        }
+        // §5.1：每个释放都套一层保护边界，Panic 只记录、不中断后续释放。
+        // 一行一条释放语句（嵌套结构/元组会被 emit_drop_of 展开成多行），
+        // 逐行保护才能保证同层字段之间互不牵连。
         for line in one.lines() {
-            let _ = writeln!(out, "{indent}{}", line.trim_start());
+            let _ = writeln!(out, "{indent}{}", Self::guard_call("_lx_rep", line));
         }
     }
 
@@ -4271,7 +4346,12 @@ static void __N___clear(__N__ *m) {
     fn append_defers(&self, from: usize, out: &mut String) {
         for scope in self.defers.iter().skip(from).rev() {
             for expr in scope.iter().rev() {
-                let _ = writeln!(out, "{}{};", self.indent(), expr);
+                if expr.as_str() == GC_POP {
+                    let _ = writeln!(out, "{}{};", self.indent(), expr);
+                    continue;
+                }
+                // §5.1：defer 内的失败/panic 同样不得中断后续清理
+                let _ = writeln!(out, "{}LX_GUARD(_lx_rep, 0, {};);", self.indent(), expr);
             }
         }
     }
@@ -4280,11 +4360,19 @@ static void __N___clear(__N__ *m) {
     fn finish_defer_scope(&mut self, out: &mut String) {
         let scope = self.defers.pop().unwrap_or_default();
         for expr in scope.iter().rev() {
-            let _ = writeln!(out, "{}{};", self.indent(), expr);
+            if expr.as_str() == GC_POP {
+                let _ = writeln!(out, "{}{};", self.indent(), expr);
+                continue;
+            }
+            let _ = writeln!(out, "{}LX_GUARD(_lx_rep, 0, {};);", self.indent(), expr);
         }
         let drops = self.cleanups.pop().unwrap_or_default();
         let indent = self.indent();
         self.emit_drops_rooted(&[drops.as_slice()], out, &indent);
+        // §5.2：本层清理跑完后，把延迟的 Panic 交给上层继续
+        if !drops.is_empty() || !scope.is_empty() {
+            let _ = writeln!(out, "{}LX_RETHROW_IF_PANICKING();", indent);
+        }
     }
 
     /// 生成带 defer 清理的 `return`
@@ -4352,6 +4440,8 @@ static void __N___clear(__N__ *m) {
                 );
                 self.append_defers(0, out);
                 self.append_cleanups(0, out);
+                // §5.2：清理期 Panic 优先于返回值，先把延迟的 Panic 继续抛
+                let _ = writeln!(out, "{}LX_RETHROW_IF_PANICKING();", self.indent());
                 let _ = writeln!(out, "{}return {};", self.indent(), tmp);
             }
             Some(e) => {
@@ -4359,11 +4449,13 @@ static void __N___clear(__N__ *m) {
                 let _ = writeln!(out, "{}{};", self.indent(), v);
                 self.append_defers(0, out);
                 self.append_cleanups(0, out);
+                let _ = writeln!(out, "{}LX_RETHROW_IF_PANICKING();", self.indent());
                 let _ = writeln!(out, "{}return;", self.indent());
             }
             None => {
                 self.append_defers(0, out);
                 self.append_cleanups(0, out);
+                let _ = writeln!(out, "{}LX_RETHROW_IF_PANICKING();", self.indent());
                 let _ = writeln!(out, "{}return;", self.indent());
             }
         }
@@ -4957,6 +5049,7 @@ static void __N___clear(__N__ *m) {
                 let cleanup_base = self.loop_cleanups.last().copied().unwrap_or(0);
                 self.append_defers(base, &mut s);
                 self.append_cleanups(cleanup_base, &mut s);
+                let _ = writeln!(s, "{}LX_RETHROW_IF_PANICKING();", self.indent());
                 let _ = writeln!(s, "{}break;", self.indent());
             }
             StmtKind::Continue => {
@@ -4964,6 +5057,7 @@ static void __N___clear(__N__ *m) {
                 let cleanup_base = self.loop_cleanups.last().copied().unwrap_or(0);
                 self.append_defers(base, &mut s);
                 self.append_cleanups(cleanup_base, &mut s);
+                let _ = writeln!(s, "{}LX_RETHROW_IF_PANICKING();", self.indent());
                 let _ = writeln!(s, "{}continue;", self.indent());
             }
         }
@@ -5144,7 +5238,7 @@ static void __N___clear(__N__ *m) {
         }
         // 闭包体也是一个函数出口：形参、局部量同样按 §4.2 逆序释放，
         // 因此先声明清理报告，否则释放调用会引用未声明的 `_lx_rep`
-        let mut prologue = String::from("    lx_cleanup_report _lx_rep = {{0}, 0, 0};\n");
+        let mut prologue = String::from("    lx_cleanup_report _lx_rep = {0};\n");
         if captures.is_empty() {
             // 只需 _env 参数存在即可
             let _ = writeln!(prologue, "    (void)_env;");
@@ -6153,9 +6247,12 @@ static void __N___clear(__N__ *m) {
                         );
                         let _ = writeln!(
                             drops,
-                            "{arm_indent}lx_drop_{ename}(&m_scrut, &_lx_rep);"
+                            "{arm_indent}LX_GUARD(_lx_rep, 0, lx_drop_{ename}(&m_scrut, &_lx_rep););"
                         );
                         let _ = writeln!(drops, "{arm_indent}lx_gc_scope_pop();");
+                    }
+                    if !drops.is_empty() {
+                        let _ = writeln!(drops, "{arm_indent}LX_RETHROW_IF_PANICKING();");
                     }
                     let _ = write!(
                         code,
@@ -6231,9 +6328,16 @@ static void __N___clear(__N__ *m) {
                             );
                         }
                         for line in one.lines() {
-                            let _ = writeln!(drops, "{arm_indent}{}", line.trim_start());
+                            let _ = writeln!(
+                                drops,
+                                "{arm_indent}{}",
+                                Self::guard_call("_lx_rep", line)
+                            );
                         }
                         let _ = writeln!(drops, "{arm_indent}lx_gc_scope_pop();");
+                    }
+                    if !drops.is_empty() {
+                        let _ = writeln!(drops, "{arm_indent}LX_RETHROW_IF_PANICKING();");
                     }
                     let _ = writeln!(
                         code,
@@ -7303,7 +7407,7 @@ static void __N___clear(__N__ *m) {
                     let mut dsp = String::new();
                     self.append_defers(0, &mut dsp);
                     self.append_cleanups(0, &mut dsp);
-                    let dsp = dsp.replace('\n', " ");
+                    let dsp = format!("{} LX_RETHROW_IF_PANICKING();", dsp.replace('\n', " "));
                     // `()` 载荷没有数据，取占位 0，避免生成 `void` 表达式
                     let val = if elem == CTy::Unit {
                         "0".to_string()
@@ -7336,7 +7440,7 @@ static void __N___clear(__N__ *m) {
                     let mut dsp = String::new();
                     self.append_defers(0, &mut dsp);
                     self.append_cleanups(0, &mut dsp);
-                    let dsp = dsp.replace('\n', " ");
+                    let dsp = format!("{} LX_RETHROW_IF_PANICKING();", dsp.replace('\n', " "));
                     let val = if elem == CTy::Unit {
                         "0".to_string()
                     } else {
@@ -9023,9 +9127,7 @@ static void __N___clear(__N__ *m) {
                     ),
                 };
                 (
-                    format!(
-                        "(fprintf(stderr, \"panic: %.*s\\n\", (int)({x}).len, ({x}).data), exit(1), (void)0)"
-                    ),
+                    format!("(lx_panic_raise({x}), (void)0)"),
                     Some(CTy::Unit),
                 )
             }
@@ -12421,5 +12523,52 @@ b"""
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(!c.contains("void v_u"), "{c}");
         assert!(c.contains("unsigned char v_u = 0;"), "{c}");
+    }
+
+    #[test]
+    fn panic_builtin_raises_instead_of_exiting() {
+        // §5：panic 走传播路径（清理期可被保护边界接管），不再直接 exit
+        let (c, d) = gen_c("fn main() { panic(\"boom\") }");
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("lx_panic_raise("), "{c}");
+        assert!(!c.contains("exit(1), (void)0)"), "不该在 panic 处直接退出：{c}");
+    }
+
+    #[test]
+    fn every_release_is_guarded() {
+        // §5.1：同层每个释放各有一层保护边界，前面的失败不牵连后面的
+        let (c, d) = gen_c(
+            "struct L { n: i32 }\n\
+             impl L { fn drop() { println(1) } }\n\
+             struct P { a: L, b: L }\n\
+             fn main() { let p = P { a: L { n: 1 }, b: L { n: 2 } } println(\"body\") }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        // 字段被 emit_drop_of 展开成两行，必须逐行 guard（而不是整块一个）
+        assert!(
+            c.contains("LX_GUARD(_lx_rep, 0, lx_drop_L(&v_p.a, &_lx_rep););"),
+            "{c}"
+        );
+        assert!(
+            c.contains("LX_GUARD(_lx_rep, 0, lx_drop_L(&v_p.b, &_lx_rep););"),
+            "{c}"
+        );
+        // 清理计划末尾把延迟的 Panic 继续向上抛
+        assert!(c.contains("LX_RETHROW_IF_PANICKING();"), "{c}");
+    }
+
+    #[test]
+    fn drop_glue_guards_user_drop_and_fields() {
+        // §8.3：glue 内用户析构与字段释放都各自被保护
+        let (c, d) = gen_c(
+            "struct L { n: i32 }\n\
+             impl L { fn drop() { println(1) } }\n\
+             struct P { a: L }\n\
+             fn main() { let p = P { a: L { n: 1 } } }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("LX_GUARD((*r), 0, L_drop(p););"), "{c}");
+        assert!(c.contains("LX_GUARD((*r), 0, lx_drop_L(&p->a, r););"), "{c}");
+        assert!(c.contains("static void lx_drop_P_skip"), "{c}");
     }
 }
