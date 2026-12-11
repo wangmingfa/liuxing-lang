@@ -132,14 +132,14 @@ lx — Liuxing 编译器（流星）
 
 示例：
   lx check examples/shape.lx --dump-ast
-  lx check docs/*.md                            # 检查教程里所有 lx 代码块
-  lx check docs/*.md --verify-output            # 再核对每行 `// 输出` 注释
+  lx check docs/*/*.md                          # 检查教程里所有 lx 代码块
+  lx check docs/*/*.md --verify-output          # 再核对每行 `// 输出` 注释
   lx build examples/hello.lx                    # → examples/hello
   lx build examples/hello.lx --emit-c --c /tmp/hello.c
   lx build examples/multi_file/main.lx --split --emit-c --c /tmp/split
   lx run   examples/closures.lx
   lx run   examples/multi_file/main.lx     # 跨文件模块：只跑入口
-  lx run   docs/03.variables.md                 # 只跑含 fn main 的块
+  lx run   docs/tutorial/03.variables.md        # 只跑含 fn main 的块
   lx fmt   examples/*.lx                        # 就地格式化
   lx fmt   examples/hello.lx --check            # 只检查是否需要格式化
   lx lsp                                    # 语言服务器（stdio，供 Zed 等编辑器接入）
