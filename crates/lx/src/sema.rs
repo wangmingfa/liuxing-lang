@@ -5775,6 +5775,26 @@ mod tests {
     }
 
     #[test]
+    fn mod_name_semi_is_rejected_with_lx0274() {
+        let mut diags = Vec::new();
+        let toks = lex("mod geom;\nfn main() {}\n", &mut diags);
+        let _prog = parse_program(&toks, &mut diags);
+        assert!(
+            diags.iter().any(|d| d.code == "LX0274"),
+            "{:?}",
+            diags.iter().map(|d| d.code).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn at_path_and_self_super_paths_are_accepted() {
+        let c = codes(
+            "mod m {\n  fn f(): i32 { 1 }\n}\nfn main() {\n  let a = @m::f()\n  let b = self::m::f()\n  println(a + b)\n}",
+        );
+        assert!(c.is_empty(), "{c:?}");
+    }
+
+    #[test]
     fn test_attr_accepts_plain_unit_fn() {
         let c = codes("#[test]\nfn ok() {\n    assert(1 + 1 == 2)\n}");
         assert!(c.is_empty(), "{c:?}");

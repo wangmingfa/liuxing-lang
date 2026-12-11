@@ -99,6 +99,8 @@ pub enum Tok {
 
     /// `#`：目前只用于 `#[test]` 这类属性前缀。
     Hash,
+    /// `@`：只在路径开头出现，表示本包根。
+    At,
 
     Underscore,
     Newline,
@@ -196,6 +198,7 @@ impl Tok {
             StarEq => "*=",
             SlashEq => "/=",
             Hash => "#",
+            At => "@",
             Underscore => "_",
             Newline => "换行",
             Eof => "文件结尾",
@@ -864,6 +867,7 @@ impl Lexer<'_, '_> {
             }
             b'%' => Tok::Percent,
             b'#' => Tok::Hash,
+            b'@' => Tok::At,
             b'&' => {
                 if n == Some(b'&') {
                     self.pos += 1;

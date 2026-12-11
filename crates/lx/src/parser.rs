@@ -813,11 +813,18 @@ impl Parser<'_, '_> {
     fn mod_decl(&mut self) -> PResult<Item> {
         self.expect(Tok::Mod, "`mod`")?;
         let name = self.ident("模块名")?;
-        self.separators();
-        let items = if self.eat(&Tok::Semi) {
-            None
-        } else {
-            self.expect(Tok::LBrace, "`{` 或 `;`")?;
+        // `;` 也是分隔符，必须在 separators() 之前判断，否则会被吞掉
+        if self.at(&Tok::Semi) {
+            // C13.1：跨文件模块改成按路径自动加载，`mod NAME;` 不再需要
+            return self.error(
+                "LX0274",
+                format!(
+                    "不再支持 `mod {name};`：跨文件模块按路径自动加载，直接用 `use @{name}::…` 或 `@{name}::…` 引用即可（`mod {name} {{ … }}` 这种文件内分组仍然可用）"
+                ),
+            );
+        }
+        let items = {
+            self.expect(Tok::LBrace, "`{`")?;
             let mut items = Vec::new();
             loop {
                 self.separators();
@@ -1166,7 +1173,16 @@ impl Parser<'_, '_> {
     }
 
     fn path(&mut self) -> PResult<Path> {
-        let mut segs = vec![self.ident("路径段")?];
+        let mut segs: Path = Vec::new();
+        // 路径首段：`@` = 本包根（`@geo::poly`），`self::` / `super::` = 模块相对
+        if self.eat(&Tok::At) {
+            segs.push("@".to_string());
+        } else if self.at(&Tok::SelfKw) && *self.tok_at(1) == Tok::ColonColon {
+            self.bump();
+            self.bump();
+            segs.push("self".to_string());
+        }
+        segs.push(self.ident("路径段")?);
         while self.eat(&Tok::ColonColon) {
             segs.push(self.ident("路径段")?);
         }
@@ -1619,10 +1635,24 @@ impl Parser<'_, '_> {
                 self.bump();
                 Ok(Expr::new(ExprKind::Bool(false), sp))
             }
+            Tok::SelfKw if *self.tok_at(1) == Tok::ColonColon => {
+                let sp = self.span();
+                let path = self.path()?;
+                Ok(Expr::new(ExprKind::Path(path), sp))
+            }
             Tok::SelfKw => {
                 let sp = self.span();
                 self.bump();
                 Ok(Expr::new(ExprKind::SelfExpr, sp))
+            }
+            Tok::At => {
+                let sp = self.span();
+                let path = self.path()?;
+                if self.allow_struct && self.at(&Tok::LBrace) {
+                    self.struct_lit(path)
+                } else {
+                    Ok(Expr::new(ExprKind::Path(path), sp))
+                }
             }
             Tok::Ident(_) => {
                 let sp = self.span();

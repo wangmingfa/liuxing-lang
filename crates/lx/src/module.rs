@@ -1,11 +1,15 @@
-//! 跨文件模块：把 `mod NAME;` 展开成 `mod NAME { …子文件内容… }`。
+//! 跨文件模块：按 `@` 路径**按需加载**文件，并在文本层拼成 `mod a { mod b { … } }`。
 //!
-//! 设计取舍：展开发生在**文本层**（词法之前），因此 lexer/parser 与 AST 一行都不用改——
-//! A3 已支持的 inline `mod`（sema 递归声明、codegen `flatten_mod_items` 摊平、
-//! `m::f` 限定名调用）直接复用。代价是偏移量不再对应原文件，所以展开器同时产出一张
-//! [`SourceMap`]：记录"展开后文本的哪一段来自哪个文件的哪一段"，诊断据此还原成
-//! 正确的文件名和行号。
+//! 约定（C13.1）：
+//! - 目录结构就是模块结构：`a/b.lx` = 模块 `a::b`，`a.lx` = 模块 `a` 自身的项；
+//! - 没有 `mod NAME;`，也没有 `mod.lx`——代码里 `@a::b::f`（或 `use @a::b::f;`）第一次出现时，
+//!   加载器去找 `a.lx`、`a/b.lx`、`a/b/f.lx`（存在才加载）；没被引用的文件不参与编译；
+//! - `self::` / `super::` 引用按当时所在的模块（含 inline `mod`）折算成绝对路径再加载。
+//!
+//! 展开发生在**文本层**（词法之前），所以 lexer/parser/sema 都按 inline `mod` 处理；
+//! 偏移量不再对应原文件，因此同时产出 [`SourceMap`]，诊断据此还原文件名与行号。
 
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use crate::diagnostics::{render, Diag, Span};
@@ -13,21 +17,20 @@ use crate::lexer::{lex, Tok};
 
 /// 模块文件的定位与读取，抽象出来便于用内存映射写单测。
 pub trait Resolver {
-    /// 在 `dir` 里找模块 `name` 对应的文件，返回路径。
+    /// 在 `dir` 里找模块 `name` 对应的文件（`dir/name.lx`）。
     fn locate(&self, dir: &str, name: &str) -> Option<String>;
     /// 读取文件内容。
     fn read(&self, path: &str) -> Option<String>;
 }
 
-/// 真实文件系统解析：先 `dir/name.lx`，再 `dir/name/mod.lx`。
+/// 真实文件系统解析：`dir/name.lx`。目录只是命名空间，没有入口文件。
 pub struct FsResolver;
 
 impl Resolver for FsResolver {
     fn locate(&self, dir: &str, name: &str) -> Option<String> {
-        for cand in [format!("{dir}/{name}.lx"), format!("{dir}/{name}/mod.lx")] {
-            if std::path::Path::new(&cand).is_file() {
-                return Some(cand);
-            }
+        let cand = format!("{dir}/{name}.lx");
+        if std::path::Path::new(&cand).is_file() {
+            return Some(cand);
         }
         None
     }
@@ -94,8 +97,7 @@ impl SourceMap {
     }
 
     /// 把合并源码坐标下的 span 还原成 (所属原文件路径, 该文件内的局部 span)。
-    /// 与 [`SourceMap::render`] 同一套 lookup 语义；落在 `mod NAME {` 包裹行或
-    /// `// # 路径` 标记行上的 span 归到根文件。供 LSP 生成结构化诊断用。
+    /// 落在 `mod NAME {` 包裹行或 `// # 路径` 标记行上的 span 归到根文件。
     pub fn map_span(&self, span: Span) -> (&str, Span) {
         match self.lookup(span.start) {
             Some(c) => {
@@ -132,16 +134,27 @@ impl SourceMap {
 /// 递归深度上限，防御异常嵌套。
 const MAX_DEPTH: usize = 32;
 
-/// 从入口文件出发展开所有 `mod NAME;`，返回合并源码与来源映射。
+struct LoadedFile {
+    path: String,
+    src: Rc<str>,
+}
+
+/// 从入口文件出发，按 `@` / `self::` / `super::` 引用按需加载模块文件，
+/// 返回合并源码与来源映射。
 pub fn expand_file(
     src: &str,
     path: &str,
     res: &dyn Resolver,
 ) -> Result<(String, SourceMap), ModuleError> {
     let dir = parent_dir(path);
-    let (text, chunks) = expand(src, &dir, path, res, &mut Vec::new(), 0)?;
+    let mut loaded: BTreeMap<String, LoadedFile> = BTreeMap::new();
+    load_module(&dir, &[], path, src, res, &mut loaded, 0)?;
+
+    let mut out = String::new();
+    let mut chunks: Vec<Chunk> = Vec::new();
+    emit(&[], &loaded, &mut out, &mut chunks);
     Ok((
-        text,
+        out,
         SourceMap {
             chunks,
             root_path: path.to_string(),
@@ -158,161 +171,221 @@ fn parent_dir(path: &str) -> String {
     }
 }
 
-/// 找出所有 `mod NAME;` / `pub mod NAME;`（仅分号形式；inline 块原样保留）。
-/// 返回 (起始偏移, 结束偏移, 模块名)。
-pub(crate) fn bare_mods(src: &str) -> Vec<(usize, usize, String)> {
-    let mut diags = Vec::new();
-    let toks = lex(src, &mut diags);
-    // 词法错误留给后续正式解析去报，避免重复噪声
-    let mut hits = Vec::new();
-    let mut i = 0;
-    while i + 1 < toks.len() {
-        let has_pub = toks[i].tok == Tok::Pub;
-        let k = if has_pub { i + 1 } else { i };
-        if toks[k].tok != Tok::Mod {
-            i += 1;
-            continue;
-        }
-        let name = match toks.get(k + 1) {
-            Some(t) => match &t.tok {
-                Tok::Ident(n) => n.clone(),
-                _ => {
-                    i += 1;
-                    continue;
-                }
-            },
-            None => break,
-        };
-        match toks.get(k + 2) {
-            Some(s) if s.tok == Tok::Semi => {
-                hits.push((toks[i].span.start, s.span.end, name));
-                i = k + 3;
-            }
-            // `mod NAME { ... }` 是 inline 块，原样保留
-            _ => i += 1,
-        }
-    }
-    hits
+/// 模块 `segs` 对应的文件路径：`<root>/<a>/<b>.lx`；根模块没有文件（就是入口文件）。
+fn module_file(root: &str, segs: &[String]) -> String {
+    format!("{}/{}.lx", root, segs.join("/"))
 }
 
-/// 展开一个文件，返回合并文本与**相对该文本**的块列表。
-fn expand(
-    src: &str,
-    dir: &str,
+fn load_module(
+    root: &str,
+    segs: &[String],
     path: &str,
+    src: &str,
     res: &dyn Resolver,
-    stack: &mut Vec<String>,
+    loaded: &mut BTreeMap<String, LoadedFile>,
     depth: usize,
-) -> Result<(String, Vec<Chunk>), ModuleError> {
+) -> Result<(), ModuleError> {
+    let key = segs.join("::");
+    if loaded.contains_key(&key) {
+        return Ok(());
+    }
     if depth > MAX_DEPTH {
         return Err(ModuleError::new(
             "LX0271",
-            format!("模块嵌套超过 {MAX_DEPTH} 层，疑似循环引用"),
+            format!("模块引用嵌套超过 {MAX_DEPTH} 层，疑似循环引用"),
             path,
             src,
             Span::new(0, 0),
         ));
     }
-    let hits = bare_mods(src);
-    let owned: Rc<str> = Rc::from(src);
-    if hits.is_empty() {
-        return Ok((
-            src.to_string(),
-            vec![Chunk {
-                exp_start: 0,
-                exp_end: src.len(),
-                path: path.to_string(),
-                src: owned.clone(),
-                local_start: 0,
-            }],
-        ));
+    loaded.insert(
+        key,
+        LoadedFile {
+            path: path.to_string(),
+            src: Rc::from(src),
+        },
+    );
+    for target in scan_refs(src, segs) {
+        if target.is_empty() {
+            continue;
+        }
+        if loaded.contains_key(&target.join("::")) {
+            continue;
+        }
+        let cand = module_file(root, &target);
+        let Some(text) = res.read(&cand) else {
+            // 引用里多出来的一段可能是项名而不是模块，文件不存在就跳过。
+            continue;
+        };
+        load_module(root, &target, &cand, &text, res, loaded, depth + 1)?;
     }
+    Ok(())
+}
 
-    stack.push(path.to_string());
-    let mut out = String::new();
-    let mut chunks: Vec<Chunk> = Vec::new();
-    let mut last = 0usize; // src 里已搬运到的位置
+/// 把加载好的模块树拼成 inline `mod` 文本，并记录每段内容的来源。
+fn emit(
+    segs: &[String],
+    loaded: &BTreeMap<String, LoadedFile>,
+    out: &mut String,
+    chunks: &mut Vec<Chunk>,
+) {
+    if let Some(f) = loaded.get(&segs.join("::")) {
+        let start = out.len();
+        out.push_str(&f.src);
+        chunks.push(Chunk {
+            exp_start: start,
+            exp_end: out.len(),
+            path: f.path.clone(),
+            src: f.src.clone(),
+            local_start: 0,
+        });
+    }
+    let mut children: Vec<String> = loaded
+        .keys()
+        .filter(|k| direct_child(k, segs))
+        .cloned()
+        .collect();
+    children.sort();
+    for child in children {
+        let name = child.rsplit("::").next().unwrap_or_default().to_string();
+        let child_segs: Vec<String> = child.split("::").map(|s| s.to_string()).collect();
+        let file = loaded
+            .get(&child)
+            .map(|f| f.path.clone())
+            .unwrap_or_default();
+        out.push_str(&format!("mod {name} {{\n// # {file}\n"));
+        emit(&child_segs, loaded, out, chunks);
+        out.push_str("\n}\n");
+    }
+}
 
-    let run = |out: &mut String, chunks: &mut Vec<Chunk>, from: usize, to: usize| {
-        if to > from {
-            let exp_start = out.len();
-            out.push_str(&src[from..to]);
-            chunks.push(Chunk {
-                exp_start,
-                exp_end: out.len(),
-                path: path.to_string(),
-                src: owned.clone(),
-                local_start: from,
-            });
-        }
-    };
+/// `key` 是否是 `parent` 的直接子模块（中间不再分层）。
+fn direct_child(key: &str, parent: &[String]) -> bool {
+    if parent.is_empty() {
+        return !key.is_empty() && !key.contains("::");
+    }
+    let prefix = format!("{}::", parent.join("::"));
+    match key.strip_prefix(&prefix) {
+        Some(rest) => !rest.is_empty() && !rest.contains("::"),
+        None => false,
+    }
+}
 
-    let result = (|| -> Result<(), ModuleError> {
-        for (start, end, name) in &hits {
-            run(&mut out, &mut chunks, last, *start);
-            let child = match res.locate(dir, name) {
-                Some(p) => p,
-                None => {
-                    return Err(ModuleError::new(
-                        "LX0270",
-                        format!(
-                            "找不到模块 `{name}`：期望 {dir}/{name}.lx 或 {dir}/{name}/mod.lx",
-                        ),
-                        path,
-                        src,
-                        Span::new(*start, *end),
-                    ))
+/// 扫描源码里的模块引用，返回**绝对模块路径**。
+///
+/// 只看 `@`、`self::`、`super::` 开头的路径；`@` 从根算，`self`/`super` 按当时的模块
+/// （含 inline `mod` 嵌套）折算。路径里最后一段可能其实是项名，调用方按文件是否存在过滤。
+fn scan_refs(src: &str, base: &[String]) -> Vec<Vec<String>> {
+    let mut diags = Vec::new();
+    let toks = lex(src, &mut diags);
+    if !diags.is_empty() {
+        // 词法错误交给正式解析去报，这里不重复噪声
+        return Vec::new();
+    }
+    let mut out: Vec<Vec<String>> = Vec::new();
+    // inline mod 栈：Some(name) 表示这一层花括号是 `mod name {`
+    let mut mods: Vec<Option<String>> = Vec::new();
+    let mut pending: Option<String> = None;
+    let mut i = 0;
+    while i < toks.len() {
+        match &toks[i].tok {
+            Tok::Mod => {
+                if let Some(Tok::Ident(n)) = toks.get(i + 1).map(|t| &t.tok) {
+                    pending = Some(n.clone());
                 }
-            };
-            if stack.iter().any(|p| *p == child) {
-                let mut chain = stack.clone();
-                chain.push(child.clone());
-                return Err(ModuleError::new(
-                    "LX0271",
-                    format!("模块循环引用：{}", chain.join(" -> ")),
-                    path,
-                    src,
-                    Span::new(*start, *end),
-                ));
             }
-            let raw = match res.read(&child) {
-                Some(s) => s,
-                None => {
-                    return Err(ModuleError::new(
-                        "LX0270",
-                        format!("无法读取模块 `{name}`（`{child}`）"),
-                        path,
-                        src,
-                        Span::new(*start, *end),
-                    ))
+            Tok::LBrace => mods.push(pending.take()),
+            Tok::RBrace => {
+                mods.pop();
+            }
+            Tok::Semi => pending = None,
+            Tok::At => {
+                let mut segs = Vec::new();
+                let mut j = i + 1;
+                while let Some(t) = toks.get(j) {
+                    match &t.tok {
+                        Tok::Ident(n) => {
+                            segs.push(n.clone());
+                            j += 1;
+                        }
+                        Tok::ColonColon if !segs.is_empty() => j += 1,
+                        _ => break,
+                    }
                 }
-            };
-            let (body, body_chunks) =
-                expand(&raw, &parent_dir(&child), &child, res, stack, depth + 1)?;
-            // 包成 inline mod；body 在 out 里的起点 = 当前长度 + 前缀长度
-            let prefix = format!("mod {name} {{\n// # {child}\n");
-            let base = out.len() + prefix.len();
-            out.push_str(&prefix);
-            out.push_str(&body);
-            out.push_str("\n}");
-            for c in body_chunks {
-                chunks.push(Chunk {
-                    exp_start: base + c.exp_start,
-                    exp_end: base + c.exp_end,
-                    path: c.path,
-                    src: c.src,
-                    local_start: c.local_start,
-                });
+                for k in 1..=segs.len() {
+                    out.push(segs[..k].to_vec());
+                }
+                i = j;
+                continue;
             }
-            last = *end;
+            Tok::SelfKw if is_colon_colon(&toks, i + 1) => {
+                let mut cur = base.to_vec();
+                cur.extend(mods.iter().flatten().cloned());
+                let (segs, j) = chain_after(&toks, i + 2);
+                for s in segs {
+                    cur.push(s);
+                    out.push(cur.clone());
+                }
+                i = j;
+                continue;
+            }
+            Tok::Ident(n) if n == "super" && is_colon_colon(&toks, i + 1) => {
+                let mut cur = base.to_vec();
+                cur.extend(mods.iter().flatten().cloned());
+                let mut j = i + 1;
+                let mut ups = 0;
+                while is_colon_colon(&toks, j) {
+                    match toks.get(j + 1).map(|t| &t.tok) {
+                        Some(Tok::Ident(u)) if u == "super" => {
+                            ups += 1;
+                            j += 2;
+                        }
+                        _ => break,
+                    }
+                }
+                for _ in 0..ups {
+                    cur.pop();
+                }
+                let (segs, j2) = chain_after(&toks, j);
+                for s in segs {
+                    cur.push(s);
+                    out.push(cur.clone());
+                }
+                i = j2;
+                continue;
+            }
+            _ => {}
         }
-        Ok(())
-    })();
+        i += 1;
+    }
+    out
+}
 
-    stack.pop();
-    result?;
-    run(&mut out, &mut chunks, last, src.len());
-    Ok((out, chunks))
+/// 从 `i` 起读 `Ident (:: Ident)*`，返回段列表和结束位置。
+fn chain_after(toks: &[crate::lexer::Token], mut i: usize) -> (Vec<String>, usize) {
+    let mut segs = Vec::new();
+    while let Some(Tok::Ident(n)) = toks.get(i).map(|t| &t.tok) {
+        segs.push(n.clone());
+        i += 1;
+        if is_colon_colon(toks, i) {
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    (segs, i)
+}
+
+fn is_colon_colon(toks: &[crate::lexer::Token], i: usize) -> bool {
+    matches!(toks.get(i).map(|t| &t.tok), Some(Tok::ColonColon))
+}
+
+/// 源码里引用到的模块路径（供 LSP 找依赖文件用）。不带上下文，只看 `@` 开头的绝对引用。
+pub fn refs_of(src: &str) -> Vec<Vec<String>> {
+    scan_refs(src, &[])
+        .into_iter()
+        .filter(|p| !p.is_empty())
+        .collect()
 }
 
 #[cfg(test)]
@@ -325,10 +398,9 @@ mod tests {
 
     impl Resolver for MapResolver {
         fn locate(&self, dir: &str, name: &str) -> Option<String> {
-            for cand in [format!("{dir}/{name}.lx"), format!("{dir}/{name}/mod.lx")] {
-                if self.0.contains_key(&cand) {
-                    return Some(cand);
-                }
+            let cand = format!("{dir}/{name}.lx");
+            if self.0.contains_key(&cand) {
+                return Some(cand);
             }
             None
         }
@@ -347,42 +419,53 @@ mod tests {
     }
 
     #[test]
-    fn loads_sibling_file_into_mod() {
+    fn loads_file_by_at_path() {
         let res = map(&[("/p/geo.lx", "fn area(): i32 { 12 }\n")]);
-        let (out, _sm) = expand_file("mod geo;\nfn main() {}", "/p/main.lx", &res).unwrap();
+        let (out, _sm) = expand_file("fn main() { println(@geo::area()) }\n", "/p/main.lx", &res)
+            .unwrap();
         assert!(out.contains("mod geo {"), "{out}");
         assert!(out.contains("fn area()"), "{out}");
         assert!(out.contains("// # /p/geo.lx"), "应带来源标记：{out}");
-        assert!(bare_mods(&out).is_empty(), "仍有未展开的裸 mod：{out}");
     }
 
     #[test]
-    fn nested_modules_and_dir_layout() {
+    fn loads_nested_dirs_by_path() {
         let res = map(&[
-            ("/p/outer/mod.lx", "mod inner;\nfn helper(): i32 { 5 }\n"),
-            ("/p/outer/inner.lx", "fn deep(): i32 { 6 }\n"),
+            ("/p/geo.lx", "fn area(): i32 { 1 }\n"),
+            ("/p/geo/poly.lx", "fn tri(): i32 { 2 }\n"),
         ]);
-        let (out, _sm) = expand_file("mod outer;\n", "/p/main.lx", &res).unwrap();
-        assert!(out.contains("fn deep()"), "应递归加载：{out}");
-        assert!(out.contains("fn helper()"), "{out}");
-        assert!(bare_mods(&out).is_empty(), "{out}");
+        let (out, _sm) = expand_file("use @geo::poly::tri;\n", "/p/main.lx", &res).unwrap();
+        assert!(out.contains("mod geo {"), "{out}");
+        assert!(out.contains("mod poly {"), "{out}");
+        assert!(out.contains("fn tri()"), "{out}");
     }
 
     #[test]
-    fn missing_module_reports_lx0270() {
+    fn missing_files_are_skipped_not_errors() {
         let res = map(&[]);
-        let e = expand_file("mod nope;\n", "/p/main.lx", &res).unwrap_err();
-        assert_eq!(e.code, "LX0270");
-        assert!(e.msg.contains("nope"), "{}", e.msg);
-        assert_eq!(&e.src[e.span.start..e.span.end], "mod nope;");
+        let (out, _sm) = expand_file("use @nope::gone::f;\n", "/p/main.lx", &res).unwrap();
+        assert!(out.contains("use @nope::gone::f"), "{out}");
+        assert!(!out.contains("mod nope"), "{out}");
     }
 
     #[test]
-    fn cycle_reports_lx0271() {
-        let res = map(&[("/p/a.lx", "mod b;\n"), ("/p/b.lx", "mod a;\n")]);
-        let e = expand_file("mod a;\n", "/p/main.lx", &res).unwrap_err();
-        assert_eq!(e.code, "LX0271");
-        assert!(e.msg.contains("循环引用"), "{}", e.msg);
+    fn self_and_super_references_load_files() {
+        let res = map(&[
+            ("/p/a.lx", "use @a::b::f;\n"),
+            ("/p/a/b.lx", "use super::g;\n"),
+            ("/p/a/b/c.lx", "use self::h;\n"),
+        ]);
+        let (out, _sm) = expand_file("use @a::b::c::go;\n", "/p/main.lx", &res).unwrap();
+        assert!(out.contains("mod a {"), "{out}");
+        assert!(out.contains("mod b {"), "{out}");
+        assert!(out.contains("mod c {"), "{out}");
+    }
+
+    #[test]
+    fn unreferenced_files_are_not_compiled() {
+        let res = map(&[("/p/draft.lx", "fn broken( { \n")]);
+        let (out, _sm) = expand_file("fn main() {}\n", "/p/main.lx", &res).unwrap();
+        assert_eq!(out, "fn main() {}\n");
     }
 
     #[test]
@@ -394,13 +477,11 @@ mod tests {
     }
 
     #[test]
-    fn mod_word_in_comment_or_string_is_ignored() {
+    fn at_path_in_comment_or_string_is_ignored() {
         let res = map(&[("/p/util.lx", "fn u() {}\n")]);
-        let src = "// mod comment;\nlet s = \"mod fake;\"\nmod util;\n";
+        let src = "// @util::fake\nlet s = \"@util::fake\"\nuse @util::u;\n";
         let (out, _sm) = expand_file(src, "/p/main.lx", &res).unwrap();
         assert!(out.contains("fn u()"), "{out}");
-        assert!(out.contains("// mod comment;"), "注释不该被展开：{out}");
-        assert!(out.contains("\"mod fake;\""), "字符串不该被展开：{out}");
         assert_eq!(out.matches("mod util {").count(), 1, "{out}");
     }
 
@@ -408,13 +489,7 @@ mod tests {
     #[test]
     fn source_map_restores_child_file_and_line() {
         let res = map(&[("/p/geo.lx", "fn a() {}\nfn b() { oops() }\n")]);
-        let (text, sm) = expand_file(
-            "mod geo;\nfn main() { geo::b() }\n",
-            "/p/main.lx",
-            &res,
-        )
-        .unwrap();
-        // 在合并文本里定位 `oops`
+        let (text, sm) = expand_file("fn main() { @geo::b() }\n", "/p/main.lx", &res).unwrap();
         let off = text.find("oops").expect("应有 oops");
         let d = Diag::new("LX0206", "未定义的名字 `oops`", Span::new(off, off + 4));
         let s = sm.render(&d);
@@ -422,8 +497,17 @@ mod tests {
         assert!(s.contains(":2:"), "应是子文件第 2 行：{s}");
     }
 
-    /// 仓库里的 examples/multi_file 必须能被真实文件系统解析器展开，
-    /// 这样示例一旦漏文件或被改动，测试就会红。
+    #[test]
+    fn source_map_keeps_root_file_line() {
+        let res = map(&[("/p/geo.lx", "fn a() {}\n")]);
+        let (text, sm) = expand_file("fn main() { nope() }\n", "/p/main.lx", &res).unwrap();
+        let off = text.find("nope").expect("应有 nope");
+        let s = sm.render(&Diag::new("LX0206", "x", Span::new(off, off + 4)));
+        assert!(s.contains("/p/main.lx"), "应指到主文件：{s}");
+        assert!(s.contains(":1:"), "主文件行号不该漂移：{s}");
+    }
+
+    /// 仓库里的 examples/multi_file 必须能被真实文件系统解析器加载
     #[test]
     fn repo_multi_file_example_expands() {
         let main = concat!(
@@ -432,25 +516,8 @@ mod tests {
         );
         let src = std::fs::read_to_string(main).expect("示例入口应存在");
         let (text, _sm) = expand_file(&src, main, &FsResolver).unwrap();
-        for f in ["fn tri_area", "fn make_rect", "fn name()"] {
+        for f in ["fn tri_area", "fn make_rect", "fn name"] {
             assert!(text.contains(f), "展开后应包含 `{f}`");
         }
-        assert!(bare_mods(&text).is_empty(), "不应残留裸 mod");
-    }
-
-    #[test]
-    fn source_map_keeps_root_file_line() {
-        let res = map(&[("/p/geo.lx", "fn a() {}\nfn b() {}\nfn c() {}\n")]);
-        let (text, sm) = expand_file(
-            "mod geo;\nfn main() { nope() }\n",
-            "/p/main.lx",
-            &res,
-        )
-        .unwrap();
-        let off = text.find("nope").expect("应有 nope");
-        let s = sm.render(&Diag::new("LX0206", "x", Span::new(off, off + 4)));
-        assert!(s.contains("/p/main.lx"), "应指到主文件：{s}");
-        // 主文件里 `fn main` 在第 2 行，不应因展开而漂移
-        assert!(s.contains(":2:"), "主文件行号不该漂移：{s}");
     }
 }

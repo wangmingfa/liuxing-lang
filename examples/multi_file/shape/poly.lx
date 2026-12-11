@@ -1,4 +1,4 @@
-// 模块 shape::poly：最内层
-fn name(): str {
+// 模块 @shape::poly：最内层
+pub fn name(): str {
     "rectangle"
 }

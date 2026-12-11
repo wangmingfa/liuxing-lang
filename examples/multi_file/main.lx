@@ -1,12 +1,15 @@
-// 跨文件模块（C10）：`mod NAME;` 会去磁盘找 NAME.lx 或 NAME/mod.lx 并展开。
-// 入口只跑 main.lx，其余文件自动加载：
+// 跨文件模块（C13.1）：目录结构就是模块结构，按 `@` 路径自动加载。
+// 入口只跑 main.lx：
 //   lx run examples/multi_file/main.lx
-mod geom;
-mod shape;
+//   geom.lx          → @geom
+//   shape.lx         → @shape（模块自身的项）
+//   shape/poly.lx    → @shape::poly
+use @geom::tri_area;
+use @shape::make_rect;
 
 fn main() {
-    let r = shape::make_rect(3, 4);
-    println(r.area());
-    println(geom::tri_area(6, 2));
-    println(shape::describe());
+    let r = make_rect(3, 4)
+    println(r.area())
+    println(tri_area(6, 2))
+    println(@shape::describe())
 }
