@@ -1,0 +1,22 @@
+// §5 清理期 Panic（规范 §5.1-5.3）：
+// - 一次释放失败不中断同一清理计划里的其它释放（字段间逐行保护）
+// - Panic 被延迟：记录后继续释放，全部处理完才重抛（退出码 101）
+// - 清理期再次 Panic 是双重 Panic，立即 abort（SIGABRT）
+//
+// 预期输出：body / right / left / panic: boom in Leaf::drop
+struct Leaf { name: str, boom: bool }
+
+impl Leaf {
+    fn drop() {
+        println(self.name)
+        if self.boom { panic("boom in Leaf::drop") }
+    }
+}
+
+struct Pair { left: Leaf, right: Leaf }
+
+fn main() {
+    // 字段逆声明序释放：right 先跑，它 Panic 之后 left 仍会被释放
+    let p = Pair { left: Leaf { name: "left", boom: false }, right: Leaf { name: "right", boom: true } }
+    println("body")
+}
