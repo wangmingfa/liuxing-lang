@@ -1,5 +1,6 @@
 [package]
 name = "deps-demo"
+version = "0.1.0"
 
 [deps]
-json = "../json"
+json = { path = "../json", version = "^0.3" }

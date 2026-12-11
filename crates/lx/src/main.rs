@@ -10,12 +10,14 @@ mod diagnostics;
 mod docmd;
 mod fmt;
 mod lexer;
+mod lockfile;
 mod lsp;
 mod manifest;
 mod modnames;
 mod module;
 mod parser;
 mod sema;
+mod semver;
 
 use std::process::ExitCode;
 
@@ -44,13 +46,14 @@ lx — Liuxing 编译器（流星）
         --dump-ast       额外打印 AST
         --syntax-only    只跑词法+语法，跳过语义
         --verify-output  仅对 .md：把每块真正跑一遍，核对行尾的 `// 输出` 注释
-  build <文件.lx> [-o <可执行>] [--emit-c [<输出.c>]] [--split]
+  build <文件.lx> [-o <可执行>] [--emit-c [<输出.c>]] [--split] [--locked]
         生成可执行文件，默认放在源文件同目录、与源文件同名（Windows 上补 .exe）
         -o <名字>          指定可执行文件名或路径
         --emit-c [<路径>]   只生成 C99 源码（默认 <同名>.c），不编译
         --split          每个模块单独出一个 .o 再链接（C14）：产物是
                          lx_rt.h/.c + lx_prog.h + 每模块一个 u_<模块>.c
                          与 --emit-c 同用时，<路径> 表示输出目录
+        --locked         只校验 lx.lock、不自动更新（对不上报 LX0293）
   run   <文件>... [--split]
         生成 C99 → 调用 cc 编译到临时目录 → 运行 → 清理，透传程序退出码
         --split          按模块分别编译成 .o 再链接
@@ -472,12 +475,14 @@ fn build(args: &[String], run: bool) -> u8 {
     let mut c_out: Option<String> = None;    // --c：C 源码输出路径
     let mut emit_c = false;                  // 只吐 C，不编译
     let mut split = false;                   // C14：每个模块单独出 .o
+    let mut locked = false;                  // C16：只校验 lx.lock，不自动更新
     let mut file: Option<&String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--emit-c" | "--emit" => emit_c = true,
             "--split" => split = true,
+            "--locked" => locked = true,
             "--c" => {
                 emit_c = true;
                 i += 1;
@@ -532,6 +537,11 @@ fn build(args: &[String], run: bool) -> u8 {
         Some(m) => m,
         None => return 2,
     };
+    // C16：把依赖解析结果落到包根目录的 `lx.lock`（`--locked` 时只校验）
+    if let Err(e) = lockfile::sync(path, &man, locked, !run) {
+        eprintln!("error[{}]: {}\n  --> {}", e.code, e.msg, e.path);
+        return 2;
+    }
     let (src, sm) = match module::expand_file_with(&raw, path, &module::FsResolver, &man) {
         Ok(v) => v,
         Err(e) => {
@@ -682,6 +692,10 @@ fn run_cmd(args: &[String]) -> u8 {
     for a in args {
         match a.as_str() {
             "--split" => split = true,
+            "--locked" => {
+                eprintln!("error: `run` 不接受 `--locked`；要校验锁文件请用 `lx build --locked`");
+                return 2;
+            }
             "--emit-c" | "--emit" | "--c" | "-o" | "--out" => {
                 eprintln!("error: `run` 不接受 `--c`/`--emit-c`/`-o`；要留产物请用 `lx build`");
                 return 2;

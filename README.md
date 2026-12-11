@@ -39,7 +39,7 @@ cargo run -p lx -- check examples/scalars.lx --dump-ast
 
 ```
 lx check <文件>... [--dump-ast] [--syntax-only]    词法 + 语法 + 语义检查
-lx build <文件.lx> [-o <可执行>] [--emit-c [<输出.c>]]
+lx build <文件.lx> [-o <可执行>] [--emit-c [<输出.c>]] [--locked]
                                                   前端检查 → C99 → cc 编译 → 可执行
 lx run   <文件>...                                生成 C99 → cc 编译 → 运行 → 清理
 lx fmt   <文件.lx>... [--check] [--stdout]        重排缩进与行内空格，不改变换行结构
@@ -337,6 +337,6 @@ env.sh                非交互 shell 的工具链路径
 ## 下一步
 
 1. C11.6（性能向，可选）：分代假设的测量验证、GC 安全点、移动/压缩；GC 的分配—回收—阈值—上限—阻塞点链路已齐（C11.1–C11.5）。
-2. 模块系统 v2：已全部落地——全路径符号键、C 符号 mangle、跨模块同名、`@m::T`/`@m::Color::Red`、`pub` 强制、`use ... as`、`lx.toml [deps]`、多层依赖（传递依赖键带声明者前缀，间接依赖不可直引）、模块独立编译单元（`lx build --split`）。剩下的是依赖的语义化版本与锁文件（`[deps]` 目前只认本地路径）。
+2. 模块系统 v2：已全部落地——全路径符号键、C 符号 mangle、跨模块同名、`@m::T`/`@m::Color::Red`、`pub` 强制、`use ... as`、`lx.toml [deps]`、多层依赖（传递依赖键带声明者前缀，间接依赖不可直引）、模块独立编译单元（`lx build --split`）。依赖的语义化版本要求与 `lx.lock` 锁文件也已支持（`{ path = "…", version = "^0.3" }`、`lx build --locked`）。
 3. 模式匹配补齐：`|` 分支带绑定、数组模式开头的 `..`（`[.., last]`）。
 4. 工具链与编辑器：Zed/VSCode 扩展语法随语言特性持续对齐；`doc`/`new` 仍是占位子命令（`lx test` 已在 C12 落地）。

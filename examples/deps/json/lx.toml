@@ -1,5 +1,6 @@
 [package]
 name = "json"
+version = "0.3.1"
 
 [deps]
-text = "../text"
+text = { path = "../text", version = ">=1.0, <2.0" }

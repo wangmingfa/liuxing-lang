@@ -18,15 +18,32 @@
 //! 所以 `app → json → text` 时 `text` 的模块键是 `json::text::…`。与 Cargo 一致，
 //! 传递依赖会被构建，但**只有直接声明它的包能引用**：`app` 里写 `text::…` 会报
 //! `LX0290`（要直引就在自己的 `lx.toml` 里声明）。依赖成环报 `LX0291`。
+//!
+//! 版本（C16）：包里可以写 `[package] version = "0.3.1"`，依赖可以加版本要求
+//! `json = { path = "../json", version = "^0.3" }`。没有包仓库，版本只做**兼容性校验**：
+//! 实际版本不满足要求报 `LX0292`；解析结果记在包根目录的 `lx.lock` 里。
 
 use std::collections::BTreeMap;
 
-/// 包清单。`deps` 里的值是**已解析成绝对/相对路径的目录**（相对路径按 `lx.toml` 所在目录算过）。
+use crate::semver::{Req, Version};
+
+/// `[deps]` 里的一项：目录 + 可选的版本要求。
+#[derive(Debug, Clone)]
+pub struct DepSpec {
+    /// 依赖目录（已按清单目录拼接、归一）
+    pub path: String,
+    /// `version = "^0.3"` 这类要求；不写就是 `None`（不做校验）
+    pub req: Option<Req>,
+}
+
+/// 包清单。
 #[derive(Debug, Clone, Default)]
 pub struct Manifest {
     pub name: String,
-    /// 依赖别名 -> 依赖目录（已按清单目录拼接）
-    pub deps: BTreeMap<String, String>,
+    /// `[package] version`（可选）
+    pub version: Option<Version>,
+    /// 依赖别名 -> 目录与版本要求
+    pub deps: BTreeMap<String, DepSpec>,
 }
 
 impl Manifest {
@@ -37,7 +54,7 @@ impl Manifest {
 
     /// 依赖包的根模块文件（`<目录>/lib.lx`）。
     pub fn dep_root_file(&self, alias: &str) -> Option<String> {
-        self.deps.get(alias).map(|d| format!("{d}/lib.lx"))
+        self.deps.get(alias).map(|d| format!("{}/lib.lx", d.path))
     }
 }
 
@@ -50,7 +67,7 @@ pub struct ManifestError {
 }
 
 impl ManifestError {
-    fn new(code: &'static str, path: &str, msg: impl Into<String>) -> Self {
+    pub(crate) fn new(code: &'static str, path: &str, msg: impl Into<String>) -> Self {
         ManifestError {
             code,
             path: path.to_string(),
@@ -119,6 +136,20 @@ pub fn parse(text: &str, path: &str, dir: &str) -> Result<Manifest, ManifestErro
             "package" => {
                 if key == "name" {
                     m.name = val;
+                } else if key == "version" {
+                    match Version::parse(&val) {
+                        Some(v) => m.version = Some(v),
+                        None => {
+                            return Err(ManifestError::new(
+                                "LX0278",
+                                path,
+                                format!(
+                                    "第 {} 行 `version` 不是语义化版本（要写成 `主.次.修订`，如 `0.3.1`）：{val}",
+                                    lineno + 1
+                                ),
+                            ))
+                        }
+                    }
                 }
             }
             "deps" => {
@@ -145,24 +176,119 @@ pub fn parse(text: &str, path: &str, dir: &str) -> Result<Manifest, ManifestErro
                         format!("`{key}` 是模块路径关键字，不能当依赖别名"),
                     ));
                 }
-                if val.is_empty() {
+                // 两种写法：`json = "../json"` 或
+                // `json = { path = "../json", version = "^0.3" }`
+                let raw = v.trim();
+                let (path_val, req_val) = if raw.starts_with('{') {
+                    let Some(fields) = parse_inline_table(raw) else {
+                        return Err(ManifestError::new(
+                            "LX0278",
+                            path,
+                            format!("第 {} 行的依赖表写坏了：{raw}", lineno + 1),
+                        ));
+                    };
+                    let mut path_val: Option<String> = None;
+                    let mut req_val: Option<String> = None;
+                    for (k, val) in fields {
+                        match k.as_str() {
+                            "path" => path_val = Some(val),
+                            "version" => req_val = Some(val),
+                            other => {
+                                return Err(ManifestError::new(
+                                    "LX0278",
+                                    path,
+                                    format!("第 {} 行的依赖 `{key}` 有未知字段 `{other}`（只认 path / version）", lineno + 1),
+                                ))
+                            }
+                        }
+                    }
+                    match path_val {
+                        Some(p) => (p, req_val),
+                        None => {
+                            return Err(ManifestError::new(
+                                "LX0278",
+                                path,
+                                format!("依赖 `{key}` 的表里没有 `path`（没有包仓库，依赖只能写本地路径）"),
+                            ))
+                        }
+                    }
+                } else {
+                    (unquote(raw), None)
+                };
+                if path_val.is_empty() {
                     return Err(ManifestError::new(
                         "LX0278",
                         path,
                         format!("依赖 `{key}` 没有写路径"),
                     ));
                 }
-                let full = if val.starts_with('/') {
-                    val.clone()
-                } else {
-                    format!("{dir}/{val}")
+                let req = match &req_val {
+                    Some(t) => match Req::parse(t) {
+                        Some(r) => Some(r),
+                        None => {
+                            return Err(ManifestError::new(
+                                "LX0278",
+                                path,
+                                format!("第 {} 行 `version` 版本要求写错了：{t}", lineno + 1),
+                            ))
+                        }
+                    },
+                    None => None,
                 };
-                m.deps.insert(key, normalize(&full));
+                let full = if path_val.starts_with('/') {
+                    path_val.clone()
+                } else {
+                    format!("{dir}/{path_val}")
+                };
+                m.deps.insert(
+                    key,
+                    DepSpec {
+                        path: normalize(&full),
+                        req,
+                    },
+                );
             }
             _ => {}
         }
     }
     Ok(m)
+}
+
+/// `{ path = "../json", version = "^0.3" }` → `[(路径, 值), …]`
+fn parse_inline_table(text: &str) -> Option<Vec<(String, String)>> {
+    let t = text.trim();
+    let inner = t.strip_prefix('{')?.strip_suffix('}')?;
+    let mut out = Vec::new();
+    let mut buf = String::new();
+    let mut in_str = false;
+    for ch in inner.chars() {
+        match ch {
+            '"' => {
+                in_str = !in_str;
+                buf.push(ch);
+            }
+            ',' if !in_str => {
+                if let Some(pair) = inline_pair(&buf) {
+                    out.push(pair);
+                }
+                buf.clear();
+            }
+            _ => buf.push(ch),
+        }
+    }
+    if let Some(pair) = inline_pair(&buf) {
+        out.push(pair);
+    }
+    Some(out)
+}
+
+fn inline_pair(text: &str) -> Option<(String, String)> {
+    let t = text.trim();
+    if t.is_empty() {
+        return None;
+    }
+    let (k, v) = t.split_once('=')?;
+    Some((unquote(k.trim()), unquote(v.trim())))
 }
 
 /// 去掉行尾注释；引号里的 `#` 不算注释。
@@ -219,6 +345,12 @@ pub struct PkgNode {
     pub deps: BTreeMap<String, usize>,
     /// 本包声明了、但别的包才有声明的别名（`LX0290` 提示用）
     pub foreign: Vec<String>,
+    /// `[package] name`（锁文件用；没写就退回前缀最后一段）
+    pub name: String,
+    /// `[package] version`
+    pub version: Option<Version>,
+    /// 父包对本包提出的版本要求（原文）
+    pub req: Option<String>,
     /// 父节点（入口包为 `None`），环检测与报错定位用
     pub parent: Option<usize>,
 }
@@ -271,6 +403,9 @@ pub fn graph_of(root_dir: &str, deps: &[(&str, &str)]) -> PackageGraph {
         dir: root_dir.to_string(),
         deps: BTreeMap::new(),
         foreign: Vec::new(),
+        name: String::new(),
+        version: None,
+        req: None,
         parent: None,
     });
     for (prefix, dir) in deps {
@@ -288,6 +423,9 @@ pub fn graph_of(root_dir: &str, deps: &[(&str, &str)]) -> PackageGraph {
             dir: dir.to_string(),
             deps: BTreeMap::new(),
             foreign: Vec::new(),
+            name: String::new(),
+            version: None,
+            req: None,
             parent: Some(parent),
         });
         g.pkgs[parent].deps.insert(alias, idx);
@@ -317,13 +455,21 @@ pub fn load_graph(entry_path: &str) -> Result<PackageGraph, ManifestError> {
         dir,
         deps: BTreeMap::new(),
         foreign: Vec::new(),
+        name: String::new(),
+        version: None,
+        req: None,
         parent: None,
     });
     let mut i = 0;
     while i < g.pkgs.len() {
         let man = load_dir(&g.pkgs[i].dir)?;
+        if g.pkgs[i].name.is_empty() {
+            g.pkgs[i].name = man.name.clone();
+        }
+        g.pkgs[i].version = man.version;
         let mut resolved: BTreeMap<String, usize> = BTreeMap::new();
-        for (alias, dep_dir) in &man.deps {
+        for (alias, spec) in &man.deps {
+            let dep_dir = &spec.path;
             // 环：沿父链找同一个目录
             let mut cur = Some(i);
             let mut chain: Vec<String> = vec![alias.clone()];
@@ -362,6 +508,9 @@ pub fn load_graph(entry_path: &str) -> Result<PackageGraph, ManifestError> {
                 dir: dep_dir.clone(),
                 deps: BTreeMap::new(),
                 foreign: Vec::new(),
+                name: String::new(),
+                version: None,
+                req: spec.req.as_ref().map(|r| r.text.clone()),
                 parent: Some(i),
             });
             resolved.insert(alias.clone(), idx);
@@ -369,6 +518,43 @@ pub fn load_graph(entry_path: &str) -> Result<PackageGraph, ManifestError> {
         g.pkgs[i].deps = resolved;
         i += 1;
     }
+    // 版本要求：每条 `version = "…"` 都要被实际版本满足
+    for i in 1..g.pkgs.len() {
+        let Some(req_text) = g.pkgs[i].req.clone() else {
+            continue;
+        };
+        let Some(req) = Req::parse(&req_text) else {
+            continue;
+        };
+        let alias = g.pkgs[i]
+            .prefix
+            .last()
+            .cloned()
+            .unwrap_or_default();
+        let path = format!("{}/lx.toml", g.pkgs[i].dir);
+        match g.pkgs[i].version {
+            Some(v) if req.matches(&v) => {}
+            Some(v) => {
+                return Err(ManifestError::new(
+                    "LX0292",
+                    &path,
+                    format!(
+                        "版本不满足：依赖 `{alias}` 要求 `{req_text}`，但它的 `[package] version` 是 `{v}`"
+                    ),
+                ))
+            }
+            None => {
+                return Err(ManifestError::new(
+                    "LX0292",
+                    &path,
+                    format!(
+                        "版本不满足：依赖 `{alias}` 写了版本要求 `{req_text}`，但它自己没有写 `[package] version`"
+                    ),
+                ))
+            }
+        }
+    }
+
     // 间接依赖：别的包声明过、本包没声明的别名
     let mut all: Vec<String> = Vec::new();
     for p in &g.pkgs {
@@ -429,9 +615,89 @@ mod tests {
         )
         .unwrap();
         assert_eq!(m.name, "app");
-        assert_eq!(m.deps["json"], "/json");
-        assert_eq!(m.deps["util"], "/opt/lx/util");
+        assert_eq!(m.deps["json"].path, "/json");
+        assert_eq!(m.deps["util"].path, "/opt/lx/util");
         assert_eq!(m.dep_root_file("json").unwrap(), "/json/lib.lx");
+    }
+
+    #[test]
+    fn parses_inline_table_with_version() {
+        let m = parse(
+            "[package]\nversion = \"0.1.0\"\n\n[deps]\njson = { path = \"../json\", version = \">=1.0, <2.0\" }\n",
+            "/p/lx.toml",
+            "/p",
+        )
+        .unwrap();
+        assert_eq!(m.version.unwrap().to_string(), "0.1.0");
+        let spec = &m.deps["json"];
+        assert_eq!(spec.path, "/json");
+        assert_eq!(spec.req.as_ref().unwrap().text, ">=1.0, <2.0");
+        // 只要路径的老写法
+        let m = parse("[deps]\njson = \"../json\"\n", "/p/lx.toml", "/p").unwrap();
+        assert!(m.deps["json"].req.is_none());
+    }
+
+    #[test]
+    fn rejects_bad_version_fields() {
+        // 版本号本身写错
+        let e = parse("[package]\nversion = \"1.2.3.4\"\n", "/p/lx.toml", "/p").unwrap_err();
+        assert_eq!(e.code, "LX0278");
+        // 内联表里出现未知字段
+        let e = parse(
+            "[deps]\njson = { path = \"../json\", vers = \"1\" }\n",
+            "/p/lx.toml",
+            "/p",
+        )
+        .unwrap_err();
+        assert_eq!(e.code, "LX0278");
+        // 内联表缺 path
+        let e = parse(
+            "[deps]\njson = { version = \"1\" }\n",
+            "/p/lx.toml",
+            "/p",
+        )
+        .unwrap_err();
+        assert_eq!(e.code, "LX0278");
+        // 版本要求语法错
+        let e = parse(
+            "[deps]\njson = { path = \"../json\", version = \"~>1\" }\n",
+            "/p/lx.toml",
+            "/p",
+        )
+        .unwrap_err();
+        assert_eq!(e.code, "LX0278");
+    }
+
+    #[test]
+    fn graph_checks_version_requirements() {
+        let root = scratch("ver");
+        for (sub, text) in [
+            ("app", "[deps]\njson = { path = \"../json\", version = \"^0.3\" }\n"),
+            ("json", "[package]\nname = \"json\"\nversion = \"0.3.1\"\n"),
+        ] {
+            let d = format!("{root}/{sub}");
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(format!("{d}/lx.toml"), text).unwrap();
+        }
+        let g = load_graph(&format!("{root}/app/main.lx")).unwrap();
+        assert_eq!(g.pkgs[1].name, "json");
+        assert_eq!(g.pkgs[1].version.unwrap().to_string(), "0.3.1");
+        assert_eq!(g.pkgs[1].req.as_deref(), Some("^0.3"));
+
+        // 版本对不上
+        std::fs::write(
+            format!("{root}/json/lx.toml"),
+            "[package]\nname = \"json\"\nversion = \"0.4.0\"\n",
+        )
+        .unwrap();
+        let e = load_graph(&format!("{root}/app/main.lx")).unwrap_err();
+        assert_eq!(e.code, "LX0292");
+        assert!(e.msg.contains("^0.3") && e.msg.contains("0.4.0"), "{}", e.msg);
+
+        // 被要求版本但自己没写
+        std::fs::write(format!("{root}/json/lx.toml"), "[package]\nname = \"json\"\n").unwrap();
+        let e = load_graph(&format!("{root}/app/main.lx")).unwrap_err();
+        assert_eq!(e.code, "LX0292");
     }
 
     #[test]

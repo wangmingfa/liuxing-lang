@@ -1,0 +1,14 @@
+# 由 lx 自动生成：依赖解析结果。改依赖后重新构建即可更新，不必手改。
+version = 1
+
+[[package]]
+name = "json"
+version = "0.3.1"
+path = "../json"
+reqs = ["^0.3"]
+
+[[package]]
+name = "text"
+version = "1.2.0"
+path = "../text"
+reqs = [">=1.0, <2.0"]

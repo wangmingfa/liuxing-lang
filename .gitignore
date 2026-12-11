@@ -5,6 +5,13 @@
 /*.c
 /examples/*
 !/examples/*.lx
+# 但依赖示例的清单与锁文件要进版本库（其余产物仍然忽略）
+!/examples/*/
+!/examples/**/*.lx
+!/examples/**/lx.toml
+!/examples/**/lx.lock
+/examples/**/*.c
+/examples/**/main
 
 # Zed 扩展开发：本地 grammar 镜像与构建产物
 /extensions/.grammar-repo
