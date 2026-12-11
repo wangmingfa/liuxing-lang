@@ -32,8 +32,8 @@ pub struct FsResolver;
 
 impl Resolver for FsResolver {
     fn locate(&self, dir: &str, name: &str) -> Option<String> {
-        let cand = format!("{dir}/{name}.lx");
-        if std::path::Path::new(&cand).is_file() {
+        let cand = crate::paths::join(dir, &format!("{name}.lx"));
+        if crate::paths::is_file(&cand) {
             return Some(cand);
         }
         None
@@ -202,16 +202,12 @@ pub fn expand_file_with(
 }
 
 fn parent_dir(path: &str) -> String {
-    match path.rfind('/') {
-        Some(0) => "/".to_string(),
-        Some(i) => path[..i].to_string(),
-        None => ".".to_string(),
-    }
+    crate::paths::parent(path)
 }
 
 /// 模块 `segs` 对应的文件路径：`<root>/<a>/<b>.lx`；根模块没有文件（就是入口文件）。
 fn module_file(root: &str, segs: &[String]) -> String {
-    format!("{}/{}.lx", root, segs.join("/"))
+    crate::paths::join(root, &format!("{}.lx", segs.join("/")))
 }
 
 /// 一个包在模块树里的位置：`prefix` 是它在合并源码里的键前缀（入口包为空、
@@ -670,7 +666,7 @@ mod tests {
 
     impl Resolver for MapResolver {
         fn locate(&self, dir: &str, name: &str) -> Option<String> {
-            let cand = format!("{dir}/{name}.lx");
+            let cand = crate::paths::join(dir, &format!("{name}.lx"));
             if self.0.contains_key(&cand) {
                 return Some(cand);
             }

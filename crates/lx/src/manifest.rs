@@ -110,7 +110,7 @@ impl Manifest {
     pub fn lib_file(&self, dir: &str) -> String {
         self.lib_path
             .clone()
-            .unwrap_or_else(|| format!("{dir}/lib.lx"))
+            .unwrap_or_else(|| crate::paths::join(dir, "lib.lx"))
     }
 
     /// 按名字选 `[[bin]]`；没给名字时，只有一个才能自动选。
@@ -175,7 +175,7 @@ pub fn load_for(entry_path: &str) -> Result<Manifest, ManifestError> {
 
 /// 读取某个包目录下的 `lx.toml`；没有就返回空清单。
 pub fn load_dir(dir: &str) -> Result<Manifest, ManifestError> {
-    let path = format!("{dir}/lx.toml");
+    let path = crate::paths::join(dir, "lx.toml");
     match std::fs::read_to_string(&path) {
         Ok(text) => {
             let m = parse(&text, &path, dir)?;
@@ -193,19 +193,11 @@ pub fn load_dir(dir: &str) -> Result<Manifest, ManifestError> {
 
 /// 相对路径拼上清单目录；绝对路径原样归一。
 fn join_dir(dir: &str, p: &str) -> String {
-    if p.starts_with('/') {
-        normalize(p)
-    } else {
-        normalize(&format!("{dir}/{p}"))
-    }
+    crate::paths::join(dir, p)
 }
 
 fn parent_dir(path: &str) -> String {
-    match path.rfind('/') {
-        Some(0) => "/".to_string(),
-        Some(i) => path[..i].to_string(),
-        None => ".".to_string(),
-    }
+    crate::paths::parent(path)
 }
 
 /// 解析清单文本。`dir` 是 `lx.toml` 所在目录，依赖的相对路径按它拼接。
@@ -425,11 +417,7 @@ pub fn parse(text: &str, path: &str, dir: &str) -> Result<Manifest, ManifestErro
                     },
                     None => None,
                 };
-                let full = if path_val.starts_with('/') {
-                    path_val.clone()
-                } else {
-                    format!("{dir}/{path_val}")
-                };
+                let full = crate::paths::join(dir, &path_val);
                 m.deps.insert(
                     key,
                     DepSpec {
@@ -711,7 +699,7 @@ pub fn graph_of(root_dir: &str, deps: &[(&str, &str)]) -> PackageGraph {
         g.pkgs.push(PkgNode {
             prefix: segs,
             dir: dir.to_string(),
-            lib: format!("{dir}/lib.lx"),
+            lib: crate::paths::join(dir, "lib.lx"),
             deps: BTreeMap::new(),
             foreign: Vec::new(),
             name: String::new(),
@@ -769,7 +757,7 @@ pub fn load_graph(entry_path: &str) -> Result<PackageGraph, ManifestError> {
                     chain.reverse();
                     return Err(ManifestError::new(
                         "LX0291",
-                        &format!("{}/lx.toml", g.pkgs[n].dir),
+                        &crate::paths::join(&g.pkgs[n].dir, "lx.toml"),
                         format!(
                             "依赖成环：{} → {}（`{}` 又指向了 `{}`）",
                             g.pkgs[n].prefix.join("::"),
@@ -786,7 +774,7 @@ pub fn load_graph(entry_path: &str) -> Result<PackageGraph, ManifestError> {
             if depth > MAX_PKG_DEPTH {
                 return Err(ManifestError::new(
                     "LX0291",
-                    &format!("{}/lx.toml", g.pkgs[i].dir),
+                    &crate::paths::join(&g.pkgs[i].dir, "lx.toml"),
                     format!("依赖嵌套超过 {MAX_PKG_DEPTH} 层"),
                 ));
             }
@@ -819,7 +807,7 @@ pub fn load_graph(entry_path: &str) -> Result<PackageGraph, ManifestError> {
             continue;
         };
         let alias = g.pkgs[i].prefix.last().cloned().unwrap_or_default();
-        let path = format!("{}/lx.toml", g.pkgs[i].dir);
+        let path = crate::paths::join(&g.pkgs[i].dir, "lx.toml");
         match g.pkgs[i].version {
             Some(v) if req.matches(&v) => {}
             Some(v) => {
@@ -861,29 +849,7 @@ pub fn load_graph(entry_path: &str) -> Result<PackageGraph, ManifestError> {
 
 /// 目录拼接后的 `..` / `.` 归一（只按字符串处理，不碰文件系统）。
 pub fn normalize(path: &str) -> String {
-    let abs = path.starts_with('/');
-    let mut parts: Vec<&str> = Vec::new();
-    for seg in path.split('/') {
-        match seg {
-            "" | "." => {}
-            ".." => {
-                if matches!(parts.last(), Some(p) if *p != "..") {
-                    parts.pop();
-                } else if !abs {
-                    parts.push("..");
-                }
-            }
-            s => parts.push(s),
-        }
-    }
-    let joined = parts.join("/");
-    if abs {
-        format!("/{joined}")
-    } else if joined.is_empty() {
-        ".".to_string()
-    } else {
-        joined
-    }
+    crate::paths::normalize(path)
 }
 
 #[cfg(test)]

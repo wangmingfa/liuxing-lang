@@ -107,7 +107,7 @@ pub fn run(args: &[String]) -> u8 {
     };
 
     for (name, body) in [("lx.toml", toml.as_str()), (file, src.as_str())] {
-        let path = format!("{dir}/{name}");
+        let path = crate::paths::join(&dir, name);
         if let Err(e) = std::fs::write(&path, body) {
             eprintln!("error: 无法写入 `{path}`：{e}");
             return 2;

@@ -120,11 +120,7 @@ fn comps(p: &str) -> Vec<&str> {
 }
 
 fn parent_dir(path: &str) -> String {
-    match path.rfind('/') {
-        Some(0) => "/".to_string(),
-        Some(i) => path[..i].to_string(),
-        None => ".".to_string(),
-    }
+    crate::paths::parent(path)
 }
 
 #[cfg(test)]
