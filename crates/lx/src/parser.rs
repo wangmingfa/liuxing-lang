@@ -363,6 +363,7 @@ impl Parser<'_, '_> {
             self.tok(),
             Tok::Pub
                 | Tok::Copy
+                | Tok::Unsafe
                 | Tok::Hash
                 | Tok::Fn
                 | Tok::Struct
@@ -419,7 +420,34 @@ impl Parser<'_, '_> {
             is_pub = true;
         }
         let is_copy = self.eat(&Tok::Copy);
+        // §17.2：`unsafe share struct/enum` —— 唯一的手写 share 入口。
+        // `share` 是上下文关键字（不进词法关键字表，免得撞用户标识符）。
+        let mut is_unsafe_share = false;
+        if matches!(self.tok(), Tok::Unsafe)
+            && matches!(self.tok_at(1), Tok::Ident(n) if n == "share")
+        {
+            self.pos += 2;
+            is_unsafe_share = true;
+        }
         match self.tok().clone() {
+            Tok::Trait
+            | Tok::Impl
+            | Tok::Mod
+            | Tok::Use
+            | Tok::Const
+            | Tok::Let
+            | Tok::Fn
+            | Tok::Async
+                if is_unsafe_share =>
+            {
+                let span = self.span();
+                self.diags.push(Diag::new(
+                    "LX0282",
+                    "`unsafe share` 只能用在 `struct` 或 `enum` 声明前",
+                    span,
+                ));
+                Err(PErr { span })
+            }
             Tok::Fn | Tok::Async => Ok(Item::Fn(self.fn_decl(is_pub, attrs)?)),
             other if !attrs.is_empty() => {
                 let span = attrs.first().map(|a| a.span).unwrap_or_else(|| self.span());
@@ -434,8 +462,8 @@ impl Parser<'_, '_> {
                 ));
                 Err(PErr { span })
             }
-            Tok::Struct => self.struct_decl(is_pub, is_copy),
-            Tok::Enum => self.enum_decl(is_pub, is_copy),
+            Tok::Struct => self.struct_decl(is_pub, is_copy, is_unsafe_share),
+            Tok::Enum => self.enum_decl(is_pub, is_copy, is_unsafe_share),
             Tok::Trait => self.trait_decl(is_pub),
             Tok::Impl => self.impl_block(),
             Tok::Mod => self.mod_decl(),
@@ -605,7 +633,7 @@ impl Parser<'_, '_> {
         })
     }
 
-    fn struct_decl(&mut self, is_pub: bool, is_copy: bool) -> PResult<Item> {
+    fn struct_decl(&mut self, is_pub: bool, is_copy: bool, is_unsafe_share: bool) -> PResult<Item> {
         let span = self.span();
         self.expect(Tok::Struct, "`struct`")?;
         let name = self.ident("结构体名")?;
@@ -664,6 +692,7 @@ impl Parser<'_, '_> {
             span,
             is_pub,
             is_copy,
+            is_unsafe_share,
             name,
             generics,
             fields,
@@ -679,7 +708,7 @@ impl Parser<'_, '_> {
         Ok(FieldDecl { is_pub, name, ty })
     }
 
-    fn enum_decl(&mut self, is_pub: bool, is_copy: bool) -> PResult<Item> {
+    fn enum_decl(&mut self, is_pub: bool, is_copy: bool, is_unsafe_share: bool) -> PResult<Item> {
         let span = self.span();
         self.expect(Tok::Enum, "`enum`")?;
         let name = self.ident("枚举名")?;
@@ -741,6 +770,7 @@ impl Parser<'_, '_> {
             span,
             is_pub,
             is_copy,
+            is_unsafe_share,
             name,
             generics,
             variants,

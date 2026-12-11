@@ -80,6 +80,9 @@ pub struct StructDecl {
     pub span: Span,
     pub is_pub: bool,
     pub is_copy: bool,
+    /// §17.2：`unsafe share struct` —— 作者显式声明该类型可跨线程共享，
+    /// 编译器不再按字段推导（唯一的手写 share 入口）
+    pub is_unsafe_share: bool,
     pub name: String,
     pub generics: Vec<GenericParam>,
     pub fields: Vec<FieldDecl>,
@@ -100,6 +103,8 @@ pub struct EnumDecl {
     pub span: Span,
     pub is_pub: bool,
     pub is_copy: bool,
+    /// §17.2：`unsafe share enum` —— 同 StructDecl 的手写 share 入口
+    pub is_unsafe_share: bool,
     pub name: String,
     pub generics: Vec<GenericParam>,
     pub variants: Vec<VariantDecl>,

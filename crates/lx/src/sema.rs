@@ -397,52 +397,74 @@ pub struct Checker {
     /// 正在检查 `drop()` 体（§8.1 P5）：此处的 move 检查用资源规范的 `E0301`，
     /// 而不是核心语言的 `LX0201`——两者的判定条件相同，只是分属两套编号
     in_drop_body: usize,
+    /// §17.2：`unsafe share` 显式声明的类型（键与 `structs`/`enums` 一致，全路径）。
+    /// 这是唯一的手写 share 入口；推导遇这些类型直接判 share，不再看字段。
+    unsafe_share: std::collections::HashSet<String>,
+    /// §17.2：share 推导缓存（键 = `Ty::render()`）。递归类型（经由容器间接引用
+    /// 自己，如链表）以「进行中 → 乐观 share」处理：无裸指针的语言里，
+    /// 环内只可能经容器中转，环本身不引入不可 share 的成员。
+    share_cache: std::cell::RefCell<HashMap<String, bool>>,
+    share_visiting: std::cell::RefCell<std::collections::HashSet<String>>,
 }
 
 pub fn check(prog: &Program) -> Vec<Diag> {
-    let mut c = Checker {
-        diags: Vec::new(),
-        mod_path: Vec::new(),
-        use_bindings: HashMap::new(),
-        pub_keys: std::collections::HashSet::new(),
-        pkg_deps: prog.pkg_deps.clone(),
-        pkg_prefixes: prog.pkg_prefixes.clone(),
-        fns: HashMap::new(),
-        methods: HashMap::new(),
-        structs: HashMap::new(),
-        enums: HashMap::new(),
-        consts: HashMap::new(),
-        globals: HashMap::new(),
-        locals: Vec::new(),
-        scopes: vec![HashMap::new()],
-        scope_locals: vec![0],
-        self_ty: None,
-        ret_ty: Ty::Unit,
-        frames: Vec::new(),
-        cur_span: Span::default(),
-        in_loop: false,
-        break_stack: Vec::new(),
-        point: 0,
-        fn_end: 0,
-        accesses: Vec::new(),
-        borrows: Vec::new(),
-        carriers: HashMap::new(),
-        pending_borrows: Vec::new(),
-        pending_captures: Vec::new(),
-        traits: builtin_traits(),
-        trait_impls: HashMap::new(),
-        cur_bounds: Vec::new(),
-        drop_infos: HashMap::new(),
-        in_defer: 0,
-        in_drop_body: 0,
-    };
-    c.declare(prog);
-    c.install_builtin_types();
-    c.signatures(prog);
-    c.drop_analysis(prog);
-    c.bodies(prog);
-    c.resolve_borrows();
+    let mut c = Checker::new(prog);
+    c.run(prog);
     c.diags
+}
+
+impl Checker {
+    fn new(prog: &Program) -> Checker {
+        Checker {
+            diags: Vec::new(),
+            mod_path: Vec::new(),
+            use_bindings: HashMap::new(),
+            pub_keys: std::collections::HashSet::new(),
+            pkg_deps: prog.pkg_deps.clone(),
+            pkg_prefixes: prog.pkg_prefixes.clone(),
+            fns: HashMap::new(),
+            methods: HashMap::new(),
+            structs: HashMap::new(),
+            enums: HashMap::new(),
+            consts: HashMap::new(),
+            globals: HashMap::new(),
+            locals: Vec::new(),
+            scopes: vec![HashMap::new()],
+            scope_locals: vec![0],
+            self_ty: None,
+            ret_ty: Ty::Unit,
+            frames: Vec::new(),
+            cur_span: Span::default(),
+            in_loop: false,
+            break_stack: Vec::new(),
+            point: 0,
+            fn_end: 0,
+            accesses: Vec::new(),
+            borrows: Vec::new(),
+            carriers: HashMap::new(),
+            pending_borrows: Vec::new(),
+            pending_captures: Vec::new(),
+            traits: builtin_traits(),
+            trait_impls: HashMap::new(),
+            cur_bounds: Vec::new(),
+            drop_infos: HashMap::new(),
+            in_defer: 0,
+            in_drop_body: 0,
+            unsafe_share: std::collections::HashSet::new(),
+            share_cache: std::cell::RefCell::new(HashMap::new()),
+            share_visiting: std::cell::RefCell::new(std::collections::HashSet::new()),
+        }
+    }
+
+    /// 检查流水线：声明 → 内建类型 → 签名 → 析构分析 → 函数体 → 借用后置判定
+    fn run(&mut self, prog: &Program) {
+        self.declare(prog);
+        self.install_builtin_types();
+        self.signatures(prog);
+        self.drop_analysis(prog);
+        self.bodies(prog);
+        self.resolve_borrows();
+    }
 }
 
 impl Checker {
@@ -679,6 +701,9 @@ impl Checker {
                     if s.is_pub {
                         self.pub_keys.insert(key.clone());
                     }
+                    if s.is_unsafe_share {
+                        self.unsafe_share.insert(key.clone());
+                    }
                     if self.structs.contains_key(&key) {
                         self.err_at("LX0231", format!("类型 `{}` 重复定义", s.name), s.span);
                     }
@@ -695,6 +720,9 @@ impl Checker {
                     let key = self.key_of(&e.name);
                     if e.is_pub {
                         self.pub_keys.insert(key.clone());
+                    }
+                    if e.is_unsafe_share {
+                        self.unsafe_share.insert(key.clone());
                     }
                     if self.enums.contains_key(&key) {
                         self.err_at("LX0231", format!("类型 `{}` 重复定义", e.name), e.span);
@@ -6243,9 +6271,298 @@ fn walk_drop_expr(e: &Expr, out: &mut Vec<(&'static str, String, Span)>) {
     }
 }
 
+// ===== §17.2 `share` 能力推导（纯编译期，零运行时开销） =====
+
+/// E0501 字段路径树的结点：本层的描述 + 下一层的字段标签与违例
+struct ShareViol {
+    /// 本层为何不可 share（叶子原因；复合层为空——由子层继续展开）
+    leaf: Option<String>,
+    /// 指向违例成员的标签（`字段 \`server\`` / `变体 \`Some\` 的载荷`）与子违例
+    child: Option<(String, Box<ShareViol>)>,
+}
+
+impl Checker {
+    /// §17.2 传染规则：`share(T)` 当且仅当 T 的全部成员都 share。
+    /// - 值类型（整数/浮点/bool/char/str）share；
+    /// - 容器按元素类型推导；
+    /// - 借用（`&T`）不 share——借用不能跨线程；
+    /// - 泛型参数（`Ty::Param`）在单态化前未知，按不共享处理（§16.3 的同一原则）；
+    /// - 函数/闭包类型 share：v1 闭包按值捕获，捕获值自身的 share 检查在
+    ///   spawn/spawn_thread 提交点按捕获集合做（E0502/E0503，M3/M4 接线）；
+    /// - `unsafe share` 声明的类型直接判 share，不再看字段。
+    fn is_share(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Unit | Ty::Never | Ty::Bool | Ty::Char | Ty::Int(_) | Ty::Float(_) | Ty::Str => {
+                true
+            }
+            // Error 不再引发连锁报错
+            Ty::Error => true,
+            Ty::Ref { .. } => false,
+            Ty::Param(_) => false,
+            Ty::Array(elem, _) | Ty::Slice(elem) => self.is_share(elem),
+            Ty::Tuple(items) => items.iter().all(|t| self.is_share(t)),
+            Ty::Fn { .. } => true,
+            Ty::Named { name, args } => self.named_is_share(name, args),
+        }
+    }
+
+    /// Named 类型的 share 判定：带缓存与递归保护（结果按类型文本缓存）。
+    fn named_is_share(&self, name: &str, args: &[Ty]) -> bool {
+        let key = if args.is_empty() {
+            name.to_string()
+        } else {
+            format!(
+                "{name}<{}>",
+                args.iter()
+                    .map(|t| t.render())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
+        if let Some(v) = self.share_cache.borrow().get(&key) {
+            return *v;
+        }
+        // 进行中的递归：乐观 share。无裸指针的语言里，环只能经容器中转
+        // （`struct Node { next: Vec<Node> }`），环本身不引入不可 share 成员；
+        // 若环里真有借用/泛型参数，展开路径会在别的分支落到 false。
+        if !self.share_visiting.borrow_mut().insert(key.clone()) {
+            return true;
+        }
+        let result = self.compute_named_share(name, args);
+        self.share_visiting.borrow_mut().remove(&key);
+        self.share_cache.borrow_mut().insert(key, result);
+        result
+    }
+
+    fn compute_named_share(&self, name: &str, args: &[Ty]) -> bool {
+        // 内建容器：按元素类型推导（§17.2「容器按元素类型推导」）
+        match name {
+            "Vec" | "Range" | "Iter" | "Set" => {
+                return args.iter().all(|a| self.is_share(a));
+            }
+            "Map" => {
+                return args.iter().all(|a| self.is_share(a));
+            }
+            _ => {}
+        }
+        // unsafe share 显式声明：作者承担责任（§17.2 末条），不再看字段
+        if self
+            .unsafe_share
+            .iter()
+            .any(|k| k.ends_with(name) || k == name)
+        {
+            return true;
+        }
+        if let Some(info) = self.struct_of(name) {
+            let info = info.clone();
+            let bound = bind_generic(&info.generics, args);
+            return info
+                .fields
+                .iter()
+                .all(|(_, ft)| self.is_share(&subst_ty(ft, &bound)));
+        }
+        if let Some(info) = self.enum_of(name) {
+            let info = info.clone();
+            let bound = bind_generic(&info.generics, args);
+            let payloads: Vec<Ty> = info
+                .variants
+                .iter()
+                .flat_map(|(_, vf)| match vf {
+                    VarFields::Unit => Vec::new(),
+                    VarFields::Tuple(ts) => ts.iter().map(|t| subst_ty(t, &bound)).collect(),
+                    VarFields::Struct(fs) => fs.iter().map(|(_, t)| subst_ty(t, &bound)).collect(),
+                })
+                .collect();
+            return payloads.iter().all(|t| self.is_share(t));
+        }
+        // 表里查不到的具名类型（依赖包的外部类型等）：默认不 share
+        false
+    }
+
+    /// E0501 要求的字段路径树：从 ty 找第一条「不可 share」的路径逐层展开。
+    /// 规范示例：
+    /// ```text
+    /// 类型 `App` 不是 `share`，不能跨线程共享
+    ///   └─ 字段 `server` 不是 `share`
+    ///      └─ 字段 `raw` 是 `*mut Conn`，默认不可跨线程共享
+    /// ```
+    fn share_violation(&self, ty: &Ty) -> Option<ShareViol> {
+        if self.is_share(ty) {
+            return None;
+        }
+        let leaf = |reason: String| {
+            Some(ShareViol {
+                leaf: Some(reason),
+                child: None,
+            })
+        };
+        match ty {
+            Ty::Ref { .. } => leaf(format!("借用 `{}` 不能跨线程", ty.render())),
+            Ty::Param(p) => leaf(format!("泛型参数 `{p}` 在单态化前未知，按不共享处理")),
+            Ty::Named { name, args } => {
+                // 先展开复合层：struct 找第一个违例字段，enum 找第一个违例变体。
+                // 子层是叶子时把原因合并进同一行（对齐规范 E0501 示例的两行式树）。
+                let expand = |label: String, sub: Option<ShareViol>| {
+                    sub.map(|v| {
+                        if let Some(reason) = v.leaf {
+                            ShareViol {
+                                leaf: Some(format!("{label}（{reason}）")),
+                                child: None,
+                            }
+                        } else {
+                            ShareViol {
+                                leaf: None,
+                                child: Some((label, Box::new(v))),
+                            }
+                        }
+                    })
+                };
+                if let Some(info) = self.struct_of(name) {
+                    let info = info.clone();
+                    let bound = bind_generic(&info.generics, args);
+                    for (fname, ft) in &info.fields {
+                        let ft = subst_ty(ft, &bound);
+                        if let Some(v) = self.share_violation(&ft) {
+                            return expand(format!("字段 `{fname}` 不是 `share`"), Some(v));
+                        }
+                    }
+                    return None;
+                }
+                if let Some(info) = self.enum_of(name) {
+                    let info = info.clone();
+                    let bound = bind_generic(&info.generics, args);
+                    for (vname, vf) in &info.variants {
+                        let payloads: Vec<Ty> = match vf {
+                            VarFields::Unit => Vec::new(),
+                            VarFields::Tuple(ts) => {
+                                ts.iter().map(|t| subst_ty(t, &bound)).collect()
+                            }
+                            VarFields::Struct(fs) => {
+                                fs.iter().map(|(_, t)| subst_ty(t, &bound)).collect()
+                            }
+                        };
+                        for pt in &payloads {
+                            if let Some(v) = self.share_violation(pt) {
+                                return expand(
+                                    format!("变体 `{vname}` 的载荷不是 `share`"),
+                                    Some(v),
+                                );
+                            }
+                        }
+                    }
+                    return None;
+                }
+                leaf(format!("类型 `{}` 默认不可跨线程共享", ty.render()))
+            }
+            // 容器/元组不可 share 必然因为元素不可 share
+            Ty::Array(elem, _) | Ty::Slice(elem) => {
+                let t = elem.clone();
+                self.share_violation(&t).map(|v| ShareViol {
+                    leaf: None,
+                    child: Some((
+                        format!("元素类型 `{}` 不是 `share`", ty.render()),
+                        Box::new(v),
+                    )),
+                })
+            }
+            Ty::Tuple(items) => {
+                for (i, it) in items.iter().enumerate() {
+                    if let Some(v) = self.share_violation(it) {
+                        return Some(ShareViol {
+                            leaf: None,
+                            child: Some((format!("第 {i} 个成员不是 `share`"), Box::new(v))),
+                        });
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// 跨线程入口（M3/M4 的 spawn / spawn_thread / spawn_blocking 接线点）：
+    /// ty 不可 share 时报 E0501，消息带字段路径树与修法帮助。
+    /// v1 语言尚无跨线程入口，本方法先立框架（单测直接驱动）。
+    #[allow(dead_code)]
+    fn require_share(&mut self, ty: &Ty, span: Span, ctx: &str) {
+        if self.is_share(ty) {
+            return;
+        }
+        let mut msg = format!(
+            "类型 `{}` 不是 `share`，不能跨线程共享（{}）",
+            ty.render(),
+            ctx
+        );
+        if let Some(v) = self.share_violation(ty) {
+            // 树形缩进：每层两个空格，结点前缀 `└─ `
+            let mut prefix = String::from("  ");
+            let mut cur = &v;
+            loop {
+                match (&cur.leaf, &cur.child) {
+                    (Some(reason), _) => {
+                        msg.push_str(&format!("\n{prefix}└─ {reason}"));
+                    }
+                    (None, Some((label, sub))) => {
+                        msg.push_str(&format!("\n{prefix}└─ {label}"));
+                        prefix.push_str("   ");
+                        cur = sub.as_ref();
+                        continue;
+                    }
+                    (None, None) => {}
+                }
+                break;
+            }
+            msg.push_str("\n帮助：若确认安全，可对包装类型声明 `unsafe share`，或改为持有互斥包装（如 Mutex）");
+        }
+        self.err_at("E0501", msg, span);
+    }
+}
+
+/// 泛型形参 → 实参 的按名绑定（`generics[i]` 对应 `args[i]`）
+fn bind_generic(generics: &[String], args: &[Ty]) -> HashMap<String, Ty> {
+    let mut m = HashMap::new();
+    for (i, g) in generics.iter().enumerate() {
+        if let Some(a) = args.get(i) {
+            m.insert(g.clone(), a.clone());
+        }
+    }
+    m
+}
+
+/// 把 ty 里的 `Param(name)` 替换为绑定值（只替换当前层；嵌套 Named 的实参
+/// 由其自身推导时处理）
+fn subst_ty(ty: &Ty, bound: &HashMap<String, Ty>) -> Ty {
+    match ty {
+        Ty::Param(p) => bound.get(p).cloned().unwrap_or_else(|| ty.clone()),
+        Ty::Named { name, args } => Ty::Named {
+            name: name.clone(),
+            args: args.iter().map(|a| subst_ty(a, bound)).collect(),
+        },
+        Ty::Ref { mutable, inner } => Ty::Ref {
+            mutable: *mutable,
+            inner: Box::new(subst_ty(inner, bound)),
+        },
+        Ty::Array(elem, n) => Ty::Array(Box::new(subst_ty(elem, bound)), *n),
+        Ty::Slice(elem) => Ty::Slice(Box::new(subst_ty(elem, bound))),
+        Ty::Tuple(items) => Ty::Tuple(items.iter().map(|t| subst_ty(t, bound)).collect()),
+        Ty::Fn {
+            is_mut,
+            params,
+            ret,
+        } => Ty::Fn {
+            is_mut: *is_mut,
+            params: params.iter().map(|t| subst_ty(t, bound)).collect(),
+            ret: Box::new(subst_ty(ret, bound)),
+        },
+        other => other.clone(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::check;
+    use super::{Checker, IntTy, Ty};
+    use crate::diagnostics::Span;
     use crate::lexer::lex;
     use crate::parser::parse_program;
 
@@ -6270,6 +6587,130 @@ mod tests {
         prog.pkg_deps = deps.iter().map(|d| d.to_string()).collect();
         prog.pkg_prefixes = prog.pkg_deps.clone();
         check(&prog).into_iter().map(|d| d.code).collect()
+    }
+
+    // ---- §17.2 share 能力推导 ----
+
+    /// 只跑到签名阶段（声明与字段类型都已解析），供 share 推导单测直接查询
+    fn share_checker(src: &str) -> Checker {
+        let mut diags = Vec::new();
+        let toks = lex(src, &mut diags);
+        let prog = parse_program(&toks, &mut diags);
+        assert!(diags.is_empty(), "语法错误：{diags:?}");
+        let mut c = Checker::new(&prog);
+        c.declare(&prog);
+        c.install_builtin_types();
+        c.signatures(&prog);
+        c
+    }
+
+    fn named(name: &str) -> Ty {
+        Ty::Named {
+            name: name.into(),
+            args: vec![],
+        }
+    }
+
+    #[test]
+    fn share_derives_through_fields_and_containers() {
+        let c = share_checker(
+            "struct Cfg { name: str, level: i32 }\n\
+             struct App { cfg: Cfg, tag: Option<str>, nums: Vec<i32> }\n\
+             struct Bad { r: &i32 }\n\
+             struct Wrap { b: Bad }",
+        );
+        assert!(c.is_share(&named("Cfg")), "值字段全 share → Cfg share");
+        assert!(c.is_share(&named("App")), "嵌套复合 + 容器按元素推导");
+        assert!(!c.is_share(&named("Bad")), "借用字段不 share");
+        assert!(
+            !c.is_share(&named("Wrap")),
+            "传染：字段不 share → 整体不 share"
+        );
+        assert!(c.is_share(&Ty::Int(IntTy::I32)));
+        assert!(c.is_share(&Ty::Str));
+        assert!(!c.is_share(&Ty::Ref {
+            mutable: false,
+            inner: Box::new(Ty::Int(IntTy::I32)),
+        }));
+        // 容器按元素类型推导
+        assert!(c.is_share(&Ty::Named {
+            name: "Vec".into(),
+            args: vec![Ty::Int(IntTy::I32)],
+        }));
+        assert!(!c.is_share(&Ty::Named {
+            name: "Vec".into(),
+            args: vec![named("Bad")],
+        }));
+        // 递归类型经容器间接引用自己：乐观 share（环不引入不可 share 成员）
+        let c2 = share_checker("struct Node { children: Vec<Node> }");
+        assert!(c2.is_share(&named("Node")));
+    }
+
+    #[test]
+    fn share_enum_variants_and_generics() {
+        let c = share_checker(
+            "struct Bad { r: &i32 }\n\
+             enum E { Num(i32), Wrapped(Bad) }\n\
+             enum G<T> { Val(T), Nothing }",
+        );
+        assert!(!c.is_share(&named("E")), "变体载荷不 share → 整体不 share");
+        assert!(c.is_share(&Ty::Named {
+            name: "G".into(),
+            args: vec![Ty::Int(IntTy::I32)],
+        }));
+        assert!(!c.is_share(&Ty::Named {
+            name: "G".into(),
+            args: vec![named("Bad")],
+        }));
+        // 泛型参数单态化前未知：按不共享处理
+        assert!(!c.is_share(&Ty::Param("T".into())));
+    }
+
+    #[test]
+    fn unsafe_share_struct_overrides_field_derivation() {
+        let c = share_checker("struct W { r: &i32 }");
+        assert!(!c.is_share(&named("W")));
+        let c = share_checker("unsafe share struct W { r: &i32 }");
+        assert!(
+            c.is_share(&named("W")),
+            "unsafe share 显式声明优先于字段推导"
+        );
+        // 语法层面干净（不惊动借用/移动检查路径）
+        assert!(diags_of("unsafe share struct W { r: &i32 }\nfn main() {}").is_empty());
+        let c = share_checker("unsafe share enum E { V(&i32) }");
+        assert!(c.is_share(&named("E")), "unsafe share 对 enum 同样生效");
+    }
+
+    #[test]
+    fn e0501_points_out_field_path_tree() {
+        let src = "struct Conn { fd: i32 }\n\
+                   struct Server { raw: &Conn }\n\
+                   struct App { server: Server }";
+        let mut c = share_checker(src);
+        c.require_share(&named("App"), Span::default(), "提交给工作池");
+        assert_eq!(
+            c.diags.len(),
+            1,
+            "{:?}",
+            c.diags.iter().map(|d| &d.msg).collect::<Vec<_>>()
+        );
+        assert_eq!(c.diags[0].code, "E0501");
+        let m = &c.diags[0].msg;
+        assert!(m.contains("类型 `App` 不是 `share`"), "{m}");
+        assert!(m.contains("└─ 字段 `server` 不是 `share`"), "{m}");
+        assert!(
+            m.contains("字段 `raw` 不是 `share`（借用 `&Conn` 不能跨线程）"),
+            "{m}"
+        );
+        assert!(m.contains("帮助"), "{m}");
+    }
+
+    #[test]
+    fn unsafe_share_only_on_type_decls() {
+        let mut diags = Vec::new();
+        let toks = lex("unsafe share fn f() {}", &mut diags);
+        let _ = parse_program(&toks, &mut diags);
+        assert!(diags.iter().any(|d| d.code == "LX0282"), "{diags:?}");
     }
 
     #[test]
