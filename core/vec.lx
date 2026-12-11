@@ -1,8 +1,14 @@
 // lx 核心标准库 · `Vec<T>` 的算法层（`core` 是编译器预置模块，无需 import）
 //
-// 这里只放「纯 lx 能表达」的只读方法：遍历、查找、取首尾。
-// 会改内容的（reverse / insert / remove / sort）要求元素可复制或可比较，
-// 泛型目标上没法表达这类约束，暂留在调用方自己写或后续补 Copy 界限。
+// 分两部分：
+//   1. 只读组合子（`&self`）：遍历、查找、取首尾；
+//   2. 会改内容的方法（`&mut self`）：`reverse` / `insert` / `remove` /
+//      `truncate` / `retain`。
+//
+// 改写内容不需要「元素可复制」或「可比较」的界限：`&mut self[..]` 拿到切片后
+// 用切片自带的 `swap` 做**字节级重排**，元素的所有权始终留在向量里，既不读值
+// 也不比较值。真正需要界限的是 `sort`（要比大小）和 `fill(x)`（要复制 x），
+// 那两个还没做。
 //
 // 内建已经有了的（push/pop/len/map/filter/fold/iter…）不要在这里重名：
 // 代码生成先走内建分支，重名也不会生效。
@@ -67,5 +73,77 @@ impl Vec<T> {
             i = i + 1
         }
         return c
+    }
+
+    // ---- 会改内容的方法 ----------------------------------------------------
+    // 全部只靠「切片 swap + push/pop」，不新增运行期函数，也不要求元素 Copy。
+
+    // 就地反转
+    fn reverse(&mut self) {
+        let n = self.len() as i64
+        let mut s = &mut self[..]
+        let mut i: i64 = 0
+        let mut j: i64 = n - 1
+        while i < j {
+            s.swap(i, j)
+            i = i + 1
+            j = j - 1
+        }
+    }
+
+    // 在 `at` 处插入，其余元素整体后移（保持顺序）。
+    // `at` 超过长度时按追加处理，不 panic（与 Rust 的 `insert` 不同，这里不中断程序）
+    fn insert(&mut self, at: usize, x: T) {
+        let n = self.len() as i64
+        let mut i: i64 = at as i64
+        if i > n {
+            i = n
+        }
+        self.push(x)
+        let mut s = &mut self[..]
+        let mut j: i64 = n
+        while j > i {
+            s.swap(j - 1, j)
+            j = j - 1
+        }
+    }
+
+    // 删掉下标 `at` 的元素并返回它（保持顺序）；越界得 `None`。
+    // 先把它一路 swap 到末尾再 `pop`——`pop` 正好返回被搬走的那个元素
+    fn remove(&mut self, at: usize): Option<T> {
+        let n = self.len() as i64
+        let mut i: i64 = at as i64
+        if i >= n {
+            return Option::None
+        }
+        let mut s = &mut self[..]
+        let mut j: i64 = i
+        while j + 1 < n {
+            s.swap(j, j + 1)
+            j = j + 1
+        }
+        return self.pop()
+    }
+
+    // 只保留前 `n` 个；`n` 不小于当前长度时不动
+    fn truncate(&mut self, n: usize) {
+        while self.len() > n {
+            let gone = self.pop()
+        }
+    }
+
+    // 只保留使谓词为真的元素，就地改向量。
+    // 从尾部往前删：后面的 `remove` 不会挪动尚未访问的下标。
+    // 闭包收 `&T`——元素判完还要留在向量里，不能按值取走
+    fn retain(&mut self, mut f: fn mut(&T): bool) {
+        let mut i: i64 = self.len() as i64 - 1
+        while i >= 0 {
+            // 借用要在一条语句里结束（NLL 不流敏感），后面 `remove` 要可变借用
+            let keep = f(&self[i])
+            if !keep {
+                let gone = self.remove(i as usize)
+            }
+            i = i - 1
+        }
     }
 }
