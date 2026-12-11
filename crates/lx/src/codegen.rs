@@ -5515,8 +5515,14 @@ static void __N___clear(__N__ *m) {
             .iter()
             .find_map(|p| p.self_kind)
             .unwrap_or(SelfKind::Static);
-        // 内建容器 / 内建标量的接收者是值（C 里不能对右值取地址），与声明阶段一致
-        if !matches!(self_cty, CTy::Named(_)) && !matches!(self_kind, SelfKind::Static) {
+        // 内建标量（str/char/bool/整数/浮点）的接收者是值：它们是 C 里的标量/可复制视图，
+        // C 里也不能对右值取地址。这条与声明阶段的 `builtin_self` 判断口径一致。
+        //
+        // 内建容器（Vec/Map/Set）不在此列：句柄本身是 `{ 指针, len, cap }` 结构体，
+        // `len`/`cap` 就在句柄里，按值传副本会让方法体里的写入落在副本上（`&mut self`
+        // 静默失效、扩容后调用方还拿着旧指针）。所以容器的 `&self` / `&mut self`
+        // 按声明走指针，正好对上运行期函数的 `const T*` / `T*` 形参。
+        if builtin_impl_key_cty(&self_cty).is_some() && !matches!(self_kind, SelfKind::Static) {
             self_kind = SelfKind::Value;
         }
         let mut params = Vec::new();
@@ -5632,6 +5638,7 @@ static void __N___clear(__N__ *m) {
         ty: &CTy,
         base: &Expr,
         b: &str,
+        base_ref: bool,
         args: &[Expr],
     ) -> String {
         let tyname = ty.c();
@@ -5641,6 +5648,9 @@ static void __N___clear(__N__ *m) {
             if let Some((root, path)) = place_root(base) {
                 self.mark_field_moved(&root, path);
             }
+            b.to_string()
+        } else if base_ref {
+            // 接收者本身就是引用（`&mut self` 里再调 `&self` 方法），`b` 已经是指针
             b.to_string()
         } else if is_place_expr(base) {
             format!("&{b}")
@@ -10257,15 +10267,21 @@ static void __N___clear(__N__ *m) {
             }
             ExprKind::Index { base, index } => {
                 let (b, bt) = self.expr(base);
+                // `&self` 收到的下标基址是指针（容器 impl 的指针接收者、`&v[i]` 之类），
+                // 先解一层引用，下面的分支才认得它是数组/切片/Vec/str
+                let by_ref = matches!(&bt, Some(CTy::Ref(..)));
+                let b = if by_ref { format!("(*{b})") } else { b };
                 let (i, _) = self.expr(index);
-                let et = match bt {
+                let et = match bt.map(|t| t.deref()) {
                     Some(CTy::Array(elem, _)) => Some(*elem),
                     Some(CTy::Slice(elem)) => {
                         let elem = *elem;
                         let sname = self.ensure_slice(&elem);
+                        // 指向 `const` 的引用不能塞进非 const 的临时指针（-Wdiscarded-qualifiers）
+                        let q = if by_ref { "const " } else { "" };
                         return (
                             format!(
-                                "(*({{ {sname} *_s = &({b}); int64_t _i = (int64_t)({i}); {sname}_check(_s, _i); &((({} *)_s->data)[_i]); }}))",
+                                "(*({{ {q}{sname} *_s = &({b}); int64_t _i = (int64_t)({i}); {sname}_check(_s, _i); &((({} *)_s->data)[_i]); }}))",
                                 elem.c()
                             ),
                             Some(elem),
@@ -10274,9 +10290,10 @@ static void __N___clear(__N__ *m) {
                     Some(CTy::Vec(elem)) => {
                         let elem = *elem;
                         let vname = self.ensure_vec(&elem);
+                        let q = if by_ref { "const " } else { "" };
                         return (
                             format!(
-                                "(*({{ {vname} *_v = &({b}); int64_t _i = (int64_t)({i}); {vname}_check(_v, _i); &((({} *)_v->data)[_i]); }}))",
+                                "(*({{ {q}{vname} *_v = &({b}); int64_t _i = (int64_t)({i}); {vname}_check(_v, _i); &((({} *)_v->data)[_i]); }}))",
                                 elem.c()
                             ),
                             Some(elem),
@@ -12228,10 +12245,13 @@ static void __N___clear(__N__ *m) {
                         self.block_id += 1;
                         let id = self.block_id;
                         let hname = self.ensure_iter(&oe);
+                        // 接收者是 `&self`（指针）时迭代状态里要放**句柄副本**，
+                        // 否则 `lx_map == lx_map*` 直接 C 类型不匹配
+                        let src = if by_ref { format!("*({b})") } else { b.clone() };
                         let expr = self.iter_state_expr(
                             id,
                             &format!("{mname} src; int64_t i;"),
-                            &format!("{mname} _m{id} = {b};"),
+                            &format!("{mname} _m{id} = {src};"),
                             &format!("_sp{id}->src = _m{id}; _sp{id}->i = 0;"),
                             &oe,
                             &format!(
@@ -12283,7 +12303,7 @@ static void __N___clear(__N__ *m) {
                 && let Some((prefix, sig)) =
                     self.instantiate_container_method(&recv, name, args, span)
             {
-                let out = self.emit_method_call(&prefix, name, &sig, &recv, base, &b, args);
+                let out = self.emit_method_call(&prefix, name, &sig, &recv, base, &b, by_ref, args);
                 return (out, Some(sig.ret));
             }
             if let Some(ty) = recv.named().map(|s| s.to_string()) {
@@ -12294,7 +12314,8 @@ static void __N___clear(__N__ *m) {
                         .unwrap_or_else(|| ty.clone())
                 };
                 if let Some(sig) = self.methods.get(&(prefix.clone(), name.clone())).cloned() {
-                    let out = self.emit_method_call(&prefix, name, &sig, &recv, base, &b, args);
+                    let out =
+                        self.emit_method_call(&prefix, name, &sig, &recv, base, &b, by_ref, args);
                     return (out, Some(sig.ret));
                 }
             }

@@ -169,6 +169,27 @@ a
     assert_eq!(stdout, want, "stderr:\n{stderr}");
 }
 
+/// 内建容器 impl 的 `&mut self` 必须作用在调用方句柄上（Vec/Map 各一）
+#[test]
+fn container_mut_receiver_writes_through() {
+    let entry = repo_root().join("tests/core/mut_receiver.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    // 按值传接收者时第一行会是 1、第三行会是 1（写入落在句柄副本上）
+    let want = "3\n1\n2\n2\n1\n";
+    assert_eq!(stdout, want, "stderr:\n{stderr}");
+}
+
 /// `core` 是保留命名空间：用户自己定义同名模块应在加载阶段被挡住
 #[test]
 fn user_core_module_is_rejected() {
