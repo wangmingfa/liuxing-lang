@@ -132,8 +132,8 @@ lx — Liuxing 编译器（流星）
 
 示例：
   lx check examples/shape.lx --dump-ast
-  lx check docs/*/*.md                          # 检查教程里所有 lx 代码块
-  lx check docs/*/*.md --verify-output          # 再核对每行 `// 输出` 注释
+  lx check docs/tutorial/*.md                          # 检查教程里所有 lx 代码块
+  lx check docs/tutorial/*.md --verify-output          # 再核对每行 `// 输出` 注释
   lx build examples/hello.lx                    # → examples/hello
   lx build examples/hello.lx --emit-c --c /tmp/hello.c
   lx build examples/multi_file/main.lx --split --emit-c --c /tmp/split

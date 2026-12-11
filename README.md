@@ -2,7 +2,7 @@
 
 <img src="assets/logo-badge.png" width="112" alt="Liuxing logo">
 
-一门系统级编程语言。设计文档 `DESIGN.md`（v0.3），核心语言规范 `SPEC-CORE.md`（v0.40，§17 为诊断码表）。
+一门系统级编程语言。设计文档 [docs/design/DESIGN.md](docs/design/DESIGN.md)（v0.3），核心语言规范 [docs/design/SPEC-CORE.md](docs/design/SPEC-CORE.md)（v0.51，§17 为诊断码表）。
 
 **新手从这里开始：[官方教程](docs/tutorial/00.index.md)**（01 认识语言 → 18 语法速查）；设计专题在 [docs/design/](docs/design/)。
 
@@ -82,7 +82,7 @@ lx test examples/ --filter vec     # 目录里名字含 vec 的测试
 
 ## 文档代码块
 
-教程 `docs/` 里的示例是活的：`lx check docs/*/*.md` 把每个 lx 围栏块当成独立编译单元检查，`lx run docs/*/*.md` 把能运行的那部分真的跑一遍。诊断行号直接指向 `.md` 里的真实行，不是块内偏移。
+教程 `docs/tutorial/` 里的示例是活的：`lx check docs/tutorial/*.md` 把每个 lx 围栏块当成独立编译单元检查，`lx run docs/tutorial/*.md` 把能运行的那部分真的跑一遍。诊断行号直接指向 `.md` 里的真实行，不是块内偏移。
 
 再带上 `--verify-output`，会把每块真的执行一遍，逐行核对行尾的 `// 输出` 注释。注释里写的就是实际结果，改了语言行为却忘了改注释时会直接报错。目前 18 章有 52 个块、137 行输出参与核对。
 
@@ -118,7 +118,7 @@ lx test examples/ --filter vec     # 目录里名字含 vec 的测试
 
 `run` 里分三种结果：正常执行、失败（前端或 `cc` 报错）、超出代码生成覆盖范围（前端过了但 C99 生成不了，属实现限制，不计为文档错误）。
 
-CI 里跑 `lx check docs/*/*.md` 即可挡住“改了语言行为、文档没跟上”。
+CI 里跑 `lx check docs/tutorial/*.md` 即可挡住“改了语言行为、文档没跟上”。
 
 ## 格式化（`lx fmt`）
 
@@ -136,7 +136,7 @@ lx fmt examples/hello.lx --check # 只检查；需要格式化时退出码 1 并
 lx fmt examples/hello.lx --stdout # 结果打到标准输出，不落盘
 ```
 
-幂等性是被测出来的：`examples/*.lx` 的 53 个文件与 `docs/*/*.md` 里 275 个 ```lx 代码块，除 `docs/tutorial/18.appendix.md` 的两段纯表达式片段外经 `lx fmt` **全部零差异**——格式化器的输出就是仓库现有风格。单测里另有对全部示例的“格式化两次结果相同”断言。
+幂等性是被测出来的：`examples/*.lx` 的 53 个文件与 `docs/tutorial/*.md` 里 275 个 ```lx 代码块，除 `docs/tutorial/18.appendix.md` 的两段纯表达式片段外经 `lx fmt` **全部零差异**——格式化器的输出就是仓库现有风格。单测里另有对全部示例的“格式化两次结果相同”断言。
 
 已知边界：`fmt` 只处理 `.lx`，不接受 `.md`（文档里的代码块请用 `lx check` 校验）；源码有词法错误时跳过该文件、原样保留，退出码 1。
 
@@ -149,7 +149,7 @@ lx fmt examples/hello.lx --stdout # 结果打到标准输出，不落盘
 ./lx.sh build examples/hello.lx                  # → examples/hello
 ./lx.sh build examples/hello.lx --emit-c         # → examples/hello.c（只看 C）
 ./lx.sh run   examples/hello.lx          # → Hello, Liuxing / 3
-./lx.sh check docs/*/*.md --verify-output  # 检查教程并核对每行输出注释
+./lx.sh check docs/tutorial/*.md --verify-output  # 检查教程并核对每行输出注释
 ```
 
 - 自动加载 `env.sh` 里的 Rust 工具链（交互式 zsh 已有的话不会重复设置）。
@@ -164,7 +164,7 @@ lx fmt examples/hello.lx --stdout # 结果打到标准输出，不落盘
 
 GitHub Actions 配置在 `.github/workflows/`：
 
-- `ci.yml`：`push main`、`pull_request`、手动触发都跑。必过门禁是四平台（`ubuntu-latest`、`macos-15-intel`、`macos-latest`、`windows-latest`）的 `cargo build` / `cargo test`、教程代码块的 `lx check docs/*/*.md --verify-output`、示例冒烟，以及 tree-sitter 语料测试。Windows runner 只有 MinGW 的 `gcc`、没有 `cc` 别名，job 里显式设 `CC=gcc`；调用编译器统一走 `cargo run`，避开 `lx.sh` 不带 `.exe` 的路径问题。`rustfmt` / `clippy` 单独一个 job，**只报告、不阻断**——存量告警清理完再转为门禁。
+- `ci.yml`：`push main`、`pull_request`、手动触发都跑。必过门禁是四平台（`ubuntu-latest`、`macos-15-intel`、`macos-latest`、`windows-latest`）的 `cargo build` / `cargo test`、教程代码块的 `lx check docs/tutorial/*.md --verify-output`、示例冒烟，以及 tree-sitter 语料测试。Windows runner 只有 MinGW 的 `gcc`、没有 `cc` 别名，job 里显式设 `CC=gcc`；调用编译器统一走 `cargo run`，避开 `lx.sh` 不带 `.exe` 的路径问题。`rustfmt` / `clippy` 单独一个 job，**只报告、不阻断**——存量告警清理完再转为门禁。
 - `release.yml`：推 `v*` tag 或在 Actions 页面手动输入版本号触发。先校验 tag／输入版本与 `crates/lx/Cargo.toml` 一致，再四平台构建 `lx`，最后汇总上传到一个 GitHub Release。
 
 发布一个版本：
@@ -273,7 +273,7 @@ examples/
   multi_file/         跨文件模块：`main.lx` + `geom.lx` + `shape.lx` + `shape/poly.lx`，按 `@` 路径自动加载，只跑入口即可（可 `lx run`）
 assets/               logo（`logo-source.png` 原图、`logo.png` 透明主标志、`logo-badge.png` 深色底板、`gen_logo.py` 生成脚本）
 docs/tutorial/        官方教程（按学习顺序拆分，入口 docs/tutorial/00.index.md）
-docs/design/          设计规范（资源/异步/并发等专题文档）
+docs/design/          设计文档：DESIGN.md（总体设计）、SPEC-CORE.md（语言规范）、资源/异步/并发专题
 extensions/           编辑器扩展：Zed（tree-sitter + lsp）与 VSCode（TextMate + lsp）
 env.sh                非交互 shell 的工具链路径
 ```

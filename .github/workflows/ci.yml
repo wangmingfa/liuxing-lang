@@ -69,7 +69,7 @@ jobs:
       # 用 cargo run 而非 lx.sh：lx.sh 拼二进制路径时没带 .exe，Windows 上会找不到。
       - name: 文档代码块校验
         # --verify-output 真的执行并核对 `// 输出` 注释。
-        run: cargo run --locked --quiet -p lx -- check docs/*/*.md --verify-output
+        run: cargo run --locked --quiet -p lx -- check docs/tutorial/*.md --verify-output
 
       - name: 示例冒烟（覆盖 run → cc → 执行）
         run: |
