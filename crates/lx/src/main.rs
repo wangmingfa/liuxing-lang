@@ -42,12 +42,16 @@ lx — Liuxing 编译器（流星）
         --check          只检查，不写文件；有差异时退出码为 1
         --stdout         结果写到标准输出，不落盘（只接受单个文件）
         就地格式化（默认）会覆盖源文件；源码有词法错误时跳过该文件并回到退出码 1
+  test  <文件.lx|目录>... [--filter <子串>] [--list]
+        运行标了 `#[test]` 的函数；每个测试单独起进程，`assert`/`panic` 失败互不影响
+        目录会展开成该目录下的 *.lx（不递归）
+        --filter <子串>  只跑名字包含该子串的测试
+        --list           只列出测试名，不运行
 
   --help, -h      显示本帮助
   --version, -V   显示版本
 
 尚未实现（会以退出码 2 结束）：
-  test  运行测试
   doc   生成文档
   new   新建项目
 
@@ -95,6 +99,7 @@ fn main() -> ExitCode {
         Some("build") => ExitCode::from(build(&args[1..], false)),
         Some("run") => ExitCode::from(run_cmd(&args[1..])),
         Some("fmt") => ExitCode::from(fmt_cmd(&args[1..])),
+        Some("test") => ExitCode::from(test_cmd(&args[1..])),
         Some("lsp") => ExitCode::from(lsp::serve()),
         Some(other) => {
             eprintln!("error: 未知命令 `{other}`\n\n{USAGE}");
@@ -505,13 +510,262 @@ fn run_cmd(args: &[String]) -> u8 {
     rc
 }
 
+/// `test`：收集 `#[test]` 函数 → 编出测试驱动 → 每个测试各起一个进程。
+///
+/// 进程隔离是刻意的：`assert`/`panic` 在生成代码里是 `exit(1)`，同进程跑会把
+/// 后面的测试全带走；一测一进程还顺带让每个测试从干净的 GC 状态开始。
+fn test_cmd(args: &[String]) -> u8 {
+    let mut filter: Option<String> = None;
+    let mut list = false;
+    let mut paths: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--filter" => {
+                i += 1;
+                match args.get(i) {
+                    Some(p) => filter = Some(p.clone()),
+                    None => {
+                        eprintln!("error: `--filter` 需要一个子串");
+                        return 2;
+                    }
+                }
+            }
+            "--list" => list = true,
+            other if other.starts_with('-') => {
+                eprintln!("error: 未知选项 `{other}`");
+                return 2;
+            }
+            _ => paths.push(args[i].clone()),
+        }
+        i += 1;
+    }
+    if paths.is_empty() {
+        eprintln!("error: `test` 需要一个源文件或目录");
+        return 2;
+    }
+
+    // 目录展开成其中的 *.lx（不递归：`mod NAME;` 引到的文件由入口文件自己带进来）
+    let mut files: Vec<String> = Vec::new();
+    for p in &paths {
+        let path = std::path::Path::new(p);
+        if path.is_dir() {
+            let mut found: Vec<String> = Vec::new();
+            match std::fs::read_dir(path) {
+                Ok(rd) => {
+                    for e in rd.flatten() {
+                        let pb = e.path();
+                        if pb.is_file() && pb.extension().and_then(|x| x.to_str()) == Some("lx") {
+                            found.push(pb.to_string_lossy().to_string());
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!("error: 无法读取目录 `{p}`: {e}");
+                    return 2;
+                }
+            }
+            found.sort();
+            files.extend(found);
+        } else {
+            files.push(p.clone());
+        }
+    }
+
+    let mut passed = 0usize;
+    let mut failed = 0usize;
+    let mut rc = 0u8;
+    for f in &files {
+        rc = rc.max(test_one_file(f, filter.as_deref(), list, &mut passed, &mut failed));
+    }
+    if !list {
+        if passed + failed == 0 {
+            println!("没有找到任何 `#[test]` 函数");
+        } else if failed == 0 {
+            println!("\ntest result: ok. {passed} passed; 0 failed");
+        } else {
+            println!("\ntest result: FAILED. {passed} passed; {failed} failed");
+        }
+    }
+    if failed > 0 {
+        rc = rc.max(1);
+    }
+    rc
+}
+
+/// 跑一个文件里的测试。返回 0 表示文件级顺利（不代表测试都过，失败数在 `failed` 里）。
+fn test_one_file(
+    path: &str,
+    filter: Option<&str>,
+    list: bool,
+    passed: &mut usize,
+    failed: &mut usize,
+) -> u8 {
+    if is_markdown(path) {
+        eprintln!("error: `test` 不支持 Markdown 文件（{path}）");
+        return 2;
+    }
+    let raw = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: 无法读取 `{path}`: {e}");
+            return 2;
+        }
+    };
+    let (src, sm) = match module::expand_file(&raw, path, &module::FsResolver) {
+        Ok(v) => v,
+        Err(e) => {
+            let d = diagnostics::Diag::new(e.code, e.msg, e.span);
+            eprintln!("{}", diagnostics::render(&e.path, &e.src, &d));
+            return 1;
+        }
+    };
+    let mut diags = Vec::new();
+    let tokens = lexer::lex(&src, &mut diags);
+    let program = parser::parse_program(&tokens, &mut diags);
+    if diagnostics::error_count(&diags) > 0 {
+        for d in &diags {
+            eprintln!("{}", sm.render(d));
+        }
+        return 1;
+    }
+    diags.extend(sema::check(&program));
+    for d in diags.iter().filter(|d| d.is_warning()) {
+        eprintln!("{}", sm.render(d));
+    }
+    if diagnostics::error_count(&diags) > 0 {
+        for d in diags.iter().filter(|d| !d.is_warning()) {
+            eprintln!("{}", sm.render(d));
+        }
+        return 1;
+    }
+
+    let names = collect_tests(&program.items);
+    if names.is_empty() {
+        return 0;
+    }
+    let selected: Vec<&String> = names
+        .iter()
+        .filter(|n| filter.map_or(true, |f| n.contains(f)))
+        .collect();
+    if list {
+        for n in &selected {
+            println!("{n}: test");
+        }
+        return 0;
+    }
+    if selected.is_empty() {
+        println!("{path}: 没有匹配 `{}` 的测试", filter.unwrap_or(""));
+        return 0;
+    }
+
+    let (c_src, cg_diags) = codegen::generate_tests(&program, &names);
+    if !cg_diags.is_empty() {
+        for d in &cg_diags {
+            eprintln!("{}", sm.render(d));
+        }
+        return 1;
+    }
+    let src_path = std::path::Path::new(path);
+    let stem = src_path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "out".to_string());
+    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
+    let pid = std::process::id();
+    let c_path = std::env::temp_dir().join(format!("lx-test-{stem}-{pid}.c"));
+    if let Err(e) = std::fs::write(&c_path, &c_src) {
+        eprintln!("error: 写入临时文件 `{}` 失败: {e}", c_path.display());
+        return 1;
+    }
+    let exe_path = std::env::temp_dir().join(temp_exe_file_name(
+        &format!("test-{stem}"),
+        pid,
+        cfg!(windows),
+    ));
+    let status = std::process::Command::new(&cc)
+        .args(["-std=c99", "-O1", "-o"])
+        .arg(&exe_path)
+        .arg(&c_path)
+        .status();
+    match status {
+        Ok(s) if s.success() => {}
+        Ok(s) => {
+            eprintln!("error: `{cc}` 编译测试失败（退出码 {:?}）", s.code());
+            eprintln!("       中间 C 源码保留在 `{}`", c_path.display());
+            return 1;
+        }
+        Err(e) => {
+            eprintln!("error: 无法执行 `{cc}`: {e}");
+            return 1;
+        }
+    }
+
+    println!("running {} 个测试（{path}）", selected.len());
+    for n in &selected {
+        match std::process::Command::new(&exe_path).arg(n.as_str()).output() {
+            Ok(o) if o.status.success() => {
+                *passed += 1;
+                println!("test {n} ... ok");
+            }
+            Ok(o) => {
+                *failed += 1;
+                println!("test {n} ... FAILED");
+                let out = String::from_utf8_lossy(&o.stdout);
+                let err = String::from_utf8_lossy(&o.stderr);
+                for line in out.lines().chain(err.lines()) {
+                    println!("    {line}");
+                }
+                if o.stdout.is_empty() && o.stderr.is_empty() {
+                    println!("    （退出码 {:?}）", o.status.code());
+                }
+            }
+            Err(e) => {
+                *failed += 1;
+                println!("test {n} ... FAILED（无法启动测试进程: {e}）");
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&exe_path);
+    let _ = std::fs::remove_file(&c_path);
+    0
+}
+
+/// 递归收集 `#[test]` 函数名（`mod { … }` 里的也算）。
+fn collect_tests(items: &[ast::Item]) -> Vec<String> {
+    let mut out = Vec::new();
+    for it in items {
+        match it {
+            ast::Item::Fn(f) if f.attrs.iter().any(|a| a.name == "test") => {
+                out.push(f.name.clone());
+            }
+            ast::Item::Mod(m) => {
+                if let Some(inner) = &m.items {
+                    out.extend(collect_tests(inner));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
-    use super::temp_exe_file_name;
-
+    use super::{collect_tests, temp_exe_file_name};
     #[test]
     fn temp_exe_name_has_no_extension_on_unix() {
         assert_eq!(temp_exe_file_name("hello", 42, false), "lx-hello-42");
+    }
+
+    #[test]
+    fn collects_tests_across_inline_mods() {
+        let src = "#[test]\nfn a() {}\nmod m {\n    #[test]\n    fn b() {}\n}\n";
+        let mut diags = Vec::new();
+        let toks = crate::lexer::lex(src, &mut diags);
+        let prog = crate::parser::parse_program(&toks, &mut diags);
+        assert!(diags.is_empty(), "{diags:?}");
+        assert_eq!(collect_tests(&prog.items), vec!["a", "b"]);
     }
 
     #[test]

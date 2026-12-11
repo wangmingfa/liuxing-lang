@@ -364,6 +364,7 @@ impl Parser<'_, '_> {
             self.tok(),
             Tok::Pub
                 | Tok::Copy
+                | Tok::Hash
                 | Tok::Fn
                 | Tok::Struct
                 | Tok::Enum
@@ -409,13 +410,27 @@ impl Parser<'_, '_> {
         }
     }
     fn item(&mut self) -> PResult<Item> {
+        let attrs = self.attrs()?;
         let mut is_pub = false;
         if self.eat(&Tok::Pub) {
             is_pub = true;
         }
         let is_copy = self.eat(&Tok::Copy);
         match self.tok().clone() {
-            Tok::Fn | Tok::Async => Ok(Item::Fn(self.fn_decl(is_pub)?)),
+            Tok::Fn | Tok::Async => Ok(Item::Fn(self.fn_decl(is_pub, attrs)?)),
+            other if !attrs.is_empty() => {
+                let span = attrs.first().map(|a| a.span).unwrap_or_else(|| self.span());
+                self.diags.push(Diag::new(
+                    "LX0281",
+                    format!(
+                        "属性 `#[{}]` 只能用在函数上，不能用在{}前面",
+                        attrs[0].name,
+                        other.describe()
+                    ),
+                    span,
+                ));
+                Err(PErr { span })
+            }
             Tok::Struct => self.struct_decl(is_pub, is_copy),
             Tok::Enum => self.enum_decl(is_pub, is_copy),
             Tok::Trait => self.trait_decl(is_pub),
@@ -461,7 +476,42 @@ impl Parser<'_, '_> {
         Ok(out)
     }
 
-    fn fn_decl(&mut self, is_pub: bool) -> PResult<FnDecl> {
+    /// `#[test]` 形式的属性；目前只认 `test`，且不支持参数。
+    fn attrs(&mut self) -> PResult<Vec<Attr>> {
+        let mut out = Vec::new();
+        while self.at(&Tok::Hash) {
+            let span = self.span();
+            self.bump();
+            self.expect(Tok::LBracket, "`[`")?;
+            let name = self.ident("属性名")?;
+            if !self.at(&Tok::RBracket) {
+                let span = self.span();
+                self.diags.push(Diag::new(
+                    "LX0282",
+                    "属性暂不支持参数，目前只有 `#[test]`",
+                    span,
+                ));
+                return Err(PErr { span });
+            }
+            self.bump();
+            if name != "test" {
+                self.diags.push(Diag::new(
+                    "LX0280",
+                    format!("未知属性 `#[{name}]`；目前只支持 `#[test]`"),
+                    span,
+                ));
+                return Err(PErr { span });
+            }
+            out.push(Attr { span, name });
+            // 属性与被标注项可以隔一个换行：`#[test]` 自己占一行是惯用写法
+            while matches!(self.tok(), Tok::Newline) {
+                self.bump();
+            }
+        }
+        Ok(out)
+    }
+
+    fn fn_decl(&mut self, is_pub: bool, attrs: Vec<Attr>) -> PResult<FnDecl> {
         let span = self.span();
         let is_async = self.eat(&Tok::Async);
         self.expect(Tok::Fn, "`fn`")?;
@@ -479,6 +529,7 @@ impl Parser<'_, '_> {
             span,
             is_pub,
             is_async,
+            attrs,
             name,
             generics,
             params,
@@ -568,7 +619,7 @@ impl Parser<'_, '_> {
                 // 规范 §2.1：方法可以直接写在类型体内（`fn drop() { … }`）。
                 // 这里按语法形状收下，出口处由 lower_struct_methods 展开成 impl。
                 if matches!(self.tok(), Tok::Fn | Tok::Async) {
-                    methods.push(self.fn_decl(false)?);
+                    methods.push(self.fn_decl(false, Vec::new())?);
                     continue;
                 }
                 fs.push(self.field_decl()?);
@@ -750,7 +801,7 @@ impl Parser<'_, '_> {
             if self.eat(&Tok::RBrace) {
                 break;
             }
-            methods.push(self.fn_decl(false)?);
+            methods.push(self.fn_decl(false, Vec::new())?);
         }
         Ok(Item::Impl(ImplBlock {
             target,

@@ -1,0 +1,30 @@
+// `#[test]` 函数由 `lx test` 驱动；普通 `lx run` 不碰它们（这个文件也没有 `fn main`）。
+// 每个测试单独起进程，assert 失败只会让那一个测试 FAILED，不影响后面的测试。
+fn sum_to(n: i32): i32 {
+    let mut s = 0
+    let mut i = 1
+    while i <= n {
+        s = s + i
+        i = i + 1
+    }
+    s
+}
+
+#[test]
+fn sum_small() {
+    assert(sum_to(10) == 55)
+}
+
+#[test]
+fn vec_push_grows() {
+    let mut v: Vec<i32> = Vec::new()
+    v.push(1)
+    v.push(2)
+    assert(v.len() == 2)
+    assert(v[1] == 2)
+}
+
+#[test]
+fn string_len_counts_bytes() {
+    assert("流星".len() == 6)
+}

@@ -793,6 +793,38 @@ impl Checker {
     }
 
     fn check_fn(&mut self, f: &FnDecl, impl_target: Option<Ty>, extra_generics: &[String]) {
+        if f.attrs.iter().any(|a| a.name == "test") {
+            // `#[test]` 的函数由 `lx test` 直接调用：没有实参、没有返回值、没有泛型，
+            // 失败只能来自 `assert` 或 `panic`。这些约束在语义层一次说清，
+            // 免得等到测试驱动器里才发现签名不对。
+            if !f.params.is_empty() {
+                self.err_at(
+                    "LX0283",
+                    format!("`#[test]` 函数 `{}` 不能有参数", f.name),
+                    f.span,
+                );
+            }
+            if f.ret.is_some() {
+                self.err_at(
+                    "LX0284",
+                    format!(
+                        "`#[test]` 函数 `{}` 不能声明返回类型；失败请用 `assert`",
+                        f.name
+                    ),
+                    f.span,
+                );
+            }
+            if !f.generics.is_empty() || f.is_async {
+                self.err_at(
+                    "LX0284",
+                    format!("`#[test]` 函数 `{}` 不能是泛型或异步函数", f.name),
+                    f.span,
+                );
+            }
+            if f.name == "main" {
+                self.err_at("LX0285", "`main` 不能标 `#[test]`；测试函数请换个名字", f.span);
+            }
+        }
         if f.is_async && f.name != "drop" {
             // 规范第 16 章的 async 尚未落地；先挡住，避免按同步函数静默编译出错误语义
             self.err_at(
@@ -5525,6 +5557,22 @@ mod tests {
 
     fn codes(src: &str) -> Vec<&'static str> {
         diags_of(src).into_iter().map(|d| d.code).collect()
+    }
+
+    #[test]
+    fn test_attr_rejects_params_return_and_main() {
+        let c = codes("#[test]\nfn t(x: i32) {\n    assert(x > 0)\n}");
+        assert!(c.contains(&"LX0283"), "{c:?}");
+        let c = codes("#[test]\nfn t(): i32 {\n    1\n}");
+        assert!(c.contains(&"LX0284"), "{c:?}");
+        let c = codes("#[test]\nfn main() {}");
+        assert!(c.contains(&"LX0285"), "{c:?}");
+    }
+
+    #[test]
+    fn test_attr_accepts_plain_unit_fn() {
+        let c = codes("#[test]\nfn ok() {\n    assert(1 + 1 == 2)\n}");
+        assert!(c.is_empty(), "{c:?}");
     }
 
     #[test]

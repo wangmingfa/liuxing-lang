@@ -31,11 +31,19 @@ pub struct FnDecl {
     pub is_pub: bool,
     /// `async fn`：v1.1 第 16 章的语法入口。除 `drop` 定义检查（E0201）外尚未实现。
     pub is_async: bool,
+    /// `#[test]` 等属性；目前只支持 `#[test]`。
+    pub attrs: Vec<Attr>,
     pub name: String,
     pub generics: Vec<GenericParam>,
     pub params: Vec<Param>,
     pub ret: Option<Type>,
     pub body: Block,
+}
+
+#[derive(Debug, Clone)]
+pub struct Attr {
+    pub span: Span,
+    pub name: String,
 }
 
 #[derive(Debug, Clone)]
@@ -581,7 +589,12 @@ fn dump_fn(d: &mut Dumper, depth: usize, f: &FnDecl) {
     d.line(
         depth,
         format!(
-            "Fn {}{} params={} -> {}",
+            "Fn {}{}{} params={} -> {}",
+            if f.attrs.iter().any(|a| a.name == "test") {
+                "#[test] "
+            } else {
+                ""
+            },
             if f.is_pub { "pub " } else { "" },
             f.name,
             f.params.len(),

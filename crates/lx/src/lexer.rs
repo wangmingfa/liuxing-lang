@@ -97,6 +97,9 @@ pub enum Tok {
     StarEq,
     SlashEq,
 
+    /// `#`：目前只用于 `#[test]` 这类属性前缀。
+    Hash,
+
     Underscore,
     Newline,
     Eof,
@@ -192,6 +195,7 @@ impl Tok {
             MinusEq => "-=",
             StarEq => "*=",
             SlashEq => "/=",
+            Hash => "#",
             Underscore => "_",
             Newline => "换行",
             Eof => "文件结尾",
@@ -859,6 +863,7 @@ impl Lexer<'_, '_> {
                 }
             }
             b'%' => Tok::Percent,
+            b'#' => Tok::Hash,
             b'&' => {
                 if n == Some(b'&') {
                     self.pos += 1;
@@ -951,6 +956,14 @@ mod tests {
             )),
             "应保留三引号内的换行：{toks:?}"
         );
+    }
+
+    #[test]
+    fn lexes_hash_for_attributes() {
+        let (toks, diags) = lex_all("#[test]\nfn t() {}\n");
+        assert!(diags.is_empty(), "{diags:?}");
+        assert_eq!(toks[0].tok, Tok::Hash);
+        assert_eq!(toks[1].tok, Tok::LBracket);
     }
 
     #[test]

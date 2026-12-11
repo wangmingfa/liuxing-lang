@@ -229,6 +229,8 @@ pub struct Codegen {
     /// 由分支作用域负责释放；`let` 解构仍保持「拷贝视图、不参与析构」
     bind_owns: bool,
     depth: usize,
+    /// `Some(测试函数名列表)` 时生成测试驱动 `main`（`lx test`）；`None` 走普通入口
+    tests: Option<Vec<String>>,
 }
 
 fn is_place_expr(e: &Expr) -> bool {
@@ -291,6 +293,48 @@ fn parse_gc_threshold(raw: Option<&str>) -> usize {
 }
 
 pub fn generate(prog: &Program) -> (String, Vec<Diag>) {
+    generate_impl(prog, None)
+}
+
+/// `lx test` 专用入口：把 `#[test]` 函数一起编进产物，并生成按名字分发的 `main`。
+///
+/// 测试驱动器（`lx test`）对每个测试各起一个进程，所以这里不需要 fork：
+/// `assert` / `panic` 失败会 `exit(1)`，进程边界天然隔离，也顺带隔离了 GC 状态。
+pub fn generate_tests(prog: &Program, tests: &[String]) -> (String, Vec<Diag>) {
+    generate_impl(prog, Some(tests.to_vec()))
+}
+
+/// 测试驱动的 C 入口：`--list` 列出名字，`argv[1]` 指定跑单个测试，无参数时顺序全跑。
+fn test_main(tests: &[String]) -> String {
+    let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+    let mut s = String::new();
+    s.push_str("static int lx_test_dispatch(const char *name) {\n");
+    for t in tests {
+        let _ = writeln!(
+            s,
+            "    if (strcmp(name, \"{}\") == 0) {{ lx_{}(); return 1; }}",
+            esc(t),
+            t
+        );
+    }
+    s.push_str("    return 0;\n}\n\n");
+    s.push_str("int main(int argc, char **argv) {\n");
+    s.push_str("    if (argc > 1 && strcmp(argv[1], \"--list\") == 0) {\n");
+    for t in tests {
+        let _ = writeln!(s, "        puts(\"{}\");", esc(t));
+    }
+    s.push_str("        return 0;\n    }\n");
+    s.push_str(
+        "    if (argc > 1) {\n        if (!lx_test_dispatch(argv[1])) {\n            fprintf(stderr, \"error: 未知测试 `%s`\\n\", argv[1]);\n            return 2;\n        }\n        lx_gc_report();\n        return 0;\n    }\n",
+    );
+    for t in tests {
+        let _ = writeln!(s, "    lx_{}();", t);
+    }
+    s.push_str("    lx_gc_report();\n    lx_gc_free_all();\n    return 0;\n}\n");
+    s
+}
+
+fn generate_impl(prog: &Program, tests: Option<Vec<String>>) -> (String, Vec<Diag>) {
     // 把 `mod { … }` 里的项就地摊平到顶层（与语义层的“限定名退化为最后一段”一致），
     // 之后按普通顶层项注册 / 生成。C 符号名取内层函数自身名字（`m::f` → `lx_f`）。
     let flat_items = flatten_mod_items(&prog.items);
@@ -355,6 +399,7 @@ pub fn generate(prog: &Program) -> (String, Vec<Diag>) {
         break_lvals: Vec::new(),
         bind_owns: false,
         depth: 1,
+        tests,
     };
     // 内建 Option/Result 必须在收集签名前可见，Vec::pop 与 `?` 的返回类型依赖它们
     g.generic_enums
@@ -1998,7 +2043,9 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
         self.out.push_str(&bodies);
         self.out.push_str(&tuple_defs);
 
-        if self.fns.contains_key("main") {
+        if let Some(tests) = self.tests.clone() {
+            self.out.push_str(&test_main(&tests));
+        } else if self.fns.contains_key("main") {
             self.out
                 .push_str("int main(void) {\n    lx_main();\n    lx_gc_report();\n    lx_gc_free_all();\n    return 0;\n}\n");
         } else {
@@ -9476,6 +9523,20 @@ mod tests {
         let prog = parse_program(&toks, &mut diags);
         assert!(diags.is_empty(), "语法错误：{diags:?}");
         generate(&prog)
+    }
+
+    #[test]
+    fn test_mode_emits_named_dispatch() {
+        let mut diags = Vec::new();
+        let toks = lex("#[test]\nfn adds() {\n    assert(1 == 1)\n}\n", &mut diags);
+        let prog = parse_program(&toks, &mut diags);
+        assert!(diags.is_empty(), "语法错误：{diags:?}");
+        let (c, d) = generate_tests(&prog, &["adds".to_string()]);
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("static int lx_test_dispatch"), "{c}");
+        assert!(c.contains("lx_adds();"), "应调用测试函数：{c}");
+        assert!(c.contains("puts(\"adds\")"), "应支持 --list：{c}");
+        assert!(!c.contains("lx_main();"), "测试模式不应调用用户 main");
     }
 
     #[test]

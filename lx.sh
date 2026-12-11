@@ -93,8 +93,8 @@ case "${1:-}" in
         usage
         exit 0
         ;;
-    test|doc|new|init)
-        printf 'lx.sh: 子命令 `%s` 尚未实现（当前支持 check / build / run / fmt / lsp）。\n' "$1" >&2
+    doc|new|init)
+        printf 'lx.sh: 子命令 `%s` 尚未实现（当前支持 check / build / run / fmt / test / lsp）。\n' "$1" >&2
         exit 2
         ;;
 esac
