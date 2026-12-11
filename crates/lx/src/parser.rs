@@ -448,7 +448,7 @@ impl Parser<'_, '_> {
                 ));
                 Err(PErr { span })
             }
-            Tok::Fn | Tok::Async => Ok(Item::Fn(self.fn_decl(is_pub, attrs)?)),
+            Tok::Fn | Tok::Async | Tok::Blocking => Ok(Item::Fn(self.fn_decl(is_pub, attrs)?)),
             other if !attrs.is_empty() => {
                 let span = attrs.first().map(|a| a.span).unwrap_or_else(|| self.span());
                 self.diags.push(Diag::new(
@@ -545,6 +545,7 @@ impl Parser<'_, '_> {
     fn fn_decl(&mut self, is_pub: bool, attrs: Vec<Attr>) -> PResult<FnDecl> {
         let span = self.span();
         let is_async = self.eat(&Tok::Async);
+        let is_blocking = self.eat(&Tok::Blocking);
         self.expect(Tok::Fn, "`fn`")?;
         let name = self.ident("函数名")?;
         let generics = self.generics()?;
@@ -560,6 +561,7 @@ impl Parser<'_, '_> {
             span,
             is_pub,
             is_async,
+            is_blocking,
             attrs,
             name,
             generics,
@@ -649,7 +651,7 @@ impl Parser<'_, '_> {
                 }
                 // 规范 §2.1：方法可以直接写在类型体内（`fn drop() { … }`）。
                 // 这里按语法形状收下，出口处由 lower_struct_methods 展开成 impl。
-                if matches!(self.tok(), Tok::Fn | Tok::Async) {
+                if matches!(self.tok(), Tok::Fn | Tok::Async | Tok::Blocking) {
                     methods.push(self.fn_decl(false, Vec::new())?);
                     continue;
                 }
@@ -661,7 +663,7 @@ impl Parser<'_, '_> {
                 if self.eat(&Tok::RBrace) {
                     break;
                 }
-                if matches!(self.tok(), Tok::Fn | Tok::Async) {
+                if matches!(self.tok(), Tok::Fn | Tok::Async | Tok::Blocking) {
                     continue;
                 }
                 continue;
@@ -1719,6 +1721,35 @@ impl Parser<'_, '_> {
                 let e = self.postfix_expr()?;
                 Ok(Expr::new(
                     ExprKind::Spawn {
+                        body: Box::new(Expr::new(
+                            ExprKind::Closure {
+                                params: Vec::new(),
+                                ret: None,
+                                body: ClosureBody::Block(Block {
+                                    stmts: vec![Stmt {
+                                        kind: StmtKind::Expr {
+                                            expr: e,
+                                            semi: false,
+                                        },
+                                        span: sp,
+                                    }],
+                                }),
+                            },
+                            sp,
+                        )),
+                    },
+                    sp,
+                ))
+            }
+            Tok::SpawnBlocking => {
+                // §17.5：`spawn_blocking <后缀表达式>` —— 提交阻塞池（与工作池
+                // 分离），按 0 参闭包建模（同 spawn）。不要求在 task_group 块内；
+                // 组内出现则计入 drain。
+                let sp = self.span();
+                self.bump();
+                let e = self.postfix_expr()?;
+                Ok(Expr::new(
+                    ExprKind::SpawnBlocking {
                         body: Box::new(Expr::new(
                             ExprKind::Closure {
                                 params: Vec::new(),

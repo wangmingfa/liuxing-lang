@@ -228,6 +228,8 @@ struct FnInfo {
     ret: Ty,
     /// 闭包/函数值：无捕获闭包与普通函数都是 `fn`
     span: Span,
+    /// `blocking fn`（§17.5）：drop 内调用报 E0214
+    is_blocking: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -241,6 +243,8 @@ struct MethodInfo {
     params: Vec<Ty>,
     ret: Ty,
     span: Span,
+    /// `blocking fn`（§17.5）：drop 内调用报 E0214
+    is_blocking: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -397,6 +401,9 @@ pub struct Checker {
     /// 正在检查 `drop()` 体（§8.1 P5）：此处的 move 检查用资源规范的 `E0301`，
     /// 而不是核心语言的 `LX0201`——两者的判定条件相同，只是分属两套编号
     in_drop_body: usize,
+    /// async 上下文深度（§17.5 E0520 框架；v0 async fn 体尚未检查，
+    /// 异步接线后置位）
+    in_async: usize,
     /// §17.2：`unsafe share` 显式声明的类型（键与 `structs`/`enums` 一致，全路径）。
     /// 这是唯一的手写 share 入口；推导遇这些类型直接判 share，不再看字段。
     unsafe_share: std::collections::HashSet<String>,
@@ -452,6 +459,7 @@ impl Checker {
             drop_infos: HashMap::new(),
             in_defer: 0,
             in_drop_body: 0,
+            in_async: 0,
             unsafe_share: std::collections::HashSet::new(),
             share_cache: std::cell::RefCell::new(HashMap::new()),
             share_visiting: std::cell::RefCell::new(std::collections::HashSet::new()),
@@ -891,6 +899,7 @@ impl Checker {
                             params,
                             ret,
                             span: f.span,
+                            is_blocking: f.is_blocking,
                         },
                     );
                 }
@@ -960,6 +969,7 @@ impl Checker {
                                     params,
                                     ret,
                                     span: m.span,
+                                    is_blocking: m.is_blocking,
                                 },
                             );
                         }
@@ -1119,6 +1129,23 @@ impl Checker {
                     "`async fn {}` 尚未实现（规范第 16 章）；当前请写成同步函数",
                     f.name
                 ),
+                f.span,
+            );
+        }
+        if f.is_async && f.is_blocking {
+            self.err_at(
+                "LX0302",
+                format!(
+                    "`async fn {}` 不能同时标 `blocking`（§17.5：两者互斥）",
+                    f.name
+                ),
+                f.span,
+            );
+        }
+        if f.is_blocking && f.name == "drop" && impl_target.is_some() {
+            self.err_at(
+                "E0214",
+                "`drop` 不能标 `blocking`（§17.5/§5.5：清理段禁止阻塞）",
                 f.span,
             );
         }
@@ -3150,6 +3177,67 @@ impl Checker {
                     args: vec![ret_ty],
                 }
             }
+            ExprKind::SpawnBlocking { body } => {
+                // §17.5：spawn_blocking 提交阻塞池。与 spawn 同一条捕获/结果
+                // 检查（E0502/E0504），但不要求在 task_group 块内——游离句柄
+                // 的释放路径是 ensure_wait（同步语义兜底），也不适用 E0411。
+                // drop 内出现报 E0210（drop 禁止 spawn，§2.3 第 1 条）。
+                if self.in_drop_body > 0 {
+                    self.err(
+                        "E0210",
+                        "`drop` 内不得 spawn_blocking（§2.3 第 1 条：drop 禁止 spawn）",
+                    );
+                }
+                let ExprKind::Closure {
+                    params,
+                    ret,
+                    body: cb,
+                } = &body.kind
+                else {
+                    self.err("LX0290", "`spawn_blocking` 的对象必须是表达式");
+                    return Ty::Error;
+                };
+                let task_ty = self.check_closure(params, ret.as_ref(), cb, None);
+                let ret_ty = match &task_ty {
+                    Ty::Fn { ret, .. } => (**ret).clone(),
+                    _ => Ty::Error,
+                };
+                let caps = self.pending_captures.clone();
+                for (idx, mutate) in &caps {
+                    let cty = self.locals[*idx].ty.clone();
+                    let name = self.local_name(*idx);
+                    if *mutate {
+                        self.err_at(
+                            "E0502",
+                            format!(
+                                "spawn_blocking 捕获了可变绑定 `{}`：任务跑在阻塞池线程上，可变捕获 v0 不支持，请先复制成独立副本",
+                                name.unwrap_or_else(|| "?".into())
+                            ),
+                            self.cur_span,
+                        );
+                        continue;
+                    }
+                    if !cty.is_error() && !self.is_share(&cty) {
+                        self.require_share_pool(&cty, name, self.cur_span);
+                    }
+                }
+                // §17.5：闭包必须 share；结果类型同理（E0504）
+                if !ret_ty.is_error() && !self.is_share(&ret_ty) {
+                    self.push_share_diag(
+                        "E0504",
+                        &ret_ty,
+                        format!(
+                            "spawn_blocking 的结果类型 `{}` 不是 `share`，任务结果无法随句柄跨线程传递（§17.5）",
+                            ret_ty.render()
+                        ),
+                        self.cur_span,
+                    );
+                }
+                Ty::Named {
+                    name: "TaskHandle".into(),
+                    args: vec![ret_ty],
+                }
+            }
             ExprKind::TaskGroup { body } => {
                 // §16.6：task_group 块——并发度由块内 spawn 次数决定，块退出
                 // 时等待全部未完成子任务完成（结构化并发）
@@ -3707,6 +3795,28 @@ impl Checker {
                 params,
                 ret,
             } => {
+                // §17.5：blocking fn 的调用点上下文检查——drop 内报 E0214，
+                // async 上下文报 E0520（框架，待异步接线）
+                if let Some(name) = &callee_name
+                    && let Some(info) = self.fns.get(name).cloned()
+                {
+                    if info.is_blocking && self.in_drop_body > 0 {
+                        self.err(
+                            "E0214",
+                            format!(
+                                "`drop` 内不得调用 blocking fn `{name}`（§17.5/§5.5：清理段禁止阻塞）"
+                            ),
+                        );
+                    }
+                    if info.is_blocking && self.in_async > 0 {
+                        self.err(
+                            "E0520",
+                            format!(
+                                "async 上下文不得直接调用 blocking fn `{name}`，请改用 `spawn_blocking`（§17.5）"
+                            ),
+                        );
+                    }
+                }
                 if callee_name.as_deref() == Some("to_string") {
                     if args.len() != 1 {
                         self.err("LX0210", "`to_string` 需要 1 个参数");
@@ -4868,6 +4978,21 @@ impl Checker {
             }
             return Ty::Error;
         };
+        // §17.5：blocking 方法同码检查（E0214 / E0520 框架）
+        if m.is_blocking && self.in_drop_body > 0 {
+            self.err(
+                "E0214",
+                format!("`drop` 内不得调用 blocking fn `{name}`（§17.5/§5.5：清理段禁止阻塞）"),
+            );
+        }
+        if m.is_blocking && self.in_async > 0 {
+            self.err(
+                "E0520",
+                format!(
+                    "async 上下文不得直接调用 blocking fn `{name}`，请改用 `spawn_blocking`（§17.5）"
+                ),
+            );
+        }
         if m.self_kind.is_none() {
             self.err(
                 "LX0246",
@@ -4944,6 +5069,7 @@ impl Checker {
             params: m.params.clone(),
             ret: m.ret.clone(),
             span: m.span,
+            is_blocking: m.is_blocking,
         };
         self.check_generic_call(&info, &m.params, &actual, base)
     }
@@ -5016,6 +5142,7 @@ impl Checker {
             params: params.clone(),
             ret: ret.clone(),
             span: m.span,
+            is_blocking: m.is_blocking,
         };
         self.check_generic_call(&info, &params, &actual, callee)
     }
@@ -6323,6 +6450,26 @@ impl Checker {
     }
 }
 
+/// §17.5：drop 内疑似阻塞的函数名黑名单（W0110 补充检查）
+fn is_blocking_blacklist(name: &str) -> bool {
+    matches!(
+        name,
+        "sleep"
+            | "sleep_ms"
+            | "read"
+            | "write"
+            | "connect"
+            | "accept"
+            | "fsync"
+            | "lock"
+            | "join"
+            | "recv"
+            | "send"
+            | "flush"
+            | "wait"
+    )
+}
+
 /// `self` / `self.a.b` 这类以 self 为根的接收者
 fn rooted_at_self(e: &Expr) -> bool {
     match &e.kind {
@@ -6463,6 +6610,22 @@ fn walk_drop_expr(e: &Expr, out: &mut Vec<(&'static str, String, Span)>) {
                         e.span,
                     ));
                 }
+                // §17.5：blocking fn 黑名单（W0110）——覆盖尚未标 `blocking` 的
+                // 疑似阻塞函数；类型化检查（E0214）为主，黑名单为补充
+                ExprKind::Path(p)
+                    if p.last()
+                        .map(|s| is_blocking_blacklist(s.as_str()))
+                        .unwrap_or(false) =>
+                {
+                    out.push((
+                        "W0110",
+                        format!(
+                            "`drop` 内调用的 `{}` 疑似阻塞（§5.5/§17.5）：如确会阻塞请标 `blocking fn`（届时报 E0214），清理段只允许不阻塞的底层释放",
+                            p.last().unwrap().as_str()
+                        ),
+                        e.span,
+                    ));
+                }
                 _ => {}
             }
             // §7.4：把从 self 派生的借用交给容器/注册表，寿命会超出本次调用
@@ -6549,6 +6712,13 @@ fn walk_drop_expr(e: &Expr, out: &mut Vec<(&'static str, String, Span)>) {
         ExprKind::SpawnThread { body } => walk_drop_expr(body, out),
         // §17.3：spawn 的 body 也是 0 参闭包；task_group 块体按块走
         ExprKind::Spawn { body } => walk_drop_expr(body, out),
+        ExprKind::SpawnBlocking { .. } => {
+            out.push((
+                "E0210",
+                "`drop` 内不得 spawn_blocking（§2.3 第 1 条：drop 禁止 spawn）".to_string(),
+                e.span,
+            ));
+        }
         ExprKind::TaskGroup { body } => walk_drop_block(body, out),
         ExprKind::Await { base } => walk_drop_expr(base, out),
         ExprKind::StructLit { fields, .. } => {
@@ -7245,6 +7415,139 @@ fn main() {
 "#;
         let got = codes(src);
         assert!(got.contains(&"LX0287"), "{got:?}");
+    }
+
+    // ---- §17.5 blocking fn 与 spawn_blocking（M5）----------------------
+
+    #[test]
+    fn e0214_blocking_fn_call_in_drop() {
+        let c = codes(
+            "blocking fn read_all(fd: i64): i64 { fd }\n\
+             struct R { v: i64 }\n\
+             impl R {\n\
+                 fn drop() { let _x = read_all(self.v) }\n\
+             }\n\
+             fn main() { let r = R { v: 1 }; println(r.v) }",
+        );
+        assert!(c.contains(&"E0214"), "实际：{c:?}");
+    }
+
+    #[test]
+    fn e0214_blocking_method_call_in_drop() {
+        let c = codes(
+            "struct R { v: i64 }\n\
+             impl R {\n\
+                 blocking fn flush_remote(): i64 { self.v }\n\
+                 fn drop() { let _x = self.flush_remote() }\n\
+             }\n\
+             fn main() { let r = R { v: 1 }; println(r.v) }",
+        );
+        assert!(c.contains(&"E0214"), "实际：{c:?}");
+    }
+
+    #[test]
+    fn e0214_drop_cannot_be_marked_blocking() {
+        let c = codes(
+            "struct R { v: i64 }\n\
+             impl R {\n\
+                 blocking fn drop() { println(self.v) }\n\
+             }\n\
+             fn main() { let r = R { v: 1 }; println(r.v) }",
+        );
+        assert!(c.contains(&"E0214"), "实际：{c:?}");
+    }
+
+    #[test]
+    fn e0214_blocking_fn_legal_in_sync_context() {
+        // 同步上下文调用 blocking fn 合法（§17.5：同步本来就是阻塞语义）
+        let c = codes(
+            "blocking fn read_all(n: i64): i64 { n * 2 }\n\
+             fn main() { println(read_all(21)) }",
+        );
+        assert!(c.is_empty(), "实际：{c:?}");
+    }
+
+    #[test]
+    fn e0210_spawn_blocking_in_drop() {
+        let c = codes(
+            "fn f(n: i64): i64 { n }\n\
+             struct R { v: i64 }\n\
+             impl R {\n\
+                 fn drop() { let _h = spawn_blocking f(self.v) }\n\
+             }\n\
+             fn main() { let r = R { v: 1 }; println(r.v) }",
+        );
+        assert!(c.contains(&"E0210"), "实际：{c:?}");
+    }
+
+    #[test]
+    fn w0110_suspected_blocking_call_in_drop() {
+        let c = codes(
+            "struct R { v: i64 }\n\
+             impl R {\n\
+                 fn drop() { sleep_ms(self.v) }\n\
+             }\n\
+             fn main() { let r = R { v: 1 }; println(r.v) }",
+        );
+        assert!(c.contains(&"W0110"), "实际：{c:?}");
+    }
+
+    #[test]
+    fn lx0302_async_blocking_conflict() {
+        let c = codes("async blocking fn f(): i64 { 1 }\nfn main() { }");
+        assert!(c.contains(&"LX0302"), "实际：{c:?}");
+    }
+
+    #[test]
+    fn e0502_spawn_blocking_capture_must_share() {
+        // 借用不能随任务被搬移到阻塞池线程：E0502
+        let src = r#"
+struct Bad { r: &i32 }
+fn f(b: Bad): i32 { *b.r }
+fn main() {
+    let x = 1
+    let b = Bad { r: &x }
+    let h = spawn_blocking f(b)
+    let v = h.await
+    println(v)
+}
+"#;
+        let got = codes(src);
+        assert!(got.contains(&"E0502"), "{got:?}");
+    }
+
+    #[test]
+    fn e0504_spawn_blocking_result_must_share() {
+        // 结果类型含借用 → 结果无法随句柄跨线程传递（§17.5）
+        let c = codes(
+            "fn f(x: i64): &i64 { &x }\n\
+             fn main() {\n\
+                 let x = 1\n\
+                 let h = spawn_blocking f(x)\n\
+                 let v = h.await\n\
+                 println(v)\n\
+             }",
+        );
+        assert!(c.contains(&"E0504"), "实际：{c:?}");
+    }
+
+    #[test]
+    fn spawn_blocking_outside_group_is_legal() {
+        // spawn_blocking 不要求在 task_group 块内（§17.5）；组内出现则计入 drain
+        let src = r#"
+fn f(n: i64): i64 { n * 2 }
+fn main() {
+    let h = spawn_blocking f(21)
+    let v: i64 = h.await
+    println(v)
+    task_group {
+        let h2 = spawn_blocking f(1)
+        let v2: i64 = h2.await
+        println(v2)
+    }
+}
+"#;
+        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
     }
 
     #[test]

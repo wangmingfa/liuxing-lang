@@ -372,3 +372,4 @@ env.sh                非交互 shell 的工具链路径
 
 1. C11.6（性能向，可选）：分代假设的测量验证、GC 安全点、移动/压缩；GC 的分配—回收—阈值—上限—阻塞点链路已齐（C11.1–C11.5）。
 2. 编辑器扩展：Zed/VSCode 的语法高亮与 LSP 随语言特性持续对齐（`lx lsp` 已可用）。
+25. **`blocking fn` + `spawn_blocking`（M5，§17.5）**：API 侧 `blocking fn` 标注（顶层函数与 impl 方法），`spawn_blocking <expr>` 提交阻塞池——与工作池分离的独立队列 + 独立线程（懒启动，默认 2×核数，`LX_BLOCKING` 覆盖），排队不占用工作线程、work stealing 不会搬走阻塞任务；返回 `TaskHandle<T>`，`.await` 同步阻塞取回，块外调用合法（组为 NULL，句柄释放路径兜底等待），组内调用计入 drain。清理段类型化禁令：`drop` 内调用 blocking fn 报 **E0214**、`drop` 内 `spawn_blocking` 报 **E0210**、黑名单函数给 **W0110** 告警（补充）；**E0520**（async 上下文调 blocking）只有框架，待异步接线。捕获/结果 share 检查与 `spawn` 同管线（E0502/E0504）。TSAN（阻塞池默认 5 轮 + `LX_BLOCKING=1` 排队竞争 3 轮 + M3/M4 回归各 3 轮）全绿。
