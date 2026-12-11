@@ -1,0 +1,15 @@
+// 中对象与大对象分配路径（§20.2 / §24.7）：
+//   512B–4KiB 走细档位，4KiB 以上一律整页，超过 32KiB 走独立大对象路径。
+// 每轮三种尺寸都造一遍垃圾，回收后按档位复用，不会每块都问 malloc。
+fn main() {
+    let mut total: usize = 0
+    let mut i = 0
+    while i < 2000 {
+        let a = "ab".repeat(400)      // 800B  → 1024 档
+        let b = "cd".repeat(3000)     // 6000B → 6144 档（整页段）
+        let c = "ef".repeat(20000)    // 40000B → 独立大对象路径
+        total += a.len() + b.len() + c.len()
+        i = i + 1
+    }
+    println(total)
+}

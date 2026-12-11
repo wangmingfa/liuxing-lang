@@ -1129,6 +1129,32 @@ static size_t lx_gc_objs_cap;
 #define LX_GC_CLASS_MAX 512
 #define LX_GC_NCLASSES (LX_GC_CLASS_MAX / LX_GC_CLASS_STEP)
 static lx_gc_hdr *lx_gc_free[LX_GC_NCLASSES];
+/* C11.5（§20.2 + §24.7）：512B–32KiB 的中对象也走固定档位，不再一块一 malloc。
+   下限段用 1.25–1.5 倍级差（640/768/1024/…），避免把 600B 的对象舍入成 4KiB
+   ——那是 6 倍内部碎片，比不回收还糟；4KiB 以上一律整页，所以上限段就是
+   字面意义的按页分配。超过 32KiB 走独立大对象路径：不 Pool、清扫即 free。 */
+#define LX_GC_BIG_MAX ((size_t)32 * 1024)
+static const size_t lx_gc_big_sizes[] = { 640, 768, 1024, 1280, 1536, 2048, 3072,
+                                          4096, 6144, 8192, 12288, 16384, 24576, 32768 };
+#define LX_GC_NBIG (sizeof(lx_gc_big_sizes) / sizeof(lx_gc_big_sizes[0]))
+static lx_gc_hdr *lx_gc_free_big[LX_GC_NBIG];
+
+/* 请求大小 → 能装下它的最小档位；超出 32KiB 返回 -1（走大对象路径） */
+static int lx_gc_big_class(size_t size, size_t *want) {
+    for (size_t i = 0; i < LX_GC_NBIG; i += 1) {
+        if (size <= lx_gc_big_sizes[i]) { *want = lx_gc_big_sizes[i]; return (int)i; }
+    }
+    return -1;
+}
+
+/* 已分配块的尺寸 → 档位。清扫时必须精确匹配：尺寸凑巧落进档位区间不算命中，
+   否则会把 5000B 的块挂到 6144B 的链上，下一轮按 6144B 复用就多了 1KB。 */
+static int lx_gc_big_exact(size_t size) {
+    for (size_t i = 0; i < LX_GC_NBIG; i += 1) {
+        if (lx_gc_big_sizes[i] == size) return (int)i;
+    }
+    return -1;
+}
 static size_t lx_gc_reused;
 static size_t lx_gc_pool_bytes;
 static lx_gc_hdr **lx_gc_tab;
@@ -1138,6 +1164,15 @@ static size_t lx_gc_live_count(void);
 static size_t lx_gc_live;
 static size_t lx_gc_committed;
 static size_t lx_gc_threshold = LX_GC_THRESHOLD;
+/* C11.5（§24.7）：堆上限（字节，0 = 不限）。逼近时强制回收，回收后仍不够就
+   终止。用"已提交字节"当口径，不读 RSS——跨平台拿 RSS 要平台分支，
+   而 §24.7 要的是"逼近上限就回收"这个行为，不是某个具体的内核计数。 */
+static size_t lx_gc_max_heap;
+/* §24.8 阻塞点：包住外部 I/O、FFI、锁等待。进入后不再触发回收，退出时补一次。
+   单线程非移动 GC 没有"等待该线程"的问题，这里的语义就是"这段时间别回收"：
+   阻塞期间新分配的块只进了 keepbuf，回收会把它们连同调用方未登记的指针一起扫掉。 */
+static int lx_gc_blocking;
+static size_t lx_gc_blocked;
 static size_t lx_gc_runs;
 static size_t lx_gc_freed;
 static size_t lx_gc_peak;
@@ -1171,6 +1206,10 @@ static void lx_gc_boot_once(void) {
     lx_gc_wl = (lx_gc_hdr **)malloc(lx_gc_wl_cap * sizeof(lx_gc_hdr *));
     lx_gc_keep_cap = 64;
     lx_gc_keepbuf = (void **)malloc(lx_gc_keep_cap * sizeof(void *));
+    {
+        const char *cap = getenv("LX_GC_MAX_HEAP");
+        if (cap) { long v = atol(cap); if (v > 0) lx_gc_max_heap = (size_t)v; }
+    }
 }
 
 static lx_gc_mark lx_gc_enter(void) {
@@ -1342,12 +1381,17 @@ void lx_gc_collect(void) {
         lx_gc_hdr *h = lx_gc_objs[i];
         if (LX_GC_MARKED(h)) { lx_gc_objs[alive] = h; alive += 1; } else {
             size_t bs = LX_GC_BYTES(h);
+            int c;
             dead += bs + sizeof(lx_gc_hdr);
             if (LX_GC_REUSE && bs <= (size_t)LX_GC_CLASS_MAX) {
                 /* 归还同级空闲链，不还给分配器 */
-                int c = (int)((bs - LX_GC_CLASS_MIN) / LX_GC_CLASS_STEP);
+                c = (int)((bs - LX_GC_CLASS_MIN) / LX_GC_CLASS_STEP);
                 *(lx_gc_hdr **)LX_GC_PAYLOAD(h) = lx_gc_free[c];
                 lx_gc_free[c] = h;
+            } else if (LX_GC_REUSE && (c = lx_gc_big_exact(bs)) >= 0) {
+                /* 中对象档位：整块留着下次复用（档位大小就是这个块的尺寸） */
+                *(lx_gc_hdr **)LX_GC_PAYLOAD(h) = lx_gc_free_big[c];
+                lx_gc_free_big[c] = h;
             } else {
                 free(h);
             }
@@ -1368,8 +1412,8 @@ void lx_gc_collect(void) {
    "只提供自动 GC"，不向语言层开放手动回收接口，但允许诊断工具。 */
 static void lx_gc_report(void) {
     if (!getenv("LX_GC_STATS")) return;
-    fprintf(stderr, "lx gc: runs=%zu live=%zu committed=%zu freed=%zu peak=%zu threshold=%zu reused=%zu pool=%zu\n",
-            lx_gc_runs, lx_gc_live_count(), lx_gc_committed, lx_gc_freed, lx_gc_peak, lx_gc_threshold, lx_gc_reused, lx_gc_pool_bytes);
+    fprintf(stderr, "lx gc: runs=%zu live=%zu committed=%zu freed=%zu peak=%zu threshold=%zu reused=%zu pool=%zu blocked=%zu\n",
+            lx_gc_runs, lx_gc_live_count(), lx_gc_committed, lx_gc_freed, lx_gc_peak, lx_gc_threshold, lx_gc_reused, lx_gc_pool_bytes, lx_gc_blocked);
 }
 
 /* 程序结束统一释放托管对象，让 ASan/valgrind 的输出只剩真正的越界与悬垂。 */
@@ -1380,6 +1424,11 @@ static void lx_gc_free_all(void) {
         lx_gc_hdr *f = lx_gc_free[c];
         while (f) { lx_gc_hdr *nx = *(lx_gc_hdr **)LX_GC_PAYLOAD(f); free(f); f = nx; }
         lx_gc_free[c] = 0;
+    }
+    for (size_t c = 0; c < LX_GC_NBIG; c += 1) {
+        lx_gc_hdr *f = lx_gc_free_big[c];
+        while (f) { lx_gc_hdr *nx = *(lx_gc_hdr **)LX_GC_PAYLOAD(f); free(f); f = nx; }
+        lx_gc_free_big[c] = 0;
     }
     lx_gc_live = 0;
     lx_gc_committed = 0;
@@ -1405,6 +1454,18 @@ static size_t lx_gc_push(void *base, size_t words) {
 
 static void lx_gc_pop_to(size_t top) {
     if (top < lx_gc_top) lx_gc_top = top;
+}
+
+/* §24.8 阻塞点：外部 I/O、FFI、锁等待期间不触发回收。允许嵌套，退到最外层时
+   补一次——阻塞期间攒下的垃圾在这里一次性收掉。单线程非移动 GC 不需要"等这个
+   线程停下来"，所以语义收敛成"这段时间别收"：阻塞期间分配的块只进了 keepbuf，
+   而调用方手里的外部指针还没登记成根，这时候回收就是误杀。 */
+void lx_gc_blocking_enter(void) { lx_gc_blocking += 1; }
+
+void lx_gc_blocking_exit(void) {
+    if (lx_gc_blocking == 0) return;
+    lx_gc_blocking -= 1;
+    if (lx_gc_blocking == 0 && LX_GC_ON && lx_gc_committed >= lx_gc_threshold) lx_gc_collect();
 }
 
 /* 分配收尾：登记对象表、清零 payload、挂进哈希。新建块和复用块走同一条路，
@@ -1434,11 +1495,30 @@ static void *lx_gc_alloc(size_t size) {
        （lx_gc_new(17) 这类奇数字节数请求不取整就会串位）；16 也是
        DESIGN §24.7 给 v0 定的对齐/最小等级。 */
     size = (size + 15) & ~(size_t)15;
+    /* 中对象先贴档位再算占用：贴档会让实际字节数变大，触发判断必须按贴完的算 */
+    int big = -1;
+    if (size > (size_t)LX_GC_CLASS_MAX && size <= LX_GC_BIG_MAX) {
+        size_t want = 0;
+        big = lx_gc_big_class(size, &want);
+        if (big >= 0) size = want;
+    }
     /* 回收必须在把新对象挂上链表之前发生：此刻调用方还没登记它的根
        （DESIGN §15.3），若先挂再回收，新对象会被自己的触发回收抹掉。 */
     size_t total = sizeof(lx_gc_hdr) + size;
-    /* 触发比较已提交字节 + 本次需求，而不是累计分配量（§24.7） */
-    if (LX_GC_ON && lx_gc_committed + total >= lx_gc_threshold) lx_gc_collect();
+    /* 触发比较已提交字节 + 本次需求，而不是累计分配量（§24.7）。
+       阻塞期内不触发：这时调用方（外部 I/O / FFI）的指针还没登记成根。 */
+    if (LX_GC_ON && lx_gc_blocking) lx_gc_blocked += 1;
+    if (LX_GC_ON && !lx_gc_blocking && lx_gc_committed + total >= lx_gc_threshold) lx_gc_collect();
+    /* §24.7 堆上限：逼近上限就强制回收，回收后仍装不下才终止 */
+    if (LX_GC_ON && !lx_gc_blocking && lx_gc_max_heap) {
+        if (lx_gc_committed + total > lx_gc_max_heap) {
+            lx_gc_collect();
+            if (lx_gc_committed + total > lx_gc_max_heap) {
+                fprintf(stderr, "panic: out of memory (heap cap %zu)\n", lx_gc_max_heap);
+                exit(1);
+            }
+        }
+    }
     /* §19.1 末句：大对象单独照顾——一块就吃掉阈值一半以上时，回收完还不够
        留余量，会连着几轮空转，这里抬一次阈值让它过。 */
     if (LX_GC_ON && total * 2 >= lx_gc_threshold) {
@@ -1455,9 +1535,15 @@ static void *lx_gc_alloc(size_t size) {
             lx_gc_reused += 1;
             return lx_gc_finish(f);
         }
+    } else if (LX_GC_REUSE && big >= 0 && lx_gc_free_big[big]) {
+        lx_gc_hdr *f = lx_gc_free_big[big];
+        lx_gc_free_big[big] = *(lx_gc_hdr **)LX_GC_PAYLOAD(f);
+        f->size = size;
+        lx_gc_reused += 1;
+        return lx_gc_finish(f);
     }
     lx_gc_hdr *h = (lx_gc_hdr *)malloc(total);
-    if (!h && LX_GC_ON) { lx_gc_collect(); h = (lx_gc_hdr *)malloc(total); }
+    if (!h && LX_GC_ON && !lx_gc_blocking) { lx_gc_collect(); h = (lx_gc_hdr *)malloc(total); }
     if (!h) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
     h->size = size;
     lx_gc_pool_bytes += total;
@@ -11003,6 +11089,79 @@ b"""
         );
     }
 
+    /// C11.5（§20.2 + §24.7）：512B–32KiB 的中对象走档位池，>32KiB 走独立路径
+    #[test]
+    fn gc_medium_objects_use_size_classes_with_page_granularity() {
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 let s = \"ab\".repeat(600)\n\
+                 println(s.len())\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("static const size_t lx_gc_big_sizes[]")
+                && c.contains("32768 }")
+                && c.contains("#define LX_GC_BIG_MAX ((size_t)32 * 1024)"),
+            "缺少中对象档位表或大对象阈值"
+        );
+        // 档位表下限段不能直接按 4KiB 取整，否则 600B 的对象会浪费 6 倍
+        assert!(
+            c.contains("640, 768, 1024, 1280, 1536, 2048, 3072,"),
+            "512B–4KiB 段缺少细档位"
+        );
+        // 4KiB 以上一律整页
+        assert!(
+            c.contains("4096, 6144, 8192, 12288, 16384, 24576, 32768"),
+            "4KiB 以上没有按整页分档"
+        );
+        // 分配与清扫两侧都要走档位（只做一侧等于内存泄漏或按错尺寸复用）
+        assert!(
+            c.contains("big = lx_gc_big_class(size, &want);")
+                && c.contains("lx_gc_free_big[big] = *(lx_gc_hdr **)LX_GC_PAYLOAD(f);"),
+            "分配没有走中对象空闲链"
+        );
+        assert!(
+            c.contains("(c = lx_gc_big_exact(bs)) >= 0")
+                && c.contains("lx_gc_free_big[c] = h;"),
+            "清扫没有把中对象块还回档位链"
+        );
+        // 退出时中对象链也要清掉，否则 ASan 看到假泄漏
+        assert!(
+            c.contains("for (size_t c = 0; c < LX_GC_NBIG; c += 1) {"),
+            "中对象空闲链没有随程序退出释放"
+        );
+    }
+
+    /// C11.5（§24.7/§24.8）：堆上限与阻塞点
+    #[test]
+    fn gc_heap_cap_and_blocking_points_are_wired() {
+        let (c, d) = gen_c("fn main() { println(1) }");
+        assert!(d.is_empty(), "实际：{d:?}");
+        // 堆上限：环境变量配置，逼近时先回收，仍装不下才终止
+        assert!(
+            c.contains("getenv(\"LX_GC_MAX_HEAP\")")
+                && c.contains("lx_gc_committed + total > lx_gc_max_heap")
+                && c.contains("panic: out of memory (heap cap %zu)"),
+            "缺少 §24.7 的堆上限联动"
+        );
+        // 阻塞点：进入后不触发回收，退到最外层补一次
+        assert!(
+            c.contains("void lx_gc_blocking_enter(void) { lx_gc_blocking += 1; }")
+                && c.contains("void lx_gc_blocking_exit(void) {"),
+            "缺少 §24.8 的阻塞点"
+        );
+        assert!(
+            c.contains("if (LX_GC_ON && !lx_gc_blocking && lx_gc_committed + total >= lx_gc_threshold)")
+                && c.contains("if (lx_gc_blocking == 0 && LX_GC_ON && lx_gc_committed >= lx_gc_threshold) lx_gc_collect();"),
+            "阻塞期没有真正挡住回收"
+        );
+        assert!(
+            c.contains("blocked=%zu"),
+            "诊断输出没有阻塞计数"
+        );
+    }
+
     /// C11.3：阈值走 DESIGN §19.2 的存活堆比例增长，比较口径是已提交字节，
     /// 另外补上大对象处理、分配失败先 GC 重试、以及 `LX_GC_STATS` 诊断
     #[test]
@@ -11036,9 +11195,11 @@ b"""
             c.contains("if (LX_GC_ON && total * 2 >= lx_gc_threshold)"),
             "缺少大对象分配的特殊处理"
         );
-        // §24.7：分配失败先回收重试一次，再 panic 终止
+        // §24.7：分配失败先回收重试一次，再 panic 终止（阻塞期内不回收）
         assert!(
-            c.contains("if (!h && LX_GC_ON) { lx_gc_collect(); h = (lx_gc_hdr *)malloc(total); }"),
+            c.contains(
+                "if (!h && LX_GC_ON && !lx_gc_blocking) { lx_gc_collect(); h = (lx_gc_hdr *)malloc(total); }"
+            ),
             "分配失败没有先 GC 重试"
         );
         // §19.3 允许内存统计与诊断，但不向语言层开放手动回收
