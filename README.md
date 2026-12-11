@@ -200,6 +200,7 @@ examples/
   defer.lx            `defer`：逆序清理、return/continue 路径（可 `lx run`）
   drop.lx             析构顺序：用户 `drop` → 逆序字段 → `defer` 先于局部量 → 形参最后（可 `lx run`）
   drop_exits.lx       出口释放：`?` 提前返回释放已初始化局部量、语句级临时值在语句末释放（§4.2、§4.3）（可 `lx run`）
+  enum_drop.lx        枚举载荷析构：按 tag 分派活跃变体、载荷逆声明序递归（§3.5）（可 `lx run`）
   gc_closures.lx        GC：闭包环境/捕获单元的分配与回收压力（可 `lx run`）
   slices.lx           切片：`&a[1..4]` / `&a[..]` / `&a[..=2]` / `&v[1..]`、`&[T]` 与 `&mut [T]` 形参、`s[i]` 读写、`len`/`is_empty`、`fill`/`swap`（可 `lx run`）
   print_lines.lx      `print` 不换行 / `println` 末尾换行 / 无参 `println()`（可 `lx run`）

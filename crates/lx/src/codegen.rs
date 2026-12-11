@@ -11446,4 +11446,46 @@ b"""
         assert!(line.contains("lx_drop_L(&v_b"), "`?` 分支应释放 b：{line}");
         assert!(line.contains("lx_drop_L(&v_a"), "`?` 分支应释放 a：{line}");
     }
+
+    #[test]
+    fn enum_payload_glue_dispatches_on_tag() {
+        let (c, d) = gen_c(&format!(
+            "{DROP_SRC}enum Holder {{ Empty, One(L), Pair(L, L) }}\n\
+             fn main() {{\n\
+                 let h = Holder::Pair(L {{ n: 1 }}, L {{ n: 2 }})\n\
+             }}"
+        ));
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("static void lx_drop_Holder"),
+            "枚举也要有 glue：{c}"
+        );
+        let glue = &c[after(&c, "static void lx_drop_Holder")..];
+        assert!(glue.contains("switch (p->tag)"), "应按 tag 分派：{glue}");
+        // 载荷按逆声明序释放
+        let second = after(glue, "lx_drop_L(&p->u.Pair.f1, r);");
+        let first = after(glue, "lx_drop_L(&p->u.Pair.f0, r);");
+        assert!(second < first, "载荷应逆序释放：{glue}");
+        // 无载荷变体不产生分支
+        assert!(!glue.contains("u.Empty"), "Empty 变体不应释放载荷：{glue}");
+        assert!(c.contains("lx_drop_Holder(&v_h, &_lx_rep);"), "{c}");
+    }
+
+    #[test]
+    fn enum_field_in_struct_is_released_via_glue() {
+        // 结构体字段里放枚举时，字段释放必须走枚举 glue（不能逐字段展开 inactive 载荷）
+        let (c, d) = gen_c(&format!(
+            "{DROP_SRC}struct Wrap {{ o: Option<L>, n: i32 }}\n\
+             fn main() {{\n\
+                 let w = Wrap {{ o: Option::Some(L {{ n: 1 }}), n: 0 }}\n\
+             }}"
+        ));
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("lx_drop_Option__TL(&p->o, r);"),
+            "字段应调用枚举 glue：{c}"
+        );
+        let glue = &c[after(&c, "static void lx_drop_Option__TL")..];
+        assert!(glue.contains("lx_drop_L(&p->u.Some.f0, r);"), "{glue}");
+    }
 }
