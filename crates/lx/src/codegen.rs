@@ -45,6 +45,8 @@ enum CTy {
     Map(Box<CTy>, Box<CTy>),
     /// 元组：按元素类型单态化成 `lx_tup_<mangle...>`
     Tuple(Vec<CTy>),
+    /// §17.4 spawn_thread 的句柄：`lx_thread_handle *`，内参是结果类型
+    ThreadHandle(Box<CTy>),
 }
 
 /// C11：GC 作用域标记的清理条目。它借 defer 机制在每条出口上还原根栈，
@@ -82,6 +84,7 @@ impl CTy {
             CTy::Slice(elem) => format!("lx_slice_{}", mangle_ty(elem)),
             CTy::Map(k, v) => format!("lx_map_{}_{}", mangle_ty(k), mangle_ty(v)),
             CTy::Tuple(items) => tuple_name(items),
+            CTy::ThreadHandle(_) => "lx_thread_handle *".into(),
         }
     }
 
@@ -652,6 +655,7 @@ fn mangle_ty(t: &CTy) -> String {
             "t{}",
             items.iter().map(mangle_ty).collect::<Vec<_>>().join("_")
         ),
+        CTy::ThreadHandle(_) => "th".into(),
     }
 }
 
@@ -1655,19 +1659,22 @@ static int lx_gc_collect_busy;               /* 回收互斥：同一时刻只�
 static lx_gc_tls *lx_gc_threads;             /* 注册表：回收时扫每个线程的根 */
 static int lx_gc_nthreads;
 static pthread_once_t lx_gc_once = PTHREAD_ONCE_INIT;
-/* 多线程开关：第二个线程注册后置位（写入发生在该注册持有的锁内）。此后所有
-   读它的线程都经 pthread_create / 锁操作与这次写建立了 happens-before；
-   单线程程序永远读到 0，走无锁快路径。 */
+/* 多线程开关：第二个线程注册后置位（写入发生在该注册持有的锁内）。
+   spawn_thread 每次都可能新建线程——读方（锁快路径、安全点）与新线程的
+   注册写可以真并发，volatile 只保证可见性不保证原子性（TSAN 手跑抓过），
+   这里用 GCC/Clang 内建原子（C99 没有 _Atomic）。单线程程序永远读到 0，
+   走无锁快路径。 */
 static volatile int lx_gc_mt;
+static int lx_gc_mt_load(void) { return __atomic_load_n(&lx_gc_mt, __ATOMIC_ACQUIRE); }
 
-static void lx_gc_lock(void) { if (lx_gc_mt) pthread_mutex_lock(&lx_gc_alloc_mtx); }
-static void lx_gc_unlock(void) { if (lx_gc_mt) pthread_mutex_unlock(&lx_gc_alloc_mtx); }
+static void lx_gc_lock(void) { if (lx_gc_mt_load()) pthread_mutex_lock(&lx_gc_alloc_mtx); }
+static void lx_gc_unlock(void) { if (lx_gc_mt_load()) pthread_mutex_unlock(&lx_gc_alloc_mtx); }
 
 /* 安全点：mutator 在这里响应停世请求。请求在就停车，等回收者放行。
    调用约定：安全点必须放在"该操作全部写入完成之后"——停车即承诺
    之前的写对回收者可见（HB 经 park_mtx）。 */
 static void lx_gc_safepoint(void) {
-    if (!lx_gc_mt || !lx_gc_tls_ready) return;
+    if (!lx_gc_mt_load() || !lx_gc_tls_ready) return;
     pthread_mutex_lock(&lx_gc_park_mtx);
     if (lx_gc_want_stop) {
         lx_gc_parked += 1;
@@ -1733,7 +1740,7 @@ static void lx_gc_tls_init(void) {
     lx_gc_t.next = lx_gc_threads;
     lx_gc_threads = &lx_gc_t;
     lx_gc_nthreads += 1;
-    if (lx_gc_nthreads > 1) lx_gc_mt = 1;
+    if (lx_gc_nthreads > 1) __atomic_store_n(&lx_gc_mt, 1, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&lx_gc_park_mtx);
 }
 
@@ -2451,6 +2458,67 @@ void lx_rt_shutdown(void) {
     lx_rt_nworkers = 0;
     lx_rt_started = 0;
     lx_rt_stopping = 0;
+}
+
+"#,
+        );
+        /* §17.4 spawn_thread 运行时：真 OS 线程 + 结果回传。
+        句柄是 GC 对象（经创建线程的局部量登记成根），任务闭包的 env 由
+        句柄的 task 字段保持可达；结果槽内联在句柄分配之后
+        （lx_thread_ret 指向它），也是 GC 内存——线程写完结果退出、
+        根注销后，等待方仍经句柄把它扫到，不会被回收误杀。 */
+        self.out.push_str(
+            r#"
+typedef struct lx_thread_handle {
+    pthread_t tid;
+    int started, done, joined, has_panic;
+    pthread_mutex_t mtx;
+    pthread_cond_t cv;
+    lx_closure task;
+    lx_str panic_msg;
+} lx_thread_handle;
+
+static void *lx_thread_ret(lx_thread_handle *h) {
+    return (void *)((char *)h + sizeof(lx_thread_handle));
+}
+
+static lx_thread_handle *lx_thread_spawn(lx_closure *task, size_t ret_size, void *(*body)(void *)) {
+    lx_thread_handle *h = (lx_thread_handle *)lx_gc_new(sizeof(lx_thread_handle) + ret_size);
+    memset(h, 0, sizeof(*h));
+    h->task = *task;
+    pthread_mutex_init(&h->mtx, NULL);
+    pthread_cond_init(&h->cv, NULL);
+    /* 规范：线程创建失败返回 Err。v0 还没有 Result 化的 spawn 入口，
+       偏差：在创建线程上 panic（走正常的展开清理）。 */
+    if (pthread_create(&h->tid, NULL, body, h) != 0) {
+        lx_str msg = { "cannot create OS thread", (int64_t)strlen("cannot create OS thread") };
+        lx_panic_raise(msg);
+    }
+    h->started = 1;
+    return h;
+}
+
+/* 决定 B：句柄等待 = 同步阻塞（condvar）；等待期间登记为安全阻塞 */
+void *lx_thread_wait(lx_thread_handle *h) {
+    lx_gc_mark_waiter();
+    pthread_mutex_lock(&h->mtx);
+    while (!h->done) pthread_cond_wait(&h->cv, &h->mtx);
+    h->joined = 1;
+    pthread_mutex_unlock(&h->mtx);
+    lx_gc_unmark_waiter();
+    pthread_join(h->tid, NULL);
+    if (h->has_panic) {
+        /* 任务体的 panic 传播到等待方（§5 的展开语义照常走） */
+        lx_panicking = 0;
+        lx_panic_raise(h->panic_msg);
+    }
+    return lx_thread_ret(h);
+}
+
+/* 块退出时对未等待的句柄采取「等待」而非取消——OS 线程不可强杀（§17.4）。
+   已 join 过的句柄（joined=1）直接返回。 */
+void lx_thread_ensure_join(lx_thread_handle *h) {
+    if (h && h->started && !h->joined) lx_thread_wait(h);
 }
 
 "#,
@@ -4467,6 +4535,8 @@ static void __N___clear(__N__ *m) {
             CTy::Closure { params, ret } => {
                 params.iter().any(|p| self.holds_ptr(p, seen)) || self.holds_ptr(ret, seen) || true
             }
+            // 句柄的 task.env 指向闭包环境，必须登记成根（GC 扫描才能保住环境）
+            CTy::ThreadHandle(_) => true,
             CTy::Ref(inner, _) | CTy::Slice(inner) | CTy::Vec(inner) | CTy::Array(inner, _) => {
                 self.holds_ptr(inner, seen)
             }
@@ -4521,7 +4591,8 @@ static void __N___clear(__N__ *m) {
             | CTy::Vec(_)
             | CTy::Map(..)
             | CTy::Slice(_)
-            | CTy::Ref(..) => true,
+            | CTy::Ref(..)
+            | CTy::ThreadHandle(_) => true,
             CTy::Array(e, _) => self.root_scan(e, seen),
             CTy::Tuple(ts) => ts.iter().any(|x| self.root_scan(x, seen)),
             CTy::Named(n) => {
@@ -4717,6 +4788,8 @@ static void __N___clear(__N__ *m) {
             }
             CTy::Array(elem, _) => self.cty_needs_release(elem, seen),
             CTy::Vec(elem) => self.cty_needs_release(elem, seen),
+            // §17.4：句柄离开作用域要自动 join（等待而非取消）
+            CTy::ThreadHandle(_) => true,
             CTy::Map(k, v) => self.cty_needs_release(k, seen) || self.cty_needs_release(v, seen),
             CTy::Tuple(items) => items.iter().any(|i| self.cty_needs_release(i, seen)),
             _ => false,
@@ -4757,6 +4830,11 @@ static void __N___clear(__N__ *m) {
         rep: &str,
     ) {
         match ty {
+            // §17.4：句柄离开作用域 = 等待而非取消（OS 线程不可强杀）
+            CTy::ThreadHandle(_) => {
+                let text = format!("lx_thread_ensure_join({base});");
+                self.push_drop(out, ty, path, "release", text);
+            }
             CTy::Named(name) => {
                 // §3.5 / §4.5：枚举只有当前活跃变体的载荷存在，释放动作必须按 tag
                 // 分派，因此统一走 glue，而不是在这里逐字段展开
@@ -6887,6 +6965,19 @@ static void __N___clear(__N__ *m) {
                 }
             }
             ExprKind::Block(b) => self.free_vars_block(b, bound, out),
+            // §17.4：spawn_thread 的块体按 0 参闭包的同一条捕获分析走
+            ExprKind::SpawnThread { body } => {
+                let saved = bound.clone();
+                if self.capture_scan {
+                    self.capture_depth += 1;
+                }
+                self.free_vars(body, bound, out);
+                if self.capture_scan {
+                    self.capture_depth -= 1;
+                }
+                *bound = saved;
+            }
+            ExprKind::Await { base } => self.free_vars(base, bound, out),
             ExprKind::Range { lo, hi, .. } => {
                 if let Some(l) = lo {
                     self.free_vars(l, bound, out);
@@ -8965,6 +9056,64 @@ static void __N___clear(__N__ *m) {
             ExprKind::Closure { params, ret, body } => {
                 self.closure(params, ret, body, e.span, expected.cloned())
             }
+            ExprKind::SpawnThread { body } => {
+                // §17.4：先按普通闭包生成（提升 + env），再交给 lx_thread_spawn。
+                // 结果槽内联在句柄 GC 对象之后，等待方 memcpy 取回。
+                let (cc, ct) = self.expr(body);
+                let ret = match &ct {
+                    Some(CTy::Closure { ret, .. }) => (**ret).clone(),
+                    _ => CTy::Unit,
+                };
+                self.lambda_id += 1;
+                let id = self.lambda_id;
+                let name = format!("lx_thread_body_{id}");
+                let retc = ret.c();
+                let work = if ret == CTy::Unit {
+                    "        ((void (*)(void *))_h->task.fn)(_h->task.env);\n".to_string()
+                } else {
+                    format!(
+                        "        {retc} _r = (({retc} (*)(void *))_h->task.fn)(_h->task.env);\n        memcpy(lx_thread_ret(_h), &_r, sizeof(_r));\n"
+                    )
+                };
+                let body_src = format!(
+                    "    lx_thread_handle *_h = (lx_thread_handle *)arg;\n    lx_gc_tls_init();\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        lx_str m = lx_panic_msg;\n        char *buf = (char *)malloc((size_t)m.len + 1);\n        if (buf) {{ memcpy(buf, m.data, (size_t)m.len); buf[m.len] = '\\0'; }}\n        _h->has_panic = 1;\n        _h->panic_msg.data = buf;\n        _h->panic_msg.len = m.len;\n        lx_panicking = 0;\n    }}\n    pthread_mutex_lock(&_h->mtx);\n    _h->done = 1;\n    pthread_cond_broadcast(&_h->cv);\n    pthread_mutex_unlock(&_h->mtx);\n    lx_gc_thread_exit();\n    return 0;\n"
+                );
+                self.lambdas
+                    .push((name.clone(), format!("void *{name}(void *arg)"), body_src));
+                let retsz = if ret == CTy::Unit {
+                    "0".to_string()
+                } else {
+                    format!("sizeof({retc})")
+                };
+                let code = format!(
+                    "__extension__ ({{ lx_closure _st{id} = {cc}; lx_thread_handle *_h{id} = lx_thread_spawn(&_st{id}, {retsz}, &{name}); _h{id}; }})"
+                );
+                (code, Some(CTy::ThreadHandle(Box::new(ret))))
+            }
+            ExprKind::Await { base } => {
+                let (bc, bt) = self.expr(base);
+                match bt {
+                    Some(CTy::ThreadHandle(inner)) => {
+                        let code = if *inner == CTy::Unit {
+                            format!("((void)lx_thread_wait({bc}))")
+                        } else {
+                            let ic = inner.c();
+                            format!(
+                                "__extension__ ({{ void *_r{0} = lx_thread_wait({bc}); {ic} _v{0}; memcpy(&_v{0}, _r{0}, sizeof(_v{0})); _v{0}; }})",
+                                self.block_id
+                            )
+                        };
+                        if *inner != CTy::Unit {
+                            self.block_id += 1;
+                        }
+                        (code, Some((*inner).clone()))
+                    }
+                    _ => {
+                        self.err("LX0286", "`await` 只能用于 spawn_thread 的句柄", e.span);
+                        ("0".into(), None)
+                    }
+                }
+            }
             ExprKind::Loop(b) => self.gen_loop_value(b, expected.cloned(), e.span),
             ExprKind::If {
                 cond,
@@ -10337,7 +10486,20 @@ static void __N___clear(__N__ *m) {
                         Some(CTy::Str),
                     ),
                 };
-                (format!("(lx_panic_raise({x}), (void)0)"), Some(CTy::Unit))
+                // lx_panic_raise longjmp 永不返回。出现在非 void 函数的块尾时
+                // （`if x == 1 { panic("…") }` 的块值被 return），哑值必须与函数
+                // 返回类型同型，否则 C 报 return 类型不匹配。
+                let unit_c = if self.fn_ret == CTy::Unit {
+                    "(void)0".to_string()
+                } else {
+                    format!("({})0", self.fn_ret.c())
+                };
+                let pseudo_ty = if self.fn_ret == CTy::Unit {
+                    CTy::Unit
+                } else {
+                    self.fn_ret.clone()
+                };
+                (format!("(lx_panic_raise({x}), {unit_c})"), Some(pseudo_ty))
             }
             "assert" => {
                 let (x, _) = match args.first() {
@@ -12876,8 +13038,8 @@ b"""
         );
         // 多线程开关：第二个线程注册才置位，单线程保持无锁快路径
         assert!(
-            c.contains("if (lx_gc_nthreads > 1) lx_gc_mt = 1;")
-                && c.contains("static void lx_gc_lock(void) { if (lx_gc_mt) pthread_mutex_lock(&lx_gc_alloc_mtx); }"),
+            c.contains("__atomic_store_n(&lx_gc_mt, 1, __ATOMIC_RELEASE);")
+                && c.contains("static void lx_gc_lock(void) { if (lx_gc_mt_load()) pthread_mutex_lock(&lx_gc_alloc_mtx); }"),
             "缺少 lx_gc_mt 快路径开关"
         );
         // 停世握手：回收者请求全员停车（want_stop/park 计数/condvar），
@@ -12946,6 +13108,44 @@ b"""
         assert!(
             c.contains("#ifdef _WIN32") && c.contains("GetSystemInfo(&si);"),
             "缺少 Windows 核数分支"
+        );
+    }
+
+    #[test]
+    fn spawn_thread_is_wired_end_to_end() {
+        let (c, d) = gen_c(
+            "fn main() {\n    let h = spawn_thread { 42 }\n    let v = h.await\n    println(v)\n    let h2 = spawn_thread { 7 }\n    println(0)\n}",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        // 运行时：句柄是 GC 对象，结果槽内联其后（GC 扫描经句柄可达）
+        assert!(
+            c.contains("typedef struct lx_thread_handle")
+                && c.contains("sizeof(int32_t), &lx_thread_body_")
+                && c.contains("static void *lx_thread_body_")
+                && c.contains("memcpy(lx_thread_ret(_h), &_r, sizeof(_r));")
+                && c.contains("void *lx_thread_wait(lx_thread_handle *h)"),
+            "spawn_thread 运行时没有接上"
+        );
+        // 句柄局部量登记成根（env 与结果槽都经它保活）
+        assert!(
+            c.contains("lx_gc_push(&v_h, sizeof(v_h) / sizeof(void *));"),
+            "句柄没有登记成 GC 根"
+        );
+        // await：memcpy 回传结果值
+        assert!(
+            c.contains("memcpy(&_v") && c.contains("sizeof(_v"),
+            "await 没有把结果从句柄拷出"
+        );
+        // 块退出自动 join（等待而非取消，§17.4）：h 被 await（视为移出），
+        // 未等待的 h2 由函数出口补 join
+        assert!(
+            c.contains("lx_thread_ensure_join(v_h2);"),
+            "块退出没有自动 join 未等待的句柄"
+        );
+        // trampoline 捕 panic 记 outcome、复位 panicking、退出注销 GC TLS
+        assert!(
+            c.contains("_h->has_panic = 1;") && c.contains("lx_gc_thread_exit();"),
+            "线程体缺少 panic 捕获 / GC 注销"
         );
     }
 

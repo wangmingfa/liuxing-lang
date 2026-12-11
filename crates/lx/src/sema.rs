@@ -3071,6 +3071,68 @@ impl Checker {
             ExprKind::Closure { params, ret, body } => {
                 self.check_closure(params, ret.as_ref(), body, expected)
             }
+            ExprKind::SpawnThread { body } => {
+                // §17.4：body 恒为 0 参闭包（parser 产出）。复用闭包检查拿类型
+                // 与捕获集合；捕获值必须 share（E0503，OS 线程无法本地化）。
+                let ExprKind::Closure {
+                    params,
+                    ret,
+                    body: cb,
+                } = &body.kind
+                else {
+                    self.err("LX0290", "`spawn_thread` 的块体必须是普通块");
+                    return Ty::Error;
+                };
+                let task_ty = self.check_closure(params, ret.as_ref(), cb, None);
+                let ret_ty = match &task_ty {
+                    Ty::Fn { ret, .. } => (**ret).clone(),
+                    _ => Ty::Error,
+                };
+                let caps = self.pending_captures.clone();
+                for (idx, mutate) in &caps {
+                    let cty = self.locals[*idx].ty.clone();
+                    let name = self.local_name(*idx);
+                    if *mutate {
+                        self.err_at(
+                            "E0503",
+                            format!(
+                                "spawn_thread 捕获了可变绑定 `{}`：跨线程可变捕获 v0 不支持，请先复制成独立副本",
+                                name.unwrap_or_else(|| "?".into())
+                            ),
+                            self.cur_span,
+                        );
+                        continue;
+                    }
+                    if !cty.is_error() && !self.is_share(&cty) {
+                        self.require_share_spawn(&cty, name, self.cur_span);
+                    }
+                }
+                Ty::Named {
+                    name: "JoinHandle".into(),
+                    args: vec![ret_ty],
+                }
+            }
+            ExprKind::Await { base } => {
+                // §17.4：句柄上的 await。v0 = 同步阻塞等待（决定 B 的偏差，§16.3
+                // 的挂起语义待 M4 之后的接线阶段评估）。
+                let bt = self.expr(base, None);
+                match bt {
+                    Ty::Named { name, args } if name == "JoinHandle" && args.len() == 1 => {
+                        args[0].clone()
+                    }
+                    Ty::Error => Ty::Error,
+                    other => {
+                        self.err(
+                            "LX0286",
+                            format!(
+                                "`await` 只能用于 spawn_thread 的句柄，实际是 `{}`",
+                                other.render()
+                            ),
+                        );
+                        Ty::Error
+                    }
+                }
+            }
             ExprKind::StructLit { path, fields } => self.struct_lit(path, fields, expected),
             ExprKind::Range { lo, hi, inclusive } => {
                 let _ = inclusive;
@@ -5312,6 +5374,18 @@ impl Checker {
 
     // ---- 小工具 --------------------------------------------------------
 
+    /// 反查局部量编号对应的名字（E0503 的诊断消息用）
+    fn local_name(&self, idx: usize) -> Option<String> {
+        for scope in &self.scopes {
+            for (name, i) in scope {
+                if *i == idx {
+                    return Some(name.clone());
+                }
+            }
+        }
+        None
+    }
+
     /// 某个类型是否实现了指定 trait（内建 trait 按标量规则判定）。
     fn satisfies(&self, t: &Ty, tr: &str) -> bool {
         match tr {
@@ -6251,6 +6325,8 @@ fn walk_drop_expr(e: &Expr, out: &mut Vec<(&'static str, String, Span)>) {
             ClosureBody::Expr(e) => walk_drop_expr(e, out),
             ClosureBody::Block(b) => walk_drop_block(b, out),
         },
+        ExprKind::SpawnThread { body } => walk_drop_expr(body, out),
+        ExprKind::Await { base } => walk_drop_expr(base, out),
         ExprKind::StructLit { fields, .. } => {
             for f in fields {
                 if let Some(v) = &f.value {
@@ -6340,6 +6416,8 @@ impl Checker {
             "Vec" | "Range" | "Iter" | "Set" => {
                 return args.iter().all(|a| self.is_share(a));
             }
+            // spawn_thread 的句柄本身可传递（await 之后才有跨线程语义）
+            "JoinHandle" => return true,
             "Map" => {
                 return args.iter().all(|a| self.is_share(a));
             }
@@ -6488,11 +6566,30 @@ impl Checker {
         if self.is_share(ty) {
             return;
         }
-        let mut msg = format!(
-            "类型 `{}` 不是 `share`，不能跨线程共享（{}）",
-            ty.render(),
-            ctx
+        let header = format!(
+            "类型 `{}` 不是 `share`，不能跨线程共享（{ctx}）",
+            ty.render()
         );
+        self.push_share_diag("E0501", ty, header, span);
+    }
+
+    /// E0503：spawn_thread 闭包捕获了不 share 的值（§17.4）。与 E0501 分开报，
+    /// 因为修复方式不同——spawn 可以改本地任务，spawn_thread 必须改数据结构。
+    fn require_share_spawn(&mut self, ty: &Ty, captured: Option<String>, span: Span) {
+        let what = match captured {
+            Some(n) => format!("捕获值 `{n}`"),
+            None => "捕获值".into(),
+        };
+        let header = format!(
+            "{what}（`{}`）不是 `share`，不能被 spawn_thread 的 OS 线程捕获",
+            ty.render()
+        );
+        self.push_share_diag("E0503", ty, header, span);
+    }
+
+    /// 共享诊断骨架：首行 + 字段路径树 + 帮助（树由 M2 的 share_violation 构建）
+    fn push_share_diag(&mut self, code: &'static str, ty: &Ty, header: String, span: Span) {
+        let mut msg = header;
         if let Some(v) = self.share_violation(ty) {
             // 树形缩进：每层两个空格，结点前缀 `└─ `
             let mut prefix = String::from("  ");
@@ -6514,7 +6611,7 @@ impl Checker {
             }
             msg.push_str("\n帮助：若确认安全，可对包装类型声明 `unsafe share`，或改为持有互斥包装（如 Mutex）");
         }
-        self.err_at("E0501", msg, span);
+        self.err_at(code, msg, span);
     }
 }
 
@@ -6711,6 +6808,63 @@ mod tests {
         let toks = lex("unsafe share fn f() {}", &mut diags);
         let _ = parse_program(&toks, &mut diags);
         assert!(diags.iter().any(|d| d.code == "LX0282"), "{diags:?}");
+    }
+
+    // ---- §17.4 spawn_thread ----
+
+    #[test]
+    fn e0503_spawn_thread_capture_must_share() {
+        // 借用字段不能跨 OS 线程：捕获值不 share → E0503（带字段路径树）
+        let src = r#"
+struct Bad { r: &i32 }
+fn main() {
+    let x = 1
+    let b = Bad { r: &x }
+    let h = spawn_thread { b }
+    let v = h.await
+    println(v)
+}
+"#;
+        let got = codes(src);
+        assert!(got.contains(&"E0503"), "{got:?}");
+        let diags = diags_of(src);
+        let m = &diags.iter().find(|d| d.code == "E0503").unwrap().msg;
+        assert!(m.contains("捕获值 `b`"), "{m}");
+        assert!(m.contains("字段 `r`"), "{m}");
+    }
+
+    #[test]
+    fn e0503_spawn_thread_mut_capture_rejected() {
+        let src = r#"
+fn main() {
+    let mut n = 0
+    let h = spawn_thread { n += 1 }
+    let v = h.await
+    println(v)
+}
+"#;
+        let got = codes(src);
+        assert!(got.contains(&"E0503"), "{got:?}");
+    }
+
+    #[test]
+    fn spawn_thread_ok_and_await_types_the_result() {
+        let src = r#"
+fn f(n: i64): i64 { n * 2 }
+fn main() {
+    let h = spawn_thread { f(21) }
+    let v: i64 = h.await
+    println(v)
+}
+"#;
+        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
+    }
+
+    #[test]
+    fn await_on_non_handle_is_lx0286() {
+        let src = "fn main() {\n    let x = 1\n    let v = x.await\n    println(v)\n}";
+        let got = codes(src);
+        assert!(got.contains(&"LX0286"), "{got:?}");
     }
 
     #[test]

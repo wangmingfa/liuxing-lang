@@ -1501,6 +1501,13 @@ impl Parser<'_, '_> {
                 }
                 Tok::Dot => {
                     self.bump();
+                    // §17.4：`h.await` —— await 是保留关键字，这里按后缀语法收下
+                    if matches!(self.tok(), Tok::Await) {
+                        self.bump();
+                        let start = e.span;
+                        e = self.node(ExprKind::Await { base: Box::new(e) }, start);
+                        continue;
+                    }
                     // 元组按位置取字段：`t.0`
                     let name = if let Tok::Int { raw, suffix: None } = self.tok().clone() {
                         self.bump();
@@ -1680,6 +1687,29 @@ impl Parser<'_, '_> {
 
     fn primary_expr(&mut self) -> PResult<Expr> {
         match self.tok().clone() {
+            Tok::SpawnThread => {
+                // §17.4：`spawn_thread { … }` —— 块体按 0 参闭包建模，
+                // 捕获检查与提升都复用闭包管线（block() 自己吃 `{`）
+                let sp = self.span();
+                self.bump();
+                let saved = self.allow_struct;
+                self.allow_struct = true;
+                let b = self.block()?;
+                self.allow_struct = saved;
+                Ok(Expr::new(
+                    ExprKind::SpawnThread {
+                        body: Box::new(Expr::new(
+                            ExprKind::Closure {
+                                params: Vec::new(),
+                                ret: None,
+                                body: ClosureBody::Block(b),
+                            },
+                            sp,
+                        )),
+                    },
+                    sp,
+                ))
+            }
             Tok::Int { raw, suffix } => {
                 let sp = self.span();
                 self.bump();

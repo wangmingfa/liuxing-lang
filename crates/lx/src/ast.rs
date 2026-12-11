@@ -383,6 +383,15 @@ pub enum ExprKind {
         ret: Option<Type>,
         body: ClosureBody,
     },
+    /// §17.4 `spawn_thread { … }`：body 恒为 0 参闭包（parser 产出），
+    /// sema 复用闭包检查拿捕获集合，codegen 复用闭包提升
+    SpawnThread {
+        body: Box<Expr>,
+    },
+    /// §17.4 句柄上的 `.await`：等待线程结束并取回结果（v0 = 同步阻塞，决定 B）
+    Await {
+        base: Box<Expr>,
+    },
     StructLit {
         path: Path,
         fields: Vec<FieldInit>,
@@ -950,6 +959,14 @@ fn dump_expr(d: &mut Dumper, depth: usize, e: &Expr) {
                 ClosureBody::Expr(e) => dump_expr(d, depth + 1, e),
                 ClosureBody::Block(b) => dump_block(d, depth + 1, b),
             }
+        }
+        ExprKind::SpawnThread { body } => {
+            d.line(depth, "SpawnThread");
+            dump_expr(d, depth + 1, body);
+        }
+        ExprKind::Await { base } => {
+            d.line(depth, "Await");
+            dump_expr(d, depth + 1, base);
         }
         ExprKind::StructLit { path, fields } => {
             d.line(depth, format!("StructLit {}", path.join("::")));
