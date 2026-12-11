@@ -567,15 +567,32 @@ fn depends_on(src: &str, path: &str, target: &str, resolver: &dyn Resolver) -> b
         let Some(dir) = parent_dir(&here) else {
             continue;
         };
-        for (_, _, name) in crate::module::bare_mods(&text) {
-            let Some(child) = resolver.locate(&dir, &name) else {
-                continue;
-            };
-            if child == target {
+        let _ = &dir;
+        // C13.1：没有 `mod NAME;` 了，依赖关系看 `@a::b::c` 这类路径引用。
+        for parts in crate::module::refs_of(&text) {
+            let suffix = format!("{}.lx", parts.join("/"));
+            if target.ends_with(&suffix)
+                || target.ends_with(&format!("/{suffix}"))
+            {
                 return true;
             }
-            if let Some(child_text) = resolver.read(&child) {
-                stack.push((child_text, child));
+            // 候选文件：相对本文档目录逐级向上找（LSP 不知道项目根，做保守近似）
+            let mut here_dir: Option<String> = parent_dir(&here);
+            for _ in 0..6 {
+                let Some(d) = here_dir.clone() else { break };
+                let cand = format!("{d}/{suffix}");
+                if let Some(child_text) = resolver.read(&cand) {
+                    if cand == target {
+                        return true;
+                    }
+                    stack.push((child_text, cand));
+                    break;
+                }
+                let up = parent_dir(&d);
+                if up.as_deref() == Some(d.as_str()) {
+                    break;
+                }
+                here_dir = up;
             }
         }
     }
@@ -1343,16 +1360,39 @@ impl Server {
         if qp.parts.len() < 2 {
             return None;
         }
-        let file_mods = crate::module::bare_mods(&doc.text);
-        if !file_mods.iter().any(|(_, _, n)| n == &qp.parts[0]) {
-            return None; // 第一段不是本文件的文件模块 → inline mod 或类型路径，不跨文件
-        }
+        let _ = &doc;
         let mut path = uri_to_path(uri)?;
-        // 逐段定位模块：mod a; 相对声明文件所在目录解析。
-        for seg in &qp.parts[..qp.parts.len() - 1] {
-            let dir = parent_dir(&path)?;
-            path = self.resolver.locate(&dir, seg)?;
+        // C13.1：`a::b::c` 里的 a::b 是相对项目根的模块路径；LSP 不知道根，
+        // 从当前文件目录逐级往上试，找到 `…/a/b.lx` 为止。
+        // `@` / `self` 头先剥掉：LSP 从文件目录往上试已经是近似定位。
+        let segs: Vec<&String> = qp
+            .parts
+            .iter()
+            .filter(|p| p.as_str() != "@" && p.as_str() != "self")
+            .collect();
+        if segs.len() < 2 {
+            return None;
         }
+        let stem = segs[..segs.len() - 1]
+            .iter()
+            .map(|s| s.as_str())
+            .collect::<Vec<_>>()
+            .join("/");
+        let mut found = None;
+        let mut dir = parent_dir(&path)?;
+        for _ in 0..6 {
+            let cand = format!("{dir}/{stem}.lx");
+            if self.resolver.read(&cand).is_some() {
+                found = Some(cand);
+                break;
+            }
+            let up = parent_dir(&dir)?;
+            if up == dir {
+                break;
+            }
+            dir = up;
+        }
+        path = found?;
         let text = self.resolver.read(&path)?;
         let target_doc = analyze(&text);
         let leaf = qp.parts.last()?;
@@ -1703,9 +1743,8 @@ mod tests {
     }
 
     #[test]
-    fn mod_decl_no_longer_reports_syntax_or_undefined_errors() {
-        // 单文件 analyze 会把 `mod geom;` 误报成 LX1002 并追加一串未定义名字；
-        // 走模块展开后这些误报应消失（main 自身代码无错）。
+    fn at_paths_have_no_syntax_or_undefined_errors() {
+        // 单文件 analyze 不认识 `@` 引用会报未定义名字；走模块展开后应全部消失。
         let mut srv = multi_file_server();
         let main = "file:///proj/main.lx";
         let src = files_main_text();
@@ -1714,18 +1753,19 @@ mod tests {
             codes.iter().all(|c| !c.starts_with("LX1002")),
             "不应有语法误报：{codes:?}"
         );
-        // 单文件分析作对照：确实会误报
+        // 单文件分析作对照：跨文件符号必然未定义
         let single = analyze(&src);
         assert!(
-            single.diags.iter().any(|d| d.code.starts_with("LX1002")),
-            "单文件分析应能复现旧误报，作为对照"
+            single.diags.iter().any(|d| d.code.starts_with("LX0206")),
+            "单文件分析应报未定义名字，作为对照：{:?}",
+            single.diags.iter().map(|d| &d.code).collect::<Vec<_>>()
         );
     }
 
     #[test]
     fn child_module_error_is_not_reported_on_parent_file() {
         // 子模块里制造一个类型错误：诊断 span 归 geom.lx，不应算到 main 头上。
-        let main_src = "mod geom;\nfn main() { geom::f() }\n";
+        let main_src = "fn main() { @geom::f() }\n";
         let geom_src = "fn f() { let x: i32 = \"bad\" }\n";
         let mut files = std::collections::HashMap::new();
         files.insert("/proj/main.lx".to_string(), main_src.to_string());
@@ -1858,19 +1898,19 @@ mod tests {
         let mut files = std::collections::HashMap::new();
         files.insert(
             "/proj/main.lx".to_string(),
-            "mod geom;\nmod shape;\nfn main() { shape::make_rect(3, 4); geom::tri_area(6, 2); shape::poly::name(); }\n".to_string(),
+            files_main_text(),
         );
         files.insert(
             "/proj/geom.lx".to_string(),
             "fn tri_area(base: i32, h: i32): i32 { base * h / 2 }\n".to_string(),
         );
         files.insert(
-            "/proj/shape/mod.lx".to_string(),
-            "mod poly;\npub struct Rect { w: i32, h: i32 }\nfn make_rect(w: i32, h: i32): Rect { Rect { w, h } }\nfn describe(): str { poly::name() }\n".to_string(),
+            "/proj/shape.lx".to_string(),
+            "pub struct Rect { w: i32, h: i32 }\npub fn make_rect(w: i32, h: i32): Rect { Rect { w, h } }\npub fn describe(): str { @shape::poly::name() }\n".to_string(),
         );
         files.insert(
             "/proj/shape/poly.lx".to_string(),
-            "fn name(): str { \"rectangle\" }\n".to_string(),
+            "pub fn name(): str { \"rectangle\" }\n".to_string(),
         );
         let mut srv = Server::with_resolver(Box::new(MemResolver(files)));
         let params = Json::obj(vec![(
@@ -1891,7 +1931,7 @@ mod tests {
     }
 
     fn files_main_text() -> String {
-        "mod geom;\nmod shape;\nfn main() { shape::make_rect(3, 4); geom::tri_area(6, 2); shape::poly::name(); }\n".to_string()
+        "use @geom::tri_area;\nuse @shape::make_rect;\nfn main() { @shape::poly::name() }\n".to_string()
     }
 
     fn pos_at(uri: &str, id: i64, method: &str, line: u32, ch: u32) -> Json {
@@ -1945,8 +1985,8 @@ mod tests {
             lsp_pos_of(&d.text, &d.starts, off)
         };
         let (uri, ln) = definition_loc(srv.handle(&pos_at(main, 1, "textDocument/definition", line, ch)));
-        assert_eq!(uri, "file:///proj/shape/mod.lx");
-        assert_eq!(ln, 2, "make_rect 在 shape/mod.lx 第 3 行（0 基 2）");
+        assert_eq!(uri, "file:///proj/shape.lx");
+        assert_eq!(ln, 1, "make_rect 在 shape.lx 第 2 行（0 基 1）");
 
         // `geom::tri_area`
         let off = src.find("tri_area").unwrap();
