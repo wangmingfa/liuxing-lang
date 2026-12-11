@@ -1,0 +1,110 @@
+// 影子 std 对拍：内置实现（编译器 codegen 里的 C 代码）vs lx 实现。
+// 每个用例两边都跑一遍，长度和逐元素内容都必须一致；全部通过打 `shadow-std: OK`。
+use @shadow_str::chars as shadow_chars
+use @shadow_str::lines as shadow_lines
+use @shadow_str::split as shadow_split
+
+fn check_chars(s: str, tag: str): i64 {
+    let a = s.chars()
+    let b = shadow_chars(s)
+    if a.len() != b.len() {
+        println(`chars 长度不一致 ${tag}：内置 ${a.len()}，影子 ${b.len()}`)
+        return 1
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            println(`chars 第 ${i} 个码点不一致：${tag}`)
+            return 1
+        }
+    }
+    return 0
+}
+
+fn check_lines(s: str, tag: str): i64 {
+    let a = s.lines()
+    let b = shadow_lines(s)
+    if a.len() != b.len() {
+        println(`lines 长度不一致 ${tag}：内置 ${a.len()}，影子 ${b.len()}`)
+        return 1
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            println(`lines 第 ${i} 段不一致：${tag}`)
+            return 1
+        }
+    }
+    return 0
+}
+
+fn check_split(s: str, sep: str, tag: str): i64 {
+    let a = s.split(sep)
+    let b = shadow_split(s, sep)
+    if a.len() != b.len() {
+        println(`split 段数不一致 ${tag}：内置 ${a.len()}，影子 ${b.len()}`)
+        return 1
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            println(`split 第 ${i} 段不一致：${tag}`)
+            return 1
+        }
+    }
+    return 0
+}
+
+fn main() {
+    let mut cases: Vec<str> = Vec::new()
+    cases.push("")
+    cases.push("a")
+    cases.push("abc")
+    cases.push("流星A")
+    cases.push("a\nb")
+    cases.push("a\r\nb\n\nc")
+    cases.push("\n")
+    cases.push("\r\n")
+    cases.push("aaa")
+    cases.push("  x  ")
+    // 同一个多字节字符里切出来的非法 UTF-8：内置按 U+FFFD 处理，影子必须一致
+    let bad = "流星A"
+    cases.push(bad[0..1])
+    cases.push(bad[1..2])
+    cases.push(bad[0..2])
+    cases.push(bad[2..3])
+
+    let mut fails: i64 = 0
+
+    for i in 0..cases.len() {
+        fails += check_chars(cases[i], `chars-case-${i}`)
+    }
+
+    let mut line_cases: Vec<str> = Vec::new()
+    line_cases.push("")
+    line_cases.push("\n")
+    line_cases.push("a\n")
+    line_cases.push("\na")
+    line_cases.push("a\r\nb\n\nc")
+    line_cases.push("\r\n\r\n")
+    line_cases.push("流星\n星A")
+    for i in 0..line_cases.len() {
+        fails += check_lines(line_cases[i], `lines-case-${i}`)
+    }
+
+    let mut seps: Vec<str> = Vec::new()
+    seps.push("")
+    seps.push(",")
+    seps.push("aa")
+    seps.push("\n")
+    seps.push("星")
+    seps.push("流星")
+    for i in 0..cases.len() {
+        for k in 0..seps.len() {
+            fails += check_split(cases[i], seps[k], `split-case-${i}-sep-${k}`)
+        }
+    }
+
+    if fails == 0 {
+        println("shadow-std: OK")
+    } else {
+        println(`shadow-std: FAIL ${fails}`)
+    }
+}

@@ -1,0 +1,125 @@
+// 影子 std（对拍用）：用 lx 重写的字符串解析与切分。
+//
+// 与 codegen 里的内置实现逐字节对齐，同一批输入两边跑、比输出。
+// 等语言支持「给内建类型写 impl」（现在还不行：`impl str` 会被拒），这些
+// 函数就直接变成 `str` 的方法实现，届时删掉内置分派。
+//
+// 两个当下绕不开的语言细节，写在这里当记录：
+// 1. `s[i]` 的类型是 char（单字节、有符号），`char as u32` 会符号扩展
+//    （0xE6 → 4294967270），所以取无符号字节必须 `& 0xFF`；
+// 2. `char as u8` 不被允许（LX0235），只能先转 u32 再掩码。
+
+pub fn utf8_decode(s: str, i: i64): (u32, i64) {
+    let n = s.len() as i64
+    let b0 = (s[i] as u32) & 0xFF
+    if b0 < 0x80 {
+        return (b0, 1_i64)
+    }
+    let mut len: i64 = 0
+    if b0 >= 0xF0 {
+        len = 4
+    } else if b0 >= 0xE0 {
+        len = 3
+    } else if b0 >= 0xC0 {
+        len = 2
+    }
+    // 孤立续字节（0x80..0xBF）或截断的多字节序列：算一个坏字节
+    if len == 0 || i + len > n {
+        return (0xFFFD, 1_i64)
+    }
+    let mut mask: u32 = 0x1F
+    if len == 3 {
+        mask = 0x0F
+    } else if len == 4 {
+        mask = 0x07
+    }
+    let mut cp: u32 = b0 & mask
+    let mut k: i64 = 1
+    while k < len {
+        let cc = (s[i + k] as u32) & 0xFF
+        if (cc & 0xC0) != 0x80 {
+            return (0xFFFD, 1_i64)
+        }
+        cp = (cp << 6) | (cc & 0x3F)
+        k += 1
+    }
+    return (cp, len)
+}
+
+pub fn chars(s: str): Vec<u32> {
+    let n = s.len() as i64
+    let mut out: Vec<u32> = Vec::new()
+    let mut i: i64 = 0
+    while i < n {
+        let r = utf8_decode(s, i)
+        out.push(r.0)
+        i += r.1
+    }
+    return out
+}
+
+pub fn lines(s: str): Vec<str> {
+    let n = s.len() as i64
+    let mut out: Vec<str> = Vec::new()
+    let mut i: i64 = 0
+    while i <= n {
+        let mut j = i
+        while j < n && s[j] != '\n' {
+            j += 1
+        }
+        let mut en = j
+        if en > i && s[en - 1] == '\r' {
+            en -= 1
+        }
+        // 末尾换行不额外产出空行；中间的空行要保留
+        if j < n || en > i {
+            out.push(s[i..en])
+        }
+        i = j + 1
+    }
+    return out
+}
+
+fn find_from(hay: str, needle: str, from: i64): i64 {
+    let hl = hay.len() as i64
+    let nl = needle.len() as i64
+    let mut i = from
+    while i + nl <= hl {
+        let mut k: i64 = 0
+        let mut hit = true
+        while k < nl {
+            if hay[i + k] != needle[k] {
+                hit = false
+                break
+            }
+            k += 1
+        }
+        if hit {
+            return i
+        }
+        i += 1
+    }
+    return -1
+}
+
+pub fn split(s: str, sep: str): Vec<str> {
+    let n = s.len() as i64
+    let sn = sep.len() as i64
+    let mut out: Vec<str> = Vec::new()
+    if sn == 0 {
+        // 空分隔符：整串作为一段，避免死循环
+        out.push(s)
+    } else {
+        let mut i: i64 = 0
+        while i <= n {
+            let j = find_from(s, sep, i)
+            if j < 0 {
+                out.push(s[i..])
+                break
+            }
+            out.push(s[i..j])
+            i = j + sn
+        }
+    }
+    return out
+}
