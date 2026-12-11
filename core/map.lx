@@ -2,28 +2,35 @@
 //
 // 内建方法已经覆盖了增删查与迭代入口：`len` / `is_empty` / `clear` /
 // `insert` / `remove` / `contains_key` / `get_or` / `keys` / `values` / `pairs`，
-// 重名写在这里也不会生效（代码生成先走内建分支）。所以本文件只补内建没有的两类：
+// 重名写在这里也不会生效（代码生成先走内建分支）。本文件补的是内建没有的两类：
 //
-//   1. 逐条目的判定/计数：`any` / `all` / `count_if`——名字和闭包口径与
-//      `core/vec.lx` 的 `Vec` 组合子一致，只是元素换成 `(K, V)`；
+//   1. 逐条目的遍历与判定：`for_each` / `any` / `all` / `count_if`——名字和闭包
+//      口径与 `core/vec.lx` 的 `Vec` 组合子一致，只是元素换成 `(K, V)`；
 //   2. 会改内容的：`retain` / `extend`——它们必须拿到句柄本身，
 //      `&mut self` 在容器上按指针传（接收者的 len/cap 就在句柄里）。
+//
+// 组合子的闭包一律写成 `mut f: fn mut(…)`：`fn` 能协变成 `fn mut`（不修改
+// 捕获环境的闭包当然能顶替「可能修改」的位置），所以普通闭包和「改外层变量」
+// 的闭包都能传，与内建 `Vec` 组合子的接收面一致。反过来不成立——`fn mut`
+// 有独占要求，不能当 `fn` 传。
 //
 // `retain` 的闭包收 `&K` / `&V` 而不是 `K` / `V`：键在判完之后还要拿去 `remove`，
 // 按值传会被当成移出，同一个键第二次用就报 LX0201。这与 Rust 的
 // `HashMap::retain(|k, v| …)` 也一致。
 //
-// 这里没有 `for_each`：用户级方法的闭包参数只能二选一——写 `fn(K, V)` 收不了
-// 改捕获变量的闭包，写 `mut f: fn mut(K, V)` 收不了不捕获的普通闭包（语义层不会
-// 把 `fn` 放宽成 `fn mut`）。内建组合子可以两种都收，普通 impl 做不到。
-// 需要副作用的遍历用 `for p in m.pairs()` 或 `m.pairs().for_each(…)`。
-//
-// 这里也不提供 `Map::get`：它要返回 `Option<V>`，而 `Option::None` 需要一个 `V` 值
+// 这里不提供 `Map::get`：它要返回 `Option<V>`，而 `Option::None` 需要一个 `V` 值
 // 当载体，泛型上没法凭空造出来。取值继续用内建 `get_or(key, default)`。
 
 impl Map<K, V> {
+    // 逐个条目调用闭包，返回空（`Vec::for_each` 的 Map 版）
+    fn for_each(&self, mut f: fn mut(K, V)) {
+        for p in self.pairs() {
+            f(p.0, p.1)
+        }
+    }
+
     // 是否存在满足谓词的条目（找到即停）
-    fn any(&self, f: fn(K, V): bool): bool {
+    fn any(&self, mut f: fn mut(K, V): bool): bool {
         for p in self.pairs() {
             if f(p.0, p.1) {
                 return true
@@ -33,7 +40,7 @@ impl Map<K, V> {
     }
 
     // 是否所有条目都满足谓词（遇假即停；空表得 true，与 `Vec::all` 一致）
-    fn all(&self, f: fn(K, V): bool): bool {
+    fn all(&self, mut f: fn mut(K, V): bool): bool {
         for p in self.pairs() {
             if !f(p.0, p.1) {
                 return false
@@ -43,7 +50,7 @@ impl Map<K, V> {
     }
 
     // 满足谓词的条目数（空表得 0）
-    fn count_if(&self, f: fn(K, V): bool): usize {
+    fn count_if(&self, mut f: fn mut(K, V): bool): usize {
         let mut c: usize = 0
         for p in self.pairs() {
             if f(p.0, p.1) {
@@ -55,7 +62,7 @@ impl Map<K, V> {
 
     // 只保留使谓词为真的条目。先收集要删的键再统一 `remove`：
     // 迭代过程中改表会打乱游标，且 `remove` 需要可变借用。
-    fn retain(&mut self, f: fn(&K, &V): bool) {
+    fn retain(&mut self, mut f: fn mut(&K, &V): bool) {
         let mut gone: Vec<K> = Vec::new()
         for p in self.pairs() {
             // 借用必须在一条语句里结束：NLL 还不流敏感，写在 if 条件里会让

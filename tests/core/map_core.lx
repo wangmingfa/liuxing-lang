@@ -1,4 +1,4 @@
-// core/map.lx 自测：逐条目判定 any/all/count_if，就地改写 retain/extend
+// core/map.lx 自测：逐条目遍历 for_each、判定 any/all/count_if，就地改写 retain/extend
 struct Counter { n: i32 }
 
 fn main() {
@@ -7,9 +7,11 @@ fn main() {
     m.insert("b", 2)
     m.insert("c", 3)
 
-    // 求和走 pairs() + fold（Map 上没有 for_each，见 core/map.lx 的说明）；
-    // 哈希顺序不保证，所以只断言与顺序无关的结果
-    println(m.pairs().fold(0, (a, p) => a + p.1))
+    // for_each：哈希顺序不保证，所以用求和避开顺序依赖。
+    // 闭包改了外层 `sum`，类型是 fn mut；不改捕获的普通 fn 闭包也能传（见下面的 any）
+    let mut sum = 0
+    m.for_each((k, v) => { sum = sum + v })
+    println(sum)
 
     println(m.any((k, v) => v > 2))
     println(m.any((k, v) => v > 9))
