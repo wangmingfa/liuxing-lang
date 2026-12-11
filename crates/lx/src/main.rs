@@ -5,6 +5,7 @@
 
 mod ast;
 mod codegen;
+mod csplit;
 mod diagnostics;
 mod docmd;
 mod fmt;
@@ -43,12 +44,16 @@ lx — Liuxing 编译器（流星）
         --dump-ast       额外打印 AST
         --syntax-only    只跑词法+语法，跳过语义
         --verify-output  仅对 .md：把每块真正跑一遍，核对行尾的 `// 输出` 注释
-  build <文件.lx> [-o <可执行>] [--emit-c [<输出.c>]]
+  build <文件.lx> [-o <可执行>] [--emit-c [<输出.c>]] [--split]
         生成可执行文件，默认放在源文件同目录、与源文件同名（Windows 上补 .exe）
         -o <名字>          指定可执行文件名或路径
         --emit-c [<路径>]   只生成 C99 源码（默认 <同名>.c），不编译
-  run   <文件>...
+        --split          每个模块单独出一个 .o 再链接（C14）：产物是
+                         lx_rt.h/.c + lx_prog.h + 每模块一个 u_<模块>.c
+                         与 --emit-c 同用时，<路径> 表示输出目录
+  run   <文件>... [--split]
         生成 C99 → 调用 cc 编译到临时目录 → 运行 → 清理，透传程序退出码
+        --split          按模块分别编译成 .o 再链接
         .md 文件只运行含顶层 fn main 的代码块，其余跳过
   fmt   <文件.lx>... [--check] [--stdout]
         重排缩进与行内空格，不改变换行结构；字面量与跨行注释原样保留
@@ -89,6 +94,7 @@ lx — Liuxing 编译器（流星）
   lx check docs/*.md --verify-output            # 再核对每行 `// 输出` 注释
   lx build examples/hello.lx                    # → examples/hello
   lx build examples/hello.lx --emit-c --c /tmp/hello.c
+  lx build examples/multi_file/main.lx --split --emit-c --c /tmp/split
   lx run   examples/closures.lx
   lx run   examples/multi_file/main.lx     # 跨文件模块：只跑入口
   lx run   docs/03.variables.md                 # 只跑含 fn main 的块
@@ -297,15 +303,180 @@ fn temp_exe_file_name(stem: &str, pid: u32, windows: bool) -> String {
     }
 }
 
+/// C14：模块独立编译单元。`lx_rt` + `lx_prog.h` + 每个模块一个 `.c`，
+/// 逐个 `-c` 出 `.o` 再链接。
+fn build_split(
+    prog: &ast::Program,
+    path: &str,
+    out: Option<String>,
+    emit_c: bool,
+    run: bool,
+    c_out: Option<String>,
+    sm: &module::SourceMap,
+    cc: &str,
+    loc: &dyn Fn(usize) -> (String, usize),
+) -> u8 {
+    let (files, diags) = codegen::generate_split(prog, None, loc);
+    if !diags.is_empty() {
+        for d in &diags {
+            eprintln!("{}", sm.render(d));
+        }
+        eprintln!("\n{} 个代码生成错误，未生成代码", diags.len());
+        return 1;
+    }
+
+    let src_path = std::path::Path::new(path);
+    let stem = src_path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "out".to_string());
+
+    // 只吐 C 时：`--c <目录>` 指定目录，否则源码旁 `<stem>.split/`
+    // 直接编译时：一律用临时目录，源码树里不留垃圾
+    let dir = if emit_c {
+        match c_out {
+            Some(d) => std::path::PathBuf::from(d),
+            None => src_path.with_extension("split"),
+        }
+    } else {
+        std::env::temp_dir().join(format!("lx-split-{stem}-{}", std::process::id()))
+    };
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        eprintln!("error: 无法创建目录 `{}`: {e}", dir.display());
+        return 1;
+    }
+
+    let guard = |name: &str, body: &str| {
+        let tag = name.to_uppercase().replace(['.', '-'], "_");
+        format!("#ifndef {tag}\n#define {tag}\n\n{body}\n#endif\n")
+    };
+    let mut writes: Vec<(String, String)> = vec![
+        ("lx_rt.h".into(), guard("LX_RT_H", &files.rt_header)),
+        ("lx_rt.c".into(), files.rt_source.clone()),
+        ("lx_prog.h".into(), guard("LX_PROG_H", &format!("#include \"lx_rt.h\"\n\n{}", files.prog_header))),
+    ];
+    for (key, src) in &files.units {
+        writes.push((format!("{}.c", unit_file_name(key)), src.clone()));
+    }
+    for (name, text) in &writes {
+        let p = dir.join(name);
+        if let Err(e) = std::fs::write(&p, text) {
+            eprintln!("error: 写入 `{}` 失败: {e}", p.display());
+            return 1;
+        }
+    }
+    if !run {
+        println!(
+            "{path}: 已切出 {} 个编译单元 → {}",
+            files.units.len() + 1,
+            dir.display()
+        );
+    }
+    if emit_c {
+        return 0;
+    }
+
+    // 逐单元编译，再链接
+    let mut objs: Vec<std::path::PathBuf> = Vec::new();
+    for (name, _) in &writes {
+        if !name.ends_with(".c") {
+            continue;
+        }
+        let src = dir.join(name);
+        let obj = src.with_extension("o");
+        let st = std::process::Command::new(cc)
+            .args(["-std=c99", "-O1", "-c", "-Wno-unused-function", "-Wno-unused-variable", "-Wno-unused-const-variable"])
+            .arg(&src)
+            .arg("-o")
+            .arg(&obj)
+            .status();
+        match st {
+            Ok(s) if s.success() => objs.push(obj),
+            Ok(s) => {
+                eprintln!("error: `{cc}` 编译 `{}` 失败（退出码 {:?}）", src.display(), s.code());
+                eprintln!("       中间产物保留在 `{}`", dir.display());
+                return 1;
+            }
+            Err(e) => {
+                eprintln!("error: 无法执行 `{cc}`: {e}");
+                return 1;
+            }
+        }
+    }
+
+    let exe_path = if run {
+        std::env::temp_dir().join(temp_exe_file_name(&stem, std::process::id(), cfg!(windows)))
+    } else {
+        match &out {
+            Some(p) => std::path::PathBuf::from(p),
+            None => {
+                let mut p = src_path.with_extension("");
+                if cfg!(windows) {
+                    p = p.with_extension("exe");
+                }
+                p
+            }
+        }
+    };
+    let mut link = std::process::Command::new(cc);
+    link.arg("-o").arg(&exe_path);
+    for o in &objs {
+        link.arg(o);
+    }
+    match link.status() {
+        Ok(s) if s.success() => {}
+        Ok(s) => {
+            eprintln!("error: 链接失败（退出码 {:?}）", s.code());
+            eprintln!("       中间产物保留在 `{}`", dir.display());
+            return 1;
+        }
+        Err(e) => {
+            eprintln!("error: 无法执行 `{cc}`: {e}");
+            return 1;
+        }
+    }
+    if run {
+        let code = std::process::Command::new(&exe_path)
+            .status()
+            .map(|s| s.code().unwrap_or(1))
+            .unwrap_or(1);
+        let _ = std::fs::remove_file(&exe_path);
+        return code as u8;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    println!("{path}: 已生成可执行 → {}", exe_path.display());
+    0
+}
+
+/// 单元键 → 文件名：`""` = 包根，`*inst`/`*entry` 去掉 `*`
+fn unit_file_name(key: &str) -> String {
+    let base = if key.is_empty() {
+        "root"
+    } else {
+        key.trim_start_matches('*')
+    };
+    let mut out = String::from("u_");
+    for c in base.chars() {
+        if c.is_ascii_alphanumeric() || c == '_' {
+            out.push(c);
+        } else {
+            out.push('_');
+        }
+    }
+    out
+}
+
 fn build(args: &[String], run: bool) -> u8 {
     let mut out: Option<String> = None;      // -o：可执行文件名/路径
     let mut c_out: Option<String> = None;    // --c：C 源码输出路径
     let mut emit_c = false;                  // 只吐 C，不编译
+    let mut split = false;                   // C14：每个模块单独出 .o
     let mut file: Option<&String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--emit-c" | "--emit" => emit_c = true,
+            "--split" => split = true,
             "--c" => {
                 emit_c = true;
                 i += 1;
@@ -393,6 +564,12 @@ fn build(args: &[String], run: bool) -> u8 {
             diagnostics::error_count(&diags)
         );
         return 1;
+    }
+
+    if split {
+        let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
+        let loc = |off: usize| sm.locate(off);
+        return build_split(&program, path, out.clone(), emit_c, run, c_out.clone(), &sm, &cc, &loc);
     }
 
     // §9.3：站点表需要把字节偏移还原成 文件:行
@@ -499,8 +676,10 @@ fn build(args: &[String], run: bool) -> u8 {
 /// `run`：支持多个文件；`.md` 走文档代码块分支，`.lx` 走单文件编译运行
 fn run_cmd(args: &[String]) -> u8 {
     let mut files: Vec<String> = Vec::new();
+    let mut split = false;
     for a in args {
         match a.as_str() {
+            "--split" => split = true,
             "--emit-c" | "--emit" | "--c" | "-o" | "--out" => {
                 eprintln!("error: `run` 不接受 `--c`/`--emit-c`/`-o`；要留产物请用 `lx build`");
                 return 2;
@@ -527,6 +706,8 @@ fn run_cmd(args: &[String]) -> u8 {
                     rc = rc.max(2);
                 }
             }
+        } else if split {
+            rc = rc.max(build(&[path.clone(), "--split".to_string()], true));
         } else {
             rc = rc.max(build(std::slice::from_ref(path), true));
         }

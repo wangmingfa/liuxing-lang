@@ -262,6 +262,9 @@ pub struct Codegen {
     /// §7.3：`drop()` 体内 `return` 改为跳到统一出口（顶层清理在出口执行）
     drop_ret_label: Option<String>,
     depth: usize,
+    /// C14：切分模式（每个模块一个编译单元）。此时用户函数/方法定义不带 `static`，
+    /// 并且在每段函数体前打 `/*@u 模块键*/` 标记，供 `csplit` 切出各模块的 `.c`。
+    split: bool,
     /// `Some(测试函数名列表)` 时生成测试驱动 `main`（`lx test`）；`None` 走普通入口
     tests: Option<Vec<String>>,
     /// §9.3 站点表：编号 0 固定是「未知」，其余按发射顺序递增
@@ -389,11 +392,29 @@ fn test_main(tests: &[String]) -> String {
     s
 }
 
+/// C14：mangle 名 → 所属模块键（`a__b__f` → `a__b`，包根 → 空串）
+fn unit_key(mangled: &str) -> &str {
+    match mangled.rfind("__") {
+        Some(i) => &mangled[..i],
+        None => "",
+    }
+}
+
 fn generate_impl(
     prog: &Program,
     tests: Option<Vec<String>>,
     loc: &dyn Fn(usize) -> (String, usize),
 ) -> (String, Vec<Diag>) {
+    generate_inner(prog, tests, false, loc).into_pair()
+}
+
+/// C14：切分模式。每个模块一个编译单元，所以用户函数的定义不能带 `static`。
+fn generate_inner(
+    prog: &Program,
+    tests: Option<Vec<String>>,
+    split: bool,
+    loc: &dyn Fn(usize) -> (String, usize),
+) -> SplitOut {
     // C13.3：进 codegen 之前把模块摊平并把每个项改名成包内唯一名
     // （`@a::b::f` → `a__b__f`），引用同步改写，之后按普通顶层项注册 / 生成。
     let flat_prog = crate::modnames::rename_program(prog);
@@ -457,6 +478,7 @@ fn generate_impl(
         drop_hoist: None,
         drop_ret_label: None,
         depth: 1,
+        split,
         tests,
         sites: RefCell::new(vec![Site {
             span: 0,
@@ -478,7 +500,64 @@ fn generate_impl(
     // §9.3：所有站点登记完毕后，把静态站点表填进运行时占位
     let table = g.render_site_table(loc);
     g.out = g.out.replace("/*__LX_SITES__*/", &table);
-    (g.out, g.diags)
+    SplitOut {
+        text: g.out,
+        diags: g.diags,
+    }
+}
+
+/// C14：切分模式的产物——一个运行库 + 一个程序头 + 每个模块一个 `.c`。
+pub struct SplitFiles {
+    pub rt_header: String,
+    pub rt_source: String,
+    pub prog_header: String,
+    /// 单元名（模块键，`*inst` = 泛型实例，`*entry` = `main`）与 `.c` 内容
+    pub units: Vec<(String, String)>,
+}
+
+/// C14：把一个程序切成多个编译单元。
+pub fn generate_split(
+    prog: &Program,
+    tests: Option<Vec<String>>,
+    loc: &dyn Fn(usize) -> (String, usize),
+) -> (SplitFiles, Vec<Diag>) {
+    let out = generate_inner(prog, tests, true, loc);
+    let (rt, rest) = match out.text.find("/*@runtime-end*/") {
+        Some(i) => (&out.text[..i], &out.text[i + "/*@runtime-end*/".len()..]),
+        None => ("", out.text.as_str()),
+    };
+    let rt = crate::csplit::externalize_runtime(rt);
+    let prog = crate::csplit::split_program(rest);
+    let units = prog
+        .units
+        .into_iter()
+        .map(|(k, body)| {
+            let mut src = String::from("#include \"lx_prog.h\"\n\n");
+            src.push_str(&body);
+            (k, src)
+        })
+        .collect();
+    (
+        SplitFiles {
+            rt_header: rt.header,
+            rt_source: format!("#include \"lx_rt.h\"\n\n{}", rt.body),
+            prog_header: prog.header,
+            units,
+        },
+        out.diags,
+    )
+}
+
+/// `generate_impl` 的产物：整段 C 文本（切分用）。
+pub struct SplitOut {
+    pub text: String,
+    pub diags: Vec<Diag>,
+}
+
+impl SplitOut {
+    fn into_pair(self) -> (String, Vec<Diag>) {
+        (self.text, self.diags)
+    }
 }
 
 /// 内建 `Option<T>`：`Some(T)` 在前、`None` 在后，和语义层的预置定义一致
@@ -1375,7 +1454,7 @@ static lx_gc_hdr *lx_gc_free[LX_GC_NCLASSES];
 #define LX_GC_BIG_MAX ((size_t)32 * 1024)
 static const size_t lx_gc_big_sizes[] = { 640, 768, 1024, 1280, 1536, 2048, 3072,
                                           4096, 6144, 8192, 12288, 16384, 24576, 32768 };
-#define LX_GC_NBIG (sizeof(lx_gc_big_sizes) / sizeof(lx_gc_big_sizes[0]))
+#define LX_GC_NBIG 14 /* 与上面 lx_gc_big_sizes 的元素个数一致 */
 static lx_gc_hdr *lx_gc_free_big[LX_GC_NBIG];
 
 /* 请求大小 → 能装下它的最小档位；超出 32KiB 返回 -1（走大对象路径） */
@@ -1890,11 +1969,21 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
 "#,
         );
 
+        // C14：运行库到此为止。切分时按这个标记把前面那段拆成 lx_rt.h + lx_rt.c，
+        // 之后的内容都是程序相关（类型、辅助函数、函数体），进头文件或各模块的 TU。
+        // 用文本标记而不是偏移量：emit 之后还有占位符替换会改变长度。
+        if self.split {
+            self.out.push_str("\n/*@runtime-end*/\n");
+        }
+
         // 函数体先全部生成（闭包会在这期间被收集）
         let mut bodies = String::new();
         for item in &prog.items {
             if let Item::Fn(f) = item {
                 if self.fns.contains_key(&f.name) {
+                    if self.split {
+                        let _ = writeln!(bodies, "/*@u {}*/", unit_key(&f.name));
+                    }
                     bodies.push_str(&self.gen_fn(f));
                 }
             }
@@ -1910,6 +1999,9 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
                 for m in &b.methods {
                     if !self.methods.contains_key(&(ty.clone(), m.name.clone())) {
                         continue;
+                    }
+                    if self.split {
+                        let _ = writeln!(bodies, "/*@u {}*/", unit_key(&ty));
                     }
                     bodies.push_str(&self.gen_method(&ty, &ty, m));
                 }
@@ -2086,8 +2178,12 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
                 "static void {name}_swap({name} s, int64_t i, int64_t j) {{ {name}_check(&s, i); {name}_check(&s, j); {e} t = (({e} *)s.data)[i]; (({e} *)s.data)[i] = (({e} *)s.data)[j]; (({e} *)s.data)[j] = t; }}\n"
             );
         }
-        // 函数体生成期间会触发泛型单态化，补上实例化出来的函数体
+        // 函数体生成期间会触发泛型单态化，补上实例化出来的函数体。
+        // 实例不属于任何源码模块，切分时统一进 `*inst` 单元（避免跟着上一个模块走）。
         for b in self.mono_bodies.drain(..) {
+            if self.split {
+                bodies.push_str("/*@u *inst*/\n");
+            }
             bodies.push_str(&b);
         }
         // 泛型实例的 drop：即使没有调用点也要实例化，否则 glue 没有可调的函数
@@ -2109,15 +2205,21 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
             }
             self.instantiate_generic_method(&ty, "drop", &[], Span::default());
             for b in self.mono_bodies.drain(..) {
+                if self.split {
+                    bodies.push_str("/*@u *inst*/\n");
+                }
                 bodies.push_str(&b);
             }
         }
 
+        // C14：切分模式下去掉 `static`，这些函数要跨编译单元链接
+        let vis = self.vis();
         for name in self.fn_order.clone() {
             let sig = self.fns[&name].clone();
             let _ = writeln!(
                 self.out,
-                "static {} lx_{}({});",
+                "{}{} lx_{}({});",
+                vis,
                 sig.ret.c(),
                 name,
                 fn_params(&sig)
@@ -2129,7 +2231,8 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
             let sig = &self.methods[&(ty.clone(), m.clone())];
             let _ = writeln!(
                 self.out,
-                "static {} {}_{}({});",
+                "{}{} {}_{}({});",
+                vis,
                 sig.ret.c(),
                 ty,
                 m,
@@ -2227,6 +2330,9 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
         self.out.push_str(&bodies);
         self.out.push_str(&tuple_defs);
 
+        if self.split {
+            self.out.push_str("/*@u *entry*/\n");
+        }
         if let Some(tests) = self.tests.clone() {
             self.out.push_str(&test_main(&tests));
         } else if self.fns.contains_key("main") {
@@ -2403,7 +2509,8 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
         let mut s = String::new();
         let _ = writeln!(
             s,
-            "static {} lx_{}({}) {{",
+            "{}{} lx_{}({}) {{",
+            self.vis(),
             sig.ret.c(),
             cname,
             fn_params(sig)
@@ -2575,7 +2682,8 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
         let mut s = String::new();
         let _ = writeln!(
             s,
-            "static {} {}_{}({}) {{",
+            "{}{} {}_{}({}) {{",
+            self.vis(),
             sig.ret.c(),
             prefix,
             m.name,
@@ -2692,6 +2800,15 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
     /// B9.2b：为一次迭代器适配器调用生成状态结构与 `next` 函数，并返回
     /// 「堆分配状态 + 初始化 + 组装句柄」的语句表达式。
     /// 状态走 `lx_gc_alloc`，因此里面存的闭包/上游状态指针能被扫描到。
+    /// 切分模式下用户可见的函数定义不带 `static`
+    fn vis(&self) -> &'static str {
+        if self.split {
+            ""
+        } else {
+            "static "
+        }
+    }
+
     fn iter_state_expr(
         &mut self,
         id: usize,
@@ -2712,12 +2829,14 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
         let o = out_elem.c();
         // 状态结构体要能在函数体里 sizeof，故 typedef 与 next 前置声明进前导区，
         // 定义本身仍交给 mono_bodies（函数体之后）
+        // C14：切分模式下定义落在 `*inst` 单元、调用点在用户单元，不能带 static
+        let vis = self.vis();
         self.iter_states.push(format!(
             "typedef struct {{ {fields} }} {st};\n\
-             static bool {st}_nx(void *p, {o} *out);\n"
+             {vis}bool {st}_nx(void *p, {o} *out);\n"
         ));
         self.mono_bodies.push(format!(
-            "static bool {st}_nx(void *p, {o} *out) {{ {st} *s = ({st} *)p; {body} }}\n"
+            "{vis}bool {st}_nx(void *p, {o} *out) {{ {st} *s = ({st} *)p; {body} }}\n"
         ));
         format!(
             "__extension__ ({{ {pre} {st} *_sp{id} = ({st} *)lx_gc_alloc(sizeof({st})); \
@@ -10209,6 +10328,43 @@ mod tests {
             }
         }
         None
+    }
+
+    /// C14：多文件程序切成「运行库 + 头文件 + 每模块一个单元」
+    #[test]
+    fn split_puts_each_module_in_its_own_unit() {
+        let src = "fn main() {\n    print(util::square(3))\n}\n\
+                   mod util {\n    pub fn square(x: i32): i32 { x * x }\n}\n";
+        let mut diags = Vec::new();
+        let toks = lex(src, &mut diags);
+        let prog = parse_program(&toks, &mut diags);
+        assert!(diags.is_empty(), "语法错误：{diags:?}");
+        let (files, d) = generate_split(&prog, None, &default_loc);
+        assert!(d.is_empty(), "实际：{d:?}");
+        let keys: Vec<&str> = files.units.iter().map(|(k, _)| k.as_str()).collect();
+        assert!(keys.contains(&"util"), "模块单元缺失：{keys:?}");
+        assert!(keys.contains(&""), "包根单元缺失：{keys:?}");
+        assert!(keys.contains(&"*entry"), "入口单元缺失：{keys:?}");
+
+        let util = &files
+            .units
+            .iter()
+            .find(|(k, _)| k == "util")
+            .expect("util 单元")
+            .1;
+        assert!(util.contains("lx_util__square"), "{util}");
+        assert!(
+            !util.contains("static int32_t lx_util__square"),
+            "切分后用户函数不能带 static：{util}"
+        );
+        // 头文件里有跨单元原型，且不含函数体
+        assert!(files.prog_header.contains("lx_util__square("), "{}", files.prog_header);
+        assert!(!files.prog_header.contains("return x * x"), "{}", files.prog_header);
+        // 运行库外置：.c 里没有 static 定义，头文件里没有函数体
+        assert!(files.rt_source.starts_with("#include \"lx_rt.h\""), "{}", files.rt_source);
+        assert!(!files.rt_source.contains("static void *lx_gc_new"), "{}", files.rt_source);
+        assert!(files.rt_header.contains("lx_gc_new(size_t n);"), "{}", files.rt_header);
+        assert!(files.rt_header.contains("extern"), "{}", files.rt_header);
     }
 
     #[test]

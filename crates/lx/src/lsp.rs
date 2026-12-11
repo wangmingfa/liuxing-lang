@@ -11,7 +11,7 @@
 
 use crate::diagnostics::{Diag, Span};
 use crate::lexer::{lex, Tok, Token};
-use crate::module::{FsResolver, Resolver, expand_file};
+use crate::module::{FsResolver, Resolver};
 use crate::parser::parse_program;
 
 // ---------------------------------------------------------------------------
