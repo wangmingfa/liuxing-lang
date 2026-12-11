@@ -108,6 +108,9 @@ pub enum Ty {
     },
     /// 泛型参数占位（仅在检查泛型签名时出现）
     Param(String),
+    /// §16.2 匿名 Future：`async fn` 的调用结果。用户不能命名（E0401 的
+    /// 类型位限制由「无法写出」保证），只能在表达式位置被 `.await` 消费。
+    Future(Box<Ty>),
     Error,
 }
 
@@ -138,6 +141,7 @@ impl Ty {
             Ty::Ref { inner, .. } | Ty::Array(inner, _) | Ty::Slice(inner) => inner.has_param(),
             Ty::Tuple(items) => items.iter().any(|i| i.has_param()),
             Ty::Fn { params, ret, .. } => params.iter().any(|p| p.has_param()) || ret.has_param(),
+            Ty::Future(inner) => inner.has_param(),
             _ => false,
         }
     }
@@ -185,6 +189,7 @@ impl Ty {
                     ret.render()
                 )
             }
+            Ty::Future(inner) => format!("Future<Output = {}>", inner.render()),
             Ty::Param(p) => p.clone(),
             Ty::Error => "<错误>".into(),
         }
@@ -230,6 +235,8 @@ struct FnInfo {
     span: Span,
     /// `blocking fn`（§17.5）：drop 内调用报 E0214
     is_blocking: bool,
+    /// `async fn`（§16）：调用产出匿名 Future
+    is_async: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -401,9 +408,17 @@ pub struct Checker {
     /// 正在检查 `drop()` 体（§8.1 P5）：此处的 move 检查用资源规范的 `E0301`，
     /// 而不是核心语言的 `LX0201`——两者的判定条件相同，只是分属两套编号
     in_drop_body: usize,
-    /// async 上下文深度（§17.5 E0520 框架；v0 async fn 体尚未检查，
-    /// 异步接线后置位）
+    /// async 上下文深度（§16 E0520；async fn 体检查期间 >0）
     in_async: usize,
+    /// 当前正在检查的 async fn 名（§16.2 E0402 直接递归检查）
+    cur_async_fn: Option<String>,
+    /// §16.6/§17.3：executor 任务闭包（spawn/spawn_blocking/spawn_thread 体）
+    /// 深度——任务体是 async 上下文（可 await Future），但不触发 E0520
+    ///（任务内直接调 blocking fn 是 §17.1 的既定语义，见 M5）
+    task_body_depth: usize,
+    /// async fn 体内记录的挂起点（point, span）：借用来做 E0406/E0407 的
+    /// 跨挂起点后检查；只在顶层函数体（非闭包内）记录
+    await_points: Vec<(usize, Span)>,
     /// §17.2：`unsafe share` 显式声明的类型（键与 `structs`/`enums` 一致，全路径）。
     /// 这是唯一的手写 share 入口；推导遇这些类型直接判 share，不再看字段。
     unsafe_share: std::collections::HashSet<String>,
@@ -460,6 +475,9 @@ impl Checker {
             in_defer: 0,
             in_drop_body: 0,
             in_async: 0,
+            cur_async_fn: None,
+            task_body_depth: 0,
+            await_points: Vec::new(),
             unsafe_share: std::collections::HashSet::new(),
             share_cache: std::cell::RefCell::new(HashMap::new()),
             share_visiting: std::cell::RefCell::new(std::collections::HashSet::new()),
@@ -900,6 +918,7 @@ impl Checker {
                             ret,
                             span: f.span,
                             is_blocking: f.is_blocking,
+                            is_async: f.is_async,
                         },
                     );
                 }
@@ -1121,14 +1140,18 @@ impl Checker {
                 );
             }
         }
-        if f.is_async && f.name != "drop" {
-            // 规范第 16 章的 async 尚未落地；先挡住，避免按同步函数静默编译出错误语义
+        if f.is_async && impl_target.is_some() {
+            // v0 只有顶层 async fn 落地（M6）；方法的状态机捕获 self 暂不开放
             self.err_at(
                 "LX0301",
-                format!(
-                    "`async fn {}` 尚未实现（规范第 16 章）；当前请写成同步函数",
-                    f.name
-                ),
+                format!("`async fn {}` 方法暂未实现（§16 v0 只有顶层函数）", f.name),
+                f.span,
+            );
+        }
+        if f.is_async && !f.generics.is_empty() {
+            self.err_at(
+                "LX0301",
+                format!("泛型 `async fn {}` 暂未实现（§16 v0）", f.name),
                 f.span,
             );
         }
@@ -1243,6 +1266,12 @@ impl Checker {
                 }
             }
         }
+        let saved_async = self.cur_async_fn.take();
+        let saved_awaits = std::mem::take(&mut self.await_points);
+        if f.is_async && impl_target.is_none() && f.generics.is_empty() {
+            self.in_async += 1;
+            self.cur_async_fn = Some(f.name.clone());
+        }
         let body_ty = if f.name == "drop" && impl_target.is_some() {
             self.in_drop_body += 1;
             let t = self.block(&f.body, Some(&ret));
@@ -1251,6 +1280,47 @@ impl Checker {
         } else {
             self.block(&f.body, Some(&ret))
         };
+        if f.is_async && impl_target.is_none() && f.generics.is_empty() {
+            self.in_async -= 1;
+            self.cur_async_fn = None;
+            // §16.4 E0406/E0407：借用不得跨越挂起点。挂起点与借用都按全局
+            // point 记账，body 检查完毕后借用的 end 已是最终值，这里做后检查。
+            let awaits = std::mem::take(&mut self.await_points);
+            // 借用区间与 resolve_borrows 同一算法：按访问日志取最后一次使用
+            let access_log = self.accesses.clone();
+            for (p, span) in &awaits {
+                for b in self.borrows.iter() {
+                    let mut bend = b.start;
+                    for a in &access_log {
+                        if b.carriers.contains(&a.local) && a.point >= b.start {
+                            bend = bend.max(a.point);
+                        }
+                    }
+                    if b.escaped {
+                        bend = bend.max(self.fn_end);
+                    }
+                    let bend = bend.max(b.min_end);
+                    if b.start > *p || bend <= *p {
+                        continue;
+                    }
+                    let on_self = self.local_name(b.local).as_deref() == Some("self");
+                    let (code, msg) = if on_self {
+                        (
+                            "E0407",
+                            "`self` 的字段借用不得跨越挂起点（§16.4）：先 `let x = self.field` 取所有权值（或复制）再 `.await`",
+                        )
+                    } else {
+                        (
+                            "E0406",
+                            "借用不得跨越挂起点（§16.4）：在 `.await` 之前结束借用，或把需要跨挂起的数据 move 成所有权值",
+                        )
+                    };
+                    self.diags.push(Diag::new(code, msg.to_string(), *span));
+                }
+            }
+        }
+        self.cur_async_fn = saved_async;
+        self.await_points = saved_awaits;
         if !ret.is_error() && !body_ty.is_error() && !self.compatible(&body_ty, &ret) {
             self.err_at(
                 "LX0223",
@@ -1774,6 +1844,8 @@ impl Checker {
                 let _ = args;
                 Class::Move
             }
+            // 匿名 Future 是一次性值（await 消费），复制没有意义
+            Ty::Future(_) => Class::Move,
             Ty::Param(_) => Class::Move,
             Ty::Error => Class::Copy,
         }
@@ -1831,6 +1903,7 @@ impl Checker {
                     && p1.iter().zip(p2).all(|(x, y)| self.compatible(x, y))
                     && self.compatible(r1, r2)
             }
+            (Ty::Future(f1), Ty::Future(f2)) => self.compatible(f1, f2),
             (Ty::Param(_), _) | (_, Ty::Param(_)) => true,
             _ => false,
         }
@@ -1838,20 +1911,96 @@ impl Checker {
 
     fn eq_or_report(&mut self, got: &Ty, want: &Ty, what: &str) {
         if !self.compatible(got, want) {
-            self.err(
-                "LX0211",
-                format!("{what}：期望 {}，实际 {}", want.render(), got.render()),
-            );
+            self.future_mismatch(got, want, what);
         }
     }
 
     fn expect(&mut self, got: &Ty, want: &Ty, what: &str) {
         if !self.compatible(got, want) {
+            self.future_mismatch(got, want, what);
+        }
+    }
+
+    /// §16.3 E0403：把 Future 当普通值使用（少写 `.await`）时给专门的诊断，
+    /// 而不是泛泛的类型不匹配；其余情况照旧报 LX0211。
+    /// §16.3 L0401（warning）：`.await` 不在链尾
+    fn lint_await_not_tail(&mut self, base: &Expr) {
+        if matches!(base.kind, ExprKind::Await { .. }) {
             self.err(
-                "LX0211",
-                format!("{what}：期望 {}，实际 {}", want.render(), got.render()),
+                "L0401",
+                "`.await` 不在链尾（§16.3）：多个挂起点压进一个表达式会降低错误定位精度，建议把结果绑定到局部变量",
             );
         }
+    }
+
+    /// §16.3 L0401（warning）条件二：以表达式为根的嵌套调用深度超过三层内
+    /// 出现 `.await`（如 `encode(wrap(normalize(load().await)))`）。
+    /// `depth` = 从表达式根到当前节点的调用层数。
+    fn lint_deep_await(&mut self, e: &Expr, depth: usize) {
+        match &e.kind {
+            ExprKind::Call { callee, args } => {
+                self.lint_deep_await(callee, depth);
+                for a in args {
+                    self.lint_deep_await(a, depth + 1);
+                }
+            }
+            ExprKind::Await { base } => {
+                if depth >= 3 {
+                    self.err(
+                        "L0401",
+                        "嵌套调用深度超过三层的表达式内出现 `.await`（§16.3）：建议把 await 结果绑定到局部变量再传入",
+                    );
+                }
+                self.lint_deep_await(base, depth);
+            }
+            ExprKind::Field { base, .. } => self.lint_deep_await(base, depth),
+            ExprKind::Index { base, index } => {
+                self.lint_deep_await(base, depth);
+                self.lint_deep_await(index, depth);
+            }
+            ExprKind::Try(inner) => self.lint_deep_await(inner, depth),
+            ExprKind::Unary { expr, .. } => self.lint_deep_await(expr, depth),
+            ExprKind::Binary { lhs, rhs, .. } => {
+                self.lint_deep_await(lhs, depth);
+                self.lint_deep_await(rhs, depth);
+            }
+            ExprKind::Group(inner) | ExprKind::Cast { expr: inner, .. } => {
+                self.lint_deep_await(inner, depth)
+            }
+            ExprKind::Array(items) | ExprKind::Tuple(items) => {
+                for i in items {
+                    self.lint_deep_await(i, depth);
+                }
+            }
+            ExprKind::StructLit { fields, .. } => {
+                for f in fields {
+                    if let Some(v) = &f.value {
+                        self.lint_deep_await(v, depth);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// §16.3 L0401（warning）条件二：以表达式为根的嵌套调用深度超过三层内
+    /// 出现 `.await`。从 await 节点向根回溯不可行（无父指针），改为在前缀
+    /// 记账：Call 臂把当前深度压栈，Await 臂读栈顶。
+    fn future_mismatch(&mut self, got: &Ty, want: &Ty, what: &str) {
+        if let Ty::Future(inner) = got {
+            self.err(
+                "E0403",
+                format!(
+                    "{what}：此处得到 `Future<Output = {}>`，是否缺少 `.await`？（§16.3：不做隐式自动 await）",
+                    inner.render()
+                ),
+            );
+            return;
+        }
+        self.err(
+            "LX0211",
+            format!("{what}：期望 {}，实际 {}", want.render(), got.render()),
+        );
     }
 
     // ---- 语句与块 ------------------------------------------------------
@@ -1980,6 +2129,7 @@ impl Checker {
                     Ty::Unit
                 }
                 StmtKind::Expr { expr, semi } => {
+                    self.lint_deep_await(expr, 0);
                     let want = if i + 1 == n && !*semi { expected } else { None };
                     let ty = self.expr(expr, want);
                     // §16.6 E0411：句柄不得丢弃——裸 `spawn` 语句没有 await/cancel 点
@@ -2012,6 +2162,7 @@ impl Checker {
     }
 
     fn let_stmt(&mut self, pat: &Pat, ty: Option<&Type>, init: &Expr, is_mut: bool) {
+        self.lint_deep_await(init, 0);
         // §16.6 E0411：句柄赋给 `_` = 丢弃
         if matches!(pat, Pat::Wild) && matches!(init.kind, ExprKind::Spawn { .. }) {
             self.err(
@@ -2058,7 +2209,12 @@ impl Checker {
                 }
                 self.carriers.entry(new_local).or_default().push(id);
             }
-        } else if let Some((src, _)) = self.place_path(init) {
+        } else if let Some((src, _)) = self.place_path(init)
+            // `let pre = *r` 是解引用拷贝：拿到的是所有权值，不是引用的转移，
+            // 借用不应延伸进新变量的生命周期（§16.4 的跨挂起点检查依赖
+            // 真实的借用区间，这里过保守会产生假阳性）
+            && !matches!(init.kind, ExprKind::Unary { op: UnOp::Deref, .. })
+        {
             // `let s = r`：引用值的所有权/句柄转移到新变量
             if let Some(ids) = self.carriers.get(&src).cloned() {
                 for id in ids {
@@ -2229,6 +2385,7 @@ impl Checker {
                 self.field_ty(&b, name)
             }
             ExprKind::Index { base, index } => {
+                self.lint_await_not_tail(base);
                 let b = self.expr_nc_read(base);
                 let i = self.expr(index, None);
                 if !self.is_int(&i) {
@@ -2917,6 +3074,7 @@ impl Checker {
                 }
             }
             ExprKind::Field { base, name } => {
+                self.lint_await_not_tail(base);
                 let b = self.expr_nc(base, None);
                 self.field_ty(&b, name)
             }
@@ -3028,6 +3186,13 @@ impl Checker {
                 let mut elem: Option<Ty> = want;
                 for it in items {
                     let t = self.expr(it, elem.as_ref());
+                    // §16.2 E0401：匿名 Future 不得作为容器元素类型
+                    if let Ty::Future(_) = t {
+                        self.err(
+                            "E0401",
+                            "匿名 Future 不得作为容器元素类型（§16.2）：只能在表达式位置 `.await` 消费",
+                        );
+                    }
                     match &elem {
                         Some(e) => self.eq_or_report(&t, e, "数组元素类型不一致"),
                         None => elem = Some(t),
@@ -3135,7 +3300,9 @@ impl Checker {
                     self.err("LX0290", "`spawn` 的对象必须是表达式");
                     return Ty::Error;
                 };
+                self.task_body_depth += 1;
                 let task_ty = self.check_closure(params, ret.as_ref(), cb, None);
+                self.task_body_depth -= 1;
                 let ret_ty = match &task_ty {
                     Ty::Fn { ret, .. } => (**ret).clone(),
                     _ => Ty::Error,
@@ -3197,7 +3364,9 @@ impl Checker {
                     self.err("LX0290", "`spawn_blocking` 的对象必须是表达式");
                     return Ty::Error;
                 };
+                self.task_body_depth += 1;
                 let task_ty = self.check_closure(params, ret.as_ref(), cb, None);
+                self.task_body_depth -= 1;
                 let ret_ty = match &task_ty {
                     Ty::Fn { ret, .. } => (**ret).clone(),
                     _ => Ty::Error,
@@ -3258,7 +3427,9 @@ impl Checker {
                     self.err("LX0290", "`spawn_thread` 的块体必须是普通块");
                     return Ty::Error;
                 };
+                self.task_body_depth += 1;
                 let task_ty = self.check_closure(params, ret.as_ref(), cb, None);
+                self.task_body_depth -= 1;
                 let ret_ty = match &task_ty {
                     Ty::Fn { ret, .. } => (**ret).clone(),
                     _ => Ty::Error,
@@ -3288,21 +3459,39 @@ impl Checker {
                 }
             }
             ExprKind::Await { base } => {
-                // §17.4：句柄上的 await。v0 = 同步阻塞等待（决定 B 的偏差，§16.3
-                // 的挂起语义待 M4 之后的接线阶段评估）。
+                // 句柄上的 await：同步阻塞等待（决定 B 偏差），任意上下文合法
+                // （M3/M4 已发布语义）。§16.3 E0404 只约束匿名 Future 的 await。
                 let bt = self.expr(base, None);
+                // 记录挂起点（E0406/E0407 的后检查数据）：只在 async fn 顶层
+                // 函数体内记（闭包帧的借用/point 空间独立，v0 不查）
+                if self.in_async > 0 && self.frames.is_empty() {
+                    self.await_points.push((self.point, self.cur_span));
+                }
                 match bt {
                     Ty::Named { name, args }
                         if (name == "JoinHandle" || name == "TaskHandle") && args.len() == 1 =>
                     {
                         args[0].clone()
                     }
+                    // §16.3：Future 的 await 只在 async 上下文合法——async fn
+                    // 体，或 executor 任务闭包（§17.1 的任务即异步执行单元）
+                    Ty::Future(inner) => {
+                        if self.in_async == 0 && self.task_body_depth == 0 {
+                            self.err(
+                                "E0404",
+                                "`.await` 只能在 async 上下文（`async fn` 体或 `spawn` / `spawn_blocking` / `spawn_thread` 的任务体）内用于匿名 Future（§16.3）；句柄的同步等待不受此限",
+                            );
+                            Ty::Error
+                        } else {
+                            (*inner).clone()
+                        }
+                    }
                     Ty::Error => Ty::Error,
                     other => {
                         self.err(
                             "LX0286",
                             format!(
-                                "`await` 只能用于 spawn_thread / spawn 的句柄，实际是 `{}`",
+                                "`await` 只能用于 spawn_thread / spawn 的句柄或 async fn 的 Future，实际是 `{}`",
                                 other.render()
                             ),
                         );
@@ -3789,6 +3978,15 @@ impl Checker {
             }
             _ => self.expr_nc(callee, None),
         };
+        // §16.3 E0405：`await` 不是方法，`.await()` 语法非法（先于 callee
+        // 求值判——await 臂已把 Future 解成结果类型，走不到 Fn 分支）
+        if matches!(callee.kind, ExprKind::Await { .. }) {
+            self.err("E0405", "`await` 不是方法，不能加调用括号：请写 `x.await`");
+            for a in args {
+                let _ = self.expr_nc(a, None);
+            }
+            return Ty::Error;
+        }
         match callee_ty {
             Ty::Fn {
                 is_mut,
@@ -3796,7 +3994,8 @@ impl Checker {
                 ret,
             } => {
                 // §17.5：blocking fn 的调用点上下文检查——drop 内报 E0214，
-                // async 上下文报 E0520（框架，待异步接线）
+                // async 上下文报 E0520（§16 接线后生效；任务体豁免，见
+                // task_body_depth）
                 if let Some(name) = &callee_name
                     && let Some(info) = self.fns.get(name).cloned()
                 {
@@ -3843,6 +4042,17 @@ impl Checker {
                     // 内建 print/println：参数个数任意；只读实参，不移动
                     for a in args {
                         let at = self.read_arg(a);
+                        // §16.3 E0403：Future 走到这里没被 eq_or_report 拦住
+                        if let Ty::Future(inner) = &at {
+                            self.err(
+                                "E0403",
+                                format!(
+                                    "此处得到 `Future<Output = {}>`，是否缺少 `.await`？（§16.3：不做隐式自动 await）",
+                                    inner.render()
+                                ),
+                            );
+                            continue;
+                        }
                         if matches!(callee_name.as_deref(), Some("print") | Some("println"))
                             && !at.is_error()
                             && !self.satisfies(&at, "Display")
@@ -3873,6 +4083,22 @@ impl Checker {
                     let at = self.expr(a, Some(p));
                     self.eq_or_report(&at, p, "参数类型不匹配");
                     actual.push(at);
+                }
+                // §16.2：调用 async fn 只构造匿名 Future，不执行函数体。
+                // 直接递归报 E0402（状态机会包含自身，大小无限）。
+                if let Some(name) = &callee_name
+                    && let Some(info) = self.fns.get(name).cloned()
+                    && info.is_async
+                {
+                    if self.cur_async_fn.as_deref() == Some(name.as_str()) {
+                        self.err(
+                            "E0402",
+                            format!(
+                                "`async fn {name}` 不允许直接递归（§16.2）：状态机大小无限，请显式装箱（`Box<dyn Future>`）"
+                            ),
+                        );
+                    }
+                    return Ty::Future(Box::new(*ret));
                 }
                 // 泛型函数：从实参推断类型实参，检查 trait 约束
                 if let Some(name) = &callee_name {
@@ -5140,6 +5366,7 @@ impl Checker {
             ret: m.ret.clone(),
             span: m.span,
             is_blocking: m.is_blocking,
+            is_async: false,
         };
         self.check_generic_call(&info, &m.params, &actual, base)
     }
@@ -5213,6 +5440,7 @@ impl Checker {
             ret: ret.clone(),
             span: m.span,
             is_blocking: m.is_blocking,
+            is_async: false,
         };
         self.check_generic_call(&info, &params, &actual, callee)
     }
@@ -6842,6 +7070,9 @@ impl Checker {
             Ty::Array(elem, _) | Ty::Slice(elem) => self.is_share(elem),
             Ty::Tuple(items) => items.iter().all(|t| self.is_share(t)),
             Ty::Fn { .. } => true,
+            // 匿名 Future 装着任意跨挂起点状态：不 share（§16.5 的 dyn 版本
+            // 按装箱前具体类型推导，v0 匿名一律不共享）
+            Ty::Future(_) => false,
             Ty::Named { name, args } => self.named_is_share(name, args),
         }
     }
@@ -9665,11 +9896,161 @@ fn main() {
         assert!(t.is_empty(), "实际：{t:?}");
     }
 
+    // ---- §16 异步状态机（M6）-------------------------------------------
+
     #[test]
-    fn async_fn_is_reported_as_unimplemented() {
-        // 规范第 16 章尚未实现：async fn 不能静默按同步函数编译
+    fn async_fn_with_await_is_well_typed() {
+        let src = r#"
+async fn inner(n: i64): i64 { n * 2 }
+async fn fetch(): i64 { inner(21).await }
+fn main() { println(0) }
+"#;
+        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
+    }
+
+    #[test]
+    fn e0403_future_used_as_value_hints_await() {
+        let src = r#"
+async fn fetch(): i32 { 42 }
+fn main() { println(fetch()) }
+"#;
+        let got = codes(src);
+        assert!(got.contains(&"E0403"), "{got:?}");
+        let ds = diags_of(src);
+        let m = &ds.iter().find(|d| d.code == "E0403").unwrap().msg;
+        assert!(m.contains("是否缺少 `.await`"), "{m}");
+    }
+
+    #[test]
+    fn e0404_future_await_outside_async() {
+        let src = r#"
+async fn fetch(): i32 { 42 }
+fn main() {
+    let v = fetch().await
+    println(v)
+}
+"#;
+        let got = codes(src);
+        assert!(got.contains(&"E0404"), "{got:?}");
+    }
+
+    #[test]
+    fn e0405_await_is_not_a_method() {
+        let src = r#"
+async fn fetch(): i32 { 42 }
+async fn main2(): i32 { fetch().await() }
+fn main() { println(0) }
+"#;
+        let got = codes(src);
+        assert!(got.contains(&"E0405"), "{got:?}");
+    }
+
+    #[test]
+    fn e0402_async_fn_direct_recursion() {
+        let src = r#"
+async fn loopForever(n: i32): i32 { loopForever(n).await }
+fn main() { println(0) }
+"#;
+        let got = codes(src);
+        assert!(got.contains(&"E0402"), "{got:?}");
+    }
+
+    #[test]
+    fn e0401_future_in_container_element() {
+        let src = r#"
+async fn fetch(): i32 { 42 }
+fn main() {
+    let arr = [fetch(), fetch()]
+    println(0)
+}
+"#;
+        let got = codes(src);
+        assert!(got.contains(&"E0401"), "{got:?}");
+    }
+
+    #[test]
+    fn e0520_blocking_call_in_async_context() {
+        let src = r#"
+blocking fn read_all(n: i32): i32 { n }
+async fn fetch(): i32 { read_all(3).await }
+fn main() { println(0) }
+"#;
+        let got = codes(src);
+        assert!(got.contains(&"E0520"), "{got:?}");
+    }
+
+    #[test]
+    fn e0406_borrow_crossing_await_point() {
+        let src = r#"
+async fn fetch(): i32 { 42 }
+async fn work(): i32 {
+    let x = 7
+    let r = &x
+    let v = fetch().await
+    let out = *r + v
+    out
+}
+fn main() { println(0) }
+"#;
+        let got = codes(src);
+        assert!(got.contains(&"E0406"), "{got:?}");
+    }
+
+    #[test]
+    fn e0406_borrow_ended_before_await_is_fine() {
+        // 借用在挂起点之前结束：合法（NLL）
+        let src = r#"
+async fn fetch(): i32 { 42 }
+async fn work(): i32 {
+    let x = 7
+    let r = &x
+    let pre = *r
+    let v = fetch().await
+    pre + v
+}
+fn main() { println(0) }
+"#;
+        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
+    }
+
+    #[test]
+    fn e0407_has_no_trigger_surface_while_methods_rejected() {
+        // E0407（self 字段借用跨挂起点）的实现挂在借用后检查里，但其唯一
+        // 触发面是 async 方法——v0 方法仍被 LX0301 挡住，因此诊断不可达。
+        // 这里锁定「方法被拒」的现状，异步方法开放时 E0407 自动生效。
+        let src = r#"
+struct W { v: i32 }
+impl W {
+    async fn work(): i32 { self.v }
+}
+fn main() { println(0) }
+"#;
+        let got = codes(src);
+        assert!(got.contains(&"LX0301"), "{got:?}");
+    }
+
+    #[test]
+    fn l0401_await_not_at_chain_tail() {
+        let src = r#"
+async fn fetch(): i32 { 42 }
+struct P { v: i32 }
+async fn work(): i32 {
+    let r = fetch().await
+    let q = fetch().await.v
+    q + r.v
+}
+fn main() { println(0) }
+"#;
+        let got = codes(src);
+        assert!(got.contains(&"L0401"), "{got:?}");
+    }
+
+    #[test]
+    fn async_method_still_rejected() {
+        // M6 只落地顶层 async fn；方法（状态机要捕获 self）仍按未实现挡住
         let c = codes(
-            "async fn tick(): i32 { 1 }\n\
+            "struct S { v: i32 }\n\
+             impl S { async fn tick(): i32 { self.v } }\n\
              fn main() { println(1) }",
         );
         assert_eq!(c, vec!["LX0301"]);

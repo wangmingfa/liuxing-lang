@@ -1,0 +1,37 @@
+// §16 匿名 Future 与 async fn（M6）。
+// v0 = 决定 B 偏差：调用 async fn 只构造状态机值（不执行函数体），
+// `.await` 同步执行到完成；挂起源（句柄/blocking）全是同步阻塞，
+// 真挂起 + waker + work stealing 搬移挂起态留待后续里程碑。
+//
+// Future 的 `.await` 只在 async 上下文合法（E0404）：async fn 体，
+// 或 spawn / spawn_blocking / spawn_thread 的任务体（§17.1 的任务
+// 即异步执行单元）。句柄的 `.await` 保持全局合法（M3/M4 语义）。
+//
+// 诊断族：E0401（Future 进容器元素）、E0402（直接递归）、
+// E0403（少写 await 的专门提示）、E0404（async 上下文外 await）、
+// E0405（`.await()` 不是方法）、E0406/E0407（借用跨挂起点）、
+// E0520（async 上下文直调 blocking fn）、L0401（await 不在链尾 lint）。
+
+async fn inner(n: i32): i32 { n * 2 }
+async fn fetch(): i32 { inner(21).await }
+async fn sum(): i32 {
+    let a = fetch().await
+    let b = fetch().await
+    a + b
+}
+fn main() {
+    // spawn 任务体内的 Future.await：任务即异步执行单元
+    task_group {
+        let h = spawn sum().await
+        let v = h.await
+        println(v)
+    }
+    // spawn_thread 任务体同样可 await
+    let t = spawn_thread { fetch().await }
+    let x = t.await
+    println(x)
+    // 阻塞池任务体：await + blocking fn 混用
+    let b = spawn_blocking sum().await
+    println(b.await)
+    println(0)
+}

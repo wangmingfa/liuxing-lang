@@ -50,6 +50,10 @@ enum CTy {
     /// §17.3 spawn 的句柄：`lx_task_handle *`（malloc 的纯 C 结构，不进 GC 堆；
     /// 工作池任务可被 work stealing 搬移），内参是结果类型
     TaskHandle(Box<CTy>),
+    /// §16.2 匿名 Future：GC 对象 `lx_future`（fn + env + 内联结果槽），
+    /// 内参是 Output 类型。构造不执行，await 同步跑完（决定 B 偏差），
+    /// 不 await 丢弃 = GC 直接回收（不执行函数体）
+    Future(Box<CTy>),
 }
 
 /// C11：GC 作用域标记的清理条目。它借 defer 机制在每条出口上还原根栈，
@@ -89,6 +93,7 @@ impl CTy {
             CTy::Tuple(items) => tuple_name(items),
             CTy::ThreadHandle(_) => "lx_thread_handle *".into(),
             CTy::TaskHandle(_) => "lx_task_handle *".into(),
+            CTy::Future(_) => "lx_future *".into(),
         }
     }
 
@@ -192,6 +197,8 @@ pub struct Codegen {
     struct_order: Vec<String>,
     fns: HashMap<String, FnSig>,
     fn_order: Vec<String>,
+    /// §16.2：async fn 名单——调用产出匿名 Future（构造不执行）
+    async_fns: std::collections::HashSet<String>,
     methods: HashMap<(String, String), MethodSig>,
     generic_fns: HashMap<String, FnDecl>,
     generic_structs: HashMap<String, StructDecl>,
@@ -434,6 +441,7 @@ fn generate_inner(
         struct_order: Vec::new(),
         fns: HashMap::new(),
         fn_order: Vec::new(),
+        async_fns: std::collections::HashSet::new(),
         methods: HashMap::new(),
         generic_fns: HashMap::new(),
         generic_structs: HashMap::new(),
@@ -664,6 +672,7 @@ fn mangle_ty(t: &CTy) -> String {
         ),
         CTy::ThreadHandle(_) => "th".into(),
         CTy::TaskHandle(_) => "tk".into(),
+        CTy::Future(_) => "fu".into(),
     }
 }
 
@@ -1064,6 +1073,9 @@ impl Codegen {
                 let sig = self.fn_sig(f);
                 self.fns.insert(f.name.clone(), sig);
                 self.fn_order.push(f.name.clone());
+                if f.is_async {
+                    self.async_fns.insert(f.name.clone());
+                }
             }
         }
 
@@ -2580,6 +2592,18 @@ void lx_rt_shutdown(void) {
     lx_rt_started = 0;
     lx_rt_stopping = 0;
 }
+
+"#,
+        );
+        /* §16.2 匿名 Future：构造不执行，await 同步执行函数体（决定 B 偏差）。
+        GC 对象：fn 指针 + env（GC 堆上的参数打包，经 future 可达）+
+        内联结果槽（trampoline 写入，经 future 的根保持可达）。 */
+        self.out.push_str(
+            r#"
+typedef struct lx_future {
+    void (*fn)(void *env, void *ret);
+    void *env;
+} lx_future;
 
 "#,
         );
@@ -4957,7 +4981,8 @@ static void __N___clear(__N__ *m) {
             | CTy::Map(..)
             | CTy::Slice(_)
             | CTy::Ref(..)
-            | CTy::ThreadHandle(_) => true,
+            | CTy::ThreadHandle(_)
+            | CTy::Future(_) => true,
             CTy::Array(e, _) => self.root_scan(e, seen),
             CTy::Tuple(ts) => ts.iter().any(|x| self.root_scan(x, seen)),
             CTy::Named(n) => {
@@ -7107,6 +7132,13 @@ static void __N___clear(__N__ *m) {
                 }
             }
             ExprKind::Cast { ty, .. } => self.cty_of(ty),
+            // §16.2：await 的类型 = Future 的 Output / 句柄的内参
+            ExprKind::Await { base } => match self.peek_ty(base) {
+                Some(CTy::Future(inner))
+                | Some(CTy::ThreadHandle(inner))
+                | Some(CTy::TaskHandle(inner)) => Some(*inner),
+                _ => None,
+            },
             ExprKind::Field { base, name } => {
                 let b = self.peek_ty(base)?;
                 self.field_of(&b, name)
@@ -7216,7 +7248,14 @@ static void __N___clear(__N__ *m) {
                             Some(CTy::Str)
                         }
 
-                        _ => self.fns.get(n).map(|f| f.ret.clone()),
+                        // §16.2：async fn 调用的类型是匿名 Future
+                        _ => self.fns.get(n).map(|f| {
+                            if self.async_fns.contains(n) {
+                                CTy::Future(Box::new(f.ret.clone()))
+                            } else {
+                                f.ret.clone()
+                            }
+                        }),
                     }
                 }
                 ExprKind::Field { base, name } => {
@@ -9652,10 +9691,29 @@ static void __N___clear(__N__ *m) {
                         }
                         (code, Some((*inner).clone()))
                     }
+                    // §16.2：匿名 Future 的 await = 同步执行状态机到完成
+                    //（决定 B 偏差）。结果槽内联在 lx_future 之后，trampoline
+                    // 把结果写进 GC 内存，经 future 的根保持可达。
+                    Some(CTy::Future(inner)) => {
+                        let id = self.block_id;
+                        self.block_id += 1;
+                        let ret_ptr = format!("(void *)((char *)_fa{id} + sizeof(lx_future))");
+                        let code = if *inner == CTy::Unit {
+                            format!(
+                                "__extension__ ({{ lx_future *_fa{id} = {bc}; _fa{id}->fn(_fa{id}->env, {ret_ptr}); (void)0; }})"
+                            )
+                        } else {
+                            let retc = inner.c();
+                            format!(
+                                "__extension__ ({{ lx_future *_fa{id} = {bc}; {retc} _fr{id}; _fa{id}->fn(_fa{id}->env, {ret_ptr}); memcpy(&_fr{id}, (char *)_fa{id} + sizeof(lx_future), sizeof(_fr{id})); _fr{id}; }})"
+                            )
+                        };
+                        (code, Some((*inner).clone()))
+                    }
                     _ => {
                         self.err(
                             "LX0286",
-                            "`await` 只能用于 spawn_thread / spawn 的句柄",
+                            "`await` 只能用于 spawn_thread / spawn 的句柄或 async fn 的 Future",
                             e.span,
                         );
                         ("0".into(), None)
@@ -11291,6 +11349,85 @@ static void __N___clear(__N__ *m) {
                     self.err("LX0250", format!("未知函数 `{name}`"), span);
                     return ("0".to_string(), None);
                 };
+                // §16.2：async fn 调用只构造匿名 Future（GC 对象），不执行
+                // 函数体；`.await` 才同步执行（决定 B 偏差）。参数打包进
+                // GC 堆的 env 结构（实参类型 = 声明参数类型），结果槽内联
+                // 在 lx_future 之后——await 把结果写进 GC 内存，经 future
+                // 的根保持可达，与 spawn_thread 的句柄结果槽同理。
+                if self.async_fns.contains(&name) {
+                    self.lambda_id += 1;
+                    let id = self.lambda_id;
+                    let tramp = format!("lx_async_tramp_{id}");
+                    let ret = sig.ret.clone();
+                    let ret_is_unit = ret == CTy::Unit;
+                    // 参数类型先定，实参按它求值（字面量宽度/闭包推断依赖期望类型）
+                    let mut arg_code = Vec::new();
+                    for (i, a) in args.iter().enumerate() {
+                        let want = sig.params.get(i).cloned().unwrap_or(CTy::I32);
+                        let (x, at) = self.expr_expect(a, Some(want.clone()));
+                        let x = self.closure_arg(a, x, &at, &want);
+                        arg_code.push((want, x));
+                    }
+                    let env_layout = sig
+                        .params
+                        .iter()
+                        .enumerate()
+                        .map(|(i, t)| format!("{} f{};", t.c(), i))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let (env_alloc, env_ptr) = if sig.params.is_empty() {
+                        (String::new(), "(void *)0".to_string())
+                    } else {
+                        let inits = arg_code
+                            .iter()
+                            .enumerate()
+                            .map(|(i, (_, x))| format!("    _e{id}->f{i} = {x};"))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        (
+                            format!(
+                                "typedef struct {{ {env_layout} }} _fe{id};\n    _fe{id} *_e{id} = (_fe{id} *)lx_gc_alloc(sizeof(_fe{id}));\n    lx_gc_keep((void *)_e{id});\n{inits}\n"
+                            ),
+                            format!("(void *)_e{id}"),
+                        )
+                    };
+                    let ret_size_c = if ret_is_unit {
+                        "0".to_string()
+                    } else {
+                        format!("sizeof(lx_future) + sizeof({})", ret.c())
+                    };
+                    let code = format!(
+                        "__extension__ ({{\n    lx_future *_f{id} = (lx_future *)lx_gc_alloc({ret_size_c});\n    lx_gc_keep((void *)_f{id});\n{env_alloc}    _f{id}->fn = &{tramp};\n    _f{id}->env = {env_ptr};\n    _f{id};\n}})"
+                    );
+                    // trampoline：env 结构与调用点的 _fe{id} 同布局（都由 sig
+                    // 参数类型生成），经 void* 传接
+                    let call_args = if sig.params.is_empty() {
+                        String::new()
+                    } else {
+                        sig.params
+                            .iter()
+                            .enumerate()
+                            .map(|(i, _)| format!("a->f{i}"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    };
+                    let body = if ret_is_unit {
+                        format!(
+                            "    typedef struct {{ {env_layout} }} _ft{id};\n    _ft{id} *a = (_ft{id} *)env;\n    lx_{name}({call_args});\n    (void)ret;\n"
+                        )
+                    } else {
+                        let retc = ret.c();
+                        format!(
+                            "    typedef struct {{ {env_layout} }} _ft{id};\n    _ft{id} *a = (_ft{id} *)env;\n    {retc} _r = lx_{name}({call_args});\n    if (ret) {{ memcpy(ret, &_r, sizeof(_r)); }}\n"
+                        )
+                    };
+                    self.lambdas.push((
+                        tramp.clone(),
+                        format!("void {tramp}(void *env, void *ret)"),
+                        body,
+                    ));
+                    return (code, Some(CTy::Future(Box::new(ret))));
+                }
                 let mut out = format!("lx_{name}(");
                 for (i, a) in args.iter().enumerate() {
                     if i > 0 {
@@ -13962,6 +14099,43 @@ b"""
         assert!(
             c.contains("(lx_task_group *)0);"),
             "块外 spawn_blocking 没有传 NULL 组"
+        );
+    }
+
+    #[test]
+    fn async_fn_future_is_wired_end_to_end() {
+        let (c, d) = gen_c(
+            "async fn inner(n: i32): i32 { n * 2 }\nasync fn fetch(): i32 { inner(21).await }\nfn main() {\n    task_group {\n        let h = spawn fetch().await\n        let v = h.await\n        println(v)\n    }\n}",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        // 运行时：Future 是 GC 对象（fn + env + 内联结果槽）
+        assert!(
+            c.contains("typedef struct lx_future")
+                && c.contains("void (*fn)(void *env, void *ret);")
+                && c.contains("lx_gc_alloc(sizeof(lx_future) + sizeof(int32_t))"),
+            "Future 运行时没有接上"
+        );
+        // async fn 调用 = 构造（不执行）：per-site trampoline + env 打包
+        assert!(
+            c.contains("static void lx_async_tramp_")
+                && c.contains("->fn = &lx_async_tramp_")
+                && c.contains("typedef struct { int32_t f0; } _fe"),
+            "async fn 调用没有构造 Future"
+        );
+        // trampoline 把 async fn 的结果 memcpy 进 future 的结果槽
+        assert!(
+            c.contains("if (ret) { memcpy(ret, &_r, sizeof(_r)); }"),
+            "trampoline 没有写结果槽"
+        );
+        // await：读内联结果槽（经 future 的根保持可达）
+        assert!(
+            c.contains("(char *)_fa") && c.contains("sizeof(lx_future), sizeof(_fr"),
+            "await 没有从结果槽取值"
+        );
+        // 任务体包装闭包能拿到 await 的值（peek_ty 认识 Future）
+        assert!(
+            c.contains("static int32_t lx_lambda_"),
+            "任务闭包尾类型没有推断成 Future 的 Output"
         );
     }
 
