@@ -279,7 +279,7 @@ fn doc_above(lines: &[&str], offset: usize) -> String {
     let mut idx = line.saturating_sub(1); // 0 基，指到项所在行
     while idx > 0 {
         let prev = lines[idx - 1].trim_start();
-        if prev.starts_with("#[") || prev.starts_with("////") {
+        if prev.starts_with("#[") {
             idx -= 1;
             continue;
         }
@@ -288,6 +288,10 @@ fn doc_above(lines: &[&str], offset: usize) -> String {
     let mut picked: Vec<&str> = Vec::new();
     while idx > 0 {
         let prev = lines[idx - 1].trim_start();
+        // `////` 是普通注释（画分隔线用），不当文档
+        if prev.starts_with("////") {
+            break;
+        }
         let Some(rest) = prev.strip_prefix("///") else {
             break;
         };
@@ -510,6 +514,12 @@ mod tests {
             "方法要比 impl 低一级：{md}"
         );
         assert!(md.contains("取 x。"), "{md}");
+    }
+
+    #[test]
+    fn four_slashes_is_not_a_doc_comment() {
+        let md = doc("//// 分隔线\nfn a() { }\n");
+        assert!(!md.contains("分隔线"), "`////` 不该进手册：{md}");
     }
 
     #[test]
