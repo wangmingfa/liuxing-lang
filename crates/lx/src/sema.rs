@@ -2375,12 +2375,12 @@ impl Checker {
                 let was_borrowed = matches!(ty, Ty::Ref { .. }) || borrowed;
                 match strip_ref(ty) {
                     Ty::Array(e, n) => {
-                        if !*rest && items.len() != n {
+                        if rest.is_none() && items.len() != n {
                             self.err(
                                 "LX0241",
                                 format!("数组模式 {} 项，类型有 {} 项", items.len(), n),
                             );
-                        } else if *rest && items.len() > n {
+                        } else if rest.is_some() && items.len() > n {
                             self.err(
                                 "LX0241",
                                 format!("数组模式至少 {} 项，类型只有 {} 项", items.len(), n),

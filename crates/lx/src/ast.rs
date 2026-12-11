@@ -369,8 +369,10 @@ pub enum Pat {
     Struct { path: Path, fields: Vec<(String, Pat)>, rest: bool },
     Variant { path: Path, fields: Option<Vec<Pat>> },
     Or(Vec<Pat>),
-    /// 数组 / 切片 / `Vec` 模式：`[0, 1, ..]`（`..` 只能出现在末尾，表示忽略其余元素）
-    Array { items: Vec<Pat>, rest: bool },
+    /// 数组 / 切片 / `Vec` 模式：`[0, 1]`、`[0, ..]`、`[.., z]`、`[a, .., z]`。
+    /// `rest` 是 `..` 插在 `items` 的第几个之前（`Some(0)` = 开头，`Some(items.len())`
+    /// = 末尾），`None` 表示没有 `..`、元素个数必须与长度完全相等。
+    Array { items: Vec<Pat>, rest: Option<usize> },
 }
 
 impl Pat {
@@ -917,14 +919,18 @@ pub fn pat_text(p: &Pat) -> String {
             s
         }
         Pat::Array { items, rest } => {
+            let rest_at = rest.unwrap_or(items.len());
             let mut s = String::from("[");
             for (i, p) in items.iter().enumerate() {
                 if i > 0 {
                     s.push_str(", ");
                 }
+                if i == rest_at {
+                    s.push_str(".., ");
+                }
                 s.push_str(&pat_text(p));
             }
-            if *rest {
+            if rest_at == items.len() {
                 if !items.is_empty() {
                     s.push_str(", ");
                 }

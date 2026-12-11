@@ -7592,9 +7592,9 @@ static void __N___clear(__N__ *m) {
             }
             Pat::Array { items, rest } => {
                 let d = ty.deref();
-                let (elem, dynamic) = match &d {
+                let (elem, dynamic, static_len) = match &d {
                     CTy::Array(e, Some(n)) => {
-                        if !*rest && items.len() != *n {
+                        if rest.is_none() && items.len() != *n {
                             self.err(
                                 "LX0241",
                                 format!("数组模式 {} 项，类型有 {} 项", items.len(), n),
@@ -7602,7 +7602,7 @@ static void __N___clear(__N__ *m) {
                             );
                             return (Vec::new(), String::new());
                         }
-                        if *rest && items.len() > *n {
+                        if rest.is_some() && items.len() > *n {
                             self.err(
                                 "LX0241",
                                 format!("数组模式至少 {} 项，类型只有 {} 项", items.len(), n),
@@ -7610,9 +7610,9 @@ static void __N___clear(__N__ *m) {
                             );
                             return (Vec::new(), String::new());
                         }
-                        ((**e).clone(), false)
+                        ((**e).clone(), false, Some(*n))
                     }
-                    CTy::Vec(e) | CTy::Slice(e) => ((**e).clone(), true),
+                    CTy::Vec(e) | CTy::Slice(e) => ((**e).clone(), true, None),
                     _ => {
                         self.err("LX0251", "数组模式的目标不是数组 / 切片 / Vec", span);
                         return (Vec::new(), String::new());
@@ -7622,7 +7622,7 @@ static void __N___clear(__N__ *m) {
                 let mut conds = Vec::new();
                 let mut binds = String::new();
                 if dynamic {
-                    let len = if *rest {
+                    let len = if rest.is_some() {
                         format!("({value}).len >= (int64_t){}", items.len())
                     } else {
                         format!("({value}).len == (int64_t){}", items.len())
@@ -7632,11 +7632,22 @@ static void __N___clear(__N__ *m) {
                 // 数组/切片/Vec 的元素析构不走 `moved` 路径（`emit_drop_of` 只有定长数组
                 // 按下标处理），所以这里不接管所有权：绑定仍是拷贝视图，元素随容器释放
                 let saved_owns = std::mem::replace(&mut self.bind_owns, false);
+                // `..` 之前的项从头排、之后的项贴尾：`[.., z]` 的 z 取最后一项
+                let rest_at = rest.unwrap_or(items.len());
+                let count = items.len();
                 for (i, p) in items.iter().enumerate() {
-                    let sub = if dynamic {
-                        format!("(({}*)({value}).data)[{i}]", elem.c())
+                    let idx = if i >= rest_at && rest.is_some() {
+                        match static_len {
+                            Some(n) => format!("{}", n - (count - i)),
+                            None => format!("({value}).len - {}", count - i),
+                        }
                     } else {
-                        format!("({value})[{i}]")
+                        format!("{i}")
+                    };
+                    let sub = if dynamic {
+                        format!("(({}*)({value}).data)[{idx}]", elem.c())
+                    } else {
+                        format!("({value})[{idx}]")
                     };
                     let (c, b) = self.bind_pat_at(p, &elem, &sub, indent, span);
                     conds.extend(c);
@@ -11440,6 +11451,39 @@ b"""
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(c.contains("int32_t m_val"), "let 类型应被推断为 i32：{c}");
         assert!(c.contains("int32_t v_h"), "元素绑定 h：{c}");
+    }
+
+    #[test]
+    fn array_pattern_leading_rest_takes_from_tail() {
+        // `..` 在开头：静态数组用编译期下标（3 项取 [2]），Vec 用运行期 `.len - 1`
+        let (c, d) = gen_c(
+            "fn g(a: [i32; 3]): i32 {\n\
+                 match a {\n\
+                     [.., b] => { b },\n\
+                 }\n\
+             }\n\
+             fn f(v: Vec<i32>): i32 {\n\
+                 match v {\n\
+                     [.., t] => { t },\n\
+                 }\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("(m_scrut)[2]"), "静态数组贴尾取最后一项：{c}");
+        assert!(
+            c.contains("((int32_t*)(m_scrut).data)[(m_scrut).len - 1]"),
+            "Vec 贴尾用运行期长度：{c}"
+        );
+        assert!(c.contains("(m_scrut).len >= (int64_t)1"), "前导 .. 也补长度守卫：{c}");
+    }
+
+    #[test]
+    fn array_pattern_middle_rest_takes_both_ends() {
+        // `[a, .., b]`：头尾各取一项
+        let (c, d) = gen_c("fn h(a: [i32; 3]): i32 { match a { [x, .., y] => { x + y } } }");
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("(m_scrut)[0]"), "头部项取 [0]：{c}");
+        assert!(c.contains("(m_scrut)[2]"), "尾部项取 [2]：{c}");
     }
 
     #[test]

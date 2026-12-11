@@ -2033,24 +2033,24 @@ impl Parser<'_, '_> {
                 }
             }
             Tok::LBracket => {
-                // 数组 / 切片 / Vec 模式：`[0, 1, ..]`，`..` 只能在末尾
+                // 数组 / 切片 / Vec 模式：`[a, b]`、`[a, ..]`、`[.., z]`、`[a, .., z]`
                 self.bump();
                 let mut items = Vec::new();
-                let mut rest = false;
+                let mut rest: Option<usize> = None;
                 loop {
                     if self.eat(&Tok::RBracket) {
                         break;
                     }
                     if self.eat(&Tok::DotDot) {
-                        rest = true;
+                        if rest.is_some() {
+                            return self.error("LX1010", "数组模式里只能有一个 `..`");
+                        }
+                        rest = Some(items.len());
                         if self.eat(&Tok::Comma) {
                             continue;
                         }
                         self.expect(Tok::RBracket, "`]`")?;
                         break;
-                    }
-                    if rest {
-                        return self.error("LX1010", "`..` 之后的数组模式只能再接 `]`");
                     }
                     items.push(self.pat()?);
                     if self.eat(&Tok::Comma) {
