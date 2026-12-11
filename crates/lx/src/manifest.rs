@@ -36,14 +36,110 @@ pub struct DepSpec {
     pub req: Option<Req>,
 }
 
+/// 包类型（`[package] kind`）。默认 `Auto`：只看磁盘上有什么文件。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Kind {
+    /// 没写 `kind`：有 `lib.lx` 就是库，有 `[[bin]]`/`fn main` 就是程序，不做额外校验
+    #[default]
+    Auto,
+    /// 只能被依赖
+    Lib,
+    /// 只能自己跑
+    Bin,
+    /// 既能被依赖，也能自己跑（`lib.lx` + 至少一个 `[[bin]]`）
+    LibBin,
+}
+
+impl Kind {
+    fn parse(text: &str) -> Option<Kind> {
+        match text {
+            "auto" => Some(Kind::Auto),
+            "lib" => Some(Kind::Lib),
+            "bin" => Some(Kind::Bin),
+            "lib+bin" | "lib-bin" | "both" => Some(Kind::LibBin),
+            _ => None,
+        }
+    }
+
+    pub fn want_lib(self) -> bool {
+        matches!(self, Kind::Lib | Kind::LibBin)
+    }
+
+    pub fn want_bin(self) -> bool {
+        matches!(self, Kind::Bin | Kind::LibBin)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Auto => "auto",
+            Kind::Lib => "lib",
+            Kind::Bin => "bin",
+            Kind::LibBin => "lib+bin",
+        }
+    }
+}
+
+/// `[[bin]]`：一个可执行入口。
+#[derive(Debug, Clone, Default)]
+pub struct Bin {
+    /// 产物名，也是 `--bin` 选择时用的名字
+    pub name: String,
+    /// 入口源文件（已按清单目录拼接、归一）
+    pub path: String,
+}
+
 /// 包清单。
 #[derive(Debug, Clone, Default)]
 pub struct Manifest {
     pub name: String,
     /// `[package] version`（可选）
     pub version: Option<Version>,
+    /// `[package] kind`（可选；默认 Auto）
+    pub kind: Kind,
+    /// `[lib] path`：依赖根文件，默认 `<目录>/lib.lx`
+    pub lib_path: Option<String>,
+    /// `[[bin]]` 列表（可以没有）
+    pub bins: Vec<Bin>,
     /// 依赖别名 -> 目录与版本要求
     pub deps: BTreeMap<String, DepSpec>,
+}
+
+impl Manifest {
+    /// 依赖根文件（`[lib] path` 或默认 `<目录>/lib.lx`）。
+    pub fn lib_file(&self, dir: &str) -> String {
+        self.lib_path
+            .clone()
+            .unwrap_or_else(|| format!("{dir}/lib.lx"))
+    }
+
+    /// 按名字选 `[[bin]]`；没给名字时，只有一个才能自动选。
+    pub fn select_bin(&self, want: Option<&str>) -> Result<&Bin, String> {
+        match want {
+            Some(name) => self.bins.iter().find(|b| b.name == name).ok_or_else(|| {
+                let names: Vec<&str> = self.bins.iter().map(|b| b.name.as_str()).collect();
+                if names.is_empty() {
+                    format!("lx.toml 里没有 `[[bin]]`；补上一个，或直接给源文件路径")
+                } else {
+                    format!(
+                        "lx.toml 里没有名字为 `{name}` 的 `[[bin]]`（有：{}）",
+                        names.join("、")
+                    )
+                }
+            }),
+            None => match self.bins.as_slice() {
+                [] => Err("lx.toml 里没有 `[[bin]]`；补上一个，或直接给源文件路径".to_string()),
+                [one] => Ok(one),
+                many => {
+                    let names: Vec<&str> = many.iter().map(|b| b.name.as_str()).collect();
+                    Err(format!(
+                        "这个包有 {} 个可执行入口，用 `--bin <名字>` 选一个：{}",
+                        many.len(),
+                        names.join("、")
+                    ))
+                }
+            },
+        }
+    }
 }
 
 impl Manifest {
@@ -85,13 +181,26 @@ pub fn load_for(entry_path: &str) -> Result<Manifest, ManifestError> {
 pub fn load_dir(dir: &str) -> Result<Manifest, ManifestError> {
     let path = format!("{dir}/lx.toml");
     match std::fs::read_to_string(&path) {
-        Ok(text) => parse(&text, &path, dir),
+        Ok(text) => {
+            let m = parse(&text, &path, dir)?;
+            validate(&m, &path, dir)?;
+            Ok(m)
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Manifest::default()),
         Err(e) => Err(ManifestError::new(
             "LX0278",
             &path,
             format!("无法读取 `lx.toml`：{e}"),
         )),
+    }
+}
+
+/// 相对路径拼上清单目录；绝对路径原样归一。
+fn join_dir(dir: &str, p: &str) -> String {
+    if p.starts_with('/') {
+        normalize(p)
+    } else {
+        normalize(&format!("{dir}/{p}"))
     }
 }
 
@@ -110,6 +219,21 @@ pub fn parse(text: &str, path: &str, dir: &str) -> Result<Manifest, ManifestErro
     for (lineno, raw) in text.lines().enumerate() {
         let line = strip_comment(raw).trim().to_string();
         if line.is_empty() {
+            continue;
+        }
+        if line.starts_with("[[") {
+            if !line.ends_with("]]") {
+                return Err(ManifestError::new(
+                    "LX0278",
+                    path,
+                    format!("第 {} 行的节头没有闭合的 `]]`：{line}", lineno + 1),
+                ));
+            }
+            let name = line[2..line.len() - 2].trim().to_string();
+            if name == "bin" {
+                m.bins.push(Bin::default());
+            }
+            section = format!("[[{name}]]");
             continue;
         }
         if line.starts_with('[') {
@@ -136,6 +260,20 @@ pub fn parse(text: &str, path: &str, dir: &str) -> Result<Manifest, ManifestErro
             "package" => {
                 if key == "name" {
                     m.name = val;
+                } else if key == "kind" {
+                    match Kind::parse(&val) {
+                        Some(k) => m.kind = k,
+                        None => {
+                            return Err(ManifestError::new(
+                                "LX0278",
+                                path,
+                                format!(
+                                    "第 {} 行 `kind` 只能是 \"lib\" / \"bin\" / \"lib+bin\"：{val}",
+                                    lineno + 1
+                                ),
+                            ))
+                        }
+                    }
                 } else if key == "version" {
                     match Version::parse(&val) {
                         Some(v) => m.version = Some(v),
@@ -149,6 +287,54 @@ pub fn parse(text: &str, path: &str, dir: &str) -> Result<Manifest, ManifestErro
                                 ),
                             ))
                         }
+                    }
+                }
+            }
+            "lib" => {
+                if key == "path" {
+                    if val.is_empty() {
+                        return Err(ManifestError::new(
+                            "LX0278",
+                            path,
+                            format!("第 {} 行 `[lib] path` 为空", lineno + 1),
+                        ));
+                    }
+                    if m.lib_path.is_some() {
+                        return Err(ManifestError::new(
+                            "LX0278",
+                            path,
+                            "`[lib] path` 只能写一次（一个包只有一个库根）".to_string(),
+                        ));
+                    }
+                    m.lib_path = Some(join_dir(dir, &val));
+                } else {
+                    return Err(ManifestError::new(
+                        "LX0278",
+                        path,
+                        format!("第 {} 行 `[lib]` 有未知字段 `{key}`（只认 path）", lineno + 1),
+                    ));
+                }
+            }
+            "[[bin]]" => {
+                let Some(cur) = m.bins.last_mut() else {
+                    return Err(ManifestError::new(
+                        "LX0278",
+                        path,
+                        format!("第 {} 行的 `[[bin]]` 节头丢了", lineno + 1),
+                    ));
+                };
+                match key.as_str() {
+                    "name" => cur.name = val,
+                    "path" => cur.path = join_dir(dir, &val),
+                    other => {
+                        return Err(ManifestError::new(
+                            "LX0278",
+                            path,
+                            format!(
+                                "第 {} 行 `[[bin]]` 有未知字段 `{other}`（只认 name / path）",
+                                lineno + 1
+                            ),
+                        ))
                     }
                 }
             }
@@ -252,6 +438,98 @@ pub fn parse(text: &str, path: &str, dir: &str) -> Result<Manifest, ManifestErro
         }
     }
     Ok(m)
+}
+
+/// 清单与磁盘的一致性：`kind` 的声明、`[[bin]]` 的指向与名字。
+///
+/// 只校验**写出来的**声明：没写 `kind`（Auto）的老包不受影响。
+fn validate(m: &Manifest, path: &str, dir: &str) -> Result<(), ManifestError> {
+    let exists = |p: &str| std::path::Path::new(p).is_file();
+
+    if let Some(lp) = &m.lib_path {
+        if !exists(lp) {
+            return Err(ManifestError::new(
+                "LX0294",
+                path,
+                format!("`[lib] path` 指向的文件不存在：{lp}"),
+            ));
+        }
+    }
+    if m.kind.want_lib() {
+        let lib = m.lib_file(dir);
+        if !exists(&lib) {
+            return Err(ManifestError::new(
+                "LX0294",
+                path,
+                format!(
+                    "声明了 `kind = \"{}\"`，但没有库根 `{lib}`；库包必须有 `lib.lx`（或用 `[lib] path` 指到别处）",
+                    m.kind.name()
+                ),
+            ));
+        }
+    }
+    if m.kind.want_bin() && m.bins.is_empty() {
+        return Err(ManifestError::new(
+            "LX0294",
+            path,
+            format!(
+                "声明了 `kind = \"{}\"`，但没有 `[[bin]]`；写下入口，如 `[[bin]]` + `name = \"{}\"` + `path = \"main.lx\"`",
+                m.kind.name(),
+                m.name
+            ),
+        ));
+    }
+    if m.kind == Kind::Lib && !m.bins.is_empty() {
+        return Err(ManifestError::new(
+            "LX0294",
+            path,
+            "`kind = \"lib\"` 与 `[[bin]]` 冲突；既当库又能跑请写 `kind = \"lib+bin\"`".to_string(),
+        ));
+    }
+
+    let mut seen: Vec<&str> = Vec::new();
+    for b in &m.bins {
+        if b.name.is_empty() {
+            return Err(ManifestError::new(
+                "LX0278",
+                path,
+                format!("`[[bin]]` 少了 `name`（入口文件 `{}`）", b.path),
+            ));
+        }
+        if !is_identifier(&b.name) {
+            return Err(ManifestError::new(
+                "LX0278",
+                path,
+                format!("`[[bin]]` 的名字 `{}` 不是合法标识符（字母/数字/单下划线，不能以数字开头、不能含 `__`）", b.name),
+            ));
+        }
+        if seen.contains(&b.name.as_str()) {
+            return Err(ManifestError::new(
+                "LX0278",
+                path,
+                format!("`[[bin]]` 的名字 `{}` 重复了", b.name),
+            ));
+        }
+        seen.push(&b.name);
+        if b.path.is_empty() {
+            return Err(ManifestError::new(
+                "LX0278",
+                path,
+                format!("`[[bin]] \"{}\"` 少了 `path`", b.name),
+            ));
+        }
+        if !exists(&b.path) {
+            return Err(ManifestError::new(
+                "LX0294",
+                path,
+                format!(
+                    "`[[bin]] \"{}\"` 的入口文件不存在：{}",
+                    b.name, b.path
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// `{ path = "../json", version = "^0.3" }` → `[(路径, 值), …]`
@@ -760,6 +1038,52 @@ mod tests {
         }
         let e = load_graph(&format!("{root}/a/main.lx")).unwrap_err();
         assert_eq!(e.code, "LX0291", "{}", e.msg);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parses_kind_lib_and_bins() {
+        let text = "[package]\nname = \"tool\"\nkind = \"lib+bin\"\n\n[lib]\npath = \"src/root.lx\"\n\n[[bin]]\nname = \"tool\"\npath = \"main.lx\"\n\n[[bin]]\nname = \"bench\"\npath = \"bench.lx\"\n";
+        // parse 不做磁盘校验，正好用来看结构
+        let m = parse(text, "/p/lx.toml", "/p").unwrap();
+        assert_eq!(m.kind, Kind::LibBin);
+        assert_eq!(m.lib_file("/p"), "/p/src/root.lx");
+        assert_eq!(m.bins.len(), 2);
+        assert_eq!(m.bins[1].name, "bench");
+        assert_eq!(m.bins[1].path, "/p/bench.lx");
+        assert_eq!(m.select_bin(Some("bench")).unwrap().path, "/p/bench.lx");
+        assert!(m.select_bin(None).is_err(), "两个入口必须点名");
+    }
+
+    #[test]
+    fn kind_and_bins_are_checked_against_disk() {
+        let root = scratch("kind");
+        std::fs::create_dir_all(&root).unwrap();
+        let toml = format!("{root}/lx.toml");
+        let check = |text: &str| {
+            std::fs::write(&toml, text).unwrap();
+            load_dir(&root).map(|_| ()).map_err(|e| (e.code, e.msg))
+        };
+        // 声明 bin 却没有 [[bin]]
+        let e = check("[package]\nname = \"t\"\nkind = \"bin\"\n").unwrap_err();
+        assert_eq!(e.0, "LX0294", "{}", e.1);
+        // [[bin]] 指向的文件不存在
+        let e = check("[package]\nname = \"t\"\nkind = \"bin\"\n\n[[bin]]\nname = \"t\"\npath = \"main.lx\"\n").unwrap_err();
+        assert_eq!(e.0, "LX0294", "{}", e.1);
+        std::fs::write(format!("{root}/main.lx"), "fn main() {}\n").unwrap();
+        check("[package]\nname = \"t\"\nkind = \"bin\"\n\n[[bin]]\nname = \"t\"\npath = \"main.lx\"\n").unwrap();
+        // 声明 lib 却没有 lib.lx
+        let e = check("[package]\nname = \"t\"\nkind = \"lib\"\n").unwrap_err();
+        assert_eq!(e.0, "LX0294", "{}", e.1);
+        std::fs::write(format!("{root}/lib.lx"), "pub fn f(): i32 { 1 }\n").unwrap();
+        // lib 与 [[bin]] 冲突
+        let e = check("[package]\nname = \"t\"\nkind = \"lib\"\n\n[[bin]]\nname = \"t\"\npath = \"main.lx\"\n").unwrap_err();
+        assert_eq!(e.0, "LX0294", "{}", e.1);
+        // lib+bin：两者都要
+        check("[package]\nname = \"t\"\nkind = \"lib+bin\"\n\n[[bin]]\nname = \"t\"\npath = \"main.lx\"\n").unwrap();
+        // 名字重复
+        let e = check("[package]\nname = \"t\"\n\n[[bin]]\nname = \"t\"\npath = \"main.lx\"\n\n[[bin]]\nname = \"t\"\npath = \"main.lx\"\n").unwrap_err();
+        assert_eq!(e.0, "LX0278", "{}", e.1);
         let _ = std::fs::remove_dir_all(&root);
     }
 

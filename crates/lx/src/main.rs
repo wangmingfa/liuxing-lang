@@ -33,6 +33,32 @@ fn load_manifest(path: &str) -> Option<manifest::PackageGraph> {
     }
 }
 
+/// `build`/`run` 不给文件时：按当前目录 `lx.toml` 的 `[[bin]]` 挑入口。
+///
+/// 返回 `(入口源文件, [[bin]] 的 name)`。
+fn pick_entry_bin(want: Option<&str>) -> Result<(String, String), String> {
+    let m = match manifest::load_dir(".") {
+        Ok(m) => m,
+        Err(e) => return Err(format!("[{}] {}: {}", e.code, e.path, e.msg)),
+    };
+    if m.bins.is_empty() {
+        return Err(
+            "当前没有给源文件，而目录下的 `lx.toml` 里也没有 `[[bin]]`；给一个文件路径，或在清单里写 `[[bin]]`"
+                .to_string(),
+        );
+    }
+    m.select_bin(want)
+        .map(|b| (b.path.clone(), b.name.clone()))
+}
+
+/// 产物路径：入口源文件同目录，用 `[[bin]]` 的 name 命名。
+fn bin_out_path(entry: &str, name: &str) -> String {
+    match entry.rfind('/') {
+        Some(i) => format!("{}/{}", &entry[..i], name),
+        None => name.to_string(),
+    }
+}
+
 const USAGE: &str = "\
 lx — Liuxing 编译器（流星）
 
@@ -47,20 +73,23 @@ lx — Liuxing 编译器（流星）
         --dump-ast       额外打印 AST
         --syntax-only    只跑词法+语法，跳过语义
         --verify-output  仅对 .md：把每块真正跑一遍，核对行尾的 `// 输出` 注释
-  build <文件.lx> [-o <可执行>] [--emit-c [<输出.c>]] [--split] [--locked]
+  build [<文件.lx>] [-o <可执行>] [--emit-c [<输出.c>]] [--split] [--locked] [--bin <名字>]
         生成可执行文件，默认放在源文件同目录、与源文件同名（Windows 上补 .exe）
+        不给文件时按当前目录 lx.toml 的 [[bin]] 选入口（只有一个直接用，多个要 --bin）
         -o <名字>          指定可执行文件名或路径
         --emit-c [<路径>]   只生成 C99 源码（默认 <同名>.c），不编译
         --split          每个模块单独出一个 .o 再链接（C14）：产物是
                          lx_rt.h/.c + lx_prog.h + 每模块一个 u_<模块>.c
                          与 --emit-c 同用时，<路径> 表示输出目录
         --locked         只校验 lx.lock、不自动更新（对不上报 LX0293）
-  run   <文件>... [--split]
+        --bin <名字>      选 [[bin]] 里的哪个入口；产物名用 [[bin]] 的 name
+  run   [<文件>...] [--split] [--bin <名字>]
         生成 C99 → 调用 cc 编译到临时目录 → 运行 → 清理，透传程序退出码
         --split          按模块分别编译成 .o 再链接
         .md 文件只运行含顶层 fn main 的代码块，其余跳过
+        --bin <名字>      不给文件时按 lx.toml 的 [[bin]] 选入口（同 build）
   new   <目录> [--lib] [--name <包名>]
-        生成最小包骨架：lx.toml（含 name/version）+ main.lx（--lib 则 lib.lx）
+        生成最小包骨架：lx.toml（含 name/version/kind + [[bin]]）+ main.lx（--lib 则 lib.lx）
   fmt   <文件.lx>... [--check] [--stdout]
         重排缩进与行内空格，不改变换行结构；字面量与跨行注释原样保留
         --check          只检查，不写文件；有差异时退出码为 1
@@ -77,7 +106,6 @@ lx — Liuxing 编译器（流星）
 
 尚未实现（会以退出码 2 结束）：
   doc   生成文档
-  new   新建项目
 
 环境变量：
   CC                 指定 C 编译器（默认 cc，macOS 上即 clang）
@@ -480,6 +508,7 @@ fn build(args: &[String], run: bool) -> u8 {
     let mut emit_c = false;                  // 只吐 C，不编译
     let mut split = false;                   // C14：每个模块单独出 .o
     let mut locked = false;                  // C16：只校验 lx.lock，不自动更新
+    let mut bin: Option<String> = None;      // 选 [[bin]] 里的哪个入口
     let mut file: Option<&String> = None;
     let mut i = 0;
     while i < args.len() {
@@ -508,6 +537,16 @@ fn build(args: &[String], run: bool) -> u8 {
                     }
                 }
             }
+            "--bin" => {
+                i += 1;
+                match args.get(i) {
+                    Some(p) => bin = Some(p.clone()),
+                    None => {
+                        eprintln!("error: `--bin` 需要一个 [[bin]] 的名字");
+                        return 2;
+                    }
+                }
+            }
             other if other.starts_with('-') => {
                 eprintln!("error: 未知选项 `{other}`");
                 return 2;
@@ -516,10 +555,30 @@ fn build(args: &[String], run: bool) -> u8 {
         }
         i += 1;
     }
-    let Some(path) = file else {
-        eprintln!("error: `{}` 需要一个源文件路径", if run { "run" } else { "build" });
-        return 2;
+    // 不给文件时按 lx.toml 的 [[bin]] 挑入口；产物名也跟着 [[bin]] 的 name
+    let (path_owned, auto_out) = match file {
+        Some(p) => {
+            if bin.is_some() {
+                eprintln!("error: `--bin` 只能在不给源文件时用；给了文件就以文件为准");
+                return 2;
+            }
+            (p.clone(), None)
+        }
+        None => match pick_entry_bin(bin.as_deref()) {
+            Ok((p, name)) => {
+                let o = bin_out_path(&p, &name);
+                (p, Some(o))
+            }
+            Err(msg) => {
+                eprintln!("error: {msg}");
+                return 2;
+            }
+        },
     };
+    if out.is_none() {
+        out = auto_out;
+    }
+    let path: &String = &path_owned;
     if run && (emit_c || out.is_some()) {
         eprintln!("error: `run` 不接受 `--c`/`--emit-c`/`-o`；要留产物请用 `lx build`");
         return 2;
@@ -693,9 +752,21 @@ fn build(args: &[String], run: bool) -> u8 {
 fn run_cmd(args: &[String]) -> u8 {
     let mut files: Vec<String> = Vec::new();
     let mut split = false;
-    for a in args {
-        match a.as_str() {
+    let mut bin: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
             "--split" => split = true,
+            "--bin" => {
+                i += 1;
+                match args.get(i) {
+                    Some(p) => bin = Some(p.clone()),
+                    None => {
+                        eprintln!("error: `--bin` 需要一个 [[bin]] 的名字");
+                        return 2;
+                    }
+                }
+            }
             "--locked" => {
                 eprintln!("error: `run` 不接受 `--locked`；要校验锁文件请用 `lx build --locked`");
                 return 2;
@@ -708,11 +779,20 @@ fn run_cmd(args: &[String]) -> u8 {
                 eprintln!("error: 未知选项 `{other}`");
                 return 2;
             }
-            _ => files.push(a.clone()),
+            _ => files.push(args[i].clone()),
         }
+        i += 1;
     }
     if files.is_empty() {
-        eprintln!("error: `run` 需要一个源文件路径");
+        match pick_entry_bin(bin.as_deref()) {
+            Ok((p, _)) => files.push(p),
+            Err(msg) => {
+                eprintln!("error: {msg}");
+                return 2;
+            }
+        }
+    } else if bin.is_some() {
+        eprintln!("error: `--bin` 只能在不给源文件时用；给了文件就以文件为准");
         return 2;
     }
 

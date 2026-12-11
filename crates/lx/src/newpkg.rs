@@ -82,9 +82,15 @@ pub fn run(args: &[String]) -> u8 {
         return 2;
     }
 
-    let toml = format!(
-        "[package]\nname = \"{pkg}\"\nversion = \"0.1.0\"\n\n[deps]\n# 依赖写在这里：别名 = \"相对路径\"\n# 要求版本时写：别名 = {{ path = \"../其他包\", version = \"^0.1\" }}\n"
-    );
+    let toml = if lib {
+        format!(
+            "[package]\nname = \"{pkg}\"\nversion = \"0.1.0\"\nkind = \"lib\"\n\n[deps]\n# 依赖写在这里：别名 = \"相对路径\"\n# 要求版本时写：别名 = {{ path = \"../其他包\", version = \"^0.1\" }}\n"
+        )
+    } else {
+        format!(
+            "[package]\nname = \"{pkg}\"\nversion = \"0.1.0\"\nkind = \"bin\"\n\n[[bin]]\nname = \"{pkg}\"\npath = \"main.lx\"\n\n[deps]\n# 依赖写在这里：别名 = \"相对路径\"\n# 要求版本时写：别名 = {{ path = \"../其他包\", version = \"^0.1\" }}\n"
+        )
+    };
     let src = if lib {
         format!(
             "// `{pkg}` 的根模块：别的包写 `{pkg}::greet(...)` 时，符号都从这里开始找。\n// 需要子模块就加 `{pkg}/xxx.lx`（模块键 `{pkg}::xxx`），用 `@xxx::…` 引用。\npub fn greet(who: str): str {{\n    \"hello, \" + who\n}}\n"
@@ -111,7 +117,7 @@ pub fn run(args: &[String]) -> u8 {
     if lib {
         println!("下一步：在别的包的 lx.toml 里写 `{pkg} = \"../{dir}\"`，再用 `{pkg}::greet`。");
     } else {
-        println!("下一步：cd {dir} && lx run {file}");
+        println!("下一步：cd {dir} && lx run（lx.toml 里已登记入口 {file}）");
     }
     0
 }
@@ -134,6 +140,9 @@ mod tests {
         let toml = std::fs::read_to_string(format!("{dir}/lx.toml")).unwrap();
         assert!(toml.contains("name = \"hello\""), "{toml}");
         assert!(toml.contains("version = \"0.1.0\""), "{toml}");
+        assert!(toml.contains("kind = \"bin\""), "{toml}");
+        assert!(toml.contains("[[bin]]"), "{toml}");
+        assert!(toml.contains("path = \"main.lx\""), "{toml}");
         let main = std::fs::read_to_string(format!("{dir}/main.lx")).unwrap();
         assert!(main.contains("fn main"), "{main}");
     }
@@ -145,6 +154,8 @@ mod tests {
         assert_eq!(run(&[dir.clone(), "--lib".into()]), 0);
         let toml = std::fs::read_to_string(format!("{dir}/lx.toml")).unwrap();
         assert!(toml.contains("name = \"my_lib\""), "{toml}");
+        assert!(toml.contains("kind = \"lib\""), "{toml}");
+        assert!(!toml.contains("[[bin]]"), "{toml}");
         let lib = std::fs::read_to_string(format!("{dir}/lib.lx")).unwrap();
         assert!(lib.contains("pub fn greet"), "{lib}");
         assert!(!std::path::Path::new(&format!("{dir}/main.lx")).exists());

@@ -39,10 +39,10 @@ cargo run -p lx -- check examples/scalars.lx --dump-ast
 
 ```
 lx check <文件>... [--dump-ast] [--syntax-only]    词法 + 语法 + 语义检查
-lx build <文件.lx> [-o <可执行>] [--emit-c [<输出.c>]] [--locked]
+lx build [<文件.lx>] [-o <可执行>] [--emit-c [<输出.c>]] [--locked] [--bin <名字>]
                                                   前端检查 → C99 → cc 编译 → 可执行
 lx new   <目录> [--lib] [--name <包名>]           生成包骨架（lx.toml + main.lx / lib.lx）
-lx run   <文件>...                                生成 C99 → cc 编译 → 运行 → 清理
+lx run   [<文件>...] [--bin <名字>]               生成 C99 → cc 编译 → 运行 → 清理
 lx fmt   <文件.lx>... [--check] [--stdout]        重排缩进与行内空格，不改变换行结构
 lx test  <文件.lx|目录>... [--filter <子串>] [--list]
                                                   跑标了 `#[test]` 的函数（一测一进程）
@@ -54,6 +54,8 @@ lx lsp                                            语言服务器（stdio），�
 `lx build` 默认把可执行文件放在**源文件同目录、同名**（`examples/hello.lx` → `examples/hello`），`-o` 可改名或换路径；`--emit-c`（或 `--c <路径>`）只生成 C99 源码、不编译，用于看中间产物或自己调 `cc` 参数。
 
 `lx run` 用 `$CC`（缺省 `cc`，macOS 上是 clang）编译到临时目录，跑完删除可执行文件和中间 `.c`。`run` 不接受 `--c`/`-o`，要留产物请用 `build`。
+
+不给文件时 `build`/`run` 按当前目录 `lx.toml` 的 `[[bin]]` 选入口：只有一个直接用，多个要 `--bin <名字>`，产物名用 `[[bin]]` 的 `name`；`[package] kind = "lib" | "bin" | "lib+bin"` 声明包的类型（省略则按文件推断），声明与磁盘不符报 `LX0294`。
 
 产物位置：`build` 的中间 `.c` 也在临时目录，源码树里只有最终可执行文件；`--emit-c` 才会在源码旁留 `.c`。
 
