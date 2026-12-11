@@ -2851,6 +2851,7 @@ typedef struct lx_future {
    取走——挂起态搬移就是重新入队，搬移的是任务指针，状态机值在 GC 堆上
    不动）。waker 即任务句柄指针；实现在任务运行时区。 */
 static void lx_waker_wake(void *w);
+int lx_check_cancelled(void);
 
 /* M7：持久根 API——挂起期间任务体状态机不再被任何线程栈引用，登记进
    全局根表保活（变量定义在 GC 区、mark_all 扫描），恢复完成后移除。 */
@@ -2953,6 +2954,10 @@ struct lx_task_group {
     int pending;            /* 未完成的 spawn 任务数 */
     int refs;               /* 存活引用：块自身 + 未释放的句柄 */
     int cancelled;          /* 组级取消标志（§17.7 沿组边界向下传播） */
+    struct lx_task_handle *kids;   /* 块内未释放的句柄链：组级取消逐个置位并唤醒 */
+    lx_task_group *parent;         /* 外层组：嵌套 task_group 的取消沿链向下传播 */
+    struct lx_task_group *first_child; /* 本组内直接创建的子组（嵌套 task_group） */
+    struct lx_task_group *sibling;     /* 父组 first_child 链上的下一个子组 */
 };
 
 typedef struct lx_task_handle lx_task_handle;
@@ -2972,6 +2977,7 @@ struct lx_task_handle {
     pthread_cond_t cv;
     lx_closure task;        /* 任务闭包；由句柄保持 GC 可达 */
     lx_str panic_msg;
+    struct lx_task_handle *kprev, *knext;   /* 组的 kids 链（纯 C 链表，不进 GC 堆） */
 };
 
 /* check_cancelled() 的 TLS 上下文：任务体内指向当前任务句柄，
@@ -2998,6 +3004,59 @@ static void lx_task_group_free(lx_task_group *g) {
     free(g);
 }
 
+/* §16.6 / §17.7：进入块的 TLS 上下文——块体内 check_cancelled() 读得到本组；
+   嵌套时以本组为父，取消沿 parent 链向下传播（内层组后建也能看到外层取消）。 */
+static void lx_task_group_enter(lx_task_group *g) {
+    g->parent = lx_task_group_cur;
+    if (g->parent) {
+        /* 挂进父组的子组链：组级取消要能一路叫醒孙子任务 */
+        pthread_mutex_lock(&g->parent->mtx);
+        g->sibling = g->parent->first_child;
+        g->parent->first_child = g;
+        pthread_mutex_unlock(&g->parent->mtx);
+    }
+    lx_task_group_cur = g;
+}
+/* 沿 parent 链查取消位：本组 + 所有外层组 */
+static int lx_task_group_chain_cancelled(lx_task_group *g) {
+    while (g) {
+        pthread_mutex_lock(&g->mtx);
+        int c = g->cancelled;
+        pthread_mutex_unlock(&g->mtx);
+        if (c) return 1;
+        g = g->parent;
+    }
+    return 0;
+}
+
+/* §16.6 / §17.7：组级取消。置位后逐个唤醒本组句柄上的子任务——子任务是
+   协作式的，在自己的 .await / check_cancelled() 处看到标志后才收尾。
+   幂等：重复调用只是再置一次位。锁序固定为「组锁 → 句柄锁」；释放路径
+   不会嵌套持有句柄锁再取组锁，因此不会互锁。 */
+void lx_task_group_cancel(lx_task_group *g) {
+    if (!g) return;
+    pthread_mutex_lock(&g->mtx);
+    g->cancelled = 1;
+    /* 先向下传播：子组里的任务与孙子任务同样要醒（只置本组位会让它们
+       睡满自己那段计时器） */
+    for (lx_task_group *c = g->first_child; c; c = c->sibling) lx_task_group_cancel(c);    for (lx_task_handle *h = (lx_task_handle *)g->kids; h; h = (lx_task_handle *)h->knext) {
+        pthread_mutex_lock(&h->mtx);
+        h->cancelled = 1;
+        pthread_mutex_unlock(&h->mtx);
+        lx_waker_wake(h);   /* 挂起的子任务立即重新入队，不必等计时器到点 */
+    }
+    pthread_mutex_unlock(&g->mtx);
+}
+
+void lx_task_group_end(lx_task_group *g);
+
+/* §16.6 块退出语义（`return` / `?` / panic）：先取消其余子任务，再等它们
+   完成清理——清理不可取消（§10.2），所以取消之后照常 drain。 */
+void lx_task_group_abort(lx_task_group *g) {
+    lx_task_group_cancel(g);
+    lx_task_group_end(g);
+}
+
 static lx_task_handle *lx_task_spawn(lx_closure *task, size_t ret_size,
                                      void (*body)(void *, lx_rt_task *),
                                      lx_task_group *g) {
@@ -3014,6 +3073,11 @@ static lx_task_handle *lx_task_spawn(lx_closure *task, size_t ret_size,
         pthread_mutex_lock(&g->mtx);
         g->pending += 1;
         g->refs += 1;
+        /* §16.6：句柄挂进组 kids 链，组级取消据此逐个唤醒子任务 */
+        h->kprev = (lx_task_handle *)0;
+        h->knext = (lx_task_handle *)g->kids;
+        if (g->kids) ((lx_task_handle *)g->kids)->kprev = h;
+        g->kids = (struct lx_task_handle *)h;
         pthread_mutex_unlock(&g->mtx);
     }
     lx_rt_submit_ex(body, h, 1);
@@ -3038,6 +3102,11 @@ static lx_task_handle *lx_task_spawn_blocking(lx_closure *task, size_t ret_size,
         pthread_mutex_lock(&g->mtx);
         g->pending += 1;
         g->refs += 1;
+        /* §16.6：句柄挂进组 kids 链，组级取消据此逐个唤醒子任务 */
+        h->kprev = (lx_task_handle *)0;
+        h->knext = (lx_task_handle *)g->kids;
+        if (g->kids) ((lx_task_handle *)g->kids)->kprev = h;
+        g->kids = (struct lx_task_handle *)h;
         pthread_mutex_unlock(&g->mtx);
     }
     lx_rt_submit_blocking(body, h, 1);
@@ -3304,6 +3373,13 @@ typedef struct lx_sleep_env {
 static int lx_sleep_poll(void *envv, void *ret, void *w) {
     lx_sleep_env *e = (lx_sleep_env *)envv;
     (void)ret;
+    if (e->st != 2 && lx_check_cancelled()) {
+        /* §10.2：取消点在 .await——睡到一半被取消就不必等满时长，也不伪造
+           结果：只把这一次 sleep 提前收尾，任务体自己决定下一步。 */
+        if (e->tok) { lx_timer_cancel(e->tok); e->tok = 0; }
+        e->st = 2;
+        return 0;
+    }
     if (e->st == 0) {
         if (!w) {
             lx_sleep_blocking(e->deadline - lx_now_ms());
@@ -3348,10 +3424,18 @@ void lx_task_group_end(lx_task_group *g) {
     lx_gc_mark_waiter();
     pthread_mutex_lock(&g->mtx);
     while (g->pending > 0) pthread_cond_wait(&g->cv, &g->mtx);
-    g->refs -= 1;
+    /* 从父组子组链上摘下来（本组已 drain，之后不会再需要取消传播） */
+    if (g->parent) {
+        pthread_mutex_lock(&g->parent->mtx);
+        lx_task_group **pp = &g->parent->first_child;
+        while (*pp && *pp != g) pp = &(*pp)->sibling;
+        if (*pp) *pp = g->sibling;
+        pthread_mutex_unlock(&g->parent->mtx);
+    }    g->refs -= 1;
     int dead = (g->refs == 0);
     pthread_mutex_unlock(&g->mtx);
     lx_gc_unmark_waiter();
+    lx_task_group_cur = g->parent;   /* 恢复外层上下文（嵌套块 / 任务体基线） */
     /* refs 归零后不可能再有新 spawn（spawn 只在块词法范围内出现），
        也不会再有 pending（drain 已等完），可以安全释放 */
     if (dead) lx_task_group_free(g);
@@ -3385,6 +3469,11 @@ void lx_task_handle_release(lx_task_handle *h) {
     int dead = 0;
     if (g) {
         pthread_mutex_lock(&g->mtx);
+        /* §16.6：先从组 kids 链里摘下（组释放前句柄必然已归还） */
+        if (h->kprev) h->kprev->knext = h->knext;
+        else if (g->kids == (struct lx_task_handle *)h) g->kids = h->knext;
+        if (h->knext) h->knext->kprev = h->kprev;
+        h->kprev = h->knext = (struct lx_task_handle *)0;
         g->refs -= 1;
         dead = (g->refs == 0 && g->pending == 0);
         pthread_mutex_unlock(&g->mtx);
@@ -3404,8 +3493,12 @@ void lx_task_handle_release(lx_task_handle *h) {
 void lx_task_cancel(lx_task_handle *h) {
     if (!h) return;
     pthread_mutex_lock(&h->mtx);
+    int was = h->cancelled;
     h->cancelled = 1;
     pthread_mutex_unlock(&h->mtx);
+    /* 幂等：已置过位就不再重复唤醒；挂起的任务要立即重新入队，才可能在
+       下一个 .await 处看到标志（否则得等自己的计时器到点） */
+    if (!was) lx_waker_wake(h);
 }
 
 int lx_check_cancelled(void) {
@@ -3415,13 +3508,8 @@ int lx_check_cancelled(void) {
         pthread_mutex_unlock(&lx_task_cur->mtx);
         if (c) return 1;
     }
-    if (lx_task_group_cur) {
-        pthread_mutex_lock(&lx_task_group_cur->mtx);
-        int c = lx_task_group_cur->cancelled;
-        pthread_mutex_unlock(&lx_task_group_cur->mtx);
-        return c;
-    }
-    return 0;
+    /* §17.7：组级取消沿 parent 链向下传播——嵌套组里的子任务也看得到外层组的取消 */
+    return lx_task_group_chain_cancelled(lx_task_group_cur);
 }
 
 "#,
@@ -4146,6 +4234,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let saved_loops = std::mem::take(&mut self.loop_defers);
         let saved_loop_cleanups = std::mem::take(&mut self.loop_cleanups);
         let saved_breaks = std::mem::take(&mut self.break_lvals);
+        let saved_tg = std::mem::take(&mut self.task_groups);
         let saved_captured = std::mem::take(&mut self.captured_now);
         let saved_var_expr = std::mem::take(&mut self.var_expr);
         let saved_var_cell = std::mem::take(&mut self.var_cell);
@@ -4200,6 +4289,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.loop_defers = saved_loops;
         self.loop_cleanups = saved_loop_cleanups;
         self.break_lvals = saved_breaks;
+        self.task_groups = saved_tg;
         self.captured_now = saved_captured;
         self.var_expr = saved_var_expr;
         self.var_cell = saved_var_cell;
@@ -4307,6 +4397,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let saved_loops = std::mem::take(&mut self.loop_defers);
         let saved_loop_cleanups = std::mem::take(&mut self.loop_cleanups);
         let saved_breaks = std::mem::take(&mut self.break_lvals);
+        let saved_tg = std::mem::take(&mut self.task_groups);
         let saved_captured = std::mem::take(&mut self.captured_now);
         let saved_var_expr = std::mem::take(&mut self.var_expr);
         let saved_var_cell = std::mem::take(&mut self.var_cell);
@@ -4379,6 +4470,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.loop_defers = saved_loops;
         self.loop_cleanups = saved_loop_cleanups;
         self.break_lvals = saved_breaks;
+        self.task_groups = saved_tg;
         self.captured_now = saved_captured;
         self.var_expr = saved_var_expr;
         self.var_cell = saved_var_cell;
@@ -4891,6 +4983,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let saved_loops = std::mem::take(&mut self.loop_defers);
         let saved_loop_cleanups = std::mem::take(&mut self.loop_cleanups);
         let saved_breaks = std::mem::take(&mut self.break_lvals);
+        let saved_tg = std::mem::take(&mut self.task_groups);
         let saved_captured = std::mem::take(&mut self.captured_now);
         let saved_var_expr = std::mem::take(&mut self.var_expr);
         let saved_var_cell = std::mem::take(&mut self.var_cell);
@@ -4978,6 +5071,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.loop_defers = saved_loops;
         self.loop_cleanups = saved_loop_cleanups;
         self.break_lvals = saved_breaks;
+        self.task_groups = saved_tg;
         self.captured_now = saved_captured;
         self.var_expr = saved_var_expr;
         self.var_cell = saved_var_cell;
@@ -5133,6 +5227,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let saved_loops = std::mem::take(&mut self.loop_defers);
         let saved_loop_cleanups = std::mem::take(&mut self.loop_cleanups);
         let saved_breaks = std::mem::take(&mut self.break_lvals);
+        let saved_tg = std::mem::take(&mut self.task_groups);
         let saved_captured = std::mem::take(&mut self.captured_now);
         let saved_var_expr = std::mem::take(&mut self.var_expr);
         let saved_var_cell = std::mem::take(&mut self.var_cell);
@@ -5196,6 +5291,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.loop_defers = saved_loops;
         self.loop_cleanups = saved_loop_cleanups;
         self.break_lvals = saved_breaks;
+        self.task_groups = saved_tg;
         self.captured_now = saved_captured;
         self.var_expr = saved_var_expr;
         self.var_cell = saved_var_cell;
@@ -7491,6 +7587,15 @@ static void __N___clear(__N__ *m) {
     }
 
     /// 把一行释放语句包进 `LX_GUARD`；去掉行尾分号再补，避免生成 `;;`
+    /// §16.6 / §17.7：从 `task_group` 块里提前离开（`return` / `?`）时先发组级取消。
+    /// 子任务在下一个 .await / check_cancelled() 处看到标志后收尾，句柄归还
+    ///（drain）才不会被长任务拖住；嵌套组靠 parent 链自然跟上。
+    fn cancel_groups_on_exit(&mut self, out: &mut String) {
+        for gname in self.task_groups.clone() {
+            let _ = writeln!(out, "{}lx_task_group_cancel({gname});", self.indent());
+        }
+    }
+
     fn guard_call(rep: &str, site: u16, line: &str) -> String {
         let l = line.trim();
         let l = l.strip_suffix(';').unwrap_or(l);
@@ -7656,6 +7761,7 @@ static void __N___clear(__N__ *m) {
             let _ = writeln!(out, "{}goto {label};", self.indent());
             return;
         }
+        self.cancel_groups_on_exit(out);
         let has_defers = self
             .defers
             .iter()
@@ -7828,7 +7934,9 @@ static void __N___clear(__N__ *m) {
         }
         self.finish_defer_scope(&mut code);
         self.depth -= 1;
-        if val_ty.is_none() && ret.is_some() {
+        // 块尾有清理（defer / 局部量释放）时，尾表达式的赋值不是语句表达式的最后一句，
+        // 必须再补一次 `var;` 把值交出去（否则整个块降为 void）
+        if ret.is_some() {
             let _ = writeln!(code, "    {};", var);
         }
         code.push_str("})");
@@ -8531,6 +8639,7 @@ static void __N___clear(__N__ *m) {
         let saved_loops = std::mem::take(&mut self.loop_defers);
         let saved_loop_cleanups = std::mem::take(&mut self.loop_cleanups);
         let saved_breaks = std::mem::take(&mut self.break_lvals);
+        let saved_tg = std::mem::take(&mut self.task_groups);
         let saved_captured = std::mem::replace(&mut self.captured_now, captured_closure);
         let saved_var_expr = self.var_expr.clone();
         let saved_var_cell = self.var_cell.clone();
@@ -8598,6 +8707,7 @@ static void __N___clear(__N__ *m) {
         self.loop_defers = saved_loops;
         self.loop_cleanups = saved_loop_cleanups;
         self.break_lvals = saved_breaks;
+        self.task_groups = saved_tg;
         self.captured_now = saved_captured;
         self.var_expr = saved_var_expr;
         self.var_cell = saved_var_cell;
@@ -10784,6 +10894,7 @@ static void __N___clear(__N__ *m) {
                     // `?` 提前返回同样是函数出口，必须先跑已登记的 defer，再按 §4.2
                     // 逆序释放已初始化的局部量（含形参），最后才把 Err 交回去
                     let mut dsp = String::new();
+                    self.cancel_groups_on_exit(&mut dsp);
                     self.append_defers(0, &mut dsp);
                     self.append_cleanups(0, &mut dsp);
                     let dsp = format!("{} LX_RETHROW_IF_PANICKING();", dsp.replace('\n', " "));
@@ -10817,6 +10928,7 @@ static void __N___clear(__N__ *m) {
                         .and_then(|d| d.variants.iter().position(|v| v.name == "Err"))
                         .unwrap_or(1);
                     let mut dsp = String::new();
+                    self.cancel_groups_on_exit(&mut dsp);
                     self.append_defers(0, &mut dsp);
                     self.append_cleanups(0, &mut dsp);
                     let dsp = format!("{} LX_RETHROW_IF_PANICKING();", dsp.replace('\n', " "));
@@ -11298,7 +11410,7 @@ static void __N___clear(__N__ *m) {
                 self.block_id += 1;
                 let site = self.site_label(e.span.start, "", "", "task-group");
                 self.defers.push(vec![DeferItem {
-                    text: format!("lx_task_group_end({gname});"),
+                    text: format!("lx_task_group_abort({gname});"),
                     site,
                 }]);
                 self.task_groups.push(gname.clone());
@@ -11309,24 +11421,41 @@ static void __N___clear(__N__ *m) {
                     .cloned()
                     .or_else(|| self.peek_block_tail(body))
                     .filter(|t| *t != CTy::Unit);
-                let bvar = format!("m_blk{}", self.block_id);
+                // 块值先落到组外层的临时变量：gen_block_value 内部声明的
+                // `m_blk{id}` 活在它自己的语句表达式里，组块外面取不到。
+                let tvar = format!("m_tg{}v", self.block_id);
                 let has_val = want.is_some();
-                let (bx, bt) = self.gen_block_value(body, want, e.span);
+                let (bx, bt) = self.gen_block_value(body, want.clone(), e.span);
                 self.task_groups.pop();
                 let scope = self.defers.pop().unwrap_or_default();
                 let mut code = String::from("__extension__ ({\n");
                 let _ = writeln!(code, "    lx_task_group *{gname} = lx_task_group_new();");
-                let _ = writeln!(code, "    {bx};");
-                // 正常路径：块值取完后 drain。defer 栈已弹回，这里手动发射
-                //（defer 机制只负责 return/break 等提前离开的路径）
-                for d in scope.iter().rev() {
-                    let _ = writeln!(code, "    {}", Self::guard_call("_lx_rep", d.site, &d.text));
+                let _ = writeln!(code, "    lx_task_group_enter({gname});");
+                let vty = bt
+                    .clone()
+                    .or_else(|| want.clone())
+                    .filter(|t| *t != CTy::Unit);
+                match &vty {
+                    Some(t) => {
+                        let _ = writeln!(code, "    {} {tvar} = {bx};", t.c());
+                    }
+                    None => {
+                        let _ = writeln!(code, "    {bx};");
+                    }
                 }
-                if has_val {
-                    let _ = writeln!(code, "    {bvar};");
+                // 正常路径：块值取完后 end（只 drain，不取消）。defer 栈已弹回，
+                // 这里手动发射（defer 机制只负责 return/break/`?` 等提前离开的路径）
+                let _ = scope; // 提前离开路径已由 defer 栈上的 abort 项负责
+                let _ = writeln!(
+                    code,
+                    "    {}",
+                    Self::guard_call("_lx_rep", site, &format!("lx_task_group_end({gname});"))
+                );
+                if has_val && vty.is_some() {
+                    let _ = writeln!(code, "    {tvar};");
                 }
                 code.push_str("})");
-                (code, bt)
+                (code, vty)
             }
             ExprKind::Await { base } => {
                 let (bc, bt) = self.expr(base);
@@ -15859,10 +15988,15 @@ fn main() {
                 && c.contains("lx_task_group_task_done(_h->group);"),
             "spawn 没有接上执行器"
         );
-        // 块退出 drain（结构化并发，§16.6）
+        // §16.6：正常退出取块值后 drain（结构化并发）
         assert!(
             c.contains("lx_task_group_end(_tg"),
             "task_group 块退出没有 drain"
+        );
+        // §17.7：块进入时登记到 TLS 父链，组级取消才能一路向下传
+        assert!(
+            c.contains("lx_task_group_enter(_tg"),
+            "task_group 块没有登记父链"
         );
         // await：memcpy 回传结果值
         assert!(
@@ -15878,9 +16012,11 @@ fn main() {
             "fn f(n: i64): i64 { n }\nfn g(): i64 {\n    task_group {\n        let h = spawn f(1)\n        if n_exists() { return 1 }\n        let v = h.await\n        v\n    }\n}\nfn n_exists(): bool { false }",
         );
         assert!(d.is_empty(), "实际：{d:?}");
+        // §17.7：`return` 提前离开先发组级取消，再走 abort（取消 + drain）——
+        // 否则句柄释放的 drain 会阻塞等长任务跑满，取消形同虚设
         assert!(
-            c.contains("lx_task_group_end(_tg"),
-            "return 路径没有 drain task_group"
+            c.contains("lx_task_group_cancel(_tg") && c.contains("lx_task_group_abort(_tg"),
+            "return 路径没有先取消再 drain task_group"
         );
     }
 
