@@ -14,7 +14,7 @@
 | AST 子表达式 span（`Expr { kind, span }`） | ✅ M3.2 |
 | trait 约束校验（Display/Eq + 泛型 bound） | ✅ M3.3 |
 | 代码生成 `codegen.rs`（AST → C99） | ✅ M3.4：标量、struct、enum + `match`、方法、数组、闭包（含捕获）；M3.5：泛型单态化、trait impl 方法体、`print` 走 Display；M3.6：泛型 struct；M3.7：泛型 enum + `match`；M3.8：泛型方法；M3.9：方法自带泛型 `U` + 块状 `match` 分支；M3.10：`if` 作为值、关联函数 `Type::func`；M3.11：`Vec<T>`（new/push/len/is_empty/clear/下标/for）；M3.12：切片 `&v[lo..hi]` / `&[T]`（范围/下标/len/is_empty/for、push 冲突检查）；M3.13：可变切片 `&mut [T]`（写入/形参/返回、容器写冲突检查）；M3.14：切片方法 `fill`/`swap`、`Vec::pop` + 内建 `Option<T>`；M3.15：`Option` 的 `unwrap_or`/`unwrap_or_else`/`expect`/`is_some`/`is_none` 与 `?` 传播（不做裸 `unwrap`）；M3.16：内建 `Result<T,E>` 代码生成（`Ok`/`Err`、`match`、`Result__T__E`）与 `Result` 的 `?` 提前返回；M3.17：`defer` 代码生成（词法作用域逆序清理，覆盖 return/break/continue/`?`）；M3.18：`Result` 安全方法族 `is_ok`/`is_err`/`unwrap_or`/`unwrap_or_else`/`expect`（不做裸 `unwrap`/`unwrap_err`）；M3.19：`Result` 转换方法 `ok`/`err` -> `Option`；M3.20：`Option::ok_or`/`ok_or_else` -> `Result`；M4.1：闭包捕获变量堆提升（外层与闭包共享状态）；M4.2：`for`/`match` 绑定捕获提升；M4.3：闭包返回闭包的类型推断；M4.4：字符串运行时（`lx_str` 长度/比较/拼接、`str.len()`/`is_empty()`）；M4.5：反引号模板插值、字符串范围切片；M4.6：`d` 模板编译期 dedent、统一 `.len()`；M4.7：`Vec` 急切迭代器组合子（`for_each`/`filter`/`fold`/`any`/`all`，闭包实参在语句表达式内展开一次循环）；M4.8：`Vec` 组合子补齐 `map`（结果元素类型由闭包体反推）/`reduce`/`take`/`skip`/`enumerate`/`zip`；M4.11：切片组合子（`&[T]`/`&mut [T]` 上 `for_each`/`any`/`all`/`fold`/`map`/`filter`/`reduce`/`take`/`skip`/`enumerate`/`zip`/`iter`，与 `Vec` 共用一份展开，结果落回 `Vec`）；M4.12：`Map`/`Set` 的迭代入口（`keys()`/`values()`/`pairs()`/`iter()` 产 `Iter` 句柄，跳过空槽与墓碑）；M4.10：同名重复绑定（遮蔽）与块作用域隔离（异型/同型都换 C 槽位，块结束恢复名字表）；M4.9：惰性迭代器链 `Iter<T>`（`v.iter()` + `map`/`filter`/`take`/`skip`/`enumerate`/`zip` 适配器，`next`/`collect`/`fold`/`count`/`for_each`/`any`/`all` 与 `for x in it` 消费）；C11.1：闭包环境进入 GC（非移动标记-清除 + 显式根区间，作用域式根）；C11.2：字符串/`Vec`/`Map` 数据缓冲进入 GC，标记阶段用对象起点二分索引解析内部指针（切片与 `trim` 视图保活），触发条件为 256KB 堆字节预算；C11.3：触发口径改已提交字节、阈值按 §19.2 比例增长自适应、大对象先抬阈值、分配失败先回收重试一次、`LX_GC_STATS` 诊断 |
-| CLI `main.rs` | ✅ `lx check` / `lx build` / `lx run` / `lx lsp` |
+| CLI `main.rs` | ✅ `lx check` / `lx build` / `lx run` / `lx doc` / `lx lsp` |
 
 测试：`cargo test` 共 250 个（107 代码生成 + 111 语义 + 9 模块解析 + 其余词法/文档/LSP/命令行，含 NLL、字段级部分移动、span 精度、trait 约束、`self` 字段写入、`print`/`println` 只读实参、闭包环境与 `Vec` 组合子展开、`map` 元素类型反推、惰性链的状态与 `next` 展开、迭代器借用冲突、遮蔽重绑定的槽位与块作用域恢复、切片与 Map/Set 迭代的借用冲突、GC 根登记、缓冲托管与启用开关）。
 
@@ -44,6 +44,7 @@ lx build [<文件.lx>] [-o <可执行>] [--emit-c [<输出.c>]] [--locked] [--bi
 lx new   <目录> [--lib] [--name <包名>]           生成包骨架（lx.toml + main.lx / lib.lx）
 lx run   [<文件>...] [--bin <名字>]               生成 C99 → cc 编译 → 运行 → 清理
 lx fmt   <文件.lx>... [--check] [--stdout]        重排缩进与行内空格，不改变换行结构
+lx doc   <文件.lx|目录>... [-o <输出.md>]        从 `///` 注释生成 Markdown 手册（默认 stdout）
 lx test  <文件.lx|目录>... [--filter <子串>] [--list]
                                                   跑标了 `#[test]` 的函数（一测一进程）
 lx lsp                                            语言服务器（stdio），供编辑器接入诊断/悬停/跳转
@@ -52,6 +53,8 @@ lx lsp                                            语言服务器（stdio），�
 `check` 和 `run` 都接受多个文件，`.md` 也行：会把文档里的 lx 围栏块抽出来逐块处理，见下节「文档代码块」。
 
 `lx build` 默认把可执行文件放在**源文件同目录、同名**（`examples/hello.lx` → `examples/hello`），`-o` 可改名或换路径；`--emit-c`（或 `--c <路径>`）只生成 C99 源码、不编译，用于看中间产物或自己调 `cc` 参数。
+
+`lx doc` 把源码里的文档注释整理成 Markdown：`///` 是项说明（紧贴在被说明的 `fn`/`struct`/`enum` 上方，`#[test]` 这类属性行不算断开），`//!` 是文件说明，`//` 普通注释不进手册，空行会断开注释块。签名从 AST 渲染（`pub fn fib(n: i32): i32` 这样的标题），`impl` 里的方法各自成小节。给目录时只看该目录下直接的 `*.lx`（不递归），有 `lx.toml` 就用它的 `[package] name` 当手册标题。语法有错时不产出文档、直接报诊断（退出码 1）。
 
 `lx run` 用 `$CC`（缺省 `cc`，macOS 上是 clang）编译到临时目录，跑完删除可执行文件和中间 `.c`。`run` 不接受 `--c`/`-o`，要留产物请用 `build`。
 
@@ -65,6 +68,9 @@ lx lsp                                            语言服务器（stdio），�
 lx run examples/hello.lx
 # → Hello, Liuxing
 # → 3
+
+lx doc examples/multi_bin          # 目录 → 手册打到标准输出
+lx doc examples/multi_bin -o docs/multi_bin.md   # 写成文件
 
 lx test examples/tests.lx          # 跑 `#[test]` 函数，一测一进程
 lx test examples/ --filter vec     # 目录里名字含 vec 的测试
@@ -343,10 +349,9 @@ env.sh                非交互 shell 的工具链路径
 
 - **模块系统 v2（C13–C16）**：全路径符号键、C 符号 mangle、跨模块同名、`@m::T`/`@m::Color::Red`、`pub` 强制、`use ... as`、`lx.toml [deps]`、多层依赖（传递依赖键带声明者前缀，间接依赖不可直引 `LX0290`、成环 `LX0291`）、模块独立编译单元（`lx build --split`）；依赖可写语义化版本要求（`{ path = "../json", version = "^0.3" }`，不满足 `LX0292`），解析结果落 `lx.lock`，`lx build --locked` 只校验（不一致 `LX0293`）。
 - **模式匹配（C17）**：`|` 分支可带绑定（同名即可共用分支体，守卫按备选各判一次，名字不一致 `LX0251`）；数组 / 切片 / `Vec` 模式里 `..` 可在任意位置（`[.., last]`、`[a, .., z]`），第二个 `..` 报 `LX1010`。
-- **工具链**：`lx new <目录>` 生成可执行包（`lx.toml` + `main.lx`），`--lib` 生成库包（`lib.lx`）；`lx test` 收集 `#[test]` 逐个进程跑。
+- **工具链**：`lx new <目录>` 生成可执行包（`lx.toml` + `main.lx`），`--lib` 生成库包（`lib.lx`）；`lx test` 收集 `#[test]` 逐个进程跑；`lx doc` 把 `///` 注释整理成 Markdown 手册（`lx doc examples` 直接出 780 行）。
 
 ## 下一步
 
 1. C11.6（性能向，可选）：分代假设的测量验证、GC 安全点、移动/压缩；GC 的分配—回收—阈值—上限—阻塞点链路已齐（C11.1–C11.5）。
-2. `lx doc`（从源码文档注释生成手册）还没有；目前文档就是 `docs/*.md`，里面的 `lx` 块由 `lx check --verify-output` 全量执行校验。
-3. 编辑器扩展：Zed/VSCode 的语法高亮与 LSP 随语言特性持续对齐（`lx lsp` 已可用）。
+2. 编辑器扩展：Zed/VSCode 的语法高亮与 LSP 随语言特性持续对齐（`lx lsp` 已可用）。

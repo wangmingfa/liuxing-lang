@@ -7,6 +7,7 @@ mod ast;
 mod codegen;
 mod csplit;
 mod diagnostics;
+mod docgen;
 mod docmd;
 mod fmt;
 mod lexer;
@@ -99,6 +100,10 @@ lx — Liuxing 编译器（流星）
         --check          只检查，不写文件；有差异时退出码为 1
         --stdout         结果写到标准输出，不落盘（只接受单个文件）
         就地格式化（默认）会覆盖源文件；源码有词法错误时跳过该文件并回到退出码 1
+  doc   <文件.lx|目录>... [-o <输出.md>]
+        从 `///` 文档注释生成 Markdown 手册，默认打到标准输出
+        目录只看该目录下直接的 *.lx；有 lx.toml 就用它的包名当标题
+        `//!` 是文件说明，`//` 不进手册，空行会断开注释块
   test  <文件.lx|目录>... [--filter <子串>] [--list]
         运行标了 `#[test]` 的函数；每个测试单独起进程，`assert`/`panic` 失败互不影响
         目录会展开成该目录下的 *.lx（不递归）
@@ -108,8 +113,6 @@ lx — Liuxing 编译器（流星）
   --help, -h      显示本帮助
   --version, -V   显示版本
 
-尚未实现（会以退出码 2 结束）：
-  doc   生成文档
 
 环境变量：
   CC                 指定 C 编译器（默认 cc，macOS 上即 clang）
@@ -158,6 +161,7 @@ fn main() -> ExitCode {
         Some("fmt") => ExitCode::from(fmt_cmd(&args[1..])),
         Some("test") => ExitCode::from(test_cmd(&args[1..])),
         Some("new") => ExitCode::from(newpkg::run(&args[1..])),
+        Some("doc") => ExitCode::from(docgen::run(&args[1..])),
         Some("lsp") => ExitCode::from(lsp::serve()),
         Some(other) => {
             eprintln!("error: 未知命令 `{other}`\n\n{USAGE}");

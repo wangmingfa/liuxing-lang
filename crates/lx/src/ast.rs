@@ -141,6 +141,8 @@ pub struct ImplBlock {
 
 #[derive(Debug, Clone)]
 pub struct ModDecl {
+    /// `mod` 关键字的位置（`lx doc` 用它找上方的 `///`）
+    pub span: Span,
     pub name: String,
     pub items: Option<Vec<Item>>,
 }
@@ -155,6 +157,8 @@ pub struct UseDecl {
 
 #[derive(Debug, Clone)]
 pub struct ConstDecl {
+    /// `const` 关键字的位置（`lx doc` 用）
+    pub span: Span,
     pub is_pub: bool,
     pub name: String,
     pub ty: Type,
@@ -163,6 +167,8 @@ pub struct ConstDecl {
 
 #[derive(Debug, Clone)]
 pub struct GlobalLet {
+    /// `let` 关键字的位置（`lx doc` 用）
+    pub span: Span,
     pub is_pub: bool,
     pub is_mut: bool,
     pub name: String,
@@ -1104,6 +1110,7 @@ pub fn lower_struct_methods(prog: Program) -> Program {
             }
             Item::Mod(m) => {
                 let inner = ModDecl {
+                    span: m.span,
                     name: m.name,
                     items: m.items.map(|items| {
                         lower_struct_methods(Program {
@@ -1156,6 +1163,7 @@ pub fn normalize_lifecycle_methods(prog: Program) -> Program {
                     Item::Impl(b)
                 }
                 Item::Mod(m) => Item::Mod(ModDecl {
+                    span: m.span,
                     name: m.name,
                     items: m.items.map(walk),
                 }),

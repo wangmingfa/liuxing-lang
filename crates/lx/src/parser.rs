@@ -817,6 +817,7 @@ impl Parser<'_, '_> {
     }
 
     fn mod_decl(&mut self) -> PResult<Item> {
+        let start = self.span();
         self.expect(Tok::Mod, "`mod`")?;
         let name = self.ident("模块名")?;
         // `;` 也是分隔符，必须在 separators() 之前判断，否则会被吞掉
@@ -850,7 +851,11 @@ impl Parser<'_, '_> {
             }
             Some(items)
         };
-        Ok(Item::Mod(ModDecl { name, items }))
+        Ok(Item::Mod(ModDecl {
+            span: start.merge(self.prev_span()),
+            name,
+            items,
+        }))
     }
 
     fn use_decl(&mut self) -> PResult<Item> {
@@ -868,6 +873,7 @@ impl Parser<'_, '_> {
     }
 
     fn const_decl(&mut self, is_pub: bool) -> PResult<Item> {
+        let start = self.span();
         self.expect(Tok::Const, "`const`")?;
         let name = self.ident("常量名")?;
         self.expect(Tok::Colon, "`:`")?;
@@ -876,6 +882,7 @@ impl Parser<'_, '_> {
         let value = self.expr()?;
         self.eat(&Tok::Semi);
         Ok(Item::Const(ConstDecl {
+            span: start.merge(self.prev_span()),
             is_pub,
             name,
             ty,
@@ -884,6 +891,7 @@ impl Parser<'_, '_> {
     }
 
     fn global_let(&mut self, is_pub: bool) -> PResult<GlobalLet> {
+        let start = self.span();
         self.expect(Tok::Let, "`let`")?;
         let is_mut = self.eat(&Tok::Mut);
         let name = self.ident("变量名")?;
@@ -896,6 +904,7 @@ impl Parser<'_, '_> {
         let value = self.expr()?;
         self.eat(&Tok::Semi);
         Ok(GlobalLet {
+            span: start.merge(self.prev_span()),
             is_pub,
             is_mut,
             name,

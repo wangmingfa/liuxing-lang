@@ -93,10 +93,12 @@ pub fn run(args: &[String]) -> u8 {
     };
     let src = if lib {
         format!(
-            "// `{pkg}` 的根模块：别的包写 `{pkg}::greet(...)` 时，符号都从这里开始找。\n// 需要子模块就加 `{pkg}/xxx.lx`（模块键 `{pkg}::xxx`），用 `@xxx::…` 引用。\npub fn greet(who: str): str {{\n    \"hello, \" + who\n}}\n"
+            "//! `{pkg}` 的根模块：别的包写 `{pkg}::greet(...)` 时，符号都从这里开始找。\n//!\n//! 需要子模块就加 `{pkg}/xxx.lx`（模块键 `{pkg}::xxx`），用 `@xxx::…` 引用；\n//! `lx doc .` 会把 `///` 注释整理成手册。\n\n/// 打招呼。\npub fn greet(who: str): str {{\n    \"hello, \" + who\n}}\n"
         )
     } else {
-        format!("fn main() {{\n    println(\"hello from {pkg}\")\n}}\n")
+        format!(
+            "//! `{pkg}` 的可执行入口；`lx doc .` 会把这个文件也收进手册。\n\nfn main() {{\n    println(\"hello from {pkg}\")\n}}\n"
+        )
     };
     let (file, src) = if lib {
         ("lib.lx", src)
