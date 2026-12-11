@@ -10117,6 +10117,11 @@ static void __N___clear(__N__ *m) {
                 inclusive,
             } => {
                 let (b, bt) = self.expr(base);
+                // 基址是引用（`&self` 容器接收者里的 `self[..]`、`&v[..]`）时先解一层，
+                // 否则 `Ref(Vec)` / `Ref(Str)` 落不到下面任何一个分支
+                let by_ref = matches!(&bt, Some(CTy::Ref(..)));
+                let b = if by_ref { format!("(*{b})") } else { b };
+                let bt = bt.map(|t| t.deref());
                 if bt == Some(CTy::Str) {
                     let id = self.block_id;
                     self.block_id += 1;
