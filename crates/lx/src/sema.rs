@@ -3528,6 +3528,17 @@ impl Checker {
     }
 
     fn method_call(&mut self, base: &Expr, name: &str, args: &[Expr]) -> Ty {
+        // §3.3：禁止手动析构。编译器在作用域退出时自动释放，手动调 `drop()`
+        // 会让同一个值被释放两次（§8.5 `E0212`）。
+        // `drop` 体内的字段析构由 `walk_drop_block` 单独报，这里跳过避免重复。
+        if name == "drop" && self.in_drop_body == 0 {
+            self.err(
+                "E0212",
+                "不得手动调用 `drop()`（§3.3）：作用域退出时会自动释放，手动调用会重复释放；\
+                 需要提前释放请改用 `close()`"
+                    .to_string(),
+            );
+        }
         // §6.7：`close()`（含 `defer conn.close()`）视为已完成协议级收尾
         let close_slot = if name == "close" {
             self.place_path(base)
@@ -8202,6 +8213,17 @@ fn main() {
              fn main() { let mut p = P { x: 0.0 } p.bump() print(p.x) }",
         );
         assert!(c.is_empty(), "{c:?}");
+    }
+
+    #[test]
+    fn manual_drop_call_reports_e0212() {
+        // §3.3：手动析构会与作用域退出的自动释放撞车
+        let c = codes(
+            "struct R { n: i32 }\n\
+             impl R { fn drop() { println(self.n) } }\n\
+             fn main() { let mut r = R { n: 1 } r.drop() }",
+        );
+        assert_eq!(c, vec!["E0212"], "{c:?}");
     }
 
     #[test]
