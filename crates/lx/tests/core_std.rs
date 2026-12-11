@@ -363,6 +363,22 @@ fn impl_generic_bounds_are_checked() {
     assert!(!out.status.success(), "应当报错；stderr:\n{stderr}");
     assert!(stderr.contains("LX0249"), "期望 LX0249；stderr:\n{stderr}");
 
+    // 反向三：数组/元组落成 C 结构体，`<` 不能放行（Ord 只覆盖标量与 str）
+    let bad3 = dir.join("bad3.lx");
+    std::fs::write(
+        &bad3,
+        "fn main() {\n    let a = [1, 2]\n    let b = [2, 3]\n    println(a < b)\n}\n",
+    )
+    .expect("写 bad3.lx 失败");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("check")
+        .arg(&bad3)
+        .output()
+        .expect("启动 lx 失败");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "应当报错；stderr:\n{stderr}");
+    assert!(stderr.contains("LX0221"), "期望 LX0221；stderr:\n{stderr}");
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 
