@@ -94,9 +94,9 @@ jobs:
         working-directory: extensions/tree-sitter-lx
         run: tree-sitter test
 
-  # 仅报告，不阻断合并。fmt / clippy 存量问题清理完成后再改为门禁。
+  # fmt 已是门禁（存量已按 rustfmt.toml 统一）；clippy 仅报告，存量告警清零后再转门禁。
   quality:
-    name: 代码质量（仅报告）
+    name: 代码质量（fmt 门禁，clippy 仅报告）
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -108,7 +108,6 @@ jobs:
           components: rustfmt, clippy
 
       - name: rustfmt 检查
-        continue-on-error: true
         run: cargo fmt --all --check
 
       - name: clippy 检查
@@ -122,4 +121,4 @@ jobs:
           ./target/debug/lx fmt --check examples/*.lx && echo "示例源码格式规范"
 
       - name: 提示
-        run: echo "::notice::fmt / clippy 当前只报告、不阻断；清理完存量告警后再转为门禁。"
+        run: echo "::notice::rustfmt 已是门禁；clippy 当前只报告、不阻断，清理完存量告警后再转门禁。"
