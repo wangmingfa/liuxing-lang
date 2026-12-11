@@ -1255,27 +1255,30 @@ impl Codegen {
              /* §9.3 站点表项：记录里只存编号，字符串都指向静态存储 */\n\
              /* 第 i 条明细渲染成一行：`<kind> <file>:<line> <type>.<path> code=<c>`。\n\
                 越界返回空串；site 编号越界（表满退化）落到 0 号「未知」条目。 */\n\
-             static lx_str lx_cleanup_detail(const lx_cleanup_report *r, int32_t i) {\n\
-                 if (i < 0 || (uint32_t)i >= (uint32_t)r->len) { return (lx_str){ \"\", INT64_C(0) }; }\n\
-                 const lx_cleanup_rec *rec = &r->slot[i];\n\
+             static int lx_cleanup_fmt_rec(const lx_cleanup_rec *rec, char *buf, int cap) {\n\
                  const lx_site *st = (rec->site < LX_SITE_COUNT) ? &lx_sites[rec->site] : &lx_sites[0];\n\
-                 char buf[256];\n\
                  int n;\n\
                  if (st->ty[0] && st->path[0]) {\n\
-                     n = snprintf(buf, sizeof buf, \"%s %s:%u %s.%s code=%d\",\n\
+                     n = snprintf(buf, (size_t)cap, \"%s %s:%u %s.%s code=%d\",\n\
                                   lx_cleanup_kind_name(rec->kind), st->file, (unsigned)st->line,\n\
                                   st->ty, st->path, (int)rec->code);\n\
                  } else if (st->ty[0]) {\n\
-                     n = snprintf(buf, sizeof buf, \"%s %s:%u %s code=%d\",\n\
+                     n = snprintf(buf, (size_t)cap, \"%s %s:%u %s code=%d\",\n\
                                   lx_cleanup_kind_name(rec->kind), st->file, (unsigned)st->line,\n\
                                   st->ty, (int)rec->code);\n\
                  } else {\n\
-                     n = snprintf(buf, sizeof buf, \"%s %s:%u code=%d\",\n\
+                     n = snprintf(buf, (size_t)cap, \"%s %s:%u code=%d\",\n\
                                   lx_cleanup_kind_name(rec->kind), st->file, (unsigned)st->line,\n\
                                   (int)rec->code);\n\
                  }\n\
                  if (n < 0) { n = 0; }\n\
-                 if (n > (int)sizeof buf - 1) { n = (int)sizeof buf - 1; }\n\
+                 if (n > cap - 1) { n = cap - 1; }\n\
+                 return n;\n\
+             }\n\
+             static lx_str lx_cleanup_detail(const lx_cleanup_report *r, int32_t i) {\n\
+                 if (i < 0 || (uint32_t)i >= (uint32_t)r->len) { return (lx_str){ \"\", INT64_C(0) }; }\n\
+                 char buf[256];\n\
+                 int n = lx_cleanup_fmt_rec(&r->slot[i], buf, (int)sizeof buf);\n\
                  char *p = lx_gc_new((size_t)n + 1);\n\
                  if (!p) { fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }\n\
                  memcpy(p, buf, (size_t)n + 1);\n\
@@ -1288,7 +1291,7 @@ impl Codegen {
              static void lx_cleanup_render(const lx_cleanup_report *r, FILE *f) {\n\
                  for (uint32_t i = 0; i < (uint32_t)r->len; i += 1) {\n\
                      lx_str d = lx_cleanup_detail(r, (int32_t)i);\n\
-                     fprintf(f, \"cleanup: %.*s\\\\n\", (int)d.len, d.data);\n\
+                     fprintf(f, \"cleanup: %.*s\\n\", (int)d.len, d.data);\n\
                  }\n\
                  if (r->overflow > 0) {\n\
                      fprintf(f, \"cleanup: %u more failures (details dropped)\\n\", r->overflow);\n\
@@ -1296,6 +1299,100 @@ impl Codegen {
                  if (r->has_panic) {\n\
                      fprintf(f, \"cleanup: panic: %.*s\\n\", (int)r->panic_msg.len, r->panic_msg.data);\n\
                  }\n\
+             }\n\
+             /* §9.4 spill：调用方在**清理之外**显式开启的堆收集——把当前函数的报告\n\
+                整体并入进程级存储（每份报告各自的明细全保留）并清空源报告。malloc\n\
+                只发生在这条路径上，清理路径本身仍然不分配；分配失败退化为只计数。 */\n\
+             static lx_cleanup_report *lx_spill_reports = NULL;\n\
+             static uint32_t lx_spill_count = 0, lx_spill_cap = 0;\n\
+             static uint32_t lx_spill_overflow = 0;\n\
+             static int32_t lx_cleanup_spill(lx_cleanup_report *r) {\n\
+                 int32_t total = (int32_t)lx_cleanup_total(r);\n\
+                 if (total == 0) { return 0; }\n\
+                 if (lx_spill_count == lx_spill_cap) {\n\
+                     uint32_t nc = lx_spill_cap ? lx_spill_cap * 2 : 8;\n\
+                     lx_cleanup_report *np = (lx_cleanup_report *)malloc((size_t)nc * sizeof(lx_cleanup_report));\n\
+                     if (!np) {\n\
+                         lx_spill_overflow += (uint32_t)total;\n\
+                         r->len = 0; r->overflow = 0; r->has_panic = 0;\n\
+                         return total;\n\
+                     }\n\
+                     if (lx_spill_reports) {\n\
+                         memcpy(np, lx_spill_reports, (size_t)lx_spill_count * sizeof(lx_cleanup_report));\n\
+                         free(lx_spill_reports);\n\
+                     }\n\
+                     lx_spill_reports = np;\n\
+                     lx_spill_cap = nc;\n\
+                 }\n\
+                 lx_cleanup_report *dst = &lx_spill_reports[lx_spill_count];\n\
+                 *dst = *r;\n\
+                 /* Panic 载荷是指针：复制进 malloc 缓冲，避免引用 GC 管理的字符串 */\n\
+                 if (dst->has_panic && dst->panic_msg.len > 0) {\n\
+                     char *p = (char *)malloc((size_t)dst->panic_msg.len + 1);\n\
+                     if (p) {\n\
+                         memcpy(p, dst->panic_msg.data, (size_t)dst->panic_msg.len);\n\
+                         p[dst->panic_msg.len] = 0;\n\
+                         dst->panic_msg.data = p;\n\
+                     } else {\n\
+                         dst->has_panic = 0;\n\
+                         dst->panic_msg = (lx_str){ \"\", INT64_C(0) };\n\
+                     }\n\
+                 }\n\
+                 lx_spill_count += 1;\n\
+                 r->len = 0; r->overflow = 0; r->has_panic = 0;\n\
+                 r->panic_msg = (lx_str){ \"\", INT64_C(0) };\n\
+                 return total;\n\
+             }\n\
+             static uint32_t lx_cleanup_spilled_total(void) {\n\
+                 uint32_t n = lx_spill_overflow;\n\
+                 for (uint32_t j = 0; j < lx_spill_count; j += 1) {\n\
+                     n += lx_cleanup_total(&lx_spill_reports[j]);\n\
+                 }\n\
+                 return n;\n\
+             }\n\
+             static const lx_cleanup_rec *lx_spill_find(int32_t i) {\n\
+                 if (i < 0) { return NULL; }\n\
+                 uint32_t idx = (uint32_t)i;\n\
+                 uint32_t n = 0;\n\
+                 for (uint32_t j = 0; j < lx_spill_count; j += 1) {\n\
+                     const lx_cleanup_report *cur = &lx_spill_reports[j];\n\
+                     if (idx < n + (uint32_t)cur->len) { return &cur->slot[idx - n]; }\n\
+                     n += cur->len;\n\
+                 }\n\
+                 return NULL;\n\
+             }\n\
+             static lx_str lx_cleanup_spilled_detail(int32_t i) {\n\
+                 const lx_cleanup_rec *rec = lx_spill_find(i);\n\
+                 if (!rec) { return (lx_str){ \"\", INT64_C(0) }; }\n\
+                 char buf[256];\n\
+                 int n = lx_cleanup_fmt_rec(rec, buf, (int)sizeof buf);\n\
+                 char *p = lx_gc_new((size_t)n + 1);\n\
+                 if (!p) { fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }\n\
+                 memcpy(p, buf, (size_t)n + 1);\n\
+                 return (lx_str){ p, n };\n\
+             }\n\
+             /* §9.5 进程退出钩子：main 正常返回后把堆收集渲染到 stderr，每份并入的\n\
+                报告各走一遍 lx_cleanup_render。panic 退出（exit 101）不经过这里——\n\
+                panic 消息自身已经打印，且报告还挂在各自函数的栈帧里。 */\n\
+             static void lx_cleanup_exit_hook(void) {\n\
+                 if (lx_spill_count == 0 && lx_spill_overflow == 0) { return; }\n\
+                 for (uint32_t j = 0; j < lx_spill_count; j += 1) {\n\
+                     lx_cleanup_render(&lx_spill_reports[j], stderr);\n\
+                 }\n\
+                 if (lx_spill_overflow > 0) {\n\
+                     fprintf(stderr, \"cleanup: %u more failures (details dropped)\\n\", lx_spill_overflow);\n\
+                 }\n\
+             }\n\
+             static void lx_cleanup_spill_free(void) {\n\
+                 for (uint32_t j = 0; j < lx_spill_count; j += 1) {\n\
+                     if (lx_spill_reports[j].has_panic && lx_spill_reports[j].panic_msg.len > 0) {\n\
+                         free((void *)lx_spill_reports[j].panic_msg.data);\n\
+                     }\n\
+                 }\n\
+                 free(lx_spill_reports);\n\
+                 lx_spill_reports = NULL;\n\
+                 lx_spill_count = 0;\n\
+                 lx_spill_cap = 0;\n\
              }\n\
              /* §5 Panic：清理期的 Panic 被延迟——记录后继续释放，全部处理完再重抛。\n\
                 `lx_panicking` 为真表示已有 Panic 在传播（尚未到顶层），此时再 Panic\n\
@@ -2336,8 +2433,9 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
         if let Some(tests) = self.tests.clone() {
             self.out.push_str(&test_main(&tests));
         } else if self.fns.contains_key("main") {
-            self.out
-                .push_str("int main(void) {\n    lx_main();\n    lx_gc_report();\n    lx_gc_free_all();\n    return 0;\n}\n");
+            self.out.push_str(
+                "int main(void) {\n    lx_main();\n    lx_cleanup_exit_hook();\n    lx_cleanup_spill_free();\n    lx_gc_report();\n    lx_gc_free_all();\n    return 0;\n}\n",
+            );
         } else {
             self.out.push_str("int main(void) { return 0; }\n");
         }
@@ -2537,6 +2635,10 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
         s.push_str(&self.gen_block(&f.body));
         if let Some(scope) = self.cleanups.pop() {
             self.emit_drops_rooted(&[scope.as_slice()], &mut s, "    ");
+        }
+        if cname == "main" {
+            // §9.4/§9.5：main 的报告在全部清理完成后并入堆收集，供进程退出钩子渲染
+            s.push_str("    lx_cleanup_spill(&_lx_rep);\n");
         }
         s.push_str("}\n\n");
         self.env = saved_env;
@@ -6175,8 +6277,12 @@ static void __N___clear(__N__ *m) {
                     }
                     match n.as_str() {
                         "print" | "println" | "assert" | "panic" => Some(CTy::Unit),
-                        "cleanup_total" | "cleanup_failures" | "cleanup_overflow" => Some(CTy::I32),
-                        "cleanup_detail" | "cleanup_panic" => Some(CTy::Str),
+                        "cleanup_total" | "cleanup_failures" | "cleanup_overflow"
+                        | "cleanup_spilled" => Some(CTy::I32),
+                        "cleanup_spill" => Some(CTy::Unit),
+                        "cleanup_detail" | "cleanup_panic" | "cleanup_spilled_detail" => {
+                            Some(CTy::Str)
+                        }
 
                         _ => self.fns.get(n).map(|f| f.ret.clone()),
                     }
@@ -9814,6 +9920,28 @@ static void __N___clear(__N__ *m) {
                 "lx_cleanup_panic_msg(&_lx_rep)".to_string(),
                 Some(CTy::Str),
             ),
+            // §9.4：把当前函数的报告并入进程级堆收集并清空。返回值并入多少失败
+            // 对调用方没意义（用 cleanup_spilled() 读），所以类型是 Unit——避免
+            // 以语句形式调用时产生 unused-value 告警
+            "cleanup_spill" => (
+                "lx_cleanup_spill(&_lx_rep)".to_string(),
+                Some(CTy::Unit),
+            ),
+            "cleanup_spilled" => (
+                "((int32_t)lx_cleanup_spilled_total())".to_string(),
+                Some(CTy::I32),
+            ),
+            "cleanup_spilled_detail" => {
+                let Some(a) = args.first() else {
+                    self.err("LX0251", "`cleanup_spilled_detail` 需要一个下标实参", span);
+                    return ("((lx_str){ \"\", INT64_C(0) })".into(), Some(CTy::Str));
+                };
+                let (x, _) = self.expr(a);
+                (
+                    format!("lx_cleanup_spilled_detail({x})"),
+                    Some(CTy::Str),
+                )
+            }
             "cleanup_detail" => {
                 let Some(a) = args.first() else {
                     self.err("LX0251", "`cleanup_detail` 需要一个下标实参", span);
@@ -13459,6 +13587,38 @@ b"""
         assert!(c.contains("lx_cleanup_overflow(&_lx_rep)"), "{c}");
         assert!(c.contains("lx_cleanup_detail(&_lx_rep, "), "{c}");
         assert!(c.contains("lx_cleanup_panic_msg(&_lx_rep)"), "{c}");
+    }
+
+    #[test]
+    fn cleanup_spill_builtin_is_unit_statement() {
+        // §9.4：spill 是写入侧——并入堆收集并清空当前报告；以语句形式调用
+        // 不能产生 unused-value 告警，所以发射裸调用而不是带转换的表达式
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 cleanup_spill()\n\
+                 println(cleanup_spilled())\n\
+                 println(cleanup_spilled_detail(0))\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("    lx_cleanup_spill(&_lx_rep);\n"), "{c}");
+        assert!(c.contains("lx_cleanup_spilled_total()"), "{c}");
+        assert!(c.contains("lx_cleanup_spilled_detail("), "{c}");
+    }
+
+    #[test]
+    fn cleanup_exit_hook_wired_into_main() {
+        // §9.4/§9.5：main 的报告在全部清理完成后并入堆收集；外层 C main 在
+        // lx_main 返回后挂退出钩子渲染堆收集，再释放收集自身的缓冲
+        let (c, d) = gen_c("fn main() { }");
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("    lx_cleanup_spill(&_lx_rep);\n"), "{c}");
+        assert!(
+            c.contains(
+                "int main(void) {\n    lx_main();\n    lx_cleanup_exit_hook();\n    lx_cleanup_spill_free();\n"
+            ),
+            "{c}"
+        );
     }
 
     #[test]

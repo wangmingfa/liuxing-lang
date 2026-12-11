@@ -3103,15 +3103,23 @@ impl Checker {
                         ret: Box::new(Ty::Unit),
                     };
                 }
-                // §9.3：清理报告的读取接口（读当前函数的报告）
-                "cleanup_total" | "cleanup_failures" | "cleanup_overflow" => {
+                // §9.3：清理报告的读取接口（读当前函数的报告）；
+                // `cleanup_spill` 是写入侧（§9.4 堆收集），并入后无返回值
+                "cleanup_total" | "cleanup_failures" | "cleanup_overflow" | "cleanup_spilled" => {
                     return Ty::Fn {
                         is_mut: false,
                         params: vec![],
                         ret: Box::new(Ty::Int(IntTy::I32)),
                     };
                 }
-                "cleanup_detail" => {
+                "cleanup_spill" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![],
+                        ret: Box::new(Ty::Unit),
+                    };
+                }
+                "cleanup_detail" | "cleanup_spilled_detail" => {
                     return Ty::Fn {
                         is_mut: false,
                         params: vec![Ty::Int(IntTy::I32)],
