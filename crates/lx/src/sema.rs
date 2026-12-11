@@ -561,13 +561,6 @@ impl Checker {
         }
     }
 
-    /// 现有键里是否有末段同名的项（`a::f` 与 `b::f` 算重名）
-    fn same_leaf_taken<'a>(&self, keys: impl Iterator<Item = &'a String>, name: &str) -> bool {
-        let suffix = format!("::{name}");
-        keys.into_iter()
-            .any(|k| k == name || k.ends_with(&suffix))
-    }
-
     /// 把路径段解析成某个具体键（用于限定名调用）
     fn resolve_path(&self, segs: &[String]) -> Option<String> {
         self.path_keys(segs).into_iter().find(|k| {
@@ -589,16 +582,6 @@ impl Checker {
                     let key = self.key_of(&f.name);
                     if self.fns.contains_key(&key) {
                         self.err_at("LX0231", format!("函数 `{}` 重复定义", f.name), f.span);
-                    } else if self.same_leaf_taken(self.fns.keys(), &f.name) {
-                        // C 符号还没 mangle（C13.3），跨模块同名暂时先挡住
-                        self.err_at(
-                            "LX0231",
-                            format!(
-                                "函数 `{}` 在另一个模块已有同名定义；跨模块同名要等符号 mangle（C13.3）",
-                                f.name
-                            ),
-                            f.span,
-                        );
                     }
                     self.fns.insert(key, FnInfo::default());
                 }
@@ -6048,13 +6031,12 @@ mod tests {
     }
 
     #[test]
-    fn same_leaf_name_in_two_modules_is_rejected_for_now() {
-        let d = diags_of("mod a {\n  pub fn f(): i32 { 1 }\n}\nmod b {\n  pub fn f(): i32 { 2 }\n}\nfn main() { println(@a::f()) }");
-        assert!(
-            d.iter().any(|d| d.code == "LX0231" && d.msg.contains("另一个模块")),
-            "{:?}",
-            d.iter().map(|d| (&d.code, &d.msg)).collect::<Vec<_>>()
+    fn same_leaf_name_in_two_modules_is_allowed() {
+        // C13.3 起跨模块同名合法：符号表按全路径分键，C 侧靠 mangle 区分
+        let c = codes(
+            "mod a {\n  pub fn f(): i32 { 1 }\n}\nmod b {\n  pub fn f(): i32 { 2 }\n}\nfn main() { println(@a::f() + @b::f()) }",
         );
+        assert!(c.is_empty(), "{c:?}");
     }
 
     #[test]

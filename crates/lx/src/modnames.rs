@@ -1,0 +1,706 @@
+//! 模块路径 → 唯一名字（C13.3）。
+//!
+//! 语义层已经按 `a::b::f` 建好符号表；代码生成层拿到的还是原始 AST（名字是裸的、
+//! 模块靠摊平），跨模块同名会撞车。这里在进 codegen 之前做一次**名字改写**：
+//!
+//! - 每个项的名字换成它在包内的全路径键，`::` 用 `__` 连接（`a::b::f` → `a__b__f`）；
+//!   包根项的键就是裸名字，因此根模块生成的 C 符号保持 `lx_foo` 不变。
+//! - 所有引用（值路径、类型、结构体字面量、模式）按同一套规则解析后改写成唯一名字，
+//!   摊平成单段（枚举变体保留两段 `枚举名::变体`）。
+//! - `use` 语句在改写后删掉（名字已经解析成绝对名字）。
+//! - 局部变量、泛型参数、内建类型名不动，靠作用域栈判断。
+//!
+//! 源码标识符禁用 `__`（LX0275），所以这套编码不会与用户名字撞。
+
+use std::collections::{HashMap, HashSet};
+
+use crate::ast::*;
+
+/// 全路径键 → 唯一名字
+pub fn mangle(key: &str) -> String {
+    key.replace("::", "__")
+}
+
+/// 唯一名字 → 展示名（`a__b__f` → `a::b::f`）
+pub fn display_name(name: &str) -> String {
+    name.replace("__", "::")
+}
+
+const BUILTINS: &[&str] = &[
+    "Vec", "Map", "Set", "Iter", "Option", "Result", "Range", "str", "bool", "char", "i32", "i64",
+    "usize", "u32", "f32", "f64", "Self",
+];
+
+pub struct Renamer {
+    fns: HashSet<String>,
+    consts: HashSet<String>,
+    globals: HashSet<String>,
+    structs: HashSet<String>,
+    enums: HashSet<String>,
+    /// 模块前缀（"" = 包根）→ use 绑定：名字 → 绝对键
+    uses: HashMap<String, HashMap<String, String>>,
+}
+
+/// 改写整个程序：返回摊平 + 改名后的项列表。
+pub fn rename_program(prog: &Program) -> Program {
+    let mut r = Renamer {
+        fns: HashSet::new(),
+        consts: HashSet::new(),
+        globals: HashSet::new(),
+        structs: HashSet::new(),
+        enums: HashSet::new(),
+        uses: HashMap::new(),
+    };
+    let mut base = Vec::new();
+    r.collect(&prog.items, &mut base);
+    r.collect_uses(&prog.items, &mut base);
+
+    let mut out = Vec::new();
+    let mut base = Vec::new();
+    r.rewrite_items(&prog.items, &mut base, &mut out);
+    Program { items: out }
+}
+
+impl Renamer {
+    // ---- 收集 -----------------------------------------------------------
+
+    fn collect(&mut self, items: &[Item], base: &mut Vec<String>) {
+        for it in items {
+            match it {
+                Item::Fn(f) => {
+                    self.fns.insert(key(base, &f.name));
+                }
+                Item::Struct(s) => {
+                    self.structs.insert(key(base, &s.name));
+                }
+                Item::Enum(e) => {
+                    self.enums.insert(key(base, &e.name));
+                }
+                Item::Const(c) => {
+                    self.consts.insert(key(base, &c.name));
+                }
+                Item::GlobalLet(g) => {
+                    self.globals.insert(key(base, &g.name));
+                }
+                Item::Mod(m) => {
+                    if let Some(inner) = &m.items {
+                        base.push(m.name.clone());
+                        self.collect(inner, base);
+                        base.pop();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn collect_uses(&mut self, items: &[Item], base: &mut Vec<String>) {
+        for it in items {
+            match it {
+                Item::Use(u) => {
+                    let Some(last) = u.path.last().cloned() else {
+                        continue;
+                    };
+                    let name = u.alias.clone().unwrap_or(last);
+                    if let Some(k) = self.resolve(base, &u.path) {
+                        self.uses
+                            .entry(base.join("::"))
+                            .or_default()
+                            .insert(name, k);
+                    }
+                }
+                Item::Mod(m) => {
+                    if let Some(inner) = &m.items {
+                        base.push(m.name.clone());
+                        self.collect_uses(inner, base);
+                        base.pop();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // ---- 解析 -----------------------------------------------------------
+
+    /// 源码路径 → 候选绝对键（与 sema::path_keys 同一套规则）
+    fn candidates(&self, base: &[String], segs: &[String]) -> Vec<String> {
+        let Some(head) = segs.first() else {
+            return Vec::new();
+        };
+        match head.as_str() {
+            "@" => vec![segs[1..].join("::")],
+            "self" => {
+                let mut v = base.to_vec();
+                v.extend_from_slice(&segs[1..]);
+                vec![v.join("::")]
+            }
+            "super" => {
+                let n = segs.iter().take_while(|s| s.as_str() == "super").count();
+                let mut v = base.to_vec();
+                for _ in 0..n {
+                    v.pop();
+                }
+                v.extend_from_slice(&segs[n..]);
+                vec![v.join("::")]
+            }
+            _ => {
+                let mut out = Vec::new();
+                for i in (0..=base.len()).rev() {
+                    let mut v = base[..i].to_vec();
+                    v.extend_from_slice(segs);
+                    out.push(v.join("::"));
+                }
+                out
+            }
+        }
+    }
+
+    fn resolve(&self, base: &[String], segs: &[String]) -> Option<String> {
+        self.candidates(base, segs)
+            .into_iter()
+            .find(|k| self.is_item(k))
+    }
+
+    fn is_item(&self, k: &str) -> bool {
+        self.fns.contains(k)
+            || self.consts.contains(k)
+            || self.globals.contains(k)
+            || self.structs.contains(k)
+            || self.enums.contains(k)
+    }
+
+    /// 裸名字：模块链 → use 绑定
+    fn resolve_bare(&self, base: &[String], name: &str) -> Option<String> {
+        for i in (0..=base.len()).rev() {
+            let mut v = base[..i].to_vec();
+            v.push(name.to_string());
+            let k = v.join("::");
+            if self.is_item(&k) {
+                return Some(k);
+            }
+        }
+        for i in (0..=base.len()).rev() {
+            if let Some(m) = self.uses.get(&base[..i].join("::")) {
+                if let Some(k) = m.get(name) {
+                    return Some(k.clone());
+                }
+            }
+        }
+        None
+    }
+
+    fn enum_of(&self, base: &[String], segs: &[String]) -> Option<String> {
+        self.candidates(base, segs)
+            .into_iter()
+            .find(|k| self.enums.contains(k))
+    }
+
+    fn struct_of(&self, base: &[String], segs: &[String]) -> Option<String> {
+        self.candidates(base, segs)
+            .into_iter()
+            .find(|k| self.structs.contains(k))
+    }
+
+    // ---- 改写 -----------------------------------------------------------
+
+    fn rewrite_items(&mut self, items: &[Item], base: &mut Vec<String>, out: &mut Vec<Item>) {
+        for it in items {
+            match it {
+                Item::Mod(m) => {
+                    if let Some(inner) = &m.items {
+                        base.push(m.name.clone());
+                        self.rewrite_items(inner, base, out);
+                        base.pop();
+                    }
+                }
+                Item::Use(_) => {}
+                Item::Fn(f) => {
+                    let mut f = f.clone();
+                    f.name = unique_name(&key(base, &f.name));
+                    let gs = self.generics_of(&f.generics);
+                    self.rewrite_fn(&mut f, base, &gs);
+                    out.push(Item::Fn(f));
+                }
+                Item::Struct(s) => {
+                    let mut s = s.clone();
+                    s.name = unique_name(&key(base, &s.name));
+                    self.rewrite_struct(&mut s, base);
+                    out.push(Item::Struct(s));
+                }
+                Item::Enum(e) => {
+                    let mut e = e.clone();
+                    let key = key(base, &e.name);
+                    e.name = unique_name(&key);
+                    self.rewrite_enum(&mut e, base);
+                    out.push(Item::Enum(e));
+                }
+                Item::Impl(b) => {
+                    let mut b = b.clone();
+                    let gs = impl_generics(&b.target);
+                    self.rewrite_ty(&mut b.target, base, &gs);
+                    for m in &mut b.methods {
+                        let mgs = self.generics_of(&m.generics);
+                        self.rewrite_fn(m, base, &mgs);
+                    }
+                    out.push(Item::Impl(b));
+                }
+                Item::Const(c) => {
+                    let mut c = c.clone();
+                    c.name = unique_name(&key(base, &c.name));
+                    self.rewrite_ty(&mut c.ty, base, &HashSet::new());
+                    self.rewrite_expr(&mut c.value, base, &mut vec![HashSet::new()]);
+                    out.push(Item::Const(c));
+                }
+                Item::GlobalLet(g) => {
+                    let mut g = g.clone();
+                    g.name = unique_name(&key(base, &g.name));
+                    if let Some(t) = &mut g.ty {
+                        self.rewrite_ty(t, base, &HashSet::new());
+                    }
+                    self.rewrite_expr(&mut g.value, base, &mut vec![HashSet::new()]);
+                    out.push(Item::GlobalLet(g));
+                }
+                Item::Trait(t) => out.push(Item::Trait(t.clone())),
+            }
+        }
+    }
+
+    fn generics_of(&self, gs: &[GenericParam]) -> HashSet<String> {
+        gs.iter().map(|g| g.name.clone()).collect()
+    }
+
+    fn rewrite_struct(&mut self, s: &mut StructDecl, base: &[String]) {
+        let gs = self.generics_of(&s.generics);
+        for f in &mut s.fields {
+            self.rewrite_ty(&mut f.ty, base, &gs);
+        }
+    }
+
+    fn rewrite_enum(&mut self, e: &mut EnumDecl, base: &[String]) {
+        let gs = self.generics_of(&e.generics);
+        for v in &mut e.variants {
+            match &mut v.fields {
+                VariantFields::Unit => {}
+                VariantFields::Tuple(ts) => {
+                    for t in ts {
+                        self.rewrite_ty(t, base, &gs);
+                    }
+                }
+                VariantFields::Struct(fs) => {
+                    for f in fs {
+                        self.rewrite_ty(&mut f.ty, base, &gs);
+                    }
+                }
+            }
+        }
+    }
+
+    fn rewrite_fn(&mut self, f: &mut FnDecl, base: &[String], gs: &HashSet<String>) {
+        for p in &mut f.params {
+            if let Some(t) = &mut p.ty {
+                self.rewrite_ty(t, base, gs);
+            }
+        }
+        if let Some(r) = &mut f.ret {
+            self.rewrite_ty(r, base, gs);
+        }
+        let mut scopes = vec![HashSet::new()];
+        for p in &f.params {
+            if let Some(n) = &p.name {
+                scopes[0].insert(n.clone());
+            }
+        }
+        self.rewrite_block(&mut f.body, base, &mut scopes);
+    }
+
+    fn rewrite_ty(&mut self, t: &mut Type, base: &[String], gs: &HashSet<String>) {
+        match t {
+            Type::Path { path, args } => {
+                for a in args.iter_mut() {
+                    self.rewrite_ty(a, base, gs);
+                }
+                if path.len() == 1 && (gs.contains(&path[0]) || is_builtin(&path[0])) {
+                    return;
+                }
+                if let Some(k) = self.resolve(base, path) {
+                    if self.structs.contains(&k) || self.enums.contains(&k) {
+                        *path = vec![unique_name(&k)];
+                    }
+                }
+            }
+            Type::Ref { inner, .. } | Type::Slice(inner) => self.rewrite_ty(inner, base, gs),
+            Type::Array { elem, len } => {
+                self.rewrite_ty(elem, base, gs);
+                self.rewrite_expr(len, base, &mut vec![HashSet::new()]);
+            }
+            Type::Tuple(ts) => {
+                for x in ts {
+                    self.rewrite_ty(x, base, gs);
+                }
+            }
+            Type::Fn { params, ret, .. } => {
+                for p in params {
+                    self.rewrite_ty(p, base, gs);
+                }
+                if let Some(r) = ret {
+                    self.rewrite_ty(r, base, gs);
+                }
+            }
+            Type::Dyn(_) | Type::Never => {}
+        }
+    }
+
+    fn rewrite_block(&mut self, b: &mut Block, base: &[String], scopes: &mut Vec<HashSet<String>>) {
+        scopes.push(HashSet::new());
+        for s in &mut b.stmts {
+            self.rewrite_stmt(s, base, scopes);
+        }
+        scopes.pop();
+    }
+
+    fn rewrite_stmt(&mut self, s: &mut Stmt, base: &[String], scopes: &mut Vec<HashSet<String>>) {
+        match &mut s.kind {
+            StmtKind::Let { pat, ty, init, .. } => {
+                self.rewrite_expr(init, base, scopes);
+                if let Some(t) = ty {
+                    self.rewrite_ty(t, base, &HashSet::new());
+                }
+                self.rewrite_pat(pat, base, scopes);
+                let mut names = HashSet::new();
+                pat_bindings(pat, &mut names);
+                if let Some(top) = scopes.last_mut() {
+                    top.extend(names);
+                }
+            }
+            StmtKind::Defer(e) | StmtKind::Return(Some(e)) | StmtKind::Break(Some(e)) => {
+                self.rewrite_expr(e, base, scopes)
+            }
+            StmtKind::Return(None) | StmtKind::Break(None) | StmtKind::Continue => {}
+            StmtKind::Assign { place, value, .. } => {
+                self.rewrite_expr(place, base, scopes);
+                self.rewrite_expr(value, base, scopes);
+            }
+            StmtKind::While { cond, body } => {
+                self.rewrite_expr(cond, base, scopes);
+                self.rewrite_block(body, base, scopes);
+            }
+            StmtKind::Loop(body) => self.rewrite_block(body, base, scopes),
+            StmtKind::For { pat, iter, body } => {
+                self.rewrite_expr(iter, base, scopes);
+                self.rewrite_pat(pat, base, scopes);
+                scopes.push(HashSet::new());
+                let mut names = HashSet::new();
+                pat_bindings(pat, &mut names);
+                if let Some(top) = scopes.last_mut() {
+                    top.extend(names);
+                }
+                for st in &mut body.stmts {
+                    self.rewrite_stmt(st, base, scopes);
+                }
+                scopes.pop();
+            }
+            StmtKind::Expr { expr, .. } => self.rewrite_expr(expr, base, scopes),
+        }
+    }
+
+    fn rewrite_pat(&mut self, p: &mut Pat, base: &[String], scopes: &mut Vec<HashSet<String>>) {
+        match p {
+            Pat::Wild | Pat::Binding(_) => {}
+            Pat::Literal(e) => self.rewrite_expr(e, base, scopes),
+            Pat::Tuple(ps) | Pat::Or(ps) => {
+                for x in ps {
+                    self.rewrite_pat(x, base, scopes);
+                }
+            }
+            Pat::Array { items, .. } => {
+                for x in items {
+                    self.rewrite_pat(x, base, scopes);
+                }
+            }
+            Pat::Struct { path, fields, .. } => {
+                if let Some(k) = self.struct_of(base, path) {
+                    *path = vec![unique_name(&k)];
+                }
+                for (_, x) in fields {
+                    self.rewrite_pat(x, base, scopes);
+                }
+            }
+            Pat::Variant { path, fields } => {
+                self.rewrite_variant_path(path, base);
+                if let Some(fs) = fields {
+                    for x in fs {
+                        self.rewrite_pat(x, base, scopes);
+                    }
+                }
+            }
+        }
+    }
+
+    /// 枚举变体路径：`C::Red` / `@m::C::Red` → `枚举唯一名::Red`
+    fn rewrite_variant_path(&mut self, path: &mut Path, base: &[String]) {
+        if path.len() < 2 {
+            return;
+        }
+        let prefix = &path[..path.len() - 1];
+        if let Some(k) = self.enum_of(base, prefix) {
+            let v = path.last().cloned().unwrap_or_default();
+            *path = vec![unique_name(&k), v];
+            return;
+        }
+        // `C::Red` 这种：末段的前缀本身就是包根里的枚举
+        let last_prefix = vec![path[path.len() - 2].clone()];
+        if let Some(k) = self.enum_of(base, &last_prefix) {
+            let v = path.last().cloned().unwrap_or_default();
+            *path = vec![unique_name(&k), v];
+        }
+    }
+
+    fn rewrite_expr(&mut self, e: &mut Expr, base: &[String], scopes: &mut Vec<HashSet<String>>) {
+        match &mut e.kind {
+            ExprKind::Int { .. }
+            | ExprKind::Float(_)
+            | ExprKind::Str(_)
+            | ExprKind::Char(_)
+            | ExprKind::Bool(_)
+            | ExprKind::SelfExpr => {}
+            ExprKind::Path(p) => self.rewrite_value_path(p, base, scopes),
+            ExprKind::Unary { expr, .. } | ExprKind::Try(expr) | ExprKind::Group(expr) => {
+                self.rewrite_expr(expr, base, scopes)
+            }
+            ExprKind::Binary { lhs, rhs, .. } => {
+                self.rewrite_expr(lhs, base, scopes);
+                self.rewrite_expr(rhs, base, scopes);
+            }
+            ExprKind::Call { callee, args } => {
+                self.rewrite_expr(callee, base, scopes);
+                for a in args {
+                    self.rewrite_expr(a, base, scopes);
+                }
+            }
+            ExprKind::Index { base: b, index } => {
+                self.rewrite_expr(b, base, scopes);
+                self.rewrite_expr(index, base, scopes);
+            }
+            ExprKind::Slice { base: b, lo, hi, .. } => {
+                self.rewrite_expr(b, base, scopes);
+                if let Some(x) = lo {
+                    self.rewrite_expr(x, base, scopes);
+                }
+                if let Some(x) = hi {
+                    self.rewrite_expr(x, base, scopes);
+                }
+            }
+            ExprKind::Field { base: b, .. } => self.rewrite_expr(b, base, scopes),
+            ExprKind::Cast { expr, ty } => {
+                self.rewrite_expr(expr, base, scopes);
+                self.rewrite_ty(ty, base, &HashSet::new());
+            }
+            ExprKind::Tuple(xs) | ExprKind::Array(xs) => {
+                for x in xs {
+                    self.rewrite_expr(x, base, scopes);
+                }
+            }
+            ExprKind::ArrayRepeat { elem, count } => {
+                self.rewrite_expr(elem, base, scopes);
+                self.rewrite_expr(count, base, scopes);
+            }
+            ExprKind::Block(b) | ExprKind::Loop(b) => self.rewrite_block(b, base, scopes),
+            ExprKind::If { cond, then_block, else_ } => {
+                self.rewrite_expr(cond, base, scopes);
+                self.rewrite_block(then_block, base, scopes);
+                if let Some(x) = else_ {
+                    self.rewrite_expr(x, base, scopes);
+                }
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                self.rewrite_expr(scrutinee, base, scopes);
+                for arm in arms {
+                    scopes.push(HashSet::new());
+                    self.rewrite_pat(&mut arm.pat, base, scopes);
+                    let mut names = HashSet::new();
+                    pat_bindings(&arm.pat, &mut names);
+                    if let Some(top) = scopes.last_mut() {
+                        top.extend(names);
+                    }
+                    if let Some(g) = &mut arm.guard {
+                        self.rewrite_expr(g, base, scopes);
+                    }
+                    self.rewrite_expr(&mut arm.body, base, scopes);
+                    scopes.pop();
+                }
+            }
+            ExprKind::Closure { params, ret, body } => {
+                for p in params.iter_mut() {
+                    if let Some(t) = &mut p.ty {
+                        self.rewrite_ty(t, base, &HashSet::new());
+                    }
+                }
+                if let Some(r) = ret {
+                    self.rewrite_ty(r, base, &HashSet::new());
+                }
+                scopes.push(HashSet::new());
+                for p in params.iter() {
+                    if let Some(n) = &p.name {
+                        if let Some(top) = scopes.last_mut() {
+                            top.insert(n.clone());
+                        }
+                    }
+                }
+                match body {
+                    ClosureBody::Expr(x) => self.rewrite_expr(x, base, scopes),
+                    ClosureBody::Block(b) => {
+                        for st in &mut b.stmts {
+                            self.rewrite_stmt(st, base, scopes);
+                        }
+                    }
+                }
+                scopes.pop();
+            }
+            ExprKind::StructLit { path, fields } => {
+                // `@m::P { }` 整条是结构体；否则末段当变体
+                if let Some(k) = self.struct_of(base, path) {
+                    *path = vec![unique_name(&k)];
+                } else {
+                    self.rewrite_variant_path(path, base);
+                }
+                for f in fields {
+                    if let Some(v) = &mut f.value {
+                        self.rewrite_expr(v, base, scopes);
+                    }
+                }
+            }
+            ExprKind::Range { lo, hi, .. } => {
+                if let Some(x) = lo {
+                    self.rewrite_expr(x, base, scopes);
+                }
+                if let Some(x) = hi {
+                    self.rewrite_expr(x, base, scopes);
+                }
+            }
+        }
+    }
+
+    fn rewrite_value_path(
+        &mut self,
+        path: &mut Path,
+        base: &[String],
+        scopes: &[HashSet<String>],
+    ) {
+        if path.len() == 1 {
+            let name = path[0].clone();
+            if scopes.iter().any(|s| s.contains(&name)) {
+                return;
+            }
+            if let Some(k) = self.resolve_bare(base, &name) {
+                *path = vec![unique_name(&k)];
+            }
+            return;
+        }
+        // 多段：先按项解析，再按「枚举::变体」解析
+        if let Some(k) = self.resolve(base, path) {
+            *path = vec![unique_name(&k)];
+            return;
+        }
+        self.rewrite_variant_path(path, base);
+    }
+}
+
+fn key(base: &[String], name: &str) -> String {
+    if base.is_empty() {
+        name.to_string()
+    } else {
+        format!("{}::{}", base.join("::"), name)
+    }
+}
+
+fn unique_name(key: &str) -> String {
+    mangle(key)
+}
+
+fn is_builtin(name: &str) -> bool {
+    BUILTINS.contains(&name)
+}
+
+fn impl_generics(t: &Type) -> HashSet<String> {
+    match t {
+        Type::Path { args, .. } => args.iter().flat_map(type_params).collect(),
+        _ => HashSet::new(),
+    }
+}
+
+/// 类型里出现的单段大写字面名（当作 impl 的泛型参数）
+fn type_params(t: &Type) -> Vec<String> {
+    match t {
+        Type::Path { path, .. } if path.len() == 1 => vec![path[0].clone()],
+        _ => Vec::new(),
+    }
+}
+
+fn pat_bindings(p: &Pat, out: &mut HashSet<String>) {
+    match p {
+        Pat::Binding(n) => {
+            out.insert(n.clone());
+        }
+        Pat::Tuple(ps) | Pat::Or(ps) => {
+            for x in ps {
+                pat_bindings(x, out);
+            }
+        }
+        Pat::Array { items, .. } => {
+            for x in items {
+                pat_bindings(x, out);
+            }
+        }
+        Pat::Variant { fields: Some(fs), .. } => {
+            for x in fs {
+                pat_bindings(x, out);
+            }
+        }
+        Pat::Struct { fields, .. } => {
+            for (_, x) in fields {
+                pat_bindings(x, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn renamed(src: &str) -> Program {
+        let mut diags = Vec::new();
+        let toks = crate::lexer::lex(src, &mut diags);
+        let prog = crate::parser::parse_program(&toks, &mut diags);
+        assert!(diags.is_empty(), "{diags:?}");
+        rename_program(&prog)
+    }
+
+    fn fn_names(p: &Program) -> Vec<String> {
+        p.items
+            .iter()
+            .filter_map(|it| match it {
+                Item::Fn(f) => Some(f.name.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn mangle_roundtrip() {
+        assert_eq!(mangle("a::b::f"), "a__b__f");
+        assert_eq!(display_name("a__b__f"), "a::b::f");
+        assert_eq!(mangle("main"), "main");
+    }
+
+    #[test]
+    fn flattens_mods_and_mangles_names() {
+        let p = renamed(
+            "mod a {\n  pub fn f() {}\n}\nmod b {\n  pub fn f() {}\n}\nfn main() {}\n",
+        );
+        assert_eq!(fn_names(&p), vec!["a__f", "b__f", "main"]);
+        assert!(p.items.iter().all(|it| !matches!(it, Item::Mod(_))));
+    }
+}

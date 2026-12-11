@@ -1,0 +1,36 @@
+// C13.3：跨模块可以重名（符号按全路径 mangle），枚举变体也能带模块前缀
+
+mod a {
+    pub fn f(): i32 { 1 }
+    pub enum Signal { Red, Blue }
+    pub struct Point { x: i32 }
+}
+
+mod b {
+    pub fn f(): i32 { 2 }
+    pub struct Point { y: i32 }
+}
+
+// 第三个模块里也叫 Point / f，互不干扰
+mod c {
+    pub fn f(): i32 { 3 }
+    pub struct Point { z: i32 }
+}
+
+fn main() {
+    // 同名函数按模块区分
+    println(@a::f() + @b::f() + @c::f()) // 6
+
+    // 同名结构体按模块区分
+    let pa: @a::Point = @a::Point { x: 7 }
+    let pb: @b::Point = @b::Point { y: 9 }
+    let pc: @c::Point = @c::Point { z: 11 }
+    println(pa.x + pb.y + pc.z) // 27
+
+    // 限定枚举变体：构造 + match 模式
+    let s: @a::Signal = @a::Signal::Blue
+    match s {
+        @a::Signal::Red => println("red"),
+        @a::Signal::Blue => println("blue"), // blue
+    }
+}
