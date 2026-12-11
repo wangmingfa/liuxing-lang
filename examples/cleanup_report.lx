@@ -11,8 +11,11 @@
 //   cleanup_overflow()   槽位用尽后只计数的失败条数
 //   cleanup_panic()      首个清理期 Panic 的载荷（无则空串）
 //
-// 报告按函数各有一份；同一函数内的块作用域共享它，所以块退出后的 defer
-// 失败在外层可读。跨函数归并要等 §10 的 Task 边界。
+// §9.4：要把失败保留到函数之外，由调用方在**清理之外**显式调用
+// cleanup_spill()——把当前报告并入进程级堆收集并清空；之后用
+// cleanup_spilled() / cleanup_spilled_detail(i) 读收集结果。main 的报告
+// 在返回时自动并入；进程退出钩子（§9.5）把堆收集里未读走的失败渲染到
+// stderr，每条一行 `cleanup: ...`——所以运行本示例会看到 stderr 回显。
 
 struct FlushError {
     code: i32,
@@ -43,7 +46,7 @@ impl Conn {
 
 // fd = 7 那个连接 close 失败，错误经 defer 写进当前函数的清理报告
 // （§9.2 `CloseFailed`）。块作用域与函数共享同一份报告，所以块退出后
-// 外层可以直接读；跨函数归并要等 §10 的 Task 边界。
+// 外层可以直接读。
 fn main() {
     for fd in 5..8 {
         {
@@ -63,4 +66,10 @@ fn main() {
     // 清理期没有 Panic：载荷是空串
     println("panic:")
     println(cleanup_panic())
+    // §9.4：并入堆收集并清空当前报告
+    cleanup_spill()
+    println("spilled:")
+    println(cleanup_spilled())
+    println(cleanup_spilled_detail(0))
+    println(cleanup_spilled_detail(1))
 }

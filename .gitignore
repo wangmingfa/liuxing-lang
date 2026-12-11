@@ -1,19 +1,10 @@
+.DS_Store
 /target
-# lx build 默认把 C 写在源文件同目录
-/examples/*.c
+
+# lx build/run 默认把 C 与可执行文件写在源文件同目录
 /*.c
-# lx build 默认把可执行文件放在示例目录
-/examples/hello
-/examples/scalars
-/examples/records
-/examples/enums
-/examples/shape
-/examples/borrows
-/examples/closure
-/examples/closures
-/examples/traits
-/examples/generics
-/examples/generic_structs
+/examples/*
+!/examples/*.lx
 
 # Zed 扩展开发：本地 grammar 镜像与构建产物
 /extensions/.grammar-repo
