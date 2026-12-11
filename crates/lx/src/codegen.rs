@@ -1816,6 +1816,12 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
             .into_iter()
             .filter(|t| self.glue_needed(t))
             .collect();
+        let enum_glue_types: Vec<String> = self
+            .enum_order
+            .clone()
+            .into_iter()
+            .filter(|t| self.enum_glue_needed(t))
+            .collect();
         let vec_drops: Vec<CTy> = self
             .vec_order
             .clone()
@@ -1829,6 +1835,12 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
             .filter(|(k, v)| self.needs_release(k) || self.needs_release(v))
             .collect();
         for t in &glue_types {
+            let _ = writeln!(
+                self.out,
+                "static void lx_drop_{t}({t} *p, lx_cleanup_report *r);"
+            );
+        }
+        for t in &enum_glue_types {
             let _ = writeln!(
                 self.out,
                 "static void lx_drop_{t}({t} *p, lx_cleanup_report *r);"
@@ -1858,6 +1870,10 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
         }
         for t in &glue_types {
             let g = self.emit_drop_glue(t);
+            self.out.push_str(&g);
+        }
+        for t in &enum_glue_types {
+            let g = self.emit_enum_drop_glue(t);
             self.out.push_str(&g);
         }
         self.out.push('\n');
@@ -3530,12 +3546,20 @@ static void __N___clear(__N__ *m) {
                 if seen.iter().any(|n| n == name) {
                     return false;
                 }
-                let Some(fields) = self.structs.get(name) else {
-                    return false;
-                };
-                let fields = fields.clone();
                 seen.push(name.clone());
-                let r = fields.iter().any(|(_, f)| self.cty_needs_release(f, seen));
+                let r = if let Some(fields) = self.structs.get(name) {
+                    let fields = fields.clone();
+                    fields.iter().any(|(_, f)| self.cty_needs_release(f, seen))
+                } else if let Some(def) = self.enums.get(name) {
+                    // §3.5：只有当前活跃变体的载荷需要释放，但保守地看任一载荷
+                    let def = def.clone();
+                    def.variants.iter().any(|v| {
+                        v.tuple.iter().any(|t| self.cty_needs_release(t, seen))
+                            || v.named.iter().any(|(_, t)| self.cty_needs_release(t, seen))
+                    })
+                } else {
+                    false
+                };
                 seen.pop();
                 r
             }
@@ -3583,6 +3607,14 @@ static void __N___clear(__N__ *m) {
             CTy::Named(name) => {
                 if self.has_user_drop(name) {
                     let _ = writeln!(out, "lx_drop_{name}(&{base}, {rep});");
+                    return;
+                }
+                // §3.5 / §4.5：枚举只有当前活跃变体的载荷存在，释放动作必须按 tag
+                // 分派，因此统一走 glue，而不是在这里逐字段展开
+                if self.enums.contains_key(name) {
+                    if self.needs_release(ty) {
+                        let _ = writeln!(out, "lx_drop_{name}(&{base}, {rep});");
+                    }
                     return;
                 }
                 let Some(fields) = self.structs.get(name) else {
@@ -3675,6 +3707,81 @@ static void __N___clear(__N__ *m) {
         self.structs[ty]
             .iter()
             .any(|(_, f)| self.needs_release(f))
+    }
+
+    /// 枚举是否需要 glue：有用户 drop，或任一变体带需要释放的载荷
+    fn enum_glue_needed(&self, ty: &str) -> bool {
+        if self.has_user_drop(ty) {
+            return true;
+        }
+        let Some(def) = self.enums.get(ty) else {
+            return false;
+        };
+        def.variants.iter().any(|v| {
+            v.tuple.iter().any(|t| self.needs_release(t))
+                || v.named.iter().any(|(_, t)| self.needs_release(t))
+        })
+    }
+
+    /// 枚举的 drop_in_place glue（§3.5）：用户析构 → 按 `tag` 只释放活跃变体的载荷，
+    /// 载荷内部仍按逆声明顺序递归（与 struct 一致）。
+    fn emit_enum_drop_glue(&self, ty: &str) -> String {
+        let Some(def) = self.enums.get(ty).cloned() else {
+            return String::new();
+        };
+        let mut cases = String::new();
+        let mut any = false;
+        for (i, v) in def.variants.iter().enumerate() {
+            let fields: Vec<(String, CTy)> = if !v.named.is_empty() {
+                v.named.clone()
+            } else {
+                v.tuple
+                    .iter()
+                    .enumerate()
+                    .map(|(k, t)| (format!("f{k}"), t.clone()))
+                    .collect()
+            };
+            let mut one = String::new();
+            for (fname, fty) in fields.iter().rev() {
+                if !self.needs_release(fty) {
+                    continue;
+                }
+                self.emit_drop_of(
+                    &mut one,
+                    &format!("p->u.{}.{fname}", v.name),
+                    fty,
+                    &[],
+                    "r",
+                );
+            }
+            if one.is_empty() {
+                continue;
+            }
+            any = true;
+            let _ = writeln!(cases, "    case {i}:");
+            for line in one.lines() {
+                let _ = writeln!(cases, "        {}", line.trim_start());
+            }
+            let _ = writeln!(cases, "        break;");
+        }
+        let mut s = format!("static void lx_drop_{ty}({ty} *p, lx_cleanup_report *r) {{\n");
+        if self.has_user_drop(ty) {
+            let _ = writeln!(s, "    {ty}_drop(p);   /* §3.2 阶段 1：用户析构 */");
+        }
+        if !any {
+            if !self.has_user_drop(ty) {
+                s.push_str("    (void)p; (void)r;\n");
+            }
+            s.push_str("}\n");
+            return s;
+        }
+        // 无载荷变体落到 default，直接跳过
+        s.push_str("    switch (p->tag) {\n");
+        s.push_str(&cases);
+        s.push_str("    default: break;\n    }\n");
+        let _ = writeln!(s, "    (void)r;");
+        s.push_str("}\n");
+        s
     }
 
     /// §4.5：Vec 元素按逆插入序（push 追加到尾部）释放
@@ -4711,6 +4818,10 @@ static void __N___clear(__N__ *m) {
             }
         }
         let ann_ret = ret.as_ref().and_then(|t| self.cty_of(t));
+        // 闭包体同样是一个函数出口：`?` 需要闭包自身的返回类型（§4.2）
+        if let Some(t) = &ann_ret {
+            self.fn_ret = t.clone();
+        }
         let (body_src, bt) = match body {
             ClosureBody::Expr(e) => {
                 let (x, t) = self.expr(e);
@@ -6586,7 +6697,9 @@ static void __N___clear(__N__ *m) {
                 };
                 let base = self.inst_base.get(&oname).cloned().unwrap_or_default();
                 let elem = args.first().cloned().unwrap_or(CTy::I32);
-                let CTy::Named(rname) = self.ret.clone() else {
+                // 用 `fn_ret` 而不是 `ret`：循环体/块生成时 `ret` 会被临时置成
+                // Unit（表示块不产出值），但 `?` 提前返回的出口始终是所在函数（§4.2）
+                let CTy::Named(rname) = self.fn_ret.clone() else {
                     self.err("LX0250", "`?` 只能用于返回 Option 或 Result 的函数", e.span);
                     return ("0".into(), Some(elem));
                 };
@@ -11300,5 +11413,37 @@ b"""
         assert!(c.contains("lx_drop_L(&p->item, r);"), "{c}");
         // 局部量按字段内联释放（无用户 drop 的类型不必多绕一层 glue）
         assert!(c.contains("lx_drop_L(&v_h.item, &_lx_rep);"), "{c}");
+    }
+
+    #[test]
+    fn try_inside_loop_uses_function_return_type() {
+        // 循环体的 `ret` 会被置成 Unit（块不产出值），但 `?` 的出口是所在函数，
+        // 必须按 `fn_ret` 判断能否用 `?`（§4.2）
+        let (c, d) = gen_c(&format!(
+            "{DROP_SRC}fn g(): Result<i32, str> {{ Result::Err(\"x\") }}\n\
+             fn f(): Result<i32, str> {{\n\
+                 let a = L {{ n: 1 }}\n\
+                 let mut i = 0\n\
+                 while i < 1 {{\n\
+                     let b = L {{ n: 2 }}\n\
+                     let v = g()?\n\
+                     i += 1\n\
+                 }}\n\
+                 Result::Ok(0)\n\
+             }}\n\
+             fn main() {{ println(1) }}"
+        ));
+        assert!(
+            !d.iter().any(|x| x.code == "LX0250"),
+            "循环内的 `?` 不应报错：{d:?}"
+        );
+        // 循环体内 `?` 的提前返回要释放到函数级局部量 a，而循环体局部量 b 随后仍
+        // 由正常出口释放
+        let line = c
+            .lines()
+            .find(|l| l.contains("_try") && l.contains("return"))
+            .expect("应生成 `?` 的提前返回分支");
+        assert!(line.contains("lx_drop_L(&v_b"), "`?` 分支应释放 b：{line}");
+        assert!(line.contains("lx_drop_L(&v_a"), "`?` 分支应释放 a：{line}");
     }
 }
