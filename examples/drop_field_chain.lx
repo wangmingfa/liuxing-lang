@@ -1,0 +1,35 @@
+// §8 编译器分析与代码生成（§8.3 glue、§8.5 E0301）
+//
+// 8.1 P5 的 moved-out 集合必须参与 P3 的 glue 合成：glue 依赖它跳过已移动字段。
+// 8.2 moved-out 是**路径集合**，不是字段名集合。
+// 8.3 glue = 用户析构 → 逆序字段释放，每一步各包一层 guard。
+//
+// 本例的重点是字段链：`self.cfg.backend` 只让位 `backend`，
+// 同级的 `cfg.cache` 仍然要被释放（按首段整块跳过会漏掉它）。
+//
+// 预期输出：body / backend / server closing / backend released / cache released
+
+struct Backend { name: str }
+impl Backend { fn drop() { println("  backend released") } }
+
+struct Cache { name: str }
+impl Cache { fn drop() { println("  cache released") } }
+
+struct Cfg { backend: Backend, cache: Cache }
+struct Server { cfg: Cfg }
+
+impl Server {
+    fn drop() {
+        // §7.1：字段链是静态路径，允许 move
+        let b = self.cfg.backend
+        println(b.name)
+        println("  server closing")
+        // b 在 drop 体退出时释放（§7.3）；
+        // 随后 glue 只释放 cfg.cache —— cfg.backend 已在 moved-out 集合里
+    }
+}
+
+fn main() {
+    let s = Server { cfg: Cfg { backend: Backend { name: "backend" }, cache: Cache { name: "cache" } } }
+    println("body")
+}

@@ -3931,8 +3931,11 @@ static void __N___clear(__N__ *m) {
                     }
                     return;
                 }
-                // 有用户析构：字段释放写在 glue 里，已移出的字段同样用掩码让位
-                if self.has_user_drop(name) {
+                // 有用户析构：字段释放写在 glue 里，已移出的字段用掩码让位（§7.2）。
+                // 掩码只能表达「整个字段让位」，遇到字段链（`self.cfg.backend`）必须
+                // 就地展开：否则会把同级的兄弟字段一起跳过，造成泄漏。
+                let nested = moved.iter().any(|p| p.len() > 1);
+                if self.has_user_drop(name) && !nested {
                     let mask = self.struct_skip_mask(name, moved);
                     if mask == 0 {
                         let _ = writeln!(out, "lx_drop_{name}(&{base}, {rep});");
@@ -3945,18 +3948,20 @@ static void __N___clear(__N__ *m) {
                     return;
                 };
                 let fields = fields.clone();
+                if self.has_user_drop(name) {
+                    // §3.2 阶段 1：用户析构先跑，随后逐字段递归（子路径继续下传）
+                    let _ = writeln!(out, "{name}_drop(&{base});");
+                }
+                // `[]` 表示整体移出，全部字段让位
+                let whole_moved = moved.iter().any(|p| p.is_empty());
                 for (fname, fty) in fields.iter().rev() {
-                    if moved
-                        .iter()
-                        .any(|p| p.is_empty() || p.first().is_some_and(|x| x == fname))
-                    {
+                    if whole_moved || moved.iter().any(|p| p.len() == 1 && p[0] == *fname) {
                         continue;
                     }
                     let sub: Vec<Vec<String>> = moved
                         .iter()
-                        .filter(|p| p.first().is_some_and(|x| x == fname))
+                        .filter(|p| p.len() > 1 && p[0] == *fname)
                         .map(|p| p[1..].to_vec())
-                        .filter(|p| !p.is_empty())
                         .collect();
                     self.emit_drop_of(out, &format!("{base}.{fname}"), fty, &sub, rep);
                 }
@@ -3967,17 +3972,16 @@ static void __N___clear(__N__ *m) {
                 }
             }
             CTy::Tuple(items) => {
+                let whole_moved = moved.iter().any(|p| p.is_empty());
                 for (i, item) in items.iter().enumerate().rev() {
                     let fname = format!("f{i}");
-                    if moved.iter().any(|p| p.is_empty() || p.first().is_some_and(|x| x == &fname))
-                    {
+                    if whole_moved || moved.iter().any(|p| p.len() == 1 && p[0] == fname) {
                         continue;
                     }
                     let sub: Vec<Vec<String>> = moved
                         .iter()
-                        .filter(|p| p.first().is_some_and(|x| x == &fname))
+                        .filter(|p| p.len() > 1 && p[0] == fname)
                         .map(|p| p[1..].to_vec())
-                        .filter(|p| !p.is_empty())
                         .collect();
                     self.emit_drop_of(out, &format!("{base}.{fname}"), item, &sub, rep);
                 }
@@ -4016,15 +4020,23 @@ static void __N___clear(__N__ *m) {
         let fields = self.structs.get(ty).cloned().unwrap_or_default();
         let mut any = false;
         let mut body = String::new();
+        // §7.2：moved-out 集合是**路径**，不是字段名。字段链（`self.cfg.backend`）
+        // 只让位 `backend`，同级字段照常释放——直接按首段跳过会连 `cache` 一起漏掉。
+        let whole_moved = moved.iter().any(|p| p.is_empty());
         for (k, (fname, fty)) in fields.iter().enumerate().rev() {
-            if moved.iter().any(|p| p.first().is_some_and(|x| x == fname)) {
+            if whole_moved || moved.iter().any(|p| p.len() == 1 && p[0] == *fname) {
                 continue;
             }
             if !self.needs_release(fty) {
                 continue;
             }
+            let sub: Vec<Vec<String>> = moved
+                .iter()
+                .filter(|p| p.len() > 1 && p[0] == *fname)
+                .map(|p| p[1..].to_vec())
+                .collect();
             let mut one = String::new();
-            self.emit_drop_of(&mut one, &format!("p->{fname}"), fty, &[], "r");
+            self.emit_drop_of(&mut one, &format!("p->{fname}"), fty, &sub, "r");
             if !one.is_empty() {
                 any = true;
                 let _ = writeln!(body, "    if (!(_skip & (1ull << {k}))) {{");
@@ -9242,6 +9254,11 @@ static void __N___clear(__N__ *m) {
                 };
                 if let Some(sig) = self.methods.get(&(prefix.clone(), name.clone())).cloned() {
                     let recv = if matches!(sig.self_kind, SelfKind::Value) {
+                        // §7.2：按值接收者把整个值搬进方法，释放责任随之转移；
+                        // 调用点必须把它记为已移出，否则方法出口与这里各释放一次
+                        if let Some((root, path)) = place_root(base) {
+                            self.mark_field_moved(&root, path);
+                        }
                         b.clone()
                     } else if is_place_expr(base) {
                         format!("&{b}")
@@ -12758,6 +12775,43 @@ b"""
         assert!(c.contains("LX_GUARD((*r), 0, L_drop(p););"), "{c}");
         assert!(c.contains("LX_GUARD((*r), 0, lx_drop_L(&p->a, r););"), "{c}");
         assert!(c.contains("static void lx_drop_P_skip"), "{c}");
+    }
+
+    #[test]
+    fn by_value_receiver_moves_the_value_out() {
+        // §7.2：`o.into_inner()` 把 `o` 整体搬进方法，调用点不能再释放它，
+        // 否则方法出口与调用点各释放一次
+        let (c, d) = gen_c(
+            "struct Inner { v: i32 }\n\
+             impl Inner { fn drop() { println(self.v) } }\n\
+             struct Outer { inner: Inner, id: i32 }\n\
+             impl Outer { fn into_inner(self): Inner { self.inner } }\n\
+             fn main() { let o = Outer { inner: Inner { v: 1 }, id: 2 } let i = o.into_inner() println(i.v) }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("Outer_into_inner(v_o)"), "{c}");
+        assert!(!c.contains("lx_drop_Outer(&v_o"), "{c}");
+    }
+
+    #[test]
+    fn drop_glue_skips_only_moved_field_of_chain() {
+        // §7.2：moved-out 集合是路径。`self.cfg.backend` 只让位 backend，
+        // 同级的 cache 必须照常释放——按首段跳过会把 cache 一起漏掉。
+        let (c, d) = gen_c(
+            "struct B { n: i32 }\n\
+             impl B { fn drop() { println(1) } }\n\
+             struct C { n: i32 }\n\
+             impl C { fn drop() { println(2) } }\n\
+             struct Cfg { backend: B, cache: C }\n\
+             struct S { cfg: Cfg }\n\
+             impl S { fn drop() { let b = self.cfg.backend println(b.n) } }\n\
+             fn main() { let s = S { cfg: Cfg { backend: B { n: 1 }, cache: C { n: 2 } } } }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        // 用户析构照跑，随后逐字段展开：cache 保留，backend 让位
+        assert!(c.contains("S_drop(p);"), "{c}");
+        assert!(c.contains("lx_drop_C(&p->cfg.cache, r);"), "{c}");
+        assert!(!c.contains("lx_drop_B(&p->cfg.backend, r);"), "{c}");
     }
 
     #[test]

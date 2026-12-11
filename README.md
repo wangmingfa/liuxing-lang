@@ -233,6 +233,7 @@ examples/
   drop_gc.lx          析构期间的 GC 根：析构体内分配触发回收，被析构对象自己的缓冲仍存活（可 `lx run`）
   drop_partial_move.lx 部分移动：`drop` 内 move 出字段、glue 跳过该字段、局部量先释放（§7.1-7.4）（可 `lx run`）
   drop_move_panic.lx  move 出的局部量在 `drop` 体 Panic 时仍释放（§7.3）（退出码 101）
+  drop_field_chain.lx 字段链部分移动：`self.cfg.backend` 只让位自己，同级字段照常释放（§8.3）（可 `lx run`）
   tests.lx            `#[test]` 测试函数：assert 通过/失败、Vec 与字符串断言（`lx test` 运行）
   gc_closures.lx        GC：闭包环境/捕获单元的分配与回收压力（可 `lx run`）
   slices.lx           切片：`&a[1..4]` / `&a[..]` / `&a[..=2]` / `&v[1..]`、`&[T]` 与 `&mut [T]` 形参、`s[i]` 读写、`len`/`is_empty`、`fill`/`swap`（可 `lx run`）
