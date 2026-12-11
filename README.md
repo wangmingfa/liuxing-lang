@@ -202,6 +202,7 @@ examples/
   drop_exits.lx       出口释放：`?` 提前返回释放已初始化局部量、语句级临时值在语句末释放（§4.2、§4.3）（可 `lx run`）
   enum_drop.lx        枚举载荷析构：按 tag 分派活跃变体、载荷逆声明序递归（§3.5）（可 `lx run`）
   match_move.lx       `match` 的 move 追踪：分支绑定接管载荷、被匹配值按掩码让位（§7.2）（可 `lx run`）
+  close_contract.lx   `close()` 契约：幂等收尾、defer 注册、未关闭告警 W0101（§6）（可 `lx run`）
   gc_closures.lx        GC：闭包环境/捕获单元的分配与回收压力（可 `lx run`）
   slices.lx           切片：`&a[1..4]` / `&a[..]` / `&a[..=2]` / `&v[1..]`、`&[T]` 与 `&mut [T]` 形参、`s[i]` 读写、`len`/`is_empty`、`fill`/`swap`（可 `lx run`）
   print_lines.lx      `print` 不换行 / `println` 末尾换行 / 无参 `println()`（可 `lx run`）
