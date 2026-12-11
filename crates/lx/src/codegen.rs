@@ -1201,7 +1201,9 @@ impl Codegen {
              #include <stdio.h>\n\
              #include <stdlib.h>\n\
              #include <string.h>\n\
-             #include <setjmp.h>\n\n\
+             #include <setjmp.h>\n\
+             #include <pthread.h>\n\
+             #include <unistd.h>\n\n\
              typedef struct lx_closure { void *fn; void *env; } lx_closure;\n\
              typedef struct lx_str { const char *data; int64_t len; } lx_str;\n\
              /* §9 清理报告：定长、不分配、槽位满后只计数 */\n\
@@ -1301,15 +1303,19 @@ impl Codegen {
              static lx_cleanup_report *lx_spill_reports = NULL;\n\
              static uint32_t lx_spill_count = 0, lx_spill_cap = 0;\n\
              static uint32_t lx_spill_overflow = 0;\n\
+             /* 多线程（§17.1）：工作线程的函数收尾都可能 spill，表与计数加锁 */\n\
+             static pthread_mutex_t lx_spill_mtx = PTHREAD_MUTEX_INITIALIZER;\n\
              static int32_t lx_cleanup_spill(lx_cleanup_report *r) {\n\
                  int32_t total = (int32_t)lx_cleanup_total(r);\n\
                  if (total == 0) { return 0; }\n\
+                 pthread_mutex_lock(&lx_spill_mtx);\n\
                  if (lx_spill_count == lx_spill_cap) {\n\
                      uint32_t nc = lx_spill_cap ? lx_spill_cap * 2 : 8;\n\
                      lx_cleanup_report *np = (lx_cleanup_report *)malloc((size_t)nc * sizeof(lx_cleanup_report));\n\
                      if (!np) {\n\
                          lx_spill_overflow += (uint32_t)total;\n\
                          r->len = 0; r->overflow = 0; r->has_panic = 0;\n\
+                         pthread_mutex_unlock(&lx_spill_mtx);\n\
                          return total;\n\
                      }\n\
                      if (lx_spill_reports) {\n\
@@ -1336,6 +1342,7 @@ impl Codegen {
                  lx_spill_count += 1;\n\
                  r->len = 0; r->overflow = 0; r->has_panic = 0;\n\
                  r->panic_msg = (lx_str){ \"\", INT64_C(0) };\n\
+                 pthread_mutex_unlock(&lx_spill_mtx);\n\
                  return total;\n\
              }\n\
              static uint32_t lx_cleanup_spilled_total(void) {\n\
@@ -1580,8 +1587,8 @@ static size_t lx_gc_threshold = LX_GC_THRESHOLD;
 static size_t lx_gc_max_heap;
 /* §24.8 阻塞点：包住外部 I/O、FFI、锁等待。进入后不再触发回收，退出时补一次。
    单线程非移动 GC 没有"等待该线程"的问题，这里的语义就是"这段时间别回收"：
-   阻塞期间新分配的块只进了 keepbuf，回收会把它们连同调用方未登记的指针一起扫掉。 */
-static int lx_gc_blocking;
+   阻塞期间新分配的块只进了 keepbuf，回收会把它们连同调用方未登记的指针一起扫掉。
+   多线程后 blocking 计数搬到 TLS（lx_gc_t.blocking），只约束本线程的分配。 */
 static size_t lx_gc_blocked;
 static size_t lx_gc_runs;
 static size_t lx_gc_freed;
@@ -1589,82 +1596,208 @@ static size_t lx_gc_peak;
 static lx_gc_hdr **lx_gc_wl;
 static size_t lx_gc_wl_n;
 static size_t lx_gc_wl_cap;
-static void **lx_gc_rb;
-static size_t *lx_gc_rw;
-static size_t lx_gc_top;
-static size_t lx_gc_rcap;
-static void **lx_gc_keepbuf;
-static size_t lx_gc_keep_n;
-static size_t lx_gc_keep_cap;
-static int lx_gc_boot;
-
-/* 一个作用域一个标记：进出时成对使用，退出路径靠它 retiring 根 */
+/* —— 多线程改造（§17.1 的运行时前提）——
+   原实现假设整个进程只有一个线程：根栈、keepbuf、影子标记栈全是全局变量，
+   回收在任意分配点同步发生。多线程后这套同步回收不再成立，v0 采用真正的
+   停世握手（TSAN 手跑验证过两级教训）：
+   1. 只给分配加锁不够——回收要扫描各线程 keepbuf/根栈 *内容*，mutator
+      同时在改对象载荷就是数据竞争（保守扫描读到半截指针还可能漏标）；
+   2. "alloc 之后、keep 之前"的空窗里新对象还没进任何根集合，另一线程
+      此时启动回收会把它当垃圾收掉（UAF）。
+   所以回收必须等**所有**注册线程在安全点停稳（park），期间谁都不许动堆：
+   - 共享堆状态（对象表/哈希索引/空闲链/计数器）由 lx_gc_alloc_mtx 保护；
+   - 停世协议（want_stop/parked/注册表）由 lx_gc_park_mtx 保护，安全点
+     = 每次 GC 操作的出口：mutator 写完缓冲再停车，回收者看到全员停稳
+     才开始扫——park 之前的一切写入经 park_mtx 的释放/获取建立
+     happens-before，缓冲写本身不需要锁；
+   - 执行器的阻塞等待（lx_rt_wait / worker 空闲）记入 safe_blocked：
+     等待方不持有任何 GC 状态，等待期间回收可以直接扫它，算"已停稳"。
+   lx_gc_mt 在第二个线程注册后置位；单线程程序（今天的全部程序）走
+   原来的无锁快路径，行为与开销都不变。 */
 typedef struct lx_gc_mark {
     size_t keep;
     size_t top;
 } lx_gc_mark;
 
-static void lx_gc_boot_once(void) {
-    if (lx_gc_boot) return;
-    lx_gc_boot = 1;
+typedef struct lx_gc_tls {
+    void **rb;               /* 根栈：登记成根的栈槽区间 */
+    size_t *rw;
+    size_t top;
+    size_t rcap;
+    void **keepbuf;          /* 按值保留缓冲 */
+    size_t keep_n;
+    size_t keep_cap;
+    lx_gc_mark *mstack;      /* 影子标记栈：进入作用域 push、离开 pop */
+    size_t msp;
+    size_t mcap;
+    int blocking;            /* §24.8 阻塞点嵌套计数 */
+    struct lx_gc_tls *next;  /* 线程注册表链 */
+} lx_gc_tls;
+
+static __thread lx_gc_tls lx_gc_t;
+static __thread int lx_gc_tls_ready;
+static pthread_mutex_t lx_gc_alloc_mtx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t lx_gc_park_mtx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t lx_gc_park_cv = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t lx_gc_resume_cv = PTHREAD_COND_INITIALIZER;
+static int lx_gc_want_stop;                  /* 回收者请求：全员到安全点停车 */
+static int lx_gc_parked;                     /* 已停车线程数 */
+static int lx_gc_safe_blocked;               /* 阻塞在执行器等待点：等价已停稳 */
+static int lx_gc_collect_busy;               /* 回收互斥：同一时刻只一个回收者 */
+static lx_gc_tls *lx_gc_threads;             /* 注册表：回收时扫每个线程的根 */
+static int lx_gc_nthreads;
+static pthread_once_t lx_gc_once = PTHREAD_ONCE_INIT;
+/* 多线程开关：第二个线程注册后置位（写入发生在该注册持有的锁内）。此后所有
+   读它的线程都经 pthread_create / 锁操作与这次写建立了 happens-before；
+   单线程程序永远读到 0，走无锁快路径。 */
+static volatile int lx_gc_mt;
+
+static void lx_gc_lock(void) { if (lx_gc_mt) pthread_mutex_lock(&lx_gc_alloc_mtx); }
+static void lx_gc_unlock(void) { if (lx_gc_mt) pthread_mutex_unlock(&lx_gc_alloc_mtx); }
+
+/* 安全点：mutator 在这里响应停世请求。请求在就停车，等回收者放行。
+   调用约定：安全点必须放在"该操作全部写入完成之后"——停车即承诺
+   之前的写对回收者可见（HB 经 park_mtx）。 */
+static void lx_gc_safepoint(void) {
+    if (!lx_gc_mt || !lx_gc_tls_ready) return;
+    pthread_mutex_lock(&lx_gc_park_mtx);
+    if (lx_gc_want_stop) {
+        lx_gc_parked += 1;
+        pthread_cond_broadcast(&lx_gc_park_cv);
+        while (lx_gc_want_stop)
+            pthread_cond_wait(&lx_gc_resume_cv, &lx_gc_park_mtx);
+        lx_gc_parked -= 1;
+        pthread_cond_broadcast(&lx_gc_park_cv);
+    }
+    pthread_mutex_unlock(&lx_gc_park_mtx);
+}
+
+/* 执行器的阻塞等待点（lx_rt_wait / worker 空闲）：等待期间不碰任何 GC
+   状态，回收者可以直扫本线程，记入 safe_blocked 等价"已停稳"。
+   纪律：标记窗口内不得出现任何 GC 操作——两个窗口之间（醒来 → 撤销
+   标记）若停世请求在途，先补停车再继续，杜绝"已停稳"与"正在动堆"
+   双重计数。 */
+static void lx_gc_mark_waiter(void) {
+    pthread_mutex_lock(&lx_gc_park_mtx);
+    lx_gc_safe_blocked += 1;
+    pthread_cond_broadcast(&lx_gc_park_cv);
+    pthread_mutex_unlock(&lx_gc_park_mtx);
+}
+
+static void lx_gc_unmark_waiter(void) {
+    pthread_mutex_lock(&lx_gc_park_mtx);
+    lx_gc_safe_blocked -= 1;
+    if (lx_gc_want_stop) {
+        lx_gc_parked += 1;
+        pthread_cond_broadcast(&lx_gc_park_cv);
+        while (lx_gc_want_stop)
+            pthread_cond_wait(&lx_gc_resume_cv, &lx_gc_park_mtx);
+        lx_gc_parked -= 1;
+    }
+    pthread_cond_broadcast(&lx_gc_park_cv);
+    pthread_mutex_unlock(&lx_gc_park_mtx);
+}
+
+/* 共享结构只初始化一次；每线程缓冲在首次触碰 GC 的线程上各自分配 */
+static void lx_gc_boot_shared(void) {
     lx_gc_tab_cap = 1024;
     lx_gc_tab = (lx_gc_hdr **)calloc(lx_gc_tab_cap, sizeof(lx_gc_hdr *));
-    lx_gc_rcap = 128;
-    lx_gc_rb = (void **)malloc(lx_gc_rcap * sizeof(void *));
-    lx_gc_rw = (size_t *)malloc(lx_gc_rcap * sizeof(size_t));
     lx_gc_wl_cap = 128;
     lx_gc_wl = (lx_gc_hdr **)malloc(lx_gc_wl_cap * sizeof(lx_gc_hdr *));
-    lx_gc_keep_cap = 64;
-    lx_gc_keepbuf = (void **)malloc(lx_gc_keep_cap * sizeof(void *));
     {
         const char *cap = getenv("LX_GC_MAX_HEAP");
         if (cap) { long v = atol(cap); if (v > 0) lx_gc_max_heap = (size_t)v; }
     }
 }
 
+static void lx_gc_tls_init(void) {
+    if (lx_gc_tls_ready) return;
+    lx_gc_tls_ready = 1;
+    pthread_once(&lx_gc_once, lx_gc_boot_shared);
+    lx_gc_t.rcap = 128;
+    lx_gc_t.rb = (void **)malloc(lx_gc_t.rcap * sizeof(void *));
+    lx_gc_t.rw = (size_t *)malloc(lx_gc_t.rcap * sizeof(size_t));
+    lx_gc_t.keep_cap = 64;
+    lx_gc_t.keepbuf = (void **)malloc(lx_gc_t.keep_cap * sizeof(void *));
+    /* 注册进线程表：回收要扫每个线程的根栈与 keepbuf。注册一律持真锁、
+       与 mt 开关无关——两个线程同时首次触碰 GC 时，注册表不能写歪。 */
+    pthread_mutex_lock(&lx_gc_park_mtx);
+    lx_gc_t.next = lx_gc_threads;
+    lx_gc_threads = &lx_gc_t;
+    lx_gc_nthreads += 1;
+    if (lx_gc_nthreads > 1) lx_gc_mt = 1;
+    pthread_mutex_unlock(&lx_gc_park_mtx);
+}
+
+/* 工作线程退出前调用：先响应可能在途的停世请求（否则回收者会等一个
+   永远不会停车的线程），再从注册表摘链、释放私有缓冲。
+   之后本线程不得再碰 GC。 */
+static void lx_gc_thread_exit(void) {
+    if (!lx_gc_tls_ready) return;
+    pthread_mutex_lock(&lx_gc_park_mtx);
+    while (lx_gc_want_stop) {
+        lx_gc_parked += 1;
+        pthread_cond_broadcast(&lx_gc_park_cv);
+        while (lx_gc_want_stop)
+            pthread_cond_wait(&lx_gc_resume_cv, &lx_gc_park_mtx);
+        lx_gc_parked -= 1;
+        pthread_cond_broadcast(&lx_gc_park_cv);
+    }
+    lx_gc_tls **pp = &lx_gc_threads;
+    while (*pp && *pp != &lx_gc_t) pp = &(*pp)->next;
+    if (*pp) *pp = lx_gc_t.next;
+    lx_gc_nthreads -= 1;
+    pthread_mutex_unlock(&lx_gc_park_mtx);
+    lx_gc_tls_ready = 0;
+    free(lx_gc_t.rb);
+    free(lx_gc_t.rw);
+    free(lx_gc_t.keepbuf);
+    free(lx_gc_t.mstack);
+}
+
 static lx_gc_mark lx_gc_enter(void) {
     lx_gc_mark m;
-    m.keep = lx_gc_keep_n;
-    m.top = lx_gc_top;
+    m.keep = lx_gc_t.keep_n;
+    m.top = lx_gc_t.top;
     return m;
 }
 
 static void lx_gc_leave(lx_gc_mark m) {
-    if (m.keep < lx_gc_keep_n) lx_gc_keep_n = m.keep;
-    if (m.top < lx_gc_top) lx_gc_top = m.top;
+    if (m.keep < lx_gc_t.keep_n) lx_gc_t.keep_n = m.keep;
+    if (m.top < lx_gc_t.top) lx_gc_t.top = m.top;
 }
-
-/* 影子标记栈：进入作用域 push、离开 pop，不需要具名局部变量 */
-static lx_gc_mark *lx_gc_mstack;
-static size_t lx_gc_msp;
-static size_t lx_gc_mcap;
 
 static void lx_gc_scope_push(void) {
     if (!LX_GC_ON) return;
-    lx_gc_boot_once();
-    if (lx_gc_msp == lx_gc_mcap) {
-        lx_gc_mcap = lx_gc_mcap * 2 + 16;
-        lx_gc_mstack = (lx_gc_mark *)realloc(lx_gc_mstack, lx_gc_mcap * sizeof(lx_gc_mark));
+    lx_gc_tls_init();
+    if (lx_gc_t.msp == lx_gc_t.mcap) {
+        lx_gc_t.mcap = lx_gc_t.mcap * 2 + 16;
+        lx_gc_t.mstack = (lx_gc_mark *)realloc(lx_gc_t.mstack, lx_gc_t.mcap * sizeof(lx_gc_mark));
     }
-    lx_gc_mstack[lx_gc_msp++] = lx_gc_enter();
+    lx_gc_t.mstack[lx_gc_t.msp++] = lx_gc_enter();
+    lx_gc_safepoint();
 }
 
 static void lx_gc_scope_pop(void) {
-    if (!LX_GC_ON || lx_gc_msp == 0) return;
-    lx_gc_msp -= 1;
-    lx_gc_leave(lx_gc_mstack[lx_gc_msp]);
+    if (!LX_GC_ON || lx_gc_t.msp == 0) return;
+    lx_gc_t.msp -= 1;
+    lx_gc_leave(lx_gc_t.mstack[lx_gc_t.msp]);
+    lx_gc_safepoint();
 }
 
 /* 按值保留：对象刚分配出来、还没落进任何已登记的栈槽时用它兜住。
    缓冲本身在堆上，所以条目永不悬垂，最多是超额存活。 */
 static void lx_gc_keep(void *payload) {
     if (!LX_GC_ON || !payload) return;
-    lx_gc_boot_once();
-    if (lx_gc_keep_n == lx_gc_keep_cap) {
-        lx_gc_keep_cap *= 2;
-        lx_gc_keepbuf = (void **)realloc(lx_gc_keepbuf, lx_gc_keep_cap * sizeof(void *));
+    lx_gc_tls_init();
+    if (lx_gc_t.keep_n == lx_gc_t.keep_cap) {
+        lx_gc_t.keep_cap *= 2;
+        lx_gc_t.keepbuf = (void **)realloc(lx_gc_t.keepbuf, lx_gc_t.keep_cap * sizeof(void *));
     }
-    lx_gc_keepbuf[lx_gc_keep_n++] = payload;
+    lx_gc_t.keepbuf[lx_gc_t.keep_n++] = payload;
+    /* 出口安全点：写完再停车。alloc→keep 之间没有安全点，本函数若在
+       写入前停车，回收者会把刚分配、还没进任何根集合的对象收掉。 */
+    lx_gc_safepoint();
 }
 
 static size_t lx_gc_hash(const void *payload) {
@@ -1765,18 +1898,24 @@ static void lx_gc_scan(const void *base, size_t words) {
 }
 
 static void lx_gc_mark_all(void) {
-    lx_gc_scan(lx_gc_keepbuf, lx_gc_keep_n);
-    for (size_t i = 0; i < lx_gc_top; i += 1)
-        lx_gc_scan(lx_gc_rb[i], lx_gc_rw[i]);
+    /* 回收在 lx_gc_alloc_mtx 内进行：注册表此刻不会增删，各线程缓冲静止。
+       每个线程各自的 keepbuf 与根栈都要扫——对象由哪个线程分配、根登记在
+       哪个线程，与"它现在被谁引用"无关。 */
+    for (lx_gc_tls *t = lx_gc_threads; t; t = t->next) {
+        lx_gc_scan(t->keepbuf, t->keep_n);
+        for (size_t i = 0; i < t->top; i += 1)
+            lx_gc_scan(t->rb[i], t->rw[i]);
+    }
     while (lx_gc_wl_n) {
         lx_gc_hdr *h = lx_gc_wl[--lx_gc_wl_n];
         lx_gc_scan(LX_GC_PAYLOAD(h), LX_GC_BYTES(h) / sizeof(void *));
     }
 }
 
-void lx_gc_collect(void) {
-    if (!LX_GC_ON || lx_gc_live == 0) return;
-    lx_gc_boot_once();
+/* 回收本体：必须在 lx_gc_alloc_mtx 内调用（多线程时）。mutator 路径
+   （lx_gc_alloc）已持锁，直接走这里；外部触发（blocking_exit、exit 钩子）
+   走下面带锁的 lx_gc_collect。 */
+static void lx_gc_collect_locked(void) {
     lx_gc_runs += 1;
     for (size_t i = 0; i < lx_gc_objs_n; i += 1) LX_GC_CLR_MARKED(lx_gc_objs[i]);
     lx_gc_wl_n = 0;
@@ -1818,6 +1957,58 @@ void lx_gc_collect(void) {
     lx_gc_rebuild();
 }
 
+/* 停世请求查询：必须经 park 锁读（写方在 park 锁内改 want_stop，
+   用分配锁去读它 TSAN 会报竞争——两把锁之间没有 happens-before） */
+static int lx_gc_stop_requested(void) {
+    pthread_mutex_lock(&lx_gc_park_mtx);
+    int w = lx_gc_want_stop;
+    pthread_mutex_unlock(&lx_gc_park_mtx);
+    return w;
+}
+
+/* 停世回收：请求全员停车 → 等计数到齐（parked + 安全阻塞的执行器等待者）
+   → 扫描回收 → 放行。同一时刻只允许一个回收者；后来者直接返回，触发方
+   （alloc 的重评估循环）下一轮再看情况。 */
+static void lx_gc_collect_stw(void) {
+    lx_gc_lock();
+    int empty = !LX_GC_ON || lx_gc_live == 0;
+    lx_gc_unlock();
+    if (empty) return;
+    pthread_mutex_lock(&lx_gc_park_mtx);
+    if (lx_gc_collect_busy) {
+        pthread_mutex_unlock(&lx_gc_park_mtx);
+        return;
+    }
+    lx_gc_collect_busy = 1;
+    lx_gc_want_stop = 1;
+    pthread_mutex_unlock(&lx_gc_park_mtx);
+
+    pthread_mutex_lock(&lx_gc_park_mtx);
+    /* 回收者自己也可能是注册线程：它不停车，从等式里扣掉 */
+    int others = lx_gc_nthreads - (lx_gc_tls_ready ? 1 : 0);
+    while (lx_gc_parked + lx_gc_safe_blocked < others)
+        pthread_cond_wait(&lx_gc_park_cv, &lx_gc_park_mtx);
+    pthread_mutex_unlock(&lx_gc_park_mtx);
+
+    /* 全员停稳后无人争用分配锁，但回收本体对共享状态的写入仍要持锁：
+       之后其它线程在 alloc_mtx 下读这些计数（触发判断、空表快查）时，
+       HB 必须经这把锁建立（TSAN 抓过裸写 live 与后续读的竞争）。 */
+    lx_gc_lock();
+    lx_gc_collect_locked();
+    lx_gc_unlock();
+
+    pthread_mutex_lock(&lx_gc_park_mtx);
+    lx_gc_want_stop = 0;
+    lx_gc_collect_busy = 0;
+    pthread_cond_broadcast(&lx_gc_resume_cv);
+    pthread_mutex_unlock(&lx_gc_park_mtx);
+}
+
+void lx_gc_collect(void) {
+    lx_gc_tls_init();
+    lx_gc_collect_stw();
+}
+
 /* 内存统计只走 stderr、只在 LX_GC_STATS 非空时输出：DESIGN §19.3 的决议是
    "只提供自动 GC"，不向语言层开放手动回收接口，但允许诊断工具。 */
 static void lx_gc_report(void) {
@@ -1828,6 +2019,7 @@ static void lx_gc_report(void) {
 
 /* 程序结束统一释放托管对象，让 ASan/valgrind 的输出只剩真正的越界与悬垂。 */
 static void lx_gc_free_all(void) {
+    lx_gc_lock();
     for (size_t i = 0; i < lx_gc_objs_n; i += 1) free(lx_gc_objs[i]);
     /* 空闲链上的块也要还回去，否则 ASan 只看到一堆假泄漏 */
     for (int c = 0; c < LX_GC_NCLASSES; c += 1) {
@@ -1843,39 +2035,48 @@ static void lx_gc_free_all(void) {
     lx_gc_live = 0;
     lx_gc_committed = 0;
     lx_gc_objs_n = 0;
+    lx_gc_unlock();
 }
 
 static size_t lx_gc_live_count(void) { return lx_gc_live; }
 
 static size_t lx_gc_push(void *base, size_t words) {
-    size_t top = lx_gc_top;
+    size_t top = lx_gc_t.top;
     if (!LX_GC_ON || words == 0) return top;
-    lx_gc_boot_once();
-    if (lx_gc_top == lx_gc_rcap) {
-        lx_gc_rcap *= 2;
-        lx_gc_rb = (void **)realloc(lx_gc_rb, lx_gc_rcap * sizeof(void *));
-        lx_gc_rw = (size_t *)realloc(lx_gc_rw, lx_gc_rcap * sizeof(size_t));
+    lx_gc_tls_init();
+    if (lx_gc_t.top == lx_gc_t.rcap) {
+        lx_gc_t.rcap *= 2;
+        lx_gc_t.rb = (void **)realloc(lx_gc_t.rb, lx_gc_t.rcap * sizeof(void *));
+        lx_gc_t.rw = (size_t *)realloc(lx_gc_t.rw, lx_gc_t.rcap * sizeof(size_t));
     }
-    lx_gc_rb[lx_gc_top] = base;
-    lx_gc_rw[lx_gc_top] = words;
-    lx_gc_top += 1;
-    return lx_gc_top;
+    lx_gc_t.rb[lx_gc_t.top] = base;
+    lx_gc_t.rw[lx_gc_t.top] = words;
+    lx_gc_t.top += 1;
+    /* 同 keep：根区间登记完成之后才允许停车 */
+    lx_gc_safepoint();
+    return lx_gc_t.top;
 }
 
 static void lx_gc_pop_to(size_t top) {
-    if (top < lx_gc_top) lx_gc_top = top;
+    if (top < lx_gc_t.top) lx_gc_t.top = top;
+    lx_gc_safepoint();
 }
 
 /* §24.8 阻塞点：外部 I/O、FFI、锁等待期间不触发回收。允许嵌套，退到最外层时
    补一次——阻塞期间攒下的垃圾在这里一次性收掉。单线程非移动 GC 不需要"等这个
    线程停下来"，所以语义收敛成"这段时间别收"：阻塞期间分配的块只进了 keepbuf，
    而调用方手里的外部指针还没登记成根，这时候回收就是误杀。 */
-void lx_gc_blocking_enter(void) { lx_gc_blocking += 1; }
+void lx_gc_blocking_enter(void) { lx_gc_t.blocking += 1; }
 
 void lx_gc_blocking_exit(void) {
-    if (lx_gc_blocking == 0) return;
-    lx_gc_blocking -= 1;
-    if (lx_gc_blocking == 0 && LX_GC_ON && lx_gc_committed >= lx_gc_threshold) lx_gc_collect();
+    if (lx_gc_t.blocking == 0) return;
+    lx_gc_lock();
+    lx_gc_t.blocking -= 1;
+    int trigger = lx_gc_t.blocking == 0 && LX_GC_ON
+        && lx_gc_committed >= lx_gc_threshold;
+    lx_gc_unlock();
+    /* 回收必须放掉分配锁再停世：其它线程在 alloc_mtx 上排队停不了车 */
+    if (trigger) lx_gc_collect_stw();
 }
 
 /* 分配收尾：登记对象表、清零 payload、挂进哈希。新建块和复用块走同一条路，
@@ -1900,7 +2101,7 @@ static void *lx_gc_finish(lx_gc_hdr *h) {
 }
 
 static void *lx_gc_alloc(size_t size) {
-    lx_gc_boot_once();
+    lx_gc_tls_init();
     /* 一律向上取到 16 的倍数：标记位借用最低位，尺寸必须保证低位为空
        （lx_gc_new(17) 这类奇数字节数请求不取整就会串位）；16 也是
        DESIGN §24.7 给 v0 定的对齐/最小等级。 */
@@ -1912,52 +2113,90 @@ static void *lx_gc_alloc(size_t size) {
         big = lx_gc_big_class(size, &want);
         if (big >= 0) size = want;
     }
-    /* 回收必须在把新对象挂上链表之前发生：此刻调用方还没登记它的根
-       （DESIGN §15.3），若先挂再回收，新对象会被自己的触发回收抹掉。 */
     size_t total = sizeof(lx_gc_hdr) + size;
-    /* 触发比较已提交字节 + 本次需求，而不是累计分配量（§24.7）。
-       阻塞期内不触发：这时调用方（外部 I/O / FFI）的指针还没登记成根。 */
-    if (LX_GC_ON && lx_gc_blocking) lx_gc_blocked += 1;
-    if (LX_GC_ON && !lx_gc_blocking && lx_gc_committed + total >= lx_gc_threshold) lx_gc_collect();
-    /* §24.7 堆上限：逼近上限就强制回收，回收后仍装不下才终止 */
-    if (LX_GC_ON && !lx_gc_blocking && lx_gc_max_heap) {
-        if (lx_gc_committed + total > lx_gc_max_heap) {
-            lx_gc_collect();
-            if (lx_gc_committed + total > lx_gc_max_heap) {
-                fprintf(stderr, "panic: out of memory (heap cap %zu)\n", lx_gc_max_heap);
-                exit(1);
-            }
+    int counted = 0;
+    int collected = 0;   /* 触发回收每次分配最多一轮，防止无垃圾时空转 */
+    int oom_retry = 0;   /* malloc 失败回收重试一次，再失败就终止 */
+    lx_gc_hdr *h = NULL;
+    for (;;) {
+        /* 入口安全点：停世请求在途时先停，别把共享堆状态改到一半 */
+        lx_gc_safepoint();
+        /* 以下全部触碰共享堆状态（计数器、对象表、空闲链、哈希索引），
+           多线程时持 alloc 锁；本线程阻塞中则不触发回收（此时调用方——
+           外部 I/O / FFI——的指针还没登记成根）。 */
+        lx_gc_lock();
+        while (lx_gc_stop_requested()) {
+            /* 拿到锁之后停世请求才来：先去停车，回来重新评估 */
+            lx_gc_unlock();
+            lx_gc_safepoint();
+            lx_gc_lock();
         }
-    }
-    /* §19.1 末句：大对象单独照顾——一块就吃掉阈值一半以上时，回收完还不够
-       留余量，会连着几轮空转，这里抬一次阈值让它过。 */
-    if (LX_GC_ON && total * 2 >= lx_gc_threshold) {
-        size_t need = lx_gc_committed + total * 2;
-        if (need > lx_gc_threshold) lx_gc_threshold = need;
-    }
-    /* §20.2：同级有空闲块就复用，不再问分配器要内存，已提交字节也不变 */
-    if (LX_GC_REUSE && size <= (size_t)LX_GC_CLASS_MAX) {
-        int cls = (int)((size - LX_GC_CLASS_MIN) / LX_GC_CLASS_STEP);
-        lx_gc_hdr *f = lx_gc_free[cls];
-        if (f) {
-            lx_gc_free[cls] = *(lx_gc_hdr **)LX_GC_PAYLOAD(f);
+        if (LX_GC_ON && lx_gc_t.blocking && !counted) { lx_gc_blocked += 1; counted = 1; }
+        /* 回收必须在把新对象挂上链表之前发生：此刻调用方还没登记它的根
+           （DESIGN §15.3），若先挂再回收，新对象会被自己的触发回收抹掉。
+           触发比较已提交字节 + 本次需求，而不是累计分配量（§24.7）；
+           堆上限同理（§24.7）。回收期间必须放掉分配锁——其它线程在
+           alloc_mtx 上排队是停不了车的，攥着锁等停车计数会死锁。 */
+        if (LX_GC_ON && !lx_gc_t.blocking && !collected
+            && (lx_gc_committed + total >= lx_gc_threshold
+                || (lx_gc_max_heap && lx_gc_committed + total > lx_gc_max_heap))) {
+            collected = 1;
+            lx_gc_unlock();
+            lx_gc_collect_stw();
+            continue;
+        }
+        /* §24.7 堆上限：回收完仍装不下才终止 */
+        if (LX_GC_ON && !lx_gc_t.blocking && lx_gc_max_heap
+            && lx_gc_committed + total > lx_gc_max_heap) {
+            fprintf(stderr, "panic: out of memory (heap cap %zu)\n", lx_gc_max_heap);
+            exit(1);
+        }
+        /* §19.1 末句：大对象单独照顾——一块就吃掉阈值一半以上时，回收完还不够
+           留余量，会连着几轮空转，这里抬一次阈值让它过。 */
+        if (LX_GC_ON && total * 2 >= lx_gc_threshold) {
+            size_t need = lx_gc_committed + total * 2;
+            if (need > lx_gc_threshold) lx_gc_threshold = need;
+        }
+        /* §20.2：同级有空闲块就复用，不再问分配器要内存，已提交字节也不变 */
+        if (LX_GC_REUSE && size <= (size_t)LX_GC_CLASS_MAX) {
+            int cls = (int)((size - LX_GC_CLASS_MIN) / LX_GC_CLASS_STEP);
+            lx_gc_hdr *f = lx_gc_free[cls];
+            if (f) {
+                lx_gc_free[cls] = *(lx_gc_hdr **)LX_GC_PAYLOAD(f);
+                f->size = size;
+                lx_gc_reused += 1;
+                void *r = lx_gc_finish(f);
+                lx_gc_unlock();
+                /* 注意：alloc 不设出口安全点——分配与紧随其后的 keep 之间
+                   是"对象已进共享表、还没进任何根集合"的空窗，在此停车
+                   回收方会把新对象当垃圾收掉。停车点统一收敛到 keep/push/
+                   scope 的出口（TSAN 手跑抓出的 UAF）。 */
+                return r;
+            }
+        } else if (LX_GC_REUSE && big >= 0 && lx_gc_free_big[big]) {
+            lx_gc_hdr *f = lx_gc_free_big[big];
+            lx_gc_free_big[big] = *(lx_gc_hdr **)LX_GC_PAYLOAD(f);
             f->size = size;
             lx_gc_reused += 1;
-            return lx_gc_finish(f);
+            void *r = lx_gc_finish(f);
+            lx_gc_unlock();
+            return r;
         }
-    } else if (LX_GC_REUSE && big >= 0 && lx_gc_free_big[big]) {
-        lx_gc_hdr *f = lx_gc_free_big[big];
-        lx_gc_free_big[big] = *(lx_gc_hdr **)LX_GC_PAYLOAD(f);
-        f->size = size;
-        lx_gc_reused += 1;
-        return lx_gc_finish(f);
+        h = (lx_gc_hdr *)malloc(total);
+        if (!h && LX_GC_ON && !lx_gc_t.blocking && !oom_retry) {
+            oom_retry = 1;
+            lx_gc_unlock();
+            lx_gc_collect_stw();
+            continue;
+        }
+        break;
     }
-    lx_gc_hdr *h = (lx_gc_hdr *)malloc(total);
-    if (!h && LX_GC_ON && !lx_gc_blocking) { lx_gc_collect(); h = (lx_gc_hdr *)malloc(total); }
     if (!h) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
     h->size = size;
     lx_gc_pool_bytes += total;
-    return lx_gc_finish(h);
+    void *r = lx_gc_finish(h);
+    lx_gc_unlock();
+    return r;
 }
 
 /* 分配即兜根：对象还没落进任何已登记的栈槽之前，靠 keepbuf 撑到本作用域结束。
@@ -1966,6 +2205,238 @@ static void *lx_gc_new(size_t n) {
     void *p = lx_gc_alloc(n);
     lx_gc_keep(p);
     return p;
+}
+
+/* —— 执行器运行时（§17.1：1:1 绑定 + work stealing）——
+   v0 形态：N 个 OS 工作线程（默认核数，LX_THREADS 覆盖），每线程一条本地
+   双端队列（mutex 保护），全局一条注入队列。取活顺序：本地队头（LIFO，
+   缓存友好）→ 注入队列 → 从别的线程的本地队列队尾窃取（FIFO，最老的任务
+   先离开创建线程）。任务值（闭包环境 + 结果槽）在线程间搬移——share 检查
+   （§17.2）是编译期的事，运行时只管搬。
+   决定 B（v0 偏差，文档已标注）：句柄等待是同步阻塞（condvar），不是
+   挂起恢复。工作线程内 Panic 记进任务 outcome，不杀线程：任务体外装一层
+   unwind 帧，longjmp 落进来后复位 __thread 的 panicking 状态继续跑下一个
+   任务（Panic 载荷复制进独立缓冲，不等 GC）。
+   现在还没有 spawn 语法（M3/M4 接线），本运行时先落地并用手写 harness
+   验证（TSAN）。lx_rt_* 保持外部可见，方便 harness 直接驱动。 */
+typedef struct lx_rt_task lx_rt_task;
+struct lx_rt_task {
+    void (*fn)(void *env, lx_rt_task *self);   /* 生成的任务体包装 */
+    void *env;                                 /* 闭包环境（§17.2 已 share） */
+    void *result;                              /* 任务结果（任务体写入） */
+    int done;
+    int panicked;
+    lx_str panic_msg;                          /* 独立缓冲，task_free 时释放 */
+    pthread_mutex_t mtx;
+    pthread_cond_t cv;
+    struct lx_rt_task *next;                   /* 队列链 */
+};
+
+typedef struct lx_rt_deque {
+    lx_rt_task *head, *tail;
+    pthread_mutex_t mtx;
+} lx_rt_deque;
+
+static lx_rt_deque *lx_rt_qs;                  /* 每工作线程一条本地队列 */
+static lx_rt_task *lx_rt_inject_head, *lx_rt_inject_tail;
+static pthread_mutex_t lx_rt_inject_mtx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t lx_rt_idle_cv = PTHREAD_COND_INITIALIZER;  /* 配合 inject_mtx：有活或收工 */
+static int lx_rt_stopping;
+static int lx_rt_registered;
+static pthread_t *lx_rt_tids;
+static int lx_rt_nworkers;
+static int lx_rt_started;
+
+static __thread lx_rt_deque *lx_rt_local;      /* NULL = 非工作线程 */
+
+static void lx_rt_deque_push(lx_rt_deque *q, lx_rt_task *t) {
+    t->next = NULL;
+    pthread_mutex_lock(&q->mtx);
+    if (q->tail) q->tail->next = t; else q->head = t;
+    q->tail = t;
+    pthread_mutex_unlock(&q->mtx);
+}
+
+static lx_rt_task *lx_rt_deque_pop(lx_rt_deque *q) {
+    pthread_mutex_lock(&q->mtx);
+    lx_rt_task *t = q->head;
+    if (t) {
+        q->head = t->next;
+        if (!q->head) q->tail = NULL;
+    }
+    pthread_mutex_unlock(&q->mtx);
+    return t;
+}
+
+/* 从别的线程的本地队列队尾窃取（单链表，队尾即末结点） */
+static lx_rt_task *lx_rt_steal(void) {
+    for (int k = 0; k < lx_rt_nworkers; k += 1) {
+        lx_rt_deque *q = &lx_rt_qs[k];
+        if (q == lx_rt_local) continue;
+        pthread_mutex_lock(&q->mtx);
+        lx_rt_task *p = q->head;
+        if (p) {
+            lx_rt_task *prev = NULL;
+            while (p->next) { prev = p; p = p->next; }
+            if (prev) { prev->next = NULL; q->tail = prev; }
+            else { q->head = NULL; q->tail = NULL; }
+        }
+        pthread_mutex_unlock(&q->mtx);
+        if (p) return p;
+    }
+    return NULL;
+}
+
+static void lx_rt_inject(lx_rt_task *t) {
+    t->next = NULL;
+    pthread_mutex_lock(&lx_rt_inject_mtx);
+    if (lx_rt_inject_tail) lx_rt_inject_tail->next = t; else lx_rt_inject_head = t;
+    lx_rt_inject_tail = t;
+    pthread_cond_broadcast(&lx_rt_idle_cv);
+    pthread_mutex_unlock(&lx_rt_inject_mtx);
+}
+
+static lx_rt_task *lx_rt_inject_pop(void) {
+    pthread_mutex_lock(&lx_rt_inject_mtx);
+    lx_rt_task *t = lx_rt_inject_head;
+    if (t) {
+        lx_rt_inject_head = t->next;
+        if (!lx_rt_inject_head) lx_rt_inject_tail = NULL;
+    }
+    pthread_mutex_unlock(&lx_rt_inject_mtx);
+    return t;
+}
+
+static void lx_rt_run(lx_rt_task *t) {
+    lx_unwind_frame uf;
+    uf.prev = lx_unwind_top;
+    lx_unwind_top = &uf;
+    if (setjmp(uf.jb) == 0) {
+        t->fn(t->env, t);
+    } else {
+        /* 任务体 Panic：记进 outcome，复位本线程的 panicking 状态，
+           不杀线程——下一个任务照常跑（§17.1）。载荷复制进独立缓冲。 */
+        lx_str m = lx_panic_msg;
+        char *buf = (char *)malloc((size_t)m.len + 1);
+        if (buf) { memcpy(buf, m.data, (size_t)m.len); buf[m.len] = '\0'; }
+        t->panicked = 1;
+        t->panic_msg.data = buf;
+        t->panic_msg.len = m.len;
+        lx_panicking = 0;
+    }
+    lx_unwind_top = uf.prev;
+    pthread_mutex_lock(&t->mtx);
+    t->done = 1;
+    pthread_cond_broadcast(&t->cv);
+    pthread_mutex_unlock(&t->mtx);
+}
+
+static void *lx_rt_worker_main(void *arg) {
+    int idx = (int)(size_t)arg;
+    lx_gc_tls_init();
+    lx_rt_local = &lx_rt_qs[idx];
+    /* 注册完成通知 lx_rt_start：主线程此后提交的任务才保证被看见，
+       GC 的多线程开关也在这之后才翻转。 */
+    pthread_mutex_lock(&lx_rt_inject_mtx);
+    lx_rt_registered += 1;
+    pthread_cond_broadcast(&lx_rt_idle_cv);
+    pthread_mutex_unlock(&lx_rt_inject_mtx);
+    for (;;) {
+        lx_rt_task *t = lx_rt_deque_pop(lx_rt_local);
+        if (!t) t = lx_rt_inject_pop();
+        if (!t) t = lx_rt_steal();
+        if (t) { lx_rt_run(t); continue; }
+        pthread_mutex_lock(&lx_rt_inject_mtx);
+        if (lx_rt_stopping) { pthread_mutex_unlock(&lx_rt_inject_mtx); break; }
+        /* 空闲等待 = 安全阻塞：回收者可直接扫本线程（GC 状态静止） */
+        lx_gc_mark_waiter();
+        pthread_cond_wait(&lx_rt_idle_cv, &lx_rt_inject_mtx);
+        pthread_mutex_unlock(&lx_rt_inject_mtx);
+        /* 同 lx_rt_wait：醒来先响应停世，再去找活 */
+        lx_gc_unmark_waiter();
+    }
+    lx_gc_thread_exit();
+    return NULL;
+}
+
+int lx_rt_start(int n) {
+    if (lx_rt_started) return lx_rt_nworkers;
+    /* 决定 C：默认核数，环境变量 LX_THREADS 覆盖（§17.1：线程数启动时定，
+       不提供超订参数；要更多并发用 spawn_thread / spawn_blocking 扩池） */
+    if (n <= 0) {
+        const char *env = getenv("LX_THREADS");
+        if (env) { long v = atol(env); if (v > 0) n = (int)v; }
+        if (n <= 0) {
+            long c = sysconf(_SC_NPROCESSORS_ONLN);
+            n = c > 0 ? (int)c : 1;
+        }
+    }
+    lx_rt_qs = (lx_rt_deque *)calloc((size_t)n, sizeof(lx_rt_deque));
+    lx_rt_tids = (pthread_t *)calloc((size_t)n, sizeof(pthread_t));
+    if (!lx_rt_qs || !lx_rt_tids) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+    for (int i = 0; i < n; i += 1) pthread_mutex_init(&lx_rt_qs[i].mtx, NULL);
+    lx_rt_nworkers = n;
+    lx_rt_started = 1;
+    for (int i = 0; i < n; i += 1)
+        pthread_create(&lx_rt_tids[i], NULL, lx_rt_worker_main, (void *)(size_t)i);
+    pthread_mutex_lock(&lx_rt_inject_mtx);
+    while (lx_rt_registered < n) pthread_cond_wait(&lx_rt_idle_cv, &lx_rt_inject_mtx);
+    pthread_mutex_unlock(&lx_rt_inject_mtx);
+    return n;
+}
+
+lx_rt_task *lx_rt_submit(void (*fn)(void *, lx_rt_task *), void *env) {
+    lx_rt_task *t = (lx_rt_task *)calloc(1, sizeof(lx_rt_task));
+    if (!t) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+    t->fn = fn;
+    t->env = env;
+    pthread_mutex_init(&t->mtx, NULL);
+    pthread_cond_init(&t->cv, NULL);
+    if (lx_rt_local) lx_rt_deque_push(lx_rt_local, t);
+    else lx_rt_inject(t);
+    return t;
+}
+
+/* 决定 B：句柄等待 = 同步阻塞（condvar），v0 偏差已文档化。
+   等待期间登记为安全阻塞：回收者可直接扫本线程（GC 状态静止）。 */
+void *lx_rt_wait(lx_rt_task *t) {
+    lx_gc_mark_waiter();
+    pthread_mutex_lock(&t->mtx);
+    while (!t->done) pthread_cond_wait(&t->cv, &t->mtx);
+    pthread_mutex_unlock(&t->mtx);
+    /* 醒来时可能正逢回收：先按安全点协议响应，再碰结果 */
+    lx_gc_unmark_waiter();
+    return t->result;
+}
+
+void lx_rt_task_free(lx_rt_task *t) {
+    if (!t) return;
+    free((void *)t->panic_msg.data);
+    pthread_mutex_destroy(&t->mtx);
+    pthread_cond_destroy(&t->cv);
+    free(t);
+}
+
+/* 收工：先标记 shutdown 唤醒空闲线程，join 之后把注入队列里还没被取走的
+   任务在主线程跑完（worker 只在队列空 + shutdown 时退出，正常不会剩；
+   这是防御性兜底）。调用契约：shutdown 前所有句柄都已 wait。 */
+void lx_rt_shutdown(void) {
+    if (!lx_rt_started) return;
+    pthread_mutex_lock(&lx_rt_inject_mtx);
+    lx_rt_stopping = 1;
+    pthread_cond_broadcast(&lx_rt_idle_cv);
+    pthread_mutex_unlock(&lx_rt_inject_mtx);
+    for (int i = 0; i < lx_rt_nworkers; i += 1) pthread_join(lx_rt_tids[i], NULL);
+    lx_rt_task *t;
+    while ((t = lx_rt_inject_pop())) lx_rt_run(t);
+    for (int i = 0; i < lx_rt_nworkers; i += 1) pthread_mutex_destroy(&lx_rt_qs[i].mtx);
+    free(lx_rt_qs);
+    free(lx_rt_tids);
+    lx_rt_qs = NULL;
+    lx_rt_tids = NULL;
+    lx_rt_nworkers = 0;
+    lx_rt_started = 0;
+    lx_rt_stopping = 0;
 }
 
 "#,
@@ -11534,10 +12005,12 @@ b"""
              }",
         );
         assert!(d.is_empty(), "实际：{d:?}");
-        // 结果变量编号会随程序变化，按内容片段判序
+        // 结果变量编号会随程序变化，按内容片段判序；break 从 defer 之后找——
+        // 执行器运行时（worker 循环的 shutdown 出口）里也有 `break;`，
+        // 全文首个匹配会落在用户代码之前
         let assign = c.find("= 7;").unwrap();
         let defer = c.find("lx_bump();").unwrap();
-        let brk = c.find("break;").unwrap();
+        let brk = defer + c[defer..].find("break;").unwrap();
         assert!(
             assign < defer && defer < brk,
             "顺序应为 赋值<defer<break：{c}"
@@ -12228,7 +12701,7 @@ b"""
         );
         // 新建块与复用块共用同一段收尾，登记不可能只写一半
         assert!(
-            c.contains("return lx_gc_finish(f);") && c.contains("return lx_gc_finish(h);"),
+            c.contains("lx_gc_finish(f)") && c.contains("lx_gc_finish(h)"),
             "两条分配路径没有共用收尾"
         );
         // 退出时清空空闲链，ASan 才只剩真问题
@@ -12295,13 +12768,14 @@ b"""
         );
         // 阻塞点：进入后不触发回收，退到最外层补一次
         assert!(
-            c.contains("void lx_gc_blocking_enter(void) { lx_gc_blocking += 1; }")
+            c.contains("void lx_gc_blocking_enter(void) { lx_gc_t.blocking += 1; }")
                 && c.contains("void lx_gc_blocking_exit(void) {"),
             "缺少 §24.8 的阻塞点"
         );
         assert!(
-            c.contains("if (LX_GC_ON && !lx_gc_blocking && lx_gc_committed + total >= lx_gc_threshold)")
-                && c.contains("if (lx_gc_blocking == 0 && LX_GC_ON && lx_gc_committed >= lx_gc_threshold) lx_gc_collect();"),
+            c.contains("if (LX_GC_ON && !lx_gc_t.blocking && !collected")
+                && c.contains("int trigger = lx_gc_t.blocking == 0 && LX_GC_ON")
+                && c.contains("lx_gc_collect_locked();"),
             "阻塞期没有真正挡住回收"
         );
         assert!(c.contains("blocked=%zu"), "诊断输出没有阻塞计数");
@@ -12344,9 +12818,8 @@ b"""
         );
         // §24.7：分配失败先回收重试一次，再 panic 终止（阻塞期内不回收）
         assert!(
-            c.contains(
-                "if (!h && LX_GC_ON && !lx_gc_blocking) { lx_gc_collect(); h = (lx_gc_hdr *)malloc(total); }"
-            ),
+            c.contains("if (!h && LX_GC_ON && !lx_gc_t.blocking && !oom_retry)")
+                && c.contains("oom_retry = 1;"),
             "分配失败没有先 GC 重试"
         );
         // §19.3 允许内存统计与诊断，但不向语言层开放手动回收
@@ -12357,6 +12830,103 @@ b"""
         assert!(
             !c.contains("    lx_gc_collect();\n    lx_gc_free_all();"),
             "main 里不该出现手动回收调用"
+        );
+    }
+
+    /// M1（§17.1 的运行时前提）：GC 多线程化——TLS 私有状态、线程注册表、
+    /// 分配锁停世。单线程快路径（lx_gc_mt==0）行为与原实现一致。
+    #[test]
+    fn gc_runtime_is_thread_ready() {
+        let (c, d) = gen_c("fn main() { println(1) }");
+        assert!(d.is_empty(), "实际：{d:?}");
+        // 根栈 / keepbuf / 影子标记栈 / 阻塞计数都搬进 per-thread 状态
+        assert!(
+            c.contains("static __thread lx_gc_tls lx_gc_t;")
+                && c.contains("void **keepbuf;")
+                && c.contains("lx_gc_mark *mstack;")
+                && c.contains("int blocking;"),
+            "每线程私有状态没有搬进 TLS"
+        );
+        // 线程注册表：回收扫的是"每个线程"的根栈与 keepbuf，不再是全局一份
+        assert!(
+            c.contains("for (lx_gc_tls *t = lx_gc_threads; t; t = t->next)")
+                && c.contains("lx_gc_threads = &lx_gc_t;")
+                && c.contains("lx_gc_thread_exit(void)"),
+            "缺少线程注册表与扫描"
+        );
+        // 停世即大锁：分配与回收同锁，回收期间 mutator 全部停住
+        assert!(
+            c.contains("static pthread_mutex_t lx_gc_alloc_mtx = PTHREAD_MUTEX_INITIALIZER;")
+                && c.contains("lx_gc_collect_locked();"),
+            "缺少分配锁停世"
+        );
+        // 多线程开关：第二个线程注册才置位，单线程保持无锁快路径
+        assert!(
+            c.contains("if (lx_gc_nthreads > 1) lx_gc_mt = 1;")
+                && c.contains("static void lx_gc_lock(void) { if (lx_gc_mt) pthread_mutex_lock(&lx_gc_alloc_mtx); }"),
+            "缺少 lx_gc_mt 快路径开关"
+        );
+        // 停世握手：回收者请求全员停车（want_stop/park 计数/condvar），
+        // 等 parked + 执行器安全阻塞到齐才开始扫；mutator 在每次 GC 操作
+        // 的出口响应请求（写完缓冲再停车，杜绝 alloc→keep 空窗被收）。
+        assert!(
+            c.contains("static void lx_gc_safepoint(void)"),
+            "缺少安全点函数"
+        );
+        assert!(
+            c.contains("while (lx_gc_parked + lx_gc_safe_blocked < others)"),
+            "缺少停车计数等待"
+        );
+        assert!(
+            c.contains(
+                "while (lx_gc_want_stop)\n            pthread_cond_wait(&lx_gc_resume_cv, &lx_gc_park_mtx);"
+            ),
+            "缺少 resume 等待"
+        );
+        assert!(
+            c.contains("lx_gc_t.keepbuf[lx_gc_t.keep_n++] = payload;\n    /* 出口安全点"),
+            "keep 缺少出口安全点"
+        );
+        // 执行器等待点登记为安全阻塞，回收不必等空闲/等句柄的线程停车
+        assert!(
+            c.contains("lx_gc_mark_waiter();") && c.contains("lx_gc_unmark_waiter();"),
+            "执行器等待点没有接入停世协议"
+        );
+        assert!(c.contains("#include <pthread.h>"), "缺少 pthread 头");
+    }
+
+    /// M1（§17.1）：执行器运行时——本地 deque + 注入队列 + steal 队尾 +
+    /// 任务体 Panic 记 outcome 不杀线程 + 同步阻塞等待（决定 B）。
+    #[test]
+    fn executor_runtime_is_emitted() {
+        let (c, d) = gen_c("fn main() { println(1) }");
+        assert!(d.is_empty(), "实际：{d:?}");
+        // 取活顺序：本地队头 → 注入队列 → 从别的线程队列队尾窃取
+        let pop = c.find("t = lx_rt_deque_pop(lx_rt_local);").unwrap();
+        let inject = c.find("t = lx_rt_inject_pop();").unwrap();
+        let steal = c.find("t = lx_rt_steal();").unwrap();
+        assert!(pop < inject && inject < steal, "worker 取活顺序不对");
+        assert!(
+            c.contains("while (p->next) { prev = p; p = p->next; }"),
+            "steal 没有从队尾取（FIFO）"
+        );
+        // worker 内 Panic：装 unwind 帧捕获，记 outcome、复位 panicking
+        assert!(
+            c.contains("t->panicked = 1;")
+                && c.contains("t->panic_msg.data = buf;")
+                && c.contains("lx_panicking = 0;"),
+            "任务体 Panic 没有被捕获成 outcome"
+        );
+        // 决定 B：句柄等待 = 同步阻塞；收工 join 全部 worker
+        assert!(
+            c.contains("while (!t->done) pthread_cond_wait(&t->cv, &t->mtx);")
+                && c.contains("pthread_join(lx_rt_tids[i], NULL);"),
+            "缺少阻塞等待与 shutdown join"
+        );
+        // 默认核数 + LX_THREADS 覆盖（决定 C）
+        assert!(
+            c.contains("getenv(\"LX_THREADS\")") && c.contains("sysconf(_SC_NPROCESSORS_ONLN)"),
+            "缺少 worker 数配置"
         );
     }
 
