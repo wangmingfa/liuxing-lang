@@ -4314,6 +4314,55 @@ static void __N___clear(__N__ *m) {
         out
     }
 
+    /// §6.5：`defer x.close()` 脱糖为
+    /// `if let Err(e) = x.close() { record_cleanup_error(e) }`，
+    /// 失败写进当前作用域的清理报告（`LX_CK_CLOSE`，§9.2）。
+    ///
+    /// 返回 `None` 表示这不是 `close()` 调用（或返回的不是 `Result`），按原样发射。
+    fn defer_close_record(&self, e: &Expr, call: &str, ty: Option<&CTy>) -> Option<String> {
+        let ExprKind::Call { callee, args } = &e.kind else {
+            return None;
+        };
+        if !args.is_empty() {
+            return None;
+        }
+        let ExprKind::Field { name, .. } = &callee.kind else {
+            return None;
+        };
+        if name != "close" {
+            return None;
+        }
+        let Some(CTy::Named(en)) = ty else {
+            return None;
+        };
+        let def = self.enums.get(en)?;
+        // `Result` 的 `Err`：`tag` 取变体序号；载荷只认两种常见形状——
+        // 整数直接当 `code`，结构体取名为 `code` 的数值字段，其余记 0。
+        let tag = def.variants.iter().position(|v| v.name == "Err")?;
+        let err = def.variants.get(tag)?;
+        let code = match err.tuple.first() {
+            Some(CTy::I32) => "_lx_cl.u.Err.f0".to_string(),
+            Some(CTy::Named(s)) => {
+                let has_code = self
+                    .structs
+                    .get(s)
+                    .is_some_and(|fs| fs.iter().any(|(n, t)| n == "code" && t.is_num()));
+                if has_code {
+                    "_lx_cl.u.Err.f0.code".to_string()
+                } else {
+                    "0".to_string()
+                }
+            }
+            _ => "0".to_string(),
+        };
+        Some(format!(
+            "do {{ {en} _lx_cl = {call}; \
+             if (_lx_cl.tag == {tag}) {{ \
+                 lx_cleanup_push(&_lx_rep, 0, LX_CK_CLOSE, (int32_t)({code})); \
+             }} }} while (0)"
+        ))
+    }
+
     /// 把一行释放语句包进 `LX_GUARD`；去掉行尾分号再补，避免生成 `;;`
     fn guard_call(rep: &str, line: &str) -> String {
         let l = line.trim();
@@ -4664,7 +4713,11 @@ static void __N___clear(__N__ *m) {
                 let _ = writeln!(s, "{}{} {} {};", self.indent(), l, o, r);
             }
             StmtKind::Defer(e) => {
-                let (x, _) = self.expr(e);
+                let (mut x, ty) = self.expr(e);
+                // §6.5：`defer x.close()` 的失败写进当前作用域的清理报告
+                if let Some(w) = self.defer_close_record(e, &x, ty.as_ref()) {
+                    x = w;
+                }
                 if let Some(scope) = self.defers.last_mut() {
                     scope.push(x);
                 }
@@ -12570,5 +12623,59 @@ b"""
         assert!(c.contains("LX_GUARD((*r), 0, L_drop(p););"), "{c}");
         assert!(c.contains("LX_GUARD((*r), 0, lx_drop_L(&p->a, r););"), "{c}");
         assert!(c.contains("static void lx_drop_P_skip"), "{c}");
+    }
+
+    #[test]
+    fn defer_close_records_failure_with_int_payload() {
+        // §6.5：`defer x.close()` 脱糖成「失败写进清理报告」，
+        // 而不是把返回值直接丢掉
+        let (c, d) = gen_c(
+            "struct Conn { fd: i32 }\n\
+             impl Conn { fn close(): Result<(), i32> {\n\
+                 if self.fd < 0 { return Result::Err(-7) }\n\
+                 Result::Ok(())\n\
+             } }\n\
+             fn main() { let mut c = Conn { fd: 1 } defer c.close() }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("Conn_close(&v_c)"), "{c}");
+        // Err 变体序号 + 整数载荷直接当 code
+        assert!(c.contains("if (_lx_cl.tag == 1)"), "{c}");
+        assert!(
+            c.contains("lx_cleanup_push(&_lx_rep, 0, LX_CK_CLOSE, (int32_t)(_lx_cl.u.Err.f0))"),
+            "{c}"
+        );
+        // 整段仍在保护边界内：close 自身 panic 时照样被捕获
+        assert!(c.contains("LX_GUARD(_lx_rep, 0, do {"), "{c}");
+    }
+
+    #[test]
+    fn defer_close_takes_code_field_from_struct_payload() {
+        // §9.2 的 `code: i32`：`CloseError { code, retryable }` 取 `code`
+        let (c, d) = gen_c(
+            "struct CloseError { code: i32, retryable: bool }\n\
+             struct Conn { fd: i32 }\n\
+             impl Conn { fn close(): Result<(), CloseError> {\n\
+                 Result::Err(CloseError { code: -2, retryable: true })\n\
+             } }\n\
+             fn main() { let mut c = Conn { fd: 1 } defer c.close() }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("LX_CK_CLOSE, (int32_t)(_lx_cl.u.Err.f0.code)"),
+            "{c}"
+        );
+    }
+
+    #[test]
+    fn defer_non_close_keeps_plain_call() {
+        // 只有 `close()` 脱糖；其它 `defer` 调用保持原样
+        let (c, d) = gen_c(
+            "fn note() { println(1) }\n\
+             fn main() { defer note() }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("LX_GUARD(_lx_rep, 0, lx_note(););"), "{c}");
+        assert!(!c.contains("lx_cleanup_push(&_lx_rep, 0, LX_CK_CLOSE"), "{c}");
     }
 }
