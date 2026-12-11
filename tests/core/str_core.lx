@@ -78,4 +78,18 @@ fn main() {
     println("a.b.c".rindex_of("."))
     println("abc".rindex_of(""))
     println("abc".rindex_of("zz"))
+
+    // is_ascii / len_chars / to_bytes / ascii_case_eq
+    println("abc".is_ascii())
+    println("流星".is_ascii())
+    println("abc".len_chars())
+    println("流星✨".len_chars())
+    let bs = "aé".to_bytes()
+    println(bs.len())
+    println(bs[0])
+    println(bs[1])
+    println(bs[2])
+    println("AbC".ascii_case_eq("aBc"))
+    println("abc".ascii_case_eq("abd"))
+    println("abc".ascii_case_eq("ab"))
 }

@@ -350,11 +350,11 @@ env.sh                非交互 shell 的工具链路径
 - **`core` 是保留名**：用户写 `core.lx` 或 `mod core { … }` 报 `LX0295`；诊断路径显示成 `@core/str.lx`。
 - **改完必须重建编译器**：`include_str!` 是编译期嵌入，改 `core/*.lx` 后不 `cargo build -p lx` 会跑到旧副本。
 
-`core/str.lx` 当前覆盖 17 个方法，语义与内建逐项对齐：`chars` / `lines` / `split` / `split_whitespace` / `trim` / `trim_start` / `trim_end` / `starts_with` / `ends_with` / `contains` / `index_of` / `rindex_of` / `count` / `replace` / `repeat` / `strip_prefix` / `strip_suffix`；另有 4 个模块内私有辅助：`core_is_ws`、`core_matches_at`、`core_index_of`、`core_utf8_decode`（UTF-8 解码，坏字节落 U+FFFD）。
+`core/str.lx` 当前覆盖 21 个方法，语义与内建逐项对齐：`chars` / `lines` / `split` / `split_whitespace` / `trim` / `trim_start` / `trim_end` / `starts_with` / `ends_with` / `contains` / `index_of` / `rindex_of` / `count` / `replace` / `repeat` / `strip_prefix` / `strip_suffix` / `is_ascii` / `len_chars` / `to_bytes` / `ascii_case_eq`；另有 5 个模块内私有辅助：`core_is_ws`、`core_fold_byte`、`core_matches_at`、`core_index_of`、`core_utf8_decode`（UTF-8 解码，坏字节落 U+FFFD）。
 
 原语层仍留在运行库：`lx_str_concat` / `lx_vec_push` / `lx_str_slice`、GC、`panic`，以及 `to_upper` / `to_lower`（要用到「`char` → `str`」的单字节构造，当前没有这个能力）。
 
-验证：`tests/core/str_core.lx`（46 行，覆盖空串、CRLF、多字节、空分隔符、越界）配 `cargo test --test core_std` 精确比对；`tests/shadow_std/*` 继续对拍内建与影子实现。
+验证：`tests/core/str_core.lx`（57 行，覆盖空串、CRLF、多字节、空分隔符、越界）配 `cargo test --test core_std` 精确比对；`tests/shadow_std/*` 继续对拍内建与影子实现。
 
 ## 已知限制（不要在当前阶段当成 bug）
 
@@ -394,7 +394,7 @@ env.sh                非交互 shell 的工具链路径
 - 反引号模板 `` `hello ${name}` `` 支持 `${表达式}` 插值，模板内可用 `\`` 和 `\${` 转义反引号与插值起始符；模板可跨行。
 - `d` 模板写作 `d\`...\``，`d` 必须紧贴反引号；parser 在编译期去掉开头/结尾换行和公共前导缩进，纯字面量折叠为常量，插值表达式结果不参与 dedent。
 - 字符串范围切片写成 `s[lo..hi]` / `s[..hi]` / `s[lo..]` / `s[lo..=hi]`，按字节下标并做越界检查；`&s[lo..hi]` 也等价于 `str` 切片。`s[i]` 返回第 `i` 个字节的 `char`，只读。
-- `str` 方法：`.len()`（字节数，`usize`）、`.is_empty()`，以及 `trim`/`trim_start`/`trim_end`（去空白，返回视图）、`to_upper`/`to_lower`（仅 ASCII）、`starts_with`/`ends_with`/`contains`（返回 `bool`）、`index_of`/`rindex_of`（返回 `i64`，未命中 `-1`）、`count`（非重叠计数，`usize`）、`replace(from, to)`、`repeat(n)`、`split_whitespace()`、`strip_prefix(p)`/`strip_suffix(p)`（返回 `Option<str>`）。均按字节，可链式调用；其中 17 个已由 `core/str.lx` 实现（见上节）。
+- `str` 方法：`.len()`（字节数，`usize`）、`.is_empty()`，以及 `trim`/`trim_start`/`trim_end`（去空白，返回视图）、`to_upper`/`to_lower`（仅 ASCII）、`starts_with`/`ends_with`/`contains`（返回 `bool`）、`index_of`/`rindex_of`（返回 `i64`，未命中 `-1`）、`count`（非重叠计数，`usize`）、`replace(from, to)`、`repeat(n)`、`split_whitespace()`、`strip_prefix(p)`/`strip_suffix(p)`（返回 `Option<str>`）、`is_ascii()`、`len_chars()`（码点数）、`to_bytes()`（`Vec<u32>`）、`ascii_case_eq(other)`。均按字节，可链式调用；其中 21 个已由 `core/str.lx` 实现（见上节）。
 - 哈希容器：`let mut m: Map<i32, str> = Map::new()`、`m.insert(k, v)`、`m.get_or(k, default)`、`m.contains_key(k)`、`m.remove(k)`、`m.len()`/`is_empty()`/`clear()`；`let mut s: Set<T> = Set::new()`、`s.insert(x)`/`s.contains(x)`/`s.remove(x)`/`s.len()`/`is_empty()`/`clear()`。键须为整数/`char`/`bool`/`str`，v1 不支持迭代与 `get()->Option`。
 - 模块：`mod NAME { … }` 文件内分组（可嵌套）；跨文件不写任何声明，`geo/poly.lx` 就是 `@geo::poly`，`use @geo::poly::tri_area;` 或 `@geo::poly::tri_area(...)` 会自动把文件读进来，只跑入口文件即可。`@` = 包根，`self::`/`super::` = 模块相对；裸名字只在本模块与祖先模块可见，别的模块要么带路径要么 `use`，跨模块重名合法；可见性强制（没写 `pub` 只能本模块及子模块用，`LX0277`）；`use @a::f as g;` 给名字起别名；依赖写在包根 `lx.toml` 的 `[deps]`，别名即引用首段（`json::parse`），依赖根模块文件默认是 `lib.lx`（依赖可用 `[lib] path` 改名）、内部 `@` 指它自己的包根。
 - `<<`/`>>` 在词法层是两个 `Lt`/`Gt`，语法层按相邻性合并，`Vec<Vec<i32>>` 与 `a >> b` 都能解析。

@@ -11,6 +11,15 @@
 //    取无符号字节要 `(s[i] as u32) & 0xFF`；
 // 2. `s.len()` 是 `usize`，和 `i64` 一起算时必须显式 `as i64`。
 
+// ASCII 大写转小写（只动 A-Z），供大小写不敏感比较用
+fn core_fold_byte(c: char): u32 {
+    let b = (c as u32) & 0xFF
+    if b >= 65 && b <= 90 {
+        return b + 32
+    }
+    return b
+}
+
 // 内建 `trim` 系列的空白集（只认 ASCII，非 ASCII 原样保留）
 fn core_is_ws(c: char): bool {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r'
@@ -253,6 +262,61 @@ impl str {
             i = i - 1
         }
         return -1
+    }
+
+    // 是否全是 ASCII 字节
+    fn is_ascii(&self): bool {
+        let n = self.len() as i64
+        let mut i: i64 = 0
+        while i < n {
+            if ((self[i] as u32) & 0xFF) >= 128 {
+                return false
+            }
+            i = i + 1
+        }
+        return true
+    }
+
+    // 码点个数（不是字节数）；坏字节各算一个 U+FFFD
+    fn len_chars(&self): usize {
+        let n = self.len() as i64
+        let mut i: i64 = 0
+        let mut cnt: usize = 0
+        while i < n {
+            let (_cp, step) = core_utf8_decode(self, i)
+            i = i + step
+            cnt = cnt + 1
+        }
+        return cnt
+    }
+
+    // 字节序列（0–255 的无符号值）；lx 没有 u8，元素是 u32
+    fn to_bytes(&self): Vec<u32> {
+        let mut out: Vec<u32> = Vec::new()
+        let n = self.len() as i64
+        let mut i: i64 = 0
+        while i < n {
+            out.push((self[i] as u32) & 0xFF)
+            i = i + 1
+        }
+        return out
+    }
+
+    // 只按 ASCII 大小写折叠比较；长度不同直接 false，不分配
+    fn ascii_case_eq(&self, other: str): bool {
+        let n = self.len() as i64
+        let m = other.len() as i64
+        if n != m {
+            return false
+        }
+        let mut i: i64 = 0
+        while i < n {
+            if core_fold_byte(self[i]) != core_fold_byte(other[i]) {
+                return false
+            }
+            i = i + 1
+        }
+        return true
     }
 
     // 重复 n 次；n <= 0 得空串。循环拼接，大 n 上是 O(n²)

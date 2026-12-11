@@ -73,6 +73,17 @@ a
 3
 3
 -1
+true
+false
+3
+3
+3
+97
+195
+169
+true
+false
+false
 ";
     assert_eq!(stdout, want, "stderr:\n{stderr}");
 }
