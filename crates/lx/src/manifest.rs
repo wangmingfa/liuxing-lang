@@ -317,6 +317,11 @@ fn unquote(s: &str) -> String {
     }
 }
 
+/// 包名是否可用作标识符（`lx new` 与清单校验共用）
+pub fn is_valid_package_name(s: &str) -> bool {
+    is_identifier(s)
+}
+
 fn is_identifier(s: &str) -> bool {
     let mut chars = s.chars();
     let Some(first) = chars.next() else {

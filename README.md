@@ -41,6 +41,7 @@ cargo run -p lx -- check examples/scalars.lx --dump-ast
 lx check <文件>... [--dump-ast] [--syntax-only]    词法 + 语法 + 语义检查
 lx build <文件.lx> [-o <可执行>] [--emit-c [<输出.c>]] [--locked]
                                                   前端检查 → C99 → cc 编译 → 可执行
+lx new   <目录> [--lib] [--name <包名>]           生成包骨架（lx.toml + main.lx / lib.lx）
 lx run   <文件>...                                生成 C99 → cc 编译 → 运行 → 清理
 lx fmt   <文件.lx>... [--check] [--stdout]        重排缩进与行内空格，不改变换行结构
 lx test  <文件.lx|目录>... [--filter <子串>] [--list]

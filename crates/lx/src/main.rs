@@ -15,6 +15,7 @@ mod lsp;
 mod manifest;
 mod modnames;
 mod module;
+mod newpkg;
 mod parser;
 mod sema;
 mod semver;
@@ -58,6 +59,8 @@ lx — Liuxing 编译器（流星）
         生成 C99 → 调用 cc 编译到临时目录 → 运行 → 清理，透传程序退出码
         --split          按模块分别编译成 .o 再链接
         .md 文件只运行含顶层 fn main 的代码块，其余跳过
+  new   <目录> [--lib] [--name <包名>]
+        生成最小包骨架：lx.toml（含 name/version）+ main.lx（--lib 则 lib.lx）
   fmt   <文件.lx>... [--check] [--stdout]
         重排缩进与行内空格，不改变换行结构；字面量与跨行注释原样保留
         --check          只检查，不写文件；有差异时退出码为 1
@@ -122,6 +125,7 @@ fn main() -> ExitCode {
         Some("run") => ExitCode::from(run_cmd(&args[1..])),
         Some("fmt") => ExitCode::from(fmt_cmd(&args[1..])),
         Some("test") => ExitCode::from(test_cmd(&args[1..])),
+        Some("new") => ExitCode::from(newpkg::run(&args[1..])),
         Some("lsp") => ExitCode::from(lsp::serve()),
         Some(other) => {
             eprintln!("error: 未知命令 `{other}`\n\n{USAGE}");
