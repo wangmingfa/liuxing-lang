@@ -1769,7 +1769,7 @@ mod tests {
     fn child_module_error_is_not_reported_on_parent_file() {
         // 子模块里制造一个类型错误：诊断 span 归 geom.lx，不应算到 main 头上。
         let main_src = "fn main() { @geom::f() }\n";
-        let geom_src = "fn f() { let x: i32 = \"bad\" }\n";
+        let geom_src = "pub fn f() { let x: i32 = \"bad\" }\n";
         let mut files = std::collections::HashMap::new();
         files.insert("/proj/main.lx".to_string(), main_src.to_string());
         files.insert("/proj/geom.lx".to_string(), geom_src.to_string());
