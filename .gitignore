@@ -19,5 +19,8 @@
 # Zed 扩展开发：本地 grammar 镜像与构建产物
 /extensions/.grammar-repo
 /extensions/zed-lx/target
+# `zed: install dev extension` 会把编译产物写进扩展目录
+/extensions/zed-lx/extension.wasm
+/extensions/zed-lx/grammars
 # VSCode 扩展打包产物（本地开发不需要打包）
 /extensions/vscode-lx/*.vsix
