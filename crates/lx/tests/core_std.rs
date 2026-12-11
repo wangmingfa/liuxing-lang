@@ -88,6 +88,43 @@ false
     assert_eq!(stdout, want, "stderr:\n{stderr}");
 }
 
+/// core/vec.lx：`impl Vec<T>` 的只读组合子（泛型目标 impl，S5）
+#[test]
+fn core_vec_methods_match_expectation() {
+    let entry = repo_root().join("tests/core/vec_core.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = "\
+7
+8
+1
+-1
+true
+false
+1
+2
+-1
+-1
+-1
+a
+true
+2
+1
+1
+";
+    assert_eq!(stdout, want, "stderr:\n{stderr}");
+}
+
 /// `core` 是保留命名空间：用户自己定义同名模块应在加载阶段被挡住
 #[test]
 fn user_core_module_is_rejected() {

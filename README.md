@@ -292,6 +292,7 @@ env.sh                非交互 shell 的工具链路径
 - **标量方法（S1）**：整数（`i8`–`i64`、`u8`–`u64`、`isize`/`usize`）与 `f64`/`f32` 上提供 `abs`/`min`/`max`/`clamp`，整数另有 `pow(u32)`。接收者先绑进语句表达式临时，`f().abs()` 只求值一次；参数要求同类型（不隐式提升，`LX0211`），无符号整数没有 `abs`（`LX0251`）。`pow` 展开成快速幂循环，不依赖 libm；浮点暂无 `pow`/`sqrt`（运行库还没链 `-lm`）。
 - **字符串解析与切分（S2）**：`to_i32`/`to_i64`/`to_f64` 返回 `Option`，整串必须是数字（允许一个前导 `+`/`-`、不 trim、不容尾随字符），越界得 `None`；`chars()` 返回 `Vec<u32>` 码点（`char` 只有单字节，装不下非 ASCII）；`lines()` 按 `\n` 切并去掉行尾 `\r`，末尾换行不产空行；`split(sep)` 非重叠切分并保留空段（`sep` 为空串时整串一段）。结果都是 `Vec`，`for` 遍历要先绑变量；`.len()` 可直接链在方法调用上。
 - **内建类型的 impl（S3）**：`impl str` / `impl char` / `impl bool` / `impl i32` / `impl u32` / `impl i64` / `impl f64` 可以写方法，`self`（含 `&self`/`&mut self`）一律按值传，C 符号是 `lx_impl_{类型名}_{方法}` 且在定义前发原型。**同名方法覆盖内建方法**：`impl str { fn len(&self) }` 会接管 `s.len()`，语义分析与代码生成两侧都让用户 impl 先于内建分支——这是把标准库从编译器内建搬到 lx 的开关（演示见 `examples/impl_str.lx`、`tests/shadow_std/impl_str.lx`）。关联函数也能挂：`str::from_byte(...)`。不支持的：`u8`/`i16`/`usize` 这类被折叠成 `int32_t`/`int64_t` 的类型（报 `LX0251`）、带泛型实参的目标（`impl Vec<T>`）、方法自带泛型、impl 里写 `pub`。
+- **泛型目标 impl（S5）**：`impl Vec<T>` / `impl Map<K,V>` 可写方法，调用点按接收者的具体类型实参单态化——`Vec<i32>` 上的方法生成 `lx_impl_Vec__i32_{方法}`，方法体里的 `T` 被代入、`Option<T>` 等泛型返回类型同步实例化；`let out: Vec<T> = Vec::new()` 这类注解在方法体内合法。声明阶段目标里的形参名（`impl Vec<T>` 的 `T`、`impl Vec<i32>` 的 `i32`）在方法体内都按类型参数处理。限制：方法不能自带泛型参数、接收者按值传（同内建类型 impl）。`core/vec.lx` 的 `first`/`last`/`index_of`/`contains`/`position`/`count_if` 就走这条路。
 - **字符串**：`str` 生成 `lx_str { const char *data; int64_t len; }`，字面量带字节长度；`s.len()` / `s.is_empty()`、`s1 + s2` 拼接、`==`/`!=` 与 `< <= > >=` 按字节字典序比较；拼接用 `lx_str_concat` 分配新缓冲（尚未接 GC）。**方法库**（B7，全部按字节、大小写只动 ASCII）：`trim`/`trim_start`/`trim_end` 返回原串视图（`lx_str_trim*`，不分配）、`to_upper`/`to_lower` 复制新串、`starts_with`/`ends_with`/`contains` 返回 `bool`、`index_of`（返回 `i64`，未命中 `-1`）/`count`（返回 `usize`，非重叠）返回整数、`replace(from,to)`（非重叠、从左到右）/`repeat(n)`（`n<0` 视作 0）返回新串，对应 `lx_str_starts_with`/`lx_str_index_of`/`lx_str_replace` 等运行期 helper；这些方法可在 sema 内建分支按参数个数/类型校验（谓词参数须 `str`、`repeat` 次数须整数，否则 LX0211；个数错报 LX0210）。反引号模板 `` `hello ${name}` `` 在 parser 展开为 `str + to_string(expr)`；`d` 模板在 parser 阶段做编译期 dedent，纯字面量折叠为常量 C 字符串；`s[lo..hi]` 走 `lx_str_slice`，下标按字节并做越界检查。
 - **切片**：`{ void *data, int64_t len }` 胖指针 `lx_slice_T`；`&a[lo..hi]` / `&v[..]` / `&a[..=n]` 生成 `lx_slice_T_range` 并做区间检查；`s[i]` 带越界检查、可作左值读写；`&mut [T]` 形参/返回共用同一表示；`s.len()`/`s.is_empty()`；`&mut [T]` 另有 `fill`/`swap`；`for x in s`。`&slice`/`&mut slice` 是恒等操作，不再取地址。
 - **Map / Set（B8 / B9.2c）**：`Map<K, V>` 落地成 `lx_map_<K>_<V>` 开放地址哈希表（`keys`/`vals` 平行数组 + `st` 状态字节，容量为 2 的幂、负载 0.75 触发重排、删除置墓碑复用）；`Set<T>` 复用同一句柄，等价 `lx_map_<T>_b`（值恒 `true`），方法按参数个数与名称区分。键类型 v1 限整数/`char`/`bool`/`str`——整数走混列哈希（`lx_hash_<K>`）、字符串走 FNV-1a（`lx_hash_s`），相等分别用 `==` 与 `lx_str_eq`；值可为任意类型（含 struct，按值存于 `vals` 数组）。方法：`Map::new`/`insert`(bool 是否新建)/`get_or(k, default)->V`/`contains_key->bool`/`remove->bool`/`len`/`is_empty`/`clear`；`Set::new`/`insert->bool`/`contains->bool`/`remove->bool`/`len`/`is_empty`/`clear`。`new` 须标注类型（否则 LX0252）；容器是 Unique，`insert`/`remove`/`clear` 要求 `let mut`。v1 不提供 `get()->Option`、迭代（`for`/`keys()`/`values()`）。
@@ -354,7 +355,9 @@ env.sh                非交互 shell 的工具链路径
 
 原语层仍留在运行库：`lx_str_concat` / `lx_vec_push` / `lx_str_slice`、GC、`panic`，以及 `to_upper` / `to_lower`（要用到「`char` → `str`」的单字节构造，当前没有这个能力）。
 
-验证：`tests/core/str_core.lx`（57 行，覆盖空串、CRLF、多字节、空分隔符、越界）配 `cargo test --test core_std` 精确比对；`tests/shadow_std/*` 继续对拍内建与影子实现。
+`core/vec.lx`（S5）用 **`impl Vec<T>`** 提供只读组合子：`first` / `last`（返回 `Option<T>`）、`index_of(x)`（`i64`，未命中 `-1`）、`contains(x)`、`position(f)`（首个满足谓词的下标）、`count_if(f)`（满足个数）。这是泛型目标 impl 的落地——方法按接收者的具体类型实参单态化（`Vec<i32>` → `lx_impl_Vec__i32_first`），方法体里的 `T` 被代入，`Option<T>` 一并实例化。改内容的方法（`reverse`/`sort`/`insert`）需要元素可复制或可比较，泛型目标上表达不了这类约束，暂不提供。
+
+验证：`tests/core/str_core.lx`（57 行）与 `tests/core/vec_core.lx`（16 行）配 `cargo test --test core_std` 精确比对；`tests/shadow_std/*` 继续对拍内建与影子实现。
 
 ## 已知限制（不要在当前阶段当成 bug）
 
@@ -383,7 +386,7 @@ env.sh                非交互 shell 的工具链路径
 22. **`share` 推导（M2，§17.2）**：编译器自动推导跨线程能力标记——值类型 share、struct/enum 按成员传染、容器按元素、借用与泛型参数不 share、`unsafe share struct/enum` 是唯一手写入口（作者承担责任）。字段路径树诊断的触发面是 M3/M4 的提交点检查：`spawn_thread` 报 E0503、`spawn` 报 E0502（捕获）/E0504（结果类型）。v1 无 FFI 裸指针，规范中「外部句柄默认不 share」暂无对应类型。
 23. **`spawn_thread`（M3，§17.4）**：`spawn_thread { 块体 }` 返回 `JoinHandle<T>`，`h.await` 取回结果（v0 = 同步阻塞，决定 B 偏差）；块体按 0 参闭包建模，捕获值必须 share（否则 E0503 带字段路径树，可变捕获也拒）；线程体 Panic 在等待方重新抛出；**句柄绑定的局部量在作用域退出自动 join**（等待而非取消）——裸语句位置不绑定句柄则没有 join 点，不要那么写。线程创建失败规范要求返回 Err，v0 偏差为 panic。GC 停世握手覆盖 spawn_thread 线程；TSAN（60 顺序 + 3 并发线程）全绿。
 
-24. **core 现状（S4）**：目前只有 `str` 搬进 core。`Vec` 组合子（`map`/`filter`/`fold` 等）是 codegen 的语句表达式实现，搬进 lx 需要「泛型目标 impl（`impl Vec<T>`）」，现在代码生成对带泛型实参的 impl 目标直接跳过。`replace`/`repeat` 在 core 里是循环拼接，大输入 O(n²)（内建版同样）。core 的 C 符号与用户代码输出在同一个 translation unit，`--split` 多单元时还没有去重。core 里构造 `Option` 必须写全 `Option::Some`/`Option::None`，单段裸变体名不解析。
+24. **core 现状（S4/S5）**：`str` 与 `Vec<T>` 的只读层已搬进 core。`Vec` 的 `map`/`filter`/`fold` 等仍是 codegen 的语句表达式实现（它们要反推新元素类型，lx 方法表达不了）；`impl Vec<T>` 现在可写，但只能对元素做值操作，改内容的方法需要元素可复制、排序需要可比较，这类约束在泛型目标上无处可写。`replace`/`repeat` 在 core 里是循环拼接，大输入 O(n²)（内建版同样）。core 的 C 符号与用户代码输出在同一个 translation unit，`--split` 多单元时还没有去重。core 里构造 `Option` 必须写全 `Option::Some`/`Option::None`，单段裸变体名不解析。
 
 ## 语法要点（与实现一致）
 

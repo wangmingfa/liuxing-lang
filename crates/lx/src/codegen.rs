@@ -4293,12 +4293,14 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         for p in &pcs {
             cp.push(p.c());
         }
-        let mut s = format!("(({} (*)({})){fvar}.fn)({fvar}.env", rc, cp.join(", "));
+        // 外层再包一层括号：这个结果可能直接进 `if (…)` / `while (…)`，
+        // 少了它 `((T (*)(…))f.fn)(…)` 会被解析成两块
+        let mut s = format!("((({} (*)({})){fvar}.fn)({fvar}.env", rc, cp.join(", "));
         for a in args {
             s.push_str(", ");
             s.push_str(a);
         }
-        s.push(')');
+        s.push_str("))");
         s
     }
 
@@ -4655,6 +4657,25 @@ static void __N___clear(__N__ *m) {
         f: &FnDecl,
         map: HashMap<String, CTy>,
     ) {
+        self.instantiate_method_cty(
+            prefix,
+            self_ty.to_string(),
+            CTy::Named(self_ty.to_string()),
+            f,
+            map,
+        );
+    }
+
+    /// 内建容器（`Vec`/`Map`/`Set`）的 impl 方法：接收者的 C 类型不是 `CTy::Named`，
+    /// 要原样传进来，方法体里的 `self[i]` / `self.len()` 才能落到容器分支。
+    fn instantiate_method_cty(
+        &mut self,
+        prefix: &str,
+        self_ty: String,
+        self_cty: CTy,
+        f: &FnDecl,
+        map: HashMap<String, CTy>,
+    ) {
         if self
             .methods
             .contains_key(&(prefix.to_string(), f.name.clone()))
@@ -4666,11 +4687,15 @@ static void __N___clear(__N__ *m) {
         let saved_ret = self.ret.clone();
         let saved_depth = self.depth;
 
-        let self_kind = f
+        let mut self_kind = f
             .params
             .iter()
             .find_map(|p| p.self_kind)
             .unwrap_or(SelfKind::Static);
+        // 内建容器 / 内建标量的接收者是值（C 里不能对右值取地址），与声明阶段一致
+        if !matches!(self_cty, CTy::Named(_)) && !matches!(self_kind, SelfKind::Static) {
+            self_kind = SelfKind::Value;
+        }
         let mut params = Vec::new();
         let mut ok = true;
         for p in &f.params {
@@ -4698,7 +4723,7 @@ static void __N___clear(__N__ *m) {
             self.methods.insert(
                 (prefix.to_string(), f.name.clone()),
                 MethodSig {
-                    self_ty: self_ty.to_string(),
+                    self_ty: self_ty.clone(),
                     sym: prefix.to_string(),
                     decl: f.span.start,
                     self_kind,
@@ -4706,7 +4731,7 @@ static void __N___clear(__N__ *m) {
                     ret,
                 },
             );
-            let body = self.gen_method(prefix, prefix, &CTy::Named(self_ty.to_string()), f);
+            let body = self.gen_method(prefix, prefix, &self_cty, f);
             self.mono_bodies.push(body);
         }
 
@@ -4714,6 +4739,114 @@ static void __N___clear(__N__ *m) {
         self.env = saved_env;
         self.ret = saved_ret;
         self.depth = saved_depth;
+    }
+
+    /// `impl Vec<T> { … }` / `impl Map<K,V> { … }` / `impl Set<T> { … }`（S5）：
+    /// 接收者已经带具体类型实参，按它实例化一份方法即可。
+    fn instantiate_container_method(
+        &mut self,
+        recv: &CTy,
+        name: &str,
+        _args: &[Expr],
+        span: Span,
+    ) -> Option<(String, MethodSig)> {
+        let (base, iargs): (&str, Vec<CTy>) = match recv {
+            CTy::Vec(e) => ("Vec", vec![(**e).clone()]),
+            CTy::Map(k, v) => ("Map", vec![(**k).clone(), (**v).clone()]),
+            _ => return None,
+        };
+        let (tgens, f) = self
+            .generic_methods
+            .get(&(base.to_string(), name.to_string()))?
+            .clone();
+        if tgens.len() != iargs.len() {
+            self.err(
+                "LX0250",
+                format!(
+                    "`impl {base}` 需要 {} 个类型参数，实际是 {}",
+                    tgens.len(),
+                    iargs.len()
+                ),
+                span,
+            );
+            return None;
+        }
+        if !f.generics.is_empty() {
+            self.err(
+                "LX0250",
+                format!("内建容器的方法 `{base}::{name}` 暂不支持自带泛型参数"),
+                span,
+            );
+            return None;
+        }
+        let mut prefix = base.to_string();
+        for t in &iargs {
+            prefix.push_str("__");
+            prefix.push_str(&self.mangle(t));
+        }
+        if !self
+            .methods
+            .contains_key(&(prefix.clone(), name.to_string()))
+        {
+            let map: HashMap<String, CTy> =
+                tgens.iter().cloned().zip(iargs.iter().cloned()).collect();
+            let self_ty = recv.c();
+            self.instantiate_method_cty(&prefix, self_ty, recv.clone(), &f, map);
+        }
+        self.methods
+            .get(&(prefix.clone(), name.to_string()))
+            .cloned()
+            .map(|sig| (prefix, sig))
+    }
+
+    /// 生成一次用户方法调用（内建容器与具名类型共用）
+    #[allow(clippy::too_many_arguments)]
+    fn emit_method_call(
+        &mut self,
+        prefix: &str,
+        name: &str,
+        sig: &MethodSig,
+        ty: &CTy,
+        base: &Expr,
+        b: &str,
+        args: &[Expr],
+    ) -> String {
+        let tyname = ty.c();
+        let recv = if matches!(sig.self_kind, SelfKind::Value) {
+            // §7.2：按值接收者把整个值搬进方法，释放责任随之转移；
+            // 调用点必须把它记为已移出，否则方法出口与这里各释放一次
+            if let Some((root, path)) = place_root(base) {
+                self.mark_field_moved(&root, path);
+            }
+            b.to_string()
+        } else if is_place_expr(base) {
+            format!("&{b}")
+        } else {
+            // C 不能对右值取地址；用复合字面量数组造一个左值再取址
+            format!("&(({tyname}[]){{ {b} }})[0]")
+        };
+        let mut out = format!("{prefix}_{name}({recv}");
+        for (i, a) in args.iter().enumerate() {
+            let want = sig.params.get(i).cloned().unwrap_or(CTy::I32);
+            let (x, at) = self.expr_expect(a, Some(want.clone()));
+            out.push_str(", ");
+            let x = match (&want, &a.kind) {
+                (CTy::Closure { .. }, ExprKind::Path(p))
+                    if p.len() == 1
+                        && !self.env.contains_key(&p[0])
+                        && !self.cap_map.contains_key(&p[0])
+                        && self.fns.contains_key(&p[0]) =>
+                {
+                    self.fn_closure_thunk(&p[0]).unwrap_or_else(|| {
+                        format!("((lx_closure){{ .fn = (void*)&lx_{}, .env = NULL }})", p[0])
+                    })
+                }
+                _ => coerce(&at, &want, x),
+            };
+            out.push_str(&x);
+        }
+        out.push(')');
+        out
     }
 
     fn instantiate_enum(&mut self, base: &str, args: &[CTy]) -> Option<String> {
@@ -9985,8 +10118,9 @@ static void __N___clear(__N__ *m) {
                     for t in &params {
                         cast_params.push(t.c());
                     }
+                    // 外层括号：结果可能直接进 `if (…)` / `while (…)`
                     let mut out = format!(
-                        "(({} (*)({})){var}.fn)({var}.env",
+                        "((({} (*)({})){var}.fn)({var}.env",
                         ret.c(),
                         cast_params.join(", "),
                     );
@@ -9996,7 +10130,7 @@ static void __N___clear(__N__ *m) {
                         out.push_str(", ");
                         out.push_str(&coerce(&at, &want, x));
                     }
-                    out.push(')');
+                    out.push_str("))");
                     return (out, Some(*ret));
                 }
             }
@@ -11248,6 +11382,14 @@ static void __N___clear(__N__ *m) {
                     _ => {}
                 }
             }
+            // S5：`impl Vec<T>` / `impl Map<K,V>` / `impl Set<T>` 的方法（内建分支没接住的）
+            if matches!(recv, CTy::Vec(_) | CTy::Map(..))
+                && let Some((prefix, sig)) =
+                    self.instantiate_container_method(&recv, name, args, span)
+            {
+                let out = self.emit_method_call(&prefix, name, &sig, &recv, base, &b, args);
+                return (out, Some(sig.ret));
+            }
             if let Some(ty) = recv.named().map(|s| s.to_string()) {
                 let prefix = if self.methods.contains_key(&(ty.clone(), name.clone())) {
                     ty.clone()
@@ -11256,43 +11398,7 @@ static void __N___clear(__N__ *m) {
                         .unwrap_or_else(|| ty.clone())
                 };
                 if let Some(sig) = self.methods.get(&(prefix.clone(), name.clone())).cloned() {
-                    let recv = if matches!(sig.self_kind, SelfKind::Value) {
-                        // §7.2：按值接收者把整个值搬进方法，释放责任随之转移；
-                        // 调用点必须把它记为已移出，否则方法出口与这里各释放一次
-                        if let Some((root, path)) = place_root(base) {
-                            self.mark_field_moved(&root, path);
-                        }
-                        b.clone()
-                    } else if is_place_expr(base) {
-                        format!("&{b}")
-                    } else {
-                        // C 不能对右值取地址；用复合字面量数组造一个左值再取址
-                        format!("&(({ty}[]){{ {b} }})[0]")
-                    };
-                    let mut out = format!("{prefix}_{name}({recv}");
-                    for (i, a) in args.iter().enumerate() {
-                        let want = sig.params.get(i).cloned().unwrap_or(CTy::I32);
-                        let (x, at) = self.expr_expect(a, Some(want.clone()));
-                        out.push_str(", ");
-                        let x = match (&want, &a.kind) {
-                            (CTy::Closure { .. }, ExprKind::Path(p))
-                                if p.len() == 1
-                                    && !self.env.contains_key(&p[0])
-                                    && !self.cap_map.contains_key(&p[0])
-                                    && self.fns.contains_key(&p[0]) =>
-                            {
-                                self.fn_closure_thunk(&p[0]).unwrap_or_else(|| {
-                                    format!(
-                                        "((lx_closure){{ .fn = (void*)&lx_{}, .env = NULL }})",
-                                        p[0]
-                                    )
-                                })
-                            }
-                            _ => coerce(&at, &want, x),
-                        };
-                        out.push_str(&x);
-                    }
-                    out.push(')');
+                    let out = self.emit_method_call(&prefix, name, &sig, &recv, base, &b, args);
                     return (out, Some(sig.ret));
                 }
             }

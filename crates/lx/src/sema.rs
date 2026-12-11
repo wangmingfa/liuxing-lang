@@ -402,6 +402,8 @@ pub struct Checker {
     trait_impls: HashMap<String, Vec<String>>,
     /// 当前正在检查的函数/方法的泛型约束
     cur_bounds: Vec<(String, Vec<String>)>,
+    /// 当前函数/方法可用的类型参数名（含 impl 目标带来的，如 `impl Vec<T>` 的 `T`）
+    cur_generics: Vec<String>,
     /// 规范 §8.1 P1/P2：每个具名类型的析构信息（DropKind + NeedsRelease + MustClose）
     drop_infos: HashMap<String, DropInfo>,
     /// 正在检查 `defer` 的调用表达式（§6.5）：此时求值实参的 move 属于「捕获」，
@@ -473,6 +475,7 @@ impl Checker {
             traits: builtin_traits(),
             trait_impls: HashMap::new(),
             cur_bounds: Vec::new(),
+            cur_generics: Vec::new(),
             drop_infos: HashMap::new(),
             in_defer: 0,
             in_drop_body: 0,
@@ -1205,6 +1208,7 @@ impl Checker {
         let saved_ret = std::mem::replace(&mut self.ret_ty, ret.clone());
         let saved_span = self.cur_span;
         let saved_bounds = std::mem::replace(&mut self.cur_bounds, generic_bounds(&f.generics));
+        let saved_generics = std::mem::replace(&mut self.cur_generics, generics.clone());
         self.cur_span = f.span;
 
         self.scope_locals.push(self.locals.len());
@@ -1361,6 +1365,7 @@ impl Checker {
         self.ret_ty = saved_ret;
         self.cur_span = saved_span;
         self.cur_bounds = saved_bounds;
+        self.cur_generics = saved_generics;
         // §6.7：形参层的 `MustClose` 值同样要在函数出口前收尾
         self.check_unclosed();
         self.scope_locals.pop();
@@ -2193,7 +2198,8 @@ impl Checker {
                 "`spawn` 的句柄必须在 `task_group` 块内被 `await` 或显式 `cancel()`，不得丢弃（§16.6）",
             );
         }
-        let want = ty.map(|t| self.lower_ty(t, &[], self.cur_span));
+        let gens = self.cur_generics.clone();
+        let want = ty.map(|t| self.lower_ty(t, &gens, self.cur_span));
         let got = self.expr(init, want.as_ref());
         let bind_ty = match want {
             Some(w) => {
@@ -3180,7 +3186,8 @@ impl Checker {
             }
             ExprKind::Cast { expr, ty } => {
                 let from = self.expr(expr, None);
-                let to = self.lower_ty(ty, &[], self.cur_span);
+                let gens = self.cur_generics.clone();
+                let to = self.lower_ty(ty, &gens, self.cur_span);
                 if !self.castable(&from, &to) {
                     self.err(
                         "LX0235",

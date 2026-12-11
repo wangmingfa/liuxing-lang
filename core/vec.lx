@@ -1,0 +1,71 @@
+// lx 核心标准库 · `Vec<T>` 的算法层（`core` 是编译器预置模块，无需 import）
+//
+// 这里只放「纯 lx 能表达」的只读方法：遍历、查找、取首尾。
+// 会改内容的（reverse / insert / remove / sort）要求元素可复制或可比较，
+// 泛型目标上没法表达这类约束，暂留在调用方自己写或后续补 Copy 界限。
+//
+// 内建已经有了的（push/pop/len/map/filter/fold/iter…）不要在这里重名：
+// 代码生成先走内建分支，重名也不会生效。
+
+impl Vec<T> {
+    // 首个元素；空表得 None
+    fn first(&self): Option<T> {
+        if self.len() == 0 {
+            return Option::None
+        }
+        return Option::Some(self[0])
+    }
+
+    // 末个元素；空表得 None
+    fn last(&self): Option<T> {
+        let n = self.len() as i64
+        if n == 0 {
+            return Option::None
+        }
+        return Option::Some(self[n - 1])
+    }
+
+    // 首个等于 x 的下标；未命中 -1（与字符串 `index_of` 的口径一致）
+    fn index_of(&self, x: T): i64 {
+        let n = self.len() as i64
+        let mut i: i64 = 0
+        while i < n {
+            if self[i] == x {
+                return i
+            }
+            i = i + 1
+        }
+        return -1
+    }
+
+    fn contains(&self, x: T): bool {
+        return self.index_of(x) >= 0
+    }
+
+    // 首个满足谓词的下标；未命中 -1
+    fn position(&self, f: fn(T): bool): i64 {
+        let n = self.len() as i64
+        let mut i: i64 = 0
+        while i < n {
+            if f(self[i]) {
+                return i
+            }
+            i = i + 1
+        }
+        return -1
+    }
+
+    // 满足谓词的个数
+    fn count_if(&self, f: fn(T): bool): usize {
+        let n = self.len() as i64
+        let mut i: i64 = 0
+        let mut c: usize = 0
+        while i < n {
+            if f(self[i]) {
+                c = c + 1
+            }
+            i = i + 1
+        }
+        return c
+    }
+}
