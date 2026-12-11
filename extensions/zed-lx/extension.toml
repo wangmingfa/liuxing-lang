@@ -7,6 +7,7 @@ repository = "https://github.com/wangmingfa/liuxing-lang"
 authors = ["wmf"]
 
 languages = ["languages/lx"]
+icon_themes = ["icon_themes/lx-icons.json"]
 capabilities = []
 
 [lib]

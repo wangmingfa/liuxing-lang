@@ -12,6 +12,7 @@
 1. 跑一次 `extensions/sync-dev-grammar.sh`：把 `tree-sitter-lx` 的语法同步到本地 grammar 镜像（`extensions/.grammar-repo`），并刷新 `zed-lx/extension.toml` 里的 `repository` 与 `rev`。
 2. 在 Zed 命令面板执行 `zed: install dev extension`，选择 `extensions/zed-lx`。
 3. 打开任意 `.lx` 文件，确认语言为 `Liuxing`。
+4. 想要文件图标就在 `zed: icon theme selector` 里选 `Liuxing Icons`（默认图标主题不带 `.lx`）。
 
 `[grammars.lx]` 的 `repository` 是 `file://` 绝对路径，这是 Zed 官方支持的本地开发写法，只能在本机用。发布正式扩展前必须把 grammar 放进公开仓库并把 `repository` 改成公开 URL，`rev` 取该仓库的 commit SHA；其余配置不用动。
 
@@ -32,7 +33,11 @@ ln -sfn "$PWD/extensions/vscode-lx" ~/.vscode/extensions/wmf.liuxing-lang-0.0.1
 
 - Zed：Tree-sitter 语法高亮、括号匹配、自动缩进、代码大纲
 - VSCode：TextMate 语法高亮、括号/引号配对、注释与缩进规则、25 条 snippet（`fn`/`struct`/`match`/`iter`/`defer` 等）
-- 两者共用 `lx lsp`：实时诊断、跨文件定义跳转、悬停签名、分层文档符号；改子模块时父文件诊断会连带刷新
+- 文件图标：`.lx` 与 `lx.toml` 用项目 logo（`assets/logo.svg` 派生的两份小图标）
+  - Zed：扩展自带 `Liuxing Icons` 图标主题（`icon_themes/lx-icons.json`），在 `zed: icon theme selector` 里选它即可
+  - VSCode：走 `contributes.languages[].icon`（`icons/lx-dark.svg` / `icons/lx-light.svg`），凡是"语言图标"生效的图标主题（含默认 Seti）都会用它
+- 两者共用 `lx lsp`：实时诊断、悬停签名、分层文档符号；改子模块时父文件诊断会连带刷新
+- 跳转定义（`lx lsp`）覆盖四类：限定路径 `@shape::poly::name()`、`use` 后裸名 `fib(10)`、`use` 行上的每一段（模块段跳文件、末段跳符号）、依赖别名 `use libpkg::hi;`（按 `lx.toml [deps]` + 依赖自己的 `[lib] path` 定位）。包根 = 最近的 `lx.toml` 所在目录，`@`/`self::`/`super::` 相对它解析
 
 LSP 服务器是编译器自带的 `lx lsp` 子命令（Rust，复用词法/语法/语义分析，不再依赖 Python）。`lib.rs` 启动时按 PATH 里的 `lx` → 仓库根 `lx.sh` 的顺序定位；两者都找不到时直接报错，不会静默不启动。
 

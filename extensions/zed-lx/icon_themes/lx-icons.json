@@ -1,0 +1,35 @@
+{
+  "$schema": "https://zed.dev/schema/icon_themes/v0.3.0.json",
+  "name": "Liuxing Icons",
+  "author": "wmf",
+  "themes": [
+    {
+      "name": "Liuxing Icons",
+      "appearance": "dark",
+      "file_suffixes": {
+        "lx": "lx"
+      },
+      "file_stems": {
+        "lx.toml": "lx-manifest"
+      },
+      "file_icons": {
+        "lx": { "path": "./icons/lx-dark.svg" },
+        "lx-manifest": { "path": "./icons/lx-dark.svg" }
+      }
+    },
+    {
+      "name": "Liuxing Icons",
+      "appearance": "light",
+      "file_suffixes": {
+        "lx": "lx"
+      },
+      "file_stems": {
+        "lx.toml": "lx-manifest"
+      },
+      "file_icons": {
+        "lx": { "path": "./icons/lx-light.svg" },
+        "lx-manifest": { "path": "./icons/lx-light.svg" }
+      }
+    }
+  ]
+}
