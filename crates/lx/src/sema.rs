@@ -263,6 +263,8 @@ struct MethodInfo {
     /// 来自 `impl Pair<T>` 目标类型的参数
     target_generics: Vec<String>,
     bounds: Vec<(String, Vec<String>)>,
+    /// `impl<T: Ord> Vec<T>` 在 impl 头上声明的约束，调用点按接收者实参校验
+    target_bounds: Vec<(String, Vec<String>)>,
     self_kind: Option<SelfKind>,
     params: Vec<Ty>,
     ret: Ty,
@@ -1017,8 +1019,22 @@ impl Checker {
                     );
                 }
                 Item::Impl(b) => {
-                    let tgens: Vec<String> = impl_target_generics(&b.target);
+                    let tgens: Vec<String> = impl_block_generics(b);
                     let target = self.lower_ty(&b.target, &tgens, b.target_span());
+                    // impl 头上的约束：trait 名必须可用（内建界限或已声明的 trait）
+                    for (g, bs) in generic_bounds(&b.generics) {
+                        for tr in &bs {
+                            if !self.traits.contains_key(tr.as_str())
+                                && !matches!(tr.as_str(), "Display" | "Eq" | "Ord" | "IntoIterator")
+                            {
+                                self.err_at(
+                                    "LX0249",
+                                    format!("未定义的 trait `{tr}`（`{g}: {tr}`）"),
+                                    b.target_span(),
+                                );
+                            }
+                        }
+                    }
                     let key = type_key(&target);
                     if let (Some(tr), Some(k)) = (&b.trait_path, &key) {
                         let tr_name = tr.last().cloned().unwrap_or_default();
@@ -1088,6 +1104,7 @@ impl Checker {
                                     own_generics: own_generics.clone(),
                                     target_generics: tgens.clone(),
                                     bounds: generic_bounds(&m.generics),
+                                    target_bounds: generic_bounds(&b.generics),
                                     self_kind,
                                     params,
                                     ret,
@@ -1168,12 +1185,13 @@ impl Checker {
     fn bodies(&mut self, prog: &Program) {
         for item in &prog.items {
             match item {
-                Item::Fn(f) => self.check_fn(f, None, &[]),
+                Item::Fn(f) => self.check_fn(f, None, &[], &[]),
                 Item::Impl(b) => {
-                    let tgens = impl_target_generics(&b.target);
+                    let tgens = impl_block_generics(b);
                     let target = self.lower_ty(&b.target, &tgens, b.target_span());
+                    let tbounds = generic_bounds(&b.generics);
                     for m in &b.methods {
-                        self.check_fn(m, Some(target.clone()), &tgens);
+                        self.check_fn(m, Some(target.clone()), &tgens, &tbounds);
                     }
                 }
                 Item::Const(c) => {
@@ -1208,7 +1226,13 @@ impl Checker {
         }
     }
 
-    fn check_fn(&mut self, f: &FnDecl, impl_target: Option<Ty>, extra_generics: &[String]) {
+    fn check_fn(
+        &mut self,
+        f: &FnDecl,
+        impl_target: Option<Ty>,
+        extra_generics: &[String],
+        extra_bounds: &[(String, Vec<String>)],
+    ) {
         if f.attrs.iter().any(|a| a.name == "test") {
             // `#[test]` 的函数由 `lx test` 直接调用：没有实参、没有返回值、没有泛型，
             // 失败只能来自 `assert` 或 `panic`。这些约束在语义层一次说清，
@@ -1296,7 +1320,12 @@ impl Checker {
         let saved_self = self.self_ty.take();
         let saved_ret = std::mem::replace(&mut self.ret_ty, ret.clone());
         let saved_span = self.cur_span;
-        let saved_bounds = std::mem::replace(&mut self.cur_bounds, generic_bounds(&f.generics));
+        // 方法体里既能看见自己 `fn f<U: …>` 的约束，也能看见 impl 头上的
+        // `impl<T: Ord> Vec<T>`——后者决定方法体里能不能对 `T` 做大小比较
+        let saved_bounds = std::mem::replace(
+            &mut self.cur_bounds,
+            merge_bounds(generic_bounds(&f.generics), extra_bounds),
+        );
         let saved_generics = std::mem::replace(&mut self.cur_generics, generics.clone());
         self.cur_span = f.span;
 
@@ -3944,8 +3973,22 @@ impl Checker {
                 let l = self.expr(lhs, None);
                 let r = self.expr(rhs, Some(&l));
                 self.eq_or_report(&r, &l, "比较两边的类型不一致");
-                if !(self.is_numeric(&l) || matches!(l, Ty::Char | Ty::Str)) {
-                    self.err("LX0221", format!("{} 不能做大小比较", l.render()));
+                if !(self.is_numeric(&l)
+                    || matches!(l, Ty::Char | Ty::Str)
+                    || self.satisfies(&l, "Ord"))
+                {
+                    self.err(
+                        "LX0221",
+                        format!(
+                            "{} 不能做大小比较{}",
+                            l.render(),
+                            if matches!(l, Ty::Param(_)) {
+                                "（泛型参数需要写 `T: Ord` 界限）"
+                            } else {
+                                ""
+                            }
+                        ),
+                    );
                 }
                 Ty::Bool
             }
@@ -5500,6 +5543,8 @@ impl Checker {
                     .map(|p| substitute(&m.target_generics, &margs, p))
                     .collect();
                 m.ret = substitute(&m.target_generics, &margs, &m.ret);
+                // `impl<T: Ord> Vec<T>`：接收者的实参必须满足 impl 头上的约束
+                self.check_target_bounds(&m, &margs);
             }
         }
         match m.self_kind {
@@ -5563,6 +5608,37 @@ impl Checker {
         self.check_generic_call(&info, &m.params, &actual, base)
     }
 
+    /// `impl<T: Ord> Vec<T>` 的调用点约束校验：把接收者/目标的实参代进
+    /// impl 头上声明的每个 `参数: trait`，不满足就报 LX0249。
+    fn check_target_bounds(&mut self, m: &MethodInfo, margs: &[Ty]) {
+        if m.target_bounds.is_empty() {
+            return;
+        }
+        let mut bad: Vec<(Ty, String, String)> = Vec::new();
+        for (g, bs) in &m.target_bounds {
+            let Some(idx) = m.target_generics.iter().position(|x| x == g) else {
+                continue;
+            };
+            let Some(arg) = margs.get(idx).cloned() else {
+                continue;
+            };
+            if arg.is_error() {
+                continue;
+            }
+            for b in bs {
+                if !self.satisfies(&arg, b) {
+                    bad.push((arg.clone(), g.clone(), b.clone()));
+                }
+            }
+        }
+        for (arg, g, b) in bad {
+            self.err(
+                "LX0249",
+                format!("类型 {} 不满足约束 `{g}: {b}`", arg.render()),
+            );
+        }
+    }
+
     /// `Type::func(args)`：没有 `self` 的关联函数
     fn assoc_call(
         &mut self,
@@ -5619,6 +5695,7 @@ impl Checker {
             .map(|p| substitute(&m.target_generics, &targs, p))
             .collect();
         let ret = substitute(&m.target_generics, &targs, &m.ret);
+        self.check_target_bounds(m, &targs);
         if m.own_generics.is_empty() {
             for (a, p) in actual.iter().zip(params.iter()) {
                 self.eq_or_report(a, p, "参数类型不匹配");
@@ -6256,6 +6333,23 @@ impl Checker {
                 Ty::Error => true,
                 _ => false,
             },
+            // 大小比较能力。v1 只有标量与 `str`：代码生成直接落 C 的 `<`，
+            // `str` 走 `lx_str_cmp`；结构体等自定义类型暂不能排序。
+            "Ord" => match t {
+                Ty::Int(_) | Ty::Float(_) | Ty::Char | Ty::Bool | Ty::Str => true,
+                Ty::Ref { inner, .. } => self.satisfies(inner, "Ord"),
+                Ty::Array(e, _) => self.satisfies(e, "Ord"),
+                Ty::Tuple(items) => items.iter().all(|i| self.satisfies(i, "Ord")),
+                Ty::Named { name, .. } => self
+                    .trait_impls
+                    .get(name)
+                    .is_some_and(|v| v.iter().any(|x| x == "Ord")),
+                // 泛型参数必须自己声明 `: Ord` 才算——这里不能沿用 param_has_bound
+                // 的「不在表里就当满足」，否则 `impl Vec<T> { a < b }` 会被静默放过
+                Ty::Param(n) => self.bound_declared(n, "Ord"),
+                Ty::Error => true,
+                _ => false,
+            },
             "IntoIterator" => match t {
                 Ty::Array(..) | Ty::Slice(_) => true,
                 Ty::Named { name, .. } if name == "Vec" || name == "Range" || name == "Iter" => {
@@ -6290,6 +6384,14 @@ impl Checker {
             Ty::Tuple(items) => items.iter().all(|i| self.comparable(i)),
             other => self.satisfies(other, "Eq"),
         }
+    }
+
+    /// 当前上下文是否显式声明了 `n: tr`（严格版：没在表里就是没有）。
+    fn bound_declared(&self, n: &str, tr: &str) -> bool {
+        self.cur_bounds
+            .iter()
+            .find(|(g, _)| g == n)
+            .is_some_and(|(_, bs)| bs.iter().any(|b| b == tr))
     }
 
     /// 当前函数的泛型参数 n 是否声明了约束 tr。
@@ -6580,6 +6682,38 @@ fn ty_args(t: &Ty, _name: &str) -> Vec<Ty> {
 }
 
 /// `impl Pair<T>` 目标类型里的类型参数名（只认最简单的单段路径）
+/// `impl` 头上生效的泛型参数名：先取显式声明的（`impl<T: Ord> Vec<T>`），
+/// 再补目标里出现的裸名（`impl Vec<T>` 的老写法）。
+fn impl_block_generics(b: &crate::ast::ImplBlock) -> Vec<String> {
+    let mut out: Vec<String> = generic_names(&b.generics);
+    for g in impl_target_generics(&b.target) {
+        if !out.contains(&g) {
+            out.push(g);
+        }
+    }
+    out
+}
+
+/// 合并两份「参数名 -> 约束」表：同名参数的约束取并集。
+fn merge_bounds(
+    mut a: Vec<(String, Vec<String>)>,
+    b: &[(String, Vec<String>)],
+) -> Vec<(String, Vec<String>)> {
+    for (g, bs) in b {
+        match a.iter_mut().find(|(n, _)| n == g) {
+            Some((_, have)) => {
+                for x in bs {
+                    if !have.contains(x) {
+                        have.push(x.clone());
+                    }
+                }
+            }
+            None => a.push((g.clone(), bs.clone())),
+        }
+    }
+    a
+}
+
 fn impl_target_generics(t: &crate::ast::Type) -> Vec<String> {
     match t {
         crate::ast::Type::Path { args, .. } if !args.is_empty() => args

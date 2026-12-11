@@ -348,9 +348,34 @@ fn sig_trait(t: &TraitDecl) -> String {
 }
 
 fn sig_impl(i: &ImplBlock) -> String {
+    // `impl<T: Ord> Vec<T>`：把声明的泛型参数（含界限）原样带回，别丢信息
+    let gens = if i.generics.is_empty() {
+        String::new()
+    } else {
+        let parts: Vec<String> = i
+            .generics
+            .iter()
+            .map(|g| {
+                if g.bounds.is_empty() {
+                    g.name.clone()
+                } else {
+                    format!(
+                        "{}: {}",
+                        g.name,
+                        g.bounds
+                            .iter()
+                            .map(|b| b.join("::"))
+                            .collect::<Vec<_>>()
+                            .join(" + ")
+                    )
+                }
+            })
+            .collect();
+        format!("<{}>", parts.join(", "))
+    };
     match &i.trait_path {
-        Some(t) => format!("impl {} for {}", t.join("::"), i.target.render()),
-        None => format!("impl {}", i.target.render()),
+        Some(t) => format!("impl{gens} {} for {}", t.join("::"), i.target.render()),
+        None => format!("impl{gens} {}", i.target.render()),
     }
 }
 

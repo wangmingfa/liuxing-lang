@@ -4,7 +4,8 @@
 //   1. 只读组合子（`&self`）：遍历、查找、取首尾；
 //   2. 会改内容的方法（`&mut self`）：`reverse` / `insert` / `remove` /
 //      `truncate` / `retain` / `swap` / `extend` / `dedup`；
-//   3. `Vec<str>` 专属：`join(sep)`。
+//   3. 带界限的 `impl<T: Ord> Vec<T>`：`sort()`；
+//   4. `Vec<str>` 专属：`join(sep)`。
 //
 // 改写内容不需要「元素可复制」或「可比较」的界限：`&mut self[..]` 拿到切片后
 // 用切片自带的 `swap` 做**字节级重排**，元素的所有权始终留在向量里，既不读值
@@ -183,6 +184,50 @@ impl Vec<T> {
             i = i + 1
         }
         self.truncate(w as usize)
+    }
+
+    // 按闭包给出的顺序排序（稳定）。
+    // `less(a, b)` 为真表示 a 该排在 b 前面——不是 Rust 的 `Ordering`，
+    // 直接给布尔谓词，结构体元素写 `(a, b) => a.x < b.x` 就行，不需要 Ord
+    fn sort_by(&mut self, mut less: fn mut(&T, &T): bool) {
+        let n = self.len() as i64
+        let mut i: i64 = 1
+        while i < n {
+            let mut j: i64 = i
+            while j > 0 {
+                // 借用要落在独立语句里：后面 swap 需要可变借用
+                let before = less(&self[j], &self[j - 1])
+                if !before {
+                    break
+                }
+                self.swap((j - 1) as usize, j as usize)
+                j = j - 1
+            }
+            i = i + 1
+        }
+    }
+}
+
+// 只有声明了 `Ord` 的元素才能直接比大小：整数、浮点、`char`、`str`。
+// 别的元素类型要排序请用 `sort_by`（不受这条界限限制）
+impl<T: Ord> Vec<T> {
+    // 稳定插入排序：相邻比较，把每个元素往前挪到该在的位置。
+    // 元素只换位置不读值（除了一次 `>` 比较），所以不需要 Copy，也不需要分配
+    fn sort(&mut self) {
+        let n = self.len() as i64
+        let mut i: i64 = 1
+        while i < n {
+            let mut j: i64 = i
+            while j > 0 {
+                let bigger = self[j - 1] > self[j]
+                if !bigger {
+                    break
+                }
+                self.swap((j - 1) as usize, j as usize)
+                j = j - 1
+            }
+            i = i + 1
+        }
     }
 }
 

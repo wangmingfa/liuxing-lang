@@ -253,6 +253,119 @@ solo
     assert_eq!(stdout, want, "stderr:\n{stderr}");
 }
 
+/// core/vec.lx：`impl<T: Ord> Vec<T>` 的 sort 与 sort_by
+#[test]
+fn core_vec_sort_matches_expectation() {
+    let entry = repo_root().join("tests/core/vec_sort.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = "\
+5
+-1
+-1
+2
+3
+10
+-0.5
+2.5
+apple
+fig
+pear
+a
+z
+0
+7
+1
+3
+2
+1
+2
+10
+20
+30
+30
+10
+2
+4
+1
+3
+";
+    assert_eq!(stdout, want, "stderr:\n{stderr}");
+}
+
+/// 界限机制本身：impl 头上的 `T: Ord` 决定方法体能否比大小，
+/// 调用点再按接收者实参校验；两条路径都必须是硬错误。
+#[test]
+fn impl_generic_bounds_are_checked() {
+    let dir = std::env::temp_dir().join(format!("lx-implbounds-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("建临时目录失败");
+
+    // 正向：写了 `impl<T: Ord>` 才能比大小
+    let ok = dir.join("ok.lx");
+    std::fs::write(
+        &ok,
+        "struct P { x: i32 }\n\nimpl<T: Ord> Vec<T> {\n    fn count_bigger_than_first(&self): usize {\n        let n = self.len() as i64\n        let mut c: usize = 0\n        let mut i: i64 = 1\n        while i < n {\n            if self[i] > self[0] {\n                c = c + 1\n            }\n            i = i + 1\n        }\n        return c\n    }\n}\n\nfn main() {\n    let mut v: Vec<i32> = Vec::new()\n    v.push(3)\n    v.push(9)\n    v.push(4)\n    println(v.count_bigger_than_first())\n}\n",
+    )
+    .expect("写 ok.lx 失败");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&ok)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert_eq!(stdout, "2\n");
+
+    // 反向一：没写界限就比大小 → LX0221
+    let bad1 = dir.join("bad1.lx");
+    std::fs::write(
+        &bad1,
+        "impl Vec<T> {\n    fn biggest(&self): T {\n        let mut best = self[0]\n        if self[1] > best {\n            best = self[1]\n        }\n        return best\n    }\n}\n\nfn main() {\n    let mut v: Vec<i32> = Vec::new()\n    v.push(1)\n    v.push(2)\n    println(v.biggest())\n}\n",
+    )
+    .expect("写 bad1.lx 失败");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("check")
+        .arg(&bad1)
+        .output()
+        .expect("启动 lx 失败");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "应当报错；stderr:\n{stderr}");
+    assert!(stderr.contains("LX0221"), "期望 LX0221；stderr:\n{stderr}");
+    assert!(
+        stderr.contains("T: Ord"),
+        "诊断里应提示补 `T: Ord`；stderr:\n{stderr}"
+    );
+
+    // 反向二：元素类型不满足 Ord（结构体）→ 调用点 LX0249
+    let bad2 = dir.join("bad2.lx");
+    std::fs::write(
+        &bad2,
+        "struct P { x: i32 }\n\nimpl<T: Ord> Vec<T> {\n    fn sort(&mut self) {\n        let n = self.len() as i64\n        let mut i: i64 = 1\n        while i < n {\n            let mut j: i64 = i\n            while j > 0 {\n                let bigger = self[j - 1] > self[j]\n                if !bigger {\n                    break\n                }\n                self.swap((j - 1) as usize, j as usize)\n                j = j - 1\n            }\n            i = i + 1\n        }\n    }\n}\n\nfn main() {\n    let mut ps: Vec<P> = Vec::new()\n    ps.push(P { x: 2 })\n    ps.sort()\n}\n",
+    )
+    .expect("写 bad2.lx 失败");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("check")
+        .arg(&bad2)
+        .output()
+        .expect("启动 lx 失败");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "应当报错；stderr:\n{stderr}");
+    assert!(stderr.contains("LX0249"), "期望 LX0249；stderr:\n{stderr}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// core/char.lx：ASCII 判定、大小写转换、数字值
 #[test]
 fn core_char_methods_match_expectation() {

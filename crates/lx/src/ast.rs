@@ -142,6 +142,8 @@ pub struct FnSig {
 
 #[derive(Debug, Clone)]
 pub struct ImplBlock {
+    /// `impl<T: Ord> Vec<T>` 声明的泛型参数（含界限）；空表示沿用目标里的裸名作参数
+    pub generics: Vec<GenericParam>,
     pub target: Type,
     pub trait_path: Option<Path>,
     pub methods: Vec<FnDecl>,
@@ -1154,6 +1156,7 @@ pub fn lower_struct_methods(prog: Program) -> Program {
                 items.push(Item::Struct(s));
                 if !methods.is_empty() {
                     items.push(Item::Impl(ImplBlock {
+                        generics: Vec::new(),
                         target,
                         trait_path: None,
                         methods,

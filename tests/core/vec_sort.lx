@@ -1,0 +1,105 @@
+// core/vec.lx 自测：sort（`impl<T: Ord>` 界限）与 sort_by
+struct Point {
+    x: i32,
+    y: i32
+}
+
+fn main() {
+    // 整数：乱序 + 重复 + 负数
+    let mut v: Vec<i32> = Vec::new()
+    v.push(3)
+    v.push(-1)
+    v.push(2)
+    v.push(-1)
+    v.push(10)
+    v.sort()
+    println(v.len())
+    println(v[0])
+    println(v[1])
+    println(v[2])
+    println(v[3])
+    println(v[4])
+
+    // 浮点
+    let mut f: Vec<f64> = Vec::new()
+    f.push(2.5)
+    f.push(-0.5)
+    f.push(1.25)
+    f.sort()
+    println(f[0])
+    println(f[2])
+
+    // str：按字节字典序
+    let mut s: Vec<str> = Vec::new()
+    s.push("pear")
+    s.push("apple")
+    s.push("fig")
+    s.sort()
+    println(s[0])
+    println(s[1])
+    println(s[2])
+
+    // char
+    let mut c: Vec<char> = Vec::new()
+    c.push('z')
+    c.push('a')
+    c.push('m')
+    c.sort()
+    println(c[0])
+    println(c[2])
+
+    // 空表与单元素
+    let mut e: Vec<i32> = Vec::new()
+    e.sort()
+    println(e.len())
+    let mut one: Vec<i32> = Vec::new()
+    one.push(7)
+    one.sort()
+    println(one[0])
+
+    // 已排好的不动（顺带验证不会越界）
+    let mut sorted: Vec<i32> = Vec::new()
+    sorted.push(1)
+    sorted.push(2)
+    sorted.push(3)
+    sorted.sort()
+    println(sorted[0])
+    println(sorted[2])
+
+    // sort 之后再 dedup：全局去重
+    let mut d: Vec<i32> = Vec::new()
+    d.push(2)
+    d.push(1)
+    d.push(2)
+    d.push(1)
+    d.sort()
+    d.dedup()
+    println(d.len())
+    println(d[0])
+    println(d[1])
+
+    // sort_by：结构体按字段升/降序，不需要 Ord
+    let mut ps: Vec<Point> = Vec::new()
+    ps.push(Point { x: 2, y: 20 })
+    ps.push(Point { x: 1, y: 10 })
+    ps.push(Point { x: 3, y: 30 })
+    ps.sort_by((a, b) => a.x < b.x)
+    println(ps[0].y)
+    println(ps[1].y)
+    println(ps[2].y)
+    ps.sort_by((a, b) => a.x > b.x)
+    println(ps[0].y)
+    println(ps[2].y)
+
+    // sort_by 的稳定性：先按 x 排，再按 y 的奇偶分组，同组内 x 顺序不变
+    let mut q: Vec<Point> = Vec::new()
+    q.push(Point { x: 1, y: 2 })
+    q.push(Point { x: 2, y: 1 })
+    q.push(Point { x: 3, y: 2 })
+    q.push(Point { x: 4, y: 1 })
+    q.sort_by((a, b) => a.y < b.y)
+    println(q[0].x)
+    println(q[1].x)
+    println(q[2].x)
+    println(q[3].x)
+}

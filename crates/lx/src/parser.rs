@@ -813,7 +813,9 @@ impl Parser<'_, '_> {
 
     fn impl_block(&mut self) -> PResult<Item> {
         self.expect(Tok::Impl, "`impl`")?;
-        // 两种写法：`impl Type { .. }` 与 `impl Trait for Type { .. }`
+        // 三种写法：`impl Type { .. }`、`impl Trait for Type { .. }`、
+        // 以及带界限的 `impl<T: Ord> Type { .. }`
+        let generics = self.generics()?;
         let first = self.ty()?;
         let (target, trait_path) = if self.eat(&Tok::For) {
             let trait_path = match first {
@@ -842,6 +844,7 @@ impl Parser<'_, '_> {
             methods.push(self.fn_decl(false, Vec::new())?);
         }
         Ok(Item::Impl(ImplBlock {
+            generics,
             target,
             trait_path,
             methods,
