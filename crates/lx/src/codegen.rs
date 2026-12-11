@@ -566,6 +566,7 @@ fn builtin_option_enum() -> EnumDecl {
         span: Span::default(),
         is_pub: false,
         is_copy: false,
+        is_unsafe_share: false,
         name: "Option".into(),
         generics: vec![GenericParam {
             name: "T".into(),
@@ -593,6 +594,7 @@ fn builtin_result_enum() -> EnumDecl {
         span: Span::default(),
         is_pub: false,
         is_copy: false,
+        is_unsafe_share: false,
         name: "Result".into(),
         generics: vec![
             GenericParam {
