@@ -1,0 +1,26 @@
+// §16.7 计时器系挂起源（M8）：`sleep(d)` 在首次 poll 注册计时器，任务让出
+// worker；计时器线程到点唤醒 waker，任务重新入队，再 poll 即 Ready。
+//
+// 时长字面量（`80.ms` / `1.seconds`）在语法层折算成毫秒整数（i64），运行时
+// 只有单调毫秒时钟，没有 Duration/Deadline 单位类型（见 README 已知限制）。
+// `deadline_in(d)` 给出“现在 + d”的绝对毫秒时刻，可存变量、可传给（将来的）
+// with_timeout。
+//
+// 预期输出：fast / slow 按 deadline 先后醒（short 等得少），随后 2、true。
+
+async fn tick(name: str, ms: i64): i32 {
+    sleep(ms).await
+    println(name)
+    1
+}
+
+fn main() {
+    task_group {
+        let slow = spawn tick("slow", 80.ms).await
+        let fast = spawn tick("fast", 10.ms).await
+        let a = slow.await
+        let b = fast.await
+        println(a + b)
+    }
+    println(deadline_in(1.seconds) > 0)
+}

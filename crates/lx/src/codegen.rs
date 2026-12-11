@@ -19,6 +19,11 @@ use std::fmt::Write as _;
 use crate::ast::*;
 use crate::diagnostics::{Diag, Span};
 
+/// M8：内建挂起源名单（与 sema、手册一致）。
+fn is_suspend_origin(name: &str) -> bool {
+    matches!(name, "yield_now" | "sleep" | "with_timeout")
+}
+
 #[derive(Clone, PartialEq, Debug)]
 enum CTy {
     I32,
@@ -1428,6 +1433,7 @@ impl Codegen {
              #include <setjmp.h>\n\
              #include <pthread.h>\n\
              #include <unistd.h>\n\
+             #include <time.h>\n\
              /* Windows：MinGW 没有 sysconf/_SC_NPROCESSORS_ONLN，核数改用 Win32 */\n\
              #ifdef _WIN32\n\
              #define WIN32_LEAN_AND_MEAN\n\
@@ -2931,6 +2937,8 @@ struct lx_task_handle {
        入队（防止重复 wake 双份入队）；wake_pending 表示 poll 内已发生唤醒
        （yield_now），包装循环在让出前检查它、直接重入队自己。 */
     int suspended, queued, wake_pending;
+    /* M8：计时器手上的 waker 引用数；released 表示句柄已走完释放路径、只等计时器归还。 */
+    int timer_refs, released;
     void *body_fn;          /* 任务体包装：waker 重新提交时用 */
     void *tsm_env;          /* 任务体状态机 env（挂起期间登记持久根） */
     pthread_mutex_t mtx;
@@ -3040,6 +3048,250 @@ static int lx_yieldnow_poll(void *envv, void *ret, void *w) {
     return 0;
 }
 
+
+/* M8（§16.7）\uff1a\u8ba1\u65f6\u5668\u7cfb\u6302\u8d77\u6e90\u7684\u5730\u57fa\u2014\u2014\u5355\u8c03\u6beb\u79d2\u65f6\u949f\u3001\u6309 deadline \u6392\u5e8f\u7684
+   \u6700\u5c0f\u5806\u6ce8\u518c\u8868\u3001\u4e13\u7528\u8ba1\u65f6\u5668\u7ebf\u7a0b\u3002\u8ba1\u65f6\u5668\u7ebf\u7a0b\u4e0d\u8fdb GC \u4e16\u754c\uff1a条目里\u53ea\u5b58
+   \u6574\u6570\u548c waker \u6307\u9488\uff1b唤醒\u590d\u7528 M7 \u7684 lx_waker_wake（\u628a\u4efb\u52a1\u91cd\u65b0\u5165\u961f）\u3002 */
+static int64_t lx_now_ms(void) {
+#ifdef _WIN32
+    return (int64_t)GetTickCount64();
+#else
+    struct timespec _ts;
+    clock_gettime(CLOCK_MONOTONIC, &_ts);
+    return (int64_t)_ts.tv_sec * INT64_C(1000) + (int64_t)(_ts.tv_nsec / 1000000);
+#endif
+}
+
+/* deadline_in(ms) = \u73b0\u5728 + ms（\u8d1f\u503c\u5f52\u96f6）\u3002\u6295\u9012\u5c31\u662f\u4e00\u4e2a i64\uff0c\u53ef\u4ee5\u5b58\u53d8\u91cf/reflow */
+static int64_t lx_deadline_in(int64_t ms) {
+    return lx_now_ms() + (ms > 0 ? ms : 0);
+}
+
+/* \u65e0 waker \u7684\u540c\u6b65\u7b49\u5f85（\u9a71\u52a8\u5668\u5916\u7684 sleep）\uff1a\u76f4\u63a5\u963b\u585e\u5230\u70b9\u3002 */
+static void lx_sleep_blocking(int64_t left_ms) {
+    if (left_ms <= 0) return;
+#ifdef _WIN32
+    Sleep((DWORD)(left_ms > 0x7fffffff ? 0x7fffffff : left_ms));
+#else
+    struct timespec _ts;
+    _ts.tv_sec = (time_t)(left_ms / 1000);
+    _ts.tv_nsec = (long)(left_ms % 1000) * 1000000L;
+    (void)nanosleep(&_ts, NULL);
+#endif
+}
+
+/* waker \u5f15\u7528\u8ba1\u6570\uff1a\u8ba1\u65f6\u5668\u53ef\u80fd\u6bd4\u4efb\u52a1\u53e5\u67c4\u6d3b\u5f97\u66f4\u4e45（future \u88ab\u4e22\u5f03\u4f46\u8ba1\u65f6\u5668\u5df2\u6ce8\u518c）\uff0c
+   \u6240\u4ee5\u53e5\u67c4\u91ca\u653e\u8def\u5f84\u8981\u7b49\u6700\u540e\u4e00\u4e2a\u8ba1\u65f6\u5668\u5f52\u8fd8\u5f15\u7528（\u89c1 lx_task_handle_release）\u3002 */
+static void lx_task_handle_free(lx_task_handle *h) {
+    free((void *)h->panic_msg.data);
+    pthread_mutex_destroy(&h->mtx);
+    pthread_cond_destroy(&h->cv);
+    free(h);
+}
+
+static void lx_task_handle_timer_ref(void *w) {
+    lx_task_handle *h = (lx_task_handle *)w;
+    pthread_mutex_lock(&h->mtx);
+    h->timer_refs += 1;
+    pthread_mutex_unlock(&h->mtx);
+}
+
+static void lx_task_handle_timer_unref(void *w) {
+    lx_task_handle *h = (lx_task_handle *)w;
+    pthread_mutex_lock(&h->mtx);
+    h->timer_refs -= 1;
+    int last = (h->timer_refs == 0 && h->released);
+    pthread_mutex_unlock(&h->mtx);
+    if (last) lx_task_handle_free(h);
+}
+
+typedef struct lx_timer_ent {
+    int64_t deadline;   /* \u5355\u8c03\u6beb\u79d2\u7edd\u5bf9\u65f6\u523b */
+    uint64_t id;        /* \u6ce8\u518c\u4ee4\u724c\uff1acancel \u53ea\u6309 id \u67e5\uff0c\u4e0d\u89e3\u5f15\u7528\u4ee4\u724c\uff0c\u907f\u514d\u60ac\u5782 */
+    void *waker;        /* \u4efb\u52a1\u53e5\u67c4\uff1bNULL = \u65e0\u4eba\u53ef\u5524\u9192 */
+} lx_timer_ent;
+
+static lx_timer_ent **lx_tim_heap;
+static int64_t lx_tim_len, lx_tim_cap;
+static pthread_mutex_t lx_tim_mtx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t lx_tim_cv = PTHREAD_COND_INITIALIZER;
+static pthread_t lx_tim_thread;
+static int lx_tim_started;
+static uint64_t lx_tim_next_id = 1;
+
+/* \u540c\u523b\u5148\u6ce8\u518c\u5148\u9192（id \u9012\u589e）\uff0c\u4fdd\u8bc1\u5e76\u53d1\u8ba2\u5355\u7684\u5524\u9192\u987a\u5e8f\u786e\u5b9a */
+static int lx_tim_less(const lx_timer_ent *a, const lx_timer_ent *b) {
+    if (a->deadline != b->deadline) return a->deadline < b->deadline;
+    return a->id < b->id;
+}
+
+static void lx_tim_sift_up(int64_t i) {
+    while (i > 0) {
+        int64_t up = (i - 1) / 2;
+        if (!lx_tim_less(lx_tim_heap[i], lx_tim_heap[up])) break;
+        lx_timer_ent *t = lx_tim_heap[i];
+        lx_tim_heap[i] = lx_tim_heap[up];
+        lx_tim_heap[up] = t;
+        i = up;
+    }
+}
+
+static void lx_tim_sift_down(int64_t i) {
+    for (;;) {
+        int64_t l = i * 2 + 1, r = l + 1, m = i;
+        if (l < lx_tim_len && lx_tim_less(lx_tim_heap[l], lx_tim_heap[m])) m = l;
+        if (r < lx_tim_len && lx_tim_less(lx_tim_heap[r], lx_tim_heap[m])) m = r;
+        if (m == i) break;
+        lx_timer_ent *t = lx_tim_heap[i];
+        lx_tim_heap[i] = lx_tim_heap[m];
+        lx_tim_heap[m] = t;
+        i = m;
+    }
+}
+
+static void lx_tim_push(lx_timer_ent *e) {
+    if (lx_tim_len == lx_tim_cap) {
+        int64_t cap = lx_tim_cap ? lx_tim_cap * 2 : 8;
+        lx_timer_ent **p = (lx_timer_ent **)realloc(lx_tim_heap, (size_t)cap * sizeof(*p));
+        if (!p) { fprintf(stderr, "panic: out of memory\\n"); exit(1); }
+        lx_tim_heap = p;
+        lx_tim_cap = cap;
+    }
+    lx_tim_heap[lx_tim_len] = e;
+    lx_tim_len += 1;
+    lx_tim_sift_up(lx_tim_len - 1);
+}
+
+/* \u6309\u4e0b\u6807\u6458\u9664\uff1a\u672b\u5c3e\u8865\u4f4d\u540e\u5148\u5f80\u4e0b\u3001\u518d\u5f80\u4e0a\u8c03（\u4e24\u4e2a\u65b9\u5411\u90fd\u53ea\u80fd\u662f\u4e00\u4e2a） */
+static void lx_tim_remove_at(int64_t i) {
+    lx_tim_len -= 1;
+    if (i != lx_tim_len) {
+        lx_tim_heap[i] = lx_tim_heap[lx_tim_len];
+        lx_tim_sift_down(i);
+        lx_tim_sift_up(i);
+    }
+}
+
+static lx_timer_ent *lx_tim_pop(void) {
+    if (lx_tim_len == 0) return (lx_timer_ent *)0;
+    lx_timer_ent *e = lx_tim_heap[0];
+    lx_tim_remove_at(0);
+    return e;
+}
+
+/* \u8ba1\u65f6\u5668\u7ebf\u7a0b\uff1a\u5806\u9876\u672a\u5230\u70b9\u5c31\u6309\u5269\u4f59\u65f6\u95f4\u5b9a\u65f6\u7b49\uff0c\u5230\u70b9\u6458\u51fa\u5e76\u5728\u9501\u5916\u5524\u9192\u3002
+   \u65b0\u63d2\u5165\u7684\u66f4\u65e9 deadline \u4f1a broadcast \u6253\u65ad\u7b49\u5f85\uff1b\u9192\u6765\u540e\u91cd\u65b0\u6309\u5355\u8c03\u65f6\u949f\u5224\u5b9a\uff0c
+   \u5899\u949f\u8df3\u53d8\u53ea\u5f71\u54cd\u5ef6\u8fdf\u3001\u4e0d\u5f71\u54cd\u6b63\u786e\u6027（\u65e9\u9192\u4f1a\u518d\u7b49\u4e00\u8f6e）\u3002 */
+static void *lx_tim_main(void *arg) {
+    (void)arg;
+    pthread_mutex_lock(&lx_tim_mtx);
+    for (;;) {
+        if (lx_tim_len == 0) {
+            pthread_cond_wait(&lx_tim_cv, &lx_tim_mtx);
+            continue;
+        }
+        int64_t now = lx_now_ms();
+        int64_t wait = lx_tim_heap[0]->deadline - now;
+        if (wait > 0) {
+            struct timespec ts;
+#ifdef _WIN32
+            ts.tv_sec = (long)time((time_t *)0) + (long)(wait / 1000);
+            ts.tv_nsec = (long)(wait % 1000) * 1000000L;
+#else
+            clock_gettime(CLOCK_REALTIME, &ts);
+            ts.tv_sec += (time_t)(wait / 1000);
+            ts.tv_nsec += (long)(wait % 1000) * 1000000L;
+            if (ts.tv_nsec >= 1000000000L) {
+                ts.tv_sec += 1;
+                ts.tv_nsec -= 1000000000L;
+            }
+#endif
+            pthread_cond_timedwait(&lx_tim_cv, &lx_tim_mtx, &ts);
+            continue;
+        }
+        lx_timer_ent *e = lx_tim_pop();
+        if (!e) continue;
+        void *w = e->waker;
+        pthread_mutex_unlock(&lx_tim_mtx);
+        if (w) lx_waker_wake(w);
+        free(e);
+        if (w) lx_task_handle_timer_unref(w);
+        pthread_mutex_lock(&lx_tim_mtx);
+    }
+    pthread_mutex_unlock(&lx_tim_mtx);
+    return (void *)0;
+}
+
+/* \u6ce8\u518c\uff1a\u8fd4\u56de\u4ee4\u724c（\u4e0d\u662f\u6307\u9488）\u3002waker \u4e3a NULL \u65f6\u5230\u70b9\u53ea\u6e05\u7406\u4e0d\u5524\u9192\u3002 */
+static int64_t lx_timer_register(int64_t deadline, void *waker) {
+    lx_timer_ent *e = (lx_timer_ent *)calloc(1, sizeof(lx_timer_ent));
+    if (!e) { fprintf(stderr, "panic: out of memory\\n"); exit(1); }
+    e->deadline = deadline;
+    e->waker = waker;
+    if (waker) lx_task_handle_timer_ref(waker);
+    pthread_mutex_lock(&lx_tim_mtx);
+    e->id = lx_tim_next_id;
+    lx_tim_next_id += 1;
+    lx_tim_push(e);
+    if (!lx_tim_started) {
+        lx_tim_started = 1;
+        if (pthread_create(&lx_tim_thread, (const pthread_attr_t *)0, lx_tim_main,
+                           (void *)0) == 0) {
+            pthread_detach(lx_tim_thread);
+        }
+    }
+    pthread_cond_broadcast(&lx_tim_cv);
+    pthread_mutex_unlock(&lx_tim_mtx);
+    return (int64_t)e->id;
+}
+
+/* \u53d6\u6d88\uff1a\u53ea\u5728\u672a\u89e6\u53d1\u65f6\u547d\u4e2d\uff1b\u4ee4\u724c\u5df2\u89e6\u53d1/\u5df2\u64a4\u9500\u65f6\u4e3a no-op\u3002 */
+static void lx_timer_cancel(int64_t tok) __attribute__((unused));
+static void lx_timer_cancel(int64_t tok) {
+    if (tok == 0) return;
+    lx_timer_ent *hit = (lx_timer_ent *)0;
+    pthread_mutex_lock(&lx_tim_mtx);
+    for (int64_t i = 0; i < lx_tim_len; i += 1) {
+        if (lx_tim_heap[i]->id == (uint64_t)tok) {
+            hit = lx_tim_heap[i];
+            lx_tim_remove_at(i);
+            break;
+        }
+    }
+    pthread_mutex_unlock(&lx_tim_mtx);
+    if (hit) {
+        void *w = hit->waker;
+        free(hit);
+        if (w) lx_task_handle_timer_unref(w);
+    }
+}
+
+typedef struct lx_sleep_env {
+    int64_t deadline;   /* \u5355\u8c03\u6beb\u79d2\u7edd\u5bf9\u65f6\u523b */
+    int64_t tok;        /* \u6ce8\u518c\u4ee4\u724c（0 = \u672a\u6ce8\u518c） */
+    int st;             /* 0 = \u672a\u6ce8\u518c\uff0c1 = \u5df2\u6ce8\u518c\uff0c2 = Ready */
+} lx_sleep_env;
+
+/* `sleep(d)` 的 poll\uff1a\u9996\u6b21\u6ce8\u518c\u8ba1\u65f6\u5668\u5e76 Pending\uff0c\u5230\u70b9\u540e\u518d\u6765\u5c31 Ready\u3002
+   \u65e9\u9192（\u65e7\u8ba1\u65f6\u5668\u6b8b\u7559\u7684 waker\u3001\u5047\u5524\u9192）\u65f6\u81ea\u5df1\u7684\u8ba1\u65f6\u5668\u4ecd\u5728\uff0c\u7b49\u5b83\u518d\u54cd\u3002 */
+static int lx_sleep_poll(void *envv, void *ret, void *w) {
+    lx_sleep_env *e = (lx_sleep_env *)envv;
+    (void)ret;
+    if (e->st == 0) {
+        if (!w) {
+            lx_sleep_blocking(e->deadline - lx_now_ms());
+            e->st = 2;
+            return 0;
+        }
+        e->st = 1;
+        e->tok = lx_timer_register(e->deadline, w);
+        return 1;
+    }
+    if (lx_now_ms() < e->deadline) return 1;
+    e->st = 2;
+    return 0;
+}
+
 /* 任务体收尾：pending 归零时唤醒 drain */
 static void lx_task_group_task_done(lx_task_group *g) {
     if (!g) return;
@@ -3096,10 +3348,13 @@ void lx_task_handle_release(lx_task_handle *h) {
         dead = (g->refs == 0 && g->pending == 0);
         pthread_mutex_unlock(&g->mtx);
     }
-    free((void *)h->panic_msg.data);
-    pthread_mutex_destroy(&h->mtx);
-    pthread_cond_destroy(&h->cv);
-    free(h);
+    /* M8：计时器可能还握着这个 waker（被丢弃的 sleep / 超时的
+       with_timeout）：等最后一个计时器归还引用再真正释放。 */
+    pthread_mutex_lock(&h->mtx);
+    int can_free = (h->timer_refs == 0);
+    if (!can_free) h->released = 1;
+    pthread_mutex_unlock(&h->mtx);
+    if (can_free) lx_task_handle_free(h);
     if (dead) lx_task_group_free(g);
 }
 
@@ -3645,6 +3900,18 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             self.out.push('\n');
         }
         let polls = std::mem::take(&mut self.poll_cache);
+        // M7 修补：poll 之间会互相引用（`async fn main` 等 poll 内构造另一个
+        // suspending fn 的 future 需要它的 poll 符号），HashMap 的发射顺序
+        // 不保证被引用者在前，因此统一先发前置声明。
+        for name in polls.keys() {
+            let _ = writeln!(
+                self.out,
+                "static int lx_{name}_poll(void *_envv, void *_ret, void *_w);"
+            );
+        }
+        if !polls.is_empty() {
+            self.out.push('\n');
+        }
         for (src, _) in polls.values() {
             self.out.push_str(src);
         }
@@ -3915,7 +4182,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 if susp.contains(caller) {
                     continue;
                 }
-                if callees.iter().any(|c| c == "yield_now" || susp.contains(c)) {
+                if callees.iter().any(|c| is_suspend_origin(c) || susp.contains(c)) {
                     susp.insert(caller.clone());
                     changed = true;
                 }
@@ -3957,7 +4224,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         if let ExprKind::Call { callee, .. } = &base.kind {
             if let ExprKind::Path(p) = &callee.kind {
                 if p.len() == 1 {
-                    return p[0] == "yield_now" || self.suspending_fns.contains(&p[0]);
+                    return is_suspend_origin(&p[0]) || self.suspending_fns.contains(&p[0]);
                 }
             }
         }
@@ -4203,6 +4470,24 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let _ = writeln!(s, "    e->_p{k} = (lx_future *)0;");
     }
 
+    /// M8（§16.7）：`sleep(d)` 的 future 构造——GC env 同时是状态（deadline +
+    /// 计时器令牌 + 阶段）。首次 poll 注册计时器并返回 Pending，
+    /// 到点后 waker 把任务重新入队，再来一次 poll 即 Ready。
+    fn sleep_future_expr(&mut self, args: &[Expr], span: Span) -> (String, Option<CTy>) {
+        if args.len() != 1 {
+            self.err("LX0210", "`sleep` 需要 1 个时长实参（毫秒）", span);
+            for a in args {
+                let _ = self.expr(a);
+            }
+            return ("0".into(), None);
+        }
+        let (x, _) = self.expr(&args[0]);
+        let code = format!(
+            "__extension__ ({{\n    int64_t _d = lx_deadline_in((int64_t)({x}));\n    lx_sleep_env *_se = (lx_sleep_env *)lx_gc_alloc(sizeof(lx_sleep_env));\n    lx_gc_keep((void *)_se);\n    _se->deadline = _d; _se->tok = 0; _se->st = 0;\n    lx_future *_f = (lx_future *)lx_gc_alloc(sizeof(lx_future));\n    lx_gc_keep((void *)_f);\n    _f->fn = &lx_sleep_poll;\n    _f->env = (void *)_se;\n    _f;\n}})"
+        );
+        (code, Some(CTy::Future(Box::new(CTy::Unit))))
+    }
+
     /// M7：suspending async fn / `yield_now` 调用的 poll 形态构造：
     /// `lx_future{fn=&lx_{name}_poll, env=参数+_state+_pK×N 打包}`，结果槽
     /// 仍内联在 future 之后。typedef 由 gen_async_poll 预生成（文件级）。
@@ -4234,6 +4519,9 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             }
             let code = "__extension__ ({\n    int *_ys = (int *)lx_gc_alloc(sizeof(int));\n    lx_gc_keep((void *)_ys);\n    *_ys = 0;\n    lx_future *_f = (lx_future *)lx_gc_alloc(sizeof(lx_future));\n    lx_gc_keep((void *)_f);\n    _f->fn = &lx_yieldnow_poll;\n    _f->env = (void *)_ys;\n    _f;\n})";
             return (code.into(), Some(CTy::Future(Box::new(CTy::Unit))));
+        }
+        if name == "sleep" {
+            return self.sleep_future_expr(args, base.span);
         }
         let Some(sig) = self.fns.get(&name).cloned() else {
             self.err("LX0250", format!("未知函数 `{name}`"), base.span);
@@ -8300,6 +8588,9 @@ static void __N___clear(__N__ *m) {
                         "check_cancelled" => Some(CTy::Bool),
                         // M7：内建挂起源——调用产出 Future<()>
                         "yield_now" => Some(CTy::Future(Box::new(CTy::Unit))),
+                        // M8：`sleep(ms)` → Future<()>；`deadline_in(ms)` → i64 时刻
+                        "sleep" => Some(CTy::Future(Box::new(CTy::Unit))),
+                        "deadline_in" => Some(CTy::I64),
                         "cleanup_total" | "cleanup_failures" | "cleanup_overflow"
                         | "cleanup_spilled" => Some(CTy::I32),
                         "cleanup_spill" => Some(CTy::Unit),
@@ -12439,6 +12730,21 @@ static void __N___clear(__N__ *m) {
                     Some(CTy::Future(Box::new(CTy::Unit))),
                 )
             }
+            // M8（§16.7）：`sleep` 构造 Future；`deadline_in` 直接算绝对毫秒时刻
+            "sleep" => {
+                return self.sleep_future_expr(args, span);
+            }
+            "deadline_in" => {
+                if args.len() != 1 {
+                    self.err("LX0210", "`deadline_in` 需要 1 个时长实参（毫秒）", span);
+                    for a in args {
+                        let _ = self.expr(a);
+                    }
+                    return ("INT64_C(0)".into(), Some(CTy::I64));
+                }
+                let (x, _) = self.expr(&args[0]);
+                (format!("lx_deadline_in((int64_t)({x}))"), Some(CTy::I64))
+            }
             _ => {
                 // 泛型函数：先按实参推断类型参数，再取（或生成）特化实例
                 if let Some(f) = self.generic_fns.get(&name).cloned() {
@@ -15270,6 +15576,43 @@ b"""
             c.contains("static int32_t lx_lambda_"),
             "任务闭包尾类型没有推断成 Future 的 Output"
         );
+    }
+
+    #[test]
+    fn poll_prototypes_precede_definitions() {
+        // M7 修补回归：poll 之间互相引用（跨 poll 构造 future），HashMap
+        // 发射顺序不保证被引用者在前——必须有前置声明，否则 cc 报
+        // use of undeclared identifier
+        let src = "async fn work(n: i32): i32 {\n    yield_now().await\n    n + 1\n}\nfn main() {\n    task_group {\n        let h = spawn work(1).await\n        let v = h.await\n        println(v)\n    }\n}";
+        let (c, _) = gen_c(src);
+        let proto = c
+            .find("static int lx_work_poll(void *_envv, void *_ret, void *_w);")
+            .expect("poll 前置声明缺失");
+        let def = c
+            .find("static int lx_work_poll(void *_envv, void *_ret, void *_w) {")
+            .expect("poll 定义缺失");
+        assert!(proto < def, "poll 定义先于前置声明，跨 poll 引用会编译失败");
+    }
+
+    #[test]
+    fn sleep_builds_timer_future() {
+        let src = "async fn tick(ms: i64): i32 {\n    sleep(ms).await\n    1\n}\nfn main() {\n    task_group {\n        let h = spawn tick(10.ms).await\n        let v = h.await\n        println(v)\n    }\n}";
+        let (c, _) = gen_c(src);
+        assert!(c.contains("lx_sleep_poll"), "缺少 sleep poll");
+        assert!(c.contains("lx_sleep_env"), "缺少 sleep env");
+        assert!(c.contains("lx_timer_register"), "缺少计时器注册");
+        assert!(
+            c.contains("lx_deadline_in((int64_t)("),
+            "sleep 实参未走 deadline_in 构造"
+        );
+    }
+
+    #[test]
+    fn deadline_in_builtin_emits_call() {
+        let src = "fn main() {\n    let d = deadline_in(50.ms)\n    println(d > 0)\n}";
+        let (c, _) = gen_c(src);
+        assert!(c.contains("lx_deadline_in((int64_t)"), "deadline_in 未发射运行时调用");
+        assert!(c.contains("lx_now_ms"), "缺少单调时钟");
     }
 
     #[test]

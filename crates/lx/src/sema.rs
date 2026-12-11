@@ -114,6 +114,13 @@ pub enum Ty {
     Error,
 }
 
+/// M8：内建挂起源名单——真挂起传染与 await 判定都以此为种子。
+/// codegen 侧有一份同名名单（`compute_suspending`），
+/// 两边不一致时 LX0251 fail loud。
+pub(crate) fn is_suspend_origin(name: &str) -> bool {
+    matches!(name, "yield_now" | "sleep" | "with_timeout")
+}
+
 impl Default for Ty {
     fn default() -> Ty {
         Ty::Unit
@@ -554,7 +561,7 @@ impl Checker {
                 if susp.contains(caller) {
                     continue;
                 }
-                if callees.iter().any(|c| c == "yield_now" || susp.contains(c)) {
+                if callees.iter().any(|c| is_suspend_origin(c) || susp.contains(c)) {
                     susp.insert(caller.clone());
                     changed = true;
                 }
@@ -566,7 +573,7 @@ impl Checker {
         let sites = std::mem::take(&mut self.await_sites);
         for site in sites {
             let Some(callee) = site.callee else { continue };
-            if !(callee == "yield_now" || susp.contains(&callee)) {
+            if !(is_suspend_origin(&callee) || susp.contains(&callee)) {
                 continue;
             }
             if !site.stmt_site || site.nested {
@@ -4143,6 +4150,27 @@ impl Checker {
                 }
             }
             return Ty::Future(Box::new(Ty::Unit));
+        }
+        // M8（§16.7）：计时器系挂起源。`sleep(ms)` 产出 `Future<()>`，
+        // `deadline_in(ms)` 产出单调时钟的绝对毫秒时刻（v1 用 i64 承载，
+        // 不建立 Duration/Deadline 名义类型）。
+        if callee_name.as_deref() == Some("sleep") {
+            if args.len() != 1 {
+                self.err("LX0210", "`sleep` 需要 1 个时长实参（毫秒）");
+            }
+            for a in args {
+                let _ = self.expr_nc(a, None);
+            }
+            return Ty::Future(Box::new(Ty::Unit));
+        }
+        if callee_name.as_deref() == Some("deadline_in") {
+            if args.len() != 1 {
+                self.err("LX0210", "`deadline_in` 需要 1 个时长实参（毫秒）");
+            }
+            for a in args {
+                let _ = self.expr_nc(a, None);
+            }
+            return Ty::Int(IntTy::I64);
         }
         // Enum::Variant(...) 或普通函数
         let callee_ty = match &callee.kind {
@@ -10266,6 +10294,45 @@ fn main() { println(0) }
     }
 
     // ---- M7（§16.3 真挂起）：yield_now 内建 / E0408 / E0409 -------------
+
+    #[test]
+    fn duration_literal_folds_to_ms() {
+        // M8：`5.seconds` 在语法层折算成 5000（i64），不需要运行时单位类型
+        let src = "fn main() {\n    println(5.seconds)\n    println(30.ms)\n}";
+        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
+    }
+
+    #[test]
+    fn sleep_await_in_task_body_is_fine() {
+        let src = r#"
+async fn tick(ms: i64): i32 {
+    sleep(ms).await
+    1
+}
+fn main() {
+    task_group {
+        let h = spawn tick(10.ms).await
+        let v = h.await
+        println(v)
+    }
+}
+"#;
+        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
+    }
+
+    #[test]
+    fn sleep_outside_async_context_e0404() {
+        let src = "fn main() {\n    let v = sleep(10.ms).await\n}";
+        let got = codes(src);
+        assert!(got.contains(&"E0404"), "{got:?}");
+    }
+
+    #[test]
+    fn sleep_wrong_args() {
+        let src = "fn main() {\n    let f = sleep()\n    println(1)\n}";
+        let got = codes(src);
+        assert!(got.contains(&"LX0210"), "{got:?}");
+    }
 
     #[test]
     fn yield_now_await_in_task_body_is_fine() {
