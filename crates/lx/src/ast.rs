@@ -37,6 +37,9 @@ pub struct FnDecl {
     pub is_pub: bool,
     /// `async fn`：v1.1 第 16 章的语法入口。除 `drop` 定义检查（E0201）外尚未实现。
     pub is_async: bool,
+    /// `blocking fn`：§17.5 API 侧阻塞标注。drop 内调用报 E0214，
+    /// async 上下文调用报 E0520（框架，待异步接线）。
+    pub is_blocking: bool,
     /// `#[test]` 等属性；目前只支持 `#[test]`。
     pub attrs: Vec<Attr>,
     pub name: String,
@@ -391,6 +394,11 @@ pub enum ExprKind {
     /// §17.3/§16.6 `spawn <expr>`：body 恒为 0 参闭包（parser 把后缀表达式包进
     /// 块体），只能在 task_group 块内出现（E0410），返回 TaskHandle<T>
     Spawn {
+        body: Box<Expr>,
+    },
+    /// §17.5 `spawn_blocking <expr>`：提交阻塞池（与工作池分离），返回
+    /// TaskHandle<T>；不要求在 task_group 块内（组内出现则计入 drain）
+    SpawnBlocking {
         body: Box<Expr>,
     },
     /// §16.6 `task_group { … }`：唯一的并发收束方式；块退出时 drain——
@@ -976,6 +984,10 @@ fn dump_expr(d: &mut Dumper, depth: usize, e: &Expr) {
         }
         ExprKind::Spawn { body } => {
             d.line(depth, "Spawn");
+            dump_expr(d, depth + 1, body);
+        }
+        ExprKind::SpawnBlocking { body } => {
+            d.line(depth, "SpawnBlocking");
             dump_expr(d, depth + 1, body);
         }
         ExprKind::TaskGroup { body } => {

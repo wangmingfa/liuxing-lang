@@ -2464,6 +2464,84 @@ void lx_rt_task_free(lx_rt_task *t) {
     free(t);
 }
 
+/* §17.5 阻塞池：与工作池分离的线程集合，容量独立配置（默认 2×核数，
+   LX_BLOCKING 覆盖）。排队不占用工作线程，work stealing 不会把阻塞任务
+   搬进工作池。懒启动：第一次提交阻塞任务时才拉起线程。 */
+static lx_rt_task *lx_rt_bq_head, *lx_rt_bq_tail;
+static pthread_mutex_t lx_rt_bq_mtx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t lx_rt_bq_cv = PTHREAD_COND_INITIALIZER;
+static int lx_rt_bstopping;
+static pthread_t *lx_rt_btids;
+static int lx_rt_bn;
+static int lx_rt_bstarted;
+
+static void *lx_rt_blocking_main(void *arg) {
+    (void)arg;
+    lx_gc_tls_init();
+    for (;;) {
+        pthread_mutex_lock(&lx_rt_bq_mtx);
+        lx_rt_task *t = lx_rt_bq_head;
+        if (t) {
+            lx_rt_bq_head = t->next;
+            if (!lx_rt_bq_head) lx_rt_bq_tail = NULL;
+        } else if (lx_rt_bstopping) {
+            pthread_mutex_unlock(&lx_rt_bq_mtx);
+            break;
+        } else {
+            /* 空闲等待 = 安全阻塞（回收者可直接扫本线程） */
+            lx_gc_mark_waiter();
+            pthread_cond_wait(&lx_rt_bq_cv, &lx_rt_bq_mtx);
+            lx_gc_unmark_waiter();
+            pthread_mutex_unlock(&lx_rt_bq_mtx);
+            continue;
+        }
+        pthread_mutex_unlock(&lx_rt_bq_mtx);
+        lx_rt_run(t);
+    }
+    lx_gc_thread_exit();
+    return NULL;
+}
+
+static void lx_rt_blocking_kickoff(void) {
+    if (lx_rt_bstarted) return;
+    int n = 0;
+    const char *env = getenv("LX_BLOCKING");
+    if (env) { long v = atol(env); if (v > 0) n = (int)v; }
+    if (n <= 0) {
+#ifdef _WIN32
+        SYSTEM_INFO si;
+        GetSystemInfo(&si);
+        long c = (long)si.dwNumberOfProcessors;
+#else
+        long c = sysconf(_SC_NPROCESSORS_ONLN);
+#endif
+        n = (c > 0 ? (int)c : 1) * 2;
+    }
+    lx_rt_btids = (pthread_t *)calloc((size_t)n, sizeof(pthread_t));
+    if (!lx_rt_btids) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+    lx_rt_bn = n;
+    lx_rt_bstarted = 1;
+    for (int i = 0; i < n; i += 1)
+        pthread_create(&lx_rt_btids[i], NULL, lx_rt_blocking_main, NULL);
+}
+
+static void lx_rt_submit_blocking(void (*fn)(void *, lx_rt_task *), void *env, int managed) {
+    lx_rt_blocking_kickoff();
+    lx_rt_task *t = (lx_rt_task *)calloc(1, sizeof(lx_rt_task));
+    if (!t) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+    t->fn = fn;
+    t->env = env;
+    t->managed = managed;
+    pthread_mutex_init(&t->mtx, NULL);
+    pthread_cond_init(&t->cv, NULL);
+    pthread_mutex_lock(&lx_rt_bq_mtx);
+    t->next = NULL;
+    if (lx_rt_bq_tail) lx_rt_bq_tail->next = t; else lx_rt_bq_head = t;
+    lx_rt_bq_tail = t;
+    pthread_cond_broadcast(&lx_rt_bq_cv);
+    pthread_mutex_unlock(&lx_rt_bq_mtx);
+}
+
 /* 收工：先标记 shutdown 唤醒空闲线程，join 之后把注入队列里还没被取走的
    任务在主线程跑完（worker 只在队列空 + shutdown 时退出，正常不会剩；
    这是防御性兜底）。调用契约：shutdown 前所有句柄都已 wait。 */
@@ -2476,6 +2554,23 @@ void lx_rt_shutdown(void) {
     for (int i = 0; i < lx_rt_nworkers; i += 1) pthread_join(lx_rt_tids[i], NULL);
     lx_rt_task *t;
     while ((t = lx_rt_inject_pop())) lx_rt_run(t);
+    /* 停阻塞池（§17.5）：契约是 shutdown 前所有句柄都已 wait，剩余任务
+       只可能是防御性兜底——排队未启动的在主线程跑完 */
+    pthread_mutex_lock(&lx_rt_bq_mtx);
+    lx_rt_bstopping = 1;
+    pthread_cond_broadcast(&lx_rt_bq_cv);
+    pthread_mutex_unlock(&lx_rt_bq_mtx);
+    for (int i = 0; i < lx_rt_bn; i += 1) pthread_join(lx_rt_btids[i], NULL);
+    while ((t = lx_rt_bq_head)) {
+        lx_rt_bq_head = t->next;
+        if (!lx_rt_bq_head) lx_rt_bq_tail = NULL;
+        lx_rt_run(t);
+    }
+    free(lx_rt_btids);
+    lx_rt_btids = NULL;
+    lx_rt_bn = 0;
+    lx_rt_bstarted = 0;
+    lx_rt_bstopping = 0;
     for (int i = 0; i < lx_rt_nworkers; i += 1) pthread_mutex_destroy(&lx_rt_qs[i].mtx);
     free(lx_rt_qs);
     free(lx_rt_tids);
@@ -2611,16 +2706,42 @@ static lx_task_handle *lx_task_spawn(lx_closure *task, size_t ret_size,
     h->task = *task;
     pthread_mutex_init(&h->mtx, NULL);
     pthread_cond_init(&h->cv, NULL);
-    pthread_mutex_lock(&g->mtx);
-    g->pending += 1;
-    g->refs += 1;
-    pthread_mutex_unlock(&g->mtx);
+    if (g) {
+        pthread_mutex_lock(&g->mtx);
+        g->pending += 1;
+        g->refs += 1;
+        pthread_mutex_unlock(&g->mtx);
+    }
     lx_rt_submit_ex(body, h, 1);
+    return h;
+}
+
+/* §17.5 spawn_blocking：同 spawn 的句柄与任务体，任务提交阻塞池。
+   组可以为 NULL（块外调用不计 drain；组内调用传组，计入 pending）。 */
+static lx_task_handle *lx_task_spawn_blocking(lx_closure *task, size_t ret_size,
+                                              void (*body)(void *, lx_rt_task *),
+                                              lx_task_group *g) {
+    if (!lx_rt_started) lx_rt_start(0);
+    lx_task_handle *h = (lx_task_handle *)malloc(sizeof(lx_task_handle) + ret_size);
+    if (!h) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+    memset(h, 0, sizeof(*h));
+    h->group = g;
+    h->task = *task;
+    pthread_mutex_init(&h->mtx, NULL);
+    pthread_cond_init(&h->cv, NULL);
+    if (g) {
+        pthread_mutex_lock(&g->mtx);
+        g->pending += 1;
+        g->refs += 1;
+        pthread_mutex_unlock(&g->mtx);
+    }
+    lx_rt_submit_blocking(body, h, 1);
     return h;
 }
 
 /* 任务体收尾：pending 归零时唤醒 drain */
 static void lx_task_group_task_done(lx_task_group *g) {
+    if (!g) return;
     pthread_mutex_lock(&g->mtx);
     g->pending -= 1;
     if (g->pending <= 0) pthread_cond_broadcast(&g->cv);
@@ -2667,10 +2788,13 @@ void lx_task_handle_release(lx_task_handle *h) {
     pthread_mutex_unlock(&h->mtx);
     if (need_wait) (void)lx_task_wait(h);
     lx_task_group *g = h->group;
-    pthread_mutex_lock(&g->mtx);
-    g->refs -= 1;
-    int dead = (g->refs == 0 && g->pending == 0);
-    pthread_mutex_unlock(&g->mtx);
+    int dead = 0;
+    if (g) {
+        pthread_mutex_lock(&g->mtx);
+        g->refs -= 1;
+        dead = (g->refs == 0 && g->pending == 0);
+        pthread_mutex_unlock(&g->mtx);
+    }
     free((void *)h->panic_msg.data);
     pthread_mutex_destroy(&h->mtx);
     pthread_cond_destroy(&h->cv);
@@ -7229,7 +7353,7 @@ static void __N___clear(__N__ *m) {
                 *bound = saved;
             }
             // §17.3：spawn 的 body 也是 0 参闭包，走同一条捕获分析
-            ExprKind::Spawn { body } => {
+            ExprKind::Spawn { body } | ExprKind::SpawnBlocking { body } => {
                 let saved = bound.clone();
                 if self.capture_scan {
                     self.capture_depth += 1;
@@ -9398,6 +9522,49 @@ static void __N___clear(__N__ *m) {
                 };
                 let code = format!(
                     "__extension__ ({{ lx_closure _st{id} = {cc}; lx_task_handle *_h{id} = lx_task_spawn(&_st{id}, {retsz}, &{name}, {gname}); _h{id}; }})"
+                );
+                (code, Some(CTy::TaskHandle(Box::new(ret))))
+            }
+            ExprKind::SpawnBlocking { body } => {
+                // §17.5：spawn_blocking 提交阻塞池（与工作池分离）。任务体包装
+                // 与 spawn 相同（TLS 上下文 + panic 捕获 + 完成通知）；组可以
+                // 为 NULL（块外调用不计 drain），组内则计入 pending。
+                let gname = self
+                    .task_groups
+                    .last()
+                    .cloned()
+                    .unwrap_or_else(|| "(lx_task_group *)0".into());
+                let (cc, ct) = self.expr(body);
+                let ret = match &ct {
+                    Some(CTy::Closure { ret, .. }) => (**ret).clone(),
+                    _ => CTy::Unit,
+                };
+                self.lambda_id += 1;
+                let id = self.lambda_id;
+                let name = format!("lx_task_body_{id}");
+                let retc = ret.c();
+                let work = if ret == CTy::Unit {
+                    "        ((void (*)(void *))_h->task.fn)(_h->task.env);\n".to_string()
+                } else {
+                    format!(
+                        "        {retc} _r = (({retc} (*)(void *))_h->task.fn)(_h->task.env);\n        memcpy(lx_task_ret(_h), &_r, sizeof(_r));\n"
+                    )
+                };
+                let body_src = format!(
+                    "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        lx_str m = lx_panic_msg;\n        char *buf = (char *)malloc((size_t)m.len + 1);\n        if (buf) {{ memcpy(buf, m.data, (size_t)m.len); buf[m.len] = '\\0'; }}\n        _h->has_panic = 1;\n        _h->panic_msg.data = buf;\n        _h->panic_msg.len = m.len;\n        lx_panicking = 0;\n    }}\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    pthread_mutex_lock(&_h->mtx);\n    _h->done = 1;\n    pthread_cond_broadcast(&_h->cv);\n    pthread_mutex_unlock(&_h->mtx);\n    lx_task_group_task_done(_h->group);\n"
+                );
+                self.lambdas.push((
+                    name.clone(),
+                    format!("void {name}(void *arg, lx_rt_task *self)"),
+                    body_src,
+                ));
+                let retsz = if ret == CTy::Unit {
+                    "0".to_string()
+                } else {
+                    format!("sizeof({retc})")
+                };
+                let code = format!(
+                    "__extension__ ({{ lx_closure _st{id} = {cc}; lx_task_handle *_h{id} = lx_task_spawn_blocking(&_st{id}, {retsz}, &{name}, {gname}); _h{id}; }})"
                 );
                 (code, Some(CTy::TaskHandle(Box::new(ret))))
             }
@@ -13741,6 +13908,41 @@ b"""
         assert!(
             c.contains("lx_task_handle_release(v_h);"),
             "句柄作用域退出没有等待并归还组引用"
+        );
+    }
+
+    #[test]
+    fn spawn_blocking_is_wired_end_to_end() {
+        let (c, d) = gen_c(
+            "blocking fn rd(n: i64): i64 { n * 2 }\nfn main() {\n    let h = spawn_blocking rd(21)\n    let v = h.await\n    println(v)\n    task_group {\n        let h2 = spawn_blocking rd(1)\n        let v2 = h2.await\n        println(v2)\n    }\n}",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        // 阻塞池运行时：独立队列 + 懒启动（默认 2×核数，LX_BLOCKING 覆盖）
+        assert!(
+            c.contains("static void *lx_rt_blocking_main(void *arg)")
+                && c.contains("lx_rt_blocking_kickoff(void)")
+                && c.contains("getenv(\"LX_BLOCKING\")")
+                && c.contains("(c > 0 ? (int)c : 1) * 2"),
+            "阻塞池运行时没有接上"
+        );
+        // spawn_blocking：同 spawn 的任务体包装，提交走阻塞队列，组可 NULL
+        assert!(
+            c.contains("static lx_task_handle *lx_task_spawn_blocking(")
+                && c.contains("lx_rt_submit_blocking(body, h, 1);")
+                && c.contains("lx_task_spawn_blocking(&_st")
+                && c.contains("if (g) {"),
+            "spawn_blocking 没有接上阻塞池"
+        );
+        // shutdown 停阻塞池
+        assert!(
+            c.contains("lx_rt_bstopping = 1;") && c.contains("pthread_join(lx_rt_btids[i], NULL);"),
+            "shutdown 没有停阻塞池"
+        );
+        // 组内 spawn_blocking 计入组（第二个调用传 _tgN）；块外传 NULL
+        assert!(c.contains(", _tg"), "组内 spawn_blocking 没有计入组 drain");
+        assert!(
+            c.contains("(lx_task_group *)0);"),
+            "块外 spawn_blocking 没有传 NULL 组"
         );
     }
 
