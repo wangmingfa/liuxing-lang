@@ -37,8 +37,8 @@
         ],
         "configuration": "./language-configuration.json",
         "icon": {
-          "light": "./icons/lx-light.svg",
-          "dark": "./icons/lx-dark.svg"
+          "light": "./icons/lx-light.png",
+          "dark": "./icons/lx-dark.png"
         }
       }
     ],

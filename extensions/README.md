@@ -33,9 +33,9 @@ ln -sfn "$PWD/extensions/vscode-lx" ~/.vscode/extensions/wmf.liuxing-lang-0.0.1
 
 - Zed：Tree-sitter 语法高亮、括号匹配、自动缩进、代码大纲
 - VSCode：TextMate 语法高亮、括号/引号配对、注释与缩进规则、25 条 snippet（`fn`/`struct`/`match`/`iter`/`defer` 等）
-- 文件图标：`.lx` 与 `lx.toml` 用项目 logo（`assets/logo.svg` 派生的两份小图标）
+- 文件图标：`.lx` 与 `lx.toml` 用项目 logo（`assets/logo.png` 派生的两份小图标）
   - Zed：扩展自带 `Liuxing Icons` 图标主题（`icon_themes/lx-icons.json`），在 `zed: icon theme selector` 里选它即可
-  - VSCode：走 `contributes.languages[].icon`（`icons/lx-dark.svg` / `icons/lx-light.svg`），凡是"语言图标"生效的图标主题（含默认 Seti）都会用它
+  - VSCode：走 `contributes.languages[].icon`（`icons/lx-dark.png` / `icons/lx-light.png`），凡是"语言图标"生效的图标主题（含默认 Seti）都会用它
 - 两者共用 `lx lsp`：实时诊断、悬停签名、分层文档符号；改子模块时父文件诊断会连带刷新
 - 跳转定义（`lx lsp`）覆盖四类：限定路径 `@shape::poly::name()`、`use` 后裸名 `fib(10)`、`use` 行上的每一段（模块段跳文件、末段跳符号）、依赖别名 `use libpkg::hi;`（按 `lx.toml [deps]` + 依赖自己的 `[lib] path` 定位）。包根 = 最近的 `lx.toml` 所在目录，`@`/`self::`/`super::` 相对它解析
 
