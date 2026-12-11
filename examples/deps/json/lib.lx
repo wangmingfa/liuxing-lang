@@ -1,0 +1,4 @@
+// 依赖包的根模块（`lib.lx`）：`json::parse` 就是这里；`@` 指 json 自己的根
+pub fn parse(s: str): i32 {
+    @util::twice(s.len() as i32)
+}

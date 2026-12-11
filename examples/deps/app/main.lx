@@ -1,0 +1,9 @@
+// 依赖用法：首段是 `lx.toml [deps]` 里的别名，不带 `@`（`@` 只指自己的包）
+use json::parse;
+use json::util::twice as two;
+
+fn main() {
+    println(parse("42"))            // 42 的两个字节 × 2 = 4
+    println(two(5))                 // 10
+    println(json::util::twice(7))   // 14
+}

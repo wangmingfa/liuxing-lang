@@ -39,6 +39,8 @@ pub struct Renamer {
     enums: HashSet<String>,
     /// 模块前缀（"" = 包根）→ use 绑定：名字 → 绝对键
     uses: HashMap<String, HashMap<String, String>>,
+    /// 依赖别名：这些名字是别的包的根，`@`/裸名查找在包边界停住
+    pkg_deps: Vec<String>,
 }
 
 /// 改写整个程序：返回摊平 + 改名后的项列表。
@@ -50,6 +52,7 @@ pub fn rename_program(prog: &Program) -> Program {
         structs: HashSet::new(),
         enums: HashSet::new(),
         uses: HashMap::new(),
+        pkg_deps: prog.pkg_deps.clone(),
     };
     let mut base = Vec::new();
     r.collect(&prog.items, &mut base);
@@ -58,7 +61,10 @@ pub fn rename_program(prog: &Program) -> Program {
     let mut out = Vec::new();
     let mut base = Vec::new();
     r.rewrite_items(&prog.items, &mut base, &mut out);
-    Program { items: out }
+    Program {
+        items: out,
+        pkg_deps: prog.pkg_deps.clone(),
+    }
 }
 
 impl Renamer {
@@ -124,12 +130,25 @@ impl Renamer {
     // ---- 解析 -----------------------------------------------------------
 
     /// 源码路径 → 候选绝对键（与 sema::path_keys 同一套规则）
+    /// 当前包的根在模块路径里的长度（入口包 0，依赖包 1 = 别名那段）
+    fn pkg_root_len(&self, base: &[String]) -> usize {
+        match base.first() {
+            Some(first) if self.pkg_deps.contains(first) => 1,
+            _ => 0,
+        }
+    }
+
     fn candidates(&self, base: &[String], segs: &[String]) -> Vec<String> {
         let Some(head) = segs.first() else {
             return Vec::new();
         };
+        let floor = self.pkg_root_len(base);
         match head.as_str() {
-            "@" => vec![segs[1..].join("::")],
+            "@" => {
+                let mut v = base[..floor].to_vec();
+                v.extend_from_slice(&segs[1..]);
+                vec![v.join("::")]
+            }
             "self" => {
                 let mut v = base.to_vec();
                 v.extend_from_slice(&segs[1..]);
@@ -139,14 +158,16 @@ impl Renamer {
                 let n = segs.iter().take_while(|s| s.as_str() == "super").count();
                 let mut v = base.to_vec();
                 for _ in 0..n {
-                    v.pop();
+                    if v.len() > floor {
+                        v.pop();
+                    }
                 }
                 v.extend_from_slice(&segs[n..]);
                 vec![v.join("::")]
             }
             _ => {
                 let mut out = Vec::new();
-                for i in (0..=base.len()).rev() {
+                for i in (floor..=base.len()).rev() {
                     let mut v = base[..i].to_vec();
                     v.extend_from_slice(segs);
                     out.push(v.join("::"));
@@ -172,7 +193,8 @@ impl Renamer {
 
     /// 裸名字：模块链 → use 绑定
     fn resolve_bare(&self, base: &[String], name: &str) -> Option<String> {
-        for i in (0..=base.len()).rev() {
+        let floor = self.pkg_root_len(base);
+        for i in (floor..=base.len()).rev() {
             let mut v = base[..i].to_vec();
             v.push(name.to_string());
             let k = v.join("::");
@@ -180,7 +202,7 @@ impl Renamer {
                 return Some(k);
             }
         }
-        for i in (0..=base.len()).rev() {
+        for i in (floor..=base.len()).rev() {
             if let Some(m) = self.uses.get(&base[..i].join("::")) {
                 if let Some(k) = m.get(name) {
                     return Some(k.clone());
@@ -693,6 +715,20 @@ mod tests {
         assert_eq!(mangle("a::b::f"), "a__b__f");
         assert_eq!(display_name("a__b__f"), "a::b::f");
         assert_eq!(mangle("main"), "main");
+    }
+
+    #[test]
+    fn dep_package_prefix_kept_in_mangled_names() {
+        // 依赖 `json` 的根模块和子模块都带上别名段
+        let mut diags = Vec::new();
+        let toks = crate::lexer::lex(
+            "mod json {\n  pub fn parse(): i32 { @util::twice() }\n  mod util {\n    pub fn twice(): i32 { 2 }\n  }\n}\nfn main() { println(json::parse()) }",
+            &mut diags,
+        );
+        let mut prog = crate::parser::parse_program(&toks, &mut diags);
+        prog.pkg_deps = vec!["json".to_string()];
+        let p = rename_program(&prog);
+        assert_eq!(fn_names(&p), vec!["json__parse", "json__util__twice", "main"]);
     }
 
     #[test]

@@ -397,7 +397,10 @@ impl Parser<'_, '_> {
                 }
             }
         }
-        Program { items }
+        Program {
+            items,
+            pkg_deps: Vec::new(),
+        }
     }
 
     fn recover_item(&mut self) {

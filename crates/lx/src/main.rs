@@ -10,12 +10,24 @@ mod docmd;
 mod fmt;
 mod lexer;
 mod lsp;
+mod manifest;
 mod modnames;
 mod module;
 mod parser;
 mod sema;
 
 use std::process::ExitCode;
+
+/// 读入口文件同目录的 `lx.toml`。出错时打印并返回 `None`。
+fn load_manifest(path: &str) -> Option<manifest::Manifest> {
+    match manifest::load_for(path) {
+        Ok(m) => Some(m),
+        Err(e) => {
+            eprintln!("error[{code}]: {msg}\n  --> {path}", code = e.code, msg = e.msg, path = e.path);
+            None
+        }
+    }
+}
 
 const USAGE: &str = "\
 lx — Liuxing 编译器（流星）
@@ -221,7 +233,11 @@ fn check_file(path: &str, dump: bool, syntax_only: bool, verify: bool) -> u8 {
 
     // 跨文件模块：先把 `mod NAME;` 展开成 inline 块，后续各阶段无需感知多文件。
     // `sm` 负责把合并坐标的诊断翻译回原文件与行号。
-    let (src, sm) = match module::expand_file(&raw, path, &module::FsResolver) {
+    let man = match load_manifest(path) {
+        Some(m) => m,
+        None => return 2,
+    };
+    let (src, sm) = match module::expand_file_with(&raw, path, &module::FsResolver, &man.deps) {
         Ok(v) => v,
         Err(e) => {
             let d = diagnostics::Diag::new(e.code, e.msg, e.span);
@@ -232,7 +248,8 @@ fn check_file(path: &str, dump: bool, syntax_only: bool, verify: bool) -> u8 {
 
     let mut diags = Vec::new();
     let tokens = lexer::lex(&src, &mut diags);
-    let program = parser::parse_program(&tokens, &mut diags);
+    let mut program = parser::parse_program(&tokens, &mut diags);
+    program.pkg_deps = man.dep_aliases();
     // 语法有错就不再跑语义，避免级联噪声
     if !syntax_only && diags.is_empty() {
         let sema_diags = sema::check(&program);
@@ -339,7 +356,11 @@ fn build(args: &[String], run: bool) -> u8 {
         }
     };
     // 跨文件模块展开（见 `mod module`）：合并源码 + 来源映射
-    let (src, sm) = match module::expand_file(&raw, path, &module::FsResolver) {
+    let man = match load_manifest(path) {
+        Some(m) => m,
+        None => return 2,
+    };
+    let (src, sm) = match module::expand_file_with(&raw, path, &module::FsResolver, &man.deps) {
         Ok(v) => v,
         Err(e) => {
             let d = diagnostics::Diag::new(e.code, e.msg, e.span);
@@ -349,7 +370,8 @@ fn build(args: &[String], run: bool) -> u8 {
     };
     let mut diags = Vec::new();
     let tokens = lexer::lex(&src, &mut diags);
-    let program = parser::parse_program(&tokens, &mut diags);
+    let mut program = parser::parse_program(&tokens, &mut diags);
+    program.pkg_deps = man.dep_aliases();
     if diagnostics::error_count(&diags) > 0 {
         for d in &diags {
             eprintln!("{}", sm.render(d));
@@ -613,7 +635,11 @@ fn test_one_file(
             return 2;
         }
     };
-    let (src, sm) = match module::expand_file(&raw, path, &module::FsResolver) {
+    let man = match load_manifest(path) {
+        Some(m) => m,
+        None => return 2,
+    };
+    let (src, sm) = match module::expand_file_with(&raw, path, &module::FsResolver, &man.deps) {
         Ok(v) => v,
         Err(e) => {
             let d = diagnostics::Diag::new(e.code, e.msg, e.span);
@@ -623,7 +649,8 @@ fn test_one_file(
     };
     let mut diags = Vec::new();
     let tokens = lexer::lex(&src, &mut diags);
-    let program = parser::parse_program(&tokens, &mut diags);
+    let mut program = parser::parse_program(&tokens, &mut diags);
+    program.pkg_deps = man.dep_aliases();
     if diagnostics::error_count(&diags) > 0 {
         for d in &diags {
             eprintln!("{}", sm.render(d));
