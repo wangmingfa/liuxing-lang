@@ -1,0 +1,85 @@
+// 影子 std 的「方法形态」：同一个 `chars` 实现，写进 `impl str` 并**同名覆盖**
+// 编译器内置的 `str.chars()`。这是标准库从「编译器内建」迁到「lx 实现」的预演：
+// 只要 impl 通道在，内置分派就可以逐个删掉。
+//
+// 为什么单独一个文件：一旦 `impl str` 覆盖了 `chars`，同一程序里内置实现就不可达，
+// 没法再对拍。所以「内置 vs 自由函数」的对拍留在 shadow_str.lx + diff.lx，
+// 这里只验证「impl 覆盖后结果仍然正确」。
+//
+// 语言细节（与 shadow_str.lx 同源）：
+// - `s[i]` 是 `char`（单字节、有符号），`char as u32` 会符号扩展，取无符号字节要 `& 0xFF`；
+// - `char as u8` 不允许（LX0235），只能先转 u32 再掩码；
+// - 方法之间可以互相调用（`self.decode_at(i)`），但别在内层调同名方法，会无限递归。
+
+impl str {
+    fn chars(&self): Vec<u32> {
+        let mut out: Vec<u32> = Vec::new()
+        let mut i: i64 = 0
+        let n = self.len() as i64
+        while i < n {
+            let (cp, step) = self.decode_at(i)
+            out.push(cp)
+            i = i + step
+        }
+        return out
+    }
+
+    fn decode_at(&self, i: i64): (u32, i64) {
+        let n = self.len() as i64
+        let b0 = (self[i] as u32) & 0xFF
+        if b0 < 0x80 {
+            return (b0, 1_i64)
+        }
+        let mut len: i64 = 0
+        if b0 >= 0xF0 {
+            len = 4
+        } else if b0 >= 0xE0 {
+            len = 3
+        } else if b0 >= 0xC0 {
+            len = 2
+        }
+        // 孤立续字节（0x80..0xBF）或截断的多字节序列：算一个坏字节
+        if len == 0 || i + len > n {
+            return (0xFFFD, 1_i64)
+        }
+        let mut mask: u32 = 0x1F
+        if len == 3 {
+            mask = 0x0F
+        } else if len == 4 {
+            mask = 0x07
+        }
+        let mut cp: u32 = b0 & mask
+        let mut k: i64 = 1
+        while k < len {
+            let cc = (self[i + k] as u32) & 0xFF
+            if (cc & 0xC0) != 0x80 {
+                return (0xFFFD, 1_i64)
+            }
+            cp = (cp << 6) | (cc & 0x3F)
+            k = k + 1
+        }
+        return (cp, len)
+    }
+}
+
+fn dump(s: str) {
+    let cs = s.chars()
+    let mut line = to_string(cs.len())
+    let mut i: i64 = 0
+    let n = cs.len() as i64
+    while i < n {
+        line = line + " " + to_string(cs[i])
+        i = i + 1
+    }
+    println(line)
+}
+
+fn main() {
+    dump("")
+    dump("abc")
+    dump("流星A")
+    dump("é")
+    dump("日本語")
+    dump("🎉")
+    println("impl-std: OK")
+}

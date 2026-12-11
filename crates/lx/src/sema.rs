@@ -1175,10 +1175,20 @@ impl Checker {
 
         self.scopes.push(HashMap::new());
         self.self_ty = impl_target.clone();
+        // 内建类型的 `impl`：`self` 一律按值绑定（`str` 是 16 字节可复制视图，
+        // 代码生成也按值传）。否则方法体里 `self + "…"` 这类算术会看到 `&str`。
+        let builtin_self = impl_target
+            .as_ref()
+            .filter(|t| builtin_impl_key(t).is_some())
+            .cloned();
 
         // 参数
         for p in &f.params {
-            match p.self_kind {
+            let self_kind = match p.self_kind {
+                Some(_) if builtin_self.is_some() => Some(SelfKind::Value),
+                k => k,
+            };
+            match self_kind {
                 Some(SelfKind::Value) => {
                     let ty = impl_target.clone().unwrap_or(Ty::Error);
                     self.declare_local("self", ty, p.is_mut, false, f.span);
@@ -4224,6 +4234,13 @@ impl Checker {
                 }
             }
         }
+        // 内建类型上的用户 impl 优先于内建方法：`impl str { fn chars(&self) ... }`
+        // 覆盖内置实现，这是标准库从「编译器内建」迁到「lx 实现」的开关。
+        if let Some(key) = builtin_impl_key(&deref)
+            && self.methods.contains_key(&(key.clone(), name.to_string()))
+        {
+            return self.user_method(&key, name, args, base, &deref);
+        }
         if matches!(deref, Ty::Str) {
             match name {
                 "len" | "is_empty" => {
@@ -5041,13 +5058,20 @@ impl Checker {
                 }
             }
         }
-        let Some(mut m) = self.methods.get(&(key.clone(), name.to_string())).cloned() else {
+        if !self.methods.contains_key(&(key.clone(), name.to_string())) {
             self.err("LX0220", format!("类型 `{key}` 上没有方法 `{name}`"));
             for a in args {
                 let _ = self.expr(a, None);
             }
             return Ty::Error;
-        };
+        }
+        self.user_method(&key, name, args, base, &deref)
+    }
+
+    /// 用户 `impl` 里声明的方法（含给内建类型写的 impl）。
+    /// 调用方负责先确认 `methods` 表里有 `(key, name)`。
+    fn user_method(&mut self, key: &str, name: &str, args: &[Expr], base: &Expr, deref: &Ty) -> Ty {
+        let mut m = self.methods[&(key.to_string(), name.to_string())].clone();
         // §17.5：blocking 方法同码检查（E0214 / E0520 框架）
         if m.is_blocking && self.in_drop_body > 0 {
             self.err(
@@ -6168,6 +6192,19 @@ fn impl_target_generics(t: &crate::ast::Type) -> Vec<String> {
             })
             .collect(),
         _ => Vec::new(),
+    }
+}
+
+/// 内建类型在 `methods` 表里的键：`impl str { … }` 注册成 `("str", name)`。
+/// 只列「可以用 impl 扩展」的内建类型；`Ty::Named` 走原有路径，不在这里。
+fn builtin_impl_key(t: &Ty) -> Option<String> {
+    match t {
+        Ty::Str => Some("str".into()),
+        Ty::Char => Some("char".into()),
+        Ty::Bool => Some("bool".into()),
+        Ty::Int(k) => Some(k.name().to_string()),
+        Ty::Float(k) => Some(k.name().to_string()),
+        _ => None,
     }
 }
 

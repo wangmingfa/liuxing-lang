@@ -141,10 +141,44 @@ struct FnSig {
 
 #[derive(Clone)]
 struct MethodSig {
+    /// `self` 的 C 类型名（用户类型是类型名，内建类型是 `lx_str` 这类）
     self_ty: String,
+    /// C 符号前缀：普通方法 `{sym}_{name}`；内建 impl 是 `lx_impl_{内建名}`，
+    /// 避免和运行期 helper（`lx_str_len` 之类）撞名。
+    sym: String,
     self_kind: SelfKind,
     params: Vec<CTy>,
     ret: CTy,
+}
+
+/// 能写 `impl` 的内建类型：只收「C 类型与语言类型一一对应」的那几个。
+/// `u8`/`i16`/`usize` 在 `CTy` 里被折叠成 `int32_t`/`int64_t`，按名字注册后
+/// 调用点反推不到同一个键，暂不支持（会在 impl 处报 LX0251）。
+fn builtin_impl_cty(name: &str) -> Option<CTy> {
+    match name {
+        "str" => Some(CTy::Str),
+        "char" => Some(CTy::Char),
+        "bool" => Some(CTy::Bool),
+        "i32" => Some(CTy::I32),
+        "u32" => Some(CTy::U32),
+        "i64" => Some(CTy::I64),
+        "f64" => Some(CTy::F64),
+        _ => None,
+    }
+}
+
+/// 调用点用：从接收者的 C 类型反推 `impl` 表键，必须和 `builtin_impl_cty` 对称。
+fn builtin_impl_key_cty(c: &CTy) -> Option<&'static str> {
+    match c {
+        CTy::Str => Some("str"),
+        CTy::Char => Some("char"),
+        CTy::Bool => Some("bool"),
+        CTy::I32 => Some("i32"),
+        CTy::U32 => Some("u32"),
+        CTy::I64 => Some("i64"),
+        CTy::F64 => Some("f64"),
+        _ => None,
+    }
 }
 
 /// 一个待析构的局部量（规范 §4.2：形参与局部量共用同一条逆序链）。
@@ -1081,27 +1115,30 @@ impl Codegen {
                 }
             }
             // trait impl 的方法体也生成（`print` 通过 Display 的 to_string 生效）
-            let ty_name = match self.cty_of(&b.target) {
-                Some(CTy::Named(n)) => n,
-                _ => {
-                    self.err(
-                        "LX0251",
-                        "代码生成暂不支持该 impl 目标类型",
-                        Span::default(),
-                    );
-                    continue;
-                }
+            let Some((key, sym, self_cty)) = self.impl_target_parts(&b.target) else {
+                self.err(
+                    "LX0251",
+                    "代码生成暂不支持该 impl 目标类型（内建类型支持 str/char/bool/i32/u32/i64/f64）",
+                    Span::default(),
+                );
+                continue;
             };
+            let is_builtin = !matches!(self_cty, CTy::Named(_));
             for m in &b.methods {
-                if m.name == "drop" {
+                if m.name == "drop" && !is_builtin {
                     // glue 需要 drop 体来算出 moved-out 字段集合（§7.2）
-                    self.drop_bodies.insert(ty_name.clone(), m.clone());
+                    self.drop_bodies.insert(key.clone(), m.clone());
                 }
-                let self_kind = m
-                    .params
-                    .iter()
-                    .find_map(|p| p.self_kind)
-                    .unwrap_or(SelfKind::Static);
+                let self_kind = if is_builtin && m.params.iter().any(|p| p.self_kind.is_some()) {
+                    // `str` 这类是 16 字节可复制视图，C 里不能对右值取地址，统一按值传。
+                    // 关联函数（没有 self）保持 Static。
+                    SelfKind::Value
+                } else {
+                    m.params
+                        .iter()
+                        .find_map(|p| p.self_kind)
+                        .unwrap_or(SelfKind::Static)
+                };
                 let mut params = Vec::new();
                 let mut ok = true;
                 for p in &m.params {
@@ -1113,7 +1150,7 @@ impl Codegen {
                         None => {
                             self.err(
                                 "LX0250",
-                                format!("代码生成暂不支持方法 `{}.{}` 的参数类型", ty_name, m.name),
+                                format!("代码生成暂不支持方法 `{}.{}` 的参数类型", key, m.name),
                                 m.span,
                             );
                             ok = false;
@@ -1127,7 +1164,7 @@ impl Codegen {
                         None => {
                             self.err(
                                 "LX0250",
-                                format!("代码生成暂不支持方法 `{}.{}` 的返回类型", ty_name, m.name),
+                                format!("代码生成暂不支持方法 `{}.{}` 的返回类型", key, m.name),
                                 m.span,
                             );
                             ok = false;
@@ -1142,9 +1179,10 @@ impl Codegen {
                 }
                 if ok {
                     self.methods.insert(
-                        (ty_name.clone(), m.name.clone()),
+                        (key.clone(), m.name.clone()),
                         MethodSig {
-                            self_ty: ty_name.clone(),
+                            self_ty: self_cty.c(),
+                            sym: sym.clone(),
                             self_kind,
                             params,
                             ret,
@@ -3003,17 +3041,17 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 if matches!(&b.target, Type::Path { args, .. } if !args.is_empty()) {
                     continue;
                 }
-                let Some(CTy::Named(ty)) = self.cty_of(&b.target) else {
+                let Some((key, sym, self_cty)) = self.impl_target_parts(&b.target) else {
                     continue;
                 };
                 for m in &b.methods {
-                    if !self.methods.contains_key(&(ty.clone(), m.name.clone())) {
+                    if !self.methods.contains_key(&(key.clone(), m.name.clone())) {
                         continue;
                     }
                     if self.split {
-                        let _ = writeln!(bodies, "/*@u {}*/", unit_key(&ty));
+                        let _ = writeln!(bodies, "/*@u {}*/", unit_key(&key));
                     }
-                    bodies.push_str(&self.gen_method(&ty, &ty, m));
+                    bodies.push_str(&self.gen_method(&key, &sym, &self_cty, m));
                 }
             }
         }
@@ -3240,7 +3278,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 "{}{} {}_{}({});",
                 vis,
                 sig.ret.c(),
-                ty,
+                sig.sym,
                 m,
                 method_params(sig.self_ty.clone().as_str(), sig)
             );
@@ -3672,8 +3710,25 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         }
     }
 
-    fn gen_method(&mut self, prefix: &str, self_ty: &str, m: &FnDecl) -> String {
-        let sig = self.methods[&(prefix.to_string(), m.name.clone())].clone();
+    /// `impl` 目标拆成 `(表键, C 符号前缀, self 的 C 类型)`。
+    /// 用户类型三者都用类型名；内建类型表键是内建名（`str`），
+    /// 符号前缀加 `lx_impl_` 以区分内建分派用的 `lx_str_*` helper。
+    fn impl_target_parts(&mut self, target: &Type) -> Option<(String, String, CTy)> {
+        if let Some(CTy::Named(n)) = self.cty_of(target) {
+            return Some((n.clone(), n.clone(), CTy::Named(n)));
+        }
+        if let Type::Path { path, args } = target
+            && args.is_empty()
+            && let Some(name) = path.last()
+            && let Some(c) = builtin_impl_cty(name)
+        {
+            return Some((name.clone(), format!("lx_impl_{name}"), c));
+        }
+        None
+    }
+
+    fn gen_method(&mut self, key: &str, sym: &str, self_cty: &CTy, m: &FnDecl) -> String {
+        let sig = self.methods[&(key.to_string(), m.name.clone())].clone();
         let saved_fn_ret = self.fn_ret.clone();
         let saved_defers = std::mem::take(&mut self.defers);
         let saved_cleanups = std::mem::take(&mut self.cleanups);
@@ -3696,17 +3751,17 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             "{}{} {}_{}({}) {{",
             self.vis(),
             sig.ret.c(),
-            prefix,
+            sym,
             m.name,
-            method_params(self_ty, &sig)
+            method_params(&sig.self_ty, &sig)
         );
         s.push_str("    lx_cleanup_report _lx_rep = {0};\n");
-        let self_cty = match sig.self_kind {
-            SelfKind::Value => Some(CTy::Named(self_ty.to_string())),
+        let self_recv = match sig.self_kind {
+            SelfKind::Value => Some(self_cty.clone()),
             SelfKind::Static => None,
-            _ => Some(CTy::Ref(Box::new(CTy::Named(self_ty.to_string())), true)),
+            _ => Some(CTy::Ref(Box::new(self_cty.clone()), true)),
         };
-        if let Some(t) = self_cty {
+        if let Some(t) = self_recv {
             self.env.insert("self".into(), t);
         }
         let mut idx = 0;
@@ -4612,12 +4667,13 @@ static void __N___clear(__N__ *m) {
                 (prefix.to_string(), f.name.clone()),
                 MethodSig {
                     self_ty: self_ty.to_string(),
+                    sym: prefix.to_string(),
                     self_kind,
                     params,
                     ret,
                 },
             );
-            let body = self.gen_method(prefix, self_ty, f);
+            let body = self.gen_method(prefix, prefix, &CTy::Named(self_ty.to_string()), f);
             self.mono_bodies.push(body);
         }
 
@@ -9705,7 +9761,7 @@ static void __N___clear(__N__ *m) {
                 span,
             );
         }
-        let mut out = format!("{prefix}_{name}(");
+        let mut out = format!("{}_{name}(", sig.sym);
         for (i, a) in args.iter().enumerate() {
             let want = sig.params.get(i).cloned().unwrap_or(CTy::I32);
             let (x, at) = self.expr_expect(a, Some(want.clone()));
@@ -10026,6 +10082,22 @@ static void __N___clear(__N__ *m) {
             let (b, bt) = self.expr(base);
             let by_ref = matches!(&bt, Some(CTy::Ref(..)));
             let recv = bt.unwrap_or(CTy::I32).deref();
+            // 内建类型上的用户 impl（`impl str { fn chars(&self) … }`）优先于内建方法，
+            // 顺序与 sema 一致；self 按值传（str 是 16 字节可复制视图，C 里不能对右值取址）。
+            if let Some(k) = builtin_impl_key_cty(&recv)
+                && let Some(sig) = self.methods.get(&(k.to_string(), name.clone())).cloned()
+            {
+                let arg = if by_ref { format!("*{b}") } else { b.clone() };
+                let mut out = format!("{}_{}({}", sig.sym, name, arg);
+                for (i, a) in args.iter().enumerate() {
+                    let want = sig.params.get(i).cloned().unwrap_or(CTy::I32);
+                    let (x, at) = self.expr_expect(a, Some(want.clone()));
+                    out.push_str(", ");
+                    out.push_str(&coerce(&at, &want, x));
+                }
+                out.push(')');
+                return (out, Some(sig.ret));
+            }
             if recv == CTy::Str {
                 let arg = if by_ref { format!("*{b}") } else { b.clone() };
                 match name.as_str() {
@@ -14554,6 +14626,76 @@ b"""
         assert!(c.contains("lx_vec_s_push("), "{c}");
         // 临时向量取长度：先落 _t 再取地址，不能对右值取地址
         assert!(c.contains("lx_vec_s _t ="), "{c}");
+    }
+
+    // ---- 内建类型 impl（`impl str { … }`）----
+
+    #[test]
+    fn builtin_impl_str_emits_proto_and_call() {
+        let (c, d) = gen_c(
+            "impl str {\n\
+                 fn shout(&self): str {\n\
+                     return self.to_upper() + \"!\"\n\
+                 }\n\
+             }\n\
+             fn main() {\n\
+                 println(\"hi\".shout())\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        // 原型必须用 `lx_impl_` 前缀，否则调用点在定义之前（C99 不允许隐式声明）
+        assert!(
+            c.contains("static lx_str lx_impl_str_shout(lx_str v_self);"),
+            "{c}"
+        );
+        assert!(c.contains("lx_impl_str_shout("), "{c}");
+    }
+
+    #[test]
+    fn builtin_impl_overrides_builtin_method() {
+        let (c, d) = gen_c(
+            "impl str {\n\
+                 fn len(&self): i64 {\n\
+                     return 7\n\
+                 }\n\
+             }\n\
+             fn main() {\n\
+                 println(\"abc\".len())\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        // 用户 impl 优先于内建 `lx_str_len`（与 sema 的顺序一致）
+        assert!(c.contains("lx_impl_str_len("), "{c}");
+    }
+
+    #[test]
+    fn builtin_impl_scalar_target() {
+        let (c, d) = gen_c(
+            "impl i32 {\n\
+                 fn doubled(&self): i32 {\n\
+                     return self * 2\n\
+                 }\n\
+             }\n\
+             fn main() {\n\
+                 println(21.doubled())\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("lx_impl_i32_doubled("), "{c}");
+    }
+
+    #[test]
+    fn builtin_impl_rejects_folded_scalar() {
+        // `u8` 在 CTy 里折成 `int32_t`，按名字注册后调用点反推不到同一个键
+        let (_, d) = gen_c(
+            "impl u8 {\n\
+                 fn f(&self): u8 {\n\
+                     return self\n\
+                 }\n\
+             }\n\
+             fn main() {}",
+        );
+        assert!(d.iter().any(|x| x.code == "LX0251"), "{d:?}");
     }
 
     // ---- B8：Map/Set 代码生成 ----
