@@ -4215,6 +4215,76 @@ impl Checker {
                     }
                     return Ty::Str;
                 }
+                // S2：字符串解析。整串必须都是数字（不 trim、不忽略尾随字符），失败返回 None。
+                "to_i32" | "to_i64" | "to_f64" => {
+                    if !args.is_empty() {
+                        self.err("LX0210", format!("`{name}` 不接受参数"));
+                        for a in args {
+                            let _ = self.expr_nc(a, None);
+                        }
+                    }
+                    if let Some((local, path)) = self.place_path(base) {
+                        self.access(local, path, AccessKind::Read);
+                    }
+                    let inner = match name {
+                        "to_i32" => Ty::Int(IntTy::I32),
+                        "to_i64" => Ty::Int(IntTy::I64),
+                        _ => Ty::Float(FloatTy::F64),
+                    };
+                    return Ty::Named {
+                        name: "Option".into(),
+                        args: vec![inner],
+                    };
+                }
+                // S2：按 UTF-8 解码成码点。`char` 只有 1 字节，装不下非 ASCII，所以给 `Vec<u32>`。
+                "chars" => {
+                    if !args.is_empty() {
+                        self.err("LX0210", "`chars` 不接受参数");
+                        for a in args {
+                            let _ = self.expr_nc(a, None);
+                        }
+                    }
+                    if let Some((local, path)) = self.place_path(base) {
+                        self.access(local, path, AccessKind::Read);
+                    }
+                    return Ty::Named {
+                        name: "Vec".into(),
+                        args: vec![Ty::Int(IntTy::U32)],
+                    };
+                }
+                // S2：按行切分（`\n` 分隔，行尾 `\r` 去掉；末行换行不产生空行）
+                "lines" => {
+                    if !args.is_empty() {
+                        self.err("LX0210", "`lines` 不接受参数");
+                        for a in args {
+                            let _ = self.expr_nc(a, None);
+                        }
+                    }
+                    if let Some((local, path)) = self.place_path(base) {
+                        self.access(local, path, AccessKind::Read);
+                    }
+                    return Ty::Named {
+                        name: "Vec".into(),
+                        args: vec![Ty::Str],
+                    };
+                }
+                // S2：按子串切分；空分隔符整串原样返回（避免无限循环）
+                "split" => {
+                    if args.len() != 1 {
+                        self.err("LX0210", "`split` 需要 1 个分隔符参数");
+                    }
+                    if let Some((local, path)) = self.place_path(base) {
+                        self.access(local, path, AccessKind::Read);
+                    }
+                    if let Some(a) = args.first() {
+                        let at = self.expr(a, Some(&Ty::Str));
+                        self.eq_or_report(&at, &Ty::Str, "`split` 的分隔符必须是 str");
+                    }
+                    return Ty::Named {
+                        name: "Vec".into(),
+                        args: vec![Ty::Str],
+                    };
+                }
                 _ => {}
             }
         }
@@ -8902,6 +8972,49 @@ fn main() {
         assert!(codes("fn main(){ println(1_i32.abs(1)) }").contains(&"LX0210"));
         assert!(codes("fn main(){ println(1_i32.clamp(0)) }").contains(&"LX0210"));
         assert!(codes("fn main(){ println(1_i32.pow()) }").contains(&"LX0210"));
+    }
+
+    // ---- S2：字符串解析与切分 ----
+
+    #[test]
+    fn str_parse_and_split_typecheck_clean() {
+        let src = "fn main() {\n\
+            println(\"42\".to_i32().unwrap_or(0))\n\
+            println(\"-42\".to_i64().unwrap_or(0))\n\
+            println(\"4.5\".to_f64().unwrap_or(0.0))\n\
+            let cs = \"流星\".chars()\n\
+            println(cs.len())\n\
+            let ls = \"a\\nb\".lines()\n\
+            println(ls.len())\n\
+            let ps = \"a,b\".split(\",\")\n\
+            println(ps.len())\n\
+        }";
+        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
+    }
+
+    #[test]
+    fn str_parse_returns_option_of_expected_scalar() {
+        assert!(
+            diags_of("fn main(){ let v: Option<i32> = \"1\".to_i32(); match v { Option::Some(n) => println(n), Option::None => println(-1), } }")
+                .is_empty()
+        );
+        // 类型对不上要报错，不能悄悄当成 i64
+        assert!(
+            codes("fn main(){ let v: Option<i64> = \"1\".to_i32(); println(1) }")
+                .contains(&"LX0211")
+        );
+    }
+
+    #[test]
+    fn str_split_sep_must_be_str() {
+        assert!(codes("fn main(){ println(\"a\".split(1)) }").contains(&"LX0211"));
+    }
+
+    #[test]
+    fn str_parse_and_split_arity_reports() {
+        assert!(codes("fn main(){ println(\"a\".split()) }").contains(&"LX0210"));
+        assert!(codes("fn main(){ println(\"a\".chars(1)) }").contains(&"LX0210"));
+        assert!(codes("fn main(){ println(\"a\".to_i32(1)) }").contains(&"LX0210"));
     }
 
     // ---- B8：Map/Set ----

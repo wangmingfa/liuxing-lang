@@ -2793,6 +2793,65 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
     p[total] = '\0';
     return (lx_str){ p, total };
 }
+/* S2：按 UTF-8 解出一个码点，*n 写回消耗的字节数。
+   只校验首字节与续字节的形状，不做最长编码/代理区校验；坏字节各产出一个 U+FFFD。 */
+static int64_t lx_utf8_decode(lx_str s, int64_t i, int64_t *n) {
+    unsigned char c = (unsigned char)s.data[i];
+    if (c < 0x80) { *n = 1; return (int64_t)c; }
+    int len = (c >= 0xF0) ? 4 : (c >= 0xE0) ? 3 : (c >= 0xC0) ? 2 : 0;
+    if (len == 0 || i + len > s.len) { *n = 1; return 0xFFFD; }
+    int64_t cp = c & (len == 2 ? 0x1F : len == 3 ? 0x0F : 0x07);
+    for (int k = 1; k < len; k += 1) {
+        unsigned char cc = (unsigned char)s.data[i + k];
+        if (0x80 != (cc & 0xC0)) { *n = 1; return 0xFFFD; }
+        cp = (cp << 6) | (cc & 0x3F);
+    }
+    *n = len;
+    return cp;
+}
+/* S2：十进制整数解析。整串必须消费完：允许一个正负号，其余全是数字；
+   空串、多余字符、溢出都返回 false。 */
+static bool lx_str_parse_i64(lx_str s, int64_t *out) {
+    int64_t i = 0;
+    int neg = 0;
+    uint64_t acc = 0;
+    if (s.len == 0) return false;
+    if (s.data[0] == '+' || s.data[0] == '-') { neg = (s.data[0] == '-'); i = 1; }
+    if (i >= s.len) return false;
+    for (; i < s.len; i += 1) {
+        unsigned char c = (unsigned char)s.data[i];
+        if (c < '0' || c > '9') return false;
+        unsigned d = (unsigned)(c - '0');
+        if (acc > (UINT64_MAX - d) / 10u) return false;
+        acc = acc * 10u + d;
+        if (!neg && acc > (uint64_t)INT64_MAX) return false;
+        if (neg && acc > (uint64_t)INT64_MAX + 1u) return false;
+    }
+    *out = neg ? (int64_t)(0u - acc) : (int64_t)acc;
+    return true;
+}
+static bool lx_str_parse_i32(lx_str s, int32_t *out) {
+    int64_t v = 0;
+    if (!lx_str_parse_i64(s, &v)) return false;
+    if (v < INT32_MIN || v > INT32_MAX) return false;
+    *out = (int32_t)v;
+    return true;
+}
+/* S2：浮点解析交给 strtod，但要求 endptr 走到串尾（不忽略尾随字符）。 */
+static bool lx_str_parse_f64(lx_str s, double *out) {
+    if (s.len == 0) return false;
+    /* strtod 会跳过前导空白，这里显式拒绝，口径与 to_i32/to_i64 一致 */
+    if (lx_str_is_ws(s.data[0])) return false;
+    char *buf = lx_gc_new((size_t)s.len + 1);
+    if (!buf) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+    memcpy(buf, s.data, (size_t)s.len);
+    buf[s.len] = '\0';
+    char *end = NULL;
+    double v = strtod(buf, &end);
+    if (!end || end != buf + s.len) return false;
+    *out = v;
+    return true;
+}
 "#,
         );
 
@@ -9844,6 +9903,81 @@ static void __N___clear(__N__ *m) {
                         let n = coerce(&nt, &CTy::I64, n);
                         return (format!("lx_str_repeat({arg}, {n})"), Some(CTy::Str));
                     }
+                    // S2：解析成 Option。失败（空串/多余字符/溢出）落 None。
+                    "to_i32" | "to_i64" | "to_f64" => {
+                        let (ity, parse) = match name.as_str() {
+                            "to_i32" => (CTy::I32, "lx_str_parse_i32"),
+                            "to_i64" => (CTy::I64, "lx_str_parse_i64"),
+                            _ => (CTy::F64, "lx_str_parse_f64"),
+                        };
+                        let Some(cname) = self.instantiate_enum("Option", &[ity.clone()]) else {
+                            self.err("LX0250", format!("`{name}` 生成 Option 失败"), span);
+                            return (arg, Some(CTy::Str));
+                        };
+                        let ct = ity.c();
+                        return (
+                            format!(
+                                "__extension__ ({{ lx_str _s = {arg}; {ct} _v = 0; {cname} _o; \
+                                 if ({parse}(_s, &_v)) {{ _o.tag = 0; _o.u.Some.f0 = _v; }} \
+                                 else {{ _o.tag = 1; }} _o; }})"
+                            ),
+                            Some(CTy::Named(cname)),
+                        );
+                    }
+                    // S2：UTF-8 解码成码点，`char` 只有 1 字节所以落成 `Vec<u32>`
+                    "chars" => {
+                        let vname = self.ensure_vec(&CTy::U32);
+                        return (
+                            format!(
+                                "__extension__ ({{ {vname} _v = {vname}_new(); lx_str _s = {arg}; \
+                                 int64_t _i = 0; while (_i < _s.len) {{ int64_t _n = 0; \
+                                 int64_t _cp = lx_utf8_decode(_s, _i, &_n); \
+                                 {vname}_push(&_v, (uint32_t)_cp); _i += _n; }} _v; }})"
+                            ),
+                            Some(CTy::Vec(Box::new(CTy::U32))),
+                        );
+                    }
+                    // S2：按行切分。行尾 `\r` 去掉；末尾换行不额外产出空行
+                    "lines" => {
+                        let vname = self.ensure_vec(&CTy::Str);
+                        return (
+                            format!(
+                                "__extension__ ({{ {vname} _v = {vname}_new(); lx_str _s = {arg}; \
+                                 int64_t _i = 0; int64_t _st = 0; \
+                                 while (_i <= _s.len) {{ \
+                                 if (_i == _s.len || _s.data[_i] == '\\n') {{ \
+                                 int64_t _en = _i; \
+                                 if (_en > _st && _s.data[_en - 1] == '\\r') _en -= 1; \
+                                 if (_i < _s.len || _en > _st) {{ \
+                                 {vname}_push(&_v, (lx_str){{ _s.data + _st, _en - _st }}); }} \
+                                 _st = _i + 1; }} _i += 1; }} _v; }})"
+                            ),
+                            Some(CTy::Vec(Box::new(CTy::Str))),
+                        );
+                    }
+                    // S2：按子串切分。空分隔符整串原样返回，避免死循环
+                    "split" => {
+                        if args.len() != 1 {
+                            self.err("LX0251", "`split` 需要 1 个分隔符参数", span);
+                            return (arg, Some(CTy::Str));
+                        }
+                        let (sep, st) = self.expr_expect(&args[0], Some(CTy::Str));
+                        let sep = coerce(&st, &CTy::Str, sep);
+                        let vname = self.ensure_vec(&CTy::Str);
+                        return (
+                            format!(
+                                "__extension__ ({{ {vname} _v = {vname}_new(); lx_str _s = {arg}; \
+                                 lx_str _sep = {sep}; if (_sep.len == 0) {{ \
+                                 {vname}_push(&_v, _s); }} else {{ int64_t _i = 0; \
+                                 while (_i <= _s.len) {{ lx_str _r = (lx_str){{ _s.data + _i, _s.len - _i }}; \
+                                 int64_t _j = lx_str_index_of(_r, _sep); \
+                                 if (_j < 0) {{ {vname}_push(&_v, _r); break; }} \
+                                 {vname}_push(&_v, (lx_str){{ _s.data + _i, _j }}); \
+                                 _i += _j + _sep.len; }} }} _v; }})"
+                            ),
+                            Some(CTy::Vec(Box::new(CTy::Str))),
+                        );
+                    }
                     _ => {}
                 }
             }
@@ -10299,13 +10433,23 @@ static void __N___clear(__N__ *m) {
                 let elem = (**elem).clone();
                 let vname = self.ensure_vec(&elem);
                 match name.as_str() {
+                    // 句柄按值复制不影响语义，先落临时是为了让 `s.lines().len()`
+                    // 这种「临时向量直接取长度」也能编译（不能对右值取地址）。
                     "len" => {
-                        let arg = if by_ref { b.clone() } else { format!("&{b}") };
-                        return (format!("{vname}_len({arg})"), Some(CTy::I64));
+                        let src = if by_ref { format!("*({b})") } else { b.clone() };
+                        return (
+                            format!("__extension__ ({{ {vname} _t = {src}; {vname}_len(&_t); }})"),
+                            Some(CTy::I64),
+                        );
                     }
                     "is_empty" => {
-                        let arg = if by_ref { b.clone() } else { format!("&{b}") };
-                        return (format!("({vname}_len({arg}) == 0)"), Some(CTy::Bool));
+                        let src = if by_ref { format!("*({b})") } else { b.clone() };
+                        return (
+                            format!(
+                                "__extension__ ({{ {vname} _t = {src}; {vname}_len(&_t) == 0; }})"
+                            ),
+                            Some(CTy::Bool),
+                        );
                     }
                     "clear" => {
                         if by_ref {
@@ -14119,6 +14263,48 @@ b"""
         );
         assert!(d.is_empty(), "实际：{d:?}");
         assert_eq!(c.matches("lx_pick()").count(), 1, "{c}");
+    }
+
+    // ---- S2：字符串解析与切分 ----
+
+    #[test]
+    fn str_parse_methods_emit_option_wrappers() {
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 println(\"42\".to_i32().unwrap_or(0))\n\
+                 println(\"42\".to_i64().unwrap_or(0))\n\
+                 println(\"4.5\".to_f64().unwrap_or(0.0))\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("static bool lx_str_parse_i64("), "{c}");
+        assert!(c.contains("static bool lx_str_parse_i32("), "{c}");
+        assert!(c.contains("static bool lx_str_parse_f64("), "{c}");
+        assert!(c.contains("lx_str_parse_i32("), "{c}");
+        // Option 变体 tag：Some=0 / None=1
+        assert!(c.contains("_o.tag = 0;"), "{c}");
+        assert!(c.contains("_o.tag = 1;"), "{c}");
+    }
+
+    #[test]
+    fn str_split_methods_emit_vec_builders() {
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 let cs = \"流星\".chars()\n\
+                 println(cs.len())\n\
+                 let ls = \"a\\nb\".lines()\n\
+                 println(ls.len())\n\
+                 let ps = \"a,b\".split(\",\")\n\
+                 println(ps.len())\n\
+                 println(\"a,b\".split(\",\").len())\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("static int64_t lx_utf8_decode("), "{c}");
+        assert!(c.contains("lx_vec_u32_push("), "{c}");
+        assert!(c.contains("lx_vec_s_push("), "{c}");
+        // 临时向量取长度：先落 _t 再取地址，不能对右值取地址
+        assert!(c.contains("lx_vec_s _t ="), "{c}");
     }
 
     // ---- B8：Map/Set 代码生成 ----
