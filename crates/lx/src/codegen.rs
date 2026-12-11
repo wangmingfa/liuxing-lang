@@ -144,6 +144,148 @@ struct FnSig {
     ret: CTy,
 }
 
+/// M7：状态机生成上下文。`sm` 为 Some 时，`declare_slot` 把局部量提升进
+/// env 结构（`e->v_*` 字段），语句级挂起点切成 `switch(e->_state)` 的 case。
+struct SmCtx {
+    /// env 结构名（typedef 在 poll 函数前输出）
+    env_name: String,
+    /// 提升字段（slot C 名 → 类型）；参数打包与 `_state`、`_pK` 槽也在其中
+    fields: Vec<(String, CTy)>,
+    /// 已分配的内层 future 引用槽数
+    p_slots: usize,
+}
+
+/// M7：收集 expr 里全部 `await` 的内层 callee 名（直接 `Path` 调用才认；
+/// fn 值调用拿不到名字，保守按非挂起处理——与 sema 的口径一致）。
+fn collect_suspend_edges(e: &Expr, out: &mut Vec<String>) {
+    match &e.kind {
+        ExprKind::Await { base } => {
+            if let ExprKind::Call { callee, .. } = &base.kind {
+                if let ExprKind::Path(p) = &callee.kind {
+                    if p.len() == 1 {
+                        out.push(p[0].clone());
+                    }
+                }
+            }
+            collect_suspend_edges(base, out);
+        }
+        ExprKind::Unary { expr, .. } => collect_suspend_edges(expr, out),
+        ExprKind::Binary { lhs, rhs, .. } => {
+            collect_suspend_edges(lhs, out);
+            collect_suspend_edges(rhs, out);
+        }
+        ExprKind::Call { callee, args } => {
+            collect_suspend_edges(callee, out);
+            for a in args {
+                collect_suspend_edges(a, out);
+            }
+        }
+        ExprKind::Index { base, index } => {
+            collect_suspend_edges(base, out);
+            collect_suspend_edges(index, out);
+        }
+        ExprKind::Slice { base, lo, hi, .. } => {
+            collect_suspend_edges(base, out);
+            if let Some(x) = lo {
+                collect_suspend_edges(x, out);
+            }
+            if let Some(x) = hi {
+                collect_suspend_edges(x, out);
+            }
+        }
+        ExprKind::Field { base, .. } => collect_suspend_edges(base, out),
+        ExprKind::Try(x) | ExprKind::Group(x) => collect_suspend_edges(x, out),
+        ExprKind::Cast { expr, .. } => collect_suspend_edges(expr, out),
+        ExprKind::Tuple(items) | ExprKind::Array(items) => {
+            for x in items {
+                collect_suspend_edges(x, out);
+            }
+        }
+        ExprKind::ArrayRepeat { elem, count } => {
+            collect_suspend_edges(elem, out);
+            collect_suspend_edges(count, out);
+        }
+        ExprKind::Block(b) | ExprKind::Loop(b) => collect_suspend_block(b, out),
+        ExprKind::If {
+            cond,
+            then_block,
+            else_,
+        } => {
+            collect_suspend_edges(cond, out);
+            collect_suspend_block(then_block, out);
+            if let Some(x) = else_ {
+                collect_suspend_edges(x, out);
+            }
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            collect_suspend_edges(scrutinee, out);
+            for arm in arms {
+                if let Some(g) = &arm.guard {
+                    collect_suspend_edges(g, out);
+                }
+                collect_suspend_edges(&arm.body, out);
+            }
+        }
+        ExprKind::Closure { body, .. } => match body {
+            ClosureBody::Expr(x) => collect_suspend_edges(x, out),
+            ClosureBody::Block(b) => collect_suspend_block(b, out),
+        },
+        ExprKind::SpawnThread { body }
+        | ExprKind::Spawn { body }
+        | ExprKind::SpawnBlocking { body } => {
+            collect_suspend_edges(body, out);
+        }
+        ExprKind::TaskGroup { body } => collect_suspend_block(body, out),
+        ExprKind::StructLit { fields, .. } => {
+            for f in fields {
+                if let Some(v) = &f.value {
+                    collect_suspend_edges(v, out);
+                }
+            }
+        }
+        ExprKind::Range { lo, hi, .. } => {
+            if let Some(x) = lo {
+                collect_suspend_edges(x, out);
+            }
+            if let Some(x) = hi {
+                collect_suspend_edges(x, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_suspend_block(b: &Block, out: &mut Vec<String>) {
+    collect_suspend_stmts(&b.stmts, out);
+}
+
+fn collect_suspend_stmts(stmts: &[Stmt], out: &mut Vec<String>) {
+    for st in stmts {
+        match &st.kind {
+            StmtKind::Let { init, .. } => collect_suspend_edges(init, out),
+            StmtKind::Defer(e) => collect_suspend_edges(e, out),
+            StmtKind::Assign { place, value, .. } => {
+                collect_suspend_edges(place, out);
+                collect_suspend_edges(value, out);
+            }
+            StmtKind::Return(Some(e)) | StmtKind::Break(Some(e)) => collect_suspend_edges(e, out),
+            StmtKind::While { cond, body } => {
+                collect_suspend_edges(cond, out);
+                collect_suspend_block(body, out);
+            }
+            StmtKind::Loop(body) => collect_suspend_block(body, out),
+            StmtKind::For {
+                pat: _, iter, body, ..
+            } => {
+                collect_suspend_edges(iter, out);
+                collect_suspend_block(body, out);
+            }
+            StmtKind::Expr { expr, .. } => collect_suspend_edges(expr, out),
+            _ => {}
+        }
+    }
+}
+
 #[derive(Clone)]
 struct MethodSig {
     /// `self` 的 C 类型名（用户类型是类型名，内建类型是 `lx_str` 这类）
@@ -236,6 +378,16 @@ pub struct Codegen {
     fn_order: Vec<String>,
     /// §16.2：async fn 名单——调用产出匿名 Future（构造不执行）
     async_fns: std::collections::HashSet<String>,
+    /// M7：真挂起 async fn 名单——await 链可达 `yield_now` 的 fn，按 poll
+    /// 状态机形态编译（`lx_{name}_poll`）；其余 async fn 保持 M6 形态
+    suspending_fns: std::collections::HashSet<String>,
+    /// M7：状态机生成上下文（Some = 当前函数按 poll 状态机编译，let 提升
+    /// 进 env 结构；None = 普通栈形态）
+    sm: Option<SmCtx>,
+    /// M7：已生成的 poll 信息（fn 名 → 源码 + p 槽数），调用点构造 env 用
+    poll_cache: HashMap<String, (String, usize)>,
+    /// M7：gen_async_poll 过程中记录的 p 槽数（生成完毕后并入 poll_cache）
+    poll_slots: HashMap<String, usize>,
     methods: HashMap<(String, String), MethodSig>,
     generic_fns: HashMap<String, FnDecl>,
     generic_structs: HashMap<String, StructDecl>,
@@ -479,6 +631,10 @@ fn generate_inner(
         fns: HashMap::new(),
         fn_order: Vec::new(),
         async_fns: std::collections::HashSet::new(),
+        suspending_fns: std::collections::HashSet::new(),
+        sm: None,
+        poll_cache: HashMap::new(),
+        poll_slots: HashMap::new(),
         methods: HashMap::new(),
         generic_fns: HashMap::new(),
         generic_structs: HashMap::new(),
@@ -1974,6 +2130,11 @@ static void lx_gc_scan(const void *base, size_t words) {
     }
 }
 
+/* M7：挂起任务的持久根（定义与 API 在任务运行时区，回收时扫描） */
+static void **lx_gc_proots;
+static size_t lx_gc_proots_n, lx_gc_proots_cap;
+static pthread_mutex_t lx_gc_proots_mtx = PTHREAD_MUTEX_INITIALIZER;
+
 static void lx_gc_mark_all(void) {
     /* 回收在 lx_gc_alloc_mtx 内进行：注册表此刻不会增删，各线程缓冲静止。
        每个线程各自的 keepbuf 与根栈都要扫——对象由哪个线程分配、根登记在
@@ -1983,6 +2144,10 @@ static void lx_gc_mark_all(void) {
         for (size_t i = 0; i < t->top; i += 1)
             lx_gc_scan(t->rb[i], t->rw[i]);
     }
+    /* M7：挂起任务的持久根（定义与 API 在任务运行时区，这里只扫） */
+    pthread_mutex_lock(&lx_gc_proots_mtx);
+    if (lx_gc_proots_n) lx_gc_scan(lx_gc_proots, lx_gc_proots_n);
+    pthread_mutex_unlock(&lx_gc_proots_mtx);
     while (lx_gc_wl_n) {
         lx_gc_hdr *h = lx_gc_wl[--lx_gc_wl_n];
         lx_gc_scan(LX_GC_PAYLOAD(h), LX_GC_BYTES(h) / sizeof(void *));
@@ -2637,15 +2802,45 @@ void lx_rt_shutdown(void) {
 
 "#,
         );
-        /* §16.2 匿名 Future：构造不执行，await 同步执行函数体（决定 B 偏差）。
-        GC 对象：fn 指针 + env（GC 堆上的参数打包，经 future 可达）+
-        内联结果槽（trampoline 写入，经 future 的根保持可达）。 */
+        /* §16.2 匿名 Future（M7 真挂起）：poll 协议——fn 返回 0=Ready /
+        1=Pending。构造不执行；`.await` 调 poll：Ready 取结果，Pending 让出
+        （waker 唤醒后从恢复点重入）。GC 对象：fn 指针 + env（GC 堆上的参数
+        与状态机状态打包，恢复点 state 就在里面）+ 内联结果槽（poll 写入，
+        经 future 的根保持可达）。 */
         self.out.push_str(
             r#"
 typedef struct lx_future {
-    void (*fn)(void *env, void *ret);
+    int (*fn)(void *env, void *ret, void *waker);
     void *env;
 } lx_future;
+
+/* M7：waker 唤醒 = 把挂起的任务重新提交执行器注入队列（任何工作线程都可
+   取走——挂起态搬移就是重新入队，搬移的是任务指针，状态机值在 GC 堆上
+   不动）。waker 即任务句柄指针；实现在任务运行时区。 */
+static void lx_waker_wake(void *w);
+
+/* M7：持久根 API——挂起期间任务体状态机不再被任何线程栈引用，登记进
+   全局根表保活（变量定义在 GC 区、mark_all 扫描），恢复完成后移除。 */
+static void lx_gc_root_add(void *p) {
+    pthread_mutex_lock(&lx_gc_proots_mtx);
+    if (lx_gc_proots_n == lx_gc_proots_cap) {
+        lx_gc_proots_cap = lx_gc_proots_cap * 2 + 16;
+        lx_gc_proots = (void **)realloc(lx_gc_proots, lx_gc_proots_cap * sizeof(void *));
+    }
+    lx_gc_proots[lx_gc_proots_n++] = p;
+    pthread_mutex_unlock(&lx_gc_proots_mtx);
+}
+static void lx_gc_root_remove(void *p) {
+    pthread_mutex_lock(&lx_gc_proots_mtx);
+    for (size_t i = 0; i < lx_gc_proots_n; i += 1) {
+        if (lx_gc_proots[i] == p) {
+            lx_gc_proots[i] = lx_gc_proots[lx_gc_proots_n - 1];
+            lx_gc_proots_n -= 1;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&lx_gc_proots_mtx);
+}
 
 "#,
         );
@@ -2731,6 +2926,13 @@ typedef struct lx_task_handle lx_task_handle;
 struct lx_task_handle {
     lx_task_group *group;
     int done, joined, has_panic, cancelled;
+    /* M7 真挂起：任务体状态机 poll 返回 Pending 时任务让出 worker。
+       suspended=1 表示挂在 waker 上（不在任何队列）；queued=1 表示已重新
+       入队（防止重复 wake 双份入队）；wake_pending 表示 poll 内已发生唤醒
+       （yield_now），包装循环在让出前检查它、直接重入队自己。 */
+    int suspended, queued, wake_pending;
+    void *body_fn;          /* 任务体包装：waker 重新提交时用 */
+    void *tsm_env;          /* 任务体状态机 env（挂起期间登记持久根） */
     pthread_mutex_t mtx;
     pthread_cond_t cv;
     lx_closure task;        /* 任务闭包；由句柄保持 GC 可达 */
@@ -2770,6 +2972,7 @@ static lx_task_handle *lx_task_spawn(lx_closure *task, size_t ret_size,
     memset(h, 0, sizeof(*h));
     h->group = g;
     h->task = *task;
+    h->body_fn = (void *)body;
     pthread_mutex_init(&h->mtx, NULL);
     pthread_cond_init(&h->cv, NULL);
     if (g) {
@@ -2793,6 +2996,7 @@ static lx_task_handle *lx_task_spawn_blocking(lx_closure *task, size_t ret_size,
     memset(h, 0, sizeof(*h));
     h->group = g;
     h->task = *task;
+    h->body_fn = (void *)body;
     pthread_mutex_init(&h->mtx, NULL);
     pthread_cond_init(&h->cv, NULL);
     if (g) {
@@ -2803,6 +3007,37 @@ static lx_task_handle *lx_task_spawn_blocking(lx_closure *task, size_t ret_size,
     }
     lx_rt_submit_blocking(body, h, 1);
     return h;
+}
+
+/* M7：waker 唤醒。挂起源在 poll 内/后调用。任务正在跑时只置标志（由持有
+   任务体循环的 worker 在让出前自行重入队，避免双份并发 poll 同一状态机）；
+   任务已挂起且不在队列时立即重新入队——挂起态搬移 = 重新入队，可被任意
+   工作线程窃走。 */
+static void lx_waker_wake(void *w) {
+    lx_task_handle *h = (lx_task_handle *)w;
+    if (!h || !h->body_fn) return;
+    pthread_mutex_lock(&h->mtx);
+    h->wake_pending = 1;
+    if (h->suspended && !h->queued) {
+        h->suspended = 0;
+        h->queued = 1;
+        h->wake_pending = 0;
+        lx_rt_submit_ex((void (*)(void *, lx_rt_task *))h->body_fn, h, 1);
+    }
+    pthread_mutex_unlock(&h->mtx);
+}
+
+/* M7：`yield_now` 内建挂起源。首次 poll：唤醒 waker（任务重新入队，让出
+   当前 worker）并返回 Pending；再次 poll：Ready。状态（int）在 GC env 里。 */
+static int lx_yieldnow_poll(void *envv, void *ret, void *w) {
+    int *st = (int *)envv;
+    (void)ret;
+    if (*st == 0) {
+        *st = 1;
+        lx_waker_wake(w);
+        return 1;
+    }
+    return 0;
 }
 
 /* 任务体收尾：pending 归零时唤醒 drain */
@@ -3053,6 +3288,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         }
 
         // 函数体先全部生成（闭包会在这期间被收集）
+        self.compute_suspending(prog);
         let mut bodies = String::new();
         for item in &prog.items {
             if let Item::Fn(f) = item {
@@ -3397,6 +3633,22 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         for t in self.closure_types.clone() {
             self.out.push_str(&t);
         }
+        // M7：poll 状态机函数——先于 lambdas 输出（任务体 lambda 会引用
+        // suspending fn 的 poll 符号；poll 自身只引用 closure_types 的 typedef
+        // 与运行时区的 lx_yieldnow_poll——以及 M6 trampoline，后者定义在
+        // lambdas 段，因此在 poll 前先 emit lambdas 的前置声明）
+        for (_, sig, _) in self.lambdas.clone() {
+            // sig 不含 static（如 `int lx_x(...)`），链接性由 vis() 给出
+            let _ = writeln!(self.out, "{}{sig};", self.vis());
+        }
+        if !self.lambdas.is_empty() {
+            self.out.push('\n');
+        }
+        let polls = std::mem::take(&mut self.poll_cache);
+        for (src, _) in polls.values() {
+            self.out.push_str(src);
+        }
+        self.poll_cache = polls;
         for (name, sig, body) in self.lambdas.clone() {
             let _ = writeln!(self.out, "static {sig} {{\n{body}}}\n");
             let _ = name;
@@ -3559,6 +3811,11 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
     }
 
     fn gen_fn(&mut self, f: &FnDecl) -> String {
+        // M7：suspending async fn 按 poll 状态机形态编译——poll 函数体保留在
+        // poll_cache，统一在 lambdas 段之后输出（bodies 里的调用点可能在其前）
+        if f.is_async && self.suspending_fns.contains(&f.name) {
+            return String::new();
+        }
         let sig = self.fns[&f.name].clone();
         self.gen_fn_named(&f.name, f, &sig)
     }
@@ -3634,6 +3891,572 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.var_cell = saved_var_cell;
         self.site_span.set(saved_site);
         s
+    }
+
+    // ---- M7（§16.3 真挂起）：poll 状态机 --------------------------------
+
+    /// 传染计算：async fn 的 await 边 + `yield_now` 挂起源 → 不动点。
+    /// 在 bodies 生成前调用（poll 形态的调用点要查 poll_cache）。
+    fn compute_suspending(&mut self, prog: &Program) {
+        let mut edges: HashMap<String, Vec<String>> = HashMap::new();
+        for item in &prog.items {
+            if let Item::Fn(f) = item {
+                if f.is_async && self.fns.contains_key(&f.name) {
+                    let mut callees = Vec::new();
+                    collect_suspend_block(&f.body, &mut callees);
+                    edges.insert(f.name.clone(), callees);
+                }
+            }
+        }
+        let mut susp: std::collections::HashSet<String> = std::collections::HashSet::new();
+        loop {
+            let mut changed = false;
+            for (caller, callees) in &edges {
+                if susp.contains(caller) {
+                    continue;
+                }
+                if callees.iter().any(|c| c == "yield_now" || susp.contains(c)) {
+                    susp.insert(caller.clone());
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        self.suspending_fns = susp;
+        // 预生成全部 poll 形态：调用点构造 env 时要查 p 槽数与 typedef
+        //（前向引用：调用点可能先于被调 fn 生成）
+        let names: Vec<String> = prog
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Fn(f) if f.is_async && self.suspending_fns.contains(&f.name) => {
+                    Some(f.name.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        for name in names {
+            let f = prog
+                .items
+                .iter()
+                .find_map(|item| match item {
+                    Item::Fn(x) if x.name == name => Some(x.clone()),
+                    _ => None,
+                })
+                .expect("suspending fn 在 items 里");
+            let src = self.gen_async_poll(&f);
+            let p_slots = self.poll_slots[&name];
+            self.poll_cache.insert(name, (src, p_slots));
+        }
+    }
+
+    /// await 的内层是否真挂起（`yield_now` 内建或 suspending async fn 调用）
+    fn is_suspending_base(&self, base: &Expr) -> bool {
+        if let ExprKind::Call { callee, .. } = &base.kind {
+            if let ExprKind::Path(p) = &callee.kind {
+                if p.len() == 1 {
+                    return p[0] == "yield_now" || self.suspending_fns.contains(&p[0]);
+                }
+            }
+        }
+        false
+    }
+
+    /// await 内层 callee 名（None = fn 值调用等拿不到名字的形态）
+    fn await_callee_name(base: &Expr) -> Option<String> {
+        if let ExprKind::Call { callee, .. } = &base.kind {
+            if let ExprKind::Path(p) = &callee.kind {
+                if p.len() == 1 {
+                    return Some(p[0].clone());
+                }
+            }
+        }
+        None
+    }
+
+    /// suspending async fn 的 poll 状态机形态：env = 参数 + `_state` + `_pK`
+    /// 内层引用槽 + 提升局部量；语句级挂起点切成 `switch(e->_state)` 的
+    /// case（fallthrough 顺序执行）。普通 C 函数 `lx_{name}` 不再生成。
+    fn gen_async_poll(&mut self, f: &FnDecl) -> String {
+        let sig = self.fns[&f.name].clone();
+        let ret = sig.ret.clone();
+        let env_name = format!("lx_fe_{}", f.name);
+        let poll_name = format!("lx_{}_poll", f.name);
+        let saved_env = std::mem::take(&mut self.env);
+        let saved_ret = self.ret.clone();
+        let saved_fn_ret = self.fn_ret.clone();
+        let saved_depth = self.depth;
+        let saved_defers = std::mem::take(&mut self.defers);
+        let saved_cleanups = std::mem::take(&mut self.cleanups);
+        let saved_loops = std::mem::take(&mut self.loop_defers);
+        let saved_loop_cleanups = std::mem::take(&mut self.loop_cleanups);
+        let saved_breaks = std::mem::take(&mut self.break_lvals);
+        let saved_captured = std::mem::take(&mut self.captured_now);
+        let saved_var_expr = std::mem::take(&mut self.var_expr);
+        let saved_var_cell = std::mem::take(&mut self.var_cell);
+        let saved_sm = self.sm.take();
+        let saved_site = self.site_span.replace(f.span.start);
+        self.env.clear();
+        self.ret = ret.clone();
+        self.fn_ret = ret.clone();
+        self.depth = 1;
+        self.captured_now = HashSet::new();
+        self.cleanups.push(Vec::new());
+        let mut sm = SmCtx {
+            env_name: env_name.clone(),
+            fields: Vec::new(),
+            p_slots: 0,
+        };
+        // 参数打包进 env：f0..fn
+        for (i, t) in sig.params.iter().enumerate() {
+            sm.fields.push((format!("f{i}"), t.clone()));
+            if let Some(name) = &f.params[i].name {
+                self.env.insert(name.clone(), t.clone());
+                self.var_expr.insert(name.clone(), format!("(e->f{i})"));
+            }
+        }
+        sm.fields.push(("_state".into(), CTy::I32));
+        self.sm = Some(sm);
+        // 语句级切分生成 switch 内容（纯 case 段）。GC 作用域由本函数统一
+        // 配对：push 在 switch 之前（每次 poll 调用，含挂起恢复重入，都执行）；
+        // 注册 GC_POP defer 使体内 return 出口自动还原本层作用域；Pending
+        // 出口在 gen_sm_boundary 内 pop；Ready 出口走 switch 后统一尾部。
+        self.defers.push(vec![DeferItem {
+            site: 0,
+            text: GC_POP.to_string(),
+        }]);
+        let mut body = String::new();
+        self.gen_sm_block(&f.body, ret.clone(), &f.name, &mut body);
+        let sm = self.sm.take().expect("sm 上下文在 gen_sm_block 后仍在");
+        self.poll_slots.insert(f.name.clone(), sm.p_slots);
+        // Ready 尾在 gen_sm_block 里已写（含 return 0）——这里组装完整函数
+        let mut td = String::new();
+        let _ = writeln!(td, "typedef struct {} {{", env_name);
+        for (fname, t) in &sm.fields {
+            let _ = writeln!(td, "    {} {};", t.c(), fname);
+        }
+        let _ = writeln!(td, "}} {env_name};\n");
+        self.closure_types.push(td);
+        let mut s = String::new();
+        let _ = writeln!(
+            s,
+            "static int {poll_name}(void *_envv, void *_ret, void *_w) {{"
+        );
+        let _ = writeln!(s, "    {env_name} *e = ({env_name} *)_envv;");
+        s.push_str("    lx_cleanup_report _lx_rep = {0};\n");
+        // 每次 poll 调用（含挂起恢复重入）配对 push；Pending 出口在边界内
+        // pop，Ready 出口由下方统一尾部 pop
+        s.push_str("    lx_gc_scope_push();\n");
+        s.push_str("    switch (e->_state) {\n");
+        s.push_str(&body);
+        s.push_str("    }\n");
+        // Ready 出口统一尾部：defer（GC_POP）+ 局部量析构（env 字段槽）
+        self.finish_defer_scope(&mut s);
+        s.push_str("    return 0;\n");
+        s.push_str("}\n\n");
+        self.env = saved_env;
+        self.ret = saved_ret;
+        self.fn_ret = saved_fn_ret;
+        self.depth = saved_depth;
+        self.defers = saved_defers;
+        self.cleanups = saved_cleanups;
+        self.loop_defers = saved_loops;
+        self.loop_cleanups = saved_loop_cleanups;
+        self.break_lvals = saved_breaks;
+        self.captured_now = saved_captured;
+        self.var_expr = saved_var_expr;
+        self.var_cell = saved_var_cell;
+        self.sm = saved_sm;
+        self.site_span.set(saved_site);
+        s
+    }
+
+    /// 状态机体语句切分：`case 0` 是序言（首个挂起边界之前的普通语句；
+    /// 无边界时为全部语句），第 k 个挂起边界落在 `case k+1`——Pending 存
+    /// `state = k+1`，恢复重入直接跳进对应 case，序言与已执行的语句不再
+    /// 重跑；case 块之间顺序 fallthrough。
+    /// Ready 尾（写返回值）在最后一个 case 内发射，落出 switch 由统一
+    /// 尾部（defer + drops + pop + return 0）收尾。
+    fn gen_sm_block(&mut self, b: &Block, ret: CTy, fname: &str, s: &mut String) {
+        let n = b.stmts.len();
+        let _ = writeln!(s, "    case 0: {{");
+        for (i, st) in b.stmts.iter().enumerate() {
+            // 块尾值：最后一条未带分号的表达式语句（Block 只含 stmts）
+            let is_tail_expr = i + 1 == n
+                && matches!(&st.kind, StmtKind::Expr { semi: false, .. })
+                && ret != CTy::Unit;
+            match &st.kind {
+                StmtKind::Let { pat, init, .. } => {
+                    if let (Pat::Binding(name), ExprKind::Await { base }) = (pat, &init.kind)
+                        && self.is_suspending_base(base)
+                    {
+                        self.open_boundary_case(s);
+                        self.gen_sm_boundary(base, Some(name), s, false);
+                        continue;
+                    }
+                    s.push_str(&self.gen_stmt(st));
+                }
+                StmtKind::Expr { expr, semi } => {
+                    if let ExprKind::Await { base } = &expr.kind
+                        && self.is_suspending_base(base)
+                    {
+                        let wants_tail = is_tail_expr && !*semi;
+                        self.open_boundary_case(s);
+                        self.gen_sm_boundary(base, None, s, wants_tail);
+                        continue;
+                    }
+                    if is_tail_expr {
+                        // 普通尾值：求值写 _ret，随后落出 switch 由统一尾部收尾
+                        //（复合表达式不是左值，先落临时再 memcpy）
+                        let (x, t) = self.expr_expect(expr, Some(ret.clone()));
+                        let x = coerce(&t, &ret, x);
+                        let _ = writeln!(s, "    {{ {} _rv = ({x});", ret.c());
+                        let _ = writeln!(
+                            s,
+                            "    if (_ret) {{ memcpy(_ret, &_rv, sizeof({})); }} }}",
+                            ret.c()
+                        );
+                        continue;
+                    }
+                    s.push_str(&self.gen_stmt(st));
+                }
+                _ => s.push_str(&self.gen_stmt(st)),
+            }
+        }
+        let _ = writeln!(s, "    }}");
+        let _ = fname;
+    }
+
+    /// 关上一个 case 块，为下一个挂起边界开 `case {k+1}: {`
+    ///（k = 该边界即将占用的槽号；Pending 存 k+1，恢复跳回本 case）
+    fn open_boundary_case(&mut self, s: &mut String) {
+        let k = self
+            .sm
+            .as_ref()
+            .expect("挂起边界只在状态机体里生成")
+            .p_slots;
+        let _ = writeln!(s, "    }}");
+        let _ = writeln!(s, "    case {}: {{", k + 1);
+    }
+
+    /// 语句级挂起边界（一个 case 的内容，case 括号由 open_boundary_case
+    /// 打开、gen_sm_block 统一关闭）：
+    /// `if (!e->_pK) { 构造内层 future; }` → poll → Pending 存 state=k+1
+    /// 返回 1（出口前还原本次 poll 调用的 GC 作用域）；Ready 取值绑定后
+    /// 清槽，fallthrough 到下一 case（尾部 await 的 Ready 值写 _ret 后
+    /// 同样落出 switch，由统一尾部的 drops + return 0 收尾）。
+    fn gen_sm_boundary(
+        &mut self,
+        base: &Expr,
+        bind: Option<&str>,
+        s: &mut String,
+        wants_tail: bool,
+    ) {
+        let sm = self.sm.as_mut().expect("挂起边界只在状态机体里生成");
+        let k = sm.p_slots;
+        sm.p_slots += 1;
+        sm.fields
+            .push((format!("_p{k}"), CTy::Future(Box::new(CTy::Unit))));
+        // 内层结果类型（peek：async fn 调用 → CTy::Future(inner)）与构造代码
+        let inner_ret = match self.peek_ty(base) {
+            Some(CTy::Future(inner)) => (*inner).clone(),
+            _ => CTy::Unit,
+        };
+        let (construct, _) = self.gen_async_future_expr(base);
+        let ret_is_unit = inner_ret == CTy::Unit;
+        let _ = writeln!(
+            s,
+            "    if (!e->_p{k}) {{ e->_p{k} = (lx_future *)({construct}); }}"
+        );
+        if ret_is_unit {
+            let _ = writeln!(
+                s,
+                "    if (e->_p{k}->fn(e->_p{k}->env, (void *)0, _w)) {{ e->_state = {}; lx_gc_scope_pop(); return 1; }}",
+                k + 1
+            );
+        } else {
+            let _ = writeln!(
+                s,
+                "    if (e->_p{k}->fn(e->_p{k}->env, (char *)e->_p{k} + sizeof(lx_future), _w)) {{ e->_state = {}; lx_gc_scope_pop(); return 1; }}",
+                k + 1
+            );
+        }
+        if wants_tail && !ret_is_unit {
+            let _ = writeln!(
+                s,
+                "    if (_ret) {{ memcpy(_ret, (char *)e->_p{k} + sizeof(lx_future), sizeof({})); }}",
+                inner_ret.c()
+            );
+        }
+        if let Some(name) = bind
+            && !ret_is_unit
+        {
+            let slot = self.declare_slot(name, &inner_ret);
+            let _ = writeln!(
+                s,
+                "    {slot} = *({} *)(void *)((char *)e->_p{k} + sizeof(lx_future));",
+                inner_ret.c()
+            );
+        }
+        let _ = writeln!(s, "    e->_p{k} = (lx_future *)0;");
+    }
+
+    /// M7：suspending async fn / `yield_now` 调用的 poll 形态构造：
+    /// `lx_future{fn=&lx_{name}_poll, env=参数+_state+_pK×N 打包}`，结果槽
+    /// 仍内联在 future 之后。typedef 由 gen_async_poll 预生成（文件级）。
+    fn gen_async_future_expr(&mut self, base: &Expr) -> (String, Option<CTy>) {
+        let ExprKind::Call { callee, args } = &base.kind else {
+            self.err("LX0251", "挂起 await 的内层必须是 async fn 调用", base.span);
+            return ("0".into(), None);
+        };
+        let ExprKind::Path(p) = &callee.kind else {
+            self.err(
+                "LX0251",
+                "挂起 await 的内层必须是具名 async fn 调用",
+                base.span,
+            );
+            return ("0".into(), None);
+        };
+        if p.len() != 1 {
+            self.err(
+                "LX0251",
+                "挂起 await 的内层必须是具名 async fn 调用",
+                base.span,
+            );
+            return ("0".into(), None);
+        }
+        let name = p[0].clone();
+        if name == "yield_now" {
+            if !args.is_empty() {
+                self.err("LX0210", "`yield_now` 不需要参数", base.span);
+            }
+            let code = "__extension__ ({\n    int *_ys = (int *)lx_gc_alloc(sizeof(int));\n    lx_gc_keep((void *)_ys);\n    *_ys = 0;\n    lx_future *_f = (lx_future *)lx_gc_alloc(sizeof(lx_future));\n    lx_gc_keep((void *)_f);\n    _f->fn = &lx_yieldnow_poll;\n    _f->env = (void *)_ys;\n    _f;\n})";
+            return (code.into(), Some(CTy::Future(Box::new(CTy::Unit))));
+        }
+        let Some(sig) = self.fns.get(&name).cloned() else {
+            self.err("LX0250", format!("未知函数 `{name}`"), base.span);
+            return ("0".into(), None);
+        };
+        let Some((_, p_slots)) = self.poll_cache.get(&name).cloned() else {
+            self.err(
+                "LX0251",
+                format!("`{name}` 会真挂起但没有 poll 形态（传染不一致）"),
+                base.span,
+            );
+            return ("0".into(), None);
+        };
+        let ret = sig.ret.clone();
+        // 参数求值（期望类型先交给实参）
+        let mut arg_code = Vec::new();
+        for (i, a) in args.iter().enumerate() {
+            let want = sig.params.get(i).cloned().unwrap_or(CTy::I32);
+            let (x, at) = self.expr_expect(a, Some(want.clone()));
+            let x = self.closure_arg(a, x, &at, &want);
+            arg_code.push((want, x));
+        }
+        let env_name = format!("lx_fe_{name}");
+        let mut inits = String::new();
+        for (i, (_, x)) in arg_code.iter().enumerate() {
+            let _ = writeln!(inits, "    _e->f{i} = {x};");
+        }
+        let mut p_nulls = String::new();
+        for k in 0..p_slots {
+            let _ = writeln!(p_nulls, "    _e->_p{k} = (lx_future *)0;");
+        }
+        let ret_size_c = if ret == CTy::Unit {
+            "sizeof(lx_future)".to_string()
+        } else {
+            format!("sizeof(lx_future) + sizeof({})", ret.c())
+        };
+        let code = format!(
+            "__extension__ ({{\n    {env_name} *_e = ({env_name} *)lx_gc_alloc(sizeof({env_name}));\n    lx_gc_keep((void *)_e);\n{inits}    _e->_state = 0;\n{p_nulls}    lx_future *_f = (lx_future *)lx_gc_alloc({ret_size_c});\n    lx_gc_keep((void *)_f);\n    _f->fn = &lx_{name}_poll;\n    _f->env = (void *)_e;\n    _f;\n}})"
+        );
+        (code, Some(CTy::Future(Box::new(ret))))
+    }
+
+    /// spawn 任务体是否需要任务化：块体顶层语句出现真挂起 await（sema
+    /// 已保证真挂起 await 只能在语句位置、只能在 spawn 任务体，这里只认
+    /// 顶层树根——嵌套位置 sema 报 E0408，到这里说明漏拦）
+    fn spawn_body_suspends(&self, cb: &ClosureBody) -> bool {
+        let ClosureBody::Block(b) = cb else {
+            return false;
+        };
+        b.stmts.iter().any(|st| match &st.kind {
+            StmtKind::Let { init, .. } | StmtKind::Expr { expr: init, .. } => {
+                matches!(init.kind, ExprKind::Await { .. }) && self.is_suspending_base_by_init(init)
+            }
+            _ => false,
+        })
+    }
+
+    fn is_suspending_base_by_init(&self, init: &Expr) -> bool {
+        if let ExprKind::Await { base } = &init.kind {
+            return self.is_suspending_base(base);
+        }
+        false
+    }
+
+    /// M7：spawn 任务体任务化——任务体编译成 poll 状态机闭包
+    /// `int lx_tsm_N(void *_env, void *_ret, void *_w)`（与 poll 协议同形），
+    /// env = 捕获 + `_state` + `_pK` + 提升局部量。返回（closure 表达式，
+    /// 任务体结果类型）。
+    fn gen_spawn_taskified(
+        &mut self,
+        cb: &ClosureBody,
+        ann: &Option<Type>,
+        span: Span,
+    ) -> (String, Option<CTy>) {
+        self.lambda_id += 1;
+        let id = self.lambda_id;
+        let name = format!("lx_tsm_{id}");
+        let env_name = format!("lx_tenv_{id}");
+        let rty = match (ann, cb) {
+            (Some(t), _) => match self.cty_of(t) {
+                Some(x) => x,
+                None => {
+                    self.err("LX0251", "代码生成无法推断任务体类型", span);
+                    return ("0".into(), None);
+                }
+            },
+            (None, ClosureBody::Expr(e)) => self.peek_ty(e).unwrap_or(CTy::Unit),
+            (None, ClosureBody::Block(b)) => self.peek_block_tail(b).unwrap_or(CTy::Unit),
+        };
+        // 捕获收集（与 closure() 同口径：自由变量查当前环境）
+        let mut bound = Vec::new();
+        let mut free = Vec::new();
+        match cb {
+            ClosureBody::Expr(e) => self.free_vars(e, &mut bound, &mut free),
+            ClosureBody::Block(b) => self.free_vars_block(b, &mut bound, &mut free),
+        }
+        let mut captures: Vec<(String, CTy)> = Vec::new();
+        for n in &free {
+            if let Some(t) = self.env.get(n) {
+                if !captures.iter().any(|(x, _)| x == n) {
+                    captures.push((n.clone(), t.clone()));
+                }
+            }
+        }
+        let saved_env = std::mem::take(&mut self.env);
+        let saved_caps = self.cap_map.clone();
+        let saved_ret = self.ret.clone();
+        let saved_fn_ret = self.fn_ret.clone();
+        let saved_depth = self.depth;
+        let saved_defers = std::mem::take(&mut self.defers);
+        let saved_cleanups = std::mem::take(&mut self.cleanups);
+        let saved_loops = std::mem::take(&mut self.loop_defers);
+        let saved_loop_cleanups = std::mem::take(&mut self.loop_cleanups);
+        let saved_breaks = std::mem::take(&mut self.break_lvals);
+        let saved_captured = std::mem::take(&mut self.captured_now);
+        let saved_var_expr = std::mem::take(&mut self.var_expr);
+        let saved_var_cell = std::mem::take(&mut self.var_cell);
+        let saved_sm = self.sm.take();
+        self.ret = rty.clone();
+        self.fn_ret = rty.clone();
+        self.depth = 1;
+        self.cleanups.push(Vec::new());
+        // 捕获绑定到 env 字段（体内经 ((tenv)->n) 访问）
+        for (n, t) in &captures {
+            self.env.insert(n.clone(), t.clone());
+            let ptr = format!("(({env_name}*)_env)->{n}");
+            self.cap_map
+                .insert(n.clone(), (format!("(*{ptr})"), t.clone()));
+            self.var_cell.insert(n.clone(), ptr.clone());
+            self.var_expr.insert(n.clone(), format!("(*{ptr})"));
+        }
+        let mut sm = SmCtx {
+            env_name: env_name.clone(),
+            fields: Vec::new(),
+            p_slots: 0,
+        };
+        for (n, t) in &captures {
+            sm.fields.push((n.clone(), t.clone()));
+        }
+        sm.fields.push(("_state".into(), CTy::I32));
+        self.sm = Some(sm);
+        // GC 配对同 gen_async_poll：push 在 switch 前（每次调用/恢复重入都
+        // 执行）、注册 GC_POP defer（体内 return 出口自动还原）、Pending 出口
+        // 在边界内 pop、Ready 出口走 switch 后统一尾部
+        self.defers.push(vec![DeferItem {
+            site: 0,
+            text: GC_POP.to_string(),
+        }]);
+        let mut body = String::new();
+        match cb {
+            ClosureBody::Block(b) => self.gen_sm_block(b, rty.clone(), &name, &mut body),
+            ClosureBody::Expr(e) => {
+                // 表达式体无挂起边界（spawn_body_suspends 只认块体），防御性
+                // 地包进 case 0 保持 switch 结构完整
+                let _ = writeln!(body, "    case 0: {{");
+                let (x, t) = self.expr_expect(e, Some(rty.clone()));
+                if rty != CTy::Unit {
+                    let x = coerce(&t, &rty, x);
+                    let _ = writeln!(body, "    {{ {} _rv = ({x});", rty.c());
+                    let _ = writeln!(
+                        body,
+                        "    if (_ret) {{ memcpy(_ret, &_rv, sizeof({})); }} }}",
+                        rty.c()
+                    );
+                } else {
+                    let _ = writeln!(body, "    {};", x);
+                }
+                let _ = writeln!(body, "    }}");
+            }
+        }
+        let sm = self.sm.take().expect("任务体状态机上下文仍在");
+        let p_slots = sm.p_slots;
+        // Ready 出口统一尾部：defer（GC_POP）+ 局部量析构（env 字段槽）
+        let mut ready_tail = String::new();
+        self.finish_defer_scope(&mut ready_tail);
+        // 恢复上下文（typedef/lambda 收集要引用恢复前的自有数据，先拼好）
+        let mut td = String::new();
+        let _ = writeln!(td, "typedef struct {env_name} {{");
+        for (fname, t) in &sm.fields {
+            let _ = writeln!(td, "    {} {};", t.c(), fname);
+        }
+        let _ = writeln!(td, "}} {env_name};\n");
+        self.closure_types.push(td);
+        let switch_body = format!(
+            "    {env_name} *e = ({env_name} *)_env;\n    lx_cleanup_report _lx_rep = {{0}};\n    (void)_w;\n    lx_gc_scope_push();\n    switch (e->_state) {{\n{body}    }}\n{ready_tail}    return 0;\n"
+        );
+        self.lambdas.push((
+            name.clone(),
+            format!("int {name}(void *_env, void *_ret, void *_w)"),
+            switch_body,
+        ));
+        self.env = saved_env;
+        self.cap_map = saved_caps;
+        self.ret = saved_ret;
+        self.fn_ret = saved_fn_ret;
+        self.depth = saved_depth;
+        self.defers = saved_defers;
+        self.cleanups = saved_cleanups;
+        self.loop_defers = saved_loops;
+        self.loop_cleanups = saved_loop_cleanups;
+        self.break_lvals = saved_breaks;
+        self.captured_now = saved_captured;
+        self.var_expr = saved_var_expr;
+        self.var_cell = saved_var_cell;
+        self.sm = saved_sm;
+        // 构造端：捕获填充 + state=0 + p 槽 NULL（上下文已恢复，cell 名仍在）
+        let mut assigns = String::new();
+        for (n, _) in &captures {
+            let cell = self
+                .var_cell
+                .get(n)
+                .cloned()
+                .unwrap_or_else(|| format!("&v_{n}"));
+            let _ = writeln!(assigns, "    e->{n} = {cell};");
+        }
+        let mut p_nulls = String::new();
+        for k in 0..p_slots {
+            let _ = writeln!(p_nulls, "    e->_p{k} = (lx_future *)0;");
+        }
+        let lit = format!(
+            "__extension__ ({{ {env_name} *e = ({env_name}*)lx_gc_alloc(sizeof({env_name}));\n    lx_gc_keep(e);\n{assigns}    e->_state = 0;\n{p_nulls}    (lx_closure){{ .fn = (void*)&{name}, .env = e }}; }})"
+        );
+        (lit, Some(rty))
     }
 
     /// §7.3：`drop()` 体内 move 出的字段会成为普通局部量，规范要求
@@ -5307,6 +6130,23 @@ static void __N___clear(__N__ *m) {
     /// 带序号的名字，并记进 `var_expr`——读侧本来就是先查 `var_expr` 再退回 `v_{name}`，
     /// 于是后续读写自动落到新槽位；旧的那个 C 变量仍在原地，只是被遮住了。
     fn declare_slot(&mut self, name: &str, ty: &CTy) -> String {
+        // M7：状态机体——局部量提升进 env 结构，slot 是 `e->v_*` 字段表达式
+        //（无 C 声明；GC 保守扫描覆盖 env，无需栈根登记）
+        if let Some(sm) = self.sm.as_mut() {
+            let dup = self.env.contains_key(name);
+            self.env.insert(name.to_string(), ty.clone());
+            self.var_expr.remove(name);
+            self.var_cell.remove(name);
+            let field = if dup {
+                format!("v_{name}_r{}", sm.fields.len())
+            } else {
+                format!("v_{name}")
+            };
+            sm.fields.push((field.clone(), ty.clone()));
+            let expr = format!("(e->{field})");
+            self.var_expr.insert(name.to_string(), expr.clone());
+            return expr;
+        }
         let dup = self.env.contains_key(name);
         self.env.insert(name.to_string(), ty.clone());
         // 新绑定一律清掉上一个槽位的间接映射（捕获堆单元/改名），否则会串到新变量上
@@ -6476,6 +7316,15 @@ static void __N___clear(__N__ *m) {
                     self.err("LX0251", "代码生成暂不支持复杂 let 模式", st.span);
                     return s;
                 };
+                // M7：状态机体——局部量提升进 env，无 C 声明、无栈根登记；
+                // drop 站点照常登记（引用 env 字段，Ready 尾统一发射）
+                if self.sm.is_some() {
+                    let slot = self.declare_slot(name, &t);
+                    self.mark_moves_in_expr(init);
+                    self.register_drop_local(name, &slot, &t);
+                    let _ = writeln!(s, "{}{} = {};", self.indent(), slot, e);
+                    return s;
+                }
                 let slot = self.declare_slot(name, &t);
                 if self.captured_now.contains(name) {
                     self.cell_id += 1;
@@ -7439,6 +8288,8 @@ static void __N___clear(__N__ *m) {
                     match n.as_str() {
                         "print" | "println" | "assert" | "panic" => Some(CTy::Unit),
                         "check_cancelled" => Some(CTy::Bool),
+                        // M7：内建挂起源——调用产出 Future<()>
+                        "yield_now" => Some(CTy::Future(Box::new(CTy::Unit))),
                         "cleanup_total" | "cleanup_failures" | "cleanup_overflow"
                         | "cleanup_spilled" => Some(CTy::I32),
                         "cleanup_spill" => Some(CTy::Unit),
@@ -9732,6 +10583,9 @@ static void __N___clear(__N__ *m) {
                 // §17.3：spawn 提交到执行器工作队列（可被 work stealing）。
                 // 与 spawn_thread 同一条闭包管线（提升 + env），任务体包装不同：
                 // 工作线程已有 GC TLS，不重新 init；完成后归还组引用。
+                // M7：任务体含真挂起 await → 任务化——任务体编译为 poll
+                // 状态机闭包，包装改 poll 循环（Pending 让出 worker，waker
+                // 唤醒后重新入队，可被任意工作线程窃走恢复）。
                 let Some(gname) = self.task_groups.last().cloned() else {
                     self.err(
                         "LX0251",
@@ -9740,25 +10594,51 @@ static void __N___clear(__N__ *m) {
                     );
                     return ("0".into(), None);
                 };
-                let (cc, ct) = self.expr(body);
-                let ret = match &ct {
-                    Some(CTy::Closure { ret, .. }) => (**ret).clone(),
-                    _ => CTy::Unit,
+                let ExprKind::Closure {
+                    params: _,
+                    ret: ann,
+                    body: cb,
+                } = &body.kind
+                else {
+                    self.err("LX0290", "`spawn` 的对象必须是表达式", e.span);
+                    return ("0".into(), None);
+                };
+                let taskified = self.spawn_body_suspends(cb);
+                let (cc, ret) = if taskified {
+                    let (lit, rty) = self.gen_spawn_taskified(cb, ann, e.span);
+                    (lit, rty.unwrap_or(CTy::Unit))
+                } else {
+                    let (cc, ct) = self.expr(body);
+                    let ret = match &ct {
+                        Some(CTy::Closure { ret, .. }) => (**ret).clone(),
+                        _ => CTy::Unit,
+                    };
+                    (cc, ret)
                 };
                 self.lambda_id += 1;
                 let id = self.lambda_id;
                 let name = format!("lx_task_body_{id}");
                 let retc = ret.c();
-                let work = if ret == CTy::Unit {
+                let work = if taskified {
+                    // 任务体状态机 poll 循环：Ready 走完成路径；Pending 让出
+                    // worker（挂起登记持久根；已唤醒则立即重入队自己）
+                    "        pthread_mutex_lock(&_h->mtx);\n        _h->queued = 0;\n        _h->suspended = 0;\n        lx_gc_root_remove(_h->tsm_env);\n        pthread_mutex_unlock(&_h->mtx);\n        int _pr;\n        for (;;) {\n            _pr = ((int (*)(void *, void *, void *))_h->task.fn)(_h->task.env, lx_task_ret(_h), (void *)_h);\n            if (_pr == 0) break;\n            pthread_mutex_lock(&_h->mtx);\n            if (_h->wake_pending) {\n                _h->wake_pending = 0;\n                _h->queued = 1;\n                lx_rt_submit_ex((void (*)(void *, lx_rt_task *))_h->body_fn, _h, 1);\n                pthread_mutex_unlock(&_h->mtx);\n                lx_unwind_top = _uf.prev;\n                lx_task_cur = _sc;\n                lx_task_group_cur = _sg;\n                return;\n            }\n            _h->suspended = 1;\n            lx_gc_root_add(_h->tsm_env);\n            pthread_mutex_unlock(&_h->mtx);\n            lx_unwind_top = _uf.prev;\n            lx_task_cur = _sc;\n            lx_task_group_cur = _sg;\n            return;\n        }\n".to_string()
+                } else if ret == CTy::Unit {
                     "        ((void (*)(void *))_h->task.fn)(_h->task.env);\n".to_string()
                 } else {
                     format!(
                         "        {retc} _r = (({retc} (*)(void *))_h->task.fn)(_h->task.env);\n        memcpy(lx_task_ret(_h), &_r, sizeof(_r));\n"
                     )
                 };
-                let body_src = format!(
-                    "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        lx_str m = lx_panic_msg;\n        char *buf = (char *)malloc((size_t)m.len + 1);\n        if (buf) {{ memcpy(buf, m.data, (size_t)m.len); buf[m.len] = '\\0'; }}\n        _h->has_panic = 1;\n        _h->panic_msg.data = buf;\n        _h->panic_msg.len = m.len;\n        lx_panicking = 0;\n    }}\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    pthread_mutex_lock(&_h->mtx);\n    _h->done = 1;\n    pthread_cond_broadcast(&_h->cv);\n    pthread_mutex_unlock(&_h->mtx);\n    lx_task_group_task_done(_h->group);\n"
-                );
+                let body_src = if taskified {
+                    format!(
+                        "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        lx_str m = lx_panic_msg;\n        char *buf = (char *)malloc((size_t)m.len + 1);\n        if (buf) {{ memcpy(buf, m.data, (size_t)m.len); buf[m.len] = '\\0'; }}\n        _h->has_panic = 1;\n        _h->panic_msg.data = buf;\n        _h->panic_msg.len = m.len;\n        lx_panicking = 0;\n        lx_gc_root_remove(_h->tsm_env);\n    }}\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    pthread_mutex_lock(&_h->mtx);\n    _h->done = 1;\n    pthread_cond_broadcast(&_h->cv);\n    pthread_mutex_unlock(&_h->mtx);\n    lx_task_group_task_done(_h->group);\n"
+                    )
+                } else {
+                    format!(
+                        "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        lx_str m = lx_panic_msg;\n        char *buf = (char *)malloc((size_t)m.len + 1);\n        if (buf) {{ memcpy(buf, m.data, (size_t)m.len); buf[m.len] = '\\0'; }}\n        _h->has_panic = 1;\n        _h->panic_msg.data = buf;\n        _h->panic_msg.len = m.len;\n        lx_panicking = 0;\n    }}\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    pthread_mutex_lock(&_h->mtx);\n    _h->done = 1;\n    pthread_cond_broadcast(&_h->cv);\n    pthread_mutex_unlock(&_h->mtx);\n    lx_task_group_task_done(_h->group);\n"
+                    )
+                };
                 self.lambdas.push((
                     name.clone(),
                     format!("void {name}(void *arg, lx_rt_task *self)"),
@@ -9769,8 +10649,13 @@ static void __N___clear(__N__ *m) {
                 } else {
                     format!("sizeof({retc})")
                 };
+                let tsm_set = if taskified {
+                    format!("_h{id}->tsm_env = (void *)_st{id}.env; ")
+                } else {
+                    String::new()
+                };
                 let code = format!(
-                    "__extension__ ({{ lx_closure _st{id} = {cc}; lx_task_handle *_h{id} = lx_task_spawn(&_st{id}, {retsz}, &{name}, {gname}); _h{id}; }})"
+                    "__extension__ ({{ lx_closure _st{id} = {cc}; lx_task_handle *_h{id} = lx_task_spawn(&_st{id}, {retsz}, &{name}, {gname}); {tsm_set}_h{id}; }})"
                 );
                 (code, Some(CTy::TaskHandle(Box::new(ret))))
             }
@@ -9892,18 +10777,29 @@ static void __N___clear(__N__ *m) {
                     // §16.2：匿名 Future 的 await = 同步执行状态机到完成
                     //（决定 B 偏差）。结果槽内联在 lx_future 之后，trampoline
                     // 把结果写进 GC 内存，经 future 的根保持可达。
+                    // M7：内层真挂起（poll 形态）不允许出现在表达式中间——
+                    // 语句位置已由状态机切分（gen_sm_boundary）处理，能走到
+                    // 这里的是传染漏判或 sema 漏拦，fail loud。
                     Some(CTy::Future(inner)) => {
+                        if self.is_suspending_base(&base) {
+                            self.err(
+                                "LX0251",
+                                "真挂起的 `.await` 出现在非语句位置（传染漏判或检查遗漏）：M7 只支持语句级挂起点",
+                                e.span,
+                            );
+                            return ("0".into(), None);
+                        }
                         let id = self.block_id;
                         self.block_id += 1;
                         let ret_ptr = format!("(void *)((char *)_fa{id} + sizeof(lx_future))");
                         let code = if *inner == CTy::Unit {
                             format!(
-                                "__extension__ ({{ lx_future *_fa{id} = {bc}; _fa{id}->fn(_fa{id}->env, {ret_ptr}); (void)0; }})"
+                                "__extension__ ({{ lx_future *_fa{id} = {bc}; _fa{id}->fn(_fa{id}->env, {ret_ptr}, (void *)0); (void)0; }})"
                             )
                         } else {
                             let retc = inner.c();
                             format!(
-                                "__extension__ ({{ lx_future *_fa{id} = {bc}; {retc} _fr{id}; _fa{id}->fn(_fa{id}->env, {ret_ptr}); memcpy(&_fr{id}, (char *)_fa{id} + sizeof(lx_future), sizeof(_fr{id})); _fr{id}; }})"
+                                "__extension__ ({{ lx_future *_fa{id} = {bc}; {retc} _fr{id}; _fa{id}->fn(_fa{id}->env, {ret_ptr}, (void *)0); memcpy(&_fr{id}, (char *)_fa{id} + sizeof(lx_future), sizeof(_fr{id})); _fr{id}; }})"
                             )
                         };
                         (code, Some((*inner).clone()))
@@ -11507,6 +12403,21 @@ static void __N___clear(__N__ *m) {
                 let (x, _) = self.expr(a);
                 (format!("lx_cleanup_detail(&_lx_rep, {x})"), Some(CTy::Str))
             }
+            // M7：内建挂起源——调用只构造 Future<()>（poll 里首次唤醒 waker
+            // 返回 Pending，再次 poll Ready），不执行任何用户代码
+            "yield_now" => {
+                if !args.is_empty() {
+                    self.err("LX0210", "`yield_now` 不需要参数", span);
+                    for a in args {
+                        let _ = self.expr(a);
+                    }
+                }
+                (
+                    "__extension__ ({\n    int *_ys = (int *)lx_gc_alloc(sizeof(int));\n    lx_gc_keep((void *)_ys);\n    *_ys = 0;\n    lx_future *_f = (lx_future *)lx_gc_alloc(sizeof(lx_future));\n    lx_gc_keep((void *)_f);\n    _f->fn = &lx_yieldnow_poll;\n    _f->env = (void *)_ys;\n    _f;\n})"
+                        .into(),
+                    Some(CTy::Future(Box::new(CTy::Unit))),
+                )
+            }
             _ => {
                 // 泛型函数：先按实参推断类型参数，再取（或生成）特化实例
                 if let Some(f) = self.generic_fns.get(&name).cloned() {
@@ -11542,6 +12453,20 @@ static void __N___clear(__N__ *m) {
                 // 在 lx_future 之后——await 把结果写进 GC 内存，经 future
                 // 的根保持可达，与 spawn_thread 的句柄结果槽同理。
                 if self.async_fns.contains(&name) {
+                    // M7：suspending async fn 走 poll 状态机形态（lx_{name}_poll）
+                    if self.suspending_fns.contains(&name) {
+                        let call = Expr {
+                            kind: ExprKind::Call {
+                                callee: Box::new(Expr {
+                                    kind: ExprKind::Path(vec![name.clone()]),
+                                    span: callee.span,
+                                }),
+                                args: args.to_vec(),
+                            },
+                            span: callee.span,
+                        };
+                        return self.gen_async_future_expr(&call);
+                    }
                     self.lambda_id += 1;
                     let id = self.lambda_id;
                     let tramp = format!("lx_async_tramp_{id}");
@@ -11600,17 +12525,17 @@ static void __N___clear(__N__ *m) {
                     };
                     let body = if ret_is_unit {
                         format!(
-                            "    typedef struct {{ {env_layout} }} _ft{id};\n    _ft{id} *a = (_ft{id} *)env;\n    lx_{name}({call_args});\n    (void)ret;\n"
+                            "    typedef struct {{ {env_layout} }} _ft{id};\n    _ft{id} *a = (_ft{id} *)env;\n    lx_{name}({call_args});\n    (void)ret;\n    return 0;\n"
                         )
                     } else {
                         let retc = ret.c();
                         format!(
-                            "    typedef struct {{ {env_layout} }} _ft{id};\n    _ft{id} *a = (_ft{id} *)env;\n    {retc} _r = lx_{name}({call_args});\n    if (ret) {{ memcpy(ret, &_r, sizeof(_r)); }}\n"
+                            "    typedef struct {{ {env_layout} }} _ft{id};\n    _ft{id} *a = (_ft{id} *)env;\n    {retc} _r = lx_{name}({call_args});\n    if (ret) {{ memcpy(ret, &_r, sizeof(_r)); }}\n    return 0;\n"
                         )
                     };
                     self.lambdas.push((
                         tramp.clone(),
-                        format!("void {tramp}(void *env, void *ret)"),
+                        format!("int {tramp}(void *env, void *ret, void *w)"),
                         body,
                     ));
                     return (code, Some(CTy::Future(Box::new(ret))));
@@ -14295,26 +15220,26 @@ b"""
             "async fn inner(n: i32): i32 { n * 2 }\nasync fn fetch(): i32 { inner(21).await }\nfn main() {\n    task_group {\n        let h = spawn fetch().await\n        let v = h.await\n        println(v)\n    }\n}",
         );
         assert!(d.is_empty(), "实际：{d:?}");
-        // 运行时：Future 是 GC 对象（fn + env + 内联结果槽）
+        // 运行时：Future 是 GC 对象（fn + env + 内联结果槽）；M7 poll 协议
         assert!(
             c.contains("typedef struct lx_future")
-                && c.contains("void (*fn)(void *env, void *ret);")
+                && c.contains("int (*fn)(void *env, void *ret, void *waker);")
                 && c.contains("lx_gc_alloc(sizeof(lx_future) + sizeof(int32_t))"),
             "Future 运行时没有接上"
         );
-        // async fn 调用 = 构造（不执行）：per-site trampoline + env 打包
+        // 非 suspending async fn 调用 = 构造（不执行）：per-site trampoline + env 打包
         assert!(
-            c.contains("static void lx_async_tramp_")
+            c.contains("static int lx_async_tramp_")
                 && c.contains("->fn = &lx_async_tramp_")
                 && c.contains("typedef struct { int32_t f0; } _fe"),
             "async fn 调用没有构造 Future"
         );
-        // trampoline 把 async fn 的结果 memcpy 进 future 的结果槽
+        // trampoline 把 async fn 的结果 memcpy 进 future 的结果槽（Ready）
         assert!(
             c.contains("if (ret) { memcpy(ret, &_r, sizeof(_r)); }"),
             "trampoline 没有写结果槽"
         );
-        // await：读内联结果槽（经 future 的根保持可达）
+        // await：读内联结果槽（经 future 的根保持可达）；poll 调用带 waker 位
         assert!(
             c.contains("(char *)_fa") && c.contains("sizeof(lx_future), sizeof(_fr"),
             "await 没有从结果槽取值"
@@ -14323,6 +15248,71 @@ b"""
         assert!(
             c.contains("static int32_t lx_lambda_"),
             "任务闭包尾类型没有推断成 Future 的 Output"
+        );
+    }
+
+    #[test]
+    fn suspending_fn_becomes_poll_state_machine() {
+        // M7：含 yield_now 的 async fn 编译成 poll 状态机（switch 分派恢复点），
+        // 调用点构造 poll 形态的 Future；非 suspending 的 fetch 保持 M6 形态
+        let (c, d) = gen_c(
+            "async fn work(n: i32): i32 { yield_now().await n + 2 }\n\
+             async fn fetch(): i32 { 42 }\n\
+             async fn combo(n: i32): i32 {\n    let base = fetch().await\n    yield_now().await\n    base + n\n}\n\
+             fn main() {\n    task_group {\n        let h = spawn combo(40).await\n        let v = h.await\n        println(v)\n    }\n}",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        // poll 状态机：env 布局（参数 + _state + _pK）+ switch 分派
+        assert!(
+            c.contains("static int lx_combo_poll(void *_envv, void *_ret, void *_w)")
+                && c.contains("typedef struct lx_fe_combo {")
+                && c.contains("int32_t _state;")
+                && c.contains("switch (e->_state) {"),
+            "suspending async fn 没有编译成 poll 状态机"
+        );
+        // 调用点构造 poll 形态 Future（不再走 per-site trampoline）
+        assert!(
+            c.contains("_f->fn = &lx_combo_poll;") && c.contains("_e->_state = 0;"),
+            "调用点没有构造 poll 形态 Future"
+        );
+        // 挂起边界：Pending 存 state=k+1 让出（含 GC scope pop，防 mstack 失衡）；
+        // 序言（非挂起语句）落在 case 0，边界 k 落在 case k+1——恢复重入直接
+        // 跳进对应 case，序言不重跑；GC push 在 poll 入口每次调用配对执行
+        assert!(
+            c.contains("e->_state = 1; lx_gc_scope_pop(); return 1;")
+                && c.contains(
+                    "static int lx_combo_poll(void *_envv, void *_ret, void *_w) {\n    \
+                     lx_fe_combo *e = (lx_fe_combo *)_envv;\n    \
+                     lx_cleanup_report _lx_rep = {0};\n    \
+                     lx_gc_scope_push();\n    \
+                     switch (e->_state) {\n    case 0: {"
+                )
+                && c.contains("case 1: {\n    if (!e->_p0) {"),
+            "挂起边界没有按 poll 协议让出（case 0 序言 / case k+1 边界 / 入口 push）"
+        );
+        // yieldnow 内建 poll：首次唤醒 waker 返回 Pending
+        assert!(
+            c.contains("static int lx_yieldnow_poll") && c.contains("lx_waker_wake(w);"),
+            "yieldnow 挂起源没有接上"
+        );
+        // 非 suspending async fn 保持 M6 trampoline 形态
+        assert!(
+            c.contains("->fn = &lx_async_tramp_"),
+            "非 suspending async fn 的 M6 形态丢了"
+        );
+        // 任务体任务化：poll 循环包装 + waker 重提交 + 持久根登记
+        assert!(
+            c.contains("lx_rt_submit_ex((void (*)(void *, lx_rt_task *))_h->body_fn, _h, 1);")
+                && c.contains("_h->suspended = 1;")
+                && c.contains("lx_gc_root_add(_h->tsm_env);")
+                && c.contains("lx_gc_root_remove(_h->tsm_env);"),
+            "任务体没有任务化（poll 循环 / waker 重提交 / 持久根）"
+        );
+        // waker：挂起态搬移 = 重新入队（inject 队列可被任意 worker 窃走）
+        assert!(
+            c.contains("static void lx_waker_wake(void *w)")
+                && c.contains("h->suspended = 0;\n        h->queued = 1;"),
+            "waker 没有接上挂起态搬移"
         );
     }
 
