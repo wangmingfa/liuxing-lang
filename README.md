@@ -1,6 +1,6 @@
 # Liuxing（流星）· `lx`
 
-<img src="assets/logo-badge.svg" width="112" alt="Liuxing logo">
+<img src="assets/logo-badge.png" width="112" alt="Liuxing logo">
 
 一门系统级编程语言。设计文档 `DESIGN.md`（v0.3），核心语言规范 `SPEC-CORE.md`（v0.40，§17 为诊断码表），官方教程入口 `docs/00.index.md`。
 
@@ -179,7 +179,7 @@ git push origin v0.1.0
 
 ## 编辑器扩展（Zed / VSCode）
 
-`extensions/` 下有 Zed 与 VSCode 两套扩展，共用编译器内置的 `lx lsp`（诊断、悬停、跳转、大纲）。文件图标用项目 logo：`.lx` 在 Zed 里选 `Liuxing Icons` 图标主题即可，VSCode 走 `contributes.languages[].icon`（浅色/深色各一份），见 `assets/logo.svg`。
+`extensions/` 下有 Zed 与 VSCode 两套扩展，共用编译器内置的 `lx lsp`（诊断、悬停、跳转、大纲）。文件图标用项目 logo：`.lx` 在 Zed 里选 `Liuxing Icons` 图标主题即可，VSCode 走 `contributes.languages[].icon`（浅色/深色各一份），见 `assets/logo.png`。
 
 跳转分四类，都在 `lx lsp` 里实现：
 
@@ -269,7 +269,7 @@ examples/
   iterators.lx        `Vec` 急切组合子：`filter`/`fold`/`reduce`/`map`/`take`/`skip`/`enumerate`/`zip`/`any`/`all`/`for_each`、捕获谓词、反推元素类型、元组元素（可 `lx run`）
   multi_bin/          一个包两支入口：`[[bin]]` 登记 `tool`/`bench`，共用 `lib.lx`（`lx run --bin tool`）
   multi_file/         跨文件模块：`main.lx` + `geom.lx` + `shape.lx` + `shape/poly.lx`，按 `@` 路径自动加载，只跑入口即可（可 `lx run`）
-assets/               logo（`logo.svg` 徽标、`logo-badge.svg` 深色底板、`gen_logo.py` 生成脚本）
+assets/               logo（`logo-source.png` 原图、`logo.png` 透明主标志、`logo-badge.png` 深色底板、`gen_logo.py` 生成脚本）
 docs/                 官方教程（按学习顺序拆分，入口 docs/00.index.md）
 extensions/           编辑器扩展：Zed（tree-sitter + lsp）与 VSCode（TextMate + lsp）
 env.sh                非交互 shell 的工具链路径
