@@ -129,6 +129,21 @@ impl Ty {
         matches!(self, Ty::Error)
     }
 
+    /// 是否含未替换的泛型参数。这类类型的复制性在单态化前未知，
+    /// 不能据此断言「不能从借用里移出」（§7.4 的判定要留到实例化）。
+    fn has_param(&self) -> bool {
+        match self {
+            Ty::Param(_) => true,
+            Ty::Named { args, .. } => args.iter().any(|a| a.has_param()),
+            Ty::Ref { inner, .. } | Ty::Array(inner, _) | Ty::Slice(inner) => inner.has_param(),
+            Ty::Tuple(items) => items.iter().any(|i| i.has_param()),
+            Ty::Fn { params, ret, .. } => {
+                params.iter().any(|p| p.has_param()) || ret.has_param()
+            }
+            _ => false,
+        }
+    }
+
     fn render(&self) -> String {
         match self {
             Ty::Unit => "()".into(),
@@ -373,6 +388,9 @@ pub struct Checker {
     /// 正在检查 `defer` 的调用表达式（§6.5）：此时求值实参的 move 属于「捕获」，
     /// 不算捕获后的 move 出作用域
     in_defer: usize,
+    /// 正在检查 `drop()` 体（§8.1 P5）：此处的 move 检查用资源规范的 `E0301`，
+    /// 而不是核心语言的 `LX0201`——两者的判定条件相同，只是分属两套编号
+    in_drop_body: usize,
 }
 
 pub fn check(prog: &Program) -> Vec<Diag> {
@@ -407,6 +425,7 @@ pub fn check(prog: &Program) -> Vec<Diag> {
         cur_bounds: Vec::new(),
         drop_infos: HashMap::new(),
         in_defer: 0,
+        in_drop_body: 0,
     };
     c.declare(prog);
     c.install_builtin_types();
@@ -1090,7 +1109,14 @@ impl Checker {
                 }
             }
         }
-        let body_ty = self.block(&f.body, Some(&ret));
+        let body_ty = if f.name == "drop" && impl_target.is_some() {
+            self.in_drop_body += 1;
+            let t = self.block(&f.body, Some(&ret));
+            self.in_drop_body -= 1;
+            t
+        } else {
+            self.block(&f.body, Some(&ret))
+        };
         if !ret.is_error() && !body_ty.is_error() && !self.compatible(&body_ty, &ret) {
             self.err_at(
                 "LX0223",
@@ -1247,6 +1273,9 @@ impl Checker {
     fn place_path(&self, e: &Expr) -> Option<(usize, Vec<String>)> {
         match &e.kind {
             ExprKind::Path(p) if p.len() == 1 => self.lookup_local(&p[0]).map(|i| (i, Vec::new())),
+            // `self` 是一个真正的局部（§8.1 P5）：`self.field` 必须参与
+            // moved-out 集合与 E0301 检查，否则 `drop` 体里移出字段后再读不会报错
+            ExprKind::SelfExpr => self.lookup_local("self").map(|i| (i, Vec::new())),
             ExprKind::Field { base, name } => self.place_path(base).map(|(i, mut path)| {
                 path.push(name.clone());
                 (i, path)
@@ -1277,6 +1306,40 @@ impl Checker {
             .cloned()
     }
 
+    /// 已 move 后再次使用的诊断（§8.5）。
+    ///
+    /// 判定条件与核心语言的 `LX0201` 完全相同，只是编号分属两套规范：
+    /// `drop()` 体内按资源规范报 `E0301`（「使用已 move 的字段」），
+    /// 其余位置沿用 `LX0201`（「使用已移动的值」）。
+    fn moved_use_diag(&self, path: &[String], hit: &[String]) -> Diag {
+        let from = if hit.is_empty() {
+            "整体".to_string()
+        } else {
+            hit.join(".")
+        };
+        // 整体使用一个已经移出字段的值：说清楚是「部分移出后整体不可用」
+        let what = if path.is_empty() {
+            "整体值".to_string()
+        } else {
+            format!("`{}`", path.join("."))
+        };
+        if self.in_drop_body > 0 {
+            let msg = if path.is_empty() {
+                format!("字段 `{from}` 已被 move，不能再整体使用 `self`（§7.2）")
+            } else {
+                format!("使用了已 move 的字段 {what}（§7.2）：此前已从 `{from}` 移出")
+            };
+            Diag::new("E0301", msg, self.cur_span)
+        } else {
+            let msg = if path.is_empty() {
+                format!("值已有字段被移动（`{from}`），不能再整体使用")
+            } else {
+                format!("使用了已移动的值 {what}（此前移动的路径：{from}）")
+            };
+            Diag::new("LX0201", msg, self.cur_span)
+        }
+    }
+
     fn access(&mut self, local: usize, path: Vec<String>, kind: AccessKind) {
         let span = self.cur_span;
         let region = self.region();
@@ -1298,19 +1361,8 @@ impl Checker {
                     return;
                 }
                 if let Some(hit) = self.moved_hit(local, &path) {
-                    self.diags.push(Diag::new(
-                        "LX0201",
-                        format!(
-                            "使用了已移动的值{}（此前移动的路径：{}）",
-                            path_text(),
-                            if hit.is_empty() {
-                                "整体".to_string()
-                            } else {
-                                hit.join(".")
-                            }
-                        ),
-                        span,
-                    ));
+                    let d = self.moved_use_diag(&path, &hit);
+                    self.diags.push(d);
                     return;
                 }
                 // §6.5：被 `defer` 捕获的局部量，捕获之后不得再 move 出作用域。
@@ -1332,19 +1384,8 @@ impl Checker {
                 self.locals[local].moved_span = span;            }
             AccessKind::Read | AccessKind::Write => {
                 if let Some(hit) = self.moved_hit(local, &path) {
-                    self.diags.push(Diag::new(
-                        "LX0201",
-                        format!(
-                            "使用了已移动的值{}（此前移动的路径：{}）",
-                            path_text(),
-                            if hit.is_empty() {
-                                "整体".to_string()
-                            } else {
-                                hit.join(".")
-                            }
-                        ),
-                        span,
-                    ));
+                    let d = self.moved_use_diag(&path, &hit);
+                    self.diags.push(d);
                     return;
                 }
                 if kind == AccessKind::Write {
@@ -2023,6 +2064,12 @@ impl Checker {
                 Some(idx) => self.read_local(idx, false),
                 None => self.path_value(p),
             },
+            // `self` 只取类型：作为 `self.field` 的前缀时，访问事件由外层按
+            // 完整路径发射；这里若按值处理会把 `&mut self` 记成整体 move
+            ExprKind::SelfExpr => match self.lookup_local("self") {
+                Some(idx) => self.locals[idx].ty.clone(),
+                None => self.expr(e, None),
+            },
             ExprKind::Field { base, name } => {
                 let b = self.expr_nc_read(base);
                 self.field_ty(&b, name)
@@ -2558,10 +2605,18 @@ impl Checker {
             }
         }
         if let Some((local, path)) = self.place_path(e) {
-            // 经引用访问字段是“重借用”，不是移动句柄；移出非 Copy 字段则不允许
-            let through_ref = matches!(self.locals[local].ty, Ty::Ref { .. }) && !path.is_empty();
+            // 经引用访问字段是“重借用”，不是移动句柄；移出非 Copy 字段则不允许。
+            // 唯一例外是 §7.1：`drop` 体内允许把 `self` 的静态字段路径 move 成局部量，
+            // 此时释放责任随 move 一起转移，glue 会跳过该字段（§7.2）。
+            let self_move_in_drop = self.in_drop_body > 0
+                && self.lookup_local("self") == Some(local)
+                && !path.is_empty()
+                && !path.iter().any(|s| s == "[]" || s == "*");
+            let through_ref = matches!(self.locals[local].ty, Ty::Ref { .. })
+                && !path.is_empty()
+                && !self_move_in_drop;
             let kind = if through_ref {
-                if !self.class(&ty).is_copy() && !ty.is_error() {
+                if !self.class(&ty).is_copy() && !ty.is_error() && !ty.has_param() {
                     self.cur_span = e.span;
                     self.err(
                         "LX0217",
@@ -2579,6 +2634,20 @@ impl Checker {
         }
         self.cur_span = saved;
         ty
+    }
+
+    /// 只读实参（`println`/`print`/`to_string`）：类型照常推断，但不触发移动；
+    /// 位置形式的实参仍要补一次 Read 事件，否则字段移出后再打印不会被
+    /// `LX0201`/`E0301` 捕获（§8.5）。
+    fn read_arg(&mut self, e: &Expr) -> Ty {
+        let saved = self.cur_span;
+        let t = self.expr_nc(e, None);
+        if let Some((local, path)) = self.place_path(e) {
+            self.cur_span = e.span;
+            self.access(local, path, AccessKind::Read);
+        }
+        self.cur_span = saved;
+        t
     }
 
     fn expr_nc(&mut self, e: &Expr, expected: Option<&Ty>) -> Ty {
@@ -2620,13 +2689,12 @@ impl Checker {
             ExprKind::Bool(_) => Ty::Bool,
             ExprKind::Path(p) => self.path_value(p),
             ExprKind::SelfExpr => {
-                // `self` 是一个真正的局部：`&self` 里它是 `&T`，按值方法里是 `T`
+                // `self` 是一个真正的局部：`&self` 里它是 `&T`，按值方法里是 `T`。
+                // 这里只取类型，不发访问事件——`self` 作为 `self.field` 的前缀时
+                // 整体读会与「字段已移出」冲突；精确的访问由外层 `expr()` 按
+                // place_path 的完整路径发射（`self` 单独出现时路径为空，即整体读）。
                 if let Some(idx) = self.lookup_local("self") {
-                    let t = self.locals[idx].ty.clone();
-                    // `self` 是接收者，不会因为出现一次就被整体移走；
-                    // 按值方法里移出字段由字段访问自己去判移动。
-                    self.access(idx, Vec::new(), AccessKind::Read);
-                    t
+                    self.locals[idx].ty.clone()
                 } else if let Some(t) = &self.self_ty {
                     let saved = self.cur_span;
                     let ty = t.clone();
@@ -3330,7 +3398,7 @@ impl Checker {
                         }
                         return Ty::Str;
                     }
-                    let at = self.expr_nc(&args[0], None);
+                    let at = self.read_arg(&args[0]);
                     if !at.is_error() && !self.satisfies(&at, "Display") {
                         self.err(
                             "LX0247",
@@ -3347,7 +3415,7 @@ impl Checker {
                 if is_builtin && params.len() == 1 && params[0] == Ty::Param("T".into()) {
                     // 内建 print/println：参数个数任意；只读实参，不移动
                     for a in args {
-                        let at = self.expr_nc(a, None);
+                        let at = self.read_arg(a);
                         if matches!(callee_name.as_deref(), Some("print") | Some("println"))
                             && !at.is_error()
                             && !self.satisfies(&at, "Display")
@@ -8081,5 +8149,74 @@ fn main() {
              fn main() { }",
         );
         assert!(!c.contains(&"E0302"), "{c:?}");
+    }
+
+    // ---- §8 分析与代码生成 ----------------------------------------------
+
+    #[test]
+    fn drop_body_use_after_move_reports_e0301() {
+        // §7.2 / §8.5：`self.inner` 已 move 成局部量，再读字段报 E0301
+        let c = codes(
+            "struct Inner { v: i32 }\n\
+             struct Outer { inner: Inner, id: i32 }\n\
+             impl Inner { fn drop() { println(self.v) } }\n\
+             impl Outer { fn drop() { let i = self.inner println(self.inner.v) println(i.v) } }\n\
+             fn main() { let o = Outer { inner: Inner { v: 1 }, id: 2 } println(o.id) }",
+        );
+        assert!(c.contains(&"E0301"), "{c:?}");
+        // 同一个位置不该同时报核心语言的 LX0201
+        assert!(!c.contains(&"LX0201"), "{c:?}");
+    }
+
+    #[test]
+    fn drop_body_double_move_reports_e0301() {
+        let c = codes(
+            "struct Inner { v: i32 }\n\
+             struct Outer { inner: Inner }\n\
+             impl Inner { fn drop() { println(self.v) } }\n\
+             impl Outer { fn drop() { let i = self.inner let j = self.inner println(i.v) println(j.v) } }\n\
+             fn main() { }",
+        );
+        assert_eq!(c, vec!["E0301"], "{c:?}");
+    }
+
+    #[test]
+    fn drop_body_move_field_is_allowed() {
+        // §7.1：move 出字段本身是合法通道，不能报「从借用移出」
+        let c = codes(
+            "struct Inner { v: i32 }\n\
+             struct Outer { inner: Inner }\n\
+             impl Inner { fn drop() { println(self.v) } }\n\
+             impl Outer { fn drop() { let i = self.inner println(i.v) } }\n\
+             fn main() { }",
+        );
+        assert!(c.is_empty(), "{c:?}");
+    }
+
+    #[test]
+    fn method_field_read_does_not_move_self() {
+        // `self.x` 只是字段读，不能把 `&mut self` 记成整体 move
+        let c = codes(
+            "struct P { x: f64 }\n\
+             impl P { fn bump(&mut self) { self.x += 1.0 } }\n\
+             fn main() { let mut p = P { x: 0.0 } p.bump() print(p.x) }",
+        );
+        assert!(c.is_empty(), "{c:?}");
+    }
+
+    #[test]
+    fn builtin_arg_reads_moved_field() {
+        // 内建 println 的实参只读不移动，但仍是「使用」，移出后要报
+        let c = codes(
+            "struct Inner { v: i32 }\n\
+             struct Outer { inner: Inner, id: i32 }\n\
+             fn main() {\n\
+                 let o = Outer { inner: Inner { v: 1 }, id: 2 }\n\
+                 let i = o.inner\n\
+                 println(o.inner.v)\n\
+                 println(i.v)\n\
+             }",
+        );
+        assert_eq!(c, vec!["LX0201"], "{c:?}");
     }
 }
