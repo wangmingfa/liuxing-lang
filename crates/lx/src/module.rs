@@ -4,7 +4,10 @@
 //! - 目录结构就是模块结构：`a/b.lx` = 模块 `a::b`，`a.lx` = 模块 `a` 自身的项；
 //! - 没有 `mod NAME;`，也没有 `mod.lx`——代码里 `@a::b::f`（或 `use @a::b::f;`）第一次出现时，
 //!   加载器去找 `a.lx`、`a/b.lx`、`a/b/f.lx`（存在才加载）；没被引用的文件不参与编译；
-//! - `self::` / `super::` 引用按当时所在的模块（含 inline `mod`）折算成绝对路径再加载。
+//! - `self::` / `super::` 引用按当时所在的模块（含 inline `mod`）折算成绝对路径再加载；
+//! - 裸首段是「本包 `lx.toml` 里声明的依赖别名」时，加载依赖包（C15 支持多层）：
+//!   依赖包内部的依赖拼在自己的前缀后面（`json → text` 得 `json::text::…`），
+//!   而间接依赖只能在声明它的包里引用，入口包直引报 `LX0290`。
 //!
 //! 展开发生在**文本层**（词法之前），所以 lexer/parser/sema 都按 inline `mod` 处理；
 //! 偏移量不再对应原文件，因此同时产出 [`SourceMap`]，诊断据此还原文件名与行号。
@@ -13,6 +16,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use crate::diagnostics::{line_col, render, Diag, Span};
+use crate::manifest::PackageGraph;
 use crate::lexer::{lex, Tok};
 
 /// 模块文件的定位与读取，抽象出来便于用内存映射写单测。
@@ -157,26 +161,27 @@ pub fn expand_file(
     path: &str,
     res: &dyn Resolver,
 ) -> Result<(String, SourceMap), ModuleError> {
-    expand_file_with(src, path, res, &BTreeMap::new())
+    expand_file_with(src, path, res, &PackageGraph::default())
 }
 
-/// 带依赖的展开：`deps` 是 `lx.toml [deps]` 里的「别名 → 依赖目录」。
+/// 带依赖的展开：`graph` 是整个程序的包图（入口包 + 各层依赖）。
 ///
-/// 依赖的根模块文件是 `<目录>/lib.lx`，其余 `<目录>/a/b.lx` 就是 `<别名>::a::b`；
+/// 依赖的根模块文件是 `<目录>/lib.lx`，其余 `<目录>/a/b.lx` 就是 `<前缀>::a::b`；
 /// 依赖内部照常用 `@`（指它自己的包根）与 `self::`/`super::`。
 pub fn expand_file_with(
     src: &str,
     path: &str,
     res: &dyn Resolver,
-    deps: &BTreeMap<String, String>,
+    graph: &PackageGraph,
 ) -> Result<(String, SourceMap), ModuleError> {
     let dir = parent_dir(path);
     let mut loaded: BTreeMap<String, LoadedFile> = BTreeMap::new();
     let pkg = Pkg {
         prefix: Vec::new(),
         root: dir,
+        node: 0,
     };
-    load_module(&pkg, &[], path, src, res, deps, &mut loaded, 0)?;
+    load_module(&pkg, &[], path, src, res, graph, &mut loaded, 0)?;
 
     let mut out = String::new();
     let mut chunks: Vec<Chunk> = Vec::new();
@@ -209,6 +214,8 @@ fn module_file(root: &str, segs: &[String]) -> String {
 struct Pkg {
     prefix: Vec<String>,
     root: String,
+    /// 在 [`PackageGraph::pkgs`] 里的下标（本包自己的 `[deps]` 从那取）
+    node: usize,
 }
 
 impl Pkg {
@@ -225,7 +232,7 @@ fn load_module(
     path: &str,
     src: &str,
     res: &dyn Resolver,
-    deps: &BTreeMap<String, String>,
+    graph: &PackageGraph,
     loaded: &mut BTreeMap<String, LoadedFile>,
     depth: usize,
 ) -> Result<(), ModuleError> {
@@ -249,59 +256,93 @@ fn load_module(
             src: Rc::from(src),
         },
     );
+    let empty: BTreeMap<String, usize> = BTreeMap::new();
+    let node = graph.pkgs.get(pkg.node);
+    let own_deps = node.map(|p| &p.deps).unwrap_or(&empty);
     // 包内引用（`@` / `self::` / `super::`）：目标是本包内的模块路径
     for target in scan_refs(src, rel) {
         if target.is_empty() {
             continue;
         }
-        if pkg.prefix.is_empty() {
-            if let Some(first) = target.first() {
-                if deps.contains_key(first) {
-                    return Err(ModuleError::new(
-                        "LX0279",
-                        format!(
-                            "模块 `{first}` 与 `lx.toml` 里的依赖别名同名；本地模块和依赖请换一个名字"
-                        ),
-                        path,
-                        src,
-                        Span::new(0, 0),
-                    ));
-                }
+        if let Some(first) = target.first() {
+            if own_deps.contains_key(first) {
+                return Err(ModuleError::new(
+                    "LX0279",
+                    format!(
+                        "模块 `{first}` 与本包 `lx.toml` 里的依赖别名同名；本地模块和依赖请换一个名字"
+                    ),
+                    path,
+                    src,
+                    Span::new(0, 0),
+                ));
             }
         }
-        load_target(pkg, &target, path, src, res, deps, loaded, depth)?;
+        load_target(pkg, &target, path, src, res, graph, loaded, depth)?;
     }
-    // 依赖引用：裸首段就是 `[deps]` 里的别名（`json::parse`、`use json::parse;`）
-    if pkg.prefix.is_empty() {
-        for (alias, rest) in scan_dep_refs(src, deps) {
-            let Some(dep_root) = deps.get(&alias) else {
+    // 依赖引用：裸首段是本包 `[deps]` 里的别名（`json::parse`、`use json::parse;`）。
+    // 间接依赖（别的包声明的别名）只在「本包既没声明、也没有同名本地模块」时才报 LX0290。
+    let all_aliases: BTreeMap<String, bool> = own_deps
+        .keys()
+        .map(|a| (a.clone(), true))
+        .chain(
+            node.map(|p| p.foreign.clone())
+                .unwrap_or_default()
+                .iter()
+                .map(|a| (a.clone(), false)),
+        )
+        .collect();
+    for (alias, rest) in scan_dep_refs(src, &all_aliases) {
+        let Some(&child) = own_deps.get(&alias) else {
+            if is_local_module(pkg, &alias, src, res) {
                 continue;
-            };
-            let dep = Pkg {
-                prefix: vec![alias.clone()],
-                root: dep_root.clone(),
-            };
-            // 依赖根模块（`lib.lx`）：即使没有这个文件也要占一个锚点节点，
-            // 否则 `emit` 找不到 `别名` 这一层。
-            if !loaded.contains_key(&alias) {
-                let lib = format!("{}/lib.lx", dep.root);
-                match res.read(&lib) {
-                    Some(text) => {
-                        load_module(&dep, &[], &lib, &text, res, deps, loaded, depth + 1)?
+            }
+            let declared_by = graph
+                .pkgs
+                .iter()
+                .find(|p| p.deps.contains_key(&alias))
+                .map(|p| {
+                    if p.prefix.is_empty() {
+                        "入口包".to_string()
+                    } else {
+                        format!("`{}`", p.prefix.join("::"))
                     }
-                    None => {
-                        loaded.insert(
-                            alias.clone(),
-                            LoadedFile {
-                                path: String::new(),
-                                src: Rc::from(""),
-                            },
-                        );
-                    }
+                })
+                .unwrap_or_else(|| "别的包".to_string());
+            return Err(ModuleError::new(
+                "LX0290",
+                format!(
+                    "`{alias}` 是 {declared_by} 声明的依赖，本包不能直接引用；要用请在自己的 `lx.toml` 里也声明 `{alias}`"
+                ),
+                path,
+                src,
+                Span::new(0, 0),
+            ));
+        };
+        let node = &graph.pkgs[child];
+        let dep = Pkg {
+            prefix: node.prefix.clone(),
+            root: node.dir.clone(),
+            node: child,
+        };
+        // 依赖根模块（`lib.lx`）：即使没有这个文件也要占一个锚点节点，
+        // 否则 `emit` 找不到这一层（多层时锚点键是 `json::text` 这种完整前缀）。
+        let anchor = dep.prefix.join("::");
+        if !loaded.contains_key(&anchor) {
+            let lib = format!("{}/lib.lx", dep.root);
+            match res.read(&lib) {
+                Some(text) => load_module(&dep, &[], &lib, &text, res, graph, loaded, depth + 1)?,
+                None => {
+                    loaded.insert(
+                        anchor,
+                        LoadedFile {
+                            path: String::new(),
+                            src: Rc::from(""),
+                        },
+                    );
                 }
             }
-            load_target(&dep, &rest, path, src, res, deps, loaded, depth)?;
         }
+        load_target(&dep, &rest, path, src, res, graph, loaded, depth)?;
     }
     Ok(())
 }
@@ -313,7 +354,7 @@ fn load_target(
     importer_path: &str,
     importer_src: &str,
     res: &dyn Resolver,
-    deps: &BTreeMap<String, String>,
+    graph: &PackageGraph,
     loaded: &mut BTreeMap<String, LoadedFile>,
     depth: usize,
 ) -> Result<(), ModuleError> {
@@ -350,7 +391,7 @@ fn load_target(
         }
         let acand = module_file(&pkg.root, anc);
         match res.read(&acand) {
-            Some(t) => load_module(pkg, anc, &acand, &t, res, deps, loaded, depth + 1)?,
+            Some(t) => load_module(pkg, anc, &acand, &t, res, graph, loaded, depth + 1)?,
             None => {
                 loaded.insert(
                     ak,
@@ -362,12 +403,15 @@ fn load_target(
             }
         }
     }
-    load_module(pkg, target, &cand, &text, res, deps, loaded, depth + 1)
+    load_module(pkg, target, &cand, &text, res, graph, loaded, depth + 1)
 }
 
 /// 扫描源码里「裸首段就是依赖别名」的路径（`json::parse`、`use json::a::b;`）。
 /// 返回 `(别名, 别名之后的模块路径)`。
-fn scan_dep_refs(src: &str, deps: &BTreeMap<String, String>) -> Vec<(String, Vec<String>)> {
+fn scan_dep_refs(
+    src: &str,
+    deps: &BTreeMap<String, bool>,
+) -> Vec<(String, Vec<String>)> {
     if deps.is_empty() {
         return Vec::new();
     }
@@ -411,6 +455,15 @@ fn scan_dep_refs(src: &str, deps: &BTreeMap<String, String>) -> Vec<(String, Vec
         i = j.max(i + 1);
     }
     out
+}
+
+/// `alias` 在本包里是不是个本地模块（同名 `alias.lx` 或内联 `mod alias { … }`）。
+/// 是的话，`alias::x` 走包内路径，不能当成「间接依赖」报错。
+fn is_local_module(pkg: &Pkg, alias: &str, src: &str, res: &dyn Resolver) -> bool {
+    if inline_mod_names(src).contains(alias) {
+        return true;
+    }
+    res.read(&format!("{}/{}.lx", pkg.root, alias)).is_some()
 }
 
 /// 把加载好的模块树拼成 inline `mod` 文本，并记录每段内容的来源。
@@ -646,13 +699,12 @@ mod tests {
             ),
             ("/p/json/util.lx", "pub fn twice(): i32 { 2 }\n"),
         ]);
-        let mut deps = BTreeMap::new();
-        deps.insert("json".to_string(), "/p/json".to_string());
+        let g = crate::manifest::graph_of("/p", &[("json", "/p/json")]);
         let (out, _sm) = expand_file_with(
             "fn main() { println(json::parse()) }\n",
             "/p/main.lx",
             &res,
-            &deps,
+            &g,
         )
         .unwrap();
         assert!(out.contains("mod json {"), "依赖应包成 mod json：{out}");
@@ -662,15 +714,62 @@ mod tests {
     }
 
     #[test]
+    fn loads_transitive_dependency_under_nested_prefix() {
+        let res = map(&[
+            (
+                "/p/json/lib.lx",
+                "pub fn loud(s: str): str { text::shout(s) }\n",
+            ),
+            ("/p/text/lib.lx", "pub fn shout(s: str): str { @upper::up(s) }\n"),
+            ("/p/text/upper.lx", "pub fn up(s: str): str { s }\n"),
+        ]);
+        let g = crate::manifest::graph_of(
+            "/p",
+            &[("json", "/p/json"), ("json::text", "/p/text")],
+        );
+        let (out, _sm) = expand_file_with(
+            "fn main() { println(json::loud(\"x\")) }\n",
+            "/p/main.lx",
+            &res,
+            &g,
+        )
+        .unwrap();
+        assert!(out.contains("mod json {"), "{out}");
+        assert!(out.contains("mod text {"), "传递依赖应嵌在 json 里：{out}");
+        assert!(out.contains("// # /p/text/lib.lx"), "{out}");
+        assert!(out.contains("// # /p/text/upper.lx"), "依赖内部 @ 应指它自己的根：{out}");
+        // 键是 json::text::upper，不是 text::upper
+        let json_block = out.split("mod json {").nth(1).unwrap_or_default();
+        assert!(json_block.contains("mod text {"), "{out}");
+    }
+
+    #[test]
+    fn transitive_dep_cannot_be_used_by_entry_package() {
+        let res = map(&[("/p/text/lib.lx", "pub fn shout(s: str): str { s }\n")]);
+        let g = crate::manifest::graph_of(
+            "/p",
+            &[("json", "/p/json"), ("json::text", "/p/text")],
+        );
+        let err = expand_file_with(
+            "fn main() { println(text::shout(\"x\")) }\n",
+            "/p/main.lx",
+            &res,
+            &g,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "LX0290", "{}", err.msg);
+        assert!(err.msg.contains("`json`"), "{}", err.msg);
+    }
+
+    #[test]
     fn dep_alias_must_not_collide_with_local_mod() {
         let res = map(&[("/p/json/lib.lx", "pub fn parse(): i32 { 1 }\n")]);
-        let mut deps = BTreeMap::new();
-        deps.insert("json".to_string(), "/p/json".to_string());
+        let g = crate::manifest::graph_of("/p", &[("json", "/p/json")]);
         let err = expand_file_with(
             "mod json {\n  pub fn f(): i32 { 1 }\n}\nfn main() { println(@json::f()) }\n",
             "/p/main.lx",
             &res,
-            &deps,
+            &g,
         )
         .unwrap_err();
         assert_eq!(err.code, "LX0279");

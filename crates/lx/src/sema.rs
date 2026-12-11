@@ -351,6 +351,9 @@ pub struct Checker {
     /// 依赖别名（`lx.toml [deps]`）。这些名字是**别的包**的根，
     /// `@` 与裸名字向上查找都到包边界为止。
     pkg_deps: Vec<String>,
+    /// C15：所有依赖包的键前缀（`json`、`json::text`），用来算「当前模块的包边界」。
+    /// 入口包不在表里，所以入口包的边界是 0。
+    pkg_prefixes: Vec<String>,
     fns: HashMap<String, FnInfo>,
     methods: HashMap<(String, String), MethodInfo>,
     structs: HashMap<String, StructInfo>,
@@ -405,6 +408,7 @@ pub fn check(prog: &Program) -> Vec<Diag> {
         use_bindings: HashMap::new(),
         pub_keys: std::collections::HashSet::new(),
         pkg_deps: prog.pkg_deps.clone(),
+        pkg_prefixes: prog.pkg_prefixes.clone(),
         fns: HashMap::new(),
         methods: HashMap::new(),
         structs: HashMap::new(),
@@ -502,12 +506,18 @@ impl Checker {
     ///
     /// `@a::b` 从包根算；`self::`/`super::` 相对当前模块；不带头的路径先按
     /// 当前模块、逐级祖先、最后包根去找（依赖别名的前缀留到 C13.4）。
-    /// 当前包的根在模块路径里的长度：入口包是 0，依赖包是 1（别名那一段）。
+    /// 当前包的根在模块路径里的长度：入口包是 0，依赖包是它前缀的段数
+    /// （`json` = 1，`json::text` = 2）。
     fn pkg_root_len(&self) -> usize {
-        match self.mod_path.first() {
-            Some(first) if self.pkg_deps.contains(first) => 1,
-            _ => 0,
+        let mut best = 0;
+        for p in &self.pkg_prefixes {
+            let n = p.split("::").count();
+            if n > best && n <= self.mod_path.len() && p.split("::").zip(&self.mod_path).all(|(a, b)| a == b)
+            {
+                best = n;
+            }
         }
+        best
     }
 
     fn path_keys(&self, segs: &[String]) -> Vec<String> {
@@ -718,6 +728,7 @@ impl Checker {
                     let dummy = Program {
                         items: m.items.clone().unwrap_or_default(),
                         pkg_deps: Vec::new(),
+                        pkg_prefixes: Vec::new(),
                     };
                     self.mod_path.push(m.name.clone());
                     self.declare(&dummy);
@@ -940,6 +951,7 @@ impl Checker {
                     let dummy = Program {
                         items: m.items.clone().unwrap_or_default(),
                         pkg_deps: Vec::new(),
+                        pkg_prefixes: Vec::new(),
                     };
                     self.mod_path.push(m.name.clone());
                     self.signatures(&dummy);
@@ -1021,6 +1033,7 @@ impl Checker {
                     let dummy = Program {
                         items: m.items.clone().unwrap_or_default(),
                         pkg_deps: Vec::new(),
+                        pkg_prefixes: Vec::new(),
                     };
                     self.mod_path.push(m.name.clone());
                     self.bodies(&dummy);
@@ -6250,6 +6263,7 @@ mod tests {
         let mut prog = parse_program(&toks, &mut diags);
         assert!(diags.is_empty(), "语法错误：{diags:?}");
         prog.pkg_deps = deps.iter().map(|d| d.to_string()).collect();
+        prog.pkg_prefixes = prog.pkg_deps.clone();
         check(&prog).into_iter().map(|d| d.code).collect()
     }
 

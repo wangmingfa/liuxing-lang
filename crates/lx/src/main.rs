@@ -20,8 +20,8 @@ mod sema;
 use std::process::ExitCode;
 
 /// 读入口文件同目录的 `lx.toml`。出错时打印并返回 `None`。
-fn load_manifest(path: &str) -> Option<manifest::Manifest> {
-    match manifest::load_for(path) {
+fn load_manifest(path: &str) -> Option<manifest::PackageGraph> {
+    match manifest::load_graph(path) {
         Ok(m) => Some(m),
         Err(e) => {
             eprintln!("error[{code}]: {msg}\n  --> {path}", code = e.code, msg = e.msg, path = e.path);
@@ -243,7 +243,7 @@ fn check_file(path: &str, dump: bool, syntax_only: bool, verify: bool) -> u8 {
         Some(m) => m,
         None => return 2,
     };
-    let (src, sm) = match module::expand_file_with(&raw, path, &module::FsResolver, &man.deps) {
+    let (src, sm) = match module::expand_file_with(&raw, path, &module::FsResolver, &man) {
         Ok(v) => v,
         Err(e) => {
             let d = diagnostics::Diag::new(e.code, e.msg, e.span);
@@ -255,7 +255,8 @@ fn check_file(path: &str, dump: bool, syntax_only: bool, verify: bool) -> u8 {
     let mut diags = Vec::new();
     let tokens = lexer::lex(&src, &mut diags);
     let mut program = parser::parse_program(&tokens, &mut diags);
-    program.pkg_deps = man.dep_aliases();
+    program.pkg_deps = man.root_aliases();
+    program.pkg_prefixes = man.prefixes.clone();
     // 语法有错就不再跑语义，避免级联噪声
     if !syntax_only && diags.is_empty() {
         let sema_diags = sema::check(&program);
@@ -531,7 +532,7 @@ fn build(args: &[String], run: bool) -> u8 {
         Some(m) => m,
         None => return 2,
     };
-    let (src, sm) = match module::expand_file_with(&raw, path, &module::FsResolver, &man.deps) {
+    let (src, sm) = match module::expand_file_with(&raw, path, &module::FsResolver, &man) {
         Ok(v) => v,
         Err(e) => {
             let d = diagnostics::Diag::new(e.code, e.msg, e.span);
@@ -542,7 +543,8 @@ fn build(args: &[String], run: bool) -> u8 {
     let mut diags = Vec::new();
     let tokens = lexer::lex(&src, &mut diags);
     let mut program = parser::parse_program(&tokens, &mut diags);
-    program.pkg_deps = man.dep_aliases();
+    program.pkg_deps = man.root_aliases();
+    program.pkg_prefixes = man.prefixes.clone();
     if diagnostics::error_count(&diags) > 0 {
         for d in &diags {
             eprintln!("{}", sm.render(d));
@@ -821,7 +823,7 @@ fn test_one_file(
         Some(m) => m,
         None => return 2,
     };
-    let (src, sm) = match module::expand_file_with(&raw, path, &module::FsResolver, &man.deps) {
+    let (src, sm) = match module::expand_file_with(&raw, path, &module::FsResolver, &man) {
         Ok(v) => v,
         Err(e) => {
             let d = diagnostics::Diag::new(e.code, e.msg, e.span);
@@ -832,7 +834,8 @@ fn test_one_file(
     let mut diags = Vec::new();
     let tokens = lexer::lex(&src, &mut diags);
     let mut program = parser::parse_program(&tokens, &mut diags);
-    program.pkg_deps = man.dep_aliases();
+    program.pkg_deps = man.root_aliases();
+    program.pkg_prefixes = man.prefixes.clone();
     if diagnostics::error_count(&diags) > 0 {
         for d in &diags {
             eprintln!("{}", sm.render(d));
