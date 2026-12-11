@@ -209,9 +209,15 @@ pub struct Codegen {
     drop_bodies: HashMap<String, FnDecl>,
     /// 进入循环体时的 defer 栈深度；break/continue 只清理循环体内的作用域
     loop_defers: Vec<usize>,
+    /// 进入循环体时的析构栈深度。必须独立记录：函数体入口会先压一层只含形参的
+    /// cleanups 作用域，因此 `cleanups` 与 `defers` 的层号并不相等（§4.2、§8.4）
+    loop_cleanups: Vec<usize>,
     /// 循环栈：`Some((结果变量名, 类型))` 表示 `loop` 表达式，带值 `break` 写入该
     /// 结果变量；`None` 表示 while / for / 语句式 loop 等无值循环
     break_lvals: Vec<Option<(String, CTy)>>,
+    /// `match` 分支绑定是否接管载荷所有权（§7.2）：为真时 `Pat::Binding` 会登记析构，
+    /// 由分支作用域负责释放；`let` 解构仍保持「拷贝视图、不参与析构」
+    bind_owns: bool,
     depth: usize,
 }
 
@@ -335,7 +341,9 @@ pub fn generate(prog: &Program) -> (String, Vec<Diag>) {
         cleanups: Vec::new(),
         drop_bodies: HashMap::new(),
         loop_defers: Vec::new(),
+        loop_cleanups: Vec::new(),
         break_lvals: Vec::new(),
+        bind_owns: false,
         depth: 1,
     };
     // 内建 Option/Result 必须在收集签名前可见，Vec::pop 与 `?` 的返回类型依赖它们
@@ -1754,8 +1762,30 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
             );
         }
         // 函数体生成期间会触发泛型单态化，补上实例化出来的函数体
-        for b in self.mono_bodies.clone() {
+        for b in self.mono_bodies.drain(..) {
             bodies.push_str(&b);
+        }
+        // 泛型实例的 drop：即使没有调用点也要实例化，否则 glue 没有可调的函数
+        for ty in self.struct_order.clone() {
+            if !ty.contains("__") {
+                continue;
+            }
+            let Some(base) = self.inst_base.get(&ty).cloned() else {
+                continue;
+            };
+            if !self
+                .generic_methods
+                .contains_key(&(base, "drop".to_string()))
+            {
+                continue;
+            }
+            if self.methods.contains_key(&(ty.clone(), "drop".to_string())) {
+                continue;
+            }
+            self.instantiate_generic_method(&ty, "drop", &[], Span::default());
+            for b in self.mono_bodies.drain(..) {
+                bodies.push_str(&b);
+            }
         }
 
         for name in self.fn_order.clone() {
@@ -1790,14 +1820,72 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
             .into_iter()
             .filter(|t| self.glue_needed(t))
             .collect();
+        let enum_glue_types: Vec<String> = self
+            .enum_order
+            .clone()
+            .into_iter()
+            .filter(|t| self.enum_glue_needed(t))
+            .collect();
+        let vec_drops: Vec<CTy> = self
+            .vec_order
+            .clone()
+            .into_iter()
+            .filter(|e| self.needs_release(e))
+            .collect();
+        let map_drops: Vec<(CTy, CTy)> = self
+            .map_order
+            .clone()
+            .into_iter()
+            .filter(|(k, v)| self.needs_release(k) || self.needs_release(v))
+            .collect();
         for t in &glue_types {
+            let _ = writeln!(
+                self.out,
+                "static void lx_drop_{t}_skip({t} *p, lx_cleanup_report *r, uint64_t _skip);"
+            );
             let _ = writeln!(
                 self.out,
                 "static void lx_drop_{t}({t} *p, lx_cleanup_report *r);"
             );
         }
+        for t in &enum_glue_types {
+            let _ = writeln!(
+                self.out,
+                "static void lx_drop_{t}_skip({t} *p, lx_cleanup_report *r, uint64_t _skip);"
+            );
+            let _ = writeln!(
+                self.out,
+                "static void lx_drop_{t}({t} *p, lx_cleanup_report *r);"
+            );
+        }
+        for e in &vec_drops {
+            let m = self.mangle(e);
+            let _ = writeln!(
+                self.out,
+                "static void lx_drop_vec_{m}(lx_vec_{m} v, lx_cleanup_report *r);"
+            );
+        }
+        for (k, v) in &map_drops {
+            let n = format!("lx_map_{}_{}", self.mangle(k), self.mangle(v));
+            let _ = writeln!(
+                self.out,
+                "static void lx_drop_{n}({n} m, lx_cleanup_report *r);"
+            );
+        }
+        for e in &vec_drops {
+            let g = self.vec_drop_helper(e);
+            self.out.push_str(&g);
+        }
+        for (k, v) in &map_drops {
+            let g = self.map_drop_helper(k, v);
+            self.out.push_str(&g);
+        }
         for t in &glue_types {
             let g = self.emit_drop_glue(t);
+            self.out.push_str(&g);
+        }
+        for t in &enum_glue_types {
+            let g = self.emit_enum_drop_glue(t);
             self.out.push_str(&g);
         }
         self.out.push('\n');
@@ -1975,6 +2063,7 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
         let saved_defers = std::mem::take(&mut self.defers);
         let saved_cleanups = std::mem::take(&mut self.cleanups);
         let saved_loops = std::mem::take(&mut self.loop_defers);
+        let saved_loop_cleanups = std::mem::take(&mut self.loop_cleanups);
         let saved_breaks = std::mem::take(&mut self.break_lvals);
         let saved_captured = std::mem::take(&mut self.captured_now);
         let saved_var_expr = std::mem::take(&mut self.var_expr);
@@ -2024,6 +2113,7 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
         self.defers = saved_defers;
         self.cleanups = saved_cleanups;
         self.loop_defers = saved_loops;
+        self.loop_cleanups = saved_loop_cleanups;
         self.break_lvals = saved_breaks;
         self.captured_now = saved_captured;
         self.var_expr = saved_var_expr;
@@ -2037,6 +2127,7 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
         let saved_defers = std::mem::take(&mut self.defers);
         let saved_cleanups = std::mem::take(&mut self.cleanups);
         let saved_loops = std::mem::take(&mut self.loop_defers);
+        let saved_loop_cleanups = std::mem::take(&mut self.loop_cleanups);
         let saved_breaks = std::mem::take(&mut self.break_lvals);
         let saved_captured = std::mem::take(&mut self.captured_now);
         let saved_var_expr = std::mem::take(&mut self.var_expr);
@@ -2095,6 +2186,7 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
         self.defers = saved_defers;
         self.cleanups = saved_cleanups;
         self.loop_defers = saved_loops;
+        self.loop_cleanups = saved_loop_cleanups;
         self.break_lvals = saved_breaks;
         self.captured_now = saved_captured;
         self.var_expr = saved_var_expr;
@@ -2601,8 +2693,25 @@ static int lx_eq___MK__(__KC__ a, __KC__ b) { return a == b; }
         let mv = mangle_ty(v);
         let name = format!("lx_map_{mk}_{mv}");
         let tpl = r#"
-typedef struct __N__ { __KC__ *keys; __VC__ *vals; unsigned char *st; int64_t len; int64_t filled; int64_t cap; } __N__;
-static __N__ __N___new(void) { __N__ m; m.keys = 0; m.vals = 0; m.st = 0; m.len = 0; m.filled = 0; m.cap = 0; return m; }
+typedef struct __N__ { __KC__ *keys; __VC__ *vals; unsigned char *st; __KC__ *ord; int64_t ordlen; int64_t ordcap; int64_t len; int64_t filled; int64_t cap; } __N__;
+static __N__ __N___new(void) { __N__ m; m.keys = 0; m.vals = 0; m.st = 0; m.ord = 0; m.ordlen = 0; m.ordcap = 0; m.len = 0; m.filled = 0; m.cap = 0; return m; }
+/* §4.5：插入序账本，析构按逆插入序进行；表扩容只重排槽位，不影响这里的键序 */
+static void __N___ord_push(__N__ *m, __KC__ k) {
+    if (m->ordlen == m->ordcap) {
+        int64_t nc = m->ordcap ? m->ordcap * 2 : 8;
+        __KC__ *no = (__KC__ *)lx_gc_new((size_t)nc * sizeof(__KC__));
+        if (!no) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+        for (int64_t i = 0; i < m->ordlen; i += 1) no[i] = m->ord[i];
+        m->ord = no; m->ordcap = nc;
+    }
+    m->ord[m->ordlen] = k;
+    m->ordlen += 1;
+}
+static void __N___ord_remove(__N__ *m, __KC__ k) {
+    for (int64_t i = 0; i < m->ordlen; i += 1) {
+        if (__EQ__(m->ord[i], k)) { m->ord[i] = m->ord[m->ordlen - 1]; m->ordlen -= 1; return; }
+    }
+}
 static int64_t __N___slot(const __N__ *m, __KC__ k, int *found) {
     int64_t mask = m->cap - 1;
     int64_t i = (int64_t)(__HH__(k) & (uint64_t)mask);
@@ -2646,7 +2755,7 @@ static int __N___insert(__N__ *m, __KC__ k, __VC__ v) {
     int64_t i = __N___slot(m, k, &found);
     if (m->st[i] == 0) m->filled += 1;
     m->st[i] = 1; m->keys[i] = k; m->vals[i] = v;
-    if (!found) m->len += 1;
+    if (!found) { m->len += 1; __N___ord_push(m, k); }
     return found ? 0 : 1;
 }
 static __VC__ __N___get_or(const __N__ *m, __KC__ k, __VC__ d) {
@@ -2663,12 +2772,14 @@ static int __N___remove(__N__ *m, __KC__ k) {
     int found = 0; int64_t i = __N___slot(m, k, &found);
     if (!found) return 0;
     m->st[i] = 2; m->len -= 1;
+    __N___ord_remove(m, k);
     return 1;
 }
 static int64_t __N___len(const __N__ *m) { return m->len; }
 static void __N___clear(__N__ *m) {
-    if (!LX_GC_ON) { free(m->keys); free(m->vals); free(m->st); }
-    m->keys = 0; m->vals = 0; m->st = 0; m->len = 0; m->filled = 0; m->cap = 0;
+    if (!LX_GC_ON) { free(m->keys); free(m->vals); free(m->st); free(m->ord); }
+    m->keys = 0; m->vals = 0; m->st = 0; m->ord = 0; m->ordlen = 0; m->ordcap = 0;
+    m->len = 0; m->filled = 0; m->cap = 0;
 }
 "#;
         let code = tpl
@@ -3447,16 +3558,28 @@ static void __N___clear(__N__ *m) {
                 if seen.iter().any(|n| n == name) {
                     return false;
                 }
-                let Some(fields) = self.structs.get(name) else {
-                    return false;
-                };
-                let fields = fields.clone();
                 seen.push(name.clone());
-                let r = fields.iter().any(|(_, f)| self.cty_needs_release(f, seen));
+                let r = if let Some(fields) = self.structs.get(name) {
+                    let fields = fields.clone();
+                    fields.iter().any(|(_, f)| self.cty_needs_release(f, seen))
+                } else if let Some(def) = self.enums.get(name) {
+                    // §3.5：只有当前活跃变体的载荷需要释放，但保守地看任一载荷
+                    let def = def.clone();
+                    def.variants.iter().any(|v| {
+                        v.tuple.iter().any(|t| self.cty_needs_release(t, seen))
+                            || v.named.iter().any(|(_, t)| self.cty_needs_release(t, seen))
+                    })
+                } else {
+                    false
+                };
                 seen.pop();
                 r
             }
             CTy::Array(elem, _) => self.cty_needs_release(elem, seen),
+            CTy::Vec(elem) => self.cty_needs_release(elem, seen),
+            CTy::Map(k, v) => {
+                self.cty_needs_release(k, seen) || self.cty_needs_release(v, seen)
+            }
             CTy::Tuple(items) => items.iter().any(|i| self.cty_needs_release(i, seen)),
             _ => false,
         }
@@ -3469,7 +3592,13 @@ static void __N___clear(__N__ *m) {
 
     /// 用户 drop() 体内 move 出 self 的字段路径（§7.2 的 moved-out 集合）。
     fn drop_moved_paths(&self, ty: &str) -> Vec<Vec<String>> {
-        let Some(f) = self.drop_bodies.get(ty) else {
+        let body = self.drop_bodies.get(ty).or_else(|| {
+            // 泛型实例 `Holder__L` 的 drop 体登记在基名 `Holder` 上
+            self.inst_base
+                .get(ty)
+                .and_then(|b| self.drop_bodies.get(b))
+        });
+        let Some(f) = body else {
             return Vec::new();
         };
         let mut out = Vec::new();
@@ -3488,8 +3617,31 @@ static void __N___clear(__N__ *m) {
     ) {
         match ty {
             CTy::Named(name) => {
+                // §3.5 / §4.5：枚举只有当前活跃变体的载荷存在，释放动作必须按 tag
+                // 分派，因此统一走 glue，而不是在这里逐字段展开
+                if self.enums.contains_key(name) {
+                    if self.needs_release(ty) {
+                        // 已移出的载荷交给绑定变量释放，这里用掩码让位（§7.2）
+                        let mask = self.enum_skip_mask(name, moved);
+                        if mask == 0 {
+                            let _ = writeln!(out, "lx_drop_{name}(&{base}, {rep});");
+                        } else {
+                            let _ = writeln!(
+                                out,
+                                "lx_drop_{name}_skip(&{base}, {rep}, {mask}ull);"
+                            );
+                        }
+                    }
+                    return;
+                }
+                // 有用户析构：字段释放写在 glue 里，已移出的字段同样用掩码让位
                 if self.has_user_drop(name) {
-                    let _ = writeln!(out, "lx_drop_{name}(&{base}, {rep});");
+                    let mask = self.struct_skip_mask(name, moved);
+                    if mask == 0 {
+                        let _ = writeln!(out, "lx_drop_{name}(&{base}, {rep});");
+                    } else {
+                        let _ = writeln!(out, "lx_drop_{name}_skip(&{base}, {rep}, {mask}ull);");
+                    }
                     return;
                 }
                 let Some(fields) = self.structs.get(name) else {
@@ -3519,25 +3671,52 @@ static void __N___clear(__N__ *m) {
             }
             CTy::Tuple(items) => {
                 for (i, item) in items.iter().enumerate().rev() {
-                    self.emit_drop_of(out, &format!("{base}.f{i}"), item, &[], rep);
+                    let fname = format!("f{i}");
+                    if moved.iter().any(|p| p.is_empty() || p.first().is_some_and(|x| x == &fname))
+                    {
+                        continue;
+                    }
+                    let sub: Vec<Vec<String>> = moved
+                        .iter()
+                        .filter(|p| p.first().is_some_and(|x| x == &fname))
+                        .map(|p| p[1..].to_vec())
+                        .filter(|p| !p.is_empty())
+                        .collect();
+                    self.emit_drop_of(out, &format!("{base}.{fname}"), item, &sub, rep);
                 }
+            }
+            CTy::Vec(elem) => {
+                // §4.5：元素按逆插入序析构；push 追加到尾部，插入序即下标序
+                let name = format!("lx_drop_vec_{}", self.mangle(elem));
+                let _ = writeln!(out, "{name}({base}, {rep});");
+            }
+            CTy::Map(k, v) => {
+                let mk = self.mangle(k);
+                let mv = self.mangle(v);
+                let _ = writeln!(out, "lx_drop_lx_map_{mk}_{mv}({base}, {rep});");
             }
             _ => {}
         }
     }
 
     /// 一个类型的 drop_in_place glue（§8.3）：用户析构 → 逆序字段释放，moved-out 跳过。
+    ///
+    /// 另生成 `_skip` 版本（与枚举同形）：`match` 把载荷搬进绑定变量后，被匹配值这边
+    /// 必须让位，掩码位按声明顺序对应字段（§7.2）。
     fn emit_drop_glue(&self, ty: &str) -> String {
         let mut s = String::new();
         let moved = self.drop_moved_paths(ty);
-        let _ = writeln!(s, "static void lx_drop_{ty}({ty} *p, lx_cleanup_report *r) {{");
+        let _ = writeln!(
+            s,
+            "static void lx_drop_{ty}_skip({ty} *p, lx_cleanup_report *r, uint64_t _skip) {{"
+        );
         if self.has_user_drop(ty) {
             let _ = writeln!(s, "    {ty}_drop(p);   /* §3.2 阶段 1：用户析构 */");
         }
         let fields = self.structs.get(ty).cloned().unwrap_or_default();
         let mut any = false;
         let mut body = String::new();
-        for (fname, fty) in fields.iter().rev() {
+        for (k, (fname, fty)) in fields.iter().enumerate().rev() {
             if moved.iter().any(|p| p.first().is_some_and(|x| x == fname)) {
                 continue;
             }
@@ -3548,22 +3727,47 @@ static void __N___clear(__N__ *m) {
             self.emit_drop_of(&mut one, &format!("p->{fname}"), fty, &[], "r");
             if !one.is_empty() {
                 any = true;
+                let _ = writeln!(body, "    if (!(_skip & (1ull << {k}))) {{");
                 for line in one.lines() {
-                    let _ = writeln!(body, "    {}", line.trim_start());
+                    let _ = writeln!(body, "        {}", line.trim_start());
                 }
+                let _ = writeln!(body, "    }}");
             }
         }
         if !any && !self.has_user_drop(ty) {
-            let _ = writeln!(s, "    (void)p; (void)r;");
+            let _ = writeln!(s, "    (void)p; (void)r; (void)_skip;");
         }
         s.push_str(&body);
         s.push_str("}\n");
+        let _ = writeln!(
+            s,
+            "static void lx_drop_{ty}({ty} *p, lx_cleanup_report *r) {{ lx_drop_{ty}_skip(p, r, 0); }}"
+        );
         s
+    }
+
+    /// 结构体字段的 `_skip` 掩码：`moved` 里的顶层字段名 → 声明下标
+    fn struct_skip_mask(&self, ty: &str, moved: &[Vec<String>]) -> u64 {
+        let Some(fields) = self.structs.get(ty) else {
+            return 0;
+        };
+        let mut mask = 0u64;
+        for p in moved {
+            let Some(head) = p.first() else { continue };
+            if let Some(k) = fields
+                .iter()
+                .position(|(f, _)| f == head)
+                .filter(|k| *k < 64)
+            {
+                mask |= 1u64 << k;
+            }
+        }
+        mask
     }
 
     /// 该类型是否需要生成 glue：有用户 drop，或含需要释放的字段；泛型实例化暂不生成。
     fn glue_needed(&self, ty: &str) -> bool {
-        if ty.contains("__") || self.structs.get(ty).is_none() {
+        if self.structs.get(ty).is_none() {
             return false;
         }
         if self.has_user_drop(ty) {
@@ -3572,6 +3776,168 @@ static void __N___clear(__N__ *m) {
         self.structs[ty]
             .iter()
             .any(|(_, f)| self.needs_release(f))
+    }
+
+    /// 枚举是否需要 glue：有用户 drop，或任一变体带需要释放的载荷
+    fn enum_glue_needed(&self, ty: &str) -> bool {
+        if self.has_user_drop(ty) {
+            return true;
+        }
+        let Some(def) = self.enums.get(ty) else {
+            return false;
+        };
+        def.variants.iter().any(|v| {
+            v.tuple.iter().any(|t| self.needs_release(t))
+                || v.named.iter().any(|(_, t)| self.needs_release(t))
+        })
+    }
+
+    /// 枚举的 drop_in_place glue（§3.5）：用户析构 → 按 `tag` 只释放活跃变体的载荷，
+    /// 载荷内部仍按逆声明顺序递归（与 struct 一致）。
+    ///
+    /// 另生成 `_skip` 版本，用位掩码跳过已被 `match` 分支移出的载荷——`match` 里
+    /// 载荷可能已经搬进绑定变量（由分支作用域释放），被匹配值这边必须让位（§7.2）。
+    /// 同一时刻只有一个变体活跃，掩码按「变体内字段下标」解释即可。
+    fn emit_enum_drop_glue(&self, ty: &str) -> String {
+        let Some(def) = self.enums.get(ty).cloned() else {
+            return String::new();
+        };
+        let mut cases = String::new();
+        let mut any = false;
+        for (i, v) in def.variants.iter().enumerate() {
+            let fields: Vec<(String, CTy)> = if !v.named.is_empty() {
+                v.named.clone()
+            } else {
+                v.tuple
+                    .iter()
+                    .enumerate()
+                    .map(|(k, t)| (format!("f{k}"), t.clone()))
+                    .collect()
+            };
+            let mut one = String::new();
+            for (k, (fname, fty)) in fields.iter().enumerate().rev() {
+                if !self.needs_release(fty) {
+                    continue;
+                }
+                let mut sub = String::new();
+                self.emit_drop_of(
+                    &mut sub,
+                    &format!("p->u.{}.{fname}", v.name),
+                    fty,
+                    &[],
+                    "r",
+                );
+                let _ = write!(one, "        if (!(_skip & (1ull << {k}))) {{ ");
+                for line in sub.lines() {
+                    let _ = write!(one, "{} ", line.trim_start());
+                }
+                let _ = writeln!(one, "}}");
+            }
+            if one.is_empty() {
+                continue;
+            }
+            any = true;
+            let _ = writeln!(cases, "    case {i}:");
+            cases.push_str(&one);
+            let _ = writeln!(cases, "        break;");
+        }
+        let mut s = format!(
+            "static void lx_drop_{ty}_skip({ty} *p, lx_cleanup_report *r, uint64_t _skip) {{\n"
+        );
+        if self.has_user_drop(ty) {
+            let _ = writeln!(s, "    {ty}_drop(p);   /* §3.2 阶段 1：用户析构 */");
+        }
+        if !any {
+            if !self.has_user_drop(ty) {
+                s.push_str("    (void)p; (void)r; (void)_skip;\n");
+            }
+            s.push_str("}\n");
+            let _ = writeln!(
+                s,
+                "static void lx_drop_{ty}({ty} *p, lx_cleanup_report *r) {{ lx_drop_{ty}_skip(p, r, 0); }}"
+            );
+            return s;
+        }
+        // 无载荷变体落到 default，直接跳过
+        s.push_str("    switch (p->tag) {\n");
+        s.push_str(&cases);
+        s.push_str("    default: break;\n    }\n");
+        s.push_str("    (void)r;\n}\n");
+        let _ = writeln!(
+            s,
+            "static void lx_drop_{ty}({ty} *p, lx_cleanup_report *r) {{ lx_drop_{ty}_skip(p, r, 0); }}"
+        );
+        s
+    }
+
+    /// 把 `moved` 里「活跃变体的第 k 个字段」折成 `_skip` 掩码（见 `emit_enum_drop_glue`）。
+    /// 只认顶层字段：更深的路径表示该字段已被部分搬走，整字段跳过是保守方向。
+    fn enum_skip_mask(&self, ty: &str, moved: &[Vec<String>]) -> u64 {
+        let Some(def) = self.enums.get(ty) else {
+            return 0;
+        };
+        let mut mask = 0u64;
+        for v in &def.variants {
+            let fields: Vec<String> = if !v.named.is_empty() {
+                v.named.iter().map(|(n, _)| n.clone()).collect()
+            } else {
+                (0..v.tuple.len()).map(|k| format!("f{k}")).collect()
+            };
+            for p in moved {
+                let Some(head) = p.first() else { continue };
+                if let Some(k) = fields.iter().position(|f| f == head).filter(|k| *k < 64) {
+                    mask |= 1u64 << k;
+                }
+            }
+        }
+        mask
+    }
+
+    /// §4.5：Vec 元素按逆插入序（push 追加到尾部）释放
+    fn vec_drop_helper(&self, elem: &CTy) -> String {
+        let m = self.mangle(elem);
+        let t = elem.c();
+        let mut body = String::new();
+        self.emit_drop_of(&mut body, &format!("(({t} *)v.data)[_i]"), elem, &[], "r");
+        let mut s = format!(
+            "static void lx_drop_vec_{m}(lx_vec_{m} v, lx_cleanup_report *r) {{\n"
+        );
+        if body.is_empty() {
+            s.push_str("    (void)v; (void)r;\n");
+        } else {
+            s.push_str("    for (int64_t _i = v.len - 1; _i >= 0; _i -= 1) {\n");
+            for line in body.lines() {
+                s.push_str(&format!("        {}\n", line.trim_start()));
+            }
+            s.push_str("    }\n");
+        }
+        s.push_str("}\n");
+        s
+    }
+
+    /// §4.5：Map 元素按逆插入序释放；插入序由运行时的 ord 数组记录
+    fn map_drop_helper(&self, k: &CTy, v: &CTy) -> String {
+        let n = format!("lx_map_{}_{}", self.mangle(k), self.mangle(v));
+        let mut body = String::new();
+        self.emit_drop_of(&mut body, "m.keys[_s]", k, &[], "r");
+        self.emit_drop_of(&mut body, "m.vals[_s]", v, &[], "r");
+        let mut s = format!("static void lx_drop_{n}({n} m, lx_cleanup_report *r) {{\n");
+        if body.is_empty() {
+            s.push_str("    (void)m; (void)r;\n");
+        } else {
+            s.push_str("    for (int64_t _i = m.ordlen - 1; _i >= 0; _i -= 1) {\n");
+            s.push_str("        int _f = 0;\n");
+            s.push_str(&format!(
+                "        int64_t _s = {n}_slot(&m, m.ord[_i], &_f);\n"
+            ));
+            s.push_str("        if (!_f) { continue; }\n");
+            for line in body.lines() {
+                s.push_str(&format!("        {}\n", line.trim_start()));
+            }
+            s.push_str("    }\n");
+        }
+        s.push_str("}\n");
+        s
     }
 
     fn register_drop_local(&mut self, name: &str, slot: &str, ty: &CTy) {
@@ -3651,14 +4017,53 @@ static void __N___clear(__N__ *m) {
     }
 
     /// 从第 `from` 层作用域开始，逆序把局部量的析构写进 `out`（§8.4 的 locals 段）。
-    fn append_cleanups(&mut self, from: usize, out: &mut String) {
+    ///
+    /// 只读：登记的清理计划不能被「某一条出口」消费掉。同一条 `drop_plan` 会出现在
+    /// 所有出口上（§8.4），而生成顺序上后出现的出口（例如函数尾部）仍然可达，
+    /// 若在此处取空就会把后续出口的释放漏掉（§4.2 早退规则失效）。
+    fn append_cleanups(&self, from: usize, out: &mut String) {
         let indent = self.indent();
-        for i in (from..self.cleanups.len()).rev() {
-            let scope = std::mem::take(&mut self.cleanups[i]);
+        for scope in self.cleanups.iter().skip(from).rev() {
             for ld in scope.iter().rev() {
                 self.emit_local_drop(out, ld, &indent);
             }
         }
+    }
+
+    /// 指定缩进版本的局部量析构发射：`match` 分支体固定缩进（语句表达式内部），
+    /// 与 `self.depth` 无关
+    fn append_cleanups_at(&self, from: usize, out: &mut String, indent: &str) {
+        for scope in self.cleanups.iter().skip(from).rev() {
+            for ld in scope.iter().rev() {
+                self.emit_local_drop(out, ld, indent);
+            }
+        }
+    }
+
+    /// `match` 分支末尾的析构：分支绑定接管了载荷，加上临时被匹配值里没被绑定的
+    /// 部分。place 被匹配值的其余部分仍归它自己在作用域退出时释放，这里不重复。
+    /// 必须在分支的 cleanups 作用域还压在栈上时调用。
+    fn arm_drops(
+        &self,
+        owns: bool,
+        own_root: &Option<(String, Vec<String>)>,
+        sty: &CTy,
+        bound: &[Vec<String>],
+        indent: &str,
+    ) -> String {
+        let mut out = String::new();
+        if !owns {
+            return out;
+        }
+        self.append_cleanups_at(self.cleanups.len() - 1, &mut out, indent);
+        if own_root.is_none() {
+            let mut one = String::new();
+            self.emit_drop_of(&mut one, "m_scrut", sty, bound, "&_lx_rep");
+            for line in one.lines() {
+                let _ = writeln!(out, "{indent}{}", line.trim_start());
+            }
+        }
+        out
     }
 
     fn emit_local_drop(&self, out: &mut String, ld: &LocalDrop, indent: &str) {
@@ -3784,11 +4189,13 @@ static void __N___clear(__N__ *m) {
     fn gen_loop_body(&mut self, b: &Block) -> String {
         let saved = std::mem::replace(&mut self.ret, CTy::Unit);
         self.loop_defers.push(self.defers.len());
+        self.loop_cleanups.push(self.cleanups.len());
         // 语句式 while/for/loop 不接带值 break
         self.break_lvals.push(None);
         let s = self.gen_block(b);
         self.break_lvals.pop();
         self.loop_defers.pop();
+        self.loop_cleanups.pop();
         self.ret = saved;
         s
     }
@@ -4007,8 +4414,34 @@ static void __N___clear(__N__ *m) {
                     let _ = writeln!(s, "{}{};", self.indent(), c);
                 }
                 _ => {
-                    let (e, _) = self.expr(expr);
-                    let _ = writeln!(s, "{}{};", self.indent(), e);
+                    let (e, t) = self.expr(expr);
+                    // §4.3：语句结束时释放临时拥有值。place 表达式（局部量、字段、下标）
+                    // 指向既有存储，不是临时值，不能被释放。
+                    let mut bare = expr;
+                    while let ExprKind::Group(inner) = &bare.kind {
+                        bare = inner;
+                    }
+                    let tmp_ty = t
+                        .filter(|t| self.needs_release(t))
+                        .filter(|_| !is_place_expr(bare));
+                    if let Some(t) = tmp_ty {
+                        self.block_id += 1;
+                        let tmp = format!("_tmp{}", self.block_id);
+                        let decl = match &t {
+                            CTy::Closure { .. } => format!("lx_closure {tmp}"),
+                            CTy::Array(elem, Some(n)) => format!("{} {tmp}[{n}]", elem.c()),
+                            _ => format!("{} {tmp}", t.c()),
+                        };
+                        let _ = writeln!(s, "{}{decl} = {e};", self.indent());
+                        let indent = self.indent();
+                        let mut dropped = String::new();
+                        self.emit_drop_of(&mut dropped, &tmp, &t, &[], "&_lx_rep");
+                        for line in dropped.lines() {
+                            let _ = writeln!(s, "{indent}{}", line.trim_start());
+                        }
+                    } else {
+                        let _ = writeln!(s, "{}{};", self.indent(), e);
+                    }
                 }
                 }
             }
@@ -4321,14 +4754,16 @@ static void __N___clear(__N__ *m) {
                     }
                 }
                 let base = self.loop_defers.last().copied().unwrap_or(0);
+                let cleanup_base = self.loop_cleanups.last().copied().unwrap_or(0);
                 self.append_defers(base, &mut s);
-                self.append_cleanups(base, &mut s);
+                self.append_cleanups(cleanup_base, &mut s);
                 let _ = writeln!(s, "{}break;", self.indent());
             }
             StmtKind::Continue => {
                 let base = self.loop_defers.last().copied().unwrap_or(0);
+                let cleanup_base = self.loop_cleanups.last().copied().unwrap_or(0);
                 self.append_defers(base, &mut s);
-                self.append_cleanups(base, &mut s);
+                self.append_cleanups(cleanup_base, &mut s);
                 let _ = writeln!(s, "{}continue;", self.indent());
             }
         }
@@ -4489,6 +4924,7 @@ static void __N___clear(__N__ *m) {
         let saved_defers = std::mem::take(&mut self.defers);
         let saved_cleanups = std::mem::take(&mut self.cleanups);
         let saved_loops = std::mem::take(&mut self.loop_defers);
+        let saved_loop_cleanups = std::mem::take(&mut self.loop_cleanups);
         let saved_breaks = std::mem::take(&mut self.break_lvals);
         let saved_captured = std::mem::replace(&mut self.captured_now, captured_closure);
         let saved_var_expr = self.var_expr.clone();
@@ -4506,10 +4942,11 @@ static void __N___clear(__N__ *m) {
                 self.var_cell.insert(n.clone(), ptr);
             }
         }
-        let mut prologue = String::new();
-        if !captures.is_empty() {
+        // 闭包体也是一个函数出口：形参、局部量同样按 §4.2 逆序释放，
+        // 因此先声明清理报告，否则释放调用会引用未声明的 `_lx_rep`
+        let mut prologue = String::from("    lx_cleanup_report _lx_rep = {{0}, 0, 0};\n");
+        if captures.is_empty() {
             // 只需 _env 参数存在即可
-        } else {
             let _ = writeln!(prologue, "    (void)_env;");
         }
         for (i, p) in params.iter().enumerate() {
@@ -4526,6 +4963,10 @@ static void __N___clear(__N__ *m) {
             }
         }
         let ann_ret = ret.as_ref().and_then(|t| self.cty_of(t));
+        // 闭包体同样是一个函数出口：`?` 需要闭包自身的返回类型（§4.2）
+        if let Some(t) = &ann_ret {
+            self.fn_ret = t.clone();
+        }
         let (body_src, bt) = match body {
             ClosureBody::Expr(e) => {
                 let (x, t) = self.expr(e);
@@ -4550,6 +4991,7 @@ static void __N___clear(__N__ *m) {
         self.defers = saved_defers;
         self.cleanups = saved_cleanups;
         self.loop_defers = saved_loops;
+        self.loop_cleanups = saved_loop_cleanups;
         self.break_lvals = saved_breaks;
         self.captured_now = saved_captured;
         self.var_expr = saved_var_expr;
@@ -5196,6 +5638,7 @@ static void __N___clear(__N__ *m) {
             // 无结果（无限 / 丢弃）：按无值 while(1) 生成
             let saved_ret = std::mem::replace(&mut self.ret, CTy::Unit);
             self.loop_defers.push(self.defers.len());
+            self.loop_cleanups.push(self.cleanups.len());
             self.break_lvals.push(None);
             let mut code = String::from("__extension__ ({\n    while (1) {\n");
             self.depth += 1;
@@ -5204,6 +5647,7 @@ static void __N___clear(__N__ *m) {
             code.push_str("    }\n    (void)0;\n})");
             self.break_lvals.pop();
             self.loop_defers.pop();
+            self.loop_cleanups.pop();
             self.ret = saved_ret;
             return (code, Some(CTy::Unit));
         };
@@ -5213,6 +5657,7 @@ static void __N___clear(__N__ *m) {
         let _ = writeln!(code, "    {} {};", want.c(), var);
         let saved_ret = std::mem::replace(&mut self.ret, CTy::Unit);
         self.loop_defers.push(self.defers.len());
+        self.loop_cleanups.push(self.cleanups.len());
         self.break_lvals
             .push(Some((var.clone(), want.clone())));
         self.depth += 1;
@@ -5222,6 +5667,7 @@ static void __N___clear(__N__ *m) {
         self.depth -= 1;
         self.break_lvals.pop();
         self.loop_defers.pop();
+        self.loop_cleanups.pop();
         self.ret = saved_ret;
         let _ = writeln!(code, "    {var};");
         code.push_str("})");
@@ -5429,6 +5875,12 @@ static void __N___clear(__N__ *m) {
         }
         let ename = ename.unwrap();
         let is_ref = matches!(sty, CTy::Ref(..));
+        // §7.2 所有权：被匹配值是 place（局部量/字段）时由它自己负责释放，分支里的
+        // 绑定只是把载荷「搬出来」，必须在该局部量上把对应路径记为已移出；被匹配值
+        // 是临时值时由 `m_scrut` 负责，没被绑定的载荷在分支末尾就地释放
+        let own_root = if is_ref { None } else { place_root(scrutinee) };
+        let owns_tmp = !is_ref && own_root.is_none() && self.needs_release(&sty);
+        let arm_indent = "            ";
         let ret_ty = match expected.clone() {
             Some(t) if t != CTy::Unit => Some(t),
             Some(_) => None,
@@ -5457,44 +5909,127 @@ static void __N___clear(__N__ *m) {
                 self.err("LX0251", "代码生成暂不支持 `match` 分支守卫", span);
                 continue;
             }
+            // 分支作用域：绑定变量接管载荷，离开分支时逆序释放
+            self.cleanups.push(Vec::new());
+            self.bind_owns = !is_ref;
             match &arm.pat {
                 Pat::Wild | Pat::Binding(_) => {
                     has_default = true;
                     let bind = match &arm.pat {
                         Pat::Binding(name) => {
                             let t = CTy::Named(ename.clone());
-                            self.env.insert(name.clone(), t.clone());
+                            let slot = self.declare_slot(name, &t);
                             let mut b = String::new();
-                            if !self.bind_captured(&mut b, "            ", name, &t, "m_scrut") {
-                                let _ = writeln!(b, "            {} v_{} = m_scrut;", t.c(), name);
+                            let captured =
+                                self.bind_captured(&mut b, arm_indent, name, &t, "m_scrut");
+                            if !captured {
+                                let _ = writeln!(b, "{arm_indent}{} {slot} = m_scrut;", t.c());
+                                self.register_drop_local(name, &slot, &t);
+                            }
+                            // 整个被匹配值搬进绑定变量：place 侧不必再释放
+                            if let Some((root, path)) = &own_root {
+                                self.mark_field_moved(root, path.clone());
                             }
                             b
                         }
                         _ => String::new(),
                     };
+                    self.bind_owns = false;
                     self.depth += 1;
                     let (b, bt) = self.expr_expect(&arm.body, ret_ty.clone());
                     self.depth -= 1;
                     let body = arm_value(&b, &bt, &ret_ty);
-                    let _ = write!(code, "        default: {{\n{}{}\n        }}\n", bind, body);
+                    self.mark_moves_in_expr(&arm.body);
+                    let mut drops = String::new();
+                    self.append_cleanups_at(self.cleanups.len() - 1, &mut drops, arm_indent);
+                    self.cleanups.pop();
+                    // `_` 不搬载荷：临时值这边的载荷仍由 `m_scrut` 释放
+                    if matches!(arm.pat, Pat::Wild) && owns_tmp {
+                        let _ = writeln!(
+                            drops,
+                            "{arm_indent}lx_drop_{ename}(&m_scrut, &_lx_rep);"
+                        );
+                    }
+                    let _ = write!(
+                        code,
+                        "        default: {{\n{}{}\n        }}\n",
+                        bind,
+                        join_drops(body, &drops)
+                    );
                 }
                 Pat::Variant { path, fields } => {
                     let Some((_, idx, vdef)) = self.variant_def_in(&ename, path) else {
                         self.err("LX0251", "代码生成找不到该变体", span);
+                        self.bind_owns = false;
+                        self.cleanups.pop();
                         continue;
                     };
                     seen[idx] = true;
                     let _ = writeln!(code, "        case {idx}: {{");
-                    let bind = self.bind_fields(&vdef, fields, span, "            ");
+                    let bind = self.bind_fields(&vdef, fields, span, arm_indent);
                     code.push_str(&bind);
+                    self.bind_owns = false;
+                    // switch 路径下字段模式只可能是 `_` 或绑定
+                    let all: Vec<(String, CTy)> = if !vdef.named.is_empty() {
+                        vdef.named.clone()
+                    } else {
+                        vdef
+                            .tuple
+                            .iter()
+                            .enumerate()
+                            .map(|(k, t)| (format!("f{k}"), t.clone()))
+                            .collect()
+                    };
+                    let bound: Vec<&(String, CTy)> = all
+                        .iter()
+                        .enumerate()
+                        .filter(|(k, f)| {
+                            // 只有自身需要释放的字段才算被搬走（i32 这类拷贝不参与）
+                            self.needs_release(&f.1)
+                                && fields
+                                    .as_ref()
+                                    .is_some_and(|ps| matches!(ps.get(*k), Some(Pat::Binding(_))))
+                        })
+                        .map(|(_, f)| f)
+                        .collect();
+                    if let Some((root, path)) = &own_root {
+                        for (fname, _) in &bound {
+                            let mut full = path.clone();
+                            full.push(fname.clone());
+                            self.mark_field_moved(root, full);
+                        }
+                    }
                     self.depth += 1;
                     let (b, bt) = self.expr_expect(&arm.body, ret_ty.clone());
                     self.depth -= 1;
                     let body = arm_value(&b, &bt, &ret_ty);
-                    let _ = writeln!(code, "            {}\n            break;\n        }}", body);
+                    self.mark_moves_in_expr(&arm.body);
+                    let mut drops = String::new();
+                    self.append_cleanups_at(self.cleanups.len() - 1, &mut drops, arm_indent);
+                    self.cleanups.pop();
+                    if owns_tmp {
+                        // 临时被匹配值：整体走枚举 glue，已搬进绑定变量的载荷用掩码
+                        // 让位——用户析构与未绑定载荷的逆序释放都由 glue 负责
+                        let paths: Vec<Vec<String>> = bound
+                            .iter()
+                            .map(|(fname, _)| vec![fname.clone()])
+                            .collect();
+                        let mut one = String::new();
+                        self.emit_drop_of(&mut one, "m_scrut", &sty, &paths, "&_lx_rep");
+                        for line in one.lines() {
+                            let _ = writeln!(drops, "{arm_indent}{}", line.trim_start());
+                        }
+                    }
+                    let _ = writeln!(
+                        code,
+                        "{arm_indent}{}\n{arm_indent}break;\n        }}",
+                        join_drops(body, &drops)
+                    );
                 }
                 _ => {
                     self.err("LX0251", "代码生成暂不支持该 `match` 模式", span);
+                    self.bind_owns = false;
+                    self.cleanups.pop();
                 }
             }
         }
@@ -5547,7 +6082,7 @@ static void __N___clear(__N__ *m) {
         s: String,
         sty: CTy,
     ) -> (String, Option<CTy>) {
-        let ExprKind::Match { arms, .. } = &e.kind else {
+        let ExprKind::Match { scrutinee, arms } = &e.kind else {
             return ("0".into(), None);
         };
         let dty = sty.deref();
@@ -5617,6 +6152,15 @@ static void __N___clear(__N__ *m) {
         }
         self.block_id += 1;
         let end_label = format!("m_end_{}", self.block_id);
+        // §7.2 所有权：引用是借用；数组/切片/Vec 的元素析构不看 moved 路径（绑定保持
+        // 拷贝视图，元素随容器释放）。其余自我持有的类型才做 move 追踪。
+        // 只要有一个分支带守卫就整体放弃追踪：守卫失败时绑定只是拷贝，若登记析构会与
+        // 「后续分支接管」或「作用域退出」重复释放，静态标记也无法表达「分支是否命中」
+        let own_root = if is_ref { None } else { place_root(scrutinee) };
+        let owns = !is_ref
+            && arms.iter().all(|a| a.guard.is_none())
+            && matches!(dty, CTy::Named(_) | CTy::Tuple(_))
+            && self.needs_release(&sty);
         let saved_env = self.env.clone();
         let saved_var_expr = self.var_expr.clone();
         let saved_var_cell = self.var_cell.clone();
@@ -5626,8 +6170,27 @@ static void __N___clear(__N__ *m) {
             let arm_var_cell = self.var_cell.clone();
             // 一层层展开模式：每层 tag 判断用 `&&` 串起来，`&&` 短路保证内层
             // 只在外层 tag 命中后才读 union 里的字段。
+            // 带守卫的分支不接管所有权：守卫失败时绑定只是拷贝，若在此释放会和
+            // 后续分支（或作用域退出）重复释放；这类分支保持「拷贝视图」，载荷仍由
+            // 被匹配值/最终命中的分支负责
+            let arm_owns = owns && arm.guard.is_none();
+            self.cleanups.push(Vec::new());
+            self.bind_owns = arm_owns;
             let (conds, bind) =
                 self.bind_pat_at(&arm.pat, &sty, "m_scrut", "        ", span);
+            self.bind_owns = false;
+            // 分支绑定把哪些路径搬走了：place 侧要记成已移出，临时值侧要跳过
+            let mut bound = Vec::new();
+            if arm_owns {
+                self.pat_bound_paths(&arm.pat, &sty, &[], &mut bound);
+                if let Some((root, path)) = &own_root {
+                    for p in &bound {
+                        let mut full = path.clone();
+                        full.extend(p.iter().cloned());
+                        self.mark_field_moved(root, full);
+                    }
+                }
+            }
             // 条件项本身已是 `(值).tag == n` 这种形式，`==` 优先级高于 `&&`，
             // 直接拼即可；再套一层括号会触发 C 的 -Wparentheses。
             let cond = if conds.is_empty() {
@@ -5646,22 +6209,36 @@ static void __N___clear(__N__ *m) {
                     let (b, bt) = self.expr_expect(&arm.body, ret_ty.clone());
                     self.depth -= 1;
                     let body = arm_value(&b, &bt, &ret_ty);
+                    self.mark_moves_in_expr(&arm.body);
+                    let drops = self.arm_drops(arm_owns, &own_root, &sty, &bound, "            ");
                     let _ = writeln!(
                         code,
                         "            {}\n            goto {};",
-                        body, end_label
+                        join_drops(body, &drops),
+                        end_label
                     );
                     let _ = writeln!(code, "        }}");
+                    // 守卫失败：绑定同样得释放，否则载荷泄漏
+                    let drops = self.arm_drops(arm_owns, &own_root, &sty, &bound, "        ");
+                    code.push_str(&drops);
                 }
                 None => {
                     self.depth += 1;
                     let (b, bt) = self.expr_expect(&arm.body, ret_ty.clone());
                     self.depth -= 1;
                     let body = arm_value(&b, &bt, &ret_ty);
-                    let _ = writeln!(code, "        {}\n        goto {};", body, end_label);
+                    self.mark_moves_in_expr(&arm.body);
+                    let drops = self.arm_drops(arm_owns, &own_root, &sty, &bound, "        ");
+                    let _ = writeln!(
+                        code,
+                        "        {}\n        goto {};",
+                        join_drops(body, &drops),
+                        end_label
+                    );
                 }
             }
             let _ = writeln!(code, "    }}");
+            self.cleanups.pop();
             self.env = arm_env;
             self.var_expr = arm_var_expr;
             self.var_cell = arm_var_cell;
@@ -5768,6 +6345,86 @@ static void __N___clear(__N__ *m) {
         }
     }
 
+    /// 模式把哪些路径「搬进绑定变量」（相对被匹配值）：空路径表示整体搬走。
+    /// 供 `match` 的 move 追踪使用——分支里的绑定接管这些路径的载荷，被匹配值
+    /// （局部量或 `m_scrut`）必须跳过它们（§7.2）。
+    fn pat_bound_paths(
+        &self,
+        pat: &Pat,
+        ty: &CTy,
+        prefix: &[String],
+        out: &mut Vec<Vec<String>>,
+    ) {
+        let mut dive = |p: &Pat, t: &CTy, name: String| {
+            let mut next = prefix.to_vec();
+            next.push(name);
+            self.pat_bound_paths(p, t, &next, out);
+        };
+        match pat {
+            // 只有「自身需要释放」的绑定才算搬走：`n: i32` 这种拷贝无所有权可言，
+            // 记成已移出只会让被匹配值漏掉整字段
+            Pat::Binding(_) => {
+                if self.needs_release(ty) {
+                    out.push(prefix.to_vec());
+                }
+            }
+            Pat::Or(alts) => {
+                for a in alts {
+                    self.pat_bound_paths(a, ty, prefix, out);
+                }
+            }
+            Pat::Tuple(ps) => {
+                let CTy::Tuple(items) = ty.deref() else {
+                    return;
+                };
+                for (i, p) in ps.iter().enumerate() {
+                    if let Some(it) = items.get(i) {
+                        dive(p, it, format!("f{i}"));
+                    }
+                }
+            }
+            Pat::Struct { path, fields, .. } => {
+                let dty = ty.deref();
+                let Some(n) = dty.named() else { return };
+                if self.enums.contains_key(n) {
+                    let Some((_, _, vdef)) = self.variant_def_in(n, path) else {
+                        return;
+                    };
+                    for (fname, p) in fields {
+                        if let Some((_, fty)) = vdef.named.iter().find(|(k, _)| k == fname) {
+                            dive(p, fty, fname.clone());
+                        }
+                    }
+                } else if let Some(fs) = self.structs.get(n) {
+                    for (fname, p) in fields {
+                        if let Some((_, fty)) = fs.iter().find(|(k, _)| k == fname) {
+                            dive(p, fty, fname.clone());
+                        }
+                    }
+                }
+            }
+            Pat::Variant { path, fields } => {
+                let dty = ty.deref();
+                let Some(n) = dty.named() else { return };
+                let Some((_, _, vdef)) = self.variant_def_in(n, path) else {
+                    return;
+                };
+                let Some(ps) = fields else { return };
+                for (i, p) in ps.iter().enumerate() {
+                    let f = if vdef.named.is_empty() {
+                        vdef.tuple.get(i).map(|t| (format!("f{i}"), t.clone()))
+                    } else {
+                        vdef.named.get(i).map(|(k, t)| (k.clone(), t.clone()))
+                    };
+                    if let Some((fname, fty)) = f {
+                        dive(p, &fty, fname);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// 递归展开一个模式：返回（条件项, 绑定语句）
     ///
     /// `value` 是模式要匹配的 C 表达式（可能带 `(...)`），嵌套变体模式会继续向下展开，
@@ -5785,8 +6442,14 @@ static void __N___clear(__N__ *m) {
             Pat::Binding(name) => {
                 let mut b = String::new();
                 let slot = self.declare_slot(name, ty);
-                if !self.bind_captured(&mut b, indent, name, ty, value) {
+                let captured = self.bind_captured(&mut b, indent, name, ty, value);
+                if !captured {
                     let _ = writeln!(b, "{indent}{} {slot} = {value};", ty.c());
+                }
+                // §7.2：`match` 分支的绑定是「把载荷移出来」，绑定变量接管所有权，
+                // 由分支作用域释放；`let` 解构仍是拷贝视图，不登记（避免与被解构者重复）
+                if self.bind_owns && !captured {
+                    self.register_drop_local(name, &slot, ty);
                 }
                 (Vec::new(), b)
             }
@@ -5891,6 +6554,9 @@ static void __N___clear(__N__ *m) {
                     };
                     conds.push(len);
                 }
+                // 数组/切片/Vec 的元素析构不走 `moved` 路径（`emit_drop_of` 只有定长数组
+                // 按下标处理），所以这里不接管所有权：绑定仍是拷贝视图，元素随容器释放
+                let saved_owns = std::mem::replace(&mut self.bind_owns, false);
                 for (i, p) in items.iter().enumerate() {
                     let sub = if dynamic {
                         format!("(({}*)({value}).data)[{i}]", elem.c())
@@ -5901,6 +6567,7 @@ static void __N___clear(__N__ *m) {
                     conds.extend(c);
                     binds.push_str(&b);
                 }
+                self.bind_owns = saved_owns;
                 (conds, binds)
             }
             Pat::Struct { path, fields, .. } => {
@@ -6396,7 +7063,9 @@ static void __N___clear(__N__ *m) {
                 };
                 let base = self.inst_base.get(&oname).cloned().unwrap_or_default();
                 let elem = args.first().cloned().unwrap_or(CTy::I32);
-                let CTy::Named(rname) = self.ret.clone() else {
+                // 用 `fn_ret` 而不是 `ret`：循环体/块生成时 `ret` 会被临时置成
+                // Unit（表示块不产出值），但 `?` 提前返回的出口始终是所在函数（§4.2）
+                let CTy::Named(rname) = self.fn_ret.clone() else {
                     self.err("LX0250", "`?` 只能用于返回 Option 或 Result 的函数", e.span);
                     return ("0".into(), Some(elem));
                 };
@@ -6414,9 +7083,11 @@ static void __N___clear(__N__ *m) {
                         .as_ref()
                         .and_then(|d| d.variants.iter().position(|v| v.name == "None"))
                         .unwrap_or(1);
-                    // `?` 提前返回同样是函数出口，必须先跑已登记的 defer
+                    // `?` 提前返回同样是函数出口，必须先跑已登记的 defer，再按 §4.2
+                    // 逆序释放已初始化的局部量（含形参），最后才把 Err 交回去
                     let mut dsp = String::new();
                     self.append_defers(0, &mut dsp);
+                    self.append_cleanups(0, &mut dsp);
                     let dsp = dsp.replace('\n', " ");
                     return (
                         format!(
@@ -6443,6 +7114,7 @@ static void __N___clear(__N__ *m) {
                         .unwrap_or(1);
                     let mut dsp = String::new();
                     self.append_defers(0, &mut dsp);
+                    self.append_cleanups(0, &mut dsp);
                     let dsp = dsp.replace('\n', " ");
                     return (
                         format!(
@@ -8383,6 +9055,16 @@ fn arm_value(body: &str, bt: &Option<CTy>, ret_ty: &Option<CTy>) -> String {
     match ret_ty {
         Some(r) => format!("m_val = {};", coerce(bt, r, body.to_string())),
         None => format!("{};", body),
+    }
+}
+
+/// 分支体 + 末尾析构块；没有析构时不留空行
+fn join_drops(body: String, drops: &str) -> String {
+    let d = drops.trim_end();
+    if d.is_empty() {
+        body
+    } else {
+        format!("{body}\n{d}")
     }
 }
 
@@ -10898,6 +11580,80 @@ b"""
     }
 
     #[test]
+    fn try_propagation_drops_initialized_locals_in_reverse() {
+        let (c, d) = gen_c(&format!(
+            "{DROP_SRC}fn g(): Result<i32, str> {{ Result::Err(\"x\") }}\n\
+             fn f(): Result<i32, str> {{\n\
+                 let a = L {{ n: 1 }}\n\
+                 let b = L {{ n: 2 }}\n\
+                 let v = g()?\n\
+                 Result::Ok(v)\n\
+             }}\n\
+             fn main() {{ println(1) }}"
+        ));
+        assert!(d.is_empty(), "实际：{d:?}");
+        // §4.2：`?` 同样是出口，必须先释放已初始化的局部量（b 先于 a），再交出 Err
+        let line = c
+            .lines()
+            .find(|l| l.contains("_try") && l.contains("return"))
+            .expect("应生成 `?` 的提前返回分支");
+        let b_at = line.find("lx_drop_L(&v_b").expect("`?` 分支缺少 v_b 的释放");
+        let a_at = line.find("lx_drop_L(&v_a").expect("`?` 分支缺少 v_a 的释放");
+        assert!(b_at < a_at, "`?` 分支应逆序释放：{line}");
+    }
+
+    #[test]
+    fn statement_temporary_is_dropped_at_statement_end() {
+        let (c, d) = gen_c(&format!(
+            "{DROP_SRC}fn mk(): L {{ L {{ n: 7 }} }}\n\
+             fn main() {{\n\
+                 mk()\n\
+                 println(1)\n\
+             }}"
+        ));
+        assert!(d.is_empty(), "实际：{d:?}");
+        // §4.3：语句产生的临时拥有值在该语句结束时释放，早于后续语句
+        let tmp_at = after(&c, "lx_drop_L(&_tmp");
+        let print_at = after(&c, "printf(\"%d\\n\", 1);");
+        assert!(tmp_at < print_at, "临时值应在语句结束处释放：{c}");
+    }
+
+    #[test]
+    fn break_only_drops_scopes_inside_the_loop_body() {
+        let (c, d) = gen_c(&format!(
+            "{DROP_SRC}fn main() {{\n\
+                 let a = L {{ n: 1 }}\n\
+                 let mut i = 0\n\
+                 while i < 2 {{\n\
+                     let b = L {{ n: 2 }}\n\
+                     break\n\
+                 }}\n\
+             }}"
+        ));
+        assert!(d.is_empty(), "实际：{d:?}");
+        // §4.2：break 只是循环体出口，外层局部量 a 仍归函数出口释放，只能出现一次
+        assert_eq!(
+            c.matches("lx_drop_L(&v_a, &_lx_rep);").count(),
+            1,
+            "外层局部量不应在 break 上被释放：{c}"
+        );
+        assert!(c.contains("lx_drop_L(&v_b, &_lx_rep);"), "{c}");
+    }
+
+    #[test]
+    fn place_expression_statement_is_not_dropped_as_temporary() {
+        let (c, d) = gen_c(&format!(
+            "{DROP_SRC}fn main() {{\n\
+                 let a = L {{ n: 1 }}\n\
+                 a.n\n\
+             }}"
+        ));
+        assert!(d.is_empty(), "实际：{d:?}");
+        // `a.n` 是 place（i32），语句本身不产生需要释放的临时值
+        assert!(!c.contains("_tmp"), "place 语句不应合成临时值：{c}");
+    }
+
+    #[test]
     fn moved_local_is_dropped_only_once() {
         let (c, d) = gen_c(&format!(
             "{DROP_SRC}fn take(x: L): i32 {{ 0 }}\n\
@@ -10959,5 +11715,250 @@ b"""
         assert!(c.contains("uint32_t overflow;"));
         assert!(c.contains("} else { r->overflow += 1; }"));
         assert!(c.contains("static uint32_t lx_cleanup_total"));
+    }
+
+    // ---- §4.5 容器元素析构 与 泛型实例 glue ------------------------------
+
+    const CONT_SRC: &str = "struct L { n: i32 }\n\
+        impl L {\n\
+            fn drop() { println(self.n) }\n\
+        }\n";
+
+    #[test]
+    fn vec_elements_are_dropped_in_reverse_insertion_order() {
+        let (c, d) = gen_c(&format!(
+            "{CONT_SRC}struct Bag {{ items: Vec<L> }}\n\
+             fn main() {{\n\
+                 let mut v: Vec<L> = Vec::new()\n\
+                 v.push(L {{ n: 1 }})\n\
+                 let b = Bag {{ items: v }}\n\
+             }}"
+        ));
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("static void lx_drop_vec_TL(lx_vec_TL v, lx_cleanup_report *r)"),
+            "{c}"
+        );
+        assert!(
+            c.contains("for (int64_t _i = v.len - 1; _i >= 0; _i -= 1) {"),
+            "元素应按逆插入序释放：{c}"
+        );
+        // 结构体字段上的容器同样走容器 helper
+        assert!(c.contains("lx_drop_vec_TL(p->items, r);"), "{c}");
+    }
+
+    #[test]
+    fn map_runtime_records_insertion_order() {
+        let (c, d) = gen_c(&format!(
+            "{CONT_SRC}fn main() {{\n\
+                 let mut m: Map<i32, L> = Map::new()\n\
+                 m.insert(1, L {{ n: 1 }})\n\
+                 m.insert(2, L {{ n: 2 }})\n\
+                 m.remove(1)\n\
+             }}"
+        ));
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("int32_t *keys; L *vals; unsigned char *st; int32_t *ord;"),
+            "表结构应带插入序账本：{c}"
+        );
+        assert!(c.contains("lx_map_i32_TL_ord_push(m, k);"), "{c}");
+        assert!(c.contains("lx_map_i32_TL_ord_remove(m, k);"), "{c}");
+        // 析构按账本逆序，并跳过已被 remove 的键
+        assert!(
+            c.contains("static void lx_drop_lx_map_i32_TL(lx_map_i32_TL m, lx_cleanup_report *r)"),
+            "{c}"
+        );
+        assert!(c.contains("for (int64_t _i = m.ordlen - 1; _i >= 0; _i -= 1) {"), "{c}");
+        assert!(c.contains("if (!_f) { continue; }"), "{c}");
+    }
+
+    #[test]
+    fn generic_instance_glue_is_generated() {
+        let (c, d) = gen_c(&format!(
+            "{CONT_SRC}struct Holder<T> {{ item: T, tag: i32 }}\n\
+             fn main() {{\n\
+                 let h: Holder<L> = Holder {{ item: L {{ n: 9 }}, tag: 0 }}\n\
+             }}"
+        ));
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("static void lx_drop_Holder__TL(Holder__TL *p, lx_cleanup_report *r)"),
+            "泛型实例也要有 glue：{c}"
+        );
+        assert!(c.contains("lx_drop_L(&p->item, r);"), "{c}");
+        // 局部量按字段内联释放（无用户 drop 的类型不必多绕一层 glue）
+        assert!(c.contains("lx_drop_L(&v_h.item, &_lx_rep);"), "{c}");
+    }
+
+    #[test]
+    fn try_inside_loop_uses_function_return_type() {
+        // 循环体的 `ret` 会被置成 Unit（块不产出值），但 `?` 的出口是所在函数，
+        // 必须按 `fn_ret` 判断能否用 `?`（§4.2）
+        let (c, d) = gen_c(&format!(
+            "{DROP_SRC}fn g(): Result<i32, str> {{ Result::Err(\"x\") }}\n\
+             fn f(): Result<i32, str> {{\n\
+                 let a = L {{ n: 1 }}\n\
+                 let mut i = 0\n\
+                 while i < 1 {{\n\
+                     let b = L {{ n: 2 }}\n\
+                     let v = g()?\n\
+                     i += 1\n\
+                 }}\n\
+                 Result::Ok(0)\n\
+             }}\n\
+             fn main() {{ println(1) }}"
+        ));
+        assert!(
+            !d.iter().any(|x| x.code == "LX0250"),
+            "循环内的 `?` 不应报错：{d:?}"
+        );
+        // 循环体内 `?` 的提前返回要释放到函数级局部量 a，而循环体局部量 b 随后仍
+        // 由正常出口释放
+        let line = c
+            .lines()
+            .find(|l| l.contains("_try") && l.contains("return"))
+            .expect("应生成 `?` 的提前返回分支");
+        assert!(line.contains("lx_drop_L(&v_b"), "`?` 分支应释放 b：{line}");
+        assert!(line.contains("lx_drop_L(&v_a"), "`?` 分支应释放 a：{line}");
+    }
+
+    #[test]
+    fn enum_payload_glue_dispatches_on_tag() {
+        let (c, d) = gen_c(&format!(
+            "{DROP_SRC}enum Holder {{ Empty, One(L), Pair(L, L) }}\n\
+             fn main() {{\n\
+                 let h = Holder::Pair(L {{ n: 1 }}, L {{ n: 2 }})\n\
+             }}"
+        ));
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("static void lx_drop_Holder"),
+            "枚举也要有 glue：{c}"
+        );
+        let glue = &c[after(&c, "static void lx_drop_Holder")..];
+        assert!(glue.contains("switch (p->tag)"), "应按 tag 分派：{glue}");
+        // 载荷按逆声明序释放
+        let second = after(glue, "lx_drop_L(&p->u.Pair.f1, r);");
+        let first = after(glue, "lx_drop_L(&p->u.Pair.f0, r);");
+        assert!(second < first, "载荷应逆序释放：{glue}");
+        // 无载荷变体不产生分支
+        assert!(!glue.contains("u.Empty"), "Empty 变体不应释放载荷：{glue}");
+        assert!(c.contains("lx_drop_Holder(&v_h, &_lx_rep);"), "{c}");
+    }
+
+    #[test]
+    fn enum_field_in_struct_is_released_via_glue() {
+        // 结构体字段里放枚举时，字段释放必须走枚举 glue（不能逐字段展开 inactive 载荷）
+        let (c, d) = gen_c(&format!(
+            "{DROP_SRC}struct Wrap {{ o: Option<L>, n: i32 }}\n\
+             fn main() {{\n\
+                 let w = Wrap {{ o: Option::Some(L {{ n: 1 }}), n: 0 }}\n\
+             }}"
+        ));
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("lx_drop_Option__TL(&p->o, r);"),
+            "字段应调用枚举 glue：{c}"
+        );
+        let glue = &c[after(&c, "static void lx_drop_Option__TL")..];
+        assert!(glue.contains("lx_drop_L(&p->u.Some.f0, r);"), "{glue}");
+    }
+
+    #[test]
+    fn match_on_owned_temporary_drops_payload_in_arm() {
+        // §7.2：被匹配值是临时值时，载荷搬进绑定变量后必须有人释放，不能像以前那样
+        // 整个 match 结束就丢掉
+        let (c, d) = gen_c(&format!(
+            "{DROP_SRC}fn mk(): Option<L> {{ Option::Some(L {{ n: 1 }}) }}\n\
+             fn main() {{\n\
+                 match mk() {{\n\
+                     Option::Some(v) => println(1),\n\
+                     Option::None => println(0),\n\
+                 }}\n\
+             }}"
+        ));
+        assert!(d.is_empty(), "实际：{d:?}");
+        let arm = &c[after(&c, "case 0: {")..];
+        let drop_at = after(arm, "lx_drop_L(&v_v, &_lx_rep);");
+        let break_at = after(arm, "break;");
+        assert!(drop_at < break_at, "绑定应在分支末尾释放：{arm}");
+        // 载荷已搬走：`m_scrut` 这边只带掩码的空释放（仍要走 glue 跑用户析构）
+        assert!(
+            c.contains("lx_drop_Option__TL_skip(&m_scrut, &_lx_rep, 1ull);"),
+            "{c}"
+        );
+        // Some 分支里 `L` 只释放一次（绑定变量那次），被匹配值不重复
+        assert_eq!(
+            arm.matches("lx_drop_L(").count(),
+            1,
+            "载荷应只释放一次：{arm}"
+        );
+    }
+
+    #[test]
+    fn match_binding_takes_over_payload_of_place_scrutinee() {
+        // 被匹配值是局部量时，绑定搬走的载荷在那个局部量的析构里用掩码跳过
+        let (c, d) = gen_c(&format!(
+            "{DROP_SRC}fn main() {{\n\
+                 let o: Option<L> = Option::Some(L {{ n: 1 }})\n\
+                 match o {{\n\
+                     Option::Some(v) => println(1),\n\
+                     Option::None => println(0),\n\
+                 }}\n\
+             }}"
+        ));
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("lx_drop_L(&v_v, &_lx_rep);"), "{c}");
+        // 作用域退出：mask 第 0 位（Some 的载荷）已移出
+        assert!(
+            c.contains("lx_drop_Option__TL_skip(&v_o, &_lx_rep, 1ull);"),
+            "{c}"
+        );
+        assert!(!c.contains("lx_drop_Option__TL(&v_o"), "{c}");
+    }
+
+    #[test]
+    fn match_struct_binding_skips_fields_via_skip_mask() {
+        // 有用户 drop 的类型字段写在 glue 里，同样用掩码让位（§7.2）
+        let (c, d) = gen_c(&format!(
+            "{DROP_SRC}fn main() {{\n\
+                 let s = S {{ first: L {{ n: 1 }}, second: L {{ n: 2 }} }}\n\
+                 match s {{ S {{ first, second }} => println(1) }}\n\
+             }}"
+        ));
+        assert!(d.is_empty(), "实际：{d:?}");
+        let arm = &c[after(&c, "if (1) {")..];
+        let second = after(arm, "lx_drop_L(&v_second, &_lx_rep);");
+        let first = after(arm, "lx_drop_L(&v_first, &_lx_rep);");
+        assert!(second < first, "分支内应逆声明序释放：{arm}");
+        // 两个字段都搬走了：作用域退出的 glue 跳过全部字段，但用户 drop 仍要跑
+        assert!(c.contains("lx_drop_S_skip(&v_s, &_lx_rep, 3ull);"), "{c}");
+        let glue = &c[after(&c, "static void lx_drop_S_skip")..];
+        assert!(
+            glue.contains("if (!(_skip & (1ull << 1))) {"),
+            "glue 应按掩码跳过字段：{glue}"
+        );
+    }
+
+    #[test]
+    fn match_with_guard_keeps_copy_bindings() {
+        // 有守卫时守卫可能失败，绑定只是拷贝，登记析构会与后续分支/作用域退出重复
+        let (c, d) = gen_c(&format!(
+            "{DROP_SRC}fn main() {{\n\
+                 let s = S {{ first: L {{ n: 1 }}, second: L {{ n: 2 }} }}\n\
+                 match s {{\n\
+                     S {{ first, second }} if first.n > 0 => println(1),\n\
+                     S {{ first, second }} => println(2),\n\
+                 }}\n\
+             }}"
+        ));
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            !c.contains("lx_drop_L(&v_first, &_lx_rep);"),
+            "带守卫的分支不该登记绑定析构：{c}"
+        );
+        // 载荷仍由被匹配值在作用域退出时释放，且没有掩码
+        assert!(c.contains("lx_drop_S(&v_s, &_lx_rep);"), "{c}");
     }
 }
