@@ -271,7 +271,7 @@ pub fn parse(text: &str, path: &str, dir: &str) -> Result<Manifest, ManifestErro
                                     "第 {} 行 `kind` 只能是 \"lib\" / \"bin\" / \"lib+bin\"：{val}",
                                     lineno + 1
                                 ),
-                            ))
+                            ));
                         }
                     }
                 } else if key == "version" {
@@ -285,7 +285,7 @@ pub fn parse(text: &str, path: &str, dir: &str) -> Result<Manifest, ManifestErro
                                     "第 {} 行 `version` 不是语义化版本（要写成 `主.次.修订`，如 `0.3.1`）：{val}",
                                     lineno + 1
                                 ),
-                            ))
+                            ));
                         }
                     }
                 }
@@ -311,7 +311,10 @@ pub fn parse(text: &str, path: &str, dir: &str) -> Result<Manifest, ManifestErro
                     return Err(ManifestError::new(
                         "LX0278",
                         path,
-                        format!("第 {} 行 `[lib]` 有未知字段 `{key}`（只认 path）", lineno + 1),
+                        format!(
+                            "第 {} 行 `[lib]` 有未知字段 `{key}`（只认 path）",
+                            lineno + 1
+                        ),
                     ));
                 }
             }
@@ -334,7 +337,7 @@ pub fn parse(text: &str, path: &str, dir: &str) -> Result<Manifest, ManifestErro
                                 "第 {} 行 `[[bin]]` 有未知字段 `{other}`（只认 name / path）",
                                 lineno + 1
                             ),
-                        ))
+                        ));
                     }
                 }
             }
@@ -383,8 +386,11 @@ pub fn parse(text: &str, path: &str, dir: &str) -> Result<Manifest, ManifestErro
                                 return Err(ManifestError::new(
                                     "LX0278",
                                     path,
-                                    format!("第 {} 行的依赖 `{key}` 有未知字段 `{other}`（只认 path / version）", lineno + 1),
-                                ))
+                                    format!(
+                                        "第 {} 行的依赖 `{key}` 有未知字段 `{other}`（只认 path / version）",
+                                        lineno + 1
+                                    ),
+                                ));
                             }
                         }
                     }
@@ -394,8 +400,10 @@ pub fn parse(text: &str, path: &str, dir: &str) -> Result<Manifest, ManifestErro
                             return Err(ManifestError::new(
                                 "LX0278",
                                 path,
-                                format!("依赖 `{key}` 的表里没有 `path`（没有包仓库，依赖只能写本地路径）"),
-                            ))
+                                format!(
+                                    "依赖 `{key}` 的表里没有 `path`（没有包仓库，依赖只能写本地路径）"
+                                ),
+                            ));
                         }
                     }
                 } else {
@@ -416,7 +424,7 @@ pub fn parse(text: &str, path: &str, dir: &str) -> Result<Manifest, ManifestErro
                                 "LX0278",
                                 path,
                                 format!("第 {} 行 `version` 版本要求写错了：{t}", lineno + 1),
-                            ))
+                            ));
                         }
                     },
                     None => None,
@@ -500,7 +508,10 @@ fn validate(m: &Manifest, path: &str, dir: &str) -> Result<(), ManifestError> {
             return Err(ManifestError::new(
                 "LX0278",
                 path,
-                format!("`[[bin]]` 的名字 `{}` 不是合法标识符（字母/数字/单下划线，不能以数字开头、不能含 `__`）", b.name),
+                format!(
+                    "`[[bin]]` 的名字 `{}` 不是合法标识符（字母/数字/单下划线，不能以数字开头、不能含 `__`）",
+                    b.name
+                ),
             ));
         }
         if seen.contains(&b.name.as_str()) {
@@ -522,10 +533,7 @@ fn validate(m: &Manifest, path: &str, dir: &str) -> Result<(), ManifestError> {
             return Err(ManifestError::new(
                 "LX0294",
                 path,
-                format!(
-                    "`[[bin]] \"{}\"` 的入口文件不存在：{}",
-                    b.name, b.path
-                ),
+                format!("`[[bin]] \"{}\"` 的入口文件不存在：{}", b.name, b.path),
             ));
         }
     }
@@ -714,11 +722,7 @@ pub fn graph_of(root_dir: &str, deps: &[(&str, &str)]) -> PackageGraph {
         g.pkgs[parent].deps.insert(alias, idx);
         g.prefixes.push(prefix.to_string());
     }
-    let all: Vec<String> = g
-        .pkgs
-        .iter()
-        .flat_map(|p| p.deps.keys().cloned())
-        .collect();
+    let all: Vec<String> = g.pkgs.iter().flat_map(|p| p.deps.keys().cloned()).collect();
     for i in 0..g.pkgs.len() {
         let own = g.pkgs[i].alias_list();
         g.pkgs[i].foreign = all.iter().filter(|a| !own.contains(a)).cloned().collect();
@@ -809,11 +813,7 @@ pub fn load_graph(entry_path: &str) -> Result<PackageGraph, ManifestError> {
         let Some(req) = Req::parse(&req_text) else {
             continue;
         };
-        let alias = g.pkgs[i]
-            .prefix
-            .last()
-            .cloned()
-            .unwrap_or_default();
+        let alias = g.pkgs[i].prefix.last().cloned().unwrap_or_default();
         let path = format!("{}/lx.toml", g.pkgs[i].dir);
         match g.pkgs[i].version {
             Some(v) if req.matches(&v) => {}
@@ -824,7 +824,7 @@ pub fn load_graph(entry_path: &str) -> Result<PackageGraph, ManifestError> {
                     format!(
                         "版本不满足：依赖 `{alias}` 要求 `{req_text}`，但它的 `[package] version` 是 `{v}`"
                     ),
-                ))
+                ));
             }
             None => {
                 return Err(ManifestError::new(
@@ -833,7 +833,7 @@ pub fn load_graph(entry_path: &str) -> Result<PackageGraph, ManifestError> {
                     format!(
                         "版本不满足：依赖 `{alias}` 写了版本要求 `{req_text}`，但它自己没有写 `[package] version`"
                     ),
-                ))
+                ));
             }
         }
     }
@@ -849,11 +849,7 @@ pub fn load_graph(entry_path: &str) -> Result<PackageGraph, ManifestError> {
     }
     for i in 0..g.pkgs.len() {
         let own = g.pkgs[i].alias_list();
-        g.pkgs[i].foreign = all
-            .iter()
-            .filter(|a| !own.contains(a))
-            .cloned()
-            .collect();
+        g.pkgs[i].foreign = all.iter().filter(|a| !own.contains(a)).cloned().collect();
     }
     Ok(g)
 }
@@ -934,12 +930,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(e.code, "LX0278");
         // 内联表缺 path
-        let e = parse(
-            "[deps]\njson = { version = \"1\" }\n",
-            "/p/lx.toml",
-            "/p",
-        )
-        .unwrap_err();
+        let e = parse("[deps]\njson = { version = \"1\" }\n", "/p/lx.toml", "/p").unwrap_err();
         assert_eq!(e.code, "LX0278");
         // 版本要求语法错
         let e = parse(
@@ -955,7 +946,10 @@ mod tests {
     fn graph_checks_version_requirements() {
         let root = scratch("ver");
         for (sub, text) in [
-            ("app", "[deps]\njson = { path = \"../json\", version = \"^0.3\" }\n"),
+            (
+                "app",
+                "[deps]\njson = { path = \"../json\", version = \"^0.3\" }\n",
+            ),
             ("json", "[package]\nname = \"json\"\nversion = \"0.3.1\"\n"),
         ] {
             let d = format!("{root}/{sub}");
@@ -975,10 +969,18 @@ mod tests {
         .unwrap();
         let e = load_graph(&format!("{root}/app/main.lx")).unwrap_err();
         assert_eq!(e.code, "LX0292");
-        assert!(e.msg.contains("^0.3") && e.msg.contains("0.4.0"), "{}", e.msg);
+        assert!(
+            e.msg.contains("^0.3") && e.msg.contains("0.4.0"),
+            "{}",
+            e.msg
+        );
 
         // 被要求版本但自己没写
-        std::fs::write(format!("{root}/json/lx.toml"), "[package]\nname = \"json\"\n").unwrap();
+        std::fs::write(
+            format!("{root}/json/lx.toml"),
+            "[package]\nname = \"json\"\n",
+        )
+        .unwrap();
         let e = load_graph(&format!("{root}/app/main.lx")).unwrap_err();
         assert_eq!(e.code, "LX0292");
     }
@@ -1013,7 +1015,10 @@ mod tests {
             }
         }
         let g = load_graph(&format!("{root}/app/main.lx")).unwrap();
-        assert_eq!(g.prefixes, vec!["json".to_string(), "json::text".to_string()]);
+        assert_eq!(
+            g.prefixes,
+            vec!["json".to_string(), "json::text".to_string()]
+        );
         assert_eq!(g.root_aliases(), vec!["json".to_string()]);
         // 间接依赖只对 json 可见，app 与 text 都把它当 foreign
         assert_eq!(g.pkgs[0].foreign, vec!["text".to_string()]);

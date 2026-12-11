@@ -512,7 +512,9 @@ impl Renamer {
                 self.rewrite_expr(b, base, scopes);
                 self.rewrite_expr(index, base, scopes);
             }
-            ExprKind::Slice { base: b, lo, hi, .. } => {
+            ExprKind::Slice {
+                base: b, lo, hi, ..
+            } => {
                 self.rewrite_expr(b, base, scopes);
                 if let Some(x) = lo {
                     self.rewrite_expr(x, base, scopes);
@@ -536,7 +538,11 @@ impl Renamer {
                 self.rewrite_expr(count, base, scopes);
             }
             ExprKind::Block(b) | ExprKind::Loop(b) => self.rewrite_block(b, base, scopes),
-            ExprKind::If { cond, then_block, else_ } => {
+            ExprKind::If {
+                cond,
+                then_block,
+                else_,
+            } => {
                 self.rewrite_expr(cond, base, scopes);
                 self.rewrite_block(then_block, base, scopes);
                 if let Some(x) = else_ {
@@ -611,12 +617,7 @@ impl Renamer {
         }
     }
 
-    fn rewrite_value_path(
-        &mut self,
-        path: &mut Path,
-        base: &[String],
-        scopes: &[HashSet<String>],
-    ) {
+    fn rewrite_value_path(&mut self, path: &mut Path, base: &[String], scopes: &[HashSet<String>]) {
         if path.len() == 1 {
             let name = path[0].clone();
             if scopes.iter().any(|s| s.contains(&name)) {
@@ -682,7 +683,9 @@ fn pat_bindings(p: &Pat, out: &mut HashSet<String>) {
                 pat_bindings(x, out);
             }
         }
-        Pat::Variant { fields: Some(fs), .. } => {
+        Pat::Variant {
+            fields: Some(fs), ..
+        } => {
             for x in fs {
                 pat_bindings(x, out);
             }
@@ -736,14 +739,15 @@ mod tests {
         let mut prog = crate::parser::parse_program(&toks, &mut diags);
         prog.pkg_deps = vec!["json".to_string()];
         let p = rename_program(&prog);
-        assert_eq!(fn_names(&p), vec!["json__parse", "json__util__twice", "main"]);
+        assert_eq!(
+            fn_names(&p),
+            vec!["json__parse", "json__util__twice", "main"]
+        );
     }
 
     #[test]
     fn flattens_mods_and_mangles_names() {
-        let p = renamed(
-            "mod a {\n  pub fn f() {}\n}\nmod b {\n  pub fn f() {}\n}\nfn main() {}\n",
-        );
+        let p = renamed("mod a {\n  pub fn f() {}\n}\nmod b {\n  pub fn f() {}\n}\nfn main() {}\n");
         assert_eq!(fn_names(&p), vec!["a__f", "b__f", "main"]);
         assert!(p.items.iter().all(|it| !matches!(it, Item::Mod(_))));
     }

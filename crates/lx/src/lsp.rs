@@ -10,7 +10,7 @@
 //! 手写 JSON 层保持 lx 零依赖；分发逻辑与 IO 分离以便单测。
 
 use crate::diagnostics::{Diag, Span};
-use crate::lexer::{lex, Tok, Token};
+use crate::lexer::{Tok, Token, lex};
 use crate::module::{FsResolver, Resolver};
 use crate::parser::parse_program;
 
@@ -218,8 +218,7 @@ impl<'a> JsonParser<'a> {
                                     self.i += 2;
                                     let lo = self.hex4()?;
                                     if (0xDC00..0xE000).contains(&lo) {
-                                        let cp =
-                                            0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00);
+                                        let cp = 0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00);
                                         if let Some(c) = char::from_u32(cp) {
                                             s.push(c);
                                         }
@@ -372,8 +371,14 @@ fn range_json(src: &str, starts: &[usize], sp: Span) -> Json {
     Json::obj(vec![(
         "range",
         Json::obj(vec![
-            ("start", Json::obj(vec![("line", Json::num(sl)), ("character", Json::num(sc))])),
-            ("end", Json::obj(vec![("line", Json::num(el)), ("character", Json::num(ec))])),
+            (
+                "start",
+                Json::obj(vec![("line", Json::num(sl)), ("character", Json::num(sc))]),
+            ),
+            (
+                "end",
+                Json::obj(vec![("line", Json::num(el)), ("character", Json::num(ec))]),
+            ),
         ]),
     )])
 }
@@ -462,7 +467,9 @@ fn qualified_paths(toks: &[Token]) -> Vec<QualifiedPath> {
             continue;
         }
         // 已确认 toks[i] 与 toks[i+2] 都是 Ident，中间是 ::
-        let Tok::Ident(second) = &toks[i + 2].tok else { unreachable!() };
+        let Tok::Ident(second) = &toks[i + 2].tok else {
+            unreachable!()
+        };
         let mut parts = vec![first.clone(), second.clone()];
         let mut j = i + 2; // 当前已收进 parts 的最后一段 Ident 的下标
         while j + 2 < toks.len() && toks[j + 1].tok == Tok::ColonColon {
@@ -693,7 +700,12 @@ pub fn scan_symbols(src: &str, toks: &[Token]) -> Vec<Symbol> {
                 let cut = open
                     .map(|o| toks[o].span.start)
                     .unwrap_or_else(|| line_bounds(src, t.span.start).1);
-                let head = Scan { src, toks, ctx: vec![] }.head(t.span.start, cut);
+                let head = Scan {
+                    src,
+                    toks,
+                    ctx: vec![],
+                }
+                .head(t.span.start, cut);
                 let kind = match t.tok {
                     Tok::Struct => SK_STRUCT,
                     Tok::Enum => SK_ENUM,
@@ -710,7 +722,8 @@ pub fn scan_symbols(src: &str, toks: &[Token]) -> Vec<Symbol> {
                         match tk {
                             Tok::Comma => prev_comma = true,
                             Tok::Ident(vn) if prev_comma => {
-                                let is_field = matches!(toks.get(k + 1).map(|x| &x.tok), Some(Tok::Colon));
+                                let is_field =
+                                    matches!(toks.get(k + 1).map(|x| &x.tok), Some(Tok::Colon));
                                 if !is_field {
                                     children.push(Symbol {
                                         name: vn.clone(),
@@ -788,12 +801,20 @@ pub fn scan_symbols(src: &str, toks: &[Token]) -> Vec<Symbol> {
                 // 头部文本：到本行第一个 `{`
                 let (ls, le) = line_bounds(src, t.span.start);
                 let body_open = (i + 2)..toks.len();
-                let open = body_open.clone().find(|k| matches!(toks[*k].tok, Tok::LBrace));
-                let head_end = open
-                    .map(|o| toks[o].span.start)
-                    .unwrap_or(le);
-                let head = src[ls..head_end.min(le)].trim().trim_end_matches('{').trim_end().to_string();
-                let kind = if method_ctx.is_some() { SK_METHOD } else { SK_FUNCTION };
+                let open = body_open
+                    .clone()
+                    .find(|k| matches!(toks[*k].tok, Tok::LBrace));
+                let head_end = open.map(|o| toks[o].span.start).unwrap_or(le);
+                let head = src[ls..head_end.min(le)]
+                    .trim()
+                    .trim_end_matches('{')
+                    .trim_end()
+                    .to_string();
+                let kind = if method_ctx.is_some() {
+                    SK_METHOD
+                } else {
+                    SK_FUNCTION
+                };
                 let _ = name;
                 syms.push(Symbol {
                     name: name.to_string(),
@@ -803,7 +824,11 @@ pub fn scan_symbols(src: &str, toks: &[Token]) -> Vec<Symbol> {
                         None => head,
                     },
                     name_span: ns,
-                    full_span: Span::new(t.span.start, open.map(|o| toks[brace_end(toks, o)].span.end).unwrap_or(le)),
+                    full_span: Span::new(
+                        t.span.start,
+                        open.map(|o| toks[brace_end(toks, o)].span.end)
+                            .unwrap_or(le),
+                    ),
                     children: Vec::new(),
                 });
                 i += 2;
@@ -828,7 +853,10 @@ pub fn scan_symbols(src: &str, toks: &[Token]) -> Vec<Symbol> {
                     }
                     None
                 };
-                let Some((name, ns)) = (is_decl && matches!(t.tok, Tok::Const | Tok::Let)).then(|| next_name(i + 1)).flatten() else {
+                let Some((name, ns)) = (is_decl && matches!(t.tok, Tok::Const | Tok::Let))
+                    .then(|| next_name(i + 1))
+                    .flatten()
+                else {
                     i += 1;
                     continue;
                 };
@@ -842,7 +870,11 @@ pub fn scan_symbols(src: &str, toks: &[Token]) -> Vec<Symbol> {
                     .min(le);
                 syms.push(Symbol {
                     name,
-                    kind: if matches!(t.tok, Tok::Const) { SK_CONSTANT } else { SK_VARIABLE },
+                    kind: if matches!(t.tok, Tok::Const) {
+                        SK_CONSTANT
+                    } else {
+                        SK_VARIABLE
+                    },
                     detail: src[ls..cut].trim().to_string(),
                     name_span: ns,
                     full_span: Span::new(t.span.start, le),
@@ -898,7 +930,10 @@ impl Reply {
             if let Some((code, msg)) = &self.error {
                 kv.push((
                     "error".to_string(),
-                    Json::obj(vec![("code", Json::num(*code)), ("message", Json::str(msg.clone()))]),
+                    Json::obj(vec![
+                        ("code", Json::num(*code)),
+                        ("message", Json::str(msg.clone())),
+                    ]),
                 ));
             } else {
                 kv.push((
@@ -946,7 +981,11 @@ impl Server {
     /// 处理一条已解析的 JSON-RPC 消息
     pub fn handle(&mut self, msg: &Json) -> Reply {
         let id = msg.get("id").cloned();
-        let Some(method) = msg.get("method").and_then(|m| m.as_str()).map(str::to_string) else {
+        let Some(method) = msg
+            .get("method")
+            .and_then(|m| m.as_str())
+            .map(str::to_string)
+        else {
             // 客户端发来的响应（如 window/showMessageRequest），忽略
             return Reply::none();
         };
@@ -1056,7 +1095,8 @@ impl Server {
                 let Some(ppath) = uri_to_path(&puri) else {
                     continue;
                 };
-                let Some((ptext, pversion)) = self.docs.get(&puri).map(|d| (d.text.clone(), d.version))
+                let Some((ptext, pversion)) =
+                    self.docs.get(&puri).map(|d| (d.text.clone(), d.version))
                 else {
                     continue;
                 };
@@ -1081,7 +1121,10 @@ impl Server {
 
     fn on_open(&mut self, params: &Json) -> Reply {
         let td = params.get("textDocument");
-        let uri = td.and_then(|t| t.get("uri")).and_then(|u| u.as_str()).unwrap_or("");
+        let uri = td
+            .and_then(|t| t.get("uri"))
+            .and_then(|u| u.as_str())
+            .unwrap_or("");
         let text = td
             .and_then(|t| t.get("text"))
             .and_then(|u| u.as_str())
@@ -1111,12 +1154,13 @@ impl Server {
             .and_then(|v| v.as_i64())
             .unwrap_or(0);
         // full sync：取最后一个带 text 的 change
-        let text = params
-            .get("contentChanges")
-            .and_then(|c| match c {
-                Json::Arr(xs) => xs.iter().rev().find_map(|x| x.get("text").and_then(|t| t.as_str()).map(str::to_string)),
-                _ => None,
-            });
+        let text = params.get("contentChanges").and_then(|c| match c {
+            Json::Arr(xs) => xs
+                .iter()
+                .rev()
+                .find_map(|x| x.get("text").and_then(|t| t.as_str()).map(str::to_string)),
+            _ => None,
+        });
         let mut r = Reply::none();
         if let Some(t) = text {
             r.notify = self.refresh(uri, t, version);
@@ -1197,7 +1241,10 @@ impl Server {
             ),
             (
                 "range",
-                range_json(&doc.text, &doc.starts, span).get("range").cloned().unwrap_or(Json::Null),
+                range_json(&doc.text, &doc.starts, span)
+                    .get("range")
+                    .cloned()
+                    .unwrap_or(Json::Null),
             ),
         ]))
     }
@@ -1264,15 +1311,27 @@ fn sym_json(doc: &Doc, s: &Symbol) -> Json {
         (
             "range",
             Json::obj(vec![
-                ("start", Json::obj(vec![("line", Json::num(fs)), ("character", Json::num(cs))])),
-                ("end", Json::obj(vec![("line", Json::num(fe)), ("character", Json::num(ce))])),
+                (
+                    "start",
+                    Json::obj(vec![("line", Json::num(fs)), ("character", Json::num(cs))]),
+                ),
+                (
+                    "end",
+                    Json::obj(vec![("line", Json::num(fe)), ("character", Json::num(ce))]),
+                ),
             ]),
         ),
         (
             "selectionRange",
             Json::obj(vec![
-                ("start", Json::obj(vec![("line", Json::num(ns)), ("character", Json::num(nc))])),
-                ("end", Json::obj(vec![("line", Json::num(ne)), ("character", Json::num(ec))])),
+                (
+                    "start",
+                    Json::obj(vec![("line", Json::num(ns)), ("character", Json::num(nc))]),
+                ),
+                (
+                    "end",
+                    Json::obj(vec![("line", Json::num(ne)), ("character", Json::num(ec))]),
+                ),
             ]),
         ),
         ("children", Json::Arr(children)),
@@ -1327,7 +1386,11 @@ fn qualified_path_at<'a>(paths: &'a [QualifiedPath], off: usize) -> Option<&'a Q
     paths
         .iter()
         .find(|p| off >= p.span.start && off < p.span.end)
-        .or_else(|| paths.iter().find(|p| off > p.span.start && off <= p.span.end))
+        .or_else(|| {
+            paths
+                .iter()
+                .find(|p| off > p.span.start && off <= p.span.end)
+        })
 }
 
 /// 跳转解析结果：目标 uri + 目标文档原文（同文件时为空）+ 符号 span + hover 详情。
@@ -1438,10 +1501,7 @@ fn publish_diagnostics(uri: &str, version: i64, doc: &Doc) -> Json {
                     Json::obj(vec![
                         (
                             "start",
-                            Json::obj(vec![
-                                ("line", Json::num(sl)),
-                                ("character", Json::num(sc)),
-                            ]),
+                            Json::obj(vec![("line", Json::num(sl)), ("character", Json::num(sc))]),
                         ),
                         (
                             "end",
@@ -1481,7 +1541,10 @@ fn read_msg<R: std::io::BufRead>(r: &mut R) -> Option<String> {
         if t.is_empty() {
             break;
         }
-        if let Some(v) = t.strip_prefix("Content-Length:").or_else(|| t.strip_prefix("content-length:")) {
+        if let Some(v) = t
+            .strip_prefix("Content-Length:")
+            .or_else(|| t.strip_prefix("content-length:"))
+        {
             len = v.trim().parse().ok();
         }
     }
@@ -1525,9 +1588,7 @@ pub fn serve() -> u8 {
 }
 
 fn method_is_exit(msg: &Json) -> bool {
-    msg.get("method")
-        .and_then(|m| m.as_str())
-        == Some("exit")
+    msg.get("method").and_then(|m| m.as_str()) == Some("exit")
 }
 
 #[cfg(test)]
@@ -1554,7 +1615,14 @@ mod tests {
             _ => panic!(),
         }
         // 数字保持原样（id 往返）
-        assert_eq!(json_parse(r#"{"id":42}"#).unwrap().get("id").unwrap().to_string(), "42");
+        assert_eq!(
+            json_parse(r#"{"id":42}"#)
+                .unwrap()
+                .get("id")
+                .unwrap()
+                .to_string(),
+            "42"
+        );
     }
 
     #[test]
@@ -1562,7 +1630,7 @@ mod tests {
         let src = "let 名字 = 1\nlet x = 2\n";
         let starts = line_starts(src);
         // 第 2 行第 0 列
-        assert_eq!(lsp_pos_of(src, &starts, starts[1] + 4, ), (1, 4));
+        assert_eq!(lsp_pos_of(src, &starts, starts[1] + 4,), (1, 4));
         // 第 1 行：`let ` 之后是 CJK，每字 1 个 UTF-16 单元；`=` 的字节偏移
         let off = src.find('=').unwrap();
         let (l, c) = lsp_pos_of(src, &starts, off);
@@ -1580,12 +1648,16 @@ mod tests {
     #[test]
     fn initialize_advertises_capabilities() {
         let mut srv = Server::new();
-        let req = json_parse(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#).unwrap();
+        let req =
+            json_parse(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#).unwrap();
         let rep = srv.handle(&req);
         let resp = rep.response.expect("应有 result");
         let caps = resp.get("capabilities").expect("capabilities");
         assert_eq!(caps.get("hoverProvider"), Some(&Json::Bool(true)));
-        assert_eq!(caps.get("textDocumentSync").and_then(|v| v.as_i64()), Some(1));
+        assert_eq!(
+            caps.get("textDocumentSync").and_then(|v| v.as_i64()),
+            Some(1)
+        );
     }
 
     fn pos_request(id: i64, method: &str, line: u32, ch: u32) -> Json {
@@ -1596,7 +1668,10 @@ mod tests {
             (
                 "params",
                 Json::obj(vec![
-                    ("textDocument", Json::obj(vec![("uri", Json::str("file:///t.lx"))])),
+                    (
+                        "textDocument",
+                        Json::obj(vec![("uri", Json::str("file:///t.lx"))]),
+                    ),
                     (
                         "position",
                         Json::obj(vec![
@@ -1630,10 +1705,13 @@ mod tests {
         let notify = open_src(&mut srv, src);
         // 诊断（应为空：程序合法）
         let (_, params) = &notify[0];
-        assert_eq!(params.get("diagnostics").map(|d| match d {
-            Json::Arr(xs) => xs.len(),
-            _ => usize::MAX,
-        }), Some(0));
+        assert_eq!(
+            params.get("diagnostics").map(|d| match d {
+                Json::Arr(xs) => xs.len(),
+                _ => usize::MAX,
+            }),
+            Some(0)
+        );
         // hover `score` 定义行（第 2 行，字符 4）
         let req = pos_request(7, "textDocument/hover", 1, 5);
         let rep = srv.handle(&req);
@@ -1658,8 +1736,14 @@ mod tests {
             Json::Arr(xs) => xs.first().expect("至少一个位置").clone(),
             other => panic!("应为数组：{other:?}"),
         };
-        assert_eq!(item.get("uri").and_then(|u| u.as_str()), Some("file:///t.lx"));
-        let start = item.get("range").and_then(|r| r.get("start")).expect("range.start");
+        assert_eq!(
+            item.get("uri").and_then(|u| u.as_str()),
+            Some("file:///t.lx")
+        );
+        let start = item
+            .get("range")
+            .and_then(|r| r.get("start"))
+            .expect("range.start");
         // score 定义在第 2 行（0 基 1）
         assert_eq!(start.get("line").and_then(|v| v.as_i64()), Some(1));
         // documentSymbol：score/main/P
@@ -1675,7 +1759,10 @@ mod tests {
                 .collect(),
             other => panic!("{other:?}"),
         };
-        assert!(names.contains(&"score".to_string()) && names.contains(&"P".to_string()), "实际：{names:?}");
+        assert!(
+            names.contains(&"score".to_string()) && names.contains(&"P".to_string()),
+            "实际：{names:?}"
+        );
     }
 
     #[test]
@@ -1703,7 +1790,12 @@ mod tests {
         let req = pos_request(11, "textDocument/hover", l, c);
         let rep = srv.handle(&req);
         let r = rep.response.expect("hover");
-        let val = r.get("contents").and_then(|c| c.get("value")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let val = r
+            .get("contents")
+            .and_then(|c| c.get("value"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         assert!(val.contains("impl S"), "方法 hover 应标注 impl S：{val}");
     }
 
@@ -1717,7 +1809,13 @@ mod tests {
             other => panic!("{other:?}"),
         };
         assert!(!xs.is_empty(), "应有诊断");
-        assert!(xs[0].get("code").and_then(|c| c.as_str()).unwrap_or("").starts_with("LX"));
+        assert!(
+            xs[0]
+                .get("code")
+                .and_then(|c| c.as_str())
+                .unwrap_or("")
+                .starts_with("LX")
+        );
         assert_eq!(xs[0].get("severity").and_then(|v| v.as_i64()), Some(1));
     }
 
@@ -1743,7 +1841,12 @@ mod tests {
         match params.get("diagnostics").expect("diagnostics") {
             Json::Arr(xs) => xs
                 .iter()
-                .map(|d| d.get("code").and_then(|c| c.as_str()).unwrap_or("").to_string())
+                .map(|d| {
+                    d.get("code")
+                        .and_then(|c| c.as_str())
+                        .unwrap_or("")
+                        .to_string()
+                })
                 .collect(),
             other => panic!("{other:?}"),
         }
@@ -1781,7 +1884,10 @@ mod tests {
         let mut srv = Server::with_resolver(Box::new(MemResolver(files)));
 
         let main_codes = diag_codes(&open_uri_src(&mut srv, "file:///proj/main.lx", main_src));
-        assert!(main_codes.is_empty(), "main 不应承载子模块错误：{main_codes:?}");
+        assert!(
+            main_codes.is_empty(),
+            "main 不应承载子模块错误：{main_codes:?}"
+        );
 
         // 直接打开 geom.lx 则能看到自己的错误（用独立 server，避免上面的 doc 缓存干扰）
         let mut srv2 = Server::with_resolver(Box::new(MemResolver(file_map)));
@@ -1861,10 +1967,7 @@ mod tests {
         // 内容与磁盘一致时打开子模块，父文件诊断没有变化，不应重推。
         let same = "fn tri_area(base: i32, h: i32): i32 { base * h / 2 }\n";
         let n = open_uri_src(&mut srv, geom, same);
-        assert!(
-            codes_for(&n, main).is_none(),
-            "诊断未变时不应给父文件重推"
-        );
+        assert!(codes_for(&n, main).is_none(), "诊断未变时不应给父文件重推");
 
         // 改名后父文件的 `geom::tri_area` 失效。这里**没有写磁盘**，
         // 父文件能算出错误正说明展开读的是编辑器缓冲区（Overlay）而不是磁盘旧内容。
@@ -1903,10 +2006,7 @@ mod tests {
 
     fn multi_file_server() -> Server {
         let mut files = std::collections::HashMap::new();
-        files.insert(
-            "/proj/main.lx".to_string(),
-            files_main_text(),
-        );
+        files.insert("/proj/main.lx".to_string(), files_main_text());
         files.insert(
             "/proj/geom.lx".to_string(),
             "fn tri_area(base: i32, h: i32): i32 { base * h / 2 }\n".to_string(),
@@ -1938,7 +2038,8 @@ mod tests {
     }
 
     fn files_main_text() -> String {
-        "use @geom::tri_area;\nuse @shape::make_rect;\nfn main() { @shape::poly::name() }\n".to_string()
+        "use @geom::tri_area;\nuse @shape::make_rect;\nfn main() { @shape::poly::name() }\n"
+            .to_string()
     }
 
     fn pos_at(uri: &str, id: i64, method: &str, line: u32, ch: u32) -> Json {
@@ -1967,7 +2068,11 @@ mod tests {
         match &arr {
             Json::Arr(xs) => {
                 let item = xs.first().expect("至少一个位置");
-                let uri = item.get("uri").and_then(|u| u.as_str()).unwrap_or("").to_string();
+                let uri = item
+                    .get("uri")
+                    .and_then(|u| u.as_str())
+                    .unwrap_or("")
+                    .to_string();
                 let line = item
                     .get("range")
                     .and_then(|r| r.get("start"))
@@ -1991,7 +2096,8 @@ mod tests {
             let d = &srv.docs[main];
             lsp_pos_of(&d.text, &d.starts, off)
         };
-        let (uri, ln) = definition_loc(srv.handle(&pos_at(main, 1, "textDocument/definition", line, ch)));
+        let (uri, ln) =
+            definition_loc(srv.handle(&pos_at(main, 1, "textDocument/definition", line, ch)));
         assert_eq!(uri, "file:///proj/shape.lx");
         assert_eq!(ln, 1, "make_rect 在 shape.lx 第 2 行（0 基 1）");
 
@@ -2001,7 +2107,8 @@ mod tests {
             let d = &srv.docs[main];
             lsp_pos_of(&d.text, &d.starts, off)
         };
-        let (uri, ln) = definition_loc(srv.handle(&pos_at(main, 2, "textDocument/definition", line, ch)));
+        let (uri, ln) =
+            definition_loc(srv.handle(&pos_at(main, 2, "textDocument/definition", line, ch)));
         assert_eq!(uri, "file:///proj/geom.lx");
         assert_eq!(ln, 0);
 
@@ -2011,7 +2118,8 @@ mod tests {
             let d = &srv.docs[main];
             lsp_pos_of(&d.text, &d.starts, off)
         };
-        let (uri, ln) = definition_loc(srv.handle(&pos_at(main, 5, "textDocument/definition", line, ch)));
+        let (uri, ln) =
+            definition_loc(srv.handle(&pos_at(main, 5, "textDocument/definition", line, ch)));
         assert_eq!(uri, "file:///proj/shape/poly.lx", "嵌套模块链应逐层 locate");
         assert_eq!(ln, 0);
     }
@@ -2029,9 +2137,17 @@ mod tests {
         let rep = srv.handle(&pos_at(main, 3, "textDocument/hover", line, ch));
         let val = rep
             .response
-            .and_then(|r| r.get("contents").and_then(|c| c.get("value")).and_then(|v| v.as_str()).map(str::to_string))
+            .and_then(|r| {
+                r.get("contents")
+                    .and_then(|c| c.get("value"))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+            })
             .unwrap_or_default();
-        assert!(val.contains("fn make_rect"), "跨文件 hover 应显示目标签名：{val}");
+        assert!(
+            val.contains("fn make_rect"),
+            "跨文件 hover 应显示目标签名：{val}"
+        );
     }
 
     #[test]
@@ -2044,7 +2160,13 @@ mod tests {
             let d = &srv.docs["file:///t.lx"];
             lsp_pos_of(&d.text, &d.starts, off)
         };
-        let (uri, ln) = definition_loc(srv.handle(&pos_at("file:///t.lx", 4, "textDocument/definition", line, ch)));
+        let (uri, ln) = definition_loc(srv.handle(&pos_at(
+            "file:///t.lx",
+            4,
+            "textDocument/definition",
+            line,
+            ch,
+        )));
         assert_eq!(uri, "file:///t.lx", "inline mod 不应跨文件");
         assert_eq!(ln, 1, "square 声明在第 2 行（0 基 1）");
     }

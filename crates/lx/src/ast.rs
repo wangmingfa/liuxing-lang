@@ -307,31 +307,75 @@ impl Expr {
 
 #[derive(Debug, Clone)]
 pub enum ExprKind {
-    Int { raw: String, suffix: Option<String> },
+    Int {
+        raw: String,
+        suffix: Option<String>,
+    },
     Float(String),
     Str(String),
     Char(char),
     Bool(bool),
     Path(Path),
     SelfExpr,
-    Unary { op: UnOp, expr: Box<Expr> },
-    Binary { op: BinOp, lhs: Box<Expr>, rhs: Box<Expr> },
-    Call { callee: Box<Expr>, args: Vec<Expr> },
-    Index { base: Box<Expr>, index: Box<Expr> },
-    Slice { base: Box<Expr>, lo: Option<Box<Expr>>, hi: Option<Box<Expr>>, inclusive: bool },
-    Field { base: Box<Expr>, name: String },
+    Unary {
+        op: UnOp,
+        expr: Box<Expr>,
+    },
+    Binary {
+        op: BinOp,
+        lhs: Box<Expr>,
+        rhs: Box<Expr>,
+    },
+    Call {
+        callee: Box<Expr>,
+        args: Vec<Expr>,
+    },
+    Index {
+        base: Box<Expr>,
+        index: Box<Expr>,
+    },
+    Slice {
+        base: Box<Expr>,
+        lo: Option<Box<Expr>>,
+        hi: Option<Box<Expr>>,
+        inclusive: bool,
+    },
+    Field {
+        base: Box<Expr>,
+        name: String,
+    },
     Try(Box<Expr>),
-    Cast { expr: Box<Expr>, ty: Type },
+    Cast {
+        expr: Box<Expr>,
+        ty: Type,
+    },
     Tuple(Vec<Expr>),
     Array(Vec<Expr>),
-    ArrayRepeat { elem: Box<Expr>, count: Box<Expr> },
+    ArrayRepeat {
+        elem: Box<Expr>,
+        count: Box<Expr>,
+    },
     Block(Block),
     /// `loop { … break v … }` 作为产生 `v` 的表达式（`StmtKind::Loop` 是无值语句形式）
     Loop(Block),
-    If { cond: Box<Expr>, then_block: Block, else_: Option<Box<Expr>> },
-    Match { scrutinee: Box<Expr>, arms: Vec<MatchArm> },
-    Closure { params: Vec<Param>, ret: Option<Type>, body: ClosureBody },
-    StructLit { path: Path, fields: Vec<FieldInit> },
+    If {
+        cond: Box<Expr>,
+        then_block: Block,
+        else_: Option<Box<Expr>>,
+    },
+    Match {
+        scrutinee: Box<Expr>,
+        arms: Vec<MatchArm>,
+    },
+    Closure {
+        params: Vec<Param>,
+        ret: Option<Type>,
+        body: ClosureBody,
+    },
+    StructLit {
+        path: Path,
+        fields: Vec<FieldInit>,
+    },
     Range {
         lo: Option<Box<Expr>>,
         hi: Option<Box<Expr>>,
@@ -366,13 +410,23 @@ pub enum Pat {
     Literal(Box<Expr>),
     Tuple(Vec<Pat>),
     /// 结构体模式：`Point { x: 0, y, .. }`
-    Struct { path: Path, fields: Vec<(String, Pat)>, rest: bool },
-    Variant { path: Path, fields: Option<Vec<Pat>> },
+    Struct {
+        path: Path,
+        fields: Vec<(String, Pat)>,
+        rest: bool,
+    },
+    Variant {
+        path: Path,
+        fields: Option<Vec<Pat>>,
+    },
     Or(Vec<Pat>),
     /// 数组 / 切片 / `Vec` 模式：`[0, 1]`、`[0, ..]`、`[.., z]`、`[a, .., z]`。
     /// `rest` 是 `..` 插在 `items` 的第几个之前（`Some(0)` = 开头，`Some(items.len())`
     /// = 末尾），`None` 表示没有 `..`、元素个数必须与长度完全相等。
-    Array { items: Vec<Pat>, rest: Option<usize> },
+    Array {
+        items: Vec<Pat>,
+        rest: Option<usize>,
+    },
 }
 
 impl Pat {
@@ -424,12 +478,25 @@ impl Pat {
 
 #[derive(Debug, Clone)]
 pub enum Type {
-    Path { path: Path, args: Vec<Type> },
-    Ref { mutable: bool, inner: Box<Type> },
-    Array { elem: Box<Type>, len: Box<Expr> },
+    Path {
+        path: Path,
+        args: Vec<Type>,
+    },
+    Ref {
+        mutable: bool,
+        inner: Box<Type>,
+    },
+    Array {
+        elem: Box<Type>,
+        len: Box<Expr>,
+    },
     Slice(Box<Type>),
     Tuple(Vec<Type>),
-    Fn { is_mut: bool, params: Vec<Type>, ret: Option<Box<Type>> },
+    Fn {
+        is_mut: bool,
+        params: Vec<Type>,
+        ret: Option<Box<Type>>,
+    },
     Dyn(Path),
     Never,
 }
@@ -477,7 +544,11 @@ impl Type {
                 s.push(')');
                 s
             }
-            Type::Fn { is_mut, params, ret } => {
+            Type::Fn {
+                is_mut,
+                params,
+                ret,
+            } => {
                 let mut s = String::from("fn");
                 if *is_mut {
                     s.push_str(" mut");
@@ -521,9 +592,7 @@ impl Dumper {
 }
 
 pub fn dump_program(p: &Program) -> String {
-    let mut d = Dumper {
-        out: String::new(),
-    };
+    let mut d = Dumper { out: String::new() };
     d.line(0, "Program");
     for item in &p.items {
         dump_item(&mut d, 1, item);
@@ -552,7 +621,10 @@ fn dump_item(d: &mut Dumper, depth: usize, item: &Item) {
             }
         }
         Item::Enum(e) => {
-            d.line(depth, format!("Enum {} variants={}", e.name, e.variants.len()));
+            d.line(
+                depth,
+                format!("Enum {} variants={}", e.name, e.variants.len()),
+            );
             for v in &e.variants {
                 match &v.fields {
                     VariantFields::Unit => d.line(depth + 1, format!("Variant {}", v.name)),
@@ -573,7 +645,10 @@ fn dump_item(d: &mut Dumper, depth: usize, item: &Item) {
             }
         }
         Item::Trait(t) => {
-            d.line(depth, format!("Trait {} methods={}", t.name, t.methods.len()));
+            d.line(
+                depth,
+                format!("Trait {} methods={}", t.name, t.methods.len()),
+            );
             for m in &t.methods {
                 d.line(
                     depth + 1,
@@ -615,7 +690,12 @@ fn dump_item(d: &mut Dumper, depth: usize, item: &Item) {
             let ty = g.ty.as_ref().map(|t| t.render()).unwrap_or("?".into());
             d.line(
                 depth,
-                format!("GlobalLet {}{}: {}", if g.is_mut { "mut " } else { "" }, g.name, ty),
+                format!(
+                    "GlobalLet {}{}: {}",
+                    if g.is_mut { "mut " } else { "" },
+                    g.name,
+                    ty
+                ),
             );
             dump_expr(d, depth + 1, &g.value);
         }
@@ -841,16 +921,9 @@ fn dump_expr(d: &mut Dumper, depth: usize, e: &Expr) {
                 dump_expr(d, depth + 2, &arm.body);
             }
         }
-        ExprKind::Closure {
-            params,
-            ret,
-            body,
-        } => {
+        ExprKind::Closure { params, ret, body } => {
             let r = ret.as_ref().map(|t| t.render()).unwrap_or("?".into());
-            d.line(
-                depth,
-                format!("Closure params={} -> {}", params.len(), r),
-            );
+            d.line(depth, format!("Closure params={} -> {}", params.len(), r));
             for p in params {
                 let what = match p.self_kind {
                     Some(k) => format!("{k:?}"),
@@ -980,11 +1053,7 @@ pub fn pat_text(p: &Pat) -> String {
             s.push_str(" }");
             s
         }
-        Pat::Or(parts) => parts
-            .iter()
-            .map(pat_text)
-            .collect::<Vec<_>>()
-            .join(" | "),
+        Pat::Or(parts) => parts.iter().map(pat_text).collect::<Vec<_>>().join(" | "),
     }
 }
 
@@ -1036,16 +1105,14 @@ pub fn lower_struct_methods(prog: Program) -> Program {
             Item::Mod(m) => {
                 let inner = ModDecl {
                     name: m.name,
-                    items: m
+                    items: m.items.map(|items| {
+                        lower_struct_methods(Program {
+                            items,
+                            pkg_deps: Vec::new(),
+                            pkg_prefixes: Vec::new(),
+                        })
                         .items
-                        .map(|items| {
-                            lower_struct_methods(Program {
-                                items,
-                                pkg_deps: Vec::new(),
-                                pkg_prefixes: Vec::new(),
-                            })
-                            .items
-                        }),
+                    }),
                 };
                 items.push(Item::Mod(inner));
             }

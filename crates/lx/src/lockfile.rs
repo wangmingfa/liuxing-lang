@@ -75,9 +75,8 @@ pub fn sync(
             "lx.lock 与当前依赖不一致（`--locked` 下不会自动更新）；去掉 `--locked` 重新构建一次即可",
         ));
     }
-    std::fs::write(&path, &text).map_err(|e| {
-        ManifestError::new("LX0293", &path, format!("无法写入 lx.lock：{e}"))
-    })?;
+    std::fs::write(&path, &text)
+        .map_err(|e| ManifestError::new("LX0293", &path, format!("无法写入 lx.lock：{e}")))?;
     if verbose {
         println!("{entry_path}: 已更新依赖锁文件 {path}");
     }
@@ -134,10 +133,7 @@ mod tests {
     use crate::manifest::graph_of;
 
     fn graph() -> PackageGraph {
-        let mut g = graph_of(
-            "/p/app",
-            &[("json", "/p/json"), ("json::text", "/p/text")],
-        );
+        let mut g = graph_of("/p/app", &[("json", "/p/json"), ("json::text", "/p/text")]);
         g.pkgs[1].name = "json".into();
         g.pkgs[1].version = Some(crate::semver::Version::parse("0.3.1").unwrap());
         g.pkgs[1].req = Some("^0.3".into());
@@ -153,7 +149,9 @@ mod tests {
         assert!(text.starts_with("# 由 lx 自动生成"), "{text}");
         assert!(text.contains("version = 1"), "{text}");
         assert!(
-            text.contains("name = \"json\"\nversion = \"0.3.1\"\npath = \"../json\"\nreqs = [\"^0.3\"]"),
+            text.contains(
+                "name = \"json\"\nversion = \"0.3.1\"\npath = \"../json\"\nreqs = [\"^0.3\"]"
+            ),
             "{text}"
         );
         assert!(
@@ -170,7 +168,10 @@ mod tests {
         assert_eq!(rel_path("/p/app", "/p/app/src"), "src");
         assert_eq!(rel_path("/p/app", "/x/y"), "../../x/y");
         assert_eq!(rel_path("/p/app", "/p/app"), ".");
-        assert_eq!(rel_path("examples/deps/app", "examples/deps/json"), "../json");
+        assert_eq!(
+            rel_path("examples/deps/app", "examples/deps/json"),
+            "../json"
+        );
     }
 
     fn comps(p: &str) -> Vec<&str> {

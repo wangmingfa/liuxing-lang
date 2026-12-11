@@ -15,9 +15,9 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use crate::diagnostics::{line_col, render, Diag, Span};
+use crate::diagnostics::{Diag, Span, line_col, render};
+use crate::lexer::{Tok, lex};
 use crate::manifest::PackageGraph;
-use crate::lexer::{lex, Tok};
 
 /// 模块文件的定位与读取，抽象出来便于用内存映射写单测。
 pub trait Resolver {
@@ -127,7 +127,11 @@ impl SourceMap {
                 let end_shift = d.span.end.saturating_sub(c.exp_start) + c.local_start;
                 let s = shift.min(c.src.len());
                 let e = end_shift.max(s).min(c.src.len());
-                render(&c.path, &c.src, &Diag::new(d.code, d.msg.clone(), Span::new(s, e)))
+                render(
+                    &c.path,
+                    &c.src,
+                    &Diag::new(d.code, d.msg.clone(), Span::new(s, e)),
+                )
             }
             // `mod NAME {` 包裹行与 `// # 路径` 标记不属于任何原文件片段
             None => render(&self.root_path, &self.root_src, d),
@@ -408,10 +412,7 @@ fn load_target(
 
 /// 扫描源码里「裸首段就是依赖别名」的路径（`json::parse`、`use json::a::b;`）。
 /// 返回 `(别名, 别名之后的模块路径)`。
-fn scan_dep_refs(
-    src: &str,
-    deps: &BTreeMap<String, bool>,
-) -> Vec<(String, Vec<String>)> {
+fn scan_dep_refs(src: &str, deps: &BTreeMap<String, bool>) -> Vec<(String, Vec<String>)> {
     if deps.is_empty() {
         return Vec::new();
     }
@@ -536,9 +537,7 @@ fn inline_mod_names(src: &str) -> std::collections::HashSet<String> {
         if !matches!(toks[i].tok, Tok::Mod) {
             continue;
         }
-        if let (Some(Tok::Ident(n)), Some(t)) =
-            (toks.get(i + 1).map(|t| &t.tok), toks.get(i + 2))
-        {
+        if let (Some(Tok::Ident(n)), Some(t)) = (toks.get(i + 1).map(|t| &t.tok), toks.get(i + 2)) {
             if matches!(t.tok, Tok::LBrace) {
                 out.insert(n.clone());
             }
@@ -693,10 +692,7 @@ mod tests {
     #[test]
     fn loads_dependency_package_under_alias_prefix() {
         let res = map(&[
-            (
-                "/p/json/lib.lx",
-                "pub fn parse(): i32 { @util::twice() }\n",
-            ),
+            ("/p/json/lib.lx", "pub fn parse(): i32 { @util::twice() }\n"),
             ("/p/json/util.lx", "pub fn twice(): i32 { 2 }\n"),
         ]);
         let g = crate::manifest::graph_of("/p", &[("json", "/p/json")]);
@@ -720,13 +716,13 @@ mod tests {
                 "/p/json/lib.lx",
                 "pub fn loud(s: str): str { text::shout(s) }\n",
             ),
-            ("/p/text/lib.lx", "pub fn shout(s: str): str { @upper::up(s) }\n"),
+            (
+                "/p/text/lib.lx",
+                "pub fn shout(s: str): str { @upper::up(s) }\n",
+            ),
             ("/p/text/upper.lx", "pub fn up(s: str): str { s }\n"),
         ]);
-        let g = crate::manifest::graph_of(
-            "/p",
-            &[("json", "/p/json"), ("json::text", "/p/text")],
-        );
+        let g = crate::manifest::graph_of("/p", &[("json", "/p/json"), ("json::text", "/p/text")]);
         let (out, _sm) = expand_file_with(
             "fn main() { println(json::loud(\"x\")) }\n",
             "/p/main.lx",
@@ -737,7 +733,10 @@ mod tests {
         assert!(out.contains("mod json {"), "{out}");
         assert!(out.contains("mod text {"), "传递依赖应嵌在 json 里：{out}");
         assert!(out.contains("// # /p/text/lib.lx"), "{out}");
-        assert!(out.contains("// # /p/text/upper.lx"), "依赖内部 @ 应指它自己的根：{out}");
+        assert!(
+            out.contains("// # /p/text/upper.lx"),
+            "依赖内部 @ 应指它自己的根：{out}"
+        );
         // 键是 json::text::upper，不是 text::upper
         let json_block = out.split("mod json {").nth(1).unwrap_or_default();
         assert!(json_block.contains("mod text {"), "{out}");
@@ -746,10 +745,7 @@ mod tests {
     #[test]
     fn transitive_dep_cannot_be_used_by_entry_package() {
         let res = map(&[("/p/text/lib.lx", "pub fn shout(s: str): str { s }\n")]);
-        let g = crate::manifest::graph_of(
-            "/p",
-            &[("json", "/p/json"), ("json::text", "/p/text")],
-        );
+        let g = crate::manifest::graph_of("/p", &[("json", "/p/json"), ("json::text", "/p/text")]);
         let err = expand_file_with(
             "fn main() { println(text::shout(\"x\")) }\n",
             "/p/main.lx",
@@ -779,8 +775,12 @@ mod tests {
     fn inline_mod_plus_same_name_file_is_rejected() {
         // 内联 `mod a { … }` 的同时目录里又有 a.lx：两份定义会拼成嵌套 a::a
         let res = map(&[("/p/a.lx", "pub fn f(): i32 { 2 }\n")]);
-        let err = expand_file("mod a {\n  pub fn f(): i32 { 1 }\n}\nfn main() { println(@a::f()) }\n", "/p/main.lx", &res)
-            .unwrap_err();
+        let err = expand_file(
+            "mod a {\n  pub fn f(): i32 { 1 }\n}\nfn main() { println(@a::f()) }\n",
+            "/p/main.lx",
+            &res,
+        )
+        .unwrap_err();
         assert_eq!(err.code, "LX0276");
     }
 
@@ -799,8 +799,8 @@ mod tests {
     #[test]
     fn loads_file_by_at_path() {
         let res = map(&[("/p/geo.lx", "fn area(): i32 { 12 }\n")]);
-        let (out, _sm) = expand_file("fn main() { println(@geo::area()) }\n", "/p/main.lx", &res)
-            .unwrap();
+        let (out, _sm) =
+            expand_file("fn main() { println(@geo::area()) }\n", "/p/main.lx", &res).unwrap();
         assert!(out.contains("mod geo {"), "{out}");
         assert!(out.contains("fn area()"), "{out}");
         assert!(out.contains("// # /p/geo.lx"), "应带来源标记：{out}");
@@ -843,7 +843,8 @@ mod tests {
     fn intermediate_dirs_need_no_own_file() {
         // `@my_mod::x::f` 只要求 `my_mod/x.lx` 存在；`my_mod.lx` 可以不存在。
         let res = map(&[("/p/my_mod/x.lx", "pub fn f(): i32 { 7 }\n")]);
-        let (out, _sm) = expand_file("fn main() { @my_mod::x::f() }\n", "/p/main.lx", &res).unwrap();
+        let (out, _sm) =
+            expand_file("fn main() { @my_mod::x::f() }\n", "/p/main.lx", &res).unwrap();
         assert!(out.contains("mod my_mod {"), "{out}");
         assert!(out.contains("mod x {"), "{out}");
         assert!(out.contains("fn f()"), "{out}");

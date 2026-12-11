@@ -668,9 +668,7 @@ fn tuple_depth(items: &[CTy]) -> usize {
         .map(|t| match t {
             CTy::Tuple(inner) => 1 + tuple_depth(inner),
             CTy::Array(e, _) | CTy::Vec(e) | CTy::Slice(e) => tuple_depth(std::slice::from_ref(e)),
-            CTy::Map(k, v) => {
-                tuple_depth(&[(**k).clone(), (**v).clone()])
-            }
+            CTy::Map(k, v) => tuple_depth(&[(**k).clone(), (**v).clone()]),
             CTy::Ref(e, _) => tuple_depth(std::slice::from_ref(e)),
             _ => 0,
         })
@@ -897,10 +895,7 @@ impl Codegen {
                     if !reported.insert(key) {
                         continue;
                     }
-                    let span = spans
-                        .get(&cyc[0])
-                        .copied()
-                        .unwrap_or_default();
+                    let span = spans.get(&cyc[0]).copied().unwrap_or_default();
                     self.err(
                         "LX0250",
                         format!("字段类型形成循环（内存大小无限）：{}", cyc.join(" -> ")),
@@ -2155,7 +2150,6 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
             }
         }
 
-
         // B9.2b：迭代器句柄的 next 形参要用元素类型指针，故排在上面那批 typedef 之后
         for elem in self.iter_order.clone() {
             let name = format!("lx_iter_{}", self.mangle(&elem));
@@ -2188,10 +2182,7 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
             // C11.2：托管模式下数据缓冲是 GC 对象，不能再用 realloc——换一块会
             // 让对象起点变化，切片/字符串视图指向的旧区间就成了悬垂指针。这里
             // 改成"新块 + 拷贝"，旧块不再被引用，下一轮回收自然释放。
-            let _ = writeln!(
-                self.out,
-                "        void *nd;"
-            );
+            let _ = writeln!(self.out, "        void *nd;");
             let _ = writeln!(
                 self.out,
                 "        if (LX_GC_ON) {{ nd = lx_gc_alloc((size_t)nc * sizeof({e})); \
@@ -2904,11 +2895,7 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
     /// 状态走 `lx_gc_alloc`，因此里面存的闭包/上游状态指针能被扫描到。
     /// 切分模式下用户可见的函数定义不带 `static`
     fn vis(&self) -> &'static str {
-        if self.split {
-            ""
-        } else {
-            "static "
-        }
+        if self.split { "" } else { "static " }
     }
 
     fn iter_state_expr(
@@ -2974,7 +2961,11 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
                     self.err("LX0251", format!("`{name}` 需要 1 个闭包参数"), span);
                     return Some(("0".into(), Some(CTy::Unit)));
                 };
-                let cret = if name == "for_each" { CTy::Unit } else { CTy::Bool };
+                let cret = if name == "for_each" {
+                    CTy::Unit
+                } else {
+                    CTy::Bool
+                };
                 let (fc, ft) = self.expr_expect(
                     a,
                     Some(CTy::Closure {
@@ -3989,8 +3980,7 @@ static void __N___clear(__N__ *m) {
     fn holds_ptr(&self, t: &CTy, seen: &mut Vec<String>) -> bool {
         match t {
             CTy::Closure { params, ret } => {
-                params.iter().any(|p| self.holds_ptr(p, seen)) || self.holds_ptr(ret, seen)
-                    || true
+                params.iter().any(|p| self.holds_ptr(p, seen)) || self.holds_ptr(ret, seen) || true
             }
             CTy::Ref(inner, _) | CTy::Slice(inner) | CTy::Vec(inner) | CTy::Array(inner, _) => {
                 self.holds_ptr(inner, seen)
@@ -4041,7 +4031,11 @@ static void __N___clear(__N__ *m) {
 
     fn root_scan(&self, t: &CTy, seen: &mut Vec<String>) -> bool {
         match t {
-            CTy::Closure { .. } | CTy::Str | CTy::Vec(_) | CTy::Map(..) | CTy::Slice(_)
+            CTy::Closure { .. }
+            | CTy::Str
+            | CTy::Vec(_)
+            | CTy::Map(..)
+            | CTy::Slice(_)
             | CTy::Ref(..) => true,
             CTy::Array(e, _) => self.root_scan(e, seen),
             CTy::Tuple(ts) => ts.iter().any(|x| self.root_scan(x, seen)),
@@ -4201,11 +4195,11 @@ static void __N___clear(__N__ *m) {
         self.gc_root(s, t, &slot);
     }
 
-
     // ---- 析构代码生成（规范 §3、§4、§7.2）--------------------------------
 
     fn has_user_drop(&self, ty: &str) -> bool {
-        self.methods.contains_key(&(ty.to_string(), "drop".to_string()))
+        self.methods
+            .contains_key(&(ty.to_string(), "drop".to_string()))
     }
 
     /// 类型是否拥有需要释放的资源（§3.4 的 NeedsRelease）。引用、容器与标量不拥有：
@@ -4238,9 +4232,7 @@ static void __N___clear(__N__ *m) {
             }
             CTy::Array(elem, _) => self.cty_needs_release(elem, seen),
             CTy::Vec(elem) => self.cty_needs_release(elem, seen),
-            CTy::Map(k, v) => {
-                self.cty_needs_release(k, seen) || self.cty_needs_release(v, seen)
-            }
+            CTy::Map(k, v) => self.cty_needs_release(k, seen) || self.cty_needs_release(v, seen),
             CTy::Tuple(items) => items.iter().any(|i| self.cty_needs_release(i, seen)),
             _ => false,
         }
@@ -4255,9 +4247,7 @@ static void __N___clear(__N__ *m) {
     fn drop_moved_paths(&self, ty: &str) -> Vec<Vec<String>> {
         let body = self.drop_bodies.get(ty).or_else(|| {
             // 泛型实例 `Holder__L` 的 drop 体登记在基名 `Holder` 上
-            self.inst_base
-                .get(ty)
-                .and_then(|b| self.drop_bodies.get(b))
+            self.inst_base.get(ty).and_then(|b| self.drop_bodies.get(b))
         });
         let Some(f) = body else {
             return Vec::new();
@@ -4513,9 +4503,7 @@ static void __N___clear(__N__ *m) {
         if self.has_user_drop(ty) {
             return true;
         }
-        self.structs[ty]
-            .iter()
-            .any(|(_, f)| self.needs_release(f))
+        self.structs[ty].iter().any(|(_, f)| self.needs_release(f))
     }
 
     /// 枚举是否需要 glue：有用户 drop，或任一变体带需要释放的载荷
@@ -4658,9 +4646,7 @@ static void __N___clear(__N__ *m) {
             &[],
             "r",
         );
-        let mut s = format!(
-            "static void lx_drop_vec_{m}(lx_vec_{m} v, lx_cleanup_report *r) {{\n"
-        );
+        let mut s = format!("static void lx_drop_vec_{m}(lx_vec_{m} v, lx_cleanup_report *r) {{\n");
         if body.is_empty() {
             s.push_str("    (void)v; (void)r;\n");
         } else {
@@ -5323,7 +5309,13 @@ static void __N___clear(__N__ *m) {
                     self.cell_id += 1;
                     let cell = format!("_cell_{}_{}", name, self.cell_id);
                     let decl = self.cell_decl(&t, &cell);
-                    let _ = writeln!(s, "{}{} = lx_gc_alloc(sizeof(*{}));", self.indent(), decl, cell);
+                    let _ = writeln!(
+                        s,
+                        "{}{} = lx_gc_alloc(sizeof(*{}));",
+                        self.indent(),
+                        decl,
+                        cell
+                    );
                     let _ = writeln!(s, "{}lx_gc_keep({});", self.indent(), cell);
                     match &t {
                         CTy::Array(..) => {
@@ -5348,11 +5340,7 @@ static void __N___clear(__N__ *m) {
                 // §7.3：`drop()` 体顶层的局部量已 hoist 到函数顶部声明，
                 // 这里只做赋值并置「已初始化」标志，释放统一在出口执行
                 if self.depth == 1
-                    && let Some(i) = self
-                        .drop_hoist
-                        .as_ref()
-                        .and_then(|h| h.get(&slot))
-                        .copied()
+                    && let Some(i) = self.drop_hoist.as_ref().and_then(|h| h.get(&slot)).copied()
                 {
                     let _ = writeln!(s, "{}{} = {};", self.indent(), slot, e);
                     let _ = writeln!(s, "{}_lx_h{i} = 1;", self.indent());
@@ -5370,12 +5358,7 @@ static void __N___clear(__N__ *m) {
                         let _ = writeln!(s, "{}lx_closure {slot} = {e};", self.indent());
                     }
                     CTy::Array(elem, Some(n)) => {
-                        let _ = writeln!(
-                            s,
-                            "{}{} {slot}[{n}] = {e};",
-                            self.indent(),
-                            elem.c()
-                        );
+                        let _ = writeln!(s, "{}{} {slot}[{n}] = {e};", self.indent(), elem.c());
                     }
                     _ => {
                         let _ = writeln!(s, "{}{} {slot} = {e};", self.indent(), t.c_slot());
@@ -5412,73 +5395,73 @@ static void __N___clear(__N__ *m) {
             StmtKind::Expr { expr, .. } => {
                 self.mark_moves_in_expr(expr);
                 match &expr.kind {
-                ExprKind::If {
-                    cond,
-                    then_block,
-                    else_,
-                } => s.push_str(&self.gen_if_chain(cond, then_block, else_.as_deref(), true)),
-                ExprKind::Block(b) => {
-                    let _ = writeln!(s, "{}{{", self.indent());
-                    self.depth += 1;
-                    s.push_str(&self.gen_block(b));
-                    self.depth -= 1;
-                    let _ = writeln!(s, "{}}}", self.indent());
-                }
-                ExprKind::Match { .. } => {
-                    let (c, _) = self.gen_match(expr, None, st.span);
-                    let _ = writeln!(s, "{}{};", self.indent(), c);
-                }
-                _ => {
-                    let (e, t) = self.expr(expr);
-                    // §4.3：语句结束时释放临时拥有值。place 表达式（局部量、字段、下标）
-                    // 指向既有存储，不是临时值，不能被释放。
-                    let mut bare = expr;
-                    while let ExprKind::Group(inner) = &bare.kind {
-                        bare = inner;
+                    ExprKind::If {
+                        cond,
+                        then_block,
+                        else_,
+                    } => s.push_str(&self.gen_if_chain(cond, then_block, else_.as_deref(), true)),
+                    ExprKind::Block(b) => {
+                        let _ = writeln!(s, "{}{{", self.indent());
+                        self.depth += 1;
+                        s.push_str(&self.gen_block(b));
+                        self.depth -= 1;
+                        let _ = writeln!(s, "{}}}", self.indent());
                     }
-                    let tmp_ty = t
-                        .filter(|t| self.needs_release(t))
-                        .filter(|_| !is_place_expr(bare));
-                    if let Some(t) = tmp_ty {
-                        self.block_id += 1;
-                        let tmp = format!("_tmp{}", self.block_id);
-                        let decl = match &t {
-                            CTy::Closure { .. } => format!("lx_closure {tmp}"),
-                            CTy::Array(elem, Some(n)) => format!("{} {tmp}[{n}]", elem.c()),
-                            _ => format!("{} {tmp}", t.c()),
-                        };
-                        let _ = writeln!(s, "{}{decl} = {e};", self.indent());
-                        let indent = self.indent();
-                        let mut dropped = Vec::new();
-                        self.emit_drop_of(&mut dropped, &tmp, "", &t, &[], "&_lx_rep");
-                        // §4.3 语句末尾的临时值：登记成根再释放，理由同 `emit_drops_rooted`
-                        let _ = writeln!(s, "{indent}lx_gc_scope_push();");
-                        if self.needs_root(&t) {
-                            let _ = writeln!(
-                                s,
-                                "{indent}lx_gc_push(&{tmp}, sizeof({tmp}) / sizeof(void *));"
-                            );
+                    ExprKind::Match { .. } => {
+                        let (c, _) = self.gen_match(expr, None, st.span);
+                        let _ = writeln!(s, "{}{};", self.indent(), c);
+                    }
+                    _ => {
+                        let (e, t) = self.expr(expr);
+                        // §4.3：语句结束时释放临时拥有值。place 表达式（局部量、字段、下标）
+                        // 指向既有存储，不是临时值，不能被释放。
+                        let mut bare = expr;
+                        while let ExprKind::Group(inner) = &bare.kind {
+                            bare = inner;
                         }
-                        // §5.1：临时值的释放同样套保护边界，Panic 不得吞掉后续清理
-                        for line in &dropped {
-                            let _ = writeln!(
-                                s,
-                                "{indent}{}",
-                                Self::guard_call("_lx_rep", line.site, &line.text)
-                            );
-                        }
-                        let _ = writeln!(s, "{indent}lx_gc_scope_pop();");
-                    } else {
-                        // 块表达式（`?`、`match` 等）作语句时结果被丢弃，
-                        // 显式转 void，避免 cc 的 -Wunused-value 噪声
-                        let stmt = if e.starts_with("__extension__") {
-                            format!("(void)({e})")
+                        let tmp_ty = t
+                            .filter(|t| self.needs_release(t))
+                            .filter(|_| !is_place_expr(bare));
+                        if let Some(t) = tmp_ty {
+                            self.block_id += 1;
+                            let tmp = format!("_tmp{}", self.block_id);
+                            let decl = match &t {
+                                CTy::Closure { .. } => format!("lx_closure {tmp}"),
+                                CTy::Array(elem, Some(n)) => format!("{} {tmp}[{n}]", elem.c()),
+                                _ => format!("{} {tmp}", t.c()),
+                            };
+                            let _ = writeln!(s, "{}{decl} = {e};", self.indent());
+                            let indent = self.indent();
+                            let mut dropped = Vec::new();
+                            self.emit_drop_of(&mut dropped, &tmp, "", &t, &[], "&_lx_rep");
+                            // §4.3 语句末尾的临时值：登记成根再释放，理由同 `emit_drops_rooted`
+                            let _ = writeln!(s, "{indent}lx_gc_scope_push();");
+                            if self.needs_root(&t) {
+                                let _ = writeln!(
+                                    s,
+                                    "{indent}lx_gc_push(&{tmp}, sizeof({tmp}) / sizeof(void *));"
+                                );
+                            }
+                            // §5.1：临时值的释放同样套保护边界，Panic 不得吞掉后续清理
+                            for line in &dropped {
+                                let _ = writeln!(
+                                    s,
+                                    "{indent}{}",
+                                    Self::guard_call("_lx_rep", line.site, &line.text)
+                                );
+                            }
+                            let _ = writeln!(s, "{indent}lx_gc_scope_pop();");
                         } else {
-                            e
-                        };
-                        let _ = writeln!(s, "{}{};", self.indent(), stmt);
+                            // 块表达式（`?`、`match` 等）作语句时结果被丢弃，
+                            // 显式转 void，避免 cc 的 -Wunused-value 噪声
+                            let stmt = if e.starts_with("__extension__") {
+                                format!("(void)({e})")
+                            } else {
+                                e
+                            };
+                            let _ = writeln!(s, "{}{};", self.indent(), stmt);
+                        }
                     }
-                }
                 }
             }
             StmtKind::While { cond, body } => {
@@ -5581,8 +5564,7 @@ static void __N___clear(__N__ *m) {
                         let init = format!("__x{id}");
                         let indent = format!("{}    ", self.indent());
                         if !self.bind_captured(&mut s, &indent, &name, &elem, &init) {
-                            let _ =
-                                writeln!(s, "{}{} v_{} = {};", indent, e, name, init);
+                            let _ = writeln!(s, "{}{} v_{} = {};", indent, e, name, init);
                         }
                     }
                     self.depth += 1;
@@ -6702,8 +6684,7 @@ static void __N___clear(__N__ *m) {
         let saved_ret = std::mem::replace(&mut self.ret, CTy::Unit);
         self.loop_defers.push(self.defers.len());
         self.loop_cleanups.push(self.cleanups.len());
-        self.break_lvals
-            .push(Some((var.clone(), want.clone())));
+        self.break_lvals.push(Some((var.clone(), want.clone())));
         self.depth += 1;
         let _ = writeln!(code, "    while (1) {{");
         code.push_str(&self.gen_block(b));
@@ -7033,8 +7014,7 @@ static void __N___clear(__N__ *m) {
                     let all: Vec<(String, CTy)> = if !vdef.named.is_empty() {
                         vdef.named.clone()
                     } else {
-                        vdef
-                            .tuple
+                        vdef.tuple
                             .iter()
                             .enumerate()
                             .map(|(k, t)| (format!("f{k}"), t.clone()))
@@ -7070,10 +7050,8 @@ static void __N___clear(__N__ *m) {
                     if owns_tmp {
                         // 临时被匹配值：整体走枚举 glue，已搬进绑定变量的载荷用掩码
                         // 让位——用户析构与未绑定载荷的逆序释放都由 glue 负责
-                        let paths: Vec<Vec<String>> = bound
-                            .iter()
-                            .map(|(fname, _)| vec![fname.clone()])
-                            .collect();
+                        let paths: Vec<Vec<String>> =
+                            bound.iter().map(|(fname, _)| vec![fname.clone()]).collect();
                         let mut one = Vec::new();
                         self.emit_drop_of(&mut one, "m_scrut", "", &sty, &paths, "&_lx_rep");
                         let _ = writeln!(drops, "{arm_indent}lx_gc_scope_push();");
@@ -7251,8 +7229,7 @@ static void __N___clear(__N__ *m) {
             let arm_owns = owns && arm.guard.is_none();
             self.cleanups.push(Vec::new());
             self.bind_owns = arm_owns;
-            let (conds, bind) =
-                self.bind_pat_at(&arm.pat, &sty, "m_scrut", "        ", span);
+            let (conds, bind) = self.bind_pat_at(&arm.pat, &sty, "m_scrut", "        ", span);
             self.bind_owns = false;
             // 分支绑定把哪些路径搬走了：place 侧要记成已移出，临时值侧要跳过
             let mut bound = Vec::new();
@@ -7353,7 +7330,9 @@ static void __N___clear(__N__ *m) {
                 self.env.insert(name.clone(), ty.deref());
             }
             Pat::Tuple(ps) => {
-                let CTy::Tuple(items) = ty.deref() else { return };
+                let CTy::Tuple(items) = ty.deref() else {
+                    return;
+                };
                 for (i, p) in ps.iter().enumerate() {
                     if let Some(it) = items.get(i) {
                         self.seed_pat_binds(p, it, span);
@@ -7423,13 +7402,7 @@ static void __N___clear(__N__ *m) {
     /// 模式把哪些路径「搬进绑定变量」（相对被匹配值）：空路径表示整体搬走。
     /// 供 `match` 的 move 追踪使用——分支里的绑定接管这些路径的载荷，被匹配值
     /// （局部量或 `m_scrut`）必须跳过它们（§7.2）。
-    fn pat_bound_paths(
-        &self,
-        pat: &Pat,
-        ty: &CTy,
-        prefix: &[String],
-        out: &mut Vec<Vec<String>>,
-    ) {
+    fn pat_bound_paths(&self, pat: &Pat, ty: &CTy, prefix: &[String], out: &mut Vec<Vec<String>>) {
         let mut dive = |p: &Pat, t: &CTy, name: String| {
             let mut next = prefix.to_vec();
             next.push(name);
@@ -7708,13 +7681,7 @@ static void __N___clear(__N__ *m) {
                 let dty = ty.deref();
                 if !matches!(
                     dty,
-                    CTy::I32
-                        | CTy::U32
-                        | CTy::I64
-                        | CTy::F64
-                        | CTy::Bool
-                        | CTy::Char
-                        | CTy::Str
+                    CTy::I32 | CTy::U32 | CTy::I64 | CTy::F64 | CTy::Bool | CTy::Char | CTy::Str
                 ) {
                     self.err(
                         "LX0251",
@@ -7791,13 +7758,13 @@ static void __N___clear(__N__ *m) {
     /// 该模式是否必须走 if 链：字段里有字面量/嵌套变体等 `switch` 表达不了的东西
     fn pat_forces_chain(pat: &Pat) -> bool {
         match pat {
-            Pat::Literal(_) | Pat::Tuple(_) | Pat::Struct { .. } | Pat::Or(_) | Pat::Array { .. } => {
-                true
-            }
+            Pat::Literal(_)
+            | Pat::Tuple(_)
+            | Pat::Struct { .. }
+            | Pat::Or(_)
+            | Pat::Array { .. } => true,
             Pat::Variant { fields, .. } => match fields {
-                Some(ps) => ps
-                    .iter()
-                    .any(|p| !matches!(p, Pat::Wild | Pat::Binding(_))),
+                Some(ps) => ps.iter().any(|p| !matches!(p, Pat::Wild | Pat::Binding(_))),
                 None => false,
             },
             _ => false,
@@ -8861,11 +8828,7 @@ static void __N___clear(__N__ *m) {
                 for (i, a) in args.iter().enumerate() {
                     let fty = fields[i].1.clone();
                     let (x, at) = self.expr_expect(a, Some(fty.clone()));
-                    inits.push(variant_field_init(
-                        &fields[i].0,
-                        &fty,
-                        coerce(&at, &fty, x),
-                    ));
+                    inits.push(variant_field_init(&fields[i].0, &fty, coerce(&at, &fty, x)));
                 }
                 return (
                     format!(
@@ -8889,9 +8852,7 @@ static void __N___clear(__N__ *m) {
                         return (format!("(lx_str_len({arg}) == 0)"), Some(CTy::Bool));
                     }
                     "trim" => return (format!("lx_str_trim({arg})"), Some(CTy::Str)),
-                    "trim_start" => {
-                        return (format!("lx_str_trim_start({arg})"), Some(CTy::Str))
-                    }
+                    "trim_start" => return (format!("lx_str_trim_start({arg})"), Some(CTy::Str)),
                     "trim_end" => return (format!("lx_str_trim_end({arg})"), Some(CTy::Str)),
                     "to_upper" => return (format!("lx_str_to_upper({arg})"), Some(CTy::Str)),
                     "to_lower" => return (format!("lx_str_to_lower({arg})"), Some(CTy::Str)),
@@ -8903,22 +8864,18 @@ static void __N___clear(__N__ *m) {
                         let (sub, st) = self.expr_expect(&args[0], Some(CTy::Str));
                         let sub = coerce(&st, &CTy::Str, sub);
                         let out = match name.as_str() {
-                            "starts_with" => (
-                                format!("lx_str_starts_with({arg}, {sub})"),
-                                Some(CTy::Bool),
-                            ),
-                            "ends_with" => (
-                                format!("lx_str_ends_with({arg}, {sub})"),
-                                Some(CTy::Bool),
-                            ),
-                            "contains" => (
-                                format!("lx_str_contains({arg}, {sub})"),
-                                Some(CTy::Bool),
-                            ),
-                            "index_of" => (
-                                format!("lx_str_index_of({arg}, {sub})"),
-                                Some(CTy::I64),
-                            ),
+                            "starts_with" => {
+                                (format!("lx_str_starts_with({arg}, {sub})"), Some(CTy::Bool))
+                            }
+                            "ends_with" => {
+                                (format!("lx_str_ends_with({arg}, {sub})"), Some(CTy::Bool))
+                            }
+                            "contains" => {
+                                (format!("lx_str_contains({arg}, {sub})"), Some(CTy::Bool))
+                            }
+                            "index_of" => {
+                                (format!("lx_str_index_of({arg}, {sub})"), Some(CTy::I64))
+                            }
                             _ => (format!("lx_str_count({arg}, {sub})"), Some(CTy::I64)),
                         };
                         return out;
@@ -9707,7 +9664,7 @@ static void __N___clear(__N__ *m) {
                 match name.as_str() {
                     "len" => return (format!("{mname}_len({recv_arg})"), Some(CTy::I64)),
                     "is_empty" => {
-                        return (format!("({mname}_len({recv_arg}) == 0)"), Some(CTy::Bool))
+                        return (format!("({mname}_len({recv_arg}) == 0)"), Some(CTy::Bool));
                     }
                     "clear" => return (format!("{mname}_clear({recv_arg})"), Some(CTy::Unit)),
                     "contains_key" | "contains" => {
@@ -9731,10 +9688,7 @@ static void __N___clear(__N__ *m) {
                         let kk = coerce(&kt, &k, kk);
                         let (dd, dt) = self.expr_expect(&args[1], Some(v.clone()));
                         let dd = coerce(&dt, &v, dd);
-                        return (
-                            format!("{mname}_get_or({recv_arg}, {kk}, {dd})"),
-                            Some(v),
-                        );
+                        return (format!("{mname}_get_or({recv_arg}, {kk}, {dd})"), Some(v));
                     }
                     // ---- B9.2c：Map/Set 的迭代入口，产 Iter 句柄 ----
                     // Set 在代码生成里就是 Map(K, Bool)：`iter`/`keys` 都吐键，
@@ -9898,10 +9852,7 @@ static void __N___clear(__N__ *m) {
                         Some(CTy::Str),
                     ),
                 };
-                (
-                    format!("(lx_panic_raise({x}), (void)0)"),
-                    Some(CTy::Unit),
-                )
+                (format!("(lx_panic_raise({x}), (void)0)"), Some(CTy::Unit))
             }
             "assert" => {
                 let (x, _) = match args.first() {
@@ -9927,17 +9878,11 @@ static void __N___clear(__N__ *m) {
                 "((int32_t)lx_cleanup_overflow(&_lx_rep))".to_string(),
                 Some(CTy::I32),
             ),
-            "cleanup_panic" => (
-                "lx_cleanup_panic_msg(&_lx_rep)".to_string(),
-                Some(CTy::Str),
-            ),
+            "cleanup_panic" => ("lx_cleanup_panic_msg(&_lx_rep)".to_string(), Some(CTy::Str)),
             // §9.4：把当前函数的报告并入进程级堆收集并清空。返回值并入多少失败
             // 对调用方没意义（用 cleanup_spilled() 读），所以类型是 Unit——避免
             // 以语句形式调用时产生 unused-value 告警
-            "cleanup_spill" => (
-                "lx_cleanup_spill(&_lx_rep)".to_string(),
-                Some(CTy::Unit),
-            ),
+            "cleanup_spill" => ("lx_cleanup_spill(&_lx_rep)".to_string(), Some(CTy::Unit)),
             "cleanup_spilled" => (
                 "((int32_t)lx_cleanup_spilled_total())".to_string(),
                 Some(CTy::I32),
@@ -9948,10 +9893,7 @@ static void __N___clear(__N__ *m) {
                     return ("((lx_str){ \"\", INT64_C(0) })".into(), Some(CTy::Str));
                 };
                 let (x, _) = self.expr(a);
-                (
-                    format!("lx_cleanup_spilled_detail({x})"),
-                    Some(CTy::Str),
-                )
+                (format!("lx_cleanup_spilled_detail({x})"), Some(CTy::Str))
             }
             "cleanup_detail" => {
                 let Some(a) = args.first() else {
@@ -9959,10 +9901,7 @@ static void __N___clear(__N__ *m) {
                     return ("((lx_str){ \"\", INT64_C(0) })".into(), Some(CTy::Str));
                 };
                 let (x, _) = self.expr(a);
-                (
-                    format!("lx_cleanup_detail(&_lx_rep, {x})"),
-                    Some(CTy::Str),
-                )
+                (format!("lx_cleanup_detail(&_lx_rep, {x})"), Some(CTy::Str))
             }
             _ => {
                 // 泛型函数：先按实参推断类型参数，再取（或生成）特化实例
@@ -10013,13 +9952,7 @@ static void __N___clear(__N__ *m) {
     /// 该 C 类型能否转成字符串（元组要求元素都可转）
     fn displayable(&self, t: &CTy) -> bool {
         match t {
-            CTy::Str
-            | CTy::Bool
-            | CTy::I32
-            | CTy::I64
-            | CTy::U32
-            | CTy::F64
-            | CTy::Char => true,
+            CTy::Str | CTy::Bool | CTy::I32 | CTy::I64 | CTy::U32 | CTy::F64 | CTy::Char => true,
             CTy::Tuple(items) => items.iter().all(|i| self.displayable(i)),
             CTy::Named(n) => self
                 .methods
@@ -10068,9 +10001,7 @@ static void __N___clear(__N__ *m) {
             defs.push_str("    lx_str r = (lx_str){ \"(\", INT64_C(1) };\n");
             for (i, t) in items.iter().enumerate() {
                 if i > 0 {
-                    defs.push_str(
-                        "    r = lx_str_concat(r, (lx_str){ \", \", INT64_C(2) });\n",
-                    );
+                    defs.push_str("    r = lx_str_concat(r, (lx_str){ \", \", INT64_C(2) });\n");
                 }
                 let Some(e) = self.display_of(t, &format!("v.f{i}")) else {
                     continue;
@@ -10235,7 +10166,6 @@ fn join_drops(body: String, drops: &str) -> String {
         format!("{body}\n{d}")
     }
 }
-
 
 /// 以 `self` 为根的静态字段路径；动态索引/调用一律返回 None（§7.1）。
 fn self_field_path(e: &Expr) -> Option<Vec<String>> {
@@ -10497,12 +10427,32 @@ mod tests {
             "切分后用户函数不能带 static：{util}"
         );
         // 头文件里有跨单元原型，且不含函数体
-        assert!(files.prog_header.contains("lx_util__square("), "{}", files.prog_header);
-        assert!(!files.prog_header.contains("return x * x"), "{}", files.prog_header);
+        assert!(
+            files.prog_header.contains("lx_util__square("),
+            "{}",
+            files.prog_header
+        );
+        assert!(
+            !files.prog_header.contains("return x * x"),
+            "{}",
+            files.prog_header
+        );
         // 运行库外置：.c 里没有 static 定义，头文件里没有函数体
-        assert!(files.rt_source.starts_with("#include \"lx_rt.h\""), "{}", files.rt_source);
-        assert!(!files.rt_source.contains("static void *lx_gc_new"), "{}", files.rt_source);
-        assert!(files.rt_header.contains("lx_gc_new(size_t n);"), "{}", files.rt_header);
+        assert!(
+            files.rt_source.starts_with("#include \"lx_rt.h\""),
+            "{}",
+            files.rt_source
+        );
+        assert!(
+            !files.rt_source.contains("static void *lx_gc_new"),
+            "{}",
+            files.rt_source
+        );
+        assert!(
+            files.rt_header.contains("lx_gc_new(size_t n);"),
+            "{}",
+            files.rt_header
+        );
         assert!(files.rt_header.contains("extern"), "{}", files.rt_header);
     }
 
@@ -10646,7 +10596,10 @@ mod tests {
         // 读侧必须跟着换名，而 shadow 之前那次读取仍指旧槽
         assert!(c.contains("printf(\"%s\\n\", (v_a_r"), "读不到新槽位：{c}");
         assert!(c.contains("(v_m * 2)"), "初始化仍应读上一个绑定：{c}");
-        assert!(c.contains("printf(\"%d\\n\", v_m_r"), "自引用 shadow 后要读新槽：{c}");
+        assert!(
+            c.contains("printf(\"%d\\n\", v_m_r"),
+            "自引用 shadow 后要读新槽：{c}"
+        );
     }
 
     #[test]
@@ -10759,7 +10712,10 @@ mod tests {
             c.contains("(m_scrut).tag == 0 && ((m_scrut).u.Wrap.f0).tag == 0"),
             "嵌套模式应把两层 tag 用 && 串起来：{c}"
         );
-        assert!(c.contains("v_v = ((m_scrut).u.Wrap.f0).u.A.f0"), "内层字段应彻底展开：{c}");
+        assert!(
+            c.contains("v_v = ((m_scrut).u.Wrap.f0).u.A.f0"),
+            "内层字段应彻底展开：{c}"
+        );
     }
 
     #[test]
@@ -10777,8 +10733,14 @@ mod tests {
              fn main() { println(pick(Outer::Wrap(Inner::A(20)))) }",
         );
         assert!(d.is_empty(), "实际：{d:?}");
-        assert!(c.contains("if (v_v > 10)"), "守卫条件应作用在内层绑定上：{c}");
-        assert!(!c.contains("switch (m_scrut.tag)"), "嵌套 + 守卫必须走 if 链：{c}");
+        assert!(
+            c.contains("if (v_v > 10)"),
+            "守卫条件应作用在内层绑定上：{c}"
+        );
+        assert!(
+            !c.contains("switch (m_scrut.tag)"),
+            "嵌套 + 守卫必须走 if 链：{c}"
+        );
     }
 
     #[test]
@@ -10805,7 +10767,10 @@ mod tests {
              }",
         );
         assert!(d.is_empty(), "实际：{d:?}");
-        assert!(c.contains("int64_t v_i"), "`0..len()` 的循环变量应是 int64_t：{c}");
+        assert!(
+            c.contains("int64_t v_i"),
+            "`0..len()` 的循环变量应是 int64_t：{c}"
+        );
     }
 
     #[test]
@@ -11321,8 +11286,14 @@ b"""
              }",
         );
         assert!(d.is_empty(), "实际：{d:?}");
-        assert!(c.contains("(m_scrut).f0) == (0)") || c.contains("(m_scrut).f0 == (0)"), "应按 .f0 比较：{c}");
-        assert!(!c.contains("switch (m_scrut.tag)"), "元组不应走 switch：{c}");
+        assert!(
+            c.contains("(m_scrut).f0) == (0)") || c.contains("(m_scrut).f0 == (0)"),
+            "应按 .f0 比较：{c}"
+        );
+        assert!(
+            !c.contains("switch (m_scrut.tag)"),
+            "元组不应走 switch：{c}"
+        );
     }
 
     #[test]
@@ -11337,7 +11308,10 @@ b"""
              }",
         );
         assert!(d.is_empty(), "实际：{d:?}");
-        assert!(c.contains("(m_scrut) == (1) || (m_scrut) == (2)"), "应生成 || 析取：{c}");
+        assert!(
+            c.contains("(m_scrut) == (1) || (m_scrut) == (2)"),
+            "应生成 || 析取：{c}"
+        );
         assert!(!c.contains("switch (m_scrut.tag)"), "不该走 switch：{c}");
     }
 
@@ -11361,11 +11335,17 @@ b"""
         );
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(c.contains("(m_scrut).tag == 0 ||"), "tag 析取：{c}");
-        assert!(c.contains("(m_scrut).tag == 1 &&"), "带字段分支要 && 内连：{c}");
+        assert!(
+            c.contains("(m_scrut).tag == 1 &&"),
+            "带字段分支要 && 内连：{c}"
+        );
         // 字符串字面量编译成 ((lx_str){...}) 复合字面量，两个比较用 || 连
         let a1 = "lx_str_eq(m_scrut, ((lx_str){ \"on\"";
         let a2 = " || lx_str_eq(m_scrut, ((lx_str){ \"开\"";
-        assert!(c.contains(a1) && c.contains(a2), "str 用 lx_str_eq 析取：{c}");
+        assert!(
+            c.contains(a1) && c.contains(a2),
+            "str 用 lx_str_eq 析取：{c}"
+        );
     }
 
     #[test]
@@ -11380,9 +11360,18 @@ b"""
              }",
         );
         assert!(d.is_empty(), "实际：{d:?}");
-        assert!(c.contains("lx_vec_i32 m_scrut ="), "Vec 句柄拷贝进 m_scrut：{c}");
-        assert!(c.contains("(m_scrut).len == (int64_t)1"), "定长分支查相等：{c}");
-        assert!(c.contains("(m_scrut).len >= (int64_t)1"), "带 .. 分支查大于等于：{c}");
+        assert!(
+            c.contains("lx_vec_i32 m_scrut ="),
+            "Vec 句柄拷贝进 m_scrut：{c}"
+        );
+        assert!(
+            c.contains("(m_scrut).len == (int64_t)1"),
+            "定长分支查相等：{c}"
+        );
+        assert!(
+            c.contains("(m_scrut).len >= (int64_t)1"),
+            "带 .. 分支查大于等于：{c}"
+        );
         assert!(
             c.contains("((int32_t*)(m_scrut).data)[0]"),
             "元素经 void* 转元素指针访问：{c}"
@@ -11401,13 +11390,16 @@ b"""
              }",
         );
         assert!(d.is_empty(), "实际：{d:?}");
-        assert!(c.contains("const int32_t *m_scrut ="), "数组名衰减为指针别名：{c}");
-        assert!(c.contains("(m_scrut)[0]"), "元素用指针下标：{c}");
-        assert!(!c.contains("(m_scrut).len"), "静态数组不该有运行期长度检查：{c}");
         assert!(
-            c.contains("(m_scrut)[2]"),
-            "定长模式展开到第三项：{c}"
+            c.contains("const int32_t *m_scrut ="),
+            "数组名衰减为指针别名：{c}"
         );
+        assert!(c.contains("(m_scrut)[0]"), "元素用指针下标：{c}");
+        assert!(
+            !c.contains("(m_scrut).len"),
+            "静态数组不该有运行期长度检查：{c}"
+        );
+        assert!(c.contains("(m_scrut)[2]"), "定长模式展开到第三项：{c}");
     }
 
     #[test]
@@ -11474,7 +11466,10 @@ b"""
             c.contains("((int32_t*)(m_scrut).data)[(m_scrut).len - 1]"),
             "Vec 贴尾用运行期长度：{c}"
         );
-        assert!(c.contains("(m_scrut).len >= (int64_t)1"), "前导 .. 也补长度守卫：{c}");
+        assert!(
+            c.contains("(m_scrut).len >= (int64_t)1"),
+            "前导 .. 也补长度守卫：{c}"
+        );
     }
 
     #[test]
@@ -11490,7 +11485,10 @@ b"""
     fn array_pattern_shape_errors() {
         // 固定数组长度不符在语义层报 LX0241；标量误用数组模式由代码生成兜底报 LX0251
         let (_, d1) = gen_c("fn g(a: [i32; 3]): i32 { match a { [x, y, z, w] => x, [..] => 0 } }");
-        assert!(d1.iter().any(|x| x.code == "LX0241"), "长度不符应 LX0241：{d1:?}");
+        assert!(
+            d1.iter().any(|x| x.code == "LX0241"),
+            "长度不符应 LX0241：{d1:?}"
+        );
         let (_, d2) = gen_c("fn g(n: i32): i32 { match n { [x] => x, _ => 0 } }");
         assert!(
             d2.iter().any(|x| x.code == "LX0241" || x.code == "LX0251"),
@@ -11514,7 +11512,10 @@ b"""
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(c.contains("int32_t m_loop"), "应有 int32 结果变量：{c}");
         assert!(c.contains("while (1) {"), "值 loop 编译成 while(1)：{c}");
-        assert!(c.contains("m_loop0 = v_n * 2;"), "带值 break 写入结果变量：{c}");
+        assert!(
+            c.contains("m_loop0 = v_n * 2;"),
+            "带值 break 写入结果变量：{c}"
+        );
         // 结果变量在语句表达式末尾被取出
         assert!(c.contains("m_loop0;"), "末尾取出结果：{c}");
     }
@@ -11537,7 +11538,10 @@ b"""
         let assign = c.find("= 7;").unwrap();
         let defer = c.find("lx_bump();").unwrap();
         let brk = c.find("break;").unwrap();
-        assert!(assign < defer && defer < brk, "顺序应为 赋值<defer<break：{c}");
+        assert!(
+            assign < defer && defer < brk,
+            "顺序应为 赋值<defer<break：{c}"
+        );
     }
 
     #[test]
@@ -11552,8 +11556,14 @@ b"""
              }",
         );
         assert!(d.is_empty(), "实际：{d:?}");
-        assert!(c.contains("(m_scrut).x) == (0)") || c.contains("(m_scrut).x == (0)"), "应比较字段 x：{c}");
-        assert!(c.contains("v_y = (m_scrut).y") || c.contains("v_y = ((m_scrut).y)"), "应绑定字段 y：{c}");
+        assert!(
+            c.contains("(m_scrut).x) == (0)") || c.contains("(m_scrut).x == (0)"),
+            "应比较字段 x：{c}"
+        );
+        assert!(
+            c.contains("v_y = (m_scrut).y") || c.contains("v_y = ((m_scrut).y)"),
+            "应绑定字段 y：{c}"
+        );
     }
 
     #[test]
@@ -11648,7 +11658,10 @@ b"""
         let e = c.find("} Flag;").expect("Flag typedef");
         let t = c.find("} Pair;").expect("Pair typedef");
         assert!(e < t, "枚举 typedef 应在 struct 之前：{c}");
-        assert!(c.contains("Flag m_scrut = v_pr.b;"), "应把字段值取进 m_scrut：{c}");
+        assert!(
+            c.contains("Flag m_scrut = v_pr.b;"),
+            "应把字段值取进 m_scrut：{c}"
+        );
     }
 
     #[test]
@@ -11684,7 +11697,8 @@ b"""
         // 同尺寸成环是无限大的 C 类型，必须报诊断而不是吐坏 C
         let (_c, d) = gen_c("struct M { n: N }\n struct N { m: M }\n fn main() { print(1) }");
         assert!(
-            d.iter().any(|x| x.code == "LX0250" && x.msg.contains("循环")),
+            d.iter()
+                .any(|x| x.code == "LX0250" && x.msg.contains("循环")),
             "应报字段循环：{d:?}"
         );
     }
@@ -12049,7 +12063,10 @@ b"""
         assert!(c.contains("if (_n"), "take/skip 应夹紧数量：{c}");
         // enumerate/zip：元组元素按 .f0/.f1 装配
         assert!(c.contains(".f0 = _i"), "enumerate 应写入下标");
-        assert!(c.contains(".f1 = ((int32_t *)_osrc"), "zip 应写入另一侧元素");
+        assert!(
+            c.contains(".f1 = ((int32_t *)_osrc"),
+            "zip 应写入另一侧元素"
+        );
         assert!(c.contains("lx_tup_"), "enumerate/zip 应生成元组类型");
         // reduce：空表产出 None，非空 Some
         assert!(c.contains("_has"), "reduce 需要空表标记");
@@ -12080,9 +12097,15 @@ b"""
             "take 的状态应带上限与游标"
         );
         assert!(c.contains("static bool lx_is"), "应前置声明 next");
-        assert!(c.contains(".nx(.st, &__x") || c.contains(".nx(_h"), "消费端应调用 next");
+        assert!(
+            c.contains(".nx(.st, &__x") || c.contains(".nx(_h"),
+            "消费端应调用 next"
+        );
         // 状态走托管分配，且句柄登记成 GC 根
-        assert!(c.contains("lx_gc_alloc(sizeof(lx_is"), "迭代器状态应走 lx_gc_alloc");
+        assert!(
+            c.contains("lx_gc_alloc(sizeof(lx_is"),
+            "迭代器状态应走 lx_gc_alloc"
+        );
         assert!(
             c.contains("lx_gc_push(&v_it"),
             "持有迭代器的局部应登记为根，否则里面的闭包环境会被提前回收"
@@ -12149,10 +12172,7 @@ b"""
         );
         // 纯标量局部不参与扫描（DESIGN §14.1）
         let (plain, _) = gen_c("fn main() { let n = 1\n println(n) }");
-        assert!(
-            !plain.contains("lx_gc_push(&v_n"),
-            "整数局部不该登记根"
-        );
+        assert!(!plain.contains("lx_gc_push(&v_n"), "整数局部不该登记根");
     }
 
     /// C11.4：对象头压到一个 size_t（标记位占用最低位，尺寸一律 16 的倍数），
@@ -12251,8 +12271,7 @@ b"""
             "分配没有走中对象空闲链"
         );
         assert!(
-            c.contains("(c = lx_gc_big_exact(bs)) >= 0")
-                && c.contains("lx_gc_free_big[c] = h;"),
+            c.contains("(c = lx_gc_big_exact(bs)) >= 0") && c.contains("lx_gc_free_big[c] = h;"),
             "清扫没有把中对象块还回档位链"
         );
         // 退出时中对象链也要清掉，否则 ASan 看到假泄漏
@@ -12285,10 +12304,7 @@ b"""
                 && c.contains("if (lx_gc_blocking == 0 && LX_GC_ON && lx_gc_committed >= lx_gc_threshold) lx_gc_collect();"),
             "阻塞期没有真正挡住回收"
         );
-        assert!(
-            c.contains("blocked=%zu"),
-            "诊断输出没有阻塞计数"
-        );
+        assert!(c.contains("blocked=%zu"), "诊断输出没有阻塞计数");
     }
 
     /// C11.3：阈值走 DESIGN §19.2 的存活堆比例增长，比较口径是已提交字节，
@@ -12310,7 +12326,9 @@ b"""
             c.contains("#define LX_GC_GROWTH_PCT 50")
                 && c.contains("#define LX_GC_MIN_GROWTH (1 << 18)")
                 && c.contains("size_t grow = (lx_gc_committed * (size_t)LX_GC_GROWTH_PCT) / 100;")
-                && c.contains("if (grow < (size_t)LX_GC_MIN_GROWTH) grow = (size_t)LX_GC_MIN_GROWTH;")
+                && c.contains(
+                    "if (grow < (size_t)LX_GC_MIN_GROWTH) grow = (size_t)LX_GC_MIN_GROWTH;"
+                )
                 && c.contains("lx_gc_threshold = lx_gc_committed + grow;"),
             "缺少 §19.2 的自适应阈值公式"
         );
@@ -12396,8 +12414,7 @@ b"""
             "GC 阈值未按已提交字节累计"
         );
         assert!(
-            c.contains("nd = lx_gc_alloc((size_t)nc * sizeof")
-                && c.contains("lx_gc_keep(nd)"),
+            c.contains("nd = lx_gc_alloc((size_t)nc * sizeof") && c.contains("lx_gc_keep(nd)"),
             "Vec 缓冲区未纳入 GC"
         );
         // 托管分支只换块，不释放旧块（旧块成了垃圾，下一轮回收处理）；
@@ -12434,12 +12451,8 @@ b"""
         assert!(d.is_empty(), "实际：{d:?}");
         let at = c.find("lx_f(void) {").expect("应有 lx_f 定义");
         let body = &c[at..];
-        let pop = body
-            .find("lx_gc_scope_pop();")
-            .expect("函数体应有根栈还原");
-        let prop = body
-            .find("return ((Option")
-            .expect("应有 ? 的提前 return");
+        let pop = body.find("lx_gc_scope_pop();").expect("函数体应有根栈还原");
+        let prop = body.find("return ((Option").expect("应有 ? 的提前 return");
         assert!(
             body[..prop].contains("lx_gc_scope_pop()"),
             "? 传播前应先还原根栈：{body}"
@@ -12497,7 +12510,9 @@ b"""
         let at = c.find("lx_f(void) {").expect("应有 lx_f 定义");
         let body = &c[at..];
         let cleanup = body.find("\"try-cleanup\"").expect("应生成 try-cleanup");
-        let prop = body.find("return ((Result").expect("应生成 ? 的提前 return");
+        let prop = body
+            .find("return ((Result")
+            .expect("应生成 ? 的提前 return");
         assert!(
             cleanup < prop,
             "? 传播前应先执行 defer（cleanup@{cleanup} vs return@{prop}）"
@@ -12519,7 +12534,9 @@ b"""
         let at = c.find("lx_g(void) {").expect("应有 lx_g 定义");
         let body = &c[at..];
         let cleanup = body.find("\"opt-cleanup\"").expect("应生成 opt-cleanup");
-        let prop = body.find("return ((Option").expect("应生成 ? 的提前 return");
+        let prop = body
+            .find("return ((Option")
+            .expect("应生成 ? 的提前 return");
         assert!(cleanup < prop, "Option 的 ? 也应先跑 defer");
     }
 
@@ -12656,10 +12673,7 @@ b"""
             c.contains("static int32_t lx_m__f(int32_t"),
             "mod 内函数应生成 lx_m__f：{c}"
         );
-        assert!(
-            c.contains("lx_m__f(1)"),
-            "m::f(1) 应调用 lx_m__f(1)：{c}"
-        );
+        assert!(c.contains("lx_m__f(1)"), "m::f(1) 应调用 lx_m__f(1)：{c}");
     }
 
     #[test]
@@ -12905,8 +12919,14 @@ b"""
              }",
         );
         assert!(d.is_empty(), "实际：{d:?}");
-        assert!(c.contains("_push(&_out"), "filter 应生成 push 到新 vec：{c}");
-        assert!(c.contains(".fn)(") && c.contains(".env"), "filter 应调用闭包：{c}");
+        assert!(
+            c.contains("_push(&_out"),
+            "filter 应生成 push 到新 vec：{c}"
+        );
+        assert!(
+            c.contains(".fn)(") && c.contains(".env"),
+            "filter 应调用闭包：{c}"
+        );
     }
 
     #[test]
@@ -12922,9 +12942,12 @@ b"""
         assert!(d.is_empty(), "实际：{d:?}");
         // 累加器以 _acc 承载，闭包以双参函数指针调用
         assert!(c.contains("_acc"), "应有累加器 _acc：{c}");
-        assert!(c.contains(".fn)(") && c.contains(".env"), "fold 应调用闭包：{c}");
         assert!(
-            c.contains("_acc0 = 0") || c.contains("_acc") ,
+            c.contains(".fn)(") && c.contains(".env"),
+            "fold 应调用闭包：{c}"
+        );
+        assert!(
+            c.contains("_acc0 = 0") || c.contains("_acc"),
             "应有 acc 初始化：{c}"
         );
     }
@@ -12969,7 +12992,10 @@ b"""
         let user = after(&c, "S_drop(p);");
         let second = after(&c, "lx_drop_L(&p->second, r);");
         let first = after(&c, "lx_drop_L(&p->first, r);");
-        assert!(user < second && second < first, "顺序不对：{user} {second} {first}");
+        assert!(
+            user < second && second < first,
+            "顺序不对：{user} {second} {first}"
+        );
     }
 
     #[test]
@@ -12986,7 +13012,10 @@ b"""
         let defer_at = after(&c, "printf(\"%d\\n\", 9);");
         let b_at = after(&c, "lx_drop_L(&v_b, &_lx_rep);");
         let a_at = after(&c, "lx_drop_L(&v_a, &_lx_rep);");
-        assert!(defer_at < b_at && b_at < a_at, "顺序不对：{defer_at} {b_at} {a_at}");
+        assert!(
+            defer_at < b_at && b_at < a_at,
+            "顺序不对：{defer_at} {b_at} {a_at}"
+        );
     }
 
     #[test]
@@ -13007,8 +13036,12 @@ b"""
             .lines()
             .find(|l| l.contains("_try") && l.contains("return"))
             .expect("应生成 `?` 的提前返回分支");
-        let b_at = line.find("lx_drop_L(&v_b").expect("`?` 分支缺少 v_b 的释放");
-        let a_at = line.find("lx_drop_L(&v_a").expect("`?` 分支缺少 v_a 的释放");
+        let b_at = line
+            .find("lx_drop_L(&v_b")
+            .expect("`?` 分支缺少 v_b 的释放");
+        let a_at = line
+            .find("lx_drop_L(&v_a")
+            .expect("`?` 分支缺少 v_a 的释放");
         assert!(b_at < a_at, "`?` 分支应逆序释放：{line}");
     }
 
@@ -13078,7 +13111,10 @@ b"""
             !c.contains("lx_drop_L(&v_m, &_lx_rep);"),
             "m 已移出，不应重复释放：{c}"
         );
-        assert!(c.contains("lx_drop_L(&v_x, &_lx_rep);"), "形参应按 §4.2 释放");
+        assert!(
+            c.contains("lx_drop_L(&v_x, &_lx_rep);"),
+            "形参应按 §4.2 释放"
+        );
     }
 
     #[test]
@@ -13132,20 +13168,17 @@ b"""
         let drop_at = after(c, &format!("lx_drop_G(&{slot}, &_lx_rep);"));
         let head = &c[..drop_at];
         let push_at = head
-            .rfind(&format!("lx_gc_push(&{slot}, sizeof({slot}) / sizeof(void *));"))
+            .rfind(&format!(
+                "lx_gc_push(&{slot}, sizeof({slot}) / sizeof(void *));"
+            ))
             .unwrap_or_else(|| panic!("{slot} 析构前没有重新登记成根：{c}"));
         let scope_at = head[..push_at]
             .rfind("lx_gc_scope_push();")
             .expect("重新登记应发生在临时根作用域内");
         assert!(scope_at < push_at, "登记必须晚于开作用域：{c}");
         let tail = &c[drop_at..];
-        let pop_rel = tail
-            .find("lx_gc_scope_pop();")
-            .expect("析构后应还原根栈");
-        assert!(
-            pop_rel < 200,
-            "临时根作用域应紧跟在析构之后收掉：{tail}"
-        );
+        let pop_rel = tail.find("lx_gc_scope_pop();").expect("析构后应还原根栈");
+        assert!(pop_rel < 200, "临时根作用域应紧跟在析构之后收掉：{tail}");
     }
 
     #[test]
@@ -13265,7 +13298,10 @@ b"""
             c.contains("static void lx_drop_lx_map_i32_TL(lx_map_i32_TL m, lx_cleanup_report *r)"),
             "{c}"
         );
-        assert!(c.contains("for (int64_t _i = m.ordlen - 1; _i >= 0; _i -= 1) {"), "{c}");
+        assert!(
+            c.contains("for (int64_t _i = m.ordlen - 1; _i >= 0; _i -= 1) {"),
+            "{c}"
+        );
         assert!(c.contains("if (!_f) { continue; }"), "{c}");
     }
 
@@ -13507,7 +13543,10 @@ b"""
         let (c, d) = gen_c("fn main() { panic(\"boom\") }");
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(c.contains("lx_panic_raise("), "{c}");
-        assert!(!c.contains("exit(1), (void)0)"), "不该在 panic 处直接退出：{c}");
+        assert!(
+            !c.contains("exit(1), (void)0)"),
+            "不该在 panic 处直接退出：{c}"
+        );
     }
 
     #[test]
@@ -13599,7 +13638,10 @@ b"""
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(c.contains("static const lx_site lx_sites[] = {"), "{c}");
         // 0 号固定是「未知站点」，其余按发射顺序登记
-        assert!(c.contains("{ \"<?>\", 0, \"-\", \"\", \"unknown\" }"), "{c}");
+        assert!(
+            c.contains("{ \"<?>\", 0, \"-\", \"\", \"unknown\" }"),
+            "{c}"
+        );
         // 局部量 `p` 的释放站点带类型与字段路径
         assert!(c.contains("\"L\", \"\", \"release\""), "{c}");
     }
@@ -13691,12 +13733,12 @@ b"""
         assert!(c.contains("Conn_close(&v_c)"), "{c}");
         // Err 变体序号 + 整数载荷直接当 code；close 记录带自己的站点（§9.3）
         assert!(c.contains("if (_lx_cl.tag == 1)"), "{c}");
+        assert!(c.contains("LX_CK_CLOSE, (int32_t)(_lx_cl.u.Err.f0)"), "{c}");
+        // 整段仍在保护边界内：close 自身 panic 时照样被捕获
         assert!(
-            c.contains("LX_CK_CLOSE, (int32_t)(_lx_cl.u.Err.f0)"),
+            guard_site(&c, "_lx_rep", "lx_cleanup_push(&_lx_rep").is_some(),
             "{c}"
         );
-        // 整段仍在保护边界内：close 自身 panic 时照样被捕获
-        assert!(guard_site(&c, "_lx_rep", "lx_cleanup_push(&_lx_rep").is_some(), "{c}");
         // 没有任何释放退回「未知站点」0
         assert!(!c.contains("LX_GUARD(_lx_rep, 0,"), "{c}");
     }
@@ -13748,7 +13790,10 @@ b"""
         assert!(c.contains("unsigned char _lx_h0 = 0;"), "{c}");
         assert!(c.contains("_lx_h0 = 1;"), "{c}");
         // 每条语句各自一层保护边界，Panic 后跳到统一出口
-        assert!(c.contains("if (lx_panicking) goto _lx_drop_cleanup;"), "{c}");
+        assert!(
+            c.contains("if (lx_panicking) goto _lx_drop_cleanup;"),
+            "{c}"
+        );
         assert!(c.contains("_lx_drop_cleanup: ;"), "{c}");
         // 出口按标志释放，再重抛
         assert!(c.contains("if (_lx_h0) {"), "{c}");

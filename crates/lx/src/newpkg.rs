@@ -98,7 +98,11 @@ pub fn run(args: &[String]) -> u8 {
     } else {
         format!("fn main() {{\n    println(\"hello from {pkg}\")\n}}\n")
     };
-    let (file, src) = if lib { ("lib.lx", src) } else { ("main.lx", src) };
+    let (file, src) = if lib {
+        ("lib.lx", src)
+    } else {
+        ("main.lx", src)
+    };
 
     for (name, body) in [("lx.toml", toml.as_str()), (file, src.as_str())] {
         let path = format!("{dir}/{name}");
@@ -108,10 +112,7 @@ pub fn run(args: &[String]) -> u8 {
         }
     }
 
-    println!(
-        "已创建{} `{pkg}`：",
-        if lib { "库包" } else { "可执行包" }
-    );
+    println!("已创建{} `{pkg}`：", if lib { "库包" } else { "可执行包" });
     println!("  {dir}/lx.toml");
     println!("  {dir}/{file}");
     if lib {

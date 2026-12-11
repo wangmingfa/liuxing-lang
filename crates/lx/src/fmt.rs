@@ -13,7 +13,7 @@
 //! 因此再次格式化的结果与第一次相同（`fmt_tests` 里有对全部示例文件的断言）。
 
 use crate::diagnostics::Diag;
-use crate::lexer::{lex, Tok, Token};
+use crate::lexer::{Tok, Token, lex};
 
 /// 格式化源码。返回 `None` 表示源码有词法错误（无法安全重排），调用方应原样保留文件。
 pub fn format(src: &str) -> Option<String> {
@@ -285,8 +285,16 @@ fn kind_of(t: &Tok) -> Kind {
         Tok::ColonColon => Kind::PathSep,
         Tok::Dot => Kind::Dot,
         Tok::Question => Kind::Question,
-        Tok::Return | Tok::Break | Tok::Defer | Tok::In | Tok::Else | Tok::If | Tok::While
-        | Tok::Match | Tok::For | Tok::Loop => Kind::Keyword,
+        Tok::Return
+        | Tok::Break
+        | Tok::Defer
+        | Tok::In
+        | Tok::Else
+        | Tok::If
+        | Tok::While
+        | Tok::Match
+        | Tok::For
+        | Tok::Loop => Kind::Keyword,
         // `<` `>` 不在此列：泛型与比较只靠 token 无法区分。
         // `&` `|` `^` `!` 也不在此列：一元/二元语义要更多上下文，保守保留原样。
         Tok::FatArrow
@@ -310,13 +318,7 @@ fn kind_of(t: &Tok) -> Kind {
     }
 }
 
-fn build_atoms(
-    src: &str,
-    toks: &[Token],
-    comments: &[Range],
-    ls: usize,
-    le: usize,
-) -> Vec<Atom> {
+fn build_atoms(src: &str, toks: &[Token], comments: &[Range], ls: usize, le: usize) -> Vec<Atom> {
     let mut atoms: Vec<Atom> = Vec::new();
     let in_line = |span_start: usize| span_start >= ls && span_start < le.max(ls + 1);
 
@@ -402,7 +404,13 @@ fn space_between(prev: &Atom, cur: &Atom) -> bool {
     // 闭合与分隔符前不留空格
     if matches!(
         cur.kind,
-        Kind::Close | Kind::Comma | Kind::Semi | Kind::Colon | Kind::PathSep | Kind::Dot | Kind::Question
+        Kind::Close
+            | Kind::Comma
+            | Kind::Semi
+            | Kind::Colon
+            | Kind::PathSep
+            | Kind::Dot
+            | Kind::Question
     ) {
         return false;
     }
@@ -417,7 +425,7 @@ fn space_between(prev: &Atom, cur: &Atom) -> bool {
                 Some(true) => false,
                 Some(false) => true,
                 None => cur.start > prev.end,
-            }
+            };
         }
         _ => {}
     }
@@ -551,7 +559,8 @@ mod tests {
 
     #[test]
     fn template_string_is_verbatim() {
-        let src = "fn main() {\n   let name = \"a\";\n   let s = `hi ${name}`;\n   println(s);\n}\n";
+        let src =
+            "fn main() {\n   let name = \"a\";\n   let s = `hi ${name}`;\n   println(s);\n}\n";
         let out = f(src);
         assert!(out.contains("`hi ${name}`"), "{out}");
     }

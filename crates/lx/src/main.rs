@@ -27,7 +27,12 @@ fn load_manifest(path: &str) -> Option<manifest::PackageGraph> {
     match manifest::load_graph(path) {
         Ok(m) => Some(m),
         Err(e) => {
-            eprintln!("error[{code}]: {msg}\n  --> {path}", code = e.code, msg = e.msg, path = e.path);
+            eprintln!(
+                "error[{code}]: {msg}\n  --> {path}",
+                code = e.code,
+                msg = e.msg,
+                path = e.path
+            );
             None
         }
     }
@@ -47,8 +52,7 @@ fn pick_entry_bin(want: Option<&str>) -> Result<(String, String), String> {
                 .to_string(),
         );
     }
-    m.select_bin(want)
-        .map(|b| (b.path.clone(), b.name.clone()))
+    m.select_bin(want).map(|b| (b.path.clone(), b.name.clone()))
 }
 
 /// 产物路径：入口源文件同目录，用 `[[bin]]` 的 name 命名。
@@ -223,7 +227,9 @@ fn fmt_cmd(args: &[String]) -> u8 {
     let mut rc = 0u8;
     for path in files {
         if is_markdown(path) {
-            eprintln!("error: `fmt` 暂不支持 Markdown（{path}）；其中的 ```lx 代码块请先用 `lx check` 校验");
+            eprintln!(
+                "error: `fmt` 暂不支持 Markdown（{path}）；其中的 ```lx 代码块请先用 `lx check` 校验"
+            );
             rc = rc.max(2);
             continue;
         }
@@ -306,7 +312,11 @@ fn check_file(path: &str, dump: bool, syntax_only: bool, verify: bool) -> u8 {
     let errors = diagnostics::error_count(&diags);
     let warnings = diags.len() - errors;
     if errors == 0 {
-        let stage = if syntax_only { "词法与语法" } else { "词法、语法与语义" };
+        let stage = if syntax_only {
+            "词法与语法"
+        } else {
+            "词法、语法与语义"
+        };
         let tail = if warnings > 0 {
             format!("，{warnings} 个警告")
         } else {
@@ -332,11 +342,7 @@ fn check_file(path: &str, dump: bool, syntax_only: bool, verify: bool) -> u8 {
 /// 临时可执行文件文件名：Windows 必须带 `.exe`，否则 CreateProcess 拒绝执行。
 fn temp_exe_file_name(stem: &str, pid: u32, windows: bool) -> String {
     let base = format!("lx-{stem}-{pid}");
-    if windows {
-        format!("{base}.exe")
-    } else {
-        base
-    }
+    if windows { format!("{base}.exe") } else { base }
 }
 
 /// C14：模块独立编译单元。`lx_rt` + `lx_prog.h` + 每个模块一个 `.c`，
@@ -389,7 +395,13 @@ fn build_split(
     let mut writes: Vec<(String, String)> = vec![
         ("lx_rt.h".into(), guard("LX_RT_H", &files.rt_header)),
         ("lx_rt.c".into(), files.rt_source.clone()),
-        ("lx_prog.h".into(), guard("LX_PROG_H", &format!("#include \"lx_rt.h\"\n\n{}", files.prog_header))),
+        (
+            "lx_prog.h".into(),
+            guard(
+                "LX_PROG_H",
+                &format!("#include \"lx_rt.h\"\n\n{}", files.prog_header),
+            ),
+        ),
     ];
     for (key, src) in &files.units {
         writes.push((format!("{}.c", unit_file_name(key)), src.clone()));
@@ -421,7 +433,14 @@ fn build_split(
         let src = dir.join(name);
         let obj = src.with_extension("o");
         let st = std::process::Command::new(cc)
-            .args(["-std=c99", "-O1", "-c", "-Wno-unused-function", "-Wno-unused-variable", "-Wno-unused-const-variable"])
+            .args([
+                "-std=c99",
+                "-O1",
+                "-c",
+                "-Wno-unused-function",
+                "-Wno-unused-variable",
+                "-Wno-unused-const-variable",
+            ])
             .arg(&src)
             .arg("-o")
             .arg(&obj)
@@ -429,7 +448,11 @@ fn build_split(
         match st {
             Ok(s) if s.success() => objs.push(obj),
             Ok(s) => {
-                eprintln!("error: `{cc}` 编译 `{}` 失败（退出码 {:?}）", src.display(), s.code());
+                eprintln!(
+                    "error: `{cc}` 编译 `{}` 失败（退出码 {:?}）",
+                    src.display(),
+                    s.code()
+                );
                 eprintln!("       中间产物保留在 `{}`", dir.display());
                 return 1;
             }
@@ -503,12 +526,12 @@ fn unit_file_name(key: &str) -> String {
 }
 
 fn build(args: &[String], run: bool) -> u8 {
-    let mut out: Option<String> = None;      // -o：可执行文件名/路径
-    let mut c_out: Option<String> = None;    // --c：C 源码输出路径
-    let mut emit_c = false;                  // 只吐 C，不编译
-    let mut split = false;                   // C14：每个模块单独出 .o
-    let mut locked = false;                  // C16：只校验 lx.lock，不自动更新
-    let mut bin: Option<String> = None;      // 选 [[bin]] 里的哪个入口
+    let mut out: Option<String> = None; // -o：可执行文件名/路径
+    let mut c_out: Option<String> = None; // --c：C 源码输出路径
+    let mut emit_c = false; // 只吐 C，不编译
+    let mut split = false; // C14：每个模块单独出 .o
+    let mut locked = false; // C16：只校验 lx.lock，不自动更新
+    let mut bin: Option<String> = None; // 选 [[bin]] 里的哪个入口
     let mut file: Option<&String> = None;
     let mut i = 0;
     while i < args.len() {
@@ -634,17 +657,24 @@ fn build(args: &[String], run: bool) -> u8 {
         for d in diags.iter().filter(|d| !d.is_warning()) {
             eprintln!("{}", sm.render(d));
         }
-        eprintln!(
-            "\n{} 个错误，未生成代码",
-            diagnostics::error_count(&diags)
-        );
+        eprintln!("\n{} 个错误，未生成代码", diagnostics::error_count(&diags));
         return 1;
     }
 
     if split {
         let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
         let loc = |off: usize| sm.locate(off);
-        return build_split(&program, path, out.clone(), emit_c, run, c_out.clone(), &sm, &cc, &loc);
+        return build_split(
+            &program,
+            path,
+            out.clone(),
+            emit_c,
+            run,
+            c_out.clone(),
+            &sm,
+            &cc,
+            &loc,
+        );
     }
 
     // §9.3：站点表需要把字节偏移还原成 文件:行
@@ -714,7 +744,10 @@ fn build(args: &[String], run: bool) -> u8 {
         Ok(s) if s.success() => {}
         Ok(s) => {
             eprintln!("error: `{cc}` 编译失败（退出码 {:?}）", s.code());
-            eprintln!("       中间 C 源码保留在 `{}`，可手动检查", c_path.display());
+            eprintln!(
+                "       中间 C 源码保留在 `{}`，可手动检查",
+                c_path.display()
+            );
             return 1;
         }
         Err(e) => {
@@ -881,7 +914,13 @@ fn test_cmd(args: &[String]) -> u8 {
     let mut failed = 0usize;
     let mut rc = 0u8;
     for f in &files {
-        rc = rc.max(test_one_file(f, filter.as_deref(), list, &mut passed, &mut failed));
+        rc = rc.max(test_one_file(
+            f,
+            filter.as_deref(),
+            list,
+            &mut passed,
+            &mut failed,
+        ));
     }
     if !list {
         if passed + failed == 0 {
@@ -970,7 +1009,8 @@ fn test_one_file(
         return 0;
     }
 
-    let (c_src, cg_diags) = codegen::generate_tests_located(&program, &names, &|off| sm.locate(off));
+    let (c_src, cg_diags) =
+        codegen::generate_tests_located(&program, &names, &|off| sm.locate(off));
     if !cg_diags.is_empty() {
         for d in &cg_diags {
             eprintln!("{}", sm.render(d));
@@ -1014,7 +1054,10 @@ fn test_one_file(
 
     println!("running {} 个测试（{path}）", selected.len());
     for n in &selected {
-        match std::process::Command::new(&exe_path).arg(n.as_str()).output() {
+        match std::process::Command::new(&exe_path)
+            .arg(n.as_str())
+            .output()
+        {
             Ok(o) if o.status.success() => {
                 *passed += 1;
                 println!("test {n} ... ok");

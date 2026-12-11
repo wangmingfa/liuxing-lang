@@ -137,9 +137,7 @@ impl Ty {
             Ty::Named { args, .. } => args.iter().any(|a| a.has_param()),
             Ty::Ref { inner, .. } | Ty::Array(inner, _) | Ty::Slice(inner) => inner.has_param(),
             Ty::Tuple(items) => items.iter().any(|i| i.has_param()),
-            Ty::Fn { params, ret, .. } => {
-                params.iter().any(|p| p.has_param()) || ret.has_param()
-            }
+            Ty::Fn { params, ret, .. } => params.iter().any(|p| p.has_param()) || ret.has_param(),
             _ => false,
         }
     }
@@ -512,7 +510,9 @@ impl Checker {
         let mut best = 0;
         for p in &self.pkg_prefixes {
             let n = p.split("::").count();
-            if n > best && n <= self.mod_path.len() && p.split("::").zip(&self.mod_path).all(|(a, b)| a == b)
+            if n > best
+                && n <= self.mod_path.len()
+                && p.split("::").zip(&self.mod_path).all(|(a, b)| a == b)
             {
                 best = n;
             }
@@ -641,9 +641,7 @@ impl Checker {
         let leaf = key.rsplit("::").next().unwrap_or(key);
         self.err_at(
             "LX0277",
-            format!(
-                "`{leaf}` 是模块 `{owner}` 的私有{what}，跨模块访问需要在定义处写 `pub`"
-            ),
+            format!("`{leaf}` 是模块 `{owner}` 的私有{what}，跨模块访问需要在定义处写 `pub`"),
             span,
         );
         false
@@ -1075,7 +1073,11 @@ impl Checker {
                 );
             }
             if f.name == "main" {
-                self.err_at("LX0285", "`main` 不能标 `#[test]`；测试函数请换个名字", f.span);
+                self.err_at(
+                    "LX0285",
+                    "`main` 不能标 `#[test]`；测试函数请换个名字",
+                    f.span,
+                );
             }
         }
         if f.is_async && f.name != "drop" {
@@ -1455,7 +1457,8 @@ impl Checker {
                     // 免得同一个值再报一次 `W0101`
                 }
                 self.locals[local].moved.push(path.clone());
-                self.locals[local].moved_span = span;            }
+                self.locals[local].moved_span = span;
+            }
             AccessKind::Read | AccessKind::Write => {
                 if let Some(hit) = self.moved_hit(local, &path) {
                     let d = self.moved_use_diag(&path, &hit);
@@ -1498,9 +1501,11 @@ impl Checker {
                         .iter()
                         .map(|a| self.lower_ty(a, generics, span))
                         .collect();
-                    if let Some(key) = self.path_keys(path).into_iter().find(|k| {
-                        self.structs.contains_key(k) || self.enums.contains_key(k)
-                    }) {
+                    if let Some(key) = self
+                        .path_keys(path)
+                        .into_iter()
+                        .find(|k| self.structs.contains_key(k) || self.enums.contains_key(k))
+                    {
                         if !self.require_visible(&key, span, "类型") {
                             return Ty::Error;
                         }
@@ -6033,7 +6038,8 @@ fn is_storing_method(name: &str) -> bool {
     )
 }
 
-fn walk_drop_block(b: &Block, out: &mut Vec<(&'static str, String, Span)>) {    for st in &b.stmts {
+fn walk_drop_block(b: &Block, out: &mut Vec<(&'static str, String, Span)>) {
+    for st in &b.stmts {
         walk_drop_stmt(st, out);
     }
 }
@@ -6057,10 +6063,8 @@ fn walk_drop_stmt(st: &Stmt, out: &mut Vec<(&'static str, String, Span)>) {
         StmtKind::Defer(e) => walk_drop_expr(e, out),
         StmtKind::Assign { place, value, .. } => {
             // §7.4：把从 self 派生的借用存进字段/元素，等于自引用
-            if matches!(
-                &place.kind,
-                ExprKind::Field { .. } | ExprKind::Index { .. }
-            ) && rooted_at_self(place)
+            if matches!(&place.kind, ExprKind::Field { .. } | ExprKind::Index { .. })
+                && rooted_at_self(place)
                 && has_self_borrow(value)
             {
                 out.push((
@@ -6303,7 +6307,11 @@ mod tests {
         // 依赖展开后长这样：根模块内容在 `mod json { … }` 里，`json::util` 是它的子模块。
         // 依赖内部的 `@util::twice` 必须落到 `json::util::twice`，而不是入口包的 `util`。
         let src = "mod json {\n  pub fn parse(): i32 { @util::twice() }\n  mod util {\n    pub fn twice(): i32 { 2 }\n  }\n}\nuse json::parse;\nfn main() { println(parse()) }";
-        assert!(codes_with_deps(src, &["json"]).is_empty(), "{:?}", codes_with_deps(src, &["json"]));
+        assert!(
+            codes_with_deps(src, &["json"]).is_empty(),
+            "{:?}",
+            codes_with_deps(src, &["json"])
+        );
     }
 
     #[test]
@@ -6324,7 +6332,8 @@ mod tests {
     #[test]
     fn dep_public_items_are_visible_entry_private_not() {
         // 依赖的 pub 项可以给入口包用；依赖反过来看不到入口包的私有项（上面那条）
-        let src = "mod json {\n  pub fn parse(): i32 { 1 }\n}\nfn main() { println(json::parse()) }";
+        let src =
+            "mod json {\n  pub fn parse(): i32 { 1 }\n}\nfn main() { println(json::parse()) }";
         assert!(codes_with_deps(src, &["json"]).is_empty());
     }
 
@@ -6382,9 +6391,8 @@ mod tests {
 
     #[test]
     fn use_binds_module_item_into_scope() {
-        let c = codes(
-            "mod a {\n  pub fn f(): i32 { 1 }\n}\nuse @a::f;\nfn main() { println(f()) }",
-        );
+        let c =
+            codes("mod a {\n  pub fn f(): i32 { 1 }\n}\nuse @a::f;\nfn main() { println(f()) }");
         assert!(c.is_empty(), "{c:?}");
     }
 
@@ -8254,9 +8262,8 @@ fn main() {
     #[test]
     fn close_via_defer_or_explicit_is_quiet() {
         // `defer conn.close()`（§6.5 标准形式）与显式 close 都不应告警
-        let defer_src = format!(
-            "{CONN} fn main() {{ let mut a = Conn {{ fd: 1 }} defer a.close() }}"
-        );
+        let defer_src =
+            format!("{CONN} fn main() {{ let mut a = Conn {{ fd: 1 }} defer a.close() }}");
         assert!(codes(&defer_src).is_empty(), "{:?}", codes(&defer_src));
 
         let explicit_src = format!(

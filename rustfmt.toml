@@ -1,0 +1,7 @@
+# rustfmt 基线。取值与 rustfmt 默认值一致——仓库风格就是默认风格，这里显式
+# 钉死，防止未来 rustfmt 版本微调默认值时 CI 静默变红。
+# 改任何一项都必须同时 `cargo fmt --all` 一次，并在提交说明里写明理由；
+# edition 与 crates/lx/Cargo.toml 保持同步。
+max_width = 100
+use_small_heuristics = "Default"
+edition = "2024"

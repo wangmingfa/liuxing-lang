@@ -11,11 +11,18 @@ use crate::diagnostics::{Diag, Span};
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tok {
     Ident(String),
-    Int { raw: String, suffix: Option<String> },
+    Int {
+        raw: String,
+        suffix: Option<String>,
+    },
     Float(String),
     Str(String),
     /// 反引号模板或多行三引号字符串；保留原始内容，交由 parser 解析插值。
-    Template { raw: String, content_start: usize, dedent: bool },
+    Template {
+        raw: String,
+        content_start: usize,
+        dedent: bool,
+    },
     Char(char),
 
     // 关键字
@@ -351,7 +358,10 @@ impl Lexer<'_, '_> {
 
             let Some(b) = self.peek() else {
                 let span = self.sp(self.pos, self.pos);
-                self.tokens.push(Token { tok: Tok::Eof, span });
+                self.tokens.push(Token {
+                    tok: Tok::Eof,
+                    span,
+                });
                 break;
             };
 
@@ -521,11 +531,8 @@ impl Lexer<'_, '_> {
         let s = self.src[sstart..self.pos].to_string();
         if !INT_SUFFIXES.contains(&s.as_str()) && !FLOAT_SUFFIXES.contains(&s.as_str()) {
             let span = self.sp(sstart, self.pos);
-            self.diags.push(Diag::new(
-                "LX0001",
-                format!("未知的字面量后缀 `{s}`"),
-                span,
-            ));
+            self.diags
+                .push(Diag::new("LX0001", format!("未知的字面量后缀 `{s}`"), span));
         }
         Some(s)
     }

@@ -157,7 +157,9 @@ fn unit_source(b: &Block) -> String {
 }
 
 fn render(path: &str, src: &str, ds: &[diagnostics::Diag]) -> Vec<String> {
-    ds.iter().map(|d| diagnostics::render(path, src, d)).collect()
+    ds.iter()
+        .map(|d| diagnostics::render(path, src, d))
+        .collect()
 }
 
 enum Verdict {
@@ -246,8 +248,12 @@ pub fn check_md(path: &str, src: &str, syntax_only: bool, verify: bool) -> u8 {
                     continue;
                 }
                 match verify_block(b, path, i) {
-                    Verdict::Pass(v) => println!("{path}:{}  通过（{note}；输出校验：{v}）", b.line),
-                    Verdict::Skip(v) => println!("{path}:{}  通过（{note}；输出未校验：{v}）", b.line),
+                    Verdict::Pass(v) => {
+                        println!("{path}:{}  通过（{note}；输出校验：{v}）", b.line)
+                    }
+                    Verdict::Skip(v) => {
+                        println!("{path}:{}  通过（{note}；输出未校验：{v}）", b.line)
+                    }
                     Verdict::Fail(lines) => {
                         mismatch += 1;
                         println!("{path}:{}  检查通过，但输出与注释不符", b.line);
@@ -330,7 +336,11 @@ fn expect_lines(b: &Block) -> Option<Vec<Want>> {
             let raw = raw.split('（').next().unwrap_or("").trim();
             wants = literals(raw)?;
         }
-        out.push(Want { line: md_line, wants, count });
+        out.push(Want {
+            line: md_line,
+            wants,
+            count,
+        });
     }
     Some(out)
 }
@@ -494,7 +504,10 @@ fn verify_block(b: &Block, path: &str, idx: usize) -> Verdict {
 
 /// `lx run` 单个块的执行结果。
 enum RunResult {
-    Ok { out: String, err: String },
+    Ok {
+        out: String,
+        err: String,
+    },
     /// 前端通过，但代码生成还没覆盖（属于实现限制，不算文档错误）
     Unsupported(Vec<String>),
     Failed,
@@ -560,10 +573,9 @@ fn exec_block(b: &Block, path: &str, idx: usize) -> RunResult {
     }
 
     // §9.3：站点表按文档内偏移还原行号（unit_source 已用空行对齐到 md 行号）
-    let (c_src, cg_diags) = codegen::generate_located(
-        &program,
-        &|off| (path.to_string(), diagnostics::line_col(&src, off).0),
-    );
+    let (c_src, cg_diags) = codegen::generate_located(&program, &|off| {
+        (path.to_string(), diagnostics::line_col(&src, off).0)
+    });
     if !cg_diags.is_empty() {
         return RunResult::Unsupported(render(path, &src, &cg_diags));
     }
@@ -692,7 +704,8 @@ mod tests {
 
     #[test]
     fn expect_lines_accepts_no_output_marker() {
-        let md = "```lx\nlet f = () => println(1)  // 不产生输出，仅定义\nprintln(2)  // 输出 2\n```\n";
+        let md =
+            "```lx\nlet f = () => println(1)  // 不产生输出，仅定义\nprintln(2)  // 输出 2\n```\n";
         let blocks = extract(md);
         let wants = expect_lines(&blocks[0]).expect("应当可判定");
         assert_eq!(wants.len(), 2);

@@ -163,10 +163,7 @@ pub fn split_program(prog: &str) -> ProgramSplit {
 
     for line in prog.lines() {
         let t = line.trim();
-        if let Some(key) = t
-            .strip_prefix("/*@u ")
-            .and_then(|r| r.strip_suffix("*/"))
-        {
+        if let Some(key) = t.strip_prefix("/*@u ").and_then(|r| r.strip_suffix("*/")) {
             flush(&mut header, &cur, &mut buf, &mut units);
             cur = Some(key.trim().to_string());
             continue;

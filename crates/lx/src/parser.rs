@@ -210,9 +210,7 @@ impl DedentPlan {
         let last_line = raw.rfind('\n').map(|p| p + 1).unwrap_or(0);
         let last_blank = last_line < len
             && !in_expr[last_line]
-            && bytes[last_line..]
-                .iter()
-                .all(|b| *b == b' ' || *b == b'\t');
+            && bytes[last_line..].iter().all(|b| *b == b' ' || *b == b'\t');
         let mut end = len;
         if last_blank {
             end = last_line;
@@ -252,14 +250,9 @@ impl DedentPlan {
 }
 
 fn common_ws_prefix(a: &str, b: &str) -> String {
-    let n = a
-        .bytes()
-        .zip(b.bytes())
-        .take_while(|(x, y)| x == y)
-        .count();
+    let n = a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count();
     a[..n].to_string()
 }
-
 
 struct PErr {
     span: Span,
@@ -334,7 +327,6 @@ impl Parser<'_, '_> {
         } else {
             self.error("LX1001", format!("期望{what}"))
         }
-
     }
 
     fn error<T>(&mut self, code: &'static str, msg: impl Into<String>) -> PResult<T> {
@@ -734,7 +726,10 @@ impl Parser<'_, '_> {
             } else {
                 VariantFields::Unit
             };
-            variants.push(VariantDecl { name: vname, fields });
+            variants.push(VariantDecl {
+                name: vname,
+                fields,
+            });
             if self.eat(&Tok::Comma) {
                 continue;
             }
@@ -965,8 +960,10 @@ impl Parser<'_, '_> {
             }
             Tok::Return => {
                 self.bump();
-                let e = if matches!(self.tok(), Tok::Newline | Tok::Semi | Tok::RBrace | Tok::Eof)
-                {
+                let e = if matches!(
+                    self.tok(),
+                    Tok::Newline | Tok::Semi | Tok::RBrace | Tok::Eof
+                ) {
                     None
                 } else {
                     Some(self.expr()?)
@@ -975,8 +972,10 @@ impl Parser<'_, '_> {
             }
             Tok::Break => {
                 self.bump();
-                let e = if matches!(self.tok(), Tok::Newline | Tok::Semi | Tok::RBrace | Tok::Eof)
-                {
+                let e = if matches!(
+                    self.tok(),
+                    Tok::Newline | Tok::Semi | Tok::RBrace | Tok::Eof
+                ) {
                     None
                 } else {
                     Some(self.expr()?)
@@ -1240,8 +1239,14 @@ impl Parser<'_, '_> {
         self.bump();
         let hi = if matches!(
             self.tok(),
-            Tok::RBracket | Tok::RParen | Tok::Comma | Tok::FatArrow | Tok::Newline
-                | Tok::Semi | Tok::LBrace | Tok::Eof
+            Tok::RBracket
+                | Tok::RParen
+                | Tok::Comma
+                | Tok::FatArrow
+                | Tok::Newline
+                | Tok::Semi
+                | Tok::LBrace
+                | Tok::Eof
         ) {
             None
         } else {
@@ -1333,11 +1338,9 @@ impl Parser<'_, '_> {
     fn shift_expr(&mut self) -> PResult<Expr> {
         let mut lhs = self.add_expr()?;
         loop {
-            let op = if self.at(&Tok::Lt) && matches!(self.tok_at(1), Tok::Lt) && self.adjacent(0)
-            {
+            let op = if self.at(&Tok::Lt) && matches!(self.tok_at(1), Tok::Lt) && self.adjacent(0) {
                 Some(BinOp::Shl)
-            } else if self.at(&Tok::Gt) && matches!(self.tok_at(1), Tok::Gt) && self.adjacent(0)
-            {
+            } else if self.at(&Tok::Gt) && matches!(self.tok_at(1), Tok::Gt) && self.adjacent(0) {
                 Some(BinOp::Shr)
             } else {
                 None
@@ -1387,7 +1390,13 @@ impl Parser<'_, '_> {
             self.bump();
             let ty = self.ty()?;
             let start = e.span;
-            e = self.node(ExprKind::Cast { expr: Box::new(e), ty }, start);
+            e = self.node(
+                ExprKind::Cast {
+                    expr: Box::new(e),
+                    ty,
+                },
+                start,
+            );
         }
         Ok(e)
     }
@@ -1414,7 +1423,13 @@ impl Parser<'_, '_> {
                     self.bump();
                 }
                 let expr = self.unary_expr()?;
-                Ok(self.node(ExprKind::Unary { op, expr: Box::new(expr) }, start))
+                Ok(self.node(
+                    ExprKind::Unary {
+                        op,
+                        expr: Box::new(expr),
+                    },
+                    start,
+                ))
             }
             None => self.postfix_expr(),
         }
@@ -1433,7 +1448,13 @@ impl Parser<'_, '_> {
                     self.allow_struct = saved;
                     let args = r?;
                     let start = e.span;
-                    e = self.node(ExprKind::Call { callee: Box::new(e), args }, start);
+                    e = self.node(
+                        ExprKind::Call {
+                            callee: Box::new(e),
+                            args,
+                        },
+                        start,
+                    );
                 }
                 Tok::LBracket => {
                     self.bump();
@@ -1449,7 +1470,13 @@ impl Parser<'_, '_> {
                         self.ident("字段名")?
                     };
                     let start = e.span;
-                    e = self.node(ExprKind::Field { base: Box::new(e), name }, start);
+                    e = self.node(
+                        ExprKind::Field {
+                            base: Box::new(e),
+                            name,
+                        },
+                        start,
+                    );
                 }
                 Tok::Question => {
                     self.bump();
@@ -1532,7 +1559,11 @@ impl Parser<'_, '_> {
         span: Span,
         dedent: bool,
     ) -> PResult<Expr> {
-        let plan = if dedent { Some(DedentPlan::new(raw)) } else { None };
+        let plan = if dedent {
+            Some(DedentPlan::new(raw))
+        } else {
+            None
+        };
         let mut parts: Vec<Expr> = Vec::new();
         let mut text = String::new();
         let bytes = raw.as_bytes();
@@ -1561,17 +1592,15 @@ impl Parser<'_, '_> {
                 }
                 let expr_start = i + 2;
                 let Some(end) = template_expr_end(raw, expr_start) else {
-                    self.diags.push(Diag::new(
-                        "LX1009",
-                        "模板插值 `${` 没有闭合",
-                        span,
-                    ));
+                    self.diags
+                        .push(Diag::new("LX1009", "模板插值 `${` 没有闭合", span));
                     return Err(PErr { span });
                 };
                 let fragment = &raw[expr_start..end];
                 let trimmed = fragment.trim();
                 if trimmed.is_empty() {
-                    self.diags.push(Diag::new("LX1009", "模板插值不能为空", span));
+                    self.diags
+                        .push(Diag::new("LX1009", "模板插值不能为空", span));
                     return Err(PErr { span });
                 }
                 let lead = fragment.len() - fragment.trim_start().len();
@@ -1627,7 +1656,11 @@ impl Parser<'_, '_> {
                 self.bump();
                 Ok(Expr::new(ExprKind::Str(s), sp))
             }
-            Tok::Template { raw, content_start, dedent } => {
+            Tok::Template {
+                raw,
+                content_start,
+                dedent,
+            } => {
                 let sp = self.span();
                 self.bump();
                 self.template_expr(&raw, content_start, sp, dedent)
@@ -1939,13 +1972,10 @@ impl Parser<'_, '_> {
                 while n < 48 {
                     match self.toks.get(i).map(|t| &t.tok) {
                         Some(Tok::FatArrow) => return true,
-                        Some(Tok::Newline)
-                        | Some(Tok::Semi)
-                        | Some(Tok::LBrace)
-                        | Some(Tok::Comma)
-                        | Some(Tok::RBrace)
-                        | Some(Tok::Eof)
-                        | None => return false,
+                        Some(Tok::Newline) | Some(Tok::Semi) | Some(Tok::LBrace)
+                        | Some(Tok::Comma) | Some(Tok::RBrace) | Some(Tok::Eof) | None => {
+                            return false;
+                        }
                         _ => {
                             i += 1;
                             n += 1;
@@ -1996,7 +2026,12 @@ impl Parser<'_, '_> {
                 self.bump();
                 Ok(Pat::Wild)
             }
-            Tok::Int { .. } | Tok::Float(_) | Tok::Str(_) | Tok::Char(_) | Tok::True | Tok::False => {
+            Tok::Int { .. }
+            | Tok::Float(_)
+            | Tok::Str(_)
+            | Tok::Char(_)
+            | Tok::True
+            | Tok::False => {
                 let e = self.primary_expr()?;
                 Ok(Pat::Literal(Box::new(e)))
             }
@@ -2113,7 +2148,10 @@ impl Parser<'_, '_> {
                     }
                     Ok(Pat::Struct { path, fields, rest })
                 } else if path.len() == 1
-                    && path[0].chars().next().is_some_and(|c| c.is_lowercase() || c == '_')
+                    && path[0]
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_lowercase() || c == '_')
                 {
                     Ok(Pat::Binding(path[0].clone()))
                 } else {
@@ -2132,7 +2170,9 @@ fn is_place(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Path(_) | ExprKind::Field { .. } | ExprKind::Index { .. } => true,
         // `*r = v`：解引用引用后写入被指向的位置
-        ExprKind::Unary { op: UnOp::Deref, .. } => true,
+        ExprKind::Unary {
+            op: UnOp::Deref, ..
+        } => true,
         ExprKind::Group(inner) => is_place(inner),
         _ => false,
     }
