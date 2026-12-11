@@ -18,7 +18,11 @@ set -eu
 # 解析脚本自身路径：允许被软链到 PATH 里（如 ~/.cargo/bin/lx 或 /Volumes/Data/Binaries/bin/lx）
 SELF=$(cd -- "$(dirname -- "$0")" && pwd)/$(basename -- "$0")
 while [ -L "$SELF" ]; do
-    SELF=$(cd -- "$(dirname -- "$SELF")" && pwd)/$(readlink -- "$SELF")
+    target=$(readlink -- "$SELF")
+    case "$target" in
+        /*) SELF=$target ;;
+        *)  SELF=$(cd -- "$(dirname -- "$SELF")" && pwd)/$target ;;
+    esac
 done
 ROOT=$(cd -- "$(dirname -- "$SELF")" && pwd)
 BIN_NAME=lx
