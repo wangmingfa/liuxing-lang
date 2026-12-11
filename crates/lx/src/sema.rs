@@ -264,6 +264,12 @@ struct Local {
     moved_span: Span,
     decl_depth: usize,
     decl_span: Span,
+    /// 类型实现了 `MustClose`：离开作用域前应 `close()`（§6.7）
+    must_close: bool,
+    /// 已 `close()`（显式调用或 `defer` 注册）
+    closed_span: Option<Span>,
+    /// 被 `defer` 捕获的位置；捕获后 move 出作用域报 `E0310`（§6.5）
+    deferred_span: Option<Span>,
 }
 
 /// 一次位置访问（用于借用冲突的后置判定）
@@ -328,6 +334,9 @@ pub struct Checker {
     globals: HashMap<String, (Ty, bool)>,
     locals: Vec<Local>,
     scopes: Vec<HashMap<String, usize>>,
+    /// 与 `scopes` 同步的局部量起点：作用域退出时只看本层新增的条目。
+    /// 只看 `decl_depth` 不够——不同函数的同层作用域深度相同，会互相串味。
+    scope_locals: Vec<usize>,
     self_ty: Option<Ty>,
     ret_ty: Ty,
     frames: Vec<Frame>,
@@ -356,6 +365,9 @@ pub struct Checker {
     cur_bounds: Vec<(String, Vec<String>)>,
     /// 规范 §8.1 P1/P2：每个具名类型的析构信息（DropKind + NeedsRelease + MustClose）
     drop_infos: HashMap<String, DropInfo>,
+    /// 正在检查 `defer` 的调用表达式（§6.5）：此时求值实参的 move 属于「捕获」，
+    /// 不算捕获后的 move 出作用域
+    in_defer: usize,
 }
 
 pub fn check(prog: &Program) -> Vec<Diag> {
@@ -369,6 +381,7 @@ pub fn check(prog: &Program) -> Vec<Diag> {
         globals: HashMap::new(),
         locals: Vec::new(),
         scopes: vec![HashMap::new()],
+        scope_locals: vec![0],
         self_ty: None,
         ret_ty: Ty::Unit,
         frames: Vec::new(),
@@ -386,6 +399,7 @@ pub fn check(prog: &Program) -> Vec<Diag> {
         trait_impls: HashMap::new(),
         cur_bounds: Vec::new(),
         drop_infos: HashMap::new(),
+        in_defer: 0,
     };
     c.declare(prog);
     c.install_builtin_types();
@@ -826,6 +840,8 @@ impl Checker {
         let saved_bounds = std::mem::replace(&mut self.cur_bounds, generic_bounds(&f.generics));
         self.cur_span = f.span;
 
+        self.scope_locals.push(self.locals.len());
+
         self.scopes.push(HashMap::new());
         self.self_ty = impl_target.clone();
 
@@ -880,6 +896,22 @@ impl Checker {
             // §8.1 P5：drop 体的禁令与 moved-out 检查
             self.check_drop_body(&f.body);
         }
+        if f.name == "close" && impl_target.is_some() {
+            // §6.1：`close()` 不得调用自身的 `drop()`（无意义，且 drop 会在
+            // 作用域退出时再跑一次）。其余 drop 相关禁令不适用于 close。
+            let mut hits = Vec::new();
+            walk_drop_block(&f.body, &mut hits);
+            for (code, msg, span) in hits {
+                if code == "E0212" && msg.contains("自身的") {
+                    self.diags.push(Diag::new(
+                        "LX0215",
+                        "`close()` 不得调用自身的 `drop()`（§6.1）：`drop` 会在作用域退出时再跑一次"
+                            .to_string(),
+                        span,
+                    ));
+                }
+            }
+        }
         let body_ty = self.block(&f.body, Some(&ret));
         if !ret.is_error() && !body_ty.is_error() && !self.compatible(&body_ty, &ret) {
             self.err_at(
@@ -898,6 +930,9 @@ impl Checker {
         self.ret_ty = saved_ret;
         self.cur_span = saved_span;
         self.cur_bounds = saved_bounds;
+        // §6.7：形参层的 `MustClose` 值同样要在函数出口前收尾
+        self.check_unclosed();
+        self.scope_locals.pop();
         self.scopes.pop();
     }
 
@@ -906,6 +941,7 @@ impl Checker {
     fn declare_local(&mut self, name: &str, ty: Ty, mutable: bool, borrowed: bool, span: Span) {
         let depth = self.scopes.len();
         let idx = self.locals.len();
+        let must_close = self.ty_must_close(&ty);
         self.locals.push(Local {
             ty,
             mutable,
@@ -914,6 +950,9 @@ impl Checker {
             moved_span: Span::default(),
             decl_depth: depth,
             decl_span: span,
+            must_close,
+            closed_span: None,
+            deferred_span: None,
         });
         if !name.is_empty() {
             self.scopes
@@ -930,6 +969,74 @@ impl Checker {
             }
         }
         None
+    }
+
+    /// §6.5：记录 `defer` 捕获的局部量（接收者与实参的根），捕获后 move 报 `E0310`。
+    ///
+    /// 只认 place 形式（`conn`、`conn.a`）；容器元素、跨函数转移不在 v1 范围内。
+    fn mark_defer_captures(&mut self, e: &Expr, span: Span) {
+        let ExprKind::Call { callee, args } = &e.kind else {
+            return;
+        };
+        let mut roots: Vec<usize> = Vec::new();
+        let recv_root = match &callee.kind {
+            ExprKind::Field { base, .. } => self.place_path(base),
+            _ => None,
+        };
+        if let Some((i, _)) = recv_root {
+            roots.push(i);
+        }
+        for a in args {
+            if let Some((i, _)) = self.place_path(a) {
+                roots.push(i);
+            }
+        }
+        for i in roots {
+            if self.locals[i].deferred_span.is_none() {
+                self.locals[i].deferred_span = Some(span);
+            }
+        }
+    }
+
+    /// `MustClose(T)`：类型上声明了 `close()`（§6.1、§6.7）。
+    ///
+    /// 只认直接具名类型。容器里存放的值（`Vec<Conn>`）与跨函数传递不在 v1 的
+    /// 尽力而为范围内（§6.7 的「为什么是告警」第 1 条）。
+    fn ty_must_close(&self, t: &Ty) -> bool {
+        match t {
+            Ty::Named { name, .. } => self.drop_infos.get(name).is_some_and(|d| d.must_close),
+            _ => false,
+        }
+    }
+
+    /// §6.7：作用域退出时，本层声明的 `MustClose` 值若既没有 `close()`、也没有被
+    /// `defer` 注册、也没有移交给其它持有者，给告警 `W0101`。
+    ///
+    /// 告警而非错误：`drop()` 兜底保证不泄漏 OS 资源，缺失的只是协议级收尾。
+    fn check_unclosed(&mut self) {
+        let depth = self.scopes.len();
+        let start = self.scope_locals.last().copied().unwrap_or(0);
+        let mut hits: Vec<(String, Span)> = Vec::new();
+        for l in self.locals[start.min(self.locals.len())..].iter() {
+            if l.decl_depth != depth || !l.must_close || l.borrowed {
+                continue;
+            }
+            // 已显式关闭、或整体/部分移交出去，都算收尾完成
+            if l.closed_span.is_some() || !l.moved.is_empty() {
+                continue;
+            }
+            hits.push((l.ty.render(), l.decl_span));
+        }
+        for (ty, span) in hits {
+            self.diags.push(Diag::new(
+                "W0101",
+                format!(
+                    "`{ty}` 实现了 `MustClose`，但离开作用域前没有 `close()`（§6.7）；\
+                     用 `defer` 注册收尾可消除本告警"
+                ),
+                span,
+            ));
+        }
     }
 
     fn read_local(&mut self, idx: usize, mutate: bool) -> Ty {
@@ -1028,9 +1135,23 @@ impl Checker {
                     ));
                     return;
                 }
+                // §6.5：被 `defer` 捕获的局部量，捕获之后不得再 move 出作用域。
+                // `defer` 自身的求值期（`in_defer > 0`）属于捕获动作，不在此列。
+                if self.in_defer == 0 && self.locals[local].deferred_span.is_some() {
+                    self.diags.push(Diag::new(
+                        "E0310",
+                        format!(
+                            "局部量被 `defer` 捕获后不得 move 出作用域{}（§6.5）；\
+                             需要转移所有权时先取消对应的 `defer`",
+                            path_text()
+                        ),
+                        span,
+                    ));
+                    // 不 return：语义上确实移走了，继续记录 `moved`，
+                    // 免得同一个值再报一次 `W0101`
+                }
                 self.locals[local].moved.push(path.clone());
-                self.locals[local].moved_span = span;
-            }
+                self.locals[local].moved_span = span;            }
             AccessKind::Read | AccessKind::Write => {
                 if let Some(hit) = self.moved_hit(local, &path) {
                     self.diags.push(Diag::new(
@@ -1350,6 +1471,7 @@ impl Checker {
     // ---- 语句与块 ------------------------------------------------------
 
     fn block(&mut self, b: &Block, expected: Option<&Ty>) -> Ty {
+        self.scope_locals.push(self.locals.len());
         self.scopes.push(HashMap::new());
         let mut value = Ty::Unit;
         let n = b.stmts.len();
@@ -1372,18 +1494,29 @@ impl Checker {
                     Ty::Unit
                 }
                 StmtKind::Defer(e) => {
-                    if !matches!(e.kind, ExprKind::Call { .. }) {
+                    let is_call = matches!(e.kind, ExprKind::Call { .. });
+                    if !is_call {
                         self.err("LX0210", "`defer` 的参数必须是调用表达式");
-                        let _ = self.expr(e, None);
-                    } else {
-                        let t = self.expr(e, None);
-                        if !matches!(t, Ty::Unit | Ty::Never | Ty::Error) {
-                            self.err(
-                                "LX0211",
-                                format!("`defer` 的调用必须返回 ()，实际是 {}", t.render()),
-                            );
-                        }
                     }
+                    // §6.5：求值期间把实参的 move 当作「捕获」，不触发 E0310
+                    self.in_defer += 1;
+                    let t = self.expr(e, None);
+                    self.in_defer -= 1;
+                    // §6.5：`defer conn.close()` 是标准形式，脱糖为
+                    // `if let Err(e) = conn.close() { record_cleanup_error(e) }`，
+                    // 因此返回 `Result` 的调用是允许的（错误进清理报告，不外抛）
+                    let acceptable = matches!(t, Ty::Unit | Ty::Never | Ty::Error)
+                        || matches!(&t, Ty::Named { name, .. } if name == "Result");
+                    if is_call && !acceptable {
+                        self.err(
+                            "LX0211",
+                            format!(
+                                "`defer` 的调用必须返回 `()` 或 `Result<(), E>`（§6.5），实际是 {}",
+                                t.render()
+                            ),
+                        );
+                    }
+                    self.mark_defer_captures(e, st.span);
                     Ty::Unit
                 }
                 StmtKind::Assign { place, op, value } => {
@@ -1478,6 +1611,9 @@ impl Checker {
                 }
             }
         }
+        // §6.7：块内声明的 `MustClose` 值在离开块前应收尾
+        self.check_unclosed();
+        self.scope_locals.pop();
         self.scopes.pop();
         value
     }
@@ -1619,6 +1755,7 @@ impl Checker {
                 Ty::Error
             }
         };
+        self.scope_locals.push(self.locals.len());
         self.scopes.push(HashMap::new());
         self.bind_pat(pat, &elem, false, false);
         let saved = std::mem::replace(&mut self.in_loop, true);
@@ -1629,6 +1766,8 @@ impl Checker {
         let _ = self.block(body, None);
         self.break_stack.pop();
         self.in_loop = saved;
+        self.check_unclosed();
+        self.scope_locals.pop();
         self.scopes.pop();
     }
 
@@ -2515,6 +2654,7 @@ impl Checker {
                 let s = self.expr_nc(scrutinee, None);
                 let mut result: Option<Ty> = expected.cloned();
                 for arm in arms {
+                    self.scope_locals.push(self.locals.len());
                     self.scopes.push(HashMap::new());
                     let borrowed = matches!(s, Ty::Ref { .. });
                     self.bind_pat(&arm.pat, &s, false, borrowed);
@@ -2530,6 +2670,8 @@ impl Checker {
                         Some(r) => self.eq_or_report(&bt, r, "`match` 各分支类型不一致"),
                         None => result = Some(bt),
                     }
+                    self.check_unclosed();
+                    self.scope_locals.pop();
                     self.scopes.pop();
                 }
                 self.check_match_exhaustive(&s, arms);
@@ -3089,6 +3231,19 @@ impl Checker {
     }
 
     fn method_call(&mut self, base: &Expr, name: &str, args: &[Expr]) -> Ty {
+        // §6.7：`close()`（含 `defer conn.close()`）视为已完成协议级收尾
+        let close_slot = if name == "close" {
+            self.place_path(base)
+        } else {
+            None
+        };
+        let target = close_slot.filter(|(i, _)| self.locals[*i].must_close);
+        if let Some((local, _)) = target {
+            self.locals[local].closed_span = Some(self.cur_span);
+            if self.in_defer > 0 {
+                self.locals[local].deferred_span = Some(self.cur_span);
+            }
+        }
         let recv = self.expr_nc(base, None);
         let deref = strip_ref(&recv);
         if let Ty::Named {
@@ -4598,6 +4753,7 @@ impl Checker {
         let ret_ty = declared_ret.clone().unwrap_or(Ty::Unit);
 
         let base_depth = self.scopes.len();
+        self.scope_locals.push(self.locals.len());
         self.scopes.push(HashMap::new());
         self.frames.push(Frame {
             base_depth,
@@ -4624,6 +4780,8 @@ impl Checker {
             is_mut = f.captures.iter().any(|(_, m)| *m);
             self.pending_captures = f.captures.clone();
         }
+        self.check_unclosed();
+        self.scope_locals.pop();
         self.scopes.pop();
 
         let final_ret = match declared_ret {
@@ -5210,6 +5368,53 @@ impl Checker {
                                     user_drop.insert(key.clone());
                                 }
                                 "close" => {
+                                    // §6.1：`close` 必须是同步、取 `&mut self`、返回 `Result`
+                                    // 的方法。否则状态机（Open→Closing→Closed）无法推进，
+                                    // 失败也无法带 `retryable` 上报。
+                                    if m.is_async {
+                                        out.push((
+                                            "LX0215",
+                                            format!(
+                                                "`{key}` 的 `close` 不能是 `async`（§6.1）：\
+                                                 同步收尾才能在 `defer` 与作用域退出时执行"
+                                            ),
+                                            m.span,
+                                        ));
+                                    }
+                                    match m.params.iter().find_map(|p| p.self_kind) {
+                                        Some(SelfKind::RefMut) | Some(SelfKind::Value) => {}
+                                        Some(SelfKind::Ref) => out.push((
+                                            "LX0215",
+                                            format!(
+                                                "`{key}` 的 `close` 取 `&self`，无法推进关闭状态（§6.1 要求 `&mut self`）"
+                                            ),
+                                            m.span,
+                                        )),
+                                        _ => out.push((
+                                            "LX0215",
+                                            format!(
+                                                "`{key}` 的 `close` 缺少 `&mut self` 接收者（§6.1）"
+                                            ),
+                                            m.span,
+                                        )),
+                                    }
+                                    if let Some(r) = &m.ret {
+                                        let is_result = matches!(
+                                            r,
+                                            Type::Path { path, .. }
+                                                if path.last().is_some_and(|s| s == "Result")
+                                        );
+                                        if !is_result {
+                                            out.push((
+                                                "LX0215",
+                                                format!(
+                                                    "`{key}` 的 `close` 必须返回 `Result<(), CloseError>`（§6.1），\
+                                                     以便区分可重试与终态失败"
+                                                ),
+                                                m.span,
+                                            ));
+                                        }
+                                    }
                                     must_close.insert(key.clone());
                                 }
                                 _ => {}
@@ -7330,5 +7535,118 @@ fn main() {
              fn main() { println(1) }",
         );
         assert_eq!(c, vec!["LX0301"]);
+    }
+
+    // ---- §6 close 契约与 W0101 ----------------------------------------
+
+    /// 声明了 `close(&mut self): Result<(), E>` 的类型即 `MustClose`
+    const CONN: &str = "struct Conn { fd: i32 }\n\
+         impl Conn {\n\
+             fn close(&mut self): Result<(), str> { Result::Ok(()) }\n\
+         }\n";
+
+    #[test]
+    fn must_close_without_close_warns() {
+        let c = codes(&format!(
+            "{CONN} fn main() {{ let a = Conn {{ fd: 1 }} println(\"body\") }}"
+        ));
+        assert_eq!(c, vec!["W0101"], "未 close 应只给告警");
+    }
+
+    #[test]
+    fn close_via_defer_or_explicit_is_quiet() {
+        // `defer conn.close()`（§6.5 标准形式）与显式 close 都不应告警
+        let defer_src = format!(
+            "{CONN} fn main() {{ let mut a = Conn {{ fd: 1 }} defer a.close() }}"
+        );
+        assert!(codes(&defer_src).is_empty(), "{:?}", codes(&defer_src));
+
+        let explicit_src = format!(
+            "{CONN} fn run(): Result<(), str> {{\n\
+                 let mut a = Conn {{ fd: 1 }}\n\
+                 a.close()?\n\
+                 Result::Ok(())\n\
+             }}\n\
+             fn main() {{ match run() {{ Result::Ok(_) => println(1), Result::Err(e) => println(e) }} }}"
+        );
+        assert!(
+            codes(&explicit_src).is_empty(),
+            "{:?}",
+            codes(&explicit_src)
+        );
+    }
+
+    #[test]
+    fn close_handover_does_not_warn() {
+        // 移交给其它持有者不算「忘记 close」
+        let src = format!(
+            "{CONN} fn take(x: Conn) {{ println(\"took\") }}\n\
+             fn main() {{ let a = Conn {{ fd: 1 }} take(a) }}"
+        );
+        let c = codes(&src);
+        // 只剩 `take` 的形参未收尾这一条
+        assert_eq!(c, vec!["W0101"], "{c:?}");
+    }
+
+    #[test]
+    fn defer_capture_then_move_is_e0310() {
+        let c = codes(&format!(
+            "{CONN} fn main() {{\n\
+                 let mut a = Conn {{ fd: 1 }}\n\
+                 defer a.close()\n\
+                 let b = a\n\
+                 println(b.fd)\n\
+             }}"
+        ));
+        assert!(c.contains(&"E0310"), "{c:?}");
+    }
+
+    #[test]
+    fn defer_accepts_result_returning_call() {
+        // §6.5：脱糖为 `if let Err(e) = … { record_cleanup_error(e) }`
+        let c = codes(&format!(
+            "{CONN} fn main() {{ let mut a = Conn {{ fd: 1 }} defer a.close() }}"
+        ));
+        assert!(!c.contains(&"LX0211"), "{c:?}");
+    }
+
+    #[test]
+    fn close_must_not_call_own_drop() {
+        // §6.1：close 内调用自身 drop 会让 drop 再跑一次
+        let c = codes(
+            "struct C { n: i32 }\n\
+             impl C {\n\
+                 fn close(&mut self): Result<(), str> {\n\
+                     self.drop()\n\
+                     Result::Ok(())\n\
+                 }\n\
+                 fn drop() { println(1) }\n\
+             }\n\
+             fn main() { println(1) }",
+        );
+        assert!(c.contains(&"LX0215"), "{c:?}");
+    }
+
+    #[test]
+    fn close_signature_is_checked() {
+        // 取 `&self` 无法推进状态机
+        let by_ref = codes(
+            "struct C { n: i32 }\n\
+             impl C { fn close(&self): Result<(), str> { Result::Ok(()) } }\n\
+             fn main() { println(1) }",
+        );
+        assert!(by_ref.contains(&"LX0215"), "{by_ref:?}");
+
+        // 不返回 Result 就无法上报可重试失败
+        let no_result = codes(
+            "struct C { n: i32 }\n\
+             impl C { fn close(&mut self): i32 { 0 } }\n\
+             fn main() { println(1) }",
+        );
+        assert!(no_result.contains(&"LX0215"), "{no_result:?}");
+
+        // 合规签名不报 LX0215
+        let ok = codes(&format!("{CONN} fn main() {{ println(1) }}"));
+        assert!(!ok.contains(&"LX0215"), "{ok:?}");
     }
 }
