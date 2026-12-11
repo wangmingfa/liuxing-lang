@@ -155,7 +155,8 @@ lx fmt examples/hello.lx --stdout # 结果打到标准输出，不落盘
 - 参数原样转发给编译器，**退出码也原样透传**，能直接用在脚本和 CI 里。
 - `./lx.sh --help` 打印完整命令表（子命令、各自参数、环境变量、退出码）；帮助文案只有一份、放在编译器里，脚本不会和二进制写成两套。
 - `LX_BIN=/path/to/lx` 可指定现成二进制（跳过构建）；`LX_PROFILE=release` 用 release 构建。
-- 尚未实现的子命令（`doc`/`new`）会打印说明并以退出码 2 结束。
+- `./lx.sh install` 把脚本软链成 PATH 里的 `lx`（默认落到 `$CARGO_HOME/bin`，其次 `~/.local/bin`），之后任意目录都能直接 `lx check ...`；`./lx.sh uninstall` 只移除指向本仓库的链接。
+- 装一次就够了：源码更新后脚本会自己比对时间戳并重建，不用重跑 `install`。只有仓库搬家、或软链被删掉时才需要再执行一次。
 
 ## CI 与发布
 

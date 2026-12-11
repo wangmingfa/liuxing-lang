@@ -7,6 +7,10 @@
 #   ./lx.sh run   examples/hello.lx
 #   ./lx.sh fmt   examples/hello.lx        # 就地格式化；--check 只检查
 #
+# 装成全局命令（软链到 PATH，之后源码更新无需重装）：
+#   ./lx.sh install        # → 例如 /Volumes/Data/AppData/rust/cargo/bin/lx
+#   ./lx.sh uninstall      # 只移除指向本仓库的链接
+#
 # 脚本会：定位仓库 → 准备 Rust 工具链 → 必要时重新构建 → 原样转发参数 → 透传退出码。
 # 可以从任意目录调用，路径按仓库位置解析：/path/to/lx.sh run foo.lx
 #
@@ -27,6 +31,7 @@ done
 ROOT=$(cd -- "$(dirname -- "$SELF")" && pwd)
 BIN_NAME=lx
 
+
 # ---- 工具链 ---------------------------------------------------------------
 if [ -z "${RUSTUP_HOME:-}" ] || [ -z "${CARGO_HOME:-}" ]; then
     if [ -f "$ROOT/env.sh" ]; then
@@ -35,6 +40,57 @@ if [ -z "${RUSTUP_HOME:-}" ] || [ -z "${CARGO_HOME:-}" ]; then
     fi
 fi
 export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+
+# ---- 装到 PATH：./lx.sh install | ./lx.sh uninstall ------------------------
+# 只是把本脚本软链成 PATH 里的 `lx`。之后源码更新不用重装：脚本每次调用都会
+# 比对源码时间，需要时自动 cargo build 再执行。
+link_dir() {
+    # 只用“用户自己的 bin”：cargo 的 bin（有 Rust 就有、通常已在 PATH）
+    # → ~/.local/bin → 最后才是 /usr/local/bin。系统目录不留垃圾。
+    for d in "${CARGO_HOME:-$HOME/.cargo}/bin" "$HOME/.local/bin"; do
+        [ -d "$d" ] || mkdir -p "$d" 2>/dev/null || continue
+        [ -w "$d" ] && { printf '%s\n' "$d"; return 0; }
+    done
+    [ -d /usr/local/bin ] && [ -w /usr/local/bin ] && printf '%s\n' /usr/local/bin
+}
+
+do_install() {
+    dir=$(link_dir) || {
+        printf 'lx.sh install: 找不到可写的 PATH 目录（试过 $CARGO_HOME/bin、~/.local/bin、/usr/local/bin）\n' >&2
+        exit 1
+    }
+    link="$dir/$BIN_NAME"
+    if [ -L "$link" ]; then
+        printf 'lx.sh install: 覆盖已有软链 %s（→ %s）\n' "$link" "$(readlink -- "$link")" >&2
+    elif [ -e "$link" ]; then
+        printf 'lx.sh install: %s 已存在且不是软链，先手动处理它再重试\n' "$link" >&2
+        exit 1
+    fi
+    ln -sfn "$SELF" "$link"
+    printf '已安装：%s → %s\n' "$link" "$SELF"
+    case ":$PATH:" in
+        *":$dir:"*) printf '现在就能用 `lx`（新开终端后同样有效）。\n' ;;
+        *) printf '注意：%s 不在当前 PATH 里，加到 shell 配置后再用 `lx`。\n' "$dir" ;;
+    esac
+    printf '源码更新后不用重跑本命令：lx.sh 会自动重建。只有仓库搬家或链接被删时才需要再装一次。\n'
+}
+
+do_uninstall() {
+    found=0
+    for d in "${CARGO_HOME:-$HOME/.cargo}/bin" "$HOME/.local/bin" /usr/local/bin; do
+        link="$d/$BIN_NAME"
+        [ -L "$link" ] || continue
+        [ "$(readlink -- "$link")" = "$SELF" ] || continue
+        rm -f "$link" && printf '已移除：%s\n' "$link"
+        found=1
+    done
+    [ "$found" = 1 ] || printf '没找到指向本仓库的 `%s` 链接。\n' "$BIN_NAME" >&2
+}
+
+case "${1:-}" in
+    install)   do_install; exit 0 ;;
+    uninstall) do_uninstall; exit 0 ;;
+esac
 
 # ---- 目标目录：优先 CARGO_TARGET_DIR，否则问 cargo -------------------------
 target_dir() {
