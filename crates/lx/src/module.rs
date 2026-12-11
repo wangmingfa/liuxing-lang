@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use crate::diagnostics::{render, Diag, Span};
+use crate::diagnostics::{line_col, render, Diag, Span};
 use crate::lexer::{lex, Tok};
 
 /// 模块文件的定位与读取，抽象出来便于用内存映射写单测。
@@ -128,6 +128,17 @@ impl SourceMap {
             // `mod NAME {` 包裹行与 `// # 路径` 标记不属于任何原文件片段
             None => render(&self.root_path, &self.root_src, d),
         }
+    }
+
+    /// §9.3 站点表用：把合并源码偏移还原成（原文件路径, 该文件内的 1 起始行号）。
+    /// 落在 `mod NAME {` 包裹行上的偏移归到根文件。
+    pub fn locate(&self, offset: usize) -> (String, usize) {
+        let (path, sp) = self.map_span(Span::new(offset, offset));
+        let line = match self.lookup(offset) {
+            Some(c) => line_col(&c.src, sp.start).0,
+            None => line_col(&self.root_src, sp.start).0,
+        };
+        (path.to_string(), line)
     }
 }
 

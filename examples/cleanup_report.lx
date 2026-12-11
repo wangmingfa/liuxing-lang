@@ -1,0 +1,66 @@
+// §9 清理错误收集结构与读取接口
+//
+// 清理报告是定长、不分配的结构：前 8 条失败保留明细（站点 + 类别 + code），
+// 之后只累加计数。站点编号查静态站点表还原成「文件:行 + 类型 + 字段路径」，
+// 记录本身无指针、可 memcpy。
+//
+// 程序用内建读取接口自检清理结果（§9.5：报告是结构化事实，日志由使用方渲染）：
+//   cleanup_total()      失败总数（明细 + 溢出计数）
+//   cleanup_failures()   明细条数（≤ 8）
+//   cleanup_detail(i)    第 i 条明细，渲染成一行文本
+//   cleanup_overflow()   槽位用尽后只计数的失败条数
+//   cleanup_panic()      首个清理期 Panic 的载荷（无则空串）
+//
+// 报告按函数各有一份；同一函数内的块作用域共享它，所以块退出后的 defer
+// 失败在外层可读。跨函数归并要等 §10 的 Task 边界。
+
+struct FlushError {
+    code: i32,
+}
+
+struct Conn {
+    fd: i32,
+    closed: bool,
+}
+
+impl Conn {
+    // §6.1：同步、`&mut self`、`Result<(), E>`；§6.3：幂等
+    fn close(&mut self): Result<(), FlushError> {
+        if self.closed {
+            return Result::Ok(())
+        }
+        self.closed = true
+        if self.fd == 7 {
+            return Result::Err(FlushError { code: -7 })
+        }
+        Result::Ok(())
+    }
+
+    fn drop() {
+        println("  drop conn")
+    }
+}
+
+// fd = 7 那个连接 close 失败，错误经 defer 写进当前函数的清理报告
+// （§9.2 `CloseFailed`）。块作用域与函数共享同一份报告，所以块退出后
+// 外层可以直接读；跨函数归并要等 §10 的 Task 边界。
+fn main() {
+    for fd in 5..8 {
+        {
+            let mut c = Conn { fd: fd, closed: false }
+            defer c.close()
+        }
+    }
+    println("total:")
+    println(cleanup_total())
+    println("failures:")
+    println(cleanup_failures())
+    for i in 0..cleanup_failures() {
+        println(cleanup_detail(i))
+    }
+    println("overflow:")
+    println(cleanup_overflow())
+    // 清理期没有 Panic：载荷是空串
+    println("panic:")
+    println(cleanup_panic())
+}

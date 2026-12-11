@@ -12,6 +12,7 @@
 //! M3.5：泛型函数在调用点推断具体类型并单态化；泛型 struct 按实参生成独立 typedef（M3.6）；trait impl 方法体生成，`print` 走 Display 的 to_string。
 //! v0 其余未覆盖项（`Result` 方法族等）报 LX0250/LX0251。
 
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
@@ -152,6 +153,32 @@ struct LocalDrop {
     whole: bool,
 }
 
+/// §9.3 站点表的一项：静态分配、可 `memcpy`，运行时只存编号。
+///
+/// `path` 是字段路径（`""` 表示整个值，其余形如 `a.b`、`[0]`、`a[2].b`），
+/// `note` 记录这条站点是哪类清理动作（release / drop / defer / close / arm）。
+#[derive(Clone)]
+struct Site {
+    /// 源码字节偏移，渲染成 `文件:行` 才算完（见 `render_site_table`）
+    span: usize,
+    ty: String,
+    path: String,
+    note: &'static str,
+}
+
+/// 一条 defer 清理动作：待发射的 C 语句 + 登记时的站点编号（§6.5、§9.3）。
+#[derive(Clone)]
+struct DeferItem {
+    site: u16,
+    text: String,
+}
+
+/// 一条已带站点编号的清理语句：编号由发射点决定，外层只负责套保护边界
+struct DropLine {
+    site: u16,
+    text: String,
+}
+
 pub struct Codegen {
     structs: HashMap<String, Vec<(String, CTy)>>,
     enums: HashMap<String, EnumDef>,
@@ -213,7 +240,7 @@ pub struct Codegen {
     /// 当前函数/方法/闭包的真实返回类型；循环体会把 `ret` 临时降为 ()
     fn_ret: CTy,
     /// 按词法作用域收集的 defer 清理表达式，后进先出
-    defers: Vec<Vec<String>>,
+    defers: Vec<Vec<DeferItem>>,
     /// 与 defers 平行的待析构局部量栈（初始化顺序，释放时逆序，§4.2）
     cleanups: Vec<Vec<LocalDrop>>,
     /// 类型名 -> 用户 drop() 声明，供 glue 分析 moved-out 字段（§8.1 P5）
@@ -237,6 +264,14 @@ pub struct Codegen {
     depth: usize,
     /// `Some(测试函数名列表)` 时生成测试驱动 `main`（`lx test`）；`None` 走普通入口
     tests: Option<Vec<String>>,
+    /// §9.3 站点表：编号 0 固定是「未知」，其余按发射顺序递增
+    sites: RefCell<Vec<Site>>,
+    /// 站点去重键（位置 + 类型 + 路径 + 动作）→ 编号，避免同一处重复占格
+    site_keys: RefCell<HashMap<String, u16>>,
+    /// 当前发射点所在源码偏移，站点表靠它还原文件与行号
+    site_span: Cell<usize>,
+    /// 类型声明位置：glue 里的释放站点归到类型声明那一行
+    type_span: HashMap<String, usize>,
 }
 
 fn is_place_expr(e: &Expr) -> bool {
@@ -269,6 +304,15 @@ fn impl_target_generics(t: &Type) -> Vec<String> {
     }
 }
 
+/// 拼字段路径：顶层字段前不带点，往下是 `a.b`、`a[0].b`
+fn field_path(path: &str, f: &str) -> String {
+    if path.is_empty() {
+        f.to_string()
+    } else {
+        format!("{path}.{f}")
+    }
+}
+
 /// C11.3：GC 阈值初值的编译期口径（DESIGN §24.7 说 G/M 允许按分配速率调整，
 /// CLI 参数要动 `main.rs`，那批文件正被另一处改动占着，先走环境变量）。
 /// 非法、为 0、小于 4096 或大到不像话都退回默认值，不做诊断。
@@ -282,7 +326,20 @@ fn parse_gc_threshold(raw: Option<&str>) -> usize {
 }
 
 pub fn generate(prog: &Program) -> (String, Vec<Diag>) {
-    generate_impl(prog, None)
+    generate_impl(prog, None, &default_loc)
+}
+
+/// 带「站点定位」的入口：`loc` 把源码字节偏移还原成（文件、行号），
+/// 供 §9.3 站点表使用；不传就用 `<?>:0` 占位。
+pub fn generate_located(
+    prog: &Program,
+    loc: &dyn Fn(usize) -> (String, usize),
+) -> (String, Vec<Diag>) {
+    generate_impl(prog, None, loc)
+}
+
+fn default_loc(_off: usize) -> (String, usize) {
+    ("<?>".to_string(), 0)
 }
 
 /// `lx test` 专用入口：把 `#[test]` 函数一起编进产物，并生成按名字分发的 `main`。
@@ -290,7 +347,15 @@ pub fn generate(prog: &Program) -> (String, Vec<Diag>) {
 /// 测试驱动器（`lx test`）对每个测试各起一个进程，所以这里不需要 fork：
 /// `assert` / `panic` 失败会 `exit(1)`，进程边界天然隔离，也顺带隔离了 GC 状态。
 pub fn generate_tests(prog: &Program, tests: &[String]) -> (String, Vec<Diag>) {
-    generate_impl(prog, Some(tests.to_vec()))
+    generate_impl(prog, Some(tests.to_vec()), &default_loc)
+}
+
+pub fn generate_tests_located(
+    prog: &Program,
+    tests: &[String],
+    loc: &dyn Fn(usize) -> (String, usize),
+) -> (String, Vec<Diag>) {
+    generate_impl(prog, Some(tests.to_vec()), loc)
 }
 
 /// 测试驱动的 C 入口：`--list` 列出名字，`argv[1]` 指定跑单个测试，无参数时顺序全跑。
@@ -324,7 +389,11 @@ fn test_main(tests: &[String]) -> String {
     s
 }
 
-fn generate_impl(prog: &Program, tests: Option<Vec<String>>) -> (String, Vec<Diag>) {
+fn generate_impl(
+    prog: &Program,
+    tests: Option<Vec<String>>,
+    loc: &dyn Fn(usize) -> (String, usize),
+) -> (String, Vec<Diag>) {
     // C13.3：进 codegen 之前把模块摊平并把每个项改名成包内唯一名
     // （`@a::b::f` → `a__b__f`），引用同步改写，之后按普通顶层项注册 / 生成。
     let flat_prog = crate::modnames::rename_program(prog);
@@ -389,6 +458,15 @@ fn generate_impl(prog: &Program, tests: Option<Vec<String>>) -> (String, Vec<Dia
         drop_ret_label: None,
         depth: 1,
         tests,
+        sites: RefCell::new(vec![Site {
+            span: 0,
+            ty: "-".into(),
+            path: String::new(),
+            note: "unknown",
+        }]),
+        site_keys: RefCell::new(HashMap::new()),
+        site_span: Cell::new(0),
+        type_span: HashMap::new(),
     };
     // 内建 Option/Result 必须在收集签名前可见，Vec::pop 与 `?` 的返回类型依赖它们
     g.generic_enums
@@ -397,6 +475,9 @@ fn generate_impl(prog: &Program, tests: Option<Vec<String>>) -> (String, Vec<Dia
         .insert("Result".into(), builtin_result_enum());
     g.collect(prog);
     g.emit(prog);
+    // §9.3：所有站点登记完毕后，把静态站点表填进运行时占位
+    let table = g.render_site_table(loc);
+    g.out = g.out.replace("/*__LX_SITES__*/", &table);
     (g.out, g.diags)
 }
 
@@ -686,9 +767,11 @@ impl Codegen {
             match item {
                 Item::Struct(st) => {
                     spans.insert(st.name.clone(), st.span);
+                    self.type_span.insert(st.name.clone(), st.span.start);
                 }
                 Item::Enum(en) => {
                     spans.insert(en.name.clone(), en.span);
+                    self.type_span.insert(en.name.clone(), en.span.start);
                 }
                 _ => {}
             }
@@ -1068,6 +1151,72 @@ impl Codegen {
              }\n\
              static uint32_t lx_cleanup_total(const lx_cleanup_report *r) {\n\
                  return (uint32_t)r->len + r->overflow;\n\
+             }\n\
+             /* §9.3 站点表项：记录里只存编号，字符串都指向静态存储 */\n\
+             typedef struct lx_site { const char *file; uint32_t line; const char *ty; const char *path; const char *note; } lx_site;\n\
+             /*__LX_SITES__*/\n\
+             /* §9.3 读取接口：明细只遍历 inline[0..len]，total = len + overflow。\n\
+                渲染在读取路径上做（允许分配），清理路径本身永远不格式化字符串。 */\n\
+             static uint32_t lx_cleanup_failures(const lx_cleanup_report *r) {\n\
+                 return (uint32_t)r->len;\n\
+             }\n\
+             static uint32_t lx_cleanup_overflow(const lx_cleanup_report *r) {\n\
+                 return r->overflow;\n\
+             }\n\
+             static const char *lx_cleanup_kind_name(uint8_t k) {\n\
+                 switch (k) {\n\
+                     case LX_CK_RELEASE: return \"release\";\n\
+                     case LX_CK_CLOSE: return \"close\";\n\
+                     case LX_CK_PANIC: return \"panic\";\n\
+                     case LX_CK_STALL: return \"stall\";\n\
+                     default: return \"?\";\n\
+                 }\n\
+             }\n\
+             static void *lx_gc_new(size_t n);\n\
+             /* §9.3 站点表项：记录里只存编号，字符串都指向静态存储 */\n\
+             /* 第 i 条明细渲染成一行：`<kind> <file>:<line> <type>.<path> code=<c>`。\n\
+                越界返回空串；site 编号越界（表满退化）落到 0 号「未知」条目。 */\n\
+             static lx_str lx_cleanup_detail(const lx_cleanup_report *r, int32_t i) {\n\
+                 if (i < 0 || (uint32_t)i >= (uint32_t)r->len) { return (lx_str){ \"\", INT64_C(0) }; }\n\
+                 const lx_cleanup_rec *rec = &r->slot[i];\n\
+                 const lx_site *st = (rec->site < LX_SITE_COUNT) ? &lx_sites[rec->site] : &lx_sites[0];\n\
+                 char buf[256];\n\
+                 int n;\n\
+                 if (st->ty[0] && st->path[0]) {\n\
+                     n = snprintf(buf, sizeof buf, \"%s %s:%u %s.%s code=%d\",\n\
+                                  lx_cleanup_kind_name(rec->kind), st->file, (unsigned)st->line,\n\
+                                  st->ty, st->path, (int)rec->code);\n\
+                 } else if (st->ty[0]) {\n\
+                     n = snprintf(buf, sizeof buf, \"%s %s:%u %s code=%d\",\n\
+                                  lx_cleanup_kind_name(rec->kind), st->file, (unsigned)st->line,\n\
+                                  st->ty, (int)rec->code);\n\
+                 } else {\n\
+                     n = snprintf(buf, sizeof buf, \"%s %s:%u code=%d\",\n\
+                                  lx_cleanup_kind_name(rec->kind), st->file, (unsigned)st->line,\n\
+                                  (int)rec->code);\n\
+                 }\n\
+                 if (n < 0) { n = 0; }\n\
+                 if (n > (int)sizeof buf - 1) { n = (int)sizeof buf - 1; }\n\
+                 char *p = lx_gc_new((size_t)n + 1);\n\
+                 if (!p) { fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }\n\
+                 memcpy(p, buf, (size_t)n + 1);\n\
+                 return (lx_str){ p, n };\n\
+             }\n\
+             static lx_str lx_cleanup_panic_msg(const lx_cleanup_report *r) {\n\
+                 return r->has_panic ? r->panic_msg : (lx_str){ \"\", INT64_C(0) };\n\
+             }\n\
+             /* 报告的使用方（进程退出钩子、测试）统一渲染：结构化事实在这里变成日志 */\n\
+             static void lx_cleanup_render(const lx_cleanup_report *r, FILE *f) {\n\
+                 for (uint32_t i = 0; i < (uint32_t)r->len; i += 1) {\n\
+                     lx_str d = lx_cleanup_detail(r, (int32_t)i);\n\
+                     fprintf(f, \"cleanup: %.*s\\\\n\", (int)d.len, d.data);\n\
+                 }\n\
+                 if (r->overflow > 0) {\n\
+                     fprintf(f, \"cleanup: %u more failures (details dropped)\\n\", r->overflow);\n\
+                 }\n\
+                 if (r->has_panic) {\n\
+                     fprintf(f, \"cleanup: panic: %.*s\\n\", (int)r->panic_msg.len, r->panic_msg.data);\n\
+                 }\n\
              }\n\
              /* §5 Panic：清理期的 Panic 被延迟——记录后继续释放，全部处理完再重抛。\n\
                 `lx_panicking` 为真表示已有 Panic 在传播（尚未到顶层），此时再 Panic\n\
@@ -2246,6 +2395,7 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
         let saved_captured = std::mem::take(&mut self.captured_now);
         let saved_var_expr = std::mem::take(&mut self.var_expr);
         let saved_var_cell = std::mem::take(&mut self.var_cell);
+        let saved_site = self.site_span.replace(f.span.start);
         self.env.clear();
         self.ret = sig.ret.clone();
         self.fn_ret = sig.ret.clone();
@@ -2294,6 +2444,7 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
         self.captured_now = saved_captured;
         self.var_expr = saved_var_expr;
         self.var_cell = saved_var_cell;
+        self.site_span.set(saved_site);
         s
     }
 
@@ -2348,7 +2499,9 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
         self.gc_scope(&mut out);
         for st in &body.stmts {
             let code = self.gen_stmt(st);
-            out.push_str("    LX_GUARD(_lx_rep, 0, {\n");
+            // §7.3 的语句级保护边界：站点按语句位置登记（`note = drop-stmt`）
+            let site = self.site_label(st.span.start, "", "", "drop-stmt");
+            let _ = writeln!(out, "    LX_GUARD(_lx_rep, {site}, {{");
             for line in code.lines() {
                 let _ = writeln!(out, "        {line}");
             }
@@ -2363,25 +2516,29 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
         out.push_str("_lx_drop_cleanup: ;\n");
         out.push_str("    lx_gc_scope_pop();\n");
         // §6.5：顶层 defer 在正常与展开两条路径汇合后执行
-        for expr in body_defers.iter().rev() {
-            if expr.as_str() == GC_POP {
+        for d in body_defers.iter().rev() {
+            if d.text == GC_POP {
                 continue;
             }
-            let _ = writeln!(out, "    LX_GUARD(_lx_rep, 0, {expr};);");
+            let _ = writeln!(out, "    {}", Self::guard_call("_lx_rep", d.site, &d.text));
         }
         // §7.3：hoist 的局部量按逆序释放，每个都先看「是否已初始化」
         for (i, ld) in hoisted.iter().enumerate().rev() {
             if ld.whole {
                 continue;
             }
-            let mut one = String::new();
-            self.emit_drop_of(&mut one, &ld.slot, &ld.ty, &ld.moved, "&_lx_rep");
+            let mut one = Vec::new();
+            self.emit_drop_of(&mut one, &ld.slot, "", &ld.ty, &ld.moved, "&_lx_rep");
             if one.is_empty() {
                 continue;
             }
             let _ = writeln!(out, "    if (_lx_h{i}) {{");
-            for line in one.lines() {
-                let _ = writeln!(out, "    {}", Self::guard_call("_lx_rep", line));
+            for line in &one {
+                let _ = writeln!(
+                    out,
+                    "    {}",
+                    Self::guard_call("_lx_rep", line.site, &line.text)
+                );
             }
             let _ = writeln!(out, "    }}");
         }
@@ -2408,6 +2565,7 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
         let saved_captured = std::mem::take(&mut self.captured_now);
         let saved_var_expr = std::mem::take(&mut self.var_expr);
         let saved_var_cell = std::mem::take(&mut self.var_cell);
+        let saved_site = self.site_span.replace(m.span.start);
         self.env.clear();
         self.ret = sig.ret.clone();
         self.fn_ret = sig.ret.clone();
@@ -2470,6 +2628,7 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
         self.var_expr = saved_var_expr;
         self.var_cell = saved_var_cell;
         self.fn_ret = saved_fn_ret;
+        self.site_span.set(saved_site);
         s
     }
 
@@ -3574,7 +3733,10 @@ static void __N___clear(__N__ *m) {
         self.gc_id += 1;
         let _ = writeln!(s, "{}lx_gc_scope_push();", self.indent());
         if let Some(top) = self.defers.last_mut() {
-            top.push(GC_POP.to_string());
+            top.push(DeferItem {
+                site: 0,
+                text: GC_POP.to_string(),
+            });
         }
     }
 
@@ -3885,10 +4047,15 @@ static void __N___clear(__N__ *m) {
     }
 
     /// 生成左值 `base` 的析构动作，跳过 `moved` 中的路径（§4.4 逆声明顺序、§7.2）。
+    ///
+    /// 每条语句都带回自己的站点编号（§9.3：`SiteId` 指向静态站点表），调用方只负责
+    /// 套保护边界。`path` 是给人看的字段路径——C 表达式（`v_p.a`、`p->a`）只用于
+    /// 生成代码，不进报告，否则报告会带上无法跨编译单元还原的废话。
     fn emit_drop_of(
         &self,
-        out: &mut String,
+        out: &mut Vec<DropLine>,
         base: &str,
+        path: &str,
         ty: &CTy,
         moved: &[Vec<String>],
         rep: &str,
@@ -3901,14 +4068,12 @@ static void __N___clear(__N__ *m) {
                     if self.needs_release(ty) {
                         // 已移出的载荷交给绑定变量释放，这里用掩码让位（§7.2）
                         let mask = self.enum_skip_mask(name, moved);
-                        if mask == 0 {
-                            let _ = writeln!(out, "lx_drop_{name}(&{base}, {rep});");
+                        let text = if mask == 0 {
+                            format!("lx_drop_{name}(&{base}, {rep});")
                         } else {
-                            let _ = writeln!(
-                                out,
-                                "lx_drop_{name}_skip(&{base}, {rep}, {mask}ull);"
-                            );
-                        }
+                            format!("lx_drop_{name}_skip(&{base}, {rep}, {mask}ull);")
+                        };
+                        self.push_drop(out, ty, path, "release", text);
                     }
                     return;
                 }
@@ -3918,11 +4083,12 @@ static void __N___clear(__N__ *m) {
                 let nested = moved.iter().any(|p| p.len() > 1);
                 if self.has_user_drop(name) && !nested {
                     let mask = self.struct_skip_mask(name, moved);
-                    if mask == 0 {
-                        let _ = writeln!(out, "lx_drop_{name}(&{base}, {rep});");
+                    let text = if mask == 0 {
+                        format!("lx_drop_{name}(&{base}, {rep});")
                     } else {
-                        let _ = writeln!(out, "lx_drop_{name}_skip(&{base}, {rep}, {mask}ull);");
-                    }
+                        format!("lx_drop_{name}_skip(&{base}, {rep}, {mask}ull);")
+                    };
+                    self.push_drop(out, ty, path, "release", text);
                     return;
                 }
                 let Some(fields) = self.structs.get(name) else {
@@ -3931,7 +4097,7 @@ static void __N___clear(__N__ *m) {
                 let fields = fields.clone();
                 if self.has_user_drop(name) {
                     // §3.2 阶段 1：用户析构先跑，随后逐字段递归（子路径继续下传）
-                    let _ = writeln!(out, "{name}_drop(&{base});");
+                    self.push_drop(out, ty, path, "user-drop", format!("{name}_drop(&{base});"));
                 }
                 // `[]` 表示整体移出，全部字段让位
                 let whole_moved = moved.iter().any(|p| p.is_empty());
@@ -3944,12 +4110,26 @@ static void __N___clear(__N__ *m) {
                         .filter(|p| p.len() > 1 && p[0] == *fname)
                         .map(|p| p[1..].to_vec())
                         .collect();
-                    self.emit_drop_of(out, &format!("{base}.{fname}"), fty, &sub, rep);
+                    self.emit_drop_of(
+                        out,
+                        &format!("{base}.{fname}"),
+                        &field_path(path, fname),
+                        fty,
+                        &sub,
+                        rep,
+                    );
                 }
             }
             CTy::Array(elem, Some(n)) => {
                 for i in (0..*n).rev() {
-                    self.emit_drop_of(out, &format!("{base}[{i}]"), elem, &[], rep);
+                    self.emit_drop_of(
+                        out,
+                        &format!("{base}[{i}]"),
+                        &format!("{path}[{i}]"),
+                        elem,
+                        &[],
+                        rep,
+                    );
                 }
             }
             CTy::Tuple(items) => {
@@ -3964,21 +4144,57 @@ static void __N___clear(__N__ *m) {
                         .filter(|p| p.len() > 1 && p[0] == fname)
                         .map(|p| p[1..].to_vec())
                         .collect();
-                    self.emit_drop_of(out, &format!("{base}.{fname}"), item, &sub, rep);
+                    self.emit_drop_of(
+                        out,
+                        &format!("{base}.{fname}"),
+                        &field_path(path, &fname),
+                        item,
+                        &sub,
+                        rep,
+                    );
                 }
             }
             CTy::Vec(elem) => {
                 // §4.5：元素按逆插入序析构；push 追加到尾部，插入序即下标序
                 let name = format!("lx_drop_vec_{}", self.mangle(elem));
-                let _ = writeln!(out, "{name}({base}, {rep});");
+                self.push_drop(out, ty, path, "release", format!("{name}({base}, {rep});"));
             }
             CTy::Map(k, v) => {
                 let mk = self.mangle(k);
                 let mv = self.mangle(v);
-                let _ = writeln!(out, "lx_drop_lx_map_{mk}_{mv}({base}, {rep});");
+                self.push_drop(
+                    out,
+                    ty,
+                    path,
+                    "release",
+                    format!("lx_drop_lx_map_{mk}_{mv}({base}, {rep});"),
+                );
             }
             _ => {}
         }
+    }
+
+    fn push_drop(
+        &self,
+        out: &mut Vec<DropLine>,
+        ty: &CTy,
+        path: &str,
+        note: &'static str,
+        text: String,
+    ) {
+        out.push(DropLine {
+            site: self.site(ty, path, note),
+            text,
+        });
+    }
+
+    /// glue 里释放站点的锚点：类型声明所在偏移（泛型实例回落到基名）
+    fn type_site_span(&self, ty: &str) -> usize {
+        self.type_span
+            .get(ty)
+            .or_else(|| self.inst_base.get(ty).and_then(|b| self.type_span.get(b)))
+            .copied()
+            .unwrap_or(0)
     }
 
     /// 一个类型的 drop_in_place glue（§8.3）：用户析构 → 逆序字段释放，moved-out 跳过。
@@ -3988,14 +4204,18 @@ static void __N___clear(__N__ *m) {
     fn emit_drop_glue(&self, ty: &str) -> String {
         let mut s = String::new();
         let moved = self.drop_moved_paths(ty);
+        // §9.3：glue 是「类型级」代码，释放站点归到类型声明那一行
+        self.site_span.set(self.type_site_span(ty));
         let _ = writeln!(
             s,
             "static void lx_drop_{ty}_skip({ty} *p, lx_cleanup_report *r, uint64_t _skip) {{"
         );
         if self.has_user_drop(ty) {
+            let site = self.site_label(self.type_site_span(ty), ty, "", "user-drop");
             let _ = writeln!(
                 s,
-                "    LX_GUARD((*r), 0, {ty}_drop(p););   /* §3.2 阶段 1：用户析构 */"
+                "    {}   /* §3.2 阶段 1：用户析构 */",
+                Self::guard_call("(*r)", site, &format!("{ty}_drop(p);"))
             );
         }
         let fields = self.structs.get(ty).cloned().unwrap_or_default();
@@ -4016,13 +4236,17 @@ static void __N___clear(__N__ *m) {
                 .filter(|p| p.len() > 1 && p[0] == *fname)
                 .map(|p| p[1..].to_vec())
                 .collect();
-            let mut one = String::new();
-            self.emit_drop_of(&mut one, &format!("p->{fname}"), fty, &sub, "r");
+            let mut one = Vec::new();
+            self.emit_drop_of(&mut one, &format!("p->{fname}"), fname, fty, &sub, "r");
             if !one.is_empty() {
                 any = true;
                 let _ = writeln!(body, "    if (!(_skip & (1ull << {k}))) {{");
-                for line in one.lines() {
-                    let _ = writeln!(body, "        {}", Self::guard_call("(*r)", line));
+                for line in &one {
+                    let _ = writeln!(
+                        body,
+                        "        {}",
+                        Self::guard_call("(*r)", line.site, &line.text)
+                    );
                 }
                 let _ = writeln!(body, "    }}");
             }
@@ -4097,6 +4321,8 @@ static void __N___clear(__N__ *m) {
         let Some(def) = self.enums.get(ty).cloned() else {
             return String::new();
         };
+        // §9.3：glue 的释放站点归到枚举声明那一行
+        self.site_span.set(self.type_site_span(ty));
         let mut cases = String::new();
         let mut any = false;
         for (i, v) in def.variants.iter().enumerate() {
@@ -4114,17 +4340,18 @@ static void __N___clear(__N__ *m) {
                 if !self.needs_release(fty) {
                     continue;
                 }
-                let mut sub = String::new();
+                let mut sub = Vec::new();
                 self.emit_drop_of(
                     &mut sub,
                     &format!("p->u.{}.{fname}", v.name),
+                    &format!("{}.{fname}", v.name),
                     fty,
                     &[],
                     "r",
                 );
                 let _ = write!(one, "        if (!(_skip & (1ull << {k}))) {{ ");
-                for line in sub.lines() {
-                    let _ = write!(one, "{}", Self::guard_call("(*r)", line));
+                for line in &sub {
+                    let _ = write!(one, "{}", Self::guard_call("(*r)", line.site, &line.text));
                 }
                 let _ = writeln!(one, " }}");
             }
@@ -4140,9 +4367,11 @@ static void __N___clear(__N__ *m) {
             "static void lx_drop_{ty}_skip({ty} *p, lx_cleanup_report *r, uint64_t _skip) {{\n"
         );
         if self.has_user_drop(ty) {
+            let site = self.site_label(self.type_site_span(ty), ty, "", "user-drop");
             let _ = writeln!(
                 s,
-                "    LX_GUARD((*r), 0, {ty}_drop(p););   /* §3.2 阶段 1：用户析构 */"
+                "    {}   /* §3.2 阶段 1：用户析构 */",
+                Self::guard_call("(*r)", site, &format!("{ty}_drop(p);"))
             );
         }
         if !any {
@@ -4197,8 +4426,17 @@ static void __N___clear(__N__ *m) {
     fn vec_drop_helper(&self, elem: &CTy) -> String {
         let m = self.mangle(elem);
         let t = elem.c();
-        let mut body = String::new();
-        self.emit_drop_of(&mut body, &format!("(({t} *)v.data)[_i]"), elem, &[], "r");
+        // 容器 glue 没有单一源码位置（同一种元素类型可能来自多处），站点先落到 0
+        self.site_span.set(0);
+        let mut body = Vec::new();
+        self.emit_drop_of(
+            &mut body,
+            &format!("(({t} *)v.data)[_i]"),
+            "[_i]",
+            elem,
+            &[],
+            "r",
+        );
         let mut s = format!(
             "static void lx_drop_vec_{m}(lx_vec_{m} v, lx_cleanup_report *r) {{\n"
         );
@@ -4206,8 +4444,11 @@ static void __N___clear(__N__ *m) {
             s.push_str("    (void)v; (void)r;\n");
         } else {
             s.push_str("    for (int64_t _i = v.len - 1; _i >= 0; _i -= 1) {\n");
-            for line in body.lines() {
-                s.push_str(&format!("        {}\n", Self::guard_call("(*r)", line)));
+            for line in &body {
+                s.push_str(&format!(
+                    "        {}\n",
+                    Self::guard_call("(*r)", line.site, &line.text)
+                ));
             }
             s.push_str("    }\n");
         }
@@ -4219,9 +4460,10 @@ static void __N___clear(__N__ *m) {
     /// §4.5：Map 元素按逆插入序释放；插入序由运行时的 ord 数组记录
     fn map_drop_helper(&self, k: &CTy, v: &CTy) -> String {
         let n = format!("lx_map_{}_{}", self.mangle(k), self.mangle(v));
-        let mut body = String::new();
-        self.emit_drop_of(&mut body, "m.keys[_s]", k, &[], "r");
-        self.emit_drop_of(&mut body, "m.vals[_s]", v, &[], "r");
+        self.site_span.set(0);
+        let mut body = Vec::new();
+        self.emit_drop_of(&mut body, "m.keys[_s]", "[key]", k, &[], "r");
+        self.emit_drop_of(&mut body, "m.vals[_s]", "[value]", v, &[], "r");
         let mut s = format!("static void lx_drop_{n}({n} m, lx_cleanup_report *r) {{\n");
         if body.is_empty() {
             s.push_str("    (void)m; (void)r;\n");
@@ -4232,8 +4474,11 @@ static void __N___clear(__N__ *m) {
                 "        int64_t _s = {n}_slot(&m, m.ord[_i], &_f);\n"
             ));
             s.push_str("        if (!_f) { continue; }\n");
-            for line in body.lines() {
-                s.push_str(&format!("        {}\n", Self::guard_call("(*r)", line)));
+            for line in &body {
+                s.push_str(&format!(
+                    "        {}\n",
+                    Self::guard_call("(*r)", line.site, &line.text)
+                ));
             }
             s.push_str("    }\n");
         }
@@ -4397,8 +4642,8 @@ static void __N___clear(__N__ *m) {
         }
         self.append_cleanups_at(self.cleanups.len() - 1, &mut out, indent);
         if own_root.is_none() && self.needs_release(sty) {
-            let mut one = String::new();
-            self.emit_drop_of(&mut one, "m_scrut", sty, bound, "&_lx_rep");
+            let mut one = Vec::new();
+            self.emit_drop_of(&mut one, "m_scrut", "", sty, bound, "&_lx_rep");
             // 同 `emit_drops_rooted`：分支末尾的根栈可能已经还原，析构期间重新登记
             let _ = writeln!(out, "{indent}lx_gc_scope_push();");
             if self.needs_root(sty) {
@@ -4407,8 +4652,12 @@ static void __N___clear(__N__ *m) {
                     "{indent}lx_gc_push(&m_scrut, sizeof(m_scrut) / sizeof(void *));"
                 );
             }
-            for line in one.lines() {
-                let _ = writeln!(out, "{indent}{}", Self::guard_call("_lx_rep", line));
+            for line in &one {
+                let _ = writeln!(
+                    out,
+                    "{indent}{}",
+                    Self::guard_call("_lx_rep", line.site, &line.text)
+                );
             }
             let _ = writeln!(out, "{indent}lx_gc_scope_pop();");
         }
@@ -4460,35 +4709,112 @@ static void __N___clear(__N__ *m) {
             }
             _ => "0".to_string(),
         };
+        // §9.3：close 失败单独占一个站点（`note = close`），便于与同行的 defer 区分
+        let site = self.site_label(e.span.start, "", "", "close");
         Some(format!(
             "do {{ {en} _lx_cl = {call}; \
              if (_lx_cl.tag == {tag}) {{ \
-                 lx_cleanup_push(&_lx_rep, 0, LX_CK_CLOSE, (int32_t)({code})); \
+                 lx_cleanup_push(&_lx_rep, {site}, LX_CK_CLOSE, (int32_t)({code})); \
              }} }} while (0)"
         ))
     }
 
     /// 把一行释放语句包进 `LX_GUARD`；去掉行尾分号再补，避免生成 `;;`
-    fn guard_call(rep: &str, line: &str) -> String {
+    fn guard_call(rep: &str, site: u16, line: &str) -> String {
         let l = line.trim();
         let l = l.strip_suffix(';').unwrap_or(l);
-        format!("LX_GUARD({rep}, 0, {l};);")
+        format!("LX_GUARD({rep}, {site}, {l};);")
+    }
+
+    /// §9.3：登记一个释放站点，返回静态表编号。同一位置 + 类型 + 路径 + 动作只占一格；
+    /// 编号 0 保留给「未知站点」，表满（>65534 处）也退回 0——只丢诊断精度，不影响计数。
+    fn site(&self, ty: &CTy, path: &str, note: &'static str) -> u16 {
+        let label = self.ty_label(ty);
+        self.site_label(self.site_span.get(), &label, path, note)
+    }
+
+    /// 同上，直接给定源码偏移与类型列；defer / close 这类动作没有「类型」可填。
+    fn site_label(&self, span: usize, ty: &str, path: &str, note: &'static str) -> u16 {
+        let key = format!("{span}|{ty}|{path}|{note}");
+        if let Some(id) = self.site_keys.borrow().get(&key) {
+            return *id;
+        }
+        let mut sites = self.sites.borrow_mut();
+        if sites.len() >= usize::from(u16::MAX) {
+            return 0;
+        }
+        let id = sites.len() as u16;
+        sites.push(Site {
+            span,
+            ty: ty.to_string(),
+            path: path.to_string(),
+            note,
+        });
+        self.site_keys.borrow_mut().insert(key, id);
+        id
+    }
+
+    /// 站点表里的类型列：用源码写法，而不是 C 侧的 mangle 名（`lx_vec_L` 没人看得懂）
+    fn ty_label(&self, t: &CTy) -> String {
+        match t {
+            CTy::Named(n) => n.clone(),
+            CTy::Vec(e) => format!("Vec<{}>", self.ty_label(e)),
+            CTy::Map(k, v) => format!("Map<{}, {}>", self.ty_label(k), self.ty_label(v)),
+            CTy::Array(e, Some(n)) => format!("[{}; {n}]", self.ty_label(e)),
+            CTy::Array(e, None) => format!("[{}]", self.ty_label(e)),
+            CTy::Slice(e) => format!("[{}]", self.ty_label(e)),
+            CTy::Ref(e, true) => format!("&mut {}", self.ty_label(e)),
+            CTy::Ref(e, false) => format!("&{}", self.ty_label(e)),
+            CTy::Closure { .. } => "fn".into(),
+            _ => t.c(),
+        }
+    }
+
+    /// §9.3：站点表落地成 C 静态数组。只在编译期跑，运行期查表 O(1) 且不分配。
+    fn render_site_table(&self, loc: &dyn Fn(usize) -> (String, usize)) -> String {
+        fn esc(s: &str) -> String {
+            s.replace('\\', "\\\\").replace('"', "\\\"")
+        }
+        let sites = self.sites.borrow();
+        let mut s = String::from(
+            "/* §9.3 站点表：编号 → 文件 / 行 / 类型 / 字段路径（记录里只存编号，无指针） */\n\
+             static const lx_site lx_sites[] = {\n",
+        );
+        for st in sites.iter() {
+            let (file, line) = loc(st.span);
+            let _ = writeln!(
+                s,
+                "    {{ \"{}\", {}, \"{}\", \"{}\", \"{}\" }},",
+                esc(&file),
+                line,
+                esc(&st.ty),
+                esc(&st.path),
+                st.note
+            );
+        }
+        s.push_str("};\n");
+        s.push_str("#define LX_SITE_COUNT ((uint32_t)(sizeof(lx_sites) / sizeof(lx_sites[0])))\n");
+        s
     }
 
     fn emit_local_drop(&self, out: &mut String, ld: &LocalDrop, indent: &str) {
         if ld.whole {
             return;
         }
-        let mut one = String::new();
-        self.emit_drop_of(&mut one, &ld.slot, &ld.ty, &ld.moved, "&_lx_rep");
+        let mut one = Vec::new();
+        self.emit_drop_of(&mut one, &ld.slot, "", &ld.ty, &ld.moved, "&_lx_rep");
         if one.is_empty() {
             return;
         }
         // §5.1：每个释放都套一层保护边界，Panic 只记录、不中断后续释放。
         // 一行一条释放语句（嵌套结构/元组会被 emit_drop_of 展开成多行），
         // 逐行保护才能保证同层字段之间互不牵连。
-        for line in one.lines() {
-            let _ = writeln!(out, "{indent}{}", Self::guard_call("_lx_rep", line));
+        for line in &one {
+            let _ = writeln!(
+                out,
+                "{indent}{}",
+                Self::guard_call("_lx_rep", line.site, &line.text)
+            );
         }
     }
 
@@ -4499,13 +4825,13 @@ static void __N___clear(__N__ *m) {
     /// 从第 `from` 层作用域开始，逆序把 defer 清理写进 `out`
     fn append_defers(&self, from: usize, out: &mut String) {
         for scope in self.defers.iter().skip(from).rev() {
-            for expr in scope.iter().rev() {
-                if expr.as_str() == GC_POP {
-                    let _ = writeln!(out, "{}{};", self.indent(), expr);
+            for d in scope.iter().rev() {
+                if d.text == GC_POP {
+                    let _ = writeln!(out, "{}{GC_POP};", self.indent());
                     continue;
                 }
                 // §5.1：defer 内的失败/panic 同样不得中断后续清理
-                let _ = writeln!(out, "{}LX_GUARD(_lx_rep, 0, {};);", self.indent(), expr);
+                let _ = writeln!(out, "{}", Self::guard_call("_lx_rep", d.site, &d.text));
             }
         }
     }
@@ -4513,12 +4839,12 @@ static void __N___clear(__N__ *m) {
     /// 正常退出当前词法作用域：先执行 defer（§4.7），再逆序释放局部量，最后弹出该层
     fn finish_defer_scope(&mut self, out: &mut String) {
         let scope = self.defers.pop().unwrap_or_default();
-        for expr in scope.iter().rev() {
-            if expr.as_str() == GC_POP {
-                let _ = writeln!(out, "{}{};", self.indent(), expr);
+        for d in scope.iter().rev() {
+            if d.text == GC_POP {
+                let _ = writeln!(out, "{}{GC_POP};", self.indent());
                 continue;
             }
-            let _ = writeln!(out, "{}LX_GUARD(_lx_rep, 0, {};);", self.indent(), expr);
+            let _ = writeln!(out, "{}", Self::guard_call("_lx_rep", d.site, &d.text));
         }
         let drops = self.cleanups.pop().unwrap_or_default();
         let indent = self.indent();
@@ -4541,7 +4867,7 @@ static void __N___clear(__N__ *m) {
         self.defers
             .iter()
             .flatten()
-            .filter(|e| e.as_str() == GC_POP)
+            .filter(|e| e.text == GC_POP)
             .count()
     }
 
@@ -4562,7 +4888,7 @@ static void __N___clear(__N__ *m) {
         let has_defers = self
             .defers
             .iter()
-            .any(|s| s.iter().any(|e| e.as_str() != GC_POP))
+            .any(|s| s.iter().any(|e| e.text != GC_POP))
             || self.cleanups.iter().any(|s| !s.is_empty());
         if !has_defers {
             let gc = self.gc_pending();
@@ -4731,6 +5057,14 @@ static void __N___clear(__N__ *m) {
     }
 
     fn gen_stmt(&mut self, st: &Stmt) -> String {
+        // §9.3：语句内登记的释放站点（let 局部量、临时值）都按语句位置还原
+        let saved_span = self.site_span.replace(st.span.start);
+        let s = self.gen_stmt_inner(st);
+        self.site_span.set(saved_span);
+        s
+    }
+
+    fn gen_stmt_inner(&mut self, st: &Stmt) -> String {
         let mut s = String::new();
         match &st.kind {
             StmtKind::Let { pat, ty, init, .. } => {
@@ -4842,13 +5176,15 @@ static void __N___clear(__N__ *m) {
                 let _ = writeln!(s, "{}{} {} {};", self.indent(), l, o, r);
             }
             StmtKind::Defer(e) => {
+                // §9.3：defer 也占一个站点——清理期记录要能指回 `defer` 那一行
+                let site = self.site_label(e.span.start, "", "", "defer");
                 let (mut x, ty) = self.expr(e);
                 // §6.5：`defer x.close()` 的失败写进当前作用域的清理报告
                 if let Some(w) = self.defer_close_record(e, &x, ty.as_ref()) {
                     x = w;
                 }
                 if let Some(scope) = self.defers.last_mut() {
-                    scope.push(x);
+                    scope.push(DeferItem { site, text: x });
                 }
             }
             StmtKind::Return(e) => self.gen_return(e.as_ref(), &mut s),
@@ -4892,8 +5228,8 @@ static void __N___clear(__N__ *m) {
                         };
                         let _ = writeln!(s, "{}{decl} = {e};", self.indent());
                         let indent = self.indent();
-                        let mut dropped = String::new();
-                        self.emit_drop_of(&mut dropped, &tmp, &t, &[], "&_lx_rep");
+                        let mut dropped = Vec::new();
+                        self.emit_drop_of(&mut dropped, &tmp, "", &t, &[], "&_lx_rep");
                         // §4.3 语句末尾的临时值：登记成根再释放，理由同 `emit_drops_rooted`
                         let _ = writeln!(s, "{indent}lx_gc_scope_push();");
                         if self.needs_root(&t) {
@@ -4902,8 +5238,13 @@ static void __N___clear(__N__ *m) {
                                 "{indent}lx_gc_push(&{tmp}, sizeof({tmp}) / sizeof(void *));"
                             );
                         }
-                        for line in dropped.lines() {
-                            let _ = writeln!(s, "{indent}{}", line.trim_start());
+                        // §5.1：临时值的释放同样套保护边界，Panic 不得吞掉后续清理
+                        for line in &dropped {
+                            let _ = writeln!(
+                                s,
+                                "{indent}{}",
+                                Self::guard_call("_lx_rep", line.site, &line.text)
+                            );
                         }
                         let _ = writeln!(s, "{indent}lx_gc_scope_pop();");
                     } else {
@@ -5714,8 +6055,10 @@ static void __N___clear(__N__ *m) {
                         return out;
                     }
                     match n.as_str() {
-                        "print" | "println" | "assert" => Some(CTy::Unit),
-                        "panic" => Some(CTy::Unit),
+                        "print" | "println" | "assert" | "panic" => Some(CTy::Unit),
+                        "cleanup_total" | "cleanup_failures" | "cleanup_overflow" => Some(CTy::I32),
+                        "cleanup_detail" | "cleanup_panic" => Some(CTy::Str),
+
                         _ => self.fns.get(n).map(|f| f.ret.clone()),
                     }
                 }
@@ -6427,9 +6770,15 @@ static void __N___clear(__N__ *m) {
                             drops,
                             "{arm_indent}lx_gc_push(&m_scrut, sizeof(m_scrut) / sizeof(void *));"
                         );
+                        let site = self.site_label(span.start, &ename, "", "release");
                         let _ = writeln!(
                             drops,
-                            "{arm_indent}LX_GUARD(_lx_rep, 0, lx_drop_{ename}(&m_scrut, &_lx_rep););"
+                            "{arm_indent}{}",
+                            Self::guard_call(
+                                "_lx_rep",
+                                site,
+                                &format!("lx_drop_{ename}(&m_scrut, &_lx_rep);")
+                            )
                         );
                         let _ = writeln!(drops, "{arm_indent}lx_gc_scope_pop();");
                     }
@@ -6500,8 +6849,8 @@ static void __N___clear(__N__ *m) {
                             .iter()
                             .map(|(fname, _)| vec![fname.clone()])
                             .collect();
-                        let mut one = String::new();
-                        self.emit_drop_of(&mut one, "m_scrut", &sty, &paths, "&_lx_rep");
+                        let mut one = Vec::new();
+                        self.emit_drop_of(&mut one, "m_scrut", "", &sty, &paths, "&_lx_rep");
                         let _ = writeln!(drops, "{arm_indent}lx_gc_scope_push();");
                         if self.needs_root(&sty) {
                             let _ = writeln!(
@@ -6509,11 +6858,11 @@ static void __N___clear(__N__ *m) {
                                 "{arm_indent}lx_gc_push(&m_scrut, sizeof(m_scrut) / sizeof(void *));"
                             );
                         }
-                        for line in one.lines() {
+                        for line in &one {
                             let _ = writeln!(
                                 drops,
                                 "{arm_indent}{}",
-                                Self::guard_call("_lx_rep", line)
+                                Self::guard_call("_lx_rep", line.site, &line.text)
                             );
                         }
                         let _ = writeln!(drops, "{arm_indent}lx_gc_scope_pop();");
@@ -9328,6 +9677,35 @@ static void __N___clear(__N__ *m) {
                     Some(CTy::Unit),
                 )
             }
+            // §9.3 读取接口：读的是**当前函数**的清理报告（跨函数调用各自一份，
+            // 归并要等 §10 的 Task 边界），所以程序可在 main 里自检清理结果
+            "cleanup_total" => (
+                "((int32_t)lx_cleanup_total(&_lx_rep))".to_string(),
+                Some(CTy::I32),
+            ),
+            "cleanup_failures" => (
+                "((int32_t)lx_cleanup_failures(&_lx_rep))".to_string(),
+                Some(CTy::I32),
+            ),
+            "cleanup_overflow" => (
+                "((int32_t)lx_cleanup_overflow(&_lx_rep))".to_string(),
+                Some(CTy::I32),
+            ),
+            "cleanup_panic" => (
+                "lx_cleanup_panic_msg(&_lx_rep)".to_string(),
+                Some(CTy::Str),
+            ),
+            "cleanup_detail" => {
+                let Some(a) = args.first() else {
+                    self.err("LX0251", "`cleanup_detail` 需要一个下标实参", span);
+                    return ("((lx_str){ \"\", INT64_C(0) })".into(), Some(CTy::Str));
+                };
+                let (x, _) = self.expr(a);
+                (
+                    format!("lx_cleanup_detail(&_lx_rep, {x})"),
+                    Some(CTy::Str),
+                )
+            }
             _ => {
                 // 泛型函数：先按实参推断类型参数，再取（或生成）特化实例
                 if let Some(f) = self.generic_fns.get(&name).cloned() {
@@ -9812,6 +10190,25 @@ mod tests {
         let prog = parse_program(&toks, &mut diags);
         assert!(diags.is_empty(), "语法错误：{diags:?}");
         generate(&prog)
+    }
+
+    /// 站点编号由发射顺序决定，断言不应当耦合具体编号——这里按「语句内容」找
+    /// 包着它的 `LX_GUARD(rep, <site>, ...)`，返回站点编号（§9.3）
+    fn guard_site(c: &str, rep: &str, needle: &str) -> Option<u16> {
+        let pfx = format!("LX_GUARD({rep}, ");
+        for line in c.lines() {
+            let line = line.trim();
+            let Some(rest) = line.strip_prefix(&pfx) else {
+                continue;
+            };
+            let Some((site, tail)) = rest.split_once(", ") else {
+                continue;
+            };
+            if tail.contains(needle) {
+                return site.parse().ok();
+            }
+        }
+        None
     }
 
     #[test]
@@ -12787,11 +13184,11 @@ b"""
         assert!(d.is_empty(), "实际：{d:?}");
         // 字段被 emit_drop_of 展开成两行，必须逐行 guard（而不是整块一个）
         assert!(
-            c.contains("LX_GUARD(_lx_rep, 0, lx_drop_L(&v_p.a, &_lx_rep););"),
+            guard_site(&c, "_lx_rep", "lx_drop_L(&v_p.a, &_lx_rep);").is_some(),
             "{c}"
         );
         assert!(
-            c.contains("LX_GUARD(_lx_rep, 0, lx_drop_L(&v_p.b, &_lx_rep););"),
+            guard_site(&c, "_lx_rep", "lx_drop_L(&v_p.b, &_lx_rep);").is_some(),
             "{c}"
         );
         // 清理计划末尾把延迟的 Panic 继续向上抛
@@ -12808,8 +13205,11 @@ b"""
              fn main() { let p = P { a: L { n: 1 } } }",
         );
         assert!(d.is_empty(), "实际：{d:?}");
-        assert!(c.contains("LX_GUARD((*r), 0, L_drop(p););"), "{c}");
-        assert!(c.contains("LX_GUARD((*r), 0, lx_drop_L(&p->a, r););"), "{c}");
+        assert!(guard_site(&c, "(*r)", "L_drop(p);").is_some(), "{c}");
+        assert!(
+            guard_site(&c, "(*r)", "lx_drop_L(&p->a, r);").is_some(),
+            "{c}"
+        );
         assert!(c.contains("static void lx_drop_P_skip"), "{c}");
     }
 
@@ -12851,6 +13251,61 @@ b"""
     }
 
     #[test]
+    fn cleanup_site_table_is_emitted_with_type_and_path() {
+        // §9.3：站点表落在 C 前缀里；记录只存编号，表还原 类型/字段路径
+        let (c, d) = gen_c(
+            "struct L { n: i32 }\n\
+             impl L { fn drop() { println(1) } }\n\
+             fn main() { let p = L { n: 1 } }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("static const lx_site lx_sites[] = {"), "{c}");
+        // 0 号固定是「未知站点」，其余按发射顺序登记
+        assert!(c.contains("{ \"<?>\", 0, \"-\", \"\", \"unknown\" }"), "{c}");
+        // 局部量 `p` 的释放站点带类型与字段路径
+        assert!(c.contains("\"L\", \"\", \"release\""), "{c}");
+    }
+
+    #[test]
+    fn cleanup_site_table_resolves_locations() {
+        // §9.3：站点表由调用方注入的定位器还原 文件:行
+        let mut diags = Vec::new();
+        let toks = lex(
+            "struct L { n: i32 }\n\
+             impl L { fn drop() { println(1) } }\n\
+             fn main() { let p = L { n: 1 } }",
+            &mut diags,
+        );
+        let prog = parse_program(&toks, &mut diags);
+        let (c, d) = generate_located(&prog, &|_| ("src/app.lx".to_string(), 42));
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("{ \"src/app.lx\", 42, \"L\", \"\", \"release\" }"),
+            "{c}"
+        );
+    }
+
+    #[test]
+    fn cleanup_read_api_builtins() {
+        // §9.3：读取接口读当前函数的 `_lx_rep`
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 println(cleanup_total())\n\
+                 println(cleanup_failures())\n\
+                 println(cleanup_overflow())\n\
+                 println(cleanup_detail(0))\n\
+                 println(cleanup_panic())\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("lx_cleanup_total(&_lx_rep)"), "{c}");
+        assert!(c.contains("lx_cleanup_failures(&_lx_rep)"), "{c}");
+        assert!(c.contains("lx_cleanup_overflow(&_lx_rep)"), "{c}");
+        assert!(c.contains("lx_cleanup_detail(&_lx_rep, "), "{c}");
+        assert!(c.contains("lx_cleanup_panic_msg(&_lx_rep)"), "{c}");
+    }
+
+    #[test]
     fn defer_close_records_failure_with_int_payload() {
         // §6.5：`defer x.close()` 脱糖成「失败写进清理报告」，
         // 而不是把返回值直接丢掉
@@ -12864,14 +13319,16 @@ b"""
         );
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(c.contains("Conn_close(&v_c)"), "{c}");
-        // Err 变体序号 + 整数载荷直接当 code
+        // Err 变体序号 + 整数载荷直接当 code；close 记录带自己的站点（§9.3）
         assert!(c.contains("if (_lx_cl.tag == 1)"), "{c}");
         assert!(
-            c.contains("lx_cleanup_push(&_lx_rep, 0, LX_CK_CLOSE, (int32_t)(_lx_cl.u.Err.f0))"),
+            c.contains("LX_CK_CLOSE, (int32_t)(_lx_cl.u.Err.f0)"),
             "{c}"
         );
         // 整段仍在保护边界内：close 自身 panic 时照样被捕获
-        assert!(c.contains("LX_GUARD(_lx_rep, 0, do {"), "{c}");
+        assert!(guard_site(&c, "_lx_rep", "lx_cleanup_push(&_lx_rep").is_some(), "{c}");
+        // 没有任何释放退回「未知站点」0
+        assert!(!c.contains("LX_GUARD(_lx_rep, 0,"), "{c}");
     }
 
     #[test]
@@ -12900,8 +13357,9 @@ b"""
              fn main() { defer note() }",
         );
         assert!(d.is_empty(), "实际：{d:?}");
-        assert!(c.contains("LX_GUARD(_lx_rep, 0, lx_note(););"), "{c}");
-        assert!(!c.contains("lx_cleanup_push(&_lx_rep, 0, LX_CK_CLOSE"), "{c}");
+        assert!(guard_site(&c, "_lx_rep", "lx_note();").is_some(), "{c}");
+        // 非 close 的 defer 不写清理报告（运行时前缀里本来就有 LX_CK_* 常量）
+        assert!(!c.contains("lx_cleanup_push(&_lx_rep"), "{c}");
     }
 
     #[test]
