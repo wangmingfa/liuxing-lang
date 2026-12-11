@@ -2484,6 +2484,27 @@ mod tests {
         assert_eq!(ln, 0);
     }
 
+    /// URI ↔ 路径：Windows 盘符要能原样往返（纯字符串转换，mac/Linux 上同样跑）
+    #[test]
+    fn uri_roundtrip_handles_windows_drive_paths() {
+        assert_eq!(
+            uri_to_path("file:///C:/proj/main.lx").as_deref(),
+            Some("C:/proj/main.lx")
+        );
+        assert_eq!(
+            uri_to_path("file:///c:/proj/a.lx").as_deref(),
+            Some("c:/proj/a.lx")
+        );
+        assert_eq!(path_to_uri("C:/proj/a.lx"), "file:///C:/proj/a.lx");
+        assert_eq!(path_to_uri("/proj/a.lx"), "file:///proj/a.lx");
+        // 万一路径带反斜杠，先归一再转 URI
+        assert_eq!(
+            path_to_uri(&crate::paths::normalize(r"C:\proj\a.lx")),
+            "file:///C:/proj/a.lx"
+        );
+        assert_eq!(uri_to_path("untitled:Untitled-1"), None);
+    }
+
     /// 依赖别名 + 依赖自己的 `[lib] path`：`use libpkg::hi;` 要落进依赖源码
     #[test]
     fn dep_alias_resolves_through_manifest() {

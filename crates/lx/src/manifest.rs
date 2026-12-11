@@ -1088,6 +1088,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// `lx.toml` 里的依赖路径写成 Windows 风格（反斜杠、盘符）也要落到统一的 `/`
+    #[test]
+    fn deps_paths_are_normalized_on_windows_style() {
+        let m = parse(
+            "[deps]\nabs = \"C:\\\\proj\\\\lib\"\nrel = \"..\\\\lib2\"\n",
+            "C:\\\\proj\\\\app\\\\lx.toml",
+            "C:\\\\proj\\\\app",
+        )
+        .unwrap();
+        assert_eq!(m.deps["abs"].path, "C:/proj/lib");
+        assert_eq!(m.deps["rel"].path, "C:/proj/lib2");
+    }
+
     #[test]
     fn normalize_collapses_dots() {
         assert_eq!(normalize("/p/../json"), "/json");
