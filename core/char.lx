@@ -1,0 +1,83 @@
+// lx 核心标准库 · `char` 的算法层（`core` 是编译器预置模块，无需 import）
+//
+// `char` 是**有符号单字节**：`self as u32` 会符号扩展（0xE6 → 4294967270），
+// 所以取无符号字节一律写 `(self as u32) & 0xFF`。下面所有判断都只认 ASCII，
+// 非 ASCII 字节（>= 128）一律按「不是字母/数字/空白」处理。
+
+// 内建 `trim` 系列的空白集（只认这 4 个，与 core/str.lx 保持一致）
+fn core_char_is_ws_byte(b: u32): bool {
+    return b == 32 || b == 9 || b == 10 || b == 13
+}
+
+impl char {
+    // 是否 0..127
+    fn is_ascii(&self): bool {
+        return ((self as u32) & 0xFF) < 128
+    }
+
+    // '0'..='9'
+    fn is_ascii_digit(&self): bool {
+        let b = (self as u32) & 0xFF
+        return b >= 48 && b <= 57
+    }
+
+    // 'a'..='z'
+    fn is_ascii_lowercase(&self): bool {
+        let b = (self as u32) & 0xFF
+        return b >= 97 && b <= 122
+    }
+
+    // 'A'..='Z'
+    fn is_ascii_uppercase(&self): bool {
+        let b = (self as u32) & 0xFF
+        return b >= 65 && b <= 90
+    }
+
+    // 大小写字母
+    fn is_ascii_alphabetic(&self): bool {
+        return self.is_ascii_uppercase() || self.is_ascii_lowercase()
+    }
+
+    // 字母或数字
+    fn is_ascii_alphanumeric(&self): bool {
+        return self.is_ascii_digit() || self.is_ascii_alphabetic()
+    }
+
+    // 空格 / \t / \n / \r（与 trim 系列同一口径；不含 VT/FF）
+    fn is_ascii_whitespace(&self): bool {
+        return core_char_is_ws_byte((self as u32) & 0xFF)
+    }
+
+    // ASCII 大写转小写，其它原样返回
+    fn to_ascii_lower(&self): char {
+        let b = (self as u32) & 0xFF
+        if b >= 65 && b <= 90 {
+            return (b + 32) as char
+        }
+        return self
+    }
+
+    // ASCII 小写转大写，其它原样返回
+    fn to_ascii_upper(&self): char {
+        let b = (self as u32) & 0xFF
+        if b >= 97 && b <= 122 {
+            return (b - 32) as char
+        }
+        return self
+    }
+
+    // 数字值：'0'..'9' → 0..9，'a'..'z' / 'A'..'Z' → 10..35，其它 None
+    fn to_digit(&self): Option<u32> {
+        let b = (self as u32) & 0xFF
+        if b >= 48 && b <= 57 {
+            return Option::Some(b - 48)
+        }
+        if b >= 97 && b <= 122 {
+            return Option::Some(b - 87)
+        }
+        if b >= 65 && b <= 90 {
+            return Option::Some(b - 55)
+        }
+        return Option::None
+    }
+}

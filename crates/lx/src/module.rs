@@ -169,10 +169,23 @@ struct LoadedFile {
 const CORE_FILES: &[(&str, &str)] = &[
     ("str", include_str!("../../../core/str.lx")),
     ("vec", include_str!("../../../core/vec.lx")),
+    ("char", include_str!("../../../core/char.lx")),
 ];
 
 /// `core` 是标准库保留的命名空间
 const CORE_ROOT: &str = "core";
+
+/// 预置标准库的 inline 形式：`mod core { mod str { … } … }`。
+/// `lx check <file.md>` 这种直接走 lexer/parser/sema 的入口拿它拼在源码后面，
+/// 才能与真实编译环境一致（否则文档里用到 core 方法的示例会被判成「没有方法」）。
+pub fn core_prelude() -> String {
+    let mut out = String::from("\nmod core {\n");
+    for (name, src) in CORE_FILES {
+        out.push_str(&format!("mod {name} {{\n{src}\n}}\n"));
+    }
+    out.push_str("}\n");
+    out
+}
 
 /// 把预置标准库挂到模块树根下（`mod core { mod str { … } }`），
 /// SourceMap 里记成 `@core/str.lx`，诊断能指回仓库里的源文件。

@@ -177,8 +177,12 @@ fn check_block(b: &Block, path: &str, syntax_only: bool) -> Verdict {
     let src = unit_source(b);
     let want_fail = b.has_flag("should-fail");
 
+    // core 追加在末尾：signatures 阶段会先注册全部 impl，
+    // 顺序无关；放在后面不会打乱 `unit_source` 里为了对齐行号加的前导空行。
+    let full = format!("{src}{}", crate::module::core_prelude());
+
     let mut diags = Vec::new();
-    let tokens = lexer::lex(&src, &mut diags);
+    let tokens = lexer::lex(&full, &mut diags);
     let program = parser::parse_program(&tokens, &mut diags);
 
     if !diags.is_empty() {
@@ -557,7 +561,8 @@ pub fn run_md(path: &str, src: &str) -> u8 {
 }
 
 fn exec_block(b: &Block, path: &str, idx: usize) -> RunResult {
-    let src = unit_source(b);
+    // 与 check_block 一致：core 追加在末尾，行号对齐不受影响
+    let src = format!("{}{}", unit_source(b), crate::module::core_prelude());
 
     let mut diags = Vec::new();
     let tokens = lexer::lex(&src, &mut diags);

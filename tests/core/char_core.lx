@@ -1,0 +1,26 @@
+// core/char.lx 自测：ASCII 判定、大小写转换、数字值
+fn main() {
+    println('a'.is_ascii())
+    println('\t'.is_ascii())
+    println('7'.is_ascii_digit())
+    println('a'.is_ascii_digit())
+    println('Z'.is_ascii_uppercase())
+    println('z'.is_ascii_lowercase())
+    println('a'.is_ascii_alphabetic())
+    println('!'.is_ascii_alphabetic())
+    println('9'.is_ascii_alphanumeric())
+    println('_'.is_ascii_alphanumeric())
+    println(' '.is_ascii_whitespace())
+    println('\r'.is_ascii_whitespace())
+    println('x'.is_ascii_whitespace())
+
+    println('a'.to_ascii_upper())
+    println('A'.to_ascii_lower())
+    println('5'.to_ascii_upper())
+
+    println('0'.to_digit().unwrap_or(99))
+    println('9'.to_digit().unwrap_or(99))
+    println('f'.to_digit().unwrap_or(99))
+    println('G'.to_digit().unwrap_or(99))
+    println('!'.to_digit().unwrap_or(99))
+}

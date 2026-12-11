@@ -264,6 +264,29 @@ impl str {
         return -1
     }
 
+    // 只折叠 ASCII 字母，其它字节原样拷贝；逐字节拼接，长串 O(n²)
+    fn to_upper(&self): str {
+        let n = self.len() as i64
+        let mut out = ""
+        let mut i: i64 = 0
+        while i < n {
+            out = out + to_string(self[i].to_ascii_upper())
+            i = i + 1
+        }
+        return out
+    }
+
+    fn to_lower(&self): str {
+        let n = self.len() as i64
+        let mut out = ""
+        let mut i: i64 = 0
+        while i < n {
+            out = out + to_string(self[i].to_ascii_lower())
+            i = i + 1
+        }
+        return out
+    }
+
     // 是否全是 ASCII 字节
     fn is_ascii(&self): bool {
         let n = self.len() as i64

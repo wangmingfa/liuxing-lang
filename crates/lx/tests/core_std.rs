@@ -84,6 +84,8 @@ false
 true
 false
 false
+ABC
+abc 中文
 ";
     assert_eq!(stdout, want, "stderr:\n{stderr}");
 }
@@ -121,6 +123,48 @@ true
 2
 1
 1
+";
+    assert_eq!(stdout, want, "stderr:\n{stderr}");
+}
+
+/// core/char.lx：ASCII 判定、大小写转换、数字值
+#[test]
+fn core_char_methods_match_expectation() {
+    let entry = repo_root().join("tests/core/char_core.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = "\
+true
+true
+true
+false
+true
+true
+true
+false
+true
+false
+true
+true
+false
+A
+a
+5
+0
+9
+15
+16
+99
 ";
     assert_eq!(stdout, want, "stderr:\n{stderr}");
 }

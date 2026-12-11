@@ -92,4 +92,8 @@ fn main() {
     println("AbC".ascii_case_eq("aBc"))
     println("abc".ascii_case_eq("abd"))
     println("abc".ascii_case_eq("ab"))
+
+    // to_upper / to_lower（core 版逐字节折叠，非 ASCII 原样）
+    println("aBc".to_upper())
+    println("AbC 中文".to_lower())
 }
