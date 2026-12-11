@@ -21,7 +21,7 @@ use crate::diagnostics::{Diag, Span};
 
 /// M8：内建挂起源名单（与 sema、手册一致）。
 fn is_suspend_origin(name: &str) -> bool {
-    matches!(name, "yield_now" | "sleep" | "with_timeout")
+    matches!(name, "yield_now" | "sleep" | "with_timeout" | "race")
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -391,6 +391,11 @@ pub struct Codegen {
     sm: Option<SmCtx>,
     /// M7：已生成的 poll 信息（fn 名 → 源码 + p 槽数），调用点构造 env 用
     poll_cache: HashMap<String, (String, usize)>,
+    /// M8：`with_timeout` / `race` 的站点级 poll 函数——每个调用点一份（结果
+    /// 类型不同，不能共用），生成后攒在这里，与 poll_cache 同一段发射。
+    timer_polls: Vec<String>,
+    /// `with_timeout` 站点的自增序号（`lx_wtpoll_N` / `lx_racepoll_N`）
+    wt_seq: u32,
     /// M7：gen_async_poll 过程中记录的 p 槽数（生成完毕后并入 poll_cache）
     poll_slots: HashMap<String, usize>,
     methods: HashMap<(String, String), MethodSig>,
@@ -639,6 +644,8 @@ fn generate_inner(
         suspending_fns: std::collections::HashSet::new(),
         sm: None,
         poll_cache: HashMap::new(),
+        timer_polls: Vec::new(),
+        wt_seq: 0,
         poll_slots: HashMap::new(),
         methods: HashMap::new(),
         generic_fns: HashMap::new(),
@@ -711,6 +718,8 @@ fn generate_inner(
         .insert("Option".into(), builtin_option_enum());
     g.generic_enums
         .insert("Result".into(), builtin_result_enum());
+    g.generic_enums
+        .insert("Timeout".into(), builtin_timeout_enum());
     g.collect(prog);
     g.emit(prog);
     // §9.3：所有站点登记完毕后，把静态站点表填进运行时占位
@@ -838,6 +847,24 @@ fn builtin_result_enum() -> EnumDecl {
                 }]),
             },
         ],
+    }
+}
+
+/// 内建 `Timeout`：v1 的 `Future<T>` 只有一个类型参数，规范里的 `Timeout<E>`
+/// 无处安放内层错误类型，故只留单变体 `Expired`（用户拍板的方案 a）。
+/// 非泛型，`instantiate_enum("Timeout", &[])` 直接得到 C 名 `Timeout`。
+fn builtin_timeout_enum() -> EnumDecl {
+    EnumDecl {
+        span: Span::default(),
+        is_pub: false,
+        is_copy: false,
+        is_unsafe_share: false,
+        name: "Timeout".into(),
+        generics: Vec::new(),
+        variants: vec![VariantDecl {
+            name: "Expired".into(),
+            fields: VariantFields::Unit,
+        }],
     }
 }
 
@@ -3292,6 +3319,20 @@ static int lx_sleep_poll(void *envv, void *ret, void *w) {
     return 0;
 }
 
+/* M8（§16.7）：组合子 future 的站点无关外壳。结果槽按站点不同
+   （`Result<T, Timeout>` 或竞速的 `T`），所以 poll 函数是站点级的，
+   外壳与状态统一。 */
+typedef struct lx_wt_env {
+    lx_future *inner;   /* 内层 future（包在 GC 对象里，随外壳保活） */
+    int64_t deadline;   /* 单调毫秒绝对时刻 */
+    int64_t tok;        /* 自己的计时器令牌（0 = 未注册） */
+} lx_wt_env;
+
+typedef struct lx_race_env {
+    lx_future *a;
+    lx_future *b;
+} lx_race_env;
+
 /* 任务体收尾：pending 归零时唤醒 drain */
 static void lx_task_group_task_done(lx_task_group *g) {
     if (!g) return;
@@ -3899,6 +3940,9 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         if !self.lambdas.is_empty() {
             self.out.push('\n');
         }
+        // M8：`with_timeout` / `race` 的站点级 poll 就是在生成下面的状态机体时
+        // 创建的，而状态机体会引用它们，所以位置固定、内容最后回填。
+        self.out.push_str("/*__LX_TIMER_POLLS__*/\n");
         let polls = std::mem::take(&mut self.poll_cache);
         // M7 修补：poll 之间会互相引用（`async fn main` 等 poll 内构造另一个
         // suspending fn 的 future 需要它的 poll 符号），HashMap 的发射顺序
@@ -3940,6 +3984,9 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
 
         // 类型实例化完成后才能兜底：仍有托管指针被塞进 GC 扫不到的缓冲区时
         // 停用回收。C11.2 之后三类表都托管了，这条路径实际不会再触发。
+        // M8：回填站点级组合子 poll
+        let tp = std::mem::take(&mut self.timer_polls).join("");
+        self.out = self.out.replace("/*__LX_TIMER_POLLS__*/", &tp);
         let th = parse_gc_threshold(std::env::var("LX_GC_THRESHOLD").ok().as_deref());
         self.out = self.out.replace("__LX_GC_THRESHOLD__", &th.to_string());
         let flag = if self.gc_blocked() { "0" } else { "1" };
@@ -4488,6 +4535,208 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         (code, Some(CTy::Future(Box::new(CTy::Unit))))
     }
 
+    /// M8：`Result<T, Timeout>` 的 C 名。`instantiate_enum("Result", ..)` 的命名
+    /// 规律是 `Result__{mangle(T)}__{mangle(E)}`，`mangle(Named)` 带 `T` 前缀。
+    fn with_timeout_result_name(&self, t: &CTy) -> String {
+        format!("Result__{}__TTimeout", self.mangle(t))
+    }
+
+    /// M8（§16.7）：`with_timeout(deadline, fut)` 的 future 构造。站点级 poll
+    /// 先 poll 内层：Ready → `Ok(值)`；Pending 且已到点 → 取消自己的计时器并
+    /// 给 `Err(Timeout::Expired)`。落败的内层 future 就地丢弃（同步清理）。
+    fn with_timeout_future_expr(&mut self, args: &[Expr], span: Span) -> (String, Option<CTy>) {
+        if args.len() != 2 {
+            self.err(
+                "LX0210",
+                "`with_timeout` 需要 2 个实参：deadline（毫秒时刻）与 Future",
+                span,
+            );
+            for a in args {
+                let _ = self.expr(a);
+            }
+            return ("0".into(), None);
+        }
+        let out = match self.peek_ty(&args[1]) {
+            Some(CTy::Future(out)) => *out,
+            _ => {
+                self.err(
+                    "LX0251",
+                    "`with_timeout` 的第二个实参必须是 Future（如 `fetch(url)`）",
+                    span,
+                );
+                let _ = self.expr(&args[0]);
+                let _ = self.expr(&args[1]);
+                return ("0".into(), None);
+            }
+        };
+        let (d, _) = self.expr_expect(&args[0], Some(CTy::I64));
+        let (fut, _) = self.expr(&args[1]);
+        let Some(tout_name) = self.instantiate_enum("Timeout", &[]) else {
+            self.err("LX0250", "内建 `Timeout` 枚举实例化失败", span);
+            return ("0".into(), None);
+        };
+        let Some(res_name) = self.instantiate_enum(
+            "Result",
+            &[out.clone(), CTy::Named(tout_name)],
+        ) else {
+            self.err("LX0250", "内建 `Result<T, Timeout>` 实例化失败", span);
+            return ("0".into(), None);
+        };
+        let res = CTy::Named(res_name);
+        let ret_c = res.c();
+        let inner_c = out.c();
+        self.wt_seq += 1;
+        let id = self.wt_seq;
+        let poll = format!("lx_wtpoll_{id}");
+        let mut body = String::new();
+        let _ = writeln!(body, "/* M8（§16.7）：第 {id} 个 `with_timeout` 站点。先 poll 内层：");
+        let _ = writeln!(body, "   Ready 就写 Ok；Pending 且到点就取消自己的计时器并写");
+        let _ = writeln!(body, "   Err(Timeout::Expired)。内层自己的计时器不动——落败的");
+        let _ = writeln!(body, "   future 按同步语义丢弃（§16.7），不在这里 await。 */");
+        let _ = writeln!(body, "static int {poll}(void *_envv, void *_ret, void *_w) {{");
+        let _ = writeln!(body, "    lx_wt_env *e = (lx_wt_env *)_envv;");
+        let _ = writeln!(body, "    if (!_w) {{");
+        let _ = writeln!(body, "        /* 驱动循环外（无 waker）：退化成同步轮询 */");
+        let _ = writeln!(body, "        while (e->inner->fn(e->inner->env, (char *)e->inner + sizeof(lx_future), (void *)0)) {{");
+        let _ = writeln!(body, "            if (lx_now_ms() >= e->deadline) goto lx_wt_expire_{id};");
+        let _ = writeln!(body, "            lx_sleep_blocking(1);");
+        let _ = writeln!(body, "        }}");
+        let _ = writeln!(body, "    }} else if (e->inner->fn(e->inner->env, (char *)e->inner + sizeof(lx_future), _w)) {{");
+        let _ = writeln!(body, "        if (lx_now_ms() >= e->deadline) goto lx_wt_expire_{id};");
+        let _ = writeln!(body, "        if (!e->tok) e->tok = lx_timer_register(e->deadline, _w);");
+        let _ = writeln!(body, "        return 1;");
+        let _ = writeln!(body, "    }}");
+        let _ = writeln!(body, "    if (e->tok) {{ lx_timer_cancel(e->tok); e->tok = 0; }}");
+        let _ = writeln!(body, "    if (_ret) {{");
+        let _ = writeln!(body, "        {ret_c} *_r = ({ret_c} *)_ret;");
+        let _ = writeln!(body, "        _r->tag = 0;  /* Ok */");
+        if out == CTy::Unit {
+            let _ = writeln!(body, "        _r->u.Ok.f0 = 0;");
+        } else {
+            let _ = writeln!(body, "        memcpy(&_r->u.Ok.f0, (char *)e->inner + sizeof(lx_future), sizeof({inner_c}));");
+        }
+        let _ = writeln!(body, "    }}");
+        let _ = writeln!(body, "    return 0;");
+        let _ = writeln!(body, "lx_wt_expire_{id}:");
+        let _ = writeln!(body, "    if (e->tok) {{ lx_timer_cancel(e->tok); e->tok = 0; }}");
+        let _ = writeln!(body, "    if (_ret) {{");
+        let _ = writeln!(body, "        {ret_c} *_r = ({ret_c} *)_ret;");
+        let _ = writeln!(body, "        _r->tag = 1;  /* Err */");
+        let _ = writeln!(body, "        _r->u.Err.f0.tag = 0;  /* Timeout::Expired */");
+        let _ = writeln!(body, "    }}");
+        let _ = writeln!(body, "    return 0;");
+        let _ = writeln!(body, "}}
+");
+        self.timer_polls.push(body);
+        let mut code = String::new();
+        let _ = writeln!(code, "__extension__ ({{");
+        let _ = writeln!(code, "    lx_wt_env *_we = (lx_wt_env *)lx_gc_alloc(sizeof(lx_wt_env));");
+        let _ = writeln!(code, "    lx_gc_keep((void *)_we);");
+        let _ = writeln!(code, "    _we->inner = {fut};");
+        let _ = writeln!(code, "    _we->deadline = (int64_t)({d});");
+        let _ = writeln!(code, "    _we->tok = 0;");
+        let _ = writeln!(code, "    lx_future *_wf = (lx_future *)lx_gc_alloc(sizeof(lx_future) + sizeof({ret_c}));");
+        let _ = writeln!(code, "    lx_gc_keep((void *)_wf);");
+        let _ = writeln!(code, "    _wf->fn = &{poll};");
+        let _ = writeln!(code, "    _wf->env = (void *)_we;");
+        let _ = writeln!(code, "    _wf;");
+        let _ = writeln!(code, "}})");
+        (code, Some(CTy::Future(Box::new(res))))
+    }
+
+    /// M8（§16.7）：`race(a, b)` 的 future 构造。每次 poll 先 a 后 b，先 Ready
+    /// 者胜；胜者写好结果立即返回 Ready，落败分支就地丢弃（同步清理）。
+    fn race_future_expr(&mut self, args: &[Expr], span: Span) -> (String, Option<CTy>) {
+        if args.len() != 2 {
+            self.err("LX0210", "`race` 需要 2 个 Future 实参", span);
+            for a in args {
+                let _ = self.expr(a);
+            }
+            return ("0".into(), None);
+        }
+        let out = match self.peek_ty(&args[0]) {
+            Some(CTy::Future(out)) => *out,
+            _ => {
+                self.err(
+                    "LX0251",
+                    "`race` 的实参必须是 Future（如 `fetch(url)`）",
+                    span,
+                );
+                for a in args {
+                    let _ = self.expr(a);
+                }
+                return ("0".into(), None);
+            }
+        };
+        let (fa, _) = self.expr(&args[0]);
+        let (fb, _) = self.expr(&args[1]);
+        let out_c = out.c();
+        let is_unit = out == CTy::Unit;
+        self.wt_seq += 1;
+        let id = self.wt_seq;
+        let poll = format!("lx_racepoll_{id}");
+        let copy = |which: &str| -> String {
+            if is_unit {
+                format!("        if (_ret) *(unsigned char *)_ret = 0;")
+            } else {
+                format!(
+                    "        if (_ret) memcpy(_ret, (char *)e->{which} + sizeof(lx_future), sizeof({out_c}));"
+                )
+            }
+        };
+        let ca = copy("a");
+        let cb = copy("b");
+        let mut body = String::new();
+        let _ = writeln!(body, "/* M8（§16.7）：第 {id} 个 `race` 站点。每次 poll 先 a 后 b，");
+        let _ = writeln!(body, "   先 Ready 者胜；胜者写完立刻返回 Ready，落败分支就地丢弃。 */");
+        let _ = writeln!(body, "static int {poll}(void *_envv, void *_ret, void *_w) {{");
+        let _ = writeln!(body, "    lx_race_env *e = (lx_race_env *)_envv;");
+        let _ = writeln!(body, "    if (!_w) {{");
+        let _ = writeln!(body, "        /* 驱动循环外（无 waker）：同步轮询到有一个 Ready */");
+        let _ = writeln!(body, "        for (;;) {{");
+        let _ = writeln!(body, "            if (!e->a->fn(e->a->env, (char *)e->a + sizeof(lx_future), (void *)0)) {{");
+        let _ = writeln!(body, "{ca}");
+        let _ = writeln!(body, "                return 0;");
+        let _ = writeln!(body, "            }}");
+        let _ = writeln!(body, "            if (!e->b->fn(e->b->env, (char *)e->b + sizeof(lx_future), (void *)0)) {{");
+        let _ = writeln!(body, "{cb}");
+        let _ = writeln!(body, "                return 0;");
+        let _ = writeln!(body, "            }}");
+        let _ = writeln!(body, "            lx_sleep_blocking(1);");
+        let _ = writeln!(body, "        }}");
+        let _ = writeln!(body, "    }}");
+        let _ = writeln!(body, "    if (!e->a->fn(e->a->env, (char *)e->a + sizeof(lx_future), _w)) {{");
+        let _ = writeln!(body, "{ca}");
+        let _ = writeln!(body, "        return 0;");
+        let _ = writeln!(body, "    }}");
+        let _ = writeln!(body, "    if (!e->b->fn(e->b->env, (char *)e->b + sizeof(lx_future), _w)) {{");
+        let _ = writeln!(body, "{cb}");
+        let _ = writeln!(body, "        return 0;");
+        let _ = writeln!(body, "    }}");
+        let _ = writeln!(body, "    return 1;");
+        let _ = writeln!(body, "}}
+");
+        self.timer_polls.push(body);
+        let slot = if is_unit {
+            "sizeof(lx_future)".to_string()
+        } else {
+            format!("sizeof(lx_future) + sizeof({out_c})")
+        };
+        let mut code = String::new();
+        let _ = writeln!(code, "__extension__ ({{");
+        let _ = writeln!(code, "    lx_race_env *_re = (lx_race_env *)lx_gc_alloc(sizeof(lx_race_env));");
+        let _ = writeln!(code, "    lx_gc_keep((void *)_re);");
+        let _ = writeln!(code, "    _re->a = {fa};");
+        let _ = writeln!(code, "    _re->b = {fb};");
+        let _ = writeln!(code, "    lx_future *_rf = (lx_future *)lx_gc_alloc({slot});");
+        let _ = writeln!(code, "    lx_gc_keep((void *)_rf);");
+        let _ = writeln!(code, "    _rf->fn = &{poll};");
+        let _ = writeln!(code, "    _rf->env = (void *)_re;");
+        let _ = writeln!(code, "    _rf;");
+        let _ = writeln!(code, "}})");
+        (code, Some(CTy::Future(Box::new(out))))
+    }
+
     /// M7：suspending async fn / `yield_now` 调用的 poll 形态构造：
     /// `lx_future{fn=&lx_{name}_poll, env=参数+_state+_pK×N 打包}`，结果槽
     /// 仍内联在 future 之后。typedef 由 gen_async_poll 预生成（文件级）。
@@ -4522,6 +4771,12 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         }
         if name == "sleep" {
             return self.sleep_future_expr(args, base.span);
+        }
+        if name == "with_timeout" {
+            return self.with_timeout_future_expr(args, base.span);
+        }
+        if name == "race" {
+            return self.race_future_expr(args, base.span);
         }
         let Some(sig) = self.fns.get(&name).cloned() else {
             self.err("LX0250", format!("未知函数 `{name}`"), base.span);
@@ -6368,6 +6623,17 @@ static void __N___clear(__N__ *m) {
 
     /// 若变量被内层闭包捕获，就在当前位置分配堆单元并登记映射；
     /// 返回 true 表示已经生成声明，调用方不要再生成普通 `v_name`。
+    /// M7：状态机体里局部量已提升进 env（槽位是 `e->v_*` 字段表达式），
+    /// 没有 C 声明可写。匹配/解构绑定统一走这里：有状态机体时只赋值，
+    /// 否则带类型声明。
+    fn decl_assign(&self, indent: &str, ty: &CTy, slot: &str, value: &str) -> String {
+        if self.sm.is_some() {
+            format!("{indent}{slot} = {value};\n")
+        } else {
+            format!("{indent}{} {slot} = {value};\n", ty.c_slot())
+        }
+    }
+
     fn bind_captured(
         &mut self,
         out: &mut String,
@@ -8591,6 +8857,19 @@ static void __N___clear(__N__ *m) {
                         // M8：`sleep(ms)` → Future<()>；`deadline_in(ms)` → i64 时刻
                         "sleep" => Some(CTy::Future(Box::new(CTy::Unit))),
                         "deadline_in" => Some(CTy::I64),
+                        "with_timeout" => {
+                            let t = args.get(1).and_then(|a| self.peek_ty(a));
+                            match t {
+                                Some(CTy::Future(out)) => Some(CTy::Future(Box::new(
+                                    CTy::Named(self.with_timeout_result_name(&out)),
+                                ))),
+                                _ => None,
+                            }
+                        }
+                        "race" => match args.first().and_then(|a| self.peek_ty(a)) {
+                            Some(f @ CTy::Future(_)) => Some(f),
+                            _ => None,
+                        },
                         "cleanup_total" | "cleanup_failures" | "cleanup_overflow"
                         | "cleanup_spilled" => Some(CTy::I32),
                         "cleanup_spill" => Some(CTy::Unit),
@@ -9314,7 +9593,7 @@ static void __N___clear(__N__ *m) {
                             let captured =
                                 self.bind_captured(&mut b, arm_indent, name, &t, "m_scrut");
                             if !captured {
-                                let _ = writeln!(b, "{arm_indent}{} {slot} = m_scrut;", t.c());
+                                b.push_str(&self.decl_assign(arm_indent, &t, &slot, "m_scrut"));
                                 self.register_drop_local(name, &slot, &t);
                             }
                             // 整个被匹配值搬进绑定变量：place 侧不必再释放
@@ -9858,7 +10137,7 @@ static void __N___clear(__N__ *m) {
                 let slot = self.declare_slot(name, ty);
                 let captured = self.bind_captured(&mut b, indent, name, ty, value);
                 if !captured {
-                    let _ = writeln!(b, "{indent}{} {slot} = {value};", ty.c_slot());
+                    b.push_str(&self.decl_assign(indent, ty, &slot, value));
                 }
                 // §7.2：`match` 分支的绑定是「把载荷移出来」，绑定变量接管所有权，
                 // 由分支作用域释放；`let` 解构仍是拷贝视图，不登记（避免与被解构者重复）
@@ -12734,6 +13013,12 @@ static void __N___clear(__N__ *m) {
             "sleep" => {
                 return self.sleep_future_expr(args, span);
             }
+            "with_timeout" => {
+                return self.with_timeout_future_expr(args, span);
+            }
+            "race" => {
+                return self.race_future_expr(args, span);
+            }
             "deadline_in" => {
                 if args.len() != 1 {
                     self.err("LX0210", "`deadline_in` 需要 1 个时长实参（毫秒）", span);
@@ -15306,6 +15591,112 @@ b"""
 
     /// M1（§17.1 的运行时前提）：GC 多线程化——TLS 私有状态、线程注册表、
     /// 分配锁停世。单线程快路径（lx_gc_mt==0）行为与原实现一致。
+    /// M8（§16.7）：`with_timeout` 站点级 poll 的完整形态——先 poll 内层、
+    /// Ready 写 Ok、到点取消自己计时器写 Err(Timeout::Expired)、无 waker 退化。
+    #[test]
+    fn with_timeout_emits_timer_wrapper() {
+        let src = r#"
+async fn slow(): i32 {
+    sleep(50.ms).await
+    1
+}
+async fn use_it(): i32 {
+    let r = with_timeout(deadline_in(10.ms), slow()).await
+    match r {
+        Result::Ok(v) => v,
+        Result::Err(t) => -1,
+    }
+}
+fn main() {
+    task_group {
+        let h = spawn use_it().await
+        println(h.await)
+    }
+}
+"#;
+        let (c, d) = gen_c(src);
+        assert!(d.is_empty(), "实际：{d:?}");
+        // 内建单变体类型 + 自己实例化（否则 Result 的 typedef 缺少依赖）
+        assert!(c.contains("typedef struct Timeout { int32_t tag; } Timeout;"), "缺少 Timeout");
+        assert!(c.contains("typedef struct Result__i32__TTimeout"), "缺少 Result 实例");
+        assert!(c.contains("typedef struct lx_wt_env"));
+        // 站点级 poll，必须先定义后引用
+        let def = c.find("static int lx_wtpoll_1(void *_envv").expect("缺少 lx_wtpoll_1");
+        let use_ = c.find("_wf->fn = &lx_wtpoll_1;").expect("没有引用 lx_wtpoll_1");
+        assert!(def < use_, "站点级 poll 定义在引用之后");
+        // Ready → Ok；到点 → Err(Timeout::Expired)；都要取消自己的计时器
+        assert!(c.contains("_r->tag = 0;  /* Ok */") && c.contains("_r->tag = 1;  /* Err */"));
+        assert!(c.contains("_r->u.Err.f0.tag = 0;  /* Timeout::Expired */"));
+        assert!(c.contains("if (!e->tok) e->tok = lx_timer_register(e->deadline, _w);"));
+        assert!(c.contains("if (e->tok) { lx_timer_cancel(e->tok); e->tok = 0; }"));
+        // 无 waker 退化同步轮询（1ms 一醒）
+        assert!(c.contains("lx_sleep_blocking(1);"), "缺少阻塞退化");
+        // 占位符必须已回填
+        assert!(!c.contains("/*__LX_TIMER_POLLS__*/"), "站点级 poll 占位符未回填");
+    }
+
+    /// M8（§16.7）：`race` 每次先 poll a 再 b，先 Ready 者胜，结果拷自身。
+    #[test]
+    fn race_emits_two_branch_poll() {
+        let src = r#"
+async fn slow(): i32 {
+    sleep(50.ms).await
+    1
+}
+async fn quick(): i32 {
+    2
+}
+async fn pick(): i32 {
+    race(slow(), quick()).await
+}
+fn main() {
+    task_group {
+        let h = spawn pick().await
+        println(h.await)
+    }
+}
+"#;
+        let (c, d) = gen_c(src);
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("typedef struct lx_race_env"));
+        let def = c.find("static int lx_racepoll_1(void *_envv").expect("缺少 lx_racepoll_1");
+        let use_ = c.find("_rf->fn = &lx_racepoll_1;").expect("没有引用 lx_racepoll_1");
+        assert!(def < use_, "站点级 poll 定义在引用之后");
+        // 先 a 后 b，各拷自己的结果槽
+        let a_i = c.find("if (!e->a->fn(").expect("缺少 a 分支");
+        let b_i = c.find("if (!e->b->fn(").expect("缺少 b 分支");
+        assert!(a_i < b_i, "race 分支顺序不对");
+        assert!(c.contains("memcpy(_ret, (char *)e->a + sizeof(lx_future), sizeof(int32_t));"));
+        assert!(c.contains("memcpy(_ret, (char *)e->b + sizeof(lx_future), sizeof(int32_t));"));
+    }
+
+    /// M7 状态机里匹配绑定没有 C 声明可写：载荷绑定必须只赋值（槽位是 e->v_*）。
+    #[test]
+    fn match_binding_in_state_machine_has_no_decl() {
+        let src = r#"
+async fn f(): i32 {
+    sleep(1.ms).await
+    let o = Option::Some(5)
+    match o {
+        Option::Some(v) => v,
+        Option::None => 0,
+    }
+}
+fn main() {
+    task_group {
+        let h = spawn f().await
+        println(h.await)
+    }
+}
+"#;
+        let (c, d) = gen_c(src);
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            !c.contains("int32_t (e->v_v)"),
+            "状态机体里给提升槽位写了 C 声明"
+        );
+    }
+
     #[test]
     fn gc_runtime_is_thread_ready() {
         let (c, d) = gen_c("fn main() { println(1) }");

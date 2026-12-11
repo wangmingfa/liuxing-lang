@@ -1,0 +1,30 @@
+// §16.7 超时（M8）：`with_timeout(deadline, fut)` 返回 `Result<T, Timeout>`。
+// 内层 future 先 Ready 就给 Ok；到点还没好就取消自己的计时器、给
+// Err(Timeout::Expired)，落败的 future 就地丢弃（同步清理，不 await 它）。
+//
+// 偏差（README 已知限制 30）：规范写 `Result<T, Timeout<E>>`，v1 的
+// `Future<T>` 拿不到内层错误类型，所以只有单变体 `Timeout { Expired }`。
+//
+// 预期输出：-1 / 7
+
+async fn slowTask(): i32 {
+    sleep(200.ms).await
+    7
+}
+
+async fn bounded(limit: i64): i32 {
+    let r = with_timeout(deadline_in(limit), slowTask()).await
+    match r {
+        Result::Ok(v) => v,
+        Result::Err(t) => -1,
+    }
+}
+
+fn main() {
+    task_group {
+        let a = spawn bounded(50).await
+        println(a.await)          // 50ms 到点、slowTask 还没好 → 超时
+        let b = spawn bounded(500).await
+        println(b.await)          // 500ms > 200ms → 正常拿到 7
+    }
+}
