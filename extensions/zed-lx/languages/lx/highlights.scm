@@ -5,10 +5,11 @@
   "if" "else" "match" "as" "mod" "use"
 ] @keyword
 
-; 保留字（SPEC §2.3）：语法保留、语义未启用，单独标出避免被当成普通标识符
-[
-  "dyn" "move" "ref" "where" "async" "await" "unsafe"
-] @keyword.reserved
+; 保留字（SPEC §2.3）：编译器认识、但 Tree-sitter 语法里没有对应 token，
+; 所以只能按标识符内容匹配。写成字面量会让整份查询加载失败
+; （`Invalid node type "dyn"`，Zed 会丢掉全部高亮）。
+((identifier) @keyword.reserved
+  (#match? @keyword.reserved "^(dyn|move|ref|where|async|await|unsafe)$"))
 
 [
   "true" "false"
