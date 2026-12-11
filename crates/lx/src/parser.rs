@@ -400,6 +400,7 @@ impl Parser<'_, '_> {
         Program {
             items,
             pkg_deps: Vec::new(),
+            pkg_prefixes: Vec::new(),
         }
     }
 

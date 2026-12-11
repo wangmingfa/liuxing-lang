@@ -6,4 +6,5 @@ fn main() {
     println(parse("42"))            // 42 的两个字节 × 2 = 4
     println(two(5))                 // 10
     println(json::util::twice(7))   // 14
+    println(json::loud("lx"))       // 依赖的依赖（json → text）：lx → LX
 }

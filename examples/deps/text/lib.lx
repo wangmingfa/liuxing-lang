@@ -1,0 +1,5 @@
+// 依赖的依赖（C15）：`json` 声明 `text = "../text"`，所以它的模块键是
+// `json::text::…`，只有 `json` 自己能直接引用，入口包写 `text::…` 会报 LX0280。
+pub fn shout(s: str): str {
+    @upper::up(s)
+}

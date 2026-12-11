@@ -41,6 +41,8 @@ pub struct Renamer {
     uses: HashMap<String, HashMap<String, String>>,
     /// 依赖别名：这些名字是别的包的根，`@`/裸名查找在包边界停住
     pkg_deps: Vec<String>,
+    /// C15：所有依赖包的键前缀，用来算当前模块的包边界
+    pkg_prefixes: Vec<String>,
 }
 
 /// 改写整个程序：返回摊平 + 改名后的项列表。
@@ -53,6 +55,7 @@ pub fn rename_program(prog: &Program) -> Program {
         enums: HashSet::new(),
         uses: HashMap::new(),
         pkg_deps: prog.pkg_deps.clone(),
+        pkg_prefixes: prog.pkg_prefixes.clone(),
     };
     let mut base = Vec::new();
     r.collect(&prog.items, &mut base);
@@ -62,6 +65,7 @@ pub fn rename_program(prog: &Program) -> Program {
     let mut base = Vec::new();
     r.rewrite_items(&prog.items, &mut base, &mut out);
     Program {
+        pkg_prefixes: prog.pkg_prefixes.clone(),
         items: out,
         pkg_deps: prog.pkg_deps.clone(),
     }
@@ -130,12 +134,16 @@ impl Renamer {
     // ---- 解析 -----------------------------------------------------------
 
     /// 源码路径 → 候选绝对键（与 sema::path_keys 同一套规则）
-    /// 当前包的根在模块路径里的长度（入口包 0，依赖包 1 = 别名那段）
+    /// 当前包的根在模块路径里的长度（入口包 0，依赖包是前缀段数）
     fn pkg_root_len(&self, base: &[String]) -> usize {
-        match base.first() {
-            Some(first) if self.pkg_deps.contains(first) => 1,
-            _ => 0,
+        let mut best = 0;
+        for p in &self.pkg_prefixes {
+            let n = p.split("::").count();
+            if n > best && n <= base.len() && p.split("::").zip(base).all(|(a, b)| a == b) {
+                best = n;
+            }
         }
+        best
     }
 
     fn candidates(&self, base: &[String], segs: &[String]) -> Vec<String> {

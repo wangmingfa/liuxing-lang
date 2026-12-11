@@ -13,6 +13,9 @@ pub struct Program {
     /// 依赖别名（来自 `lx.toml [deps]`）。语义分析与改名器靠它判断
     /// 「路径首段是别的包」：`@`/裸名向上查找到包边界为止。
     pub pkg_deps: Vec<String>,
+    /// C15：所有依赖包的键前缀（`json`、`json::text`）。语义分析/改名器据此判断
+    /// 「当前模块属于哪个包」，`@` 与 `super::` 的上界、裸名向上查找的边界都按它算。
+    pub pkg_prefixes: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -958,6 +961,7 @@ impl IntoProgram for Vec<Item> {
         Program {
             items: self,
             pkg_deps: Vec::new(),
+            pkg_prefixes: Vec::new(),
         }
     }
 }
@@ -1002,6 +1006,7 @@ pub fn lower_struct_methods(prog: Program) -> Program {
                             lower_struct_methods(Program {
                                 items,
                                 pkg_deps: Vec::new(),
+                                pkg_prefixes: Vec::new(),
                             })
                             .items
                         }),
@@ -1014,6 +1019,7 @@ pub fn lower_struct_methods(prog: Program) -> Program {
     Program {
         items,
         pkg_deps: Vec::new(),
+        pkg_prefixes: Vec::new(),
     }
 }
 
