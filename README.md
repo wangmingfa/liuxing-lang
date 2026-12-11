@@ -268,7 +268,7 @@ examples/
   iterators.lx        `Vec` 急切组合子：`filter`/`fold`/`reduce`/`map`/`take`/`skip`/`enumerate`/`zip`/`any`/`all`/`for_each`、捕获谓词、反推元素类型、元组元素（可 `lx run`）
   multi_bin/          一个包两支入口：`[[bin]]` 登记 `tool`/`bench`，共用 `lib.lx`（`lx run --bin tool`）
   multi_file/         跨文件模块：`main.lx` + `geom.lx` + `shape.lx` + `shape/poly.lx`，按 `@` 路径自动加载，只跑入口即可（可 `lx run`）
-assets/               logo（`logo.svg` 徽标、`logo-badge.svg` 深色底板）
+assets/               logo（`logo.svg` 徽标、`logo-badge.svg` 深色底板、`gen_logo.py` 生成脚本）
 docs/                 官方教程（按学习顺序拆分，入口 docs/00.index.md）
 extensions/           编辑器扩展：Zed（tree-sitter + lsp）与 VSCode（TextMate + lsp）
 env.sh                非交互 shell 的工具链路径
