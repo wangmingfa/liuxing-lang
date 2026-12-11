@@ -1,0 +1,81 @@
+// core 标准库自测：`core/str.lx` 覆盖内建字符串方法后的行为。
+// 每条前面是调用、后面是期望值，由 `crates/lx/tests/core_std.rs` 整体比对。
+// 覆盖的边界：空串、纯空白、非重叠匹配、空模式、越界长度、CRLF。
+
+fn show(s: str) {
+    println("[" + s + "]")
+}
+
+fn main() {
+    // trim 系列：空白集只认空格 / 制表 / 换行 / 回车
+    show("  a  ".trim())
+    show("\t\n a \r\n".trim())
+    show("".trim())
+    show("   ".trim())
+    println(" \ta b\t ".trim_start().len())
+    println(" \ta b\t ".trim_end().len())
+
+    // 子串搜索
+    println("hello".index_of("ll"))
+    println("hello".index_of(""))
+    println("hi".index_of("hello"))
+    println("hello".contains("ell"))
+    println("hello".contains("xyz"))
+    println("hi".starts_with(""))
+    println("hi".ends_with(""))
+    println("abc".ends_with("bc"))
+    println("abc".starts_with("bc"))
+
+    // count：非重叠，空模式 0
+    println("aaaa".count("aa"))
+    println("abc".count(""))
+    println("aaaa".count("a"))
+
+    // replace：非重叠，空模式原样返回
+    show("aaa".replace("aa", "b"))
+    show("abc".replace("", "x"))
+    show("a,b,c".replace(",", " | "))
+
+    // repeat：n <= 0 得空串
+    show("ab".repeat(3))
+    show("ab".repeat(0))
+    show("ab".repeat(-2))
+
+    // lines 边界：末尾换行不产空行、CRLF 去 \r、空串 0 段
+    let l1 = "a\r\nb\n\nc".lines()
+    println(l1.len())
+    println("".lines().len())
+    let l3 = "\n".lines()
+    println(l3.len())
+    println(l3[0].len())
+    println("a\n".lines().len())
+
+    // split 边界：保留空段、空分隔符整串一段
+    let s1 = "a,b,,c".split(",")
+    println(s1.len())
+    let s2 = "".split(",")
+    println(s2.len())
+    println(s2[0].len())
+    let s3 = "a".split("")
+    println(s3.len())
+    println(s3[0])
+    println("".split("").len())
+
+    // split_whitespace：忽略连续空白、首尾不产空段
+    let ws = "  a  b\t c \n".split_whitespace()
+    println(ws.len())
+    show(ws[0] + ws[1] + ws[2])
+    println("".split_whitespace().len())
+    println("   ".split_whitespace().len())
+
+    // strip_prefix / strip_suffix：命中得 Some，否则 None
+    show("prefix-body".strip_prefix("prefix-").unwrap_or("?"))
+    show("body-suffix".strip_suffix("-suffix").unwrap_or("?"))
+    show("abc".strip_prefix("x").unwrap_or("none"))
+    show("abc".strip_suffix("x").unwrap_or("none"))
+
+    // rindex_of：最后一次出现，空模式得 len
+    println("a.b.c".rindex_of("."))
+    println("abc".rindex_of(""))
+    println("abc".rindex_of("zz"))
+}

@@ -1,0 +1,308 @@
+// lx 核心标准库 · 字符串算法层（`core` 是编译器预置模块，无需 import）
+//
+// 分层约定：
+// - 原语层留在 codegen 的 C 运行期（`lx_str_concat`、`lx_utf8_decode`、`lx_str_len`）：
+//   内存分配、GC、字节视图构造这些 lx 自己实现不了；
+// - 算法层（本文件）用 lx 写，可读、可改、可测。`impl str` 与内建方法同名，
+//   加载顺序上 core 先注册、用户后注册，所以用户写同名 `impl str` 可以覆盖这里。
+//
+// 两个必须记住的字节层细节：
+// 1. `s[i]` 是 `char`（单字节、有符号），`char as u32` 会符号扩展，
+//    取无符号字节要 `(s[i] as u32) & 0xFF`；
+// 2. `s.len()` 是 `usize`，和 `i64` 一起算时必须显式 `as i64`。
+
+// 内建 `trim` 系列的空白集（只认 ASCII，非 ASCII 原样保留）
+fn core_is_ws(c: char): bool {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r'
+}
+
+// `s` 从 `i` 开始是否完整匹配 `pat`（调用方保证 i 不越界）
+fn core_matches_at(s: str, i: i64, pat: str): bool {
+    let n = s.len() as i64
+    let m = pat.len() as i64
+    if i + m > n {
+        return false
+    }
+    let mut k: i64 = 0
+    while k < m {
+        if s[i + k] != pat[k] {
+            return false
+        }
+        k = k + 1
+    }
+    return true
+}
+
+// 从左到右第一个匹配位置；空模式算 0，未命中 -1（与内建 `index_of` 一致）
+fn core_index_of(s: str, pat: str): i64 {
+    let n = s.len() as i64
+    let m = pat.len() as i64
+    if m == 0 {
+        return 0
+    }
+    if m > n {
+        return -1
+    }
+    let mut i: i64 = 0
+    while i + m <= n {
+        if core_matches_at(s, i, pat) {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+impl str {
+    // UTF-8 解码成码点；坏字节按 U+FFFD 替换，不报错
+    fn chars(&self): Vec<u32> {
+        let mut out: Vec<u32> = Vec::new()
+        let n = self.len() as i64
+        let mut i: i64 = 0
+        while i < n {
+            let (cp, step) = core_utf8_decode(self, i)
+            out.push(cp)
+            i = i + step
+        }
+        return out
+    }
+
+    // 按 `\n` 切行，行尾 `\r` 去掉；末尾换行不产生空行
+    fn lines(&self): Vec<str> {
+        let mut out: Vec<str> = Vec::new()
+        let n = self.len() as i64
+        let mut i: i64 = 0
+        let mut start: i64 = 0
+        while i <= n {
+            if i == n || self[i] == '\n' {
+                let mut end = i
+                if end > start && self[end - 1] == '\r' {
+                    end = end - 1
+                }
+                if i < n || end > start {
+                    out.push(self[start..end])
+                }
+                start = i + 1
+            }
+            i = i + 1
+        }
+        return out
+    }
+
+    // 按分隔符非重叠切分，保留空段；空分隔符整串作一段
+    fn split(&self, sep: str): Vec<str> {
+        // 单出口：借用检查不做流敏感分割，多出口会让 `out` 被标成已移动
+        let mut out: Vec<str> = Vec::new()
+        let n = self.len() as i64
+        let m = sep.len() as i64
+        if m == 0 {
+            out.push(self)
+        } else {
+            let mut i: i64 = 0
+            let mut done = false
+            while i <= n && !done {
+                let rest = self[i..n]
+                let j = core_index_of(rest, sep)
+                if j < 0 {
+                    out.push(rest)
+                    done = true
+                } else {
+                    out.push(self[i..i + j])
+                    i = i + j + m
+                }
+            }
+        }
+        return out
+    }
+
+    fn trim_start(&self): str {
+        let n = self.len() as i64
+        let mut lo: i64 = 0
+        while lo < n && core_is_ws(self[lo]) {
+            lo = lo + 1
+        }
+        return self[lo..n]
+    }
+
+    fn trim_end(&self): str {
+        let n = self.len() as i64
+        let mut hi: i64 = n
+        while hi > 0 && core_is_ws(self[hi - 1]) {
+            hi = hi - 1
+        }
+        return self[0..hi]
+    }
+
+    fn trim(&self): str {
+        return self.trim_start().trim_end()
+    }
+
+    fn starts_with(&self, pat: str): bool {
+        return core_index_of(self, pat) == 0
+    }
+
+    fn ends_with(&self, pat: str): bool {
+        let n = self.len() as i64
+        let m = pat.len() as i64
+        if m > n {
+            return false
+        }
+        return core_matches_at(self, n - m, pat)
+    }
+
+    fn contains(&self, pat: str): bool {
+        return core_index_of(self, pat) >= 0
+    }
+
+    fn index_of(&self, pat: str): i64 {
+        return core_index_of(self, pat)
+    }
+
+    // 非重叠计数；空模式算 0（与内建 `count` 一致）
+    fn count(&self, pat: str): usize {
+        let n = self.len() as i64
+        let m = pat.len() as i64
+        if m == 0 {
+            return 0
+        }
+        let mut hits: usize = 0
+        let mut i: i64 = 0
+        while i + m <= n {
+            if core_matches_at(self, i, pat) {
+                hits = hits + 1
+                i = i + m
+            } else {
+                i = i + 1
+            }
+        }
+        return hits
+    }
+
+    // 非重叠替换；空模式原样返回。逐片段拼接，长串上是 O(n²)（见 README 已知限制）
+    fn replace(&self, from: str, to: str): str {
+        let n = self.len() as i64
+        let m = from.len() as i64
+        if m == 0 {
+            return self
+        }
+        let mut out = ""
+        let mut i: i64 = 0
+        while i < n {
+            if core_matches_at(self, i, from) {
+                out = out + to
+                i = i + m
+            } else {
+                out = out + self[i..i + 1]
+                i = i + 1
+            }
+        }
+        return out
+    }
+
+    // 按任意 ASCII 空白切分，忽略连续空白，首尾不产生空段
+    fn split_whitespace(&self): Vec<str> {
+        let mut out: Vec<str> = Vec::new()
+        let n = self.len() as i64
+        let mut i: i64 = 0
+        while i < n {
+            while i < n && core_is_ws(self[i]) {
+                i = i + 1
+            }
+            let start = i
+            while i < n && !core_is_ws(self[i]) {
+                i = i + 1
+            }
+            if i > start {
+                out.push(self[start..i])
+            }
+        }
+        return out
+    }
+
+    // 去掉前缀/后缀，没有就 None（Rust `strip_prefix`/`strip_suffix` 语义）
+    fn strip_prefix(&self, pat: str): Option<str> {
+        if !self.starts_with(pat) {
+            return Option::None
+        }
+        let n = self.len() as i64
+        let m = pat.len() as i64
+        return Option::Some(self[m..n])
+    }
+
+    fn strip_suffix(&self, pat: str): Option<str> {
+        if !self.ends_with(pat) {
+            return Option::None
+        }
+        let n = self.len() as i64
+        let m = pat.len() as i64
+        return Option::Some(self[0..n - m])
+    }
+
+    // 最后一次出现的位置；空模式得 len（对齐 Rust `rfind`）
+    fn rindex_of(&self, pat: str): i64 {
+        let n = self.len() as i64
+        let m = pat.len() as i64
+        if m == 0 {
+            return n
+        }
+        let mut i = n - m
+        while i >= 0 {
+            if core_matches_at(self, i, pat) {
+                return i
+            }
+            i = i - 1
+        }
+        return -1
+    }
+
+    // 重复 n 次；n <= 0 得空串。循环拼接，大 n 上是 O(n²)
+    fn repeat(&self, n: i64): str {
+        if n <= 0 {
+            return ""
+        }
+        let mut out = ""
+        let mut k: i64 = 0
+        while k < n {
+            out = out + self
+            k = k + 1
+        }
+        return out
+    }
+}
+
+// 解出一个码点，返回 (码点, 消耗字节数)；形状校验与内建 `lx_utf8_decode` 一致
+fn core_utf8_decode(s: str, i: i64): (u32, i64) {
+    let n = s.len() as i64
+    let b0 = (s[i] as u32) & 0xFF
+    if b0 < 0x80 {
+        return (b0, 1_i64)
+    }
+    let mut len: i64 = 0
+    if b0 >= 0xF0 {
+        len = 4
+    } else if b0 >= 0xE0 {
+        len = 3
+    } else if b0 >= 0xC0 {
+        len = 2
+    }
+    if len == 0 || i + len > n {
+        return (0xFFFD, 1_i64)
+    }
+    let mut mask: u32 = 0x1F
+    if len == 3 {
+        mask = 0x0F
+    } else if len == 4 {
+        mask = 0x07
+    }
+    let mut cp: u32 = b0 & mask
+    let mut k: i64 = 1
+    while k < len {
+        let cc = (s[i + k] as u32) & 0xFF
+        if (cc & 0xC0) != 0x80 {
+            return (0xFFFD, 1_i64)
+        }
+        cp = (cp << 6) | (cc & 0x3F)
+        k = k + 1
+    }
+    return (cp, len)
+}

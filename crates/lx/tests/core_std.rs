@@ -1,0 +1,100 @@
+//! 预置标准库 `core`（`core/str.lx`）的端到端回归：
+//! 编译器把 core 内嵌进每个程序，`impl str` 覆盖内建方法，这里比对实际输出。
+
+use std::path::PathBuf;
+use std::process::Command;
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+}
+
+#[test]
+fn core_str_methods_match_expectation() {
+    let entry = repo_root().join("tests/core/str_core.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    // Windows 的 println 输出 CRLF，比较前统一成 LF
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = "\
+[a]
+[a]
+[]
+[]
+5
+5
+2
+0
+-1
+true
+false
+true
+true
+true
+false
+2
+0
+4
+[ba]
+[abc]
+[a | b | c]
+[ababab]
+[]
+[]
+4
+0
+1
+0
+1
+4
+1
+0
+1
+a
+1
+3
+[abc]
+0
+0
+[body]
+[body]
+[none]
+[none]
+3
+3
+-1
+";
+    assert_eq!(stdout, want, "stderr:\n{stderr}");
+}
+
+/// `core` 是保留命名空间：用户自己定义同名模块应在加载阶段被挡住
+#[test]
+fn user_core_module_is_rejected() {
+    let dir = std::env::temp_dir().join(format!("lx-core-reserved-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("core")).expect("建临时目录失败");
+    let main = dir.join("main.lx");
+    std::fs::write(&main, "fn main() { println(@core::mine::f()) }\n").expect("写 main.lx 失败");
+    std::fs::write(dir.join("core/mine.lx"), "pub fn f(): i32 { 1 }\n")
+        .expect("写 core/mine.lx 失败");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("check")
+        .arg(&main)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "应当报错；stderr:\n{stderr}");
+    assert!(stderr.contains("LX0295"), "期望 LX0295；stderr:\n{stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

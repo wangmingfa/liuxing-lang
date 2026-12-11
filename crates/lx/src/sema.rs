@@ -252,6 +252,8 @@ struct MethodInfo {
     span: Span,
     /// `blocking fn`（§17.5）：drop 内调用报 E0214
     is_blocking: bool,
+    /// 来自编译器预置的 `core` 模块（§6.19）：用户 impl 可以同名覆盖它
+    from_core: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -968,8 +970,18 @@ impl Checker {
                             .map(|t| self.lower_ty(t, &generics, m.span))
                             .unwrap_or(Ty::Unit);
                         if let Some(name) = &key {
+                            let from_core =
+                                self.mod_path.first().map(|s| s == "core").unwrap_or(false);
+                            // 用户 impl 可以覆盖 core 预置方法（标准库迁移通道，§6.19）；
+                            // 两个用户 impl 重名、或 core 内部重名仍然报错。
+                            let overrides_core = self
+                                .methods
+                                .get(&(name.clone(), m.name.clone()))
+                                .map(|old| old.from_core && !from_core)
+                                .unwrap_or(false);
                             if self.methods.contains_key(&(name.clone(), m.name.clone()))
                                 && m.name != "drop"
+                                && !overrides_core
                             {
                                 // 重复的 drop 由 drop_analysis 统一报 E0202（§2.1），避免同一处两码
                                 self.err_at(
@@ -989,6 +1001,7 @@ impl Checker {
                                     ret,
                                     span: m.span,
                                     is_blocking: m.is_blocking,
+                                    from_core,
                                 },
                             );
                         }

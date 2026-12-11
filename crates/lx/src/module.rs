@@ -153,6 +153,7 @@ impl SourceMap {
 /// 递归深度上限，防御异常嵌套。
 const MAX_DEPTH: usize = 32;
 
+#[derive(Clone)]
 struct LoadedFile {
     path: String,
     src: Rc<str>,
@@ -160,6 +161,53 @@ struct LoadedFile {
 
 /// 从入口文件出发，按 `@` / `self::` / `super::` 引用按需加载模块文件，
 /// 返回合并源码与来源映射。没有依赖（不读 `lx.toml`）时的简写。
+/// 编译器预置的标准库：编译期内嵌，任何程序都参与编译。
+///
+/// 为什么要无条件加载：`impl` 是全局扩展，不是「用到才引入」的普通项。
+/// 如果按引用加载，没人写 `@core::str` 就不会编译 core，`s.chars()` 只能落回内建。
+/// 新增文件在这里加一行即可（`include_str!` 会让 cargo 跟踪改动）。
+const CORE_FILES: &[(&str, &str)] = &[("str", include_str!("../../../core/str.lx"))];
+
+/// `core` 是标准库保留的命名空间
+const CORE_ROOT: &str = "core";
+
+/// 把预置标准库挂到模块树根下（`mod core { mod str { … } }`），
+/// SourceMap 里记成 `@core/str.lx`，诊断能指回仓库里的源文件。
+fn inject_core(loaded: &mut BTreeMap<String, LoadedFile>) -> Result<(), ModuleError> {
+    if let Some(k) = loaded
+        .keys()
+        .find(|k| k.as_str() == CORE_ROOT || k.starts_with("core::"))
+    {
+        let f = &loaded[k];
+        return Err(ModuleError::new(
+            "LX0295",
+            format!("`core` 是标准库保留的模块名，不能再定义自己的 `{k}`；请改名"),
+            &f.path,
+            &f.src,
+            Span::new(0, 0),
+        ));
+    }
+    // 模块树要靠祖先锚点串起来：`emit` 从根往下走，没有 `core` 这个 key
+    // 就找不到 `core::str`，整块标准库会静默消失。
+    loaded.insert(
+        CORE_ROOT.to_string(),
+        LoadedFile {
+            path: "@core".into(),
+            src: Rc::from(""),
+        },
+    );
+    for (name, src) in CORE_FILES {
+        loaded.insert(
+            format!("{CORE_ROOT}::{name}"),
+            LoadedFile {
+                path: format!("@core/{name}.lx"),
+                src: Rc::from(*src),
+            },
+        );
+    }
+    Ok(())
+}
+
 pub fn expand_file(
     src: &str,
     path: &str,
@@ -187,10 +235,24 @@ pub fn expand_file_with(
         node: 0,
     };
     load_module(&pkg, &[], path, src, res, graph, &mut loaded, 0)?;
+    inject_core(&mut loaded)?;
 
     let mut out = String::new();
     let mut chunks: Vec<Chunk> = Vec::new();
-    emit(&[], &loaded, &mut out, &mut chunks);
+    // 预置标准库排在用户程序之前：注册顺序决定优先级，后注册的同名方法覆盖先注册的，
+    // 所以 core 必须先落地，用户写同名 `impl str` 才能接管（§6.19）。
+    if loaded.contains_key(CORE_ROOT) {
+        out.push_str(&format!("mod {CORE_ROOT} {{\n"));
+        emit(&[CORE_ROOT.to_string()], &loaded, &mut out, &mut chunks);
+        out.push_str("\n}\n");
+        // 去掉 `core` 锚点后根展开不会再走一遍子模块（`core::str` 的键带 `::`，
+        // 不是根的直接子），避免同一份源码进两次
+        let mut user_loaded = loaded.clone();
+        user_loaded.remove(CORE_ROOT);
+        emit(&[], &user_loaded, &mut out, &mut chunks);
+    } else {
+        emit(&[], &loaded, &mut out, &mut chunks);
+    }
     Ok((
         out,
         SourceMap {
@@ -851,7 +913,8 @@ mod tests {
     fn unreferenced_files_are_not_compiled() {
         let res = map(&[("/p/draft.lx", "fn broken( { \n")]);
         let (out, _sm) = expand_file("fn main() {}\n", "/p/main.lx", &res).unwrap();
-        assert_eq!(out, "fn main() {}\n");
+        // 展开结果前面总有预置的 `mod core { … }`，用户程序在末尾
+        assert!(out.ends_with("fn main() {}\n"), "实际：{out}");
     }
 
     #[test]
@@ -859,7 +922,8 @@ mod tests {
         let res = map(&[]);
         let src = "mod keep { fn f() {} }\n";
         let (out, _sm) = expand_file(src, "/p/main.lx", &res).unwrap();
-        assert_eq!(out, src);
+        // 同上：预置标准库在前，入口源码在末尾
+        assert!(out.ends_with(src), "实际：{out}");
     }
 
     #[test]

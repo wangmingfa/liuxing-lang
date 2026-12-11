@@ -151,6 +151,9 @@ struct MethodSig {
     /// C 符号前缀：普通方法 `{sym}_{name}`；内建 impl 是 `lx_impl_{内建名}`，
     /// 避免和运行期 helper（`lx_str_len` 之类）撞名。
     sym: String,
+    /// 声明位置（拼接后源码偏移）。core 的方法被用户同名 impl 覆盖后，
+    /// 只有后者该生成函数体，否则两份同名 C 函数会重复定义。
+    decl: usize,
     self_kind: SelfKind,
     params: Vec<CTy>,
     ret: CTy,
@@ -1195,6 +1198,7 @@ impl Codegen {
                         MethodSig {
                             self_ty: self_cty.c(),
                             sym: sym.clone(),
+                            decl: m.span.start,
                             self_kind,
                             params,
                             ret,
@@ -3069,7 +3073,11 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                     continue;
                 };
                 for m in &b.methods {
-                    if !self.methods.contains_key(&(key.clone(), m.name.clone())) {
+                    // core 的预置方法被用户 impl 覆盖时，只生成用户那份（§6.19）
+                    let Some(sig) = self.methods.get(&(key.clone(), m.name.clone())) else {
+                        continue;
+                    };
+                    if sig.decl != m.span.start {
                         continue;
                     }
                     if self.split {
@@ -4692,6 +4700,7 @@ static void __N___clear(__N__ *m) {
                 MethodSig {
                     self_ty: self_ty.to_string(),
                     sym: prefix.to_string(),
+                    decl: f.span.start,
                     self_kind,
                     params,
                     ret,

@@ -341,6 +341,21 @@ env.sh                非交互 shell 的工具链路径
 
 顺手修掉的两个编译器 bug（写影子 std 才暴露出来）：语句位置的 `if` 分支块尾表达式会被当成函数返回值（`if c { v.push(1) }` 生成 `return lx_vec_push(...)`，unit 函数里静默提前返回、非 unit 函数直接 C 编译失败）；`c_char` 缺 `\r`/`\0`/不可打印字节的转义（`'\r'` 会把真回车写进 C 源码，截断字面量）。
 
+## 预置标准库 core（S4）
+
+`core/` 放**用 lx 写的**标准库算法层。编译器用 `include_str!` 把这些文件内嵌进二进制，加载器展开入口文件后立刻把它们拼成 `mod core { mod str { … } }` 注入到展开结果的**最前面**，再接用户程序：
+
+- **无条件参与编译**：`impl str` 是全局扩展，任何程序里的 `"abc".len()` 都得看到它，不能按「本文件有没有引用」决定加不加载。
+- **用户优先**：core 先注册、用户后注册，同名方法由用户覆盖（`sema` 的 `overrides_core` 放行，`codegen` 只生成用户那份声明），所以 `impl str { fn chars }` 依旧能接管。
+- **`core` 是保留名**：用户写 `core.lx` 或 `mod core { … }` 报 `LX0295`；诊断路径显示成 `@core/str.lx`。
+- **改完必须重建编译器**：`include_str!` 是编译期嵌入，改 `core/*.lx` 后不 `cargo build -p lx` 会跑到旧副本。
+
+`core/str.lx` 当前覆盖 17 个方法，语义与内建逐项对齐：`chars` / `lines` / `split` / `split_whitespace` / `trim` / `trim_start` / `trim_end` / `starts_with` / `ends_with` / `contains` / `index_of` / `rindex_of` / `count` / `replace` / `repeat` / `strip_prefix` / `strip_suffix`；另有 4 个模块内私有辅助：`core_is_ws`、`core_matches_at`、`core_index_of`、`core_utf8_decode`（UTF-8 解码，坏字节落 U+FFFD）。
+
+原语层仍留在运行库：`lx_str_concat` / `lx_vec_push` / `lx_str_slice`、GC、`panic`，以及 `to_upper` / `to_lower`（要用到「`char` → `str`」的单字节构造，当前没有这个能力）。
+
+验证：`tests/core/str_core.lx`（46 行，覆盖空串、CRLF、多字节、空分隔符、越界）配 `cargo test --test core_std` 精确比对；`tests/shadow_std/*` 继续对拍内建与影子实现。
+
 ## 已知限制（不要在当前阶段当成 bug）
 
 1. **NLL 是区间近似**：给语句与调用实参编号顺序点，借用区间取 `[创建点, 持有者最后一次访问点]`，逃逸则到函数末尾；不做流敏感分割（循环体、分支边都会把区间撑到最保守），因此可能比真实 NLL 多报。
@@ -368,6 +383,8 @@ env.sh                非交互 shell 的工具链路径
 22. **`share` 推导（M2，§17.2）**：编译器自动推导跨线程能力标记——值类型 share、struct/enum 按成员传染、容器按元素、借用与泛型参数不 share、`unsafe share struct/enum` 是唯一手写入口（作者承担责任）。字段路径树诊断的触发面是 M3/M4 的提交点检查：`spawn_thread` 报 E0503、`spawn` 报 E0502（捕获）/E0504（结果类型）。v1 无 FFI 裸指针，规范中「外部句柄默认不 share」暂无对应类型。
 23. **`spawn_thread`（M3，§17.4）**：`spawn_thread { 块体 }` 返回 `JoinHandle<T>`，`h.await` 取回结果（v0 = 同步阻塞，决定 B 偏差）；块体按 0 参闭包建模，捕获值必须 share（否则 E0503 带字段路径树，可变捕获也拒）；线程体 Panic 在等待方重新抛出；**句柄绑定的局部量在作用域退出自动 join**（等待而非取消）——裸语句位置不绑定句柄则没有 join 点，不要那么写。线程创建失败规范要求返回 Err，v0 偏差为 panic。GC 停世握手覆盖 spawn_thread 线程；TSAN（60 顺序 + 3 并发线程）全绿。
 
+24. **core 现状（S4）**：目前只有 `str` 搬进 core。`Vec` 组合子（`map`/`filter`/`fold` 等）是 codegen 的语句表达式实现，搬进 lx 需要「泛型目标 impl（`impl Vec<T>`）」，现在代码生成对带泛型实参的 impl 目标直接跳过。`replace`/`repeat` 在 core 里是循环拼接，大输入 O(n²)（内建版同样）。core 的 C 符号与用户代码输出在同一个 translation unit，`--split` 多单元时还没有去重。core 里构造 `Option` 必须写全 `Option::Some`/`Option::None`，单段裸变体名不解析。
+
 ## 语法要点（与实现一致）
 
 - 语句以换行分隔，`;` 可选；块值 = 最后一条不带 `;` 的表达式语句，因此函数末尾的 `counter()` 需要写 `counter();` 才是 `()`。
@@ -377,7 +394,7 @@ env.sh                非交互 shell 的工具链路径
 - 反引号模板 `` `hello ${name}` `` 支持 `${表达式}` 插值，模板内可用 `\`` 和 `\${` 转义反引号与插值起始符；模板可跨行。
 - `d` 模板写作 `d\`...\``，`d` 必须紧贴反引号；parser 在编译期去掉开头/结尾换行和公共前导缩进，纯字面量折叠为常量，插值表达式结果不参与 dedent。
 - 字符串范围切片写成 `s[lo..hi]` / `s[..hi]` / `s[lo..]` / `s[lo..=hi]`，按字节下标并做越界检查；`&s[lo..hi]` 也等价于 `str` 切片。`s[i]` 返回第 `i` 个字节的 `char`，只读。
-- `str` 方法：`.len()`（字节数，`usize`）、`.is_empty()`，以及 `trim`/`trim_start`/`trim_end`（去空白，返回视图）、`to_upper`/`to_lower`（仅 ASCII）、`starts_with`/`ends_with`/`contains`（返回 `bool`）、`index_of`（返回 `i64`，未命中 `-1`）、`count`（非重叠计数，`usize`）、`replace(from, to)`、`repeat(n)`。均按字节，可链式调用。
+- `str` 方法：`.len()`（字节数，`usize`）、`.is_empty()`，以及 `trim`/`trim_start`/`trim_end`（去空白，返回视图）、`to_upper`/`to_lower`（仅 ASCII）、`starts_with`/`ends_with`/`contains`（返回 `bool`）、`index_of`/`rindex_of`（返回 `i64`，未命中 `-1`）、`count`（非重叠计数，`usize`）、`replace(from, to)`、`repeat(n)`、`split_whitespace()`、`strip_prefix(p)`/`strip_suffix(p)`（返回 `Option<str>`）。均按字节，可链式调用；其中 17 个已由 `core/str.lx` 实现（见上节）。
 - 哈希容器：`let mut m: Map<i32, str> = Map::new()`、`m.insert(k, v)`、`m.get_or(k, default)`、`m.contains_key(k)`、`m.remove(k)`、`m.len()`/`is_empty()`/`clear()`；`let mut s: Set<T> = Set::new()`、`s.insert(x)`/`s.contains(x)`/`s.remove(x)`/`s.len()`/`is_empty()`/`clear()`。键须为整数/`char`/`bool`/`str`，v1 不支持迭代与 `get()->Option`。
 - 模块：`mod NAME { … }` 文件内分组（可嵌套）；跨文件不写任何声明，`geo/poly.lx` 就是 `@geo::poly`，`use @geo::poly::tri_area;` 或 `@geo::poly::tri_area(...)` 会自动把文件读进来，只跑入口文件即可。`@` = 包根，`self::`/`super::` = 模块相对；裸名字只在本模块与祖先模块可见，别的模块要么带路径要么 `use`，跨模块重名合法；可见性强制（没写 `pub` 只能本模块及子模块用，`LX0277`）；`use @a::f as g;` 给名字起别名；依赖写在包根 `lx.toml` 的 `[deps]`，别名即引用首段（`json::parse`），依赖根模块文件默认是 `lib.lx`（依赖可用 `[lib] path` 改名）、内部 `@` 指它自己的包根。
 - `<<`/`>>` 在词法层是两个 `Lt`/`Gt`，语法层按相邻性合并，`Vec<Vec<i32>>` 与 `a >> b` 都能解析。
