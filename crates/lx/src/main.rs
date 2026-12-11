@@ -440,6 +440,11 @@ fn build_split(
             .args([
                 "-std=c99",
                 "-O1",
+                // GC 分配锁 / spill 表 / 执行器运行时（§17.1）引用 pthread；
+                // 运行时无条件发射这些代码，所以 -pthread 也是无条件的。
+                // macOS 的 pthread 在 libSystem 里，这个标志是空操作；Linux
+                // 上缺它会在链接期报未定义符号。
+                "-pthread",
                 "-c",
                 "-Wno-unused-function",
                 "-Wno-unused-variable",
@@ -482,6 +487,7 @@ fn build_split(
         }
     };
     let mut link = std::process::Command::new(cc);
+    link.arg("-pthread");
     link.arg("-o").arg(&exe_path);
     for o in &objs {
         link.arg(o);
@@ -740,7 +746,8 @@ fn build(args: &[String], run: bool) -> u8 {
     };
 
     let status = std::process::Command::new(&cc)
-        .args(["-std=c99", "-O1", "-o"])
+        // -pthread：理由同上方逐单元编译分支（运行时无条件引用 pthread）
+        .args(["-std=c99", "-O1", "-pthread", "-o"])
         .arg(&exe_path)
         .arg(&c_path)
         .status();
@@ -1039,7 +1046,8 @@ fn test_one_file(
         cfg!(windows),
     ));
     let status = std::process::Command::new(&cc)
-        .args(["-std=c99", "-O1", "-o"])
+        // -pthread：理由同上方逐单元编译分支（运行时无条件引用 pthread）
+        .args(["-std=c99", "-O1", "-pthread", "-o"])
         .arg(&exe_path)
         .arg(&c_path)
         .status();
