@@ -2101,9 +2101,7 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
         }
         s.push_str(&self.gen_block(&f.body));
         if let Some(scope) = self.cleanups.pop() {
-            for ld in scope.iter().rev() {
-                self.emit_local_drop(&mut s, ld, "    ");
-            }
+            self.emit_drops_rooted(&[scope.as_slice()], &mut s, "    ");
         }
         s.push_str("}\n\n");
         self.env = saved_env;
@@ -2178,9 +2176,7 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
         }
         s.push_str(&self.gen_block(&m.body));
         if let Some(scope) = self.cleanups.pop() {
-            for ld in scope.iter().rev() {
-                self.emit_local_drop(&mut s, ld, "    ");
-            }
+            self.emit_drops_rooted(&[scope.as_slice()], &mut s, "    ");
         }
         s.push_str("}\n\n");
         self.defers = saved_defers;
@@ -4023,21 +4019,59 @@ static void __N___clear(__N__ *m) {
     /// 若在此处取空就会把后续出口的释放漏掉（§4.2 早退规则失效）。
     fn append_cleanups(&self, from: usize, out: &mut String) {
         let indent = self.indent();
-        for scope in self.cleanups.iter().skip(from).rev() {
-            for ld in scope.iter().rev() {
-                self.emit_local_drop(out, ld, &indent);
-            }
-        }
+        let scopes: Vec<&[LocalDrop]> = self
+            .cleanups
+            .iter()
+            .skip(from)
+            .map(|s| s.as_slice())
+            .collect();
+        self.emit_drops_rooted(&scopes, out, &indent);
     }
 
     /// 指定缩进版本的局部量析构发射：`match` 分支体固定缩进（语句表达式内部），
     /// 与 `self.depth` 无关
     fn append_cleanups_at(&self, from: usize, out: &mut String, indent: &str) {
-        for scope in self.cleanups.iter().skip(from).rev() {
+        let scopes: Vec<&[LocalDrop]> = self
+            .cleanups
+            .iter()
+            .skip(from)
+            .map(|s| s.as_slice())
+            .collect();
+        self.emit_drops_rooted(&scopes, out, indent);
+    }
+
+    /// 一组作用域退出时的局部量析构，外面再套一层临时根作用域。
+    ///
+    /// 根栈按词法块还原，而块尾/`return`/`?` 的发射顺序要求 `lx_gc_scope_pop()`
+    /// 排在尾表达式或 `return` 之前，于是**析构体开始跑时，被析构对象自己已经不在
+    /// 根集合里**。析构体里只要分配（`println(`...${x}`)` 就分配）就可能触发回收，
+    /// 把被析构对象自己的缓冲扫掉——实测会打印出复用块的垃圾。所以析构前把待析构的
+    /// 槽位重新登记成根，析构跑完再还原：只允许超额存活，不会提前释放。
+    ///
+    /// `scopes` 按外层→内层排列；释放顺序仍是内层→外层、层内逆序（§4.4）。
+    fn emit_drops_rooted(&self, scopes: &[&[LocalDrop]], out: &mut String, indent: &str) {
+        if scopes.iter().all(|s| s.iter().all(|ld| ld.whole)) {
+            return;
+        }
+        let _ = writeln!(out, "{indent}lx_gc_scope_push();");
+        for scope in scopes {
+            for ld in scope.iter() {
+                if ld.whole || !self.needs_root(&ld.ty) {
+                    continue;
+                }
+                let _ = writeln!(
+                    out,
+                    "{indent}lx_gc_push(&{}, sizeof({}) / sizeof(void *));",
+                    ld.slot, ld.slot
+                );
+            }
+        }
+        for scope in scopes.iter().rev() {
             for ld in scope.iter().rev() {
                 self.emit_local_drop(out, ld, indent);
             }
         }
+        let _ = writeln!(out, "{indent}lx_gc_scope_pop();");
     }
 
     /// `match` 分支末尾的析构：分支绑定接管了载荷，加上临时被匹配值里没被绑定的
@@ -4056,12 +4090,21 @@ static void __N___clear(__N__ *m) {
             return out;
         }
         self.append_cleanups_at(self.cleanups.len() - 1, &mut out, indent);
-        if own_root.is_none() {
+        if own_root.is_none() && self.needs_release(sty) {
             let mut one = String::new();
             self.emit_drop_of(&mut one, "m_scrut", sty, bound, "&_lx_rep");
+            // 同 `emit_drops_rooted`：分支末尾的根栈可能已经还原，析构期间重新登记
+            let _ = writeln!(out, "{indent}lx_gc_scope_push();");
+            if self.needs_root(sty) {
+                let _ = writeln!(
+                    out,
+                    "{indent}lx_gc_push(&m_scrut, sizeof(m_scrut) / sizeof(void *));"
+                );
+            }
             for line in one.lines() {
                 let _ = writeln!(out, "{indent}{}", line.trim_start());
             }
+            let _ = writeln!(out, "{indent}lx_gc_scope_pop();");
         }
         out
     }
@@ -4098,9 +4141,7 @@ static void __N___clear(__N__ *m) {
         }
         let drops = self.cleanups.pop().unwrap_or_default();
         let indent = self.indent();
-        for ld in drops.iter().rev() {
-            self.emit_local_drop(out, ld, &indent);
-        }
+        self.emit_drops_rooted(&[drops.as_slice()], out, &indent);
     }
 
     /// 生成带 defer 清理的 `return`
@@ -4436,9 +4477,18 @@ static void __N___clear(__N__ *m) {
                         let indent = self.indent();
                         let mut dropped = String::new();
                         self.emit_drop_of(&mut dropped, &tmp, &t, &[], "&_lx_rep");
+                        // §4.3 语句末尾的临时值：登记成根再释放，理由同 `emit_drops_rooted`
+                        let _ = writeln!(s, "{indent}lx_gc_scope_push();");
+                        if self.needs_root(&t) {
+                            let _ = writeln!(
+                                s,
+                                "{indent}lx_gc_push(&{tmp}, sizeof({tmp}) / sizeof(void *));"
+                            );
+                        }
                         for line in dropped.lines() {
                             let _ = writeln!(s, "{indent}{}", line.trim_start());
                         }
+                        let _ = writeln!(s, "{indent}lx_gc_scope_pop();");
                     } else {
                         let _ = writeln!(s, "{}{};", self.indent(), e);
                     }
@@ -5945,10 +5995,17 @@ static void __N___clear(__N__ *m) {
                     self.cleanups.pop();
                     // `_` 不搬载荷：临时值这边的载荷仍由 `m_scrut` 释放
                     if matches!(arm.pat, Pat::Wild) && owns_tmp {
+                        // 分支末尾根栈可能已还原，析构期间重新登记被匹配值
+                        let _ = writeln!(drops, "{arm_indent}lx_gc_scope_push();");
+                        let _ = writeln!(
+                            drops,
+                            "{arm_indent}lx_gc_push(&m_scrut, sizeof(m_scrut) / sizeof(void *));"
+                        );
                         let _ = writeln!(
                             drops,
                             "{arm_indent}lx_drop_{ename}(&m_scrut, &_lx_rep);"
                         );
+                        let _ = writeln!(drops, "{arm_indent}lx_gc_scope_pop();");
                     }
                     let _ = write!(
                         code,
@@ -6016,9 +6073,17 @@ static void __N___clear(__N__ *m) {
                             .collect();
                         let mut one = String::new();
                         self.emit_drop_of(&mut one, "m_scrut", &sty, &paths, "&_lx_rep");
+                        let _ = writeln!(drops, "{arm_indent}lx_gc_scope_push();");
+                        if self.needs_root(&sty) {
+                            let _ = writeln!(
+                                drops,
+                                "{arm_indent}lx_gc_push(&m_scrut, sizeof(m_scrut) / sizeof(void *));"
+                            );
+                        }
                         for line in one.lines() {
                             let _ = writeln!(drops, "{arm_indent}{}", line.trim_start());
                         }
+                        let _ = writeln!(drops, "{arm_indent}lx_gc_scope_pop();");
                     }
                     let _ = writeln!(
                         code,
@@ -11706,6 +11771,92 @@ b"""
         let q_at = after(&c, "lx_drop_L(&v_q, &_lx_rep);");
         let p_at = after(&c, "lx_drop_L(&v_p, &_lx_rep);");
         assert!(q_at < p_at, "形参应最后释放：{q_at} {p_at}");
+    }
+
+    // ---- 析构期间的 GC 根：出口清理不等于根已归还 -------------------------
+
+    /// 带托管字段（`str`）的可析构类型：只有这种类型才需要析构期间重新登记根
+    const DROP_GC_SRC: &str = "struct G { tag: str }\n\
+        impl G {\n\
+            fn drop() { println(self.tag) }\n\
+        }\n";
+
+    /// 在被析构目标附近找一次 `lx_gc_scope_push() … lx_gc_pop … lx_gc_scope_pop()`
+    /// 包围，并断言中间登记的就是这个槽位
+    fn assert_drop_rooted(c: &str, slot: &str) {
+        let drop_at = after(c, &format!("lx_drop_G(&{slot}, &_lx_rep);"));
+        let head = &c[..drop_at];
+        let push_at = head
+            .rfind(&format!("lx_gc_push(&{slot}, sizeof({slot}) / sizeof(void *));"))
+            .unwrap_or_else(|| panic!("{slot} 析构前没有重新登记成根：{c}"));
+        let scope_at = head[..push_at]
+            .rfind("lx_gc_scope_push();")
+            .expect("重新登记应发生在临时根作用域内");
+        assert!(scope_at < push_at, "登记必须晚于开作用域：{c}");
+        let tail = &c[drop_at..];
+        let pop_rel = tail
+            .find("lx_gc_scope_pop();")
+            .expect("析构后应还原根栈");
+        assert!(
+            pop_rel < 200,
+            "临时根作用域应紧跟在析构之后收掉：{tail}"
+        );
+    }
+
+    #[test]
+    fn destructor_re_registers_target_as_gc_root() {
+        let (c, d) = gen_c(&format!(
+            "{DROP_GC_SRC}fn main() {{\n\
+                 let a = G {{ tag: \"x\" }}\n\
+                 println(1)\n\
+             }}"
+        ));
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert_drop_rooted(&c, "v_a");
+    }
+
+    #[test]
+    fn try_exit_drop_re_registers_target_as_gc_root() {
+        let (c, d) = gen_c(&format!(
+            "{DROP_GC_SRC}fn maybe(): Option<i32> {{ Option::None }}\n\
+             fn f(): Option<i32> {{\n\
+                 let a = G {{ tag: \"x\" }}\n\
+                 let v = maybe()?\n\
+                 Option::Some(v)\n\
+             }}"
+        ));
+        assert!(d.is_empty(), "实际：{d:?}");
+        let at = after(&c, "static Option__i32 lx_f(void) {");
+        assert_drop_rooted(&c[at..], "v_a");
+    }
+
+    #[test]
+    fn early_return_drop_re_registers_target_as_gc_root() {
+        let (c, d) = gen_c(&format!(
+            "{DROP_GC_SRC}fn f(): i32 {{\n\
+                 let a = G {{ tag: \"x\" }}\n\
+                 return 0\n\
+             }}"
+        ));
+        assert!(d.is_empty(), "实际：{d:?}");
+        let at = after(&c, "static int32_t lx_f(void) {");
+        assert_drop_rooted(&c[at..], "v_a");
+    }
+
+    #[test]
+    fn statement_temporary_drop_re_registers_as_gc_root() {
+        let (c, d) = gen_c(&format!(
+            "{DROP_GC_SRC}fn main() {{\n\
+                 G {{ tag: \"x\" }}\n\
+             }}"
+        ));
+        assert!(d.is_empty(), "实际：{d:?}");
+        let at = after(&c, "lx_drop_G(&_tmp");
+        let head = &c[..at];
+        assert!(
+            head.rfind("lx_gc_push(&_tmp").is_some(),
+            "临时值析构前应重新登记成根：{c}"
+        );
     }
 
     #[test]

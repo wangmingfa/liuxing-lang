@@ -1,0 +1,27 @@
+// 析构体与 GC 的交接：析构是作用域退出的一部分，但它跑的时候根栈已经还原。
+// 所以析构体内只要分配（模板、拼接都会分配），就必须让被析构对象自己仍是根，
+// 否则它自己的缓冲会被这一轮回收扫掉，打印出复用块的垃圾。
+//
+// 这里每个 drop 都造几万个小字符串，保证析构体内一定会触发回收。
+struct Holder { tag: str, items: Vec<str> }
+
+impl Holder {
+    fn drop() {
+        println(`drop ${self.tag}`)
+        let mut i = 0
+        while i < 30000 {
+            let g = `garbage-${i}`
+            i = i + 1
+        }
+        println(self.items.len())
+        println(self.items[1])
+    }
+}
+
+fn main() {
+    let n = 7
+    let mut a = Holder { tag: `t-${n}`, items: Vec::new() }
+    a.items.push(`aa-${n}`)
+    a.items.push(`bb-${n}`)
+    println("main-end")
+}
