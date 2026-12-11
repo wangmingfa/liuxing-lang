@@ -1,0 +1,12 @@
+use @lib::fib;
+
+fn main() {
+    let mut i = 0
+    let mut acc = 0
+    while i < 500 {
+        acc = acc + fib(15)
+        i = i + 1
+    }
+    print("500 × fib(15) = ")
+    println(acc)
+}

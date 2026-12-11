@@ -1,0 +1,19 @@
+// 这个包的库根。被别的包依赖时它就是对方的 `@`；
+// 在本包内部，入口文件才是 `@`，所以入口里写 `use @lib::fib;`。
+pub fn fib(n: i32): i32 {
+    if n < 2 {
+        n
+    } else {
+        fib(n - 1) + fib(n - 2)
+    }
+}
+
+pub fn sum_to(n: i32): i32 {
+    let mut i = 1
+    let mut s = 0
+    while i <= n {
+        s = s + i
+        i = i + 1
+    }
+    s
+}

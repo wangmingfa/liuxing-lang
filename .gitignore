@@ -12,6 +12,9 @@
 !/examples/**/lx.lock
 /examples/**/*.c
 /examples/**/main
+# multi_bin 示例的产物名来自 [[bin]]，不是文件名
+/examples/multi_bin/tool
+/examples/multi_bin/bench
 
 # Zed 扩展开发：本地 grammar 镜像与构建产物
 /extensions/.grammar-repo

@@ -1,0 +1,9 @@
+use @lib::fib;
+use @lib::sum_to;
+
+fn main() {
+    print("fib(10) = ")
+    println(fib(10))
+    print("sum_to(100) = ")
+    println(sum_to(100))
+}

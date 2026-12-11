@@ -55,7 +55,7 @@ lx lsp                                            语言服务器（stdio），�
 
 `lx run` 用 `$CC`（缺省 `cc`，macOS 上是 clang）编译到临时目录，跑完删除可执行文件和中间 `.c`。`run` 不接受 `--c`/`-o`，要留产物请用 `build`。
 
-不给文件时 `build`/`run` 按当前目录 `lx.toml` 的 `[[bin]]` 选入口：只有一个直接用，多个要 `--bin <名字>`，产物名用 `[[bin]]` 的 `name`；`[package] kind = "lib" | "bin" | "lib+bin"` 声明包的类型（省略则按文件推断），声明与磁盘不符报 `LX0294`。
+不给文件时 `build`/`run` 按当前目录 `lx.toml` 的 `[[bin]]` 选入口：只有一个直接用，多个要 `--bin <名字>`，产物名用 `[[bin]]` 的 `name`；`[package] kind = "lib" | "bin" | "lib+bin"` 声明包的类型（省略则按文件推断），声明与磁盘不符报 `LX0294`。见 `examples/multi_bin/`。
 
 产物位置：`build` 的中间 `.c` 也在临时目录，源码树里只有最终可执行文件；`--emit-c` 才会在源码旁留 `.c`。
 
@@ -248,6 +248,7 @@ examples/
   gc_views.lx 字符串/`Vec`/`Map` 缓冲的回收与视图保活（`trim` 视图跨作用域、切片跨垃圾分配）（可 `lx run`）
   iter_lazy.lx        惰性迭代器链：`v.iter().map().filter().take().collect()`、`next` 手工驱动、`for x in it`、`enumerate`/`zip` 元组、链上可变捕获（可 `lx run`）
   iterators.lx        `Vec` 急切组合子：`filter`/`fold`/`reduce`/`map`/`take`/`skip`/`enumerate`/`zip`/`any`/`all`/`for_each`、捕获谓词、反推元素类型、元组元素（可 `lx run`）
+  multi_bin/          一个包两支入口：`[[bin]]` 登记 `tool`/`bench`，共用 `lib.lx`（`lx run --bin tool`）
   multi_file/         跨文件模块：`main.lx` + `geom.lx` + `shape.lx` + `shape/poly.lx`，按 `@` 路径自动加载，只跑入口即可（可 `lx run`）
 docs/                 官方教程（按学习顺序拆分，入口 docs/00.index.md）
 extensions/           编辑器扩展：Zed（tree-sitter + lsp）与 VSCode（TextMate + lsp）

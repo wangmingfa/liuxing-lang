@@ -1,0 +1,13 @@
+[package]
+name = "multi_bin"
+version = "0.1.0"
+kind = "lib+bin"
+
+# 一个包两支入口，共用 lib.lx 里的函数
+[[bin]]
+name = "tool"
+path = "tool.lx"
+
+[[bin]]
+name = "bench"
+path = "bench.lx"
