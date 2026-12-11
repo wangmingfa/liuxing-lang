@@ -326,6 +326,11 @@ struct BreakTarget {
 
 pub struct Checker {
     diags: Vec<Diag>,
+    /// 当前模块路径（空 = 包根）。符号表用全路径作键（`a::b::f`），
+    /// 裸名字按「当前模块 → 祖先 → `use` 绑定 → 包根」解析。
+    mod_path: Vec<String>,
+    /// `use @a::b::f;` 绑定的名字 -> 绝对路径
+    use_bindings: HashMap<String, Vec<String>>,
     fns: HashMap<String, FnInfo>,
     methods: HashMap<(String, String), MethodInfo>,
     structs: HashMap<String, StructInfo>,
@@ -373,6 +378,8 @@ pub struct Checker {
 pub fn check(prog: &Program) -> Vec<Diag> {
     let mut c = Checker {
         diags: Vec::new(),
+        mod_path: Vec::new(),
+        use_bindings: HashMap::new(),
         fns: HashMap::new(),
         methods: HashMap::new(),
         structs: HashMap::new(),
@@ -454,23 +461,154 @@ impl Checker {
         self.diags.push(Diag::new(code, msg, span));
     }
 
+    // ---- 命名空间 -------------------------------------------------------
+
+    /// 当前模块下 `name` 的绝对键（包根就是裸名字）
+    fn key_of(&self, name: &str) -> String {
+        if self.mod_path.is_empty() {
+            name.to_string()
+        } else {
+            format!("{}::{}", self.mod_path.join("::"), name)
+        }
+    }
+
+    /// 源码路径 → 候选绝对键（按优先级）。
+    ///
+    /// `@a::b` 从包根算；`self::`/`super::` 相对当前模块；不带头的路径先按
+    /// 当前模块、逐级祖先、最后包根去找（依赖别名的前缀留到 C13.4）。
+    fn path_keys(&self, segs: &[String]) -> Vec<String> {
+        let Some(head) = segs.first() else {
+            return Vec::new();
+        };
+        match head.as_str() {
+            "@" => vec![segs[1..].join("::")],
+            "self" => {
+                let mut v = self.mod_path.clone();
+                v.extend_from_slice(&segs[1..]);
+                vec![v.join("::")]
+            }
+            "super" => {
+                let n = segs.iter().take_while(|s| s.as_str() == "super").count();
+                let mut base = self.mod_path.clone();
+                for _ in 0..n {
+                    base.pop();
+                }
+                base.extend_from_slice(&segs[n..]);
+                vec![base.join("::")]
+            }
+            _ => {
+                let mut out = Vec::new();
+                for i in (0..=self.mod_path.len()).rev() {
+                    let mut v = self.mod_path[..i].to_vec();
+                    v.extend_from_slice(segs);
+                    out.push(v.join("::"));
+                }
+                out
+            }
+        }
+    }
+
+    /// 裸名字的候选键：模块链 + `use` 绑定
+    fn name_keys(&self, name: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        for i in (0..=self.mod_path.len()).rev() {
+            let mut v = self.mod_path[..i].to_vec();
+            v.push(name.to_string());
+            out.push(v.join("::"));
+        }
+        if let Some(p) = self.use_bindings.get(name) {
+            out.push(p.join("::"));
+        }
+        out
+    }
+
+    fn struct_of(&self, name: &str) -> Option<&StructInfo> {
+        self.keys_for(name)
+            .into_iter()
+            .find_map(|k| self.structs.get(&k))
+    }
+
+    fn enum_of(&self, name: &str) -> Option<&EnumInfo> {
+        self.keys_for(name)
+            .into_iter()
+            .find_map(|k| self.enums.get(&k))
+    }
+
+    fn fn_of(&self, name: &str) -> Option<&FnInfo> {
+        self.keys_for(name)
+            .into_iter()
+            .find_map(|k| self.fns.get(&k))
+    }
+
+    fn const_of(&self, name: &str) -> Option<&Ty> {
+        self.keys_for(name)
+            .into_iter()
+            .find_map(|k| self.consts.get(&k))
+    }
+
+    fn global_of(&self, name: &str) -> Option<&(Ty, bool)> {
+        self.keys_for(name)
+            .into_iter()
+            .find_map(|k| self.globals.get(&k))
+    }
+
+    /// 名字可能已经是全路径键（`a::b`），也可能只是裸名字
+    fn keys_for(&self, name: &str) -> Vec<String> {
+        if name.contains("::") {
+            vec![name.to_string()]
+        } else {
+            self.name_keys(name)
+        }
+    }
+
+    /// 现有键里是否有末段同名的项（`a::f` 与 `b::f` 算重名）
+    fn same_leaf_taken<'a>(&self, keys: impl Iterator<Item = &'a String>, name: &str) -> bool {
+        let suffix = format!("::{name}");
+        keys.into_iter()
+            .any(|k| k == name || k.ends_with(&suffix))
+    }
+
+    /// 把路径段解析成某个具体键（用于限定名调用）
+    fn resolve_path(&self, segs: &[String]) -> Option<String> {
+        self.path_keys(segs).into_iter().find(|k| {
+            self.fns.contains_key(k)
+                || self.consts.contains_key(k)
+                || self.globals.contains_key(k)
+                || self.structs.contains_key(k)
+                || self.enums.contains_key(k)
+                || self.traits.contains_key(k)
+        })
+    }
+
     // ---- 第一遍：名字 ---------------------------------------------------
 
     fn declare(&mut self, prog: &Program) {
         for item in &prog.items {
             match item {
                 Item::Fn(f) => {
-                    if self.fns.contains_key(&f.name) {
+                    let key = self.key_of(&f.name);
+                    if self.fns.contains_key(&key) {
                         self.err_at("LX0231", format!("函数 `{}` 重复定义", f.name), f.span);
+                    } else if self.same_leaf_taken(self.fns.keys(), &f.name) {
+                        // C 符号还没 mangle（C13.3），跨模块同名暂时先挡住
+                        self.err_at(
+                            "LX0231",
+                            format!(
+                                "函数 `{}` 在另一个模块已有同名定义；跨模块同名要等符号 mangle（C13.3）",
+                                f.name
+                            ),
+                            f.span,
+                        );
                     }
-                    self.fns.insert(f.name.clone(), FnInfo::default());
+                    self.fns.insert(key, FnInfo::default());
                 }
                 Item::Struct(s) => {
-                    if self.structs.contains_key(&s.name) {
+                    let key = self.key_of(&s.name);
+                    if self.structs.contains_key(&key) {
                         self.err_at("LX0231", format!("类型 `{}` 重复定义", s.name), s.span);
                     }
                     self.structs.insert(
-                        s.name.clone(),
+                        key,
                         StructInfo {
                             is_copy: s.is_copy,
                             span: s.span,
@@ -479,11 +617,12 @@ impl Checker {
                     );
                 }
                 Item::Enum(e) => {
-                    if self.enums.contains_key(&e.name) {
+                    let key = self.key_of(&e.name);
+                    if self.enums.contains_key(&key) {
                         self.err_at("LX0231", format!("类型 `{}` 重复定义", e.name), e.span);
                     }
                     self.enums.insert(
-                        e.name.clone(),
+                        key,
                         EnumInfo {
                             is_copy: e.is_copy,
                             span: e.span,
@@ -492,16 +631,18 @@ impl Checker {
                     );
                 }
                 Item::Const(c) => {
-                    let _ = self.consts.insert(c.name.clone(), Ty::Error);
+                    let _ = self.consts.insert(self.key_of(&c.name), Ty::Error);
                 }
                 Item::GlobalLet(g) => {
-                    let _ = self.globals.insert(g.name.clone(), (Ty::Error, g.is_mut));
+                    let _ = self.globals.insert(self.key_of(&g.name), (Ty::Error, g.is_mut));
                 }
                 Item::Mod(m) => {
                     let dummy = Program {
                         items: m.items.clone().unwrap_or_default(),
                     };
+                    self.mod_path.push(m.name.clone());
                     self.declare(&dummy);
+                    self.mod_path.pop();
                 }
                 _ => {}
             }
@@ -543,7 +684,7 @@ impl Checker {
                         }
                     }
                     self.structs.insert(
-                        s.name.clone(),
+                        self.key_of(&s.name),
                         StructInfo {
                             generics,
                             fields,
@@ -595,7 +736,7 @@ impl Checker {
                         }
                     }
                     self.enums.insert(
-                        e.name.clone(),
+                        self.key_of(&e.name),
                         EnumInfo {
                             generics,
                             variants,
@@ -624,7 +765,7 @@ impl Checker {
                         .map(|t| self.lower_ty(t, &generics, f.span))
                         .unwrap_or(Ty::Unit);
                     self.fns.insert(
-                        f.name.clone(),
+                        self.key_of(&f.name),
                         FnInfo {
                             generics,
                             bounds: generic_bounds(&f.generics),
@@ -707,20 +848,22 @@ impl Checker {
                 }
                 Item::Const(c) => {
                     let ty = self.lower_ty(&c.ty, &[], Span::default());
-                    self.consts.insert(c.name.clone(), ty);
+                    self.consts.insert(self.key_of(&c.name), ty);
                 }
                 Item::GlobalLet(g) => {
                     let ty = match &g.ty {
                         Some(t) => self.lower_ty(t, &[], Span::default()),
                         None => Ty::Error,
                     };
-                    self.globals.insert(g.name.clone(), (ty, g.is_mut));
+                    self.globals.insert(self.key_of(&g.name), (ty, g.is_mut));
                 }
                 Item::Mod(m) => {
                     let dummy = Program {
                         items: m.items.clone().unwrap_or_default(),
                     };
+                    self.mod_path.push(m.name.clone());
                     self.signatures(&dummy);
+                    self.mod_path.pop();
                 }
                 _ => {}
             }
@@ -734,33 +877,34 @@ impl Checker {
     fn check_use(&mut self, u: &UseDecl) {
         let saved = self.cur_span;
         self.cur_span = u.span;
-        let last = match u.path.last() {
-            Some(l) => l.clone(),
-            None => {
-                self.cur_span = saved;
-                return;
-            }
+        let Some(last) = u.path.last().cloned() else {
+            self.cur_span = saved;
+            return;
         };
-        let found = self.fns.contains_key(&last)
-            || self.structs.contains_key(&last)
-            || self.enums.contains_key(&last)
-            || self.consts.contains_key(&last)
-            || self.globals.contains_key(&last)
-            || self.traits.contains_key(&last);
-        if !found {
-            self.err(
-                "LX0272",
-                format!(
-                    "`use {}` 无法解析：没有同名的函数、类型或常量",
-                    u.path.join("::")
-                ),
-            );
+        // 路径按模块解析（`@a::b::f` / `self::f` / 相对名），末段就是绑定的名字
+        match self.resolve_path(&u.path) {
+            Some(key) => {
+                let segs: Vec<String> = key.split("::").map(|s| s.to_string()).collect();
+                self.use_bindings.insert(last, segs);
+            }
+            None => {
+                let shown: Vec<&str> = u
+                    .path
+                    .iter()
+                    .filter(|s| s.as_str() != "@" && s.as_str() != "self")
+                    .map(|s| s.as_str())
+                    .collect();
+                self.err(
+                    "LX0272",
+                    format!(
+                        "`use {}` 无法解析：没有同名的函数、类型或常量",
+                        shown.join("::")
+                    ),
+                );
+            }
         }
         if u.alias.is_some() {
-            self.err(
-                "LX0273",
-                "`use ... as 别名` 暂未实现；扁平命名空间下直接用原名即可",
-            );
+            self.err("LX0273", "`use ... as` 别名暂未实现，先直接用原名");
         }
         self.cur_span = saved;
     }
@@ -798,7 +942,9 @@ impl Checker {
                     let dummy = Program {
                         items: m.items.clone().unwrap_or_default(),
                     };
+                    self.mod_path.push(m.name.clone());
                     self.bodies(&dummy);
+                    self.mod_path.pop();
                 }
                 Item::Use(u) => self.check_use(u),
                 _ => {}
@@ -1231,6 +1377,28 @@ impl Checker {
     fn lower_ty(&mut self, t: &Type, generics: &[String], span: Span) -> Ty {
         match t {
             Type::Path { path, args } => {
+                // 限定类型路径（`@shape::Rect`）：先按模块路径解析出全路径键
+                if path.len() > 1 {
+                    let lowered: Vec<Ty> = args
+                        .iter()
+                        .map(|a| self.lower_ty(a, generics, span))
+                        .collect();
+                    if let Some(key) = self.path_keys(path).into_iter().find(|k| {
+                        self.structs.contains_key(k) || self.enums.contains_key(k)
+                    }) {
+                        return Ty::Named {
+                            name: key,
+                            args: lowered,
+                        };
+                    }
+                    let shown: Vec<&str> = path
+                        .iter()
+                        .filter(|s| s.as_str() != "@" && s.as_str() != "self")
+                        .map(|s| s.as_str())
+                        .collect();
+                    self.err_at("LX0207", format!("未知类型 `{}`", shown.join("::")), span);
+                    return Ty::Error;
+                }
                 let name = path.last().cloned().unwrap_or_default();
                 if let Some(k) = IntTy::from_name(&name) {
                     return Ty::Int(k);
@@ -1295,9 +1463,14 @@ impl Checker {
                     .iter()
                     .map(|a| self.lower_ty(a, generics, span))
                     .collect();
-                if self.structs.contains_key(&name) || self.enums.contains_key(&name) {
+                // 用户类型用全路径键（`m::Rect`），这样跨模块引用不会互相串
+                if let Some(key) = self
+                    .keys_for(&name)
+                    .into_iter()
+                    .find(|k| self.structs.contains_key(k) || self.enums.contains_key(k))
+                {
                     return Ty::Named {
-                        name,
+                        name: key,
                         args: lowered,
                     };
                 }
@@ -2300,16 +2473,17 @@ impl Checker {
     }
 
     fn bind_variant_pat(&mut self, path: &Path, fields: Option<&[Pat]>, ty: &Ty) {
-        let enum_name = if path.len() >= 2 {
-            path[path.len() - 2].clone()
-        } else {
-            String::new()
-        };
         let variant = path.last().cloned().unwrap_or_default();
-        if enum_name.is_empty() {
+        if path.len() < 2 {
             self.err("LX0209", format!("未限定的变体模式 `{variant}`"));
             return;
         }
+        // 枚举前缀可以是模块路径（`@m::C::Red`），先折成全路径键
+        let enum_name = self
+            .path_keys(&path[..path.len() - 1])
+            .into_iter()
+            .find(|k| self.enums.contains_key(k))
+            .unwrap_or_else(|| path[path.len() - 2].clone());
         let info = match self.enums.get(&enum_name) {
             Some(i) => i.clone(),
             None => {
@@ -2762,10 +2936,10 @@ impl Checker {
             if let Some(idx) = self.lookup_local(name) {
                 return self.read_local(idx, false);
             }
-            if let Some(t) = self.consts.get(name) {
+            if let Some(t) = self.const_of(name) {
                 return t.clone();
             }
-            if let Some((t, _)) = self.globals.get(name) {
+            if let Some((t, _)) = self.global_of(name) {
                 return t.clone();
             }
             // 内建
@@ -2800,7 +2974,7 @@ impl Checker {
                 }
                 _ => {}
             }
-            if let Some(f) = self.fns.get(name) {
+            if let Some(f) = self.fn_of(name) {
                 return Ty::Fn {
                     is_mut: false,
                     params: f.params.clone(),
@@ -2810,9 +2984,32 @@ impl Checker {
             self.err("LX0206", format!("未定义的名字 `{name}`"));
             return Ty::Error;
         }
-        // Enum::Variant
-        let a = &p[p.len() - 2];
+        // 绝对/相对路径直接指向函数、常量或全局变量：`@a::b::f`、`self::f`、`super::g`
+        if let Some(key) = self.resolve_path(p) {
+            if let Some(f) = self.fns.get(&key) {
+                return Ty::Fn {
+                    is_mut: false,
+                    params: f.params.clone(),
+                    ret: Box::new(f.ret.clone()),
+                };
+            }
+            if let Some(t) = self.consts.get(&key) {
+                return t.clone();
+            }
+            if let Some((t, _)) = self.globals.get(&key) {
+                return t.clone();
+            }
+        }
+        // Enum::Variant（枚举前缀也可以是模块路径：`@m::C::Blue`）
         let b = &p[p.len() - 1];
+        let enum_key = self
+            .path_keys(&p[..p.len() - 1])
+            .into_iter()
+            .find(|k| self.enums.contains_key(k));
+        let a = match &enum_key {
+            Some(k) => k,
+            None => &p[p.len() - 2],
+        };
         if let Some(info) = self.enums.get(a).cloned() {
             if let Some((_, vf)) = info.variants.iter().find(|(n, _)| n == b) {
                 match vf {
@@ -4305,7 +4502,16 @@ impl Checker {
     }
 
     fn struct_lit(&mut self, path: &Path, fields: &[FieldInit], expected: Option<&Ty>) -> Ty {
-        let (name, variant) = if path.len() >= 2 {
+        // `@m::P { }` 整条路径就是结构体；只有整条路径不是结构体时，
+        // 才把末段当枚举变体（`@m::C::Red { }`）。
+        let (name, variant) = if let Ok(key) = self
+            .path_keys(path)
+            .into_iter()
+            .find(|k| self.structs.contains_key(k))
+            .ok_or(())
+        {
+            (key, None)
+        } else if path.len() >= 2 {
             (
                 path[path.len() - 2].clone(),
                 Some(path[path.len() - 1].clone()),
@@ -4316,6 +4522,15 @@ impl Checker {
 
         // 结构体变量
         if variant.is_none() {
+            let Some(key) = self
+                .keys_for(&name)
+                .into_iter()
+                .find(|k| self.structs.contains_key(k))
+            else {
+                self.err("LX0207", format!("未知类型 `{name}`"));
+                return Ty::Error;
+            };
+            let name = key;
             let Some(info) = self.structs.get(&name).cloned() else {
                 self.err("LX0207", format!("未知类型 `{name}`"));
                 return Ty::Error;
@@ -4383,6 +4598,14 @@ impl Checker {
 
         // 结构体变体
         let vname = variant.unwrap_or_default();
+        let Some(name) = self
+            .keys_for(&name)
+            .into_iter()
+            .find(|k| self.enums.contains_key(k))
+        else {
+            self.err("LX0207", format!("未知类型 `{name}`"));
+            return Ty::Error;
+        };
         let Some(info) = self.enums.get(&name).cloned() else {
             self.err("LX0207", format!("未知类型 `{name}`"));
             return Ty::Error;
@@ -5792,6 +6015,46 @@ mod tests {
             "mod m {\n  fn f(): i32 { 1 }\n}\nfn main() {\n  let a = @m::f()\n  let b = self::m::f()\n  println(a + b)\n}",
         );
         assert!(c.is_empty(), "{c:?}");
+    }
+
+    #[test]
+    fn module_paths_resolve_by_absolute_and_relative_form() {
+        let c = codes(
+            "mod a {\n  pub fn f(): i32 { 1 }\n  pub fn g(): i32 { self::f() + super::h() }\n}\nfn h(): i32 { 2 }\nfn main() { println(@a::f() + @a::g()) }",
+        );
+        assert!(c.is_empty(), "{c:?}");
+    }
+
+    #[test]
+    fn bare_name_is_not_visible_across_modules_without_use() {
+        let c = codes("mod a {\n  pub fn f(): i32 { 1 }\n}\nfn main() { println(f()) }");
+        assert!(c.contains(&"LX0206"), "{c:?}");
+    }
+
+    #[test]
+    fn use_binds_module_item_into_scope() {
+        let c = codes(
+            "mod a {\n  pub fn f(): i32 { 1 }\n}\nuse @a::f;\nfn main() { println(f()) }",
+        );
+        assert!(c.is_empty(), "{c:?}");
+    }
+
+    #[test]
+    fn qualified_module_types_and_struct_literals_resolve() {
+        let c = codes(
+            "mod m {\n  pub struct P { x: i32 }\n}\nfn main() {\n  let p: @m::P = @m::P { x: 1 }\n  println(p.x)\n}",
+        );
+        assert!(c.is_empty(), "{c:?}");
+    }
+
+    #[test]
+    fn same_leaf_name_in_two_modules_is_rejected_for_now() {
+        let d = diags_of("mod a {\n  pub fn f(): i32 { 1 }\n}\nmod b {\n  pub fn f(): i32 { 2 }\n}\nfn main() { println(@a::f()) }");
+        assert!(
+            d.iter().any(|d| d.code == "LX0231" && d.msg.contains("另一个模块")),
+            "{:?}",
+            d.iter().map(|d| (&d.code, &d.msg)).collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -7350,7 +7613,7 @@ fn main() {
 
     #[test]
     fn use_alias_reports_lx0273() {
-        let c = codes("fn f() {}\nuse root::f as g;\nfn main() { f() }");
+        let c = codes("fn f() {}\nuse f as g;\nfn main() { f() }");
         assert!(c.contains(&"LX0273"), "实际：{c:?}");
         assert!(!c.contains(&"LX0272"), "被 use 的名字本身存在：{c:?}");
     }

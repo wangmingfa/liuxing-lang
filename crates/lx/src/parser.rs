@@ -1141,7 +1141,8 @@ impl Parser<'_, '_> {
                 self.bump();
                 Ok(Type::Dyn(self.path()?))
             }
-            Tok::Ident(_) => {
+            // 类型位置也允许 `@`/`self::`/`super::` 路径：`let r: @shape::Rect`
+            Tok::Ident(_) | Tok::At => {
                 let path = self.path()?;
                 let args = self.generic_args()?;
                 Ok(Type::Path { path, args })
@@ -2002,7 +2003,7 @@ impl Parser<'_, '_> {
                 }
                 Ok(Pat::Array { items, rest })
             }
-            Tok::Ident(_) => {
+            Tok::Ident(_) | Tok::At => {
                 let path = self.path()?;
                 if self.eat(&Tok::LParen) {
                     let mut fields = Vec::new();
