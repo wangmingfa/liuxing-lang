@@ -593,6 +593,8 @@ impl Renamer {
                 }
                 scopes.pop();
             }
+            ExprKind::SpawnThread { body } => self.rewrite_expr(body, base, scopes),
+            ExprKind::Await { base: inner } => self.rewrite_expr(inner, base, scopes),
             ExprKind::StructLit { path, fields } => {
                 // `@m::P { }` 整条是结构体；否则末段当变体
                 if let Some(k) = self.struct_of(base, path) {
