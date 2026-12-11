@@ -13,8 +13,8 @@
         "lx.toml": "lx-manifest"
       },
       "file_icons": {
-        "lx": { "path": "./icons/lx-dark.svg" },
-        "lx-manifest": { "path": "./icons/lx-dark.svg" }
+        "lx": { "path": "./icons/lx-dark.png" },
+        "lx-manifest": { "path": "./icons/lx-dark.png" }
       }
     },
     {
@@ -27,8 +27,8 @@
         "lx.toml": "lx-manifest"
       },
       "file_icons": {
-        "lx": { "path": "./icons/lx-light.svg" },
-        "lx-manifest": { "path": "./icons/lx-light.svg" }
+        "lx": { "path": "./icons/lx-light.png" },
+        "lx-manifest": { "path": "./icons/lx-light.png" }
       }
     }
   ]

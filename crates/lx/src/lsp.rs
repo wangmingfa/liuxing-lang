@@ -1418,10 +1418,9 @@ fn path_to_uri(path: &str) -> String {
 }
 
 fn parent_dir(path: &str) -> Option<String> {
-    match path.rfind('/') {
-        Some(0) => Some("/".to_string()),
-        Some(i) => Some(path[..i].to_string()),
-        None => None,
+    match crate::paths::parent(path) {
+        d if d == "." => None,
+        d => Some(d),
     }
 }
 
@@ -1634,7 +1633,7 @@ fn pkg_root_dir(from: &str) -> String {
     };
     let mut dir = start.clone();
     for _ in 0..8 {
-        if std::path::Path::new(&format!("{dir}/lx.toml")).is_file() {
+        if crate::paths::is_file(&crate::paths::join(&dir, "lx.toml")) {
             return dir;
         }
         match parent_dir(&dir) {
@@ -1671,14 +1670,17 @@ fn module_file_for(anchor: &Anchor, prefix: &[String]) -> Option<String> {
                 Some(lib.clone())
             } else {
                 let dir = parent_dir(lib)?;
-                Some(format!("{dir}/{}.lx", prefix.join("/")))
+                Some(crate::paths::join(
+                    &dir,
+                    &format!("{}.lx", prefix.join("/")),
+                ))
             }
         }
         Anchor::Dir(dir) => {
             if prefix.is_empty() {
                 None
             } else {
-                Some(format!("{dir}/{}.lx", prefix.join("/")))
+                Some(crate::paths::join(dir, &format!("{}.lx", prefix.join("/"))))
             }
         }
     }
@@ -2126,7 +2128,10 @@ mod tests {
 
     impl Resolver for MemResolver {
         fn locate(&self, dir: &str, name: &str) -> Option<String> {
-            for cand in [format!("{dir}/{name}.lx"), format!("{dir}/{name}/mod.lx")] {
+            for cand in [
+                crate::paths::join(dir, &format!("{name}.lx")),
+                crate::paths::join(dir, &format!("{name}/mod.lx")),
+            ] {
                 if self.0.contains_key(&cand) {
                     return Some(cand);
                 }
@@ -2524,7 +2529,9 @@ mod tests {
             definition_loc(srv.handle(&pos_at(&uri, 1, "textDocument/definition", line, ch)));
         assert_eq!(
             target,
-            path_to_uri(&pkg.join("src/root.lx").to_string_lossy())
+            path_to_uri(&crate::paths::normalize(
+                &pkg.join("src/root.lx").to_string_lossy()
+            ))
         );
         assert_eq!(ln, 0);
         let _ = std::fs::remove_dir_all(&root);

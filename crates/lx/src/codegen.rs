@@ -1209,7 +1209,13 @@ impl Codegen {
              #include <string.h>\n\
              #include <setjmp.h>\n\
              #include <pthread.h>\n\
-             #include <unistd.h>\n\n\
+             #include <unistd.h>\n\
+             /* Windows：MinGW 没有 sysconf/_SC_NPROCESSORS_ONLN，核数改用 Win32 */\n\
+             #ifdef _WIN32\n\
+             #define WIN32_LEAN_AND_MEAN\n\
+             #define NOMINMAX\n\
+             #include <windows.h>\n\
+             #endif\n\n\
              typedef struct lx_closure { void *fn; void *env; } lx_closure;\n\
              typedef struct lx_str { const char *data; int64_t len; } lx_str;\n\
              /* §9 清理报告：定长、不分配、槽位满后只计数 */\n\
@@ -2376,7 +2382,13 @@ int lx_rt_start(int n) {
         const char *env = getenv("LX_THREADS");
         if (env) { long v = atol(env); if (v > 0) n = (int)v; }
         if (n <= 0) {
+#ifdef _WIN32
+            SYSTEM_INFO si;
+            GetSystemInfo(&si);
+            long c = (long)si.dwNumberOfProcessors;
+#else
             long c = sysconf(_SC_NPROCESSORS_ONLN);
+#endif
             n = c > 0 ? (int)c : 1;
         }
     }
@@ -13091,6 +13103,11 @@ b"""
         assert!(
             c.contains("getenv(\"LX_THREADS\")") && c.contains("sysconf(_SC_NPROCESSORS_ONLN)"),
             "缺少 worker 数配置"
+        );
+        // Windows / MinGW 没有 sysconf，核数要走 Win32（CI 的 win 冒烟就栽在这）
+        assert!(
+            c.contains("#ifdef _WIN32") && c.contains("GetSystemInfo(&si);"),
+            "缺少 Windows 核数分支"
         );
     }
 

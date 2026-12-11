@@ -1,183 +1,125 @@
-#!/usr/bin/env python3
-"""生成 Liuxing 的标志与编辑器图标。
+"""从 assets/logo-source.png 派生仓库里所有 logo 资产。
 
-标志 = 一条带渐变的涡旋尾迹（椭圆环，宽度沿参数先胀后收，出尾处向外甩）
-      + 一颗四角星芒压在环上（流星的"核"）+ 两颗小星点。
+用法（在仓库根）：python3 assets/gen_logo.py
+依赖：pillow（python3 -m pip install pillow）
 
-一条命令重出全部文件（在仓库根执行）：
+原图是黑底霓虹星轨，这里做三件事：
+1. 把黑底抠成透明：按亮度当 alpha，再反预乘把颜色还原出来（否则边缘发黑）。
+2. 主标志 / 深色底板 / 编辑器文件图标各出一份。
+3. 编辑器图标用「星芒核心」那块方形裁切——整幅太宽，16 px 下只剩一条糊影。
 
-    python3 assets/gen_logo.py
-
-产出：
-    assets/logo.svg                          主标志，256×256，透明底
-    assets/logo-badge.svg                    深色圆角底板版
-    extensions/vscode-lx/icons/lx-dark.svg   16–24 px 文件图标（深色主题）
-    extensions/vscode-lx/icons/lx-light.svg  同上（浅色主题）
-    extensions/zed-lx/icons/lx-*.svg         Zed 图标主题用（与上面同几何）
-
-改形状就改 PARAMS，别手改 SVG——坐标是算出来的。
+改图只改下面的参数，别手改生成出来的 PNG。
 """
 
-import math
-import os
+from pathlib import Path
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+from PIL import Image, ImageDraw
 
-# 主标志的几何参数（256×256 画布）
-PARAMS = dict(
-    cx=122, cy=138,           # 椭圆中心
-    rx=86, ry=52,             # 椭圆半径
-    ang=-18,                  # 旋转角（度，顺时针为正）
-    t0=-186, t1=146,          # 起止参数角（度）
-    wmax=33,                  # 尾迹最宽处
-    grow=0.62,                # 出尾时的外扩系数
-    taper_in=0.35,            # 头部收细力度
-    n=180,                    # 采样点数
-)
+ROOT = Path(__file__).resolve().parent.parent
+SRC = ROOT / "assets" / "logo-source.png"
 
-STARS = [  # cx, cy, 长半径, 短半径
-    (168, 96, 46, 9.5),
-    (208, 50, 12, 3.0),
-    (64, 66, 8, 2.2),
-]
+# 噪声地板：原图黑底有细微抖动，低于这个亮度一律当背景
+NOISE_FLOOR = 12
+# 反预乘的上限倍数：暗部小 alpha 放大太多会起白雾
+UNPREMUL_CAP = 4.0
 
-RING_STOPS = [  # offset, color
-    (0.0, "#7C5CFF"),
-    (0.45, "#4C6FFF"),
-    (1.0, "#22D3EE"),
-]
-STAR_STOPS = [(0.0, "#22D3EE"), (0.5, "#5B7CFF"), (1.0, "#A78BFA")]
+# 编辑器图标的方形裁切（原图坐标）：星芒 + 部分星轨，16 px 下仍能认出是颗星
+ICON_CROP = (430, 170, 950, 720)
+
+# 浅色主题的图标：原图的亮青在浅底上几乎看不见，换成深紫→深青的双色
+LIGHT_RAMP = ((43, 27, 132), (14, 116, 144))  # #2B1B84 → #0E7490
+
+BADGE_BG = (13, 15, 26)
+BADGE_RADIUS = 88
 
 
-def ribbon(**p):
-    """沿椭圆算一条宽度渐变的带状尾迹，返回 polygon 的 points。"""
-    a = math.radians(p["ang"])
-    ca, sa = math.cos(a), math.sin(a)
-    left, right = [], []
-    n = p["n"]
-    for i in range(n + 1):
-        s = i / n
-        t = math.radians(p["t0"] + (p["t1"] - p["t0"]) * s)
-        rr = 1 + p["grow"] * s * s
-        ex, ey = p["rx"] * rr * math.cos(t), p["ry"] * rr * math.sin(t)
-        x = p["cx"] + ex * ca - ey * sa
-        y = p["cy"] + ex * sa + ey * ca
-        dx, dy = -p["rx"] * math.sin(t), p["ry"] * math.cos(t)
-        ln = math.hypot(dx, dy) or 1
-        px, py = -dy / ln, dx / ln
-        w = p["wmax"] * (math.sin(math.pi * min(1, s * 1.06)) ** 0.75)
-        w *= 1 - p["taper_in"] * (1 - s) ** 3
-        left.append((x + px * w / 2, y + py * w / 2))
-        right.append((x - px * w / 2, y - py * w / 2))
-    pts = left + right[::-1]
-    return " ".join(f"{x:.1f},{y:.1f}" for x, y in pts)
-
-
-def sparkle(cx, cy, big, small):
-    pts = []
-    for k in range(4):
-        ang = math.radians(90 * k)
-        pts.append((cx + big * math.cos(ang), cy + big * math.sin(ang)))
-        ang2 = math.radians(90 * k + 45)
-        pts.append((cx + small * math.cos(ang2), cy + small * math.sin(ang2)))
-    return "M " + " L ".join(f"{x:.1f} {y:.1f}" for x, y in pts) + " Z"
-
-
-def stops(stops_):
-    return "".join(
-        f'\n      <stop offset="{o}" stop-color="{c}"/>' for o, c in stops_
-    )
-
-
-def defs(ring_stops, star_stops, prefix=""):
-    return (
-        "  <defs>\n"
-        f'    <linearGradient id="{prefix}ring" x1="0" y1="0" x2="1" y2="1">'
-        f"{stops(ring_stops)}\n    </linearGradient>\n"
-        f'    <linearGradient id="{prefix}star" x1="0" y1="1" x2="1" y2="0">'
-        f"{stops(star_stops)}\n    </linearGradient>\n"
-        "  </defs>\n"
-    )
-
-
-def mark(scale=1.0, dx=0.0, dy=0.0, prefix=""):
-    """标志主体；scale/dx/dy 用于塞进底板时缩放平移。"""
-    g = ""
-    if scale != 1.0 or dx or dy:
-        g = f'  <g transform="translate({dx} {dy}) scale({scale})">\n'
-    body = (
-        f'  <polygon points="{ribbon(**PARAMS)}" fill="url(#{prefix}ring)"/>\n'
-        + "".join(
-            f'  <path d="{sparkle(*s)}" fill="url(#{prefix}star)"/>\n' for s in STARS
-        )
-    )
-    if g:
-        return g + body + "  </g>\n"
-    return body
-
-
-def write(rel, text):
-    path = os.path.join(ROOT, rel)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w") as f:
-        f.write(text)
-    print("written", rel)
-
-
-def main():
-    head = (
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" '
-        'width="256" height="256" role="img" aria-label="Liuxing (lx)">\n'
-    )
-    write(
-        "assets/logo.svg",
-        head
-        + "  <title>Liuxing (lx)</title>\n"
-        + "  <desc>涡旋尾迹上的一颗星芒：流星的轨迹与闪光。</desc>\n"
-        + defs(RING_STOPS, STAR_STOPS)
-        + mark()
-        + "</svg>\n",
-    )
-
-    write(
-        "assets/logo-badge.svg",
-        head
-        + "  <title>Liuxing (lx)</title>\n"
-        + defs(RING_STOPS, STAR_STOPS)
-        + '  <rect x="0" y="0" width="256" height="256" rx="60" fill="#12142B"/>\n'
-        + mark(scale=0.86, dx=18, dy=18)
-        + "</svg>\n",
-    )
-
-    # 16–24 px 用的简化版：环更粗、星更大、去掉小星点，纯色两段渐变
-    icon = dict(PARAMS)
-    icon.update(cx=10.4, cy=13.2, rx=7.6, ry=4.6, wmax=4.3, grow=0.42, t0=-172, t1=150, n=120)
-    icon_stars = [(15.2, 8.8, 5.0, 1.35)]
-    icon_head = (
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" '
-        'width="24" height="24">\n'
-    )
-    for theme, ring, star in (
-        (
-            "dark",
-            [(0.0, "#8B7BFF"), (1.0, "#22D3EE")],
-            [(0.0, "#EAF6FF"), (1.0, "#EDE9FE")],
-        ),
-        (
-            "light",
-            [(0.0, "#4F46E5"), (1.0, "#0891B2")],
-            [(0.0, "#5B21B6"), (1.0, "#0E7490")],
-        ),
-    ):
-        body = (
-            f'  <polygon points="{ribbon(**icon)}" fill="url(#ring)"/>\n'
-            + "".join(
-                f'  <path d="{sparkle(*s)}" fill="url(#star)"/>\n' for s in icon_stars
+def load_keyed() -> Image.Image:
+    """读原图并把黑底换成 alpha。"""
+    src = Image.open(SRC).convert("RGB")
+    px = src.load()
+    out = Image.new("RGBA", src.size)
+    o = out.load()
+    w, h = src.size
+    for y in range(h):
+        for x in range(w):
+            r, g, b = px[x, y]
+            m = max(r, g, b)
+            if m <= NOISE_FLOOR:
+                o[x, y] = (0, 0, 0, 0)
+                continue
+            a = round((m - NOISE_FLOOR) * 255 / (255 - NOISE_FLOOR))
+            # 反预乘：颜色除以 alpha，倍数封顶，避免暗部噪声被放大成雾
+            k = min(255 / m, UNPREMUL_CAP)
+            o[x, y] = (
+                min(255, round(r * k)),
+                min(255, round(g * k)),
+                min(255, round(b * k)),
+                a,
             )
-        )
-        svg = icon_head + defs(ring, star) + body + "</svg>\n"
-        for ext in ("vscode-lx", "zed-lx"):
-            write(f"extensions/{ext}/icons/lx-{theme}.svg", svg)
+    return out
+
+
+def trim(img: Image.Image) -> Image.Image:
+    mask = img.getchannel("A").point(lambda v: 255 if v >= 24 else 0)
+    return img.crop(mask.getbbox())
+
+
+def scaled(img: Image.Image, width: int) -> Image.Image:
+    height = max(1, round(img.height * width / img.width))
+    return img.resize((width, height), Image.LANCZOS)
+
+
+def duotone(img: Image.Image) -> Image.Image:
+    """把亮青渐变压成深紫→深青，供浅色主题使用。保留原 alpha。"""
+    out = img.copy()
+    px = out.load()
+    for y in range(out.height):
+        for x in range(out.width):
+            r, g, b, a = px[x, y]
+            if a == 0:
+                continue
+            t = (0.299 * r + 0.587 * g + 0.114 * b) / 255
+            c0, c1 = LIGHT_RAMP
+            px[x, y] = (
+                round(c0[0] + (c1[0] - c0[0]) * t),
+                round(c0[1] + (c1[1] - c0[1]) * t),
+                round(c0[2] + (c1[2] - c0[2]) * t),
+                a,
+            )
+    return out
+
+
+def badge(mark: Image.Image, size: int = 512) -> Image.Image:
+    canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    ImageDraw.Draw(canvas).rounded_rectangle(
+        (0, 0, size - 1, size - 1), radius=BADGE_RADIUS, fill=BADGE_BG + (255,)
+    )
+    inner = scaled(mark, round(size * 0.82))
+    canvas.alpha_composite(
+        inner, ((size - inner.width) // 2, (size - inner.height) // 2)
+    )
+    return canvas
+
+
+def save(img: Image.Image, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    img.save(path, optimize=True)
+    size_kb = path.stat().st_size // 1024
+    print(f"{path.relative_to(ROOT)}  {img.width}x{img.height}  {size_kb} KB")
+
+
+def main() -> None:
+    keyed = load_keyed()
+    mark = trim(keyed)
+    save(scaled(mark, 1400), ROOT / "assets" / "logo.png")
+    save(badge(mark), ROOT / "assets" / "logo-badge.png")
+
+    # 注意：ICON_CROP 用的是原图坐标，要从没裁剪过的图上切
+    icon = keyed.crop(ICON_CROP)
+    for ext in ("zed-lx", "vscode-lx"):
+        icons = ROOT / "extensions" / ext / "icons"
+        save(scaled(icon, 128), icons / "lx-dark.png")  # 深色主题：保留原色
+        save(duotone(scaled(icon, 128)), icons / "lx-light.png")  # 浅色主题：深紫→深青
 
 
 if __name__ == "__main__":

@@ -18,6 +18,7 @@ mod modnames;
 mod module;
 mod newpkg;
 mod parser;
+mod paths;
 mod sema;
 mod semver;
 
