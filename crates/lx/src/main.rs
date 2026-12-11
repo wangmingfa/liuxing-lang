@@ -237,15 +237,28 @@ fn check_file(path: &str, dump: bool, syntax_only: bool, verify: bool) -> u8 {
         eprintln!("{}", sm.render(d));
     }
 
-    if diags.is_empty() {
+    // §6.7：`W` 前缀告警只提示，不阻断构建
+    let errors = diagnostics::error_count(&diags);
+    let warnings = diags.len() - errors;
+    if errors == 0 {
         let stage = if syntax_only { "词法与语法" } else { "词法、语法与语义" };
-        println!("{}: {stage}检查通过（{} 个记号）", path, tokens.len());
+        let tail = if warnings > 0 {
+            format!("，{warnings} 个警告")
+        } else {
+            String::new()
+        };
+        println!(
+            "{}: {stage}检查通过（{} 个记号{}）",
+            path,
+            tokens.len(),
+            tail
+        );
         if dump {
             print!("{}", ast::dump_program(&program));
         }
         0
     } else {
-        eprintln!("\n{} 个错误", diags.len());
+        eprintln!("\n{errors} 个错误");
         1
     }
 }
@@ -331,19 +344,26 @@ fn build(args: &[String], run: bool) -> u8 {
     let mut diags = Vec::new();
     let tokens = lexer::lex(&src, &mut diags);
     let program = parser::parse_program(&tokens, &mut diags);
-    if !diags.is_empty() {
+    if diagnostics::error_count(&diags) > 0 {
         for d in &diags {
             eprintln!("{}", sm.render(d));
         }
-        eprintln!("\n{} 个错误", diags.len());
+        eprintln!("\n{} 个错误", diagnostics::error_count(&diags));
         return 1;
     }
     diags.extend(sema::check(&program));
-    if !diags.is_empty() {
-        for d in &diags {
+    // §6.7：告警照常打印，但不阻断代码生成
+    for d in diags.iter().filter(|d| d.is_warning()) {
+        eprintln!("{}", sm.render(d));
+    }
+    if diagnostics::error_count(&diags) > 0 {
+        for d in diags.iter().filter(|d| !d.is_warning()) {
             eprintln!("{}", sm.render(d));
         }
-        eprintln!("\n{} 个错误，未生成代码", diags.len());
+        eprintln!(
+            "\n{} 个错误，未生成代码",
+            diagnostics::error_count(&diags)
+        );
         return 1;
     }
 

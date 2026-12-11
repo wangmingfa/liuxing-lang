@@ -84,6 +84,16 @@ impl CTy {
         }
     }
 
+    /// 作为「存储位置」的类型名：C 里没有 `void` 变量/字段，`()` 统一落成
+    /// 1 字节占位。`Result<(), CloseError>`（§6.1 的 `close` 签名）依赖它。
+    fn c_slot(&self) -> String {
+        if *self == CTy::Unit {
+            "unsigned char".into()
+        } else {
+            self.c()
+        }
+    }
+
     fn is_num(&self) -> bool {
         matches!(self, CTy::I32 | CTy::U32 | CTy::I64 | CTy::F64)
     }
@@ -2044,7 +2054,7 @@ static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
             }
             let body = fields
                 .iter()
-                .map(|(f, t)| format!("{} {};", t.c(), f))
+                .map(|(f, t)| format!("{} {};", t.c_slot(), f))
                 .collect::<Vec<_>>()
                 .join(" ");
             let _ = writeln!(self.out, "        struct {{ {} }} {};", body, v.name);
@@ -4496,7 +4506,7 @@ static void __N___clear(__N__ *m) {
                         );
                     }
                     _ => {
-                        let _ = writeln!(s, "{}{} {slot} = {e};", self.indent(), t.c());
+                        let _ = writeln!(s, "{}{} {slot} = {e};", self.indent(), t.c_slot());
                     }
                 }
                 self.gc_root(&mut s, &t, &slot);
@@ -4576,7 +4586,14 @@ static void __N___clear(__N__ *m) {
                         }
                         let _ = writeln!(s, "{indent}lx_gc_scope_pop();");
                     } else {
-                        let _ = writeln!(s, "{}{};", self.indent(), e);
+                        // 块表达式（`?`、`match` 等）作语句时结果被丢弃，
+                        // 显式转 void，避免 cc 的 -Wunused-value 噪声
+                        let stmt = if e.starts_with("__extension__") {
+                            format!("(void)({e})")
+                        } else {
+                            e
+                        };
+                        let _ = writeln!(s, "{}{};", self.indent(), stmt);
                     }
                 }
                 }
@@ -6595,7 +6612,7 @@ static void __N___clear(__N__ *m) {
                 let slot = self.declare_slot(name, ty);
                 let captured = self.bind_captured(&mut b, indent, name, ty, value);
                 if !captured {
-                    let _ = writeln!(b, "{indent}{} {slot} = {value};", ty.c());
+                    let _ = writeln!(b, "{indent}{} {slot} = {value};", ty.c_slot());
                 }
                 // §7.2：`match` 分支的绑定是「把载荷移出来」，绑定变量接管所有权，
                 // 由分支作用域释放；`let` 解构仍是拷贝视图，不登记（避免与被解构者重复）
@@ -7240,9 +7257,15 @@ static void __N___clear(__N__ *m) {
                     self.append_defers(0, &mut dsp);
                     self.append_cleanups(0, &mut dsp);
                     let dsp = dsp.replace('\n', " ");
+                    // `()` 载荷没有数据，取占位 0，避免生成 `void` 表达式
+                    let val = if elem == CTy::Unit {
+                        "0".to_string()
+                    } else {
+                        format!("{tmp}.u.Some.f0")
+                    };
                     return (
                         format!(
-                            "__extension__ ({{ {oname} {tmp} = {x}; if ({tmp}.tag != {some}) {{ {dsp} return (({rname}){{ .tag = {rnone} }}); }} {tmp}.u.Some.f0; }})"
+                            "__extension__ ({{ {oname} {tmp} = {x}; if ({tmp}.tag != {some}) {{ {dsp} return (({rname}){{ .tag = {rnone} }}); }} {val}; }})"
                         ),
                         Some(elem),
                     );
@@ -7267,9 +7290,14 @@ static void __N___clear(__N__ *m) {
                     self.append_defers(0, &mut dsp);
                     self.append_cleanups(0, &mut dsp);
                     let dsp = dsp.replace('\n', " ");
+                    let val = if elem == CTy::Unit {
+                        "0".to_string()
+                    } else {
+                        format!("{tmp}.u.Ok.f0")
+                    };
                     return (
                         format!(
-                            "__extension__ ({{ {oname} {tmp} = {x}; if ({tmp}.tag != {ok}) {{ {dsp} return (({rname}){{ .tag = {rerr}, .u = {tmp}.u }}); }} {tmp}.u.Ok.f0; }})"
+                            "__extension__ ({{ {oname} {tmp} = {x}; if ({tmp}.tag != {ok}) {{ {dsp} return (({rname}){{ .tag = {rerr}, .u = {tmp}.u }}); }} {val}; }})"
                         ),
                         Some(elem),
                     );
@@ -7347,7 +7375,7 @@ static void __N___clear(__N__ *m) {
             ExprKind::Tuple(items) => {
                 // 空元组就是 unit
                 if items.is_empty() {
-                    return ("(void)0".into(), Some(CTy::Unit));
+                    return ("0".into(), Some(CTy::Unit));
                 }
                 let mut parts = Vec::new();
                 let mut ts = Vec::new();
@@ -7419,7 +7447,7 @@ static void __N___clear(__N__ *m) {
                                         coerce(&t, fty, x)
                                     }
                                 };
-                                parts.push(format!(".{fname} = {v}"));
+                                parts.push(variant_field_init(fname, fty, v));
                             }
                             for fi in fields {
                                 if !vdef.named.iter().any(|(n, _)| n == &fi.name) {
@@ -7872,7 +7900,11 @@ static void __N___clear(__N__ *m) {
                         // 载荷字段类型作为期望类型，嵌套的无载荷变体（`Some(None)`）才能定位实参
                         let fty = vdef.tuple[i].clone();
                         let (x, at) = self.expr_expect(a, Some(fty.clone()));
-                        inits.push(format!(".f{i} = {}", coerce(&at, &fty, x)));
+                        inits.push(variant_field_init(
+                            &format!("f{i}"),
+                            &fty,
+                            coerce(&at, &fty, x),
+                        ));
                     }
                     return (
                         format!(
@@ -7911,7 +7943,11 @@ static void __N___clear(__N__ *m) {
                 for (i, a) in args.iter().enumerate() {
                     let fty = fields[i].1.clone();
                     let (x, at) = self.expr_expect(a, Some(fty.clone()));
-                    inits.push(format!(".{} = {}", fields[i].0, coerce(&at, &fty, x)));
+                    inits.push(variant_field_init(
+                        &fields[i].0,
+                        &fty,
+                        coerce(&at, &fty, x),
+                    ));
                 }
                 return (
                     format!(
@@ -9210,6 +9246,15 @@ fn arm_value(body: &str, bt: &Option<CTy>, ret_ty: &Option<CTy>) -> String {
 }
 
 /// 分支体 + 末尾析构块；没有析构时不留空行
+/// 变体载荷的初始化项：`()` 载荷没有数据，占位字段写 0（C 里没有 `void` 字段）
+fn variant_field_init(name: &str, fty: &CTy, value: String) -> String {
+    if *fty == CTy::Unit {
+        format!(".{name} = 0")
+    } else {
+        format!(".{name} = {value}")
+    }
+}
+
 fn join_drops(body: String, drops: &str) -> String {
     let d = drops.trim_end();
     if d.is_empty() {
@@ -12272,5 +12317,48 @@ b"""
         );
         // 载荷仍由被匹配值在作用域退出时释放，且没有掩码
         assert!(c.contains("lx_drop_S(&v_s, &_lx_rep);"), "{c}");
+    }
+
+    #[test]
+    fn unit_payload_result_uses_placeholder_field() {
+        // §6.1 的 `close` 返回 `Result<(), CloseError>`：C 里没有 `void` 字段/变量
+        let (c, d) = gen_c(
+            "fn f(): Result<(), str> { Result::Ok(()) }\n\
+             fn main() {\n\
+                 match f() {\n\
+                     Result::Ok(_) => println(1),\n\
+                     Result::Err(e) => println(e),\n\
+                 }\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(!c.contains("void f0;"), "不该生成 void 字段：{c}");
+        assert!(c.contains("unsigned char f0;"), "应落成 1 字节占位：{c}");
+        // 构造时占位字段写 0，而不是 `(void)0`
+        assert!(c.contains(".u.Ok = { .f0 = 0 }"), "{c}");
+    }
+
+    #[test]
+    fn unit_question_does_not_yield_void_expression() {
+        let (c, d) = gen_c(
+            "fn f(): Result<(), str> { Result::Ok(()) }\n\
+             fn g(): Result<(), str> {\n\
+                 f()?\n\
+                 Result::Ok(())\n\
+             }\n\
+             fn main() { match g() { Result::Ok(_) => println(1), Result::Err(e) => println(e) } }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        // `?` 的成功值取占位 0，不生成 `void` 表达式
+        assert!(!c.contains("void v_"), "{c}");
+        assert!(c.contains("} 0; }"), "`?` 的成功值应为 0：{c}");
+    }
+
+    #[test]
+    fn unit_local_declares_placeholder_type() {
+        let (c, d) = gen_c("fn main() { let u = () println(\"ok\") }");
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(!c.contains("void v_u"), "{c}");
+        assert!(c.contains("unsigned char v_u = 0;"), "{c}");
     }
 }

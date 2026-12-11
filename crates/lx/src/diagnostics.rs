@@ -36,6 +36,19 @@ impl Diag {
             span,
         }
     }
+
+    /// `W` 前缀是告警：只提示，不阻断构建（§6.7、§8.5）。
+    ///
+    /// `W0101` 这类「尽力而为」的分析若升级为错误会产生误报并卡住构建，
+    /// 因此级别由码前缀决定，而不是由产生诊断的阶段决定。
+    pub fn is_warning(&self) -> bool {
+        self.code.starts_with('W')
+    }
+}
+
+/// 统计真正会阻断构建的诊断条数（排除 `W` 前缀告警）
+pub fn error_count(diags: &[Diag]) -> usize {
+    diags.iter().filter(|d| !d.is_warning()).count()
 }
 
 /// 把字节偏移换算成 1 起始的行、列。
@@ -62,7 +75,8 @@ pub fn render(path: &str, src: &str, d: &Diag) -> String {
     let width = d.span.end.saturating_sub(d.span.start).max(1);
     let carets = "^".repeat(width.min(text.len().saturating_sub(caret_col).max(1)));
     format!(
-        "error[{}]: {}\n  --> {}:{}:{}\n   |\n{:>3} | {}\n   | {}{}",
+        "{}[{}]: {}\n  --> {}:{}:{}\n   |\n{:>3} | {}\n   | {}{}",
+        if d.is_warning() { "warning" } else { "error" },
         d.code,
         d.msg,
         path,
