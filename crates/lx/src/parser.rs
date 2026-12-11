@@ -344,6 +344,13 @@ impl Parser<'_, '_> {
         Err(PErr { span })
     }
 
+    /// 记一条诊断但继续解析（用于"能继续就继续"的检查）
+    fn report(&mut self, code: &'static str, msg: impl Into<String>) {
+        let span = self.span();
+        let msg = msg.into();
+        self.diags.push(Diag::new(code, msg, span));
+    }
+
     fn expect(&mut self, t: Tok, what: &str) -> PResult<Token> {
         if self.at(&t) {
             Ok(self.bump())
@@ -1808,6 +1815,38 @@ impl Parser<'_, '_> {
                 break;
             }
             let pat = self.pat()?;
+            // 或模式带绑定时，各备选必须绑同一组名字（顺序无关）：否则分支体里的
+            // 变量会「有时有、有时没有」，最容易写出只在一条路径上成立的代码。
+            // 就地检查（此时游标停在 `if`/`=>`），错误位置贴着模式。
+            if let Pat::Or(alts) = &pat {
+                if alts.iter().any(Pat::binds) {
+                    let mut want = Vec::new();
+                    alts[0].binding_names(&mut want);
+                    want.sort();
+                    for alt in &alts[1..] {
+                        let mut got = Vec::new();
+                        alt.binding_names(&mut got);
+                        got.sort();
+                        if got != want {
+                            let fmt = |v: &[String]| {
+                                if v.is_empty() {
+                                    "无绑定".to_string()
+                                } else {
+                                    v.join("、")
+                                }
+                            };
+                            self.report(
+                                "LX0251",
+                                format!(
+                                    "`|` 各分支必须绑定同名变量：第一支绑 {}，这一支绑 {}",
+                                    fmt(&want),
+                                    fmt(&got)
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
             let guard = if self.eat(&Tok::If) {
                 Some(self.expr()?)
             } else {
@@ -1816,7 +1855,22 @@ impl Parser<'_, '_> {
             self.expect(Tok::FatArrow, "`=>`")?;
             self.separators();
             let body = self.expr()?;
-            arms.push(MatchArm { pat, guard, body });
+            // `A(x) | B(x) => …`：各备选都要给同名变量一个来源，展开成多条分支
+            // （守卫与分支体各复制一份）。不做去重：谁先命中就只跑谁的分支体，
+            // 语义与「一个模式内部按备选绑定」等价。绑定变量的类型按各自分支单独
+            // 检查，所以同名不同类型也能分别成型。
+            match &pat {
+                Pat::Or(alts) if alts.iter().any(Pat::binds) => {
+                    for alt in alts.clone() {
+                        arms.push(MatchArm {
+                            pat: alt,
+                            guard: guard.clone(),
+                            body: body.clone(),
+                        });
+                    }
+                }
+                _ => arms.push(MatchArm { pat, guard, body }),
+            }
             self.eat(&Tok::Comma);
             self.separators();
         }

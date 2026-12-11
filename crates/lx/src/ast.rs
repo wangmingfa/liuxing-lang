@@ -374,6 +374,36 @@ pub enum Pat {
 }
 
 impl Pat {
+    /// 收集模式（递归地）引入的绑定变量名，用于 `|` 各分支的一致性检查
+    pub fn binding_names(&self, out: &mut Vec<String>) {
+        match self {
+            Pat::Binding(name) => out.push(name.clone()),
+            Pat::Wild | Pat::Literal(_) => {}
+            Pat::Tuple(ps) | Pat::Or(ps) => {
+                for p in ps {
+                    p.binding_names(out);
+                }
+            }
+            Pat::Array { items, .. } => {
+                for p in items {
+                    p.binding_names(out);
+                }
+            }
+            Pat::Variant { fields, .. } => {
+                if let Some(ps) = fields {
+                    for p in ps {
+                        p.binding_names(out);
+                    }
+                }
+            }
+            Pat::Struct { fields, .. } => {
+                for (_, p) in fields {
+                    p.binding_names(out);
+                }
+            }
+        }
+    }
+
     /// 模式是否（递归地）引入绑定变量
     pub fn binds(&self) -> bool {
         match self {

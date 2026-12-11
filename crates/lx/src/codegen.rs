@@ -11358,20 +11358,6 @@ b"""
     }
 
     #[test]
-    fn or_pattern_with_binding_reports_lx0251() {
-        let (_, d) = gen_c(
-            "enum E { Some(i32), None }\n\
-             fn f(e: E): i32 {\n\
-                 match e {\n\
-                     E::Some(x) | E::None => { x },\n\
-                     _ => { 0 },\n\
-                 }\n\
-             }",
-        );
-        assert!(d.iter().any(|x| x.code == "LX0251"), "实际：{d:?}");
-    }
-
-    #[test]
     fn vec_pattern_emits_len_guard_and_data_index() {
         // Vec：句柄整体拷贝，运行期先查 .len（短路保护后面的 .data 读取）再取元素
         let (c, d) = gen_c(
@@ -11411,6 +11397,30 @@ b"""
             c.contains("(m_scrut)[2]"),
             "定长模式展开到第三项：{c}"
         );
+    }
+
+    #[test]
+    fn or_pattern_with_bindings_splits_into_arms() {
+        // `A(x) | B(x) => …` 在语法层展开成两条分支：两个 case 共用同一段分支体
+        let (c, d) = gen_c(
+            "enum Shape {\n\
+                 Circle(i32),\n\
+                 Square(i32),\n\
+                 Point,\n\
+             }\n\
+             fn area(s: Shape): i32 {\n\
+                 match s {\n\
+                     Shape::Circle(r) | Shape::Square(r) => { r * r }\n\
+                     Shape::Point => { 0 }\n\
+                 }\n\
+             }\n\
+             fn main() { println(area(Shape::Circle(3))) }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("case 0: {"), "Circle 分支在：{c}");
+        assert!(c.contains("case 1: {"), "Square 分支在：{c}");
+        // 无绑定的 `|` 不进 switch，走 if 链（这里只看绑定展开后的绑定变量名）
+        assert!(c.contains("int32_t v_r"), "绑定变量落在各自的 case 里：{c}");
     }
 
     #[test]

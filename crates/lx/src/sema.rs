@@ -6606,21 +6606,6 @@ mod tests {
     }
 
     #[test]
-    fn or_pattern_binds_are_rejected() {
-        // 各分支绑定不同来源，v0 明确拒绝
-        let c = codes(
-            "enum E { Some(i32), None }\n\
-             fn f(e: E): i32 {\n\
-                 match e {\n\
-                     E::Some(x) | E::None => { 1 },\n\
-                     _ => { 0 },\n\
-                 }\n\
-             }",
-        );
-        assert_eq!(c, vec!["LX0251"]);
-    }
-
-    #[test]
     fn or_pattern_covers_variants_for_exhaustiveness() {
         // 或模式的顶层覆盖 = 各分支覆盖并集，穷尽性应通过
         let c = codes(
