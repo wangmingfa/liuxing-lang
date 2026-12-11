@@ -27,6 +27,9 @@ mod boxed {
     pub fn id<T>(x: T): T { x }
 }
 
+// `use ... as`：把模块里的名字绑进来并改名
+use @util::square as sq;
+
 fn main() {
     // 限定名调用模块函数
     println(@util::square(5))        // 25
@@ -46,4 +49,7 @@ fn main() {
     // 模块内的泛型函数（可推断的类型参数）
     println(@boxed::id(42))          // 42
     println(@boxed::id("hi"))        // hi
+
+    // use 别名
+    println(sq(9))                   // 81
 }
