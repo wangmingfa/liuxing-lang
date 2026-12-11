@@ -202,6 +202,57 @@ b
     assert_eq!(stdout, want, "stderr:\n{stderr}");
 }
 
+/// core/vec.lx：swap / extend / dedup 与 `Vec<str>::join`
+#[test]
+fn core_vec_swap_extend_dedup_join_match_expectation() {
+    let entry = repo_root().join("tests/core/vec_more.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = "\
+3
+1
+2
+3
+3
+5
+7
+8
+5
+5
+3
+4
+1
+2
+3
+4
+2
+1
+5
+1
+0
+2
+b
+a
+a-b-c
+abc
+a | b | c
+0
+
+solo
+";
+    assert_eq!(stdout, want, "stderr:\n{stderr}");
+}
+
 /// core/char.lx：ASCII 判定、大小写转换、数字值
 #[test]
 fn core_char_methods_match_expectation() {

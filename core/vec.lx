@@ -3,7 +3,8 @@
 // 分两部分：
 //   1. 只读组合子（`&self`）：遍历、查找、取首尾；
 //   2. 会改内容的方法（`&mut self`）：`reverse` / `insert` / `remove` /
-//      `truncate` / `retain`。
+//      `truncate` / `retain` / `swap` / `extend` / `dedup`；
+//   3. `Vec<str>` 专属：`join(sep)`。
 //
 // 改写内容不需要「元素可复制」或「可比较」的界限：`&mut self[..]` 拿到切片后
 // 用切片自带的 `swap` 做**字节级重排**，元素的所有权始终留在向量里，既不读值
@@ -145,5 +146,60 @@ impl Vec<T> {
             }
             i = i - 1
         }
+    }
+
+    // 交换两个下标；越界直接不动（slice 的 `swap` 不做检查，这里先挡一层）
+    fn swap(&mut self, i: usize, j: usize) {
+        let n = self.len() as i64
+        if i as i64 >= n || j as i64 >= n {
+            return
+        }
+        let mut s = &mut self[..]
+        s.swap(i, j)
+    }
+
+    // 把 `other` 的元素搬到末尾（`other` 按 Unique 移交，调用后不能再用）
+    fn extend(&mut self, other: Vec<T>) {
+        for x in other {
+            self.push(x)
+        }
+    }
+
+    // 去掉相邻的重复元素（与 Rust 的 `dedup` 同口径：只并相邻，不排序）。
+    // 判等用内建 `==`：整数比数值、`str` 比内容、`char` 比字节
+    fn dedup(&mut self) {
+        let n = self.len() as i64
+        let mut w: i64 = 1
+        let mut i: i64 = 1
+        while i < n {
+            // 读要单独成句：后面 `swap` 需要可变借用
+            let dup = self[i] == self[w - 1]
+            if !dup {
+                if i != w {
+                    self.swap(i as usize, w as usize)
+                }
+                w = w + 1
+            }
+            i = i + 1
+        }
+        self.truncate(w as usize)
+    }
+}
+
+// `Vec<str>` 专属：用 `+` 拼出新串（`lx_str_concat`），不改原向量。
+// 空向量得空串；单元素不加分隔符
+impl Vec<str> {
+    fn join(&self, sep: str): str {
+        let mut out: str = ""
+        let n = self.len() as i64
+        let mut i: i64 = 0
+        while i < n {
+            if i > 0 {
+                out = out + sep
+            }
+            out = out + self[i]
+            i = i + 1
+        }
+        return out
     }
 }
