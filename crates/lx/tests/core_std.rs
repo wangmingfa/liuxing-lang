@@ -236,6 +236,48 @@ fn container_mut_receiver_writes_through() {
     assert_eq!(stdout, want, "stderr:\n{stderr}");
 }
 
+/// `fn` 能协变成 `fn mut`（不改捕获的闭包可以传给 `fn mut` 形参），
+/// 反向必须仍然拒绝：`fn mut` 有独占要求，当 `fn` 传等于把同一份捕获环境
+/// 变成两个可变别名。
+#[test]
+fn fn_covariance_into_fn_mut_only() {
+    let dir = std::env::temp_dir().join(format!("lx-fnmut-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("建临时目录失败");
+
+    // 正向：非捕获闭包（`fn`）传给 `mut f: fn mut(i32): i32`
+    let ok = dir.join("ok.lx");
+    std::fs::write(
+        &ok,
+        "fn twice(mut f: fn mut(i32): i32): i32 {\n    f(1) + f(2)\n}\n\nfn main() {\n    println(twice((x) => x * 2))\n}\n",
+    )
+    .expect("写 ok.lx 失败");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&ok)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    assert!(out.status.success(), "stdout:\n{stdout}");
+    assert_eq!(stdout, "6\n");
+
+    // 反向：改捕获的闭包（`fn mut`）传给 `fn(i32): i32`
+    let bad = dir.join("bad.lx");
+    std::fs::write(
+        &bad,
+        "fn pure(f: fn(i32): i32): i32 {\n    f(1)\n}\n\nfn main() {\n    let mut base = 10\n    println(pure((x) => { base = base + x; base }))\n}\n",
+    )
+    .expect("写 bad.lx 失败");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("check")
+        .arg(&bad)
+        .output()
+        .expect("启动 lx 失败");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "应当报错；stderr:\n{stderr}");
+    assert!(stderr.contains("LX0211"), "期望 LX0211；stderr:\n{stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `core` 是保留命名空间：用户自己定义同名模块应在加载阶段被挡住
 #[test]
 fn user_core_module_is_rejected() {

@@ -2015,7 +2015,11 @@ impl Checker {
                     ret: r2,
                 },
             ) => {
-                m1 == m2
+                // `fn` 可协变为 `fn mut`：不修改捕获环境的闭包当然能顶替
+                // 「可能修改捕获环境」的位置，调用方只是拿到一个更弱的承诺。
+                // 反向不成立——`fn mut` 有独占要求，复制/共享它会把同一份
+                // 捕获环境变成两个可变别名。
+                (!*m1 || *m2)
                     && p1.len() == p2.len()
                     && p1.iter().zip(p2).all(|(x, y)| self.compatible(x, y))
                     && self.compatible(r1, r2)
