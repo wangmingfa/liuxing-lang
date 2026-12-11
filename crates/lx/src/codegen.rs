@@ -47,6 +47,9 @@ enum CTy {
     Tuple(Vec<CTy>),
     /// §17.4 spawn_thread 的句柄：`lx_thread_handle *`，内参是结果类型
     ThreadHandle(Box<CTy>),
+    /// §17.3 spawn 的句柄：`lx_task_handle *`（malloc 的纯 C 结构，不进 GC 堆；
+    /// 工作池任务可被 work stealing 搬移），内参是结果类型
+    TaskHandle(Box<CTy>),
 }
 
 /// C11：GC 作用域标记的清理条目。它借 defer 机制在每条出口上还原根栈，
@@ -85,6 +88,7 @@ impl CTy {
             CTy::Map(k, v) => format!("lx_map_{}_{}", mangle_ty(k), mangle_ty(v)),
             CTy::Tuple(items) => tuple_name(items),
             CTy::ThreadHandle(_) => "lx_thread_handle *".into(),
+            CTy::TaskHandle(_) => "lx_task_handle *".into(),
         }
     }
 
@@ -256,6 +260,8 @@ pub struct Codegen {
     /// 循环栈：`Some((结果变量名, 类型))` 表示 `loop` 表达式，带值 `break` 写入该
     /// 结果变量；`None` 表示 while / for / 语句式 loop 等无值循环
     break_lvals: Vec<Option<(String, CTy)>>,
+    /// §16.6：当前打开的 task_group 的 C 变量名栈；`spawn` 提交给栈顶组
+    task_groups: Vec<String>,
     /// `match` 分支绑定是否接管载荷所有权（§7.2）：为真时 `Pat::Binding` 会登记析构，
     /// 由分支作用域负责释放；`let` 解构仍保持「拷贝视图、不参与析构」
     bind_owns: bool,
@@ -477,6 +483,7 @@ fn generate_inner(
         loop_defers: Vec::new(),
         loop_cleanups: Vec::new(),
         break_lvals: Vec::new(),
+        task_groups: Vec::new(),
         bind_owns: false,
         drop_hoist: None,
         drop_ret_label: None,
@@ -656,6 +663,7 @@ fn mangle_ty(t: &CTy) -> String {
             items.iter().map(mangle_ty).collect::<Vec<_>>().join("_")
         ),
         CTy::ThreadHandle(_) => "th".into(),
+        CTy::TaskHandle(_) => "tk".into(),
     }
 }
 
@@ -2241,6 +2249,8 @@ struct lx_rt_task {
     void *result;                              /* 任务结果（任务体写入） */
     int done;
     int panicked;
+    int managed;                               /* 任务体自带完成通知与回收：
+                                                  lx_rt_run 不再标 done，跑完即 free */
     lx_str panic_msg;                          /* 独立缓冲，task_free 时释放 */
     pthread_mutex_t mtx;
     pthread_cond_t cv;
@@ -2263,6 +2273,9 @@ static int lx_rt_nworkers;
 static int lx_rt_started;
 
 static __thread lx_rt_deque *lx_rt_local;      /* NULL = 非工作线程 */
+
+static void lx_rt_task_free(lx_rt_task *t);
+static lx_rt_task *lx_rt_submit_ex(void (*fn)(void *, lx_rt_task *), void *env, int managed);
 
 static void lx_rt_deque_push(lx_rt_deque *q, lx_rt_task *t) {
     t->next = NULL;
@@ -2328,6 +2341,13 @@ static void lx_rt_run(lx_rt_task *t) {
     lx_unwind_top = &uf;
     if (setjmp(uf.jb) == 0) {
         t->fn(t->env, t);
+        /* managed 任务（spawn 的任务体）：完成通知与结果回传由任务体自己
+           做（句柄 cv + 组计数），这里跑完直接回收，不留 rt 结构泄漏 */
+        if (t->managed) {
+            lx_unwind_top = uf.prev;
+            lx_rt_task_free(t);
+            return;
+        }
     } else {
         /* 任务体 Panic：记进 outcome，复位本线程的 panicking 状态，
            不杀线程——下一个任务照常跑（§17.1）。载荷复制进独立缓冲。 */
@@ -2407,10 +2427,16 @@ int lx_rt_start(int n) {
 }
 
 lx_rt_task *lx_rt_submit(void (*fn)(void *, lx_rt_task *), void *env) {
+    return lx_rt_submit_ex(fn, env, 0);
+}
+
+/* managed = 任务体自带完成通知（spawn 路径）：lx_rt_run 跑完即回收 */
+lx_rt_task *lx_rt_submit_ex(void (*fn)(void *, lx_rt_task *), void *env, int managed) {
     lx_rt_task *t = (lx_rt_task *)calloc(1, sizeof(lx_rt_task));
     if (!t) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
     t->fn = fn;
     t->env = env;
+    t->managed = managed;
     pthread_mutex_init(&t->mtx, NULL);
     pthread_cond_init(&t->cv, NULL);
     if (lx_rt_local) lx_rt_deque_push(lx_rt_local, t);
@@ -2519,6 +2545,162 @@ void *lx_thread_wait(lx_thread_handle *h) {
    已 join 过的句柄（joined=1）直接返回。 */
 void lx_thread_ensure_join(lx_thread_handle *h) {
     if (h && h->started && !h->joined) lx_thread_wait(h);
+}
+
+"#,
+        );
+        /* §17.3 / §16.6 spawn + task_group 运行时：工作池任务 + 结构化并发。
+        组是 malloc 的引用计数结构（refs = 块自身 1 + 每个 spawn 的句柄 1），
+        句柄逃逸出块时组仍存活；句柄也是 malloc 的纯 C 结构——不进 GC 堆，
+        不需要根登记，也就不存在「句柄被回收而任务还在写结果槽」的 UAF：
+        句柄的释放路径先 ensure_wait（等任务完成）再归还组引用，组只在
+        refs==0 且 pending==0 时释放。任务结果槽内联在句柄分配之后。 */
+        self.out.push_str(
+            r#"
+typedef struct lx_task_group lx_task_group;
+struct lx_task_group {
+    pthread_mutex_t mtx;
+    pthread_cond_t cv;      /* drain 等待：pending 归零时唤醒 */
+    int pending;            /* 未完成的 spawn 任务数 */
+    int refs;               /* 存活引用：块自身 + 未释放的句柄 */
+    int cancelled;          /* 组级取消标志（§17.7 沿组边界向下传播） */
+};
+
+typedef struct lx_task_handle lx_task_handle;
+struct lx_task_handle {
+    lx_task_group *group;
+    int done, joined, has_panic, cancelled;
+    pthread_mutex_t mtx;
+    pthread_cond_t cv;
+    lx_closure task;        /* 任务闭包；由句柄保持 GC 可达 */
+    lx_str panic_msg;
+};
+
+/* check_cancelled() 的 TLS 上下文：任务体内指向当前任务句柄，
+   task_group 块体内指向当前组；两者都不在时恒为 false */
+static __thread lx_task_handle *lx_task_cur;
+static __thread lx_task_group *lx_task_group_cur;
+
+static void *lx_task_ret(lx_task_handle *h) {
+    return (void *)((char *)h + sizeof(lx_task_handle));
+}
+
+static lx_task_group *lx_task_group_new(void) {
+    lx_task_group *g = (lx_task_group *)calloc(1, sizeof(lx_task_group));
+    if (!g) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+    pthread_mutex_init(&g->mtx, NULL);
+    pthread_cond_init(&g->cv, NULL);
+    g->refs = 1;
+    return g;
+}
+
+static void lx_task_group_free(lx_task_group *g) {
+    pthread_mutex_destroy(&g->mtx);
+    pthread_cond_destroy(&g->cv);
+    free(g);
+}
+
+static lx_task_handle *lx_task_spawn(lx_closure *task, size_t ret_size,
+                                     void (*body)(void *, lx_rt_task *),
+                                     lx_task_group *g) {
+    if (!lx_rt_started) lx_rt_start(0);
+    lx_task_handle *h = (lx_task_handle *)malloc(sizeof(lx_task_handle) + ret_size);
+    if (!h) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+    memset(h, 0, sizeof(*h));
+    h->group = g;
+    h->task = *task;
+    pthread_mutex_init(&h->mtx, NULL);
+    pthread_cond_init(&h->cv, NULL);
+    pthread_mutex_lock(&g->mtx);
+    g->pending += 1;
+    g->refs += 1;
+    pthread_mutex_unlock(&g->mtx);
+    lx_rt_submit_ex(body, h, 1);
+    return h;
+}
+
+/* 任务体收尾：pending 归零时唤醒 drain */
+static void lx_task_group_task_done(lx_task_group *g) {
+    pthread_mutex_lock(&g->mtx);
+    g->pending -= 1;
+    if (g->pending <= 0) pthread_cond_broadcast(&g->cv);
+    pthread_mutex_unlock(&g->mtx);
+}
+
+/* §16.6 块退出语义：正常退出 = 等待块内全部未完成子任务完成再返回。
+   等待期间登记为安全阻塞（回收者可直接扫本线程）。 */
+void lx_task_group_end(lx_task_group *g) {
+    lx_gc_mark_waiter();
+    pthread_mutex_lock(&g->mtx);
+    while (g->pending > 0) pthread_cond_wait(&g->cv, &g->mtx);
+    g->refs -= 1;
+    int dead = (g->refs == 0);
+    pthread_mutex_unlock(&g->mtx);
+    lx_gc_unmark_waiter();
+    /* refs 归零后不可能再有新 spawn（spawn 只在块词法范围内出现），
+       也不会再有 pending（drain 已等完），可以安全释放 */
+    if (dead) lx_task_group_free(g);
+}
+
+void *lx_task_wait(lx_task_handle *h) {
+    lx_gc_mark_waiter();
+    pthread_mutex_lock(&h->mtx);
+    while (!h->done) pthread_cond_wait(&h->cv, &h->mtx);
+    h->joined = 1;
+    pthread_mutex_unlock(&h->mtx);
+    lx_gc_unmark_waiter();
+    if (h->has_panic) {
+        /* 子任务 panic 传播到等待方（§5 展开语义照常走） */
+        lx_panicking = 0;
+        lx_panic_raise(h->panic_msg);
+    }
+    return lx_task_ret(h);
+}
+
+/* 句柄释放路径：先等任务完成（结果槽写入已收尾），再归还组引用。
+   没被 await 过的句柄在这里兜底等待——块退出 drain 覆盖不到的
+   「句柄先于块结束离开作用域」情形由此补齐。 */
+void lx_task_handle_release(lx_task_handle *h) {
+    if (!h) return;
+    pthread_mutex_lock(&h->mtx);
+    int need_wait = !h->done;
+    pthread_mutex_unlock(&h->mtx);
+    if (need_wait) (void)lx_task_wait(h);
+    lx_task_group *g = h->group;
+    pthread_mutex_lock(&g->mtx);
+    g->refs -= 1;
+    int dead = (g->refs == 0 && g->pending == 0);
+    pthread_mutex_unlock(&g->mtx);
+    free((void *)h->panic_msg.data);
+    pthread_mutex_destroy(&h->mtx);
+    pthread_cond_destroy(&h->cv);
+    free(h);
+    if (dead) lx_task_group_free(g);
+}
+
+/* §17.7：协作式取消。cancel(h) 只置单任务标志；check_cancelled() 读
+   当前上下文——任务体读自己的标志（再或组标志），块体读组标志。 */
+void lx_task_cancel(lx_task_handle *h) {
+    if (!h) return;
+    pthread_mutex_lock(&h->mtx);
+    h->cancelled = 1;
+    pthread_mutex_unlock(&h->mtx);
+}
+
+int lx_check_cancelled(void) {
+    if (lx_task_cur) {
+        pthread_mutex_lock(&lx_task_cur->mtx);
+        int c = lx_task_cur->cancelled;
+        pthread_mutex_unlock(&lx_task_cur->mtx);
+        if (c) return 1;
+    }
+    if (lx_task_group_cur) {
+        pthread_mutex_lock(&lx_task_group_cur->mtx);
+        int c = lx_task_group_cur->cancelled;
+        pthread_mutex_unlock(&lx_task_group_cur->mtx);
+        return c;
+    }
+    return 0;
 }
 
 "#,
@@ -4790,6 +4972,9 @@ static void __N___clear(__N__ *m) {
             CTy::Vec(elem) => self.cty_needs_release(elem, seen),
             // §17.4：句柄离开作用域要自动 join（等待而非取消）
             CTy::ThreadHandle(_) => true,
+            // §17.3：任务句柄离开作用域要等待任务完成并归还组引用
+            //（句柄本体是 malloc 的纯 C 结构，不需要 GC 根）
+            CTy::TaskHandle(_) => true,
             CTy::Map(k, v) => self.cty_needs_release(k, seen) || self.cty_needs_release(v, seen),
             CTy::Tuple(items) => items.iter().any(|i| self.cty_needs_release(i, seen)),
             _ => false,
@@ -4833,6 +5018,12 @@ static void __N___clear(__N__ *m) {
             // §17.4：句柄离开作用域 = 等待而非取消（OS 线程不可强杀）
             CTy::ThreadHandle(_) => {
                 let text = format!("lx_thread_ensure_join({base});");
+                self.push_drop(out, ty, path, "release", text);
+            }
+            // §17.3：任务句柄离开作用域 = 等待任务完成 + 归还组引用
+            //（块退出 drain 已兜底，这里是句柄先于块结束离开作用域的情形）
+            CTy::TaskHandle(_) => {
+                let text = format!("lx_task_handle_release({base});");
                 self.push_drop(out, ty, path, "release", text);
             }
             CTy::Named(name) => {
@@ -6822,6 +7013,7 @@ static void __N___clear(__N__ *m) {
                     }
                     match n.as_str() {
                         "print" | "println" | "assert" | "panic" => Some(CTy::Unit),
+                        "check_cancelled" => Some(CTy::Bool),
                         "cleanup_total" | "cleanup_failures" | "cleanup_overflow"
                         | "cleanup_spilled" => Some(CTy::I32),
                         "cleanup_spill" => Some(CTy::Unit),
@@ -6977,6 +7169,20 @@ static void __N___clear(__N__ *m) {
                 }
                 *bound = saved;
             }
+            // §17.3：spawn 的 body 也是 0 参闭包，走同一条捕获分析
+            ExprKind::Spawn { body } => {
+                let saved = bound.clone();
+                if self.capture_scan {
+                    self.capture_depth += 1;
+                }
+                self.free_vars(body, bound, out);
+                if self.capture_scan {
+                    self.capture_depth -= 1;
+                }
+                *bound = saved;
+            }
+            // §16.6：task_group 块体按块走
+            ExprKind::TaskGroup { body } => self.free_vars_block(body, bound, out),
             ExprKind::Await { base } => self.free_vars(base, bound, out),
             ExprKind::Range { lo, hi, .. } => {
                 if let Some(l) = lo {
@@ -9090,6 +9296,91 @@ static void __N___clear(__N__ *m) {
                 );
                 (code, Some(CTy::ThreadHandle(Box::new(ret))))
             }
+            ExprKind::Spawn { body } => {
+                // §17.3：spawn 提交到执行器工作队列（可被 work stealing）。
+                // 与 spawn_thread 同一条闭包管线（提升 + env），任务体包装不同：
+                // 工作线程已有 GC TLS，不重新 init；完成后归还组引用。
+                let Some(gname) = self.task_groups.last().cloned() else {
+                    self.err(
+                        "LX0251",
+                        "spawn 必须在 task_group 块内生成（sema 已拦，这里兜底）",
+                        e.span,
+                    );
+                    return ("0".into(), None);
+                };
+                let (cc, ct) = self.expr(body);
+                let ret = match &ct {
+                    Some(CTy::Closure { ret, .. }) => (**ret).clone(),
+                    _ => CTy::Unit,
+                };
+                self.lambda_id += 1;
+                let id = self.lambda_id;
+                let name = format!("lx_task_body_{id}");
+                let retc = ret.c();
+                let work = if ret == CTy::Unit {
+                    "        ((void (*)(void *))_h->task.fn)(_h->task.env);\n".to_string()
+                } else {
+                    format!(
+                        "        {retc} _r = (({retc} (*)(void *))_h->task.fn)(_h->task.env);\n        memcpy(lx_task_ret(_h), &_r, sizeof(_r));\n"
+                    )
+                };
+                let body_src = format!(
+                    "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        lx_str m = lx_panic_msg;\n        char *buf = (char *)malloc((size_t)m.len + 1);\n        if (buf) {{ memcpy(buf, m.data, (size_t)m.len); buf[m.len] = '\\0'; }}\n        _h->has_panic = 1;\n        _h->panic_msg.data = buf;\n        _h->panic_msg.len = m.len;\n        lx_panicking = 0;\n    }}\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    pthread_mutex_lock(&_h->mtx);\n    _h->done = 1;\n    pthread_cond_broadcast(&_h->cv);\n    pthread_mutex_unlock(&_h->mtx);\n    lx_task_group_task_done(_h->group);\n"
+                );
+                self.lambdas.push((
+                    name.clone(),
+                    format!("void {name}(void *arg, lx_rt_task *self)"),
+                    body_src,
+                ));
+                let retsz = if ret == CTy::Unit {
+                    "0".to_string()
+                } else {
+                    format!("sizeof({retc})")
+                };
+                let code = format!(
+                    "__extension__ ({{ lx_closure _st{id} = {cc}; lx_task_handle *_h{id} = lx_task_spawn(&_st{id}, {retsz}, &{name}, {gname}); _h{id}; }})"
+                );
+                (code, Some(CTy::TaskHandle(Box::new(ret))))
+            }
+            ExprKind::TaskGroup { body } => {
+                // §16.6：task_group 块。组是 malloc 的引用计数结构（堆分配，
+                // 句柄逃逸出块时组仍存活）；块退出 drain——等待全部未完成
+                // 子任务完成再取块值。`return`/`break` 提前离开的路径经 defer
+                // 机制同样执行 drain（结构化并发）。
+                let gname = format!("_tg{}", self.block_id);
+                self.block_id += 1;
+                let site = self.site_label(e.span.start, "", "", "task-group");
+                self.defers.push(vec![DeferItem {
+                    text: format!("lx_task_group_end({gname});"),
+                    site,
+                }]);
+                self.task_groups.push(gname.clone());
+                // 块值要接住：gen_block_value 在 want=Some 时把值写入
+                // `m_blk{进入时的 block_id}` 变量，末尾再把这个变量交出去。
+                // Unit 不算值（`void m_blk` 不是合法 C）
+                let want = expected
+                    .cloned()
+                    .or_else(|| self.peek_block_tail(body))
+                    .filter(|t| *t != CTy::Unit);
+                let bvar = format!("m_blk{}", self.block_id);
+                let has_val = want.is_some();
+                let (bx, bt) = self.gen_block_value(body, want, e.span);
+                self.task_groups.pop();
+                let scope = self.defers.pop().unwrap_or_default();
+                let mut code = String::from("__extension__ ({\n");
+                let _ = writeln!(code, "    lx_task_group *{gname} = lx_task_group_new();");
+                let _ = writeln!(code, "    {bx};");
+                // 正常路径：块值取完后 drain。defer 栈已弹回，这里手动发射
+                //（defer 机制只负责 return/break 等提前离开的路径）
+                for d in scope.iter().rev() {
+                    let _ = writeln!(code, "    {}", Self::guard_call("_lx_rep", d.site, &d.text));
+                }
+                if has_val {
+                    let _ = writeln!(code, "    {bvar};");
+                }
+                code.push_str("})");
+                (code, bt)
+            }
             ExprKind::Await { base } => {
                 let (bc, bt) = self.expr(base);
                 match bt {
@@ -9108,8 +9399,27 @@ static void __N___clear(__N__ *m) {
                         }
                         (code, Some((*inner).clone()))
                     }
+                    Some(CTy::TaskHandle(inner)) => {
+                        let code = if *inner == CTy::Unit {
+                            format!("((void)lx_task_wait({bc}))")
+                        } else {
+                            let ic = inner.c();
+                            format!(
+                                "__extension__ ({{ void *_r{0} = lx_task_wait({bc}); {ic} _v{0}; memcpy(&_v{0}, _r{0}, sizeof(_v{0})); _v{0}; }})",
+                                self.block_id
+                            )
+                        };
+                        if *inner != CTy::Unit {
+                            self.block_id += 1;
+                        }
+                        (code, Some((*inner).clone()))
+                    }
                     _ => {
-                        self.err("LX0286", "`await` 只能用于 spawn_thread 的句柄", e.span);
+                        self.err(
+                            "LX0286",
+                            "`await` 只能用于 spawn_thread / spawn 的句柄",
+                            e.span,
+                        );
                         ("0".into(), None)
                     }
                 }
@@ -9908,6 +10218,15 @@ static void __N___clear(__N__ *m) {
                     }
                 }
             }
+            // §16.6 / §17.3：TaskHandle 上的 cancel()（协作式取消标志位）
+            if let CTy::TaskHandle(_) = &recv
+                && name == "cancel"
+            {
+                if !args.is_empty() {
+                    self.err("LX0251", "`cancel` 不接受参数", span);
+                }
+                return (format!("lx_task_cancel({b})"), Some(CTy::Unit));
+            }
             if let CTy::Vec(elem) = &recv {
                 let elem = (**elem).clone();
                 let vname = self.ensure_vec(&elem);
@@ -10469,6 +10788,8 @@ static void __N___clear(__N__ *m) {
         match name.as_str() {
             "print" => (self.print_call(args, false), Some(CTy::Unit)),
             "println" => (self.print_call(args, true), Some(CTy::Unit)),
+            // §17.7：协作式取消检查点（TLS 读当前任务/组的取消标志）
+            "check_cancelled" => ("lx_check_cancelled()".into(), Some(CTy::Bool)),
             "to_string" => {
                 let Some(a) = args.first() else {
                     self.err("LX0251", "`to_string` 缺少实参", span);
@@ -13146,6 +13467,80 @@ b"""
         assert!(
             c.contains("_h->has_panic = 1;") && c.contains("lx_gc_thread_exit();"),
             "线程体缺少 panic 捕获 / GC 注销"
+        );
+    }
+
+    #[test]
+    fn task_group_is_wired_end_to_end() {
+        let (c, d) = gen_c(
+            "fn f(n: i64): i64 { n * 2 }\nfn main() {\n    task_group {\n        let h = spawn f(21)\n        let v = h.await\n        println(v)\n    }\n}",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        // 运行时：组是 malloc 的引用计数结构；句柄是 malloc 的纯 C 结构
+        assert!(
+            c.contains("typedef struct lx_task_group")
+                && c.contains("static lx_task_handle *lx_task_spawn(")
+                && c.contains("void lx_task_group_end(lx_task_group *g)")
+                && c.contains("void *lx_task_wait(lx_task_handle *h)")
+                && c.contains("void lx_task_handle_release(lx_task_handle *h)"),
+            "task_group / spawn 运行时没有接上"
+        );
+        // spawn：闭包提交 managed 任务（lx_rt_run 跑完自回收），任务体包装带
+        // TLS 上下文保存/恢复 + panic 捕获 + 组计数归还
+        assert!(
+            c.contains("lx_rt_submit_ex(body, h, 1);")
+                && c.contains("static void lx_task_body_")
+                && c.contains("memcpy(lx_task_ret(_h), &_r, sizeof(_r));")
+                && c.contains("lx_task_group_task_done(_h->group);"),
+            "spawn 没有接上执行器"
+        );
+        // 块退出 drain（结构化并发，§16.6）
+        assert!(
+            c.contains("lx_task_group_end(_tg"),
+            "task_group 块退出没有 drain"
+        );
+        // await：memcpy 回传结果值
+        assert!(
+            c.contains("lx_task_wait(") && c.contains("sizeof(_v"),
+            "await 没有把结果从句柄拷出"
+        );
+    }
+
+    #[test]
+    fn task_group_end_runs_on_early_return_path() {
+        // §16.6：`return` 提前离开 task_group 块也要 drain（走 defer 机制）
+        let (c, d) = gen_c(
+            "fn f(n: i64): i64 { n }\nfn g(): i64 {\n    task_group {\n        let h = spawn f(1)\n        if n_exists() { return 1 }\n        let v = h.await\n        v\n    }\n}\nfn n_exists(): bool { false }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("lx_task_group_end(_tg"),
+            "return 路径没有 drain task_group"
+        );
+    }
+
+    #[test]
+    fn spawn_handle_release_waits_on_scope_exit() {
+        // 句柄先于块结束离开作用域：释放路径 = 等待 + 归还组引用
+        let (c, d) = gen_c(
+            "fn f(n: i64): i64 { n }\nfn main() {\n    task_group {\n        {\n            let h = spawn f(1)\n            (void)0\n        }\n        println(0)\n    }\n}",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("lx_task_handle_release(v_h);"),
+            "句柄作用域退出没有等待并归还组引用"
+        );
+    }
+
+    #[test]
+    fn cancel_and_check_cancelled_are_emitted() {
+        let (c, d) = gen_c(
+            "fn f(n: i64): i64 {\n    if check_cancelled() { return 0 }\n    n\n}\nfn main() {\n    task_group {\n        let h = spawn f(1)\n        h.cancel()\n        h.await\n        println(0)\n    }\n}",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("lx_task_cancel(v_h);") && c.contains("lx_check_cancelled()"),
+            "cancel / check_cancelled 没有接上"
         );
     }
 

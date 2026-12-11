@@ -388,6 +388,16 @@ pub enum ExprKind {
     SpawnThread {
         body: Box<Expr>,
     },
+    /// §17.3/§16.6 `spawn <expr>`：body 恒为 0 参闭包（parser 把后缀表达式包进
+    /// 块体），只能在 task_group 块内出现（E0410），返回 TaskHandle<T>
+    Spawn {
+        body: Box<Expr>,
+    },
+    /// §16.6 `task_group { … }`：唯一的并发收束方式；块退出时 drain——
+    /// 等待块内全部未完成子任务完成（结构化并发）
+    TaskGroup {
+        body: Block,
+    },
     /// §17.4 句柄上的 `.await`：等待线程结束并取回结果（v0 = 同步阻塞，决定 B）
     Await {
         base: Box<Expr>,
@@ -963,6 +973,14 @@ fn dump_expr(d: &mut Dumper, depth: usize, e: &Expr) {
         ExprKind::SpawnThread { body } => {
             d.line(depth, "SpawnThread");
             dump_expr(d, depth + 1, body);
+        }
+        ExprKind::Spawn { body } => {
+            d.line(depth, "Spawn");
+            dump_expr(d, depth + 1, body);
+        }
+        ExprKind::TaskGroup { body } => {
+            d.line(depth, "TaskGroup");
+            dump_block(d, depth + 1, body);
         }
         ExprKind::Await { base } => {
             d.line(depth, "Await");

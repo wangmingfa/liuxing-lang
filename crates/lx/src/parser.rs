@@ -1710,6 +1710,45 @@ impl Parser<'_, '_> {
                     sp,
                 ))
             }
+            Tok::Spawn => {
+                // §17.3/§16.6：`spawn <后缀表达式>` —— 提交到工作池，按 0 参闭包
+                // 建模（捕获检查/提升复用闭包管线）。spawn 绑定比二元运算符紧：
+                // `spawn f(x) + 1` 解析为 `(spawn f(x)) + 1`。
+                let sp = self.span();
+                self.bump();
+                let e = self.postfix_expr()?;
+                Ok(Expr::new(
+                    ExprKind::Spawn {
+                        body: Box::new(Expr::new(
+                            ExprKind::Closure {
+                                params: Vec::new(),
+                                ret: None,
+                                body: ClosureBody::Block(Block {
+                                    stmts: vec![Stmt {
+                                        kind: StmtKind::Expr {
+                                            expr: e,
+                                            semi: false,
+                                        },
+                                        span: sp,
+                                    }],
+                                }),
+                            },
+                            sp,
+                        )),
+                    },
+                    sp,
+                ))
+            }
+            Tok::TaskGroup => {
+                // §16.6：`task_group { … }` —— 唯一的并发收束方式，块退出 drain
+                let sp = self.span();
+                self.bump();
+                let saved = self.allow_struct;
+                self.allow_struct = true;
+                let b = self.block()?;
+                self.allow_struct = saved;
+                Ok(Expr::new(ExprKind::TaskGroup { body: b }, sp))
+            }
             Tok::Int { raw, suffix } => {
                 let sp = self.span();
                 self.bump();

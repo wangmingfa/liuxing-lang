@@ -405,6 +405,8 @@ pub struct Checker {
     /// 环内只可能经容器中转，环本身不引入不可 share 的成员。
     share_cache: std::cell::RefCell<HashMap<String, bool>>,
     share_visiting: std::cell::RefCell<std::collections::HashSet<String>>,
+    /// §16.6：task_group 嵌套深度。> 0 才允许 `spawn`（E0410）
+    task_group_depth: usize,
 }
 
 pub fn check(prog: &Program) -> Vec<Diag> {
@@ -453,6 +455,7 @@ impl Checker {
             unsafe_share: std::collections::HashSet::new(),
             share_cache: std::cell::RefCell::new(HashMap::new()),
             share_visiting: std::cell::RefCell::new(std::collections::HashSet::new()),
+            task_group_depth: 0,
         }
     }
 
@@ -1952,6 +1955,13 @@ impl Checker {
                 StmtKind::Expr { expr, semi } => {
                     let want = if i + 1 == n && !*semi { expected } else { None };
                     let ty = self.expr(expr, want);
+                    // §16.6 E0411：句柄不得丢弃——裸 `spawn` 语句没有 await/cancel 点
+                    if matches!(expr.kind, ExprKind::Spawn { .. }) {
+                        self.err(
+                            "E0411",
+                            "`spawn` 的句柄必须在 `task_group` 块内被 `await` 或显式 `cancel()`，不得丢弃（§16.6）",
+                        );
+                    }
                     if i + 1 == n && !*semi { ty } else { Ty::Unit }
                 }
             };
@@ -1975,6 +1985,13 @@ impl Checker {
     }
 
     fn let_stmt(&mut self, pat: &Pat, ty: Option<&Type>, init: &Expr, is_mut: bool) {
+        // §16.6 E0411：句柄赋给 `_` = 丢弃
+        if matches!(pat, Pat::Wild) && matches!(init.kind, ExprKind::Spawn { .. }) {
+            self.err(
+                "E0411",
+                "`spawn` 的句柄必须在 `task_group` 块内被 `await` 或显式 `cancel()`，不得丢弃（§16.6）",
+            );
+        }
         let want = ty.map(|t| self.lower_ty(t, &[], self.cur_span));
         let got = self.expr(init, want.as_ref());
         let bind_ty = match want {
@@ -3071,6 +3088,76 @@ impl Checker {
             ExprKind::Closure { params, ret, body } => {
                 self.check_closure(params, ret.as_ref(), body, expected)
             }
+            ExprKind::Spawn { body } => {
+                // §16.6：spawn 只能写在 task_group 块内（E0410）——块是唯一的
+                // 并发收束方式，不允许游离任务
+                if self.task_group_depth == 0 {
+                    self.err(
+                        "E0410",
+                        "`spawn` 只能出现在 `task_group` 块内（§16.6：块是唯一的并发收束方式）",
+                    );
+                }
+                // body 恒为 0 参闭包（parser 产出）。复用闭包检查拿类型与捕获集合；
+                // 捕获值必须 share（E0502）——任务可能被 work stealing 搬移。
+                let ExprKind::Closure {
+                    params,
+                    ret,
+                    body: cb,
+                } = &body.kind
+                else {
+                    self.err("LX0290", "`spawn` 的对象必须是表达式");
+                    return Ty::Error;
+                };
+                let task_ty = self.check_closure(params, ret.as_ref(), cb, None);
+                let ret_ty = match &task_ty {
+                    Ty::Fn { ret, .. } => (**ret).clone(),
+                    _ => Ty::Error,
+                };
+                let caps = self.pending_captures.clone();
+                for (idx, mutate) in &caps {
+                    let cty = self.locals[*idx].ty.clone();
+                    let name = self.local_name(*idx);
+                    if *mutate {
+                        self.err_at(
+                            "E0502",
+                            format!(
+                                "spawn 捕获了可变绑定 `{}`：任务可能被 work stealing 搬移，可变捕获 v0 不支持，请先复制成独立副本",
+                                name.unwrap_or_else(|| "?".into())
+                            ),
+                            self.cur_span,
+                        );
+                        continue;
+                    }
+                    if !cty.is_error() && !self.is_share(&cty) {
+                        self.require_share_pool(&cty, name, self.cur_span);
+                    }
+                }
+                // §17.3：任务值（结果）也要能跨线程传递——结果类型不 share 报
+                // E0504（与 E0502 分开报：E0502 改捕获，E0504 改结果类型）
+                if !ret_ty.is_error() && !self.is_share(&ret_ty) {
+                    self.push_share_diag(
+                        "E0504",
+                        &ret_ty,
+                        format!(
+                            "spawn 的结果类型 `{}` 不是 `share`，任务结果无法随句柄跨线程传递（§17.3）",
+                            ret_ty.render()
+                        ),
+                        self.cur_span,
+                    );
+                }
+                Ty::Named {
+                    name: "TaskHandle".into(),
+                    args: vec![ret_ty],
+                }
+            }
+            ExprKind::TaskGroup { body } => {
+                // §16.6：task_group 块——并发度由块内 spawn 次数决定，块退出
+                // 时等待全部未完成子任务完成（结构化并发）
+                self.task_group_depth += 1;
+                let t = self.block(body, expected);
+                self.task_group_depth -= 1;
+                t
+            }
             ExprKind::SpawnThread { body } => {
                 // §17.4：body 恒为 0 参闭包（parser 产出）。复用闭包检查拿类型
                 // 与捕获集合；捕获值必须 share（E0503，OS 线程无法本地化）。
@@ -3117,7 +3204,9 @@ impl Checker {
                 // 的挂起语义待 M4 之后的接线阶段评估）。
                 let bt = self.expr(base, None);
                 match bt {
-                    Ty::Named { name, args } if name == "JoinHandle" && args.len() == 1 => {
+                    Ty::Named { name, args }
+                        if (name == "JoinHandle" || name == "TaskHandle") && args.len() == 1 =>
+                    {
                         args[0].clone()
                     }
                     Ty::Error => Ty::Error,
@@ -3125,7 +3214,7 @@ impl Checker {
                         self.err(
                             "LX0286",
                             format!(
-                                "`await` 只能用于 spawn_thread 的句柄，实际是 `{}`",
+                                "`await` 只能用于 spawn_thread / spawn 的句柄，实际是 `{}`",
                                 other.render()
                             ),
                         );
@@ -3219,6 +3308,15 @@ impl Checker {
                         is_mut: false,
                         params: vec![],
                         ret: Box::new(Ty::Int(IntTy::I32)),
+                    };
+                }
+                // §17.7：协作式取消检查点——任务体内读当前任务的取消标志，
+                // task_group 块体内读组级标志，其它位置恒为 false
+                "check_cancelled" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![],
+                        ret: Box::new(Ty::Bool),
                     };
                 }
                 "cleanup_spill" => {
@@ -3773,6 +3871,24 @@ impl Checker {
         }
         let recv = self.expr_nc(base, None);
         let deref = strip_ref(&recv);
+        // §16.6 / §17.3：TaskHandle 上唯一的方法是显式 `cancel()`（协作式取消）
+        if let Ty::Named { name: tyname, .. } = &deref
+            && tyname == "TaskHandle"
+        {
+            if name != "cancel" {
+                self.err(
+                    "LX0287",
+                    format!(
+                        "`TaskHandle` 只支持 `cancel()` 方法，实际是 `{name}`（取结果用 `await`）"
+                    ),
+                );
+                return Ty::Error;
+            }
+            if !args.is_empty() {
+                self.err("LX0210", "`cancel` 不需要参数");
+            }
+            return Ty::Unit;
+        }
         if let Ty::Named {
             name: tyname,
             args: tyargs,
@@ -6326,6 +6442,9 @@ fn walk_drop_expr(e: &Expr, out: &mut Vec<(&'static str, String, Span)>) {
             ClosureBody::Block(b) => walk_drop_block(b, out),
         },
         ExprKind::SpawnThread { body } => walk_drop_expr(body, out),
+        // §17.3：spawn 的 body 也是 0 参闭包；task_group 块体按块走
+        ExprKind::Spawn { body } => walk_drop_expr(body, out),
+        ExprKind::TaskGroup { body } => walk_drop_block(body, out),
         ExprKind::Await { base } => walk_drop_expr(base, out),
         ExprKind::StructLit { fields, .. } => {
             for f in fields {
@@ -6418,6 +6537,8 @@ impl Checker {
             }
             // spawn_thread 的句柄本身可传递（await 之后才有跨线程语义）
             "JoinHandle" => return true,
+            // §17.3：spawn 句柄是 malloc 的纯 C 结构（不进 GC 堆），可随容器传递
+            "TaskHandle" => return true,
             "Map" => {
                 return args.iter().all(|a| self.is_share(a));
             }
@@ -6585,6 +6706,20 @@ impl Checker {
             ty.render()
         );
         self.push_share_diag("E0503", ty, header, span);
+    }
+
+    /// §17.3：spawn 提交点的 share 检查（E0502）。与 E0503 分开报——修复方式
+    /// 不同：spawn 的捕获改成 share 数据即可，spawn_thread 必须改数据结构。
+    fn require_share_pool(&mut self, ty: &Ty, captured: Option<String>, span: Span) {
+        let what = match captured {
+            Some(n) => format!("捕获值 `{n}`"),
+            None => "捕获值".into(),
+        };
+        let header = format!(
+            "{what}（`{}`）不是 `share`，不能被 spawn 提交到工作池（任务可能被 work stealing 搬移，§17.3）",
+            ty.render()
+        );
+        self.push_share_diag("E0502", ty, header, span);
     }
 
     /// 共享诊断骨架：首行 + 字段路径树 + 帮助（树由 M2 的 share_violation 构建）
@@ -6865,6 +7000,146 @@ fn main() {
         let src = "fn main() {\n    let x = 1\n    let v = x.await\n    println(v)\n}";
         let got = codes(src);
         assert!(got.contains(&"LX0286"), "{got:?}");
+    }
+
+    // ---- M4：spawn + task_group（§16.6 / §17.3）----
+
+    #[test]
+    fn e0410_spawn_outside_task_group() {
+        let src = r#"
+fn f(n: i64): i64 { n }
+fn main() {
+    let h = spawn f(1)
+    let v = h.await
+    println(v)
+}
+"#;
+        let got = codes(src);
+        assert!(got.contains(&"E0410"), "{got:?}");
+    }
+
+    #[test]
+    fn e0411_bare_spawn_statement() {
+        let src = r#"
+fn f(n: i64): i64 { n }
+fn main() {
+    task_group {
+        spawn f(1)
+        println(0)
+    }
+}
+"#;
+        let got = codes(src);
+        assert!(got.contains(&"E0411"), "{got:?}");
+    }
+
+    #[test]
+    fn e0411_spawn_handle_discarded_to_wild() {
+        let src = r#"
+fn f(n: i64): i64 { n }
+fn main() {
+    task_group {
+        let _ = spawn f(1)
+        println(0)
+    }
+}
+"#;
+        let got = codes(src);
+        assert!(got.contains(&"E0411"), "{got:?}");
+    }
+
+    #[test]
+    fn e0502_spawn_capture_must_share() {
+        // 借用字段不能随任务被 work stealing 搬移：E0502（带字段路径树）
+        let src = r#"
+struct Bad { r: &i32 }
+fn main() {
+    let x = 1
+    let b = Bad { r: &x }
+    task_group {
+        let h = spawn b.r
+        let v = h.await
+        println(v)
+    }
+}
+"#;
+        let got = codes(src);
+        assert!(got.contains(&"E0502"), "{got:?}");
+        let diags = diags_of(src);
+        let m = &diags.iter().find(|d| d.code == "E0502").unwrap().msg;
+        assert!(m.contains("捕获值 `b`"), "{m}");
+    }
+
+    #[test]
+    fn e0502_spawn_mut_capture_rejected() {
+        let src = r#"
+fn main() {
+    let mut n = 0
+    task_group {
+        let h = spawn { n += 1 }
+        h.await
+    }
+}
+"#;
+        let got = codes(src);
+        assert!(got.contains(&"E0502"), "{got:?}");
+    }
+
+    #[test]
+    fn e0504_spawn_result_must_share() {
+        // 结果类型含借用（字段访问产出 `&i32`）→ 结果无法随句柄跨线程传递
+        //（§17.3）；捕获 b 本身不 share 也会同时报 E0502
+        let src = r#"
+struct Bad { r: &i32 }
+fn main() {
+    let x = 1
+    let b = Bad { r: &x }
+    task_group {
+        let h = spawn b.r
+        let v = h.await
+        println(v)
+    }
+}
+"#;
+        let got = codes(src);
+        assert!(got.contains(&"E0504"), "{got:?}");
+    }
+
+    #[test]
+    fn task_group_spawn_await_cancel_check_cancelled_ok() {
+        let src = r#"
+fn f(n: i64): i64 {
+    if check_cancelled() { return 0 }
+    n * 2
+}
+fn main() {
+    task_group {
+        let h = spawn f(21)
+        let v: i64 = h.await
+        let h2 = spawn f(1)
+        h2.cancel()
+        let v2: i64 = h2.await
+        println(v + v2)
+    }
+}
+"#;
+        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
+    }
+
+    #[test]
+    fn task_handle_unknown_method_rejected() {
+        let src = r#"
+fn f(n: i64): i64 { n }
+fn main() {
+    task_group {
+        let h = spawn f(1)
+        h.frobnicate()
+        h.await
+    }
+}
+"#;
+        let got = codes(src);
+        assert!(got.contains(&"LX0287"), "{got:?}");
     }
 
     #[test]

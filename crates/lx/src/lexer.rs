@@ -63,6 +63,8 @@ pub enum Tok {
     Await,
     Unsafe,
     SpawnThread,
+    Spawn,
+    TaskGroup,
 
     // 分隔与标点
     LParen,
@@ -169,6 +171,8 @@ impl Tok {
             Await => "await",
             Unsafe => "unsafe",
             SpawnThread => "spawn_thread",
+            Spawn => "spawn",
+            TaskGroup => "task_group",
             LParen => "(",
             RParen => ")",
             LBrace => "{",
@@ -264,6 +268,8 @@ fn keyword(s: &str) -> Option<Tok> {
         "await" => Tok::Await,
         "unsafe" => Tok::Unsafe,
         "spawn_thread" => Tok::SpawnThread,
+        "spawn" => Tok::Spawn,
+        "task_group" => Tok::TaskGroup,
         _ => return None,
     })
 }

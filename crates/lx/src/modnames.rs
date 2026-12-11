@@ -594,6 +594,10 @@ impl Renamer {
                 scopes.pop();
             }
             ExprKind::SpawnThread { body } => self.rewrite_expr(body, base, scopes),
+            // §17.3：spawn 的 body 也是 0 参闭包，走同一条捕获改名管线
+            ExprKind::Spawn { body } => self.rewrite_expr(body, base, scopes),
+            // §16.6：task_group 块内的 spawn 捕获同样要跟着改名
+            ExprKind::TaskGroup { body } => self.rewrite_block(body, base, scopes),
             ExprKind::Await { base: inner } => self.rewrite_expr(inner, base, scopes),
             ExprKind::StructLit { path, fields } => {
                 // `@m::P { }` 整条是结构体；否则末段当变体
