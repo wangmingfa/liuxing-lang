@@ -217,6 +217,28 @@ fn load_module(
             // 引用里多出来的一段可能是项名而不是模块，文件不存在就跳过。
             continue;
         };
+        // `@a::b::c` 只要 `a/b/c.lx` 存在就足够，中间的 `a`、`a::b` 不必有同名文件；
+        // 但模块树要靠它们串起来，所以先补齐祖先节点（有文件就真读，没有就占位）。
+        for i in 1..target.len() {
+            let segs_i: Vec<String> = target[..i].to_vec();
+            let key = segs_i.join("::");
+            if loaded.contains_key(&key) {
+                continue;
+            }
+            let cand = module_file(root, &segs_i);
+            match res.read(&cand) {
+                Some(text) => load_module(root, &segs_i, &cand, &text, res, loaded, depth + 1)?,
+                None => {
+                    loaded.insert(
+                        key,
+                        LoadedFile {
+                            path: String::new(),
+                            src: Rc::from(""),
+                        },
+                    );
+                }
+            }
+        }
         load_module(root, &target, &cand, &text, res, loaded, depth + 1)?;
     }
     Ok(())
@@ -230,15 +252,17 @@ fn emit(
     chunks: &mut Vec<Chunk>,
 ) {
     if let Some(f) = loaded.get(&segs.join("::")) {
-        let start = out.len();
-        out.push_str(&f.src);
-        chunks.push(Chunk {
-            exp_start: start,
-            exp_end: out.len(),
-            path: f.path.clone(),
-            src: f.src.clone(),
-            local_start: 0,
-        });
+        if !f.src.is_empty() {
+            let start = out.len();
+            out.push_str(&f.src);
+            chunks.push(Chunk {
+                exp_start: start,
+                exp_end: out.len(),
+                path: f.path.clone(),
+                src: f.src.clone(),
+                local_start: 0,
+            });
+        }
     }
     let mut children: Vec<String> = loaded
         .keys()
@@ -253,7 +277,10 @@ fn emit(
             .get(&child)
             .map(|f| f.path.clone())
             .unwrap_or_default();
-        out.push_str(&format!("mod {name} {{\n// # {file}\n"));
+        out.push_str(&format!("mod {name} {{\n"));
+        if !file.is_empty() {
+            out.push_str(&format!("// # {file}\n"));
+        }
         emit(&child_segs, loaded, out, chunks);
         out.push_str("\n}\n");
     }
@@ -459,6 +486,16 @@ mod tests {
         assert!(out.contains("mod a {"), "{out}");
         assert!(out.contains("mod b {"), "{out}");
         assert!(out.contains("mod c {"), "{out}");
+    }
+
+    #[test]
+    fn intermediate_dirs_need_no_own_file() {
+        // `@my_mod::x::f` 只要求 `my_mod/x.lx` 存在；`my_mod.lx` 可以不存在。
+        let res = map(&[("/p/my_mod/x.lx", "pub fn f(): i32 { 7 }\n")]);
+        let (out, _sm) = expand_file("fn main() { @my_mod::x::f() }\n", "/p/main.lx", &res).unwrap();
+        assert!(out.contains("mod my_mod {"), "{out}");
+        assert!(out.contains("mod x {"), "{out}");
+        assert!(out.contains("fn f()"), "{out}");
     }
 
     #[test]

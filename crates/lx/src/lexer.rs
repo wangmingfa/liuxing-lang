@@ -409,6 +409,16 @@ impl Lexer<'_, '_> {
             }
         }
         let text = &self.src[start..self.pos];
+        // C 符号 mangle 用 `__` 连接模块段（`@a::b::f` → `lx_a__b__f`），
+        // 源码里再出现 `__` 就可能与 mangle 结果撞名，所以在词法层直接禁掉。
+        if text.contains("__") {
+            let span = self.sp(start, self.pos);
+            self.diags.push(Diag::new(
+                "LX0275",
+                "标识符不能包含 `__`（双下划线留给编译器拼接模块路径）",
+                span,
+            ));
+        }
         let tok = if text == "_" {
             Tok::Underscore
         } else {
@@ -968,6 +978,13 @@ mod tests {
         assert!(diags.is_empty(), "{diags:?}");
         assert_eq!(toks[0].tok, Tok::Hash);
         assert_eq!(toks[1].tok, Tok::LBracket);
+    }
+
+    #[test]
+    fn rejects_double_underscore_in_identifiers() {
+        let (_, diags) = lex_all("fn my__f() { let a_b = 1 }\n");
+        assert_eq!(diags.len(), 1, "{diags:?}");
+        assert_eq!(diags[0].code, "LX0275");
     }
 
     #[test]
