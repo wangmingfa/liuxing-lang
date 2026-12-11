@@ -224,6 +224,23 @@ impl Class {
 // 符号表
 // ---------------------------------------------------------------------------
 
+/// M7：await 站点记录（E0408 / E0409 的后检查数据）
+#[derive(Clone, Debug)]
+struct AwaitSite {
+    /// 内层 callee 名：`yield_now` 内建或 async fn 名（fn 值调用为 None，
+    /// 保守按非挂起处理——见 §17.17.5 边界）
+    callee: Option<String>,
+    /// 是否处于挂起允许位置（let 初始化 / 表达式语句树根）
+    stmt_site: bool,
+    /// 是否在嵌套块内（while/loop/for/if/match 体内）——M7 状态机只切分
+    /// 函数体顶层语句，嵌套块内的挂起点无法恢复，与表达式中间同罪（E0408）
+    nested: bool,
+    /// 当前任务体种类（0=spawn / 1=spawn_thread / 2=spawn_blocking）；None =
+    /// 不在任务体内
+    task_kind: Option<u8>,
+    span: Span,
+}
+
 #[derive(Clone, Debug, Default)]
 struct FnInfo {
     generics: Vec<String>,
@@ -419,6 +436,22 @@ pub struct Checker {
     /// async fn 体内记录的挂起点（point, span）：借用来做 E0406/E0407 的
     /// 跨挂起点后检查；只在顶层函数体（非闭包内）记录
     await_points: Vec<(usize, Span)>,
+    /// M7（§16.3 真挂起）：await 内层的调用边（caller async fn → callee 名）。
+    /// 检查期间收集，检查完后做不动点传染：`yield_now` 是唯一挂起源，await
+    /// 链上可达它的 async fn 才会真挂起（codegen 据此选 poll 形态）。
+    suspend_edges: HashMap<String, Vec<String>>,
+    /// M7：检查中收集的 await 站点（语句位置/嵌套位置、任务体种类、内层
+    /// callee 名）。传染是前向不确定的（callee 可能后定义），E0408 / E0409
+    /// 统一放在检查完后的判定里报（与 E0406/E0407 后检查同模式）。
+    await_sites: Vec<AwaitSite>,
+    /// 当前语句位置是否允许顶层 await（let 初始化 / 表达式语句的树根）。
+    /// 在 block() 的语句臂按 AST 形状设置，表达式递归不触碰。
+    await_stmt_site: bool,
+    /// M7：任务体种类栈（0=spawn 工作池 / 1=spawn_thread / 2=spawn_blocking）。
+    /// 真挂起任务化只支持工作池任务；thread/blocking 任务体内挂起报 E0409。
+    task_kind_stack: Vec<u8>,
+    /// M7：块嵌套深度（函数体顶层块 = 1）——挂起点只允许出现在顶层块
+    block_depth: usize,
     /// §17.2：`unsafe share` 显式声明的类型（键与 `structs`/`enums` 一致，全路径）。
     /// 这是唯一的手写 share 入口；推导遇这些类型直接判 share，不再看字段。
     unsafe_share: std::collections::HashSet<String>,
@@ -478,6 +511,11 @@ impl Checker {
             cur_async_fn: None,
             task_body_depth: 0,
             await_points: Vec::new(),
+            suspend_edges: HashMap::new(),
+            await_sites: Vec::new(),
+            await_stmt_site: false,
+            task_kind_stack: Vec::new(),
+            block_depth: 0,
             unsafe_share: std::collections::HashSet::new(),
             share_cache: std::cell::RefCell::new(HashMap::new()),
             share_visiting: std::cell::RefCell::new(std::collections::HashSet::new()),
@@ -493,6 +531,57 @@ impl Checker {
         self.drop_analysis(prog);
         self.bodies(prog);
         self.resolve_borrows();
+        self.suspend_analysis();
+    }
+
+    /// M7（§16.3 真挂起）：传染分析 + E0408/E0409 后检查。
+    ///
+    /// `yield_now` 是唯一挂起源；await 链上可达它的 async fn 才会真挂起。
+    /// 边在检查期收集（caller → callee），前向引用（callee 后定义）使得
+    /// E0408/E0409 必须等到全图确定后统一判定——与 E0406/E0407 后检查同模式。
+    fn suspend_analysis(&mut self) {
+        let edges = std::mem::take(&mut self.suspend_edges);
+        // 不动点：yield_now 直接挂起；await 过 suspending fn 的 fn 跟着挂起
+        let mut susp: std::collections::HashSet<String> = std::collections::HashSet::new();
+        loop {
+            let mut changed = false;
+            for (caller, callees) in &edges {
+                if susp.contains(caller) {
+                    continue;
+                }
+                if callees.iter().any(|c| c == "yield_now" || susp.contains(c)) {
+                    susp.insert(caller.clone());
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        let sites = std::mem::take(&mut self.await_sites);
+        for site in sites {
+            let Some(callee) = site.callee else { continue };
+            if !(callee == "yield_now" || susp.contains(&callee)) {
+                continue;
+            }
+            if !site.stmt_site || site.nested {
+                self.err_at(
+                    "E0408",
+                    format!(
+                        "内层 `{callee}` 会真挂起，`.await` 不能嵌在表达式中间（M7 状态机按语句级挂起点切分）：先 `let x = {callee}().await` 提取到语句位置"
+                    ),
+                    site.span,
+                );
+            } else if site.task_kind == Some(1) || site.task_kind == Some(2) {
+                self.err_at(
+                    "E0409",
+                    format!(
+                        "`spawn_thread` / `spawn_blocking` 的任务体不支持真挂起的 `.await`（`{callee}` 含挂起源）：任务没有执行器工作队列可回，挂起后无法被唤醒。请改用 `spawn`，或等内层完成后同步取值"
+                    ),
+                    site.span,
+                );
+            }
+        }
     }
 }
 
@@ -2016,6 +2105,7 @@ impl Checker {
     // ---- 语句与块 ------------------------------------------------------
 
     fn block(&mut self, b: &Block, expected: Option<&Ty>) -> Ty {
+        self.block_depth += 1;
         self.scope_locals.push(self.locals.len());
         self.scopes.push(HashMap::new());
         let mut value = Ty::Unit;
@@ -2028,6 +2118,9 @@ impl Checker {
             let stmt_start = self.point;
             self.pending_borrows.clear();
             self.pending_captures.clear();
+            // M7：默认不允许顶层 await；仅 let 初始化 / 表达式语句的树根是
+            // 挂起允许位置（M7 状态机按语句级 await 点切分）
+            self.await_stmt_site = false;
             value = match &st.kind {
                 StmtKind::Let {
                     pat,
@@ -2035,6 +2128,9 @@ impl Checker {
                     init,
                     is_mut,
                 } => {
+                    if matches!(init.kind, ExprKind::Await { .. }) {
+                        self.await_stmt_site = true;
+                    }
                     self.let_stmt(pat, ty.as_ref(), init, *is_mut);
                     Ty::Unit
                 }
@@ -2139,6 +2235,9 @@ impl Checker {
                     Ty::Unit
                 }
                 StmtKind::Expr { expr, semi } => {
+                    if matches!(expr.kind, ExprKind::Await { .. }) {
+                        self.await_stmt_site = true;
+                    }
                     self.lint_deep_await(expr, 0);
                     let want = if i + 1 == n && !*semi { expected } else { None };
                     let ty = self.expr(expr, want);
@@ -2166,6 +2265,7 @@ impl Checker {
         }
         // §6.7：块内声明的 `MustClose` 值在离开块前应收尾
         self.check_unclosed();
+        self.block_depth -= 1;
         self.scope_locals.pop();
         self.scopes.pop();
         value
@@ -3311,7 +3411,9 @@ impl Checker {
                     return Ty::Error;
                 };
                 self.task_body_depth += 1;
+                self.task_kind_stack.push(0);
                 let task_ty = self.check_closure(params, ret.as_ref(), cb, None);
+                self.task_kind_stack.pop();
                 self.task_body_depth -= 1;
                 let ret_ty = match &task_ty {
                     Ty::Fn { ret, .. } => (**ret).clone(),
@@ -3375,7 +3477,9 @@ impl Checker {
                     return Ty::Error;
                 };
                 self.task_body_depth += 1;
+                self.task_kind_stack.push(2);
                 let task_ty = self.check_closure(params, ret.as_ref(), cb, None);
+                self.task_kind_stack.pop();
                 self.task_body_depth -= 1;
                 let ret_ty = match &task_ty {
                     Ty::Fn { ret, .. } => (**ret).clone(),
@@ -3438,7 +3542,9 @@ impl Checker {
                     return Ty::Error;
                 };
                 self.task_body_depth += 1;
+                self.task_kind_stack.push(1);
                 let task_ty = self.check_closure(params, ret.as_ref(), cb, None);
+                self.task_kind_stack.pop();
                 self.task_body_depth -= 1;
                 let ret_ty = match &task_ty {
                     Ty::Fn { ret, .. } => (**ret).clone(),
@@ -3493,6 +3599,32 @@ impl Checker {
                             );
                             Ty::Error
                         } else {
+                            // M7：记录 await 站点（E0408/E0409 后检查数据）与
+                            // 调用边（传染分析）。内层 callee 只认 `Path` 形态
+                            // 的直接调用（yield_now 内建 / async fn 名）；fn 值
+                            // 调用拿不到名字，保守按非挂起处理（§17.17.5 边界）。
+                            let callee = match &base.kind {
+                                ExprKind::Call { callee, .. } => match &callee.kind {
+                                    ExprKind::Path(p) if p.len() == 1 => Some(p[0].clone()),
+                                    _ => None,
+                                },
+                                _ => None,
+                            };
+                            if let Some(callee) = callee {
+                                if let Some(caller) = self.cur_async_fn.clone() {
+                                    self.suspend_edges
+                                        .entry(caller)
+                                        .or_default()
+                                        .push(callee.clone());
+                                }
+                                self.await_sites.push(AwaitSite {
+                                    callee: Some(callee),
+                                    stmt_site: self.await_stmt_site,
+                                    nested: self.block_depth > 1,
+                                    task_kind: self.task_kind_stack.last().copied(),
+                                    span: self.cur_span,
+                                });
+                            }
                             (*inner).clone()
                         }
                     }
@@ -3975,6 +4107,18 @@ impl Checker {
                 let _ = self.expr_nc(a, None);
             }
             return Ty::Error;
+        }
+        // M7（§16.3）：`yield_now` 是唯一的内建挂起源——调用产出 `Future<()>`
+        // （函数体不执行），`.await` 它让出当前任务（waker 立即重提交）。
+        // 不是 fn 值，不能当变量引用。
+        if callee_name.as_deref() == Some("yield_now") {
+            if !args.is_empty() {
+                self.err("LX0210", "`yield_now` 不需要参数");
+                for a in args {
+                    let _ = self.expr_nc(a, None);
+                }
+            }
+            return Ty::Future(Box::new(Ty::Unit));
         }
         // Enum::Variant(...) 或普通函数
         let callee_ty = match &callee.kind {
@@ -5998,10 +6142,14 @@ impl Checker {
         let saved_ret = std::mem::replace(&mut self.ret_ty, ret_ty.clone());
         let saved_loop = std::mem::replace(&mut self.in_loop, false);
         let saved_breaks = std::mem::take(&mut self.break_stack);
+        // M7：闭包体是自己的「函数体顶层」——block_depth 从 0 重新计
+        //（否则 spawn 任务体的挂起点会被误判为嵌套块）
+        let saved_depth = std::mem::replace(&mut self.block_depth, 0);
         let body_ty = match body {
             ClosureBody::Expr(e) => self.expr(e, Some(&ret_ty)),
             ClosureBody::Block(b) => self.block(b, Some(&ret_ty)),
         };
+        self.block_depth = saved_depth;
         self.break_stack = saved_breaks;
         self.in_loop = saved_loop;
         self.ret_ty = saved_ret;
@@ -10091,6 +10239,130 @@ fn main() { println(0) }
              fn main() { println(1) }",
         );
         assert_eq!(c, vec!["LX0301"]);
+    }
+
+    // ---- M7（§16.3 真挂起）：yield_now 内建 / E0408 / E0409 -------------
+
+    #[test]
+    fn yield_now_await_in_task_body_is_fine() {
+        // 真挂起的最小合法形态：spawn 任务体内语句位置 await yield_now
+        let src = r#"
+async fn work(n: i32): i32 {
+    yield_now().await
+    n + 2
+}
+fn main() {
+    task_group {
+        let h = spawn work(40).await
+        let v = h.await
+        println(v)
+    }
+    println(0)
+}
+"#;
+        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
+    }
+
+    #[test]
+    fn e0408_suspending_await_nested_in_expression() {
+        // 传染：work await 了 yield_now → work 是 suspending → 深层 fetch
+        // await work 也是 suspending；嵌在表达式中间报 E0408
+        let src = r#"
+async fn work(): i32 {
+    yield_now().await
+    42
+}
+async fn fetch(): i32 {
+    let v = work().await
+    v + 1
+}
+async fn deep(): i32 {
+    let v = fetch().await + work().await
+    v
+}
+fn main() { println(0) }
+"#;
+        let got = codes(src);
+        assert!(got.contains(&"E0408"), "{got:?}");
+    }
+
+    #[test]
+    fn e0408_nested_block_await_rejected() {
+        // 嵌套块（while 体）内的语句位置 await 同样不能切分——与表达式
+        // 中间同一条诊断：先提取到函数体顶层
+        let src = r#"
+async fn work(): i32 {
+    let mut i = 0
+    while i < 3 {
+        yield_now().await
+        i += 1
+    }
+    i
+}
+fn main() { println(0) }
+"#;
+        let got = codes(src);
+        assert!(got.contains(&"E0408"), "{got:?}");
+    }
+
+    #[test]
+    fn e0409_spawn_thread_body_suspends() {
+        // spawn_thread / spawn_blocking 任务体没有执行器工作队列可回，
+        // 真挂起无法被唤醒——直接拒绝
+        let src = r#"
+async fn work(): i32 {
+    yield_now().await
+    42
+}
+fn main() {
+    let t = spawn_thread { work().await }
+    println(t.await)
+}
+"#;
+        let got = codes(src);
+        assert!(got.contains(&"E0409"), "{got:?}");
+    }
+
+    #[test]
+    fn e0409_spawn_blocking_body_suspends() {
+        let src = r#"
+async fn work(): i32 {
+    yield_now().await
+    42
+}
+fn main() {
+    let b = spawn_blocking work().await
+    println(b.await)
+}
+"#;
+        let got = codes(src);
+        assert!(got.contains(&"E0409"), "{got:?}");
+    }
+
+    #[test]
+    fn yield_now_wrong_args() {
+        let src = r#"
+fn main() {
+    let x = yield_now(1)
+    println(0)
+}
+"#;
+        let got = codes(src);
+        assert!(got.contains(&"LX0210"), "{got:?}");
+    }
+
+    #[test]
+    fn yield_now_outside_async_context_e0404() {
+        // yield_now 产出 Future——非 async 上下文 await 仍被 E0404 拦
+        //（M6 诊断族对内建挂起源照常工作）
+        let src = r#"
+fn main() {
+    let v = yield_now().await
+    println(v)
+}
+"#;
+        let got = codes(src);
+        assert!(got.contains(&"E0404"), "{got:?}");
     }
 
     // ---- §6 close 契约与 W0101 ----------------------------------------
