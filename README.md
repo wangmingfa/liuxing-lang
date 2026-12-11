@@ -388,7 +388,9 @@ env.sh                非交互 shell 的工具链路径
 22. **`share` 推导（M2，§17.2）**：编译器自动推导跨线程能力标记——值类型 share、struct/enum 按成员传染、容器按元素、借用与泛型参数不 share、`unsafe share struct/enum` 是唯一手写入口（作者承担责任）。字段路径树诊断的触发面是 M3/M4 的提交点检查：`spawn_thread` 报 E0503、`spawn` 报 E0502（捕获）/E0504（结果类型）。v1 无 FFI 裸指针，规范中「外部句柄默认不 share」暂无对应类型。
 23. **`spawn_thread`（M3，§17.4）**：`spawn_thread { 块体 }` 返回 `JoinHandle<T>`，`h.await` 取回结果（v0 = 同步阻塞，决定 B 偏差）；块体按 0 参闭包建模，捕获值必须 share（否则 E0503 带字段路径树，可变捕获也拒）；线程体 Panic 在等待方重新抛出；**句柄绑定的局部量在作用域退出自动 join**（等待而非取消）——裸语句位置不绑定句柄则没有 join 点，不要那么写。线程创建失败规范要求返回 Err，v0 偏差为 panic。GC 停世握手覆盖 spawn_thread 线程；TSAN（60 顺序 + 3 并发线程）全绿。
 
-24. **core 现状（S4–S6）**：`str`、`Vec<T>` 的只读层、`char` 的 ASCII 判定已搬进 core。`Vec` 的 `map`/`filter`/`fold` 等仍是 codegen 的语句表达式实现（它们要反推新元素类型，lx 方法表达不了）；`impl Vec<T>` 现在可写，但只能对元素做值操作，改内容的方法需要元素可复制、排序需要可比较，这类约束在泛型目标上无处可写。`core` 的 `replace`/`repeat`/`to_upper`/`to_lower` 都是逐段拼接，长串 O(n²)（内建版是 O(n)）。`replace`/`repeat` 在 core 里是循环拼接，大输入 O(n²)（内建版同样）。core 的 C 符号与用户代码输出在同一个 translation unit，`--split` 多单元时还没有去重。core 里构造 `Option` 必须写全 `Option::Some`/`Option::None`，单段裸变体名不解析。
+24. **core 现状（S4–S6）**：`str`、`Vec<T>` 的只读层、`char` 的 ASCII 判定已搬进 core。`Vec` 的 `map`/`filter`/`fold` 等仍是 codegen 的语句表达式实现（它们要反推新元素类型，lx 方法表达不了）；`impl Vec<T>` 现在可写，但只能对元素做值操作，改内容的方法需要元素可复制、排序需要可比较，这类约束在泛型目标上无处可写。`core` 的 `replace`/`repeat`/`to_upper`/`to_lower` 都是逐段拼接，长串 O(n²)（内建版是 O(n)）。`replace`/`repeat` 在 core 里是循环拼接，大输入 O(n²)（内建版同样）。core 里构造 `Option` 必须写全 `Option::Some`/`Option::None`，单段裸变体名不解析。
+
+25. **`--split` 与 runtime 的切分口径（C14.1）**：切分模式把 runtime 拆成 `lx_rt.h`/`lx_rt.c`、程序按模块拆成一个编译单元。切分不认识 C 语法，靠行首形状判断：因此**跨行函数头**（`static X *f(a,\n  b) {`）与**跨行注释**（`/* 说明\n 续行 */`、`int managed; /* 注释\n 续行 */`）都按整块处理，注释里的 `=`、`;` 不参与声明判断。core 的方法体跟用户代码一样落在某个单元里，整个程序只定义一次（`impl` 的目标类型是内建类型时落在包根单元，泛型实例落在 `*inst*` 单元），多单元链接不重复。
 
 ## 语法要点（与实现一致）
 

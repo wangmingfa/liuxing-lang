@@ -50,7 +50,8 @@ pub fn externalize_runtime(rt: &str) -> RuntimeSplit {
             continue;
         }
         if let Some(rest) = t.strip_prefix("static ") {
-            if let Some(sig) = function_signature(rest) {
+            if let Some(sig) = function_signature(rest).or_else(|| multiline_signature(&chunks, i))
+            {
                 header.push_str(&sig);
                 body.push_str(&chunks[i].replacen("static ", "", 1));
                 body.push('\n');
@@ -76,7 +77,9 @@ pub fn externalize_runtime(rt: &str) -> RuntimeSplit {
                 }
                 joined.push_str(l.trim());
             }
-            let decl = joined.trim_end().trim_end_matches(';');
+            // 取类型要去掉注释：注释里也可能有 `=`（如 `/* NULL = 非工作线程 */`）
+            let code = strip_comments(&joined);
+            let decl = code.trim_end().trim_end_matches(';').trim_end();
             let ty = match decl.split_once('=') {
                 Some((left, _)) => left.trim(),
                 None => decl,
@@ -91,7 +94,7 @@ pub fn externalize_runtime(rt: &str) -> RuntimeSplit {
             continue;
         }
         // 少数运行库函数本来就不带 static（如 lx_gc_collect），照样外置
-        if let Some(sig) = function_signature(t) {
+        if let Some(sig) = function_signature(t).or_else(|| multiline_signature(&chunks, i)) {
             header.push_str(&sig);
             body.push_str(&chunks[i]);
             body.push('\n');
@@ -108,16 +111,37 @@ pub fn externalize_runtime(rt: &str) -> RuntimeSplit {
     RuntimeSplit { header, body }
 }
 
-/// 把 `\` 续行合并成一条逻辑行（多行宏在头文件里必须整块搬走）
+/// 把 `\` 续行合并成一条逻辑行（多行宏在头文件里必须整块搬走）；
+/// 跨行 `/* ... */` 注释也整块合成一条，否则注释中间行会被当成 C 代码。
 fn logical_lines(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut buf = String::new();
+    let mut in_comment = false;
     for line in text.lines() {
-        if buf.is_empty() {
+        if in_comment {
+            buf.push('\n');
             buf.push_str(line);
-        } else {
-            buf.push_str(line);
+            if line.contains("*/") {
+                in_comment = false;
+                out.push(std::mem::take(&mut buf));
+            }
+            continue;
         }
+        if line.trim_start().starts_with("/*") && !line.contains("*/") {
+            in_comment = true;
+            buf.push_str(line);
+            continue;
+        }
+        // 行内注释未闭合（`int managed;  /* 说明`）：把后续行一起并进这条逻辑行，
+        // 否则注释续行会被当成 C 代码，头文件里留下未闭合注释。
+        if let Some(p) = line.find("/*") {
+            if !line[p + 2..].contains("*/") {
+                in_comment = true;
+                buf.push_str(line);
+                continue;
+            }
+        }
+        buf.push_str(line);
         if line.trim_end().ends_with('\\') {
             buf.push('\n');
         } else {
@@ -203,12 +227,60 @@ fn consume_construct(lines: &[String], start: usize) -> usize {
         let (o, c) = brace_delta(&lines[i]);
         depth += o - c;
         let t = lines[i].trim_end();
-        if depth <= 0 && (t.ends_with(';') || t.ends_with('}')) {
+        // 逻辑行可能带着尾部跨行注释，判断结尾要看去掉注释后的代码
+        let code = strip_comments(t);
+        let code = code.trim_end();
+        if depth <= 0 && (code.ends_with(';') || code.ends_with('}')) {
             return i;
         }
         i += 1;
     }
     lines.len().saturating_sub(1)
+}
+
+/// 去掉 C 注释（保留字符串/字符字面量），用于判断一段代码的结尾
+fn strip_comments(text: &str) -> String {
+    let b: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            q @ ('"' | '\'') => {
+                out.push(q);
+                i += 1;
+                while i < b.len() {
+                    out.push(b[i]);
+                    if b[i] == '\\' {
+                        i += 1;
+                        if i < b.len() {
+                            out.push(b[i]);
+                        }
+                    } else if b[i] == q {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            '/' if i + 1 < b.len() && b[i + 1] == '*' => {
+                i += 2;
+                while i + 1 < b.len() && !(b[i] == '*' && b[i + 1] == '/') {
+                    i += 1;
+                }
+                i = (i + 2).min(b.len());
+            }
+            '/' if i + 1 < b.len() && b[i + 1] == '/' => {
+                while i < b.len() && b[i] != '\n' {
+                    i += 1;
+                }
+            }
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    out
 }
 
 /// 去掉字符串/字符字面量与注释之后数花括号
@@ -258,6 +330,44 @@ fn function_signature(t: &str) -> Option<String> {
         return None;
     }
     Some(format!("{head};\n"))
+}
+
+/// 跨行函数头：`static lx_task_handle *lx_task_spawn(lx_closure *task, size_t ret_size,`
+/// 后面几行才出现参数收尾与 `{`，单行判断拿不到签名，把行拼到 `{` 为止再认。
+fn multiline_signature(chunks: &[String], start: usize) -> Option<String> {
+    let mut head = String::new();
+    let mut i = start;
+    // 函数头不会太长，兜底 12 行，避免把整段文件拼进来
+    while i < chunks.len() && i < start + 12 {
+        let line = chunks[i].trim();
+        let line = if i == start {
+            line.strip_prefix("static ").unwrap_or(line)
+        } else {
+            line
+        };
+        // 出现分号说明这只是声明序列，不是函数头
+        if line.contains(';') {
+            return None;
+        }
+        if let Some(j) = line.find('{') {
+            let tail = line[..j].trim_end();
+            if !tail.is_empty() {
+                if !head.is_empty() {
+                    head.push(' ');
+                }
+                head.push_str(tail);
+            }
+            return function_signature(&format!("{head} {{"));
+        }
+        if !line.is_empty() {
+            if !head.is_empty() {
+                head.push(' ');
+            }
+            head.push_str(line);
+        }
+        i += 1;
+    }
+    None
 }
 
 /// `int foo(int a)` → `foo`
@@ -332,6 +442,37 @@ static lx_str lx_mk(void) { return (lx_str){0, 0}; }
         // 函数体内部的 if 花括号不能被误当成顶层
         assert!(s.body.contains("lx_gc_count -= 1;"), "{}", s.body);
         assert!(s.body.contains("lx_str lx_mk(void) {"), "{}", s.body);
+    }
+
+    #[test]
+    fn multiline_signature_and_block_comments() {
+        let rt = r#"/* §17.5 spawn：句柄与任务体
+   组可以为 NULL（块外调用不计 drain；组内调用传组，计入 pending）。 */
+static lx_task_handle *lx_task_spawn(lx_closure *task, size_t ret_size,
+                                     void (*body)(void *, lx_rt_task *),
+                                     lx_task_group *g) {
+    if (!lx_rt_started) lx_rt_start(0);
+    lx_task_handle *h = (lx_task_handle *)malloc(1);
+    return h;
+}
+"#;
+        let s = externalize_runtime(rt);
+        assert!(
+            s.header.contains("lx_task_handle *lx_task_spawn("),
+            "{}",
+            s.header
+        );
+        assert!(
+            !s.header.contains('{'),
+            "头文件里不能有函数体：{}",
+            s.header
+        );
+        assert!(!s.header.contains("组可以为 NULL"), "{}", s.header);
+        assert!(
+            s.body.contains("lx_task_handle *lx_task_spawn("),
+            "{}",
+            s.body
+        );
     }
 
     #[test]
