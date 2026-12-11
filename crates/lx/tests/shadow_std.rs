@@ -45,7 +45,8 @@ fn impl_str_overrides_builtin_chars() {
         .output()
         .expect("启动 lx 失败");
 
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    // Windows 的 println 输出 CRLF，比较前统一成 LF
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
     let want = "0\n\
