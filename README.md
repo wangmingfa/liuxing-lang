@@ -1,5 +1,7 @@
 # Liuxing（流星）· `lx`
 
+<img src="assets/logo-badge.svg" width="112" alt="Liuxing logo">
+
 一门系统级编程语言。设计文档 `DESIGN.md`（v0.3），核心语言规范 `SPEC-CORE.md`（v0.40，§17 为诊断码表），官方教程入口 `docs/00.index.md`。
 
 ## 当前进度
@@ -16,7 +18,7 @@
 | 代码生成 `codegen.rs`（AST → C99） | ✅ M3.4：标量、struct、enum + `match`、方法、数组、闭包（含捕获）；M3.5：泛型单态化、trait impl 方法体、`print` 走 Display；M3.6：泛型 struct；M3.7：泛型 enum + `match`；M3.8：泛型方法；M3.9：方法自带泛型 `U` + 块状 `match` 分支；M3.10：`if` 作为值、关联函数 `Type::func`；M3.11：`Vec<T>`（new/push/len/is_empty/clear/下标/for）；M3.12：切片 `&v[lo..hi]` / `&[T]`（范围/下标/len/is_empty/for、push 冲突检查）；M3.13：可变切片 `&mut [T]`（写入/形参/返回、容器写冲突检查）；M3.14：切片方法 `fill`/`swap`、`Vec::pop` + 内建 `Option<T>`；M3.15：`Option` 的 `unwrap_or`/`unwrap_or_else`/`expect`/`is_some`/`is_none` 与 `?` 传播（不做裸 `unwrap`）；M3.16：内建 `Result<T,E>` 代码生成（`Ok`/`Err`、`match`、`Result__T__E`）与 `Result` 的 `?` 提前返回；M3.17：`defer` 代码生成（词法作用域逆序清理，覆盖 return/break/continue/`?`）；M3.18：`Result` 安全方法族 `is_ok`/`is_err`/`unwrap_or`/`unwrap_or_else`/`expect`（不做裸 `unwrap`/`unwrap_err`）；M3.19：`Result` 转换方法 `ok`/`err` -> `Option`；M3.20：`Option::ok_or`/`ok_or_else` -> `Result`；M4.1：闭包捕获变量堆提升（外层与闭包共享状态）；M4.2：`for`/`match` 绑定捕获提升；M4.3：闭包返回闭包的类型推断；M4.4：字符串运行时（`lx_str` 长度/比较/拼接、`str.len()`/`is_empty()`）；M4.5：反引号模板插值、字符串范围切片；M4.6：`d` 模板编译期 dedent、统一 `.len()`；M4.7：`Vec` 急切迭代器组合子（`for_each`/`filter`/`fold`/`any`/`all`，闭包实参在语句表达式内展开一次循环）；M4.8：`Vec` 组合子补齐 `map`（结果元素类型由闭包体反推）/`reduce`/`take`/`skip`/`enumerate`/`zip`；M4.11：切片组合子（`&[T]`/`&mut [T]` 上 `for_each`/`any`/`all`/`fold`/`map`/`filter`/`reduce`/`take`/`skip`/`enumerate`/`zip`/`iter`，与 `Vec` 共用一份展开，结果落回 `Vec`）；M4.12：`Map`/`Set` 的迭代入口（`keys()`/`values()`/`pairs()`/`iter()` 产 `Iter` 句柄，跳过空槽与墓碑）；M4.10：同名重复绑定（遮蔽）与块作用域隔离（异型/同型都换 C 槽位，块结束恢复名字表）；M4.9：惰性迭代器链 `Iter<T>`（`v.iter()` + `map`/`filter`/`take`/`skip`/`enumerate`/`zip` 适配器，`next`/`collect`/`fold`/`count`/`for_each`/`any`/`all` 与 `for x in it` 消费）；C11.1：闭包环境进入 GC（非移动标记-清除 + 显式根区间，作用域式根）；C11.2：字符串/`Vec`/`Map` 数据缓冲进入 GC，标记阶段用对象起点二分索引解析内部指针（切片与 `trim` 视图保活），触发条件为 256KB 堆字节预算；C11.3：触发口径改已提交字节、阈值按 §19.2 比例增长自适应、大对象先抬阈值、分配失败先回收重试一次、`LX_GC_STATS` 诊断 |
 | CLI `main.rs` | ✅ `lx check` / `lx build` / `lx run` / `lx doc` / `lx lsp` |
 
-测试：`cargo test` 共 250 个（107 代码生成 + 111 语义 + 9 模块解析 + 其余词法/文档/LSP/命令行，含 NLL、字段级部分移动、span 精度、trait 约束、`self` 字段写入、`print`/`println` 只读实参、闭包环境与 `Vec` 组合子展开、`map` 元素类型反推、惰性链的状态与 `next` 展开、迭代器借用冲突、遮蔽重绑定的槽位与块作用域恢复、切片与 Map/Set 迭代的借用冲突、GC 根登记、缓冲托管与启用开关）。
+测试：`cargo test` 共 421 个（107 代码生成 + 111 语义 + 9 模块解析 + 其余词法/文档/LSP/命令行，含 NLL、字段级部分移动、span 精度、trait 约束、`self` 字段写入、`print`/`println` 只读实参、闭包环境与 `Vec` 组合子展开、`map` 元素类型反推、惰性链的状态与 `next` 展开、迭代器借用冲突、遮蔽重绑定的槽位与块作用域恢复、切片与 Map/Set 迭代的借用冲突、GC 根登记、缓冲托管与启用开关）。
 
 ## 构建与运行
 
@@ -176,7 +178,16 @@ git push origin v0.1.0
 
 ## 编辑器扩展（Zed / VSCode）
 
-`extensions/` 下有 Zed 与 VSCode 两套扩展，共用编译器内置的 `lx lsp`（诊断、悬停、跳转、大纲）。跳转支持跨文件路径：`main.lx` 里写 `@shape::make_rect(...)`（或 `use @shape::make_rect;` 后用短名）会跳到 `shape.lx` 的定义；嵌套模块 `@shape::poly::name()` 按 `<目录>/shape/poly.lx` 定位，inline `mod util {}` 仍在本文件内解析。诊断按模块展开后的源码计算，再经 `SourceMap` 还原到各原文件，`@` 路径不会被误报为语法错误；子文件的诊断归子文件，不混入父文件。改动子模块时，依赖它的已打开文件会连带重算诊断（含 `main -> shape -> poly` 这种多跳链，中间模块不必打开）；展开读的是编辑器缓冲区，所以**未保存**的改动也会立即反映到父文件诊断里。安装与开发说明见 `extensions/README.md`。
+`extensions/` 下有 Zed 与 VSCode 两套扩展，共用编译器内置的 `lx lsp`（诊断、悬停、跳转、大纲）。文件图标用项目 logo：`.lx` 在 Zed 里选 `Liuxing Icons` 图标主题即可，VSCode 走 `contributes.languages[].icon`（浅色/深色各一份），见 `assets/logo.svg`。
+
+跳转分四类，都在 `lx lsp` 里实现：
+
+- **限定路径**：`@shape::make_rect(...)`、`@shape::poly::name()`，按 `<包根>/shape.lx`、`<包根>/shape/poly.lx` 定位；
+- **`use` 后裸名**：`use @lib::fib;` 之后写 `fib(10)`，跳到 `lib.lx` 里 `fib` 的定义；`use @lib::Color::Red;` 之后用 `Red` 跳到枚举变体；
+- **`use` 行本身**：光标落在 `use @geo::poly::tri_area;` 的 `poly` 上跳模块文件、落在 `tri_area` 上跳函数定义；
+- **依赖别名**：`use libpkg::hi;` 按当前 `lx.toml` 的 `[deps]` 找到依赖包，再用依赖自己的 `[lib] path`（或默认 `lib.lx`）定位源码。
+
+包根按"最近的 `lx.toml` 所在目录"算，`@`/`self::`/`super::` 都相对它解析；inline `mod util {}` 仍在本文件内解析。诊断按模块展开后的源码计算，再经 `SourceMap` 还原到各原文件，`@` 路径不会被误报为语法错误；子文件的诊断归子文件，不混入父文件。改动子模块时，依赖它的已打开文件会连带重算诊断（含 `main -> shape -> poly` 这种多跳链，中间模块不必打开）；展开读的是编辑器缓冲区，所以**未保存**的改动也会立即反映到父文件诊断里。安装与开发说明见 `extensions/README.md`。
 
 VSCode 从源码软链安装（改扩展时最方便）：
 
@@ -257,6 +268,7 @@ examples/
   iterators.lx        `Vec` 急切组合子：`filter`/`fold`/`reduce`/`map`/`take`/`skip`/`enumerate`/`zip`/`any`/`all`/`for_each`、捕获谓词、反推元素类型、元组元素（可 `lx run`）
   multi_bin/          一个包两支入口：`[[bin]]` 登记 `tool`/`bench`，共用 `lib.lx`（`lx run --bin tool`）
   multi_file/         跨文件模块：`main.lx` + `geom.lx` + `shape.lx` + `shape/poly.lx`，按 `@` 路径自动加载，只跑入口即可（可 `lx run`）
+assets/               logo（`logo.svg` 徽标、`logo-badge.svg` 深色底板）
 docs/                 官方教程（按学习顺序拆分，入口 docs/00.index.md）
 extensions/           编辑器扩展：Zed（tree-sitter + lsp）与 VSCode（TextMate + lsp）
 env.sh                非交互 shell 的工具链路径

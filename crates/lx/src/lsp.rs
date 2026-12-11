@@ -417,7 +417,20 @@ pub struct Doc {
     pub idents: Vec<(String, Span)>,
     /// 文档里出现的限定路径 `a::b::c`：每段连同其 span，供跨模块跳转用
     pub paths: Vec<QualifiedPath>,
+    /// 顶层（含 inline mod 内）的 `use` 导入表：绑定名 → 路径，供裸名跳转用
+    pub imports: Vec<Import>,
     pub starts: Vec<usize>,
+}
+
+/// 一条 `use` 导入。
+#[derive(Debug, Clone)]
+pub struct Import {
+    /// 绑定进本模块的名字（`use a::b as c` 取 `c`，否则取路径末段）
+    pub name: String,
+    /// 完整路径段，可能以 `@` / `self` 开头
+    pub path: Vec<String>,
+    /// 整条 `use` 语句的 span（判断光标是否落在 use 上）
+    pub span: Span,
 }
 
 /// 一条 `Ident (:: Ident)*` 路径及其整体 span。
@@ -503,6 +516,8 @@ pub fn analyze(src: &str) -> Doc {
         .collect();
     let paths = qualified_paths(&tokens);
     let syms = scan_symbols(src, &tokens);
+    let mut imports = Vec::new();
+    collect_uses(&prog.items, &mut imports);
     Doc {
         text: src.to_string(),
         version: 0,
@@ -510,7 +525,36 @@ pub fn analyze(src: &str) -> Doc {
         syms,
         idents,
         paths,
+        imports,
         starts: line_starts(src),
+    }
+}
+
+/// 收集顶层与 inline `mod` 里的 `use`。
+fn collect_uses(items: &[crate::ast::Item], out: &mut Vec<Import>) {
+    for it in items {
+        match it {
+            crate::ast::Item::Use(u) => {
+                let name = match &u.alias {
+                    Some(a) => a.clone(),
+                    None => match u.path.last() {
+                        Some(last) => last.clone(),
+                        None => continue,
+                    },
+                };
+                out.push(Import {
+                    name,
+                    path: u.path.clone(),
+                    span: u.span,
+                });
+            }
+            crate::ast::Item::Mod(m) => {
+                if let Some(inner) = &m.items {
+                    collect_uses(inner, out);
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -1381,6 +1425,46 @@ fn parent_dir(path: &str) -> Option<String> {
     }
 }
 
+/// 光标落在 `use` 路径的第几段上（返回 `imp.path` 的下标）。
+/// 不在任何段上（比如点在 `use` 关键字上）时按末段处理。
+fn import_part_index(doc: &Doc, imp: &Import, off: usize) -> usize {
+    let mut expect = 0usize;
+    while expect < imp.path.len() && matches!(imp.path[expect].as_str(), "@" | "self" | "super") {
+        expect += 1;
+    }
+    for (name, sp) in &doc.idents {
+        if sp.start < imp.span.start || sp.end > imp.span.end || expect >= imp.path.len() {
+            continue;
+        }
+        if *name != imp.path[expect] {
+            continue;
+        }
+        if off >= sp.start && off <= sp.end {
+            return expect;
+        }
+        expect += 1;
+    }
+    imp.path.len().saturating_sub(1)
+}
+
+/// 光标落在限定路径的第几段上（段号从 0 起）。
+fn part_index_at(doc: &Doc, qp: &QualifiedPath, off: usize) -> Option<usize> {
+    let mut idx = 0usize;
+    for (name, sp) in &doc.idents {
+        if sp.start < qp.span.start || sp.end > qp.span.end || idx >= qp.parts.len() {
+            continue;
+        }
+        if *name != qp.parts[idx] {
+            continue;
+        }
+        if off >= sp.start && off <= sp.end {
+            return Some(idx);
+        }
+        idx += 1;
+    }
+    None
+}
+
 /// 光标 off 落在哪个限定路径上（`a::b::c`），返回路径段。
 fn qualified_path_at<'a>(paths: &'a [QualifiedPath], off: usize) -> Option<&'a QualifiedPath> {
     paths
@@ -1407,7 +1491,21 @@ impl Server {
     /// 未命中且光标在限定路径上时，沿 `mod` 链跨文件查找。
     fn resolve_target(&self, uri: &str, off: usize) -> Option<Target> {
         let doc = self.docs.get(uri)?;
-        // 1) 当前文件：单个标识符命中符号表（保持原有行为）
+        let path = uri_to_path(uri)?;
+        // 0) 光标在 `use` 语句上：直接跳到被导入的东西
+        if let Some(imp) = doc
+            .imports
+            .iter()
+            .find(|i| off >= i.span.start && off <= i.span.end)
+        {
+            let upto = import_part_index(doc, imp, off) + 1;
+            if upto >= 2 {
+                if let Some(t) = self.resolve_segs(&path, &imp.path[..upto]) {
+                    return Some(t);
+                }
+            }
+        }
+        // 1) 当前文件：单个标识符命中符号表
         if let Some(name) = word_in(&doc.idents, off) {
             if let Some(sym) = Self::find_sym(doc, &name) {
                 return Some(Target {
@@ -1417,63 +1515,186 @@ impl Server {
                     detail: sym.detail.clone(),
                 });
             }
+            // 1b) 裸名来自 `use`：跳到导入处定义的符号（跨文件）
+            if let Some(imp) = doc.imports.iter().find(|i| i.name == name) {
+                if let Some(t) = self.resolve_segs(&path, &imp.path) {
+                    return Some(t);
+                }
+            }
         }
-        // 2) 跨文件：光标落在限定路径 a::b::c 上
+        // 2) 跨文件：光标落在限定路径 a::b::c 上，只解析到光标所在的那一段
         let qp = qualified_path_at(&doc.paths, off)?;
-        self.resolve_qualified(uri, doc, qp)
+        let upto = part_index_at(doc, qp, off)
+            .map(|i| i + 1)
+            .unwrap_or(qp.parts.len());
+        if upto < 2 {
+            return None;
+        }
+        self.resolve_segs(&path, &qp.parts[..upto])
     }
 
-    /// 沿限定路径解析跨文件符号。
-    /// `a::b::c`：a、b 是模块链，c 是最终符号。第一段必须是当前文件用
-    /// `mod a;` 声明的文件模块（inline `mod a {}` 不走这里，其符号已在当前 doc）。
-    fn resolve_qualified(&self, uri: &str, doc: &Doc, qp: &QualifiedPath) -> Option<Target> {
-        if qp.parts.len() < 2 {
-            return None;
+    /// 把一条路径（可能以 `@` / `self` / `super` / 依赖别名开头）解析到定义处。
+    fn resolve_segs(&self, from: &str, segs: &[String]) -> Option<Target> {
+        let (anchor, rest) = anchor_of(from, segs)?;
+        if rest.is_empty() {
+            // 整个路径就是一个模块：依赖是库根文件，包内是空路径（不跳）
+            return match &anchor {
+                Anchor::Lib(lib) => self.target_at_file(lib, 0, String::new()),
+                Anchor::Dir(_) => None,
+            };
         }
-        let _ = &doc;
-        let mut path = uri_to_path(uri)?;
-        // C13.1：`a::b::c` 里的 a::b 是相对项目根的模块路径；LSP 不知道根，
-        // 从当前文件目录逐级往上试，找到 `…/a/b.lx` 为止。
-        // `@` / `self` 头先剥掉：LSP 从文件目录往上试已经是近似定位。
-        let segs: Vec<&String> = qp
-            .parts
-            .iter()
-            .filter(|p| p.as_str() != "@" && p.as_str() != "self")
-            .collect();
-        if segs.len() < 2 {
-            return None;
-        }
-        let stem = segs[..segs.len() - 1]
-            .iter()
-            .map(|s| s.as_str())
-            .collect::<Vec<_>>()
-            .join("/");
-        let mut found = None;
-        let mut dir = parent_dir(&path)?;
-        for _ in 0..6 {
-            let cand = format!("{dir}/{stem}.lx");
-            if self.resolver.read(&cand).is_some() {
-                found = Some(cand);
-                break;
+        // 从最深的前缀往浅处试：rest[..k] 是模块文件，rest[k..] 是文件里的名字链
+        for k in (0..rest.len()).rev() {
+            let Some(file) = module_file_for(&anchor, &rest[..k]) else {
+                continue;
+            };
+            if self.resolver.read(&file).is_none() {
+                continue;
             }
-            let up = parent_dir(&dir)?;
-            if up == dir {
-                break;
+            let text = self.resolver.read(&file)?;
+            let target_doc = analyze(&text);
+            if let Some((span, detail)) = find_chain(&target_doc, &rest[k..]) {
+                return Some(Target {
+                    uri: path_to_uri(&file),
+                    text: Some(text),
+                    span,
+                    detail,
+                });
             }
-            dir = up;
         }
-        path = found?;
-        let text = self.resolver.read(&path)?;
-        let target_doc = analyze(&text);
-        let leaf = qp.parts.last()?;
-        let sym = Self::find_sym(&target_doc, leaf)?;
+        // 整条都是模块：跳模块文件首行
+        let file = module_file_for(&anchor, &rest)?;
+        self.target_at_file(&file, 0, String::new())
+    }
+
+    /// 跨文件跳转：`file` 的 `off` 处（模块级跳转用 0）。
+    fn target_at_file(&self, file: &str, off: usize, detail: String) -> Option<Target> {
+        let text = self.resolver.read(file)?;
         Some(Target {
-            uri: path_to_uri(&path),
+            uri: path_to_uri(file),
             text: Some(text),
-            span: sym.name_span,
-            detail: sym.detail.clone(),
+            span: Span::new(off, off),
+            detail,
         })
     }
+}
+
+/// 模块树锚点。
+enum Anchor {
+    /// 包根目录：`@`、`self::`、`super::`、裸首段都从这里的模块树找
+    Dir(String),
+    /// 依赖包的库根文件：别名后的段属于依赖包，根是它的库根文件
+    Lib(String),
+}
+
+/// 把 `segs` 拆成"锚点 + 包内剩余段"。
+fn anchor_of(from: &str, segs: &[String]) -> Option<(Anchor, Vec<String>)> {
+    let mut rest: Vec<String> = segs.to_vec();
+    let first = rest.first()?.clone();
+    let root = pkg_root_dir(from);
+    let anchor = match first.as_str() {
+        "@" => {
+            rest.remove(0);
+            Anchor::Dir(root.clone())
+        }
+        "self" => {
+            rest.remove(0);
+            Anchor::Dir(module_dir(from, &root))
+        }
+        "super" => {
+            let mut dir = module_dir(from, &root);
+            while rest.first().map(|s| s.as_str()) == Some("super") {
+                rest.remove(0);
+                let up = parent_dir(&dir)?;
+                // 不越过包根
+                dir = if up.len() < root.len() {
+                    root.clone()
+                } else {
+                    up
+                };
+            }
+            Anchor::Dir(dir)
+        }
+        _ => match dep_lib(&root, &first) {
+            Some(lib) => {
+                rest.remove(0);
+                Anchor::Lib(lib)
+            }
+            None => Anchor::Dir(root),
+        },
+    };
+    Some((anchor, rest))
+}
+
+/// 包根目录：从文件所在目录逐级上找 `lx.toml`；没有清单就当作单文件包。
+fn pkg_root_dir(from: &str) -> String {
+    let start = match parent_dir(from) {
+        Some(d) => d,
+        None => return ".".to_string(),
+    };
+    let mut dir = start.clone();
+    for _ in 0..8 {
+        if std::path::Path::new(&format!("{dir}/lx.toml")).is_file() {
+            return dir;
+        }
+        match parent_dir(&dir) {
+            Some(up) if up != dir => dir = up,
+            _ => break,
+        }
+    }
+    start
+}
+
+/// 文件所在模块目录（相对包根）。
+fn module_dir(from: &str, root: &str) -> String {
+    let rel = from.strip_prefix(root).unwrap_or(from);
+    let rel = rel.trim_start_matches('/');
+    match rel.rfind('/') {
+        Some(0) | None => root.to_string(),
+        Some(i) => format!("{root}/{}", &rel[..i]),
+    }
+}
+
+/// 依赖别名 → 依赖包的库根文件。
+fn dep_lib(root: &str, alias: &str) -> Option<String> {
+    let man = crate::manifest::load_dir(root).ok()?;
+    let spec = man.deps.get(alias)?;
+    let dep = crate::manifest::load_dir(&spec.path).ok()?;
+    Some(dep.lib_file(&spec.path))
+}
+
+/// `prefix` 对应的模块文件；`Lib` 锚点的空前缀就是库根文件本身。
+fn module_file_for(anchor: &Anchor, prefix: &[String]) -> Option<String> {
+    match anchor {
+        Anchor::Lib(lib) => {
+            if prefix.is_empty() {
+                Some(lib.clone())
+            } else {
+                let dir = parent_dir(lib)?;
+                Some(format!("{dir}/{}.lx", prefix.join("/")))
+            }
+        }
+        Anchor::Dir(dir) => {
+            if prefix.is_empty() {
+                None
+            } else {
+                Some(format!("{dir}/{}.lx", prefix.join("/")))
+            }
+        }
+    }
+}
+
+/// 在 `doc` 里沿名字链（结构体/枚举的成员）找最终符号。
+fn find_chain(doc: &Doc, names: &[String]) -> Option<(Span, String)> {
+    let mut level: &[Symbol] = &doc.syms;
+    let mut last: Option<&Symbol> = None;
+    for n in names {
+        let found = level.iter().find(|s| &s.name == n)?;
+        last = Some(found);
+        level = &found.children;
+    }
+    let s = last?;
+    Some((s.name_span, s.detail.clone()))
 }
 
 fn pos_params(params: &Json) -> Option<(String, u32, u32)> {
@@ -2063,6 +2284,23 @@ mod tests {
         ])
     }
 
+    /// 打开一份文档（`with_resolver` 的用例要自己塞进 docs）
+    fn open_at(srv: &mut Server, uri: &str, src: &str) {
+        let params = Json::obj(vec![(
+            "textDocument",
+            Json::obj(vec![
+                ("uri", Json::str(uri)),
+                ("version", Json::num(1)),
+                ("text", Json::str(src)),
+            ]),
+        )]);
+        let _ = srv.handle(&Json::obj(vec![
+            ("jsonrpc", Json::str("2.0")),
+            ("method", Json::str("textDocument/didOpen")),
+            ("params", params),
+        ]));
+    }
+
     fn definition_loc(reply: Reply) -> (String, i64) {
         let arr = reply.response.expect("definition 结果");
         match &arr {
@@ -2169,6 +2407,127 @@ mod tests {
         )));
         assert_eq!(uri, "file:///t.lx", "inline mod 不应跨文件");
         assert_eq!(ln, 1, "square 声明在第 2 行（0 基 1）");
+    }
+
+    /// 裸名经 `use` 导入后跳转：`use @lib::fib;` + `fib(10)`
+    #[test]
+    fn imported_bare_name_jumps_to_source() {
+        let mut files = std::collections::HashMap::new();
+        files.insert(
+            "/proj/lib.lx".to_string(),
+            "pub fn fib(n: i32): i32 { n }\npub enum Color { Red, Blue }\n".to_string(),
+        );
+        files.insert(
+            "/proj/main.lx".to_string(),
+            "use @lib::fib;\nuse @lib::Color::Red;\nfn main() { fib(10) }\n".to_string(),
+        );
+        let mut srv = Server::with_resolver(Box::new(MemResolver(files)));
+        let main = "file:///proj/main.lx";
+        let src = "use @lib::fib;\nuse @lib::Color::Red;\nfn main() { fib(10) }\n";
+        open_at(&mut srv, main, src);
+        let (line, ch) = {
+            let starts = line_starts(src);
+            lsp_pos_of(src, &starts, src.rfind("fib").unwrap())
+        };
+        let rep = srv.handle(&pos_at(main, 1, "textDocument/definition", line, ch));
+        let (uri, ln) = definition_loc(rep);
+        assert_eq!(uri, "file:///proj/lib.lx");
+        assert_eq!(ln, 0, "fib 在 lib.lx 第 1 行");
+
+        // 枚举变体经 `use` 导入：光标在 use 行的 `Red` 上
+        let (line, ch) = {
+            let starts = line_starts(src);
+            lsp_pos_of(src, &starts, src.find("Red").unwrap())
+        };
+        let rep = srv.handle(&pos_at(main, 2, "textDocument/definition", line, ch));
+        let (uri, ln) = definition_loc(rep);
+        assert_eq!(uri, "file:///proj/lib.lx");
+        assert_eq!(ln, 1, "Red 是 Color 的变体，在 lib.lx 第 2 行");
+    }
+
+    /// `use` 行上的路径段本身也能跳（模块 vs 项）
+    #[test]
+    fn use_line_jumps_to_module_and_item() {
+        let mut files = std::collections::HashMap::new();
+        files.insert(
+            "/proj/main.lx".to_string(),
+            "use @geo::poly::tri_area;\nfn main() { tri_area(2, 3) }\n".to_string(),
+        );
+        files.insert(
+            "/proj/geo/poly.lx".to_string(),
+            "pub struct Tri { a: i32 }\npub fn tri_area(b: i32, h: i32): i32 { b * h / 2 }\n"
+                .to_string(),
+        );
+        let mut srv = Server::with_resolver(Box::new(MemResolver(files)));
+        let main = "file:///proj/main.lx";
+        let src = "use @geo::poly::tri_area;\nfn main() { tri_area(2, 3) }\n";
+        open_at(&mut srv, main, src);
+        let starts = line_starts(src);
+
+        // 末段是项：跳到 tri_area
+        let (line, ch) = lsp_pos_of(src, &starts, src.find("tri_area").unwrap());
+        let (uri, ln) =
+            definition_loc(srv.handle(&pos_at(main, 1, "textDocument/definition", line, ch)));
+        assert_eq!(uri, "file:///proj/geo/poly.lx");
+        assert_eq!(ln, 1);
+
+        // `poly` 段是模块：落在模块文件里（poly.lx 里没有叫 poly 的符号 → 文件首行）
+        let (line, ch) = lsp_pos_of(src, &starts, src.find("poly").unwrap());
+        let (uri, ln) =
+            definition_loc(srv.handle(&pos_at(main, 2, "textDocument/definition", line, ch)));
+        assert_eq!(uri, "file:///proj/geo/poly.lx");
+        assert_eq!(ln, 0);
+    }
+
+    /// 依赖别名 + 依赖自己的 `[lib] path`：`use libpkg::hi;` 要落进依赖源码
+    #[test]
+    fn dep_alias_resolves_through_manifest() {
+        let root = std::env::temp_dir().join(format!("lx_lsp_dep_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let app = root.join("app");
+        let pkg = root.join("libpkg");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::create_dir_all(pkg.join("src")).unwrap();
+        std::fs::write(
+            app.join("lx.toml"),
+            "[package]\nname = \"app\"\n\n[deps]\nlibpkg = \"../libpkg\"\n",
+        )
+        .unwrap();
+        let main_src = "use libpkg::hi;\nfn main() { hi() }\n";
+        std::fs::write(app.join("main.lx"), main_src).unwrap();
+        std::fs::write(
+            pkg.join("lx.toml"),
+            "[package]\nname = \"libpkg\"\n\n[lib]\npath = \"src/root.lx\"\n",
+        )
+        .unwrap();
+        std::fs::write(pkg.join("src/root.lx"), "pub fn hi(): i32 { 1 }\n").unwrap();
+
+        let mut srv = Server::new();
+        let uri = path_to_uri(&app.join("main.lx").to_string_lossy());
+        let params = Json::obj(vec![(
+            "textDocument",
+            Json::obj(vec![
+                ("uri", Json::str(uri.clone())),
+                ("version", Json::num(1)),
+                ("text", Json::str(main_src)),
+            ]),
+        )]);
+        let _ = srv.handle(&Json::obj(vec![
+            ("jsonrpc", Json::str("2.0")),
+            ("method", Json::str("textDocument/didOpen")),
+            ("params", params),
+        ]));
+
+        let starts = line_starts(main_src);
+        let (line, ch) = lsp_pos_of(main_src, &starts, main_src.rfind("hi").unwrap());
+        let (target, ln) =
+            definition_loc(srv.handle(&pos_at(&uri, 1, "textDocument/definition", line, ch)));
+        assert_eq!(
+            target,
+            path_to_uri(&pkg.join("src/root.lx").to_string_lossy())
+        );
+        assert_eq!(ln, 0);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
