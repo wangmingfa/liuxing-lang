@@ -217,6 +217,26 @@ fn load_module(
             // 引用里多出来的一段可能是项名而不是模块，文件不存在就跳过。
             continue;
         };
+        // 同一层里既写了 `mod a { … }` 又有 `a.lx`：两份定义会拼成嵌套 `a::a`，
+        // 名字对不上（还会带出一堆莫名其妙的报错），直接挡住。
+        let rel = if target.starts_with(segs) {
+            &target[segs.len()..]
+        } else {
+            &target[..]
+        };
+        if let Some(first) = rel.first() {
+            if inline_mod_names(src).contains(first.as_str()) {
+                return Err(ModuleError::new(
+                    "LX0276",
+                    format!(
+                        "模块 `{first}` 在当前文件里有内联定义，同时又存在同名文件 `{cand}`；请删掉其中一个"
+                    ),
+                    path,
+                    src,
+                    Span::new(0, 0),
+                ));
+            }
+        }
         // `@a::b::c` 只要 `a/b/c.lx` 存在就足够，中间的 `a`、`a::b` 不必有同名文件；
         // 但模块树要靠它们串起来，所以先补齐祖先节点（有文件就真读，没有就占位）。
         for i in 1..target.len() {
@@ -302,6 +322,29 @@ fn direct_child(key: &str, parent: &[String]) -> bool {
 ///
 /// 只看 `@`、`self::`、`super::` 开头的路径；`@` 从根算，`self`/`super` 按当时的模块
 /// （含 inline `mod` 嵌套）折算。路径里最后一段可能其实是项名，调用方按文件是否存在过滤。
+/// 本文件里用 `mod NAME { … }` 内联定义的模块名（只看名字，不管层级）。
+fn inline_mod_names(src: &str) -> std::collections::HashSet<String> {
+    let mut diags = Vec::new();
+    let toks = lex(src, &mut diags);
+    let mut out = std::collections::HashSet::new();
+    if !diags.is_empty() {
+        return out;
+    }
+    for i in 0..toks.len() {
+        if !matches!(toks[i].tok, Tok::Mod) {
+            continue;
+        }
+        if let (Some(Tok::Ident(n)), Some(t)) =
+            (toks.get(i + 1).map(|t| &t.tok), toks.get(i + 2))
+        {
+            if matches!(t.tok, Tok::LBrace) {
+                out.insert(n.clone());
+            }
+        }
+    }
+    out
+}
+
 fn scan_refs(src: &str, base: &[String]) -> Vec<Vec<String>> {
     let mut diags = Vec::new();
     let toks = lex(src, &mut diags);
@@ -443,6 +486,27 @@ mod tests {
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
         )
+    }
+
+    #[test]
+    fn inline_mod_plus_same_name_file_is_rejected() {
+        // 内联 `mod a { … }` 的同时目录里又有 a.lx：两份定义会拼成嵌套 a::a
+        let res = map(&[("/p/a.lx", "pub fn f(): i32 { 2 }\n")]);
+        let err = expand_file("mod a {\n  pub fn f(): i32 { 1 }\n}\nfn main() { println(@a::f()) }\n", "/p/main.lx", &res)
+            .unwrap_err();
+        assert_eq!(err.code, "LX0276");
+    }
+
+    #[test]
+    fn inline_mod_without_file_is_fine() {
+        let res = map(&[]);
+        let (out, _sm) = expand_file(
+            "mod a {\n  pub fn f(): i32 { 1 }\n}\nfn main() { println(@a::f()) }\n",
+            "/p/main.lx",
+            &res,
+        )
+        .unwrap();
+        assert_eq!(out.matches("mod a {").count(), 1, "{out}");
     }
 
     #[test]

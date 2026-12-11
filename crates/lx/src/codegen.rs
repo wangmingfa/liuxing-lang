@@ -269,23 +269,6 @@ fn impl_target_generics(t: &Type) -> Vec<String> {
     }
 }
 
-/// 递归摊平 `mod`：把模块内的 fn / struct / enum / impl / trait / const / let
-/// 提升到外层，`mod` 本身消失（v0 不保留模块命名空间，与语义层解析一致）。
-fn flatten_mod_items(items: &[Item]) -> Vec<Item> {
-    let mut out = Vec::new();
-    for it in items {
-        match it {
-            Item::Mod(m) => {
-                if let Some(inner) = &m.items {
-                    out.extend(flatten_mod_items(inner));
-                }
-            }
-            other => out.push(other.clone()),
-        }
-    }
-    out
-}
-
 /// C11.3：GC 阈值初值的编译期口径（DESIGN §24.7 说 G/M 允许按分配速率调整，
 /// CLI 参数要动 `main.rs`，那批文件正被另一处改动占着，先走环境变量）。
 /// 非法、为 0、小于 4096 或大到不像话都退回默认值，不做诊断。
@@ -316,11 +299,12 @@ fn test_main(tests: &[String]) -> String {
     let mut s = String::new();
     s.push_str("static int lx_test_dispatch(const char *name) {\n");
     for t in tests {
+        // 测试名按模块路径写（`m::ok`），C 符号按 mangle 规则拼（`lx_m__ok`）
         let _ = writeln!(
             s,
             "    if (strcmp(name, \"{}\") == 0) {{ lx_{}(); return 1; }}",
             esc(t),
-            t
+            crate::modnames::mangle(t)
         );
     }
     s.push_str("    return 0;\n}\n\n");
@@ -334,19 +318,16 @@ fn test_main(tests: &[String]) -> String {
         "    if (argc > 1) {\n        if (!lx_test_dispatch(argv[1])) {\n            fprintf(stderr, \"error: 未知测试 `%s`\\n\", argv[1]);\n            return 2;\n        }\n        lx_gc_report();\n        return 0;\n    }\n",
     );
     for t in tests {
-        let _ = writeln!(s, "    lx_{}();", t);
+        let _ = writeln!(s, "    lx_{}();", crate::modnames::mangle(t));
     }
     s.push_str("    lx_gc_report();\n    lx_gc_free_all();\n    return 0;\n}\n");
     s
 }
 
 fn generate_impl(prog: &Program, tests: Option<Vec<String>>) -> (String, Vec<Diag>) {
-    // 把 `mod { … }` 里的项就地摊平到顶层（与语义层的“限定名退化为最后一段”一致），
-    // 之后按普通顶层项注册 / 生成。C 符号名取内层函数自身名字（`m::f` → `lx_f`）。
-    let flat_items = flatten_mod_items(&prog.items);
-    let flat_prog = Program {
-        items: flat_items,
-    };
+    // C13.3：进 codegen 之前把模块摊平并把每个项改名成包内唯一名
+    // （`@a::b::f` → `a__b__f`），引用同步改写，之后按普通顶层项注册 / 生成。
+    let flat_prog = crate::modnames::rename_program(prog);
     let prog = &flat_prog;
     let mut g = Codegen {
         structs: HashMap::new(),
@@ -11935,14 +11916,14 @@ b"""
              }",
         );
         assert!(d.is_empty(), "实际：{d:?}");
-        // mod 内的 f 被摊平为顶层函数，符号取内层名
+        // C13.3：模块内函数按全路径 mangle（`m::f` → `lx_m__f`）
         assert!(
-            c.contains("static int32_t lx_f(int32_t"),
-            "mod 内函数应生成 lx_f：{c}"
+            c.contains("static int32_t lx_m__f(int32_t"),
+            "mod 内函数应生成 lx_m__f：{c}"
         );
         assert!(
-            c.contains("lx_f(1)"),
-            "m::f(1) 应调用 lx_f(1)：{c}"
+            c.contains("lx_m__f(1)"),
+            "m::f(1) 应调用 lx_m__f(1)：{c}"
         );
     }
 
@@ -11964,12 +11945,67 @@ b"""
              }",
         );
         assert!(d.is_empty(), "实际：{d:?}");
-        for sym in ["lx_deep", "lx_helper", "lx_use_inner", "lx_top"] {
+        for sym in [
+            "lx_outer__inner__deep",
+            "lx_outer__helper",
+            "lx_outer__use_inner",
+            "lx_top",
+        ] {
             assert!(c.contains(sym), "缺少 {sym}：{c}");
         }
-        // 限定调用与顶层直调最终都落到内层符号名
-        assert!(c.contains("lx_deep(2)"), "限定调用应解析到 lx_deep：{c}");
-        assert!(c.contains("lx_use_inner(1)"), "{c}");
+        // 限定调用与模块内相对调用都落到全路径 mangle 名
+        assert!(
+            c.contains("lx_outer__inner__deep(2)"),
+            "限定调用应解析到 lx_outer__inner__deep：{c}"
+        );
+        assert!(c.contains("lx_outer__use_inner(1)"), "{c}");
+    }
+
+    #[test]
+    fn qualified_enum_variant_construct_and_match() {
+        // C13.3：`@m::C::Blue` 的构造与 match 模式都要落到 mangle 后的枚举上
+        let (c, d) = gen_c(
+            "mod m {\n\
+                 pub enum C { Red, Blue }\n\
+             }\n\
+             fn main() {\n\
+                 let x: @m::C = @m::C::Blue\n\
+                 match x {\n\
+                     @m::C::Red => println(1),\n\
+                     @m::C::Blue => println(2),\n\
+                 }\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("typedef struct m__C"),
+            "枚举类型名应 mangle 成 m__C：{c}"
+        );
+        assert!(c.contains(".tag = 1"), "Blue 的 tag 应是 1：{c}");
+    }
+
+    #[test]
+    fn same_name_in_two_modules_coexist() {
+        let (c, d) = gen_c(
+            "mod a {\n\
+                 pub fn f(): i32 { 1 }\n\
+                 pub struct P { x: i32 }\n\
+             }\n\
+             mod b {\n\
+                 pub fn f(): i32 { 2 }\n\
+                 pub struct P { y: i32 }\n\
+             }\n\
+             fn main() {\n\
+                 println(@a::f() + @b::f())\n\
+                 let p: @a::P = @a::P { x: 1 }\n\
+                 let q: @b::P = @b::P { y: 2 }\n\
+                 println(p.x + q.y)\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        for sym in ["lx_a__f", "lx_b__f", "a__P", "b__P"] {
+            assert!(c.contains(sym), "缺少 {sym}：{c}");
+        }
     }
 
     #[test]
@@ -11983,10 +12019,10 @@ b"""
              }",
         );
         assert!(d.is_empty(), "实际：{d:?}");
-        // 泛型 mod 函数限定调用应触发单态化实例，而非报“只支持直接函数调用”
+        // 泛型 mod 函数限定调用应触发单态化实例（模块前缀一起进符号名）
         assert!(
-            c.contains("lx_id__i32(42)"),
-            "bx::id(42) 应生成单态化实例调用 lx_id__i32(42)：{c}"
+            c.contains("lx_bx__id__i32(42)"),
+            "bx::id(42) 应生成单态化实例调用 lx_bx__id__i32(42)：{c}"
         );
     }
 

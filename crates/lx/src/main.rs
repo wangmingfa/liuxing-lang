@@ -10,6 +10,7 @@ mod docmd;
 mod fmt;
 mod lexer;
 mod lsp;
+mod modnames;
 mod module;
 mod parser;
 mod sema;
@@ -732,22 +733,31 @@ fn test_one_file(
 }
 
 /// 递归收集 `#[test]` 函数名（`mod { … }` 里的也算）。
+/// 收集 `#[test]` 函数，名字带上模块路径（`m::ok`），与 sema 的全路径视图一致。
 fn collect_tests(items: &[ast::Item]) -> Vec<String> {
     let mut out = Vec::new();
+    collect_tests_in(items, &mut Vec::new(), &mut out);
+    out
+}
+
+fn collect_tests_in(items: &[ast::Item], path: &mut Vec<String>, out: &mut Vec<String>) {
     for it in items {
         match it {
             ast::Item::Fn(f) if f.attrs.iter().any(|a| a.name == "test") => {
-                out.push(f.name.clone());
+                let mut segs = path.clone();
+                segs.push(f.name.clone());
+                out.push(segs.join("::"));
             }
             ast::Item::Mod(m) => {
                 if let Some(inner) = &m.items {
-                    out.extend(collect_tests(inner));
+                    path.push(m.name.clone());
+                    collect_tests_in(inner, path, out);
+                    path.pop();
                 }
             }
             _ => {}
         }
     }
-    out
 }
 
 #[cfg(test)]
@@ -765,7 +775,8 @@ mod tests {
         let toks = crate::lexer::lex(src, &mut diags);
         let prog = crate::parser::parse_program(&toks, &mut diags);
         assert!(diags.is_empty(), "{diags:?}");
-        assert_eq!(collect_tests(&prog.items), vec!["a", "b"]);
+        // 测试名带模块路径，与 sema 的全路径键一致
+        assert_eq!(collect_tests(&prog.items), vec!["a", "m::b"]);
     }
 
     #[test]
