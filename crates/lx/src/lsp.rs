@@ -570,12 +570,15 @@ fn depends_on(src: &str, path: &str, target: &str, resolver: &dyn Resolver) -> b
         let _ = &dir;
         // C13.1：没有 `mod NAME;` 了，依赖关系看 `@a::b::c` 这类路径引用。
         for parts in crate::module::refs_of(&text) {
-            let suffix = format!("{}.lx", parts.join("/"));
-            if target.ends_with(&suffix)
-                || target.ends_with(&format!("/{suffix}"))
-            {
+            // 引用里的最后一段可能是项名，按前缀从长到短试（`@a::b::f` → a/b.lx、a.lx）
+            let hit = (1..=parts.len()).rev().any(|n| {
+                let suffix = format!("{}.lx", parts[..n].join("/"));
+                target == suffix || target.ends_with(&format!("/{suffix}"))
+            });
+            if hit {
                 return true;
             }
+            let suffix = format!("{}.lx", parts.join("/"));
             // 候选文件：相对本文档目录逐级向上找（LSP 不知道项目根，做保守近似）
             let mut here_dir: Option<String> = parent_dir(&here);
             for _ in 0..6 {
