@@ -170,7 +170,8 @@ pub fn expand_file(
 
 /// 带依赖的展开：`graph` 是整个程序的包图（入口包 + 各层依赖）。
 ///
-/// 依赖的根模块文件是 `<目录>/lib.lx`，其余 `<目录>/a/b.lx` 就是 `<前缀>::a::b`；
+/// 依赖的根模块文件是它清单里的 `[lib] path`（默认 `<目录>/lib.lx`），其余
+/// `<目录>/a/b.lx` 就是 `<前缀>::a::b`；
 /// 依赖内部照常用 `@`（指它自己的包根）与 `self::`/`super::`。
 pub fn expand_file_with(
     src: &str,
@@ -328,11 +329,11 @@ fn load_module(
             root: node.dir.clone(),
             node: child,
         };
-        // 依赖根模块（`lib.lx`）：即使没有这个文件也要占一个锚点节点，
+        // 依赖根模块（`[lib] path` 或默认 `lib.lx`）：即使没有这个文件也要占一个锚点节点，
         // 否则 `emit` 找不到这一层（多层时锚点键是 `json::text` 这种完整前缀）。
         let anchor = dep.prefix.join("::");
         if !loaded.contains_key(&anchor) {
-            let lib = format!("{}/lib.lx", dep.root);
+            let lib = node.lib.clone();
             match res.read(&lib) {
                 Some(text) => load_module(&dep, &[], &lib, &text, res, graph, loaded, depth + 1)?,
                 None => {
@@ -894,6 +895,48 @@ mod tests {
         let s = sm.render(&Diag::new("LX0206", "x", Span::new(off, off + 4)));
         assert!(s.contains("/p/main.lx"), "应指到主文件：{s}");
         assert!(s.contains(":1:"), "主文件行号不该漂移：{s}");
+    }
+
+    /// 依赖用 `[lib] path` 换库根文件名时，加载器要认它（不是硬编码 lib.lx）
+    #[test]
+    fn dep_root_honors_lib_path() {
+        let root = std::env::temp_dir().join(format!("lx-libpath-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let app = root.join("app");
+        let dep = root.join("libpkg");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::create_dir_all(&dep).unwrap();
+        std::fs::write(
+            dep.join("lx.toml"),
+            "[package]\nname = \"libpkg\"\n\n[lib]\npath = \"root.lx\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dep.join("root.lx"),
+            "pub fn hi(who: str): str {\n    \"hi \" + who\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            app.join("lx.toml"),
+            format!("[deps]\nlibpkg = \"{}\"\n", dep.to_string_lossy()),
+        )
+        .unwrap();
+        let main = app.join("main.lx");
+        std::fs::write(
+            &main,
+            "use libpkg::hi;\n\nfn main() {\n    println(hi(\"lx\"))\n}\n",
+        )
+        .unwrap();
+        let src = std::fs::read_to_string(&main).unwrap();
+        let graph = crate::manifest::load_graph(&main.to_string_lossy()).unwrap();
+        let (text, _sm) = expand_file_with(&src, &main.to_string_lossy(), &FsResolver, &graph)
+            .expect("库根是 root.lx，应该能加载");
+        assert!(text.contains("fn hi"), "展开后应包含依赖的 hi：{text}");
+        assert!(
+            text.contains("root.lx"),
+            "来源映射应指到 root.lx 而不是 lib.lx：{text}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// 仓库里的 examples/multi_file 必须能被真实文件系统解析器加载

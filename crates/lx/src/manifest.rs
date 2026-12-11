@@ -11,8 +11,9 @@
 //! util = "/opt/lx/util"     # 也可以写绝对路径
 //! ```
 //!
-//! 依赖的根模块文件固定是 `<依赖目录>/lib.lx`（对应 `@`，也就是 `json::…` 的最外层），
-//! 其余 `<依赖目录>/a/b.lx` 就是模块 `json::a::b`。
+//! 依赖的根模块文件默认是 `<依赖目录>/lib.lx`（对应 `@`，也就是 `json::…` 的最外层），
+//! 依赖自己想换文件名就在它自己的清单里写 `[lib] path = "…"`；其余
+//! `<依赖目录>/a/b.lx` 就是模块 `json::a::b`。
 //!
 //! 依赖是**多层**的（C15）：每个包都按自己目录下的 `lx.toml` 解析自己的 `[deps]`，
 //! 所以 `app → json → text` 时 `text` 的模块键是 `json::text::…`。与 Cargo 一致，
@@ -146,11 +147,6 @@ impl Manifest {
     /// 依赖别名集合，供语义分析/改名器判断「这个首段是别的包」。
     pub fn dep_aliases(&self) -> Vec<String> {
         self.deps.keys().cloned().collect()
-    }
-
-    /// 依赖包的根模块文件（`<目录>/lib.lx`）。
-    pub fn dep_root_file(&self, alias: &str) -> Option<String> {
-        self.deps.get(alias).map(|d| format!("{}/lib.lx", d.path))
     }
 }
 
@@ -632,6 +628,8 @@ pub struct PkgNode {
     pub prefix: Vec<String>,
     /// 包目录（`lx.toml` 所在目录）
     pub dir: String,
+    /// 库根文件：本包 `[lib] path`，没写就是 `<目录>/lib.lx`。入口包留空（入口文件自己就是根）
+    pub lib: String,
     /// 依赖别名 → 节点下标
     pub deps: BTreeMap<String, usize>,
     /// 本包声明了、但别的包才有声明的别名（`LX0290` 提示用）
@@ -692,6 +690,7 @@ pub fn graph_of(root_dir: &str, deps: &[(&str, &str)]) -> PackageGraph {
     g.pkgs.push(PkgNode {
         prefix: Vec::new(),
         dir: root_dir.to_string(),
+        lib: format!("{root_dir}/lib.lx"),
         deps: BTreeMap::new(),
         foreign: Vec::new(),
         name: String::new(),
@@ -712,6 +711,7 @@ pub fn graph_of(root_dir: &str, deps: &[(&str, &str)]) -> PackageGraph {
         g.pkgs.push(PkgNode {
             prefix: segs,
             dir: dir.to_string(),
+            lib: format!("{dir}/lib.lx"),
             deps: BTreeMap::new(),
             foreign: Vec::new(),
             name: String::new(),
@@ -740,6 +740,7 @@ pub fn load_graph(entry_path: &str) -> Result<PackageGraph, ManifestError> {
     g.pkgs.push(PkgNode {
         prefix: Vec::new(),
         dir,
+        lib: String::new(),
         deps: BTreeMap::new(),
         foreign: Vec::new(),
         name: String::new(),
@@ -754,6 +755,9 @@ pub fn load_graph(entry_path: &str) -> Result<PackageGraph, ManifestError> {
             g.pkgs[i].name = man.name.clone();
         }
         g.pkgs[i].version = man.version;
+        if i > 0 {
+            g.pkgs[i].lib = man.lib_file(&g.pkgs[i].dir);
+        }
         let mut resolved: BTreeMap<String, usize> = BTreeMap::new();
         for (alias, spec) in &man.deps {
             let dep_dir = &spec.path;
@@ -793,6 +797,7 @@ pub fn load_graph(entry_path: &str) -> Result<PackageGraph, ManifestError> {
             g.pkgs.push(PkgNode {
                 prefix,
                 dir: dep_dir.clone(),
+                lib: String::new(),
                 deps: BTreeMap::new(),
                 foreign: Vec::new(),
                 name: String::new(),
@@ -896,7 +901,6 @@ mod tests {
         assert_eq!(m.name, "app");
         assert_eq!(m.deps["json"].path, "/json");
         assert_eq!(m.deps["util"].path, "/opt/lx/util");
-        assert_eq!(m.dep_root_file("json").unwrap(), "/json/lib.lx");
     }
 
     #[test]
@@ -1058,6 +1062,29 @@ mod tests {
         assert_eq!(m.bins[1].path, "/p/bench.lx");
         assert_eq!(m.select_bin(Some("bench")).unwrap().path, "/p/bench.lx");
         assert!(m.select_bin(None).is_err(), "两个入口必须点名");
+    }
+
+    #[test]
+    fn graph_carries_each_packages_lib_root() {
+        let root = scratch("libroot");
+        let app = format!("{root}/app");
+        let dep = format!("{root}/libpkg");
+        for d in [&app, &dep] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(
+            format!("{dep}/lx.toml"),
+            "[package]\nname = \"libpkg\"\n\n[lib]\npath = \"root.lx\"\n",
+        )
+        .unwrap();
+        std::fs::write(format!("{dep}/root.lx"), "pub fn hi(): str { \"hi\" }\n").unwrap();
+        std::fs::write(format!("{app}/lx.toml"), "[deps]\nlibpkg = \"../libpkg\"\n").unwrap();
+        std::fs::write(format!("{app}/main.lx"), "fn main() {}\n").unwrap();
+        let g = load_graph(&format!("{app}/main.lx")).unwrap();
+        assert_eq!(g.pkgs[1].lib, format!("{dep}/root.lx"));
+        // 没写 [lib] path 的包仍然落到 lib.lx
+        assert_eq!(g.pkgs[0].lib, "", "入口包没有库根（入口文件自己就是根）");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

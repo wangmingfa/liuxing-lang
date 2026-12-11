@@ -333,7 +333,7 @@ env.sh                非交互 shell 的工具链路径
 - 字符串范围切片写成 `s[lo..hi]` / `s[..hi]` / `s[lo..]` / `s[lo..=hi]`，按字节下标并做越界检查；`&s[lo..hi]` 也等价于 `str` 切片。`s[i]` 返回第 `i` 个字节的 `char`，只读。
 - `str` 方法：`.len()`（字节数，`usize`）、`.is_empty()`，以及 `trim`/`trim_start`/`trim_end`（去空白，返回视图）、`to_upper`/`to_lower`（仅 ASCII）、`starts_with`/`ends_with`/`contains`（返回 `bool`）、`index_of`（返回 `i64`，未命中 `-1`）、`count`（非重叠计数，`usize`）、`replace(from, to)`、`repeat(n)`。均按字节，可链式调用。
 - 哈希容器：`let mut m: Map<i32, str> = Map::new()`、`m.insert(k, v)`、`m.get_or(k, default)`、`m.contains_key(k)`、`m.remove(k)`、`m.len()`/`is_empty()`/`clear()`；`let mut s: Set<T> = Set::new()`、`s.insert(x)`/`s.contains(x)`/`s.remove(x)`/`s.len()`/`is_empty()`/`clear()`。键须为整数/`char`/`bool`/`str`，v1 不支持迭代与 `get()->Option`。
-- 模块：`mod NAME { … }` 文件内分组（可嵌套）；跨文件不写任何声明，`geo/poly.lx` 就是 `@geo::poly`，`use @geo::poly::tri_area;` 或 `@geo::poly::tri_area(...)` 会自动把文件读进来，只跑入口文件即可。`@` = 包根，`self::`/`super::` = 模块相对；裸名字只在本模块与祖先模块可见，别的模块要么带路径要么 `use`，跨模块重名合法；可见性强制（没写 `pub` 只能本模块及子模块用，`LX0277`）；`use @a::f as g;` 给名字起别名；依赖写在包根 `lx.toml` 的 `[deps]`，别名即引用首段（`json::parse`），依赖根模块文件是 `lib.lx`、内部 `@` 指它自己的包根。
+- 模块：`mod NAME { … }` 文件内分组（可嵌套）；跨文件不写任何声明，`geo/poly.lx` 就是 `@geo::poly`，`use @geo::poly::tri_area;` 或 `@geo::poly::tri_area(...)` 会自动把文件读进来，只跑入口文件即可。`@` = 包根，`self::`/`super::` = 模块相对；裸名字只在本模块与祖先模块可见，别的模块要么带路径要么 `use`，跨模块重名合法；可见性强制（没写 `pub` 只能本模块及子模块用，`LX0277`）；`use @a::f as g;` 给名字起别名；依赖写在包根 `lx.toml` 的 `[deps]`，别名即引用首段（`json::parse`），依赖根模块文件默认是 `lib.lx`（依赖可用 `[lib] path` 改名）、内部 `@` 指它自己的包根。
 - `<<`/`>>` 在词法层是两个 `Lt`/`Gt`，语法层按相邻性合并，`Vec<Vec<i32>>` 与 `a >> b` 都能解析。
 - 结构体字面量不能出现在 `if`/`while`/`match` 条件位置（需加括号）。
 - `&self` 方法里 `match self { Shape::Circle(_, r) => … }` 会自动解引用；从借用里绑定的字段只能读。
