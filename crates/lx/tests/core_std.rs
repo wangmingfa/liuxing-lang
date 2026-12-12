@@ -470,6 +470,36 @@ true
     assert_eq!(stdout, want, "stderr:\n{stderr}");
 }
 
+/// 用户声明 `fn f` 不能污染 `@core` 里同名的闭包参数（名字遮蔽）
+#[test]
+fn user_fn_named_f_does_not_shadow_core_closure_params() {
+    let entry = repo_root().join("tests/core/fn_shadow.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = "\
+true
+true
+1
+3
+1
+2
+false
+true
+1
+";
+    assert_eq!(stdout, want, "stderr:\n{stderr}");
+}
+
 /// 内建容器 impl 的 `&mut self` 必须作用在调用方句柄上（Vec/Map 各一）
 #[test]
 fn container_mut_receiver_writes_through() {

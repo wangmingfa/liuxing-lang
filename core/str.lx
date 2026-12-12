@@ -342,19 +342,8 @@ impl str {
         return true
     }
 
-    // 重复 n 次；n <= 0 得空串。循环拼接，大 n 上是 O(n²)
-    fn repeat(&self, n: i64): str {
-        if n <= 0 {
-            return ""
-        }
-        let mut out = ""
-        let mut k: i64 = 0
-        while k < n {
-            out = out + self
-            k = k + 1
-        }
-        return out
-    }
+    // `repeat` 不在这里实现：它是原语层的内建方法（codegen 直接发 `lx_str_repeat`，一次分配 + memcpy，O(n)）。这里再写一个同名 impl 会盖住内建方法，把“一次分配”变成 n 次拼接的 O(n²) 分配风暴。
+    // 语义以 `lx_str_repeat` 为准：n <= 0 得空串。
 }
 
 // 解出一个码点，返回 (码点, 消耗字节数)；形状校验与内建 `lx_utf8_decode` 一致
