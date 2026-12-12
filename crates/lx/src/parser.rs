@@ -1508,10 +1508,7 @@ impl Parser<'_, '_> {
                     self.bump();
                     // M8（§16.7）：时长字面量后缀（`5.seconds`、`30.ms`）在这里折算成毫秒整数（i64）。
                     // v1 不建立 Duration/Deadline 单位类型，时长就是毫秒数（见 README 已知限制）。
-                    if let ExprKind::Int {
-                        raw,
-                        suffix: None,
-                    } = &e.kind
+                    if let ExprKind::Int { raw, suffix: None } = &e.kind
                         && let Tok::Ident(unit) = self.tok().clone()
                         && let Some(scale) = duration_scale(&unit)
                     {

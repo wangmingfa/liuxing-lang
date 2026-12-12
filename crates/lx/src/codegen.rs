@@ -4366,7 +4366,10 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 if susp.contains(caller) {
                     continue;
                 }
-                if callees.iter().any(|c| is_suspend_origin(c) || susp.contains(c)) {
+                if callees
+                    .iter()
+                    .any(|c| is_suspend_origin(c) || susp.contains(c))
+                {
                     susp.insert(caller.clone());
                     changed = true;
                 }
@@ -4714,10 +4717,8 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             self.err("LX0250", "内建 `Timeout` 枚举实例化失败", span);
             return ("0".into(), None);
         };
-        let Some(res_name) = self.instantiate_enum(
-            "Result",
-            &[out.clone(), CTy::Named(tout_name)],
-        ) else {
+        let Some(res_name) = self.instantiate_enum("Result", &[out.clone(), CTy::Named(tout_name)])
+        else {
             self.err("LX0250", "内建 `Result<T, Timeout>` 实例化失败", span);
             return ("0".into(), None);
         };
@@ -4728,54 +4729,108 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let id = self.wt_seq;
         let poll = format!("lx_wtpoll_{id}");
         let mut body = String::new();
-        let _ = writeln!(body, "/* M8（§16.7）：第 {id} 个 `with_timeout` 站点。先 poll 内层：");
-        let _ = writeln!(body, "   Ready 就写 Ok；Pending 且到点就取消自己的计时器并写");
-        let _ = writeln!(body, "   Err(Timeout::Expired)。内层自己的计时器不动——落败的");
-        let _ = writeln!(body, "   future 按同步语义丢弃（§16.7），不在这里 await。 */");
-        let _ = writeln!(body, "static int {poll}(void *_envv, void *_ret, void *_w) {{");
+        let _ = writeln!(
+            body,
+            "/* M8（§16.7）：第 {id} 个 `with_timeout` 站点。先 poll 内层："
+        );
+        let _ = writeln!(
+            body,
+            "   Ready 就写 Ok；Pending 且到点就取消自己的计时器并写"
+        );
+        let _ = writeln!(
+            body,
+            "   Err(Timeout::Expired)。内层自己的计时器不动——落败的"
+        );
+        let _ = writeln!(
+            body,
+            "   future 按同步语义丢弃（§16.7），不在这里 await。 */"
+        );
+        let _ = writeln!(
+            body,
+            "static int {poll}(void *_envv, void *_ret, void *_w) {{"
+        );
         let _ = writeln!(body, "    lx_wt_env *e = (lx_wt_env *)_envv;");
         let _ = writeln!(body, "    if (!_w) {{");
         let _ = writeln!(body, "        /* 驱动循环外（无 waker）：退化成同步轮询 */");
-        let _ = writeln!(body, "        while (e->inner->fn(e->inner->env, (char *)e->inner + sizeof(lx_future), (void *)0)) {{");
-        let _ = writeln!(body, "            if (lx_now_ms() >= e->deadline) goto lx_wt_expire_{id};");
+        let _ = writeln!(
+            body,
+            "        while (e->inner->fn(e->inner->env, (char *)e->inner + sizeof(lx_future), (void *)0)) {{"
+        );
+        let _ = writeln!(
+            body,
+            "            if (lx_now_ms() >= e->deadline) goto lx_wt_expire_{id};"
+        );
         let _ = writeln!(body, "            lx_sleep_blocking(1);");
         let _ = writeln!(body, "        }}");
-        let _ = writeln!(body, "    }} else if (e->inner->fn(e->inner->env, (char *)e->inner + sizeof(lx_future), _w)) {{");
-        let _ = writeln!(body, "        if (lx_now_ms() >= e->deadline) goto lx_wt_expire_{id};");
-        let _ = writeln!(body, "        if (!e->tok) e->tok = lx_timer_register(e->deadline, _w);");
+        let _ = writeln!(
+            body,
+            "    }} else if (e->inner->fn(e->inner->env, (char *)e->inner + sizeof(lx_future), _w)) {{"
+        );
+        let _ = writeln!(
+            body,
+            "        if (lx_now_ms() >= e->deadline) goto lx_wt_expire_{id};"
+        );
+        let _ = writeln!(
+            body,
+            "        if (!e->tok) e->tok = lx_timer_register(e->deadline, _w);"
+        );
         let _ = writeln!(body, "        return 1;");
         let _ = writeln!(body, "    }}");
-        let _ = writeln!(body, "    if (e->tok) {{ lx_timer_cancel(e->tok); e->tok = 0; }}");
+        let _ = writeln!(
+            body,
+            "    if (e->tok) {{ lx_timer_cancel(e->tok); e->tok = 0; }}"
+        );
         let _ = writeln!(body, "    if (_ret) {{");
         let _ = writeln!(body, "        {ret_c} *_r = ({ret_c} *)_ret;");
         let _ = writeln!(body, "        _r->tag = 0;  /* Ok */");
         if out == CTy::Unit {
             let _ = writeln!(body, "        _r->u.Ok.f0 = 0;");
         } else {
-            let _ = writeln!(body, "        memcpy(&_r->u.Ok.f0, (char *)e->inner + sizeof(lx_future), sizeof({inner_c}));");
+            let _ = writeln!(
+                body,
+                "        memcpy(&_r->u.Ok.f0, (char *)e->inner + sizeof(lx_future), sizeof({inner_c}));"
+            );
         }
         let _ = writeln!(body, "    }}");
         let _ = writeln!(body, "    return 0;");
         let _ = writeln!(body, "lx_wt_expire_{id}:");
-        let _ = writeln!(body, "    lx_future_cancel(e->inner); /* §16.7：超时 = 取消内层，解除它自己的计时器注册 */");
-        let _ = writeln!(body, "    if (e->tok) {{ lx_timer_cancel(e->tok); e->tok = 0; }}");
+        let _ = writeln!(
+            body,
+            "    lx_future_cancel(e->inner); /* §16.7：超时 = 取消内层，解除它自己的计时器注册 */"
+        );
+        let _ = writeln!(
+            body,
+            "    if (e->tok) {{ lx_timer_cancel(e->tok); e->tok = 0; }}"
+        );
         let _ = writeln!(body, "    if (_ret) {{");
         let _ = writeln!(body, "        {ret_c} *_r = ({ret_c} *)_ret;");
         let _ = writeln!(body, "        _r->tag = 1;  /* Err */");
-        let _ = writeln!(body, "        _r->u.Err.f0.tag = 0;  /* Timeout::Expired */");
+        let _ = writeln!(
+            body,
+            "        _r->u.Err.f0.tag = 0;  /* Timeout::Expired */"
+        );
         let _ = writeln!(body, "    }}");
         let _ = writeln!(body, "    return 0;");
-        let _ = writeln!(body, "}}
-");
+        let _ = writeln!(
+            body,
+            "}}
+"
+        );
         self.timer_polls.push(body);
         let mut code = String::new();
         let _ = writeln!(code, "__extension__ ({{");
-        let _ = writeln!(code, "    lx_wt_env *_we = (lx_wt_env *)lx_gc_alloc(sizeof(lx_wt_env));");
+        let _ = writeln!(
+            code,
+            "    lx_wt_env *_we = (lx_wt_env *)lx_gc_alloc(sizeof(lx_wt_env));"
+        );
         let _ = writeln!(code, "    lx_gc_keep((void *)_we);");
         let _ = writeln!(code, "    _we->inner = {fut};");
         let _ = writeln!(code, "    _we->deadline = (int64_t)({d});");
         let _ = writeln!(code, "    _we->tok = 0;");
-        let _ = writeln!(code, "    lx_future *_wf = (lx_future *)lx_gc_alloc(sizeof(lx_future) + sizeof({ret_c}));");
+        let _ = writeln!(
+            code,
+            "    lx_future *_wf = (lx_future *)lx_gc_alloc(sizeof(lx_future) + sizeof({ret_c}));"
+        );
         let _ = writeln!(code, "    lx_gc_keep((void *)_wf);");
         let _ = writeln!(code, "    _wf->fn = &{poll};");
         let _ = writeln!(code, "    _wf->cancelled = 0;");
@@ -4829,39 +4884,78 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let ca = copy("a");
         let cb = copy("b");
         let mut body = String::new();
-        let _ = writeln!(body, "/* M8（§16.7）：第 {id} 个 `race` 站点。每次 poll 先 a 后 b，");
-        let _ = writeln!(body, "   先 Ready 者胜；胜者写完立刻返回 Ready，落败分支就地丢弃。 */");
-        let _ = writeln!(body, "static int {poll}(void *_envv, void *_ret, void *_w) {{");
+        let _ = writeln!(
+            body,
+            "/* M8（§16.7）：第 {id} 个 `race` 站点。每次 poll 先 a 后 b，"
+        );
+        let _ = writeln!(
+            body,
+            "   先 Ready 者胜；胜者写完立刻返回 Ready，落败分支就地丢弃。 */"
+        );
+        let _ = writeln!(
+            body,
+            "static int {poll}(void *_envv, void *_ret, void *_w) {{"
+        );
         let _ = writeln!(body, "    lx_race_env *e = (lx_race_env *)_envv;");
         let _ = writeln!(body, "    if (!_w) {{");
-        let _ = writeln!(body, "        /* 驱动循环外（无 waker）：同步轮询到有一个 Ready */");
+        let _ = writeln!(
+            body,
+            "        /* 驱动循环外（无 waker）：同步轮询到有一个 Ready */"
+        );
         let _ = writeln!(body, "        for (;;) {{");
-        let _ = writeln!(body, "            if (!e->a->fn(e->a->env, (char *)e->a + sizeof(lx_future), (void *)0)) {{");
+        let _ = writeln!(
+            body,
+            "            if (!e->a->fn(e->a->env, (char *)e->a + sizeof(lx_future), (void *)0)) {{"
+        );
         let _ = writeln!(body, "{ca}");
-        let _ = writeln!(body, "    lx_future_cancel(e->b); /* §16.7：落败分支就地取消，不留陈旧唤醒 */");
+        let _ = writeln!(
+            body,
+            "    lx_future_cancel(e->b); /* §16.7：落败分支就地取消，不留陈旧唤醒 */"
+        );
         let _ = writeln!(body, "                return 0;");
         let _ = writeln!(body, "            }}");
-        let _ = writeln!(body, "            if (!e->b->fn(e->b->env, (char *)e->b + sizeof(lx_future), (void *)0)) {{");
+        let _ = writeln!(
+            body,
+            "            if (!e->b->fn(e->b->env, (char *)e->b + sizeof(lx_future), (void *)0)) {{"
+        );
         let _ = writeln!(body, "{cb}");
-        let _ = writeln!(body, "    lx_future_cancel(e->a); /* §16.7：落败分支就地取消，不留陈旧唤醒 */");
+        let _ = writeln!(
+            body,
+            "    lx_future_cancel(e->a); /* §16.7：落败分支就地取消，不留陈旧唤醒 */"
+        );
         let _ = writeln!(body, "                return 0;");
         let _ = writeln!(body, "            }}");
         let _ = writeln!(body, "            lx_sleep_blocking(1);");
         let _ = writeln!(body, "        }}");
         let _ = writeln!(body, "    }}");
-        let _ = writeln!(body, "    if (!e->a->fn(e->a->env, (char *)e->a + sizeof(lx_future), _w)) {{");
+        let _ = writeln!(
+            body,
+            "    if (!e->a->fn(e->a->env, (char *)e->a + sizeof(lx_future), _w)) {{"
+        );
         let _ = writeln!(body, "{ca}");
-        let _ = writeln!(body, "    lx_future_cancel(e->b); /* §16.7：落败分支就地取消，不留陈旧唤醒 */");
+        let _ = writeln!(
+            body,
+            "    lx_future_cancel(e->b); /* §16.7：落败分支就地取消，不留陈旧唤醒 */"
+        );
         let _ = writeln!(body, "        return 0;");
         let _ = writeln!(body, "    }}");
-        let _ = writeln!(body, "    if (!e->b->fn(e->b->env, (char *)e->b + sizeof(lx_future), _w)) {{");
+        let _ = writeln!(
+            body,
+            "    if (!e->b->fn(e->b->env, (char *)e->b + sizeof(lx_future), _w)) {{"
+        );
         let _ = writeln!(body, "{cb}");
-        let _ = writeln!(body, "    lx_future_cancel(e->a); /* §16.7：落败分支就地取消，不留陈旧唤醒 */");
+        let _ = writeln!(
+            body,
+            "    lx_future_cancel(e->a); /* §16.7：落败分支就地取消，不留陈旧唤醒 */"
+        );
         let _ = writeln!(body, "        return 0;");
         let _ = writeln!(body, "    }}");
         let _ = writeln!(body, "    return 1;");
-        let _ = writeln!(body, "}}
-");
+        let _ = writeln!(
+            body,
+            "}}
+"
+        );
         self.timer_polls.push(body);
         let slot = if is_unit {
             "sizeof(lx_future)".to_string()
@@ -4870,11 +4964,17 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         };
         let mut code = String::new();
         let _ = writeln!(code, "__extension__ ({{");
-        let _ = writeln!(code, "    lx_race_env *_re = (lx_race_env *)lx_gc_alloc(sizeof(lx_race_env));");
+        let _ = writeln!(
+            code,
+            "    lx_race_env *_re = (lx_race_env *)lx_gc_alloc(sizeof(lx_race_env));"
+        );
         let _ = writeln!(code, "    lx_gc_keep((void *)_re);");
         let _ = writeln!(code, "    _re->a = {fa};");
         let _ = writeln!(code, "    _re->b = {fb};");
-        let _ = writeln!(code, "    lx_future *_rf = (lx_future *)lx_gc_alloc({slot});");
+        let _ = writeln!(
+            code,
+            "    lx_future *_rf = (lx_future *)lx_gc_alloc({slot});"
+        );
         let _ = writeln!(code, "    lx_gc_keep((void *)_rf);");
         let _ = writeln!(code, "    _rf->fn = &{poll};");
         let _ = writeln!(code, "    _rf->cancelled = 0;");
@@ -9026,9 +9126,9 @@ static void __N___clear(__N__ *m) {
                         "with_timeout" => {
                             let t = args.get(1).and_then(|a| self.peek_ty(a));
                             match t {
-                                Some(CTy::Future(out)) => Some(CTy::Future(Box::new(
-                                    CTy::Named(self.with_timeout_result_name(&out)),
-                                ))),
+                                Some(CTy::Future(out)) => Some(CTy::Future(Box::new(CTy::Named(
+                                    self.with_timeout_result_name(&out),
+                                )))),
                                 _ => None,
                             }
                         }
@@ -15809,12 +15909,22 @@ fn main() {
         let (c, d) = gen_c(src);
         assert!(d.is_empty(), "实际：{d:?}");
         // 内建单变体类型 + 自己实例化（否则 Result 的 typedef 缺少依赖）
-        assert!(c.contains("typedef struct Timeout { int32_t tag; } Timeout;"), "缺少 Timeout");
-        assert!(c.contains("typedef struct Result__i32__TTimeout"), "缺少 Result 实例");
+        assert!(
+            c.contains("typedef struct Timeout { int32_t tag; } Timeout;"),
+            "缺少 Timeout"
+        );
+        assert!(
+            c.contains("typedef struct Result__i32__TTimeout"),
+            "缺少 Result 实例"
+        );
         assert!(c.contains("typedef struct lx_wt_env"));
         // 站点级 poll，必须先定义后引用
-        let def = c.find("static int lx_wtpoll_1(void *_envv").expect("缺少 lx_wtpoll_1");
-        let use_ = c.find("_wf->fn = &lx_wtpoll_1;").expect("没有引用 lx_wtpoll_1");
+        let def = c
+            .find("static int lx_wtpoll_1(void *_envv")
+            .expect("缺少 lx_wtpoll_1");
+        let use_ = c
+            .find("_wf->fn = &lx_wtpoll_1;")
+            .expect("没有引用 lx_wtpoll_1");
         assert!(def < use_, "站点级 poll 定义在引用之后");
         // Ready → Ok；到点 → Err(Timeout::Expired)；都要取消自己的计时器
         assert!(c.contains("_r->tag = 0;  /* Ok */") && c.contains("_r->tag = 1;  /* Err */"));
@@ -15824,7 +15934,10 @@ fn main() {
         // 无 waker 退化同步轮询（1ms 一醒）
         assert!(c.contains("lx_sleep_blocking(1);"), "缺少阻塞退化");
         // 占位符必须已回填
-        assert!(!c.contains("/*__LX_TIMER_POLLS__*/"), "站点级 poll 占位符未回填");
+        assert!(
+            !c.contains("/*__LX_TIMER_POLLS__*/"),
+            "站点级 poll 占位符未回填"
+        );
     }
 
     /// M8（§16.7）：`race` 每次先 poll a 再 b，先 Ready 者胜，结果拷自身。
@@ -15851,8 +15964,12 @@ fn main() {
         let (c, d) = gen_c(src);
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(c.contains("typedef struct lx_race_env"));
-        let def = c.find("static int lx_racepoll_1(void *_envv").expect("缺少 lx_racepoll_1");
-        let use_ = c.find("_rf->fn = &lx_racepoll_1;").expect("没有引用 lx_racepoll_1");
+        let def = c
+            .find("static int lx_racepoll_1(void *_envv")
+            .expect("缺少 lx_racepoll_1");
+        let use_ = c
+            .find("_rf->fn = &lx_racepoll_1;")
+            .expect("没有引用 lx_racepoll_1");
         assert!(def < use_, "站点级 poll 定义在引用之后");
         // 先 a 后 b，各拷自己的结果槽
         let a_i = c.find("if (!e->a->fn(").expect("缺少 a 分支");
@@ -15890,18 +16007,36 @@ fn main() {
         assert!(d.is_empty(), "实际：{d:?}");
         // 结构：状态位 + 钩子（取消必须可重入且幂等）
         assert!(c.contains("int cancelled;"), "lx_future 缺少 cancelled 位");
-        assert!(c.contains("void (*cancel)(void *env);"), "lx_future 缺少 cancel 钩子");
-        assert!(c.contains("if (!f || f->cancelled) return;"), "取消未做幂等短路");
+        assert!(
+            c.contains("void (*cancel)(void *env);"),
+            "lx_future 缺少 cancel 钩子"
+        );
+        assert!(
+            c.contains("if (!f || f->cancelled) return;"),
+            "取消未做幂等短路"
+        );
         // 三个构造点各自挂自己的钩子
-        assert!(c.contains("_f->cancel = &lx_sleep_cancel;"), "sleep 未挂 cancel");
-        assert!(c.contains("_wf->cancel = &lx_wt_cancel;"), "with_timeout 未挂 cancel");
-        assert!(c.contains("_rf->cancel = &lx_race_cancel;"), "race 未挂 cancel");
+        assert!(
+            c.contains("_f->cancel = &lx_sleep_cancel;"),
+            "sleep 未挂 cancel"
+        );
+        assert!(
+            c.contains("_wf->cancel = &lx_wt_cancel;"),
+            "with_timeout 未挂 cancel"
+        );
+        assert!(
+            c.contains("_rf->cancel = &lx_race_cancel;"),
+            "race 未挂 cancel"
+        );
         // 超时 = 取消内层；race 胜者取消落败分支
         assert!(c.contains("lx_future_cancel(e->inner);"), "超时未取消内层");
         assert!(c.contains("lx_future_cancel(e->a);"), "race 未取消 a");
         assert!(c.contains("lx_future_cancel(e->b);"), "race 未取消 b");
         // 取消后重复 poll 幂等：sleep 的 st == 2 直接 Ready
-        assert!(c.contains("if (e->st == 2) return 0;"), "sleep 取消后未短路");
+        assert!(
+            c.contains("if (e->st == 2) return 0;"),
+            "sleep 取消后未短路"
+        );
         // 可观测性：内建 pending_timers() 直通运行时
         assert!(c.contains("lx_timer_pending()"), "缺少 pending_timers 映射");
     }
@@ -16245,7 +16380,10 @@ fn main() {
     fn deadline_in_builtin_emits_call() {
         let src = "fn main() {\n    let d = deadline_in(50.ms)\n    println(d > 0)\n}";
         let (c, _) = gen_c(src);
-        assert!(c.contains("lx_deadline_in((int64_t)"), "deadline_in 未发射运行时调用");
+        assert!(
+            c.contains("lx_deadline_in((int64_t)"),
+            "deadline_in 未发射运行时调用"
+        );
         assert!(c.contains("lx_now_ms"), "缺少单调时钟");
     }
 
