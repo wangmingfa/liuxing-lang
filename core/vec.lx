@@ -2,6 +2,8 @@
 //
 // 分两部分：
 //   1. 只读组合子（`&self`）：遍历、查找、取首尾；
+//      `get` / `get_mut` / `first_mut` / `last_mut` 借出元素（`Option<&T>` /
+//      `Option<&mut T>`），越界落 `None`，对标 Rust 的同名方法；
 //   2. 会改内容的方法（`&mut self`）：`reverse` / `insert` / `remove` /
 //      `truncate` / `retain` / `swap` / `extend` / `dedup`；
 //   3. 带界限的 `impl<T: Ord> Vec<T>`：`sort()`；
@@ -31,6 +33,32 @@ impl Vec<T> {
             return Option::None
         }
         return Option::Some(self[n - 1])
+    }
+
+    // 越界返回 None，否则给出元素的借用（对标 Rust 的 `Vec::get`）
+    fn get(&self, i: i64): Option<&T> {
+        if i < 0 || i >= self.len() as i64 {
+            return Option::None
+        }
+        return Option::Some(&self[i])
+    }
+
+    // 越界返回 None，否则给出元素的可变借用（对标 Rust 的 `Vec::get_mut`）
+    fn get_mut(&mut self, i: i64): Option<&mut T> {
+        if i < 0 || i >= self.len() as i64 {
+            return Option::None
+        }
+        return Option::Some(&mut self[i])
+    }
+
+    // 首 / 末个元素的可变借用（对标 Rust 的 `first_mut` / `last_mut`）
+    fn first_mut(&mut self): Option<&mut T> {
+        return self.get_mut(0)
+    }
+
+    fn last_mut(&mut self): Option<&mut T> {
+        let n = self.len() as i64
+        return self.get_mut(n - 1)
     }
 
     // 首个等于 x 的下标；未命中 -1（与字符串 `index_of` 的口径一致）
@@ -227,6 +255,36 @@ impl Vec<T> {
         }
     }
 
+    // 收三态比较器的排序（稳定）：与 Rust 的 `sort_by` 同语义，
+    // 比较器返回 `Ordering::Less` 表示第一个该排前面。
+    // 上面那个 `sort_by` 收的是布尔谓词（v1 的旧口径），两者分开命名，避免同名歧义。
+    fn sort_by_cmp(&mut self, mut cmp: fn mut(&T, &T): core::ord::Ordering) {
+        let n = self.len() as i64
+        let mut i: i64 = 1
+        while i < n {
+            let mut j: i64 = i
+            while j > 0 {
+                // `Ordering` 不能直接 `<`，先落成布尔；借用只活在本语句内
+                let ord = cmp(&self[j], &self[j - 1])
+                let less = match ord {
+                    core::ord::Ordering::Less => true,
+                    _ => false,
+                }
+                if !less {
+                    break
+                }
+                self.swap((j - 1) as usize, j as usize)
+                j = j - 1
+            }
+            i = i + 1
+        }
+    }
+
+    // 与 `sort_by_cmp` 同一份插入排序（本来就稳定）
+    fn sort_unstable_by_cmp(&mut self, cmp: fn mut(&T, &T): core::ord::Ordering) {
+        self.sort_by_cmp(cmp)
+    }
+
     // 按闭包算出的「排序键」排序（稳定）：键只要求 `Ord`，元素本身不必有 Ord。
     // 与 Rust 的 `sort_by_key` 同口径，闭包收 `&T`（v1 的借用口径）
     fn sort_by_key<K: Ord>(&mut self, mut key: fn mut(&T): K) {
@@ -293,6 +351,70 @@ impl Vec<T> {
         }
         self.truncate(w as usize)
     }
+
+    // 用三态比较器挑出最小 / 最大的元素（返回借用）。
+    // 与 Rust 的 `min_by` / `max_by` 同签名口径：比较器收两个元素，
+    // 返回 `Ordering::Less` 表示第一个更小。相等时保留先出现的那个。
+    fn min_by(&self, mut cmp: fn mut(&T, &T): core::ord::Ordering): Option<&T> {
+        let n = self.len() as i64
+        if n == 0 {
+            return Option::None
+        }
+        let mut best: i64 = 0
+        let mut i: i64 = 1
+        while i < n {
+            match cmp(&self[i], &self[best]) {
+                core::ord::Ordering::Less => {
+                    best = i
+                }
+                _ => {}
+            }
+            i = i + 1
+        }
+        return self.get(best)
+    }
+
+    fn max_by(&self, mut cmp: fn mut(&T, &T): core::ord::Ordering): Option<&T> {
+        let n = self.len() as i64
+        if n == 0 {
+            return Option::None
+        }
+        let mut best: i64 = 0
+        let mut i: i64 = 1
+        while i < n {
+            match cmp(&self[i], &self[best]) {
+                Ordering::Greater => {
+                    best = i
+                }
+                _ => {}
+            }
+            i = i + 1
+        }
+        return self.get(best)
+    }
+
+    // 用比较器做二分查找（要求按同一比较器排好序）：命中 `Result::Ok(下标)`，
+    // 未命中 `Result::Err(应插入的位置)`。与 Rust 的 `binary_search_by` 同口径
+    fn binary_search_by(&self, mut cmp: fn mut(&T): core::ord::Ordering): Result<i64, i64> {
+        let n = self.len() as i64
+        let mut lo: i64 = 0
+        let mut hi: i64 = n
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            match cmp(&self[mid]) {
+                Ordering::Less => {
+                    lo = mid + 1
+                }
+                Ordering::Greater => {
+                    hi = mid
+                }
+                Ordering::Equal => {
+                    return Result::Ok(mid)
+                }
+            }
+        }
+        return Result::Err(lo)
+    }
 }
 
 // 只有声明了 `Ord` 的元素才能直接比大小：整数、浮点、`char`、`str`。
@@ -326,6 +448,40 @@ impl<T: Ord> Vec<T> {
     // 与 `sort_by` 同一份实现，同上：稳定性上无差别
     fn sort_unstable_by(&mut self, less: fn mut(&T, &T): bool) {
         self.sort_by(less)
+    }
+
+    // 最小 / 最大元素（返回借用），空表得 None。与 Rust 的 `min` / `max` 同口径：
+    // 相等时保留先出现的那个。只需要 Ord，不需要 Copy——比较是读值借比较
+    fn min(&self): Option<&T> {
+        let n = self.len() as i64
+        if n == 0 {
+            return Option::None
+        }
+        let mut best: i64 = 0
+        let mut i: i64 = 1
+        while i < n {
+            if self[i] < self[best] {
+                best = i
+            }
+            i = i + 1
+        }
+        return self.get(best)
+    }
+
+    fn max(&self): Option<&T> {
+        let n = self.len() as i64
+        if n == 0 {
+            return Option::None
+        }
+        let mut best: i64 = 0
+        let mut i: i64 = 1
+        while i < n {
+            if self[i] > self[best] {
+                best = i
+            }
+            i = i + 1
+        }
+        return self.get(best)
     }
 
     // 二分查找（要求已排序）：命中得 `Result::Ok(下标)`，未命中得
