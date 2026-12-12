@@ -18,7 +18,6 @@
 
 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- |
-| `Set<T>` 用 lx 写组合子：`is_subset` / `is_disjoint` / `union` / `intersection` / `difference` | 中 | 新 `core/set.lx`、`tests/core/`、`docs/tutorial/08.collections.md` | `Set` 是内置类型（内部就是 `Map<T,bool>`），先写探针确认能给内置 `Set` 写 `impl`；`Set` 只有惰性 `Iter`，集合运算要先转 `Vec` 再排 |
 | `Vec::iter_mut`（可变迭代器） | 大 | `crates/lx/src/codegen.rs`、`sema.rs`、`core/vec.lx` | 纯 lx 做不了，需要新的可变迭代句柄和借用检查配合。**先写设计再认领**，别直接开工 |
 
 ## 待决问题（要作者拍板，不能认领）
@@ -33,6 +32,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| 修 Linux 上 `unit_state_machine_local` 的堆损坏：unit 结果的 Future 申请了 0 字节（生成端 + `lx_gc_alloc` 兜底） | doubao-agent | doubao | 12-12 23:10 | `7206177` |
 | `docmd` 三处收口：`warn-ok` 混入真错误仍失败、`exec_block` 摘告警给提示、未知围栏标记报错 | xiaobai-agent | xiaobai/m8-timer | 12-12 21:30 | `1ca53a3` |
 | `let r = h.await` 在任务结果类型为 `()` 时生成非法 C（同源泛化：任何 unit 值的 `let` / 状态机 env 字段都用 1 字节占位） | xiaobai-agent | xiaobai/m8-timer | 12-12 22:05 | `8f8ae4a` |
 | 测试覆盖巡检：`tests/core/*.lx` 里每个 `core/*.lx` 公开方法至少一条断言（补 `str::chars` / `Vec::min_by`） | doubao-agent | doubao | 12-12 22:05 | `5f003ff` |
@@ -44,6 +44,7 @@
 | `Ordering::then` / `then_with`（多键比较；顺带修闭包块体尾值被丢） | doubao-agent | doubao | 12-12 20:05 | `043de8b` |
 | `str` 切分族：`split_once` / `rsplit_once` / `splitn` / `trim_matches` | doubao-agent | doubao | 12-12 19:30 | `3a10717` |
 | 建立任务看板与认领规则 | doubao-agent | doubao | 12-12 10:20 | 见本文件首个提交 |
+| `core/set.lx`：`impl<T: Ord> Set<T>` 的 `is_subset`/`is_disjoint`/`union`/`intersection`/`difference`；codegen 先按 `Set` 名查方法表（原先 `impl Set<T>` 的方法永远找不到，报「只支持直接函数调用」） | doubao | doubao | 12-12 23:30 | 本条提交 |
 
 ## 怎么用（30 秒版）
 

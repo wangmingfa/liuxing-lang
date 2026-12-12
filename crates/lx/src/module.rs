@@ -171,6 +171,7 @@ const CORE_FILES: &[(&str, &str)] = &[
     ("vec", include_str!("../../../core/vec.lx")),
     ("char", include_str!("../../../core/char.lx")),
     ("map", include_str!("../../../core/map.lx")),
+    ("set", include_str!("../../../core/set.lx")),
     ("ord", include_str!("../../../core/ord.lx")),
 ];
 

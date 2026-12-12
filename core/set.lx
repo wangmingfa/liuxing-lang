@@ -1,0 +1,83 @@
+// lx 核心标准库 · `Set<T>` 的集合运算层（`core` 是编译器预置模块，无需 import）
+//
+// 内建的 `Set` 覆盖了增删查与迭代入口：`insert` / `contains` / `remove` /
+// `len` / `is_empty` / `clear` / `iter`。缺的是集合代数——`is_subset` /
+// `is_disjoint` / `union` / `intersection` / `difference`，名字与口径对齐
+// Rust 的 `HashSet`。
+//
+// 三条实现约束（都是语言现状，不是设计选择）：
+//
+//   1. `Set` 只有惰性 `Iter<T>`，没有随机访问，所以每个运算都先
+//      `let it = self.iter()` 落成具名变量再 `for`（`for x in self.iter()`
+//      这种直接写法报 LX0251）。
+//   2. 循环变量在泛型体里**只能用一次**：`contains(v)` 读走之后再用
+//      `insert(v)` 就报 LX0201（`T: Ord` 不保证 `Copy`，sema 按移动算）。
+//      所以交集不能写成「命中就插入同一个 `v`」，而是转成两次差集：
+//      `A ∩ B = A \ (A \ B)`——每次迭代只碰一次元素。
+//   3. `Set` 在代码生成里没有独立的类型句柄，它就是「值恒为 bool 的
+//      `Map<T, bool>`」。`impl Set<T>` 能被调用，靠的是 codegen 在
+//      `instantiate_container_method` 里先按名字查 `("Set", 方法名)`，
+//      命中就按 `Set__<T>` 单态化。
+//
+// 结果集的迭代顺序取决于哈希桶位置，不保证与插入序或大小序一致；需要稳定
+// 输出时自己转 `Vec` 再排。
+
+impl<T: Ord> Set<T> {
+    /// `self` 的元素是否全在 `other` 里（空集是任何集合的子集，与 Rust 同口径）
+    fn is_subset(&self, other: &Set<T>): bool {
+        let it = self.iter()
+        for v in it {
+            if !other.contains(v) {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// 两个集合是否没有公共元素（任一为空即为真）
+    fn is_disjoint(&self, other: &Set<T>): bool {
+        let it = self.iter()
+        for v in it {
+            if other.contains(v) {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// 并集：新集合，先放 `self` 再放 `other`（重复元素自然只留一份）
+    fn union(&self, other: &Set<T>): Set<T> {
+        let mut out: Set<T> = Set::new()
+        let it = self.iter()
+        for v in it {
+            let added = out.insert(v)
+        }
+        let it2 = other.iter()
+        for v in it2 {
+            let added = out.insert(v)
+        }
+        return out
+    }
+
+    /// 差集：`self` 里去掉 `other` 也有的元素
+    /// （先整体放进结果，再按 `other` 逐个 `remove`——每个元素只被移动一次）
+    fn difference(&self, other: &Set<T>): Set<T> {
+        let mut out: Set<T> = Set::new()
+        let it = self.iter()
+        for v in it {
+            let added = out.insert(v)
+        }
+        let it2 = other.iter()
+        for v in it2 {
+            let removed = out.remove(v)
+        }
+        return out
+    }
+
+    /// 交集：`A ∩ B = A \ (A \ B)`，等价于「两边都有的元素」。
+    /// 直接写「`self` 里命中 `other` 的插入结果」会二次使用循环变量（见文件头第 2 条）。
+    fn intersection(&self, other: &Set<T>): Set<T> {
+        let only_self = self.difference(other)
+        return self.difference(&only_self)
+    }
+}

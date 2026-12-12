@@ -893,6 +893,58 @@ empty
 }
 
 #[test]
+fn core_set_ops_expectation() {
+    let entry = repo_root().join("tests/core/set_ops.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = "\
+true
+false
+true
+false
+true
+4
+1
+2
+3
+4
+2
+2
+3
+1
+1
+1
+4
+true
+false
+true
+3
+0
+3
+0
+3
+apple
+banana
+cherry
+1
+banana
+true
+1
+";
+    assert_eq!(stdout, want, "stderr:\n{stderr}");
+}
+
+#[test]
 fn core_map_sorted_expectation() {
     let entry = repo_root().join("tests/core/map_sorted.lx");
     assert!(entry.exists(), "找不到用例：{}", entry.display());
