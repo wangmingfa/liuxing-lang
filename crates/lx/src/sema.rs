@@ -327,6 +327,8 @@ struct Local {
     closed_span: Option<Span>,
     /// 被 `defer` 捕获的位置；捕获后 move 出作用域报 `E0310`（§6.5）
     deferred_span: Option<Span>,
+    /// 被闭包捕获的位置：值会被提升到托管堆，作用域退出不跑 `drop()`（W0111）
+    captured_span: Option<Span>,
 }
 
 /// 一次位置访问（用于借用冲突的后置判定）
@@ -1645,6 +1647,7 @@ impl Checker {
             must_close,
             closed_span: None,
             deferred_span: None,
+            captured_span: None,
         });
         if !name.is_empty() {
             self.scopes
@@ -1715,6 +1718,26 @@ impl Checker {
         }
     }
 
+    /// ¦17.7：这个类型（含容器元素、数组、元组字段）是否携带用户 `drop()`。
+    ///
+    /// 只读 `drop_infos`（P1/P2 已算好的 `NeedsRelease`），不重新求不动点。
+    fn ty_has_drop(&self, t: &Ty) -> bool {
+        match t {
+            Ty::Named { name, args } => {
+                if self.drop_infos.get(name).is_some_and(|d| d.needs_release) {
+                    return true;
+                }
+                match Self::builtin_container_args(name) {
+                    Some(n) => args.iter().take(n).any(|a| self.ty_has_drop(a)),
+                    None => false,
+                }
+            }
+            Ty::Array(e, _) => self.ty_has_drop(e),
+            Ty::Tuple(items) => items.iter().any(|t| self.ty_has_drop(t)),
+            _ => false,
+        }
+    }
+
     /// §6.7：作用域退出时，本层声明的 `MustClose` 值若既没有 `close()`、也没有被
     /// `defer` 注册、也没有移交给其它持有者，给告警 `W0101`。
     ///
@@ -1743,6 +1766,36 @@ impl Checker {
                 span,
             ));
         }
+
+        // ¦17.7：被闭包捕获的绑定会被提升到托管堆（共享单元），
+        // 作用域退出时只回收存储、不跑 `drop()`；要确定性清理请用 `defer`。
+        // `MustClose` 的情形仍由 `W0101` 负责，不重复报同一处。
+        let mut hoisted: Vec<(String, Span)> = Vec::new();
+        for i in start.min(self.locals.len())..self.locals.len() {
+            let l = &self.locals[i];
+            if l.decl_depth != depth || l.borrowed || l.must_close || l.captured_span.is_none() {
+                continue;
+            }
+            // 已 `close()`、已移出、或已用 `defer` 收尾：作用域退出时确实不需要本地析构
+            if l.closed_span.is_some() || !l.moved.is_empty() || l.deferred_span.is_some() {
+                continue;
+            }
+            // 没有用户 `drop()` 的类型（整数、`str`、普通结构体等）没有可观察的析构，不告警
+            if !self.ty_has_drop(&l.ty) {
+                continue;
+            }
+            hoisted.push((l.ty.render(), l.decl_span));
+        }
+        for (ty, span) in hoisted {
+            self.diags.push(Diag::new(
+                "W0111",
+                format!(
+                    "`{ty}` 被闭包捕获后提升到托管堆（¦17.7），作用域退出时不执行 `drop()`；\
+                     需要确定性析构时只捕获所需字段，或用 `defer` 注册收尾"
+                ),
+                span,
+            ));
+        }
     }
 
     fn read_local(&mut self, idx: usize, mutate: bool) -> Ty {
@@ -1752,14 +1805,20 @@ impl Checker {
         }
         // 闭包捕获：登记到所有包含该变量的闭包 frame（DESIGN 的传递捕获）
         let decl_depth = self.locals[idx].decl_depth;
+        let mut captured = false;
         for frame in self.frames.iter_mut() {
             if decl_depth <= frame.base_depth {
+                captured = true;
                 if let Some(entry) = frame.captures.iter_mut().find(|(i, _)| *i == idx) {
                     entry.1 |= mutate;
                 } else {
                     frame.captures.push((idx, mutate));
                 }
             }
+        }
+        if captured && self.locals[idx].captured_span.is_none() {
+            // §17.7：捕获即提升到托管堆，作用域退出不再有确定性析构（W0111）
+            self.locals[idx].captured_span = Some(self.cur_span);
         }
         self.locals[idx].ty.clone()
     }
@@ -4645,11 +4704,15 @@ impl Checker {
                             self.check_mutable(idx);
                             if let Some(f) = self.frames.last_mut() {
                                 if self.locals[idx].decl_depth <= f.base_depth {
+                                    let span = self.cur_span;
                                     if let Some(e) = f.captures.iter_mut().find(|(i, _)| *i == idx)
                                     {
                                         e.1 = true;
                                     } else {
                                         f.captures.push((idx, true));
+                                    }
+                                    if self.locals[idx].captured_span.is_none() {
+                                        self.locals[idx].captured_span = Some(span);
                                     }
                                 }
                             }
@@ -11156,6 +11219,76 @@ fn main() {
         );
         let c = codes(&src);
         // 只剩 `take` 的形参未收尾这一条
+        assert_eq!(c, vec!["W0101"], "{c:?}");
+    }
+
+    // ---- §17.7 闭包捕获与确定析构（W0111）---------------------------
+
+    /// 用户声明了 `drop()` 的类型：捕获后存储归 GC、析构不再发生
+    const RES: &str = "struct Res { id: i32 }\n\
+         impl Res {\n\
+             fn drop() { println(self.id) }\n\
+         }\n";
+
+    #[test]
+    fn captured_binding_with_drop_warns_w0111() {
+        let c = codes(&format!(
+            "{RES} fn main() {{\n                 let r = Res {{ id: 1 }}\n\
+                 let g = () => r.id\n\
+                 println(g())\n\
+             }}"
+        ));
+        assert_eq!(c, vec!["W0111"], "{c:?}");
+    }
+
+    #[test]
+    fn uncaptured_binding_does_not_warn() {
+        let c = codes(&format!(
+            "{RES} fn main() {{ let r = Res {{ id: 1 }} println(r.id) }}"
+        ));
+        assert!(c.is_empty(), "{c:?}");
+    }
+
+    #[test]
+    fn capturing_only_the_field_keeps_deterministic_drop() {
+        let c = codes(&format!(
+            "{RES} fn main() {{\n                 let r = Res {{ id: 1 }}\n\
+                 let id = r.id\n\
+                 let g = () => id\n\
+                 println(g())\n\
+             }}"
+        ));
+        assert!(c.is_empty(), "{c:?}");
+    }
+
+    #[test]
+    fn captured_parameter_with_drop_warns_w0111() {
+        let c = codes(&format!(
+            "{RES} fn take(r: Res) {{\n                 let g = () => r.id\n\
+                 println(g())\n\
+             }}\n\
+             fn main() {{ take(Res {{ id: 2 }}) }}"
+        ));
+        assert_eq!(c, vec!["W0111"], "{c:?}");
+    }
+
+    #[test]
+    fn captured_value_without_drop_is_quiet() {
+        let c = codes(
+            "fn main() {\n    let msg = \"hi\"\n    let n = 1\n    let g = () => n\n    println(msg)\n    println(g())\n}",
+        );
+        assert!(c.is_empty(), "{c:?}");
+    }
+
+    #[test]
+    fn captured_must_close_reports_w0101_only() {
+        let src = format!(
+            "{CONN} fn main() {{\n                 let a = Conn {{ fd: 1 }}\n\
+                 let g = () => a.fd\n\
+                 println(g())\n\
+             }}"
+        );
+        let c = codes(&src);
         assert_eq!(c, vec!["W0101"], "{c:?}");
     }
 

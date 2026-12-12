@@ -4551,8 +4551,13 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             } else {
                 self.bind_param(&mut s, &t, name, &format!("a{i}"));
             }
-            // §4.2：形参先于函数体局部量初始化，因此最后释放
-            self.register_drop_local(name, &format!("v_{name}"), &t);
+            // §17.7：被闭包捕获的形参已经装进 GC 单元（`*_cell`），
+            // 同 `let` 的捕获分支一样不登记析构：存储归 GC，确定性清理用 `defer`（W0111）。
+            // 这里不能再指向 `v_{name}`：该局部变量在捕获分支里根本不存在。
+            if !self.captured_now.contains(name) {
+                // §4.2：形参先于函数体局部量初始化，因此最后释放
+                self.register_drop_local(name, &format!("v_{name}"), &t);
+            }
         }
         s.push_str(&self.gen_block(&f.body));
         if let Some(scope) = self.cleanups.pop() {
@@ -15059,6 +15064,25 @@ mod tests {
             c.contains("(*((lx_env_") && c.contains(")->x)"),
             "实际：{c}"
         );
+    }
+
+    #[test]
+    fn captured_param_with_drop_is_not_dropped_locally() {
+        // §17.7：被捕获的形参已装进 GC 单元，函数出口不再对栈槽跑 glue
+        // （之前这里会生成指向未声明标识符的非法 C）
+        let (c, d) = gen_c(
+            "struct Res { id: i32 }\n\
+             impl Res { fn drop() { println(self.id) } }\n\
+             fn take(r: Res): i32 {\n\
+                 let g = () => r.id\n\
+                 println(g())\n\
+                 1\n\
+             }\n\
+             fn main() { println(take(Res { id: 2 })) }",
+        );
+        assert!(d.iter().all(|x| x.code == "W0111"), "只应剩捕获告警：{d:?}");
+        assert!(c.contains("_cell_r"), "形参应提升到 GC 单元：{c}");
+        assert!(!c.contains("&v_r"), "被捕获的形参不该有栈槽：{c}");
     }
 
     #[test]
