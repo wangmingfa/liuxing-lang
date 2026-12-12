@@ -2727,6 +2727,13 @@ impl Checker {
 
     fn for_stmt(&mut self, pat: &Pat, iter: &Expr, body: &Block) {
         let it = self.expr_nc(iter, None);
+        // 迭代对象若是具名位置（`for x in it`），必须补一次访问记录：借用区间的
+        // 右端点只由载体上的访问推出来，`for` 不记账的话 `let it = v.iter()` 的
+        // 借用区间会被算成零长度，之后 `v.push(…)` 漏诊。共享迭代器只会读到
+        // push 前的 `len` 快照，可变迭代器则是写穿已 realloc 的旧缓冲区。
+        if let Some((local, path)) = self.place_path(iter) {
+            self.access(local, path, AccessKind::Read);
+        }
         // `for x in v`（v 是 Vec）在代码生成里把句柄复制成循环局部，整个循环体
         // 都沿用这份副本的 `data`/`len`。循环体内 push 触发 realloc 之后，副本里
         // 的 `data` 就是悬垂指针（实测 ASan: heap-use-after-free）。因此按一次
@@ -5487,7 +5494,7 @@ impl Checker {
                 }
                 // ---- B9.2c：切片上的组合子（检查与 Vec 共用，结果落回 Vec）----
                 "for_each" | "any" | "all" | "filter" | "fold" | "map" | "reduce" | "take"
-                | "skip" | "enumerate" | "zip" | "iter" => {
+                | "skip" | "enumerate" | "zip" | "iter" | "iter_mut" => {
                     return self.seq_methods(name, args, &e, base);
                 }
                 _ => {
@@ -5586,7 +5593,7 @@ impl Checker {
                     }
                     // ---- B9.2c：组合子与 `iter` 交给公共实现（Vec / 切片共用）----
                     "for_each" | "any" | "all" | "filter" | "fold" | "map" | "reduce" | "take"
-                    | "skip" | "enumerate" | "zip" | "iter" => {
+                    | "skip" | "enumerate" | "zip" | "iter" | "iter_mut" => {
                         return self.seq_methods(name, args, &elem, base);
                     }
                     _ => {}
@@ -6634,6 +6641,25 @@ impl Checker {
                     args: vec![pair],
                 };
             }
+            "iter_mut" => {
+                if !args.is_empty() {
+                    self.err("LX0210", "`iter_mut` 不接受参数");
+                }
+                // 可写性由下面的 `borrow(base, true)` 统一校验（`let mut` / `&mut [T]`）
+                if let Some((local, path)) = self.place_path(base) {
+                    self.access(local, path, AccessKind::Read);
+                }
+                // 可变迭代器持有元素地址，等价一次独占借用：迭代器存活期间
+                // 源的结构改动（push/clear/下标赋值）落 LX0217，读落 LX0216。
+                let _ = self.borrow(base, true);
+                return Ty::Named {
+                    name: "Iter".into(),
+                    args: vec![Ty::Ref {
+                        mutable: true,
+                        inner: Box::new(elem.clone()),
+                    }],
+                };
+            }
             "iter" => {
                 if !args.is_empty() {
                     self.err("LX0210", "`iter` 不接受参数");
@@ -7003,6 +7029,26 @@ impl Checker {
                 end.max(b.min_end)
             })
             .collect();
+
+        // 载体上的子借用把父借用一起撑长（reborrow）：`let s = &mut v[..]`
+        // 之后 `s.iter_mut()` 借的是 `s`，此时 `v` 也必须算被独占借用，否则
+        // 循环体里 `v.push(…)` 会漏诊（`s` 的借用本应传递到 `v`）。载体链
+        // 深度一般 ≤ 3，按借用条数收敛即可。
+        let mut ends = ends;
+        for _ in 0..self.borrows.len() {
+            let mut changed = false;
+            for (k, b) in self.borrows.iter().enumerate() {
+                for (j, c) in self.borrows.iter().enumerate() {
+                    if k != j && b.carriers.contains(&c.local) && ends[k] < ends[j] {
+                        ends[k] = ends[j];
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
 
         if std::env::var("LX_BORROW_DEBUG").is_ok() {
             for (k, b) in self.borrows.iter().enumerate() {
@@ -8296,6 +8342,69 @@ mod tests {
         prog.pkg_deps = deps.iter().map(|d| d.to_string()).collect();
         prog.pkg_prefixes = prog.pkg_deps.clone();
         check(&prog).into_iter().map(|d| d.code).collect()
+    }
+
+    // ---- S13：可变迭代器（`Vec::iter_mut` / `&mut [T]::iter_mut`）----
+
+    /// 正例：`for x in v.iter_mut()` 与具名句柄 + `next()` 都不报错
+    #[test]
+    fn iter_mut_positive() {
+        let src = "fn f(v: &mut Vec<i32>) {\n    for x in v.iter_mut() { *x = *x * 2 }\n}\nfn main() {\n    let mut v: Vec<i32> = Vec::new()\n    v.push(1)\n    f(&mut v)\n    let mut it = v.iter_mut()\n    let a = it.next()\n    println(v[0])\n}";
+        assert_eq!(codes(src), Vec::<&'static str>::new());
+    }
+
+    /// 结构改动落在独占借用区间里：`push` / 下标赋值 / 重新绑定
+    #[test]
+    fn iter_mut_structural_change_rejected() {
+        for (what, body) in [
+            ("push", "for x in v.iter_mut() { v.push(2) }"),
+            ("index write", "for x in v.iter_mut() { v[0] = 2 }"),
+            (
+                "rebind",
+                "let it = v.iter_mut()\n    v = Vec::new()\n    for x in it { *x = 1 }",
+            ),
+        ] {
+            let src = format!(
+                "fn main() {{\n    let mut v: Vec<i32> = Vec::new()\n    v.push(1)\n    {body}\n}}"
+            );
+            assert_eq!(codes(&src), vec!["LX0217"], "{what} 应该被拒");
+        }
+    }
+
+    /// 借用存续期间的「读」也算冲突（保守近似，Rust 同样拒）
+    #[test]
+    fn iter_mut_read_conflicts_while_alive() {
+        let src = "fn main() {\n    let mut v: Vec<i32> = Vec::new()\n    v.push(1)\n    for x in v.iter_mut() { println(v.len()) }\n}";
+        assert_eq!(codes(src), vec!["LX0216"]);
+    }
+
+    /// 接收者不可写：不可变绑定 / `&[T]` 都要 LX0204
+    #[test]
+    fn iter_mut_needs_writable_receiver() {
+        let no_mut = "fn main() {\n    let v: Vec<i32> = Vec::new()\n    for x in v.iter_mut() { *x = 1 }\n}";
+        assert_eq!(codes(no_mut), vec!["LX0204"]);
+
+        let shared = "fn main() {\n    let mut v: Vec<i32> = Vec::new()\n    v.push(1)\n    let s = &v[..]\n    for x in s.iter_mut() { *x = 1 }\n}";
+        assert_eq!(codes(shared), vec!["LX0204"]);
+    }
+
+    /// 回归：`let it = v.iter()` 之后写 `v` 过去漏诊（`for` 不记访问 → 借用
+    /// 区间零长度）。`for` 补记访问事件之后必须落 LX0217。
+    #[test]
+    fn shared_iter_binding_blocks_write_before_loop() {
+        let src = "fn main() {\n    let mut v: Vec<i32> = Vec::new()\n    v.push(1)\n    let it = v.iter()\n    v.push(2)\n    for x in it { println(x) }\n}";
+        assert_eq!(codes(src), vec!["LX0217"]);
+    }
+
+    /// 回归：`&mut [T]` 上的子借用要撑长源向量的借用（reborrow），
+    /// 否则 `let s = &mut v[..]; for x in s.iter_mut() { v.push(1) }` 漏诊。
+    #[test]
+    fn slice_mut_reborrow_extends_vec_borrow() {
+        let bad = "fn main() {\n    let mut v: Vec<i32> = Vec::new()\n    v.push(1)\n    let s = &mut v[..]\n    for x in s.iter_mut() { v.push(2) }\n}";
+        assert_eq!(codes(bad), vec!["LX0217"]);
+
+        let ok = "fn main() {\n    let mut v: Vec<i32> = Vec::new()\n    v.push(1)\n    let s = &mut v[..]\n    for x in s.iter_mut() { *x = 1 }\n    println(v[0])\n}";
+        assert_eq!(codes(ok), Vec::<&'static str>::new());
     }
 
     // ---- §17.2 share 能力推导 ----

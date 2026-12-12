@@ -1,0 +1,103 @@
+// tests/core/vec_iter_mut.lx：`Vec::iter_mut()` / `&mut [T]::iter_mut()`（S13）
+//
+// 覆盖：就地翻倍（helper 里经 `&mut Vec<T>` 接收）、循环体里同时改外层局部量、
+// struct 字段穿过 `&mut` 写、`str` 元素换句柄、`&mut [T]` 切片就地清零、
+// 手动 `next()` + `match` 改写、空向量（循环体一次都不跑）、`break` 提前退出。
+// 输出固定在 crates/lx/tests/core_std.rs 的 `core_vec_iter_mut_expectation`。
+
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+fn double_all(v: &mut Vec<i32>) {
+    for item in v.iter_mut() {
+        *item = *item * 2
+    }
+}
+
+fn zero_slice(s: &mut [i32]) {
+    for item in s.iter_mut() {
+        *item = 0
+    }
+}
+
+fn main() {
+    // 1. 就地翻倍：接收者是 `&mut Vec<i32>`
+    let mut v: Vec<i32> = Vec::new()
+    v.push(1)
+    v.push(2)
+    v.push(3)
+    double_all(&mut v)
+    println(v[0])
+    println(v[1])
+    println(v[2])
+
+    // 2. 循环体里同时写元素和循环外的局部量
+    let mut n = 0
+    for item in v.iter_mut() {
+        *item = *item + 1
+        n = n + 1
+    }
+    println(n)
+    println(v[0])
+
+    // 3. struct 元素：字段穿过 `&mut` 写
+    let mut ps: Vec<Point> = Vec::new()
+    ps.push(Point { x: 1, y: 2 })
+    for p in ps.iter_mut() {
+        p.x = 7
+    }
+    println(ps[0].x)
+    println(ps[0].y)
+
+    // 4. str 元素：整个句柄换掉
+    let mut ss: Vec<str> = Vec::new()
+    ss.push("aa")
+    for s in ss.iter_mut() {
+        *s = "zz"
+    }
+    println(ss[0])
+
+    // 5. `&mut [T]` 切片上就地清零，改的是原向量
+    let mut w: Vec<i32> = Vec::new()
+    w.push(5)
+    w.push(6)
+    zero_slice(&mut w[..])
+    println(w[0])
+    println(w[1])
+    println(w.len())
+
+    // 6. 手动 `next()` + `match` 改写第一个元素
+    let mut u: Vec<i32> = Vec::new()
+    u.push(10)
+    u.push(20)
+    let mut it = u.iter_mut()
+    let first = it.next()
+    match first {
+        Option::Some(r) => {
+            *r = 99
+        }
+        Option::None => {}
+    }
+    println(u[0])
+    println(u[1])
+
+    // 7. 空向量：循环体一次都不跑
+    let mut e: Vec<i32> = Vec::new()
+    let mut ran = 0
+    for item in e.iter_mut() {
+        *item = 1
+        ran = ran + 1
+    }
+    println(ran)
+    println(e.len())
+
+    // 8. `break` 提前退出：只改到第一个
+    for item in u.iter_mut() {
+        *item = 1
+        break
+    }
+    println(u[0])
+    println(u[1])
+}
