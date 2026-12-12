@@ -379,6 +379,9 @@ pub struct Codegen {
     structs: HashMap<String, Vec<(String, CTy)>>,
     enums: HashMap<String, EnumDef>,
     struct_order: Vec<String>,
+    /// `impl Ord for P {}` 的目标（C 类型名）。比较函数按字段字典序生成，
+    /// `<`/`<=`/`>`/`>=`/`==`/`!=` 在 Named 类型上落到 `lx_ord_<P>`。
+    ord_types: std::collections::HashSet<String>,
     fns: HashMap<String, FnSig>,
     fn_order: Vec<String>,
     /// §16.2：async fn 名单——调用产出匿名 Future（构造不执行）
@@ -638,6 +641,7 @@ fn generate_inner(
         structs: HashMap::new(),
         enums: HashMap::new(),
         struct_order: Vec::new(),
+        ord_types: std::collections::HashSet::new(),
         fns: HashMap::new(),
         fn_order: Vec::new(),
         async_fns: std::collections::HashSet::new(),
@@ -1306,6 +1310,20 @@ impl Codegen {
 
         for item in &prog.items {
             let Item::Impl(b) = item else { continue };
+            // `impl Ord for P {}` 是空体标记：先登记，函数体等 typedef 齐了统一生成
+            if b.trait_path
+                .as_ref()
+                .and_then(|p| p.last())
+                .is_some_and(|s| s == "Ord")
+            {
+                if let Type::Path { path, args } = &b.target {
+                    if args.is_empty() {
+                        if let Some(n) = path.last() {
+                            self.ord_types.insert(n.clone());
+                        }
+                    }
+                }
+            }
             if let Type::Path { path, args } = &b.target {
                 if !args.is_empty() {
                     let base = path.last().cloned().unwrap_or_default();
@@ -3812,6 +3830,54 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             }
         }
 
+        // `impl Ord for P {}`：按字段声明顺序生成字典序比较（§11.4.2）。
+        // 先发全部原型再发定义——字段里嵌套另一个 Ord struct 时生成顺序无所谓。
+        let mut ord_names: Vec<String> = self
+            .ord_types
+            .iter()
+            .filter(|n| self.structs.contains_key(*n))
+            .cloned()
+            .collect();
+        ord_names.sort();
+        let vis = self.vis();
+        for n in &ord_names {
+            let _ = writeln!(self.out, "{vis}int lx_ord_{n}(const {n} *a, const {n} *b);");
+        }
+        if !ord_names.is_empty() {
+            self.out.push('\n');
+        }
+        for n in &ord_names {
+            let fields = self.structs[n].clone();
+            // 先把逐字段的比较攒齐：空 struct 不该生成一个没用的 `_c`
+            let mut lines = Vec::new();
+            for (fname, fty) in &fields {
+                match self.ord_cmp_expr(&format!("a->{fname}"), &format!("b->{fname}"), fty) {
+                    Some(ce) => lines.push(format!("    if ((_c = {ce}) != 0) return _c;")),
+                    None => {
+                        // sema 的 check_ord_impls 已经拦过，这里只是兜底
+                        self.err(
+                            "LX0251",
+                            format!("字段 `{n}.{fname}` 的类型无法生成 Ord 比较"),
+                            Span::default(),
+                        );
+                    }
+                }
+            }
+            let _ = writeln!(
+                self.out,
+                "{vis}int lx_ord_{n}(const {n} *a, const {n} *b) {{"
+            );
+            if !lines.is_empty() {
+                let _ = writeln!(self.out, "    int _c;");
+                for l in lines {
+                    let _ = writeln!(self.out, "{l}");
+                }
+            }
+            let _ = writeln!(self.out, "    return 0;");
+            let _ = writeln!(self.out, "}}");
+            self.out.push('\n');
+        }
+
         // B9.2b：迭代器句柄的 next 形参要用元素类型指针，故排在上面那批 typedef 之后
         for elem in self.iter_order.clone() {
             let name = format!("lx_iter_{}", self.mangle(&elem));
@@ -5526,6 +5592,19 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
     /// 切分模式下用户可见的函数定义不带 `static`
     fn vis(&self) -> &'static str {
         if self.split { "" } else { "static " }
+    }
+
+    /// 两个同类 lvalue 表达式的三态比较（负/零/正），供 `lx_ord_*` 逐字段串联。
+    /// 浮点的 NaN 会一律得到 0，与 `sort_by` 里用 `<`、`>` 判断的行为一致。
+    fn ord_cmp_expr(&self, a: &str, b: &str, t: &CTy) -> Option<String> {
+        match t {
+            CTy::Str => Some(format!("lx_str_cmp({a}, {b})")),
+            t if t.is_num() || matches!(t, CTy::Char | CTy::Bool) => {
+                Some(format!("(({a} < {b}) ? -1 : (({a} > {b}) ? 1 : 0))"))
+            }
+            CTy::Named(n) if self.ord_types.contains(n) => Some(format!("lx_ord_{n}(&{a}, &{b})")),
+            _ => None,
+        }
     }
 
     fn iter_state_expr(
@@ -10853,6 +10932,34 @@ static void __N___clear(__N__ *m) {
                 };
                 let (l, lt) = self.expr_expect(lhs, want.clone());
                 let (r, rt) = self.expr_expect(rhs, want);
+                // `impl Ord for P {}`：`a < b` 落成三次态比较。C 不能直接比结构体，
+                // 而操作数可能是临时值（调用返回值、下标访问），先落到临时变量再取地址。
+                if let (Some(CTy::Named(n)), Some(rt)) = (&lt, &rt) {
+                    if rt == &CTy::Named(n.clone()) && self.ord_types.contains(n) {
+                        let rel = match op {
+                            BinOp::Lt => "< 0",
+                            BinOp::Le => "<= 0",
+                            BinOp::Gt => "> 0",
+                            BinOp::Ge => ">= 0",
+                            BinOp::Eq => "== 0",
+                            BinOp::Ne => "!= 0",
+                            _ => "",
+                        };
+                        if !rel.is_empty() {
+                            let id = self.block_id;
+                            self.block_id += 1;
+                            let ta = format!("_oa{id}");
+                            let tb = format!("_ob{id}");
+                            let c = lt.clone().unwrap().c();
+                            return (
+                                format!(
+                                    "__extension__ ({{ {c} {ta} = {l}; {c} {tb} = {r}; (lx_ord_{n}(&{ta}, &{tb}) {rel}); }})"
+                                ),
+                                Some(CTy::Bool),
+                            );
+                        }
+                    }
+                }
                 let o = match op {
                     BinOp::Add => "+",
                     BinOp::Sub => "-",

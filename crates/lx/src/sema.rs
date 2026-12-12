@@ -542,6 +542,7 @@ impl Checker {
         self.declare(prog);
         self.install_builtin_types();
         self.signatures(prog);
+        self.check_ord_impls(prog);
         self.drop_analysis(prog);
         self.bodies(prog);
         self.resolve_borrows();
@@ -1163,6 +1164,103 @@ impl Checker {
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// 校验 `impl Ord for P {}`（§11.4.2）。
+    ///
+    /// 契约：目标必须是**具体 struct**、impl 块必须是**空体**、每个字段都要能比较。
+    /// 比较函数由 codegen 按字段声明顺序生成（字符串是字节字典序，其余是数值序），
+    /// 因此这里只需守住“生成得出来”这一条，语义本身不归 sema 管。
+    ///
+    /// 之所以放在 `signatures` 之后单独跑一遍：字段里嵌套的 struct 可能把自己的
+    /// `impl Ord` 写在后面，`trait_impls` 要等全部签名登记完才完整。
+    fn check_ord_impls(&mut self, prog: &Program) {
+        for item in &prog.items {
+            match item {
+                Item::Mod(m) => {
+                    let dummy = Program {
+                        items: m.items.clone().unwrap_or_default(),
+                        pkg_deps: Vec::new(),
+                        pkg_prefixes: Vec::new(),
+                    };
+                    self.mod_path.push(m.name.clone());
+                    self.check_ord_impls(&dummy);
+                    self.mod_path.pop();
+                }
+                Item::Impl(b) => {
+                    let is_ord = b
+                        .trait_path
+                        .as_ref()
+                        .and_then(|p| p.last())
+                        .is_some_and(|s| s == "Ord");
+                    if !is_ord {
+                        continue;
+                    }
+                    let tgens = impl_block_generics(b);
+                    let target = self.lower_ty(&b.target, &tgens, b.target_span());
+                    let at = b.target_span();
+                    if !b.generics.is_empty()
+                        || matches!(&target, Ty::Named { args, .. } if !args.is_empty())
+                    {
+                        self.err_at(
+                            "LX0249",
+                            "v1 只支持为具体 struct 实现 Ord（`impl<T: Ord> Ord for W<T>` 暂不支持）",
+                            at,
+                        );
+                        continue;
+                    }
+                    if !b.methods.is_empty() {
+                        self.err_at(
+                            "LX0249",
+                            "`impl Ord for P` 必须是空体：比较函数由编译器按字段声明顺序生成",
+                            b.methods[0].span,
+                        );
+                        continue;
+                    }
+                    let info = match &target {
+                        Ty::Named { name, .. } => self.structs.get(name).cloned(),
+                        _ => None,
+                    };
+                    let Some(info) = info else {
+                        self.err_at(
+                            "LX0249",
+                            format!(
+                                "`impl Ord` 只能用在 struct 上（`{}` 不是 struct；enum 的序 v1 未定义）",
+                                target.render()
+                            ),
+                            at,
+                        );
+                        continue;
+                    };
+                    for (fname, fty) in &info.fields {
+                        if !self.ord_field_ok(fty) {
+                            self.err_at(
+                                "LX0249",
+                                format!(
+                                    "字段 `{fname}: {}` 不支持 Ord 比较（可用：整数/浮点/bool/char/str，以及已实现 Ord 的 struct）",
+                                    fty.render()
+                                ),
+                                info.span,
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// 字段级别的 Ord 可用性：只做一层判定，嵌套 struct 的合法性由它自己的
+    /// `impl Ord` 负责（`trait_impls` 此时已完整）。
+    fn ord_field_ok(&self, t: &Ty) -> bool {
+        match t {
+            Ty::Int(_) | Ty::Float(_) | Ty::Char | Ty::Bool | Ty::Str => true,
+            Ty::Named { name, args } if args.is_empty() => self
+                .trait_impls
+                .get(name)
+                .is_some_and(|v| v.iter().any(|x| x == "Ord")),
+            _ => false,
         }
     }
 
@@ -3158,8 +3256,14 @@ impl Checker {
     /// 位置形式的实参仍要补一次 Read 事件，否则字段移出后再打印不会被
     /// `LX0201`/`E0301` 捕获（§8.5）。
     fn read_arg(&mut self, e: &Expr) -> Ty {
+        self.read_arg_expect(e, None)
+    }
+
+    /// `read_arg` 的带期望类型版本：比较运算用它——Rust 的
+    /// `PartialOrd::lt(&self, &other)` 是借比较，结构体不该被 move 走。
+    fn read_arg_expect(&mut self, e: &Expr, expected: Option<&Ty>) -> Ty {
         let saved = self.cur_span;
-        let t = self.expr_nc(e, None);
+        let t = self.expr_nc(e, expected);
         if let Some((local, path)) = self.place_path(e) {
             self.cur_span = e.span;
             self.access(local, path, AccessKind::Read);
@@ -4003,8 +4107,9 @@ impl Checker {
                 Ty::Bool
             }
             Eq | Ne => {
-                let l = self.expr(lhs, None);
-                let r = self.expr(rhs, Some(&l));
+                // 比较是借比较：结构体（`impl Eq`/`impl Ord`）比较后仍然可用
+                let l = self.read_arg_expect(lhs, None);
+                let r = self.read_arg_expect(rhs, Some(&l));
                 self.eq_or_report(&r, &l, "比较两边的类型不一致");
                 if !self.comparable(&l) {
                     self.cur_span = lhs.span;
@@ -4016,8 +4121,9 @@ impl Checker {
                 Ty::Bool
             }
             Lt | Le | Gt | Ge => {
-                let l = self.expr(lhs, None);
-                let r = self.expr(rhs, Some(&l));
+                // 同上：`a < b` 不该把 `a` 移走（codegen 里只是取了两份临时副本）
+                let l = self.read_arg_expect(lhs, None);
+                let r = self.read_arg_expect(rhs, Some(&l));
                 self.eq_or_report(&r, &l, "比较两边的类型不一致");
                 if !(self.is_numeric(&l)
                     || matches!(l, Ty::Char | Ty::Str)
@@ -6467,7 +6573,8 @@ impl Checker {
                 Ty::Named { name, .. } => self
                     .trait_impls
                     .get(name)
-                    .is_some_and(|v| v.iter().any(|x| x == "Eq")),
+                    // 总序蕴含等价：`impl Ord for P {}` 时 `==` 走比较函数的三态结果
+                    .is_some_and(|v| v.iter().any(|x| x == "Eq" || x == "Ord")),
                 Ty::Param(n) => self.param_has_bound(n, "Eq"),
                 Ty::Error => true,
                 _ => false,
@@ -6740,6 +6847,9 @@ fn builtin_traits() -> HashMap<String, Vec<String>> {
     let mut m = HashMap::new();
     m.insert("Display".to_string(), vec!["to_string".to_string()]);
     m.insert("Eq".to_string(), vec!["eq".to_string()]);
+    // Ord 没有方法名：`impl Ord for P {}` 是空体标记，比较函数由 codegen
+    // 按字段声明顺序生成（§11.4.2），方法表为空即“不要求实现任何方法”。
+    m.insert("Ord".to_string(), Vec::new());
     m.insert("IntoIterator".to_string(), vec!["into_iter".to_string()]);
     m
 }
