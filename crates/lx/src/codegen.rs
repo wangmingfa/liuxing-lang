@@ -2738,6 +2738,11 @@ static int lx_rt_bstopping;
 static pthread_t *lx_rt_btids;
 static int lx_rt_bn;
 static int lx_rt_bstarted;
+/* 懒启动只有一个赢家：worker 里并发提交第一个阻塞任务时，无锁的
+   `if (bstarted) return;` 会让两个线程都看到 0，各自建一套线程——
+   后建的那套把 `lx_rt_btids` 覆盖掉，既泄漏线程又在 shutdown 时 join 不到。
+   用独立互斥锁而不是 pthread_once：shutdown 之后要能重新建池。 */
+static pthread_mutex_t lx_rt_bstart_mtx = PTHREAD_MUTEX_INITIALIZER;
 
 static void *lx_rt_blocking_main(void *arg) {
     (void)arg;
@@ -2768,7 +2773,11 @@ static void *lx_rt_blocking_main(void *arg) {
 }
 
 static void lx_rt_blocking_kickoff(void) {
-    if (lx_rt_bstarted) return;
+    pthread_mutex_lock(&lx_rt_bstart_mtx);
+    if (lx_rt_bstarted) {
+        pthread_mutex_unlock(&lx_rt_bstart_mtx);
+        return;
+    }
     int n = 0;
     const char *env = getenv("LX_BLOCKING");
     if (env) { long v = atol(env); if (v > 0) n = (int)v; }
@@ -2788,6 +2797,7 @@ static void lx_rt_blocking_kickoff(void) {
     lx_rt_bstarted = 1;
     for (int i = 0; i < n; i += 1)
         pthread_create(&lx_rt_btids[i], NULL, lx_rt_blocking_main, NULL);
+    pthread_mutex_unlock(&lx_rt_bstart_mtx);
 }
 
 static void lx_rt_submit_blocking(void (*fn)(void *, lx_rt_task *), void *env, int managed) {
@@ -2803,7 +2813,10 @@ static void lx_rt_submit_blocking(void (*fn)(void *, lx_rt_task *), void *env, i
     t->next = NULL;
     if (lx_rt_bq_tail) lx_rt_bq_tail->next = t; else lx_rt_bq_head = t;
     lx_rt_bq_tail = t;
-    pthread_cond_broadcast(&lx_rt_bq_cv);
+    /* 每次提交只可能被一个 worker 取走，唤醒一个就够：worker 是在持
+       bq_mtx 的情况下走到 cond_wait 的，不存在「已发 signal 但还没进等」
+       的丢失窗口。broadcast 会让 2×核数个线程同时惊群抢同一把锁。 */
+    pthread_cond_signal(&lx_rt_bq_cv);
     pthread_mutex_unlock(&lx_rt_bq_mtx);
 }
 
@@ -2834,7 +2847,9 @@ void lx_rt_shutdown(void) {
     free(lx_rt_btids);
     lx_rt_btids = NULL;
     lx_rt_bn = 0;
+    pthread_mutex_lock(&lx_rt_bstart_mtx);
     lx_rt_bstarted = 0;
+    pthread_mutex_unlock(&lx_rt_bstart_mtx);
     lx_rt_bstopping = 0;
     for (int i = 0; i < lx_rt_nworkers; i += 1) pthread_mutex_destroy(&lx_rt_qs[i].mtx);
     free(lx_rt_qs);
@@ -16379,6 +16394,41 @@ fn main() {
         assert!(
             c.contains("(lx_task_group *)0);"),
             "块外 spawn_blocking 没有传 NULL 组"
+        );
+    }
+
+    #[test]
+    fn blocking_pool_kickoff_is_serialized_and_wakes_one_worker() {
+        // M9（§17.5）：懒启动只有一个赢家；提交只唤醒一个 worker
+        let (c, d) = gen_c(
+            "blocking fn rd(n: i64): i64 { n }
+fn main() {
+    let h = spawn_blocking rd(1)
+    println(h.await)
+}",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        // 建池锁：kickoff 全程持锁，避免并发首提各建一套线程
+        assert!(
+            c.contains("static pthread_mutex_t lx_rt_bstart_mtx = PTHREAD_MUTEX_INITIALIZER;"),
+            "懒启动没有建池锁"
+        );
+        let i = c.find("lx_rt_blocking_kickoff(void) {").expect("没有 kickoff");
+        let seg: String = c[i..].chars().take(900).collect();
+        assert!(
+            seg.contains("pthread_mutex_lock(&lx_rt_bstart_mtx);")
+                && seg.contains("pthread_mutex_unlock(&lx_rt_bstart_mtx);"),
+            "kickoff 没有在锁内判定/建池：{seg}"
+        );
+        // 提交走 signal；broadcast 只留给 shutdown（唤醒所有空闲线程退出）
+        assert!(
+            c.contains("pthread_cond_signal(&lx_rt_bq_cv);"),
+            "提交阻塞任务没有唤醒 worker"
+        );
+        assert_eq!(
+            c.matches("pthread_cond_broadcast(&lx_rt_bq_cv);").count(),
+            1,
+            "阻塞队列的 broadcast 只应在 shutdown 出现一次"
         );
     }
 

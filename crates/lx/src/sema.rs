@@ -4389,7 +4389,10 @@ impl Checker {
                             ),
                         );
                     }
-                    if info.is_blocking && self.in_async > 0 {
+                    // 任务体豁免（spawn / spawn_blocking / spawn_thread 体）：
+                    // 任务体就是异步执行单元，里面直接调 blocking fn 是 §17.1
+                    // 的既定语义；E0520 只拦「async fn 体里直接同步调用」。
+                    if info.is_blocking && self.in_async > 0 && self.task_body_depth == 0 {
                         self.err(
                             "E0520",
                             format!(
@@ -5677,7 +5680,7 @@ impl Checker {
                 format!("`drop` 内不得调用 blocking fn `{name}`（§17.5/§5.5：清理段禁止阻塞）"),
             );
         }
-        if m.is_blocking && self.in_async > 0 {
+        if m.is_blocking && self.in_async > 0 && self.task_body_depth == 0 {
             self.err(
                 "E0520",
                 format!(
@@ -10494,6 +10497,25 @@ fn main() { println(0) }
 "#;
         let got = codes(src);
         assert!(got.contains(&"E0520"), "{got:?}");
+    }
+
+    #[test]
+    fn e0520_exempts_task_bodies() {
+        // 任务体是异步执行单元：async fn 里的 `spawn_blocking { blocking_fn() }`
+        // 就是「改走阻塞池」的正确写法，不能反报 E0520
+        let src = r#"
+blocking fn read_all(n: i32): i32 { n }
+async fn fetch(): i32 {
+    let b = spawn_blocking {
+        let v = read_all(3)
+        v
+    }
+    b.await
+}
+fn main() { println(0) }
+"#;
+        let got = codes(src);
+        assert!(!got.contains(&"E0520"), "{got:?}");
     }
 
     #[test]
