@@ -386,6 +386,9 @@ struct LocalDrop {
     /// 已移出的字段路径（`[]` 视为整体移出）
     moved: Vec<Vec<String>>,
     whole: bool,
+    /// ② §5.4：状态机里局部量落在 env 上，各 case 共用一条清理计划，
+    /// 所以要靠 `_state` 判定“这个 case 真的跑过了”，否则展开会跑未初始化的析构。
+    guard: Option<String>,
 }
 
 /// §9.3 站点表的一项：静态分配、可 `memcpy`，运行时只存编号。
@@ -527,6 +530,14 @@ pub struct Codegen {
     drop_hoist: Option<HashMap<String, usize>>,
     /// §7.3：`drop()` 体内 `return` 改为跳到统一出口（顶层清理在出口执行）
     drop_ret_label: Option<String>,
+    /// ② §5.1：当前嵌套着的作用域降落垫层数（每层一个 `lx_unwind_frame`）。
+    /// `return`/`break` 靠它决定要还原几层 `lx_unwind_top`。
+    unwind_depth: usize,
+    /// 进入循环体时的 `unwind_depth`，`break`/`continue` 只还原循环体内那几层
+    loop_unwind: Vec<usize>,
+    /// ② §5.4：状态机当前 case 编号（`e->_state` 的值），
+    /// 用于给 sm 的局部量析构加 `_state` 守卫
+    sm_case: i32,
     depth: usize,
     /// C14：切分模式（每个模块一个编译单元）。此时用户函数/方法定义不带 `static`，
     /// 并且在每段函数体前打 `/*@u 模块键*/` 标记，供 `csplit` 切出各模块的 `.c`。
@@ -755,6 +766,9 @@ fn generate_inner(
         bind_owns: false,
         drop_hoist: None,
         drop_ret_label: None,
+        unwind_depth: 0,
+        loop_unwind: Vec::new(),
+        sm_case: 0,
         depth: 1,
         split,
         tests,
@@ -1584,7 +1598,8 @@ impl Codegen {
                      default: return \"?\";\n\
                  }\n\
              }\n\
-             static void *lx_gc_new(size_t n);\n\
+             static void lx_gc_root_add(void *p);
+static void *lx_gc_new(size_t n);\n\
              /* §9.3 站点表项：记录里只存编号，字符串都指向静态存储 */\n\
              /* 第 i 条明细渲染成一行：`<kind> <file>:<line> <type>.<path> code=<c>`。\n\
                 越界返回空串；site 编号越界（表满退化）落到 0 号「未知」条目。 */\n\
@@ -1753,6 +1768,7 @@ impl Codegen {
                  }\n\
                  lx_panicking = 1;\n\
                  lx_panic_msg = msg;\n\
+                 if (msg.data) lx_gc_root_add((void *)msg.data);\n\
                  lx_panic_rethrow();\n\
              }\n\
              /* 保护边界捕获到 Panic：写一条 DropPanicked，首个载荷存进报告（§5.2、§9.2） */\n\
@@ -2989,6 +3005,18 @@ static void lx_gc_root_remove(void *p) {
         }
     }
     pthread_mutex_unlock(&lx_gc_proots_mtx);
+}
+
+"#,
+        );
+        /* ② §5.1 作用域降落垫：展开时把首个 Panic 记进报告，不依赖任何堆分配。 */
+        self.out.push_str(
+            r#"
+static void lx_panic_note(lx_cleanup_report *r) {
+    if (!r->has_panic) {
+        r->has_panic = 1;
+        r->panic_msg = lx_panic_msg;
+    }
 }
 
 "#,
@@ -4521,11 +4549,16 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let saved_captured = std::mem::take(&mut self.captured_now);
         let saved_var_expr = std::mem::take(&mut self.var_expr);
         let saved_var_cell = std::mem::take(&mut self.var_cell);
+        let saved_unwind = self.unwind_depth;
+        let saved_loop_unwind = std::mem::take(&mut self.loop_unwind);
+        let saved_sm_case = self.sm_case;
         let saved_site = self.site_span.replace(f.span.start);
         self.env.clear();
         self.ret = sig.ret.clone();
         self.fn_ret = sig.ret.clone();
         self.depth = 1;
+        self.unwind_depth = 0;
+        self.sm_case = 0;
         let mut s = String::new();
         let _ = writeln!(
             s,
@@ -4582,6 +4615,9 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.captured_now = saved_captured;
         self.var_expr = saved_var_expr;
         self.var_cell = saved_var_cell;
+        self.unwind_depth = saved_unwind;
+        self.loop_unwind = saved_loop_unwind;
+        self.sm_case = saved_sm_case;
         self.site_span.set(saved_site);
         s
     }
@@ -4701,11 +4737,16 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let saved_var_expr = std::mem::take(&mut self.var_expr);
         let saved_var_cell = std::mem::take(&mut self.var_cell);
         let saved_sm = self.sm.take();
+        let saved_unwind = self.unwind_depth;
+        let saved_loop_unwind = std::mem::take(&mut self.loop_unwind);
+        let saved_sm_case = self.sm_case;
         let saved_site = self.site_span.replace(f.span.start);
         self.env.clear();
         self.ret = ret.clone();
         self.fn_ret = ret.clone();
         self.depth = 1;
+        self.unwind_depth = 1;
+        self.sm_case = 0;
         self.captured_now = HashSet::new();
         self.cleanups.push(Vec::new());
         let mut sm = SmCtx {
@@ -4758,9 +4799,20 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         // 每次 poll 调用（含挂起恢复重入）配对 push；Pending 出口在边界内
         // pop，Ready 出口由下方统一尾部 pop
         s.push_str("    lx_gc_scope_push();\n");
+        // ② §5.1 状态机降落垫：整台 switch 一个帧。挂起后再 Panic 也会
+        // 回到「当前那个 case 的清理序列」（每个 case 自成块，各自块级清理
+        // 已在 case 内发射），这里只负责函数级收尾与 rethrow。
+        s.push_str("    lx_unwind_frame _lx_usm;\n");
+        s.push_str("    _lx_usm.prev = lx_unwind_top;\n");
+        s.push_str("    lx_unwind_top = &_lx_usm;\n");
+        s.push_str("    if (setjmp(_lx_usm.jb) == 0) {\n");
         s.push_str("    switch (e->_state) {\n");
         s.push_str(&body);
         s.push_str("    }\n");
+        s.push_str("    } else {\n");
+        s.push_str("        lx_panic_note(&_lx_rep);\n");
+        s.push_str("    }\n");
+        s.push_str("    lx_unwind_top = _lx_usm.prev;\n");
         // Ready 出口统一尾部：defer（GC_POP）+ 局部量析构（env 字段槽）
         self.finish_defer_scope(&mut s);
         s.push_str("    return 0;\n");
@@ -4780,6 +4832,9 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.var_expr = saved_var_expr;
         self.var_cell = saved_var_cell;
         self.sm = saved_sm;
+        self.unwind_depth = saved_unwind;
+        self.loop_unwind = saved_loop_unwind;
+        self.sm_case = saved_sm_case;
         self.site_span.set(saved_site);
         s
     }
@@ -4915,6 +4970,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             .as_ref()
             .expect("挂起边界只在状态机体里生成")
             .p_slots;
+        self.sm_case = (k + 1) as i32;
         let _ = writeln!(s, "    }}");
         let _ = writeln!(s, "    case {}: {{", k + 1);
         // 组内挂起点恢复：外层→内层依次把 TLS 组上下文接回来（fallthrough
@@ -4951,7 +5007,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         );
         let _ = writeln!(
             s,
-            "    if (lx_task_await_poll(e->_p{k}, _w)) {{ e->_state = {}; {sus}lx_gc_scope_pop(); return 1; }}",
+            "    if (lx_task_await_poll(e->_p{k}, _w)) {{ e->_state = {}; {sus}lx_unwind_top = _lx_usm.prev; lx_gc_scope_pop(); return 1; }}",
             k + 1
         );
         if let Some(name) = bind {
@@ -5012,13 +5068,13 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         if ret_is_unit {
             let _ = writeln!(
                 s,
-                "    if (e->_p{k}->fn(e->_p{k}->env, (void *)0, _w)) {{ e->_state = {}; {sus}lx_gc_scope_pop(); return 1; }}",
+                "    if (e->_p{k}->fn(e->_p{k}->env, (void *)0, _w)) {{ e->_state = {}; {sus}lx_unwind_top = _lx_usm.prev; lx_gc_scope_pop(); return 1; }}",
                 k + 1
             );
         } else {
             let _ = writeln!(
                 s,
-                "    if (e->_p{k}->fn(e->_p{k}->env, (char *)e->_p{k} + sizeof(lx_future), _w)) {{ e->_state = {}; {sus}lx_gc_scope_pop(); return 1; }}",
+                "    if (e->_p{k}->fn(e->_p{k}->env, (char *)e->_p{k} + sizeof(lx_future), _w)) {{ e->_state = {}; {sus}lx_unwind_top = _lx_usm.prev; lx_gc_scope_pop(); return 1; }}",
                 k + 1
             );
         }
@@ -5555,9 +5611,14 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let saved_var_expr = std::mem::take(&mut self.var_expr);
         let saved_var_cell = std::mem::take(&mut self.var_cell);
         let saved_sm = self.sm.take();
+        let saved_unwind = self.unwind_depth;
+        let saved_loop_unwind = std::mem::take(&mut self.loop_unwind);
+        let saved_sm_case = self.sm_case;
         self.ret = rty.clone();
         self.fn_ret = rty.clone();
         self.depth = 1;
+        self.unwind_depth = 1;
+        self.sm_case = 0;
         self.cleanups.push(Vec::new());
         // 捕获绑定到 env 字段（体内经 ((tenv)->n) 访问）
         for (n, t) in &captures {
@@ -5627,7 +5688,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let _ = writeln!(td, "}} {env_name};\n");
         self.closure_types.push(td);
         let switch_body = format!(
-            "    {env_name} *e = ({env_name} *)_env;\n    lx_cleanup_report _lx_rep = {{0}};\n    (void)_w;\n    lx_gc_scope_push();\n    switch (e->_state) {{\n{body}    }}\n{ready_tail}    return 0;\n"
+            "    {env_name} *e = ({env_name} *)_env;\n    lx_cleanup_report _lx_rep = {{0}};\n    (void)_w;\n    lx_unwind_frame _lx_usm;\n    _lx_usm.prev = lx_unwind_top;\n    lx_unwind_top = &_lx_usm;\n    lx_gc_scope_push();\n    if (setjmp(_lx_usm.jb) != 0) {{ lx_panic_note(&_lx_rep); goto _lx_clean_sm; }}\n    switch (e->_state) {{\n{body}    }}\n    _lx_clean_sm:;\n    lx_unwind_top = _lx_usm.prev;\n{ready_tail}    return 0;\n"
         );
         self.lambdas.push((
             name.clone(),
@@ -5650,6 +5711,9 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.var_expr = saved_var_expr;
         self.var_cell = saved_var_cell;
         self.sm = saved_sm;
+        self.unwind_depth = saved_unwind;
+        self.loop_unwind = saved_loop_unwind;
+        self.sm_case = saved_sm_case;
         // 构造端：捕获填充 + state=0 + p 槽 NULL（上下文已恢复，cell 名仍在）
         let mut assigns = String::new();
         for (n, _) in &captures {
@@ -7163,6 +7227,19 @@ static void __N___clear(__N__ *m) {
 
     /// 同上，但还原动作由调用方显式安排（`__extension__ ({ ... })` 的取值
     /// 规则是"最后一个表达式语句"，把 pop 留到块尾会把块值变成 void）。
+    /// ② 块级降落垫：GC 作用域的 `push` 必须落在 `if (setjmp(...))` **外面**，
+    /// 这样 Panic 展开路径与正常路径都只 pop 一次（配对关系不由展开改变）。
+    /// 这里只登记 GC_POP 清理项，`push` 由调用方自己写。
+    fn gc_scope_outer(&mut self) {
+        self.gc_id += 1;
+        if let Some(top) = self.defers.last_mut() {
+            top.push(DeferItem {
+                site: 0,
+                text: GC_POP.to_string(),
+            });
+        }
+    }
+
     fn gc_scope_anon(&mut self, s: &mut String) {
         self.gc_id += 1;
         let _ = writeln!(s, "{}lx_gc_scope_push();", self.indent());
@@ -7958,12 +8035,17 @@ static void __N___clear(__N__ *m) {
         let Some(scope) = self.cleanups.last_mut() else {
             return;
         };
+        let guard = self
+            .sm
+            .as_ref()
+            .map(|_| format!("e->_state >= {}", self.sm_case));
         scope.push(LocalDrop {
             name: name.to_string(),
             slot: slot.to_string(),
             ty: ty.clone(),
             moved: Vec::new(),
             whole: false,
+            guard,
         });
     }
 
@@ -8279,15 +8361,23 @@ static void __N___clear(__N__ *m) {
         if one.is_empty() {
             return;
         }
+        let mut ind = indent.to_string();
+        if let Some(g) = &ld.guard {
+            let _ = writeln!(out, "{indent}if ({g}) {{");
+            ind.push_str("    ");
+        }
         // §5.1：每个释放都套一层保护边界，Panic 只记录、不中断后续释放。
         // 一行一条释放语句（嵌套结构/元组会被 emit_drop_of 展开成多行），
         // 逐行保护才能保证同层字段之间互不牵连。
         for line in &one {
             let _ = writeln!(
                 out,
-                "{indent}{}",
+                "{ind}{}",
                 Self::guard_call("_lx_rep", line.site, &line.text)
             );
+        }
+        if ld.guard.is_some() {
+            let _ = writeln!(out, "{indent}}}");
         }
     }
 
@@ -8344,6 +8434,14 @@ static void __N___clear(__N__ *m) {
             .count()
     }
 
+    /// ② §5.1：离开 `base` 以上的降落垫层时把 `lx_unwind_top` 退回去。
+    /// 每层的 `prev` 就是外层，逐层退即可；`base` 等于当前深度时是空操作。
+    fn restore_unwind_to(&self, base: usize, out: &mut String) {
+        for _ in base..self.unwind_depth {
+            let _ = writeln!(out, "{}lx_unwind_top = lx_unwind_top->prev;", self.indent());
+        }
+    }
+
     fn gen_return(&mut self, e: Option<&Expr>, out: &mut String) {
         if let Some(e) = e {
             self.mark_moves_in_expr(e);
@@ -8353,12 +8451,14 @@ static void __N___clear(__N__ *m) {
         if let Some(label) = self.drop_ret_label.clone() {
             self.append_defers(2, out);
             self.append_cleanups(2, out);
-            // 语句级保护边界还压着栈，跳出去之前先还原（§7.3）
-            let _ = writeln!(out, "{}lx_unwind_top = lx_unwind_top->prev;", self.indent());
+            // 语句级保护边界与块级降落垫还压着栈，跳出去之前先还原（§7.3）
+            self.restore_unwind_to(0, out);
             let _ = writeln!(out, "{}goto {label};", self.indent());
             return;
         }
         self.cancel_groups_on_exit(out);
+        // ② §5.1：清理序列跑在「降落垫已收」的状态上，先把 `lx_unwind_top` 退回函数入口
+        self.restore_unwind_to(0, out);
         let has_defers = self
             .defers
             .iter()
@@ -8430,12 +8530,14 @@ static void __N___clear(__N__ *m) {
         let saved = std::mem::replace(&mut self.ret, CTy::Unit);
         self.loop_defers.push(self.defers.len());
         self.loop_cleanups.push(self.cleanups.len());
+        self.loop_unwind.push(self.unwind_depth);
         // 语句式 while/for/loop 不接带值 break
         self.break_lvals.push(None);
         let s = self.gen_block(b);
         self.break_lvals.pop();
         self.loop_defers.pop();
         self.loop_cleanups.pop();
+        self.loop_unwind.pop();
         self.ret = saved;
         s
     }
@@ -8461,8 +8563,9 @@ static void __N___clear(__N__ *m) {
         let saved_var_cell = self.var_cell.clone();
         self.defers.push(Vec::new());
         self.cleanups.push(Vec::new());
+        self.unwind_depth += 1;
         let mut s = String::new();
-        self.gc_scope(&mut s);
+        self.gc_scope_outer();
         let n = b.stmts.len();
         for (i, st) in b.stmts.iter().enumerate() {
             if tail_is_return && i + 1 == n && self.ret != CTy::Unit {
@@ -8475,11 +8578,31 @@ static void __N___clear(__N__ *m) {
             }
             s.push_str(&self.gen_stmt(st));
         }
-        self.finish_defer_scope(&mut s);
+        let mut clean = String::new();
+        self.finish_defer_scope(&mut clean);
+        self.unwind_depth -= 1;
         self.env = saved_env;
         self.var_expr = saved_var_expr;
         self.var_cell = saved_var_cell;
-        s
+        // ② §5.1 作用域降落垫：本块的清理序列只写一份，正常退出与 Panic 展开
+        // 走同一段代码（C 层靠 if/else 自然落到清理序列，不需要 goto）。
+        let fid = self.block_id;
+        self.block_id += 1;
+        let indent = self.indent();
+        let mut out = String::new();
+        let _ = writeln!(out, "{indent}lx_unwind_frame _lx_u{fid};");
+        let _ = writeln!(out, "{indent}_lx_u{fid}.prev = lx_unwind_top;");
+        let _ = writeln!(out, "{indent}lx_unwind_top = &_lx_u{fid};");
+        let _ = writeln!(out, "{indent}lx_gc_scope_push();");
+        let _ = writeln!(out, "{indent}if (setjmp(_lx_u{fid}.jb) != 0) {{");
+        let _ = writeln!(out, "{indent}    lx_panic_note(&_lx_rep);");
+        let _ = writeln!(out, "{indent}    goto _lx_clean_{fid};");
+        let _ = writeln!(out, "{indent}}}");
+        out.push_str(&s);
+        let _ = writeln!(out, "{indent}_lx_clean_{fid}:;");
+        let _ = writeln!(out, "{indent}lx_unwind_top = _lx_u{fid}.prev;");
+        out.push_str(&clean);
+        out
     }
 
     /// 把块当表达式求值（match 分支 `{ ... }` / 块值）
@@ -9067,6 +9190,8 @@ static void __N___clear(__N__ *m) {
                 }
                 let base = self.loop_defers.last().copied().unwrap_or(0);
                 let cleanup_base = self.loop_cleanups.last().copied().unwrap_or(0);
+                let unwind_base = self.loop_unwind.last().copied().unwrap_or(0);
+                self.restore_unwind_to(unwind_base, &mut s);
                 self.append_defers(base, &mut s);
                 self.append_cleanups(cleanup_base, &mut s);
                 let _ = writeln!(s, "{}LX_RETHROW_IF_PANICKING();", self.indent());
@@ -9075,6 +9200,8 @@ static void __N___clear(__N__ *m) {
             StmtKind::Continue => {
                 let base = self.loop_defers.last().copied().unwrap_or(0);
                 let cleanup_base = self.loop_cleanups.last().copied().unwrap_or(0);
+                let unwind_base = self.loop_unwind.last().copied().unwrap_or(0);
+                self.restore_unwind_to(unwind_base, &mut s);
                 self.append_defers(base, &mut s);
                 self.append_cleanups(cleanup_base, &mut s);
                 let _ = writeln!(s, "{}LX_RETHROW_IF_PANICKING();", self.indent());
@@ -10035,6 +10162,7 @@ static void __N___clear(__N__ *m) {
             let saved_ret = std::mem::replace(&mut self.ret, CTy::Unit);
             self.loop_defers.push(self.defers.len());
             self.loop_cleanups.push(self.cleanups.len());
+            self.loop_unwind.push(self.unwind_depth);
             self.break_lvals.push(None);
             let mut code = String::from("__extension__ ({\n    while (1) {\n");
             self.depth += 1;
@@ -10044,6 +10172,7 @@ static void __N___clear(__N__ *m) {
             self.break_lvals.pop();
             self.loop_defers.pop();
             self.loop_cleanups.pop();
+            self.loop_unwind.pop();
             self.ret = saved_ret;
             return (code, Some(CTy::Unit));
         };
@@ -10054,6 +10183,7 @@ static void __N___clear(__N__ *m) {
         let saved_ret = std::mem::replace(&mut self.ret, CTy::Unit);
         self.loop_defers.push(self.defers.len());
         self.loop_cleanups.push(self.cleanups.len());
+        self.loop_unwind.push(self.unwind_depth);
         self.break_lvals.push(Some((var.clone(), want.clone())));
         self.depth += 1;
         let _ = writeln!(code, "    while (1) {{");
@@ -10063,6 +10193,7 @@ static void __N___clear(__N__ *m) {
         self.break_lvals.pop();
         self.loop_defers.pop();
         self.loop_cleanups.pop();
+        self.loop_unwind.pop();
         self.ret = saved_ret;
         let _ = writeln!(code, "    {var};");
         code.push_str("})");
@@ -16967,7 +17098,7 @@ fn main() {
         );
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(
-            c.contains("if (lx_task_await_poll(e->_p0, _w)) { e->_state = 1; lx_gc_scope_pop(); return 1; }"),
+            c.contains("if (lx_task_await_poll(e->_p0, _w)) { e->_state = 1; lx_unwind_top = _lx_usm.prev; lx_gc_scope_pop(); return 1; }"),
             "没有生成句柄挂起边界（avam 没切出 case）"
         );
         assert!(
@@ -17021,7 +17152,7 @@ fn main() {
             "组上下文没有落在状态机 env 槽里"
         );
         assert!(
-            c.contains("if (lx_task_await_poll(e->_p0, _w)) { e->_state = 1; lx_task_group_suspend(e->_g0); lx_gc_scope_pop(); return 1; }"),
+            c.contains("if (lx_task_await_poll(e->_p0, _w)) { e->_state = 1; lx_task_group_suspend(e->_g0); lx_unwind_top = _lx_usm.prev; lx_gc_scope_pop(); return 1; }"),
             "组内顶层句柄 await 没有切成真挂起边界"
         );
         assert!(
@@ -17192,14 +17323,10 @@ fn main() {
         // 序言（非挂起语句）落在 case 0，边界 k 落在 case k+1——恢复重入直接
         // 跳进对应 case，序言不重跑；GC push 在 poll 入口每次调用配对执行
         assert!(
-            c.contains("e->_state = 1; lx_gc_scope_pop(); return 1;")
-                && c.contains(
-                    "static int lx_combo_poll(void *_envv, void *_ret, void *_w) {\n    \
-                     lx_fe_combo *e = (lx_fe_combo *)_envv;\n    \
-                     lx_cleanup_report _lx_rep = {0};\n    \
-                     lx_gc_scope_push();\n    \
-                     switch (e->_state) {\n    case 0: {"
-                )
+            c.contains("e->_state = 1; lx_unwind_top = _lx_usm.prev; lx_gc_scope_pop(); return 1;")
+                && c.contains("lx_unwind_frame _lx_usm;")
+                && c.contains("if (setjmp(_lx_usm.jb) == 0) {")
+                && c.contains("switch (e->_state) {\n    case 0: {")
                 && c.contains("case 1: {\n    if (!e->_p0) {"),
             "挂起边界没有按 poll 协议让出（case 0 序言 / case k+1 边界 / 入口 push）"
         );
