@@ -186,6 +186,26 @@ impl Vec<T> {
         self.truncate(w as usize)
     }
 
+    // 按闭包判等去重（同 `dedup` 的相邻口径）。
+    // 闭包收 `&T`：v1 里两个元素同时取 `&mut` 会撞可变借用（与 `retain` 同口径）
+    fn dedup_by(&mut self, mut same: fn mut(&T, &T): bool) {
+        let n = self.len() as i64
+        let mut w: i64 = 1
+        let mut i: i64 = 1
+        while i < n {
+            // 借用落独立语句：后面 `swap` 需要可变借用
+            let dup = same(&self[i], &self[w - 1])
+            if !dup {
+                if i != w {
+                    self.swap(i as usize, w as usize)
+                }
+                w = w + 1
+            }
+            i = i + 1
+        }
+        self.truncate(w as usize)
+    }
+
     // 按闭包给出的顺序排序（稳定）。
     // `less(a, b)` 为真表示 a 该排在 b 前面——不是 Rust 的 `Ordering`，
     // 直接给布尔谓词，结构体元素写 `(a, b) => a.x < b.x` 就行，不需要 Ord
@@ -228,6 +248,43 @@ impl<T: Ord> Vec<T> {
             }
             i = i + 1
         }
+    }
+
+    // 与 `sort` 同一份插入排序。Rust 的 `sort_unstable` 语义是“允许打乱相等元素”，
+    // 这里实现本来就稳定，所以两者结果一致，只保留各自的调用点
+    fn sort_unstable(&mut self) {
+        self.sort()
+    }
+
+    // 与 `sort_by` 同一份实现，同上：稳定性上无差别
+    fn sort_unstable_by(&mut self, less: fn mut(&T, &T): bool) {
+        self.sort_by(less)
+    }
+
+    // 二分查找（要求已排序）：命中得 `Result::Ok(下标)`，未命中得
+    // `Result::Err(应插入的位置)`——与 Rust 的 `binary_search` 同口径。
+    // 元素相等用 `!(a < b) && !(b < a)` 判，所以只需要 Ord
+    fn binary_search(&self, x: &T): Result<i64, i64> {
+        let n = self.len() as i64
+        let mut lo: i64 = 0
+        let mut hi: i64 = n
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            // `x` 是 `&T`：比较前解一层，两边才是同一个 T
+            let less = self[mid] < * x
+            if less {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        if lo < n {
+            let eq = !(self[lo] < * x) && !(*x < self[lo])
+            if eq {
+                return Result::Ok(lo)
+            }
+        }
+        return Result::Err(lo)
     }
 }
 

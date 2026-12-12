@@ -670,3 +670,44 @@ fn impl_ord_rejects_bad_shapes() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `Vec::binary_search` / `sort_unstable(_by)` / `dedup_by`，以及 struct 的 `contains`/`index_of`
+#[test]
+fn core_vec_search_and_dedup_by_match_expectation() {
+    let entry = repo_root().join("tests/core/vec_search.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = "\
+ok 2
+ok 0
+ok 3
+err 0
+err 2
+err 4
+err 0
+ok 1
+err 1
+ok 1
+err 2
+1
+3
+1
+2
+2
+1
+3
+true
+1
+";
+    assert_eq!(stdout, want, "stderr:\n{stderr}");
+}
