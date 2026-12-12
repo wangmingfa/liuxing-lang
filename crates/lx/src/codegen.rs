@@ -2691,8 +2691,15 @@ lx_rt_task *lx_rt_submit_ex(void (*fn)(void *, lx_rt_task *), void *env, int man
     t->managed = managed;
     pthread_mutex_init(&t->mtx, NULL);
     pthread_cond_init(&t->cv, NULL);
-    if (lx_rt_local) lx_rt_deque_push(lx_rt_local, t);
-    else lx_rt_inject(t);
+    if (lx_rt_local) {
+        lx_rt_deque_push(lx_rt_local, t);
+        /* §17.1：本地入队也要唤醒一个空闲 worker——提交者可能就是自己
+           （spawn 之后立刻 lx_task_wait 阻塞），任务留在自己的 deque 里
+           没人偷就再也醒不来：空闲线程只在 inject 入队时被 broadcast。 */
+        pthread_mutex_lock(&lx_rt_inject_mtx);
+        pthread_cond_signal(&lx_rt_idle_cv);
+        pthread_mutex_unlock(&lx_rt_inject_mtx);
+    } else lx_rt_inject(t);
     return t;
 }
 
@@ -16109,6 +16116,30 @@ fn main() {
         assert!(
             c.contains("lx_task_wait(") && c.contains("sizeof(_v"),
             "await 没有把结果从句柄拷出"
+        );
+    }
+
+    #[test]
+    fn executor_wakes_idle_worker_on_local_push() {
+        // §17.1：工作线程里 spawn 只把任务压进自己的 deque，提交者往往随即
+        // 阻塞在 lx_task_wait 上——不顺手唤醒一个空闲 worker，任务就没人
+        // 偷（空闲线程只在 inject 入队时被广播），于是偶发挂死。
+        let (c, d) = gen_c(
+            "fn f(n: i64): i64 { n }\nfn main() {\n    task_group {\n        let h = spawn f(1)\n        println(h.await)\n    }\n}",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        let i = c
+            .find("lx_rt_deque_push(lx_rt_local, t)")
+            .expect("没有本地入队");
+        let seg: String = c[i..].chars().take(600).collect();
+        assert!(
+            seg.contains("pthread_cond_signal(&lx_rt_idle_cv);"),
+            "本地入队没有唤醒空闲 worker：{seg}"
+        );
+        // 唤醒必须持 inject 锁：空闲线程正在该锁上等 condvar
+        assert!(
+            seg.contains("pthread_mutex_lock(&lx_rt_inject_mtx);"),
+            "唤醒没有持 inject 锁：{seg}"
         );
     }
 
