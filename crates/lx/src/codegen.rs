@@ -1848,7 +1848,13 @@ static void *lx_gc_new(size_t n);\n\
              #define lx_unreachable_end() __builtin_unreachable()\n\n             /* ② 块级降落垫每次进块都要 `setjmp`。glibc/macOS 的 `setjmp` 会
 \n                额外保存信号屏蔽字（两次系统调用），热循环里把它变成 10 倍以上
 \n                开销；`_setjmp` 只存寄存器，与 `longjmp` 配对使用完全等价。 */
-\n             #define lx_setjmp(b) _setjmp(b)\n\
+\n             #if defined(_WIN32)\n\
+             /* MinGW 的 `_setjmp` 是两参内建（`__intrinsic_setjmpex`），一参写法编不过；\n\
+                Windows 上退回标准 `setjmp`（它本来就只存寄存器，没有 glibc 的信号屏蔽字开销）。 */\n\
+             #define lx_setjmp(b) setjmp(b)\n\
+             #else\n\
+             #define lx_setjmp(b) _setjmp(b)\n\
+             #endif\n\
              /* §5.1：清理路径读局部量必须走 volatile 重载。longjmp 回来后，\n\
                 被赋值过的非 volatile 自动变量的值按 C 标准是不确定的：clang\n\
                 -O2 会把「只在一侧赋值」的局部量留在寄存器里，展开回来读到\n\
@@ -8888,6 +8894,8 @@ static void __N___clear(__N__ *m) {
         self.depth += 1;
         let n = b.stmts.len();
         let mut val_ty = None;
+        // 无期望类型时也把尾表达式收进临时量，供块尾清理之后交出（见下方）
+        let mut tail_var = false;
         for (i, st) in b.stmts.iter().enumerate() {
             if i + 1 == n {
                 if let StmtKind::Expr { expr, semi: false } = &st.kind {
@@ -8897,9 +8905,17 @@ static void __N___clear(__N__ *m) {
                     if let Some(w) = &ret {
                         let _ = writeln!(code, "{} = {};", var, coerce(&t, w, x));
                         val_ty = Some(w.clone());
+                    } else if let Some(ty) = t.clone().filter(|ty| *ty != CTy::Unit) {
+                        // 没有期望类型时，块值类型就是尾表达式的类型，供外层 `let x = { .. }` 推断。
+                        // 但块尾还会补 defer 清理与 rethrow（§5.1 / §9.4），尾表达式不再是
+                        // 最后一句，整个语句表达式会降成 void（C 报 "initializing ... with void"），
+                        // 所以先落到临时量，清理跑完再交出去。
+                        let _ = writeln!(code, "{} {};", ty.c(), var);
+                        let _ = writeln!(code, "{} = {};", var, x);
+                        val_ty = Some(ty);
+                        tail_var = true;
                     } else {
                         let _ = writeln!(code, "{}{};", self.indent(), x);
-                        // 没有期望类型时，块值类型就是尾表达式的类型，供外层 `let x = { .. }` 推断
                         val_ty = t;
                     }
                     continue;
@@ -8914,7 +8930,7 @@ static void __N___clear(__N__ *m) {
         self.depth -= 1;
         // 块尾有清理（defer / 局部量释放）时，尾表达式的赋值不是语句表达式的最后一句，
         // 必须再补一次 `var;` 把值交出去（否则整个块降为 void）
-        if ret.is_some() {
+        if ret.is_some() || tail_var {
             let _ = writeln!(code, "    {};", var);
         }
         code.push_str("})");
@@ -17251,6 +17267,19 @@ fn main() {
     }
 
     #[test]
+    #[test]
+    fn block_value_survives_trailing_cleanup() {
+        // 块尾要补 defer 清理 + rethrow（§5.1 / §9.4），尾表达式不再是语句表达式的
+        // 最后一句。没有期望类型时也必须先把值落进临时量，否则整块降成 void，
+        // C 侧报 "initializing 'int32_t' with an expression of incompatible type 'void'"。
+        let (c, d) = gen_c(
+            "fn main() {\n    let x = {\n        let a = 1\n        let b = 2\n        a + b\n    }\n    println(x)\n}\n",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        // 声明、赋值、交出三步都落在 `m_blk` 临时量上
+        assert!(c.matches("m_blk").count() >= 3, "块值没有落到临时量：{c}");
+    }
+
     fn cleanup_report_crosses_protection_boundaries() {
         let (c, d) = gen_c(
             "fn f(n: i64): i64 { n }\nfn main() {\n    task_group {\n        let h = spawn f(1)\n        let v: i64 = h.await\n        println(v)\n        println(cleanup_task_total(&h))\n        println(cleanup_task_panic(&h))\n        println(cleanup_task_cancelled(&h))\n    }\n}\n",
