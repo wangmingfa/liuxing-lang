@@ -49,6 +49,10 @@ fn main() {
     }
 
     // 4) min_by / max_by：换个比较口径，按 y 挑
+    match ps.min_by((a, b) => a.y.cmp(&b.y)) {
+        Option::Some(p) => println(p.y),
+        Option::None => println(-1),
+    }
     match ps.max_by((a, b) => a.y.cmp(&b.y)) {
         Option::Some(p) => println(p.y),
         Option::None => println(-1),
