@@ -84,6 +84,11 @@ false
 true
 false
 false
+4
+27969
+26143
+10024
+97
 ABC
 abc 中文
 ";
@@ -876,6 +881,7 @@ fn core_vec_min_max_and_search_by_match_expectation() {
 pear
 empty
 1
+20
 30
 1
 1
