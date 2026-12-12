@@ -1576,6 +1576,7 @@ impl Codegen {
                  uint32_t overflow;\n\
                  lx_str panic_msg;   /* §9.2 first_panic：首个清理期 Panic 的载荷 */\n\
                  uint8_t has_panic;\n\
+                 uint8_t cancelled;  /* §10.1/§10.4：取消不是失败，不计入 total() */\n\
              } lx_cleanup_report;\n\
              static void lx_cleanup_push(lx_cleanup_report *r, uint16_t site, uint8_t kind, int32_t code) {\n\
                  if (r->len < LX_CLEANUP_SLOTS) {\n\
@@ -1858,6 +1859,44 @@ static void *lx_gc_new(size_t n);\n\
                  if (i < 0 || i >= s.len) { fprintf(stderr, \"panic: string index out of bounds\\n\"); exit(1); }\n\
                  return s.data[i];\n\
              }\n\n",
+        );
+        /* §9.4 归并 / §10.4 边界汇聚：不分配、O(1)、Panic 只搬引用 */
+        self.out.push_str(
+            r#"
+/* §9.4 归并：子报告并入父报告。明细上界是常数（LX_CLEANUP_SLOTS），
+   超出只累加计数，因此整体 O(1)、不分配、不重排；Panic 载荷只搬引用
+   （归 GC 根持有，不拷贝也不释放）。最早发生的失败优先保留。 */
+static void lx_cleanup_merge(lx_cleanup_report *dst, const lx_cleanup_report *src) {
+    uint32_t i;
+    if (!dst || !src || dst == src) { return; }
+    for (i = 0; i < (uint32_t)src->len; i += 1) {
+        if (dst->len < LX_CLEANUP_SLOTS) { dst->slot[dst->len] = src->slot[i]; dst->len += 1; }
+        else { dst->overflow += 1; }
+    }
+    dst->overflow += src->overflow;
+    if (src->has_panic && !dst->has_panic) { dst->has_panic = 1; dst->panic_msg = src->panic_msg; }
+    if (src->cancelled) { dst->cancelled = 1; }
+}
+
+/* §10.4：当前线程上的保护边界（任务体 / 线程体 / 组）报告。函数体在自己的
+   出口把本地报告并进来；没有边界时直接丢弃（§10.1 第一行「丢弃」）。
+   用 TLS 而不是参数：清理路径不能新增调用约定，也不延长任何对象的生命周期。 */
+static __thread lx_cleanup_report *lx_cleanup_sink;
+
+/* 函数体出口：把本地报告并入当前边界。并入后清空源——同一函数有多个出口
+   （块尾、提前 return、展开），不清就会重复计数，total() 也就不准了。 */
+static void lx_cleanup_flush(lx_cleanup_report *r) {
+    if (!r->len && !r->overflow && !r->has_panic && !r->cancelled) { return; }
+    if (!lx_cleanup_sink || lx_cleanup_sink == r) { return; }
+    lx_cleanup_merge(lx_cleanup_sink, r);
+    r->len = 0;
+    r->overflow = 0;
+    r->has_panic = 0;
+    r->cancelled = 0;
+    r->panic_msg = (lx_str){ "", INT64_C(0) };
+}
+
+"#,
         );
         // C11：GC 运行时。只接管带指针的对象（闭包环境、捕获单元），
         // 字符串/Vec/Map 的数据缓冲仍是普通 malloc，不参与引用扫描。
@@ -3046,6 +3085,7 @@ typedef struct lx_thread_handle {
     pthread_cond_t cv;
     lx_closure task;
     lx_str panic_msg;
+    lx_cleanup_report cleanup;   /* §10.4：本保护边界的清理报告 */
 } lx_thread_handle;
 
 static void *lx_thread_ret(lx_thread_handle *h) {
@@ -3112,6 +3152,7 @@ struct lx_task_group {
     lx_task_group *parent;         /* 外层组：嵌套 task_group 的取消沿链向下传播 */
     struct lx_task_group *first_child; /* 本组内直接创建的子组（嵌套 task_group） */
     struct lx_task_group *sibling;     /* 父组 first_child 链上的下一个子组 */
+    lx_cleanup_report cleanup;   /* §10.4：本保护边界的清理报告（子任务向上归并） */
 };
 
 /* M10（§16.3）：句柄 await 的等待方链——挂起等待用 waker 重新入队，不占
@@ -3139,6 +3180,7 @@ struct lx_task_handle {
     lx_closure task;        /* 任务闭包；由句柄保持 GC 可达 */
     lx_str panic_msg;
     lx_hwait *waiters;      /* M10：句柄 await 的挂起等待方链 */
+    lx_cleanup_report cleanup;   /* §10.4：TaskOutcome 的清理报告 */
     struct lx_task_handle *kprev, *knext;   /* 组的 kids 链（纯 C 链表，不进 GC 堆） */
 };
 
@@ -3683,9 +3725,14 @@ static void lx_race_cancel(void *envv) {
 }
 
 /* 任务体收尾：pending 归零时唤醒 drain */
-static void lx_task_group_task_done(lx_task_group *g) {
+static void lx_task_group_task_done(lx_task_handle *h) {
+    lx_task_group *g;
+    if (!h) return;
+    g = h->group;
     if (!g) return;
     pthread_mutex_lock(&g->mtx);
+    /* §10.3 / §9.4：子任务报告向上归并——只搬记录与引用，不分配、不重排 */
+    lx_cleanup_merge(&g->cleanup, &h->cleanup);
     g->pending -= 1;
     if (g->pending <= 0) pthread_cond_broadcast(&g->cv);
     pthread_mutex_unlock(&g->mtx);
@@ -4613,6 +4660,8 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         if let Some(scope) = self.cleanups.pop() {
             self.emit_drops_rooted(&[scope.as_slice()], &mut s, "    ");
         }
+        // §9.4：函数骨架作用域（形参）的清理也要进边界报告
+        s.push_str("    lx_cleanup_flush(&_lx_rep);\n");
         if cname == "main" {
             // §9.4/§9.5：main 的报告在全部清理完成后并入堆收集，供进程退出钩子渲染
             s.push_str("    lx_cleanup_spill(&_lx_rep);\n");
@@ -5966,6 +6015,8 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         if let Some(scope) = self.cleanups.pop() {
             self.emit_drops_rooted(&[scope.as_slice()], &mut s, "    ");
         }
+        // §9.4：函数骨架作用域（接收者 + 形参）的清理也要进边界报告
+        s.push_str("    lx_cleanup_flush(&_lx_rep);\n");
         if sig.ret != CTy::Unit {
             s.push_str("    lx_unreachable_end();\n");
         }
@@ -8515,6 +8566,9 @@ static void __N___clear(__N__ *m) {
         // §5.2：本层清理跑完后，把延迟的 Panic 交给上层继续。
         // 必须无条件发：即使本层没有 defer/局部量，setjmp 还是把控制流送回到
         // 这里，不 rethrow 就会「展开后继续往下执行」（§5.1）。
+        // §9.4：本层的清理失败（含展开期 Panic）先并进保护边界的报告——
+        // longjmp 之后本帧的报告就没了，来不及再归并。
+        let _ = writeln!(out, "{}lx_cleanup_flush(&_lx_rep);", indent);
         let _ = writeln!(out, "{}LX_RETHROW_IF_PANICKING();", indent);
         let _ = (drops, scope);
     }
@@ -8606,6 +8660,7 @@ static void __N___clear(__N__ *m) {
                 self.append_defers(0, out);
                 self.append_cleanups(0, out);
                 // §5.2：清理期 Panic 优先于返回值，先把延迟的 Panic 继续抛
+                let _ = writeln!(out, "{}lx_cleanup_flush(&_lx_rep);", self.indent());
                 let _ = writeln!(out, "{}LX_RETHROW_IF_PANICKING();", self.indent());
                 let _ = writeln!(out, "{}return {};", self.indent(), tmp);
             }
@@ -8614,12 +8669,14 @@ static void __N___clear(__N__ *m) {
                 let _ = writeln!(out, "{}{};", self.indent(), v);
                 self.append_defers(0, out);
                 self.append_cleanups(0, out);
+                let _ = writeln!(out, "{}lx_cleanup_flush(&_lx_rep);", self.indent());
                 let _ = writeln!(out, "{}LX_RETHROW_IF_PANICKING();", self.indent());
                 let _ = writeln!(out, "{}return;", self.indent());
             }
             None => {
                 self.append_defers(0, out);
                 self.append_cleanups(0, out);
+                let _ = writeln!(out, "{}lx_cleanup_flush(&_lx_rep);", self.indent());
                 let _ = writeln!(out, "{}LX_RETHROW_IF_PANICKING();", self.indent());
                 let _ = writeln!(out, "{}return;", self.indent());
             }
@@ -9843,6 +9900,8 @@ static void __N___clear(__N__ *m) {
                         "cleanup_detail" | "cleanup_panic" | "cleanup_spilled_detail" => {
                             Some(CTy::Str)
                         }
+                        "cleanup_task_total" => Some(CTy::I32),
+                        "cleanup_task_cancelled" | "cleanup_task_panic" => Some(CTy::Bool),
 
                         // §16.2：async fn 调用的类型是匿名 Future
                         _ => self.fns.get(n).map(|f| {
@@ -12170,7 +12229,7 @@ static void __N___clear(__N__ *m) {
                     )
                 };
                 let body_src = format!(
-                    "    lx_thread_handle *_h = (lx_thread_handle *)arg;\n    lx_gc_tls_init();\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg;\n        lx_panicking = 0;\n    }}\n    pthread_mutex_lock(&_h->mtx);\n    _h->done = 1;\n    pthread_cond_broadcast(&_h->cv);\n    pthread_mutex_unlock(&_h->mtx);\n    lx_gc_thread_exit();\n    return 0;\n"
+                    "    lx_thread_handle *_h = (lx_thread_handle *)arg;\n    lx_gc_tls_init();\n    /* §10.4：本线程就是保护边界，闭包函数体的报告往这里汇 */\n    lx_cleanup_report *_lx_sink = lx_cleanup_sink;\n    lx_cleanup_sink = &_h->cleanup;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg;\n        lx_panicking = 0;\n    }}\n    pthread_mutex_lock(&_h->mtx);\n    _h->done = 1;\n    pthread_cond_broadcast(&_h->cv);\n    pthread_mutex_unlock(&_h->mtx);\n    lx_cleanup_sink = LX_RELOAD(_lx_sink);\n    lx_gc_thread_exit();\n    return 0;\n"
                 );
                 self.lambdas
                     .push((name.clone(), format!("void *{name}(void *arg)"), body_src));
@@ -12237,11 +12296,11 @@ static void __N___clear(__N__ *m) {
                 };
                 let body_src = if taskified {
                     format!(
-                        "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg;\n        lx_panicking = 0;\n        lx_gc_root_remove(_h->tsm_env);\n    }}\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_task_finish(_h);\n    lx_task_group_task_done(_h->group);\n"
+                        "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    /* §10.4：本任务就是保护边界，函数体的报告往这里汇 */\n    lx_cleanup_report *_lx_sink = lx_cleanup_sink;\n    lx_cleanup_sink = &_h->cleanup;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg;\n        lx_panicking = 0;\n        lx_gc_root_remove(_h->tsm_env);\n    }}\n    /* 取消不算失败，只记到 TaskOutcome（§10.1） */\n    if (_h->cancelled) _h->cleanup.cancelled = 1;\n    lx_cleanup_sink = LX_RELOAD(_lx_sink);\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_task_finish(_h);\n    lx_task_group_task_done(_h);\n"
                     )
                 } else {
                     format!(
-                        "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg;\n        lx_panicking = 0;\n    }}\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_task_finish(_h);\n    lx_task_group_task_done(_h->group);\n"
+                        "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    /* §10.4：本任务就是保护边界，函数体的报告往这里汇 */\n    lx_cleanup_report *_lx_sink = lx_cleanup_sink;\n    lx_cleanup_sink = &_h->cleanup;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg;\n        lx_panicking = 0;\n    }}\n    /* 取消不算失败，只记到 TaskOutcome（§10.1） */\n    if (_h->cancelled) _h->cleanup.cancelled = 1;\n    lx_cleanup_sink = LX_RELOAD(_lx_sink);\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_task_finish(_h);\n    lx_task_group_task_done(_h);\n"
                     )
                 };
                 self.lambdas.push((
@@ -12308,7 +12367,7 @@ static void __N___clear(__N__ *m) {
                     )
                 };
                 let body_src = format!(
-                    "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg;\n        lx_panicking = 0;\n    }}\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_task_finish(_h);\n    lx_task_group_task_done(_h->group);\n"
+                    "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    /* §10.4：本任务就是保护边界，函数体的报告往这里汇 */\n    lx_cleanup_report *_lx_sink = lx_cleanup_sink;\n    lx_cleanup_sink = &_h->cleanup;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg;\n        lx_panicking = 0;\n    }}\n    /* 取消不算失败，只记到 TaskOutcome（§10.1） */\n    if (_h->cancelled) _h->cleanup.cancelled = 1;\n    lx_cleanup_sink = LX_RELOAD(_lx_sink);\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_task_finish(_h);\n    lx_task_group_task_done(_h);\n"
                 );
                 self.lambdas.push((
                     name.clone(),
@@ -14035,6 +14094,41 @@ static void __N___clear(__N__ *m) {
                 Some(CTy::I32),
             ),
             "cleanup_panic" => ("lx_cleanup_panic_msg(&_lx_rep)".to_string(), Some(CTy::Str)),
+            // §10.4：保护边界（任务 / 线程）上的报告。`cancelled` 不进 total()——
+            // 取消不是失败，只当 TaskOutcome 的一个标志位读
+            "cleanup_task_total" => {
+                let Some(a) = args.first() else {
+                    self.err("LX0251", "`cleanup_task_total` 需要一个句柄实参", span);
+                    return ("0".into(), Some(CTy::I32));
+                };
+                let (x, _) = self.expr(a);
+                (
+                    format!("((int32_t)lx_cleanup_total(&((*({x}))->cleanup)))"),
+                    Some(CTy::I32),
+                )
+            }
+            "cleanup_task_panic" => {
+                let Some(a) = args.first() else {
+                    self.err("LX0251", "`cleanup_task_panic` 需要一个句柄实参", span);
+                    return ("0".into(), Some(CTy::Bool));
+                };
+                let (x, _) = self.expr(a);
+                (
+                    format!("((bool)((*(*{x})).cleanup.has_panic != 0))", x = x),
+                    Some(CTy::Bool),
+                )
+            }
+            "cleanup_task_cancelled" => {
+                let Some(a) = args.first() else {
+                    self.err("LX0251", "`cleanup_task_cancelled` 需要一个句柄实参", span);
+                    return ("0".into(), Some(CTy::Bool));
+                };
+                let (x, _) = self.expr(a);
+                (
+                    format!("((bool)((*(*{x})).cleanup.cancelled != 0))", x = x),
+                    Some(CTy::Bool),
+                )
+            }
             // §9.4：把当前函数的报告并入进程级堆收集并清空。返回值并入多少失败
             // 对调用方没意义（用 cleanup_spilled() 读），所以类型是 Unit——避免
             // 以语句形式调用时产生 unused-value 告警
@@ -16999,6 +17093,61 @@ fn main() {
     }
 
     #[test]
+    fn cleanup_report_crosses_protection_boundaries() {
+        let (c, d) = gen_c(
+            "fn f(n: i64): i64 { n }\nfn main() {\n    task_group {\n        let h = spawn f(1)\n        let v: i64 = h.await\n        println(v)\n        println(cleanup_task_total(&h))\n        println(cleanup_task_panic(&h))\n        println(cleanup_task_cancelled(&h))\n    }\n}\n",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        // §9.4 归并：只搬记录不分配
+        assert!(
+            c.contains(
+                "static void lx_cleanup_merge(lx_cleanup_report *dst, const lx_cleanup_report *src)"
+            ) && c.contains("lx_cleanup_merge(lx_cleanup_sink, r);"),
+            "归并入口没有接上"
+        );
+        // §10.4：任务体是保护边界，入口把 sink 指向自己的报告、出口还原
+        assert!(
+            c.contains("lx_cleanup_report *_lx_sink = lx_cleanup_sink;")
+                && c.contains("lx_cleanup_sink = &_h->cleanup;")
+                && c.contains("lx_cleanup_sink = LX_RELOAD(_lx_sink);"),
+            "任务体没有把报告汇到边界"
+        );
+        // 取消不算失败：只留标志，不进 total()
+        assert!(
+            c.contains("if (_h->cancelled) _h->cleanup.cancelled = 1;"),
+            "取消标志没有落到边界报告"
+        );
+        // 边界向组归并（O(1)，句柄释放前完成）
+        assert!(
+            c.contains("lx_cleanup_merge(&g->cleanup, &h->cleanup);")
+                && c.contains("lx_task_group_task_done(_h);"),
+            "组没有接收子任务报告"
+        );
+        // 函数出口 flush（形参 / 块尾 / 提前 return 三处都发）
+        assert!(
+            c.matches("lx_cleanup_flush(&_lx_rep);").count() >= 3,
+            "函数出口没有统一 flush"
+        );
+        // 读取接口：从句柄上的报告取（`&h` 是二级指针，要先解一层）
+        assert!(
+            c.contains("lx_cleanup_total(&((*(")
+                && c.contains("cleanup.has_panic != 0")
+                && c.contains("cleanup.cancelled != 0"),
+            "边界报告的读取接口没有接上"
+        );
+        // 清理路径本身不分配：flush 只归并 + 清零；spill 只在 main 的退出钩子里
+        let fs = c
+            .find("static void lx_cleanup_flush(lx_cleanup_report *r) {")
+            .expect("没有 flush 定义");
+        let fe = fs + c[fs..].find("\n}\n").expect("flush 没有结尾");
+        let flush = &c[fs..fe];
+        assert!(
+            !flush.contains("spill") && !flush.contains("malloc"),
+            "清理路径上调了 spill / 分配：{flush}"
+        );
+        assert_eq!(c.matches("lx_cleanup_spill(&_lx_rep);").count(), 1);
+    }
+    #[test]
     fn task_group_is_wired_end_to_end() {
         let (c, d) = gen_c(
             "fn f(n: i64): i64 { n * 2 }\nfn main() {\n    task_group {\n        let h = spawn f(21)\n        let v = h.await\n        println(v)\n    }\n}",
@@ -17019,7 +17168,7 @@ fn main() {
             c.contains("lx_rt_submit_ex(body, h, 1);")
                 && c.contains("static void lx_task_body_")
                 && c.contains("memcpy(lx_task_ret(_h), &_r, sizeof(_r));")
-                && c.contains("lx_task_group_task_done(_h->group);"),
+                && c.contains("lx_task_group_task_done(_h);"),
             "spawn 没有接上执行器"
         );
         // §16.6：正常退出取块值后 drain（结构化并发）

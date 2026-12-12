@@ -4082,6 +4082,28 @@ impl Checker {
                         ret: Box::new(Ty::Str),
                     };
                 }
+                // §10.4：从保护边界句柄（任务 / 线程）上读回该边界的报告。
+                // 参数是 `&T`：只读，不夺走句柄（否则调用一次就 move 了）
+                "cleanup_task_total" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Ref {
+                            mutable: false,
+                            inner: Box::new(Ty::Param("T".into())),
+                        }],
+                        ret: Box::new(Ty::Int(IntTy::I32)),
+                    };
+                }
+                "cleanup_task_cancelled" | "cleanup_task_panic" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Ref {
+                            mutable: false,
+                            inner: Box::new(Ty::Param("T".into())),
+                        }],
+                        ret: Box::new(Ty::Bool),
+                    };
+                }
                 "to_string" => {
                     return Ty::Fn {
                         is_mut: false,
