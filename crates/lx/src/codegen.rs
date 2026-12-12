@@ -682,11 +682,15 @@ fn unwind_reads(e: &Expr, in_defer: bool, out: &mut UnwindReads) {
                 unwind_reads(&a.body, in_defer, out);
             }
         }
-        // 闭包体是另一个函数的代码：里面的外层名字都会走捕获堆单元，
-        // 限定符加不到那里的存储上，只把取地址事实记下来。
+        // 闭包体是另一个函数的代码：里面的外层名字走的是捕获堆单元，
+        // 那条路长的限定符只在单元指针上（见 `cell_decl`）。
+        // 关键是 `in_defer` 要传下去：在 defer 体里建、在 defer 体里调的闭包
+        // 就是在展开路径上跑的，它的外层捕获为此必须拿到 `*volatile` 指针。
+        // 传下去只可能多标记（多给一个 volatile / 一个没被捕获的名字），
+        // 不会少——漏掉的后果是 `-O1` 下拿着陈旧的单元指针当野指针用。
         ExprKind::Closure { body, .. } => match body {
-            ClosureBody::Expr(e) => unwind_reads(e, false, out),
-            ClosureBody::Block(b) => unwind_block(b, false, out),
+            ClosureBody::Expr(e) => unwind_reads(e, in_defer, out),
+            ClosureBody::Block(b) => unwind_block(b, in_defer, out),
         },
         ExprKind::SpawnThread { body }
         | ExprKind::Spawn { body }
@@ -4938,7 +4942,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 let cell = format!("_cell_{}_{}", name, self.cell_id);
                 self.var_expr.insert(name.clone(), format!("(*{cell})"));
                 self.var_cell.insert(name.clone(), cell.clone());
-                self.alloc_cell(&mut s, &t, &cell, &format!("a{i}"));
+                self.alloc_cell(&mut s, &t, name, &cell, &format!("a{i}"));
             } else {
                 self.bind_param(&mut s, &t, name, &format!("a{i}"));
             }
@@ -5120,6 +5124,17 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.unwind_depth = 1;
         self.captured_now = HashSet::new();
         self.cleanups.push(Vec::new());
+        // ③ §5.1：状态机路径同样要预扫描。`gen_sm_block` 里的 defer 语句在发射时
+        // 会拿 `unwind_byval` 对账（`check_defer_reads`），缺了这一步整段对账是对着
+        // 一组陈旧集合做的：debug 二进制断言 panic，release 二进制静默漏标记。
+        // 体里的局部量已提升进 env（`e->v_*` 字段，堆对象，不受 C11 7.13.2.1 管），
+        // 这里只求集合准确，不加限定符。
+        let saved_byval = std::mem::take(&mut self.unwind_byval);
+        let saved_addr = std::mem::take(&mut self.unwind_addr);
+        let saved_vol = self.unwind_vol.replace(HashSet::new());
+        let saved_seen = std::mem::take(&mut self.seen_byval);
+        let saved_in_defer = std::mem::replace(&mut self.in_defer_body, false);
+        self.prescan_unwind(&f.body);
         let mut sm = SmCtx {
             env_name: env_name.clone(),
             fields: Vec::new(),
@@ -5211,6 +5226,11 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.loop_unwind = saved_loop_unwind;
         self.sm_flags = saved_sm_flags;
         self.block_flags = saved_block_flags;
+        self.unwind_byval = saved_byval;
+        self.unwind_addr = saved_addr;
+        self.unwind_vol = RefCell::new(saved_vol);
+        self.seen_byval = saved_seen;
+        self.in_defer_body = saved_in_defer;
         self.site_span.set(saved_site);
         s
     }
@@ -6000,6 +6020,21 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.depth = 1;
         self.unwind_depth = 1;
         self.cleanups.push(Vec::new());
+        // ③ §5.1：任务体自己那一层也要预扫描（同 `gen_async_poll`：`gen_sm_block`
+        // 里的 defer 在发射时与 `unwind_byval` 对账，缺了就是拿陈旧集合比）。
+        // 任务体局部量同样提升进 env 字段，不受 C11 7.13.2.1 约束。
+        let saved_byval = std::mem::take(&mut self.unwind_byval);
+        let saved_addr = std::mem::take(&mut self.unwind_addr);
+        let saved_vol = self.unwind_vol.replace(HashSet::new());
+        let saved_seen = std::mem::take(&mut self.seen_byval);
+        let saved_in_defer = std::mem::replace(&mut self.in_defer_body, false);
+        match cb {
+            ClosureBody::Block(b) => self.prescan_unwind(b),
+            ClosureBody::Expr(_) => {
+                self.unwind_byval.clear();
+                self.unwind_addr.clear();
+            }
+        }
         // 捕获绑定到 env 字段（体内经 ((tenv)->n) 访问）
         for (n, t) in &captures {
             self.env.insert(n.clone(), t.clone());
@@ -6097,6 +6132,11 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.loop_unwind = saved_loop_unwind;
         self.sm_flags = saved_sm_flags;
         self.block_flags = saved_block_flags;
+        self.unwind_byval = saved_byval;
+        self.unwind_addr = saved_addr;
+        self.unwind_vol = RefCell::new(saved_vol);
+        self.seen_byval = saved_seen;
+        self.in_defer_body = saved_in_defer;
         // 构造端：捕获填充 + state=0 + p 槽 NULL（上下文已恢复，cell 名仍在）
         let mut assigns = String::new();
         for (n, _) in &captures {
@@ -6310,7 +6350,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 let cell = format!("_cell_{}_{}", name, self.cell_id);
                 self.var_expr.insert(name.clone(), format!("(*{cell})"));
                 self.var_cell.insert(name.clone(), cell.clone());
-                self.alloc_cell(&mut s, &t, &cell, &format!("a{idx}"));
+                self.alloc_cell(&mut s, &t, name, &cell, &format!("a{idx}"));
             } else {
                 self.bind_param(&mut s, &t, name, &format!("a{idx}"));
             }
@@ -7623,11 +7663,26 @@ static void __N___clear(__N__ *m) {
         Some(cname)
     }
 
-    /// 被捕获变量的堆单元声明：数组用 `T (*cell)[n]`，其余 `T *cell`
-    fn cell_decl(&self, t: &CTy, cell: &str) -> String {
+    /// 被捕获变量的堆单元声明：数组用 `T (*cell)[n]`，其余 `T *cell`。
+    ///
+    /// ④ §5.1：单元指针自己也是自动存储期的局部量，`longjmp` 之后它的值同样
+    /// 「不确定」（C11 7.13.2.1p3）——而闭包体常常要到 defer 体里（展开路径上）
+    /// 才被调用。所以指针本身也要 `volatile`，判据与普通槽位一致（defer 体里
+    /// 按值读到、且没取过地址）。限定符必须夹在 `*` 与名字之间：写成
+    /// `volatile T *cell` 限定的是被指对象，指针照旧会被编译器缓进寄存器。
+    fn cell_decl(&self, t: &CTy, name: &str, cell: &str) -> String {
+        let q = if is_unwind_scalar(t)
+            && self.unwind_byval.contains(name)
+            && !self.unwind_addr.contains(name)
+        {
+            self.unwind_vol.borrow_mut().insert(cell.to_string());
+            "volatile "
+        } else {
+            ""
+        };
         match t {
-            CTy::Array(elem, Some(n)) => format!("{} (*{})[{}]", elem.c(), cell, n),
-            _ => format!("{} *{}", t.c(), cell),
+            CTy::Array(elem, Some(n)) => format!("{} (*{}{})[{}]", elem.c(), q, cell, n),
+            _ => format!("{} *{}{}", t.c(), q, cell),
         }
     }
 
@@ -7797,8 +7852,8 @@ static void __N___clear(__N__ *m) {
         }
     }
 
-    fn alloc_cell(&mut self, s: &mut String, t: &CTy, cell: &str, init: &str) {
-        let decl = self.cell_decl(t, cell);
+    fn alloc_cell(&mut self, s: &mut String, t: &CTy, name: &str, cell: &str, init: &str) {
+        let decl = self.cell_decl(t, name, cell);
         let _ = writeln!(s, "    {} = lx_gc_alloc(sizeof(*{}));", decl, cell);
         match t {
             CTy::Array(..) => {
@@ -7856,7 +7911,7 @@ static void __N___clear(__N__ *m) {
         }
         self.cell_id += 1;
         let cell = format!("_cell_{}_{}", name, self.cell_id);
-        let decl = self.cell_decl(t, &cell);
+        let decl = self.cell_decl(t, name, &cell);
         let _ = writeln!(out, "{indent}{decl} = lx_gc_alloc(sizeof(*{cell}));");
         match t {
             CTy::Array(..) => {
@@ -7954,8 +8009,17 @@ static void __N___clear(__N__ *m) {
             if !is_unwind_scalar(t) || self.unwind_addr.contains(name) {
                 continue;
             }
-            if self.var_cell.contains_key(name) || self.cap_map.contains_key(name) {
-                continue; // 捕获堆单元：存储逃进了闭包 env，限定符加不到
+            if self.cap_map.contains_key(name) {
+                continue; // 闭包形参走 env 字段（`((env*)x)->n`），限定符加不到
+            }
+            if let Some(cell) = self.var_cell.get(name) {
+                // ④ §5.1：捕获堆单元本身是自动存储期的指针局部量，跨 setjmp
+                // 存活同样得靠 volatile（限定符夹在 `*` 与名字之间）。
+                debug_assert!(
+                    self.unwind_vol.borrow().contains(cell),
+                    "④ §5.1：`{name}` 的捕获单元 `{cell}` 在 defer 体里被按值读，声明却没加 volatile"
+                );
+                continue;
             }
             let slot = self
                 .var_expr
@@ -9347,7 +9411,7 @@ static void __N___clear(__N__ *m) {
                 if self.captured_now.contains(name) {
                     self.cell_id += 1;
                     let cell = format!("_cell_{}_{}", name, self.cell_id);
-                    let decl = self.cell_decl(&t, &cell);
+                    let decl = self.cell_decl(&t, name, &cell);
                     let _ = writeln!(
                         s,
                         "{}{} = lx_gc_alloc(sizeof(*{}));",
@@ -10115,7 +10179,7 @@ static void __N___clear(__N__ *m) {
                     let cell = format!("_cell_{}_{}", n, self.cell_id);
                     self.var_expr.insert(n.clone(), format!("(*{cell})"));
                     self.var_cell.insert(n.clone(), cell.clone());
-                    self.alloc_cell(&mut prologue, &ptypes[i], &cell, &format!("a{i}"));
+                    self.alloc_cell(&mut prologue, &ptypes[i], n, &cell, &format!("a{i}"));
                 } else {
                     let slot = format!("v_{n}");
                     let _ = writeln!(

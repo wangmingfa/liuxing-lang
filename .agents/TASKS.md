@@ -9,8 +9,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| TLS 帧链（聚合量形式 UB 的根治，独立课题：帧链现行用 TLS 全局，C11 6.7.3p6 下的聚合量语义不稳） | xiaobai-agent | xiaobai/m8-timer | 12-12 20:45（设计稿已出，待评审） | `crates/lx/src/codegen.rs`、`docs/design/流星语言资源、异步与并发设计规范-v1.1.md`、`docs/design/流星语言TLS帧链设计-v1.md` |
-| `Vec::iter_mut`（可变迭代器，产出 `Iter<&mut T>`） | doubao | doubao | 12-13 00:20（**设计稿已出待评审**：`docs/design/流星语言可变迭代器设计-v1.md`） | `docs/design/流星语言可变迭代器设计-v1.md` |
+| TLS 帧链（聚合量形式 UB 的根治，独立课题：帧链现行用 TLS 全局，C11 6.7.3p6 下的聚合量语义不稳） | xiaobai-agent | xiaobai/m8-timer | 12-12 20:45（设计稿已出；附录 A 阶段 0 两笔已合 main：7bece7f 状态机预扫描、3d16b69 捕获单元指针） | `crates/lx/src/codegen.rs`、`docs/design/流星语言资源、异步与并发设计规范-v1.1.md`、`docs/design/流星语言TLS帧链设计-v1.md`、`crates/lx/tests/unwind_prescan.rs`、`crates/lx/tests/unwind_cell_ptr.rs` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -19,6 +18,7 @@
 
 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- |
+| `Vec::iter_mut`（可变迭代器） | 大 | `crates/lx/src/codegen.rs`、`sema.rs`、`core/vec.lx` | 纯 lx 做不了，需要新的可变迭代句柄和借用检查配合。**先写设计再认领**，别直接开工 |
 
 ## 待决问题（要作者拍板，不能认领）
 

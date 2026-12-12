@@ -1,0 +1,28 @@
+// 回归护栏 §5.1：`async fn` 体里的 `defer` 读局部量（状态机路径）。
+// 原缺陷：`prescan_unwind` 只在 `gen_fn` / `gen_method` / 闭包体三处调用，
+// `gen_async_poll` 从未预扫描函数体。发射 defer 语句时 `check_defer_reads`
+// 要拿 `seen_byval` 与 `unwind_byval` 对账，缺了预扫描就是对着一组陈旧
+// 集合比：debug 二进制断言 panic（一个 C 字都不生成），release 二进制
+// 静默漏标记。状态机局部量提升进 env 字段（`e->v_*`，堆对象，不受
+// C11 7.13.2.1 管），所以这里验「能出码 + 展开路径读到最后一次写入」。
+fn twice(n: i64): i64 { n * 2 }
+
+async fn g(): i64 {
+    let mut k = 1_i64
+    defer println(k)
+    k = twice(3)
+    yield_now().await
+    k = k + 1
+    k
+}
+
+fn main() {
+    task_group {
+        let h = spawn () => {
+            let r = g().await
+            println(r)
+        }
+        h.await
+        println(9)
+    }
+}

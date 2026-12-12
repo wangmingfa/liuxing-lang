@@ -1,0 +1,27 @@
+// 回归护栏 §5.1：状态机化的 `spawn` 任务体（体内有真挂起）里的 `defer`
+// 读局部量。原缺陷：`gen_spawn_taskified` 同样不做预扫描，任务体里的
+// defer 发射时对账的是外层集合——在 `async fn` 里套 spawn 时外层集合为空，
+// debug 二进制断言 panic。任务体局部量同样提升进 env 字段，不受
+// C11 7.13.2.1 管，这里验「能出码 + 展开路径读到最后一次写入」。
+async fn runner(): i64 {
+    yield_now().await
+    task_group {
+        let h = spawn {
+            let k = 5_i64
+            defer println(k)
+            yield_now().await
+            k + 2
+        }
+        h.await
+    }
+}
+
+fn main() {
+    task_group {
+        let t = spawn () => {
+            let v = runner().await
+            println(v)
+        }
+        t.await
+    }
+}
