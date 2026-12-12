@@ -1,0 +1,105 @@
+// core/vec.lx 的 get 族（借出口径）+ 内建 Map::get。
+// 三个方法都返回 `Option<&T>` / `Option<&mut T>`：越界得 None，不 panic，
+// 与 Rust 的 `Vec::get` / `get_mut` / `first_mut` / `last_mut` / `Map::get` 同口径。
+
+struct Pt {
+    x: i32,
+    y: i32
+}
+
+fn main() {
+    let mut v: Vec<i32> = Vec::new()
+    v.push(10)
+    v.push(20)
+
+    // 1) 只读取元素：命中 / 越界 / 负下标
+    match v.get(1) {
+        Option::Some(r) => println(*r),
+        Option::None => println(-1),
+    }
+    match v.get(2) {
+        Option::Some(r) => println(*r),
+        Option::None => println(-1),
+    }
+    match v.get(-1) {
+        Option::Some(r) => println(*r),
+        Option::None => println(-1),
+    }
+
+    // 2) 可变取元素：改得动原向量
+    match v.get_mut(0) {
+        Option::Some(r) => {
+            *r = *r + 5
+        }
+        Option::None => println(-1),
+    }
+    println(v[0])
+
+    // 3) 首尾的可变借用
+    match v.first_mut() {
+        Option::Some(r) => {
+            *r = 100
+        }
+        Option::None => println(-1),
+    }
+    match v.last_mut() {
+        Option::Some(r) => {
+            *r = 200
+        }
+        Option::None => println(-1),
+    }
+    println(v[0])
+    println(v[1])
+
+    // 4) 结构体元素：借出后直接改字段
+    let mut ps: Vec<Pt> = Vec::new()
+    ps.push(Pt { x: 1, y: 2 })
+    match ps.get(0) {
+        Option::Some(p) => println(p.y),
+        Option::None => println(-1),
+    }
+    match ps.get_mut(0) {
+        Option::Some(p) => {
+            p.x = 7
+        }
+        Option::None => println(-1),
+    }
+    println(ps[0].x)
+
+    // 5) 空表：三个入口都给 None
+    let mut e: Vec<i32> = Vec::new()
+    match e.get(0) {
+        Option::Some(r) => println(*r),
+        Option::None => println("none"),
+    }
+    match e.first_mut() {
+        Option::Some(r) => println(*r),
+        Option::None => println("none"),
+    }
+
+    // 6) Map::get：命中 / 未命中 / 空表
+    let mut m: Map<str, i32> = Map::new()
+    m.insert("a", 1)
+    m.insert("b", 2)
+    match m.get("b") {
+        Option::Some(x) => println(*x),
+        Option::None => println("none"),
+    }
+    match m.get("zz") {
+        Option::Some(x) => println(*x),
+        Option::None => println("none"),
+    }
+    let mut empty: Map<str, i32> = Map::new()
+    match empty.get("a") {
+        Option::Some(x) => println(*x),
+        Option::None => println("none"),
+    }
+
+    // 7) 值类型是 str 的 Map：借出的是 str 本身
+    let mut ms: Map<i32, str> = Map::new()
+    ms.insert(7, "seven")
+    match ms.get(7) {
+        Option::Some(s) => println(*s),
+        Option::None => println("none"),
+    }
+}

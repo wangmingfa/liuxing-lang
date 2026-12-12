@@ -5708,6 +5708,28 @@ impl Checker {
                         self.eq_or_report(&vt, &val, "`insert` 的值类型不匹配");
                         return Ty::Bool;
                     }
+                    "get" => {
+                        if args.len() != 1 {
+                            self.err("LX0210", "`get` 需要 1 个参数");
+                        }
+                        if let Some((local, path)) = self.place_path(base) {
+                            self.access(local, path, AccessKind::Read);
+                        }
+                        if let Some(a) = args.first() {
+                            let kt = self.expr(a, Some(&key));
+                            self.eq_or_report(&kt, &key, "`get` 的键类型不匹配");
+                        }
+                        // 键存在时给出值的借用：`Option<&V>`。这是 v1 里 `Option`
+                        // 第一次装引用（`Option<T>` 的 `T` 可以是 `&U`），
+                        // 所以 `Map::get` 不必再退化成 `get_or(k, 默认值)`。
+                        return Ty::Named {
+                            name: "Option".into(),
+                            args: vec![Ty::Ref {
+                                mutable: false,
+                                inner: Box::new(val),
+                            }],
+                        };
+                    }
                     "get_or" => {
                         if args.len() != 2 {
                             self.err("LX0210", "`get_or` 需要 2 个参数");

@@ -18,8 +18,9 @@
 // 按值传会被当成移出，同一个键第二次用就报 LX0201。这与 Rust 的
 // `HashMap::retain(|k, v| …)` 也一致。
 //
-// 这里不提供 `Map::get`：它要返回 `Option<V>`，而 `Option::None` 需要一个 `V` 值
-// 当载体，泛型上没法凭空造出来。取值继续用内建 `get_or(key, default)`。
+// `Map::get(key) -> Option<&V>` 是内建能力（codegen 的 Map 分支）：它借出表内
+// 那份值，`None` 不需要 `V` 当载体，所以这里不用再写。纯 lx 写不出来——
+// 拿不到指向槽位的地址。
 
 impl Map<K, V> {
     // 逐个条目调用闭包，返回空（`Vec::for_each` 的 Map 版）

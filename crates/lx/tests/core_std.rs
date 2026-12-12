@@ -812,3 +812,37 @@ true
 ";
     assert_eq!(stdout, want, "stderr:\n{stderr}");
 }
+
+#[test]
+fn core_vec_get_and_map_get_match_expectation() {
+    let entry = repo_root().join("tests/core/vec_get.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = "\
+20
+-1
+-1
+15
+100
+200
+2
+7
+none
+none
+2
+none
+none
+seven
+";
+    assert_eq!(stdout, want, "stderr:\n{stderr}");
+}

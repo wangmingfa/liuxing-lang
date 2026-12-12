@@ -2,6 +2,8 @@
 //
 // 分两部分：
 //   1. 只读组合子（`&self`）：遍历、查找、取首尾；
+//      `get` / `get_mut` / `first_mut` / `last_mut` 借出元素（`Option<&T>` /
+//      `Option<&mut T>`），越界落 `None`，对标 Rust 的同名方法；
 //   2. 会改内容的方法（`&mut self`）：`reverse` / `insert` / `remove` /
 //      `truncate` / `retain` / `swap` / `extend` / `dedup`；
 //   3. 带界限的 `impl<T: Ord> Vec<T>`：`sort()`；
@@ -31,6 +33,32 @@ impl Vec<T> {
             return Option::None
         }
         return Option::Some(self[n - 1])
+    }
+
+    // 越界返回 None，否则给出元素的借用（对标 Rust 的 `Vec::get`）
+    fn get(&self, i: i64): Option<&T> {
+        if i < 0 || i >= self.len() as i64 {
+            return Option::None
+        }
+        return Option::Some(&self[i])
+    }
+
+    // 越界返回 None，否则给出元素的可变借用（对标 Rust 的 `Vec::get_mut`）
+    fn get_mut(&mut self, i: i64): Option<&mut T> {
+        if i < 0 || i >= self.len() as i64 {
+            return Option::None
+        }
+        return Option::Some(&mut self[i])
+    }
+
+    // 首 / 末个元素的可变借用（对标 Rust 的 `first_mut` / `last_mut`）
+    fn first_mut(&mut self): Option<&mut T> {
+        return self.get_mut(0)
+    }
+
+    fn last_mut(&mut self): Option<&mut T> {
+        let n = self.len() as i64
+        return self.get_mut(n - 1)
     }
 
     // 首个等于 x 的下标；未命中 -1（与字符串 `index_of` 的口径一致）
