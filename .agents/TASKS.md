@@ -9,6 +9,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| `Vec` 切片族：`split_at` / `chunks` / `windows` / `rotate_left` / `rotate_right` | doubao-agent | doubao | 12-12 21:10 | `core/vec.lx`、`tests/core/vec_slices.lx`、`crates/lx/tests/core_std.rs`、`docs/tutorial/08.collections.md` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -18,7 +19,6 @@
 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- |
 | `Set<T>` 用 lx 写组合子：`is_subset` / `is_disjoint` / `union` / `intersection` / `difference` | 中 | 新 `core/set.lx`、`tests/core/`、`docs/tutorial/08.collections.md` | `Set` 是内置类型（内部就是 `Map<T,bool>`），先写探针确认能给内置 `Set` 写 `impl`；`Set` 只有惰性 `Iter`，集合运算要先转 `Vec` 再排 |
-| `Vec` 切片族：`split_at` / `chunks` / `windows` / `rotate_left` / `rotate_right` | 中 | `core/vec.lx`、`tests/core/`、`docs/tutorial/08.collections.md` | 有 `&[T]` 切片类型就走切片（零拷贝），没有就退化成 `Vec<Vec<T>>` 拷贝——先确认走哪条，别默默复制 |
 | `Vec::iter_mut`（可变迭代器） | 大 | `crates/lx/src/codegen.rs`、`sema.rs`、`core/vec.lx` | 纯 lx 做不了，需要新的可变迭代句柄和借用检查配合。**先写设计再认领**，别直接开工 |
 | 测试覆盖巡检：`tests/core/*.lx` 里每个 `core/*.lx` 公开方法至少一条断言 | 小 | `crates/lx/tests/core_std.rs`、`tests/core/` | 只加测试不改行为，冲突面最小；适合和任何人并行 |
 | 文档一致性巡检：`docs/tutorial/08.collections.md` 的方法表 vs `core/*.lx` 实际方法 | 小 | `docs/tutorial/08.collections.md`、`README.md` | 纯文档，只补缺漏不重写别人的段落；查完把结论写进提交说明 |
