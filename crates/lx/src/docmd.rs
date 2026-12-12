@@ -7,7 +7,8 @@
 //! - 含顶层 `fn`/`struct` 等项的块：完整检查（库式代码，不需要 main）；
 //! - 纯语句片段：包进 `fn main` 后检查，若引用了上文定义的名字则视为“依赖上文”跳过；
 //! - 围栏可带标记：`no-run`（只示意，整块跳过）、`should-fail`（期望检查报错）、
-//!   `warn-ok`（块本身就在演示某个告警，告警不算文档缺陷）。
+//!   `warn-ok`（块本身就在演示某个告警，告警不算文档缺陷）。标记按词精确匹配，
+//!   不认识的标记（如手滑写成 `lx warn`）直接报错，不会静默退化成普通块。
 //!
 //! 诊断的行号会映射回 `.md` 的真实行号（在单元源码前补空行实现）。
 
@@ -29,6 +30,19 @@ impl Block {
 
     fn has_flag(&self, flag: &str) -> bool {
         self.info.split_whitespace().skip(1).any(|w| w == flag)
+    }
+
+    /// 围栏上不认识的标记（单词精确匹配，所以 `lx warn` 这类手滑不会命中任何标记，
+    /// 会被当成普通 `lx` 块——那块的告警就静默判失败了）。交给调用方报错，别吞。
+    fn unknown_flags(&self) -> Vec<&str> {
+        if !self.is_lx() {
+            return Vec::new();
+        }
+        self.info
+            .split_whitespace()
+            .skip(1)
+            .filter(|w| !KNOWN_FLAGS.contains(w))
+            .collect()
     }
 
     /// 顶层（行首无缩进）是否有 `fn main`
@@ -55,6 +69,10 @@ impl Block {
         })
     }
 }
+
+/// 围栏上认识的标记（`lx <标记> ...` 的后续单词）。
+/// 不在这里的单词一律报错：谁手滑写 `lx warn`，那块就会静默退化成普通 `lx` 块。
+const KNOWN_FLAGS: [&str; 3] = ["no-run", "should-fail", "warn-ok"];
 
 const ITEM_KWS: [&str; 12] = [
     "fn ",
@@ -186,6 +204,24 @@ fn tolerate_warnings(b: &Block, diags: &mut Vec<diagnostics::Diag>) -> Vec<&'sta
     codes
 }
 
+/// 未知围栏标记的诊断（`lx warn` 这类手滑）。
+/// 原先按词精确匹配，写错就命中不了任何标记、静默退化成普通 `lx` 块，
+/// 块里的告警于是被当成文档缺陷——报错比默默跑偏更接近真实意图。
+fn unknown_flag_error(b: &Block, path: &str) -> Option<Vec<String>> {
+    let bad = b.unknown_flags();
+    if bad.is_empty() {
+        return None;
+    }
+    Some(vec![format!(
+        "error: 未知的围栏标记 `{}`
+  --> {path}:{}
+   可用标记：{}",
+        bad.join("`、`"),
+        b.line,
+        KNOWN_FLAGS.join("、")
+    )])
+}
+
 fn check_block(b: &Block, path: &str, syntax_only: bool) -> Verdict {
     // 项定义和语句混在一起时，两种包装方式都不成立（lx 不支持嵌套 fn），只能跳过
     if shape(b) == Shape::Mixed {
@@ -263,6 +299,14 @@ pub fn check_md(path: &str, src: &str, syntax_only: bool, verify: bool) -> u8 {
 
     let (mut pass, mut skip, mut fail, mut mismatch) = (0usize, 0usize, 0usize, 0usize);
     for (i, b) in lx.iter().enumerate() {
+        if let Some(bad) = unknown_flag_error(b, path) {
+            fail += 1;
+            println!("{path}:{}  失败", b.line);
+            for l in bad {
+                eprintln!("{l}");
+            }
+            continue;
+        }
         if b.has_flag("no-run") {
             skip += 1;
             println!("{path}:{}  跳过（标记 no-run）", b.line);
@@ -464,8 +508,8 @@ fn verify_block(b: &Block, path: &str, idx: usize) -> Verdict {
         return Verdict::Skip("没有 println".to_string());
     }
 
-    let out = match exec_block(b, path, idx) {
-        RunResult::Ok { out, .. } => out,
+    let (out, warned) = match exec_block(b, path, idx) {
+        RunResult::Ok { out, warned, .. } => (out, warned),
         RunResult::Unsupported(_) => return Verdict::Skip("超出代码生成覆盖范围".to_string()),
         RunResult::Failed => return Verdict::Skip("块本身跑不通（见 `lx run`）".to_string()),
     };
@@ -527,7 +571,14 @@ fn verify_block(b: &Block, path: &str, idx: usize) -> Verdict {
             b.line
         )]);
     }
-    Verdict::Pass(format!("{checked} 行一致"))
+    if warned.is_empty() {
+        Verdict::Pass(format!("{checked} 行一致"))
+    } else {
+        Verdict::Pass(format!(
+            "{checked} 行一致；摘掉告警（{}）",
+            warned.join("、")
+        ))
+    }
 }
 
 /// `lx run` 单个块的执行结果。
@@ -535,6 +586,8 @@ enum RunResult {
     Ok {
         out: String,
         err: String,
+        /// `warn-ok` 块被摘掉的告警码（空 = 没告警）
+        warned: Vec<&'static str>,
     },
     /// 前端通过，但代码生成还没覆盖（属于实现限制，不算文档错误）
     Unsupported(Vec<String>),
@@ -552,6 +605,13 @@ pub fn run_md(path: &str, src: &str) -> u8 {
 
     let (mut ran, mut skipped, mut failed, mut unsupported) = (0usize, 0usize, 0usize, 0usize);
     for (i, b) in lx.iter().enumerate() {
+        if let Some(bad) = unknown_flag_error(b, path) {
+            failed += 1;
+            for l in bad {
+                eprintln!("{l}");
+            }
+            continue;
+        }
         if b.has_flag("no-run") || b.has_flag("should-fail") || !b.has_top_main() {
             skipped += 1;
             continue;
@@ -559,7 +619,10 @@ pub fn run_md(path: &str, src: &str) -> u8 {
         ran += 1;
         println!("\n{path}:{}  运行代码块 #{}", b.line, i + 1);
         match exec_block(b, path, i) {
-            RunResult::Ok { out, err } => {
+            RunResult::Ok { out, err, warned } => {
+                if !warned.is_empty() {
+                    println!("  摘掉告警（{}）", warned.join("、"));
+                }
                 if !out.trim().is_empty() {
                     println!("{}", out.trim_end());
                 }
@@ -594,7 +657,7 @@ fn exec_block(b: &Block, path: &str, idx: usize) -> RunResult {
     if diags.is_empty() {
         diags.extend(sema::check(&program));
     }
-    tolerate_warnings(b, &mut diags);
+    let warned = tolerate_warnings(b, &mut diags);
     if !diags.is_empty() {
         for l in render(path, &src, &diags) {
             eprintln!("{l}");
@@ -651,7 +714,7 @@ fn exec_block(b: &Block, path: &str, idx: usize) -> RunResult {
             let out = String::from_utf8_lossy(&o.stdout).to_string();
             let err = String::from_utf8_lossy(&o.stderr).to_string();
             if o.status.success() {
-                RunResult::Ok { out, err }
+                RunResult::Ok { out, err, warned }
             } else {
                 if !out.trim().is_empty() {
                     println!("{}", out.trim_end());
@@ -710,6 +773,62 @@ fn main() {
             Verdict::Pass(note) => assert!(note.contains("W0111"), "note = {note}"),
             Verdict::Fail(l) => panic!("warn-ok 应容忍告警：{l:?}"),
             Verdict::Skip(n) => panic!("不应跳过：{n}"),
+        }
+    }
+
+    /// `warn-ok` 只豁免告警：块里混进真错误时必须照旧变红。
+    /// （原先只盖了「不标记 → Fail / 标记 → Pass」一半，这一半缺了就会退化成
+    /// 「标了 warn-ok 就全绿」，告警豁免会顺手把错误也豁免掉。）
+    #[test]
+    fn warn_ok_still_fails_on_real_error() {
+        let body = "fn main() {\n    let x: i32 = \"s\"\n    println(x)\n}";
+        let plain = format!("```lx\n{body}\n```\n");
+        let bs = extract(&plain);
+        assert!(
+            matches!(check_block(&bs[0], "t.md", false), Verdict::Fail(_)),
+            "类型错误本身应判失败"
+        );
+        let marked = format!("```lx warn-ok\n{body}\n```\n");
+        let bs = extract(&marked);
+        match check_block(&bs[0], "t.md", false) {
+            Verdict::Fail(_) => {}
+            Verdict::Pass(n) => panic!("warn-ok 不应豁免真错误：{n}"),
+            Verdict::Skip(n) => panic!("不应跳过：{n}"),
+        }
+    }
+
+    /// 未知围栏标记报错：`lx warn` 这类手滑不能静默退化成普通 `lx` 块
+    #[test]
+    fn unknown_fence_flag_is_reported() {
+        let b = &extract("```lx warn\nlet a = 1\n```\n")[0];
+        assert_eq!(b.unknown_flags(), vec!["warn"]);
+        let lines = unknown_flag_error(b, "t.md").expect("应报错");
+        assert!(lines[0].contains("未知的围栏标记 `warn`"), "{lines:?}");
+        assert!(
+            lines[0].contains("no-run、should-fail、warn-ok"),
+            "{lines:?}"
+        );
+        // 认得的标记不报
+        let ok = &extract("```lx no-run warn-ok\nlet a = 1\n```\n")[0];
+        assert!(ok.unknown_flags().is_empty());
+        assert!(unknown_flag_error(ok, "t.md").is_none());
+        // 非 lx 围栏上的词是语言名/参数，不算标记
+        let text = &extract("```text\nfoo\n```\n")[0];
+        assert!(text.unknown_flags().is_empty());
+    }
+
+    /// `exec_block` 把摘掉的告警带出来（原来直接丢弃，静默）
+    #[test]
+    fn exec_block_reports_tolerated_warnings() {
+        let body = "struct R { tag: str }\n\
+             impl R { fn drop() { println(self.tag) } }\n\
+             fn main() {\n    let r = R { tag: \"x\" }\n    let g = () => r.tag\n    println(g())\n}";
+        let md = format!("```lx warn-ok\n{body}\n```\n");
+        let bs = extract(&md);
+        match exec_block(&bs[0], "t.md", 0) {
+            RunResult::Ok { warned, .. } => assert!(warned.contains(&"W0111"), "{warned:?}"),
+            RunResult::Unsupported(l) => panic!("不应超出代码生成：{l:?}"),
+            RunResult::Failed => panic!("不应失败"),
         }
     }
 
