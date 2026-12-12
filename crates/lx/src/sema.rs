@@ -563,7 +563,10 @@ impl Checker {
                 if susp.contains(caller) {
                     continue;
                 }
-                if callees.iter().any(|c| is_suspend_origin(c) || susp.contains(c)) {
+                if callees
+                    .iter()
+                    .any(|c| is_suspend_origin(c) || susp.contains(c))
+                {
                     susp.insert(caller.clone());
                     changed = true;
                 }
@@ -4241,10 +4244,7 @@ impl Checker {
         // 结果可继续 `.await`，也可再套一层。
         //   with_timeout(deadline: i64, f: Future<T>) -> Future<Result<T, Timeout>>
         //   race(a: Future<T>, b: Future<T>)            -> Future<T>
-        if matches!(
-            callee_name.as_deref(),
-            Some("with_timeout") | Some("race")
-        ) {
+        if matches!(callee_name.as_deref(), Some("with_timeout") | Some("race")) {
             let is_timeout = callee_name.as_deref() == Some("with_timeout");
             if args.len() != 2 {
                 self.err(
@@ -4274,11 +4274,7 @@ impl Checker {
             };
             if is_timeout {
                 if let Some(d) = tys.first().cloned() {
-                    self.expect(
-                        &d,
-                        &Ty::Int(IntTy::I64),
-                        "`with_timeout` 的 deadline 实参",
-                    );
+                    self.expect(&d, &Ty::Int(IntTy::I64), "`with_timeout` 的 deadline 实参");
                 }
                 let inner = match tys.get(1).cloned() {
                     Some(Ty::Future(out)) => *out,
@@ -4307,11 +4303,7 @@ impl Checker {
                 Some(other) => bad(self, &other, false),
             };
             if !matches!(first, Ty::Error) && !matches!(second, Ty::Error) {
-                self.expect(
-                    &second,
-                    &first,
-                    "`race` 两个分支的 Future 输出类型必须一致",
-                );
+                self.expect(&second, &first, "`race` 两个分支的 Future 输出类型必须一致");
             }
             let out = if matches!(first, Ty::Error) {
                 second
@@ -10649,7 +10641,10 @@ fn main() {
 }
 "#;
         let got = codes(src);
-        assert!(got.iter().filter(|c| **c == "LX0210").count() >= 2, "{got:?}");
+        assert!(
+            got.iter().filter(|c| **c == "LX0210").count() >= 2,
+            "{got:?}"
+        );
     }
 
     #[test]
