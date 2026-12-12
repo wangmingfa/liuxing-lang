@@ -19,9 +19,13 @@ use std::fmt::Write as _;
 use crate::ast::*;
 use crate::diagnostics::{Diag, Span};
 
+/// M10：句柄 `.await` 的伪挂起源标记（不是合法标识符，不会和函数名撞）。
+/// 只用来把「顶层语句位置 await 了句柄」这件事带进传染不动点。
+const HANDLE_AWAIT_ORIGIN: &str = "lx@handle-await";
+
 /// M8：内建挂起源名单（与 sema、手册一致）。
 fn is_suspend_origin(name: &str) -> bool {
-    matches!(name, "yield_now" | "sleep" | "with_timeout" | "race")
+    matches!(name, "yield_now" | "sleep" | "with_timeout" | "race") || name == HANDLE_AWAIT_ORIGIN
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -287,6 +291,33 @@ fn collect_suspend_stmts(stmts: &[Stmt], out: &mut Vec<String>) {
             }
             StmtKind::Expr { expr, .. } => collect_suspend_edges(expr, out),
             _ => {}
+        }
+    }
+}
+
+/// M10（§16.3）：顶层语句里的句柄 `.await`。形态判据：base 不是「单段 Path
+/// 的直接调用」——那一定是 async fn 调用 / 挂起源内建 / 组合子，剩下的
+/// `h.await`（局部句柄）与「局部 Future 的 await」都落到这里；后者在状态机体
+/// 里仍走同步等待，不影响语义（详见 gen_sm_boundary）。
+fn is_handle_await_init(init: &Expr) -> bool {
+    let ExprKind::Await { base } = &init.kind else {
+        return false;
+    };
+    !matches!(&base.kind, ExprKind::Call { callee, .. }
+        if matches!(&callee.kind, ExprKind::Path(p) if p.len() == 1))
+}
+
+/// M10：把句柄挂起源记进 async fn 的 await 边（只看函数体顶层语句）。
+/// 嵌套块里的句柄 await 仍是同步阻塞等待（v0 边界，手册 §17.16），不传染。
+fn collect_handle_await_stmts(stmts: &[Stmt], out: &mut Vec<String>) {
+    for st in stmts {
+        let init = match &st.kind {
+            StmtKind::Let { init, .. } => init,
+            StmtKind::Expr { expr, .. } => expr,
+            _ => continue,
+        };
+        if is_handle_await_init(init) {
+            out.push(HANDLE_AWAIT_ORIGIN.to_string());
         }
     }
 }
@@ -3020,6 +3051,10 @@ struct lx_task_group {
     struct lx_task_group *sibling;     /* 父组 first_child 链上的下一个子组 */
 };
 
+/* M10（§16.3）：句柄 await 的等待方链——挂起等待用 waker 重新入队，不占
+   线程；节点是 malloc 的纯 C 小结构，不进出 GC 堆。 */
+typedef struct lx_hwait { void *waker; struct lx_hwait *next; } lx_hwait;
+
 typedef struct lx_task_handle lx_task_handle;
 struct lx_task_handle {
     lx_task_group *group;
@@ -3040,6 +3075,7 @@ struct lx_task_handle {
     pthread_cond_t cv;
     lx_closure task;        /* 任务闭包；由句柄保持 GC 可达 */
     lx_str panic_msg;
+    lx_hwait *waiters;      /* M10：句柄 await 的挂起等待方链 */
     struct lx_task_handle *kprev, *knext;   /* 组的 kids 链（纯 C 链表，不进 GC 堆） */
 };
 
@@ -3201,6 +3237,67 @@ static void lx_waker_wake(void *w) {
         lx_task_resubmit(h);
     }
     pthread_mutex_unlock(&h->mtx);
+}
+
+/* M10（§16.3）：句柄 `.await` 的真挂起。Ready 返回 0（结果在 lx_task_ret）；
+   Pending 返回 1，并把等待方 waker 登记到句柄的等待链上。登记与「done
+   判定」在同一把句柄锁内完成，完成路径也在同一把锁里摘链——不会丢唤醒。
+   同一 waker 只登记一次：被取消唤醒重入 poll 时不会挂两份。 */
+static int lx_task_await_poll(lx_task_handle *h, void *w) {
+    lx_hwait *n;
+    if (!h) return 0;
+    if (!w) {
+        /* 没有 waker（不在执行器任务里驱动）：退回同步阻塞，保证不挂死 */
+        lx_gc_mark_waiter();
+        pthread_mutex_lock(&h->mtx);
+        while (!h->done) pthread_cond_wait(&h->cv, &h->mtx);
+        pthread_mutex_unlock(&h->mtx);
+        lx_gc_unmark_waiter();
+        return 0;
+    }
+    pthread_mutex_lock(&h->mtx);
+    if (h->done) { pthread_mutex_unlock(&h->mtx); return 0; }
+    for (n = h->waiters; n; n = n->next) {
+        if (n->waker == w) { pthread_mutex_unlock(&h->mtx); return 1; }
+    }
+    n = (lx_hwait *)malloc(sizeof(lx_hwait));
+    if (!n) { pthread_mutex_unlock(&h->mtx); return 1; }
+    n->waker = w;
+    n->next = h->waiters;
+    h->waiters = n;
+    pthread_mutex_unlock(&h->mtx);
+    return 1;
+}
+
+/* M10：任务完成统一出口——done 置位、叫醒 condvar 等待者（同步 await 与
+   release 兜底），再摘链唤醒挂起等待者。唤醒放到锁外做，避免「句柄锁 →
+   等待方句柄锁」的嵌套。 */
+static void lx_task_finish(lx_task_handle *h) {
+    lx_hwait *w;
+    pthread_mutex_lock(&h->mtx);
+    h->done = 1;
+    pthread_cond_broadcast(&h->cv);
+    w = h->waiters;
+    h->waiters = (lx_hwait *)0;
+    pthread_mutex_unlock(&h->mtx);
+    while (w) {
+        lx_hwait *nx = w->next;
+        lx_waker_wake(w->waker);
+        free(w);
+        w = nx;
+    }
+}
+
+/* M10：挂起等待结束后的取值入口（panic 照 §5 传给等待方，joined 只置一次） */
+static void *lx_task_await_done(lx_task_handle *h) {
+    pthread_mutex_lock(&h->mtx);
+    h->joined = 1;
+    pthread_mutex_unlock(&h->mtx);
+    if (h->has_panic) {
+        lx_panicking = 0;
+        lx_panic_raise(h->panic_msg);
+    }
+    return lx_task_ret(h);
 }
 
 /* M7：`yield_now` 内建挂起源。首次 poll：唤醒 waker（任务重新入队，让出
@@ -4461,6 +4558,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 if f.is_async && self.fns.contains_key(&f.name) {
                     let mut callees = Vec::new();
                     collect_suspend_block(&f.body, &mut callees);
+                    collect_handle_await_stmts(&f.body.stmts, &mut callees);
                     edges.insert(f.name.clone(), callees);
                 }
             }
@@ -4513,7 +4611,12 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
     }
 
     /// await 的内层是否真挂起（`yield_now` 内建或 suspending async fn 调用）
-    fn is_suspending_base(&self, base: &Expr) -> bool {
+    fn is_suspending_base(&mut self, base: &Expr) -> bool {
+        // M10：句柄上的 await 也是挂起源（只有顶层语句位置会切边界；嵌套
+        // 位置走表达式臂的同步等待，见 ExprKind::Await 的 codegen）
+        if matches!(self.peek_ty(base), Some(CTy::TaskHandle(_))) {
+            return true;
+        }
         if let ExprKind::Call { callee, .. } = &base.kind {
             if let ExprKind::Path(p) = &callee.kind {
                 if p.len() == 1 {
@@ -4703,6 +4806,53 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let _ = writeln!(s, "    case {}: {{", k + 1);
     }
 
+    /// M10（§16.3）：句柄 `.await` 的语句级挂起边界。与匿名 Future 边界的
+    /// 差别：句柄自己就是结果槽（`lx_task_ret`），没有内层 poll 结构，
+    /// poll 一次只看 `done`。`_pK` 槽只存句柄指针（纯 C 内存；挂起期间由
+    /// 调用方作用域的 release 路径保证不被释放——release 会先等 done）。
+    fn gen_sm_boundary_handle(
+        &mut self,
+        base: &Expr,
+        inner: &CTy,
+        bind: Option<&str>,
+        s: &mut String,
+        wants_tail: bool,
+    ) {
+        let sm = self.sm.as_mut().expect("挂起边界只在状态机体里生成");
+        let k = sm.p_slots;
+        sm.p_slots += 1;
+        sm.fields
+            .push((format!("_p{k}"), CTy::TaskHandle(Box::new(CTy::Unit))));
+        let (hcode, _) = self.expr(base);
+        let ret_is_unit = *inner == CTy::Unit;
+        let retc = inner.c();
+        let _ = writeln!(
+            s,
+            "    if (!e->_p{k}) {{ e->_p{k} = (lx_task_handle *)({hcode}); }}"
+        );
+        let _ = writeln!(
+            s,
+            "    if (lx_task_await_poll(e->_p{k}, _w)) {{ e->_state = {}; lx_gc_scope_pop(); return 1; }}",
+            k + 1
+        );
+        if let Some(name) = bind {
+            if ret_is_unit {
+                let _ = writeln!(s, "    (void)lx_task_await_done(e->_p{k});");
+            } else {
+                let slot = self.declare_slot(name, inner);
+                let _ = writeln!(s, "    {slot} = *({retc} *)lx_task_await_done(e->_p{k});");
+            }
+        } else if wants_tail && !ret_is_unit {
+            let _ = writeln!(
+                s,
+                "    {{ {retc} *_hv = ({retc} *)lx_task_await_done(e->_p{k}); if (_ret) {{ memcpy(_ret, _hv, sizeof({retc})); }} }}"
+            );
+        } else {
+            let _ = writeln!(s, "    (void)lx_task_await_done(e->_p{k});");
+        }
+        let _ = writeln!(s, "    e->_p{k} = (lx_task_handle *)0;");
+    }
+
     /// 语句级挂起边界（一个 case 的内容，case 括号由 open_boundary_case
     /// 打开、gen_sm_block 统一关闭）：
     /// `if (!e->_pK) { 构造内层 future; }` → poll → Pending 存 state=k+1
@@ -4716,6 +4866,13 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         s: &mut String,
         wants_tail: bool,
     ) {
+        // M10：句柄 await 的边界形态与匿名 Future 不同（没有内层 poll
+        // 结构，句柄自己就是结果槽），单独发射
+        if let Some(CTy::TaskHandle(inner)) = self.peek_ty(base) {
+            let inner = (*inner).clone();
+            self.gen_sm_boundary_handle(base, &inner, bind, s, wants_tail);
+            return;
+        }
         let sm = self.sm.as_mut().expect("挂起边界只在状态机体里生成");
         let k = sm.p_slots;
         sm.p_slots += 1;
@@ -5160,7 +5317,9 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         }
         let mut p_nulls = String::new();
         for k in 0..p_slots {
-            let _ = writeln!(p_nulls, "    _e->_p{k} = (lx_future *)0;");
+            // M10：_pK 槽可能是 anonymous Future，也可能是句柄（lx_task_handle*），
+            // 构造端统一用空指针字面量清槽（隐式转换，两种槽型都合法）
+            let _ = writeln!(p_nulls, "    _e->_p{k} = (void *)0;");
         }
         let ret_size_c = if ret == CTy::Unit {
             "sizeof(lx_future)".to_string()
@@ -5176,7 +5335,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
     /// spawn 任务体是否需要任务化：块体顶层语句出现真挂起 await（sema
     /// 已保证真挂起 await 只能在语句位置、只能在 spawn 任务体，这里只认
     /// 顶层树根——嵌套位置 sema 报 E0408，到这里说明漏拦）
-    fn spawn_body_suspends(&self, cb: &ClosureBody) -> bool {
+    fn spawn_body_suspends(&mut self, cb: &ClosureBody) -> bool {
         let ClosureBody::Block(b) = cb else {
             return false;
         };
@@ -5185,10 +5344,18 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 matches!(init.kind, ExprKind::Await { .. }) && self.is_suspending_base_by_init(init)
             }
             _ => false,
+        }) || b.stmts.iter().any(|st| match &st.kind {
+            // M10：句柄 await 在进入任务体 env 前拿不到类型（`let b = ...`
+            // 还没绑定），只能用形态判据——宁可把任务化多算一点：没有真
+            // 边界的任务体就是单 case 状态机，语义不变。
+            StmtKind::Let { init, .. } | StmtKind::Expr { expr: init, .. } => {
+                is_handle_await_init(init)
+            }
+            _ => false,
         })
     }
 
-    fn is_suspending_base_by_init(&self, init: &Expr) -> bool {
+    fn is_suspending_base_by_init(&mut self, init: &Expr) -> bool {
         if let ExprKind::Await { base } = &init.kind {
             return self.is_suspending_base(base);
         }
@@ -5350,7 +5517,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         }
         let mut p_nulls = String::new();
         for k in 0..p_slots {
-            let _ = writeln!(p_nulls, "    e->_p{k} = (lx_future *)0;");
+            let _ = writeln!(p_nulls, "    e->_p{k} = (void *)0;");
         }
         let lit = format!(
             "__extension__ ({{ {env_name} *e = ({env_name}*)lx_gc_alloc(sizeof({env_name}));\n    lx_gc_keep(e);\n{assigns}    e->_state = 0;\n{p_nulls}    (lx_closure){{ .fn = (void*)&{name}, .env = e }}; }})"
@@ -11639,11 +11806,11 @@ static void __N___clear(__N__ *m) {
                 };
                 let body_src = if taskified {
                     format!(
-                        "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        lx_str m = lx_panic_msg;\n        char *buf = (char *)malloc((size_t)m.len + 1);\n        if (buf) {{ memcpy(buf, m.data, (size_t)m.len); buf[m.len] = '\\0'; }}\n        _h->has_panic = 1;\n        _h->panic_msg.data = buf;\n        _h->panic_msg.len = m.len;\n        lx_panicking = 0;\n        lx_gc_root_remove(_h->tsm_env);\n    }}\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    pthread_mutex_lock(&_h->mtx);\n    _h->done = 1;\n    pthread_cond_broadcast(&_h->cv);\n    pthread_mutex_unlock(&_h->mtx);\n    lx_task_group_task_done(_h->group);\n"
+                        "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        lx_str m = lx_panic_msg;\n        char *buf = (char *)malloc((size_t)m.len + 1);\n        if (buf) {{ memcpy(buf, m.data, (size_t)m.len); buf[m.len] = '\\0'; }}\n        _h->has_panic = 1;\n        _h->panic_msg.data = buf;\n        _h->panic_msg.len = m.len;\n        lx_panicking = 0;\n        lx_gc_root_remove(_h->tsm_env);\n    }}\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_task_finish(_h);\n    lx_task_group_task_done(_h->group);\n"
                     )
                 } else {
                     format!(
-                        "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        lx_str m = lx_panic_msg;\n        char *buf = (char *)malloc((size_t)m.len + 1);\n        if (buf) {{ memcpy(buf, m.data, (size_t)m.len); buf[m.len] = '\\0'; }}\n        _h->has_panic = 1;\n        _h->panic_msg.data = buf;\n        _h->panic_msg.len = m.len;\n        lx_panicking = 0;\n    }}\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    pthread_mutex_lock(&_h->mtx);\n    _h->done = 1;\n    pthread_cond_broadcast(&_h->cv);\n    pthread_mutex_unlock(&_h->mtx);\n    lx_task_group_task_done(_h->group);\n"
+                        "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        lx_str m = lx_panic_msg;\n        char *buf = (char *)malloc((size_t)m.len + 1);\n        if (buf) {{ memcpy(buf, m.data, (size_t)m.len); buf[m.len] = '\\0'; }}\n        _h->has_panic = 1;\n        _h->panic_msg.data = buf;\n        _h->panic_msg.len = m.len;\n        lx_panicking = 0;\n    }}\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_task_finish(_h);\n    lx_task_group_task_done(_h->group);\n"
                     )
                 };
                 self.lambdas.push((
@@ -11710,7 +11877,7 @@ static void __N___clear(__N__ *m) {
                     )
                 };
                 let body_src = format!(
-                    "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        lx_str m = lx_panic_msg;\n        char *buf = (char *)malloc((size_t)m.len + 1);\n        if (buf) {{ memcpy(buf, m.data, (size_t)m.len); buf[m.len] = '\\0'; }}\n        _h->has_panic = 1;\n        _h->panic_msg.data = buf;\n        _h->panic_msg.len = m.len;\n        lx_panicking = 0;\n    }}\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    pthread_mutex_lock(&_h->mtx);\n    _h->done = 1;\n    pthread_cond_broadcast(&_h->cv);\n    pthread_mutex_unlock(&_h->mtx);\n    lx_task_group_task_done(_h->group);\n"
+                    "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        lx_str m = lx_panic_msg;\n        char *buf = (char *)malloc((size_t)m.len + 1);\n        if (buf) {{ memcpy(buf, m.data, (size_t)m.len); buf[m.len] = '\\0'; }}\n        _h->has_panic = 1;\n        _h->panic_msg.data = buf;\n        _h->panic_msg.len = m.len;\n        lx_panicking = 0;\n    }}\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_task_finish(_h);\n    lx_task_group_task_done(_h->group);\n"
                 );
                 self.lambdas.push((
                     name.clone(),
@@ -16581,6 +16748,85 @@ fn main() {
         );
         // 阻塞任务体编译成可挂起的 poll 形态（不是同步 trampoline）
         assert!(c.contains("int _pr;"), "阻塞任务体没有编译成挂起可恢复形态");
+    }
+
+    #[test]
+    fn handle_await_suspends_and_wakes_via_waiters() {
+        // M10（§16.3）：async fn 顶层语句位置 await 句柄——生成句柄边界
+        //（poll → 存 state → Pending 让出；Ready 取值），完成方经等待链唤醒
+        let (c, d) = gen_c(
+            "blocking fn rd(n: i64): i64 { n }
+async fn w(): i64 {
+    let b = spawn_blocking { rd(1) }
+    let v: i64 = b.await
+    v
+}
+fn main() {
+    task_group {
+        let h = spawn w().await
+        let vv: i64 = h.await
+        println(vv)
+    }
+    println(pending_timers())
+}",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("if (lx_task_await_poll(e->_p0, _w)) { e->_state = 1; lx_gc_scope_pop(); return 1; }"),
+            "没有生成句柄挂起边界（avam 没切出 case）"
+        );
+        assert!(
+            c.contains("lx_task_await_done(e->_p0)"),
+            "Ready 路径没有取句柄结果"
+        );
+        assert!(
+            c.contains("lx_task_handle * _p0;"),
+            "边界槽不是句柄类型（应存 lx_task_handle *）"
+        );
+        assert!(
+            c.contains("typedef struct lx_hwait") && c.contains("lx_hwait *waiters;"),
+            "句柄没有等待方链"
+        );
+        assert!(
+            c.contains("static void lx_task_finish(lx_task_handle *h)")
+                && c.contains("lx_task_finish(_h);"),
+            "任务体没有走统一完成出口"
+        );
+        assert!(
+            c.contains("lx_waker_wake(w->waker);"),
+            "完成路径没有唤醒挂起的等待方"
+        );
+    }
+
+    #[test]
+    fn handle_await_inside_task_group_stays_blocking() {
+        // M10 v0 边界（手册 §17.16）：`task_group` 块内是嵌套块，切边界会
+        // 跳过组上下文初始化，因此组内 `h.await` 仍是同步阻塞等待
+        let (c, d) = gen_c(
+            "blocking fn rd(n: i64): i64 { n }
+async fn w(): i64 {
+    let mut r: i64 = 0
+    task_group {
+        let b = spawn_blocking { rd(3) }
+        let v: i64 = b.await
+        r = v
+    }
+    r
+}
+fn main() {
+    let h = spawn_blocking { rd(4) }
+    println(h.await)
+}",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            !c.contains("lx_task_await_poll(e->"),
+            "组内嵌套位置的句柄 await 不应切成真挂起"
+        );
+        assert!(
+            c.contains("lx_task_wait("),
+            "组内嵌套位置的句柄 await 应走同步等待"
+        );
     }
 
     #[test]

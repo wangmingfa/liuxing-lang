@@ -118,8 +118,12 @@ pub enum Ty {
 /// codegen 侧有一份同名名单（`compute_suspending`），
 /// 两边不一致时 LX0251 fail loud。
 pub(crate) fn is_suspend_origin(name: &str) -> bool {
-    matches!(name, "yield_now" | "sleep" | "with_timeout" | "race")
+    matches!(name, "yield_now" | "sleep" | "with_timeout" | "race") || name == HANDLE_AWAIT_ORIGIN
 }
+
+/// M10：句柄 `.await` 的伪挂起源标记（与 codegen 侧同名常量一致；不是合法
+/// 标识符，不会和函数名撞）。只在「顶层语句位置 await 了句柄」时进 await 边。
+pub(crate) const HANDLE_AWAIT_ORIGIN: &str = "lx@handle-await";
 
 impl Default for Ty {
     fn default() -> Ty {
@@ -3796,6 +3800,23 @@ impl Checker {
                     Ty::Named { name, args }
                         if (name == "JoinHandle" || name == "TaskHandle") && args.len() == 1 =>
                     {
+                        // M10（§16.3）：`TaskHandle` 在语句位置（let 初始化 /
+                        // 表达式语句树根）且不在嵌套块内的 `.await` 是挂起点：
+                        // 真挂起、让出 worker，完成方唤醒。其它位置（`println(h.await)`、
+                        // `task_group` 块内、嵌套控制流里）仍是 M3/M4 的同步
+                        // 阻塞等待（v0 边界，手册 §17.16）。
+                        if name == "TaskHandle"
+                            && self.await_stmt_site
+                            && self.nest_depth == 0
+                            && (self.in_async > 0 || self.task_body_depth > 0)
+                        {
+                            if let Some(caller) = self.cur_async_fn.clone() {
+                                self.suspend_edges
+                                    .entry(caller)
+                                    .or_default()
+                                    .push(HANDLE_AWAIT_ORIGIN.to_string());
+                            }
+                        }
                         args[0].clone()
                     }
                     // §16.3：Future 的 await 只在 async 上下文合法——async fn
@@ -10924,6 +10945,49 @@ fn main() {
 "#;
         let got = codes(src);
         assert!(!got.contains(&"E0409"), "{got:?}");
+    }
+
+    #[test]
+    fn handle_await_at_stmt_root_makes_boundary() {
+        // M10（§16.3）：async fn 顶层语句位置 await 句柄 → 该 fn 进挂起集合。
+        // 证据：下游把它的调用放在嵌套位置会被 E0408 拦住（sema 与 codegen
+        // 的挂起源集合必须一致，否则 codegen 报 LX0251）
+        let ok = r#"
+async fn leaf(): i64 {
+    sleep(1).await
+    1
+}
+async fn outer(): i64 {
+    let b = spawn_blocking { leaf().await }
+    let v: i64 = b.await
+    v
+}
+fn main() {
+    let h = spawn_blocking { outer().await }
+    println(h.await)
+}
+"#;
+        assert!(diags_of(ok).is_empty(), "{:?}", codes(ok));
+        let bad = r#"
+async fn leaf(): i64 {
+    sleep(1).await
+    1
+}
+async fn outer(): i64 {
+    let b = spawn_blocking { leaf().await }
+    let v: i64 = b.await
+    v
+}
+async fn nested(): i64 {
+    println(outer().await)
+    0
+}
+fn main() {
+    println(0)
+}
+"#;
+        let got = codes(bad);
+        assert!(got.contains(&"E0408"), "{got:?}");
     }
 
     #[test]

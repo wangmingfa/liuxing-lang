@@ -1,0 +1,85 @@
+// examples/handle_await.lx —— 句柄 `.await` 的真挂起（M10，§16.3 / §17.16）
+//
+// v0 边界：只有「能切状态机边界的位置」才会真挂起——async fn 体 /
+// spawn 任务体的**顶层语句**。`spawn` 被 E0410 限制在 `task_group` 块内，
+// 而组内语句是嵌套块（切边界会跳过组上下文初始化），所以组内 `h.await`
+// 仍是 M4 的同步阻塞等待；`spawn_blocking` 不要求组，因此 async fn 里
+// await 阻塞池句柄是最直接的真挂起场景。
+//
+// 断言：
+//   1) await 一个还在跑的任务时，当前 worker 让出：别的任务照常推进。
+//      `before / tick / after` 这个顺序只有真挂起才会出现——用
+//      `LX_THREADS=1` 跑一遍最直观：阻塞等待时 tick 只能排在 after 之后。
+//   2) await 已完成的任务立即返回（不进等待链、不重入队）。
+//   3) 取消后再 await 仍拿到该任务自己的值（不伪造结果）。
+//   4) `task_group` 内的句柄 await 照常工作（v0 走阻塞回退）。
+//   5) 全部计时器归还：pending_timers() == 0。
+
+blocking fn crunch(n: i64): i64 {
+    let mut i: i64 = 0
+    while i < n { i += 1 }
+    n
+}
+
+async fn ticker(): i64 {
+    sleep(20).await
+    println("tick")
+    1
+}
+
+// 1) 真挂起：await 阻塞池上还在跑的任务
+async fn submit(): i64 {
+    let b = spawn_blocking {
+        sleep(150).await
+        let r: i64 = 1500
+        r
+    }
+    println("before")
+    let v: i64 = b.await
+    println("after")
+    v
+}
+
+// 2) 已完成：先睡一段让任务跑完，再 await
+async fn wait_done(): i64 {
+    let b = spawn_blocking { crunch(1000) }
+    sleep(80).await
+    let v: i64 = b.await
+    v
+}
+
+// 3) 取消后再 await：仍返回任务自己的值
+async fn wait_cancelled(): i64 {
+    let b = spawn_blocking {
+        sleep(1000).await
+        let nine: i64 = 9
+        nine
+    }
+    b.cancel()
+    let v: i64 = b.await
+    v
+}
+
+fn main() {
+    task_group {
+        let s = spawn submit().await
+        let t = spawn ticker().await
+        let d = spawn wait_done().await
+        let c = spawn wait_cancelled().await
+        let vs: i64 = s.await
+        let vt: i64 = t.await
+        let vd: i64 = d.await
+        let vc: i64 = c.await
+        println(vs)
+        println(vt)
+        println(vd)
+        println(vc)
+    }
+    // 4) task_group 内的句柄 await（v0：阻塞回退，语义不变）
+    task_group {
+        let a = spawn_blocking { crunch(1000) }
+        let v: i64 = a.await
+        println(v)
+    }
+    println(pending_timers())
+}
