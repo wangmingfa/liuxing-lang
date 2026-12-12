@@ -9,6 +9,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| `str` 切分族：`split_once` / `rsplit_once` / `splitn` / `trim_matches` | doubao-agent | doubao | 12-12 11:05 | `core/str.lx`、`tests/core/str_split.lx`、`crates/lx/tests/core_std.rs`、`docs/tutorial/08.collections.md` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -18,7 +19,6 @@
 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- |
 | `Set<T>` 用 lx 写组合子：`is_subset` / `is_disjoint` / `union` / `intersection` / `difference` | 中 | 新 `core/set.lx`、`tests/core/`、`docs/tutorial/08.collections.md` | `Set` 是内置类型（内部就是 `Map<T,bool>`），先写探针确认能给内置 `Set` 写 `impl`；`Set` 只有惰性 `Iter`，集合运算要先转 `Vec` 再排 |
-| `str` 补 Rust 有而这里没有的切分：`split_once` / `rsplit_once` / `splitn` / `trim_matches` | 小 | `core/str.lx`、`tests/core/`、`docs/tutorial/08.collections.md` | `split_once` 要返回 `Option<(str, str)>`，先验证元组里放 `str` 的借用是否成立 |
 | `Vec` 切片族：`split_at` / `chunks` / `windows` / `rotate_left` / `rotate_right` | 中 | `core/vec.lx`、`tests/core/`、`docs/tutorial/08.collections.md` | 有 `&[T]` 切片类型就走切片（零拷贝），没有就退化成 `Vec<Vec<T>>` 拷贝——先确认走哪条，别默默复制 |
 | `Ordering::then` / `then_with`（多键排序链式比较） | 小 | `core/ord.lx`、`tests/core/` | `enum` 不能 `impl Ord` 是已知限制，但 `then` 只是「不等就返回 self」，不涉及比大小，应该能做 |
 | `char::to_digit` 支持任意进制（Rust 是 `to_digit(radix)`） | 小 | `core/char.lx`、`docs/` | lx 没有重载，改签名会破现有调用；要么加 `to_digit_radix`，要么在文档里写清取舍——先决定再动手 |
