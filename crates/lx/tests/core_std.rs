@@ -893,6 +893,43 @@ empty
 }
 
 #[test]
+fn core_vec_iter_mut_expectation() {
+    let entry = repo_root().join("tests/core/vec_iter_mut.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = "\
+2
+4
+6
+3
+3
+7
+2
+zz
+0
+0
+2
+99
+20
+0
+0
+1
+20
+";
+    assert_eq!(stdout, want, "vec_iter_mut.lx stdout 不符");
+}
+
+#[test]
 fn core_set_ops_expectation() {
     let entry = repo_root().join("tests/core/set_ops.lx");
     assert!(entry.exists(), "找不到用例：{}", entry.display());

@@ -6426,8 +6426,9 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             }
             ExprKind::Call { callee, args } => match &callee.kind {
                 ExprKind::Field { base, name } => match name.as_str() {
-                    // `iter()` 无形参，这里只认方法名（接收者是否 Vec 交给语义层判）
-                    "iter" | "keys" | "values" | "pairs" => args.is_empty(),
+                    // `iter()` / `iter_mut()` 无形参，这里只认方法名
+                    // （接收者是否 Vec 交给语义层判）
+                    "iter" | "iter_mut" | "keys" | "values" | "pairs" => args.is_empty(),
                     "map" | "filter" | "take" | "skip" | "enumerate" | "zip" => {
                         self.is_iter_expr(base)
                     }
@@ -6808,6 +6809,30 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                     ),
                     Some(acc_ty),
                 ))
+            }
+            // ---- 可变迭代器入口：`next` 写的是元素地址 ----
+            // 元素类型取 `&mut T`，句柄里 `{o} *out` 自然变成 `T **`，
+            // `for` 展开成 `T *__x` 后 `*x = …` 就地落回缓冲区，循环代码不用改。
+            "iter_mut" => {
+                if !args.is_empty() {
+                    self.err("LX0251", "`iter_mut` 不接受参数", span);
+                }
+                self.block_id += 1;
+                let id = self.block_id;
+                let ref_elem = CTy::Ref(Box::new(elem.clone()), true);
+                let hname = self.ensure_iter(&ref_elem);
+                let expr = self.iter_state_expr(
+                    id,
+                    &format!("{src_ty} src; int64_t i;"),
+                    &src(id),
+                    &format!("_sp{id}->src = _src{id}; _sp{id}->i = 0;"),
+                    &ref_elem,
+                    &format!(
+                        "if (s->i >= s->src.len) return false; \
+                         *out = &(({e} *)s->src.data)[s->i]; s->i += 1; return true;"
+                    ),
+                );
+                Some((expr, Some(CTy::Named(hname))))
             }
             // ---- B9.2b：惰性迭代器入口 ----
             "iter" => {
@@ -13775,7 +13800,7 @@ static void __N___clear(__N__ *m) {
                     }
                     // ---- B9.2c：切片组合子，与 Vec 共用展开（句柄同为 {data,len}）----
                     "for_each" | "any" | "all" | "filter" | "map" | "take" | "skip"
-                    | "enumerate" | "zip" | "reduce" | "fold" | "iter" => {
+                    | "enumerate" | "zip" | "reduce" | "fold" | "iter" | "iter_mut" => {
                         if let Some(r) = self.seq_combinator(name, args, &elem, &sname, &b, span) {
                             return r;
                         }
@@ -14161,8 +14186,12 @@ static void __N___clear(__N__ *m) {
                     }
                     // ---- B9.2c：组合子交给公共实现（Vec 与切片共用同一份展开）----
                     "for_each" | "any" | "all" | "filter" | "map" | "take" | "skip"
-                    | "enumerate" | "zip" | "reduce" | "fold" | "iter" => {
-                        if let Some(r) = self.seq_combinator(name, args, &elem, &vname, &b, span) {
+                    | "enumerate" | "zip" | "reduce" | "fold" | "iter" | "iter_mut" => {
+                        // `&mut Vec<T>` / `&Vec<T>` 接收者拿到的是指针，组合子要的是
+                        // 句柄值（迭代器状态里存一份句柄副本），所以先解一层。
+                        let src = if by_ref { format!("(*{b})") } else { b.clone() };
+                        if let Some(r) = self.seq_combinator(name, args, &elem, &vname, &src, span)
+                        {
                             return r;
                         }
                     }
@@ -18325,6 +18354,27 @@ fn main() {
         assert!(
             c.contains("static int32_t lx_lambda_"),
             "任务闭包尾类型没有推断成 Future 的 Output"
+        );
+    }
+
+    #[test]
+    fn iter_mut_writes_element_address() {
+        // `iter_mut` 的元素是 `&mut T`：句柄的 next 形参必须是 `T **out`，
+        // 并且写的是元素地址（`*out = &data[i]`），循环展开才能 `*x = …` 落盘。
+        let src = "fn main() {\n    let mut v: Vec<i32> = Vec::new()\n    v.push(1)\n    for x in v.iter_mut() { *x = *x * 2 }\n    println(v[0])\n}";
+        let (c, d) = gen_c(src);
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("bool (*nx)(void *, int32_t * *out); } lx_iter_mri32;"),
+            "没有按 `&mut i32` 生成迭代器句柄：{c}"
+        );
+        assert!(
+            c.contains("*out = &((int32_t *)s->src.data)[s->i];"),
+            "next 没有写元素地址：{c}"
+        );
+        assert!(
+            c.contains("int32_t * v_x = __x"),
+            "循环变量不是 `&mut i32`（`int32_t *`）：{c}"
         );
     }
 
