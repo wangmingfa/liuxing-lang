@@ -5115,6 +5115,17 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.unwind_depth = 1;
         self.captured_now = HashSet::new();
         self.cleanups.push(Vec::new());
+        // ③ §5.1：状态机路径同样要预扫描。`gen_sm_block` 里的 defer 语句在发射时
+        // 会拿 `unwind_byval` 对账（`check_defer_reads`），缺了这一步整段对账是对着
+        // 一组陈旧集合做的：debug 二进制断言 panic，release 二进制静默漏标记。
+        // 体里的局部量已提升进 env（`e->v_*` 字段，堆对象，不受 C11 7.13.2.1 管），
+        // 这里只求集合准确，不加限定符。
+        let saved_byval = std::mem::take(&mut self.unwind_byval);
+        let saved_addr = std::mem::take(&mut self.unwind_addr);
+        let saved_vol = self.unwind_vol.replace(HashSet::new());
+        let saved_seen = std::mem::take(&mut self.seen_byval);
+        let saved_in_defer = std::mem::replace(&mut self.in_defer_body, false);
+        self.prescan_unwind(&f.body);
         let mut sm = SmCtx {
             env_name: env_name.clone(),
             fields: Vec::new(),
@@ -5206,6 +5217,11 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.loop_unwind = saved_loop_unwind;
         self.sm_flags = saved_sm_flags;
         self.block_flags = saved_block_flags;
+        self.unwind_byval = saved_byval;
+        self.unwind_addr = saved_addr;
+        self.unwind_vol = RefCell::new(saved_vol);
+        self.seen_byval = saved_seen;
+        self.in_defer_body = saved_in_defer;
         self.site_span.set(saved_site);
         s
     }
@@ -5995,6 +6011,21 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.depth = 1;
         self.unwind_depth = 1;
         self.cleanups.push(Vec::new());
+        // ③ §5.1：任务体自己那一层也要预扫描（同 `gen_async_poll`：`gen_sm_block`
+        // 里的 defer 在发射时与 `unwind_byval` 对账，缺了就是拿陈旧集合比）。
+        // 任务体局部量同样提升进 env 字段，不受 C11 7.13.2.1 约束。
+        let saved_byval = std::mem::take(&mut self.unwind_byval);
+        let saved_addr = std::mem::take(&mut self.unwind_addr);
+        let saved_vol = self.unwind_vol.replace(HashSet::new());
+        let saved_seen = std::mem::take(&mut self.seen_byval);
+        let saved_in_defer = std::mem::replace(&mut self.in_defer_body, false);
+        match cb {
+            ClosureBody::Block(b) => self.prescan_unwind(b),
+            ClosureBody::Expr(_) => {
+                self.unwind_byval.clear();
+                self.unwind_addr.clear();
+            }
+        }
         // 捕获绑定到 env 字段（体内经 ((tenv)->n) 访问）
         for (n, t) in &captures {
             self.env.insert(n.clone(), t.clone());
@@ -6092,6 +6123,11 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.loop_unwind = saved_loop_unwind;
         self.sm_flags = saved_sm_flags;
         self.block_flags = saved_block_flags;
+        self.unwind_byval = saved_byval;
+        self.unwind_addr = saved_addr;
+        self.unwind_vol = RefCell::new(saved_vol);
+        self.seen_byval = saved_seen;
+        self.in_defer_body = saved_in_defer;
         // 构造端：捕获填充 + state=0 + p 槽 NULL（上下文已恢复，cell 名仍在）
         let mut assigns = String::new();
         for (n, _) in &captures {
