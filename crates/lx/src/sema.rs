@@ -357,6 +357,9 @@ struct Borr {
     /// 由最后一个使用点决定（NLL），`escaped` 时延伸到函数末尾
     end: usize,
     escaped: bool,
+    /// 方法返回引用时登记的借用：一旦被 `let` 绑成具名变量，就按逃逸处理
+    /// （NLL 追不到经 `match` 解构、解引用转手后的最后一次使用）
+    escape_on_bind: bool,
     /// 借用至少存活到创建语句结束（同语句内的其它访问也算冲突）
     min_end: usize,
     /// 持有该借用的引用型局部（let 绑定后登记）
@@ -2574,7 +2577,7 @@ impl Checker {
             return;
         };
 
-        let is_direct_ref = direct_ref(init);
+        let is_direct_ref = direct_ref(init) || ret_borrow_kind(&bind_ty).is_some();
         // 迭代器句柄也是借用的载体：`let it = v.iter()` 之后写 v 应当冲突，
         // 而 `let n = v.iter().count()` 的迭代器止于本语句，不登记借用。
         let binds_iter = matches!(&bind_ty, Ty::Named { name, args }
@@ -2585,6 +2588,11 @@ impl Checker {
                 self.borrows[id].carriers.push(new_local);
                 if self.borrows[id].end < self.point {
                     self.borrows[id].end = self.point;
+                }
+                // 方法返回的引用一绑成具名变量就按逃逸处理：它的最后一次使用
+                // 可能藏在 `match` 解构或解引用转手之后，NLL 追不全
+                if self.borrows[id].escape_on_bind {
+                    self.borrows[id].escaped = true;
                 }
                 self.carriers.entry(new_local).or_default().push(id);
             }
@@ -2617,6 +2625,7 @@ impl Checker {
                 start: self.point,
                 end: self.point,
                 escaped: false,
+                escape_on_bind: false,
                 min_end: self.point,
                 carriers: vec![new_local],
                 span: self.cur_span,
@@ -2672,6 +2681,7 @@ impl Checker {
                     start: self.point,
                     end: self.point,
                     escaped: false,
+                    escape_on_bind: false,
                     min_end: self.point,
                     carriers: Vec::new(),
                     span: iter.span,
@@ -2885,6 +2895,19 @@ impl Checker {
         }
     }
 
+    /// 返回引用时登记的借用：区间按「逃逸到函数末尾」算。
+    /// NLL 的终点靠“持有者最后一次访问”，但引用可能经 `match` 解构、
+    /// 解引用转手到别的绑定上，这条链现在跟不全——追不到就会把
+    /// `let r = m.get(k)` 之后的 `m.insert(..)`（可能重排桶数组）放过去。
+    /// 宁可多报，也不要静默生成悬垂指针。
+    fn borrow_escape(&mut self, e: &Expr, mutable: bool) {
+        let before = self.borrows.len();
+        let _ = self.borrow(e, mutable);
+        if self.borrows.len() > before {
+            self.borrows[before].escape_on_bind = true;
+        }
+    }
+
     fn borrow(&mut self, e: &Expr, mutable: bool) -> Ty {
         let borrow_span = self.cur_span;
         let inner = self.place_read_borrow(e);
@@ -2912,6 +2935,7 @@ impl Checker {
                 start: self.point,
                 end: self.point,
                 escaped: false,
+                escape_on_bind: false,
                 min_end: self.point,
                 carriers: Vec::new(),
                 span: borrow_span,
@@ -5715,6 +5739,8 @@ impl Checker {
                         if let Some((local, path)) = self.place_path(base) {
                             self.access(local, path, AccessKind::Read);
                         }
+                        // 借出表内那份值：借用挂到结果上，期间改表（可能重排桶数组）要拦
+                        self.borrow_escape(base, false);
                         if let Some(a) = args.first() {
                             let kt = self.expr(a, Some(&key));
                             self.eq_or_report(&kt, &key, "`get` 的键类型不匹配");
@@ -5726,6 +5752,24 @@ impl Checker {
                             name: "Option".into(),
                             args: vec![Ty::Ref {
                                 mutable: false,
+                                inner: Box::new(val),
+                            }],
+                        };
+                    }
+                    "get_mut" => {
+                        if args.len() != 1 {
+                            self.err("LX0210", "`get_mut` 需要 1 个参数");
+                        }
+                        // 写入口：既要拿到可变借用，也要把借用挂到结果上
+                        let _ = self.borrow_escape(base, true);
+                        if let Some(a) = args.first() {
+                            let kt = self.expr(a, Some(&key));
+                            self.eq_or_report(&kt, &key, "`get_mut` 的键类型不匹配");
+                        }
+                        return Ty::Named {
+                            name: "Option".into(),
+                            args: vec![Ty::Ref {
+                                mutable: true,
                                 inner: Box::new(val),
                             }],
                         };
@@ -5959,6 +6003,15 @@ impl Checker {
                 }
             }
             None => {}
+        }
+        // 返回值里带引用（`get` / `get_mut` / `min` 这类借出口径）时，借用要
+        // 挂到调用结果上：区间由结果持有者决定，期间写接收者会落借用冲突。
+        // `&mut self` 方法已经在上面登记过独占借用，避免重复。
+        if let Some(mutable) = ret_borrow_kind(&m.ret) {
+            let already = mutable && matches!(m.self_kind, Some(SelfKind::RefMut));
+            if !already {
+                self.borrow_escape(base, mutable);
+            }
         }
         if args.len() != m.params.len() {
             self.err(
@@ -6973,6 +7026,29 @@ impl Checker {
 // ---------------------------------------------------------------------------
 
 /// 初始化表达式是否直接产生一个借用（`&x`、`&mut x`，可带括号）。
+/// 返回类型里是否带引用（含 `Option<&T>` / `Result<&T, E>` 这种嵌套）：
+/// `Some(true)` 表示带 `&mut`（独占），`Some(false)` 表示只有共享 `&`。
+/// 方法返回引用时要把借用挂到调用结果上，否则 `let r = v.get(0)` 之后
+/// `v.push(..)` 会被漏掉（借用区间只到语句末尾，指针其实还活着）。
+fn ret_borrow_kind(t: &Ty) -> Option<bool> {
+    match t {
+        Ty::Ref { mutable, .. } => Some(*mutable),
+        Ty::Named { args, .. } | Ty::Tuple(args) => {
+            let mut shared = false;
+            for a in args {
+                match ret_borrow_kind(a) {
+                    Some(true) => return Some(true),
+                    Some(false) => shared = true,
+                    None => {}
+                }
+            }
+            if shared { Some(false) } else { None }
+        }
+        Ty::Array(inner, _) | Ty::Slice(inner) => ret_borrow_kind(inner),
+        _ => None,
+    }
+}
+
 fn direct_ref(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Unary {
@@ -9286,6 +9362,39 @@ fn main() {
              }",
         );
         assert!(bad.contains(&"LX0249"), "实际：{bad:?}");
+    }
+
+    #[test]
+    fn ref_returning_method_borrow_escapes_into_binding() {
+        // `Map::get` 借的是桶数组里的槽位：绑成变量后改表要拦（insert 会重排）
+        let bad = codes(
+            "fn main() {\n\
+                 let mut m: Map<str, i32> = Map::new()\n\
+                 m.insert(\"a\", 1)\n\
+                 let r = m.get(\"a\")\n\
+                 m.insert(\"b\", 2)\n\
+                 match r {\n\
+                     Option::Some(v) => println(*v),\n\
+                     Option::None => println(\"none\"),\n\
+                 }\n\
+             }",
+        );
+        assert!(bad.contains(&"LX0217"), "实际：{bad:?}");
+
+        // 一次性 `match m.get(..)` 不登记长期借用，之后写表是合法的
+        let ok = codes(
+            "fn main() {\n\
+                 let mut m: Map<str, i32> = Map::new()\n\
+                 m.insert(\"a\", 1)\n\
+                 match m.get(\"a\") {\n\
+                     Option::Some(v) => println(*v),\n\
+                     Option::None => println(-1),\n\
+                 }\n\
+                 m.insert(\"b\", 2)\n\
+                 println(m.len() as i64)\n\
+             }",
+        );
+        assert!(ok.is_empty(), "实际：{ok:?}");
     }
 
     #[test]

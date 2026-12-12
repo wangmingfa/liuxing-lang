@@ -877,3 +877,29 @@ empty
 ";
     assert_eq!(stdout, want, "stderr:\n{stderr}");
 }
+
+#[test]
+fn core_map_get_mut_match_expectation() {
+    let entry = repo_root().join("tests/core/map_get_mut.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = "\
+11
+missing
+2
+9
+new
+11
+";
+    assert_eq!(stdout, want, "stderr:\n{stderr}");
+}

@@ -13703,6 +13703,38 @@ static void __N___clear(__N__ *m) {
                             Some(CTy::Named(opt)),
                         );
                     }
+                    "get_mut" => {
+                        if args.len() != 1 {
+                            self.err("LX0251", "`get_mut` 需要 1 个参数", span);
+                            return ("0".into(), Some(v));
+                        }
+                        let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
+                        let kk = coerce(&kt, &k, kk);
+                        let payload = CTy::Ref(Box::new(v.clone()), true);
+                        let Some(opt) = self.instantiate_enum("Option", &[payload]) else {
+                            self.err("LX0251", "`get_mut` 需要 Option 枚举", span);
+                            return ("0".into(), Some(v));
+                        };
+                        let def = self.enums.get(&opt).cloned();
+                        let some = def
+                            .as_ref()
+                            .and_then(|d| d.variants.iter().position(|x| x.name == "Some"))
+                            .unwrap_or(0);
+                        let none = def
+                            .as_ref()
+                            .and_then(|d| d.variants.iter().position(|x| x.name == "None"))
+                            .unwrap_or(1);
+                        self.block_id += 1;
+                        let id = self.block_id;
+                        let (o, f, i) =
+                            (format!("_gm{id}"), format!("_gmf{id}"), format!("_gmi{id}"));
+                        return (
+                            format!(
+                                "__extension__ ({{ {opt} {o}; {o}.tag = {none}; if (({recv_arg})->cap != 0) {{ int {f} = 0; int64_t {i} = {mname}_slot(({recv_arg}), {kk}, &{f}); if ({f}) {{ {o}.tag = {some}; {o}.u.Some.f0 = &(({recv_arg})->vals[{i}]); }} }} {o}; }})"
+                            ),
+                            Some(CTy::Named(opt)),
+                        );
+                    }
                     "get_or" => {
                         if args.len() != 2 {
                             self.err("LX0251", "`get_or` 需要 2 个参数", span);
