@@ -953,6 +953,38 @@ a--b
 }
 
 #[test]
+fn core_ord_then_expectation() {
+    let entry = repo_root().join("tests/core/ord_then.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = "\
+true
+true
+true
+true
+true
+1
+true
+1
+11
+12
+13
+21
+";
+    assert_eq!(stdout, want, "stderr:\n{stderr}");
+}
+
+#[test]
 fn core_vec_sort_by_cmp_expectation() {
     let entry = repo_root().join("tests/core/vec_sort_cmp.lx");
     assert!(entry.exists(), "找不到用例：{}", entry.display());

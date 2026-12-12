@@ -10246,6 +10246,15 @@ static void __N___clear(__N__ *m) {
                     _ => None,
                 }
             }
+            // 无载荷 enum 变体（`Ordering::Less`）：块尾表达式是它时，闭包/
+            // 块的类型要能算出来，否则被当成 `()`，值在 C 里被 `(void)` 丢掉
+            ExprKind::Path(p) if p.len() == 2 => {
+                let (ename, _, vdef) = self.variant_def(p)?;
+                if vdef.tuple.is_empty() && vdef.named.is_empty() {
+                    return Some(CTy::Named(ename));
+                }
+                None
+            }
             ExprKind::Cast { ty, .. } => self.cty_of(ty),
             // §16.2：await 的类型 = Future 的 Output / 句柄的内参
             ExprKind::Await { base } => match self.peek_ty(base) {
@@ -17686,6 +17695,25 @@ fn main() {
         assert!(d.is_empty(), "实际：{d:?}");
         // 声明、赋值、交出三步都落在 `m_blk` 临时量上
         assert!(c.matches("m_blk").count() >= 3, "块值没有落到临时量：{c}");
+    }
+
+    #[test]
+    fn closure_block_tail_enum_variant_keeps_value() {
+        // 闭包块体的尾表达式是无载荷 enum 变体（`E::B`，两段路径）时，块尾类型要
+        // 能从符号表推出来。推不出来就会被当成 `()`：lambda 生成 `static void`，
+        // 尾值变成 `(void)(((E){ .tag = 1 }))` 被丢掉，调用方读到的返回值是垃圾。
+        let (c, d) = gen_c(
+            "enum E {\n    A,\n    B\n}\nfn main() {\n    let f = () => {\n        let k = 1\n        E::B\n    }\n    match f() {\n        E::A => println(\"a\")\n        E::B => println(\"b\")\n    }\n}\n",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            !c.contains("static void lx_lambda_1"),
+            "闭包块被压成 void，尾值丢了：{c}"
+        );
+        assert!(
+            c.contains("lx_lambda_1(void *_env) {"),
+            "找不到闭包函数定义：{c}"
+        );
     }
 
     #[test]

@@ -49,6 +49,27 @@ impl Ordering {
             _ => false,
         }
     }
+
+    // 只有相等才看下一级比较器，否则保持自己（Rust `Ordering::then`）。
+    // 多键排序的写法：`a.cmp(&b).then(a2.cmp(&b2)).then(...)`
+    fn then(&self, other: Ordering): Ordering {
+        match *self {
+            Ordering::Equal => other,
+            Ordering::Less => Ordering::Less,
+            Ordering::Greater => Ordering::Greater,
+        }
+    }
+
+    // 同 `then`，但下一级比较器延迟求值：`self` 不相等时闭包根本不跑，
+    // 适合「第一键已分出胜负就不用算第二键」的场景。收 `fn mut` 是为了
+    // 让会改捕获环境的闭包也能传进来（`fn` 能协变成 `fn mut`，反过来不行）
+    fn then_with(&self, mut f: fn mut(): Ordering): Ordering {
+        match *self {
+            Ordering::Equal => f(),
+            Ordering::Less => Ordering::Less,
+            Ordering::Greater => Ordering::Greater,
+        }
+    }
 }
 
 // 标量的三态比较。接收者是内建目标，`self` 在源码里按值看待，
