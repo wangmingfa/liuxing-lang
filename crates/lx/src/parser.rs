@@ -1718,7 +1718,10 @@ impl Parser<'_, '_> {
             ExprKind::Block(b) => ClosureBody::Block(b),
             _ => ClosureBody::Block(Block {
                 stmts: vec![Stmt {
-                    kind: StmtKind::Expr { expr: e, semi: false },
+                    kind: StmtKind::Expr {
+                        expr: e,
+                        semi: false,
+                    },
                     span: sp,
                 }],
             }),

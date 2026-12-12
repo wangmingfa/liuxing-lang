@@ -11679,7 +11679,9 @@ static void __N___clear(__N__ *m) {
                 // worker 在挂起点让出线程，waker 唤醒后经 lx_task_resubmit
                 // 回到阻塞池续跑，不落到工作池上（池隔离在恢复路径也成立）。
                 let (cc, ret, taskified) = match &body.kind {
-                    ExprKind::Closure { ret: ann, body: cb, .. } if self.spawn_body_suspends(cb) => {
+                    ExprKind::Closure {
+                        ret: ann, body: cb, ..
+                    } if self.spawn_body_suspends(cb) => {
                         let (lit, rty) = self.gen_spawn_taskified(cb, ann, e.span);
                         (lit, rty.unwrap_or(CTy::Unit), true)
                     }
@@ -11698,7 +11700,7 @@ static void __N___clear(__N__ *m) {
                 let retc = ret.c();
                 let work = if taskified {
                     /* 与 spawn 同一份 poll 循环：Pending 让出线程（登记持久根），
-                       已唤醒则经 lx_task_resubmit 立即重入队（回到阻塞池） */
+                    已唤醒则经 lx_task_resubmit 立即重入队（回到阻塞池） */
                     "        pthread_mutex_lock(&_h->mtx);\n        _h->queued = 0;\n        _h->suspended = 0;\n        lx_gc_root_remove(_h->tsm_env);\n        pthread_mutex_unlock(&_h->mtx);\n        int _pr;\n        for (;;) {\n            _pr = ((int (*)(void *, void *, void *))_h->task.fn)(_h->task.env, lx_task_ret(_h), (void *)_h);\n            if (_pr == 0) break;\n            pthread_mutex_lock(&_h->mtx);\n            if (_h->wake_pending) {\n                _h->wake_pending = 0;\n                _h->queued = 1;\n                lx_task_resubmit(_h);\n                pthread_mutex_unlock(&_h->mtx);\n                lx_unwind_top = _uf.prev;\n                lx_task_cur = _sc;\n                lx_task_group_cur = _sg;\n                return;\n            }\n            _h->suspended = 1;\n            lx_gc_root_add(_h->tsm_env);\n            pthread_mutex_unlock(&_h->mtx);\n            lx_unwind_top = _uf.prev;\n            lx_task_cur = _sc;\n            lx_task_group_cur = _sg;\n            return;\n        }\n".to_string()
                 } else if ret == CTy::Unit {
                     "        ((void (*)(void *))_h->task.fn)(_h->task.env);\n".to_string()
@@ -16520,7 +16522,9 @@ fn main() {
             c.contains("static pthread_mutex_t lx_rt_bstart_mtx = PTHREAD_MUTEX_INITIALIZER;"),
             "懒启动没有建池锁"
         );
-        let i = c.find("lx_rt_blocking_kickoff(void) {").expect("没有 kickoff");
+        let i = c
+            .find("lx_rt_blocking_kickoff(void) {")
+            .expect("没有 kickoff");
         let seg: String = c[i..].chars().take(900).collect();
         assert!(
             seg.contains("pthread_mutex_lock(&lx_rt_bstart_mtx);")
