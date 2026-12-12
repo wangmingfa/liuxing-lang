@@ -8,9 +8,12 @@
   `main` 的最新代码合进当前分支，再开始改代码：
 
   ```sh
-  git merge main --no-edit   # 动手前先同步，避免在过期的 main 基线上叠提交
+  git fetch origin                 # 本地 main 可能是旧的，先取远端
+  git merge origin/main --no-edit   # 动手前先同步，避免在过期的 main 基线上叠提交
   ```
 
+- 合过来的这版 main 如果本身是红的（门禁不过），说明上次推送出了问题：
+  按「main 必须始终是绿的」处理，先修红再开工，别在红基线上继续加功能。
 - 合完如果测试挂了，先修再开工 —— 别把修复混进新功能的提交里。
 - 不做这一步的后果：改得越多、离 `main` 越远，最后合并时冲突越难解，甚至出现
   「自己基于旧接口写的代码在 main 上已经被别人改掉」的返工。
@@ -37,14 +40,19 @@
 - 标准流程（在本 worktree 提交完成后）：
 
   ```sh
-  cd /Volumes/Data/Projects/liuxing-lang   # 主仓库，跑在 main 上
+  cd /Volumes/Data/Projects/liuxing-lang-doubao   # 你的 worktree，先把门禁跑完
+  source env.sh
+  cargo test -p lx                                # 单元 + core_std + shadow_std + split_core
+  ./target/debug/lx check docs/tutorial/*.md --verify-output
+  ./target/debug/lx fmt --check core/*.lx examples/*.lx tests/core/*.lx
+  cargo fmt --check
+
+  cd /Volumes/Data/Projects/liuxing-lang           # 主仓库，跑在 main 上
   git merge <你的分支> --no-edit
-  cargo test                               # 合完先在 main 上跑一遍
-  git push origin main
-  git push origin <你的分支>
-  cd -                                     # 回到你的 worktree
-  git merge main --no-edit                 # 反合：保持分支与 main 同步
-  cargo test                               # 反合后再跑一遍
+  cargo test -p lx && ./target/debug/lx check docs/tutorial/*.md --verify-output
+  git push origin main                             # 只有上面跑绿才允许 push
+  cd - && git push origin <你的分支>
+  git merge main --no-edit                         # 反合：保持分支与 main 同步
   ```
 
 - **动手前先同步**：见最上面的「开工前必须把 main 最新代码合入当前 worktree」——每次
@@ -54,6 +62,91 @@
   改过同一处，按 main 的意图解，解决后重跑 `cargo test` 再提交。
 - 反合产生的是合并提交，直接 `git merge main --no-edit` 提交即可，不要 rebase
   已推送的分支（会把别人的历史改写掉；完整清单见下节）。
+
+## main 必须始终是绿的
+
+`main` 是所有人（和人之外的 agent）的共同基线，一次红的 push 会让别人手上的
+`git merge main` 直接带进坏代码，也会让下一个人误以为自己改坏了。所以：
+
+- **只有本地 `main` 上完整门禁跑绿，才允许 `git push origin main`**。注意顺序：
+  先 `git merge`，再在 main 上跑门禁，绿了才 push——不是「先推上去让 CI 看」。
+- **不许把没在自己分支上跑绿的分支合进 main**。典型反例：在自己分支上把
+  `main` 合进来（那个 merge 提交根本没测），然后把这个 merge 提交推到 main，
+  等于替所有人 commit 了一份未验证状态。
+- **推荐在 GitHub 上开 branch protection**：`Require a pull request before merging`
+  + `Require status checks to pass`（选齐 CI 的六个 job）。这样「往 main 推未验证
+  代码」在物理上被挡住，比靠自觉可靠；没有配置权限时，至少守住上面两条。
+- **main 红了就地修，不要绕过**。看到 main 红先判断是不是自己造成的：
+  - 自己造成的：留在当前分支修，修完合 main；
+  - 别人的：在提交说明里用 `fix(ci): ...` 认领（见下节），尽快修，或者明确
+    告知对方由对方修——别一声不响地各自修一遍。
+
+## 门禁清单：合 main 前必须全绿
+
+四条命令，缺一条都不算绿：
+
+```sh
+cargo test -p lx                                              # 单元 + core_std / shadow_std / split_core
+./target/debug/lx check docs/tutorial/*.md --verify-output    # 文档代码块与行尾输出注释
+./target/debug/lx fmt --check core/*.lx examples/*.lx tests/core/*.lx
+cargo fmt --check
+```
+
+CI 还会跑 Tree-sitter 语料和 macos-15-intel，本地复现不了，靠上面的门禁兜底。
+
+**平台差异要提前想**：CI 的 ubuntu / windows 用的是真 GCC，macOS 是 clang，
+两者对 C99 的宽容度不同。踩过的坑：
+
+- 复合字面量当数组初始化器：clang 放过，GCC 报
+  `array initialized from non-constant array expression`；
+- MinGW 的 `_setjmp` 是两参内建，一参写法直接编译失败。
+
+本地有 GCC 时，用 `CC=gcc-14` 跑一遍文档校验能提前暴露这类问题：
+
+```sh
+brew install gcc    # 一次到位，之后 CC=gcc-14
+CC=gcc-14 ./target/debug/lx check docs/tutorial/*.md --verify-output
+```
+
+改动触及 C 前导 / 宏 / 平台分支时，这一条不是可选项。
+
+## 修 main 红：先认领，别重复修
+
+同一个红灯被两个 agent 各自修一遍，最后必然在合并时冲突，还会丢弃其中一份
+（真实发生过：`warn` 与 `warn-ok` 两个等价标记同时在改）。约定：
+
+- 动手修之前，先看这个红是不是有人已经在修：`git log --oneline -5 origin/main`，
+  以及最近提交说明里有没有 `fix(ci)` / `fix(ci): 认领 ...`。
+- 认领方式：提交说明第一行写 `fix(ci): <一句话现象>`，正文写清红在哪个 job、
+  根因在哪一层；先推一版"只建分支"的空提交也可以，目的只是让别人看见。
+- 修完立刻合 main（按上面的「提交后必须合入 main」流程），别让红灯挂着。
+- 修别人的红时，**只修根因，不顺手重构**：把别人的功能改进混进修复提交，会让
+  对方反合时冲突面积翻倍。
+
+## 热点文件：改之前先看谁在动
+
+`crates/lx/src/sema.rs`、`crates/lx/src/codegen.rs`、`core/*.lx` 是最容易撞车的
+四处（多 agent 并行时几乎每次都在这撞）。规则：
+
+- 动这几个文件前，先跑 `git log --oneline -5 -- <文件>` 和
+  `git log --oneline -5 origin/main -- <文件>`，看最近有没有别人在改同一段；
+- 一次提交只碰一个主题：不要在一个提交里同时改 sema 的借用检查和 codegen 的
+  Map 模板——冲突时这两种改动混在一起，别人没法按意图解；
+- 冲突一律**按 main 的意图解**（别人已经推进的设计优先），解完必须重跑四条门禁；
+- 长期解法是把大文件按职责拆开（如 codegen 里 Map / Vec / str 模板分文件），
+  拆之前先把「谁在动哪块」对齐，别两个人同时拆同一个文件。
+
+## `core/*.lx` 改动必须重新嵌入
+
+`core/` 下的 `.lx` 文件是通过 `include_str!` 在编译期嵌进二进制的，外置盘 mtime
+精度低，改完不重新编译可能仍用旧内容。所以：
+
+```sh
+touch crates/lx/src/module.rs    # 强制重编嵌入
+cargo build -p lx
+```
+
+改完 core 不 touch 就测，会出现「代码明明是新的、行为却是旧的」这种假象。
 
 ## 合入 main 禁止 force push 与覆盖他人提交
 
@@ -75,7 +168,7 @@
   git fetch origin
   git log --oneline HEAD..origin/main   # 有输出 = 远端前进过，必须先反合
   git merge origin/main --no-edit       # 在 worktree 里反合，解决冲突
-  cargo test                            # 绿了再往下走
+  cargo test -p lx                      # 绿了再往下走
   ```
 
   有输出就说明别人推过东西，**先合并、再推**；合并冲突在主干侧按 main 的意图解
