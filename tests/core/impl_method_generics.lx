@@ -1,0 +1,76 @@
+// 方法自带泛型参数：`impl 非泛型目标 { fn f<U>(..) }`。
+// 目标本身没有类型参数，方法自己的 `U` / `K` 只能由调用点推断，
+// codegen 为每个具体类型生成一份（`Holder__i32_wrap` 这种名字）。
+
+struct Holder {
+    v: i32
+}
+
+impl Holder {
+    // 关联函数（没有 self）：返回 Option<U>
+    fn wrap<U>(x: U): Option<U> {
+        Option::Some(x)
+    }
+
+    // 方法自带泛型 + 方法级界限 `K: Display`
+    fn show<K: Display>(&self, k: K): i32 {
+        println(k)
+        self.v
+    }
+
+    // 泛型参数出现在两个形参里，比较用它（`K: Ord` 来自 core 的界限机制）
+    fn max_of<K: Ord>(&self, a: K, b: K): K {
+        if a < b {
+            b
+        } else {
+            a
+        }
+    }
+
+    // 泛型参数出现在返回类型上
+    fn pair<U>(&self, a: U, b: U): Vec<U> {
+        let mut out: Vec<U> = Vec::new()
+        out.push(a)
+        out.push(b)
+        out
+    }
+}
+
+struct Pair<T> {
+    a: T,
+    b: T
+}
+
+// 泛型 impl 目标上的泛型方法：目标实参和自带实参都要单态化
+impl Pair<T> {
+    fn map<U>(&self, f: fn(&T): U): Option<U> {
+        Option::Some(f(&self.a))
+    }
+}
+
+fn main() {
+    let h = Holder { v: 42 }
+
+    // 同一个方法实例化两次，两次的类型不同
+    println(h.show("hi"))
+    println(h.show(9))
+    println(h.max_of(3, 7))
+    println(h.max_of("ab", "cd"))
+
+    let p = h.pair(1, 2)
+    println(p[0] + p[1])
+
+    let q: Option<str> = Holder::wrap("s")
+    match q {
+        Option::Some(x) => println(x),
+        Option::None => println("none"),
+    }
+
+    // 泛型 impl 目标 + 方法自带泛型（闭包给键）
+    let pr = Pair { a: 2, b: 3 }
+    let r = pr.map((x) => *x * 10)
+    match r {
+        Option::Some(x) => println(x),
+        Option::None => println(0),
+    }
+}

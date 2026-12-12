@@ -226,6 +226,73 @@ impl Vec<T> {
             i = i + 1
         }
     }
+
+    // 按闭包算出的「排序键」排序（稳定）：键只要求 `Ord`，元素本身不必有 Ord。
+    // 与 Rust 的 `sort_by_key` 同口径，闭包收 `&T`（v1 的借用口径）
+    fn sort_by_key<K: Ord>(&mut self, mut key: fn mut(&T): K) {
+        let n = self.len() as i64
+        let mut i: i64 = 1
+        while i < n {
+            let mut j: i64 = i
+            while j > 0 {
+                // 两个 `key` 调用各自借一次；借用只活在本语句内，后面 swap 才要可变借用
+                let before = key(&self[j]) < key(&self[j - 1])
+                if !before {
+                    break
+                }
+                self.swap((j - 1) as usize, j as usize)
+                j = j - 1
+            }
+            i = i + 1
+        }
+    }
+
+    // 与 `sort_by_key` 同一份插入排序（本来就稳定）
+    fn sort_unstable_by_key<K: Ord>(&mut self, key: fn mut(&T): K) {
+        self.sort_by_key(key)
+    }
+
+    // 按闭包算出的键做二分查找（要求已排序）：`binary_search` 的投影版。
+    // `binary_search_by_key(k, key)` 等价于「把 `key` 作用在每个元素上再找 k」
+    fn binary_search_by_key<K: Ord>(&self, k: K, key: fn(&T): K): Result<i64, i64> {
+        let n = self.len() as i64
+        let mut lo: i64 = 0
+        let mut hi: i64 = n
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            let less = key(&self[mid]) < k
+            if less {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        if lo < n {
+            let eq = !(key(&self[lo]) < k) && !(k < key(&self[lo]))
+            if eq {
+                return Result::Ok(lo)
+            }
+        }
+        return Result::Err(lo)
+    }
+
+    // 按闭包算出的键去重（相邻口径，同 `dedup`）。键只要 `Eq`
+    fn dedup_by_key<K: Eq>(&mut self, mut key: fn mut(&T): K) {
+        let n = self.len() as i64
+        let mut w: i64 = 1
+        let mut i: i64 = 1
+        while i < n {
+            let same = key(&self[i]) == key(&self[w - 1])
+            if !same {
+                if i != w {
+                    self.swap(i as usize, w as usize)
+                }
+                w = w + 1
+            }
+            i = i + 1
+        }
+        self.truncate(w as usize)
+    }
 }
 
 // 只有声明了 `Ord` 的元素才能直接比大小：整数、浮点、`char`、`str`。
