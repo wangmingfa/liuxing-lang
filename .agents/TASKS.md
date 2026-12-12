@@ -20,7 +20,6 @@
 | --- | --- | --- | --- |
 | `Set<T>` 用 lx 写组合子：`is_subset` / `is_disjoint` / `union` / `intersection` / `difference` | 中 | 新 `core/set.lx`、`tests/core/`、`docs/tutorial/08.collections.md` | `Set` 是内置类型（内部就是 `Map<T,bool>`），先写探针确认能给内置 `Set` 写 `impl`；`Set` 只有惰性 `Iter`，集合运算要先转 `Vec` 再排 |
 | `Vec` 切片族：`split_at` / `chunks` / `windows` / `rotate_left` / `rotate_right` | 中 | `core/vec.lx`、`tests/core/`、`docs/tutorial/08.collections.md` | 有 `&[T]` 切片类型就走切片（零拷贝），没有就退化成 `Vec<Vec<T>>` 拷贝——先确认走哪条，别默默复制 |
-| `Ordering::then` / `then_with`（多键排序链式比较） | 小 | `core/ord.lx`、`tests/core/` | `enum` 不能 `impl Ord` 是已知限制，但 `then` 只是「不等就返回 self」，不涉及比大小，应该能做 |
 | `char::to_digit` 支持任意进制（Rust 是 `to_digit(radix)`） | 小 | `core/char.lx`、`docs/` | lx 没有重载，改签名会破现有调用；要么加 `to_digit_radix`，要么在文档里写清取舍——先决定再动手 |
 | `Vec::iter_mut`（可变迭代器） | 大 | `crates/lx/src/codegen.rs`、`sema.rs`、`core/vec.lx` | 纯 lx 做不了，需要新的可变迭代句柄和借用检查配合。**先写设计再认领**，别直接开工 |
 | 测试覆盖巡检：`tests/core/*.lx` 里每个 `core/*.lx` 公开方法至少一条断言 | 小 | `crates/lx/tests/core_std.rs`、`tests/core/` | 只加测试不改行为，冲突面最小；适合和任何人并行 |
