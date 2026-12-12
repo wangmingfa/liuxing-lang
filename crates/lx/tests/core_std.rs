@@ -916,6 +916,43 @@ only
 }
 
 #[test]
+fn core_str_split_expectation() {
+    let entry = repo_root().join("tests/core/str_split.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = "\
+a|1=2
+<none>
+|abc
+a=1|2
+<none>
+abc|
+a-b,c
+a,b,c
+0
+a+b+c
+1
+abc
+x
+x--
+--x
+0
+a--b
+";
+    assert_eq!(stdout, want, "stderr:\n{stderr}");
+}
+
+#[test]
 fn core_vec_sort_by_cmp_expectation() {
     let entry = repo_root().join("tests/core/vec_sort_cmp.lx");
     assert!(entry.exists(), "找不到用例：{}", entry.display());
