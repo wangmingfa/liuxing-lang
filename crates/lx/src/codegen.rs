@@ -311,6 +311,14 @@ fn is_handle_await_init(init: &Expr) -> bool {
 /// 嵌套块里的句柄 await 仍是同步阻塞等待（v0 边界，手册 §17.16），不传染。
 fn collect_handle_await_stmts(stmts: &[Stmt], out: &mut Vec<String>) {
     for st in stmts {
+        // 语句位置的 `task_group` 会展平进外层状态机，组体顶层语句与函数体
+        // 顶层同级（`let` 绑定的组不展平，仍按嵌套处理）
+        if let StmtKind::Expr { expr, .. } = &st.kind
+            && let ExprKind::TaskGroup { body } = &expr.kind
+        {
+            collect_handle_await_stmts(&body.stmts, out);
+            continue;
+        }
         let init = match &st.kind {
             StmtKind::Let { init, .. } => init,
             StmtKind::Expr { expr, .. } => expr,
@@ -502,6 +510,11 @@ pub struct Codegen {
     break_lvals: Vec<Option<(String, CTy)>>,
     /// §16.6：当前打开的 task_group 的 C 变量名栈；`spawn` 提交给栈顶组
     task_groups: Vec<String>,
+    /// 已展平进状态机的 `task_group` 组指针表达式（`e->_gK`）。挂起出口要把
+    /// TLS 组上下文退回父组、恢复时再进回来，所以只记展平的那些。
+    flat_groups: Vec<String>,
+    /// 展平组的 env 字段序号（`_g0`、`_g1`…）
+    flat_group_seq: usize,
     /// `match` 分支绑定是否接管载荷所有权（§7.2）：为真时 `Pat::Binding` 会登记析构，
     /// 由分支作用域负责释放；`let` 解构仍保持「拷贝视图、不参与析构」
     bind_owns: bool,
@@ -732,6 +745,8 @@ fn generate_inner(
         loop_cleanups: Vec::new(),
         break_lvals: Vec::new(),
         task_groups: Vec::new(),
+        flat_groups: Vec::new(),
+        flat_group_seq: 0,
         bind_owns: false,
         drop_hoist: None,
         drop_ret_label: None,
@@ -3124,6 +3139,14 @@ static void lx_task_group_enter(lx_task_group *g) {
     }
     lx_task_group_cur = g;
 }
+
+/* §16.3 + §16.6：组内挂起点让出 worker 时的上下文交接。挂起中的任务不在
+   任何线程上，TLS 不能继续指着本组——否则本 worker 顺手跑的别的任务会看到
+   别人的取消位；恢复时再由 open_boundary_case 生成的 resume 重新进入。 */
+static void lx_task_group_suspend(lx_task_group *g) {
+    if (lx_task_group_cur == g) lx_task_group_cur = g->parent;
+}
+static void lx_task_group_resume(lx_task_group *g) { lx_task_group_cur = g; }
 /* 沿 parent 链查取消位：本组 + 所有外层组 */
 static int lx_task_group_chain_cancelled(lx_task_group *g) {
     while (g) {
@@ -4485,6 +4508,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let saved_loop_cleanups = std::mem::take(&mut self.loop_cleanups);
         let saved_breaks = std::mem::take(&mut self.break_lvals);
         let saved_tg = std::mem::take(&mut self.task_groups);
+        let saved_fg = std::mem::take(&mut self.flat_groups);
         let saved_captured = std::mem::take(&mut self.captured_now);
         let saved_var_expr = std::mem::take(&mut self.var_expr);
         let saved_var_cell = std::mem::take(&mut self.var_cell);
@@ -4540,6 +4564,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.loop_cleanups = saved_loop_cleanups;
         self.break_lvals = saved_breaks;
         self.task_groups = saved_tg;
+        self.flat_groups = saved_fg;
         self.captured_now = saved_captured;
         self.var_expr = saved_var_expr;
         self.var_cell = saved_var_cell;
@@ -4657,6 +4682,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let saved_loop_cleanups = std::mem::take(&mut self.loop_cleanups);
         let saved_breaks = std::mem::take(&mut self.break_lvals);
         let saved_tg = std::mem::take(&mut self.task_groups);
+        let saved_fg = std::mem::take(&mut self.flat_groups);
         let saved_captured = std::mem::take(&mut self.captured_now);
         let saved_var_expr = std::mem::take(&mut self.var_expr);
         let saved_var_cell = std::mem::take(&mut self.var_cell);
@@ -4693,6 +4719,11 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         }]);
         let mut body = String::new();
         self.gen_sm_block(&f.body, ret.clone(), &f.name, &mut body);
+        // gen_sm_block 只管语句与 case 切换，最后一个 case 由调用方关闭
+        body.push_str(
+            "    }
+",
+        );
         let sm = self.sm.take().expect("sm 上下文在 gen_sm_block 后仍在");
         self.poll_slots.insert(f.name.clone(), sm.p_slots);
         // Ready 尾在 gen_sm_block 里已写（含 return 0）——这里组装完整函数
@@ -4730,6 +4761,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.loop_cleanups = saved_loop_cleanups;
         self.break_lvals = saved_breaks;
         self.task_groups = saved_tg;
+        self.flat_groups = saved_fg;
         self.captured_now = saved_captured;
         self.var_expr = saved_var_expr;
         self.var_cell = saved_var_cell;
@@ -4745,14 +4777,28 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
     /// Ready 尾（写返回值）在最后一个 case 内发射，落出 switch 由统一
     /// 尾部（defer + drops + pop + return 0）收尾。
     fn gen_sm_block(&mut self, b: &Block, ret: CTy, fname: &str, s: &mut String) {
-        let n = b.stmts.len();
         let _ = writeln!(s, "    case 0: {{");
-        for (i, st) in b.stmts.iter().enumerate() {
+        self.gen_sm_stmts(&b.stmts, ret, fname, s);
+    }
+
+    /// 语句序列的状态机发射（不带 `case 0` 开关）：展平后的 `task_group`
+    /// 组体与函数体/任务体顶层语句走同一套生成，挂起点照样切 `case`。
+    fn gen_sm_stmts(&mut self, stmts: &[Stmt], ret: CTy, fname: &str, s: &mut String) {
+        let n = stmts.len();
+        for (i, st) in stmts.iter().enumerate() {
             // 块尾值：最后一条未带分号的表达式语句（Block 只含 stmts）
             let is_tail_expr = i + 1 == n
                 && matches!(&st.kind, StmtKind::Expr { semi: false, .. })
                 && ret != CTy::Unit;
             match &st.kind {
+                // §16.3 + §16.6：语句位置的 `task_group { .. }` 不整体当嵌套块
+                // 切边界，而是把组体语句展平进本状态机的 case 序列（sema 同判据）
+                StmtKind::Expr { expr, .. } if matches!(expr.kind, ExprKind::TaskGroup { .. }) => {
+                    if let ExprKind::TaskGroup { body } = &expr.kind {
+                        let body_ret = if is_tail_expr { ret.clone() } else { CTy::Unit };
+                        self.gen_sm_flat_group(body, body_ret, fname, s);
+                    }
+                }
                 StmtKind::Let { pat, init, .. } => {
                     if let (Pat::Binding(name), ExprKind::Await { base }) = (pat, &init.kind)
                         && self.is_suspending_base(base)
@@ -4790,8 +4836,61 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 _ => s.push_str(&self.gen_stmt(st)),
             }
         }
-        let _ = writeln!(s, "    }}");
         let _ = fname;
+    }
+
+    /// 组内挂起点的 TLS 交接代码（Pending 出口用，每层一句，内层→外层）。
+    /// 挂起中的任务不在任何线程上，worker 不能带着别人的组上下文去跑别的
+    /// 任务；恢复时由 `open_boundary_case` 生成的 resume 接回来。
+    fn flat_suspend_code(&self) -> String {
+        let mut out = String::new();
+        for g in self.flat_groups.iter().rev() {
+            let _ = write!(out, "lx_task_group_suspend({g}); ");
+        }
+        out
+    }
+
+    /// §16.6 + §16.3（M11）：语句位置的 `task_group { .. }` 展平进外层状态机。
+    /// 组上下文（new/enter、drain 计数、defer 栈项、子句柄登记）只初始化一次；
+    /// 组体语句直接落进当前 `switch` 的 case 序列，所以组内顶层 `.await` 也能
+    /// 切边界，挂起期间组内其它任务照常推进。语义与嵌套写法逐条对应：
+    /// 正常退出 = defer（LIFO）+ 局部量析构 + drain；提前退出（return / `?` /
+    /// panic）= defer 栈上的 abort 项先取消再 drain。
+    fn gen_sm_flat_group(&mut self, body: &Block, ret: CTy, fname: &str, s: &mut String) {
+        let seq = self.flat_group_seq;
+        self.flat_group_seq += 1;
+        let gexpr = format!("e->_g{seq}");
+        if let Some(sm) = self.sm.as_mut() {
+            sm.fields
+                .push((format!("_g{seq}"), CTy::Named("lx_task_group *".into())));
+        }
+        let site = self.site_label(self.site_span.get(), "", "", "task-group");
+        let _ = writeln!(s, "    {gexpr} = lx_task_group_new();");
+        let _ = writeln!(s, "    lx_task_group_enter({gexpr});");
+        // 提前离开路径：先取消其余子任务再 drain。正常路径由下面的 end 收尾，
+        // 这一项只跟着 defer 栈走（与嵌套写法的 `({ ... })` 臂同形）。
+        self.defers.push(vec![DeferItem {
+            site,
+            text: format!("lx_task_group_abort({gexpr});"),
+        }]);
+        self.defers.push(Vec::new());
+        self.cleanups.push(Vec::new());
+        self.task_groups.push(gexpr.clone());
+        self.flat_groups.push(gexpr.clone());
+        let saved_env = self.env.clone();
+        let saved_var_expr = self.var_expr.clone();
+        let saved_var_cell = self.var_cell.clone();
+        self.gen_sm_stmts(&body.stmts, ret, fname, s);
+        self.env = saved_env;
+        self.var_expr = saved_var_expr;
+        self.var_cell = saved_var_cell;
+        self.flat_groups.pop();
+        self.task_groups.pop();
+        // 组体作用域收尾：defer（LIFO）+ 局部量析构，然后正常 drain
+        self.finish_defer_scope(s);
+        let end = Self::guard_call("_lx_rep", site, &format!("lx_task_group_end({gexpr});"));
+        let _ = writeln!(s, "    {end}");
+        let _ = self.defers.pop();
     }
 
     /// 关上一个 case 块，为下一个挂起边界开 `case {k+1}: {`
@@ -4804,6 +4903,11 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             .p_slots;
         let _ = writeln!(s, "    }}");
         let _ = writeln!(s, "    case {}: {{", k + 1);
+        // 组内挂起点恢复：外层→内层依次把 TLS 组上下文接回来（fallthrough
+        // 路径重复设置同一指针，无副作用）
+        for g in self.flat_groups.clone() {
+            let _ = writeln!(s, "    lx_task_group_resume({g});");
+        }
     }
 
     /// M10（§16.3）：句柄 `.await` 的语句级挂起边界。与匿名 Future 边界的
@@ -4818,6 +4922,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         s: &mut String,
         wants_tail: bool,
     ) {
+        let sus = self.flat_suspend_code();
         let sm = self.sm.as_mut().expect("挂起边界只在状态机体里生成");
         let k = sm.p_slots;
         sm.p_slots += 1;
@@ -4832,7 +4937,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         );
         let _ = writeln!(
             s,
-            "    if (lx_task_await_poll(e->_p{k}, _w)) {{ e->_state = {}; lx_gc_scope_pop(); return 1; }}",
+            "    if (lx_task_await_poll(e->_p{k}, _w)) {{ e->_state = {}; {sus}lx_gc_scope_pop(); return 1; }}",
             k + 1
         );
         if let Some(name) = bind {
@@ -4873,6 +4978,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             self.gen_sm_boundary_handle(base, &inner, bind, s, wants_tail);
             return;
         }
+        let sus = self.flat_suspend_code();
         let sm = self.sm.as_mut().expect("挂起边界只在状态机体里生成");
         let k = sm.p_slots;
         sm.p_slots += 1;
@@ -4892,13 +4998,13 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         if ret_is_unit {
             let _ = writeln!(
                 s,
-                "    if (e->_p{k}->fn(e->_p{k}->env, (void *)0, _w)) {{ e->_state = {}; lx_gc_scope_pop(); return 1; }}",
+                "    if (e->_p{k}->fn(e->_p{k}->env, (void *)0, _w)) {{ e->_state = {}; {sus}lx_gc_scope_pop(); return 1; }}",
                 k + 1
             );
         } else {
             let _ = writeln!(
                 s,
-                "    if (e->_p{k}->fn(e->_p{k}->env, (char *)e->_p{k} + sizeof(lx_future), _w)) {{ e->_state = {}; lx_gc_scope_pop(); return 1; }}",
+                "    if (e->_p{k}->fn(e->_p{k}->env, (char *)e->_p{k} + sizeof(lx_future), _w)) {{ e->_state = {}; {sus}lx_gc_scope_pop(); return 1; }}",
                 k + 1
             );
         }
@@ -5339,20 +5445,37 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let ClosureBody::Block(b) = cb else {
             return false;
         };
-        b.stmts.iter().any(|st| match &st.kind {
-            StmtKind::Let { init, .. } | StmtKind::Expr { expr: init, .. } => {
-                matches!(init.kind, ExprKind::Await { .. }) && self.is_suspending_base_by_init(init)
+        self.form_suspends_stmts(&b.stmts)
+    }
+
+    /// 任务体顶层的形态判据（还没进任务体 env，拿不到类型，只能看 AST
+    /// 形状）。语句位置的 `task_group` 展平后组体顶层就在同一层，递归进去看。
+    fn form_suspends_stmts(&mut self, stmts: &[Stmt]) -> bool {
+        for st in stmts {
+            match &st.kind {
+                StmtKind::Expr { expr, .. } if matches!(expr.kind, ExprKind::TaskGroup { .. }) => {
+                    if let ExprKind::TaskGroup { body } = &expr.kind
+                        && self.form_suspends_stmts(&body.stmts)
+                    {
+                        return true;
+                    }
+                }
+                // M10：句柄 await 也只认形态——宁可把任务化多算一点：没有真
+                // 边界的任务体就是单 case 状态机，语义不变。
+                StmtKind::Let { init, .. } | StmtKind::Expr { expr: init, .. } => {
+                    if matches!(init.kind, ExprKind::Await { .. })
+                        && self.is_suspending_base_by_init(init)
+                    {
+                        return true;
+                    }
+                    if is_handle_await_init(init) {
+                        return true;
+                    }
+                }
+                _ => {}
             }
-            _ => false,
-        }) || b.stmts.iter().any(|st| match &st.kind {
-            // M10：句柄 await 在进入任务体 env 前拿不到类型（`let b = ...`
-            // 还没绑定），只能用形态判据——宁可把任务化多算一点：没有真
-            // 边界的任务体就是单 case 状态机，语义不变。
-            StmtKind::Let { init, .. } | StmtKind::Expr { expr: init, .. } => {
-                is_handle_await_init(init)
-            }
-            _ => false,
-        })
+        }
+        false
     }
 
     fn is_suspending_base_by_init(&mut self, init: &Expr) -> bool {
@@ -5413,6 +5536,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let saved_loop_cleanups = std::mem::take(&mut self.loop_cleanups);
         let saved_breaks = std::mem::take(&mut self.break_lvals);
         let saved_tg = std::mem::take(&mut self.task_groups);
+        let saved_fg = std::mem::take(&mut self.flat_groups);
         let saved_captured = std::mem::take(&mut self.captured_now);
         let saved_var_expr = std::mem::take(&mut self.var_expr);
         let saved_var_cell = std::mem::take(&mut self.var_cell);
@@ -5449,7 +5573,13 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         }]);
         let mut body = String::new();
         match cb {
-            ClosureBody::Block(b) => self.gen_sm_block(b, rty.clone(), &name, &mut body),
+            ClosureBody::Block(b) => {
+                self.gen_sm_block(b, rty.clone(), &name, &mut body);
+                body.push_str(
+                    "    }
+",
+                );
+            }
             ClosureBody::Expr(e) => {
                 // 表达式体无挂起边界（spawn_body_suspends 只认块体），防御性
                 // 地包进 case 0 保持 switch 结构完整
@@ -5501,6 +5631,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.loop_cleanups = saved_loop_cleanups;
         self.break_lvals = saved_breaks;
         self.task_groups = saved_tg;
+        self.flat_groups = saved_fg;
         self.captured_now = saved_captured;
         self.var_expr = saved_var_expr;
         self.var_cell = saved_var_cell;
@@ -5657,6 +5788,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let saved_loop_cleanups = std::mem::take(&mut self.loop_cleanups);
         let saved_breaks = std::mem::take(&mut self.break_lvals);
         let saved_tg = std::mem::take(&mut self.task_groups);
+        let saved_fg = std::mem::take(&mut self.flat_groups);
         let saved_captured = std::mem::take(&mut self.captured_now);
         let saved_var_expr = std::mem::take(&mut self.var_expr);
         let saved_var_cell = std::mem::take(&mut self.var_cell);
@@ -5721,6 +5853,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.loop_cleanups = saved_loop_cleanups;
         self.break_lvals = saved_breaks;
         self.task_groups = saved_tg;
+        self.flat_groups = saved_fg;
         self.captured_now = saved_captured;
         self.var_expr = saved_var_expr;
         self.var_cell = saved_var_cell;
@@ -8548,6 +8681,10 @@ static void __N___clear(__N__ *m) {
                     }
                     _ => {
                         let (e, t) = self.expr(expr);
+                        // 有值表达式作语句时结果被丢弃：非 void 一律转一次，
+                        // 避免 cc 的 -Wunused-value 噪声（嵌套块里的结果被
+                        // 语句表达式“用”了，展平进 case 后没有这个掩护）
+                        let non_void = t.as_ref().is_some_and(|t| !matches!(t, CTy::Unit));
                         // §4.3：语句结束时释放临时拥有值。place 表达式（局部量、字段、下标）
                         // 指向既有存储，不是临时值，不能被释放。
                         let mut bare = expr;
@@ -8589,7 +8726,7 @@ static void __N___clear(__N__ *m) {
                         } else {
                             // 块表达式（`?`、`match` 等）作语句时结果被丢弃，
                             // 显式转 void，避免 cc 的 -Wunused-value 噪声
-                            let stmt = if e.starts_with("__extension__") {
+                            let stmt = if non_void || e.starts_with("__extension__") {
                                 format!("(void)({e})")
                             } else {
                                 e
@@ -9082,6 +9219,7 @@ static void __N___clear(__N__ *m) {
         let saved_loop_cleanups = std::mem::take(&mut self.loop_cleanups);
         let saved_breaks = std::mem::take(&mut self.break_lvals);
         let saved_tg = std::mem::take(&mut self.task_groups);
+        let saved_fg = std::mem::take(&mut self.flat_groups);
         let saved_captured = std::mem::replace(&mut self.captured_now, captured_closure);
         let saved_var_expr = self.var_expr.clone();
         let saved_var_cell = self.var_cell.clone();
@@ -9150,6 +9288,7 @@ static void __N___clear(__N__ *m) {
         self.loop_cleanups = saved_loop_cleanups;
         self.break_lvals = saved_breaks;
         self.task_groups = saved_tg;
+        self.flat_groups = saved_fg;
         self.captured_now = saved_captured;
         self.var_expr = saved_var_expr;
         self.var_cell = saved_var_cell;
@@ -16799,9 +16938,10 @@ fn main() {
     }
 
     #[test]
-    fn handle_await_inside_task_group_stays_blocking() {
-        // M10 v0 边界（手册 §17.16）：`task_group` 块内是嵌套块，切边界会
-        // 跳过组上下文初始化，因此组内 `h.await` 仍是同步阻塞等待
+    fn handle_await_at_task_group_top_level_flattens_into_state_machine() {
+        // §16.3 + §16.6（M11）：语句位置的 `task_group` 展平进外层状态机——
+        // 组上下文只在 case 0 初始化一次，组内顶层 `h.await` 切边界真挂起，
+        // Pending 出口把 TLS 组上下文退回父组、恢复时接回来，退出走统一 drain。
         let (c, d) = gen_c(
             "blocking fn rd(n: i64): i64 { n }
 async fn w(): i64 {
@@ -16820,13 +16960,75 @@ fn main() {
         );
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(
-            !c.contains("lx_task_await_poll(e->"),
-            "组内嵌套位置的句柄 await 不应切成真挂起"
+            c.contains("e->_g0 = lx_task_group_new();")
+                && c.contains("lx_task_group_enter(e->_g0);"),
+            "组上下文没有落在状态机 env 槽里"
         );
         assert!(
-            c.contains("lx_task_wait("),
-            "组内嵌套位置的句柄 await 应走同步等待"
+            c.contains("if (lx_task_await_poll(e->_p0, _w)) { e->_state = 1; lx_task_group_suspend(e->_g0); lx_gc_scope_pop(); return 1; }"),
+            "组内顶层句柄 await 没有切成真挂起边界"
         );
+        assert!(
+            c.contains("lx_task_group_resume(e->_g0);"),
+            "挂起恢复没有把组上下文接回 TLS"
+        );
+        assert!(
+            c.contains("lx_task_group_end(e->_g0);"),
+            "展平组退出没有走统一 drain"
+        );
+    }
+
+    #[test]
+    fn handle_await_in_nested_block_inside_task_group_stays_blocking() {
+        // 展平只到组体顶层语句这一层：组体里的控制流块仍是嵌套位置，句柄
+        // await 只能走同步等待（真挂起源在那层会被 sema E0408 拦下）
+        let (c, d) = gen_c(
+            "blocking fn rd(n: i64): i64 { n }
+async fn w(fl: bool): i64 {
+    task_group {
+        let b = spawn_blocking { rd(3) }
+        if fl {
+            let v: i64 = b.await
+            println(v)
+        }
+    }
+    0
+}
+fn main() {
+    let h = spawn_blocking { rd(4) }
+    println(h.await)
+}",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            !c.contains("lx_task_await_poll(e->"),
+            "组内控制流块里的句柄 await 不应切成真挂起"
+        );
+        assert!(c.contains("lx_task_wait("), "应保留同步等待");
+    }
+
+    #[test]
+    fn handle_await_in_let_bound_task_group_stays_blocking() {
+        // `let v = task_group { .. }` 不展平（组体是表达式块），保持 M10 的
+        // 嵌套 + 同步阻塞语义
+        let (c, d) = gen_c(
+            "blocking fn rd(n: i64): i64 { n }
+async fn w(): i64 {
+    let g: i64 = task_group {
+        let b = spawn_blocking { rd(3) }
+        let v: i64 = b.await
+        v
+    }
+    g
+}
+fn main() {
+    let h = spawn_blocking { rd(4) }
+    println(h.await)
+}",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("lx_task_group *_tg"), "let 绑定的组仍走嵌套块");
+        assert!(!c.contains("e->_g0"), "let 绑定的组不该展平进 env 槽");
     }
 
     #[test]

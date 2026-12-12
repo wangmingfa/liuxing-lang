@@ -1,0 +1,114 @@
+// examples/task_group_await.lx —— 组内 `.await` 的真挂起（M11，§16.3 / §16.6）
+//
+// 语句位置的 `task_group { .. }` 不再整体当嵌套块切边界：组体语句展平进
+// 外层状态机的 case 序列，组上下文（drain 计数、取消标记、defer 栈、子句柄
+// 登记）在进入组体第一条语句之前初始化一次。于是组内**顶层** `.await` 也能
+// 切边界：挂起时 worker 让出，组内其它任务照常推进；取消（组 `cancel()` /
+// 外层取消）在挂起中仍生效，被取消的 await 返回任务自己的结果；defer 仍是
+// LIFO，drain 顺序不变。
+//
+// `LX_THREADS=1` 跑一遍最直观：阻塞等待时组内其它任务永远排不到前面。
+//
+// 残留边界：`let v = task_group { .. }` 形式、以及组体里 `if`/`for` 等控制流
+// 块内的 `.await` 仍是同步阻塞（嵌套位置，真挂起源由 E0408 拦）。
+//
+// 断言：
+//   1) 组内 await 运行中任务时让出 worker，组内其它任务照常推进；
+//   2) 组内 await 已完成任务立即返回；
+//   3) 组内 await 被取消任务仍拿到该任务自己的值；
+//   4) 组内 defer 与 await 混用：defer 在组体结束时 LIFO 执行；
+//   5) 嵌套 task_group 内 await 各自按自己的组 drain；
+//   6) 全部计时器归还：pending_timers() == 0。
+
+async fn nap(ms: i64, n: i64): i64 {
+    sleep(ms).await
+    n
+}
+
+async fn ticker(): i64 {
+    sleep(20).await
+    println("tick")
+    1
+}
+
+// 1) 挂起期间组内其它任务推进
+async fn while_running(): i64 {
+    task_group {
+        let slow = spawn nap(150, 1500).await
+        let tick = spawn ticker().await
+        println("in-before")
+        let vs: i64 = slow.await
+        println("in-after")
+        let vt: i64 = tick.await
+        vs + vt
+    }
+}
+
+// 2) 已完成任务：组内顶层 `sleep().await` 也是真挂起点
+async fn already_done(): i64 {
+    task_group {
+        let fast = spawn nap(5, 40).await
+        sleep(60).await
+        let v: i64 = fast.await
+        v
+    }
+}
+
+// 3) 被取消任务：await 仍拿到任务自己算出的值
+async fn cancelled_in_group(): i64 {
+    task_group {
+        let h = spawn nap(1000, 9).await
+        h.cancel()
+        let v: i64 = h.await
+        v
+    }
+}
+
+// 4) defer 与 await 混用
+async fn with_defer(): i64 {
+    task_group {
+        defer println("d1")
+        defer println("d2")
+        let h = spawn nap(30, 7).await
+        let v: i64 = h.await
+        println("body-end")
+        v
+    }
+}
+
+// 5) 嵌套组：内层组先 drain，外层组的任务继续跑
+async fn nested(): i64 {
+    task_group {
+        let outer = spawn nap(90, 3).await
+        task_group {
+            let inner = spawn nap(10, 4).await
+            let vi: i64 = inner.await
+            println("inner")
+            vi
+        }
+        let vo: i64 = outer.await
+        println("outer")
+        vo
+    }
+}
+
+fn main() {
+    task_group {
+        let a = spawn while_running().await
+        let va: i64 = a.await
+        println(va)
+        let b = spawn already_done().await
+        let vb: i64 = b.await
+        println(vb)
+        let c = spawn cancelled_in_group().await
+        let vc: i64 = c.await
+        println(vc)
+        let d = spawn with_defer().await
+        let vd: i64 = d.await
+        println(vd)
+        let e = spawn nested().await
+        let ve: i64 = e.await
+        println(ve)
+    }
+    println(pending_timers())
+}

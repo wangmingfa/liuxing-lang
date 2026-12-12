@@ -1,10 +1,9 @@
 // examples/handle_await.lx —— 句柄 `.await` 的真挂起（M10，§16.3 / §17.16）
 //
-// v0 边界：只有「能切状态机边界的位置」才会真挂起——async fn 体 /
-// spawn 任务体的**顶层语句**。`spawn` 被 E0410 限制在 `task_group` 块内，
-// 而组内语句是嵌套块（切边界会跳过组上下文初始化），所以组内 `h.await`
-// 仍是 M4 的同步阻塞等待；`spawn_blocking` 不要求组，因此 async fn 里
-// await 阻塞池句柄是最直接的真挂起场景。
+// 能真挂起的位置 = async fn 体 / spawn 任务体的**顶层语句**（M10），再加上
+// 语句位置 `task_group` 的组体顶层（M11 展平，见 task_group_await.lx）。
+// 本示例只用 `spawn_blocking`（不要求组），所以 main 里的组是同步上下文，
+// 组内 `h.await` 走阻塞回退——正好当第 4 段的对照组。
 //
 // 断言：
 //   1) await 一个还在跑的任务时，当前 worker 让出：别的任务照常推进。
@@ -12,7 +11,7 @@
 //      `LX_THREADS=1` 跑一遍最直观：阻塞等待时 tick 只能排在 after 之后。
 //   2) await 已完成的任务立即返回（不进等待链、不重入队）。
 //   3) 取消后再 await 仍拿到该任务自己的值（不伪造结果）。
-//   4) `task_group` 内的句柄 await 照常工作（v0 走阻塞回退）。
+//   4) 同步上下文（main 里的组）仍走阻塞回退，语义不变。
 //   5) 全部计时器归还：pending_timers() == 0。
 
 blocking fn crunch(n: i64): i64 {
@@ -75,7 +74,7 @@ fn main() {
         println(vd)
         println(vc)
     }
-    // 4) task_group 内的句柄 await（v0：阻塞回退，语义不变）
+    // 4) 同步上下文里的组：main 不是状态机，句柄 await 走阻塞回退
     task_group {
         let a = spawn_blocking { crunch(1000) }
         let v: i64 = a.await

@@ -243,8 +243,9 @@ struct AwaitSite {
     callee: Option<String>,
     /// 是否处于挂起允许位置（let 初始化 / 表达式语句树根）
     stmt_site: bool,
-    /// 是否在嵌套块内（while/loop/for/if/match 体内）——M7 状态机只切分
-    /// 函数体顶层语句，嵌套块内的挂起点无法恢复，与表达式中间同罪（E0408）
+    /// 是否在嵌套块内（while/loop/for/if/match 体内，或非语句位置的
+    /// `task_group` 块内）——M7 状态机只切分顶层语句位置，嵌套位置的挂起
+    /// 点无法恢复，与表达式中间同罪（E0408）
     nested: bool,
     /// 当前任务体种类（0=spawn / 1=spawn_thread / 2=spawn_blocking）；None =
     /// 不在任务体内
@@ -464,6 +465,10 @@ pub struct Checker {
     /// 当前语句位置是否允许顶层 await（let 初始化 / 表达式语句的树根）。
     /// 在 block() 的语句臂按 AST 形状设置，表达式递归不触碰。
     await_stmt_site: bool,
+    /// §16.6 + §16.3：当前语句的树根是否就是 `task_group { .. }`。
+    /// 只有这种形态会展平进外层状态机（codegen 同判据），组体顶层语句
+    /// 才与函数体顶层同级；`let v = task_group { .. }` 仍按嵌套处理。
+    group_stmt_root: bool,
     /// M7：任务体种类栈（0=spawn 工作池 / 1=spawn_thread / 2=spawn_blocking）。
     /// 真挂起任务化支持工作池与阻塞池任务（各自回到自己的队列）；
     /// spawn_thread 线程体没有可回的队列，挂起报 E0409。
@@ -535,6 +540,7 @@ impl Checker {
             suspend_edges: HashMap::new(),
             await_sites: Vec::new(),
             await_stmt_site: false,
+            group_stmt_root: false,
             task_kind_stack: Vec::new(),
             nest_depth: 0,
             unsafe_share: std::collections::HashSet::new(),
@@ -593,7 +599,7 @@ impl Checker {
                 self.err_at(
                     "E0408",
                     format!(
-                        "内层 `{callee}` 会真挂起，`.await` 不能嵌在表达式中间（M7 状态机按语句级挂起点切分）：先 `let x = {callee}().await` 提取到语句位置"
+                        "内层 `{callee}` 会真挂起，`.await` 不能出现在嵌套位置（表达式中间，或 if/while/for/loop/match 与 `let` 绑定的 `task_group` 块内）：先 `let x = {callee}().await` 提到语句位置（语句位置的 `task_group` 组体顶层是允许位置）"
                     ),
                     site.span,
                 );
@@ -2444,9 +2450,13 @@ impl Checker {
                     if matches!(expr.kind, ExprKind::Await { .. }) {
                         self.await_stmt_site = true;
                     }
+                    // §16.6：语句位置的 `task_group { .. }` 展平进外层状态机，
+                    // 组体顶层语句与函数体顶层同级（codegen 同一判据）
+                    self.group_stmt_root = matches!(expr.kind, ExprKind::TaskGroup { .. });
                     self.lint_deep_await(expr, 0);
                     let want = if i + 1 == n && !*semi { expected } else { None };
                     let ty = self.expr(expr, want);
+                    self.group_stmt_root = false;
                     // §16.6 E0411：句柄不得丢弃——裸 `spawn` 语句没有 await/cancel 点
                     if matches!(expr.kind, ExprKind::Spawn { .. }) {
                         self.err(
@@ -3738,7 +3748,15 @@ impl Checker {
                 // §16.6：task_group 块——并发度由块内 spawn 次数决定，块退出
                 // 时等待全部未完成子任务完成（结构化并发）
                 self.task_group_depth += 1;
-                let t = self.block_nested(body, expected);
+                // §16.3：语句位置的组体展平进外层状态机，其顶层语句与函数体
+                // 顶层同级（不增 nest_depth）；组嵌在控制流块里时 nest_depth
+                // 已经 > 0，组内 await 照旧按嵌套位置拦。
+                let flat = std::mem::take(&mut self.group_stmt_root);
+                let t = if flat {
+                    self.block(body, expected)
+                } else {
+                    self.block_nested(body, expected)
+                };
                 self.task_group_depth -= 1;
                 t
             }
@@ -10945,6 +10963,54 @@ fn main() {
 "#;
         let got = codes(src);
         assert!(!got.contains(&"E0409"), "{got:?}");
+    }
+
+    #[test]
+    fn task_group_top_level_await_is_a_statement_position() {
+        // M11（§16.3）：语句位置的 `task_group` 展平进外层状态机，组体顶层
+        // 语句与函数体顶层同级——组内 `sleep(..).await` 与 `h.await` 都不报
+        // E0408，且让该 fn 进挂起集合
+        let ok = r#"
+async fn nap(ms: i64): i64 {
+    sleep(ms).await
+    ms
+}
+async fn run(): i64 {
+    task_group {
+        let a = spawn nap(10).await
+        let v: i64 = a.await
+        sleep(20).await
+        v
+    }
+}
+fn main() {
+    let h = spawn_blocking { run().await }
+    println(h.await)
+}
+"#;
+        assert!(diags_of(ok).is_empty(), "{:?}", codes(ok));
+        // 组体里的控制流块仍是嵌套位置（展平只到组体顶层这一层）
+        let bad = r#"
+async fn nap(ms: i64): i64 {
+    sleep(ms).await
+    ms
+}
+async fn run(fl: bool): i64 {
+    task_group {
+        let a = spawn nap(10).await
+        if fl {
+            sleep(20).await
+        }
+        let v: i64 = a.await
+        v
+    }
+}
+fn main() {
+    let h = spawn_blocking { run(true).await }
+    println(h.await)
+}
+"#;
+        assert_eq!(codes(bad), ["E0408"]);
     }
 
     #[test]
