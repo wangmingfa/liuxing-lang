@@ -1537,6 +1537,20 @@ impl Checker {
         }
     }
 
+    /// 名字解析：调用位置上的 `f` 若已经被局部量（参数、`let`）遮蔽，就
+    /// 不再是「全局函数 `f`」。
+    ///
+    /// 用于 `call` 里按名字查 `self.fns` 的那几处判定（async / blocking /
+    /// 泛型）。不看遮蔽会张冠李戴：`core/map.lx` 里的组合子参数就叫 `f`，
+    /// 用户一旦声明 `fn f`，组合子体内的 `f(p.0, p.1)` 就会被当成调用用户的
+    /// 那个函数，报一堆无关的 `E0403` / `LX0221`。
+    fn unshadowed_fn(&self, name: &str) -> Option<FnInfo> {
+        if self.lookup_local(name).is_some() {
+            return None;
+        }
+        self.fns.get(name).cloned()
+    }
+
     fn lookup_local(&self, name: &str) -> Option<usize> {
         for s in self.scopes.iter().rev() {
             if let Some(i) = s.get(name) {
@@ -4351,7 +4365,7 @@ impl Checker {
                 // async 上下文报 E0520（§16 接线后生效；任务体豁免，见
                 // task_body_depth）
                 if let Some(name) = &callee_name
-                    && let Some(info) = self.fns.get(name).cloned()
+                    && let Some(info) = self.unshadowed_fn(name)
                 {
                     if info.is_blocking && self.in_drop_body > 0 {
                         self.err(
@@ -4441,7 +4455,7 @@ impl Checker {
                 // §16.2：调用 async fn 只构造匿名 Future，不执行函数体。
                 // 直接递归报 E0402（状态机会包含自身，大小无限）。
                 if let Some(name) = &callee_name
-                    && let Some(info) = self.fns.get(name).cloned()
+                    && let Some(info) = self.unshadowed_fn(name)
                     && info.is_async
                 {
                     if self.cur_async_fn.as_deref() == Some(name.as_str()) {
@@ -4456,7 +4470,7 @@ impl Checker {
                 }
                 // 泛型函数：从实参推断类型实参，检查 trait 约束
                 if let Some(name) = &callee_name {
-                    if let Some(info) = self.fns.get(name).cloned() {
+                    if let Some(info) = self.unshadowed_fn(name) {
                         if !info.generics.is_empty() {
                             return self.check_generic_call(&info, &params, &actual, callee);
                         }
@@ -10395,6 +10409,19 @@ fn main() { println(fetch()) }
         let ds = diags_of(src);
         let m = &ds.iter().find(|d| d.code == "E0403").unwrap().msg;
         assert!(m.contains("是否缺少 `.await`"), "{m}");
+    }
+
+    #[test]
+    fn local_closure_shadows_global_async_fn_of_same_name() {
+        // 参数名与全局 async fn 同名时按参数解析（名字遮蔽）：不能把闭包调用
+        // 当成 async 调用，否则拿到 Future、后续 println 报 E0403。
+        // 现实里就是 core/map.lx、core/vec.lx 的组合子参数 `f`。
+        let src = r#"
+async fn f(): i32 { 1 }
+fn g(f: fn(i32): i32): i32 { f(1) }
+fn main() { println(g((x) => x + 1)) }
+"#;
+        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
     }
 
     #[test]
