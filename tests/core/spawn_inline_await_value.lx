@@ -1,0 +1,13 @@
+// §17.3：箭头闭包的结果类型就是任务结果——`h.await` 拿到的是真值（i32），
+// 不是闭包本身。原缺陷：结果类型成了 `fn(): i32`，`let x: i32 = h.await`
+// 报 LX0211、尾位置的 `h.await` 还误报 LX0223。
+fn main() {
+    task_group {
+        let h = spawn () => 42
+        let x: i32 = h.await
+        println(x)
+        // 闭包上的返回类型标注（`() : T => …`）也要保住
+        let g = spawn (): i32 => 43
+        println(g.await)
+    }
+}

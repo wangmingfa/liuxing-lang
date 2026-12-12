@@ -1713,18 +1713,48 @@ impl Parser<'_, '_> {
     /// 的块直接当闭包体——不要再多包一层 `Block{ [ExprStmt(块)] }`：多出来
     /// 的一层会让 sema 把任务体顶层语句当嵌套块（真挂起点只能切在闭包体
     /// 顶层），codegen 的 spawn_body_suspends 也扫不到挂起点。
-    fn task_body_block(e: Expr, sp: Span) -> ClosureBody {
-        match e.kind {
-            ExprKind::Block(b) => ClosureBody::Block(b),
-            _ => ClosureBody::Block(Block {
-                stmts: vec![Stmt {
-                    kind: StmtKind::Expr {
-                        expr: e,
-                        semi: false,
-                    },
-                    span: sp,
-                }],
-            }),
+    ///
+    /// §17.3：箭头闭包 `() => …` 同样直接取它的体。`spawn` 的任务体本来
+    /// 就是「一次 0 参调用」（与 `spawn f()` 同一条路径），闭包自己就是那个
+    /// 可调用体；再包一层块就退化成「只把闭包造出来」——任务体什么都不做
+    /// （`spawn () => { println("a") }` 静默不打印），结果类型也成了
+    /// `fn(): T`（尾位置的 `h.await` 因此误报 LX0223）。
+    ///
+    /// 返回的 `Option<Type>` 是闭包上写的返回类型标注（`() : T => …`），
+    /// 要原样交给外层闭包节点，别让标注在剥壳时丢掉。
+    fn task_body_block(&mut self, e: Expr, sp: Span) -> (Option<Type>, ClosureBody) {
+        let esp = e.span;
+        match e {
+            Expr {
+                kind: ExprKind::Block(b),
+                ..
+            } => (None, ClosureBody::Block(b)),
+            Expr {
+                kind: ExprKind::Closure { params, ret, body },
+                ..
+            } => {
+                if !params.is_empty() {
+                    // 任务体是一次 0 参调用，带参数的闭包拿不到实参
+                    self.diags.push(Diag::new(
+                        "LX0290",
+                        "`spawn` 的任务体是一次 0 参调用：箭头闭包不能带参数".to_string(),
+                        esp,
+                    ));
+                }
+                (ret, body)
+            }
+            e => (
+                None,
+                ClosureBody::Block(Block {
+                    stmts: vec![Stmt {
+                        kind: StmtKind::Expr {
+                            expr: e,
+                            semi: false,
+                        },
+                        span: sp,
+                    }],
+                }),
+            ),
         }
     }
 
@@ -1760,13 +1790,14 @@ impl Parser<'_, '_> {
                 let sp = self.span();
                 self.bump();
                 let e = self.postfix_expr()?;
+                let (ret, body) = self.task_body_block(e, sp);
                 Ok(Expr::new(
                     ExprKind::Spawn {
                         body: Box::new(Expr::new(
                             ExprKind::Closure {
                                 params: Vec::new(),
-                                ret: None,
-                                body: Self::task_body_block(e, sp),
+                                ret,
+                                body,
                             },
                             sp,
                         )),
@@ -1781,13 +1812,14 @@ impl Parser<'_, '_> {
                 let sp = self.span();
                 self.bump();
                 let e = self.postfix_expr()?;
+                let (ret, body) = self.task_body_block(e, sp);
                 Ok(Expr::new(
                     ExprKind::SpawnBlocking {
                         body: Box::new(Expr::new(
                             ExprKind::Closure {
                                 params: Vec::new(),
-                                ret: None,
-                                body: Self::task_body_block(e, sp),
+                                ret,
+                                body,
                             },
                             sp,
                         )),
