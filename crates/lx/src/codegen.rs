@@ -535,9 +535,16 @@ pub struct Codegen {
     unwind_depth: usize,
     /// 进入循环体时的 `unwind_depth`，`break`/`continue` 只还原循环体内那几层
     loop_unwind: Vec<usize>,
-    /// ② §5.4：状态机当前 case 编号（`e->_state` 的值），
-    /// 用于给 sm 的局部量析构加 `_state` 守卫
-    sm_case: i32,
+    /// ② §5.1：局部量「已初始化」标志的编号（`_lx_iN`）。展开时只释放真的
+    /// 初始化过的槽位，否则会拿未初始化的结构体去跑用户 `drop()`（未定义行为）。
+    init_id: usize,
+    /// 普通函数的标志是 C 块顶声明的 `unsigned char`，按块作用域压栈
+    block_flags: Vec<Vec<String>>,
+    /// 状态机的标志必须是 env 字段（跨 poll 存活），按 poll 函数名登记，
+    /// 构造端要逐个清槽
+    poll_flags: HashMap<String, Vec<String>>,
+    /// 当前正在生成的 poll 函数里新建的标志字段
+    sm_flags: Vec<String>,
     depth: usize,
     /// C14：切分模式（每个模块一个编译单元）。此时用户函数/方法定义不带 `static`，
     /// 并且在每段函数体前打 `/*@u 模块键*/` 标记，供 `csplit` 切出各模块的 `.c`。
@@ -768,7 +775,10 @@ fn generate_inner(
         drop_ret_label: None,
         unwind_depth: 0,
         loop_unwind: Vec::new(),
-        sm_case: 0,
+        init_id: 0,
+        block_flags: Vec::new(),
+        poll_flags: HashMap::new(),
+        sm_flags: Vec::new(),
         depth: 1,
         split,
         tests,
@@ -1678,18 +1688,8 @@ static void *lx_gc_new(size_t n);\n\
                  }\n\
                  lx_cleanup_report *dst = &lx_spill_reports[lx_spill_count];\n\
                  *dst = *r;\n\
-                 /* Panic 载荷是指针：复制进 malloc 缓冲，避免引用 GC 管理的字符串 */\n\
-                 if (dst->has_panic && dst->panic_msg.len > 0) {\n\
-                     char *p = (char *)malloc((size_t)dst->panic_msg.len + 1);\n\
-                     if (p) {\n\
-                         memcpy(p, dst->panic_msg.data, (size_t)dst->panic_msg.len);\n\
-                         p[dst->panic_msg.len] = 0;\n\
-                         dst->panic_msg.data = p;\n\
-                     } else {\n\
-                         dst->has_panic = 0;\n\
-                         dst->panic_msg = (lx_str){ \"\", INT64_C(0) };\n\
-                     }\n\
-                 }\n\
+                 /* ② §5.4：载荷借用 `lx_panic_msg`（GC 根持有），不复制、不接管所有权\n\
+                    ——spill 记录只持一份切片，谁都不释放它。 */\n\
                  lx_spill_count += 1;\n\
                  r->len = 0; r->overflow = 0; r->has_panic = 0;\n\
                  r->panic_msg = (lx_str){ \"\", INT64_C(0) };\n\
@@ -1737,11 +1737,7 @@ static void *lx_gc_new(size_t n);\n\
                  }\n\
              }\n\
              static void lx_cleanup_spill_free(void) {\n\
-                 for (uint32_t j = 0; j < lx_spill_count; j += 1) {\n\
-                     if (lx_spill_reports[j].has_panic && lx_spill_reports[j].panic_msg.len > 0) {\n\
-                         free((void *)lx_spill_reports[j].panic_msg.data);\n\
-                     }\n\
-                 }\n\
+                 /* ② §5.4：spill 记录里的载荷只是借用，不归它释放 */\n\
                  free(lx_spill_reports);\n\
                  lx_spill_reports = NULL;\n\
                  lx_spill_count = 0;\n\
@@ -1785,11 +1781,25 @@ static void *lx_gc_new(size_t n);\n\
                      lx_unwind_frame _lx_g; \\\n\
                      _lx_g.prev = lx_unwind_top; \\\n\
                      lx_unwind_top = &_lx_g; \\\n\
-                     if (setjmp(_lx_g.jb) == 0) { call; lx_unwind_top = _lx_g.prev; } \\\n\
+                     if (lx_setjmp(_lx_g.jb) == 0) { call; lx_unwind_top = _lx_g.prev; } \\\n\
                      else { lx_unwind_top = _lx_g.prev; lx_cleanup_caught(&(rep), (site)); } \\\n\
                  } while (0)\n\
              /* 清理计划跑完后，把延迟的 Panic 继续向上抛（§5.2） */\n\
              #define LX_RETHROW_IF_PANICKING() do { if (lx_panicking) lx_panic_rethrow(); } while (0)\n\
+             /* ② §5.1：非 void 函数体的正常出口是块尾的 `return`，展开出口必
+\
+                走 rethrow——函数末尾永远到不了。包成宏，以后换实现只改一处。 */\n\
+             #define lx_unreachable_end() __builtin_unreachable()\n\n             /* ② 块级降落垫每次进块都要 `setjmp`。glibc/macOS 的 `setjmp` 会
+\n                额外保存信号屏蔽字（两次系统调用），热循环里把它变成 10 倍以上
+\n                开销；`_setjmp` 只存寄存器，与 `longjmp` 配对使用完全等价。 */
+\n             #define lx_setjmp(b) _setjmp(b)\n\
+             /* §5.1：清理路径读局部量必须走 volatile 重载。longjmp 回来后，\n\
+                被赋值过的非 volatile 自动变量的值按 C 标准是不确定的：clang\n\
+                -O2 会把「只在一侧赋值」的局部量留在寄存器里，展开回来读到\n\
+                的就是野指针（② 实测：任务句柄变成栈地址，释放时 UAF）。\n\
+                这些局部量的地址已经被析构调用取走（落栈），volatile 重载\n\
+                保证从内存里取。 */\n\
+             #define LX_RELOAD(v) (*(__typeof__(v) volatile *)&(v))\n\
              /* 后面的字符串/切片 helper 要用托管分配口，而 GC 运行时更靠后输出，\n\
                 这里先行声明。 */\n\
              static void *lx_gc_new(size_t n);\n\
@@ -2685,7 +2695,7 @@ static void lx_rt_run(lx_rt_task *t) {
     lx_unwind_frame uf;
     uf.prev = lx_unwind_top;
     lx_unwind_top = &uf;
-    if (setjmp(uf.jb) == 0) {
+    if (lx_setjmp(uf.jb) == 0) {
         t->fn(t->env, t);
         /* managed 任务（spawn 的任务体）：完成通知与结果回传由任务体自己
            做（句柄 cv + 组计数），这里跑完直接回收，不留 rt 结构泄漏 */
@@ -2697,12 +2707,13 @@ static void lx_rt_run(lx_rt_task *t) {
     } else {
         /* 任务体 Panic：记进 outcome，复位本线程的 panicking 状态，
            不杀线程——下一个任务照常跑（§17.1）。载荷复制进独立缓冲。 */
-        lx_str m = lx_panic_msg;
-        char *buf = (char *)malloc((size_t)m.len + 1);
-        if (buf) { memcpy(buf, m.data, (size_t)m.len); buf[m.len] = '\0'; }
+        /* 任务体 Panic：记进 outcome，复位本线程的 panicking 状态，
+           不杀线程——下一个任务照常跑（§17.1）。
+           §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到
+           GC 根），不做堆拷贝——否则任务结构释放会把消息缓冲发掉，
+           而等待方还要拿它渲染。 */
         t->panicked = 1;
-        t->panic_msg.data = buf;
-        t->panic_msg.len = m.len;
+        t->panic_msg = lx_panic_msg;
         lx_panicking = 0;
     }
     lx_unwind_top = uf.prev;
@@ -2811,7 +2822,7 @@ void *lx_rt_wait(lx_rt_task *t) {
 
 void lx_rt_task_free(lx_rt_task *t) {
     if (!t) return;
-    free((void *)t->panic_msg.data);
+    /* ② §5.4：panic_msg 是借用的 `lx_panic_msg`（GC 根持有），这里不释放 */
     pthread_mutex_destroy(&t->mtx);
     pthread_cond_destroy(&t->cv);
     free(t);
@@ -3408,7 +3419,7 @@ static void lx_sleep_blocking(int64_t left_ms) {
 /* waker \u5f15\u7528\u8ba1\u6570\uff1a\u8ba1\u65f6\u5668\u53ef\u80fd\u6bd4\u4efb\u52a1\u53e5\u67c4\u6d3b\u5f97\u66f4\u4e45（future \u88ab\u4e22\u5f03\u4f46\u8ba1\u65f6\u5668\u5df2\u6ce8\u518c）\uff0c
    \u6240\u4ee5\u53e5\u67c4\u91ca\u653e\u8def\u5f84\u8981\u7b49\u6700\u540e\u4e00\u4e2a\u8ba1\u65f6\u5668\u5f52\u8fd8\u5f15\u7528（\u89c1 lx_task_handle_release）\u3002 */
 static void lx_task_handle_free(lx_task_handle *h) {
-    free((void *)h->panic_msg.data);
+    /* ② 不释放 panic_msg.data（借用的 `lx_panic_msg`，归 GC 根管） */
     pthread_mutex_destroy(&h->mtx);
     pthread_cond_destroy(&h->cv);
     free(h);
@@ -4359,7 +4370,12 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         }
         self.poll_cache = polls;
         for (name, sig, body) in self.lambdas.clone() {
-            let _ = writeln!(self.out, "static {sig} {{\n{body}}}\n");
+            let tail = if sig.starts_with("void ") {
+                ""
+            } else {
+                "    lx_unreachable_end();\n"
+            };
+            let _ = writeln!(self.out, "static {sig} {{\n{body}{tail}}}\n");
             let _ = name;
         }
         let (tuple_protos, tuple_defs) = self.tuple_to_string_fns();
@@ -4551,14 +4567,15 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let saved_var_cell = std::mem::take(&mut self.var_cell);
         let saved_unwind = self.unwind_depth;
         let saved_loop_unwind = std::mem::take(&mut self.loop_unwind);
-        let saved_sm_case = self.sm_case;
+        let saved_sm = self.sm.take();
+        let saved_sm_flags = std::mem::take(&mut self.sm_flags);
+        let saved_block_flags = std::mem::take(&mut self.block_flags);
         let saved_site = self.site_span.replace(f.span.start);
         self.env.clear();
         self.ret = sig.ret.clone();
         self.fn_ret = sig.ret.clone();
         self.depth = 1;
         self.unwind_depth = 0;
-        self.sm_case = 0;
         let mut s = String::new();
         let _ = writeln!(
             s,
@@ -4589,7 +4606,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             // 这里不能再指向 `v_{name}`：该局部变量在捕获分支里根本不存在。
             if !self.captured_now.contains(name) {
                 // §4.2：形参先于函数体局部量初始化，因此最后释放
-                self.register_drop_local(name, &format!("v_{name}"), &t);
+                let _ = self.register_drop_local(name, &format!("v_{name}"), &t);
             }
         }
         s.push_str(&self.gen_block(&f.body));
@@ -4599,6 +4616,9 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         if cname == "main" {
             // §9.4/§9.5：main 的报告在全部清理完成后并入堆收集，供进程退出钩子渲染
             s.push_str("    lx_cleanup_spill(&_lx_rep);\n");
+        }
+        if sig.ret != CTy::Unit {
+            s.push_str("    lx_unreachable_end();\n");
         }
         s.push_str("}\n\n");
         self.env = saved_env;
@@ -4617,7 +4637,9 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.var_cell = saved_var_cell;
         self.unwind_depth = saved_unwind;
         self.loop_unwind = saved_loop_unwind;
-        self.sm_case = saved_sm_case;
+        self.sm = saved_sm;
+        self.sm_flags = saved_sm_flags;
+        self.block_flags = saved_block_flags;
         self.site_span.set(saved_site);
         s
     }
@@ -4739,14 +4761,14 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let saved_sm = self.sm.take();
         let saved_unwind = self.unwind_depth;
         let saved_loop_unwind = std::mem::take(&mut self.loop_unwind);
-        let saved_sm_case = self.sm_case;
+        let saved_sm_flags = std::mem::take(&mut self.sm_flags);
+        let saved_block_flags = std::mem::take(&mut self.block_flags);
         let saved_site = self.site_span.replace(f.span.start);
         self.env.clear();
         self.ret = ret.clone();
         self.fn_ret = ret.clone();
         self.depth = 1;
         self.unwind_depth = 1;
-        self.sm_case = 0;
         self.captured_now = HashSet::new();
         self.cleanups.push(Vec::new());
         let mut sm = SmCtx {
@@ -4781,6 +4803,9 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         );
         let sm = self.sm.take().expect("sm 上下文在 gen_sm_block 后仍在");
         self.poll_slots.insert(f.name.clone(), sm.p_slots);
+        // §5.1：poll 函数名 -> 它自己那批「已初始化」标志字段，构造端要清槽
+        self.poll_flags
+            .insert(f.name.clone(), std::mem::take(&mut self.sm_flags));
         // Ready 尾在 gen_sm_block 里已写（含 return 0）——这里组装完整函数
         let mut td = String::new();
         let _ = writeln!(td, "typedef struct {} {{", env_name);
@@ -4805,7 +4830,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         s.push_str("    lx_unwind_frame _lx_usm;\n");
         s.push_str("    _lx_usm.prev = lx_unwind_top;\n");
         s.push_str("    lx_unwind_top = &_lx_usm;\n");
-        s.push_str("    if (setjmp(_lx_usm.jb) == 0) {\n");
+        s.push_str("    if (lx_setjmp(_lx_usm.jb) == 0) {\n");
         s.push_str("    switch (e->_state) {\n");
         s.push_str(&body);
         s.push_str("    }\n");
@@ -4834,7 +4859,8 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.sm = saved_sm;
         self.unwind_depth = saved_unwind;
         self.loop_unwind = saved_loop_unwind;
-        self.sm_case = saved_sm_case;
+        self.sm_flags = saved_sm_flags;
+        self.block_flags = saved_block_flags;
         self.site_span.set(saved_site);
         s
     }
@@ -4970,7 +4996,6 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             .as_ref()
             .expect("挂起边界只在状态机体里生成")
             .p_slots;
-        self.sm_case = (k + 1) as i32;
         let _ = writeln!(s, "    }}");
         let _ = writeln!(s, "    case {}: {{", k + 1);
         // 组内挂起点恢复：外层→内层依次把 TLS 组上下文接回来（fallthrough
@@ -5497,13 +5522,18 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             // 构造端统一用空指针字面量清槽（隐式转换，两种槽型都合法）
             let _ = writeln!(p_nulls, "    _e->_p{k} = (void *)0;");
         }
+        // §5.1：env 由 lx_gc_alloc 分配，不清零；标志必须显式置 0
+        let mut flag_nulls = String::new();
+        for fname in self.poll_flags.get(&name).cloned().unwrap_or_default() {
+            let _ = writeln!(flag_nulls, "    _e->{fname} = 0;");
+        }
         let ret_size_c = if ret == CTy::Unit {
             "sizeof(lx_future)".to_string()
         } else {
             format!("sizeof(lx_future) + sizeof({})", ret.c())
         };
         let code = format!(
-            "__extension__ ({{\n    {env_name} *_e = ({env_name} *)lx_gc_alloc(sizeof({env_name}));\n    lx_gc_keep((void *)_e);\n{inits}    _e->_state = 0;\n{p_nulls}    lx_future *_f = (lx_future *)lx_gc_alloc({ret_size_c});\n    lx_gc_keep((void *)_f);\n    _f->fn = &lx_{name}_poll;\n    _f->env = (void *)_e;\n    _f->cancelled = 0;\n    _f->cancel = (void (*)(void *))0;\n    _f;\n}})"
+            "__extension__ ({{\n    {env_name} *_e = ({env_name} *)lx_gc_alloc(sizeof({env_name}));\n    lx_gc_keep((void *)_e);\n{inits}    _e->_state = 0;\n{p_nulls}{flag_nulls}    lx_future *_f = (lx_future *)lx_gc_alloc({ret_size_c});\n    lx_gc_keep((void *)_f);\n    _f->fn = &lx_{name}_poll;\n    _f->env = (void *)_e;\n    _f->cancelled = 0;\n    _f->cancel = (void (*)(void *))0;\n    _f;\n}})"
         );
         (code, Some(CTy::Future(Box::new(ret))))
     }
@@ -5613,12 +5643,12 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let saved_sm = self.sm.take();
         let saved_unwind = self.unwind_depth;
         let saved_loop_unwind = std::mem::take(&mut self.loop_unwind);
-        let saved_sm_case = self.sm_case;
+        let saved_sm_flags = std::mem::take(&mut self.sm_flags);
+        let saved_block_flags = std::mem::take(&mut self.block_flags);
         self.ret = rty.clone();
         self.fn_ret = rty.clone();
         self.depth = 1;
         self.unwind_depth = 1;
-        self.sm_case = 0;
         self.cleanups.push(Vec::new());
         // 捕获绑定到 env 字段（体内经 ((tenv)->n) 访问）
         for (n, t) in &captures {
@@ -5676,6 +5706,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         }
         let sm = self.sm.take().expect("任务体状态机上下文仍在");
         let p_slots = sm.p_slots;
+        let sm_flags_here = std::mem::take(&mut self.sm_flags);
         // Ready 出口统一尾部：defer（GC_POP）+ 局部量析构（env 字段槽）
         let mut ready_tail = String::new();
         self.finish_defer_scope(&mut ready_tail);
@@ -5688,7 +5719,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let _ = writeln!(td, "}} {env_name};\n");
         self.closure_types.push(td);
         let switch_body = format!(
-            "    {env_name} *e = ({env_name} *)_env;\n    lx_cleanup_report _lx_rep = {{0}};\n    (void)_w;\n    lx_unwind_frame _lx_usm;\n    _lx_usm.prev = lx_unwind_top;\n    lx_unwind_top = &_lx_usm;\n    lx_gc_scope_push();\n    if (setjmp(_lx_usm.jb) != 0) {{ lx_panic_note(&_lx_rep); goto _lx_clean_sm; }}\n    switch (e->_state) {{\n{body}    }}\n    _lx_clean_sm:;\n    lx_unwind_top = _lx_usm.prev;\n{ready_tail}    return 0;\n"
+            "    {env_name} *e = ({env_name} *)_env;\n    lx_cleanup_report _lx_rep = {{0}};\n    (void)_w;\n    lx_unwind_frame _lx_usm;\n    _lx_usm.prev = lx_unwind_top;\n    lx_unwind_top = &_lx_usm;\n    lx_gc_scope_push();\n    if (lx_setjmp(_lx_usm.jb) != 0) {{ lx_panic_note(&_lx_rep); goto _lx_clean_sm; }}\n    switch (e->_state) {{\n{body}    }}\n    _lx_clean_sm:;\n    lx_unwind_top = _lx_usm.prev;\n{ready_tail}    return 0;\n"
         );
         self.lambdas.push((
             name.clone(),
@@ -5713,7 +5744,8 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.sm = saved_sm;
         self.unwind_depth = saved_unwind;
         self.loop_unwind = saved_loop_unwind;
-        self.sm_case = saved_sm_case;
+        self.sm_flags = saved_sm_flags;
+        self.block_flags = saved_block_flags;
         // 构造端：捕获填充 + state=0 + p 槽 NULL（上下文已恢复，cell 名仍在）
         let mut assigns = String::new();
         for (n, _) in &captures {
@@ -5728,8 +5760,13 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         for k in 0..p_slots {
             let _ = writeln!(p_nulls, "    e->_p{k} = (void *)0;");
         }
+        // §5.1：env 由 lx_gc_alloc 分配，不清零；标志必须显式置 0
+        let mut flag_nulls = String::new();
+        for fname in &sm_flags_here {
+            let _ = writeln!(flag_nulls, "    e->{fname} = 0;");
+        }
         let lit = format!(
-            "__extension__ ({{ {env_name} *e = ({env_name}*)lx_gc_alloc(sizeof({env_name}));\n    lx_gc_keep(e);\n{assigns}    e->_state = 0;\n{p_nulls}    (lx_closure){{ .fn = (void*)&{name}, .env = e }}; }})"
+            "__extension__ ({{ {env_name} *e = ({env_name}*)lx_gc_alloc(sizeof({env_name}));\n    lx_gc_keep(e);\n{assigns}    e->_state = 0;\n{p_nulls}{flag_nulls}    (lx_closure){{ .fn = (void*)&{name}, .env = e }}; }})"
         );
         (lit, Some(rty))
     }
@@ -5870,11 +5907,16 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let saved_captured = std::mem::take(&mut self.captured_now);
         let saved_var_expr = std::mem::take(&mut self.var_expr);
         let saved_var_cell = std::mem::take(&mut self.var_cell);
+        let saved_unwind = self.unwind_depth;
         let saved_site = self.site_span.replace(m.span.start);
         self.env.clear();
         self.ret = sig.ret.clone();
         self.fn_ret = sig.ret.clone();
         self.depth = 1;
+        // ② §5.1：`unwind_depth` 必须从 0 起算。方法体自己那一层降落垫由
+        // `gen_block_impl` 累加，这里若继承调用者（例如上一个函数体里递归生成
+        // 出来时的 1）就会多退一层 `lx_unwind_top`，在 `return` 上直接踩空。
+        self.unwind_depth = 0;
         self.captured_now = self.captured_in_block(&m.params, &m.body);
         self.cleanups.push(Vec::new());
         let mut s = String::new();
@@ -5913,7 +5955,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             } else {
                 self.bind_param(&mut s, &t, name, &format!("a{idx}"));
             }
-            self.register_drop_local(name, &format!("v_{name}"), &t);
+            let _ = self.register_drop_local(name, &format!("v_{name}"), &t);
             idx += 1;
         }
         if m.name == "drop" {
@@ -5923,6 +5965,9 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         }
         if let Some(scope) = self.cleanups.pop() {
             self.emit_drops_rooted(&[scope.as_slice()], &mut s, "    ");
+        }
+        if sig.ret != CTy::Unit {
+            s.push_str("    lx_unreachable_end();\n");
         }
         s.push_str("}\n\n");
         self.defers = saved_defers;
@@ -5936,6 +5981,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.var_expr = saved_var_expr;
         self.var_cell = saved_var_cell;
         self.fn_ret = saved_fn_ret;
+        self.unwind_depth = saved_unwind;
         self.site_span.set(saved_site);
         s
     }
@@ -7227,7 +7273,7 @@ static void __N___clear(__N__ *m) {
 
     /// 同上，但还原动作由调用方显式安排（`__extension__ ({ ... })` 的取值
     /// 规则是"最后一个表达式语句"，把 pop 留到块尾会把块值变成 void）。
-    /// ② 块级降落垫：GC 作用域的 `push` 必须落在 `if (setjmp(...))` **外面**，
+    /// ② 块级降落垫：GC 作用域的 `push` 必须落在 `if (lx_setjmp(...))` **外面**，
     /// 这样 Panic 展开路径与正常路径都只 pop 一次（配对关系不由展开改变）。
     /// 这里只登记 GC_POP 清理项，`push` 由调用方自己写。
     fn gc_scope_outer(&mut self) {
@@ -7597,13 +7643,13 @@ static void __N___clear(__N__ *m) {
         match ty {
             // §17.4：句柄离开作用域 = 等待而非取消（OS 线程不可强杀）
             CTy::ThreadHandle(_) => {
-                let text = format!("lx_thread_ensure_join({base});");
+                let text = format!("lx_thread_ensure_join(LX_RELOAD({base}));");
                 self.push_drop(out, ty, path, "release", text);
             }
             // §17.3：任务句柄离开作用域 = 等待任务完成 + 归还组引用
             //（块退出 drain 已兜底，这里是句柄先于块结束离开作用域的情形）
             CTy::TaskHandle(_) => {
-                let text = format!("lx_task_handle_release({base});");
+                let text = format!("lx_task_handle_release(LX_RELOAD({base}));");
                 self.push_drop(out, ty, path, "release", text);
             }
             CTy::Named(name) => {
@@ -8028,25 +8074,69 @@ static void __N___clear(__N__ *m) {
         s
     }
 
-    fn register_drop_local(&mut self, name: &str, slot: &str, ty: &CTy) {
-        if !self.needs_release(ty) {
-            return;
+    /// ② §5.1：新建一个「已初始化」标志，返回 C 侧表达式。
+    ///
+    /// 普通函数的标志是 C 块顶声明的 `unsigned char _lx_iN`；状态机的局部量在
+    /// env 上跨 poll 存活，标志也必须跟着进 env（`e->_lx_iN`），否则挂起恢复后
+    /// 标志归零会漏掉析构。`None` 表示当前没有可以声明标志的块（形参、
+    /// `drop()` 体预扫这类场景），调用方按「无条件释放」处理。
+    fn new_init_flag(&mut self) -> Option<String> {
+        self.init_id += 1;
+        let name = format!("_lx_i{}", self.init_id);
+        if let Some(sm) = self.sm.as_mut() {
+            sm.fields.push((name.clone(), CTy::I32));
+            self.sm_flags.push(name.clone());
+            return Some(format!("e->{name}"));
         }
-        let Some(scope) = self.cleanups.last_mut() else {
-            return;
+        if self.block_flags.is_empty() {
+            return None;
+        }
+        self.block_flags.last_mut().unwrap().push(name.clone());
+        Some(name)
+    }
+
+    fn register_drop_local(&mut self, name: &str, slot: &str, ty: &CTy) {
+        self.push_drop_local(name, slot, ty, false);
+    }
+
+    /// 带「已初始化」标志的登记（§5.1）：Panic 展开时跳过没初始化到的槽位。
+    ///
+    /// 形参与 `match` 绑定不用它：形参进入函数体时必然已初始化，绑定是分支
+    /// 的第一条赋值，赋值之前不会有 Panic 点。
+    fn register_drop_local_flag(&mut self, name: &str, slot: &str, ty: &CTy) -> Option<String> {
+        self.push_drop_local(name, slot, ty, true)
+    }
+
+    fn push_drop_local(
+        &mut self,
+        name: &str,
+        slot: &str,
+        ty: &CTy,
+        with_flag: bool,
+    ) -> Option<String> {
+        if !self.needs_release(ty) {
+            return None;
+        }
+        if self.cleanups.is_empty() {
+            return None;
+        }
+        let flag = if with_flag {
+            self.new_init_flag()
+        } else {
+            None
         };
-        let guard = self
-            .sm
-            .as_ref()
-            .map(|_| format!("e->_state >= {}", self.sm_case));
+        let Some(scope) = self.cleanups.last_mut() else {
+            return None;
+        };
         scope.push(LocalDrop {
             name: name.to_string(),
             slot: slot.to_string(),
             ty: ty.clone(),
             moved: Vec::new(),
             whole: false,
-            guard,
+            guard: flag.clone(),
         });
+        flag
     }
 
     fn mark_field_moved(&mut self, name: &str, path: Vec<String>) {
@@ -8156,11 +8246,19 @@ static void __N___clear(__N__ *m) {
                 if ld.whole || !self.needs_root(&ld.ty) {
                     continue;
                 }
-                let _ = writeln!(
-                    out,
-                    "{indent}lx_gc_push(&{}, sizeof({}) / sizeof(void *));",
-                    ld.slot, ld.slot
-                );
+                // 没初始化到的槽位是垃圾内存，不能当根扫（§5.1）
+                let _ = match &ld.guard {
+                    Some(g) => writeln!(
+                        out,
+                        "{indent}if ({g}) lx_gc_push(&{}, sizeof({}) / sizeof(void *));",
+                        ld.slot, ld.slot
+                    ),
+                    None => writeln!(
+                        out,
+                        "{indent}lx_gc_push(&{}, sizeof({}) / sizeof(void *));",
+                        ld.slot, ld.slot
+                    ),
+                };
             }
         }
         for scope in scopes.iter().rev() {
@@ -8364,6 +8462,8 @@ static void __N___clear(__N__ *m) {
         let mut ind = indent.to_string();
         if let Some(g) = &ld.guard {
             let _ = writeln!(out, "{indent}if ({g}) {{");
+            // 释放完就清标志：循环体反复进出同一块时，下一轮是全新的未初始化槽位
+            let _ = writeln!(out, "{indent}    {g} = 0;");
             ind.push_str("    ");
         }
         // §5.1：每个释放都套一层保护边界，Panic 只记录、不中断后续释放。
@@ -8412,10 +8512,11 @@ static void __N___clear(__N__ *m) {
         let drops = self.cleanups.pop().unwrap_or_default();
         let indent = self.indent();
         self.emit_drops_rooted(&[drops.as_slice()], out, &indent);
-        // §5.2：本层清理跑完后，把延迟的 Panic 交给上层继续
-        if !drops.is_empty() || !scope.is_empty() {
-            let _ = writeln!(out, "{}LX_RETHROW_IF_PANICKING();", indent);
-        }
+        // §5.2：本层清理跑完后，把延迟的 Panic 交给上层继续。
+        // 必须无条件发：即使本层没有 defer/局部量，setjmp 还是把控制流送回到
+        // 这里，不 rethrow 就会「展开后继续往下执行」（§5.1）。
+        let _ = writeln!(out, "{}LX_RETHROW_IF_PANICKING();", indent);
+        let _ = (drops, scope);
     }
 
     /// 生成带 defer 清理的 `return`
@@ -8563,6 +8664,7 @@ static void __N___clear(__N__ *m) {
         let saved_var_cell = self.var_cell.clone();
         self.defers.push(Vec::new());
         self.cleanups.push(Vec::new());
+        self.block_flags.push(Vec::new());
         self.unwind_depth += 1;
         let mut s = String::new();
         self.gc_scope_outer();
@@ -8580,6 +8682,7 @@ static void __N___clear(__N__ *m) {
         }
         let mut clean = String::new();
         self.finish_defer_scope(&mut clean);
+        let flags = self.block_flags.pop().unwrap_or_default();
         self.unwind_depth -= 1;
         self.env = saved_env;
         self.var_expr = saved_var_expr;
@@ -8590,11 +8693,23 @@ static void __N___clear(__N__ *m) {
         self.block_id += 1;
         let indent = self.indent();
         let mut out = String::new();
+        // §5.1：标志必须在 `goto _lx_clean_*` 之前初始化，否则跳过去拿到的是垃圾。
+        // 声明放在块的 setjmp 装置前面，展开与正常退出共用同一批标志。
+        // 必须 `volatile`：C 规定 setjmp 与 longjmp 之间被修改的非 volatile 自动
+        // 变量，longjmp 之后值不确定（clang -O2 会把它回收成 setjmp 时的 0，
+        // 于是展开路径漏掉全部析构；-O0 反而"能跑"，是最容易骗过测试的那种坑）。
+        if !flags.is_empty() {
+            let _ = writeln!(
+                out,
+                "{indent}volatile unsigned char {} = 0;",
+                flags.join(" = 0, ")
+            );
+        }
         let _ = writeln!(out, "{indent}lx_unwind_frame _lx_u{fid};");
         let _ = writeln!(out, "{indent}_lx_u{fid}.prev = lx_unwind_top;");
         let _ = writeln!(out, "{indent}lx_unwind_top = &_lx_u{fid};");
         let _ = writeln!(out, "{indent}lx_gc_scope_push();");
-        let _ = writeln!(out, "{indent}if (setjmp(_lx_u{fid}.jb) != 0) {{");
+        let _ = writeln!(out, "{indent}if (lx_setjmp(_lx_u{fid}.jb) != 0) {{");
         let _ = writeln!(out, "{indent}    lx_panic_note(&_lx_rep);");
         let _ = writeln!(out, "{indent}    goto _lx_clean_{fid};");
         let _ = writeln!(out, "{indent}}}");
@@ -8713,8 +8828,11 @@ static void __N___clear(__N__ *m) {
                 if self.sm.is_some() {
                     let slot = self.declare_slot(name, &t);
                     self.mark_moves_in_expr(init);
-                    self.register_drop_local(name, &slot, &t);
+                    let flag = self.register_drop_local_flag(name, &slot, &t);
                     let _ = writeln!(s, "{}{} = {};", self.indent(), slot, e);
+                    if let Some(f) = &flag {
+                        let _ = writeln!(s, "{}{} = 1;", self.indent(), f);
+                    }
                     return s;
                 }
                 let slot = self.declare_slot(name, &t);
@@ -8765,7 +8883,7 @@ static void __N___clear(__N__ *m) {
                     .get(name)
                     .cloned()
                     .unwrap_or_else(|| slot.clone());
-                self.register_drop_local(name, &slot_ref, &t);
+                let flag = self.register_drop_local_flag(name, &slot_ref, &t);
                 match &t {
                     CTy::Closure { .. } => {
                         let _ = writeln!(s, "{}lx_closure {slot} = {e};", self.indent());
@@ -8778,6 +8896,10 @@ static void __N___clear(__N__ *m) {
                     }
                 }
                 self.gc_root(&mut s, &t, &slot);
+                // §5.1：赋值落地才算「已初始化」，展开时只释放到这一步的槽位
+                if let Some(f) = &flag {
+                    let _ = writeln!(s, "{}{} = 1;", self.indent(), f);
+                }
             }
             StmtKind::Assign { place, op, value } => {
                 self.mark_moves_in_expr(value);
@@ -9362,6 +9484,7 @@ static void __N___clear(__N__ *m) {
         let saved_ret = self.ret.clone();
         let saved_fn_ret = self.fn_ret.clone();
         let saved_depth = self.depth;
+        let saved_unwind = self.unwind_depth;
         let saved_defers = std::mem::take(&mut self.defers);
         let saved_cleanups = std::mem::take(&mut self.cleanups);
         let saved_loops = std::mem::take(&mut self.loop_defers);
@@ -9385,6 +9508,9 @@ static void __N___clear(__N__ *m) {
                 self.var_cell.insert(n.clone(), ptr);
             }
         }
+        // ② §5.1：闭包体自己那一层降落垫由 `gen_block_impl` 累加，
+        // `unwind_depth` 必须从 0 起算，不能继承外层函数体的深度。
+        self.unwind_depth = 0;
         // 闭包体也是一个函数出口：形参、局部量同样按 §4.2 逆序释放，
         // 因此先声明清理报告，否则释放调用会引用未声明的 `_lx_rep`
         let mut prologue = String::from("    lx_cleanup_report _lx_rep = {0};\n");
@@ -9441,6 +9567,7 @@ static void __N___clear(__N__ *m) {
         self.captured_now = saved_captured;
         self.var_expr = saved_var_expr;
         self.var_cell = saved_var_cell;
+        self.unwind_depth = saved_unwind;
 
         let ptr_params = {
             let mut v = vec!["void *_env".to_string()];
@@ -10450,7 +10577,7 @@ static void __N___clear(__N__ *m) {
                                 self.bind_captured(&mut b, arm_indent, name, &t, "m_scrut");
                             if !captured {
                                 b.push_str(&self.decl_assign(arm_indent, &t, &slot, "m_scrut"));
-                                self.register_drop_local(name, &slot, &t);
+                                let _ = self.register_drop_local(name, &slot, &t);
                             }
                             // 整个被匹配值搬进绑定变量：place 侧不必再释放
                             if let Some((root, path)) = &own_root {
@@ -10998,7 +11125,7 @@ static void __N___clear(__N__ *m) {
                 // §7.2：`match` 分支的绑定是「把载荷移出来」，绑定变量接管所有权，
                 // 由分支作用域释放；`let` 解构仍是拷贝视图，不登记（避免与被解构者重复）
                 if self.bind_owns && !captured {
-                    self.register_drop_local(name, &slot, ty);
+                    let _ = self.register_drop_local(name, &slot, ty);
                 }
                 (Vec::new(), b)
             }
@@ -12043,7 +12170,7 @@ static void __N___clear(__N__ *m) {
                     )
                 };
                 let body_src = format!(
-                    "    lx_thread_handle *_h = (lx_thread_handle *)arg;\n    lx_gc_tls_init();\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        lx_str m = lx_panic_msg;\n        char *buf = (char *)malloc((size_t)m.len + 1);\n        if (buf) {{ memcpy(buf, m.data, (size_t)m.len); buf[m.len] = '\\0'; }}\n        _h->has_panic = 1;\n        _h->panic_msg.data = buf;\n        _h->panic_msg.len = m.len;\n        lx_panicking = 0;\n    }}\n    pthread_mutex_lock(&_h->mtx);\n    _h->done = 1;\n    pthread_cond_broadcast(&_h->cv);\n    pthread_mutex_unlock(&_h->mtx);\n    lx_gc_thread_exit();\n    return 0;\n"
+                    "    lx_thread_handle *_h = (lx_thread_handle *)arg;\n    lx_gc_tls_init();\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg;\n        lx_panicking = 0;\n    }}\n    pthread_mutex_lock(&_h->mtx);\n    _h->done = 1;\n    pthread_cond_broadcast(&_h->cv);\n    pthread_mutex_unlock(&_h->mtx);\n    lx_gc_thread_exit();\n    return 0;\n"
                 );
                 self.lambdas
                     .push((name.clone(), format!("void *{name}(void *arg)"), body_src));
@@ -12110,11 +12237,11 @@ static void __N___clear(__N__ *m) {
                 };
                 let body_src = if taskified {
                     format!(
-                        "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        lx_str m = lx_panic_msg;\n        char *buf = (char *)malloc((size_t)m.len + 1);\n        if (buf) {{ memcpy(buf, m.data, (size_t)m.len); buf[m.len] = '\\0'; }}\n        _h->has_panic = 1;\n        _h->panic_msg.data = buf;\n        _h->panic_msg.len = m.len;\n        lx_panicking = 0;\n        lx_gc_root_remove(_h->tsm_env);\n    }}\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_task_finish(_h);\n    lx_task_group_task_done(_h->group);\n"
+                        "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg;\n        lx_panicking = 0;\n        lx_gc_root_remove(_h->tsm_env);\n    }}\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_task_finish(_h);\n    lx_task_group_task_done(_h->group);\n"
                     )
                 } else {
                     format!(
-                        "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        lx_str m = lx_panic_msg;\n        char *buf = (char *)malloc((size_t)m.len + 1);\n        if (buf) {{ memcpy(buf, m.data, (size_t)m.len); buf[m.len] = '\\0'; }}\n        _h->has_panic = 1;\n        _h->panic_msg.data = buf;\n        _h->panic_msg.len = m.len;\n        lx_panicking = 0;\n    }}\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_task_finish(_h);\n    lx_task_group_task_done(_h->group);\n"
+                        "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg;\n        lx_panicking = 0;\n    }}\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_task_finish(_h);\n    lx_task_group_task_done(_h->group);\n"
                     )
                 };
                 self.lambdas.push((
@@ -12181,7 +12308,7 @@ static void __N___clear(__N__ *m) {
                     )
                 };
                 let body_src = format!(
-                    "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        lx_str m = lx_panic_msg;\n        char *buf = (char *)malloc((size_t)m.len + 1);\n        if (buf) {{ memcpy(buf, m.data, (size_t)m.len); buf[m.len] = '\\0'; }}\n        _h->has_panic = 1;\n        _h->panic_msg.data = buf;\n        _h->panic_msg.len = m.len;\n        lx_panicking = 0;\n    }}\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_task_finish(_h);\n    lx_task_group_task_done(_h->group);\n"
+                    "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg;\n        lx_panicking = 0;\n    }}\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_task_finish(_h);\n    lx_task_group_task_done(_h->group);\n"
                 );
                 self.lambdas.push((
                     name.clone(),
@@ -16811,7 +16938,7 @@ fn main() {
         // worker 内 Panic：装 unwind 帧捕获，记 outcome、复位 panicking
         assert!(
             c.contains("t->panicked = 1;")
-                && c.contains("t->panic_msg.data = buf;")
+                && c.contains("t->panic_msg = lx_panic_msg;")
                 && c.contains("lx_panicking = 0;"),
             "任务体 Panic 没有被捕获成 outcome"
         );
@@ -16861,7 +16988,7 @@ fn main() {
         // 块退出自动 join（等待而非取消，§17.4）：h 被 await（视为移出），
         // 未等待的 h2 由函数出口补 join
         assert!(
-            c.contains("lx_thread_ensure_join(v_h2);"),
+            c.contains("lx_thread_ensure_join(LX_RELOAD(v_h2));"),
             "块退出没有自动 join 未等待的句柄"
         );
         // trampoline 捕 panic 记 outcome、复位 panicking、退出注销 GC TLS
@@ -16959,7 +17086,7 @@ fn main() {
         );
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(
-            c.contains("lx_task_handle_release(v_h);"),
+            c.contains("lx_task_handle_release(LX_RELOAD(v_h));"),
             "句柄作用域退出没有等待并归还组引用"
         );
     }
@@ -17325,7 +17452,7 @@ fn main() {
         assert!(
             c.contains("e->_state = 1; lx_unwind_top = _lx_usm.prev; lx_gc_scope_pop(); return 1;")
                 && c.contains("lx_unwind_frame _lx_usm;")
-                && c.contains("if (setjmp(_lx_usm.jb) == 0) {")
+                && c.contains("if (lx_setjmp(_lx_usm.jb) == 0) {")
                 && c.contains("switch (e->_state) {\n    case 0: {")
                 && c.contains("case 1: {\n    if (!e->_p0) {"),
             "挂起边界没有按 poll 协议让出（case 0 序言 / case k+1 边界 / 入口 push）"
