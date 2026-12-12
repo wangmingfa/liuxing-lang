@@ -2769,6 +2769,11 @@ static void *lx_gc_alloc(size_t size) {
        （lx_gc_new(17) 这类奇数字节数请求不取整就会串位）；16 也是
        DESIGN §24.7 给 v0 定的对齐/最小等级。 */
     size = (size + 15) & ~(size_t)15;
+    /* 0 字节请求也至少要一个最小档：贴档计算 (size - LX_GC_CLASS_MIN) 是
+       无符号减法，size 为 0 时会下溢成一个天文数字，转 int 后成负数，
+       lx_gc_free[cls] 直接越界读（ASan 报 global-buffer-overflow）。
+       生成端不该发 0，但运行时这一层也要兜住。 */
+    if (size < (size_t)LX_GC_CLASS_MIN) size = (size_t)LX_GC_CLASS_MIN;
     /* 中对象先贴档位再算占用：贴档会让实际字节数变大，触发判断必须按贴完的算 */
     int big = -1;
     if (size > (size_t)LX_GC_CLASS_MAX && size <= LX_GC_BIG_MAX) {
@@ -14891,8 +14896,12 @@ static void __N___clear(__N__ *m) {
                             format!("(void *)_e{id}"),
                         )
                     };
+                    // 返回 `()` 时没有结果槽，但 lx_future 本体仍要占 sizeof(lx_future)：
+                    // 这里曾经发 `lx_gc_alloc(0)`，结果 0 字节块的写入（fn/env/
+                    // cancelled/cancel 四个字段）直接踩坏堆——macOS 上被分配器
+                    // 的富余量掩盖，glibc 上稳定报 sysmalloc assertion。
                     let ret_size_c = if ret_is_unit {
-                        "0".to_string()
+                        "sizeof(lx_future)".to_string()
                     } else {
                         format!("sizeof(lx_future) + sizeof({})", ret.c())
                     };
@@ -18244,6 +18253,37 @@ fn main() {
         assert!(
             c.contains("static int32_t lx_lambda_"),
             "任务闭包尾类型没有推断成 Future 的 Output"
+        );
+    }
+
+    #[test]
+    fn unit_future_still_allocates_the_future_itself() {
+        // 回归：不挂起的 async fn 调用（trampoline 形态）返回 `()` 时，
+        // 曾把 Future 的分配尺寸发成 `lx_gc_alloc(0)`——0 字节块随即被写入
+        // fn/env/cancelled/cancel 四个字段，踩坏堆。macOS 分配器的富余量把
+        // 它盖住了，glibc 上稳定报 `sysmalloc assertion`（CI ubuntu 红灯）。
+        let src = "async fn work() {\n    println(7)\n}\nasync fn runner() {\n    let v = work().await\n    println(8)\n}\nfn main() {\n    task_group {\n        let h = spawn () => {\n            runner().await\n        }\n        h.await\n    }\n}";
+        let (c, d) = gen_c(src);
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            !c.contains("lx_gc_alloc(0)"),
+            "unit 结果的 Future 不能请求 0 字节"
+        );
+        assert!(
+            c.contains("lx_future *_f1 = (lx_future *)lx_gc_alloc(sizeof(lx_future));"),
+            "unit 结果的 Future 仍要占 sizeof(lx_future)"
+        );
+    }
+
+    #[test]
+    fn gc_alloc_clamps_zero_size_to_min_class() {
+        // 运行时的兜底：0 字节请求贴档后 `size - LX_GC_CLASS_MIN` 无符号下溢，
+        // 转 int 成负数导致 `lx_gc_free[cls]` 越界读（ASan global-buffer-overflow）。
+        let (c, d) = gen_c("fn main() { println(1) }");
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("if (size < (size_t)LX_GC_CLASS_MIN) size = (size_t)LX_GC_CLASS_MIN;"),
+            "lx_gc_alloc 没有 0 字节兜底"
         );
     }
 
