@@ -461,10 +461,13 @@ pub struct Checker {
     /// 在 block() 的语句臂按 AST 形状设置，表达式递归不触碰。
     await_stmt_site: bool,
     /// M7：任务体种类栈（0=spawn 工作池 / 1=spawn_thread / 2=spawn_blocking）。
-    /// 真挂起任务化只支持工作池任务；thread/blocking 任务体内挂起报 E0409。
+    /// 真挂起任务化支持工作池与阻塞池任务（各自回到自己的队列）；
+    /// spawn_thread 线程体没有可回的队列，挂起报 E0409。
     task_kind_stack: Vec<u8>,
-    /// M7：块嵌套深度（函数体顶层块 = 1）——挂起点只允许出现在顶层块
-    block_depth: usize,
+    /// M7：控制流嵌套深度——挂起点只允许出现在函数体/闭包体的顶层语句位置。
+    /// 只统计 if/while/for/loop/裸块/task_group 的块体（它们的语句不是
+    /// 顶层语句）；函数体与闭包体（含闭包体本身的包裹块）不计。
+    nest_depth: usize,
     /// §17.2：`unsafe share` 显式声明的类型（键与 `structs`/`enums` 一致，全路径）。
     /// 这是唯一的手写 share 入口；推导遇这些类型直接判 share，不再看字段。
     unsafe_share: std::collections::HashSet<String>,
@@ -529,7 +532,7 @@ impl Checker {
             await_sites: Vec::new(),
             await_stmt_site: false,
             task_kind_stack: Vec::new(),
-            block_depth: 0,
+            nest_depth: 0,
             unsafe_share: std::collections::HashSet::new(),
             share_cache: std::cell::RefCell::new(HashMap::new()),
             share_visiting: std::cell::RefCell::new(std::collections::HashSet::new()),
@@ -589,11 +592,14 @@ impl Checker {
                     ),
                     site.span,
                 );
-            } else if site.task_kind == Some(1) || site.task_kind == Some(2) {
+            } else if site.task_kind == Some(1) {
+                // M9（§17.5）：`spawn_blocking` 的任务体也可以挂起——阻塞池
+                // 有自己的队列，挂起后再入队就回到阻塞池（lx_task_resubmit）。
+                // `spawn_thread` 是一次性 OS 线程，没有可回的队列，仍拒。
                 self.err_at(
                     "E0409",
                     format!(
-                        "`spawn_thread` / `spawn_blocking` 的任务体不支持真挂起的 `.await`（`{callee}` 含挂起源）：任务没有执行器工作队列可回，挂起后无法被唤醒。请改用 `spawn`，或等内层完成后同步取值"
+                        "`spawn_thread` 的任务体不支持真挂起的 `.await`（`{callee}` 含挂起源）：线程跑完即退，没有执行器队列可回，挂起后无法被唤醒。请改用 `spawn` 或 `spawn_blocking`，或等内层完成后同步取值"
                     ),
                     site.span,
                 );
@@ -2193,8 +2199,17 @@ impl Checker {
 
     // ---- 语句与块 ------------------------------------------------------
 
+    /// M7（§17.8.4）：控制流块体入口——块里的语句不再算顶层语句位置。
+    /// 函数体 / 闭包体直接用 block()（不增计数），所以闭包体顶层的
+    /// `let x = ....await` 仍能切挂起点。
+    fn block_nested(&mut self, b: &Block, expected: Option<&Ty>) -> Ty {
+        self.nest_depth += 1;
+        let t = self.block(b, expected);
+        self.nest_depth -= 1;
+        t
+    }
+
     fn block(&mut self, b: &Block, expected: Option<&Ty>) -> Ty {
-        self.block_depth += 1;
         self.scope_locals.push(self.locals.len());
         self.scopes.push(HashMap::new());
         let mut value = Ty::Unit;
@@ -2303,7 +2318,7 @@ impl Checker {
                         is_value: false,
                         ty: None,
                     });
-                    let _ = self.block(body, None);
+                    let _ = self.block_nested(body, None);
                     self.break_stack.pop();
                     self.in_loop = saved_loop;
                     Ty::Unit
@@ -2314,7 +2329,7 @@ impl Checker {
                         is_value: false,
                         ty: None,
                     });
-                    let _ = self.block(body, None);
+                    let _ = self.block_nested(body, None);
                     self.break_stack.pop();
                     self.in_loop = saved_loop;
                     Ty::Never
@@ -2354,7 +2369,6 @@ impl Checker {
         }
         // §6.7：块内声明的 `MustClose` 值在离开块前应收尾
         self.check_unclosed();
-        self.block_depth -= 1;
         self.scope_locals.pop();
         self.scopes.pop();
         value
@@ -2519,7 +2533,7 @@ impl Checker {
             is_value: false,
             ty: None,
         });
-        let _ = self.block(body, None);
+        let _ = self.block_nested(body, None);
         self.break_stack.pop();
         self.in_loop = saved;
         self.check_unclosed();
@@ -3420,12 +3434,12 @@ impl Checker {
                     ty: expected.cloned(),
                 });
                 // 循环体的尾表达式不作为 loop 的取值，值只来自 `break 值`
-                let _ = self.block(b, None);
+                let _ = self.block_nested(b, None);
                 let t = self.break_stack.pop().unwrap().ty;
                 self.in_loop = saved_loop;
                 t.unwrap_or(Ty::Never)
             }
-            ExprKind::Block(b) => self.block(b, expected),
+            ExprKind::Block(b) => self.block_nested(b, expected),
             ExprKind::If {
                 cond,
                 then_block,
@@ -3433,7 +3447,7 @@ impl Checker {
             } => {
                 let c = self.expr(cond, Some(&Ty::Bool));
                 self.expect(&c, &Ty::Bool, "`if` 条件必须是 bool");
-                let t = self.block(then_block, expected);
+                let t = self.block_nested(then_block, expected);
                 match else_ {
                     Some(e) => {
                         let f = self.expr(e, Some(&t));
@@ -3616,7 +3630,7 @@ impl Checker {
                 // §16.6：task_group 块——并发度由块内 spawn 次数决定，块退出
                 // 时等待全部未完成子任务完成（结构化并发）
                 self.task_group_depth += 1;
-                let t = self.block(body, expected);
+                let t = self.block_nested(body, expected);
                 self.task_group_depth -= 1;
                 t
             }
@@ -3711,7 +3725,7 @@ impl Checker {
                                 self.await_sites.push(AwaitSite {
                                     callee: Some(callee),
                                     stmt_site: self.await_stmt_site,
-                                    nested: self.block_depth > 1,
+                                    nested: self.nest_depth > 0,
                                     task_kind: self.task_kind_stack.last().copied(),
                                     span: self.cur_span,
                                 });
@@ -3835,6 +3849,14 @@ impl Checker {
                         is_mut: false,
                         params: vec![],
                         ret: Box::new(Ty::Int(IntTy::I64)),
+                    };
+                }
+                // §17.5：池归属观测（调试用）——当前线程是否阻塞池 worker。
+                "on_blocking_pool" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![],
+                        ret: Box::new(Ty::Bool),
                     };
                 }
                 "cleanup_spill" => {
@@ -6382,14 +6404,14 @@ impl Checker {
         let saved_ret = std::mem::replace(&mut self.ret_ty, ret_ty.clone());
         let saved_loop = std::mem::replace(&mut self.in_loop, false);
         let saved_breaks = std::mem::take(&mut self.break_stack);
-        // M7：闭包体是自己的「函数体顶层」——block_depth 从 0 重新计
+        // M7：闭包体是自己的「函数体顶层」——nest_depth 从 0 重新计
         //（否则 spawn 任务体的挂起点会被误判为嵌套块）
-        let saved_depth = std::mem::replace(&mut self.block_depth, 0);
+        let saved_depth = std::mem::replace(&mut self.nest_depth, 0);
         let body_ty = match body {
             ClosureBody::Expr(e) => self.expr(e, Some(&ret_ty)),
             ClosureBody::Block(b) => self.block(b, Some(&ret_ty)),
         };
-        self.block_depth = saved_depth;
+        self.nest_depth = saved_depth;
         self.break_stack = saved_breaks;
         self.in_loop = saved_loop;
         self.ret_ty = saved_ret;
@@ -10755,7 +10777,9 @@ fn main() {
     }
 
     #[test]
-    fn e0409_spawn_blocking_body_suspends() {
+    fn spawn_blocking_body_may_suspend() {
+        // M9（§17.5）：阻塞池有自己的队列，任务体真挂起后经
+        // lx_task_resubmit 回到阻塞池续跑——不再报 E0409
         let src = r#"
 async fn work(): i32 {
     yield_now().await
@@ -10767,7 +10791,34 @@ fn main() {
 }
 "#;
         let got = codes(src);
-        assert!(got.contains(&"E0409"), "{got:?}");
+        assert!(!got.contains(&"E0409"), "{got:?}");
+    }
+
+    #[test]
+    fn await_in_task_block_body_is_fine() {
+        // M9：`spawn { … }` / `spawn_blocking { … }` 的块体就是闭包体本身
+        //（parser 不再多包一层 Block），块内顶层语句位置可以切挂起点
+        let src = r#"
+async fn work(): i32 {
+    yield_now().await
+    42
+}
+fn main() {
+    let b = spawn_blocking {
+        let v = work().await
+        v + 1
+    }
+    task_group {
+        let s = spawn {
+            let w = work().await
+            w
+        }
+        println(s.await)
+    }
+    println(b.await)
+}
+"#;
+        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
     }
 
     #[test]
