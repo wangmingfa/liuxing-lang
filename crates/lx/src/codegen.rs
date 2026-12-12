@@ -406,6 +406,10 @@ pub struct Codegen {
     generic_structs: HashMap<String, StructDecl>,
     generic_enums: HashMap<String, EnumDecl>,
     generic_methods: HashMap<(String, String), (Vec<String>, FnDecl)>,
+    /// 普通 impl 目标（`impl Holder` / `impl str`）上自带泛型参数的方法。
+    /// 目标没有类型参数，方法自己的泛型只能等调用点推断，再单态化成
+    /// `Holder__i32_wrap` 这样的名字（键 + 接收者 C 类型）。
+    generic_methods_plain: HashMap<(String, String), (CTy, FnDecl)>,
     inst_base: HashMap<String, String>,
     inst_args: HashMap<String, Vec<CTy>>,
     enum_order: Vec<String>,
@@ -656,6 +660,7 @@ fn generate_inner(
         generic_structs: HashMap::new(),
         generic_enums: HashMap::new(),
         generic_methods: HashMap::new(),
+        generic_methods_plain: HashMap::new(),
         inst_base: HashMap::new(),
         inst_args: HashMap::new(),
         enum_order: Vec::new(),
@@ -1346,6 +1351,14 @@ impl Codegen {
             };
             let is_builtin = !matches!(self_cty, CTy::Named(_));
             for m in &b.methods {
+                if !m.generics.is_empty() {
+                    // 方法自带泛型参数（`impl Holder { fn wrap<U>(x: U): Option<U> }`）：
+                    // 参数/返回类型里有 `U`，只有调用点推断出具体类型后才能落 C 类型，
+                    // 这里只登记，签名与函数体都交给单态化生成。
+                    self.generic_methods_plain
+                        .insert((key.clone(), m.name.clone()), (self_cty.clone(), m.clone()));
+                    continue;
+                }
                 if m.name == "drop" && !is_builtin {
                     // glue 需要 drop 体来算出 moved-out 字段集合（§7.2）
                     self.drop_bodies.insert(key.clone(), m.clone());
@@ -1394,10 +1407,6 @@ impl Codegen {
                     },
                     None => CTy::Unit,
                 };
-                if !m.generics.is_empty() {
-                    self.err("LX0250", "代码生成暂不支持泛型方法", m.span);
-                    continue;
-                }
                 if ok {
                     self.methods.insert(
                         (key.clone(), m.name.clone()),
@@ -6299,15 +6308,52 @@ static void __N___clear(__N__ *m) {
         args: &[Expr],
         span: Span,
     ) -> Option<String> {
-        let base = self.inst_base.get(ty)?.clone();
+        let Some(base) = self.inst_base.get(ty).cloned() else {
+            // 普通 impl 目标（`impl Holder`）：目标没有类型参数，
+            // 方法自己的泛型参数只能从实参推断
+            let (self_cty, f) = self
+                .generic_methods_plain
+                .get(&(ty.to_string(), name.to_string()))?
+                .clone();
+            let self_ty = self_cty.c();
+            return self.instantiate_with_own(
+                ty,
+                &self_ty,
+                &self_cty,
+                &f,
+                HashMap::new(),
+                args,
+                span,
+            );
+        };
         let (tgens, f) = self.generic_methods.get(&(base, name.to_string()))?.clone();
         let iargs = self.inst_args.get(ty).cloned().unwrap_or_default();
-        let mut map: HashMap<String, CTy> = tgens.iter().cloned().zip(iargs).collect();
+        let map: HashMap<String, CTy> = tgens.iter().cloned().zip(iargs).collect();
+        self.instantiate_with_own(ty, ty, &CTy::Named(ty.to_string()), &f, map, args, span)
+    }
+
+    /// 方法自带泛型参数时的公共尾巴：先从实参推断 `f.generics` 的具体类型，
+    /// 把推断结果 mangle 进前缀，再按 `(前缀, 接收者) `单态化出一个方法。
+    ///
+    /// `prefix_base` 是前缀里已经确定的部分——泛型 impl 目标是接收者类型名，
+    /// 内建容器是 `Vec__i32`，普通目标是 `Holder`；`self_cty` 是接收者在 C 里的真实类型
+    /// （`str` 这类内建目标是 `CTy::Str`，不是 `Named`）。
+    #[allow(clippy::too_many_arguments)]
+    fn instantiate_with_own(
+        &mut self,
+        prefix_base: &str,
+        self_ty: &str,
+        self_cty: &CTy,
+        f: &FnDecl,
+        map: HashMap<String, CTy>,
+        args: &[Expr],
+        span: Span,
+    ) -> Option<String> {
+        let mut map = map;
         let own: Vec<String> = f.generics.iter().map(|g| g.name.clone()).collect();
         if own.is_empty() {
-            let prefix = ty.to_string();
-            self.instantiate_method(&prefix, ty, &f, map);
-            return Some(prefix);
+            self.instantiate_method_cty(prefix_base, self_ty.to_string(), self_cty.clone(), f, map);
+            return Some(prefix_base.to_string());
         }
         let mut arg_tys: Vec<Option<CTy>> = args.iter().map(|a| self.peek_ty(a)).collect();
         let decl_params: Vec<&Type> = f
@@ -6365,42 +6411,26 @@ static void __N___clear(__N__ *m) {
                 self.unify_type(pt, at, &own, &mut map);
             }
         }
-        let mut prefix = ty.to_string();
+        let mut prefix = prefix_base.to_string();
         for g in &own {
             match map.get(g) {
                 Some(t) => {
+                    let m = self.mangle(t);
                     prefix.push_str("__");
-                    prefix.push_str(&self.mangle(t));
+                    prefix.push_str(&m);
                 }
                 None => {
                     self.err(
                         "LX0250",
-                        format!("无法从实参推断方法 `{name}` 的泛型参数 `{g}`"),
+                        format!("无法从实参推断方法 `{}` 的泛型参数 `{g}`", f.name),
                         span,
                     );
                     return None;
                 }
             }
         }
-        self.instantiate_method(&prefix, ty, &f, map);
+        self.instantiate_method_cty(&prefix, self_ty.to_string(), self_cty.clone(), f, map);
         Some(prefix)
-    }
-
-    /// 按接收者的具体类型实参生成泛型方法（`impl Pair<T>`）
-    fn instantiate_method(
-        &mut self,
-        prefix: &str,
-        self_ty: &str,
-        f: &FnDecl,
-        map: HashMap<String, CTy>,
-    ) {
-        self.instantiate_method_cty(
-            prefix,
-            self_ty.to_string(),
-            CTy::Named(self_ty.to_string()),
-            f,
-            map,
-        );
     }
 
     /// 内建容器（`Vec`/`Map`/`Set`）的 impl 方法：接收者的 C 类型不是 `CTy::Named`，
@@ -6490,7 +6520,7 @@ static void __N___clear(__N__ *m) {
         &mut self,
         recv: &CTy,
         name: &str,
-        _args: &[Expr],
+        args: &[Expr],
         span: Span,
     ) -> Option<(String, MethodSig)> {
         let (base, iargs): (&str, Vec<CTy>) = match recv {
@@ -6514,28 +6544,15 @@ static void __N___clear(__N__ *m) {
             );
             return None;
         }
-        if !f.generics.is_empty() {
-            self.err(
-                "LX0250",
-                format!("内建容器的方法 `{base}::{name}` 暂不支持自带泛型参数"),
-                span,
-            );
-            return None;
-        }
         let mut prefix = base.to_string();
         for t in &iargs {
             prefix.push_str("__");
             prefix.push_str(&self.mangle(t));
         }
-        if !self
-            .methods
-            .contains_key(&(prefix.clone(), name.to_string()))
-        {
-            let map: HashMap<String, CTy> =
-                tgens.iter().cloned().zip(iargs.iter().cloned()).collect();
-            let self_ty = recv.c();
-            self.instantiate_method_cty(&prefix, self_ty, recv.clone(), &f, map);
-        }
+        let map: HashMap<String, CTy> = tgens.iter().cloned().zip(iargs.iter().cloned()).collect();
+        // 方法自带泛型参数（`impl<T: Ord> Vec<T> { fn sort_by_key<K: Ord>(..) }`）：
+        // 元素类型先定 `Vec__i32`，方法自己的泛型再从实参推断、拼在后面
+        let prefix = self.instantiate_with_own(&prefix, &recv.c(), recv, &f, map, args, span)?;
         self.methods
             .get(&(prefix.clone(), name.to_string()))
             .cloned()
@@ -9139,8 +9156,8 @@ static void __N___clear(__N__ *m) {
                 let b = self.peek_ty(base)?;
                 self.field_of(&b, name)
             }
-            ExprKind::Index { base, .. } => match self.peek_ty(base)? {
-                CTy::Array(elem, _) => Some(*elem),
+            ExprKind::Index { base, .. } => match self.peek_ty(base)?.deref() {
+                CTy::Array(elem, _) | CTy::Vec(elem) | CTy::Slice(elem) => Some(*elem),
                 _ => None,
             },
             ExprKind::Closure { params, ret, body } => {
@@ -9274,8 +9291,20 @@ static void __N___clear(__N__ *m) {
                 }
                 ExprKind::Field { base, name } => {
                     let b = self.peek_ty(base)?.deref();
-                    let ty = b.named()?.to_string();
-                    self.methods.get(&(ty, name.clone())).map(|m| m.ret.clone())
+                    // 内建委身方法：`len` 在 `str` / `Vec` / `Map` / 切片上都落 C 的 i64
+                    if name == "len"
+                        && matches!(b, CTy::Str | CTy::Vec(_) | CTy::Map(..) | CTy::Slice(_))
+                    {
+                        return Some(CTy::I64);
+                    }
+                    // 内建目标（`impl str`）的方法签名按内建键名登记，不是 `Named`
+                    let key = match b.named() {
+                        Some(n) => n.to_string(),
+                        None => builtin_impl_key_cty(&b)?.to_string(),
+                    };
+                    self.methods
+                        .get(&(key, name.clone()))
+                        .map(|m| m.ret.clone())
                 }
                 _ => None,
             },
@@ -11927,10 +11956,30 @@ static void __N___clear(__N__ *m) {
         span: Span,
     ) -> Option<String> {
         let base = self.inst_base.get(ty).cloned().unwrap_or(ty.to_string());
-        let (tgens, f) = self
+        let Some((tgens, f)) = self
             .generic_methods
-            .get(&(base.clone(), name.to_string()))?
-            .clone();
+            .get(&(base.clone(), name.to_string()))
+            .cloned()
+        else {
+            // 普通 impl 目标上的泛型关联函数（`Holder::wrap::<U>(..)`）
+            let (self_cty, f) = self
+                .generic_methods_plain
+                .get(&(ty.to_string(), name.to_string()))?
+                .clone();
+            if f.params.iter().any(|p| p.self_kind.is_some()) {
+                return None;
+            }
+            let self_ty = self_cty.c();
+            return self.instantiate_with_own(
+                ty,
+                &self_ty,
+                &self_cty,
+                &f,
+                HashMap::new(),
+                args,
+                span,
+            );
+        };
         if f.params.iter().any(|p| p.self_kind.is_some()) {
             return None;
         }
@@ -11965,33 +12014,16 @@ static void __N___clear(__N__ *m) {
         } else {
             self.instantiate_enum(&base, &iargs)?
         };
-        let own: Vec<String> = f.generics.iter().map(|g| g.name.clone()).collect();
-        if !own.is_empty() {
-            for (t, a) in decl.iter().zip(args.iter()) {
-                if let Some(at) = self.peek_ty(a) {
-                    self.unify_type(t, &at, &own, &mut map);
-                }
-            }
-        }
-        let mut prefix = concrete.clone();
-        for g in &own {
-            match map.get(g) {
-                Some(t) => {
-                    prefix.push_str("__");
-                    prefix.push_str(&self.mangle(t));
-                }
-                None => {
-                    self.err(
-                        "LX0250",
-                        format!("无法从实参推断关联函数 `{ty}::{name}` 的泛型参数 `{g}`"),
-                        span,
-                    );
-                    return None;
-                }
-            }
-        }
-        self.instantiate_method(&prefix, &concrete, &f, map);
-        Some(prefix)
+        // 目标实参已在 map 里，方法自己的泛型一并从实参推断，拼在具体类型名后面
+        self.instantiate_with_own(
+            &concrete,
+            &concrete,
+            &CTy::Named(concrete.clone()),
+            &f,
+            map,
+            args,
+            span,
+        )
     }
 
     fn call(

@@ -711,3 +711,70 @@ true
 ";
     assert_eq!(stdout, want, "stderr:\n{stderr}");
 }
+
+#[test]
+fn core_impl_method_generics_match_expectation() {
+    let entry = repo_root().join("tests/core/impl_method_generics.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = "\
+hi
+42
+9
+42
+7
+cd
+3
+s
+20
+";
+    assert_eq!(stdout, want, "stderr:\n{stderr}");
+}
+
+#[test]
+fn core_vec_keyed_api_match_expectation() {
+    let entry = repo_root().join("tests/core/vec_key.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = "\
+10
+20
+30
+3
+1
+2
+30
+10
+a
+bb
+ccc
+3
+10
+20
+30
+1
+2
+1
+";
+    assert_eq!(stdout, want, "stderr:\n{stderr}");
+}

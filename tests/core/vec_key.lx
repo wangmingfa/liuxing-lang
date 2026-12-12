@@ -1,0 +1,84 @@
+// core/vec.lx：sort_by_key / sort_unstable_by_key / dedup_by_key / binary_search_by_key。
+// 四个方法自带泛型参数（`K`），靠编译器的方法级单态化落地。
+
+struct Point {
+    x: i32,
+    y: i32
+}
+
+fn main() {
+    // 1) 按投影键排序：元素是结构体，键用字段
+    let mut ps: Vec<Point> = Vec::new()
+    ps.push(Point { x: 3, y: 30 })
+    ps.push(Point { x: 1, y: 10 })
+    ps.push(Point { x: 2, y: 20 })
+    ps.sort_by_key((p) => p.x)
+    println(ps[0].y)
+    println(ps[1].y)
+    println(ps[2].y)
+
+    // 2) 稳定性：键相同保持原顺序（先入的 y 更小）
+    let mut st: Vec<Point> = Vec::new()
+    st.push(Point { x: 1, y: 1 })
+    st.push(Point { x: 1, y: 2 })
+    st.push(Point { x: 0, y: 3 })
+    st.sort_by_key((p) => p.x)
+    println(st[0].y)
+    println(st[1].y)
+    println(st[2].y)
+
+    // 3) sort_unstable_by_key 与 sort_by_key 同一份实现
+    let mut v: Vec<i32> = Vec::new()
+    v.push(30)
+    v.push(10)
+    v.push(20)
+    v.sort_unstable_by_key((x) => 0 - *x)
+    println(v[0])
+    println(v[2])
+
+    // 4) 键是 `str`（Ord），降序靠反转比较不方便，这里换长度
+    let mut w: Vec<str> = Vec::new()
+    w.push("ccc")
+    w.push("a")
+    w.push("bb")
+    w.sort_by_key((s) => (*s).len())
+    println(w[0])
+    println(w[1])
+    println(w[2])
+
+    // 5) 按投影键去重（相邻口径，键只要 Eq）
+    let mut d: Vec<Point> = Vec::new()
+    d.push(Point { x: 1, y: 10 })
+    d.push(Point { x: 1, y: 11 })
+    d.push(Point { x: 2, y: 20 })
+    d.push(Point { x: 2, y: 21 })
+    d.push(Point { x: 3, y: 30 })
+    d.dedup_by_key((p) => p.x)
+    println(d.len() as i64)
+    println(d[0].y)
+    println(d[1].y)
+    println(d[2].y)
+
+    // 6) 二分查找的投影版：命中 / 未命中（给出插入位置）
+    let mut bs: Vec<Point> = Vec::new()
+    bs.push(Point { x: 1, y: 10 })
+    bs.push(Point { x: 3, y: 30 })
+    bs.push(Point { x: 5, y: 50 })
+    match bs.binary_search_by_key(3, (p) => p.x) {
+        Result::Ok(i) => println(i),
+        Result::Err(i) => println(0 - i as i32),
+    }
+    match bs.binary_search_by_key(4, (p) => p.x) {
+        Result::Ok(i) => println(i),
+        Result::Err(i) => println(i),
+    }
+    // 键是 str
+    let mut ss: Vec<str> = Vec::new()
+    ss.push("a")
+    ss.push("bb")
+    ss.push("ccc")
+    match ss.binary_search_by_key("bb", (s) => *s) {
+        Result::Ok(i) => println(i),
+        Result::Err(i) => println(0 - i as i32),
+    }
+}
