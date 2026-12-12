@@ -7305,8 +7305,16 @@ static void __N___clear(__N__ *m) {
         args: &[Expr],
         span: Span,
     ) -> Option<(String, MethodSig)> {
+        // `Set<T>` 在代码生成里没有自己的 CTy——它就是「值恒为 bool 的 Map」。
+        // 所以先看名字有没有注册成 `impl Set<T>` 的方法，有就按 Set 单态化
+        // （前缀 `Set__<T>`），否则照旧按 Map 走。
+        let is_set = matches!(recv, CTy::Map(_, v) if **v == CTy::Bool)
+            && self
+                .generic_methods
+                .contains_key(&("Set".to_string(), name.to_string()));
         let (base, iargs): (&str, Vec<CTy>) = match recv {
             CTy::Vec(e) => ("Vec", vec![(**e).clone()]),
+            CTy::Map(k, v) if is_set => ("Set", vec![(**k).clone()]),
             CTy::Map(k, v) => ("Map", vec![(**k).clone(), (**v).clone()]),
             _ => return None,
         };
@@ -18253,6 +18261,24 @@ fn main() {
         assert!(
             c.contains("static int32_t lx_lambda_"),
             "任务闭包尾类型没有推断成 Future 的 Output"
+        );
+    }
+
+    #[test]
+    fn set_impl_methods_dispatch_as_set_not_map() {
+        // 回归：`Set<T>` 在代码生成里是「值恒为 bool 的 Map」，早先只按 Map
+        // 查方法表，`impl Set<T>` 里写的方法永远找不到（报「只支持直接函数
+        // 调用」）。现在先按名字查 ("Set", 方法名)，命中就按 `Set__<T>` 单态化。
+        let src = "impl<T: Ord> Set<T> {\n    fn has_one(&self, x: T): bool {\n        return self.contains(x)\n    }\n}\nfn main() {\n    let mut s: Set<i32> = Set::new()\n    s.insert(1)\n    let b = s.has_one(1)\n    println(b)\n}";
+        let (c, d) = gen_c(src);
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("Set__i32_has_one"),
+            "impl Set<T> 的方法没有按 Set 前缀单态化：{c}"
+        );
+        assert!(
+            !c.contains("Map__i32__bool_has_one"),
+            "impl Set<T> 的方法被错当成 Map 的方法"
         );
     }
 
