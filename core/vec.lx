@@ -61,6 +61,55 @@ impl Vec<T> {
         return self.get_mut(n - 1)
     }
 
+    // ---- 切出视图（借用，不拷贝）------------------------------------------
+    // 和 `s[lo..hi]` 同一种东西：返回的切片借的是向量里那段元素，因此
+    // 绑定后不要再改向量（会撞借用检查，与 `get` / `get_mut` 的逃逸口径一致）。
+
+    // 在第 `at` 个元素处切成两段（Rust `split_at`）。下标按元素，`at` 超过长度
+    // 时按长度处理，不 panic（Rust 会 panic）
+    fn split_at(&self, at: usize): (&[T], &[T]) {
+        let n = self.len() as i64
+        let mut k = at as i64
+        if k > n {
+            k = n
+        }
+        return (&self[0..k], &self[k..n])
+    }
+
+    // 每 `n` 个元素一段，最后一段可能不足 `n`（Rust `chunks`）。`n == 0` 得空
+    fn chunks(&self, n: usize): Vec<&[T]> {
+        let mut out: Vec<&[T]> = Vec::new()
+        let total = self.len() as i64
+        let step = n as i64
+        if step > 0 {
+            let mut i: i64 = 0
+            while i < total {
+                let mut j = i + step
+                if j > total {
+                    j = total
+                }
+                out.push(&self[i..j])
+                i = j
+            }
+        }
+        return out
+    }
+
+    // 长度为 `n` 的滑动窗口，步长 1（Rust `windows`）。`n == 0` 或 `n` 大于长度得空
+    fn windows(&self, n: usize): Vec<&[T]> {
+        let mut out: Vec<&[T]> = Vec::new()
+        let total = self.len() as i64
+        let w = n as i64
+        if w > 0 && w <= total {
+            let mut i: i64 = 0
+            while i + w <= total {
+                out.push(&self[i..i + w])
+                i = i + 1
+            }
+        }
+        return out
+    }
+
     // 首个等于 x 的下标；未命中 -1（与字符串 `index_of` 的口径一致）
     fn index_of(&self, x: T): i64 {
         let n = self.len() as i64
@@ -118,6 +167,50 @@ impl Vec<T> {
             s.swap(i, j)
             i = i + 1
             j = j - 1
+        }
+    }
+
+    // 左旋 `k` 位（Rust `rotate_left`）：原地三次反转，不分配、不要求元素 Copy。
+    // `k` 先按长度取模，空表 / 单元素 / 整圈位移都不动
+    fn rotate_left(&mut self, k: usize) {
+        let n = self.len() as i64
+        if n > 1 {
+            let d = k as i64 % n
+            if d > 0 {
+                let mut s = &mut self[..]
+                let mut lo: i64 = 0
+                let mut hi: i64 = n - 1
+                while lo < hi {
+                    s.swap(lo, hi)
+                    lo = lo + 1
+                    hi = hi - 1
+                }
+                lo = 0
+                hi = n - d - 1
+                while lo < hi {
+                    s.swap(lo, hi)
+                    lo = lo + 1
+                    hi = hi - 1
+                }
+                lo = n - d
+                hi = n - 1
+                while lo < hi {
+                    s.swap(lo, hi)
+                    lo = lo + 1
+                    hi = hi - 1
+                }
+            }
+        }
+    }
+
+    // 右旋 `k` 位（Rust `rotate_right`）：左旋 `n - k % n` 位
+    fn rotate_right(&mut self, k: usize) {
+        let n = self.len() as i64
+        if n > 1 {
+            let r = k as i64 % n
+            if r > 0 {
+                self.rotate_left((n - r) as usize)
+            }
         }
     }
 
