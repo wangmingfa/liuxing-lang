@@ -1573,6 +1573,12 @@ impl Codegen {
     fn emit(&mut self, prog: &Program) {
         self.out.push_str(
             "/* 由 lx 生成（M4.4） */\n\
+             /* glibc 在 -std=c99 下默认隐藏 POSIX 声明，clock_gettime / nanosleep\n\
+                会变成隐式声明（Linux 上整份产物编不过）；macOS 的 libc 不要求。\n\
+                必须写在所有 #include 之前。 */\n\
+             #if defined(__linux__) && !defined(_POSIX_C_SOURCE)\n\
+             #define _POSIX_C_SOURCE 200809L\n\
+             #endif\n\
              #include <stdint.h>\n\
              #include <stdbool.h>\n\
              #include <stdio.h>\n\
