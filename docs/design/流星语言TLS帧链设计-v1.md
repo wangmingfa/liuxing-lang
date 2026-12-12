@@ -1,0 +1,605 @@
+---
+title: 流星语言 TLS 帧链设计 v1
+summary: "把展开路径上要用的局部量从 C 自动存储期搬到线程静态帧值槽，让 C11 7.13.2.1 的「longjmp 后不确定值」规则根本不适用，而不是靠 volatile 逐类型打补丁。本稿给出：现状实测（默认 -O1 下聚合量与捕获单元指针已经出错）、帧链形状与生命周期、三个必答问题、三方案对比与推荐、改动面与分阶段落地、三档 -O 的验证策略。"
+doc_version: 1
+status: 设计稿（待评审，不含实现）
+date: 2026-12-12
+related: 流星语言资源、异步与并发设计规范-v1.1.md §5.7、README.md 已知限制第 27 条
+language: zh-CN
+---
+
+# 流星语言 TLS 帧链设计 v1
+
+> 本文件是**设计稿**，只讨论「展开（panic-unwind）路径上的局部量怎么可靠存活」，不改语法、不改语义。
+> 文中的 Liuxing 片段一律标 `text`，C 片段标 `c`，都不参与 `lx check docs/tutorial/*.md` 的校验。
+> 现状基线：`cfb4a1b`（§5.1 预扫描 + 标量 `volatile`）之后、`17c91a5` 之前的行为，代码未变。
+
+## 0. 结论摘要
+
+1. **现行机制只解决了标量。** `cfb4a1b` 给「defer 体按值读、且没被取地址、且是标量」的槽位加 `volatile`。聚合量、捕获单元指针、async/任务体三类都不在覆盖范围内，其中前两类不是「形式 UB」，而是**今天就能打错的实缺陷**（见 §1.5）。
+2. **volatile 是补丁，帧链是解法。** `volatile` 让对象「不被当成不确定值」，属于在 C11 7.13.2.1 这条规则里讨价还价；把槽位搬到**非自动存储期**（线程静态帧值槽）则让这条规则**根本不适用**，不需要逐类型判 `is_unwind_scalar`。
+3. **推荐方案 C：只把「清理路径触达」的局部量放进帧值槽。** 代价正比于 `byval ∪ addr` 集合大小（每函数个位数），并且天然覆盖聚合量、捕获单元指针、被取地址的标量——正是现在的活缺陷。
+4. **async 状态机字段不进链。** `e->v_k` 本来就在堆上，不受该规则管辖；任务会被 work stealing 挪线程，进 TLS 反而错。
+5. **改动面集中在 `crates/lx/src/codegen.rs`**：运行时前导 1 处、块降落垫 1 处、早退弹链 1 处、槽位声明 10 处、读侧 1 处、捕获单元声明 4 处、async/task 体补预扫描 2 处、任务/线程边界复位 4 处。无 ABI 变化（只影响生成的 C）。
+6. **分三步落地**：阶段 1 用值槽消掉两项活缺陷（不碰标量），阶段 2 把标量也搬进去、`volatile` 降级为读侧标注，阶段 3 退掉 `LX_RELOAD` 并改写 README 第 27 条。
+
+## 1. 现状：现在的帧里只有 `jmp_buf`，值还在栈上
+
+### 1.1 两个机制叠在一起
+
+`cfb4a1b` 之后是这样两件事配合的：
+
+- **预扫描**：进入函数体前用 `UnwindReads` 走一遍 AST，得到 `byval`（defer 体里按值读到的名字）与 `addr`（任何位置取过地址的名字）两个集合。
+- **发射期打标**：`decl_q()` 给「标量 ∧ 在 byval ∧ 不在 addr」的槽位加 `volatile`，同时记进 `unwind_vol` 供事后对账。
+
+```c
+// 生成结果（真实产物，clang -O0 之外的档位才有意义）
+volatile int64_t v_k = INT64_C(0);   // 标量：defer 体按值读 → 加限定符
+P v_s = ((P){.x = 0, .y = 0});       // 聚合量：跳过，见 §1.5 缺口 ③
+```
+
+两道对账（`debug_assertions` 下才开）守的是「走查器漏了读法」与「某个声明点没走 `decl_q`」：
+
+| 断言 | 位置 | 守什么 |
+| --- | --- | --- |
+| `check_defer_reads` | `codegen.rs:7932`（断言 7934） | 发射期真正按值读到的名字，预扫描必须收过；其中「标量 + 没取址 + 不是捕获单元」必须真拿到 `volatile` |
+| `debug_check_vol_addr` | `codegen.rs:7963` | 声明成 `volatile` 的槽位，函数体里不能出现它的地址 |
+
+### 1.2 帧的真身：只有控制流恢复信息
+
+```c
+/* codegen.rs ~1995，C 前导模板 */
+typedef struct lx_unwind_frame {
+    struct lx_unwind_frame *prev;
+    jmp_buf jb;
+} lx_unwind_frame;
+
+static __thread lx_unwind_frame *lx_unwind_top;
+static __thread int lx_panicking;
+static __thread lx_str lx_panic_msg;
+```
+
+关键点：**链上只有「跳回哪里」，没有任何「值」**。值仍然留在 `lx_g` 的 C 栈帧里，也就是 C11 7.13.2.1 说的「automatic storage duration … local to the function containing the setjmp … changed between the setjmp invocation and longjmp call」——这正是规则管辖的对象。
+
+实测尺寸（macOS arm64，`sizeof(jmp_buf)=148`）：帧头 160 B，加 `payload/water/bytes/on_heap` 后 184 B（+15%）。
+
+### 1.3 装帧点与弹出点
+
+装帧点（`lx_unwind_top = …`）在全仓 `codegen.rs` 里出现 12 处（另有测试断言里的字符串匹配不计）：
+
+| 用途 | 位置 | 备注 |
+| --- | --- | --- |
+| 任务体入口 | `lx_rt_run` ~2984 | 装一次，panic 时记 `t->panicked` |
+| async 状态机 step | ~5175 | 每次 step 装一次，挂起前弹净 |
+| spawn 任务体 | ~6068 | 同上 |
+| OS 线程体 | ~12784 | 线程启动时装一次 |
+| `spawn` / `spawn_blocking` 包装 | ~12851 / 12855 / 12922 | 任务帧 |
+| `LX_GUARD` 宏 | ~2026 | 单个清理动作的保护区 |
+| 块级降落垫 | ~9187 | 每个块一个，见下 |
+
+块级降落垫（`gen_block_impl`）**无条件**给每个块装帧，连没有清理的 `while` 体也装。真实产物（`lx_g`）里能看到 `_lx_u29` 就是这么来的：
+
+```c
+static int64_t lx_g(void) {
+    lx_cleanup_report _lx_rep = {0};
+    lx_unwind_frame _lx_u31;                 /* 函数体帧 */
+    _lx_u31.prev = lx_unwind_top;
+    lx_unwind_top = &_lx_u31;
+    lx_gc_scope_push();
+    if (lx_setjmp(_lx_u31.jb) != 0) {        /* ← 规则管辖的就是这里 */
+        lx_panic_note(&_lx_rep);
+        goto _lx_clean_31;
+    }
+    volatile int64_t v_k = INT64_C(0);
+    P v_s = ((P){.x = 0, .y = 0});
+    int64_t v_i = INT64_C(0);
+    while (v_i < 3) {
+        lx_unwind_frame _lx_u29;             /* 循环体的空帧：没有任何清理 */
+        _lx_u29.prev = lx_unwind_top;
+        lx_unwind_top = &_lx_u29;
+        lx_gc_scope_push();
+        if (lx_setjmp(_lx_u29.jb) != 0) { lx_panic_note(&_lx_rep); goto _lx_clean_29; }
+        v_k = (v_k + 1);
+        v_s.x = (v_s.x + 1);
+        v_i += 1;
+        _lx_clean_29:;
+        lx_unwind_top = _lx_u29.prev;
+        lx_gc_scope_pop();
+        lx_cleanup_flush(&_lx_rep);
+        LX_RETHROW_IF_PANICKING();
+    }
+    (void)((lx_panic_raise(((lx_str){ "boom", INT64_C(4) })), (int64_t)0));
+    lx_unwind_top = lx_unwind_top->prev;     /* 早退路径：手工弹链 */
+    int64_t _ret30 = 0;
+LX_GUARD(_lx_rep, 2, printf("%lld\n", v_k););
+LX_GUARD(_lx_rep, 1, printf("%lld\n", v_s.x););
+    ...
+    _lx_clean_31:;
+    lx_unwind_top = _lx_u31.prev;            /* 展开路径：先出链，再跑清理 */
+LX_GUARD(_lx_rep, 2, printf("%lld\n", v_k););
+LX_GUARD(_lx_rep, 1, printf("%lld\n", v_s.x););
+    lx_cleanup_flush(&_lx_rep);
+    LX_RETHROW_IF_PANICKING();
+    lx_unreachable_end();
+}
+```
+
+三条重要事实：
+
+1. **展开路径先出链、后跑清理**（`lx_unwind_top = _lx_u31.prev;` 在 `LX_GUARD` 之前）。这样清理里再 panic，落到外层帧而不是本块，不会自激循环。任何新设计都必须保住这个顺序。
+2. **早退路径（`return`/`break`/`continue`/`?`）自己弹链**：`restore_unwind_to`（~9011）逐层 `lx_unwind_top = lx_unwind_top->prev;`，不经过任何 `_lx_clean_*` 标签。
+3. **空帧纯属开销**：`while` 体这套 setjmp 对语义没有贡献（无清理可跑），是后续可裁的收益点（§9 阶段 4）。
+
+### 1.4 槽位命名、`c_slot()` 与 env 提升
+
+- 槽位名是 `v_{name}`；遮蔽重命名成 `v_{name}_r37`，`slot_source_name()`（~740）负责还原，预扫描的集合按源码名匹配。
+- `CTy::c_slot()`（~111）把 `unit` 映射成 `unsigned char`（第 1 项 `let r = h.await` 的修复），**声明具体类型的值槽也必须走它**，否则 `void` 字段是非法 C。
+- async fn / spawn 任务体的局部量会被「提升」成 env 字段 `((lx_tenv_7*)_env)->v_k`，`var_expr[name]` 里以 `(` 开头。`decl_q` 遇到 `(` 开头的槽位直接返回空串（`slot_source_name` 取不到名），`check_defer_reads` 也显式跳过：**状态机字段本轮明确不加限定符**。
+- 捕获变量被装箱：`_cell_k_1 = lx_gc_alloc(sizeof(*_cell_k_1))`，`var_expr[name] = (*_cell_k_1)`，闭包 env 里存的是**指向单元的指针**（`e->k = _cell_k_1`）。这条决定了缺口 ② 的性质。
+
+### 1.5 四条边界，其中三条是活缺陷
+
+`is_unwind_scalar()`（~722）注释说「实测那些量在 -O2 下本来就是对的：地址逃逸已经足够」，**这一句被本稿实测推翻了一半**。三个最小复现（fixture 记录见附录 B）：
+
+| # | 缺口 | 最小复现形状 | `-O0` | `-O1`（`lx run` 默认档） | `-O2` | 判定 |
+| --- | --- | --- | --- | --- | --- | --- |
+| ① | **async fn / spawn 任务体整段不做预扫描** | `async fn g` 里 `defer println(k)`，`k` 是局部量 | — | `codegen.rs:7934` 断言直接 panic（rc=101），**一个 C 字都不生成** | 同左（与档位无关） | **活缺陷**：`cargo build` 的 debug 二进制编不出任何「async + defer 读局部量」的程序；release 静默漏掉 `volatile` |
+| ② | **defer 体里创建捕获闭包**：捕获单元指针 `_cell_k_1` 是自动变量，`cell_decl` 从不经过 `decl_q` | `defer println(take(() => k))`，循环里改 `k`，然后 panic | `12`（对） | **SIGSEGV**，rc=139，无输出 | 未复测（编译耗时超时） | **活缺陷**：`in_defer` 不穿透闭包体 → cell 指针没进 `byval` → 展开后指针是不确定值 |
+| ③ | **聚合量按值读** | `struct P`，`defer println(s.x)`，循环里 `s.x += 1` | `3`（对） | **`73896`**（应为 3） | **`73896`** | **活缺陷**，且发生在**默认档位** |
+| ④ | async 状态机字段 `e->v_k` | 被缺口 ① 挡住，暂时编不出 | — | — | — | **非缺陷**：堆对象，不属 C11 7.13.2.1 的管辖范围（见 §3.6） |
+
+两条重要修正：
+
+- 缺口 ② 的性质变了。原判断是「闭包不继承 `in_defer_body` 只会让走查器口径不严」，实测显示**它直接导致 `-O1` 段错误**：`_cell_k_1` 在 setjmp 之后被赋值，longjmp 回来后按标准已是不确定值，clang 把它留在被破坏的寄存器里。
+- 缺口 ③ 的注释「实测在 -O2 下本来就是对的」只对**部分形状**成立。`&s` 逃逸时编译器不敢缓存；但本用例里 `s` 的地址从未被取，SRA 把 `x` 提升进了寄存器，展开路径读到的就是残值。**结论：`addr` 判据不能当作「聚合量因此安全」的依据。**
+
+### 1.6 为什么 `volatile` 不够
+
+**标准层面**：`volatile` 的效力是「这个对象即使被改过，longjmp 回来后值仍然有效」。它没有改变**存储位置**，只是给对象加了一条豁免理由。而聚合量一旦加限定符，`&s` 变成 `volatile P *`，往 `lx_gc_push(&s, …)`、`lx_drop_X(&s)`、`obj.method(...)` 这些 `P *` 形参里传就是限定符不兼容（C11 6.7.3p6 / 6.5.16.1p1 的约束），得先 memcpy 到临时量——而「读进临时量」这一步读的**仍是不确定值**，只是大概率对。
+
+**实现层面**：这是「逐类型打补丁」的路线。每加一类新类型（数组、元组、`Option<T>` 的 C 表示、状态机字段、捕获单元指针），都要再判一次能不能加限定符、再量一次优化档位。本稿实测已经证明这条路**漏了两类**，而且漏在默认档位。
+
+**帧链的路线**把问题从「豁免」改成「不适用」：值槽放在静态存储期，C11 7.13.2.1 的整条规则（automatic storage duration + 非 volatile + 被改过）一条都不成立。
+
+## 2. 目标与非目标
+
+### 目标
+
+| # | 目标 |
+| --- | --- |
+| G1 | 让「展开路径上的局部量」不再落在 C11 7.13.2.1 的管辖范围内（不是绕开，是让规则的三个条件一个都不成立） |
+| G2 | 覆盖现在漏掉的三类：聚合量、捕获单元指针、被取过地址的标量 |
+| G3 | 不改语法、不改错误码、不改运行语义；同一个程序在 `-O0/-O1/-O2` 下输出一致，且等于 `-O0` 的语义 |
+| G4 | 不增加 `setjmp` 次数；正常路径零分配（溢出除外）；不引入每帧 `malloc` |
+| G5 | 分阶段可独立合入，每阶段 main 常绿、四门禁全过 |
+| G6 | 把现有的两道对账断言升级为「新机制的守卫」，而不是删掉 |
+
+### 非目标
+
+| # | 非目标 | 理由 |
+| --- | --- | --- |
+| N1 | 改 async 状态机 env 布局（`e->v_k`） | 堆对象，不在规则范围内；任务会跨线程迁移（§3.6） |
+| N2 | 改 `defer` 语义与执行顺序 | 逆序、块尾、先出链后跑清理，都是既有契约（§5.7） |
+| N3 | 改 panic 载荷传递（`lx_panic_msg` 借用） | §5.4 已定 |
+| N4 | 「函数级单帧 + `switch(0)`」重构 | 收益是减少 `setjmp` 次数，与本课题正交，单列 |
+| N5 | 改 GC 根协议 | 只新增一条约束：值槽进链后，它的地址不能再活过本帧（§3.3 阶段 3） |
+
+## 3. TLS 帧链设计
+
+### 3.1 形状：帧头 + 值槽区 + 线程静态水位
+
+帧头只多 24 B（160 → 184）：
+
+```c
+#define LX_FRAME_ARENA (64u * 1024u)
+
+typedef struct lx_unwind_frame {
+    struct lx_unwind_frame *prev;
+    jmp_buf jb;          /* 控制流：跳回哪里（不变） */
+    void    *payload;    /* 本帧值槽区起点（新增） */
+    uint32_t water;      /* 进帧时的水位（新增） */
+    uint32_t bytes;      /* 本帧值槽区字节数（新增） */
+    uint8_t  on_heap;    /* 溢出退化时走 malloc（新增） */
+} lx_unwind_frame;
+
+static __thread lx_unwind_frame *lx_unwind_top;
+static __thread unsigned char lx_frame_arena[LX_FRAME_ARENA];
+static __thread uint32_t lx_frame_used;
+```
+
+值槽区按函数布局，由 codegen 生成一个只含「需要进链的槽位」的结构体（字段顺序按声明顺序，便于调试时看地址）：
+
+```c
+typedef struct lx_frg_31 {
+    P       v_s;      /* 聚合量 */
+    int64_t v_k;      /* 阶段 2 之后标量也在这里 */
+} lx_frg_31;
+```
+
+**字段类型必须走 `CTy::c_slot()`**（`unit` → `unsigned char`），否则 `()` 类型的槽位会生成 `void` 字段——非法 C。这是第 1 项（`let r = h.await`）的同一个坑，不要重复踩。
+
+### 3.2 为什么这样就「不适用」：三条腿
+
+| 腿 | 内容 | 靠什么守 |
+| --- | --- | --- |
+| L1 存储期 | 值槽在 `static __thread` 数组或 `malloc` 块里，**不是自动存储期**。C11 7.13.2.1p3 只对「automatic storage duration 且 local to the containing function」的对象判不确定值 | 机制本身（无需守） |
+| L2 帧头不在「被改过」集合 | `prev/bytes/water/payload/on_heap` 全部在 `lx_frame_enter()` 里一次赋完，`lx_setjmp` 之后**只读不写** | 发射形状固定 + landing 里 `LX_FRAME_CHECK(f)` 断言 `bytes` 与入帧时一致 |
+| L3 写先于展开点落盘 | 值槽指针经 `lx_unwind_top`（TLS 全局）逃逸，编译器必须假设任何外部调用都可能读它；而展开只由 `lx_panic_raise()`（一次调用）发起 | 读侧再走 `LX_SLOT()`（volatile 左值）压掉「把值缓进寄存器」的保守优化 |
+
+注意 L2：**帧头本身仍然是自动变量**，它能用是因为「没被改过」，不是因为被搬走了。这一条以前靠约定，现在写进唯一的赋值点 + 断言。
+
+### 3.3 入链 / 出链：三个原语，一个都不能裸写
+
+因为**展开路径先出链、后跑清理**（§1.3 事实 1），而清理还要读值槽，所以「出链」与「回收」必须拆开：
+
+```c
+/* 入链：一次性写完帧头，返回值槽区 */
+static void *lx_frame_enter(lx_unwind_frame *f, size_t n) {
+    f->prev    = lx_unwind_top;
+    f->bytes   = (uint32_t)n;
+    f->water   = lx_frame_used;
+    f->on_heap = 0;
+    if (lx_frame_used + n <= (uint32_t)sizeof lx_frame_arena) {
+        f->payload  = lx_frame_arena + lx_frame_used;
+        lx_frame_used += (uint32_t)n;
+    } else {                      /* 退化路径：只在进帧时分配，绝不在展开路径分配 */
+        f->payload  = malloc(n ? n : 1);
+        f->on_heap  = 1;
+    }
+    lx_unwind_top = f;
+    return f->payload;
+}
+
+/* 出链：只改控制流链，值槽还给清理用 */
+static void lx_frame_pop(void) {
+    lx_unwind_top = lx_unwind_top->prev;
+}
+
+/* 回收：清理跑完之后调；用帧头而不是栈顶，所以顺序无所谓 */
+static void lx_frame_release(lx_unwind_frame *f) {
+    if (f->on_heap) free(f->payload);
+    else if (f->water < lx_frame_used) lx_frame_used = f->water;
+}
+
+/* 早退（return/break/continue/?）：清理已内联跑完，可一次做完 */
+static void lx_frame_exit(void) {
+    lx_unwind_frame *f = lx_unwind_top;
+    lx_unwind_top = f->prev;
+    if (f->on_heap) free(f->payload);
+    else lx_frame_used = f->water;
+}
+
+/* 任务/线程边界兜底：泄漏的帧不跨任务 */
+static void lx_frame_reset(uint32_t water);
+```
+
+发射形状（改造前后对比）：
+
+```c
+/* 现在 */
+    lx_unwind_frame _lx_u31;
+    _lx_u31.prev = lx_unwind_top;
+    lx_unwind_top = &_lx_u31;
+    lx_gc_scope_push();
+    if (lx_setjmp(_lx_u31.jb) != 0) { lx_panic_note(&_lx_rep); goto _lx_clean_31; }
+
+/* 改造后 */
+    lx_unwind_frame _lx_u31;
+    lx_frg_31 *_fr31 = (lx_frg_31 *)lx_frame_enter(&_lx_u31, sizeof *_fr31);
+    lx_gc_scope_push();
+    if (lx_setjmp(_lx_u31.jb) != 0) { lx_panic_note(&_lx_rep); goto _lx_clean_31; }
+    _fr31->v_s = ((P){.x = 0, .y = 0});
+    …
+    _lx_clean_31:;
+    lx_frame_pop();                    /* 与现在同一位置：清理之前 */
+    LX_GUARD(_lx_rep, 1, printf("%lld\n", LX_SLOT(_fr31->v_s.x)););
+    lx_cleanup_flush(&_lx_rep);
+    lx_frame_release(&_lx_u31);        /* 清理之后 */
+    LX_RETHROW_IF_PANICKING();
+```
+
+**规则（当成不变式，用测试守）：**
+
+1. 生成的 C 里**不允许出现裸的 `lx_unwind_top = `**（除 `lx_frame_*` 自身与 `lx_frame_reset`）。加一条 codegen 测试：扫产物字符串，期望只剩 `lx_unwind_top = f->prev` 形式。
+2. 帧的进出严格 LIFO；跳帧（只装不弹）由 §4.2 的边界断言兼底层。
+3. `lx_frame_release` 用帧头而不是栈顶，所以「清理里又装了临时帧」不会把水位弄错。
+4. **取过地址的槽位（`addr` 集合）第一阶段不进链**。它们进链后地址就是 arena 地址，生命周期从「作用域」变成「帧」，GC 根的 `lx_gc_push(&slot, …)` 会拿到一个比作用域长的地址——这是阶段 3 的审查点（§9）。
+
+### 3.4 三类槽位：谁进链、谁打限定符
+
+改造后 `decl_q` 从「返回限定符字符串」变成「决定槽位住在哪」：
+
+| 槽位类别 | 判据 | 存储位置 | 读法 |
+| --- | --- | --- | --- |
+| `Payload` | 在 `byval ∪ addr`，且可安全搬运（阶段 1：聚合量 + 捕获单元指针；阶段 2：再加标量） | 帧值槽 | `LX_SLOT(_fr->v_x)` |
+| `Volatile` | 过渡期兜底（阶段 2 之后清空） | C 栈 | 原样 |
+| `Plain` | 其余 | C 栈 | 原样 |
+
+`LX_SLOT(v)` 的定义就是现有的 `LX_RELOAD` 同形状，只是作用对象换成了静态存储期的字段（对后者，volatile 不再是「豁免」，只是防缓存）：
+
+```c
+#define LX_SLOT(v) (*(__typeof__(v) volatile *)&(v))
+```
+
+### 3.5 与线程：为什么 TLS 是对的，以及它要求的不变式
+
+`lx_task_spawn` 把任务丢进 inject 队列，worker 取走执行；**已开始同步执行的任务不会中途换线程**（§17.1 的 1:1 模型），所以「当前线程 = 当前正在跑的函数栈」成立，帧链挂在线程上是对的。
+
+实测确认两件事：
+
+- `lx_rt_run`（~2984）在入口装帧、**在返回前两条路径都弹净**（`lx_unwind_top = uf.prev;` 分别在 managed 分支与函数尾）。所以帧不会活过任务体。
+- async step 的 `_lx_usm` 帧在 `gen_async_poll`/`gen_spawn_taskified` 模板里同样是「入口装、每个出口弹」，**挂起前显式弹到 `_lx_usm.prev`** 再 `return 1`。所以**帧链不跨挂起点**。
+
+不变式（写进 `lx_rt_run` 与线程体）：
+
+```c
+uint32_t base_water = lx_frame_used;
+lx_unwind_frame *base_top = lx_unwind_top;
+… 跑任务 …
+LX_FRAME_BALANCED(base_top, base_water);  /* debug：不等就 abort 并打印 */
+lx_frame_reset(base_water);                /* release：强制归零，自愈 */
+```
+
+### 3.6 与 async 状态机 env：明确不进链
+
+- `e->v_k` 由 `lx_gc_alloc` 分配，**堆存储期**，不属 C11 7.13.2.1 管辖；它的读错风险来自别的机制（GC 根漏登记），与本课题无关。
+- 任务可被 work stealing 挪到另一个线程。若把状态机字段放进 `__thread` 帧值槽，挂起/恢复后会读到**别的线程**的槽——比 UB 更糟。
+- 所以：`decl_q`/`slot_home` 遇到 `(` 开头的槽位继续返回 `Plain`，并在 `check_defer_reads` 里把「跳过」写成显式注释（已有），不改成「也搬进链」。
+
+唯一要新增的，是**把预扫描补上**（缺口 ①）：`gen_async_poll`（~5086）与 `gen_spawn_taskified`（5937）现在**根本没调 `prescan_unwind`**，于是 `unwind_byval` 是空的，debug 断言必炸、release 静默漏标。调用点只有 `gen_fn`（4914）、方法体（6273）、闭包体（10085）三处。
+
+### 3.7 与 defer / panic-unwind 的交互
+
+- **清理里读值槽**：帧已出链但 payload 还活着（`release` 在清理后），所以 `defer` 里读到的仍是最新值。
+- **清理里再 panic**：`LX_GUARD` 自带帧，落到外一层的当前栈顶（不是本块），不会重入；本块的 `release` 被跳过 → 水位由外层 `release` 自愈（§4.2）。
+- **重抛**：`LX_RETHROW_IF_PANICKING()` 在 `release` 之后，所以异常流的下一跳看到的水位已经干净。
+- **`defer` 体里创建闭包（缺口 ②）**：捕获单元指针 `_cell_k_1` 进链后，展开路径读到的是 arena 里的有效指针，不再是寄存器残值。
+
+### 3.8 init flag 与 `unit` 占位
+
+- `volatile unsigned char _lx_iN`（初始化标志）**留在 C 栈**：它本来就是 `volatile`，不在规则里，且每个 `let` 一个，搬进链只增加字节。
+- 值槽里的 `unit` 用 `c_slot()` 的 `unsigned char` 占位，不许出现 `void` 字段。
+
+### 3.9 退化与降级
+
+| 情况 | 行为 |
+| --- | --- |
+| arena 用尽 | 该帧走 `malloc` 块（只在进帧路径，不进展开路径）；`release` 时 `free` |
+| 跳帧导致堆块未释放 | 任务/线程边界 `lx_frame_reset(water)` 统一释放并重置水位 |
+| 编译目标无 TLS | 本项目 runtime 已经依赖 `__thread`（`lx_unwind_top`），无新增要求；若真遇到，整机制退化为 `Volatile` 老路径（一个宏开关 `LX_FRAME_OFF`） |
+| 老编译器不支持 `__extension__ typeof` | `LX_SLOT` 用 `memcpy` 版本兑底；不引入新依赖 |
+
+### 3.10 与现有对账断言的关系
+
+| 现有断言 | 改造后 |
+| --- | --- |
+| `check_defer_reads` 第一条（走查器漏读法） | **保留**，并扩大：发射期看到的 byval 名字必须都在链上 |
+| `check_defer_reads` 第二条（标量没拿到 volatile） | 改为「该进链却没进链」 |
+| `debug_check_vol_addr`（volatile 槽位不能取址） | 阶段 2 之后只剩 `Plain` 槽位，断言改成「`Payload` 槽位的地址不得逃出本帧」 |
+| 新增 | 产物扫描：不许裸 `lx_unwind_top =`；帧头字段 setjmp 后无写 |
+
+## 4. 必答三问
+
+### 4.1 `lx_task_spawn` 多线程下，每线程的帧链怎么隔离？
+
+**答案：帧链与值槽区都是 `__thread`，每个 worker 各一条；隔离的正确性靠两条已实测的不变式，而不是靠运气：**
+
+1. `lx_unwind_top` 与 `lx_frame_used` 是 `static __thread`，worker 未初始化时水位为 0、栈顶为 NULL；新线程第一个帧 `prev = NULL`。
+2. **已开始执行的任务不换线程**；任务体返回前弹净自帧（`lx_rt_run` 双路径）。所以「某线程的链上只会有该线程当前调用栈的帧」。
+3. 异步任务挂起时帧已弹到 `_lx_usm.prev`，恢复时在新线程重新装——链上不会带着上个线程的帧头（否则 `prev` 会变成悬垂指针，比读错值更严重）。
+
+验证方式（§8.2）：`LX_THREADS=4` + 4 个任务各自嵌套三层 defer 读自己的 tag，断言 4 行输出恰为 `t0..t3` 的排列；重跑 200 次收集竞态。
+
+### 4.2 panic 展开时，帧链怎么弹出而不泄漏？
+
+**答案是三个层面同时兑现：**
+
+1. **控制流不跳帧**。`longjmp` 永远跳到 `lx_unwind_top`（最内层），所以展开是逐帧的：每层的降落垫都会执行，先 `lx_frame_pop()` 再跑清理再 `lx_frame_release()`。不存在「跨过某帧」。
+2. **早退路径走同一原语**。`return`/`break`/`continue`/`?` 不走降落垫，而是 `restore_unwind_to()` 逐层弹——改造后它调 `lx_frame_exit()`，把「出链 + 回收」一起做完（此时清理已在前面内联跑完）。**这是最容易漏改的一处**，漏了就是水位漂移（后续帧拿到别人的槽）。
+3. **水位自愈 + 边界断言**。若清理里再 panic，`release` 被跳过：arena 水位等到外层 `release` 就回落（`water` 单调递减），堆块由任务边界 `lx_frame_reset()` 收掉。debug 下断言「任务进出时 `lx_unwind_top`/水位回到基线」，release 下强制归零自愈。
+
+**arena 自身不会泄漏**：静态数组，没有释放概念；「泄漏」的唯一形式是水位偏高，而上界是「当前调用栈上所有帧的字节和」，不随循环几次增长。堆兑底块同理，每个帧最多一块，任务边界全收。
+
+### 4.3 与 `setjmp` / `longjmp`（及现有 unwind 实现）怎么配合？
+
+| 事项 | 结论 |
+| --- | --- |
+| `setjmp` 的调用上下文 | 不变：仍是 `if (lx_setjmp(f->jb) != 0)` 语句形式，不嵌入表达式（C11 7.13.2.1p2 要求「整控制表达式 / 与常量比较 / 丢弃」） |
+| `setjmp` 次数 | 不变（每块一次）；帧里多出的 24 B 在栈上，不影响 `_setjmp` 保存的寄存器集 |
+| `jmp_buf` 位置 | 不变（仍在自动变量里）。它的内容由 `setjmp` 写，longjmp 后不需要读——不属「不确定值」争议 |
+| 帧头字段 | 只在 `lx_frame_enter()` 里写，setjmp 后只读（L2） |
+| 值槽 | 非自动存储期（L1），规则不适用 |
+| 现有 `LX_RELOAD` | 保留为兼容层（句柄释放站点 `8114/8120` 等标量读）；阶段 3 被 `LX_SLOT` 取代后可退场——但**不要在同一阶段同时改两套机制** |
+| `setjmp` 两档（标量 volatile / 聚合形式 UB） | README 第 27 条的「两档」描述在阶段 2 之后可以改写为「局部量按存储位置分档」，不再提 UB |
+| 与 `lx_gc_scope_push/pop` 的顺序 | 不变：帧先装上，`gc_scope_push` 在 `setjmp` 之前且在帧之后；两者生命周期本来就不一致（GC 作用域按块，帧按块），不要合并 |
+
+## 5. 替代方案对比
+
+### 5.1 方案 A：继续用 `volatile`，扩到聚合量
+
+把 `struct P` 声明成 `volatile struct P v_s`，所有读都走 `LX_RELOAD`。
+
+- 技术障碍：`&v_s` 变成 `volatile P *`，往 `lx_gc_push(&v_s, …)`、`lx_drop_P(&v_s)`、`P::method(&v_s)` 这些 `P *` 形参里传就是限定符不兼容（C11 6.7.3p6 / 6.5.16.1p1），得先 memcpy 到临时量；而「读进临时量」这一步读的仍是不确定值。
+- 量级：每个取址点、每个方法调用点都要加 memcpy；热点路径上不可接受。
+- **否决。**
+
+### 5.2 方案 B：全部 locals 都进帧值槽
+
+语义最干净（没有「那些进、那些不进」的判据），但：
+
+- 每个循环变量赋值都变成内存写，抑制寄存器分配。
+- `&x` 一律变成持久地址（arena），逃逸分析、GC 根登记、句柄释放全部要重审。
+- 调试体验变差（locals 不在栈帧上）。
+- **v1 否决**，但它是阶段 4 之后的自然终点。
+
+### 5.3 方案 C：只把「清理路径触达」的 locals 进链（推荐）
+
+集合就是现在预扫描已经算出来的 `byval ∪ addr`，无需新分析：
+
+- 代价正比于集合大小（每函数个位数），不是全部 locals。
+- 天然覆盖现在的三个活缺陷：聚合量、cell 指针、阶段 2 的标量。
+- `addr` 集合里头的槽位需要阶段 3 单独审（地址生命周期变长），但如果不搬它们，就还剩一个口子——所以是「分阶段」而不是「不做」。
+
+### 5.4 对比表
+
+| 维度 | A 继续 volatile | B 全部进链 | **C 清理触达进链（推荐）** |
+| --- | --- | --- | --- |
+| 彻底性 | 逐类型补丁，永远可能漏（已漏两类） | 彻底 | 彻底（对清理路径） |
+| 改动量 | 小，但无底洞 | 大（逃逸/GC/句柄全要重审） | 中（§6） |
+| 热点代价 | memcpy 与限符传染 | 抑制寄存器分配 | 阶段 1 净增 0，阶段 2 仅 byval∪addr 标量 |
+| 现行活缺陷 | 修不掉（②③） | 全消 | 全消 |
+| 能否分阶段合入 | 不适用 | 难（一次性） | 能（阶段 1/2/3） |
+| 主要风险 | 再漏一类 | 工程风险与回归面 | `addr` 槽位的生命周期（阶段 3 处理） |
+
+**推荐 C，阶段 1 先把两类活缺陷消掉，阶段 2 收口标量，阶段 3 收口 `addr` 并退 `LX_RELOAD`。**
+
+## 6. 改动面（文件级 + 位置）
+
+### 6.1 `crates/lx/src/codegen.rs`（唯一必须改的 Rust 文件）
+
+| 位置 | 行号 | 改什么 | 阶段 |
+| --- | --- | --- | --- |
+| C 运行前导 | 1995–2055 | 帧头扩字段；新增 arena / `lx_frame_enter/pop/release/exit/reset` / `LX_SLOT` / `LX_FRAME_BALANCED`；`LX_RELOAD` 保留 | 1 |
+| `gen_block_impl` 降落垫 | 9135，出链 9195 | 入帧改 `lx_frame_enter` + 声明 `_fr{fid}`；出链改 `lx_frame_pop()`；块尾 `lx_frame_release()` | 1 |
+| `restore_unwind_to` | 9011（弹链 9013） | 逐层弹改为 `lx_frame_exit()`；**最易漏改** | 1 |
+| `finish_defer_scope` | 8971 | 逻辑不变，只加断言（在 `release` 之前跑） | 1 |
+| `cell_decl` 与三个 cell 声明点 | 7614 / 7846 / 9337 / 10101 | 捕获单元指针进值槽（缺口 ②） | 1 |
+| `decl_q` → `slot_home` | 7896 | 从「返回限定符」改为「返回存储类 + 是否 payload」 | 1 |
+| 十个槽位声明点 | 6222 / 7816 / 8023 / 9405 / 9414 / 9594 / 9652 / 9708 / 9761 / 10111 | 接 `slot_home`；声明落在 `_fr` 上 | 1 |
+| 读侧发射（`var_expr`） | `~488` 附近的 `var_expr` 构建 + 各处 `expr` 发射 | payload 槽位发 `_fr->v_x` / `LX_SLOT(_fr->v_x)` | 1/2 |
+| `gen_async_poll` | 5086 | 调 `prescan_unwind`（缺口 ①） | 0 |
+| `gen_spawn_taskified` | 5937 | 同上 | 0 |
+| `lx_rt_run` / 线程体 / spawn 体 | 2984 / 12784 / 12851 / 12855 / 12922 | 边界 `LX_FRAME_BALANCED` + `lx_frame_reset` | 1 |
+| `LX_GUARD` | 2026 | 不变（自带帧，套一层即可） | — |
+| `gen_tsm` 字段（`e->v_k`） | 6068 附近模板 | 明确不进链，只加注释与守卫（§3.6） | 1 |
+
+### 6.2 测试与文档
+
+| 文件 | 改什么 |
+| --- | --- |
+| `crates/lx/tests/unwind_volatile.rs` | 现有 1 例扩成三档 `-O` |
+| `crates/lx/tests/unwind_frame_chain.rs`（新） | 三档 × 4 个 fixture + 乘积层次 + 线程隔离 + 水位断言 |
+| `tests/core/*.lx`（新 4 个） | 聚合量、捕获单元、嵌套早退、多线程 |
+| `docs/design/流星语言资源、异步与并发设计规范-v1.1.md` §5.7 | 阶段落地后增补「值槽」段 |
+| `README.md` 第 27 条 / 已知限制 | 阶段 2 之后改写（不再提 UB） |
+| `.agents/TASKS.md` | 本任务行（已完成时） |
+
+## 7. 性能与 ABI 影响
+
+### 7.1 不变量
+
+**`setjmp` 次数一个不增。** 规范 §5.7 已有的实测（`setjmp` → `_setjmp` 31 s → 1.5 s）说明真正贵的是「`setjmp` 的次数与实现」，不是帧头大小。本设计一个都不增。
+
+### 7.2 栈与静态内存
+
+| 项 | 数值 |
+| --- | --- |
+| 帧头 | 160 B → 184 B（+24 B，`sizeof(jmp_buf)=148` 实测） |
+| 值槽区 | 每函数 `sizeof(lx_frg_N)`，与 `byval ∪ addr` 的字节和相同 |
+| 嵌套 100 层 | 栈 +2.4 KB |
+| 静态 arena | 每线程 64 KiB（可调）；4 线程 = 256 KiB |
+
+### 7.3 指令级代价（必须实测，不能拍脑袋）
+
+| 阶段 | 新增的写 | 预期 |
+| --- | --- | --- |
+| 阶段 1 | 聚合量 / cell 指针的赋值多一次 store | **净增 0**：这些量本来就在内存（地址被取、或结构体） |
+| 阶段 2 | `byval` 标量从寄存器变成内存 | 每循环迭代 +2 次内存访问；靠 Bench 量，上限目标 ≤ 3 % |
+| 阶段 3 | `addr` 标量 | 本来就在内存，净增 0 |
+| 读侧 `LX_SLOT` | 一次 load | 已有 `LX_RELOAD` 同量级 |
+
+实测方案（写进 PR 描述）：`bench/unwind_loop.lx`（1e8 次自增 + 一个 defer 读），分别用旧/新 codegen 在 `-O0/-O1/-O2` 各跑 3 次取中位数；另附 `examples/` 全量 md5 对照。
+
+### 7.4 ABI
+
+- 只影响生成的 C，不影响 `lx` 的 CLI / 包格式 / LSP 协议；无头文件契约变化。
+- 不新增导出符号（全部 `static`，与现有 runtime 一致）。
+- 与 debugger：locals 仍在栈上（阶段 1），阶段 2 后 `byval` 标量不可见——用 `_fr` 伪变量补齐（写进 §9 验收）。
+
+## 8. 测试与验证策略
+
+### 8.1 三档 `-O`（回归底线）
+
+现有 `unwind_volatile.rs` 只跑默认档（`-O1`），而本稿的三条缺陷在 `-O0` **全部不现**——只在默认档现。所以：
+
+```rust
+fn run_at(fixture: &str, opt: &str) -> (String, i32) { /* CC=<wrapper> lx run */ }
+// opt: "O0" | "O1" | "O2"，包装脚本由测试自己生成（不依赖 /tmp 遗留）
+```
+
+每个新用例都要三档全跑，期望输出**与档位无关**。
+
+### 8.2 `LX_THREADS=4` 并发
+
+- 4 任务 × 三层 `defer`（每层读自己的 tag）→ 输出排序后必为 `t0..t3`。
+- 重跑 200 次（每轮新进程），任意一轮出现错值/异常退出即失败。
+- 再加一条负对照：`LX_THREADS=1` 下同样必须对。
+
+### 8.3 用例清单
+
+| # | 用例 | 期望 | 证明什么 |
+| --- | --- | --- | --- |
+| 1 | 聚合量按值读（缺口 ③ 现状复现） | `3` | 阶段 1 后三档一致 |
+| 2 | `defer` 里造捕获闭包（缺口 ②） | `12` + rc 101 | 阶段 1 后不再 SIGSEGV |
+| 3 | async fn + defer 读局部量（缺口 ①） | 能编出 C，`7` | 先补预扫描 |
+| 4 | 嵌套三层 defer，内层 panic 外层读 | 三层逆序输出 + rc 101 | 逐帧弹、值槽不串 |
+| 5 | 早退路径 `return`/`break`/`?` 带 defer | 与 `-O0` 一致 | 水位不漂移 |
+| 6 | 水位断言：深递归 1000 层后回基线 | `used` 回到 0 | 不泄漏 |
+| 7 | 线程隔离（§8.2） | `t0..t3` | 每线程独立 |
+| 8 | arena 溢出（把嵌套推到 > 64 KiB） | 堆兑底 + 输出正确 | 退化路径不崩 |
+
+### 8.4 为什么这算「证明」
+
+单靠跑测试不能证明没有 UB，所以论证分五层：
+
+1. **标准层**：L1–L3 三条（§3.2）把 7.13.2.1p3 的三个条件逐一拆掉。
+2. **形状层**：产物扫描断言——无裸 `lx_unwind_top =`；帧头字段在 `setjmp` 之后无写（用 `grep` 产物 + codegen 单测）。
+3. **实测层**：三档 `-O` × 8 个用例，且附**负对照**：把新 codegen 关掉（`LX_FRAME_OFF`）时，用例 1/2 必须分别在 `-O1` 复现 `73896` / SIGSEGV——证明用例本身有鉴别力。
+4. **工具层**：`-fsanitize=address,undefined` 跑非并发用例；ASan 不追踪静态 arena 的作用域，靠 debug 下 `lx_frame_release` 填 `0xA5`（`LX_FRAME_POISON`）补偿。
+5. **断言层**：任务边界的 `LX_FRAME_BALANCED` 与块尾的 `LX_FRAME_CHECK` 在 debug 下把「静默错位」转成硬失败。
+
+## 9. 分阶段落地建议
+
+| 阶段 | 内容 | 验收 | 预估 |
+| --- | --- | --- | --- |
+| **0（可先单独合）** | `gen_async_poll` / `gen_spawn_taskified` 补 `prescan_unwind`；两行改动 + 2 例 | 缺口 ① 不再 panic；其余不变 | 小 |
+| **1** | 帧值槽基础设施 + 聚合量 / cell 指针入链；标量维持 `volatile`；弹链全改原语 | 用例 1/2 三档全对；四门禁绿；`examples` md5 不变 | 中 |
+| **2** | 标量入链；`decl_q` 退为 `slot_home`；`volatile` 降为读侧 `LX_SLOT` | 用例 3–6；性能 ≤ 3 %；README 第 27 条改写 | 中 |
+| **3** | `addr` 槽位入链（GC 根生命周期审查）；`LX_RELOAD` 退场 | 断言 `debug_check_vol_addr` 删除并替换 | 中偏大 |
+| **4（可选）** | 空帧裁剪（§1.3 事实 3）+ 函数级单帧 / `switch(0)` | `setjmp` 次数下降的实测报告 | 大 |
+
+**不建议跳阶段：** 阶段 1 不动标量，是为了把「新增机制」与「已有机制退场」分开；两者同时改，出错时无法定位是那一半。
+
+## 附录 A：不依赖本设计、建议先单独修的两笔
+
+1. **async / 任务体补预扫描**（阶段 0）。现状：任何 `async fn` 带 `defer` 读局部量，debug 二进制直接 panic（rc=101），release 静默不加 `volatile`。修法：`gen_async_poll`（5086）与 `gen_spawn_taskified`（5937）入口各加一行 `self.prescan_unwind(&f.body);`，并把 `check_defer_reads` 的 panic 消息补上「可能是任务体没做预扫描」。
+2. **捕获单元指针入 `byval`**。现状：`cell_decl` 完全不经过 `decl_q`，所以 `defer` 里读捕获变量的那个 cell 指针在 `-O1` 下可能悬垂（实测 SIGSEGV）。最小修法：把 cell 指针的声明也走 `decl_q`，并在 `unwind_reads` 的 Closure 分支上继承 `in_defer`。
+
+这两笔都不需要帧值槽，可以独立审、独立回滚。
+
+## 附录 B：实测记录（2026-12-12，macOS arm64 / clang）
+
+复现命令：
+
+```text
+$ lx build p.lx --emit-c --c p.c            # 看产物
+$ CC=/tmp/ccO0 lx run p.lx ; CC=/tmp/ccO1 lx run p.lx ; CC=/tmp/ccO2 lx run p.lx
+```
+
+其中 `ccO0`/`ccO1`/`ccO2` 是两个字段的 shell 脚本：`#!/bin/sh` 行之后 `exec cc "$@" -O0`（或 `-O1`/`-O2`），把 `-O` 追加在最后以覆盖默认档。
+
+| 用例 | 形状 | `-O0` | `-O1` | `-O2` |
+| --- | --- | --- | --- | --- |
+| `p.lx` | 标量 `k` + 聚合量 `s.x`，循环 3 次后 panic | `3` / `3` | `3` / `73896` | `3` / `73896` |
+| `c2.lx` | `defer println(take(() => k))`，循环 12 次后 panic | `12` | SIGSEGV（rc 139，无输出） | 未复测 |
+| `c3.lx` | `defer println(take(() => 7))`（无捕获） | `7` | `7` | — |
+| `a3.lx` | `async fn g` + `defer println(k)` | codegen panic @ 7934（三档相同） | 同 | 同 |
+
+结论：
+
+- 标量 `volatile` 那一档**是对的**（三档都是 3）；
+- 聚合量在**默认档**就是错的；
+- 捕获单元指针在**默认档**直接段错误；
+- 现行注释「聚合量实测在 -O2 下正确」只在部分形状下成立（地址逃逸时）。
+
+一个附带现象（未归因到本课题）：`c2.lx` 用 `lx run`（默认档）只返回 rc=1、无任何输出；直接用 `cc -O1` 编译同一份 C 则是 rc=139。两者都是错，只是驱动层把信号转成了 1，需要单独确认 `lx run` 对子进程异常退出的报错路径。
