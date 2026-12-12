@@ -123,6 +123,52 @@ CC=gcc-14 ./target/debug/lx check docs/tutorial/*.md --verify-output
 - 修别人的红时，**只修根因，不顺手重构**：把别人的功能改进混进修复提交，会让
   对方反合时冲突面积翻倍。
 
+## 任务认领：别做别人已经在做的事
+
+两个人做同一件事是并行开发里最贵的浪费（实现一遍、测试一遍、还要在合并时丢掉
+一份）。所有任务都登记在 [`.agents/TASKS.md`](.agents/TASKS.md)，下面几条是硬规则。
+
+- **开工前先盘点**（每次动手都做，不只是会话开始）：
+
+  ```sh
+  git fetch origin
+  git log --oneline -15 origin/main          # 别人刚做了什么
+  git branch -r --no-merged origin/main     # 谁手上还有活
+  git log --oneline -3 -- .agents/TASKS.md  # 看板最新认领
+  ```
+
+  然后读 `.agents/TASKS.md` 的「进行中」表。
+
+- **认领 = 往看板追加一行 + 提交**。owner 写自己的名字，分支写实际在用的分支，
+  涉及文件写清准备动哪几个；提交说明 `chore(tasks): 认领 <任务>`。只追加自己的
+  行，不改别人的行——这样并发认领时 Git 能自动合并，不会互相覆盖。
+
+- **一条任务只能有一个 owner**。已被别人认领的，不重做；去做它的下游（测试、
+  文档、依赖它的 API、review），或者换一条没人拿的任务。
+
+- **先查重再开工**：要加的 API / 要修的行为，先在代码和测试里搜一遍有没有：
+
+  ```sh
+  grep -rn "<名字>" core/ crates/lx/src/ crates/lx/tests/ docs/
+  git log --oneline --all --grep "<关键词>"
+  ```
+
+  已经有实现就补测试或补文档，不要重写第二份。
+
+- **分支就是「正在做」的真实信号**。认领后尽早推一个 WIP 提交（哪怕是空提交
+  `chore(wip): 开始 <任务>`），让 `git branch -r --no-merged origin/main` 能看见你。
+  看板只是索引，分支才是事实；两者不一致时以分支和 `git log` 为准。
+
+- **完成 / 放弃要归档**：完成时删掉「进行中」行、往「已完成」追加一行（带提交号），
+  和功能提交放在同一笔；放弃时删行，提交说明写清卡在哪。
+
+- **过期可接管**：「开始」超过 3 小时且对应分支没有新提交（
+  `git log --since="3 hours ago" origin/<分支>` 无输出），视为无人推进，任何
+  人都可以接手；在新的提交里把 owner 改成自己并备注「接管，原 owner X 无推进」。
+
+- **任务粒度要能一行说清**。「完善标准库」「优化性能」这种不能认领——拆到具体
+  API、具体文件、具体红灯再认领，否则必然和别人的活重叠。
+
 ## 热点文件：改之前先看谁在动
 
 `crates/lx/src/sema.rs`、`crates/lx/src/codegen.rs`、`core/*.lx` 是最容易撞车的
