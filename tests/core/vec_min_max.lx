@@ -1,0 +1,94 @@
+// core/vec.lx：min / max（`T: Ord`）与 min_by / max_by / binary_search_by（比三态）。
+// 五个方法都借出口径：min / max / min_by / max_by 返回 `Option<&T>`，空表得 None。
+
+struct Pt {
+    x: i32,
+    y: i32
+}
+
+impl Ord for Pt {}
+
+fn main() {
+    // 1) min / max：整数与字符串
+    let mut v: Vec<i32> = Vec::new()
+    v.push(5)
+    v.push(1)
+    v.push(9)
+    v.push(3)
+    match v.min() {
+        Option::Some(r) => println(*r),
+        Option::None => println(-1),
+    }
+    match v.max() {
+        Option::Some(r) => println(*r),
+        Option::None => println(-1),
+    }
+
+    let mut w: Vec<str> = Vec::new()
+    w.push("pear")
+    w.push("apple")
+    match w.max() {
+        Option::Some(s) => println(*s),
+        Option::None => println("none"),
+    }
+
+    // 2) 空表：都落 None
+    let e: Vec<i32> = Vec::new()
+    match e.min() {
+        Option::Some(r) => println(*r),
+        Option::None => println("empty"),
+    }
+
+    // 3) 结构体元素按字段字典序（impl Ord）
+    let mut ps: Vec<Pt> = Vec::new()
+    ps.push(Pt { x: 2, y: 20 })
+    ps.push(Pt { x: 1, y: 30 })
+    match ps.min() {
+        Option::Some(p) => println(p.x),
+        Option::None => println(-1),
+    }
+
+    // 4) min_by / max_by：换个比较口径，按 y 挑
+    match ps.max_by((a, b) => a.y.cmp(&b.y)) {
+        Option::Some(p) => println(p.y),
+        Option::None => println(-1),
+    }
+
+    // 5) 相等时保留先出现的那个
+    let mut tie: Vec<i32> = Vec::new()
+    tie.push(1)
+    tie.push(1)
+    match tie.min() {
+        Option::Some(r) => println(*r),
+        Option::None => println(-1),
+    }
+
+    // 6) binary_search_by：命中得 Ok(下标)，未命中得 Err(插入位置)
+    let mut s: Vec<i32> = Vec::new()
+    s.push(1)
+    s.push(3)
+    s.push(5)
+    match s.binary_search_by((x) => x.cmp(&3)) {
+        Result::Ok(i) => println(i),
+        Result::Err(i) => println(0 - i as i32),
+    }
+    match s.binary_search_by((x) => x.cmp(&4)) {
+        Result::Ok(i) => println(i),
+        Result::Err(i) => println(i),
+    }
+    let empty: Vec<i32> = Vec::new()
+    match empty.binary_search_by((x) => x.cmp(&1)) {
+        Result::Ok(i) => println(i),
+        Result::Err(i) => println(0 - i as i32),
+    }
+
+    // 7) 按结构体字段二分：比较器里算 `p.x.cmp(&2)`
+    let mut bs: Vec<Pt> = Vec::new()
+    bs.push(Pt { x: 1, y: 10 })
+    bs.push(Pt { x: 2, y: 20 })
+    bs.push(Pt { x: 3, y: 30 })
+    match bs.binary_search_by((p) => p.x.cmp(&2)) {
+        Result::Ok(i) => println(i),
+        Result::Err(i) => println(0 - i as i32),
+    }
+}

@@ -544,18 +544,19 @@ pub struct Codegen {
 }
 
 fn is_place_expr(e: &Expr) -> bool {
-    matches!(
-        e.kind,
+    match &e.kind {
         ExprKind::Path(_)
-            | ExprKind::Field { .. }
-            | ExprKind::Index { .. }
-            | ExprKind::Unary {
-                op: UnOp::Deref,
-                ..
-            }
-            | ExprKind::Group(_)
-            | ExprKind::SelfExpr
-    )
+        | ExprKind::Field { .. }
+        | ExprKind::Index { .. }
+        | ExprKind::Unary {
+            op: UnOp::Deref, ..
+        }
+        | ExprKind::Slice { .. }
+        | ExprKind::SelfExpr => true,
+        // 括号要穿过去看：`&(3)` 同样不是左值
+        ExprKind::Group(inner) => is_place_expr(inner),
+        _ => false,
+    }
 }
 
 fn impl_target_generics(t: &Type) -> Vec<String> {
@@ -11366,10 +11367,16 @@ static void __N___clear(__N__ *m) {
                     }
                     UnOp::Ref | UnOp::RefMut => {
                         let inner = t.unwrap_or(CTy::I32);
-                        (
-                            format!("(&{x})"),
-                            Some(CTy::Ref(Box::new(inner), *op == UnOp::RefMut)),
-                        )
+                        let text = if is_place_expr(expr) {
+                            format!("(&{x})")
+                        } else {
+                            // C 不能取临时值的地址（`&3` 非法）：包成 C99 复合
+                            // 字面量数组，再取首元素——生命周期到所在表达式结束，
+                            // 够一次借比较/一次调用用（SPEC-CORE「右值接收者」同款）
+                            let cty = inner.c();
+                            format!("(&(({cty}[]){{ {x} }})[0])")
+                        };
+                        (text, Some(CTy::Ref(Box::new(inner), *op == UnOp::RefMut)))
                     }
                     UnOp::Deref => {
                         let inner = t.map(|t| t.deref()).unwrap_or(CTy::I32);
