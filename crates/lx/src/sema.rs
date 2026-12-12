@@ -801,6 +801,22 @@ impl Checker {
         }
     }
 
+    /// 按短名解析 enum 键：先精确匹配，再按「模块后缀唯一」匹配
+    /// （`Ordering` → `core::ord::Ordering`）。预置库的公开 enum 在模块里，
+    /// 用户代码只写短名；有歧义（两个模块都有同名 enum）就不猜。
+    fn enum_key_of(&self, name: &str) -> Option<String> {
+        if self.enums.contains_key(name) {
+            return Some(name.to_string());
+        }
+        let suffix = format!("::{name}");
+        let mut hits = self.enums.keys().filter(|k| k.ends_with(&suffix));
+        let first = hits.next()?.clone();
+        if hits.next().is_some() {
+            return None;
+        }
+        Some(first)
+    }
+
     /// `key` 所在模块（去掉最后一段）；包根项返回空串
     fn key_module(key: &str) -> &str {
         match key.rfind("::") {
@@ -1258,6 +1274,43 @@ impl Checker {
                                     fty.render()
                                 ),
                                 info.span,
+                            );
+                        }
+                    }
+                    // `cmp`：`impl Ord` 的“读三态”入口。签名在这里补齐
+                    // （`fn cmp(&self, other: &Self): Ordering`），函数体由 codegen 按字段生成。
+                    // 用户先在 `impl P` 里自己写了 `cmp` 就不覆盖（他那份说了算）。
+                    if let Ty::Named { name, .. } = &target {
+                        // `Ordering` 在 core 里，类型键带模块前缀（`core::ord::Ordering`），
+                        // 这里按后缀找一次，避免写死成裸名后在方法查找时对不上
+                        let ord_ty = self
+                            .enums
+                            .keys()
+                            .find(|k| k.as_str() == "Ordering" || k.ends_with("::Ordering"))
+                            .cloned()
+                            .unwrap_or_else(|| "Ordering".to_string());
+                        let key = (name.clone(), "cmp".to_string());
+                        if !self.methods.contains_key(&key) {
+                            self.methods.insert(
+                                key,
+                                MethodInfo {
+                                    own_generics: Vec::new(),
+                                    target_generics: Vec::new(),
+                                    bounds: Vec::new(),
+                                    target_bounds: Vec::new(),
+                                    self_kind: Some(SelfKind::Ref),
+                                    params: vec![Ty::Ref {
+                                        mutable: false,
+                                        inner: Box::new(target.clone()),
+                                    }],
+                                    ret: Ty::Named {
+                                        name: ord_ty,
+                                        args: Vec::new(),
+                                    },
+                                    span: at,
+                                    is_blocking: false,
+                                    from_core: true,
+                                },
                             );
                         }
                     }
@@ -3092,8 +3145,11 @@ impl Checker {
         } else if path.len() >= 2 {
             let ename = path[path.len() - 2].clone();
             let vname = path[path.len() - 1].clone();
+            // 短名兜底：`Ordering::Less` 在 core 模块里
+            let ekey = self.enum_key_of(&ename);
             match dty {
-                Ty::Named { name: tn, .. } if *tn == ename => {}
+                Ty::Named { name: tn, .. }
+                    if *tn == ename || ekey.as_deref() == Some(tn.as_str()) => {}
                 Ty::Error => {}
                 other => {
                     self.err(
@@ -3103,7 +3159,10 @@ impl Checker {
                     return;
                 }
             }
-            match self.enums.get(&ename).map(|i| i.variants.clone()) {
+            match ekey
+                .and_then(|k| self.enums.get(&k))
+                .map(|i| i.variants.clone())
+            {
                 Some(vs) => match vs.iter().find(|(n, _)| *n == vname) {
                     Some((_, VarFields::Struct(fs))) => fs.clone(),
                     Some(_) => {
@@ -3168,6 +3227,7 @@ impl Checker {
             .path_keys(&path[..path.len() - 1])
             .into_iter()
             .find(|k| self.enums.contains_key(k))
+            .or_else(|| self.enum_key_of(&path[path.len() - 2]))
             .unwrap_or_else(|| path[path.len() - 2].clone());
         if enum_name.contains("::") {
             let span = self.cur_span;
@@ -4067,7 +4127,9 @@ impl Checker {
         let enum_key = self
             .path_keys(&p[..p.len() - 1])
             .into_iter()
-            .find(|k| self.enums.contains_key(k));
+            .find(|k| self.enums.contains_key(k))
+            // 短名兜底：`Ordering::Less` 里的 `Ordering` 在 core 模块里
+            .or_else(|| self.enum_key_of(&p[p.len() - 2]));
         if let Some(k) = &enum_key {
             let span = self.cur_span;
             if !self.require_visible(k, span, "类型") {
@@ -4075,10 +4137,10 @@ impl Checker {
             }
         }
         let a = match &enum_key {
-            Some(k) => k,
-            None => &p[p.len() - 2],
+            Some(k) => k.clone(),
+            None => p[p.len() - 2].clone(),
         };
-        if let Some(info) = self.enums.get(a).cloned() {
+        if let Some(info) = self.enums.get(&a).cloned() {
             if let Some((_, vf)) = info.variants.iter().find(|(n, _)| n == b) {
                 match vf {
                     VarFields::Unit => {

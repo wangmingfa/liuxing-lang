@@ -1004,6 +1004,30 @@ impl Codegen {
         self.diags.push(Diag::new(code, msg, span));
     }
 
+    /// 短名 → 全名兜底。C13.3 进 codegen 前会把模块里的项改名成 `a__b__Name`，
+    /// 预置库的公开类型（`Ordering`）在用户代码里只写短名，这里按 `__短名`
+    /// 后缀唯一匹配，避免用户被迫写 `core__ord__Ordering`。
+    fn qualified_type_name(&self, name: &str) -> Option<String> {
+        if self.structs.contains_key(name)
+            || self.struct_decls.contains(name)
+            || self.enums.contains_key(name)
+            || self.enum_decls.contains(name)
+        {
+            return Some(name.to_string());
+        }
+        let suffix = format!("__{name}");
+        let mut hits = self
+            .struct_decls
+            .iter()
+            .chain(self.enum_decls.iter())
+            .filter(|k| k.ends_with(&suffix));
+        let first = hits.next()?.clone();
+        if hits.next().is_some() {
+            return None;
+        }
+        Some(first)
+    }
+
     fn cty_of(&mut self, t: &Type) -> Option<CTy> {
         // 泛型实例化期间，`T` 直接解析成已经推断好的具体类型
         if let Type::Path { path, args } = t {
@@ -1057,14 +1081,8 @@ impl Codegen {
                 let name = path.last()?;
                 if let Some(s) = scalar_of(name) {
                     Some(s)
-                } else if self.structs.contains_key(name)
-                    || self.struct_decls.contains(name)
-                    || self.enums.contains_key(name)
-                    || self.enum_decls.contains(name)
-                {
-                    Some(CTy::Named(name.clone()))
                 } else {
-                    None
+                    self.qualified_type_name(name).map(CTy::Named)
                 }
             }
             Type::Ref { mutable, inner } if matches!(**inner, Type::Slice(_)) => {
@@ -1466,6 +1484,36 @@ impl Codegen {
                         },
                     );
                 }
+            }
+        }
+
+        // `impl Ord for P` 的 `cmp` 签名在 impl 收集完之后补：函数体生成发生在 typedef 段之前，
+        // 签名晚一步注册，调用点会直接解析失败（只会报“只支持直接函数调用”）。
+        // decl == 0 是“编译器生成的 cmp”的标记，ord 段据此决定要不要发函数体。
+        if let Some(ord_name) = self.qualified_type_name("Ordering")
+            && self.enums.contains_key(&ord_name)
+        {
+            let names: Vec<String> = self
+                .ord_types
+                .iter()
+                .filter(|n| self.structs.contains_key(*n))
+                .cloned()
+                .collect();
+            for n in names {
+                if self.methods.contains_key(&(n.clone(), "cmp".to_string())) {
+                    continue;
+                }
+                self.methods.insert(
+                    (n.clone(), "cmp".to_string()),
+                    MethodSig {
+                        self_ty: n.clone(),
+                        sym: n.clone(),
+                        decl: 0,
+                        self_kind: SelfKind::Ref,
+                        params: vec![CTy::Ref(Box::new(CTy::Named(n.clone())), false)],
+                        ret: CTy::Named(ord_name.clone()),
+                    },
+                );
             }
         }
     }
@@ -4038,6 +4086,37 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             let _ = writeln!(self.out, "    return 0;");
             let _ = writeln!(self.out, "}}");
             self.out.push('\n');
+        }
+
+        // `a.cmp(&b)`：`impl Ord` 的“读三态”入口（§11.4.2）。
+        // 序已经由 `lx_ord_<P>` 给出，这里只把 int 折成 `Ordering` 枚举值——
+        // 枚举的 C 形态是 `{ int32_t tag; }`，所以落一个 tagged 复合字面量。
+        let ord_name = self.qualified_type_name("Ordering");
+        let ord_def = ord_name.as_ref().and_then(|n| self.enums.get(n).cloned());
+        if let (Some(ord_name), Some(def)) = (ord_name, ord_def) {
+            let tag = |v: &str| def.variants.iter().position(|x| x.name == v);
+            if let (Some(less), Some(equal), Some(greater)) =
+                (tag("Less"), tag("Equal"), tag("Greater"))
+            {
+                for n in &ord_names {
+                    // 签名在 collect 阶段就登记好了（decl == 0 表示“编译器生成的 cmp”）；
+                    // 用户自己在 `impl P` 里写了 `cmp` 就不重复生成
+                    let generated = self
+                        .methods
+                        .get(&(n.clone(), "cmp".to_string()))
+                        .is_some_and(|sig| sig.decl == 0);
+                    if !generated {
+                        continue;
+                    }
+                    let ord = CTy::Named(ord_name.clone());
+                    let vis = self.vis();
+                    self.mono_bodies.push(format!(
+                        "{vis}{} {n}_cmp(const {n} *v_self, const {n} *a0) {{\n                             int _c = lx_ord_{n}(v_self, a0);\n                             return ({}){{ .tag = _c < 0 ? {less} : (_c > 0 ? {greater} : {equal}) }};\n}}\n",
+                        ord.c(),
+                        ord.c()
+                    ));
+                }
+            }
         }
 
         // B9.2b：迭代器句柄的 next 形参要用元素类型指针，故排在上面那批 typedef 之后
@@ -9998,9 +10077,10 @@ static void __N___clear(__N__ *m) {
         if path.len() != 2 {
             return None;
         }
-        let def = self.enums.get(ename)?;
+        let full = self.qualified_type_name(ename)?;
+        let def = self.enums.get(&full)?;
         let idx = def.variants.iter().position(|v| v.name == path[1])?;
-        Some((ename.to_string(), idx, def.variants[idx].clone()))
+        Some((full, idx, def.variants[idx].clone()))
     }
 
     /// `if` 作为值：GNU 语句表达式里先声明临时变量，两个分支各自赋值

@@ -1,0 +1,139 @@
+// lx 核心标准库 · 三态比较（`core` 是编译器预置模块，无需 import）
+//
+// 对标 Rust 的 `std::cmp::Ordering` + `Ord::cmp`：比较结果本身是个值，
+// 调用方可以按它分流，而不是只能写成 `<` / `>` 两个布尔。
+//
+// `.cmp()` 的来源分两类：
+// - 标量与 `str`：本文件用 `impl i32 { fn cmp(..) }` 这类写法提供；
+// - 写了 `impl Ord for P {}` 的结构体：方法签名由 sema 补齐、函数体由 codegen
+//   按字段生成（§11.4.2），这里不用也不该重复声明。
+//
+// v1 的两条边界：
+// - enum 还没有 `Ord`（`impl Ord` 只接受具体 struct），所以 `Ordering` 自己
+//   不能直接 `<`；要拿它当排序键，先映射成 i32（`Less`=0、`Equal`=1、`Greater`=2）；
+// - 浮点的 `cmp` 沿用 `<` / `>`：NaN 与谁比都落 `Equal`（与 `sort` 的口径一致）。
+
+pub enum Ordering {
+    Less,
+    Equal,
+    Greater
+}
+
+impl Ordering {
+    // 反向：`Less` ↔ `Greater`，`Equal` 不变（Rust 的 `Ordering::reverse`）
+    fn reverse(&self): Ordering {
+        match *self {
+            Ordering::Less => Ordering::Greater,
+            Ordering::Equal => Ordering::Equal,
+            Ordering::Greater => Ordering::Less,
+        }
+    }
+
+    fn is_lt(&self): bool {
+        match *self {
+            Ordering::Less => true,
+            _ => false,
+        }
+    }
+
+    fn is_eq(&self): bool {
+        match *self {
+            Ordering::Equal => true,
+            _ => false,
+        }
+    }
+
+    fn is_gt(&self): bool {
+        match *self {
+            Ordering::Greater => true,
+            _ => false,
+        }
+    }
+}
+
+// 标量的三态比较。接收者是内建目标，`self` 在源码里按值看待，
+// 另一个操作数声明成引用（与 Rust 的 `cmp(&self, other: &Self)` 一致）
+impl i32 {
+    fn cmp(&self, other: &i32): Ordering {
+        if self < * other {
+            return Ordering::Less
+        }
+        if self > * other {
+            return Ordering::Greater
+        }
+        return Ordering::Equal
+    }
+}
+
+impl u32 {
+    fn cmp(&self, other: &u32): Ordering {
+        if self < * other {
+            return Ordering::Less
+        }
+        if self > * other {
+            return Ordering::Greater
+        }
+        return Ordering::Equal
+    }
+}
+
+impl i64 {
+    fn cmp(&self, other: &i64): Ordering {
+        if self < * other {
+            return Ordering::Less
+        }
+        if self > * other {
+            return Ordering::Greater
+        }
+        return Ordering::Equal
+    }
+}
+
+impl f64 {
+    fn cmp(&self, other: &f64): Ordering {
+        if self < * other {
+            return Ordering::Less
+        }
+        if self > * other {
+            return Ordering::Greater
+        }
+        return Ordering::Equal
+    }
+}
+
+impl char {
+    fn cmp(&self, other: &char): Ordering {
+        if self < * other {
+            return Ordering::Less
+        }
+        if self > * other {
+            return Ordering::Greater
+        }
+        return Ordering::Equal
+    }
+}
+
+impl bool {
+    fn cmp(&self, other: &bool): Ordering {
+        if self < * other {
+            return Ordering::Less
+        }
+        if self > * other {
+            return Ordering::Greater
+        }
+        return Ordering::Equal
+    }
+}
+
+// `str` 的序是字节字典序（`<` 在 C 里落 `lx_str_cmp`），与 `sort` / `Ord` 同口径
+impl str {
+    fn cmp(&self, other: &str): Ordering {
+        if self < * other {
+            return Ordering::Less
+        }
+        if self > * other {
+            return Ordering::Greater
+        }
+        return Ordering::Equal
+    }
+}

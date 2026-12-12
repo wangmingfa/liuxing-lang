@@ -778,3 +778,37 @@ ccc
 ";
     assert_eq!(stdout, want, "stderr:\n{stderr}");
 }
+
+#[test]
+fn core_ordering_cmp_match_expectation() {
+    let entry = repo_root().join("tests/core/ord_cmp.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = "\
+true
+true
+true
+true
+less
+true
+true
+true
+true
+true
+true
+10
+20
+30
+";
+    assert_eq!(stdout, want, "stderr:\n{stderr}");
+}
