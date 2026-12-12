@@ -584,3 +584,89 @@ fn user_core_module_is_rejected() {
     assert!(stderr.contains("LX0295"), "期望 LX0295；stderr:\n{stderr}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `impl Ord for P {}`：codegen 按字段声明顺序生成字典序比较，`Vec<P>::sort` 可用
+#[test]
+fn core_vec_ord_struct_matches_expectation() {
+    let entry = repo_root().join("tests/core/vec_ord_struct.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = "\
+true
+true
+false
+true
+true
+false
+true
+true
+false
+1
+2
+1
+9
+2
+0
+2
+1
+2
+1
+2
+true
+a
+b
+";
+    assert_eq!(stdout, want, "stderr:\n{stderr}");
+}
+
+/// `impl Ord` 的三种非法形态：字段不可比较、写了方法、目标不是 struct
+#[test]
+fn impl_ord_rejects_bad_shapes() {
+    let dir = std::env::temp_dir().join(format!("lx-ord-bad-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("建临时目录失败");
+
+    let cases: [(&str, &str, &str); 3] = [
+        (
+            "vecfield.lx",
+            "struct Holder {\n    xs: Vec<i32>\n}\n\nimpl Ord for Holder {}\n\nfn main() { println(1) }\n",
+            "字段",
+        ),
+        (
+            "method.lx",
+            "struct P { x: i32 }\n\nimpl Ord for P {\n    fn cmp(&self, other: &P): i32 { 0 }\n}\n\nfn main() { println(1) }\n",
+            "空体",
+        ),
+        (
+            "enum.lx",
+            "enum E { A, B }\n\nimpl Ord for E {}\n\nfn main() { println(1) }\n",
+            "只能用在 struct",
+        ),
+    ];
+
+    for (file, src, needle) in cases {
+        let p = dir.join(file);
+        std::fs::write(&p, src).expect("写用例失败");
+        let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+            .arg("check")
+            .arg(&p)
+            .output()
+            .expect("启动 lx 失败");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{file} 应当报错；stderr:\n{stderr}");
+        assert!(
+            stderr.contains("LX0249") && stderr.contains(needle),
+            "{file} 期望 LX0249 且提到「{needle}」；stderr:\n{stderr}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
