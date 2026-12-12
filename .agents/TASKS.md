@@ -9,6 +9,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| 补 `spawn () => …` 箭头闭包任务体的教程文档 | xiaobai-agent | xiaobai/m8-timer | 12-12 20:20 | `docs/tutorial/17.runtime.md`、`docs/tutorial/14.closures.md` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
