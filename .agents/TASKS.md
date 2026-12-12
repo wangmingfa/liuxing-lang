@@ -9,6 +9,9 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| `let r = h.await` 在任务结果类型为 `()` 时生成非法 C（`unsigned char v_r = ((void)lx_task_wait(v_h));`，cc 报 incompatible type；`spawn { … }` 同样复现） | xiaobai-agent | xiaobai/m8-timer | 12-12 20:45 | `crates/lx/src/codegen.rs`、`crates/lx/tests/spawn_closure.rs`、`tests/core/spawn_unit_result.lx` |
+| `docmd` 三处收口：补「标了 `warn-ok` 但混入真错误仍须失败」的断言、`exec_block` 摘告警时给提示（与 `check_block` 报「如期告警」对称）、未知围栏标记由静默忽略改为报错 | xiaobai-agent | xiaobai/m8-timer | 12-12 20:45（排队，第 1 项完成后接） | `crates/lx/src/docmd.rs`、`docs/tutorial/18.appendix.md` |
+| TLS 帧链（聚合量形式 UB 的根治，独立课题：帧链现行用 TLS 全局，C11 6.7.3p6 下的聚合量语义不稳） | xiaobai-agent | xiaobai/m8-timer | 12-12 20:45（排队，先写设计再动手） | `crates/lx/src/codegen.rs`、`docs/design/流星语言资源、异步与并发设计规范-v1.1.md` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
