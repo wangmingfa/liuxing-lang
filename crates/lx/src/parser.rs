@@ -1709,6 +1709,22 @@ impl Parser<'_, '_> {
         Ok(acc)
     }
 
+    /// 把任务体表达式包成 0 参闭包体。`spawn { … }` / `spawn_blocking { … }`
+    /// 的块直接当闭包体——不要再多包一层 `Block{ [ExprStmt(块)] }`：多出来
+    /// 的一层会让 sema 把任务体顶层语句当嵌套块（真挂起点只能切在闭包体
+    /// 顶层），codegen 的 spawn_body_suspends 也扫不到挂起点。
+    fn task_body_block(e: Expr, sp: Span) -> ClosureBody {
+        match e.kind {
+            ExprKind::Block(b) => ClosureBody::Block(b),
+            _ => ClosureBody::Block(Block {
+                stmts: vec![Stmt {
+                    kind: StmtKind::Expr { expr: e, semi: false },
+                    span: sp,
+                }],
+            }),
+        }
+    }
+
     fn primary_expr(&mut self) -> PResult<Expr> {
         match self.tok().clone() {
             Tok::SpawnThread => {
@@ -1747,15 +1763,7 @@ impl Parser<'_, '_> {
                             ExprKind::Closure {
                                 params: Vec::new(),
                                 ret: None,
-                                body: ClosureBody::Block(Block {
-                                    stmts: vec![Stmt {
-                                        kind: StmtKind::Expr {
-                                            expr: e,
-                                            semi: false,
-                                        },
-                                        span: sp,
-                                    }],
-                                }),
+                                body: Self::task_body_block(e, sp),
                             },
                             sp,
                         )),
@@ -1776,15 +1784,7 @@ impl Parser<'_, '_> {
                             ExprKind::Closure {
                                 params: Vec::new(),
                                 ret: None,
-                                body: ClosureBody::Block(Block {
-                                    stmts: vec![Stmt {
-                                        kind: StmtKind::Expr {
-                                            expr: e,
-                                            semi: false,
-                                        },
-                                        span: sp,
-                                    }],
-                                }),
+                                body: Self::task_body_block(e, sp),
                             },
                             sp,
                         )),

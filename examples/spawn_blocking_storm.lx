@@ -1,0 +1,45 @@
+// §17.5 / §17.12.2：阻塞池懒启动的并发首提（建池竞态）与唤醒路径压力用例。
+//
+// 8 个 async 任务被同时唤醒，各自第一次提交阻塞任务——所有线程几乎同时进入
+// `lx_rt_blocking_kickoff`。无锁的 `if (bstarted) return;` 会让多个线程各建
+// 一套阻塞线程（后建的覆盖 `lx_rt_btids`，泄漏线程 + shutdown 时 join 不到）；
+// 现在建池全程持 `lx_rt_bstart_mtx`，只有一个赢家。
+//
+// 输出顺序固定（主线程按提交顺序 await），只用于观察值：每个任务拿到自己
+// 阻塞任务的返回值，乘法系数让结果一眼能对。最后 `pending_timers()` 必须归零。
+
+blocking fn crunch(n: i64): i64 {
+    let mut i: i64 = 0
+    while i < n { i += 1 }
+    n
+}
+
+async fn submit(id: i64): i64 {
+    // 同一个计时器到点后 8 个任务一起醒，一起冲进 kickoff
+    sleep(1).await
+    let b = spawn_blocking crunch(100_000)
+    let v = b.await
+    id * 1000 + v / 100_000
+}
+
+fn main() {
+    task_group {
+        let h1 = spawn submit(1).await
+        let h2 = spawn submit(2).await
+        let h3 = spawn submit(3).await
+        let h4 = spawn submit(4).await
+        let h5 = spawn submit(5).await
+        let h6 = spawn submit(6).await
+        let h7 = spawn submit(7).await
+        let h8 = spawn submit(8).await
+        println(h1.await)
+        println(h2.await)
+        println(h3.await)
+        println(h4.await)
+        println(h5.await)
+        println(h6.await)
+        println(h7.await)
+        println(h8.await)
+    }
+    println(pending_timers())
+}

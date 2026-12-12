@@ -2605,6 +2605,11 @@ static lx_rt_task *lx_rt_inject_pop(void) {
     return t;
 }
 
+/* §17.5：当前线程是否属于阻塞池——观测内建 on_blocking_pool() 读它，
+   用来验证「阻塞任务始终待在阻塞池」（挂起恢复也不例外）。 */
+static __thread int lx_rt_in_blocking_worker;
+static int lx_on_blocking_pool(void) { return lx_rt_in_blocking_worker; }
+
 static void lx_rt_run(lx_rt_task *t) {
     lx_unwind_frame uf;
     uf.prev = lx_unwind_top;
@@ -2751,10 +2756,16 @@ static int lx_rt_bstopping;
 static pthread_t *lx_rt_btids;
 static int lx_rt_bn;
 static int lx_rt_bstarted;
+/* 懒启动只有一个赢家：worker 里并发提交第一个阻塞任务时，无锁的
+   `if (bstarted) return;` 会让两个线程都看到 0，各自建一套线程——
+   后建的那套把 `lx_rt_btids` 覆盖掉，既泄漏线程又在 shutdown 时 join 不到。
+   用独立互斥锁而不是 pthread_once：shutdown 之后要能重新建池。 */
+static pthread_mutex_t lx_rt_bstart_mtx = PTHREAD_MUTEX_INITIALIZER;
 
 static void *lx_rt_blocking_main(void *arg) {
     (void)arg;
     lx_gc_tls_init();
+    lx_rt_in_blocking_worker = 1;
     for (;;) {
         pthread_mutex_lock(&lx_rt_bq_mtx);
         lx_rt_task *t = lx_rt_bq_head;
@@ -2780,7 +2791,11 @@ static void *lx_rt_blocking_main(void *arg) {
 }
 
 static void lx_rt_blocking_kickoff(void) {
-    if (lx_rt_bstarted) return;
+    pthread_mutex_lock(&lx_rt_bstart_mtx);
+    if (lx_rt_bstarted) {
+        pthread_mutex_unlock(&lx_rt_bstart_mtx);
+        return;
+    }
     int n = 0;
     const char *env = getenv("LX_BLOCKING");
     if (env) { long v = atol(env); if (v > 0) n = (int)v; }
@@ -2800,6 +2815,7 @@ static void lx_rt_blocking_kickoff(void) {
     lx_rt_bstarted = 1;
     for (int i = 0; i < n; i += 1)
         pthread_create(&lx_rt_btids[i], NULL, lx_rt_blocking_main, NULL);
+    pthread_mutex_unlock(&lx_rt_bstart_mtx);
 }
 
 static void lx_rt_submit_blocking(void (*fn)(void *, lx_rt_task *), void *env, int managed) {
@@ -2815,7 +2831,10 @@ static void lx_rt_submit_blocking(void (*fn)(void *, lx_rt_task *), void *env, i
     t->next = NULL;
     if (lx_rt_bq_tail) lx_rt_bq_tail->next = t; else lx_rt_bq_head = t;
     lx_rt_bq_tail = t;
-    pthread_cond_broadcast(&lx_rt_bq_cv);
+    /* 每次提交只可能被一个 worker 取走，唤醒一个就够：worker 是在持
+       bq_mtx 的情况下走到 cond_wait 的，不存在「已发 signal 但还没进等」
+       的丢失窗口。broadcast 会让 2×核数个线程同时惊群抢同一把锁。 */
+    pthread_cond_signal(&lx_rt_bq_cv);
     pthread_mutex_unlock(&lx_rt_bq_mtx);
 }
 
@@ -2846,7 +2865,9 @@ void lx_rt_shutdown(void) {
     free(lx_rt_btids);
     lx_rt_btids = NULL;
     lx_rt_bn = 0;
+    pthread_mutex_lock(&lx_rt_bstart_mtx);
     lx_rt_bstarted = 0;
+    pthread_mutex_unlock(&lx_rt_bstart_mtx);
     lx_rt_bstopping = 0;
     for (int i = 0; i < lx_rt_nworkers; i += 1) pthread_mutex_destroy(&lx_rt_qs[i].mtx);
     free(lx_rt_qs);
@@ -3010,6 +3031,9 @@ struct lx_task_handle {
     int suspended, queued, wake_pending;
     /* M8：计时器手上的 waker 引用数；released 表示句柄已走完释放路径、只等计时器归还。 */
     int timer_refs, released;
+    /* §17.5：阻塞池任务归属。挂起唤醒后的续跑要回到阻塞池，不能落进
+       工作池，否则阻塞代码占用 async worker，池隔离失效。 */
+    int blocking;
     void *body_fn;          /* 任务体包装：waker 重新提交时用 */
     void *tsm_env;          /* 任务体状态机 env（挂起期间登记持久根） */
     pthread_mutex_t mtx;
@@ -3026,6 +3050,14 @@ static __thread lx_task_group *lx_task_group_cur;
 
 static void *lx_task_ret(lx_task_handle *h) {
     return (void *)((char *)h + sizeof(lx_task_handle));
+}
+
+/* §17.5：挂起态恢复要回到任务自己的池。阻塞池任务的 waker 重新入队若走
+   lx_rt_submit_ex，任务就被搬到工作池上续跑——阻塞代码占了 async worker，
+   「排队不占用工作线程」的隔离在恢复路径上被悄悄破掉。 */
+static void lx_task_resubmit(lx_task_handle *h) {
+    if (h->blocking) (void)lx_rt_submit_blocking((void (*)(void *, lx_rt_task *))h->body_fn, h, 1);
+    else (void)lx_rt_submit_ex((void (*)(void *, lx_rt_task *))h->body_fn, h, 1);
 }
 
 static lx_task_group *lx_task_group_new(void) {
@@ -3148,6 +3180,7 @@ static lx_task_handle *lx_task_spawn_blocking(lx_closure *task, size_t ret_size,
         g->kids = (struct lx_task_handle *)h;
         pthread_mutex_unlock(&g->mtx);
     }
+    h->blocking = 1;
     lx_rt_submit_blocking(body, h, 1);
     return h;
 }
@@ -3165,7 +3198,7 @@ static void lx_waker_wake(void *w) {
         h->suspended = 0;
         h->queued = 1;
         h->wake_pending = 0;
-        lx_rt_submit_ex((void (*)(void *, lx_rt_task *))h->body_fn, h, 1);
+        lx_task_resubmit(h);
     }
     pthread_mutex_unlock(&h->mtx);
 }
@@ -11596,7 +11629,7 @@ static void __N___clear(__N__ *m) {
                 let work = if taskified {
                     // 任务体状态机 poll 循环：Ready 走完成路径；Pending 让出
                     // worker（挂起登记持久根；已唤醒则立即重入队自己）
-                    "        pthread_mutex_lock(&_h->mtx);\n        _h->queued = 0;\n        _h->suspended = 0;\n        lx_gc_root_remove(_h->tsm_env);\n        pthread_mutex_unlock(&_h->mtx);\n        int _pr;\n        for (;;) {\n            _pr = ((int (*)(void *, void *, void *))_h->task.fn)(_h->task.env, lx_task_ret(_h), (void *)_h);\n            if (_pr == 0) break;\n            pthread_mutex_lock(&_h->mtx);\n            if (_h->wake_pending) {\n                _h->wake_pending = 0;\n                _h->queued = 1;\n                lx_rt_submit_ex((void (*)(void *, lx_rt_task *))_h->body_fn, _h, 1);\n                pthread_mutex_unlock(&_h->mtx);\n                lx_unwind_top = _uf.prev;\n                lx_task_cur = _sc;\n                lx_task_group_cur = _sg;\n                return;\n            }\n            _h->suspended = 1;\n            lx_gc_root_add(_h->tsm_env);\n            pthread_mutex_unlock(&_h->mtx);\n            lx_unwind_top = _uf.prev;\n            lx_task_cur = _sc;\n            lx_task_group_cur = _sg;\n            return;\n        }\n".to_string()
+                    "        pthread_mutex_lock(&_h->mtx);\n        _h->queued = 0;\n        _h->suspended = 0;\n        lx_gc_root_remove(_h->tsm_env);\n        pthread_mutex_unlock(&_h->mtx);\n        int _pr;\n        for (;;) {\n            _pr = ((int (*)(void *, void *, void *))_h->task.fn)(_h->task.env, lx_task_ret(_h), (void *)_h);\n            if (_pr == 0) break;\n            pthread_mutex_lock(&_h->mtx);\n            if (_h->wake_pending) {\n                _h->wake_pending = 0;\n                _h->queued = 1;\n                lx_task_resubmit(_h);\n                pthread_mutex_unlock(&_h->mtx);\n                lx_unwind_top = _uf.prev;\n                lx_task_cur = _sc;\n                lx_task_group_cur = _sg;\n                return;\n            }\n            _h->suspended = 1;\n            lx_gc_root_add(_h->tsm_env);\n            pthread_mutex_unlock(&_h->mtx);\n            lx_unwind_top = _uf.prev;\n            lx_task_cur = _sc;\n            lx_task_group_cur = _sg;\n            return;\n        }\n".to_string()
                 } else if ret == CTy::Unit {
                     "        ((void (*)(void *))_h->task.fn)(_h->task.env);\n".to_string()
                 } else {
@@ -11642,16 +11675,32 @@ static void __N___clear(__N__ *m) {
                     .last()
                     .cloned()
                     .unwrap_or_else(|| "(lx_task_group *)0".into());
-                let (cc, ct) = self.expr(body);
-                let ret = match &ct {
-                    Some(CTy::Closure { ret, .. }) => (**ret).clone(),
-                    _ => CTy::Unit,
+                // M9（§17.5）：任务体含真挂起 await 时同样任务化——阻塞池
+                // worker 在挂起点让出线程，waker 唤醒后经 lx_task_resubmit
+                // 回到阻塞池续跑，不落到工作池上（池隔离在恢复路径也成立）。
+                let (cc, ret, taskified) = match &body.kind {
+                    ExprKind::Closure { ret: ann, body: cb, .. } if self.spawn_body_suspends(cb) => {
+                        let (lit, rty) = self.gen_spawn_taskified(cb, ann, e.span);
+                        (lit, rty.unwrap_or(CTy::Unit), true)
+                    }
+                    _ => {
+                        let (cc, ct) = self.expr(body);
+                        let ret = match &ct {
+                            Some(CTy::Closure { ret, .. }) => (**ret).clone(),
+                            _ => CTy::Unit,
+                        };
+                        (cc, ret, false)
+                    }
                 };
                 self.lambda_id += 1;
                 let id = self.lambda_id;
                 let name = format!("lx_task_body_{id}");
                 let retc = ret.c();
-                let work = if ret == CTy::Unit {
+                let work = if taskified {
+                    /* 与 spawn 同一份 poll 循环：Pending 让出线程（登记持久根），
+                       已唤醒则经 lx_task_resubmit 立即重入队（回到阻塞池） */
+                    "        pthread_mutex_lock(&_h->mtx);\n        _h->queued = 0;\n        _h->suspended = 0;\n        lx_gc_root_remove(_h->tsm_env);\n        pthread_mutex_unlock(&_h->mtx);\n        int _pr;\n        for (;;) {\n            _pr = ((int (*)(void *, void *, void *))_h->task.fn)(_h->task.env, lx_task_ret(_h), (void *)_h);\n            if (_pr == 0) break;\n            pthread_mutex_lock(&_h->mtx);\n            if (_h->wake_pending) {\n                _h->wake_pending = 0;\n                _h->queued = 1;\n                lx_task_resubmit(_h);\n                pthread_mutex_unlock(&_h->mtx);\n                lx_unwind_top = _uf.prev;\n                lx_task_cur = _sc;\n                lx_task_group_cur = _sg;\n                return;\n            }\n            _h->suspended = 1;\n            lx_gc_root_add(_h->tsm_env);\n            pthread_mutex_unlock(&_h->mtx);\n            lx_unwind_top = _uf.prev;\n            lx_task_cur = _sc;\n            lx_task_group_cur = _sg;\n            return;\n        }\n".to_string()
+                } else if ret == CTy::Unit {
                     "        ((void (*)(void *))_h->task.fn)(_h->task.env);\n".to_string()
                 } else {
                     format!(
@@ -11671,8 +11720,13 @@ static void __N___clear(__N__ *m) {
                 } else {
                     format!("sizeof({retc})")
                 };
+                let tsm_set = if taskified {
+                    format!("_h{id}->tsm_env = (void *)_st{id}.env; ")
+                } else {
+                    String::new()
+                };
                 let code = format!(
-                    "__extension__ ({{ lx_closure _st{id} = {cc}; lx_task_handle *_h{id} = lx_task_spawn_blocking(&_st{id}, {retsz}, &{name}, {gname}); _h{id}; }})"
+                    "__extension__ ({{ lx_closure _st{id} = {cc}; lx_task_handle *_h{id} = lx_task_spawn_blocking(&_st{id}, {retsz}, &{name}, {gname}); {tsm_set}_h{id}; }})"
                 );
                 (code, Some(CTy::TaskHandle(Box::new(ret))))
             }
@@ -13319,6 +13373,8 @@ static void __N___clear(__N__ *m) {
             "check_cancelled" => ("lx_check_cancelled()".into(), Some(CTy::Bool)),
             // §17.20：计时器观测（调试）——已注册、尚未触发或取消的计时器数
             "pending_timers" => ("lx_timer_pending()".into(), Some(CTy::I64)),
+            // §17.5：池归属观测（调试）——当前线程是否是阻塞池 worker
+            "on_blocking_pool" => ("lx_on_blocking_pool()".into(), Some(CTy::Bool)),
             "to_string" => {
                 let Some(a) = args.first() else {
                     self.err("LX0251", "`to_string` 缺少实参", span);
@@ -16449,6 +16505,81 @@ fn main() {
     }
 
     #[test]
+    fn blocking_pool_kickoff_is_serialized_and_wakes_one_worker() {
+        // M9（§17.5）：懒启动只有一个赢家；提交只唤醒一个 worker
+        let (c, d) = gen_c(
+            "blocking fn rd(n: i64): i64 { n }
+fn main() {
+    let h = spawn_blocking rd(1)
+    println(h.await)
+}",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        // 建池锁：kickoff 全程持锁，避免并发首提各建一套线程
+        assert!(
+            c.contains("static pthread_mutex_t lx_rt_bstart_mtx = PTHREAD_MUTEX_INITIALIZER;"),
+            "懒启动没有建池锁"
+        );
+        let i = c.find("lx_rt_blocking_kickoff(void) {").expect("没有 kickoff");
+        let seg: String = c[i..].chars().take(900).collect();
+        assert!(
+            seg.contains("pthread_mutex_lock(&lx_rt_bstart_mtx);")
+                && seg.contains("pthread_mutex_unlock(&lx_rt_bstart_mtx);"),
+            "kickoff 没有在锁内判定/建池：{seg}"
+        );
+        // 提交走 signal；broadcast 只留给 shutdown（唤醒所有空闲线程退出）
+        assert!(
+            c.contains("pthread_cond_signal(&lx_rt_bq_cv);"),
+            "提交阻塞任务没有唤醒 worker"
+        );
+        assert_eq!(
+            c.matches("pthread_cond_broadcast(&lx_rt_bq_cv);").count(),
+            1,
+            "阻塞队列的 broadcast 只应在 shutdown 出现一次"
+        );
+    }
+
+    #[test]
+    fn blocking_task_body_suspends_and_returns_to_blocking_pool() {
+        // M9（§17.16）：阻塞池也有自己的队列，阻塞任务体里的真挂起合法——
+        // 挂起恢复经 lx_task_resubmit 按句柄的 blocking 标记回到阻塞池，
+        // 不会被搬到工作池占 async worker
+        let (c, d) = gen_c(
+            "blocking fn rd(n: i64): i64 { n }
+fn main() {
+    let h = spawn_blocking {
+        sleep(5).await
+        rd(1)
+    }
+    println(h.await)
+    println(on_blocking_pool())
+}",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        // 池归属标记 + 统一的重入队入口
+        assert!(
+            c.contains("h->blocking = 1;") && c.contains("static void lx_task_resubmit("),
+            "阻塞句柄没有标记池归属 / 没有重入队入口"
+        );
+        assert!(
+            c.contains("lx_rt_submit_blocking((void (*)(void *, lx_rt_task *))h->body_fn, h, 1);"),
+            "lx_task_resubmit 的阻塞分支没有回到阻塞队列"
+        );
+        // 任务体的 poll 循环与 waker 恢复都走 lx_task_resubmit
+        assert!(
+            c.contains("lx_task_resubmit(_h);") && c.contains("lx_task_resubmit(h);"),
+            "挂起恢复路径没有按池归属重入队"
+        );
+        // 阻塞 worker 线程置 TLS 标志，观测内建读它
+        assert!(
+            c.contains("lx_rt_in_blocking_worker = 1;") && c.contains("lx_on_blocking_pool()"),
+            "阻塞池池归属观测没有接上"
+        );
+        // 阻塞任务体编译成可挂起的 poll 形态（不是同步 trampoline）
+        assert!(c.contains("int _pr;"), "阻塞任务体没有编译成挂起可恢复形态");
+    }
+
+    #[test]
     fn async_fn_future_is_wired_end_to_end() {
         let (c, d) = gen_c(
             "async fn inner(n: i32): i32 { n * 2 }\nasync fn fetch(): i32 { inner(21).await }\nfn main() {\n    task_group {\n        let h = spawn fetch().await\n        let v = h.await\n        println(v)\n    }\n}",
@@ -16576,7 +16707,7 @@ fn main() {
         );
         // 任务体任务化：poll 循环包装 + waker 重提交 + 持久根登记
         assert!(
-            c.contains("lx_rt_submit_ex((void (*)(void *, lx_rt_task *))_h->body_fn, _h, 1);")
+            c.contains("lx_task_resubmit(_h);")
                 && c.contains("_h->suspended = 1;")
                 && c.contains("lx_gc_root_add(_h->tsm_env);")
                 && c.contains("lx_gc_root_remove(_h->tsm_env);"),
