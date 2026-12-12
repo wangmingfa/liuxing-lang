@@ -533,6 +533,18 @@ pub struct Codegen {
     /// ② §5.1：当前嵌套着的作用域降落垫层数（每层一个 `lx_unwind_frame`）。
     /// `return`/`break` 靠它决定要还原几层 `lx_unwind_top`。
     unwind_depth: usize,
+    /// ③ §5.1：本函数里「defer 体里按值读」的源码名（进入函数体时的预扫描结果）
+    unwind_byval: HashSet<String>,
+    /// ③ §5.1：本函数里任何位置取过地址（`&x` / `&mut x`）的源码名。
+    /// 取过地址就不加 `volatile`：`volatile T *` 传不进 `T *` 形参，
+    /// 强转丢掉限定符本身就是 C11 6.7.3p6 的未定义行为。
+    unwind_addr: HashSet<String>,
+    /// ③ §5.1：实际声明成 `volatile` 的 C 槽位名（收尾核对用）
+    unwind_vol: RefCell<HashSet<String>>,
+    /// ③ §5.1 发射期校验：正处在 defer 体的生成过程中
+    in_defer_body: bool,
+    /// ③ §5.1 发射期校验：当前 defer 体里真正按值读到的名字
+    seen_byval: HashSet<String>,
     /// 进入循环体时的 `unwind_depth`，`break`/`continue` 只还原循环体内那几层
     loop_unwind: Vec<usize>,
     /// ② §5.1：局部量「已初始化」标志的编号（`_lx_iN`）。展开时只释放真的
@@ -559,6 +571,178 @@ pub struct Codegen {
     site_span: Cell<usize>,
     /// 类型声明位置：glue 里的释放站点归到类型声明那一行
     type_span: HashMap<String, usize>,
+}
+
+/// ③ §5.1 预扫描结果：函数体里「defer 体按值读」与「任何位置取过地址」的名字。
+///
+/// 这两类名字决定一个槽位要不要声明成 C 的 `volatile`：`longjmp` 回到
+/// `lx_setjmp` 的 else 分支之后，编译器有权认为「只在展开路径之外写过」的值
+/// 还在寄存器里，于是清理路径读到的是残值（`d2` 用例在 `-O1` 就复现）。
+#[derive(Default)]
+struct UnwindReads {
+    /// defer 体里按值读到的名字（含 defer 体里取地址的名字：地址逃逸也不能加限定符）
+    byval: HashSet<String>,
+    /// 任何位置取过地址的名字
+    addr: HashSet<String>,
+}
+
+/// 预扫描走查：`&x` / `&mut x` 的立即操作数是取址，不算按值读。
+///
+/// 必须穷举 `ExprKind`：漏一个变体就等于给这类表达式开了天窗。这里故意不写
+/// `_` 兜底，新增变体时编译期就会报错，逼着在这里表态。
+fn unwind_reads(e: &Expr, in_defer: bool, out: &mut UnwindReads) {
+    match &e.kind {
+        ExprKind::Path(p) if p.len() == 1 => {
+            if in_defer {
+                out.byval.insert(p[0].clone());
+            }
+        }
+        ExprKind::Path(_)
+        | ExprKind::Int { .. }
+        | ExprKind::Float(_)
+        | ExprKind::Str(_)
+        | ExprKind::Char(_)
+        | ExprKind::Bool(_)
+        | ExprKind::SelfExpr => {}
+        ExprKind::Unary { op, expr } => match op {
+            UnOp::Ref | UnOp::RefMut => {
+                if let ExprKind::Path(p) = &expr.kind
+                    && p.len() == 1
+                {
+                    out.addr.insert(p[0].clone());
+                    return;
+                }
+                // `&foo()`：取址对象不是变量，操作数照旧按值求值
+                unwind_reads(expr, in_defer, out);
+            }
+            _ => unwind_reads(expr, in_defer, out),
+        },
+        ExprKind::Group(expr) | ExprKind::Try(expr) => unwind_reads(expr, in_defer, out),
+        ExprKind::Await { base } => unwind_reads(base, in_defer, out),
+        ExprKind::Cast { expr, .. } => unwind_reads(expr, in_defer, out),
+        ExprKind::Binary { lhs, rhs, .. } => {
+            unwind_reads(lhs, in_defer, out);
+            unwind_reads(rhs, in_defer, out);
+        }
+        ExprKind::Call { callee, args } => {
+            unwind_reads(callee, in_defer, out);
+            for a in args {
+                unwind_reads(a, in_defer, out);
+            }
+        }
+        ExprKind::Index { base, index } => {
+            unwind_reads(base, in_defer, out);
+            unwind_reads(index, in_defer, out);
+        }
+        ExprKind::Slice { base, lo, hi, .. } => {
+            unwind_reads(base, in_defer, out);
+            for b in [lo, hi].into_iter().flatten() {
+                unwind_reads(b, in_defer, out);
+            }
+        }
+        ExprKind::Field { base, .. } => unwind_reads(base, in_defer, out),
+        ExprKind::Tuple(xs) | ExprKind::Array(xs) => {
+            for x in xs {
+                unwind_reads(x, in_defer, out);
+            }
+        }
+        ExprKind::ArrayRepeat { elem, count } => {
+            unwind_reads(elem, in_defer, out);
+            unwind_reads(count, in_defer, out);
+        }
+        ExprKind::Range { lo, hi, .. } => {
+            for b in [lo, hi].into_iter().flatten() {
+                unwind_reads(b, in_defer, out);
+            }
+        }
+        ExprKind::StructLit { fields, .. } => {
+            for f in fields {
+                if let Some(v) = &f.value {
+                    unwind_reads(v, in_defer, out);
+                }
+            }
+        }
+        ExprKind::Block(b) | ExprKind::Loop(b) | ExprKind::TaskGroup { body: b } => {
+            unwind_block(b, in_defer, out)
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_,
+        } => {
+            unwind_reads(cond, in_defer, out);
+            unwind_block(then_block, in_defer, out);
+            if let Some(e) = else_ {
+                unwind_reads(e, in_defer, out);
+            }
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            unwind_reads(scrutinee, in_defer, out);
+            for a in arms {
+                unwind_reads(&a.body, in_defer, out);
+            }
+        }
+        // 闭包体是另一个函数的代码：里面的外层名字都会走捕获堆单元，
+        // 限定符加不到那里的存储上，只把取地址事实记下来。
+        ExprKind::Closure { body, .. } => match body {
+            ClosureBody::Expr(e) => unwind_reads(e, false, out),
+            ClosureBody::Block(b) => unwind_block(b, false, out),
+        },
+        ExprKind::SpawnThread { body }
+        | ExprKind::Spawn { body }
+        | ExprKind::SpawnBlocking { body } => unwind_reads(body, false, out),
+    }
+}
+
+fn unwind_block(b: &Block, in_defer: bool, out: &mut UnwindReads) {
+    for st in &b.stmts {
+        match &st.kind {
+            StmtKind::Let { init, .. } => unwind_reads(init, in_defer, out),
+            StmtKind::Defer(e) => unwind_reads(e, true, out),
+            StmtKind::Assign { place, value, .. } => {
+                unwind_reads(place, in_defer, out);
+                unwind_reads(value, in_defer, out);
+            }
+            StmtKind::Return(Some(e)) | StmtKind::Break(Some(e)) => unwind_reads(e, in_defer, out),
+            StmtKind::Return(None) | StmtKind::Break(None) | StmtKind::Continue => {}
+            StmtKind::While { cond, body } => {
+                unwind_reads(cond, in_defer, out);
+                unwind_block(body, in_defer, out);
+            }
+            StmtKind::Loop(body) => unwind_block(body, in_defer, out),
+            StmtKind::For { iter, body, .. } => {
+                unwind_reads(iter, in_defer, out);
+                unwind_block(body, in_defer, out);
+            }
+            StmtKind::Expr { expr, .. } => unwind_reads(expr, in_defer, out),
+        }
+    }
+}
+
+/// ③ §5.1：`volatile` 只给标量——聚合量一旦加限定符，GC 根的
+/// `lx_gc_push(&slot, …)` 与 `lx_drop_X(&slot)` 就会把 `volatile T *` 传进
+/// `T *` 形参（丢限定符是 C11 6.7.3p6 的 UB）。实测那些量在 `-O2` 下本来
+/// 就是对的：地址逃逸已经足够让编译器不在寄存器里缓存它们。
+fn is_unwind_scalar(t: &CTy) -> bool {
+    matches!(
+        t,
+        CTy::Bool | CTy::Char | CTy::I32 | CTy::U32 | CTy::I64 | CTy::F64
+    )
+}
+
+/// 槽位名 → 源码名：`v_k` 和遮蔽重命名后的 `v_k_r37` 都还原成 `k`。
+fn slot_source_name(slot: &str) -> Option<&str> {
+    let rest = slot.strip_prefix("v_")?;
+    if rest.is_empty() {
+        return None;
+    }
+    if let Some(i) = rest.find("_r") {
+        let tail = &rest[i + 2..];
+        if !tail.is_empty() && tail.chars().all(|c| c.is_ascii_digit()) {
+            return Some(&rest[..i]);
+        }
+    }
+    Some(rest)
 }
 
 fn is_place_expr(e: &Expr) -> bool {
@@ -705,6 +889,11 @@ fn generate_inner(
     let flat_prog = crate::modnames::rename_program(prog);
     let prog = &flat_prog;
     let mut g = Codegen {
+        unwind_byval: HashSet::new(),
+        unwind_addr: HashSet::new(),
+        unwind_vol: RefCell::new(HashSet::new()),
+        in_defer_body: false,
+        seen_byval: HashSet::new(),
         structs: HashMap::new(),
         enums: HashMap::new(),
         struct_order: Vec::new(),
@@ -4715,6 +4904,14 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.fn_ret = sig.ret.clone();
         self.depth = 1;
         self.unwind_depth = 0;
+        // ③ §5.1：进函数体先预扫描（defer 按值读 / 取地址两个集合），生成期间只查表。
+        // 递归进来的单态化与闭包会覆盖这几项，退出时还原。
+        let saved_byval = std::mem::take(&mut self.unwind_byval);
+        let saved_addr = std::mem::take(&mut self.unwind_addr);
+        let saved_vol = self.unwind_vol.replace(HashSet::new());
+        let saved_seen = std::mem::take(&mut self.seen_byval);
+        let saved_in_defer = std::mem::replace(&mut self.in_defer_body, false);
+        self.prescan_unwind(&f.body);
         let mut s = String::new();
         let _ = writeln!(
             s,
@@ -4762,6 +4959,12 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             s.push_str("    lx_unreachable_end();\n");
         }
         s.push_str("}\n\n");
+        Self::debug_check_vol_addr(&s, &self.unwind_vol);
+        self.unwind_byval = saved_byval;
+        self.unwind_addr = saved_addr;
+        self.unwind_vol = RefCell::new(saved_vol);
+        self.seen_byval = saved_seen;
+        self.in_defer_body = saved_in_defer;
         self.env = saved_env;
         self.ret = saved_ret;
         self.fn_ret = saved_fn_ret;
@@ -6014,7 +6217,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
     fn drop_slot_decl(&self, t: &CTy, slot: &str) -> String {
         match t {
             CTy::Closure { .. } => format!("lx_closure {slot}"),
-            _ => format!("{} {slot}", t.c_slot()),
+            _ => format!("{}{} {slot}", self.decl_q(slot, t), t.c_slot()),
         }
     }
 
@@ -6058,6 +6261,14 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         // `gen_block_impl` 累加，这里若继承调用者（例如上一个函数体里递归生成
         // 出来时的 1）就会多退一层 `lx_unwind_top`，在 `return` 上直接踩空。
         self.unwind_depth = 0;
+        // ③ §5.1：进函数体先预扫描（defer 按值读 / 取地址两个集合），生成期间只查表。
+        // 递归进来的单态化与闭包会覆盖这几项，退出时还原。
+        let saved_byval = std::mem::take(&mut self.unwind_byval);
+        let saved_addr = std::mem::take(&mut self.unwind_addr);
+        let saved_vol = self.unwind_vol.replace(HashSet::new());
+        let saved_seen = std::mem::take(&mut self.seen_byval);
+        let saved_in_defer = std::mem::replace(&mut self.in_defer_body, false);
+        self.prescan_unwind(&m.body);
         self.captured_now = self.captured_in_block(&m.params, &m.body);
         self.cleanups.push(Vec::new());
         let mut s = String::new();
@@ -6123,6 +6334,12 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.captured_now = saved_captured;
         self.var_expr = saved_var_expr;
         self.var_cell = saved_var_cell;
+        Self::debug_check_vol_addr(&s, &self.unwind_vol);
+        self.unwind_byval = saved_byval;
+        self.unwind_addr = saved_addr;
+        self.unwind_vol = RefCell::new(saved_vol);
+        self.seen_byval = saved_seen;
+        self.in_defer_body = saved_in_defer;
         self.fn_ret = saved_fn_ret;
         self.unwind_depth = saved_unwind;
         self.site_span.set(saved_site);
@@ -7589,7 +7806,11 @@ static void __N___clear(__N__ *m) {
         if self.sm.is_some() {
             format!("{indent}{slot} = {value};\n")
         } else {
-            format!("{indent}{} {slot} = {value};\n", ty.c_slot())
+            format!(
+                "{indent}{}{} {slot} = {value};\n",
+                self.decl_q(slot, ty),
+                ty.c_slot()
+            )
         }
     }
 
@@ -7652,6 +7873,93 @@ static void __N___clear(__N__ *m) {
     /// C 里同一个块内出现两次 `int32_t v_a` 也是 redefinition。这里给重复绑定换一个
     /// 带序号的名字，并记进 `var_expr`——读侧本来就是先查 `var_expr` 再退回 `v_{name}`，
     /// 于是后续读写自动落到新槽位；旧的那个 C 变量仍在原地，只是被遮住了。
+    /// ③ §5.1：声明处要不要加 `volatile`。
+    ///
+    /// 判据三条，缺一不可：槽位是标量、函数里有 defer 体按值读它、全函数没取过它的地址。
+    /// 第三条不能松（见 `is_unwind_scalar`）。
+    fn decl_q(&self, slot: &str, ty: &CTy) -> &'static str {
+        if !is_unwind_scalar(ty) {
+            return "";
+        }
+        let Some(name) = slot_source_name(slot) else {
+            return "";
+        };
+        if !self.unwind_byval.contains(name) || self.unwind_addr.contains(name) {
+            return "";
+        }
+        self.unwind_vol.borrow_mut().insert(slot.to_string());
+        "volatile "
+    }
+
+    /// ③ §5.1：进入函数体前先把整棵树扫一遍，定下 byval / addr 两个集合。
+    /// 生成期间只查表，不再重扫。
+    fn prescan_unwind(&mut self, b: &Block) {
+        self.unwind_byval.clear();
+        self.unwind_addr.clear();
+        self.unwind_vol = RefCell::new(HashSet::new());
+        self.seen_byval.clear();
+        self.in_defer_body = false;
+        let mut reads = UnwindReads::default();
+        unwind_block(b, false, &mut reads);
+        self.unwind_byval = reads.byval;
+        self.unwind_addr = reads.addr;
+    }
+
+    /// ③ §5.1 发射期校验（只开 `debug_assertions`）。第一条：defer 体里真正按值读
+    /// 到的名字，预扫描必须全都收过——走查器与发射器是同一份 AST 的两个视角，这条
+    /// 守的是「发射器多了新读法、走查器没跟上」。第二条：其中「标量 + 没取过地址 +
+    /// 不是捕获单元」的槽位，声明必须真的拿到了 `volatile`——守的是「某个声明点没
+    /// 经过 `decl_q`」。
+    ///
+    /// 它不构成证明：两边同时漏同一个 `ExprKind` 时断言照旧会过，真正兜底的是
+    /// 回归用例里 `-O1`/`-O2` 跑出来的值。
+    fn check_defer_reads(&self) {
+        for name in &self.seen_byval {
+            debug_assert!(
+                self.unwind_byval.contains(name),
+                "③ §5.1：defer 体按值读了 `{name}`，预扫描却没有它——读法走查器漏了 AST 形态"
+            );
+            let Some(t) = self.env.get(name) else {
+                continue;
+            };
+            if !is_unwind_scalar(t) || self.unwind_addr.contains(name) {
+                continue;
+            }
+            if self.var_cell.contains_key(name) || self.cap_map.contains_key(name) {
+                continue; // 捕获堆单元：存储逃进了闭包 env，限定符加不到
+            }
+            let slot = self
+                .var_expr
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| format!("v_{name}"));
+            if slot.starts_with('(') {
+                continue; // M7 状态机 env 字段：本轮不加限定符（已知边界）
+            }
+            debug_assert!(
+                self.unwind_vol.borrow().contains(&slot),
+                "③ §5.1：`{name}`（槽位 `{slot}`）在 defer 体里被按值读，声明却没加 volatile"
+            );
+        }
+    }
+
+    /// ③ §5.1 发射后核对：声明成 `volatile` 的槽位，函数体里不能出现它的地址。
+    fn debug_check_vol_addr(body: &str, vol: &RefCell<HashSet<String>>) {
+        for slot in vol.borrow().iter() {
+            let needle = format!("&{slot}");
+            let mut from = 0;
+            while let Some(i) = body[from..].find(&needle) {
+                let end = from + i + needle.len();
+                let next = body[end..].chars().next();
+                debug_assert!(
+                    !matches!(next, Some(c) if c.is_alphanumeric() || c == '_'),
+                    "③ §5.1：`{slot}` 加了 volatile，但函数体里取了它的地址"
+                );
+                from = end;
+            }
+        }
+    }
+
     fn declare_slot(&mut self, name: &str, ty: &CTy) -> String {
         // M7：状态机体——局部量提升进 env 结构，slot 是 `e->v_*` 字段表达式
         //（无 C 声明；GC 保守扫描覆盖 env，无需栈根登记）
@@ -7695,7 +8003,8 @@ static void __N___clear(__N__ *m) {
                 let _ = writeln!(s, "    memcpy(v_{}, {}, sizeof(v_{}));", name, arg, name);
             }
             _ => {
-                let _ = writeln!(s, "    {} v_{} = {};", t.c(), name, arg);
+                let slot = format!("v_{name}");
+                let _ = writeln!(s, "    {}{} {slot} = {arg};", self.decl_q(&slot, t), t.c());
             }
         }
         let slot = format!("v_{name}");
@@ -9052,7 +9361,13 @@ static void __N___clear(__N__ *m) {
                         let _ = writeln!(s, "{}{} {slot}[{n}] = {init};", self.indent(), elem.c());
                     }
                     _ => {
-                        let _ = writeln!(s, "{}{} {slot} = {e};", self.indent(), t.c_slot());
+                        let _ = writeln!(
+                            s,
+                            "{}{}{} {slot} = {e};",
+                            self.indent(),
+                            self.decl_q(&slot, &t),
+                            t.c_slot()
+                        );
                     }
                 }
                 self.gc_root(&mut s, &t, &slot);
@@ -9077,7 +9392,14 @@ static void __N___clear(__N__ *m) {
             StmtKind::Defer(e) => {
                 // §9.3：defer 也占一个站点——清理期记录要能指回 `defer` 那一行
                 let site = self.site_label(e.span.start, "", "", "defer");
+                // ③ §5.1：defer 体这一段决定槽位要不要 `volatile`，发射期在
+                // 这里记「真正按值读了谁」，当场跟预扫描结果对账。
+                let saved_in_defer = std::mem::replace(&mut self.in_defer_body, true);
+                let saved_seen = std::mem::take(&mut self.seen_byval);
                 let (mut x, ty) = self.expr(e);
+                self.in_defer_body = saved_in_defer;
+                self.check_defer_reads();
+                self.seen_byval = saved_seen;
                 // §6.5：`defer x.close()` 的失败写进当前作用域的清理报告
                 if let Some(w) = self.defer_close_record(e, &x, ty.as_ref()) {
                     x = w;
@@ -9213,7 +9535,15 @@ static void __N___clear(__N__ *m) {
                         let init = format!("{}[{}]", ptr, idx);
                         let indent = format!("{}    ", self.indent());
                         if !self.bind_captured(&mut s, &indent, &name, &elem, &init) {
-                            let _ = writeln!(s, "{}{} v_{} = {};", indent, elem.c(), name, init);
+                            let _ = writeln!(
+                                s,
+                                "{}{}{} v_{} = {};",
+                                indent,
+                                self.decl_q(&format!("v_{name}"), &elem),
+                                elem.c(),
+                                name,
+                                init
+                            );
                         }
                     }
                     self.depth += 1;
@@ -9263,7 +9593,15 @@ static void __N___clear(__N__ *m) {
                         let init = format!("__x{id}");
                         let indent = format!("{}    ", self.indent());
                         if !self.bind_captured(&mut s, &indent, &name, &elem, &init) {
-                            let _ = writeln!(s, "{}{} v_{} = {};", indent, e, name, init);
+                            let _ = writeln!(
+                                s,
+                                "{}{}{} v_{} = {};",
+                                indent,
+                                self.decl_q(&format!("v_{name}"), &elem),
+                                e,
+                                name,
+                                init
+                            );
                         }
                     }
                     self.depth += 1;
@@ -9311,8 +9649,15 @@ static void __N___clear(__N__ *m) {
                             let init = format!("(({} *){}.data)[{}]", elem.c(), tmp, idx);
                             let indent = format!("{}    ", self.indent());
                             if !self.bind_captured(&mut s, &indent, &name, &elem, &init) {
-                                let _ =
-                                    writeln!(s, "{}{} v_{} = {};", indent, elem.c(), name, init);
+                                let _ = writeln!(
+                                    s,
+                                    "{}{}{} v_{} = {};",
+                                    indent,
+                                    self.decl_q(&format!("v_{name}"), &elem),
+                                    elem.c(),
+                                    name,
+                                    init
+                                );
                             }
                         }
                         self.depth += 1;
@@ -9357,8 +9702,15 @@ static void __N___clear(__N__ *m) {
                             let init = format!("(({} *){}.data)[{}]", elem.c(), tmp, idx);
                             let indent = format!("{}    ", self.indent());
                             if !self.bind_captured(&mut s, &indent, &name, &elem, &init) {
-                                let _ =
-                                    writeln!(s, "{}{} v_{} = {};", indent, elem.c(), name, init);
+                                let _ = writeln!(
+                                    s,
+                                    "{}{}{} v_{} = {};",
+                                    indent,
+                                    self.decl_q(&format!("v_{name}"), &elem),
+                                    elem.c(),
+                                    name,
+                                    init
+                                );
                             }
                         }
                         self.depth += 1;
@@ -9671,6 +10023,19 @@ static void __N___clear(__N__ *m) {
         // ② §5.1：闭包体自己那一层降落垫由 `gen_block_impl` 累加，
         // `unwind_depth` 必须从 0 起算，不能继承外层函数体的深度。
         self.unwind_depth = 0;
+        // ③ §5.1：闭包体按自己的函数作用域预扫描（`defer` 只出现在块体里）
+        let saved_byval = std::mem::take(&mut self.unwind_byval);
+        let saved_addr = std::mem::take(&mut self.unwind_addr);
+        let saved_vol = self.unwind_vol.replace(HashSet::new());
+        let saved_seen = std::mem::take(&mut self.seen_byval);
+        let saved_in_defer = std::mem::replace(&mut self.in_defer_body, false);
+        match body {
+            ClosureBody::Block(b) => self.prescan_unwind(b),
+            ClosureBody::Expr(_) => {
+                self.unwind_byval.clear();
+                self.unwind_addr.clear();
+            }
+        }
         // 闭包体也是一个函数出口：形参、局部量同样按 §4.2 逆序释放，
         // 因此先声明清理报告，否则释放调用会引用未声明的 `_lx_rep`
         let mut prologue = String::from("    lx_cleanup_report _lx_rep = {0};\n");
@@ -9687,7 +10052,13 @@ static void __N___clear(__N__ *m) {
                     self.var_cell.insert(n.clone(), cell.clone());
                     self.alloc_cell(&mut prologue, &ptypes[i], &cell, &format!("a{i}"));
                 } else {
-                    let _ = writeln!(prologue, "    {} v_{} = a{};", ptypes[i].c(), n, i);
+                    let slot = format!("v_{n}");
+                    let _ = writeln!(
+                        prologue,
+                        "    {}{} {slot} = a{i};",
+                        self.decl_q(&slot, &ptypes[i]),
+                        ptypes[i].c()
+                    );
                 }
             }
         }
@@ -9712,6 +10083,12 @@ static void __N___clear(__N__ *m) {
             }
         };
         let rty = ann_ret.or(bt).unwrap_or(CTy::Unit);
+        Self::debug_check_vol_addr(&body_src, &self.unwind_vol);
+        self.unwind_byval = saved_byval;
+        self.unwind_addr = saved_addr;
+        self.unwind_vol = RefCell::new(saved_vol);
+        self.seen_byval = saved_seen;
+        self.in_defer_body = saved_in_defer;
         self.env = saved_env;
         self.cap_map = saved_caps;
         self.ret = saved_ret;
@@ -11626,6 +12003,10 @@ static void __N___clear(__N__ *m) {
                     return (x.clone(), Some(t.clone()));
                 }
                 if let Some(t) = self.env.get(name).cloned() {
+                    if self.in_defer_body {
+                        // ③ §5.1 发射期观测：defer 体里按值读到的局部量
+                        self.seen_byval.insert(name.clone());
+                    }
                     let x = self
                         .var_expr
                         .get(name)
@@ -17295,7 +17676,6 @@ fn main() {
     }
 
     #[test]
-    #[test]
     fn block_value_survives_trailing_cleanup() {
         // 块尾要补 defer 清理 + rethrow（§5.1 / §9.4），尾表达式不再是语句表达式的
         // 最后一句。没有期望类型时也必须先把值落进临时量，否则整块降成 void，
@@ -17308,6 +17688,47 @@ fn main() {
         assert!(c.matches("m_blk").count() >= 3, "块值没有落到临时量：{c}");
     }
 
+    #[test]
+    fn defer_byval_read_marks_scalar_volatile() {
+        // §5.1：defer 体按值读、且全函数没取过地址的标量，声明必须带 `volatile`。
+        // 否则 `-O1`/`-O2` 下展开路径读到的是寄存器残值（见 tests/unwind_volatile.rs）。
+        let (c, d) = gen_c(
+            "fn f(): i64 {\n    let mut k = 0_i64\n    defer println(k)\n    k = 7\n    panic(\"boom\")\n    0\n}\nfn main() { println(f()) }\n",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("volatile int64_t v_k"),
+            "defer 按值读的标量没加 volatile：{c}"
+        );
+    }
+
+    #[test]
+    fn defer_byval_read_with_address_not_volatile() {
+        // 取过地址的量不加：`volatile T *` 传不进 `T *` 形参（C11 6.7.3p6 的 UB），
+        // 而那些量的地址逃逸已经足够让编译器不把它们缓存在寄存器里。
+        let (c, d) = gen_c(
+            "fn bump(p: &mut i64) { *p = *p + 1 }\nfn f(): i64 {\n    let mut k = 0_i64\n    defer println(k)\n    let mut i = 0_i64\n    while i < 3 {\n        bump(&mut k)\n        i += 1\n    }\n    panic(\"boom\")\n    0\n}\nfn main() { println(f()) }\n",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            !c.contains("volatile int64_t v_k"),
+            "取过地址的标量不该加 volatile：{c}"
+        );
+    }
+
+    #[test]
+    fn defer_byval_read_aggregate_not_volatile() {
+        // 聚合量跳过：加限定符会让 GC 根 / drop 的 `&slot` 撞 `T *` 形参（已实测有警告），
+        // 而已知活体误编译全部是标量。
+        let (c, d) = gen_c(
+            "struct P { x: i64 }\nfn f() {\n    let p = P { x: 1 }\n    defer println(p.x)\n    panic(\"boom\")\n}\nfn main() { f() }\n",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(!c.contains("volatile P v_p"), "聚合量不该加 volatile：{c}");
+        assert!(c.contains("P v_p"), "`p` 的声明不见了：{c}");
+    }
+
+    #[test]
     fn cleanup_report_crosses_protection_boundaries() {
         let (c, d) = gen_c(
             "fn f(n: i64): i64 { n }\nfn main() {\n    task_group {\n        let h = spawn f(1)\n        let v: i64 = h.await\n        println(v)\n        println(cleanup_task_total(&h))\n        println(cleanup_task_panic(&h))\n        println(cleanup_task_cancelled(&h))\n    }\n}\n",

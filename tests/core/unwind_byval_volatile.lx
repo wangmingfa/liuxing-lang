@@ -1,0 +1,25 @@
+// §5.1：defer 体在展开路径上按值读的局部量，必须对编译器「易失」。
+// `longjmp` 回到降落垫之后，编译器本来有权认为只在循环里写过的 `k`
+// 已经没用了（寄存器里的值是展开前的）；`volatile` 逼它回内存取，
+// 所以下面 defer 打印的必须是 12，而不是任意残值或旧值。
+fn fib(n: i64): i64 {
+    if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
+}
+
+fn g(): i64 {
+    let mut k = 0_i64
+    defer println(k)
+    let mut i = 0_i64
+    while i < 12 {
+        k = k + 1
+        i += 1
+    }
+    println(fib(18))
+    panic("boom")
+    0
+}
+
+fn main() {
+    println(g())
+    println(0)
+}
