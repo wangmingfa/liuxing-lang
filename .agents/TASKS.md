@@ -16,21 +16,55 @@
 这些是已经核对过「当前 main 上没有实现」的候选，规模按一个 agent 一轮能做完估算。
 认领前仍要自己 grep 一遍——表会过期，代码不会。
 
-| 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
-| --- | --- | --- | --- |
+**优先级口径**
 
-（当前为空：候选都已被认领或做完。新候选从「待决问题」、CI 偶发红、以及 TLS 阶段 1–4 里挑，认领规则同上。）
-| `async fn main` 无 codegen 定义：生成的 C 里有 `static void lx_main(void);` 声明却无定义，链接期 `Undefined symbols: _lx_main` | 小 | `crates/lx/src/codegen.rs` | 已实测（2026-12-12）；入口现在必须写 `fn main() { task_group { let h = spawn () => { runner().await } h.await } }`。改完要补一条用 `async fn main` 的用例 |
-| `lx run` 跑被 `-O1` 编成 SIGSEGV 的程序只返回 rc=1、无任何输出（直接用 `cc -O1` 是 rc=139） | 小 | `crates/lx/src/main.rs`、`crates/lx/src/module.rs` | 驱动层把子进程异常信号吞了；确认后应把信号/退出码透出，报错行也许进 stderr |
-| sema 报 unit 值错误文案自相矛盾：`let u = f()` 后再 `g(u)` 报「期望 `()`，实际 `()`」 | 小 | `crates/lx/src/sema.rs` | 用户 2026-12-12 明确「本轮不动」；一句话说不清边界的先拆：unit 能绑不能传 |
+- **P0** 正确性缺陷 / CI 会红 / 会生成悬垂指针：先清，别排到后面。
+- **P1** 主线能力缺口：教程承诺不了、写程序马上会撞上的东西。
+- **P2** 一致性、诊断文案、工具链体验：不影响能不能写，但影响敢不敢信。
+- **P3** 需要设计或大改的长期项：认领前先出设计稿，别直接动代码。
+
+**规模口径**：小 ≈ 半天内、只动一两个函数；中 ≈ 一天、跨 sema+codegen；大 ≈ 要多轮 + 设计稿。
+
+| 优先级 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
+| --- | --- | --- | --- | --- |
+| P0 | 修 ubuntu 上 `unwind_prescan::taskified_spawn_defer_byval` 偶发失败：`-O0` 下 stdout 为空、期望 `5\n7\n`（03ec35d 红、6656c88 同代码绿） | 中 | `crates/lx/tests/unwind_prescan.rs`、`crates/lx/src/codegen.rs` | 先本地循环跑 200 次复现，别一次没复现就改；这块与 xiaobai 的 TLS 帧链同文件，动手前在会话里打招呼，避免两边同改 unwind 预扫描 |
+| P0 | `&mut` 引用能逃进容器/返回值：`Vec<&mut i32>` 可 `push`、函数可返回 `&mut T`，源缓冲区扩容或作用域退出后就是悬垂（`iter_mut` 没收紧，只在教程写成「禁止」） | 中 | `crates/lx/src/sema.rs`（`resolve_borrows`、`carriers`） | 先定策略再动代码：禁「进容器 + 作返回值」最省事，记生命周期到容器最正确。现有 `iter_mut` 负例测试当回归 |
+| P0 | `lx run` 把子进程 SIGSEGV 只报成 rc=1、无任何输出（直接用 `cc -O1` 跑是 rc=139） | 小 | `crates/lx/src/main.rs`、`crates/lx/src/module.rs` | 驱动层把 `WaitStatus::signaled` 吞了；要把信号名/退出码透出，C 侧 stderr 原样保留。用 `cc -O1` 编出来的崩溃程序对着测 |
+| P0 | `async fn main` 只生成 `static void lx_main(void);` 声明、没有定义，链接期 `Undefined symbols: _lx_main` | 小 | `crates/lx/src/codegen.rs` | 现状入口要手写 `fn main() { task_group { … h.await } }`；修完补一条 `async fn main` 用例，教程同步改口（xiaobai 12-12 提，原文保留） |
+| P1 | 闭包形参写不出 `&mut T`：形参标注成 `y: &mut i32` 时解析阶段报 `LX1009`，所以 `iter_mut().map(…)` 这类链做不了 | 小 | `crates/lx/src/parser.rs`、`crates/lx/src/sema.rs` | 修好顺手查 `&T` 形参是否也受影响；解锁后给 `iter_mut` 补适配器正例，并删掉 README/教程里「不提供 `iter_mut` 链」的说法 |
+| P1 | `Vec::retain_mut(f: fn(&mut T): bool)`：`retain` 只给 `&T`，「就地改 + 顺手删」做不到 | 小 | `core/vec.lx`、`crates/lx/src/codegen.rs` | 比照 `retain` 的语句表达式展开，注意删元素时游标别跳；补 `tests/core` 用例 |
+| P1 | `Vec::drain(range)`：移除区间并返回被移除元素的 `Vec<T>`，源向量收缩 | 中 | `crates/lx/src/sema.rs`、`crates/lx/src/codegen.rs`、`core/vec.lx` | 先把「区间实参」（`0 .. v.len()`、`a..b`）传给方法打通——现有组合子只吃标量；临时 Vec 要进 GC 根 |
+| P1 | `Map::values_mut()` / `Map::iter_mut()`（现在只有只读的 `keys`/`values`/`pairs`） | 中 | `crates/lx/src/codegen.rs`（Map 迭代器） | 写回 `vals[i]`；迭代器存活期间 `insert`/`remove` 要报 `LX0217`，照 `iter_mut` 的 borrowed-place 规则 |
+| P1 | `Map::entry(k)` 族：`or_insert` / `or_insert_with` / `and_modify`（Rust 最常用的「查不到就插」） | 中 | `crates/lx/src/codegen.rs`、`core/map.lx` | `entry` 句柄持有桶下标，插删后失效；先只做 `or_insert(v)` 也能用 |
+| P1 | `for (k, v) in map` 双绑定循环头（现在只能 `for p in m.pairs()`） | 中 | `crates/lx/src/parser.rs`、`sema.rs`、`codegen.rs` | 先定范围：只对 `Map` 迭代器特判，还是做成通用元组解构；别顺手动 `for x in v` 的单绑定快路径 |
+| P1 | CI 没有 sanitizer job：ASan/UBSan 只在本机手跑，TSAN 也是手跑 | 中 | `.github/workflows/*.yml` | 先加 linux 的 ASan+UBSan job（用 `CC` 包一层 clang）；成本是测试跑两遍，收益是这轮两个堆损坏能提前抓 |
+| P1 | `core` 字符串 `replace`/`repeat`/`to_upper`/`to_lower` 逐段拼接，长串是 O(n²) | 小 | `core/str.lx` | 先算总长一次分配再手写复制；验收：长串（10k 字符）耗时不随长度平方增长 |
+| P1 | 泛型方法带 `self` 仍被 codegen 拒绝：`LX0250 代码生成暂不支持泛型方法（self 参数）`（关联函数已在 87bc350 支持） | 中 | `crates/lx/src/codegen.rs`（`collect_fn` 的 `LX0250` 分支） | 典型 `impl<T> Vec<T> { fn wrap<U>(&self, x: U) }`：sema 过、codegen 拒；单态化要拼「自身泛型 + 方法泛型」两段 |
+| P2 | 惰性 `Iter` 缺 `chain` / `rev` / `step_by` / `nth` / `last`（现有 map/filter/take/skip/enumerate/zip） | 中 | `crates/lx/src/codegen.rs`（惰性链） | 先做消费端 `nth`/`last`（最便宜），`rev`/`step_by` 要给句柄加反向/步长状态 |
+| P2 | `Vec::swap_remove(i)` | 小 | `core/vec.lx` | 与 `remove` 的语义差（乱序 vs 保序）写进教程；`i` 越界要 panic |
+| P2 | `for x in <方法返回值>`（`for x in v.split(',')`）报 `LX0251`，必须先 `let` 绑定 | 中 | `crates/lx/src/sema.rs`（临时值寿命/借用区间） | 把临时值寿命撑到循环结束（现在只到语句末）；修好可删教程里一堆「先绑定」的话 |
+| P2 | `f64` 没有 `sqrt`/`pow`/`floor`/`ceil`，运行库没链 `-lm` | 小 | `crates/lx/src/codegen.rs`（链接参数）、内建方法表 | 加 `-lm`，macOS 与 linux 都要验；`powf` 同批补 |
+| P2 | `docs/design/*.md` 的 lx 代码块不进门禁，设计稿里的示例可能早就编不过 | 小 | `crates/lx/src/docmd.rs`、`main.rs` | 先数设计稿里有多少块；不想全接就给「`lx-ignore` 标记」留口子 |
+| P2 | README 已知限制口径过期：还写着「方法不能自带泛型参数」，但 87bc350 已支持；`Map` 迭代器也早有了 | 小 | `README.md` | 逐条拿代码核一遍，过期就删/改；这种文档债最伤下一个 agent |
+| P2 | sema unit 值错误文案自相矛盾：`let u = f()` 后 `g(u)` 报「期望 `()`，实际 `()`」 | 小 | `crates/lx/src/sema.rs` | 用户 12-12 明确「本轮不动」；边界一句话：unit 能绑不能传，文案就按这句写（xiaobai 提，原文保留） |
+| P2 | `Map`/`Set` 键只支持整数/`char`/`bool`/`str`，结构体当键要 `impl Hash` + `impl Eq` | 大 | `crates/lx/src/codegen.rs`、`core/` | 设计先行：键的哈希与相等怎么挂到 impl 上、冲突怎么检测；没设计稿别动 |
+| P3 | Unicode 字符串：`len`/`trim`/大小写/`split` 全按字节，`chars` 只返回码点 | 大 | runtime、`core/str.lx` | 设计先行：下标口径（字节 vs 码点）、`char` 扩到 4 字节的连锁影响、`Vec<u32>` 与 `str` 的互转 |
+| P3 | 去掉 `match` 的 `__extension__ ({ … })`：MSVC / `-pedantic-errors` 会拒 | 大 | parser/sema/codegen | 要引 MIR 或临时变量提升；和「类型转换表」一起做才划算 |
+| P3 | 代码生成没有类型转换表（README #9）：只在收窄处强转，其余靠 C 隐式提升，浮点 `%` 直接拒 | 中 | `crates/lx/src/codegen.rs` | 先补浮点 `%`（走 `fmod`）这种明确缺失，再谈统一转换表 |
+| P3 | `m[k]` 作 Map 下标（现在报 `LX0230`，只能 `get_or`） | 小 | parser + sema + codegen | 语义先定：缺键 panic 还是给默认值；与 `Vec` 下标返回值（非引用）保持口径 |
+
+> 表中 xiaobai 12-12 提的三条（`async fn main`、`lx run` 吞信号、unit 文案）原文保留，只按优先级归了位。
+> 其余候选来自 README「已知限制」逐条核对、本会话 `iter_mut` 的遗留（闭包 `&mut` 形参、逃逸收紧）、以及 CI/工具链现状。
 
 ## 待决问题（要作者拍板，不能认领）
 
 - 借用检查的「逃逸近似」要不要细化到真正的 NLL（在 `match` 解构、解引用转手处记录 carrier 访问）。
-  现在是保守近似，会多报。
+  现在是保守近似，会多报。**配套的收紧力度**也一起定：只禁「进容器 + 作返回值」最省事，记生命周期到容器最正确（对应上面 P0 那条）。
 - `Vec::sort_by` 收的是布尔谓词，Rust 同名方法收 `Ordering`——要不要改名对齐（`sort_by` 保留、
   另给 `sort_by_cmp` 已是现状的折中）。
 - `Set` 是否要从内置迁到 `core/set.lx` 自写（现在全靠代码生成的特殊处理）。
+- `Map::get(k) -> Option<V>` 要不要做：按值给要求 `V: Copy`，否则得给 `Option<&V>`（借用进 `Option` 又是一整套规则）。
+- Unicode 排进 v1 还是 v1.5：影响 `str` 下标、`char` 宽度、`split` 语义，定了才好排 P3 那条。
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
@@ -64,7 +98,7 @@
 
    再看一眼本文件的「进行中」表。
 
-2. **认领**：没有指定活时，先从「待认领」池挑一行（已在表里的任务不用自己想），
+2. **认领**：没有指定活时，先从「待认领」池按 **P0 → P3** 顺序挑一行（同优先级挑规模小的），
    把这一行搬进「进行中」并补上 owner / 分支 / 开始时间（涉及文件照抄，需要就补）。
    也可以认领表外的新任务，那就**追加一行**。然后立刻提交：
 
