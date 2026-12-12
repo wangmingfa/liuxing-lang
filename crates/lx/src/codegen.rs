@@ -9048,7 +9048,8 @@ static void __N___clear(__N__ *m) {
                         let _ = writeln!(s, "{}lx_closure {slot} = {e};", self.indent());
                     }
                     CTy::Array(elem, Some(n)) => {
-                        let _ = writeln!(s, "{}{} {slot}[{n}] = {e};", self.indent(), elem.c());
+                        let init = array_init_brace(&e, elem, *n).unwrap_or_else(|| e.clone());
+                        let _ = writeln!(s, "{}{} {slot}[{n}] = {init};", self.indent(), elem.c());
                     }
                     _ => {
                         let _ = writeln!(s, "{}{} {slot} = {e};", self.indent(), t.c_slot());
@@ -14875,6 +14876,20 @@ fn method_params(self_ty: &str, sig: &MethodSig) -> String {
 }
 
 /// 隐式转换：只在需要收窄/提升时加 C 强转
+/// 数组变量的初始化器只能是花括号列表：表达式臂把 `[1, 2, 3]` 生成成复合字面量
+/// `((int32_t[3]){1, 2, 3})`（它是左值、能取地址，别处都要这个形态），但
+/// `int32_t v[3] = ((int32_t[3]){...});` 在 GCC 下直接报
+/// "array initialized from non-constant array expression"（clang 当扩展放过）。
+/// 这里把同型的复合字面量剥成花括号，只在变量声明的初始化位置用。
+fn array_init_brace(e: &str, elem: &CTy, n: usize) -> Option<String> {
+    let pfx = format!("(({}[{}]){{", elem.c(), n);
+    if e.starts_with(&pfx) && e.ends_with("})") {
+        Some(format!("{{{}}}", &e[pfx.len()..e.len() - 2]))
+    } else {
+        None
+    }
+}
+
 fn coerce(from: &Option<CTy>, to: &CTy, x: String) -> String {
     match (from, to) {
         (Some(a), b) if a == b => x,
@@ -15675,6 +15690,19 @@ mod tests {
             !c.contains(".tags = (("),
             "不能把复合字面量赋给数组字段：{c}"
         );
+    }
+
+    #[test]
+    fn array_binding_uses_brace_initializer() {
+        // GCC 不接受 `int32_t v[3] = ((int32_t[3]){...});`
+        // （"array initialized from non-constant array expression"），数组变量的
+        // 初始化器必须是花括号列表；`[1, 2, 3]` 在表达式位置的复合字面量要剥掉。
+        let (c, d) = gen_c(
+            "fn main() {\n let a: [i32; 3] = [10, 20, 30]\n let b = [1, 2, 3]\n println(a[0] + b[2])\n }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("int32_t v_a[3] = {10, 20, 30};"), "实际：{c}");
+        assert!(c.contains("int32_t v_b[3] = {1, 2, 3};"), "实际：{c}");
     }
 
     #[test]
