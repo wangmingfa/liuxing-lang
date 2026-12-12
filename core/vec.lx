@@ -255,6 +255,36 @@ impl Vec<T> {
         }
     }
 
+    // 收三态比较器的排序（稳定）：与 Rust 的 `sort_by` 同语义，
+    // 比较器返回 `Ordering::Less` 表示第一个该排前面。
+    // 上面那个 `sort_by` 收的是布尔谓词（v1 的旧口径），两者分开命名，避免同名歧义。
+    fn sort_by_cmp(&mut self, mut cmp: fn mut(&T, &T): core::ord::Ordering) {
+        let n = self.len() as i64
+        let mut i: i64 = 1
+        while i < n {
+            let mut j: i64 = i
+            while j > 0 {
+                // `Ordering` 不能直接 `<`，先落成布尔；借用只活在本语句内
+                let ord = cmp(&self[j], &self[j - 1])
+                let less = match ord {
+                    core::ord::Ordering::Less => true,
+                    _ => false,
+                }
+                if !less {
+                    break
+                }
+                self.swap((j - 1) as usize, j as usize)
+                j = j - 1
+            }
+            i = i + 1
+        }
+    }
+
+    // 与 `sort_by_cmp` 同一份插入排序（本来就稳定）
+    fn sort_unstable_by_cmp(&mut self, cmp: fn mut(&T, &T): core::ord::Ordering) {
+        self.sort_by_cmp(cmp)
+    }
+
     // 按闭包算出的「排序键」排序（稳定）：键只要求 `Ord`，元素本身不必有 Ord。
     // 与 Rust 的 `sort_by_key` 同口径，闭包收 `&T`（v1 的借用口径）
     fn sort_by_key<K: Ord>(&mut self, mut key: fn mut(&T): K) {
