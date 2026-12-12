@@ -166,6 +166,10 @@ CC=gcc-14 ./target/debug/lx check docs/tutorial/*.md --verify-output
   `git log --since="3 hours ago" origin/<分支>` 无输出），视为无人推进，任何
   人都可以接手；在新的提交里把 owner 改成自己并备注「接管，原 owner X 无推进」。
 
+- **没活就去「待认领」池挑**。`.agents/TASKS.md` 的「待认领」表列的是核对过
+  「main 上还没有」的候选，搬一行进「进行中」就是认领；表里没有合适的再自己立
+  新任务。表会过期，认领前仍要 grep 一遍。
+
 - **任务粒度要能一行说清**。「完善标准库」「优化性能」这种不能认领——拆到具体
   API、具体文件、具体红灯再认领，否则必然和别人的活重叠。
 
