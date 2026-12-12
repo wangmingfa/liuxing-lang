@@ -1,0 +1,24 @@
+// 回归护栏 §5.1（④）：defer 体里建的闭包读外层局部量——读的是捕获堆单元。
+// 原缺陷：`unwind_reads` 把闭包体按 `in_defer = false` 走查，于是「defer 体里
+// 按值读」的 `k` 没进 `unwind_byval`，捕获单元指针 `_cell_k_1` 按普通局部量
+// 声明（`int64_t *_cell_k_1`）。panic 走 setjmp/longjmp，C11 7.13.2.1p3 让
+// 这个指针的值变成「不确定」，`-O1/-O2` 下闭包体读到寄存器里的陈旧副本 →
+// SIGSEGV（rc 139），而 `-O0` 侥幸正确。现在闭包体继承 `in_defer`，单元指针
+// 声明成 `int64_t *volatile`。
+fn take(f: fn(): i64): i64 { f() }
+
+fn g(): i64 {
+    let mut k = 0_i64
+    defer println(take(() => k))
+    let mut i = 0_i64
+    while i < 12 {
+        k = k + 1
+        i += 1
+    }
+    panic("boom")
+    0
+}
+
+fn main() {
+    println(g())
+}
