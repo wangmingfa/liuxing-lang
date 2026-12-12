@@ -6,7 +6,8 @@
 //! - 含顶层 `fn main` 的块：完整检查 / 可运行；
 //! - 含顶层 `fn`/`struct` 等项的块：完整检查（库式代码，不需要 main）；
 //! - 纯语句片段：包进 `fn main` 后检查，若引用了上文定义的名字则视为“依赖上文”跳过；
-//! - 围栏可带标记：`no-run`（只示意，整块跳过）、`should-fail`（期望检查报错）。
+//! - 围栏可带标记：`no-run`（只示意，整块跳过）、`should-fail`（期望检查报错）、
+//!   `warn-ok`（块本身就在演示某个告警，告警不算文档缺陷）。
 //!
 //! 诊断的行号会映射回 `.md` 的真实行号（在单元源码前补空行实现）。
 
@@ -168,6 +169,23 @@ enum Verdict {
     Fail(Vec<String>),
 }
 
+/// `warn-ok` 块：把告警从诊断里摘掉（返回被摘掉的码），只剩错误才会让块变红。
+/// 教程里有块故意演示某个告警（如 `W0111`），告警本身就是示例内容。
+fn tolerate_warnings(b: &Block, diags: &mut Vec<diagnostics::Diag>) -> Vec<&'static str> {
+    if !b.has_flag("warn-ok") {
+        return Vec::new();
+    }
+    let mut codes: Vec<&'static str> = diags
+        .iter()
+        .filter(|d| d.is_warning())
+        .map(|d| d.code)
+        .collect();
+    diags.retain(|d| !d.is_warning());
+    codes.sort();
+    codes.dedup();
+    codes
+}
+
 fn check_block(b: &Block, path: &str, syntax_only: bool) -> Verdict {
     // 项定义和语句混在一起时，两种包装方式都不成立（lx 不支持嵌套 fn），只能跳过
     if shape(b) == Shape::Mixed {
@@ -184,6 +202,7 @@ fn check_block(b: &Block, path: &str, syntax_only: bool) -> Verdict {
     let mut diags = Vec::new();
     let tokens = lexer::lex(&full, &mut diags);
     let program = parser::parse_program(&tokens, &mut diags);
+    let mut warned = tolerate_warnings(b, &mut diags);
 
     if !diags.is_empty() {
         return if want_fail {
@@ -205,6 +224,7 @@ fn check_block(b: &Block, path: &str, syntax_only: bool) -> Verdict {
     }
 
     diags.extend(sema::check(&program));
+    warned.extend(tolerate_warnings(b, &mut diags));
 
     if !diags.is_empty() {
         if want_fail {
@@ -225,7 +245,11 @@ fn check_block(b: &Block, path: &str, syntax_only: bool) -> Verdict {
         )]);
     }
 
-    Verdict::Pass("通过".to_string())
+    if warned.is_empty() {
+        Verdict::Pass("通过".to_string())
+    } else {
+        Verdict::Pass(format!("如期告警（{}）", warned.join("、")))
+    }
 }
 
 /// `lx check <file.md>`：逐块检查；`verify` 时额外执行并核对行尾的 `// 输出` 注释。
@@ -570,6 +594,7 @@ fn exec_block(b: &Block, path: &str, idx: usize) -> RunResult {
     if diags.is_empty() {
         diags.extend(sema::check(&program));
     }
+    tolerate_warnings(b, &mut diags);
     if !diags.is_empty() {
         for l in render(path, &src, &diags) {
             eprintln!("{l}");
@@ -657,6 +682,35 @@ mod tests {
         assert_eq!(blocks[0].line, 4, "代码首行应在第 4 行");
         assert_eq!(blocks[0].code, "let a = 1");
         assert!(blocks[0].is_lx());
+    }
+
+    #[test]
+    fn warn_ok_block_passes_with_expected_warning() {
+        // 被闭包捕获的 drop 类型会得到 W0111；这个坑本身就在演示那条告警
+        let body = r###"struct Res { tag: str }
+impl Res {
+    fn drop() {
+        println(`drop-${self.tag}`)
+    }
+}
+fn main() {
+    let r = Res { tag: "x" }
+    let g = () => r.tag
+    println(g())
+}"###;
+        let plain = format!("```lx\n{body}\n```\n");
+        let bs = extract(&plain);
+        match check_block(&bs[0], "t.md", false) {
+            Verdict::Fail(_) => {}
+            _ => panic!("没标 warn-ok 时应因 W0111 变红"),
+        }
+        let marked = format!("```lx warn-ok\n{body}\n```\n");
+        let bs = extract(&marked);
+        match check_block(&bs[0], "t.md", false) {
+            Verdict::Pass(note) => assert!(note.contains("W0111"), "note = {note}"),
+            Verdict::Fail(l) => panic!("warn-ok 应容忍告警：{l:?}"),
+            Verdict::Skip(n) => panic!("不应跳过：{n}"),
+        }
     }
 
     #[test]
