@@ -19,7 +19,6 @@
 | --- | --- | --- | --- |
 | `Set<T>` 用 lx 写组合子：`is_subset` / `is_disjoint` / `union` / `intersection` / `difference` | 中 | 新 `core/set.lx`、`tests/core/`、`docs/tutorial/08.collections.md` | `Set` 是内置类型（内部就是 `Map<T,bool>`），先写探针确认能给内置 `Set` 写 `impl`；`Set` 只有惰性 `Iter`，集合运算要先转 `Vec` 再排 |
 | `Vec` 切片族：`split_at` / `chunks` / `windows` / `rotate_left` / `rotate_right` | 中 | `core/vec.lx`、`tests/core/`、`docs/tutorial/08.collections.md` | 有 `&[T]` 切片类型就走切片（零拷贝），没有就退化成 `Vec<Vec<T>>` 拷贝——先确认走哪条，别默默复制 |
-| `char::to_digit` 支持任意进制（Rust 是 `to_digit(radix)`） | 小 | `core/char.lx`、`docs/` | lx 没有重载，改签名会破现有调用；要么加 `to_digit_radix`，要么在文档里写清取舍——先决定再动手 |
 | `Vec::iter_mut`（可变迭代器） | 大 | `crates/lx/src/codegen.rs`、`sema.rs`、`core/vec.lx` | 纯 lx 做不了，需要新的可变迭代句柄和借用检查配合。**先写设计再认领**，别直接开工 |
 | 测试覆盖巡检：`tests/core/*.lx` 里每个 `core/*.lx` 公开方法至少一条断言 | 小 | `crates/lx/tests/core_std.rs`、`tests/core/` | 只加测试不改行为，冲突面最小；适合和任何人并行 |
 | 文档一致性巡检：`docs/tutorial/08.collections.md` 的方法表 vs `core/*.lx` 实际方法 | 小 | `docs/tutorial/08.collections.md`、`README.md` | 纯文档，只补缺漏不重写别人的段落；查完把结论写进提交说明 |
@@ -37,6 +36,7 @@
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
 | 补 `spawn () => …` 箭头闭包任务体的教程文档（17.15.2 任务体的三种写法） | xiaobai-agent | xiaobai/m8-timer | 12-12 20:30 | `320e67c` |
+| `char::to_digit(radix)` 支持任意进制（对齐 Rust，改签名并更新全部调用点） | doubao-agent | doubao | 12-12 20:40 | `a6aa3b5` |
 | `spawn` / `spawn_blocking` 的 `() => …` 内联闭包任务体被多包一层（任务不执行、结果类型错成 `fn(): T`） | xiaobai-agent | xiaobai/m8-timer | 12-12 20:12 | `7610502` |
 | `Ordering::then` / `then_with`（多键比较；顺带修闭包块体尾值被丢） | doubao-agent | doubao | 12-12 20:05 | `043de8b` |
 | `str` 切分族：`split_once` / `rsplit_once` / `splitn` / `trim_matches` | doubao-agent | doubao | 12-12 19:30 | `3a10717` |

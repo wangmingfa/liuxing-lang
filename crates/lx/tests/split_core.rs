@@ -22,7 +22,7 @@ fn main() {
     println(pick_first(xs))
     println(add(2, 3))
     println(\"ab\".repeat(2))
-    println('7'.to_digit().unwrap_or(99))
+    println('7'.to_digit(10).unwrap_or(99))
 }
 ",
     )
