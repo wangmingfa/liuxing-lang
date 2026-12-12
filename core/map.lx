@@ -86,3 +86,45 @@ impl Map<K, V> {
         }
     }
 }
+
+// 按键有序的一组（S11）：内建的 `keys` / `pairs` 按哈希桶序给出，顺序取决于
+// 键的哈希值与插入历史，不适合直接打印或与别的表逐条对比。这两个方法先取出
+// 再排序，结果与插入顺序无关。界限落在键上：`K: Ord`，与 `Vec::sort` 同一个。
+impl<K: Ord, V> Map<K, V> {
+    // 键升序表。内建的 `keys()` 给的是惰性 `Iter<K>`，先收进 `Vec` 再 `sort`
+    fn keys_sorted(&self): Vec<K> {
+        let mut ks: Vec<K> = Vec::new()
+        for k in self.keys() {
+            ks.push(k)
+        }
+        ks.sort()
+        return ks
+    }
+
+    // 条目按键升序（值不参与比较；同键只可能有一条，所以没有稳定性问题）。
+    // 这里自己写插入排序而不是转交 `Vec::sort_by`：泛型体内把闭包字面量递给
+    // 泛型方法时，闭包形参类型推不出来（LX0214），而 `keys_sorted` 那种
+    // 「先取键再 `sort`」的办法对 `(K, V)` 不适用。
+    fn pairs_sorted(&self): Vec<(K, V)> {
+        let mut ps: Vec<(K, V)> = Vec::new()
+        for p in self.pairs() {
+            ps.push(p)
+        }
+        let n = ps.len() as i64
+        let mut i: i64 = 1
+        while i < n {
+            let mut j: i64 = i
+            while j > 0 {
+                // `K: Ord` 让 `>` 合法；比较只借用，不搬走元素
+                let before = ps[(j - 1) as usize].0 > ps[j as usize].0
+                if !before {
+                    break
+                }
+                ps.swap((j - 1) as usize, j as usize)
+                j = j - 1
+            }
+            i = i + 1
+        }
+        return ps
+    }
+}
