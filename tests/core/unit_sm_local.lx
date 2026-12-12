@@ -1,0 +1,21 @@
+// 状态机体里的 unit 局部量：原缺陷把 env 字段声明成 `void v_v;`
+// （incomplete type），现在按 1 字节占位，恢复后直接置 0。
+async fn work() {
+    println(7)
+}
+
+async fn runner() {
+    yield_now().await
+    let v = work().await
+    println(8)
+}
+
+fn main() {
+    task_group {
+        let h = spawn () => {
+            runner().await
+        }
+        h.await
+        println(9)
+    }
+}

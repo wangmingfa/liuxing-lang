@@ -1,0 +1,12 @@
+// 任务结果为 `()` 的普通 `let`：`()` 没有可用的 C 值表达式（函数体是 `void`），
+// 但存储侧按 1 字节占位。原缺陷：生成了
+// `unsigned char v_r = lx_nothing();`，cc 报 incompatible type。
+// 修好后值表达式降级成一条语句（副作用照旧执行），槽位另置 0。
+fn nothing() {
+    println(7)
+}
+
+fn main() {
+    let r = nothing()
+    println(1)
+}
