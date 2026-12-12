@@ -93,6 +93,14 @@ fn main() {
     println("abc".ascii_case_eq("abd"))
     println("abc".ascii_case_eq("ab"))
 
+    // chars：按码点切（UTF-8 解码，坏字节落 U+FFFD）
+    let cs = "流星✨a".chars()
+    println(cs.len())
+    println(cs[0])
+    println(cs[1])
+    println(cs[2])
+    println(cs[3])
+
     // to_upper / to_lower（core 版逐字节折叠，非 ASCII 原样）
     println("aBc".to_upper())
     println("AbC 中文".to_lower())
