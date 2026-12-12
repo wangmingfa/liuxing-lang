@@ -5154,7 +5154,8 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let mut td = String::new();
         let _ = writeln!(td, "typedef struct {} {{", env_name);
         for (fname, t) in &sm.fields {
-            let _ = writeln!(td, "    {} {};", t.c(), fname);
+            // `()` 字段也只能是 1 字节占位（`void` 字段是 incomplete type）
+            let _ = writeln!(td, "    {} {};", t.c_slot(), fname);
         }
         let _ = writeln!(td, "}} {env_name};\n");
         self.closure_types.push(td);
@@ -6058,7 +6059,8 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let mut td = String::new();
         let _ = writeln!(td, "typedef struct {env_name} {{");
         for (fname, t) in &sm.fields {
-            let _ = writeln!(td, "    {} {};", t.c(), fname);
+            // `()` 字段也只能是 1 字节占位（`void` 字段是 incomplete type）
+            let _ = writeln!(td, "    {} {};", t.c_slot(), fname);
         }
         let _ = writeln!(td, "}} {env_name};\n");
         self.closure_types.push(td);
@@ -7803,6 +7805,9 @@ static void __N___clear(__N__ *m) {
     /// 没有 C 声明可写。匹配/解构绑定统一走这里：有状态机体时只赋值，
     /// 否则带类型声明。
     fn decl_assign(&self, indent: &str, ty: &CTy, slot: &str, value: &str) -> String {
+        if let Some(pre) = self.unit_pre_stmt(indent, ty, value) {
+            return format!("{pre}{indent}{slot} = 0;\n");
+        }
         if self.sm.is_some() {
             format!("{indent}{slot} = {value};\n")
         } else {
@@ -7812,6 +7817,17 @@ static void __N___clear(__N__ *m) {
                 ty.c_slot()
             )
         }
+    }
+
+    /// `()` 落槽：`()` 值的 C 表达式是 void（`lx_nothing()`、`((void)lx_task_wait(..))`），
+    /// 不能当初始化器或右值；但存储侧是 1 字节占位（见 `c_slot`）。这里把它降级成一条
+    /// 前置语句以保住副作用，槽位另置 0。返回 None = 类型不是 `()`，调用点照原样把值
+    /// 写进槽位。
+    fn unit_pre_stmt(&self, indent: &str, ty: &CTy, value: &str) -> Option<String> {
+        if *ty != CTy::Unit {
+            return None;
+        }
+        Some(format!("{indent}{value};\n"))
     }
 
     fn bind_captured(
@@ -9032,8 +9048,10 @@ static void __N___clear(__N__ *m) {
                     let _ = writeln!(out, "{}return {};", self.indent(), coerce(&vt, &r, v));
                 }
                 Some(e) => {
+                    // unit 函数的尾表达式只求值不取值：加 `(void)` 标掉丢弃，
+                    // 否则 C 侧会报 -Wunused-value（`v_v;`）
                     let (v, _) = self.expr(e);
-                    let _ = writeln!(out, "{}{};", self.indent(), v);
+                    let _ = writeln!(out, "{}(void)({});", self.indent(), v);
                 }
                 None => {
                     if gc > 0 {
@@ -9066,8 +9084,9 @@ static void __N___clear(__N__ *m) {
                 let _ = writeln!(out, "{}return {};", self.indent(), tmp);
             }
             Some(e) => {
+                // 同上：unit 返回值的尾表达式加 `(void)` 标掉丢弃
                 let (v, _) = self.expr(e);
-                let _ = writeln!(out, "{}{};", self.indent(), v);
+                let _ = writeln!(out, "{}(void)({});", self.indent(), v);
                 self.append_defers(0, out);
                 self.append_cleanups(0, out);
                 let _ = writeln!(out, "{}lx_cleanup_flush(&_lx_rep);", self.indent());
@@ -9297,7 +9316,15 @@ static void __N___clear(__N__ *m) {
                     let slot = self.declare_slot(name, &t);
                     self.mark_moves_in_expr(init);
                     let flag = self.register_drop_local_flag(name, &slot, &t);
-                    let _ = writeln!(s, "{}{} = {};", self.indent(), slot, e);
+                    match self.unit_pre_stmt(&self.indent(), &t, &e) {
+                        Some(pre) => {
+                            s.push_str(&pre);
+                            let _ = writeln!(s, "{}{} = 0;", self.indent(), slot);
+                        }
+                        None => {
+                            let _ = writeln!(s, "{}{} = {};", self.indent(), slot, e);
+                        }
+                    }
                     if let Some(f) = &flag {
                         let _ = writeln!(s, "{}{} = 1;", self.indent(), f);
                     }
@@ -9341,7 +9368,15 @@ static void __N___clear(__N__ *m) {
                 if self.depth == 1
                     && let Some(i) = self.drop_hoist.as_ref().and_then(|h| h.get(&slot)).copied()
                 {
-                    let _ = writeln!(s, "{}{} = {};", self.indent(), slot, e);
+                    match self.unit_pre_stmt(&self.indent(), &t, &e) {
+                        Some(pre) => {
+                            s.push_str(&pre);
+                            let _ = writeln!(s, "{}{} = 0;", self.indent(), slot);
+                        }
+                        None => {
+                            let _ = writeln!(s, "{}{} = {};", self.indent(), slot, e);
+                        }
+                    }
                     let _ = writeln!(s, "{}_lx_h{i} = 1;", self.indent());
                     self.gc_root(&mut s, &t, &slot);
                     return s;
@@ -9360,15 +9395,27 @@ static void __N___clear(__N__ *m) {
                         let init = array_init_brace(&e, elem, *n).unwrap_or_else(|| e.clone());
                         let _ = writeln!(s, "{}{} {slot}[{n}] = {init};", self.indent(), elem.c());
                     }
-                    _ => {
-                        let _ = writeln!(
-                            s,
-                            "{}{}{} {slot} = {e};",
-                            self.indent(),
-                            self.decl_q(&slot, &t),
-                            t.c_slot()
-                        );
-                    }
+                    _ => match self.unit_pre_stmt(&self.indent(), &t, &e) {
+                        Some(pre) => {
+                            s.push_str(&pre);
+                            let _ = writeln!(
+                                s,
+                                "{}{}{} {slot} = 0;",
+                                self.indent(),
+                                self.decl_q(&slot, &t),
+                                t.c_slot()
+                            );
+                        }
+                        None => {
+                            let _ = writeln!(
+                                s,
+                                "{}{}{} {slot} = {e};",
+                                self.indent(),
+                                self.decl_q(&slot, &t),
+                                t.c_slot()
+                            );
+                        }
+                    },
                 }
                 self.gc_root(&mut s, &t, &slot);
                 // §5.1：赋值落地才算「已初始化」，展开时只释放到这一步的槽位
@@ -9430,9 +9477,9 @@ static void __N___clear(__N__ *m) {
                     }
                     _ => {
                         let (e, t) = self.expr(expr);
-                        // 有值表达式作语句时结果被丢弃：非 void 一律转一次，
+                        // 有值表达式作语句时结果被丢弃：非 void 转一次 void，
                         // 避免 cc 的 -Wunused-value 噪声（嵌套块里的结果被
-                        // 语句表达式“用”了，展平进 case 后没有这个掩护）
+                        // 语句表达式“用”了，展平进 case 后没有这个掩护）。
                         let non_void = t.as_ref().is_some_and(|t| !matches!(t, CTy::Unit));
                         // §4.3：语句结束时释放临时拥有值。place 表达式（局部量、字段、下标）
                         // 指向既有存储，不是临时值，不能被释放。
@@ -9440,6 +9487,11 @@ static void __N___clear(__N__ *m) {
                         while let ExprKind::Group(inner) = &bare.kind {
                             bare = inner;
                         }
+                        // `()` 的槽位读出来是 1 字节占位值（`v_x`、`e->v_x`），语言层
+                        // 是 unit 但 C 侧是普通值，同样要转一次才不报 -Wunused-value；
+                        // `()` 的函数调用本身是 void，不用转。
+                        let unit_place =
+                            matches!(t.as_ref(), Some(CTy::Unit)) && is_place_expr(bare);
                         let tmp_ty = t
                             .filter(|t| self.needs_release(t))
                             .filter(|_| !is_place_expr(bare));
@@ -9475,7 +9527,7 @@ static void __N___clear(__N__ *m) {
                         } else {
                             // 块表达式（`?`、`match` 等）作语句时结果被丢弃，
                             // 显式转 void，避免 cc 的 -Wunused-value 噪声
-                            let stmt = if non_void || e.starts_with("__extension__") {
+                            let stmt = if non_void || unit_place || e.starts_with("__extension__") {
                                 format!("(void)({e})")
                             } else {
                                 e
@@ -19960,5 +20012,53 @@ fn main() {
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(!c.contains("_lx_h0"), "{c}");
         assert!(!c.contains("goto _lx_drop_cleanup"), "{c}");
+    }
+
+    // ---- `()` 落槽（§17.15 / 槽位 1 字节占位）-----------------------------
+
+    #[test]
+    fn unit_value_does_not_land_in_a_c_slot() {
+        // `()` 值的 C 表达式是 void（`lx_nothing()` / `((void)lx_task_wait(..))`），
+        // 不能当初始化器：必须拆成「值当语句求值（副作用保住）+ 槽位置 0」。
+        let (c, d) = gen_c(
+            "fn nothing() {\n    println(7)\n}\n\
+             fn main() {\n    let r = nothing()\n    println(1)\n}",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("lx_nothing();\n    unsigned char v_r = 0;"),
+            "没有拆成「语句 + 占位」：{c}"
+        );
+        assert!(!c.contains("unsigned char v_r = lx_nothing()"), "{c}");
+    }
+
+    #[test]
+    fn unit_task_await_does_not_land_in_a_c_slot() {
+        let (c, d) = gen_c(
+            "fn nothing() {\n    println(7)\n}\n\
+             fn main() {\n    task_group {\n        let h = spawn nothing()\n\
+                 let r = h.await\n        println(1)\n    }\n}",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("((void)lx_task_wait(v_h));"), "{c}");
+        assert!(c.contains("unsigned char v_r = 0;"), "{c}");
+        assert!(!c.contains("unsigned char v_r = ((void)"), "{c}");
+    }
+
+    #[test]
+    fn unit_state_machine_local_uses_placeholder_field() {
+        // 状态机体把 unit 局部量提升进 env：字段类型必须是 1 字节占位，
+        // `void v_v;` 是 incomplete type（C11 6.7.2.1）。
+        let (c, d) = gen_c(
+            "async fn work() {\n    println(7)\n}\n\
+             async fn runner() {\n    yield_now().await\n    let v = work().await\n\
+             println(8)\n}\n\
+             fn main() {\n    task_group {\n        let h = spawn () => {\n\
+             runner().await\n        }\n        h.await\n        println(9)\n    }\n}",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(!c.contains("void v_"), "env 字段成了 void：{c}");
+        assert!(c.contains("unsigned char v_v;"), "{c}");
+        assert!(c.contains("(e->v_v) = 0;"), "{c}");
     }
 }

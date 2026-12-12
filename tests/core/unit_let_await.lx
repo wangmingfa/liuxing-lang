@@ -1,0 +1,13 @@
+// `h.await` 的结果类型是 `()`：原缺陷生成
+// `unsigned char v_r = ((void)lx_task_wait(v_h));`。
+fn nothing() {
+    println(7)
+}
+
+fn main() {
+    task_group {
+        let h = spawn nothing()
+        let r = h.await
+        println(1)
+    }
+}

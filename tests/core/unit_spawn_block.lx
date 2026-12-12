@@ -1,0 +1,8 @@
+// `spawn { … }` 的块没有尾值——任务结果同样是 `()`，走同一条落槽路径。
+fn main() {
+    task_group {
+        let h = spawn { println(7) }
+        let r = h.await
+        println(1)
+    }
+}

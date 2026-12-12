@@ -1,0 +1,21 @@
+// `drop()` 体顶层的局部量已 hoist 到函数头部声明（同样按 1 字节占位），
+// 这里只赋值：unit 值走「先求值、再置 0」。
+fn nothing() {
+    println(7)
+}
+
+struct S {
+    n: i32,
+}
+
+impl S {
+    fn drop() {
+        let r = nothing()
+        println(self.n)
+    }
+}
+
+fn main() {
+    let s = S { n: 5 }
+    println(1)
+}
