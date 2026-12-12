@@ -66,18 +66,26 @@ impl char {
         return self
     }
 
-    // 数字值：'0'..'9' → 0..9，'a'..'z' / 'A'..'Z' → 10..35，其它 None
-    fn to_digit(&self): Option<u32> {
+    // 数字值（Rust `char::to_digit(radix)`）：'0'..'9' → 0..9，
+    // 'a'..'z' / 'A'..'Z' → 10..35；值必须小于 `radix`，否则 None。
+    // `radix == 0` 一律 None；`radix > 36` 不 panic（Rust 会），因为数字值本来 ≤ 35，
+    // 结果与按 36 算完全一致
+    fn to_digit(&self, radix: u32): Option<u32> {
         let b = (self as u32) & 0xFF
+        let mut v: u32 = 0
+        let mut known = true
         if b >= 48 && b <= 57 {
-            return Option::Some(b - 48)
+            v = b - 48
+        } else if b >= 97 && b <= 122 {
+            v = b - 87
+        } else if b >= 65 && b <= 90 {
+            v = b - 55
+        } else {
+            known = false
         }
-        if b >= 97 && b <= 122 {
-            return Option::Some(b - 87)
+        if !known || radix == 0 || v >= radix {
+            return Option::None
         }
-        if b >= 65 && b <= 90 {
-            return Option::Some(b - 55)
-        }
-        return Option::None
+        return Option::Some(v)
     }
 }

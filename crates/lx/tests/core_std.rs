@@ -417,8 +417,16 @@ a
 5
 0
 9
+99
+99
+99
 15
-16
+99
+7
+99
+1
+99
+35
 99
 ";
     assert_eq!(stdout, want, "stderr:\n{stderr}");
