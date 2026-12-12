@@ -18,9 +18,19 @@ fn main() {
     println('A'.to_ascii_lower())
     println('5'.to_ascii_upper())
 
-    println('0'.to_digit().unwrap_or(99))
-    println('9'.to_digit().unwrap_or(99))
-    println('f'.to_digit().unwrap_or(99))
-    println('G'.to_digit().unwrap_or(99))
-    println('!'.to_digit().unwrap_or(99))
+    println('0'.to_digit(10).unwrap_or(99))
+    println('9'.to_digit(10).unwrap_or(99))
+    println('f'.to_digit(10).unwrap_or(99))
+    println('G'.to_digit(10).unwrap_or(99))
+    println('!'.to_digit(10).unwrap_or(99))
+
+    // 任意进制：值必须小于 radix（与 Rust 同口径），radix 0 一律 None
+    println('f'.to_digit(16).unwrap_or(99))
+    println('G'.to_digit(16).unwrap_or(99))
+    println('7'.to_digit(8).unwrap_or(99))
+    println('8'.to_digit(8).unwrap_or(99))
+    println('1'.to_digit(2).unwrap_or(99))
+    println('2'.to_digit(2).unwrap_or(99))
+    println('z'.to_digit(36).unwrap_or(99))
+    println('0'.to_digit(0).unwrap_or(99))
 }
