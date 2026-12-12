@@ -124,6 +124,101 @@ impl str {
         return out
     }
 
+    // 首次出现分隔符处切成两半（`"a=1=2".split_once("=")` → `Some(("a", "1=2"))`）；
+    // 没有则 `None`。空分隔符对齐 Rust：`Some(("", 全串))`
+    fn split_once(&self, sep: str): Option<(str, str)> {
+        let i = core_index_of(self, sep)
+        if i < 0 {
+            return Option::None
+        }
+        let n = self.len() as i64
+        let m = sep.len() as i64
+        return Option::Some((self[0..i], self[i + m..n]))
+    }
+
+    // 最后一次出现处切成两半（`"a=1=2".rsplit_once("=")` → `Some(("a=1", "2"))`）；
+    // 空分隔符对齐 Rust：`Some((全串, ""))`
+    fn rsplit_once(&self, sep: str): Option<(str, str)> {
+        let i = self.rindex_of(sep)
+        if i < 0 {
+            return Option::None
+        }
+        let n = self.len() as i64
+        let m = sep.len() as i64
+        return Option::Some((self[0..i], self[i + m..n]))
+    }
+
+    // 最多切出 `count` 段，剩下的整段留在最后一段（Rust `splitn`）；
+    // `count == 0` 空，`count == 1` 整串一段。空分隔符沿用 `split` 的约定：整串作一段
+    fn splitn(&self, count: usize, sep: str): Vec<str> {
+        // 单出口：借用检查不做流敏感分割，多出口会让 `out` 被标成已移动
+        let mut out: Vec<str> = Vec::new()
+        let n = self.len() as i64
+        let m = sep.len() as i64
+        let total = count as i64
+        if total > 0 {
+            if m == 0 {
+                out.push(self)
+            } else {
+                let mut left = total
+                let mut i: i64 = 0
+                let mut done = false
+                while i <= n && !done {
+                    if left <= 1 {
+                        out.push(self[i..n])
+                        done = true
+                    } else {
+                        let rest = self[i..n]
+                        let j = core_index_of(rest, sep)
+                        if j < 0 {
+                            out.push(rest)
+                            done = true
+                        } else {
+                            out.push(self[i..i + j])
+                            i = i + j + m
+                            left = left - 1
+                        }
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    // 逐字节去掉头尾满足 `f` 的字节，等价 Rust `trim_matches` 的闭包版。
+    // 注意 `char` 是单字节：只对 ASCII 安全，多字节字符可能被从中间切开
+    fn trim_matches(&self, f: fn(char): bool): str {
+        let n = self.len() as i64
+        let mut lo: i64 = 0
+        while lo < n && f(self[lo]) {
+            lo = lo + 1
+        }
+        let mut hi: i64 = n
+        while hi > lo && f(self[hi - 1]) {
+            hi = hi - 1
+        }
+        return self[lo..hi]
+    }
+
+    // 只去头部；`trim_end_matches` 只去尾部
+    fn trim_start_matches(&self, f: fn(char): bool): str {
+        let n = self.len() as i64
+        let mut lo: i64 = 0
+        while lo < n && f(self[lo]) {
+            lo = lo + 1
+        }
+        return self[lo..n]
+    }
+
+    fn trim_end_matches(&self, f: fn(char): bool): str {
+        let n = self.len() as i64
+        let mut hi: i64 = n
+        while hi > 0 && f(self[hi - 1]) {
+            hi = hi - 1
+        }
+        return self[0..hi]
+    }
+
     fn trim_start(&self): str {
         let n = self.len() as i64
         let mut lo: i64 = 0

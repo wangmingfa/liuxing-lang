@@ -1,0 +1,47 @@
+// core/str.lx：split_once / rsplit_once / splitn / trim_matches 族。
+// 语义对齐 Rust 同名方法：切一次（首次 / 末次）、最多切 n 段、按谓词修剪两端。
+
+fn show(o: Option<(str, str)>) {
+    match o {
+        Option::Some((a, b)) => {
+            println(a + "|" + b)
+        }
+        Option::None => {
+            println("<none>")
+        }
+    }
+}
+
+fn main() {
+    // split_once：首次出现处切开，剩余整段留在右边
+    show("a=1=2".split_once("="))
+    show("noeq".split_once("="))
+    // 空分隔符对齐 Rust：左边空串，整串在右
+    show("abc".split_once(""))
+
+    // rsplit_once：最后一次出现处切开
+    show("a=1=2".rsplit_once("="))
+    show("abc".rsplit_once("="))
+    show("abc".rsplit_once(""))
+
+    // splitn：最多 n 段，剩下的整段进最后一段
+    let two = "a,b,c".splitn(2, ",")
+    println(two.join("-"))
+    let one = "a,b,c".splitn(1, ",")
+    println(one.join("-"))
+    let zero = "a,b,c".splitn(0, ",")
+    println(zero.len())
+    let many = "a,b,c".splitn(9, ",")
+    println(many.join("+"))
+    // 空分隔符沿用 split 的约定：整串一段
+    let empty = "abc".splitn(4, "")
+    println(empty.len())
+    println(empty[0])
+
+    // trim_matches 三件套：按谓词修剪，只动两端
+    println("--x--".trim_matches((c) => c == '-'))
+    println("--x--".trim_start_matches((c) => c == '-'))
+    println("--x--".trim_end_matches((c) => c == '-'))
+    println("xxxx".trim_matches((c) => c == 'x').len())
+    println("a--b".trim_matches((c) => c == '-'))
+}
