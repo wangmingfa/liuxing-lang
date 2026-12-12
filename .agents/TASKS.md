@@ -10,7 +10,6 @@
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
 | TLS 帧链（聚合量形式 UB 的根治，独立课题：帧链现行用 TLS 全局，C11 6.7.3p6 下的聚合量语义不稳） | xiaobai-agent | xiaobai/m8-timer | 12-12 20:45（**设计稿已出 + 阶段 0 已修**：7bece7f 状态机路径补预扫描、3d16b69 捕获单元指针走 volatile；**剩阶段 1–4 待做**） | `crates/lx/src/codegen.rs`、`docs/design/流星语言资源、异步与并发设计规范-v1.1.md`、`docs/design/流星语言TLS帧链设计-v1.md`、`crates/lx/tests/unwind_prescan.rs`、`crates/lx/tests/unwind_cell_ptr.rs` |
-| `Vec::iter_mut`（可变迭代器，产出 `Iter<&mut T>`） | doubao | doubao | 12-13 00:20（**设计稿已出待评审**：`docs/design/流星语言可变迭代器设计-v1.md`） | `docs/design/流星语言可变迭代器设计-v1.md` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -19,6 +18,8 @@
 
 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- |
+
+（当前为空：候选都已被认领或做完。新候选从「待决问题」、CI 偶发红、以及 TLS 阶段 1–4 里挑，认领规则同上。）
 | `async fn main` 无 codegen 定义：生成的 C 里有 `static void lx_main(void);` 声明却无定义，链接期 `Undefined symbols: _lx_main` | 小 | `crates/lx/src/codegen.rs` | 已实测（2026-12-12）；入口现在必须写 `fn main() { task_group { let h = spawn () => { runner().await } h.await } }`。改完要补一条用 `async fn main` 的用例 |
 | `lx run` 跑被 `-O1` 编成 SIGSEGV 的程序只返回 rc=1、无任何输出（直接用 `cc -O1` 是 rc=139） | 小 | `crates/lx/src/main.rs`、`crates/lx/src/module.rs` | 驱动层把子进程异常信号吞了；确认后应把信号/退出码透出，报错行也许进 stderr |
 | sema 报 unit 值错误文案自相矛盾：`let u = f()` 后再 `g(u)` 报「期望 `()`，实际 `()`」 | 小 | `crates/lx/src/sema.rs` | 用户 2026-12-12 明确「本轮不动」；一句话说不清边界的先拆：unit 能绑不能传 |
@@ -49,6 +50,7 @@
 | `str` 切分族：`split_once` / `rsplit_once` / `splitn` / `trim_matches` | doubao-agent | doubao | 12-12 19:30 | `3a10717` |
 | 建立任务看板与认领规则 | doubao-agent | doubao | 12-12 10:20 | 见本文件首个提交 |
 | `core/set.lx`：`impl<T: Ord> Set<T>` 的 `is_subset`/`is_disjoint`/`union`/`intersection`/`difference`；codegen 先按 `Set` 名查方法表（原先 `impl Set<T>` 的方法永远找不到，报「只支持直接函数调用」） | doubao | doubao | 12-12 23:30 | 本条提交 |
+| `Vec::iter_mut` / `&mut [T]::iter_mut`（产出 `Iter<&mut T>`，`next` 写元素地址）+ 三处顺带修：`for` 给迭代对象记访问（`let it = v.iter(); v.push` 曾漏诊）、`&mut [T]` 子借用撑长源借用（reborrow）、`&mut Vec` 接收者上的组合子曾生成非法 C | doubao | doubao | 12-13 01:40 | `53fe8d7` |
 
 ## 怎么用（30 秒版）
 
