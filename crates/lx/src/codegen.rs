@@ -3983,7 +3983,12 @@ static void lx_race_cancel(void *envv) {
     lx_future_cancel(e->b);
 }
 
-/* 任务体收尾：pending 归零时唤醒 drain */
+/* 任务体收尾：pending 归零时唤醒 drain。
+   必须在 `lx_task_finish` **之前**调用——finish 置 done 会放走等待方，
+   而等待方（`lx_task_handle_release`）拿到 done 后会立刻 free 句柄；
+   这里还要读 `h->group` / `h->cleanup`，放到 finish 之后就是 UAF
+   （Linux 上 `spawn { … }` + `h.await` 约三分之一概率 SIGSEGV，
+   ASan 报 lx_task_group_task_done 读已释放的 lx_task_handle）。 */
 static void lx_task_group_task_done(lx_task_handle *h) {
     lx_task_group *g;
     if (!h) return;
@@ -12963,11 +12968,11 @@ static void __N___clear(__N__ *m) {
                 };
                 let body_src = if taskified {
                     format!(
-                        "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    /* §10.4：本任务就是保护边界，函数体的报告往这里汇 */\n    lx_cleanup_report *_lx_sink = lx_cleanup_sink;\n    lx_cleanup_sink = &_h->cleanup;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg;\n        lx_panicking = 0;\n        lx_gc_root_remove(_h->tsm_env);\n    }}\n    /* 取消不算失败，只记到 TaskOutcome（§10.1） */\n    if (_h->cancelled) _h->cleanup.cancelled = 1;\n    lx_cleanup_sink = LX_RELOAD(_lx_sink);\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_task_finish(_h);\n    lx_task_group_task_done(_h);\n"
+                        "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    /* §10.4：本任务就是保护边界，函数体的报告往这里汇 */\n    lx_cleanup_report *_lx_sink = lx_cleanup_sink;\n    lx_cleanup_sink = &_h->cleanup;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg;\n        lx_panicking = 0;\n        lx_gc_root_remove(_h->tsm_env);\n    }}\n    /* 取消不算失败，只记到 TaskOutcome（§10.1） */\n    if (_h->cancelled) _h->cleanup.cancelled = 1;\n    lx_cleanup_sink = LX_RELOAD(_lx_sink);\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_task_group_task_done(_h);\n    lx_task_finish(_h);\n"
                     )
                 } else {
                     format!(
-                        "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    /* §10.4：本任务就是保护边界，函数体的报告往这里汇 */\n    lx_cleanup_report *_lx_sink = lx_cleanup_sink;\n    lx_cleanup_sink = &_h->cleanup;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg;\n        lx_panicking = 0;\n    }}\n    /* 取消不算失败，只记到 TaskOutcome（§10.1） */\n    if (_h->cancelled) _h->cleanup.cancelled = 1;\n    lx_cleanup_sink = LX_RELOAD(_lx_sink);\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_task_finish(_h);\n    lx_task_group_task_done(_h);\n"
+                        "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    /* §10.4：本任务就是保护边界，函数体的报告往这里汇 */\n    lx_cleanup_report *_lx_sink = lx_cleanup_sink;\n    lx_cleanup_sink = &_h->cleanup;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg;\n        lx_panicking = 0;\n    }}\n    /* 取消不算失败，只记到 TaskOutcome（§10.1） */\n    if (_h->cancelled) _h->cleanup.cancelled = 1;\n    lx_cleanup_sink = LX_RELOAD(_lx_sink);\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_task_group_task_done(_h);\n    lx_task_finish(_h);\n"
                     )
                 };
                 self.lambdas.push((
@@ -13034,7 +13039,7 @@ static void __N___clear(__N__ *m) {
                     )
                 };
                 let body_src = format!(
-                    "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    /* §10.4：本任务就是保护边界，函数体的报告往这里汇 */\n    lx_cleanup_report *_lx_sink = lx_cleanup_sink;\n    lx_cleanup_sink = &_h->cleanup;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg;\n        lx_panicking = 0;\n    }}\n    /* 取消不算失败，只记到 TaskOutcome（§10.1） */\n    if (_h->cancelled) _h->cleanup.cancelled = 1;\n    lx_cleanup_sink = LX_RELOAD(_lx_sink);\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_task_finish(_h);\n    lx_task_group_task_done(_h);\n"
+                    "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    /* §10.4：本任务就是保护边界，函数体的报告往这里汇 */\n    lx_cleanup_report *_lx_sink = lx_cleanup_sink;\n    lx_cleanup_sink = &_h->cleanup;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg;\n        lx_panicking = 0;\n    }}\n    /* 取消不算失败，只记到 TaskOutcome（§10.1） */\n    if (_h->cancelled) _h->cleanup.cancelled = 1;\n    lx_cleanup_sink = LX_RELOAD(_lx_sink);\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_task_group_task_done(_h);\n    lx_task_finish(_h);\n"
                 );
                 self.lambdas.push((
                     name.clone(),
@@ -18390,6 +18395,21 @@ fn main() {
         assert!(
             c.contains("lx_gc_keep((void *)e);"),
             "main 的 env 没登记成 GC 根（poll 里的分配会把它收走）：{c}"
+        );
+    }
+
+    #[test]
+    fn task_done_runs_before_finish_so_handle_is_not_used_after_release() {
+        // 回归：任务体收尾若先 `lx_task_finish` 再 `lx_task_group_task_done`，
+        // 等待方（release）拿到 done 就 free 句柄，worker 再读 h->group 是 UAF
+        // ——Linux 上 `spawn { … }` + `h.await` 约三分之一概率 SIGSEGV。
+        let (c, d) = gen_c(
+            "fn main() {\n    task_group {\n        let h = spawn { println(7) }\n        let r = h.await\n        println(1)\n    }\n}",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("lx_task_group_task_done(_h);\n    lx_task_finish(_h);"),
+            "任务体收尾顺序反了（不先归还组再置 done 会 UAF）：{c}"
         );
     }
 
