@@ -213,6 +213,15 @@ b
 2
 1
 3
+20
+3
+40
+30
+-9
+3
+30
+7
+8
 ";
     assert_eq!(stdout, want, "stderr:\n{stderr}");
 }

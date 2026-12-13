@@ -248,6 +248,24 @@ impl Vec<T> {
         return self.pop()
     }
 
+    // 摘掉下标 `at` 的元素并返回它，**不保序**：把末尾元素换到 `at` 再 `pop`。
+    // 与 `remove` 的差别只在代价与顺序——`remove` 保序但要挪 O(n) 个元素，
+    // 这里只换一次、O(1)；代价是剩余元素的相对顺序会变。
+    // 越界得 `None`（与 `remove` 同口径，不 panic）。
+    fn swap_remove(&mut self, at: usize): Option<T> {
+        let n = self.len() as i64
+        let i = at as i64
+        if i >= n {
+            return Option::None
+        }
+        let last = n - 1
+        if i != last {
+            let mut s = &mut self[..]
+            s.swap(i, last)
+        }
+        return self.pop()
+    }
+
     // 移除 `[begin, end)` 这段元素，按原顺序装进新向量返回，源向量就地收缩
     // （对标 Rust 的 `Vec::drain(range)`。lx 的方法实参不收区间值，所以拆成两个下标，
     // 与 `split_at` / `rotate_left` 同口径）。
