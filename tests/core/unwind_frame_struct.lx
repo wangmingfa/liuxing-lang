@@ -1,0 +1,22 @@
+// 回归护栏 §9 阶段 1：defer 体里按值读聚合量（结构体字段）。
+// 原缺陷：-O0 正确，-O1/-O2 下 `defer println(s.x)` 打出 73896 之类的垃圾值。
+// 根因是 C11 7.13.2.1——setjmp/longjmp 之间被修改过的自动存储期变量值不确定；
+// 现在清理路径触达的聚合量落在帧链值槽（静态存储期），不受这条约束。
+
+struct P { x: i64 }
+
+fn g(): i64 {
+    let mut s = P { x: 1_i64 }
+    defer println(s.x)
+    let mut i = 0_i64
+    while i < 3 {
+        s.x = s.x + 1_i64
+        i += 1
+    }
+    panic("boom")
+    0_i64
+}
+
+fn main() {
+    println(g())
+}

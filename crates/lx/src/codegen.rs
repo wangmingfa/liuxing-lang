@@ -533,6 +533,10 @@ pub struct Codegen {
     /// ② §5.1：当前嵌套着的作用域降落垫层数（每层一个 `lx_unwind_frame`）。
     /// `return`/`break` 靠它决定要还原几层 `lx_unwind_top`。
     unwind_depth: usize,
+    /// ③ §9 阶段 1：当前嵌套的帧值槽区栈（每块一个 `_fr{fid}`）
+    fr_stack: Vec<FrCtx>,
+    /// 值槽占位符的序号（只用来给每块发一个唯一 token）
+    fr_seq: usize,
     /// ③ §5.1：本函数里「defer 体里按值读」的源码名（进入函数体时的预扫描结果）
     unwind_byval: HashSet<String>,
     /// ③ §5.1：本函数里任何位置取过地址（`&x` / `&mut x`）的源码名。
@@ -732,6 +736,25 @@ fn is_unwind_scalar(t: &CTy) -> bool {
         t,
         CTy::Bool | CTy::Char | CTy::I32 | CTy::U32 | CTy::I64 | CTy::F64
     )
+}
+
+/// ③ §9 阶段 1：一块的帧值槽区（`lx_frg_{fid}` / `_fr{fid}`）。
+/// 值槽按**块**布局，跟着块降落垫一起回收：一个函数体里可能叠着多层块，
+/// 按函数合并会让某块的 `release` 把别块还在用的槽位一起收掉。
+struct FrCtx {
+    /// 块内唯一占位符（真编号要到块体生成完才分配，见 gen_block_impl）
+    token: String,
+    /// 本块已登记的字段（槽位名, 类型），按声明顺序
+    fields: Vec<(String, CTy)>,
+}
+
+/// ③ §9 阶段 1：值槽字段的 C 声明片段。数组必须带维长，
+/// 且落值只能 `memcpy`（C 里数组不能整体赋值）。
+fn payload_field_decl(t: &CTy, name: &str) -> String {
+    match t {
+        CTy::Array(elem, Some(n)) => format!("{} {}[{}]", elem.c(), name, n),
+        _ => format!("{} {}", t.c_slot(), name),
+    }
 }
 
 /// 槽位名 → 源码名：`v_k` 和遮蔽重命名后的 `v_k_r37` 都还原成 `k`。
@@ -968,6 +991,8 @@ fn generate_inner(
         drop_hoist: None,
         drop_ret_label: None,
         unwind_depth: 0,
+        fr_stack: Vec::new(),
+        fr_seq: 0,
         loop_unwind: Vec::new(),
         init_id: 0,
         block_flags: Vec::new(),
@@ -1995,8 +2020,69 @@ static void *lx_gc_new(size_t n);\n\
              /* §5 Panic：清理期的 Panic 被延迟——记录后继续释放，全部处理完再重抛。\n\
                 `lx_panicking` 为真表示已有 Panic 在传播（尚未到顶层），此时再 Panic\n\
                 即 §5.3 的双重 Panic，直接 abort，不再尝试展开。 */\n\
-             typedef struct lx_unwind_frame { struct lx_unwind_frame *prev; jmp_buf jb; } lx_unwind_frame;\n\
+             typedef struct lx_unwind_frame {\n\
+                 struct lx_unwind_frame *prev;\n\
+                 jmp_buf jb;\n\
+                 void *payload;         /* §9 阶段 1：本帧值槽区起点（无值槽时为 NULL） */\n\
+                 uint32_t water;        /* 进帧时的 arena 水位（回收用） */\n\
+                 unsigned char on_heap; /* 值槽区退化走 malloc 时为 1 */\n\
+             } lx_unwind_frame;\n\
              static __thread lx_unwind_frame *lx_unwind_top;\n\
+             /* §9 阶段 1：帧值槽 arena。值槽是静态存储期：C11 7.13.2.1 规定\n\
+                setjmp/longjmp 之间被修改过的自动存储期变量值不定，arena 不走这条，\n\
+                longjmp 回来后读到的必定是最后写进去的值——-O1/-O2 下聚合量\n\
+                打垃圾值的老缺陷就这么止血。 */\n\
+             #define LX_FRAME_ARENA (64u * 1024u)\n\
+             static __thread unsigned char lx_frame_arena[LX_FRAME_ARENA];\n\
+             static __thread uint32_t lx_frame_used;\n\
+             /* 早退路径（return/break/continue）的待回收帧：先出链，清理序列还要读值槽 */\n\
+             #define LX_FRAME_RETIRE_MAX 64\n\
+             static __thread lx_unwind_frame *lx_frame_retire[LX_FRAME_RETIRE_MAX];\n\
+             static __thread int lx_frame_retire_n;\n\
+             static void *lx_frame_enter(lx_unwind_frame *f, size_t n) {\n\
+                 f->prev = lx_unwind_top;\n\
+                 f->water = lx_frame_used;\n\
+                 f->on_heap = 0;\n\
+                 f->payload = (void *)0;\n\
+                 if (n) {\n\
+             uint32_t need = (uint32_t)n;\n\
+             if (lx_frame_used + need <= LX_FRAME_ARENA) {\n\
+                         f->payload = lx_frame_arena + lx_frame_used;\n\
+                         lx_frame_used += (uint32_t)n;\n\
+                     } else {\n\
+                         f->payload = malloc(n);\n\
+                         f->on_heap = 1;\n\
+                     }\n\
+                 }\n\
+                 lx_unwind_top = f;\n\
+                 return f->payload;\n\
+             }\n\
+             /* 出链：只动控制流链，值槽留到清理跑完再回收（§9 阶段 1 的不变式） */\n\
+             static void lx_frame_pop(void) { lx_unwind_top = lx_unwind_top->prev; }\n\
+             static void lx_frame_release(lx_unwind_frame *f) {\n\
+                 if (f->on_heap && f->payload) {\n\
+                     free(f->payload);\n\
+                     f->payload = (void *)0;\n\
+                     f->on_heap = 0;\n\
+                 } else if (f->water < lx_frame_used) {\n\
+                     lx_frame_used = f->water;\n\
+                 }\n\
+             }\n\
+             /* 早退：先出链（控制流不再回本块），值槽挂进 retire 列表 */\n\
+             static void lx_frame_exit(void) {\n\
+                 lx_unwind_frame *f = lx_unwind_top;\n\
+                 lx_unwind_top = f->prev;\n\
+                 if (lx_frame_retire_n < LX_FRAME_RETIRE_MAX) {\n\
+                     lx_frame_retire[lx_frame_retire_n++] = f;\n\
+                 } else {\n\
+                     lx_frame_release(f);\n\
+                 }\n\
+             }\n\
+             static void lx_frame_retire_flush(void) {\n\
+                 while (lx_frame_retire_n > 0) {\n\
+                     lx_frame_release(lx_frame_retire[--lx_frame_retire_n]);\n\
+                 }\n\
+             }\n\
              static __thread int lx_panicking;\n\
              static __thread lx_str lx_panic_msg;\n\
              static void lx_panic_rethrow(void) {\n\
@@ -4903,6 +4989,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let saved_var_expr = std::mem::take(&mut self.var_expr);
         let saved_var_cell = std::mem::take(&mut self.var_cell);
         let saved_unwind = self.unwind_depth;
+        let saved_fr = std::mem::take(&mut self.fr_stack);
         let saved_loop_unwind = std::mem::take(&mut self.loop_unwind);
         let saved_sm = self.sm.take();
         let saved_sm_flags = std::mem::take(&mut self.sm_flags);
@@ -4989,6 +5076,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.var_expr = saved_var_expr;
         self.var_cell = saved_var_cell;
         self.unwind_depth = saved_unwind;
+        self.fr_stack = saved_fr;
         self.loop_unwind = saved_loop_unwind;
         self.sm = saved_sm;
         self.sm_flags = saved_sm_flags;
@@ -5113,6 +5201,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let saved_var_cell = std::mem::take(&mut self.var_cell);
         let saved_sm = self.sm.take();
         let saved_unwind = self.unwind_depth;
+        let saved_fr = std::mem::take(&mut self.fr_stack);
         let saved_loop_unwind = std::mem::take(&mut self.loop_unwind);
         let saved_sm_flags = std::mem::take(&mut self.sm_flags);
         let saved_block_flags = std::mem::take(&mut self.block_flags);
@@ -5204,7 +5293,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         s.push_str("    }\n");
         s.push_str("    lx_unwind_top = _lx_usm.prev;\n");
         // Ready 出口统一尾部：defer（GC_POP）+ 局部量析构（env 字段槽）
-        self.finish_defer_scope(&mut s);
+        self.finish_defer_scope(&mut s, None);
         s.push_str("    return 0;\n");
         s.push_str("}\n\n");
         self.env = saved_env;
@@ -5223,6 +5312,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.var_cell = saved_var_cell;
         self.sm = saved_sm;
         self.unwind_depth = saved_unwind;
+        self.fr_stack = saved_fr;
         self.loop_unwind = saved_loop_unwind;
         self.sm_flags = saved_sm_flags;
         self.block_flags = saved_block_flags;
@@ -5352,7 +5442,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.flat_groups.pop();
         self.task_groups.pop();
         // 组体作用域收尾：defer（LIFO）+ 局部量析构，然后正常 drain
-        self.finish_defer_scope(s);
+        self.finish_defer_scope(s, None);
         let end = Self::guard_call("_lx_rep", site, &format!("lx_task_group_end({gexpr});"));
         let _ = writeln!(s, "    {end}");
         let _ = self.defers.pop();
@@ -6012,6 +6102,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let saved_var_cell = std::mem::take(&mut self.var_cell);
         let saved_sm = self.sm.take();
         let saved_unwind = self.unwind_depth;
+        let saved_fr = std::mem::take(&mut self.fr_stack);
         let saved_loop_unwind = std::mem::take(&mut self.loop_unwind);
         let saved_sm_flags = std::mem::take(&mut self.sm_flags);
         let saved_block_flags = std::mem::take(&mut self.block_flags);
@@ -6094,7 +6185,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let sm_flags_here = std::mem::take(&mut self.sm_flags);
         // Ready 出口统一尾部：defer（GC_POP）+ 局部量析构（env 字段槽）
         let mut ready_tail = String::new();
-        self.finish_defer_scope(&mut ready_tail);
+        self.finish_defer_scope(&mut ready_tail, None);
         // 恢复上下文（typedef/lambda 收集要引用恢复前的自有数据，先拼好）
         let mut td = String::new();
         let _ = writeln!(td, "typedef struct {env_name} {{");
@@ -6129,6 +6220,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.var_cell = saved_var_cell;
         self.sm = saved_sm;
         self.unwind_depth = saved_unwind;
+        self.fr_stack = saved_fr;
         self.loop_unwind = saved_loop_unwind;
         self.sm_flags = saved_sm_flags;
         self.block_flags = saved_block_flags;
@@ -6299,6 +6391,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let saved_var_expr = std::mem::take(&mut self.var_expr);
         let saved_var_cell = std::mem::take(&mut self.var_cell);
         let saved_unwind = self.unwind_depth;
+        let saved_fr = std::mem::take(&mut self.fr_stack);
         let saved_site = self.site_span.replace(m.span.start);
         self.env.clear();
         self.ret = sig.ret.clone();
@@ -6389,6 +6482,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.in_defer_body = saved_in_defer;
         self.fn_ret = saved_fn_ret;
         self.unwind_depth = saved_unwind;
+        self.fr_stack = saved_fr;
         self.site_span.set(saved_site);
         s
     }
@@ -9045,7 +9139,7 @@ static void __N___clear(__N__ *m) {
     }
 
     /// 正常退出当前词法作用域：先执行 defer（§4.7），再逆序释放局部量，最后弹出该层
-    fn finish_defer_scope(&mut self, out: &mut String) {
+    fn finish_defer_scope(&mut self, out: &mut String, release: Option<&str>) {
         let scope = self.defers.pop().unwrap_or_default();
         for d in scope.iter().rev() {
             if d.text == GC_POP {
@@ -9063,6 +9157,10 @@ static void __N___clear(__N__ *m) {
         // §9.4：本层的清理失败（含展开期 Panic）先并进保护边界的报告——
         // longjmp 之后本帧的报告就没了，来不及再归并。
         let _ = writeln!(out, "{}lx_cleanup_flush(&_lx_rep);", indent);
+        // ③ §9 阶段 1：清理全部跑完才回收本块的值槽（清理序列还要读它）
+        if let Some(r) = release {
+            let _ = writeln!(out, "{}{}", indent, r);
+        }
         let _ = writeln!(out, "{}LX_RETHROW_IF_PANICKING();", indent);
         let _ = (drops, scope);
     }
@@ -9083,11 +9181,61 @@ static void __N___clear(__N__ *m) {
             .count()
     }
 
+    /// ③ §9 阶段 1：这个槽位能不能搬进帧值槽。
+    /// 只搬「清理路径触达的聚合量」：`byval ∖ addr` 且非标量（标量阶段 2 才收）。
+    /// 取过地址的先不动：`volatile T *` 会传染 GC 根与 drop 形参（§5.2 的坑）。
+    fn payload_ok(&self, name: &str, t: &CTy) -> bool {
+        if self.sm.is_some() || self.drop_hoist.is_some() {
+            return false;
+        }
+        if is_unwind_scalar(t) || matches!(t, CTy::Array(_, None)) {
+            return false;
+        }
+        if !self.unwind_byval.contains(name) || self.unwind_addr.contains(name) {
+            return false;
+        }
+        !self.fr_stack.is_empty()
+    }
+
+    /// ③ §9 阶段 1：登记并返回值槽的 C 表达式（`_fr{fid}->v_x`）；不进链时 None。
+    fn payload_home(&mut self, name: &str, slot: &str, t: &CTy) -> Option<String> {
+        if !self.payload_ok(name, t) {
+            return None;
+        }
+        let fr = self.fr_stack.last_mut()?;
+        let token = fr.token.clone();
+        if !fr.fields.iter().any(|(f, _)| f == slot) {
+            fr.fields.push((slot.to_string(), t.clone()));
+        }
+        Some(format!("_fr{token}->{slot}"))
+    }
+
+    /// ③ §9 阶段 1：当前函数里是否已有块把槽位搬进了帧值槽
+    fn has_payload(&self) -> bool {
+        self.fr_stack.iter().any(|f| !f.fields.is_empty())
+    }
+
     /// ② §5.1：离开 `base` 以上的降落垫层时把 `lx_unwind_top` 退回去。
     /// 每层的 `prev` 就是外层，逐层退即可；`base` 等于当前深度时是空操作。
     fn restore_unwind_to(&self, base: usize, out: &mut String) {
-        for _ in base..self.unwind_depth {
-            let _ = writeln!(out, "{}lx_unwind_top = lx_unwind_top->prev;", self.indent());
+        // ③ §9 阶段 1：值槽区帧必须走 `lx_frame_exit()`——先出链（控制流不再回本块），
+        // 值槽挂进 retire 列表，等清理序列读完再回收。
+        //
+        // 逐层看：有值槽的层用原语，无值槽的层保持裸出链。两者不能混——
+        // 裸压栈只写了 `prev`，`payload/water/on_heap` 是未初始化的栈垃圾，
+        // 把它交给 `lx_frame_release` 会去 `free` 一个野指针。
+        // （也正因为如此，无值槽的块压栈、出链、生成的 C 一字不改。）
+        let lo = base.min(self.fr_stack.len());
+        let levels: Vec<bool> = self.fr_stack[lo..]
+            .iter()
+            .map(|f| !f.fields.is_empty())
+            .collect();
+        for payload in levels.iter().rev() {
+            if *payload {
+                let _ = writeln!(out, "{}lx_frame_exit();", self.indent());
+            } else {
+                let _ = writeln!(out, "{}lx_unwind_top = lx_unwind_top->prev;", self.indent());
+            }
         }
     }
 
@@ -9106,15 +9254,59 @@ static void __N___clear(__N__ *m) {
             return;
         }
         self.cancel_groups_on_exit(out);
-        // ② §5.1：清理序列跑在「降落垫已收」的状态上，先把 `lx_unwind_top` 退回函数入口
-        self.restore_unwind_to(0, out);
         let has_defers = self
             .defers
             .iter()
             .any(|s| s.iter().any(|e| e.text != GC_POP))
             || self.cleanups.iter().any(|s| !s.is_empty());
+        // ③ §9 阶段 1：有帧值槽时先把返回值算进临时量。值槽在出链时挂进 retire
+        // 列表、清理跑完才回收——返回表达式里如果还在读 `_frK->v_x`，
+        // 必须在出链之前算完。
+        let payload = self.has_payload();
+        let mut payload_ret: Option<String> = None;
+        if payload {
+            match e {
+                Some(e) if self.fn_ret != CTy::Unit => {
+                    let r = self.fn_ret.clone();
+                    let (v, vt) = self.expr_expect(e, Some(r.clone()));
+                    let tmp = format!("_ret{}", self.block_id);
+                    self.block_id += 1;
+                    let _ = writeln!(
+                        out,
+                        "{}{} {} = {};",
+                        self.indent(),
+                        r.c(),
+                        tmp,
+                        coerce(&vt, &r, v)
+                    );
+                    payload_ret = Some(tmp);
+                }
+                Some(e) => {
+                    let (v, _) = self.expr(e);
+                    let _ = writeln!(out, "{}(void)({});", self.indent(), v);
+                }
+                None => {}
+            }
+        }
+        // ② §5.1：清理序列跑在「降落垫已收」的状态上，先把 `lx_unwind_top` 退回函数入口
+        self.restore_unwind_to(0, out);
         if !has_defers {
             let gc = self.gc_pending();
+            if payload {
+                if gc > 0 {
+                    self.gc_pops_for_return(out);
+                }
+                let _ = writeln!(out, "{}lx_frame_retire_flush();", self.indent());
+                match &payload_ret {
+                    Some(t) => {
+                        let _ = writeln!(out, "{}return {};", self.indent(), t);
+                    }
+                    None => {
+                        let _ = writeln!(out, "{}return;", self.indent());
+                    }
+                }
+                return;
+            }
             match e {
                 Some(e) if self.fn_ret != CTy::Unit => {
                     let r = self.fn_ret.clone();
@@ -9142,30 +9334,44 @@ static void __N___clear(__N__ *m) {
         let r = self.fn_ret.clone();
         match e {
             Some(e) if r != CTy::Unit => {
-                let (v, vt) = self.expr_expect(e, Some(r.clone()));
-                let tmp = format!("_ret{}", self.block_id);
-                self.block_id += 1;
-                let _ = writeln!(
-                    out,
-                    "{}{} {} = {};",
-                    self.indent(),
-                    r.c(),
-                    tmp,
-                    coerce(&vt, &r, v)
-                );
+                let tmp = if let Some(t) = payload_ret.clone() {
+                    t
+                } else {
+                    let (v, vt) = self.expr_expect(e, Some(r.clone()));
+                    let t = format!("_ret{}", self.block_id);
+                    self.block_id += 1;
+                    let _ = writeln!(
+                        out,
+                        "{}{} {} = {};",
+                        self.indent(),
+                        r.c(),
+                        t,
+                        coerce(&vt, &r, v)
+                    );
+                    t
+                };
                 self.append_defers(0, out);
                 self.append_cleanups(0, out);
+                if payload {
+                    let _ = writeln!(out, "{}lx_frame_retire_flush();", self.indent());
+                }
                 // §5.2：清理期 Panic 优先于返回值，先把延迟的 Panic 继续抛
                 let _ = writeln!(out, "{}lx_cleanup_flush(&_lx_rep);", self.indent());
                 let _ = writeln!(out, "{}LX_RETHROW_IF_PANICKING();", self.indent());
                 let _ = writeln!(out, "{}return {};", self.indent(), tmp);
             }
             Some(e) => {
-                // 同上：unit 返回值的尾表达式加 `(void)` 标掉丢弃
-                let (v, _) = self.expr(e);
-                let _ = writeln!(out, "{}(void)({});", self.indent(), v);
+                // 同上：unit 返回值的尾表达式加 `(void)` 标掉丢弃。
+                // ③ §9 阶段 1：值槽路径下已经在外链前求过值，这里不重复求（免受双副作用）。
+                if !payload {
+                    let (v, _) = self.expr(e);
+                    let _ = writeln!(out, "{}(void)({});", self.indent(), v);
+                }
                 self.append_defers(0, out);
                 self.append_cleanups(0, out);
+                if payload {
+                    let _ = writeln!(out, "{}lx_frame_retire_flush();", self.indent());
+                }
                 let _ = writeln!(out, "{}lx_cleanup_flush(&_lx_rep);", self.indent());
                 let _ = writeln!(out, "{}LX_RETHROW_IF_PANICKING();", self.indent());
                 let _ = writeln!(out, "{}return;", self.indent());
@@ -9173,6 +9379,9 @@ static void __N___clear(__N__ *m) {
             None => {
                 self.append_defers(0, out);
                 self.append_cleanups(0, out);
+                if payload {
+                    let _ = writeln!(out, "{}lx_frame_retire_flush();", self.indent());
+                }
                 let _ = writeln!(out, "{}lx_cleanup_flush(&_lx_rep);", self.indent());
                 let _ = writeln!(out, "{}LX_RETHROW_IF_PANICKING();", self.indent());
                 let _ = writeln!(out, "{}return;", self.indent());
@@ -9220,6 +9429,17 @@ static void __N___clear(__N__ *m) {
         self.cleanups.push(Vec::new());
         self.block_flags.push(Vec::new());
         self.unwind_depth += 1;
+        // ③ §9 阶段 1：值槽区先要一个块内唯一的占位符——字段是边生成边登记的
+        // （`let` 声明点才知道谁要进链），而编号必须等块体生成完再分配：
+        // 阶段 0 的取号点就在那里，提前取号会让 `block_id` 整体偏移，
+        // 所有生成的 C 名字（`_lx_u*` / `_ret*` / `m_loop*` / `_cell_*`）跟着变。
+        // 块体里的占位符在块尾统一换成真编号。
+        let fr_token = format!("\u{1}fr{}", self.fr_seq);
+        self.fr_seq += 1;
+        self.fr_stack.push(FrCtx {
+            token: fr_token.clone(),
+            fields: Vec::new(),
+        });
         let mut s = String::new();
         self.gc_scope_outer();
         let n = b.stmts.len();
@@ -9234,17 +9454,30 @@ static void __N___clear(__N__ *m) {
             }
             s.push_str(&self.gen_stmt(st));
         }
+        let fr = self.fr_stack.pop().unwrap_or(FrCtx {
+            token: fr_token.clone(),
+            fields: Vec::new(),
+        });
         let mut clean = String::new();
-        self.finish_defer_scope(&mut clean);
+        let rel = if fr.fields.is_empty() {
+            None
+        } else {
+            Some(format!("lx_frame_release(&_lx_u{fr_token});"))
+        };
+        self.finish_defer_scope(&mut clean, rel.as_deref());
         let flags = self.block_flags.pop().unwrap_or_default();
         self.unwind_depth -= 1;
         self.env = saved_env;
         self.var_expr = saved_var_expr;
         self.var_cell = saved_var_cell;
-        // ② §5.1 作用域降落垫：本块的清理序列只写一份，正常退出与 Panic 展开
-        // 走同一段代码（C 层靠 if/else 自然落到清理序列，不需要 goto）。
+        // ③ §9 阶段 1：取号点与阶段 0 完全一致（块体之后、发前言之前）。
+        // 没进链的块占位符不会出现在任何输出里，生成的 C 一字不改。
         let fid = self.block_id;
         self.block_id += 1;
+        let s = s.replace(&fr_token, &fid.to_string());
+        let clean = clean.replace(&fr_token, &fid.to_string());
+        // ② §5.1 作用域降落垫：本块的清理序列只写一份，正常退出与 Panic 展开
+        // 走同一段代码（C 层靠 if/else 自然落到清理序列，不需要 goto）。
         let indent = self.indent();
         let mut out = String::new();
         // §5.1：标志必须在 `goto _lx_clean_*` 之前初始化，否则跳过去拿到的是垃圾。
@@ -9260,8 +9493,21 @@ static void __N___clear(__N__ *m) {
             );
         }
         let _ = writeln!(out, "{indent}lx_unwind_frame _lx_u{fid};");
-        let _ = writeln!(out, "{indent}_lx_u{fid}.prev = lx_unwind_top;");
-        let _ = writeln!(out, "{indent}lx_unwind_top = &_lx_u{fid};");
+        if fr.fields.is_empty() {
+            let _ = writeln!(out, "{indent}_lx_u{fid}.prev = lx_unwind_top;");
+            let _ = writeln!(out, "{indent}lx_unwind_top = &_lx_u{fid};");
+        } else {
+            // ③ §9 阶段 1：只含「本块要进链的槽位」的结构体，值槽落在帧 arena
+            let _ = writeln!(out, "{indent}typedef struct lx_frg_{fid} {{");
+            for (fname, ft) in &fr.fields {
+                let _ = writeln!(out, "{indent}    {};", payload_field_decl(ft, fname));
+            }
+            let _ = writeln!(out, "{indent}}} lx_frg_{fid};");
+            let _ = writeln!(
+                out,
+                "{indent}lx_frg_{fid} *_fr{fid} = (lx_frg_{fid} *)lx_frame_enter(&_lx_u{fid}, sizeof(lx_frg_{fid}));"
+            );
+        }
         let _ = writeln!(out, "{indent}lx_gc_scope_push();");
         let _ = writeln!(out, "{indent}if (lx_setjmp(_lx_u{fid}.jb) != 0) {{");
         let _ = writeln!(out, "{indent}    lx_panic_note(&_lx_rep);");
@@ -9269,7 +9515,12 @@ static void __N___clear(__N__ *m) {
         let _ = writeln!(out, "{indent}}}");
         out.push_str(&s);
         let _ = writeln!(out, "{indent}_lx_clean_{fid}:;");
-        let _ = writeln!(out, "{indent}lx_unwind_top = _lx_u{fid}.prev;");
+        if fr.fields.is_empty() {
+            let _ = writeln!(out, "{indent}lx_unwind_top = _lx_u{fid}.prev;");
+        } else {
+            // 出链只动控制流；值槽留到清理跑完再回收（见 finish_defer_scope 的 release）
+            let _ = writeln!(out, "{indent}lx_frame_pop();");
+        }
         out.push_str(&clean);
         out
     }
@@ -9331,7 +9582,7 @@ static void __N___clear(__N__ *m) {
         if !gc_closed {
             self.gc_scope_close(&mut code);
         }
-        self.finish_defer_scope(&mut code);
+        self.finish_defer_scope(&mut code, None);
         self.depth -= 1;
         // 块尾有清理（defer / 局部量释放）时，尾表达式的赋值不是语句表达式的最后一句，
         // 必须再补一次 `var;` 把值交出去（否则整个块降为 void）
@@ -9439,6 +9690,12 @@ static void __N___clear(__N__ *m) {
                     self.var_cell.insert(name.clone(), cell);
                     return s;
                 }
+                // ③ §9 阶段 1：清理路径触达的聚合量搬进帧值槽（静态存储期，
+                // longjmp 之后读到的必定是最后写进去的值）。
+                let payload = self.payload_home(name, &slot, &t);
+                if let Some(pe) = &payload {
+                    self.var_expr.insert(name.to_string(), pe.clone());
+                }
                 self.mark_moves_in_expr(init);
                 // §7.3：`drop()` 体顶层的局部量已 hoist 到函数顶部声明，
                 // 这里只做赋值并置「已初始化」标志，释放统一在出口执行
@@ -9464,6 +9721,40 @@ static void __N___clear(__N__ *m) {
                     .cloned()
                     .unwrap_or_else(|| slot.clone());
                 let flag = self.register_drop_local_flag(name, &slot_ref, &t);
+                if let Some(pe) = &payload {
+                    // 值槽：只赋值，不再声明 C 局部量
+                    match &t {
+                        CTy::Array(elem, Some(n)) => match array_init_brace(&e, elem, *n) {
+                            // C 里数组不能整体赋值，值槽只能 memcpy
+                            Some(init) => {
+                                let _ = writeln!(
+                                    s,
+                                    "{}memcpy({pe}, ({}[{}]){}, sizeof {pe});",
+                                    self.indent(),
+                                    elem.c(),
+                                    n,
+                                    init
+                                );
+                            }
+                            None => {
+                                let _ = writeln!(
+                                    s,
+                                    "{}memcpy({pe}, {}, sizeof {pe});",
+                                    self.indent(),
+                                    e
+                                );
+                            }
+                        },
+                        _ => {
+                            let _ = writeln!(s, "{}{} = {};", self.indent(), pe, e);
+                        }
+                    }
+                    self.gc_root(&mut s, &t, pe);
+                    if let Some(f) = &flag {
+                        let _ = writeln!(s, "{}{} = 1;", self.indent(), f);
+                    }
+                    return s;
+                }
                 match &t {
                     CTy::Closure { .. } => {
                         let _ = writeln!(s, "{}lx_closure {slot} = {e};", self.indent());
@@ -9957,6 +10248,9 @@ static void __N___clear(__N__ *m) {
                 self.restore_unwind_to(unwind_base, &mut s);
                 self.append_defers(base, &mut s);
                 self.append_cleanups(cleanup_base, &mut s);
+                if self.has_payload() {
+                    let _ = writeln!(s, "{}lx_frame_retire_flush();", self.indent());
+                }
                 let _ = writeln!(s, "{}LX_RETHROW_IF_PANICKING();", self.indent());
                 let _ = writeln!(s, "{}break;", self.indent());
             }
@@ -9967,6 +10261,9 @@ static void __N___clear(__N__ *m) {
                 self.restore_unwind_to(unwind_base, &mut s);
                 self.append_defers(base, &mut s);
                 self.append_cleanups(cleanup_base, &mut s);
+                if self.has_payload() {
+                    let _ = writeln!(s, "{}lx_frame_retire_flush();", self.indent());
+                }
                 let _ = writeln!(s, "{}LX_RETHROW_IF_PANICKING();", self.indent());
                 let _ = writeln!(s, "{}continue;", self.indent());
             }
@@ -10126,6 +10423,7 @@ static void __N___clear(__N__ *m) {
         let saved_fn_ret = self.fn_ret.clone();
         let saved_depth = self.depth;
         let saved_unwind = self.unwind_depth;
+        let saved_fr = std::mem::take(&mut self.fr_stack);
         let saved_defers = std::mem::take(&mut self.defers);
         let saved_cleanups = std::mem::take(&mut self.cleanups);
         let saved_loops = std::mem::take(&mut self.loop_defers);
@@ -10234,6 +10532,7 @@ static void __N___clear(__N__ *m) {
         self.var_expr = saved_var_expr;
         self.var_cell = saved_var_cell;
         self.unwind_depth = saved_unwind;
+        self.fr_stack = saved_fr;
 
         let ptr_params = {
             let mut v = vec!["void *_env".to_string()];
@@ -11179,7 +11478,7 @@ static void __N___clear(__N__ *m) {
         if target.is_some() && !consumed {
             self.err("LX0236", "`if` 分支缺少值", Span::default());
         }
-        self.finish_defer_scope(&mut s);
+        self.finish_defer_scope(&mut s, None);
         s
     }
 
@@ -20061,7 +20360,9 @@ fn main() {
              fn main() { let mut c = Conn { fd: 1 } defer c.close() }",
         );
         assert!(d.is_empty(), "实际：{d:?}");
-        assert!(c.contains("Conn_close(&v_c)"), "{c}");
+        // §9 阶段 1：`c` 是清理路径触达的聚合量，落在帧值槽里（arena 上的
+        // 静态存储期），展开后调用拿到的是值槽地址，不是自动存储期局部量
+        assert!(c.contains("Conn_close(&") && c.contains("->v_c)"), "{c}");
         // Err 变体序号 + 整数载荷直接当 code；close 记录带自己的站点（§9.3）
         assert!(c.contains("if (_lx_cl.tag == 1)"), "{c}");
         assert!(c.contains("LX_CK_CLOSE, (int32_t)(_lx_cl.u.Err.f0)"), "{c}");

@@ -207,7 +207,9 @@ static __thread unsigned char lx_frame_arena[LX_FRAME_ARENA];
 static __thread uint32_t lx_frame_used;
 ```
 
-值槽区按函数布局，由 codegen 生成一个只含「需要进链的槽位」的结构体（字段顺序按声明顺序，便于调试时看地址）：
+值槽区**按块布局**（初稿写的是「按函数」，落地时校正）：每块一个 `lx_frg_{fid}`，与块降落垫 `_lx_u{fid}` 一一对应。原因：装帧点在 `gen_block_impl`，一个函数体里可能叠着多层块降落垫，各层 payload 必须各自回收（`lx_frame_release` 在各自块尾）；若按函数合并成一份，某一块的 `release` 会把还在用的兄弟/外层槽位一起收掉。
+
+结构体只含「本块需要进链的槽位」（字段顺序按声明顺序，便于调试时看地址）：
 
 ```c
 typedef struct lx_frg_31 {
@@ -217,6 +219,14 @@ typedef struct lx_frg_31 {
 ```
 
 **字段类型必须走 `CTy::c_slot()`**（`unit` → `unsigned char`），否则 `()` 类型的槽位会生成 `void` 字段——非法 C。这是第 1 项（`let r = h.await`）的同一个坑，不要重复踩。
+
+**数组字段只能 `memcpy` 落值**（初稿漏了这条）：C 里数组不能整体赋值，`_fr31->v_a = (int64_t[3]){1,2,3};` 直接编不过。声明点必须发
+
+```c
+memcpy(_fr31->v_a, (int64_t[3]){1, 2, 3}, sizeof _fr31->v_a);
+```
+
+后续整数组赋值同理（数组字面量走复合字面量，`sizeof` 取槽位本身）。
 
 ### 3.2 为什么这样就「不适用」：三条腿
 
@@ -473,6 +483,25 @@ lx_frame_reset(base_water);                /* release：强制归零，自愈 */
 | `LX_GUARD` | 2026 | 不变（自带帧，套一层即可） | — |
 | `gen_tsm` 字段（`e->v_k`） | 6068 附近模板 | 明确不进链，只加注释与守卫（§3.6） | 1 |
 
+#### 6.1.1 阶段 1 实际落地（2026-12-13，与上表的偏差回写在这里）
+
+落地了的：
+
+- 帧头扩到 5 字段（`prev` / `jb` / `payload` / `water` / `on_heap`），加 64 KiB 线程静态 arena、64 项 retire 列表，五个原语 `lx_frame_enter` / `lx_frame_pop` / `lx_frame_release` / `lx_frame_exit` / `lx_frame_retire_flush`。
+- `gen_block_impl`：有值槽的块发 `typedef struct lx_frg_{fid}` + `lx_frame_enter`，出链走 `lx_frame_pop()`，块尾 `finish_defer_scope` 的 `release` 参数补 `lx_frame_release()`。
+- 声明点与读侧：`StmtKind::Let` 的普通分支早退把聚合量的值落进 `_fr{fid}->v_x`（数组走 `memcpy`），`var_expr[name]` 直接指到值槽，读写与取址共用一个 lvalue。
+- `gen_return_impl`：返回值先算进 `_ret{n}` 临时量，再出链 / retire，最后 `return`；`Break` / `Continue` 同样先 `lx_frame_retire_flush()`。
+- `restore_unwind_to` **逐层判定**：只有 `fields` 非空的层能走 `lx_frame_exit()`，裸压栈的层仍只改 `lx_unwind_top`（裸帧的 `payload` / `water` / `on_heap` 是未初始化的栈垃圾，交给 `lx_frame_release` 会 `free` 野指针）。
+- 值槽取号点保持在块体之后（块首只发一个块内唯一占位符，块尾替换成真编号），所以没进链的程序生成的 C 与阶段 0 一字不改。
+
+没落地的（归后面的阶段，不是漏改）：
+
+- `lx_frame_reset(water)` / `LX_FRAME_BALANCED` / `LX_SLOT`：阶段 2–4。
+- 十处手写帧点（`LX_GUARD`、`lx_rt_run`、`gen_async_poll`、`gen_spawn_taskified`、线程体、spawn 包装）仍裸压栈，不参与值槽；裸帧交给 `lx_frame_exit()` 有野指针风险，所以本轮一律保留。
+- 标量仍走 `volatile`；`LX_RELOAD` 未退；sema 与语法未动。
+- `?` 提前返回路径不调 `restore_unwind_to`（帧链泄漏）是**既有**缺陷，不属于阶段 1，已登记。
+- 进链的 `let` 还会留一条没用到的局部声明（`Conn v_c;`），纯 cosmetic，阶段 4 裁空帧时一并收。
+
 ### 6.2 测试与文档
 
 | 文件 | 改什么 |
@@ -494,8 +523,8 @@ lx_frame_reset(base_water);                /* release：强制归零，自愈 */
 
 | 项 | 数值 |
 | --- | --- |
-| 帧头 | 160 B → 184 B（+24 B，`sizeof(jmp_buf)=148` 实测） |
-| 值槽区 | 每函数 `sizeof(lx_frg_N)`，与 `byval ∪ addr` 的字节和相同 |
+| 帧头 | 160 B → **176 B**（+16 B；实测 `sizeof(lx_unwind_frame)=176`、`sizeof(jmp_buf)=148`，`8+148+8+4+1=169` 被对齐补齐到 176——原估 184 偏高 8 B） |
+| 值槽区 | **每块**一个 `sizeof(lx_frg_{fid})`（§3.1 已校正：按块不按函数），与「本块要进链的字段」字节和相同；无字段的块不发结构体，传 `0` |
 | 嵌套 100 层 | 栈 +2.4 KB |
 | 静态 arena | 每线程 64 KiB（可调）；4 线程 = 256 KiB |
 
@@ -509,6 +538,11 @@ lx_frame_reset(base_water);                /* release：强制归零，自愈 */
 | 读侧 `LX_SLOT` | 一次 load | 已有 `LX_RELOAD` 同量级 |
 
 实测方案（写进 PR 描述）：`bench/unwind_loop.lx`（1e8 次自增 + 一个 defer 读），分别用旧/新 codegen 在 `-O0/-O1/-O2` 各跑 3 次取中位数；另附 `examples/` 全量 md5 对照。
+
+阶段 1 实测（2026-12-13）：
+
+- 进链的都是聚合量，本来就在内存里；`-O1` 下 defer 闭包调用 200M 次，阶段 0 的基线 3.49–3.64 s → 3.61–3.72 s（约 +4%，与阶段 0 引入闭包那笔同量级），没有额外可观测代价。
+- **`examples/` 的 md5 对照不再是可靠门禁**：`lx build --emit-c` 的输出依赖哈希迭代顺序（同一份二进制连跑两次，`examples/race.lx` 的生成 C md5 就不同——多个 `lx_*_poll` 的发射顺序会变）。所以门禁改成**行为等价**：75 个 example 用旧/新 codegen 各自生成 C、`cc -O1` 编译、跑，比对 stdout + 退出码 → 74 个完全一致；`spawn_blocking_storm` 是**既有**偶发 SIGSEGV（旧二进制 5 次里也崩 1 次，与新改动无关，不崩时输出 md5 相同）。
 
 ### 7.4 ABI
 
