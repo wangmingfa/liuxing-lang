@@ -27,7 +27,6 @@
 
 | 优先级 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- | --- |
-| P1 | 分支里的早期 `return` 把局部量记成整体 move，后续路径误报 `LX0201`：`let mut out: Vec<T> = Vec::new()` → `if k > 0 { return out }` → 走到 while 里 `out.push(x)` 就报「值已有字段被移动（`整体`），不能再整体使用」，`return out` 再报一次。`locals[].moved` 的记账不流敏感，`return` 那条路径上移走的值在 fall-through 路径上没被恢复 | 中 | `crates/lx/src/sema.rs`（`access` 记账、`if` 分支合并、`ExprKind::Return`） | 12-13 做 `Vec::drain` 时实测：generic `impl<T>` 里带早退的版本编不过，去掉早退改成 `if k > 0 { … }` 才通（非泛型 + `Copy` 元素不暴露）。修法二选一：① `if`/`match` 各分支前后快照 `moved` 再合并，只在一侧移出的路径按未移动处理；② `return` 之后把当前块剩余语句标成不可达、不再继续记账 |
 | P1 | `Vec::retain_mut(f: fn(&mut T): bool)`：`retain` 只给 `&T`，「就地改 + 顺手删」做不到 | 小 | `core/vec.lx`、`crates/lx/src/codegen.rs` | 比照 `retain` 的语句表达式展开，注意删元素时游标别跳；补 `tests/core` 用例 |
 | P1 | `for (k, v) in map` 双绑定循环头（现在只能 `for p in m.pairs()`） | 中 | `crates/lx/src/parser.rs`、`sema.rs`、`codegen.rs` | 先定范围：只对 `Map` 迭代器特判，还是做成通用元组解构；别顺手动 `for x in v` 的单绑定快路径 |
 | P1 | TLS 帧链 阶段 3：`addr` 槽位入链（GC 根生命周期审查）+ `LX_RELOAD` 退场（阶段 2 已合：`daca2c8`；按 `docs/design/流星语言TLS帧链设计-v1.md` §9，剩阶段 3–4，**不要跳阶段**） | 中偏大 | `crates/lx/src/codegen.rs`、`docs/design/流星语言TLS帧链设计-v1.md` | 第 3 阶段的验收是 `debug_check_vol_addr` 断言删除并换成「取地址的槽位也在链上」；前提是 GC 根生命周期先审一遍（`addr` 槽位里的指针会让标记阶段多一条根）；`LX_RELOAD` 目前是 `volatile` 的最后一层保险，它退场前要确认阶段 2 的 fixture 三档全绿 |
@@ -84,6 +83,7 @@
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
 | `f64` 补 `sqrt`/`floor`/`ceil`/`pow`(u32)/`powf`(f64)：`sema.rs` 浮点白名单 + `codegen.rs` 方法生成（生成 C 加 `math.h`）+ `main.rs` 链接期 `-lm`；教程 4.8 更新、补 codegen 内嵌测试。端到端验 `2.25.sqrt()=1.5`/`pow(3)=11.3906`/`powf(1.5)=3.375`，边界与错误路径（指数非 u32 报 LX0211）均正确；四条门禁全绿（643 项测试） | workbuddy-agent | wb/f64-math | 12-13 21:30 | 本条提交 |
+| 分支里的早期 `return` 不再泄漏 move 记账：`if` / `match` 各分支分别快照 `locals[].moved`，汇合点取「快照 ∪ 会落回的分支」，**发散分支**（`return` / `break` / `continue`、两分支都不落回的 `if`、全臂不落回的 `match`）不参与合并——它到不了后面的语句。块级发散用新字段 `last_block_diverged`（块内出现过 `Ty::Never` 语句）判定，一并覆盖「块中间就 `return`、后面是死代码」的情形。修前 `if k > 0 { return out }` 之后的 `out.push(x)`/`return out` 在 generic `impl<T>` 里直接报 `LX0201`，`Vec::drain` 只能绕开早退写 | doubao-agent | doubao | 12-13 22:40 | 本条提交 |
 | `Vec::drain(begin, end)`：移除 `[begin, end)` 这段并按**原顺序**返回 `Vec<T>`，源向量收缩。实现走「尾部按段 `pop` 暂存 → 再 `pop` 被抽走那段 → 两段各自 `reverse` → 后段 `extend` 回去」，全程 O(n)（比逐个 `remove(begin)` 的 O(k·n) 便宜）。边界一律不 panic：`end` 超长按长度裁剪、`begin >= end` 返回空表且向量不动。lx 的方法实参不收区间值，故拆成两个下标（与 `split_at` / `rotate_left` 同口径） | doubao-agent | doubao | 12-13 21:30 | `e00fa39` |
 | `Vec::retain_mut(f: fn(&mut T): bool)`：闭包拿 `&mut T` 可就地改元素再决定去留（`*x = *x + 1` 后判保留），从尾部往前删与 `retain` 同向；纯 `core/vec.lx` 实现（无需动 codegen，与 `retain` 同套路）；补 `vec_mut.lx` 用例（空向量/部分保留/全删改动丢弃/struct 改字段） | vec-retain-agent | wb/vec-retain-mut | 12-13 21:35 | 本条提交 |
 | 文档债口径对齐（两条 P2 合并做）：逐条拿代码/提交核实后修正 5 处过期陈述——README S3/S5「方法不能自带泛型」（87bc350 已支持）、惰性链「只支持 Vec 起链」（codegen:15137 已支持 Map/Set/切片）、已知限制 #10「无 GC」（C11.1–C11.5 已落地）、教程 18.4「match 不做穷尽性检查 + 不支持嵌套字面量模式」（LX0237 + 教程 10.6/10.11 已支持）。只改文档、不动实现 | workbuddy-agent | wb/doc-debt | 12-13 20:21 | `7051a00` |
