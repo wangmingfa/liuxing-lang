@@ -492,11 +492,20 @@ pub struct Checker {
     share_visiting: std::cell::RefCell<std::collections::HashSet<String>>,
     /// §16.6：task_group 嵌套深度。> 0 才允许 `spawn`（E0410）
     task_group_depth: usize,
-    /// 刚分析完的那个块是否「不落回」（块内出现过 `Ty::Never` 的语句）。
-    /// `if` / `match` 用它做分支合并：发散的分支到不了后面的语句，
-    /// 它里面的 move 记账不该带到汇合点（否则 `if k > 0 { return out }`
+    /// 刚分析完的那个块「不落回」：块内所有路径都到不了下一句。
+    /// `if` / `match` 用它做分支合并：不落回的分支到不了汇合点，
+    /// 它里面的 move 记账不该带出来（否则 `if k > 0 { return out }`
     /// 之后的 `out.push(x)` 会误报 `LX0201`）。
-    last_block_diverged: bool,
+    last_block_no_ft: bool,
+    /// 刚分析完的那个块「所有路径都退出函数」（`return`，或各分支都退出函数的
+    /// `if` / `match`）。循环体合并只看这一项：`break` / `continue` 确实不落回
+    /// 块尾，但它们会回到循环外/循环头，循环语句本身仍可能落回。
+    last_block_exits_fn: bool,
+    /// 当前嵌套的循环体里，经 `break` / `continue` 离体那一刻的移动记账累加器。
+    /// `if c { let g = v; break }` 里 `if` 的分支合并只服务于「`if` 之后」那段代码，
+    /// 这条路径的移动会在循环之后被看见（`break` 走的是循环外），所以必须单独记到
+    /// 循环这一层，循环语句收尾时并进合并。
+    loop_exit: Vec<Vec<Vec<Vec<String>>>>,
 }
 
 pub fn check(prog: &Program) -> Vec<Diag> {
@@ -557,7 +566,9 @@ impl Checker {
             share_cache: std::cell::RefCell::new(HashMap::new()),
             share_visiting: std::cell::RefCell::new(std::collections::HashSet::new()),
             task_group_depth: 0,
-            last_block_diverged: false,
+            last_block_no_ft: false,
+            last_block_exits_fn: false,
+            loop_exit: Vec::new(),
         }
     }
 
@@ -2524,7 +2535,8 @@ impl Checker {
         self.scope_locals.push(self.locals.len());
         self.scopes.push(HashMap::new());
         let mut value = Ty::Unit;
-        let mut diverged = false;
+        let mut no_ft = false;
+        let mut exits_fn = false;
         let n = b.stmts.len();
         for (i, st) in b.stmts.iter().enumerate() {
             let saved = self.cur_span;
@@ -2534,6 +2546,8 @@ impl Checker {
             let stmt_start = self.point;
             self.pending_borrows.clear();
             self.pending_captures.clear();
+            self.last_block_no_ft = false;
+            self.last_block_exits_fn = false;
             // M7：默认不允许顶层 await；仅 let 初始化 / 表达式语句的树根是
             // 挂起允许位置（M7 状态机按语句级 await 点切分）
             self.await_stmt_site = false;
@@ -2614,12 +2628,14 @@ impl Checker {
                             }
                         }
                     }
+                    self.note_loop_exit();
                     Ty::Never
                 }
                 StmtKind::Continue => {
                     if !self.in_loop {
                         self.err("LX0240", "`continue` 不在循环内");
                     }
+                    self.note_loop_exit();
                     Ty::Never
                 }
                 StmtKind::While { cond, body } => {
@@ -2630,9 +2646,21 @@ impl Checker {
                         is_value: false,
                         ty: None,
                     });
+                    let snap = self.snapshot_moved();
+                    self.loop_exit.push(Vec::new());
                     let _ = self.block_nested(body, None);
+                    // 循环体只丢「所有路径都退出函数」的记账：那条路径回不到循环之后；
+                    // `break` / `continue` 会回到循环外/循环头，它们的记账要保留
+                    let body_exits = self.last_block_exits_fn;
+                    let body_state = self.snapshot_moved();
+                    let exits_acc = self.loop_exit.pop().unwrap_or_default();
+                    self.restore_moved(&snap);
+                    self.merge_loop_moved(&snap, body_exits, body_state, exits_acc);
                     self.break_stack.pop();
                     self.in_loop = saved_loop;
+                    // 循环可能一次都不跑、也可能 break 出来，按「会落回」保守处理
+                    self.last_block_no_ft = false;
+                    self.last_block_exits_fn = false;
                     Ty::Unit
                 }
                 StmtKind::Loop(body) => {
@@ -2641,9 +2669,18 @@ impl Checker {
                         is_value: false,
                         ty: None,
                     });
+                    let snap = self.snapshot_moved();
+                    self.loop_exit.push(Vec::new());
                     let _ = self.block_nested(body, None);
+                    let body_exits = self.last_block_exits_fn;
+                    let body_state = self.snapshot_moved();
+                    let exits_acc = self.loop_exit.pop().unwrap_or_default();
+                    self.restore_moved(&snap);
+                    self.merge_loop_moved(&snap, body_exits, body_state, exits_acc);
                     self.break_stack.pop();
                     self.in_loop = saved_loop;
+                    self.last_block_no_ft = false;
+                    self.last_block_exits_fn = false;
                     Ty::Never
                 }
                 StmtKind::For { pat, iter, body } => {
@@ -2672,9 +2709,22 @@ impl Checker {
                 }
             };
             // 语句类型是 `Never` 说明它不落回（`return` / `break` / `continue` /
-            // 两分支都不落回的 `if` / 全臂不落回的 `match`），块内的后续语句到不了
-            if matches!(value, Ty::Never) {
-                diverged = true;
+            // 两分支都不落回的 `if` / 全臂不落回的 `match`），块内的后续语句到不了。
+            // `loop` 除外：带 `break` 的 `loop` 类型也是 `Never`，但它会落回循环外，
+            // 这里按「可能落回」保守处理，免得把真该报的 move 漏掉。
+            if matches!(value, Ty::Never) && !matches!(st.kind, StmtKind::Loop(_)) {
+                no_ft = true;
+            }
+            // `return` 是唯一「退出函数」的语句；`break` / `continue` 只到块外
+            if matches!(st.kind, StmtKind::Return(_)) {
+                exits_fn = true;
+            }
+            // 语句是块/if/match 时，它们的收尾属性在语句末尾写在这两个字段上
+            if self.last_block_no_ft {
+                no_ft = true;
+            }
+            if self.last_block_exits_fn {
+                exits_fn = true;
             }
             self.cur_span = saved;
             // 本语句创建的借用至少活到语句末尾。限定 `b.scope` 与当前深度一致：
@@ -2692,7 +2742,8 @@ impl Checker {
         self.check_unclosed();
         self.scope_locals.pop();
         self.scopes.pop();
-        self.last_block_diverged = diverged;
+        self.last_block_no_ft = no_ft;
+        self.last_block_exits_fn = exits_fn;
         value
     }
 
@@ -2715,6 +2766,39 @@ impl Checker {
     /// 取并集而不是交集：一条分支移走了就算「可能已移出」，后面再用仍然报
     /// `LX0201`（与 Rust 的口径一致）；而发散（`return` 等）的分支到不了这里，
     /// 不参与合并——这正是 `if k > 0 { return out }` 之后还能用 `out` 的原因。
+    /// `break` / `continue` 离体那一刻，把当前「已移出」记账并进最内层的循环累加器。
+    fn note_loop_exit(&mut self) {
+        let n = self.locals.len();
+        if let Some(acc) = self.loop_exit.last_mut() {
+            acc.resize_with(n.max(acc.len()), Vec::new);
+            for (i, l) in self.locals.iter().enumerate() {
+                for p in &l.moved {
+                    if !acc[i].contains(p) {
+                        acc[i].push(p.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    /// 循环语句收尾的记账合并：快照 ∪（若体可能落回）体末状态 ∪（若有）break/continue 离体状态。
+    fn merge_loop_moved(
+        &mut self,
+        base: &[Vec<Vec<String>>],
+        body_exits: bool,
+        body_state: Vec<Vec<Vec<String>>>,
+        exits_acc: Vec<Vec<Vec<String>>>,
+    ) {
+        let mut branches: Vec<Vec<Vec<Vec<String>>>> = Vec::new();
+        if !body_exits {
+            branches.push(body_state);
+        }
+        if !exits_acc.is_empty() && exits_acc.iter().any(|l| !l.is_empty()) {
+            branches.push(exits_acc);
+        }
+        self.merge_moved(base, &branches);
+    }
+
     fn merge_moved(&mut self, base: &[Vec<Vec<String>>], branches: &[Vec<Vec<Vec<String>>>]) {
         for i in 0..self.locals.len() {
             let mut acc: Vec<Vec<String>> = base.get(i).cloned().unwrap_or_default();
@@ -2909,7 +2993,17 @@ impl Checker {
             is_value: false,
             ty: None,
         });
+        let snap = self.snapshot_moved();
+        self.loop_exit.push(Vec::new());
         let _ = self.block_nested(body, None);
+        // 与 `while` 同口径：只有「所有路径都退出函数」的记账才能丢
+        let body_exits = self.last_block_exits_fn;
+        let body_state = self.snapshot_moved();
+        let exits_acc = self.loop_exit.pop().unwrap_or_default();
+        self.restore_moved(&snap);
+        self.merge_loop_moved(&snap, body_exits, body_state, exits_acc);
+        self.last_block_no_ft = false;
+        self.last_block_exits_fn = false;
         self.break_stack.pop();
         self.in_loop = saved;
         self.check_unclosed();
@@ -3863,24 +3957,30 @@ impl Checker {
                 // 后面的语句，它移走的值不该在汇合点算「已移出」
                 let snap = self.snapshot_moved();
                 let t = self.block_nested(then_block, expected);
-                let then_div = matches!(t, Ty::Never) || self.last_block_diverged;
+                let then_noft = self.last_block_no_ft;
+                let then_exits = self.last_block_exits_fn;
                 let then_state = self.snapshot_moved();
                 self.restore_moved(&snap);
                 match else_ {
                     Some(e) => {
                         let f = self.expr(e, Some(&t));
                         self.eq_or_report(&f, &t, "`if` 两个分支类型不一致");
-                        let else_div = matches!(f, Ty::Never) || self.last_block_diverged;
+                        let else_noft = self.last_block_no_ft;
+                        let else_exits = self.last_block_exits_fn;
                         let else_state = self.snapshot_moved();
                         let mut branches: Vec<Vec<Vec<Vec<String>>>> = Vec::new();
-                        if !then_div {
+                        if !then_noft {
                             branches.push(then_state);
                         }
-                        if !else_div {
+                        if !else_noft {
                             branches.push(else_state);
                         }
                         self.restore_moved(&snap);
                         self.merge_moved(&snap, &branches);
+                        // 整个 `if` 的收尾属性：两边都不落回才不落回；
+                        // 两边都退出函数才算「退出函数」（一边 return、一边 break 不算）
+                        self.last_block_no_ft = then_noft && else_noft;
+                        self.last_block_exits_fn = then_exits && else_exits;
                         t
                     }
                     None => {
@@ -3892,11 +3992,14 @@ impl Checker {
                         }
                         // 没有 `else`：另一条路径就是快照本身
                         let mut branches: Vec<Vec<Vec<Vec<String>>>> = Vec::new();
-                        if !then_div {
+                        if !then_noft {
                             branches.push(then_state);
                         }
                         self.restore_moved(&snap);
                         self.merge_moved(&snap, &branches);
+                        // 缺 `else` 一定有一条落回路径
+                        self.last_block_no_ft = false;
+                        self.last_block_exits_fn = false;
                         Ty::Unit
                     }
                 }
@@ -3906,6 +4009,8 @@ impl Checker {
                 let mut result: Option<Ty> = expected.cloned();
                 let snap = self.snapshot_moved();
                 let mut branches: Vec<Vec<Vec<Vec<String>>>> = Vec::new();
+                let mut all_noft = true;
+                let mut all_exits = true;
                 for arm in arms {
                     self.scope_locals.push(self.locals.len());
                     self.scopes.push(HashMap::new());
@@ -3918,7 +4023,8 @@ impl Checker {
                     let saved = self.cur_span;
                     self.cur_span = arm_span(arm);
                     let bt = self.expr(&arm.body, result.as_ref());
-                    let arm_div = matches!(bt, Ty::Never) || self.last_block_diverged;
+                    let arm_noft = self.last_block_no_ft;
+                    let arm_exits = self.last_block_exits_fn;
                     self.cur_span = saved;
                     match &result {
                         Some(r) => self.eq_or_report(&bt, r, "`match` 各分支类型不一致"),
@@ -3927,13 +4033,17 @@ impl Checker {
                     self.check_unclosed();
                     self.scope_locals.pop();
                     self.scopes.pop();
-                    // 每条臂单独记账：发散臂（`return` 等）不进汇合
-                    if !arm_div {
+                    // 每条臂单独记账：不落回的臂（`return` 等）不进汇合
+                    if !arm_noft {
                         branches.push(self.snapshot_moved());
                     }
+                    all_noft = all_noft && arm_noft;
+                    all_exits = all_exits && arm_exits;
                     self.restore_moved(&snap);
                 }
                 self.merge_moved(&snap, &branches);
+                self.last_block_no_ft = all_noft;
+                self.last_block_exits_fn = all_exits;
                 self.check_match_exhaustive(&s, arms);
                 result.unwrap_or(Ty::Unit)
             }
@@ -10076,6 +10186,39 @@ fn main() {
             "fn main() {\n    let v: Vec<i32> = Vec::new()\n    let k = 0\n\
                  match k {\n        0 => {\n            let g = v\n            return\n        },\n\
                  _ => {\n            return\n        },\n    }\n    println(0)\n}",
+        );
+        assert!(ok.is_empty(), "实际：{ok:?}");
+    }
+
+    #[test]
+    fn a_return_inside_a_loop_body_does_not_leak_the_move() {
+        // 循环体里所有路径都 `return` → 循环之后够不着，体里的移动不该漏到循环外
+        let ok = codes(
+            "fn f(flag: bool) {\n    let v: Vec<i32> = Vec::new()\n                 while flag {\n        let g = v\n        return\n    }\n                 println(v.len())\n}\nfn main() { f(false) }",
+        );
+        assert!(ok.is_empty(), "实际：{ok:?}");
+        // `for` 同口径
+        let ok = codes(
+            "fn f(n: i32) {\n    let mut v: Vec<i32> = Vec::new()\n                 for i in 0..n {\n        if i > 3 {\n            let g = v\n            return\n        }\n                 v.push(i)\n    }\n    println(v.len())\n}\nfn main() { f(1) }",
+        );
+        assert!(ok.is_empty(), "实际：{ok:?}");
+        // 体可能落回（`continue` 不算退出函数）：移动仍要报
+        let got = codes(
+            "fn f(c: bool) {\n    let v: Vec<i32> = Vec::new()\n                 while c {\n        let g = v\n        continue\n    }\n                 println(v.len())\n}\nfn main() { f(false) }",
+        );
+        assert!(got.contains(&"LX0201"), "实际：{got:?}");
+    }
+
+    #[test]
+    fn a_break_that_carries_a_move_still_reports_after_the_loop() {
+        // `break` 走的是循环外这条边：`if` 分支里的移动在循环之后仍可见
+        let got = codes(
+            "fn f(c: bool) {\n    let v: Vec<i32> = Vec::new()\n                 while c {\n        if c {\n            let g = v\n            break\n        }\n    }\n                 println(v.len())\n}\nfn main() { f(false) }",
+        );
+        assert!(got.contains(&"LX0201"), "实际：{got:?}");
+        // body 只 `continue`、没有移动 → 不报
+        let ok = codes(
+            "fn f(c: bool) {\n    let v: Vec<i32> = Vec::new()\n                 while c {\n        continue\n    }\n    println(v.len())\n}\nfn main() { f(false) }",
         );
         assert!(ok.is_empty(), "实际：{ok:?}");
     }
