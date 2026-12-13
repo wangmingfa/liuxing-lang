@@ -598,11 +598,25 @@ fn run_at(fixture: &str, opt: &str) -> (String, i32) { /* CC=<wrapper> lx run */
 | --- | --- | --- | --- |
 | **0（可先单独合）** | `gen_async_poll` / `gen_spawn_taskified` 补 `prescan_unwind`；两行改动 + 2 例 | 缺口 ① 不再 panic；其余不变 | 小 |
 | **1** | 帧值槽基础设施 + 聚合量 / cell 指针入链；标量维持 `volatile`；弹链全改原语 | 用例 1/2 三档全对；四门禁绿；`examples` md5 不变 | 中 |
-| **2** | 标量入链；`decl_q` 退为 `slot_home`；`volatile` 降为读侧 `LX_SLOT` | 用例 3–6；性能 ≤ 3 %；README 第 27 条改写 | 中 |
-| **3** | `addr` 槽位入链（GC 根生命周期审查）；`LX_RELOAD` 退场 | 断言 `debug_check_vol_addr` 删除并替换 | 中偏大 |
+| **2（已落地 2026-12-13，`daca2c8`）** | 标量入链：`payload_ok` 去掉标量排除、`decl_assign` 接 `payload_home`、`bind_slot_decl` 接管 4 个 `for` 绑定点 + 第 5 点（`for i in a..b` 的循环变量原本内联在 `for` 头部，绕过 `decl_q`）；**`volatile` 不降 `LX_SLOT`**，只剩形参 / 闭包形参 / drop-hoist 三个消费者（理由见 §9.1） | 7 个新 fixture 三档全绿；`cargo test -p lx` 629；clippy 清单净增 0；87 个 example 的生成 C 与上一提交规范化后逐字节一致 | 中 |
+| **3（下一项）** | `addr` 槽位入链（GC 根生命周期审查）；`LX_RELOAD` 退场 | 断言 `debug_check_vol_addr` 删除并替换 | 中偏大 |
 | **4（可选）** | 空帧裁剪（§1.3 事实 3）+ 函数级单帧 / `switch(0)` | `setjmp` 次数下降的实测报告 | 大 |
 
 **不建议跳阶段：** 阶段 1 不动标量，是为了把「新增机制」与「已有机制退场」分开；两者同时改，出错时无法定位是那一半。
+### 9.1 阶段 2 落地记录（2026-12-13）
+
+**判定准则**：`payload_ok` 只去掉 `is_unwind_scalar(t)` 这一条，其余六条排除（`Array(_, None)`、`sm`、drop-hoist、`addr`、非 `byval`、空帧栈）一字未动。标量一旦进链，`_fr{fid}->v_x` 是 `__thread` 静态存储期的值槽，不属 C11 7.13.2.1 管辖，`-O1`/`-O2` 下的 defer 读值不再靠编译器「别优化掉」。
+
+**五个发射点**：`decl_assign`（`match` / `if let` / 解构绑定）、`for` 的数组式 / 迭代器式 / `for x in Vec` 三个绑定、以及**第五个**：`for i in a..b` 的循环变量原本直接内联在 `for` 头部（`for (int64_t v_i = 0; …)`），完全绕过 `decl_q`，是把标量搬进值槽时最容易漏的一处（`unwind_scalar_for.lx` 起初就卡在这里）。
+
+**`volatile` 为何不降成读侧 `LX_SLOT`**：值槽是 `__thread` 静态存储期对象，`longjmp` 回来读它根本不在 7.13.2.1 的管辖范围内（那条管的是「局部自动变量被修改后从 `setjmp` 返回」）。而 `LX_SLOT` 会让**每一次**读强制访存（`*(volatile T *)&slot`），热循环里就是 3 % 预算的硬开销，换不到正确性。它留作阶段 3 的可选硬化手段，前提是届时能拿性能报告说服人。
+
+**为什么形参 / 闭包形参 / drop-hoist 还留 `volatile`**：这三处在块帧 `lx_frame_enter()` 之前发射，那一刻还没有 `_fr{fid}` 可写；要覆盖得先有函数级帧（阶段 4 的「函数级单帧 / `switch(0)`」）。阶段 2 之后 `volatile` 只剩「形参」这一个消费者，所以 `decl_q` 没删、也没退成三值枚举——留着它等阶段 4 一次性收摊。
+
+**已知边界（既有缺陷，非阶段 2 引入）**：`match` 分支块发射成 `__extension__({ lx_gc_scope_push(); … })`，没有独立的 `lx_unwind_frame` push + `setjmp`。分支体里 panic 会 `longjmp` 越过这个作用域块，该分支内的 `defer` 不执行（实测 `02c4379` 与阶段 2 二进制都只输出 `panic: boom`，两种二进制行为一致）。修它要么给分支块独立帧，要么把 `match` 的分支体改成块语句，都属阶段 3 之后的活；`unwind_scalar_match.lx` 已改写绕开这个形状。
+
+**另一条与本题无关的旧瑕疵**：`emit-c` 的 poll 段顺序不确定——`poll_cache` 是 `std::collections::HashMap`，同一份二进制连跑两次生成的 C 也不同（`examples/race.lx` 连跑 8 次 8 个 md5，差异全在 `lx_*_poll` 的前置声明与定义顺序）。所以任何逐字节比对门禁都必须先把 poll 段排序规范化，md5 判等报废。已记入 `.agents/TASKS.md` 的 P2。
+
 
 ## 附录 A：不依赖本设计、建议先单独修的两笔
 

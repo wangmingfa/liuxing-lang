@@ -1,0 +1,12 @@
+// §9 阶段 2：`for x in Vec` 的索引式绑定点同样进帧值槽。
+fn main() {
+    let mut v: Vec<i64> = Vec::new()
+    v.push(7)
+    v.push(8)
+    for x in v {
+        defer println(x)
+        if x == 8 {
+            panic("vec")
+        }
+    }
+}
