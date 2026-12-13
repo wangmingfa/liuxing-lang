@@ -86,7 +86,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
-| 内联闭包实参不能改写它正在遍历的容器：方法调用统一入口先清 `pending_captures`、分派完再取回，闭包里**改过**的捕获变量若落在接收者链的根局部量上就报 `LX0217`（`v.iter_mut().for_each((x) => { v.push(7) })`、`m.values_mut().for_each(…)` 里 `m.insert`、`iter_mut().map(…)` 惰性链构造点都挡住了）。只挡写（读不会让地址失效）；元素自身（`*x = 9`）与别的局部量（累加器）不受影响 | doubao-agent | doubao | 12-13 22:05 | 「本条提交」 |
+| 内联闭包实参不能改写它正在遍历的容器：方法调用统一入口先清 `pending_captures`、分派完再取回，闭包里**改过**的捕获变量若落在接收者链的根局部量上就报 `LX0217`（`v.iter_mut().for_each((x) => { v.push(7) })`、`m.values_mut().for_each(…)` 里 `m.insert`、`iter_mut().map(…)` 惰性链构造点都挡住了）。只挡写（读不会让地址失效）；元素自身（`*x = 9`）与别的局部量（累加器）不受影响 | doubao-agent | doubao | 12-13 22:05 | `8cba84f` |
 | CI 加 Linux ASan/UBSan job（`ci.yml` 新增 `sanitizer` job）：`CC` 包一层 clang 追加 `-fsanitize=address,undefined -fno-omit-frame-pointer -g -fno-sanitize-recover=undefined`，编译/链接两步都插桩；`detect_leaks=0`（GC 语言避免 LeakSan 假阳性）；9 个代表性 examples 覆盖 GC/闭包/惰性迭代/Map/async/任务组/OS 线程/字符串。先 `continue-on-error` 仅报告（本地 macOS 无法复现 Linux CI 完整检测），**后续项：Linux 上存量确认干净后转必过门禁** | workbuddy-agent | wb/ci-sanitizer | 12-13 19:49 | 本条提交 |
 | 测试 harness 的 cc 包装脚本按次唯一（`lx-cc…-{opt}-{pid}-{n}.sh`）：同二进制内并发用例共享 `{opt}+pid` 文件名，一边 `fs::write` 截断、另一边 `exec` 就报 `Text file busy`。五份同源 helper 一起改 | doubao-agent | doubao | 12-13 21:20 | `48f51a9` |
 | `Map` 的闭包版 upsert：`get_or_insert_with(k, f)`（`f: fn(): V` 只在未命中时求值，插入后重取下标再给地址）、`and_modify(k, f)`（`f: fn(&mut V)` 只在命中时改、未命中不插表、返回是否命中）。裸函数名（`make` / `bump`）可直接当闭包实参传（新增 `closure_arg_value` 兜底）；`and_modify` 的闭包里引用同一张表被挡（改 `LX0217` / 读 `LX0216`） | doubao-agent | doubao | 12-13 20:55 | `bfd2368` |
