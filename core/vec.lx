@@ -312,6 +312,21 @@ impl Vec<T> {
         }
     }
 
+    // 只保留使谓词为真的元素，就地改向量；闭包拿 `&mut T`，可先改元素再决定去留。
+    // 从尾部往前删：后面的 `remove` 不会挪动尚未访问的下标。
+    // 与 `retain` 同向：元素判完要留在向量里，不能按值取走；被删元素的就地改动被丢弃
+    fn retain_mut(&mut self, mut f: fn mut(&mut T): bool) {
+        let mut i: i64 = self.len() as i64 - 1
+        while i >= 0 {
+            // 借用要在一条语句里结束（NLL 不流敏感），后面 `remove` 要可变借用
+            let keep = f(&mut self[i])
+            if !keep {
+                let gone = self.remove(i as usize)
+            }
+            i = i - 1
+        }
+    }
+
     // 交换两个下标；越界直接不动（slice 的 `swap` 不做检查，这里先挡一层）
     fn swap(&mut self, i: usize, j: usize) {
         let n = self.len() as i64
