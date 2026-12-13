@@ -223,3 +223,46 @@ fn split_build_matches_plain_for_closure() {
 fn split_build_matches_plain_for_async_main() {
     check_split_matches_plain("async_main.lx", "5\n30\n");
 }
+
+/// `impl Ord for P {}` 生成的 `lx_ord_<P>` 定义也不能落进头文件。
+///
+/// 它的调用点散在各单元（`<`、`sort()`、`dedup()` 都落到它），所以定义归 `*inst`
+/// 单元、头里只留原型；这四条用例都带 Ord 结构体，各自跑一整段业务逻辑。
+#[test]
+fn split_build_matches_plain_for_ord_types() {
+    let cases: &[(&str, &str)] = &[
+        (
+            "ord_cmp.lx",
+            concat!(
+                "true\n", "true\n", "true\n", "true\n", "less\n", "true\n", "true\n", "true\n",
+                "true\n", "true\n", "true\n", "10\n", "20\n", "30\n",
+            ),
+        ),
+        (
+            "vec_min_max.lx",
+            concat!(
+                "1\n", "9\n", "pear\n", "empty\n", "1\n", "20\n", "30\n", "1\n", "1\n", "2\n",
+                "0\n", "1\n",
+            ),
+        ),
+        (
+            "vec_ord_struct.lx",
+            concat!(
+                "true\n", "true\n", "false\n", "true\n", "true\n", "false\n", "true\n", "true\n",
+                "false\n", "1\n", "2\n", "1\n", "9\n", "2\n", "0\n", "2\n", "1\n", "2\n", "1\n",
+                "2\n", "true\n", "a\n", "b\n",
+            ),
+        ),
+        (
+            "vec_search.lx",
+            concat!(
+                "ok 2\n", "ok 0\n", "ok 3\n", "err 0\n", "err 2\n", "err 4\n", "err 0\n", "ok 1\n",
+                "err 1\n", "ok 1\n", "err 2\n", "1\n", "3\n", "1\n", "2\n", "2\n", "1\n", "3\n",
+                "true\n", "1\n",
+            ),
+        ),
+    ];
+    for (case, want) in cases {
+        check_split_matches_plain(case, want);
+    }
+}

@@ -4583,6 +4583,10 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         if !ord_names.is_empty() {
             self.out.push('\n');
         }
+        // C14：`lx_ord_<P>` 的调用点散在各单元（`<`、`sort`、`dedup` 都落它），
+        // 所以定义在切分下不能留在头文件里——攒进 `*inst` 单元（与上面那批
+        // `{n}_cmp` 同一个家），头里只留前面发的那批原型（§6.19.6）。
+        let mut ord_defs = String::new();
         for n in &ord_names {
             let fields = self.structs[n].clone();
             // 先把逐字段的比较攒齐：空 struct 不该生成一个没用的 `_c`
@@ -4601,18 +4605,26 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 }
             }
             let _ = writeln!(
-                self.out,
+                ord_defs,
                 "{vis}int lx_ord_{n}(const {n} *a, const {n} *b) {{"
             );
             if !lines.is_empty() {
-                let _ = writeln!(self.out, "    int _c;");
+                let _ = writeln!(ord_defs, "    int _c;");
                 for l in lines {
-                    let _ = writeln!(self.out, "{l}");
+                    let _ = writeln!(ord_defs, "{l}");
                 }
             }
-            let _ = writeln!(self.out, "    return 0;");
-            let _ = writeln!(self.out, "}}");
-            self.out.push('\n');
+            let _ = writeln!(ord_defs, "    return 0;");
+            let _ = writeln!(ord_defs, "}}");
+            ord_defs.push('\n');
+        }
+        // 整段编译照旧就地输出（一个字节都不变）；切分下改走单元文件。
+        if self.split {
+            if !ord_defs.is_empty() {
+                self.split_unit_defs.push(("*inst".to_string(), ord_defs));
+            }
+        } else {
+            self.out.push_str(&ord_defs);
         }
 
         // `a.cmp(&b)`：`impl Ord` 的“读三态”入口（§11.4.2）。
