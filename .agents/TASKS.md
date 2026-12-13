@@ -9,7 +9,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| （空）阶段 0/1/2 均已归档，下一项是待认领表里的 P1「TLS 帧链 阶段 3」 | — | — | — | — |
+| CI 加 Linux ASan/UBSan job：`CC` 包一层 clang 追加 `-fsanitize=address,undefined`，覆盖 `lx run` 生成的 C + runtime。先设 `continue-on-error` 仅报告起步（本地 macOS 无 LeakSan，无法完整复现 Linux CI；GC 语言须关 `detect_leaks`），存量确认干净后再转必过门禁 | workbuddy-agent | wb/ci-sanitizer | 12-13 19:47 | `.github/workflows/ci.yml`、`.agents/TASKS.md` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
