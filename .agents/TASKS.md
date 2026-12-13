@@ -9,7 +9,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| （空）阶段 0/1/2 均已归档，下一项是待认领表里的 P1「TLS 帧链 阶段 3」 | — | — | — | — |
+| `str` 三个方法去 O(n²)：删掉 `core/str.lx` 里的 `replace`/`to_upper`/`to_lower` 逐段拼接 impl，让 codegen 已有的 `lx_str_replace`/`lx_str_to_upper`/`lx_str_to_lower`（单次分配 + memcpy，O(n)）生效；同 `repeat` 的 486ea17 先例 | workbuddy-agent | wb/str-perf | 12-13 18:55 | `core/str.lx`、`tests/core/str_core.lx` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
