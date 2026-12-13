@@ -29,7 +29,6 @@
 | --- | --- | --- | --- | --- |
 | P0 | 修 ubuntu 上 `unwind_prescan::taskified_spawn_defer_byval` 偶发失败：`-O0` 下 stdout 为空、期望 `5\n7\n`（03ec35d 红、6656c88 同代码绿） | 中 | `crates/lx/tests/unwind_prescan.rs`、`crates/lx/src/codegen.rs` | 先本地循环跑 200 次复现，别一次没复现就改；这块与 xiaobai 的 TLS 帧链同文件，动手前在会话里打招呼，避免两边同改 unwind 预扫描 |
 | P0 | `&mut` 引用能逃进容器/返回值：`Vec<&mut i32>` 可 `push`、函数可返回 `&mut T`，源缓冲区扩容或作用域退出后就是悬垂（`iter_mut` 没收紧，只在教程写成「禁止」） | 中 | `crates/lx/src/sema.rs`（`resolve_borrows`、`carriers`） | 先定策略再动代码：禁「进容器 + 作返回值」最省事，记生命周期到容器最正确。现有 `iter_mut` 负例测试当回归 |
-| P0 | `async fn main` 只生成 `static void lx_main(void);` 声明、没有定义，链接期 `Undefined symbols: _lx_main` | 小 | `crates/lx/src/codegen.rs` | 现状入口要手写 `fn main() { task_group { … h.await } }`；修完补一条 `async fn main` 用例，教程同步改口（xiaobai 12-12 提，原文保留） |
 | P1 | 闭包形参写不出 `&mut T`：形参标注成 `y: &mut i32` 时解析阶段报 `LX1009`，所以 `iter_mut().map(…)` 这类链做不了 | 小 | `crates/lx/src/parser.rs`、`crates/lx/src/sema.rs` | 修好顺手查 `&T` 形参是否也受影响；解锁后给 `iter_mut` 补适配器正例，并删掉 README/教程里「不提供 `iter_mut` 链」的说法 |
 | P1 | `Vec::retain_mut(f: fn(&mut T): bool)`：`retain` 只给 `&T`，「就地改 + 顺手删」做不到 | 小 | `core/vec.lx`、`crates/lx/src/codegen.rs` | 比照 `retain` 的语句表达式展开，注意删元素时游标别跳；补 `tests/core` 用例 |
 | P1 | `Vec::drain(range)`：移除区间并返回被移除元素的 `Vec<T>`，源向量收缩 | 中 | `crates/lx/src/sema.rs`、`crates/lx/src/codegen.rs`、`core/vec.lx` | 先把「区间实参」（`0 .. v.len()`、`a..b`）传给方法打通——现有组合子只吃标量；临时 Vec 要进 GC 根 |
@@ -39,6 +38,7 @@
 | P1 | CI 没有 sanitizer job：ASan/UBSan 只在本机手跑，TSAN 也是手跑 | 中 | `.github/workflows/*.yml` | 先加 linux 的 ASan+UBSan job（用 `CC` 包一层 clang）；成本是测试跑两遍，收益是这轮两个堆损坏能提前抓 |
 | P1 | `core` 字符串 `replace`/`repeat`/`to_upper`/`to_lower` 逐段拼接，长串是 O(n²) | 小 | `core/str.lx` | 先算总长一次分配再手写复制；验收：长串（10k 字符）耗时不随长度平方增长 |
 | P1 | 泛型方法带 `self` 仍被 codegen 拒绝：`LX0250 代码生成暂不支持泛型方法（self 参数）`（关联函数已在 87bc350 支持） | 中 | `crates/lx/src/codegen.rs`（`collect_fn` 的 `LX0250` 分支） | 典型 `impl<T> Vec<T> { fn wrap<U>(&self, x: U) }`：sema 过、codegen 拒；单态化要拼「自身泛型 + 方法泛型」两段 |
+| P1 | `--split` 下 lambda / async trampoline 的定义进了 `lx_prog.h` 且带 `static`，与头里的非 static 声明冲突（`static declaration of 'lx_async_tramp_2' follows non-static declaration`）——任何含闭包或 async 的程序 `lx run --split` 都编不过 | 中 | `crates/lx/src/csplit.rs`、`crates/lx/src/codegen.rs` | 12-13 实测（`spawn` 与 `async fn main` 两个探针都红，与入口改造无关）；先定「实现进 `.c`、声明进头」的口径，再改切分规则 |
 | P2 | 惰性 `Iter` 缺 `chain` / `rev` / `step_by` / `nth` / `last`（现有 map/filter/take/skip/enumerate/zip） | 中 | `crates/lx/src/codegen.rs`（惰性链） | 先做消费端 `nth`/`last`（最便宜），`rev`/`step_by` 要给句柄加反向/步长状态 |
 | P2 | `Vec::swap_remove(i)` | 小 | `core/vec.lx` | 与 `remove` 的语义差（乱序 vs 保序）写进教程；`i` 越界要 panic |
 | P2 | `for x in <方法返回值>`（`for x in v.split(',')`）报 `LX0251`，必须先 `let` 绑定 | 中 | `crates/lx/src/sema.rs`（临时值寿命/借用区间） | 把临时值寿命撑到循环结束（现在只到语句末）；修好可删教程里一堆「先绑定」的话 |
@@ -52,7 +52,7 @@
 | P3 | 代码生成没有类型转换表（README #9）：只在收窄处强转，其余靠 C 隐式提升，浮点 `%` 直接拒 | 中 | `crates/lx/src/codegen.rs` | 先补浮点 `%`（走 `fmod`）这种明确缺失，再谈统一转换表 |
 | P3 | `m[k]` 作 Map 下标（现在报 `LX0230`，只能 `get_or`） | 小 | parser + sema + codegen | 语义先定：缺键 panic 还是给默认值；与 `Vec` 下标返回值（非引用）保持口径 |
 
-> 表中 xiaobai 12-12 提的三条（`async fn main`、`lx run` 吞信号、unit 文案）原文保留，只按优先级归了位。
+> 表中 xiaobai 12-12 提的三条：`async fn main`、`lx run` 吞信号已完成，unit 文案仍在 P2（原文保留）。
 > 其余候选来自 README「已知限制」逐条核对、本会话 `iter_mut` 的遗留（闭包 `&mut` 形参、逃逸收紧）、以及 CI/工具链现状。
 
 ## 待决问题（要作者拍板，不能认领）
@@ -69,6 +69,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| `async fn main` 当入口：真挂起时只有 `lx_main_poll`，补一个 `lx_main` 驱动（零初始化 `lx_fe_main`、登记 GC 根、poll 到完成），不再链接失败；切分模式按原型的链接性生成 | doubao-agent | doubao | 12-13 17:00 | 本条提交 |
 | `lx run` / `lx test` 信号透出：子进程被信号杀掉时退出码给 `128 + 信号`（SIGSEGV = 139）并在 stderr 写信号名，不再压成 rc=1；`lx test` 的失败报告同样显示「被信号 N（NAME）终止」 | doubao-agent | doubao | 12-13 16:53 | 本条提交 |
 | 附录 A 阶段 0：`gen_async_poll` / `gen_spawn_taskified` 补 `prescan_unwind`（修掉状态机路径 defer 的 debug 断言 panic）+ 捕获单元指针走 `T *volatile`（修掉 `-O1` SIGSEGV） | xiaobai-agent | xiaobai/m8-timer | 12-12 22:11 | `7bece7f`、`3d16b69` |
 | 修 Linux 上 `unit_state_machine_local` 的堆损坏：unit 结果的 Future 申请了 0 字节（生成端 + `lx_gc_alloc` 兜底） | doubao-agent | doubao | 12-12 23:10 | `7206177` |

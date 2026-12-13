@@ -4726,6 +4726,19 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         if let Some(tests) = self.tests.clone() {
             self.out.push_str(&test_main(&tests));
         } else if self.fns.contains_key("main") {
+            if self.suspending_fns.contains("main") {
+                // `async fn main` 真挂起时只生成了 `lx_main_poll` 状态机，
+                // 没有普通函数体（`gen_fn` 直接返回空串），但原型和入口调用
+                // 都还指着 `lx_main`——链接期 `Undefined symbols: _lx_main`。
+                // 这里补一个单任务驱动：env 由 `lx_gc_alloc` 零初始化并登记成根，
+                // 然后一直 poll 到完成。`_w` 传 NULL 时句柄 await 退回同步阻塞
+                // （`lx_task_await_poll` 的约定），所以不会空转。
+                // 链接性跟原型一致：切分模式下 `lx_main` 是跨单元导出的（非 static）
+                let vis = self.vis();
+                self.out.push_str(&format!(
+                    "{vis}void lx_main(void) {{\n    lx_fe_main *e = (lx_fe_main *)lx_gc_alloc(sizeof(lx_fe_main));\n    lx_gc_keep((void *)e);\n    while (lx_main_poll((void *)e, (void *)0, (void *)0)) {{ }}\n}}\n"
+                ));
+            }
             self.out.push_str(
                 "int main(void) {\n    lx_main();\n    lx_cleanup_exit_hook();\n    lx_cleanup_spill_free();\n    lx_gc_report();\n    lx_gc_free_all();\n    return 0;\n}\n",
             );
@@ -18354,6 +18367,29 @@ fn main() {
         assert!(
             c.contains("static int32_t lx_lambda_"),
             "任务闭包尾类型没有推断成 Future 的 Output"
+        );
+    }
+
+    #[test]
+    fn async_main_gets_a_driver_wrapper() {
+        // `async fn main` 真挂起时只有 `lx_main_poll` 状态机，原先 `int main`
+        // 还在调不存在的 `lx_main`，链接期 `Undefined symbols: _lx_main`。
+        // 现在入口要补一个驱动循环：env 零初始化 + 登记成 GC 根 + poll 到完成。
+        let (c, d) = gen_c(
+            "async fn add(a: i32, b: i32): i32 {\n    yield_now().await\n    a + b\n}\nasync fn main() {\n    let x = add(2, 3).await\n    println(x)\n}",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("lx_main_poll((void *)e, (void *)0, (void *)0))"),
+            "入口没有 poll 驱动：{c}"
+        );
+        assert!(
+            c.contains("lx_fe_main *e = (lx_fe_main *)lx_gc_alloc(sizeof(lx_fe_main));"),
+            "入口没有为 main 的状态机申请 env：{c}"
+        );
+        assert!(
+            c.contains("lx_gc_keep((void *)e);"),
+            "main 的 env 没登记成 GC 根（poll 里的分配会把它收走）：{c}"
         );
     }
 

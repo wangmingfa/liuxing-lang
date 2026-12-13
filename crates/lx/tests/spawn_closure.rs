@@ -50,6 +50,16 @@ fn inline_closure_await_yields_value() {
     assert!(!stderr.contains("LX0211"), "stderr:\n{stderr}");
 }
 
+/// `async fn main` 直接当入口：真挂起时由生成的驱动循环 poll 到完成
+#[test]
+fn async_main_runs_as_entry() {
+    let (code, stdout, stderr) = run_case("async_main.lx");
+    assert_eq!(stdout, "5\n30\n", "stderr:\n{stderr}");
+    assert_eq!(code, Some(0), "stderr:\n{stderr}");
+    // 修好之前这里是链接错误 `Undefined symbols: _lx_main`
+    assert!(!stderr.contains("Undefined symbols"), "stderr:\n{stderr}");
+}
+
 /// `spawn { … }` 与 `spawn f()` 两条旧写法行为不变
 #[test]
 fn block_and_call_forms_unchanged() {
