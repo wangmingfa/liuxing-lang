@@ -9,7 +9,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| `Vec::retain_mut(f: fn(&mut T): bool)`：`retain` 只给 `&T`，「就地改 + 顺手删」做不到 | vec-retain-agent | wb/vec-retain-mut | 12-13 21:23 | `core/vec.lx`、`tests/core/vec.lx` |
+| （空）本表无进行中任务；下一项从「待认领」池挑 | — | — | — | — |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -84,6 +84,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| `Vec::retain_mut(f: fn(&mut T): bool)`：闭包拿 `&mut T` 可就地改元素再决定去留（`*x = *x + 1` 后判保留），从尾部往前删与 `retain` 同向；纯 `core/vec.lx` 实现（无需动 codegen，与 `retain` 同套路）；补 `vec_mut.lx` 用例（空向量/部分保留/全删改动丢弃/struct 改字段） | vec-retain-agent | wb/vec-retain-mut | 12-13 21:35 | 本条提交 |
 | 文档债口径对齐（两条 P2 合并做）：逐条拿代码/提交核实后修正 5 处过期陈述——README S3/S5「方法不能自带泛型」（87bc350 已支持）、惰性链「只支持 Vec 起链」（codegen:15137 已支持 Map/Set/切片）、已知限制 #10「无 GC」（C11.1–C11.5 已落地）、教程 18.4「match 不做穷尽性检查 + 不支持嵌套字面量模式」（LX0237 + 教程 10.6/10.11 已支持）。只改文档、不动实现 | workbuddy-agent | wb/doc-debt | 12-13 20:21 | `7051a00` |
 | 内联闭包实参不能改写它正在遍历的容器：方法调用统一入口先清 `pending_captures`、分派完再取回，闭包里**改过**的捕获变量若落在接收者链的根局部量上就报 `LX0217`（`v.iter_mut().for_each((x) => { v.push(7) })`、`m.values_mut().for_each(…)` 里 `m.insert`、`iter_mut().map(…)` 惰性链构造点都挡住了）。只挡写（读不会让地址失效）；元素自身（`*x = 9`）与别的局部量（累加器）不受影响 | doubao-agent | doubao | 12-13 22:05 | `8cba84f` |
 | CI 加 Linux ASan/UBSan job（`ci.yml` 新增 `sanitizer` job）：`CC` 包一层 clang 追加 `-fsanitize=address,undefined -fno-omit-frame-pointer -g -fno-sanitize-recover=undefined`，编译/链接两步都插桩；`detect_leaks=0`（GC 语言避免 LeakSan 假阳性）；9 个代表性 examples 覆盖 GC/闭包/惰性迭代/Map/async/任务组/OS 线程/字符串。先 `continue-on-error` 仅报告（本地 macOS 无法复现 Linux CI 完整检测），**后续项：Linux 上存量确认干净后转必过门禁** | workbuddy-agent | wb/ci-sanitizer | 12-13 19:49 | 本条提交 |
