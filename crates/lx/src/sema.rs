@@ -4405,6 +4405,27 @@ impl Checker {
                         ret: Box::new(Ty::Unit),
                     };
                 }
+                // 系统接口：环境变量。缺键返回 `Option::None`，空值是合法值
+                // （`Some("")`）——宁可让调用方显式 `unwrap_or`，也不给默认值，
+                // 与 `Map::get` / `Vec::remove` 的「缺了就 None」口径一致。
+                "env" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Str],
+                        ret: Box::new(Ty::Named {
+                            name: "Option".into(),
+                            args: vec![Ty::Str],
+                        }),
+                    };
+                }
+                // 写入侧：成功返回 true（名字为空、含 `=`，或平台拒绝时 false）
+                "set_env" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Str, Ty::Str],
+                        ret: Box::new(Ty::Bool),
+                    };
+                }
                 // §9.3：清理报告的读取接口（读当前函数的报告）；
                 // `cleanup_spill` 是写入侧（§9.4 堆收集），并入后无返回值
                 "cleanup_total" | "cleanup_failures" | "cleanup_overflow" | "cleanup_spilled" => {
