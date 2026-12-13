@@ -1,0 +1,27 @@
+// 回归护栏 §9 阶段 1：多个值槽区叠在同一个函数里。
+// 值槽按**块**布局（每块一个 `lx_frg_{fid}`），所以内层的 defer 只回收内层
+// 那几个槽位，外层还在用的槽位不能被一起收掉。
+// 输出顺序：内层块退出时先打 41，panic 展开时按登记逆序打 6、3。
+
+struct P { x: i64 }
+struct Pair { a: i64, b: i64 }
+
+fn g(): i64 {
+    let mut p = P { x: 2_i64 }
+    defer println(p.x)
+    let mut q = Pair { a: 2_i64, b: 3_i64 }
+    defer println(q.a + q.b)
+    {
+        let mut r = Pair { a: 20_i64, b: 20_i64 }
+        defer println(r.a + r.b)
+        r.a = r.a + 1_i64
+    }
+    p.x = p.x + 1_i64
+    q.b = q.b + 1_i64
+    panic("boom")
+    0_i64
+}
+
+fn main() {
+    println(g())
+}

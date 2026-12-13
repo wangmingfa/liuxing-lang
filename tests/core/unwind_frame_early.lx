@@ -1,0 +1,23 @@
+// 回归护栏 §9 阶段 1：早退穿过多层帧，其中外层块没有值槽。
+// 无值槽的块只写了 `prev`，`payload/water/on_heap` 是栈垃圾；早退时若把它
+// 交给 `lx_frame_release` 就会去 `free` 野指针。只有值槽层能走原语。
+
+struct P { x: i64 }
+
+fn g(): i64 {
+    let mut out = 0_i64
+    {
+        let mut s = P { x: 5_i64 }
+        defer println(s.x)
+        s.x = s.x + 1_i64
+        if s.x > 0 {
+            return 7_i64
+        }
+        out = 1_i64
+    }
+    out
+}
+
+fn main() {
+    println(g())
+}
