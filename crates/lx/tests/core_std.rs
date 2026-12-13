@@ -1320,3 +1320,33 @@ aacc
 ";
     assert_eq!(stdout, want, "stderr:\n{stderr}");
 }
+
+/// `for (k, v) in ...` 双绑定循环头：Map.pairs() / 数组元组 / Vec 元组 /
+/// iter_mut 就地改 / 通配符 / 嵌套元组。输出按桶序无关的累加，避免抖动。
+#[test]
+fn for_tuple_binding_matches_expectation() {
+    let entry = repo_root().join("tests/core/for_tuple_binding.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = "\
+6
+60
+44
+80
+10
+14
+6
+21
+";
+    assert_eq!(stdout, want, "stderr:\n{stderr}");
+}

@@ -8099,6 +8099,61 @@ static void __N___clear(__N__ *m) {
         true
     }
 
+    /// `for` 循环的绑定展开。单绑定必须走 `bind_slot_decl` 的 `payload_home`
+    /// （TLS 帧链值槽）路径，不能换成 `bind_pat_at` 的 `declare_slot`；元组按
+    /// `.f{i}` 递归拆包，每个叶子绑定仍走同一条路径。返回 false 表示模式不受
+    /// 支持（调用点据此提前退出，与原「遇到复杂模式直接 return s」一致）。
+    fn bind_for_pat(
+        &mut self,
+        s: &mut String,
+        pat: &Pat,
+        ty: &CTy,
+        init: &str,
+        indent: &str,
+        span: Span,
+    ) -> bool {
+        match pat {
+            Pat::Wild => true,
+            Pat::Binding(name) => {
+                self.env.insert(name.clone(), ty.clone());
+                if !self.bind_captured(s, indent, name, ty, init) {
+                    self.bind_slot_decl(s, indent, name, ty, &ty.c(), init);
+                }
+                true
+            }
+            Pat::Tuple(ps) => {
+                let dty = ty.deref();
+                let CTy::Tuple(items) = dty else {
+                    self.err(
+                        "LX0241",
+                        format!("元组模式的目标不是元组：{}", ty.c()),
+                        span,
+                    );
+                    return false;
+                };
+                if items.len() != ps.len() {
+                    self.err(
+                        "LX0241",
+                        format!("元组模式 {} 项，元素有 {} 项", ps.len(), items.len()),
+                        span,
+                    );
+                    return false;
+                }
+                for (i, p) in ps.iter().enumerate() {
+                    let sub = format!("({init}).f{i}");
+                    if !self.bind_for_pat(s, p, &items[i], &sub, indent, span) {
+                        return false;
+                    }
+                }
+                true
+            }
+            _ => {
+                self.err("LX0251", "代码生成暂不支持复杂 for 模式", span);
+                false
+            }
+        }
+    }
+
     fn collect_pat_names(pat: &Pat, out: &mut Vec<String>) {
         match pat {
             Pat::Binding(n) => out.push(n.clone()),
@@ -10035,14 +10090,6 @@ static void __N___clear(__N__ *m) {
                 // `for x in 数组`（含数组字面量）：长度编译期已知，数组表达式在 C 里退化为首元素指针
                 if let Some(CTy::Array(elem, Some(n))) = self.peek_ty(iter) {
                     let elem = *elem;
-                    let name = match pat {
-                        Pat::Binding(n) => n.clone(),
-                        Pat::Wild => format!("__w{}", self.block_id),
-                        _ => {
-                            self.err("LX0251", "代码生成暂不支持复杂 for 模式", st.span);
-                            return s;
-                        }
-                    };
                     self.block_id += 1;
                     let ptr = format!("__a{}", self.block_id);
                     let idx = format!("__i{}", self.block_id);
@@ -10061,13 +10108,10 @@ static void __N___clear(__N__ *m) {
                     let saved_env = self.env.clone();
                     let saved_var_expr = self.var_expr.clone();
                     let saved_var_cell = self.var_cell.clone();
-                    if matches!(pat, Pat::Binding(_)) {
-                        self.env.insert(name.clone(), elem.clone());
-                        let init = format!("{}[{}]", ptr, idx);
-                        let indent = format!("{}    ", self.indent());
-                        if !self.bind_captured(&mut s, &indent, &name, &elem, &init) {
-                            self.bind_slot_decl(&mut s, &indent, &name, &elem, &elem.c(), &init);
-                        }
+                    let init = format!("{}[{}]", ptr, idx);
+                    let indent = format!("{}    ", self.indent());
+                    if !self.bind_for_pat(&mut s, pat, &elem, &init, &indent, st.span) {
+                        return s;
                     }
                     self.depth += 1;
                     s.push_str(&self.gen_loop_body(body));
@@ -10089,14 +10133,6 @@ static void __N___clear(__N__ *m) {
                         }
                     };
                     let elem = self.iter_elem[&hn].clone();
-                    let name = match pat {
-                        Pat::Binding(n) => n.clone(),
-                        Pat::Wild => format!("__w{}", self.block_id),
-                        _ => {
-                            self.err("LX0251", "代码生成暂不支持复杂 for 模式", st.span);
-                            return s;
-                        }
-                    };
                     self.block_id += 1;
                     let id = self.block_id;
                     let h = format!("__h{id}");
@@ -10111,13 +10147,10 @@ static void __N___clear(__N__ *m) {
                     let saved_env = self.env.clone();
                     let saved_var_expr = self.var_expr.clone();
                     let saved_var_cell = self.var_cell.clone();
-                    if matches!(pat, Pat::Binding(_)) {
-                        self.env.insert(name.clone(), elem.clone());
-                        let init = format!("__x{id}");
-                        let indent = format!("{}    ", self.indent());
-                        if !self.bind_captured(&mut s, &indent, &name, &elem, &init) {
-                            self.bind_slot_decl(&mut s, &indent, &name, &elem, &e, &init);
-                        }
+                    let init = format!("__x{id}");
+                    let indent = format!("{}    ", self.indent());
+                    if !self.bind_for_pat(&mut s, pat, &elem, &init, &indent, st.span) {
+                        return s;
                     }
                     self.depth += 1;
                     s.push_str(&self.gen_loop_body(body));
@@ -10133,14 +10166,6 @@ static void __N___clear(__N__ *m) {
                     let (b, bt) = self.expr(iter);
                     if let Some(CTy::Slice(elem)) = bt {
                         let elem = *elem;
-                        let name = match pat {
-                            Pat::Binding(n) => n.clone(),
-                            Pat::Wild => format!("__w{}", self.block_id),
-                            _ => {
-                                self.err("LX0251", "代码生成暂不支持复杂 for 模式", st.span);
-                                return s;
-                            }
-                        };
                         self.block_id += 1;
                         let sname = self.ensure_slice(&elem);
                         let idx = format!("__i{}", self.block_id);
@@ -10159,20 +10184,10 @@ static void __N___clear(__N__ *m) {
                         let saved_env = self.env.clone();
                         let saved_var_expr = self.var_expr.clone();
                         let saved_var_cell = self.var_cell.clone();
-                        if matches!(pat, Pat::Binding(_)) {
-                            self.env.insert(name.clone(), elem.clone());
-                            let init = format!("(({} *){}.data)[{}]", elem.c(), tmp, idx);
-                            let indent = format!("{}    ", self.indent());
-                            if !self.bind_captured(&mut s, &indent, &name, &elem, &init) {
-                                self.bind_slot_decl(
-                                    &mut s,
-                                    &indent,
-                                    &name,
-                                    &elem,
-                                    &elem.c(),
-                                    &init,
-                                );
-                            }
+                        let init = format!("(({} *){}.data)[{}]", elem.c(), tmp, idx);
+                        let indent = format!("{}    ", self.indent());
+                        if !self.bind_for_pat(&mut s, pat, &elem, &init, &indent, st.span) {
+                            return s;
                         }
                         self.depth += 1;
                         s.push_str(&self.gen_loop_body(body));
@@ -10185,14 +10200,6 @@ static void __N___clear(__N__ *m) {
                     }
                     if let Some(CTy::Vec(elem)) = bt {
                         let elem = *elem;
-                        let name = match pat {
-                            Pat::Binding(n) => n.clone(),
-                            Pat::Wild => format!("__w{}", self.block_id),
-                            _ => {
-                                self.err("LX0251", "代码生成暂不支持复杂 for 模式", st.span);
-                                return s;
-                            }
-                        };
                         self.block_id += 1;
                         let vname = self.ensure_vec(&elem);
                         let idx = format!("__i{}", self.block_id);
@@ -10211,20 +10218,10 @@ static void __N___clear(__N__ *m) {
                         let saved_env = self.env.clone();
                         let saved_var_expr = self.var_expr.clone();
                         let saved_var_cell = self.var_cell.clone();
-                        if matches!(pat, Pat::Binding(_)) {
-                            self.env.insert(name.clone(), elem.clone());
-                            let init = format!("(({} *){}.data)[{}]", elem.c(), tmp, idx);
-                            let indent = format!("{}    ", self.indent());
-                            if !self.bind_captured(&mut s, &indent, &name, &elem, &init) {
-                                self.bind_slot_decl(
-                                    &mut s,
-                                    &indent,
-                                    &name,
-                                    &elem,
-                                    &elem.c(),
-                                    &init,
-                                );
-                            }
+                        let init = format!("(({} *){}.data)[{}]", elem.c(), tmp, idx);
+                        let indent = format!("{}    ", self.indent());
+                        if !self.bind_for_pat(&mut s, pat, &elem, &init, &indent, st.span) {
+                            return s;
                         }
                         self.depth += 1;
                         s.push_str(&self.gen_loop_body(body));
@@ -19446,6 +19443,41 @@ fn main() {
         assert!(c.contains("int32_t *__a"), "数组遍历应先取首元素指针：{c}");
         assert!(c.contains("int64_t __i"), "数组遍历应按索引循环：{c}");
         assert!(c.contains("< 3;"), "上界应是数组长度：{c}");
+    }
+
+    #[test]
+    fn for_tuple_binding_over_array_fans_out_fields() {
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 for (a, b) in [(10, 20), (30, 40)] {\n\
+                     println(a + b)\n\
+                 }\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("v_a ="), "元组第一项应绑到 a：{c}");
+        assert!(c.contains("v_b ="), "元组第二项应绑到 b：{c}");
+        assert!(c.contains(".f0"), "拆包应取 f0：{c}");
+        assert!(c.contains(".f1"), "拆包应取 f1：{c}");
+    }
+
+    #[test]
+    fn for_tuple_binding_over_map_pairs_fans_out_kv() {
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 let mut m: Map<i32, str> = Map::new()\n\
+                 m.insert(1, \"a\")\n\
+                 for (k, v) in m.pairs() {\n\
+                     println(k)\n\
+                     println(v)\n\
+                 }\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("v_k ="), "键应绑到 k：{c}");
+        assert!(c.contains("v_v ="), "值应绑到 v：{c}");
+        assert!(c.contains(".f0"), "pairs 元组应取 f0：{c}");
+        assert!(c.contains(".f1"), "pairs 元组应取 f1：{c}");
     }
 
     #[test]
