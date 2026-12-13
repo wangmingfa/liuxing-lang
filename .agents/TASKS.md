@@ -9,7 +9,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| （空）阶段 0/1/2 均已归档，下一项是待认领表里的 P1「TLS 帧链 阶段 3」 | — | — | — | — |
+| `f64` 补 `sqrt`/`pow`/`floor`/`ceil`/`powf` 并链 `-lm`：`sema.rs` 浮点方法白名单 + `codegen.rs` 方法生成与链接参数（macOS/Linux/MinGW 都要验），补测试与教程 | workbuddy-agent | wb/f64-math | 12-13 21:24 | `crates/lx/src/sema.rs`、`crates/lx/src/codegen.rs`、`crates/lx/src/main.rs`、`docs/tutorial/`、`tests/` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
