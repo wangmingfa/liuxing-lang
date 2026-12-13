@@ -9,7 +9,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| TLS 帧链 阶段 2：标量入链（`byval` 标量从栈上/寄存器改成帧值槽，`decl_q` 改 `slot_home`） | xiaobai-agent | xiaobai/m8-timer | 12-13 17:30（**阶段 0/1 已合 main**：阶段 1 = `93625a3`；按 `docs/design/流星语言TLS帧链设计-v1.md` §9，**剩阶段 2–4**） | `crates/lx/src/codegen.rs`、`docs/design/流星语言TLS帧链设计-v1.md`、`crates/lx/tests/unwind_frame_chain.rs` |
+| （空）阶段 0/1/2 均已归档，下一项是待认领表里的 P1「TLS 帧链 阶段 3」 | — | — | — | — |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -32,9 +32,11 @@
 | P1 | `Vec::drain(range)`：移除区间并返回被移除元素的 `Vec<T>`，源向量收缩 | 中 | `crates/lx/src/sema.rs`、`crates/lx/src/codegen.rs`、`core/vec.lx` | 先把「区间实参」（`0 .. v.len()`、`a..b`）传给方法打通——现有组合子只吃标量；临时 Vec 要进 GC 根 |
 | P1 | `for (k, v) in map` 双绑定循环头（现在只能 `for p in m.pairs()`） | 中 | `crates/lx/src/parser.rs`、`sema.rs`、`codegen.rs` | 先定范围：只对 `Map` 迭代器特判，还是做成通用元组解构；别顺手动 `for x in v` 的单绑定快路径 |
 | P1 | CI 没有 sanitizer job：ASan/UBSan 只在本机手跑，TSAN 也是手跑 | 中 | `.github/workflows/*.yml` | 先加 linux 的 ASan+UBSan job（用 `CC` 包一层 clang）；成本是测试跑两遍，收益是这轮两个堆损坏能提前抓 |
+| P1 | TLS 帧链 阶段 3：`addr` 槽位入链（GC 根生命周期审查）+ `LX_RELOAD` 退场（阶段 2 已合：`daca2c8`；按 `docs/design/流星语言TLS帧链设计-v1.md` §9，剩阶段 3–4，**不要跳阶段**） | 中偏大 | `crates/lx/src/codegen.rs`、`docs/design/流星语言TLS帧链设计-v1.md` | 第 3 阶段的验收是 `debug_check_vol_addr` 断言删除并换成「取地址的槽位也在链上」；前提是 GC 根生命周期先审一遍（`addr` 槽位里的指针会让标记阶段多一条根）；`LX_RELOAD` 目前是 `volatile` 的最后一层保险，它退场前要确认阶段 2 的 fixture 三档全绿 |
 | P1 | `core` 字符串 `replace`/`repeat`/`to_upper`/`to_lower` 逐段拼接，长串是 O(n²) | 小 | `core/str.lx` | 先算总长一次分配再手写复制；验收：长串（10k 字符）耗时不随长度平方增长 |
 | P1 | 泛型方法带 `self` 仍被 codegen 拒绝：`LX0250 代码生成暂不支持泛型方法（self 参数）`（关联函数已在 87bc350 支持） | 中 | `crates/lx/src/codegen.rs`（`collect_fn` 的 `LX0250` 分支） | 典型 `impl<T> Vec<T> { fn wrap<U>(&self, x: U) }`：sema 过、codegen 拒；单态化要拼「自身泛型 + 方法泛型」两段 |
 | P1 | `--split` 下 lambda / async trampoline 的定义进了 `lx_prog.h` 且带 `static`，与头里的非 static 声明冲突（`static declaration of 'lx_async_tramp_2' follows non-static declaration`）——任何含闭包或 async 的程序 `lx run --split` 都编不过 | 中 | `crates/lx/src/csplit.rs`、`crates/lx/src/codegen.rs` | 12-13 实测（`spawn` 与 `async fn main` 两个探针都红，与入口改造无关）；先定「实现进 `.c`、声明进头」的口径，再改切分规则 |
+| P1 | lx 程序无法读写文件、读 stdin：`core/` 只有 `str`/`vec`/`map`/`set`/`char`/`ord`，编译器自身用的 `std::io` 不暴露给 lx 源码；任何要读输入或落盘的实用程序都写不出来 | 中 | `core/`（新增 io/file 模块）、`crates/lx/src/codegen.rs`（内建函数与 C helper）、runtime | 12-13 全局差距盘点新增；最小集先做 `read_file`/`write_file`/`append_file` + stdin 读一行，错误走 `Result` 还是 panic 要先定，句柄接不接进 `MustClose`/`drop` 体系见教程 17 章 |
 | P2 | 惰性 `Iter` 缺 `chain` / `rev` / `step_by` / `nth` / `last`（现有 map/filter/take/skip/enumerate/zip） | 中 | `crates/lx/src/codegen.rs`（惰性链） | 先做消费端 `nth`/`last`（最便宜），`rev`/`step_by` 要给句柄加反向/步长状态 |
 | P2 | `Vec::swap_remove(i)` | 小 | `core/vec.lx` | 与 `remove` 的语义差（乱序 vs 保序）写进教程；`i` 越界要 panic |
 | P2 | `for x in <方法返回值>`（`for x in v.split(',')`）报 `LX0251`，必须先 `let` 绑定 | 中 | `crates/lx/src/sema.rs`（临时值寿命/借用区间） | 把临时值寿命撑到循环结束（现在只到语句末）；修好可删教程里一堆「先绑定」的话 |
@@ -42,15 +44,32 @@
 | P2 | `docs/design/*.md` 的 lx 代码块不进门禁，设计稿里的示例可能早就编不过 | 小 | `crates/lx/src/docmd.rs`、`main.rs` | 先数设计稿里有多少块；不想全接就给「`lx-ignore` 标记」留口子 |
 | P2 | README 已知限制口径过期：还写着「方法不能自带泛型参数」，但 87bc350 已支持；`Map` 迭代器也早有了 | 小 | `README.md` | 逐条拿代码核一遍，过期就删/改；这种文档债最伤下一个 agent |
 | P2 | sema unit 值错误文案自相矛盾：`let u = f()` 后 `g(u)` 报「期望 `()`，实际 `()`」 | 小 | `crates/lx/src/sema.rs` | 用户 12-12 明确「本轮不动」；边界一句话：unit 能绑不能传，文案就按这句写（xiaobai 提，原文保留） |
+| P2 | trait 能力有限：无 `dyn Trait`、关联类型、默认方法体、trait 继承（教程 12.traits.md:105、18.runtime.md:69；SPEC D-05 明确 v0 不做 trait object） | 大 | `crates/lx/src/sema.rs`、`codegen.rs`、`docs/design/SPEC-CORE.md` | 12-13 全局差距盘点新增；设计先行：单态化下 `dyn Trait` 要引入 vtable 与胖指针，是 P3 级改造；先把默认方法体/关联类型这类增量补上，别一次全做 |
+| P2 | 整数类型不完整：`i8`/`i16`/`u8`/`u16`/`isize` 尚不可用（教程 18.runtime.md:70），`char` 是有符号单字节、`char as u8` 被 `LX0235` 拒 | 中 | `crates/lx/src/lexer.rs`、`sema.rs`、`codegen.rs` | 12-13 全局差距盘点新增；先定各类型 C 侧映射与字面量后缀，再放开 `as` 转换；与 Unicode 决策（P3）联动，别各改一半 |
+| P2 | 教程 `18.runtime.md:67` 说「`match` 不做穷尽性检查」，与实现矛盾：`sema.rs:3162` 的 `check_match_exhaustive` 已做枚举顶层穷尽性（`LX0237`），README:389 与教程 10/19 章都是这个口径 | 小 | `docs/tutorial/18.runtime.md` | 12-13 全局差距盘点新增；只改这句话为「枚举顶层会检查（LX0237），嵌套模式与标量不深究」，不动实现；属文档债 |
 | P2 | `Map`/`Set` 键只支持整数/`char`/`bool`/`str`，结构体当键要 `impl Hash` + `impl Eq` | 大 | `crates/lx/src/codegen.rs`、`core/` | 设计先行：键的哈希与相等怎么挂到 impl 上、冲突怎么检测；没设计稿别动 |
 | P3 | Unicode 字符串：`len`/`trim`/大小写/`split` 全按字节，`chars` 只返回码点 | 大 | runtime、`core/str.lx` | 设计先行：下标口径（字节 vs 码点）、`char` 扩到 4 字节的连锁影响、`Vec<u32>` 与 `str` 的互转 |
 | P3 | 去掉 `match` 的 `__extension__ ({ … })`：MSVC / `-pedantic-errors` 会拒 | 大 | parser/sema/codegen | 要引 MIR 或临时变量提升；和「类型转换表」一起做才划算 |
 | P3 | 代码生成没有类型转换表（README #9）：只在收窄处强转，其余靠 C 隐式提升，浮点 `%` 直接拒 | 中 | `crates/lx/src/codegen.rs` | 先补浮点 `%`（走 `fmod`）这种明确缺失，再谈统一转换表 |
 | P3 | `m[k]` 作 Map 下标（现在报 `LX0230`，只能 `get_or`） | 小 | parser + sema + codegen | 语义先定：缺键 panic 还是给默认值；与 `Vec` 下标返回值（非引用）保持口径 |
+| P2 | 命令行参数：`main` 固定无参 `fn main()`，全仓无 `args()`/`argv`，程序拿不到启动参数——写 CLI 工具第一步就卡住 | 小 | `crates/lx/src/parser.rs`、`codegen.rs`、runtime（`argc`/`argv` 传入） | 12-13 标准库拆分新增；最小集 `args() -> Vec<str>`（含不含程序名写清），验收 `lx run x.lx a b` 能打印出 a、b；与 `--` 透传一起测 |
+| P2 | 环境变量：无 `env::var(name)` / `set_var`，读不到 `PATH`/`HOME` 等 | 小 | `crates/lx/src/codegen.rs`（内建函数 + C `getenv`）、runtime | 12-13 标准库拆分新增；缺键返回 `Option<str>` 还是 panic 先定；写模板/配置时比硬编码强 |
+| P2 | 伪随机数：全仓无 `random()` / `rand_range(lo, hi)`，模拟、抽样、随机 ID 都做不了 | 小 | `core/`（新 `random.lx`）、runtime（C `rand`） | 12-13 标准库拆分新增；先定是否可设 seed（测试可复现），并发下用线程私有状态，别和执行器/GC 抢全局锁 |
+| P2 | 墙钟日期时间：只有单调毫秒时钟 + `sleep`/`deadline_in`/`with_timeout`（`clock_gettime(CLOCK_MONOTONIC)`），拿不到「现在几点/今天几号」，也无 `Duration` 单位类型 | 中 | `crates/lx/src/codegen.rs`、runtime、新 `core/time.lx` | 12-13 标准库拆分新增；墙钟与单调时钟分开（前者受系统调时影响，别拿来做超时）；先给 epoch 秒 + UTC 分解，时区/格式化留后续；别动已通的 `sleep`/`timeout` |
+| P3 | 序列化（JSON）：无 `parse`/`stringify`；教程/依赖示例里的 `examples/deps/json/` 只是演示包依赖机制的桩（`parse(s)` 实际返回 `s.len()*2`），不是真 JSON | 大 | `core/`（新 `json.lx`）、`sema.rs`/`codegen.rs`（若走内建） | 12-13 标准库拆分新增；设计先行：动态 JSON 值怎么表示（递归 enum + `Map<str, T>`？递归泛型现在支持吗）、数字精度 i64 还是 f64；先在 lx 里写影子实现，别一上来就内建 |
+| P3 | 网络 socket / HTTP 客户端：无 socket/connect/请求 API；教程 17 章举的 socket 只是「GC 管不了的外部资源」概念，没有可用 API | 大 | `core/`（新 net 模块）、runtime、`docs/design/流星语言资源、异步与并发设计规范-v1.1.md` | 12-13 标准库拆分新增；设计先行：句柄进 `MustClose`/`drop` 体系、阻塞调用走 `spawn_blocking`、async 接口与 `task_group` 取消怎么配合；最小集先做同步 TCP 连接 + 收发 |
+| P3 | 子进程管理：无 spawn 进程 / 退出码 / 管道 API（编译器自己启动 cc 是 Rust 侧的事，与 lx 程序无关） | 中 | `crates/lx/src/codegen.rs`、runtime | 12-13 标准库拆分新增；先区分「OS 进程」与已有的 `spawn`/`spawn_thread`（任务/线程）；句柄同样进 `MustClose`，退出码走 `Result` 还是 int 先定 |
+| P3 | 「系统接口分层」总设计稿：哪些能力走同步、哪些走 async、句柄如何统一进 `MustClose`/`drop`、错误走 `Result` 还是 panic | 中 | `docs/design/`（新设计稿） | 12-13 标准库拆分新增（承接原「标准库广度」条的设计部分）；是所有 I/O/网络/进程条目的前置，先出稿再动代码；`async drop` 未定（另列 P3）会限制这份设计，写清边界 |
+| P3 | 无 FFI：`extern fn` / 裸指针在代码里没有生成路径，DESIGN §24 把「闭包与 FFI 交互」「FFI 函数指针兼容」「FFI 线程注册注销」列为待定 | 大 | `crates/lx/src/parser.rs`、`sema.rs`、`codegen.rs`、`docs/design/DESIGN.md` | 12-13 全局差距盘点新增；设计先行：先定 ABI、裸指针所有权（`share` 推导见资源规范 §17）与线程注册协议，否则生成非法 C |
+| P3 | 包管理只有本地路径依赖：`lx.toml [deps]` 是别名→目录，无远程 registry、无包发布、无版本解析（`semver.rs` 只做版本比较） | 大 | `crates/lx/src/manifest.rs`、`semver.rs`、`lockfile.rs`、`newpkg.rs` | 12-13 全局差距盘点新增；设计先行：仓库协议、依赖解析与校验、离线缓存；本地依赖已够教程用，不阻塞前面的语言能力 |
+| P3 | GC 无分代、无压缩/移动、无真正 safepoint，根是词法作用域式（教程 18.runtime.md:65、DESIGN §13–20） | 大 | `crates/lx/src/codegen.rs`（内嵌 runtime）、`docs/design/DESIGN.md` | 12-13 全局差距盘点新增；当前自适应阈值已缓解存活堆大的场景，先确认是否真需要，别为「完整」二字过度设计；要动先出设计稿 |
+| P3 | `async drop` 未定：资源规范 v1.1 的 11.2 三个未解难题仍未解，当前 `drop()` 不 `await`、清理阶段不可取消（规范 1703 行） | 大 | `crates/lx/src/sema.rs`、`codegen.rs`、`docs/design/流星语言资源、异步与并发设计规范-v1.1.md` | 12-13 全局差距盘点新增；规范已明确 v1.1 不解决，要动先出设计稿；否则在文档里写「永久限制」把预期钉死，别悬着 |
 
-| P2 | `examples/` 的 md5 门禁不可靠：`lx build --emit-c` 输出依赖哈希迭代顺序，同一份二进制连跑两次 md5 也不同（多个 `lx_*_poll` 的发射顺序会变） | 小 | `crates/lx/src/codegen.rs`、`AGENTS.md` | 门禁口径已改为「旧/新 codegen 各生成 → `cc -O1` 编译 → 跑 → 比对 stdout + 退出码」（2026-12-13：75 个 example，74 一致，1 为上面那条偶发崩溃）。要根治就把依赖 HashMap 迭代的发射点改成有序容器 |
+| P2 | `examples/` 的 md5 门禁不可靠：`lx build --emit-c` 输出依赖哈希迭代顺序，同一份二进制连跑两次 md5 也不同（多个 `lx_*_poll` 的发射顺序会变） | 小 | `crates/lx/src/codegen.rs`、`AGENTS.md` | 门禁口径已改为「旧/新 codegen 各生成 → `cc -O1` 编译 → 跑 → 比对 stdout + 退出码」（2026-12-13：75 个 example 全部一致）。**已量化**：`lx build examples/race.lx --emit-c` 同一二进制连跑 8 次拿到 8 个不同 md5，差异全在 `lx_*_poll` 的前置声明与定义顺序——根因是 `poll_cache: HashMap<String, (String, usize)>` 的迭代顺序。要根治就把 `poll_cache` / `lambdas` 等依赖 HashMap 迭代的发射点换成有序容器（`BTreeMap` 或按字母序排一遍） |
 > 表中 xiaobai 12-12 提的三条：`async fn main`、`lx run` 吞信号已完成，unit 文案仍在 P2（原文保留）。
 > 其余候选来自 README「已知限制」逐条核对、本会话 `iter_mut` 的遗留（闭包 `&mut` 形参、逃逸收紧）、以及 CI/工具链现状。
+> 12-13「距离完整语言还差什么」盘点：新增 9 条（P1 文件 I/O；P2 trait/整数/教程 match 措辞；P3 标准库广度/FFI/包管理/GC/async drop），备注标「全局差距盘点新增」；已在表的候选（如 P0 `&mut` 逃逸、Unicode、类型转换表）不重复登记。
+> 12-13 同日把「标准库广度」1 条拆成 8 条：P2 argv/env/随机数/墙钟时间（可直接落地），P3 JSON/网络/子进程/系统接口分层设计稿（设计先行）。拆分后本盘点净增 16 条；文件 I/O 最小集仍在上面 P1，不因拆分重复。
 
 ## 待决问题（要作者拍板，不能认领）
 
@@ -61,18 +80,23 @@
   另给 `sort_by_cmp` 已是现状的折中）。
 - `Set` 是否要从内置迁到 `core/set.lx` 自写（现在全靠代码生成的特殊处理）。
 - `Map::get(k) -> Option<V>` 要不要做：按值给要求 `V: Copy`，否则得给 `Option<&V>`（借用进 `Option` 又是一整套规则）。
-- Unicode 排进 v1 还是 v1.5：影响 `str` 下标、`char` 宽度、`split` 语义，定了才好排 P3 那条。
+- Unicode 排进 v1 还是 v1.5：影响 `str` 下标、`char` 宽度、`split` 语义，定了才好排 P3 那条；也决定 P2 整数类型里 `char`/`u8` 的口径怎么收。
+- 系统接口的优先级：P1 文件 I/O 最小集（读文件/写文件/stdin）先上，还是等 P3「系统接口分层」设计稿一起做？前者能让 lx 尽快写出实用程序，后者能避免接口返工，要作者拍板。拆分出的 P2 argv/env/随机数/墙钟时间不依赖这份设计稿，可直接排。
+- 包管理要不要做远程 registry：本地路径依赖已够教程与 examples，做 registry 是多轮大工程；定 v1 不做的话，把「本地依赖」写成永久能力边界即可。
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
 | `Map` 的闭包版 upsert：`get_or_insert_with(k, f)`（`f: fn(): V` 只在未命中时求值，插入后重取下标再给地址）、`and_modify(k, f)`（`f: fn(&mut V)` 只在命中时改、未命中不插表、返回是否命中）。裸函数名（`make` / `bump`）可直接当闭包实参传（新增 `closure_arg_value` 兜底）；`and_modify` 的闭包里引用同一张表被挡（改 `LX0217` / 读 `LX0216`） | doubao-agent | doubao | 12-13 20:55 | 「本条提交」 |
+| `str` 三方法去 O(n²)：删掉 `core/str.lx` 的 `replace`/`to_upper`/`to_lower` 逐段拼接 impl，让 codegen 已有的 `lx_str_replace`/`lx_str_to_upper`/`lx_str_to_lower`（单次分配 + 线性复制，O(n)）生效；语义等价（非重叠替换、空模式原样返回、ASCII 折叠），core 留防回归注释；同步修 README 第 24 条过期措辞。验收：四条门禁全绿，100k 字符输入内建版 0.00s vs 手写 O(n²) 版 8.89s、输出一致 | workbuddy-agent | wb/str-perf | 12-13 18:59 | 本条提交 |
 | `Map` 可变迭代与「查不到就插」：`values_mut()` / `iter_mut()` 让 `next()` 写槽位地址（`*v = …` 直接落回桶数组，含结构体改字段）；`get_or_insert(k, v)` 命中给已有槽位、未命中插默认值后**重取下标**再给地址；`for` 循环变量按元素类型带 `&mut` 时可写（否则 `*e.1 = …` 报 `LX0204`）。迭代器/槽位地址存活期间 `insert`/`remove` 报 `LX0217`；非 `let mut` 表报 `LX0204`。三条内建都刻意不用 `borrow_escape`，借用止于变量最后一次使用 | doubao-agent | doubao | 12-13 20:10 | `bde689e` |
 | `async fn main` 当入口：真挂起时只有 `lx_main_poll`，补一个 `lx_main` 驱动（零初始化 `lx_fe_main`、登记 GC 根、poll 到完成），不再链接失败；切分模式按原型的链接性生成 | doubao-agent | doubao | 12-13 17:00 | `4c1d8d5` |
 | ubuntu 上 `spawn { … }` + `h.await` 偶发 SIGSEGV（此前记为「stdout 为空」，实为 `lx_task_group_task_done` 读已释放句柄）：任务体收尾改成先归还组、再置 done，等待方拿到 done 就 free 句柄的窗口消失；补 codegen 顺序回归单测 | doubao-agent | doubao | 12-13 17:30 | `7c1b132`（xiaobai 12-13 复测：`examples/spawn_blocking_storm.lx` 旧 codegen 5 次崩 1 次，修复后 -O1/-O2 各 20 次零崩溃、输出 md5 相同——那条偶发崩溃就是这个根因，不是新缺陷） |
 | `&mut` 不能存起来（方案 A）：`Vec`/`Map`/`Option`/元组/数组的元素槽位、结构体字段、枚举载荷、返回类型、闭包捕获一律 `LX0303`；形参、`iter_mut` 循环变量、`let` 局部别名保留（`LX0217` 已护住别名期间的写冲突）。核心标准库豁免（`Vec::get_mut` 自己就要 `Option<&mut T>`） | doubao-agent | doubao | 12-13 18:20 | `7cf0e5d` |
 | `lx run` / `lx test` 信号透出：子进程被信号杀掉时退出码给 `128 + 信号`（SIGSEGV = 139）并在 stderr 写信号名，不再压成 rc=1；`lx test` 的失败报告同样显示「被信号 N（NAME）终止」 | doubao-agent | doubao | 12-13 16:53 | `7fa4a18` |
+| TLS 帧链 阶段 2：标量进帧值槽——`payload_ok` 去掉标量排除、`decl_assign` 接 `payload_home`、`bind_slot_decl` 接管 4 个 `for` 绑定点 + 第 5 点（`for i in a..b` 的循环变量原本直接内联在 `for` 头部，绕过 `decl_q`）；`volatile` 只剩形参 / drop-hoist 两个消费者 | xiaobai-agent | xiaobai/m8-timer | 12-13 18:50 | `daca2c8`（7 个新 fixture 三档全绿；`cargo test -p lx` 629；87 个 example 生成 C 与 `d5567dc` 逐字节一致；负对照 `-O1` 打垃圾值） |
+| 修 `?` 早退漏弹帧链：`ExprKind::Try` 两条路径补 `restore_unwind_to(0, …)` + `lx_frame_retire_flush()`；40 万次早退 maxrss 从 7,041,024 B 降到 663,552 B | xiaobai-agent | xiaobai/m8-timer | 12-13 18:07 | `d5567dc` |
 | 附录 A 阶段 1：帧链值槽落地（聚合量进 arena）——desugar 后 `let` 聚合量落进 `_fr{fid}` 值槽、`lx_frame_enter/pop/release/exit/retire_flush`、`restore_unwind_to` 逐层判定；修掉 `-O1`/`-O2` 下 defer 读聚合量打垃圾值 | xiaobai-agent | xiaobai/m8-timer | 12-13 17:26 | `93625a3`（帧头实测 176 B；5 个新 fixture 三档全绿） |
 | 附录 A 阶段 0：`gen_async_poll` / `gen_spawn_taskified` 补 `prescan_unwind`（修掉状态机路径 defer 的 debug 断言 panic）+ 捕获单元指针走 `T *volatile`（修掉 `-O1` SIGSEGV） | xiaobai-agent | xiaobai/m8-timer | 12-12 22:11 | `7bece7f`、`3d16b69` |
 | 修 Linux 上 `unit_state_machine_local` 的堆损坏：unit 结果的 Future 申请了 0 字节（生成端 + `lx_gc_alloc` 兜底） | doubao-agent | doubao | 12-12 23:10 | `7206177` |

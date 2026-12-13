@@ -282,26 +282,8 @@ impl str {
         return hits
     }
 
-    // 非重叠替换；空模式原样返回。逐片段拼接，长串上是 O(n²)（见 README 已知限制）
-    fn replace(&self, from: str, to: str): str {
-        let n = self.len() as i64
-        let m = from.len() as i64
-        if m == 0 {
-            return self
-        }
-        let mut out = ""
-        let mut i: i64 = 0
-        while i < n {
-            if core_matches_at(self, i, from) {
-                out = out + to
-                i = i + m
-            } else {
-                out = out + self[i..i + 1]
-                i = i + 1
-            }
-        }
-        return out
-    }
+    // replace / repeat / to_upper / to_lower 由 codegen 内建实现（单次分配 + 线性复制，O(n)）。
+    // 别在这里加同名 impl：impl 会盖住内建，退化成逐段拼接的 O(n²)（repeat 曾踩过，见 486ea17）。
 
     // 按任意 ASCII 空白切分，忽略连续空白，首尾不产生空段
     fn split_whitespace(&self): Vec<str> {
@@ -357,29 +339,6 @@ impl str {
             i = i - 1
         }
         return -1
-    }
-
-    // 只折叠 ASCII 字母，其它字节原样拷贝；逐字节拼接，长串 O(n²)
-    fn to_upper(&self): str {
-        let n = self.len() as i64
-        let mut out = ""
-        let mut i: i64 = 0
-        while i < n {
-            out = out + to_string(self[i].to_ascii_upper())
-            i = i + 1
-        }
-        return out
-    }
-
-    fn to_lower(&self): str {
-        let n = self.len() as i64
-        let mut out = ""
-        let mut i: i64 = 0
-        while i < n {
-            out = out + to_string(self[i].to_ascii_lower())
-            i = i + 1
-        }
-        return out
     }
 
     // 是否全是 ASCII 字节

@@ -1,0 +1,13 @@
+// §9 阶段 2：遮蔽重命名后的槽位（`v_k_r{n}`）同样必须进帧值槽。
+// 内层 `k` 的 C 名字带了块号后缀，如果只按源码名查值槽，
+// 就会退回到一个早就被遮住的普通局部量。
+fn main() {
+    let mut k = 1_i64
+    {
+        let mut k = 100_i64
+        defer println(k)
+        k = k + 5
+        panic("inner")
+    }
+    println(k)
+}
