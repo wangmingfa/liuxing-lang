@@ -137,4 +137,43 @@ fn main() {
     let gone = ps.remove(0).unwrap_or(Point { x: -1 })
     println(gone.x)
     println(ps.len())
+
+    // retain_mut：闭包拿 &mut T，可就地改元素再决定去留
+    let mut em: Vec<i32> = Vec::new()
+    em.retain_mut((x) => *x > 0)
+    println(em.len())
+
+    // 部分保留 + 就地改：0..6 每个 +1 后保留偶数（2,4,6）
+    let mut km: Vec<i32> = Vec::new()
+    let mut im: i32 = 0
+    while im < 6 {
+        km.push(im)
+        im = im + 1
+    }
+    km.retain_mut((x) => { *x = *x + 1; *x % 2 == 0 })
+    println(km.len())
+    println(km[0])
+    println(km[1])
+    println(km[2])
+
+    // 全删：改动被丢弃（7*10=70 改完即删）
+    let mut md: Vec<i32> = Vec::new()
+    md.push(7)
+    md.push(8)
+    md.retain_mut((x) => { *x = *x * 10; false })
+    println(md.len())
+    md.push(1)
+    md.push(2)
+    md.retain_mut((x) => true)
+    println(md.len())
+    println(md[1])
+
+    // struct 元素：改字段 + 按条件保留
+    let mut pm: Vec<Point> = Vec::new()
+    pm.push(Point { x: 1 })
+    pm.push(Point { x: 2 })
+    pm.push(Point { x: 3 })
+    pm.retain_mut((p) => { p.x = p.x + 1; p.x % 2 == 1 })
+    println(pm.len())
+    println(pm[0].x)
 }
