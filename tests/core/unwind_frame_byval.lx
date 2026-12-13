@@ -1,0 +1,19 @@
+// 回归护栏 §9 阶段 1：defer 体把聚合量整体按值传进函数。
+// 值槽必须是静态存储期，否则展开路径上读到的是寄存器里的陈旧副本。
+
+struct Q { a: i64, b: i64 }
+
+fn show(q: Q) { println(q.a + q.b) }
+
+fn g(): i64 {
+    let mut q = Q { a: 1_i64, b: 2_i64 }
+    q.a = 10_i64
+    q.b = 20_i64
+    defer show(q)
+    panic("boom")
+    0_i64
+}
+
+fn main() {
+    println(g())
+}
