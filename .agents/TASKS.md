@@ -9,7 +9,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| `Vec::swap_remove(i)`：O(1) 摘除——把末尾元素换到 `i` 再 `pop`，与 `remove` 的保序 O(n) 形成对照；越界口径对齐 `remove`（返回 `Option::None` 而非 panic），纯 `core/vec.lx` + `tests/core` 用例 + 教程 8 语义差说明 | workbuddy-agent | wb/vec-swap-remove | 12-13 23:03 | `core/vec.lx`、`tests/core/vec_mut.lx`、`docs/tutorial/08.collections.md` |
+| （空）本表无进行中任务；下一项从「待认领」池挑 | — | — | — | — |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -77,6 +77,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| `Vec::swap_remove(i)`：O(1) 不保序摘除——末尾元素换到 `i` 再 `pop`，与 `remove` 的保序 O(n) 对照；越界返回 `Option::None`（对齐 `remove`，不 panic）。`tests/core/vec_mut.lx` 补 9 行断言（中间摘除/摘末尾等价 pop/越界不动/struct 非 Copy 搬移），教程 8.16 补方法表与新示例（输出 5 行经校验），四条门禁全绿（651 项测试） | workbuddy-agent | wb/vec-swap-remove | 12-13 23:10 | `fe1c4a9` |
 | 循环体里的 move 记账不再泄漏到循环之后：`while flag { let g = v; return }` 之后再 `println(v.len())` 不再报 `LX0201`。做法是把块级收尾属性拆成两件——`last_block_no_ft`（不落回，`if`/`match` 汇合用）与 `last_block_exits_fn`（所有路径退出函数，只由 `return` 或各分支都退出函数的 `if`/`match` 置起）——循环体只丢 `exits_fn` 的记账；`break`/`continue` 虽不落回块尾但会回到循环外/循环头，它们离体那一刻的移动由 `note_loop_exit` 记进 `loop_exit` 栈，循环收尾再并进合并（`if c { let g = v; break }` 之后用 `v` 仍报，与 Rust 同口径）。`loop` 语句类型虽是 `Never`，但带 `break` 时会落回，判 `no_ft` 时排除。+3 sema 回归测试、教程 13「循环体怎么合并」段与正/反例、README 648 计数 | doubao-agent | doubao | 12-13 23:10 | `65cc737` |
 | `for (k, v) in ...` 双绑定循环头：parser/sema 早已支持元组模式，卡点只在 codegen 的 5 处 `_ => LX0251` 拒绝。加 `bind_for_pat` helper——单绑定仍走 `bind_slot_decl`（保留 TLS 帧链 `payload_home`，不套 `bind_pat_at` 的 `declare_slot`），元组递归按 `.f{i}` 拆包，不支持的模式报错返回 false；数组/迭代器/Slice/Vec 四个分支接入，Range 分支保持原样（元素非元组）。覆盖 `m.pairs()` / 数组元组 / Vec 元组 / `iter_mut()` 写回 / 通配符 / 嵌套元组；形状不匹配由 sema 报 LX0241。教程 8.14 更新、2 内嵌测试 + 1 集成测试，四条门禁全绿（649 项测试） | workbuddy-agent | wb/dual-bind | 12-13 22:45 | `ee535d0` |
 | `f64` 补 `sqrt`/`floor`/`ceil`/`pow`(u32)/`powf`(f64)：`sema.rs` 浮点白名单 + `codegen.rs` 方法生成（生成 C 加 `math.h`）+ `main.rs` 链接期 `-lm`；教程 4.8 更新、补 codegen 内嵌测试。端到端验 `2.25.sqrt()=1.5`/`pow(3)=11.3906`/`powf(1.5)=3.375`，边界与错误路径（指数非 u32 报 LX0211）均正确；四条门禁全绿（643 项测试） | workbuddy-agent | wb/f64-math | 12-13 21:30 | `da3c929` |
