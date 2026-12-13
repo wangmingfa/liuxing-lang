@@ -1180,7 +1180,6 @@ x
 }
 
 #[test]
-#[test]
 fn core_map_upsert_expectation() {
     let entry = repo_root().join("tests/core/map_upsert.lx");
     assert!(entry.exists(), "找不到用例：{}", entry.display());
@@ -1272,6 +1271,42 @@ missing
 9
 new
 11
+";
+    assert_eq!(stdout, want, "stderr:\n{stderr}");
+}
+
+#[test]
+fn core_vec_drain_expectation() {
+    let entry = repo_root().join("tests/core/vec_drain.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    // Windows 的 println 输出 CRLF，比较前统一成 LF
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = "\
+[2 3]
+[1 4 5]
+2
+[7 8]
+[9]
+[1 2]
+0
+[]
+[4 5]
+0
+[4 5]
+0
+bb
+aacc
+2
 ";
     assert_eq!(stdout, want, "stderr:\n{stderr}");
 }

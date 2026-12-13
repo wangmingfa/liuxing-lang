@@ -5,7 +5,7 @@
 //      `get` / `get_mut` / `first_mut` / `last_mut` 借出元素（`Option<&T>` /
 //      `Option<&mut T>`），越界落 `None`，对标 Rust 的同名方法；
 //   2. 会改内容的方法（`&mut self`）：`reverse` / `insert` / `remove` /
-//      `truncate` / `retain` / `swap` / `extend` / `dedup`；
+//      `truncate` / `drain` / `retain` / `swap` / `extend` / `dedup`；
 //   3. 带界限的 `impl<T: Ord> Vec<T>`：`sort()`；
 //   4. `Vec<str>` 专属：`join(sep)`。
 //
@@ -246,6 +246,48 @@ impl Vec<T> {
             j = j + 1
         }
         return self.pop()
+    }
+
+    // 移除 `[begin, end)` 这段元素，按原顺序装进新向量返回，源向量就地收缩
+    // （对标 Rust 的 `Vec::drain(range)`。lx 的方法实参不收区间值，所以拆成两个下标，
+    // 与 `split_at` / `rotate_left` 同口径）。
+    // `end` 超过长度时按长度处理，`begin` 不小于 `end` 时返回空表、向量不动
+    // （Rust 这里会 panic，lx 一律不 panic）。
+    // 做法：从末尾按段 `pop`——先弹出 `[end, len)` 的后段暂存，再弹出被抽走的那段；
+    // 两段都是倒序，各自 `reverse` 回来后把后段原样 `extend` 回去。
+    // 全程 O(n)，只多用一个临时向量装后段；切片的 `swap` 方案挪不保序，所以不采用
+    fn drain(&mut self, begin: usize, end: usize): Vec<T> {
+        let mut out: Vec<T> = Vec::new()
+        let total = self.len() as i64
+        let mut lo = begin as i64
+        let mut hi = end as i64
+        if lo > total {
+            lo = total
+        }
+        if hi > total {
+            hi = total
+        }
+        let mut k = hi - lo
+        if k > 0 {
+            let mut tail: Vec<T> = Vec::new()
+            while self.len() as i64 > hi {
+                match self.pop() {
+                    Option::Some(x) => tail.push(x),
+                    Option::None => {}
+                }
+            }
+            while k > 0 {
+                match self.pop() {
+                    Option::Some(x) => out.push(x),
+                    Option::None => {}
+                }
+                k = k - 1
+            }
+            out.reverse()
+            tail.reverse()
+            self.extend(tail)
+        }
+        return out
     }
 
     // 只保留前 `n` 个；`n` 不小于当前长度时不动

@@ -1,0 +1,77 @@
+// tests/core/vec_drain.lx：Vec 的区间移除 `drain(begin, end)`。
+//   - 返回被移除的那段（保持原顺序），源向量就地收缩
+//   - begin/end 越界按长度裁剪；begin >= end 返回空表、向量不动
+// 输出固定在 crates/lx/tests/core_std.rs 的 `core_vec_drain_expectation`。
+
+fn show(v: &Vec<i32>) {
+    print("[")
+    let mut i: i64 = 0
+    let n = v.len() as i64
+    while i < n {
+        if i > 0 {
+            print(" ")
+        }
+        print(v[i])
+        i = i + 1
+    }
+    println("]")
+}
+
+fn main() {
+    // 1) 中间一段：源收缩、取出的保持顺序
+    let mut v: Vec<i32> = Vec::new()
+    v.push(1)
+    v.push(2)
+    v.push(3)
+    v.push(4)
+    v.push(5)
+    let d = v.drain(1, 3)
+    show(&d)
+    show(&v)
+    println(d.len())
+
+    // 2) 从头取
+    let mut a: Vec<i32> = Vec::new()
+    a.push(7)
+    a.push(8)
+    a.push(9)
+    let da = a.drain(0, 2)
+    show(&da)
+    show(&a)
+
+    // 3) end 超过长度：按长度裁剪，向量被清空
+    let mut b: Vec<i32> = Vec::new()
+    b.push(1)
+    b.push(2)
+    let db = b.drain(0, 99)
+    show(&db)
+    println(b.len())
+
+    // 4) begin >= end：空表，向量不动
+    let mut c: Vec<i32> = Vec::new()
+    c.push(4)
+    c.push(5)
+    let dc = c.drain(1, 1)
+    show(&dc)
+    show(&c)
+
+    // 5) begin 超过长度：也是空表
+    let dd = c.drain(5, 6)
+    println(dd.len())
+    show(&c)
+
+    // 6) 空向量
+    let mut empty: Vec<i32> = Vec::new()
+    let de = empty.drain(0, 2)
+    println(de.len())
+
+    // 7) str 元素按所有权搬走（不是拷贝）
+    let mut names: Vec<str> = Vec::new()
+    names.push("aa")
+    names.push("bb")
+    names.push("cc")
+    let dn = names.drain(1, 2)
+    println(dn[0])
+    println(names[0] + names[1])
+    println(names.len())
+}
