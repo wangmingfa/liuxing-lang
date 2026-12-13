@@ -30,8 +30,7 @@
 | P1 | 闭包形参写不出 `&mut T`：形参标注成 `y: &mut i32` 时解析阶段报 `LX1009`，所以 `iter_mut().map(…)` 这类链做不了 | 小 | `crates/lx/src/parser.rs`、`crates/lx/src/sema.rs` | 修好顺手查 `&T` 形参是否也受影响；解锁后给 `iter_mut` 补适配器正例，并删掉 README/教程里「不提供 `iter_mut` 链」的说法 |
 | P1 | `Vec::retain_mut(f: fn(&mut T): bool)`：`retain` 只给 `&T`，「就地改 + 顺手删」做不到 | 小 | `core/vec.lx`、`crates/lx/src/codegen.rs` | 比照 `retain` 的语句表达式展开，注意删元素时游标别跳；补 `tests/core` 用例 |
 | P1 | `Vec::drain(range)`：移除区间并返回被移除元素的 `Vec<T>`，源向量收缩 | 中 | `crates/lx/src/sema.rs`、`crates/lx/src/codegen.rs`、`core/vec.lx` | 先把「区间实参」（`0 .. v.len()`、`a..b`）传给方法打通——现有组合子只吃标量；临时 Vec 要进 GC 根 |
-| P1 | `Map::values_mut()` / `Map::iter_mut()`（现在只有只读的 `keys`/`values`/`pairs`） | 中 | `crates/lx/src/codegen.rs`（Map 迭代器） | 写回 `vals[i]`；迭代器存活期间 `insert`/`remove` 要报 `LX0217`，照 `iter_mut` 的 borrowed-place 规则 |
-| P1 | `Map::entry(k)` 族：`or_insert` / `or_insert_with` / `and_modify`（Rust 最常用的「查不到就插」） | 中 | `crates/lx/src/codegen.rs`、`core/map.lx` | `entry` 句柄持有桶下标，插删后失效；先只做 `or_insert(v)` 也能用 |
+| P1 | `Map::get_or_insert_with(f)` / `and_modify(f)`：现有 `get_or_insert(k, v)` 每次都要先算默认值，「默认值贵」和「命中时顺手改」两种情况没有懒路径 | 中 | `crates/lx/src/codegen.rs`（Map 内建分支）、`core/map.lx` | 闭包版要保证只在不命中时调用；`and_modify` 命中时把地址交给闭包（`fn(&mut V)`，闭包形参写 `&mut` 目前还报 `LX1009`，见上一条，先修那条） |
 | P1 | `for (k, v) in map` 双绑定循环头（现在只能 `for p in m.pairs()`） | 中 | `crates/lx/src/parser.rs`、`sema.rs`、`codegen.rs` | 先定范围：只对 `Map` 迭代器特判，还是做成通用元组解构；别顺手动 `for x in v` 的单绑定快路径 |
 | P1 | CI 没有 sanitizer job：ASan/UBSan 只在本机手跑，TSAN 也是手跑 | 中 | `.github/workflows/*.yml` | 先加 linux 的 ASan+UBSan job（用 `CC` 包一层 clang）；成本是测试跑两遍，收益是这轮两个堆损坏能提前抓 |
 | P1 | `core` 字符串 `replace`/`repeat`/`to_upper`/`to_lower` 逐段拼接，长串是 O(n²) | 小 | `core/str.lx` | 先算总长一次分配再手写复制；验收：长串（10k 字符）耗时不随长度平方增长 |
@@ -69,6 +68,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| `Map` 可变迭代与「查不到就插」：`values_mut()` / `iter_mut()` 让 `next()` 写槽位地址（`*v = …` 直接落回桶数组，含结构体改字段）；`get_or_insert(k, v)` 命中给已有槽位、未命中插默认值后**重取下标**再给地址；`for` 循环变量按元素类型带 `&mut` 时可写（否则 `*e.1 = …` 报 `LX0204`）。迭代器/槽位地址存活期间 `insert`/`remove` 报 `LX0217`；非 `let mut` 表报 `LX0204`。三条内建都刻意不用 `borrow_escape`，借用止于变量最后一次使用 | doubao-agent | doubao | 12-13 20:10 | 「本条提交」 |
 | `async fn main` 当入口：真挂起时只有 `lx_main_poll`，补一个 `lx_main` 驱动（零初始化 `lx_fe_main`、登记 GC 根、poll 到完成），不再链接失败；切分模式按原型的链接性生成 | doubao-agent | doubao | 12-13 17:00 | `4c1d8d5` |
 | ubuntu 上 `spawn { … }` + `h.await` 偶发 SIGSEGV（此前记为「stdout 为空」，实为 `lx_task_group_task_done` 读已释放句柄）：任务体收尾改成先归还组、再置 done，等待方拿到 done 就 free 句柄的窗口消失；补 codegen 顺序回归单测 | doubao-agent | doubao | 12-13 17:30 | `7c1b132`（xiaobai 12-13 复测：`examples/spawn_blocking_storm.lx` 旧 codegen 5 次崩 1 次，修复后 -O1/-O2 各 20 次零崩溃、输出 md5 相同——那条偶发崩溃就是这个根因，不是新缺陷） |
 | `&mut` 不能存起来（方案 A）：`Vec`/`Map`/`Option`/元组/数组的元素槽位、结构体字段、枚举载荷、返回类型、闭包捕获一律 `LX0303`；形参、`iter_mut` 循环变量、`let` 局部别名保留（`LX0217` 已护住别名期间的写冲突）。核心标准库豁免（`Vec::get_mut` 自己就要 `Option<&mut T>`） | doubao-agent | doubao | 12-13 18:20 | `7cf0e5d` |

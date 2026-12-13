@@ -2850,7 +2850,12 @@ impl Checker {
         };
         self.scope_locals.push(self.locals.len());
         self.scopes.push(HashMap::new());
-        self.bind_pat(pat, &elem, false, false);
+        // 元素类型自带可变引用（`Iter<&mut T>` 或 `Iter<(K, &mut V)>`）时，
+        // 循环变量按可变绑定：`*p.1 = …` 要先能可变借出字段 `p.1`，
+        // 否则元组形式的可变迭代写不进去。`*x = …`（单个 `&mut T`）本来就
+        // 走引用解引用，不受这一项影响。
+        let elem_mut = elem_carries_mut_ref(&elem);
+        self.bind_pat(pat, &elem, elem_mut, false);
         let saved = std::mem::replace(&mut self.in_loop, true);
         self.break_stack.push(BreakTarget {
             is_value: false,
@@ -5948,6 +5953,39 @@ impl Checker {
                             }],
                         };
                     }
+                    // 「查不到就插」：值槽地址直接给出来，`*r = …` 就地写表内。
+                    // 可能会插入 → 先按写访问记账，再让借用挂到结果上；
+                    // 结果活多久，期间的表结构改动就都被 LX0217 拦住。
+                    "get_or_insert" => {
+                        if args.len() != 2 {
+                            self.err("LX0210", "`get_or_insert` 需要 2 个参数（键与默认值）");
+                        }
+                        if let Some(idx) = self.root_local(base) {
+                            self.require_writable(idx);
+                        }
+                        self.point += 1;
+                        if let Some((local, path)) = self.place_path(base) {
+                            self.access(local, path, AccessKind::Write);
+                        }
+                        self.point += 1;
+                        // 这里不用 `borrow_escape`：结果是槽位地址，绑成变量后
+                        // 借用的右端由该变量最后一次使用决定（`*r` 解引用会登记
+                        // 访问）。`&mut` 不能存进容器/作返回值（LX0303 已钉死），
+                        // 所以“追最后一次使用”不会漏掉真的逃逸。
+                        let _ = self.borrow(base, true);
+                        if let Some(a) = args.first() {
+                            let kt = self.expr(a, Some(&key));
+                            self.eq_or_report(&kt, &key, "`get_or_insert` 的键类型不匹配");
+                        }
+                        if let Some(a) = args.get(1) {
+                            let vt = self.expr(a, Some(&val));
+                            self.eq_or_report(&vt, &val, "`get_or_insert` 的默认值类型不匹配");
+                        }
+                        return Ty::Ref {
+                            mutable: true,
+                            inner: Box::new(val),
+                        };
+                    }
                     "get_or" => {
                         if args.len() != 2 {
                             self.err("LX0210", "`get_or` 需要 2 个参数");
@@ -5997,6 +6035,45 @@ impl Checker {
                             self.eq_or_report(&kt, &key, "`remove` 的键类型不匹配");
                         }
                         return Ty::Bool;
+                    }
+                    // 可变值迭代：`next()` 给 `&mut V`，`*v = …` 就地改表内槽位。
+                    // 桶数组会被 insert/remove 重排，所以迭代器存活期间的结构改动
+                    // 按 §5.2 落 LX0217（与 `Vec::iter_mut` 同一口径）。
+                    "values_mut" => {
+                        if !args.is_empty() {
+                            self.err("LX0210", "`values_mut` 不接受参数");
+                        }
+                        if let Some((local, path)) = self.place_path(base) {
+                            self.access(local, path, AccessKind::Read);
+                        }
+                        let _ = self.borrow(base, true);
+                        return Ty::Named {
+                            name: "Iter".into(),
+                            args: vec![Ty::Ref {
+                                mutable: true,
+                                inner: Box::new(val),
+                            }],
+                        };
+                    }
+                    // 键 + 可变值的成对迭代：`for p in m.iter_mut() { *p.1 = … }`
+                    "iter_mut" => {
+                        if !args.is_empty() {
+                            self.err("LX0210", "`iter_mut` 不接受参数");
+                        }
+                        if let Some((local, path)) = self.place_path(base) {
+                            self.access(local, path, AccessKind::Read);
+                        }
+                        let _ = self.borrow(base, true);
+                        return Ty::Named {
+                            name: "Iter".into(),
+                            args: vec![Ty::Tuple(vec![
+                                key,
+                                Ty::Ref {
+                                    mutable: true,
+                                    inner: Box::new(val),
+                                },
+                            ])],
+                        };
                     }
                     // ---- B9.2c：Map 的迭代入口，返回 Iter 句柄（复用惰性链）----
                     "keys" | "values" | "pairs" => {
@@ -7276,6 +7353,15 @@ fn ret_borrow_kind(t: &Ty) -> Option<bool> {
         }
         Ty::Array(inner, _) | Ty::Slice(inner) => ret_borrow_kind(inner),
         _ => None,
+    }
+}
+
+/// 元素（或它的元组字段）是不是可变引用：决定 `for` 循环变量要不要可变绑定。
+fn elem_carries_mut_ref(t: &Ty) -> bool {
+    match t {
+        Ty::Ref { mutable: true, .. } => true,
+        Ty::Tuple(items) => items.iter().any(elem_carries_mut_ref),
+        _ => false,
     }
 }
 
@@ -9696,6 +9782,50 @@ fn main() {
                  println(fs.len())\n}",
         );
         assert!(got.contains(&"LX0303"), "实际：{got:?}");
+    }
+
+    #[test]
+    fn map_values_mut_is_an_exclusive_borrow_over_the_loop() {
+        // 迭代器持有槽位地址：循环体内插表会重排桶数组 → LX0217
+        let bad = codes(
+            "fn main() {\n    let mut m: Map<str, i32> = Map::new()\n    m.insert(\"a\", 1)\n\
+                 for v in m.values_mut() {\n        *v = *v + 1\n        m.insert(\"b\", 2)\n    }\n}",
+        );
+        assert!(bad.contains(&"LX0217"), "实际：{bad:?}");
+        // 循环外改表、再开一轮迭代是合法的（借用止于循环体）
+        let ok = codes(
+            "fn main() {\n    let mut m: Map<str, i32> = Map::new()\n    m.insert(\"a\", 1)\n\
+                 for v in m.values_mut() {\n        *v = *v + 1\n    }\n    m.insert(\"b\", 2)\n\
+                 for v in m.values_mut() {\n        *v = *v * 2\n    }\n}",
+        );
+        assert!(ok.is_empty(), "实际：{ok:?}");
+        // 非 `let mut` 的表不能取可变迭代器
+        let ro = codes(
+            "fn main() {\n    let m: Map<str, i32> = Map::new()\n\
+                 for v in m.values_mut() {\n        *v = 1\n    }\n}",
+        );
+        assert!(ro.contains(&"LX0204"), "实际：{ro:?}");
+    }
+
+    #[test]
+    fn map_get_or_insert_returns_a_slot_that_blocks_table_edits_until_last_use() {
+        // 槽位地址活着的时候插表会重排 → LX0217
+        let bad = codes(
+            "fn main() {\n    let mut m: Map<str, i32> = Map::new()\n\
+                 let r = m.get_or_insert(\"a\", 0)\n    m.insert(\"b\", 1)\n    *r = 5\n    println(m.len() as i64)\n}",
+        );
+        assert!(bad.contains(&"LX0217"), "实际：{bad:?}");
+        // 最后一次使用（`*r = …`）之后改表没问题
+        let ok = codes(
+            "fn main() {\n    let mut m: Map<str, i32> = Map::new()\n\
+                 let r = m.get_or_insert(\"a\", 0)\n    *r = *r + 5\n    m.insert(\"b\", 3)\n    println(m.len() as i64)\n}",
+        );
+        assert!(ok.is_empty(), "实际：{ok:?}");
+        // 「查不到就插」要写表：非 `let mut` 的表拒绝
+        let ro = codes(
+            "fn main() {\n    let m: Map<str, i32> = Map::new()\n    let r = m.get_or_insert(\"a\", 0)\n    println(*r)\n}",
+        );
+        assert!(ro.contains(&"LX0204"), "实际：{ro:?}");
     }
 
     #[test]

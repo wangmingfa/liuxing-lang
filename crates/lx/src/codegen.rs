@@ -6540,7 +6540,9 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 ExprKind::Field { base, name } => match name.as_str() {
                     // `iter()` / `iter_mut()` 无形参，这里只认方法名
                     // （接收者是否 Vec 交给语义层判）
-                    "iter" | "iter_mut" | "keys" | "values" | "pairs" => args.is_empty(),
+                    "iter" | "iter_mut" | "keys" | "values" | "pairs" | "values_mut" => {
+                        args.is_empty()
+                    }
                     "map" | "filter" | "take" | "skip" | "enumerate" | "zip" => {
                         self.is_iter_expr(base)
                     }
@@ -14939,6 +14941,35 @@ static void __N___clear(__N__ *m) {
                             Some(CTy::Named(opt)),
                         );
                     }
+                    // 查不到就插、然后给槽位地址：`let r = m.get_or_insert(k, v)`
+                    // 之后 `*r = …` 直接落表内。命中时不重建桶（`_slot` 一次即可），
+                    // 未命中时 `_insert` 可能重排/扩容，所以插入后**重新**取下标。
+                    "get_or_insert" => {
+                        if args.len() != 2 {
+                            self.err(
+                                "LX0251",
+                                "`get_or_insert` 需要 2 个参数（键与默认值）",
+                                span,
+                            );
+                            return ("0".into(), Some(v));
+                        }
+                        let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
+                        let kk = coerce(&kt, &k, kk);
+                        let (vv, vt) = self.expr_expect(&args[1], Some(v.clone()));
+                        let vv = coerce(&vt, &v, vv);
+                        self.block_id += 1;
+                        let id = self.block_id;
+                        let (f, i) = (format!("_gif{id}"), format!("_gii{id}"));
+                        return (
+                            format!(
+                                "__extension__ ({{ int {f} = 0; int64_t {i} = 0; \
+                                 if (({recv_arg})->cap != 0) {{ {i} = {mname}_slot(({recv_arg}), {kk}, &{f}); }} \
+                                 if (!{f}) {{ {mname}_insert(({recv_arg}), {kk}, {vv}); {i} = {mname}_slot(({recv_arg}), {kk}, &{f}); }} \
+                                 &({recv_arg})->vals[{i}]; }})"
+                            ),
+                            Some(CTy::Ref(Box::new(v.clone()), true)),
+                        );
+                    }
                     "get_or" => {
                         if args.len() != 2 {
                             self.err("LX0251", "`get_or` 需要 2 个参数", span);
@@ -14954,12 +14985,29 @@ static void __N___clear(__N__ *m) {
                     // Set 在代码生成里就是 Map(K, Bool)：`iter`/`keys` 都吐键，
                     // Map 的 `pairs` 吐 (K, V) 元组。空槽(0)与墓碑(2)跳过，
                     // 所以删除过的表不会吐出已不存在的项。
-                    "keys" | "iter" | "values" | "pairs" => {
+                    "keys" | "iter" | "values" | "pairs" | "values_mut" | "iter_mut" => {
                         if !args.is_empty() {
                             self.err("LX0251", format!("`{name}` 不接受参数"), span);
                         }
                         let (oe, pick) = match name.as_str() {
                             "values" => (v.clone(), "s->src.vals[_j]".to_string()),
+                            // 可变值迭代：元素类型 `&mut V` 让迭代句柄的 `out`
+                            // 变成 `V **`，写的是表内槽位地址（与 `Vec::iter_mut`
+                            // 「`*out = &data[i]`」同一份展开）。
+                            "values_mut" => (
+                                CTy::Ref(Box::new(v.clone()), true),
+                                "&s->src.vals[_j]".to_string(),
+                            ),
+                            "iter_mut" => {
+                                let pt = vec![k.clone(), CTy::Ref(Box::new(v.clone()), true)];
+                                let tn = self.ensure_tuple(&pt);
+                                (
+                                    CTy::Tuple(pt),
+                                    format!(
+                                        "(({tn}){{ .f0 = s->src.keys[_j], .f1 = &s->src.vals[_j] }})"
+                                    ),
+                                )
+                            }
                             "pairs" => {
                                 let pt = vec![k.clone(), v.clone()];
                                 let tn = self.ensure_tuple(&pt);
@@ -18694,6 +18742,41 @@ fn main() {
         assert!(
             c.contains("lx_gc_keep((void *)e);"),
             "main 的 env 没登记成 GC 根（poll 里的分配会把它收走）：{c}"
+        );
+    }
+
+    #[test]
+    fn map_values_mut_yields_slot_addresses() {
+        // 元素类型 `&mut V` 让 `next` 写的是表内槽位地址，`*v = …` 才落回缓冲区
+        let (c, d) = gen_c(
+            "fn main() {\n    let mut m: Map<str, i32> = Map::new()\n    m.insert(\"a\", 1)\n\
+             for v in m.values_mut() {\n        *v = 9\n    }\n    println(m.get_or(\"a\", 0))\n}",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("&s->src.vals[_j]"),
+            "可变值迭代没有写槽位地址：{c}"
+        );
+        // 成对迭代把地址放在元组第二字段
+        let (c2, d2) = gen_c(
+            "fn main() {\n    let mut m: Map<str, i32> = Map::new()\n    m.insert(\"a\", 1)\n\
+             for e in m.iter_mut() {\n        *e.1 = 5\n    }\n    println(m.get_or(\"a\", 0))\n}",
+        );
+        assert!(d2.is_empty(), "实际：{d2:?}");
+        assert!(c2.contains(".f1 = &s->src.vals[_j]"), "{c2}");
+    }
+
+    #[test]
+    fn map_get_or_insert_reloads_slot_after_insert() {
+        // 插入可能扩容/重排，下标必须在插入后重算，否则写的是旧桶
+        let (c, d) = gen_c(
+            "fn main() {\n    let mut m: Map<str, i32> = Map::new()\n    let r = m.get_or_insert(\"a\", 3)\n    *r = *r + 1\n    println(m.get_or(\"a\", 0))\n}",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("_slot("), "没有槽位查找：{c}");
+        assert!(
+            c.contains("_insert(") && c.contains("&("),
+            "没有插入后重取地址：{c}"
         );
     }
 
