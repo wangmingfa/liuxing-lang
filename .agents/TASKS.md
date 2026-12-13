@@ -10,6 +10,7 @@
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
 | TLS 帧链（聚合量形式 UB 的根治，独立课题：帧链现行用 TLS 全局，C11 6.7.3p6 下的聚合量语义不稳） | xiaobai-agent | xiaobai/m8-timer | 12-12 20:45（**设计稿已出 + 阶段 0 已修**：7bece7f 状态机路径补预扫描、3d16b69 捕获单元指针走 volatile；**剩阶段 1–4 待做**） | `crates/lx/src/codegen.rs`、`docs/design/流星语言资源、异步与并发设计规范-v1.1.md`、`docs/design/流星语言TLS帧链设计-v1.md`、`crates/lx/tests/unwind_prescan.rs`、`crates/lx/tests/unwind_cell_ptr.rs` |
+| `lx run` 吞信号：子进程被 SIGSEGV 等信号杀掉时只返回 rc=1、无任何输出（应透出 128+信号 并在 stderr 说明） | doubao-agent | doubao | 12-13 16:51 | `crates/lx/src/main.rs` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -29,7 +30,6 @@
 | --- | --- | --- | --- | --- |
 | P0 | 修 ubuntu 上 `unwind_prescan::taskified_spawn_defer_byval` 偶发失败：`-O0` 下 stdout 为空、期望 `5\n7\n`（03ec35d 红、6656c88 同代码绿） | 中 | `crates/lx/tests/unwind_prescan.rs`、`crates/lx/src/codegen.rs` | 先本地循环跑 200 次复现，别一次没复现就改；这块与 xiaobai 的 TLS 帧链同文件，动手前在会话里打招呼，避免两边同改 unwind 预扫描 |
 | P0 | `&mut` 引用能逃进容器/返回值：`Vec<&mut i32>` 可 `push`、函数可返回 `&mut T`，源缓冲区扩容或作用域退出后就是悬垂（`iter_mut` 没收紧，只在教程写成「禁止」） | 中 | `crates/lx/src/sema.rs`（`resolve_borrows`、`carriers`） | 先定策略再动代码：禁「进容器 + 作返回值」最省事，记生命周期到容器最正确。现有 `iter_mut` 负例测试当回归 |
-| P0 | `lx run` 把子进程 SIGSEGV 只报成 rc=1、无任何输出（直接用 `cc -O1` 跑是 rc=139） | 小 | `crates/lx/src/main.rs`、`crates/lx/src/module.rs` | 驱动层把 `WaitStatus::signaled` 吞了；要把信号名/退出码透出，C 侧 stderr 原样保留。用 `cc -O1` 编出来的崩溃程序对着测 |
 | P0 | `async fn main` 只生成 `static void lx_main(void);` 声明、没有定义，链接期 `Undefined symbols: _lx_main` | 小 | `crates/lx/src/codegen.rs` | 现状入口要手写 `fn main() { task_group { … h.await } }`；修完补一条 `async fn main` 用例，教程同步改口（xiaobai 12-12 提，原文保留） |
 | P1 | 闭包形参写不出 `&mut T`：形参标注成 `y: &mut i32` 时解析阶段报 `LX1009`，所以 `iter_mut().map(…)` 这类链做不了 | 小 | `crates/lx/src/parser.rs`、`crates/lx/src/sema.rs` | 修好顺手查 `&T` 形参是否也受影响；解锁后给 `iter_mut` 补适配器正例，并删掉 README/教程里「不提供 `iter_mut` 链」的说法 |
 | P1 | `Vec::retain_mut(f: fn(&mut T): bool)`：`retain` 只给 `&T`，「就地改 + 顺手删」做不到 | 小 | `core/vec.lx`、`crates/lx/src/codegen.rs` | 比照 `retain` 的语句表达式展开，注意删元素时游标别跳；补 `tests/core` 用例 |
