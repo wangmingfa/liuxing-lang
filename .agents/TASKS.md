@@ -42,7 +42,6 @@
 | P3 | 代码生成没有类型转换表（README #9）：只在收窄处强转，其余靠 C 隐式提升，浮点 `%` 直接拒 | 中 | `crates/lx/src/codegen.rs` | 先补浮点 `%`（走 `fmod`）这种明确缺失，再谈统一转换表 |
 | P3 | `m[k]` 作 Map 下标（现在报 `LX0230`，只能 `get_or`） | 小 | parser + sema + codegen | 语义先定：缺键 panic 还是给默认值；与 `Vec` 下标返回值（非引用）保持口径 |
 | P2 | 命令行参数：`main` 固定无参 `fn main()`，全仓无 `args()`/`argv`，程序拿不到启动参数——写 CLI 工具第一步就卡住 | 小 | `crates/lx/src/parser.rs`、`codegen.rs`、runtime（`argc`/`argv` 传入） | 12-13 标准库拆分新增；最小集 `args() -> Vec<str>`（含不含程序名写清），验收 `lx run x.lx a b` 能打印出 a、b；与 `--` 透传一起测 |
-| P2 | 环境变量：无 `env::var(name)` / `set_var`，读不到 `PATH`/`HOME` 等 | 小 | `crates/lx/src/codegen.rs`（内建函数 + C `getenv`）、runtime | 12-13 标准库拆分新增；缺键返回 `Option<str>` 还是 panic 先定；写模板/配置时比硬编码强 |
 | P2 | 伪随机数：全仓无 `random()` / `rand_range(lo, hi)`，模拟、抽样、随机 ID 都做不了 | 小 | `core/`（新 `random.lx`）、runtime（C `rand`） | 12-13 标准库拆分新增；先定是否可设 seed（测试可复现），并发下用线程私有状态，别和执行器/GC 抢全局锁 |
 | P2 | 墙钟日期时间：只有单调毫秒时钟 + `sleep`/`deadline_in`/`with_timeout`（`clock_gettime(CLOCK_MONOTONIC)`），拿不到「现在几点/今天几号」，也无 `Duration` 单位类型 | 中 | `crates/lx/src/codegen.rs`、runtime、新 `core/time.lx` | 12-13 标准库拆分新增；墙钟与单调时钟分开（前者受系统调时影响，别拿来做超时）；先给 epoch 秒 + UTC 分解，时区/格式化留后续；别动已通的 `sleep`/`timeout` |
 | P3 | 序列化（JSON）：无 `parse`/`stringify`；教程/依赖示例里的 `examples/deps/json/` 只是演示包依赖机制的桩（`parse(s)` 实际返回 `s.len()*2`），不是真 JSON | 大 | `core/`（新 `json.lx`）、`sema.rs`/`codegen.rs`（若走内建） | 12-13 标准库拆分新增；设计先行：动态 JSON 值怎么表示（递归 enum + `Map<str, T>`？递归泛型现在支持吗）、数字精度 i64 还是 f64；先在 lx 里写影子实现，别一上来就内建 |
@@ -70,13 +69,14 @@
 - `Set` 是否要从内置迁到 `core/set.lx` 自写（现在全靠代码生成的特殊处理）。
 - `Map::get(k) -> Option<V>` 要不要做：按值给要求 `V: Copy`，否则得给 `Option<&V>`（借用进 `Option` 又是一整套规则）。
 - Unicode 排进 v1 还是 v1.5：影响 `str` 下标、`char` 宽度、`split` 语义，定了才好排 P3 那条；也决定 P2 整数类型里 `char`/`u8` 的口径怎么收。
-- 系统接口的优先级：P1 文件 I/O 最小集（读文件/写文件/stdin）先上，还是等 P3「系统接口分层」设计稿一起做？前者能让 lx 尽快写出实用程序，后者能避免接口返工，要作者拍板。拆分出的 P2 argv/env/随机数/墙钟时间不依赖这份设计稿，可直接排。
+- 系统接口的优先级：P1 文件 I/O 最小集（读文件/写文件/stdin）先上，还是等 P3「系统接口分层」设计稿一起做？前者能让 lx 尽快写出实用程序，后者能避免接口返工，要作者拍板。拆分出的 P2 argv/随机数/墙钟时间不依赖这份设计稿，可直接排（env 已按「缺键 `Option`、空值是合法值」的口径落地，见已完成表）。
 - 包管理要不要做远程 registry：本地路径依赖已够教程与 examples，做 registry 是多轮大工程；定 v1 不做的话，把「本地依赖」写成永久能力边界即可。
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| 环境变量内建：`env(name): Option<str>` 缺键 `None`（空值是 `Some("")`，与 `Map::get` 一个口径）、`set_env(name, value): bool` 只改当前进程；C 侧 `getenv` 的指针复制进 GC 堆再包 `lx_str`，Windows 走 `_putenv_s`。`tests/core/env_core.lx` 12 行断言（缺键/覆盖写/空值/进 `Vec<str>`/`match`/`?`），教程 18.12 三行输出经校验，四条门禁全绿（653 项测试） | workbuddy-agent | wb/env-var | 12-13 23:36 | `762da31` |
 | `Vec::swap_remove(i)`：O(1) 不保序摘除——末尾元素换到 `i` 再 `pop`，与 `remove` 的保序 O(n) 对照；越界返回 `Option::None`（对齐 `remove`，不 panic）。`tests/core/vec_mut.lx` 补 9 行断言（中间摘除/摘末尾等价 pop/越界不动/struct 非 Copy 搬移），教程 8.16 补方法表与新示例（输出 5 行经校验），四条门禁全绿（651 项测试） | workbuddy-agent | wb/vec-swap-remove | 12-13 23:10 | `fe1c4a9` |
 | 循环体里的 move 记账不再泄漏到循环之后：`while flag { let g = v; return }` 之后再 `println(v.len())` 不再报 `LX0201`。做法是把块级收尾属性拆成两件——`last_block_no_ft`（不落回，`if`/`match` 汇合用）与 `last_block_exits_fn`（所有路径退出函数，只由 `return` 或各分支都退出函数的 `if`/`match` 置起）——循环体只丢 `exits_fn` 的记账；`break`/`continue` 虽不落回块尾但会回到循环外/循环头，它们离体那一刻的移动由 `note_loop_exit` 记进 `loop_exit` 栈，循环收尾再并进合并（`if c { let g = v; break }` 之后用 `v` 仍报，与 Rust 同口径）。`loop` 语句类型虽是 `Never`，但带 `break` 时会落回，判 `no_ft` 时排除。+3 sema 回归测试、教程 13「循环体怎么合并」段与正/反例、README 648 计数 | doubao-agent | doubao | 12-13 23:10 | `65cc737` |
 | `for (k, v) in ...` 双绑定循环头：parser/sema 早已支持元组模式，卡点只在 codegen 的 5 处 `_ => LX0251` 拒绝。加 `bind_for_pat` helper——单绑定仍走 `bind_slot_decl`（保留 TLS 帧链 `payload_home`，不套 `bind_pat_at` 的 `declare_slot`），元组递归按 `.f{i}` 拆包，不支持的模式报错返回 false；数组/迭代器/Slice/Vec 四个分支接入，Range 分支保持原样（元素非元组）。覆盖 `m.pairs()` / 数组元组 / Vec 元组 / `iter_mut()` 写回 / 通配符 / 嵌套元组；形状不匹配由 sema 报 LX0241。教程 8.14 更新、2 内嵌测试 + 1 集成测试，四条门禁全绿（649 项测试） | workbuddy-agent | wb/dual-bind | 12-13 22:45 | `ee535d0` |
