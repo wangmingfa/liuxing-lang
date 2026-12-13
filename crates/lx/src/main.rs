@@ -350,6 +350,79 @@ fn temp_exe_file_name(stem: &str, pid: u32, windows: bool) -> String {
     if windows { format!("{base}.exe") } else { base }
 }
 
+/// 子进程被哪个信号终止（Unix）；正常退出或非 Unix 返回 `None`。
+fn exit_status_signal(status: &std::process::ExitStatus) -> Option<i32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        status.signal()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = status;
+        None
+    }
+}
+
+/// 常见致命信号的短名，给诊断行用；不认识的只打编号。
+fn signal_name(sig: i32) -> &'static str {
+    match sig {
+        2 => "SIGINT",
+        3 => "SIGQUIT",
+        4 => "SIGILL",
+        6 => "SIGABRT",
+        7 => "SIGBUS",
+        8 => "SIGFPE",
+        9 => "SIGKILL",
+        11 => "SIGSEGV",
+        13 => "SIGPIPE",
+        15 => "SIGTERM",
+        _ => "未知信号",
+    }
+}
+
+/// 子进程的退出码：正常退出给原码；被信号杀掉按 shell 惯例给 `128 + 信号`。
+///
+/// 以前这里一律 `code().unwrap_or(1)`，SIGSEGV 会被压成 1——看起来像程序自己
+/// `return 1`，调试时会往错方向查。
+fn exit_status_code(status: &std::process::ExitStatus) -> u8 {
+    if let Some(code) = status.code() {
+        return code as u8;
+    }
+    match exit_status_signal(status) {
+        // 128 + 信号号；u8 装得下（信号 ≤ 64）
+        Some(sig) => 128u8.saturating_add(sig as u8),
+        None => 1,
+    }
+}
+
+/// 一句话描述结束方式，给 `lx test` 的失败报告用。
+fn describe_exit(status: &std::process::ExitStatus) -> String {
+    match status.code() {
+        Some(code) => format!("退出码 {code}"),
+        None => match exit_status_signal(status) {
+            Some(sig) => format!("被信号 {sig}（{}）终止", signal_name(sig)),
+            None => "非正常退出".to_string(),
+        },
+    }
+}
+
+/// 运行生成的可执行文件：透传退出码（含信号），失败时写一行诊断到 stderr。
+fn run_exe(exe: &std::path::Path) -> u8 {
+    match std::process::Command::new(exe).status() {
+        Ok(s) => {
+            if let Some(sig) = exit_status_signal(&s) {
+                eprintln!("error: 程序被信号 {sig}（{}）终止", signal_name(sig));
+            }
+            exit_status_code(&s)
+        }
+        Err(e) => {
+            eprintln!("error: 无法运行生成的可执行文件: {e}");
+            1
+        }
+    }
+}
+
 /// C14：模块独立编译单元。`lx_rt` + `lx_prog.h` + 每个模块一个 `.c`，
 /// 逐个 `-c` 出 `.o` 再链接。
 fn build_split(
@@ -506,12 +579,9 @@ fn build_split(
         }
     }
     if run {
-        let code = std::process::Command::new(&exe_path)
-            .status()
-            .map(|s| s.code().unwrap_or(1))
-            .unwrap_or(1);
+        let code = run_exe(&exe_path);
         let _ = std::fs::remove_file(&exe_path);
-        return code as u8;
+        return code;
     }
     let _ = std::fs::remove_dir_all(&dir);
     println!("{path}: 已生成可执行 → {}", exe_path.display());
@@ -769,23 +839,11 @@ fn build(args: &[String], run: bool) -> u8 {
     }
 
     if run {
-        // 运行 → 清理临时产物 → 透传退出码
-        let status = std::process::Command::new(&exe_path).status();
+        // 运行 → 清理临时产物 → 透传退出码（被信号杀掉给 128 + 信号）
+        let code = run_exe(&exe_path);
         let _ = std::fs::remove_file(&exe_path);
         let _ = std::fs::remove_file(&c_path);
-        match status {
-            Ok(s) => {
-                if s.success() {
-                    0
-                } else {
-                    s.code().unwrap_or(1) as u8
-                }
-            }
-            Err(e) => {
-                eprintln!("error: 运行生成的可执行文件失败: {e}");
-                1
-            }
-        }
+        code
     } else {
         let _ = std::fs::remove_file(&c_path);
         println!("{path}: 已生成可执行文件 → {}", exe_path.display());
@@ -1083,8 +1141,10 @@ fn test_one_file(
                 for line in out.lines().chain(err.lines()) {
                     println!("    {line}");
                 }
-                if o.stdout.is_empty() && o.stderr.is_empty() {
-                    println!("    （退出码 {:?}）", o.status.code());
+                if exit_status_signal(&o.status).is_some()
+                    || (o.stdout.is_empty() && o.stderr.is_empty())
+                {
+                    println!("    （{}）", describe_exit(&o.status));
                 }
             }
             Err(e) => {
@@ -1129,6 +1189,45 @@ fn collect_tests_in(items: &[ast::Item], path: &mut Vec<String>, out: &mut Vec<S
 #[cfg(test)]
 mod tests {
     use super::{collect_tests, temp_exe_file_name};
+
+    #[test]
+    fn normal_exit_keeps_its_code() {
+        let st = std::process::Command::new(if cfg!(windows) { "cmd" } else { "sh" })
+            .args(if cfg!(windows) {
+                ["/C", "exit 7"]
+            } else {
+                ["-c", "exit 7"]
+            })
+            .status()
+            .unwrap();
+        assert_eq!(super::exit_status_code(&st), 7);
+        assert_eq!(super::exit_status_signal(&st), None);
+        assert_eq!(super::describe_exit(&st), "退出码 7");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn signal_exit_is_128_plus_signal() {
+        use std::os::unix::process::ExitStatusExt;
+        // wait(2) 原始状态：低 7 位 = 终止信号，11 = SIGSEGV
+        let st = std::process::ExitStatus::from_raw(11);
+        assert_eq!(super::exit_status_code(&st), 139);
+        assert_eq!(super::exit_status_signal(&st), Some(11));
+        assert_eq!(super::describe_exit(&st), "被信号 11（SIGSEGV）终止");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn detects_signalled_real_child() {
+        let st = std::process::Command::new("sh")
+            .args(["-c", "kill -SEGV $$"])
+            .status()
+            .unwrap();
+        assert_eq!(super::exit_status_code(&st), 139);
+        assert_eq!(super::exit_status_signal(&st), Some(11));
+        assert!(super::describe_exit(&st).contains("SIGSEGV"));
+    }
+
     #[test]
     fn temp_exe_name_has_no_extension_on_unix() {
         assert_eq!(temp_exe_file_name("hello", 42, false), "lx-hello-42");
