@@ -2887,6 +2887,15 @@ impl Checker {
 
     // ---- 位置与借用 -----------------------------------------------------
 
+    /// 接收者链的根局部量：`v.iter_mut().for_each(…)` 的接收者是 `v.iter_mut()`
+    /// 这个调用表达式，`root_local` 认不出它，但闭包改的往往正是 `v` 本身。
+    fn recv_root_local(&self, e: &Expr) -> Option<usize> {
+        match &e.kind {
+            ExprKind::Call { callee, .. } => self.recv_root_local(callee),
+            _ => self.root_local(e),
+        }
+    }
+
     fn root_local(&self, e: &Expr) -> Option<usize> {
         match &e.kind {
             ExprKind::Path(p) if p.len() == 1 => self.lookup_local(&p[0]),
@@ -4975,7 +4984,31 @@ impl Checker {
         substitute(&info.generics, &type_args, &info.ret)
     }
 
+    /// 方法调用的统一入口：先跑一遍分派，再看这次调用里有没有「闭包实参改
+    /// 接收者」的情况。
+    ///
+    /// 实参位置的闭包（`v.iter_mut().for_each((x) => { v.push(7) })`）不是
+    /// `let` 绑定的值，它的捕获不会进借用登记——等于允许在迭代器/槽位地址
+    /// 还活着的时候改容器，`push` 一扩容就是悬垂写。这里按「改过的捕获变量
+    /// 算调用期间的一次独占借用」补上检查：只挡写（读不会让地址失效）。
     fn method_call(&mut self, base: &Expr, name: &str, args: &[Expr]) -> Ty {
+        self.pending_captures.clear();
+        let ty = self.method_call_impl(base, name, args);
+        let caps = std::mem::take(&mut self.pending_captures);
+        if let Some(root) = self.recv_root_local(base) {
+            if caps.iter().any(|(c, mutated)| *c == root && *mutated) {
+                self.err(
+                    "LX0217",
+                    format!(
+                        "`{name}` 的闭包不能在调用期间改写接收者本身：它正被借出\u{FF08}迭代器或槽位地址还活着\u{FF0C}扩容/重排会让那个地址失效\u{FF09}"
+                    ),
+                );
+            }
+        }
+        ty
+    }
+
+    fn method_call_impl(&mut self, base: &Expr, name: &str, args: &[Expr]) -> Ty {
         // §3.3：禁止手动析构。编译器在作用域退出时自动释放，手动调 `drop()`
         // 会让同一个值被释放两次（§8.5 `E0212`）。
         // `drop` 体内的字段析构由 `walk_drop_block` 单独报，这里跳过避免重复。
@@ -9918,6 +9951,35 @@ fn main() {
             "fn main() {\n    let m: Map<str, i32> = Map::new()\n    let r = m.get_or_insert(\"a\", 0)\n    println(*r)\n}",
         );
         assert!(ro.contains(&"LX0204"), "实际：{ro:?}");
+    }
+
+    #[test]
+    fn closure_argument_cannot_write_the_container_it_is_iterating() {
+        // 迭代器手里攥着 `&data[i]`，闭包里 `push` 可能扩容 → LX0217
+        let vec_bad = codes(
+            "fn main() {\n    let mut v: Vec<i32> = Vec::new()\n    v.push(1)\n\
+                 v.iter_mut().for_each((x: &mut i32) => { v.push(7); *x = 9 })\n}",
+        );
+        assert!(vec_bad.contains(&"LX0217"), "实际：{vec_bad:?}");
+        // 惰性链构造点同样挡住（消费端才执行，但捕获已经把容器写进去了）
+        let lazy_bad = codes(
+            "fn main() {\n    let mut v: Vec<i32> = Vec::new()\n    v.push(1)\n\
+                 v.iter_mut().map((x) => { v.push(9); *x + 1 }).count()\n}",
+        );
+        assert!(lazy_bad.contains(&"LX0217"), "实际：{lazy_bad:?}");
+        // Map 的可变迭代同理
+        let map_bad = codes(
+            "fn main() {\n    let mut m: Map<str, i32> = Map::new()\n    m.insert(\"a\", 1)\n\
+                 m.values_mut().for_each((v: &mut i32) => { m.insert(\"b\", 2); *v = 5 })\n}",
+        );
+        assert!(map_bad.contains(&"LX0217"), "实际：{map_bad:?}");
+        // 只改元素、改别的局部量、循环后再改容器：都合法
+        let ok = codes(
+            "fn main() {\n    let mut v: Vec<i32> = Vec::new()\n    v.push(1)\n    v.push(2)\n\
+                 let mut total = 0\n    v.iter_mut().for_each((x) => { total = total + *x; *x = *x * 2 })\n\
+                 println(total)\n    v.push(3)\n    println(v.len() as i64)\n}",
+        );
+        assert!(ok.is_empty(), "实际：{ok:?}");
     }
 
     #[test]

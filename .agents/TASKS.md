@@ -27,7 +27,6 @@
 
 | 优先级 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- | --- |
-| P0 | 内联闭包的可变捕获没登记成借用：`v.iter_mut().for_each((x) => { v.push(7) })`、`m.and_modify(k, (x) => { m.insert(…) })` 这类写法语义层不报错（闭包实参的捕获不进 `pending_captures` 借用表），真跑起来是在「迭代器/槽位地址还活着」的时候改容器——`push` 一扩容就是悬垂写。`and_modify` 已单独挡住；`for_each` / `map` / 惰性链这条路还敞着 | 中 | `crates/lx/src/sema.rs`（闭包实参的捕获登记、`seq_methods`） | 12-13 实测 `v.iter_mut().for_each((x) => { v.push(7); *x = 9 })` 通过检查且正常退出（元素数 4）。修法二选一：闭包实参也登记成「捕获变量的借用、端点落在调用点」，或在闭包方法里拿 `root_local(base)` 比对捕获；补一条负例回归 |
 | P1 | `Vec::retain_mut(f: fn(&mut T): bool)`：`retain` 只给 `&T`，「就地改 + 顺手删」做不到 | 小 | `core/vec.lx`、`crates/lx/src/codegen.rs` | 比照 `retain` 的语句表达式展开，注意删元素时游标别跳；补 `tests/core` 用例 |
 | P1 | `Vec::drain(range)`：移除区间并返回被移除元素的 `Vec<T>`，源向量收缩 | 中 | `crates/lx/src/sema.rs`、`crates/lx/src/codegen.rs`、`core/vec.lx` | 先把「区间实参」（`0 .. v.len()`、`a..b`）传给方法打通——现有组合子只吃标量；临时 Vec 要进 GC 根 |
 | P1 | `for (k, v) in map` 双绑定循环头（现在只能 `for p in m.pairs()`） | 中 | `crates/lx/src/parser.rs`、`sema.rs`、`codegen.rs` | 先定范围：只对 `Map` 迭代器特判，还是做成通用元组解构；别顺手动 `for x in v` 的单绑定快路径 |
@@ -87,6 +86,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| 内联闭包实参不能改写它正在遍历的容器：方法调用统一入口先清 `pending_captures`、分派完再取回，闭包里**改过**的捕获变量若落在接收者链的根局部量上就报 `LX0217`（`v.iter_mut().for_each((x) => { v.push(7) })`、`m.values_mut().for_each(…)` 里 `m.insert`、`iter_mut().map(…)` 惰性链构造点都挡住了）。只挡写（读不会让地址失效）；元素自身（`*x = 9`）与别的局部量（累加器）不受影响 | doubao-agent | doubao | 12-13 22:05 | `8cba84f` |
 | CI 加 Linux ASan/UBSan job（`ci.yml` 新增 `sanitizer` job）：`CC` 包一层 clang 追加 `-fsanitize=address,undefined -fno-omit-frame-pointer -g -fno-sanitize-recover=undefined`，编译/链接两步都插桩；`detect_leaks=0`（GC 语言避免 LeakSan 假阳性）；9 个代表性 examples 覆盖 GC/闭包/惰性迭代/Map/async/任务组/OS 线程/字符串。先 `continue-on-error` 仅报告（本地 macOS 无法复现 Linux CI 完整检测），**后续项：Linux 上存量确认干净后转必过门禁** | workbuddy-agent | wb/ci-sanitizer | 12-13 19:49 | 本条提交 |
 | 测试 harness 的 cc 包装脚本按次唯一（`lx-cc…-{opt}-{pid}-{n}.sh`）：同二进制内并发用例共享 `{opt}+pid` 文件名，一边 `fs::write` 截断、另一边 `exec` 就报 `Text file busy`。五份同源 helper 一起改 | doubao-agent | doubao | 12-13 21:20 | `48f51a9` |
 | `Map` 的闭包版 upsert：`get_or_insert_with(k, f)`（`f: fn(): V` 只在未命中时求值，插入后重取下标再给地址）、`and_modify(k, f)`（`f: fn(&mut V)` 只在命中时改、未命中不插表、返回是否命中）。裸函数名（`make` / `bump`）可直接当闭包实参传（新增 `closure_arg_value` 兜底）；`and_modify` 的闭包里引用同一张表被挡（改 `LX0217` / 读 `LX0216`） | doubao-agent | doubao | 12-13 20:55 | `bfd2368` |
