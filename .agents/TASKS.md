@@ -9,7 +9,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| 文档债口径对齐（两条 P2 合并做）：逐条拿代码核 README「方法不能自带泛型参数」「Map 迭代器」与教程 `18.runtime.md`「match 不做穷尽性检查」等陈述，只改确证过期的，不动实现 | workbuddy-agent | wb/doc-debt | 12-13 20:20 | `README.md`、`docs/tutorial/18.runtime.md`、`.agents/TASKS.md` |
+| （空）阶段 0/1/2 均已归档，下一项是待认领表里的 P1「TLS 帧链 阶段 3」 | — | — | — | — |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -40,11 +40,9 @@
 | P2 | `for x in <方法返回值>`（`for x in v.split(',')`）报 `LX0251`，必须先 `let` 绑定 | 中 | `crates/lx/src/sema.rs`（临时值寿命/借用区间） | 把临时值寿命撑到循环结束（现在只到语句末）；修好可删教程里一堆「先绑定」的话 |
 | P2 | `f64` 没有 `sqrt`/`pow`/`floor`/`ceil`，运行库没链 `-lm` | 小 | `crates/lx/src/codegen.rs`（链接参数）、内建方法表 | 加 `-lm`，macOS 与 linux 都要验；`powf` 同批补 |
 | P2 | `docs/design/*.md` 的 lx 代码块不进门禁，设计稿里的示例可能早就编不过 | 小 | `crates/lx/src/docmd.rs`、`main.rs` | 先数设计稿里有多少块；不想全接就给「`lx-ignore` 标记」留口子 |
-| P2 | README 已知限制口径过期：还写着「方法不能自带泛型参数」，但 87bc350 已支持；`Map` 迭代器也早有了 | 小 | `README.md` | 逐条拿代码核一遍，过期就删/改；这种文档债最伤下一个 agent |
 | P2 | sema unit 值错误文案自相矛盾：`let u = f()` 后 `g(u)` 报「期望 `()`，实际 `()`」 | 小 | `crates/lx/src/sema.rs` | 用户 12-12 明确「本轮不动」；边界一句话：unit 能绑不能传，文案就按这句写（xiaobai 提，原文保留） |
 | P2 | trait 能力有限：无 `dyn Trait`、关联类型、默认方法体、trait 继承（教程 12.traits.md:105、18.runtime.md:69；SPEC D-05 明确 v0 不做 trait object） | 大 | `crates/lx/src/sema.rs`、`codegen.rs`、`docs/design/SPEC-CORE.md` | 12-13 全局差距盘点新增；设计先行：单态化下 `dyn Trait` 要引入 vtable 与胖指针，是 P3 级改造；先把默认方法体/关联类型这类增量补上，别一次全做 |
 | P2 | 整数类型不完整：`i8`/`i16`/`u8`/`u16`/`isize` 尚不可用（教程 18.runtime.md:70），`char` 是有符号单字节、`char as u8` 被 `LX0235` 拒 | 中 | `crates/lx/src/lexer.rs`、`sema.rs`、`codegen.rs` | 12-13 全局差距盘点新增；先定各类型 C 侧映射与字面量后缀，再放开 `as` 转换；与 Unicode 决策（P3）联动，别各改一半 |
-| P2 | 教程 `18.runtime.md:67` 说「`match` 不做穷尽性检查」，与实现矛盾：`sema.rs:3162` 的 `check_match_exhaustive` 已做枚举顶层穷尽性（`LX0237`），README:389 与教程 10/19 章都是这个口径 | 小 | `docs/tutorial/18.runtime.md` | 12-13 全局差距盘点新增；只改这句话为「枚举顶层会检查（LX0237），嵌套模式与标量不深究」，不动实现；属文档债 |
 | P2 | `Map`/`Set` 键只支持整数/`char`/`bool`/`str`，结构体当键要 `impl Hash` + `impl Eq` | 大 | `crates/lx/src/codegen.rs`、`core/` | 设计先行：键的哈希与相等怎么挂到 impl 上、冲突怎么检测；没设计稿别动 |
 | P3 | Unicode 字符串：`len`/`trim`/大小写/`split` 全按字节，`chars` 只返回码点 | 大 | runtime、`core/str.lx` | 设计先行：下标口径（字节 vs 码点）、`char` 扩到 4 字节的连锁影响、`Vec<u32>` 与 `str` 的互转 |
 | P3 | 去掉 `match` 的 `__extension__ ({ … })`：MSVC / `-pedantic-errors` 会拒 | 大 | parser/sema/codegen | 要引 MIR 或临时变量提升；和「类型转换表」一起做才划算 |
@@ -86,6 +84,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| 文档债口径对齐（两条 P2 合并做）：逐条拿代码/提交核实后修正 5 处过期陈述——README S3/S5「方法不能自带泛型」（87bc350 已支持）、惰性链「只支持 Vec 起链」（codegen:15137 已支持 Map/Set/切片）、已知限制 #10「无 GC」（C11.1–C11.5 已落地）、教程 18.4「match 不做穷尽性检查 + 不支持嵌套字面量模式」（LX0237 + 教程 10.6/10.11 已支持）。只改文档、不动实现 | workbuddy-agent | wb/doc-debt | 12-13 20:21 | 本条提交 |
 | 内联闭包实参不能改写它正在遍历的容器：方法调用统一入口先清 `pending_captures`、分派完再取回，闭包里**改过**的捕获变量若落在接收者链的根局部量上就报 `LX0217`（`v.iter_mut().for_each((x) => { v.push(7) })`、`m.values_mut().for_each(…)` 里 `m.insert`、`iter_mut().map(…)` 惰性链构造点都挡住了）。只挡写（读不会让地址失效）；元素自身（`*x = 9`）与别的局部量（累加器）不受影响 | doubao-agent | doubao | 12-13 22:05 | 「本条提交」 |
 | CI 加 Linux ASan/UBSan job（`ci.yml` 新增 `sanitizer` job）：`CC` 包一层 clang 追加 `-fsanitize=address,undefined -fno-omit-frame-pointer -g -fno-sanitize-recover=undefined`，编译/链接两步都插桩；`detect_leaks=0`（GC 语言避免 LeakSan 假阳性）；9 个代表性 examples 覆盖 GC/闭包/惰性迭代/Map/async/任务组/OS 线程/字符串。先 `continue-on-error` 仅报告（本地 macOS 无法复现 Linux CI 完整检测），**后续项：Linux 上存量确认干净后转必过门禁** | workbuddy-agent | wb/ci-sanitizer | 12-13 19:49 | 本条提交 |
 | 测试 harness 的 cc 包装脚本按次唯一（`lx-cc…-{opt}-{pid}-{n}.sh`）：同二进制内并发用例共享 `{opt}+pid` 文件名，一边 `fs::write` 截断、另一边 `exec` 就报 `Text file busy`。五份同源 helper 一起改 | doubao-agent | doubao | 12-13 21:20 | `48f51a9` |
