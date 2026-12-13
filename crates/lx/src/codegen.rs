@@ -1835,6 +1835,8 @@ impl Codegen {
              #include <pthread.h>\n\
              #include <unistd.h>\n\
              #include <time.h>\n\
+             /* 浮点方法 sqrt/pow/floor/ceil 走 libm；-lm 在链接期补 */\n\
+             #include <math.h>\n\
              /* Windows：MinGW 没有 sysconf/_SC_NPROCESSORS_ONLN，核数改用 Win32 */\n\
              #ifdef _WIN32\n\
              #define WIN32_LEAN_AND_MEAN\n\
@@ -14090,6 +14092,22 @@ static void __N___clear(__N__ *m) {
                 let ct = recv.c();
                 let is_float = matches!(&recv, CTy::F64);
                 match name.as_str() {
+                    // 浮点一元 libm 方法；接收者绑到临时，副作用表达式只求值一次。
+                    "sqrt" | "floor" | "ceil" if is_float => {
+                        if !args.is_empty() {
+                            self.err("LX0251", format!("`{name}` 不接受参数"), span);
+                            return (arg, Some(recv));
+                        }
+                        let cfun: &str = match name.as_str() {
+                            "sqrt" => "sqrt",
+                            "floor" => "floor",
+                            _ => "ceil",
+                        };
+                        return (
+                            format!("__extension__ ({{ {ct} _v = {arg}; {cfun}(_v); }})"),
+                            Some(recv),
+                        );
+                    }
                     "abs" => {
                         let zero = if is_float { "0.0" } else { "0" };
                         return (
@@ -14146,6 +14164,25 @@ static void __N___clear(__N__ *m) {
                                  while (_e > 0) {{ if ((_e & 1) != 0) _r *= _b; _b *= _b; _e >>= 1; }} \
                                  ({ct})_r; }})"
                             ),
+                            Some(recv),
+                        );
+                    }
+                    // 浮点幂：pow 指数 u32（转 double），powf 指数 f64，都走 libm 的 pow(double,double)。
+                    "pow" | "powf" if is_float => {
+                        if args.len() != 1 {
+                            self.err("LX0251", format!("`{name}` 需要 1 个指数参数"), span);
+                            return (arg, Some(recv));
+                        }
+                        let want = if name == "pow" { CTy::U32 } else { CTy::F64 };
+                        let (e, et) = self.expr_expect(&args[0], Some(want.clone()));
+                        let e = coerce(&et, &want, e);
+                        let exp = if name == "pow" {
+                            format!("(double)({e})")
+                        } else {
+                            e
+                        };
+                        return (
+                            format!("__extension__ ({{ {ct} _v = {arg}; pow(_v, {exp}); }})"),
                             Some(recv),
                         );
                     }
@@ -19700,6 +19737,29 @@ fn main() {
         // 整数幂按快速幂展开，不依赖 libm
         assert!(c.contains("while (_e > 0)"), "{c}");
         assert!(!c.contains("pow("), "不应调用 libm 的 pow：{c}");
+    }
+
+    #[test]
+    fn float_methods_emit_libm_calls() {
+        // 浮点 sqrt/floor/ceil/pow/powf 必须生成 libm 调用，且 preamble 带 math.h。
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 let x: f64 = 2.25\n\
+                 println(x.sqrt())\n\
+                 println(x.floor())\n\
+                 println(x.ceil())\n\
+                 println(x.pow(3))\n\
+                 println(x.powf(1.5))\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("#include <math.h>"), "缺 math.h：{c}");
+        assert!(c.contains("sqrt(_v)"), "{c}");
+        assert!(c.contains("floor(_v)"), "{c}");
+        assert!(c.contains("ceil(_v)"), "{c}");
+        // pow 的指数 u32 转 double；powf 指数保持 f64 原样（字面量 1.5 不加强转）
+        assert!(c.contains("pow(_v, (double)"), "{c}");
+        assert!(c.contains("pow(_v, 1.5)"), "{c}");
     }
 
     #[test]

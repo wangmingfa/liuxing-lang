@@ -5523,15 +5523,51 @@ impl Checker {
                 _ => {}
             }
         }
-        // 浮点目前只给 abs/min/max/clamp；`pow` 要 libm，等运行库补 `-lm` 再说。
+        // 浮点方法：abs/min/max/clamp 走纯 C 运算；sqrt/pow/powf/floor/ceil 走 libm（链接期 -lm）。
         if let Ty::Float(_) = &deref {
             match name {
-                "abs" => {
+                "abs" | "floor" | "ceil" => {
                     if !args.is_empty() {
-                        self.err("LX0210", "`abs` 不接受参数");
+                        self.err("LX0210", format!("`{name}` 不接受参数"));
                     }
                     if let Some((local, path)) = self.place_path(base) {
                         self.access(local, path, AccessKind::Read);
+                    }
+                    return deref.clone();
+                }
+                "sqrt" => {
+                    if !args.is_empty() {
+                        self.err("LX0210", "`sqrt` 不接受参数");
+                    }
+                    if let Some((local, path)) = self.place_path(base) {
+                        self.access(local, path, AccessKind::Read);
+                    }
+                    return deref.clone();
+                }
+                "pow" => {
+                    if args.len() != 1 {
+                        self.err("LX0210", "`pow` 需要 1 个指数参数");
+                    }
+                    if let Some((local, path)) = self.place_path(base) {
+                        self.access(local, path, AccessKind::Read);
+                    }
+                    if let Some(a) = args.first() {
+                        let want = Ty::Int(IntTy::U32);
+                        let at = self.expr(a, Some(&want));
+                        self.eq_or_report(&at, &want, "`pow` 的指数必须是 `u32`");
+                    }
+                    return deref.clone();
+                }
+                "powf" => {
+                    if args.len() != 1 {
+                        self.err("LX0210", "`powf` 需要 1 个指数参数");
+                    }
+                    if let Some((local, path)) = self.place_path(base) {
+                        self.access(local, path, AccessKind::Read);
+                    }
+                    if let Some(a) = args.first() {
+                        let at = self.expr(a, Some(&deref));
+                        self.eq_or_report(&at, &deref, "`powf` 的指数必须是 `f64`");
                     }
                     return deref.clone();
                 }
