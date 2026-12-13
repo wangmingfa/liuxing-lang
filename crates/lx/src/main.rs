@@ -562,6 +562,10 @@ fn build_split(
     };
     let mut link = std::process::Command::new(cc);
     link.arg("-pthread");
+    // 浮点方法 sqrt/pow/powf/floor/ceil 生成的代码引用 libm 符号；
+    // 链接期无条件补 -lm（macOS 的 libm 在 libSystem 里，此标志是空操作；
+    // Linux/MinGW 缺它会在链接期报 undefined reference to `pow`/`sqrt`）。
+    link.arg("-lm");
     link.arg("-o").arg(&exe_path);
     for o in &objs {
         link.arg(o);

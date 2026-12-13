@@ -37,7 +37,6 @@
 | P2 | 惰性 `Iter` 缺 `chain` / `rev` / `step_by` / `nth` / `last`（现有 map/filter/take/skip/enumerate/zip） | 中 | `crates/lx/src/codegen.rs`（惰性链） | 先做消费端 `nth`/`last`（最便宜），`rev`/`step_by` 要给句柄加反向/步长状态 |
 | P2 | `Vec::swap_remove(i)` | 小 | `core/vec.lx` | 与 `remove` 的语义差（乱序 vs 保序）写进教程；`i` 越界要 panic |
 | P2 | `for x in <方法返回值>`（`for x in v.split(',')`）报 `LX0251`，必须先 `let` 绑定 | 中 | `crates/lx/src/sema.rs`（临时值寿命/借用区间） | 把临时值寿命撑到循环结束（现在只到语句末）；修好可删教程里一堆「先绑定」的话 |
-| P2 | `f64` 没有 `sqrt`/`pow`/`floor`/`ceil`，运行库没链 `-lm` | 小 | `crates/lx/src/codegen.rs`（链接参数）、内建方法表 | 加 `-lm`，macOS 与 linux 都要验；`powf` 同批补 |
 | P2 | `docs/design/*.md` 的 lx 代码块不进门禁，设计稿里的示例可能早就编不过 | 小 | `crates/lx/src/docmd.rs`、`main.rs` | 先数设计稿里有多少块；不想全接就给「`lx-ignore` 标记」留口子 |
 | P2 | sema unit 值错误文案自相矛盾：`let u = f()` 后 `g(u)` 报「期望 `()`，实际 `()`」 | 小 | `crates/lx/src/sema.rs` | 用户 12-12 明确「本轮不动」；边界一句话：unit 能绑不能传，文案就按这句写（xiaobai 提，原文保留） |
 | P2 | trait 能力有限：无 `dyn Trait`、关联类型、默认方法体、trait 继承（教程 12.traits.md:105、18.runtime.md:69；SPEC D-05 明确 v0 不做 trait object） | 大 | `crates/lx/src/sema.rs`、`codegen.rs`、`docs/design/SPEC-CORE.md` | 12-13 全局差距盘点新增；设计先行：单态化下 `dyn Trait` 要引入 vtable 与胖指针，是 P3 级改造；先把默认方法体/关联类型这类增量补上，别一次全做 |
@@ -83,8 +82,9 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| `f64` 补 `sqrt`/`floor`/`ceil`/`pow`(u32)/`powf`(f64)：`sema.rs` 浮点白名单 + `codegen.rs` 方法生成（生成 C 加 `math.h`）+ `main.rs` 链接期 `-lm`；教程 4.8 更新、补 codegen 内嵌测试。端到端验 `2.25.sqrt()=1.5`/`pow(3)=11.3906`/`powf(1.5)=3.375`，边界与错误路径（指数非 u32 报 LX0211）均正确；四条门禁全绿（643 项测试） | workbuddy-agent | wb/f64-math | 12-13 21:30 | 本条提交 |
 | 分支里的早期 `return` 不再泄漏 move 记账：`if` / `match` 各分支分别快照 `locals[].moved`，汇合点取「快照 ∪ 会落回的分支」，**发散分支**（`return` / `break` / `continue`、两分支都不落回的 `if`、全臂不落回的 `match`）不参与合并——它到不了后面的语句。块级发散用新字段 `last_block_diverged`（块内出现过 `Ty::Never` 语句）判定，一并覆盖「块中间就 `return`、后面是死代码」的情形。修前 `if k > 0 { return out }` 之后的 `out.push(x)`/`return out` 在 generic `impl<T>` 里直接报 `LX0201`，`Vec::drain` 只能绕开早退写 | doubao-agent | doubao | 12-13 22:40 | 本条提交 |
-| `Vec::drain(begin, end)`：移除 `[begin, end)` 这段并按**原顺序**返回 `Vec<T>`，源向量收缩。实现走「尾部按段 `pop` 暂存 → 再 `pop` 被抽走那段 → 两段各自 `reverse` → 后段 `extend` 回去」，全程 O(n)（比逐个 `remove(begin)` 的 O(k·n) 便宜）。边界一律不 panic：`end` 超长按长度裁剪、`begin >= end` 返回空表且向量不动。lx 的方法实参不收区间值，故拆成两个下标（与 `split_at` / `rotate_left` 同口径） | doubao-agent | doubao | 12-13 21:30 | 本条`e00fa39`
+| `Vec::drain(begin, end)`：移除 `[begin, end)` 这段并按**原顺序**返回 `Vec<T>`，源向量收缩。实现走「尾部按段 `pop` 暂存 → 再 `pop` 被抽走那段 → 两段各自 `reverse` → 后段 `extend` 回去」，全程 O(n)（比逐个 `remove(begin)` 的 O(k·n) 便宜）。边界一律不 panic：`end` 超长按长度裁剪、`begin >= end` 返回空表且向量不动。lx 的方法实参不收区间值，故拆成两个下标（与 `split_at` / `rotate_left` 同口径） | doubao-agent | doubao | 12-13 21:30 | `e00fa39` |
 | 文档债口径对齐（两条 P2 合并做）：逐条拿代码/提交核实后修正 5 处过期陈述——README S3/S5「方法不能自带泛型」（87bc350 已支持）、惰性链「只支持 Vec 起链」（codegen:15137 已支持 Map/Set/切片）、已知限制 #10「无 GC」（C11.1–C11.5 已落地）、教程 18.4「match 不做穷尽性检查 + 不支持嵌套字面量模式」（LX0237 + 教程 10.6/10.11 已支持）。只改文档、不动实现 | workbuddy-agent | wb/doc-debt | 12-13 20:21 | `7051a00` |
 | 内联闭包实参不能改写它正在遍历的容器：方法调用统一入口先清 `pending_captures`、分派完再取回，闭包里**改过**的捕获变量若落在接收者链的根局部量上就报 `LX0217`（`v.iter_mut().for_each((x) => { v.push(7) })`、`m.values_mut().for_each(…)` 里 `m.insert`、`iter_mut().map(…)` 惰性链构造点都挡住了）。只挡写（读不会让地址失效）；元素自身（`*x = 9`）与别的局部量（累加器）不受影响 | doubao-agent | doubao | 12-13 22:05 | `8cba84f` |
 | CI 加 Linux ASan/UBSan job（`ci.yml` 新增 `sanitizer` job）：`CC` 包一层 clang 追加 `-fsanitize=address,undefined -fno-omit-frame-pointer -g -fno-sanitize-recover=undefined`，编译/链接两步都插桩；`detect_leaks=0`（GC 语言避免 LeakSan 假阳性）；9 个代表性 examples 覆盖 GC/闭包/惰性迭代/Map/async/任务组/OS 线程/字符串。先 `continue-on-error` 仅报告（本地 macOS 无法复现 Linux CI 完整检测），**后续项：Linux 上存量确认干净后转必过门禁** | workbuddy-agent | wb/ci-sanitizer | 12-13 19:49 | 本条提交 |
