@@ -492,6 +492,11 @@ pub struct Checker {
     share_visiting: std::cell::RefCell<std::collections::HashSet<String>>,
     /// §16.6：task_group 嵌套深度。> 0 才允许 `spawn`（E0410）
     task_group_depth: usize,
+    /// 刚分析完的那个块是否「不落回」（块内出现过 `Ty::Never` 的语句）。
+    /// `if` / `match` 用它做分支合并：发散的分支到不了后面的语句，
+    /// 它里面的 move 记账不该带到汇合点（否则 `if k > 0 { return out }`
+    /// 之后的 `out.push(x)` 会误报 `LX0201`）。
+    last_block_diverged: bool,
 }
 
 pub fn check(prog: &Program) -> Vec<Diag> {
@@ -552,6 +557,7 @@ impl Checker {
             share_cache: std::cell::RefCell::new(HashMap::new()),
             share_visiting: std::cell::RefCell::new(std::collections::HashSet::new()),
             task_group_depth: 0,
+            last_block_diverged: false,
         }
     }
 
@@ -2518,6 +2524,7 @@ impl Checker {
         self.scope_locals.push(self.locals.len());
         self.scopes.push(HashMap::new());
         let mut value = Ty::Unit;
+        let mut diverged = false;
         let n = b.stmts.len();
         for (i, st) in b.stmts.iter().enumerate() {
             let saved = self.cur_span;
@@ -2664,6 +2671,11 @@ impl Checker {
                     if i + 1 == n && !*semi { ty } else { Ty::Unit }
                 }
             };
+            // 语句类型是 `Never` 说明它不落回（`return` / `break` / `continue` /
+            // 两分支都不落回的 `if` / 全臂不落回的 `match`），块内的后续语句到不了
+            if matches!(value, Ty::Never) {
+                diverged = true;
+            }
             self.cur_span = saved;
             // 本语句创建的借用至少活到语句末尾。限定 `b.scope` 与当前深度一致：
             // 块/循环/if 作为一条语句时，内层语句已经按各自语句末尾定过区间，
@@ -2680,7 +2692,43 @@ impl Checker {
         self.check_unclosed();
         self.scope_locals.pop();
         self.scopes.pop();
+        self.last_block_diverged = diverged;
         value
+    }
+
+    /// 分支合并用的 move 记账快照：每个局部量当前「已移出」的路径列表。
+    /// 只在 `if` / `match` 的分支边界上用，规模是「局部量个数 × 已移出条数」，
+    /// 通常几乎为空，代价可以忽略。
+    fn snapshot_moved(&self) -> Vec<Vec<Vec<String>>> {
+        self.locals.iter().map(|l| l.moved.clone()).collect()
+    }
+
+    fn restore_moved(&mut self, snap: &[Vec<Vec<String>>]) {
+        for (i, m) in snap.iter().enumerate() {
+            if let Some(l) = self.locals.get_mut(i) {
+                l.moved = m.clone();
+            }
+        }
+    }
+
+    /// 汇合点的 move 记账 = 快照 ∪ 各「会落回」的分支状态。
+    /// 取并集而不是交集：一条分支移走了就算「可能已移出」，后面再用仍然报
+    /// `LX0201`（与 Rust 的口径一致）；而发散（`return` 等）的分支到不了这里，
+    /// 不参与合并——这正是 `if k > 0 { return out }` 之后还能用 `out` 的原因。
+    fn merge_moved(&mut self, base: &[Vec<Vec<String>>], branches: &[Vec<Vec<Vec<String>>>]) {
+        for i in 0..self.locals.len() {
+            let mut acc: Vec<Vec<String>> = base.get(i).cloned().unwrap_or_default();
+            for b in branches {
+                if let Some(list) = b.get(i) {
+                    for p in list {
+                        if !acc.contains(p) {
+                            acc.push(p.clone());
+                        }
+                    }
+                }
+            }
+            self.locals[i].moved = acc;
+        }
     }
 
     fn let_stmt(&mut self, pat: &Pat, ty: Option<&Type>, init: &Expr, is_mut: bool) {
@@ -3811,11 +3859,28 @@ impl Checker {
             } => {
                 let c = self.expr(cond, Some(&Ty::Bool));
                 self.expect(&c, &Ty::Bool, "`if` 条件必须是 bool");
+                // 分支各自独立记账，汇合点再合并：发散的分支（`return` 等）到不了
+                // 后面的语句，它移走的值不该在汇合点算「已移出」
+                let snap = self.snapshot_moved();
                 let t = self.block_nested(then_block, expected);
+                let then_div = matches!(t, Ty::Never) || self.last_block_diverged;
+                let then_state = self.snapshot_moved();
+                self.restore_moved(&snap);
                 match else_ {
                     Some(e) => {
                         let f = self.expr(e, Some(&t));
                         self.eq_or_report(&f, &t, "`if` 两个分支类型不一致");
+                        let else_div = matches!(f, Ty::Never) || self.last_block_diverged;
+                        let else_state = self.snapshot_moved();
+                        let mut branches: Vec<Vec<Vec<Vec<String>>>> = Vec::new();
+                        if !then_div {
+                            branches.push(then_state);
+                        }
+                        if !else_div {
+                            branches.push(else_state);
+                        }
+                        self.restore_moved(&snap);
+                        self.merge_moved(&snap, &branches);
                         t
                     }
                     None => {
@@ -3825,6 +3890,13 @@ impl Checker {
                                 format!("`if` 产生 {} 但缺少 `else` 分支", t.render()),
                             );
                         }
+                        // 没有 `else`：另一条路径就是快照本身
+                        let mut branches: Vec<Vec<Vec<Vec<String>>>> = Vec::new();
+                        if !then_div {
+                            branches.push(then_state);
+                        }
+                        self.restore_moved(&snap);
+                        self.merge_moved(&snap, &branches);
                         Ty::Unit
                     }
                 }
@@ -3832,6 +3904,8 @@ impl Checker {
             ExprKind::Match { scrutinee, arms } => {
                 let s = self.expr_nc(scrutinee, None);
                 let mut result: Option<Ty> = expected.cloned();
+                let snap = self.snapshot_moved();
+                let mut branches: Vec<Vec<Vec<Vec<String>>>> = Vec::new();
                 for arm in arms {
                     self.scope_locals.push(self.locals.len());
                     self.scopes.push(HashMap::new());
@@ -3844,6 +3918,7 @@ impl Checker {
                     let saved = self.cur_span;
                     self.cur_span = arm_span(arm);
                     let bt = self.expr(&arm.body, result.as_ref());
+                    let arm_div = matches!(bt, Ty::Never) || self.last_block_diverged;
                     self.cur_span = saved;
                     match &result {
                         Some(r) => self.eq_or_report(&bt, r, "`match` 各分支类型不一致"),
@@ -3852,7 +3927,13 @@ impl Checker {
                     self.check_unclosed();
                     self.scope_locals.pop();
                     self.scopes.pop();
+                    // 每条臂单独记账：发散臂（`return` 等）不进汇合
+                    if !arm_div {
+                        branches.push(self.snapshot_moved());
+                    }
+                    self.restore_moved(&snap);
                 }
+                self.merge_moved(&snap, &branches);
                 self.check_match_exhaustive(&s, arms);
                 result.unwrap_or(Ty::Unit)
             }
@@ -9907,6 +9988,60 @@ fn main() {
                  println(fs.len())\n}",
         );
         assert!(got.contains(&"LX0303"), "实际：{got:?}");
+    }
+
+    #[test]
+    fn early_return_in_a_branch_does_not_leak_the_move() {
+        // 泛型 impl 里「越界就早退」是常规写法：`return` 那条路径到不了后面的语句，
+        // 它移走的值不该在汇合点算「已移出」（旧行为在这里报 LX0201，编不过）
+        let ok = codes(
+            "impl<T> Vec<T> {\n    fn cut(&mut self, begin: usize, end: usize): Vec<T> {\n\
+                 let mut out: Vec<T> = Vec::new()\n\
+                 if begin >= end {\n            return out\n        }\n\
+                 let mut k = end - begin\n\
+                 while k > 0 {\n\
+                     match self.pop() {\n\
+                         Option::Some(x) => out.push(x),\n                         Option::None => {}\n\
+                     }\n                    k = k - 1\n                }\n\
+                 return out\n    }\n}\nfn main() { println(0) }",
+        );
+        assert!(ok.is_empty(), "实际：{ok:?}");
+    }
+
+    #[test]
+    fn a_move_in_a_branch_that_falls_through_still_reports() {
+        // 会落回的分支移走了值 → 汇合点之后再使用仍是 LX0201（与 Rust 同口径，
+        // 分支合并只丢掉「发散分支」的记账，不是无条件放宽）
+        let got = codes(
+            "fn main() {\n    let v: Vec<i32> = Vec::new()\n    let c = true\n\
+                 if c {\n        let g = v\n    }\n    println(v.len())\n}",
+        );
+        assert!(got.contains(&"LX0201"), "实际：{got:?}");
+        // `else` 那条路径落回且 v 已移出，同样要报
+        let got = codes(
+            "fn main() {\n    let v: Vec<i32> = Vec::new()\n    let c = true\n\
+                 if c {\n        return\n    } else {\n        let g = v\n    }\n\
+                 println(v.len())\n}",
+        );
+        assert!(got.contains(&"LX0201"), "实际：{got:?}");
+    }
+
+    #[test]
+    fn match_arms_merge_moves_per_branch() {
+        // `match` 的一条臂早退、另一条臂移走值：汇合点后仍要报
+        let got = codes(
+            "fn main() {\n    let v: Vec<i32> = Vec::new()\n    let k = 0\n\
+                 match k {\n        0 => {\n            return\n        },\n\
+                 _ => {\n            let g = v\n        },\n    }\n    println(v.len())\n}",
+        );
+        assert!(got.contains(&"LX0201"), "实际：{got:?}");
+        // 全臂都早退 → 后面够不着，不报
+        let ok = codes(
+            "fn main() {\n    let v: Vec<i32> = Vec::new()\n    let k = 0\n\
+                 match k {\n        0 => {\n            let g = v\n            return\n        },\n\
+                 _ => {\n            return\n        },\n    }\n    println(0)\n}",
+        );
+        assert!(ok.is_empty(), "实际：{ok:?}");
     }
 
     #[test]
