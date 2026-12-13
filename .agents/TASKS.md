@@ -27,10 +27,9 @@
 
 | 优先级 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- | --- |
-| P1 | 闭包形参写不出 `&mut T`：形参标注成 `y: &mut i32` 时解析阶段报 `LX1009`，所以 `iter_mut().map(…)` 这类链做不了 | 小 | `crates/lx/src/parser.rs`、`crates/lx/src/sema.rs` | 修好顺手查 `&T` 形参是否也受影响；解锁后给 `iter_mut` 补适配器正例，并删掉 README/教程里「不提供 `iter_mut` 链」的说法 |
+| P0 | 内联闭包的可变捕获没登记成借用：`v.iter_mut().for_each((x) => { v.push(7) })`、`m.and_modify(k, (x) => { m.insert(…) })` 这类写法语义层不报错（闭包实参的捕获不进 `pending_captures` 借用表），真跑起来是在「迭代器/槽位地址还活着」的时候改容器——`push` 一扩容就是悬垂写。`and_modify` 已单独挡住；`for_each` / `map` / 惰性链这条路还敞着 | 中 | `crates/lx/src/sema.rs`（闭包实参的捕获登记、`seq_methods`） | 12-13 实测 `v.iter_mut().for_each((x) => { v.push(7); *x = 9 })` 通过检查且正常退出（元素数 4）。修法二选一：闭包实参也登记成「捕获变量的借用、端点落在调用点」，或在闭包方法里拿 `root_local(base)` 比对捕获；补一条负例回归 |
 | P1 | `Vec::retain_mut(f: fn(&mut T): bool)`：`retain` 只给 `&T`，「就地改 + 顺手删」做不到 | 小 | `core/vec.lx`、`crates/lx/src/codegen.rs` | 比照 `retain` 的语句表达式展开，注意删元素时游标别跳；补 `tests/core` 用例 |
 | P1 | `Vec::drain(range)`：移除区间并返回被移除元素的 `Vec<T>`，源向量收缩 | 中 | `crates/lx/src/sema.rs`、`crates/lx/src/codegen.rs`、`core/vec.lx` | 先把「区间实参」（`0 .. v.len()`、`a..b`）传给方法打通——现有组合子只吃标量；临时 Vec 要进 GC 根 |
-| P1 | `Map::get_or_insert_with(f)` / `and_modify(f)`：现有 `get_or_insert(k, v)` 每次都要先算默认值，「默认值贵」和「命中时顺手改」两种情况没有懒路径 | 中 | `crates/lx/src/codegen.rs`（Map 内建分支）、`core/map.lx` | 闭包版要保证只在不命中时调用；`and_modify` 命中时把地址交给闭包（`fn(&mut V)`，闭包形参写 `&mut` 目前还报 `LX1009`，见上一条，先修那条） |
 | P1 | `for (k, v) in map` 双绑定循环头（现在只能 `for p in m.pairs()`） | 中 | `crates/lx/src/parser.rs`、`sema.rs`、`codegen.rs` | 先定范围：只对 `Map` 迭代器特判，还是做成通用元组解构；别顺手动 `for x in v` 的单绑定快路径 |
 | P1 | CI 没有 sanitizer job：ASan/UBSan 只在本机手跑，TSAN 也是手跑 | 中 | `.github/workflows/*.yml` | 先加 linux 的 ASan+UBSan job（用 `CC` 包一层 clang）；成本是测试跑两遍，收益是这轮两个堆损坏能提前抓 |
 | P1 | TLS 帧链 阶段 3：`addr` 槽位入链（GC 根生命周期审查）+ `LX_RELOAD` 退场（阶段 2 已合：`daca2c8`；按 `docs/design/流星语言TLS帧链设计-v1.md` §9，剩阶段 3–4，**不要跳阶段**） | 中偏大 | `crates/lx/src/codegen.rs`、`docs/design/流星语言TLS帧链设计-v1.md` | 第 3 阶段的验收是 `debug_check_vol_addr` 断言删除并换成「取地址的槽位也在链上」；前提是 GC 根生命周期先审一遍（`addr` 槽位里的指针会让标记阶段多一条根）；`LX_RELOAD` 目前是 `volatile` 的最后一层保险，它退场前要确认阶段 2 的 fixture 三档全绿 |
@@ -89,6 +88,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| `Map` 的闭包版 upsert：`get_or_insert_with(k, f)`（`f: fn(): V` 只在未命中时求值，插入后重取下标再给地址）、`and_modify(k, f)`（`f: fn(&mut V)` 只在命中时改、未命中不插表、返回是否命中）。裸函数名（`make` / `bump`）可直接当闭包实参传（新增 `closure_arg_value` 兜底）；`and_modify` 的闭包里引用同一张表被挡（改 `LX0217` / 读 `LX0216`） | doubao-agent | doubao | 12-13 20:55 | 「本条提交」 |
 | `str` 三方法去 O(n²)：删掉 `core/str.lx` 的 `replace`/`to_upper`/`to_lower` 逐段拼接 impl，让 codegen 已有的 `lx_str_replace`/`lx_str_to_upper`/`lx_str_to_lower`（单次分配 + 线性复制，O(n)）生效；语义等价（非重叠替换、空模式原样返回、ASCII 折叠），core 留防回归注释；同步修 README 第 24 条过期措辞。验收：四条门禁全绿，100k 字符输入内建版 0.00s vs 手写 O(n²) 版 8.89s、输出一致 | workbuddy-agent | wb/str-perf | 12-13 18:59 | 本条提交 |
 | `Map` 可变迭代与「查不到就插」：`values_mut()` / `iter_mut()` 让 `next()` 写槽位地址（`*v = …` 直接落回桶数组，含结构体改字段）；`get_or_insert(k, v)` 命中给已有槽位、未命中插默认值后**重取下标**再给地址；`for` 循环变量按元素类型带 `&mut` 时可写（否则 `*e.1 = …` 报 `LX0204`）。迭代器/槽位地址存活期间 `insert`/`remove` 报 `LX0217`；非 `let mut` 表报 `LX0204`。三条内建都刻意不用 `borrow_escape`，借用止于变量最后一次使用 | doubao-agent | doubao | 12-13 20:10 | `bde689e` |
 | `async fn main` 当入口：真挂起时只有 `lx_main_poll`，补一个 `lx_main` 驱动（零初始化 `lx_fe_main`、登记 GC 根、poll 到完成），不再链接失败；切分模式按原型的链接性生成 | doubao-agent | doubao | 12-13 17:00 | `4c1d8d5` |

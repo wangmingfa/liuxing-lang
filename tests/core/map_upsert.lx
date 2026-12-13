@@ -1,0 +1,68 @@
+// tests/core/map_upsert.lx：Map 的闭包版 upsert。
+//   - get_or_insert_with(k, f)：未命中才调用 `f()` 算默认值并插入，命中直接给槽位
+//   - and_modify(k, f)：命中才调用 `f(&mut V)` 就地改，未命中不插表、返回 false
+// 输出固定在 crates/lx/tests/core_std.rs 的 `core_map_upsert_expectation`。
+
+struct Item {
+    n: i32,
+    tag: str
+}
+
+fn seven(): i32 {
+    7
+}
+
+fn age_by_one(x: &mut i32) {
+    *x = *x + 1
+}
+
+fn main() {
+    // 1) get_or_insert_with：未命中 → 算默认值插入；命中 → 闭包一次都不调
+    let mut m: Map<str, i32> = Map::new()
+    let a = m.get_or_insert_with("a", () => 7)
+    println(*a)
+    let b = m.get_or_insert_with("a", () => 99)
+    println(*b)
+    println(m.len() as i64)
+
+    // 2) 普通函数也能当默认值来源
+    let c = m.get_or_insert_with("c", seven)
+    println(*c)
+    println(m.len() as i64)
+
+    // 3) and_modify：命中就地改（返回值是「是否命中」）
+    let hit = m.and_modify("a", (x: &mut i32) => { *x = *x * 2 })
+    println(hit)
+    println(m.get_or("a", -1))
+
+    // 4) 未命中：不插表、返回 false
+    let miss = m.and_modify("zz", (x: &mut i32) => { *x = *x + 100 })
+    println(miss)
+    println(m.contains_key("zz"))
+    println(m.len() as i64)
+
+    // 5) 闭包可以捕获外部局部量
+    let step = 5
+    let added = m.and_modify("a", (x: &mut i32) => { *x = *x + step })
+    println(added)
+    println(m.get_or("a", -1))
+
+    // 6) 结构体值：改字段、换字符串
+    let mut t: Map<str, Item> = Map::new()
+    t.insert("k", Item { n: 1, tag: "x" })
+    let changed = t.and_modify("k", (it: &mut Item) => { it.n = it.n + 3; it.tag = "y" })
+    println(changed)
+    let got = t.get_or("k", Item { n: -1, tag: "?" })
+    println(got.n)
+    println(got.tag)
+
+    // 7) 槽位地址可以写回：先拿地址、再落笔
+    let slot = t.get_or_insert_with("j", () => Item { n: 0, tag: "z" })
+    slot.n = 40
+    println(t.get_or("j", Item { n: -1, tag: "?" }).n)
+
+    // 8) 借用止于闭包调用：之后改表合法
+    println(m.and_modify("a", age_by_one))
+    m.insert("tail", 9)
+    println(m.len() as i64)
+}

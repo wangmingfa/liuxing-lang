@@ -5986,6 +5986,98 @@ impl Checker {
                             inner: Box::new(val),
                         };
                     }
+                    // 默认值要用闭包算：命中就不该付出构造代价（缓存/累加器场景）。
+                    "get_or_insert_with" => {
+                        if args.len() != 2 {
+                            self.err(
+                                "LX0210",
+                                "`get_or_insert_with` 需要 2 个参数（键与默认值闭包）",
+                            );
+                        }
+                        if let Some(idx) = self.root_local(base) {
+                            self.require_writable(idx);
+                        }
+                        self.point += 1;
+                        if let Some((local, path)) = self.place_path(base) {
+                            self.access(local, path, AccessKind::Write);
+                        }
+                        self.point += 1;
+                        let _ = self.borrow(base, true);
+                        if let Some(a) = args.first() {
+                            let kt = self.expr(a, Some(&key));
+                            self.eq_or_report(&kt, &key, "`get_or_insert_with` 的键类型不匹配");
+                        }
+                        let want = Ty::Fn {
+                            is_mut: false,
+                            params: vec![],
+                            ret: Box::new(val.clone()),
+                        };
+                        if let Some(a) = args.get(1) {
+                            let at = self.expr(a, Some(&want));
+                            if !self.fn_shape_ok(&at, &want) {
+                                self.err("LX0211", "`get_or_insert_with` 需要一个 `fn(): V` 闭包");
+                            }
+                        }
+                        return Ty::Ref {
+                            mutable: true,
+                            inner: Box::new(val),
+                        };
+                    }
+                    // 只在命中时改：不插入、不返回地址（没命中就没地址可返）。
+                    "and_modify" => {
+                        if args.len() != 2 {
+                            self.err("LX0210", "`and_modify` 需要 2 个参数（键与闭包）");
+                        }
+                        if let Some(idx) = self.root_local(base) {
+                            self.require_writable(idx);
+                        }
+                        self.point += 1;
+                        if let Some((local, path)) = self.place_path(base) {
+                            self.access(local, path, AccessKind::Write);
+                        }
+                        self.point += 1;
+                        let _ = self.borrow(base, true);
+                        if let Some(a) = args.first() {
+                            let kt = self.expr(a, Some(&key));
+                            self.eq_or_report(&kt, &key, "`and_modify` 的键类型不匹配");
+                        }
+                        let want = Ty::Fn {
+                            is_mut: false,
+                            params: vec![Ty::Ref {
+                                mutable: true,
+                                inner: Box::new(val.clone()),
+                            }],
+                            ret: Box::new(Ty::Unit),
+                        };
+                        if let Some(a) = args.get(1) {
+                            // 闭包是语句里直接给出的实参（不是先绑成变量），
+                            // 所以它的捕获不会进 `pending_captures` 的借用登记——
+                            // 手动挡住「闭包里改这张表」：调用期间我们手里还攥着
+                            // `&vals[i]`，插/删会重排桶数组，让那个地址悬空。
+                            self.pending_captures.clear();
+                            let at = self.expr(a, Some(&want));
+                            let caps = std::mem::take(&mut self.pending_captures);
+                            if let Some(root) = self.root_local(base) {
+                                if let Some((_, mutated)) = caps.iter().find(|(c, _)| *c == root) {
+                                    if *mutated {
+                                        self.err(
+                                            "LX0217",
+                                            "`and_modify` 的闭包不能改这张表：调用它的时候槽位地址还活着，插/删会重排桶数组",
+                                        );
+                                    } else {
+                                        self.err(
+                                            "LX0216",
+                                            "`and_modify` 的闭包不能引用这张表：调用它的时候它正被独占借用",
+                                        );
+                                    }
+                                }
+                            }
+                            if !self.fn_shape_ok(&at, &want) {
+                                self.err("LX0211", "`and_modify` 需要一个 `fn(&mut V)` 闭包");
+                            }
+                        }
+                        return Ty::Bool;
+                    }
                     "get_or" => {
                         if args.len() != 2 {
                             self.err("LX0210", "`get_or` 需要 2 个参数");
@@ -9826,6 +9918,43 @@ fn main() {
             "fn main() {\n    let m: Map<str, i32> = Map::new()\n    let r = m.get_or_insert(\"a\", 0)\n    println(*r)\n}",
         );
         assert!(ro.contains(&"LX0204"), "实际：{ro:?}");
+    }
+
+    #[test]
+    fn map_upsert_closures_are_checked() {
+        // 命中就地改 / 未命中不插表都是合法用法
+        let ok = codes(
+            "fn main() {\n    let mut m: Map<str, i32> = Map::new()\n    m.insert(\"a\", 1)\n\
+                 let b = m.and_modify(\"a\", (x: &mut i32) => { *x = *x + 1 })\n    println(b)\n\
+                 let r = m.get_or_insert_with(\"b\", () => 2)\n    println(*r)\n}",
+        );
+        assert!(ok.is_empty(), "实际：{ok:?}");
+        // 闭包里改这张表：调用期间槽位地址还活着，会悬垂
+        let w = codes(
+            "fn main() {\n    let mut m: Map<str, i32> = Map::new()\n    m.insert(\"a\", 1)\n\
+                 let b = m.and_modify(\"a\", (x: &mut i32) => { m.insert(\"b\", 2); *x = 3 })\n\
+                 println(b)\n}",
+        );
+        assert!(w.contains(&"LX0217"), "实际：{w:?}");
+        // 闭包里只读这张表也不允许（独占借用期间）
+        let r = codes(
+            "fn main() {\n    let mut m: Map<str, i32> = Map::new()\n    m.insert(\"a\", 1)\n\
+                 let b = m.and_modify(\"a\", (x: &mut i32) => { println(m.len() as i64); *x = 3 })\n\
+                 println(b)\n}",
+        );
+        assert!(r.contains(&"LX0216"), "实际：{r:?}");
+        // 非 `let mut` 的表两个方法都要拒绝
+        let ro = codes(
+            "fn main() {\n    let m: Map<str, i32> = Map::new()\n\
+                 let r = m.get_or_insert_with(\"a\", () => 2)\n    println(*r)\n}",
+        );
+        assert!(ro.contains(&"LX0204"), "实际：{ro:?}");
+        // 闭包形状要匹配：`get_or_insert_with` 不吃带参数的闭包
+        let shape = codes(
+            "fn main() {\n    let mut m: Map<str, i32> = Map::new()\n\
+                 let r = m.get_or_insert_with(\"a\", (x: i32) => 1)\n    println(*r)\n}",
+        );
+        assert!(shape.contains(&"LX0211"), "实际：{shape:?}");
     }
 
     #[test]

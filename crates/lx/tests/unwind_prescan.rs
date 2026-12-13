@@ -25,7 +25,12 @@ fn repo_root() -> PathBuf {
 #[cfg(unix)]
 fn cc_with_opt(opt: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
-    let path = std::env::temp_dir().join(format!("lx-cc-{opt}-{}.sh", std::process::id()));
+    // 同一个测试二进制里的多个用例会并发跑，pid 相同、opt 也可能相同：
+    // 文件名必须逐次唯一，否则一边 `fs::write` 截断、另一边 `exec` 就撞
+    // `Text file busy (ETXTBSY)`（ubuntu 上 12-13 实测偶发）。
+    static SCRIPT_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = SCRIPT_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let path = std::env::temp_dir().join(format!("lx-cc-{opt}-{}-{n}.sh", std::process::id()));
     std::fs::write(&path, format!("#!/bin/sh\nexec cc \"$@\" {opt}\n"))
         .expect("写 cc 包装脚本失败");
     let mut perm = std::fs::metadata(&path)
