@@ -12833,6 +12833,13 @@ static void __N___clear(__N__ *m) {
                     self.cancel_groups_on_exit(&mut dsp);
                     self.append_defers(0, &mut dsp);
                     self.append_cleanups(0, &mut dsp);
+                    // `?` 提前返回同样是一次函数出口：帧链必须弹净。只跑 defer/
+                    // cleanup 就跳走会把降落垫留在链上——阶段 1 起还会连带 arena
+                    // 水位一起漏（每走一次早退漏一层）。
+                    self.restore_unwind_to(0, &mut dsp);
+                    if self.has_payload() {
+                        let _ = writeln!(dsp, "{}lx_frame_retire_flush();", self.indent());
+                    }
                     let dsp = format!("{} LX_RETHROW_IF_PANICKING();", dsp.replace('\n', " "));
                     // `()` 载荷没有数据，取占位 0，避免生成 `void` 表达式
                     let val = if elem == CTy::Unit {
@@ -12867,6 +12874,13 @@ static void __N___clear(__N__ *m) {
                     self.cancel_groups_on_exit(&mut dsp);
                     self.append_defers(0, &mut dsp);
                     self.append_cleanups(0, &mut dsp);
+                    // `?` 提前返回同样是一次函数出口：帧链必须弹净。只跑 defer/
+                    // cleanup 就跳走会把降落垫留在链上——阶段 1 起还会连带 arena
+                    // 水位一起漏（每走一次早退漏一层）。
+                    self.restore_unwind_to(0, &mut dsp);
+                    if self.has_payload() {
+                        let _ = writeln!(dsp, "{}lx_frame_retire_flush();", self.indent());
+                    }
                     let dsp = format!("{} LX_RETHROW_IF_PANICKING();", dsp.replace('\n', " "));
                     let val = if elem == CTy::Unit {
                         "0".to_string()
@@ -18233,6 +18247,28 @@ fn main() {
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(!c.contains("volatile P v_p"), "聚合量不该加 volatile：{c}");
         assert!(c.contains("P v_p"), "`p` 的声明不见了：{c}");
+    }
+
+    #[test]
+    fn try_early_return_exits_frame_chain() {
+        // `?` 提前返回同样是一次函数出口：只跑 defer/cleanup 就 `return` 会把
+        // 展开帧留在链上（payload 帧不回收，arena 水位不归零）。
+        let (c, d) = gen_c(
+            "struct P { x: i64 }\nfn wrap(n: i64): Option<i64> {\n    if n < 0 { Option::None } else { Option::Some(n) }\n}\nfn f(n: i64): Option<i64> {\n    let mut s = P { x: 0_i64 }\n    defer println(s.x)\n    s.x = n\n    let v = wrap(n)?\n    Option::Some(v + s.x)\n}\nfn main() {\n    let _r = f(-1)\n}\n",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        let line = c
+            .lines()
+            .find(|l| l.contains(" = lx_wrap("))
+            .expect("找不到 `?` 的展开语句");
+        assert!(
+            line.contains("lx_frame_exit();"),
+            "`?` 早退没弹帧链：{line}"
+        );
+        assert!(
+            line.contains("lx_frame_retire_flush();"),
+            "`?` 早退没有回收待释放帧：{line}"
+        );
     }
 
     #[test]

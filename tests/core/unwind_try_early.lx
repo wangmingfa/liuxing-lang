@@ -1,0 +1,29 @@
+// 回归护栏：`?` 提前返回必须弹净帧链。
+// 函数里有 defer（按值读聚合量）时，本块带着值槽帧；`?` 早退只跑
+// defer/cleanup 就 `return` 会把降落垫留在链上——每调一次漏一层，
+// arena 水位不归零，长循环里 RSS 单调上涨。
+
+struct P { x: i64 }
+
+fn wrap(n: i64): Option<i64> {
+    if n < 0 { Option::None } else { Option::Some(n) }
+}
+
+fn f(n: i64): Option<i64> {
+    let mut s = P { x: 0_i64 }
+    defer println(s.x)
+    s.x = n
+    let v = wrap(n)?
+    Option::Some(v + s.x)
+}
+
+fn main() {
+    match f(-1) {
+        Option::Some(v) => println(v),
+        Option::None => println(-1),
+    }
+    match f(4) {
+        Option::Some(v) => println(v),
+        Option::None => println(-1),
+    }
+}
