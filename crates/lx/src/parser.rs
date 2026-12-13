@@ -507,7 +507,7 @@ impl Parser<'_, '_> {
         Ok(out)
     }
 
-    /// `#[test]` 形式的属性；目前只认 `test`，且不支持参数。
+    /// `#[test]` / `#[should_panic]` 形式的属性；目前只认这两个，且不支持参数。
     fn attrs(&mut self) -> PResult<Vec<Attr>> {
         let mut out = Vec::new();
         while self.at(&Tok::Hash) {
@@ -519,16 +519,18 @@ impl Parser<'_, '_> {
                 let span = self.span();
                 self.diags.push(Diag::new(
                     "LX0282",
-                    "属性暂不支持参数，目前只有 `#[test]`",
+                    "属性暂不支持参数，目前只支持 `#[test]` 和 `#[should_panic]`",
                     span,
                 ));
                 return Err(PErr { span });
             }
             self.bump();
-            if name != "test" {
+            if name != "test" && name != "should_panic" {
                 self.diags.push(Diag::new(
                     "LX0280",
-                    format!("未知属性 `#[{name}]`；目前只支持 `#[test]`"),
+                    format!(
+                        "未知属性 `#[{name}]`；目前只支持 `#[test]` 和 `#[should_panic]`"
+                    ),
                     span,
                 ));
                 return Err(PErr { span });
