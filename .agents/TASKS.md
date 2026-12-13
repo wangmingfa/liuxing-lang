@@ -9,7 +9,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| TLS 帧链（聚合量形式 UB 的根治，独立课题：帧链现行用 TLS 全局，C11 6.7.3p6 下的聚合量语义不稳） | xiaobai-agent | xiaobai/m8-timer | 12-12 20:45（**设计稿已出 + 阶段 0 已修**：7bece7f 状态机路径补预扫描、3d16b69 捕获单元指针走 volatile；**剩阶段 1–4 待做**） | `crates/lx/src/codegen.rs`、`docs/design/流星语言资源、异步与并发设计规范-v1.1.md`、`docs/design/流星语言TLS帧链设计-v1.md`、`crates/lx/tests/unwind_prescan.rs`、`crates/lx/tests/unwind_cell_ptr.rs` |
+| TLS 帧链 阶段 2：标量入链（`byval` 标量从栈上/寄存器改成帧值槽，`decl_q` 改 `slot_home`） | xiaobai-agent | xiaobai/m8-timer | 12-13 17:30（**阶段 0/1 已合 main**：阶段 1 = `93625a3`；按 `docs/design/流星语言TLS帧链设计-v1.md` §9，**剩阶段 2–4**） | `crates/lx/src/codegen.rs`、`docs/design/流星语言TLS帧链设计-v1.md`、`crates/lx/tests/unwind_frame_chain.rs` |
 | `Vec::iter_mut`（可变迭代器，产出 `Iter<&mut T>`） | doubao | doubao | 12-13 00:20（**设计稿已出待评审**：`docs/design/流星语言可变迭代器设计-v1.md`） | `docs/design/流星语言可变迭代器设计-v1.md` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
@@ -22,6 +22,8 @@
 | `async fn main` 无 codegen 定义：生成的 C 里有 `static void lx_main(void);` 声明却无定义，链接期 `Undefined symbols: _lx_main` | 小 | `crates/lx/src/codegen.rs` | 已实测（2026-12-12）；入口现在必须写 `fn main() { task_group { let h = spawn () => { runner().await } h.await } }`。改完要补一条用 `async fn main` 的用例 |
 | `lx run` 跑被 `-O1` 编成 SIGSEGV 的程序只返回 rc=1、无任何输出（直接用 `cc -O1` 是 rc=139） | 小 | `crates/lx/src/main.rs`、`crates/lx/src/module.rs` | 驱动层把子进程异常信号吞了；确认后应把信号/退出码透出，报错行也许进 stderr |
 | sema 报 unit 值错误文案自相矛盾：`let u = f()` 后再 `g(u)` 报「期望 `()`，实际 `()`」 | 小 | `crates/lx/src/sema.rs` | 用户 2026-12-12 明确「本轮不动」；一句话说不清边界的先拆：unit 能绑不能传 |
+| `spawn_blocking_storm` 偶发 SIGSEGV（**既有缺陷**，非帧链改动引入） | 中 | `crates/lx/src/codegen.rs`、`examples/spawn_blocking_storm.lx` | 2026-12-13 实测：旧版未改的 codegen 编译后跑 5 次也崩 1 次（rc=139），不崩时输出与新版完全相同；疑似线程/句柄竞争。修前先缩小到能稳定复现的最小用例 |
+| `examples/` 的 md5 门禁不可靠：`lx build --emit-c` 输出依赖哈希迭代顺序，同一份二进制连跑两次 md5 也不同（多个 `lx_*_poll` 发射顺序变） | 小 | `crates/lx/src/codegen.rs`（排序发射）、`AGENTS.md`/门禁脚本 | 已正式改口径：门禁改为「旧/新 codegen 各生成 → `cc -O1` 编译 → 跑 → 比对 stdout + 退出码」（2026-12-13 实测 75 个 example，74 一致，1 为上面那条既有崩溃）。根因要彻底修就把依赖 HashMap 迭代的发射点改成有序容器 |
 
 ## 待决问题（要作者拍板，不能认领）
 
@@ -35,6 +37,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| 附录 A 阶段 1：帧链值槽落地（聚合量进 arena）——desugar 后 `let` 聚合量落进 `_fr{fid}` 值槽、`lx_frame_enter/pop/release/exit/retire_flush`、`restore_unwind_to` 逐层判定；修掉 `-O1`/`-O2` 下 defer 读聚合量打垃圾值 | xiaobai-agent | xiaobai/m8-timer | 12-13 17:26 | `93625a3`（帧头实测 176 B；5 个新 fixture 三档全绿） |
 | 附录 A 阶段 0：`gen_async_poll` / `gen_spawn_taskified` 补 `prescan_unwind`（修掉状态机路径 defer 的 debug 断言 panic）+ 捕获单元指针走 `T *volatile`（修掉 `-O1` SIGSEGV） | xiaobai-agent | xiaobai/m8-timer | 12-12 22:11 | `7bece7f`、`3d16b69` |
 | 修 Linux 上 `unit_state_machine_local` 的堆损坏：unit 结果的 Future 申请了 0 字节（生成端 + `lx_gc_alloc` 兜底） | doubao-agent | doubao | 12-12 23:10 | `7206177` |
 | `docmd` 三处收口：`warn-ok` 混入真错误仍失败、`exec_block` 摘告警给提示、未知围栏标记报错 | xiaobai-agent | xiaobai/m8-timer | 12-12 21:30 | `1ca53a3` |
