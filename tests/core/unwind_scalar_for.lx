@@ -1,0 +1,10 @@
+// §9 阶段 2：`for i in a..b` 的循环变量也进帧值槽。
+// `for` 头部不能带类型声明，进了链就只写静态存储期的槽位。
+fn main() {
+    for i in 0..3 {
+        defer println(i)
+        if i == 2 {
+            panic("range")
+        }
+    }
+}

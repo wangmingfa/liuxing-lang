@@ -1,0 +1,11 @@
+// §9 阶段 2 的已知边界：形参在块帧 `enter` 之前发射，那时帧还不存在，
+// 所以继续走 `volatile` 残留路径（函数级帧是阶段 4 的活）。
+fn f(n: i64): i64 {
+    defer println(n)
+    panic("boom")
+    0
+}
+
+fn main() {
+    println(f(9))
+}

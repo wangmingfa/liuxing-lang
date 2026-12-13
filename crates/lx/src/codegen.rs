@@ -731,6 +731,10 @@ fn unwind_block(b: &Block, in_defer: bool, out: &mut UnwindReads) {
 /// `lx_gc_push(&slot, …)` 与 `lx_drop_X(&slot)` 就会把 `volatile T *` 传进
 /// `T *` 形参（丢限定符是 C11 6.7.3p6 的 UB）。实测那些量在 `-O2` 下本来
 /// 就是对的：地址逃逸已经足够让编译器不在寄存器里缓存它们。
+///
+/// ③ §9 阶段 2 起，这条只剩「残留路径」一个消费者：形参（函数/方法/闭包）与
+/// `drop` hoist 槽位在块帧 `enter` 之前发射，那时帧还不存在，只能继续加限定符；
+/// 块里的局部量全部走帧值槽，不再看这个函数。
 fn is_unwind_scalar(t: &CTy) -> bool {
     matches!(
         t,
@@ -738,7 +742,7 @@ fn is_unwind_scalar(t: &CTy) -> bool {
     )
 }
 
-/// ③ §9 阶段 1：一块的帧值槽区（`lx_frg_{fid}` / `_fr{fid}`）。
+/// ③ §9 阶段 1/2：一块的帧值槽区（`lx_frg_{fid}` / `_fr{fid}`）。
 /// 值槽按**块**布局，跟着块降落垫一起回收：一个函数体里可能叠着多层块，
 /// 按函数合并会让某块的 `release` 把别块还在用的槽位一起收掉。
 struct FrCtx {
@@ -748,7 +752,7 @@ struct FrCtx {
     fields: Vec<(String, CTy)>,
 }
 
-/// ③ §9 阶段 1：值槽字段的 C 声明片段。数组必须带维长，
+/// ③ §9 阶段 1/2：值槽字段的 C 声明片段。数组必须带维长，
 /// 且落值只能 `memcpy`（C 里数组不能整体赋值）。
 fn payload_field_decl(t: &CTy, name: &str) -> String {
     match t {
@@ -8009,19 +8013,28 @@ static void __N___clear(__N__ *m) {
     /// M7：状态机体里局部量已提升进 env（槽位是 `e->v_*` 字段表达式），
     /// 没有 C 声明可写。匹配/解构绑定统一走这里：有状态机体时只赋值，
     /// 否则带类型声明。
-    fn decl_assign(&self, indent: &str, ty: &CTy, slot: &str, value: &str) -> String {
+    fn decl_assign(&mut self, indent: &str, ty: &CTy, slot: &str, value: &str) -> String {
         if let Some(pre) = self.unit_pre_stmt(indent, ty, value) {
             return format!("{pre}{indent}{slot} = 0;\n");
         }
         if self.sm.is_some() {
-            format!("{indent}{slot} = {value};\n")
-        } else {
-            format!(
-                "{indent}{}{} {slot} = {value};\n",
-                self.decl_q(slot, ty),
-                ty.c_slot()
-            )
+            return format!("{indent}{slot} = {value};\n");
         }
+        // ③ §9 阶段 2：标量也进帧值槽——`match` / `if let` / 解构绑定直接写静态
+        // 存储期的槽位；读侧 `var_expr` 同步换成 `_fr{fid}->v_x`。
+        let payload = slot_source_name(slot).and_then(|name| {
+            self.payload_home(name, slot, ty)
+                .map(|pe| (name.to_string(), pe))
+        });
+        if let Some((name, pe)) = payload {
+            self.var_expr.insert(name, pe.clone());
+            return format!("{indent}{pe} = {value};\n");
+        }
+        format!(
+            "{indent}{}{} {slot} = {value};\n",
+            self.decl_q(slot, ty),
+            ty.c_slot()
+        )
     }
 
     /// `()` 落槽：`()` 值的 C 表达式是 void（`lx_nothing()`、`((void)lx_task_wait(..))`），
@@ -8098,6 +8111,10 @@ static void __N___clear(__N__ *m) {
     ///
     /// 判据三条，缺一不可：槽位是标量、函数里有 defer 体按值读它、全函数没取过它的地址。
     /// 第三条不能松（见 `is_unwind_scalar`）。
+    ///
+    /// ③ §9 阶段 2 起这是**残留路径**：块里的局部量已经先被 `payload_home` 收走，
+    /// 走到这里的只剩形参（函数/方法/闭包）与 `drop` hoist 槽位——它们在块帧
+    /// `enter` 之前发射，函数级帧是阶段 4 的活。
     fn decl_q(&self, slot: &str, ty: &CTy) -> &'static str {
         if !is_unwind_scalar(ty) {
             return "";
@@ -8110,6 +8127,31 @@ static void __N___clear(__N__ *m) {
         }
         self.unwind_vol.borrow_mut().insert(slot.to_string());
         "volatile "
+    }
+
+    /// ③ §9 阶段 2：循环 / 解构绑定的槽位声明。进值槽就写静态存储期，
+    /// 否则退回带 `volatile` 的普通 C 局部量。
+    fn bind_slot_decl(
+        &mut self,
+        s: &mut String,
+        indent: &str,
+        name: &str,
+        ty: &CTy,
+        cty: &str,
+        init: &str,
+    ) {
+        let slot = format!("v_{name}");
+        if let Some(pe) = self.payload_home(name, &slot, ty) {
+            self.var_expr.insert(name.to_string(), pe.clone());
+            let _ = writeln!(s, "{indent}{pe} = {init};");
+            return;
+        }
+        let _ = writeln!(
+            s,
+            "{indent}{}{} {slot} = {init};",
+            self.decl_q(&slot, ty),
+            cty
+        );
     }
 
     /// ③ §5.1：进入函数体前先把整棵树扫一遍，定下 byval / addr 两个集合。
@@ -8166,9 +8208,11 @@ static void __N___clear(__N__ *m) {
             if slot.starts_with('(') {
                 continue; // M7 状态机 env 字段：本轮不加限定符（已知边界）
             }
+            // ③ §9 阶段 2：标量也进帧值槽了——进链的槽位是静态存储期，不需要
+            // `volatile`；走到这里的只剩形参 / drop-hoist 这类残留路径。
             debug_assert!(
-                self.unwind_vol.borrow().contains(&slot),
-                "③ §5.1：`{name}`（槽位 `{slot}`）在 defer 体里被按值读，声明却没加 volatile"
+                slot.starts_with("_fr") || self.unwind_vol.borrow().contains(&slot),
+                "③ §9 阶段 2：`{name}`（槽位 `{slot}`）在 defer 体里被按值读，既没进值槽也没加 volatile"
             );
         }
     }
@@ -9231,7 +9275,9 @@ static void __N___clear(__N__ *m) {
         if self.sm.is_some() || self.drop_hoist.is_some() {
             return false;
         }
-        if is_unwind_scalar(t) || matches!(t, CTy::Array(_, None)) {
+        // ③ §9 阶段 2：标量不再排除——值槽是静态存储期，C11 7.13.2.1
+        // 只管自动存储期，longjmp 回来后读到的必定是最后写进去的值。
+        if matches!(t, CTy::Array(_, None)) {
             return false;
         }
         if !self.unwind_byval.contains(name) || self.unwind_addr.contains(name) {
@@ -9240,7 +9286,7 @@ static void __N___clear(__N__ *m) {
         !self.fr_stack.is_empty()
     }
 
-    /// ③ §9 阶段 1：登记并返回值槽的 C 表达式（`_fr{fid}->v_x`）；不进链时 None。
+    /// ③ §9 阶段 1/2：登记并返回值槽的 C 表达式（`_fr{fid}->v_x`）；不进链时 None。
     fn payload_home(&mut self, name: &str, slot: &str, t: &CTy) -> Option<String> {
         if !self.payload_ok(name, t) {
             return None;
@@ -9253,7 +9299,7 @@ static void __N___clear(__N__ *m) {
         Some(format!("_fr{token}->{slot}"))
     }
 
-    /// ③ §9 阶段 1：当前函数里是否已有块把槽位搬进了帧值槽
+    /// ③ §9 阶段 1/2：当前函数里是否已有块把槽位搬进了帧值槽
     fn has_payload(&self) -> bool {
         self.fr_stack.iter().any(|f| !f.fields.is_empty())
     }
@@ -9998,15 +10044,7 @@ static void __N___clear(__N__ *m) {
                         let init = format!("{}[{}]", ptr, idx);
                         let indent = format!("{}    ", self.indent());
                         if !self.bind_captured(&mut s, &indent, &name, &elem, &init) {
-                            let _ = writeln!(
-                                s,
-                                "{}{}{} v_{} = {};",
-                                indent,
-                                self.decl_q(&format!("v_{name}"), &elem),
-                                elem.c(),
-                                name,
-                                init
-                            );
+                            self.bind_slot_decl(&mut s, &indent, &name, &elem, &elem.c(), &init);
                         }
                     }
                     self.depth += 1;
@@ -10056,15 +10094,7 @@ static void __N___clear(__N__ *m) {
                         let init = format!("__x{id}");
                         let indent = format!("{}    ", self.indent());
                         if !self.bind_captured(&mut s, &indent, &name, &elem, &init) {
-                            let _ = writeln!(
-                                s,
-                                "{}{}{} v_{} = {};",
-                                indent,
-                                self.decl_q(&format!("v_{name}"), &elem),
-                                e,
-                                name,
-                                init
-                            );
+                            self.bind_slot_decl(&mut s, &indent, &name, &elem, &e, &init);
                         }
                     }
                     self.depth += 1;
@@ -10112,14 +10142,13 @@ static void __N___clear(__N__ *m) {
                             let init = format!("(({} *){}.data)[{}]", elem.c(), tmp, idx);
                             let indent = format!("{}    ", self.indent());
                             if !self.bind_captured(&mut s, &indent, &name, &elem, &init) {
-                                let _ = writeln!(
-                                    s,
-                                    "{}{}{} v_{} = {};",
-                                    indent,
-                                    self.decl_q(&format!("v_{name}"), &elem),
-                                    elem.c(),
-                                    name,
-                                    init
+                                self.bind_slot_decl(
+                                    &mut s,
+                                    &indent,
+                                    &name,
+                                    &elem,
+                                    &elem.c(),
+                                    &init,
                                 );
                             }
                         }
@@ -10165,14 +10194,13 @@ static void __N___clear(__N__ *m) {
                             let init = format!("(({} *){}.data)[{}]", elem.c(), tmp, idx);
                             let indent = format!("{}    ", self.indent());
                             if !self.bind_captured(&mut s, &indent, &name, &elem, &init) {
-                                let _ = writeln!(
-                                    s,
-                                    "{}{}{} v_{} = {};",
-                                    indent,
-                                    self.decl_q(&format!("v_{name}"), &elem),
-                                    elem.c(),
-                                    name,
-                                    init
+                                self.bind_slot_decl(
+                                    &mut s,
+                                    &indent,
+                                    &name,
+                                    &elem,
+                                    &elem.c(),
+                                    &init,
                                 );
                             }
                         }
@@ -10240,11 +10268,26 @@ static void __N___clear(__N__ *m) {
                     self.env.insert(name.clone(), it.clone());
                 }
                 let captured = matches!(pat, Pat::Binding(_)) && self.captured_now.contains(&name);
+                // ③ §9 阶段 2：循环变量同样能进帧值槽。`for` 头部不能带类型声明，
+                // 进了链就只写静态存储期的槽位（`for (_fr32->v_i = 0; …)`）。
+                let payload = if captured {
+                    None
+                } else {
+                    self.payload_home(&name, &format!("v_{name}"), &it)
+                };
                 let loop_var = if captured {
                     self.block_id += 1;
                     format!("__idx{}", self.block_id)
+                } else if let Some(pe) = payload.clone() {
+                    self.var_expr.insert(name.clone(), pe.clone());
+                    pe
                 } else {
                     format!("v_{}", name)
+                };
+                let decl_ty = if payload.is_some() {
+                    String::new()
+                } else {
+                    format!("{} ", it.c())
                 };
                 let cond = if bound {
                     format!("{} {} {}", loop_var, cmp, coerce(&ht, &it, h))
@@ -10253,9 +10296,9 @@ static void __N___clear(__N__ *m) {
                 };
                 let _ = writeln!(
                     s,
-                    "{}for ({} {} = {}; {}; {} += 1) {{",
+                    "{}for ({}{} = {}; {}; {} += 1) {{",
                     self.indent(),
-                    it.c(),
+                    decl_ty,
                     loop_var,
                     l,
                     cond,
@@ -18210,16 +18253,20 @@ fn main() {
     }
 
     #[test]
-    fn defer_byval_read_marks_scalar_volatile() {
-        // §5.1：defer 体按值读、且全函数没取过地址的标量，声明必须带 `volatile`。
-        // 否则 `-O1`/`-O2` 下展开路径读到的是寄存器残值（见 tests/unwind_volatile.rs）。
+    fn defer_byval_read_scalar_enters_frame_slot() {
+        // ③ §9 阶段 2：defer 体按值读的标量搬进帧值槽（静态存储期），不再靠
+        // `volatile`。值槽是 arena 里的对象，C11 7.13.2.1 管不到它。
         let (c, d) = gen_c(
             "fn f(): i64 {\n    let mut k = 0_i64\n    defer println(k)\n    k = 7\n    panic(\"boom\")\n    0\n}\nfn main() { println(f()) }\n",
         );
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(
-            c.contains("volatile int64_t v_k"),
-            "defer 按值读的标量没加 volatile：{c}"
+            c.contains("lx_frg_") && c.contains("->v_k ="),
+            "defer 按值读的标量没进帧值槽：{c}"
+        );
+        assert!(
+            !c.contains("volatile int64_t v_k"),
+            "标量还在靠 volatile：{c}"
         );
     }
 
@@ -18235,12 +18282,13 @@ fn main() {
             !c.contains("volatile int64_t v_k"),
             "取过地址的标量不该加 volatile：{c}"
         );
+        assert!(!c.contains("->v_k"), "取过地址的标量不该进值槽：{c}");
     }
 
     #[test]
-    fn defer_byval_read_aggregate_not_volatile() {
-        // 聚合量跳过：加限定符会让 GC 根 / drop 的 `&slot` 撞 `T *` 形参（已实测有警告），
-        // 而已知活体误编译全部是标量。
+    fn defer_byval_read_aggregate_enters_frame_slot() {
+        // 聚合量进值槽：加限定符会让 GC 根 / drop 的 `&slot` 撞 `T *` 形参
+        //（已实测有警告），阶段 1 起改走静态存储期的值槽。
         let (c, d) = gen_c(
             "struct P { x: i64 }\nfn f() {\n    let p = P { x: 1 }\n    defer println(p.x)\n    panic(\"boom\")\n}\nfn main() { f() }\n",
         );

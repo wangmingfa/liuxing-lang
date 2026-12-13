@@ -1,0 +1,15 @@
+// §9 阶段 2：同一块里标量与聚合量共用值槽区，按声明顺序排字段。
+struct P {
+    x: i64,
+    y: i64
+}
+
+fn main() {
+    let mut k = 1_i64
+    let mut s = P { x: 2_i64, y: 3_i64 }
+    defer println(k + s.x)
+    k = 10
+    s.x = 20
+    defer println(s.y)
+    panic("boom")
+}
