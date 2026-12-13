@@ -122,3 +122,57 @@ jobs:
 
       - name: 提示
         run: echo "::notice::rustfmt 已是门禁；clippy 当前只报告、不阻断，清理完存量告警后再转门禁。"
+
+  # ASan/UBSan：抓 lx 生成的 C 与 runtime 的内存错误（此前两个堆损坏靠本机手跑才抓到）。
+  # 用 CC 包一层 clang 追加 sanitizer 旗标——lx 的编译与链接两步都走 CC（main.rs），
+  # 所以生成的 C 和 lx runtime 一起被插桩。GC 语言到退出才回收堆，故 detect_leaks=0，
+  # 否则 LeakSan 满屏假阳性。
+  # 借鉴 clippy 的引入方式：先 continue-on-error 仅报告，不阻断 main；待 Linux 上
+  # 存量确认干净（本地 macOS 无 LeakSan，复现不了 CI 的完整检测）再转必过门禁。
+  sanitizer:
+    name: ASan/UBSan（仅报告）
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: 安装 Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 构建 lx
+        run: cargo build --locked -p lx
+
+      # wrapper 放 runner.temp 不进仓库；路径由内置 runner.temp 直接给下一步用，
+      # 无需经 GITHUB_ENV 传递。
+      - name: 准备 ASan/UBSan 的 cc 包装
+        run: |
+          WRAP="$RUNNER_TEMP/lx-cc-asan.sh"
+          cat > "$WRAP" <<'EOF'
+          #!/bin/sh
+          exec clang "$@" -fsanitize=address,undefined -fno-omit-frame-pointer -g -fno-sanitize-recover=undefined
+          EOF
+          chmod +x "$WRAP"
+
+      # 覆盖 GC 分配、闭包环境、惰性迭代、Map/Set、async 挂起、任务组、OS 线程、
+      # 字符串内建——即历史堆损坏的高发层。每个用例单独跑、日志落盘逐条判定，
+      # `set +e` 保证命中一个也把其余用例跑完（Actions 默认 bash -e 会中途退出）。
+      # 仅报告阶段：命中只发 warning、step 仍绿；转门禁时把 warning 换成 exit 1。
+      - name: ASan/UBSan 冒烟（生成的 C + runtime）
+        env:
+          CC: ${{ runner.temp }}/lx-cc-asan.sh
+          ASAN_OPTIONS: detect_leaks=0
+          UBSAN_OPTIONS: print_stacktrace=1
+        run: |
+          set +e
+          failed=0
+          for f in hello gc_medium gc_closures iter_lazy maps_sets \
+                   async_suspend task_group spawn_thread strings_methods; do
+            echo "== $f =="
+            ./target/debug/lx run "examples/$f.lx" 2>&1 | tee "/tmp/lx-asan-$f.log"
+            if grep -q 'ERROR: AddressSanitizer\|runtime error:' "/tmp/lx-asan-$f.log"; then
+              echo "::warning::$f 命中 sanitizer，详见上方输出"
+              failed=1
+            fi
+          done
+          echo "sanitizer_hits=$failed（仅报告阶段，不阻断）"
