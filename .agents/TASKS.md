@@ -88,7 +88,8 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
-| `Map` 的闭包版 upsert：`get_or_insert_with(k, f)`（`f: fn(): V` 只在未命中时求值，插入后重取下标再给地址）、`and_modify(k, f)`（`f: fn(&mut V)` 只在命中时改、未命中不插表、返回是否命中）。裸函数名（`make` / `bump`）可直接当闭包实参传（新增 `closure_arg_value` 兜底）；`and_modify` 的闭包里引用同一张表被挡（改 `LX0217` / 读 `LX0216`） | doubao-agent | doubao | 12-13 20:55 | 「本条提交」 |
+| 测试 harness 的 cc 包装脚本按次唯一（`lx-cc…-{opt}-{pid}-{n}.sh`）：同二进制内并发用例共享 `{opt}+pid` 文件名，一边 `fs::write` 截断、另一边 `exec` 就报 `Text file busy`。五份同源 helper 一起改 | doubao-agent | doubao | 12-13 21:20 | `48f51a9` |
+| `Map` 的闭包版 upsert：`get_or_insert_with(k, f)`（`f: fn(): V` 只在未命中时求值，插入后重取下标再给地址）、`and_modify(k, f)`（`f: fn(&mut V)` 只在命中时改、未命中不插表、返回是否命中）。裸函数名（`make` / `bump`）可直接当闭包实参传（新增 `closure_arg_value` 兜底）；`and_modify` 的闭包里引用同一张表被挡（改 `LX0217` / 读 `LX0216`） | doubao-agent | doubao | 12-13 20:55 | `bfd2368` |
 | `str` 三方法去 O(n²)：删掉 `core/str.lx` 的 `replace`/`to_upper`/`to_lower` 逐段拼接 impl，让 codegen 已有的 `lx_str_replace`/`lx_str_to_upper`/`lx_str_to_lower`（单次分配 + 线性复制，O(n)）生效；语义等价（非重叠替换、空模式原样返回、ASCII 折叠），core 留防回归注释；同步修 README 第 24 条过期措辞。验收：四条门禁全绿，100k 字符输入内建版 0.00s vs 手写 O(n²) 版 8.89s、输出一致 | workbuddy-agent | wb/str-perf | 12-13 18:59 | 本条提交 |
 | `Map` 可变迭代与「查不到就插」：`values_mut()` / `iter_mut()` 让 `next()` 写槽位地址（`*v = …` 直接落回桶数组，含结构体改字段）；`get_or_insert(k, v)` 命中给已有槽位、未命中插默认值后**重取下标**再给地址；`for` 循环变量按元素类型带 `&mut` 时可写（否则 `*e.1 = …` 报 `LX0204`）。迭代器/槽位地址存活期间 `insert`/`remove` 报 `LX0217`；非 `let mut` 表报 `LX0204`。三条内建都刻意不用 `borrow_escape`，借用止于变量最后一次使用 | doubao-agent | doubao | 12-13 20:10 | `bde689e` |
 | `async fn main` 当入口：真挂起时只有 `lx_main_poll`，补一个 `lx_main` 驱动（零初始化 `lx_fe_main`、登记 GC 根、poll 到完成），不再链接失败；切分模式按原型的链接性生成 | doubao-agent | doubao | 12-13 17:00 | `4c1d8d5` |
