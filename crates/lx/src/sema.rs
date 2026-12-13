@@ -967,7 +967,12 @@ impl Checker {
                     let generics = generic_names(&s.generics);
                     let mut fields = Vec::new();
                     for f in &s.fields {
-                        let ty = self.lower_ty(&f.ty, &generics, s.span);
+                        let ty = self.lower_ty_stored(
+                            &f.ty,
+                            &generics,
+                            s.span,
+                            &format!("结构体 `{}` 的字段 `{}`", s.name, f.name),
+                        );
                         fields.push((f.name.clone(), ty));
                     }
                     if s.is_copy {
@@ -1004,13 +1009,26 @@ impl Checker {
                             VariantFields::Unit => VarFields::Unit,
                             VariantFields::Tuple(ts) => VarFields::Tuple(
                                 ts.iter()
-                                    .map(|t| self.lower_ty(t, &generics, e.span))
+                                    .map(|t| {
+                                        self.lower_ty_stored(
+                                            t,
+                                            &generics,
+                                            e.span,
+                                            &format!("枚举 `{}` 的载荷", e.name),
+                                        )
+                                    })
                                     .collect(),
                             ),
                             VariantFields::Struct(fs) => VarFields::Struct(
                                 fs.iter()
                                     .map(|f| {
-                                        (f.name.clone(), self.lower_ty(&f.ty, &generics, e.span))
+                                        let ty = self.lower_ty_stored(
+                                            &f.ty,
+                                            &generics,
+                                            e.span,
+                                            &format!("枚举 `{}` 的字段 `{}`", e.name, f.name),
+                                        );
+                                        (f.name.clone(), ty)
                                     })
                                     .collect(),
                             ),
@@ -1065,7 +1083,14 @@ impl Checker {
                     let ret = f
                         .ret
                         .as_ref()
-                        .map(|t| self.lower_ty(t, &generics, f.span))
+                        .map(|t| {
+                            self.lower_ty_stored(
+                                t,
+                                &generics,
+                                f.span,
+                                &format!("函数 `{}` 的返回类型", f.name),
+                            )
+                        })
                         .unwrap_or(Ty::Unit);
                     self.fns.insert(
                         self.key_of(&f.name),
@@ -1137,7 +1162,14 @@ impl Checker {
                         let ret = m
                             .ret
                             .as_ref()
-                            .map(|t| self.lower_ty(t, &generics, m.span))
+                            .map(|t| {
+                                self.lower_ty_stored(
+                                    t,
+                                    &generics,
+                                    m.span,
+                                    &format!("方法 `{}` 的返回类型", m.name),
+                                )
+                            })
                             .unwrap_or(Ty::Unit);
                         if let Some(name) = &key {
                             let from_core =
@@ -1179,12 +1211,22 @@ impl Checker {
                     }
                 }
                 Item::Const(c) => {
-                    let ty = self.lower_ty(&c.ty, &[], Span::default());
+                    let ty = self.lower_ty_stored(
+                        &c.ty,
+                        &[],
+                        c.span,
+                        &format!("常量 `{}` 的类型", c.name),
+                    );
                     self.consts.insert(self.key_of(&c.name), ty);
                 }
                 Item::GlobalLet(g) => {
                     let ty = match &g.ty {
-                        Some(t) => self.lower_ty(t, &[], Span::default()),
+                        Some(t) => self.lower_ty_stored(
+                            t,
+                            &[],
+                            g.span,
+                            &format!("全局 `{}` 的类型", g.name),
+                        ),
                         None => Ty::Error,
                     };
                     self.globals.insert(self.key_of(&g.name), (ty, g.is_mut));
@@ -2034,13 +2076,38 @@ impl Checker {
     // ---- 类型转换 ------------------------------------------------------
 
     fn lower_ty(&mut self, t: &Type, generics: &[String], span: Span) -> Ty {
+        self.lower_ty_at(t, generics, span, 0)
+    }
+
+    /// 顶层也不许出现 `&mut` 的类型位置（结构体字段、枚举载荷、返回类型）：
+    /// 这些值会活过被借用者的作用域。形参和 `let` 别名不走这里。
+    /// 标准库（`@core/*.lx`）自己要用 `Option<&mut T>`（`Vec::get_mut`），
+    /// 那份代码是我们审过的内部实现；限制只针对用户程序。
+    fn in_std(&self) -> bool {
+        self.mod_path.first().map(|s| s == "core").unwrap_or(false)
+    }
+
+    fn lower_ty_stored(&mut self, t: &Type, generics: &[String], span: Span, what: &str) -> Ty {
+        if matches!(t, Type::Ref { mutable: true, .. }) && !self.in_std() {
+            self.err_at(
+                "LX0303",
+                format!(
+                    "`&mut` 引用不能出现在{what}：它的生命周期只到这次调用，存下来会在源作用域退出后悬垂——需要写回就用形参 `&mut` 或下标赋值"
+                ),
+                span,
+            );
+        }
+        self.lower_ty_at(t, generics, span, 0)
+    }
+
+    fn lower_ty_at(&mut self, t: &Type, generics: &[String], span: Span, depth: usize) -> Ty {
         match t {
             Type::Path { path, args } => {
                 // 限定类型路径（`@shape::Rect`）：先按模块路径解析出全路径键
                 if path.len() > 1 {
                     let lowered: Vec<Ty> = args
                         .iter()
-                        .map(|a| self.lower_ty(a, generics, span))
+                        .map(|a| self.lower_ty_at(a, generics, span, depth + 1))
                         .collect();
                     if let Some(key) = self
                         .path_keys(path)
@@ -2078,7 +2145,7 @@ impl Checker {
                             self.err_at("LX0238", "`Vec<T>` 需要 1 个类型实参", span);
                             return Ty::Error;
                         }
-                        let a = self.lower_ty(&args[0], generics, span);
+                        let a = self.lower_ty_at(&args[0], generics, span, depth + 1);
                         return Ty::Named {
                             name: "Vec".into(),
                             args: vec![a],
@@ -2089,7 +2156,7 @@ impl Checker {
                             self.err_at("LX0238", "`Iter<T>` 需要 1 个类型实参", span);
                             return Ty::Error;
                         }
-                        let a = self.lower_ty(&args[0], generics, span);
+                        let a = self.lower_ty_at(&args[0], generics, span, depth + 1);
                         return Ty::Named {
                             name: "Iter".into(),
                             args: vec![a],
@@ -2100,8 +2167,8 @@ impl Checker {
                             self.err_at("LX0238", "`Map<K, V>` 需要 2 个类型实参", span);
                             return Ty::Error;
                         }
-                        let k = self.lower_ty(&args[0], generics, span);
-                        let v = self.lower_ty(&args[1], generics, span);
+                        let k = self.lower_ty_at(&args[0], generics, span, depth + 1);
+                        let v = self.lower_ty_at(&args[1], generics, span, depth + 1);
                         return Ty::Named {
                             name: "Map".into(),
                             args: vec![k, v],
@@ -2112,7 +2179,7 @@ impl Checker {
                             self.err_at("LX0238", "`Set<T>` 需要 1 个类型实参", span);
                             return Ty::Error;
                         }
-                        let t = self.lower_ty(&args[0], generics, span);
+                        let t = self.lower_ty_at(&args[0], generics, span, depth + 1);
                         return Ty::Named {
                             name: "Set".into(),
                             args: vec![t],
@@ -2125,7 +2192,7 @@ impl Checker {
                 }
                 let lowered: Vec<Ty> = args
                     .iter()
-                    .map(|a| self.lower_ty(a, generics, span))
+                    .map(|a| self.lower_ty_at(a, generics, span, depth + 1))
                     .collect();
                 // 用户类型用全路径键（`m::Rect`），这样跨模块引用不会互相串
                 if let Some(key) = self
@@ -2148,12 +2215,25 @@ impl Checker {
                 self.err_at("LX0207", format!("未知类型 `{name}`"), span);
                 Ty::Error
             }
-            Type::Ref { mutable, inner } => Ty::Ref {
-                mutable: *mutable,
-                inner: Box::new(self.lower_ty(inner, generics, span)),
-            },
+            Type::Ref { mutable, inner } => {
+                // §5.2：`&mut` 不是可存储的引用。它只在「形参 / `let` 局部别名」
+                // 这两个位置有意义——生命周期止于这次调用或这个块。一旦嵌进
+                // 泛型实参、元组、数组、切片元素（`Vec<&mut T>`、`Option<&mut T>`），
+                // 源缓冲区扩容或作用域退出后就是悬垂，而现行借用检查只认本地槽位。
+                if *mutable && depth > 0 && !self.in_std() {
+                    self.err_at(
+                        "LX0303",
+                        "`&mut` 引用不能嵌进类型：它只在形参和 `let` 别名里有效，不能存进 `Vec`/`Map`/`Option`/元组/数组——改元素用下标（`v[i] = x`）或 `iter_mut()`",
+                        span,
+                    );
+                }
+                Ty::Ref {
+                    mutable: *mutable,
+                    inner: Box::new(self.lower_ty_at(inner, generics, span, depth + 1)),
+                }
+            }
             Type::Array { elem, len } => {
-                let e = self.lower_ty(elem, generics, span);
+                let e = self.lower_ty_at(elem, generics, span, depth + 1);
                 match &len.kind {
                     ExprKind::Int { raw, .. } => match raw.replace('_', "").parse::<usize>() {
                         Ok(n) => Ty::Array(Box::new(e), n),
@@ -2168,11 +2248,13 @@ impl Checker {
                     }
                 }
             }
-            Type::Slice(inner) => Ty::Slice(Box::new(self.lower_ty(inner, generics, span))),
+            Type::Slice(inner) => {
+                Ty::Slice(Box::new(self.lower_ty_at(inner, generics, span, depth + 1)))
+            }
             Type::Tuple(items) => Ty::Tuple(
                 items
                     .iter()
-                    .map(|t| self.lower_ty(t, generics, span))
+                    .map(|t| self.lower_ty_at(t, generics, span, depth + 1))
                     .collect(),
             ),
             Type::Fn {
@@ -2183,11 +2265,11 @@ impl Checker {
                 is_mut: *is_mut,
                 params: params
                     .iter()
-                    .map(|t| self.lower_ty(t, generics, span))
+                    .map(|t| self.lower_ty_at(t, generics, span, depth + 1))
                     .collect(),
                 ret: Box::new(
                     ret.as_ref()
-                        .map(|t| self.lower_ty(t, generics, span))
+                        .map(|t| self.lower_ty_at(t, generics, span, depth + 1))
                         .unwrap_or(Ty::Unit),
                 ),
             },
@@ -6814,6 +6896,23 @@ impl Checker {
         let frame = self.frames.pop();
         let mut is_mut = false;
         if let Some(f) = frame {
+            // §5.2：闭包的捕获环境是堆对象，比被借用者的栈帧活得久——
+            // 捕获 `&mut` 就相当于把它存了起来，之后 `*r = …` 会写进已退栈的位置
+            //（`spawn` 的可变捕获已有 E0502，这里补闭包这条）。
+            if !self.in_std() {
+                for (idx, _) in &f.captures {
+                    if matches!(
+                        self.locals.get(*idx).map(|l| &l.ty),
+                        Some(Ty::Ref { mutable: true, .. })
+                    ) {
+                        self.err(
+                            "LX0303",
+                            "闭包不能捕获 `&mut` 引用：捕获环境是堆对象，会比被借用者活得久；需要写回就用 `&mut` 形参或直接在下标上赋值",
+                        );
+                        break;
+                    }
+                }
+            }
             is_mut = f.captures.iter().any(|(_, m)| *m);
             self.pending_captures = f.captures.clone();
         }
@@ -9556,6 +9655,47 @@ fn main() {
              }",
         );
         assert!(bad.contains(&"LX0249"), "实际：{bad:?}");
+    }
+
+    #[test]
+    fn mut_ref_cannot_be_named_inside_a_container() {
+        // `&mut` 只在形参和 `let` 别名里有效：`Vec`/`Map`/`Option`/元组/数组的
+        // 元素槽位活得比被借用者久，装进去就是悬垂。
+        for prog in [
+            "fn main() {\n    let v: Vec<&mut i32> = Vec::new()\n    println(0)\n}",
+            "fn main() {\n    let m: Map<str, &mut i32> = Map::new()\n    println(0)\n}",
+            "fn main() {\n    let mut n = 1\n    let t: (i32, &mut i32) = (1, &mut n)\n    println(1)\n}",
+            "fn main() {\n    let mut n = 1\n    let a: [&mut i32; 1] = [&mut n]\n    println(1)\n}",
+        ] {
+            let got = codes(prog);
+            assert!(got.contains(&"LX0303"), "{prog}\n实际：{got:?}");
+        }
+        // 形参里的顶层 `&mut` 与 `let` 别名不受影响
+        let ok = codes(
+            "fn bump(v: &mut i32) {\n    *v = *v + 1\n}\n\
+             fn main() {\n    let mut n = 1\n    bump(&mut n)\n    let r = &mut n\n    *r = 3\n    println(n)\n}",
+        );
+        assert!(ok.is_empty(), "实际：{ok:?}");
+    }
+
+    #[test]
+    fn mut_ref_cannot_be_a_struct_field_or_variant_payload() {
+        let got = codes("struct H { r: &mut i32 }\nfn main() { println(0) }");
+        assert!(got.contains(&"LX0303"), "实际：{got:?}");
+        let got = codes("enum E { V(&mut i32) }\nfn main() { println(0) }");
+        assert!(got.contains(&"LX0303"), "实际：{got:?}");
+    }
+
+    #[test]
+    fn closure_cannot_capture_a_mut_ref() {
+        // 捕获环境是堆对象：`let r = &mut n` 之后把闭包存进容器，再调用就是
+        // 往已退栈的位置写。
+        let got = codes(
+            "fn main() {\n    let mut fs: Vec<fn(): i32> = Vec::new()\n    {\n\
+                 let mut n = 7\n        let r = &mut n\n        fs.push(() => *r)\n    }\n\
+                 println(fs.len())\n}",
+        );
+        assert!(got.contains(&"LX0303"), "实际：{got:?}");
     }
 
     #[test]
