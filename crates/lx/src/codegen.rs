@@ -3778,6 +3778,51 @@ static int lx_yieldnow_poll(void *envv, void *ret, void *w) {
 }
 
 
+/* \u73af\u5883\u53d8\u91cf\uff1alx_str \u4e0d\u662f NUL \u7ed3\u5c3e\uff0c\u5148\u62f7\u8fdb\u4e34\u65f6\u7f13\u51b2\u518d\u4ea4\u7ed9 getenv\uff1b\u8bfb\u5230\u7684\u503c\u5c5e\u4e8e
+   \u8fdb\u7a0b\u7ea7 C \u73af\u5883\uff0c\u5fc5\u987b\u590d\u5236\u8fdb GC \u5806\u624d\u80fd\u88ab lx \u4ee3\u7801\u957f\u671f\u6301\u6709\uff08\u7a7a\u4e32\u662f\u5408\u6cd5\u503c\uff09\u3002 */
+static bool lx_env_get(lx_str name, lx_str *out) {
+    size_t _kn = (size_t)name.len;
+    char *_k = (char *)malloc(_kn + 1);
+    if (_k == NULL) return false;
+    memcpy(_k, name.data, _kn);
+    _k[_kn] = '\0';
+    const char *_v = getenv(_k);
+    free(_k);
+    if (_v == NULL) return false;
+    int64_t _n = (int64_t)strlen(_v);
+    char *_b = (char *)lx_gc_alloc((size_t)_n + 1);
+    memcpy(_b, _v, (size_t)_n);
+    _b[_n] = '\0';
+    out->data = _b;
+    out->len = _n;
+    return true;
+}
+
+/* \u5199\u5165\u4fa7\uff1a\u6210\u529f\u8fd4\u56de true\u3002Windows \u7684 _putenv_s \u6ca1\u6709 overwrite \u53c2\u6570\uff08\u603b\u662f\u8986\u76d6\uff09\u3002 */
+static bool lx_env_set(lx_str name, lx_str val) {
+    size_t _kn = (size_t)name.len;
+    size_t _vn = (size_t)val.len;
+    char *_k = (char *)malloc(_kn + 1);
+    char *_v = (char *)malloc(_vn + 1);
+    if (_k == NULL || _v == NULL) {
+        free(_k);
+        free(_v);
+        return false;
+    }
+    memcpy(_k, name.data, _kn);
+    _k[_kn] = '\0';
+    memcpy(_v, val.data, _vn);
+    _v[_vn] = '\0';
+#ifdef _WIN32
+    bool _ok = _putenv_s(_k, _v) == 0;
+#else
+    bool _ok = setenv(_k, _v, 1) == 0;
+#endif
+    free(_k);
+    free(_v);
+    return _ok;
+}
+
 /* M8（§16.7）\uff1a\u8ba1\u65f6\u5668\u7cfb\u6302\u8d77\u6e90\u7684\u5730\u57fa\u2014\u2014\u5355\u8c03\u6beb\u79d2\u65f6\u949f\u3001\u6309 deadline \u6392\u5e8f\u7684
    \u6700\u5c0f\u5806\u6ce8\u518c\u8868\u3001\u4e13\u7528\u8ba1\u65f6\u5668\u7ebf\u7a0b\u3002\u8ba1\u65f6\u5668\u7ebf\u7a0b\u4e0d\u8fdb GC \u4e16\u754c\uff1a条目里\u53ea\u5b58
    \u6574\u6570\u548c waker \u6307\u9488\uff1b唤醒\u590d\u7528 M7 \u7684 lx_waker_wake（\u628a\u4efb\u52a1\u91cd\u65b0\u5165\u961f）\u3002 */
@@ -10898,6 +10943,10 @@ static void __N___clear(__N__ *m) {
                     match n.as_str() {
                         "print" | "println" | "assert" | "assert_eq" | "panic" => Some(CTy::Unit),
                         "check_cancelled" => Some(CTy::Bool),
+                        // 系统接口：环境变量。`env(name)` → `Option<str>`，
+                        // `set_env(name, value)` → bool
+                        "env" => self.instantiate_enum("Option", &[CTy::Str]).map(CTy::Named),
+                        "set_env" => Some(CTy::Bool),
                         // M7：内建挂起源——调用产出 Future<()>
                         "yield_now" => Some(CTy::Future(Box::new(CTy::Unit))),
                         // M8：`sleep(ms)` → Future<()>；`deadline_in(ms)` → i64 时刻
@@ -15304,6 +15353,45 @@ static void __N___clear(__N__ *m) {
             "println" => (self.print_call(args, true), Some(CTy::Unit)),
             // §17.7：协作式取消检查点（TLS 读当前任务/组的取消标志）
             "check_cancelled" => ("lx_check_cancelled()".into(), Some(CTy::Bool)),
+            // 系统接口：环境变量。读不到给 None（空值是 Some），写入返回是否成功。
+            // 名字与值都是 `lx_str`（不是 NUL 结尾），转换在 C helper 里做。
+            "env" => {
+                if args.len() != 1 {
+                    self.err("LX0210", "`env` 需要 1 个名字实参", span);
+                    for a in args {
+                        let _ = self.expr(a);
+                    }
+                    return ("0".into(), None);
+                }
+                let (k, kt) = self.expr_expect(&args[0], Some(CTy::Str));
+                let k = coerce(&kt, &CTy::Str, k);
+                let Some(cname) = self.instantiate_enum("Option", &[CTy::Str]) else {
+                    self.err("LX0250", "`env` 生成 `Option<str>` 失败", span);
+                    return ("0".into(), None);
+                };
+                (
+                    format!(
+                        "__extension__ ({{ lx_str _ev; {cname} _eo; \
+                         if (lx_env_get({k}, &_ev)) {{ _eo.tag = 0; _eo.u.Some.f0 = _ev; }} \
+                         else {{ _eo.tag = 1; }} _eo; }})"
+                    ),
+                    Some(CTy::Named(cname)),
+                )
+            }
+            "set_env" => {
+                if args.len() != 2 {
+                    self.err("LX0210", "`set_env` 需要 2 个实参：名字与值", span);
+                    for a in args {
+                        let _ = self.expr(a);
+                    }
+                    return ("false".into(), Some(CTy::Bool));
+                }
+                let (k, kt) = self.expr_expect(&args[0], Some(CTy::Str));
+                let k = coerce(&kt, &CTy::Str, k);
+                let (v, vt) = self.expr_expect(&args[1], Some(CTy::Str));
+                let v = coerce(&vt, &CTy::Str, v);
+                (format!("lx_env_set({k}, {v})"), Some(CTy::Bool))
+            }
             // §17.20：计时器观测（调试）——已注册、尚未触发或取消的计时器数
             "pending_timers" => ("lx_timer_pending()".into(), Some(CTy::I64)),
             // §17.5：池归属观测（调试）——当前线程是否是阻塞池 worker
@@ -19086,6 +19174,26 @@ fn main() {
             c.contains("int32_t * v_x = __x"),
             "循环变量不是 `&mut i32`（`int32_t *`）：{c}"
         );
+    }
+
+    #[test]
+    fn env_builtins_emit_getenv_wrapper_and_option() {
+        // `env(name)` 不能把 `getenv` 的指针直接塞进 `lx_str`：那块内存属于
+        // 进程环境、且随时可能被 setenv 重写，必须先复制进 GC 堆。缺键落 None。
+        let src = "fn main() {\n    println(env(\"HOME\").unwrap_or(\"none\"))\n    println(set_env(\"A\", \"b\"))\n}";
+        let (c, d) = gen_c(src);
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("static bool lx_env_get(lx_str name, lx_str *out)"),
+            "缺少读环境变量的 helper：{c}"
+        );
+        assert!(
+            c.contains("static bool lx_env_set(lx_str name, lx_str val)"),
+            "缺少写环境变量的 helper：{c}"
+        );
+        assert!(c.contains("if (lx_env_get("), "`env` 没有走 helper：{c}");
+        assert!(c.contains("lx_env_set("), "`set_env` 没有走 helper：{c}");
+        assert!(c.contains("_eo.tag = 1;"), "缺键没有落到 None：{c}");
     }
 
     #[test]
