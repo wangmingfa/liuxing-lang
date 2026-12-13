@@ -9,7 +9,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| （空）阶段 0/1/2 均已归档，下一项是待认领表里的 P1「TLS 帧链 阶段 3」 | — | — | — | — |
+| `Vec::retain_mut(f: fn(&mut T): bool)`：`retain` 只给 `&T`，「就地改 + 顺手删」做不到 | vec-retain-agent | wb/vec-retain-mut | 12-13 21:23 | `core/vec.lx`、`tests/core/vec.lx` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
