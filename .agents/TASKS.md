@@ -9,7 +9,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| （空）本表无进行中任务；下一项从「待认领」池挑 | — | — | — | — |
+| `for (k, v) in map` 双绑定循环头：parser/sema 已支持元组模式（`bind_pat` 的 `Pat::Tuple` 分支完整），唯一卡点在 codegen 的 5 处 `_ => LX0251` 拒绝（数组/迭代器/Slice/Vec/Range）；复用 `let (a,b)` 的 `bind_pat_at` 临时变量+拆包+gc_root 模式，只做 Tuple、不动单绑定快路径 | workbuddy-agent | wb/dual-bind | 12-13 22:38 | `crates/lx/src/codegen.rs`、`docs/tutorial/`、`tests/` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
