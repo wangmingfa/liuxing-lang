@@ -2,7 +2,8 @@
 //
 // 内建方法已经覆盖了增删查、借出槽位与迭代入口：`len` / `is_empty` / `clear` /
 // `insert` / `remove` / `contains_key` / `get_or` / `get` / `get_mut` /
-// `get_or_insert`（查不到就插，给槽位地址）/ `keys` / `values` / `pairs` /
+// `get_or_insert` / `get_or_insert_with`（查不到就插，给槽位地址；后者默认值
+// 由闭包惰性给出）/ `and_modify`（只在命中时改）/ `keys` / `values` / `pairs` /
 // `values_mut` / `iter_mut`（`next()` 写 `&mut V`），
 // 重名写在这里也不会生效（代码生成先走内建分支）。本文件补的是内建没有的两类：
 //

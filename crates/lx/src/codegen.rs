@@ -6984,6 +6984,24 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
     /// 登记一个哈希表实例（Set 走 (k, Bool)），返回 C 句柄名
     /// 生成一次闭包调用：`((ret(*)(void*, params…))fvar.fn)(fvar.env, args…)`。
     /// `ft` 为闭包表达式的推导类型；不可用时回退到 `fallback_params`/`fallback_ret`。
+    /// 把一个实参表达式落成「闭包值」：裸函数名（`bump`）要包成
+    /// `((lx_closure){ .fn = &lx_bump, .env = NULL })`（泛型函数先过 thunk），
+    /// 其余（闭包字面量、持有闭包的变量）原样用。
+    fn closure_arg_value(&mut self, a: &Expr, x: String) -> String {
+        if let ExprKind::Path(p) = &a.kind {
+            if p.len() == 1
+                && !self.env.contains_key(&p[0])
+                && !self.cap_map.contains_key(&p[0])
+                && self.fns.contains_key(&p[0])
+            {
+                return self.fn_closure_thunk(&p[0]).unwrap_or_else(|| {
+                    format!("((lx_closure){{ .fn = (void*)&lx_{}, .env = NULL }})", p[0])
+                });
+            }
+        }
+        x
+    }
+
     fn closure_call(
         &self,
         fvar: &str,
@@ -14970,6 +14988,80 @@ static void __N___clear(__N__ *m) {
                             Some(CTy::Ref(Box::new(v.clone()), true)),
                         );
                     }
+                    // 懒默认值：命中就一次都不调用闭包，未命中才算默认值并插表。
+                    "get_or_insert_with" => {
+                        if args.len() != 2 {
+                            self.err(
+                                "LX0251",
+                                "`get_or_insert_with` 需要 2 个参数（键与默认值闭包）",
+                                span,
+                            );
+                            return ("0".into(), Some(CTy::Ref(Box::new(v.clone()), true)));
+                        }
+                        let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
+                        let kk = coerce(&kt, &k, kk);
+                        let (fc, ft) = self.expr_expect(
+                            &args[1],
+                            Some(CTy::Closure {
+                                params: vec![],
+                                ret: Box::new(v.clone()),
+                            }),
+                        );
+                        // 裸函数名（`make`）要包成 `lx_closure` 才能当值调用：
+                        // 内建方法这条路径没有普通方法调用「形参期望闭包就换
+                        // thunk」的兜底，留着 `lx_make` 会在 C 里赋值类型不符。
+                        let fc = self.closure_arg_value(&args[1], fc);
+                        self.block_id += 1;
+                        let id = self.block_id;
+                        let (f, i) = (format!("_gif{id}"), format!("_gii{id}"));
+                        let call = self.closure_call(&format!("_f{id}"), &ft, &[], &v.c(), &[]);
+                        return (
+                            format!(
+                                "__extension__ ({{ lx_closure _f{id} = {fc}; int {f} = 0; int64_t {i} = 0; \
+                                 if (({recv_arg})->cap != 0) {{ {i} = {mname}_slot(({recv_arg}), {kk}, &{f}); }} \
+                                 if (!{f}) {{ {mname}_insert(({recv_arg}), {kk}, {call}); \
+                                 {i} = {mname}_slot(({recv_arg}), {kk}, &{f}); }} \
+                                 &({recv_arg})->vals[{i}]; }})"
+                            ),
+                            Some(CTy::Ref(Box::new(v.clone()), true)),
+                        );
+                    }
+                    // 命中才改：把槽位地址交给闭包，没命中什么都不做、返回 false。
+                    "and_modify" => {
+                        if args.len() != 2 {
+                            self.err("LX0251", "`and_modify` 需要 2 个参数（键与闭包）", span);
+                            return ("0".into(), Some(CTy::Bool));
+                        }
+                        let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
+                        let kk = coerce(&kt, &k, kk);
+                        let payload = CTy::Ref(Box::new(v.clone()), true);
+                        let (fc, ft) = self.expr_expect(
+                            &args[1],
+                            Some(CTy::Closure {
+                                params: vec![payload.clone()],
+                                ret: Box::new(CTy::Unit),
+                            }),
+                        );
+                        let fc = self.closure_arg_value(&args[1], fc);
+                        self.block_id += 1;
+                        let id = self.block_id;
+                        let (f, i) = (format!("_amf{id}"), format!("_ami{id}"));
+                        let call = self.closure_call(
+                            &format!("_f{id}"),
+                            &ft,
+                            &[payload.clone()],
+                            "void",
+                            &[format!("&({recv_arg})->vals[{i}]")],
+                        );
+                        return (
+                            format!(
+                                "__extension__ ({{ lx_closure _f{id} = {fc}; int {f} = 0; int64_t {i} = 0; \
+                                 if (({recv_arg})->cap != 0) {{ {i} = {mname}_slot(({recv_arg}), {kk}, &{f}); }} \
+                                 if ({f}) {{ {call}; }} {f} != 0; }})"
+                            ),
+                            Some(CTy::Bool),
+                        );
+                    }
                     "get_or" => {
                         if args.len() != 2 {
                             self.err("LX0251", "`get_or` 需要 2 个参数", span);
@@ -18742,6 +18834,31 @@ fn main() {
         assert!(
             c.contains("lx_gc_keep((void *)e);"),
             "main 的 env 没登记成 GC 根（poll 里的分配会把它收走）：{c}"
+        );
+    }
+
+    #[test]
+    fn map_upsert_with_closures_emits_lazy_call_and_slot_pointer() {
+        // `get_or_insert_with`：默认值只在未命中时求值，插入后重取下标
+        let (c, d) = gen_c(
+            "fn main() {\n    let mut m: Map<str, i32> = Map::new()\n    m.insert(\"a\", 1)\n\
+             let r = m.get_or_insert_with(\"b\", () => 2)\n    println(*r)\n}",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("_slot("), "没有槽位查找：{c}");
+        assert!(
+            c.contains("if (!_gif") && c.contains("_insert("),
+            "默认值没有包在「未命中」分支里：{c}"
+        );
+        // `and_modify`：把 `&vals[i]` 交给闭包，返回是否命中
+        let (c2, d2) = gen_c(
+            "fn main() {\n    let mut m: Map<str, i32> = Map::new()\n    m.insert(\"a\", 1)\n\
+             let b = m.and_modify(\"a\", (x: &mut i32) => { *x = *x + 1 })\n    println(b)\n}",
+        );
+        assert!(d2.is_empty(), "实际：{d2:?}");
+        assert!(
+            c2.contains("_amf") && c2.contains("vals[_ami"),
+            "闭包没拿到槽位地址：{c2}"
         );
     }
 
