@@ -2,6 +2,20 @@
 
 给所有在这个仓库里干活的 agent 的硬性约定。
 
+## 所有改动一律在 worktree 里做
+
+- **不许直接在 `main` 上改任何东西**：`main` 是所有人的共同基线，主仓库目录
+  （`/Volumes/Data/Projects/liuxing-lang`）只用来**合分支、跑门禁、推送**，不改文件。
+  在那里改文件等于把未验证状态直接落在主干上，别人一 `git merge main` 就带进坏代码。
+  任何修改（功能、修复、文档、规则本身）都先在 worktree 的分支上做完再合进来。
+- **一个任务一个 worktree**：任务做完（合 `main` + 门禁绿 + 推送 + 反合）后，就删掉
+  这个 worktree。要开始**下一个**特性或修改，**开一个新的 worktree**，不要在旧
+  worktree 里接着做第二件事。
+- **为什么要删**：worktree 越积越多，每个都带着自己的 `target/`（几个 G）和
+  `CARGO_TARGET_DIR`；旧 worktree 留着容易让人误在里面继续干活，也让人以为
+  「这个分支还有活」。分支是「正在做」的信号，worktree 只是临时工位——任务归档了，
+  工位就该拆掉。
+
 ## 开工前必须把 main 最新代码合入当前 worktree
 
 - **如果你当前在 `git worktree` 里（分支不是 `main`），每次开始动手编码之前**，第一步先把
@@ -239,3 +253,26 @@ cargo build -p lx
   ```
 
 - 工具链路径在 `~/.zshrc` 里（`RUSTUP_HOME` / `CARGO_HOME`），跑命令前 `source ./env.sh`。
+
+### 开一个任务就建一个 worktree
+
+```sh
+cd /Volumes/Data/Projects/liuxing-lang
+git fetch origin
+git worktree add /Volumes/Data/Projects/liuxing-lang-<suffix> -b <branch> origin/main
+```
+
+`-b <branch>` 从 `origin/main` 拉新分支，别在已有的旧分支上接着开新活。
+
+### 任务做完就拆掉这个 worktree
+
+```sh
+cd /Volumes/Data/Projects/liuxing-lang
+git worktree remove /Volumes/Data/Projects/liuxing-lang-<suffix> --force  # 未跟踪的 target/ 要 --force
+git branch -d <branch>            # 已合入 main 的分支，本地引用可删
+```
+
+- 删之前先确认没丢东西：`git status --short` 为空，且
+  `git merge-base --is-ancestor <branch> origin/main` 成立（分支全部内容已在主干上）。
+- 本地分支删掉只是少一个引用，远端 `origin/<branch>` 留着当记录，看板「已完成」
+  表也写得分支名；要翻历史随时 `git log origin/<branch>`。
