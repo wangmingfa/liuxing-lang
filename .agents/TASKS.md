@@ -9,7 +9,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| TLS 帧链 阶段 2：标量入链（`byval` 标量从栈上/寄存器改成帧值槽，`decl_q` 改 `slot_home`） | xiaobai-agent | xiaobai/m8-timer | 12-13 17:30（**阶段 0/1 已合 main**：阶段 1 = `93625a3`；按 `docs/design/流星语言TLS帧链设计-v1.md` §9，**剩阶段 2–4**） | `crates/lx/src/codegen.rs`、`docs/design/流星语言TLS帧链设计-v1.md`、`crates/lx/tests/unwind_frame_chain.rs` |
+| （空）阶段 0/1/2 均已归档，下一项是待认领表里的 P1「TLS 帧链 阶段 3」 | — | — | — | — |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -35,6 +35,7 @@
 | P1 | `Map::entry(k)` 族：`or_insert` / `or_insert_with` / `and_modify`（Rust 最常用的「查不到就插」） | 中 | `crates/lx/src/codegen.rs`、`core/map.lx` | `entry` 句柄持有桶下标，插删后失效；先只做 `or_insert(v)` 也能用 |
 | P1 | `for (k, v) in map` 双绑定循环头（现在只能 `for p in m.pairs()`） | 中 | `crates/lx/src/parser.rs`、`sema.rs`、`codegen.rs` | 先定范围：只对 `Map` 迭代器特判，还是做成通用元组解构；别顺手动 `for x in v` 的单绑定快路径 |
 | P1 | CI 没有 sanitizer job：ASan/UBSan 只在本机手跑，TSAN 也是手跑 | 中 | `.github/workflows/*.yml` | 先加 linux 的 ASan+UBSan job（用 `CC` 包一层 clang）；成本是测试跑两遍，收益是这轮两个堆损坏能提前抓 |
+| P1 | TLS 帧链 阶段 3：`addr` 槽位入链（GC 根生命周期审查）+ `LX_RELOAD` 退场（阶段 2 已合：`daca2c8`；按 `docs/design/流星语言TLS帧链设计-v1.md` §9，剩阶段 3–4，**不要跳阶段**） | 中偏大 | `crates/lx/src/codegen.rs`、`docs/design/流星语言TLS帧链设计-v1.md` | 第 3 阶段的验收是 `debug_check_vol_addr` 断言删除并换成「取地址的槽位也在链上」；前提是 GC 根生命周期先审一遍（`addr` 槽位里的指针会让标记阶段多一条根）；`LX_RELOAD` 目前是 `volatile` 的最后一层保险，它退场前要确认阶段 2 的 fixture 三档全绿 |
 | P1 | `core` 字符串 `replace`/`repeat`/`to_upper`/`to_lower` 逐段拼接，长串是 O(n²) | 小 | `core/str.lx` | 先算总长一次分配再手写复制；验收：长串（10k 字符）耗时不随长度平方增长 |
 | P1 | 泛型方法带 `self` 仍被 codegen 拒绝：`LX0250 代码生成暂不支持泛型方法（self 参数）`（关联函数已在 87bc350 支持） | 中 | `crates/lx/src/codegen.rs`（`collect_fn` 的 `LX0250` 分支） | 典型 `impl<T> Vec<T> { fn wrap<U>(&self, x: U) }`：sema 过、codegen 拒；单态化要拼「自身泛型 + 方法泛型」两段 |
 | P1 | `--split` 下 lambda / async trampoline 的定义进了 `lx_prog.h` 且带 `static`，与头里的非 static 声明冲突（`static declaration of 'lx_async_tramp_2' follows non-static declaration`）——任何含闭包或 async 的程序 `lx run --split` 都编不过 | 中 | `crates/lx/src/csplit.rs`、`crates/lx/src/codegen.rs` | 12-13 实测（`spawn` 与 `async fn main` 两个探针都红，与入口改造无关）；先定「实现进 `.c`、声明进头」的口径，再改切分规则 |
@@ -67,7 +68,7 @@
 | P3 | GC 无分代、无压缩/移动、无真正 safepoint，根是词法作用域式（教程 18.runtime.md:65、DESIGN §13–20） | 大 | `crates/lx/src/codegen.rs`（内嵌 runtime）、`docs/design/DESIGN.md` | 12-13 全局差距盘点新增；当前自适应阈值已缓解存活堆大的场景，先确认是否真需要，别为「完整」二字过度设计；要动先出设计稿 |
 | P3 | `async drop` 未定：资源规范 v1.1 的 11.2 三个未解难题仍未解，当前 `drop()` 不 `await`、清理阶段不可取消（规范 1703 行） | 大 | `crates/lx/src/sema.rs`、`codegen.rs`、`docs/design/流星语言资源、异步与并发设计规范-v1.1.md` | 12-13 全局差距盘点新增；规范已明确 v1.1 不解决，要动先出设计稿；否则在文档里写「永久限制」把预期钉死，别悬着 |
 
-| P2 | `examples/` 的 md5 门禁不可靠：`lx build --emit-c` 输出依赖哈希迭代顺序，同一份二进制连跑两次 md5 也不同（多个 `lx_*_poll` 的发射顺序会变） | 小 | `crates/lx/src/codegen.rs`、`AGENTS.md` | 门禁口径已改为「旧/新 codegen 各生成 → `cc -O1` 编译 → 跑 → 比对 stdout + 退出码」（2026-12-13：75 个 example，74 一致，1 为上面那条偶发崩溃）。要根治就把依赖 HashMap 迭代的发射点改成有序容器 |
+| P2 | `examples/` 的 md5 门禁不可靠：`lx build --emit-c` 输出依赖哈希迭代顺序，同一份二进制连跑两次 md5 也不同（多个 `lx_*_poll` 的发射顺序会变） | 小 | `crates/lx/src/codegen.rs`、`AGENTS.md` | 门禁口径已改为「旧/新 codegen 各生成 → `cc -O1` 编译 → 跑 → 比对 stdout + 退出码」（2026-12-13：75 个 example 全部一致）。**已量化**：`lx build examples/race.lx --emit-c` 同一二进制连跑 8 次拿到 8 个不同 md5，差异全在 `lx_*_poll` 的前置声明与定义顺序——根因是 `poll_cache: HashMap<String, (String, usize)>` 的迭代顺序。要根治就把 `poll_cache` / `lambdas` 等依赖 HashMap 迭代的发射点换成有序容器（`BTreeMap` 或按字母序排一遍） |
 > 表中 xiaobai 12-12 提的三条：`async fn main`、`lx run` 吞信号已完成，unit 文案仍在 P2（原文保留）。
 > 其余候选来自 README「已知限制」逐条核对、本会话 `iter_mut` 的遗留（闭包 `&mut` 形参、逃逸收紧）、以及 CI/工具链现状。
 > 12-13「距离完整语言还差什么」盘点：新增 9 条（P1 文件 I/O；P2 trait/整数/教程 match 措辞；P3 标准库广度/FFI/包管理/GC/async drop），备注标「全局差距盘点新增」；已在表的候选（如 P0 `&mut` 逃逸、Unicode、类型转换表）不重复登记。
@@ -92,6 +93,8 @@
 | `async fn main` 当入口：真挂起时只有 `lx_main_poll`，补一个 `lx_main` 驱动（零初始化 `lx_fe_main`、登记 GC 根、poll 到完成），不再链接失败；切分模式按原型的链接性生成 | doubao-agent | doubao | 12-13 17:00 | `4c1d8d5` |
 | ubuntu 上 `spawn { … }` + `h.await` 偶发 SIGSEGV（此前记为「stdout 为空」，实为 `lx_task_group_task_done` 读已释放句柄）：任务体收尾改成先归还组、再置 done，等待方拿到 done 就 free 句柄的窗口消失；补 codegen 顺序回归单测 | doubao-agent | doubao | 12-13 17:30 | 本条提交 （xiaobai 12-13 复测：`examples/spawn_blocking_storm.lx` 旧 codegen 5 次崩 1 次，修复后 -O1/-O2 各 20 次零崩溃、输出 md5 相同——那条偶发崩溃就是这个根因，不是新缺陷） |
 | `lx run` / `lx test` 信号透出：子进程被信号杀掉时退出码给 `128 + 信号`（SIGSEGV = 139）并在 stderr 写信号名，不再压成 rc=1；`lx test` 的失败报告同样显示「被信号 N（NAME）终止」 | doubao-agent | doubao | 12-13 16:53 | `7fa4a18` |
+| TLS 帧链 阶段 2：标量进帧值槽——`payload_ok` 去掉标量排除、`decl_assign` 接 `payload_home`、`bind_slot_decl` 接管 4 个 `for` 绑定点 + 第 5 点（`for i in a..b` 的循环变量原本直接内联在 `for` 头部，绕过 `decl_q`）；`volatile` 只剩形参 / drop-hoist 两个消费者 | xiaobai-agent | xiaobai/m8-timer | 12-13 18:50 | `daca2c8`（7 个新 fixture 三档全绿；`cargo test -p lx` 629；87 个 example 生成 C 与 `d5567dc` 逐字节一致；负对照 `-O1` 打垃圾值） |
+| 修 `?` 早退漏弹帧链：`ExprKind::Try` 两条路径补 `restore_unwind_to(0, …)` + `lx_frame_retire_flush()`；40 万次早退 maxrss 从 7,041,024 B 降到 663,552 B | xiaobai-agent | xiaobai/m8-timer | 12-13 18:07 | `d5567dc` |
 | 附录 A 阶段 1：帧链值槽落地（聚合量进 arena）——desugar 后 `let` 聚合量落进 `_fr{fid}` 值槽、`lx_frame_enter/pop/release/exit/retire_flush`、`restore_unwind_to` 逐层判定；修掉 `-O1`/`-O2` 下 defer 读聚合量打垃圾值 | xiaobai-agent | xiaobai/m8-timer | 12-13 17:26 | `93625a3`（帧头实测 176 B；5 个新 fixture 三档全绿） |
 | 附录 A 阶段 0：`gen_async_poll` / `gen_spawn_taskified` 补 `prescan_unwind`（修掉状态机路径 defer 的 debug 断言 panic）+ 捕获单元指针走 `T *volatile`（修掉 `-O1` SIGSEGV） | xiaobai-agent | xiaobai/m8-timer | 12-12 22:11 | `7bece7f`、`3d16b69` |
 | 修 Linux 上 `unit_state_machine_local` 的堆损坏：unit 结果的 Future 申请了 0 字节（生成端 + `lx_gc_alloc` 兜底） | doubao-agent | doubao | 12-12 23:10 | `7206177` |
