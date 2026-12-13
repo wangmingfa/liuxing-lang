@@ -606,7 +606,7 @@ typedef struct lx_str { const char *data; int64_t len; } lx_str;
 3. `s.len()` 生成 `lx_str_len(s)`；`s.is_empty()` 生成 `(lx_str_len(s) == 0)`。
 4. `s1 + s2` 生成 `lx_str_concat`；`==`/`!=` 走 `lx_str_eq`，`< <= > >=` 走 `lx_str_cmp`。长度按字节计，不是 Unicode 标量数量。
 5. `print`/`println`、`panic`、`Option::expect`/`Result::expect` 输出字符串时统一用 `%.*s` 配 `(int)len` 与 `data`，因此字符串切片不会打印超出切片长度的尾部；结构体字段、数组元素、闭包捕获、函数参数/返回值中的 `str` 都随 `CTy::Str` 变成 `lx_str`。
-6. `str` 拼接目前只分配不释放，尚未接入 GC；这与 M4.1 闭包环境的现状一致。
+6. `str` 拼接、模板与 `to_string` 生成的缓冲自 C11.2 起由运行时回收（拼接结果走 `lx_str_concat`、模板走 `to_string` 拼接链），不再只分配不释放。
 7. 反引号模板 `` `文本${expr}文本` `` 保留原始文本，支持 `${expr}` 插值；模板内的 `\`` 与 `\${` 分别转义反引号和插值起始符。插值由 parser 展开为 `文本 + to_string(expr) + ...`，因此复用 `str` 拼接与 `Display`。
 8. `d\`...\`` 为编译期 dedent 模板：parser 去掉开头换行、结尾换行/末尾纯空白行，并按非空行的公共前导空白前缀删除缩进；空行不参与计算，行首 `${` 时该行可见缩进视为 0，表达式源码内部行忽略。纯字面量折叠为常量 C 字符串，插值表达式结果不参与 dedent。普通反引号模板不带 `d` 时保留原始空白。
 9. `s[lo..hi]` / `s[..hi]` / `s[lo..]` / `s[lo..=hi]` 生成 `lx_str_slice`，按**字节**下标并检查 `0 <= lo <= hi <= len`；越界 panic。切片不复制数据，输出时用 `%.*s` 按 `len` 截断。`&s[lo..hi]` 的 `&str` 形式也归约为同一个 `str` 切片值。`s[i]` 生成 `lx_str_at`，返回第 `i` 个字节的 `char`，越界 panic；`str` 不可按字节写入。
