@@ -6235,6 +6235,38 @@ impl Checker {
                             args: vec![out],
                         };
                     }
+                    // 适配器：每个元素摊成一个子迭代器，再逐个掏空（同 Rust `flat_map`）。
+                    // 结果元素类型取自闭包返回的 `Iter<U>` 的 `U`——闭包体反推，
+                    // 所以 `(x) => other.iter()` 这种直接写就行，不用标返回类型。
+                    "flat_map" => {
+                        if args.len() != 1 {
+                            self.err("LX0210", "`flat_map` 需要 1 个闭包参数");
+                        }
+                        let ret = args
+                            .first()
+                            .map(|a| self.closure_ret_of(a, &[elem.clone()], name))
+                            .unwrap_or(Ty::Error);
+                        let out = match &ret {
+                            Ty::Named { name: n2, args: a2 } if n2 == "Iter" && a2.len() == 1 => {
+                                a2[0].clone()
+                            }
+                            Ty::Error => Ty::Error,
+                            other => {
+                                self.err(
+                                    "LX0211",
+                                    format!(
+                                        "`flat_map` 的闭包必须返回 `Iter<U>`，实际是 `{}`",
+                                        other.render()
+                                    ),
+                                );
+                                Ty::Error
+                            }
+                        };
+                        return Ty::Named {
+                            name: "Iter".into(),
+                            args: vec![out],
+                        };
+                    }
                     "filter" => {
                         if args.len() != 1 {
                             self.err("LX0210", "`filter` 需要 1 个闭包参数");

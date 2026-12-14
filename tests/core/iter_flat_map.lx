@@ -1,0 +1,73 @@
+// tests/core/iter_flat_map.lx：惰性 `Iter<T>` 的适配器 `flat_map(f)`。
+//
+// `flat_map`：每个元素先摊成一个子迭代器（`f` 必须返回 `Iter<U>`），再把子迭代器
+// 逐个掏空（同 Rust）。子链为空不产出元素、也不影响计数；可以任意叠其它适配器与
+// 消费端。输出固定在 `crates/lx/tests/core_std.rs` 的
+// `iter_flat_map_matches_expectation`。
+
+fn main() {
+    // ---- 摊平嵌套 Vec：空子链跳过 ----
+    let mut r1: Vec<i32> = Vec::new();
+    r1.push(1);
+    r1.push(2);
+    let mut r2: Vec<i32> = Vec::new();
+    let mut r3: Vec<i32> = Vec::new();
+    r3.push(7);
+    let mut rows: Vec<Vec<i32>> = Vec::new();
+    rows.push(r1);
+    rows.push(r2);
+    rows.push(r3);
+    println(rows.iter().flat_map((row) => row.iter()).count());  // 3
+    for x in rows.iter().flat_map((row) => row.iter()) {
+        println(x);                                             // 1 2 7
+    }
+
+    // ---- 块体闭包写成 `{ row.iter() }` 等价（块尾类型要能推出来）----
+    println(rows.iter().flat_map((row) => { row.iter() }).count()); // 3
+
+    // ---- 外层 / 内层为空 ----
+    let mut a: Vec<i32> = Vec::new();
+    a.push(1);
+    a.push(2);
+    let mut b: Vec<i32> = Vec::new();
+    b.push(5);
+    b.push(6);
+    b.push(7);
+    let mut e: Vec<i32> = Vec::new();
+    println(a.iter().flat_map((x) => e.iter()).count());        // 0
+    println(e.iter().flat_map((x) => a.iter()).count());        // 0
+
+    // ---- 计数 / 求和：2 × 3 ----
+    println(a.iter().flat_map((x) => b.iter()).count());        // 6
+    let mut s = 0;
+    for x in a.iter().flat_map((x) => b.iter()) {
+        s += x;
+    }
+    println(s);                                                 // 36
+
+    // ---- 叠 take / collect / get ----
+    println(a.iter().flat_map((x) => b.iter()).take(3).count()); // 3
+    let c = a.iter().flat_map((x) => b.iter()).collect();
+    println(c.len());                                           // 6
+    println(*c.get(4).unwrap_or(& - 1));                          // 6
+
+    // ---- 手写 next：子链取空后自动接下一个元素 ----
+    let mut it = a.iter().flat_map((x) => b.iter());
+    println(it.next().unwrap_or(-1));                           // 5
+    println(it.next().unwrap_or(-1));                           // 6
+    println(it.next().unwrap_or(-1));                           // 7
+    println(it.next().unwrap_or(-1));                           // 5
+
+    // ---- 叠 map / filter / step_by / chain ----
+    let mut m = 0;
+    for x in a.iter().flat_map((x) => b.iter()).map((y) => y * 2) {
+        m += x;
+    }
+    println(m);                                                 // 72
+    println(a.iter().flat_map((x) => b.iter()).filter((y) => y > 5).count()); // 4（6、7 各两遍）
+    println(a.iter().flat_map((x) => b.iter()).step_by(3).count());           // 2
+    println(a.iter().chain(a.iter()).flat_map((x) => b.iter()).count());      // 12
+
+    // ---- 嵌套 flat_map：外层元素自己也是链 ----
+    println(rows.iter().flat_map((row) => row.iter().map((v) => v * 10)).count()); // 3
+}
