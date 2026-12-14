@@ -4508,6 +4508,18 @@ impl Checker {
                         ret: Box::new(Ty::Unit),
                     };
                 }
+                // 标准库广度：命令行参数。`args()` 只给用户参数（不含程序名），
+                // 空参启动时是空 `Vec`；测试驱动下恒为空表。
+                "args" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![],
+                        ret: Box::new(Ty::Named {
+                            name: "Vec".into(),
+                            args: vec![Ty::Str],
+                        }),
+                    };
+                }
                 // 标准库广度：墙钟。`unix_sec`/`unix_ms` 是 UTC epoch（受系统调时
                 // 影响），`utc_iso` 把 epoch 秒排成 `YYYY-MM-DDTHH:MM:SSZ`；
                 // `monotonic_ms` 是单调时钟读数，只给算间隔用，别拿墙钟算超时。

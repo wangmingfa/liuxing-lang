@@ -4009,6 +4009,36 @@ static int64_t lx_deadline_in(int64_t ms) {
     return lx_now_ms() + (ms > 0 ? ms : 0);
 }
 
+/* 命令行参数：`int main(argc, argv)` 一进来就把用户参数记下（跳过 argv[0] 程序名），
+   `args()` 再按需包成 `Vec<str>`。不复制字符串——argv 活到进程退出，`lx_str` 直接
+   指向它；因此 `args()` 里只有 Vec 增长会分配，和 `lines()`/`split()` 一个量级。 */
+static int lx_argc;
+static char **lx_argv;
+
+static void lx_args_capture(int argc, char **argv) {
+    /* argc 至少是 1（argv[0] 是程序名，可空串）；0 说明调用方自己传了个假的 */
+    lx_argc = argc > 0 ? argc - 1 : 0;
+    lx_argv = argc > 0 ? argv + 1 : (char **)0;
+}
+
+static int64_t lx_arg_len(void) {
+    return (int64_t)lx_argc;
+}
+
+/* 越界给空串而不是 panic：`args()` 只在 [0, lx_arg_len()) 内取，这里兜底给个
+   确定的空值，免得将来别处直接调时读到 NULL */
+static lx_str lx_arg_at(int64_t i) {
+    lx_str _s;
+    if (i < 0 || i >= (int64_t)lx_argc) {
+        _s.data = "";
+        _s.len = 0;
+        return _s;
+    }
+    _s.data = (const char *)lx_argv[i];
+    _s.len = (int64_t)strlen(_s.data);
+    return _s;
+}
+
 /* 墙钟（UTC epoch）：与上面的单调时钟是两套东西——墙钟受系统调时/NTP 影响，
    只回答「现在几点」，拿它算超时或间隔会在时钟回拨时把程序挂死。 */
 static int64_t lx_wall_ms(void) {
@@ -5211,7 +5241,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 ));
             }
             self.out.push_str(
-                "int main(void) {\n    lx_main();\n    lx_cleanup_exit_hook();\n    lx_cleanup_spill_free();\n    lx_gc_report();\n    lx_gc_free_all();\n    return 0;\n}\n",
+                "int main(int argc, char **argv) {\n    lx_args_capture(argc, argv);\n    lx_main();\n    lx_cleanup_exit_hook();\n    lx_cleanup_spill_free();\n    lx_gc_report();\n    lx_gc_free_all();\n    return 0;\n}\n",
             );
         } else {
             self.out.push_str("int main(void) { return 0; }\n");
@@ -11321,6 +11351,8 @@ static void __N___clear(__N__ *m) {
                         // 标准库广度：伪随机数（线程私有状态，不进 GC）
                         "random" | "rand_range" => Some(CTy::I64),
                         "seed" => Some(CTy::Unit),
+                        // 标准库广度：启动参数（用户参数，不含程序名）
+                        "args" => Some(CTy::Vec(Box::new(CTy::Str))),
                         // 标准库广度：时间。墙钟 epoch（秒 / 毫秒）与单调毫秒读数分开，
                         // `utc_iso` 把 epoch 秒排成 UTC 串
                         "unix_sec" | "unix_ms" | "monotonic_ms" => Some(CTy::I64),
@@ -15822,6 +15854,26 @@ static void __N___clear(__N__ *m) {
                 let n = coerce(&nt, &CTy::I64, n);
                 (format!("lx_rand_seed({n})"), Some(CTy::Unit))
             }
+            // 标准库广度：启动参数。`args()` 把捕获的 argv 包成 `Vec<str>`——
+            // 元素是 argv 的视图（进程级内存，不复制），只有 Vec 增长会分配。
+            "args" => {
+                if !args.is_empty() {
+                    self.err("LX0210", "`args` 不接受参数", span);
+                    for a in args {
+                        let _ = self.expr(a);
+                    }
+                }
+                let vname = self.ensure_vec(&CTy::Str);
+                (
+                    format!(
+                        "__extension__ ({{ {vname} _av = {vname}_new(); \
+                         int64_t _an = lx_arg_len(); \
+                         for (int64_t _ai = 0; _ai < _an; _ai += 1) {{ \
+                         {vname}_push(&_av, lx_arg_at(_ai)); }} _av; }})"
+                    ),
+                    Some(CTy::Vec(Box::new(CTy::Str))),
+                )
+            }
             // 标准库广度：时间。`unix_sec`/`unix_ms` 是 UTC epoch，`utc_iso` 把
             // epoch 秒排成 `YYYY-MM-DDTHH:MM:SSZ`；`monotonic_ms` 只给算间隔用。
             "unix_sec" => self.time_builtin_no_args(args, "unix_sec", "lx_wall_sec()", span),
@@ -16825,7 +16877,8 @@ mod tests {
         assert!(c.contains("static int32_t lx_add"));
         assert!(c.contains("printf(\"%d\""), "print 不应带换行");
         assert!(c.contains("printf(\"%d\\n\""), "println 应带换行");
-        assert!(c.contains("int main(void)"));
+        // 入口收参数：`args()` 要用 `argc/argv`（程序名在 runtime 侧跳过）
+        assert!(c.contains("int main(int argc, char **argv)"));
     }
 
     #[test]
@@ -19758,6 +19811,36 @@ fn main() {
     }
 
     #[test]
+    fn args_builtin_captures_argv_and_builds_vec() {
+        // 入口必须收 `argc/argv` 并先交给 runtime（`args()` 才有东西可给）；
+        // `args()` 把捕获的参数包成 `Vec<str>`，元素是 argv 视图、不复制字节。
+        let src = "fn main() {\n    let a = args()\n    println(a.len())\n}";
+        let (c, d) = gen_c(src);
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("int main(int argc, char **argv)"),
+            "入口没有收参数：{c}"
+        );
+        assert!(
+            c.contains("lx_args_capture(argc, argv);"),
+            "入口没有交参数给 runtime：{c}"
+        );
+        assert!(
+            c.contains("static void lx_args_capture(int argc, char **argv)"),
+            "缺少参数捕获 helper：{c}"
+        );
+        assert!(c.contains("argv + 1"), "argv[0]（程序名）没有被跳过：{c}");
+        assert!(
+            c.contains("lx_arg_at(_ai)"),
+            "`args()` 没有按序号取参数：{c}"
+        );
+        assert!(
+            c.contains("for (int64_t _ai = 0; _ai < _an; _ai += 1)"),
+            "`args()` 没有按长度遍历：{c}"
+        );
+    }
+
+    #[test]
     fn wallclock_builtins_emit_utc_iso_and_panic_out_of_range() {
         // 墙钟必须与单调时钟分开：`unix_*` 读 `CLOCK_REALTIME`，`monotonic_ms`
         // 读已有的 `lx_now_ms`；`utc_iso` 在四位年域外 panic，不夹到 9999 输出错日期。
@@ -21559,7 +21642,7 @@ fn main() {
         assert!(c.contains("    lx_cleanup_spill(&_lx_rep);\n"), "{c}");
         assert!(
             c.contains(
-                "int main(void) {\n    lx_main();\n    lx_cleanup_exit_hook();\n    lx_cleanup_spill_free();\n"
+                "int main(int argc, char **argv) {\n    lx_args_capture(argc, argv);\n    lx_main();\n    lx_cleanup_exit_hook();\n    lx_cleanup_spill_free();\n"
             ),
             "{c}"
         );
