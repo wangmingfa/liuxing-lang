@@ -86,7 +86,16 @@ true\n\
 64\n\
 1\n\
 3\n\
-200\n";
+200\n\
+144\n\
+32\n\
+-5\n\
+0\n\
+255\n\
+u16\n\
+144\n\
+144\n\
+";
     let (code, stdout, stderr) = run_case("int_widths.lx");
     assert_eq!(stdout, want, "stderr:\n{stderr}");
     assert_eq!(code, Some(0), "stderr:\n{stderr}");
@@ -238,4 +247,64 @@ fn char_as_u8_still_rejected() {
     let (rc, stderr) = check_src("char_u8.lx", src);
     assert_ne!(rc, Some(0), "stderr:\n{stderr}");
     assert!(stderr.contains("LX0235"), "stderr:\n{stderr}");
+}
+
+/// 临时落一个 .lx 跑 `lx run`（代码生成阶段的诊断得走这条，`lx check` 看不到）
+fn run_src(name: &str, src: &str) -> (Option<i32>, String) {
+    let dir = std::env::temp_dir().join(format!("lx_int_widths_run_{}", std::process::id()));
+    fs::create_dir_all(&dir).expect("建临时目录失败");
+    let path = dir.join(name);
+    fs::write(&path, src).expect("写临时文件失败");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&path)
+        .output()
+        .expect("启动 lx 失败");
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n"),
+    )
+}
+
+/// 窄整数的 impl 放开了，`isize`/`usize` 没有：两者在 C 侧与 `i64` 是同一个
+/// `int64_t`，调用点只能凭 C 类型反推 impl 表键，反推出来永远是 `i64`——假如硬按
+/// 名字注册，`1i64.f()` 会错调 `impl isize` 的方法。所以继续拦，并把原因写进诊断。
+#[test]
+fn impl_isize_usize_still_rejected() {
+    for ty in ["isize", "usize"] {
+        let src = format!(
+            r"impl {ty} {{
+    fn f(&self): {ty} {{
+        return self
+    }}
+}}
+
+fn main() {{
+    let a: {ty} = 1
+    println(a.f())
+}}"
+        );
+        let (rc, stderr) = run_src(&format!("impl_{ty}.lx"), &src);
+        assert_ne!(rc, Some(0), "{ty} 的 impl 应当被拒，stderr:\n{stderr}");
+        assert!(
+            stderr.contains("LX0251"),
+            "{ty} 应当报 LX0251，stderr:\n{stderr}"
+        );
+        assert!(
+            stderr.contains(ty),
+            "{ty} 的诊断应当点出类型名，stderr:\n{stderr}"
+        );
+    }
+}
+
+/// `impl Ord` 仍只接受 struct（窄整数 impl 放开没有连带放宽这条）
+#[test]
+fn impl_ord_on_narrow_still_rejected() {
+    let (rc, stderr) = check_src("ord_u8.lx", "impl Ord for u8 {}\n\nfn main() {}\n");
+    assert_ne!(rc, Some(0), "stderr:\n{stderr}");
+    assert!(
+        stderr.contains("LX0249"),
+        "`impl Ord for u8` 应当报 LX0249，stderr:\n{stderr}"
+    );
 }
