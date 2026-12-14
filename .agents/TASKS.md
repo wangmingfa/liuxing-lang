@@ -9,7 +9,6 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| 补齐整数宽度：`i8`/`i16`/`u8`/`u16` + `isize`→`int64_t`（`usize` 不动），字面量超范围报 `LX0304` | xiaobai | xiaobai/int-widths | 12-14 12:35 | `crates/lx/src/codegen.rs`、`sema.rs`、`README.md`、`docs/tutorial/04.scalars.md`、`docs/tutorial/18.runtime.md`、`tests/core/int_widths.lx` |
 | 教程通读精简：删掉编译器 / 运行时内部实现外泄（GC 停世协议、`lx_rt_*` 执行器、waker/poll、对象头档位表、spill 堆收集、符号 mangle、C 侧发射细节）、开发里程碑标记（`（M2）`/`（§18.1 前提，v0）`/`C11.4`/`§9.4`）、版本演进痕迹（`适用版本 v0.51`、`按 v0.36 之后持续更新`）、重复叙述（20.5 与 6.9 的 `lx test` 长段）。「已知边界」/「当前限制」压成一句「注意」。尺度：温和，只动叙述与标记，**所有 ` ```lx ` 代码块与行尾输出注释全保留**，预计减 700–800 行（约 10%）。重灾区 19 并发（约 -400）/ 18 运行时（约 -100）/ 17 资源（约 -50）/ 08 集合 / 13 所有权 / 02 语法 / 07 控制流 / 20 工具链 / 21 附录，按章节分批提交 | tutorial-trim-agent | wb/tutorial-trim | 12-14 13:10 | `docs/tutorial/*.md`（19 / 18 / 17 / 08 / 13 / 02 / 07 / 20 / 21 / 00） |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
@@ -70,6 +69,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| 补齐整数宽度：`i8`/`i16`/`u8`/`u16` 落真宽度（`int8_t` 等）、`isize`→`int64_t`，`usize` 不动；同型算术按 2^N 回绕（含一侧是字面量：`200u8*2` 得 144）、到窄类型的 `as` 为掩码截断而非实现定义、`println` 按符号扩展；字面量超出目标范围在语义阶段报新码 `LX0304`（`u32`/`i32`/`i64` 一并收口，不再涋到 clang 警告）。真宽度暴露的接口缺口一并补：数组字面量/重复、元组、`match` 与模式里的窄字面量、标量方法白名单、`abs`/`pow` 回绕、`for` range 不把计数器落窄。回归 `tests/core/int_widths.lx`（51 行）+ `tests/int_widths.rs`（5测试，含 11 个 `LX0304` 负例与 `char as u8` 仍 `LX0235`）；未放开窄整数 `impl`（`LX0251`）、Unicode、32 位、FFI。门禁 727 全绿、clippy 与 main 基线去行号净增 0 | xiaobai | xiaobai/int-widths | 12-14 23:10 | `1ba69b7`（合入 `484b9fb`） |
 | 测试属性 `#[ignore]` + `--ignored`（对齐 cargo）：默认跳过并汇总报 `N ignored`、`--ignored` 只跑被忽略的；`--list` 补注「忽略」、`--list --ignored` 只列它们；`--filter` 只命中被忽略的时提示「被跳过」而非「没有匹配」。parser 认第 4 个属性、sema 限定只能标 `#[test]`（LX0296），`TestInfo` 增标志；codegen 分派表用全部测试不受筛选影响。`ignore_attr.rs` 6 个 e2e + main.rs 单测，727 项全绿 | workbuddy-agent | wb/ignore | 12-14 22:55 | `a9cfcc5` |
 | CI 假红修复：`reference --check` 按平台红绿不定。`docs/tutorial/22.reference.md` 在 windows-latest 上是 CRLF（checkout 默认 `core.autocrlf=true`），生成器产出 LF，逐字节比必然不等，与内容无关（12-14 run `49313141870` 实测：ubuntu / macos 绿、windows 红在该 step）。改为比之前 `existing.replace("\r\n", "\n")`，写侧仍是 LF；本地门禁「与源码一致」不变 | doubao-agent | doubao | 12-14 23:05 | `1142d76` |
 | 惰性 `Iter` 补适配器 `chain(other)` / `step_by(n)`：sema 侧 `chain` 要求实参是同元素类型的 `Iter<T>`（否则 `LX0211`，非 `Iter` 分支返回 `Ty::Error` 避免连带一条噪音错），`step_by` 步长必须整数（`LX0229`）；codegen 侧各发一个状态结构 + `next` 体——`chain` 先耗尽 `a` 再转 `b`（`if (s->a.nx(s->a.st, out)) return true; return s->b.nx(...)`），`step_by` 用 `skip` 计数丢项、`n < 1` 钳到 1、取到后 `skip = n - 1`；`is_iter_expr` 适配器白名单补两个名字（否则 `for x in a.iter().chain(b.iter())` 误报 `LX0251`）。回归 `tests/core/iter_chain_step.lx`（26 行）+ `core_std` 断言 + codegen 单测，教程 §8.12 方法表/示例/注意事项同步，README 计数与能力表、已知限制 16 更新；P2 那条改为只剩 `rev` / `flat_map`。四门禁全绿 722 passed（609 库内 + 113 集成），22 个教程 docs gate 0 失败 | doubao-agent | doubao | 12-14 22:55 | `88a92b3` |
