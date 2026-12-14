@@ -339,7 +339,9 @@ fn mut(i32, i32): i32    // 含可变捕获的闭包
 
 ## 4.3 泛型与 trait
 
-```lx
+```lx no-run
+// 伪代码：`{ ... }` 是省略号占位，不是可编译代码
+
 fn map<T, U>(f: fn(T): U, xs: &[T]): Vec<U> { ... }
 
 trait Display {
@@ -433,7 +435,9 @@ v0 不要求用户书写生命周期标注，由编译器推断 region。函数�
 
 ## 6.1 两种语法
 
-```lx
+```lx no-run
+// 设计草案：闭包参数/返回类型省略（由上下文推断）与 `fn(...) { ... }` 表达式均未实现
+
 let f = (x) => x * 2
 let g = (x: i32): i32 => x * 2
 let h = fn(a: i32, b: i32): i32 { return a + b }
@@ -962,7 +966,9 @@ fn plus(a: i32, b: i32): Result<i32, str> {
 
 `Vec<T>` 是 GC 管理的可增长数组，句柄为 Unique（只可移动）。
 
-```lx
+```lx no-run
+// 设计草案：`Vec::new()` 的局部类型推断未实现，当前需 `let mut v: Vec<i32> = Vec::new()`（LX0252）
+
 let mut v = Vec::new()
 v.push(1)
 v.push(2)

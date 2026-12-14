@@ -1362,6 +1362,56 @@ fn for_tuple_binding_matches_expectation() {
     assert_eq!(stdout, want, "stderr:\n{stderr}");
 }
 
+/// `for x in <非变量表达式>`：方法返回值 / 字段 / 下标 / 切片借用 / 函数返回值
+/// 都能直接当循环对象；临时值由 for 语句自己撞住寿命并在作用域退出时释放
+/// （含元素带 `drop()` 与 `return` 提前退出）。
+#[test]
+fn for_temp_iter_matches_expectation() {
+    let entry = repo_root().join("tests/core/for_temp_iter.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = "\
+a
+b
+c
+7
+8
+7
+8
+1
+2
+7
+8
+0
+only
+a
+2
+3
+102
+101
+42
+1
+2
+3
+1
+2
+3
+102
+101
+";
+    assert_eq!(stdout, want, "stderr:\n{stderr}");
+}
+
 /// `match` 在 enum 上发射成 `switch`，臂里的 break / continue 必须跳出循环本身：
 /// 早期实现直接发 C 的 `break`，被 switch 抢走，退化成一到点就继续下一轮。
 #[test]

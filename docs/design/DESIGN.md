@@ -88,7 +88,9 @@ let greet = () => {
 
 单参数：
 
-```lx
+```lx no-run
+// 设计草案：闭包参数类型推断尚未实现，当前必须标注类型（LX0214）；见 §24 待落地项
+
 let square = (x) => {
     return x * x
 }
@@ -96,7 +98,9 @@ let square = (x) => {
 
 多参数：
 
-```lx
+```lx no-run
+// 设计草案：同上——多参数闭包的类型推断尚未实现
+
 let add = (a, b) => {
     return a + b
 }
@@ -104,7 +108,9 @@ let add = (a, b) => {
 
 单表达式：
 
-```lx
+```lx no-run
+// 设计草案：单表达式闭包同样依赖参数类型推断
+
 let double = (x) => x * 2
 ```
 
@@ -118,7 +124,9 @@ let add = (a: i32, b: i32): i32 => {
 
 ### fn 闭包
 
-```lx
+```lx no-run
+// 设计草案：`fn(...) { ... }` 匿名函数表达式尚未实现（现只支持 `(...) => {...}`）
+
 let greet = fn() {
     print("Hello")
 }
@@ -154,13 +162,17 @@ let add = fn(a: i32, b: i32): i32 {
 
 统一使用：
 
-```lx
+```lx no-run
+// 类型语法示意，不是可执行代码（`fn(T): U` 是类型写法）
+
 fn(i32, i32): i32
 ```
 
 示例：
 
-```lx
+```lx no-run
+// 类型语法示意，不是可执行代码（`let` 声明要求初值）
+
 let operation: fn(i32, i32): i32
 ```
 
@@ -199,8 +211,10 @@ let greet = () => {
 
 修改外部变量：
 
-```lx
-mut count = 0
+```lx no-run
+// 设计草案：§24.1 第 5 条称「从 let 绑定直接调用与 mut 无关」，当前实现要求 `let mut increment`（LX0204），待裁决
+
+let mut count = 0
 
 let increment = () => {
     count += 1
@@ -241,8 +255,8 @@ print(count) // 2
 示例：
 
 ```lx
-fn create_counter(): fn(): i32 {
-    mut count = 0
+fn create_counter(): fn mut(): i32 {
+    let mut count = 0
 
     return () => {
         count += 1
@@ -314,8 +328,8 @@ execute(multiply)
 修改捕获状态的闭包不要求闭包绑定本身声明为 `mut`。
 
 ```lx
-fn create_counter(): fn(): i32 {
-    mut count = 0
+fn create_counter(): fn mut(): i32 {
+    let mut count = 0
 
     return () => {
         count += 1
@@ -364,9 +378,11 @@ print(counter()) // 2
 
 示例：
 
-```lx
-fn create_counter(): fn(): i32 {
-    mut count = 0
+```lx should-fail
+// 反例：§24.1 Patch-01 之后 `counter2 = counter1` 复制可变闭包句柄不再合法（保留旧示例作对照）
+
+fn create_counter(): fn mut(): i32 {
+    let mut count = 0
 
     return () => {
         count += 1
@@ -487,8 +503,8 @@ print(c()) // 2
 示例：
 
 ```lx
-mut count = 0
-mut name = "Liuxing"
+let mut count = 0
+let mut name = "Liuxing"
 
 let update_count = () => {
     count += 1
@@ -1416,7 +1432,9 @@ c2()   // 通过另一个存活别名再次 &mut 同一环境
 
 修订后的 §6 示例：
 
-```lx
+```lx no-run
+// 设计草案：§24.2 的 `fn mut` 标记已进类型系统，但 `&mut fn mut(...)` 的调用与可变捕获句柄仍报 LX0245
+
 fn create_counter(): fn mut(): i32 {
     let mut count = 0
 
@@ -1484,7 +1502,7 @@ fn mut(i32, i32): i32    // 含可变捕获的闭包
 5. 违反上述约束报错，不做隐式复制。
 
 ```lx
-fn make() -> fn(): i32 {
+fn make(): fn(): i32 {
     let mut x = 1
     let a = &mut x
     return () => x + 1
@@ -1545,7 +1563,7 @@ fn.function = r_fn;
 5. FFI 边界：外部库分配的内存不属于托管堆，必须在 `defer` 中释放，不能依赖 GC。
 
 ```lx
-fn read_config(path: str) -> str {
+fn read_config(path: str): str {
     let f = open(path)
     defer f.close()
     return f.read()

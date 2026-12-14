@@ -11,7 +11,7 @@ language: zh-CN
 # 流星语言 TLS 帧链设计 v1
 
 > 本文件是**设计稿**，只讨论「展开（panic-unwind）路径上的局部量怎么可靠存活」，不改语法、不改语义。
-> 文中的 Liuxing 片段一律标 `text`，C 片段标 `c`，都不参与 `lx check docs/tutorial/*.md` 的校验。
+> 文中的 Liuxing 片段一律标 `text`，C 片段标 `c`，都不参与 `lx check` 的编译校验（门禁会跳过没有 `lx` 围栏的文件）。
 > 现状基线：`cfb4a1b`（§5.1 预扫描 + 标量 `volatile`）之后、`17c91a5` 之前的行为，代码未变。
 
 ## 0. 结论摘要
