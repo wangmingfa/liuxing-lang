@@ -74,6 +74,23 @@ impl Block {
 /// 不在这里的单词一律报错：谁手滑写 `lx warn`，那块就会静默退化成普通 `lx` 块。
 const KNOWN_FLAGS: [&str; 3] = ["no-run", "should-fail", "warn-ok"];
 
+/// `lx test` 从 `.lx` 源码里抽出来的一个文档示例。
+///
+/// 与 [`Block`] 分开：`Block` 是 Markdown 里的块（行号指 `.md`），这里的行号指
+/// 源文件本身，字段也已经按「能不能当程序跑」判过了。
+pub(crate) struct DocBlock {
+    /// 代码首行在源文件里的行号（1 起始）
+    pub line: usize,
+    /// 围栏上不认识的标记（`lx test` 直接报错，与 `lx check` 一个口径）
+    pub unknown: Vec<String>,
+    /// 标了 `no-run`：纯示意，跳过
+    pub no_run: bool,
+    /// 标了 `should-fail`：期望编不过，编过了反而算失败
+    pub should_fail: bool,
+    /// 包好 `fn main` 的可执行源码；`None` 表示只有项定义、没有可跑的东西
+    pub unit: Option<String>,
+}
+
 const ITEM_KWS: [&str; 12] = [
     "fn ",
     "pub fn ",
@@ -153,6 +170,43 @@ fn extract(src: &str) -> Vec<Block> {
 
 fn is_fence_close(t: &str) -> bool {
     t.starts_with("```") && t.trim_start_matches('`').trim().is_empty()
+}
+
+/// 把 `///` / `//!` 注释剥成纯文本，非注释行留空——行号与原文件一一对应，
+/// 后面 `extract` 给出的行号就直接是源文件的行号。
+fn doc_source(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    for line in src.lines() {
+        let t = line.trim_start();
+        if let Some(rest) = t.strip_prefix("///").or_else(|| t.strip_prefix("//!")) {
+            out.push_str(rest.strip_prefix(' ').unwrap_or(rest));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// `lx test` 用：抽 `.lx` 源码注释里的 ```lx 块。
+///
+/// 只认 `///` 与 `//!` 两种行注释（块注释 `/** */` 不处理）。围栏标记与
+/// `lx check` 共用一套：`no-run` 跳过、`should-fail` 反过来判、`warn-ok` 摘告警。
+pub(crate) fn doc_blocks_of(src: &str) -> Vec<DocBlock> {
+    extract(&doc_source(src))
+        .into_iter()
+        .filter(|b| b.is_lx())
+        .map(|b| DocBlock {
+            line: b.line,
+            unknown: b.unknown_flags().into_iter().map(str::to_string).collect(),
+            no_run: b.has_flag("no-run"),
+            should_fail: b.has_flag("should-fail"),
+            // 只有项定义的块没有 `fn main`，单独成程序链接不过；这类块归 `lx check`
+            // 管（那边只做检查不链接），这里跳过。
+            unit: match shape(&b) {
+                Shape::Items => None,
+                _ => Some(unit_source(&b)),
+            },
+        })
+        .collect()
 }
 
 /// 构造可独立检查的源码，行号与 `.md` 对齐。
@@ -745,6 +799,59 @@ mod tests {
         assert_eq!(blocks[0].line, 4, "代码首行应在第 4 行");
         assert_eq!(blocks[0].code, "let a = 1");
         assert!(blocks[0].is_lx());
+    }
+
+    #[test]
+    fn doc_blocks_align_to_source_lines() {
+        // 第 7 行是代码首行：注释前缀剥掉后行号不变，诊断才能落到真实位置
+        let src = "fn helper(): i32 {\n    1\n}\n\n/// 示例：\n/// ```lx\n/// println(helper())\n/// ```\nfn main() {}\n";
+        let blocks = doc_blocks_of(src);
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].line, 7);
+        let unit = blocks[0].unit.as_deref().expect("语句块应可执行");
+        let lines: Vec<&str> = unit.lines().collect();
+        assert_eq!(lines[5], "fn main() {", "包装的 main 占了第 6 行");
+        assert_eq!(lines[6], "println(helper())", "代码仍落在原行号 7");
+    }
+
+    #[test]
+    fn doc_blocks_flags_and_shapes() {
+        let src = "\
+/// ```lx no-run
+/// println(1)
+/// ```
+/// ```lx should-fail
+/// let x = 1 + \"s\"
+/// ```
+/// ```lx
+/// struct P { x: i32 }
+/// ```
+fn main() {}
+";
+        let blocks = doc_blocks_of(src);
+        assert_eq!(blocks.len(), 3);
+        assert!(blocks[0].no_run, "no-run 要认出来");
+        assert!(blocks[1].should_fail, "should-fail 要认出来");
+        assert!(
+            blocks[2].unit.is_none(),
+            "只有项定义的块不当程序跑（归 lx check）"
+        );
+        assert!(blocks[0].unknown.is_empty());
+    }
+
+    #[test]
+    fn doc_blocks_unknown_flag_reported() {
+        let src = "/// ```lx warn\n/// println(1)\n/// ```\nfn main() {}\n";
+        let blocks = doc_blocks_of(src);
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].unknown, vec!["warn".to_string()]);
+    }
+
+    #[test]
+    fn doc_blocks_ignore_non_lx_fences() {
+        let src = "/// ```text\n/// 不是代码\n/// ```\n/// ```lx\n/// println(1)\n/// ```\nfn main() {}\n";
+        let blocks = doc_blocks_of(src);
+        assert_eq!(blocks.len(), 1, "只认 lx 围栏");
     }
 
     #[test]

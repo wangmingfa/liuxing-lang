@@ -107,6 +107,7 @@ lx — Liuxing 编译器（流星）
         `//!` 是文件说明，`//` 不进手册，空行会断开注释块
   test  <文件.lx|目录>... [-j N] [--filter <子串>] [--list] [--update]
         运行标了 `#[test]` 的函数；每个测试单独起进程，`assert`/`panic` 失败互不影响
+        `///` / `//!` 注释里的 ```lx 块也当测试跑（`no-run` 跳过、`should-fail` 反向判）
         目录会展开成该目录下的 *.lx（不递归）
         -j N             并行度，默认 CPU 核数；`-j 1` 串行（`--update` 默认串行）
         --filter <子串>  只跑名字包含该子串的测试
@@ -1118,24 +1119,29 @@ fn test_cmd(args: &[String]) -> u8 {
 
     // 阶段 B：把各文件的测试打平成任务池（仍是一测一进程），共用同一个并行度。
     // 打平而不是「文件内串行」，是为了让某个测试特别多的文件不至于拖成长尾。
-    let mut tasks: Vec<(usize, usize)> = Vec::new();
+    // 文档示例各自要编译一次，同样进任务池，并行度才有意义。
+    let mut tasks: Vec<Task> = Vec::new();
     for (fi, p) in prepared.iter().enumerate() {
-        if let Prepared::Ready { tests, .. } = p {
-            tasks.extend((0..tests.len()).map(|ti| (fi, ti)));
+        if let Prepared::Ready { tests, docs, .. } = p {
+            tasks.extend((0..tests.len()).map(|ti| Task::Unit { file: fi, test: ti }));
+            tasks.extend((0..docs.len()).map(|di| Task::Doc { file: fi, doc: di }));
         }
     }
-    let results: Vec<TestResult> = parallel_map(tasks.len(), jobs, |k| {
-        let (fi, ti) = tasks[k];
-        match &prepared[fi] {
+    let results: Vec<TestResult> = parallel_map(tasks.len(), jobs, |k| match &tasks[k] {
+        Task::Unit { file, test } => match &prepared[*file] {
             Prepared::Ready {
                 path,
-                exe,
+                exe: Some(exe),
                 tests,
                 snaps,
                 ..
-            } => run_one_test(exe, &tests[ti], snaps, path, update),
-            _ => unreachable!("任务只从 Ready 的文件里生成"),
-        }
+            } => run_one_test(exe, &tests[*test], snaps, path, update),
+            _ => unreachable!("Unit 任务只从有测试驱动的文件里生成"),
+        },
+        Task::Doc { file, doc } => match &prepared[*file] {
+            Prepared::Ready { path, docs, .. } => run_doc_test(&docs[*doc], path, k),
+            _ => unreachable!("Doc 任务只从 Ready 的文件里生成"),
+        },
     });
 
     // 阶段 C：按「文件顺序 + 测试声明顺序」重放输出——并行只影响快慢，不影响看到的东西。
@@ -1165,13 +1171,18 @@ fn test_cmd(args: &[String]) -> u8 {
             Prepared::Ready {
                 path,
                 tests,
+                docs,
                 snap_path,
                 cleanup,
                 stderr,
                 ..
             } => {
                 eprint!("{stderr}");
-                println!("running {} 个测试（{path}）", tests.len());
+                match (tests.len(), docs.len()) {
+                    (0, d) => println!("running {d} 个文档示例（{path}）"),
+                    (t, 0) => println!("running {t} 个测试（{path}）"),
+                    (t, d) => println!("running {t} 个测试 + {d} 个文档示例（{path}）"),
+                }
                 let mut snap_entries: Vec<(String, String)> = Vec::new();
                 for t in tests {
                     let r = &results[k];
@@ -1186,6 +1197,18 @@ fn test_cmd(args: &[String]) -> u8 {
                     }
                     if let Some(out) = &r.snapshot_out {
                         snap_entries.push((t.name.clone(), out.clone()));
+                    }
+                }
+                for _ in docs {
+                    let r = &results[k];
+                    k += 1;
+                    for line in &r.lines {
+                        println!("{line}");
+                    }
+                    if r.ok {
+                        passed += 1;
+                    } else {
+                        failed += 1;
                     }
                 }
                 for f in cleanup {
@@ -1205,9 +1228,10 @@ fn test_cmd(args: &[String]) -> u8 {
         }
     }
     if !list {
-        if passed + failed == 0 {
+        // 一个测试都没有时才提示；准备阶段就失败的文件已经报过错了，别再补一句误导的话
+        if passed + failed == 0 && rc == 0 {
             println!("没有找到任何 `#[test]` 函数");
-        } else if failed == 0 {
+        } else if passed + failed > 0 && failed == 0 {
             println!("\ntest result: ok. {passed} passed; 0 failed");
         } else {
             println!("\ntest result: FAILED. {passed} passed; {failed} failed");
@@ -1227,8 +1251,11 @@ enum Prepared {
     /// 编译好了：`exe` 可以按测试名逐个起进程。
     Ready {
         path: String,
-        exe: std::path::PathBuf,
+        /// `#[test]` 驱动的可执行文件；文件里只有文档示例时是 `None`。
+        exe: Option<std::path::PathBuf>,
         tests: Vec<TestInfo>,
+        /// `///` 注释里的 ```lx 块，`#[test]` 之外单独起进程跑。
+        docs: Vec<docmd::DocBlock>,
         snaps: std::collections::HashMap<String, String>,
         snap_path: String,
         /// sema 警告。并行下不能直接 `eprintln!`（会和别的文件交错），
@@ -1246,6 +1273,15 @@ enum Prepared {
         rc: u8,
         cleanup: Vec<std::path::PathBuf>,
     },
+}
+
+/// 阶段 B 的一个任务：一个 `#[test]` 函数，或一个文档示例。
+///
+/// 两者都是一测一进程，只是后面的活儿不同——`#[test]` 走共享的测试驱动，
+/// 文档示例各自编译成独立程序。
+enum Task {
+    Unit { file: usize, test: usize },
+    Doc { file: usize, doc: usize },
 }
 
 /// 阶段 A：读文件 → 展开 `mod` → 词法/语法/sema → 生成测试驱动 → `cc` 编译。
@@ -1314,7 +1350,35 @@ fn prepare_file(path: &str, filter: Option<&str>, list: bool, idx: usize) -> Pre
     }
 
     let tests = collect_tests(&program.items);
-    if tests.is_empty() {
+
+    // 文档示例：`///` 里的 ```lx 块，与 `#[test]` 一起跑。围栏标记跟 `lx check`
+    // 一个口径——`no-run` 是纯示意（跳过），只有项定义的块没有 `fn main`（归
+    // `lx check` 管，这里不碰）。
+    let mut docs: Vec<docmd::DocBlock> = Vec::new();
+    let mut doc_err = String::new();
+    for d in docmd::doc_blocks_of(&raw) {
+        if let Some(flag) = d.unknown.first() {
+            doc_err.push_str(&format!(
+                "error: {path}:{} 的文档示例围栏标记 `{flag}` 不认识（认 no-run / should-fail / warn-ok）\n",
+                d.line.saturating_sub(1)
+            ));
+            continue;
+        }
+        if d.no_run || d.unit.is_none() {
+            continue;
+        }
+        if let Some(f) = filter
+            && !doc_name(&d).contains(f)
+        {
+            continue;
+        }
+        docs.push(d);
+    }
+    if !doc_err.is_empty() {
+        return failed(doc_err, 1);
+    }
+
+    if tests.is_empty() && docs.is_empty() {
         return quiet(String::new(), warn);
     }
     // codegen 只要测试名（生成按名字分派的 `test_main`）
@@ -1329,67 +1393,78 @@ fn prepare_file(path: &str, filter: Option<&str>, list: bool, idx: usize) -> Pre
             out.push_str(&test_list_line(t));
             out.push('\n');
         }
+        for d in &docs {
+            out.push_str(&format!("{}: test（文档示例）\n", doc_name(d)));
+        }
         return quiet(out, warn);
     }
-    if selected.is_empty() {
+    if selected.is_empty() && docs.is_empty() {
         return quiet(
             format!("{path}: 没有匹配 `{}` 的测试\n", filter.unwrap_or("")),
             warn,
         );
     }
 
-    let (c_src, cg_diags) =
-        codegen::generate_tests_located(&program, &names, &|off| sm.locate(off));
-    if !cg_diags.is_empty() {
-        for d in &cg_diags {
-            warn.push_str(&sm.render(d));
-            warn.push('\n');
+    // 只有真的选出了 `#[test]` 才需要测试驱动；纯文档示例的文件不编译这一份。
+    let mut exe: Option<std::path::PathBuf> = None;
+    let mut cleanup: Vec<std::path::PathBuf> = Vec::new();
+    if !selected.is_empty() {
+        let (c_src, cg_diags) =
+            codegen::generate_tests_located(&program, &names, &|off| sm.locate(off));
+        if !cg_diags.is_empty() {
+            for d in &cg_diags {
+                warn.push_str(&sm.render(d));
+                warn.push('\n');
+            }
+            return failed(warn, 1);
         }
-        return failed(warn, 1);
-    }
-    let src_path = std::path::Path::new(path);
-    let stem = src_path
-        .file_stem()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_else(|| "out".to_string());
-    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
-    let pid = std::process::id();
-    let c_path = std::env::temp_dir().join(format!("lx-test-{idx}-{stem}-{pid}.c"));
-    if let Err(e) = std::fs::write(&c_path, &c_src) {
-        return failed(
-            format!("error: 写入临时文件 `{}` 失败: {e}\n", c_path.display()),
-            1,
-        );
-    }
-    let exe_path = std::env::temp_dir().join(temp_exe_file_name(
-        &format!("test-{idx}-{stem}"),
-        pid,
-        cfg!(windows),
-    ));
-    let status = std::process::Command::new(&cc)
-        // -pthread：理由同上方逐单元编译分支（运行时无条件引用 pthread）
-        .args(["-std=c99", "-O1", "-pthread", "-o"])
-        .arg(&exe_path)
-        .arg(&c_path)
-        .status();
-    match status {
-        Ok(s) if s.success() => {}
-        Ok(s) => {
-            return Prepared::Failed {
-                stdout: String::new(),
-                stderr: format!(
-                    "{warn}error: `{cc}` 编译测试失败（退出码 {:?}）\n       中间 C 源码保留在 `{}`\n",
-                    s.code(),
-                    c_path.display()
-                ),
-                rc: 1,
-                // 编译失败：C 源留着给人看，可执行文件可能是半成品，删掉
-                cleanup: vec![exe_path],
-            };
+        let src_path = std::path::Path::new(path);
+        let stem = src_path
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "out".to_string());
+        let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
+        let pid = std::process::id();
+        let c_path = std::env::temp_dir().join(format!("lx-test-{idx}-{stem}-{pid}.c"));
+        if let Err(e) = std::fs::write(&c_path, &c_src) {
+            return failed(
+                format!("error: 写入临时文件 `{}` 失败: {e}\n", c_path.display()),
+                1,
+            );
         }
-        Err(e) => {
-            return failed(format!("{warn}error: 无法执行 `{cc}`: {e}\n"), 1);
+        let exe_path = std::env::temp_dir().join(temp_exe_file_name(
+            &format!("test-{idx}-{stem}"),
+            pid,
+            cfg!(windows),
+        ));
+        let status = std::process::Command::new(&cc)
+            // -pthread：理由同上方逐单元编译分支（运行时无条件引用 pthread）
+            .args(["-std=c99", "-O1", "-pthread", "-o"])
+            .arg(&exe_path)
+            .arg(&c_path)
+            .status();
+        match status {
+            Ok(s) if s.success() => {}
+            Ok(s) => {
+                return Prepared::Failed {
+                    stdout: String::new(),
+                    stderr: format!(
+                        "{warn}error: `{cc}` 编译测试失败（退出码 {:?}）\n       中间 C 源码保留在 `{}`\n",
+                        s.code(),
+                        c_path.display()
+                    ),
+                    rc: 1,
+                    // 编译失败：C 源留着给人看，可执行文件可能是半成品，删掉
+                    cleanup: vec![exe_path],
+                };
+            }
+            Err(e) => {
+                return failed(format!("{warn}error: 无法执行 `{cc}`: {e}\n"), 1);
+            }
         }
+        exe = Some(exe_path.clone());
+        cleanup.push(c_path);
+        cleanup.push(exe_path);
     }
 
     // `#[snapshot]` 的期望值存在源文件旁的 `<path>.snap`；这里一次性读进来。
@@ -1402,12 +1477,13 @@ fn prepare_file(path: &str, filter: Option<&str>, list: bool, idx: usize) -> Pre
     let snaps = load_snapshots(&snap_path, &snap_names);
     Prepared::Ready {
         path: path.to_string(),
-        exe: exe_path.clone(),
+        exe,
         tests: selected,
+        docs,
         snaps,
         snap_path,
         stderr: warn,
-        cleanup: vec![c_path, exe_path],
+        cleanup,
     }
 }
 
@@ -1420,6 +1496,11 @@ fn test_list_line(t: &TestInfo) -> String {
         (false, false) => "",
     };
     format!("{}: test{extra}", t.name)
+}
+
+/// 文档示例的测试名：`doc@<行号>`。`--filter doc@` 就只跑文档示例。
+fn doc_name(d: &docmd::DocBlock) -> String {
+    format!("doc@{}", d.line)
 }
 
 /// 阶段 B 的单测结果：`lines` 已经排好版，打印时逐行 `println!` 即可。
@@ -1494,6 +1575,156 @@ fn run_one_test(
         Err(e) => TestResult {
             ok: false,
             lines: vec![format!("test {n} ... FAILED（无法启动测试进程: {e}）")],
+            snapshot_out: None,
+        },
+    }
+}
+
+/// 跑一个文档示例：合成独立程序 → 检查 → 生成 → `cc` → 运行。
+///
+/// 只判「能编、能跑完（退出码 0）」——块里输出对不对归 `lx check --verify-output`
+/// 管，两边分工写在教程 20.5。`should-fail` 的块反过来判：编不过才算过。
+fn run_doc_test(b: &docmd::DocBlock, path: &str, idx: usize) -> TestResult {
+    let name = doc_name(b);
+    let unit = b.unit.as_deref().unwrap_or("");
+    // 与 `lx check` 一致：块是独立编译单元，得把 core 预置拼上
+    let src = format!("{}{}", unit, module::core_prelude());
+    let mut diags = Vec::new();
+    let tokens = lexer::lex(&src, &mut diags);
+    let program = parser::parse_program(&tokens, &mut diags);
+    if diagnostics::error_count(&diags) == 0 {
+        diags.extend(sema::check(&program));
+    }
+    let ok_expected_fail = TestResult {
+        ok: true,
+        lines: vec![format!("test {name} ... ok（期望编不过）")],
+        snapshot_out: None,
+    };
+    if diagnostics::error_count(&diags) > 0 {
+        if b.should_fail {
+            return ok_expected_fail;
+        }
+        let mut lines = vec![format!("test {name} ... FAILED")];
+        for d in diags.iter().filter(|d| !d.is_warning()) {
+            for l in diagnostics::render(path, &src, d).lines() {
+                lines.push(format!("    {l}"));
+            }
+        }
+        return TestResult {
+            ok: false,
+            lines,
+            snapshot_out: None,
+        };
+    }
+
+    let (c_src, cg_diags) = codegen::generate_located(&program, &|off| {
+        (path.to_string(), diagnostics::line_col(&src, off).0)
+    });
+    if !cg_diags.is_empty() {
+        if b.should_fail {
+            return ok_expected_fail;
+        }
+        let mut lines = vec![format!("test {name} ... FAILED")];
+        for d in &cg_diags {
+            for l in diagnostics::render(path, &src, d).lines() {
+                lines.push(format!("    {l}"));
+            }
+        }
+        return TestResult {
+            ok: false,
+            lines,
+            snapshot_out: None,
+        };
+    }
+    if b.should_fail {
+        return TestResult {
+            ok: false,
+            lines: vec![
+                format!("test {name} ... FAILED"),
+                "    （期望编不过，但这段示例能编译通过）".to_string(),
+            ],
+            snapshot_out: None,
+        };
+    }
+
+    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
+    let pid = std::process::id();
+    let c_path = std::env::temp_dir().join(format!("lx-doc-{idx}-{pid}.c"));
+    let exe_path = std::env::temp_dir().join(temp_exe_file_name(
+        &format!("doc-{idx}"),
+        pid,
+        cfg!(windows),
+    ));
+    if let Err(e) = std::fs::write(&c_path, &c_src) {
+        return TestResult {
+            ok: false,
+            lines: vec![
+                format!("test {name} ... FAILED"),
+                format!("    写入临时文件 `{}` 失败: {e}", c_path.display()),
+            ],
+            snapshot_out: None,
+        };
+    }
+    let compiled = std::process::Command::new(&cc)
+        // -pthread：运行时无条件引用 pthread，与 `#[test]` 那条路保持一致
+        .args(["-std=c99", "-O1", "-pthread", "-o"])
+        .arg(&exe_path)
+        .arg(&c_path)
+        .output();
+    let _ = std::fs::remove_file(&c_path);
+    match compiled {
+        Ok(o) if o.status.success() => {}
+        Ok(o) => {
+            let err = String::from_utf8_lossy(&o.stderr);
+            let mut lines = vec![
+                format!("test {name} ... FAILED"),
+                format!("    `{cc}` 编译失败"),
+            ];
+            for l in err.lines().take(10) {
+                lines.push(format!("    {l}"));
+            }
+            let _ = std::fs::remove_file(&exe_path);
+            return TestResult {
+                ok: false,
+                lines,
+                snapshot_out: None,
+            };
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&exe_path);
+            return TestResult {
+                ok: false,
+                lines: vec![format!("test {name} ... FAILED（无法执行 `{cc}`: {e}）")],
+                snapshot_out: None,
+            };
+        }
+    }
+
+    let result = std::process::Command::new(&exe_path).output();
+    let _ = std::fs::remove_file(&exe_path);
+    match result {
+        Ok(o) if o.status.success() => TestResult {
+            ok: true,
+            lines: vec![format!("test {name} ... ok")],
+            snapshot_out: None,
+        },
+        Ok(o) => {
+            let mut lines = vec![format!("test {name} ... FAILED")];
+            let out = String::from_utf8_lossy(&o.stdout);
+            let err = String::from_utf8_lossy(&o.stderr);
+            for l in out.lines().chain(err.lines()) {
+                lines.push(format!("    {l}"));
+            }
+            lines.push(format!("    （{}）", describe_exit(&o.status)));
+            TestResult {
+                ok: false,
+                lines,
+                snapshot_out: None,
+            }
+        }
+        Err(e) => TestResult {
+            ok: false,
+            lines: vec![format!("test {name} ... FAILED（无法启动示例进程: {e}）")],
             snapshot_out: None,
         },
     }
