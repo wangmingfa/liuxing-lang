@@ -769,6 +769,8 @@ cd
 3
 s
 20
+9
+ch
 ";
     assert_eq!(stdout, want, "stderr:\n{stderr}");
 }

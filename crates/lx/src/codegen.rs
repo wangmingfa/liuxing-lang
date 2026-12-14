@@ -7741,8 +7741,16 @@ static void __N___clear(__N__ *m) {
                 .get(&(ty.to_string(), name.to_string()))?
                 .clone();
             let self_ty = self_cty.c();
+            // 内建目标（`impl str { fn tag<U>(..) }`）的 C 符号是 `lx_impl_str_*`，
+            // 与声明侧的 `impl_target_parts` 同名；普通目标符号就是类型名
+            let sym_base = if builtin_impl_key_cty(&self_cty).is_some() {
+                format!("lx_impl_{ty}")
+            } else {
+                ty.to_string()
+            };
             return self.instantiate_with_own(
                 ty,
+                &sym_base,
                 &self_ty,
                 &self_cty,
                 &f,
@@ -7754,7 +7762,7 @@ static void __N___clear(__N__ *m) {
         let (tgens, f) = self.generic_methods.get(&(base, name.to_string()))?.clone();
         let iargs = self.inst_args.get(ty).cloned().unwrap_or_default();
         let map: HashMap<String, CTy> = tgens.iter().cloned().zip(iargs).collect();
-        self.instantiate_with_own(ty, ty, &CTy::Named(ty.to_string()), &f, map, args, span)
+        self.instantiate_with_own(ty, ty, ty, &CTy::Named(ty.to_string()), &f, map, args, span)
     }
 
     /// 方法自带泛型参数时的公共尾巴：先从实参推断 `f.generics` 的具体类型，
@@ -7767,6 +7775,7 @@ static void __N___clear(__N__ *m) {
     fn instantiate_with_own(
         &mut self,
         prefix_base: &str,
+        sym_base: &str,
         self_ty: &str,
         self_cty: &CTy,
         f: &FnDecl,
@@ -7777,7 +7786,14 @@ static void __N___clear(__N__ *m) {
         let mut map = map;
         let own: Vec<String> = f.generics.iter().map(|g| g.name.clone()).collect();
         if own.is_empty() {
-            self.instantiate_method_cty(prefix_base, self_ty.to_string(), self_cty.clone(), f, map);
+            self.instantiate_method_cty(
+                prefix_base,
+                sym_base,
+                self_ty.to_string(),
+                self_cty.clone(),
+                f,
+                map,
+            );
             return Some(prefix_base.to_string());
         }
         let mut arg_tys: Vec<Option<CTy>> = args.iter().map(|a| self.peek_ty(a)).collect();
@@ -7837,12 +7853,15 @@ static void __N___clear(__N__ *m) {
             }
         }
         let mut prefix = prefix_base.to_string();
+        let mut sym = sym_base.to_string();
         for g in &own {
             match map.get(g) {
                 Some(t) => {
                     let m = self.mangle(t);
                     prefix.push_str("__");
                     prefix.push_str(&m);
+                    sym.push_str("__");
+                    sym.push_str(&m);
                 }
                 None => {
                     self.err(
@@ -7854,7 +7873,7 @@ static void __N___clear(__N__ *m) {
                 }
             }
         }
-        self.instantiate_method_cty(&prefix, self_ty.to_string(), self_cty.clone(), f, map);
+        self.instantiate_method_cty(&prefix, &sym, self_ty.to_string(), self_cty.clone(), f, map);
         Some(prefix)
     }
 
@@ -7863,6 +7882,7 @@ static void __N___clear(__N__ *m) {
     fn instantiate_method_cty(
         &mut self,
         prefix: &str,
+        sym: &str,
         self_ty: String,
         self_cty: CTy,
         f: &FnDecl,
@@ -7922,7 +7942,7 @@ static void __N___clear(__N__ *m) {
                 (prefix.to_string(), f.name.clone()),
                 MethodSig {
                     self_ty: self_ty.clone(),
-                    sym: prefix.to_string(),
+                    sym: sym.to_string(),
                     decl: f.span.start,
                     self_kind,
                     params,
@@ -7930,7 +7950,7 @@ static void __N___clear(__N__ *m) {
                 },
             );
             let saved_unit = std::mem::replace(&mut self.cur_unit, "*inst".to_string());
-            let body = self.gen_method(prefix, prefix, &self_cty, f);
+            let body = self.gen_method(prefix, sym, &self_cty, f);
             self.cur_unit = saved_unit;
             self.mono_bodies.push(body);
         }
@@ -7987,7 +8007,8 @@ static void __N___clear(__N__ *m) {
         let map: HashMap<String, CTy> = tgens.iter().cloned().zip(iargs.iter().cloned()).collect();
         // 方法自带泛型参数（`impl<T: Ord> Vec<T> { fn sort_by_key<K: Ord>(..) }`）：
         // 元素类型先定 `Vec__i32`，方法自己的泛型再从实参推断、拼在后面
-        let prefix = self.instantiate_with_own(&prefix, &recv.c(), recv, &f, map, args, span)?;
+        let prefix =
+            self.instantiate_with_own(&prefix, &prefix, &recv.c(), recv, &f, map, args, span)?;
         self.methods
             .get(&(prefix.clone(), name.to_string()))
             .cloned()
@@ -14154,8 +14175,14 @@ static void __N___clear(__N__ *m) {
                 return None;
             }
             let self_ty = self_cty.c();
+            let sym_base = if builtin_impl_key_cty(&self_cty).is_some() {
+                format!("lx_impl_{ty}")
+            } else {
+                ty.to_string()
+            };
             return self.instantiate_with_own(
                 ty,
+                &sym_base,
                 &self_ty,
                 &self_cty,
                 &f,
@@ -14200,6 +14227,7 @@ static void __N___clear(__N__ *m) {
         };
         // 目标实参已在 map 里，方法自己的泛型一并从实参推断，拼在具体类型名后面
         self.instantiate_with_own(
+            &concrete,
             &concrete,
             &concrete,
             &CTy::Named(concrete.clone()),
@@ -14444,19 +14472,28 @@ static void __N___clear(__N__ *m) {
             let recv = bt.unwrap_or(CTy::I32).deref();
             // 内建类型上的用户 impl（`impl str { fn chars(&self) … }`）优先于内建方法，
             // 顺序与 sema 一致；self 按值传（str 是 16 字节可复制视图，C 里不能对右值取址）。
-            if let Some(k) = builtin_impl_key_cty(&recv)
-                && let Some(sig) = self.methods.get(&(k.to_string(), name.clone())).cloned()
-            {
-                let arg = if by_ref { format!("*{b}") } else { b.clone() };
-                let mut out = format!("{}_{}({}", sig.sym, name, arg);
-                for (i, a) in args.iter().enumerate() {
-                    let want = sig.params.get(i).cloned().unwrap_or(CTy::I32);
-                    let (x, at) = self.expr_expect(a, Some(want.clone()));
-                    out.push_str(", ");
-                    out.push_str(&coerce(&at, &want, x));
+            if let Some(k) = builtin_impl_key_cty(&recv) {
+                // 内建目标上的泛型方法（`impl str { fn tag<U>(&self, x: U) }`）声明阶段只登记、
+                // 不落签名，这里按实参单态化一份再走同一套发射
+                let prefix = if self.methods.contains_key(&(k.to_string(), name.clone())) {
+                    k.to_string()
+                } else {
+                    self.instantiate_generic_method(k, name, args, span)
+                        .unwrap_or_else(|| k.to_string())
+                };
+                // 找不到就落到下面的内建方法表（`str.len()` 这些）
+                if let Some(sig) = self.methods.get(&(prefix, name.clone())).cloned() {
+                    let arg = if by_ref { format!("*{b}") } else { b.clone() };
+                    let mut out = format!("{}_{}({}", sig.sym, name, arg);
+                    for (i, a) in args.iter().enumerate() {
+                        let want = sig.params.get(i).cloned().unwrap_or(CTy::I32);
+                        let (x, at) = self.expr_expect(a, Some(want.clone()));
+                        out.push_str(", ");
+                        out.push_str(&coerce(&at, &want, x));
+                    }
+                    out.push(')');
+                    return (out, Some(sig.ret));
                 }
-                out.push(')');
-                return (out, Some(sig.ret));
             }
             if recv == CTy::Str {
                 let arg = if by_ref { format!("*{b}") } else { b.clone() };
@@ -17383,6 +17420,59 @@ mod tests {
         assert!(!c.contains("Pair_first"), "不应生成未特化的方法");
         // 右值接收者不能直接取地址，必须走复合字面量数组
         assert!(c.contains("&((Pair__f64[]){"));
+    }
+
+    #[test]
+    fn monomorphizes_generic_method_with_own_params_on_generic_target() {
+        // 泛型 impl 目标 + 方法自带泛型：两段实参都要拼进名字
+        let (c, d) = gen_c(
+            "struct Holder<T> { v: T }\n\
+             impl Holder<T> {\n\
+                 fn peek(&self): T { self.v }\n\
+                 fn wrap<U>(&self, x: U): Option<U> { Option::Some(x) }\n\
+             }\n\
+             fn main() {\n\
+                 let h = Holder { v: 7 }\n\
+                 print(h.peek())\n\
+                 match h.wrap(\"abc\") {\n\
+                     Option::Some(x) => print(x),\n\
+                     Option::None => print(0),\n\
+                 }\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("Holder__i32_peek"), "自目标单态化：{c}");
+        assert!(
+            c.contains("Holder__i32__s_wrap"),
+            "方法自带泛型实参应拼进符号：{c}"
+        );
+        assert!(!c.contains("Holder__i32_wrap"), "不应生成未特化的名字");
+    }
+
+    #[test]
+    fn monomorphizes_generic_method_on_builtin_target() {
+        // `impl str { fn tag<U>(&self, x: U) }`：声明侧符号是 `lx_impl_str_*`，
+        // 单态化后的名字要在同一族里，且原型与函数体都要落地
+        let (c, d) = gen_c(
+            "impl str {\n\
+                 fn tag<U>(&self, x: U): Option<U> { Option::Some(x) }\n\
+             }\n\
+             fn main() {\n\
+                 match \"hi\".tag(9) {\n\
+                     Option::Some(n) => print(n),\n\
+                     Option::None => print(0),\n\
+                 }\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("lx_impl_str__i32_tag"),
+            "名字应为 lx_impl_str__<实参>_tag：{c}"
+        );
+        // `len()` 这类内建方法仍照常可用
+        let (c2, d2) = gen_c("fn main() { print(\"abc\".len()) }");
+        assert!(d2.is_empty(), "实际：{d2:?}");
+        assert!(c2.contains("lx_str_len"));
     }
 
     #[test]

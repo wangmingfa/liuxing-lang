@@ -1,6 +1,8 @@
 // 方法自带泛型参数：`impl 非泛型目标 { fn f<U>(..) }`。
 // 目标本身没有类型参数，方法自己的 `U` / `K` 只能由调用点推断，
-// codegen 为每个具体类型生成一份（`Holder__i32_wrap` 这种名字）。
+// codegen 为每个具体类型生成一份（`Holder__i32_show` 这种名字）。
+// 内建目标（`impl str` / `impl char`）走同一套：C 符号是 `lx_impl_str__<实参>_<方法>`
+// （与声明侧 `lx_impl_*` 命名一致），不带 self 的关联函数也一样。
 
 struct Holder {
     v: i32
@@ -48,6 +50,19 @@ impl Pair<T> {
     }
 }
 
+// 内建目标上的泛型方法：接收者是 `str` / `char`（值语义，C 里不能取址）
+impl str {
+    fn tag<U>(&self, x: U): Option<U> {
+        Option::Some(x)
+    }
+}
+
+impl char {
+    fn tag<U>(&self, x: U): Option<U> {
+        Option::Some(x)
+    }
+}
+
 fn main() {
     let h = Holder { v: 42 }
 
@@ -72,5 +87,15 @@ fn main() {
     match r {
         Option::Some(x) => println(x),
         Option::None => println(0),
+    }
+
+    // 内建目标上的泛型方法（self 按值传，符号 `lx_impl_str_*`）
+    match "hi".tag(9) {
+        Option::Some(n) => println(n),
+        Option::None => println("none"),
+    }
+    match 'z'.tag("ch") {
+        Option::Some(s) => println(s),
+        Option::None => println("none"),
     }
 }
