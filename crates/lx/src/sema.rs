@@ -4412,6 +4412,44 @@ impl Checker {
                         ret: Box::new(Ty::Never),
                     };
                 }
+                // §17.x 一次性文件读写 / stdin：失败用 `Result::Err(<消息>)` 回给调用方
+                "read_file" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Str],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Str, Ty::Str],
+                        }),
+                    };
+                }
+                "write_file" | "append_file" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Str, Ty::Str],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Int(IntTy::I64), Ty::Str],
+                        }),
+                    };
+                }
+                "read_line" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![],
+                        ret: Box::new(Ty::Named {
+                            name: "Option".into(),
+                            args: vec![Ty::Str],
+                        }),
+                    };
+                }
+                "read_file_or_panic" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Str],
+                        ret: Box::new(Ty::Str),
+                    };
+                }
                 "assert" => {
                     return Ty::Fn {
                         is_mut: false,

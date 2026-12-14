@@ -1,0 +1,37 @@
+// 一次性文件读写（内置 `read_file` / `write_file` / `append_file` / `read_file_or_panic`）
+// 所有路径都是相对路径，由 Rust 侧测试把工作目录指到临时目录，避免污染仓库。
+fn main() {
+    match write_file("io_a.txt", "hello\nlx\n") {
+        Result::Ok(n) => println(n),
+        Result::Err(m) => println(m)
+    }
+    println(read_file_or_panic("io_a.txt").len())
+    match append_file("io_a.txt", "tail") {
+        Result::Ok(n) => println(n),
+        Result::Err(_) => println(-1)
+    }
+    match read_file("io_a.txt") {
+        Result::Ok(s) => println(s.len()),
+        Result::Err(_) => println(-1)
+    }
+    // 空文件：写入 0 字节也算成功，读回来长度 0
+    match write_file("io_empty.txt", "") {
+        Result::Ok(n) => println(n),
+        Result::Err(_) => println(-1)
+    }
+    match read_file("io_empty.txt") {
+        Result::Ok(s) => println(s.len()),
+        Result::Err(_) => println(-1)
+    }
+    // 缺文件：Err 的载荷是可打印的消息（这里只看「是不是 Err」，具体文本随平台）
+    match read_file("io_missing.txt") {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(_) => println("err")
+    }
+    // 再写一次是覆盖，不是追加
+    match write_file("io_a.txt", "z") {
+        Result::Ok(n) => println(n),
+        Result::Err(_) => println(-1)
+    }
+    println(read_file_or_panic("io_a.txt"))
+}

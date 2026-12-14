@@ -1877,6 +1877,7 @@ impl Codegen {
              #include <stdio.h>\n\
              #include <stdlib.h>\n\
              #include <string.h>\n\
+             #include <errno.h>\n\
              #include <setjmp.h>\n\
              #include <pthread.h>\n\
              #include <unistd.h>\n\
@@ -2251,6 +2252,127 @@ static void *lx_gc_new(size_t n);\n\
                  if (i < 0 || i >= s.len) { fprintf(stderr, \"panic: string index out of bounds\\n\"); exit(1); }\n\
                  return s.data[i];\n\
              }\n\n",
+        );
+        /* 一次性文件读写 / 标准输入（§17.x）：只做「打开 → 读写 → 关闭」，
+        不暴露长生命周期句柄，因此不接入 MustClose / drop 体系。
+        返回 0 = 成功；1 = EOF（`read_line` 专用）；非 0 = 失败，消息写进 *msg。 */
+        self.out.push_str(
+            r#"
+/* 路径拷成 C 字符串：lx_str 允许来自切片（不保证 NUL 结尾） */
+static char *lx_io_cstr(lx_str s) {
+    char *p = lx_gc_new((size_t)s.len + 1);
+    if (!p) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+    if (s.len > 0) memcpy(p, s.data, (size_t)s.len);
+    p[s.len] = '\0';
+    return p;
+}
+
+/* errno → 分类码：1 文件不存在 / 2 无权限 / 3 其它 */
+static int32_t lx_io_class(int32_t e) {
+    if (e == ENOENT) return 1;
+    if (e == EACCES || e == EPERM) return 2;
+    return 3;
+}
+
+/* 失败消息 `<动作>: <strerror>: <路径>`：lx 侧当 Err 载荷直接打印 */
+static lx_str lx_io_msg(const char *what, lx_str path, int32_t e) {
+    const char *d = strerror(e);
+    int64_t wn = (int64_t)strlen(what);
+    int64_t dn = (int64_t)strlen(d);
+    int64_t n = wn + 2 + dn + 2 + path.len;
+    char *p = lx_gc_new((size_t)n + 1);
+    if (!p) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+    memcpy(p, what, (size_t)wn);
+    memcpy(p + wn + 2, d, (size_t)dn);
+    if (path.len > 0) memcpy(p + wn + 2 + dn + 2, path.data, (size_t)path.len);
+    p[wn] = ':'; p[wn + 1] = ' ';
+    p[wn + 2 + dn] = ':'; p[wn + 2 + dn + 1] = ' ';
+    p[n] = '\0';
+    return (lx_str){ p, n };
+}
+
+static int32_t lx_io_read_file(lx_str path, lx_str *out, lx_str *msg) {
+    int32_t e = 0;
+    size_t cap = 4096, len = 0, got = 0;
+    char *buf = (char *)malloc(cap);
+    FILE *f = fopen(lx_io_cstr(path), "rb");
+    if (!f) { free(buf); e = errno; *msg = lx_io_msg("read", path, e); return lx_io_class(e); }
+    if (!buf) { fclose(f); *msg = lx_io_msg("read", path, ENOMEM); return 3; }
+    for (;;) {
+        if (len == cap) {
+            size_t nc = cap * 2;
+            char *nb = (char *)realloc(buf, nc);
+            if (!nb) { free(buf); fclose(f); *msg = lx_io_msg("read", path, ENOMEM); return 3; }
+            buf = nb; cap = nc;
+        }
+        got = fread(buf + len, 1, cap - len, f);
+        len += got;
+        if (got == 0) break;
+    }
+    if (ferror(f)) e = errno;
+    fclose(f);
+    if (e != 0) { free(buf); *msg = lx_io_msg("read", path, e); return lx_io_class(e); }
+    {
+        char *p = lx_gc_new(len + 1);
+        if (!p) { free(buf); fprintf(stderr, "panic: out of memory\n"); exit(1); }
+        if (len > 0) memcpy(p, buf, len);
+        p[len] = '\0';
+        free(buf);
+        *out = (lx_str){ p, (int64_t)len };
+    }
+    return 0;
+}
+
+static int32_t lx_io_write_file(lx_str path, lx_str data, int32_t append, int64_t *nb, lx_str *msg) {
+    int32_t e = 0;
+    const char *what = append ? "append" : "write";
+    FILE *f = fopen(lx_io_cstr(path), append ? "ab" : "wb");
+    if (!f) { e = errno; *msg = lx_io_msg(what, path, e); return lx_io_class(e); }
+    if (data.len > 0) {
+        size_t w = fwrite(data.data, 1, (size_t)data.len, f);
+        if (w < (size_t)data.len) e = errno;
+    }
+    if (fclose(f) != 0 && e == 0) e = errno;
+    if (e != 0) { *msg = lx_io_msg(what, path, e); return lx_io_class(e); }
+    *nb = data.len;
+    return 0;
+}
+
+/* 从 stdin 读一行（不含换行符；CRLF 的 `\r` 也去掉）。
+   返回 0 = 读到内容；1 = 已经没有内容（EOF）；3 = 读失败 */
+static int32_t lx_io_read_line(lx_str *out, lx_str *msg) {
+    size_t cap = 128, len = 0;
+    int c = 0;
+    int32_t e = 0;
+    char *buf = (char *)malloc(cap);
+    if (!buf) { *msg = lx_io_msg("read", (lx_str){ "stdin", 5 }, ENOMEM); return 3; }
+    fflush(stdout);
+    while ((c = fgetc(stdin)) != EOF) {
+        if (c == '\n') break;
+        if (len == cap) {
+            size_t nc = cap * 2;
+            char *nb = (char *)realloc(buf, nc);
+            if (!nb) { free(buf); *msg = lx_io_msg("read", (lx_str){ "stdin", 5 }, ENOMEM); return 3; }
+            buf = nb; cap = nc;
+        }
+        buf[len++] = (char)c;
+    }
+    if (c == EOF && ferror(stdin)) e = errno;
+    if (e != 0) { free(buf); *msg = lx_io_msg("read", (lx_str){ "stdin", 5 }, e); return 3; }
+    if (c == EOF && len == 0) { free(buf); return 1; }
+    if (len > 0 && buf[len - 1] == '\r') len -= 1;
+    {
+        char *p = lx_gc_new(len + 1);
+        if (!p) { free(buf); fprintf(stderr, "panic: out of memory\n"); exit(1); }
+        if (len > 0) memcpy(p, buf, len);
+        p[len] = '\0';
+        free(buf);
+        *out = (lx_str){ p, (int64_t)len };
+    }
+    return 0;
+}
+
+"#,
         );
         /* §9.4 归并 / §10.4 边界汇聚：不分配、O(1)、Panic 只搬引用 */
         self.out.push_str(
@@ -11182,6 +11304,15 @@ static void __N___clear(__N__ *m) {
                     }
                     match n.as_str() {
                         "print" | "println" | "assert" | "assert_eq" | "panic" => Some(CTy::Unit),
+                        // §17.x：一次性文件读写 / stdin（`Result<str, str>` /
+                        // `Result<i64, str>` / `Option<str>`）
+                        "read_file" | "write_file" | "append_file" => {
+                            let t = if n == "read_file" { CTy::Str } else { CTy::I64 };
+                            self.instantiate_enum("Result", &[t, CTy::Str])
+                                .map(CTy::Named)
+                        }
+                        "read_line" => self.instantiate_enum("Option", &[CTy::Str]).map(CTy::Named),
+                        "read_file_or_panic" => Some(CTy::Str),
                         "check_cancelled" => Some(CTy::Bool),
                         // 系统接口：环境变量。`env(name)` → `Option<str>`，
                         // `set_env(name, value)` → bool
@@ -15720,6 +15851,100 @@ static void __N___clear(__N__ *m) {
                 let (x, t) = self.expr(a);
                 let t = t.unwrap_or(CTy::I32);
                 (self.to_string_expr(a, x, t), Some(CTy::Str))
+            }
+            // §17.x：一次性文件读写。打开→读/写→关闭都在这一次调用里完成，
+            // 失败以 `Result::Err(<消息>)` 回给调用方（消息可直接打印）
+            "read_file" => {
+                let Some(name) = self.instantiate_enum("Result", &[CTy::Str, CTy::Str]) else {
+                    self.err("LX0250", "内建 `Result<str, str>` 实例化失败", span);
+                    return ("0".to_string(), Some(CTy::Unit));
+                };
+                let (a, _) = match args.first() {
+                    Some(a) => self.expr(a),
+                    None => (
+                        String::from("((lx_str){ \"\", INT64_C(0) })"),
+                        Some(CTy::Str),
+                    ),
+                };
+                (
+                    format!(
+                        "__extension__ ({{ lx_str _io_p = {a}; lx_str _io_d = (lx_str){{ NULL, 0 }}; \
+                         lx_str _io_m = (lx_str){{ NULL, 0 }}; \
+                         int32_t _io_c = lx_io_read_file(_io_p, &_io_d, &_io_m); {name} _io_r; \
+                         if (_io_c == 0) {{ _io_r.tag = 0; _io_r.u.Ok.f0 = _io_d; }} \
+                         else {{ _io_r.tag = 1; _io_r.u.Err.f0 = _io_m; }} _io_r; }})"
+                    ),
+                    Some(CTy::Named(name.clone())),
+                )
+            }
+            "write_file" | "append_file" => {
+                let append = name == "append_file";
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::I64, CTy::Str]) else {
+                    self.err("LX0250", "内建 `Result<i64, str>` 实例化失败", span);
+                    return ("0".to_string(), Some(CTy::Unit));
+                };
+                let (pa, _) = match args.first() {
+                    Some(a) => self.expr(a),
+                    None => (
+                        String::from("((lx_str){ \"\", INT64_C(0) })"),
+                        Some(CTy::Str),
+                    ),
+                };
+                let (da, _) = match args.get(1) {
+                    Some(a) => self.expr(a),
+                    None => (
+                        String::from("((lx_str){ \"\", INT64_C(0) })"),
+                        Some(CTy::Str),
+                    ),
+                };
+                let ap = if append { "1" } else { "0" };
+                (
+                    format!(
+                        "__extension__ ({{ lx_str _io_p = {pa}; lx_str _io_d = {da}; \
+                         lx_str _io_m = (lx_str){{ NULL, 0 }}; int64_t _io_n = 0; \
+                         int32_t _io_c = lx_io_write_file(_io_p, _io_d, {ap}, &_io_n, &_io_m); \
+                         {rname} _io_r; if (_io_c == 0) {{ _io_r.tag = 0; _io_r.u.Ok.f0 = _io_n; }} \
+                         else {{ _io_r.tag = 1; _io_r.u.Err.f0 = _io_m; }} _io_r; }})"
+                    ),
+                    Some(CTy::Named(rname.clone())),
+                )
+            }
+            // 读 stdin 一行：EOF（没有内容）给 `None`，读失败直接 panic
+            "read_line" => {
+                let Some(ona) = self.instantiate_enum("Option", &[CTy::Str]) else {
+                    self.err("LX0250", "内建 `Option<str>` 实例化失败", span);
+                    return ("0".to_string(), Some(CTy::Unit));
+                };
+                (
+                    format!(
+                        "__extension__ ({{ lx_str _io_l = (lx_str){{ NULL, 0 }}; \
+                         lx_str _io_m = (lx_str){{ NULL, 0 }}; {ona} _io_r; \
+                         int32_t _io_c = lx_io_read_line(&_io_l, &_io_m); \
+                         if (_io_c == 0) {{ _io_r.tag = 0; _io_r.u.Some.f0 = _io_l; }} \
+                         else if (_io_c == 1) {{ _io_r.tag = 1; }} \
+                         else {{ _io_r.tag = 1; lx_panic_raise(_io_m); }} _io_r; }})"
+                    ),
+                    Some(CTy::Named(ona.clone())),
+                )
+            }
+            // 脚本便利入口：失败直接 panic（消息就是上一条 Err 的文本）
+            "read_file_or_panic" => {
+                let (a, _) = match args.first() {
+                    Some(a) => self.expr(a),
+                    None => (
+                        String::from("((lx_str){ \"\", INT64_C(0) })"),
+                        Some(CTy::Str),
+                    ),
+                };
+                (
+                    format!(
+                        "__extension__ ({{ lx_str _io_p = {a}; lx_str _io_d = (lx_str){{ NULL, 0 }}; \
+                         lx_str _io_m = (lx_str){{ NULL, 0 }}; \
+                         if (lx_io_read_file(_io_p, &_io_d, &_io_m) != 0) {{ lx_panic_raise(_io_m); }} \
+                         _io_d; }})"
+                    ),
+                    Some(CTy::Str),
+                )
             }
             "panic" => {
                 let (x, _) = match args.first() {
