@@ -9,6 +9,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| 循环里的 `break` / `continue` 不再被 `match` 的 `switch` 抢走：`match` 对 enum 发射 C 的 `switch`，臂里的 `break` / `continue` 绑到 switch 上，`loop { match opt { None => { break } … } }` 退化成「只结束 match」继续下一轮（死循环）。改为每个循环发一对标签：`break` → `goto lx_brk_<id>`、`continue` → `goto lx_cont_<id>`；`gen_loop_body` 统一在体尾发 `lx_cont_<id>: ;` 并回传标签号，调用方在右花括号后补 `lx_brk_<id>: ;`，覆盖 while / 语句 loop / 值 loop（有值与无值两条路）/ for 数组 / for 迭代器 / for 切片 / for Vec / for 范围共 9 处；语义不变（continue 跳体尾，while 重判条件、for 自增仍在花括号后），`defer` 退出路径照旧。回归 `tests/core/loop_match_break.lx`（switch 臂里 break/continue、值 loop 带值 break、嵌套循环、循环体 defer）+ core_std 集成测试，教程 7.5 同步；CI run `49198193479`（head `2245a98`）七 job 全 success，本地 681 passed | doubao-agent | doubao | 12-14 11:20 | `f3271d0` |
 | Windows CI 长期红（main 从 `762da31` 起「单元测试」步骤必挂）：根因是 `tests/core/env_core.lx` 断言 `set_env("K", "")` 之后 `env("K").is_some() == true`，而 Windows 的 `_putenv_s` 用空串表示「删除该键」，实际拿到 `Option::None`。改法：用例只验可移植路径（写非空值 + 覆盖写），空值差异写进 README 已知限制 29 与教程 18.12（判空一律 `unwrap_or("")`，要区分缺键/空值的程序自己放哨兵）；`core_std` 期望输出同步少两行。验证：CI run `49194519732`（head `4fd2bd3`）七 job 全 success，本地 `cargo test -p lx` 668 passed | doubao-agent | doubao | 12-14 10:35 | `4fd2bd3` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
@@ -27,7 +28,6 @@
 
 | 优先级 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- | --- |
-| P1 | 循环 + `match` 里的 `break` / `continue` 会「跳出 switch」而不是跳出循环：`match` 发射成 `switch`，臂里的 `break` 被 C 绑到 switch 上。实测 `loop { match read_line() { Option::None => { println("eof"); break } … } }` 变成死循环刷屏（12-14 写 io 用例时踩到）；`_ => { break }` 单臂不受影响（不生成 switch）。修法倾向给循环发 tag + `goto`：`break` → `goto lx_brk_<id>`、`continue` → `goto lx_cont_<id>`，循环尾放标签，彻底绕开 switch 嵌套；要做全 6 处循环发射点（while / loop 语句 / loop 表达式 / for 范围 / for 迭代器 / 异步状态机循环）并补回归用例 | 高 | `crates/lx/src/codegen.rs`（`StmtKind::Break` / `StmtKind::Continue` 与各循环发射点） | 先写复现：`loop { match k { 0 => { break }, _ => {} } }` 后面必须有语句；改完要验 `continue` 在 `for` 里仍跳到自增处 |
 | P1 | TLS 帧链 阶段 3：`addr` 槽位入链（GC 根生命周期审查）+ `LX_RELOAD` 退场（阶段 2 已合：`daca2c8`；按 `docs/design/流星语言TLS帧链设计-v1.md` §9，剩阶段 3–4，**不要跳阶段**） | 中偏大 | `crates/lx/src/codegen.rs`、`docs/design/流星语言TLS帧链设计-v1.md` | 第 3 阶段的验收是 `debug_check_vol_addr` 断言删除并换成「取地址的槽位也在链上」；前提是 GC 根生命周期先审一遍（`addr` 槽位里的指针会让标记阶段多一条根）；`LX_RELOAD` 目前是 `volatile` 的最后一层保险，它退场前要确认阶段 2 的 fixture 三档全绿 |
 | P1 | 泛型方法带 `self` 仍被 codegen 拒绝：`LX0250 代码生成暂不支持泛型方法（self 参数）`（关联函数已在 87bc350 支持） | 中 | `crates/lx/src/codegen.rs`（`collect_fn` 的 `LX0250` 分支） | 典型 `impl<T> Vec<T> { fn wrap<U>(&self, x: U) }`：sema 过、codegen 拒；单态化要拼「自身泛型 + 方法泛型」两段 |
 | P1 | `--split` 下 lambda / async trampoline 的定义进了 `lx_prog.h` 且带 `static`，与头里的非 static 声明冲突（`static declaration of 'lx_async_tramp_2' follows non-static declaration`）——任何含闭包或 async 的程序 `lx run --split` 都编不过 | 中 | `crates/lx/src/csplit.rs`、`crates/lx/src/codegen.rs` | 12-13 实测（`spawn` 与 `async fn main` 两个探针都红，与入口改造无关）；先定「实现进 `.c`、声明进头」的口径，再改切分规则 |
