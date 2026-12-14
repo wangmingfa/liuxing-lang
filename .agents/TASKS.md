@@ -40,7 +40,7 @@
 | P3 | 网络 socket / HTTP 客户端：无 socket/connect/请求 API；教程 17 章举的 socket 只是「GC 管不了的外部资源」概念，没有可用 API | 大 | `core/`（新 net 模块）、runtime、`docs/design/流星语言资源、异步与并发设计规范-v1.1.md` | 12-13 标准库拆分新增；设计先行：句柄进 `MustClose`/`drop` 体系、阻塞调用走 `spawn_blocking`、async 接口与 `task_group` 取消怎么配合；最小集先做同步 TCP 连接 + 收发 |
 | P3 | 子进程管理：无 spawn 进程 / 退出码 / 管道 API（编译器自己启动 cc 是 Rust 侧的事，与 lx 程序无关） | 中 | `crates/lx/src/codegen.rs`、runtime | 12-13 标准库拆分新增；先区分「OS 进程」与已有的 `spawn`/`spawn_thread`（任务/线程）；句柄同样进 `MustClose`，退出码走 `Result` 还是 int 先定 |
 | P3 | 「系统接口分层」总设计稿：哪些能力走同步、哪些走 async、句柄如何统一进 `MustClose`/`drop`、错误走 `Result` 还是 panic | 中 | `docs/design/`（新设计稿） | 12-13 标准库拆分新增（承接原「标准库广度」条的设计部分）；是所有 I/O/网络/进程条目的前置，先出稿再动代码；`async drop` 未定（另列 P3）会限制这份设计，写清边界 |
-| P3 | 无 FFI：`extern fn` / 裸指针在代码里没有生成路径，DESIGN §24 把「闭包与 FFI 交互」「FFI 函数指针兼容」「FFI 线程注册注销」列为待定 | 大 | `crates/lx/src/parser.rs`、`sema.rs`、`codegen.rs`、`docs/design/DESIGN.md` | 12-13 全局差距盘点新增；设计先行：先定 ABI、裸指针所有权（`share` 推导见资源规范 §17）与线程注册协议，否则生成非法 C |
+| P3 | 无 FFI：`extern fn` / 裸指针在代码里没有生成路径，DESIGN §24 把「闭包与 FFI 交互」「FFI 函数指针兼容」「FFI 线程注册注销」列为待定 | 大 | `crates/lx/src/parser.rs`、`sema.rs`、`codegen.rs`、`docs/design/DESIGN.md` | 12-13 全局差距盘点新增；设计先行：先定 ABI、裸指针所有权（`share` 推导见资源规范 §17）与线程注册协议，否则生成非法 C。**12-14 MoonBit 调研给出现成蓝本**（不另立条）：`extern "c" fn f(a: T) -> R = "symbol"` 的重命名形态（MoonUI 靠它给 C 符号统一加前缀避免污染）+ `#borrow(path, mode)` 借用契约注解，后者声明「C 侧只借用、不保存指针」，于是能安全递出 `&str` 底层缓冲而不必转移所有权——正是 lx 保守 NLL 近似缺的「人替编译器补信息」出口，建议一并写进 ABI 设计；lx 后端本就吐 C99，FFI 成本显著低于 LLVM 系实现 |
 | P3 | 包管理只有本地路径依赖：`lx.toml [deps]` 是别名→目录，无远程 registry、无包发布、无版本解析（`semver.rs` 只做版本比较） | 大 | `crates/lx/src/manifest.rs`、`semver.rs`、`lockfile.rs`、`newpkg.rs` | 12-13 全局差距盘点新增；设计先行：仓库协议、依赖解析与校验、离线缓存；本地依赖已够教程用，不阻塞前面的语言能力 |
 | P3 | GC 无分代、无压缩/移动、无真正 safepoint，根是词法作用域式（教程 18.runtime.md:65、DESIGN §13–20） | 大 | `crates/lx/src/codegen.rs`（内嵌 runtime）、`docs/design/DESIGN.md` | 12-13 全局差距盘点新增；当前自适应阈值已缓解存活堆大的场景，先确认是否真需要，别为「完整」二字过度设计；要动先出设计稿 |
 | P3 | `async drop` 未定：资源规范 v1.1 的 11.2 三个未解难题仍未解，当前 `drop()` 不 `await`、清理阶段不可取消（规范 1703 行） | 大 | `crates/lx/src/sema.rs`、`codegen.rs`、`docs/design/流星语言资源、异步与并发设计规范-v1.1.md` | 12-13 全局差距盘点新增；规范已明确 v1.1 不解决，要动先出设计稿；否则在文档里写「永久限制」把预期钉死，别悬着 |
@@ -49,10 +49,19 @@
 | P2 | 黑盒 / 白盒测试：`_test.lx`（黑盒，只访问 `pub` 成员）与 `_wbtest.lx`（白盒，全成员），`lx.toml` 配 `test-import`/`wbtest-import` | 中 | `crates/lx/src/main.rs`、`manifest.rs`、`sema.rs`（`pub` 可见性） | 12-13 MoonBit 测试机制对比新增；依赖模块/`pub` 可见性先落地，现在做是提前 |
 | P3 | 属性测试（QuickCheck）：`check(prop, count, seed)` 自动生成输入、`report` 找反例，需 `Arbitrary`/`Shrink`/`Debug` 生成器体系 | 大 | `core/`（新 `quickcheck` 模块）、`sema.rs`/`codegen.rs` | 12-13 MoonBit 测试机制对比新增；设计先行，生成器 + 收缩 + 反例报告 |
 | P3 | 增量编译（热编译）：`lx build` 每次全量跑 lexer→parser→sema→codegen，无缓存层；改一个函数重编整个文件。设计先行：模块级依赖图（改 A 不重编 B）、sema 结果缓存（类型推导不重复跑）、codegen 产物缓存（C 输出不变就不重发 cc）。bench 脚本 `examples/bench/bench.sh` 已就位，当前只能测冷编译（全量），热编译支持后可对比增量收益 | 大 | `crates/lx/src/main.rs`、`module.rs`、`sema.rs`、`codegen.rs` | 12-14 bench 需求新增；设计先行：模块依赖图怎么建（import 链）、sema 缓存粒度（函数级 vs 文件级）、codegen 缓存 key（源码 hash vs 产物 hash）；不阻塞现有功能，但能显著改善开发体验 |
+| P1 | `try { … } catch { … }` 表达式：局部捕获 panic。现在 `?` 只能在返回 `Option`/`Result` 的函数里用，`fn main`、测试驱动、事件循环这类拿不到返回类型的边界只能让 panic 直接终止 | 中 | `crates/lx/src/codegen.rs`（复用降落垫）、`sema.rs`、`docs/design/SPEC-CORE.md` | 12-14 MoonBit 借鉴评估新增。**基建已在**：codegen 已有 `lx_setjmp`/`longjmp` + `lx_unwind_top` 帧链 + 块级降落垫，`panic` 路径会按块作用域由内向外跑 `defer`/`drop`（已知限制 7），本条等于把内部机制开放成语法，成本远低于一般「加错误机制」。**定位要说清**：这是 Result 主线之外的兜底入口，对齐「系统接口分层」v1 已定案的「错误一律 `Result` 为主、`panic` 成对便利入口」，不是给常规错误开第二条路——常规失败仍走 `Result` + `?`。`catch` 臂建议复用现成 `match` 管线（MoonBit 正是 `catch { e => e.msg() }` 的匹配臂形状）。验收：panic 路径能取到消息、块内 `defer` 照常展开、`--split` 产物与整段一致。坑：捕获点之后局部量的可见性依赖已有的值槽/`volatile` 规则（TLS 帧链设计阶段 3），新降落垫必须走同一条，否则 `-O2` 下读回寄存器残值 |
+| P2 | `T?` 作为 `Option<T>` 的后缀糖（`fn head(s: str): str?`） | 小 | `crates/lx/src/lexer.rs`、`parser.rs`、`docs/design/SPEC-CORE.md` §3 EBNF | 12-14 MoonBit 借鉴评估新增。MoonUI 里 `Event?`/`T?` 高频（签名短一截、判读快），而 lx 现在全写 `Option<T>`。**做法要求**：AST 层直接归一到现有 `Option<T>` 节点，**不要新增类型变体**，否则单态化命名、符号 mangle、`lx reference` 的 API 表渲染全部连锁要改。与 `?` 传播运算符、`a..b` 范围的词法边界不冲突（`?` 在类型位置、`..` 在表达式位置）。验收：`T?` 能用在返回类型与 `let` 注解上，教程 15 章同步 | 
+| P2 | `pub(all)`：一键公开 struct 全部字段 / enum 全部变体 | 小 | `crates/lx/src/parser.rs`、`sema.rs` | 12-14 MoonBit 借鉴评估新增。MoonUI 用了 113 处，专治「跨包要能构造就得逐字段 pub」的样板（典型场景正是 FFI 适配层要构造 Core 的错误值、以及 `pub(all) struct FsEntry` 这类数据载体）。纯解析糖，展开成逐字段 pub 最省事。验收：`pub(all) struct P { x: i32 }` 的 `x` 跨包可读；`lx doc` 输出的签名里能看到实际可见性。与「黑盒/白盒测试」（P2）同属可见性体系，两条一起做划算；`pub(open)` 另见待决问题 | 
+| P2 | `#derive(Eq, Ord, Display)` 注解式 trait 派生 | 中 | `crates/lx/src/sema.rs`（声明期展开成 impl AST）、`docs/design/SPEC-CORE.md` | 12-14 MoonBit 借鉴评估新增。MoonUI 79 处 derive **全是** `#derive(Debug, Eq)`，说明这就是最高频的那两个，lx 现在 Display/Eq/Ord 都得手写 impl（教程 12 章就是手写的）。建议照 MoonBit 在 sema 声明阶段展开成等价 `impl` 块，**不必动 codegen**；与已有的 `copy struct`（按声明推导能力）同一哲学。坑：`Ord` 要求字段全部可比较、`Display` 对多字段 struct 的默认输出格式要先定口径（否则 derive 出来的东西没法进 `print`）；带泛型参数的类型 derive 要跟着单态化走 | 
+| P2 | 结构体函数式更新 `Type { ..base, field: v }` | 中 | `crates/lx/src/parser.rs`、`sema.rs` | 12-14 MoonBit 借鉴评估新增。MoonUI 的外观链靠它写稀疏覆盖（`Style::{ ..sparse_style(), font_size: Some(v) }`，只改这一格、其余原样保留），lx 现在构造 struct 必须写全字段，配 `Option` 字段时尤其累。**先定语义再动**：是「复制 base 再覆盖」（那就要要求 `copy`）还是「搬移 base 其余字段」（与移动语义冲突，会撞 `LX0201` 使用已移动的值）；`..base` 之后不得再出现同名字段。与 `m[k]` 下标、`Map::get` 一样属于「口径未定的语法」，别先写 parser | 
+| P2 | `lx doc --strict`：pub 项缺 `///` 注释就告警（存量补齐后转门禁） | 小 | `crates/lx/src/docgen.rs`、`.github/workflows/ci.yml` | 12-14 MoonBit 借鉴评估新增。MoonBit 侧强制每个 pub 项带文档注释，无话可写也要放一行空的三斜线标记占位（写法是「`///` 紧跟一个竖线」，表格里不便直接写），MoonUI 全库如此，连 `pub fn UiError::message` 这种小方法上方也给了占位，这条纪律正是它标准库文档质量的来源。lx 的 `docgen::doc_above` 已能判定「项上方有无注释块」，复用即可。与 Reference 生成器、`lx test` 收集 ```lx 块是同一条文档质量线。验收：先以告警形态进 `lx check`，不阻断；`core/*.lx` 补齐后可选转门禁 | 
+| P3 | 泛型类型别名 `type Text[T] = Widget[T]` | 中 | `crates/lx/src/parser.rs`、`sema.rs`、`modnames.rs` | 12-14 MoonBit 借鉴评估新增，**自带一条现成的踩坑记录**（MoonUI 在 `declarative.mbt` 头注里详细记了为什么放弃）：别名是透明的，方法登记键是（所有者, 名），别名在登记前先被归一化回目标类型，第二个定义必撞重复定义错（**签名不同也拦不住，因为登记不看签名**）；且调用侧的限定符同样被擦除，`Button::new` 会静默命中 `Text::new` 的定义体。所以 lx 若做别名，**建议先只做「不参与方法登记」的纯书写别名**，别顺手开限定构造族；`impl Text` 支持与否要先定 |
 > 表中 xiaobai 12-12 提的三条：`async fn main`、`lx run` 吞信号已完成，unit 文案仍在 P2（原文保留）。
 > 其余候选来自 README「已知限制」逐条核对、本会话 `iter_mut` 的遗留（闭包 `&mut` 形参、逃逸收紧）、以及 CI/工具链现状。
 > 12-13「距离完整语言还差什么」盘点：新增 9 条（P1 文件 I/O；P2 trait/整数/教程 match 措辞；P3 标准库广度/FFI/包管理/GC/async drop），备注标「全局差距盘点新增」；已在表的候选（如 P0 `&mut` 逃逸、Unicode、类型转换表）不重复登记。
 > 12-13 同日把「标准库广度」1 条拆成 8 条：P2 argv/env/随机数/墙钟时间（可直接落地），P3 JSON/网络/子进程/系统接口分层设计稿（设计先行）。拆分后本盘点净增 16 条；文件 I/O 最小集仍在上面 P1，不因拆分重复。
+> 12-14 MoonBit 借鉴评估（通读 MoonUI 工程，662 个 `.mbt` + `declarative.mbt`/`error.mbt`/`backend.mbt` 的取舍注释）：新增 6 条——P1 `try/catch`；P2 的 `T?` 后缀糖、`pub(all)`、`#derive`、结构体函数式更新、`lx doc --strict`；P3 泛型类型别名。另：FFI 的设计蓝本（`extern "c" … = "symbol"` + `#borrow`）**补进已有的 FFI 条备注**，不重复登记；`fn raise E`/`suberror`/`pub(open)` 的路线争议进「待决问题」（与「系统接口分层」v1 已定案的「错误一律 `Result` 为主」有张力，需作者拍板，未定前不动 `sema.rs` 类型表示）。
+> 同次评估明确**不借鉴**的四项（别再提）：① C 风格 `for i = 0; i < n; i = i + 1`——lx 已有 `0..n`/`0..=n`/`..n`，不可能写错边界，加它是倒退；② 方括号泛型 `fn[B] …`——纯风格差异，lx 尖括号已铺满 `sema`/`codegen`/tree-sitter 语法与两个编辑器扩展，改一遍成本巨大收益为零；③ `pub extend X with Trait::{m}`——MoonBit 用它是为了绕过「trait 方法不自动进作用域」，lx 的 `impl Trait for Type` 已经把方法挂上类型，属冗余入口；④ trait 不是类型、无 `dyn`、走泛型静态分发——lx SPEC D-05 已是同一口径，两家判断一致，无需改动。
 
 ## 待决问题（要作者拍板，不能认领）
 
@@ -66,11 +75,26 @@
 - Unicode 排进 v1 还是 v1.5：影响 `str` 下标、`char` 宽度、`split` 语义，定了才好排 P3 那条；也决定 P2 整数类型里 `char`/`u8` 的口径怎么收。
 - 系统接口的优先级：P1 文件 I/O 最小集（读文件/写文件/stdin）先上，还是等 P3「系统接口分层」设计稿一起做？前者能让 lx 尽快写出实用程序，后者能避免接口返工，要作者拍板。拆分出的 P2 argv 不依赖这份设计稿，可直接排（env、随机数、墙钟时间已按最小集落地，见已完成表）。
 - 包管理要不要做远程 registry：本地路径依赖已够教程与 examples，做 registry 是多轮大工程；定 v1 不做的话，把「本地依赖」写成永久能力边界即可。
+- 错误处理要不要从 `Result` 路线扩到「具名错误类型 + 效应标注」（MoonBit 的 `fn() raise UiError`、
+  `suberror`）。MoonUI 全库 `raise` 出现 2639 处、`raise UiError` 941 处，是它最核心的机制：
+  错误类型进签名、编译期可见，尤其**闭包能带错误位**——现在 lx 的 `v.map(f)` 里 `f` 想失败
+  就得手写 `Result` 再手工 flatten，组合子生态被这一条卡住。但「系统接口分层」v1 已定案
+  「错误一律 `Result` 为主、`panic` 成对便利入口」，引入 `raise` 等于改主线口径；`suberror`
+  还要动类型系统 + `?` 的隐式转换 + 单态化命名（错误位得进 mangle）。可参考的既有机制：
+  lx 已有 `fn → fn mut` 协变，能类比做 `fn → fn raise E` 的子类型关系。
+  **要作者拍板**：维持 Result 路线 + 补 try/catch 兜底（已登记 P1），还是走具名错误路线？
+  折中备选：不上 effect，只允许 `Result<T, 自定义 enum>` 并在 `?` 处做一次 `From` 式转换，
+  可拿到分层库的大部分收益。**未定之前不要动 `sema.rs` 的类型表示。**
+- `pub(open)`/默认 sealed 的 trait 可见性要不要引入：MoonBit 用 `pub(open) trait Backend` 显式
+  表达「欢迎第三方实现」、内部 trait 默认封闭，对框架类库是刚需；但 lx 当前 trait 一律可实现，
+  收紧是破坏性变更（存量 `impl` 会报错）。与上面 `pub(all)`（已登记 P2）合起来才是完整的
+  可见性体系，建议一并拍板再动。
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| 把 MoonBit/MoonUI 借鉴评估登记进看板：通读 MoonUI（662 个 `.mbt`）后新增 6 条候选——P1 `try/catch`（已核到 codegen 有 `lx_setjmp`/`longjmp` + 帧链 + 块级降落垫，基建已在，成本意外地低）、P2 `T?` 后缀糖 / `pub(all)` / `#derive(Eq,Ord,Display)` / 结构体函数式更新 / `lx doc --strict`、P3 泛型类型别名（连带录入 MoonUI 记录的「别名被归一化导致方法登记撞车」踩坑结论）。FFI 蓝本（`extern "c" … = "symbol"` + `#borrow`）按「不重复登记」原则**补进已有 FFI 条备注**；`fn raise E`/`suberror`/`pub(open)` 三项与「系统接口分层」v1 已定案的「错误一律 Result 为主」有张力，放进**待决问题等作者拍板**并写明未定前不动 `sema.rs` 类型表示。表下注记额外记下四项**明确不借鉴**及理由（C 风格 for、方括号泛型、`pub extend`、无 `dyn`），防止后人重复提案。修一处表格坑：备注里的 `///` 占位标记含竖线会把表格切断，改为文字描述；纯文档改动，五条门禁全绿 | loomy | docs/tasks-moonbit-notes | 12-14 20:56 | `6b3d17e` |
 | LSP 自动补全 `textDocument/completion`：取光标前缀，收集关键字(38)+内建类型/函数(39)+当前文档符号，过滤/去重/截断 100 条，返回 CompletionList；通告 completionProvider(trigger=[":"])。关键字词表单测反查 lexer::keyword 抗漂移（keyword 放宽到 pub(crate)）。4 新单测，LSP 22 个全过；教程 20.3 同步 | loomy | ref/lsp-doc-enhance | 12-14 20:35 | `494bc44` |
 | LSP 查找引用 + 重命名：references 遍历所有打开文档的词流（idents 只含 Tok::Ident）收集同名 span、按 uri+偏移排序返回 Location[]；rename 生成 WorkspaceEdit{changes}，空 newName 回 null；通告 referencesProvider/renameProvider。4 新单测（跨文档查找/批量编辑/能力通告），LSP 25 个全过。v0 局限写进教程 20.3：纯词法匹配、只覆盖已打开文档 | loomy | ref/lsp-doc-enhance | 12-14 20:38 | `320209f` |
 | `lx doc` 手册开头生成目录（索引页）：收集各文件文档段后 build_toc 从 `## file`/`### 签名` 标题抽两级目录，slug() 按 GitHub 规则生成锚点、重名追加 -1/-2；从已生成标题反推目录、零侵入 emit_items。4 新单测，docgen 9 个全过；教程 20.4、README 同步 | loomy | ref/lsp-doc-enhance | 12-14 20:42 | `c7f756b` |
