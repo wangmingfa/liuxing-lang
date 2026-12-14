@@ -539,8 +539,15 @@ pub fn run(args: &[String]) -> u8 {
             return 1;
         }
     };
+    let usage = match collect_usage_sections() {
+        Ok(u) => u,
+        Err(msg) => {
+            eprintln!("error: {msg}");
+            return 1;
+        }
+    };
 
-    let md = render(&core_entries, &drift, &diag);
+    let md = render(&core_entries, &drift, &diag, &usage);
 
     if check {
         let existing = std::fs::read_to_string(&out_path).unwrap_or_default();
@@ -914,14 +921,97 @@ fn split_diag_line(line: &str) -> Option<(String, String)> {
     Some((code.to_string(), desc.to_string()))
 }
 
+/// `main.rs` 的 `USAGE` 里三段结构化文本：CLI 子命令、环境变量、退出码。
+/// 它们在 22 章里原本是手抄的，会跟帮助文案漂移（参数增减、退出码段整段缺失）；
+/// 这里直接从权威源 `USAGE` 抽取，改帮助文案重跑生成器即同步。
+struct UsageSections {
+    cli: String,
+    env: String,
+    exit: String,
+}
+
+/// 读 `crates/lx/src/main.rs` 并抽出 `const USAGE` 里的三段。
+fn collect_usage_sections() -> Result<UsageSections, String> {
+    let src = std::fs::read_to_string("crates/lx/src/main.rs")
+        .map_err(|e| format!("读不了 main.rs: {e}"))?;
+    parse_usage_sections(&src)
+}
+
+/// 纯函数版：从 main.rs 源码文本里定位 `const USAGE` 字符串，按锚点切三段。
+/// 单测直接喂字符串，不依赖 CWD / 文件。锚点用整行 trim 后精确匹配，
+/// 段内行原样保留（USAGE 这三段是纯文本、无转义续行）。
+fn parse_usage_sections(src: &str) -> Result<UsageSections, String> {
+    let marker = "const USAGE: &str = \"";
+    let start = src
+        .find(marker)
+        .ok_or("main.rs 里找不到 `const USAGE: &str`")?
+        + marker.len();
+    let rest = &src[start..];
+    let end = rest.find("\n\";").ok_or("USAGE 字符串没找到结尾 `\";`")?;
+    let usage = &rest[..end];
+
+    fn between(usage: &str, from: &str, to: &str) -> Result<String, String> {
+        let lines: Vec<&str> = usage.lines().collect();
+        let a = lines
+            .iter()
+            .position(|l| l.trim() == from)
+            .ok_or_else(|| format!("USAGE 里找不到锚点 `{from}`"))?;
+        let b = lines
+            .iter()
+            .skip(a + 1)
+            .position(|l| l.trim() == to)
+            .map(|p| p + a + 1)
+            .ok_or_else(|| format!("USAGE 里找不到锚点 `{to}`"))?;
+        // 去掉首尾空行，再剥掉所有非空行的最小公共前导空格（dedent）。
+        // 直接用 trim 整块会吃掉首行缩进、导致首行顶格而后续行带缩进，排版不齐。
+        let body = &lines[a + 1..b];
+        let first = body
+            .iter()
+            .position(|l| !l.trim().is_empty())
+            .unwrap_or(body.len());
+        let last = body
+            .iter()
+            .rposition(|l| !l.trim().is_empty())
+            .map(|p| p + 1)
+            .unwrap_or(first);
+        let kept = &body[first..last];
+        let indent = kept
+            .iter()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| l.len() - l.trim_start().len())
+            .min()
+            .unwrap_or(0);
+        Ok(kept
+            .iter()
+            .map(|l| {
+                if l.trim().is_empty() {
+                    ""
+                } else {
+                    &l[indent..]
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n"))
+    }
+
+    let cli = between(usage, "子命令：", "环境变量：")?;
+    let env = between(usage, "环境变量：", "退出码：")?;
+    let exit = between(usage, "退出码：", "示例：")?;
+    if cli.is_empty() || env.is_empty() || exit.is_empty() {
+        return Err("USAGE 的 CLI/环境变量/退出码某段为空，格式可能变了".into());
+    }
+    Ok(UsageSections { cli, env, exit })
+}
+
 fn render(
     entries: &[(String, Vec<(String, Vec<MethodEntry>)>)],
     drift: &[String],
     diag: &[DiagGroup],
+    usage: &UsageSections,
 ) -> String {
     let mut md = String::new();
     // 模板占位符：{{CORE_API}} / {{BUILTIN_GLOBALS}} / {{BUILTIN_METHODS}} /
-    // {{DIAGNOSTICS}} / {{DRIFT}}
+    // {{DIAGNOSTICS}} / {{CLI}} / {{ENV_VARS}} / {{EXIT_CODES}} / {{DRIFT}}
     let mut body = TEMPLATE.to_string();
 
     // 内建全局函数表
@@ -970,6 +1060,11 @@ fn render(
         dg.push_str("```\n");
     }
     body = body.replace("{{DIAGNOSTICS}}", dg.trim_end());
+
+    // CLI / 环境变量 / 退出码三段：整段原样搬 USAGE 的对应块
+    body = body.replace("{{CLI}}", &format!("```text\n{}\n```", usage.cli));
+    body = body.replace("{{ENV_VARS}}", &format!("```text\n{}\n```", usage.env));
+    body = body.replace("{{EXIT_CODES}}", &format!("```text\n{}\n```", usage.exit));
 
     let d = if drift.is_empty() {
         "（无）".to_string()
@@ -1033,7 +1128,34 @@ mod tests {
         assert!(TEMPLATE.contains("{{BUILTIN_GLOBALS}}"));
         assert!(TEMPLATE.contains("{{BUILTIN_METHODS}}"));
         assert!(TEMPLATE.contains("{{DIAGNOSTICS}}"));
+        assert!(TEMPLATE.contains("{{CLI}}"));
+        assert!(TEMPLATE.contains("{{ENV_VARS}}"));
+        assert!(TEMPLATE.contains("{{EXIT_CODES}}"));
         assert!(TEMPLATE.contains("{{DRIFT}}"));
+    }
+
+    /// 从 USAGE 源码文本按锚点切 CLI / 环境变量 / 退出码三段。
+    #[test]
+    fn parse_usage_sections_splits_three_blocks() {
+        let src = "const USAGE: &str = \"\\\n\
+前缀说明\n\n子命令：\n  check xxx\n  run yyy\n\n  --help  帮助\n\n环境变量：\n  CC  编译器\n  LX_GC_ON  GC\n\n退出码：\n  0  成功\n  1  失败\n\n示例：\n  lx run a\n\";\n";
+        let u = parse_usage_sections(src).expect("应能抽三段");
+        assert!(u.cli.contains("check xxx"));
+        assert!(u.cli.contains("--help"), "--help 归 CLI 段");
+        assert!(!u.cli.contains("CC"), "环境变量不混进 CLI 段");
+        assert!(u.env.contains("LX_GC_ON"));
+        assert!(!u.env.contains("成功"), "退出码不混进环境变量段");
+        assert!(u.exit.contains("0  成功"));
+        assert!(!u.exit.contains("lx run a"), "示例段不混进来");
+    }
+
+    #[test]
+    fn parse_usage_sections_errors_on_missing_anchor() {
+        let src = "const USAGE: &str = \"子命令：\n  check\n\";\n";
+        assert!(
+            parse_usage_sections(src).is_err(),
+            "缺锚点应报错而非静默出空段"
+        );
     }
 
     #[test]
@@ -1103,7 +1225,12 @@ W0101  MustClose 没 close\n\
     /// 防止生成结果里残留占位符（生成成功应全部替换掉）。
     #[test]
     fn render_replaces_all_placeholders() {
-        let md = render(&[], &[], &[]);
+        let usage = UsageSections {
+            cli: "check".into(),
+            env: "CC".into(),
+            exit: "0 成功".into(),
+        };
+        let md = render(&[], &[], &[], &usage);
         assert!(!md.contains("{{"), "生成结果残留占位符：{md}");
     }
 }
