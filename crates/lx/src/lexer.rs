@@ -235,7 +235,7 @@ pub struct Token {
     pub span: Span,
 }
 
-fn keyword(s: &str) -> Option<Tok> {
+pub(crate) fn keyword(s: &str) -> Option<Tok> {
     Some(match s {
         "fn" => Tok::Fn,
         "let" => Tok::Let,

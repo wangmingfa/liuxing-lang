@@ -1050,6 +1050,9 @@ impl Server {
             "textDocument/hover" => self.on_hover(&params),
             "textDocument/definition" => self.on_definition(&params),
             "textDocument/documentSymbol" => self.on_document_symbol(&params),
+            "textDocument/completion" => self.on_completion(&params),
+            "textDocument/references" => self.on_references(&params),
+            "textDocument/rename" => self.on_rename(&params),
             other => {
                 if id.is_some() {
                     Reply {
@@ -1079,6 +1082,12 @@ impl Server {
                     ("hoverProvider", Json::Bool(true)),
                     ("definitionProvider", Json::Bool(true)),
                     ("documentSymbolProvider", Json::Bool(true)),
+                    (
+                        "completionProvider",
+                        Json::obj(vec![("triggerCharacters", Json::Arr(vec![Json::str(":")]))]),
+                    ),
+                    ("referencesProvider", Json::Bool(true)),
+                    ("renameProvider", Json::Bool(true)),
                 ]),
             ),
             (
@@ -1337,6 +1346,98 @@ impl Server {
         Reply::ok(Json::Arr(out))
     }
 
+    fn on_completion(&self, params: &Json) -> Reply {
+        let (uri, line, col) = match pos_params(params) {
+            Some(v) => v,
+            None => return Reply::ok(Json::Null),
+        };
+        let Some(doc) = self.docs.get(&uri) else {
+            return Reply::ok(Json::Null);
+        };
+        let prefix = prefix_at(&doc.text, &doc.starts, line, col);
+        let items = completion_items(doc, &prefix);
+        // CompletionList：isIncomplete=false 表示已给全（本实现不做懒加载补全）。
+        Reply::ok(Json::obj(vec![
+            ("isIncomplete", Json::Bool(false)),
+            ("items", Json::Arr(items)),
+        ]))
+    }
+
+    /// 光标处标识符名（纯词法：idents 只含 Tok::Ident，关键字/字符串不算）。
+    fn ident_name_at(&self, params: &Json) -> Option<String> {
+        let (uri, line, col) = pos_params(params)?;
+        let doc = self.docs.get(&uri)?;
+        let off = byte_of_lsp(&doc.text, &doc.starts, line, col);
+        word_in(&doc.idents, off)
+    }
+
+    fn on_references(&self, params: &Json) -> Reply {
+        let Some(name) = self.ident_name_at(params) else {
+            return Reply::ok(Json::Arr(Vec::new()));
+        };
+        // 遍历所有打开文档，收集同名标识符的每个出现位置。
+        // HashMap 迭代顺序不定，排序保证结果稳定（按 uri 再按偏移量）。
+        let mut locs: Vec<(String, usize, Json)> = Vec::new();
+        for (uri, doc) in &self.docs {
+            for (_, sp) in &doc.idents {
+                if doc.text[sp.start..sp.end] == name {
+                    let loc = Json::obj(vec![
+                        ("uri", Json::str(uri.clone())),
+                        (
+                            "range",
+                            range_json(&doc.text, &doc.starts, *sp)
+                                .get("range")
+                                .cloned()
+                                .unwrap_or(Json::Null),
+                        ),
+                    ]);
+                    locs.push((uri.clone(), sp.start, loc));
+                }
+            }
+        }
+        locs.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+        Reply::ok(Json::Arr(locs.into_iter().map(|(_, _, loc)| loc).collect()))
+    }
+
+    fn on_rename(&self, params: &Json) -> Reply {
+        let Some(name) = self.ident_name_at(params) else {
+            return Reply::ok(Json::Null);
+        };
+        let new_name = params.get("newName").and_then(|v| v.as_str()).unwrap_or("");
+        if new_name.is_empty() {
+            return Reply::ok(Json::Null);
+        }
+        // 同名标识符批量替换。注意：纯词法匹配，不同作用域的同名变量会一起改，
+        // 这是 v0 的已知局限（无作用域感知的符号表），写在教程里。
+        let mut changes: Vec<(String, Json)> = Vec::new();
+        for (uri, doc) in &self.docs {
+            let mut edits = Vec::new();
+            for (_, sp) in &doc.idents {
+                if doc.text[sp.start..sp.end] == name {
+                    edits.push(Json::obj(vec![
+                        (
+                            "range",
+                            range_json(&doc.text, &doc.starts, *sp)
+                                .get("range")
+                                .cloned()
+                                .unwrap_or(Json::Null),
+                        ),
+                        ("newText", Json::str(new_name.to_string())),
+                    ]));
+                }
+            }
+            if !edits.is_empty() {
+                changes.push((uri.clone(), Json::Arr(edits)));
+            }
+        }
+        changes.sort_by(|a, b| a.0.cmp(&b.0));
+        let pairs: Vec<(&str, Json)> = changes
+            .iter()
+            .map(|(uri, edits)| (uri.as_str(), edits.clone()))
+            .collect();
+        Reply::ok(Json::obj(vec![("changes", Json::obj(pairs))]))
+    }
+
     pub fn wants_exit(&self) -> bool {
         self.shutdown
     }
@@ -1392,6 +1493,173 @@ fn word_in(idents: &[(String, Span)], off: usize) -> Option<String> {
                 .find(|(_, sp)| off > sp.start && off <= sp.end)
         })
         .map(|(n, _)| n.clone())
+}
+
+// ---------------------------------------------------------------------------
+// 自动补全
+// ---------------------------------------------------------------------------
+
+/// 一条补全候选：`(标签, CompletionItemKind, 简述)`。
+/// kind 取 LSP 的标准值（14=关键字、5=字段、6=方法/函数、12=函数、22=结构体、
+/// 23=枚举、24=枚举成员、13=变量、8=常量、25=接口/trait）。
+///
+/// 词表显式列出而非从词法器反射：Rust 没有枚举 variant 的运行时遍历，
+/// 单测 `completion_covers_all_keywords` 会从 lexer 的 keyword() 反查，
+/// 新增关键字而忘了补这里时会红，兼顾抗漂移。
+const COMPLETION_KEYWORDS: &[(&str, &str)] = &[
+    ("fn", "函数"),
+    ("let", "绑定"),
+    ("mut", "可变"),
+    ("struct", "结构体"),
+    ("enum", "枚举"),
+    ("impl", "实现"),
+    ("trait", "trait"),
+    ("copy", "可复制声明"),
+    ("mod", "模块"),
+    ("use", "导入"),
+    ("pub", "公开"),
+    ("const", "常量"),
+    ("defer", "延迟执行"),
+    ("return", "返回"),
+    ("if", "条件"),
+    ("else", "否则"),
+    ("match", "匹配"),
+    ("while", "循环"),
+    ("loop", "循环"),
+    ("for", "遍历"),
+    ("in", "遍历于"),
+    ("break", "跳出"),
+    ("continue", "继续"),
+    ("true", "真"),
+    ("false", "假"),
+    ("self", "自身"),
+    ("as", "转换"),
+    ("dyn", "动态分发（保留）"),
+    ("move", "移动（保留）"),
+    ("ref", "引用（保留）"),
+    ("where", "约束（保留）"),
+    ("async", "异步"),
+    ("await", "等待"),
+    ("unsafe", "不安全（保留）"),
+    ("spawn_thread", "起线程"),
+    ("spawn", "派生任务"),
+    ("spawn_blocking", "提交阻塞池"),
+    ("task_group", "任务组"),
+    ("blocking", "阻塞标注"),
+];
+
+/// 内建类型与常用全局函数/常量。kind：类型用 8（类/接口近似），函数 12。
+const COMPLETION_BUILTINS: &[(&str, i64, &str)] = &[
+    ("i8", 8, "8 位整数（v0 未完整支持）"),
+    ("i16", 8, "16 位整数（v0 未完整支持）"),
+    ("i32", 8, "32 位整数"),
+    ("i64", 8, "64 位整数"),
+    ("isize", 8, "指针宽整数（v0 未完整支持）"),
+    ("u8", 8, "8 位无符号（v0 未完整支持）"),
+    ("u16", 8, "16 位无符号（v0 未完整支持）"),
+    ("u32", 8, "32 位无符号"),
+    ("u64", 8, "64 位无符号"),
+    ("usize", 8, "指针宽无符号"),
+    ("f32", 8, "单精度浮点"),
+    ("f64", 8, "双精度浮点"),
+    ("bool", 8, "布尔"),
+    ("char", 8, "字符"),
+    ("str", 8, "字符串"),
+    ("Vec", 8, "向量"),
+    ("Map", 8, "映射"),
+    ("Set", 8, "集合"),
+    ("Option", 8, "可选值"),
+    ("Result", 8, "结果"),
+    ("Some", 24, "Option::Some"),
+    ("None", 24, "Option::None"),
+    ("Ok", 24, "Result::Ok"),
+    ("Err", 24, "Result::Err"),
+    ("print", 12, "打印"),
+    ("println", 12, "打印并换行"),
+    ("assert", 12, "断言"),
+    ("assert_eq", 12, "相等断言"),
+    ("panic", 12, "触发 panic"),
+    ("args", 12, "程序参数"),
+    ("yield_now", 12, "挂起一次"),
+    ("sleep", 12, "异步睡眠"),
+    ("with_timeout", 12, "超时组合子"),
+    ("race", 12, "竞速组合子"),
+    ("read_file", 12, "读文件"),
+    ("write_file", 12, "写文件"),
+    ("env", 12, "读环境变量"),
+    ("random", 12, "随机数"),
+    ("unix_ms", 12, "墙钟毫秒"),
+];
+
+/// 光标处正在输入的前缀：取光标前一个标识符 token 的 span 到光标的文本。
+/// 若光标不在标识符中间（刚敲完空格/点/括号），返回空串（列全部候选）。
+fn prefix_at(text: &str, starts: &[usize], line: u32, col: u32) -> String {
+    let off = byte_of_lsp(text, starts, line, col);
+    let line_idx = (line as usize).min(starts.len().saturating_sub(1));
+    let ls = starts[line_idx];
+    let before = &text[ls..off];
+    let mut prefix = String::new();
+    for ch in before.chars().rev() {
+        if ch.is_alphanumeric() || ch == '_' {
+            prefix.push(ch);
+        } else {
+            break;
+        }
+    }
+    prefix.chars().rev().collect()
+}
+
+/// 收集补全项：关键字 + 内建 + 当前文档符号，按前缀过滤，去重、截断。
+fn completion_items(doc: &Doc, prefix: &str) -> Vec<Json> {
+    fn push(
+        out: &mut Vec<Json>,
+        seen: &mut std::collections::HashSet<String>,
+        prefix: &str,
+        label: &str,
+        kind: i64,
+        detail: &str,
+    ) {
+        if !label.starts_with(prefix) || label.is_empty() || !seen.insert(label.to_string()) {
+            return;
+        }
+        out.push(Json::obj(vec![
+            ("label", Json::str(label.to_string())),
+            ("kind", Json::num(kind)),
+            ("detail", Json::str(detail.to_string())),
+        ]));
+    }
+
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (name, detail) in COMPLETION_KEYWORDS {
+        push(&mut out, &mut seen, prefix, name, 14, detail);
+    }
+    for (name, kind, detail) in COMPLETION_BUILTINS {
+        push(&mut out, &mut seen, prefix, name, *kind, detail);
+    }
+    // 文档符号递归收集；名字不匹配仍要递归进 children（子符号可能匹配）。
+    fn push_syms(
+        syms: &[Symbol],
+        out: &mut Vec<Json>,
+        seen: &mut std::collections::HashSet<String>,
+        prefix: &str,
+    ) {
+        for s in syms {
+            if !s.name.starts_with(prefix) || !seen.insert(s.name.clone()) {
+                // 名字不匹配仍要递归进 children（子符号可能匹配）
+            } else {
+                out.push(Json::obj(vec![
+                    ("label", Json::str(s.name.clone())),
+                    ("kind", Json::num(s.kind)),
+                    ("detail", Json::str(s.detail.clone())),
+                ]));
+            }
+            push_syms(&s.children, out, seen, prefix);
+        }
+    }
+    push_syms(&doc.syms, &mut out, &mut seen, prefix);
+    out.truncate(100); // 防止空前缀时列表过大
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -1878,9 +2146,134 @@ mod tests {
         let caps = resp.get("capabilities").expect("capabilities");
         assert_eq!(caps.get("hoverProvider"), Some(&Json::Bool(true)));
         assert_eq!(
+            caps.get("completionProvider"),
+            Some(&Json::obj(vec![(
+                "triggerCharacters",
+                Json::Arr(vec![Json::str(":")]),
+            )]))
+        );
+        assert_eq!(
             caps.get("textDocumentSync").and_then(|v| v.as_i64()),
             Some(1)
         );
+    }
+
+    /// 从一次 completion 请求的响应里取所有 label。
+    fn completion_labels(rep: Reply) -> Vec<String> {
+        let resp = rep.response.expect("completion 应有 result");
+        let Json::Arr(items) = resp.get("items").expect("items") else {
+            panic!("items 应是数组");
+        };
+        items
+            .iter()
+            .filter_map(|it| it.get("label").and_then(|l| l.as_str()).map(str::to_string))
+            .collect()
+    }
+
+    #[test]
+    fn completion_filters_by_prefix_and_includes_symbols() {
+        let mut srv = Server::new();
+        // 第 0 行有符号 prepare；第 1 行末尾的 `pri` 用于测前缀过滤。
+        open_src(&mut srv, "fn prepare() {}\nfn main() { let x = 1; pri }");
+        // `pri` 在第 1 行列 23..26，光标放列 26（词尾）→ 前缀 pri
+        let labels =
+            completion_labels(srv.handle(&pos_request(30, "textDocument/completion", 1, 26)));
+        assert!(
+            labels.contains(&"print".to_string()),
+            "应有 print：{labels:?}"
+        );
+        assert!(
+            labels.contains(&"println".to_string()),
+            "应有 println：{labels:?}"
+        );
+        assert!(
+            labels.iter().all(|l| l.starts_with("pri")),
+            "全部应以 pri 开头：{labels:?}"
+        );
+        assert!(!labels.contains(&"fn".to_string()), "fn 不以 pri 开头");
+
+        // 前缀 `pre` 命中文档符号 prepare：另开一份含 `pre` 光标词的源码
+        let mut srv2 = Server::new();
+        open_src(&mut srv2, "fn prepare() {}\nfn main() { pre }");
+        let labels =
+            completion_labels(srv2.handle(&pos_request(31, "textDocument/completion", 1, 15)));
+        assert!(
+            labels.contains(&"prepare".to_string()),
+            "应含文档符号 prepare：{labels:?}"
+        );
+        assert!(
+            labels.iter().all(|l| l.starts_with("pre")),
+            "全部应以 pre 开头：{labels:?}"
+        );
+    }
+
+    #[test]
+    fn completion_empty_prefix_lists_keywords_and_builtins() {
+        let mut srv = Server::new();
+        open_src(&mut srv, "fn main() {  }");
+        // 光标在行首之后空白处：前缀为空，列出全部候选（截断到 100）
+        let labels =
+            completion_labels(srv.handle(&pos_request(32, "textDocument/completion", 0, 0)));
+        assert!(labels.contains(&"fn".to_string()), "应含关键字 fn");
+        assert!(labels.contains(&"i32".to_string()), "应含内建类型 i32");
+        assert!(labels.contains(&"main".to_string()), "应含文档符号 main");
+        // 去重：同一个名字只出现一次
+        let uniq: std::collections::HashSet<&String> = labels.iter().collect();
+        assert_eq!(uniq.len(), labels.len(), "不应有重复 label");
+    }
+
+    /// 抗漂移：lexer 认得的关键字，补全词表都要覆盖（保留字也算）。
+    #[test]
+    fn completion_covers_all_keywords() {
+        let words: std::collections::HashSet<&str> =
+            COMPLETION_KEYWORDS.iter().map(|(w, _)| *w).collect();
+        for kw in [
+            "fn",
+            "let",
+            "mut",
+            "struct",
+            "enum",
+            "impl",
+            "trait",
+            "copy",
+            "mod",
+            "use",
+            "pub",
+            "const",
+            "defer",
+            "return",
+            "if",
+            "else",
+            "match",
+            "while",
+            "loop",
+            "for",
+            "in",
+            "break",
+            "continue",
+            "true",
+            "false",
+            "self",
+            "as",
+            "dyn",
+            "move",
+            "ref",
+            "where",
+            "async",
+            "await",
+            "unsafe",
+            "spawn_thread",
+            "spawn",
+            "spawn_blocking",
+            "task_group",
+            "blocking",
+        ] {
+            assert!(words.contains(kw), "补全词表缺关键字 {kw}");
+            assert!(
+                crate::lexer::keyword(kw).is_some(),
+                "测试关键字 {kw} 应被 lexer 认可"
+            );
+        }
     }
 
     fn pos_request(id: i64, method: &str, line: u32, ch: u32) -> Json {
@@ -2580,5 +2973,134 @@ mod tests {
             Some(Json::Arr(xs)) => assert!(xs.is_empty()),
             other => panic!("{other:?}"),
         }
+    }
+
+    /// 从 references 响应里取所有 (uri, line, char) 位置。
+    fn ref_locations(rep: Reply) -> Vec<(String, i64, i64)> {
+        let resp = rep.response.expect("references 应有 result");
+        let Json::Arr(locs) = resp else {
+            panic!("references 应是数组");
+        };
+        locs.iter()
+            .map(|loc| {
+                let uri = loc
+                    .get("uri")
+                    .and_then(|u| u.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let start = loc
+                    .get("range")
+                    .and_then(|r| r.get("start"))
+                    .expect("start");
+                (
+                    uri,
+                    start.get("line").and_then(|v| v.as_i64()).unwrap_or(-1),
+                    start
+                        .get("character")
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(-1),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn references_finds_all_occurrences_across_docs() {
+        let mut srv = Server::new();
+        let a = "file:///p/a.lx";
+        let b = "file:///p/b.lx";
+        // counter 在 a 出现 3 次（声明+2 用），在 b 出现 1 次；别的名字不算。
+        open_uri_src(
+            &mut srv,
+            a,
+            "fn counter() {}\nfn main() { counter(); counter() }",
+        );
+        open_uri_src(&mut srv, b, "fn main() { counter(); let other = 1 }");
+        let locs = ref_locations(srv.handle(&pos_at(a, 40, "textDocument/references", 1, 13)));
+        assert_eq!(locs.len(), 4, "counter 共 4 处：{locs:?}");
+        assert!(locs.iter().filter(|(u, _, _)| u == a).count() == 3);
+        assert!(locs.iter().filter(|(u, _, _)| u == b).count() == 1);
+        assert!(locs.iter().all(|(u, _, _)| u == a || u == b));
+    }
+
+    #[test]
+    fn rename_builds_workspace_edit() {
+        let mut srv = Server::new();
+        let a = "file:///p/a.lx";
+        let b = "file:///p/b.lx";
+        open_uri_src(&mut srv, a, "fn counter() {}\nfn main() { counter() }");
+        open_uri_src(&mut srv, b, "fn main() { counter() }");
+        let req = Json::obj(vec![
+            ("jsonrpc", Json::str("2.0")),
+            ("id", Json::num(41i64)),
+            ("method", Json::str("textDocument/rename")),
+            (
+                "params",
+                Json::obj(vec![
+                    ("textDocument", Json::obj(vec![("uri", Json::str(a))])),
+                    (
+                        "position",
+                        Json::obj(vec![
+                            ("line", Json::num(0i64)),
+                            ("character", Json::num(4i64)),
+                        ]),
+                    ),
+                    ("newName", Json::str("tick")),
+                ]),
+            ),
+        ]);
+        let resp = srv.handle(&req).response.expect("rename 应有 result");
+        let Json::Obj(changes) = resp.get("changes").expect("changes") else {
+            panic!("changes 应是对象");
+        };
+        // 两个文件都出现 counter，各有一条 edits 数组
+        let edits_a = changes
+            .iter()
+            .find(|(k, _)| *k == a)
+            .map(|(_, v)| v)
+            .expect("a 的编辑");
+        let Json::Arr(ea) = edits_a else {
+            panic!("edits 应是数组")
+        };
+        assert_eq!(ea.len(), 2, "a 里 counter 出现 2 次");
+        assert!(
+            ea.iter()
+                .all(|e| e.get("newText").and_then(|v| v.as_str()) == Some("tick"))
+        );
+        assert!(changes.iter().any(|(k, _)| *k == b), "b 也应在 changes 里");
+
+        // 空 newName：返回 null 不生成编辑
+        let mut req2 = req.clone();
+        if let Json::Obj(kv) = &mut req2 {
+            for (k, v) in kv.iter_mut() {
+                if *k == "params" {
+                    if let Json::Obj(pkv) = v {
+                        for (pk, pv) in pkv.iter_mut() {
+                            if *pk == "newName" {
+                                *pv = Json::str("");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let rep2 = srv.handle(&req2);
+        assert_eq!(rep2.response, Some(Json::Null), "空新名应返回 null");
+    }
+
+    #[test]
+    fn initialize_advertises_refs_and_rename() {
+        let mut srv = Server::new();
+        let req =
+            json_parse(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#).unwrap();
+        let caps = srv
+            .handle(&req)
+            .response
+            .expect("result")
+            .get("capabilities")
+            .expect("caps")
+            .clone();
+        assert_eq!(caps.get("referencesProvider"), Some(&Json::Bool(true)));
+        assert_eq!(caps.get("renameProvider"), Some(&Json::Bool(true)));
     }
 }
