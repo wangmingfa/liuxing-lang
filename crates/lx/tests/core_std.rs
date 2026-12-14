@@ -1508,6 +1508,50 @@ fn iter_chain_step_matches_expectation() {
     assert_eq!(stdout, want, "stderr:\n{stderr}");
 }
 
+/// `flat_map`：每个元素摊成一个子迭代器再掏空（同 Rust）。用例覆盖嵌套 `Vec`
+/// 摊平、空子链、块体闭包、与 `take` / `collect` / `next` / `map` / `filter` /
+/// `step_by` / `chain` 串联，以及嵌套 `flat_map`。
+#[test]
+fn iter_flat_map_matches_expectation() {
+    let entry = repo_root().join("tests/core/iter_flat_map.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = "\
+3
+1
+2
+7
+3
+0
+0
+6
+36
+3
+6
+6
+5
+6
+7
+5
+72
+4
+2
+12
+3
+";
+    assert_eq!(stdout, want, "stderr:\n{stderr}");
+}
+
 /// `match` 在 enum 上发射成 `switch`，臂里的 break / continue 必须跳出循环本身：
 /// 早期实现直接发 C 的 `break`，被 switch 抢走，退化成一到点就继续下一轮。
 #[test]

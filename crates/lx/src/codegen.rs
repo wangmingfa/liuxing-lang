@@ -6978,7 +6978,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                         args.is_empty()
                     }
                     "map" | "filter" | "take" | "skip" | "enumerate" | "zip" | "chain"
-                    | "step_by" => self.is_iter_expr(base),
+                    | "step_by" | "flat_map" => self.is_iter_expr(base),
                     _ => false,
                 },
                 _ => false,
@@ -11480,6 +11480,25 @@ static void __N___clear(__N__ *m) {
                 }
                 ExprKind::Field { base, name } => {
                     let b = self.peek_ty(base)?.deref();
+                    // 惰性入口：`v.iter()` 的结果是迭代器句柄。闭包块体尾巴写成
+                    // `{ row.iter() }` 时靠这里定类型，否则被当成 `()`，`flat_map`
+                    // 这类「闭包返回迭代器」的组合子会判成没返回 `Iter<U>`。
+                    if matches!(name.as_str(), "iter" | "iter_mut") && args.is_empty() {
+                        if let Some(elem) = match &b {
+                            CTy::Vec(e) | CTy::Slice(e) => Some((**e).clone()),
+                            CTy::Array(e, _) => Some((**e).clone()),
+                            _ => None,
+                        } {
+                            // `iter_mut` 的元素是 `&mut T`，句柄类型按引用元素登记
+                            // （与 codegen 里 `iter_mut` 的产出保持一致）
+                            let et = if name == "iter_mut" {
+                                CTy::Ref(Box::new(elem), true)
+                            } else {
+                                elem
+                            };
+                            return Some(CTy::Named(self.ensure_iter(&et)));
+                        }
+                    }
                     // 内建委身方法：`len` 在 `str` / `Vec` / `Map` / 切片上都落 C 的 i64
                     if name == "len"
                         && matches!(b, CTy::Str | CTy::Vec(_) | CTy::Map(..) | CTy::Slice(_))
@@ -15281,6 +15300,67 @@ static void __N___clear(__N__ *m) {
                             );
                             return (expr, Some(CTy::Named(hname)));
                         }
+                        // B9.2b：每个元素摊成一个子迭代器再掏空（同 Rust `flat_map`）。
+                        // 状态里多存一个 `inner` 子句柄与 `has` 标志：先把当前子句柄
+                        // 取空，取空了才向上游要下一个元素换新句柄。
+                        "flat_map" => {
+                            let Some(a) = args.first() else {
+                                self.err("LX0251", "`flat_map` 需要 1 个闭包参数", span);
+                                return ("0".into(), Some(CTy::Named(hname)));
+                            };
+                            let (fc, ft) = self.expr_expect(
+                                a,
+                                Some(CTy::Closure {
+                                    params: vec![elem.clone()],
+                                    ret: Box::new(CTy::Unit),
+                                }),
+                            );
+                            let want = match &ft {
+                                Some(CTy::Closure { ret, .. }) => match &**ret {
+                                    CTy::Named(m) if self.iter_elem.contains_key(m) => {
+                                        Some(m.clone())
+                                    }
+                                    _ => None,
+                                },
+                                _ => None,
+                            };
+                            let Some(ih) = want else {
+                                self.err(
+                                    "LX0251",
+                                    "`flat_map` 的闭包必须返回一个 `Iter<U>`（块体里 `let` 出来的集合类型推不出来，可改成表达式体 `(x) => 已有集合.iter()`）",
+                                    span,
+                                );
+                                return ("0".into(), Some(CTy::Named(hname)));
+                            };
+                            let u = self.iter_elem[&ih].clone();
+                            let oh = self.ensure_iter(&u);
+                            self.block_id += 1;
+                            let id = self.block_id;
+                            let call = self.closure_call(
+                                "s->f",
+                                &ft,
+                                std::slice::from_ref(&elem),
+                                &ih,
+                                &[format!("_x{id}")],
+                            );
+                            let expr = self.iter_state_expr(
+                                id,
+                                &format!("{hname} up; {ih} inner; lx_closure f; int has"),
+                                &format!("lx_closure _f{id} = {fc}; {hname} _h{id} = {b};"),
+                                &format!(
+                                    "_sp{id}->up = _h{id}; _sp{id}->f = _f{id}; _sp{id}->has = 0;"
+                                ),
+                                &u,
+                                &format!(
+                                    "{{ {e} _x{id}; for (;;) {{ \
+                                     if (s->has) {{ if (s->inner.nx(s->inner.st, out)) return true; \
+                                     s->has = 0; }} \
+                                     if (!s->up.nx(s->up.st, &_x{id})) return false; \
+                                     s->inner = {call}; s->has = 1; }} }}"
+                                ),
+                            );
+                            return (expr, Some(CTy::Named(oh)));
+                        }
                         "take" | "skip" => {
                             let Some(a) = args.first() else {
                                 self.err("LX0251", format!("`{name}` 需要 1 个数量参数"), span);
@@ -18823,6 +18903,39 @@ b"""
         assert!(
             c.contains("s->skip = s->n - 1; return true;"),
             "step_by 取到一个后应重置跳过计数：{c}"
+        );
+    }
+
+    #[test]
+    fn iter_flat_map_lowers_to_state_and_next() {
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 let mut a: Vec<i32> = Vec::new();\n\
+                 a.push(1)\n\
+                 let mut b: Vec<i32> = Vec::new();\n\
+                 b.push(2)\n\
+                 println(a.iter().flat_map((x) => b.iter()).count())\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        // 状态里要同时放上游句柄、当前子句柄、闭包与「子链是否在用」标志
+        assert!(
+            c.contains("lx_iter_i32 up; lx_iter_i32 inner; lx_closure f; int has;"),
+            "flat_map 状态应带上游 / 子句柄 / 闭包 / 标志：{c}"
+        );
+        // 先掏空子链，取空后再向上游要下一个元素换新子链
+        assert!(
+            c.contains("if (s->has) { if (s->inner.nx(s->inner.st, out)) return true;"),
+            "flat_map 应先取当前子链：{c}"
+        );
+        assert!(
+            c.contains("if (!s->up.nx(s->up.st, &_x") && c.contains("s->has = 1;"),
+            "flat_map 子链取空后应向上游要一个元素并换新子链：{c}"
+        );
+        // 闭包调用的返回类型就是子句柄类型
+        assert!(
+            c.contains("((lx_iter_i32 (*)(void*, int32_t))s->f.fn)(s->f.env, _x"),
+            "flat_map 闭包应返回子迭代器句柄：{c}"
         );
     }
 
