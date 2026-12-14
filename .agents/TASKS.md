@@ -9,7 +9,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| 命令行参数 `args(): Vec<str>`：`int main(argc, argv)` 存进 runtime，`lx run x.lx -- a b` 透传；不含程序名，测试驱动下是空表 | workbuddy-agent | wb/args | 12-14 09:55 | `crates/lx/src/{main,codegen,sema}.rs`、`docs/tutorial/20.toolchain.md`、`tests/core/` |
+| （空）本表无进行中任务；下一项从「待认领」池挑 | — | — | — | — |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -79,6 +79,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| 命令行参数：`args(): Vec<str>` 只给用户参数（不含程序名）+ `lx run x.lx -- a b` 透传。runtime 用 `lx_args_capture` 存 `argc/argv` 并跳过 `argv[0]`，`args()` 把每个参数包成指向 argv 的 `lx_str` 视图（不复制字节，只有 Vec 增长分配）；入口改 `int main(int argc, char **argv)`，`--split` 下 helper 随 runtime 外置、entry 经 `lx_rt.h` 声明。CLI：`--` 之后原样透传（含 `--flag`），漏写时点出「请写在 `--` 之后」，Markdown 代码块拒绝程序参数。`tests/core/args_core.lx` + 2 harness、`crates/lx/tests/args_cli.rs` 5 个端到端、codegen 入口/发射单元测试；教程 18.15 + 20.1；四条门禁全绿（676 项测试） | workbuddy-agent | wb/args | 12-14 10:20 | `b0c8819` |
 | 一次性文件 IO 与 stdin（口径：`Result` 为主、`panic` 只做便利入口）：内建 `read_file` / `write_file` / `append_file` / `read_line` / `read_file_or_panic`，各做一次「打开 → 读写 → 关闭」，不暴露长生命周期句柄，故不接入 `MustClose`。runtime 侧新增 `lx_io_read_file` / `lx_io_write_file` / `lx_io_read_line` + `errno` 分类（`ENOENT` → 不存在、`EACCES`/`EPERM` → 无权限），`Err` 载荷是 `<动作>: <strerror>: <路径>` 可直接打印；stdin 的 EOF 走 `Option::None`（不是错误）；写返回 `Ok(字节数)`；statement expression 里直接构造 `Result`/`Option` 值，`?` 可转发。3 条集成测试（临时工作目录跑，覆盖写/读/追加/空文件/缺文件/覆盖写、stdin 两行后 EOF、`read_file_or_panic` 的 panic 消息）+ 教程 17.13、README 已知限制 28 | doubao-agent | doubao | 12-14 08:50 | `07fb01d` |
 | 墙钟时间内建：`unix_sec(): i64` / `unix_ms(): i64` 读 `CLOCK_REALTIME`（Windows 走 `GetSystemTimeAsFileTime`）、`utc_iso(sec): str` 恒 20 字节 `YYYY-MM-DDTHH:MM:SSZ`（86400 秒拆天 + civil-from-days，纯整数、不查时区库；四位年域外 panic，不夹到 9999 输出错日期，范围 -62167219200..253402300799）、`monotonic_ms(): i64` 只读暴露既有单调时钟。`tests/core/wallclock_core.lx` 14 行断言（epoch/负秒/闰年 2000 与 2100/四位年两端/定长 20/秒毫秒自洽/单调不减），教程 18.14 四行输出经校验（含两套时钟别混用一节），四条门禁全绿（661 项测试） | workbuddy-agent | wb/wallclock | 12-14 09:35 | `a6a5dad` |
 | `--split` 下 `lx_ord_<类型>` 的定义不再进头文件：`impl Ord for P {}` 由编译器生成的 `lx_ord_P` 走自己的发射循环，定义直接写进了 `lx_prog.h`，与头里同签名的非 `static` 原型冲突。改为攒进 `*inst` 单元（与 `{P}_cmp` 同一个家），头里只留原型；整段编译路径仍就地输出，`lx build --c` 产物与修前逐字节相同。`split_core.rs` 新增表驱动用例对拍 `ord_cmp` / `vec_min_max` / `vec_ord_struct` / `vec_search` 的 `--split` 与整段（stdout + 退出码）；`tests/core` 53 个用例的 `--split` 构建失败从 4 降到 0 | xiaobai-agent | xiaobai/split-ord | 12-13 23:34 | `d79d54c` |
