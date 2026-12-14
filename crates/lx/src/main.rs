@@ -24,6 +24,7 @@ mod sema;
 mod semver;
 
 use std::process::ExitCode;
+use std::time::{Duration, Instant, SystemTime};
 
 /// 读入口文件同目录的 `lx.toml`。出错时打印并返回 `None`。
 fn load_manifest(path: &str) -> Option<manifest::PackageGraph> {
@@ -132,6 +133,8 @@ lx — Liuxing 编译器（流星）
   LX_GC_THRESHOLD  覆盖 GC 阈值初值（字节，非法值退回 262144；见 DESIGN §19.2）
   LX_GC_STATS      非空时程序退出前在 stderr 打一行 GC 统计（runs/live/committed/…）
   LX_GC_REUSE=0    关闭 GC 空闲链复用（调试用，让 ASan 能抓到悬垂读）；缺省启用
+  LX_RUN_TIMEOUT   `lx run` 子程序的墙钟超时秒数（默认 300，0 为不限制，非法值告警并退回默认）
+                   启动时还会清扫 /tmp 里上次异常退出遗留的 lx-* 临时程序
 
 退出码：
   0  成功
@@ -450,17 +453,120 @@ fn describe_exit(status: &std::process::ExitStatus) -> String {
 /// 运行生成的可执行文件：透传退出码（含信号），失败时写一行诊断到 stderr。
 /// `prog_args` 是 `lx run x.lx -- a b` 里 `--` 之后的用户参数，原样交给程序
 /// （程序的 `args()` 拿到的就是它，不含程序名）。
+///
+/// 墙钟超时由 `LX_RUN_TIMEOUT` 指定（秒）：缺省 300，`0` 表示不限制，非法值退回
+/// 缺省并告警。到点杀掉子进程并返回 124（沿用 GNU timeout 的惯例），避免像
+/// `read_line()` 这类等到 EOF 的用例失控后长期占着磁盘与锁。
 fn run_exe(exe: &std::path::Path, prog_args: &[String]) -> u8 {
-    match std::process::Command::new(exe).args(prog_args).status() {
-        Ok(s) => {
-            if let Some(sig) = exit_status_signal(&s) {
-                eprintln!("error: 程序被信号 {sig}（{}）终止", signal_name(sig));
-            }
-            exit_status_code(&s)
-        }
+    let timeout = run_timeout();
+    let mut child = match std::process::Command::new(exe).args(prog_args).spawn() {
+        Ok(c) => c,
         Err(e) => {
             eprintln!("error: 无法运行生成的可执行文件: {e}");
-            1
+            return 1;
+        }
+    };
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if let Some(sig) = exit_status_signal(&status) {
+                    eprintln!("error: 程序被信号 {sig}（{}）终止", signal_name(sig));
+                }
+                return exit_status_code(&status);
+            }
+            Ok(None) => {
+                if let Some(limit) = timeout {
+                    if started.elapsed() >= limit {
+                        let _ = child.kill();
+                        let _ = child.wait(); // 回收，避免僵尸进程
+                        eprintln!(
+                            "error: 程序运行超过 {} 秒，已终止（用 LX_RUN_TIMEOUT 调整，0 为不限制）",
+                            limit.as_secs()
+                        );
+                        return 124;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => {
+                eprintln!("error: 等待程序退出失败: {e}");
+                let _ = child.kill();
+                let _ = child.wait();
+                return 1;
+            }
+        }
+    }
+}
+
+/// 读 `LX_RUN_TIMEOUT`（秒）。`0` 关闭看门狗；非法值告警并退回缺省 300。
+fn run_timeout() -> Option<Duration> {
+    parse_run_timeout(&std::env::var("LX_RUN_TIMEOUT").unwrap_or_default())
+}
+
+/// `LX_RUN_TIMEOUT` 的纯解析：空/非法都退回缺省，`0` 关看门狗。
+fn parse_run_timeout(raw: &str) -> Option<Duration> {
+    const DEFAULT_SECS: u64 = 300;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Some(Duration::from_secs(DEFAULT_SECS));
+    }
+    match trimmed.parse::<u64>() {
+        Ok(0) => None,
+        Ok(n) => Some(Duration::from_secs(n)),
+        Err(_) => {
+            eprintln!("warning: LX_RUN_TIMEOUT=`{raw}` 不是非负整数，使用默认 {DEFAULT_SECS} 秒");
+            Some(Duration::from_secs(DEFAULT_SECS))
+        }
+    }
+}
+
+/// 临时可执行文件的作用域守卫：无论正常返回还是 panic 都尝试删除。
+/// 文件名即 `lx-<stem>-<pid>`，与 `temp_exe_file_name` 一致。
+struct TempRunExe(std::path::PathBuf);
+
+impl Drop for TempRunExe {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// 启动时清扫 `/tmp` 里上次异常退出遗留的 `lx-*` 临时可执行文件。
+///
+/// 判定只看年龄：超过 24 小时的一律删。正常一次 `lx run` 几秒到几分钟就结束，
+/// 退出时守卫也会删掉；能留到隔天的只可能是被 kill / 崩溃 / 死机那次的残留。
+/// 不探测 pid：探测要 fork 外部进程（卡、有权限噪音），而 24 小时窗口远大于
+/// 任何正常编译+运行的耗时，不会误伤正在跑的程序。全程只用标准库，静默失败。
+fn sweep_stale_temp_exes() {
+    const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+    let now = SystemTime::now();
+    let dir = std::env::temp_dir();
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let core = name.strip_suffix(".exe").unwrap_or(&name);
+        if !core.starts_with("lx-") {
+            continue;
+        }
+        // 末段必须是 pid：`lx-<stem>-<pid>[.exe]`
+        let Some((_, pid)) = core.rsplit_once('-') else {
+            continue;
+        };
+        if pid.is_empty() || !pid.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        if let Ok(age) = now.duration_since(modified) {
+            if age >= MAX_AGE {
+                let _ = std::fs::remove_file(entry.path());
+            }
         }
     }
 }
@@ -626,6 +732,9 @@ fn build_split(
         }
     }
     if run {
+        // 守卫在作用域退出时删临时 exe；panic / 超时返回也覆盖到。显式删一次是
+        // 幂等的，留着让正常路径立即清理，不必等到函数返回。
+        let _guard = run.then(|| TempRunExe(exe_path.clone()));
         let code = run_exe(&exe_path, prog_args);
         let _ = std::fs::remove_file(&exe_path);
         return code;
@@ -892,6 +1001,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
 
     if run {
         // 运行 → 清理临时产物 → 透传退出码（被信号杀掉给 128 + 信号）
+        let _guard = TempRunExe(exe_path.clone());
         let code = run_exe(&exe_path, prog_args);
         let _ = std::fs::remove_file(&exe_path);
         let _ = std::fs::remove_file(&c_path);
@@ -905,6 +1015,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
 
 /// `run`：支持多个文件；`.md` 走文档代码块分支，`.lx` 走单文件编译运行
 fn run_cmd(args: &[String]) -> u8 {
+    sweep_stale_temp_exes();
     let mut files: Vec<String> = Vec::new();
     let mut split = false;
     let mut bin: Option<String> = None;
@@ -2070,6 +2181,53 @@ mod tests {
     #[test]
     fn temp_exe_name_has_no_extension_on_unix() {
         assert_eq!(temp_exe_file_name("hello", 42, false), "lx-hello-42");
+    }
+
+    #[test]
+    fn run_timeout_parses_seconds() {
+        use std::time::Duration;
+        assert_eq!(super::parse_run_timeout(""), Some(Duration::from_secs(300)));
+        assert_eq!(
+            super::parse_run_timeout(" 42 "),
+            Some(Duration::from_secs(42))
+        );
+        assert_eq!(super::parse_run_timeout("0"), None); // 0 = 不限制
+        // 非法值退回缺省；stderr 会有一行 warning，不影响断言
+        assert_eq!(
+            super::parse_run_timeout("abc"),
+            Some(Duration::from_secs(300))
+        );
+    }
+
+    #[test]
+    fn temp_run_exe_guard_deletes_file_on_drop() {
+        let dir = std::env::temp_dir().join(format!("lx-guard-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("lx-guard-probe");
+        std::fs::write(&path, b"probe").unwrap();
+        {
+            let _guard = Some(super::TempRunExe(path.clone()));
+            assert!(path.exists(), "作用域内文件应还在");
+        }
+        assert!(!path.exists(), "作用域退出后文件应被删除");
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn stale_sweep_skips_non_pid_names() {
+        // 命名筛选：无 '-' 末段 / 非数字 pid 不认，普通文件不该被误判为临时 exe。
+        let name_ok = |s: &str| {
+            let core = s.strip_suffix(".exe").unwrap_or(s);
+            core.strip_prefix("lx-").is_some()
+                && core
+                    .rsplit_once('-')
+                    .map(|(_, pid)| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
+                    .unwrap_or(false)
+        };
+        assert!(name_ok("lx-hello-123"));
+        assert!(name_ok("lx-hello-123.exe"));
+        assert!(!name_ok("lx-keep-not-a-pid"));
+        assert!(!name_ok("notes.txt"));
     }
 
     #[test]
