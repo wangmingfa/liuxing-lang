@@ -386,6 +386,52 @@ fn function_name(head: &str) -> Option<&str> {
     Some(name)
 }
 
+/// 自检：头文件里有没有「越界」的函数定义。
+///
+/// `static` 的定义合法——头文件被每个编译单元包含，各拿一份副本，链接期互不干扰
+/// （运行库辅助函数、状态机 poll 就是这么放的）。非 `static` 的定义不合法：那是
+/// 一个跨单元函数，必须落在某个 `.c` 里、头里只留原型，否则每个包含头文件的单元
+/// 都会报 `static declaration of 'x' follows non-static declaration`——闭包 /
+/// 任务体 / trampoline 的定义曾漏在头文件里，就是这个问题。
+///
+/// 返回这些越界函数的名字（正常情况下为空）。
+pub fn external_definitions(header: &str) -> Vec<String> {
+    let chunks = logical_lines(header);
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    for (i, chunk) in chunks.iter().enumerate() {
+        let t = chunk.trim();
+        let code = strip_comments(t);
+        let code = code.trim();
+        // typedef 与 static 定义都在头文件里合法；纯注释行没有代码，直接跳过
+        // （不能往下走，否则 `multiline_signature` 会拿下一行的函数头当成它的）
+        let candidate = depth == 0
+            && !code.is_empty()
+            && code.contains('(')
+            && !t.starts_with('}')
+            && !t.starts_with('#')
+            && !code.starts_with("static ")
+            && !code.starts_with("typedef ");
+        let sig = if candidate {
+            function_signature(code).or_else(|| multiline_signature(&chunks, i))
+        } else {
+            None
+        };
+        if let Some(sig) = sig {
+            let head = sig.trim_end().trim_end_matches(';');
+            if let Some(name) = function_name(head) {
+                out.push(name.to_string());
+            }
+        }
+        let (o, c) = brace_delta(chunk);
+        depth += o - c;
+        if depth < 0 {
+            depth = 0;
+        }
+    }
+    out
+}
+
 /// 扫一段 `.c` 片段里的顶层函数定义，产出 `ret name(args);`
 fn defined_prototypes(text: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -494,5 +540,27 @@ static lx_task_handle *lx_task_spawn(lx_closure *task, size_t ret_size,
         assert!(s.units["*entry"].contains("int main(void)"));
         // 头文件里不能混进函数体
         assert!(!s.header.contains("return 1;"), "{}", s.header);
+    }
+
+    #[test]
+    fn external_definitions_flags_defs_in_header() {
+        // 闭包定义漏进头文件的那种形态：非 static 定义 + 头里已有非 static 原型
+        let header = "typedef struct E { int x; } E;\n\
+                      int lx_lambda_1(void *_env, void *_ret, void *_w);\n\
+                      int lx_lambda_1(void *_env, void *_ret, void *_w) {\n\
+                          return 0;\n\
+                      }\n";
+        assert_eq!(
+            external_definitions(header),
+            vec!["lx_lambda_1".to_string()]
+        );
+        // static 定义、原型、typedef、#define 都不算
+        let ok = "#define LX_ON 1\n\
+                  typedef struct E { int x; } E;\n\
+                  static int lx_poll(E *e) {\n\
+                      return e->x;\n\
+                  }\n\
+                  int lx_user(int a);\n";
+        assert!(external_definitions(ok).is_empty());
     }
 }

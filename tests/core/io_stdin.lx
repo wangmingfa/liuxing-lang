@@ -1,0 +1,15 @@
+// `read_line()`：一行一条，读到 EOF 给 `None`。
+// 这里用 while + 标志而不是 `loop` + `break`：`match` 生成的 switch 会把臂里的
+// `break` 吃成「跳出 switch」，那是另一个已记板的 codegen 缺陷（见 TASKS.md）。
+fn main() {
+    let mut running = true
+    while running {
+        match read_line() {
+            Option::Some(line) => println(line),
+            Option::None => {
+                println("eof")
+                running = false
+            }
+        }
+    }
+}

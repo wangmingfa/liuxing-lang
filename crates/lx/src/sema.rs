@@ -4422,6 +4422,44 @@ impl Checker {
                         ret: Box::new(Ty::Never),
                     };
                 }
+                // §17.x 一次性文件读写 / stdin：失败用 `Result::Err(<消息>)` 回给调用方
+                "read_file" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Str],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Str, Ty::Str],
+                        }),
+                    };
+                }
+                "write_file" | "append_file" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Str, Ty::Str],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Int(IntTy::I64), Ty::Str],
+                        }),
+                    };
+                }
+                "read_line" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![],
+                        ret: Box::new(Ty::Named {
+                            name: "Option".into(),
+                            args: vec![Ty::Str],
+                        }),
+                    };
+                }
+                "read_file_or_panic" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Str],
+                        ret: Box::new(Ty::Str),
+                    };
+                }
                 "assert" => {
                     return Ty::Fn {
                         is_mut: false,
@@ -4478,6 +4516,23 @@ impl Checker {
                         is_mut: false,
                         params: vec![Ty::Int(IntTy::I64)],
                         ret: Box::new(Ty::Unit),
+                    };
+                }
+                // 标准库广度：墙钟。`unix_sec`/`unix_ms` 是 UTC epoch（受系统调时
+                // 影响），`utc_iso` 把 epoch 秒排成 `YYYY-MM-DDTHH:MM:SSZ`；
+                // `monotonic_ms` 是单调时钟读数，只给算间隔用，别拿墙钟算超时。
+                "unix_sec" | "unix_ms" | "monotonic_ms" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![],
+                        ret: Box::new(Ty::Int(IntTy::I64)),
+                    };
+                }
+                "utc_iso" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64)],
+                        ret: Box::new(Ty::Str),
                     };
                 }
                 // §9.3：清理报告的读取接口（读当前函数的报告）；
