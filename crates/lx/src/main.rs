@@ -116,7 +116,8 @@ lx — Liuxing 编译器（流星）
         目录展开不递归；有 lx.toml 时只收 lib.lx / main.lx 与两类测试文件
         -j N             并行度，默认 CPU 核数；`-j 1` 串行（`--update` 默认串行）
         --filter <子串>  只跑名字包含该子串的测试
-        --list           只列出测试名，不运行
+        --list           只列出测试名，不运行（`#[ignore]` 的补注「忽略」）
+        --ignored        只跑 `#[ignore]` 的测试（默认跳过它们）
         --update         生成/刷新 `#[snapshot]` 测试的快照文件
 
   --help, -h      显示本帮助
@@ -1091,6 +1092,7 @@ fn test_cmd(args: &[String]) -> u8 {
     let mut filter: Option<String> = None;
     let mut list = false;
     let mut update = false;
+    let mut ignored_only = false;
     let mut jobs: Option<usize> = None;
     let mut paths: Vec<String> = Vec::new();
     let mut i = 0;
@@ -1118,6 +1120,8 @@ fn test_cmd(args: &[String]) -> u8 {
                 }
             }
             "--list" => list = true,
+            // `--ignored` 只跑 `#[ignore]` 的测试（对齐 cargo：默认跳过，显式才跑）
+            "--ignored" => ignored_only = true,
             // `--update` 生成/刷新 `#[snapshot]` 测试的快照文件
             "--update" => update = true,
             other if other.starts_with("-j") || other.starts_with("--jobs=") => {
@@ -1171,7 +1175,7 @@ fn test_cmd(args: &[String]) -> u8 {
     // 阶段 A：每个文件各自「展开 → 检查 → 生成测试驱动 → `cc` 编译」。
     // 一文件一次 `cc`，编译是这一段的主要开销，所以并行从这里开始。
     let prepared: Vec<Prepared> = parallel_map(files.len(), jobs, |i| {
-        prepare_file(&files[i], filter.as_deref(), list, i)
+        prepare_file(&files[i], filter.as_deref(), list, ignored_only, i)
     });
 
     // 阶段 B：把各文件的测试打平成任务池（仍是一测一进程），共用同一个并行度。
@@ -1204,6 +1208,7 @@ fn test_cmd(args: &[String]) -> u8 {
     // 阶段 C：按「文件顺序 + 测试声明顺序」重放输出——并行只影响快慢，不影响看到的东西。
     let mut passed = 0usize;
     let mut failed = 0usize;
+    let mut ignored = 0usize;
     let mut rc = 0u8;
     let mut k = 0usize;
     for p in &prepared {
@@ -1221,9 +1226,14 @@ fn test_cmd(args: &[String]) -> u8 {
                     let _ = std::fs::remove_file(f);
                 }
             }
-            Prepared::Quiet { stdout, stderr } => {
+            Prepared::Quiet {
+                stdout,
+                stderr,
+                ignored: n,
+            } => {
                 print!("{stdout}");
                 eprint!("{stderr}");
+                ignored += n;
             }
             Prepared::Ready {
                 path,
@@ -1232,9 +1242,11 @@ fn test_cmd(args: &[String]) -> u8 {
                 snap_path,
                 cleanup,
                 stderr,
+                ignored: n,
                 ..
             } => {
                 eprint!("{stderr}");
+                ignored += n;
                 match (tests.len(), docs.len()) {
                     (0, d) => println!("running {d} 个文档示例（{path}）"),
                     (t, 0) => println!("running {t} 个测试（{path}）"),
@@ -1285,16 +1297,23 @@ fn test_cmd(args: &[String]) -> u8 {
         }
     }
     if !list {
-        // 一个测试都没有时才提示；准备阶段就失败的文件已经报过错了，别再补一句误导的话
-        //（`0 passed; 0 failed` 配 FAILED 会让人以为是某个测试挂了）
-        if passed + failed == 0 {
-            if rc == 0 {
+        // `N ignored` 只在真有跳过时出现，没用 ignore 时的输出与之前逐字一致。
+        let ig = if ignored > 0 {
+            format!("; {ignored} ignored")
+        } else {
+            String::new()
+        };
+        // 一个测试都没有、也没有被跳过的才提示；准备阶段就失败的文件已经报过错了，
+        // 别再补一句误导的话（`0 passed; 0 failed` 配 FAILED 会让人以为某个测试挂了）。
+        if passed + failed == 0 && ignored == 0 {
+            // `--ignored` 下每个文件已经说过「没有标 #[ignore] 的测试」，别再补一句。
+            if rc == 0 && !ignored_only {
                 println!("没有找到任何 `#[test]` 函数");
             }
         } else if failed == 0 {
-            println!("\ntest result: ok. {passed} passed; 0 failed");
+            println!("\ntest result: ok. {passed} passed; 0 failed{ig}");
         } else {
-            println!("\ntest result: FAILED. {passed} passed; {failed} failed");
+            println!("\ntest result: FAILED. {passed} passed; {failed} failed{ig}");
         }
     }
     if failed > 0 {
@@ -1323,9 +1342,15 @@ enum Prepared {
         stderr: String,
         /// 该文件的临时产物（C 源与可执行文件），打印阶段收尾时删。
         cleanup: Vec<std::path::PathBuf>,
+        /// 匹配了 filter 但被 ignore 策略跳过的测试数（汇总里报 `N ignored`）。
+        ignored: usize,
     },
     /// 没什么要跑的：`--list` 的清单、没有 `#[test]`、`--filter` 全滤掉。
-    Quiet { stdout: String, stderr: String },
+    Quiet {
+        stdout: String,
+        stderr: String,
+        ignored: usize,
+    },
     /// 准备失败：诊断文本与退出码按文件顺序重放。
     Failed {
         stdout: String,
@@ -1348,7 +1373,13 @@ enum Task {
 ///
 /// `idx` 只用来拼临时文件名：并行下同一进程会同时处理多个文件，两个不同目录里
 /// 同名的 `a.lx` 若共用一个临时名，就会互相覆盖对方正在编译的产物。
-fn prepare_file(path: &str, filter: Option<&str>, list: bool, idx: usize) -> Prepared {
+fn prepare_file(
+    path: &str,
+    filter: Option<&str>,
+    list: bool,
+    ignored_only: bool,
+    idx: usize,
+) -> Prepared {
     // 失败出口就这一个，顺手把「stdout 空、诊断进 stderr」的口径固定下来。
     let failed = |stderr: String, rc: u8| Prepared::Failed {
         stdout: String::new(),
@@ -1356,7 +1387,11 @@ fn prepare_file(path: &str, filter: Option<&str>, list: bool, idx: usize) -> Pre
         rc,
         cleanup: Vec::new(),
     };
-    let quiet = |stdout: String, stderr: String| Prepared::Quiet { stdout, stderr };
+    let quiet = |stdout: String, stderr: String, ignored: usize| Prepared::Quiet {
+        stdout,
+        stderr,
+        ignored,
+    };
     if is_markdown(path) {
         return failed(format!("error: `test` 不支持 Markdown 文件（{path}）\n"), 2);
     }
@@ -1465,32 +1500,59 @@ fn prepare_file(path: &str, filter: Option<&str>, list: bool, idx: usize) -> Pre
     if !doc_err.is_empty() {
         return failed(doc_err, 1);
     }
+    // `--ignored` 只跑 `#[ignore]` 的函数；文档示例没有 ignore 概念，不参与这一轮。
+    if ignored_only {
+        docs.clear();
+    }
 
     if tests.is_empty() && docs.is_empty() {
-        return quiet(String::new(), warn);
+        return quiet(String::new(), warn, 0);
     }
-    // codegen 只要测试名（生成按名字分派的 `test_main`）
+    // codegen 要全部测试名（生成按名字分派的 `test_main`）；被忽略的函数仍在驱动里，
+    // 只是执行阶段不会被点名，所以分派表用的是全部测试，不受 `--ignored` 影响。
     let names: Vec<String> = tests.iter().map(|t| t.name.clone()).collect();
-    let selected: Vec<TestInfo> = tests
+    let filtered: Vec<TestInfo> = tests
         .into_iter()
         .filter(|t| filter.map_or(true, |f| t.name.contains(f)))
         .collect();
     if list {
         let mut out = String::new();
-        for t in &selected {
+        for t in &filtered {
+            // `--list --ignored` 只列被忽略的；光 `--list` 列全部（含标注）
+            if ignored_only && !t.ignored {
+                continue;
+            }
             out.push_str(&test_list_line(t));
             out.push('\n');
         }
         for d in &docs {
             out.push_str(&format!("{}: test（文档示例）\n", doc_name(d)));
         }
-        return quiet(out, warn);
+        return quiet(out, warn, 0);
     }
+    // 默认跳过 `#[ignore]`；`--ignored` 反过来只跑它们。
+    let selected: Vec<TestInfo> = filtered
+        .iter()
+        .filter(|t| t.ignored == ignored_only)
+        .cloned()
+        .collect();
+    // `N ignored` 只在默认模式统计「因为 #[ignore] 没跑的」。对齐 cargo：
+    // `--ignored` 下这些测试反而被跑了，剩余没跑的是被标志过滤，不报 ignored。
+    let skipped = if ignored_only {
+        0
+    } else {
+        filtered.iter().filter(|t| t.ignored).count()
+    };
     if selected.is_empty() && docs.is_empty() {
-        return quiet(
-            format!("{path}: 没有匹配 `{}` 的测试\n", filter.unwrap_or("")),
-            warn,
-        );
+        // 全是「匹配但被跳过」时别说「没有匹配」，那会让人以为 filter 写错了。
+        let stdout = if skipped > 0 {
+            format!("{path}: {skipped} 个测试被 `#[ignore]` 跳过（加 `--ignored` 运行）\n")
+        } else if ignored_only {
+            format!("{path}: 没有标 `#[ignore]` 的测试\n")
+        } else {
+            format!("{path}: 没有匹配 `{}` 的测试\n", filter.unwrap_or(""))
+        };
+        return quiet(stdout, warn, skipped);
     }
 
     // 只有真的选出了 `#[test]` 才需要测试驱动；纯文档示例的文件不编译这一份。
@@ -1572,16 +1634,26 @@ fn prepare_file(path: &str, filter: Option<&str>, list: bool, idx: usize) -> Pre
         snap_path,
         stderr: warn,
         cleanup,
+        ignored: skipped,
     }
 }
 
 /// `--list` 的一行：测试名 + 属性标注（顺序与串行版本一致）。
 fn test_list_line(t: &TestInfo) -> String {
-    let extra = match (t.should_panic, t.snapshot) {
-        (true, true) => "（期望 panic，快照）",
-        (true, false) => "（期望 panic）",
-        (false, true) => "（快照）",
-        (false, false) => "",
+    let mut extras = Vec::new();
+    if t.should_panic {
+        extras.push("期望 panic");
+    }
+    if t.snapshot {
+        extras.push("快照");
+    }
+    if t.ignored {
+        extras.push("忽略");
+    }
+    let extra = if extras.is_empty() {
+        String::new()
+    } else {
+        format!("（{}）", extras.join("，"))
     };
     format!("{}: test{extra}", t.name)
 }
@@ -1916,6 +1988,8 @@ struct TestInfo {
     should_panic: bool,
     /// `#[snapshot]`：stdout 与快照文件比对（`lx test --update` 生成/刷新）。
     snapshot: bool,
+    /// `#[ignore]`：默认跳过；`--ignored` 时只跑这些（对齐 cargo 语义）。
+    ignored: bool,
 }
 
 /// 递归收集 `#[test]` 函数（`mod { … }` 里的也算），名字带上模块路径
@@ -1936,6 +2010,7 @@ fn collect_tests_in(items: &[ast::Item], path: &mut Vec<String>, out: &mut Vec<T
                     name: segs.join("::"),
                     should_panic: f.attrs.iter().any(|a| a.name == "should_panic"),
                     snapshot: f.attrs.iter().any(|a| a.name == "snapshot"),
+                    ignored: f.attrs.iter().any(|a| a.name == "ignore"),
                 });
             }
             ast::Item::Mod(m) => {
@@ -2012,11 +2087,13 @@ mod tests {
                     name: "a".into(),
                     should_panic: false,
                     snapshot: false,
+                    ignored: false,
                 },
                 TestInfo {
                     name: "m::b".into(),
                     should_panic: false,
                     snapshot: false,
+                    ignored: false,
                 },
             ]
         );
@@ -2036,16 +2113,46 @@ mod tests {
                     name: "boom".into(),
                     should_panic: true,
                     snapshot: false,
+                    ignored: false,
                 },
                 TestInfo {
                     name: "snap".into(),
                     should_panic: false,
                     snapshot: true,
+                    ignored: false,
                 },
                 TestInfo {
                     name: "ok".into(),
                     should_panic: false,
                     snapshot: false,
+                    ignored: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn collects_ignore_flag() {
+        let src =
+            "#[test]\n#[ignore]\nfn slow() {}\n#[test]\n#[ignore]\n#[should_panic]\nfn both() {}\n";
+        let mut diags = Vec::new();
+        let toks = crate::lexer::lex(src, &mut diags);
+        let prog = crate::parser::parse_program(&toks, &mut diags);
+        assert!(diags.is_empty(), "{diags:?}");
+        assert_eq!(
+            collect_tests(&prog.items),
+            vec![
+                TestInfo {
+                    name: "slow".into(),
+                    should_panic: false,
+                    snapshot: false,
+                    ignored: true,
+                },
+                TestInfo {
+                    name: "both".into(),
+                    should_panic: true,
+                    snapshot: false,
+                    ignored: true,
                 },
             ]
         );
