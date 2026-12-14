@@ -1410,6 +1410,44 @@ a
     assert_eq!(stdout, want, "stderr:\n{stderr}");
 }
 
+/// `match` 在 enum 上发射成 `switch`，臂里的 break / continue 必须跳出循环本身：
+/// 早期实现直接发 C 的 `break`，被 switch 抢走，退化成一到点就继续下一轮。
+#[test]
+fn core_loop_match_break_jumps_out_of_loop() {
+    let entry = repo_root().join("tests/core/loop_match_break.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = "\
+tail 1
+1
+1
+rest 1
+3
+rest 3
+4
+rest 4
+1
+99
+2
+33
+body 1
+defer 1
+defer 2
+done
+";
+    assert_eq!(stdout, want, "stderr:\n{stderr}");
+}
+
 /// 环境变量：`env(name) -> Option<str>` 缺键走 None（空值是 Some("")），
 /// `set_env(name, value) -> bool` 覆盖写；读回的 str 能进容器、能被 `?` 传递。
 #[test]
@@ -1433,8 +1471,6 @@ fallback
 true
 hello
 world
-true
-0
 1
 world
 world
@@ -1600,4 +1636,41 @@ fn core_io_panic_reports_the_message() {
         "消息里应带路径；stderr:\n{stderr}"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 命令行参数：`lx run 文件 -- b a c` 把 `--` 之后原样透传，`args()` 只给用户参数
+/// （不含程序名），元素能 join / sort；不带 `--` 时是空表。
+#[test]
+fn core_args_passthrough_with_dashdash() {
+    let entry = repo_root().join("tests/core/args_core.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .arg("--")
+        .args(["b", "a", "c"])
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert_eq!(stdout, "3\nb|a|c\na,b,c\n", "stderr:\n{stderr}");
+}
+
+/// 没有 `--` 时 `args()` 是空表（程序名本身也不暴露）。
+#[test]
+fn core_args_empty_without_dashdash() {
+    let entry = repo_root().join("tests/core/args_core.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert_eq!(stdout, "0\n（无参数）\n", "stderr:\n{stderr}");
 }

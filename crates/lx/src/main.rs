@@ -138,6 +138,7 @@ lx — Liuxing 编译器（流星）
   lx build examples/hello.lx --emit-c --c /tmp/hello.c
   lx build examples/multi_file/main.lx --split --emit-c --c /tmp/split
   lx run   examples/closures.lx
+  lx run   examples/hello.lx -- a b        # `--` 之后全部透传给程序（args()）
   lx run   examples/multi_file/main.lx     # 跨文件模块：只跑入口
   lx run   docs/tutorial/03.variables.md        # 只跑含 fn main 的块
   lx fmt   examples/*.lx                        # 就地格式化
@@ -157,7 +158,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("check") => ExitCode::from(check(&args[1..])),
-        Some("build") => ExitCode::from(build(&args[1..], false)),
+        Some("build") => ExitCode::from(build(&args[1..], false, &[])),
         Some("run") => ExitCode::from(run_cmd(&args[1..])),
         Some("fmt") => ExitCode::from(fmt_cmd(&args[1..])),
         Some("test") => ExitCode::from(test_cmd(&args[1..])),
@@ -408,8 +409,10 @@ fn describe_exit(status: &std::process::ExitStatus) -> String {
 }
 
 /// 运行生成的可执行文件：透传退出码（含信号），失败时写一行诊断到 stderr。
-fn run_exe(exe: &std::path::Path) -> u8 {
-    match std::process::Command::new(exe).status() {
+/// `prog_args` 是 `lx run x.lx -- a b` 里 `--` 之后的用户参数，原样交给程序
+/// （程序的 `args()` 拿到的就是它，不含程序名）。
+fn run_exe(exe: &std::path::Path, prog_args: &[String]) -> u8 {
+    match std::process::Command::new(exe).args(prog_args).status() {
         Ok(s) => {
             if let Some(sig) = exit_status_signal(&s) {
                 eprintln!("error: 程序被信号 {sig}（{}）终止", signal_name(sig));
@@ -431,6 +434,7 @@ fn build_split(
     out: Option<String>,
     emit_c: bool,
     run: bool,
+    prog_args: &[String],
     c_out: Option<String>,
     sm: &module::SourceMap,
     cc: &str,
@@ -583,7 +587,7 @@ fn build_split(
         }
     }
     if run {
-        let code = run_exe(&exe_path);
+        let code = run_exe(&exe_path, prog_args);
         let _ = std::fs::remove_file(&exe_path);
         return code;
     }
@@ -610,7 +614,7 @@ fn unit_file_name(key: &str) -> String {
     out
 }
 
-fn build(args: &[String], run: bool) -> u8 {
+fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
     let mut out: Option<String> = None; // -o：可执行文件名/路径
     let mut c_out: Option<String> = None; // --c：C 源码输出路径
     let mut emit_c = false; // 只吐 C，不编译
@@ -755,6 +759,7 @@ fn build(args: &[String], run: bool) -> u8 {
             out.clone(),
             emit_c,
             run,
+            prog_args,
             c_out.clone(),
             &sm,
             &cc,
@@ -844,7 +849,7 @@ fn build(args: &[String], run: bool) -> u8 {
 
     if run {
         // 运行 → 清理临时产物 → 透传退出码（被信号杀掉给 128 + 信号）
-        let code = run_exe(&exe_path);
+        let code = run_exe(&exe_path, prog_args);
         let _ = std::fs::remove_file(&exe_path);
         let _ = std::fs::remove_file(&c_path);
         code
@@ -860,9 +865,17 @@ fn run_cmd(args: &[String]) -> u8 {
     let mut files: Vec<String> = Vec::new();
     let mut split = false;
     let mut bin: Option<String> = None;
+    // `--` 之后的一切都属于被运行的程序（原样透传，含 `-` 开头的），
+    // 之前的部分才是 `run` 自己的源文件与选项——`lx run x.lx a b` 里 a/b
+    // 会被当成第二个源文件，所以程序参数必须写在 `--` 后面。
+    let mut prog_args: Vec<String> = Vec::new();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--" => {
+                prog_args.extend(args[i + 1..].iter().cloned());
+                break;
+            }
             "--split" => split = true,
             "--bin" => {
                 i += 1;
@@ -886,6 +899,19 @@ fn run_cmd(args: &[String]) -> u8 {
                 eprintln!("error: 未知选项 `{other}`");
                 return 2;
             }
+            // 已经给了源文件之后又冒出个既不是 `.lx`/`.md`、也不存在的裸参数：
+            // 十有八九是想给程序传参却漏了 `--`，直接点出来，别让人去找「读取失败」
+            other
+                if !files.is_empty()
+                    && !is_markdown(other)
+                    && !other.ends_with(".lx")
+                    && !std::path::Path::new(other).exists() =>
+            {
+                eprintln!(
+                    "error: `{other}` 既不是源文件也不是选项——要传给程序的参数请写在 `--` 之后（如 `lx run x.lx -- {other}`）"
+                );
+                return 2;
+            }
             _ => files.push(args[i].clone()),
         }
         i += 1;
@@ -903,6 +929,11 @@ fn run_cmd(args: &[String]) -> u8 {
         return 2;
     }
 
+    if !prog_args.is_empty() && files.iter().any(|p| is_markdown(p)) {
+        eprintln!("error: `lx run` 对 Markdown 代码块不接受程序参数（`--` 之后的内容）");
+        return 2;
+    }
+
     let mut rc = 0u8;
     for path in &files {
         if is_markdown(path) {
@@ -914,9 +945,13 @@ fn run_cmd(args: &[String]) -> u8 {
                 }
             }
         } else if split {
-            rc = rc.max(build(&[path.clone(), "--split".to_string()], true));
+            rc = rc.max(build(
+                &[path.clone(), "--split".to_string()],
+                true,
+                &prog_args,
+            ));
         } else {
-            rc = rc.max(build(std::slice::from_ref(path), true));
+            rc = rc.max(build(std::slice::from_ref(path), true, &prog_args));
         }
     }
     rc
@@ -929,6 +964,7 @@ fn run_cmd(args: &[String]) -> u8 {
 fn test_cmd(args: &[String]) -> u8 {
     let mut filter: Option<String> = None;
     let mut list = false;
+    let mut update = false;
     let mut paths: Vec<String> = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -944,6 +980,8 @@ fn test_cmd(args: &[String]) -> u8 {
                 }
             }
             "--list" => list = true,
+            // `--update` 生成/刷新 `#[snapshot]` 测试的快照文件
+            "--update" => update = true,
             other if other.starts_with('-') => {
                 eprintln!("error: 未知选项 `{other}`");
                 return 2;
@@ -992,6 +1030,7 @@ fn test_cmd(args: &[String]) -> u8 {
             f,
             filter.as_deref(),
             list,
+            update,
             &mut passed,
             &mut failed,
         ));
@@ -1016,6 +1055,7 @@ fn test_one_file(
     path: &str,
     filter: Option<&str>,
     list: bool,
+    update: bool,
     passed: &mut usize,
     failed: &mut usize,
 ) -> u8 {
@@ -1069,17 +1109,21 @@ fn test_one_file(
         return 0;
     }
     // codegen 只要测试名（生成按名字分派的 `test_main`）
-    let names: Vec<String> = tests.iter().map(|(n, _)| n.clone()).collect();
-    let selected: Vec<&(String, bool)> = tests
+    let names: Vec<String> = tests.iter().map(|t| t.name.clone()).collect();
+    let selected: Vec<&TestInfo> = tests
         .iter()
-        .filter(|(n, _)| filter.map_or(true, |f| n.contains(f)))
+        .filter(|t| filter.map_or(true, |f| t.name.contains(f)))
         .collect();
     if list {
-        for (n, should_panic) in &selected {
-            if *should_panic {
-                println!("{n}: test（期望 panic）");
+        for t in &selected {
+            if t.should_panic && t.snapshot {
+                println!("{}: test（期望 panic，快照）", t.name);
+            } else if t.should_panic {
+                println!("{}: test（期望 panic）", t.name);
+            } else if t.snapshot {
+                println!("{}: test（快照）", t.name);
             } else {
-                println!("{n}: test");
+                println!("{}: test", t.name);
             }
         }
         return 0;
@@ -1133,17 +1177,45 @@ fn test_one_file(
         }
     }
 
+    // `#[snapshot]` 的期望值存在源文件旁的 `<path>.snap`；这里一次性读进来。
+    let snap_path = snapshot_path(path);
+    let snap_names: std::collections::HashSet<String> = tests
+        .iter()
+        .filter(|t| t.snapshot)
+        .map(|t| t.name.clone())
+        .collect();
+    let snaps = load_snapshots(&snap_path, &snap_names);
+    let mut snap_entries: Vec<(String, String)> = Vec::new();
+
     println!("running {} 个测试（{path}）", selected.len());
-    for (n, should_panic) in &selected {
+    for t in &selected {
+        let n = t.name.as_str();
         // 一测一进程：`assert` / `panic` 失败会非零退出，进程边界天然隔离。
         // `#[should_panic]` 期望退出非零（panic 已触发）；正常返回反而是失败。
-        match std::process::Command::new(&exe_path)
-            .arg(n.as_str())
-            .output()
-        {
-            Ok(o) if o.status.success() != *should_panic => {
-                *passed += 1;
-                println!("test {n} ... ok");
+        match std::process::Command::new(&exe_path).arg(n).output() {
+            Ok(o) if o.status.success() != t.should_panic => {
+                if t.snapshot {
+                    // `#[snapshot]`：还要把 stdout 和快照对齐，不符算失败
+                    let out = normalize_stdout(&o.stdout);
+                    if let Some(reason) =
+                        check_snapshot(&out, snaps.get(n).map(|x| x.as_str()), update, path)
+                    {
+                        *failed += 1;
+                        println!("test {n} ... FAILED");
+                        for line in reason.lines() {
+                            println!("    {line}");
+                        }
+                        continue;
+                    }
+                    if update {
+                        snap_entries.push((t.name.clone(), out));
+                    }
+                    *passed += 1;
+                    println!("test {n} ... ok（快照）");
+                } else {
+                    *passed += 1;
+                    println!("test {n} ... ok");
+                }
             }
             Ok(o) => {
                 *failed += 1;
@@ -1153,7 +1225,7 @@ fn test_one_file(
                 for line in out.lines().chain(err.lines()) {
                     println!("    {line}");
                 }
-                if *should_panic {
+                if t.should_panic {
                     println!("    （期望 panic，但测试正常返回）");
                 } else if exit_status_signal(&o.status).is_some()
                     || (o.stdout.is_empty() && o.stderr.is_empty())
@@ -1169,26 +1241,139 @@ fn test_one_file(
     }
     let _ = std::fs::remove_file(&exe_path);
     let _ = std::fs::remove_file(&c_path);
+
+    // `--update` 模式：把通过用例的 stdout 写回快照文件（失败的不写）。
+    if update && !snap_entries.is_empty() {
+        match write_snapshots(&snap_path, &snap_entries) {
+            Ok(n) => println!("已更新 {n} 个快照（{snap_path}）"),
+            Err(e) => {
+                eprintln!("error: 写入快照文件 `{snap_path}` 失败: {e}");
+                return 1;
+            }
+        }
+    }
     0
 }
 
+/// 快照文件路径：源文件旁的 `<源文件名>.snap`（不带 `.lx` 后缀，
+/// 免得目录展开时把快照当成测试源再跑一遍）。
+fn snapshot_path(path: &str) -> String {
+    format!("{path}.snap")
+}
+
+/// 归一化测试进程的 stdout：Windows 的 `println` 输出 CRLF，统一成 LF 再比对。
+fn normalize_stdout(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).replace("\r\n", "\n")
+}
+
+/// 读快照文件：按 `<<< 测试名 >>>` 头分段，返回「测试名 → 期望 stdout（LF）」。
+/// 只认名字出现在 `expected` 里的头（且第一次出现的），测试输出本身像头行也不会误切。
+fn load_snapshots(
+    path: &str,
+    expected: &std::collections::HashSet<String>,
+) -> std::collections::HashMap<String, String> {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return std::collections::HashMap::new();
+    };
+    let mut out = std::collections::HashMap::new();
+    let mut cur: Option<String> = None;
+    let mut buf = String::new();
+    for line in raw.split_inclusive('\n') {
+        let header = line
+            .strip_prefix("<<< ")
+            .and_then(|s| s.strip_suffix(" >>>\n"))
+            .map(|s| s.to_string());
+        if let Some(name) = header.filter(|name| expected.contains(name))
+            && out.insert(name.clone(), String::new()).is_none()
+        {
+            if let Some(prev) = cur.take() {
+                out.insert(prev, std::mem::take(&mut buf));
+            } else {
+                buf.clear();
+            }
+            cur = Some(name);
+        } else {
+            buf.push_str(line);
+        }
+    }
+    if let Some(prev) = cur {
+        out.insert(prev, buf);
+    }
+    out
+}
+
+/// 比对 `#[snapshot]` 测试的 stdout 与快照；`None` 表示通过。
+/// `update` 模式下不比（直接写回），失败原因里带上刷新命令。
+/// 尾部换行差一个不算变（`print` 与 `println` 同内容视为一致）。
+fn check_snapshot(
+    actual: &str,
+    expected: Option<&str>,
+    update: bool,
+    path: &str,
+) -> Option<String> {
+    if update {
+        return None;
+    }
+    match expected {
+        None => Some(format!("缺少快照；用 `lx test --update {path}` 生成")),
+        Some(want) if trim_one_nl(want) == trim_one_nl(actual) => None,
+        Some(want) => Some(format!(
+            "快照不符；用 `lx test --update {path}` 刷新\n--- 快照 ---\n{want}--- 实际 ---\n{actual}"
+        )),
+    }
+}
+
+/// 去掉最多一个尾部换行（`print` 与 `println` 的同内容视为一致）。
+fn trim_one_nl(s: &str) -> &str {
+    s.strip_suffix('\n').unwrap_or(s)
+}
+
+/// 写快照文件：文件头注释 + 每个 `#[snapshot]` 测试一段。返回写入的测试数。
+/// 每段内容保证以换行结尾（没有就补一个），这样段与段的 `<<< 名 >>>` 头各占一行。
+fn write_snapshots(path: &str, entries: &[(String, String)]) -> std::io::Result<usize> {
+    let mut s = String::new();
+    s.push_str("# lx test 快照文件：由 `lx test --update` 生成，别手工改。\n");
+    s.push_str("# 每个标了 `#[snapshot]` 的测试一段，名字带模块路径。\n\n");
+    for (n, out) in entries {
+        s.push_str(&format!("<<< {n} >>>\n"));
+        s.push_str(out);
+        if !out.ends_with('\n') {
+            s.push('\n');
+        }
+    }
+    std::fs::write(path, s)?;
+    Ok(entries.len())
+}
+
+/// 一个 `#[test]` 函数在驱动器里的身份：名字带模块路径，加上两个可选标记。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TestInfo {
+    name: String,
+    /// `#[should_panic]`：期望 panic，测试进程非零退出才通过。
+    should_panic: bool,
+    /// `#[snapshot]`：stdout 与快照文件比对（`lx test --update` 生成/刷新）。
+    snapshot: bool,
+}
+
 /// 递归收集 `#[test]` 函数（`mod { … }` 里的也算），名字带上模块路径
-/// （`m::ok`），与 sema 的全路径视图一致；`bool` 表示该测试是否标了
-/// `#[should_panic]`（期望 panic，非零退出才通过，见 run 循环）。
-fn collect_tests(items: &[ast::Item]) -> Vec<(String, bool)> {
+/// （`m::ok`），与 sema 的全路径视图一致。
+fn collect_tests(items: &[ast::Item]) -> Vec<TestInfo> {
     let mut out = Vec::new();
     collect_tests_in(items, &mut Vec::new(), &mut out);
     out
 }
 
-fn collect_tests_in(items: &[ast::Item], path: &mut Vec<String>, out: &mut Vec<(String, bool)>) {
+fn collect_tests_in(items: &[ast::Item], path: &mut Vec<String>, out: &mut Vec<TestInfo>) {
     for it in items {
         match it {
             ast::Item::Fn(f) if f.attrs.iter().any(|a| a.name == "test") => {
                 let mut segs = path.clone();
                 segs.push(f.name.clone());
-                let should_panic = f.attrs.iter().any(|a| a.name == "should_panic");
-                out.push((segs.join("::"), should_panic));
+                out.push(TestInfo {
+                    name: segs.join("::"),
+                    should_panic: f.attrs.iter().any(|a| a.name == "should_panic"),
+                    snapshot: f.attrs.iter().any(|a| a.name == "snapshot"),
+                });
             }
             ast::Item::Mod(m) => {
                 if let Some(inner) = &m.items {
@@ -1204,7 +1389,7 @@ fn collect_tests_in(items: &[ast::Item], path: &mut Vec<String>, out: &mut Vec<(
 
 #[cfg(test)]
 mod tests {
-    use super::{collect_tests, temp_exe_file_name};
+    use super::{TestInfo, collect_tests, temp_exe_file_name};
 
     #[test]
     fn normal_exit_keeps_its_code() {
@@ -1259,20 +1444,47 @@ mod tests {
         // 测试名带模块路径，与 sema 的全路径键一致
         assert_eq!(
             collect_tests(&prog.items),
-            vec![("a".to_string(), false), ("m::b".to_string(), false)]
+            vec![
+                TestInfo {
+                    name: "a".into(),
+                    should_panic: false,
+                    snapshot: false,
+                },
+                TestInfo {
+                    name: "m::b".into(),
+                    should_panic: false,
+                    snapshot: false,
+                },
+            ]
         );
     }
 
     #[test]
-    fn collects_should_panic_flag() {
-        let src = "#[test]\n#[should_panic]\nfn boom() {}\n#[test]\nfn ok() {}\n";
+    fn collects_should_panic_and_snapshot_flags() {
+        let src = "#[test]\n#[should_panic]\nfn boom() {}\n#[test]\n#[snapshot]\nfn snap() {}\n#[test]\nfn ok() {}\n";
         let mut diags = Vec::new();
         let toks = crate::lexer::lex(src, &mut diags);
         let prog = crate::parser::parse_program(&toks, &mut diags);
         assert!(diags.is_empty(), "{diags:?}");
         assert_eq!(
             collect_tests(&prog.items),
-            vec![("boom".to_string(), true), ("ok".to_string(), false)]
+            vec![
+                TestInfo {
+                    name: "boom".into(),
+                    should_panic: true,
+                    snapshot: false,
+                },
+                TestInfo {
+                    name: "snap".into(),
+                    should_panic: false,
+                    snapshot: true,
+                },
+                TestInfo {
+                    name: "ok".into(),
+                    should_panic: false,
+                    snapshot: false,
+                },
+            ]
         );
     }
 

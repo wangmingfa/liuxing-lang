@@ -142,16 +142,22 @@ CC=gcc-14 ./target/debug/lx check docs/tutorial/*.md --verify-output
 两个人做同一件事是并行开发里最贵的浪费（实现一遍、测试一遍、还要在合并时丢掉
 一份）。所有任务都登记在 [`.agents/TASKS.md`](.agents/TASKS.md)，下面几条是硬规则。
 
-- **开工前先盘点**（每次动手都做，不只是会话开始）：
+- **开工前先盘点**（每次动手都做，不只是会话开始）——先确认**没有别的 worktree / 分支
+  已经在做同一件事**，再开工。三条信号一起看，只看一条会漏：
 
   ```sh
   git fetch origin
   git log --oneline -15 origin/main          # 别人刚做了什么
-  git branch -r --no-merged origin/main     # 谁手上还有活
+  git branch -r --no-merged origin/main     # 谁手上还有活（远端分支 = 活着的 worktree）
+  git worktree list                          # 本机还有哪些工位、各自在哪个分支
   git log --oneline -3 -- .agents/TASKS.md  # 看板最新认领
   ```
 
-  然后读 `.agents/TASKS.md` 的「进行中」表。
+  然后读 `.agents/TASKS.md` 的「进行中」表。三条信号各有盲区：`git branch -r
+  --no-merged` 只看到**远端已推**的分支（本地还没推的 WIP 看不见）、`git worktree
+  list` 只看到**本机**的工位（别的机器上的 worktree 看不见）、看板可能过期。三者取
+  「并集」并叠加下面的「先查重再开工」——任何一条对得上，都说明可能有人在做，换
+  任务或去做它的下游，别重做。
 
 - **认领 = 往看板追加一行 + 提交**。owner 写自己的名字，分支写实际在用的分支，
   涉及文件写清准备动哪几个；提交说明 `chore(tasks): 认领 <任务>`。只追加自己的

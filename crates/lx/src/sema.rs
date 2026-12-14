@@ -1538,6 +1538,18 @@ impl Checker {
                 f.span,
             );
         }
+        if f.attrs.iter().any(|a| a.name == "snapshot") && !f.attrs.iter().any(|a| a.name == "test")
+        {
+            // `#[snapshot]` 只对 `#[test]` 函数有意义：标在别的函数上没有快照可比。
+            self.err_at(
+                "LX0289",
+                format!(
+                    "`#[snapshot]` 只能用在 `#[test]` 函数上；`{}` 不是测试函数",
+                    f.name
+                ),
+                f.span,
+            );
+        }
         if f.is_async && impl_target.is_some() {
             // v0 只有顶层 async fn 落地（M6）；方法的状态机捕获 self 暂不开放
             self.err_at(
@@ -4506,6 +4518,18 @@ impl Checker {
                         is_mut: false,
                         params: vec![Ty::Int(IntTy::I64)],
                         ret: Box::new(Ty::Unit),
+                    };
+                }
+                // 标准库广度：命令行参数。`args()` 只给用户参数（不含程序名），
+                // 空参启动时是空 `Vec`；测试驱动下恒为空表。
+                "args" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![],
+                        ret: Box::new(Ty::Named {
+                            name: "Vec".into(),
+                            args: vec![Ty::Str],
+                        }),
                     };
                 }
                 // 标准库广度：墙钟。`unix_sec`/`unix_ms` 是 UTC epoch（受系统调时
