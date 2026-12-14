@@ -1350,3 +1350,95 @@ fn for_tuple_binding_matches_expectation() {
 ";
     assert_eq!(stdout, want, "stderr:\n{stderr}");
 }
+
+/// 一次性文件读写（§17.x）：写 → 读 → 追加 → 空文件 → 缺文件 → 覆盖写。
+/// 工作目录切到临时目录，用例里的相对路径不会落到仓库里。
+#[test]
+fn core_io_file_roundtrip() {
+    let entry = repo_root().join("tests/core/io.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+    let dir = std::env::temp_dir().join(format!("lx_io_case_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("建临时目录失败");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = "\
+9
+9
+4
+13
+0
+0
+err
+1
+z
+";
+    assert_eq!(stdout, want, "stderr:\n{stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `read_line()`：喂两行 + EOF，第三轮应得 `None`。
+#[test]
+fn core_io_read_line_stops_at_eof() {
+    use std::io::Write;
+    let entry = repo_root().join("tests/core/io_stdin.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("启动 lx 失败");
+    child
+        .stdin
+        .take()
+        .expect("拿不到 stdin")
+        .write_all(b"abc\ndef\n")
+        .expect("写 stdin 失败");
+    let out = child.wait_with_output().expect("等待 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert_eq!(stdout, "abc\ndef\neof\n", "stderr:\n{stderr}");
+}
+
+/// `read_file_or_panic`：缺文件时 panic，消息里带路径。
+#[test]
+fn core_io_panic_reports_the_message() {
+    let entry = repo_root().join("tests/core/io_panic.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+    let dir = std::env::temp_dir().join(format!("lx_io_panic_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("建临时目录失败");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "应当 panic；stderr:\n{stderr}");
+    assert!(
+        stderr.contains("panic:"),
+        "缺少 panic 前缀；stderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("io_never_exists.txt"),
+        "消息里应带路径；stderr:\n{stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
