@@ -9,7 +9,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| 伪随机数 `random()` / `rand_range(lo, hi)` / `seed(n)`：线程私有 xorshift64*，不抢全局锁；半开区间 `[lo, hi)`，空区间 panic；`seed` 让序列可复现 | workbuddy-agent | wb/random | 12-14 08:35 | `crates/lx/src/sema.rs`、`codegen.rs`（内建 + C helper）、`docs/tutorial/18.runtime.md`、`tests/core/` |
+| （空）本表无进行中任务；下一项从「待认领」池挑 | — | — | — | — |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -68,13 +68,14 @@
 - `Set` 是否要从内置迁到 `core/set.lx` 自写（现在全靠代码生成的特殊处理）。
 - `Map::get(k) -> Option<V>` 要不要做：按值给要求 `V: Copy`，否则得给 `Option<&V>`（借用进 `Option` 又是一整套规则）。
 - Unicode 排进 v1 还是 v1.5：影响 `str` 下标、`char` 宽度、`split` 语义，定了才好排 P3 那条；也决定 P2 整数类型里 `char`/`u8` 的口径怎么收。
-- 系统接口的优先级：P1 文件 I/O 最小集（读文件/写文件/stdin）先上，还是等 P3「系统接口分层」设计稿一起做？前者能让 lx 尽快写出实用程序，后者能避免接口返工，要作者拍板。拆分出的 P2 argv/随机数/墙钟时间不依赖这份设计稿，可直接排（env 已按「缺键 `Option`、空值是合法值」的口径落地，见已完成表）。
+- 系统接口的优先级：P1 文件 I/O 最小集（读文件/写文件/stdin）先上，还是等 P3「系统接口分层」设计稿一起做？前者能让 lx 尽快写出实用程序，后者能避免接口返工，要作者拍板。拆分出的 P2 argv/墙钟时间不依赖这份设计稿，可直接排（env、随机数已按最小集落地，见已完成表）。
 - 包管理要不要做远程 registry：本地路径依赖已够教程与 examples，做 registry 是多轮大工程；定 v1 不做的话，把「本地依赖」写成永久能力边界即可。
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| 伪随机数内建：`random(): i64` 非负、`rand_range(lo, hi): i64` 半开 `[lo, hi)`（空区间 panic，与 `0..n` 口径一致）、`seed(n)` 固定线程序列。状态 `static __thread uint64_t`（xorshift64* + 乘常数，不进 GC、不抢锁），不播种按单调时钟 + 栈地址自动播种；拒绝采样消取模偏差。`tests/core/random_core.lx` 8 行断言（同种子可复现/不同种子不同/500 次落界且 10 值都出现/负数区间/单元素区间/random 非负），教程 18.13 两行输出经校验，四条门禁全绿（655 项测试） | workbuddy-agent | wb/random | 12-14 08:48 | `7c9ecb1` |
 | 环境变量内建：`env(name): Option<str>` 缺键 `None`（空值是 `Some("")`，与 `Map::get` 一个口径）、`set_env(name, value): bool` 只改当前进程；C 侧 `getenv` 的指针复制进 GC 堆再包 `lx_str`，Windows 走 `_putenv_s`。`tests/core/env_core.lx` 12 行断言（缺键/覆盖写/空值/进 `Vec<str>`/`match`/`?`），教程 18.12 三行输出经校验，四条门禁全绿（653 项测试） | workbuddy-agent | wb/env-var | 12-13 23:36 | `762da31` |
 | `Vec::swap_remove(i)`：O(1) 不保序摘除——末尾元素换到 `i` 再 `pop`，与 `remove` 的保序 O(n) 对照；越界返回 `Option::None`（对齐 `remove`，不 panic）。`tests/core/vec_mut.lx` 补 9 行断言（中间摘除/摘末尾等价 pop/越界不动/struct 非 Copy 搬移），教程 8.16 补方法表与新示例（输出 5 行经校验），四条门禁全绿（651 项测试） | workbuddy-agent | wb/vec-swap-remove | 12-13 23:10 | `fe1c4a9` |
 | 循环体里的 move 记账不再泄漏到循环之后：`while flag { let g = v; return }` 之后再 `println(v.len())` 不再报 `LX0201`。做法是把块级收尾属性拆成两件——`last_block_no_ft`（不落回，`if`/`match` 汇合用）与 `last_block_exits_fn`（所有路径退出函数，只由 `return` 或各分支都退出函数的 `if`/`match` 置起）——循环体只丢 `exits_fn` 的记账；`break`/`continue` 虽不落回块尾但会回到循环外/循环头，它们离体那一刻的移动由 `note_loop_exit` 记进 `loop_exit` 栈，循环收尾再并进合并（`if c { let g = v; break }` 之后用 `v` 仍报，与 Rust 同口径）。`loop` 语句类型虽是 `Never`，但带 `break` 时会落回，判 `no_ft` 时排除。+3 sema 回归测试、教程 13「循环体怎么合并」段与正/反例、README 648 计数 | doubao-agent | doubao | 12-13 23:10 | `65cc737` |
