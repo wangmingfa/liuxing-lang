@@ -9,7 +9,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| （空） | | | | |
+| 补齐整数宽度：`i8`/`i16`/`u8`/`u16` + `isize`→`int64_t`（`usize` 不动），字面量超范围报 `LX0304` | xiaobai | xiaobai/int-widths | 12-14 12:35 | `crates/lx/src/codegen.rs`、`sema.rs`、`README.md`、`docs/tutorial/04.scalars.md`、`docs/tutorial/18.runtime.md`、`tests/core/int_widths.lx` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
