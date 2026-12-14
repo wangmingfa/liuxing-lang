@@ -27,7 +27,7 @@
 
 | 优先级 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- | --- |
-| P2 | 惰性 `Iter` 缺 `chain` / `rev` / `step_by`（现有 map/filter/take/skip/enumerate/zip，消费端 next/collect/fold/count/nth/last 齐了） | 中 | `crates/lx/src/codegen.rs`（惰性链） | `rev`/`step_by` 要给句柄加反向/步长状态 |
+| P2 | 惰性 `Iter` 缺 `rev` / `flat_map`（适配器 map/filter/take/skip/enumerate/zip/chain/step_by 齐了，消费端 next/collect/fold/count/nth/last 也齐） | 中 | `crates/lx/src/codegen.rs`（惰性链） | `rev` 要么给句柄加反向状态（要能把上游整体缓冲），要么落成「collect 后倒序」的显式降级，先定口径 |
 | P2 | sema unit 值错误文案自相矛盾：`let u = f()` 后 `g(u)` 报「期望 `()`，实际 `()`」 | 小 | `crates/lx/src/sema.rs` | 用户 12-12 明确「本轮不动」；边界一句话：unit 能绑不能传，文案就按这句写（xiaobai 提，原文保留） |
 | P2 | trait 能力有限：无 `dyn Trait`、关联类型、默认方法体、trait 继承（教程 12.traits.md:105、18.runtime.md:69；SPEC D-05 明确 v0 不做 trait object） | 大 | `crates/lx/src/sema.rs`、`codegen.rs`、`docs/design/SPEC-CORE.md` | 12-13 全局差距盘点新增；设计先行：单态化下 `dyn Trait` 要引入 vtable 与胖指针，是 P3 级改造；先把默认方法体/关联类型这类增量补上，别一次全做 |
 | P2 | 整数类型不完整：`i8`/`i16`/`u8`/`u16`/`isize` 尚不可用（教程 18.runtime.md:70），`char` 是有符号单字节、`char as u8` 被 `LX0235` 拒 | 中 | `crates/lx/src/lexer.rs`、`sema.rs`、`codegen.rs` | 12-13 全局差距盘点新增；先定各类型 C 侧映射与字面量后缀，再放开 `as` 转换；与 Unicode 决策（P3）联动，别各改一半 |
