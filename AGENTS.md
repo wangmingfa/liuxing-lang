@@ -57,13 +57,13 @@
   cd /Volumes/Data/Projects/liuxing-lang-doubao   # 你的 worktree，先把门禁跑完
   source env.sh
   cargo test -p lx                                # 单元 + core_std + shadow_std + split_core
-  ./target/debug/lx check docs/tutorial/*.md --verify-output
+  ./target/debug/lx check docs/tutorial/*.md docs/design/*.md --verify-output
   ./target/debug/lx fmt --check core/*.lx examples/*.lx tests/core/*.lx
   cargo fmt --check
 
   cd /Volumes/Data/Projects/liuxing-lang           # 主仓库，跑在 main 上
   git merge <你的分支> --no-edit
-  cargo test -p lx && ./target/debug/lx check docs/tutorial/*.md --verify-output
+  cargo test -p lx && ./target/debug/lx check docs/tutorial/*.md docs/design/*.md --verify-output
   git push origin main                             # 只有上面跑绿才允许 push
   cd - && git push origin <你的分支>
   git merge main --no-edit                         # 反合：保持分支与 main 同步
@@ -101,7 +101,7 @@
 
 ```sh
 cargo test -p lx                                              # 单元 + core_std / shadow_std / split_core
-./target/debug/lx check docs/tutorial/*.md --verify-output    # 文档代码块与行尾输出注释
+./target/debug/lx check docs/tutorial/*.md docs/design/*.md --verify-output    # 文档代码块与行尾输出注释（教程 + 设计稿）
 ./target/debug/lx fmt --check core/*.lx examples/*.lx tests/core/*.lx
 cargo fmt --check
 ```
@@ -119,7 +119,7 @@ CI 还会跑 Tree-sitter 语料和 macos-15-intel，本地复现不了，靠上�
 
 ```sh
 brew install gcc    # 一次到位，之后 CC=gcc-14
-CC=gcc-14 ./target/debug/lx check docs/tutorial/*.md --verify-output
+CC=gcc-14 ./target/debug/lx check docs/tutorial/*.md docs/design/*.md --verify-output
 ```
 
 改动触及 C 前导 / 宏 / 平台分支时，这一条不是可选项。

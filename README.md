@@ -82,7 +82,7 @@ lx test examples/ --filter vec     # 目录里名字含 vec 的测试
 
 ## 文档代码块
 
-教程 `docs/tutorial/` 里的示例是活的：`lx check docs/tutorial/*.md` 把每个 lx 围栏块当成独立编译单元检查，`lx run docs/tutorial/*.md` 把能运行的那部分真的跑一遍。诊断行号直接指向 `.md` 里的真实行，不是块内偏移。
+教程 `docs/tutorial/` 与设计稿 `docs/design/` 里的示例都是活的：`lx check docs/tutorial/*.md docs/design/*.md` 把每个 lx 围栏块当成独立编译单元检查，`lx run docs/tutorial/*.md` 把教程里能运行的那部分真的跑一遍。诊断行号直接指向 `.md` 里的真实行，不是块内偏移。
 
 再带上 `--verify-output`，会把每块真的执行一遍，逐行核对行尾的 `// 输出` 注释。注释里写的就是实际结果，改了语言行为却忘了改注释时会直接报错。目前 18 章有 52 个块、137 行输出参与核对。
 
@@ -122,7 +122,13 @@ lx test examples/ --filter vec     # 目录里名字含 vec 的测试
 
 `run` 里分三种结果：正常执行、失败（前端或 `cc` 报错）、超出代码生成覆盖范围（前端过了但 C99 生成不了，属实现限制，不计为文档错误）。
 
-CI 里跑 `lx check docs/tutorial/*.md` 即可挡住“改了语言行为、文档没跟上”。
+CI 里跑 `lx check docs/tutorial/*.md docs/design/*.md` 即可挡住“改了语言行为、文档没跟上”。
+
+**设计稿的门禁口径**：`docs/design/` 描述的是目标语法，不可能全部可编译——闭包参数类型推断、
+`fn(...) { ... }` 匿名函数、`defer`、`fn mut(...)` 的借用调用目前都还没实现。这类块标 `no-run`，
+并在块首用一行注释写清卡在哪条能力上；实现落地后删掉标记就自动变成真门禁。设计稿里已经能编译的
+部分（类型语法、已实现的闭包形式、`Vec` 基本操作）正常参与检查，改坏了会当场变红；演示「旧行为
+不再合法」的块标 `should-fail`，将来语义再变也能发现。当前 44 个块里 12 个真检查、32 个显式跳过。
 
 ## 格式化（`lx fmt`）
 
@@ -153,7 +159,7 @@ lx fmt examples/hello.lx --stdout # 结果打到标准输出，不落盘
 ./lx.sh build examples/hello.lx                  # → examples/hello
 ./lx.sh build examples/hello.lx --emit-c         # → examples/hello.c（只看 C）
 ./lx.sh run   examples/hello.lx          # → Hello, Liuxing / 3
-./lx.sh check docs/tutorial/*.md --verify-output  # 检查教程并核对每行输出注释
+./lx.sh check docs/tutorial/*.md docs/design/*.md --verify-output  # 检查教程与设计稿代码块
 ```
 
 - 自动加载 `env.sh` 里的 Rust 工具链（交互式 zsh 已有的话不会重复设置）。
@@ -168,7 +174,7 @@ lx fmt examples/hello.lx --stdout # 结果打到标准输出，不落盘
 
 GitHub Actions 配置在 `.github/workflows/`：
 
-- `ci.yml`：`push main`、`pull_request`、手动触发都跑。必过门禁是四平台（`ubuntu-latest`、`macos-15-intel`、`macos-latest`、`windows-latest`）的 `cargo build` / `cargo test`、教程代码块的 `lx check docs/tutorial/*.md --verify-output`、示例冒烟，以及 tree-sitter 语料测试。Windows runner 只有 MinGW 的 `gcc`、没有 `cc` 别名，job 里显式设 `CC=gcc`；调用编译器统一走 `cargo run`，避开 `lx.sh` 不带 `.exe` 的路径问题。`rustfmt` / `clippy` 单独一个 job，**只报告、不阻断**——存量告警清理完再转为门禁。
+- `ci.yml`：`push main`、`pull_request`、手动触发都跑。必过门禁是四平台（`ubuntu-latest`、`macos-15-intel`、`macos-latest`、`windows-latest`）的 `cargo build` / `cargo test`、教程与设计稿代码块的 `lx check docs/tutorial/*.md docs/design/*.md --verify-output`、示例冒烟，以及 tree-sitter 语料测试。Windows runner 只有 MinGW 的 `gcc`、没有 `cc` 别名，job 里显式设 `CC=gcc`；调用编译器统一走 `cargo run`，避开 `lx.sh` 不带 `.exe` 的路径问题。`rustfmt` / `clippy` 单独一个 job，**只报告、不阻断**——存量告警清理完再转为门禁。
 - `release.yml`：推 `v*` tag 或在 Actions 页面手动输入版本号触发。先校验 tag／输入版本与 `crates/lx/Cargo.toml` 一致，再四平台构建 `lx`，最后汇总上传到一个 GitHub Release。
 
 发布一个版本：
