@@ -138,6 +138,7 @@ lx — Liuxing 编译器（流星）
   lx build examples/hello.lx --emit-c --c /tmp/hello.c
   lx build examples/multi_file/main.lx --split --emit-c --c /tmp/split
   lx run   examples/closures.lx
+  lx run   examples/hello.lx -- a b        # `--` 之后全部透传给程序（args()）
   lx run   examples/multi_file/main.lx     # 跨文件模块：只跑入口
   lx run   docs/tutorial/03.variables.md        # 只跑含 fn main 的块
   lx fmt   examples/*.lx                        # 就地格式化
@@ -157,7 +158,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("check") => ExitCode::from(check(&args[1..])),
-        Some("build") => ExitCode::from(build(&args[1..], false)),
+        Some("build") => ExitCode::from(build(&args[1..], false, &[])),
         Some("run") => ExitCode::from(run_cmd(&args[1..])),
         Some("fmt") => ExitCode::from(fmt_cmd(&args[1..])),
         Some("test") => ExitCode::from(test_cmd(&args[1..])),
@@ -408,8 +409,10 @@ fn describe_exit(status: &std::process::ExitStatus) -> String {
 }
 
 /// 运行生成的可执行文件：透传退出码（含信号），失败时写一行诊断到 stderr。
-fn run_exe(exe: &std::path::Path) -> u8 {
-    match std::process::Command::new(exe).status() {
+/// `prog_args` 是 `lx run x.lx -- a b` 里 `--` 之后的用户参数，原样交给程序
+/// （程序的 `args()` 拿到的就是它，不含程序名）。
+fn run_exe(exe: &std::path::Path, prog_args: &[String]) -> u8 {
+    match std::process::Command::new(exe).args(prog_args).status() {
         Ok(s) => {
             if let Some(sig) = exit_status_signal(&s) {
                 eprintln!("error: 程序被信号 {sig}（{}）终止", signal_name(sig));
@@ -431,6 +434,7 @@ fn build_split(
     out: Option<String>,
     emit_c: bool,
     run: bool,
+    prog_args: &[String],
     c_out: Option<String>,
     sm: &module::SourceMap,
     cc: &str,
@@ -583,7 +587,7 @@ fn build_split(
         }
     }
     if run {
-        let code = run_exe(&exe_path);
+        let code = run_exe(&exe_path, prog_args);
         let _ = std::fs::remove_file(&exe_path);
         return code;
     }
@@ -610,7 +614,7 @@ fn unit_file_name(key: &str) -> String {
     out
 }
 
-fn build(args: &[String], run: bool) -> u8 {
+fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
     let mut out: Option<String> = None; // -o：可执行文件名/路径
     let mut c_out: Option<String> = None; // --c：C 源码输出路径
     let mut emit_c = false; // 只吐 C，不编译
@@ -755,6 +759,7 @@ fn build(args: &[String], run: bool) -> u8 {
             out.clone(),
             emit_c,
             run,
+            prog_args,
             c_out.clone(),
             &sm,
             &cc,
@@ -844,7 +849,7 @@ fn build(args: &[String], run: bool) -> u8 {
 
     if run {
         // 运行 → 清理临时产物 → 透传退出码（被信号杀掉给 128 + 信号）
-        let code = run_exe(&exe_path);
+        let code = run_exe(&exe_path, prog_args);
         let _ = std::fs::remove_file(&exe_path);
         let _ = std::fs::remove_file(&c_path);
         code
@@ -860,9 +865,17 @@ fn run_cmd(args: &[String]) -> u8 {
     let mut files: Vec<String> = Vec::new();
     let mut split = false;
     let mut bin: Option<String> = None;
+    // `--` 之后的一切都属于被运行的程序（原样透传，含 `-` 开头的），
+    // 之前的部分才是 `run` 自己的源文件与选项——`lx run x.lx a b` 里 a/b
+    // 会被当成第二个源文件，所以程序参数必须写在 `--` 后面。
+    let mut prog_args: Vec<String> = Vec::new();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--" => {
+                prog_args.extend(args[i + 1..].iter().cloned());
+                break;
+            }
             "--split" => split = true,
             "--bin" => {
                 i += 1;
@@ -886,6 +899,19 @@ fn run_cmd(args: &[String]) -> u8 {
                 eprintln!("error: 未知选项 `{other}`");
                 return 2;
             }
+            // 已经给了源文件之后又冒出个既不是 `.lx`/`.md`、也不存在的裸参数：
+            // 十有八九是想给程序传参却漏了 `--`，直接点出来，别让人去找「读取失败」
+            other
+                if !files.is_empty()
+                    && !is_markdown(other)
+                    && !other.ends_with(".lx")
+                    && !std::path::Path::new(other).exists() =>
+            {
+                eprintln!(
+                    "error: `{other}` 既不是源文件也不是选项——要传给程序的参数请写在 `--` 之后（如 `lx run x.lx -- {other}`）"
+                );
+                return 2;
+            }
             _ => files.push(args[i].clone()),
         }
         i += 1;
@@ -903,6 +929,11 @@ fn run_cmd(args: &[String]) -> u8 {
         return 2;
     }
 
+    if !prog_args.is_empty() && files.iter().any(|p| is_markdown(p)) {
+        eprintln!("error: `lx run` 对 Markdown 代码块不接受程序参数（`--` 之后的内容）");
+        return 2;
+    }
+
     let mut rc = 0u8;
     for path in &files {
         if is_markdown(path) {
@@ -914,9 +945,13 @@ fn run_cmd(args: &[String]) -> u8 {
                 }
             }
         } else if split {
-            rc = rc.max(build(&[path.clone(), "--split".to_string()], true));
+            rc = rc.max(build(
+                &[path.clone(), "--split".to_string()],
+                true,
+                &prog_args,
+            ));
         } else {
-            rc = rc.max(build(std::slice::from_ref(path), true));
+            rc = rc.max(build(std::slice::from_ref(path), true, &prog_args));
         }
     }
     rc
