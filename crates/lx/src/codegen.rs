@@ -7025,9 +7025,8 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                     "iter" | "iter_mut" | "keys" | "values" | "pairs" | "values_mut" => {
                         args.is_empty()
                     }
-                    "map" | "filter" | "take" | "skip" | "enumerate" | "zip" => {
-                        self.is_iter_expr(base)
-                    }
+                    "map" | "filter" | "take" | "skip" | "enumerate" | "zip" | "chain"
+                    | "step_by" => self.is_iter_expr(base),
                     _ => false,
                 },
                 _ => false,
@@ -15486,6 +15485,62 @@ static void __N___clear(__N__ *m) {
                             );
                             return (expr, Some(CTy::Named(oh)));
                         }
+                        // B9.2b：两条链首尾相接——先掏完 `a`，再接 `b`（同 Rust `chain`）
+                        "chain" => {
+                            let Some(a) = args.first() else {
+                                self.err("LX0251", "`chain` 需要 1 个迭代器参数", span);
+                                return ("0".into(), Some(CTy::Named(hname)));
+                            };
+                            let (oc, ot) = self.expr(a);
+                            let on = match &ot {
+                                Some(CTy::Named(m)) if self.iter_elem.contains_key(m) => m.clone(),
+                                _ => {
+                                    self.err("LX0251", "`chain` 只接受另一个 `Iter`", span);
+                                    return ("0".into(), Some(CTy::Named(hname)));
+                                }
+                            };
+                            if self.iter_elem[&on] != elem {
+                                self.err("LX0251", "`chain` 两侧元素类型必须一致", span);
+                                return ("0".into(), Some(CTy::Named(hname)));
+                            }
+                            self.block_id += 1;
+                            let id = self.block_id;
+                            let expr = self.iter_state_expr(
+                                id,
+                                &format!("{hname} a; {on} b;"),
+                                &format!("{hname} _ha{id} = {b}; {on} _hb{id} = {oc};"),
+                                &format!("_sp{id}->a = _ha{id}; _sp{id}->b = _hb{id};"),
+                                &elem,
+                                &format!(
+                                    "if (s->a.nx(s->a.st, out)) return true; return s->b.nx(s->b.st, out);"
+                                ),
+                            );
+                            return (expr, Some(CTy::Named(hname)));
+                        }
+                        // B9.2b：首个必取，之后每条之前丢 `n-1` 个（同 Rust `step_by`；
+                        // 步长 < 1 钳到 1，即退化成不跳）
+                        "step_by" => {
+                            let Some(a) = args.first() else {
+                                self.err("LX0251", "`step_by` 需要 1 个步长参数", span);
+                                return ("0".into(), Some(CTy::Named(hname)));
+                            };
+                            let (nc, _nt) = self.expr(a);
+                            self.block_id += 1;
+                            let id = self.block_id;
+                            let expr = self.iter_state_expr(
+                                id,
+                                &format!("{hname} up; int64_t n; int64_t skip;"),
+                                &format!("{hname} _h{id} = {b};"),
+                                &format!(
+                                    "_sp{id}->up = _h{id}; _sp{id}->n = (int64_t)({nc}); if (_sp{id}->n < 1) _sp{id}->n = 1; _sp{id}->skip = 0;"
+                                ),
+                                &elem,
+                                &format!(
+                                    "{{ {e} _x{id}; while (s->skip > 0) {{ if (!s->up.nx(s->up.st, &_x{id})) return false; s->skip -= 1; }} if (!s->up.nx(s->up.st, out)) return false; s->skip = s->n - 1; return true; }}"
+                                ),
+                            );
+                            return (expr, Some(CTy::Named(hname)));
+                        }
                         "next" => {
                             if !args.is_empty() {
                                 self.err("LX0251", "`next` 不接受参数", span);
@@ -18909,6 +18964,44 @@ b"""
     }
 
     /// B9.2b：惰性链生成「状态结构体 + next 函数」，句柄按值传参所以能在链上流动
+    /// 惰性链的 `chain(other)` / `step_by(n)`：两条上游句柄 + 步长游标
+    #[test]
+    fn iter_lazy_chain_and_step_by_lower_to_state() {
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 let mut a: Vec<i32> = Vec::new();\n\
+                 a.push(1)\n\
+                 let mut b: Vec<i32> = Vec::new();\n\
+                 b.push(2)\n\
+                 println(a.iter().chain(b.iter()).count())\n\
+                 println(a.iter().step_by(2).count())\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        // chain：状态里放两条同元素类型的句柄
+        assert!(
+            c.contains("lx_iter_i32 a; lx_iter_i32 b;"),
+            "chain 状态应持有两侧句柄：{c}"
+        );
+        assert!(
+            c.contains("if (s->a.nx(s->a.st, out)) return true; return s->b.nx(s->b.st, out);"),
+            "chain 应先掏完左链再接右链：{c}"
+        );
+        // step_by：状态里放步长与待跳计数，初始化时把 <1 钳到 1
+        assert!(
+            c.contains("lx_iter_i32 up; int64_t n; int64_t skip;"),
+            "step_by 状态应带步长与跳过计数：{c}"
+        );
+        assert!(
+            c.contains("if (_sp") && c.contains("->n < 1) _sp"),
+            "step_by 应把 <1 的步长钳到 1：{c}"
+        );
+        assert!(
+            c.contains("s->skip = s->n - 1; return true;"),
+            "step_by 取到一个后应重置跳过计数：{c}"
+        );
+    }
+
     #[test]
     fn iter_chain_lowers_to_state_and_next() {
         let (c, d) = gen_c(
