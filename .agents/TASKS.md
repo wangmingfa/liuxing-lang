@@ -9,7 +9,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| （空）本表无进行中任务；下一项从「待认领」池挑 | — | — | — | — |
+| P2 `for x in <方法返回值>` 免 `let` 绑定（复现：`for x in s.split(",")` 报 `LX0251`；根因在 codegen `StmtKind::For` 的 `ExprKind::Path` 门槛，不是 sema） | xiaobai | `xiaobai/for-method-retval` | 12-14 09:45 | `crates/lx/src/codegen.rs`、`tests/core/for_temp_iter.lx`、教程 5/8 章 + README |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -30,7 +30,6 @@
 | P1 | TLS 帧链 阶段 3：`addr` 槽位入链（GC 根生命周期审查）+ `LX_RELOAD` 退场（阶段 2 已合：`daca2c8`；按 `docs/design/流星语言TLS帧链设计-v1.md` §9，剩阶段 3–4，**不要跳阶段**） | 中偏大 | `crates/lx/src/codegen.rs`、`docs/design/流星语言TLS帧链设计-v1.md` | 第 3 阶段的验收是 `debug_check_vol_addr` 断言删除并换成「取地址的槽位也在链上」；前提是 GC 根生命周期先审一遍（`addr` 槽位里的指针会让标记阶段多一条根）；`LX_RELOAD` 目前是 `volatile` 的最后一层保险，它退场前要确认阶段 2 的 fixture 三档全绿 |
 | P1 | lx 程序无法读写文件、读 stdin：`core/` 只有 `str`/`vec`/`map`/`set`/`char`/`ord`，编译器自身用的 `std::io` 不暴露给 lx 源码；任何要读输入或落盘的实用程序都写不出来 | 中 | `core/`（新增 io/file 模块）、`crates/lx/src/codegen.rs`（内建函数与 C helper）、runtime | 12-13 全局差距盘点新增；最小集先做 `read_file`/`write_file`/`append_file` + stdin 读一行，错误走 `Result` 还是 panic 要先定，句柄接不接进 `MustClose`/`drop` 体系见教程 17 章 |
 | P2 | 惰性 `Iter` 缺 `chain` / `rev` / `step_by` / `nth` / `last`（现有 map/filter/take/skip/enumerate/zip） | 中 | `crates/lx/src/codegen.rs`（惰性链） | 先做消费端 `nth`/`last`（最便宜），`rev`/`step_by` 要给句柄加反向/步长状态 |
-| P2 | `for x in <方法返回值>`（`for x in v.split(',')`）报 `LX0251`，必须先 `let` 绑定 | 中 | `crates/lx/src/sema.rs`（临时值寿命/借用区间） | 把临时值寿命撑到循环结束（现在只到语句末）；修好可删教程里一堆「先绑定」的话 |
 | P2 | `docs/design/*.md` 的 lx 代码块不进门禁，设计稿里的示例可能早就编不过 | 小 | `crates/lx/src/docmd.rs`、`main.rs` | 先数设计稿里有多少块；不想全接就给「`lx-ignore` 标记」留口子 |
 | P2 | sema unit 值错误文案自相矛盾：`let u = f()` 后 `g(u)` 报「期望 `()`，实际 `()`」 | 小 | `crates/lx/src/sema.rs` | 用户 12-12 明确「本轮不动」；边界一句话：unit 能绑不能传，文案就按这句写（xiaobai 提，原文保留） |
 | P2 | trait 能力有限：无 `dyn Trait`、关联类型、默认方法体、trait 继承（教程 12.traits.md:105、18.runtime.md:69；SPEC D-05 明确 v0 不做 trait object） | 大 | `crates/lx/src/sema.rs`、`codegen.rs`、`docs/design/SPEC-CORE.md` | 12-13 全局差距盘点新增；设计先行：单态化下 `dyn Trait` 要引入 vtable 与胖指针，是 P3 级改造；先把默认方法体/关联类型这类增量补上，别一次全做 |
