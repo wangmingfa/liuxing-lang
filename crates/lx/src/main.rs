@@ -105,11 +105,13 @@ lx — Liuxing 编译器（流星）
         从 `///` 文档注释生成 Markdown 手册，默认打到标准输出
         目录只看该目录下直接的 *.lx；有 lx.toml 就用它的包名当标题
         `//!` 是文件说明，`//` 不进手册，空行会断开注释块
-  test  <文件.lx|目录>... [--filter <子串>] [--list]
+  test  <文件.lx|目录>... [-j N] [--filter <子串>] [--list] [--update]
         运行标了 `#[test]` 的函数；每个测试单独起进程，`assert`/`panic` 失败互不影响
         目录会展开成该目录下的 *.lx（不递归）
+        -j N             并行度，默认 CPU 核数；`-j 1` 串行（`--update` 默认串行）
         --filter <子串>  只跑名字包含该子串的测试
         --list           只列出测试名，不运行
+        --update         生成/刷新 `#[snapshot]` 测试的快照文件
 
   --help, -h      显示本帮助
   --version, -V   显示版本
@@ -957,14 +959,71 @@ fn run_cmd(args: &[String]) -> u8 {
     rc
 }
 
+/// `lx test` 并行度上限：`-j 9999` 在核数少的机器上只会把进程表打爆。
+const MAX_JOBS: usize = 32;
+
+/// 默认并行度：CPU 核数。与 cargo、MoonBit 一致——默认就并行，`-j 1` 才是串行。
+fn default_jobs() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+}
+
+/// 按 `jobs` 个 worker 跑完 `f(0..n)`，结果按索引顺序返回。
+///
+/// 自己写而不是引 rayon：这里只要「按下标取任务、结果放回原位」这一件事，
+/// `thread::scope` 能直接借 `f` 与调用方的数据，省掉 Arc 与克隆。
+fn parallel_map<T, F>(n: usize, jobs: usize, f: F) -> Vec<T>
+where
+    T: Send,
+    F: Fn(usize) -> T + Sync,
+{
+    if n == 0 {
+        return Vec::new();
+    }
+    let jobs = jobs.clamp(1, n);
+    if jobs == 1 {
+        return (0..n).map(f).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut slots: Vec<Option<T>> = (0..n).map(|_| None).collect();
+    std::thread::scope(|s| {
+        let mut handles = Vec::with_capacity(jobs);
+        for _ in 0..jobs {
+            handles.push(s.spawn(|| {
+                // 每个 worker 先攒本地结果，最后一次性回填——共享状态只在取下标时碰一次
+                let mut local: Vec<(usize, T)> = Vec::new();
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if i >= n {
+                        break;
+                    }
+                    local.push((i, f(i)));
+                }
+                local
+            }));
+        }
+        for h in handles {
+            for (i, v) in h.join().expect("lx test 并行 worker panic") {
+                slots[i] = Some(v);
+            }
+        }
+    });
+    slots
+        .into_iter()
+        .map(|x| x.expect("并行结果缺失"))
+        .collect()
+}
+
 /// `test`：收集 `#[test]` 函数 → 编出测试驱动 → 每个测试各起一个进程。
 ///
-/// 进程隔离是刻意的：`assert`/`panic` 在生成代码里是 `exit(1)`，同进程跑会把
-/// 后面的测试全带走；一测一进程还顺带让每个测试从干净的 GC 状态开始。
+/// 一测一进程的理由见 [`run_one_test`]；这里只负责把「文件 × 测试」摊成任务池，
+/// 按 `-j` 并发跑，最后按原顺序打印。
 fn test_cmd(args: &[String]) -> u8 {
     let mut filter: Option<String> = None;
     let mut list = false;
     let mut update = false;
+    let mut jobs: Option<usize> = None;
     let mut paths: Vec<String> = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -979,9 +1038,33 @@ fn test_cmd(args: &[String]) -> u8 {
                     }
                 }
             }
+            // 并行度：`-j 4` / `-j4` / `--jobs 4` / `--jobs=4`
+            "-j" | "--jobs" => {
+                i += 1;
+                match args.get(i).and_then(|v| v.parse::<usize>().ok()) {
+                    Some(n) if n >= 1 => jobs = Some(n),
+                    _ => {
+                        eprintln!("error: `-j` 需要一个正整数（如 `-j 4`）");
+                        return 2;
+                    }
+                }
+            }
             "--list" => list = true,
             // `--update` 生成/刷新 `#[snapshot]` 测试的快照文件
             "--update" => update = true,
+            other if other.starts_with("-j") || other.starts_with("--jobs=") => {
+                let v = other
+                    .strip_prefix("--jobs=")
+                    .or_else(|| other.strip_prefix("-j"))
+                    .unwrap_or("");
+                match v.parse::<usize>() {
+                    Ok(n) if n >= 1 => jobs = Some(n),
+                    _ => {
+                        eprintln!("error: `-j` 需要一个正整数（如 `-j 4`）");
+                        return 2;
+                    }
+                }
+            }
             other if other.starts_with('-') => {
                 eprintln!("error: 未知选项 `{other}`");
                 return 2;
@@ -1022,18 +1105,104 @@ fn test_cmd(args: &[String]) -> u8 {
         }
     }
 
+    // 并行度：默认 CPU 核数；`--update` 是写操作，默认串行（只在显式 `-j` 时才并行）。
+    let jobs = jobs
+        .unwrap_or_else(|| if update { 1 } else { default_jobs() })
+        .clamp(1, MAX_JOBS);
+
+    // 阶段 A：每个文件各自「展开 → 检查 → 生成测试驱动 → `cc` 编译」。
+    // 一文件一次 `cc`，编译是这一段的主要开销，所以并行从这里开始。
+    let prepared: Vec<Prepared> = parallel_map(files.len(), jobs, |i| {
+        prepare_file(&files[i], filter.as_deref(), list, i)
+    });
+
+    // 阶段 B：把各文件的测试打平成任务池（仍是一测一进程），共用同一个并行度。
+    // 打平而不是「文件内串行」，是为了让某个测试特别多的文件不至于拖成长尾。
+    let mut tasks: Vec<(usize, usize)> = Vec::new();
+    for (fi, p) in prepared.iter().enumerate() {
+        if let Prepared::Ready { tests, .. } = p {
+            tasks.extend((0..tests.len()).map(|ti| (fi, ti)));
+        }
+    }
+    let results: Vec<TestResult> = parallel_map(tasks.len(), jobs, |k| {
+        let (fi, ti) = tasks[k];
+        match &prepared[fi] {
+            Prepared::Ready {
+                path,
+                exe,
+                tests,
+                snaps,
+                ..
+            } => run_one_test(exe, &tests[ti], snaps, path, update),
+            _ => unreachable!("任务只从 Ready 的文件里生成"),
+        }
+    });
+
+    // 阶段 C：按「文件顺序 + 测试声明顺序」重放输出——并行只影响快慢，不影响看到的东西。
     let mut passed = 0usize;
     let mut failed = 0usize;
     let mut rc = 0u8;
-    for f in &files {
-        rc = rc.max(test_one_file(
-            f,
-            filter.as_deref(),
-            list,
-            update,
-            &mut passed,
-            &mut failed,
-        ));
+    let mut k = 0usize;
+    for p in &prepared {
+        match p {
+            Prepared::Failed {
+                stdout,
+                stderr,
+                rc: frc,
+                cleanup,
+            } => {
+                print!("{stdout}");
+                eprint!("{stderr}");
+                rc = rc.max(*frc);
+                for f in cleanup {
+                    let _ = std::fs::remove_file(f);
+                }
+            }
+            Prepared::Quiet { stdout, stderr } => {
+                print!("{stdout}");
+                eprint!("{stderr}");
+            }
+            Prepared::Ready {
+                path,
+                tests,
+                snap_path,
+                cleanup,
+                stderr,
+                ..
+            } => {
+                eprint!("{stderr}");
+                println!("running {} 个测试（{path}）", tests.len());
+                let mut snap_entries: Vec<(String, String)> = Vec::new();
+                for t in tests {
+                    let r = &results[k];
+                    k += 1;
+                    for line in &r.lines {
+                        println!("{line}");
+                    }
+                    if r.ok {
+                        passed += 1;
+                    } else {
+                        failed += 1;
+                    }
+                    if let Some(out) = &r.snapshot_out {
+                        snap_entries.push((t.name.clone(), out.clone()));
+                    }
+                }
+                for f in cleanup {
+                    let _ = std::fs::remove_file(f);
+                }
+                // `--update` 模式：把通过用例的 stdout 写回快照文件（失败的不写）。
+                if !snap_entries.is_empty() {
+                    match write_snapshots(snap_path, &snap_entries) {
+                        Ok(n) => println!("已更新 {n} 个快照（{snap_path}）"),
+                        Err(e) => {
+                            eprintln!("error: 写入快照文件 `{snap_path}` 失败: {e}");
+                            rc = rc.max(1);
+                        }
+                    }
+                }
+            }
+        }
     }
     if !list {
         if passed + failed == 0 {
@@ -1050,36 +1219,70 @@ fn test_cmd(args: &[String]) -> u8 {
     rc
 }
 
-/// 跑一个文件里的测试。返回 0 表示文件级顺利（不代表测试都过，失败数在 `failed` 里）。
-fn test_one_file(
-    path: &str,
-    filter: Option<&str>,
-    list: bool,
-    update: bool,
-    passed: &mut usize,
-    failed: &mut usize,
-) -> u8 {
+/// `test` 阶段 A 的产物：一个文件准备到什么程度。
+///
+/// 拆成三个阶段是为了让两个慢环节都能并行——「一文件一次 `cc`」在准备阶段打平，
+/// 「一测一进程」在执行阶段打平；打印阶段再按原顺序重放，并行不改变看到的东西。
+enum Prepared {
+    /// 编译好了：`exe` 可以按测试名逐个起进程。
+    Ready {
+        path: String,
+        exe: std::path::PathBuf,
+        tests: Vec<TestInfo>,
+        snaps: std::collections::HashMap<String, String>,
+        snap_path: String,
+        /// sema 警告。并行下不能直接 `eprintln!`（会和别的文件交错），
+        /// 攒着留到打印阶段按文件顺序重放。
+        stderr: String,
+        /// 该文件的临时产物（C 源与可执行文件），打印阶段收尾时删。
+        cleanup: Vec<std::path::PathBuf>,
+    },
+    /// 没什么要跑的：`--list` 的清单、没有 `#[test]`、`--filter` 全滤掉。
+    Quiet { stdout: String, stderr: String },
+    /// 准备失败：诊断文本与退出码按文件顺序重放。
+    Failed {
+        stdout: String,
+        stderr: String,
+        rc: u8,
+        cleanup: Vec<std::path::PathBuf>,
+    },
+}
+
+/// 阶段 A：读文件 → 展开 `mod` → 词法/语法/sema → 生成测试驱动 → `cc` 编译。
+///
+/// `idx` 只用来拼临时文件名：并行下同一进程会同时处理多个文件，两个不同目录里
+/// 同名的 `a.lx` 若共用一个临时名，就会互相覆盖对方正在编译的产物。
+fn prepare_file(path: &str, filter: Option<&str>, list: bool, idx: usize) -> Prepared {
+    // 失败出口就这一个，顺手把「stdout 空、诊断进 stderr」的口径固定下来。
+    let failed = |stderr: String, rc: u8| Prepared::Failed {
+        stdout: String::new(),
+        stderr,
+        rc,
+        cleanup: Vec::new(),
+    };
+    let quiet = |stdout: String, stderr: String| Prepared::Quiet { stdout, stderr };
     if is_markdown(path) {
-        eprintln!("error: `test` 不支持 Markdown 文件（{path}）");
-        return 2;
+        return failed(format!("error: `test` 不支持 Markdown 文件（{path}）\n"), 2);
     }
     let raw = match std::fs::read_to_string(path) {
         Ok(s) => s,
-        Err(e) => {
-            eprintln!("error: 无法读取 `{path}`: {e}");
-            return 2;
-        }
+        Err(e) => return failed(format!("error: 无法读取 `{path}`: {e}\n"), 2),
     };
-    let man = match load_manifest(path) {
-        Some(m) => m,
-        None => return 2,
+    // 清单错误也是诊断，走缓冲：`load_manifest` 直接 `eprintln!`，并行下会串行打断
+    let man = match manifest::load_graph(path) {
+        Ok(m) => m,
+        Err(e) => {
+            return failed(
+                format!("error[{}]: {}\n  --> {}\n", e.code, e.msg, e.path),
+                2,
+            );
+        }
     };
     let (src, sm) = match module::expand_file_with(&raw, path, &module::FsResolver, &man) {
         Ok(v) => v,
         Err(e) => {
             let d = diagnostics::Diag::new(e.code, e.msg, e.span);
-            eprintln!("{}", diagnostics::render(&e.path, &e.src, &d));
-            return 1;
+            return failed(format!("{}\n", diagnostics::render(&e.path, &e.src, &d)), 1);
         }
     };
     let mut diags = Vec::new();
@@ -1088,58 +1291,61 @@ fn test_one_file(
     program.pkg_deps = man.root_aliases();
     program.pkg_prefixes = man.prefixes.clone();
     if diagnostics::error_count(&diags) > 0 {
+        let mut s = String::new();
         for d in &diags {
-            eprintln!("{}", sm.render(d));
+            s.push_str(&sm.render(d));
+            s.push('\n');
         }
-        return 1;
+        return failed(s, 1);
     }
     diags.extend(sema::check(&program));
+    // 警告无论后面成不成都得打出来，先攒着
+    let mut warn = String::new();
     for d in diags.iter().filter(|d| d.is_warning()) {
-        eprintln!("{}", sm.render(d));
+        warn.push_str(&sm.render(d));
+        warn.push('\n');
     }
     if diagnostics::error_count(&diags) > 0 {
         for d in diags.iter().filter(|d| !d.is_warning()) {
-            eprintln!("{}", sm.render(d));
+            warn.push_str(&sm.render(d));
+            warn.push('\n');
         }
-        return 1;
+        return failed(warn, 1);
     }
 
     let tests = collect_tests(&program.items);
     if tests.is_empty() {
-        return 0;
+        return quiet(String::new(), warn);
     }
     // codegen 只要测试名（生成按名字分派的 `test_main`）
     let names: Vec<String> = tests.iter().map(|t| t.name.clone()).collect();
-    let selected: Vec<&TestInfo> = tests
-        .iter()
+    let selected: Vec<TestInfo> = tests
+        .into_iter()
         .filter(|t| filter.map_or(true, |f| t.name.contains(f)))
         .collect();
     if list {
+        let mut out = String::new();
         for t in &selected {
-            if t.should_panic && t.snapshot {
-                println!("{}: test（期望 panic，快照）", t.name);
-            } else if t.should_panic {
-                println!("{}: test（期望 panic）", t.name);
-            } else if t.snapshot {
-                println!("{}: test（快照）", t.name);
-            } else {
-                println!("{}: test", t.name);
-            }
+            out.push_str(&test_list_line(t));
+            out.push('\n');
         }
-        return 0;
+        return quiet(out, warn);
     }
     if selected.is_empty() {
-        println!("{path}: 没有匹配 `{}` 的测试", filter.unwrap_or(""));
-        return 0;
+        return quiet(
+            format!("{path}: 没有匹配 `{}` 的测试\n", filter.unwrap_or("")),
+            warn,
+        );
     }
 
     let (c_src, cg_diags) =
         codegen::generate_tests_located(&program, &names, &|off| sm.locate(off));
     if !cg_diags.is_empty() {
         for d in &cg_diags {
-            eprintln!("{}", sm.render(d));
+            warn.push_str(&sm.render(d));
+            warn.push('\n');
         }
-        return 1;
+        return failed(warn, 1);
     }
     let src_path = std::path::Path::new(path);
     let stem = src_path
@@ -1148,13 +1354,15 @@ fn test_one_file(
         .unwrap_or_else(|| "out".to_string());
     let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
     let pid = std::process::id();
-    let c_path = std::env::temp_dir().join(format!("lx-test-{stem}-{pid}.c"));
+    let c_path = std::env::temp_dir().join(format!("lx-test-{idx}-{stem}-{pid}.c"));
     if let Err(e) = std::fs::write(&c_path, &c_src) {
-        eprintln!("error: 写入临时文件 `{}` 失败: {e}", c_path.display());
-        return 1;
+        return failed(
+            format!("error: 写入临时文件 `{}` 失败: {e}\n", c_path.display()),
+            1,
+        );
     }
     let exe_path = std::env::temp_dir().join(temp_exe_file_name(
-        &format!("test-{stem}"),
+        &format!("test-{idx}-{stem}"),
         pid,
         cfg!(windows),
     ));
@@ -1167,92 +1375,128 @@ fn test_one_file(
     match status {
         Ok(s) if s.success() => {}
         Ok(s) => {
-            eprintln!("error: `{cc}` 编译测试失败（退出码 {:?}）", s.code());
-            eprintln!("       中间 C 源码保留在 `{}`", c_path.display());
-            return 1;
+            return Prepared::Failed {
+                stdout: String::new(),
+                stderr: format!(
+                    "{warn}error: `{cc}` 编译测试失败（退出码 {:?}）\n       中间 C 源码保留在 `{}`\n",
+                    s.code(),
+                    c_path.display()
+                ),
+                rc: 1,
+                // 编译失败：C 源留着给人看，可执行文件可能是半成品，删掉
+                cleanup: vec![exe_path],
+            };
         }
         Err(e) => {
-            eprintln!("error: 无法执行 `{cc}`: {e}");
-            return 1;
+            return failed(format!("{warn}error: 无法执行 `{cc}`: {e}\n"), 1);
         }
     }
 
     // `#[snapshot]` 的期望值存在源文件旁的 `<path>.snap`；这里一次性读进来。
     let snap_path = snapshot_path(path);
-    let snap_names: std::collections::HashSet<String> = tests
+    let snap_names: std::collections::HashSet<String> = selected
         .iter()
         .filter(|t| t.snapshot)
         .map(|t| t.name.clone())
         .collect();
     let snaps = load_snapshots(&snap_path, &snap_names);
-    let mut snap_entries: Vec<(String, String)> = Vec::new();
+    Prepared::Ready {
+        path: path.to_string(),
+        exe: exe_path.clone(),
+        tests: selected,
+        snaps,
+        snap_path,
+        stderr: warn,
+        cleanup: vec![c_path, exe_path],
+    }
+}
 
-    println!("running {} 个测试（{path}）", selected.len());
-    for t in &selected {
-        let n = t.name.as_str();
-        // 一测一进程：`assert` / `panic` 失败会非零退出，进程边界天然隔离。
-        // `#[should_panic]` 期望退出非零（panic 已触发）；正常返回反而是失败。
-        match std::process::Command::new(&exe_path).arg(n).output() {
-            Ok(o) if o.status.success() != t.should_panic => {
-                if t.snapshot {
-                    // `#[snapshot]`：还要把 stdout 和快照对齐，不符算失败
-                    let out = normalize_stdout(&o.stdout);
-                    if let Some(reason) =
-                        check_snapshot(&out, snaps.get(n).map(|x| x.as_str()), update, path)
-                    {
-                        *failed += 1;
-                        println!("test {n} ... FAILED");
-                        for line in reason.lines() {
-                            println!("    {line}");
-                        }
-                        continue;
-                    }
-                    if update {
-                        snap_entries.push((t.name.clone(), out));
-                    }
-                    *passed += 1;
-                    println!("test {n} ... ok（快照）");
-                } else {
-                    *passed += 1;
-                    println!("test {n} ... ok");
-                }
-            }
-            Ok(o) => {
-                *failed += 1;
-                println!("test {n} ... FAILED");
-                let out = String::from_utf8_lossy(&o.stdout);
-                let err = String::from_utf8_lossy(&o.stderr);
-                for line in out.lines().chain(err.lines()) {
-                    println!("    {line}");
-                }
-                if t.should_panic {
-                    println!("    （期望 panic，但测试正常返回）");
-                } else if exit_status_signal(&o.status).is_some()
-                    || (o.stdout.is_empty() && o.stderr.is_empty())
+/// `--list` 的一行：测试名 + 属性标注（顺序与串行版本一致）。
+fn test_list_line(t: &TestInfo) -> String {
+    let extra = match (t.should_panic, t.snapshot) {
+        (true, true) => "（期望 panic，快照）",
+        (true, false) => "（期望 panic）",
+        (false, true) => "（快照）",
+        (false, false) => "",
+    };
+    format!("{}: test{extra}", t.name)
+}
+
+/// 阶段 B 的单测结果：`lines` 已经排好版，打印时逐行 `println!` 即可。
+struct TestResult {
+    ok: bool,
+    lines: Vec<String>,
+    /// `--update` 且通过的 `#[snapshot]`：待写回的快照内容。
+    snapshot_out: Option<String>,
+}
+
+/// 跑一个测试（一测一进程）。
+///
+/// 一测一进程是刻意的：`assert` / `panic` 在生成代码里是 `exit(1)`，同进程跑会把
+/// 后面的测试全带走；进程边界还顺带让每个测试从干净的 GC 状态开始。
+fn run_one_test(
+    exe: &std::path::Path,
+    t: &TestInfo,
+    snaps: &std::collections::HashMap<String, String>,
+    path: &str,
+    update: bool,
+) -> TestResult {
+    let n = t.name.as_str();
+    // `#[should_panic]` 期望退出非零（panic 已触发）；正常返回反而是失败。
+    match std::process::Command::new(exe).arg(n).output() {
+        Ok(o) if o.status.success() != t.should_panic => {
+            if t.snapshot {
+                // `#[snapshot]`：还要把 stdout 和快照对齐，不符算失败
+                let out = normalize_stdout(&o.stdout);
+                if let Some(reason) =
+                    check_snapshot(&out, snaps.get(n).map(|x| x.as_str()), update, path)
                 {
-                    println!("    （{}）", describe_exit(&o.status));
+                    let mut lines = vec![format!("test {n} ... FAILED")];
+                    lines.extend(reason.lines().map(|l| format!("    {l}")));
+                    return TestResult {
+                        ok: false,
+                        lines,
+                        snapshot_out: None,
+                    };
                 }
+                return TestResult {
+                    ok: true,
+                    lines: vec![format!("test {n} ... ok（快照）")],
+                    snapshot_out: if update { Some(out) } else { None },
+                };
             }
-            Err(e) => {
-                *failed += 1;
-                println!("test {n} ... FAILED（无法启动测试进程: {e}）");
-            }
-        }
-    }
-    let _ = std::fs::remove_file(&exe_path);
-    let _ = std::fs::remove_file(&c_path);
-
-    // `--update` 模式：把通过用例的 stdout 写回快照文件（失败的不写）。
-    if update && !snap_entries.is_empty() {
-        match write_snapshots(&snap_path, &snap_entries) {
-            Ok(n) => println!("已更新 {n} 个快照（{snap_path}）"),
-            Err(e) => {
-                eprintln!("error: 写入快照文件 `{snap_path}` 失败: {e}");
-                return 1;
+            TestResult {
+                ok: true,
+                lines: vec![format!("test {n} ... ok")],
+                snapshot_out: None,
             }
         }
+        Ok(o) => {
+            let mut lines = vec![format!("test {n} ... FAILED")];
+            let out = String::from_utf8_lossy(&o.stdout);
+            let err = String::from_utf8_lossy(&o.stderr);
+            for line in out.lines().chain(err.lines()) {
+                lines.push(format!("    {line}"));
+            }
+            if t.should_panic {
+                lines.push("    （期望 panic，但测试正常返回）".to_string());
+            } else if exit_status_signal(&o.status).is_some()
+                || (o.stdout.is_empty() && o.stderr.is_empty())
+            {
+                lines.push(format!("    （{}）", describe_exit(&o.status)));
+            }
+            TestResult {
+                ok: false,
+                lines,
+                snapshot_out: None,
+            }
+        }
+        Err(e) => TestResult {
+            ok: false,
+            lines: vec![format!("test {n} ... FAILED（无法启动测试进程: {e}）")],
+            snapshot_out: None,
+        },
     }
-    0
 }
 
 /// 快照文件路径：源文件旁的 `<源文件名>.snap`（不带 `.lx` 后缀，
