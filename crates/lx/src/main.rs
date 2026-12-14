@@ -19,6 +19,7 @@ mod module;
 mod newpkg;
 mod parser;
 mod paths;
+mod refgen;
 mod sema;
 mod semver;
 
@@ -105,6 +106,9 @@ lx — Liuxing 编译器（流星）
         从 `///` 文档注释生成 Markdown 手册，默认打到标准输出
         目录只看该目录下直接的 *.lx；有 lx.toml 就用它的包名当标题
         `//!` 是文件说明，`//` 不进手册，空行会断开注释块
+  reference [-o <输出.md>] [--check]
+        从 core/*.lx 与 sema.rs 生成完整参考手册（默认 docs/tutorial/22.reference.md）
+        API 表自动抽取；--check 只比对不写文件（内容不一致退出码 1）
   test  <文件.lx|目录>... [-j N] [--filter <子串>] [--list] [--update]
         运行标了 `#[test]` 的函数；每个测试单独起进程，`assert`/`panic` 失败互不影响
         `///` / `//!` 注释里的 ```lx 块也当测试跑（`no-run` 跳过、`should-fail` 反向判）
@@ -168,6 +172,7 @@ fn main() -> ExitCode {
         Some("test") => ExitCode::from(test_cmd(&args[1..])),
         Some("new") => ExitCode::from(newpkg::run(&args[1..])),
         Some("doc") => ExitCode::from(docgen::run(&args[1..])),
+        Some("reference") => ExitCode::from(refgen::run(&args[1..])),
         Some("lsp") => ExitCode::from(lsp::serve()),
         Some(other) => {
             eprintln!("error: 未知命令 `{other}`\n\n{USAGE}");

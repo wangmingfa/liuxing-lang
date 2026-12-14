@@ -15,18 +15,18 @@
 
 ## 本地安装
 
-把目录软链到 VSCode 扩展目录，然后重启窗口：
+在仓库根把目录软链到 VSCode 扩展目录，然后重启窗口：
 
 ```sh
 mkdir -p ~/.vscode/extensions
-ln -sfn /Volumes/Data/Projects/liuxing-lang/extensions/vscode-lx \
+ln -sfn "$PWD/extensions/vscode-lx" \
   ~/.vscode/extensions/wmf.liuxing-lang-0.0.1
 ```
 
-也可以直接开一个开发宿主窗口：
+也可以直接开一个开发宿主窗口（同样在仓库根执行）：
 
 ```sh
-code --extensionDevelopmentPath=/Volumes/Data/Projects/liuxing-lang/extensions/vscode-lx
+code --extensionDevelopmentPath="$PWD/extensions/vscode-lx"
 ```
 
 打开任意 `.lx` 文件，右下角语言应显示 `Liuxing`，问题面板里能看到 `lx` 的诊断。
@@ -65,7 +65,7 @@ node test/smoke.js
 本地开发可以直接软链，不需要打包。要分发或验证安装流程时：
 
 ```sh
-cd /Volumes/Data/Projects/liuxing-lang/extensions/vscode-lx
+cd extensions/vscode-lx     # 从仓库根进入
 npm run package
 # 等价于：npx --yes @vscode/vsce package --no-dependencies
 # → liuxing-lang-0.0.1.vsix（被 .gitignore 忽略）

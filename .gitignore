@@ -1,8 +1,19 @@
+# ---- 操作系统 / 编辑器临时文件 ----
 .DS_Store
+*.swp
+*.swo
+*~
+
+# ---- Rust / cargo 构建产物 ----
 /target
 
+# ---- lx build / run / test 的产物 ----
 # lx build/run 默认把 C 与可执行文件写在源文件同目录
 /*.c
+
+# lx 生成的 C 不入库：tests 下的集成测试会把生成的 .c 落在 tests/core/
+tests/**/*.c
+
 /examples/*
 !/examples/*.lx
 # 但依赖示例的清单与锁文件要进版本库（其余产物仍然忽略）
@@ -16,14 +27,36 @@
 /examples/multi_bin/tool
 /examples/multi_bin/bench
 
-# Zed 扩展开发：本地 grammar 镜像与构建产物
+# 编译产物：本地 build 出的目标文件与二进制
+*.o
+*.a
+*.so
+*.dylib
+*.dll
+*.exe
+*.pdb
+
+# ---- 扩展开发 ----
+# Zed：本地 grammar 镜像与构建产物
 /extensions/.grammar-repo
 /extensions/zed-lx/target
 # `zed: install dev extension` 会把编译产物写进扩展目录
 /extensions/zed-lx/extension.wasm
 /extensions/zed-lx/grammars
-# VSCode 扩展打包产物（本地开发不需要打包）
-/extensions/vscode-lx/*.vsix
+# tree-sitter：generate/build 可能生成的构建目录
+# 注意 lx.wasm 与 src/parser.c 是语法源，要入库，这里只排除构建目录
+/extensions/tree-sitter-lx/target
+# VSCode：打包产物与依赖目录
+*.vsix
+node_modules/
+/extensions/vscode-lx/dist
 
+# ---- Python（assets/gen_logo.py 等脚本）----
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# ---- 本地开发记录 ----
 # workbuddy 会话日志：本地开发记录，不入库
 /.workbuddy/
