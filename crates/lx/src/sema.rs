@@ -63,6 +63,37 @@ impl IntTy {
             IntTy::I8 | IntTy::I16 | IntTy::I32 | IntTy::I64 | IntTy::Isize
         )
     }
+
+    /// 字面量允许的取值范围（两端包含）。`isize`/`usize` 按目标平台 64 位算
+    /// （v0 只支持 64 位目标，与 codegen 侧落成 `int64_t` 一致）。
+    fn range(self) -> (i128, i128) {
+        match self {
+            IntTy::I8 => (-128, 127),
+            IntTy::I16 => (-32_768, 32_767),
+            IntTy::I32 => (-2_147_483_648, 2_147_483_647),
+            IntTy::I64 | IntTy::Isize => (i64::MIN as i128, i64::MAX as i128),
+            IntTy::U8 => (0, 255),
+            IntTy::U16 => (0, 65_535),
+            IntTy::U32 => (0, 4_294_967_295),
+            IntTy::U64 | IntTy::Usize => (0, u64::MAX as i128),
+        }
+    }
+}
+
+/// 把整数字面量原文解析成数值：支持 `0x`/`0o`/`0b` 前缀与 `_` 分隔。
+/// 解析不了（超长）就返回 None，范围检查静默跳过——形态本身已经由词法管住。
+fn parse_int_literal(raw: &str) -> Option<i128> {
+    let s = raw.replace('_', "");
+    let (radix, body) = if let Some(r) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        (16, r)
+    } else if let Some(r) = s.strip_prefix("0o").or_else(|| s.strip_prefix("0O")) {
+        (8, r)
+    } else if let Some(r) = s.strip_prefix("0b").or_else(|| s.strip_prefix("0B")) {
+        (2, r)
+    } else {
+        (10, s.as_str())
+    };
+    i128::from_str_radix(body, radix).ok()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -417,6 +448,8 @@ pub struct Checker {
     frames: Vec<Frame>,
     /// 当前语句（或项）的 span，所有表达式级诊断用它定位
     cur_span: Span,
+    /// 当前检查的字面量是否处于一元 `-` 之下：`i8` 的 `-128` 合法、`-129` 不合法
+    neg_lit: bool,
     in_loop: bool,
     /// 循环栈：区分是否 `loop` 表达式（可带 `break 值`）以及已见的 break 值类型
     break_stack: Vec<BreakTarget>,
@@ -536,6 +569,7 @@ impl Checker {
             ret_ty: Ty::Unit,
             frames: Vec::new(),
             cur_span: Span::default(),
+            neg_lit: false,
             in_loop: false,
             break_stack: Vec::new(),
             point: 0,
@@ -1545,6 +1579,17 @@ impl Checker {
                 "LX0289",
                 format!(
                     "`#[snapshot]` 只能用在 `#[test]` 函数上；`{}` 不是测试函数",
+                    f.name
+                ),
+                f.span,
+            );
+        }
+        if f.attrs.iter().any(|a| a.name == "ignore") && !f.attrs.iter().any(|a| a.name == "test") {
+            // `#[ignore]` 只对 `#[test]` 函数有意义：标在别的函数上没人会跳过它。
+            self.err_at(
+                "LX0296",
+                format!(
+                    "`#[ignore]` 只能用在 `#[test]` 函数上；`{}` 不是测试函数",
                     f.name
                 ),
                 f.span,
@@ -3737,7 +3782,8 @@ impl Checker {
                         _ => None,
                     })
                     .unwrap_or(IntTy::I32);
-                let _ = raw;
+                let neg = self.neg_lit;
+                self.check_int_range(raw, kind, neg);
                 Ty::Int(kind)
             }
             ExprKind::Float(raw) => {
@@ -3948,7 +3994,13 @@ impl Checker {
                 Ty::Array(Box::new(elem.unwrap_or(Ty::Error)), items.len())
             }
             ExprKind::ArrayRepeat { elem, count } => {
-                let t = self.expr(elem, None);
+                // 标注给了元素类型就传下去：`let b: [u8; 4] = [7; 4]` 的 `7` 应是 u8，
+                // 否则初值推断成 i32，和标注不符报 LX0211
+                let want = match expected {
+                    Some(Ty::Array(e, _)) => Some((**e).clone()),
+                    _ => None,
+                };
+                let t = self.expr(elem, want.as_ref());
                 let c = self.expr(count, None);
                 if !self.is_int(&c) {
                     self.err("LX0229", "数组重复次数必须是整数");
@@ -4719,10 +4771,40 @@ impl Checker {
         self.path_value(&vec![b.clone()])
     }
 
+    /// 整数字面量必须装进目标宽度：超范围在语义检查阶段就报 `LX0304`，
+    /// 不让它潜到 C 的越界初始化（改前 `let m: u32 = 4294967296` 会打成 0，
+    /// `let b: u8 = 300` 会打成 300，宽度就是假的）。
+    fn check_int_range(&mut self, raw: &str, kind: IntTy, negated: bool) {
+        // 无符号类型上的 `-` 已经由 `unary` 报 LX0221，这里不重复报
+        if negated && !kind.is_signed() {
+            return;
+        }
+        let Some(mag) = parse_int_literal(raw) else {
+            return;
+        };
+        let v = if negated { -mag } else { mag };
+        let (lo, hi) = kind.range();
+        if v < lo || v > hi {
+            let shown = raw.replace('_', "");
+            let sign = if negated { "-" } else { "" };
+            self.err(
+                "LX0304",
+                format!(
+                    "整数字面量 `{sign}{shown}` 超出 `{}` 的取值范围（{lo} ~ {hi}）",
+                    kind.name()
+                ),
+            );
+        }
+    }
+
     fn unary(&mut self, op: UnOp, e: &Expr, expected: Option<&Ty>) -> Ty {
         match op {
             UnOp::Neg => {
+                // 字面量取负要把符号带进范围检查：`i8` 的 `-128` 合法、`-129` 不合法
+                let saved = self.neg_lit;
+                self.neg_lit = matches!(e.kind, ExprKind::Int { .. });
                 let t = self.expr(e, expected);
+                self.neg_lit = saved;
                 if !(self.is_signed_int(&t) || self.is_float(&t)) {
                     self.err(
                         "LX0221",

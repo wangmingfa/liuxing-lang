@@ -367,7 +367,7 @@ impl str {
         return cnt
     }
 
-    // 字节序列（0–255 的无符号值）；lx 没有 u8，元素是 u32
+    // 字节序列（0–255 的无符号值）；元素是 u32（接口早于 u8 落地，先不改签名）
     fn to_bytes(&self): Vec<u32> {
         let mut out: Vec<u32> = Vec::new()
         let n = self.len() as i64

@@ -88,11 +88,9 @@ pub fn run(args: &[String]) -> u8 {
         }
     }
 
-    let mut md = String::new();
-    match &pkg_name {
-        Some(n) => md.push_str(&format!("# 包 `{n}` 的手册\n\n")),
-        None => md.push_str("# 手册\n\n"),
-    }
+    // 先收集每个文件的文档段，再从标题行生成目录（索引页）。
+    // 目录锚点直接由实际生成的标题文字算出，保证链接与标题一一对应。
+    let mut parts: Vec<String> = Vec::new();
     for f in &files {
         let src = match std::fs::read_to_string(f) {
             Ok(s) => s,
@@ -102,12 +100,22 @@ pub fn run(args: &[String]) -> u8 {
             }
         };
         match docs_for(&src, f) {
-            Ok(part) => md.push_str(&part),
+            Ok(part) => parts.push(part),
             Err(rendered) => {
                 eprint!("{rendered}");
                 return 1;
             }
         }
+    }
+
+    let mut md = String::new();
+    match &pkg_name {
+        Some(n) => md.push_str(&format!("# 包 `{n}` 的手册\n\n")),
+        None => md.push_str("# 手册\n\n"),
+    }
+    md.push_str(&build_toc(&parts));
+    for part in &parts {
+        md.push_str(part);
     }
 
     match out {
@@ -124,6 +132,75 @@ pub fn run(args: &[String]) -> u8 {
             0
         }
     }
+}
+
+/// GitHub 风格锚点：小写、空白换 `-`、去掉标点（保留 Unicode 字母/数字、`-`、`_`）。
+/// 用于对 `docs_for` 生成的标题文字生成 Markdown 跳转锚点。
+fn slug(text: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = false;
+    for ch in text.trim().chars() {
+        if ch.is_whitespace() {
+            if !last_dash && !out.is_empty() {
+                out.push('-');
+                last_dash = true;
+            }
+        } else if ch.is_alphanumeric() || ch == '-' || ch == '_' {
+            out.push(ch.to_lowercase().next().unwrap_or(ch));
+            last_dash = ch == '-';
+        }
+        // 其余标点（反引号、尖括号、括号、冒号、点、斜杠…）一律丢弃
+    }
+    out.trim_matches('-').to_string()
+}
+
+/// 从所有文件文档段里抽标题，生成开头的目录（索引页）。
+/// `## file` 是一级条目，其下 `### 签名` 是二级条目；条目链接到对应锚点。
+/// 若没有任何 `##` 标题（例如只有诊断错误段），返回空串。
+fn build_toc(parts: &[String]) -> String {
+    let mut out = String::new();
+    let mut any = false;
+    // GitHub 对重复标题的锚点追加 -1/-2…，目录必须同规则才能对上正文。
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    fn anchor(base: &str, seen: &mut std::collections::HashMap<String, usize>) -> String {
+        if base.is_empty() {
+            return String::new();
+        }
+        let n = seen.entry(base.to_string()).or_insert(0);
+        let a = if *n == 0 {
+            base.to_string()
+        } else {
+            format!("{base}-{n}")
+        };
+        *n += 1;
+        a
+    }
+    for part in parts {
+        for line in part.lines() {
+            if let Some(title) = line.strip_prefix("## ") {
+                // 文件级：只有一份文档段时也值得给目录（文件下可能有多个项）
+                if !any {
+                    out.push_str("## 目录\n\n");
+                }
+                any = true;
+                out.push_str(&format!(
+                    "- [{}](#{})\n",
+                    title,
+                    anchor(&slug(title), &mut seen)
+                ));
+            } else if let Some(title) = line.strip_prefix("### ") {
+                out.push_str(&format!(
+                    "  - [{}](#{})\n",
+                    title,
+                    anchor(&slug(title), &mut seen)
+                ));
+            }
+        }
+    }
+    if any {
+        out.push('\n');
+    }
+    out
 }
 
 /// 一个文件的文档小节；语法有错时把渲染好的诊断整块返回（调用方不再产出文档）。
@@ -551,5 +628,47 @@ mod tests {
     fn syntax_error_is_reported_instead_of_docs() {
         let e = docs_for("fn (", "bad.lx").unwrap_err();
         assert!(e.contains("bad.lx"), "{e}");
+    }
+
+    #[test]
+    fn slug_matches_github_style_anchors() {
+        assert_eq!(slug("fn add(a: i32, b: i32): i32"), "fn-adda-i32-b-i32-i32");
+        assert_eq!(slug("pub struct Point<T>"), "pub-struct-pointt");
+        assert_eq!(slug("  多个   空格  "), "多个-空格");
+        assert_eq!(slug("`code` & <T>"), "code-t");
+    }
+
+    #[test]
+    fn build_toc_links_files_and_items() {
+        let parts = vec![
+            "## a.lx\n\n### fn foo()\n\n### struct Bar\n".to_string(),
+            "## b.lx\n\n### fn baz()\n".to_string(),
+        ];
+        let toc = build_toc(&parts);
+        assert!(toc.starts_with("## 目录\n\n"), "{toc}");
+        assert!(toc.contains("- [a.lx](#alx)"), "{toc}");
+        assert!(toc.contains("  - [fn foo()](#fn-foo)"), "{toc}");
+        assert!(toc.contains("  - [struct Bar](#struct-bar)"), "{toc}");
+        assert!(toc.contains("- [b.lx](#blx)"), "{toc}");
+        // 只有一个 目录 标题（不重复）
+        assert_eq!(toc.matches("## 目录").count(), 1);
+    }
+
+    #[test]
+    fn build_toc_dedups_repeated_anchor() {
+        // 两个文件都有 fn main()：第二个锚点应是 fn-main-1（同 GitHub 规则）
+        let parts = vec![
+            "## a.lx\n\n### fn main()\n".to_string(),
+            "## b.lx\n\n### fn main()\n".to_string(),
+        ];
+        let toc = build_toc(&parts);
+        assert!(toc.contains("  - [fn main()](#fn-main)"), "{toc}");
+        assert!(toc.contains("  - [fn main()](#fn-main-1)"), "{toc}");
+    }
+
+    #[test]
+    fn build_toc_empty_on_no_headings() {
+        assert_eq!(build_toc(&[]), "");
+        assert_eq!(build_toc(&["some text\n".to_string()]), "");
     }
 }

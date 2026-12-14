@@ -26,7 +26,8 @@
 - [22.8 CLI 命令与选项](#228-cli-命令与选项)
 - [22.9 属性（Attribute）](#229-属性attribute)
 - [22.10 环境变量](#2210-环境变量)
-- [22.11 生成器自检](#2211-生成器自检)
+- [22.11 退出码](#2211-退出码)
+- [22.12 生成器自检](#2212-生成器自检)
 
 ---
 
@@ -225,27 +226,10 @@ let y = res?       // 在返回 Result 的函数里传播
 
 ## 22.8 CLI 命令与选项
 
-```text
-lx check <文件>... [--dump-ast] [--syntax-only] [--verify-output]
-      只做词法/语法/语义检查；文件可为 .lx 或 .md（抽取 lx 代码块）
-lx build [<文件.lx>] [-o <可执行>] [--emit-c [<.c>]] [--split] [--locked] [--bin <名字>]
-      生成可执行文件；不给文件按 lx.toml 的 [[bin]] 选入口
-lx run   [<文件>...] [--split] [--bin <名字>]
-      生成 C99 → cc 编译到临时目录 → 运行 → 清理，透传退出码
-lx new   <目录> [--lib] [--name <包名>]
-      生成最小包骨架
-lx fmt   <文件.lx>... [--check] [--stdout]
-      重排缩进与行内空格，不改换行结构
-lx doc   <文件.lx|目录>... [-o <输出.md>]
-      从 /// 文档注释生成 Markdown 手册
-lx test  <文件.lx|目录>... [-j N] [--filter <子串>] [--list] [--update]
-      运行 #[test] 函数；每测试独立进程
-lx reference [-o <输出.md>] [--check]
-      从源码生成/校验本参考手册（见页首）
-lx lsp  启动语言服务器
-lx --help / -h       显示帮助
-lx --version / -V    显示版本
-```
+下表由 `lx reference` 从 `main.rs` 的 `USAGE` 常量**自动抽取**（即 `lx --help` 的同一份文案），
+新增/改动命令或参数、改了帮助文案，重跑生成器即同步，无需手抄。
+
+{{CLI}}
 
 ---
 
@@ -265,29 +249,22 @@ lx --version / -V    显示版本
 
 ## 22.10 环境变量
 
-```text
-CC                  指定 C 编译器（默认 cc；Windows CI 用 gcc）
-CARGO_TARGET_DIR    Rust 构建产物目录；env.sh 默认指到各 worktree 自己的 target
-LX_BIN              指定现成的 lx 可执行文件（仅 lx.sh 用）
-LX_PROFILE=release  用 release 构建（仅 lx.sh 用）
-LX_REPO             env.sh 导出的仓库根路径（文档/脚本引用它代替绝对路径）
-LX_THREADS          执行器 worker 数（默认 CPU 核数）
-LX_GC_ON            关/开 GC（调试用）
-LX_GC_THRESHOLD     覆盖 GC 阈值初值（字节，非法值退回 262144）
-LX_GC_MAX_HEAP      GC 堆上限（逼近先回收，仍不够则 panic）
-LX_GC_STATS         非空时退出前在 stderr 打一行 GC 统计
-LX_GC_REUSE=0       退回「清扫即 free」，供 ASan 调试悬垂句柄
-LX_GC_GROWTH_PCT    回收后阈值抬升比例
-LX_GC_CLASS_MIN/MAX/STEP  固定尺寸档位参数
-LX_GC_NCLASSES      GC 尺寸档位数
-LX_GC_BIG_MAX       大对象阈值（超过走独立路径）
-```
+与 22.8 同源，从 `main.rs` 的 `USAGE` 常量**自动抽取**（仅列帮助文案里声明的常用变量）。
+更多 GC 调试变量详见 [18.runtime.md](18.runtime.md) 与 [DESIGN §19–20](../design/DESIGN.md)。
 
-GC 相关变量详见 [18.runtime.md](18.runtime.md) 与 [DESIGN §19–20](../design/DESIGN.md)。
+{{ENV_VARS}}
 
 ---
 
-## 22.11 生成器自检
+## 22.11 退出码
+
+同样取自 `USAGE` 的「退出码」段（这一节以前手抄版整段缺失）。
+
+{{EXIT_CODES}}
+
+---
+
+## 22.12 生成器自检
 
 生成器的内建描述表会与 `sema.rs` 的内建方法分支交叉核对。若发现描述表里的名字已不在
 编译器中（改名/移除），会在这里列出，提醒同步 `refgen.rs`：
