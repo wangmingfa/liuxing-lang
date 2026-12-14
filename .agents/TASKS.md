@@ -9,7 +9,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| 测试断言增强：`assert_eq(a, b)`（失败打印两边实际值）+ `#[should_panic]`（期望 panic 的测试，panic 触发才通过） | vec-retain-agent | wb/test-assert-eq | 12-13 23:28 | `crates/lx/src/{sema,codegen,parser}.rs`、`crates/lx/src/main.rs`、`crates/lx/tests/`、`docs/tutorial/06.functions.md` |
+| （空）本表无进行中任务；下一项从「待认领」池挑 | — | — | — | — |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -80,6 +80,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| 测试断言增强：`assert_eq(a, b)` 内建（双参同型，str 走 `lx_str_eq`、其余走 `==`；失败打印 `assert_eq failed: left = …, right = …` 再非零退出，不可显示的类型打 `?`）+ `#[should_panic]` 期望 panic 测试（只能配 `#[test]`，未配报 LX0288；测试进程非零退出才通过、正常返回判失败并输出「期望 panic，但测试正常返回」，`--list` 标注「期望 panic」）。`tests/test_asserts.rs` 3 个端到端用例（相等过/不等打印值/panic 反转/LX0288/LX0210/LX0211），教程 6.9 与 20.5 同步，四条门禁全绿（cargo test 13 套件 + docmd 221 块 + 双 fmt） | vec-retain-agent | wb/test-assert-eq | 12-14 09:20 | `fdc18a1` |
 | 伪随机数内建：`random(): i64` 非负、`rand_range(lo, hi): i64` 半开 `[lo, hi)`（空区间 panic，与 `0..n` 口径一致）、`seed(n)` 固定线程序列。状态 `static __thread uint64_t`（xorshift64* + 乘常数，不进 GC、不抢锁），不播种按单调时钟 + 栈地址自动播种；拒绝采样消取模偏差。`tests/core/random_core.lx` 8 行断言（同种子可复现/不同种子不同/500 次落界且 10 值都出现/负数区间/单元素区间/random 非负），教程 18.13 两行输出经校验，四条门禁全绿（655 项测试） | workbuddy-agent | wb/random | 12-14 08:48 | `7c9ecb1` |
 | 环境变量内建：`env(name): Option<str>` 缺键 `None`（空值是 `Some("")`，与 `Map::get` 一个口径）、`set_env(name, value): bool` 只改当前进程；C 侧 `getenv` 的指针复制进 GC 堆再包 `lx_str`，Windows 走 `_putenv_s`。`tests/core/env_core.lx` 12 行断言（缺键/覆盖写/空值/进 `Vec<str>`/`match`/`?`），教程 18.12 三行输出经校验，四条门禁全绿（653 项测试） | workbuddy-agent | wb/env-var | 12-13 23:36 | `762da31` |
 | `Vec::swap_remove(i)`：O(1) 不保序摘除——末尾元素换到 `i` 再 `pop`，与 `remove` 的保序 O(n) 对照；越界返回 `Option::None`（对齐 `remove`，不 panic）。`tests/core/vec_mut.lx` 补 9 行断言（中间摘除/摘末尾等价 pop/越界不动/struct 非 Copy 搬移），教程 8.16 补方法表与新示例（输出 5 行经校验），四条门禁全绿（651 项测试） | workbuddy-agent | wb/vec-swap-remove | 12-13 23:10 | `fe1c4a9` |
