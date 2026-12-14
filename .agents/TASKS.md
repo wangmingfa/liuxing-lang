@@ -9,6 +9,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| 设计稿 `docs/design/*.md` 的 lx 代码块进门禁：44 块（DESIGN 28 / SPEC-CORE 16）先分类，能编的接 `lx check` 门禁，编不过的加 `lx-ignore` 并写原因 | workbuddy-agent | wb/design-gate | 12-14 10:22 | `crates/lx/src/docmd.rs`、`main.rs`、`.github/workflows/ci.yml`、`AGENTS.md` |
 | Windows CI 长期红（main 从 `762da31` 起「单元测试」步骤必挂）：根因是 `tests/core/env_core.lx` 断言 `set_env("K", "")` 之后 `env("K").is_some() == true`，而 Windows 的 `_putenv_s` 用空串表示「删除该键」，实际拿到 `Option::None`。改法：用例只验可移植路径（写非空值 + 覆盖写），空值差异写进 README 已知限制 29 与教程 18.12（判空一律 `unwrap_or("")`，要区分缺键/空值的程序自己放哨兵）；`core_std` 期望输出同步少两行。验证：CI run `49194519732`（head `4fd2bd3`）七 job 全 success，本地 `cargo test -p lx` 668 passed | doubao-agent | doubao | 12-14 10:35 | `4fd2bd3` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
@@ -33,7 +34,6 @@
 | P1 | `--split` 下 lambda / async trampoline 的定义进了 `lx_prog.h` 且带 `static`，与头里的非 static 声明冲突（`static declaration of 'lx_async_tramp_2' follows non-static declaration`）——任何含闭包或 async 的程序 `lx run --split` 都编不过 | 中 | `crates/lx/src/csplit.rs`、`crates/lx/src/codegen.rs` | 12-13 实测（`spawn` 与 `async fn main` 两个探针都红，与入口改造无关）；先定「实现进 `.c`、声明进头」的口径，再改切分规则 |
 | P2 | 惰性 `Iter` 缺 `chain` / `rev` / `step_by` / `nth` / `last`（现有 map/filter/take/skip/enumerate/zip） | 中 | `crates/lx/src/codegen.rs`（惰性链） | 先做消费端 `nth`/`last`（最便宜），`rev`/`step_by` 要给句柄加反向/步长状态 |
 | P2 | `for x in <方法返回值>`（`for x in v.split(',')`）报 `LX0251`，必须先 `let` 绑定 | 中 | `crates/lx/src/sema.rs`（临时值寿命/借用区间） | 把临时值寿命撑到循环结束（现在只到语句末）；修好可删教程里一堆「先绑定」的话 |
-| P2 | `docs/design/*.md` 的 lx 代码块不进门禁，设计稿里的示例可能早就编不过 | 小 | `crates/lx/src/docmd.rs`、`main.rs` | 先数设计稿里有多少块；不想全接就给「`lx-ignore` 标记」留口子 |
 | P2 | sema unit 值错误文案自相矛盾：`let u = f()` 后 `g(u)` 报「期望 `()`，实际 `()`」 | 小 | `crates/lx/src/sema.rs` | 用户 12-12 明确「本轮不动」；边界一句话：unit 能绑不能传，文案就按这句写（xiaobai 提，原文保留） |
 | P2 | trait 能力有限：无 `dyn Trait`、关联类型、默认方法体、trait 继承（教程 12.traits.md:105、18.runtime.md:69；SPEC D-05 明确 v0 不做 trait object） | 大 | `crates/lx/src/sema.rs`、`codegen.rs`、`docs/design/SPEC-CORE.md` | 12-13 全局差距盘点新增；设计先行：单态化下 `dyn Trait` 要引入 vtable 与胖指针，是 P3 级改造；先把默认方法体/关联类型这类增量补上，别一次全做 |
 | P2 | 整数类型不完整：`i8`/`i16`/`u8`/`u16`/`isize` 尚不可用（教程 18.runtime.md:70），`char` 是有符号单字节、`char as u8` 被 `LX0235` 拒 | 中 | `crates/lx/src/lexer.rs`、`sema.rs`、`codegen.rs` | 12-13 全局差距盘点新增；先定各类型 C 侧映射与字面量后缀，再放开 `as` 转换；与 Unicode 决策（P3）联动，别各改一半 |
