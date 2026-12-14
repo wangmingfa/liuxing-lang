@@ -30,7 +30,15 @@ fn is_suspend_origin(name: &str) -> bool {
 
 #[derive(Clone, PartialEq, Debug)]
 enum CTy {
+    /// 8 位有符号：`i8` 落地成真正的 `int8_t`
+    I8,
+    /// 16 位有符号：`i16` 落地成真正的 `int16_t`
+    I16,
     I32,
+    /// 8 位无符号：`u8` 落地成真正的 `uint8_t`
+    U8,
+    /// 16 位无符号：`u16` 落地成真正的 `uint16_t`
+    U16,
     /// 32 位无符号：`u32` 落地成真正的 `uint32_t`
     U32,
     I64,
@@ -81,7 +89,11 @@ impl CTy {
     /// 作为类型名（标量、struct、指针）
     fn c(&self) -> String {
         match self {
+            CTy::I8 => "int8_t".into(),
+            CTy::I16 => "int16_t".into(),
             CTy::I32 => "int32_t".into(),
+            CTy::U8 => "uint8_t".into(),
+            CTy::U16 => "uint16_t".into(),
             CTy::U32 => "uint32_t".into(),
             CTy::I64 => "int64_t".into(),
             CTy::F64 => "double".into(),
@@ -117,7 +129,23 @@ impl CTy {
     }
 
     fn is_num(&self) -> bool {
-        matches!(self, CTy::I32 | CTy::U32 | CTy::I64 | CTy::F64)
+        matches!(
+            self,
+            CTy::I8 | CTy::I16 | CTy::I32 | CTy::I64 | CTy::U8 | CTy::U16 | CTy::U32 | CTy::F64
+        )
+    }
+
+    fn is_int(&self) -> bool {
+        matches!(
+            self,
+            CTy::I8 | CTy::I16 | CTy::I32 | CTy::I64 | CTy::U8 | CTy::U16 | CTy::U32
+        )
+    }
+
+    /// 窄整数（宽度 < 32 位）：C 里参与算术会被整型提升成 `int`，
+    /// 所以「结果回落到本类型」的每个位置都要显式截断，否则宽度是假的。
+    fn is_narrow_int(&self) -> bool {
+        matches!(self, CTy::I8 | CTy::I16 | CTy::U8 | CTy::U16)
     }
 
     fn deref(&self) -> CTy {
@@ -345,17 +373,17 @@ struct MethodSig {
     ret: CTy,
 }
 
-/// 能写 `impl` 的内建类型：只收「C 类型与语言类型一一对应」的那几个。
-/// `u8`/`i16`/`usize` 在 `CTy` 里被折叠成 `int32_t`/`int64_t`，按名字注册后
-/// 调用点反推不到同一个键，暂不支持（会在 impl 处报 LX0251）。
+/// 能写 `impl` 的内建类型：只收本轮已放开的这几个。窄整数（`i8`/`i16`/`u8`/`u16`）
+/// 已经是真宽度，但 impl 分派这一面本轮先不放开；`isize`/`usize` 在 `CTy` 里被
+/// 折叠成 `int64_t`，按名字注册后调用点反推不到同一个键。两者都会在 impl 处报 LX0251。
 fn builtin_impl_cty(name: &str) -> Option<CTy> {
     match name {
         "str" => Some(CTy::Str),
         "char" => Some(CTy::Char),
         "bool" => Some(CTy::Bool),
         "i32" => Some(CTy::I32),
-        "u32" => Some(CTy::U32),
         "i64" => Some(CTy::I64),
+        "u32" => Some(CTy::U32),
         "f64" => Some(CTy::F64),
         _ => None,
     }
@@ -368,8 +396,8 @@ fn builtin_impl_key_cty(c: &CTy) -> Option<&'static str> {
         CTy::Char => Some("char"),
         CTy::Bool => Some("bool"),
         CTy::I32 => Some("i32"),
-        CTy::U32 => Some("u32"),
         CTy::I64 => Some("i64"),
+        CTy::U32 => Some("u32"),
         CTy::F64 => Some("f64"),
         _ => None,
     }
@@ -754,7 +782,16 @@ fn unwind_block(b: &Block, in_defer: bool, out: &mut UnwindReads) {
 fn is_unwind_scalar(t: &CTy) -> bool {
     matches!(
         t,
-        CTy::Bool | CTy::Char | CTy::I32 | CTy::U32 | CTy::I64 | CTy::F64
+        CTy::Bool
+            | CTy::Char
+            | CTy::I8
+            | CTy::I16
+            | CTy::I32
+            | CTy::I64
+            | CTy::U8
+            | CTy::U16
+            | CTy::U32
+            | CTy::F64
     )
 }
 
@@ -1232,9 +1269,13 @@ fn sanitize(s: &str) -> String {
 
 fn mangle_ty(t: &CTy) -> String {
     match t {
+        CTy::I8 => "i8".into(),
+        CTy::I16 => "i16".into(),
         CTy::I32 => "i32".into(),
-        CTy::U32 => "u32".into(),
         CTy::I64 => "i64".into(),
+        CTy::U8 => "u8".into(),
+        CTy::U16 => "u16".into(),
+        CTy::U32 => "u32".into(),
         CTy::F64 => "f64".into(),
         CTy::Bool => "b".into(),
         CTy::Char => "c".into(),
@@ -1282,9 +1323,16 @@ fn tuple_depth(items: &[CTy]) -> usize {
 
 fn scalar_of(name: &str) -> Option<CTy> {
     Some(match name {
+        "i8" => CTy::I8,
+        "i16" => CTy::I16,
         "i32" => CTy::I32,
+        "u8" => CTy::U8,
+        "u16" => CTy::U16,
         "u32" => CTy::U32,
-        "i64" | "usize" | "u64" => CTy::I64,
+        "i64" | "u64" => CTy::I64,
+        // v0 只支持 64 位目标，所以 `isize`/`usize` 都折成 `int64_t`；
+        // `usize` 暂且保持有符号（core 里有 47 处在当 i64 用），见 README 类型表。
+        "isize" | "usize" => CTy::I64,
         "f32" | "f64" => CTy::F64,
         "bool" => CTy::Bool,
         "char" => CTy::Char,
@@ -11238,8 +11286,8 @@ static void __N___clear(__N__ *m) {
     fn peek_ty(&mut self, e: &Expr) -> Option<CTy> {
         match &e.kind {
             ExprKind::Int { suffix, .. } => Some(match suffix.as_deref() {
-                Some("i64") | Some("usize") => CTy::I64,
-                _ => CTy::I32,
+                Some(s) => scalar_of(s).unwrap_or(CTy::I32),
+                None => CTy::I32,
             }),
             ExprKind::Float(_) => Some(CTy::F64),
             ExprKind::Str(_) => Some(CTy::Str),
@@ -12411,7 +12459,11 @@ static void __N___clear(__N__ *m) {
         };
         if !matches!(
             dty,
-            CTy::I32
+            CTy::I8
+                | CTy::I16
+                | CTy::U8
+                | CTy::U16
+                | CTy::I32
                 | CTy::U32
                 | CTy::I64
                 | CTy::F64
@@ -12945,7 +12997,17 @@ static void __N___clear(__N__ *m) {
                 let dty = ty.deref();
                 if !matches!(
                     dty,
-                    CTy::I32 | CTy::U32 | CTy::I64 | CTy::F64 | CTy::Bool | CTy::Char | CTy::Str
+                    CTy::I8
+                        | CTy::I16
+                        | CTy::I32
+                        | CTy::U32
+                        | CTy::I64
+                        | CTy::U8
+                        | CTy::U16
+                        | CTy::F64
+                        | CTy::Bool
+                        | CTy::Char
+                        | CTy::Str
                 ) {
                     self.err(
                         "LX0251",
@@ -13067,21 +13129,17 @@ static void __N___clear(__N__ *m) {
         match &e.kind {
             ExprKind::Int { raw, suffix } => {
                 let digits = raw.replace('_', "");
+                // 后缀定宽度；没后缀就跟随期望宽度：`u32 + 1` 里的 `1` 应当是
+                // `u32`，否则 C 里会退化成 unsigned int 与 int 混算，宽度和符号
+                // 都对不上。窄宽度与 i32 用裸数字（它们装得进 C 的 `int`）。
                 match suffix.as_deref() {
-                    Some("i64") | Some("usize") => (format!("INT64_C({digits})"), Some(CTy::I64)),
                     Some("f64") | Some("f32") => (digits, Some(CTy::F64)),
-                    // 无后缀的字面量跟随期望宽度：`u32 + 1` 里的 `1` 应当是 `u32`，
-                    // 否则 C 里会退化成 unsigned int 与 int 混算，宽度与符号都对不上。
-                    Some(_) => match expected {
-                        Some(CTy::U32) => (digits, Some(CTy::U32)),
-                        Some(CTy::I64) => (digits, Some(CTy::I64)),
-                        Some(CTy::F64) => (digits, Some(CTy::F64)),
-                        _ => (digits, Some(CTy::I32)),
+                    Some(s) => match scalar_of(s) {
+                        Some(t) => (int_literal(&digits, &t), Some(t)),
+                        None => (digits, Some(CTy::I32)),
                     },
                     None => match expected {
-                        Some(CTy::U32) => (digits, Some(CTy::U32)),
-                        Some(CTy::I64) => (digits, Some(CTy::I64)),
-                        Some(CTy::F64) => (digits, Some(CTy::F64)),
+                        Some(t) if t.is_num() => (int_literal(&digits, t), Some(t.clone())),
                         _ => (digits, Some(CTy::I32)),
                     },
                 }
@@ -13171,9 +13229,19 @@ static void __N___clear(__N__ *m) {
             ExprKind::SelfExpr => ("v_self".to_string(), self.env.get("self").cloned()),
             ExprKind::Group(inner) => self.expr(inner),
             ExprKind::Unary { op, expr } => {
-                let (x, t) = self.expr(expr);
+                // `-`/`!` 的结果类型跟着操作数走，期望类型得传下去：否则
+                // `let t: (u8, i16) = (7, -2)` 里的 `-2` 会被报成 i32，元组名就对不上
+                let pass = match op {
+                    UnOp::Neg | UnOp::Not => expected.cloned(),
+                    _ => None,
+                };
+                let (x, t) = self.expr_expect(expr, pass);
                 match op {
-                    UnOp::Neg => (format!("(-{x})"), t),
+                    // 窄类型的 `-` 也要截断：`-(-128i8)` 在 C 里是 int 的 128
+                    UnOp::Neg => match &t {
+                        Some(nt) if nt.is_narrow_int() => (narrow_wrap(nt, &format!("-{x}")), t),
+                        _ => (format!("(-{x})"), t),
+                    },
                     UnOp::Not => (format!("(!{x})"), Some(CTy::Bool)),
                     UnOp::Ref | UnOp::RefMut
                         if matches!(&expr.kind, ExprKind::Slice { .. })
@@ -13298,6 +13366,14 @@ static void __N___clear(__N__ *m) {
                             } else if a == &CTy::U32 || b == &CTy::U32 {
                                 // u32 与 i32 混算（来自字面量）：提升到 i64，避免符号位混淆
                                 Some(CTy::I64)
+                            } else if a.is_narrow_int() || b.is_narrow_int() {
+                                // 一侧是窄整数、另一侧是字面量（在 C 里落成 int），结果按窄类型算：
+                                // 否则 `200u8 * 2` 会在 int 域里算成 400，宽度又变成假的
+                                if a.is_narrow_int() {
+                                    Some(a.clone())
+                                } else {
+                                    Some(b.clone())
+                                }
                             } else {
                                 Some(CTy::I32)
                             }
@@ -13305,11 +13381,21 @@ static void __N___clear(__N__ *m) {
                         _ => lt.clone().or(rt.clone()),
                     }
                 };
-                (format!("({l} {o} {r})"), t)
+                // 窄宽度的结果回落到本类型：C 里整型提升会把 `u8 + u8` 算成 int，
+                // 不截断就等于没有宽度（改前 `200u8 + 200u8` 打成 400）。
+                match &t {
+                    Some(nt) if !cmp && nt.is_narrow_int() => {
+                        let raw = format!("{l} {o} {r}");
+                        (narrow_wrap(nt, &raw), t)
+                    }
+                    _ => (format!("({l} {o} {r})"), t),
+                }
             }
             ExprKind::Cast { expr, ty } => {
                 let (x, _) = self.expr(expr);
                 match self.cty_of(ty) {
+                    // 整数目标收窄走掩码（`-1 as u8` 必须是 255，而不是看编译器心情）
+                    Some(t) if t.is_int() => (int_cast(&t, &x), Some(t)),
                     // `char` 在 C 里就是一字节整数，`u32 as char` / `'A' as u32` 直接强转
                     Some(t) if t.is_num() || matches!(t, CTy::Char) => {
                         (format!("(({}){})", t.c(), x), Some(t))
@@ -13568,10 +13654,17 @@ static void __N___clear(__N__ *m) {
                 (format!("{b}[{i}]"), et)
             }
             ExprKind::Array(items) => {
+                // 期望类型给了元素类型就用它：`let a: [u8; 3] = [7, 8, 9]` 的元素要真落成
+                // `uint8_t`，否则 C 里 `(int32_t[3]){…}` 初始化 `uint8_t[3]` 直接编不过
+                let want = match expected {
+                    Some(CTy::Array(elem, _)) => Some((**elem).clone()),
+                    _ => None,
+                };
                 let mut ty = None;
                 let mut parts = Vec::new();
                 for it in items {
-                    let (x, t) = self.expr(it);
+                    let (x, t) = self.expr_expect(it, want.clone());
+                    let t = t.or_else(|| want.clone());
                     if ty.is_none() {
                         ty = t.clone();
                     }
@@ -13617,7 +13710,12 @@ static void __N___clear(__N__ *m) {
                 (format!("(({name}){{ {body} }})"), Some(CTy::Tuple(ts)))
             }
             ExprKind::ArrayRepeat { elem, count } => {
-                let (x, t) = self.expr(elem);
+                let want = match expected {
+                    Some(CTy::Array(e, _)) => Some((**e).clone()),
+                    _ => None,
+                };
+                let (x, t) = self.expr_expect(elem, want.clone());
+                let t = t.or(want);
                 let (c, _) = self.expr(count);
                 let et = t.unwrap_or(CTy::I32);
                 let at = CTy::Array(Box::new(et.clone()), array_len(count));
@@ -14653,10 +14751,15 @@ static void __N___clear(__N__ *m) {
                 }
             }
             // 标准库（S1）：标量数值方法。接收者先绑到临时，副作用表达式只求值一次。
-            if matches!(&recv, CTy::I32 | CTy::U32 | CTy::I64 | CTy::F64) {
+            if matches!(
+                &recv,
+                CTy::I8 | CTy::I16 | CTy::I32 | CTy::U32 | CTy::I64 | CTy::U8 | CTy::U16 | CTy::F64
+            ) {
                 let arg = if by_ref { format!("*{b}") } else { b.clone() };
                 let ct = recv.c();
                 let is_float = matches!(&recv, CTy::F64);
+                // 窄整数的结果在 C 里会被提升成 int，出本类型值域时要先回绕
+                let narrow = recv.is_narrow_int();
                 match name.as_str() {
                     // 浮点一元 libm 方法；接收者绑到临时，副作用表达式只求值一次。
                     "sqrt" | "floor" | "ceil" if is_float => {
@@ -14676,10 +14779,15 @@ static void __N___clear(__N__ *m) {
                     }
                     "abs" => {
                         let zero = if is_float { "0.0" } else { "0" };
+                        let body = format!("(_v < {zero}) ? -_v : _v");
+                        // `(-128i8).abs()` 在 C 里算出 128（int 域），回绕回 i8 才是 -128
+                        let body = if narrow {
+                            narrow_wrap(&recv, &body)
+                        } else {
+                            body
+                        };
                         return (
-                            format!(
-                                "__extension__ ({{ {ct} _v = {arg}; (_v < {zero}) ? -_v : _v; }})"
-                            ),
+                            format!("__extension__ ({{ {ct} _v = {arg}; {body}; }})"),
                             Some(recv),
                         );
                     }
@@ -14723,12 +14831,17 @@ static void __N___clear(__N__ *m) {
                         }
                         let (e, et) = self.expr_expect(&args[0], Some(CTy::U32));
                         let e = coerce(&et, &CTy::U32, e);
+                        let res = if narrow {
+                            narrow_wrap(&recv, "_r")
+                        } else {
+                            format!("({ct})_r")
+                        };
                         return (
                             format!(
                                 "__extension__ ({{ int64_t _b = (int64_t)({arg}); \
                                  int64_t _e = (int64_t)({e}); int64_t _r = 1; \
                                  while (_e > 0) {{ if ((_e & 1) != 0) _r *= _b; _b *= _b; _e >>= 1; }} \
-                                 ({ct})_r; }})"
+                                 {res}; }})"
                             ),
                             Some(recv),
                         );
@@ -16558,7 +16671,17 @@ static void __N___clear(__N__ *m) {
     /// 该 C 类型能否转成字符串（元组要求元素都可转）
     fn displayable(&self, t: &CTy) -> bool {
         match t {
-            CTy::Str | CTy::Bool | CTy::I32 | CTy::I64 | CTy::U32 | CTy::F64 | CTy::Char => true,
+            CTy::Str
+            | CTy::Bool
+            | CTy::I8
+            | CTy::I16
+            | CTy::I32
+            | CTy::I64
+            | CTy::U8
+            | CTy::U16
+            | CTy::U32
+            | CTy::F64
+            | CTy::Char => true,
             CTy::Tuple(items) => items.iter().all(|i| self.displayable(i)),
             CTy::Named(n) => self
                 .methods
@@ -16574,7 +16697,15 @@ static void __N___clear(__N__ *m) {
             CTy::Bool => format!(
                 "({x} ? ((lx_str){{ \"true\", INT64_C(4) }}) : ((lx_str){{ \"false\", INT64_C(5) }}))"
             ),
+            // 窄整数打印必须先按自身宽度取回真值：C 的整型提升会把 `int8_t`
+            // 的 -1 打成 -1（对）但把 `uint8_t` 的 255 打成 255（也对）；
+            // 真正的坑是同型运算后的 int 结果（`200u8 + 200u8` = 400），
+            // 所以这里强制再截断一次。
+            CTy::I8 => format!("lx_str_from_i64((int64_t)(int8_t)({x}))"),
+            CTy::I16 => format!("lx_str_from_i64((int64_t)(int16_t)({x}))"),
             CTy::I32 | CTy::I64 => format!("lx_str_from_i64((int64_t)({x}))"),
+            CTy::U8 => format!("lx_str_from_i64((int64_t)(uint8_t)({x}))"),
+            CTy::U16 => format!("lx_str_from_i64((int64_t)(uint16_t)({x}))"),
             CTy::U32 => format!("lx_str_from_i64((int64_t)(uint32_t)({x}))"),
             CTy::F64 => format!("lx_str_from_f64({x})"),
             CTy::Char => format!("lx_str_from_char({x})"),
@@ -16627,7 +16758,11 @@ static void __N___clear(__N__ *m) {
             CTy::Bool => format!(
                 "(({x}) ? ((lx_str){{ \"true\", INT64_C(4) }}) : ((lx_str){{ \"false\", INT64_C(5) }}))"
             ),
+            CTy::I8 => format!("lx_str_from_i64((int64_t)(int8_t)({x}))"),
+            CTy::I16 => format!("lx_str_from_i64((int64_t)(int16_t)({x}))"),
             CTy::I32 | CTy::I64 => format!("lx_str_from_i64((int64_t)({x}))"),
+            CTy::U8 => format!("lx_str_from_i64((int64_t)(uint8_t)({x}))"),
+            CTy::U16 => format!("lx_str_from_i64((int64_t)(uint16_t)({x}))"),
             CTy::U32 => format!("lx_str_from_i64((int64_t)(uint32_t)({x}))"),
             CTy::F64 => format!("lx_str_from_f64({x})"),
             CTy::Char => format!("lx_str_from_char({x})"),
@@ -16702,6 +16837,8 @@ static void __N___clear(__N__ *m) {
                 continue;
             }
             fmt.push_str(match value.1 {
+                // 窄整数在 printf 变参里都会被提升成 `int`，所以统一 `%d`
+                CTy::I8 | CTy::I16 | CTy::U8 | CTy::U16 => "%d",
                 CTy::I32 => "%d",
                 CTy::U32 => "%u",
                 CTy::I64 => "%lld",
@@ -16942,9 +17079,48 @@ fn array_init_brace(e: &str, elem: &CTy, n: usize) -> Option<String> {
     }
 }
 
+/// 窄整数右值落地：掩码取值再翻转符号位，不依赖「越界强转」的实现定义行为。
+/// `uint8_t` 与 `int8_t` 的转换在 C 里对越界值是 implementation-defined，
+/// 先在 `uint64_t` 上截位、再做一次「异或符号位 - 偏移」就完全在定义域内。
+fn narrow_wrap(t: &CTy, x: &str) -> String {
+    match t {
+        CTy::U8 => format!("((uint8_t)((uint64_t)({x}) & UINT64_C(0xFF)))"),
+        CTy::U16 => format!("((uint16_t)((uint64_t)({x}) & UINT64_C(0xFFFF)))"),
+        CTy::I8 => format!(
+            "((int8_t)((int64_t)(((uint64_t)({x}) & UINT64_C(0xFF)) ^ UINT64_C(0x80)) - 128))"
+        ),
+        CTy::I16 => format!(
+            "((int16_t)((int64_t)(((uint64_t)({x}) & UINT64_C(0xFFFF)) ^ UINT64_C(0x8000)) - 32768))"
+        ),
+        other => format!("(({}){})", other.c(), x),
+    }
+}
+
+/// `as` 到整数类型：加宽/同宽直接强转（定义域内可逆），收窄走掩码。
+fn int_cast(to: &CTy, x: &str) -> String {
+    match to {
+        CTy::I8 | CTy::I16 | CTy::U8 | CTy::U16 => narrow_wrap(to, x),
+        other => format!("(({}){})", other.c(), x),
+    }
+}
+
+/// 整数字面量的 C 形态：`i64` 用 `INT64_C` 避开 `int` 溢出，其余用裸数字
+/// （窄宽度装得进 `int`，落地时由声明类型截断）。
+fn int_literal(digits: &str, t: &CTy) -> String {
+    if matches!(t, CTy::I64) {
+        format!("INT64_C({digits})")
+    } else {
+        digits.to_string()
+    }
+}
+
 fn coerce(from: &Option<CTy>, to: &CTy, x: String) -> String {
     match (from, to) {
         (Some(a), b) if a == b => x,
+        // 目标收窄：一律走掩码截断，别把实现定义留给 C 的隐式转换
+        (_, b) if b.is_narrow_int() => narrow_wrap(b, &x),
+        // 窄类型提升到更宽的类型：C 的整型提升方向正确，不需要显式强转
+        (Some(a), _) if a.is_narrow_int() => x,
         // 字面量与窄类型提升：C 侧隐式转换即可，不需要显式强转
         (Some(CTy::I32), CTy::F64)
         | (Some(CTy::I32), CTy::I64)
@@ -21081,7 +21257,7 @@ fn main() {
 
     #[test]
     fn builtin_impl_rejects_folded_scalar() {
-        // `u8` 在 CTy 里折成 `int32_t`，按名字注册后调用点反推不到同一个键
+        // 窄整数的 impl 本轮先不放开（仍是 LX0251）；`usize` 折叠成 int64_t 也反推不到键
         let (_, d) = gen_c(
             "impl u8 {\n\
                  fn f(&self): u8 {\n\
