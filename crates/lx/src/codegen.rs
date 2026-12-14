@@ -9962,6 +9962,23 @@ static void __N___clear(__N__ *m) {
         }
     }
 
+    /// `for` 的迭代对象是否「可索引序列」：求值后类型是 `Vec<T>` / 切片才算，
+    /// 返回 `(值表达式, 序列类型, 元素类型)`。
+    ///
+    /// 判定按类型而不是语法，所以方法返回值、字段、下标、切片借用、函数返回值
+    /// 都能直接当循环对象；范围（`a..b`）留给范围分支处理。
+    fn for_seq_operand(&mut self, iter: &Expr) -> Option<(String, CTy, CTy)> {
+        if matches!(&iter.kind, ExprKind::Range { .. }) {
+            return None;
+        }
+        let (code, ty) = self.expr(iter);
+        let ty = ty?;
+        match &ty {
+            CTy::Vec(elem) | CTy::Slice(elem) => Some((code, ty.clone(), (**elem).clone())),
+            _ => None,
+        }
+    }
+
     /// 循环体：块尾表达式不能当成函数返回值
     fn gen_loop_body(&mut self, b: &Block) -> String {
         let saved = std::mem::replace(&mut self.ret, CTy::Unit);
@@ -10568,77 +10585,64 @@ static void __N___clear(__N__ *m) {
                     self.var_cell = saved_var_cell;
                     return s;
                 }
-                // `for x in Vec`：按索引遍历，元素拷出后绑定
-                if matches!(&iter.kind, ExprKind::Path(_)) {
-                    let (b, bt) = self.expr(iter);
-                    if let Some(CTy::Slice(elem)) = bt {
-                        let elem = *elem;
-                        self.block_id += 1;
-                        let sname = self.ensure_slice(&elem);
-                        let idx = format!("__i{}", self.block_id);
-                        let tmp = format!("__s{}", self.block_id);
-                        self.block_id += 1;
-                        let _ = writeln!(s, "{}{} {} = {};", self.indent(), sname, tmp, b);
-                        let _ = writeln!(
-                            s,
-                            "{}for (int64_t {} = 0; {} < {}.len; {} += 1) {{",
-                            self.indent(),
-                            idx,
-                            idx,
-                            tmp,
-                            idx
-                        );
-                        let saved_env = self.env.clone();
-                        let saved_var_expr = self.var_expr.clone();
-                        let saved_var_cell = self.var_cell.clone();
-                        let init = format!("(({} *){}.data)[{}]", elem.c(), tmp, idx);
-                        let indent = format!("{}    ", self.indent());
-                        if !self.bind_for_pat(&mut s, pat, &elem, &init, &indent, st.span) {
-                            return s;
-                        }
-                        self.depth += 1;
-                        s.push_str(&self.gen_loop_body(body));
-                        self.depth -= 1;
-                        let _ = writeln!(s, "{}}}", self.indent());
-                        self.env = saved_env;
-                        self.var_expr = saved_var_expr;
-                        self.var_cell = saved_var_cell;
+                // `for x in Vec / 切片`：按索引遍历，元素拷出后绑定。
+                //
+                // 迭代对象不再要求是裸变量名：按**求值后的类型**分派，`Vec<T>` 或切片
+                // 就收。于是方法返回值（`for x in s.split(",")`）、字段（`b.items`）、
+                // 下标（`vv[0]`）、切片借用（`&v[0..2]`）、函数返回值（`make()`）都能
+                // 直接当循环对象，不必先 `let` 一行。
+                if let Some((b, seq_ty, elem)) = self.for_seq_operand(iter) {
+                    // place 表达式（局部量/字段/下标/切片）指向既有存储：这里只复制一份
+                    // 不拥有缓冲区的头部，缓冲区仍归源对象，不登记根也不释放。
+                    // 临时值（方法/函数返回值）自带所有权，按「循环前先 `let` 一行」
+                    // 处理：登记 GC 根 + 当前作用域末释放，于是 return / `?` 的每条出口
+                    // 都由既有清理机制统一收尾，既不漏释放也不漏根。
+                    // （状态机里局部量不在栈上，按原样只落临时，不登记根与释放）
+                    let owned = !is_place_expr(iter) && self.sm.is_none();
+                    let is_vec = matches!(seq_ty, CTy::Vec(_));
+                    self.block_id += 1;
+                    let id = self.block_id;
+                    let idx = format!("__i{id}");
+                    let tmp = if is_vec {
+                        format!("__v{id}")
+                    } else {
+                        format!("__s{id}")
+                    };
+                    let tname = if is_vec {
+                        self.ensure_vec(&elem)
+                    } else {
+                        self.ensure_slice(&elem)
+                    };
+                    let _ = writeln!(s, "{}{} {} = {};", self.indent(), tname, tmp, b);
+                    if owned {
+                        self.gc_root(&mut s, &seq_ty, &tmp);
+                        self.push_drop_local(&tmp, &tmp, &seq_ty, false);
+                    }
+                    let _ = writeln!(
+                        s,
+                        "{}for (int64_t {} = 0; {} < {}.len; {} += 1) {{",
+                        self.indent(),
+                        idx,
+                        idx,
+                        tmp,
+                        idx
+                    );
+                    let saved_env = self.env.clone();
+                    let saved_var_expr = self.var_expr.clone();
+                    let saved_var_cell = self.var_cell.clone();
+                    let init = format!("(({} *){}.data)[{}]", elem.c(), tmp, idx);
+                    let indent = format!("{}    ", self.indent());
+                    if !self.bind_for_pat(&mut s, pat, &elem, &init, &indent, st.span) {
                         return s;
                     }
-                    if let Some(CTy::Vec(elem)) = bt {
-                        let elem = *elem;
-                        self.block_id += 1;
-                        let vname = self.ensure_vec(&elem);
-                        let idx = format!("__i{}", self.block_id);
-                        let tmp = format!("__v{}", self.block_id);
-                        self.block_id += 1;
-                        let _ = writeln!(s, "{}{} {} = {};", self.indent(), vname, tmp, b);
-                        let _ = writeln!(
-                            s,
-                            "{}for (int64_t {} = 0; {} < {}.len; {} += 1) {{",
-                            self.indent(),
-                            idx,
-                            idx,
-                            tmp,
-                            idx
-                        );
-                        let saved_env = self.env.clone();
-                        let saved_var_expr = self.var_expr.clone();
-                        let saved_var_cell = self.var_cell.clone();
-                        let init = format!("(({} *){}.data)[{}]", elem.c(), tmp, idx);
-                        let indent = format!("{}    ", self.indent());
-                        if !self.bind_for_pat(&mut s, pat, &elem, &init, &indent, st.span) {
-                            return s;
-                        }
-                        self.depth += 1;
-                        s.push_str(&self.gen_loop_body(body));
-                        self.depth -= 1;
-                        let _ = writeln!(s, "{}}}", self.indent());
-                        self.env = saved_env;
-                        self.var_expr = saved_var_expr;
-                        self.var_cell = saved_var_cell;
-                        return s;
-                    }
+                    self.depth += 1;
+                    s.push_str(&self.gen_loop_body(body));
+                    self.depth -= 1;
+                    let _ = writeln!(s, "{}}}", self.indent());
+                    self.env = saved_env;
+                    self.var_expr = saved_var_expr;
+                    self.var_cell = saved_var_cell;
+                    return s;
                 }
                 let (lo, hi, inclusive) = match &iter.kind {
                     ExprKind::Range { lo, hi, inclusive } => (lo, hi, inclusive),
