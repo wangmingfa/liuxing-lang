@@ -3778,8 +3778,8 @@ static int lx_yieldnow_poll(void *envv, void *ret, void *w) {
 }
 
 
-/* \u73af\u5883\u53d8\u91cf\uff1alx_str \u4e0d\u662f NUL \u7ed3\u5c3e\uff0c\u5148\u62f7\u8fdb\u4e34\u65f6\u7f13\u51b2\u518d\u4ea4\u7ed9 getenv\uff1b\u8bfb\u5230\u7684\u503c\u5c5e\u4e8e
-   \u8fdb\u7a0b\u7ea7 C \u73af\u5883\uff0c\u5fc5\u987b\u590d\u5236\u8fdb GC \u5806\u624d\u80fd\u88ab lx \u4ee3\u7801\u957f\u671f\u6301\u6709\uff08\u7a7a\u4e32\u662f\u5408\u6cd5\u503c\uff09\u3002 */
+/* 环境变量：lx_str 不是 NUL 结尾，先拷进临时缓冲再交给 getenv；读到的值属于
+   进程级 C 环境，必须复制进 GC 堆才能被 lx 代码长期持有（空串是合法值）。 */
 static bool lx_env_get(lx_str name, lx_str *out) {
     size_t _kn = (size_t)name.len;
     char *_k = (char *)malloc(_kn + 1);
@@ -3798,7 +3798,7 @@ static bool lx_env_get(lx_str name, lx_str *out) {
     return true;
 }
 
-/* \u5199\u5165\u4fa7\uff1a\u6210\u529f\u8fd4\u56de true\u3002Windows \u7684 _putenv_s \u6ca1\u6709 overwrite \u53c2\u6570\uff08\u603b\u662f\u8986\u76d6\uff09\u3002 */
+/* 写入侧：成功返回 true。Windows 的 _putenv_s 没有 overwrite 参数（总是覆盖）。 */
 static bool lx_env_set(lx_str name, lx_str val) {
     size_t _kn = (size_t)name.len;
     size_t _vn = (size_t)val.len;
@@ -3823,9 +3823,9 @@ static bool lx_env_set(lx_str name, lx_str val) {
     return _ok;
 }
 
-/* M8（§16.7）\uff1a\u8ba1\u65f6\u5668\u7cfb\u6302\u8d77\u6e90\u7684\u5730\u57fa\u2014\u2014\u5355\u8c03\u6beb\u79d2\u65f6\u949f\u3001\u6309 deadline \u6392\u5e8f\u7684
-   \u6700\u5c0f\u5806\u6ce8\u518c\u8868\u3001\u4e13\u7528\u8ba1\u65f6\u5668\u7ebf\u7a0b\u3002\u8ba1\u65f6\u5668\u7ebf\u7a0b\u4e0d\u8fdb GC \u4e16\u754c\uff1a条目里\u53ea\u5b58
-   \u6574\u6570\u548c waker \u6307\u9488\uff1b唤醒\u590d\u7528 M7 \u7684 lx_waker_wake（\u628a\u4efb\u52a1\u91cd\u65b0\u5165\u961f）\u3002 */
+/* M8（§16.7）：计时器系挂起源的地基——单调毫秒时钟、按 deadline 排序的
+   最小堆注册表、专用计时器线程。计时器线程不进 GC 世界：条目里只存
+   整数和 waker 指针；唤醒复用 M7 的 lx_waker_wake（把任务重新入队）。 */
 static int64_t lx_now_ms(void) {
 #ifdef _WIN32
     return (int64_t)GetTickCount64();
@@ -3836,14 +3836,96 @@ static int64_t lx_now_ms(void) {
 #endif
 }
 
-/* deadline_in(ms) = \u73b0\u5728 + ms（\u8d1f\u503c\u5f52\u96f6）\u3002\u6295\u9012\u5c31\u662f\u4e00\u4e2a i64\uff0c\u53ef\u4ee5\u5b58\u53d8\u91cf/reflow */
+/* deadline_in(ms) = 现在 + ms（负值归零）。投递就是一个 i64，可以存变量/reflow */
 static int64_t lx_deadline_in(int64_t ms) {
     return lx_now_ms() + (ms > 0 ? ms : 0);
 }
 
-/* \u4f2a\u968f\u673a\uff1a\u7ebf\u7a0b\u79c1\u6709\u7684 xorshift64*\u3002\u72b6\u6001\u4e0d\u8fdb GC \u5806\u3001\u4e0d\u62a2\u5168\u5c40\u9501\u2014\u2014\u5de5\u4f5c\u7ebf\u7a0b\u5404\u81ea\u4e00\u4efd\uff0c
-   \u53ef\u590d\u73b0\u6027\u53ea\u5728\u540c\u4e00\u7ebf\u7a0b\u5185\u6210\u7acb\uff08seed \u4e4b\u540e\u540c\u7ebf\u7a0b\u7684\u5e8f\u5217\u4e00\u81f4\uff09\u3002\u79cd\u5b50 0 \u4f1a\u8ba9 xorshift
-   \u5361\u5728\u5168\u96f6\uff0c\u6298\u6210\u56fa\u5b9a\u5e38\u6570\u800c\u4e0d\u662f\u56de\u5230\u81ea\u52a8\u64ad\u79cd\u3002 */
+/* 墙钟（UTC epoch）：与上面的单调时钟是两套东西——墙钟受系统调时/NTP 影响，
+   只回答「现在几点」，拿它算超时或间隔会在时钟回拨时把程序挂死。 */
+static int64_t lx_wall_ms(void) {
+#ifdef _WIN32
+    FILETIME _ft;
+    ULARGE_INTEGER _u;
+    GetSystemTimeAsFileTime(&_ft);
+    _u.LowPart = _ft.dwLowDateTime;
+    _u.HighPart = _ft.dwHighDateTime;
+    /* FILETIME 是 1601-01-01 起的 100ns；减掉到 1970 的偏移再降到毫秒 */
+    return (int64_t)((_u.QuadPart - UINT64_C(116444736000000000)) / UINT64_C(10000));
+#else
+    struct timespec _ts;
+    clock_gettime(CLOCK_REALTIME, &_ts);
+    return (int64_t)_ts.tv_sec * INT64_C(1000) + (int64_t)(_ts.tv_nsec / 1000000);
+#endif
+}
+
+/* epoch 秒单独走 time()：上面用 ms/1000 对 1970 前的时刻会按零取整，秒级直接取
+   整数秒更省事，也和 `time_t` 的口径完全一致 */
+static int64_t lx_wall_sec(void) {
+    return (int64_t)time((time_t *)0);
+}
+
+/* utc_iso(sec) -> "YYYY-MM-DDTHH:MM:SSZ"。不查时区数据库、不看 locale：
+   先按 86400 秒拆成「天 + 当天秒数」（负数向下取整），再用 Howard Hinnant 的
+   civil_from_days 把天数还原成公历年月日——纯整数运算，1970 前后都正确。 */
+static lx_str lx_utc_iso(int64_t sec) {
+    /* 四位年域外直接 panic：夹到 9999 会输出一个看似合法、其实错的日期，
+       比报错更难查。边界就是 0000-01-01T00:00:00Z 与 9999-12-31T23:59:59Z。 */
+    if (sec < -INT64_C(62167219200) || sec > INT64_C(253402300799)) {
+        lx_panic_raise((lx_str){ "utc_iso: 超出 0000-9999 年范围",
+                                 (int64_t)(sizeof("utc_iso: 超出 0000-9999 年范围") - 1) });
+    }
+    int64_t _days = sec / INT64_C(86400);
+    int64_t _rem = sec % INT64_C(86400);
+    if (_rem < 0) {
+        _rem += INT64_C(86400);
+        _days -= 1;
+    }
+    int64_t _z = _days + INT64_C(719468);
+    int64_t _era = (_z >= 0 ? _z : _z - INT64_C(146096)) / INT64_C(146097);
+    int64_t _doe = _z - _era * INT64_C(146097); /* [0, 146096] */
+    int64_t _yoe = (_doe - _doe / INT64_C(1460) + _doe / INT64_C(36524)
+                    - _doe / INT64_C(146096)) / INT64_C(365); /* [0, 399] */
+    int64_t _y = _yoe + _era * INT64_C(400);
+    int64_t _doy = _doe - (INT64_C(365) * _yoe + _yoe / INT64_C(4) - _yoe / INT64_C(100));
+    int64_t _mp = (INT64_C(5) * _doy + INT64_C(2)) / INT64_C(153); /* [0, 11] */
+    int64_t _d = _doy - (INT64_C(153) * _mp + INT64_C(2)) / INT64_C(5) + 1;
+    int64_t _m = _mp + (_mp < 10 ? 3 : -9); /* [1, 12] */
+    if (_m <= 2) _y += 1;
+    int64_t _h = _rem / INT64_C(3600);
+    int64_t _mi = (_rem % INT64_C(3600)) / INT64_C(60);
+    int64_t _s = _rem % INT64_C(60);
+    char *_b = (char *)lx_gc_alloc(21);
+    _b[0] = (char)('0' + (int)((_y / INT64_C(1000)) % 10));
+    _b[1] = (char)('0' + (int)((_y / INT64_C(100)) % 10));
+    _b[2] = (char)('0' + (int)((_y / INT64_C(10)) % 10));
+    _b[3] = (char)('0' + (int)(_y % 10));
+    _b[4] = '-';
+    _b[5] = (char)('0' + (int)(_m / 10));
+    _b[6] = (char)('0' + (int)(_m % 10));
+    _b[7] = '-';
+    _b[8] = (char)('0' + (int)(_d / 10));
+    _b[9] = (char)('0' + (int)(_d % 10));
+    _b[10] = 'T';
+    _b[11] = (char)('0' + (int)(_h / 10));
+    _b[12] = (char)('0' + (int)(_h % 10));
+    _b[13] = ':';
+    _b[14] = (char)('0' + (int)(_mi / 10));
+    _b[15] = (char)('0' + (int)(_mi % 10));
+    _b[16] = ':';
+    _b[17] = (char)('0' + (int)(_s / 10));
+    _b[18] = (char)('0' + (int)(_s % 10));
+    _b[19] = 'Z';
+    _b[20] = '\0';
+    lx_str _out;
+    _out.data = _b;
+    _out.len = 20;
+    return _out;
+}
+
+/* 伪随机：线程私有的 xorshift64*。状态不进 GC 堆、不抢全局锁——工作线程各自一份，
+   可复现性只在同一线程内成立（seed 之后同线程的序列一致）。种子 0 会让 xorshift
+   卡在全零，折成固定常数而不是回到自动播种。 */
 static __thread uint64_t lx_rand_state;
 
 static uint64_t lx_rand_next(void) {
@@ -3860,13 +3942,13 @@ static uint64_t lx_rand_next(void) {
     return _x * UINT64_C(2685821657736338717);
 }
 
-/* random()\uff1a\u4e00\u4e2a\u975e\u8d1f i64\uff08\u4e22\u6389\u6700\u9ad8\u4f4d\uff0c\u514d\u5f97\u8c03\u7528\u65b9\u6bcf\u6b21\u90fd\u5f97\u5904\u7406\u8d1f\u6570\uff09 */
+/* random()：一个非负 i64（丢掉最高位，免得调用方每次都得处理负数） */
 static int64_t lx_random(void) {
     return (int64_t)(lx_rand_next() >> 1);
 }
 
-/* rand_range(lo, hi)\uff1a\u534a\u5f00 [lo, hi)\u3002\u7a7a\u533a\u95f4\u7531\u53d1\u5c04\u5904\u5148 panic\uff0c\u8fd9\u91cc\u53ea\u5904\u7406 hi > lo\u3002
-   \u62d2\u7edd\u91c7\u6837\u53bb\u6389\u5c3e\u90e8\u4e0d\u5b8c\u6574\u7684\u4e00\u622a\uff0c\u907f\u514d `% span` \u7684\u53d6\u6a21\u504f\u5dee\u3002 */
+/* rand_range(lo, hi)：半开 [lo, hi)。空区间由发射处先 panic，这里只处理 hi > lo。
+   拒绝采样去掉尾部不完整的一截，避免 `% span` 的取模偏差。 */
 static int64_t lx_rand_range(int64_t lo, int64_t hi) {
     uint64_t _span = (uint64_t)hi - (uint64_t)lo;
     uint64_t _tail = (UINT64_C(0) - _span) % _span;
@@ -3875,13 +3957,13 @@ static int64_t lx_rand_range(int64_t lo, int64_t hi) {
     return (int64_t)((uint64_t)lo + _r % _span);
 }
 
-/* seed(n)\uff1a\u56fa\u5b9a\u5f53\u524d\u7ebf\u7a0b\u7684\u5e8f\u5217\uff0c\u4fbf\u4e8e\u6d4b\u8bd5\u590d\u73b0\uff1b0 \u6298\u6210\u56fa\u5b9a\u975e\u96f6\u72b6\u6001 */
+/* seed(n)：固定当前线程的序列，便于测试复现；0 折成固定非零状态 */
 static void lx_rand_seed(int64_t n) {
     uint64_t _s = (uint64_t)n;
     lx_rand_state = (_s == 0 ? UINT64_C(0x9E3779B97F4A7C15) : _s);
 }
 
-/* \u65e0 waker \u7684\u540c\u6b65\u7b49\u5f85（\u9a71\u52a8\u5668\u5916\u7684 sleep）\uff1a\u76f4\u63a5\u963b\u585e\u5230\u70b9\u3002 */
+/* 无 waker 的同步等待（驱动器外的 sleep）：直接阻塞到点。 */
 static void lx_sleep_blocking(int64_t left_ms) {
     if (left_ms <= 0) return;
 #ifdef _WIN32
@@ -3894,8 +3976,8 @@ static void lx_sleep_blocking(int64_t left_ms) {
 #endif
 }
 
-/* waker \u5f15\u7528\u8ba1\u6570\uff1a\u8ba1\u65f6\u5668\u53ef\u80fd\u6bd4\u4efb\u52a1\u53e5\u67c4\u6d3b\u5f97\u66f4\u4e45（future \u88ab\u4e22\u5f03\u4f46\u8ba1\u65f6\u5668\u5df2\u6ce8\u518c）\uff0c
-   \u6240\u4ee5\u53e5\u67c4\u91ca\u653e\u8def\u5f84\u8981\u7b49\u6700\u540e\u4e00\u4e2a\u8ba1\u65f6\u5668\u5f52\u8fd8\u5f15\u7528（\u89c1 lx_task_handle_release）\u3002 */
+/* waker 引用计数：计时器可能比任务句柄活得更久（future 被丢弃但计时器已注册），
+   所以句柄释放路径要等最后一个计时器归还引用（见 lx_task_handle_release）。 */
 static void lx_task_handle_free(lx_task_handle *h) {
     /* ② 不释放 panic_msg.data（借用的 `lx_panic_msg`，归 GC 根管） */
     pthread_mutex_destroy(&h->mtx);
@@ -3920,9 +4002,9 @@ static void lx_task_handle_timer_unref(void *w) {
 }
 
 typedef struct lx_timer_ent {
-    int64_t deadline;   /* \u5355\u8c03\u6beb\u79d2\u7edd\u5bf9\u65f6\u523b */
-    uint64_t id;        /* \u6ce8\u518c\u4ee4\u724c\uff1acancel \u53ea\u6309 id \u67e5\uff0c\u4e0d\u89e3\u5f15\u7528\u4ee4\u724c\uff0c\u907f\u514d\u60ac\u5782 */
-    void *waker;        /* \u4efb\u52a1\u53e5\u67c4\uff1bNULL = \u65e0\u4eba\u53ef\u5524\u9192 */
+    int64_t deadline;   /* 单调毫秒绝对时刻 */
+    uint64_t id;        /* 注册令牌：cancel 只按 id 查，不解引用令牌，避免悬垂 */
+    void *waker;        /* 任务句柄；NULL = 无人可唤醒 */
 } lx_timer_ent;
 
 static lx_timer_ent **lx_tim_heap;
@@ -3933,7 +4015,7 @@ static pthread_t lx_tim_thread;
 static int lx_tim_started;
 static uint64_t lx_tim_next_id = 1;
 
-/* \u540c\u523b\u5148\u6ce8\u518c\u5148\u9192（id \u9012\u589e）\uff0c\u4fdd\u8bc1\u5e76\u53d1\u8ba2\u5355\u7684\u5524\u9192\u987a\u5e8f\u786e\u5b9a */
+/* 同刻先注册先醒（id 递增），保证并发订单的唤醒顺序确定 */
 static int lx_tim_less(const lx_timer_ent *a, const lx_timer_ent *b) {
     if (a->deadline != b->deadline) return a->deadline < b->deadline;
     return a->id < b->id;
@@ -3976,7 +4058,7 @@ static void lx_tim_push(lx_timer_ent *e) {
     lx_tim_sift_up(lx_tim_len - 1);
 }
 
-/* \u6309\u4e0b\u6807\u6458\u9664\uff1a\u672b\u5c3e\u8865\u4f4d\u540e\u5148\u5f80\u4e0b\u3001\u518d\u5f80\u4e0a\u8c03（\u4e24\u4e2a\u65b9\u5411\u90fd\u53ea\u80fd\u662f\u4e00\u4e2a） */
+/* 按下标摘除：末尾补位后先往下、再往上调（两个方向都只能是一个） */
 static void lx_tim_remove_at(int64_t i) {
     lx_tim_len -= 1;
     if (i != lx_tim_len) {
@@ -3993,9 +4075,9 @@ static lx_timer_ent *lx_tim_pop(void) {
     return e;
 }
 
-/* \u8ba1\u65f6\u5668\u7ebf\u7a0b\uff1a\u5806\u9876\u672a\u5230\u70b9\u5c31\u6309\u5269\u4f59\u65f6\u95f4\u5b9a\u65f6\u7b49\uff0c\u5230\u70b9\u6458\u51fa\u5e76\u5728\u9501\u5916\u5524\u9192\u3002
-   \u65b0\u63d2\u5165\u7684\u66f4\u65e9 deadline \u4f1a broadcast \u6253\u65ad\u7b49\u5f85\uff1b\u9192\u6765\u540e\u91cd\u65b0\u6309\u5355\u8c03\u65f6\u949f\u5224\u5b9a\uff0c
-   \u5899\u949f\u8df3\u53d8\u53ea\u5f71\u54cd\u5ef6\u8fdf\u3001\u4e0d\u5f71\u54cd\u6b63\u786e\u6027（\u65e9\u9192\u4f1a\u518d\u7b49\u4e00\u8f6e）\u3002 */
+/* 计时器线程：堆顶未到点就按剩余时间定时等，到点摘出并在锁外唤醒。
+   新插入的更早 deadline 会 broadcast 打断等待；醒来后重新按单调时钟判定，
+   墙钟跳变只影响延迟、不影响正确性（早醒会再等一轮）。 */
 static void *lx_tim_main(void *arg) {
     (void)arg;
     pthread_mutex_lock(&lx_tim_mtx);
@@ -4036,7 +4118,7 @@ static void *lx_tim_main(void *arg) {
     return (void *)0;
 }
 
-/* \u6ce8\u518c\uff1a\u8fd4\u56de\u4ee4\u724c（\u4e0d\u662f\u6307\u9488）\u3002waker \u4e3a NULL \u65f6\u5230\u70b9\u53ea\u6e05\u7406\u4e0d\u5524\u9192\u3002 */
+/* 注册：返回令牌（不是指针）。waker 为 NULL 时到点只清理不唤醒。 */
 static int64_t lx_timer_register(int64_t deadline, void *waker) {
     lx_timer_ent *e = (lx_timer_ent *)calloc(1, sizeof(lx_timer_ent));
     if (!e) { fprintf(stderr, "panic: out of memory\\n"); exit(1); }
@@ -4059,7 +4141,7 @@ static int64_t lx_timer_register(int64_t deadline, void *waker) {
     return (int64_t)e->id;
 }
 
-/* \u53d6\u6d88\uff1a\u53ea\u5728\u672a\u89e6\u53d1\u65f6\u547d\u4e2d\uff1b\u4ee4\u724c\u5df2\u89e6\u53d1/\u5df2\u64a4\u9500\u65f6\u4e3a no-op\u3002 */
+/* 取消：只在未触发时命中；令牌已触发/已撤销时为 no-op。 */
 static void lx_timer_cancel(int64_t tok) __attribute__((unused));
 static void lx_timer_cancel(int64_t tok) {
     if (tok == 0) return;
@@ -4090,13 +4172,13 @@ static int64_t lx_timer_pending(void) {
     return n;
 }
 typedef struct lx_sleep_env {
-    int64_t deadline;   /* \u5355\u8c03\u6beb\u79d2\u7edd\u5bf9\u65f6\u523b */
-    int64_t tok;        /* \u6ce8\u518c\u4ee4\u724c（0 = \u672a\u6ce8\u518c） */
-    int st;             /* 0 = \u672a\u6ce8\u518c\uff0c1 = \u5df2\u6ce8\u518c\uff0c2 = Ready */
+    int64_t deadline;   /* 单调毫秒绝对时刻 */
+    int64_t tok;        /* 注册令牌（0 = 未注册） */
+    int st;             /* 0 = 未注册，1 = 已注册，2 = Ready */
 } lx_sleep_env;
 
-/* `sleep(d)` 的 poll\uff1a\u9996\u6b21\u6ce8\u518c\u8ba1\u65f6\u5668\u5e76 Pending\uff0c\u5230\u70b9\u540e\u518d\u6765\u5c31 Ready\u3002
-   \u65e9\u9192（\u65e7\u8ba1\u65f6\u5668\u6b8b\u7559\u7684 waker\u3001\u5047\u5524\u9192）\u65f6\u81ea\u5df1\u7684\u8ba1\u65f6\u5668\u4ecd\u5728\uff0c\u7b49\u5b83\u518d\u54cd\u3002 */
+/* `sleep(d)` 的 poll：首次注册计时器并 Pending，到点后再来就 Ready。
+   早醒（旧计时器残留的 waker、假唤醒）时自己的计时器仍在，等它再响。 */
 static int lx_sleep_poll(void *envv, void *ret, void *w) {
     lx_sleep_env *e = (lx_sleep_env *)envv;
     (void)ret;
@@ -5708,6 +5790,24 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             "__extension__ ({{\n    int64_t _d = lx_deadline_in((int64_t)({x}));\n    lx_sleep_env *_se = (lx_sleep_env *)lx_gc_alloc(sizeof(lx_sleep_env));\n    lx_gc_keep((void *)_se);\n    _se->deadline = _d; _se->tok = 0; _se->st = 0;\n    lx_future *_f = (lx_future *)lx_gc_alloc(sizeof(lx_future));\n    lx_gc_keep((void *)_f);\n    _f->fn = &lx_sleep_poll;\n    _f->env = (void *)_se;\n    _f->cancelled = 0;\n    _f->cancel = &lx_sleep_cancel;\n    _f;\n}})"
         );
         (code, Some(CTy::Future(Box::new(CTy::Unit))))
+    }
+
+    /// 标准库广度：无参时间内建（`unix_sec` / `unix_ms` / `monotonic_ms`）。
+    /// 三者只差调哪个 C 读数函数，参数表也一致，共用一个发射点。
+    fn time_builtin_no_args(
+        &mut self,
+        args: &[Expr],
+        name: &str,
+        call: &str,
+        span: Span,
+    ) -> (String, Option<CTy>) {
+        if !args.is_empty() {
+            self.err("LX0210", &format!("`{name}` 不接受参数"), span);
+            for a in args {
+                let _ = self.expr(a);
+            }
+        }
+        (call.into(), Some(CTy::I64))
     }
 
     /// M8：`Result<T, Timeout>` 的 C 名。`instantiate_enum("Result", ..)` 的命名
@@ -10990,6 +11090,10 @@ static void __N___clear(__N__ *m) {
                         // 标准库广度：伪随机数（线程私有状态，不进 GC）
                         "random" | "rand_range" => Some(CTy::I64),
                         "seed" => Some(CTy::Unit),
+                        // 标准库广度：时间。墙钟 epoch（秒 / 毫秒）与单调毫秒读数分开，
+                        // `utc_iso` 把 epoch 秒排成 UTC 串
+                        "unix_sec" | "unix_ms" | "monotonic_ms" => Some(CTy::I64),
+                        "utc_iso" => Some(CTy::Str),
                         // M7：内建挂起源——调用产出 Future<()>
                         "yield_now" => Some(CTy::Future(Box::new(CTy::Unit))),
                         // M8：`sleep(ms)` → Future<()>；`deadline_in(ms)` → i64 时刻
@@ -15488,6 +15592,23 @@ static void __N___clear(__N__ *m) {
                 let n = coerce(&nt, &CTy::I64, n);
                 (format!("lx_rand_seed({n})"), Some(CTy::Unit))
             }
+            // 标准库广度：时间。`unix_sec`/`unix_ms` 是 UTC epoch，`utc_iso` 把
+            // epoch 秒排成 `YYYY-MM-DDTHH:MM:SSZ`；`monotonic_ms` 只给算间隔用。
+            "unix_sec" => self.time_builtin_no_args(args, "unix_sec", "lx_wall_sec()", span),
+            "unix_ms" => self.time_builtin_no_args(args, "unix_ms", "lx_wall_ms()", span),
+            "monotonic_ms" => self.time_builtin_no_args(args, "monotonic_ms", "lx_now_ms()", span),
+            "utc_iso" => {
+                if args.len() != 1 {
+                    self.err("LX0210", "`utc_iso` 需要 1 个 epoch 秒实参", span);
+                    for a in args {
+                        let _ = self.expr(a);
+                    }
+                    return ("((lx_str){ \"\", INT64_C(0) })".into(), Some(CTy::Str));
+                }
+                let (x, xt) = self.expr_expect(&args[0], Some(CTy::I64));
+                let x = coerce(&xt, &CTy::I64, x);
+                (format!("lx_utc_iso({x})"), Some(CTy::Str))
+            }
             // §17.20：计时器观测（调试）——已注册、尚未触发或取消的计时器数
             "pending_timers" => ("lx_timer_pending()".into(), Some(CTy::I64)),
             // §17.5：池归属观测（调试）——当前线程是否是阻塞池 worker
@@ -19310,6 +19431,36 @@ fn main() {
             c.contains("if (_hi <= _lo) lx_panic_raise("),
             "空区间没有 panic：{c}"
         );
+    }
+
+    #[test]
+    fn wallclock_builtins_emit_utc_iso_and_panic_out_of_range() {
+        // 墙钟必须与单调时钟分开：`unix_*` 读 `CLOCK_REALTIME`，`monotonic_ms`
+        // 读已有的 `lx_now_ms`；`utc_iso` 在四位年域外 panic，不夹到 9999 输出错日期。
+        let src = "fn main() {\n    println(unix_sec())\n    println(unix_ms())\n    println(monotonic_ms())\n    println(utc_iso(0))\n}";
+        let (c, d) = gen_c(src);
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("static int64_t lx_wall_ms(void)"),
+            "缺少墙钟毫秒 helper：{c}"
+        );
+        assert!(
+            c.contains("static int64_t lx_wall_sec(void)"),
+            "缺少墙钟秒 helper：{c}"
+        );
+        assert!(
+            c.contains("static lx_str lx_utc_iso(int64_t sec)"),
+            "缺少 UTC 格式化 helper：{c}"
+        );
+        assert!(c.contains("lx_wall_sec()"), "`unix_sec` 没接墙钟：{c}");
+        assert!(c.contains("lx_wall_ms()"), "`unix_ms` 没接墙钟：{c}");
+        assert!(c.contains("lx_utc_iso("), "`utc_iso` 没有走 helper：{c}");
+        assert!(
+            c.contains("utc_iso: 超出 0000-9999 年范围"),
+            "越界没有 panic：{c}"
+        );
+        // 单调读数仍走原来的单调时钟，不能偷换成墙钟
+        assert!(c.contains("int64_t lx_now_ms(void)"), "单调时钟被删了？{c}");
     }
 
     #[test]

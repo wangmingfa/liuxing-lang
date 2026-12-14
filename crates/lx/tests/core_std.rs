@@ -1423,3 +1423,39 @@ true
 ";
     assert_eq!(stdout, want, "stderr:\n{stderr}");
 }
+
+/// 墙钟时间：`utc_iso(sec)` 的格式化对 1970 前后、闰年、四位年两端都是确定值；
+/// `unix_sec`/`unix_ms` 自洽且 `monotonic_ms` 只增不减（这两条只看形状，不锁真实时间）。
+#[test]
+fn core_wallclock_utc_iso_matches_expectation() {
+    let entry = repo_root().join("tests/core/wallclock_core.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = "\
+1970-01-01T00:00:00Z
+2025-12-06T05:46:40Z
+1969-12-31T23:59:59Z
+1969-12-31T00:00:00Z
+2000-02-29T00:00:00Z
+2024-02-29T00:00:00Z
+2100-01-01T00:00:00Z
+0000-01-01T00:00:00Z
+9999-12-31T23:59:59Z
+20
+Z
+true
+true
+20
+";
+    assert_eq!(stdout, want, "stderr:\n{stderr}");
+}

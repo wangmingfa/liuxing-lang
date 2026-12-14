@@ -4470,6 +4470,23 @@ impl Checker {
                         ret: Box::new(Ty::Unit),
                     };
                 }
+                // 标准库广度：墙钟。`unix_sec`/`unix_ms` 是 UTC epoch（受系统调时
+                // 影响），`utc_iso` 把 epoch 秒排成 `YYYY-MM-DDTHH:MM:SSZ`；
+                // `monotonic_ms` 是单调时钟读数，只给算间隔用，别拿墙钟算超时。
+                "unix_sec" | "unix_ms" | "monotonic_ms" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![],
+                        ret: Box::new(Ty::Int(IntTy::I64)),
+                    };
+                }
+                "utc_iso" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64)],
+                        ret: Box::new(Ty::Str),
+                    };
+                }
                 // §9.3：清理报告的读取接口（读当前函数的报告）；
                 // `cleanup_spill` 是写入侧（§9.4 堆收集），并入后无返回值
                 "cleanup_total" | "cleanup_failures" | "cleanup_overflow" | "cleanup_spilled" => {
