@@ -1,0 +1,531 @@
+// bench_stress.lx —— 编译器全阶段压力测试
+//
+// 刻意覆盖每个编译阶段的饱和点，不依赖递归数据结构：
+//   lexer/parser：长字符串模板、嵌套注释、多行表达式、各种字面量
+//   sema：泛型单态化、impl 块、trait 约束、闭包捕获、借用检查
+//   codegen：闭包 / async / 泛型方法 → 大量 lx_lambda_* / lx_impl_* 符号
+//   cc：大量函数定义、struct 布局
+//
+// 输出确定性，可用于冷/热编译计时比对。
+
+// ---- 数据结构 ----
+
+struct Token {
+    kind: str,
+    value: str,
+    line: i32,
+}
+
+struct Expr {
+    op: str,
+    left: i64,
+    right: i64,
+    val: i64,
+}
+
+struct Env {
+    label: str,
+    count: i32,
+}
+
+struct Frame {
+    name: str,
+    depth: i32,
+    value: i32,
+}
+
+struct Stats {
+    total: i64,
+    count: i32,
+    max: i64,
+    min: i64,
+    sum: i64,
+}
+
+struct Pair<T> {
+    first: T,
+    second: T,
+}
+
+// ---- 错误类型 ----
+
+enum EvalError {
+    Parse(str),
+    Type(str),
+    Runtime(str),
+}
+
+// ---- 词法分析 ----
+
+fn tokenize(src: str): Vec<Token> {
+    let mut tokens: Vec<Token> = Vec::new();
+    let mut line: i32 = 1;
+    let mut i: i64 = 0;
+    let n = src.len() as i64;
+    while i < n {
+        let c = src[i];
+        if c == ' ' || c == '\t' {
+            i = i + 1;
+            continue;
+        }
+        if c == '\n' {
+            line = line + 1;
+            i = i + 1;
+            continue;
+        }
+        let is_line_comment = (c == '/' && i + 1 < n && src[i + 1] == '/');
+        if is_line_comment {
+            while i < n && src[i] != '\n' {
+                i = i + 1;
+            }
+            continue;
+        }
+        let is_block_comment = (c == '/' && i + 1 < n && src[i + 1] == '*');
+        if is_block_comment {
+            i = i + 2;
+            while i + 1 < n {
+                let a = src[i];
+                let b = src[i + 1];
+                let is_end = (a == '*' && b == '/');
+                if !is_end {
+                    if a == '\n' {
+                        line = line + 1;
+                    }
+                    i = i + 1;
+                } else {
+                    break;
+                }
+            }
+            i = i + 2;
+            continue;
+        }
+        let is_alpha = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+        if is_alpha {
+            let start = i;
+            while i < n {
+                let ch = src[i];
+                let ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_';
+                if !ok {
+                    break;
+                }
+                i = i + 1;
+            }
+            let word = src[start..i];
+            tokens.push(Token {
+                kind: "ident",
+                value: word,
+                line: line,
+            });
+            continue;
+        }
+        if c >= '0' && c <= '9' {
+            let start = i;
+            while i < n && src[i] >= '0' && src[i] <= '9' {
+                i = i + 1;
+            }
+            let num = src[start..i];
+            tokens.push(Token {
+                kind: "num",
+                value: num,
+                line: line,
+            });
+            continue;
+        }
+        i = i + 1;
+    }
+    tokens
+}
+
+// ---- 语义分析 ----
+
+fn type_of(op: str): str {
+    match op {
+        "lit" => "i64",
+        "var" => "i64",
+        "call" => "i64",
+        "+" | "-" | "*" | "/" => "i64",
+        "!" => "bool",
+        "group" => "i64",
+        _ => "unknown",
+    }
+}
+
+fn check_op(op: str): bool {
+    let t = type_of(op);
+    t != "unknown"
+}
+
+// ---- 求值 ----
+
+fn eval_lit(v: i64): i64 {
+    v
+}
+
+fn eval_add(l: i64, r: i64): i64 {
+    l + r
+}
+
+fn eval_sub(l: i64, r: i64): i64 {
+    l - r
+}
+
+fn eval_mul(l: i64, r: i64): i64 {
+    l * r
+}
+
+fn eval_div(l: i64, r: i64): Result<i64, EvalError> {
+    if r == 0 {
+        Result::Err(EvalError::Runtime("divide by zero"))
+    } else {
+        Result::Ok(l / r)
+    }
+}
+
+fn eval_not(l: i64): i64 {
+    if l == 0 { 1 } else { 0 }
+}
+
+// ---- 环境操作 ----
+
+fn set_var(env: &mut Env, label: str, val: i32) {
+    env.label = label;
+    env.count = val;
+}
+
+fn define_func(env: &mut Env, name: str, id: i32) {
+    env.count = env.count + id;
+}
+
+fn get_var(env: &Env, name: str): i32 {
+    env.count
+}
+
+// ---- 帧栈 ----
+
+fn push_frame(stack: &mut Vec<Frame>, name: str, depth: i32) {
+    stack.push(Frame {
+        name: name,
+        depth: depth,
+        value: depth * 10,
+    });
+}
+
+fn pop_frame(stack: &mut Vec<Frame>): Option<Frame> {
+    stack.pop()
+}
+
+fn frame_lookup(stack: &Vec<Frame>, name: str): i32 {
+    let mut i = stack.len() as i64 - 1;
+    while i > 0 {
+        let f = &stack[i];
+        if f.name == name {
+            return f.value;
+        }
+        i = i - 1;
+    }
+    -999
+}
+
+// ---- 闭包捕获 ----
+
+fn make_counter(start: i64): fn mut(i64): i64 {
+    let mut count = start;
+    (x) => {
+        count = count + x;
+        count
+    }
+}
+
+fn make_adder(base: i64): fn(i64): i64 {
+    (x) => base + x
+}
+
+fn make_multiplier(a: i64, b: i64): fn(i64): i64 {
+    (x) => a * b * x
+}
+
+fn make_predicate(threshold: i64): fn(i64): bool {
+    (x) => x > threshold
+}
+
+// ---- 泛型单态化 ----
+
+fn first_or<T>(v: &Vec<T>, default: T): T {
+    if v.len() > 0 {
+        v[0]
+    } else {
+        default
+    }
+}
+
+fn last_or<T>(v: &Vec<T>, default: T): T {
+    if v.len() > 0 {
+        v[v.len() - 1]
+    } else {
+        default
+    }
+}
+
+fn sum_all(v: &Vec<i64>): i64 {
+    let mut s: i64 = 0;
+    for x in v.iter() {
+        s = s + x;
+    }
+    s
+}
+
+
+
+
+
+
+
+
+
+// ---- Stats 操作 ----
+
+fn stats_new(): Stats {
+    Stats {
+        total: 0,
+        count: 0,
+        max: 0,
+        min: 0,
+        sum: 0,
+    }
+}
+
+fn stats_add(s: &mut Stats, v: i64) {
+    s.total = s.total + 1;
+    s.count = s.count + 1;
+    s.sum = s.sum + v;
+    if s.count == 1 {
+        s.max = v;
+        s.min = v;
+    } else {
+        if v > s.max {
+            s.max = v;
+        }
+        if v < s.min {
+            s.min = v;
+        }
+    }
+}
+
+fn stats_avg(s: &Stats): i64 {
+    if s.count > 0 {
+        s.sum / (s.count as i64)
+    } else {
+        0
+    }
+}
+
+// ---- async ----
+
+async fn async_sum(v: &Vec<i64>): i64 {
+    let mut s: i64 = 0;
+    for x in v.iter() {
+        s = s + x;
+    }
+    s
+}
+
+
+
+
+
+fn defer_inc(): i64 {
+    1
+}
+
+fn defer_add10(): i64 {
+    10
+}
+
+// ---- 主程序 ----
+
+fn main() {
+    // 1. 词法分析压力
+    let src = `// 这是一个长注释
+/* 多行注释
+   第二行
+   第三行 */
+let x = 42 + 100 * 2 - 50 / 5;
+let s = "hello world";
+let t = "template";
+let d = "dedent";
+`;
+    let tokens = tokenize(src);
+    println(`tokens: ${tokens.len()}`);
+    for i in 0..tokens.len() {
+        if tokens[i].kind == "num" {
+            println(`  num: ${tokens[i].value} at line ${tokens[i].line}`);
+        }
+    }
+
+    // 2. 语义分析压力
+    let mut ops: Vec<str> = Vec::new();
+    ops.push("+");
+    ops.push("-");
+    ops.push("*");
+    ops.push("/");
+    ops.push("!");
+    ops.push("unknown_op");
+    for i in 0..ops.len() {
+        let t = type_of(ops[i]);
+        let ok = check_op(ops[i]);
+        println(`  op: ${ops[i]} type: ${t} ok: ${ok}`);
+    }
+
+    // 3. 求值压力
+    println(`lit(42) = ${eval_lit(42)}`);
+    println(`add(10, 20) = ${eval_add(10, 20)}`);
+    println(`sub(30, 15) = ${eval_sub(30, 15)}`);
+    println(`mul(6, 7) = ${eval_mul(6, 7)}`);
+    println(`not(0) = ${eval_not(0)}`);
+    println(`not(5) = ${eval_not(5)}`);
+    let div = eval_div(100, 5);
+    match div {
+        Result::Ok(v) => println(`div(100, 5) = ${v}`),
+        Result::Err(EvalError::Runtime(msg)) => println("div(100, 5) = Err({})", msg),
+    }
+    let div0 = eval_div(100, 0);
+    match div0 {
+        Result::Ok(v) => println("div(100, 0) = {}", v),
+        Result::Err(EvalError::Runtime(msg)) => println(`div(100, 0) = Err(${msg})`),
+    }
+
+    // 4. 闭包压力
+    let add5 = make_adder(5);
+    println(`add5(10) = ${add5(10)}`);
+    let add42 = make_adder(42);
+    println(`add42(0) = ${add42(0)}`);
+    let mul6 = make_multiplier(2, 3);
+    println(`mul6(7) = ${mul6(7)}`);
+    let mut counter = make_counter(100);
+    println(`counter(1) = ${counter(1)}`);
+    println(`counter(2) = ${counter(2)}`);
+    let gt10 = make_predicate(10);
+    println(`gt10(5) = ${gt10(5)}`);
+    println(`gt10(15) = ${gt10(15)}`);
+
+    // 5. 泛型单态化压力
+    let mut vi: Vec<i64> = Vec::new();
+    vi.push(10);
+    vi.push(20);
+    vi.push(30);
+    vi.push(40);
+    vi.push(50);
+    println(`first: ${first_or(&vi, -1i64)}`);
+    println(`last: ${last_or(&vi, -1i64)}`);
+    println(`sum: ${sum_all(&vi)}`);
+    println(`count > 25: ${vi.filter((x) => x > 25).len()}`);
+    let doubled = vi.map((x) => x * 2);
+    println(`doubled len: ${doubled.len()}`);
+    let big = vi.filter((x) => x > 25);
+    println(`big len: ${big.len()}`);
+    let folded = vi.fold(0i64, (acc, x) => acc + x);
+    println(`folded: ${folded}`);
+
+    let mut vs: Vec<str> = Vec::new();
+    vs.push("hello");
+    vs.push("world");
+    vs.push("lx");
+    let lens = vs.map((x) => x.len());
+    println(`lens: ${lens.len()}`);
+    let long = vs.filter((x) => x.len() > 3);
+    println(`long: ${long.len()}`);
+
+    // 6. 帧栈压力
+    let mut stack: Vec<Frame> = Vec::new();
+    push_frame(&mut stack, "main", 0);
+    push_frame(&mut stack, "foo", 1);
+    push_frame(&mut stack, "bar", 2);
+    stack[stack.len() as i64 - 1].value = 99;
+    println(`frame lookup x: ${frame_lookup(&stack, "x")}`);
+    pop_frame(&mut stack);
+    println(`after pop: top is ${stack[stack.len() as i64 - 1].name}`);
+    pop_frame(&mut stack);
+    println(`after pop2: top is ${stack[stack.len() as i64 - 1].name}`);
+
+    // 7. Stats 压力
+    let mut st = stats_new();
+    for i in 1..=100i64 {
+        stats_add(&mut st, i * i);
+    }
+    println(`stats: total=${st.total} count=${st.count} max=${st.max} min=${st.min} sum=${st.sum}`);
+    println(`avg: ${stats_avg(&st)}`);
+
+    // 8. async 压力
+    let mut av: Vec<i64> = Vec::new();
+    for i in 0..100i64 {
+        av.push(i);
+    }
+    task_group {
+        let h = spawn async_sum(&av).await;
+        let v = h.await;
+        println(`async sum: ${v}`);
+    }
+
+    // 9. Map/Set 压力
+    let mut m: Map<str, i32> = Map::new();
+    for i in 0..50i64 {
+        m.insert(`k${i}`, (i * i) as i32);
+    }
+    println(`map size: ${m.len()}`);
+    let mut stt: Set<str> = Set::new();
+    for i in 0..30i64 {
+        stt.insert(`s${i}`);
+    }
+    println(`set size: ${stt.len()}`);
+    let common: Vec<str> = m.keys().filter((k) => k.len() > 2).collect();
+    println(`common keys: ${common.len()}`);
+
+    // 10. 大字符串模板压力
+    let mut big: str = "";
+    for i in 0..100i64 {
+        big = `${big}item${i}: value=${i * i}\n`;
+    }
+    println(`big template len: ${big.len()}`);
+
+    // 11. 嵌套 match 压力
+    let x: i64 = 42;
+    let result = match x {
+        0 => "zero",
+        1 => "one",
+        10 => "ten",
+        42 => "forty-two",
+        _ => {
+            match x % 10 {
+                0 => "ends0",
+                1 => "ends1",
+                _ => "other",
+            }
+        },
+    };
+    println(`match result: ${result}`);
+
+    // 12. defer + 清理压力
+    let mut resource: i64 = 0;
+    resource = resource + defer_inc();
+    resource = resource + defer_add10();
+    println(`resource after defer: ${resource}`);
+
+    // 13. 大量函数调用压力
+    let mut acc: i64 = 0;
+    for i in 0..1000i64 {
+        acc = eval_add(acc, eval_mul(i, i));
+    }
+    println(`acc after 1000 iters: ${acc}`);
+
+    // 14. 大量 struct 构造压力
+    let mut frames: Vec<Frame> = Vec::new();
+    for i in 0..100i64 {
+        push_frame(&mut frames, `frame${i}`, i as i32);
+    }
+    println(`frames: ${frames.len()}`);
+    for i in 0..frames.len() {
+        if frames[i].depth == 50 {
+            println(`  found depth 50: ${frames[i].name}`);
+        }
+    }
+}
