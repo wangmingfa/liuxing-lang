@@ -9,7 +9,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| （空）本表无进行中任务；下一项从「待认领」池挑 | — | — | — | — |
+| 伪随机数 `random()` / `rand_range(lo, hi)` / `seed(n)`：线程私有 xorshift64*，不抢全局锁；半开区间 `[lo, hi)`，空区间 panic；`seed` 让序列可复现 | workbuddy-agent | wb/random | 12-14 08:35 | `crates/lx/src/sema.rs`、`codegen.rs`（内建 + C helper）、`docs/tutorial/18.runtime.md`、`tests/core/` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -42,7 +42,6 @@
 | P3 | 代码生成没有类型转换表（README #9）：只在收窄处强转，其余靠 C 隐式提升，浮点 `%` 直接拒 | 中 | `crates/lx/src/codegen.rs` | 先补浮点 `%`（走 `fmod`）这种明确缺失，再谈统一转换表 |
 | P3 | `m[k]` 作 Map 下标（现在报 `LX0230`，只能 `get_or`） | 小 | parser + sema + codegen | 语义先定：缺键 panic 还是给默认值；与 `Vec` 下标返回值（非引用）保持口径 |
 | P2 | 命令行参数：`main` 固定无参 `fn main()`，全仓无 `args()`/`argv`，程序拿不到启动参数——写 CLI 工具第一步就卡住 | 小 | `crates/lx/src/parser.rs`、`codegen.rs`、runtime（`argc`/`argv` 传入） | 12-13 标准库拆分新增；最小集 `args() -> Vec<str>`（含不含程序名写清），验收 `lx run x.lx a b` 能打印出 a、b；与 `--` 透传一起测 |
-| P2 | 伪随机数：全仓无 `random()` / `rand_range(lo, hi)`，模拟、抽样、随机 ID 都做不了 | 小 | `core/`（新 `random.lx`）、runtime（C `rand`） | 12-13 标准库拆分新增；先定是否可设 seed（测试可复现），并发下用线程私有状态，别和执行器/GC 抢全局锁 |
 | P2 | 墙钟日期时间：只有单调毫秒时钟 + `sleep`/`deadline_in`/`with_timeout`（`clock_gettime(CLOCK_MONOTONIC)`），拿不到「现在几点/今天几号」，也无 `Duration` 单位类型 | 中 | `crates/lx/src/codegen.rs`、runtime、新 `core/time.lx` | 12-13 标准库拆分新增；墙钟与单调时钟分开（前者受系统调时影响，别拿来做超时）；先给 epoch 秒 + UTC 分解，时区/格式化留后续；别动已通的 `sleep`/`timeout` |
 | P3 | 序列化（JSON）：无 `parse`/`stringify`；教程/依赖示例里的 `examples/deps/json/` 只是演示包依赖机制的桩（`parse(s)` 实际返回 `s.len()*2`），不是真 JSON | 大 | `core/`（新 `json.lx`）、`sema.rs`/`codegen.rs`（若走内建） | 12-13 标准库拆分新增；设计先行：动态 JSON 值怎么表示（递归 enum + `Map<str, T>`？递归泛型现在支持吗）、数字精度 i64 还是 f64；先在 lx 里写影子实现，别一上来就内建 |
 | P3 | 网络 socket / HTTP 客户端：无 socket/connect/请求 API；教程 17 章举的 socket 只是「GC 管不了的外部资源」概念，没有可用 API | 大 | `core/`（新 net 模块）、runtime、`docs/design/流星语言资源、异步与并发设计规范-v1.1.md` | 12-13 标准库拆分新增；设计先行：句柄进 `MustClose`/`drop` 体系、阻塞调用走 `spawn_blocking`、async 接口与 `task_group` 取消怎么配合；最小集先做同步 TCP 连接 + 收发 |
