@@ -1550,6 +1550,17 @@ impl Checker {
                 f.span,
             );
         }
+        if f.attrs.iter().any(|a| a.name == "ignore") && !f.attrs.iter().any(|a| a.name == "test") {
+            // `#[ignore]` 只对 `#[test]` 函数有意义：标在别的函数上没人会跳过它。
+            self.err_at(
+                "LX0296",
+                format!(
+                    "`#[ignore]` 只能用在 `#[test]` 函数上；`{}` 不是测试函数",
+                    f.name
+                ),
+                f.span,
+            );
+        }
         if f.is_async && impl_target.is_some() {
             // v0 只有顶层 async fn 落地（M6）；方法的状态机捕获 self 暂不开放
             self.err_at(
