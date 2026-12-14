@@ -599,7 +599,7 @@ fn run_at(fixture: &str, opt: &str) -> (String, i32) { /* CC=<wrapper> lx run */
 | **0（可先单独合）** | `gen_async_poll` / `gen_spawn_taskified` 补 `prescan_unwind`；两行改动 + 2 例 | 缺口 ① 不再 panic；其余不变 | 小 |
 | **1** | 帧值槽基础设施 + 聚合量 / cell 指针入链；标量维持 `volatile`；弹链全改原语 | 用例 1/2 三档全对；四门禁绿；`examples` md5 不变 | 中 |
 | **2（已落地 2026-12-13，`daca2c8`）** | 标量入链：`payload_ok` 去掉标量排除、`decl_assign` 接 `payload_home`、`bind_slot_decl` 接管 4 个 `for` 绑定点 + 第 5 点（`for i in a..b` 的循环变量原本内联在 `for` 头部，绕过 `decl_q`）；**`volatile` 不降 `LX_SLOT`**，只剩形参 / 闭包形参 / drop-hoist 三个消费者（理由见 §9.1） | 7 个新 fixture 三档全绿；`cargo test -p lx` 629；clippy 清单净增 0；87 个 example 的生成 C 与上一提交规范化后逐字节一致 | 中 |
-| **3（下一项）** | `addr` 槽位入链（GC 根生命周期审查）；`LX_RELOAD` 退场 | 断言 `debug_check_vol_addr` 删除并替换 | 中偏大 |
+| **3（已落地 2026-12-14，见 §9.2）** | `addr` 槽位入链（GC 根生命周期审查）；句柄读点位按「链上 / 未链上」分流 | `debug_check_vol_addr` 删除、换成「取址必进链」的发射期断言；`unwind_addr_*.lx` 三档全绿 | 中偏大 |
 | **4（可选）** | 空帧裁剪（§1.3 事实 3）+ 函数级单帧 / `switch(0)` | `setjmp` 次数下降的实测报告 | 大 |
 
 **不建议跳阶段：** 阶段 1 不动标量，是为了把「新增机制」与「已有机制退场」分开；两者同时改，出错时无法定位是那一半。
@@ -617,6 +617,20 @@ fn run_at(fixture: &str, opt: &str) -> (String, i32) { /* CC=<wrapper> lx run */
 
 **另一条与本题无关的旧瑕疵**：`emit-c` 的 poll 段顺序不确定——`poll_cache` 是 `std::collections::HashMap`，同一份二进制连跑两次生成的 C 也不同（`examples/race.lx` 连跑 8 次 8 个 md5，差异全在 `lx_*_poll` 的前置声明与定义顺序）。所以任何逐字节比对门禁都必须先把 poll 段排序规范化，md5 判等报废。已记入 `.agents/TASKS.md` 的 P2。
 
+
+### 9.2 阶段 3 落地记录（2026-12-14）
+
+**改法两行**：`payload_ok` 去掉 `addr` 排除，`check_defer_reads` 里对 `addr` 槽位改成「必须 `_fr`」。
+
+**为什么不再怕 `volatile` 传染**：阶段 1 把 `addr` 留在栈上，理由是加了限定符的槽位不能直接把地址递给 `T *` 形参（`volatile T *` 与 `T *` 不是同一类型）。值槽本身是 `__thread` 静态存储期的普通对象，不带限定符；取址表达式 `&v_x` 走 `var_expr` 映射，进链后自然变成 `&_fr{fid}->v_x`，`defer` 读槽与 `T *` 形参见到的都是普通指针。
+
+**实测的活缺陷（修前 / 修后）**：`let mut k = 0; let r = &mut k; … panic` 后面 `defer println(k)`，`-O0`/`-O1` 对、`-O2` 打 `4484040919`；聚合量同样的形状打 `4386543831`。修后三档都是最后写入的值（标量 `8`、聚合量 `10`、`Vec` 长度 `5`）。
+
+**GC 根生命周期审查结论**：`lx_gc_push(&_fr{fid}->v_x, …)` 的地址从「栈槽，作用域结束即失效」变成「arena 槽，到 `lx_frame_release` 才回收」。发射顺序本来就是这个方向——`_lx_clean_{fid}` 标签先 `lx_frame_pop()`（只出控制流链），再跑清理序列（`defer` 体 → `lx_gc_scope_pop()`），最后一次才 `lx_frame_release(&_lx_u{fid})`（早退路径是 `lx_frame_exit()` 挂 retire 列表、`lx_frame_retire_flush()` 出栈回收）。根弹在回收之前，所以保守扫描不会看到已经还给 arena 的地址；即使看到，也只是把死指针当根多标一次，不会解引用。`unwind_addr_vec.lx` 用文本断言把这条顺序钉住：清理段里 `lx_gc_scope_pop()` 必须出现在 `lx_frame_release(` 之前。
+
+**断言替换**：`debug_check_vol_addr`（扫「加了 volatile 的槽位不能出现 `&slot`」）整个删除。阶段 3 之后 `decl_q` 只会给「没取过地址」的槽位加限定符，这条扫描在构造上就不可能命中；换成 `check_defer_reads` 里带牙的那条：`defer` 体按值读、又取过地址的槽位，槽位表达式必须是 `_fr…`（形参 / `drop` hoist / 捕获单元 / 状态机字段这几条走不了块帧的路径显式放行）。
+
+**`LX_RELOAD` 的退场范围**：只在「链上」的句柄释放站点退场——`emit_drop_of` 新增 `unwind_read(base)`，`base` 是 `_fr…` 就直接读，否则照旧 `LX_RELOAD` 包一层。任务体 / 线程体的 `_lx_sink` 还原仍在函数级（没有块帧可挂），留给阶段 4；也就是说这一阶段把兼容层**收窄**而不是删除，README 第 27 条按这个口径写。
 
 ## 附录 A：不依赖本设计、建议先单独修的两笔
 

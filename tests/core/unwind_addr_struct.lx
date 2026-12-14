@@ -1,0 +1,26 @@
+// 回归护栏 §9 阶段 3：聚合量取过地址（借给 `&mut` 形参）后同样进帧值槽，
+// 展开路径上 `defer println(s.x)` 读到的是最后写进去的值。
+
+struct P { x: i64 }
+
+fn set(p: &mut P, v: i64) {
+    p.x = v
+}
+
+fn g(): i64 {
+    let mut s = P { x: 1_i64 }
+    defer println(s.x)
+    let mut i = 0_i64
+    while i < 3 {
+        s.x = s.x + 1_i64
+        i += 1
+    }
+    let q = &mut s
+    set(q, 9_i64)
+    panic("boom")
+    0_i64
+}
+
+fn main() {
+    println(g())
+}

@@ -1,0 +1,24 @@
+// 回归护栏 §9 阶段 3：取过地址的标量也要进帧值槽。
+// 留在栈上时 `-O2` 读回的是寄存器残值（实测 4484040919 这类垃圾）；
+// 进链之后槽位是 `__thread` 静态存储期，取址变成 `&_fr{fid}->v_k`。
+
+fn bump(p: &mut i64) {
+    *p = *p + 1_i64
+}
+
+fn g(): i64 {
+    let mut k = 0_i64
+    defer println(k)
+    let mut i = 0_i64
+    while i < 12 {
+        bump(&mut k)
+        i += 1
+    }
+    panic("boom")
+    0
+}
+
+fn main() {
+    println(g())
+    println(0)
+}

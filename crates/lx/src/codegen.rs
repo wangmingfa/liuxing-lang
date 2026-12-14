@@ -5491,7 +5491,6 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             s.push_str("    lx_unreachable_end();\n");
         }
         s.push_str("}\n\n");
-        Self::debug_check_vol_addr(&s, &self.unwind_vol);
         self.unwind_byval = saved_byval;
         self.unwind_addr = saved_addr;
         self.unwind_vol = RefCell::new(saved_vol);
@@ -6928,7 +6927,6 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.captured_now = saved_captured;
         self.var_expr = saved_var_expr;
         self.var_cell = saved_var_cell;
-        Self::debug_check_vol_addr(&s, &self.unwind_vol);
         self.unwind_byval = saved_byval;
         self.unwind_addr = saved_addr;
         self.unwind_vol = RefCell::new(saved_vol);
@@ -8728,11 +8726,35 @@ static void __N___clear(__N__ *m) {
             let Some(t) = self.env.get(name) else {
                 continue;
             };
-            if !is_unwind_scalar(t) || self.unwind_addr.contains(name) {
-                continue;
-            }
             if self.cap_map.contains_key(name) {
                 continue; // 闭包形参走 env 字段（`((env*)x)->n`），限定符加不到
+            }
+            // ③ §9 阶段 3：取过地址的槽位必须进值槽——留在栈上的话，`longjmp`
+            // 回来读到的是寄存器残值（-O2 实测 4484040919）。只放行走不了块帧的
+            // 三处残留：状态机字段、drop-hoist、捕获堆单元。
+            if self.unwind_addr.contains(name) {
+                if self.sm.is_some() || self.drop_hoist.is_some() {
+                    continue;
+                }
+                if self.var_cell.contains_key(name) {
+                    continue;
+                }
+                let slot = self
+                    .var_expr
+                    .get(name)
+                    .cloned()
+                    .unwrap_or_else(|| format!("v_{name}"));
+                if slot.starts_with('(') {
+                    continue; // M7 状态机 env 字段
+                }
+                debug_assert!(
+                    slot.starts_with("_fr"),
+                    "③ §9 阶段 3：`{name}`（槽位 `{slot}`）取了地址却没进值槽"
+                );
+                continue;
+            }
+            if !is_unwind_scalar(t) {
+                continue;
             }
             if let Some(cell) = self.var_cell.get(name) {
                 // ④ §5.1：捕获堆单元本身是自动存储期的指针局部量，跨 setjmp
@@ -8757,23 +8779,6 @@ static void __N___clear(__N__ *m) {
                 slot.starts_with("_fr") || self.unwind_vol.borrow().contains(&slot),
                 "③ §9 阶段 2：`{name}`（槽位 `{slot}`）在 defer 体里被按值读，既没进值槽也没加 volatile"
             );
-        }
-    }
-
-    /// ③ §5.1 发射后核对：声明成 `volatile` 的槽位，函数体里不能出现它的地址。
-    fn debug_check_vol_addr(body: &str, vol: &RefCell<HashSet<String>>) {
-        for slot in vol.borrow().iter() {
-            let needle = format!("&{slot}");
-            let mut from = 0;
-            while let Some(i) = body[from..].find(&needle) {
-                let end = from + i + needle.len();
-                let next = body[end..].chars().next();
-                debug_assert!(
-                    !matches!(next, Some(c) if c.is_alphanumeric() || c == '_'),
-                    "③ §5.1：`{slot}` 加了 volatile，但函数体里取了它的地址"
-                );
-                from = end;
-            }
         }
     }
 
@@ -8895,6 +8900,18 @@ static void __N___clear(__N__ *m) {
         out
     }
 
+    /// ③ §9 阶段 3：清理路径按值读一个槽位。进了帧值槽的槽位是 `__thread`
+    /// 静态存储期对象，`longjmp` 回来读到的一定是最后写进去的值，直接读；
+    /// 没进链的（形参 / 捕获单元 / 状态机字段）仍走 `LX_RELOAD`——`volatile`
+    /// 重载逼编译器回内存取，这是阶段 4 之前剩下的兼容层。
+    fn unwind_read(&self, base: &str) -> String {
+        if base.starts_with("_fr") {
+            base.to_string()
+        } else {
+            format!("LX_RELOAD({base})")
+        }
+    }
+
     /// 生成左值 `base` 的析构动作，跳过 `moved` 中的路径（§4.4 逆声明顺序、§7.2）。
     ///
     /// 每条语句都带回自己的站点编号（§9.3：`SiteId` 指向静态站点表），调用方只负责
@@ -8912,13 +8929,13 @@ static void __N___clear(__N__ *m) {
         match ty {
             // §17.4：句柄离开作用域 = 等待而非取消（OS 线程不可强杀）
             CTy::ThreadHandle(_) => {
-                let text = format!("lx_thread_ensure_join(LX_RELOAD({base}));");
+                let text = format!("lx_thread_ensure_join({});", self.unwind_read(base));
                 self.push_drop(out, ty, path, "release", text);
             }
             // §17.3：任务句柄离开作用域 = 等待任务完成 + 归还组引用
             //（块退出 drain 已兜底，这里是句柄先于块结束离开作用域的情形）
             CTy::TaskHandle(_) => {
-                let text = format!("lx_task_handle_release(LX_RELOAD({base}));");
+                let text = format!("lx_task_handle_release({});", self.unwind_read(base));
                 self.push_drop(out, ty, path, "release", text);
             }
             CTy::Named(name) => {
@@ -9811,9 +9828,15 @@ static void __N___clear(__N__ *m) {
             .count()
     }
 
-    /// ③ §9 阶段 1：这个槽位能不能搬进帧值槽。
-    /// 只搬「清理路径触达的聚合量」：`byval ∖ addr` 且非标量（标量阶段 2 才收）。
-    /// 取过地址的先不动：`volatile T *` 会传染 GC 根与 drop 形参（§5.2 的坑）。
+    /// ③ §9 阶段 1/2/3：这个槽位能不能搬进帧值槽。
+    /// 收「清理路径触达、按值读的块内局部量」：`byval`、不是数组切片、不是
+    /// 状态机 / drop-hoist 槽位、不在函数级那一层（形参留给阶段 4）。
+    ///
+    /// ③ §9 阶段 3：**取过地址的也收了**。阶段 1 把它们留在栈上，理由是
+    /// `volatile T *` 会传染 GC 根与 drop 形参；值槽是静态存储期，没有限定符
+    /// 这层顾虑。取址表达式 `&v_x` 走 `var_expr` 映射，链上之后自然变成
+    /// `&_fr{fid}->v_x`，地址的有效期从「到块尾」变成「到帧回收（清理序列跑完）」，
+    /// 恰好覆盖 defer 读槽的窗口。
     fn payload_ok(&self, name: &str, t: &CTy) -> bool {
         if self.sm.is_some() || self.drop_hoist.is_some() {
             return false;
@@ -9823,7 +9846,7 @@ static void __N___clear(__N__ *m) {
         if matches!(t, CTy::Array(_, None)) {
             return false;
         }
-        if !self.unwind_byval.contains(name) || self.unwind_addr.contains(name) {
+        if !self.unwind_byval.contains(name) {
             return false;
         }
         !self.fr_stack.is_empty()
@@ -11115,7 +11138,6 @@ static void __N___clear(__N__ *m) {
             }
         };
         let rty = ann_ret.or(bt).unwrap_or(CTy::Unit);
-        Self::debug_check_vol_addr(&body_src, &self.unwind_vol);
         self.unwind_byval = saved_byval;
         self.unwind_addr = saved_addr;
         self.unwind_vol = RefCell::new(saved_vol);
@@ -19306,9 +19328,10 @@ fn main() {
     }
 
     #[test]
-    fn defer_byval_read_with_address_not_volatile() {
-        // 取过地址的量不加：`volatile T *` 传不进 `T *` 形参（C11 6.7.3p6 的 UB），
-        // 而那些量的地址逃逸已经足够让编译器不把它们缓存在寄存器里。
+    fn addr_scalar_enters_frame_slot() {
+        // ③ §9 阶段 3：取过地址的标量也进值槽。留在栈上时 -O2 读回寄存器残值
+        //（实测 4484040919）；进链后是 `__thread` 静态存储期，取址自然变成
+        // `&_fr{fid}->v_k`，形参 `T *` 收的是普通指针，没有 `volatile` 传染。
         let (c, d) = gen_c(
             "fn bump(p: &mut i64) { *p = *p + 1 }\nfn f(): i64 {\n    let mut k = 0_i64\n    defer println(k)\n    let mut i = 0_i64\n    while i < 3 {\n        bump(&mut k)\n        i += 1\n    }\n    panic(\"boom\")\n    0\n}\nfn main() { println(f()) }\n",
         );
@@ -19317,7 +19340,11 @@ fn main() {
             !c.contains("volatile int64_t v_k"),
             "取过地址的标量不该加 volatile：{c}"
         );
-        assert!(!c.contains("->v_k"), "取过地址的标量不该进值槽：{c}");
+        assert!(c.contains("->v_k"), "取过地址的标量没进值槽：{c}");
+        assert!(
+            c.contains("bump(&_fr") || c.contains("bump((&_fr"),
+            "取址没落到值槽上：{c}"
+        );
     }
 
     #[test]

@@ -1,0 +1,21 @@
+// 回归护栏 §9 阶段 3：取地址的 `Vec` 进值槽后，GC 根 `lx_gc_push(&_fr…->v_vs)`
+// 的地址跟着变长到帧回收之前；展开路径上 `defer` 读长度仍正确。
+
+fn g(): i64 {
+    let mut vs: Vec<i64> = Vec::new()
+    vs.push(1_i64)
+    vs.push(2_i64)
+    let r = &vs
+    defer println(vs.len())
+    let mut i = 0_i64
+    while i < 3 {
+        vs.push(i)
+        i += 1
+    }
+    panic("boom")
+    0
+}
+
+fn main() {
+    println(g())
+}
