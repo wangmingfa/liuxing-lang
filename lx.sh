@@ -8,7 +8,7 @@
 #   ./lx.sh fmt   examples/hello.lx        # 就地格式化；--check 只检查
 #
 # 装成全局命令（软链到 PATH，之后源码更新无需重装）：
-#   ./lx.sh install        # → 例如 /Volumes/Data/AppData/rust/cargo/bin/lx
+#   ./lx.sh install        # → 落到 $CARGO_HOME/bin 或 ~/.local/bin 里的 lx
 #   ./lx.sh uninstall      # 只移除指向本仓库的链接
 #
 # 脚本会：定位仓库 → 准备 Rust 工具链 → 必要时重新构建 → 原样转发参数 → 透传退出码。
@@ -19,7 +19,7 @@
 #   LX_PROFILE=release  用 release 构建
 set -eu
 
-# 解析脚本自身路径：允许被软链到 PATH 里（如 ~/.cargo/bin/lx 或 /Volumes/Data/Binaries/bin/lx）
+# 解析脚本自身路径：允许被软链到 PATH 里（如 $CARGO_HOME/bin/lx 或 ~/.local/bin/lx）
 SELF=$(cd -- "$(dirname -- "$0")" && pwd)/$(basename -- "$0")
 while [ -L "$SELF" ]; do
     target=$(readlink -- "$SELF")

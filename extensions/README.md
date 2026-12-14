@@ -9,12 +9,19 @@
 
 ## 本地安装
 
-1. 跑一次 `extensions/sync-dev-grammar.sh`：把 `tree-sitter-lx` 的语法同步到本地 grammar 镜像（`extensions/.grammar-repo`），并刷新 `zed-lx/extension.toml` 里的 `repository` 与 `rev`。
+1. 跑一次 `extensions/build-zed-dev.sh`（一键脚本：装 wasm32-wasip2 target → 编译 zed-lx 的 wasm → 同步 grammar 镜像并刷新 `extension.toml`）。等价于手动依次执行 `cd extensions/zed-lx && cargo build --release --target wasm32-wasip2`、`git init .grammar-repo`（首次）、`extensions/sync-dev-grammar.sh`。
 2. 在 Zed 命令面板执行 `zed: install dev extension`，选择 `extensions/zed-lx`。
 3. 打开任意 `.lx` 文件，确认语言为 `Liuxing`。
 4. 想要文件图标就在 `zed: icon theme selector` 里选 `Liuxing Icons`（默认图标主题不带 `.lx`）。
 
-`[grammars.lx]` 的 `repository` 是 `file://` 绝对路径，这是 Zed 官方支持的本地开发写法，只能在本机用。发布正式扩展前必须把 grammar 放进公开仓库并把 `repository` 改成公开 URL，`rev` 取该仓库的 commit SHA；其余配置不用动。
+> **⚠️ `extension.toml` 的改动不要提交。** `build-zed-dev.sh` / `sync-dev-grammar.sh` 会把
+> `[grammars.lx]` 的 `repository`/`rev` 改写成你本机 `.grammar-repo` 的 `file://` 绝对路径 +
+> 镜像 commit SHA——这是本地开发态，换台机器就失效，也不能当发布 rev。发布正式扩展前
+> 把这两行换回公开仓库 URL 与该仓库的 commit SHA，然后再提交（AI agent 同理：看到
+> `extension.toml` 带 `file://` 路径时，先 `git checkout -- extensions/zed-lx/extension.toml`
+> 还原再提交，别把本机路径带上主干）。
+
+`[grammars.lx]` 的 `repository`/`rev` 由 `sync-dev-grammar.sh` 在同步时写入：它会按你本机 `.grammar-repo` 的实际位置生成 `file://` 路径并刷新 `rev`，因此**不要手改这两个字段**，也别把它提交成某台机器的绝对路径（仓库里的占位指向公开仓库）。发布正式扩展前把 grammar 放进公开仓库、`repository` 改成公开 URL、`rev` 取该仓库的 commit SHA；其余配置不用动。
 
 ## VSCode 本地安装
 
@@ -105,13 +112,13 @@ extensions/tree-sitter-lx/build-wasm.sh
 extensions/sync-dev-grammar.sh   # 同步 grammar 镜像并刷新 extension.toml 的 rev
 ```
 
-脚本用数据盘上的工具链（不占系统盘）：
+脚本需要本机工具链：wasi-sdk（clang，负责把 `parser.c` 编成 wasm）与 tree-sitter CLI。路径按「显式环境变量 → `$LX_BINARIES` → PATH / 常见安装位置」自动探测，不写死任何机器路径：
 
-- `/Volumes/Data/Binaries/wasi-sdk`：wasi-sdk 34 的 clang，负责把 `parser.c` 编成 wasm
-- `/Volumes/Data/Binaries/tree-sitter-cli/tree-sitter`：tree-sitter 0.27 的 CLI
-- `~/.cache/tree-sitter/binaryen`：软链到 `/Volumes/Data/Binaries/binaryen`，tree-sitter 用它优化 wasm
+- `TREE_SITTER_CLI=/path/to/tree-sitter`：直接指定 tree-sitter CLI
+- `WASI_SDK_PATH=/path/to/wasi-sdk`：直接指定 wasi-sdk（其下须有 `bin/clang`）
+- `LX_BINARIES=<目录>`：旧用法，目录下含 `tree-sitter-cli/` 与 `wasi-sdk/`
 
-换机器时，装好 tree-sitter CLI 和 wasi-sdk，用 `LX_BINARIES=<目录> TREE_SITTER_CLI=<路径> build-wasm.sh` 覆盖默认位置即可。注意 tree-sitter 认的环境变量是 `TREE_SITTER_WASI_SDK_PATH`，只设 `WASI_SDK_PATH` 它会自己去联网下载 clang。
+找不到时会报缺哪个并给出对应的环境变量，不会静默失败。注意 tree-sitter 认的环境变量是 `TREE_SITTER_WASI_SDK_PATH`，只设 `WASI_SDK_PATH` 它会自己去联网下载 clang。另：tree-sitter 优化 wasm 用的 binaryen 走它自己的缓存目录（如 `~/.cache/tree-sitter/binaryen`），与上面工具链位置无关。
 
 ## 测试 LSP
 
