@@ -10981,7 +10981,7 @@ static void __N___clear(__N__ *m) {
                         return out;
                     }
                     match n.as_str() {
-                        "print" | "println" | "assert" | "panic" => Some(CTy::Unit),
+                        "print" | "println" | "assert" | "assert_eq" | "panic" => Some(CTy::Unit),
                         "check_cancelled" => Some(CTy::Bool),
                         // 系统接口：环境变量。`env(name)` → `Option<str>`，
                         // `set_env(name, value)` → bool
@@ -15531,6 +15531,43 @@ static void __N___clear(__N__ *m) {
                 };
                 (
                     format!("(({x}) || (fprintf(stderr, \"assert failed\\n\"), exit(1), 0))"),
+                    Some(CTy::Unit),
+                )
+            }
+            "assert_eq" => {
+                let aexpr = args.first();
+                let bexpr = args.get(1);
+                let (a, at) = match aexpr {
+                    Some(x) => self.expr(x),
+                    None => ("0".to_string(), Some(CTy::I32)),
+                };
+                let (b, bt) = match bexpr {
+                    Some(x) => self.expr(x),
+                    None => ("0".to_string(), Some(CTy::I32)),
+                };
+                let at = at.unwrap_or(CTy::I32);
+                let bt = bt.unwrap_or(CTy::I32);
+                // 与 `==` 同口径：str 走 lx_str_eq，其余走 C 比较
+                let cmp = if at == CTy::Str && bt == CTy::Str {
+                    format!("lx_str_eq({a}, {b})")
+                } else {
+                    format!("({a} == {b})")
+                };
+                // 失败时打印两边实际值（Display）；不可显示的类型打 `?`。
+                // 断言失败即 exit，失败路径上的二次求值发生在进程退出前，无实际影响。
+                let q = "((lx_str){ \"?\", INT64_C(1) })".to_string();
+                let sa = match aexpr {
+                    Some(x) if self.displayable(&at) => self.to_string_expr(x, a, at),
+                    _ => q.clone(),
+                };
+                let sb = match bexpr {
+                    Some(x) if self.displayable(&bt) => self.to_string_expr(x, b, bt),
+                    _ => q,
+                };
+                (
+                    format!(
+                        "(({cmp}) || (fprintf(stderr, \"assert_eq failed: left = %.*s, right = %.*s\\n\", (int)({sa}).len, ({sa}).data, (int)({sb}).len, ({sb}).data), exit(1), 0))"
+                    ),
                     Some(CTy::Unit),
                 )
             }

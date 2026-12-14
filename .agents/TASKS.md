@@ -9,7 +9,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| （空）本表无进行中任务；下一项从「待认领」池挑 | — | — | — | — |
+| 测试断言增强：`assert_eq(a, b)`（失败打印两边实际值）+ `#[should_panic]`（期望 panic 的测试，panic 触发才通过） | vec-retain-agent | wb/test-assert-eq | 12-13 23:28 | `crates/lx/src/{sema,codegen,parser}.rs`、`crates/lx/src/main.rs`、`crates/lx/tests/`、`docs/tutorial/06.functions.md` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -53,6 +53,11 @@
 | P3 | `async drop` 未定：资源规范 v1.1 的 11.2 三个未解难题仍未解，当前 `drop()` 不 `await`、清理阶段不可取消（规范 1703 行） | 大 | `crates/lx/src/sema.rs`、`codegen.rs`、`docs/design/流星语言资源、异步与并发设计规范-v1.1.md` | 12-13 全局差距盘点新增；规范已明确 v1.1 不解决，要动先出设计稿；否则在文档里写「永久限制」把预期钉死，别悬着 |
 
 | P2 | `examples/` 的 md5 门禁不可靠：`lx build --emit-c` 输出依赖哈希迭代顺序，同一份二进制连跑两次 md5 也不同（多个 `lx_*_poll` 的发射顺序会变） | 小 | `crates/lx/src/codegen.rs`、`AGENTS.md` | 门禁口径已改为「旧/新 codegen 各生成 → `cc -O1` 编译 → 跑 → 比对 stdout + 退出码」（2026-12-13：75 个 example 全部一致）。**已量化**：`lx build examples/race.lx --emit-c` 同一二进制连跑 8 次拿到 8 个不同 md5，差异全在 `lx_*_poll` 的前置声明与定义顺序——根因是 `poll_cache: HashMap<String, (String, usize)>` 的迭代顺序。要根治就把 `poll_cache` / `lambdas` 等依赖 HashMap 迭代的发射点换成有序容器（`BTreeMap` 或按字母序排一遍） |
+| P2 | 测试快照：`lx test --update` 把某个测试的 stdout 存成期望文件，下次跑比对；写测试不用手抄期望值 | 中 | `crates/lx/src/main.rs`（`test_cmd`/`test_one_file`）、`codegen.rs` | 12-13 MoonBit 测试机制对比新增；lx 一测一进程已能捕获每个测试的 stdout，加 `--update` 写快照 + 下次比对即可 |
+| P2 | 测试并行：`lx test -j N` 并行跑测试进程（现在一测一进程但串行） | 中 | `crates/lx/src/main.rs`（`test_cmd`/`test_one_file`） | 12-13 MoonBit 测试机制对比新增；MoonBit 默认并行、`--no-parallelize` 关闭，lx 可加 `-j` |
+| P2 | 黑盒 / 白盒测试：`_test.lx`（黑盒，只访问 `pub` 成员）与 `_wbtest.lx`（白盒，全成员），`lx.toml` 配 `test-import`/`wbtest-import` | 中 | `crates/lx/src/main.rs`、`manifest.rs`、`sema.rs`（`pub` 可见性） | 12-13 MoonBit 测试机制对比新增；依赖模块/`pub` 可见性先落地，现在做是提前 |
+| P3 | 属性测试（QuickCheck）：`check(prop, count, seed)` 自动生成输入、`report` 找反例，需 `Arbitrary`/`Shrink`/`Debug` 生成器体系 | 大 | `core/`（新 `quickcheck` 模块）、`sema.rs`/`codegen.rs` | 12-13 MoonBit 测试机制对比新增；设计先行，生成器 + 收缩 + 反例报告 |
+| P2 | 源码文档测试：用户源码 `///` 注释里的 `lx` 代码块当测试跑（现 `lx check docs/*.md --verify-output` 只做教程级校验） | 中 | `crates/lx/src/docmd.rs`、`main.rs` | 12-13 MoonBit 测试机制对比新增；与现有 `lx check` 语义别重复 |
 > 表中 xiaobai 12-12 提的三条：`async fn main`、`lx run` 吞信号已完成，unit 文案仍在 P2（原文保留）。
 > 其余候选来自 README「已知限制」逐条核对、本会话 `iter_mut` 的遗留（闭包 `&mut` 形参、逃逸收紧）、以及 CI/工具链现状。
 > 12-13「距离完整语言还差什么」盘点：新增 9 条（P1 文件 I/O；P2 trait/整数/教程 match 措辞；P3 标准库广度/FFI/包管理/GC/async drop），备注标「全局差距盘点新增」；已在表的候选（如 P0 `&mut` 逃逸、Unicode、类型转换表）不重复登记。
