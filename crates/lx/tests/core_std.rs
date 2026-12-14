@@ -1460,6 +1460,54 @@ true
     assert_eq!(stdout, want, "stderr:\n{stderr}");
 }
 
+/// 惰性 `Iter` 的 `chain(other)` / `step_by(n)`：首尾相接与按步长跳取
+#[test]
+fn iter_chain_step_matches_expectation() {
+    let entry = repo_root().join("tests/core/iter_chain_step.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = "\
+6
+21
+10
+20
+30
+40
+3
+0
+10
+5
+4
+0
+3
+6
+9
+1
+3
+4
+3
+3
+1
+2
+3
+4
+5
+6
+-1
+";
+    assert_eq!(stdout, want, "stderr:\n{stderr}");
+}
+
 /// `match` 在 enum 上发射成 `switch`，臂里的 break / continue 必须跳出循环本身：
 /// 早期实现直接发 C 的 `break`，被 switch 抢走，退化成一到点就继续下一轮。
 #[test]
