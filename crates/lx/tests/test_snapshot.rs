@@ -82,13 +82,20 @@ fn snapshot_mismatch_fails() {
     let _ = run_test(&["--update", &p.display().to_string()]);
 
     // 改输出 → 快照不符
-    std::fs::write(&p, "#[test]\n#[snapshot]\nfn adds() {\n    println(2 + 2)\n}\n").unwrap();
+    std::fs::write(
+        &p,
+        "#[test]\n#[snapshot]\nfn adds() {\n    println(2 + 2)\n}\n",
+    )
+    .unwrap();
     let (ok, out, _err) = run_test(&[&p.display().to_string()]);
     assert!(!ok, "应失败：\n{out}");
     assert!(out.contains("快照不符"), "{out}");
     assert!(out.contains("--- 快照 ---"), "{out}");
     assert!(out.contains("--- 实际 ---"), "{out}");
-    assert!(out.contains("test result: FAILED. 0 passed; 1 failed"), "{out}");
+    assert!(
+        out.contains("test result: FAILED. 0 passed; 1 failed"),
+        "{out}"
+    );
 
     let _ = std::fs::remove_file(&p);
     let _ = std::fs::remove_file(&snap);

@@ -1538,13 +1538,15 @@ impl Checker {
                 f.span,
             );
         }
-        if f.attrs.iter().any(|a| a.name == "snapshot")
-            && !f.attrs.iter().any(|a| a.name == "test")
+        if f.attrs.iter().any(|a| a.name == "snapshot") && !f.attrs.iter().any(|a| a.name == "test")
         {
             // `#[snapshot]` 只对 `#[test]` 函数有意义：标在别的函数上没有快照可比。
             self.err_at(
                 "LX0289",
-                format!("`#[snapshot]` 只能用在 `#[test]` 函数上；`{}` 不是测试函数", f.name),
+                format!(
+                    "`#[snapshot]` 只能用在 `#[test]` 函数上；`{}` 不是测试函数",
+                    f.name
+                ),
                 f.span,
             );
         }

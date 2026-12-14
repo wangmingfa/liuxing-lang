@@ -1157,10 +1157,7 @@ fn test_one_file(
         let n = t.name.as_str();
         // 一测一进程：`assert` / `panic` 失败会非零退出，进程边界天然隔离。
         // `#[should_panic]` 期望退出非零（panic 已触发）；正常返回反而是失败。
-        match std::process::Command::new(&exe_path)
-            .arg(n)
-            .output()
-        {
+        match std::process::Command::new(&exe_path).arg(n).output() {
             Ok(o) if o.status.success() != t.should_panic => {
                 if t.snapshot {
                     // `#[snapshot]`：还要把 stdout 和快照对齐，不符算失败
@@ -1273,7 +1270,12 @@ fn load_snapshots(
 /// 比对 `#[snapshot]` 测试的 stdout 与快照；`None` 表示通过。
 /// `update` 模式下不比（直接写回），失败原因里带上刷新命令。
 /// 尾部换行差一个不算变（`print` 与 `println` 同内容视为一致）。
-fn check_snapshot(actual: &str, expected: Option<&str>, update: bool, path: &str) -> Option<String> {
+fn check_snapshot(
+    actual: &str,
+    expected: Option<&str>,
+    update: bool,
+    path: &str,
+) -> Option<String> {
     if update {
         return None;
     }
@@ -1352,7 +1354,7 @@ fn collect_tests_in(items: &[ast::Item], path: &mut Vec<String>, out: &mut Vec<T
 
 #[cfg(test)]
 mod tests {
-    use super::{collect_tests, temp_exe_file_name};
+    use super::{TestInfo, collect_tests, temp_exe_file_name};
 
     #[test]
     fn normal_exit_keeps_its_code() {
