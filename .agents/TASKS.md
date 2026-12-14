@@ -10,6 +10,7 @@
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
 | 教程通读精简：删掉编译器 / 运行时内部实现外泄（GC 停世协议、`lx_rt_*` 执行器、waker/poll、对象头档位表、spill 堆收集、符号 mangle、C 侧发射细节）、开发里程碑标记（`（M2）`/`（§18.1 前提，v0）`/`C11.4`/`§9.4`）、版本演进痕迹（`适用版本 v0.51`、`按 v0.36 之后持续更新`）、重复叙述（20.5 与 6.9 的 `lx test` 长段）。「已知边界」/「当前限制」压成一句「注意」。尺度：温和，只动叙述与标记，**所有 ` ```lx ` 代码块与行尾输出注释全保留**，预计减 700–800 行（约 10%）。重灾区 19 并发（约 -400）/ 18 运行时（约 -100）/ 17 资源（约 -50）/ 08 集合 / 13 所有权 / 02 语法 / 07 控制流 / 20 工具链 / 21 附录，按章节分批提交 | tutorial-trim-agent | wb/tutorial-trim | 12-14 13:10 | `docs/tutorial/*.md`（19 / 18 / 17 / 08 / 13 / 02 / 07 / 20 / 21 / 00） |
+| 放开窄整数 `impl`：`impl i8`/`i16`/`u8`/`u16` 不再报 `LX0251`（`codegen` 的 `builtin_impl_cty`/`builtin_impl_key_cty` 双向表补窄类型 + 报错文案改写），`self` 按真宽度（C 侧 `uint8_t v_self`）、返回值留在本类型、同名方法只管本类型且仍可承接内建方法；`isize`/`usize` 继续拦（与 `int64_t` 同型，调用点反推不出 impl 表键，硬放会错调 `impl i64`），`impl Ord for u8` 仍 `LX0249`。回归：`tests/core/int_widths.lx` 四个宽度各一条方法调用 + 链式/容器元素/结构体字段接收者；`int_widths.rs` 新增 isize/usize/Ord 三条负向锁；`codegen` 单测从「拒绝折叠标量」改成「窄整数真宽度」+「isize/usize 仍拒」。文档：README S3/已知限制、教程 04/09、SPEC 宽度与 impl 白名单两处。顺带刷新 `22.reference.md`（main 上 `a9cfcc5` 加了 `--ignored` 等 CLI 但没重跑生成器，`reference --check` 本来就是红的） | xiaobai | xiaobai/int-impl | 12-14 23:20 | `crates/lx/src/codegen.rs`、`crates/lx/tests/int_widths.rs`、`tests/core/int_widths.lx`、`README.md`、`docs/tutorial/04.scalars.md`、`docs/tutorial/09.structs.md`、`docs/design/SPEC-CORE.md`、`docs/tutorial/22.reference.md` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 

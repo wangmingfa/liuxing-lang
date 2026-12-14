@@ -125,4 +125,62 @@ fn main() {
 
     // 窄整数转浮点
     println(a as f64)
+
+    // 窄整数上的用户 impl
+    impls()
+}
+
+// 窄整数上的用户 impl（这一轮放开的）：`self` 按真宽度传（C 里是 `uint8_t v_self`），
+// 返回值也留在本类型。改前这四段都报 LX0251，整个文件编不过。
+impl u8 {
+    fn double(&self): u8 {
+        return self + self
+    }
+}
+
+impl i8 {
+    fn flip(&self): i8 {
+        return -self
+    }
+}
+
+impl i16 {
+    fn clamp0(&self): i16 {
+        if self < 0 {
+            return 0
+        }
+        return self
+    }
+}
+
+impl u16 {
+    fn hi(&self): u8 {
+        return (self >> 8) as u8
+    }
+
+    fn tag(): str {
+        return "u16"
+    }
+}
+
+fn impls() {
+    let a8: u8 = 200
+    // 方法体里的算术也回绕：200 + 200 = 400 -> 144
+    println(a8.double())
+    // 连链两次：144 + 144 = 288 -> 32，证明返回值确实是 u8
+    println(a8.double().double())
+    let b8: i8 = 5
+    println(b8.flip())
+    let c16: i16 = -3
+    println(c16.clamp0())
+    let d16: u16 = 65535
+    println(d16.hi())
+    // 无 self 的关联函数：`u16::tag()`
+    println(u16::tag())
+    // 接收者是容器元素 / 结构体字段也能找到
+    let mut v: Vec<u8> = Vec::new()
+    v.push(200)
+    println(v[0].double())
+    let pr = Pair { n: 200, m: 0 }
+    println(pr.n.double())
 }

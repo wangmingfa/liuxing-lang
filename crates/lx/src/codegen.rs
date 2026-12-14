@@ -373,9 +373,13 @@ struct MethodSig {
     ret: CTy,
 }
 
-/// 能写 `impl` 的内建类型：只收本轮已放开的这几个。窄整数（`i8`/`i16`/`u8`/`u16`）
-/// 已经是真宽度，但 impl 分派这一面本轮先不放开；`isize`/`usize` 在 `CTy` 里被
-/// 折叠成 `int64_t`，按名字注册后调用点反推不到同一个键。两者都会在 impl 处报 LX0251。
+/// 能写 `impl` 的内建类型。窄整数（`i8`/`i16`/`u8`/`u16`）各有独立的 `CTy`，
+/// 注册键与调用点反推出来的键一一对应，可以直接放开。
+///
+/// `isize`/`usize` 仍不在这里：它们在 `CTy` 里折叠成 `int64_t`，和 `i64` 是同一个
+/// C 类型，调用点 `builtin_impl_key_cty` 只看 C 类型，反推不出方法该落哪个 impl 表
+/// （`impl isize` 与 `impl i64` 会抢同一个键）。要放开得先给 `CTy` 加一个逻辑变体，
+/// 牵到 C 侧映射、算术提升、格式化一整片，本轮不做，impl 处照旧报 LX0251。
 fn builtin_impl_cty(name: &str) -> Option<CTy> {
     match name {
         "str" => Some(CTy::Str),
@@ -384,6 +388,10 @@ fn builtin_impl_cty(name: &str) -> Option<CTy> {
         "i32" => Some(CTy::I32),
         "i64" => Some(CTy::I64),
         "u32" => Some(CTy::U32),
+        "i8" => Some(CTy::I8),
+        "i16" => Some(CTy::I16),
+        "u8" => Some(CTy::U8),
+        "u16" => Some(CTy::U16),
         "f64" => Some(CTy::F64),
         _ => None,
     }
@@ -398,6 +406,10 @@ fn builtin_impl_key_cty(c: &CTy) -> Option<&'static str> {
         CTy::I32 => Some("i32"),
         CTy::I64 => Some("i64"),
         CTy::U32 => Some("u32"),
+        CTy::I8 => Some("i8"),
+        CTy::I16 => Some("i16"),
+        CTy::U8 => Some("u8"),
+        CTy::U16 => Some("u16"),
         CTy::F64 => Some("f64"),
         _ => None,
     }
@@ -1757,7 +1769,7 @@ impl Codegen {
             let Some((key, sym, self_cty)) = self.impl_target_parts(&b.target) else {
                 self.err(
                     "LX0251",
-                    "代码生成暂不支持该 impl 目标类型（内建类型支持 str/char/bool/i32/u32/i64/f64）",
+                    "代码生成暂不支持该 impl 目标类型（内建类型支持 str/char/bool/i8/i16/i32/u8/u16/u32/i64/f64；isize/usize 与 i64 同型，暂不支持）",
                     Span::default(),
                 );
                 continue;
@@ -21256,17 +21268,41 @@ fn main() {
     }
 
     #[test]
-    fn builtin_impl_rejects_folded_scalar() {
-        // 窄整数的 impl 本轮先不放开（仍是 LX0251）；`usize` 折叠成 int64_t 也反推不到键
-        let (_, d) = gen_c(
-            "impl u8 {\n\
-                 fn f(&self): u8 {\n\
-                     return self\n\
-                 }\n\
-             }\n\
-             fn main() {}",
+    fn builtin_impl_narrow_ints_emit_real_width() {
+        // 窄整数的 impl 已放开：`self` 按真宽度落成 `uint8_t`，返回值也留在本类型
+        let (c, d) = gen_c(
+            r"impl u8 {
+    fn double(&self): u8 {
+        return self + self
+    }
+}
+
+fn main() {
+    let a: u8 = 200
+    println(a.double())
+}",
         );
-        assert!(d.iter().any(|x| x.code == "LX0251"), "{d:?}");
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("uint8_t v_self"), "{c}");
+        assert!(c.contains("lx_impl_u8_double("), "{c}");
+    }
+
+    #[test]
+    fn builtin_impl_rejects_isize_usize() {
+        // isize/usize 在 C 侧与 i64 同型，调用点反推不到本张 impl 表，仍报 LX0251
+        for ty in ["isize", "usize"] {
+            let src = format!(
+                r"impl {ty} {{
+    fn f(&self): {ty} {{
+        return self
+    }}
+}}
+
+fn main() {{}}"
+            );
+            let (_, d) = gen_c(&src);
+            assert!(d.iter().any(|x| x.code == "LX0251"), "{ty}: {d:?}");
+        }
     }
 
     // ---- B8：Map/Set 代码生成 ----
