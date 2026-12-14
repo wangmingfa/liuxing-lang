@@ -10,7 +10,6 @@
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
 | Windows CI 长期红（main 从 `762da31` 起「单元测试」步骤必挂）：根因是 `tests/core/env_core.lx` 断言 `set_env("K", "")` 之后 `env("K").is_some() == true`，而 Windows 的 `_putenv_s` 用空串表示「删除该键」，实际拿到 `Option::None`。改法：用例只验可移植路径（写非空值 + 覆盖写），空值差异写进 README 已知限制 29 与教程 18.12（判空一律 `unwrap_or("")`，要区分缺键/空值的程序自己放哨兵）；`core_std` 期望输出同步少两行。验证：CI run `49194519732`（head `4fd2bd3`）七 job 全 success，本地 `cargo test -p lx` 668 passed | doubao-agent | doubao | 12-14 10:35 | `4fd2bd3` |
-| （空）本表无进行中任务；下一项从「待认领」池挑 | — | — | — | — |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -53,7 +52,6 @@
 | P3 | `async drop` 未定：资源规范 v1.1 的 11.2 三个未解难题仍未解，当前 `drop()` 不 `await`、清理阶段不可取消（规范 1703 行） | 大 | `crates/lx/src/sema.rs`、`codegen.rs`、`docs/design/流星语言资源、异步与并发设计规范-v1.1.md` | 12-13 全局差距盘点新增；规范已明确 v1.1 不解决，要动先出设计稿；否则在文档里写「永久限制」把预期钉死，别悬着 |
 
 | P2 | `examples/` 的 md5 门禁不可靠：`lx build --emit-c` 输出依赖哈希迭代顺序，同一份二进制连跑两次 md5 也不同（多个 `lx_*_poll` 的发射顺序会变） | 小 | `crates/lx/src/codegen.rs`、`AGENTS.md` | 门禁口径已改为「旧/新 codegen 各生成 → `cc -O1` 编译 → 跑 → 比对 stdout + 退出码」（2026-12-13：75 个 example 全部一致）。**已量化**：`lx build examples/race.lx --emit-c` 同一二进制连跑 8 次拿到 8 个不同 md5，差异全在 `lx_*_poll` 的前置声明与定义顺序——根因是 `poll_cache: HashMap<String, (String, usize)>` 的迭代顺序。要根治就把 `poll_cache` / `lambdas` 等依赖 HashMap 迭代的发射点换成有序容器（`BTreeMap` 或按字母序排一遍） |
-| P2 | 测试快照：`lx test --update` 把某个测试的 stdout 存成期望文件，下次跑比对；写测试不用手抄期望值 | 中 | `crates/lx/src/main.rs`（`test_cmd`/`test_one_file`）、`codegen.rs` | 12-13 MoonBit 测试机制对比新增；lx 一测一进程已能捕获每个测试的 stdout，加 `--update` 写快照 + 下次比对即可 |
 | P2 | 测试并行：`lx test -j N` 并行跑测试进程（现在一测一进程但串行） | 中 | `crates/lx/src/main.rs`（`test_cmd`/`test_one_file`） | 12-13 MoonBit 测试机制对比新增；MoonBit 默认并行、`--no-parallelize` 关闭，lx 可加 `-j` |
 | P2 | 黑盒 / 白盒测试：`_test.lx`（黑盒，只访问 `pub` 成员）与 `_wbtest.lx`（白盒，全成员），`lx.toml` 配 `test-import`/`wbtest-import` | 中 | `crates/lx/src/main.rs`、`manifest.rs`、`sema.rs`（`pub` 可见性） | 12-13 MoonBit 测试机制对比新增；依赖模块/`pub` 可见性先落地，现在做是提前 |
 | P3 | 属性测试（QuickCheck）：`check(prop, count, seed)` 自动生成输入、`report` 找反例，需 `Arbitrary`/`Shrink`/`Debug` 生成器体系 | 大 | `core/`（新 `quickcheck` 模块）、`sema.rs`/`codegen.rs` | 12-13 MoonBit 测试机制对比新增；设计先行，生成器 + 收缩 + 反例报告 |
@@ -80,6 +78,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| 测试快照：`#[snapshot]` 标注的测试把 stdout 与源文件旁 `<文件>.snap` 比对（`lx test --update` 生成/刷新，只写**通过**的测试，失败的不记进去），缺快照或快照不符都算失败并提示刷新命令，不符时打印「快照 / 实际」两段；尾部换行差一个不算变、Windows CRLF 归一 LF；`.snap` 不带 `.lx` 后缀，目录展开不会当成测试源；`#[snapshot]` 只能配 `#[test]`（`LX0289`），`--list` 标注「快照」。快照文件 `<<< 测试名 >>>` 分段，读入只认「名字在当前文件测试集里」的头，输出本身像头行也不会误切。`crates/lx/tests/test_snapshot.rs` 4 个端到端用例；教程 6.9/20.5 与 README CLI 同步 | vec-retain-agent | wb/test-snapshot | 12-14 10:45 | `a62b837` |
 | 命令行参数：`args(): Vec<str>` 只给用户参数（不含程序名）+ `lx run x.lx -- a b` 透传。runtime 用 `lx_args_capture` 存 `argc/argv` 并跳过 `argv[0]`，`args()` 把每个参数包成指向 argv 的 `lx_str` 视图（不复制字节，只有 Vec 增长分配）；入口改 `int main(int argc, char **argv)`，`--split` 下 helper 随 runtime 外置、entry 经 `lx_rt.h` 声明。CLI：`--` 之后原样透传（含 `--flag`），漏写时点出「请写在 `--` 之后」，Markdown 代码块拒绝程序参数。`tests/core/args_core.lx` + 2 harness、`crates/lx/tests/args_cli.rs` 5 个端到端、codegen 入口/发射单元测试；教程 18.15 + 20.1；四条门禁全绿（676 项测试） | workbuddy-agent | wb/args | 12-14 10:20 | `b0c8819` |
 | 一次性文件 IO 与 stdin（口径：`Result` 为主、`panic` 只做便利入口）：内建 `read_file` / `write_file` / `append_file` / `read_line` / `read_file_or_panic`，各做一次「打开 → 读写 → 关闭」，不暴露长生命周期句柄，故不接入 `MustClose`。runtime 侧新增 `lx_io_read_file` / `lx_io_write_file` / `lx_io_read_line` + `errno` 分类（`ENOENT` → 不存在、`EACCES`/`EPERM` → 无权限），`Err` 载荷是 `<动作>: <strerror>: <路径>` 可直接打印；stdin 的 EOF 走 `Option::None`（不是错误）；写返回 `Ok(字节数)`；statement expression 里直接构造 `Result`/`Option` 值，`?` 可转发。3 条集成测试（临时工作目录跑，覆盖写/读/追加/空文件/缺文件/覆盖写、stdin 两行后 EOF、`read_file_or_panic` 的 panic 消息）+ 教程 17.13、README 已知限制 28 | doubao-agent | doubao | 12-14 08:50 | `07fb01d` |
 | 墙钟时间内建：`unix_sec(): i64` / `unix_ms(): i64` 读 `CLOCK_REALTIME`（Windows 走 `GetSystemTimeAsFileTime`）、`utc_iso(sec): str` 恒 20 字节 `YYYY-MM-DDTHH:MM:SSZ`（86400 秒拆天 + civil-from-days，纯整数、不查时区库；四位年域外 panic，不夹到 9999 输出错日期，范围 -62167219200..253402300799）、`monotonic_ms(): i64` 只读暴露既有单调时钟。`tests/core/wallclock_core.lx` 14 行断言（epoch/负秒/闰年 2000 与 2100/四位年两端/定长 20/秒毫秒自洽/单调不减），教程 18.14 四行输出经校验（含两套时钟别混用一节），四条门禁全绿（661 项测试） | workbuddy-agent | wb/wallclock | 12-14 09:35 | `a6a5dad` |
