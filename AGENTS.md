@@ -2,10 +2,15 @@
 
 给所有在这个仓库里干活的 agent 的硬性约定。
 
+> **路径约定**：下面命令用 `$REPO` 代称主仓库在本机的路径（你的 checkout 位置，如
+> `~/src/liuxing-lang`），worktree 根用 `$REPO-<suffix>`。执行前把 `$REPO` 换成实际路径，
+> 或先 `export REPO=$(git -C <主仓库路径> rev-parse --show-toplevel)`。工具链位置不写死，
+> 统一 `source env.sh`：已设置则尊重本机 `RUSTUP_HOME`/`CARGO_HOME`，否则回退标准默认。
+
 ## 所有改动一律在 worktree 里做
 
 - **不许直接在 `main` 上改任何东西**：`main` 是所有人的共同基线，主仓库目录
-  （`/Volumes/Data/Projects/liuxing-lang`）只用来**合分支、跑门禁、推送**，不改文件。
+  （`$REPO`，即你的 checkout 位置）只用来**合分支、跑门禁、推送**，不改文件。
   在那里改文件等于把未验证状态直接落在主干上，别人一 `git merge main` 就带进坏代码。
   任何修改（功能、修复、文档、规则本身）都先在 worktree 的分支上做完再合进来。
 - **一个任务一个 worktree**：任务做完（合 `main` + 门禁绿 + 推送 + 反合）后，就删掉
@@ -54,14 +59,14 @@
 - 标准流程（在本 worktree 提交完成后）：
 
   ```sh
-  cd /Volumes/Data/Projects/liuxing-lang-doubao   # 你的 worktree，先把门禁跑完
+  cd "$REPO-<suffix>"                              # 你的 worktree，先把门禁跑完
   source env.sh
   cargo test -p lx                                # 单元 + core_std + shadow_std + split_core
   ./target/debug/lx check docs/tutorial/*.md docs/design/*.md --verify-output
   ./target/debug/lx fmt --check core/*.lx examples/*.lx tests/core/*.lx
   cargo fmt --check
 
-  cd /Volumes/Data/Projects/liuxing-lang           # 主仓库，跑在 main 上
+  cd "$REPO"                                      # 主仓库，跑在 main 上
   git merge <你的分支> --no-edit
   cargo test -p lx && ./target/debug/lx check docs/tutorial/*.md docs/design/*.md --verify-output
   git push origin main                             # 只有上面跑绿才允许 push
@@ -277,17 +282,18 @@ cargo build -p lx
 - **每个 worktree 必须把自己的 `CARGO_TARGET_DIR` 指到自己目录下**，不要共用主仓库的 `target/`，否则并行的 `cargo build` 会互相覆盖二进制：
 
   ```sh
-  export CARGO_TARGET_DIR=/Volumes/Data/Projects/liuxing-lang-<suffix>/target
+  export CARGO_TARGET_DIR="$REPO-<suffix>/target"
   ```
 
-- 工具链路径在 `~/.zshrc` 里（`RUSTUP_HOME` / `CARGO_HOME`），跑命令前 `source ./env.sh`。
+- 工具链位置由本机 shell 配置决定（`RUSTUP_HOME` / `CARGO_HOME`），统一 `source env.sh` 加载：
+  env.sh 已设置则尊重、否则回退标准默认，并自动把 `CARGO_TARGET_DIR` 指到当前仓库的 `target/`。
 
 ### 开一个任务就建一个 worktree
 
 ```sh
-cd /Volumes/Data/Projects/liuxing-lang
+cd "$REPO"
 git fetch origin
-git worktree add /Volumes/Data/Projects/liuxing-lang-<suffix> -b <branch> origin/main
+git worktree add "$REPO-<suffix>" -b <branch> origin/main
 ```
 
 `-b <branch>` 从 `origin/main` 拉新分支，别在已有的旧分支上接着开新活。
@@ -295,8 +301,8 @@ git worktree add /Volumes/Data/Projects/liuxing-lang-<suffix> -b <branch> origin
 ### 任务做完就拆掉这个 worktree
 
 ```sh
-cd /Volumes/Data/Projects/liuxing-lang
-git worktree remove /Volumes/Data/Projects/liuxing-lang-<suffix> --force  # 未跟踪的 target/ 要 --force
+cd "$REPO"
+git worktree remove "$REPO-<suffix>" --force  # 未跟踪的 target/ 要 --force
 git branch -d <branch>            # 已合入 main 的分支，本地引用可删
 ```
 

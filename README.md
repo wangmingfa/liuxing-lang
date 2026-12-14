@@ -24,10 +24,10 @@
 
 ## 构建与运行
 
-Rust 用的是本机已有的 rustup 工具链（`/Volumes/Data/AppData/rust`，rustc/cargo 1.100.1），`~/.zshrc` 里已导出 `RUSTUP_HOME`/`CARGO_HOME`/`PATH`，交互式终端直接可用。非交互 shell（脚本、CI、Agent）先加载：
+用本机已有的 rustup 工具链（版本不绑定，见下）。交互式终端需自行把 cargo 放进 `PATH`（rustup 默认装好就有）；非交互 shell（脚本、CI、Agent）先加载 `env.sh`——它会按本机 `RUSTUP_HOME`/`CARGO_HOME`（已设置则尊重，否则回退 `~/.rustup`/`~/.cargo`）配好工具链，并把 `CARGO_TARGET_DIR` 指到本仓库的 `target/`：
 
 ```sh
-cd /Volumes/Data/Projects/liuxing-lang
+cd <本仓库路径>          # 换成你的 checkout 位置
 source env.sh
 
 cargo build
@@ -35,7 +35,7 @@ cargo test
 cargo run -p lx -- check examples/scalars.lx --dump-ast
 ```
 
-注意：`CARGO_HOME/config.toml` 把 `build.target-dir` 指到了 `/Volumes/Data/AppData/rust/target`（为省系统盘），所以产物**不在** `./target/`。要用二进制就直接 `cargo run -p lx -- …`，或写全路径 `/Volumes/Data/AppData/rust/target/debug/lx`。
+二进制产物默认在 `$CARGO_TARGET_DIR/debug/lx`（env.sh 已设为仓库 `target/`）；要用就直接 `cargo run -p lx -- …`。想换 target 目录就在 source 前 `export CARGO_TARGET_DIR=…`。
 
 没有 `rust-toolchain.toml`，不绑定具体版本。
 
@@ -204,11 +204,11 @@ git push origin v0.1.0
 
 包根按"最近的 `lx.toml` 所在目录"算，`@`/`self::`/`super::` 都相对它解析；inline `mod util {}` 仍在本文件内解析。诊断按模块展开后的源码计算，再经 `SourceMap` 还原到各原文件，`@` 路径不会被误报为语法错误；子文件的诊断归子文件，不混入父文件。改动子模块时，依赖它的已打开文件会连带重算诊断（含 `main -> shape -> poly` 这种多跳链，中间模块不必打开）；展开读的是编辑器缓冲区，所以**未保存**的改动也会立即反映到父文件诊断里。安装与开发说明见 `extensions/README.md`。
 
-VSCode 从源码软链安装（改扩展时最方便）：
+VSCode 从源码软链安装（改扩展时最方便，在仓库根执行）：
 
 ```sh
 mkdir -p ~/.vscode/extensions
-ln -sfn /Volumes/Data/Projects/liuxing-lang/extensions/vscode-lx \
+ln -sfn "$PWD/extensions/vscode-lx" \
   ~/.vscode/extensions/wmf.liuxing-lang-0.0.1
 ```
 

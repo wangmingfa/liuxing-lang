@@ -14,8 +14,11 @@ capabilities = []
 kind = "Rust"
 version = "0.7.0"
 
+# repository / rev 由 extensions/sync-dev-grammar.sh 维护：本地开发先跑一次该脚本，
+# 它会把 repository 覆写成你本机 .grammar-repo 的 file:// 路径并刷新 rev。
+# 提交进仓库的占位指向公开仓库；未跑脚本前请不要直接发布扩展。
 [grammars.lx]
-repository = "file:///Volumes/Data/Projects/liuxing-lang/extensions/.grammar-repo"
+repository = "https://github.com/wangmingfa/liuxing-lang"
 rev = "86b4a6ee6b8f444026f5c89fcdc683c59359ca93"
 
 [language_servers.lx-lsp]
