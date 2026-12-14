@@ -9,7 +9,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| （空） | | | | |
+| 教程通读精简：删掉编译器 / 运行时内部实现外泄（GC 停世协议、`lx_rt_*` 执行器、waker/poll、对象头档位表、spill 堆收集、符号 mangle、C 侧发射细节）、开发里程碑标记（`（M2）`/`（§18.1 前提，v0）`/`C11.4`/`§9.4`）、版本演进痕迹（`适用版本 v0.51`、`按 v0.36 之后持续更新`）、重复叙述（20.5 与 6.9 的 `lx test` 长段）。「已知边界」/「当前限制」压成一句「注意」。尺度：温和，只动叙述与标记，**所有 ` ```lx ` 代码块与行尾输出注释全保留**，预计减 700–800 行（约 10%）。重灾区 19 并发（约 -400）/ 18 运行时（约 -100）/ 17 资源（约 -50）/ 08 集合 / 13 所有权 / 02 语法 / 07 控制流 / 20 工具链 / 21 附录，按章节分批提交 | tutorial-trim-agent | wb/tutorial-trim | 12-14 13:10 | `docs/tutorial/*.md`（19 / 18 / 17 / 08 / 13 / 02 / 07 / 20 / 21 / 00） |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -46,7 +46,6 @@
 | P3 | `async drop` 未定：资源规范 v1.1 的 11.2 三个未解难题仍未解，当前 `drop()` 不 `await`、清理阶段不可取消（规范 1703 行） | 大 | `crates/lx/src/sema.rs`、`codegen.rs`、`docs/design/流星语言资源、异步与并发设计规范-v1.1.md` | 12-13 全局差距盘点新增；规范已明确 v1.1 不解决，要动先出设计稿；否则在文档里写「永久限制」把预期钉死，别悬着 |
 
 | P2 | `examples/` 的 md5 门禁不可靠：`lx build --emit-c` 输出依赖哈希迭代顺序，同一份二进制连跑两次 md5 也不同（多个 `lx_*_poll` 的发射顺序会变） | 小 | `crates/lx/src/codegen.rs`、`AGENTS.md` | 门禁口径已改为「旧/新 codegen 各生成 → `cc -O1` 编译 → 跑 → 比对 stdout + 退出码」（2026-12-13：75 个 example 全部一致）。**已量化**：`lx build examples/race.lx --emit-c` 同一二进制连跑 8 次拿到 8 个不同 md5，差异全在 `lx_*_poll` 的前置声明与定义顺序——根因是 `poll_cache: HashMap<String, (String, usize)>` 的迭代顺序。要根治就把 `poll_cache` / `lambdas` 等依赖 HashMap 迭代的发射点换成有序容器（`BTreeMap` 或按字母序排一遍） |
-| P2 | 黑盒 / 白盒测试：`_test.lx`（黑盒，只访问 `pub` 成员）与 `_wbtest.lx`（白盒，全成员），`lx.toml` 配 `test-import`/`wbtest-import` | 中 | `crates/lx/src/main.rs`、`manifest.rs`、`sema.rs`（`pub` 可见性） | 12-13 MoonBit 测试机制对比新增；依赖模块/`pub` 可见性先落地，现在做是提前 |
 | P3 | 属性测试（QuickCheck）：`check(prop, count, seed)` 自动生成输入、`report` 找反例，需 `Arbitrary`/`Shrink`/`Debug` 生成器体系 | 大 | `core/`（新 `quickcheck` 模块）、`sema.rs`/`codegen.rs` | 12-13 MoonBit 测试机制对比新增；设计先行，生成器 + 收缩 + 反例报告 |
 | P3 | 增量编译（热编译）：`lx build` 每次全量跑 lexer→parser→sema→codegen，无缓存层；改一个函数重编整个文件。设计先行：模块级依赖图（改 A 不重编 B）、sema 结果缓存（类型推导不重复跑）、codegen 产物缓存（C 输出不变就不重发 cc）。bench 脚本 `examples/bench/bench.sh` 已就位，当前只能测冷编译（全量），热编译支持后可对比增量收益 | 大 | `crates/lx/src/main.rs`、`module.rs`、`sema.rs`、`codegen.rs` | 12-14 bench 需求新增；设计先行：模块依赖图怎么建（import 链）、sema 缓存粒度（函数级 vs 文件级）、codegen 缓存 key（源码 hash vs 产物 hash）；不阻塞现有功能，但能显著改善开发体验 |
 > 表中 xiaobai 12-12 提的三条：`async fn main`、`lx run` 吞信号已完成，unit 文案仍在 P2（原文保留）。
@@ -71,6 +70,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| 包内黑盒 / 白盒测试：`X_test.lx` 是独立入口，用 `@X::` 只访问 `pub`（私有报 `LX0277`）；`X_wbtest.lx` 连同诊断拼进 `mod X`，私有可见、测试名 `X::t_foo`。`module.rs` 的 `LoadedFile` 增加 `extra` 段并单独成 chunk（行号还原到白盒文件自己的行），新增 `expand_file_with_extra` 并显式加载注入目标；extras 与主源码一起扫引用。`lx test <包目录>` 只收 `lib.lx`/`main.lx` 与两类测试文件，`build`/`run` 拒绝测试文件（退出 2）。顺手修掉准备失败时误打 `FAILED. 0 passed; 0 failed`。`test-import` 未做（本地路径依赖下无场景，等 registry）。验证：`crates/lx/tests/pkgtest.rs` 9 e2e，四条门禁全绿 713 passed | workbuddy-agent | wb/pkgtest | 12-14 22:25 | `ca699d4` |
 | 诊断码表改为自动抽取：`refgen.rs` 新增 `parse_diagnostics`，从 SPEC-CORE.md §17 的 markdown 表格抽 53 条 LX 语义码（带章节）、从 21.appendix §21.9 的 text 块抽 22 条模块码 + 19 条 E + 7 条 W，按码去重合并（SPEC 优先、只在 appendix 出现的补入）——22 章码表从 38 条手抄扩到 101 条自动抽取，顺带修正 LX0273 旧手抄措辞错误（原来是错的「已支持/废弃」，实为 SPEC 的「暂未实现」）。模板 22.7 整段换成 `{{DIAGNOSTICS}}` 占位符，纳入 `reference --check`。新增 3 个纯函数单测（不依赖 CWD）；五条门禁全绿 | loomy | ref/diag-autogen | 12-14 18:25 | `1e0ddca` |
 | 完整 Reference 手册 + 全自动 API 生成器：新增 `lx reference` 子命令与 `refgen.rs`，复用 lexer/parser 从 `core/*.lx` 自动抽 105 个标准库方法签名+说明、宽松核对 `sema.rs`/`codegen.rs` 的内建名防漂移；模板 `refgen_template.md` 汇编语法/诊断码/CLI/属性/环境变量，产出 `docs/tutorial/22.reference.md`（语法+API+诊断+CLI+属性+环境变量一页查全）。教程 00/20 挂载、`README`/`AGENTS.md` 门禁升五条、CI 加 `reference --check` 一步。四个新单测 + 五条门禁全绿（605 单测） | loomy | ref/reference-api | 12-14 17:55 | `d60c17e` |
 | TLS 帧链阶段 3：取过地址的局部量进值槽。`payload_ok` 原先把 `addr` 集合排除在外（怕 `volatile` 传染 GC 根与 `T *` 形参），代价是 `-O2` 读回寄存器残值（`defer println(k)` 实测 `4484040919`，聚合量 `4386543831`）。值槽是 `__thread` 静态存储期普通对象，取址 `&v_x` 走 `var_expr` 映射后自然变成 `&_fr{fid}->v_x`：`payload_ok` 去掉 addr 排除、`check_defer_reads` 加「取址必进链」断言、`debug_check_vol_addr` 文本扫描删除、`emit_drop_of` 加 `unwind_read(base)` 让链上句柄释放直接读（`LX_RELOAD` 收窄到形参 / 捕获单元 / 任务体 sink）。GC 根生命周期审查结论：清理顺序 `lx_frame_pop()` → 清理序列（`lx_gc_scope_pop()`）→ `lx_frame_release`，根弹在回收之前。回归 `unwind_addr_scalar/struct/vec.lx` 三档 + `unwind_addr_frame.rs` 3 例；75 个 example 新旧对拍一致、63 个 `tests/core` `--split` 0 失败。CI run `49210295821` 七 job 全 success | doubao-agent | doubao | 12-14 12:40 | `41e4070` |
