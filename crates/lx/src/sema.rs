@@ -6239,6 +6239,64 @@ impl Checker {
                             args: vec![pair],
                         };
                     }
+                    // 适配器：首尾相接两条链，元素类型必须一致（同 Rust `chain`）
+                    "chain" => {
+                        if args.len() != 1 {
+                            self.err("LX0210", "`chain` 需要 1 个迭代器参数");
+                        }
+                        let other = args
+                            .first()
+                            .map(|a| self.expr(a, None))
+                            .unwrap_or(Ty::Error);
+                        let o = match &other {
+                            Ty::Named { name: n2, args: a2 } if n2 == "Iter" && a2.len() == 1 => {
+                                a2[0].clone()
+                            }
+                            Ty::Error => Ty::Error,
+                            _ => {
+                                self.err(
+                                    "LX0211",
+                                    format!(
+                                        "`chain` 需要一个 `Iter<U>`，实际是 `{}`",
+                                        other.render()
+                                    ),
+                                );
+                                // 报 Error 而不是 Unit：下面还有一条「两侧元素类型
+                                // 不一致」，已经报过错就别再叠一条噪音。
+                                Ty::Error
+                            }
+                        };
+                        if !o.is_error() && o != elem {
+                            self.err(
+                                "LX0211",
+                                format!(
+                                    "`chain` 两侧元素类型不一致：`{}` 与 `{}`",
+                                    elem.render(),
+                                    o.render()
+                                ),
+                            );
+                        }
+                        return Ty::Named {
+                            name: "Iter".into(),
+                            args: vec![elem],
+                        };
+                    }
+                    // 适配器：每 `n` 个取一个（首个必取，之后丢 `n-1` 个）；`n < 1` 按 1
+                    "step_by" => {
+                        if args.len() != 1 {
+                            self.err("LX0210", "`step_by` 需要 1 个步长参数");
+                        }
+                        if let Some(a) = args.first() {
+                            let t = self.expr(a, None);
+                            if !t.is_error() && !self.is_int(&t) {
+                                self.err("LX0229", "`step_by` 的步长必须是整数");
+                            }
+                        }
+                        return Ty::Named {
+                            name: "Iter".into(),
+                            args: vec![elem],
+                        };
+                    }
                     // 消费端：跳过前 `n` 个、返回第 `n` 个（0 基）；
                     // 空流 / 越界 / 负数一律 `None`（与 `Vec::get` 对负下标同口径）。
                     "nth" => {
