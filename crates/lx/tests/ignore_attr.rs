@@ -12,7 +12,10 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 
 fn fixture(name: &str, src: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("lx-ignore-{}-{name}", std::process::id()));
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static SEQ: AtomicUsize = AtomicUsize::new(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("lx-ignore-{}-{name}-{seq}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("建临时目录失败");
     let path = dir.join("t.lx");
