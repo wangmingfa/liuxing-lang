@@ -162,6 +162,7 @@ lx fmt examples/hello.lx --stdout # 结果打到标准输出，不落盘
 ./lx.sh build examples/hello.lx --emit-c         # → examples/hello.c（只看 C）
 ./lx.sh run   examples/hello.lx          # → Hello, Liuxing / 3
 ./lx.sh check docs/tutorial/*.md docs/design/*.md --verify-output  # 检查教程与设计稿代码块
+./lx.sh reference --check                # 校验 22 章 Reference 与源码一致
 ```
 
 - 自动加载 `env.sh` 里的 Rust 工具链（交互式 zsh 已有的话不会重复设置）。
@@ -176,7 +177,7 @@ lx fmt examples/hello.lx --stdout # 结果打到标准输出，不落盘
 
 GitHub Actions 配置在 `.github/workflows/`：
 
-- `ci.yml`：`push main`、`pull_request`、手动触发都跑。必过门禁是四平台（`ubuntu-latest`、`macos-15-intel`、`macos-latest`、`windows-latest`）的 `cargo build` / `cargo test`、教程与设计稿代码块的 `lx check docs/tutorial/*.md docs/design/*.md --verify-output`、示例冒烟，以及 tree-sitter 语料测试。Windows runner 只有 MinGW 的 `gcc`、没有 `cc` 别名，job 里显式设 `CC=gcc`；调用编译器统一走 `cargo run`，避开 `lx.sh` 不带 `.exe` 的路径问题。`rustfmt` / `clippy` 单独一个 job，**只报告、不阻断**——存量告警清理完再转为门禁。
+- `ci.yml`：`push main`、`pull_request`、手动触发都跑。必过门禁是四平台（`ubuntu-latest`、`macos-15-intel`、`macos-latest`、`windows-latest`）的 `cargo build` / `cargo test`、教程与设计稿代码块的 `lx check docs/tutorial/*.md docs/design/*.md --verify-output`、`lx reference --check`（22 章手册与 core/sema 源码一致）、示例冒烟，以及 tree-sitter 语料测试。Windows runner 只有 MinGW 的 `gcc`、没有 `cc` 别名，job 里显式设 `CC=gcc`；调用编译器统一走 `cargo run`，避开 `lx.sh` 不带 `.exe` 的路径问题。`rustfmt` / `clippy` 单独一个 job，**只报告、不阻断**——存量告警清理完再转为门禁。
 - `release.yml`：推 `v*` tag 或在 Actions 页面手动输入版本号触发。先校验 tag／输入版本与 `crates/lx/Cargo.toml` 一致，再四平台构建 `lx`，最后汇总上传到一个 GitHub Release。
 
 发布一个版本：

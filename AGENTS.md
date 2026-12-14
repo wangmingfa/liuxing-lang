@@ -63,12 +63,13 @@
   source env.sh
   cargo test -p lx                                # 单元 + core_std + shadow_std + split_core
   ./target/debug/lx check docs/tutorial/*.md docs/design/*.md --verify-output
+  ./target/debug/lx reference --check
   ./target/debug/lx fmt --check core/*.lx examples/*.lx tests/core/*.lx
   cargo fmt --check
 
   cd "$REPO"                                      # 主仓库，跑在 main 上
   git merge <你的分支> --no-edit
-  cargo test -p lx && ./target/debug/lx check docs/tutorial/*.md docs/design/*.md --verify-output
+  cargo test -p lx && ./target/debug/lx check docs/tutorial/*.md docs/design/*.md --verify-output && ./target/debug/lx reference --check
   git push origin main                             # 只有上面跑绿才允许 push
   cd - && git push origin <你的分支>
   git merge main --no-edit                         # 反合：保持分支与 main 同步
@@ -102,11 +103,12 @@
 
 ## 门禁清单：合 main 前必须全绿
 
-四条命令，缺一条都不算绿：
+五条命令，缺一条都不算绿：
 
 ```sh
 cargo test -p lx                                              # 单元 + core_std / shadow_std / split_core
 ./target/debug/lx check docs/tutorial/*.md docs/design/*.md --verify-output    # 文档代码块与行尾输出注释（教程 + 设计稿）
+./target/debug/lx reference --check                          # 22 章 Reference 与 core/sema 源码一致（改了 API 要重跑生成器）
 ./target/debug/lx fmt --check core/*.lx examples/*.lx tests/core/*.lx
 cargo fmt --check
 ```
@@ -229,7 +231,7 @@ CC=gcc-14 ./target/debug/lx check docs/tutorial/*.md docs/design/*.md --verify-o
   `git log --oneline -5 origin/main -- <文件>`，看最近有没有别人在改同一段；
 - 一次提交只碰一个主题：不要在一个提交里同时改 sema 的借用检查和 codegen 的
   Map 模板——冲突时这两种改动混在一起，别人没法按意图解；
-- 冲突一律**按 main 的意图解**（别人已经推进的设计优先），解完必须重跑四条门禁；
+- 冲突一律**按 main 的意图解**（别人已经推进的设计优先），解完必须重跑五条门禁；
 - 长期解法是把大文件按职责拆开（如 codegen 里 Map / Vec / str 模板分文件），
   拆之前先把「谁在动哪块」对齐，别两个人同时拆同一个文件。
 
