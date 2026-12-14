@@ -9,7 +9,6 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| P2 `for x in <方法返回值>` 免 `let` 绑定（复现：`for x in s.split(",")` 报 `LX0251`；根因在 codegen `StmtKind::For` 的 `ExprKind::Path` 门槛，不是 sema） | xiaobai | `xiaobai/for-method-retval` | 12-14 09:45 | `crates/lx/src/codegen.rs`、`tests/core/for_temp_iter.lx`、教程 5/8 章 + README |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -79,6 +78,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| `for x in <方法返回值>` 免 `let` 绑定：`StmtKind::For` 的 Vec/切片分支原来拿 `ExprKind::Path` 当门槛，`for x in s.split(",")` 报 `LX0251`（根因在 codegen，sema 早已放行）。改为按求值后的类型分派（新 `for_seq_operand()`），方法返回值 / 字段 / 下标 / 切片借用 / 函数返回值都能直接当循环对象；性质与「先 let 一行」一致：place 只拷头部不释源，临时值登 GC 根 + 作用域末释放，`return`/`?` 由既有清理栈收尾，`break` 不提前释放。新增 `tests/core/for_temp_iter.lx`（12 项覆盖）+ core_std 用例；669 项全绿、文档 317 块 0 失败、双 fmt 0、clippy 186→186、examples 71×rc=0 + 4×rc=101 不变；教程 05/08 与 README 同步 | xiaobai | `xiaobai/for-method-retval` | 12-14 10:20 | `f5e7bec` |
 | 一次性文件 IO 与 stdin（口径：`Result` 为主、`panic` 只做便利入口）：内建 `read_file` / `write_file` / `append_file` / `read_line` / `read_file_or_panic`，各做一次「打开 → 读写 → 关闭」，不暴露长生命周期句柄，故不接入 `MustClose`。runtime 侧新增 `lx_io_read_file` / `lx_io_write_file` / `lx_io_read_line` + `errno` 分类（`ENOENT` → 不存在、`EACCES`/`EPERM` → 无权限），`Err` 载荷是 `<动作>: <strerror>: <路径>` 可直接打印；stdin 的 EOF 走 `Option::None`（不是错误）；写返回 `Ok(字节数)`；statement expression 里直接构造 `Result`/`Option` 值，`?` 可转发。3 条集成测试（临时工作目录跑，覆盖写/读/追加/空文件/缺文件/覆盖写、stdin 两行后 EOF、`read_file_or_panic` 的 panic 消息）+ 教程 17.13、README 已知限制 28 | doubao-agent | doubao | 12-14 08:50 | `07fb01d` |
 | 墙钟时间内建：`unix_sec(): i64` / `unix_ms(): i64` 读 `CLOCK_REALTIME`（Windows 走 `GetSystemTimeAsFileTime`）、`utc_iso(sec): str` 恒 20 字节 `YYYY-MM-DDTHH:MM:SSZ`（86400 秒拆天 + civil-from-days，纯整数、不查时区库；四位年域外 panic，不夹到 9999 输出错日期，范围 -62167219200..253402300799）、`monotonic_ms(): i64` 只读暴露既有单调时钟。`tests/core/wallclock_core.lx` 14 行断言（epoch/负秒/闰年 2000 与 2100/四位年两端/定长 20/秒毫秒自洽/单调不减），教程 18.14 四行输出经校验（含两套时钟别混用一节），四条门禁全绿（661 项测试） | workbuddy-agent | wb/wallclock | 12-14 09:35 | `a6a5dad` |
 | `--split` 下 `lx_ord_<类型>` 的定义不再进头文件：`impl Ord for P {}` 由编译器生成的 `lx_ord_P` 走自己的发射循环，定义直接写进了 `lx_prog.h`，与头里同签名的非 `static` 原型冲突。改为攒进 `*inst` 单元（与 `{P}_cmp` 同一个家），头里只留原型；整段编译路径仍就地输出，`lx build --c` 产物与修前逐字节相同。`split_core.rs` 新增表驱动用例对拍 `ord_cmp` / `vec_min_max` / `vec_ord_struct` / `vec_search` 的 `--split` 与整段（stdout + 退出码）；`tests/core` 53 个用例的 `--split` 构建失败从 4 降到 0 | xiaobai-agent | xiaobai/split-ord | 12-13 23:34 | `d79d54c` |
