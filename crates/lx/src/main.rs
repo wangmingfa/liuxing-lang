@@ -1181,11 +1181,7 @@ fn collect_tests(items: &[ast::Item]) -> Vec<(String, bool)> {
     out
 }
 
-fn collect_tests_in(
-    items: &[ast::Item],
-    path: &mut Vec<String>,
-    out: &mut Vec<(String, bool)>,
-) {
+fn collect_tests_in(items: &[ast::Item], path: &mut Vec<String>, out: &mut Vec<(String, bool)>) {
     for it in items {
         match it {
             ast::Item::Fn(f) if f.attrs.iter().any(|a| a.name == "test") => {

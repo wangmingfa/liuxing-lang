@@ -528,9 +528,7 @@ impl Parser<'_, '_> {
             if name != "test" && name != "should_panic" {
                 self.diags.push(Diag::new(
                     "LX0280",
-                    format!(
-                        "未知属性 `#[{name}]`；目前只支持 `#[test]` 和 `#[should_panic]`"
-                    ),
+                    format!("未知属性 `#[{name}]`；目前只支持 `#[test]` 和 `#[should_panic]`"),
                     span,
                 ));
                 return Err(PErr { span });

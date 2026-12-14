@@ -55,7 +55,10 @@ fn no_panic_bad() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     // 有失败 → 退出码非零（test_cmd 汇总失败数）
-    assert!(!out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(
+        !out.status.success(),
+        "stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
     assert!(stdout.contains("test eq_i32_ok ... ok"), "{stdout}");
     assert!(stdout.contains("test eq_str_ok ... ok"), "{stdout}");
     assert!(stdout.contains("test eq_fail ... FAILED"), "{stdout}");
@@ -83,7 +86,10 @@ fn not_a_test() {
     let out = run_lx_test("req", src);
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(!out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(
+        !out.status.success(),
+        "stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
     assert!(stderr.contains("LX0288"), "{stderr}");
 }
 
@@ -102,7 +108,10 @@ fn mismatch() {
     let out = run_lx_test("sema", src);
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(!out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(
+        !out.status.success(),
+        "stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
     assert!(stderr.contains("LX0210"), "{stderr}");
     assert!(stderr.contains("LX0211"), "{stderr}");
 }
