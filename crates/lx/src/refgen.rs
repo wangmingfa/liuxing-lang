@@ -551,6 +551,10 @@ pub fn run(args: &[String]) -> u8 {
 
     if check {
         let existing = std::fs::read_to_string(&out_path).unwrap_or_default();
+        // Windows 的 checkout 默认 `core.autocrlf=true`，工作区的 .md 是 CRLF；
+        // 生成器写的是 LF。比之前先把行尾归一，否则 CI 上这条门禁按平台红绿不定
+        //（2026-12-14 实测 windows-latest 红、ubuntu/macos 绿）。
+        let existing = existing.replace("\r\n", "\n");
         if existing == md {
             println!("reference: {out_path} 与源码一致");
             0
