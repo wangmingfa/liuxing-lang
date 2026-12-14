@@ -565,6 +565,16 @@ pub struct Codegen {
     /// C14：切分模式（每个模块一个编译单元）。此时用户函数/方法定义不带 `static`，
     /// 并且在每段函数体前打 `/*@u 模块键*/` 标记，供 `csplit` 切出各模块的 `.c`。
     split: bool,
+    /// C14：`--split` 时闭包 / 任务体 / trampoline 的定义不能进头文件——头里那条
+    /// 跨单元原型是非 `static` 的，后面再跟一条 `static` 定义就是
+    /// `static declaration follows non-static declaration`。定义按所属模块攒在
+    /// 这里，由 `generate_split` 追加进各自的 `.c`（§6.19.6）。
+    split_unit_defs: Vec<(String, String)>,
+    /// 当前正在生成的函数体属于哪个切分单元（`unit_key` 的结果；单态化实例
+    /// 统一 `*inst`）。闭包 / 任务体 / trampoline 落段看它，而不是看名字。
+    cur_unit: String,
+    /// 与 `lambdas` 同下标：每条定义所属的切分单元
+    lambda_units: Vec<String>,
     /// `Some(测试函数名列表)` 时生成测试驱动 `main`（`lx test`）；`None` 走普通入口
     tests: Option<Vec<String>>,
     /// §9.3 站点表：编号 0 固定是「未知」，其余按发射顺序递增
@@ -1004,6 +1014,9 @@ fn generate_inner(
         sm_flags: Vec::new(),
         depth: 1,
         split,
+        split_unit_defs: Vec::new(),
+        cur_unit: String::new(),
+        lambda_units: Vec::new(),
         tests,
         sites: RefCell::new(vec![Site {
             span: 0,
@@ -1030,6 +1043,7 @@ fn generate_inner(
     SplitOut {
         text: g.out,
         diags: g.diags,
+        unit_defs: std::mem::take(&mut g.split_unit_defs),
     }
 }
 
@@ -1048,14 +1062,18 @@ pub fn generate_split(
     tests: Option<Vec<String>>,
     loc: &dyn Fn(usize) -> (String, usize),
 ) -> (SplitFiles, Vec<Diag>) {
-    let out = generate_inner(prog, tests, true, loc);
-    let (rt, rest) = match out.text.find("/*@runtime-end*/") {
-        Some(i) => (&out.text[..i], &out.text[i + "/*@runtime-end*/".len()..]),
-        None => ("", out.text.as_str()),
+    let SplitOut {
+        text,
+        mut diags,
+        unit_defs,
+    } = generate_inner(prog, tests, true, loc);
+    let (rt, rest) = match text.find("/*@runtime-end*/") {
+        Some(i) => (&text[..i], &text[i + "/*@runtime-end*/".len()..]),
+        None => ("", text.as_str()),
     };
     let rt = crate::csplit::externalize_runtime(rt);
     let prog = crate::csplit::split_program(rest);
-    let units = prog
+    let mut units: Vec<(String, String)> = prog
         .units
         .into_iter()
         .map(|(k, body)| {
@@ -1064,6 +1082,31 @@ pub fn generate_split(
             (k, src)
         })
         .collect();
+    // 闭包 / 任务体 / trampoline 的定义：落进所属模块的 `.c`，头文件里只留原型。
+    // 单元不存在（空模块、泛型实例）就新建一个，否则定义没地方放。
+    for (unit, defs) in unit_defs {
+        match units.iter_mut().find(|(k, _)| *k == unit) {
+            Some((_, src)) => src.push_str(&defs),
+            None => {
+                let mut src = String::from("#include \"lx_prog.h\"\n\n");
+                src.push_str(&defs);
+                units.push((unit, src));
+            }
+        }
+    }
+    // 自检：头文件里不该出现跨单元函数（非 `static`）的定义。出现了就是某个
+    // 函数体被错放进了头文件——同类问题在生成阶段就报，不留给 C 编译器。
+    let stray = crate::csplit::external_definitions(&prog.header);
+    if !stray.is_empty() {
+        diags.push(Diag::new(
+            "LX0251",
+            format!(
+                "切分自检：头文件里出现了函数定义 `{}`（应落在所属模块的 .c 单元里，头文件只放原型）",
+                stray.join("`、`")
+            ),
+            Span::default(),
+        ));
+    }
     (
         SplitFiles {
             rt_header: rt.header,
@@ -1071,7 +1114,7 @@ pub fn generate_split(
             prog_header: prog.header,
             units,
         },
-        out.diags,
+        diags,
     )
 }
 
@@ -1079,6 +1122,9 @@ pub fn generate_split(
 pub struct SplitOut {
     pub text: String,
     pub diags: Vec<Diag>,
+    /// `--split` 下不进头文件的函数定义：单元键 → 要追加到该单元 `.c` 的内容
+    /// （闭包 / 任务体 / trampoline，见 `Codegen::split_unit_defs`）
+    pub unit_defs: Vec<(String, String)>,
 }
 
 impl SplitOut {
@@ -4523,6 +4569,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                     if self.split {
                         let _ = writeln!(bodies, "/*@u {}*/", unit_key(&f.name));
                     }
+                    self.cur_unit = unit_key(&f.name).to_string();
                     bodies.push_str(&self.gen_fn(f));
                 }
             }
@@ -4546,6 +4593,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                     if self.split {
                         let _ = writeln!(bodies, "/*@u {}*/", unit_key(&key));
                     }
+                    self.cur_unit = unit_key(&key).to_string();
                     bodies.push_str(&self.gen_method(&key, &sym, &self_cty, m));
                 }
             }
@@ -4617,6 +4665,10 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         if !ord_names.is_empty() {
             self.out.push('\n');
         }
+        // C14：`lx_ord_<P>` 的调用点散在各单元（`<`、`sort`、`dedup` 都落它），
+        // 所以定义在切分下不能留在头文件里——攒进 `*inst` 单元（与上面那批
+        // `{n}_cmp` 同一个家），头里只留前面发的那批原型（§6.19.6）。
+        let mut ord_defs = String::new();
         for n in &ord_names {
             let fields = self.structs[n].clone();
             // 先把逐字段的比较攒齐：空 struct 不该生成一个没用的 `_c`
@@ -4635,18 +4687,26 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 }
             }
             let _ = writeln!(
-                self.out,
+                ord_defs,
                 "{vis}int lx_ord_{n}(const {n} *a, const {n} *b) {{"
             );
             if !lines.is_empty() {
-                let _ = writeln!(self.out, "    int _c;");
+                let _ = writeln!(ord_defs, "    int _c;");
                 for l in lines {
-                    let _ = writeln!(self.out, "{l}");
+                    let _ = writeln!(ord_defs, "{l}");
                 }
             }
-            let _ = writeln!(self.out, "    return 0;");
-            let _ = writeln!(self.out, "}}");
-            self.out.push('\n');
+            let _ = writeln!(ord_defs, "    return 0;");
+            let _ = writeln!(ord_defs, "}}");
+            ord_defs.push('\n');
+        }
+        // 整段编译照旧就地输出（一个字节都不变）；切分下改走单元文件。
+        if self.split {
+            if !ord_defs.is_empty() {
+                self.split_unit_defs.push(("*inst".to_string(), ord_defs));
+            }
+        } else {
+            self.out.push_str(&ord_defs);
         }
 
         // `a.cmp(&b)`：`impl Ord` 的“读三态”入口（§11.4.2）。
@@ -4970,14 +5030,39 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             self.out.push_str(src);
         }
         self.poll_cache = polls;
-        for (name, sig, body) in self.lambdas.clone() {
+        // C14：闭包 / 任务体 / trampoline 的定义按所属模块落段。整段编译时就地
+        // 输出（原型已在上面，位置不影响 C 语义）；`--split` 下原型在头文件里是
+        // 非 `static` 的，定义再带 `static` 就撞成
+        // `static declaration follows non-static declaration`，所以攒进
+        // `split_unit_defs`，由 `generate_split` 追加进各自的 `.c`（§6.19.6）。
+        for ((name, sig, body), unit) in self
+            .lambdas
+            .clone()
+            .into_iter()
+            .zip(self.lambda_units.clone())
+        {
             let tail = if sig.starts_with("void ") {
                 ""
             } else {
                 "    lx_unreachable_end();\n"
             };
-            let _ = writeln!(self.out, "static {sig} {{\n{body}{tail}}}\n");
+            let def = format!("{}{sig} {{\n{body}{tail}}}\n", self.vis());
             let _ = name;
+            if self.split {
+                let mut found = false;
+                for (k, text) in self.split_unit_defs.iter_mut() {
+                    if *k == unit {
+                        text.push_str(&def);
+                        found = true;
+                        break;
+                    }
+                }
+                if !found {
+                    self.split_unit_defs.push((unit, def));
+                }
+            } else {
+                self.out.push_str(&def);
+            }
         }
         let (tuple_protos, tuple_defs) = self.tuple_to_string_fns();
         self.out.push_str(&tuple_protos);
@@ -6407,11 +6492,11 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let switch_body = format!(
             "    {env_name} *e = ({env_name} *)_env;\n    lx_cleanup_report _lx_rep = {{0}};\n    (void)_w;\n    lx_unwind_frame _lx_usm;\n    _lx_usm.prev = lx_unwind_top;\n    lx_unwind_top = &_lx_usm;\n    lx_gc_scope_push();\n    if (lx_setjmp(_lx_usm.jb) != 0) {{ lx_panic_note(&_lx_rep); goto _lx_clean_sm; }}\n    switch (e->_state) {{\n{body}    }}\n    _lx_clean_sm:;\n    lx_unwind_top = _lx_usm.prev;\n{ready_tail}    return 0;\n"
         );
-        self.lambdas.push((
+        self.push_lambda(
             name.clone(),
             format!("int {name}(void *_env, void *_ret, void *_w)"),
             switch_body,
-        ));
+        );
         self.env = saved_env;
         self.cap_map = saved_caps;
         self.ret = saved_ret;
@@ -6762,6 +6847,16 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
     /// 切分模式下用户可见的函数定义不带 `static`
     fn vis(&self) -> &'static str {
         if self.split { "" } else { "static " }
+    }
+
+    /// 记一条闭包 / 任务体 / trampoline 定义，同时记住它所属的切分单元。
+    ///
+    /// 这些定义是在生成某个函数体的途中冒出来的，落段要看「当前在给谁生成
+    /// 函数体」，而不是看定义自己的名字（§6.19.6）。
+    fn push_lambda(&mut self, name: String, sig: String, body: String) {
+        self.lambdas.push((name, sig, body));
+        let unit = self.cur_unit.clone();
+        self.lambda_units.push(unit);
     }
 
     /// 两个同类 lvalue 表达式的三态比较（负/零/正），供 `lx_ord_*` 逐字段串联。
@@ -7442,11 +7537,11 @@ static void __N___clear(__N__ *m) {
         } else {
             format!("    return {call};\n")
         };
-        self.lambdas.push((
+        self.push_lambda(
             id.clone(),
             format!("{} {id}({})", sig.ret.c(), params.join(", ")),
             body,
-        ));
+        );
         Some(format!(
             "((lx_closure){{ .fn = (void*)&{id}, .env = NULL }})"
         ))
@@ -7674,7 +7769,9 @@ static void __N___clear(__N__ *m) {
                     ret,
                 },
             );
+            let saved_unit = std::mem::replace(&mut self.cur_unit, "*inst".to_string());
             let body = self.gen_method(prefix, prefix, &self_cty, f);
+            self.cur_unit = saved_unit;
             self.mono_bodies.push(body);
         }
 
@@ -8005,7 +8102,10 @@ static void __N___clear(__N__ *m) {
         self.instantiated.insert(cname.clone());
         self.fns.insert(cname.clone(), sig.clone());
         self.fn_order.push(cname.clone());
+        // 实例不属于任何源码模块：里面的闭包 / 任务体定义跟实例体一起进 `*inst`
+        let saved_unit = std::mem::replace(&mut self.cur_unit, "*inst".to_string());
         let body = self.gen_fn_named(&cname, &f, &sig);
+        self.cur_unit = saved_unit;
         self.mono_bodies.push(body);
         self.subst = saved;
         Some(cname)
@@ -10832,7 +10932,7 @@ static void __N___clear(__N__ *m) {
             v.join(", ")
         };
         let sig = format!("{} {}({})", rty.c(), name, ptr_params);
-        self.lambdas.push((name.clone(), sig, body_src));
+        self.push_lambda(name.clone(), sig, body_src);
 
         let lit = if captures.is_empty() {
             format!("((lx_closure){{ .fn = (void*)&{name}, .env = NULL }})")
@@ -13474,8 +13574,7 @@ static void __N___clear(__N__ *m) {
                 let body_src = format!(
                     "    lx_thread_handle *_h = (lx_thread_handle *)arg;\n    lx_gc_tls_init();\n    /* §10.4：本线程就是保护边界，闭包函数体的报告往这里汇 */\n    lx_cleanup_report *_lx_sink = lx_cleanup_sink;\n    lx_cleanup_sink = &_h->cleanup;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg;\n        lx_panicking = 0;\n    }}\n    pthread_mutex_lock(&_h->mtx);\n    _h->done = 1;\n    pthread_cond_broadcast(&_h->cv);\n    pthread_mutex_unlock(&_h->mtx);\n    lx_cleanup_sink = LX_RELOAD(_lx_sink);\n    lx_gc_thread_exit();\n    return 0;\n"
                 );
-                self.lambdas
-                    .push((name.clone(), format!("void *{name}(void *arg)"), body_src));
+                self.push_lambda(name.clone(), format!("void *{name}(void *arg)"), body_src);
                 let retsz = if ret == CTy::Unit {
                     "0".to_string()
                 } else {
@@ -13546,11 +13645,11 @@ static void __N___clear(__N__ *m) {
                         "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    /* §10.4：本任务就是保护边界，函数体的报告往这里汇 */\n    lx_cleanup_report *_lx_sink = lx_cleanup_sink;\n    lx_cleanup_sink = &_h->cleanup;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg;\n        lx_panicking = 0;\n    }}\n    /* 取消不算失败，只记到 TaskOutcome（§10.1） */\n    if (_h->cancelled) _h->cleanup.cancelled = 1;\n    lx_cleanup_sink = LX_RELOAD(_lx_sink);\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_task_group_task_done(_h);\n    lx_task_finish(_h);\n"
                     )
                 };
-                self.lambdas.push((
+                self.push_lambda(
                     name.clone(),
                     format!("void {name}(void *arg, lx_rt_task *self)"),
                     body_src,
-                ));
+                );
                 let retsz = if ret == CTy::Unit {
                     "0".to_string()
                 } else {
@@ -13612,11 +13711,11 @@ static void __N___clear(__N__ *m) {
                 let body_src = format!(
                     "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    /* §10.4：本任务就是保护边界，函数体的报告往这里汇 */\n    lx_cleanup_report *_lx_sink = lx_cleanup_sink;\n    lx_cleanup_sink = &_h->cleanup;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg;\n        lx_panicking = 0;\n    }}\n    /* 取消不算失败，只记到 TaskOutcome（§10.1） */\n    if (_h->cancelled) _h->cleanup.cancelled = 1;\n    lx_cleanup_sink = LX_RELOAD(_lx_sink);\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_task_group_task_done(_h);\n    lx_task_finish(_h);\n"
                 );
-                self.lambdas.push((
+                self.push_lambda(
                     name.clone(),
                     format!("void {name}(void *arg, lx_rt_task *self)"),
                     body_src,
-                ));
+                );
                 let retsz = if ret == CTy::Unit {
                     "0".to_string()
                 } else {
@@ -15921,11 +16020,11 @@ static void __N___clear(__N__ *m) {
                             "    typedef struct {{ {env_layout} }} _ft{id};\n    _ft{id} *a = (_ft{id} *)env;\n    {retc} _r = lx_{name}({call_args});\n    if (ret) {{ memcpy(ret, &_r, sizeof(_r)); }}\n    return 0;\n"
                         )
                     };
-                    self.lambdas.push((
+                    self.push_lambda(
                         tramp.clone(),
                         format!("int {tramp}(void *env, void *ret, void *w)"),
                         body,
-                    ));
+                    );
                     return (code, Some(CTy::Future(Box::new(ret))));
                 }
                 let mut out = format!("lx_{name}(");
