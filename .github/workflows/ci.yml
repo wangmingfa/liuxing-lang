@@ -71,6 +71,10 @@ jobs:
         # --verify-output 真的执行并核对 `// 输出` 注释。
         run: cargo run --locked --quiet -p lx -- check docs/tutorial/*.md docs/design/*.md --verify-output
 
+      - name: 参考手册与源码一致
+        # core 方法或内建表改了却没重跑生成器就变红。
+        run: cargo run --locked --quiet -p lx -- reference --check
+
       - name: 示例冒烟（覆盖 run → cc → 执行）
         run: |
           cargo run --locked --quiet -p lx -- run examples/hello.lx
