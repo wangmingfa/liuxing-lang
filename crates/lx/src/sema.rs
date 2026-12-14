@@ -4426,6 +4426,29 @@ impl Checker {
                         ret: Box::new(Ty::Bool),
                     };
                 }
+                // 标准库广度：伪随机数。状态是线程私有的（不进 GC、不抢全局锁），
+                // `rand_range` 半开 `[lo, hi)` 与 `0..n` 一致，`seed` 让序列可复现。
+                "random" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![],
+                        ret: Box::new(Ty::Int(IntTy::I64)),
+                    };
+                }
+                "rand_range" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64), Ty::Int(IntTy::I64)],
+                        ret: Box::new(Ty::Int(IntTy::I64)),
+                    };
+                }
+                "seed" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64)],
+                        ret: Box::new(Ty::Unit),
+                    };
+                }
                 // §9.3：清理报告的读取接口（读当前函数的报告）；
                 // `cleanup_spill` 是写入侧（§9.4 堆收集），并入后无返回值
                 "cleanup_total" | "cleanup_failures" | "cleanup_overflow" | "cleanup_spilled" => {

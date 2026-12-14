@@ -3841,6 +3841,46 @@ static int64_t lx_deadline_in(int64_t ms) {
     return lx_now_ms() + (ms > 0 ? ms : 0);
 }
 
+/* \u4f2a\u968f\u673a\uff1a\u7ebf\u7a0b\u79c1\u6709\u7684 xorshift64*\u3002\u72b6\u6001\u4e0d\u8fdb GC \u5806\u3001\u4e0d\u62a2\u5168\u5c40\u9501\u2014\u2014\u5de5\u4f5c\u7ebf\u7a0b\u5404\u81ea\u4e00\u4efd\uff0c
+   \u53ef\u590d\u73b0\u6027\u53ea\u5728\u540c\u4e00\u7ebf\u7a0b\u5185\u6210\u7acb\uff08seed \u4e4b\u540e\u540c\u7ebf\u7a0b\u7684\u5e8f\u5217\u4e00\u81f4\uff09\u3002\u79cd\u5b50 0 \u4f1a\u8ba9 xorshift
+   \u5361\u5728\u5168\u96f6\uff0c\u6298\u6210\u56fa\u5b9a\u5e38\u6570\u800c\u4e0d\u662f\u56de\u5230\u81ea\u52a8\u64ad\u79cd\u3002 */
+static __thread uint64_t lx_rand_state;
+
+static uint64_t lx_rand_next(void) {
+    uint64_t _x = lx_rand_state;
+    if (_x == 0) {
+        _x = (uint64_t)lx_now_ms() ^ (uint64_t)(uintptr_t)&_x ^ UINT64_C(0x9E3779B97F4A7C15);
+        if (_x == 0) _x = UINT64_C(0x9E3779B97F4A7C15);
+        lx_rand_state = _x;
+    }
+    _x ^= _x >> 12;
+    _x ^= _x << 25;
+    _x ^= _x >> 27;
+    lx_rand_state = _x;
+    return _x * UINT64_C(2685821657736338717);
+}
+
+/* random()\uff1a\u4e00\u4e2a\u975e\u8d1f i64\uff08\u4e22\u6389\u6700\u9ad8\u4f4d\uff0c\u514d\u5f97\u8c03\u7528\u65b9\u6bcf\u6b21\u90fd\u5f97\u5904\u7406\u8d1f\u6570\uff09 */
+static int64_t lx_random(void) {
+    return (int64_t)(lx_rand_next() >> 1);
+}
+
+/* rand_range(lo, hi)\uff1a\u534a\u5f00 [lo, hi)\u3002\u7a7a\u533a\u95f4\u7531\u53d1\u5c04\u5904\u5148 panic\uff0c\u8fd9\u91cc\u53ea\u5904\u7406 hi > lo\u3002
+   \u62d2\u7edd\u91c7\u6837\u53bb\u6389\u5c3e\u90e8\u4e0d\u5b8c\u6574\u7684\u4e00\u622a\uff0c\u907f\u514d `% span` \u7684\u53d6\u6a21\u504f\u5dee\u3002 */
+static int64_t lx_rand_range(int64_t lo, int64_t hi) {
+    uint64_t _span = (uint64_t)hi - (uint64_t)lo;
+    uint64_t _tail = (UINT64_C(0) - _span) % _span;
+    uint64_t _r = lx_rand_next();
+    while (_r < _tail) _r = lx_rand_next();
+    return (int64_t)((uint64_t)lo + _r % _span);
+}
+
+/* seed(n)\uff1a\u56fa\u5b9a\u5f53\u524d\u7ebf\u7a0b\u7684\u5e8f\u5217\uff0c\u4fbf\u4e8e\u6d4b\u8bd5\u590d\u73b0\uff1b0 \u6298\u6210\u56fa\u5b9a\u975e\u96f6\u72b6\u6001 */
+static void lx_rand_seed(int64_t n) {
+    uint64_t _s = (uint64_t)n;
+    lx_rand_state = (_s == 0 ? UINT64_C(0x9E3779B97F4A7C15) : _s);
+}
+
 /* \u65e0 waker \u7684\u540c\u6b65\u7b49\u5f85（\u9a71\u52a8\u5668\u5916\u7684 sleep）\uff1a\u76f4\u63a5\u963b\u585e\u5230\u70b9\u3002 */
 static void lx_sleep_blocking(int64_t left_ms) {
     if (left_ms <= 0) return;
@@ -10947,6 +10987,9 @@ static void __N___clear(__N__ *m) {
                         // `set_env(name, value)` → bool
                         "env" => self.instantiate_enum("Option", &[CTy::Str]).map(CTy::Named),
                         "set_env" => Some(CTy::Bool),
+                        // 标准库广度：伪随机数（线程私有状态，不进 GC）
+                        "random" | "rand_range" => Some(CTy::I64),
+                        "seed" => Some(CTy::Unit),
                         // M7：内建挂起源——调用产出 Future<()>
                         "yield_now" => Some(CTy::Future(Box::new(CTy::Unit))),
                         // M8：`sleep(ms)` → Future<()>；`deadline_in(ms)` → i64 时刻
@@ -15392,6 +15435,59 @@ static void __N___clear(__N__ *m) {
                 let v = coerce(&vt, &CTy::Str, v);
                 (format!("lx_env_set({k}, {v})"), Some(CTy::Bool))
             }
+            // 标准库广度：伪随机数。`random()` 一个非负 i64；`rand_range` 半开
+            // `[lo, hi)`（与 `0..n`、slice 下标一个口径），空区间 panic；
+            // `seed(n)` 固定当前线程的序列。
+            "random" => {
+                if !args.is_empty() {
+                    self.err("LX0210", "`random` 不接受参数", span);
+                    for a in args {
+                        let _ = self.expr(a);
+                    }
+                }
+                ("lx_random()".into(), Some(CTy::I64))
+            }
+            "rand_range" => {
+                if args.len() != 2 {
+                    self.err(
+                        "LX0210",
+                        "`rand_range` 需要 2 个实参：lo 与 hi（半开区间）",
+                        span,
+                    );
+                    for a in args {
+                        let _ = self.expr(a);
+                    }
+                    return ("0".into(), Some(CTy::I64));
+                }
+                let (lo, lt) = self.expr_expect(&args[0], Some(CTy::I64));
+                let lo = coerce(&lt, &CTy::I64, lo);
+                let (hi, ht) = self.expr_expect(&args[1], Some(CTy::I64));
+                let hi = coerce(&ht, &CTy::I64, hi);
+                // 空区间是编程错误（不是外部输入），按 `0..n` 越界的口径 panic，
+                // 不给默认值——静默返回 lo 会把调用方的错算成随机结果。
+                let msg = "rand_range: 空区间（hi <= lo）";
+                (
+                    format!(
+                        "__extension__ ({{ int64_t _lo = {lo}; int64_t _hi = {hi}; \
+                         if (_hi <= _lo) lx_panic_raise((lx_str){{ \"{msg}\", \
+                         (int64_t)(sizeof(\"{msg}\") - 1) }}); \
+                         lx_rand_range(_lo, _hi); }})"
+                    ),
+                    Some(CTy::I64),
+                )
+            }
+            "seed" => {
+                if args.len() != 1 {
+                    self.err("LX0210", "`seed` 需要 1 个整数实参", span);
+                    for a in args {
+                        let _ = self.expr(a);
+                    }
+                    return ("(void)0".into(), Some(CTy::Unit));
+                }
+                let (n, nt) = self.expr_expect(&args[0], Some(CTy::I64));
+                let n = coerce(&nt, &CTy::I64, n);
+                (format!("lx_rand_seed({n})"), Some(CTy::Unit))
+            }
             // §17.20：计时器观测（调试）——已注册、尚未触发或取消的计时器数
             "pending_timers" => ("lx_timer_pending()".into(), Some(CTy::I64)),
             // §17.5：池归属观测（调试）——当前线程是否是阻塞池 worker
@@ -19157,6 +19253,26 @@ fn main() {
         assert!(c.contains("if (lx_env_get("), "`env` 没有走 helper：{c}");
         assert!(c.contains("lx_env_set("), "`set_env` 没有走 helper：{c}");
         assert!(c.contains("_eo.tag = 1;"), "缺键没有落到 None：{c}");
+    }
+
+    #[test]
+    fn random_builtins_emit_thread_local_and_empty_range_panic() {
+        // 随机数状态必须线程私有（各 worker 一份，不抢全局锁、不进 GC 堆）；
+        // `rand_range` 的空区间按 `0..n` 越界口径 panic，不静默给 lo。
+        let src =
+            "fn main() {\n    seed(1)\n    println(random())\n    println(rand_range(0, 10))\n}";
+        let (c, d) = gen_c(src);
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("static __thread uint64_t lx_rand_state;"),
+            "随机数状态不是线程私有的：{c}"
+        );
+        assert!(c.contains("static uint64_t lx_rand_next(void)"), "{c}");
+        assert!(c.contains("lx_rand_seed("), "`seed` 没有接 helper：{c}");
+        assert!(
+            c.contains("if (_hi <= _lo) lx_panic_raise("),
+            "空区间没有 panic：{c}"
+        );
     }
 
     #[test]

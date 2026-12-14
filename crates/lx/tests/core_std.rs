@@ -1393,3 +1393,33 @@ true
 ";
     assert_eq!(stdout, want, "stderr:\n{stderr}");
 }
+
+/// 伪随机数：`seed(n)` 后序列可复现、`rand_range(lo, hi)` 半开落界、
+/// `random()` 非负；断言只看语义，不锁死具体数值。
+#[test]
+fn core_random_reproducible_and_in_range() {
+    let entry = repo_root().join("tests/core/random_core.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = "\
+true
+true
+false
+500
+10
+true
+7
+0
+";
+    assert_eq!(stdout, want, "stderr:\n{stderr}");
+}
