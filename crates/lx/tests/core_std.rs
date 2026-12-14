@@ -1383,8 +1383,6 @@ fallback
 true
 hello
 world
-true
-0
 1
 world
 world

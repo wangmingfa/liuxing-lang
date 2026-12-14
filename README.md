@@ -414,6 +414,7 @@ env.sh                非交互 shell 的工具链路径
 
 27. **`setjmp`/`longjmp` 的局部量可见性**：展开路径上按值读「跨 `setjmp` 被赋值」的局部量，C 标准认为值不确定（clang `-O2` 实测会把只在一侧赋值的量留在寄存器）。现在分两档：**按值读的标量自动加 `volatile`**——函数 / 方法 / 闭包入口预扫描「`defer` 体按值读」与「被取过地址」两个集合，只有「标量 ∧ 按值读 ∧ 未取址」的槽位带限定符；**聚合量不加**，靠「取地址 + panic 调用对编译器不透明」保证写已落盘，这一档属形式 UB（实测样例都对，但没有标准背书）。句柄释放站点仍走 `LX_RELOAD`（volatile 重载）。设计规范 §5.7；TLS 上的帧链单列独立课题，不在本轮范围。
 28. **一次性文件 IO 与 stdin**：内建 `read_file`/`write_file`/`append_file`/`read_line`/`read_file_or_panic` 各做一次「打开 → 读写 → 关闭」，不暴露长生命周期句柄（因此不接入 `MustClose`/`drop` 体系）。失败以 `Result::Err(<可打印消息>)` 返回，stdin 的 EOF 用 `Option::None`；错误分类码在 C 侧由 errno 映射（`ENOENT` → 不存在、`EACCES`/`EPERM` → 无权限），lx 侧只看到消息文本。
+29. **`set_env` 的空值在 Windows 上不可表示**：Windows 的 `_putenv_s(name, "")` 语义是**删除**该键，所以 `set_env("K", "")` 之后 `env("K")` 拿到 `Option::None`，而不是 POSIX 上的 `Option::Some("")`。要“设一个空值”，在 Windows 上做不到；判空请用 `env(k).unwrap_or("")`，需要区分“缺键”与“空值”的程序应自己用哨兵值（例如 `"-"`）。CI 的 `env_core.lx` 因此只验可移植路径。
 
 ## 语法要点（与实现一致）
 
