@@ -1,0 +1,78 @@
+// `match` 在 enum 上发射成 `switch`，臂里的 break / continue 必须跳出循环本身
+// （早期实现直接发 C 的 break，会被 switch 抢走：退化成只结束 match）。
+fn pick(n: i32): Option<i32> {
+    if n == 2 {
+        Option::None
+    } else {
+        Option::Some(n)
+    }
+}
+
+fn main() {
+    // 1) break：遇到 None 结束 loop
+    let mut i = 0
+    let mut sum = 0
+    loop {
+        i = i + 1
+        match pick(i) {
+            Option::Some(v) => { sum = sum + v }
+            Option::None => { break }
+        }
+        println(`tail ${i}`)
+    }
+    println(sum)
+
+    // 2) continue：None 回到 while 头，跳过循环体剩下的部分
+    let mut j = 0
+    let mut skipped = 0
+    while j < 4 {
+        j = j + 1
+        match pick(j) {
+            Option::None => { skipped = skipped + 1; continue }
+            Option::Some(v) => { println(v) }
+        }
+        println(`rest ${j}`)
+    }
+    println(skipped)
+
+    // 3) 值 loop + 带值 break 在 switch 臂里
+    let mut k = 0
+    let got: i32 = loop {
+        k = k + 1
+        match pick(k) {
+            Option::Some(_) => { continue }
+            Option::None => { break 99 }
+        }
+    }
+    println(got)
+    println(k)
+
+    // 4) 嵌套循环：break 只跳内层
+    let mut total = 0
+    for _ in 0..3 {
+        let mut m = 0
+        loop {
+            m = m + 1
+            match pick(m) {
+                Option::None => { break }
+                Option::Some(_) => {}
+            }
+            total = total + 1
+        }
+        total = total + 10
+    }
+    println(total)
+
+    // 5) 循环体 defer 与 match 里的 break：defer 跑一次
+    let mut n = 0
+    loop {
+        n = n + 1
+        defer println(`defer ${n}`)
+        match pick(n) {
+            Option::None => { break }
+            Option::Some(_) => {}
+        }
+        println(`body ${n}`)
+    }
+    println("done")
+}
