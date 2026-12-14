@@ -215,87 +215,11 @@ let y = res?       // 在返回 Result 的函数里传播
 ## 22.7 诊断码表
 
 分三组：`LX` 通用前端诊断、`E` 资源/借用/async 与并发诊断、`W` 告警（不阻断编译）。
-完整权威表见 [SPEC-CORE.md §17](../design/SPEC-CORE.md) 与 [21.appendix.md §21.9](21.appendix.md)。
+本表由 `lx reference` **自动抽取**：LX 语义码取自 [SPEC-CORE.md §17](../design/SPEC-CORE.md)
+的码表（含章节），LX 模块码与 E/W 系列取自 [21.appendix.md §21.9](21.appendix.md)。
+新增码只要写进这两处权威文档，重跑生成器即同步到本页。
 
-### LX 系列（常用）
-
-```text
-LX0201  使用已移动的值
-LX0204  &mut 目标不可变
-LX0205  copy 类型含不可复制字段
-LX0210  内建方法参数个数不对
-LX0211  内建方法参数类型不对
-LX0216  重复/冲突可变借用
-LX0217  借用期间访问
-LX0231  重复定义
-LX0235  不支持的 as 转换
-LX0237  match 没有覆盖所有变体
-LX0241  模式形状/类型与值不符
-LX0249  引用了上文块的名字（文档检查时跳过）
-LX0250  当前版本不支持
-LX0251  当前版本不支持
-LX0260  不支持 len(x)，改用 x.len()
-LX0270  模块文件不存在
-LX0271  模块引用循环 / 嵌套超过 32 层
-LX0272  use 引用的名字不存在
-LX0274  mod NAME; 已删除，改用 use @NAME::… 
-LX0275  标识符含 __（留给模块 mangle）
-LX0276  模块既有内联定义又有同名文件
-LX0277  访问了别的模块的私有项（需要 pub）
-LX0278  lx.toml 读不了或写错了
-LX0279  本地模块名与依赖别名冲突
-LX0280  未知属性
-LX0281  属性只能用在函数上
-LX0282  属性带参数（暂不支持）
-LX0283  #[test] 函数不能有参数
-LX0284  #[test] 函数不能有返回类型/泛型/async
-LX0285  main 不能标 #[test]
-LX0286  await 只能用于句柄或 async fn 的 Future
-LX0287  TaskHandle 只支持 cancel()
-LX0288  #[should_panic] 只能用在 #[test] 上
-LX0289  #[snapshot] 只能用在 #[test] 上
-LX0290  直接引用了间接依赖
-LX0291  依赖成环或嵌套超过 16 层
-LX0292  依赖版本不满足 version 要求
-LX0293  lx.lock 与当前依赖不一致
-LX0294  清单声明与磁盘不符
-```
-
-### E 系列（资源 / 借用 / async 与并发）
-
-```text
-E0210  drop 内不得 spawn 新任务
-E0211  drop 内不得调用自身的 close()
-E0212  drop 内不得手动调用字段的 drop()
-E0213  drop 不得返回业务值或向外传播错误
-E0214  drop 不能标 blocking，drop 内也不得调 blocking fn
-E0301  使用了已 move 的字段
-E0302  drop 内从 self 派生的借用不得逃逸
-E0401  Future 作为容器元素类型
-E0402  async fn 直接递归
-E0403  Future 被当普通值使用（多半缺 .await）
-E0404  .await 只在 async 上下文合法
-E0405  .await() 不是方法，调用括号非法
-E0406  局部借用跨越挂起点
-E0407  self 字段借用跨越挂起点
-E0408  挂起点只能切在任务体顶层语句上
-E0409  spawn_thread / spawn_blocking 任务体不支持真挂起
-E0410  spawn 只能写在 task_group 块内
-E0411  裸语句 / let _ = spawn 丢弃句柄
-E0501  类型不是 share，不能跨线程共享
-E0502  spawn 捕获的外层局部量不是 share
-E0503  spawn_thread 块体捕获的每个外层局部量必须 share
-E0504  任务结果类型也要 share
-E0520  async 上下文直接调用 blocking fn（应走 spawn_blocking）
-```
-
-### W 系列（告警，不阻断）
-
-```text
-W0101  类型声明了 close()（自动是 MustClose），但值离开作用域前没有 close()
-W0110  drop 内调用黑名单函数（sleep/read/write/connect/...，按函数名近似匹配）
-W0111  被捕获的绑定提升到托管堆，失去确定性析构
-```
+{{DIAGNOSTICS}}
 
 ---
 

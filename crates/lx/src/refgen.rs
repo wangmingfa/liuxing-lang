@@ -532,8 +532,15 @@ pub fn run(args: &[String]) -> u8 {
         }
     };
     let drift = check_builtin_drift();
+    let diag = match collect_diagnostics() {
+        Ok(d) => d,
+        Err(msg) => {
+            eprintln!("error: {msg}");
+            return 1;
+        }
+    };
 
-    let md = render(&core_entries, &drift);
+    let md = render(&core_entries, &drift, &diag);
 
     if check {
         let existing = std::fs::read_to_string(&out_path).unwrap_or_default();
@@ -560,7 +567,8 @@ pub fn run(args: &[String]) -> u8 {
                     .iter()
                     .map(|(_, groups)| groups.iter().map(|(_, ms)| ms.len()).sum::<usize>())
                     .sum();
-                println!("已写入 {out_path}（core 方法 {total} 条）");
+                let diags: usize = diag.iter().map(|g| g.rows.len()).sum();
+                println!("已写入 {out_path}（core 方法 {total} 条，诊断码 {diags} 条）");
                 for d in &drift {
                     eprintln!("warn: {d}");
                 }
@@ -773,9 +781,147 @@ fn check_builtin_drift() -> Vec<String> {
     warns
 }
 
-fn render(entries: &[(String, Vec<(String, Vec<MethodEntry>)>)], drift: &[String]) -> String {
+/// 一组诊断码行：`(码, 说明)`，说明已是可直接放进 Markdown 的文本。
+struct DiagGroup {
+    title: &'static str,
+    rows: Vec<(String, String)>,
+}
+
+/// 从权威源自动抽取诊断码表：
+/// - LX 语义码（LX0xxx）：`docs/design/SPEC-CORE.md` §17 的 markdown 表格
+///   `| LX0201 | 含义 | 章节 |`，保留章节列；
+/// - LX 模块码（LX0274+）、E 系列、W 系列：`docs/tutorial/21.appendix.md` §21.9
+///   的 ```text 块，形如 `LX0274  说明`。
+///
+/// 两处 LX 码会重叠（SPEC 到 LX0273，appendix 从 LX0201 起），按码去重：
+/// SPEC 里有的用 SPEC 版本（带章节、措辞权威），只在 appendix 出现的补进来。
+fn collect_diagnostics() -> Result<Vec<DiagGroup>, String> {
+    let spec = std::fs::read_to_string("docs/design/SPEC-CORE.md")
+        .map_err(|e| format!("读不了 SPEC-CORE.md: {e}"))?;
+    let appendix = std::fs::read_to_string("docs/tutorial/21.appendix.md")
+        .map_err(|e| format!("读不了 21.appendix.md: {e}"))?;
+    parse_diagnostics(&spec, &appendix)
+}
+
+/// 纯函数版：喂两份文档内容，按 §17 / §21.9 的格式抽码。单测直接喂字符串，不依赖 CWD。
+fn parse_diagnostics(spec: &str, appendix: &str) -> Result<Vec<DiagGroup>, String> {
+    // 1) SPEC §17 的 markdown 表格：抓 `| LXxxxx | ... | ... |`
+    let mut lx: Vec<(String, String)> = Vec::new();
+    let mut in_sec17 = false;
+    for line in spec.lines() {
+        let t = line.trim();
+        if t.starts_with("# 17.") || t.starts_with("## 17.") {
+            in_sec17 = true;
+            continue;
+        }
+        if in_sec17 && (t.starts_with("# ") || t.starts_with("## ")) {
+            break; // 进入下一章
+        }
+        if !in_sec17 || !t.starts_with('|') {
+            continue;
+        }
+        let cells: Vec<&str> = t.trim_matches('|').split('|').map(str::trim).collect();
+        if cells.len() < 2 || !is_diag_code(cells[0], "LX") {
+            continue;
+        }
+        let code = cells[0].to_string();
+        let chapter = cells.get(2).copied().unwrap_or("");
+        let mut desc = cells[1].to_string();
+        if !chapter.is_empty() && chapter != "—" && chapter != "-" {
+            desc.push_str(&format!("（{chapter}）"));
+        }
+        lx.push((code, desc));
+    }
+    if lx.is_empty() {
+        return Err("没能从 SPEC-CORE.md §17 抽到任何 LX 码，表格格式可能变了".into());
+    }
+
+    // 2) appendix §21.9 的 text 块：抓 `CODE  说明`，按前缀分流
+    let mut appendix_lx: Vec<(String, String)> = Vec::new();
+    let mut e_series: Vec<(String, String)> = Vec::new();
+    let mut w_series: Vec<(String, String)> = Vec::new();
+    let mut in_sec219 = false;
+    for line in appendix.lines() {
+        let t = line.trim();
+        if t.starts_with("## 21.9") {
+            in_sec219 = true;
+            continue;
+        }
+        if in_sec219 && t.starts_with("## ") {
+            break;
+        }
+        if !in_sec219 {
+            continue;
+        }
+        let Some((code, desc)) = split_diag_line(t) else {
+            continue;
+        };
+        if code.starts_with("LX") {
+            appendix_lx.push((code, desc));
+        } else if code.starts_with('E') {
+            e_series.push((code, desc));
+        } else if code.starts_with('W') {
+            w_series.push((code, desc));
+        }
+    }
+
+    // 3) 合并：SPEC 里没有的 LX 码（主要是 0274+ 模块码）补进 lx，按码排序
+    let spec_codes: std::collections::HashSet<String> = lx.iter().map(|(c, _)| c.clone()).collect();
+    for (code, desc) in appendix_lx {
+        if !spec_codes.contains(&code) {
+            lx.push((code, desc));
+        }
+    }
+    lx.sort_by(|a, b| a.0.cmp(&b.0));
+    e_series.sort_by(|a, b| a.0.cmp(&b.0));
+    w_series.sort_by(|a, b| a.0.cmp(&b.0));
+
+    // E/W 可能为空（例如文档还没写告警码），不强制；但 LX 必须抽到，
+    // 否则说明 SPEC 表格格式变了，静默产出空表比报错更危险。
+    Ok(vec![
+        DiagGroup {
+            title: "LX 系列（词法/语法/语义，源自 SPEC-CORE.md §17）",
+            rows: lx,
+        },
+        DiagGroup {
+            title: "E 系列（资源 / 借用 / async 与并发诊断）",
+            rows: e_series,
+        },
+        DiagGroup {
+            title: "W 系列（告警，不阻断编译）",
+            rows: w_series,
+        },
+    ])
+}
+
+fn is_diag_code(s: &str, prefix: &str) -> bool {
+    s.starts_with(prefix)
+        && s.len() > prefix.len()
+        && s[prefix.len()..].chars().all(|c| c.is_ascii_digit())
+}
+
+/// 拆 `LX0274  说明` 这种行：码与说明之间至少一个空白。
+fn split_diag_line(line: &str) -> Option<(String, String)> {
+    let pos = line.find(char::is_whitespace)?;
+    let code = &line[..pos];
+    if !(is_diag_code(code, "LX") || is_diag_code(code, "E") || is_diag_code(code, "W")) {
+        return None;
+    }
+    let desc = line[pos..].trim();
+    if desc.is_empty() {
+        return None;
+    }
+    Some((code.to_string(), desc.to_string()))
+}
+
+fn render(
+    entries: &[(String, Vec<(String, Vec<MethodEntry>)>)],
+    drift: &[String],
+    diag: &[DiagGroup],
+) -> String {
     let mut md = String::new();
-    // 模板里放 {{CORE_API}} / {{BUILTIN_GLOBALS}} / {{BUILTIN_METHODS}} / {{DRIFT}} 占位符
+    // 模板占位符：{{CORE_API}} / {{BUILTIN_GLOBALS}} / {{BUILTIN_METHODS}} /
+    // {{DIAGNOSTICS}} / {{DRIFT}}
     let mut body = TEMPLATE.to_string();
 
     // 内建全局函数表
@@ -810,6 +956,20 @@ fn render(entries: &[(String, Vec<(String, Vec<MethodEntry>)>)], drift: &[String
         }
     }
     body = body.replace("{{CORE_API}}", c.trim_end());
+
+    // 诊断码表：从 SPEC §17 + 21.appendix §21.9 自动抽取，按组输出 text 块
+    let mut dg = String::new();
+    for (i, group) in diag.iter().enumerate() {
+        if i > 0 {
+            dg.push('\n');
+        }
+        dg.push_str(&format!("### {}\n\n```text\n", group.title));
+        for (code, desc) in &group.rows {
+            dg.push_str(&format!("{code}  {desc}\n"));
+        }
+        dg.push_str("```\n");
+    }
+    body = body.replace("{{DIAGNOSTICS}}", dg.trim_end());
 
     let d = if drift.is_empty() {
         "（无）".to_string()
@@ -872,13 +1032,78 @@ mod tests {
         assert!(TEMPLATE.contains("{{CORE_API}}"));
         assert!(TEMPLATE.contains("{{BUILTIN_GLOBALS}}"));
         assert!(TEMPLATE.contains("{{BUILTIN_METHODS}}"));
+        assert!(TEMPLATE.contains("{{DIAGNOSTICS}}"));
         assert!(TEMPLATE.contains("{{DRIFT}}"));
+    }
+
+    #[test]
+    fn split_diag_line_parses_code_and_desc() {
+        assert_eq!(
+            split_diag_line("LX0274  `mod NAME;` 已删除"),
+            Some(("LX0274".into(), "`mod NAME;` 已删除".into()))
+        );
+        assert_eq!(
+            split_diag_line("E0210  drop 内不得 spawn"),
+            Some(("E0210".into(), "drop 内不得 spawn".into()))
+        );
+        assert_eq!(split_diag_line("不是码"), None);
+        assert_eq!(split_diag_line("W0101"), None); // 没说明
+    }
+
+    /// 从 SPEC §17 表格 + appendix §21.9 文本块抽码：SPEC 的 LX 带章节、
+    /// 只在 appendix 的模块码（LX0274）与 E/W 系列都要抽到，且按码排序。
+    #[test]
+    fn parse_diagnostics_merges_sources() {
+        let spec = "# 17. 附录 B：诊断码表\n
+x \n| 码 | 含义 | 章节 |\n|---|---|---|\n\
+| LX0201 | 使用已移动的值 | §5.1 第 4 条 |\n\
+| LX0270 | 找不到模块文件 | §10 |\n";
+        let appendix = "## 21.9 常用错误码\n\n```text\n\
+LX0201  使用已移动的值\n\
+LX0270  模块文件不存在\n\
+LX0274  `mod NAME;` 已删除\n";
+        let groups = parse_diagnostics(spec, appendix).expect("应能抽取");
+        assert_eq!(groups.len(), 3);
+        let lx = &groups[0].rows;
+        assert_eq!(lx.len(), 3, "SPEC 两条 + appendix 独有的一条，去重后共三条");
+        assert!(
+            lx.iter().any(|(c, d)| c == "LX0201" && d.contains("§5.1")),
+            "SPEC 码要带章节列"
+        );
+        assert!(
+            lx.iter()
+                .any(|(c, d)| c == "LX0274" && d.contains("已删除")),
+            "只在 appendix 的模块码要补进来，用 appendix 的措辞"
+        );
+        let codes: Vec<&str> = lx.iter().map(|(c, _)| c.as_str()).collect();
+        let mut sorted = codes.clone();
+        sorted.sort();
+        assert_eq!(codes, sorted, "按码排序");
+    }
+
+    /// E/W 系列从 appendix 的 text 块抽取。
+    #[test]
+    fn parse_diagnostics_reads_e_and_w() {
+        let spec = "# 17. 附录 B：诊断码表\n\n| 码 | 含义 | 章节 |\n|---|---|---|\n\
+| LX0201 | 已移动的值 | §5.1 |\n";
+        let appendix = "## 21.9 常用错误码\n\n```text\n\
+LX0201  已移动的值\n\
+E0210  drop 内不得 spawn\n\
+E0520  async 里别调 blocking fn\n\
+W0101  MustClose 没 close\n\
+```\n\n## 21.10 不要写\n";
+        let groups = parse_diagnostics(spec, appendix).expect("应能抽取");
+        assert!(groups[1].rows.iter().any(|(c, _)| c == "E0520"));
+        assert!(groups[2].rows.iter().any(|(c, _)| c == "W0101"));
+        // §21.10 之后的内容不该混进来
+        assert_eq!(groups[1].rows.len(), 2);
+        assert_eq!(groups[2].rows.len(), 1);
     }
 
     /// 防止生成结果里残留占位符（生成成功应全部替换掉）。
     #[test]
     fn render_replaces_all_placeholders() {
-        let md = render(&[], &[]);
-        assert!(!md.contains("{{"));
+        let md = render(&[], &[], &[]);
+        assert!(!md.contains("{{"), "生成结果残留占位符：{md}");
     }
 }
