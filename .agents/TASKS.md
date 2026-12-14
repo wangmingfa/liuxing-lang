@@ -63,13 +63,13 @@
 - `Set` 是否要从内置迁到 `core/set.lx` 自写（现在全靠代码生成的特殊处理）。
 - `Map::get(k) -> Option<V>` 要不要做：按值给要求 `V: Copy`，否则得给 `Option<&V>`（借用进 `Option` 又是一整套规则）。
 - Unicode 排进 v1 还是 v1.5：影响 `str` 下标、`char` 宽度、`split` 语义，定了才好排 P3 那条；也决定 P2 整数类型里 `char`/`u8` 的口径怎么收。
-- 系统接口的优先级：P1 文件 I/O 最小集（读文件/写文件/stdin）先上，还是等 P3「系统接口分层」设计稿一起做？前者能让 lx 尽快写出实用程序，后者能避免接口返工，要作者拍板。拆分出的 P2 argv 不依赖这份设计稿，可直接排（env、随机数、墙钟时间已按最小集落地，见已完成表）。
 - 包管理要不要做远程 registry：本地路径依赖已够教程与 examples，做 registry 是多轮大工程；定 v1 不做的话，把「本地依赖」写成永久能力边界即可。
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| 测试属性 `#[ignore]` + `--ignored`（对齐 cargo）：默认跳过并汇总报 `N ignored`、`--ignored` 只跑被忽略的；`--list` 补注「忽略」、`--list --ignored` 只列它们；`--filter` 只命中被忽略的时提示「被跳过」而非「没有匹配」。parser 认第 4 个属性、sema 限定只能标 `#[test]`（LX0296），`TestInfo` 增标志；codegen 分派表用全部测试不受筛选影响。`ignore_attr.rs` 6 个 e2e + main.rs 单测，727 项全绿 | workbuddy-agent | wb/ignore | 12-14 22:55 | `a9cfcc5` |
 | 包内黑盒 / 白盒测试：`X_test.lx` 是独立入口，用 `@X::` 只访问 `pub`（私有报 `LX0277`）；`X_wbtest.lx` 连同诊断拼进 `mod X`，私有可见、测试名 `X::t_foo`。`module.rs` 的 `LoadedFile` 增加 `extra` 段并单独成 chunk（行号还原到白盒文件自己的行），新增 `expand_file_with_extra` 并显式加载注入目标；extras 与主源码一起扫引用。`lx test <包目录>` 只收 `lib.lx`/`main.lx` 与两类测试文件，`build`/`run` 拒绝测试文件（退出 2）。顺手修掉准备失败时误打 `FAILED. 0 passed; 0 failed`。`test-import` 未做（本地路径依赖下无场景，等 registry）。验证：`crates/lx/tests/pkgtest.rs` 9 e2e，四条门禁全绿 713 passed | workbuddy-agent | wb/pkgtest | 12-14 22:25 | `ca699d4` |
 | 诊断码表改为自动抽取：`refgen.rs` 新增 `parse_diagnostics`，从 SPEC-CORE.md §17 的 markdown 表格抽 53 条 LX 语义码（带章节）、从 21.appendix §21.9 的 text 块抽 22 条模块码 + 19 条 E + 7 条 W，按码去重合并（SPEC 优先、只在 appendix 出现的补入）——22 章码表从 38 条手抄扩到 101 条自动抽取，顺带修正 LX0273 旧手抄措辞错误（原来是错的「已支持/废弃」，实为 SPEC 的「暂未实现」）。模板 22.7 整段换成 `{{DIAGNOSTICS}}` 占位符，纳入 `reference --check`。新增 3 个纯函数单测（不依赖 CWD）；五条门禁全绿 | loomy | ref/diag-autogen | 12-14 18:25 | `1e0ddca` |
 | 完整 Reference 手册 + 全自动 API 生成器：新增 `lx reference` 子命令与 `refgen.rs`，复用 lexer/parser 从 `core/*.lx` 自动抽 105 个标准库方法签名+说明、宽松核对 `sema.rs`/`codegen.rs` 的内建名防漂移；模板 `refgen_template.md` 汇编语法/诊断码/CLI/属性/环境变量，产出 `docs/tutorial/22.reference.md`（语法+API+诊断+CLI+属性+环境变量一页查全）。教程 00/20 挂载、`README`/`AGENTS.md` 门禁升五条、CI 加 `reference --check` 一步。四个新单测 + 五条门禁全绿（605 单测） | loomy | ref/reference-api | 12-14 17:55 | `d60c17e` |
