@@ -15412,6 +15412,73 @@ static void __N___clear(__N__ *m) {
                                 Some(CTy::I64),
                             );
                         }
+                        // 消费端：跳过前 n 个、返回第 n 个（0 基），游标停在它之后；
+                        // 空流 / 越界 / 负数都是 None。
+                        "nth" => {
+                            let Some(a) = args.first() else {
+                                self.err("LX0251", "`nth` 需要 1 个下标参数", span);
+                                return ("0".into(), Some(CTy::Named(hname)));
+                            };
+                            let Some(opt) = self.instantiate_enum("Option", &[elem.clone()]) else {
+                                self.err("LX0251", "`nth` 需要内建 `Option`", span);
+                                return ("0".into(), Some(CTy::Unit));
+                            };
+                            let def = self.enums.get(&opt).cloned();
+                            let some = def
+                                .as_ref()
+                                .and_then(|d| d.variants.iter().position(|v| v.name == "Some"))
+                                .unwrap_or(0);
+                            let none = def
+                                .as_ref()
+                                .and_then(|d| d.variants.iter().position(|v| v.name == "None"))
+                                .unwrap_or(1);
+                            let (nc, _nt) = self.expr(a);
+                            self.block_id += 1;
+                            let id = self.block_id;
+                            return (
+                                format!(
+                                    "__extension__ ({{ {hname} _h{id} = {b}; int64_t _n{id} = (int64_t)({nc}); \
+                                     {e} _x{id}; {opt} _r{id}; _r{id}.tag = {none}; \
+                                     if (_n{id} >= 0) {{ int64_t _i{id} = 0; \
+                                     while (_h{id}.nx(_h{id}.st, &_x{id})) {{ \
+                                     if (_i{id} == _n{id}) {{ _r{id}.tag = {some}; \
+                                     _r{id}.u.Some.f0 = _x{id}; break; }} _i{id} += 1; }} }} \
+                                     _r{id}; }})"
+                                ),
+                                Some(CTy::Named(opt)),
+                            );
+                        }
+                        // 消费端：跑完整条链，返回最后一个元素；空流得 None。
+                        // 不拦无限流（当前语言造不出无限迭代器，见已知限制）。
+                        "last" => {
+                            if !args.is_empty() {
+                                self.err("LX0251", "`last` 不接受参数", span);
+                            }
+                            let Some(opt) = self.instantiate_enum("Option", &[elem.clone()]) else {
+                                self.err("LX0251", "`last` 需要内建 `Option`", span);
+                                return ("0".into(), Some(CTy::Unit));
+                            };
+                            let def = self.enums.get(&opt).cloned();
+                            let some = def
+                                .as_ref()
+                                .and_then(|d| d.variants.iter().position(|v| v.name == "Some"))
+                                .unwrap_or(0);
+                            let none = def
+                                .as_ref()
+                                .and_then(|d| d.variants.iter().position(|v| v.name == "None"))
+                                .unwrap_or(1);
+                            self.block_id += 1;
+                            let id = self.block_id;
+                            return (
+                                format!(
+                                    "__extension__ ({{ {hname} _h{id} = {b}; {e} _x{id}; {opt} _r{id}; \
+                                     _r{id}.tag = {none}; \
+                                     while (_h{id}.nx(_h{id}.st, &_x{id})) {{ _r{id}.tag = {some}; \
+                                     _r{id}.u.Some.f0 = _x{id}; }} _r{id}; }})"
+                                ),
+                                Some(CTy::Named(opt)),
+                            );
+                        }
                         "fold" => {
                             if args.len() != 2 {
                                 self.err("LX0251", "`fold` 需要 2 个参数（初值与闭包）", span);

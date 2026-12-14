@@ -1412,6 +1412,54 @@ a
     assert_eq!(stdout, want, "stderr:\n{stderr}");
 }
 
+/// 惰性 `Iter<T>` 的消费端 `nth(n)` / `last()`：返回 `Option<T>`，
+/// 空流 / 越界 / 负数一律 `None`，`nth` 取到后游标停在其后。
+#[test]
+fn iter_nth_last_matches_expectation() {
+    let entry = repo_root().join("tests/core/iter_nth_last.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = "\
+10
+30
+40
+-1
+-1
+-1
+40
+20
+40
+40
+20
+30
+40
+-1
+-1
+-1
+b
+c
+true
+true
+30
+30
+2
+true
+30
+-1
+";
+    assert_eq!(stdout, want, "stderr:\n{stderr}");
+}
+
 /// `match` 在 enum 上发射成 `switch`，臂里的 break / continue 必须跳出循环本身：
 /// 早期实现直接发 C 的 `break`，被 switch 抢走，退化成一到点就继续下一轮。
 #[test]
