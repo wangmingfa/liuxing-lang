@@ -1,0 +1,128 @@
+// 整数类型宽度的回归：i8/i16/u8/u16 必须是真宽度（C 的 int8_t/uint8_t …），
+// isize 落到 64 位；打印按符号扩展，as 是截断（带掩码），算术按 2^N 回绕。
+// 下面每一段都锁一个曾经的「假宽度」现象：不修的话输出就是错的那个数（注释里写改前值）。
+fn pick(x: u8): u8 {
+    x
+}
+
+struct Pair {
+    n: u8,
+    m: i16,
+}
+
+fn main() {
+    // u8 加法回绕：改前 200 + 200 打成 400
+    let a: u8 = 200
+    let b: u8 = 200
+    println(a + b)
+    // 一侧是字面量也回绕：C 里 u8 + int 会整型提升到 int，改前 200 * 2 打成 400
+    println(a * 2)
+    println(a - b)
+    println(255 as u8 + 1)
+
+    // 移位 / 位运算也落在本类型：改前 255 << 1 打成 510
+    let i: u8 = 255
+    println(i << 1)
+    println(i & 0x0F)
+
+    // i8 边界：-128 / 127 本身合法，加减越界要回绕（改前 127 + 1 打成 128、-128 - 1 打成 -129）
+    let d: i8 = -128
+    let e: i8 = 127
+    println(d)
+    println(e)
+    println(e + 1)
+    println(d - 1)
+    println(-d)
+
+    // i16 / u16 边界，同样回绕
+    let f: u16 = 65535
+    let g: i16 = -32768
+    println(f)
+    println(f + 1)
+    println(g)
+    println(g - 1)
+    println(g * 2)
+
+    // isize 按目标平台 64 位落地
+    let h: isize = 9223372036854775807
+    println(h)
+
+    // 打印必须按符号扩展：u8 的 255 不能打成 -1，i8 的 -1 不能打成 255
+    println(i)
+    println(d)
+
+    // as 是截断而不是拒绝
+    println(i as i8)
+    println(i as i16)
+    println(-1 as u8)
+    println(200 as i8)
+    println(0xFF as u8)
+    println(1_000 as u16)
+    println(d as u16)
+
+    // 除、取模、比较
+    println(i / 2)
+    println(i % 10)
+    println(i > a)
+
+    // 窄类型可以当形参/结构体字段/泛型实参
+    println(pick(7))
+    let p = Pair { n: 255, m: -3 }
+    println(p.n)
+    println(p.m)
+    let mut v: Vec<u8> = Vec::new()
+    v.push(255)
+    println(v[0])
+    println(v.len())
+
+    // 数组字面量 / 重复的元素类型要落成真宽度：C 里 `(int32_t[3]){…}` 初始化
+    // `uint8_t[3]` 直接编不过（不修的话下面两行在 cc 阶段报 error）
+    let arr: [u8; 3] = [7, 8, 9]
+    println(arr[0] + arr[1] + arr[2])
+    let rep: [u8; 4] = [7; 4]
+    println(rep[3])
+    let idx: u8 = 2
+    println(arr[idx])
+
+    // 元组元素同理：期望类型要传到 `-2` 上，否则元组名算成 lx_tup_u8_i32、C 里类型不匹配
+    let tp: (u8, i16) = (7, -2)
+    println(tp.0)
+    println(tp.1)
+
+    // match 的字面量模式：窄整数不再被拦（不修的话报 LX0250 / LX0251）
+    let mx: u8 = 5
+    match mx {
+        5 => println(50)
+        _ => println(0)
+    }
+    let my: i16 = 2
+    match my {
+        2 => println(22)
+        _ => println(0)
+    }
+
+    // 标量方法：窄有符号的 abs 要回绕（-128 的绝对值仍是 -128）；无符号没有 abs
+    println(d.abs())
+    println(e.abs())
+    println((-128 as i8).abs())
+    // min / clamp 的结果也留在本类型
+    let three: u8 = 3
+    let lo: u8 = 1
+    let hi: u8 = 10
+    println(i.min(three))
+    println(i.clamp(lo, hi))
+    // pow 也按本类型回绕：200^2 = 40000 -> 64，65535^2 = 4294836225 -> 1
+    println(a.pow(2))
+    println(f.pow(2))
+
+    // 窄整数当循环上界：range 元素类型跟随另一端，`0..lim` 的 n 是 u8
+    let lim: u8 = 3
+    let mut sum: i32 = 0
+    for n in 0..lim {
+        sum = sum + (n as i32)
+    }
+    println(sum)
+
+    // 窄整数转浮点
+    println(a as f64)
+}
