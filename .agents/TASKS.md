@@ -9,7 +9,6 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| 设计稿 `docs/design/*.md` 的 lx 代码块进门禁：44 块（DESIGN 28 / SPEC-CORE 16）先分类，能编的接 `lx check` 门禁，编不过的加 `lx-ignore` 并写原因 | workbuddy-agent | wb/design-gate | 12-14 10:22 | `crates/lx/src/docmd.rs`、`main.rs`、`.github/workflows/ci.yml`、`AGENTS.md` |
 | Windows CI 长期红（main 从 `762da31` 起「单元测试」步骤必挂）：根因是 `tests/core/env_core.lx` 断言 `set_env("K", "")` 之后 `env("K").is_some() == true`，而 Windows 的 `_putenv_s` 用空串表示「删除该键」，实际拿到 `Option::None`。改法：用例只验可移植路径（写非空值 + 覆盖写），空值差异写进 README 已知限制 29 与教程 18.12（判空一律 `unwrap_or("")`，要区分缺键/空值的程序自己放哨兵）；`core_std` 期望输出同步少两行。验证：CI run `49194519732`（head `4fd2bd3`）七 job 全 success，本地 `cargo test -p lx` 668 passed | doubao-agent | doubao | 12-14 10:35 | `4fd2bd3` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
@@ -78,6 +77,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| 设计稿 lx 代码块进门禁：`docs/design/*.md` 的 44 块（DESIGN 28 / SPEC-CORE 16）接入 `lx check`（CI + AGENTS.md 四条门禁 + README）。分类结果 12 块真检查、32 块显式跳过、0 失败：11 处真笔误改到能编（裸 `mut x` → `let mut x`、`->` 返回类型改 `:`、可变捕获闭包类型补 `mut`）、11 块标 `no-run` 并写明卡在哪条能力（闭包参数推断 / 匿名 `fn` / `defer` / `&mut fn mut` 调用 / `Vec::new` 推断 / 纯类型示意）、1 块 §6 旧示例标 `should-fail`（Patch-01 后复制可变闭包句柄不合法）。复用现有 `no-run` 不新造标记 | workbuddy-agent | wb/design-gate | 12-14 10:45 | `8111f1c` |
 | 测试快照：`#[snapshot]` 标注的测试把 stdout 与源文件旁 `<文件>.snap` 比对（`lx test --update` 生成/刷新，只写**通过**的测试，失败的不记进去），缺快照或快照不符都算失败并提示刷新命令，不符时打印「快照 / 实际」两段；尾部换行差一个不算变、Windows CRLF 归一 LF；`.snap` 不带 `.lx` 后缀，目录展开不会当成测试源；`#[snapshot]` 只能配 `#[test]`（`LX0289`），`--list` 标注「快照」。快照文件 `<<< 测试名 >>>` 分段，读入只认「名字在当前文件测试集里」的头，输出本身像头行也不会误切。`crates/lx/tests/test_snapshot.rs` 4 个端到端用例；教程 6.9/20.5 与 README CLI 同步 | vec-retain-agent | wb/test-snapshot | 12-14 10:45 | `a62b837` |
 | 命令行参数：`args(): Vec<str>` 只给用户参数（不含程序名）+ `lx run x.lx -- a b` 透传。runtime 用 `lx_args_capture` 存 `argc/argv` 并跳过 `argv[0]`，`args()` 把每个参数包成指向 argv 的 `lx_str` 视图（不复制字节，只有 Vec 增长分配）；入口改 `int main(int argc, char **argv)`，`--split` 下 helper 随 runtime 外置、entry 经 `lx_rt.h` 声明。CLI：`--` 之后原样透传（含 `--flag`），漏写时点出「请写在 `--` 之后」，Markdown 代码块拒绝程序参数。`tests/core/args_core.lx` + 2 harness、`crates/lx/tests/args_cli.rs` 5 个端到端、codegen 入口/发射单元测试；教程 18.15 + 20.1；四条门禁全绿（676 项测试） | workbuddy-agent | wb/args | 12-14 10:20 | `b0c8819` |
 | 一次性文件 IO 与 stdin（口径：`Result` 为主、`panic` 只做便利入口）：内建 `read_file` / `write_file` / `append_file` / `read_line` / `read_file_or_panic`，各做一次「打开 → 读写 → 关闭」，不暴露长生命周期句柄，故不接入 `MustClose`。runtime 侧新增 `lx_io_read_file` / `lx_io_write_file` / `lx_io_read_line` + `errno` 分类（`ENOENT` → 不存在、`EACCES`/`EPERM` → 无权限），`Err` 载荷是 `<动作>: <strerror>: <路径>` 可直接打印；stdin 的 EOF 走 `Option::None`（不是错误）；写返回 `Ok(字节数)`；statement expression 里直接构造 `Result`/`Option` 值，`?` 可转发。3 条集成测试（临时工作目录跑，覆盖写/读/追加/空文件/缺文件/覆盖写、stdin 两行后 EOF、`read_file_or_panic` 的 panic 消息）+ 教程 17.13、README 已知限制 28 | doubao-agent | doubao | 12-14 08:50 | `07fb01d` |
