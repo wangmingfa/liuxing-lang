@@ -157,6 +157,22 @@ const MAX_DEPTH: usize = 32;
 struct LoadedFile {
     path: String,
     src: Rc<str>,
+    /// 追加到同一模块体里的额外源文件：白盒测试（`X_wbtest.lx` → `mod X`）。
+    /// 每段单独成 chunk，诊断才能把行号还原到各自文件，而不是落到 `X.lx` 的偏移上。
+    extra: Vec<(String, Rc<str>)>,
+}
+
+/// 白盒测试注入：把 `src`（`X_wbtest.lx` 的内容）拼进键为 `module` 的模块体。
+///
+/// 模块必须由本次展开自己建立（同目录的 `X.lx`），否则没有可拼的地方；
+/// 调用方负责先确认文件存在并给出可读的报错。
+#[derive(Clone, Debug)]
+pub struct ExtraPart {
+    /// 目标模块在合并源码里的键（根包下就是模块名，如 `mylib`）
+    pub module: String,
+    /// 注入内容的来源路径，用于诊断与 `// # <path>` 标记
+    pub path: String,
+    pub src: String,
 }
 
 /// 从入口文件出发，按 `@` / `self::` / `super::` 引用按需加载模块文件，
@@ -213,6 +229,7 @@ fn inject_core(loaded: &mut BTreeMap<String, LoadedFile>) -> Result<(), ModuleEr
         LoadedFile {
             path: "@core".into(),
             src: Rc::from(""),
+            extra: Vec::new(),
         },
     );
     for (name, src) in CORE_FILES {
@@ -221,6 +238,7 @@ fn inject_core(loaded: &mut BTreeMap<String, LoadedFile>) -> Result<(), ModuleEr
             LoadedFile {
                 path: format!("@core/{name}.lx"),
                 src: Rc::from(*src),
+                extra: Vec::new(),
             },
         );
     }
@@ -246,6 +264,17 @@ pub fn expand_file_with(
     res: &dyn Resolver,
     graph: &PackageGraph,
 ) -> Result<(String, SourceMap), ModuleError> {
+    expand_file_with_extra(src, path, res, graph, &[])
+}
+
+/// 带白盒测试注入的展开：`extras` 里的源码拼进对应模块的模块体（见 [`ExtraPart`]）。
+pub fn expand_file_with_extra(
+    src: &str,
+    path: &str,
+    res: &dyn Resolver,
+    graph: &PackageGraph,
+    extras: &[ExtraPart],
+) -> Result<(String, SourceMap), ModuleError> {
     let dir = parent_dir(path);
     let mut loaded: BTreeMap<String, LoadedFile> = BTreeMap::new();
     let pkg = Pkg {
@@ -253,7 +282,29 @@ pub fn expand_file_with(
         root: dir,
         node: 0,
     };
-    load_module(&pkg, &[], path, src, res, graph, &mut loaded, 0)?;
+    load_module(&pkg, &[], path, src, res, graph, &mut loaded, extras, 0)?;
+    // 注入目标要显式拉进来：模块树是按 `@`/`self::` 引用按需建的，而白盒入口本身
+    // 可能一行引用都没有（只有测试函数），没人引用 `X` 就会静默丢掉注入内容。
+    for e in extras {
+        if loaded.contains_key(&e.module) {
+            continue;
+        }
+        let segs: Vec<String> = e.module.split("::").map(|s| s.to_string()).collect();
+        let file = module_file(&pkg.root, &segs);
+        if let Some(text) = res.read(&file) {
+            load_module(
+                &pkg,
+                &segs,
+                &file,
+                &text,
+                res,
+                graph,
+                &mut loaded,
+                extras,
+                0,
+            )?;
+        }
+    }
     inject_core(&mut loaded)?;
 
     let mut out = String::new();
@@ -316,6 +367,7 @@ fn load_module(
     res: &dyn Resolver,
     graph: &PackageGraph,
     loaded: &mut BTreeMap<String, LoadedFile>,
+    extras: &[ExtraPart],
     depth: usize,
 ) -> Result<(), ModuleError> {
     let key = pkg.key(rel);
@@ -332,12 +384,27 @@ fn load_module(
         ));
     }
     loaded.insert(
-        key,
+        key.clone(),
         LoadedFile {
             path: path.to_string(),
             src: Rc::from(src),
+            extra: Vec::new(),
         },
     );
+    // 白盒测试：`X_wbtest.lx` 的内容属于模块 `X` 的模块体。它单独成 chunk（诊断指回
+    // 自己那份文件），但引用扫描要跟 `X.lx` 合起来做——否则它在里面写 `@util::`
+    // 不会把 util 带进来。下面两个扫描循环用的 `src` 就是合并后的文本。
+    let merged;
+    let src = match extras.iter().find(|e| e.module == key) {
+        Some(e) => {
+            if let Some(f) = loaded.get_mut(&key) {
+                f.extra.push((e.path.clone(), Rc::from(e.src.as_str())));
+            }
+            merged = format!("{src}\n{}\n", e.src);
+            merged.as_str()
+        }
+        None => src,
+    };
     let empty: BTreeMap<String, usize> = BTreeMap::new();
     let node = graph.pkgs.get(pkg.node);
     let own_deps = node.map(|p| &p.deps).unwrap_or(&empty);
@@ -359,7 +426,7 @@ fn load_module(
                 ));
             }
         }
-        load_target(pkg, &target, path, src, res, graph, loaded, depth)?;
+        load_target(pkg, &target, path, src, res, graph, loaded, extras, depth)?;
     }
     // 依赖引用：裸首段是本包 `[deps]` 里的别名（`json::parse`、`use json::parse;`）。
     // 间接依赖（别的包声明的别名）只在「本包既没声明、也没有同名本地模块」时才报 LX0290。
@@ -412,19 +479,30 @@ fn load_module(
         if !loaded.contains_key(&anchor) {
             let lib = node.lib.clone();
             match res.read(&lib) {
-                Some(text) => load_module(&dep, &[], &lib, &text, res, graph, loaded, depth + 1)?,
+                Some(text) => load_module(
+                    &dep,
+                    &[],
+                    &lib,
+                    &text,
+                    res,
+                    graph,
+                    loaded,
+                    extras,
+                    depth + 1,
+                )?,
                 None => {
                     loaded.insert(
                         anchor,
                         LoadedFile {
                             path: String::new(),
                             src: Rc::from(""),
+                            extra: Vec::new(),
                         },
                     );
                 }
             }
         }
-        load_target(&dep, &rest, path, src, res, graph, loaded, depth)?;
+        load_target(&dep, &rest, path, src, res, graph, loaded, extras, depth)?;
     }
     Ok(())
 }
@@ -438,6 +516,7 @@ fn load_target(
     res: &dyn Resolver,
     graph: &PackageGraph,
     loaded: &mut BTreeMap<String, LoadedFile>,
+    extras: &[ExtraPart],
     depth: usize,
 ) -> Result<(), ModuleError> {
     if target.is_empty() || loaded.contains_key(&pkg.key(target)) {
@@ -473,19 +552,30 @@ fn load_target(
         }
         let acand = module_file(&pkg.root, anc);
         match res.read(&acand) {
-            Some(t) => load_module(pkg, anc, &acand, &t, res, graph, loaded, depth + 1)?,
+            Some(t) => load_module(pkg, anc, &acand, &t, res, graph, loaded, extras, depth + 1)?,
             None => {
                 loaded.insert(
                     ak,
                     LoadedFile {
                         path: String::new(),
                         src: Rc::from(""),
+                        extra: Vec::new(),
                     },
                 );
             }
         }
     }
-    load_module(pkg, target, &cand, &text, res, graph, loaded, depth + 1)
+    load_module(
+        pkg,
+        target,
+        &cand,
+        &text,
+        res,
+        graph,
+        loaded,
+        extras,
+        depth + 1,
+    )
 }
 
 /// 扫描源码里「裸首段就是依赖别名」的路径（`json::parse`、`use json::a::b;`）。
@@ -561,6 +651,23 @@ fn emit(
                 exp_end: out.len(),
                 path: f.path.clone(),
                 src: f.src.clone(),
+                local_start: 0,
+            });
+        }
+        // 追加段（白盒测试）：紧跟在模块体后面，各自成 chunk。换行是必需的：
+        // 上一段可能不以换行结尾，直接被 `//` 注释吃掉就全错了。
+        for (epath, esrc) in &f.extra {
+            if esrc.is_empty() {
+                continue;
+            }
+            out.push_str(&format!("\n// # {epath}\n"));
+            let start = out.len();
+            out.push_str(esrc);
+            chunks.push(Chunk {
+                exp_start: start,
+                exp_end: out.len(),
+                path: epath.clone(),
+                src: esrc.clone(),
                 local_start: 0,
             });
         }

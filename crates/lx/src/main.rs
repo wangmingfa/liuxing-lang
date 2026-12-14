@@ -108,7 +108,8 @@ lx — Liuxing 编译器（流星）
   test  <文件.lx|目录>... [-j N] [--filter <子串>] [--list] [--update]
         运行标了 `#[test]` 的函数；每个测试单独起进程，`assert`/`panic` 失败互不影响
         `///` / `//!` 注释里的 ```lx 块也当测试跑（`no-run` 跳过、`should-fail` 反向判）
-        目录会展开成该目录下的 *.lx（不递归）
+        包内 `X_test.lx` 是黑盒（`@X::` 只见 pub），`X_wbtest.lx` 是白盒（拼进 `mod X`）
+        目录展开不递归；有 lx.toml 时只收 lib.lx / main.lx 与两类测试文件
         -j N             并行度，默认 CPU 核数；`-j 1` 串行（`--update` 默认串行）
         --filter <子串>  只跑名字包含该子串的测试
         --list           只列出测试名，不运行
@@ -178,6 +179,35 @@ fn main() -> ExitCode {
 fn is_markdown(path: &str) -> bool {
     let p = path.to_ascii_lowercase();
     p.ends_with(".md") || p.ends_with(".markdown")
+}
+
+/// 路径的最后一段（两种分隔符都认）。
+fn file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+/// 同目录下的另一个文件。
+fn sibling_file(path: &str, name: &str) -> String {
+    crate::paths::join(&crate::paths::parent(path), name)
+}
+
+/// `X_wbtest.lx` → `Some("X")`：白盒用例要拼进 `mod X`，其它文件返回 `None`。
+fn whitebox_module(path: &str) -> Option<String> {
+    let stem = file_name(path).strip_suffix(".lx")?;
+    let module = stem.strip_suffix("_wbtest")?;
+    if module.is_empty() {
+        None
+    } else {
+        Some(module.to_string())
+    }
+}
+
+/// 测试文件名约定：`X_test.lx`（黑盒）与 `X_wbtest.lx`（白盒）只能由 `lx test` 跑。
+fn is_test_file(path: &str) -> bool {
+    let Some(stem) = file_name(path).strip_suffix(".lx") else {
+        return false;
+    };
+    stem.ends_with("_test") || stem.ends_with("_wbtest")
 }
 
 fn check(args: &[String]) -> u8 {
@@ -702,6 +732,10 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         eprintln!("error: `build` 不支持 Markdown 文件；`.md` 请用 `lx check` 或 `lx run`");
         return 2;
     }
+    if is_test_file(path) {
+        eprintln!("error: `{path}` 是测试文件，只能由 `lx test` 运行");
+        return 2;
+    }
 
     let raw = match std::fs::read_to_string(path) {
         Ok(s) => s,
@@ -1016,6 +1050,34 @@ where
         .collect()
 }
 
+/// 目录展开成要跑的测试文件（不递归：模块文件由入口自己带进来）。
+///
+/// 普通目录 = 里面所有 `*.lx`；包目录（有 `lx.toml`）= `lib.lx` / `main.lx` 加
+/// `*_test.lx`、`*_wbtest.lx`——`util.lx` 这类只是模块，不该单独当入口再编一遍。
+fn expand_test_dir(dir: &str) -> Result<Vec<String>, String> {
+    let rd = std::fs::read_dir(dir).map_err(|e| format!("error: 无法读取目录 `{dir}`: {e}"))?;
+    let is_pkg = std::path::Path::new(&crate::paths::join(dir, "lx.toml")).exists();
+    let mut found: Vec<String> = Vec::new();
+    for e in rd.flatten() {
+        let pb = e.path();
+        if !pb.is_file() || pb.extension().and_then(|x| x.to_str()) != Some("lx") {
+            continue;
+        }
+        let p = pb.to_string_lossy().to_string();
+        if is_pkg && !is_pkg_entry(&p) {
+            continue;
+        }
+        found.push(p);
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// 包目录里哪些文件算测试入口：包根（`lib.lx`/`main.lx`）与两类测试文件。
+fn is_pkg_entry(path: &str) -> bool {
+    matches!(file_name(path), "lib.lx" | "main.lx") || is_test_file(path)
+}
+
 /// `test`：收集 `#[test]` 函数 → 编出测试驱动 → 每个测试各起一个进程。
 ///
 /// 一测一进程的理由见 [`run_one_test`]；这里只负责把「文件 × 测试」摊成任务池，
@@ -1079,28 +1141,18 @@ fn test_cmd(args: &[String]) -> u8 {
         return 2;
     }
 
-    // 目录展开成其中的 *.lx（不递归：`mod NAME;` 引到的文件由入口文件自己带进来）
+    // 目录展开成其中的测试文件（不递归：`mod` 引到的文件由入口自己带进来）
     let mut files: Vec<String> = Vec::new();
     for p in &paths {
         let path = std::path::Path::new(p);
         if path.is_dir() {
-            let mut found: Vec<String> = Vec::new();
-            match std::fs::read_dir(path) {
-                Ok(rd) => {
-                    for e in rd.flatten() {
-                        let pb = e.path();
-                        if pb.is_file() && pb.extension().and_then(|x| x.to_str()) == Some("lx") {
-                            found.push(pb.to_string_lossy().to_string());
-                        }
-                    }
-                }
-                Err(e) => {
-                    eprintln!("error: 无法读取目录 `{p}`: {e}");
+            match expand_test_dir(p) {
+                Ok(v) => files.extend(v),
+                Err(msg) => {
+                    eprintln!("{msg}");
                     return 2;
                 }
             }
-            found.sort();
-            files.extend(found);
         } else {
             files.push(p.clone());
         }
@@ -1229,9 +1281,12 @@ fn test_cmd(args: &[String]) -> u8 {
     }
     if !list {
         // 一个测试都没有时才提示；准备阶段就失败的文件已经报过错了，别再补一句误导的话
-        if passed + failed == 0 && rc == 0 {
-            println!("没有找到任何 `#[test]` 函数");
-        } else if passed + failed > 0 && failed == 0 {
+        //（`0 passed; 0 failed` 配 FAILED 会让人以为是某个测试挂了）
+        if passed + failed == 0 {
+            if rc == 0 {
+                println!("没有找到任何 `#[test]` 函数");
+            }
+        } else if failed == 0 {
             println!("\ntest result: ok. {passed} passed; 0 failed");
         } else {
             println!("\ntest result: FAILED. {passed} passed; {failed} failed");
@@ -1304,6 +1359,33 @@ fn prepare_file(path: &str, filter: Option<&str>, list: bool, idx: usize) -> Pre
         Ok(s) => s,
         Err(e) => return failed(format!("error: 无法读取 `{path}`: {e}\n"), 2),
     };
+    // 白盒测试：`X_wbtest.lx` 自己不是入口，它的内容要拼进同目录 `X.lx` 的模块体
+    // （这样才能看见 `X` 的私有项）。入口换成一行注释，内容作为注入段交给 module。
+    let mut extras: Vec<module::ExtraPart> = Vec::new();
+    let raw = match whitebox_module(path) {
+        None => raw,
+        Some(module_name) => {
+            let lib = sibling_file(path, &format!("{module_name}.lx"));
+            if !crate::paths::is_file(&lib) {
+                return failed(
+                    format!(
+                        "error: 白盒测试 `{path}` 缺少同目录的 `{module_name}.lx`\n       \
+                         白盒用例会被拼进 `mod {module_name}`；没有这个模块就无处可拼\n"
+                    ),
+                    2,
+                );
+            }
+            extras.push(module::ExtraPart {
+                module: module_name.clone(),
+                path: path.to_string(),
+                src: raw,
+            });
+            format!(
+                "// 白盒测试入口：`{}` 的内容拼进 `mod {module_name}`\n",
+                file_name(path)
+            )
+        }
+    };
     // 清单错误也是诊断，走缓冲：`load_manifest` 直接 `eprintln!`，并行下会串行打断
     let man = match manifest::load_graph(path) {
         Ok(m) => m,
@@ -1314,13 +1396,14 @@ fn prepare_file(path: &str, filter: Option<&str>, list: bool, idx: usize) -> Pre
             );
         }
     };
-    let (src, sm) = match module::expand_file_with(&raw, path, &module::FsResolver, &man) {
-        Ok(v) => v,
-        Err(e) => {
-            let d = diagnostics::Diag::new(e.code, e.msg, e.span);
-            return failed(format!("{}\n", diagnostics::render(&e.path, &e.src, &d)), 1);
-        }
-    };
+    let (src, sm) =
+        match module::expand_file_with_extra(&raw, path, &module::FsResolver, &man, &extras) {
+            Ok(v) => v,
+            Err(e) => {
+                let d = diagnostics::Diag::new(e.code, e.msg, e.span);
+                return failed(format!("{}\n", diagnostics::render(&e.path, &e.src, &d)), 1);
+            }
+        };
     let mut diags = Vec::new();
     let tokens = lexer::lex(&src, &mut diags);
     let mut program = parser::parse_program(&tokens, &mut diags);
