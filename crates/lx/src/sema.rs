@@ -6228,6 +6228,34 @@ impl Checker {
                             args: vec![pair],
                         };
                     }
+                    // 消费端：跳过前 `n` 个、返回第 `n` 个（0 基）；
+                    // 空流 / 越界 / 负数一律 `None`（与 `Vec::get` 对负下标同口径）。
+                    "nth" => {
+                        if args.len() != 1 {
+                            self.err("LX0210", "`nth` 需要 1 个下标参数");
+                        }
+                        if let Some(a) = args.first() {
+                            let t = self.expr(a, None);
+                            if !t.is_error() && !self.is_int(&t) {
+                                self.err("LX0229", "`nth` 的下标必须是整数");
+                            }
+                        }
+                        return Ty::Named {
+                            name: "Option".into(),
+                            args: vec![elem],
+                        };
+                    }
+                    // 消费端：跑完整条链，返回最后一个元素；空流得 `None`。
+                    // 不拦无限流——当前语言造不出无限迭代器，写进已知限制。
+                    "last" => {
+                        if !args.is_empty() {
+                            self.err("LX0210", "`last` 不接受参数");
+                        }
+                        return Ty::Named {
+                            name: "Option".into(),
+                            args: vec![elem],
+                        };
+                    }
                     "fold" => {
                         if args.len() != 2 {
                             self.err("LX0210", "`fold` 需要 2 个参数（初值与闭包）");
