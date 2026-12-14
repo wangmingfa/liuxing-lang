@@ -1064,17 +1064,23 @@ fn test_one_file(
         return 1;
     }
 
-    let names = collect_tests(&program.items);
-    if names.is_empty() {
+    let tests = collect_tests(&program.items);
+    if tests.is_empty() {
         return 0;
     }
-    let selected: Vec<&String> = names
+    // codegen 只要测试名（生成按名字分派的 `test_main`）
+    let names: Vec<String> = tests.iter().map(|(n, _)| n.clone()).collect();
+    let selected: Vec<&(String, bool)> = tests
         .iter()
-        .filter(|n| filter.map_or(true, |f| n.contains(f)))
+        .filter(|(n, _)| filter.map_or(true, |f| n.contains(f)))
         .collect();
     if list {
-        for n in &selected {
-            println!("{n}: test");
+        for (n, should_panic) in &selected {
+            if *should_panic {
+                println!("{n}: test（期望 panic）");
+            } else {
+                println!("{n}: test");
+            }
         }
         return 0;
     }
@@ -1128,12 +1134,14 @@ fn test_one_file(
     }
 
     println!("running {} 个测试（{path}）", selected.len());
-    for n in &selected {
+    for (n, should_panic) in &selected {
+        // 一测一进程：`assert` / `panic` 失败会非零退出，进程边界天然隔离。
+        // `#[should_panic]` 期望退出非零（panic 已触发）；正常返回反而是失败。
         match std::process::Command::new(&exe_path)
             .arg(n.as_str())
             .output()
         {
-            Ok(o) if o.status.success() => {
+            Ok(o) if o.status.success() != *should_panic => {
                 *passed += 1;
                 println!("test {n} ... ok");
             }
@@ -1145,7 +1153,9 @@ fn test_one_file(
                 for line in out.lines().chain(err.lines()) {
                     println!("    {line}");
                 }
-                if exit_status_signal(&o.status).is_some()
+                if *should_panic {
+                    println!("    （期望 panic，但测试正常返回）");
+                } else if exit_status_signal(&o.status).is_some()
                     || (o.stdout.is_empty() && o.stderr.is_empty())
                 {
                     println!("    （{}）", describe_exit(&o.status));
@@ -1162,21 +1172,23 @@ fn test_one_file(
     0
 }
 
-/// 递归收集 `#[test]` 函数名（`mod { … }` 里的也算）。
-/// 收集 `#[test]` 函数，名字带上模块路径（`m::ok`），与 sema 的全路径视图一致。
-fn collect_tests(items: &[ast::Item]) -> Vec<String> {
+/// 递归收集 `#[test]` 函数（`mod { … }` 里的也算），名字带上模块路径
+/// （`m::ok`），与 sema 的全路径视图一致；`bool` 表示该测试是否标了
+/// `#[should_panic]`（期望 panic，非零退出才通过，见 run 循环）。
+fn collect_tests(items: &[ast::Item]) -> Vec<(String, bool)> {
     let mut out = Vec::new();
     collect_tests_in(items, &mut Vec::new(), &mut out);
     out
 }
 
-fn collect_tests_in(items: &[ast::Item], path: &mut Vec<String>, out: &mut Vec<String>) {
+fn collect_tests_in(items: &[ast::Item], path: &mut Vec<String>, out: &mut Vec<(String, bool)>) {
     for it in items {
         match it {
             ast::Item::Fn(f) if f.attrs.iter().any(|a| a.name == "test") => {
                 let mut segs = path.clone();
                 segs.push(f.name.clone());
-                out.push(segs.join("::"));
+                let should_panic = f.attrs.iter().any(|a| a.name == "should_panic");
+                out.push((segs.join("::"), should_panic));
             }
             ast::Item::Mod(m) => {
                 if let Some(inner) = &m.items {
@@ -1245,7 +1257,23 @@ mod tests {
         let prog = crate::parser::parse_program(&toks, &mut diags);
         assert!(diags.is_empty(), "{diags:?}");
         // 测试名带模块路径，与 sema 的全路径键一致
-        assert_eq!(collect_tests(&prog.items), vec!["a", "m::b"]);
+        assert_eq!(
+            collect_tests(&prog.items),
+            vec![("a".to_string(), false), ("m::b".to_string(), false)]
+        );
+    }
+
+    #[test]
+    fn collects_should_panic_flag() {
+        let src = "#[test]\n#[should_panic]\nfn boom() {}\n#[test]\nfn ok() {}\n";
+        let mut diags = Vec::new();
+        let toks = crate::lexer::lex(src, &mut diags);
+        let prog = crate::parser::parse_program(&toks, &mut diags);
+        assert!(diags.is_empty(), "{diags:?}");
+        assert_eq!(
+            collect_tests(&prog.items),
+            vec![("boom".to_string(), true), ("ok".to_string(), false)]
+        );
     }
 
     #[test]

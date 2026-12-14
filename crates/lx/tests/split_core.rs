@@ -153,3 +153,116 @@ fn split_emit_c_keeps_bodies_out_of_header() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 单个 `.lx` 用例：`--split` 与整段编译的 stdout、退出码都要一致。
+///
+/// 闭包 / 任务体 / trampoline 的定义曾经落进 `lx_prog.h` 并带 `static`，而头里
+/// 已经有一条非 `static` 原型，于是每个单元都报
+/// `static declaration of 'x' follows non-static declaration`——生成器自检现在还
+/// 拦这种错放，这里盯的是实际编译能过且行为不变。
+fn check_split_matches_plain(case: &str, want: &str) {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("tests/core")
+        .join(case);
+    assert!(src.exists(), "缺用例 {case}");
+
+    let plain = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&src)
+        .output()
+        .expect("启动 lx 失败");
+    let plain_out = String::from_utf8_lossy(&plain.stdout).replace("\r\n", "\n");
+    assert!(
+        plain.status.success(),
+        "{case} 整段编译就红了：stdout:\n{plain_out}\nstderr:\n{}",
+        String::from_utf8_lossy(&plain.stderr)
+    );
+    assert_eq!(plain_out, want, "{case} 整段编译输出与预期不一致");
+
+    let stem = case.trim_end_matches(".lx");
+    let dir = std::env::temp_dir().join(format!("lx-split-case-{}-{stem}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("建临时目录失败");
+    let exe = dir.join(if cfg!(windows) { "app.exe" } else { "app" });
+    let split = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("build")
+        .arg(&src)
+        .arg("--split")
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .expect("启动 lx 失败");
+    assert!(
+        split.status.success(),
+        "{case} 切分编译失败：stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&split.stdout),
+        String::from_utf8_lossy(&split.stderr)
+    );
+
+    let run = Command::new(&exe).output().expect("运行切分产物失败");
+    let run_out = String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n");
+    assert_eq!(
+        run.status.code(),
+        plain.status.code(),
+        "{case} 切分产物退出码与整段不一致"
+    );
+    assert_eq!(run_out, plain_out, "{case} 切分产物与整段构建输出不一致");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 闭包（`spawn` / 队内闭包）的定义要落进 .c，不进头文件
+#[test]
+fn split_build_matches_plain_for_closure() {
+    check_split_matches_plain("spawn_inline_closure.lx", "inline\ninline-blocking\n");
+}
+
+/// `async fn main` 的 task body 与 trampoline 同理
+#[test]
+fn split_build_matches_plain_for_async_main() {
+    check_split_matches_plain("async_main.lx", "5\n30\n");
+}
+
+/// `impl Ord for P {}` 生成的 `lx_ord_<P>` 定义也不能落进头文件。
+///
+/// 它的调用点散在各单元（`<`、`sort()`、`dedup()` 都落到它），所以定义归 `*inst`
+/// 单元、头里只留原型；这四条用例都带 Ord 结构体，各自跑一整段业务逻辑。
+#[test]
+fn split_build_matches_plain_for_ord_types() {
+    let cases: &[(&str, &str)] = &[
+        (
+            "ord_cmp.lx",
+            concat!(
+                "true\n", "true\n", "true\n", "true\n", "less\n", "true\n", "true\n", "true\n",
+                "true\n", "true\n", "true\n", "10\n", "20\n", "30\n",
+            ),
+        ),
+        (
+            "vec_min_max.lx",
+            concat!(
+                "1\n", "9\n", "pear\n", "empty\n", "1\n", "20\n", "30\n", "1\n", "1\n", "2\n",
+                "0\n", "1\n",
+            ),
+        ),
+        (
+            "vec_ord_struct.lx",
+            concat!(
+                "true\n", "true\n", "false\n", "true\n", "true\n", "false\n", "true\n", "true\n",
+                "false\n", "1\n", "2\n", "1\n", "9\n", "2\n", "0\n", "2\n", "1\n", "2\n", "1\n",
+                "2\n", "true\n", "a\n", "b\n",
+            ),
+        ),
+        (
+            "vec_search.lx",
+            concat!(
+                "ok 2\n", "ok 0\n", "ok 3\n", "err 0\n", "err 2\n", "err 4\n", "err 0\n", "ok 1\n",
+                "err 1\n", "ok 1\n", "err 2\n", "1\n", "3\n", "1\n", "2\n", "2\n", "1\n", "3\n",
+                "true\n", "1\n",
+            ),
+        ),
+    ];
+    for (case, want) in cases {
+        check_split_matches_plain(case, want);
+    }
+}

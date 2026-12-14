@@ -565,6 +565,16 @@ pub struct Codegen {
     /// C14：切分模式（每个模块一个编译单元）。此时用户函数/方法定义不带 `static`，
     /// 并且在每段函数体前打 `/*@u 模块键*/` 标记，供 `csplit` 切出各模块的 `.c`。
     split: bool,
+    /// C14：`--split` 时闭包 / 任务体 / trampoline 的定义不能进头文件——头里那条
+    /// 跨单元原型是非 `static` 的，后面再跟一条 `static` 定义就是
+    /// `static declaration follows non-static declaration`。定义按所属模块攒在
+    /// 这里，由 `generate_split` 追加进各自的 `.c`（§6.19.6）。
+    split_unit_defs: Vec<(String, String)>,
+    /// 当前正在生成的函数体属于哪个切分单元（`unit_key` 的结果；单态化实例
+    /// 统一 `*inst`）。闭包 / 任务体 / trampoline 落段看它，而不是看名字。
+    cur_unit: String,
+    /// 与 `lambdas` 同下标：每条定义所属的切分单元
+    lambda_units: Vec<String>,
     /// `Some(测试函数名列表)` 时生成测试驱动 `main`（`lx test`）；`None` 走普通入口
     tests: Option<Vec<String>>,
     /// §9.3 站点表：编号 0 固定是「未知」，其余按发射顺序递增
@@ -1004,6 +1014,9 @@ fn generate_inner(
         sm_flags: Vec::new(),
         depth: 1,
         split,
+        split_unit_defs: Vec::new(),
+        cur_unit: String::new(),
+        lambda_units: Vec::new(),
         tests,
         sites: RefCell::new(vec![Site {
             span: 0,
@@ -1030,6 +1043,7 @@ fn generate_inner(
     SplitOut {
         text: g.out,
         diags: g.diags,
+        unit_defs: std::mem::take(&mut g.split_unit_defs),
     }
 }
 
@@ -1048,14 +1062,18 @@ pub fn generate_split(
     tests: Option<Vec<String>>,
     loc: &dyn Fn(usize) -> (String, usize),
 ) -> (SplitFiles, Vec<Diag>) {
-    let out = generate_inner(prog, tests, true, loc);
-    let (rt, rest) = match out.text.find("/*@runtime-end*/") {
-        Some(i) => (&out.text[..i], &out.text[i + "/*@runtime-end*/".len()..]),
-        None => ("", out.text.as_str()),
+    let SplitOut {
+        text,
+        mut diags,
+        unit_defs,
+    } = generate_inner(prog, tests, true, loc);
+    let (rt, rest) = match text.find("/*@runtime-end*/") {
+        Some(i) => (&text[..i], &text[i + "/*@runtime-end*/".len()..]),
+        None => ("", text.as_str()),
     };
     let rt = crate::csplit::externalize_runtime(rt);
     let prog = crate::csplit::split_program(rest);
-    let units = prog
+    let mut units: Vec<(String, String)> = prog
         .units
         .into_iter()
         .map(|(k, body)| {
@@ -1064,6 +1082,31 @@ pub fn generate_split(
             (k, src)
         })
         .collect();
+    // 闭包 / 任务体 / trampoline 的定义：落进所属模块的 `.c`，头文件里只留原型。
+    // 单元不存在（空模块、泛型实例）就新建一个，否则定义没地方放。
+    for (unit, defs) in unit_defs {
+        match units.iter_mut().find(|(k, _)| *k == unit) {
+            Some((_, src)) => src.push_str(&defs),
+            None => {
+                let mut src = String::from("#include \"lx_prog.h\"\n\n");
+                src.push_str(&defs);
+                units.push((unit, src));
+            }
+        }
+    }
+    // 自检：头文件里不该出现跨单元函数（非 `static`）的定义。出现了就是某个
+    // 函数体被错放进了头文件——同类问题在生成阶段就报，不留给 C 编译器。
+    let stray = crate::csplit::external_definitions(&prog.header);
+    if !stray.is_empty() {
+        diags.push(Diag::new(
+            "LX0251",
+            format!(
+                "切分自检：头文件里出现了函数定义 `{}`（应落在所属模块的 .c 单元里，头文件只放原型）",
+                stray.join("`、`")
+            ),
+            Span::default(),
+        ));
+    }
     (
         SplitFiles {
             rt_header: rt.header,
@@ -1071,7 +1114,7 @@ pub fn generate_split(
             prog_header: prog.header,
             units,
         },
-        out.diags,
+        diags,
     )
 }
 
@@ -1079,6 +1122,9 @@ pub fn generate_split(
 pub struct SplitOut {
     pub text: String,
     pub diags: Vec<Diag>,
+    /// `--split` 下不进头文件的函数定义：单元键 → 要追加到该单元 `.c` 的内容
+    /// （闭包 / 任务体 / trampoline，见 `Codegen::split_unit_defs`）
+    pub unit_defs: Vec<(String, String)>,
 }
 
 impl SplitOut {
@@ -3900,9 +3946,54 @@ static int lx_yieldnow_poll(void *envv, void *ret, void *w) {
 }
 
 
-/* M8（§16.7）\uff1a\u8ba1\u65f6\u5668\u7cfb\u6302\u8d77\u6e90\u7684\u5730\u57fa\u2014\u2014\u5355\u8c03\u6beb\u79d2\u65f6\u949f\u3001\u6309 deadline \u6392\u5e8f\u7684
-   \u6700\u5c0f\u5806\u6ce8\u518c\u8868\u3001\u4e13\u7528\u8ba1\u65f6\u5668\u7ebf\u7a0b\u3002\u8ba1\u65f6\u5668\u7ebf\u7a0b\u4e0d\u8fdb GC \u4e16\u754c\uff1a条目里\u53ea\u5b58
-   \u6574\u6570\u548c waker \u6307\u9488\uff1b唤醒\u590d\u7528 M7 \u7684 lx_waker_wake（\u628a\u4efb\u52a1\u91cd\u65b0\u5165\u961f）\u3002 */
+/* 环境变量：lx_str 不是 NUL 结尾，先拷进临时缓冲再交给 getenv；读到的值属于
+   进程级 C 环境，必须复制进 GC 堆才能被 lx 代码长期持有（空串是合法值）。 */
+static bool lx_env_get(lx_str name, lx_str *out) {
+    size_t _kn = (size_t)name.len;
+    char *_k = (char *)malloc(_kn + 1);
+    if (_k == NULL) return false;
+    memcpy(_k, name.data, _kn);
+    _k[_kn] = '\0';
+    const char *_v = getenv(_k);
+    free(_k);
+    if (_v == NULL) return false;
+    int64_t _n = (int64_t)strlen(_v);
+    char *_b = (char *)lx_gc_alloc((size_t)_n + 1);
+    memcpy(_b, _v, (size_t)_n);
+    _b[_n] = '\0';
+    out->data = _b;
+    out->len = _n;
+    return true;
+}
+
+/* 写入侧：成功返回 true。Windows 的 _putenv_s 没有 overwrite 参数（总是覆盖）。 */
+static bool lx_env_set(lx_str name, lx_str val) {
+    size_t _kn = (size_t)name.len;
+    size_t _vn = (size_t)val.len;
+    char *_k = (char *)malloc(_kn + 1);
+    char *_v = (char *)malloc(_vn + 1);
+    if (_k == NULL || _v == NULL) {
+        free(_k);
+        free(_v);
+        return false;
+    }
+    memcpy(_k, name.data, _kn);
+    _k[_kn] = '\0';
+    memcpy(_v, val.data, _vn);
+    _v[_vn] = '\0';
+#ifdef _WIN32
+    bool _ok = _putenv_s(_k, _v) == 0;
+#else
+    bool _ok = setenv(_k, _v, 1) == 0;
+#endif
+    free(_k);
+    free(_v);
+    return _ok;
+}
+
+/* M8（§16.7）：计时器系挂起源的地基——单调毫秒时钟、按 deadline 排序的
+   最小堆注册表、专用计时器线程。计时器线程不进 GC 世界：条目里只存
+   整数和 waker 指针；唤醒复用 M7 的 lx_waker_wake（把任务重新入队）。 */
 static int64_t lx_now_ms(void) {
 #ifdef _WIN32
     return (int64_t)GetTickCount64();
@@ -3913,12 +4004,134 @@ static int64_t lx_now_ms(void) {
 #endif
 }
 
-/* deadline_in(ms) = \u73b0\u5728 + ms（\u8d1f\u503c\u5f52\u96f6）\u3002\u6295\u9012\u5c31\u662f\u4e00\u4e2a i64\uff0c\u53ef\u4ee5\u5b58\u53d8\u91cf/reflow */
+/* deadline_in(ms) = 现在 + ms（负值归零）。投递就是一个 i64，可以存变量/reflow */
 static int64_t lx_deadline_in(int64_t ms) {
     return lx_now_ms() + (ms > 0 ? ms : 0);
 }
 
-/* \u65e0 waker \u7684\u540c\u6b65\u7b49\u5f85（\u9a71\u52a8\u5668\u5916\u7684 sleep）\uff1a\u76f4\u63a5\u963b\u585e\u5230\u70b9\u3002 */
+/* 墙钟（UTC epoch）：与上面的单调时钟是两套东西——墙钟受系统调时/NTP 影响，
+   只回答「现在几点」，拿它算超时或间隔会在时钟回拨时把程序挂死。 */
+static int64_t lx_wall_ms(void) {
+#ifdef _WIN32
+    FILETIME _ft;
+    ULARGE_INTEGER _u;
+    GetSystemTimeAsFileTime(&_ft);
+    _u.LowPart = _ft.dwLowDateTime;
+    _u.HighPart = _ft.dwHighDateTime;
+    /* FILETIME 是 1601-01-01 起的 100ns；减掉到 1970 的偏移再降到毫秒 */
+    return (int64_t)((_u.QuadPart - UINT64_C(116444736000000000)) / UINT64_C(10000));
+#else
+    struct timespec _ts;
+    clock_gettime(CLOCK_REALTIME, &_ts);
+    return (int64_t)_ts.tv_sec * INT64_C(1000) + (int64_t)(_ts.tv_nsec / 1000000);
+#endif
+}
+
+/* epoch 秒单独走 time()：上面用 ms/1000 对 1970 前的时刻会按零取整，秒级直接取
+   整数秒更省事，也和 `time_t` 的口径完全一致 */
+static int64_t lx_wall_sec(void) {
+    return (int64_t)time((time_t *)0);
+}
+
+/* utc_iso(sec) -> "YYYY-MM-DDTHH:MM:SSZ"。不查时区数据库、不看 locale：
+   先按 86400 秒拆成「天 + 当天秒数」（负数向下取整），再用 Howard Hinnant 的
+   civil_from_days 把天数还原成公历年月日——纯整数运算，1970 前后都正确。 */
+static lx_str lx_utc_iso(int64_t sec) {
+    /* 四位年域外直接 panic：夹到 9999 会输出一个看似合法、其实错的日期，
+       比报错更难查。边界就是 0000-01-01T00:00:00Z 与 9999-12-31T23:59:59Z。 */
+    if (sec < -INT64_C(62167219200) || sec > INT64_C(253402300799)) {
+        lx_panic_raise((lx_str){ "utc_iso: 超出 0000-9999 年范围",
+                                 (int64_t)(sizeof("utc_iso: 超出 0000-9999 年范围") - 1) });
+    }
+    int64_t _days = sec / INT64_C(86400);
+    int64_t _rem = sec % INT64_C(86400);
+    if (_rem < 0) {
+        _rem += INT64_C(86400);
+        _days -= 1;
+    }
+    int64_t _z = _days + INT64_C(719468);
+    int64_t _era = (_z >= 0 ? _z : _z - INT64_C(146096)) / INT64_C(146097);
+    int64_t _doe = _z - _era * INT64_C(146097); /* [0, 146096] */
+    int64_t _yoe = (_doe - _doe / INT64_C(1460) + _doe / INT64_C(36524)
+                    - _doe / INT64_C(146096)) / INT64_C(365); /* [0, 399] */
+    int64_t _y = _yoe + _era * INT64_C(400);
+    int64_t _doy = _doe - (INT64_C(365) * _yoe + _yoe / INT64_C(4) - _yoe / INT64_C(100));
+    int64_t _mp = (INT64_C(5) * _doy + INT64_C(2)) / INT64_C(153); /* [0, 11] */
+    int64_t _d = _doy - (INT64_C(153) * _mp + INT64_C(2)) / INT64_C(5) + 1;
+    int64_t _m = _mp + (_mp < 10 ? 3 : -9); /* [1, 12] */
+    if (_m <= 2) _y += 1;
+    int64_t _h = _rem / INT64_C(3600);
+    int64_t _mi = (_rem % INT64_C(3600)) / INT64_C(60);
+    int64_t _s = _rem % INT64_C(60);
+    char *_b = (char *)lx_gc_alloc(21);
+    _b[0] = (char)('0' + (int)((_y / INT64_C(1000)) % 10));
+    _b[1] = (char)('0' + (int)((_y / INT64_C(100)) % 10));
+    _b[2] = (char)('0' + (int)((_y / INT64_C(10)) % 10));
+    _b[3] = (char)('0' + (int)(_y % 10));
+    _b[4] = '-';
+    _b[5] = (char)('0' + (int)(_m / 10));
+    _b[6] = (char)('0' + (int)(_m % 10));
+    _b[7] = '-';
+    _b[8] = (char)('0' + (int)(_d / 10));
+    _b[9] = (char)('0' + (int)(_d % 10));
+    _b[10] = 'T';
+    _b[11] = (char)('0' + (int)(_h / 10));
+    _b[12] = (char)('0' + (int)(_h % 10));
+    _b[13] = ':';
+    _b[14] = (char)('0' + (int)(_mi / 10));
+    _b[15] = (char)('0' + (int)(_mi % 10));
+    _b[16] = ':';
+    _b[17] = (char)('0' + (int)(_s / 10));
+    _b[18] = (char)('0' + (int)(_s % 10));
+    _b[19] = 'Z';
+    _b[20] = '\0';
+    lx_str _out;
+    _out.data = _b;
+    _out.len = 20;
+    return _out;
+}
+
+/* 伪随机：线程私有的 xorshift64*。状态不进 GC 堆、不抢全局锁——工作线程各自一份，
+   可复现性只在同一线程内成立（seed 之后同线程的序列一致）。种子 0 会让 xorshift
+   卡在全零，折成固定常数而不是回到自动播种。 */
+static __thread uint64_t lx_rand_state;
+
+static uint64_t lx_rand_next(void) {
+    uint64_t _x = lx_rand_state;
+    if (_x == 0) {
+        _x = (uint64_t)lx_now_ms() ^ (uint64_t)(uintptr_t)&_x ^ UINT64_C(0x9E3779B97F4A7C15);
+        if (_x == 0) _x = UINT64_C(0x9E3779B97F4A7C15);
+        lx_rand_state = _x;
+    }
+    _x ^= _x >> 12;
+    _x ^= _x << 25;
+    _x ^= _x >> 27;
+    lx_rand_state = _x;
+    return _x * UINT64_C(2685821657736338717);
+}
+
+/* random()：一个非负 i64（丢掉最高位，免得调用方每次都得处理负数） */
+static int64_t lx_random(void) {
+    return (int64_t)(lx_rand_next() >> 1);
+}
+
+/* rand_range(lo, hi)：半开 [lo, hi)。空区间由发射处先 panic，这里只处理 hi > lo。
+   拒绝采样去掉尾部不完整的一截，避免 `% span` 的取模偏差。 */
+static int64_t lx_rand_range(int64_t lo, int64_t hi) {
+    uint64_t _span = (uint64_t)hi - (uint64_t)lo;
+    uint64_t _tail = (UINT64_C(0) - _span) % _span;
+    uint64_t _r = lx_rand_next();
+    while (_r < _tail) _r = lx_rand_next();
+    return (int64_t)((uint64_t)lo + _r % _span);
+}
+
+/* seed(n)：固定当前线程的序列，便于测试复现；0 折成固定非零状态 */
+static void lx_rand_seed(int64_t n) {
+    uint64_t _s = (uint64_t)n;
+    lx_rand_state = (_s == 0 ? UINT64_C(0x9E3779B97F4A7C15) : _s);
+}
+
+/* 无 waker 的同步等待（驱动器外的 sleep）：直接阻塞到点。 */
 static void lx_sleep_blocking(int64_t left_ms) {
     if (left_ms <= 0) return;
 #ifdef _WIN32
@@ -3931,8 +4144,8 @@ static void lx_sleep_blocking(int64_t left_ms) {
 #endif
 }
 
-/* waker \u5f15\u7528\u8ba1\u6570\uff1a\u8ba1\u65f6\u5668\u53ef\u80fd\u6bd4\u4efb\u52a1\u53e5\u67c4\u6d3b\u5f97\u66f4\u4e45（future \u88ab\u4e22\u5f03\u4f46\u8ba1\u65f6\u5668\u5df2\u6ce8\u518c）\uff0c
-   \u6240\u4ee5\u53e5\u67c4\u91ca\u653e\u8def\u5f84\u8981\u7b49\u6700\u540e\u4e00\u4e2a\u8ba1\u65f6\u5668\u5f52\u8fd8\u5f15\u7528（\u89c1 lx_task_handle_release）\u3002 */
+/* waker 引用计数：计时器可能比任务句柄活得更久（future 被丢弃但计时器已注册），
+   所以句柄释放路径要等最后一个计时器归还引用（见 lx_task_handle_release）。 */
 static void lx_task_handle_free(lx_task_handle *h) {
     /* ② 不释放 panic_msg.data（借用的 `lx_panic_msg`，归 GC 根管） */
     pthread_mutex_destroy(&h->mtx);
@@ -3957,9 +4170,9 @@ static void lx_task_handle_timer_unref(void *w) {
 }
 
 typedef struct lx_timer_ent {
-    int64_t deadline;   /* \u5355\u8c03\u6beb\u79d2\u7edd\u5bf9\u65f6\u523b */
-    uint64_t id;        /* \u6ce8\u518c\u4ee4\u724c\uff1acancel \u53ea\u6309 id \u67e5\uff0c\u4e0d\u89e3\u5f15\u7528\u4ee4\u724c\uff0c\u907f\u514d\u60ac\u5782 */
-    void *waker;        /* \u4efb\u52a1\u53e5\u67c4\uff1bNULL = \u65e0\u4eba\u53ef\u5524\u9192 */
+    int64_t deadline;   /* 单调毫秒绝对时刻 */
+    uint64_t id;        /* 注册令牌：cancel 只按 id 查，不解引用令牌，避免悬垂 */
+    void *waker;        /* 任务句柄；NULL = 无人可唤醒 */
 } lx_timer_ent;
 
 static lx_timer_ent **lx_tim_heap;
@@ -3970,7 +4183,7 @@ static pthread_t lx_tim_thread;
 static int lx_tim_started;
 static uint64_t lx_tim_next_id = 1;
 
-/* \u540c\u523b\u5148\u6ce8\u518c\u5148\u9192（id \u9012\u589e）\uff0c\u4fdd\u8bc1\u5e76\u53d1\u8ba2\u5355\u7684\u5524\u9192\u987a\u5e8f\u786e\u5b9a */
+/* 同刻先注册先醒（id 递增），保证并发订单的唤醒顺序确定 */
 static int lx_tim_less(const lx_timer_ent *a, const lx_timer_ent *b) {
     if (a->deadline != b->deadline) return a->deadline < b->deadline;
     return a->id < b->id;
@@ -4013,7 +4226,7 @@ static void lx_tim_push(lx_timer_ent *e) {
     lx_tim_sift_up(lx_tim_len - 1);
 }
 
-/* \u6309\u4e0b\u6807\u6458\u9664\uff1a\u672b\u5c3e\u8865\u4f4d\u540e\u5148\u5f80\u4e0b\u3001\u518d\u5f80\u4e0a\u8c03（\u4e24\u4e2a\u65b9\u5411\u90fd\u53ea\u80fd\u662f\u4e00\u4e2a） */
+/* 按下标摘除：末尾补位后先往下、再往上调（两个方向都只能是一个） */
 static void lx_tim_remove_at(int64_t i) {
     lx_tim_len -= 1;
     if (i != lx_tim_len) {
@@ -4030,9 +4243,9 @@ static lx_timer_ent *lx_tim_pop(void) {
     return e;
 }
 
-/* \u8ba1\u65f6\u5668\u7ebf\u7a0b\uff1a\u5806\u9876\u672a\u5230\u70b9\u5c31\u6309\u5269\u4f59\u65f6\u95f4\u5b9a\u65f6\u7b49\uff0c\u5230\u70b9\u6458\u51fa\u5e76\u5728\u9501\u5916\u5524\u9192\u3002
-   \u65b0\u63d2\u5165\u7684\u66f4\u65e9 deadline \u4f1a broadcast \u6253\u65ad\u7b49\u5f85\uff1b\u9192\u6765\u540e\u91cd\u65b0\u6309\u5355\u8c03\u65f6\u949f\u5224\u5b9a\uff0c
-   \u5899\u949f\u8df3\u53d8\u53ea\u5f71\u54cd\u5ef6\u8fdf\u3001\u4e0d\u5f71\u54cd\u6b63\u786e\u6027（\u65e9\u9192\u4f1a\u518d\u7b49\u4e00\u8f6e）\u3002 */
+/* 计时器线程：堆顶未到点就按剩余时间定时等，到点摘出并在锁外唤醒。
+   新插入的更早 deadline 会 broadcast 打断等待；醒来后重新按单调时钟判定，
+   墙钟跳变只影响延迟、不影响正确性（早醒会再等一轮）。 */
 static void *lx_tim_main(void *arg) {
     (void)arg;
     pthread_mutex_lock(&lx_tim_mtx);
@@ -4073,7 +4286,7 @@ static void *lx_tim_main(void *arg) {
     return (void *)0;
 }
 
-/* \u6ce8\u518c\uff1a\u8fd4\u56de\u4ee4\u724c（\u4e0d\u662f\u6307\u9488）\u3002waker \u4e3a NULL \u65f6\u5230\u70b9\u53ea\u6e05\u7406\u4e0d\u5524\u9192\u3002 */
+/* 注册：返回令牌（不是指针）。waker 为 NULL 时到点只清理不唤醒。 */
 static int64_t lx_timer_register(int64_t deadline, void *waker) {
     lx_timer_ent *e = (lx_timer_ent *)calloc(1, sizeof(lx_timer_ent));
     if (!e) { fprintf(stderr, "panic: out of memory\\n"); exit(1); }
@@ -4096,7 +4309,7 @@ static int64_t lx_timer_register(int64_t deadline, void *waker) {
     return (int64_t)e->id;
 }
 
-/* \u53d6\u6d88\uff1a\u53ea\u5728\u672a\u89e6\u53d1\u65f6\u547d\u4e2d\uff1b\u4ee4\u724c\u5df2\u89e6\u53d1/\u5df2\u64a4\u9500\u65f6\u4e3a no-op\u3002 */
+/* 取消：只在未触发时命中；令牌已触发/已撤销时为 no-op。 */
 static void lx_timer_cancel(int64_t tok) __attribute__((unused));
 static void lx_timer_cancel(int64_t tok) {
     if (tok == 0) return;
@@ -4127,13 +4340,13 @@ static int64_t lx_timer_pending(void) {
     return n;
 }
 typedef struct lx_sleep_env {
-    int64_t deadline;   /* \u5355\u8c03\u6beb\u79d2\u7edd\u5bf9\u65f6\u523b */
-    int64_t tok;        /* \u6ce8\u518c\u4ee4\u724c（0 = \u672a\u6ce8\u518c） */
-    int st;             /* 0 = \u672a\u6ce8\u518c\uff0c1 = \u5df2\u6ce8\u518c\uff0c2 = Ready */
+    int64_t deadline;   /* 单调毫秒绝对时刻 */
+    int64_t tok;        /* 注册令牌（0 = 未注册） */
+    int st;             /* 0 = 未注册，1 = 已注册，2 = Ready */
 } lx_sleep_env;
 
-/* `sleep(d)` 的 poll\uff1a\u9996\u6b21\u6ce8\u518c\u8ba1\u65f6\u5668\u5e76 Pending\uff0c\u5230\u70b9\u540e\u518d\u6765\u5c31 Ready\u3002
-   \u65e9\u9192（\u65e7\u8ba1\u65f6\u5668\u6b8b\u7559\u7684 waker\u3001\u5047\u5524\u9192）\u65f6\u81ea\u5df1\u7684\u8ba1\u65f6\u5668\u4ecd\u5728\uff0c\u7b49\u5b83\u518d\u54cd\u3002 */
+/* `sleep(d)` 的 poll：首次注册计时器并 Pending，到点后再来就 Ready。
+   早醒（旧计时器残留的 waker、假唤醒）时自己的计时器仍在，等它再响。 */
 static int lx_sleep_poll(void *envv, void *ret, void *w) {
     lx_sleep_env *e = (lx_sleep_env *)envv;
     (void)ret;
@@ -4478,6 +4691,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                     if self.split {
                         let _ = writeln!(bodies, "/*@u {}*/", unit_key(&f.name));
                     }
+                    self.cur_unit = unit_key(&f.name).to_string();
                     bodies.push_str(&self.gen_fn(f));
                 }
             }
@@ -4501,6 +4715,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                     if self.split {
                         let _ = writeln!(bodies, "/*@u {}*/", unit_key(&key));
                     }
+                    self.cur_unit = unit_key(&key).to_string();
                     bodies.push_str(&self.gen_method(&key, &sym, &self_cty, m));
                 }
             }
@@ -4572,6 +4787,10 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         if !ord_names.is_empty() {
             self.out.push('\n');
         }
+        // C14：`lx_ord_<P>` 的调用点散在各单元（`<`、`sort`、`dedup` 都落它），
+        // 所以定义在切分下不能留在头文件里——攒进 `*inst` 单元（与上面那批
+        // `{n}_cmp` 同一个家），头里只留前面发的那批原型（§6.19.6）。
+        let mut ord_defs = String::new();
         for n in &ord_names {
             let fields = self.structs[n].clone();
             // 先把逐字段的比较攒齐：空 struct 不该生成一个没用的 `_c`
@@ -4590,18 +4809,26 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 }
             }
             let _ = writeln!(
-                self.out,
+                ord_defs,
                 "{vis}int lx_ord_{n}(const {n} *a, const {n} *b) {{"
             );
             if !lines.is_empty() {
-                let _ = writeln!(self.out, "    int _c;");
+                let _ = writeln!(ord_defs, "    int _c;");
                 for l in lines {
-                    let _ = writeln!(self.out, "{l}");
+                    let _ = writeln!(ord_defs, "{l}");
                 }
             }
-            let _ = writeln!(self.out, "    return 0;");
-            let _ = writeln!(self.out, "}}");
-            self.out.push('\n');
+            let _ = writeln!(ord_defs, "    return 0;");
+            let _ = writeln!(ord_defs, "}}");
+            ord_defs.push('\n');
+        }
+        // 整段编译照旧就地输出（一个字节都不变）；切分下改走单元文件。
+        if self.split {
+            if !ord_defs.is_empty() {
+                self.split_unit_defs.push(("*inst".to_string(), ord_defs));
+            }
+        } else {
+            self.out.push_str(&ord_defs);
         }
 
         // `a.cmp(&b)`：`impl Ord` 的“读三态”入口（§11.4.2）。
@@ -4925,14 +5152,39 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             self.out.push_str(src);
         }
         self.poll_cache = polls;
-        for (name, sig, body) in self.lambdas.clone() {
+        // C14：闭包 / 任务体 / trampoline 的定义按所属模块落段。整段编译时就地
+        // 输出（原型已在上面，位置不影响 C 语义）；`--split` 下原型在头文件里是
+        // 非 `static` 的，定义再带 `static` 就撞成
+        // `static declaration follows non-static declaration`，所以攒进
+        // `split_unit_defs`，由 `generate_split` 追加进各自的 `.c`（§6.19.6）。
+        for ((name, sig, body), unit) in self
+            .lambdas
+            .clone()
+            .into_iter()
+            .zip(self.lambda_units.clone())
+        {
             let tail = if sig.starts_with("void ") {
                 ""
             } else {
                 "    lx_unreachable_end();\n"
             };
-            let _ = writeln!(self.out, "static {sig} {{\n{body}{tail}}}\n");
+            let def = format!("{}{sig} {{\n{body}{tail}}}\n", self.vis());
             let _ = name;
+            if self.split {
+                let mut found = false;
+                for (k, text) in self.split_unit_defs.iter_mut() {
+                    if *k == unit {
+                        text.push_str(&def);
+                        found = true;
+                        break;
+                    }
+                }
+                if !found {
+                    self.split_unit_defs.push((unit, def));
+                }
+            } else {
+                self.out.push_str(&def);
+            }
         }
         let (tuple_protos, tuple_defs) = self.tuple_to_string_fns();
         self.out.push_str(&tuple_protos);
@@ -5747,6 +5999,24 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         (code, Some(CTy::Future(Box::new(CTy::Unit))))
     }
 
+    /// 标准库广度：无参时间内建（`unix_sec` / `unix_ms` / `monotonic_ms`）。
+    /// 三者只差调哪个 C 读数函数，参数表也一致，共用一个发射点。
+    fn time_builtin_no_args(
+        &mut self,
+        args: &[Expr],
+        name: &str,
+        call: &str,
+        span: Span,
+    ) -> (String, Option<CTy>) {
+        if !args.is_empty() {
+            self.err("LX0210", &format!("`{name}` 不接受参数"), span);
+            for a in args {
+                let _ = self.expr(a);
+            }
+        }
+        (call.into(), Some(CTy::I64))
+    }
+
     /// M8：`Result<T, Timeout>` 的 C 名。`instantiate_enum("Result", ..)` 的命名
     /// 规律是 `Result__{mangle(T)}__{mangle(E)}`，`mangle(Named)` 带 `T` 前缀。
     fn with_timeout_result_name(&self, t: &CTy) -> String {
@@ -6344,11 +6614,11 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let switch_body = format!(
             "    {env_name} *e = ({env_name} *)_env;\n    lx_cleanup_report _lx_rep = {{0}};\n    (void)_w;\n    lx_unwind_frame _lx_usm;\n    _lx_usm.prev = lx_unwind_top;\n    lx_unwind_top = &_lx_usm;\n    lx_gc_scope_push();\n    if (lx_setjmp(_lx_usm.jb) != 0) {{ lx_panic_note(&_lx_rep); goto _lx_clean_sm; }}\n    switch (e->_state) {{\n{body}    }}\n    _lx_clean_sm:;\n    lx_unwind_top = _lx_usm.prev;\n{ready_tail}    return 0;\n"
         );
-        self.lambdas.push((
+        self.push_lambda(
             name.clone(),
             format!("int {name}(void *_env, void *_ret, void *_w)"),
             switch_body,
-        ));
+        );
         self.env = saved_env;
         self.cap_map = saved_caps;
         self.ret = saved_ret;
@@ -6699,6 +6969,16 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
     /// 切分模式下用户可见的函数定义不带 `static`
     fn vis(&self) -> &'static str {
         if self.split { "" } else { "static " }
+    }
+
+    /// 记一条闭包 / 任务体 / trampoline 定义，同时记住它所属的切分单元。
+    ///
+    /// 这些定义是在生成某个函数体的途中冒出来的，落段要看「当前在给谁生成
+    /// 函数体」，而不是看定义自己的名字（§6.19.6）。
+    fn push_lambda(&mut self, name: String, sig: String, body: String) {
+        self.lambdas.push((name, sig, body));
+        let unit = self.cur_unit.clone();
+        self.lambda_units.push(unit);
     }
 
     /// 两个同类 lvalue 表达式的三态比较（负/零/正），供 `lx_ord_*` 逐字段串联。
@@ -7379,11 +7659,11 @@ static void __N___clear(__N__ *m) {
         } else {
             format!("    return {call};\n")
         };
-        self.lambdas.push((
+        self.push_lambda(
             id.clone(),
             format!("{} {id}({})", sig.ret.c(), params.join(", ")),
             body,
-        ));
+        );
         Some(format!(
             "((lx_closure){{ .fn = (void*)&{id}, .env = NULL }})"
         ))
@@ -7611,7 +7891,9 @@ static void __N___clear(__N__ *m) {
                     ret,
                 },
             );
+            let saved_unit = std::mem::replace(&mut self.cur_unit, "*inst".to_string());
             let body = self.gen_method(prefix, prefix, &self_cty, f);
+            self.cur_unit = saved_unit;
             self.mono_bodies.push(body);
         }
 
@@ -7942,7 +8224,10 @@ static void __N___clear(__N__ *m) {
         self.instantiated.insert(cname.clone());
         self.fns.insert(cname.clone(), sig.clone());
         self.fn_order.push(cname.clone());
+        // 实例不属于任何源码模块：里面的闭包 / 任务体定义跟实例体一起进 `*inst`
+        let saved_unit = std::mem::replace(&mut self.cur_unit, "*inst".to_string());
         let body = self.gen_fn_named(&cname, &f, &sig);
+        self.cur_unit = saved_unit;
         self.mono_bodies.push(body);
         self.subst = saved;
         Some(cname)
@@ -10769,7 +11054,7 @@ static void __N___clear(__N__ *m) {
             v.join(", ")
         };
         let sig = format!("{} {}({})", rty.c(), name, ptr_params);
-        self.lambdas.push((name.clone(), sig, body_src));
+        self.push_lambda(name.clone(), sig, body_src);
 
         let lit = if captures.is_empty() {
             format!("((lx_closure){{ .fn = (void*)&{name}, .env = NULL }})")
@@ -11018,7 +11303,7 @@ static void __N___clear(__N__ *m) {
                         return out;
                     }
                     match n.as_str() {
-                        "print" | "println" | "assert" | "panic" => Some(CTy::Unit),
+                        "print" | "println" | "assert" | "assert_eq" | "panic" => Some(CTy::Unit),
                         // §17.x：一次性文件读写 / stdin（`Result<str, str>` /
                         // `Result<i64, str>` / `Option<str>`）
                         "read_file" | "write_file" | "append_file" => {
@@ -11029,6 +11314,17 @@ static void __N___clear(__N__ *m) {
                         "read_line" => self.instantiate_enum("Option", &[CTy::Str]).map(CTy::Named),
                         "read_file_or_panic" => Some(CTy::Str),
                         "check_cancelled" => Some(CTy::Bool),
+                        // 系统接口：环境变量。`env(name)` → `Option<str>`，
+                        // `set_env(name, value)` → bool
+                        "env" => self.instantiate_enum("Option", &[CTy::Str]).map(CTy::Named),
+                        "set_env" => Some(CTy::Bool),
+                        // 标准库广度：伪随机数（线程私有状态，不进 GC）
+                        "random" | "rand_range" => Some(CTy::I64),
+                        "seed" => Some(CTy::Unit),
+                        // 标准库广度：时间。墙钟 epoch（秒 / 毫秒）与单调毫秒读数分开，
+                        // `utc_iso` 把 epoch 秒排成 UTC 串
+                        "unix_sec" | "unix_ms" | "monotonic_ms" => Some(CTy::I64),
+                        "utc_iso" => Some(CTy::Str),
                         // M7：内建挂起源——调用产出 Future<()>
                         "yield_now" => Some(CTy::Future(Box::new(CTy::Unit))),
                         // M8：`sleep(ms)` → Future<()>；`deadline_in(ms)` → i64 时刻
@@ -13409,8 +13705,7 @@ static void __N___clear(__N__ *m) {
                 let body_src = format!(
                     "    lx_thread_handle *_h = (lx_thread_handle *)arg;\n    lx_gc_tls_init();\n    /* §10.4：本线程就是保护边界，闭包函数体的报告往这里汇 */\n    lx_cleanup_report *_lx_sink = lx_cleanup_sink;\n    lx_cleanup_sink = &_h->cleanup;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg;\n        lx_panicking = 0;\n    }}\n    pthread_mutex_lock(&_h->mtx);\n    _h->done = 1;\n    pthread_cond_broadcast(&_h->cv);\n    pthread_mutex_unlock(&_h->mtx);\n    lx_cleanup_sink = LX_RELOAD(_lx_sink);\n    lx_gc_thread_exit();\n    return 0;\n"
                 );
-                self.lambdas
-                    .push((name.clone(), format!("void *{name}(void *arg)"), body_src));
+                self.push_lambda(name.clone(), format!("void *{name}(void *arg)"), body_src);
                 let retsz = if ret == CTy::Unit {
                     "0".to_string()
                 } else {
@@ -13481,11 +13776,11 @@ static void __N___clear(__N__ *m) {
                         "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    /* §10.4：本任务就是保护边界，函数体的报告往这里汇 */\n    lx_cleanup_report *_lx_sink = lx_cleanup_sink;\n    lx_cleanup_sink = &_h->cleanup;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg;\n        lx_panicking = 0;\n    }}\n    /* 取消不算失败，只记到 TaskOutcome（§10.1） */\n    if (_h->cancelled) _h->cleanup.cancelled = 1;\n    lx_cleanup_sink = LX_RELOAD(_lx_sink);\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_task_group_task_done(_h);\n    lx_task_finish(_h);\n"
                     )
                 };
-                self.lambdas.push((
+                self.push_lambda(
                     name.clone(),
                     format!("void {name}(void *arg, lx_rt_task *self)"),
                     body_src,
-                ));
+                );
                 let retsz = if ret == CTy::Unit {
                     "0".to_string()
                 } else {
@@ -13547,11 +13842,11 @@ static void __N___clear(__N__ *m) {
                 let body_src = format!(
                     "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    /* §10.4：本任务就是保护边界，函数体的报告往这里汇 */\n    lx_cleanup_report *_lx_sink = lx_cleanup_sink;\n    lx_cleanup_sink = &_h->cleanup;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg;\n        lx_panicking = 0;\n    }}\n    /* 取消不算失败，只记到 TaskOutcome（§10.1） */\n    if (_h->cancelled) _h->cleanup.cancelled = 1;\n    lx_cleanup_sink = LX_RELOAD(_lx_sink);\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_task_group_task_done(_h);\n    lx_task_finish(_h);\n"
                 );
-                self.lambdas.push((
+                self.push_lambda(
                     name.clone(),
                     format!("void {name}(void *arg, lx_rt_task *self)"),
                     body_src,
-                ));
+                );
                 let retsz = if ret == CTy::Unit {
                     "0".to_string()
                 } else {
@@ -15435,6 +15730,115 @@ static void __N___clear(__N__ *m) {
             "println" => (self.print_call(args, true), Some(CTy::Unit)),
             // §17.7：协作式取消检查点（TLS 读当前任务/组的取消标志）
             "check_cancelled" => ("lx_check_cancelled()".into(), Some(CTy::Bool)),
+            // 系统接口：环境变量。读不到给 None（空值是 Some），写入返回是否成功。
+            // 名字与值都是 `lx_str`（不是 NUL 结尾），转换在 C helper 里做。
+            "env" => {
+                if args.len() != 1 {
+                    self.err("LX0210", "`env` 需要 1 个名字实参", span);
+                    for a in args {
+                        let _ = self.expr(a);
+                    }
+                    return ("0".into(), None);
+                }
+                let (k, kt) = self.expr_expect(&args[0], Some(CTy::Str));
+                let k = coerce(&kt, &CTy::Str, k);
+                let Some(cname) = self.instantiate_enum("Option", &[CTy::Str]) else {
+                    self.err("LX0250", "`env` 生成 `Option<str>` 失败", span);
+                    return ("0".into(), None);
+                };
+                (
+                    format!(
+                        "__extension__ ({{ lx_str _ev; {cname} _eo; \
+                         if (lx_env_get({k}, &_ev)) {{ _eo.tag = 0; _eo.u.Some.f0 = _ev; }} \
+                         else {{ _eo.tag = 1; }} _eo; }})"
+                    ),
+                    Some(CTy::Named(cname)),
+                )
+            }
+            "set_env" => {
+                if args.len() != 2 {
+                    self.err("LX0210", "`set_env` 需要 2 个实参：名字与值", span);
+                    for a in args {
+                        let _ = self.expr(a);
+                    }
+                    return ("false".into(), Some(CTy::Bool));
+                }
+                let (k, kt) = self.expr_expect(&args[0], Some(CTy::Str));
+                let k = coerce(&kt, &CTy::Str, k);
+                let (v, vt) = self.expr_expect(&args[1], Some(CTy::Str));
+                let v = coerce(&vt, &CTy::Str, v);
+                (format!("lx_env_set({k}, {v})"), Some(CTy::Bool))
+            }
+            // 标准库广度：伪随机数。`random()` 一个非负 i64；`rand_range` 半开
+            // `[lo, hi)`（与 `0..n`、slice 下标一个口径），空区间 panic；
+            // `seed(n)` 固定当前线程的序列。
+            "random" => {
+                if !args.is_empty() {
+                    self.err("LX0210", "`random` 不接受参数", span);
+                    for a in args {
+                        let _ = self.expr(a);
+                    }
+                }
+                ("lx_random()".into(), Some(CTy::I64))
+            }
+            "rand_range" => {
+                if args.len() != 2 {
+                    self.err(
+                        "LX0210",
+                        "`rand_range` 需要 2 个实参：lo 与 hi（半开区间）",
+                        span,
+                    );
+                    for a in args {
+                        let _ = self.expr(a);
+                    }
+                    return ("0".into(), Some(CTy::I64));
+                }
+                let (lo, lt) = self.expr_expect(&args[0], Some(CTy::I64));
+                let lo = coerce(&lt, &CTy::I64, lo);
+                let (hi, ht) = self.expr_expect(&args[1], Some(CTy::I64));
+                let hi = coerce(&ht, &CTy::I64, hi);
+                // 空区间是编程错误（不是外部输入），按 `0..n` 越界的口径 panic，
+                // 不给默认值——静默返回 lo 会把调用方的错算成随机结果。
+                let msg = "rand_range: 空区间（hi <= lo）";
+                (
+                    format!(
+                        "__extension__ ({{ int64_t _lo = {lo}; int64_t _hi = {hi}; \
+                         if (_hi <= _lo) lx_panic_raise((lx_str){{ \"{msg}\", \
+                         (int64_t)(sizeof(\"{msg}\") - 1) }}); \
+                         lx_rand_range(_lo, _hi); }})"
+                    ),
+                    Some(CTy::I64),
+                )
+            }
+            "seed" => {
+                if args.len() != 1 {
+                    self.err("LX0210", "`seed` 需要 1 个整数实参", span);
+                    for a in args {
+                        let _ = self.expr(a);
+                    }
+                    return ("(void)0".into(), Some(CTy::Unit));
+                }
+                let (n, nt) = self.expr_expect(&args[0], Some(CTy::I64));
+                let n = coerce(&nt, &CTy::I64, n);
+                (format!("lx_rand_seed({n})"), Some(CTy::Unit))
+            }
+            // 标准库广度：时间。`unix_sec`/`unix_ms` 是 UTC epoch，`utc_iso` 把
+            // epoch 秒排成 `YYYY-MM-DDTHH:MM:SSZ`；`monotonic_ms` 只给算间隔用。
+            "unix_sec" => self.time_builtin_no_args(args, "unix_sec", "lx_wall_sec()", span),
+            "unix_ms" => self.time_builtin_no_args(args, "unix_ms", "lx_wall_ms()", span),
+            "monotonic_ms" => self.time_builtin_no_args(args, "monotonic_ms", "lx_now_ms()", span),
+            "utc_iso" => {
+                if args.len() != 1 {
+                    self.err("LX0210", "`utc_iso` 需要 1 个 epoch 秒实参", span);
+                    for a in args {
+                        let _ = self.expr(a);
+                    }
+                    return ("((lx_str){ \"\", INT64_C(0) })".into(), Some(CTy::Str));
+                }
+                let (x, xt) = self.expr_expect(&args[0], Some(CTy::I64));
+                let x = coerce(&xt, &CTy::I64, x);
+                (format!("lx_utc_iso({x})"), Some(CTy::Str))
+            }
             // §17.20：计时器观测（调试）——已注册、尚未触发或取消的计时器数
             "pending_timers" => ("lx_timer_pending()".into(), Some(CTy::I64)),
             // §17.5：池归属观测（调试）——当前线程是否是阻塞池 worker
@@ -15572,6 +15976,43 @@ static void __N___clear(__N__ *m) {
                 };
                 (
                     format!("(({x}) || (fprintf(stderr, \"assert failed\\n\"), exit(1), 0))"),
+                    Some(CTy::Unit),
+                )
+            }
+            "assert_eq" => {
+                let aexpr = args.first();
+                let bexpr = args.get(1);
+                let (a, at) = match aexpr {
+                    Some(x) => self.expr(x),
+                    None => ("0".to_string(), Some(CTy::I32)),
+                };
+                let (b, bt) = match bexpr {
+                    Some(x) => self.expr(x),
+                    None => ("0".to_string(), Some(CTy::I32)),
+                };
+                let at = at.unwrap_or(CTy::I32);
+                let bt = bt.unwrap_or(CTy::I32);
+                // 与 `==` 同口径：str 走 lx_str_eq，其余走 C 比较
+                let cmp = if at == CTy::Str && bt == CTy::Str {
+                    format!("lx_str_eq({a}, {b})")
+                } else {
+                    format!("({a} == {b})")
+                };
+                // 失败时打印两边实际值（Display）；不可显示的类型打 `?`。
+                // 断言失败即 exit，失败路径上的二次求值发生在进程退出前，无实际影响。
+                let q = "((lx_str){ \"?\", INT64_C(1) })".to_string();
+                let sa = match aexpr {
+                    Some(x) if self.displayable(&at) => self.to_string_expr(x, a, at),
+                    _ => q.clone(),
+                };
+                let sb = match bexpr {
+                    Some(x) if self.displayable(&bt) => self.to_string_expr(x, b, bt),
+                    _ => q,
+                };
+                (
+                    format!(
+                        "(({cmp}) || (fprintf(stderr, \"assert_eq failed: left = %.*s, right = %.*s\\n\", (int)({sa}).len, ({sa}).data, (int)({sb}).len, ({sb}).data), exit(1), 0))"
+                    ),
                     Some(CTy::Unit),
                 )
             }
@@ -15804,11 +16245,11 @@ static void __N___clear(__N__ *m) {
                             "    typedef struct {{ {env_layout} }} _ft{id};\n    _ft{id} *a = (_ft{id} *)env;\n    {retc} _r = lx_{name}({call_args});\n    if (ret) {{ memcpy(ret, &_r, sizeof(_r)); }}\n    return 0;\n"
                         )
                     };
-                    self.lambdas.push((
+                    self.push_lambda(
                         tramp.clone(),
                         format!("int {tramp}(void *env, void *ret, void *w)"),
                         body,
-                    ));
+                    );
                     return (code, Some(CTy::Future(Box::new(ret))));
                 }
                 let mut out = format!("lx_{name}(");
@@ -19274,6 +19715,76 @@ fn main() {
             c.contains("int32_t * v_x = __x"),
             "循环变量不是 `&mut i32`（`int32_t *`）：{c}"
         );
+    }
+
+    #[test]
+    fn env_builtins_emit_getenv_wrapper_and_option() {
+        // `env(name)` 不能把 `getenv` 的指针直接塞进 `lx_str`：那块内存属于
+        // 进程环境、且随时可能被 setenv 重写，必须先复制进 GC 堆。缺键落 None。
+        let src = "fn main() {\n    println(env(\"HOME\").unwrap_or(\"none\"))\n    println(set_env(\"A\", \"b\"))\n}";
+        let (c, d) = gen_c(src);
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("static bool lx_env_get(lx_str name, lx_str *out)"),
+            "缺少读环境变量的 helper：{c}"
+        );
+        assert!(
+            c.contains("static bool lx_env_set(lx_str name, lx_str val)"),
+            "缺少写环境变量的 helper：{c}"
+        );
+        assert!(c.contains("if (lx_env_get("), "`env` 没有走 helper：{c}");
+        assert!(c.contains("lx_env_set("), "`set_env` 没有走 helper：{c}");
+        assert!(c.contains("_eo.tag = 1;"), "缺键没有落到 None：{c}");
+    }
+
+    #[test]
+    fn random_builtins_emit_thread_local_and_empty_range_panic() {
+        // 随机数状态必须线程私有（各 worker 一份，不抢全局锁、不进 GC 堆）；
+        // `rand_range` 的空区间按 `0..n` 越界口径 panic，不静默给 lo。
+        let src =
+            "fn main() {\n    seed(1)\n    println(random())\n    println(rand_range(0, 10))\n}";
+        let (c, d) = gen_c(src);
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("static __thread uint64_t lx_rand_state;"),
+            "随机数状态不是线程私有的：{c}"
+        );
+        assert!(c.contains("static uint64_t lx_rand_next(void)"), "{c}");
+        assert!(c.contains("lx_rand_seed("), "`seed` 没有接 helper：{c}");
+        assert!(
+            c.contains("if (_hi <= _lo) lx_panic_raise("),
+            "空区间没有 panic：{c}"
+        );
+    }
+
+    #[test]
+    fn wallclock_builtins_emit_utc_iso_and_panic_out_of_range() {
+        // 墙钟必须与单调时钟分开：`unix_*` 读 `CLOCK_REALTIME`，`monotonic_ms`
+        // 读已有的 `lx_now_ms`；`utc_iso` 在四位年域外 panic，不夹到 9999 输出错日期。
+        let src = "fn main() {\n    println(unix_sec())\n    println(unix_ms())\n    println(monotonic_ms())\n    println(utc_iso(0))\n}";
+        let (c, d) = gen_c(src);
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("static int64_t lx_wall_ms(void)"),
+            "缺少墙钟毫秒 helper：{c}"
+        );
+        assert!(
+            c.contains("static int64_t lx_wall_sec(void)"),
+            "缺少墙钟秒 helper：{c}"
+        );
+        assert!(
+            c.contains("static lx_str lx_utc_iso(int64_t sec)"),
+            "缺少 UTC 格式化 helper：{c}"
+        );
+        assert!(c.contains("lx_wall_sec()"), "`unix_sec` 没接墙钟：{c}");
+        assert!(c.contains("lx_wall_ms()"), "`unix_ms` 没接墙钟：{c}");
+        assert!(c.contains("lx_utc_iso("), "`utc_iso` 没有走 helper：{c}");
+        assert!(
+            c.contains("utc_iso: 超出 0000-9999 年范围"),
+            "越界没有 panic：{c}"
+        );
+        // 单调读数仍走原来的单调时钟，不能偷换成墙钟
+        assert!(c.contains("int64_t lx_now_ms(void)"), "单调时钟被删了？{c}");
     }
 
     #[test]

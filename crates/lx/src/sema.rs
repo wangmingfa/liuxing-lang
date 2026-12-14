@@ -1524,6 +1524,20 @@ impl Checker {
                 );
             }
         }
+        if f.attrs.iter().any(|a| a.name == "should_panic")
+            && !f.attrs.iter().any(|a| a.name == "test")
+        {
+            // `#[should_panic]` 只对 `#[test]` 函数有意义：不是测试函数就报错。
+            // 语义：期望测试触发 panic；panic 则通过、正常返回则失败（见 test_one_file）。
+            self.err_at(
+                "LX0288",
+                format!(
+                    "`#[should_panic]` 只能用在 `#[test]` 函数上；`{}` 不是测试函数",
+                    f.name
+                ),
+                f.span,
+            );
+        }
         if f.is_async && impl_target.is_some() {
             // v0 只有顶层 async fn 落地（M6）；方法的状态机捕获 self 暂不开放
             self.err_at(
@@ -4443,6 +4457,74 @@ impl Checker {
                         ret: Box::new(Ty::Unit),
                     };
                 }
+                "assert_eq" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Param("T".into()), Ty::Param("T".into())],
+                        ret: Box::new(Ty::Unit),
+                    };
+                }
+                // 系统接口：环境变量。缺键返回 `Option::None`，空值是合法值
+                // （`Some("")`）——宁可让调用方显式 `unwrap_or`，也不给默认值，
+                // 与 `Map::get` / `Vec::remove` 的「缺了就 None」口径一致。
+                "env" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Str],
+                        ret: Box::new(Ty::Named {
+                            name: "Option".into(),
+                            args: vec![Ty::Str],
+                        }),
+                    };
+                }
+                // 写入侧：成功返回 true（名字为空、含 `=`，或平台拒绝时 false）
+                "set_env" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Str, Ty::Str],
+                        ret: Box::new(Ty::Bool),
+                    };
+                }
+                // 标准库广度：伪随机数。状态是线程私有的（不进 GC、不抢全局锁），
+                // `rand_range` 半开 `[lo, hi)` 与 `0..n` 一致，`seed` 让序列可复现。
+                "random" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![],
+                        ret: Box::new(Ty::Int(IntTy::I64)),
+                    };
+                }
+                "rand_range" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64), Ty::Int(IntTy::I64)],
+                        ret: Box::new(Ty::Int(IntTy::I64)),
+                    };
+                }
+                "seed" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64)],
+                        ret: Box::new(Ty::Unit),
+                    };
+                }
+                // 标准库广度：墙钟。`unix_sec`/`unix_ms` 是 UTC epoch（受系统调时
+                // 影响），`utc_iso` 把 epoch 秒排成 `YYYY-MM-DDTHH:MM:SSZ`；
+                // `monotonic_ms` 是单调时钟读数，只给算间隔用，别拿墙钟算超时。
+                "unix_sec" | "unix_ms" | "monotonic_ms" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![],
+                        ret: Box::new(Ty::Int(IntTy::I64)),
+                    };
+                }
+                "utc_iso" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64)],
+                        ret: Box::new(Ty::Str),
+                    };
+                }
                 // §9.3：清理报告的读取接口（读当前函数的报告）；
                 // `cleanup_spill` 是写入侧（§9.4 堆收集），并入后无返回值
                 "cleanup_total" | "cleanup_failures" | "cleanup_overflow" | "cleanup_spilled" => {
@@ -5067,6 +5149,23 @@ impl Checker {
                     None => true,
                     _ => false,
                 };
+                if callee_name.as_deref() == Some("assert_eq") {
+                    // 两个实参、类型一致；失败时打印两边值（codegen 走 Display）
+                    if args.len() != 2 {
+                        self.err(
+                            "LX0210",
+                            format!("`assert_eq` 需要 2 个参数，实际给了 {}", args.len()),
+                        );
+                        for a in args {
+                            let _ = self.expr(a, None);
+                        }
+                        return (*ret).clone();
+                    }
+                    let at = self.expr(&args[0], None);
+                    let bt = self.expr(&args[1], Some(&at));
+                    self.eq_or_report(&bt, &at, "`assert_eq` 两个实参类型不同");
+                    return (*ret).clone();
+                }
                 if is_builtin && params.len() == 1 && params[0] == Ty::Param("T".into()) {
                     // 内建 print/println：参数个数任意；只读实参，不移动
                     for a in args {
