@@ -1,23 +1,3 @@
----
-AIGC:
-  Label: "1"
-  ContentProducer: 001191340100MA8QP9WJ5400000
-  ProduceID: 95c6f63d-6c80-4d6b-adcf-447581959295:0d48a84b-4a1b-442f-bcbd-709b2bca34fd
-  ReservedCode1: ""
-  ContentPropagator: 001191340100MA8QP9WJ5400000
-  PropagateID: 95c6f63d-6c80-4d6b-adcf-447581959295:0d48a84b-4a1b-442f-bcbd-709b2bca34fd
-  ReservedCode2: ""
----
----
-AIGC:
-  Label: "1"
-  ContentProducer: 001191340100MA8QP9WJ5400000
-  ProduceID: 95c6f63d-6c80-4d6b-adcf-447581959295:0d48a84b-4a1b-442f-bcbd-709b2bca34fd
-  ReservedCode1: ""
-  ContentPropagator: 001191340100MA8QP9WJ5400000
-  PropagateID: 95c6f63d-6c80-4d6b-adcf-447581959295:0d48a84b-4a1b-442f-bcbd-709b2bca34fd
-  ReservedCode2: ""
----
 # 流星语言 FFI 设计 v1
 
 > 本文件是**设计稿**，只回答「FFI 怎么做、先定什么、哪些要拍板」，不改语法、不改语义、不动代码。
