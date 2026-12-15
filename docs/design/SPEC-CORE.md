@@ -261,7 +261,8 @@ struct_field = ident [ ":" expr ] ;      // 省略时取同名变量
 ## 3.4 类型
 
 ```ebnf
-type         = primitive
+type         = type_core [ "?" ] ;   // `T?` 是 `Option<T>` 的糖（解析期归一）
+type_core    = primitive
              | path_type
              | "&" [ "mut" ] type
              | "[" type ";" expr "]"
@@ -280,7 +281,7 @@ generic_args = "<" type { "," type } ">" ;
 types        = type { "," type } ;
 ```
 
-`?` 只能用于返回 `Option`/`Result` 的函数体。
+`T?` 与 `Option<T>` 完全等价，只在解析阶段展开成同一个 `Option<T>` 类型节点（不新增类型变体）：`str?`、`Vec<i32>?`、`(i32, str)?`、`Vec<i32?>` 均合法；`?` 贴紧左侧最近的类型，所以 `&str?` 是 `&Option<str>`（可选借用写 `(&str)?`）、`fn(): i32?` 是返回 `Option<i32>` 的函数（可选函数写 `(fn(): i32)?`）；连续 `??` 不允许，写 `Option<Option<T>>`。类型位置之外，表达式里的 `?` 传播仍只能用于返回 `Option`/`Result` 的函数体。
 
 # 4. 类型系统
 

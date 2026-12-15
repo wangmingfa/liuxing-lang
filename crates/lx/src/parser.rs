@@ -1112,7 +1112,27 @@ impl Parser<'_, '_> {
 
     // ---- 类型 ------------------------------------------------------------
 
+    /// 类型：`T?` 是 `Option<T>` 的后缀糖，在解析阶段直接归一到 `Type::Path`
+    /// （不新增类型变体）；`?` 只贴紧左侧的一个 `ty_core`，`&str?` 是 `&Option<str>`，
+    /// `fn(): i32?` 的 `?` 落在返回类型上，要看整个函数请写 `(fn(): i32)?`。
     fn ty(&mut self) -> PResult<Type> {
+        let base = self.ty_core()?;
+        if self.eat(&Tok::Question) {
+            if self.at(&Tok::Question) {
+                return self.error(
+                    "LX1006",
+                    "类型位置不能连续叠加 `?`；要写两层请用 `Option<Option<T>>`",
+                );
+            }
+            return Ok(Type::Path {
+                path: vec!["Option".to_string()],
+                args: vec![base],
+            });
+        }
+        Ok(base)
+    }
+
+    fn ty_core(&mut self) -> PResult<Type> {
         match self.tok().clone() {
             Tok::Amp => {
                 self.bump();
