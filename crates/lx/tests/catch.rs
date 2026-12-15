@@ -3,7 +3,7 @@
 //! 覆盖：
 //! - 运行 `tests/core/catch.lx`：正常路径取值、panic 路径接住并绑 `e`、
 //!   绑定省略、块左值、catch 块里再 panic 由外层接住
-//! - 绑定与外层重名 → `LX0307`
+//! - 绑定与外层重名 → `LX0312`
 //! - `catch` 块类型与左侧不一致 → `LX0306`
 //! - `catch` 后面不是块 → `LX0305`
 //! - 左侧跨 `.await` → `LX0305`
@@ -59,7 +59,7 @@ fn catch_binding_shadowing_is_rejected() {
         "shadow",
         "fn boom(): i32 {\n    panic(\"x\")\n}\n\
          fn main() {\n    let e = 1;\n    let a = boom() catch (e) { 0 };\n    println(a)\n}\n",
-        "LX0307",
+        "LX0312",
     );
 }
 
