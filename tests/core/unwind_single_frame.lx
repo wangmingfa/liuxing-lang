@@ -1,0 +1,89 @@
+// 回归护栏 §9 阶段 5：函数级单帧 + `switch(0)` 展开分派。
+//
+// 阶段 5 之前每个需要帧的块各自发一次 `lx_setjmp`；现在一个 C 函数只在入口
+// 发一次，块级展开靠函数内的 `_lx_st` 分派到对应块的清理序列。这里守三件事：
+//
+// 1. 嵌套块正常退出后外层继续跑：`_lx_st` 必须退回外层号，而不是停在 0
+//    （停在 0 会把剩余语句整个跳过）；
+// 2. 从最内层 `return` / `break` 早退：每层的清理按登记逆序各跑一次、且只跑
+//    一次；
+// 3. `panic` 越过整个函数单帧：defer 按逆序打完后交给调用者（rc 101）。
+
+struct P { x: i64 }
+
+// 嵌套块逐层退出：每层都有自己的 defer（都要帧），内层退完外层接着跑
+fn nested(n: i64): i64 {
+    let mut acc = 0_i64
+    {
+        let a = P { x: n + 1_i64 }
+        defer println(a.x)
+        acc += a.x
+        {
+            let b = P { x: a.x * 2_i64 }
+            defer println(b.x)
+            acc += b.x
+        }
+        acc += 1_i64
+    }
+    acc
+}
+
+// 从最内层早退：沿途每层的 defer 都要跑，且只跑一次
+fn early(tag: i64): i64 {
+    let mut log = 0_i64
+    {
+        let a = P { x: tag + 1_i64 }
+        defer println(a.x)
+        log += a.x
+        {
+            let b = P { x: tag + 2_i64 }
+            defer println(b.x)
+            log += b.x
+            if tag > 0_i64 {
+                return log * 10_i64
+            }
+            log += 100_i64
+        }
+        log += 1000_i64
+    }
+    log
+}
+
+// 循环体里的早退（`break` 走 `restore_unwind_to(loop_base)`，不是函数出口）
+fn in_loop(n: i64): i64 {
+    let mut sum = 0_i64
+    let mut i = 0_i64
+    while i < n {
+        let p = P { x: i + 1_i64 }
+        defer println(p.x)
+        sum += p.x
+        if i == 1_i64 {
+            break
+        }
+        i += 1_i64
+    }
+    sum
+}
+
+// panic 越过函数单帧：内层先展开、再外层、最后交给调用者
+fn crossed(n: i64): i64 {
+    {
+        let a = P { x: n + 10_i64 }
+        defer println(a.x)
+        {
+            let b = P { x: n + 20_i64 }
+            defer println(b.x)
+            println(b.x * 2_i64)
+            panic("boom")
+        }
+    }
+    0_i64
+}
+
+fn main() {
+    println(nested(1_i64))
+    println(early(1_i64))
+    println(early(0_i64))
+    println(in_loop(5_i64))
+    println(crossed(1_i64))
+}

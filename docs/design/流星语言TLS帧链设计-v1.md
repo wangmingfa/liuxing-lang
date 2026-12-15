@@ -601,6 +601,7 @@ fn run_at(fixture: &str, opt: &str) -> (String, i32) { /* CC=<wrapper> lx run */
 | **2（已落地 2026-12-13，`daca2c8`）** | 标量入链：`payload_ok` 去掉标量排除、`decl_assign` 接 `payload_home`、`bind_slot_decl` 接管 4 个 `for` 绑定点 + 第 5 点（`for i in a..b` 的循环变量原本内联在 `for` 头部，绕过 `decl_q`）；**`volatile` 不降 `LX_SLOT`**，只剩形参 / 闭包形参 / drop-hoist 三个消费者（理由见 §9.1） | 7 个新 fixture 三档全绿；`cargo test -p lx` 629；clippy 清单净增 0；87 个 example 的生成 C 与上一提交规范化后逐字节一致 | 中 |
 | **3（已落地 2026-12-14，见 §9.2）** | `addr` 槽位入链（GC 根生命周期审查）；句柄读点位按「链上 / 未链上」分流 | `debug_check_vol_addr` 删除、换成「取址必进链」的发射期断言；`unwind_addr_*.lx` 三档全绿 | 中偏大 |
 | **4（空帧裁剪已落地 2026-12-15，见 §9.3）** | 空帧裁剪（§1.3 事实 3）；函数级单帧 / `switch(0)` 按§9.3 的理由留到下一阶段 | 75 个 example 的 `lx_setjmp(` 总数 11219 → 8387；三档 `-O` 输出不变 | 大 |
+| **5（函数级单帧已落地 2026-12-15，见 §9.4）** | 函数级单帧 / `switch(0)`：每函数一个降落垫 + `_lx_st` 分派；只并 `jmp_buf`，值槽语义零改动；语句表达式 / `poll` / 任务体 / `LX_GUARD` / `catch` 边界不动 | 75 个 example 的 `lx_setjmp(` 8387 → 4591（-45.3%）；每 C 函数 `setjmp` ≤ 1 有断言锁住；三档 `-O` 输出不变 | 大 |
 
 **不建议跳阶段：** 阶段 1 不动标量，是为了把「新增机制」与「已有机制退场」分开；两者同时改，出错时无法定位是那一半。
 ### 9.1 阶段 2 落地记录（2026-12-13）
@@ -668,6 +669,70 @@ fn run_at(fixture: &str, opt: &str) -> (String, i32) { /* CC=<wrapper> lx run */
 **回归护栏**：`tests/core/unwind_empty_frame.lx` 把同一个计算写两遍（空帧版 / 有帧版，输出必须逐字节相同），并让 panic 展开越过一层被裁掉的函数帧（那层没压栈，展开路径上就绝不能去退 `lx_unwind_top`）；`crates/lx/tests/unwind_empty_frame.rs` 直接数生成的 C：空帧循环体里一个 `setjmp` 都不许有、函数体只有尾表达式/`return` 时整条函数帧被裁、同一循环体加一条 `let` 恰多一个降落垫。断言只认结构不认块编号（std 泛型实例里也有 `while (v_i < v_n)`，必须先裁到目标函数）。
 
 **本次不做「函数级单帧 / `switch(0)`」**：它把 N 个块帧压成一个、并改掉降落垫的控制流结构，展开路径与清理序列都要重写，与上文「语义完全等价只省开销」的取舍相反；而且它才能把形参 / 闭包形参 / drop-hoist 的 `volatile` 收摄（见 §9.1 末段）。留作下一阶段，单独一笔、单独回滚。
+
+### 9.4 阶段 5 落地记录：函数级单帧 / `switch(0)`（2026-12-15）
+
+**改法**：走单帧的函数在入口压一次 `lx_unwind_frame _lx_fn`、只 `lx_setjmp(_lx_fn.jb)` 一次；块级只剩「记自己在第几层」和函数内序号的 `switch`：
+
+```c
+    volatile int _lx_st = 0;
+    lx_unwind_frame _lx_fn;
+    _lx_fn.prev = lx_unwind_top;
+    lx_unwind_top = &_lx_fn;
+    if (lx_setjmp(_lx_fn.jb) != 0) {
+        lx_panic_note(&_lx_rep);
+        switch (_lx_st) {
+        case 1: goto _lx_clean_12;
+        case 2: goto _lx_clean_15;
+        default: goto _lx_clean_fn;
+        }
+    }
+```
+
+块入口 `_lx_st = <本层号>`、块尾 `_lx_st = <外层号>`（外层没有有帧块就是 `0`），所以展开时 `_lx_st` 指向的就是「最后一个已进入、还没清理完」的层。
+
+**只并 `jmp_buf`，值槽语义零改动**：`lx_frame_enter` 拆成 `lx_slot_enter`（只从 arena 分一块值槽，不碰 `lx_unwind_top`）与 `lx_slot_exit`（挂 retire 列表，满则交给 `lx_frame_release`）。块尾的 `lx_frame_release` 换 `lx_slot_exit`；帧结构体 `_lx_u{fid}` 照旧按块作用域声明，只是不再压控制流链。单帧下一整条函数共用 `_lx_fn` 一个帧头，`lx_unwind_top` 在函数内的块进出之间不动。
+
+**`restore_unwind_to` 分三层**：chained 层（未接入单帧的区域与 `expr catch` 边界）照旧 `lx_frame_exit()` / 写 `prev`；单帧层只 `lx_slot_exit(&_lx_u{fid})`；frameless 层（§9.3 裁掉的）直接跳过。函数级出口（`return` / `?` / 块尾）统一多发一次 `lx_unwind_top = _lx_fn.prev;`，重复赋值幂等，所以早退与正常出口共用同一段代码。
+
+**本次排除、保持旧形态的地方**（均按「语义等价优先」取舍）：
+
+- 语句表达式（`gen_block_value` / `gen_loop_value` / `gen_if_value` / `gen_match` 包出来的 `__extension__({ … })`）：生成期 `region > 0` 时整个块退回旧形态（自己 `setjmp` + 压链），不赌「`goto` 跳不进 / 跳不出语句表达式」在 clang 各档下可靠。`match` 分支体的旧缺陷（§9.1 已记）照旧未修。
+- `poll` / 任务体 / 线程体 / `LX_GUARD`：自带降落垫，不动。
+- 上游新加的 `expr catch (e) { … }` 边界：自带 `_lx_c{fid}` 降落垫，登记成 `chained`，不进分派表。
+
+**与 `errdefer` 合流**：`errdefer` 的标志 `_lx_e{fid}` 在单帧函数里提到函数作用域声明（分派表要置得上它），展开时写成 `case n: _lx_e{fid} = 1; goto _lx_clean_{fid};`，块入口复位成 0。`tests/core/errdefer.lx` 三档输出与 `lx run` 逐字节一致。
+
+**一个真 bug（本轮才发现，与形态无关）**：阶段 5 初次跑起来时 `-O1`/`-O2` 直接 SIGILL（rc 132，clang 把清理余段删成 `ud2`）。真因不是「`goto` 跳进块」，而是帧结构体 `_lx_u{fid}` 在 `longjmp` 前后被写又被读，C11 7.13.2.1p3 规定这种自动变量值不确定，clang 按 UB 优化掉了后续全部清理。修法不改任何发射形态：`lx_frame_enter` / `lx_slot_enter` / `lx_frame_release` / `lx_frame_pop` / `lx_frame_exit` 内部改走 `volatile lx_unwind_frame *vf = f;`，对外签名与语义不变。**原定的「帧声明 + `_lx_clean_*` 标签整体 hoist 到函数作用域」（方案 A）实测对 SIGILL 无收益，本轮未采纳**，只保留这条最小修复。
+
+**实测（`lx_setjmp(` 个数，改前 → 改后，同一基底 `50e8f90`）**：
+
+| 集合 | 文件数 | 总数 | 变化 |
+| --- | --- | --- | --- |
+| `examples/*.lx` | 75 | 8387 → 4591 | **-3796（-45.3%）** |
+| `tests/core/*.lx`（老文件） | 87 | 10001 → 5307 | **-4694（-46.9%）** |
+| `tests/core/unwind_single_frame.lx`（新增） | 1 | — → 61 | — |
+
+代表性样本：
+
+| 样本 | 改前 | 改后 | 差 |
+| --- | --- | --- | --- |
+| `examples/timeout.lx` | 113 | 63 | -50 |
+| `examples/collections_iter.lx` | 109 | 57 | -52 |
+| `examples/result.lx` | 110 | 59 | -51 |
+| `examples/defer.lx` | 110 | 59 | -51 |
+| `examples/panic_unwind.lx` | 111 | 60 | -51 |
+| `examples/hello.lx` | 107 | 57 | -50 |
+
+每份文件都含 core/std 全量实例化（约 110 处），所以绝对值虚高，只有同一基底的 delta 有意义：**每个函数稳定省掉约 50 处降落垫**，剩下的 57 左右是「每函数一个 `_lx_fn` 降落垫」加上排除区（语句表达式 / `poll` / 任务体 / `LX_GUARD` / `catch` 边界）。
+
+**回归护栏**：
+
+- `tests/core/unwind_single_frame.lx`：嵌套块退出后继续执行、`return` 早退、`panic` 越过整条函数单帧再被外层捕获，`-O0`/`-O1`/`-O2` 输出逐字节相同。
+- `crates/lx/tests/tls_single_frame.rs`：每个 C 函数最多一个 `lx_setjmp(`；带帧函数恰好一个且必须是 `lx_setjmp(_lx_fn.jb)`；分派表 `case` 集合与正文出现的 `_lx_clean_*` 标签一一对应（防止某个块被登记进表却没人接手）。
+- `crates/lx/tests/unwind_empty_frame.rs`：断言从「块帧花一个降落垫」改成「块帧不花降落垫，只多一个分派号与一层 `lx_gc_scope_push()`」。
+
+**新不变式（写进断言）**：每个 C 函数块级 `setjmp` ≤ 1。以后任何改动若让某个函数回到「每块一个 `setjmp`」，上面那个 Rust 测试会直接失败。
 
 ## 附录 A：不依赖本设计、建议先单独修的两笔
 
