@@ -12,6 +12,7 @@ mod docgen;
 mod docmd;
 mod fmt;
 mod lexer;
+mod lint;
 mod lockfile;
 mod lsp;
 mod manifest;
@@ -354,6 +355,8 @@ fn check_file(path: &str, dump: bool, syntax_only: bool, verify: bool) -> u8 {
         let sema_diags = sema::check(&program);
         diags.extend(sema_diags);
     }
+    // 丢弃豁免审计（设计稿 §7.3）：行内「ok-to-drop: <原因>」标记抑制 W0121
+    lint::audit_expanded(&mut diags, &sm);
 
     for d in &diags {
         eprintln!("{}", sm.render(d));
@@ -893,6 +896,8 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         return 1;
     }
     diags.extend(sema::check(&program));
+    // 丢弃豁免审计（设计稿 §7.3）
+    lint::audit_expanded(&mut diags, &sm);
     // §6.7：告警照常打印，但不阻断代码生成
     for d in diags.iter().filter(|d| d.is_warning()) {
         eprintln!("{}", sm.render(d));
@@ -1572,6 +1577,8 @@ fn prepare_file(
         return failed(s, 1);
     }
     diags.extend(sema::check(&program));
+    // 丢弃豁免审计（设计稿 §7.3）
+    lint::audit_expanded(&mut diags, &sm);
     // 警告无论后面成不成都得打出来，先攒着
     let mut warn = String::new();
     for d in diags.iter().filter(|d| d.is_warning()) {
@@ -1868,6 +1875,8 @@ fn run_doc_test(b: &docmd::DocBlock, path: &str, idx: usize) -> TestResult {
     let program = parser::parse_program(&tokens, &mut diags);
     if diagnostics::error_count(&diags) == 0 {
         diags.extend(sema::check(&program));
+        // 丢弃豁免审计（设计稿 §7.3）：文档块里的行内标记同样生效
+        lint::audit(&mut diags, &src, path);
     }
     let ok_expected_fail = TestResult {
         ok: true,

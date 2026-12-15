@@ -1,6 +1,6 @@
 # Liuxing 核心语言规范：语法与类型系统
 
-**版本：** v0.57（v0.57 补 §9 变体短写：`match` 臂里省略枚举名直接写变体名（`Row` / `Text(s)` / `Rect { w, h }`），枚举由被匹配值类型给出——纯类型驱动、不做全局名字猜测；首字母大写才按变体解析，小写仍是绑定；被匹配值不是枚举或变体不存在报 `LX0209`；构造位置（`let k = Row`）仍要求全名；v0.56 补 §6.10/§7.2 `errdefer`：错误退出专用清理——`?` 早退与 `panic` 展开执行，正常块尾 / `return` / `break` / `continue` 不执行；同层先 normal 再 error、各段逆序；`?` 早退先构造错误值并挂 GC 根再清理；顶层报 `LX0307`，无错误退出路径告警 `W0122`；`errdefer` 成为关键字；v0.55 补 §8.4：`Map<K, V>` 支持下标读 `m[k]`——下标是**键**（类型 K），取出来的是**值**（类型 V，按值拷出，与 `Vec` 下标同口径），键不存在时 panic（走 panic 通道，消息指向 `get` / `get_or`）；v1 只支持读，`m[k] = v` 报 LX0203，写入用 `insert`；v0.54 补 §7.1 `let _ = expr` 显式丢弃与 `W0121` 裸丢弃告警：`_` 只求值不绑定、不进借用表，语句位置裸丢弃 `Result`/`Option` 只告警不阻断；v0.53 新增 §6.20 `expr or { … }`：值通道就地兜底，是 `match` 的糖——`Result<T,E>` 取 `Ok`、`Err` 进兜底块并隐式绑定 `e: E`，`Option<T>` 取 `Some`、`None` 进兜底块（不绑 `e`），兜底块类型必须等于成功载荷；`or` 升为关键字；v0.52 补 §6.14 第 5 条：`for i, v in xs` 双绑定循环头——第一个模式是下标（`usize`），第二个是元素；范围只产生一个值，不接受双绑定，报 LX0241；v0.51 补 §6.19.6：`--split` 多单元下 core 的方法体只定义一次，切分器按整块处理跨行函数头与跨行注释；v0.50 补 §6.19.8 `char` 的 ASCII 层，`to_upper`/`to_lower` 随之改写为 lx；v0.49 补 §6.19.7 泛型目标 impl：`impl Vec<T>` 按接收者实例化、方法体的类型参数可用；v0.48 增 §6.19 预置标准库 `core`：`core/*.lx` 由 `include_str!` 内嵌、无条件注入在用户程序之前，`core` 为保留名（`LX0295`），优先级为用户 impl > core > 内建）；v0.47 增 §6.18 内建类型的 `impl`：`str`/`char`/`bool`/`i32`/`u32`/`i64`/`f64` 可写方法并同名覆盖内建方法，`self` 按值传，符号前缀 `lx_impl_{类型名}`；v0.46 增 §6.17 字符串解析与切分：`to_i32`/`to_i64`/`to_f64`、`chars`/`lines`/`split`；v0.45 增 §6.16 标量数值方法；v0.44 补运行时参数口径：GC 触发比较已提交字节、回收后按存活堆比例抬阈值（DESIGN §19.2），分配失败先回收重试一次再 panic，语言层不提供手动回收入口（§19.3，`gc.collect()` 一类名字是 `LX0206`），阈值初值与统计输出走 `LX_GC_THRESHOLD`/`LX_GC_STATS`；v0.43（v0.43 只改运行时口径，语法与类型系统不变：托管对象从"闭包环境"扩到字符串/`Vec`/`Map` 的数据缓冲，指向对象内部的视图指针由运行时自维护的对象起点二分索引解析回所属对象（不是 C 栈保守扫描），回收触发条件为堆字节预算；v0.42（v0.42 修正借用判定的两处口径：语句末尾拉伸限定在同一词法作用域、`for x in Vec` 按贯穿循环体的共享借用处理；v0.41 把 §6.15 的入口从 `Vec<T>` 扩到切片与 `Map`/`Set`（`keys()`/`values()`/`pairs()`、`Set::iter()`），急切组合子改由 `{data,len}` 句柄共用，`zip` 参数接受 `Vec` 或切片；v0.40 新增 §6.15 惰性迭代器链 `Iter<T>`：`Vec<T>::iter()` + 适配器 + 消费端，语法与类型系统口径见该节；v0.39 把 `u32` 从 `int32_t` 改为 `uint32_t`，是无符号语义的修正；v0.38 补齐四处代码生成覆盖：`for x in 数组`、`char ↔ u32` 互转、块值类型推断、闭包参数按形参推断，均无语义变化；v0.37 仅统一预置容器类型名大小写：`Vec<T>`、`Vec::new()`，无语义变化；v0.36 口径为 v0 已冻结，M3 借用/span/trait 约束/代码生成（含捕获闭包、泛型函数/struct/enum/方法单态化、方法自带泛型、块状 match 分支、if 作为值、关联函数、Vec<T>、切片、`Option`/`Result` 与 `?`、`Option`/`Result` 双向转换、`Result` 安全方法、`defer`、print/println；M4.1 闭包捕获变量堆提升，M4.2 `for`/`match` 绑定捕获提升，M4.3 闭包返回闭包类型推断，M4.4 字符串运行时，M4.5 模板插值/字符串切片，M4.6 `d` 模板编译期 dedent；v0.35 不再支持自由函数 `len(x)`，统一 `.len()`，数组也支持）已落地）
+**版本：** v0.59（v0.59 补 §9 变体短写：`match` 臂里省略枚举名直接写变体名（`Row` / `Text(s)` / `Rect { w, h }`），枚举由被匹配值类型给出——纯类型驱动、不做全局名字猜测；首字母大写才按变体解析，小写仍是绑定；被匹配值不是枚举或变体不存在报 `LX0209`；构造位置（`let k = Row`）仍要求全名；v0.58 补 §4.3/§6.8/§11.1：`Copy` 成为内建约束（Copy/Share 类型；泛型参数须显式声明，未声明按 Move）；`core/vec.lx` 新增关联构造器 `Vec::filled(n, x)`（要求 `T: Copy`）与 `Vec::from_fn(n, f)`（`fn mut(usize): T`，元素不必 Copy），不做新语法；v0.57 补 §7.1 的行内豁免：丢弃 `Result`/`Option` 的语句同一行末尾可写 `// ok-to-drop: <原因>` 压掉 `W0121`，原因限 `cleanup`/`error-slot-taken`/`no-channel`/`logging` 四值；判据文件（`*_test.lx`/`*_wbtest.lx`/`tests/` 目录）零容忍（`W0124`），原因非法报 `W0123`，`no-channel` 缺同文件上报调用报 `W0126`，单文件豁免超过 3 处报 `W0125`；v0.56 补 §6.10/§7.2 `errdefer`：错误退出专用清理——`?` 早退与 `panic` 展开执行，正常块尾 / `return` / `break` / `continue` 不执行；同层先 normal 再 error、各段逆序；`?` 早退先构造错误值并挂 GC 根再清理；顶层报 `LX0307`，无错误退出路径告警 `W0122`；`errdefer` 成为关键字；v0.55 补 §8.4：`Map<K, V>` 支持下标读 `m[k]`——下标是**键**（类型 K），取出来的是**值**（类型 V，按值拷出，与 `Vec` 下标同口径），键不存在时 panic（走 panic 通道，消息指向 `get` / `get_or`）；v1 只支持读，`m[k] = v` 报 LX0203，写入用 `insert`；v0.54 补 §7.1 `let _ = expr` 显式丢弃与 `W0121` 裸丢弃告警：`_` 只求值不绑定、不进借用表，语句位置裸丢弃 `Result`/`Option` 只告警不阻断；v0.53 新增 §6.20 `expr or { … }`：值通道就地兜底，是 `match` 的糖——`Result<T,E>` 取 `Ok`、`Err` 进兜底块并隐式绑定 `e: E`，`Option<T>` 取 `Some`、`None` 进兜底块（不绑 `e`），兜底块类型必须等于成功载荷；`or` 升为关键字；v0.52 补 §6.14 第 5 条：`for i, v in xs` 双绑定循环头——第一个模式是下标（`usize`），第二个是元素；范围只产生一个值，不接受双绑定，报 LX0241；v0.51 补 §6.19.6：`--split` 多单元下 core 的方法体只定义一次，切分器按整块处理跨行函数头与跨行注释；v0.50 补 §6.19.8 `char` 的 ASCII 层，`to_upper`/`to_lower` 随之改写为 lx；v0.49 补 §6.19.7 泛型目标 impl：`impl Vec<T>` 按接收者实例化、方法体的类型参数可用；v0.48 增 §6.19 预置标准库 `core`：`core/*.lx` 由 `include_str!` 内嵌、无条件注入在用户程序之前，`core` 为保留名（`LX0295`），优先级为用户 impl > core > 内建）；v0.47 增 §6.18 内建类型的 `impl`：`str`/`char`/`bool`/`i32`/`u32`/`i64`/`f64` 可写方法并同名覆盖内建方法，`self` 按值传，符号前缀 `lx_impl_{类型名}`；v0.46 增 §6.17 字符串解析与切分：`to_i32`/`to_i64`/`to_f64`、`chars`/`lines`/`split`；v0.45 增 §6.16 标量数值方法；v0.44 补运行时参数口径：GC 触发比较已提交字节、回收后按存活堆比例抬阈值（DESIGN §19.2），分配失败先回收重试一次再 panic，语言层不提供手动回收入口（§19.3，`gc.collect()` 一类名字是 `LX0206`），阈值初值与统计输出走 `LX_GC_THRESHOLD`/`LX_GC_STATS`；v0.43（v0.43 只改运行时口径，语法与类型系统不变：托管对象从"闭包环境"扩到字符串/`Vec`/`Map` 的数据缓冲，指向对象内部的视图指针由运行时自维护的对象起点二分索引解析回所属对象（不是 C 栈保守扫描），回收触发条件为堆字节预算；v0.42（v0.42 修正借用判定的两处口径：语句末尾拉伸限定在同一词法作用域、`for x in Vec` 按贯穿循环体的共享借用处理；v0.41 把 §6.15 的入口从 `Vec<T>` 扩到切片与 `Map`/`Set`（`keys()`/`values()`/`pairs()`、`Set::iter()`），急切组合子改由 `{data,len}` 句柄共用，`zip` 参数接受 `Vec` 或切片；v0.40 新增 §6.15 惰性迭代器链 `Iter<T>`：`Vec<T>::iter()` + 适配器 + 消费端，语法与类型系统口径见该节；v0.39 把 `u32` 从 `int32_t` 改为 `uint32_t`，是无符号语义的修正；v0.38 补齐四处代码生成覆盖：`for x in 数组`、`char ↔ u32` 互转、块值类型推断、闭包参数按形参推断，均无语义变化；v0.37 仅统一预置容器类型名大小写：`Vec<T>`、`Vec::new()`，无语义变化；v0.36 口径为 v0 已冻结，M3 借用/span/trait 约束/代码生成（含捕获闭包、泛型函数/struct/enum/方法单态化、方法自带泛型、块状 match 分支、if 作为值、关联函数、Vec<T>、切片、`Option`/`Result` 与 `?`、`Option`/`Result` 双向转换、`Result` 安全方法、`defer`、print/println；M4.1 闭包捕获变量堆提升，M4.2 `for`/`match` 绑定捕获提升，M4.3 闭包返回闭包类型推断，M4.4 字符串运行时，M4.5 模板插值/字符串切片，M4.6 `d` 模板编译期 dedent；v0.35 不再支持自由函数 `len(x)`，统一 `.len()`，数组也支持）已落地）
 **项目：** Liuxing Programming Language（流星）  
 **命令名：** `lx`  
 **源文件扩展名：** `.lx`  
@@ -53,7 +53,9 @@
 | v0.45 | 标准库 S1：新增 §6.16 标量数值方法 `abs`/`min`/`max`/`clamp`/`pow`；同类型进出、无隐式提升，接收者只求值一次 |
 | v0.47 | 内建类型可写 `impl`：目标限 `str`/`char`/`bool`/`i32`/`u32`/`i64`/`f64`，方法可同名覆盖内建方法，`self` 按值传，C 符号前缀 `lx_impl_{类型名}`（§6.18） |
 | v0.46 | 标准库 S2：新增 §6.17 字符串 `to_i32`/`to_i64`/`to_f64`（严格整串解析，越界得 `None`）、`chars`（`Vec<u32>` 码点）、`lines`、`split`；临时 `Vec` 也能直接取 `.len()` |
-| v0.57 | §9 支持变体短写：`match` 臂里省略枚举名直接写变体名（`Row`/`Text(s)`/`Rect { w, h }`），枚举由被匹配值类型给出，纯类型驱动、不做全局名字猜测；首字母大写才按变体解析（小写与 `_` 开头仍是绑定）；被匹配值不是枚举或变体不存在报 `LX0209`；构造位置仍要求全名 |
+| v0.59 | §9 支持变体短写：`match` 臂里省略枚举名直接写变体名（`Row`/`Text(s)`/`Rect { w, h }`），枚举由被匹配值类型给出，纯类型驱动、不做全局名字猜测；首字母大写才按变体解析（小写与 `_` 开头仍是绑定）；被匹配值不是枚举或变体不存在报 `LX0209`；构造位置仍要求全名 |
+| v0.58 | 补 §4.3/§6.8/§11.1：`Copy` 成为内建约束（Copy/Share 类型：整数/浮点/`bool`/`char`/`str`/切片/不可变借用/元素可复制的数组与元组/`copy struct|enum`；泛型参数须显式 `T: Copy`，未声明按 Move）；`core/vec.lx` 新增关联构造器 `Vec::filled(n, x)`（长度 + 初值，要求 `T: Copy`，不满足报 LX0249）与 `Vec::from_fn(n, f)`（长度 + 下标闭包 `fn mut(usize): T`，元素不必 Copy、`n == 0` 不调用闭包）；泛型关联函数支持内建容器目标（`Vec__T__name` 单态化）与无标注闭包字面量推断目标类型实参 |
+| v0.57 | 补 §7.1 的行内豁免：丢弃 `Result`/`Option` 的语句同一行末尾可写 `// ok-to-drop: <原因>` 压掉 `W0121`，原因限 `cleanup`/`error-slot-taken`/`no-channel`/`logging` 四值；判据文件零容忍（`W0124`）、原因非法报 `W0123`、`no-channel` 缺上报调用报 `W0126`、单文件豁免超 3 处报 `W0125` |
 | v0.56 | 新增 `errdefer`（错误路径设计稿 §5）：仅在 `?` 早退与 `panic` 展开时执行的清理，正常块尾 / `return` / `break` / `continue` 不执行；同层先 `defer` 再 `errdefer`、各段逆序；`?` 早退先构造错误值（托管值挂 GC 根）再清理；`errdefer` 成为关键字，顶层报 `LX0307`，返回类型非 `Result`/`Option` 且块内无 `?` 告警 `W0122`（§6.10、§7.2） |
 | v0.55 | 补 §8.4：`Map<K, V>` 支持下标读 `m[k]`——下标是键（类型 K），取出来的是值（类型 V，按值拷出，与 `Vec` 下标同口径）；键不存在时 panic（panic 通道，消息指向 `get` / `get_or`）；v1 只支持读，`m[k] = v` 报 LX0203 |
 | v0.54 | §7.1 支持 `let _ = expr` 显式丢弃（右侧照常求值、`_` 不绑定不进借用表），并对语句位置裸丢弃 `Result`/`Option` 报 `W0121`：只盯调用形状 `f()`/`x.f()`/`f().await`，只告警不阻断 |
@@ -392,14 +394,14 @@ impl Display for i32 {
 2. 约束写作 `T: Display + Eq`；约束只用于静态分派，不产生 `dyn`。
 3. 方法解析：先固有 `impl Type`，再 trait `impl`；同名冲突报错，需显式限定 `Type::method`。
 4. `dyn Trait` 保留字，v0 不支持 trait object。
-5. 内建 trait 只有三个：`Display`（供 `print` 使用）、`Eq`（供 `==` 使用）、`IntoIterator`（供 `for` 使用）。
+5. 内建 trait：`Display`（供 `print` 使用）、`Eq`（供 `==` 使用）、`Ord`（供大小比较使用）、`IntoIterator`（供 `for` 使用）、`Copy`（元素可复制，供 `Vec::filled` 这类需要复制元素的泛型接口使用）。
 
 **v0 实现口径（已落地）**
 
-1. `impl Trait for Type` 的 trait 名必须已在程序里用 `trait` 声明，或是上面三个内建 trait；否则报 `LX0249`。
+1. `impl Trait for Type` 的 trait 名必须已在程序里用 `trait` 声明，或是上面几个内建 trait；否则报 `LX0249`。
 2. 泛型函数在调用点做单态推断：把参数类型模式与实参类型对齐推出 `T` 的实际类型；推不出时保留 `T`，不要求显式 turbofish。
 3. 推断结果逐个检查声明的约束 `T: A + B`，不满足报 `LX0249`；函数体内部对 `T` 的 `print`/`==` 只按声明过的约束放行。
-4. 内建规则：`Display` = 整数/浮点/`bool`/`char`/`str` + 有 `impl Display` 的类型；`Eq` = 整数/`bool`/`char`/`str`/引用/数组/元组 + 有 `impl Eq` 的类型（浮点不算 `Eq`，但可直接 `==`，见 §12.6）；`IntoIterator` = 数组/切片/`Vec<T>`/`Range` + 有 `impl IntoIterator` 的类型。
+4. 内建规则：`Display` = 整数/浮点/`bool`/`char`/`str` + 有 `impl Display` 的类型；`Eq` = 整数/`bool`/`char`/`str`/引用/数组/元组 + 有 `impl Eq` 的类型（浮点不算 `Eq`，但可直接 `==`，见 §12.6）；`Ord` = 整数/浮点/`bool`/`char`/`str` + 有 `impl Ord` 的类型；`IntoIterator` = 数组/切片/`Vec<T>`/`Range` + 有 `impl IntoIterator` 的类型；`Copy` = `Copy`/`Share` 两类类型（整数/浮点/`bool`/`char`/`str`/切片/不可变借用/元素可复制的数组与元组/`copy struct|enum`），泛型参数必须在约束里显式写 `: Copy` 才算。
 5. 不检查 `impl` 方法是否与 `trait` 声明的方法签名一致（v0 已知缺口，见 README）。
 
 ## 4.4 类型等价与转换
@@ -562,6 +564,7 @@ static void lx_vec_i32_push(lx_vec_i32 *v, int32_t x);
 9. **`?`**：操作数可以是 `Option<T>` 或 `Result<T, E>`。`Option` 要求外层返回 `Option<U>`，`tag` 不是 `Some` 时直接 `return` 一个 `None`，否则产出载荷。`Result` 要求外层返回同错误类型的 `Result<U, E>`，`tag` 不是 `Ok` 时用当前 `Err` 载荷构造返回值并提前返回，否则产出 `Ok` 载荷；错误值必须与返回类型兼容，成功值也要兼容——唯一例外是成功值为 `()`：`f()?;` 这种「只取成败、丢弃成功值」的写法允许出现在返回 `Result<T, E>`（`T` 任意）的函数里，产出的 `()` 只能被丢弃，当值使用由使用点照常报类型不匹配。提前返回的 `Err` 载荷按变体单独搬（`memcpy` 到返回值的 `.u.Err`），因为两边 `Ok` 载荷类型可以不同、共用联合布局对不上。
 10. **`Result<T, E>`**：预置泛型 enum `Ok(T)` / `Err(E)`，按 §6.7 单态化为 `Result__i32__s` 等 typedef，可直接构造、`match` 解构并配合 `?`。变体构造允许从外层期望类型补齐载荷推断不到的泛型参数（如 `return Result::Err("bad")` 里的 `T`）。v0 不提供裸 `unwrap`/`unwrap_err`；安全方法见下条。
 11. **`Result` 安全方法与转换**：`is_ok`/`is_err` 比较 `tag`；`unwrap_or` 先求默认值，`Ok` 时用 `Ok` 载荷覆盖；`unwrap_or_else` 只在 `Err` 时创建并调用 `fn(): T` 闭包；`expect` 先保存消息，`Err` 时打印 `panic: <消息>` 并 `exit(1)`。`ok()`/`err()` 按 §6.7 单态化出 `Option__T`/`Option__E`：`Ok` 转 `Some(T)`、`Err` 转 `None`，反过来 `Err` 转 `Some(E)`、`Ok` 转 `None`。裸 `unwrap`/`unwrap_err` 在语义层直接报 LX0250，不进入代码生成。
+12. **构造器**：`Vec::filled(n, x)` / `Vec::from_fn(n, f)` 是 `core/vec.lx` 里的关联函数（`impl<T: Copy> Vec<T>` / `impl<T> Vec<T>`），按目标类型实参单态化为 `Vec__i32__filled(n, x)` / `Vec__i32__from_fn(n, f)`：`filled` 在循环里把 `x` 压入 `n` 次（`T` 必须是 Copy/Share，否则调用点按目标约束报 LX0249）；`from_fn` 在循环里调用 `f(i)`（`i: usize`，`0..n`），`n == 0` 时不调用闭包。泛型关联函数的实参推断：形参不含目标类型参数时照常传期望类型（`n: usize` 收字面量），闭包字面量按 `fn(…)` 只约束参数类型、由闭包体推出返回类型以定出 `T`。
 
 ## 6.9 切片的 v0 代码生成
 
@@ -810,6 +813,7 @@ let _ = may_fail()
 - 模式解构即部分移动，规则见 §5.1 第 3 条。
 - `_` 是**显式丢弃**：右侧照常求值、副作用照常发生，但 `_` 不产生绑定、不进借用表，也不触发 §7.1 的丢弃告警。
 - 语句位置裸丢弃 `Result`/`Option`（`f()`、`x.f()`、`f().await`）给 `W0121`，只告警不阻断；`if`/`match`/块作语句时值类型由各分支拼出，不在告警范围。落地记录见错误路径设计稿 §7。
+- 行内豁免：丢弃语句同一行末尾写 `// ok-to-drop: <原因>` 可压掉 `W0121`；原因限 `cleanup`/`error-slot-taken`/`no-channel`/`logging` 四值（非法原因报 `W0123`），判据文件（`*_test.lx`/`*_wbtest.lx`/`tests/` 目录）零容忍（`W0124`），`no-channel` 要求同文件有上报调用作补偿（缺了报 `W0126`），单文件豁免超过 3 处报 `W0125`。落地记录见错误路径设计稿 §7。
 
 ## 7.2 `defer` 与 `errdefer`
 
@@ -1059,6 +1063,8 @@ let slice = &v[..]          // &[i32]
 | 成员 | 签名 | 说明 |
 |---|---|---|
 | `Vec::new` | `fn(): Vec<T>` | 空数组 |
+| `Vec::filled` | `fn(usize, T): Vec<T>` | 长度 + 初值（每个元素是 `x` 的副本）；要求 `T: Copy`，不满足报 LX0249（core 提供） |
+| `Vec::from_fn` | `fn(usize, fn mut(usize): T): Vec<T>` | 长度 + 下标闭包（第 `i` 个元素是 `f(i)`）；元素不必 Copy，`n == 0` 不调用闭包（core 提供） |
 | `push` | `fn(&mut self, T)` | 追加；触发扩容时可能分配 |
 | `pop` | `fn(&mut self): Option<T>` | 尾部弹出 |
 | `len` | `fn(&self): usize` | 元素数 |
