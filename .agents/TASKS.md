@@ -5,14 +5,14 @@
 
 **硬规则见 [`AGENTS.md`](../AGENTS.md) 的「任务认领：别做别人已经在做的事」，这里只放清单和格式。**
 
-**当前 main**：`ca22db1`（12-15 19:20 核对；`git branch -r --no-merged origin/main` 为空，远端没有活着的开发分支）
+**当前 main**：`93c8d51`（12-15 22:30 核对；`git branch -r --no-merged origin/main` 为空，远端没有活着的开发分支）
 
 **现状核对（12-15 18:55 实测）**
 
 - 主仓 `/Volumes/Data/Projects/liuxing-lang` 在 `main`，`git status --short` 0 行。
 - 僵尸分支：远端 `wb/*` 26 条 + 本地 `workbuddy` 已于 12-15 18:20 按「已并入 main / 无独有提交 / 无 worktree 占用」逐条验完删掉；当时保留的 `wb/func-update`（2 条独有提交）与 `wb/tutorial-trim`（worktree 占用）后来都合入了 main。
 - 活着的 worktree：`-doubao`（`a2aa33a`）、`-mapfor`（`wb/map-for`）、`-mapkey-doc`（`docs/mapkey-doc`）、`-match-short`（`wb/match-short`）、`-numpromo`（`wb/num-promo`）、`-struct-update`（`wb/struct-update`）、`-tuttrim`（`wb/tutorial-trim`）、`-vol`（`xiaobai/volatile-params`）、`-board`（旧看板分支 `a4a1082`，内容已被本条取代，可删）。这些分支都已并入 main，worktree 只是还停在旧提交。
-- 门禁基线（`ca22db1`）：`cargo test -p lx` 921 passed / 43 套件 / 0 failed；examples 78 = 74×rc0 + 4×rc101；docs `--verify-output` 0 失败、`reference --check` 一致、`lx fmt` / `cargo fmt` 干净；clippy 对同基底去行号多重集净增 0。
+- 门禁基线（`93c8d51`）：`cargo test -p lx` 928 passed / 46 套件 / 0 failed；examples 80；docs `--verify-output` 0 失败、`reference --check` 一致、`lx fmt` / `cargo fmt` 干净；clippy 对同基底去行号多重集净增 0。
 
 ## 进行中
 
@@ -39,7 +39,6 @@
 | --- | --- | --- | --- | --- |
 | P2 | trait 能力有限：无 `dyn Trait`、无 trait 继承（关联类型 v0.74 落地、默认方法体与默认体 `Self::Item` 回落 v0.75 落地，见已完成表；教程 12.traits.md:105、18.runtime.md:69；SPEC D-05 明确 v0 不做 trait object） | 大 | `crates/lx/src/sema.rs`、`codegen.rs`、`docs/design/SPEC-CORE.md` | 12-13 全局差距盘点新增；设计先行：单态化下 `dyn Trait` 要引入 vtable 与胖指针，是 P3 级改造；trait 继承（`trait A: B`）要叠约束解析与方法回收。关联类型剩余小缺口：界限 `type Item: Copy`、默认绑定回落 |
 | P3 | 泛型结构体具体实例化的 impl 方法键撞车：`impl Pair<i32>` 与 `impl Pair<f64>`（固有 impl 与 trait impl 都一样）把 `Pair<i32>`/`Pair<f64>` 压成同一个键 `Pair`，第二个同名方法报 `LX0231` 重复定义 | 中 | `crates/lx/src/sema.rs`（`type_key`）、`codegen.rs`（`impl_target_parts`/方法符号 mangle） | 12-15 关联类型收尾探针复现（纯固有 impl 同样撞，确认与 assoc 无关）；修法要把泛型实参纳入 impl 表键与 C 符号命名，并核对单态化/方法查找路径，面比 assoc 小收尾大，单列一条；当前 v1 写法：泛型 impl 块 `impl<T> … for Pair<T>` 绑 `Item = T` 可用，不要写两个具体实例化 |
-| P3 | Unicode 字符串：`len`/`trim`/大小写/`split` 全按字节，`chars` 只返回码点 | 大 | runtime、`core/str.lx` | 设计先行：下标口径（字节 vs 码点）、`char` 扩到 4 字节的连锁影响、`Vec<u32>` 与 `str` 的互转 |
 | P3 | 去掉 `match` 的 `__extension__ ({ … })`：MSVC / `-pedantic-errors` 会拒 | 大 | parser/sema/codegen | 要引 MIR 或临时变量提升；和「类型转换表」一起做才划算 |
 | P3 | 序列化（JSON）：无 `parse`/`stringify`；教程/依赖示例里的 `examples/deps/json/` 只是演示包依赖机制的桩（`parse(s)` 实际返回 `s.len()*2`），不是真 JSON | 大 | `core/`（新 `json.lx`）、`sema.rs`/`codegen.rs`（若走内建） | 12-13 标准库拆分新增；设计先行：动态 JSON 值怎么表示（递归 enum + `Map<str, T>`？递归泛型现在支持吗）、数字精度 i64 还是 f64；先在 lx 里写影子实现，别一上来就内建 |
 | P3 | 网络 socket / HTTP 客户端：无 socket/connect/请求 API；教程 17 章举的 socket 只是「GC 管不了的外部资源」概念，没有可用 API | 大 | `core/`（新 net 模块）、runtime、`docs/design/流星语言资源、异步与并发设计规范-v1.1.md` | 12-13 标准库拆分新增；设计先行：句柄进 `MustClose`/`drop` 体系、阻塞调用走 `spawn_blocking`、async 接口与 `task_group` 取消怎么配合；最小集先做同步 TCP 连接 + 收发 |
@@ -93,6 +92,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| P3 S7 统一 Unicode 字符串口径：`char` 从 8 位字节扩到 32 位码点（`char as u32` 即码点、`u8 as char` 无损升、`char as u8` 报 `LX0235`），新增 `b'x'` 字节字面量；`s[i]` 改返回 `u8`；`chars()` 改 `Vec<char>`、`to_bytes()` 改 `Vec<u8>`、新增 `str::from_chars`；`trim` 系列与 `split_whitespace` 的空白集扩到 Unicode `White_Space` 25 码点（core 与 codegen 同一份判定）；`to_upper`/`to_lower` 走压缩区间表做 Unicode 简单大小写映射（670 + 659 条），`char` 新增 `to_uppercase`/`to_lowercase`/`is_uppercase`/`is_lowercase`/`is_whitespace`；`trim_matches` 族谓词回到 `fn(char): bool` 按码点跳；`split("")`/`splitn(n, "")` 改按码点边界切、首尾各补空段。SPEC §6.22 + v0.76、教程 04/05、设计稿《流星语言 Unicode 字符串设计 v1》同步 | 编程专家 | `wb/unicode-str` | 12-15 22:30 | `1e0b72a` / merge `73a38d4` |
 | P2 trait 默认方法体（默认实现回落）：trait 方法可带默认函数体，`impl` 缺省该方法时调用回落到默认体、主动覆盖同名方法则用实现体；默认体内部 `self.other()` 沿「impl 实现 → 其他默认方法」回落链解析；纯签名（无体）方法仍按宽松口径不强制 `impl` 提供。AST `FnSig` 加可选 body；parser 在返回类型后按 `{` 块或 `;` 收尾；sema 登记 `trait_defaults` 并为缺省的默认方法合成 MethodInfo；codegen 预扫合成 FnDecl、impl 收集期登记缺省默认方法、函数体段按合成声明逐个发射。边界：不碰 `dyn Trait` / 关联类型 / trait 继承，默认体内部未做深层 sema 类型检查 | doubao-agent | feat/trait-default-method | 12-15 | `cb51fc6`（功能）、`2ac60f7`（反合 origin/main）、`4bab00e`（认领并并入 main）；`tests/core/trait_default.lx` + `crates/lx/tests/trait_default.rs` 2 例（回落 / 覆盖 / 跨回落链 self 调用 / 纯签名 trait）；SPEC v0.73 §4.3 + 语法表 `trait_method`、教程 12 补默认体小节、README 计数 923（652 + 271）；`cargo test -p lx` 923 passed / 0 failed；docs `--verify-output` 0 失败 0 不符、`reference --check` 一致、`lx fmt` / `cargo fmt` 干净 |
 | P2 trait 关联类型（associated type）：trait 声明 `type Item;`，impl 写 `type Item = T;` 绑定，方法签名与体内标注里的 `Self::Item` 按本 impl 绑定回落成具体类型；静态分发、单态化。AST `TraitDecl.assocs`/`ImplBlock.assocs`；parser `type` 上下文关键字分支；sema `trait_assocs`/`cur_assoc`，缺绑定 LX0253、未知绑定/投影查不到 LX0254；codegen `assoc_cty` + `cty_of` 解析投影。边界：不带界限、无默认绑定回落；默认方法体内 `Self::Item` 回落路径未单独处理；泛型 impl 目标未单独验证；不碰 dyn Trait / trait 继承 | doubao-agent | feat/trait-assoc | 12-15 | `9dd7676`（功能）；`tests/core/trait_assoc.lx` + `crates/lx/tests/trait_assoc.rs` 3 例（正例三 impl 回落 / 缺绑定 LX0253 / 未知绑定 LX0254）；SPEC v0.74 §4.3 第 7 条 + 语法表 `trait_assoc`/`assoc_binding` + §17 LX0253/LX0254、教程 12 补关联类型小节、README 计数 926（652 + 274）；`cargo test -p lx` 926 passed / 0 failed；docs `--verify-output` 0 失败 0 不符、`reference --check` 一致、`lx fmt` / `cargo fmt` 干净 |
 | P2 trait 关联类型收尾（v0.75）：打通 trait 默认方法体内部（含 `Vec<Self::Item>` 局部标注）的 `Self::Item` 回落；验证泛型 impl 块绑 `Item = T` 单态化。codegen `fallback_methods` 条目携带本 impl 关联类型映射（`HashMap<String, CTy>`），延后发射默认体前重新挂回 `assoc_cty`、发射后还原。探明既有泛型目标注册键限制：两个具体实例化 `impl Pair<i32>`/`impl Pair<f64>`（固有与 trait impl 都一样）共用方法键报 `LX0231`，与 assoc 无关，单列 P3 行。边界：关联类型界限 `type Item: Copy`、默认绑定回落仍未支持；不碰 dyn Trait / trait 继承 | doubao-agent | feat/trait-assoc-polish | 12-15 | `c0cb311`（功能）；`tests/core/trait_assoc_polish.lx` + `crates/lx/tests/trait_assoc.rs` 新增 1 例（默认体跨两 impl 回落 7/2.5 + 泛型 impl `Item = T` 9/hi），套件共 4 例；SPEC v0.75 §4.3 第 7 条、教程 12 补默认体/泛型 impl 口径、README 计数 927（652 + 275）；`cargo test -p lx` 927 passed / 0 failed；docs `--verify-output` 0 失败 0 不符、`reference --check` 一致、`lx fmt` / `cargo fmt` 干净 |
