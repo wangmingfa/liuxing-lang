@@ -484,6 +484,8 @@ pub struct Checker {
     pending_captures: Vec<(usize, bool)>,
     /// 声明的 trait：名字 -> 方法名
     traits: HashMap<String, Vec<String>>,
+    /// trait 方法的默认实现体：trait 名 -> 方法名 -> 带体的签名。impl 缺省该方法时回落到它。
+    trait_defaults: HashMap<String, HashMap<String, FnSig>>,
     /// 类型名 -> 该类型实现过的 trait
     trait_impls: HashMap<String, Vec<String>>,
     /// 当前正在检查的函数/方法的泛型约束
@@ -609,6 +611,7 @@ impl Checker {
             pending_borrows: Vec::new(),
             pending_captures: Vec::new(),
             traits: builtin_traits(),
+            trait_defaults: HashMap::new(),
             trait_impls: HashMap::new(),
             cur_bounds: Vec::new(),
             cur_generics: Vec::new(),
@@ -1069,6 +1072,13 @@ impl Checker {
                         t.name.clone(),
                         t.methods.iter().map(|m| m.name.clone()).collect(),
                     );
+                    let mut defaults = HashMap::new();
+                    for m in &t.methods {
+                        if m.body.is_some() {
+                            defaults.insert(m.name.clone(), m.clone());
+                        }
+                    }
+                    self.trait_defaults.insert(t.name.clone(), defaults);
                 }
                 Item::Struct(s) => {
                     let generics = generic_names(&s.generics);
@@ -1344,6 +1354,68 @@ impl Checker {
                                     from_core,
                                 },
                             );
+                        }
+                    }
+                    // trait 默认方法回落：impl 没写的带体默认方法，按默认体登记到本类型上。
+                    // 纯签名（无体）的方法仍按现行宽松口径，不强制 impl 必须提供。
+                    if let (Some(tr), Some(k)) = (&b.trait_path, &key) {
+                        let tr_name = tr.last().cloned().unwrap_or_default();
+                        let defaults: Vec<(String, FnSig)> = self
+                            .trait_defaults
+                            .get(&tr_name)
+                            .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                            .unwrap_or_default();
+                        {
+                            let provided: HashSet<&str> =
+                                b.methods.iter().map(|m| m.name.as_str()).collect();
+                            for (dname, dsig) in &defaults {
+                                if provided.contains(dname.as_str())
+                                    || self.methods.contains_key(&(k.clone(), dname.clone()))
+                                {
+                                    continue;
+                                }
+                                let mut fparams = Vec::new();
+                                let mut dself = None;
+                                for p in &dsig.params {
+                                    if let Some(sk) = p.self_kind {
+                                        dself = Some(sk);
+                                        continue;
+                                    }
+                                    match &p.ty {
+                                        Some(t) => {
+                                            fparams.push(self.lower_ty(t, &tgens, b.target_span()))
+                                        }
+                                        None => fparams.push(Ty::Error),
+                                    }
+                                }
+                                let dret = dsig
+                                    .ret
+                                    .as_ref()
+                                    .map(|t| {
+                                        self.lower_ty_stored(
+                                            t,
+                                            &tgens,
+                                            b.target_span(),
+                                            &format!("默认方法 `{}` 的返回类型", dname),
+                                        )
+                                    })
+                                    .unwrap_or(Ty::Unit);
+                                self.methods.insert(
+                                    (k.clone(), dname.clone()),
+                                    MethodInfo {
+                                        own_generics: Vec::new(),
+                                        target_generics: tgens.clone(),
+                                        bounds: Vec::new(),
+                                        target_bounds: generic_bounds(&b.generics),
+                                        self_kind: dself,
+                                        params: fparams,
+                                        ret: dret,
+                                        span: b.target_span(),
+                                        is_blocking: false,
+                                        from_core: false,
+                                    },
+                                );
+                            }
                         }
                     }
                 }

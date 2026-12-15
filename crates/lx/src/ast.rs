@@ -147,6 +147,9 @@ pub struct FnSig {
     pub name: String,
     pub params: Vec<Param>,
     pub ret: Option<Type>,
+    /// trait 方法的默认实现体：`fn m(&self): T { … }` 有体，纯签名 `fn m(&self): T;` 为 `None`。
+    /// impl 缺省该方法时回落到这个默认体。
+    pub body: Option<Block>,
 }
 
 #[derive(Debug, Clone)]

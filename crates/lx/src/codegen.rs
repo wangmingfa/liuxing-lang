@@ -540,6 +540,11 @@ pub struct Codegen {
     /// 目标没有类型参数，方法自己的泛型只能等调用点推断，再单态化成
     /// `Holder__i32_wrap` 这样的名字（键 + 接收者 C 类型）。
     generic_methods_plain: HashMap<(String, String), (CTy, FnDecl)>,
+    /// trait 默认方法：trait 名 -> 方法名 -> 由默认体合成的 FnDecl。
+    /// impl 缺省该方法时，按本类型回落一份方法体。
+    trait_defaults: HashMap<String, HashMap<String, FnDecl>>,
+    /// 回落方法的发射清单：(impl 键, C 符号, 接收者类型, 合成声明)，供函数体段统一生成。
+    fallback_methods: Vec<(String, String, CTy, FnDecl)>,
     inst_base: HashMap<String, String>,
     inst_args: HashMap<String, Vec<CTy>>,
     enum_order: Vec<String>,
@@ -1176,6 +1181,8 @@ fn generate_inner(
         generic_enums: HashMap::new(),
         generic_methods: HashMap::new(),
         generic_methods_plain: HashMap::new(),
+        trait_defaults: HashMap::new(),
+        fallback_methods: Vec::new(),
         inst_base: HashMap::new(),
         inst_args: HashMap::new(),
         enum_order: Vec::new(),
@@ -1917,6 +1924,28 @@ impl Codegen {
         }
 
         for item in &prog.items {
+            let Item::Trait(t) = item else { continue };
+            let mut defaults = HashMap::new();
+            for m in &t.methods {
+                let Some(body) = m.body.clone() else { continue };
+                let decl = FnDecl {
+                    span: Span::default(),
+                    is_pub: t.is_pub,
+                    is_async: false,
+                    is_blocking: false,
+                    attrs: Vec::new(),
+                    name: m.name.clone(),
+                    generics: Vec::new(),
+                    params: m.params.clone(),
+                    ret: m.ret.clone(),
+                    body,
+                };
+                defaults.insert(m.name.clone(), decl);
+            }
+            self.trait_defaults.insert(t.name.clone(), defaults);
+        }
+
+        for item in &prog.items {
             let Item::Impl(b) = item else { continue };
             // `impl Ord for P {}` 是空体标记：先登记，函数体等 typedef 齐了统一生成
             if b.trait_path
@@ -2022,6 +2051,74 @@ impl Codegen {
                             ret,
                         },
                     );
+                }
+            }
+            // trait 默认方法回落：impl 未提供、且 trait 带默认体的方法，合成一份本类型方法。
+            if let Some(tr_path) = &b.trait_path {
+                let tr_name = tr_path.last().cloned().unwrap_or_default();
+                let defaults: Vec<(String, FnDecl)> = self
+                    .trait_defaults
+                    .get(&tr_name)
+                    .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                    .unwrap_or_default();
+                {
+                    let provided: HashSet<&str> =
+                        b.methods.iter().map(|m| m.name.as_str()).collect();
+                    for (dname, ddecl) in &defaults {
+                        if provided.contains(dname.as_str())
+                            || self.methods.contains_key(&(key.clone(), dname.clone()))
+                        {
+                            continue;
+                        }
+                        let self_kind = ddecl
+                            .params
+                            .iter()
+                            .find_map(|p| p.self_kind)
+                            .unwrap_or(SelfKind::Static);
+                        let mut params = Vec::new();
+                        let mut ok = true;
+                        for p in &ddecl.params {
+                            if p.self_kind.is_some() {
+                                continue;
+                            }
+                            match p.ty.as_ref().and_then(|t| self.cty_of(t)) {
+                                Some(t) => params.push(t),
+                                None => {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                        let ret = match &ddecl.ret {
+                            Some(t) => match self.cty_of(t) {
+                                Some(c) => c,
+                                None => {
+                                    ok = false;
+                                    CTy::Unit
+                                }
+                            },
+                            None => CTy::Unit,
+                        };
+                        if ok {
+                            self.methods.insert(
+                                (key.clone(), dname.clone()),
+                                MethodSig {
+                                    self_ty: self_cty.c(),
+                                    sym: sym.clone(),
+                                    decl: ddecl.span.start,
+                                    self_kind,
+                                    params,
+                                    ret,
+                                },
+                            );
+                            self.fallback_methods.push((
+                                key.clone(),
+                                sym.clone(),
+                                self_cty.clone(),
+                                ddecl.clone(),
+                            ));
+                        }
+                    }
                 }
             }
         }
@@ -5053,6 +5150,14 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                     bodies.push_str(&self.gen_method(&key, &sym, &self_cty, m));
                 }
             }
+        }
+        // trait 默认方法回落体：按合成声明逐个生成本类型的方法体。
+        for (key, sym, self_cty, m) in std::mem::take(&mut self.fallback_methods) {
+            if self.split {
+                let _ = writeln!(bodies, "/*@u {}*/", unit_key(&key));
+            }
+            self.cur_unit = unit_key(&key).to_string();
+            bodies.push_str(&self.gen_method(&key, &sym, &self_cty, &m));
         }
         // Vec 句柄只需要 void*，可以放在 struct 之前
         for elem in self.vec_order.clone() {
