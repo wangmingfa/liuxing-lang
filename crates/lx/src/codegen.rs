@@ -14414,14 +14414,21 @@ static void __N___clear(__N__ *m) {
                 }
             }
             ExprKind::Binary { op, lhs, rhs } => {
-                // 一侧是 u32、另一侧是字面量时，字面量按 u32 落地，避免 32 位无符号与 int 混算
-                let want = match (self.peek_ty(lhs), self.peek_ty(rhs)) {
-                    (Some(a), Some(b)) if a == b => Some(a),
-                    (Some(CTy::U32), Some(_)) | (Some(_), Some(CTy::U32)) => Some(CTy::U32),
-                    // 一侧是 u64、另一侧是字面量：字面量按 u64 落地（不能让它落成
-                    // int 与 uint64_t 混算，否则大值会按有符号解释）
-                    (Some(CTy::U64), Some(_)) | (Some(_), Some(CTy::U64)) => Some(CTy::U64),
-                    _ => None,
+                // 字面量跟随对面（与 sema 的 `num_pair` 同一口径）：`u8 + 1` 的 `1`
+                // 落成 `u8`，`1 + 2.5` 的 `1` 落成 `f64`。剩下两侧都是实值的情形
+                // 直接按共同类型落地。
+                let (la, ra) = (self.peek_ty(lhs), self.peek_ty(rhs));
+                let want = if is_bare_int_lit(lhs) && is_bare_int_lit(rhs) {
+                    Some(CTy::I32)
+                } else if is_bare_int_lit(rhs) {
+                    la.clone().filter(|t| t.is_num())
+                } else if is_bare_int_lit(lhs) {
+                    ra.clone().filter(|t| t.is_num())
+                } else {
+                    match (&la, &ra) {
+                        (Some(a), Some(b)) => promote_cty(a, b),
+                        _ => None,
+                    }
                 };
                 let (l, lt) = self.expr_expect(lhs, want.clone());
                 let (r, rt) = self.expr_expect(rhs, want);
@@ -14548,32 +14555,20 @@ static void __N___clear(__N__ *m) {
                 } else {
                     match (&lt, &rt) {
                         (Some(a), Some(b)) if a.is_num() && b.is_num() => {
-                            if a == b {
-                                // 同类型运算保持类型，`u32 + u32` 仍是 `u32`
-                                Some(a.clone())
-                            } else if a == &CTy::F64 || b == &CTy::F64 {
-                                Some(CTy::F64)
-                            } else if a == &CTy::U64 || b == &CTy::U64 {
-                                // u64 与字面量混算：留在 u64，别降到 i64 把大值截成负数
-                                Some(CTy::U64)
-                            } else if let Some(w) = wide_int_union(a, b) {
-                                // `i64`/`isize`/`usize` 共用一个 C 表示：混算按同族的
-                                // 宽有符号整数落地，C 文本与改前逐字一致
-                                Some(w)
-                            } else if a == &CTy::U32 || b == &CTy::U32 {
-                                // u32 与 i32 混算（来自字面量）：提升到 i64，避免符号位混淆
-                                Some(CTy::I64)
-                            } else if a.is_narrow_int() || b.is_narrow_int() {
-                                // 一侧是窄整数、另一侧是字面量（在 C 里落成 int），结果按窄类型算：
-                                // 否则 `200u8 * 2` 会在 int 域里算成 400，宽度又变成假的
-                                if a.is_narrow_int() {
+                            // 与 sema 的 `promote_numeric` 同一张表（SPEC §12）。
+                            // 兜底只服务「字面量在 C 侧落成 `int`」这种两侧符号不同的
+                            // 情形（`u8 + (-1)`），sema 已把它算成同型，这里按窄侧收敛。
+                            promote_cty(a, b).or_else(|| {
+                                if let Some(w) = wide_int_union(a, b) {
+                                    Some(w)
+                                } else if a.is_narrow_int() {
                                     Some(a.clone())
-                                } else {
+                                } else if b.is_narrow_int() {
                                     Some(b.clone())
+                                } else {
+                                    Some(CTy::I32)
                                 }
-                            } else {
-                                Some(CTy::I32)
-                            }
+                            })
                         }
                         _ => lt.clone().or(rt.clone()),
                     }
@@ -18753,6 +18748,61 @@ fn int_cast(to: &CTy, x: &str) -> String {
 
 /// 整数字面量的 C 形态：`i64` 用 `INT64_C` 避开 `int` 溢出，其余用裸数字
 /// （窄宽度装得进 `int`，落地时由声明类型截断）。
+/// 二元运算两侧的共同类型：与 sema 的 `promote_numeric` 一一对应（SPEC §12）。
+///
+/// 只有三条：同型不动；浮点参与取 `f64`；两侧同为整数且**同符号**时取宽的那个
+/// （同宽时 `isize`/`usize` 优先，与 `wide_int_union` 的口径一致）。
+/// 符号混合返回 `None`——sema 已经拒了，这里不替它猜。
+fn promote_cty(a: &CTy, b: &CTy) -> Option<CTy> {
+    if a == b {
+        return Some(a.clone());
+    }
+    if a == &CTy::F64 || b == &CTy::F64 {
+        return if a.is_num() && b.is_num() {
+            Some(CTy::F64)
+        } else {
+            None
+        };
+    }
+    let (wa, sa) = int_width(a)?;
+    let (wb, sb) = int_width(b)?;
+    if sa != sb {
+        return None;
+    }
+    if wa != wb {
+        return Some(if wa > wb { a.clone() } else { b.clone() });
+    }
+    // 同宽同符号但名字不同：只有 `i64`/`isize` 与 `u64`/`usize` 两组
+    let prefer = if sa { CTy::Isize } else { CTy::Usize };
+    Some(if a == &prefer {
+        a.clone()
+    } else if b == &prefer {
+        b.clone()
+    } else {
+        a.clone()
+    })
+}
+
+/// 整数类型的 (位宽, 是否有符号)；非整数返回 `None`。
+fn int_width(t: &CTy) -> Option<(u32, bool)> {
+    Some(match t {
+        CTy::I8 => (8, true),
+        CTy::I16 => (16, true),
+        CTy::I32 => (32, true),
+        CTy::I64 | CTy::Isize => (64, true),
+        CTy::U8 => (8, false),
+        CTy::U16 => (16, false),
+        CTy::U32 => (32, false),
+        CTy::U64 | CTy::Usize => (64, false),
+        _ => return None,
+    })
+}
+
+/// 无后缀整数字面量：会跟随对面类型落地，也是 sema 侧 `num_pair` 的判定依据。
+fn is_bare_int_lit(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::Int { suffix: None, .. })
+}
+
 fn int_literal(digits: &str, t: &CTy) -> String {
     if matches!(t, CTy::I64 | CTy::Isize | CTy::Usize) {
         format!("INT64_C({digits})")
