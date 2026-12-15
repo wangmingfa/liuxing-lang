@@ -173,6 +173,7 @@ fn impl_block(name: &str, trait_name: &str, methods: Vec<FnDecl>) -> Item {
         trait_path: Some(vec![trait_name.to_string()]),
         methods,
         derived: true,
+        assocs: Vec::new(),
     })
 }
 

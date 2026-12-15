@@ -497,6 +497,10 @@ pub struct Checker {
     traits: HashMap<String, Vec<String>>,
     /// trait 方法的默认实现体：trait 名 -> 方法名 -> 带体的签名。impl 缺省该方法时回落到它。
     trait_defaults: HashMap<String, HashMap<String, FnSig>>,
+    /// trait 声明的关联类型：trait 名 -> 关联类型名列表。
+    trait_assocs: HashMap<String, Vec<String>>,
+    /// 当前 impl 块的关联类型绑定：关联类型名 -> 已降低的具体类型。`Self::Item` 按此回落。
+    cur_assoc: HashMap<String, Ty>,
     /// 类型名 -> 该类型实现过的 trait
     trait_impls: HashMap<String, Vec<String>>,
     /// 当前正在检查的函数/方法的泛型约束
@@ -623,6 +627,8 @@ impl Checker {
             pending_captures: Vec::new(),
             traits: builtin_traits(),
             trait_defaults: HashMap::new(),
+            trait_assocs: HashMap::new(),
+            cur_assoc: HashMap::new(),
             trait_impls: HashMap::new(),
             cur_bounds: Vec::new(),
             cur_generics: Vec::new(),
@@ -1090,6 +1096,10 @@ impl Checker {
                         }
                     }
                     self.trait_defaults.insert(t.name.clone(), defaults);
+                    self.trait_assocs.insert(
+                        t.name.clone(),
+                        t.assocs.iter().map(|a| a.name.clone()).collect(),
+                    );
                 }
                 Item::Struct(s) => {
                     let generics = generic_names(&s.generics);
@@ -1255,6 +1265,40 @@ impl Checker {
                             b.target_span(),
                         );
                     }
+                    // 关联类型绑定：降低成具体类型，`Self::Item` 方法签名按此回落。
+                    let tr_name = b.trait_path.as_ref().and_then(|p| p.last()).cloned();
+                    let expected = tr_name
+                        .as_ref()
+                        .and_then(|n| self.trait_assocs.get(n))
+                        .cloned()
+                        .unwrap_or_default();
+                    let mut assoc_map: HashMap<String, Ty> = HashMap::new();
+                    for ab in &b.assocs {
+                        let ty = self.lower_ty(&ab.ty, &tgens, b.target_span());
+                        if let Some(en) = &tr_name {
+                            if !expected.contains(&ab.name) {
+                                self.err_at(
+                                    "LX0254",
+                                    format!("关联类型 `{}` 不属于 trait `{en}`", ab.name),
+                                    b.target_span(),
+                                );
+                            }
+                        }
+                        assoc_map.insert(ab.name.clone(), ty);
+                    }
+                    for exp in &expected {
+                        if !assoc_map.contains_key(exp) {
+                            self.err_at(
+                                "LX0253",
+                                format!(
+                                    "impl 未提供 trait `{}` 的关联类型 `{exp}`",
+                                    tr_name.as_deref().unwrap_or_default()
+                                ),
+                                b.target_span(),
+                            );
+                        }
+                    }
+                    let saved_assoc = std::mem::replace(&mut self.cur_assoc, assoc_map);
                     // impl 头上的约束：trait 名必须可用（内建界限或已声明的 trait）
                     for (g, bs) in generic_bounds(&b.generics) {
                         for tr in &bs {
@@ -1429,6 +1473,7 @@ impl Checker {
                             }
                         }
                     }
+                    self.cur_assoc = saved_assoc;
                 }
                 Item::Const(c) => {
                     let ty = self.lower_ty_stored(
@@ -1842,9 +1887,18 @@ impl Checker {
                     if derived_eq {
                         self.in_derived_eq_body = true;
                     }
+                    let mut assoc_map: HashMap<String, Ty> = HashMap::new();
+                    for ab in &b.assocs {
+                        assoc_map.insert(
+                            ab.name.clone(),
+                            self.lower_ty(&ab.ty, &tgens, b.target_span()),
+                        );
+                    }
+                    let saved_assoc = std::mem::replace(&mut self.cur_assoc, assoc_map);
                     for m in &b.methods {
                         self.check_fn(m, Some(target.clone()), &tgens, &tbounds);
                     }
+                    self.cur_assoc = saved_assoc;
                     self.in_derived_eq_body = saved;
                 }
                 Item::Const(c) => {
@@ -2639,6 +2693,18 @@ impl Checker {
     fn lower_ty_at(&mut self, t: &Type, generics: &[String], span: Span, depth: usize) -> Ty {
         match t {
             Type::Path { path, args } => {
+                // `Self::Item`：按当前 impl 块的关联类型绑定回落成具体类型。
+                if args.is_empty() && path.len() == 2 && path[0] == "Self" {
+                    if let Some(ty) = self.cur_assoc.get(&path[1]).cloned() {
+                        return ty;
+                    }
+                    self.err_at(
+                        "LX0254",
+                        format!("`Self::{}` 不是当前 trait 的关联类型", path[1]),
+                        span,
+                    );
+                    return Ty::Error;
+                }
                 // 限定类型路径（`@shape::Rect`）：先按模块路径解析出全路径键
                 if path.len() > 1 {
                     let lowered: Vec<Ty> = args

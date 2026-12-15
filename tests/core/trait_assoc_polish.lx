@@ -1,0 +1,58 @@
+// 关联类型收尾：
+// ① trait 默认方法体内部引用 `Self::Item`（含 `Vec<Self::Item>` 局部标注）按本 impl
+//    绑定回落；同一 trait 两个 impl 绑定不同类型，默认体互不串台。
+// ② 泛型 impl 块（`impl<T> … for GenBox<T>`）把关联类型绑到类型参数 `T`，
+//    单态化后 `Self::Item` 落成对应实参。
+
+trait CollectLike {
+    type Item
+    fn get(self): Self::Item
+    // 默认体：体内声明 `Vec<Self::Item>` 局部并塞回一个元素。
+    fn collect(self): Vec<Self::Item> {
+        let mut v: Vec<Self::Item> = Vec::new()
+        v.push(self.get())
+        v
+    }
+}
+
+struct IntBox { v: i32 }
+
+impl CollectLike for IntBox {
+    type Item = i32
+    fn get(self): i32 {
+        self.v
+    }
+}
+
+struct FltBox { v: f64 }
+
+impl CollectLike for FltBox {
+    type Item = f64
+    fn get(self): f64 {
+        self.v
+    }
+}
+
+struct GenBox<T> { v: T }
+
+impl<T> CollectLike for GenBox<T> {
+    type Item = T
+    fn get(self): T {
+        self.v
+    }
+}
+
+fn main() {
+    let a = IntBox { v: 7 }
+    let ai = a.collect()
+    println(ai[0])
+
+    let b = FltBox { v: 2.5 }
+    let bi = b.collect()
+    println(bi[0])
+
+    let g: GenBox<i32> = GenBox { v: 9 }
+    println(g.get())
+    let h: GenBox<str> = GenBox { v: "hi" }
+    println(h.get())
+}

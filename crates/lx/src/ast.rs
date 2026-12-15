@@ -136,10 +136,25 @@ pub enum VariantFields {
 }
 
 #[derive(Debug, Clone)]
+pub struct AssocDecl {
+    pub name: String,
+    /// trait 上的默认绑定（`type Item = u32;`）；v1 预留，默认体回落暂不使用。
+    pub default: Option<Type>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AssocBinding {
+    pub name: String,
+    pub ty: Type,
+}
+
+#[derive(Debug, Clone)]
 pub struct TraitDecl {
     pub is_pub: bool,
     pub name: String,
     pub methods: Vec<FnSig>,
+    /// trait 声明的关联类型：`type Item;` 或 `type Item = u32;`。
+    pub assocs: Vec<AssocDecl>,
 }
 
 #[derive(Debug, Clone)]
@@ -162,6 +177,8 @@ pub struct ImplBlock {
     /// 由 `#[derive(...)]` 展开出来的合成 impl（`lx doc` 不展示，且 sema 对派生
     /// 出来的 Eq 做字段类型预检）
     pub derived: bool,
+    /// 关联类型绑定：`type Item = u32;`，对应 trait 上的 `type Item;`。
+    pub assocs: Vec<AssocBinding>,
 }
 
 #[derive(Debug, Clone)]
@@ -1312,6 +1329,7 @@ pub fn lower_struct_methods(prog: Program) -> Program {
                         trait_path: None,
                         methods,
                         derived: false,
+                        assocs: Vec::new(),
                     }));
                 }
             }

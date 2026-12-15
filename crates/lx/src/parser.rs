@@ -995,10 +995,26 @@ impl Parser<'_, '_> {
         self.separators();
         self.expect(Tok::LBrace, "`{`")?;
         let mut methods = Vec::new();
+        let mut assocs = Vec::new();
         loop {
             self.separators();
             if self.eat(&Tok::RBrace) {
                 break;
+            }
+            // `type Item;` / `type Item = u32;`：`type` 是上下文关键字。
+            if matches!(self.tok(), Tok::Ident(n) if n == "type")
+                && matches!(self.tok_at(1), Tok::Ident(_))
+            {
+                self.bump();
+                let name = self.ident("关联类型名")?;
+                let default = if self.eat(&Tok::Eq) {
+                    Some(self.ty()?)
+                } else {
+                    None
+                };
+                self.eat(&Tok::Semi);
+                assocs.push(AssocDecl { name, default });
+                continue;
             }
             self.expect(Tok::Fn, "`fn`")?;
             let mname = self.ident("方法名")?;
@@ -1027,6 +1043,7 @@ impl Parser<'_, '_> {
             is_pub,
             name,
             methods,
+            assocs,
         }))
     }
 
@@ -1055,10 +1072,23 @@ impl Parser<'_, '_> {
         self.separators();
         self.expect(Tok::LBrace, "`{`")?;
         let mut methods = Vec::new();
+        let mut assocs = Vec::new();
         loop {
             self.separators();
             if self.eat(&Tok::RBrace) {
                 break;
+            }
+            // `type Item = u32;`：关联类型绑定。
+            if matches!(self.tok(), Tok::Ident(n) if n == "type")
+                && matches!(self.tok_at(1), Tok::Ident(_))
+            {
+                self.bump();
+                let name = self.ident("关联类型名")?;
+                self.expect(Tok::Eq, "`=`")?;
+                let ty = self.ty()?;
+                self.eat(&Tok::Semi);
+                assocs.push(AssocBinding { name, ty });
+                continue;
             }
             methods.push(self.fn_decl(false, Vec::new())?);
         }
@@ -1068,6 +1098,7 @@ impl Parser<'_, '_> {
             trait_path,
             methods,
             derived: false,
+            assocs,
         }))
     }
 
