@@ -87,7 +87,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
-| 诊断码拆分 + `.runtime/` 清理：`catch` 绑定名与外层重名从 LX0307 拆出独立码 LX0312（`errdefer` 独占 LX0307），LX0305/0306/0312 补登进 SPEC §17 码表与附录 §21.9，22.reference 由 refgen 重生成；另把误提交的 `.runtime/` 运行时暂存从索引移除并加入 `.gitignore` | mavis | doubao | 12-15 | 待回填 |
+| 诊断码拆分 + `.runtime/` 清理：`catch` 绑定名与外层重名从 LX0307 拆出独立码 LX0312（`errdefer` 独占 LX0307），LX0305/0306/0312 补登进 SPEC §17 码表与附录 §21.9，22.reference 由 refgen 重生成；另把误提交的 `.runtime/` 运行时暂存从索引移除并加入 `.gitignore` | mavis | doubao | 12-15 | `8c6c3e3`（实现）、`9198e88`（并入 main，CI run 49484856273 七 job 全绿，main 867 = 649 + 218） |
 | `catch` 作为后缀关键字绑住前置表达式（原 P1 `try { … } catch { … }` 行，12-15 作者拍板砍掉 `try` 前缀）：三种形状 `expr catch (e) { … }`、`{ … } catch (e) { … }`、值通道的 `expr or { … }`；`catch (e)` 绑 panic 载荷 `str`，`catch { }` 不绑；块类型须等于左侧类型（LX0306），绑定与外层重名报 LX0307、跨 `.await` 报 LX0305；codegen 用 `__extension__ ({ … })` 语句表达式 + `lx_unwind_frame`/`lx_setjmp` 降落垫，绑定直接映到 `lx_panic_msg`（不复制、不新开根）；SPEC §6.21（v0.58）、教程 §16.7、tree-sitter `catch_expression` + 语料 1 段、zed/vscode 关键字；测试 `catch` 6 例（总数 855 = 649 + 206） | mavis | doubao | 12-15 15:20 | `f8e9bbd`（实现）、`1f036c1`（并入 main，CI run 49479722983 七 job 全绿，main 866 = 649 + 217） |
 | `match` 臂变体短写：省略枚举名直接写变体名（`match k { Row => … }`，MoonBit 式裸构造子名，纯按被匹配值类型解析）：首字母大写才当变体、小写仍是绑定；短写与全名可混用、穷尽性一并计入；被匹配值不是枚举或没有该变体报 `LX0209`；只作用于模式位置，构造仍要全名。parser / fmt / tree-sitter / modnames 零改动 | coze-agent | wb/match-short | 12-15 | 6302101 |
 
