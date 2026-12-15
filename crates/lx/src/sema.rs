@@ -2502,6 +2502,17 @@ impl Checker {
         }
     }
 
+    /// §6.8.9：`?` 产出的成功值要不要与返回类型兼容。
+    ///
+    /// `()` 是例外：`f()?;` 这种「只关心成功/失败、不关心成功值」的写法在返回
+    /// `Result<T, E>` 的函数里很常见（`T` 不是 `()` 也一样）。此时 `?` 产出的
+    /// `()` 只能被丢弃——真要拿它当值用，使用点会照常报类型不匹配。
+    fn try_value_compatible(&self, got: &Ty, want: &Ty) -> bool {
+        // 源码里的 `()` 类型解析成空元组，写出来的 `Ty::Unit` 也要算
+        let unit = matches!(got, Ty::Unit) || matches!(got, Ty::Tuple(v) if v.is_empty());
+        unit || self.compatible(got, want)
+    }
+
     fn expect(&mut self, got: &Ty, want: &Ty, what: &str) {
         if !self.compatible(got, want) {
             self.future_mismatch(got, want, what);
@@ -3883,7 +3894,7 @@ impl Checker {
                                         self.ret_ty.render()
                                     ),
                                 );
-                            } else if !self.compatible(&args[0], &ra[0]) {
+                            } else if !self.try_value_compatible(&args[0], &ra[0]) {
                                 self.err(
                                     "LX0211",
                                     format!(
@@ -3916,7 +3927,7 @@ impl Checker {
                     Ty::Named { name, args } if name == "Option" && args.len() == 1 => {
                         match &self.ret_ty {
                             Ty::Named { name: rn, args: ra } if rn == "Option" && ra.len() == 1 => {
-                                if !self.compatible(&args[0], &ra[0]) {
+                                if !self.try_value_compatible(&args[0], &ra[0]) {
                                     self.err(
                                         "LX0211",
                                         format!(
