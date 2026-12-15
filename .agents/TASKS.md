@@ -9,6 +9,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| `match` 臂变体短写：省略枚举名直接写变体名（`match k { Row => … }`，MoonBit 式裸构造子名；口径 12-15 定为**不加点前缀**，纯按被匹配值类型解析） | coze-agent | wb/match-short | 12-15 13:40 | `crates/lx/src/sema.rs`、`crates/lx/src/codegen.rs`、`docs/design/SPEC-CORE.md` §3、`tests/core/` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -51,7 +52,6 @@
 | P2 | 工具链 lint 线②：丢弃错误的行内豁免审计（照搬 V 侧 orlint 的三层机制）。① `lx doc --strict` 已落地归档（12-15），此条只剩 ② | 小 | `crates/lx/src/sema.rs`、新增 `crates/lx/src/lint.rs`、`.github/workflows/ci.yml` | 12-14 MoonBit + vlang 两轮评估合并登记，共用「先告警不阻断 → 存量补齐转门禁」机制；① pub 项缺文档告警已先行落地，见已完成表。`moonui-port-probe/OR-POLICY.md` 给了一套可直接落地的三层机器闸：行内标记要求丢弃错误的语句**同一行末尾**带 `// ok-to-drop: <kind>`（理由很硬：行号会漂，集中白名单文件里写 `ownership.v:288` 任何人插一行就指向别处，且「删一条豁免」与「新增一处丢弃」会互相掩盖）；kind 限 `cleanup` / `error-slot-taken` / `no-channel` / `logging` 四值，其中 `no-channel` 还要求同文件存在上报调用作补偿；**判据文件（`*_test.lx`、`tests/`）零容忍，带标记也红**；再加计数阈值——单点是例外，成片出现就是错误处理被系统性绕过。最合 lx 胃口的纪律：**白名单的目标是让自己的条目归零**。验收：先以告警形态进 `lx check`，不阻断 | 
 | P3 | 泛型类型别名 `type Text[T] = Widget[T]` | 中 | `crates/lx/src/parser.rs`、`sema.rs`、`modnames.rs` | 12-14 MoonBit 借鉴评估新增，**自带一条现成的踩坑记录**（MoonUI 在 `declarative.mbt` 头注里详细记了为什么放弃）：别名是透明的，方法登记键是（所有者, 名），别名在登记前先被归一化回目标类型，第二个定义必撞重复定义错（**签名不同也拦不住，因为登记不看签名**）；且调用侧的限定符同样被擦除，`Button::new` 会静默命中 `Text::new` 的定义体。所以 lx 若做别名，**建议先只做「不参与方法登记」的纯书写别名**，别顺手开限定构造族；`impl Text` 支持与否要先定。**12-14 vlang 一轮已拆出安全子集**：不带方法的**函数类型别名**另立一条（见下方 P2），那部分不涉方法登记，可以先做；本条只留「带方法的具名别名」等设计 |
 | P2 | 集合初始化字面量：按长度 + 初值构造（V 的 `[]bool{len: n, init: false}`） | 小 | `core/vec.lx`、`crates/lx/src/sema.rs`、`codegen.rs` | 12-14 vlang 借鉴评估新增。lx 现状实测无任何 `len:`/`init:` 形态（SPEC §3 与 08.collections.md 全无），建位图/占位表/固定窗口只能 `Vec::new()` + 循环 `push`，或写死字面量。**优先做成 `core` 里的构造方法/组合子而不是新语法**（成本低的多的多，也不进 EBNF 而丢向后兼容性）；要动语法得先定与定长数组 `[T; N]` 字面量的关系。坑：非 `copy` 元素给不了统一初值（同 `fill` 要复制元素的口径），得配一个按下标构造的闭包形态才算完整 |
-| P2 | `match` 臂里省略类型名的变体写法（V 的 `.row`/`.spacer` 等价 `Kind::Row`） | 中 | `crates/lx/src/parser.rs`、`sema.rs`、`docs/design/SPEC-CORE.md` §3 | 12-14 vlang 借鉴评估新增。V 里 `match k { .row, .spacer { true } else { false } }` 是真语法；lx 现在必须写全名（`Option::Some(x)`、`Shape::Circle { r }`），教程 10/15 章满屏全名。被匹配值的类型在 `match` 处已知，可安全推断。**依赖「期望类型向下传播到模式」这条链**，与已知限制 5（泛型不从返回类型反推）、P3 类型转换表是同一类基建，别单独硬做；有载荷的变体 `.Some(x)` 要一并支持才算完整 |
 > 表中 xiaobai 12-12 提的三条：`async fn main`、`lx run` 吞信号已完成，unit 文案仍在 P2（原文保留）。
 > 其余候选来自 README「已知限制」逐条核对、本会话 `iter_mut` 的遗留（闭包 `&mut` 形参、逃逸收紧）、以及 CI/工具链现状。
 > 12-13「距离完整语言还差什么」盘点：新增 9 条（P1 文件 I/O；P2 trait/整数/教程 match 措辞；P3 标准库广度/FFI/包管理/GC/async drop），备注标「全局差距盘点新增」；已在表的候选（如 P0 `&mut` 逃逸、Unicode、类型转换表）不重复登记。

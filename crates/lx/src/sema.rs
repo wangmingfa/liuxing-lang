@@ -3871,6 +3871,24 @@ impl Checker {
         }
     }
 
+    /// 具名变体模式（`E::V { … }` 或短写 `V { … }`）的目标枚举与变体名。
+    ///
+    /// 短写的枚举名直接取被匹配值类型本身——纯类型驱动，不去全局猜名字。
+    /// 普通结构体名优先：`self.structs` 里能查到就按结构体模式走（那里还会校验
+    /// 被匹配值确实是该结构体），查不到才落到这里当变体。
+    fn struct_pat_variant_target(&self, path: &Path, dty: &Ty) -> Option<(String, String)> {
+        let vname = path.last().cloned().unwrap_or_default();
+        if path.len() >= 2 {
+            return Some((path[path.len() - 2].clone(), vname));
+        }
+        match dty {
+            Ty::Named { name: tn, .. } if self.enum_key_of(tn).is_some() => {
+                Some((tn.clone(), vname))
+            }
+            _ => None,
+        }
+    }
+
     /// 结构体模式：字段名对齐；不带 `..` 时必须写全所有字段
     fn bind_struct_pat(
         &mut self,
@@ -3898,9 +3916,7 @@ impl Checker {
                 }
             }
             info.fields
-        } else if path.len() >= 2 {
-            let ename = path[path.len() - 2].clone();
-            let vname = path[path.len() - 1].clone();
+        } else if let Some((ename, vname)) = self.struct_pat_variant_target(path, &dty) {
             // 短名兜底：`Ordering::Less` 在 core 模块里
             let ekey = self.enum_key_of(&ename);
             match dty {
@@ -3935,6 +3951,19 @@ impl Checker {
                     return;
                 }
             }
+        } else if path.len() < 2 {
+            // 短写但被匹配值不是枚举：`V { … }` 既不是结构体名，也取不到枚举名
+            if matches!(dty, Ty::Error) {
+                return;
+            }
+            self.err(
+                "LX0209",
+                format!(
+                    "`{name}` 是具名变体短写，需要被匹配值是枚举，实际是 {}",
+                    dty.render()
+                ),
+            );
+            return;
         } else {
             self.err("LX0207", format!("未知类型 `{name}`"));
             return;
@@ -3974,17 +4003,47 @@ impl Checker {
 
     fn bind_variant_pat(&mut self, path: &Path, fields: Option<&[Pat]>, ty: &Ty) {
         let variant = path.last().cloned().unwrap_or_default();
-        if path.len() < 2 {
-            self.err("LX0209", format!("未限定的变体模式 `{variant}`"));
-            return;
-        }
-        // 枚举前缀可以是模块路径（`@m::C::Red`），先折成全路径键
-        let enum_name = self
-            .path_keys(&path[..path.len() - 1])
-            .into_iter()
-            .find(|k| self.enums.contains_key(k))
-            .or_else(|| self.enum_key_of(&path[path.len() - 2]))
-            .unwrap_or_else(|| path[path.len() - 2].clone());
+        // 枚举前缀可以是模块路径（`@m::C::Red`），先折成全路径键。
+        //
+        // 短写（`Row`）没有前缀，枚举名只能从被匹配值类型取：纯类型驱动，
+        // 不做「全局变体名索引」那套猜测（对齐 MoonBit 的
+        // 「when `tree` has a known type」——lx 没有构造子进作用域的机制，
+        // 建全局索引还要处理跨模块同名歧义，收益不值）。
+        let enum_name = if path.len() < 2 {
+            let dty = strip_ref(ty);
+            if matches!(dty, Ty::Error) {
+                return;
+            }
+            let Ty::Named { name: tn, .. } = &dty else {
+                self.err(
+                    "LX0209",
+                    format!(
+                        "`{variant}` 是变体短写，需要被匹配值是枚举，实际是 {}",
+                        dty.render()
+                    ),
+                );
+                return;
+            };
+            match self.enum_key_of(tn) {
+                Some(k) => k,
+                None => {
+                    self.err(
+                        "LX0209",
+                        format!(
+                            "`{variant}` 是变体短写，但被匹配值类型 {} 不是枚举",
+                            dty.render()
+                        ),
+                    );
+                    return;
+                }
+            }
+        } else {
+            self.path_keys(&path[..path.len() - 1])
+                .into_iter()
+                .find(|k| self.enums.contains_key(k))
+                .or_else(|| self.enum_key_of(&path[path.len() - 2]))
+                .unwrap_or_else(|| path[path.len() - 2].clone())
+        };
         if enum_name.contains("::") {
             let span = self.cur_span;
             if !self.require_visible(&enum_name, span, "类型") {
