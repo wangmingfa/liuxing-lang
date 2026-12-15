@@ -416,8 +416,26 @@ impl Parser<'_, '_> {
     fn item(&mut self) -> PResult<Item> {
         let attrs = self.attrs()?;
         let mut is_pub = false;
+        let mut pub_all = false;
         if self.eat(&Tok::Pub) {
             is_pub = true;
+            // `pub(all)`：一键公开 struct 全部字段 / enum 全部变体的字段。
+            // 只认这一个括号参数（v0 不做 `pub(crate)` 等其它可见性修饰）。
+            if self.eat(&Tok::LParen) {
+                match self.tok().clone() {
+                    Tok::Ident(n) if n == "all" => {
+                        self.bump();
+                    }
+                    _ => {
+                        return self.error(
+                            "LX0297",
+                            "`pub(…)` 只支持 `pub(all)`；v0 不做 `pub(crate)` 等其它可见性修饰",
+                        );
+                    }
+                }
+                self.expect(Tok::RParen, "`)`")?;
+                pub_all = true;
+            }
         }
         let is_copy = self.eat(&Tok::Copy);
         // §17.2：`unsafe share struct/enum` —— 唯一的手写 share 入口。
@@ -428,6 +446,9 @@ impl Parser<'_, '_> {
         {
             self.pos += 2;
             is_unsafe_share = true;
+        }
+        if pub_all && !matches!(self.tok(), Tok::Struct | Tok::Enum) {
+            return self.error("LX0297", "`pub(all)` 只能用在 `struct` 或 `enum` 前");
         }
         match self.tok().clone() {
             Tok::Trait
@@ -462,8 +483,8 @@ impl Parser<'_, '_> {
                 ));
                 Err(PErr { span })
             }
-            Tok::Struct => self.struct_decl(is_pub, is_copy, is_unsafe_share),
-            Tok::Enum => self.enum_decl(is_pub, is_copy, is_unsafe_share),
+            Tok::Struct => self.struct_decl(is_pub, pub_all, is_copy, is_unsafe_share),
+            Tok::Enum => self.enum_decl(is_pub, pub_all, is_copy, is_unsafe_share),
             Tok::Trait => self.trait_decl(is_pub),
             Tok::Impl => self.impl_block(),
             Tok::Mod => self.mod_decl(),
@@ -638,14 +659,20 @@ impl Parser<'_, '_> {
         })
     }
 
-    fn struct_decl(&mut self, is_pub: bool, is_copy: bool, is_unsafe_share: bool) -> PResult<Item> {
+    fn struct_decl(
+        &mut self,
+        is_pub: bool,
+        pub_all: bool,
+        is_copy: bool,
+        is_unsafe_share: bool,
+    ) -> PResult<Item> {
         let span = self.span();
         self.expect(Tok::Struct, "`struct`")?;
         let name = self.ident("结构体名")?;
         let generics = self.generics()?;
         self.separators();
         let mut methods = Vec::new();
-        let fields = if self.eat(&Tok::LBrace) {
+        let mut fields = if self.eat(&Tok::LBrace) {
             let mut fs = Vec::new();
             loop {
                 self.separators();
@@ -693,6 +720,12 @@ impl Parser<'_, '_> {
             }
             fs
         };
+        // `pub(all)` 在解析期展开成逐字段 `pub`（不新增 AST 字段）。
+        if pub_all {
+            for f in &mut fields {
+                f.is_pub = true;
+            }
+        }
         Ok(Item::Struct(StructDecl {
             span,
             is_pub,
@@ -713,7 +746,13 @@ impl Parser<'_, '_> {
         Ok(FieldDecl { is_pub, name, ty })
     }
 
-    fn enum_decl(&mut self, is_pub: bool, is_copy: bool, is_unsafe_share: bool) -> PResult<Item> {
+    fn enum_decl(
+        &mut self,
+        is_pub: bool,
+        pub_all: bool,
+        is_copy: bool,
+        is_unsafe_share: bool,
+    ) -> PResult<Item> {
         let span = self.span();
         self.expect(Tok::Enum, "`enum`")?;
         let name = self.ident("枚举名")?;
@@ -770,6 +809,16 @@ impl Parser<'_, '_> {
             self.separators();
             self.expect(Tok::RBrace, "`}`")?;
             break;
+        }
+        // `pub(all)` 展开成变体结构体字段的 `pub`（元组载荷没有字段可见性）。
+        if pub_all {
+            for v in &mut variants {
+                if let VariantFields::Struct(fs) = &mut v.fields {
+                    for f in fs {
+                        f.is_pub = true;
+                    }
+                }
+            }
         }
         Ok(Item::Enum(EnumDecl {
             span,
