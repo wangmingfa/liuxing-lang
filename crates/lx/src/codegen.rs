@@ -12363,12 +12363,17 @@ static void __N___clear(__N__ *m) {
     }
 
     fn variant_def_in(&self, ename: &str, path: &[String]) -> Option<(String, usize, VariantDef)> {
-        if path.len() != 2 {
-            return None;
-        }
+        // 枚举名由调用方从值的 C 类型给出，所以短写（`Row`，只有一段）和全名
+        // （`Kind::Row`，两段）都能落到同一张变体表上；构造位置不带枚举名的
+        // 表达式仍走 `path.len() != 2` 的老路（那里没有值类型可依）。
+        let vname = match path.len() {
+            1 => path[0].clone(),
+            2 => path[1].clone(),
+            _ => return None,
+        };
         let full = self.qualified_type_name(ename)?;
         let def = self.enums.get(&full)?;
-        let idx = def.variants.iter().position(|v| v.name == path[1])?;
+        let idx = def.variants.iter().position(|v| v.name == vname)?;
         Some((full, idx, def.variants[idx].clone()))
     }
 
