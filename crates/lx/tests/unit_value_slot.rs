@@ -70,3 +70,14 @@ fn unit_state_machine_local() {
 fn unit_drop_hoist_local() {
     assert_case("unit_drop_hoist.lx", "1\n7\n5\n");
 }
+
+/// 多行兜底体用块表达式：`let x = { 多条语句; 尾表达式 }` 有值，块内 `?` 早退
+/// 退出的是外层函数（此处 `work` 返回 `Result<i32, str>`，而 `fail` 的成功值是
+/// `()`——只取成败、丢弃成功值，此前误报 LX0211）。
+#[test]
+fn block_expr_body_discards_unit_try_value() {
+    let (code, stdout, stderr) = run_case("block_expr_body.lx");
+    let want = "3\n提交前\n回滚\n失败：失败\n";
+    assert_eq!(stdout, want, "stderr:\n{stderr}");
+    assert_eq!(code, Some(0), "stderr:\n{stderr}");
+}

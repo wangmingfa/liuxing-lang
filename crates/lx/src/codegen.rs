@@ -13809,9 +13809,16 @@ static void __N___clear(__N__ *m) {
                     } else {
                         format!("{tmp}.u.Ok.f0")
                     };
+                    // 错误载荷只搬 `.Err` 那一支：`u` 是覆盖所有变体的共用
+                    // 联合，成功类型不同（`Result<(), E>` 的 `?` 用在返回
+                    // `Result<T, E>` 的函数里）时两边 Ok 载荷布局不一致，
+                    // 整体拷贝 `u` 会让 C 报 incompatible type；错误类型按
+                    // §6.8.9 必须一致，所以 `.Err` 的结构是同一份，用 `memcpy`
+                    // 搬它避开变体名/字段名差异。
+                    let ret_tmp = format!("_rtry{id}");
                     return (
                         format!(
-                            "__extension__ ({{ {oname} {tmp} = {x}; if ({tmp}.tag != {ok}) {{ {dsp} return (({rname}){{ .tag = {rerr}, .u = {tmp}.u }}); }} {val}; }})"
+                            "__extension__ ({{ {oname} {tmp} = {x}; if ({tmp}.tag != {ok}) {{ {dsp} {rname} {ret_tmp}; {ret_tmp}.tag = {rerr}; memcpy(&{ret_tmp}.u.Err, &{tmp}.u.Err, sizeof {ret_tmp}.u.Err); return {ret_tmp}; }} {val}; }})"
                         ),
                         Some(elem),
                     );
@@ -21071,9 +21078,9 @@ fn main() {
         let at = c.find("lx_f(void) {").expect("应有 lx_f 定义");
         let body = &c[at..];
         let cleanup = body.find("\"try-cleanup\"").expect("应生成 try-cleanup");
-        let prop = body
-            .find("return ((Result")
-            .expect("应生成 ? 的提前 return");
+        // Result 分支的提前返回是 `_rtryN` 局部（`Ok` 载荷类型可以不兼容，
+        // 错误载荷按变体 memcpy），用 memcpy 定位这一处
+        let prop = body.find("memcpy(&_rtry").expect("应生成 ? 的提前 return");
         assert!(
             cleanup < prop,
             "? 传播前应先执行 defer（cleanup@{cleanup} vs return@{prop}）"
