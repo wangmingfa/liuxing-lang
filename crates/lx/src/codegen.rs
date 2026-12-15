@@ -818,6 +818,9 @@ struct FrCtx {
     token: String,
     /// 本块已登记的字段（槽位名, 类型），按声明顺序
     fields: Vec<(String, CTy)>,
+    /// ③ §9 阶段 4：本块是「空帧」——不压帧、不发 `setjmp`、不登记 GC 作用域
+    /// （判据见 `block_needs_frame`）
+    frameless: bool,
 }
 
 /// ③ §9 阶段 1/2：值槽字段的 C 声明片段。数组必须带维长，
@@ -826,6 +829,62 @@ fn payload_field_decl(t: &CTy, name: &str) -> String {
     match t {
         CTy::Array(elem, Some(n)) => format!("{} {}[{}]", elem.c(), name, n),
         _ => format!("{} {}", t.c_slot(), name),
+    }
+}
+
+/// ③ §9 阶段 4：这个块**要不要**帧装置（`lx_unwind_frame` + `setjmp` + GC 作用域）？
+///
+/// 设计稿 §1.3 事实 3：`while` 体这类块没有任何清理可跑，那套降落垫对它没有语义
+/// 贡献。判据必须同时保证两件事，缺一不可：
+///
+/// 1. **本块不会登记任何清理动作**——`defer`、局部量释放、「已初始化」标志，长的
+///    都是展开时要跑的东西；没有它，降落垫只剩 `lx_cleanup_flush` + rethrow，
+///    而这两条对空报告就是空操作。
+/// 2. **本块不会做任何 GC 登记**——`lx_gc_scope_push/pop` 现在是每个块一对，裁掉
+///    `setjmp` 之后展开路径不会再回到本块执行 pop，留着 push 就会在 `lx_gc_t.mstack`
+///    上白留一格（每展开一次长一格）；判据保证块内不登记根，于是「连 push 一起省」
+///    与原来完全等价。
+///
+/// 判据取**语法白名单**而不是看生成结果：`restore_unwind_to`（`return` / `break` /
+/// `continue` / `?`）在块体生成途中就要知道本层压没压栈，决策必须提前定下来。
+/// 判宽了只是少省几个 `setjmp`；判窄了会漏清理，所以白名单只收「求值不分配、
+/// 不调用、不登记根、不绑定局部量」的形状（`if` / `while` 的分支体是嵌套块，
+/// 各自判各自，不在这里递归）。
+fn block_needs_frame(b: &Block) -> bool {
+    !b.stmts.iter().all(stmt_is_cleanup_free)
+}
+
+fn stmt_is_cleanup_free(st: &Stmt) -> bool {
+    match &st.kind {
+        // 绑定必登记局部量释放（哪怕槽位最后搬进了帧，释放仍是块尾的事）
+        StmtKind::Let { .. } | StmtKind::Defer(_) | StmtKind::For { .. } => false,
+        // 赋值不注销旧值：两边都是「不分配、不调用」的表达式才算干净
+        StmtKind::Assign { place, value, .. } => {
+            expr_is_cleanup_free(place) && expr_is_cleanup_free(value)
+        }
+        StmtKind::Return(e) | StmtKind::Break(e) => e.as_ref().is_none_or(expr_is_cleanup_free),
+        StmtKind::Continue => true,
+        StmtKind::While { cond, .. } => expr_is_cleanup_free(cond),
+        StmtKind::Loop(_) => true,
+        StmtKind::Expr { expr, .. } => expr_is_cleanup_free(expr),
+    }
+}
+
+fn expr_is_cleanup_free(e: &Expr) -> bool {
+    match &e.kind {
+        // 字面量里只有 `Str` 要分配（堆上的字符串），其余是纯值
+        ExprKind::Int { .. } | ExprKind::Float(_) | ExprKind::Char(_) | ExprKind::Bool(_) => true,
+        // 单段路径 = 读一个局部量或形参：不分配、不登记根
+        ExprKind::Path(p) => p.len() == 1,
+        // 取址会生成指向槽位的指针，借用语义先不碰
+        ExprKind::Unary { op, expr } => {
+            matches!(op, UnOp::Neg | UnOp::Not) && expr_is_cleanup_free(expr)
+        }
+        ExprKind::Binary { lhs, rhs, .. } => expr_is_cleanup_free(lhs) && expr_is_cleanup_free(rhs),
+        ExprKind::Cast { expr, .. } | ExprKind::Group(expr) => expr_is_cleanup_free(expr),
+        // 读字段不分配；下标 / 切片可能越界（要 `lx_panic_raise`），不收
+        ExprKind::Field { base, .. } => expr_is_cleanup_free(base),
+        _ => false,
     }
 }
 
@@ -9920,6 +9979,11 @@ static void __N___clear(__N__ *m) {
         if !self.unwind_byval.contains(name) {
             return false;
         }
+        if let Some(f) = self.fr_stack.last() {
+            // ③ §9 阶段 4：被裁成空帧的层不再有值槽落点。判据保证它连 `let` 都没有，
+            // 能走到这里说明判据漏了一条——宁可在编译期炸掉，也不把槽位搬进不存在的帧。
+            assert!(!f.frameless, "§9 阶段 4：被裁成空帧的块要登记值槽 `{name}`");
+        }
         !self.fr_stack.is_empty()
     }
 
@@ -9951,12 +10015,18 @@ static void __N___clear(__N__ *m) {
         // 裸压栈只写了 `prev`，`payload/water/on_heap` 是未初始化的栈垃圾，
         // 把它交给 `lx_frame_release` 会去 `free` 一个野指针。
         // （也正因为如此，无值槽的块压栈、出链、生成的 C 一字不改。）
+        // ③ §9 阶段 4：整层被裁掉的空帧两样都不是——它压根没压栈，所以这里一个字都不发。
+        // ③ §9 阶段 4：被裁成空帧的层根本没压栈，出链也要跳过——少退一层会把外层
+        // 帧顶掉，而清理序列还在接着跑，读到的是别人家的值槽。
         let lo = base.min(self.fr_stack.len());
-        let levels: Vec<bool> = self.fr_stack[lo..]
+        let levels: Vec<(bool, bool)> = self.fr_stack[lo..]
             .iter()
-            .map(|f| !f.fields.is_empty())
+            .map(|f| (!f.fields.is_empty(), f.frameless))
             .collect();
-        for payload in levels.iter().rev() {
+        for (payload, frameless) in levels.iter().rev() {
+            if *frameless {
+                continue;
+            }
             if *payload {
                 let _ = writeln!(out, "{}lx_frame_exit();", self.indent());
             } else {
@@ -10172,6 +10242,10 @@ static void __N___clear(__N__ *m) {
     }
 
     fn gen_block_impl(&mut self, b: &Block, tail_is_return: bool) -> String {
+        // ③ §9 阶段 4：空帧裁剪。判据只看块的语法形态（见 `block_needs_frame`），
+        // 必须**在生成块体之前**定下来：块体里的 `return` / `break` / `continue` / `?`
+        // 会在生成途中调 `restore_unwind_to`，它得知道本层到底压没压栈。
+        let frameless = !block_needs_frame(b);
         // C 侧块本身有 `{ }` 作用域，但 self.env / var_expr / var_cell 是跨语句的表，
         // 必须一起存回。否则块内的同名绑定会在块结束后继续污染外层：
         // 名字解析到已出作用域的槽位，或者按块内的类型去打印块外的变量。
@@ -10192,9 +10266,16 @@ static void __N___clear(__N__ *m) {
         self.fr_stack.push(FrCtx {
             token: fr_token.clone(),
             fields: Vec::new(),
+            frameless,
         });
         let mut s = String::new();
-        self.gc_scope_outer();
+        // ③ §9 阶段 4：裁掉的层连 GC 作用域一起省。展开路径不会再回到本块执行
+        // `lx_gc_scope_pop()`，留着 push 就会在 `lx_gc_t.mstack` 上白留一格
+        // （每展开一次长一格，长到把活根挤掉就是过度保活）；而判据保证本块不登记
+        // 任何根，所以「当它不存在」与「push 了必定有人 pop」完全等价。
+        if !frameless {
+            self.gc_scope_outer();
+        }
         let n = b.stmts.len();
         for (i, st) in b.stmts.iter().enumerate() {
             if tail_is_return && i + 1 == n && self.ret != CTy::Unit {
@@ -10210,15 +10291,52 @@ static void __N___clear(__N__ *m) {
         let fr = self.fr_stack.pop().unwrap_or(FrCtx {
             token: fr_token.clone(),
             fields: Vec::new(),
+            frameless,
         });
         let mut clean = String::new();
-        let rel = if fr.fields.is_empty() {
-            None
+        if frameless {
+            // ③ §9 阶段 4：复核「本块真的一条清理都没登记」。这是编译器自身的不变量，
+            // 破了必须当场炸掉（release 版同样生效），而不是静默少跑清理。
+            let scope = self.defers.pop().unwrap_or_default();
+            assert!(
+                scope.is_empty(),
+                "§9 阶段 4：被裁成空帧的块登记了清理：{:?}",
+                scope.iter().map(|d| d.text.as_str()).collect::<Vec<_>>()
+            );
+            let drops = self.cleanups.pop().unwrap_or_default();
+            assert!(
+                drops.is_empty(),
+                "§9 阶段 4：被裁成空帧的块登记了 {} 条局部量释放",
+                drops.len()
+            );
+            assert!(
+                fr.fields.is_empty(),
+                "§9 阶段 4：被裁成空帧的块登记了帧值槽：{:?}",
+                fr.fields
+                    .iter()
+                    .map(|(n, _)| n.as_str())
+                    .collect::<Vec<_>>()
+            );
+            // 收尾与不裁时是同一段代码：对「没有清理」的报告是空操作，
+            // 只是本块没有帧要出链。
+            let indent = self.indent();
+            let _ = writeln!(clean, "{indent}lx_cleanup_flush(&_lx_rep);");
+            let _ = writeln!(clean, "{indent}LX_RETHROW_IF_PANICKING();");
         } else {
-            Some(format!("lx_frame_release(&_lx_u{fr_token});"))
-        };
-        self.finish_defer_scope(&mut clean, rel.as_deref());
+            let rel = if fr.fields.is_empty() {
+                None
+            } else {
+                Some(format!("lx_frame_release(&_lx_u{fr_token});"))
+            };
+            self.finish_defer_scope(&mut clean, rel.as_deref());
+        }
         let flags = self.block_flags.pop().unwrap_or_default();
+        if frameless {
+            assert!(
+                flags.is_empty(),
+                "§9 阶段 4：被裁成空帧的块登记了已初始化标志：{flags:?}"
+            );
+        }
         self.unwind_depth -= 1;
         self.env = saved_env;
         self.var_expr = saved_var_expr;
@@ -10233,46 +10351,53 @@ static void __N___clear(__N__ *m) {
         // 走同一段代码（C 层靠 if/else 自然落到清理序列，不需要 goto）。
         let indent = self.indent();
         let mut out = String::new();
-        // §5.1：标志必须在 `goto _lx_clean_*` 之前初始化，否则跳过去拿到的是垃圾。
-        // 声明放在块的 setjmp 装置前面，展开与正常退出共用同一批标志。
-        // 必须 `volatile`：C 规定 setjmp 与 longjmp 之间被修改的非 volatile 自动
-        // 变量，longjmp 之后值不确定（clang -O2 会把它回收成 setjmp 时的 0，
-        // 于是展开路径漏掉全部析构；-O0 反而"能跑"，是最容易骗过测试的那种坑）。
-        if !flags.is_empty() {
-            let _ = writeln!(
-                out,
-                "{indent}volatile unsigned char {} = 0;",
-                flags.join(" = 0, ")
-            );
-        }
-        let _ = writeln!(out, "{indent}lx_unwind_frame _lx_u{fid};");
-        if fr.fields.is_empty() {
-            let _ = writeln!(out, "{indent}_lx_u{fid}.prev = lx_unwind_top;");
-            let _ = writeln!(out, "{indent}lx_unwind_top = &_lx_u{fid};");
-        } else {
-            // ③ §9 阶段 1：只含「本块要进链的槽位」的结构体，值槽落在帧 arena
-            let _ = writeln!(out, "{indent}typedef struct lx_frg_{fid} {{");
-            for (fname, ft) in &fr.fields {
-                let _ = writeln!(out, "{indent}    {};", payload_field_decl(ft, fname));
+        // ③ §9 阶段 4：被裁成空帧的层没有任何帧装置——没有声明、没有 prev/top、
+        // 没有 GC 作用域、没有降落垫，块尾也没有 `_lx_clean_*` 与出链（判据见
+        // `block_needs_frame`）。
+        if !frameless {
+            // §5.1：标志必须在 `goto _lx_clean_*` 之前初始化，否则跳过去拿到的是垃圾。
+            // 声明放在块的 setjmp 装置前面，展开与正常退出共用同一批标志。
+            // 必须 `volatile`：C 规定 setjmp 与 longjmp 之间被修改的非 volatile 自动
+            // 变量，longjmp 之后值不确定（clang -O2 会把它回收成 setjmp 时的 0，
+            // 于是展开路径漏掉全部析构；-O0 反而"能跑"，是最容易骗过测试的那种坑）。
+            if !flags.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "{indent}volatile unsigned char {} = 0;",
+                    flags.join(" = 0, ")
+                );
             }
-            let _ = writeln!(out, "{indent}}} lx_frg_{fid};");
-            let _ = writeln!(
-                out,
-                "{indent}lx_frg_{fid} *_fr{fid} = (lx_frg_{fid} *)lx_frame_enter(&_lx_u{fid}, sizeof(lx_frg_{fid}));"
-            );
+            let _ = writeln!(out, "{indent}lx_unwind_frame _lx_u{fid};");
+            if fr.fields.is_empty() {
+                let _ = writeln!(out, "{indent}_lx_u{fid}.prev = lx_unwind_top;");
+                let _ = writeln!(out, "{indent}lx_unwind_top = &_lx_u{fid};");
+            } else {
+                // ③ §9 阶段 1：只含「本块要进链的槽位」的结构体，值槽落在帧 arena
+                let _ = writeln!(out, "{indent}typedef struct lx_frg_{fid} {{");
+                for (fname, ft) in &fr.fields {
+                    let _ = writeln!(out, "{indent}    {};", payload_field_decl(ft, fname));
+                }
+                let _ = writeln!(out, "{indent}}} lx_frg_{fid};");
+                let _ = writeln!(
+                    out,
+                    "{indent}lx_frg_{fid} *_fr{fid} = (lx_frg_{fid} *)lx_frame_enter(&_lx_u{fid}, sizeof(lx_frg_{fid}));"
+                );
+            }
+            let _ = writeln!(out, "{indent}lx_gc_scope_push();");
+            let _ = writeln!(out, "{indent}if (lx_setjmp(_lx_u{fid}.jb) != 0) {{");
+            let _ = writeln!(out, "{indent}    lx_panic_note(&_lx_rep);");
+            let _ = writeln!(out, "{indent}    goto _lx_clean_{fid};");
+            let _ = writeln!(out, "{indent}}}");
         }
-        let _ = writeln!(out, "{indent}lx_gc_scope_push();");
-        let _ = writeln!(out, "{indent}if (lx_setjmp(_lx_u{fid}.jb) != 0) {{");
-        let _ = writeln!(out, "{indent}    lx_panic_note(&_lx_rep);");
-        let _ = writeln!(out, "{indent}    goto _lx_clean_{fid};");
-        let _ = writeln!(out, "{indent}}}");
         out.push_str(&s);
-        let _ = writeln!(out, "{indent}_lx_clean_{fid}:;");
-        if fr.fields.is_empty() {
-            let _ = writeln!(out, "{indent}lx_unwind_top = _lx_u{fid}.prev;");
-        } else {
-            // 出链只动控制流；值槽留到清理跑完再回收（见 finish_defer_scope 的 release）
-            let _ = writeln!(out, "{indent}lx_frame_pop();");
+        if !frameless {
+            let _ = writeln!(out, "{indent}_lx_clean_{fid}:;");
+            if fr.fields.is_empty() {
+                let _ = writeln!(out, "{indent}lx_unwind_top = _lx_u{fid}.prev;");
+            } else {
+                // 出链只动控制流；值槽留到清理跑完再回收（见 finish_defer_scope 的 release）
+                let _ = writeln!(out, "{indent}lx_frame_pop();");
+            }
         }
         out.push_str(&clean);
         out

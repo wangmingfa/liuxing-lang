@@ -239,6 +239,8 @@ enum Kind {
     /// 开启一个表达式位置的关键字（`return` / `break` / `if` …），
     /// 其后的一元 `-`/`+`/`*` 应贴住操作数。
     Keyword,
+    /// 可见性前缀：`pub(all)` 的 `(` 要贴住 `pub`
+    Pub,
     Comment,
     Other,
 }
@@ -285,6 +287,7 @@ fn kind_of(t: &Tok) -> Kind {
         Tok::ColonColon => Kind::PathSep,
         Tok::Dot => Kind::Dot,
         Tok::Question => Kind::Question,
+        Tok::Pub => Kind::Pub,
         Tok::Return
         | Tok::Break
         | Tok::Defer
@@ -414,7 +417,10 @@ fn space_between(prev: &Atom, cur: &Atom) -> bool {
     ) {
         return false;
     }
-    // 开放与限定符后不留空格
+    // 开放与限定符后不留空格；`pub(all)` 的括号贴住 `pub`
+    if prev.kind == Kind::Pub && cur.kind == Kind::Open {
+        return false;
+    }
     match prev.kind {
         Kind::Open | Kind::PathSep | Kind::Dot => return false,
         Kind::BraceOpen => return cur.kind != Kind::BraceClose,
@@ -474,6 +480,17 @@ mod tests {
     fn punctuation_spacing() {
         let src = "fn f( a : i32 , b : i32 ) : i32 { a+b }\n";
         let want = "fn f(a: i32, b: i32): i32 { a + b }\n";
+        assert_eq!(f(src), want);
+    }
+
+    #[test]
+    fn pub_all_paren_stays_attached() {
+        let src = "pub ( all )   struct S { x: i32 }\n\
+                   pub(all) enum E { A { y: i32 } }\n\
+                   fn main() {}\n";
+        let want = "pub(all) struct S { x: i32 }\n\
+                    pub(all) enum E { A { y: i32 } }\n\
+                    fn main() {}\n";
         assert_eq!(f(src), want);
     }
 
