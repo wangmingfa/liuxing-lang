@@ -10919,6 +10919,10 @@ static void __N___clear(__N__ *m) {
             token: String::new(),
             fields: Vec::new(),
             frameless: false,
+            // `catch` 边界自带降落垫（上方 `_lx_c{fid}`），体内 `return` 直接退链，
+            // 不进函数级单帧的分派表
+            chained: true,
+            st: 0,
         });
         self.depth += 1;
         let (x, xt) = self.expr_expect(operand, if unit { None } else { Some(vt.clone()) });
