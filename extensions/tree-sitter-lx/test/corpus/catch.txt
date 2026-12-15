@@ -1,0 +1,31 @@
+==================
+catch：带绑定 / 左侧是调用
+==================
+
+fn main() {
+    let a = load("x") catch (err) { 0 };
+}
+
+---
+
+(source_file
+  (function_item
+    name: (identifier)
+    parameters: (parameters)
+    body: (block
+      (let_statement
+        pattern: (pattern
+          (identifier))
+        value: (catch_expression
+          value: (call_expression
+            function: (identifier)
+            arguments: (arguments
+              (literal
+                (string_literal))))
+          binding: (catch_binding
+            name: (identifier))
+          handler: (block
+            (expression_statement
+              (literal
+                (number_literal)))))))))
+

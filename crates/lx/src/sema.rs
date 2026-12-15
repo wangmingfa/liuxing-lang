@@ -503,6 +503,8 @@ pub struct Checker {
     in_drop_body: usize,
     /// async 上下文深度（§16 E0520；async fn 体检查期间 >0）
     in_async: usize,
+    /// 见到过的 `.await` 次数。`catch` 用它判断左侧是否跨挂起点（§4.2 表）。
+    awaits_seen: usize,
     /// 正在检查 `#[derive(Eq)]` 展开出来的 `eq` 方法体：字段不可比较的错误
     /// 已由 `check_derive_eq_impls` 带字段名报过，这里不重复报 `LX0244`。
     in_derived_eq_body: bool,
@@ -615,6 +617,7 @@ impl Checker {
             try_count: 0,
             in_drop_body: 0,
             in_async: 0,
+            awaits_seen: 0,
             in_derived_eq_body: false,
             cur_async_fn: None,
             task_body_depth: 0,
@@ -4308,6 +4311,58 @@ impl Checker {
                 let m = desugar_or((**operand).clone(), block.clone(), base, e.span);
                 self.expr(&m, expected)
             }
+            ExprKind::Catch {
+                operand,
+                bind,
+                block,
+            } => {
+                // `expr catch (e) { … }`（错误路径设计稿 §4）：panic 边界的值是
+                // 「左侧正常产出的值」或「catch 块的值」，两者类型必须一致。
+                let before = self.awaits_seen;
+                let t = self.expr_nc(operand, None);
+                if self.awaits_seen != before {
+                    // §4.2 表：帧不进状态机（`longjmp` 出不了 C 栈），左侧一旦
+                    // 挂起，左右就分属两个挂起点
+                    self.err(
+                        "LX0305",
+                        "`catch` 的左侧不能跨 `.await`：把 `catch` 收进 `async` 块内部，让左右落在同一个挂起点内",
+                    );
+                }
+                // 绑定与外层重名一律报错，不做静默遮蔽（§4.1 规则 3 的反面：
+                // `catch (e)` 的 `e` 是块内新绑定，遮蔽外层只会让读者误会）
+                self.scope_locals.push(self.locals.len());
+                self.scopes.push(HashMap::new());
+                if let Some(name) = bind {
+                    if self.lookup_local(name).is_some() {
+                        self.err(
+                            "LX0307",
+                            format!("`catch ({name})` 与外层已有的 `{name}` 重名，换一个绑定名"),
+                        );
+                    }
+                    self.declare_local(name, Ty::Str, false, false, self.cur_span);
+                }
+                // 左侧发散（`{ return 1 }`）时没有「正常产出的值」可对齐，
+                // 整体类型就取 catch 块的类型，不拿 `!` 去要求块尾
+                let diverges = matches!(t, Ty::Never);
+                let bt = self.block(block, if diverges { None } else { Some(&t) });
+                self.scope_locals.pop();
+                self.scopes.pop();
+                if diverges {
+                    bt
+                } else {
+                    if !self.compatible(&bt, &t) {
+                        self.err(
+                            "LX0306",
+                            format!(
+                                "`catch` 块的值类型 {} 与左侧表达式的 {} 不一致",
+                                bt.render(),
+                                t.render()
+                            ),
+                        );
+                    }
+                    t
+                }
+            }
             ExprKind::Try(inner) => {
                 self.try_count += 1;
                 let t = self.expr(inner, None);
@@ -4760,6 +4815,7 @@ impl Checker {
                 }
             }
             ExprKind::Await { base } => {
+                self.awaits_seen += 1;
                 // 句柄上的 await：同步阻塞等待（决定 B 偏差），任意上下文合法
                 // （M3/M4 已发布语义）。§16.3 E0404 只约束匿名 Future 的 await。
                 let bt = self.expr(base, None);
