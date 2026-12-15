@@ -9,7 +9,6 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| 工具链 lint 线②：丢弃错误的行内豁免审计——行内 `// ok-to-drop: <kind>` 抑制 `W0121`；原因限 `cleanup`/`error-slot-taken`/`no-channel`/`logging`；判据文件（`*_test.lx`/`*_wbtest.lx`/`tests/`）零容忍；单文件豁免数超阈值告警（成片出现＝错误处理被系统性绕过）；`no-channel` 需同文件有上报调用作补偿 | mavis | mavis/ok-to-drop | 12-15 13:05 | `crates/lx/src/lint.rs`（新增）、`crates/lx/src/main.rs`、`lsp.rs`、`docmd.rs`、`docs/design/SPEC-CORE.md`、`docs/design/流星语言错误路径设计-v1.md`、`.github/workflows/ci.yml` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -92,6 +91,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| 工具链 lint 线②：丢弃错误的行内豁免审计——行内 `// ok-to-drop: <原因>` 压掉 `W0121`（原因限 cleanup/error-slot-taken/no-channel/logging）；判据文件（`*_test.lx`/`*_wbtest.lx`/`tests/` 目录）零容忍报 W0124，原因非法报 W0123，`no-channel` 缺同文件上报调用报 W0126，单文件豁免超 3 处报 W0125 | mavis | mavis/ok-to-drop | 12-15 13:40 | `71ed2c9`（实现：新增 `crates/lx/src/lint.rs` 做源码侧后置审计——语义阶段看不到源码，`W0121` 照发、由各入口按标记改判；多模块按 `SourceMap` 归位到**原文件**判（`module.rs` 新增 `origin()`），判据文件与阈值都按原文件算；接入 `lx check`/`build`/`run`/`test`/文档代码块/LSP；「上报调用」按命名约定判定（函数名含 report/log/warn）——lx 尚无日志 API，口径写进文档；`crates/lx/tests/ok_to_drop.rs` 7 例 + `lint.rs` 13 例；合并 origin/main（对方 errdefer 已合 main）后 849 项全绿（649 库内 + 200 集成），文档门禁/`reference --check`/双 fmt/tree-sitter 23 例全绿；SPEC 升 v0.57（v0.56 归 errdefer）、教程 15 §15.8 新增小节、附录 21.9 补四条诊断码、README、CI 加「丢弃豁免审计」门禁同步） |
 | `errdefer <expr>`：仅错误/panic 退出路径执行的清理（与 `defer` 对称）：`errdefer` 升为关键字，块内形状同 `defer`（参数须为调用、返回 `()` 或 `Result<(), E>`，否则 LX0210/LX0211），顶层报 `LX0307`；正常路径不跑（块尾、`return`、`break`、`continue`），`?` 早退与 panic 展开才跑，同层顺序「逆序 `defer` → 逆序 `errdefer` → 释放局部量」，内层先于外层；`?` 早退先构造错误值并挂 GC 根再清理（设计稿 §5.3）；降落垫用块级 `volatile` 标志区分进出，async 状态机/spawn 任务/drop hoist 路径同步。`W0122` 块内无错误退出路径告警（只告警不阻断）。工具链同步：LSP 补全词表、tree-sitter grammar+corpus+`lx.wasm`、Zed/VS Code 高亮。验证：`tests/core/errdefer.lx` + `tests/errdefer.rs` 8 例（panic 展开、W0122、LX0307/LX0210/LX0211、fmt 幂等、`--split` 一致、async 状态机 panic），829 项全绿（636 库内 + 193 集成）；docs verify 0 不符、reference/双 fmt 一致。文档：SPEC 升 v0.56（§2.3/§3.2/§6.10/§7.2/§13/§17）、教程 02/16.6/21、refgen 模板与 22 章、README 同步 | workbuddy-agent | wb/errdefer | 12-15 14:50 | `39bba6a` |
 | `m[k]` 作 Map 下标（下标是键，取出来的是值）：`Map<K,V>` 支持下标读——下标按**键类型 K** 检查（不符报 LX0211），取出来的是**值类型 V**、按值拷出（与 `Vec` 下标同口径，非引用）；键不存在时 panic（走 panic 通道：照常跑 `defer`/`drop`，退出码 101，`catch` 落地后可接住，消息指向 `get`/`get_or` 两条正路）；v1 只支持读，`m[k] = v` 报 LX0203，写入用 `insert`。sema 新增 `map_key_ty`/`index_expr` 统一三处 Index 分支（`expr`/`place_read`/`place_write`），Map 的下标是查表、访问记在基址上而非 `[]` 段；codegen 生成 `__extension__ ({ … })`：拷一份句柄、`_slot` 查槽位、未命中 `lx_panic_raise`、命中把值拷出来。回归 `tests/core/map_subscript.lx`（整数/str/char/bool 键；值是标量/str/struct；参与运算与方法调用；`&Map` 接收者；形参按值；闭包捕获；读后表照常用）+ `map_subscript_missing.lx`（缺键 panic），`core_std` 2 例；821 项测试全绿（合并 origin/main 后 821 = 636 + 185），文档门禁/`reference --check`/双 fmt 全绿，`--split` 与 GC 压力另跑通；SPEC 升 v0.55（§8.4 补口径与示例）、教程 08 §8.9「取值四条路」、README 同步 | mavis | mavis/map-subscript | 12-15 12:45 | `18e44a7` |
 | 错误路径设计稿实施第 1 步：`let _ = expr` 求值并丢弃（codegen 复用语句位置丢弃路径）+ 语句位置裸丢弃 `Result`/`Option` 的 `W0121` 告警（只报告不阻断） | coze-agent | wb/let-discard | 12-15 12:40 | `a9073bd`（examples/ 与 core/ 存量 W0121 = 0） |
