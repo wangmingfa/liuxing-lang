@@ -9,6 +9,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| P2 `Map`/`Set` 结构体键步骤 4：文档收口——把四步（语义层拦不合格键 / 手写 `impl Hash` / `#[derive(Hash)]`）的口径与已知限制收成一处 | doubao-agent | docs/mapkey-doc | 12-15 18:36 | `docs/design/SPEC-CORE.md`、`docs/design/流星语言MapSet键设计-v1.md`、`docs/tutorial/08.collections.md`、`docs/tutorial/12.traits.md`、`docs/tutorial/21.appendix.md`、`README.md` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -26,7 +27,6 @@
 
 | 优先级 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- | --- |
-| P2 | `Map`/`Set` 结构体键步骤 4：文档收口——把四步（语义层拦不合格键 / 手写 `impl Hash` / `#[derive(Hash)]`）的口径与已知限制收成一处 | 小 | `docs/design/SPEC-CORE.md`、`docs/design/流星语言MapSet键设计-v1.md`、`docs/tutorial/08.collections.md`、`docs/tutorial/21.appendix.md`、`README.md` | 12-15 步骤 1–3 已落地，各文档也随实现同步过（SPEC §3.1/§8.4/§17、教程 08 §8.9.1、附录 21、README、参考手册、设计稿）。步骤 4 剩下的缺口是**跨文档的收口**：把「相等的键必须哈希相同是契约、编译器不验证、v1 不做运行期检测」「泛型 struct / 元组 struct 键 v1 不支持」这两条已知限制在 SPEC / 教程 / 附录 / 设计稿之间对齐成同一口径，并复核参考手册与 SPEC 码表一致 |
 | P2 | sema unit 值错误文案自相矛盾：`let u = f()` 后 `g(u)` 报「期望 `()`，实际 `()`」 | 小 | `crates/lx/src/sema.rs` | 用户 12-12 明确「本轮不动」；边界一句话：unit 能绑不能传，文案就按这句写（xiaobai 提，原文保留） |
 | P2 | trait 能力有限：无 `dyn Trait`、关联类型、默认方法体、trait 继承（教程 12.traits.md:105、18.runtime.md:69；SPEC D-05 明确 v0 不做 trait object） | 大 | `crates/lx/src/sema.rs`、`codegen.rs`、`docs/design/SPEC-CORE.md` | 12-13 全局差距盘点新增；设计先行：单态化下 `dyn Trait` 要引入 vtable 与胖指针，是 P3 级改造；先把默认方法体/关联类型这类增量补上，别一次全做 |
 | P3 | Unicode 字符串：`len`/`trim`/大小写/`split` 全按字节，`chars` 只返回码点 | 大 | runtime、`core/str.lx` | 设计先行：下标口径（字节 vs 码点）、`char` 扩到 4 字节的连锁影响、`Vec<u32>` 与 `str` 的互转 |
