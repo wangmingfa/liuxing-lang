@@ -164,12 +164,14 @@ params       = param { "," param } ;
 param        = self_param | [ "mut" ] ident ":" type ;
 self_param   = [ "&" [ "mut" ] ] "self" ;
 
-struct_decl  = "pub"? [ "copy" ] "struct" ident [ generic_params ]
+pub_vis      = "pub" [ "(" "all" ")" ] ;   // `pub(all)` 只能用在 struct / enum 前
+
+struct_decl  = pub_vis? [ "copy" ] "struct" ident [ generic_params ]
                ( "{" [ fields ] "}" | "(" types ")" ) ;
 fields       = field { "," field } ;
 field        = "pub"? ident ":" type ;
 
-enum_decl    = "pub"? [ "copy" ] "enum" ident [ generic_params ] "{" variants "}" ;
+enum_decl    = pub_vis? [ "copy" ] "enum" ident [ generic_params ] "{" variants "}" ;
 variants     = variant { "," variant } ;
 variant      = ident [ "(" types ")" | "{" fields "}" ] ;
 
@@ -187,6 +189,8 @@ bound          = path ;
 ```
 
 约束：`global_let` 只能出现在模块顶层；`mut` 在顶层表示线程受限的全局可变量（DESIGN §24.5）。
+`pub(all)` 是解析期糖：把 `struct` 全部字段（含元组结构体位置字段）/ `enum` 全部变体的具名字段标成 `pub`，
+等价于逐字段写 `pub`，不新增 AST 形态；它只能出现在 `struct` / `enum` 前，其它项或 `pub(crate)` 等其它括号形态报 `LX0297`。
 
 ## 3.2 语句
 
@@ -904,7 +908,8 @@ match shape {
 2. 目录根为 `main.lx`；`mod` 声明显式声明子模块。
 3. 路径：`crate::a::b::Item`、`self::`、`super::`。
 4. `use std::str` 引入名字，可 `as` 重命名。
-5. 可见性：默认私有；`pub` 可加在 item、字段、变体上；v0 不做 `pub(crate)`。
+5. 可见性：默认私有；`pub` 可加在 item、字段、变体上；`pub(all)` 把 struct 全部字段 / enum 全部变体的具名字段
+   展开成 `pub`（只允许这两个位置）；其它 `pub(...)` 形态（`pub(crate)`/`pub(super)`）不做，报 `LX0297`。
 6. 顶层 `let mut` 为全局可变量，默认线程受限（DESIGN §24.5）；`const` 必须常量求值。
 
 **实现现状（C10 v1）**：第 1、2 条已落地——`mod NAME;` 依次查找同目录的 `NAME.lx`、`NAME/mod.lx`（路径相对**声明它的那个文件**），

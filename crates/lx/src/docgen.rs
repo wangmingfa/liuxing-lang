@@ -434,6 +434,16 @@ fn missing_doc_diags(src: &str) -> Vec<Diag> {
             continue;
         }
         let mut j = i + 1;
+        // `pub(all)` 的括号参数不算修饰关键字，跳过 `( all )`
+        if j < tokens.len() && tokens[j].tok == Tok::LParen {
+            j += 1;
+            if j < tokens.len() && matches!(&tokens[j].tok, Tok::Ident(s) if s == "all") {
+                j += 1;
+            }
+            if j < tokens.len() && tokens[j].tok == Tok::RParen {
+                j += 1;
+            }
+        }
         // 跳过 pub 与项关键字之间的修饰 token
         while j < tokens.len()
             && matches!(
@@ -554,7 +564,12 @@ fn variant_sig(name: &str, fields: &crate::ast::VariantFields) -> String {
             "{} {{ {} }}",
             name,
             fs.iter()
-                .map(|f| format!("{}: {}", f.name, f.ty.render()))
+                .map(|f| format!(
+                    "{}{}: {}",
+                    if f.is_pub { "pub " } else { "" },
+                    f.name,
+                    f.ty.render()
+                ))
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
@@ -750,6 +765,17 @@ mod tests {
             ds.is_empty(),
             "私有/有文档/空占位/属性隔开都不该告警：{ds:?}"
         );
+    }
+
+    #[test]
+    fn strict_recognizes_pub_all_items() {
+        let src = "\
+             /// 有文档。\n\
+             pub(all) struct S { x: i32 }\n\
+             pub(all) enum E { A { y: i32 } }\n";
+        let ds = missing_doc_diags(src);
+        assert_eq!(ds.len(), 1, "只有没文档的 pub(all) enum 告警：{ds:?}");
+        assert!(ds[0].msg.contains("pub enum"), "{:?}", ds[0]);
     }
 
     #[test]
