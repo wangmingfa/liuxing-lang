@@ -495,6 +495,9 @@ pub struct Checker {
     /// 正在检查 `defer` 的调用表达式（§6.5）：此时求值实参的 move 属于「捕获」，
     /// 不算捕获后的 move 出作用域
     in_defer: usize,
+    /// 错误路径设计稿 §5.2：已检查到的 `?` 次数，供 `errdefer` 的 `W0122`
+    /// 判断「本块内有没有错误退出路径」
+    try_count: usize,
     /// 正在检查 `drop()` 体（§8.1 P5）：此处的 move 检查用资源规范的 `E0301`，
     /// 而不是核心语言的 `LX0201`——两者的判定条件相同，只是分属两套编号
     in_drop_body: usize,
@@ -609,6 +612,7 @@ impl Checker {
             cur_generics: Vec::new(),
             drop_infos: HashMap::new(),
             in_defer: 0,
+            try_count: 0,
             in_drop_body: 0,
             in_async: 0,
             in_derived_eq_body: false,
@@ -2878,6 +2882,7 @@ impl Checker {
     fn block(&mut self, b: &Block, expected: Option<&Ty>) -> Ty {
         self.scope_locals.push(self.locals.len());
         self.scopes.push(HashMap::new());
+        let try_before = self.try_count;
         let mut value = Ty::Unit;
         let mut no_ft = false;
         let mut exits_fn = false;
@@ -2927,6 +2932,29 @@ impl Checker {
                             "LX0211",
                             format!(
                                 "`defer` 的调用必须返回 `()` 或 `Result<(), E>`（§6.5），实际是 {}",
+                                t.render()
+                            ),
+                        );
+                    }
+                    self.mark_defer_captures(e, st.span);
+                    Ty::Unit
+                }
+                StmtKind::ErrDefer(e) => {
+                    // 设计稿 §5：与 `defer` 同形同约束，区别只在触发路径
+                    let is_call = matches!(e.kind, ExprKind::Call { .. });
+                    if !is_call {
+                        self.err("LX0210", "`errdefer` 的参数必须是调用表达式");
+                    }
+                    self.in_defer += 1;
+                    let t = self.expr(e, None);
+                    self.in_defer -= 1;
+                    let acceptable = matches!(t, Ty::Unit | Ty::Never | Ty::Error)
+                        || matches!(&t, Ty::Named { name, .. } if name == "Result");
+                    if is_call && !acceptable {
+                        self.err(
+                            "LX0211",
+                            format!(
+                                "`errdefer` 的调用必须返回 `()` 或 `Result<(), E>`，实际是 {}",
                                 t.render()
                             ),
                         );
@@ -3094,6 +3122,24 @@ impl Checker {
         }
         // §6.7：块内声明的 `MustClose` 值在离开块前应收尾
         self.check_unclosed();
+        // 错误路径设计稿 §5.2：`errdefer` 只在本块有错误退出路径时才有触发机会。
+        // 口径按设计稿：返回类型不是 Result/Option 且块内没有 `?` 时报 W0122
+        //（panic 展开仍会触发，但那是兜底不是常规路径，所以这里仍提示）。
+        let ret_is_result_or_option = matches!(
+            &self.ret_ty,
+            Ty::Named { name, .. } if name == "Result" || name == "Option"
+        );
+        if !ret_is_result_or_option && self.try_count == try_before {
+            for st in &b.stmts {
+                if matches!(st.kind, StmtKind::ErrDefer(_)) {
+                    self.diags.push(Diag::new(
+                        "W0122",
+                        "`errdefer` 在本作用域没有错误退出路径（返回类型不是 Result/Option 且块内没有 `?`，panic 展开仍会触发）",
+                        st.span,
+                    ));
+                }
+            }
+        }
         self.scope_locals.pop();
         self.scopes.pop();
         self.last_block_no_ft = no_ft;
@@ -4201,6 +4247,7 @@ impl Checker {
                 self.expr(&m, expected)
             }
             ExprKind::Try(inner) => {
+                self.try_count += 1;
                 let t = self.expr(inner, None);
                 match &t {
                     Ty::Named { name, args } if name == "Result" && args.len() == 2 => {
@@ -9043,7 +9090,7 @@ fn walk_drop_stmt(st: &Stmt, out: &mut Vec<(&'static str, String, Span)>) {
             }
             walk_drop_expr(init, out);
         }
-        StmtKind::Defer(e) => walk_drop_expr(e, out),
+        StmtKind::Defer(e) | StmtKind::ErrDefer(e) => walk_drop_expr(e, out),
         StmtKind::Assign { place, value, .. } => {
             // §7.4：把从 self 派生的借用存进字段/元素，等于自引用
             if matches!(&place.kind, ExprKind::Field { .. } | ExprKind::Index { .. })

@@ -300,7 +300,7 @@ fn collect_suspend_stmts(stmts: &[Stmt], out: &mut Vec<String>) {
     for st in stmts {
         match &st.kind {
             StmtKind::Let { init, .. } => collect_suspend_edges(init, out),
-            StmtKind::Defer(e) => collect_suspend_edges(e, out),
+            StmtKind::Defer(e) | StmtKind::ErrDefer(e) => collect_suspend_edges(e, out),
             StmtKind::Assign { place, value, .. } => {
                 collect_suspend_edges(place, out);
                 collect_suspend_edges(value, out);
@@ -449,6 +449,9 @@ struct Site {
 struct DeferItem {
     site: u16,
     text: String,
+    /// `errdefer`（错误路径设计稿 §5）：只在 `?` 早退与 panic 展开时执行，
+    /// 正常块尾 / `return` / `break` / `continue` 一律跳过
+    is_error: bool,
 }
 
 /// 一条已带站点编号的清理语句：编号由发射点决定，外层只负责套保护边界
@@ -769,7 +772,7 @@ fn unwind_block(b: &Block, in_defer: bool, out: &mut UnwindReads) {
     for st in &b.stmts {
         match &st.kind {
             StmtKind::Let { init, .. } => unwind_reads(init, in_defer, out),
-            StmtKind::Defer(e) => unwind_reads(e, true, out),
+            StmtKind::Defer(e) | StmtKind::ErrDefer(e) => unwind_reads(e, true, out),
             StmtKind::Assign { place, value, .. } => {
                 unwind_reads(place, in_defer, out);
                 unwind_reads(value, in_defer, out);
@@ -861,7 +864,10 @@ fn block_needs_frame(b: &Block) -> bool {
 fn stmt_is_cleanup_free(st: &Stmt) -> bool {
     match &st.kind {
         // 绑定必登记局部量释放（哪怕槽位最后搬进了帧，释放仍是块尾的事）
-        StmtKind::Let { .. } | StmtKind::Defer(_) | StmtKind::For { .. } => false,
+        StmtKind::Let { .. }
+        | StmtKind::Defer(_)
+        | StmtKind::ErrDefer(_)
+        | StmtKind::For { .. } => false,
         // 赋值不注销旧值：两边都是「不分配、不调用」的表达式才算干净
         StmtKind::Assign { place, value, .. } => {
             expr_is_cleanup_free(place) && expr_is_cleanup_free(value)
@@ -5805,6 +5811,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.defers.push(vec![DeferItem {
             site: 0,
             text: GC_POP.to_string(),
+            is_error: false,
         }]);
         let mut body = String::new();
         self.gen_sm_block(&f.body, ret.clone(), &f.name, &mut body);
@@ -5834,6 +5841,14 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         );
         let _ = writeln!(s, "    {env_name} *e = ({env_name} *)_envv;");
         s.push_str("    lx_cleanup_report _lx_rep = {0};\n");
+        // 错误路径设计稿 §5.2：状态机顶层的 `errdefer` 只在 panic 展开时跑
+        let sm_has_err = self
+            .defers
+            .last()
+            .is_some_and(|sc| sc.iter().any(|d| d.is_error));
+        if sm_has_err {
+            s.push_str("    volatile unsigned char _lx_esm = 0;\n");
+        }
         // 每次 poll 调用（含挂起恢复重入）配对 push；Pending 出口在边界内
         // pop，Ready 出口由下方统一尾部 pop
         s.push_str("    lx_gc_scope_push();\n");
@@ -5849,10 +5864,17 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         s.push_str("    }\n");
         s.push_str("    } else {\n");
         s.push_str("        lx_panic_note(&_lx_rep);\n");
+        if sm_has_err {
+            s.push_str("        _lx_esm = 1;\n");
+        }
         s.push_str("    }\n");
         s.push_str("    lx_unwind_top = _lx_usm.prev;\n");
         // Ready 出口统一尾部：defer（GC_POP）+ 局部量析构（env 字段槽）
-        self.finish_defer_scope(&mut s, None);
+        self.finish_defer_scope(
+            &mut s,
+            None,
+            if sm_has_err { Some("_lx_esm") } else { None },
+        );
         s.push_str("    return 0;\n");
         s.push_str("}\n\n");
         self.env = saved_env;
@@ -5986,6 +6008,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.defers.push(vec![DeferItem {
             site,
             text: format!("lx_task_group_abort({gexpr});"),
+            is_error: false,
         }]);
         self.defers.push(Vec::new());
         self.cleanups.push(Vec::new());
@@ -6001,7 +6024,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.flat_groups.pop();
         self.task_groups.pop();
         // 组体作用域收尾：defer（LIFO）+ 局部量析构，然后正常 drain
-        self.finish_defer_scope(s, None);
+        self.finish_defer_scope(s, None, None);
         let end = Self::guard_call("_lx_rep", site, &format!("lx_task_group_end({gexpr});"));
         let _ = writeln!(s, "    {end}");
         let _ = self.defers.pop();
@@ -6728,6 +6751,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.defers.push(vec![DeferItem {
             site: 0,
             text: GC_POP.to_string(),
+            is_error: false,
         }]);
         let mut body = String::new();
         match cb {
@@ -6760,9 +6784,18 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let sm = self.sm.take().expect("任务体状态机上下文仍在");
         let p_slots = sm.p_slots;
         let sm_flags_here = std::mem::take(&mut self.sm_flags);
+        // 错误路径设计稿 §5.2：任务体状态机顶层的 `errdefer` 只在 panic 展开时跑
+        let sm_has_err = self
+            .defers
+            .last()
+            .is_some_and(|sc| sc.iter().any(|d| d.is_error));
         // Ready 出口统一尾部：defer（GC_POP）+ 局部量析构（env 字段槽）
         let mut ready_tail = String::new();
-        self.finish_defer_scope(&mut ready_tail, None);
+        self.finish_defer_scope(
+            &mut ready_tail,
+            None,
+            if sm_has_err { Some("_lx_esm") } else { None },
+        );
         // 恢复上下文（typedef/lambda 收集要引用恢复前的自有数据，先拼好）
         let mut td = String::new();
         let _ = writeln!(td, "typedef struct {env_name} {{");
@@ -6772,8 +6805,14 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         }
         let _ = writeln!(td, "}} {env_name};\n");
         self.closure_types.push(td);
+        let err_decl = if sm_has_err {
+            "    volatile unsigned char _lx_esm = 0;\n"
+        } else {
+            ""
+        };
+        let err_set = if sm_has_err { " _lx_esm = 1; " } else { "" };
         let switch_body = format!(
-            "    {env_name} *e = ({env_name} *)_env;\n    lx_cleanup_report _lx_rep = {{0}};\n    (void)_w;\n    lx_unwind_frame _lx_usm;\n    _lx_usm.prev = lx_unwind_top;\n    lx_unwind_top = &_lx_usm;\n    lx_gc_scope_push();\n    if (lx_setjmp(_lx_usm.jb) != 0) {{ lx_panic_note(&_lx_rep); goto _lx_clean_sm; }}\n    switch (e->_state) {{\n{body}    }}\n    _lx_clean_sm:;\n    lx_unwind_top = _lx_usm.prev;\n{ready_tail}    return 0;\n"
+            "    {env_name} *e = ({env_name} *)_env;\n    lx_cleanup_report _lx_rep = {{0}};\n{err_decl}    (void)_w;\n    lx_unwind_frame _lx_usm;\n    _lx_usm.prev = lx_unwind_top;\n    lx_unwind_top = &_lx_usm;\n    lx_gc_scope_push();\n    if (lx_setjmp(_lx_usm.jb) != 0) {{ lx_panic_note(&_lx_rep);{err_set}goto _lx_clean_sm; }}\n    switch (e->_state) {{\n{body}    }}\n    _lx_clean_sm:;\n    lx_unwind_top = _lx_usm.prev;\n{ready_tail}    return 0;\n"
         );
         self.push_lambda(
             name.clone(),
@@ -6850,6 +6889,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         }
         let defers = self.defers.pop().unwrap_or_default();
         let drops = self.cleanups.pop().unwrap_or_default();
+        let has_err = defers.iter().any(|d| d.is_error);
         drop(defers);
         self.env = saved_env;
         self.var_expr = saved_var_expr;
@@ -6866,6 +6906,9 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         for (i, ld) in hoisted.iter().enumerate() {
             let _ = writeln!(out, "    {};", self.drop_slot_decl(&ld.ty, &ld.slot));
             let _ = writeln!(out, "    unsigned char _lx_h{i} = 0;");
+        }
+        if has_err {
+            let _ = writeln!(out, "    volatile unsigned char _lx_drop_panicked = 0;");
         }
 
         // 第二遍：hoist 模式下生成函数体（`let` 落成「赋值 + 置标志」）。
@@ -6889,7 +6932,13 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 let _ = writeln!(out, "        {line}");
             }
             out.push_str("    };);\n");
-            out.push_str("    if (lx_panicking) goto _lx_drop_cleanup;\n");
+            if has_err {
+                out.push_str(
+                    "    if (lx_panicking) { _lx_drop_panicked = 1; goto _lx_drop_cleanup; }\n",
+                );
+            } else {
+                out.push_str("    if (lx_panicking) goto _lx_drop_cleanup;\n");
+            }
         }
         let body_defers = self.defers.pop().unwrap_or_default();
         let _ = self.cleanups.pop();
@@ -6900,10 +6949,17 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         out.push_str("    lx_gc_scope_pop();\n");
         // §6.5：顶层 defer 在正常与展开两条路径汇合后执行
         for d in body_defers.iter().rev() {
-            if d.text == GC_POP {
+            if d.is_error || d.text == GC_POP {
                 continue;
             }
             let _ = writeln!(out, "    {}", Self::guard_call("_lx_rep", d.site, &d.text));
+        }
+        if has_err && body_defers.iter().any(|d| d.is_error) {
+            let _ = writeln!(out, "    if (_lx_drop_panicked) {{");
+            for d in body_defers.iter().rev().filter(|d| d.is_error) {
+                let _ = writeln!(out, "    {}", Self::guard_call("_lx_rep", d.site, &d.text));
+            }
+            let _ = writeln!(out, "    }}");
         }
         // §7.3：hoist 的局部量按逆序释放，每个都先看「是否已初始化」
         for (i, ld) in hoisted.iter().enumerate().rev() {
@@ -8447,6 +8503,7 @@ static void __N___clear(__N__ *m) {
             top.push(DeferItem {
                 site: 0,
                 text: GC_POP.to_string(),
+                is_error: false,
             });
         }
     }
@@ -8462,6 +8519,7 @@ static void __N___clear(__N__ *m) {
             top.push(DeferItem {
                 site: 0,
                 text: GC_POP.to_string(),
+                is_error: false,
             });
         }
     }
@@ -9908,29 +9966,93 @@ static void __N___clear(__N__ *m) {
         "    ".repeat(self.depth)
     }
 
-    /// 从第 `from` 层作用域开始，逆序把 defer 清理写进 `out`
-    fn append_defers(&self, from: usize, out: &mut String) {
+    fn emit_defer_item(&self, d: &DeferItem, out: &mut String) {
+        if d.text == GC_POP {
+            let _ = writeln!(out, "{}{GC_POP};", self.indent());
+            return;
+        }
+        // §5.1：defer 内的失败/panic 同样不得中断后续清理
+        let _ = writeln!(out, "{}", Self::guard_call("_lx_rep", d.site, &d.text));
+    }
+
+    /// 从第 `from` 层作用域开始，逆序把 defer 清理写进 `out`。
+    /// `include_error` 为真（`?` 早退）：每层先 normal 再 error，各段内部仍逆序，
+    /// GC 作用域还原项仍排在该层最后；为假则跳过 `errdefer`。
+    fn append_defers_impl(&self, from: usize, include_error: bool, out: &mut String) {
         for scope in self.defers.iter().skip(from).rev() {
-            for d in scope.iter().rev() {
-                if d.text == GC_POP {
-                    let _ = writeln!(out, "{}{GC_POP};", self.indent());
-                    continue;
+            if !include_error || !scope.iter().any(|d| d.is_error) {
+                for d in scope.iter().rev() {
+                    if d.is_error {
+                        continue;
+                    }
+                    self.emit_defer_item(d, out);
                 }
-                // §5.1：defer 内的失败/panic 同样不得中断后续清理
-                let _ = writeln!(out, "{}", Self::guard_call("_lx_rep", d.site, &d.text));
+                continue;
+            }
+            for d in scope.iter().rev() {
+                if !d.is_error && d.text != GC_POP {
+                    self.emit_defer_item(d, out);
+                }
+            }
+            for d in scope.iter().rev() {
+                if d.is_error {
+                    self.emit_defer_item(d, out);
+                }
+            }
+            for d in scope.iter().rev() {
+                if !d.is_error && d.text == GC_POP {
+                    self.emit_defer_item(d, out);
+                }
             }
         }
     }
 
-    /// 正常退出当前词法作用域：先执行 defer（§4.7），再逆序释放局部量，最后弹出该层
-    fn finish_defer_scope(&mut self, out: &mut String, release: Option<&str>) {
+    /// 正常退出路径（块尾 / `return` / `break` / `continue`）：只发 normal defer。
+    fn append_defers(&self, from: usize, out: &mut String) {
+        self.append_defers_impl(from, false, out);
+    }
+
+    /// `?` 早退：normal 与 error 清理都发。
+    fn append_defers_with_error(&self, from: usize, out: &mut String) {
+        self.append_defers_impl(from, true, out);
+    }
+
+    /// 正常退出当前词法作用域：先执行 defer（§4.7），再逆序释放局部量，最后弹出该层。
+    ///
+    /// `err_flag` 为本块的「展开进入」标志（仅当本层登记了 `errdefer` 时传入）：
+    /// 正常块尾该标志为 0，`errdefer` 不执行；panic 展开经降落垫进入时为 1，
+    /// 在 normal defer 之后、局部量析构之前执行 `errdefer`（设计稿 §5.2）。
+    fn finish_defer_scope(
+        &mut self,
+        out: &mut String,
+        release: Option<&str>,
+        err_flag: Option<&str>,
+    ) {
         let scope = self.defers.pop().unwrap_or_default();
         for d in scope.iter().rev() {
-            if d.text == GC_POP {
-                let _ = writeln!(out, "{}{GC_POP};", self.indent());
+            if d.is_error {
                 continue;
             }
-            let _ = writeln!(out, "{}", Self::guard_call("_lx_rep", d.site, &d.text));
+            self.emit_defer_item(d, out);
+        }
+        let errs: Vec<&DeferItem> = scope.iter().rev().filter(|d| d.is_error).collect();
+        if let Some(flag) = err_flag
+            && !errs.is_empty()
+        {
+            let indent = self.indent();
+            let _ = writeln!(out, "{indent}if ({flag}) {{");
+            for d in errs {
+                if d.text == GC_POP {
+                    let _ = writeln!(out, "{indent}    {GC_POP};");
+                    continue;
+                }
+                let _ = writeln!(
+                    out,
+                    "{indent}    {}",
+                    Self::guard_call("_lx_rep", d.site, &d.text)
+                );
+            }
+            let _ = writeln!(out, "{indent}}}");
         }
         let drops = self.cleanups.pop().unwrap_or_default();
         let indent = self.indent();
@@ -10060,7 +10182,7 @@ static void __N___clear(__N__ *m) {
         let has_defers = self
             .defers
             .iter()
-            .any(|s| s.iter().any(|e| e.text != GC_POP))
+            .any(|s| s.iter().any(|e| !e.is_error && e.text != GC_POP))
             || self.cleanups.iter().any(|s| !s.is_empty());
         // ③ §9 阶段 1：有帧值槽时先把返回值算进临时量。值槽在出链时挂进 retire
         // 列表、清理跑完才回收——返回表达式里如果还在读 `_frK->v_x`，
@@ -10301,6 +10423,10 @@ static void __N___clear(__N__ *m) {
             frameless,
         });
         let mut clean = String::new();
+        let has_err = self
+            .defers
+            .last()
+            .is_some_and(|sc| sc.iter().any(|d| d.is_error));
         if frameless {
             // ③ §9 阶段 4：复核「本块真的一条清理都没登记」。这是编译器自身的不变量，
             // 破了必须当场炸掉（release 版同样生效），而不是静默少跑清理。
@@ -10335,7 +10461,12 @@ static void __N___clear(__N__ *m) {
             } else {
                 Some(format!("lx_frame_release(&_lx_u{fr_token});"))
             };
-            self.finish_defer_scope(&mut clean, rel.as_deref());
+            let err_flag = if has_err {
+                Some(format!("_lx_e{fr_token}"))
+            } else {
+                None
+            };
+            self.finish_defer_scope(&mut clean, rel.as_deref(), err_flag.as_deref());
         }
         let flags = self.block_flags.pop().unwrap_or_default();
         if frameless {
@@ -10374,6 +10505,11 @@ static void __N___clear(__N__ *m) {
                     flags.join(" = 0, ")
                 );
             }
+            if has_err {
+                // 错误路径设计稿 §5.2：正常块尾不跑 `errdefer`，panic 展开才跑。
+                // 用标志区分同一段清理序列的两条来路（setjmp 返回非 0 时置 1）。
+                let _ = writeln!(out, "{indent}volatile unsigned char _lx_e{fid} = 0;");
+            }
             let _ = writeln!(out, "{indent}lx_unwind_frame _lx_u{fid};");
             if fr.fields.is_empty() {
                 let _ = writeln!(out, "{indent}_lx_u{fid}.prev = lx_unwind_top;");
@@ -10393,6 +10529,9 @@ static void __N___clear(__N__ *m) {
             let _ = writeln!(out, "{indent}lx_gc_scope_push();");
             let _ = writeln!(out, "{indent}if (lx_setjmp(_lx_u{fid}.jb) != 0) {{");
             let _ = writeln!(out, "{indent}    lx_panic_note(&_lx_rep);");
+            if has_err {
+                let _ = writeln!(out, "{indent}    _lx_e{fid} = 1;");
+            }
             let _ = writeln!(out, "{indent}    goto _lx_clean_{fid};");
             let _ = writeln!(out, "{indent}}}");
         }
@@ -10467,7 +10606,7 @@ static void __N___clear(__N__ *m) {
         if !gc_closed {
             self.gc_scope_close(&mut code);
         }
-        self.finish_defer_scope(&mut code, None);
+        self.finish_defer_scope(&mut code, None, None);
         self.depth -= 1;
         // 块尾有清理（defer / 局部量释放）时，尾表达式的赋值不是语句表达式的最后一句，
         // 必须再补一次 `var;` 把值交出去（否则整个块降为 void）
@@ -10710,9 +10849,15 @@ static void __N___clear(__N__ *m) {
                 };
                 let _ = writeln!(s, "{}{} {} {};", self.indent(), l, o, r);
             }
-            StmtKind::Defer(e) => {
+            StmtKind::Defer(e) | StmtKind::ErrDefer(e) => {
+                let is_error = matches!(&st.kind, StmtKind::ErrDefer(_));
                 // §9.3：defer 也占一个站点——清理期记录要能指回 `defer` 那一行
-                let site = self.site_label(e.span.start, "", "", "defer");
+                let site = self.site_label(
+                    e.span.start,
+                    "",
+                    "",
+                    if is_error { "errdefer" } else { "defer" },
+                );
                 // ③ §5.1：defer 体这一段决定槽位要不要 `volatile`，发射期在
                 // 这里记「真正按值读了谁」，当场跟预扫描结果对账。
                 let saved_in_defer = std::mem::replace(&mut self.in_defer_body, true);
@@ -10726,7 +10871,11 @@ static void __N___clear(__N__ *m) {
                     x = w;
                 }
                 if let Some(scope) = self.defers.last_mut() {
-                    scope.push(DeferItem { site, text: x });
+                    scope.push(DeferItem {
+                        site,
+                        text: x,
+                        is_error,
+                    });
                 }
             }
             StmtKind::Return(e) => self.gen_return(e.as_ref(), &mut s),
@@ -11968,7 +12117,9 @@ static void __N___clear(__N__ *m) {
                     self.free_vars(place, bound, out);
                     self.free_vars(value, bound, out);
                 }
-                StmtKind::Return(Some(e)) | StmtKind::Defer(e) => self.free_vars(e, bound, out),
+                StmtKind::Return(Some(e)) | StmtKind::Defer(e) | StmtKind::ErrDefer(e) => {
+                    self.free_vars(e, bound, out)
+                }
                 StmtKind::While { cond, body } => {
                     self.free_vars(cond, bound, out);
                     self.free_vars_block(body, bound, out);
@@ -12024,7 +12175,7 @@ static void __N___clear(__N__ *m) {
                     self.collect_let_names_expr(place, out);
                     self.collect_let_names_expr(value, out);
                 }
-                StmtKind::Return(Some(e)) | StmtKind::Defer(e) => {
+                StmtKind::Return(Some(e)) | StmtKind::Defer(e) | StmtKind::ErrDefer(e) => {
                     self.collect_let_names_expr(e, out)
                 }
                 StmtKind::While { cond, body } => {
@@ -12478,7 +12629,7 @@ static void __N___clear(__N__ *m) {
         if target.is_some() && !consumed {
             self.err("LX0236", "`if` 分支缺少值", Span::default());
         }
-        self.finish_defer_scope(&mut s, None);
+        self.finish_defer_scope(&mut s, None, None);
         s
     }
 
@@ -13875,7 +14026,9 @@ static void __N___clear(__N__ *m) {
                     // 逆序释放已初始化的局部量（含形参），最后才把 Err 交回去
                     let mut dsp = String::new();
                     self.cancel_groups_on_exit(&mut dsp);
-                    self.append_defers(0, &mut dsp);
+                    // `?` 早退是错误退出路径：`errdefer` 与 `defer` 都要跑
+                    //（错误路径设计稿 §5.2）
+                    self.append_defers_with_error(0, &mut dsp);
                     self.append_cleanups(0, &mut dsp);
                     // `?` 提前返回同样是一次函数出口：帧链必须弹净。只跑 defer/
                     // cleanup 就跳走会把降落垫留在链上——阶段 1 起还会连带 arena
@@ -13914,9 +14067,20 @@ static void __N___clear(__N__ *m) {
                         .as_ref()
                         .and_then(|d| d.variants.iter().position(|v| v.name == "Err"))
                         .unwrap_or(1);
+                    // 设计稿 §5.3：错误值必须先构造好并挂 GC 根，再跑清理——
+                    // `errdefer`/析构里若引用块内变量，清理先跑会把值释放掉。
+                    let ret_tmp = format!("_rtry{id}");
                     let mut dsp = String::new();
+                    let ind = self.indent();
+                    let _ = writeln!(dsp, "{ind}{rname} {ret_tmp};");
+                    let _ = writeln!(dsp, "{ind}{ret_tmp}.tag = {rerr};");
+                    let _ = writeln!(
+                        dsp,
+                        "{ind}memcpy(&{ret_tmp}.u.Err, &{tmp}.u.Err, sizeof {ret_tmp}.u.Err);"
+                    );
+                    self.gc_root(&mut dsp, &CTy::Named(rname.clone()), &ret_tmp);
                     self.cancel_groups_on_exit(&mut dsp);
-                    self.append_defers(0, &mut dsp);
+                    self.append_defers_with_error(0, &mut dsp);
                     self.append_cleanups(0, &mut dsp);
                     // `?` 提前返回同样是一次函数出口：帧链必须弹净。只跑 defer/
                     // cleanup 就跳走会把降落垫留在链上——阶段 1 起还会连带 arena
@@ -13937,10 +14101,9 @@ static void __N___clear(__N__ *m) {
                     // 整体拷贝 `u` 会让 C 报 incompatible type；错误类型按
                     // §6.8.9 必须一致，所以 `.Err` 的结构是同一份，用 `memcpy`
                     // 搬它避开变体名/字段名差异。
-                    let ret_tmp = format!("_rtry{id}");
                     return (
                         format!(
-                            "__extension__ ({{ {oname} {tmp} = {x}; if ({tmp}.tag != {ok}) {{ {dsp} {rname} {ret_tmp}; {ret_tmp}.tag = {rerr}; memcpy(&{ret_tmp}.u.Err, &{tmp}.u.Err, sizeof {ret_tmp}.u.Err); return {ret_tmp}; }} {val}; }})"
+                            "__extension__ ({{ {oname} {tmp} = {x}; if ({tmp}.tag != {ok}) {{ {dsp} return {ret_tmp}; }} {val}; }})"
                         ),
                         Some(elem),
                     );
@@ -14470,6 +14633,7 @@ static void __N___clear(__N__ *m) {
                 self.defers.push(vec![DeferItem {
                     text: format!("lx_task_group_abort({gname});"),
                     site,
+                    is_error: false,
                 }]);
                 self.task_groups.push(gname.clone());
                 // 块值要接住：gen_block_value 在 want=Some 时把值写入
@@ -17488,7 +17652,7 @@ fn collect_self_moves_stmt(st: &Stmt, out: &mut Vec<Vec<String>>) {
         }
         StmtKind::Expr { expr, .. } => collect_self_moves_expr(expr, out),
         StmtKind::Assign { value, .. } => collect_self_moves_expr(value, out),
-        StmtKind::Defer(e) => collect_self_moves_expr(e, out),
+        StmtKind::Defer(e) | StmtKind::ErrDefer(e) => collect_self_moves_expr(e, out),
         StmtKind::Return(Some(e)) | StmtKind::Break(Some(e)) => collect_self_moves_expr(e, out),
         StmtKind::While { cond, body } => {
             collect_self_moves_expr(cond, out);
@@ -21296,8 +21460,14 @@ fn main() {
         let body = &c[at..];
         let cleanup = body.find("\"try-cleanup\"").expect("应生成 try-cleanup");
         // Result 分支的提前返回是 `_rtryN` 局部（`Ok` 载荷类型可以不兼容，
-        // 错误载荷按变体 memcpy），用 memcpy 定位这一处
-        let prop = body.find("memcpy(&_rtry").expect("应生成 ? 的提前 return");
+        // 错误载荷按变体 memcpy）；设计稿 §5.3 要求错误值在清理之前构造好，
+        // 所以「错误值构造（memcpy）」在 defer 前、「return _rtry」在 defer 后
+        let build = body.find("memcpy(&_rtry").expect("应先构造错误值");
+        let prop = body.find("return _rtry").expect("应生成 ? 的提前 return");
+        assert!(
+            build < cleanup,
+            "错误值应先于清理构造（build@{build} vs cleanup@{cleanup}）"
+        );
         assert!(
             cleanup < prop,
             "? 传播前应先执行 defer（cleanup@{cleanup} vs return@{prop}）"

@@ -542,6 +542,13 @@ impl Parser<'_, '_> {
                 let g = self.global_let(is_pub)?;
                 Ok(Item::GlobalLet(g))
             }
+            Tok::ErrDefer => {
+                let span = self.span();
+                self.bump();
+                self.diags
+                    .push(Diag::new("LX0307", "`errdefer` 只能用在块内", span));
+                Err(PErr { span })
+            }
             other => {
                 let d = other.describe();
                 self.error("LX1003", format!("这里需要一个顶层项，实际是{d}"))
@@ -1205,6 +1212,11 @@ impl Parser<'_, '_> {
                 self.bump();
                 let e = self.expr()?;
                 Ok(StmtKind::Defer(e))
+            }
+            Tok::ErrDefer => {
+                self.bump();
+                let e = self.expr()?;
+                Ok(StmtKind::ErrDefer(e))
             }
             Tok::Return => {
                 self.bump();

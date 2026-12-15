@@ -291,6 +291,7 @@ fn kind_of(t: &Tok) -> Kind {
         Tok::Return
         | Tok::Break
         | Tok::Defer
+        | Tok::ErrDefer
         | Tok::In
         | Tok::Else
         | Tok::If

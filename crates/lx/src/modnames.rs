@@ -475,9 +475,10 @@ impl Renamer {
                     top.extend(names);
                 }
             }
-            StmtKind::Defer(e) | StmtKind::Return(Some(e)) | StmtKind::Break(Some(e)) => {
-                self.rewrite_expr(e, base, scopes)
-            }
+            StmtKind::Defer(e)
+            | StmtKind::ErrDefer(e)
+            | StmtKind::Return(Some(e))
+            | StmtKind::Break(Some(e)) => self.rewrite_expr(e, base, scopes),
             StmtKind::Return(None) | StmtKind::Break(None) | StmtKind::Continue => {}
             StmtKind::Assign { place, value, .. } => {
                 self.rewrite_expr(place, base, scopes);
