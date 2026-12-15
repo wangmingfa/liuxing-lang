@@ -576,6 +576,8 @@ fn expanded_diags(src: &str, path: &str, resolver: &dyn Resolver) -> Vec<Diag> {
     prog.pkg_deps = man.root_aliases();
     prog.pkg_prefixes = man.prefixes.clone();
     all.extend(crate::sema::check(&prog));
+    // 丢弃豁免审计（设计稿 §7.3）：按原文件判，别把子模块的豁免算到父文件头上
+    crate::lint::audit_expanded(&mut all, &sm);
     let mut mine = Vec::new();
     for d in all {
         let (dpath, span) = sm.map_span(d.span);

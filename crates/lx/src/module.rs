@@ -119,6 +119,15 @@ impl SourceMap {
         }
     }
 
+    /// 某个展开坐标所在的原文件：路径 + 原文。
+    /// 落在 `mod NAME {` 包裹行上的偏移归到根文件。
+    pub fn origin(&self, offset: usize) -> (&str, &str) {
+        match self.lookup(offset) {
+            Some(c) => (&c.path, &c.src),
+            None => (&self.root_path, &self.root_src),
+        }
+    }
+
     /// 把合并源码坐标下的诊断翻译回原文件并渲染。
     pub fn render(&self, d: &Diag) -> String {
         match self.lookup(d.span.start) {

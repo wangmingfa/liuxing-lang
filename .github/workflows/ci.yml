@@ -80,6 +80,17 @@ jobs:
           cargo run --locked --quiet -p lx -- run examples/hello.lx
           cargo run --locked --quiet -p lx -- run examples/iter_lazy.lx
 
+      - name: 丢弃豁免审计（行内 ok-to-drop）
+        # 审计违规（W0123–W0126）阻断：原因非法、判据文件写豁免、豁免成片出现、
+        # no-channel 缺同文件上报调用。W0121 本身仍只告警（存量清零后再转门禁）。
+        run: |
+          out=$(cargo run --locked --quiet -p lx -- check core/*.lx examples/*.lx 2>&1 || true)
+          if echo "$out" | grep -qE 'W012[3-6]'; then
+            echo "$out" | grep -E 'W012[3-6]'
+            echo "::error::丢弃豁免审计违规"
+            exit 1
+          fi
+
       # 私有仓库的 job 日志要 admin 才拉得到；失败时把「生成结果 + 测试输出」
       # 传成 artifact，任何人都能用 artifacts API 下载排查。
       - name: 失败诊断（收集产物）
