@@ -16986,6 +16986,10 @@ static void __N___clear(__N__ *m) {
                 printf.push_str(&format!("({x} ? \"true\" : \"false\")"));
             } else if t == CTy::Str {
                 printf.push_str(&format!("(int)({x}).len, ({x}).data"));
+            } else if t == CTy::I64 {
+                // LP64 平台上 `int64_t` 是 `long`，直接配 `%lld` 会告警
+                // （Linux 的 -Wformat 会点名），这里统一显式转 `long long`。
+                printf.push_str(&format!("(long long)({x})"));
             } else {
                 printf.push_str(&x);
             }

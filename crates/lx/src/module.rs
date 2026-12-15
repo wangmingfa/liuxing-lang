@@ -191,6 +191,16 @@ const CORE_FILES: &[(&str, &str)] = &[
     ("ord", include_str!("../../../core/ord.lx")),
 ];
 
+/// 内嵌源码归一成 LF：`include_str!` 原样嵌字节，Windows 上 checkout 成 CRLF 时
+/// 嵌进来的也是 CRLF；统一掉才能让不同平台的编译结果、诊断行号一致。
+fn lf(src: &str) -> std::borrow::Cow<'_, str> {
+    if src.contains('\r') {
+        std::borrow::Cow::Owned(src.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        std::borrow::Cow::Borrowed(src)
+    }
+}
+
 /// `core` 是标准库保留的命名空间
 const CORE_ROOT: &str = "core";
 
@@ -200,7 +210,7 @@ const CORE_ROOT: &str = "core";
 pub fn core_prelude() -> String {
     let mut out = String::from("\nmod core {\n");
     for (name, src) in CORE_FILES {
-        out.push_str(&format!("mod {name} {{\n{src}\n}}\n"));
+        out.push_str(&format!("mod {name} {{\n{}\n}}\n", lf(src)));
     }
     out.push_str("}\n");
     out
@@ -237,7 +247,7 @@ fn inject_core(loaded: &mut BTreeMap<String, LoadedFile>) -> Result<(), ModuleEr
             format!("{CORE_ROOT}::{name}"),
             LoadedFile {
                 path: format!("@core/{name}.lx"),
-                src: Rc::from(*src),
+                src: Rc::from(lf(src).as_ref()),
                 extra: Vec::new(),
             },
         );
