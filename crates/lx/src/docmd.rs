@@ -314,6 +314,8 @@ fn check_block(b: &Block, path: &str, syntax_only: bool) -> Verdict {
     }
 
     diags.extend(sema::check(&program));
+    // 丢弃豁免审计（设计稿 §7.3）：文档块里的行内标记同样生效
+    crate::lint::audit(&mut diags, &full, path);
     warned.extend(tolerate_warnings(b, &mut diags));
 
     if !diags.is_empty() {
@@ -710,6 +712,8 @@ fn exec_block(b: &Block, path: &str, idx: usize) -> RunResult {
     let program = parser::parse_program(&tokens, &mut diags);
     if diags.is_empty() {
         diags.extend(sema::check(&program));
+        // 丢弃豁免审计（设计稿 §7.3）
+        crate::lint::audit(&mut diags, &src, path);
     }
     let warned = tolerate_warnings(b, &mut diags);
     if !diags.is_empty() {

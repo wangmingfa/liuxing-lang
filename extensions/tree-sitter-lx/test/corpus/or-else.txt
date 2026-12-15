@@ -1,0 +1,48 @@
+==================
+expr or { } 就地兜底
+==================
+
+fn main() {
+    let a = f() or { 0 }
+    let b = g() or {
+        println("b")
+        -1
+    }
+}
+
+---
+
+(source_file
+  (function_item
+    (identifier)
+    (parameters)
+    (block
+      (let_statement
+        (pattern
+          (identifier))
+        (or_expression
+          (call_expression
+            (identifier)
+            (arguments))
+          (block
+            (expression_statement
+              (literal
+                (number_literal))))))
+      (let_statement
+        (pattern
+          (identifier))
+        (or_expression
+          (call_expression
+            (identifier)
+            (arguments))
+          (block
+            (expression_statement
+              (call_expression
+                (identifier)
+                (arguments
+                  (literal
+                    (string_literal)))))
+            (expression_statement
+              (unary_expression
+                (literal
+                  (number_literal))))))))))

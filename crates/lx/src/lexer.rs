@@ -39,6 +39,8 @@ pub enum Tok {
     Pub,
     Const,
     Defer,
+    /// 错误路径专用清理：`errdefer stmt`（设计稿 §5）
+    ErrDefer,
     Return,
     If,
     Else,
@@ -67,6 +69,8 @@ pub enum Tok {
     SpawnBlocking,
     TaskGroup,
     Blocking,
+    /// `expr or { … }` 的后缀关键字（就地兜底，见错误路径设计稿 §6）
+    Or,
 
     // 分隔与标点
     LParen,
@@ -151,6 +155,7 @@ impl Tok {
             Pub => "pub",
             Const => "const",
             Defer => "defer",
+            ErrDefer => "errdefer",
             Return => "return",
             If => "if",
             Else => "else",
@@ -177,6 +182,7 @@ impl Tok {
             SpawnBlocking => "spawn_blocking",
             TaskGroup => "task_group",
             Blocking => "blocking",
+            Or => "or",
             LParen => "(",
             RParen => ")",
             LBrace => "{",
@@ -250,6 +256,7 @@ pub(crate) fn keyword(s: &str) -> Option<Tok> {
         "pub" => Tok::Pub,
         "const" => Tok::Const,
         "defer" => Tok::Defer,
+        "errdefer" => Tok::ErrDefer,
         "return" => Tok::Return,
         "if" => Tok::If,
         "else" => Tok::Else,
@@ -276,6 +283,7 @@ pub(crate) fn keyword(s: &str) -> Option<Tok> {
         "spawn_blocking" => Tok::SpawnBlocking,
         "task_group" => Tok::TaskGroup,
         "blocking" => Tok::Blocking,
+        "or" => Tok::Or,
         _ => return None,
     })
 }

@@ -475,9 +475,10 @@ impl Renamer {
                     top.extend(names);
                 }
             }
-            StmtKind::Defer(e) | StmtKind::Return(Some(e)) | StmtKind::Break(Some(e)) => {
-                self.rewrite_expr(e, base, scopes)
-            }
+            StmtKind::Defer(e)
+            | StmtKind::ErrDefer(e)
+            | StmtKind::Return(Some(e))
+            | StmtKind::Break(Some(e)) => self.rewrite_expr(e, base, scopes),
             StmtKind::Return(None) | StmtKind::Break(None) | StmtKind::Continue => {}
             StmtKind::Assign { place, value, .. } => {
                 self.rewrite_expr(place, base, scopes);
@@ -488,12 +489,23 @@ impl Renamer {
                 self.rewrite_block(body, base, scopes);
             }
             StmtKind::Loop(body) => self.rewrite_block(body, base, scopes),
-            StmtKind::For { pat, iter, body } => {
+            StmtKind::For {
+                pat,
+                index_pat,
+                iter,
+                body,
+            } => {
                 self.rewrite_expr(iter, base, scopes);
                 self.rewrite_pat(pat, base, scopes);
+                if let Some(ip) = index_pat {
+                    self.rewrite_pat(ip, base, scopes);
+                }
                 scopes.push(HashSet::new());
                 let mut names = HashSet::new();
                 pat_bindings(pat, &mut names);
+                if let Some(ip) = index_pat {
+                    pat_bindings(ip, &mut names);
+                }
                 if let Some(top) = scopes.last_mut() {
                     top.extend(names);
                 }
@@ -610,6 +622,10 @@ impl Renamer {
                 self.rewrite_expr(count, base, scopes);
             }
             ExprKind::Block(b) | ExprKind::Loop(b) => self.rewrite_block(b, base, scopes),
+            ExprKind::OrElse { operand, block } => {
+                self.rewrite_expr(operand, base, scopes);
+                self.rewrite_block(block, base, scopes);
+            }
             ExprKind::If {
                 cond,
                 then_block,

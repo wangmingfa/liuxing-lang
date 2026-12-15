@@ -495,11 +495,17 @@ pub struct Checker {
     /// 正在检查 `defer` 的调用表达式（§6.5）：此时求值实参的 move 属于「捕获」，
     /// 不算捕获后的 move 出作用域
     in_defer: usize,
+    /// 错误路径设计稿 §5.2：已检查到的 `?` 次数，供 `errdefer` 的 `W0122`
+    /// 判断「本块内有没有错误退出路径」
+    try_count: usize,
     /// 正在检查 `drop()` 体（§8.1 P5）：此处的 move 检查用资源规范的 `E0301`，
     /// 而不是核心语言的 `LX0201`——两者的判定条件相同，只是分属两套编号
     in_drop_body: usize,
     /// async 上下文深度（§16 E0520；async fn 体检查期间 >0）
     in_async: usize,
+    /// 正在检查 `#[derive(Eq)]` 展开出来的 `eq` 方法体：字段不可比较的错误
+    /// 已由 `check_derive_eq_impls` 带字段名报过，这里不重复报 `LX0244`。
+    in_derived_eq_body: bool,
     /// 当前正在检查的 async fn 名（§16.2 E0402 直接递归检查）
     cur_async_fn: Option<String>,
     /// §16.6/§17.3：executor 任务闭包（spawn/spawn_blocking/spawn_thread 体）
@@ -606,8 +612,10 @@ impl Checker {
             cur_generics: Vec::new(),
             drop_infos: HashMap::new(),
             in_defer: 0,
+            try_count: 0,
             in_drop_body: 0,
             in_async: 0,
+            in_derived_eq_body: false,
             cur_async_fn: None,
             task_body_depth: 0,
             await_points: Vec::new(),
@@ -634,6 +642,7 @@ impl Checker {
         self.lower_aliases();
         self.signatures(prog);
         self.check_ord_impls(prog);
+        self.check_derive_eq_impls(prog);
         self.drop_analysis(prog);
         self.bodies(prog);
         self.resolve_borrows();
@@ -1468,6 +1477,96 @@ impl Checker {
         }
     }
 
+    /// 校验 `#[derive(Eq)]` 展开出来的字段比较：生成的 `eq` 方法逐字段写
+    /// `self.f == other.f`，所以字段类型必须真的能用 `==` 落成可编译的 C。
+    ///
+    /// 比 `comparable` 更严：数组、元组、引用在 sema 层虽算 Eq（`==` 会放行），
+    /// 但 codegen 对它们落的是 C 的 `==`（数组恒 false、元组/结构体直接编译失败），
+    /// 所以派生 Eq 的字段只放行标量/`str` 与已实现 `Eq`/`Ord` 的具名类型。
+    fn check_derive_eq_impls(&mut self, prog: &Program) {
+        for item in &prog.items {
+            match item {
+                Item::Mod(m) => {
+                    let dummy = Program {
+                        items: m.items.clone().unwrap_or_default(),
+                        pkg_deps: Vec::new(),
+                        pkg_prefixes: Vec::new(),
+                    };
+                    self.mod_path.push(m.name.clone());
+                    self.check_derive_eq_impls(&dummy);
+                    self.mod_path.pop();
+                }
+                Item::Impl(b) => {
+                    let is_eq = b.derived
+                        && b.trait_path
+                            .as_ref()
+                            .and_then(|p| p.last())
+                            .is_some_and(|s| s == "Eq");
+                    if !is_eq {
+                        continue;
+                    }
+                    let tgens = impl_block_generics(b);
+                    let target = self.lower_ty(&b.target, &tgens, b.target_span());
+                    let Ty::Named { name, .. } = &target else {
+                        continue;
+                    };
+                    if let Some(info) = self.structs.get(name).cloned() {
+                        for (fname, fty) in &info.fields {
+                            if !self.eq_derive_field_ok(fty) {
+                                self.err_at(
+                                    "LX0244",
+                                    format!(
+                                        "`#[derive(Eq)]` 的字段 `{fname}: {}` 不支持派生相等比较（可用：整数/浮点/bool/char/str，以及已实现 Eq/Ord 的 struct/enum）",
+                                        fty.render()
+                                    ),
+                                    info.span,
+                                );
+                            }
+                        }
+                    } else if let Some(info) = self.enums.get(name).cloned() {
+                        for (vname, fields) in &info.variants {
+                            let list: Vec<(String, Ty)> = match fields {
+                                VarFields::Unit => Vec::new(),
+                                VarFields::Tuple(ts) => ts
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, t)| (i.to_string(), t.clone()))
+                                    .collect(),
+                                VarFields::Struct(fs) => fs.clone(),
+                            };
+                            for (fname, fty) in &list {
+                                if !self.eq_derive_field_ok(fty) {
+                                    self.err_at(
+                                        "LX0244",
+                                        format!(
+                                            "`#[derive(Eq)]` 的变体 `{vname}` 字段 `{fname}: {}` 不支持派生相等比较（可用：整数/浮点/bool/char/str，以及已实现 Eq/Ord 的 struct/enum）",
+                                            fty.render()
+                                        ),
+                                        info.span,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// 派生 `Eq` 的字段可用性：只放行 codegen 真能比较的类型。
+    fn eq_derive_field_ok(&self, t: &Ty) -> bool {
+        match t {
+            Ty::Int(_) | Ty::Float(_) | Ty::Char | Ty::Bool | Ty::Str => true,
+            Ty::Named { name, args } if args.is_empty() => self
+                .trait_impls
+                .get(name)
+                .is_some_and(|v| v.iter().any(|x| x == "Eq" || x == "Ord")),
+            Ty::Error => true,
+            _ => false,
+        }
+    }
+
     /// 字段级别的 Ord 可用性：只做一层判定，嵌套 struct 的合法性由它自己的
     /// `impl Ord` 负责（`trait_impls` 此时已完整）。
     fn ord_field_ok(&self, t: &Ty) -> bool {
@@ -1534,9 +1633,19 @@ impl Checker {
                     let tgens = impl_block_generics(b);
                     let target = self.lower_ty(&b.target, &tgens, b.target_span());
                     let tbounds = generic_bounds(&b.generics);
+                    let derived_eq = b.derived
+                        && b.trait_path
+                            .as_ref()
+                            .and_then(|p| p.last())
+                            .is_some_and(|s| s == "Eq");
+                    let saved = self.in_derived_eq_body;
+                    if derived_eq {
+                        self.in_derived_eq_body = true;
+                    }
                     for m in &b.methods {
                         self.check_fn(m, Some(target.clone()), &tgens, &tbounds);
                     }
+                    self.in_derived_eq_body = saved;
                 }
                 Item::Const(c) => {
                     self.cur_span = Span::default();
@@ -2037,6 +2146,38 @@ impl Checker {
                 span,
             ));
         }
+    }
+
+    /// 错误路径设计稿 §7.1 第 1 条：语句位置裸丢弃 `Result`/`Option` 给 `W0121`。
+    ///
+    /// 只盯「调用形状」（`f()`、`x.f()`、`f().await`）——`if` / `match` / 块作语句时，
+    /// 它们的值类型是各分支拼出来的，报在这里只会变成噪音。`let _ = …` 走的是
+    /// `Let` 语句、不经过这里，天然不告警（设计稿要求「显式丢弃」静默）。
+    ///
+    /// 告警而非错误：存量代码里裸调用很多，直接升错误会一次打红全部门禁；
+    /// 按仓库纪律先报告，存量清零后再进 `lx check --strict`。
+    fn warn_dropped_result(&mut self, expr: &Expr, ty: &Ty, span: Span) {
+        let Ty::Named { name, .. } = ty else { return };
+        if name != "Result" && name != "Option" {
+            return;
+        }
+        let mut bare = expr;
+        while let ExprKind::Group(inner) = &bare.kind {
+            bare = inner;
+        }
+        let discarded_call = match &bare.kind {
+            ExprKind::Call { .. } => true,
+            ExprKind::Await { base } => matches!(base.kind, ExprKind::Call { .. }),
+            _ => false,
+        };
+        if !discarded_call {
+            return;
+        }
+        self.diags.push(Diag::new(
+            "W0121",
+            format!("丢弃了 `{name}`：用 `?` 传播、`or {{ … }}` 就地兜底，或 `let _ = …` 显式丢弃"),
+            span,
+        ));
     }
 
     fn read_local(&mut self, idx: usize, mutate: bool) -> Ty {
@@ -2741,6 +2882,7 @@ impl Checker {
     fn block(&mut self, b: &Block, expected: Option<&Ty>) -> Ty {
         self.scope_locals.push(self.locals.len());
         self.scopes.push(HashMap::new());
+        let try_before = self.try_count;
         let mut value = Ty::Unit;
         let mut no_ft = false;
         let mut exits_fn = false;
@@ -2790,6 +2932,29 @@ impl Checker {
                             "LX0211",
                             format!(
                                 "`defer` 的调用必须返回 `()` 或 `Result<(), E>`（§6.5），实际是 {}",
+                                t.render()
+                            ),
+                        );
+                    }
+                    self.mark_defer_captures(e, st.span);
+                    Ty::Unit
+                }
+                StmtKind::ErrDefer(e) => {
+                    // 设计稿 §5：与 `defer` 同形同约束，区别只在触发路径
+                    let is_call = matches!(e.kind, ExprKind::Call { .. });
+                    if !is_call {
+                        self.err("LX0210", "`errdefer` 的参数必须是调用表达式");
+                    }
+                    self.in_defer += 1;
+                    let t = self.expr(e, None);
+                    self.in_defer -= 1;
+                    let acceptable = matches!(t, Ty::Unit | Ty::Never | Ty::Error)
+                        || matches!(&t, Ty::Named { name, .. } if name == "Result");
+                    if is_call && !acceptable {
+                        self.err(
+                            "LX0211",
+                            format!(
+                                "`errdefer` 的调用必须返回 `()` 或 `Result<(), E>`，实际是 {}",
                                 t.render()
                             ),
                         );
@@ -2890,8 +3055,13 @@ impl Checker {
                     self.last_block_exits_fn = false;
                     Ty::Never
                 }
-                StmtKind::For { pat, iter, body } => {
-                    self.for_stmt(pat, iter, body);
+                StmtKind::For {
+                    pat,
+                    index_pat,
+                    iter,
+                    body,
+                } => {
+                    self.for_stmt(pat, index_pat, iter, body);
                     Ty::Unit
                 }
                 StmtKind::Expr { expr, semi } => {
@@ -2905,6 +3075,11 @@ impl Checker {
                     let want = if i + 1 == n && !*semi { expected } else { None };
                     let ty = self.expr(expr, want);
                     self.group_stmt_root = false;
+                    // 错误路径设计稿 §7.1 第 1 条：语句位置裸丢弃 `Result`/`Option`
+                    // 给 `W0121`。块尾不带分号的表达式是块值，不算丢弃。
+                    if !(i + 1 == n && !*semi) {
+                        self.warn_dropped_result(expr, &ty, st.span);
+                    }
                     // §16.6 E0411：句柄不得丢弃——裸 `spawn` 语句没有 await/cancel 点
                     if matches!(expr.kind, ExprKind::Spawn { .. }) {
                         self.err(
@@ -2947,6 +3122,24 @@ impl Checker {
         }
         // §6.7：块内声明的 `MustClose` 值在离开块前应收尾
         self.check_unclosed();
+        // 错误路径设计稿 §5.2：`errdefer` 只在本块有错误退出路径时才有触发机会。
+        // 口径按设计稿：返回类型不是 Result/Option 且块内没有 `?` 时报 W0122
+        //（panic 展开仍会触发，但那是兜底不是常规路径，所以这里仍提示）。
+        let ret_is_result_or_option = matches!(
+            &self.ret_ty,
+            Ty::Named { name, .. } if name == "Result" || name == "Option"
+        );
+        if !ret_is_result_or_option && self.try_count == try_before {
+            for st in &b.stmts {
+                if matches!(st.kind, StmtKind::ErrDefer(_)) {
+                    self.diags.push(Diag::new(
+                        "W0122",
+                        "`errdefer` 在本作用域没有错误退出路径（返回类型不是 Result/Option 且块内没有 `?`，panic 展开仍会触发）",
+                        st.span,
+                    ));
+                }
+            }
+        }
         self.scope_locals.pop();
         self.scopes.pop();
         self.last_block_no_ft = no_ft;
@@ -3146,7 +3339,7 @@ impl Checker {
         }
     }
 
-    fn for_stmt(&mut self, pat: &Pat, iter: &Expr, body: &Block) {
+    fn for_stmt(&mut self, pat: &Pat, index_pat: &Option<Pat>, iter: &Expr, body: &Block) {
         let it = self.expr_nc(iter, None);
         // 迭代对象若是具名位置（`for x in it`），必须补一次访问记录：借用区间的
         // 右端点只由载体上的访问推出来，`for` 不记账的话 `let it = v.iter()` 的
@@ -3187,6 +3380,15 @@ impl Checker {
                 Ty::Error
             }
         };
+        // `for i, v in xs` 的双绑定要 2 个值，范围只产生 1 个——报形状不匹配。
+        if let Some(_ip) = index_pat {
+            if matches!(&it, Ty::Named { name, args } if name == "Range" && args.len() == 1) {
+                self.err(
+                    "LX0241",
+                    "`for i, v in` 双绑定要 2 个值，范围迭代对象只产生 1 个",
+                );
+            }
+        }
         self.scope_locals.push(self.locals.len());
         self.scopes.push(HashMap::new());
         // 元素类型自带可变引用（`Iter<&mut T>` 或 `Iter<(K, &mut V)>`）时，
@@ -3194,6 +3396,11 @@ impl Checker {
         // 否则元组形式的可变迭代写不进去。`*x = …`（单个 `&mut T`）本来就
         // 走引用解引用，不受这一项影响。
         let elem_mut = elem_carries_mut_ref(&elem);
+        // 下标类型统一 `usize`（与 `len()` / `enumerate()` 的下标同口径）。
+        // 源序在前：先绑下标，元素同名时元素遮蔽下标。
+        if let Some(ip) = index_pat {
+            self.bind_pat(ip, &Ty::Int(IntTy::Usize), false, false);
+        }
         self.bind_pat(pat, &elem, elem_mut, false);
         let saved = std::mem::replace(&mut self.in_loop, true);
         self.break_stack.push(BreakTarget {
@@ -3287,13 +3494,17 @@ impl Checker {
             ExprKind::Index { base, index } => {
                 self.lint_await_not_tail(base);
                 let b = self.expr_nc_read(base);
-                let i = self.expr(index, None);
-                if !self.is_int(&i) {
-                    self.err("LX0229", "下标必须是整数");
-                }
+                let _ = self.index_expr(&b, index);
                 let t = self.index_ty(&b);
-                // 下标读取也算对底层位置的一次读，用于确定借用最后使用点
-                if let Some((local, path)) = self.place_path(e) {
+                // 下标读取也算对底层位置的一次读，用于确定借用最后使用点。
+                // `Map` 的下标是查表（等价一次 `get_or` 读），访问记在基址上；
+                // 其它容器的下标是槽位，路径带 `[]` 段。
+                let at = if self.map_key_ty(&b).is_some() {
+                    self.place_path(base)
+                } else {
+                    self.place_path(e)
+                };
+                if let Some((local, path)) = at {
                     self.access(local, path, AccessKind::Read);
                 }
                 t
@@ -3333,6 +3544,11 @@ impl Checker {
                     self.err("LX0203", "字符串不能按字节写入");
                     return;
                 }
+                // v1 的 `m[k]` 只做读：要写入用 `insert`（`get_or_insert` 给的是槽位地址）
+                if self.map_key_ty(&bt).is_some() {
+                    self.err("LX0203", "`m[k]` 只支持读；要写入请用 `insert`");
+                    return;
+                }
             }
             let _ = self.read_local(idx, true);
             self.require_writable(idx);
@@ -3361,6 +3577,11 @@ impl Checker {
             }
             ExprKind::Index { base, index } => {
                 let bt = self.place_read(base);
+                if let Some(k) = self.map_key_ty(&bt) {
+                    self.err("LX0203", "`m[k]` 只支持读；要写入请用 `insert`");
+                    let _ = self.expr(index, Some(&k));
+                    return;
+                }
                 let _ = self.expr(index, None);
                 if matches!(strip_ref(&bt), Ty::Str) {
                     self.err("LX0203", "字符串不能按字节写入");
@@ -3957,10 +4178,7 @@ impl Checker {
             ExprKind::Call { callee, args } => self.call(callee, args, expected),
             ExprKind::Index { base, index } => {
                 let b = self.expr_nc(base, None);
-                let i = self.expr(index, None);
-                if !self.is_int(&i) {
-                    self.err("LX0229", "下标必须是整数");
-                }
+                let _ = self.index_expr(&b, index);
                 let t = self.index_ty(&b);
                 if let Some((local, path)) = self.place_path(e) {
                     self.access(local, path, AccessKind::Read);
@@ -4006,7 +4224,30 @@ impl Checker {
                 let b = self.expr_nc(base, None);
                 self.field_ty(&b, name)
             }
+            ExprKind::OrElse { operand, block } => {
+                // `expr or { … }` 是 `match` 的糖：拿到操作数类型后展开成
+                // 一棵普通 `match` 再走既有检查（§6.1/§6.2）。这样移动/借用/
+                // 分支汇合全部复用 match 的记账，不新增一套。
+                let t = self.expr_nc(operand, None);
+                let base = match &t {
+                    Ty::Named { name, .. } if name == "Result" => Some(OrBase::Result),
+                    Ty::Named { name, .. } if name == "Option" => Some(OrBase::Option),
+                    _ => None,
+                };
+                let Some(base) = base else {
+                    if !matches!(t, Ty::Error) {
+                        self.err(
+                            "LX0308",
+                            format!("`or` 的左侧必须是 Result 或 Option，实际是 {}", t.render()),
+                        );
+                    }
+                    return Ty::Error;
+                };
+                let m = desugar_or((**operand).clone(), block.clone(), base, e.span);
+                self.expr(&m, expected)
+            }
             ExprKind::Try(inner) => {
+                self.try_count += 1;
                 let t = self.expr(inner, None);
                 match &t {
                     Ty::Named { name, args } if name == "Result" && args.len() == 2 => {
@@ -4241,7 +4482,7 @@ impl Checker {
                     let arm_exits = self.last_block_exits_fn;
                     self.cur_span = saved;
                     match &result {
-                        Some(r) => self.eq_or_report(&bt, r, "`match` 各分支类型不一致"),
+                        Some(r) => self.eq_or_report(&bt, r, "各分支类型不一致"),
                         None => result = Some(bt),
                     }
                     self.check_unclosed();
@@ -4995,7 +5236,7 @@ impl Checker {
                 let l = self.read_arg_expect(lhs, None);
                 let r = self.read_arg_expect(rhs, Some(&l));
                 self.eq_or_report(&r, &l, "比较两边的类型不一致");
-                if !self.comparable(&l) {
+                if !self.comparable(&l) && !self.in_derived_eq_body {
                     self.cur_span = lhs.span;
                     self.err(
                         "LX0244",
@@ -8038,11 +8279,39 @@ impl Checker {
             Ty::Array(e, _) => (*e).clone(),
             Ty::Slice(e) => (*e).clone(),
             Ty::Named { name, args } if name == "Vec" && args.len() == 1 => args[0].clone(),
+            // `m[k]`：键值容器的下标是**键**，取出来的是值类型
+            Ty::Named { name, args } if name == "Map" && args.len() == 2 => args[1].clone(),
             Ty::Str => Ty::Char,
             Ty::Error => Ty::Error,
             other => {
                 self.err("LX0230", format!("{} 不能被下标访问", other.render()));
                 Ty::Error
+            }
+        }
+    }
+
+    /// `m[k]` 的键类型：只有 `Map<K, V>` 的下标是键而不是序号。
+    fn map_key_ty(&self, base: &Ty) -> Option<Ty> {
+        match strip_ref(base) {
+            Ty::Named { name, args } if name == "Map" && args.len() == 2 => Some(args[0].clone()),
+            _ => None,
+        }
+    }
+
+    /// 下标表达式求值：`Map` 的下标按键类型 K 检查，其余类型必须是整数序号。
+    fn index_expr(&mut self, base_ty: &Ty, index: &Expr) -> Ty {
+        match self.map_key_ty(base_ty) {
+            Some(k) => {
+                let kt = self.expr(index, Some(&k));
+                self.eq_or_report(&kt, &k, "`m[k]` 的键类型不匹配");
+                kt
+            }
+            None => {
+                let i = self.expr(index, None);
+                if !self.is_int(&i) {
+                    self.err("LX0229", "下标必须是整数");
+                }
+                i
             }
         }
     }
@@ -8821,7 +9090,7 @@ fn walk_drop_stmt(st: &Stmt, out: &mut Vec<(&'static str, String, Span)>) {
             }
             walk_drop_expr(init, out);
         }
-        StmtKind::Defer(e) => walk_drop_expr(e, out),
+        StmtKind::Defer(e) | StmtKind::ErrDefer(e) => walk_drop_expr(e, out),
         StmtKind::Assign { place, value, .. } => {
             // §7.4：把从 self 派生的借用存进字段/元素，等于自引用
             if matches!(&place.kind, ExprKind::Field { .. } | ExprKind::Index { .. })

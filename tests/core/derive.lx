@@ -1,0 +1,74 @@
+// `#[derive(Eq, Ord, Display)]` 自测：结构体 / 枚举、嵌套派生、泛型约束调用、
+// 排序与 `assert_eq`。默认 Display 格式见 SPEC §3.1：`Point { x: 1, y: a }`、
+// `Event::Num(3)`、`Event::Move { dx: 4, dy: 5 }`。
+
+#[derive(Eq, Ord, Display)]
+struct Point {
+    x: i32,
+    y: str,
+}
+
+#[derive(Eq, Display)]
+enum Event {
+    Ping,
+    Num(i32),
+    Move { dx: i32, dy: i32 },
+}
+
+#[derive(Eq, Display)]
+struct Wrapper {
+    p: Point,
+    ev: Event,
+}
+
+fn show<T: Display>(v: T) {
+    println(v)
+}
+
+fn same<T: Eq>(a: T, b: T): bool {
+    a == b
+}
+
+fn main() {
+    let a = Point { x: 1, y: "a" }
+    let b = Point { x: 1, y: "b" }
+    let c = Point { x: 1, y: "a" }
+    println(a)
+    println(a == c)
+    println(a == b)
+    println(a != b)
+    println(a < b)
+    println(a.cmp(&b).is_lt())
+    println(a.eq(&c))
+    assert_eq(a, c)
+
+    let e1 = Event::Ping
+    let e2 = Event::Num(3)
+    let e3 = Event::Move { dx: 4, dy: 5 }
+    println(e1)
+    println(e2)
+    println(e3)
+    println(e1 == Event::Ping)
+    println(e2 == Event::Num(3))
+    println(e2 == e3)
+    println(e3 == Event::Move { dx: 4, dy: 5 })
+    assert_eq(e2, Event::Num(3))
+
+    let w = Wrapper {
+        p: Point { x: 7, y: "z" },
+        ev: Event::Move { dx: 1, dy: 2 },
+    }
+    println(w)
+    show(Point { x: 9, y: "q" })
+    println(same(Event::Num(1), Event::Num(1)))
+    println(same(Event::Num(1), Event::Num(2)))
+
+    let mut pts: Vec<Point> = Vec::new()
+    pts.push(Point { x: 2, y: "a" })
+    pts.push(Point { x: 1, y: "b" })
+    pts.push(Point { x: 1, y: "a" })
+    pts.sort()
+    for p in pts {
+        println(p)
+    }
+}

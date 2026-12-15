@@ -1,8 +1,9 @@
 ; Keywords
 [
   "fn" "let" "mut" "struct" "enum" "trait" "impl" "pub" "copy" "const"
-  "defer" "return" "break" "continue" "while" "loop" "for" "in"
+  "defer" "errdefer" "return" "break" "continue" "while" "loop" "for" "in"
   "if" "else" "match" "as" "mod" "use"
+  "or"
 ] @keyword
 
 ; 保留字（SPEC §2.3）：编译器认识、但 Tree-sitter 语法里没有对应 token，

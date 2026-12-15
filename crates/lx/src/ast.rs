@@ -55,6 +55,9 @@ pub struct FnDecl {
 pub struct Attr {
     pub span: Span,
     pub name: String,
+    /// 属性参数；目前只有 `#[derive(Eq, Ord, Display)]` 使用，
+    /// 其它属性（`#[test]` 等）恒为空。
+    pub args: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -83,6 +86,8 @@ pub struct Param {
 #[derive(Debug, Clone)]
 pub struct StructDecl {
     pub span: Span,
+    /// 项前属性；目前只支持 `#[derive(...)]`，解析出口由 `derive::expand` 消费
+    pub attrs: Vec<Attr>,
     pub is_pub: bool,
     pub is_copy: bool,
     /// §17.2：`unsafe share struct` —— 作者显式声明该类型可跨线程共享，
@@ -106,6 +111,8 @@ pub struct FieldDecl {
 #[derive(Debug, Clone)]
 pub struct EnumDecl {
     pub span: Span,
+    /// 项前属性；同 StructDecl，目前只支持 `#[derive(...)]`
+    pub attrs: Vec<Attr>,
     pub is_pub: bool,
     pub is_copy: bool,
     /// §17.2：`unsafe share enum` —— 同 StructDecl 的手写 share 入口
@@ -149,6 +156,9 @@ pub struct ImplBlock {
     pub target: Type,
     pub trait_path: Option<Path>,
     pub methods: Vec<FnDecl>,
+    /// 由 `#[derive(...)]` 展开出来的合成 impl（`lx doc` 不展示，且 sema 对派生
+    /// 出来的 Eq 做字段类型预检）
+    pub derived: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -227,6 +237,9 @@ pub enum StmtKind {
         is_mut: bool,
     },
     Defer(Expr),
+    /// `errdefer expr`：仅错误退出路径（`?` 早退 / panic 展开）执行的清理
+    ///（错误路径设计稿 §5）。正常块尾 / `return` / `break` / `continue` 不执行。
+    ErrDefer(Expr),
     Assign {
         place: Expr,
         op: AssignOp,
@@ -243,6 +256,8 @@ pub enum StmtKind {
     Loop(Block),
     For {
         pat: Pat,
+        /// `for i, v in xs` 里的 `i`：下标模式。`None` = 单绑定（`for v in xs`）。
+        index_pat: Option<Pat>,
         iter: Expr,
         body: Block,
     },
@@ -333,6 +348,64 @@ impl Expr {
     }
 }
 
+/// `expr or { … }` 的两种操作数形态。类型在 sema / codegen 各自的位置才知道，
+/// 所以展开函数由调用方指定，展开结果是一棵普通的 `match`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OrBase {
+    Result,
+    Option,
+}
+
+/// 把 `operand or { block }` 展开成等价 `match`：
+///
+/// ```text
+/// match operand {
+///     Result::Ok(__or_ok) => __or_ok,
+///     Result::Err(e) => { block },
+/// }
+/// ```
+///
+/// `Option` 时两侧换成 `Some`/`None`，且**不绑定** `e`（`None` 没有载荷可给；
+/// 块里引用 `e` 会照常报「未定义标识符」，与设计稿 §6.1「Option 的 e 是
+/// 空载荷」等价但更诚实）。绑定名 `__or_ok` 前缀保证不会和用户标识符撞。
+pub fn desugar_or(operand: Expr, block: Block, base: OrBase, span: Span) -> Expr {
+    let (ty, ok_variant, err_variant) = match base {
+        OrBase::Result => ("Result", "Ok", "Err"),
+        OrBase::Option => ("Option", "Some", "None"),
+    };
+    let ok_pat = Pat::Variant {
+        path: vec![ty.to_string(), ok_variant.to_string()],
+        fields: Some(vec![Pat::Binding("__or_ok".into())]),
+    };
+    let ok_body = Expr::new(ExprKind::Path(vec!["__or_ok".into()]), span);
+    let err_pat = Pat::Variant {
+        path: vec![ty.to_string(), err_variant.to_string()],
+        fields: match base {
+            OrBase::Result => Some(vec![Pat::Binding("e".into())]),
+            OrBase::Option => None,
+        },
+    };
+    let err_body = Expr::new(ExprKind::Block(block), span);
+    Expr::new(
+        ExprKind::Match {
+            scrutinee: Box::new(operand),
+            arms: vec![
+                MatchArm {
+                    pat: ok_pat,
+                    guard: None,
+                    body: ok_body,
+                },
+                MatchArm {
+                    pat: err_pat,
+                    guard: None,
+                    body: err_body,
+                },
+            ],
+        },
+        span,
+    )
+}
+
 #[derive(Debug, Clone)]
 pub enum ExprKind {
     Int {
@@ -373,6 +446,13 @@ pub enum ExprKind {
         name: String,
     },
     Try(Box<Expr>),
+    /// `expr or { … }`：值通道就地兜底（错误路径设计稿 §6）。
+    /// 语义是 `match` 的糖——sema 与 codegen 都按操作数类型展开成 `Match`
+    /// 再走既有路径（`Result` 的兜底块隐式绑定 `e: E`，`Option` 不绑定）。
+    OrElse {
+        operand: Box<Expr>,
+        block: Block,
+    },
     Cast {
         expr: Box<Expr>,
         ty: Type,
@@ -830,6 +910,10 @@ fn dump_stmt(d: &mut Dumper, depth: usize, s: &Stmt) {
             d.line(depth, "Defer");
             dump_expr(d, depth + 1, e);
         }
+        StmtKind::ErrDefer(e) => {
+            d.line(depth, "ErrDefer");
+            dump_expr(d, depth + 1, e);
+        }
         StmtKind::Assign { place, op, value } => {
             let op = match op {
                 AssignOp::Assign => "=",
@@ -866,8 +950,17 @@ fn dump_stmt(d: &mut Dumper, depth: usize, s: &Stmt) {
             d.line(depth, "Loop");
             dump_block(d, depth + 1, body);
         }
-        StmtKind::For { pat, iter, body } => {
-            d.line(depth, format!("For {}", pat_text(pat)));
+        StmtKind::For {
+            pat,
+            index_pat,
+            iter,
+            body,
+        } => {
+            let head = match index_pat {
+                Some(ip) => format!("For {}, {}", pat_text(ip), pat_text(pat)),
+                None => format!("For {}", pat_text(pat)),
+            };
+            d.line(depth, head);
             dump_expr(d, depth + 1, iter);
             dump_block(d, depth + 1, body);
         }
@@ -936,6 +1029,11 @@ fn dump_expr(d: &mut Dumper, depth: usize, e: &Expr) {
         ExprKind::Try(e) => {
             d.line(depth, "Try");
             dump_expr(d, depth + 1, e);
+        }
+        ExprKind::OrElse { operand, block } => {
+            d.line(depth, "OrElse");
+            dump_expr(d, depth + 1, operand);
+            dump_block(d, depth + 1, block);
         }
         ExprKind::Cast { expr, ty } => {
             d.line(depth, format!("Cast as {}", ty.render()));
@@ -1183,6 +1281,7 @@ pub fn lower_struct_methods(prog: Program) -> Program {
                         target,
                         trait_path: None,
                         methods,
+                        derived: false,
                     }));
                 }
             }

@@ -456,6 +456,65 @@ a
     assert_eq!(stdout, want, "stderr:\n{stderr}");
 }
 
+/// `m[k]` 下标读 `Map`：下标是键、取出来的是值（按值拷出）。整数 / str / char /
+/// bool 键；值是标量 / str / struct；下标值直接参与运算与方法调用；`&Map` 接收者。
+#[test]
+fn map_subscript_matches_expectation() {
+    let entry = repo_root().join("tests/core/map_subscript.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = "\
+10
+20
+15
+hello
+5
+9
+1
+70
+10
+3
+30
+";
+    assert_eq!(stdout, want, "stderr:\n{stderr}");
+}
+
+/// `m[k]` 键不存在：走语言的 panic 通道（跑完 `defer`/`drop`，退出码 101），
+/// 消息里指路 `get` / `get_or` 两条正路。
+#[test]
+fn map_subscript_missing_key_panics() {
+    let entry = repo_root().join("tests/core/map_subscript_missing.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n");
+    assert_eq!(
+        out.status.code(),
+        Some(101),
+        "stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("map 下标：键不存在"),
+        "panic 消息没指路 `get` / `get_or`：\n{stderr}"
+    );
+}
+
 /// core/map.lx：`impl Map<K,V>` 的判定组合子与就地改写（`&mut self` 走指针接收者）
 #[test]
 fn core_map_methods_match_expectation() {
@@ -1358,6 +1417,73 @@ fn for_tuple_binding_matches_expectation() {
 14
 6
 21
+";
+    assert_eq!(stdout, want, "stderr:\n{stderr}");
+}
+
+/// `for i, v in xs` 双绑定循环头（下标 + 元素）：Vec / 定长数组 / 切片 /
+/// 惰性迭代器 / iter_mut 就地改 / 元组元素 / 结构体元素 / 下标通配符 /
+/// break-continue / 闭包捕获下标 / 嵌套同名遮蔽。下标类型是 `usize`。
+#[test]
+fn for_index_bind_matches_expectation() {
+    let entry = repo_root().join("tests/core/for_index_bind.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = "\
+0
+10
+1
+20
+2
+30
+0
+7
+1
+8
+2
+9
+0
+1
+1
+2
+3
+0
+1
+1
+2
+2
+3
+101
+102
+103
+6
+60
+3
+0
+1
+1
+3
+101
+102
+103
+101
+101
+0
+102
+1
+103
+2
+609
 ";
     assert_eq!(stdout, want, "stderr:\n{stderr}");
 }
