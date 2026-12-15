@@ -14436,6 +14436,11 @@ static void __N___clear(__N__ *m) {
                         }
                     };
                 }
+                // 浮点取模：C 的 `%` 只接受整数，f64 走 libm 的 `fmod`
+                //（`math.h` 已在前导引入，`-lm` 在链接期无条件补）。结果符号跟随被除数。
+                if matches!(op, BinOp::Rem) && (lt == Some(CTy::F64) || rt == Some(CTy::F64)) {
+                    return (format!("fmod({l}, {r})"), Some(CTy::F64));
+                }
                 let t = if cmp {
                     Some(CTy::Bool)
                 } else {
