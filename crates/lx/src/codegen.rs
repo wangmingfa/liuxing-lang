@@ -595,6 +595,9 @@ pub struct Codegen {
     in_defer_body: bool,
     /// ③ §5.1 发射期校验：当前 defer 体里真正按值读到的名字
     seen_byval: HashSet<String>,
+    /// 正在生成 `&x` / `&mut x` 的立即操作数：这是取址，不是按值读，
+    /// 与 `unwind_reads` 的判定保持一致（否则发射期校验会误报）。
+    taking_addr: bool,
     /// 进入循环体时的 `unwind_depth`，`break`/`continue` 只还原循环体内那几层
     loop_unwind: Vec<usize>,
     /// ② §5.1：局部量「已初始化」标志的编号（`_lx_iN`）。展开时只释放真的
@@ -990,6 +993,7 @@ fn generate_inner(
         unwind_vol: RefCell::new(HashSet::new()),
         in_defer_body: false,
         seen_byval: HashSet::new(),
+        taking_addr: false,
         structs: HashMap::new(),
         enums: HashMap::new(),
         struct_order: Vec::new(),
@@ -13238,8 +13242,9 @@ static void __N___clear(__N__ *m) {
                     return (x.clone(), Some(t.clone()));
                 }
                 if let Some(t) = self.env.get(name).cloned() {
-                    if self.in_defer_body {
+                    if self.in_defer_body && !self.taking_addr {
                         // ③ §5.1 发射期观测：defer 体里按值读到的局部量
+                        // （取址的立即操作数不算按值读，与 unwind_reads 同口径）
                         self.seen_byval.insert(name.clone());
                     }
                     let x = self
@@ -13316,7 +13321,16 @@ static void __N___clear(__N__ *m) {
                     UnOp::Neg | UnOp::Not => expected.cloned(),
                     _ => None,
                 };
+                // 取址的立即操作数不是按值读：打标记让 Path 分支别记 seen_byval
+                // （与 `unwind_reads` 对 `&x` / `&mut x` 的判定同口径）。
+                let takes_addr = matches!(op, UnOp::Ref | UnOp::RefMut)
+                    && matches!(expr.kind, ExprKind::Path(_));
+                let saved_taking = self.taking_addr;
+                if takes_addr {
+                    self.taking_addr = true;
+                }
                 let (x, t) = self.expr_expect(expr, pass);
+                self.taking_addr = saved_taking;
                 match op {
                     // 窄类型的 `-` 也要截断：`-(-128i8)` 在 C 里是 int 的 128
                     UnOp::Neg => match &t {
