@@ -37,6 +37,14 @@ pub struct Renamer {
     globals: HashSet<String>,
     structs: HashSet<String>,
     enums: HashSet<String>,
+    /// 函数类型别名的全路径键（只用于类型位置的书写替换）
+    aliases: HashSet<String>,
+    /// 别名键 -> (原始目标类型, 定义所在模块)
+    alias_defs: HashMap<String, (Type, Vec<String>)>,
+    /// 别名键 -> 已展开并改写好的函数类型
+    alias_bodies: HashMap<String, Type>,
+    /// 正在展开的别名栈（防环；sema 已先报 LX0299，这里只防栈溢出）
+    alias_active: HashSet<String>,
     /// 模块前缀（"" = 包根）→ use 绑定：名字 → 绝对键
     uses: HashMap<String, HashMap<String, String>>,
     /// 依赖别名：这些名字是别的包的根，`@`/裸名查找在包边界停住
@@ -53,6 +61,10 @@ pub fn rename_program(prog: &Program) -> Program {
         globals: HashSet::new(),
         structs: HashSet::new(),
         enums: HashSet::new(),
+        aliases: HashSet::new(),
+        alias_defs: HashMap::new(),
+        alias_bodies: HashMap::new(),
+        alias_active: HashSet::new(),
         uses: HashMap::new(),
         pkg_deps: prog.pkg_deps.clone(),
         pkg_prefixes: prog.pkg_prefixes.clone(),
@@ -60,6 +72,7 @@ pub fn rename_program(prog: &Program) -> Program {
     let mut base = Vec::new();
     r.collect(&prog.items, &mut base);
     r.collect_uses(&prog.items, &mut base);
+    r.collect_alias_defs(&prog.items, &mut base);
 
     let mut out = Vec::new();
     let mut base = Vec::new();
@@ -85,6 +98,9 @@ impl Renamer {
                 }
                 Item::Enum(e) => {
                     self.enums.insert(key(base, &e.name));
+                }
+                Item::TypeAlias(t) => {
+                    self.aliases.insert(key(base, &t.name));
                 }
                 Item::Const(c) => {
                     self.consts.insert(key(base, &c.name));
@@ -129,6 +145,42 @@ impl Renamer {
                 _ => {}
             }
         }
+    }
+
+    /// 收集每个函数类型别名的定义体与所在模块：改写引用前要能按定义处解析体内类型名。
+    fn collect_alias_defs(&mut self, items: &[Item], base: &mut Vec<String>) {
+        for it in items {
+            match it {
+                Item::TypeAlias(t) => {
+                    self.alias_defs
+                        .insert(key(base, &t.name), (t.ty.clone(), base.clone()));
+                }
+                Item::Mod(m) => {
+                    if let Some(inner) = &m.items {
+                        base.push(m.name.clone());
+                        self.collect_alias_defs(inner, base);
+                        base.pop();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// 懒展开一个别名：递归处理体内别名引用并改写类型名，结果缓存。
+    fn alias_body(&mut self, k: &str) -> Option<Type> {
+        if let Some(t) = self.alias_bodies.get(k) {
+            return Some(t.clone());
+        }
+        let (raw, base) = self.alias_defs.get(k)?.clone();
+        if !self.alias_active.insert(k.to_string()) {
+            return None;
+        }
+        let mut t = raw;
+        self.rewrite_ty(&mut t, &base, &HashSet::new());
+        self.alias_active.remove(k);
+        self.alias_bodies.insert(k.to_string(), t.clone());
+        Some(t)
     }
 
     // ---- 解析 -----------------------------------------------------------
@@ -197,6 +249,7 @@ impl Renamer {
             || self.globals.contains(k)
             || self.structs.contains(k)
             || self.enums.contains(k)
+            || self.aliases.contains(k)
     }
 
     /// 裸名字：模块链 → use 绑定
@@ -245,6 +298,8 @@ impl Renamer {
                     }
                 }
                 Item::Use(_) => {}
+                // 别名已在所有类型位置展开完毕，别名声明本身不进 codegen
+                Item::TypeAlias(_) => {}
                 Item::Fn(f) => {
                     let mut f = f.clone();
                     f.name = unique_name(&key(base, &f.name));
@@ -345,6 +400,23 @@ impl Renamer {
     }
 
     fn rewrite_ty(&mut self, t: &mut Type, base: &[String], gs: &HashSet<String>) {
+        // 函数类型别名是纯书写别名：在类型位置直接替换成展开后的 `fn(...)`，
+        // 后续 codegen 不必感知别名（与 sema 的展开保持同一口径）。
+        if let Type::Path { path, args } = t {
+            if args.is_empty() {
+                let protected = path.len() == 1 && (gs.contains(&path[0]) || is_builtin(&path[0]));
+                if !protected {
+                    if let Some(k) = self.resolve(base, path) {
+                        if self.aliases.contains(&k) {
+                            if let Some(body) = self.alias_body(&k) {
+                                *t = body;
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         match t {
             Type::Path { path, args } => {
                 for a in args.iter_mut() {

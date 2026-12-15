@@ -29,6 +29,8 @@ pub enum Item {
     Use(UseDecl),
     Const(ConstDecl),
     GlobalLet(GlobalLet),
+    /// `type Name = fn(...): Ret;` —— 目前只支持函数类型别名（纯书写别名，不挂 `impl`）
+    TypeAlias(TypeAliasDecl),
 }
 
 #[derive(Debug, Clone)]
@@ -163,6 +165,16 @@ pub struct UseDecl {
     pub alias: Option<String>,
     /// 整条 `use` 语句的位置，供 `use` 校验诊断定位
     pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct TypeAliasDecl {
+    /// `type` 关键字的位置（`lx doc` 用）
+    pub span: Span,
+    pub is_pub: bool,
+    pub name: String,
+    /// 目前解析期就限定为 `Type::Fn`（函数类型）
+    pub ty: Type,
 }
 
 #[derive(Debug, Clone)]
@@ -727,6 +739,17 @@ fn dump_item(d: &mut Dumper, depth: usize, item: &Item) {
         Item::Const(c) => {
             d.line(depth, format!("Const {}: {}", c.name, c.ty.render()));
             dump_expr(d, depth + 1, &c.value);
+        }
+        Item::TypeAlias(t) => {
+            d.line(
+                depth,
+                format!(
+                    "TypeAlias {}{} = {}",
+                    if t.is_pub { "pub " } else { "" },
+                    t.name,
+                    t.ty.render()
+                ),
+            );
         }
         Item::GlobalLet(g) => {
             let ty = g.ty.as_ref().map(|t| t.render()).unwrap_or("?".into());
