@@ -9,7 +9,6 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| `pub(all)`：一键公开 struct 全部字段 / enum 全部变体字段（解析糖，展开成逐字段 `pub`，不新增 AST 字段） | workbuddy-agent | wb/pub-all | 12-15 10:45 | `crates/lx/src/parser.rs`、`docgen.rs`、`fmt.rs`、`tests/core/pub_all.lx`、`crates/lx/tests/pub_all.rs`、SPEC/教程/README |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -99,6 +98,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| `pub(all)`：`pub` 后跟 `(all)` 在解析期展开成逐字段 `pub`——struct 全部字段（含元组结构体位置字段）与 enum 全部变体具名字段，不新增 AST 字段，sema/codegen 零改动；只能用在 struct/enum 前，写到其它项或 `pub(crate)` 等其它形态报 `LX0297`。字段可见性尚未强制，当前体现为 `lx doc` 展示的 `pub` 前缀；`lx doc --strict` 扫描跳过 `(all)` 照常报 W0120；`lx fmt` 把 `pub ( all )` 规范成 `pub(all)` 且幂等。验证：`tests/core/pub_all.lx` + `tests/pub_all.rs` 5 例 + fmt/docgen 单测，780 项全绿；SPEC §3.1/§10、教程 02/09/10、README、21.appendix+reference 同步 | workbuddy-agent | wb/pub-all | 12-15 10:50 | `edbb4d1` |
 | 教程通读精简：删掉教程里编译器 / 运行时内部实现外泄、开发里程碑标记与版本演进痕迹（纯文档） | tutorial-trim-agent | wb/tutorial-trim | 12-15 10:45 | `e11053e` | 分支内容与 main 一致（`git diff main...wb/tutorial-trim` 为空） |
 | 修 `defer f(&mut x)` 触发发射期校验 panic：预扫描把 `&x`/`&mut x` 的立即操作数记进 `addr`、不记 `byval`，出代码时 `Path` 分支却一律记 `seen_byval`，debug 构建下 `check_defer_reads` 的 `debug_assert` 直接 panic（「defer 体按值读了 `committed`，预扫描却没有它」），挡住「提交标志 + defer 回滚」这种常规写法。修法：发射取址操作数期间置 `taking_addr`，`Path` 分支据此不记 `seen_byval`，与 `unwind_reads` 同口径。回归 `tests/core/defer_addr_arg.lx` + `crates/lx/tests/defer_addr_arg.rs`（`?` 早退时 defer 仍跑，输出「提交前/回滚/失败：失败」）；README 计数 773 = 634 + 139。同时给错误路径设计稿补 §13 示例集（每个语法「今日可用（实测）」vs「落地后」两段，含 `or{}` 的 `match` 展开对照、`let _` 的「check 绿 / run 报 LX0251」实测、四类反例），并修正 §3/§7.1 与实测不符的措辞 | doubao-agent | doubao | 12-15 11:20 | `a867073` |
 | 写《流星语言错误路径设计 v1》（`docs/design/流星语言错误路径设计-v1.md`）：把四条互相纠缠的错误处理条目一次定死——① 两条通道铁律（可恢复走 `Result`/`Option`，不变量破坏走 panic，不做 checked exception / `dyn Error`）；② `try { } catch (e) { }` 是表达式，复用帧链降落垫，写出三个必踩点（`catch` 入口才复位 `lx_panicking`、`lx_gc_scope_push` 在 `setjmp` 外、值槽归属），定「跨 `await` 不允许」；③ `errdefer` = 块没正常产出值才跑（`?` 早退与 panic 跑、`return` 不跑），清理栈分 `normal`/`error` 两段，`?` 的错误值先落临时量再跑清理；④ `expr or { }` 是 `match` 的糖（`Result` 绑 `e: E`、`Option` 绑 `e: ()`），sema 展开、codegen 零改动。另定 `let _ = expr` 支持 + `W0121` 丢弃告警（先告警不阻断、`// ok-to-drop:` 四值豁免）、新码 `LX0305`–`LX0309`/`W0121`/`W0122`（已核 `LX0304`/`W0120` 为当前最大占用，`or` 全仓无标识符用法）、关键字四处同步清单（lexer / tree-sitter+corpus / Zed+LSP / SPEC §2.3）、四步实施顺序与逐步验收、4 条留作者拍板的待决问题；顺带指出 SPEC §6.10 第 6 条「panic 直接 exit(1)，不执行 defer」已过时 | doubao-agent | doubao | 12-15 10:40 | `c69fe73` |
