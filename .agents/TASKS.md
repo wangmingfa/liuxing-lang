@@ -9,7 +9,6 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| `Map`/`Set` 结构体键：按《Map/Set 键设计 v1》落地 `impl Hash` + `impl Eq` + `copy` 三条件（设计稿 `docs/design/流星语言MapSet键设计-v1.md`，12-15 定案）；步骤 1 语义层拦住、步骤 2 `impl Hash`、步骤 3 `#[derive(Hash)]`、步骤 4 文档同步 | mavis | mavis/map-struct-key | 12-15 14:50 | `crates/lx/src/sema.rs`、`codegen.rs`、`derive.rs`、`docs/design/流星语言MapSet键设计-v1.md`、`docs/design/SPEC-CORE.md` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -27,6 +26,7 @@
 
 | 优先级 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- | --- |
+| P2 | `Map`/`Set` 结构体键步骤 2–4：`impl Hash for T { fn hash(&self, seed: u64) -> u64 }` 落地 + `#[derive(Hash)]` + 文档同步 | 大 | `crates/lx/src/sema.rs`、`codegen.rs`、`derive.rs`、`docs/design/SPEC-CORE.md` | 12-15 设计稿已定（`docs/design/流星语言MapSet键设计-v1.md` §4/§6/§10），步骤 1 已把不合格键拦在语义层（`LX0313`）；步骤 2 把 `impl Hash` 挂到 impl 上、生成 per-key `lx_hash_*`，步骤 3 `#[derive(Hash)]`，步骤 4 文档同步；坑：键要 Copy（`copy struct`）、`ord` 账本要跟着存、哈希碰撞由开放寻址天然处理但「相等⟹哈希相同」编译期不验证 |
 | P2 | sema unit 值错误文案自相矛盾：`let u = f()` 后 `g(u)` 报「期望 `()`，实际 `()`」 | 小 | `crates/lx/src/sema.rs` | 用户 12-12 明确「本轮不动」；边界一句话：unit 能绑不能传，文案就按这句写（xiaobai 提，原文保留） |
 | P2 | trait 能力有限：无 `dyn Trait`、关联类型、默认方法体、trait 继承（教程 12.traits.md:105、18.runtime.md:69；SPEC D-05 明确 v0 不做 trait object） | 大 | `crates/lx/src/sema.rs`、`codegen.rs`、`docs/design/SPEC-CORE.md` | 12-13 全局差距盘点新增；设计先行：单态化下 `dyn Trait` 要引入 vtable 与胖指针，是 P3 级改造；先把默认方法体/关联类型这类增量补上，别一次全做 |
 | P3 | Unicode 字符串：`len`/`trim`/大小写/`split` 全按字节，`chars` 只返回码点 | 大 | runtime、`core/str.lx` | 设计先行：下标口径（字节 vs 码点）、`char` 扩到 4 字节的连锁影响、`Vec<u32>` 与 `str` 的互转 |
@@ -87,6 +87,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| `Map`/`Set` 结构体键（设计稿 + 步骤 1）：《Map/Set 键设计 v1》定稿——键的三条件 Copy+Eq+Hash（`impl Hash for T { fn hash(&self, seed: u64) -> u64 }`，带 seed 才能混字段哈希）；「相等⟹哈希相同」是契约，编译器验证不了、v1 不做运行时检测；结构体键要求 `copy struct`（键按值存表 + `ord` 账本再存一份，带 drop 会双重析构）；泛型 struct / 元组 struct 键 v1 不做。步骤 1 落地：语义层拦住不合格键（整数/浮点/`char`/`bool`/`str` 放行，结构体/枚举/元组/数组/Vec 报 `LX0313`），检查点集中在 `lower_ty_at` 的 Map/Set 分支一处（`Map::new()` 靠标注推断，否则 LX0252），`Ty::Error`/`Ty::Param` 不叠加诊断。测试 `crates/lx/tests/map_key.rs` 4 例。文档同笔：SPEC 升 v0.63（§8.4 键类型资格 + §17 码表加 LX0313）、教程 08、附录 21.9、README 已知限制、22.reference 重生成。**步骤 2–4（`impl Hash` / `#[derive(Hash)]` / 文档）未做**，已回填待认领池 | mavis | mavis/map-struct-key | 12-15 | `819f338`（设计稿）、`0a47809`（步骤 1 实现） |
 | 诊断码拆分 + `.runtime/` 清理：`catch` 绑定名与外层重名从 LX0307 拆出独立码 LX0312（`errdefer` 独占 LX0307），LX0305/0306/0312 补登进 SPEC §17 码表与附录 §21.9，22.reference 由 refgen 重生成；另把误提交的 `.runtime/` 运行时暂存从索引移除并加入 `.gitignore` | mavis | doubao | 12-15 | `8c6c3e3`（实现）、`9198e88`（并入 main，CI run 49484856273 七 job 全绿，main 867 = 649 + 218） |
 | `catch` 作为后缀关键字绑住前置表达式（原 P1 `try { … } catch { … }` 行，12-15 作者拍板砍掉 `try` 前缀）：三种形状 `expr catch (e) { … }`、`{ … } catch (e) { … }`、值通道的 `expr or { … }`；`catch (e)` 绑 panic 载荷 `str`，`catch { }` 不绑；块类型须等于左侧类型（LX0306），绑定与外层重名报 LX0307、跨 `.await` 报 LX0305；codegen 用 `__extension__ ({ … })` 语句表达式 + `lx_unwind_frame`/`lx_setjmp` 降落垫，绑定直接映到 `lx_panic_msg`（不复制、不新开根）；SPEC §6.21（v0.58）、教程 §16.7、tree-sitter `catch_expression` + 语料 1 段、zed/vscode 关键字；测试 `catch` 6 例（总数 855 = 649 + 206） | mavis | doubao | 12-15 15:20 | `f8e9bbd`（实现）、`1f036c1`（并入 main，CI run 49479722983 七 job 全绿，main 866 = 649 + 217） |
 | `match` 臂变体短写：省略枚举名直接写变体名（`match k { Row => … }`，MoonBit 式裸构造子名，纯按被匹配值类型解析）：首字母大写才当变体、小写仍是绑定；短写与全名可混用、穷尽性一并计入；被匹配值不是枚举或没有该变体报 `LX0209`；只作用于模式位置，构造仍要全名。parser / fmt / tree-sitter / modnames 零改动 | coze-agent | wb/match-short | 12-15 | 6302101 |
