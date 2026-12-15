@@ -1079,6 +1079,18 @@ impl Checker {
                             s.span,
                             &format!("结构体 `{}` 的字段 `{}`", s.name, f.name),
                         );
+                        // unit 能绑不能传：C 后端表达不了 void 字段
+                        // （`{.u = lx_f()}` 初始化 void 编不过），字段声明直接拦
+                        if matches!(&ty, Ty::Unit) || matches!(&ty, Ty::Tuple(v) if v.is_empty()) {
+                            self.err_at(
+                                "LX0211",
+                                format!(
+                                    "结构体 `{}` 的字段 `{}` 不能是 `()` 类型（unit 能绑不能传）",
+                                    s.name, f.name
+                                ),
+                                s.span,
+                            );
+                        }
                         fields.push((f.name.clone(), ty));
                     }
                     if s.is_copy {
@@ -2724,6 +2736,11 @@ impl Checker {
         match (a, b) {
             (_, Ty::Never) => true,
             (Ty::Never, _) => true,
+            // 源码里写出来的 `()` 解析成空元组（Tuple(empty)），块值/表达式
+            // 推断出的是 Ty::Unit——两者是同一个类型，都渲染成 `()`。只豁免
+            // (Unit, Unit) 会让「期望 ()，实际 ()」这种自相矛盾的诊断冒出来
+            // （`let u = f()` 后 `g(u)`、`fn f(): () { }` 都撞过）。
+            (Ty::Unit, Ty::Tuple(t)) | (Ty::Tuple(t), Ty::Unit) if t.is_empty() => true,
             (Ty::Unit, Ty::Unit) => true,
             (Ty::Bool, Ty::Bool) | (Ty::Char, Ty::Char) | (Ty::Str, Ty::Str) => true,
             (Ty::Int(x), Ty::Int(y)) => x == y,
@@ -2781,6 +2798,20 @@ impl Checker {
     fn eq_or_report(&mut self, got: &Ty, want: &Ty, what: &str) {
         if !self.compatible(got, want) {
             self.future_mismatch(got, want, what);
+        }
+    }
+
+    /// `()` 作实参：C 后端表达不了 void 参数（`static void f(void a0)` 编不过），
+    /// 而 `()` 值本身是有用的（能绑 `let u = f()`、能标注 `let v: () = u`）。
+    /// 边界一句话：unit 能绑不能传——实参位置直接给明确诊断，不生成非法 C。
+    fn unit_arg_error(&mut self, got: &Ty, want: &Ty, arg: Option<&Expr>) {
+        let unit_like = |t: &Ty| matches!(t, Ty::Unit) || matches!(t, Ty::Tuple(v) if v.is_empty());
+        if unit_like(got) && unit_like(want) {
+            self.diags.push(Diag::new(
+                "LX0211",
+                "unit 值不能作函数实参（unit 能绑不能传：写 `let u = …` 或返回值用 `()`）",
+                arg.map(|e| e.span).unwrap_or(self.cur_span),
+            ));
         }
     }
 
@@ -5825,6 +5856,7 @@ impl Checker {
                     self.point += 1;
                     self.fn_end = self.fn_end.max(self.point);
                     let at = self.expr(a, Some(p));
+                    self.unit_arg_error(&at, p, Some(a));
                     self.eq_or_report(&at, p, "参数类型不匹配");
                     actual.push(at);
                 }
@@ -6695,6 +6727,7 @@ impl Checker {
                             return Ty::Unit;
                         }
                         let at = self.expr(&args[0], Some(&elem));
+                        self.unit_arg_error(&at, &elem, Some(&args[0]));
                         self.eq_or_report(&at, &elem, "`push` 参数类型不匹配");
                         return Ty::Unit;
                     }
@@ -7541,6 +7574,7 @@ impl Checker {
         if m.own_generics.is_empty() {
             for (a, p) in args.iter().zip(m.params.iter()) {
                 let at = self.expr(a, Some(p));
+                self.unit_arg_error(&at, p, Some(a));
                 self.eq_or_report(&at, p, "参数类型不匹配");
             }
             return m.ret.clone();
@@ -7682,6 +7716,7 @@ impl Checker {
         self.check_target_bounds(m, &targs);
         if m.own_generics.is_empty() {
             for (a, p) in actual.iter().zip(params.iter()) {
+                self.unit_arg_error(a, p, None);
                 self.eq_or_report(a, p, "参数类型不匹配");
             }
             return ret;
@@ -11202,6 +11237,44 @@ fn main() {
     #[test]
     fn type_mismatch_in_let() {
         let c = codes("fn main() {\n let x: i32 = 1.0\n }");
+        assert!(c.contains(&"LX0211"), "实际：{c:?}");
+    }
+
+    /// unit 值：`()` 写的类型（空元组）与推断出的 Ty::Unit 是同一类型——
+    /// 「期望 ()，实际 ()」的自相矛盾诊断不再出现；能绑（let/返回/标注）能跑
+    #[test]
+    fn unit_bind_and_return_ok() {
+        let c = codes(
+            "fn f(): () { }\n\
+             fn main() {\n\
+                 let u = f()\n\
+                 let v: () = u\n\
+             }",
+        );
+        assert!(c.is_empty(), "实际：{c:?}");
+    }
+
+    /// unit 作实参：明确报「能绑不能传」，不再生成 void C 或自相矛盾文案
+    #[test]
+    fn unit_as_argument_is_rejected() {
+        let c = codes(
+            "fn f(): () { }\n\
+             fn g(x: ()) { }\n\
+             fn main() {\n\
+                 let u = f()\n\
+                 g(u)\n\
+             }",
+        );
+        assert!(c.contains(&"LX0211"), "实际：{c:?}");
+    }
+
+    /// unit 作结构体字段：声明期就拦（C 表达不了 void 字段）
+    #[test]
+    fn unit_struct_field_is_rejected() {
+        let c = codes(
+            "struct S { u: () }\n\
+             fn main() { }",
+        );
         assert!(c.contains(&"LX0211"), "实际：{c:?}");
     }
 
