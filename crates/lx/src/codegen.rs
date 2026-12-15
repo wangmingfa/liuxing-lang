@@ -1947,7 +1947,7 @@ impl Codegen {
             let Some((key, sym, self_cty)) = self.impl_target_parts(&b.target) else {
                 self.err(
                     "LX0251",
-                    "代码生成暂不支持该 impl 目标类型（内建类型支持 str/char/bool/i8/i16/i32/i64/u8/u16/u32/u64/f64；isize/usize 与 i64 同型，暂不支持）",
+                    "代码生成暂不支持该 impl 目标类型（内建类型支持 str/char/bool/i8/i16/i32/i64/isize/usize/u8/u16/u32/u64/f64）",
                     Span::default(),
                 );
                 continue;
