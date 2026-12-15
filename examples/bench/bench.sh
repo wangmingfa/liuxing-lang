@@ -16,6 +16,13 @@ BIN="/tmp/bench_stress"
 now() { python3 -c "import time; print(time.time())"; }
 elapsed() { python3 -c "import sys; s,e=sys.stdin.read().split(); print(f'{float(e)-float(s):.2f}')"; }
 
+# Fixed column widths shared by the header, separator and data rows so the
+# vertical bars always line up, whatever the measured values are.
+table_head() {
+    printf "  %-6s | %-7s | %s\n" "level" "cc time" "run time"
+    printf "  %-6s | %-7s | %s\n" "------" "-------" "--------"
+}
+
 LEVELS="O0 O1 O2 O3 Os Oz"
 
 echo "=== bench_stress.lx full optimization timing ==="
@@ -41,19 +48,18 @@ echo "$S $E" | elapsed | tr -d '\n'
 echo "s"
 
 echo ""
-echo "  level | cc time | run time"
-echo "  ------ | ------- | -------"
+table_head
 
 for LEVEL in $LEVELS; do
-    printf "  -%s   | " "$LEVEL"
+    printf "  %-6s | " "-$LEVEL"
     S=$(now)
     cc -"$LEVEL" -o "$BIN" "$C_OUT" -lm 2>/dev/null
     E=$(now)
     CC=$(echo "$S $E" | elapsed)
-    printf "%ss | " "$CC"
+    printf "%-7s | " "${CC}s"
 
     RUN=$( { S2=$(now); "$BIN" >/dev/null 2>&1; E2=$(now); echo "$S2 $E2" | elapsed; } 2>/dev/null )
-    printf "%ss\n" "$RUN"
+    printf "%s\n" "${RUN}s"
 done
 
 echo ""
@@ -69,19 +75,18 @@ echo "$S $E" | elapsed | tr -d '\n'
 echo "s"
 
 echo ""
-echo "  level | cc time | run time"
-echo "  ------ | ------- | -------"
+table_head
 
 for LEVEL in $LEVELS; do
-    printf "  -%s   | " "$LEVEL"
+    printf "  %-6s | " "-$LEVEL"
     S=$(now)
     cc -"$LEVEL" -o "$BIN" "$C_OUT" -lm 2>/dev/null
     E=$(now)
     CC=$(echo "$S $E" | elapsed)
-    printf "%ss | " "$CC"
+    printf "%-7s | " "${CC}s"
 
     RUN=$( { S2=$(now); "$BIN" >/dev/null 2>&1; E2=$(now); echo "$S2 $E2" | elapsed; } 2>/dev/null )
-    printf "%ss\n" "$RUN"
+    printf "%s\n" "${RUN}s"
 done
 
 echo ""
