@@ -270,3 +270,65 @@ fn dispatch_table_cases_match_clean_labels() {
         "`lx_crossed` 的 `_lx_st` 赋值太少，展开后回不到外层：\n{crossed}"
     );
 }
+
+/// 分派号越界必须当场中止，不能静默 `goto _lx_clean_fn` 把该跑的清理跳过。
+///
+/// `_lx_st` 的合法值只有两种：`0`（panic 打在函数体顶层，不在任何带帧块里）
+/// 和某个 `case N` 的号。落到别的号说明记录与分派表脱节，是编译器自己的 bug，
+/// 所以要留一条 release 也有效的兜底（用 `fprintf`+`abort`，不是 `assert`）。
+#[test]
+fn bad_dispatch_state_aborts_instead_of_skipping_cleanup() {
+    let c = emit_c("unwind_single_frame.lx");
+    let crossed = fn_body(&c, "static int64_t lx_crossed(int64_t a0) {");
+    assert!(
+        crossed.contains("            if (_lx_st == 0) goto _lx_clean_fn;"),
+        "退出到 0 是合法路径，不能被兜底拦住：\n{crossed}"
+    );
+    assert!(
+        crossed.contains("            goto _lx_bad_st;"),
+        "越界号没有跳去兜底块：\n{crossed}"
+    );
+    let bad = crossed
+        .find("_lx_bad_st:;")
+        .expect("没有兜底标签 `_lx_bad_st`");
+    let clean = crossed
+        .find("_lx_clean_fn:;")
+        .expect("没有 `_lx_clean_fn` 标签");
+    assert!(
+        bad < clean,
+        "兜底块必须在 `_lx_clean_fn` 之前（先判越界再收尾）：\n{crossed}"
+    );
+    let guard = &crossed[bad..clean];
+    assert!(guard.contains("abort();"), "兜底块没有中止：{guard}");
+    // 报错信息要能定位：函数名 + 分派号，否则等于静默
+    assert!(
+        guard.contains("__func__") && guard.contains("(int)_lx_st"),
+        "兜底信息里没带函数名/分派号：{guard}"
+    );
+    // 正常路径：函数体跑完直接落到 `_lx_clean_fn`，不进入兜底块
+    assert!(
+        crossed.contains("    goto _lx_clean_fn;\n_lx_bad_st:;"),
+        "函数体尾部没有绕过兜底块：\n{crossed}"
+    );
+}
+
+/// 兜底只发给单帧函数：旧形态（没有 `_lx_st`）的 C 函数一个字节都不能多。
+#[test]
+fn guard_only_emitted_for_single_frame_functions() {
+    let c = emit_c("unwind_single_frame.lx");
+    let mut framed = 0usize;
+    let mut plain = 0usize;
+    for body in top_level_fns(&c) {
+        if body.contains("_lx_bad_st") {
+            framed += 1;
+            assert!(
+                body.contains("volatile int _lx_st"),
+                "没有 `_lx_st` 的函数不该带兜底：\n{body}"
+            );
+        } else {
+            plain += 1;
+        }
+    }
+    assert!(framed > 0, "一个单帧函数都没带兜底");
+    assert!(plain > 0, "这个用例里应该还有旧形态函数");
+}
