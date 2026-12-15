@@ -5,14 +5,14 @@
 
 **硬规则见 [`AGENTS.md`](../AGENTS.md) 的「任务认领：别做别人已经在做的事」，这里只放清单和格式。**
 
-**当前 main**：`9fc889c`（12-15 18:55 核对；`git branch -r --no-merged origin/main` 为空，远端没有活着的开发分支）
+**当前 main**：`ca22db1`（12-15 19:20 核对；`git branch -r --no-merged origin/main` 为空，远端没有活着的开发分支）
 
 **现状核对（12-15 18:55 实测）**
 
 - 主仓 `/Volumes/Data/Projects/liuxing-lang` 在 `main`，`git status --short` 0 行。
 - 僵尸分支：远端 `wb/*` 26 条 + 本地 `workbuddy` 已于 12-15 18:20 按「已并入 main / 无独有提交 / 无 worktree 占用」逐条验完删掉；当时保留的 `wb/func-update`（2 条独有提交）与 `wb/tutorial-trim`（worktree 占用）后来都合入了 main。
 - 活着的 worktree：`-doubao`（`a2aa33a`）、`-mapfor`（`wb/map-for`）、`-mapkey-doc`（`docs/mapkey-doc`）、`-match-short`（`wb/match-short`）、`-numpromo`（`wb/num-promo`）、`-struct-update`（`wb/struct-update`）、`-tuttrim`（`wb/tutorial-trim`）、`-vol`（`xiaobai/volatile-params`）、`-board`（旧看板分支 `a4a1082`，内容已被本条取代，可删）。这些分支都已并入 main，worktree 只是还停在旧提交。
-- 门禁基线（`9fc889c`）：`cargo test -p lx` 913 passed / 43 套件 / 0 failed；examples 78 = 74×rc0 + 4×rc101；docs `--verify-output` 0 失败、`reference --check` 一致、`lx fmt` / `cargo fmt` 干净；clippy 对同基底去行号多重集净增 0。
+- 门禁基线（`ca22db1`）：`cargo test -p lx` 921 passed / 43 套件 / 0 failed；examples 78 = 74×rc0 + 4×rc101；docs `--verify-output` 0 失败、`reference --check` 一致、`lx fmt` / `cargo fmt` 干净；clippy 对同基底去行号多重集净增 0。
 
 ## 进行中
 
@@ -40,7 +40,6 @@
 | P2 | trait 能力有限：无 `dyn Trait`、关联类型、默认方法体、trait 继承（教程 12.traits.md:105、18.runtime.md:69；SPEC D-05 明确 v0 不做 trait object） | 大 | `crates/lx/src/sema.rs`、`codegen.rs`、`docs/design/SPEC-CORE.md` | 12-13 全局差距盘点新增；设计先行：单态化下 `dyn Trait` 要引入 vtable 与胖指针，是 P3 级改造；先把默认方法体/关联类型这类增量补上，别一次全做 |
 | P3 | Unicode 字符串：`len`/`trim`/大小写/`split` 全按字节，`chars` 只返回码点 | 大 | runtime、`core/str.lx` | 设计先行：下标口径（字节 vs 码点）、`char` 扩到 4 字节的连锁影响、`Vec<u32>` 与 `str` 的互转 |
 | P3 | 去掉 `match` 的 `__extension__ ({ … })`：MSVC / `-pedantic-errors` 会拒 | 大 | parser/sema/codegen | 要引 MIR 或临时变量提升；和「类型转换表」一起做才划算 |
-| P3 | 代码生成没有统一类型转换表（README #9）：只在收窄处强转，其余靠 C 隐式提升；整数/浮点混算仍在语义阶段按同型拒绝 | 中 | `crates/lx/src/codegen.rs`、`sema.rs` | 浮点 `%` 已走 fmod（v0.64，见已完成）；剩余：统一数值提升规则（混算类型、收窄强转口径），再谈完整转换表 |
 | P3 | 序列化（JSON）：无 `parse`/`stringify`；教程/依赖示例里的 `examples/deps/json/` 只是演示包依赖机制的桩（`parse(s)` 实际返回 `s.len()*2`），不是真 JSON | 大 | `core/`（新 `json.lx`）、`sema.rs`/`codegen.rs`（若走内建） | 12-13 标准库拆分新增；设计先行：动态 JSON 值怎么表示（递归 enum + `Map<str, T>`？递归泛型现在支持吗）、数字精度 i64 还是 f64；先在 lx 里写影子实现，别一上来就内建 |
 | P3 | 网络 socket / HTTP 客户端：无 socket/connect/请求 API；教程 17 章举的 socket 只是「GC 管不了的外部资源」概念，没有可用 API | 大 | `core/`（新 net 模块）、runtime、`docs/design/流星语言资源、异步与并发设计规范-v1.1.md` | 12-13 标准库拆分新增；设计先行：句柄进 `MustClose`/`drop` 体系、阻塞调用走 `spawn_blocking`、async 接口与 `task_group` 取消怎么配合；最小集先做同步 TCP 连接 + 收发 |
 | P3 | 子进程管理：无 spawn 进程 / 退出码 / 管道 API（编译器自己启动 cc 是 Rust 侧的事，与 lx 程序无关） | 中 | `crates/lx/src/codegen.rs`、runtime | 12-13 标准库拆分新增；先区分「OS 进程」与已有的 `spawn`/`spawn_thread`（任务/线程）；句柄同样进 `MustClose`，退出码走 `Result` 还是 int 先定 |
@@ -94,6 +93,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| P3 统一数值提升（README #9 剩下那半）：算术/大小比较/相等三类二元运算两侧按一张表取共同类型——同型不动、任一侧 `f64` → `f64`、两侧同为整数且同符号取宽的（同宽时 `isize`/`usize` 优先）；**符号混合不提升**（`i32` 与 `u32`、`i64` 与 `u64` 仍报 `LX0211`，文案点明「请显式 `as` 表态」）；无后缀整数字面量跟随对面类型落地（`u8 + 1` 的 `1` 是 `u8`、`1 + 2.5` 的 `1` 是 `f64`），范围仍按落地类型检查；窄类型结果按自身宽度回绕。顺带修掉 `i16 + i32` 被截回 `i16`、`u8 + u32` 落成 `i64` 两处 codegen 与 sema 不一致 | doubao | wb/num-promo | 12-15 19:20 | `e9a36b7`、`ca22db1`；`tests/core/num_promo.lx` + `examples/num_promo.lx` + `crates/lx/tests/num_promo.rs` 7 例；`float_mod` 的「混算取模被拒」改成「提升到 f64 走 fmod」；SPEC v0.72 §12 第 10 条 + §4.4 改写、教程 04 新增 §4.7；`cargo test -p lx` 921 / 43 / 0 |
 | P2 `Map`/`Set` 结构体键步骤 4：文档收口（纯文档，无语义/代码改动）——开工前先在 `/tmp` 探针实测两类边界键在当前编译器下的真实表现，避免文档写出与实现不符的承诺。统一后的键资格口径：① 标量（整数/浮点/`char`/`bool`/`str`）自带内建 hash/eq，直接可作键；② 具名、**非泛型** `copy struct`/`copy enum` 三条齐才可作键——**Copy**（键按值存表、插入序账本再存一份，带 drop 双重析构）、**Eq**、**Hash**（手写 impl 或 `#[derive]`），缺哪条报 `LX0313`，`hash` 签名不对报 `LX0314`；③ **泛型** `struct`/`enum` 键 v1 不支持：即便手写 `impl Eq`/`impl Hash` 也报 `LX0313`；④ **元组结构体**：`#[derive(Eq/Hash)]` 报 `LX0311`，手写 `impl Eq` + `impl Hash` 可作键（已实测 codegen 合法，`lx_hash_`/`lx_eq_` 正常生成）；⑤ 不可变借用、切片、元组不作键。契约口径：「相等的键必须哈希相同」是契约、编译器不验证，v1 也不做运行期一致性检测；违反后果是相等键散到不同桶、`get` 找不到已插入键（表坏但不崩），`hash` 须用全部参与相等的字段。对齐位置：SPEC §8.4（header 升 v0.70，修订表标注文档对齐无语义变化）、键设计 v1 稿 §3/§4.3/§5/§10/§11/§12-2、教程 08 §8.9/§8.9.1、教程 12 derive 限制、附录 21.7 小结（21.9 码表未动，与 SPEC 已一致）、README 第 15 条；顺手清掉 README 两条过期旧句（Map 不能直接 for 迭代、`get` 不返回 `Option<V>`）。诊断码 LX0311/0313/0314/0315/0231 三处一致，未改码表 | doubao-agent | docs/mapkey-doc | 12-15 | `82fc0fc`（认领）、`b820ff9`（文档）、合并 `7418327`（并入 main）；`cargo test -p lx` 913 passed / 0 failed（652 库内 + 261 集成，本任务无新增测试；合入 main 后首跑发现并行工位 `wb/num-promo` 未隔离 `CARGO_TARGET_DIR`，把过期测试二进制编进共享 main target，`cargo clean -p lx` 清 346.3 MiB 缓存后全量重建回绿）；docs `--verify-output` 0 失败 0 不符、`reference --check` 一致、`lx fmt` / `cargo fmt` 干净；README 计数按实跑校正到 913（652 + 261，`tls_single_frame` 3→5） |
 | P2 放开 `impl isize` / `impl usize`：`CTy` 加 `Isize`/`Usize` 独立逻辑变体（C 侧仍落 `int64_t`，与 `i64` 同型），mangle/格式化/混算/coerce 全跟 i64 同族，存量生成 C 文本逐字不变；impl 双向表（名字→CTy、CTy→表键）各归各的，`impl i64`/`impl isize`/`impl usize` 同名方法互不串台，独立身份只作 impl 表键；`wide_int_union` 同族混算保持本类型（isize > usize > i64）。负向测试 `builtin_impl_rejects_isize_usize` 改正向，新增 `isize_usize` 3 例 + `tests/core/isize_usize_impl.lx`（三表不串台、容器/字段反推、负数 isize、usize 有符号口径）；`usize` 真无符号口径另立 P3 | doubao-agent（接盘 xiaobai 草稿） | feat/isize-usize-impl | 12-15 17:55 | 700c69a（并入 main 2187f5e）；`cargo test -p lx` 908 passed / 0 failed（649 库内 + 259 集成，新增 `isize_usize` 3）；docs `--verify-output` 0 失败 0 不符、`reference --check` 一致、`lx fmt` / `cargo fmt` 干净；SPEC v0.68、README、教程 04/09/18 同步 |
 | `Map` 直接作 `for` 的迭代对象：元素是 `pairs()` 的 `(K, V)`——`for k, v in m` 第一个模式绑**键**（类型 `K`）、第二个绑值（`V`）（与 `for i, v in xs` 的「索引 + 元素」同一形状，Map 的「索引概念」就是键）；`for (k, v) in m` 与 `for pair in m` 按 `(K, V)` 元组走。三种形状在 codegen 里都换成 `m.pairs()` 走既有迭代器分支，不新增遍历路径，顺序与显式 `pairs()` 逐字节一致（哈希桶位置，跨平台稳定但非插入序）。遍历期间按贯穿循环体的共享借用处理（体内 `insert`/`remove`/`clear` 报 `LX0217`），遍历结束后表照常可用（`for` 不消费容器）。`Set` 不走这条（C 侧同为 `lx_map_T_bool`、元素是裸键），仍用 `s.iter()`。顺手修正参考手册模板里 `for x in v` 的「消费 v」旧注释（实测遍历 `Vec` 不移动容器，与教程 08 §8.5 口径对齐）。测试 `crates/lx/tests/map_for.rs` 4 例 + `tests/core/map_for.lx` + `examples/map_for.lx`；文档同笔：SPEC v0.67 §6.14 第 6 条、教程 08 §8.14「直接 `for` 遍历」+ §8.5 标题、教程 07 双绑定小节、附录 21.5、参考手册重生成（诊断码 123 条） | coze-agent | wb/map-for | 12-15 17:52 | `0578c6b`（并入 main）；测试 905 = 649 + 256（新增 `map_for` 4 + `core_std` 1）；docs `--verify-output` 0 失败、`reference --check` 一致、双 fmt 干净；README 计数与已知限制第 16 条同步 |
