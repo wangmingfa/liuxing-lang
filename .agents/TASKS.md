@@ -9,7 +9,6 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| `match` 臂变体短写：省略枚举名直接写变体名（`match k { Row => … }`，MoonBit 式裸构造子名；口径 12-15 定为**不加点前缀**，纯按被匹配值类型解析） | coze-agent | wb/match-short | 12-15 13:40 | `crates/lx/src/sema.rs`、`crates/lx/src/codegen.rs`、`docs/design/SPEC-CORE.md` §3、`tests/core/` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -90,6 +89,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| `match` 臂变体短写：省略枚举名直接写变体名（`match k { Row => … }`，MoonBit 式裸构造子名，纯按被匹配值类型解析）：首字母大写才当变体、小写仍是绑定；短写与全名可混用、穷尽性一并计入；被匹配值不是枚举或没有该变体报 `LX0209`；只作用于模式位置，构造仍要全名。parser / fmt / tree-sitter / modnames 零改动 | coze-agent | wb/match-short | 12-15 | 6302101 |
 | 工具链 lint 线②：丢弃错误的行内豁免审计——行内 `// ok-to-drop: <原因>` 压掉 `W0121`（原因限 cleanup/error-slot-taken/no-channel/logging）；判据文件（`*_test.lx`/`*_wbtest.lx`/`tests/` 目录）零容忍报 W0124，原因非法报 W0123，`no-channel` 缺同文件上报调用报 W0126，单文件豁免超 3 处报 W0125 | mavis | mavis/ok-to-drop | 12-15 13:40 | `71ed2c9`（实现：新增 `crates/lx/src/lint.rs` 做源码侧后置审计——语义阶段看不到源码，`W0121` 照发、由各入口按标记改判；多模块按 `SourceMap` 归位到**原文件**判（`module.rs` 新增 `origin()`），判据文件与阈值都按原文件算；接入 `lx check`/`build`/`run`/`test`/文档代码块/LSP；「上报调用」按命名约定判定（函数名含 report/log/warn）——lx 尚无日志 API，口径写进文档；`crates/lx/tests/ok_to_drop.rs` 7 例 + `lint.rs` 13 例；合并 origin/main（对方 errdefer 已合 main）后 849 项全绿（649 库内 + 200 集成），文档门禁/`reference --check`/双 fmt/tree-sitter 23 例全绿；SPEC 升 v0.57（v0.56 归 errdefer）、教程 15 §15.8 新增小节、附录 21.9 补四条诊断码、README、CI 加「丢弃豁免审计」门禁同步） |
 | 集合初始化字面量：`Vec::filled(n, x)` + `Vec::from_fn(n, f)`（core/vec.lx 关联构造器，不做新语法）：`filled` 长度 + 初值（要求 `T: Copy`，否则 `LX0249`）；`from_fn` 长度 + 下标闭包 `fn mut(usize): T`（元素不必 Copy、`n == 0` 不调用闭包）。配套改动：sema 补内建约束 `Copy`（Copy/Share 类型：整数/浮点/`bool`/`char`/`str`/切片/不可变借用/可复制数组与元组/`copy struct|enum`，泛型参数须显式 `T: Copy`）；关联函数实参不含目标类型参数时照常传期望类型（`Vec::filled(3, false)` 的 usize 字面量）；闭包实参按声明形参只约束参数、返回类型由闭包体推出；codegen 泛型关联函数支持内建容器目标（`Vec__T__filled` 等）与无标注闭包推断目标类型实参。验证：`tests/core/vec_init.lx` + `crates/lx/tests/vec_init.rs` 5 例（运行输出、非 Copy 报 `LX0249`、参数个数 `LX0210`、fmt 幂等、`--split` 一致），854 项全绿（649 库内 + 205 集成）；docs verify 0 不符、reference（core 方法 107 条）/双 fmt 一致。文档：SPEC 升 v0.58（§4.3/§6.8/§11.1）、教程 08 §8.2、README、22.reference 重生成 | workbuddy-agent | wb/vec-init | 12-15 13:45 | `925d54e` |
 | `errdefer <expr>`：仅错误/panic 退出路径执行的清理（与 `defer` 对称）：`errdefer` 升为关键字，块内形状同 `defer`（参数须为调用、返回 `()` 或 `Result<(), E>`，否则 LX0210/LX0211），顶层报 `LX0307`；正常路径不跑（块尾、`return`、`break`、`continue`），`?` 早退与 panic 展开才跑，同层顺序「逆序 `defer` → 逆序 `errdefer` → 释放局部量」，内层先于外层；`?` 早退先构造错误值并挂 GC 根再清理（设计稿 §5.3）；降落垫用块级 `volatile` 标志区分进出，async 状态机/spawn 任务/drop hoist 路径同步。`W0122` 块内无错误退出路径告警（只告警不阻断）。工具链同步：LSP 补全词表、tree-sitter grammar+corpus+`lx.wasm`、Zed/VS Code 高亮。验证：`tests/core/errdefer.lx` + `tests/errdefer.rs` 8 例（panic 展开、W0122、LX0307/LX0210/LX0211、fmt 幂等、`--split` 一致、async 状态机 panic），829 项全绿（636 库内 + 193 集成）；docs verify 0 不符、reference/双 fmt 一致。文档：SPEC 升 v0.56（§2.3/§3.2/§6.10/§7.2/§13/§17）、教程 02/16.6/21、refgen 模板与 22 章、README 同步 | workbuddy-agent | wb/errdefer | 12-15 14:50 | `39bba6a` |
