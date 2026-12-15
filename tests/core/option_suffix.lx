@@ -92,4 +92,18 @@ fn main() {
 
     // `?` 传播不受影响
     println(need().is_none())
+
+    // 定长数组当 Option 载荷：字面量与变量两种构造、match 解构
+    let nums: [i32; 3]? = Option::Some([8, 9, 10])
+    match nums {
+        Option::Some(v) => println(v[2]),
+        Option::None => println(-1),
+    }
+    let base: [i32; 3] = [11, 12, 13]
+    let more: [i32; 3]? = Option::Some(base)
+    match more {
+        Option::Some(v) => println(v[1]),
+        Option::None => println(-1),
+    }
+    println(nums.is_some())
 }
