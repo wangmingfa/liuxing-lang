@@ -9,6 +9,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| 结构体函数式更新 `Type { field: v, ..base }`：`..base` 写在字段列表末尾，其余字段从基值**搬移**（与字段级移动检查同口径：Move 类型基值被部分移动后不可整体再用，`copy` 类型等价复制；实测「要求 base 是 copy」在带 `Option` 字段的结构体上不可行，故走搬移）；基值类型必须是目标结构体（LX0222），枚举变体不支持（LX0226），有 `..` 时 LX0212 缺字段豁免；codegen 走语句表达式（先算显式字段、再算基值、补未覆盖字段，数组字段 memcpy） | coze-agent | wb/struct-update | 12-15 16:20 | `crates/lx/src/parser.rs`、`sema.rs`、`codegen.rs`、`ast.rs`、`modnames.rs`、`docs/design/SPEC-CORE.md`、`docs/tutorial/09.structs.md`、`tests/core/struct_update.lx`、`crates/lx/tests/struct_update.rs` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -47,7 +48,6 @@
 | P3 | 增量编译（热编译）：`lx build` 每次全量跑 lexer→parser→sema→codegen，无缓存层；改一个函数重编整个文件。设计先行：模块级依赖图（改 A 不重编 B）、sema 结果缓存（类型推导不重复跑）、codegen 产物缓存（C 输出不变就不重发 cc）。bench 脚本 `examples/bench/bench.sh` 已就位，当前只能测冷编译（全量），热编译支持后可对比增量收益 | 大 | `crates/lx/src/main.rs`、`module.rs`、`sema.rs`、`codegen.rs` | 12-14 bench 需求新增；设计先行：模块依赖图怎么建（import 链）、sema 缓存粒度（函数级 vs 文件级）、codegen 缓存 key（源码 hash vs 产物 hash）；不阻塞现有功能，但能显著改善开发体验 |
 | P2 | `#derive(Eq, Ord, Display)` 注解式 trait 派生 | 中 | `crates/lx/src/sema.rs`（声明期展开成 impl AST）、`docs/design/SPEC-CORE.md` | 12-14 MoonBit 借鉴评估新增。MoonUI 79 处 derive **全是** `#derive(Debug, Eq)`，说明这就是最高频的那两个，lx 现在 Display/Eq/Ord 都得手写 impl（教程 12 章就是手写的）。建议照 MoonBit 在 sema 声明阶段展开成等价 `impl` 块，**不必动 codegen**；与已有的 `copy struct`（按声明推导能力）同一哲学。坑：`Ord` 要求字段全部可比较、`Display` 对多字段 struct 的默认输出格式要先定口径（否则 derive 出来的东西没法进 `print`）；带泛型参数的类型 derive 要跟着单态化走 | 
 
-| P2 | 结构体函数式更新 `Type { ..base, field: v }` | 中 | `crates/lx/src/parser.rs`、`sema.rs` | 12-14 MoonBit 借鉴评估新增。MoonUI 的外观链靠它写稀疏覆盖（`Style::{ ..sparse_style(), font_size: Some(v) }`，只改这一格、其余原样保留），lx 现在构造 struct 必须写全字段，配 `Option` 字段时尤其累。**先定语义再动**：是「复制 base 再覆盖」（那就要要求 `copy`）还是「搬移 base 其余字段」（与移动语义冲突，会撞 `LX0201` 使用已移动的值）；`..base` 之后不得再出现同名字段。与 `m[k]` 下标、`Map::get` 一样属于「口径未定的语法」，别先写 parser | 
 | P3 | 泛型类型别名 `type Text[T] = Widget[T]` | 中 | `crates/lx/src/parser.rs`、`sema.rs`、`modnames.rs` | 12-14 MoonBit 借鉴评估新增，**自带一条现成的踩坑记录**（MoonUI 在 `declarative.mbt` 头注里详细记了为什么放弃）：别名是透明的，方法登记键是（所有者, 名），别名在登记前先被归一化回目标类型，第二个定义必撞重复定义错（**签名不同也拦不住，因为登记不看签名**）；且调用侧的限定符同样被擦除，`Button::new` 会静默命中 `Text::new` 的定义体。所以 lx 若做别名，**建议先只做「不参与方法登记」的纯书写别名**，别顺手开限定构造族；`impl Text` 支持与否要先定。**12-14 vlang 一轮已拆出安全子集**：不带方法的**函数类型别名**另立一条（见下方 P2），那部分不涉方法登记，可以先做；本条只留「带方法的具名别名」等设计 |
 > 表中 xiaobai 12-12 提的三条：`async fn main`、`lx run` 吞信号已完成，unit 文案仍在 P2（原文保留）。
 > 其余候选来自 README「已知限制」逐条核对、本会话 `iter_mut` 的遗留（闭包 `&mut` 形参、逃逸收紧）、以及 CI/工具链现状。

@@ -700,7 +700,7 @@ impl Renamer {
             // §16.6：task_group 块内的 spawn 捕获同样要跟着改名
             ExprKind::TaskGroup { body } => self.rewrite_block(body, base, scopes),
             ExprKind::Await { base: inner } => self.rewrite_expr(inner, base, scopes),
-            ExprKind::StructLit { path, fields } => {
+            ExprKind::StructLit { path, fields, rest } => {
                 // `@m::P { }` 整条是结构体；否则末段当变体
                 if let Some(k) = self.struct_of(base, path) {
                     *path = vec![unique_name(&k)];
@@ -711,6 +711,10 @@ impl Renamer {
                     if let Some(v) = &mut f.value {
                         self.rewrite_expr(v, base, scopes);
                     }
+                }
+                // 函数式更新的基值也是普通表达式，里面的路径同样要摊平
+                if let Some(r) = rest {
+                    self.rewrite_expr(r, base, scopes);
                 }
             }
             ExprKind::Range { lo, hi, .. } => {

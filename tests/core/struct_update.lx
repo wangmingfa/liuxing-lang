@@ -1,0 +1,87 @@
+// 输出：
+// 20
+// false
+// a
+// 12
+// true
+// base
+// 1
+// 9
+// 2
+// 8
+// 1
+// 3
+// false
+// 5
+
+// 结构体函数式更新 `T { f: v, ..base }`：显式字段用给的，其余字段从 `base` 搬。
+//
+// 语义（SPEC §3.2）：`..base` 写在字段列表末尾，把 `base` 里没被显式覆盖的字段
+// 逐个搬出来。搬移语义与字段级移动检查一致：`base` 是 Move 类型时整体被部分移动，
+// 之后不能再整体使用；`base` 是 copy 类型时等价于复制。
+
+struct Style {
+    size: i32,
+    bold: bool,
+    name: str,
+}
+
+struct Pair<T> {
+    a: T,
+    b: T,
+}
+
+struct Arr {
+    xs: [i32; 3],
+    n: i32,
+}
+
+struct Wrap {
+    o: Option<i32>,
+    b: bool,
+}
+
+fn sparse(): Style {
+    Style { size: 12, bold: false, name: "base" }
+}
+
+fn main() {
+    // 局部变量做基值
+    let a = Style { size: 12, bold: false, name: "a" };
+    let b = Style { size: 20, ..a };
+    println(b.size)
+    println(b.bold)
+    println(b.name)
+
+    // 临时值做基值：`..` 后面可以直接跟调用
+    let c = Style { bold: true, ..sparse() };
+    println(c.size)
+    println(c.bold)
+    println(c.name)
+
+    // 全字段覆盖也合法，基值仍然要给出
+    let d = Style { size: 1, bold: true, name: "d", ..sparse() };
+    println(d.size)
+
+    // 泛型：实参由基值定死
+    let p = Pair { a: 1, b: 2 };
+    let q = Pair { a: 9, ..p };
+    println(q.a)
+    println(q.b)
+
+    // 数组字段：C 数组不可整体赋值，逐元素搬
+    let r = Arr { xs: [1, 2, 3], n: 7 };
+    let s = Arr { n: 8, ..r };
+    println(s.n)
+    println(s.xs[0])
+    println(s.xs[2])
+
+    // 含 Move 字段的结构体不是 copy：基值被部分移动后只剩显式覆盖的字段可读
+    let w = Wrap { o: Option::Some(5), b: true };
+    let v = Wrap { b: false, ..w };
+    println(v.b)
+    match v.o {
+        Option::Some(n) => println(n)
+        Option::None => println(0)
+    }
+}
