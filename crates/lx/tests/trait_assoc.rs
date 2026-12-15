@@ -5,6 +5,7 @@
 //! - 方法签名与体内标注里的 `Self::Item` 回落成本 impl 的具体类型
 //! - 同一 trait 多个 impl 绑定不同类型（i32 / f64 / str），互不串台
 //! - 负向：impl 缺关联类型报 LX0253；绑定了 trait 上不存在的关联类型报 LX0254
+//! - 收尾：默认方法体内部 `Self::Item`（含 `Vec<Self::Item>`）回落；泛型 impl 绑 `Item = T`
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -62,4 +63,17 @@ fn unknown_assoc_binding_rejected() {
     let stderr = check_diag("unknown", src);
     assert!(stderr.contains("LX0254"), "stderr：{stderr}");
     assert!(stderr.contains("Other"), "stderr：{stderr}");
+}
+
+#[test]
+fn default_body_assoc_fallback_and_generic_impl() {
+    let entry = repo_root().join("tests/core/trait_assoc_polish.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = run_lx(&["run", entry.to_str().unwrap()]);
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    // 两个具体 impl 的默认体互不串台（7 / 2.5）；泛型 impl `Item = T` 单态化成 9 / hi。
+    assert_eq!(stdout, "7\n2.5\n9\nhi\n", "stderr:\n{stderr}");
 }

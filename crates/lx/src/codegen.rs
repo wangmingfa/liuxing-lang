@@ -544,8 +544,10 @@ pub struct Codegen {
     /// trait 默认方法：trait 名 -> 方法名 -> 由默认体合成的 FnDecl。
     /// impl 缺省该方法时，按本类型回落一份方法体。
     trait_defaults: HashMap<String, HashMap<String, FnDecl>>,
-    /// 回落方法的发射清单：(impl 键, C 符号, 接收者类型, 合成声明)，供函数体段统一生成。
-    fallback_methods: Vec<(String, String, CTy, FnDecl)>,
+    /// 回落方法的发射清单：(impl 键, C 符号, 接收者类型, 合成声明, 本 impl 的关联类型绑定)，
+    /// 供函数体段统一生成。绑定随条目携带：回落体延后发射时 `assoc_cty` 已恢复，
+    /// 发射体方法前要按这条绑定重新挂回，`Self::Item` 投影才能回落。
+    fallback_methods: Vec<(String, String, CTy, FnDecl, HashMap<String, CTy>)>,
     inst_base: HashMap<String, String>,
     inst_args: HashMap<String, Vec<CTy>>,
     enum_order: Vec<String>,
@@ -1966,7 +1968,7 @@ impl Codegen {
                     assoc_map.insert(ab.name.clone(), c);
                 }
             }
-            let saved_assoc = std::mem::replace(&mut self.assoc_cty, assoc_map);
+            let saved_assoc = std::mem::replace(&mut self.assoc_cty, assoc_map.clone());
             // `impl Ord for P {}` 是空体标记：先登记，函数体等 typedef 齐了统一生成
             if b.trait_path
                 .as_ref()
@@ -2136,6 +2138,7 @@ impl Codegen {
                                 sym.clone(),
                                 self_cty.clone(),
                                 ddecl.clone(),
+                                assoc_map.clone(),
                             ));
                         }
                     }
@@ -5173,12 +5176,15 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             }
         }
         // trait 默认方法回落体：按合成声明逐个生成本类型的方法体。
-        for (key, sym, self_cty, m) in std::mem::take(&mut self.fallback_methods) {
+        for (key, sym, self_cty, m, assoc) in std::mem::take(&mut self.fallback_methods) {
             if self.split {
                 let _ = writeln!(bodies, "/*@u {}*/", unit_key(&key));
             }
             self.cur_unit = unit_key(&key).to_string();
+            // 回落体里的 `Self::Item` 投影按本 impl 绑定回落；发射前挂回关联类型映射。
+            let saved_assoc = std::mem::replace(&mut self.assoc_cty, assoc);
             bodies.push_str(&self.gen_method(&key, &sym, &self_cty, &m));
+            self.assoc_cty = saved_assoc;
         }
         // Vec 句柄只需要 void*，可以放在 struct 之前
         for elem in self.vec_order.clone() {
