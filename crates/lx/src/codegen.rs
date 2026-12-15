@@ -284,11 +284,14 @@ fn collect_suspend_edges(e: &Expr, out: &mut Vec<String>) {
             collect_suspend_edges(body, out);
         }
         ExprKind::TaskGroup { body } => collect_suspend_block(body, out),
-        ExprKind::StructLit { fields, .. } => {
+        ExprKind::StructLit { fields, rest, .. } => {
             for f in fields {
                 if let Some(v) = &f.value {
                     collect_suspend_edges(v, out);
                 }
+            }
+            if let Some(r) = rest {
+                collect_suspend_edges(r, out);
             }
         }
         ExprKind::Range { lo, hi, .. } => {
@@ -497,6 +500,8 @@ pub struct Codegen {
     timer_polls: Vec<String>,
     /// `with_timeout` 站点的自增序号（`lx_wtpoll_N` / `lx_racepoll_N`）
     wt_seq: u32,
+    /// 函数式更新 `T { ..base, f: v }` 的临时变量序号（`_r{n}` / `_b{n}`）
+    rest_seq: usize,
     /// M7：gen_async_poll 过程中记录的 p 槽数（生成完毕后并入 poll_cache）
     poll_slots: HashMap<String, usize>,
     methods: HashMap<(String, String), MethodSig>,
@@ -736,11 +741,14 @@ fn unwind_reads(e: &Expr, in_defer: bool, out: &mut UnwindReads) {
                 unwind_reads(b, in_defer, out);
             }
         }
-        ExprKind::StructLit { fields, .. } => {
+        ExprKind::StructLit { fields, rest, .. } => {
             for f in fields {
                 if let Some(v) = &f.value {
                     unwind_reads(v, in_defer, out);
                 }
+            }
+            if let Some(r) = rest {
+                unwind_reads(r, in_defer, out);
             }
         }
         ExprKind::Block(b) | ExprKind::Loop(b) | ExprKind::TaskGroup { body: b } => {
@@ -1131,6 +1139,7 @@ fn generate_inner(
         poll_cache: HashMap::new(),
         timer_polls: Vec::new(),
         wt_seq: 0,
+        rest_seq: 0,
         poll_slots: HashMap::new(),
         methods: HashMap::new(),
         generic_fns: HashMap::new(),
@@ -9771,11 +9780,14 @@ static void __N___clear(__N__ *m) {
                     self.mark_moves_in_expr(a);
                 }
             }
-            ExprKind::StructLit { fields, .. } => {
+            ExprKind::StructLit { fields, rest, .. } => {
                 for f in fields {
                     if let Some(v) = &f.value {
                         self.mark_moves_in_expr(v);
                     }
+                }
+                if let Some(r) = rest {
+                    self.mark_moves_in_expr(r);
                 }
             }
             ExprKind::Array(items) | ExprKind::Tuple(items) => {
@@ -12197,7 +12209,9 @@ static void __N___clear(__N__ *m) {
                     ret: Box::new(rt),
                 })
             }
-            ExprKind::StructLit { path, fields } => self.peek_struct_lit(path, fields),
+            ExprKind::StructLit { path, fields, rest } => {
+                self.peek_struct_lit(path, fields, rest.as_deref())
+            }
             ExprKind::Array(items) => {
                 let t = items.first().and_then(|i| self.peek_ty(i))?;
                 Some(CTy::Array(Box::new(t), Some(items.len())))
@@ -12384,7 +12398,17 @@ static void __N___clear(__N__ *m) {
         }
     }
 
-    fn peek_struct_lit(&mut self, path: &Path, fields: &[FieldInit]) -> Option<CTy> {
+    fn peek_struct_lit(
+        &mut self,
+        path: &Path,
+        fields: &[FieldInit],
+        rest: Option<&Expr>,
+    ) -> Option<CTy> {
+        // 函数式更新：结果类型就是基值的类型（sema 已校验两边同结构体），
+        // 泛型实参由基值定死，不必再从字段初值反推。
+        if let Some(r) = rest {
+            return self.peek_ty(r);
+        }
         let name = path.last()?.clone();
         let Some(g) = self.generic_structs.get(&name).cloned() else {
             return Some(CTy::Named(name));
@@ -12469,11 +12493,14 @@ static void __N___clear(__N__ *m) {
                 self.free_vars(elem, bound, out);
                 self.free_vars(count, bound, out);
             }
-            ExprKind::StructLit { fields, .. } => {
+            ExprKind::StructLit { fields, rest, .. } => {
                 for f in fields {
                     if let Some(v) = &f.value {
                         self.free_vars(v, bound, out);
                     }
+                }
+                if let Some(r) = rest {
+                    self.free_vars(r, bound, out);
                 }
             }
             ExprKind::If {
@@ -12709,11 +12736,14 @@ static void __N___clear(__N__ *m) {
                 self.collect_let_names_expr(elem, out);
                 self.collect_let_names_expr(count, out);
             }
-            ExprKind::StructLit { fields, .. } => {
+            ExprKind::StructLit { fields, rest, .. } => {
                 for f in fields {
                     if let Some(v) = &f.value {
                         self.collect_let_names_expr(v, out);
                     }
+                }
+                if let Some(r) = rest {
+                    self.collect_let_names_expr(r, out);
                 }
             }
             ExprKind::Range { lo, hi, .. } => {
@@ -14756,11 +14786,16 @@ static void __N___clear(__N__ *m) {
                     Some(at),
                 )
             }
-            ExprKind::StructLit { path, fields } => {
+            ExprKind::StructLit { path, fields, rest } => {
                 let Some(name) = path.last().cloned() else {
                     self.err("LX0251", "空的结构体字面量路径", e.span);
                     return ("0".into(), None);
                 };
+                // 枚举变体不带类型参数，`..base` 无法保证同变体（sema 已拦，这里兜底）
+                if rest.is_some() && path.len() == 2 {
+                    self.err("LX0226", "枚举变体的函数式更新暂不支持：请写全字段", e.span);
+                    return ("0".into(), None);
+                }
                 // 枚举的具名字段变体构造：`Color::Rgb { r: 255, g: 0, b: 0 }`
                 if path.len() == 2 {
                     if let Some((_, idx, vdef)) = self.variant_def_in(&path[0], path) {
@@ -14802,6 +14837,12 @@ static void __N___clear(__N__ *m) {
                         }
                     }
                 }
+                // 函数式更新：结果类型就是基值的具体类型（sema 已校验两边同结构体），
+                // 泛型实参由基值定死，不必再从字段初值反推。
+                let rest_cn = match rest.as_ref().map(|r| self.peek_ty(r)) {
+                    Some(Some(CTy::Named(cn))) => Some(cn),
+                    _ => None,
+                };
                 // 期望类型已经给出具体实例（函数返回 `Pair<T>` 且 T 已替换）时直接用
                 let expected_cn = match expected {
                     Some(CTy::Named(cn))
@@ -14812,7 +14853,15 @@ static void __N___clear(__N__ *m) {
                     _ => None,
                 };
                 // 泛型 struct：按字段初值的类型推断实参，再生成/取回具体 typedef
-                let (cname, def) = if let Some(cn) = expected_cn {
+                let (cname, def) = if let Some(cn) = rest_cn {
+                    match self.structs.get(&cn).cloned() {
+                        Some(fields) => (cn, fields),
+                        None => {
+                            self.err("LX0250", format!("未知的具体类型 `{cn}`"), e.span);
+                            return ("0".into(), None);
+                        }
+                    }
+                } else if let Some(cn) = expected_cn {
                     match self.structs.get(&cn).cloned() {
                         Some(fields) => (cn, fields),
                         None => {
@@ -14870,7 +14919,8 @@ static void __N___clear(__N__ *m) {
                     };
                     (name.clone(), def)
                 };
-                let mut parts = Vec::new();
+                // (字段名, 值表达式, 是否是裸数组初始化器)
+                let mut parts: Vec<(String, String, bool)> = Vec::new();
                 for fi in fields {
                     let Some(fty) = def
                         .iter()
@@ -14884,11 +14934,13 @@ static void __N___clear(__N__ *m) {
                         );
                         continue;
                     };
+                    let mut is_arr = false;
                     let v = match &fi.value {
                         Some(v) => {
                             if let (CTy::Array(elem, Some(n)), ExprKind::Array(items)) =
                                 (&fty, &v.kind)
                             {
+                                is_arr = true;
                                 let mut elems = Vec::new();
                                 for item in items {
                                     let (x, vt) = self.expr(item);
@@ -14917,10 +14969,57 @@ static void __N___clear(__N__ *m) {
                             coerce(&t, &fty, x)
                         }
                     };
-                    parts.push(format!(".{} = {}", fi.name, v));
+                    parts.push((fi.name.clone(), v, is_arr));
+                }
+                // 函数式更新：先算显式字段（保持书写顺序），再算基值，最后补齐
+                // 没显式给出的字段。C 数组不可整体赋值，数组字段走 memcpy。
+                if let Some(r) = rest {
+                    self.rest_seq += 1;
+                    let id = self.rest_seq;
+                    let mut src = format!("{cname} _r{id};");
+                    for (fname, v, is_arr) in &parts {
+                        if *is_arr {
+                            let et = def
+                                .iter()
+                                .find(|(f, _)| f == fname)
+                                .map(|(_, t)| match t {
+                                    CTy::Array(e, _) => e.c(),
+                                    _ => "int".to_string(),
+                                })
+                                .unwrap_or_else(|| "int".to_string());
+                            src.push_str(&format!(
+                                " {{ {et} _t{id}_{fname}[] = {v}; memcpy(_r{id}.{fname}, _t{id}_{fname}, sizeof(_r{id}.{fname})); }}"
+                            ));
+                        } else {
+                            src.push_str(&format!(" _r{id}.{fname} = {v};"));
+                        }
+                    }
+                    let (bx, _) = self.expr_expect(r, Some(CTy::Named(cname.clone())));
+                    src.push_str(&format!(" {cname} _b{id} = {bx};"));
+                    for (fname, fty) in &def {
+                        if parts.iter().any(|(n, _, _)| n == fname) {
+                            continue;
+                        }
+                        if matches!(fty, CTy::Array(..)) {
+                            src.push_str(&format!(
+                                " memcpy(_r{id}.{fname}, _b{id}.{fname}, sizeof(_r{id}.{fname}));"
+                            ));
+                        } else {
+                            src.push_str(&format!(" _r{id}.{fname} = _b{id}.{fname};"));
+                        }
+                    }
+                    src.push_str(&format!(" _r{id}; }})"));
+                    return (format!("__extension__ ({{ {src}"), Some(CTy::Named(cname)));
                 }
                 (
-                    format!("(({cname}){{{}}})", parts.join(", ")),
+                    format!(
+                        "(({cname}){{{}}})",
+                        parts
+                            .iter()
+                            .map(|(n, v, _)| format!(".{n} = {v}"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
                     Some(CTy::Named(cname)),
                 )
             }
@@ -18297,11 +18396,14 @@ fn collect_self_moves_expr(e: &Expr, out: &mut Vec<Vec<String>>) {
             collect_self_moves_expr(lhs, out);
             collect_self_moves_expr(rhs, out);
         }
-        ExprKind::StructLit { fields, .. } => {
+        ExprKind::StructLit { fields, rest, .. } => {
             for f in fields {
                 if let Some(v) = &f.value {
                     collect_self_moves_expr(v, out);
                 }
+            }
+            if let Some(r) = rest {
+                collect_self_moves_expr(r, out);
             }
         }
         ExprKind::Array(items) | ExprKind::Tuple(items) => {

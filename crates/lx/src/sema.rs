@@ -2844,11 +2844,14 @@ impl Checker {
                     self.lint_deep_await(i, depth);
                 }
             }
-            ExprKind::StructLit { fields, .. } => {
+            ExprKind::StructLit { fields, rest, .. } => {
                 for f in fields {
                     if let Some(v) = &f.value {
                         self.lint_deep_await(v, depth);
                     }
+                }
+                if let Some(r) = rest {
+                    self.lint_deep_await(r, depth);
                 }
             }
             _ => {}
@@ -4901,7 +4904,9 @@ impl Checker {
                     }
                 }
             }
-            ExprKind::StructLit { path, fields } => self.struct_lit(path, fields, expected),
+            ExprKind::StructLit { path, fields, rest } => {
+                self.struct_lit(path, fields, rest.as_deref(), expected)
+            }
             ExprKind::Range { lo, hi, inclusive } => {
                 let _ = inclusive;
                 let want = match expected {
@@ -7660,7 +7665,13 @@ impl Checker {
         self.check_generic_call(&info, &params, &actual, callee)
     }
 
-    fn struct_lit(&mut self, path: &Path, fields: &[FieldInit], expected: Option<&Ty>) -> Ty {
+    fn struct_lit(
+        &mut self,
+        path: &Path,
+        fields: &[FieldInit],
+        rest: Option<&Expr>,
+        expected: Option<&Ty>,
+    ) -> Ty {
         // `@m::P { }` 整条路径就是结构体；只有整条路径不是结构体时，
         // 才把末段当枚举变体（`@m::C::Red { }`）。
         let (name, variant) = if let Ok(key) = self
@@ -7734,6 +7745,36 @@ impl Checker {
             for (i, g) in &got {
                 unify(&info.fields[*i].1, g, &mut inferred);
             }
+            // 函数式更新：`..base` 的其余字段从这里搬，所以 base 必须就是本结构体。
+            // 泛型实参一并纳入推断（`Pair<i32> { ..p }` 的 T 由 p 定）。
+            if let Some(r) = rest {
+                let want = Ty::Named {
+                    name: name.clone(),
+                    args: Vec::new(),
+                };
+                let bt = self.expr(r, Some(&want));
+                match &bt {
+                    Ty::Named { name: bn, args: ba } if *bn == name => {
+                        for (gn, a) in info.generics.iter().zip(ba.iter()) {
+                            match inferred.get(gn).cloned() {
+                                Some(prev) => self.eq_or_report(
+                                    a,
+                                    &prev,
+                                    "`..` 基值的泛型实参与字段初值推断不一致",
+                                ),
+                                None => {
+                                    inferred.insert(gn.clone(), a.clone());
+                                }
+                            }
+                        }
+                    }
+                    Ty::Error => {}
+                    _ => self.err(
+                        "LX0222",
+                        format!("`..` 的基值必须是 `{name}`，实际是 {}", bt.render()),
+                    ),
+                }
+            }
             let mut args = Vec::new();
             for gname in &info.generics {
                 match inferred.get(gname) {
@@ -7751,9 +7792,11 @@ impl Checker {
                 let want = substitute(&info.generics, &args, &info.fields[*i].1);
                 self.eq_or_report(g, &want, "字段初值类型不匹配");
             }
-            for (i, (n, _)) in info.fields.iter().enumerate() {
-                if !used[i] {
-                    self.err("LX0212", format!("构造 `{name}` 缺少字段 `{n}`"));
+            if rest.is_none() {
+                for (i, (n, _)) in info.fields.iter().enumerate() {
+                    if !used[i] {
+                        self.err("LX0212", format!("构造 `{name}` 缺少字段 `{n}`"));
+                    }
                 }
             }
             return Ty::Named { name, args };
@@ -7761,6 +7804,15 @@ impl Checker {
 
         // 结构体变体
         let vname = variant.unwrap_or_default();
+        // 变体的函数式更新暂不支持：枚举类型不携带变体信息，静态上无法保证
+        // `..base` 与目标同变体，静默拷错字段比不支持更糟。
+        if rest.is_some() {
+            self.err(
+                "LX0226",
+                "枚举变体的函数式更新暂不支持：枚举类型不带变体信息，编译器无法保证 `..基值` 与目标同变体；请写全字段",
+            );
+            return Ty::Error;
+        }
         let Some(name) = self
             .keys_for(&name)
             .into_iter()
@@ -9487,11 +9539,14 @@ fn walk_drop_expr(e: &Expr, out: &mut Vec<(&'static str, String, Span)>) {
         }
         ExprKind::TaskGroup { body } => walk_drop_block(body, out),
         ExprKind::Await { base } => walk_drop_expr(base, out),
-        ExprKind::StructLit { fields, .. } => {
+        ExprKind::StructLit { fields, rest, .. } => {
             for f in fields {
                 if let Some(v) = &f.value {
                     walk_drop_expr(v, out);
                 }
+            }
+            if let Some(r) = rest {
+                walk_drop_expr(r, out);
             }
         }
         ExprKind::Range { lo, hi, .. } => {
