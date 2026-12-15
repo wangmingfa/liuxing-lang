@@ -29,9 +29,11 @@
 | P2 | `Map`/`Set` 结构体键步骤 2–4：`impl Hash for T { fn hash(&self, seed: u64) -> u64 }` 落地 + `#[derive(Hash)]` + 文档同步 | 大 | `crates/lx/src/sema.rs`、`codegen.rs`、`derive.rs`、`docs/design/SPEC-CORE.md` | 12-15 设计稿已定（`docs/design/流星语言MapSet键设计-v1.md` §4/§6/§10），步骤 1 已把不合格键拦在语义层（`LX0313`）；步骤 2 把 `impl Hash` 挂到 impl 上、生成 per-key `lx_hash_*`，步骤 3 `#[derive(Hash)]`，步骤 4 文档同步；坑：键要 Copy（`copy struct`）、`ord` 账本要跟着存、哈希碰撞由开放寻址天然处理但「相等⟹哈希相同」编译期不验证 |
 | P2 | sema unit 值错误文案自相矛盾：`let u = f()` 后 `g(u)` 报「期望 `()`，实际 `()`」 | 小 | `crates/lx/src/sema.rs` | 用户 12-12 明确「本轮不动」；边界一句话：unit 能绑不能传，文案就按这句写（xiaobai 提，原文保留） |
 | P2 | trait 能力有限：无 `dyn Trait`、关联类型、默认方法体、trait 继承（教程 12.traits.md:105、18.runtime.md:69；SPEC D-05 明确 v0 不做 trait object） | 大 | `crates/lx/src/sema.rs`、`codegen.rs`、`docs/design/SPEC-CORE.md` | 12-13 全局差距盘点新增；设计先行：单态化下 `dyn Trait` 要引入 vtable 与胖指针，是 P3 级改造；先把默认方法体/关联类型这类增量补上，别一次全做 |
+| P2 | 放开 `impl isize` / `impl usize`：`CTy` 给 `isize`/`usize` 加独立逻辑变体（不再折叠成 `i64`/`u64`），让 impl 表能按类型反推登记 | 中 | `crates/lx/src/codegen.rs`（`CTy`、`scalar_of`、`builtin_impl_cty`/`builtin_impl_key_cty`）、`sema.rs` | 现状：`impl isize`/`impl usize` 报 `LX0251`（负向测试 `builtin_impl_rejects_isize_usize` 钉死该行为）；C 侧与 `i64` 同型，调用点反推不到独立 impl 表键，硬放会错调 `impl i64`。验收：`impl isize` 方法只接 isize 接收者、不抢 `impl i64`；名字→CTy 与反推双向表、打印/字面量口径同步；既有负向测试改正向 |
 | P3 | Unicode 字符串：`len`/`trim`/大小写/`split` 全按字节，`chars` 只返回码点 | 大 | runtime、`core/str.lx` | 设计先行：下标口径（字节 vs 码点）、`char` 扩到 4 字节的连锁影响、`Vec<u32>` 与 `str` 的互转 |
 | P3 | 去掉 `match` 的 `__extension__ ({ … })`：MSVC / `-pedantic-errors` 会拒 | 大 | parser/sema/codegen | 要引 MIR 或临时变量提升；和「类型转换表」一起做才划算 |
 | P3 | 代码生成没有类型转换表（README #9）：只在收窄处强转，其余靠 C 隐式提升，浮点 `%` 直接拒 | 中 | `crates/lx/src/codegen.rs` | 先补浮点 `%`（走 `fmod`）这种明确缺失，再谈统一转换表 |
+| P3 | `usize` 真无符号口径：当前 `usize` 折叠成有符号 `int64_t`（core 多处按 i64 口径使用），拆 `uint64_t` 前先清掉依赖有符号语义的写法 | 中 | `core/*.lx`、`crates/lx/src/codegen.rs`、`docs/design/SPEC-CORE.md` | 现状：`scalar_of` 把 `"isize"/"usize"` 折成 `CTy::I64`，SPEC §4.1 第 5 条与 §8.4 已记此边界；先 grep core 里 usize 参与减法/比较/取负的地方，改无符号后再动 codegen；与上面 P2 的 `impl isize/usize` 变体是同一批 CTy 改造的前后脚 |
 | P3 | 序列化（JSON）：无 `parse`/`stringify`；教程/依赖示例里的 `examples/deps/json/` 只是演示包依赖机制的桩（`parse(s)` 实际返回 `s.len()*2`），不是真 JSON | 大 | `core/`（新 `json.lx`）、`sema.rs`/`codegen.rs`（若走内建） | 12-13 标准库拆分新增；设计先行：动态 JSON 值怎么表示（递归 enum + `Map<str, T>`？递归泛型现在支持吗）、数字精度 i64 还是 f64；先在 lx 里写影子实现，别一上来就内建 |
 | P3 | 网络 socket / HTTP 客户端：无 socket/connect/请求 API；教程 17 章举的 socket 只是「GC 管不了的外部资源」概念，没有可用 API | 大 | `core/`（新 net 模块）、runtime、`docs/design/流星语言资源、异步与并发设计规范-v1.1.md` | 12-13 标准库拆分新增；设计先行：句柄进 `MustClose`/`drop` 体系、阻塞调用走 `spawn_blocking`、async 接口与 `task_group` 取消怎么配合；最小集先做同步 TCP 连接 + 收发 |
 | P3 | 子进程管理：无 spawn 进程 / 退出码 / 管道 API（编译器自己启动 cc 是 Rust 侧的事，与 lx 程序无关） | 中 | `crates/lx/src/codegen.rs`、runtime | 12-13 标准库拆分新增；先区分「OS 进程」与已有的 `spawn`/`spawn_thread`（任务/线程）；句柄同样进 `MustClose`，退出码走 `Result` 还是 int 先定 |
@@ -65,7 +67,7 @@
   另给 `sort_by_cmp` 已是现状的折中）。
 - `Set` 是否要从内置迁到 `core/set.lx` 自写（现在全靠代码生成的特殊处理）。
 - `Map::get(k) -> Option<V>` 要不要做：按值给要求 `V: Copy`，否则得给 `Option<&V>`（借用进 `Option` 又是一整套规则）。
-- Unicode 排进 v1 还是 v1.5：影响 `str` 下标、`char` 宽度、`split` 语义，定了才好排 P3 那条；也决定 P2 整数类型里 `char`/`u8` 的口径怎么收。
+- Unicode 排进 v1 还是 v1.5：影响 `str` 下标、`char` 宽度、`split` 语义，定了才好排 P3 那条；也决定 `char`/`u8` 互转与 `chars()` 返回口径怎么收。
 - 包管理要不要做远程 registry：本地路径依赖已够教程与 examples，做 registry 是多轮大工程；定 v1 不做的话，把「本地依赖」写成永久能力边界即可。
 - 错误处理要不要从 `Result` 路线扩到「具名错误类型 + 效应标注」（MoonBit 的 `fn() raise UiError`、
   `suberror`）。MoonUI 全库 `raise` 出现 2639 处、`raise UiError` 941 处，是它最核心的机制：
@@ -184,7 +186,9 @@
    ```
 
 4. **完成**：删掉自己的「进行中」行，往「已完成」追加一行（带提交号），
-   和功能提交放在同一笔里。只动自己加的行。
+   和功能提交放在同一笔里。只动自己加的行。归档时顺手清一遍待认领池：本次做完的覆盖掉的
+   行删掉，只做了一半的把行改写成剩余缺口；实现中发现的新缺口 / 已知限制，拆成一条候选
+   回写进来。
 
 5. **放弃**：删掉自己的行，提交说明 `chore(tasks): 放弃 <任务>`，并在正文写一句
    卡在哪——别人接手时少走弯路。
