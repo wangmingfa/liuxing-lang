@@ -37,6 +37,9 @@ impl Hash for Color {
     }
 }
 
+#[derive(Eq, Hash)]
+copy struct Tag { id: i32, label: str }
+
 fn main() {
     let mut m: Map<Point, i32> = Map::new()
     m.insert(Point { x: 1, y: 2 }, 10)
@@ -72,4 +75,14 @@ fn main() {
     let mut sm: Map<str, i32> = Map::new()
     sm.insert("k", 1)
     println(sm.get_or("k", 0))
+
+    // 派生 Hash 的结构体键
+    let mut tm: Map<Tag, i32> = Map::new()
+    tm.insert(Tag { id: 1, label: "a" }, 100)
+    tm.insert(Tag { id: 2, label: "b" }, 200)
+    println(tm.get_or(Tag { id: 1, label: "a" }, 0))
+    println(tm.get_or(Tag { id: 2, label: "b" }, 0))
+    println(tm.get_or(Tag { id: 3, label: "c" }, -1))
+    println(tm.len())
+    println(tm.contains_key(Tag { id: 2, label: "b" }))
 }
