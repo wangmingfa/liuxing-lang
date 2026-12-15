@@ -505,6 +505,28 @@ fn read_text(path: &str) -> Result<String, String> {
         .map_err(|e| format!("读不了 `{path}`: {e}"))
 }
 
+/// 找出两份文本的第一处差异：返回 (行号, 生成侧该行, 仓库里该行)。
+/// 只为报错定位用，行号从 1 起，内容截断到 120 字符避免刷屏。
+fn first_diff(existing: &str, want: &str) -> Option<(usize, String, String)> {
+    let a: Vec<&str> = want.lines().collect();
+    let b: Vec<&str> = existing.lines().collect();
+    let clip = |s: &str| -> String {
+        if s.chars().count() > 120 {
+            format!("{}…", s.chars().take(120).collect::<String>())
+        } else {
+            s.to_string()
+        }
+    };
+    for i in 0..a.len().max(b.len()) {
+        let x = a.get(i).copied().unwrap_or("<缺行>");
+        let y = b.get(i).copied().unwrap_or("<缺行>");
+        if x != y {
+            return Some((i + 1, clip(x), clip(y)));
+        }
+    }
+    None
+}
+
 pub fn run(args: &[String]) -> u8 {
     let mut out_path = "docs/tutorial/22.reference.md".to_string();
     let mut check = false;
@@ -571,6 +593,17 @@ pub fn run(args: &[String]) -> u8 {
             eprintln!(
                 "error: {out_path} 与源码生成结果不一致，请重跑 `lx reference -o {out_path}`"
             );
+            // 光说「不一致」没法定位：把第一处差异打出来（CI 上顺手发成 GitHub
+            // 注解，日志拿不到权限时也能从 annotations 里读到）。
+            if let Some((line, want, got)) = first_diff(&existing, &md) {
+                eprintln!("  第 {line} 行：仓库里是 {got:?}");
+                eprintln!("  第 {line} 行：生成结果是 {want:?}");
+                if std::env::var_os("GITHUB_ACTIONS").is_some() {
+                    println!(
+                        "::error file={out_path},line={line}::第 {line} 行不一致｜仓库 {got}｜生成 {want}"
+                    );
+                }
+            }
             1
         }
     } else {
@@ -1111,6 +1144,18 @@ mod tests {
         } else {
             panic!("应是 impl 块");
         }
+    }
+
+    #[test]
+    fn first_diff_reports_line_and_both_sides() {
+        assert_eq!(first_diff("a\nb\n", "a\nb\n"), None);
+        let (line, want, got) = first_diff("a\nb\n", "a\nc\n").expect("应当有差异");
+        assert_eq!(line, 2);
+        assert_eq!((want.as_str(), got.as_str()), ("c", "b"));
+        // 行数不等时，缺的一侧报占位
+        let (line, want, got) = first_diff("a\n", "a\nb\n").expect("应当有差异");
+        assert_eq!(line, 2);
+        assert_eq!((want.as_str(), got.as_str()), ("b", "<缺行>"));
     }
 
     /// Windows 的 CRLF checkout：行尾必须归一，否则词法偏移与 `lines()` 错位，
