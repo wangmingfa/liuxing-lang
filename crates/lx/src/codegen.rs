@@ -10808,7 +10808,12 @@ static void __N___clear(__N__ *m) {
                 let _ = writeln!(s, "{}}}", self.indent());
                 let _ = writeln!(s, "{}lx_brk_{}: ;", self.indent(), brk_id);
             }
-            StmtKind::For { pat, iter, body } => {
+            StmtKind::For {
+                pat,
+                index_pat,
+                iter,
+                body,
+            } => {
                 // `for x in 数组`（含数组字面量）：长度编译期已知，数组表达式在 C 里退化为首元素指针
                 if let Some(CTy::Array(elem, Some(n))) = self.peek_ty(iter) {
                     let elem = *elem;
@@ -10832,6 +10837,12 @@ static void __N___clear(__N__ *m) {
                     let saved_var_cell = self.var_cell.clone();
                     let init = format!("{}[{}]", ptr, idx);
                     let indent = format!("{}    ", self.indent());
+                    // 双绑定：下标就是循环计数器的当前值（体内 `__i{id}` 即本轮序号）。
+                    if let Some(ip) = index_pat {
+                        if !self.bind_for_pat(&mut s, ip, &CTy::I64, &idx, &indent, st.span) {
+                            return s;
+                        }
+                    }
                     if !self.bind_for_pat(&mut s, pat, &elem, &init, &indent, st.span) {
                         return s;
                     }
@@ -10862,6 +10873,11 @@ static void __N___clear(__N__ *m) {
                     let h = format!("__h{id}");
                     let e = elem.c();
                     let _ = writeln!(s, "{}{hn} {h} = {b};", self.indent());
+                    // 迭代器本身不带序号，双绑定要另开一个计数器。
+                    let idx = format!("__i{id}");
+                    if index_pat.is_some() {
+                        let _ = writeln!(s, "{}int64_t {idx} = 0;", self.indent());
+                    }
                     let _ = writeln!(s, "{}for (;;) {{", self.indent());
                     let _ = writeln!(
                         s,
@@ -10873,6 +10889,13 @@ static void __N___clear(__N__ *m) {
                     let saved_var_cell = self.var_cell.clone();
                     let init = format!("__x{id}");
                     let indent = format!("{}    ", self.indent());
+                    // 先绑下标（读到的是本轮序号），再推进计数器。
+                    if let Some(ip) = index_pat {
+                        if !self.bind_for_pat(&mut s, ip, &CTy::I64, &idx, &indent, st.span) {
+                            return s;
+                        }
+                        let _ = writeln!(s, "{indent}{idx} += 1;");
+                    }
                     if !self.bind_for_pat(&mut s, pat, &elem, &init, &indent, st.span) {
                         return s;
                     }
@@ -10934,6 +10957,12 @@ static void __N___clear(__N__ *m) {
                     let saved_var_cell = self.var_cell.clone();
                     let init = format!("(({} *){}.data)[{}]", elem.c(), tmp, idx);
                     let indent = format!("{}    ", self.indent());
+                    // 双绑定：下标就是循环计数器的当前值。
+                    if let Some(ip) = index_pat {
+                        if !self.bind_for_pat(&mut s, ip, &CTy::I64, &idx, &indent, st.span) {
+                            return s;
+                        }
+                    }
                     if !self.bind_for_pat(&mut s, pat, &elem, &init, &indent, st.span) {
                         return s;
                     }
@@ -10946,6 +10975,15 @@ static void __N___clear(__N__ *m) {
                     self.env = saved_env;
                     self.var_expr = saved_var_expr;
                     self.var_cell = saved_var_cell;
+                    return s;
+                }
+                // 范围只产生一个值，双绑定在语义阶段已报错（LX0241），这里兜一道。
+                if index_pat.is_some() {
+                    self.err(
+                        "LX0251",
+                        "代码生成暂不支持范围上的 `for i, v in` 双绑定",
+                        st.span,
+                    );
                     return s;
                 }
                 let (lo, hi, inclusive) = match &iter.kind {
@@ -11907,10 +11945,18 @@ static void __N___clear(__N__ *m) {
                     self.free_vars_block(body, bound, out);
                 }
                 StmtKind::Loop(body) => self.free_vars_block(body, bound, out),
-                StmtKind::For { pat, iter, body } => {
+                StmtKind::For {
+                    pat,
+                    index_pat,
+                    iter,
+                    body,
+                } => {
                     self.free_vars(iter, bound, out);
                     let mut names = Vec::new();
                     Self::collect_pat_names(pat, &mut names);
+                    if let Some(ip) = index_pat {
+                        Self::collect_pat_names(ip, &mut names);
+                    }
                     for n in names {
                         if !bound.iter().any(|b| b == &n) {
                             bound.push(n);
@@ -11957,8 +12003,16 @@ static void __N___clear(__N__ *m) {
                     self.collect_let_names_block(body, out);
                 }
                 StmtKind::Loop(body) => self.collect_let_names_block(body, out),
-                StmtKind::For { pat, iter, body } => {
+                StmtKind::For {
+                    pat,
+                    index_pat,
+                    iter,
+                    body,
+                } => {
                     Self::collect_pat_names(pat, out);
+                    if let Some(ip) = index_pat {
+                        Self::collect_pat_names(ip, out);
+                    }
                     self.collect_let_names_expr(iter, out);
                     self.collect_let_names_block(body, out);
                 }

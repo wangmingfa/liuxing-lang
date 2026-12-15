@@ -2765,8 +2765,13 @@ impl Checker {
                     self.last_block_exits_fn = false;
                     Ty::Never
                 }
-                StmtKind::For { pat, iter, body } => {
-                    self.for_stmt(pat, iter, body);
+                StmtKind::For {
+                    pat,
+                    index_pat,
+                    iter,
+                    body,
+                } => {
+                    self.for_stmt(pat, index_pat, iter, body);
                     Ty::Unit
                 }
                 StmtKind::Expr { expr, semi } => {
@@ -3021,7 +3026,7 @@ impl Checker {
         }
     }
 
-    fn for_stmt(&mut self, pat: &Pat, iter: &Expr, body: &Block) {
+    fn for_stmt(&mut self, pat: &Pat, index_pat: &Option<Pat>, iter: &Expr, body: &Block) {
         let it = self.expr_nc(iter, None);
         // 迭代对象若是具名位置（`for x in it`），必须补一次访问记录：借用区间的
         // 右端点只由载体上的访问推出来，`for` 不记账的话 `let it = v.iter()` 的
@@ -3062,6 +3067,15 @@ impl Checker {
                 Ty::Error
             }
         };
+        // `for i, v in xs` 的双绑定要 2 个值，范围只产生 1 个——报形状不匹配。
+        if let Some(_ip) = index_pat {
+            if matches!(&it, Ty::Named { name, args } if name == "Range" && args.len() == 1) {
+                self.err(
+                    "LX0241",
+                    "`for i, v in` 双绑定要 2 个值，范围迭代对象只产生 1 个",
+                );
+            }
+        }
         self.scope_locals.push(self.locals.len());
         self.scopes.push(HashMap::new());
         // 元素类型自带可变引用（`Iter<&mut T>` 或 `Iter<(K, &mut V)>`）时，
@@ -3069,6 +3083,11 @@ impl Checker {
         // 否则元组形式的可变迭代写不进去。`*x = …`（单个 `&mut T`）本来就
         // 走引用解引用，不受这一项影响。
         let elem_mut = elem_carries_mut_ref(&elem);
+        // 下标类型统一 `usize`（与 `len()` / `enumerate()` 的下标同口径）。
+        // 源序在前：先绑下标，元素同名时元素遮蔽下标。
+        if let Some(ip) = index_pat {
+            self.bind_pat(ip, &Ty::Int(IntTy::Usize), false, false);
+        }
         self.bind_pat(pat, &elem, elem_mut, false);
         let saved = std::mem::replace(&mut self.in_loop, true);
         self.break_stack.push(BreakTarget {

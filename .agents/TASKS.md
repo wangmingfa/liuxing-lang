@@ -9,6 +9,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| `for i, v in xs` 双绑定（下标 + 元素） | mavis | mavis/for-index-bind | 12-15 | `crates/lx/src/{ast,parser,sema,codegen,modnames}.rs`、`docs/design/SPEC-CORE.md`、`docs/tutorial/07.control-flow.md`、`extensions/tree-sitter-lx` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -57,7 +58,6 @@
 | P2 | 函数类型别名 `type EventCb = fn(ev: Event): bool`（从上面 P3 泛型别名拆出的安全子集） | 小 | `crates/lx/src/parser.rs`、`sema.rs`、`docs/design/SPEC-CORE.md` | 12-14 vlang 借鉴评估新增（V 有 `type EventCb = fn (ev Event) -> bool`，集中定义回调类型是它的常规写法）。**这是别名最安全的切入点**：函数类型不参与方法登记、不产生限定构造族歧义，正好绕开 MoonUI 在 `declarative.mbt` 头注里记的两个坑（别名归一化导致方法登记撞车、限定符被擦除导致静默命中别家定义体）。先只做「类型位置可替换」，**不要顺手给别名挂 `impl`**。与 P2 `#derive`、待决问题的可见性体系同属「减样板」一条线 |
 | P2 | 集合初始化字面量：按长度 + 初值构造（V 的 `[]bool{len: n, init: false}`） | 小 | `core/vec.lx`、`crates/lx/src/sema.rs`、`codegen.rs` | 12-14 vlang 借鉴评估新增。lx 现状实测无任何 `len:`/`init:` 形态（SPEC §3 与 08.collections.md 全无），建位图/占位表/固定窗口只能 `Vec::new()` + 循环 `push`，或写死字面量。**优先做成 `core` 里的构造方法/组合子而不是新语法**（成本低的多的多，也不进 EBNF 而丢向后兼容性）；要动语法得先定与定长数组 `[T; N]` 字面量的关系。坑：非 `copy` 元素给不了统一初值（同 `fill` 要复制元素的口径），得配一个按下标构造的闭包形态才算完整 |
 | P2 | `match` 臂里省略类型名的变体写法（V 的 `.row`/`.spacer` 等价 `Kind::Row`） | 中 | `crates/lx/src/parser.rs`、`sema.rs`、`docs/design/SPEC-CORE.md` §3 | 12-14 vlang 借鉴评估新增。V 里 `match k { .row, .spacer { true } else { false } }` 是真语法；lx 现在必须写全名（`Option::Some(x)`、`Shape::Circle { r }`），教程 10/15 章满屏全名。被匹配值的类型在 `match` 处已知，可安全推断。**依赖「期望类型向下传播到模式」这条链**，与已知限制 5（泛型不从返回类型反推）、P3 类型转换表是同一类基建，别单独硬做；有载荷的变体 `.Some(x)` 要一并支持才算完整 |
-| P2 | `for i, v in xs` 双绑定（下标 + 元素） | 小 | `crates/lx/src/parser.rs`、`sema.rs`、`docs/design/SPEC-CORE.md` §3 | 12-14 vlang 借鉴评估新增。SPEC 的 `for_stmt` 只收单个 pattern（实测 `for i, x in v` 报 3 个错）；`v.enumerate()` 已可用但元素是元组、要写 `p.0`/`p.1`（08.collections.md:697 就是这个形状）。纯语法糖：展开成「`enumerate` + 元组解构」即可，前提是 `for` 的模式位置支持元组解构（`let (a, b) = …` 已支持，见 21.appendix §21.3）。与「`Iter` 缺 `chain`/`rev`/`step_by`」同属迭代体验线 |
 > 表中 xiaobai 12-12 提的三条：`async fn main`、`lx run` 吞信号已完成，unit 文案仍在 P2（原文保留）。
 > 其余候选来自 README「已知限制」逐条核对、本会话 `iter_mut` 的遗留（闭包 `&mut` 形参、逃逸收紧）、以及 CI/工具链现状。
 > 12-13「距离完整语言还差什么」盘点：新增 9 条（P1 文件 I/O；P2 trait/整数/教程 match 措辞；P3 标准库广度/FFI/包管理/GC/async drop），备注标「全局差距盘点新增」；已在表的候选（如 P0 `&mut` 逃逸、Unicode、类型转换表）不重复登记。

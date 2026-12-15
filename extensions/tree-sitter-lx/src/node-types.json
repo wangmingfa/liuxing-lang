@@ -1658,6 +1658,16 @@
           }
         ]
       },
+      "index_pattern": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "pattern",
+            "named": true
+          }
+        ]
+      },
       "iterable": {
         "multiple": false,
         "required": true,

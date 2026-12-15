@@ -231,6 +231,8 @@ pub enum StmtKind {
     Loop(Block),
     For {
         pat: Pat,
+        /// `for i, v in xs` 里的 `i`：下标模式。`None` = 单绑定（`for v in xs`）。
+        index_pat: Option<Pat>,
         iter: Expr,
         body: Block,
     },
@@ -843,8 +845,17 @@ fn dump_stmt(d: &mut Dumper, depth: usize, s: &Stmt) {
             d.line(depth, "Loop");
             dump_block(d, depth + 1, body);
         }
-        StmtKind::For { pat, iter, body } => {
-            d.line(depth, format!("For {}", pat_text(pat)));
+        StmtKind::For {
+            pat,
+            index_pat,
+            iter,
+            body,
+        } => {
+            let head = match index_pat {
+                Some(ip) => format!("For {}, {}", pat_text(ip), pat_text(pat)),
+                None => format!("For {}", pat_text(pat)),
+            };
+            d.line(depth, head);
             dump_expr(d, depth + 1, iter);
             dump_block(d, depth + 1, body);
         }

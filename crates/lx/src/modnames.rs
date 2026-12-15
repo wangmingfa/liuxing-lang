@@ -416,12 +416,23 @@ impl Renamer {
                 self.rewrite_block(body, base, scopes);
             }
             StmtKind::Loop(body) => self.rewrite_block(body, base, scopes),
-            StmtKind::For { pat, iter, body } => {
+            StmtKind::For {
+                pat,
+                index_pat,
+                iter,
+                body,
+            } => {
                 self.rewrite_expr(iter, base, scopes);
                 self.rewrite_pat(pat, base, scopes);
+                if let Some(ip) = index_pat {
+                    self.rewrite_pat(ip, base, scopes);
+                }
                 scopes.push(HashSet::new());
                 let mut names = HashSet::new();
                 pat_bindings(pat, &mut names);
+                if let Some(ip) = index_pat {
+                    pat_bindings(ip, &mut names);
+                }
                 if let Some(top) = scopes.last_mut() {
                     top.extend(names);
                 }

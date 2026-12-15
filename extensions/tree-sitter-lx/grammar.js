@@ -279,8 +279,13 @@ module.exports = grammar({
 
     loop_statement: $ => seq('loop', field('body', $.block)),
 
+    // `for i, v in xs` 双绑定：第一个模式是下标，第二个是元素；单绑定时省略前者。
     for_statement: $ => seq(
       'for',
+      optional(seq(
+        field('index_pattern', $.pattern),
+        ',',
+      )),
       field('pattern', $.pattern),
       'in',
       field('iterable', $._expression),

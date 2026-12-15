@@ -1097,12 +1097,26 @@ impl Parser<'_, '_> {
             }
             Tok::For => {
                 self.bump();
-                let pat = self.pat()?;
+                let first = self.pat()?;
+                // `for i, v in xs`：第一个模式是下标，第二个是元素。
+                // 单绑定 `for v in xs` 保持原样；`for (k, v) in xs` 的元组模式
+                // 由 `pat()` 一次吃完，不走这条分支。
+                let (pat, index_pat) = if self.eat(&Tok::Comma) {
+                    let second = self.pat()?;
+                    (second, Some(first))
+                } else {
+                    (first, None)
+                };
                 self.expect(Tok::In, "`in`")?;
                 let iter = self.cond_expr()?;
                 self.separators();
                 let body = self.block()?;
-                Ok(StmtKind::For { pat, iter, body })
+                Ok(StmtKind::For {
+                    pat,
+                    index_pat,
+                    iter,
+                    body,
+                })
             }
             _ => self.expr_or_assign(),
         }

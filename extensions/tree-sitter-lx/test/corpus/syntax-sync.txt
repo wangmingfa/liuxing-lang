@@ -373,3 +373,38 @@ fn make(w: i32, h: i32): Rect {
             (identifier))
           (struct_field_initializer
             (identifier)))))))
+
+==================
+for 双绑定：下标 + 元素
+==================
+
+fn main() {
+    for i, x in [10, 20] {
+        println(i)
+    }
+}
+
+---
+
+(source_file
+  (function_item
+    (identifier)
+    (parameters)
+    (block
+      (for_statement
+        (pattern
+          (identifier))
+        (pattern
+          (identifier))
+        (array_literal
+          (literal
+            (number_literal))
+          (literal
+            (number_literal)))
+        (block
+          (expression_statement
+            (call_expression
+              (identifier)
+              (arguments
+                (path
+                  (identifier))))))))))
