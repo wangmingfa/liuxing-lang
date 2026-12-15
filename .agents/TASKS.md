@@ -5,10 +5,21 @@
 
 **硬规则见 [`AGENTS.md`](../AGENTS.md) 的「任务认领：别做别人已经在做的事」，这里只放清单和格式。**
 
+**当前 main**：`9fc889c`（12-15 18:55 核对；`git branch -r --no-merged origin/main` 为空，远端没有活着的开发分支）
+
+**现状核对（12-15 18:55 实测）**
+
+- 主仓 `/Volumes/Data/Projects/liuxing-lang` 在 `main`，`git status --short` 0 行。
+- 僵尸分支：远端 `wb/*` 26 条 + 本地 `workbuddy` 已于 12-15 18:20 按「已并入 main / 无独有提交 / 无 worktree 占用」逐条验完删掉；当时保留的 `wb/func-update`（2 条独有提交）与 `wb/tutorial-trim`（worktree 占用）后来都合入了 main。
+- 活着的 worktree：`-doubao`（`a2aa33a`）、`-mapfor`（`wb/map-for`）、`-mapkey-doc`（`docs/mapkey-doc`）、`-match-short`（`wb/match-short`）、`-numpromo`（`wb/num-promo`）、`-struct-update`（`wb/struct-update`）、`-tuttrim`（`wb/tutorial-trim`）、`-vol`（`xiaobai/volatile-params`）、`-board`（旧看板分支 `a4a1082`，内容已被本条取代，可删）。这些分支都已并入 main，worktree 只是还停在旧提交。
+- 门禁基线（`9fc889c`）：`cargo test -p lx` 913 passed / 43 套件 / 0 failed；examples 78 = 74×rc0 + 4×rc101；docs `--verify-output` 0 失败、`reference --check` 一致、`lx fmt` / `cargo fmt` 干净；clippy 对同基底去行号多重集净增 0。
+
 ## 进行中
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| 流星 TLS 帧链阶段 5 收尾①：`LX0251`（`impl` 目标类型既不是内建也不可见）的提示文案补上 `isize`/`usize`——`700c69a` 已把两者加进 `builtin_impl_cty`，文案却还写着「isize/usize 与 i64 同型，暂不支持」，用户看到只会更糊涂；只改一个字符串，零行为改动 | xiaobai | xiaobai/isize-usize-impl | 12-15 18:40 | `77be39f` |
+| 流星 TLS 帧链阶段 5 收尾②：单帧展开分派号兜底——`switch (_lx_st)` 的 `default` 先判 `_lx_st == 0`（panic 打在函数体顶层的合法值）走原路，否则跳 `_lx_bad_st`：`fprintf(stderr, …)` 报出 `__func__` 与 `(int)_lx_st` 后 `abort()`；用显式语句不用 `assert`（`NDEBUG` 下会被抹掉）；兜底块放在 `_lx_clean_fn` 之前，函数体尾部 `goto _lx_clean_fn` 绕开它；只对单帧函数发 | xiaobai | xiaobai/frame-identity-guard | 12-15 18:50 | `9fc889c`；176 份 `--emit-c`（`tests/core` + `examples` + `core`）剔掉兜底 7 行后与改前逐字节一致（共 9820 处）；`crates/lx/tests/tls_single_frame.rs` 新增 2 例；`cargo test -p lx` 913 / 43 / 0；examples 78 = 74×rc0 + 4×rc101 |
 | P2 `Map`/`Set` 结构体键步骤 4：文档收口——把四步（语义层拦不合格键 / 手写 `impl Hash` / `#[derive(Hash)]`）的口径与已知限制收成一处 | doubao-agent | docs/mapkey-doc | 12-15 18:36 | `docs/design/SPEC-CORE.md`、`docs/design/流星语言MapSet键设计-v1.md`、`docs/tutorial/08.collections.md`、`docs/tutorial/12.traits.md`、`docs/tutorial/21.appendix.md`、`README.md` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
@@ -38,6 +49,7 @@
 | P3 | 子进程管理：无 spawn 进程 / 退出码 / 管道 API（编译器自己启动 cc 是 Rust 侧的事，与 lx 程序无关） | 中 | `crates/lx/src/codegen.rs`、runtime | 12-13 标准库拆分新增；先区分「OS 进程」与已有的 `spawn`/`spawn_thread`（任务/线程）；句柄同样进 `MustClose`，退出码走 `Result` 还是 int 先定 |
 | P3 | 「系统接口分层」总设计稿：哪些能力走同步、哪些走 async、句柄如何统一进 `MustClose`/`drop`、错误走 `Result` 还是 panic | 中 | `docs/design/`（新设计稿） | 12-13 标准库拆分新增（承接原「标准库广度」条的设计部分）；是所有 I/O/网络/进程条目的前置，先出稿再动代码；`async drop` 未定（另列 P3）会限制这份设计，写清边界 |
 | P3 | 无 FFI：`extern fn` / 裸指针在代码里没有生成路径，DESIGN §24 把「闭包与 FFI 交互」「FFI 函数指针兼容」「FFI 线程注册注销」列为待定 | 大 | `crates/lx/src/parser.rs`、`sema.rs`、`codegen.rs`、`docs/design/DESIGN.md` | 12-13 全局差距盘点新增；设计先行：先定 ABI、裸指针所有权（`share` 推导见资源规范 §17）与线程注册协议，否则生成非法 C。**12-14 MoonBit 调研给出现成蓝本**（不另立条）：`extern "c" fn f(a: T) -> R = "symbol"` 的重命名形态（MoonUI 靠它给 C 符号统一加前缀避免污染）+ `#borrow(path, mode)` 借用契约注解，后者声明「C 侧只借用、不保存指针」，于是能安全递出 `&str` 底层缓冲而不必转移所有权——正是 lx 保守 NLL 近似缺的「人替编译器补信息」出口，建议一并写进 ABI 设计；lx 后端本就吐 C99，FFI 成本显著低于 LLVM 系实现 |
+| P3 | 形参 / 闭包形参 / `drop` hoist 的 `volatile` 收摄（设计稿 §9.1 末段：阶段 2 之后 `volatile` 只剩这一族消费者，等函数级帧落地再收）：单帧已落地，可以把「函数入口压帧之前就发射」的形参搬进值槽，指针形态退回普通 `T *`（GC 根与 `drop` 形参不再吃 `volatile T *`） | 大 | `crates/lx/src/codegen.rs`（`decl_q` / `bind_param` / `drop_slot_decl` / `payload_home` / 闭包 prologue） | 12-15 18:55 xiaobai 探过一轮，判定它不是「删个限定符」而是「给形参开函数级值槽」，停下来留档：形参是 C 签名参数，值槽只能挂到函数体最外层那个块帧上（`lx_slot_enter` 在块入口、早于任何用户语句），要①最外层块无条件带帧并把形参编进 payload 结构②`bind_param` 里那条 `lx_gc_push(&v_x)` 挪到槽就位之后、改用 `&_frX->v_x`③`drop` 出口同样改指槽④`check_defer_reads` 的放行条件收窄；闭包形参走 `alloc_cell`/prologue 另一条路、`drop` hoist 走 `drop_slot_decl`，三条得一起动。验收必须是 `-O0/-O1/-O2` 输出逐字节不变（53 个 `unwind*` 加 `defer*`/`drop*`/`panic*`），GC 根的压/弹顺序最容易错 |
 | P3 | 包管理只有本地路径依赖：`lx.toml [deps]` 是别名→目录，无远程 registry、无包发布、无版本解析（`semver.rs` 只做版本比较） | 大 | `crates/lx/src/manifest.rs`、`semver.rs`、`lockfile.rs`、`newpkg.rs` | 12-13 全局差距盘点新增；设计先行：仓库协议、依赖解析与校验、离线缓存；本地依赖已够教程用，不阻塞前面的语言能力 |
 | P3 | GC 无分代、无压缩/移动、无真正 safepoint，根是词法作用域式（教程 18.runtime.md:65、DESIGN §13–20） | 大 | `crates/lx/src/codegen.rs`（内嵌 runtime）、`docs/design/DESIGN.md` | 12-13 全局差距盘点新增；当前自适应阈值已缓解存活堆大的场景，先确认是否真需要，别为「完整」二字过度设计；要动先出设计稿 |
 | P3 | `async drop` 未定：资源规范 v1.1 的 11.2 三个未解难题仍未解，当前 `drop()` 不 `await`、清理阶段不可取消（规范 1703 行） | 大 | `crates/lx/src/sema.rs`、`codegen.rs`、`docs/design/流星语言资源、异步与并发设计规范-v1.1.md` | 12-13 全局差距盘点新增；规范已明确 v1.1 不解决，要动先出设计稿；否则在文档里写「永久限制」把预期钉死，别悬着 |
