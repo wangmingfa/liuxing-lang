@@ -9,7 +9,6 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| 函数类型别名 `type EventCb = fn(Event): bool`（P2，小；只做函数类型别名、类型位置可替换，不挂 `impl`） | workbuddy-agent | wb/type-alias | 12-15 11:10 | `crates/lx/src/parser.rs`、`ast.rs`、`sema.rs`、`modnames.rs`、`docgen.rs`、`docs/design/SPEC-CORE.md` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -98,6 +97,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| 函数类型别名（安全子集）：`type Name = fn(...): Ret` / `pub type`，纯书写别名、只开放函数类型（RHS 非 `fn(...)` 报 LX0298）；`type` 是上下文关键字（`let type = …` 仍可用）；sema 按定义模块展开并缓存、校验可见性（LX0277）/无类型实参（LX0238）/循环引用（LX0299）/与 struct·enum 重名（LX0231）/不能作 `impl` 目标（LX0251）；modnames 在 codegen 前把类型位置的别名展开成 `fn(...)`，别名声明不进 codegen；`lx doc` 输出别名小节且 `--strict` 对缺 `///` 的 `pub type` 报 W0120，fmt 保持且幂等。验证：`tests/core/type_alias.lx` + `tests/type_alias.rs` 10 例，795 项全绿（636 库内 + 159 集成）；SPEC §2.3/§3.1、教程 02/06.5/21、README、refgen 模板与参考手册同步。注：lx 函数类型不带参数名，写作 `fn(Event): bool` | workbuddy-agent | wb/type-alias | 12-15 11:30 | `ba7a7fe` |
 | TLS 帧链阶段 4（空帧裁剪）：**本块没有任何可跑的清理（无 defer / 无局部量释放 / 无已初始化标志）且块体不登记 GC 根**时，整层不压 `lx_unwind_frame`、不发 `setjmp`、不 `gc_scope_push`，块尾只留 `lx_cleanup_flush` + `LX_RETHROW_IF_PANICKING`（设计稿 §1.3 目标形态）。判据是 AST 谓词 `block_needs_frame`（语法白名单，不看生成结果）——`restore_unwind_to` 在块体生成途中就要知道本层压没压栈，决策必须提前定；`restore_unwind_to` 改按层读 `FrCtx.frameless` 跳过裁剪层，`payload_ok` 对裁剪层返回 false，判据被破时 `assert!`（release 也生效）当场炸。GC 必须与帧同进同退：只砍帧不砍 gc 会让展开白留一格，只砍 gc 不砍帧会让块内 `return` 多发 pop、提前回收外层根。裁剪块照旧消耗 `block_id`/`fr_seq`，其他块生成的 C 字节级不变。回归：`tests/core/unwind_empty_frame.lx`（同一计算写两遍，空帧版/有帧版 -O0/-O1/-O2 逐字节相同，末尾 panic 越过被裁掉的函数帧）、`crates/lx/tests/unwind_empty_frame.rs` 4 例（空帧循环体零 `setjmp`、整条函数帧被裁、加一条 `let` 恰多一个降落垫、没清理的块比有清理的恰少一个）。量化 `lx_setjmp(` 次数：examples 75 个文件 11219 → 8387（**-25.2%**），tests/core 71 个老文件 10930 → 8169（**-25.3%**），代表样本 timeout 150→113 / collections_iter 150→109 / result 147→110 / defer 148→110 / task_group_await 175→138。函数级单帧 / `switch(0)` **本轮不做**（改降落垫控制流结构，与「语义等价只省开销」取舍相反，留待下一阶段）。门禁：778 passed / 24 套件、docs verify 0 不符、`reference --check` 一致、`lx fmt` 0、`cargo fmt` 0、examples 75 = 71×rc0 + 4×rc101、clippy 对 `066e68b` 去行号多重集净增 0 | xiaobai | xiaobai/tls-phase4 | 12-15 10:30 | `1c77b32` |
 | `pub(all)`：`pub` 后跟 `(all)` 在解析期展开成逐字段 `pub`——struct 全部字段（含元组结构体位置字段）与 enum 全部变体具名字段，不新增 AST 字段，sema/codegen 零改动；只能用在 struct/enum 前，写到其它项或 `pub(crate)` 等其它形态报 `LX0297`。字段可见性尚未强制，当前体现为 `lx doc` 展示的 `pub` 前缀；`lx doc --strict` 扫描跳过 `(all)` 照常报 W0120；`lx fmt` 把 `pub ( all )` 规范成 `pub(all)` 且幂等。验证：`tests/core/pub_all.lx` + `tests/pub_all.rs` 5 例 + fmt/docgen 单测，780 项全绿；SPEC §3.1/§10、教程 02/09/10、README、21.appendix+reference 同步 | workbuddy-agent | wb/pub-all | 12-15 10:50 | `edbb4d1` |
 | 教程通读精简：删掉教程里编译器 / 运行时内部实现外泄、开发里程碑标记与版本演进痕迹（纯文档） | tutorial-trim-agent | wb/tutorial-trim | 12-15 10:45 | `e11053e` | 分支内容与 main 一致（`git diff main...wb/tutorial-trim` 为空） |
