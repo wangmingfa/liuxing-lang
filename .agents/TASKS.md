@@ -9,7 +9,6 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| 错误路径设计稿实施第 1 步：`let _ = expr` 求值并丢弃（codegen 复用语句位置丢弃路径）+ 语句位置裸丢弃 `Result`/`Option` 的 `W0121` 告警（只报告不阻断） | coze-agent | wb/let-discard | 12-15 12:05 | `crates/lx/src/codegen.rs`、`sema.rs`、`docs/tutorial/`、`README.md` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -95,6 +94,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| 错误路径设计稿实施第 1 步：`let _ = expr` 求值并丢弃（codegen 复用语句位置丢弃路径）+ 语句位置裸丢弃 `Result`/`Option` 的 `W0121` 告警（只报告不阻断） | coze-agent | wb/let-discard | 12-15 12:40 | `a9073bd`（examples/ 与 core/ 存量 W0121 = 0） |
 | `#[derive(Eq, Ord, Display)]` 注解式 trait 派生：解析出口把类型上的属性展开成等价 `impl`（`ImplBlock.derived = true`），sema/codegen 按普通 impl 处理。`Display` 生成 `to_string`，默认格式具名 struct 为 `Name { f: v, ... }`（零字段 `Name`）、枚举为 `E::V` / `E::V(a, b)` / `E::V { f: v }`（零字段变体不带括号）；`Eq` 生成逐字段/逐变体 `eq(&self, other: &T): bool`，codegen 为具名类型补 `==`/`!=`/`assert_eq` 的 `T_eq` 调用（非 Ord 类型且存在 `T_eq`；Ord 仍走 `lx_ord_T`，操作数用 `eval_once`）；`Ord` 只生成空体 `impl Ord for T {}`（仅 struct，按字段声明顺序比较，enum 报 `LX0249`）。v1 只支持非泛型、具名字段 struct/enum（泛型或元组结构体 `LX0311`）；`Eq` 字段限标量/已实现 `Eq`/`Ord` 的具名类型（数组/元组/引用/`Vec` 报 `LX0244`）；未知/重复/空列表/缺括号 `LX0310`，放错位置 `LX0281`，与手写 impl 同名冲突 `LX0231`。`derived` 合成 impl 不进 `lx doc`，`--strict` 照常报 `W0120`；fmt 幂等。验证：`tests/core/derive.lx` + `tests/derive.rs` 12 例，合并 origin/main 后 813 项全绿（636 库内 + 177 集成）；SPEC §3.1/§17、教程 02/12/21、README、refgen 模板与参考手册同步 | workbuddy-agent | wb/derive | 12-15 14:10 | `730c005` |
 | `expr or { … }` 就地兜底块（原 P2 行，12-15 作者拍板语法后动手）：解析成 `OrElse` 节点，sema/codegen 分别按操作数类型（`Result<T,E>`/`Option<T>`）**展开成 `match`** 再走既有路径——`Result` 的兜底块隐式绑定 `e: E`，`Option` 不绑定；块类型必须等于 `T`（`LX0308`）。零改动 match 的代码生成逻辑 | doubao-agent | doubao | 12-15 15:10 | `2d22c96`（合并 `2ab21f6`） |。**已落地**：新增 `ExprKind::OrElse` + `ast::desugar_or` 把节点展开成等价 `match`（`Result::Ok(v)/Err(e)`、`Option::Some(v)/None`，内部绑定 `__or_ok`），sema 与 codegen 各自展开后再走既有 `match` 路径，**match 的代码生成一行未改**；`or` 升为关键字（lexer/parser/fmt/tree-sitter/Zed+VS Code 高亮同步），优先级最低、绑住前置整个表达式；`Result` 兜底块隐式绑 `e: E`，`Option` 不绑（写 `e` 报 `LX0206`），块类型不符报 `LX0211`（文案改成「各分支类型不一致」以便复用）、非 `Result`/`Option` 报 `LX0308`。SPEC 升 v0.53 + 新 §6.20，教程 15 新增 §15.7，回归 `tests/core/or_else.lx`（输出 `兜底：读不到 / 0 / 5 / -1 / 7 / 7`）+ `tests/or_else.rs` 5 例；合并 origin/main 后 `cargo test -p lx` 801 = 636 + 165 全绿、docs verify 0 不符、tree-sitter 语料 21/21、CI 七 job 全绿（run `49459745601`）
 | `for i, v in xs` 双绑定（下标 + 元素）：循环头写两个模式时第一个是下标、第二个是元素（与 `for (k, v) in m.pairs()` 的元组解构是两回事）。下标类型 `usize`——与 `len()`/`enumerate()` 的下标同口径，也与既有的 `for i in 0..v.len()` 一致；范围只产生一个值，双绑定报 LX0241。parser 收两个模式（`for (k, v) in ...` 的元组模式不受影响）；codegen 四个分支各发下标：数组/`Vec`/切片复用循环计数器的当前值，惰性迭代器另开 `int64_t` 计数器、先绑下标再推进；单绑定时生成的 C 与改前逐字节相同。回归 `tests/core/for_index_bind.lx`（Vec/定长数组/切片/惰性迭代器/`iter_mut` 就地改/元组元素/结构体元素/下标通配符/break-continue/闭包捕获下标/嵌套同名遮蔽）+ `core_std` 1 例；tree-sitter 语法同步加 `index_pattern` 并补语料（21 例全绿）；教程 07 新增「双绑定：下标 + 元素」一节（代码块输出经校验）、SPEC 升 v0.52、README 能力清单与已知限制 15/16 同步口径；`cargo test -p lx` 796 项全绿 | mavis | mavis/for-index-bind | 12-15 12:10 | `9de11a2` |
