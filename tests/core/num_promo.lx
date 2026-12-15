@@ -1,0 +1,69 @@
+// tests/core/num_promo.lx：统一数值提升（SPEC §12）。
+//
+// 口径三条：
+//   1. 同型不动；
+//   2. 任一侧是 `f64` → `f64`；
+//   3. 两侧同为整数且**同符号** → 取宽的那个（同宽时 `isize`/`usize` 优先）。
+// 符号混合（`i32` 与 `u32`）不提升，要求显式 `as`（见 num_promo.rs 的负向用例）。
+// 无后缀整数字面量跟随对面：`u8 + 1` 的 `1` 是 `u8`，`1 + 2.5` 的 `1` 是 `f64`。
+// 输出固定在 crates/lx/tests/core_std.rs 的 `num_promo_matches_expectation`。
+
+fn half(x: f64): f64 {
+    x / 2.0
+}
+
+fn main() {
+    // 1. 整数 + 浮点 → f64（字面量在左在右都一样）
+    println(1 + 2.5)
+    println(2.5 + 1)
+    let n: i32 = 3
+    println(n + 0.5)
+    println(0.5 + n)
+    println(half(1))
+    println(2 * 3.0)
+
+    // 2. 整数除法不受影响：两侧同型仍是整除
+    println(7 / 2)
+    println(7.0 / 2)
+
+    // 3. 同符号整型按宽度提升：窄的一侧被抬到宽的一侧，高位不丢
+    let i16v: i16 = 30000
+    let i32v: i32 = 100000
+    println(i32v + i16v)
+    let u16v: u16 = 60000
+    let u32v: u32 = 100000
+    println(u32v + u16v)
+    let i8v: i8 = 100
+    println(i32v + i8v)
+    let u8v: u8 = 200
+    println(u16v + u8v)
+
+    // 4. 字面量跟随窄类型：结果仍是窄类型，按窄宽度回绕
+    let a: u8 = 200
+    println(a + a)
+    println(200u8 + 200u8)
+    let b: i8 = 100
+    println(b + b)
+    let c: u16 = 60000
+    println(c + c)
+
+    // 5. 字面量跟随宽类型：大值不被截成负数
+    let d: u64 = 18446744073709551615
+    println(d)
+    println(d + 0)
+
+    // 6. 比较与相等也按同一张表
+    println(1 < 2.5)
+    println(2.5 > 1)
+    println(a == 200)
+    println(1.5 == 1.5)
+    println(n != 0.0)
+
+    // 7. 浮点取模走 fmod（`%` 在 C 里只吃整数）
+    println(7.0 % 2)
+    println(-7.0 % 3.0)
+
+    // 8. 链式：左结合，逐级提升
+    println(1 + 2 + 3.5)
+    println(1.5 + 2 + 3)
+}

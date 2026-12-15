@@ -84,18 +84,15 @@ fn float_mod_emit_fmod_not_int_percent() {
     assert!(c.contains("%"), "整数取模仍应是 C 的 `%`：{c}");
 }
 
-/// 混合整数/浮点取模仍在语义阶段拒绝（与其它算术同口径，类型转换表是更大的 P3 项）
+/// 整数与浮点混算按统一数值提升（SPEC §12）走 `f64`：`7.0 % 2` 合法且落成 `fmod`
 #[test]
-fn mixed_int_float_mod_rejected() {
-    let dir = std::env::temp_dir().join(format!("lx-float-mod-mix-{}", std::process::id()));
-    fs::create_dir_all(&dir).expect("建临时目录失败");
-    let entry = dir.join("probe.lx");
-    fs::write(&entry, "fn main() {\n    let x: f64 = 7.0 % 2\n}\n").expect("写临时源码失败");
-    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
-        .arg("check")
-        .arg(&entry)
-        .output()
-        .expect("启动 lx 失败");
-    let stderr = String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n");
-    assert!(stderr.contains("LX0211"), "stderr:\n{stderr}");
+fn mixed_int_float_mod_promotes_to_f64() {
+    let c = emit_c_src(
+        "mix",
+        "fn main() {\n    let x: f64 = 7.0 % 2\n    println(x)\n}\n",
+    );
+    assert!(
+        c.contains("fmod("),
+        "整数与浮点混算应提升到 f64 并走 fmod：{c}"
+    );
 }

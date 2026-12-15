@@ -106,8 +106,9 @@ impl CTy {
             CTy::U32 => "uint32_t".into(),
             CTy::I64 => "int64_t".into(),
             CTy::U64 => "uint64_t".into(),
-            // 逻辑变体：C 侧与 `i64` 同型
-            CTy::Isize | CTy::Usize => "int64_t".into(),
+            // `usize` 真无符号（uint64_t）；`isize` 仍与 `i64` 同 C 类型
+            CTy::Isize => "int64_t".into(),
+            CTy::Usize => "uint64_t".into(),
             CTy::F64 => "double".into(),
             CTy::Bool => "bool".into(),
             CTy::Char => "char".into(),
@@ -1463,9 +1464,11 @@ fn mangle_ty(t: &CTy) -> String {
         CTy::I16 => "i16".into(),
         CTy::I32 => "i32".into(),
         CTy::I64 => "i64".into(),
-        // `isize`/`usize` 的 C 表示就是 `int64_t`：mangle 与 `i64` 共用同名，
-        // 否则 `Vec<usize>` 会凭空多出一个只在 C 名字上不同的类型。
-        CTy::Isize | CTy::Usize => "i64".into(),
+        // `usize` 的 C 表示是 `uint64_t`，typedef 名必须独立——否则
+        // `typedef uint64_t i64` 与先前的 `typedef int64_t i64` 重定义冲突。
+        // `isize` 仍与 `i64` 共用名（两者 C 侧同型）。
+        CTy::Isize => "i64".into(),
+        CTy::Usize => "usize".into(),
         CTy::U64 => "u64".into(),
         CTy::U8 => "u8".into(),
         CTy::U16 => "u16".into(),
@@ -14531,14 +14534,21 @@ static void __N___clear(__N__ *m) {
                 }
             }
             ExprKind::Binary { op, lhs, rhs } => {
-                // 一侧是 u32、另一侧是字面量时，字面量按 u32 落地，避免 32 位无符号与 int 混算
-                let want = match (self.peek_ty(lhs), self.peek_ty(rhs)) {
-                    (Some(a), Some(b)) if a == b => Some(a),
-                    (Some(CTy::U32), Some(_)) | (Some(_), Some(CTy::U32)) => Some(CTy::U32),
-                    // 一侧是 u64、另一侧是字面量：字面量按 u64 落地（不能让它落成
-                    // int 与 uint64_t 混算，否则大值会按有符号解释）
-                    (Some(CTy::U64), Some(_)) | (Some(_), Some(CTy::U64)) => Some(CTy::U64),
-                    _ => None,
+                // 字面量跟随对面（与 sema 的 `num_pair` 同一口径）：`u8 + 1` 的 `1`
+                // 落成 `u8`，`1 + 2.5` 的 `1` 落成 `f64`。剩下两侧都是实值的情形
+                // 直接按共同类型落地。
+                let (la, ra) = (self.peek_ty(lhs), self.peek_ty(rhs));
+                let want = if is_bare_int_lit(lhs) && is_bare_int_lit(rhs) {
+                    Some(CTy::I32)
+                } else if is_bare_int_lit(rhs) {
+                    la.clone().filter(|t| t.is_num())
+                } else if is_bare_int_lit(lhs) {
+                    ra.clone().filter(|t| t.is_num())
+                } else {
+                    match (&la, &ra) {
+                        (Some(a), Some(b)) => promote_cty(a, b),
+                        _ => None,
+                    }
                 };
                 let (l, lt) = self.expr_expect(lhs, want.clone());
                 let (r, rt) = self.expr_expect(rhs, want);
@@ -14665,32 +14675,20 @@ static void __N___clear(__N__ *m) {
                 } else {
                     match (&lt, &rt) {
                         (Some(a), Some(b)) if a.is_num() && b.is_num() => {
-                            if a == b {
-                                // 同类型运算保持类型，`u32 + u32` 仍是 `u32`
-                                Some(a.clone())
-                            } else if a == &CTy::F64 || b == &CTy::F64 {
-                                Some(CTy::F64)
-                            } else if a == &CTy::U64 || b == &CTy::U64 {
-                                // u64 与字面量混算：留在 u64，别降到 i64 把大值截成负数
-                                Some(CTy::U64)
-                            } else if let Some(w) = wide_int_union(a, b) {
-                                // `i64`/`isize`/`usize` 共用一个 C 表示：混算按同族的
-                                // 宽有符号整数落地，C 文本与改前逐字一致
-                                Some(w)
-                            } else if a == &CTy::U32 || b == &CTy::U32 {
-                                // u32 与 i32 混算（来自字面量）：提升到 i64，避免符号位混淆
-                                Some(CTy::I64)
-                            } else if a.is_narrow_int() || b.is_narrow_int() {
-                                // 一侧是窄整数、另一侧是字面量（在 C 里落成 int），结果按窄类型算：
-                                // 否则 `200u8 * 2` 会在 int 域里算成 400，宽度又变成假的
-                                if a.is_narrow_int() {
+                            // 与 sema 的 `promote_numeric` 同一张表（SPEC §12）。
+                            // 兜底只服务「字面量在 C 侧落成 `int`」这种两侧符号不同的
+                            // 情形（`u8 + (-1)`），sema 已把它算成同型，这里按窄侧收敛。
+                            promote_cty(a, b).or_else(|| {
+                                if let Some(w) = wide_int_union(a, b) {
+                                    Some(w)
+                                } else if a.is_narrow_int() {
                                     Some(a.clone())
-                                } else {
+                                } else if b.is_narrow_int() {
                                     Some(b.clone())
+                                } else {
+                                    Some(CTy::I32)
                                 }
-                            } else {
-                                Some(CTy::I32)
-                            }
+                            })
                         }
                         _ => lt.clone().or(rt.clone()),
                     }
@@ -18451,9 +18449,8 @@ static void __N___clear(__N__ *m) {
             // 所以这里强制再截断一次。
             CTy::I8 => format!("lx_str_from_i64((int64_t)(int8_t)({x}))"),
             CTy::I16 => format!("lx_str_from_i64((int64_t)(int16_t)({x}))"),
-            CTy::I32 | CTy::I64 | CTy::Isize | CTy::Usize => {
-                format!("lx_str_from_i64((int64_t)({x}))")
-            }
+            CTy::I32 | CTy::I64 | CTy::Isize => format!("lx_str_from_i64((int64_t)({x}))"),
+            CTy::Usize => format!("lx_str_from_u64({x})"),
             CTy::U64 => format!("lx_str_from_u64({x})"),
             CTy::U8 => format!("lx_str_from_i64((int64_t)(uint8_t)({x}))"),
             CTy::U16 => format!("lx_str_from_i64((int64_t)(uint16_t)({x}))"),
@@ -18511,9 +18508,8 @@ static void __N___clear(__N__ *m) {
             ),
             CTy::I8 => format!("lx_str_from_i64((int64_t)(int8_t)({x}))"),
             CTy::I16 => format!("lx_str_from_i64((int64_t)(int16_t)({x}))"),
-            CTy::I32 | CTy::I64 | CTy::Isize | CTy::Usize => {
-                format!("lx_str_from_i64((int64_t)({x}))")
-            }
+            CTy::I32 | CTy::I64 | CTy::Isize => format!("lx_str_from_i64((int64_t)({x}))"),
+            CTy::Usize => format!("lx_str_from_u64({x})"),
             CTy::U64 => format!("lx_str_from_u64({x})"),
             CTy::U8 => format!("lx_str_from_i64((int64_t)(uint8_t)({x}))"),
             CTy::U16 => format!("lx_str_from_i64((int64_t)(uint16_t)({x}))"),
@@ -18595,8 +18591,8 @@ static void __N___clear(__N__ *m) {
                 CTy::I8 | CTy::I16 | CTy::U8 | CTy::U16 => "%d",
                 CTy::I32 => "%d",
                 CTy::U32 => "%u",
-                CTy::I64 | CTy::Isize | CTy::Usize => "%lld",
-                CTy::U64 => "%llu",
+                CTy::I64 | CTy::Isize => "%lld",
+                CTy::U64 | CTy::Usize => "%llu",
                 CTy::F64 => "%g",
                 CTy::Bool => "%s",
                 CTy::Char => "%c",
@@ -18622,11 +18618,11 @@ static void __N___clear(__N__ *m) {
                 printf.push_str(&format!("({x} ? \"true\" : \"false\")"));
             } else if t == CTy::Str {
                 printf.push_str(&format!("(int)({x}).len, ({x}).data"));
-            } else if matches!(t, CTy::I64 | CTy::Isize | CTy::Usize) {
+            } else if matches!(t, CTy::I64 | CTy::Isize) {
                 // LP64 平台上 `int64_t` 是 `long`，直接配 `%lld` 会告警
                 // （Linux 的 -Wformat 会点名），这里统一显式转 `long long`。
                 printf.push_str(&format!("(long long)({x})"));
-            } else if t == CTy::U64 {
+            } else if t == CTy::U64 || t == CTy::Usize {
                 printf.push_str(&format!("(unsigned long long)({x})"));
             } else {
                 printf.push_str(&x);
@@ -18870,18 +18866,74 @@ fn int_cast(to: &CTy, x: &str) -> String {
 
 /// 整数字面量的 C 形态：`i64` 用 `INT64_C` 避开 `int` 溢出，其余用裸数字
 /// （窄宽度装得进 `int`，落地时由声明类型截断）。
+/// 二元运算两侧的共同类型：与 sema 的 `promote_numeric` 一一对应（SPEC §12）。
+///
+/// 只有三条：同型不动；浮点参与取 `f64`；两侧同为整数且**同符号**时取宽的那个
+/// （同宽时 `isize`/`usize` 优先，与 `wide_int_union` 的口径一致）。
+/// 符号混合返回 `None`——sema 已经拒了，这里不替它猜。
+fn promote_cty(a: &CTy, b: &CTy) -> Option<CTy> {
+    if a == b {
+        return Some(a.clone());
+    }
+    if a == &CTy::F64 || b == &CTy::F64 {
+        return if a.is_num() && b.is_num() {
+            Some(CTy::F64)
+        } else {
+            None
+        };
+    }
+    let (wa, sa) = int_width(a)?;
+    let (wb, sb) = int_width(b)?;
+    if sa != sb {
+        return None;
+    }
+    if wa != wb {
+        return Some(if wa > wb { a.clone() } else { b.clone() });
+    }
+    // 同宽同符号但名字不同：只有 `i64`/`isize` 与 `u64`/`usize` 两组
+    let prefer = if sa { CTy::Isize } else { CTy::Usize };
+    Some(if a == &prefer {
+        a.clone()
+    } else if b == &prefer {
+        b.clone()
+    } else {
+        a.clone()
+    })
+}
+
+/// 整数类型的 (位宽, 是否有符号)；非整数返回 `None`。
+fn int_width(t: &CTy) -> Option<(u32, bool)> {
+    Some(match t {
+        CTy::I8 => (8, true),
+        CTy::I16 => (16, true),
+        CTy::I32 => (32, true),
+        CTy::I64 | CTy::Isize => (64, true),
+        CTy::U8 => (8, false),
+        CTy::U16 => (16, false),
+        CTy::U32 => (32, false),
+        CTy::U64 | CTy::Usize => (64, false),
+        _ => return None,
+    })
+}
+
+/// 无后缀整数字面量：会跟随对面类型落地，也是 sema 侧 `num_pair` 的判定依据。
+fn is_bare_int_lit(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::Int { suffix: None, .. })
+}
+
 fn int_literal(digits: &str, t: &CTy) -> String {
-    if matches!(t, CTy::I64 | CTy::Isize | CTy::Usize) {
+    if matches!(t, CTy::I64 | CTy::Isize) {
         format!("INT64_C({digits})")
-    } else if matches!(t, CTy::U64) {
+    } else if matches!(t, CTy::U64 | CTy::Usize) {
         format!("UINT64_C({digits})")
     } else {
         digits.to_string()
     }
 }
 
-/// 64 位整数族：`i64`/`isize`/`usize` 在 C 侧共用一个 `int64_t`。
-/// 三者之间按「同族」处理（转换是恒等、混算保持族内类型），只有 impl 表键不同。
+/// 64 位整数族：`i64`/`isize`/`usize` 在语义上同族（混算保持族内类型、
+/// impl 表键独立），但 C 表示已分家——`usize` 落 `uint64_t`，其余两个
+/// 落 `int64_t`。族内互转是位模式恒等（C 隐式转换安全）。
 fn is_wide_int(t: &CTy) -> bool {
     matches!(t, CTy::I64 | CTy::Isize | CTy::Usize)
 }
@@ -18929,7 +18981,8 @@ fn coerce(from: &Option<CTy>, to: &CTy, x: String) -> String {
         | (Some(CTy::U32), CTy::U64) => x,
         (Some(CTy::F64), CTy::I32) => format!("((int32_t){x})"),
         (Some(CTy::F64), CTy::U32) => format!("((uint32_t){x})"),
-        (Some(CTy::F64), CTy::I64 | CTy::Isize | CTy::Usize) => format!("((int64_t){x})"),
+        (Some(CTy::F64), CTy::I64 | CTy::Isize) => format!("((int64_t){x})"),
+        (Some(CTy::F64), CTy::Usize) => format!("((uint64_t){x})"),
         (Some(CTy::F64), CTy::U64) => format!("((uint64_t){x})"),
         (Some(CTy::I64 | CTy::Isize | CTy::Usize), CTy::I32) => format!("((int32_t){x})"),
         (Some(CTy::I64 | CTy::Isize | CTy::Usize), CTy::U32) => format!("((uint32_t){x})"),
