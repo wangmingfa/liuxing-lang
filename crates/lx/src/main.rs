@@ -6,6 +6,7 @@
 mod ast;
 mod codegen;
 mod csplit;
+mod derive;
 mod diagnostics;
 mod docgen;
 mod docmd;

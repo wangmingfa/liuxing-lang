@@ -70,6 +70,9 @@ type EventCb = fn(i32): bool     // 函数类型别名（类型位置直接展�
 struct Point { x: f64, y: f64 }
 copy struct Pair { a: i32, b: i32 }
 
+#[derive(Eq, Ord, Display)]   // 为具名 struct/enum 展开等价的 impl
+struct Tag { name: str, id: i32 }
+
 enum Shape { Circle(f64), Rect(f64, f64), Empty }
 
 trait Measurable { fn measure(&self): f64 }
@@ -238,15 +241,19 @@ let y = res?       // 在返回 Result 的函数里传播
 
 ## 22.9 属性（Attribute）
 
-目前只支持写在函数上的三个属性，且不能带参数：
+目前支持的属性：测试属性只写在函数前且不带参数；`#[derive(...)]` 写在 `struct` / `enum` 前，带 trait 列表。
 
 | 属性 | 用途 | 约束 |
 | --- | --- | --- |
 | `#[test]` | 标记测试函数 | 无参数、无返回类型/泛型/async；`main` 不能标 |
 | `#[should_panic]` | 期待该测试发生 panic | 只能用在 `#[test]` 函数上 |
 | `#[snapshot]` | 快照测试（配 `--update` 生成快照） | 只能用在 `#[test]` 函数上 |
+| `#[ignore]` | 默认跳过该测试 | 只能用在 `#[test]` 函数上 |
+| `#[derive(Eq, Ord, Display)]` | 为具名 `struct` / `enum` 展开等价的 `impl` | 非泛型、具名字段（`LX0311`）；`Ord` 仅 `struct`（`LX0249`）；`Eq` 字段限标量或已实现 `Eq`/`Ord` 的具名类型（`LX0244`）；只能用在类型前（`LX0281`） |
 
-其它写法会报 LX0280（未知属性）/ LX0281（只能用函数上）/ LX0282（暂不支持参数）。
+其它写法会报 LX0280（未知属性）/ LX0281（用错位置）/ LX0282（不支持参数）/ LX0310（`#[derive(...)]` 列表未知、重复、为空或缺括号）/ LX0311（泛型或元组结构体不支持 derive）。
+
+`#[derive(Display)]` 的默认格式：具名 struct 为 `Point { x: 1, y: a }`（零字段为 `Point`），枚举为 `Event::Num(3)`、`Event::Move { dx: 4, dy: 5 }`（零字段变体为 `Event::Ping`）；`Ord` 按字段声明顺序比较；合成 `impl` 不出现在 `lx doc` 手册里。
 
 ---
 

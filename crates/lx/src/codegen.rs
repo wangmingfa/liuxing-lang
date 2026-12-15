@@ -1261,6 +1261,7 @@ impl SplitOut {
 fn builtin_option_enum() -> EnumDecl {
     EnumDecl {
         span: Span::default(),
+        attrs: Vec::new(),
         is_pub: false,
         is_copy: false,
         is_unsafe_share: false,
@@ -1289,6 +1290,7 @@ fn builtin_option_enum() -> EnumDecl {
 fn builtin_result_enum() -> EnumDecl {
     EnumDecl {
         span: Span::default(),
+        attrs: Vec::new(),
         is_pub: false,
         is_copy: false,
         is_unsafe_share: false,
@@ -1328,6 +1330,7 @@ fn builtin_result_enum() -> EnumDecl {
 fn builtin_timeout_enum() -> EnumDecl {
     EnumDecl {
         span: Span::default(),
+        attrs: Vec::new(),
         is_pub: false,
         is_copy: false,
         is_unsafe_share: false,
@@ -13589,6 +13592,45 @@ static void __N___clear(__N__ *m) {
                             );
                         }
                     }
+                    // 派生的 `impl Eq for P { fn eq(&self, other: &P): bool }`：
+                    // `==` / `!=` 直接调生成的 `P_eq`（C 不能对结构体用 `==`）。
+                    if matches!(rt, CTy::Named(m) if m == n)
+                        && !self.ord_types.contains(n)
+                        && matches!(op, BinOp::Eq | BinOp::Ne)
+                    {
+                        if let Some(sig) = self.methods.get(&(n.clone(), "eq".to_string())).cloned()
+                        {
+                            let id = self.block_id;
+                            self.block_id += 1;
+                            let ta = format!("_ea{id}");
+                            let tb = format!("_eb{id}");
+                            let c = CTy::Named(n.clone()).c();
+                            let a_arg = if matches!(sig.self_kind, SelfKind::Value) {
+                                ta.clone()
+                            } else {
+                                format!("&{ta}")
+                            };
+                            let b_arg = match sig.params.first() {
+                                Some(CTy::Ref(..)) => format!("&{tb}"),
+                                Some(want) => {
+                                    coerce(&Some(CTy::Named(n.clone())), want, tb.clone())
+                                }
+                                None => tb.clone(),
+                            };
+                            let call = format!("{n}_eq({a_arg}, {b_arg})");
+                            let cmp = if matches!(op, BinOp::Ne) {
+                                format!("!{call}")
+                            } else {
+                                call
+                            };
+                            return (
+                                format!(
+                                    "__extension__ ({{ {c} {ta} = {l}; {c} {tb} = {r}; {cmp}; }})"
+                                ),
+                                Some(CTy::Bool),
+                            );
+                        }
+                    }
                 }
                 let o = match op {
                     BinOp::Add => "+",
@@ -16846,9 +16888,39 @@ static void __N___clear(__N__ *m) {
                 };
                 let at = at.unwrap_or(CTy::I32);
                 let bt = bt.unwrap_or(CTy::I32);
-                // 与 `==` 同口径：str 走 lx_str_eq，其余走 C 比较
+                // 与 `==` 同口径：str 走 lx_str_eq，已实现 Ord/Eq 的具名类型走
+                // 比较函数（结构体不能直接落 C 的 `==`），其余走 C 比较
                 let cmp = if at == CTy::Str && bt == CTy::Str {
                     format!("lx_str_eq({a}, {b})")
+                } else if let (CTy::Named(n), CTy::Named(m)) = (&at, &bt) {
+                    if n == m {
+                        let c = at.c();
+                        let la = format!("(({c}[]){{ {a} }})[0]");
+                        let lb = format!("(({c}[]){{ {b} }})[0]");
+                        if self.ord_types.contains(n) {
+                            format!("(lx_ord_{n}(&{la}, &{lb}) == 0)")
+                        } else if let Some(sig) =
+                            self.methods.get(&(n.clone(), "eq".to_string())).cloned()
+                        {
+                            let a_arg = if matches!(sig.self_kind, SelfKind::Value) {
+                                la.clone()
+                            } else {
+                                format!("&{la}")
+                            };
+                            let b_arg = match sig.params.first() {
+                                Some(CTy::Ref(..)) => format!("&{lb}"),
+                                Some(want) => {
+                                    coerce(&Some(CTy::Named(n.clone())), want, lb.clone())
+                                }
+                                None => lb.clone(),
+                            };
+                            format!("{n}_eq({a_arg}, {b_arg})")
+                        } else {
+                            format!("(({c}[]){{ {a} }})[0] == (({c}[]){{ {b} }})[0]")
+                        }
+                    } else {
+                        format!("({a} == {b})")
+                    }
                 } else {
                     format!("({a} == {b})")
                 };

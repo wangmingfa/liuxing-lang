@@ -55,6 +55,9 @@ pub struct FnDecl {
 pub struct Attr {
     pub span: Span,
     pub name: String,
+    /// 属性参数；目前只有 `#[derive(Eq, Ord, Display)]` 使用，
+    /// 其它属性（`#[test]` 等）恒为空。
+    pub args: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -83,6 +86,8 @@ pub struct Param {
 #[derive(Debug, Clone)]
 pub struct StructDecl {
     pub span: Span,
+    /// 项前属性；目前只支持 `#[derive(...)]`，解析出口由 `derive::expand` 消费
+    pub attrs: Vec<Attr>,
     pub is_pub: bool,
     pub is_copy: bool,
     /// §17.2：`unsafe share struct` —— 作者显式声明该类型可跨线程共享，
@@ -106,6 +111,8 @@ pub struct FieldDecl {
 #[derive(Debug, Clone)]
 pub struct EnumDecl {
     pub span: Span,
+    /// 项前属性；同 StructDecl，目前只支持 `#[derive(...)]`
+    pub attrs: Vec<Attr>,
     pub is_pub: bool,
     pub is_copy: bool,
     /// §17.2：`unsafe share enum` —— 同 StructDecl 的手写 share 入口
@@ -149,6 +156,9 @@ pub struct ImplBlock {
     pub target: Type,
     pub trait_path: Option<Path>,
     pub methods: Vec<FnDecl>,
+    /// 由 `#[derive(...)]` 展开出来的合成 impl（`lx doc` 不展示，且 sema 对派生
+    /// 出来的 Eq 做字段类型预检）
+    pub derived: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -1264,6 +1274,7 @@ pub fn lower_struct_methods(prog: Program) -> Program {
                         target,
                         trait_path: None,
                         methods,
+                        derived: false,
                     }));
                 }
             }

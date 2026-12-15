@@ -15,7 +15,8 @@ pub fn parse_program(toks: &[Token], diags: &mut Vec<Diag>) -> Program {
         allow_struct: true,
     };
     let p = crate::ast::lower_struct_methods(p.program());
-    crate::ast::normalize_lifecycle_methods(p)
+    let p = crate::ast::normalize_lifecycle_methods(p);
+    crate::derive::expand(p, diags)
 }
 
 /// 解析单个表达式片段；模板字符串的 `${ ... }` 用这个入口。
@@ -481,33 +482,22 @@ impl Parser<'_, '_> {
                 ));
                 Err(PErr { span })
             }
-            Tok::Fn | Tok::Async | Tok::Blocking => Ok(Item::Fn(self.fn_decl(is_pub, attrs)?)),
-            other if !attrs.is_empty() => {
-                let span = attrs.first().map(|a| a.span).unwrap_or_else(|| self.span());
-                self.diags.push(Diag::new(
-                    "LX0281",
-                    format!(
-                        "属性 `#[{}]` 只能用在函数上，不能用在{}前面",
-                        attrs[0].name,
-                        other.describe()
-                    ),
-                    span,
-                ));
-                Err(PErr { span })
+            Tok::Fn | Tok::Async | Tok::Blocking => {
+                self.check_fn_attrs(&attrs)?;
+                Ok(Item::Fn(self.fn_decl(is_pub, attrs)?))
             }
-            Tok::Struct => self.struct_decl(is_pub, pub_all, is_copy, is_unsafe_share),
-            Tok::Enum => self.enum_decl(is_pub, pub_all, is_copy, is_unsafe_share),
-            Tok::Trait => self.trait_decl(is_pub),
-            Tok::Impl => self.impl_block(),
-            Tok::Mod => self.mod_decl(),
-            Tok::Use => self.use_decl(),
-            Tok::Const => self.const_decl(is_pub),
-            Tok::Let => {
-                let g = self.global_let(is_pub)?;
-                Ok(Item::GlobalLet(g))
+            Tok::Struct => {
+                self.check_type_attrs(&attrs, "struct")?;
+                self.struct_decl(attrs, is_pub, pub_all, is_copy, is_unsafe_share)
+            }
+            Tok::Enum => {
+                self.check_type_attrs(&attrs, "enum")?;
+                self.enum_decl(attrs, is_pub, pub_all, is_copy, is_unsafe_share)
             }
             // `type Name = fn(...)`：`type` 是上下文关键字（只在项位置、后跟标识符时生效，
             // 不进词法关键字表，`let type = …` 这类标识符用法不受影响）。
+            // 放在通用属性错误分支之前，避免 `#[derive] type` 恢复时把别名里的
+            // `fn(...)` 误当顶层函数再报一条。
             Tok::Ident(ref n) if n == "type" && matches!(self.tok_at(1), Tok::Ident(_)) => {
                 if is_unsafe_share {
                     let span = self.span();
@@ -518,7 +508,39 @@ impl Parser<'_, '_> {
                     ));
                     return Err(PErr { span });
                 }
+                if let Some(a) = attrs.first() {
+                    let msg = if a.name == "derive" {
+                        "`#[derive(...)]` 只能用在 `struct` 或 `enum` 前，不能用在类型别名前"
+                            .to_string()
+                    } else {
+                        format!("属性 `#[{}]` 只能用在函数上，不能用在类型别名前面", a.name)
+                    };
+                    self.diags.push(Diag::new("LX0281", msg, a.span));
+                }
                 Ok(Item::TypeAlias(self.type_alias_decl(is_pub)?))
+            }
+            other if !attrs.is_empty() => {
+                let span = attrs.first().map(|a| a.span).unwrap_or_else(|| self.span());
+                let what = other.describe();
+                let msg = if attrs[0].name == "derive" {
+                    format!("`#[derive(...)]` 只能用在 `struct` 或 `enum` 前，不能用在{what}前面")
+                } else {
+                    format!(
+                        "属性 `#[{}]` 只能用在函数上，不能用在{what}前面",
+                        attrs[0].name
+                    )
+                };
+                self.diags.push(Diag::new("LX0281", msg, span));
+                Err(PErr { span })
+            }
+            Tok::Trait => self.trait_decl(is_pub),
+            Tok::Impl => self.impl_block(),
+            Tok::Mod => self.mod_decl(),
+            Tok::Use => self.use_decl(),
+            Tok::Const => self.const_decl(is_pub),
+            Tok::Let => {
+                let g = self.global_let(is_pub)?;
+                Ok(Item::GlobalLet(g))
             }
             other => {
                 let d = other.describe();
@@ -579,8 +601,36 @@ impl Parser<'_, '_> {
         Ok(out)
     }
 
-    /// `#[test]` / `#[should_panic]` / `#[snapshot]` / `#[ignore]` 形式的属性；
-    /// 目前只认这四个，且不支持参数。
+    /// 类型前的属性只允许 `#[derive(...)]`；测试属性等标在 struct/enum 上报 LX0281。
+    fn check_type_attrs(&mut self, attrs: &[Attr], what: &str) -> PResult<()> {
+        if let Some(a) = attrs.iter().find(|a| a.name != "derive") {
+            let span = a.span;
+            self.diags.push(Diag::new(
+                "LX0281",
+                format!("属性 `#[{}]` 只能用在函数上，不能用在{what}前面", a.name),
+                span,
+            ));
+            return Err(PErr { span });
+        }
+        Ok(())
+    }
+
+    /// 函数前不允许 `#[derive(...)]`（它只作用于类型声明）。
+    fn check_fn_attrs(&mut self, attrs: &[Attr]) -> PResult<()> {
+        if let Some(a) = attrs.iter().find(|a| a.name == "derive") {
+            let span = a.span;
+            self.diags.push(Diag::new(
+                "LX0281",
+                "`#[derive(...)]` 只能用在 `struct` 或 `enum` 前，不能用在函数前",
+                span,
+            ));
+            return Err(PErr { span });
+        }
+        Ok(())
+    }
+
+    /// `#[test]` / `#[should_panic]` / `#[snapshot]` / `#[ignore]` / `#[derive(...)]`；
+    /// 前四个不带参数，`derive` 带一个 trait 名单（`Eq`、`Ord`、`Display`）。
     fn attrs(&mut self) -> PResult<Vec<Attr>> {
         let mut out = Vec::new();
         while self.at(&Tok::Hash) {
@@ -588,27 +638,73 @@ impl Parser<'_, '_> {
             self.bump();
             self.expect(Tok::LBracket, "`[`")?;
             let name = self.ident("属性名")?;
-            if !self.at(&Tok::RBracket) {
-                let span = self.span();
-                self.diags.push(Diag::new(
-                    "LX0282",
-                    "属性暂不支持参数，目前只支持 `#[test]`、`#[should_panic]`、`#[snapshot]`、`#[ignore]`",
+            if name == "derive" {
+                if !self.eat(&Tok::LParen) {
+                    self.diags.push(Diag::new(
+                        "LX0310",
+                        "`#[derive(...)]` 需要括号里的 trait 列表（支持 `Eq`、`Ord`、`Display`）",
+                        span,
+                    ));
+                    return Err(PErr { span });
+                }
+                let mut args = Vec::new();
+                loop {
+                    if self.eat(&Tok::RParen) {
+                        break;
+                    }
+                    let arg = self.ident("派生 trait 名")?;
+                    args.push(arg);
+                    if self.eat(&Tok::Comma) {
+                        // 允许尾逗号：`#[derive(Eq, Ord,)]`
+                        if self.eat(&Tok::RParen) {
+                            break;
+                        }
+                        continue;
+                    }
+                    self.expect(Tok::RParen, "`)`")?;
+                    break;
+                }
+                if args.is_empty() {
+                    self.diags.push(Diag::new(
+                        "LX0310",
+                        "`#[derive(...)]` 的 trait 列表不能为空；支持 `Eq`、`Ord`、`Display`",
+                        span,
+                    ));
+                    return Err(PErr { span });
+                }
+                self.expect(Tok::RBracket, "`]`")?;
+                out.push(Attr { span, name, args });
+            } else {
+                if !self.at(&Tok::RBracket) {
+                    let span = self.span();
+                    self.diags.push(Diag::new(
+                        "LX0282",
+                        "属性暂不支持参数，目前只支持 `#[test]`、`#[should_panic]`、`#[snapshot]`、`#[ignore]`，以及带参数列表的 `#[derive(Eq, Ord, Display)]`",
+                        span,
+                    ));
+                    return Err(PErr { span });
+                }
+                self.bump();
+                if name != "test"
+                    && name != "should_panic"
+                    && name != "snapshot"
+                    && name != "ignore"
+                {
+                    self.diags.push(Diag::new(
+                        "LX0280",
+                        format!(
+                            "未知属性 `#[{name}]`；目前只支持 `#[test]`、`#[should_panic]`、`#[snapshot]`、`#[ignore]` 与 `#[derive(...)]`"
+                        ),
+                        span,
+                    ));
+                    return Err(PErr { span });
+                }
+                out.push(Attr {
                     span,
-                ));
-                return Err(PErr { span });
+                    name,
+                    args: Vec::new(),
+                });
             }
-            self.bump();
-            if name != "test" && name != "should_panic" && name != "snapshot" && name != "ignore" {
-                self.diags.push(Diag::new(
-                    "LX0280",
-                    format!(
-                        "未知属性 `#[{name}]`；目前只支持 `#[test]`、`#[should_panic]`、`#[snapshot]`、`#[ignore]`"
-                    ),
-                    span,
-                ));
-                return Err(PErr { span });
-            }
-            out.push(Attr { span, name });
             // 属性与被标注项可以隔一个换行：`#[test]` 自己占一行是惯用写法
             while matches!(self.tok(), Tok::Newline) {
                 self.bump();
@@ -712,6 +808,7 @@ impl Parser<'_, '_> {
 
     fn struct_decl(
         &mut self,
+        attrs: Vec<Attr>,
         is_pub: bool,
         pub_all: bool,
         is_copy: bool,
@@ -779,6 +876,7 @@ impl Parser<'_, '_> {
         }
         Ok(Item::Struct(StructDecl {
             span,
+            attrs,
             is_pub,
             is_copy,
             is_unsafe_share,
@@ -799,6 +897,7 @@ impl Parser<'_, '_> {
 
     fn enum_decl(
         &mut self,
+        attrs: Vec<Attr>,
         is_pub: bool,
         pub_all: bool,
         is_copy: bool,
@@ -873,6 +972,7 @@ impl Parser<'_, '_> {
         }
         Ok(Item::Enum(EnumDecl {
             span,
+            attrs,
             is_pub,
             is_copy,
             is_unsafe_share,
@@ -951,6 +1051,7 @@ impl Parser<'_, '_> {
             target,
             trait_path,
             methods,
+            derived: false,
         }))
     }
 
