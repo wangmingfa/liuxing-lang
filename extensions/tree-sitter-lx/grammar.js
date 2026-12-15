@@ -248,6 +248,7 @@ module.exports = grammar({
       $.block_statement,
       $.let_statement,
       $.defer_statement,
+      $.errdefer_statement,
       $.return_statement,
       $.break_statement,
       $.continue_statement,
@@ -268,6 +269,8 @@ module.exports = grammar({
     ),
 
     defer_statement: $ => seq('defer', $._expression, optional(';')),
+
+    errdefer_statement: $ => seq('errdefer', $._expression, optional(';')),
 
     return_statement: $ => seq('return', optional($._expression), optional(';')),
 

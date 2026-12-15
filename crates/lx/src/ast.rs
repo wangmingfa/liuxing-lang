@@ -237,6 +237,9 @@ pub enum StmtKind {
         is_mut: bool,
     },
     Defer(Expr),
+    /// `errdefer expr`：仅错误退出路径（`?` 早退 / panic 展开）执行的清理
+    ///（错误路径设计稿 §5）。正常块尾 / `return` / `break` / `continue` 不执行。
+    ErrDefer(Expr),
     Assign {
         place: Expr,
         op: AssignOp,
@@ -913,6 +916,10 @@ fn dump_stmt(d: &mut Dumper, depth: usize, s: &Stmt) {
         }
         StmtKind::Defer(e) => {
             d.line(depth, "Defer");
+            dump_expr(d, depth + 1, e);
+        }
+        StmtKind::ErrDefer(e) => {
+            d.line(depth, "ErrDefer");
             dump_expr(d, depth + 1, e);
         }
         StmtKind::Assign { place, op, value } => {

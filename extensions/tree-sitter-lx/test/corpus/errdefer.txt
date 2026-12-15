@@ -1,0 +1,24 @@
+==================
+errdefer 错误退出清理
+==================
+
+fn main() {
+    errdefer cleanup()
+    defer log()
+}
+
+---
+
+(source_file
+  (function_item
+    (identifier)
+    (parameters)
+    (block
+      (errdefer_statement
+        (call_expression
+          (identifier)
+          (arguments)))
+      (defer_statement
+        (call_expression
+          (identifier)
+          (arguments))))))

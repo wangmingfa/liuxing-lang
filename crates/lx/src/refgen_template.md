@@ -94,6 +94,7 @@ return expr
 break
 continue
 defer println("cleanup")        // 块退出时执行（后登记先执行）
+errdefer rollback()              // 只在 ? 早退 / panic 展开时执行
 
 while cond { ... }
 loop { ... }

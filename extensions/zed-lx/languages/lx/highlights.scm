@@ -1,7 +1,7 @@
 ; Keywords
 [
   "fn" "let" "mut" "struct" "enum" "trait" "impl" "pub" "copy" "const"
-  "defer" "return" "break" "continue" "while" "loop" "for" "in"
+  "defer" "errdefer" "return" "break" "continue" "while" "loop" "for" "in"
   "if" "else" "match" "as" "mod" "use"
   "or" "catch"
 ] @keyword
