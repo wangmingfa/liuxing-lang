@@ -8492,6 +8492,8 @@ impl Checker {
                 true
             }
             (Char, Int(IntTy::U32)) | (Int(IntTy::U32), Char) => true,
+            // `char` 是单字节（有符号位模式），与 `u8` 互换是同一字节的重解释
+            (Char, Int(IntTy::U8)) | (Int(IntTy::U8), Char) => true,
             _ => false,
         }
     }

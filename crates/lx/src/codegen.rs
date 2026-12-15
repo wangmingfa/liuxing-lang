@@ -42,6 +42,8 @@ enum CTy {
     /// 32 位无符号：`u32` 落地成真正的 `uint32_t`
     U32,
     I64,
+    /// 64 位无符号：`u64` 落地成真正的 `uint64_t`
+    U64,
     F64,
     Bool,
     Char,
@@ -96,6 +98,7 @@ impl CTy {
             CTy::U16 => "uint16_t".into(),
             CTy::U32 => "uint32_t".into(),
             CTy::I64 => "int64_t".into(),
+            CTy::U64 => "uint64_t".into(),
             CTy::F64 => "double".into(),
             CTy::Bool => "bool".into(),
             CTy::Char => "char".into(),
@@ -131,14 +134,22 @@ impl CTy {
     fn is_num(&self) -> bool {
         matches!(
             self,
-            CTy::I8 | CTy::I16 | CTy::I32 | CTy::I64 | CTy::U8 | CTy::U16 | CTy::U32 | CTy::F64
+            CTy::I8
+                | CTy::I16
+                | CTy::I32
+                | CTy::I64
+                | CTy::U8
+                | CTy::U16
+                | CTy::U32
+                | CTy::U64
+                | CTy::F64
         )
     }
 
     fn is_int(&self) -> bool {
         matches!(
             self,
-            CTy::I8 | CTy::I16 | CTy::I32 | CTy::I64 | CTy::U8 | CTy::U16 | CTy::U32
+            CTy::I8 | CTy::I16 | CTy::I32 | CTy::I64 | CTy::U8 | CTy::U16 | CTy::U32 | CTy::U64
         )
     }
 
@@ -387,6 +398,7 @@ fn builtin_impl_cty(name: &str) -> Option<CTy> {
         "bool" => Some(CTy::Bool),
         "i32" => Some(CTy::I32),
         "i64" => Some(CTy::I64),
+        "u64" => Some(CTy::U64),
         "u32" => Some(CTy::U32),
         "i8" => Some(CTy::I8),
         "i16" => Some(CTy::I16),
@@ -405,6 +417,7 @@ fn builtin_impl_key_cty(c: &CTy) -> Option<&'static str> {
         CTy::Bool => Some("bool"),
         CTy::I32 => Some("i32"),
         CTy::I64 => Some("i64"),
+        CTy::U64 => Some("u64"),
         CTy::U32 => Some("u32"),
         CTy::I8 => Some("i8"),
         CTy::I16 => Some("i16"),
@@ -1361,6 +1374,7 @@ fn mangle_ty(t: &CTy) -> String {
         CTy::I16 => "i16".into(),
         CTy::I32 => "i32".into(),
         CTy::I64 => "i64".into(),
+        CTy::U64 => "u64".into(),
         CTy::U8 => "u8".into(),
         CTy::U16 => "u16".into(),
         CTy::U32 => "u32".into(),
@@ -1417,7 +1431,8 @@ fn scalar_of(name: &str) -> Option<CTy> {
         "u8" => CTy::U8,
         "u16" => CTy::U16,
         "u32" => CTy::U32,
-        "i64" | "u64" => CTy::I64,
+        "i64" => CTy::I64,
+        "u64" => CTy::U64,
         // v0 只支持 64 位目标，所以 `isize`/`usize` 都折成 `int64_t`；
         // `usize` 暂且保持有符号（core 里有 47 处在当 i64 用），见 README 类型表。
         "isize" | "usize" => CTy::I64,
@@ -1845,7 +1860,7 @@ impl Codegen {
             let Some((key, sym, self_cty)) = self.impl_target_parts(&b.target) else {
                 self.err(
                     "LX0251",
-                    "代码生成暂不支持该 impl 目标类型（内建类型支持 str/char/bool/i8/i16/i32/u8/u16/u32/i64/f64；isize/usize 与 i64 同型，暂不支持）",
+                    "代码生成暂不支持该 impl 目标类型（内建类型支持 str/char/bool/i8/i16/i32/i64/u8/u16/u32/u64/f64；isize/usize 与 i64 同型，暂不支持）",
                     Span::default(),
                 );
                 continue;
@@ -2373,6 +2388,14 @@ static void *lx_gc_new(size_t n);\n\
              static lx_str lx_str_from_i64(int64_t v) {\n\
                  char buf[32];\n\
                  int n = snprintf(buf, sizeof buf, \"%lld\", (long long)v);\n\
+                 char *p = lx_gc_new((size_t)n + 1);\n\
+                 if (!p) { fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }\n\
+                 memcpy(p, buf, (size_t)n + 1);\n\
+                 return (lx_str){ p, n };\n\
+             }\n\
+             static lx_str lx_str_from_u64(uint64_t v) {\n\
+                 char buf[32];\n\
+                 int n = snprintf(buf, sizeof buf, \"%llu\", (unsigned long long)v);\n\
                  char *p = lx_gc_new((size_t)n + 1);\n\
                  if (!p) { fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }\n\
                  memcpy(p, buf, (size_t)n + 1);\n\
@@ -10838,8 +10861,14 @@ static void __N___clear(__N__ *m) {
             }
             StmtKind::Assign { place, op, value } => {
                 self.mark_moves_in_expr(value);
-                let (l, _) = self.expr(place);
-                let (r, _) = self.expr(value);
+                let (l, lt) = self.expr(place);
+                // 赋值的右侧按左侧类型取宽：`v[1] = 18446744073709551615` 字面量
+                // 必须落成 `UINT64_C(...)`，否则在 C 里当有符号字面量报溢出警告
+                let (r, _) = if lt.is_some() {
+                    self.expr_expect(value, lt)
+                } else {
+                    self.expr(value)
+                };
                 let o = match op {
                     AssignOp::Assign => "=",
                     AssignOp::Add => "+=",
@@ -12910,6 +12939,7 @@ static void __N___clear(__N__ *m) {
                 | CTy::I32
                 | CTy::U32
                 | CTy::I64
+                | CTy::U64
                 | CTy::F64
                 | CTy::Bool
                 | CTy::Char
@@ -13446,6 +13476,7 @@ static void __N___clear(__N__ *m) {
                         | CTy::I32
                         | CTy::U32
                         | CTy::I64
+                        | CTy::U64
                         | CTy::U8
                         | CTy::U16
                         | CTy::F64
@@ -13460,7 +13491,7 @@ static void __N___clear(__N__ *m) {
                     );
                     return (Vec::new(), String::new());
                 }
-                let (x, _) = self.expr(e);
+                let (x, _) = self.expr_expect(e, Some(dty.clone()));
                 let cond = match dty {
                     CTy::Str => format!("lx_str_eq({value}, {x})"),
                     _ => format!("({value}) == ({x})"),
@@ -13727,6 +13758,9 @@ static void __N___clear(__N__ *m) {
                 let want = match (self.peek_ty(lhs), self.peek_ty(rhs)) {
                     (Some(a), Some(b)) if a == b => Some(a),
                     (Some(CTy::U32), Some(_)) | (Some(_), Some(CTy::U32)) => Some(CTy::U32),
+                    // 一侧是 u64、另一侧是字面量：字面量按 u64 落地（不能让它落成
+                    // int 与 uint64_t 混算，否则大值会按有符号解释）
+                    (Some(CTy::U64), Some(_)) | (Some(_), Some(CTy::U64)) => Some(CTy::U64),
                     _ => None,
                 };
                 let (l, lt) = self.expr_expect(lhs, want.clone());
@@ -13854,6 +13888,9 @@ static void __N___clear(__N__ *m) {
                                 Some(a.clone())
                             } else if a == &CTy::F64 || b == &CTy::F64 {
                                 Some(CTy::F64)
+                            } else if a == &CTy::U64 || b == &CTy::U64 {
+                                // u64 与字面量混算：留在 u64，别降到 i64 把大值截成负数
+                                Some(CTy::U64)
                             } else if a == &CTy::I64 || b == &CTy::I64 {
                                 Some(CTy::I64)
                             } else if a == &CTy::U32 || b == &CTy::U32 {
@@ -15388,7 +15425,15 @@ static void __N___clear(__N__ *m) {
             // 标准库（S1）：标量数值方法。接收者先绑到临时，副作用表达式只求值一次。
             if matches!(
                 &recv,
-                CTy::I8 | CTy::I16 | CTy::I32 | CTy::U32 | CTy::I64 | CTy::U8 | CTy::U16 | CTy::F64
+                CTy::I8
+                    | CTy::I16
+                    | CTy::I32
+                    | CTy::U32
+                    | CTy::I64
+                    | CTy::U64
+                    | CTy::U8
+                    | CTy::U16
+                    | CTy::F64
             ) {
                 let arg = if by_ref { format!("*{b}") } else { b.clone() };
                 let ct = recv.c();
@@ -15468,13 +15513,21 @@ static void __N___clear(__N__ *m) {
                         let e = coerce(&et, &CTy::U32, e);
                         let res = if narrow {
                             narrow_wrap(&recv, "_r")
+                        } else if matches!(recv, CTy::U64) {
+                            "(uint64_t)_r".into()
                         } else {
                             format!("({ct})_r")
                         };
+                        // u64 的乘方全程在 uint64_t 里做：有符号中间量遇到大底数会 UB
+                        let work = if matches!(recv, CTy::U64) {
+                            "uint64_t"
+                        } else {
+                            "int64_t"
+                        };
                         return (
                             format!(
-                                "__extension__ ({{ int64_t _b = (int64_t)({arg}); \
-                                 int64_t _e = (int64_t)({e}); int64_t _r = 1; \
+                                "__extension__ ({{ {work} _b = ({work})({arg}); \
+                                 int64_t _e = (int64_t)({e}); {work} _r = 1; \
                                  while (_e > 0) {{ if ((_e & 1) != 0) _r *= _b; _b *= _b; _e >>= 1; }} \
                                  {res}; }})"
                             ),
@@ -17463,6 +17516,7 @@ static void __N___clear(__N__ *m) {
             | CTy::I16
             | CTy::I32
             | CTy::I64
+            | CTy::U64
             | CTy::U8
             | CTy::U16
             | CTy::U32
@@ -17490,6 +17544,7 @@ static void __N___clear(__N__ *m) {
             CTy::I8 => format!("lx_str_from_i64((int64_t)(int8_t)({x}))"),
             CTy::I16 => format!("lx_str_from_i64((int64_t)(int16_t)({x}))"),
             CTy::I32 | CTy::I64 => format!("lx_str_from_i64((int64_t)({x}))"),
+            CTy::U64 => format!("lx_str_from_u64({x})"),
             CTy::U8 => format!("lx_str_from_i64((int64_t)(uint8_t)({x}))"),
             CTy::U16 => format!("lx_str_from_i64((int64_t)(uint16_t)({x}))"),
             CTy::U32 => format!("lx_str_from_i64((int64_t)(uint32_t)({x}))"),
@@ -17547,6 +17602,7 @@ static void __N___clear(__N__ *m) {
             CTy::I8 => format!("lx_str_from_i64((int64_t)(int8_t)({x}))"),
             CTy::I16 => format!("lx_str_from_i64((int64_t)(int16_t)({x}))"),
             CTy::I32 | CTy::I64 => format!("lx_str_from_i64((int64_t)({x}))"),
+            CTy::U64 => format!("lx_str_from_u64({x})"),
             CTy::U8 => format!("lx_str_from_i64((int64_t)(uint8_t)({x}))"),
             CTy::U16 => format!("lx_str_from_i64((int64_t)(uint16_t)({x}))"),
             CTy::U32 => format!("lx_str_from_i64((int64_t)(uint32_t)({x}))"),
@@ -17628,6 +17684,7 @@ static void __N___clear(__N__ *m) {
                 CTy::I32 => "%d",
                 CTy::U32 => "%u",
                 CTy::I64 => "%lld",
+                CTy::U64 => "%llu",
                 CTy::F64 => "%g",
                 CTy::Bool => "%s",
                 CTy::Char => "%c",
@@ -17657,6 +17714,8 @@ static void __N___clear(__N__ *m) {
                 // LP64 平台上 `int64_t` 是 `long`，直接配 `%lld` 会告警
                 // （Linux 的 -Wformat 会点名），这里统一显式转 `long long`。
                 printf.push_str(&format!("(long long)({x})"));
+            } else if t == CTy::U64 {
+                printf.push_str(&format!("(unsigned long long)({x})"));
             } else {
                 printf.push_str(&x);
             }
@@ -17899,6 +17958,8 @@ fn int_cast(to: &CTy, x: &str) -> String {
 fn int_literal(digits: &str, t: &CTy) -> String {
     if matches!(t, CTy::I64) {
         format!("INT64_C({digits})")
+    } else if matches!(t, CTy::U64) {
+        format!("UINT64_C({digits})")
     } else {
         digits.to_string()
     }
@@ -17915,14 +17976,19 @@ fn coerce(from: &Option<CTy>, to: &CTy, x: String) -> String {
         (Some(CTy::I32), CTy::F64)
         | (Some(CTy::I32), CTy::I64)
         | (Some(CTy::I32), CTy::U32)
+        | (Some(CTy::I32), CTy::U64)
         | (Some(CTy::U32), CTy::F64)
-        | (Some(CTy::U32), CTy::I64) => x,
+        | (Some(CTy::U32), CTy::I64)
+        | (Some(CTy::U32), CTy::U64) => x,
         (Some(CTy::F64), CTy::I32) => format!("((int32_t){x})"),
         (Some(CTy::F64), CTy::U32) => format!("((uint32_t){x})"),
         (Some(CTy::F64), CTy::I64) => format!("((int64_t){x})"),
+        (Some(CTy::F64), CTy::U64) => format!("((uint64_t){x})"),
         (Some(CTy::I64), CTy::I32) => format!("((int32_t){x})"),
         (Some(CTy::I64), CTy::U32) => format!("((uint32_t){x})"),
         (Some(CTy::U32), CTy::I32) => format!("((int32_t){x})"),
+        (Some(CTy::U64), CTy::I32) => format!("((int32_t){x})"),
+        (Some(CTy::U64), CTy::U32) => format!("((uint32_t){x})"),
         _ => x,
     }
 }
