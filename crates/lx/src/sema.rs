@@ -6235,6 +6235,18 @@ impl Checker {
                             args: vec![out],
                         };
                     }
+                    // 适配器：倒序遍历。句柄里没有反向游标、上游有多长事先也不知道，
+                    // 所以 `rev` 一构造就把上游整条抽进内部缓冲，再倒着吐（同 Rust
+                    // `iter().rev().collect()` 的结果，代价是构造期 O(n) 的时间与内存）。
+                    "rev" => {
+                        if !args.is_empty() {
+                            self.err("LX0210", "`rev` 不接受参数");
+                        }
+                        return Ty::Named {
+                            name: "Iter".into(),
+                            args: vec![elem],
+                        };
+                    }
                     // 适配器：每个元素摊成一个子迭代器，再逐个掏空（同 Rust `flat_map`）。
                     // 结果元素类型取自闭包返回的 `Iter<U>` 的 `U`——闭包体反推，
                     // 所以 `(x) => other.iter()` 这种直接写就行，不用标返回类型。

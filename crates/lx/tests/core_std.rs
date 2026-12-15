@@ -1508,6 +1508,55 @@ fn iter_chain_step_matches_expectation() {
     assert_eq!(stdout, want, "stderr:\n{stderr}");
 }
 
+/// `rev`：构造期把上游抽进内部缓冲再倒着吐（句柄没有反向游标、上游长度未知）。
+/// 用例覆盖计数 / 逐项 / `nth` / `last` / `collect` / 空链 / 结构体元素、
+/// 与 `map` / `flat_map` / `chain` / `step_by` / `take` 串联、`rev().rev()`
+/// 回原序，以及手写 `next` 从尾往前推。
+#[test]
+fn iter_rev_matches_expectation() {
+    let entry = repo_root().join("tests/core/iter_rev.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = "\
+3
+3
+2
+1
+2
+1
+3
+3
+0
+-1
+2
+1
+30
+6
+8
+8
+2
+1
+1
+2
+3
+3
+2
+1
+-1
+";
+    assert_eq!(stdout, want, "stderr:\n{stderr}");
+}
+
 /// `flat_map`：每个元素摊成一个子迭代器再掏空（同 Rust）。用例覆盖嵌套 `Vec`
 /// 摊平、空子链、块体闭包、与 `take` / `collect` / `next` / `map` / `filter` /
 /// `step_by` / `chain` 串联，以及嵌套 `flat_map`。

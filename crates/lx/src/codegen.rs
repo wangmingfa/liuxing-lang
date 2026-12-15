@@ -7038,7 +7038,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                         args.is_empty()
                     }
                     "map" | "filter" | "take" | "skip" | "enumerate" | "zip" | "chain"
-                    | "step_by" | "flat_map" => self.is_iter_expr(base),
+                    | "step_by" | "flat_map" | "rev" => self.is_iter_expr(base),
                     _ => false,
                 },
                 _ => false,
@@ -15425,6 +15425,33 @@ static void __N___clear(__N__ *m) {
                             );
                             return (expr, Some(CTy::Named(hname)));
                         }
+                        // B9.2b：倒序遍历。句柄没有反向状态、上游长度未知，所以构造期
+                        // 把上游整条抽进一个内部 `Vec`，再按下标倒着吐（结果同
+                        // Rust `iter().rev().collect()`，代价是构造期 O(n)）。
+                        "rev" => {
+                            if !args.is_empty() {
+                                self.err("LX0251", "`rev` 不接受参数", span);
+                            }
+                            let vname = self.ensure_vec(&elem);
+                            self.block_id += 1;
+                            let id = self.block_id;
+                            let expr = self.iter_state_expr(
+                                id,
+                                &format!("{vname} buf; int64_t i"),
+                                &format!(
+                                    "{hname} _h{id} = {b}; {vname} _b{id} = {vname}_new(); \
+                                     {{ {e} _t{id}; while (_h{id}.nx(_h{id}.st, &_t{id})) \
+                                     {{ {vname}_push(&_b{id}, _t{id}); }} }}"
+                                ),
+                                &format!("_sp{id}->buf = _b{id}; _sp{id}->i = _b{id}.len - 1;"),
+                                &elem,
+                                &format!(
+                                    "if (s->i < 0) return false; \
+                                     *out = (({e} *)s->buf.data)[s->i]; s->i -= 1; return true;"
+                                ),
+                            );
+                            return (expr, Some(CTy::Named(hname)));
+                        }
                         // B9.2b：每个元素摊成一个子迭代器再掏空（同 Rust `flat_map`）。
                         // 状态里多存一个 `inner` 子句柄与 `has` 标志：先把当前子句柄
                         // 取空，取空了才向上游要下一个元素换新句柄。
@@ -19091,6 +19118,35 @@ b"""
         assert!(
             c.contains("s->skip = s->n - 1; return true;"),
             "step_by 取到一个后应重置跳过计数：{c}"
+        );
+    }
+
+    #[test]
+    fn iter_rev_buffers_upstream_then_walks_back() {
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 let mut a: Vec<i32> = Vec::new();\n\
+                 a.push(1)\n\
+                 a.push(2)\n\
+                 println(a.iter().rev().count())\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        // 状态里放缓冲与倒着走的下标
+        assert!(
+            c.contains("lx_vec_i32 buf; int64_t i;"),
+            "rev 状态应带内部缓冲与倒序下标：{c}"
+        );
+        // 构造期把上游抽空进缓冲
+        assert!(
+            c.contains("while (_h") && c.contains("lx_vec_i32_push(&_b"),
+            "rev 应在构造期把上游抽进缓冲：{c}"
+        );
+        // 下标从 len-1 起，取到头就结束
+        assert!(c.contains(".len - 1"), "rev 的下标应从 len - 1 起：{c}");
+        assert!(
+            c.contains("if (s->i < 0) return false;") && c.contains("s->i -= 1; return true;"),
+            "rev 的 next 应倒着取并递减下标：{c}"
         );
     }
 
