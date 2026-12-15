@@ -1,7 +1,7 @@
 # 流星语言 Unicode 字符串设计 v1
 
 > 看板条目：P3「Unicode 字符串：`len`/`trim`/大小写/`split` 全按字节，`chars` 只返回码点」
-> 状态：**设计待拍板**（§11 有四个需要主人决定的问题）；分期见 §9，拍板后按 P0 → P1 → P2 推进
+> 状态：**已落地**（2026-12，P0+P1+P2 全做，分支 `wb/unicode-str`；§11 的四个问题按「全做」结论执行，§9 的分期已全部完成，实测数字与初版估算的差异见 §4.5 / §7 的「落地修正」）
 > 关联条目：TASKS.md「Unicode 排进 v1 还是 v1.5」（§75 行）——这份稿就是那个问题的答案
 
 ## 1. 为什么需要这份稿
@@ -243,7 +243,7 @@ s.byte_at(i: usize): Option<u8>     // 等价于 get，只是名字更明确
 | 选项 | 覆盖 | 数据量 | `ß` |
 | --- | --- | --- | --- |
 | 现状 | 仅 ASCII | 0 | 不转 |
-| ✅ 简单映射（1:1） | 1383 个大写 + 1392 个小写码点 | 380 条区间 ≈ **6 KB** | 不转（保持 `ß`） |
+| ✅ 简单映射（1:1） | 1383 个大写 + 1392 个小写码点 | 1329 条区间 ≈ **16 KB** | 不转（保持 `ß`） |
 | 完整映射（1:N） | 全部 | +102 条展开规则，`to_upper` 要两遍扫描 | → `SS` |
 
 **推荐「简单映射」**。实测统计（用 Python `str.upper()`/`str.lower()` 逐码点扫 0x110000，只取长度 1 的结果）：
@@ -251,30 +251,30 @@ s.byte_at(i: usize): Option<u8>     // 等价于 get，只是名字更明确
 ```
 简单大写映射: 1383 个码点, 1:N 展开: 102
 简单小写映射: 1392 个码点, 1:N 展开: 1
-压缩后: 大写 196 条, 小写 184 条, 合计 380 条
-数据量估算: 380 条 × 4 个 int32 = 6080 字节
+压缩后（实测，stride=1 纯连续区间）: 大写 670 条, 小写 659 条, 合计 1329 条
+数据量估算: 1329 条 × 3 个 uint32/int32 = 15948 字节 ≈ 16 KB
 ```
 
-压缩方式：`(lo, hi, delta, stride)` 四元组。`stride=1` 是连续区间固定偏移（`a-z → A-Z` 是 `(97, 122, -32, 1)`），`stride=2` 是偶数/奇数交替（`U+0100-U+0137` 每两个一组，`(257, 303, -1, 2)`）。前 10 条：
+> **实测修正**：本稿初版估的「380 条 / 6 KB」偏乐观。加上 `(lo, hi, delta, stride)` 四元组后，`stride=2` 只对 `U+0100`–`U+017F` 那一段（拉丁扩展 A 的交替排布）有用；再往后的码点（希腊、西里尔、亚美尼亚、格鲁吉亚、带附标字母……）几乎全是单点或短连续段，670 条里有 625 条是单点。试过 stride 1/2/4/3/8 五种组合，最好也只到 1329 条，索性统一 `stride=1`：结构 `(lo, hi, delta)` 每条 12 字节，总数 1329 条 ≈ 15.9 KB，比四元组方案还省（少一列，条目数没变多）。前 10 条：
 
 ```
-(97, 122, -32, 1)   ASCII a-z → A-Z
-(181, 181, 743, 1)  µ → Μ
-(224, 246, -32, 1)  à-ö → À-Ö
-(248, 254, -32, 1)  ø-þ → Ø-Þ
-(255, 255, 121, 1)  ÿ → Ÿ
-(257, 303, -1, 2)   ā-į 交替 → Ā-Į
-(305, 305, -232, 1) ı → I
-(307, 311, -1, 2)
-(314, 328, -1, 2)
-(331, 375, -1, 2)
+(97, 122, -32)    ASCII a-z → A-Z
+(181, 181, 743)   µ → Μ
+(224, 246, -32)   à-ö → À-Ö
+(248, 254, -32)   ø-þ → Ø-Þ
+(255, 255, 121)   ÿ → Ÿ
+(305, 305, -232)  ı → I
+(383, 383, 83)    ſ → S
+(454, 454, -2)
+(456, 456, -2)
+(457, 457, -2)
 ```
 
-6 KB 对二进制体积无压力。查表用二分（380 条，最多 9 次比较），不建哈希表。
+16 KB 对二进制体积无压力（`static const` 表未被调用时链接器整段丢弃）。查表用二分（1329 条，最多 11 次比较），不建哈希表。
 
 **为什么不做完整映射**：`ß → SS` 让 `to_upper` 的结果长度不确定，`to_upper` 从「同长度逐字节改」变成「两遍扫描 + 预留缓冲」。收益是 102 个罕见码点（ligature、罗马数字、`ﬁ` 之类），成本是接口复杂度上一个台阶。留到 v2，`to_upper` 的文档写明「简单映射，`ß` 保持原样」。
 
-**大小写表放哪**：进 codegen 的 C 运行期段（与 `lx_utf8_decode` 同级），不放 `core/`。理由：380 行 lx 数组字面量每次编译都要过 lexer/parser/sema/codegen，慢且没意义；C 侧 `static const` 数组零成本。用 `include_str!` 从 `crates/lx/src/unicode_case.inc` 读入，生成脚本单独维护（数据来源 UnicodeData.txt 的 `simple_uppercase_mapping` / `simple_lowercase_mapping` 字段）。
+**大小写表放哪**：进 codegen 的 C 运行期段（与 `lx_utf8_decode` 同级），不放 `core/`。理由：1329 行 lx 数组字面量每次编译都要过 lexer/parser/sema/codegen，慢且没意义；C 侧 `static const` 数组零成本。落地方案：数据单独放 `crates/lx/src/unicode_case_tbl.c.in`，codegen 用 `include_str!` 内嵌（`const CASE_TABLES: &str`），由一次性 Python 脚本从 Python `unicodedata` 生成、结果直接提交进仓库（不在构建期跑脚本，避免构建依赖 Python 版本）。
 
 ### 4.6 决策六：grapheme cluster 做不做
 
@@ -301,8 +301,8 @@ s.byte_at(i: usize): Option<u8>     // 等价于 get，只是名字更明确
 | `str::from_chars(cs)` | 不存在 | `Vec<char>` → `str`（UTF-8 编码） |
 | `s.char_at(i)` | 不存在 | `Option<char>`，O(n) |
 | `s.byte_at(i)` | 不存在 | `Option<u8>`，O(1) |
-| `trim*` 空白集 | 4 个 ASCII | Unicode White_Space 25 个码点（10 条区间） |
-| `to_upper`/`to_lower` | 仅 ASCII | 简单大小写映射 380 条区间（`ß` 保持原样） |
+| `trim*` 空白集 | 4 个 ASCII | Unicode White_Space 25 个码点（11 条判定） |
+| `to_upper`/`to_lower` | 仅 ASCII | 简单大小写映射 1329 条区间（`ß` 保持原样） |
 | `split("")` | 整串一段 | 按码点切（对齐 Rust） |
 | `trim_matches(f)` 谓词 | `fn(char): bool` | `fn(char): bool`（`char` 扩宽后自然支持非 ASCII） |
 | 打印 `char` | `%c`（只输出单字节） | UTF-8 编码输出 1-4 字节 |
@@ -332,9 +332,9 @@ s.byte_at(i: usize): Option<u8>     // 等价于 get，只是名字更明确
 | 新增项 | 内容 |
 | --- | --- |
 | `lx_utf8_encode(uint32_t cp, char *out)` | 码点 → UTF-8 字节，返回长度 1-4；坏码点（> 0x10FFFF 或代理区）替换成 U+FFFD |
-| `lx_char_upper` / `lx_char_lower` | 查 380 条区间表，返回映射后的码点（无映射返回原值） |
-| 大小写区间表 | `static const int32_t lx_case_up[196][4]` + `lx_case_lo[184][4]`，约 6 KB |
-| White_Space 表 | `static const uint32_t lx_ws[10][2]`，10 条区间，80 字节 |
+| `lx_char_upper` / `lx_char_lower` | 查 1329 条区间表（二分），返回映射后的码点（无映射返回原值） |
+| 大小写区间表 | `static const lx_case_rec lx_case_upper_tbl[670]` + `lx_case_lower_tbl[659]`（`{lo, hi, delta}`），约 16 KB |
+| White_Space 判定 | `lx_ws_cp(cp)` / `core_is_ws_cp(cp)`，11 个条件覆盖 25 个码点（不建表，比表还短） |
 
 ### 6.2 sema（`crates/lx/src/sema.rs`）
 
@@ -433,34 +433,45 @@ static const uint32_t lx_ws_ranges[10][2] = {
 };
 ```
 
-10 条线性扫比二分还快，不用优化。数据来源 Unicode `PropList.txt` 的 `White_Space` 属性。
+数据来源 Unicode `PropList.txt` 的 `White_Space` 属性。
+
+> **落地修正**：最终没建表，改成 11 个条件的判定函数（`lx_ws_cp` / `core_is_ws_cp`），比表更短也更好读：
+
+```c
+static int lx_ws_cp(uint32_t cp) {
+  if (cp == 0x20 || (cp >= 0x09 && cp <= 0x0D)) return 1;
+  if (cp == 0x85 || cp == 0xA0 || cp == 0x1680) return 1;
+  if (cp >= 0x2000 && cp <= 0x200A) return 1;
+  return cp == 0x2028 || cp == 0x2029 || cp == 0x202F || cp == 0x205F || cp == 0x3000;
+}
+```
+
+`core/str.lx` 里的 `core_is_ws_cp` 是同一份判定的 lx 版本——`core` 的 `impl str` 会覆盖 codegen 内建，两边必须逐码点一致，由 `tests/core/unicode_str.lx` 与 `tests/shadow_std` 对拍钉住。
 
 现有 `core_is_ws` 认的 4 个（`0x20`/`0x09`/`0x0A`/`0x0D`）都在第 1、2 条区间里，所以 `trim` 的行为**向后兼容**——只多去不掉，不会多去掉原本保留的东西。
 
 ### 7.2 简单大小写映射（`to_upper`/`to_lower` 用）
 
-380 条 `(lo, hi, delta, stride)` 区间，约 6 KB（实测压缩结果见 §4.5）。
+1329 条 `(lo, hi, delta)` 连续区间，约 16 KB（实测压缩结果见 §4.5；初版估的 `(lo, hi, delta, stride)` 四元组 380 条被实测推翻，统一 `stride=1` 后反而更省）。
 
 查表算法：
 
 ```c
-static uint32_t lx_case_map(const int32_t (*tab)[4], int n, uint32_t cp) {
-    int lo = 0, hi = n - 1;
-    while (lo <= hi) {
-        int mid = (lo + hi) / 2;
-        if (cp < (uint32_t)tab[mid][0]) { hi = mid - 1; continue; }
-        if (cp > (uint32_t)tab[mid][1]) { lo = mid + 1; continue; }
-        int32_t start = tab[mid][0], stride = tab[mid][3];
-        if (((int32_t)cp - start) % stride != 0) return cp;  /* stride=2 且落奇数位 */
-        return (uint32_t)((int32_t)cp + tab[mid][2]);
-    }
-    return cp;  /* 无映射 */
+static uint32_t lx_case_map(uint32_t cp, const lx_case_rec *tab, int n) {
+  int lo = 0, hi = n - 1;
+  while (lo <= hi) {
+    int mid = lo + (hi - lo) / 2;
+    if (cp < tab[mid].lo) { hi = mid - 1; continue; }
+    if (cp > tab[mid].hi) { lo = mid + 1; continue; }
+    return (uint32_t)((int32_t)cp + tab[mid].delta);
+  }
+  return cp;  /* 无映射 */
 }
 ```
 
-`stride=2` 的区间要检查奇偶性：`U+0100-U+0137` 只有偶数位有映射，`U+0101-U+0137` 的奇数位映射在另一条区间里。
+没有 `stride` 列：统一 `stride=1` 后，`U+0100`–`U+017F` 的交替映射退化成「一条区间只覆盖一个码点」，条目变多但结构简单一半，总字节数反而更少。
 
-数据来源 UnicodeData.txt 的 `simple_uppercase_mapping`（第 13 字段）与 `simple_lowercase_mapping`（第 14 字段）。生成脚本 `tools/gen_unicode_case.py` 单独维护，产物 `crates/lx/src/unicode_case.inc` 提交进仓库（不要求构建时跑 Python）。
+数据来源 Python `unicodedata` 的 `str.upper()` / `str.lower()` 逐码点扫（只取结果长度为 1 的映射，等价于 UnicodeData.txt 的 `simple_uppercase_mapping` / `simple_lowercase_mapping` 字段）。生成脚本一次性执行，产物 `crates/lx/src/unicode_case_tbl.c.in` 提交进仓库（不要求构建时跑 Python，也不在构建期重新生成）。
 
 ## 8. 兼容性破坏清单
 
@@ -524,10 +535,11 @@ static uint32_t lx_case_map(const int32_t (*tab)[4], int n, uint32_t cp) {
 
 ### P2 · Unicode 语义
 
-1. `trim*` 空白集扩到 Unicode White_Space（10 条区间）
-2. `to_upper`/`to_lower` 简单大小写映射（380 条区间，6 KB）
+1. `trim*` / `split_whitespace` 空白集扩到 Unicode White_Space（落地为 11 条判定的 `lx_ws_cp` / `core_is_ws_cp`，见 §7.1）
+2. `to_upper`/`to_lower` 简单大小写映射（落地为 1329 条 `(lo, hi, delta)` 连续区间 ≈ 16 KB，见 §4.5 / §7.2）
 3. `char` 新增 `is_uppercase`/`is_lowercase`/`is_whitespace`/`to_uppercase`/`to_lowercase`
-4. `split("")` 改成按码点切
+4. `split("")` 改成按码点切（首尾各补一个空段，对齐 Rust）
+5. `trim_matches` 族谓词回到 `fn(char): bool`、按码点跳（P1 期间一度误改成 `fn(u8)`，已纠正）
 
 **P2 依赖 P1**（没有 32 位 `char` 就装不下码点）。
 
@@ -548,7 +560,9 @@ static uint32_t lx_case_map(const int32_t (*tab)[4], int n, uint32_t cp) {
 
 2. **不做隐式 UTF-8 边界对齐**。`s[lo..hi]` 切在多字节字符中间时，今天的行为是「给出半个字符的视图」，不 panic。这个行为**保留**——因为 `str` 切片本来就是字节视图，panic 会让「按字节扫描」的合法用法（`core_utf8_decode` 自己就在做）没法写。用户要安全就用 `char_at`。
 
-## 11. 待拍板的问题
+## 11. 拍板记录
+
+**结论：四项全按推荐执行（P0+P1+P2 全做，排 v1）。** 下面保留当初的提问原文，作为决策依据。
 
 四个需要主人决定的，按影响大小排：
 
@@ -561,7 +575,11 @@ TASKS.md §75 行那个问题。排 v1 意味着 P0-P2 全做；排 v1.5 意味�
 **Q3. `char as u8` 改成报错，接受吗？**
 这是 P1 里最容易被现有代码撞到的一条（core 里 `& 0xFF` 那 17 处全依赖它）。改成报错换来的是「码点截断到字节」这类 bug 在编译期就被拦。
 
+> 已采纳：`char as u8` / `char as i8` / `char as i32` 一律报 `LX0235`；`char as u32`、`u32 as char`、`u8 as char` 放行。
+
 **Q4. 是否新增 `b'x'` 字节字面量语法？**
 不新增的话，`s[i] == 10` 这种写法会散落在 core 里。新增的话，要多维护一个语法（lexer/parser/ast/codegen/fmt/lint/docgen 六处）。
+
+> 已采纳：新增 `b'x'`（类型 `u8`），lexer/parser/ast/sema/codegen/fmt/docgen 六处都落了；`b'\u{FF}'` 也支持。
 
 拍板后按 §9 的顺序推进，每期独立提 PR。

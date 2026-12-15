@@ -1,8 +1,8 @@
 // lx 核心标准库 · `char` 的算法层（`core` 是编译器预置模块，无需 import）
 //
-// `char` 是**有符号单字节**：`self as u32` 会符号扩展（0xE6 → 4294967270），
-// 所以取无符号字节一律写 `(self as u32) & 0xFF`。下面所有判断都只认 ASCII，
-// 非 ASCII 字节（>= 128）一律按「不是字母/数字/空白」处理。
+// `char` 是 **32 位 Unicode 标量值**（C 侧 `uint32_t`）：`self as u32` 就是码点本身，
+// 没有符号扩展那回事了。下面所有判断都只认 ASCII，非 ASCII 码点（>= 128）一律按
+// 「不是字母/数字/空白」处理。
 
 // 内建 `trim` 系列的空白集（只认这 4 个，与 core/str.lx 保持一致）
 fn core_char_is_ws_byte(b: u32): bool {
@@ -12,24 +12,24 @@ fn core_char_is_ws_byte(b: u32): bool {
 impl char {
     // 是否 0..127
     fn is_ascii(&self): bool {
-        return ((self as u32) & 0xFF) < 128
+        return (self as u32) < 128
     }
 
     // '0'..='9'
     fn is_ascii_digit(&self): bool {
-        let b = (self as u32) & 0xFF
+        let b = self as u32
         return b >= 48 && b <= 57
     }
 
     // 'a'..='z'
     fn is_ascii_lowercase(&self): bool {
-        let b = (self as u32) & 0xFF
+        let b = self as u32
         return b >= 97 && b <= 122
     }
 
     // 'A'..='Z'
     fn is_ascii_uppercase(&self): bool {
-        let b = (self as u32) & 0xFF
+        let b = self as u32
         return b >= 65 && b <= 90
     }
 
@@ -43,14 +43,15 @@ impl char {
         return self.is_ascii_digit() || self.is_ascii_alphabetic()
     }
 
-    // 空格 / \t / \n / \r（与 trim 系列同一口径；不含 VT/FF）
+    // 空格 / \t / \n / \r（只认 ASCII 这四个，不含 VT/FF）；
+    // Unicode 空白判定在 `core/str.lx` 的 `core_is_ws_cp`，`trim` 系列走那份
     fn is_ascii_whitespace(&self): bool {
-        return core_char_is_ws_byte((self as u32) & 0xFF)
+        return core_char_is_ws_byte(self as u32)
     }
 
     // ASCII 大写转小写，其它原样返回
     fn to_ascii_lower(&self): char {
-        let b = (self as u32) & 0xFF
+        let b = self as u32
         if b >= 65 && b <= 90 {
             return (b + 32) as char
         }
@@ -59,7 +60,7 @@ impl char {
 
     // ASCII 小写转大写，其它原样返回
     fn to_ascii_upper(&self): char {
-        let b = (self as u32) & 0xFF
+        let b = self as u32
         if b >= 97 && b <= 122 {
             return (b - 32) as char
         }
@@ -71,7 +72,7 @@ impl char {
     // `radix == 0` 一律 None；`radix > 36` 不 panic（Rust 会），因为数字值本来 ≤ 35，
     // 结果与按 36 算完全一致
     fn to_digit(&self, radix: u32): Option<u32> {
-        let b = (self as u32) & 0xFF
+        let b = self as u32
         let mut v: u32 = 0
         let mut known = true
         if b >= 48 && b <= 57 {

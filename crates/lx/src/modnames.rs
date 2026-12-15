@@ -576,6 +576,7 @@ impl Renamer {
             | ExprKind::Float(_)
             | ExprKind::Str(_)
             | ExprKind::Char(_)
+            | ExprKind::Byte(_)
             | ExprKind::Bool(_)
             | ExprKind::SelfExpr => {}
             ExprKind::Path(p) => self.rewrite_value_path(p, base, scopes),

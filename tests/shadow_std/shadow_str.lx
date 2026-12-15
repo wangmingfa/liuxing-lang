@@ -4,14 +4,12 @@
 // 等语言支持「给内建类型写 impl」（现在还不行：`impl str` 会被拒），这些
 // 函数就直接变成 `str` 的方法实现，届时删掉内置分派。
 //
-// 两个当下绕不开的语言细节，写在这里当记录：
-// 1. `s[i]` 的类型是 char（单字节、有符号），`char as u32` 会符号扩展
-//    （0xE6 → 4294967270），所以取无符号字节必须 `& 0xFF`；
-// 2. `char as u8` 不被允许（LX0235），只能先转 u32 再掩码。
+// `s[i]` 的类型是 `u8`（UTF-8 编码下的第 i 个字节），直接当数字用即可：
+// 比换行写 `b'\n'`，要码点走 `utf8_decode` / `chars()`。
 
 pub fn utf8_decode(s: str, i: i64): (u32, i64) {
     let n = s.len() as i64
-    let b0 = (s[i] as u32) & 0xFF
+    let b0 = s[i] as u32
     if b0 < 0x80 {
         return (b0, 1_i64)
     }
@@ -36,7 +34,7 @@ pub fn utf8_decode(s: str, i: i64): (u32, i64) {
     let mut cp: u32 = b0 & mask
     let mut k: i64 = 1
     while k < len {
-        let cc = (s[i + k] as u32) & 0xFF
+        let cc = s[i + k] as u32
         if (cc & 0xC0) != 0x80 {
             return (0xFFFD, 1_i64)
         }
@@ -46,13 +44,13 @@ pub fn utf8_decode(s: str, i: i64): (u32, i64) {
     return (cp, len)
 }
 
-pub fn chars(s: str): Vec<u32> {
+pub fn chars(s: str): Vec<char> {
     let n = s.len() as i64
-    let mut out: Vec<u32> = Vec::new()
+    let mut out: Vec<char> = Vec::new()
     let mut i: i64 = 0
     while i < n {
         let r = utf8_decode(s, i)
-        out.push(r.0)
+        out.push(r.0 as char)
         i += r.1
     }
     return out
@@ -64,11 +62,11 @@ pub fn lines(s: str): Vec<str> {
     let mut i: i64 = 0
     while i <= n {
         let mut j = i
-        while j < n && s[j] != '\n' {
+        while j < n && s[j] != b'\n' {
             j += 1
         }
         let mut en = j
-        if en > i && s[en - 1] == '\r' {
+        if en > i && s[en - 1] == b'\r' {
             en -= 1
         }
         // 末尾换行不额外产出空行；中间的空行要保留
@@ -107,8 +105,15 @@ pub fn split(s: str, sep: str): Vec<str> {
     let sn = sep.len() as i64
     let mut out: Vec<str> = Vec::new()
     if sn == 0 {
-        // 空分隔符：整串作为一段，避免死循环
-        out.push(s)
+        // 空分隔符：按码点边界切，首尾各补一个空段（`"a"` → `["", "a", ""]`）
+        out.push("")
+        let mut i: i64 = 0
+        while i < n {
+            let step = utf8_decode(s, i).1
+            out.push(s[i..i + step])
+            i += step
+        }
+        out.push("")
     } else {
         let mut i: i64 = 0
         while i <= n {

@@ -50,7 +50,7 @@ fn main() {
     println(l3[0].len())
     println("a\n".lines().len())
 
-    // split 边界：保留空段、空分隔符整串一段
+    // split 边界：保留空段；空分隔符按码点边界切（首尾各一个空段）
     let s1 = "a,b,,c".split(",")
     println(s1.len())
     let s2 = "".split(",")
@@ -58,8 +58,9 @@ fn main() {
     println(s2[0].len())
     let s3 = "a".split("")
     println(s3.len())
-    println(s3[0])
+    println(s3.join("|"))
     println("".split("").len())
+    println("中文".split("").len())
 
     // split_whitespace：忽略连续空白、首尾不产空段
     let ws = "  a  b\t c \n".split_whitespace()

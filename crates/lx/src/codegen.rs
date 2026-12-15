@@ -86,6 +86,10 @@ enum CTy {
 /// 但不算"用户写了 defer"，否则所有 return 都会被迫走临时值路径。
 const GC_POP: &str = "lx_gc_scope_pop()";
 
+/// Unicode 简单大小写映射表（1:1 的压缩区间），`to_upper` / `to_lower` 用。
+/// 数据文件由 UnicodeData 生成，单独存放便于 diff；未被引用时编译器会整段丢掉。
+const CASE_TABLES: &str = include_str!("unicode_case_tbl.c.in");
+
 /// typedef 输出项（按依赖排序）
 #[derive(Clone, Debug)]
 enum TdItem {
@@ -111,7 +115,8 @@ impl CTy {
             CTy::Usize => "uint64_t".into(),
             CTy::F64 => "double".into(),
             CTy::Bool => "bool".into(),
-            CTy::Char => "char".into(),
+            // `char` 是 Unicode 标量值：落 `uint32_t`，不再是 C 的 8 位 `char`
+            CTy::Char => "uint32_t".into(),
             CTy::Str => "lx_str".into(),
             CTy::Unit => "void".into(),
             CTy::Named(n) => n.clone(),
@@ -721,6 +726,7 @@ fn unwind_reads(e: &Expr, in_defer: bool, out: &mut UnwindReads) {
         | ExprKind::Float(_)
         | ExprKind::Str(_)
         | ExprKind::Char(_)
+        | ExprKind::Byte(_)
         | ExprKind::Bool(_)
         | ExprKind::SelfExpr => {}
         ExprKind::Unary { op, expr } => match op {
@@ -982,7 +988,11 @@ fn stmt_is_cleanup_free(st: &Stmt) -> bool {
 fn expr_is_cleanup_free(e: &Expr) -> bool {
     match &e.kind {
         // 字面量里只有 `Str` 要分配（堆上的字符串），其余是纯值
-        ExprKind::Int { .. } | ExprKind::Float(_) | ExprKind::Char(_) | ExprKind::Bool(_) => true,
+        ExprKind::Int { .. }
+        | ExprKind::Float(_)
+        | ExprKind::Char(_)
+        | ExprKind::Byte(_)
+        | ExprKind::Bool(_) => true,
         // 单段路径 = 读一个局部量或形参：不分配、不登记根
         ExprKind::Path(p) => p.len() == 1,
         // 取址会生成指向槽位的指针，借用语义先不碰
@@ -2646,15 +2656,71 @@ static void lx_slot_exit(lx_unwind_frame *f) {\n\
                  memcpy(p, buf, (size_t)n + 1);\n\
                  return (lx_str){ p, n };\n\
              }\n\
-             static lx_str lx_str_from_char(char c) {\n\
-                 char *p = lx_gc_new(2);\n\
+             /* 码点 → UTF-8 字符串。非法码点（代理区 / > 0x10FFFF）落成 U+FFFD。 */\n\
+             static lx_str lx_str_from_cp(uint32_t cp) {\n\
+                 char buf[4];\n\
+                 int n;\n\
+                 if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) cp = 0xFFFD;\n\
+                 if (cp < 0x80) {\n\
+                     buf[0] = (char)cp; n = 1;\n\
+                 } else if (cp < 0x800) {\n\
+                     buf[0] = (char)(0xC0 | (cp >> 6));\n\
+                     buf[1] = (char)(0x80 | (cp & 0x3F));\n\
+                     n = 2;\n\
+                 } else if (cp < 0x10000) {\n\
+                     buf[0] = (char)(0xE0 | (cp >> 12));\n\
+                     buf[1] = (char)(0x80 | ((cp >> 6) & 0x3F));\n\
+                     buf[2] = (char)(0x80 | (cp & 0x3F));\n\
+                     n = 3;\n\
+                 } else {\n\
+                     buf[0] = (char)(0xF0 | (cp >> 18));\n\
+                     buf[1] = (char)(0x80 | ((cp >> 12) & 0x3F));\n\
+                     buf[2] = (char)(0x80 | ((cp >> 6) & 0x3F));\n\
+                     buf[3] = (char)(0x80 | (cp & 0x3F));\n\
+                     n = 4;\n\
+                 }\n\
+                 char *p = lx_gc_new((size_t)n + 1);\n\
                  if (!p) { fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }\n\
-                 p[0] = c; p[1] = '\\0';\n\
-                 return (lx_str){ p, 1 };\n\
+                 memcpy(p, buf, (size_t)n);\n\
+                 p[n] = '\\0';\n\
+                 return (lx_str){ p, n };\n\
              }\n\
-             static char lx_str_at(lx_str s, int64_t i) {\n\
+             /* 码点数组 → UTF-8 字符串（`str::from_chars`）。一次分配：先算总字节数。 */\n\
+             static lx_str lx_str_from_cps(const void *data, int64_t n) {\n\
+                 const uint32_t *cs = (const uint32_t *)data;\n\
+                 int64_t total = 0, k = 0, i;\n\
+                 for (i = 0; i < n; i++) {\n\
+                     uint32_t cp = cs[i];\n\
+                     if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) cp = 0xFFFD;\n\
+                     total += cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;\n\
+                 }\n\
+                 char *p = lx_gc_new((size_t)total + 1);\n\
+                 if (!p) { fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }\n\
+                 for (i = 0; i < n; i++) {\n\
+                     uint32_t cp = cs[i];\n\
+                     if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) cp = 0xFFFD;\n\
+                     if (cp < 0x80) {\n\
+                         p[k++] = (char)cp;\n\
+                     } else if (cp < 0x800) {\n\
+                         p[k++] = (char)(0xC0 | (cp >> 6));\n\
+                         p[k++] = (char)(0x80 | (cp & 0x3F));\n\
+                     } else if (cp < 0x10000) {\n\
+                         p[k++] = (char)(0xE0 | (cp >> 12));\n\
+                         p[k++] = (char)(0x80 | ((cp >> 6) & 0x3F));\n\
+                         p[k++] = (char)(0x80 | (cp & 0x3F));\n\
+                     } else {\n\
+                         p[k++] = (char)(0xF0 | (cp >> 18));\n\
+                         p[k++] = (char)(0x80 | ((cp >> 12) & 0x3F));\n\
+                         p[k++] = (char)(0x80 | ((cp >> 6) & 0x3F));\n\
+                         p[k++] = (char)(0x80 | (cp & 0x3F));\n\
+                     }\n\
+                 }\n\
+                 p[k] = '\\0';\n\
+                 return (lx_str){ p, total };\n\
+             }\n\
+             static uint8_t lx_str_at(lx_str s, int64_t i) {\n\
                  if (i < 0 || i >= s.len) { fprintf(stderr, \"panic: string index out of bounds\\n\"); exit(1); }\n\
-                 return s.data[i];\n\
+                 return (uint8_t)s.data[i];\n\
              }\n\n",
         );
         /* 一次性文件读写 / 标准输入（§17.x）：只做「打开 → 读写 → 关闭」，
@@ -4961,40 +5027,97 @@ int lx_check_cancelled(void) {
         );
         // B7：字符串方法运行期。trim 系列返回原缓冲的视图（不额外分配），
         // to_upper/lower/repeat/replace 复制出新缓冲；index_of/count/starts_with/
-        // ends_with/contains 只读不分配。大小写仅处理 ASCII 字节，其余原样透传。
+        // ends_with/contains 只读不分配。trim 的空白集是 Unicode White_Space，
+        // 大小写走压缩区间表（见 unicode_case_tbl.c.in），1:N 展开原样透传。
+        self.out.push_str(CASE_TABLES);
         self.out.push_str(
             r#"
+/* 前向声明：码点解码器定义在下方，trim / 大小写都要先解出码点 */
+static int64_t lx_utf8_decode(lx_str s, int64_t i, int64_t *n);
+/* Unicode White_Space 的 25 个码点（压缩成 11 条判定） */
+static bool lx_ws_cp(uint32_t cp) {
+    return cp == 0x20 || (cp >= 0x09 && cp <= 0x0D) || cp == 0x85 || cp == 0xA0
+        || cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200A)
+        || cp == 0x2028 || cp == 0x2029 || cp == 0x202F || cp == 0x205F || cp == 0x3000;
+}
+/* 解析阶段的前导空白判定：只认 ASCII，非 ASCII 首字节本来就会被 strtod 拒掉 */
 static int lx_str_is_ws(char c) { return c==' '||c=='\t'||c=='\n'||c=='\r'; }
 static lx_str lx_str_trim_start(lx_str s) {
-    int64_t lo = 0;
-    while (lo < s.len && lx_str_is_ws(s.data[lo])) lo += 1;
+    int64_t lo = 0, n = 0;
+    while (lo < s.len) {
+        uint32_t cp = (uint32_t)lx_utf8_decode(s, lo, &n);
+        if (!lx_ws_cp(cp)) break;
+        lo += n;
+    }
     return (lx_str){ s.data + lo, s.len - lo };
 }
 static lx_str lx_str_trim_end(lx_str s) {
-    int64_t hi = s.len;
-    while (hi > 0 && lx_str_is_ws(s.data[hi - 1])) hi -= 1;
+    int64_t hi = 0, i = 0, n = 0;
+    while (i < s.len) {
+        uint32_t cp = (uint32_t)lx_utf8_decode(s, i, &n);
+        if (!lx_ws_cp(cp)) hi = i + n;
+        i += n;
+    }
     return (lx_str){ s.data, hi };
 }
 static lx_str lx_str_trim(lx_str s) { return lx_str_trim_end(lx_str_trim_start(s)); }
-static lx_str lx_str_to_lower(lx_str s) {
-    char *p = lx_gc_new((size_t)s.len + 1);
-    if (!p) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
-    for (int64_t i = 0; i < s.len; i += 1) {
-        unsigned char c = (unsigned char)s.data[i];
-        p[i] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : (char)c;
+/* 表按 cp 升序、区间互不重叠：二分定位后加 delta */
+static uint32_t lx_case_map(uint32_t cp, const lx_case_rec *t, int n) {
+    int lo = 0, hi = n - 1;
+    while (lo <= hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (cp < t[mid].lo) hi = mid - 1;
+        else if (cp > t[mid].hi) lo = mid + 1;
+        else return (uint32_t)((int64_t)cp + t[mid].delta);
     }
-    p[s.len] = '\0';
-    return (lx_str){ p, s.len };
+    return cp;
+}
+static uint32_t lx_char_upper(uint32_t cp) {
+    return lx_case_map(cp, lx_case_upper_tbl, (int)(sizeof lx_case_upper_tbl / sizeof lx_case_upper_tbl[0]));
+}
+static uint32_t lx_char_lower(uint32_t cp) {
+    return lx_case_map(cp, lx_case_lower_tbl, (int)(sizeof lx_case_lower_tbl / sizeof lx_case_lower_tbl[0]));
+}
+/* 码点 → UTF-8 写入 p，返回字节数；非法码点落 U+FFFD */
+static int64_t lx_utf8_put(uint32_t cp, char *p) {
+    if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) cp = 0xFFFD;
+    if (cp < 0x80) { p[0] = (char)cp; return 1; }
+    if (cp < 0x800) {
+        p[0] = (char)(0xC0 | (cp >> 6));
+        p[1] = (char)(0x80 | (cp & 0x3F));
+        return 2;
+    }
+    if (cp < 0x10000) {
+        p[0] = (char)(0xE0 | (cp >> 12));
+        p[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        p[2] = (char)(0x80 | (cp & 0x3F));
+        return 3;
+    }
+    p[0] = (char)(0xF0 | (cp >> 18));
+    p[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
+    p[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
+    p[3] = (char)(0x80 | (cp & 0x3F));
+    return 4;
+}
+/* 逐码点映射并重新编码。输出上界 2*len+4：ASCII 只映射到 ASCII（1 字节对 1 字节），
+   其余码点至少占 2 字节、最多编码成 4 字节。 */
+static lx_str lx_str_case(lx_str s, const lx_case_rec *t, int n) {
+    char *p = lx_gc_new((size_t)s.len * 2 + 4);
+    if (!p) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+    int64_t out = 0, i = 0, step = 0;
+    while (i < s.len) {
+        uint32_t cp = (uint32_t)lx_utf8_decode(s, i, &step);
+        out += lx_utf8_put(lx_case_map(cp, t, n), p + out);
+        i += step;
+    }
+    p[out] = '\0';
+    return (lx_str){ p, out };
+}
+static lx_str lx_str_to_lower(lx_str s) {
+    return lx_str_case(s, lx_case_lower_tbl, (int)(sizeof lx_case_lower_tbl / sizeof lx_case_lower_tbl[0]));
 }
 static lx_str lx_str_to_upper(lx_str s) {
-    char *p = lx_gc_new((size_t)s.len + 1);
-    if (!p) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
-    for (int64_t i = 0; i < s.len; i += 1) {
-        unsigned char c = (unsigned char)s.data[i];
-        p[i] = (c >= 'a' && c <= 'z') ? (char)(c - 32) : (char)c;
-    }
-    p[s.len] = '\0';
-    return (lx_str){ p, s.len };
+    return lx_str_case(s, lx_case_upper_tbl, (int)(sizeof lx_case_upper_tbl / sizeof lx_case_upper_tbl[0]));
 }
 static bool lx_str_starts_with(lx_str s, lx_str pre) {
     return pre.len <= s.len && memcmp(s.data, pre.data, (size_t)pre.len) == 0;
@@ -12409,6 +12532,7 @@ static void __N___clear(__N__ *m) {
             ExprKind::Float(_) => Some(CTy::F64),
             ExprKind::Str(_) => Some(CTy::Str),
             ExprKind::Char(_) => Some(CTy::Char),
+            ExprKind::Byte(_) => Some(CTy::U8),
             ExprKind::Bool(_) => Some(CTy::Bool),
             ExprKind::Path(p) if p.len() == 1 => {
                 let n = &p[0];
@@ -14404,7 +14528,8 @@ static void __N___clear(__N__ *m) {
                 format!("((lx_str){{ \"{}\", INT64_C({}) }})", c_escape(s), s.len()),
                 Some(CTy::Str),
             ),
-            ExprKind::Char(c) => (format!("'{}'", c_char(*c)), Some(CTy::Char)),
+            ExprKind::Char(c) => (c_char_lit(*c), Some(CTy::Char)),
+            ExprKind::Byte(b) => (format!("((uint8_t){b})"), Some(CTy::U8)),
             ExprKind::Bool(b) => (b.to_string(), Some(CTy::Bool)),
             ExprKind::Path(p) if p.len() == 1 => {
                 let name = &p[0];
@@ -14946,7 +15071,7 @@ static void __N___clear(__N__ *m) {
                         let q = if by_ref { "const " } else { "" };
                         return (
                             format!(
-                                "(*({{ {q}{sname} *_s = &({b}); int64_t _i = (int64_t)({i}); {sname}_check(_s, _i); &((({} *)_s->data)[_i]); }}))",
+                                "(*({{ {q}{sname} _s = ({b}); int64_t _i = (int64_t)({i}); {sname}_check(&_s, _i); &((({} *)_s.data)[_i]); }}))",
                                 elem.c()
                             ),
                             Some(elem),
@@ -14958,7 +15083,7 @@ static void __N___clear(__N__ *m) {
                         let q = if by_ref { "const " } else { "" };
                         return (
                             format!(
-                                "(*({{ {q}{vname} *_v = &({b}); int64_t _i = (int64_t)({i}); {vname}_check(_v, _i); &((({} *)_v->data)[_i]); }}))",
+                                "(*({{ {q}{vname} _v = ({b}); int64_t _i = (int64_t)({i}); {vname}_check(&_v, _i); &((({} *)_v.data)[_i]); }}))",
                                 elem.c()
                             ),
                             Some(elem),
@@ -14972,7 +15097,7 @@ static void __N___clear(__N__ *m) {
                             format!(
                                 "__extension__ ({{ lx_str {tmp} = {b}; lx_str_at({tmp}, (int64_t)({i})); }})"
                             ),
-                            Some(CTy::Char),
+                            Some(CTy::U8),
                         );
                     }
                     Some(CTy::Map(k, v)) => {
@@ -15949,6 +16074,29 @@ static void __N___clear(__N__ *m) {
                 );
                 return ("0".into(), Some(CTy::I32));
             }
+            // 内建 `str::from_chars(cs)`：码点序列编码回 UTF-8 串
+            if p.len() == 2 && p[0] == "str" && p[1] == "from_chars" {
+                if args.len() != 1 {
+                    self.err("LX0251", "`str::from_chars` 需要 1 个参数", span);
+                    return ("((lx_str){ \"\", 0 })".into(), Some(CTy::Str));
+                }
+                // 落临时变量：`x` 可能是函数调用，直接写两遍 `.data`/`.len` 会跑两次
+                let (x, xt) = self.expr(&args[0]);
+                let Some(vty) = xt.filter(|t| matches!(t, CTy::Vec(_))) else {
+                    self.err("LX0211", "`str::from_chars` 需要一个 `Vec<char>`", span);
+                    return ("((lx_str){ \"\", 0 })".into(), Some(CTy::Str));
+                };
+                let id = self.block_id;
+                self.block_id += 1;
+                let tmp = format!("_vc{id}");
+                return (
+                    format!(
+                        "__extension__ ({{ {} {tmp} = {x}; lx_str_from_cps({tmp}.data, {tmp}.len); }})",
+                        vty.c()
+                    ),
+                    Some(CTy::Str),
+                );
+            }
         }
         if let ExprKind::Path(p) = &callee.kind {
             if p.len() == 1 {
@@ -16144,6 +16292,25 @@ static void __N___clear(__N__ *m) {
                     }
                     out.push(')');
                     return (out, Some(sig.ret));
+                }
+            }
+            // `char` 的 Unicode 判定与简单大小写映射：查压缩区间表（见 unicode_case_tbl.c.in）。
+            // 判定用「有反方向映射」近似 Rust 的字母大小写属性，与 `to_uppercase`/`to_lowercase` 自洽。
+            if recv == CTy::Char {
+                let arg = if by_ref { format!("*{b}") } else { b.clone() };
+                let one =
+                    |body: &str| format!("(__extension__ ({{ uint32_t _cc = {arg}; {body}; }}))");
+                match name.as_str() {
+                    "to_uppercase" => return (format!("lx_char_upper({arg})"), Some(CTy::Char)),
+                    "to_lowercase" => return (format!("lx_char_lower({arg})"), Some(CTy::Char)),
+                    "is_uppercase" => {
+                        return (one("lx_char_lower(_cc) != _cc"), Some(CTy::Bool));
+                    }
+                    "is_lowercase" => {
+                        return (one("lx_char_upper(_cc) != _cc"), Some(CTy::Bool));
+                    }
+                    "is_whitespace" => return (format!("lx_ws_cp({arg})"), Some(CTy::Bool)),
+                    _ => {}
                 }
             }
             // Map/Set 键设计 v1 §4.2：标量的内建 `hash` 方法。
@@ -18456,7 +18623,7 @@ static void __N___clear(__N__ *m) {
             CTy::U16 => format!("lx_str_from_i64((int64_t)(uint16_t)({x}))"),
             CTy::U32 => format!("lx_str_from_i64((int64_t)(uint32_t)({x}))"),
             CTy::F64 => format!("lx_str_from_f64({x})"),
-            CTy::Char => format!("lx_str_from_char({x})"),
+            CTy::Char => format!("lx_str_from_cp({x})"),
             CTy::Named(n) => {
                 let sig = self.methods.get(&(n.clone(), "to_string".to_string()))?;
                 if matches!(sig.self_kind, SelfKind::Value) {
@@ -18515,7 +18682,7 @@ static void __N___clear(__N__ *m) {
             CTy::U16 => format!("lx_str_from_i64((int64_t)(uint16_t)({x}))"),
             CTy::U32 => format!("lx_str_from_i64((int64_t)(uint32_t)({x}))"),
             CTy::F64 => format!("lx_str_from_f64({x})"),
-            CTy::Char => format!("lx_str_from_char({x})"),
+            CTy::Char => format!("lx_str_from_cp({x})"),
             CTy::Tuple(_) => format!("{}_to_string({x})", t.c()),
             CTy::Named(n) => {
                 if let Some(sig) = self
@@ -18557,6 +18724,10 @@ static void __N___clear(__N__ *m) {
             let (x, t) = self.expr(a);
             let t = t.unwrap_or(CTy::I32);
             let mut value = (x, t);
+            // `char` 是 32 位码点，`%c` 只吐一个字节；先编码成 UTF-8 再走字符串路径
+            if value.1 == CTy::Char {
+                value = (format!("lx_str_from_cp({})", value.0), CTy::Str);
+            }
             // 自定义类型走 Display：调用它的 to_string
             if let CTy::Named(n) = &value.1 {
                 if let Some(sig) = self
@@ -18595,7 +18766,6 @@ static void __N___clear(__N__ *m) {
                 CTy::U64 | CTy::Usize => "%llu",
                 CTy::F64 => "%g",
                 CTy::Bool => "%s",
-                CTy::Char => "%c",
                 CTy::Unit => "",
                 _ => {
                     self.err(
@@ -19009,19 +19179,24 @@ fn c_escape(s: &str) -> String {
     out
 }
 
-fn c_char(c: char) -> String {
+/// `char` 字面量的 C 形式。`char` 是 32 位码点，所以只有 ASCII 可打印区用
+/// C 字符字面量（生成出来的 C 好读），其余一律写 `UINT32_C(0x…)`：C 的
+/// `'\x4E2D'` 是实现定义的多字符常量，塞不下 > 0xFF 的码点（`'中'` 曾因此
+/// 生成非法 C，cc 直接拒）。
+fn c_char_lit(c: char) -> String {
+    let cp = c as u32;
+    if (0x20..=0x7E).contains(&cp) {
+        format!("'{}'", c_ascii_escape(c))
+    } else {
+        format!("UINT32_C(0x{cp:X})")
+    }
+}
+
+/// 只处理 ASCII 可打印字符的转义（`c_char_lit` 的非 ASCII 分支不经过这里）。
+fn c_ascii_escape(c: char) -> String {
     match c {
         '\'' => "\\'".to_string(),
         '\\' => "\\\\".to_string(),
-        '\n' => "\\n".to_string(),
-        '\t' => "\\t".to_string(),
-        // `\r`/`\0` 以及不可打印字节必须转义：直接写进 C 源码会把字面量截断
-        // （`'\r'` 会在 `'` 之间插入真回车，整行 C 语法就崩了）。
-        '\r' => "\\r".to_string(),
-        '\0' => "\\0".to_string(),
-        other if (other as u32) < 0x20 || (other as u32) > 0x7E => {
-            format!("\\x{:02X}", other as u32)
-        }
         other => other.to_string(),
     }
 }
@@ -22748,8 +22923,9 @@ fn main() {
             c.contains("uint32_t v_code = ((uint32_t)'A')"),
             "char 转 u32：{c}"
         );
+        // `char` 现在落 `uint32_t`，不再是 C 的 `char`
         assert!(
-            c.contains("char v_back = ((char)v_code)"),
+            c.contains("uint32_t v_back = ((uint32_t)v_code)"),
             "u32 转 char：{c}"
         );
     }
