@@ -2520,6 +2520,7 @@ impl Checker {
                         }
                         let k = self.lower_ty_at(&args[0], generics, span, depth + 1);
                         let v = self.lower_ty_at(&args[1], generics, span, depth + 1);
+                        self.check_map_key_ty(&k, span);
                         return Ty::Named {
                             name: "Map".into(),
                             args: vec![k, v],
@@ -2531,6 +2532,7 @@ impl Checker {
                             return Ty::Error;
                         }
                         let t = self.lower_ty_at(&args[0], generics, span, depth + 1);
+                        self.check_map_key_ty(&t, span);
                         return Ty::Named {
                             name: "Set".into(),
                             args: vec![t],
@@ -8441,6 +8443,38 @@ impl Checker {
                 self.err("LX0230", format!("{} 不能被下标访问", other.render()));
                 Ty::Error
             }
+        }
+    }
+
+    /// `Map`/`Set` 的键类型资格（Map/Set 键设计 v1 §3、§10 步骤 1）。
+    ///
+    /// v1 只放行标量与 `str`：运行时的 `lx_hash_<K>` / `lx_eq_<K>` 模板按这两种
+    /// 生成，结构体键会生成非法 C（`(uint64_t)(struct)`），而语义层此前不拦——
+    /// 诊断要拖到 cc 阶段才炸。结构体键要等 `impl Hash` + `impl Eq` 落地
+    /// （设计稿 §3、§10 步骤 2）。
+    fn check_map_key_ty(&mut self, k: &Ty, span: Span) {
+        if Self::map_key_ty_ok(k) {
+            return;
+        }
+        self.err_at(
+            "LX0313",
+            format!(
+                "`Map`/`Set` 的键类型 `{}` 不能作键：v1 只支持整数 / `char` / `bool` / `str`（结构体键要 `impl Hash` + `impl Eq`，见 Map/Set 键设计稿）",
+                k.render()
+            ),
+            span,
+        );
+    }
+
+    /// 键类型是否在 v1 的支持范围内（Map/Set 键设计 v1 §3）。
+    ///
+    /// 浮点仍放行：它今天能跑，只是哈希把浮点截断成整数部分（设计稿 §12-3）。
+    /// 类型没解析出来（`Ty::Error`）或还是泛型参数时不叠加诊断。
+    fn map_key_ty_ok(k: &Ty) -> bool {
+        match k {
+            Ty::Int(_) | Ty::Float(_) | Ty::Char | Ty::Bool | Ty::Str => true,
+            Ty::Error | Ty::Param(_) => true,
+            _ => false,
         }
     }
 
