@@ -140,18 +140,25 @@ CC=gcc-14 ./target/debug/lx check docs/tutorial/*.md docs/design/*.md --verify-o
 - **触发条件（满足任一就要改文档）**：
   - 加了新特性 / 新内建 / 新标准库方法（`assert_eq`、`Vec::retain_mut` 这类）；
   - 改了语法（新属性、新关键字、词法/语法形态）；
+  - **新增语法 / 新关键字**：除教程外必须落 `examples/<特性>.lx`（用户侧可跑演示）+
+    `tests/core/<特性>.lx`（回归，输出逐行断言），两样与代码**同一笔**提交；
+    只走教程代码块不算完——example 是给人照着抄的入口，tests 才是防回归的锚；
   - 改了 CLI（`lx` 子命令、选项、退出码）；
   - 改了报错文案或错误码（用户会照着诊断修代码）；
   - 修了行为（即使对外签名没变，比如 `break` 不再被 `match` 的 `switch` 抢走）。
 - **落到哪**：`docs/tutorial/` 对应章节（按主题找已有小节，别新建平行章节）；
-  CLI 用法清单同步 `README.md`；语法总览类改动看 `docs/tutorial/02.syntax.md`。
+  CLI 用法清单同步 `README.md`；语法总览类改动看 `docs/tutorial/02.syntax.md`；
+  新语法的 example 与 tests 放仓库根的 `examples/` 与 `tests/core/`（命名跟特性走，
+  别塞进别人的文件里）。
 - **门禁不替你兜底**：`lx check docs/tutorial/*.md --verify-output` 只校验**已有**教程
   里的代码块能编译、行尾输出对得上——**防的是「文档坏了」，不是「文档滞后」**。
   你加了特性不写进教程，这道门禁照样绿。所以同步文档是这一节的责任，不是门禁的。
 - **提交规范**：文档和代码**同一笔**提交（见上一节「一个完整单元」），提交说明写清
   「教程 X.Y 同步」；`.agents/TASKS.md` 归档那行也要带上，这是别人核对完成度的依据。
 - **改完自验**：`lx check docs/tutorial/*.md --verify-output` 跑绿，且新增的教程代码块
-  真的写了新特性、跑得出输出——不是空壳占位。
+  真的写了新特性、跑得出输出——不是空壳占位；新语法的 example 能 `lx run` 跑通、
+  tests 回归输出逐行对得上，`lx fmt --check core/*.lx examples/*.lx tests/core/*.lx`
+  不红（example/tests 也是格式门禁的覆盖范围）。
 
 ## 修 main 红：先认领，别重复修
 
