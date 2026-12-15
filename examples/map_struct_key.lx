@@ -1,0 +1,35 @@
+// `Map`/`Set` 的结构体键：写 `impl Hash` + `impl Eq` 就能把自定义类型当键。
+//
+// 键要同时满足三条：Copy（键按值存进表、插入序账本里再存一份，带 `drop`
+// 会双重析构）、Eq（相等语义）、Hash（哈希）。
+//
+// `fn hash(&self, seed: u64) -> u64` 里的 seed 用来把哈希往下传给字段的
+// `hash`——标量与 `str` 都自带 `hash` 方法。
+
+copy struct Point { x: i32, y: i32 }
+
+impl Eq for Point {
+    fn eq(&self, other: &Point): bool {
+        self.x == other.x && self.y == other.y
+    }
+}
+
+impl Hash for Point {
+    fn hash(&self, seed: u64): u64 {
+        self.x.hash(seed) ^ self.y.hash(seed)
+    }
+}
+
+fn main() {
+    let mut m: Map<Point, i32> = Map::new()
+    m.insert(Point { x: 1, y: 2 }, 10)
+    m.insert(Point { x: 3, y: 4 }, 20)
+
+    println(m.get_or(Point { x: 1, y: 2 }, 0))
+    println(m.get_or(Point { x: 3, y: 4 }, 0))
+    println(m.len())
+
+    let mut seen: Set<Point> = Set::new()
+    seen.insert(Point { x: 3, y: 4 })
+    println(seen.contains(Point { x: 3, y: 4 }))
+}

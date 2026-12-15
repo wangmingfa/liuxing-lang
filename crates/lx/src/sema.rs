@@ -1227,7 +1227,7 @@ impl Checker {
                             if !self.traits.contains_key(tr.as_str())
                                 && !matches!(
                                     tr.as_str(),
-                                    "Display" | "Eq" | "Ord" | "IntoIterator" | "Copy"
+                                    "Display" | "Eq" | "Ord" | "IntoIterator" | "Copy" | "Hash"
                                 )
                             {
                                 self.err_at(
@@ -1249,7 +1249,15 @@ impl Checker {
                                 b.target_span(),
                             );
                         } else {
-                            self.trait_impls.entry(k.clone()).or_default().push(tr_name);
+                            self.trait_impls
+                                .entry(k.clone())
+                                .or_default()
+                                .push(tr_name.clone());
+                            // `impl Hash` 的方法签名有硬要求（设计稿 §4.1）：
+                            // 键的哈希是表的正确性前提，签名不对当场报 LX0314。
+                            if tr_name == "Hash" {
+                                self.check_hash_impl_sig(b);
+                            }
                         }
                     }
                     for m in &b.methods {
@@ -6216,6 +6224,31 @@ impl Checker {
         {
             return self.user_method(&key, name, args, base, &deref);
         }
+        // Map/Set 键设计 v1 §4.2：标量与 `str` 的内建 `hash` 方法。
+        // 形状 `fn hash(&self, seed: u64) -> u64`：用户写 `impl Hash` 时把 seed
+        // 往下传给字段的 `hash`。内建实现与运行时的 `lx_hash_<K>` 用同一套混合，
+        // 保证「同一份值算出的哈希一致」。
+        if matches!(
+            deref,
+            Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Str
+        ) && name == "hash"
+        {
+            if args.len() != 1 {
+                self.err("LX0210", "`hash` 需要 1 个 seed 参数");
+                for a in args {
+                    let _ = self.expr_nc(a, None);
+                }
+            }
+            if let Some((local, path)) = self.place_path(base) {
+                self.access(local, path, AccessKind::Read);
+            }
+            if let Some(a) = args.first() {
+                let want = Ty::Int(IntTy::U64);
+                let at = self.expr(a, Some(&want));
+                self.eq_or_report(&at, &want, "`hash` 的 seed 必须是 `u64`");
+            }
+            return Ty::Int(IntTy::U64);
+        }
         if matches!(deref, Ty::Str) {
             match name {
                 "len" | "is_empty" => {
@@ -8316,6 +8349,18 @@ impl Checker {
                 Ty::Error => true,
                 _ => false,
             },
+            // 哈希能力（Map/Set 键设计 v1 §3）。标量与 `str` 内建有 `hash` 方法；
+            // 具名类型要 `impl Hash for T { fn hash(&self, seed: u64) -> u64 }`。
+            "Hash" => match t {
+                Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Str => true,
+                Ty::Ref { inner, .. } => self.satisfies(inner, "Hash"),
+                Ty::Named { name, .. } => self
+                    .trait_impls
+                    .get(name)
+                    .is_some_and(|v| v.iter().any(|x| x == "Hash")),
+                Ty::Error => true,
+                _ => false,
+            },
             // 大小比较能力。v1 只有标量与 `str`：代码生成直接落 C 的 `<`，
             // `str` 走 `lx_str_cmp`；结构体等自定义类型暂不能排序。
             // 只列代码生成真能比较的类型：数组/元组/引用落的是结构体或指针，
@@ -8447,35 +8492,134 @@ impl Checker {
     }
 
     /// `Map`/`Set` 的键类型资格（Map/Set 键设计 v1 §3、§10 步骤 1）。
+    /// `impl Hash for T` 的方法签名检查（Map/Set 键设计 v1 §4.1）。
     ///
-    /// v1 只放行标量与 `str`：运行时的 `lx_hash_<K>` / `lx_eq_<K>` 模板按这两种
-    /// 生成，结构体键会生成非法 C（`(uint64_t)(struct)`），而语义层此前不拦——
-    /// 诊断要拖到 cc 阶段才炸。结构体键要等 `impl Hash` + `impl Eq` 落地
-    /// （设计稿 §3、§10 步骤 2）。
+    /// 形状必须是 `fn hash(&self, seed: u64) -> u64`：seed 让用户把哈希往下传给
+    /// 字段的 `hash`，返回值是 u64（与运行时的 `uint64_t` 对齐）。
+    /// 签名不对报 LX0314——键的哈希是表的正确性前提，不能拖到运行期才发现。
+    fn check_hash_impl_sig(&mut self, b: &ImplBlock) {
+        let Some(m) = b.methods.iter().find(|m| m.name == "hash") else {
+            self.err_at(
+                "LX0314",
+                "`impl Hash` 必须提供 `hash` 方法（形状：`fn hash(&self, seed: u64) -> u64`）",
+                b.target_span(),
+            );
+            return;
+        };
+        let gens = impl_block_generics(b);
+        let mut has_self = false;
+        let mut extra: Vec<&Param> = Vec::new();
+        for p in &m.params {
+            if p.self_kind.is_some() {
+                has_self = true;
+            } else {
+                extra.push(p);
+            }
+        }
+        if !has_self {
+            self.err_at("LX0314", "`hash` 方法必须带 `&self` 接收者", m.span);
+        }
+        if extra.len() != 1 {
+            self.err_at(
+                "LX0314",
+                format!("`hash` 方法只接受一个 seed 参数（实际 {} 个）", extra.len()),
+                m.span,
+            );
+        } else if let Some(t) = &extra[0].ty {
+            let ty = self.lower_ty(t, &gens, m.span);
+            if ty != Ty::Int(IntTy::U64) {
+                self.err_at(
+                    "LX0314",
+                    format!("`hash` 的 seed 参数必须是 `u64`（实际 `{}`）", ty.render()),
+                    m.span,
+                );
+            }
+        }
+        match &m.ret {
+            Some(t) => {
+                let ty = self.lower_ty(t, &gens, m.span);
+                if ty != Ty::Int(IntTy::U64) {
+                    self.err_at(
+                        "LX0314",
+                        format!("`hash` 的返回类型必须是 `u64`（实际 `{}`）", ty.render()),
+                        m.span,
+                    );
+                }
+            }
+            None => self.err_at("LX0314", "`hash` 方法必须返回 `u64`", m.span),
+        }
+    }
+
+    ///
+    /// 键类型资格（Map/Set 键设计 v1 §3）：标量直接合格；具名的 struct / enum
+    /// 要 Copy + Eq + Hash 三条件齐。运行时的 `lx_hash_<K>` / `lx_eq_<K>` 对
+    /// 具名键类型转调用户的 `T_hash` / `T_eq`，所以这三条件就是表的正确性前提。
     fn check_map_key_ty(&mut self, k: &Ty, span: Span) {
-        if Self::map_key_ty_ok(k) {
+        if self.map_key_ty_ok(k) {
+            return;
+        }
+        // 具名类型缺哪一条说哪一条（设计稿 §3 的三条件：Copy + Eq + Hash）。
+        if let Ty::Named { name, args } = k
+            && args.is_empty()
+            && let Some(why) = self.named_key_reason(name)
+        {
+            self.err_at(
+                "LX0313",
+                format!("`Map`/`Set` 的键类型 `{name}` 不能作键：{why}"),
+                span,
+            );
             return;
         }
         self.err_at(
             "LX0313",
             format!(
-                "`Map`/`Set` 的键类型 `{}` 不能作键：v1 只支持整数 / `char` / `bool` / `str`（结构体键要 `impl Hash` + `impl Eq`，见 Map/Set 键设计稿）",
+                "`Map`/`Set` 的键类型 `{}` 不能作键：只支持整数 / `char` / `bool` / `str`，以及实现了 `Hash` + `Eq` 的 `copy` struct / enum（泛型 struct / enum 键 v1 不支持，见 Map/Set 键设计稿）",
                 k.render()
             ),
             span,
         );
     }
 
-    /// 键类型是否在 v1 的支持范围内（Map/Set 键设计 v1 §3）。
+    /// 键类型是否合格（Map/Set 键设计 v1 §3）。
     ///
-    /// 浮点仍放行：它今天能跑，只是哈希把浮点截断成整数部分（设计稿 §12-3）。
+    /// 标量（整数 / 浮点 / `char` / `bool` / `str`）直接合格；
+    /// 具名的 struct / enum 要三条件齐：Copy + Eq + Hash。
     /// 类型没解析出来（`Ty::Error`）或还是泛型参数时不叠加诊断。
-    fn map_key_ty_ok(k: &Ty) -> bool {
+    fn map_key_ty_ok(&self, k: &Ty) -> bool {
         match k {
             Ty::Int(_) | Ty::Float(_) | Ty::Char | Ty::Bool | Ty::Str => true,
             Ty::Error | Ty::Param(_) => true,
+            Ty::Named { name, args } if args.is_empty() => self.named_key_reason(name).is_none(),
             _ => false,
         }
+    }
+
+    /// 具名键类型不合格的原因（合格返回 None）。
+    ///
+    /// 三条件：Copy（键按值存进表、插入序账本里再存一份，带 drop 会双重析构）、
+    /// Eq（相等语义——`==` 对结构体本就要求它）、Hash（哈希）。
+    fn named_key_reason(&self, name: &str) -> Option<String> {
+        if !self.structs.contains_key(name) && !self.enums.contains_key(name) {
+            return Some("它不是用户定义的 `struct` / `enum`".to_string());
+        }
+        let t = Ty::Named {
+            name: name.to_string(),
+            args: Vec::new(),
+        };
+        if !self.class(&t).is_copy() {
+            return Some(format!(
+                "`{name}` 不是 `copy` 类型：键按值存进表、插入序账本里再存一份，带 `drop` 会双重析构"
+            ));
+        }
+        if !self.satisfies(&t, "Eq") {
+            return Some(format!("`{name}` 没有实现 `Eq`（相等语义）"));
+        }
+        if !self.satisfies(&t, "Hash") {
+            return Some(format!(
+                "`{name}` 没有实现 `Hash`（哈希）：写 `impl Hash for {name} {{ fn hash(&self, seed: u64) -> u64 {{ … }} }}`"
+            ));
+        }
+        None
     }
 
     /// `m[k]` 的键类型：只有 `Map<K, V>` 的下标是键而不是序号。
@@ -8707,6 +8851,9 @@ fn builtin_traits() -> HashMap<String, Vec<String>> {
     let mut m = HashMap::new();
     m.insert("Display".to_string(), vec!["to_string".to_string()]);
     m.insert("Eq".to_string(), vec!["eq".to_string()]);
+    // Map/Set 键设计 v1 §4.1：`impl Hash for T { fn hash(&self, seed: u64) -> u64 }`。
+    // 带 seed 才能把哈希往下传给字段的 `hash`；返回值 u64 与运行时的 uint64_t 对齐。
+    m.insert("Hash".to_string(), vec!["hash".to_string()]);
     // Ord 没有方法名：`impl Ord for P {}` 是空体标记，比较函数由 codegen
     // 按字段声明顺序生成（§11.4.2），方法表为空即“不要求实现任何方法”。
     m.insert("Ord".to_string(), Vec::new());

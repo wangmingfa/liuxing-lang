@@ -2436,6 +2436,25 @@ static void lx_slot_exit(lx_unwind_frame *f) {\n\
                  if (a.len != b.len) return false;\n\
                  return a.len == 0 || memcmp(a.data, b.data, (size_t)a.len) == 0;\n\
              }\n\
+             /* Map/Set 键设计 v1 §4.2：哈希混合。标量哈希的核心是 lx_mix64；\n\
+                内建 hash 方法与运行时的 lx_hash_<K> 用同一套，保证\n\
+                「同一份值算出的哈希一致」。种子固定（v1 不做随机化，设计稿 §11）。 */\n\
+             #define LX_HASH_SEED 0x9E3779B97F4A7C15ULL\n\
+             static uint64_t lx_mix64(uint64_t x) {\n\
+                 x ^= x >> 33; x *= 0xff51afd7ed558ccdULL; x ^= x >> 33;\n\
+                 return x;\n\
+             }\n\
+             /* 浮点键按位混合（设计稿 §12-3）：截断成整数会让 1.5 与 1.0 同桶。\n\
+                -0.0 与 0.0 相等，位模式先归一，否则相等的键哈希不同。 */\n\
+             static uint64_t lx_f64_bits(double v) {\n\
+                 uint64_t u; if (v == 0.0) v = 0.0; memcpy(&u, &v, sizeof u); return u;\n\
+             }\n\
+             /* 字符串哈希：FNV-1a，初始值取 seed */\n\
+             static uint64_t lx_str_hash_seeded(lx_str s, uint64_t seed) {\n\
+                 uint64_t h = seed;\n\
+                 for (int64_t i = 0; i < s.len; i += 1) { h ^= (unsigned char)s.data[i]; h *= 1099511628211ULL; }\n\
+                 return h;\n\
+             }\n\
              static int32_t lx_str_cmp(lx_str a, lx_str b) {\n\
                  int64_t n = a.len < b.len ? a.len : b.len;\n\
                  for (int64_t i = 0; i < n; i += 1) {\n\
@@ -7776,26 +7795,118 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             return;
         }
         let kc = k.c();
+        // 具名键类型（Map/Set 键设计 v1 §3）：哈希与相等都转调用户的方法
+        // （`impl Hash` / `impl Eq`）。方法定义在后面的函数体段，这里先发原型——
+        // C99 不允许隐式声明。
+        if let CTy::Named(n) = k {
+            self.emit_named_key_helpers(n, &mk, &kc);
+            return;
+        }
         let tpl: &str = if matches!(k, CTy::Str) {
             r#"
 static uint64_t lx_hash___MK__(lx_str s) {
-    uint64_t h = 14695981039346656037ULL;
-    for (int64_t i = 0; i < s.len; i += 1) { h ^= (unsigned char)s.data[i]; h *= 1099511628211ULL; }
-    return h;
+    return lx_str_hash_seeded(s, LX_HASH_SEED);
 }
 static int lx_eq___MK__(lx_str a, lx_str b) { return lx_str_eq(a, b); }
+"#
+        } else if matches!(k, CTy::F64) {
+            // 浮点按位混合（设计稿 §12-3）：截断成整数会让 1.5 与 1.0 同桶。
+            r#"
+static uint64_t lx_hash___MK__(__KC__ k) {
+    return lx_mix64(LX_HASH_SEED ^ lx_f64_bits(k));
+}
+static int lx_eq___MK__(__KC__ a, __KC__ b) { return a == b; }
 "#
         } else {
             r#"
 static uint64_t lx_hash___MK__(__KC__ k) {
-    uint64_t x = (uint64_t)(k);
-    x ^= x >> 33; x *= 0xff51afd7ed558ccdULL; x ^= x >> 33;
-    return x;
+    return lx_mix64(LX_HASH_SEED ^ (uint64_t)(k));
 }
 static int lx_eq___MK__(__KC__ a, __KC__ b) { return a == b; }
 "#
         };
         let code = tpl.replace("__MK__", &mk).replace("__KC__", &kc);
+        self.out.push_str(&code);
+    }
+
+    /// 具名键类型（struct / enum）的哈希与相等 helper。
+    ///
+    /// 哈希转调用户的 `impl Hash`（`T_hash`），相等转调 `impl Eq`（`T_eq`）；
+    /// 只有 `impl Ord` 时相等走 `lx_ord_<T>` 判零（总序蕴含等价）。
+    /// 方法体在后面的函数体段，这里先发原型——C99 不允许隐式声明。
+    fn emit_named_key_helpers(&mut self, n: &str, mk: &str, kc: &str) {
+        let Some(hash_sig) = self
+            .methods
+            .get(&(n.to_string(), "hash".to_string()))
+            .cloned()
+        else {
+            // 语义层已经报过 LX0313（缺 Hash），这里兜底免得生成非法 C。
+            self.err(
+                "LX0250",
+                format!("`{n}` 没有 `hash` 方法，不能当 `Map`/`Set` 的键"),
+                Span::default(),
+            );
+            return;
+        };
+        let eq_sig = self
+            .methods
+            .get(&(n.to_string(), "eq".to_string()))
+            .cloned();
+        let vis = self.vis();
+        let hash_proto = format!(
+            "{}{} {}_hash({});",
+            vis,
+            hash_sig.ret.c(),
+            hash_sig.sym,
+            method_params(&hash_sig.self_ty, &hash_sig)
+        );
+        let hash_self = if matches!(hash_sig.self_kind, SelfKind::Value) {
+            "k".to_string()
+        } else {
+            "&k".to_string()
+        };
+        let mut code = format!(
+            "{}\nstatic uint64_t lx_hash_{mk}({kc} k) {{ return {}_hash({}, LX_HASH_SEED); }}\n",
+            hash_proto, hash_sig.sym, hash_self
+        );
+        match eq_sig {
+            Some(eq_sig) => {
+                let eq_proto = format!(
+                    "{}{} {}_eq({});",
+                    vis,
+                    eq_sig.ret.c(),
+                    eq_sig.sym,
+                    method_params(&eq_sig.self_ty, &eq_sig)
+                );
+                let eq_self = if matches!(eq_sig.self_kind, SelfKind::Value) {
+                    "a".to_string()
+                } else {
+                    "&a".to_string()
+                };
+                let eq_other = match eq_sig.params.first() {
+                    Some(CTy::Ref(..)) => "&b".to_string(),
+                    Some(want) => coerce(&Some(CTy::Named(n.to_string())), want, "b".to_string()),
+                    None => "b".to_string(),
+                };
+                code.push_str(&format!(
+                    "{}\nstatic int lx_eq_{mk}({kc} a, {kc} b) {{ return {}_eq({}, {}); }}\n",
+                    eq_proto, eq_sig.sym, eq_self, eq_other
+                ));
+            }
+            None => {
+                if !self.ord_types.contains(n) {
+                    self.err(
+                        "LX0250",
+                        format!("`{n}` 没有 `eq` 方法，不能当 `Map`/`Set` 的键"),
+                        Span::default(),
+                    );
+                    return;
+                }
+                code.push_str(&format!(
+                    "static int lx_eq_{mk}({kc} a, {kc} b) {{ return (lx_ord_{n}(&a, &b) == 0); }}\n"
+                ));
+            }
+        }
         self.out.push_str(&code);
     }
 
@@ -15742,12 +15853,54 @@ static void __N___clear(__N__ *m) {
                     return (out, Some(sig.ret));
                 }
             }
+            // Map/Set 键设计 v1 §4.2：标量的内建 `hash` 方法。
+            // 与运行时的 `lx_hash_<K>` 用同一套混合，保证「同一份值算出的哈希一致」。
+            if matches!(
+                &recv,
+                CTy::I8
+                    | CTy::I16
+                    | CTy::I32
+                    | CTy::U32
+                    | CTy::I64
+                    | CTy::U64
+                    | CTy::U8
+                    | CTy::U16
+                    | CTy::F64
+                    | CTy::Bool
+                    | CTy::Char
+            ) {
+                if name == "hash" {
+                    let arg = if by_ref { format!("*{b}") } else { b.clone() };
+                    if args.len() != 1 {
+                        self.err("LX0251", "`hash` 需要 1 个 seed 参数", span);
+                        return (arg, Some(CTy::U64));
+                    }
+                    let (s, st) = self.expr_expect(&args[0], Some(CTy::U64));
+                    let s = coerce(&st, &CTy::U64, s);
+                    let bits = if matches!(&recv, CTy::F64) {
+                        format!("lx_f64_bits({arg})")
+                    } else {
+                        format!("(uint64_t)({arg})")
+                    };
+                    return (format!("lx_mix64({s} ^ {bits})"), Some(CTy::U64));
+                }
+            }
             if recv == CTy::Str {
                 let arg = if by_ref { format!("*{b}") } else { b.clone() };
                 match name.as_str() {
                     "len" => return (format!("lx_str_len({arg})"), Some(CTy::I64)),
                     "is_empty" => {
                         return (format!("(lx_str_len({arg}) == 0)"), Some(CTy::Bool));
+                    }
+                    // Map/Set 键设计 v1 §4.2：字符串的内建 `hash` 方法（种子化 FNV-1a）。
+                    "hash" => {
+                        if args.len() != 1 {
+                            self.err("LX0251", "`hash` 需要 1 个 seed 参数", span);
+                            return (arg, Some(CTy::U64));
+                        }
+                        let (s, st) = self.expr_expect(&args[0], Some(CTy::U64));
+                        let s = coerce(&st, &CTy::U64, s);
+                        return (format!("lx_str_hash_seeded({arg}, {s})"), Some(CTy::U64));
                     }
                     "trim" => return (format!("lx_str_trim({arg})"), Some(CTy::Str)),
                     "trim_start" => return (format!("lx_str_trim_start({arg})"), Some(CTy::Str)),
