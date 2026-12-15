@@ -10,6 +10,7 @@
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
 | 教程通读精简：删掉编译器 / 运行时内部实现外泄（GC 停世协议、`lx_rt_*` 执行器、waker/poll、对象头档位表、spill 堆收集、符号 mangle、C 侧发射细节）、开发里程碑标记（`（M2）`/`（§18.1 前提，v0）`/`C11.4`/`§9.4`）、版本演进痕迹（`适用版本 v0.51`、`按 v0.36 之后持续更新`）、重复叙述（20.5 与 6.9 的 `lx test` 长段）。「已知边界」/「当前限制」压成一句「注意」。尺度：温和，只动叙述与标记，**所有 ` ```lx ` 代码块与行尾输出注释全保留**，预计减 700–800 行（约 10%）。重灾区 19 并发（约 -400）/ 18 运行时（约 -100）/ 17 资源（约 -50）/ 08 集合 / 13 所有权 / 02 语法 / 07 控制流 / 20 工具链 / 21 附录，按章节分批提交 | tutorial-trim-agent | wb/tutorial-trim | 12-14 13:10 | `docs/tutorial/*.md`（19 / 18 / 17 / 08 / 13 / 02 / 07 / 20 / 21 / 00） |
+| TLS 帧链阶段 4：**空帧裁剪**（设计稿 `docs/design/流星语言TLS帧链设计-v1.md` §1.3 事实 3 + §9 阶段 4）——对「本块没有可跑的清理（无 defer / 无局部量释放 / 无已初始化标志）且块体不含任何 GC 操作」的块省掉 `lx_unwind_frame` 压弹 + `setjmp`，保留 `lx_gc_scope_push`/`flush`/rethrow 的等价收尾。保守口径：语义与现在完全等价，函数级单帧 / `switch(0)` 不并入本轮。验收：`tests/core/*.lx` 三档 + Rust 侧断言 setjmp 次数下降 + examples 改前/改后 setjmp 量化报告 | xiaobai | xiaobai/tls-phase4 | 12-15 09:30 | `crates/lx/src/codegen.rs`、`crates/lx/tests/unwind_empty_frame.rs`（新）、`tests/core/unwind_empty_frame*.lx`（新）、`docs/design/流星语言TLS帧链设计-v1.md` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
