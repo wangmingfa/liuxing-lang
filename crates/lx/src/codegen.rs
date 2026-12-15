@@ -561,6 +561,8 @@ pub struct Codegen {
     instantiated: std::collections::HashSet<String>,
     mono_bodies: Vec<String>,
     subst: HashMap<String, CTy>,
+    /// 当前 impl 块的关联类型绑定：关联类型名 -> 具体 CTy。`Self::Item` 按此回落。
+    assoc_cty: HashMap<String, CTy>,
     out: String,
     lambdas: Vec<(String, String, String)>,
     closure_types: Vec<String>,
@@ -1202,6 +1204,7 @@ fn generate_inner(
         instantiated: std::collections::HashSet::new(),
         mono_bodies: Vec::new(),
         subst: HashMap::new(),
+        assoc_cty: HashMap::new(),
         out: String::new(),
         lambdas: Vec::new(),
         closure_types: Vec::new(),
@@ -1588,6 +1591,12 @@ impl Codegen {
     }
 
     fn cty_of(&mut self, t: &Type) -> Option<CTy> {
+        // 关联类型投影 `Self::Item`：按当前 impl 绑定回落。
+        if let Type::Path { path, args } = t {
+            if args.is_empty() && path.len() == 2 && path[0] == "Self" {
+                return self.assoc_cty.get(&path[1]).cloned();
+            }
+        }
         // 泛型实例化期间，`T` 直接解析成已经推断好的具体类型
         if let Type::Path { path, args } = t {
             if args.is_empty() && path.len() == 1 {
@@ -1960,6 +1969,14 @@ impl Codegen {
 
         for item in &prog.items {
             let Item::Impl(b) = item else { continue };
+            // 关联类型绑定：降低成 CTy，供本 impl 方法签名里的 `Self::Item` 回落。
+            let mut assoc_map: HashMap<String, CTy> = HashMap::new();
+            for ab in &b.assocs {
+                if let Some(c) = self.cty_of(&ab.ty) {
+                    assoc_map.insert(ab.name.clone(), c);
+                }
+            }
+            let saved_assoc = std::mem::replace(&mut self.assoc_cty, assoc_map);
             // `impl Ord for P {}` 是空体标记：先登记，函数体等 typedef 齐了统一生成
             if b.trait_path
                 .as_ref()
@@ -2134,6 +2151,7 @@ impl Codegen {
                     }
                 }
             }
+            self.assoc_cty = saved_assoc;
         }
 
         // `impl Ord for P` 的 `cmp` 签名在 impl 收集完之后补：函数体生成发生在 typedef 段之前，
