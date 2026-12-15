@@ -95,6 +95,47 @@ true\n\
 u16\n\
 144\n\
 144\n\
+18446744073709551615\n\
+true\n\
+0\n\
+18446744073709551615\n\
+9223372036854775807\n\
+5\n\
+101\n\
+300\n\
+9223372036854775808\n\
+9223372036854775807\n\
+7\n\
+9\n\
+5\n\
+81\n\
+9223372036854775808\n\
+1\n\
+-1\n\
+-1\n\
+255\n\
+18446744073709551615\n\
+3\n\
+18446744073709551615\n\
+u=18446744073709551615\n\
+18446744073709551615\n\
+18446744073709551615\n\
+(7, true)\n\
+18446744073709551615\n\
+1\n\
+6\n\
+2\n\
+18446744073709551615\n\
+true\n\
+false\n\
+2\n\
+10\n\
+true\n\
+65\n\
+122\n\
+A\n\
+255\n\
+4294967295\n\
 ";
     let (code, stdout, stderr) = run_case("int_widths.lx");
     assert_eq!(stdout, want, "stderr:\n{stderr}");
@@ -163,6 +204,12 @@ fn int_literal_out_of_range() {
             "u32",
         ),
         (
+            "u64_18446744073709551616",
+            "fn main() {\n    let m: u64 = 18446744073709551616\n}\n",
+            "LX0304",
+            "u64",
+        ),
+        (
             "i32_2147483648",
             "fn main() {\n    let m: i32 = 2147483648\n}\n",
             "LX0304",
@@ -218,12 +265,14 @@ fn int_literal_in_range_ok() {
     let d: u16 = 65535\n\
     let e: i16 = -32768\n\
     let f: isize = 9223372036854775807\n\
+    let h: u64 = 18446744073709551615\n\
     let g: i32 = -2147483648\n\
     println(a + b)\n\
     println(c)\n\
     println(d)\n\
     println(e)\n\
     println(f)\n\
+    println(h)\n\
     println(g)\n\
 }\n";
     let (rc, stderr) = check_src("in_range.lx", src);
@@ -240,13 +289,65 @@ fn neg_on_unsigned_reports_lx0221_only() {
     assert!(!stderr.contains("LX0304"), "stderr:\n{stderr}");
 }
 
-/// `char as u8` 仍是 LX0235（本次不改口径，用负向测试锁住）
+/// `char <-> u8` 已放开（同一字节的位模式重解释）；其它窄整数仍只认 `u32`
+/// 与 `u8`，例如 `char as i8` 继续报 `LX0235`
 #[test]
-fn char_as_u8_still_rejected() {
-    let src = "fn main() {\n    let ch = 'A'\n    println(ch as u8)\n}\n";
-    let (rc, stderr) = check_src("char_u8.lx", src);
+fn char_u8_conversion_allowed_others_rejected() {
+    let ok = "fn main() {\n\
+    let ch = 'A'\n\
+    let b: u8 = ch as u8\n\
+    let back: char = b as char\n\
+    println(b)\n\
+    println(back)\n\
+}\n";
+    let (rc, stderr) = check_src("char_u8_ok.lx", ok);
+    assert_eq!(
+        rc,
+        Some(0),
+        "`char as u8` / `u8 as char` 应通过，stderr:\n{stderr}"
+    );
+
+    let bad = "fn main() {\n\
+    let ch = 'A'\n\
+    println(ch as i8)\n\
+}\n";
+    let (rc, stderr) = check_src("char_i8.lx", bad);
     assert_ne!(rc, Some(0), "stderr:\n{stderr}");
     assert!(stderr.contains("LX0235"), "stderr:\n{stderr}");
+}
+
+/// u64 的 impl 与内建窄/宽整数同口径放开；但 u64 与 i64 不隐式混算，
+/// 无符号也没有 `abs`
+#[test]
+fn u64_impl_works_and_signed_rules_hold() {
+    let ok = "impl u64 {\n\
+    fn twice(&self): u64 {\n\
+        return self + self\n\
+    }\n\
+}\n\
+fn main() {\n\
+    let x: u64 = 5\n\
+    println(x.twice())\n\
+}\n";
+    let (rc, stderr) = run_src("impl_u64.lx", ok);
+    assert_eq!(rc, Some(0), "impl u64 应通过，stderr:\n{stderr}");
+
+    let mixed = "fn main() {\n\
+    let a: i64 = 1\n\
+    let b: u64 = 2\n\
+    println(a + b)\n\
+}\n";
+    let (rc, stderr) = check_src("u64_i64_mix.lx", mixed);
+    assert_ne!(rc, Some(0), "stderr:\n{stderr}");
+    assert!(stderr.contains("LX0211"), "stderr:\n{stderr}");
+
+    let abs = "fn main() {\n\
+    let a: u64 = 1\n\
+    println(a.abs())\n\
+}\n";
+    let (rc, stderr) = check_src("u64_abs.lx", abs);
+    assert_ne!(rc, Some(0), "stderr:\n{stderr}");
+    assert!(stderr.contains("LX0251"), "stderr:\n{stderr}");
 }
 
 /// 临时落一个 .lx 跑 `lx run`（代码生成阶段的诊断得走这条，`lx check` 看不到）

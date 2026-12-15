@@ -128,6 +128,9 @@ fn main() {
 
     // 窄整数上的用户 impl
     impls()
+
+    // u64 真宽度（uint64_t）与 char <-> u8 互换
+    u64_checks()
 }
 
 // 窄整数上的用户 impl（这一轮放开的）：`self` 按真宽度传（C 里是 `uint8_t v_self`），
@@ -183,4 +186,112 @@ fn impls() {
     println(v[0].double())
     let pr = Pair { n: 200, m: 0 }
     println(pr.n.double())
+}
+
+// u64 落地成真正的 uint64_t（改前与 i64 共用 int64_t：MAX 打成 -1、比较与除法
+// 全按有符号、to_string/println 也按符号），以及 `char as u8` 放开。
+struct U64Pair {
+    n: u64,
+    flag: bool
+}
+
+impl u64 {
+    fn twice(&self): u64 {
+        return self + self
+    }
+    fn is_max(&self): bool {
+        return self > 18446744073709551614u64
+    }
+}
+
+fn u64_checks() {
+    let m: u64 = 18446744073709551615
+    let z: u64 = 0
+    // 打印按无符号（改前 -1），比较按无符号（改前 false）
+    println(m)
+    println(m > z)
+    // 同型算术按 2^64 回绕
+    println(m + 1)
+    println(z - 1)
+    println(m / 2)
+    println(m % 10)
+    // 一侧是字面量也留在 u64
+    let u: u64 = 100
+    println(u + 1)
+    println(u * 3)
+    // 移位落在 64 位无符号域
+    println(1u64 << 63)
+    println(m >> 1)
+    // 方法是本类型进出：min/max/clamp/pow（pow 的大底数不能按有符号算）
+    println(7u64.min(9))
+    println(7u64.max(9))
+    println(7u64.clamp(0, 5))
+    println(3u64.pow(4))
+    println(2u64.pow(63))
+    println(m.pow(2))
+    // as 转换：到 i64/i32/u8 截断，从负数 i32 位模式重解释
+    println(m as i64)
+    println(m as i32)
+    println(m as u8)
+    println((-1) as u64)
+    println(3.9 as u64)
+    // 字符串化（to_string 与反引号模板插值）
+    println(to_string(m))
+    println(`u=${m}`)
+    // 字面量赋值右侧也要按左侧类型取宽（不带后缀也不该出 C 警告）
+    let mut x: u64 = 0
+    x = 18446744073709551615
+    println(x)
+    // 数组 / 元组 / 结构体字段
+    let arr: [u64; 2] = [1, 18446744073709551615]
+    println(arr[1])
+    let tp: (u64, bool) = (7, true)
+    println(tp)
+    let up = U64Pair {
+        n: 18446744073709551615,
+        flag: true
+    }
+    println(up.n)
+    // match 字面量模式
+    match x {
+        18446744073709551615 => println(1)
+        _ => println(0)
+    }
+    // for 循环：计数器跟随 64 位无符号
+    let mut sum: u64 = 0
+    for i in 0u64..4u64 {
+        sum = sum + i
+    }
+    println(sum)
+    // Vec<u64> 排序按无符号比较（MAX 必须排在最后）
+    let mut v: Vec<u64> = Vec::new()
+    v.push(18446744073709551615)
+    v.push(2)
+    v.push(100)
+    v.sort()
+    println(v[0])
+    println(v[2])
+    // Map/Set 用 u64 键
+    let mut mp: Map<u64, i32> = Map::new()
+    mp.insert(18446744073709551615, 7)
+    println(mp.get(18446744073709551615).is_some())
+    println(mp.get(1).is_some())
+    let mut st: Set<u64> = Set::new()
+    st.insert(18446744073709551615)
+    st.insert(2)
+    st.insert(18446744073709551615)
+    println(st.len())
+    // u64 上的用户 impl
+    println((5u64).twice())
+    println(m.is_max())
+
+    // char <-> u8：同一字节的位模式重解释（char 仍有符号单字节）
+    let ch: char = 'A'
+    println(ch as u8)
+    println('z' as u8)
+    let back: char = (ch as u8) as char
+    println(back)
+    let c255: char = 255u8 as char
+    println(c255 as u8)
+    println(c255 as u32)
 }
