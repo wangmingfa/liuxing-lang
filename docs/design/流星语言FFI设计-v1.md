@@ -1,3 +1,23 @@
+---
+AIGC:
+  Label: "1"
+  ContentProducer: 001191340100MA8QP9WJ5400000
+  ProduceID: 95c6f63d-6c80-4d6b-adcf-447581959295:0d48a84b-4a1b-442f-bcbd-709b2bca34fd
+  ReservedCode1: ""
+  ContentPropagator: 001191340100MA8QP9WJ5400000
+  PropagateID: 95c6f63d-6c80-4d6b-adcf-447581959295:0d48a84b-4a1b-442f-bcbd-709b2bca34fd
+  ReservedCode2: ""
+---
+---
+AIGC:
+  Label: "1"
+  ContentProducer: 001191340100MA8QP9WJ5400000
+  ProduceID: 95c6f63d-6c80-4d6b-adcf-447581959295:0d48a84b-4a1b-442f-bcbd-709b2bca34fd
+  ReservedCode1: ""
+  ContentPropagator: 001191340100MA8QP9WJ5400000
+  PropagateID: 95c6f63d-6c80-4d6b-adcf-447581959295:0d48a84b-4a1b-442f-bcbd-709b2bca34fd
+  ReservedCode2: ""
+---
 # 流星语言 FFI 设计 v1
 
 > 本文件是**设计稿**，只回答「FFI 怎么做、先定什么、哪些要拍板」，不改语法、不改语义、不动代码。
@@ -13,7 +33,7 @@
 4. **三条已定案护栏不能推翻**：外部库内存不属托管堆、必须 `defer` 释放（DESIGN §24.6）；FFI 指针默认不 `share`，跨线程要 `unsafe share` 显式担责（资源规范 §17.2）；持有裸指针的类型必须在类型文档声明所有权且 `drop()` 只释放一次（§7.5）。
 5. **分期落地**：阶段 0 构建配置基建（前置）→ 阶段 1 只做 C99 声明生成 + 符号重命名 + 标量 ABI（跑通 `printf`/`getpid`）→ 阶段 2 字符串/指针 ABI + 所有权注解 → 阶段 3 闭包交互 + 线程注册 + 函数指针兼容（DESIGN §24 三个待定）。先验证通路，难的所有权/回调后置。
 6. **成本判断**：TASKS.md 标「大」。标量通路成本低（后端已是 C99），成本几乎全在「配置基建 + sema 所有权契约 + codegen 全调用点按名重排」三块；闭包/线程/回调是另一个量级，别和前两阶段捆绑。
-7. **本轮又挖出六处没被标记的空白，其中两处比 P1–P7 更根本**：①`*T` 在语法层根本不存在（`Type`/`Ty` 都没有指针种类），但 §3.2/§4 都在引用它（P8）；②GC 虽是**非移动** mark-sweep，但「不搬家」≠「不回收」，`borrow` 实参必须跨 extern 调用压 GC 根（P9）。另有 `owned` 与 move/`defer` 的边界（P10）、错误映射细则（P11）、struct 按值 ABI 白名单（P12）、symbol 去重（P13），以及两份设计文档对 GC 的口径矛盾（P14，而它正是 P2 的前提）。详见 §8.1。
+7. **本轮又挖出六处没被标记的空白，其中两处比 P1–P7 更根本**：①`*T` 在语法层根本不存在（`Type`/`Ty` 都没有指针种类），但 §3.2/§4 都在引用它（P8，**已定稿 `Ptr<T>` 方案**）；②GC 虽是**非移动** mark-sweep，但「不搬家」≠「不回收」，`borrow` 实参必须跨 extern 调用压 GC 根（P9）。另有 `owned` 与 move/`defer` 的边界（P10）、错误映射细则（P11）、struct 按值 ABI 白名单（P12）、symbol 去重（P13），以及两份设计文档对 GC 的口径矛盾（P14，**已裁决以 DESIGN 为准**）。详见 §8.1。
 
 ## 1. 现状与护栏
 
@@ -72,7 +92,7 @@ extern "c" fn c_send_key_in_window(
 - OS 归一化：`MOON_HOST_OS` 透传优先、`process.platform` 兜底，统一映射成 `macos/windows/linux`，兼容 `darwin`/`win32` 别名。
 - 编译器方言：`clang/gcc` 用 `-framework Cocoa`/`-lobjc`，MSVC 用 `.lib` + `link.exe`；同一 flag 不能通用。
 
-### 1.4 口径冲突：GC 到底是不是非移动（P14，P2 的前提）
+### 1.4 口径冲突：GC 到底是不是非移动（P14，**已裁决**）
 
 | 出处 | 原话 | 判断 |
 | --- | --- | --- |
@@ -82,7 +102,11 @@ extern "c" fn c_send_key_in_window(
 
 代码侧证据：`codegen.rs:2684` 的 `lx_gc_hdr` 对象头、`:2774` 的 `lx_gc_mark` 标记阶段、`csplit.rs` 的托管缓冲区——都是 tracing + 非移动的实现。
 
-**为什么这不是措辞问题**：`borrow` 的安全性完全建立在「GC 回收时不搬动对象」之上。若对象会移动，§5.1 的借用论证要整体重写。建议以 DESIGN 为准，把资源规范那行改为「GC（本规范不展开，见 DESIGN §13）」。
+**为什么这不是措辞问题**：`borrow` 的安全性完全建立在「GC 回收时不搬动对象」之上。若对象会移动，§5.1 的借用论证要整体重写。
+
+**裁决（已落地）**：以 DESIGN 为准——lx 使用**非移动（non-moving）Mark-Sweep tracing GC**：对象不搬动，但会被回收。资源规范 v1.1 第 37 行已改写为「GC 实现细节（非移动 Mark-Sweep tracing，见 DESIGN §13）」，矛盾消除。
+
+这条裁决的直接后果：① `borrow` 的「不搬家」前提成立，P2 可以走强落地；② 但「不搬家 ≠ 不回收」，所以 P9 的调用期根保护不能省。
 
 ## 2. 目标与非目标
 
@@ -120,7 +144,7 @@ extern fn send_key(title: &str, key: &str, mods: i32, down: i32) -> i32;
 | 属性 | 语义 | 落地强度（待定） |
 | --- | --- | --- |
 | `borrow = [names...]` | C 侧只读借用、不保存指针；不转移所有权，调用后 lx 仍持有 | 弱：纯文档 + lint；强：sema 据此放宽 `&str` 借用检查 |
-| `owned = [names...]` | 所有权移交 C 侧，lx 不再释放；可传 `*T`/句柄（`*T` 语法层尚不存在，见 P8） | 强：sema 标记该参数「已移动」，与现有 move 语义一致（细则见 P10） |
+| `owned = [names...]` | 所有权移交 C 侧，lx 不再释放；可传 `Ptr<T>`（规格见 §8.1 P8） | 强：sema 标记该参数「已移动」，与现有 move 语义一致（细则见 P10） |
 | 默认（未标注） | 标量按值传递；指针/`&str` 类型**要求显式标注**，否则拒绝生成 | 强制：缺标注即拒绝生成 |
 
 `borrow` 的落地强度是核心分歧：
@@ -138,7 +162,7 @@ extern fn send_key(title: &str, key: &str, mods: i32, down: i32) -> i32;
 | `f32/f64` | `float/double` | 值 | 直接对应 |
 | `bool` | `int` 或 `_Bool`（**待拍板 P3**） | 值 | MoonUI 侧多用 `Int32` 传 0/1，建议 v1 映射 `int` 并显式归一化 0/1 |
 | `str` / `&str` | `lx_str` 整体，或 `const char* + int64_t` 两段 | 视契约 | 见 §5 |
-| `*T` / 外部句柄 | `void*` 或具体指针类型 | 值 | 默认不 `share`（§17.2），须 `borrow`/`owned` 标注；**语法层目前无此类型，见 P8** |
+| `*T` / 外部句柄 | `void*` 或具体指针类型 | 值 | 默认不 `share`（§17.2），须 `borrow`/`owned` 标注；**统一写作 `Ptr<T>`，规格见 §8.1 P8（已定稿）** |
 | `()` / 无返回 | `void` | — | — |
 
 **待拍板 P3（bool）** 与 **待拍板 P4（str 传法）** 见 §5。
@@ -278,27 +302,65 @@ BuildSpec {
 | P5 | 配置节名/形状 | `[[native]]` + `[native.build.target]` 等，属性名可换 | 先定结构，名可议 |
 | P6 | MSVC 支持 | v1 只 GCC/clang；或 v1 含 MSVC | 只 GCC/clang，Windows 走 MinGW/Clang-Cl |
 | P7 | 错误映射 | FFI 失败 → `Result` 还是 `panic` | 贴「Result 为主」，由包装函数决定；细则拆解见 P11 |
-| P8 | 指针/句柄类型表示 | A) 新 `Ptr<T>` 不透明句柄；B) `u64` 承载；C) `#[ffi]` 内隐式 `void*` | A（B 在 32 位会截断指针，C 让 P10 无处落地） |
+| P8 | 指针/句柄类型表示 | A) 新 `Ptr<T>` 不透明句柄；B) `u64` 承载；C) `#[ffi]` 内隐式 `void*` | **已定：A**。语法复用泛型路径（parser 零改动），`Ty::Ptr` 独立；完整规格见 §8.1 |
 | P9 | `borrow` 实参的调用期 GC 根 | A) 调用点自动压根；B) sema 拒绝非变量实参 | A |
 | P10 | `owned` 与 move/`defer` 边界 | 见 §8.1 四个子问题 | 按已移动处理、拒 Copy、复用 `LX0201`、禁双重释放 |
 | P11 | FFI 错误映射细则 | 见 §8.1 四行表 | 不自动映射返回码；`NULL`→`Option<Ptr<T>>`；标准 `FfiError` |
 | P12 | struct/枚举按值跨 FFI | A) 只允许纯标量字段；B) 一律禁止 | A（布局天然与 C 一致，见 §8.1） |
 | P13 | `extern fn` 可见性与符号去重 | 见 §8.1 四行表 | 沿用可见性规则；按 symbol 去重；异签名同符号报错 |
-| P14 | GC 口径裁决（P2 的前提） | 以 DESIGN（非移动 tracing）为准 / 以资源规范为准 | 以 DESIGN 为准，改资源规范那行措辞 |
+| P14 | GC 口径裁决（P2 的前提） | 以 DESIGN（非移动 tracing）为准 / 以资源规范为准 | **已定：以 DESIGN 为准**，已改资源规范那行措辞（§1.4） |
 
 ### 8.1 本轮新增空白的选项与后果
 
-#### P8 指针 / 句柄类型表示（最根本，先于 §3/§4 定稿）
+#### P8 指针 / 句柄类型表示（**已定稿：方案 A**，先于 §3/§4）
 
 现状：`Type`（`ast.rs:620`）只有 `Path/Ref/Array/Slice/Tuple/Fn/Dyn/Never`；`Ty`（`sema.rs:115`）只有 `Unit/Never/Bool/Char/Int/Float/Str/Named/Ref/Array/Slice/Tuple/Fn/Param/Future/Error`。**两处都没有指针/句柄种类**，而 §3.2、§4 已经在引用 `*T`。
 
 | 选项 | 说明 | 代价 | 后果 |
 | --- | --- | --- | --- |
-| A `Ptr<T>` 不透明句柄 | 只可传参、比较、判空、交还释放；不解引用、不做指针算术 | 动 `Type`/`Ty`/`render`/codegen 四处 | 语义最干净；`share` 推导与 `defer` 释放都有明确落点；`FILE*`/`sqlite3*` 能直接表达 |
+| **A `Ptr<T>` 不透明句柄（已选）** | 只可传参、返回、比较、判空、移动；不解引用、不做指针算术 | 动 `Ty` / `render` / `is_share` / codegen 四处（**parser 零改动**，见下） | 语义最干净；`share` 推导与 `defer` 释放都有明确落点；`FILE*`/`sqlite3*` 能直接表达 |
 | B 句柄用 `u64` 承载 | 学 fd 的做法 | 零改动 | 32 位平台指针宽度会被截断（实错）；任意整数可当句柄混用，类型安全全丢 |
 | C `#[ffi]` 内隐式 `void*` | 只在 extern 声明里出现 | parser 改动最小 | 形成「半私有类型」，sema 无法做 move/share 推理，P10 无处落地 |
 
-建议 A。
+##### P8 定稿规格
+
+**语法：`Ptr<T>` 复用泛型路径，parser 与 tree-sitter 零改动。**
+
+这是本轮最重要的实现洞察：`Vec<T>`/`Option<T>`/`Result<T,E>` 在语法层都只是普通的 `Type::Path { path:["Vec"], args:[T] }`，识别发生在 sema 里按名字特判（`sema.rs:2593` 的 `"Vec"` 分支、`:715` 的 `install_builtin_types`）。`Ptr<T>` 走同一条路径即可，**不需要新关键字、不需要动 `ty_core`、不需要动 `grammar.js`**。
+
+**类型表示：独立为 `Ty::Ptr(Box<Ty>)`，不并入 `Ty::Named`。**
+
+理由：`is_share`（`sema.rs:9822`）是穷举 match，独立变体会**强制**编译器提醒每个需要决策的位置（share、移动、诊断），不会像 `Named` 那样静默落到通用分支；也为将来 open 裸指针运算留了落点。语法层的 `Path{name:"Ptr"}` 在 sema 入口处转成 `Ty::Ptr`。
+
+| 能力 | 允许 | 说明 |
+| --- | --- | --- |
+| 传参 / 返回 | ✅ | extern 声明的参数与返回类型 |
+| 比较相等 / 判空 | ✅ | 判空走 `Option<Ptr<T>>` |
+| 存入 struct 字段 / 容器元素 | ✅ | `Vec<Ptr<T>>` 合法 |
+| 移动 | ✅ | 不 `Copy`，见下 |
+| 解引用 `*p` | ❌ `LX0316` | 不透明句柄不暴露 pointee |
+| 指针算术 / 索引 | ❌ `LX0317` | 同上 |
+| 缺泛型实参 `Ptr` | ❌ `LX0318` | 句柄类型必须带 `T`（`Ptr<Unit>` 可作「纯地址」） |
+| 从整数铸造 | ❌ 不提供 | 只能由 `#[ffi]` 声明的 C 函数产出，防止野生指针 |
+
+- **`Copy`**：`Ptr<T>` **不是 `Copy`**。C 里复制 `FILE*` 是常见操作，但 lx 无法知道哪个副本负责释放，默认 Copy 会直接埋双重释放。v1 不提供 `.dup()`；需要共享就传 `&Ptr<T>`。
+- **`share`**：`is_share` 加 `Ty::Ptr(_) => false`，与资源规范 §17.2「FFI 指针默认不 share」一致；跨线程必须 `unsafe share`。
+- **codegen**：`CTy::Ptr` 统一发 `void*`（擦掉 `T`）。不用 `T*` 的理由：泛型实参在 C 侧未必有对应类型，且 `sqlite3*` 这类不完全类型在 lx 里本来就是个不透明名字；`void*` 免去隐式转换告警。`Ptr<Unit>` 与 `Ptr<T>` 在 C 侧同形，靠 lx 侧类型区分。
+- **可空**：C 的 `NULL` 用 `Option<Ptr<T>>` 表达；v1 不做 niche 优化（`None`/`Some` 仍是两级 enum），布局代价交给后续。
+- **释放**：包装类型持有 `Ptr<X>`，`close()`/`defer` 里调 `extern fn x_free(p: Ptr<X>)`；`owned` 参数传出去后 lx 侧不再负责（P10）。
+
+**实现时机：FFI 阶段 2。** 本稿定的是口径；按本仓库「口径未定的语法别先写 parser」（TASKS.md 第 50 行 P2 条同一原则）的规矩，代码与 extern 通路一起落，不单独先加一个无产出路径的类型。
+
+**阶段 2 实现清单**（含验证，均不超过 ~10 行改动）：
+
+| 位置 | 改动 |
+| --- | --- |
+| `sema.rs` 类型解析入口 | `Path{name:"Ptr", args:[T]}` → `Ty::Ptr(T)`；校验实参个数（`LX0318`） |
+| `sema.rs` `Ty` 的 `render()` | 加 `Ty::Ptr(t) => format!("Ptr<{}>", t.render())` |
+| `sema.rs:9822` `is_share` | 加 `Ty::Ptr(_) => false` |
+| `sema.rs` 一元/二元运算检查 | `Deref`、算术、索引遇到 `Ty::Ptr` 报 `LX0316`/`LX0317` |
+| `codegen.rs` `CTy` 枚举 | 加 `CTy::Ptr`，映射到 `"void*"` |
+| 测试 | `cargo test -p lx` 加三个负向例（解引用、算术、缺实参）+ 一个正向例（传参与比较） |
 
 #### P9 `borrow` 实参的调用期 GC 根保护（安全缺口）
 
