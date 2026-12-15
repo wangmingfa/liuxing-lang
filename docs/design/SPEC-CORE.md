@@ -200,6 +200,16 @@ bound          = path ;
 同名报 `LX0231`。`type` 是上下文关键字（不在词法关键字表里：只在项位置、后跟标识符时解析成别名声明），
 仍可作为普通标识符（如 `let type = …`）。
 
+`#[derive(Eq, Ord, Display)]` 写在 `struct` / `enum` 声明前（可叠多行、可与 `pub`/`copy` 混用），
+解析出口（`lower_struct_methods` 之后）展开成等价的合成 `impl`，后续语义/代码生成按普通 `impl` 处理：
+`Display` 生成 `fn to_string(&self): str`，`Eq` 生成 `fn eq(&self, other: &T): bool`，`Ord` 生成空体 `impl Ord for T {}`
+（比较函数由代码生成按字段声明顺序产出）。v1 只支持**非泛型、具名字段**的 `struct` / `enum`（泛型或元组结构体报 `LX0311`），
+`Ord` 只支持 `struct`（enum 报 `LX0249`）。默认 `Display` 格式：具名 struct 为 `Name { f: v, ... }`（零字段为 `Name`），
+枚举为 `E::V`、`E::V(a, b)`、`E::V { f: v }`（零字段变体不带括号）。`Eq` 逐字段/逐变体比较，字段限标量
+（整数/浮点/`bool`/`char`/`str`）或已实现 `Eq`/`Ord` 的具名类型，其它类型（数组/元组/引用/`Vec` 等）报 `LX0244`。
+未知/重复/空列表/缺括号的 derive 报 `LX0310`；`#[derive(...)]` 只能用在 `struct`/`enum` 前，其它位置报 `LX0281`。
+合成 `impl` 不进入 `lx doc` 输出；与手写方法同名冲突按重复定义 `LX0231`。
+
 ## 3.2 语句
 
 ```ebnf
@@ -1151,3 +1161,4 @@ Source → Lexer → Parser → AST
 | LX0272 | `use` 的路径无法解析（没有同名函数、类型或常量） | §10 |
 | LX0273 | `use ... as 别名` 暂未实现 | §10 |
 | LX0304 | 整数字面量超出目标类型范围 | §4.1 第 5 条 |
+| LX0311 | `#[derive(...)]` v1 不支持泛型类型或元组结构体 | §3.1 |

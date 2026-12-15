@@ -500,6 +500,9 @@ pub struct Checker {
     in_drop_body: usize,
     /// async 上下文深度（§16 E0520；async fn 体检查期间 >0）
     in_async: usize,
+    /// 正在检查 `#[derive(Eq)]` 展开出来的 `eq` 方法体：字段不可比较的错误
+    /// 已由 `check_derive_eq_impls` 带字段名报过，这里不重复报 `LX0244`。
+    in_derived_eq_body: bool,
     /// 当前正在检查的 async fn 名（§16.2 E0402 直接递归检查）
     cur_async_fn: Option<String>,
     /// §16.6/§17.3：executor 任务闭包（spawn/spawn_blocking/spawn_thread 体）
@@ -608,6 +611,7 @@ impl Checker {
             in_defer: 0,
             in_drop_body: 0,
             in_async: 0,
+            in_derived_eq_body: false,
             cur_async_fn: None,
             task_body_depth: 0,
             await_points: Vec::new(),
@@ -634,6 +638,7 @@ impl Checker {
         self.lower_aliases();
         self.signatures(prog);
         self.check_ord_impls(prog);
+        self.check_derive_eq_impls(prog);
         self.drop_analysis(prog);
         self.bodies(prog);
         self.resolve_borrows();
@@ -1468,6 +1473,96 @@ impl Checker {
         }
     }
 
+    /// 校验 `#[derive(Eq)]` 展开出来的字段比较：生成的 `eq` 方法逐字段写
+    /// `self.f == other.f`，所以字段类型必须真的能用 `==` 落成可编译的 C。
+    ///
+    /// 比 `comparable` 更严：数组、元组、引用在 sema 层虽算 Eq（`==` 会放行），
+    /// 但 codegen 对它们落的是 C 的 `==`（数组恒 false、元组/结构体直接编译失败），
+    /// 所以派生 Eq 的字段只放行标量/`str` 与已实现 `Eq`/`Ord` 的具名类型。
+    fn check_derive_eq_impls(&mut self, prog: &Program) {
+        for item in &prog.items {
+            match item {
+                Item::Mod(m) => {
+                    let dummy = Program {
+                        items: m.items.clone().unwrap_or_default(),
+                        pkg_deps: Vec::new(),
+                        pkg_prefixes: Vec::new(),
+                    };
+                    self.mod_path.push(m.name.clone());
+                    self.check_derive_eq_impls(&dummy);
+                    self.mod_path.pop();
+                }
+                Item::Impl(b) => {
+                    let is_eq = b.derived
+                        && b.trait_path
+                            .as_ref()
+                            .and_then(|p| p.last())
+                            .is_some_and(|s| s == "Eq");
+                    if !is_eq {
+                        continue;
+                    }
+                    let tgens = impl_block_generics(b);
+                    let target = self.lower_ty(&b.target, &tgens, b.target_span());
+                    let Ty::Named { name, .. } = &target else {
+                        continue;
+                    };
+                    if let Some(info) = self.structs.get(name).cloned() {
+                        for (fname, fty) in &info.fields {
+                            if !self.eq_derive_field_ok(fty) {
+                                self.err_at(
+                                    "LX0244",
+                                    format!(
+                                        "`#[derive(Eq)]` 的字段 `{fname}: {}` 不支持派生相等比较（可用：整数/浮点/bool/char/str，以及已实现 Eq/Ord 的 struct/enum）",
+                                        fty.render()
+                                    ),
+                                    info.span,
+                                );
+                            }
+                        }
+                    } else if let Some(info) = self.enums.get(name).cloned() {
+                        for (vname, fields) in &info.variants {
+                            let list: Vec<(String, Ty)> = match fields {
+                                VarFields::Unit => Vec::new(),
+                                VarFields::Tuple(ts) => ts
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, t)| (i.to_string(), t.clone()))
+                                    .collect(),
+                                VarFields::Struct(fs) => fs.clone(),
+                            };
+                            for (fname, fty) in &list {
+                                if !self.eq_derive_field_ok(fty) {
+                                    self.err_at(
+                                        "LX0244",
+                                        format!(
+                                            "`#[derive(Eq)]` 的变体 `{vname}` 字段 `{fname}: {}` 不支持派生相等比较（可用：整数/浮点/bool/char/str，以及已实现 Eq/Ord 的 struct/enum）",
+                                            fty.render()
+                                        ),
+                                        info.span,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// 派生 `Eq` 的字段可用性：只放行 codegen 真能比较的类型。
+    fn eq_derive_field_ok(&self, t: &Ty) -> bool {
+        match t {
+            Ty::Int(_) | Ty::Float(_) | Ty::Char | Ty::Bool | Ty::Str => true,
+            Ty::Named { name, args } if args.is_empty() => self
+                .trait_impls
+                .get(name)
+                .is_some_and(|v| v.iter().any(|x| x == "Eq" || x == "Ord")),
+            Ty::Error => true,
+            _ => false,
+        }
+    }
+
     /// 字段级别的 Ord 可用性：只做一层判定，嵌套 struct 的合法性由它自己的
     /// `impl Ord` 负责（`trait_impls` 此时已完整）。
     fn ord_field_ok(&self, t: &Ty) -> bool {
@@ -1534,9 +1629,19 @@ impl Checker {
                     let tgens = impl_block_generics(b);
                     let target = self.lower_ty(&b.target, &tgens, b.target_span());
                     let tbounds = generic_bounds(&b.generics);
+                    let derived_eq = b.derived
+                        && b.trait_path
+                            .as_ref()
+                            .and_then(|p| p.last())
+                            .is_some_and(|s| s == "Eq");
+                    let saved = self.in_derived_eq_body;
+                    if derived_eq {
+                        self.in_derived_eq_body = true;
+                    }
                     for m in &b.methods {
                         self.check_fn(m, Some(target.clone()), &tgens, &tbounds);
                     }
+                    self.in_derived_eq_body = saved;
                 }
                 Item::Const(c) => {
                     self.cur_span = Span::default();
@@ -4995,7 +5100,7 @@ impl Checker {
                 let l = self.read_arg_expect(lhs, None);
                 let r = self.read_arg_expect(rhs, Some(&l));
                 self.eq_or_report(&r, &l, "比较两边的类型不一致");
-                if !self.comparable(&l) {
+                if !self.comparable(&l) && !self.in_derived_eq_body {
                     self.cur_span = lhs.span;
                     self.err(
                         "LX0244",

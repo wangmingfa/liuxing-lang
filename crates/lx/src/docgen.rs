@@ -304,6 +304,10 @@ fn emit_items(items: &[Item], lines: &[&str], level: usize, out: &mut String) {
                 bullets(out, &body);
             }
             Item::Impl(i) => {
+                // `#[derive(...)]` 展开出来的合成 impl 不在手册里重复展示
+                if i.derived {
+                    continue;
+                }
                 section(out, level, &sig_impl(i), String::new());
                 // 方法各自成小节（方法体是 `FnDecl`，带 span，能挂上 `///`）
                 let methods: Vec<Item> = i.methods.iter().cloned().map(Item::Fn).collect();
