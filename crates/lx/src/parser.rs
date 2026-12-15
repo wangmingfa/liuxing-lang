@@ -2217,6 +2217,11 @@ impl Parser<'_, '_> {
                 self.bump();
                 Ok(Expr::new(ExprKind::Char(c), sp))
             }
+            Tok::Byte(b) => {
+                let sp = self.span();
+                self.bump();
+                Ok(Expr::new(ExprKind::Byte(b), sp))
+            }
             Tok::True => {
                 let sp = self.span();
                 self.bump();

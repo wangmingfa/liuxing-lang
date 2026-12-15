@@ -1,0 +1,82 @@
+// Unicode 字符串口径：`char` 是 32 位码点、`s[i]` 是 u8 字节、
+// `chars()` 返回 Vec<char>、`to_bytes()` 返回 Vec<u8>、`b'x'` 是 u8 字面量。
+// 这几条是同一轮改的，逐条钉在这里。
+
+fn main() {
+    // 1. char 是 32 位码点：非 ASCII 字面量编得过、打印得出、as u32 就是码点
+    println('中')
+    println('中' as u32)
+    println('A' as u32)
+    println('✨' as u32)
+
+    // 2. u32 as char 是位模式重解释：1~4 字节的 UTF-8 都能编
+    println(20013u32 as char)
+    println(128169u32 as char)
+    println(0u32 as char == '\0')
+
+    // 3. u8 as char 是无损升（U+0000..=U+00FF）
+    println(65u8 as char)
+    println((228u8 as char) as u32)
+
+    // 4. 字节字面量 b'x'：值域 0..=255，类型 u8，转义与 char 同口径
+    println(b'a')
+    println(b'\n')
+    println(b'\t')
+    println(b'\'')
+    println(b'\\')
+    println(b'\u{FF}')
+
+    // 5. len 是字节数、len_chars 是码点数
+    println("中文abc".len())
+    println("中文abc".len_chars())
+    println("中文✨".len())
+    println("中文✨".len_chars())
+    println("".len())
+    println("".len_chars())
+
+    // 6. s[i] 取第 i 个字节（u8），不是第 i 个字符
+    println("中"[0])
+    println("中"[1])
+    println("中"[2])
+    println("abc"[1])
+
+    // 7. chars() 返回 Vec<char>：元素是字符本身，不是码点数字
+    let cs = "中文✨".chars()
+    println(cs.len())
+    println(cs[0])
+    println(cs[1])
+    println(cs[2])
+    println(cs[2] as u32)
+
+    // 8. to_bytes() 返回 Vec<u8>：逐字节可读可算
+    let bs = "中".to_bytes()
+    println(bs.len())
+    println(bs[0])
+    println(bs[0] as u32)
+
+    // 9. str::from_chars 做 UTF-8 编码，与 chars() 互为逆运算
+    println(str::from_chars(cs) == "中文✨")
+    println(str::from_chars("abc".chars()))
+
+    // 10. 非法码点（代理区）落成 U+FFFD，而不是产出坏字节
+    let mut bad: Vec<char> = Vec::new()
+    bad.push(0xD800u32 as char)
+    bad.push(97u32 as char)
+    let fixed = str::from_chars(bad)
+    println(fixed.len())
+    println(fixed == "\u{FFFD}a")
+
+    // 11. 切片按字节、边界落在字符边界上
+    println("中文abc"[0..3])
+    println("中文abc"[3..6])
+    println("中文abc"[6..])
+
+    // 12. is_ascii 看字节：任何非 ASCII 字节都算 false
+    println("abc".is_ascii())
+    println("中文".is_ascii())
+    println("café".is_ascii())
+
+    // 13. char 进模板插值走 Display，编码成 UTF-8 而不是取低字节
+    let c = '中'
+    println(`${c}!`)
+}

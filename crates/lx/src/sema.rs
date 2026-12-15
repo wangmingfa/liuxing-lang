@@ -4536,6 +4536,7 @@ impl Checker {
             }
             ExprKind::Str(_) => Ty::Str,
             ExprKind::Char(_) => Ty::Char,
+            ExprKind::Byte(_) => Ty::Int(IntTy::U8),
             ExprKind::Bool(_) => Ty::Bool,
             ExprKind::Path(p) => self.path_value(p),
             ExprKind::SelfExpr => {
@@ -5754,6 +5755,23 @@ impl Checker {
                     }
                 };
             }
+            // 内建 `str::from_chars(cs)`：`chars()` 的逆运算，码点序列编码回 UTF-8 串
+            if p.len() == 2 && p[0] == "str" && p[1] == "from_chars" {
+                if args.len() != 1 {
+                    self.err("LX0210", "`str::from_chars` 需要 1 个参数");
+                    for a in args {
+                        let _ = self.expr(a, None);
+                    }
+                    return Ty::Str;
+                }
+                let want = Ty::Named {
+                    name: "Vec".into(),
+                    args: vec![Ty::Char],
+                };
+                let got = self.expr(&args[0], Some(&want));
+                self.eq_or_report(&got, &want, "`str::from_chars` 需要一个 `Vec<char>`");
+                return Ty::Str;
+            }
             if p.len() == 2 && p[0] == "Map" && p[1] == "new" {
                 if !args.is_empty() {
                     self.err("LX0210", "`Map::new` 不接受参数");
@@ -6555,6 +6573,31 @@ impl Checker {
                 self.eq_or_report(&at, &want, "`hash` 的 seed 必须是 `u64`");
             }
             return Ty::Int(IntTy::U64);
+        }
+        // `char` 的 Unicode 判定与简单大小写映射：表在 codegen 里（`lx_case_*`），
+        // 这里只登记签名。`is_*` 用「有反方向映射」近似 Rust 的字母大小写属性。
+        if matches!(deref, Ty::Char) {
+            match name {
+                "to_uppercase" | "to_lowercase" => {
+                    if !args.is_empty() {
+                        self.err("LX0210", format!("`{name}` 不接受参数"));
+                    }
+                    if let Some((local, path)) = self.place_path(base) {
+                        self.access(local, path, AccessKind::Read);
+                    }
+                    return Ty::Char;
+                }
+                "is_uppercase" | "is_lowercase" | "is_whitespace" => {
+                    if !args.is_empty() {
+                        self.err("LX0210", format!("`{name}` 不接受参数"));
+                    }
+                    if let Some((local, path)) = self.place_path(base) {
+                        self.access(local, path, AccessKind::Read);
+                    }
+                    return Ty::Bool;
+                }
+                _ => {}
+            }
         }
         if matches!(deref, Ty::Str) {
             match name {
@@ -8839,7 +8882,9 @@ impl Checker {
             Ty::Named { name, args } if name == "Vec" && args.len() == 1 => args[0].clone(),
             // `m[k]`：键值容器的下标是**键**，取出来的是值类型
             Ty::Named { name, args } if name == "Map" && args.len() == 2 => args[1].clone(),
-            Ty::Str => Ty::Char,
+            // `s[i]` 取第 i 个**字节**（UTF-8 编码下的字节值），所以是 `u8` 不是 `char`：
+            // `char` 是 32 位码点，把单字节塞进去只会得到 U+00E4 这种假码点。
+            Ty::Str => Ty::Int(IntTy::U8),
             Ty::Error => Ty::Error,
             other => {
                 self.err("LX0230", format!("{} 不能被下标访问", other.render()));
@@ -9236,9 +9281,11 @@ impl Checker {
             (Int(_), Int(_)) | (Int(_), Float(_)) | (Float(_), Int(_)) | (Float(_), Float(_)) => {
                 true
             }
+            // `char` 是 32 位 Unicode 标量值，与 `u32` 同宽：两个方向都是位模式重解释
             (Char, Int(IntTy::U32)) | (Int(IntTy::U32), Char) => true,
-            // `char` 是单字节（有符号位模式），与 `u8` 互换是同一字节的重解释
-            (Char, Int(IntTy::U8)) | (Int(IntTy::U8), Char) => true,
+            // 字节升成码点（U+0000..=U+00FF）无损；反向 `char as u8` 会把码点截成
+            // 一个字节，几乎总是 bug，所以不放行——真要低字节就写 `(c as u32) & 0xFF`
+            (Int(IntTy::U8), Char) => true,
             _ => false,
         }
     }

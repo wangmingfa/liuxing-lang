@@ -189,7 +189,7 @@ fn impls() {
 }
 
 // u64 落地成真正的 uint64_t（改前与 i64 共用 int64_t：MAX 打成 -1、比较与除法
-// 全按有符号、to_string/println 也按符号），以及 `char as u8` 放开。
+// 全按有符号、to_string/println 也按符号），以及 `char` 是 32 位码点。
 struct U64Pair {
     n: u64,
     flag: bool
@@ -285,13 +285,14 @@ fn u64_checks() {
     println((5u64).twice())
     println(m.is_max())
 
-    // char <-> u8：同一字节的位模式重解释（char 仍有符号单字节）
+    // char 是 32 位 Unicode 标量值：`char as u32` 就是码点本身，`u8 as char`
+    // 是 U+0000..=U+00FF 的无损升；反向 `char as u8` 会截断码点，不放行
     let ch: char = 'A'
-    println(ch as u8)
-    println('z' as u8)
-    let back: char = (ch as u8) as char
+    println(ch as u32)
+    println('中' as u32)
+    let back: char = 20013u32 as char
     println(back)
     let c255: char = 255u8 as char
-    println(c255 as u8)
     println(c255 as u32)
+    println('中')
 }

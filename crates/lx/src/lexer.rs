@@ -24,6 +24,8 @@ pub enum Tok {
         dedent: bool,
     },
     Char(char),
+    /// `b'x'`：单字节字面量，值域 `0..=255`，类型 `u8`。
+    Byte(u8),
 
     // 关键字
     Fn,
@@ -134,6 +136,7 @@ impl Tok {
             Tok::Str(_) => "字符串字面量".to_string(),
             Tok::Template { .. } => "模板字符串".to_string(),
             Tok::Char(_) => "字符字面量".to_string(),
+            Tok::Byte(_) => "字节字面量".to_string(),
             Tok::Newline => "换行".to_string(),
             Tok::Eof => "文件结尾".to_string(),
             other => format!("`{}`", other.text()),
@@ -234,6 +237,7 @@ impl Tok {
             Str(_) => "字符串",
             Template { .. } => "模板字符串",
             Char(_) => "字符",
+            Byte(_) => "字节",
         }
     }
 }
@@ -401,9 +405,14 @@ impl Lexer<'_, '_> {
                         self.string_lit(start)
                     }
                 }
+                // `b'x'`：`b` 只是前缀标记，值仍由 `char_lit` 解（含转义），再按 0..=255 收窄
+                b'b' if self.peek_at(1) == Some(b'\'') => {
+                    self.pos += 1;
+                    self.char_lit(start, true)
+                }
                 b'd' if self.peek_at(1) == Some(b'`') => self.template_lit(start, true),
                 b'`' => self.template_lit(start, false),
-                b'\'' => self.char_lit(start),
+                b'\'' => self.char_lit(start, false),
                 b'0'..=b'9' => self.number(start),
                 b'a'..=b'z' | b'A'..=b'Z' | b'_' => self.ident(start),
                 _ => self.punct(start),
@@ -692,7 +701,7 @@ impl Lexer<'_, '_> {
         );
     }
 
-    fn char_lit(&mut self, start: usize) {
+    fn char_lit(&mut self, start: usize, is_byte: bool) {
         self.pos += 1;
         let mut value: Option<char> = None;
         let mut closed = false;
@@ -728,13 +737,34 @@ impl Lexer<'_, '_> {
         }
         let span = self.sp(start, self.pos);
         match value {
-            Some(c) if closed => self.add(Tok::Char(c), start),
+            Some(c) if closed => {
+                if is_byte {
+                    // 字节字面量只收 0..=255：`b'中'` 是码点 0x4E2D，装不进一个字节
+                    let cp = c as u32;
+                    if cp > 0xFF {
+                        self.diags.push(Diag::new(
+                            "LX0004",
+                            format!("字节字面量只能是 0..=255，`b'{c}'` 是 U+{cp:04X}"),
+                            span,
+                        ));
+                        self.add(Tok::Byte(0), start);
+                    } else {
+                        self.add(Tok::Byte(cp as u8), start);
+                    }
+                } else {
+                    self.add(Tok::Char(c), start)
+                }
+            }
             _ => {
                 self.diags
                     .push(Diag::new("LX0004", "字符字面量不合法", span));
                 let end = self.pos;
                 self.tokens.push(Token {
-                    tok: Tok::Char('\0'),
+                    tok: if is_byte {
+                        Tok::Byte(0)
+                    } else {
+                        Tok::Char('\0')
+                    },
                     span: self.sp(start, end),
                 });
             }

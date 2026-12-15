@@ -50,11 +50,11 @@ fn impl_str_overrides_builtin_chars() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
     let want = "0\n\
-                3 97 98 99\n\
-                3 27969 26143 65\n\
-                1 233\n\
-                3 26085 26412 35486\n\
-                1 127881\n\
+                3 a b c\n\
+                3 流 星 A\n\
+                1 é\n\
+                3 日 本 語\n\
+                1 🎉\n\
                 impl-std: OK\n";
     assert_eq!(stdout, want, "stderr:\n{stderr}");
 }

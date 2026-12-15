@@ -7,22 +7,33 @@
 //   加载顺序上 core 先注册、用户后注册，所以用户写同名 `impl str` 可以覆盖这里。
 //
 // 两个必须记住的字节层细节：
-// 1. `s[i]` 是 `char`（单字节、有符号），`char as u32` 会符号扩展，
-//    取无符号字节要 `(s[i] as u32) & 0xFF`；
+// 1. `s[i]` 是 `u8`（第 i 个**字节**，0..=255），要按字节处理就直接比 `b'\n'` 这种
+//    字节字面量；想拿码点用 `chars()` / `core_utf8_decode`，别指望下标；
 // 2. `s.len()` 是 `usize`，和 `i64` 一起算时必须显式 `as i64`。
 
 // ASCII 大写转小写（只动 A-Z），供大小写不敏感比较用
-fn core_fold_byte(c: char): u32 {
-    let b = (c as u32) & 0xFF
+fn core_fold_byte(b: u8): u32 {
+    let b = b as u32
     if b >= 65 && b <= 90 {
         return b + 32
     }
     return b
 }
 
-// 内建 `trim` 系列的空白集（只认 ASCII，非 ASCII 原样保留）
-fn core_is_ws(c: char): bool {
-    return c == ' ' || c == '\t' || c == '\n' || c == '\r'
+// 内建 `trim` 系列与 `split_whitespace` 的空白集：Unicode White_Space 的 25 个码点
+// （U+0009..=U+000D、U+0020、U+0085、U+00A0、U+1680、U+2000..=U+200A、U+2028、
+// U+2029、U+202F、U+205F、U+3000），压缩成 11 条判定
+fn core_is_ws_cp(cp: u32): bool {
+    if cp == 0x20 || (cp >= 0x09 && cp <= 0x0D) {
+        return true
+    }
+    if cp == 0x85 || cp == 0xA0 || cp == 0x1680 {
+        return true
+    }
+    if cp >= 0x2000 && cp <= 0x200A {
+        return true
+    }
+    return cp == 0x2028 || cp == 0x2029 || cp == 0x202F || cp == 0x205F || cp == 0x3000
 }
 
 // `s` 从 `i` 开始是否完整匹配 `pat`（调用方保证 i 不越界）
@@ -64,13 +75,13 @@ fn core_index_of(s: str, pat: str): i64 {
 
 impl str {
     // UTF-8 解码成码点；坏字节按 U+FFFD 替换，不报错
-    fn chars(&self): Vec<u32> {
-        let mut out: Vec<u32> = Vec::new()
+    fn chars(&self): Vec<char> {
+        let mut out: Vec<char> = Vec::new()
         let n = self.len() as i64
         let mut i: i64 = 0
         while i < n {
             let (cp, step) = core_utf8_decode(self, i)
-            out.push(cp)
+            out.push(cp as char)
             i = i + step
         }
         return out
@@ -83,9 +94,9 @@ impl str {
         let mut i: i64 = 0
         let mut start: i64 = 0
         while i <= n {
-            if i == n || self[i] == '\n' {
+            if i == n || self[i] == b'\n' {
                 let mut end = i
-                if end > start && self[end - 1] == '\r' {
+                if end > start && self[end - 1] == b'\r' {
                     end = end - 1
                 }
                 if i < n || end > start {
@@ -98,14 +109,22 @@ impl str {
         return out
     }
 
-    // 按分隔符非重叠切分，保留空段；空分隔符整串作一段
+    // 按分隔符非重叠切分，保留空段。空分隔符按码点切（对齐 Rust）：
+    // `"abc".split("")` → `["", "a", "b", "c", ""]`，首尾各有一个空段
     fn split(&self, sep: str): Vec<str> {
         // 单出口：借用检查不做流敏感分割，多出口会让 `out` 被标成已移动
         let mut out: Vec<str> = Vec::new()
         let n = self.len() as i64
         let m = sep.len() as i64
         if m == 0 {
-            out.push(self)
+            out.push("")
+            let mut i: i64 = 0
+            while i < n {
+                let (cp, step) = core_utf8_decode(self, i)
+                out.push(self[i..i + step])
+                i = i + step
+            }
+            out.push("")
         } else {
             let mut i: i64 = 0
             let mut done = false
@@ -149,7 +168,7 @@ impl str {
     }
 
     // 最多切出 `count` 段，剩下的整段留在最后一段（Rust `splitn`）；
-    // `count == 0` 空，`count == 1` 整串一段。空分隔符沿用 `split` 的约定：整串作一段
+    // `count == 0` 空，`count == 1` 整串一段。空分隔符按码点边界切，口径同 `split`
     fn splitn(&self, count: usize, sep: str): Vec<str> {
         // 单出口：借用检查不做流敏感分割，多出口会让 `out` 被标成已移动
         let mut out: Vec<str> = Vec::new()
@@ -158,7 +177,24 @@ impl str {
         let total = count as i64
         if total > 0 {
             if m == 0 {
-                out.push(self)
+                if total == 1 {
+                    out.push(self)
+                } else {
+                    let mut left = total - 1
+                    out.push("")
+                    let mut i: i64 = 0
+                    while i < n && left > 1 {
+                        let (cp, step) = core_utf8_decode(self, i)
+                        out.push(self[i..i + step])
+                        i = i + step
+                        left = left - 1
+                    }
+                    if left == 1 {
+                        out.push(self[i..n])
+                    } else {
+                        out.push("")
+                    }
+                }
             } else {
                 let mut left = total
                 let mut i: i64 = 0
@@ -185,17 +221,26 @@ impl str {
         return out
     }
 
-    // 逐字节去掉头尾满足 `f` 的字节，等价 Rust `trim_matches` 的闭包版。
-    // 注意 `char` 是单字节：只对 ASCII 安全，多字节字符可能被从中间切开
+    // 按码点去掉头尾满足 `f` 的码点（Rust `trim_matches` 的闭包版）。
+    // 整个码点一起跳，不会把多字节字符切成半个
     fn trim_matches(&self, f: fn(char): bool): str {
         let n = self.len() as i64
         let mut lo: i64 = 0
-        while lo < n && f(self[lo]) {
-            lo = lo + 1
+        while lo < n {
+            let (cp, step) = core_utf8_decode(self, lo)
+            if !f(cp as char) {
+                break
+            }
+            lo = lo + step
         }
-        let mut hi: i64 = n
-        while hi > lo && f(self[hi - 1]) {
-            hi = hi - 1
+        let mut hi: i64 = lo
+        let mut i: i64 = lo
+        while i < n {
+            let (cp, step) = core_utf8_decode(self, i)
+            if !f(cp as char) {
+                hi = i + step
+            }
+            i = i + step
         }
         return self[lo..hi]
     }
@@ -204,35 +249,55 @@ impl str {
     fn trim_start_matches(&self, f: fn(char): bool): str {
         let n = self.len() as i64
         let mut lo: i64 = 0
-        while lo < n && f(self[lo]) {
-            lo = lo + 1
+        while lo < n {
+            let (cp, step) = core_utf8_decode(self, lo)
+            if !f(cp as char) {
+                break
+            }
+            lo = lo + step
         }
         return self[lo..n]
     }
 
     fn trim_end_matches(&self, f: fn(char): bool): str {
         let n = self.len() as i64
-        let mut hi: i64 = n
-        while hi > 0 && f(self[hi - 1]) {
-            hi = hi - 1
+        let mut hi: i64 = 0
+        let mut i: i64 = 0
+        while i < n {
+            let (cp, step) = core_utf8_decode(self, i)
+            if !f(cp as char) {
+                hi = i + step
+            }
+            i = i + step
         }
         return self[0..hi]
     }
 
+    // 按码点去头尾空白：整个码点一起跳，不会把多字节字符切一半
     fn trim_start(&self): str {
         let n = self.len() as i64
         let mut lo: i64 = 0
-        while lo < n && core_is_ws(self[lo]) {
-            lo = lo + 1
+        while lo < n {
+            let (cp, step) = core_utf8_decode(self, lo)
+            if !core_is_ws_cp(cp) {
+                break
+            }
+            lo = lo + step
         }
         return self[lo..n]
     }
 
+    // 尾部要从后往前跳，但 UTF-8 反向解码麻烦：正向扫一遍，记住最后一个非空白码点的结尾
     fn trim_end(&self): str {
         let n = self.len() as i64
-        let mut hi: i64 = n
-        while hi > 0 && core_is_ws(self[hi - 1]) {
-            hi = hi - 1
+        let mut hi: i64 = 0
+        let mut i: i64 = 0
+        while i < n {
+            let (cp, step) = core_utf8_decode(self, i)
+            if !core_is_ws_cp(cp) {
+                hi = i + step
+            }
+            i = i + step
         }
         return self[0..hi]
     }
@@ -285,18 +350,26 @@ impl str {
     // replace / repeat / to_upper / to_lower 由 codegen 内建实现（单次分配 + 线性复制，O(n)）。
     // 别在这里加同名 impl：impl 会盖住内建，退化成逐段拼接的 O(n²)（repeat 曾踩过，见 486ea17）。
 
-    // 按任意 ASCII 空白切分，忽略连续空白，首尾不产生空段
+    // 按 Unicode 空白切分，忽略连续空白，首尾不产生空段
     fn split_whitespace(&self): Vec<str> {
         let mut out: Vec<str> = Vec::new()
         let n = self.len() as i64
         let mut i: i64 = 0
         while i < n {
-            while i < n && core_is_ws(self[i]) {
-                i = i + 1
+            while i < n {
+                let (cp, step) = core_utf8_decode(self, i)
+                if !core_is_ws_cp(cp) {
+                    break
+                }
+                i = i + step
             }
             let start = i
-            while i < n && !core_is_ws(self[i]) {
-                i = i + 1
+            while i < n {
+                let (cp, step) = core_utf8_decode(self, i)
+                if core_is_ws_cp(cp) {
+                    break
+                }
+                i = i + step
             }
             if i > start {
                 out.push(self[start..i])
@@ -346,7 +419,7 @@ impl str {
         let n = self.len() as i64
         let mut i: i64 = 0
         while i < n {
-            if ((self[i] as u32) & 0xFF) >= 128 {
+            if self[i] >= 128 {
                 return false
             }
             i = i + 1
@@ -367,13 +440,13 @@ impl str {
         return cnt
     }
 
-    // 字节序列（0–255 的无符号值）；元素是 u32（接口早于 u8 落地，先不改签名）
-    fn to_bytes(&self): Vec<u32> {
-        let mut out: Vec<u32> = Vec::new()
+    // 字节序列（0–255 的无符号值）
+    fn to_bytes(&self): Vec<u8> {
+        let mut out: Vec<u8> = Vec::new()
         let n = self.len() as i64
         let mut i: i64 = 0
         while i < n {
-            out.push((self[i] as u32) & 0xFF)
+            out.push(self[i])
             i = i + 1
         }
         return out
@@ -403,7 +476,7 @@ impl str {
 // 解出一个码点，返回 (码点, 消耗字节数)；形状校验与内建 `lx_utf8_decode` 一致
 fn core_utf8_decode(s: str, i: i64): (u32, i64) {
     let n = s.len() as i64
-    let b0 = (s[i] as u32) & 0xFF
+    let b0 = s[i] as u32
     if b0 < 0x80 {
         return (b0, 1_i64)
     }
@@ -427,7 +500,7 @@ fn core_utf8_decode(s: str, i: i64): (u32, i64) {
     let mut cp: u32 = b0 & mask
     let mut k: i64 = 1
     while k < len {
-        let cc = (s[i + k] as u32) & 0xFF
+        let cc = s[i + k] as u32
         if (cc & 0xC0) != 0x80 {
             return (0xFFFD, 1_i64)
         }

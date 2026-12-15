@@ -33,15 +33,18 @@ fn main() {
     println(zero.len())
     let many = "a,b,c".splitn(9, ",")
     println(many.join("+"))
-    // 空分隔符沿用 split 的约定：整串一段
+    // 空分隔符按码点边界切：首尾各一个空段
     let empty = "abc".splitn(4, "")
     println(empty.len())
-    println(empty[0])
+    println(empty.join("|"))
 
-    // trim_matches 三件套：按谓词修剪，只动两端
+    // trim_matches 三件套：按谓词修剪，只动两端；谓词收 char，按码点跳
     println("--x--".trim_matches((c) => c == '-'))
     println("--x--".trim_start_matches((c) => c == '-'))
     println("--x--".trim_end_matches((c) => c == '-'))
     println("xxxx".trim_matches((c) => c == 'x').len())
     println("a--b".trim_matches((c) => c == '-'))
+    // 多字节字符整体跳，不会切成半个
+    println("中文".trim_matches((c) => c == '中'))
+    println("中文".trim_end_matches((c) => c == '文'))
 }

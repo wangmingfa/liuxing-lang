@@ -132,10 +132,10 @@ false\n\
 10\n\
 true\n\
 65\n\
-122\n\
-A\n\
+20013\n\
+中\n\
 255\n\
-4294967295\n\
+中\n\
 ";
     let (code, stdout, stderr) = run_case("int_widths.lx");
     assert_eq!(stdout, want, "stderr:\n{stderr}");
@@ -289,31 +289,36 @@ fn neg_on_unsigned_reports_lx0221_only() {
     assert!(!stderr.contains("LX0304"), "stderr:\n{stderr}");
 }
 
-/// `char <-> u8` 已放开（同一字节的位模式重解释）；其它窄整数仍只认 `u32`
-/// 与 `u8`，例如 `char as i8` 继续报 `LX0235`
+/// `char` 是 32 位码点：`char as u32` / `u32 as char` 双向位模式重解释，
+/// `u8 as char` 无损升；反向 `char as u8` 会截掉高位码点，不放行
 #[test]
-fn char_u8_conversion_allowed_others_rejected() {
+fn char_u32_conversion_allowed_u8_downcast_rejected() {
     let ok = "fn main() {\n\
     let ch = 'A'\n\
-    let b: u8 = ch as u8\n\
-    let back: char = b as char\n\
-    println(b)\n\
+    let cp: u32 = ch as u32\n\
+    let back: char = cp as char\n\
+    let up: char = 200u8 as char\n\
+    println(cp)\n\
     println(back)\n\
+    println(up as u32)\n\
 }\n";
-    let (rc, stderr) = check_src("char_u8_ok.lx", ok);
+    let (rc, stderr) = check_src("char_u32_ok.lx", ok);
     assert_eq!(
         rc,
         Some(0),
-        "`char as u8` / `u8 as char` 应通过，stderr:\n{stderr}"
+        "`char as u32` / `u32 as char` / `u8 as char` 应通过，stderr:\n{stderr}"
     );
 
-    let bad = "fn main() {\n\
-    let ch = 'A'\n\
-    println(ch as i8)\n\
-}\n";
-    let (rc, stderr) = check_src("char_i8.lx", bad);
-    assert_ne!(rc, Some(0), "stderr:\n{stderr}");
-    assert!(stderr.contains("LX0235"), "stderr:\n{stderr}");
+    for (name, expr) in [
+        ("char_u8.lx", "ch as u8"),
+        ("char_i8.lx", "ch as i8"),
+        ("char_i32.lx", "ch as i32"),
+    ] {
+        let bad = format!("fn main() {{\n    let ch = 'A'\n    println({expr})\n}}\n");
+        let (rc, stderr) = check_src(name, &bad);
+        assert_ne!(rc, Some(0), "`{expr}` 应报错，stderr:\n{stderr}");
+        assert!(stderr.contains("LX0235"), "`{expr}` stderr:\n{stderr}");
+    }
 }
 
 /// u64 的 impl 与内建窄/宽整数同口径放开；但 u64 与 i64 不隐式混算，

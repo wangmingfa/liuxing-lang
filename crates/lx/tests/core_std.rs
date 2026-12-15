@@ -59,9 +59,10 @@ false
 4
 1
 0
-1
-a
-1
+3
+|a|
+2
+4
 3
 [abc]
 0
@@ -85,10 +86,10 @@ true
 false
 false
 4
-27969
-26143
-10024
-97
+流
+星
+✨
+a
 ABC
 abc 中文
 ";
@@ -452,6 +453,72 @@ a
 99
 35
 99
+";
+    assert_eq!(stdout, want, "stderr:\n{stderr}");
+}
+
+/// `char` 是 32 位码点、`s[i]` 是 u8 字节、`chars()` 返回 `Vec<char>`、
+/// `to_bytes()` 返回 `Vec<u8>`、`b'x'` 是 u8 字面量：同一轮口径改动一起钉住
+#[test]
+fn core_unicode_str_expectation() {
+    let entry = repo_root().join("tests/core/unicode_str.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = "\
+中
+20013
+65
+10024
+中
+💩
+true
+A
+228
+97
+10
+9
+39
+92
+255
+9
+5
+9
+3
+0
+0
+228
+184
+173
+98
+3
+中
+文
+✨
+10024
+3
+228
+228
+true
+abc
+4
+true
+中
+文
+abc
+true
+false
+false
+中!
 ";
     assert_eq!(stdout, want, "stderr:\n{stderr}");
 }
@@ -1124,13 +1191,15 @@ a-b,c
 a,b,c
 0
 a+b+c
-1
-abc
+4
+|a|b|c
 x
 x--
 --x
 0
 a--b
+文
+中
 ";
     assert_eq!(stdout, want, "stderr:\n{stderr}");
 }

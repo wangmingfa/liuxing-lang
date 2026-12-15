@@ -7,18 +7,18 @@
 // 这里只验证「impl 覆盖后结果仍然正确」。
 //
 // 语言细节（与 shadow_str.lx 同源）：
-// - `s[i]` 是 `char`（单字节、有符号），`char as u32` 会符号扩展，取无符号字节要 `& 0xFF`；
-// - `char as u8` 不允许（LX0235），只能先转 u32 再掩码；
+// - `s[i]` 是 `u8`（UTF-8 第 i 个字节），直接当数字用，不用再 `& 0xFF`；
+// - `chars()` 的元素类型是 `char`（32 位码点），`u32 as char` 就是位模式重解释；
 // - 方法之间可以互相调用（`self.decode_at(i)`），但别在内层调同名方法，会无限递归。
 
 impl str {
-    fn chars(&self): Vec<u32> {
-        let mut out: Vec<u32> = Vec::new()
+    fn chars(&self): Vec<char> {
+        let mut out: Vec<char> = Vec::new()
         let mut i: i64 = 0
         let n = self.len() as i64
         while i < n {
             let (cp, step) = self.decode_at(i)
-            out.push(cp)
+            out.push(cp as char)
             i = i + step
         }
         return out
@@ -26,7 +26,7 @@ impl str {
 
     fn decode_at(&self, i: i64): (u32, i64) {
         let n = self.len() as i64
-        let b0 = (self[i] as u32) & 0xFF
+        let b0 = self[i] as u32
         if b0 < 0x80 {
             return (b0, 1_i64)
         }
@@ -51,7 +51,7 @@ impl str {
         let mut cp: u32 = b0 & mask
         let mut k: i64 = 1
         while k < len {
-            let cc = (self[i + k] as u32) & 0xFF
+            let cc = self[i + k] as u32
             if (cc & 0xC0) != 0x80 {
                 return (0xFFFD, 1_i64)
             }
