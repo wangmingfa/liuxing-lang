@@ -2426,9 +2426,24 @@ impl Parser<'_, '_> {
     fn struct_lit(&mut self, path: Path) -> PResult<Expr> {
         self.expect(Tok::LBrace, "`{`")?;
         let mut fields = Vec::new();
+        let mut rest = None;
         loop {
             self.separators();
             if self.eat(&Tok::RBrace) {
+                break;
+            }
+            // 函数式更新 `T { ..base, f: v }`：`..` 收尾，之后不得再有字段
+            if self.eat(&Tok::DotDot) {
+                rest = Some(Box::new(self.expr()?));
+                self.separators();
+                self.eat(&Tok::Comma);
+                self.separators();
+                if !self.eat(&Tok::RBrace) {
+                    return self.error(
+                        "LX1001",
+                        "`..基值` 之后不能再写字段：`..` 表示「其余字段都从基值搬」，必须放在最后",
+                    );
+                }
                 break;
             }
             let name = self.ident("字段名")?;
@@ -2445,7 +2460,7 @@ impl Parser<'_, '_> {
             self.expect(Tok::RBrace, "`}`")?;
             break;
         }
-        Ok(self.node(ExprKind::StructLit { path, fields }, self.prev_span()))
+        Ok(self.node(ExprKind::StructLit { path, fields, rest }, self.prev_span()))
     }
 
     // ---- 闭包 ------------------------------------------------------------

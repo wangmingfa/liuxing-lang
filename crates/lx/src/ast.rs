@@ -515,6 +515,9 @@ pub enum ExprKind {
     StructLit {
         path: Path,
         fields: Vec<FieldInit>,
+        /// 函数式更新 `T { ..base, f: v }`：没显式给出的字段从 `base` 搬移。
+        /// 只允许写在字段列表末尾，`..base` 之后不得再有字段。
+        rest: Option<Box<Expr>>,
     },
     Range {
         lo: Option<Box<Expr>>,
@@ -1141,7 +1144,7 @@ fn dump_expr(d: &mut Dumper, depth: usize, e: &Expr) {
             d.line(depth, "Await");
             dump_expr(d, depth + 1, base);
         }
-        ExprKind::StructLit { path, fields } => {
+        ExprKind::StructLit { path, fields, rest } => {
             d.line(depth, format!("StructLit {}", path.join("::")));
             for f in fields {
                 match &f.value {
@@ -1151,6 +1154,10 @@ fn dump_expr(d: &mut Dumper, depth: usize, e: &Expr) {
                     }
                     None => d.line(depth + 1, format!("Field {} (shorthand)", f.name)),
                 }
+            }
+            if let Some(r) = rest {
+                d.line(depth + 1, "Rest");
+                dump_expr(d, depth + 2, r);
             }
         }
         ExprKind::Group(inner) => {
