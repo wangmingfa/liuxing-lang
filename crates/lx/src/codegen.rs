@@ -42,6 +42,8 @@ enum CTy {
     /// 32 位无符号：`u32` 落地成真正的 `uint32_t`
     U32,
     I64,
+    /// 64 位无符号：`u64` 落地成真正的 `uint64_t`
+    U64,
     F64,
     Bool,
     Char,
@@ -96,6 +98,7 @@ impl CTy {
             CTy::U16 => "uint16_t".into(),
             CTy::U32 => "uint32_t".into(),
             CTy::I64 => "int64_t".into(),
+            CTy::U64 => "uint64_t".into(),
             CTy::F64 => "double".into(),
             CTy::Bool => "bool".into(),
             CTy::Char => "char".into(),
@@ -131,14 +134,22 @@ impl CTy {
     fn is_num(&self) -> bool {
         matches!(
             self,
-            CTy::I8 | CTy::I16 | CTy::I32 | CTy::I64 | CTy::U8 | CTy::U16 | CTy::U32 | CTy::F64
+            CTy::I8
+                | CTy::I16
+                | CTy::I32
+                | CTy::I64
+                | CTy::U8
+                | CTy::U16
+                | CTy::U32
+                | CTy::U64
+                | CTy::F64
         )
     }
 
     fn is_int(&self) -> bool {
         matches!(
             self,
-            CTy::I8 | CTy::I16 | CTy::I32 | CTy::I64 | CTy::U8 | CTy::U16 | CTy::U32
+            CTy::I8 | CTy::I16 | CTy::I32 | CTy::I64 | CTy::U8 | CTy::U16 | CTy::U32 | CTy::U64
         )
     }
 
@@ -387,6 +398,7 @@ fn builtin_impl_cty(name: &str) -> Option<CTy> {
         "bool" => Some(CTy::Bool),
         "i32" => Some(CTy::I32),
         "i64" => Some(CTy::I64),
+        "u64" => Some(CTy::U64),
         "u32" => Some(CTy::U32),
         "i8" => Some(CTy::I8),
         "i16" => Some(CTy::I16),
@@ -405,6 +417,7 @@ fn builtin_impl_key_cty(c: &CTy) -> Option<&'static str> {
         CTy::Bool => Some("bool"),
         CTy::I32 => Some("i32"),
         CTy::I64 => Some("i64"),
+        CTy::U64 => Some("u64"),
         CTy::U32 => Some("u32"),
         CTy::I8 => Some("i8"),
         CTy::I16 => Some("i16"),
@@ -751,6 +764,12 @@ fn unwind_reads(e: &Expr, in_defer: bool, out: &mut UnwindReads) {
             }
         }
         ExprKind::OrElse { operand, block } => {
+            unwind_reads(operand, in_defer, out);
+            unwind_block(block, in_defer, out);
+        }
+        // `catch` 的 catch 分支本身在展开路径上跑（接住 panic 之后），
+        // 但它的求值不是 defer 体，按普通表达式走即可；左侧同理。
+        ExprKind::Catch { operand, block, .. } => {
             unwind_reads(operand, in_defer, out);
             unwind_block(block, in_defer, out);
         }
@@ -1399,6 +1418,7 @@ fn mangle_ty(t: &CTy) -> String {
         CTy::I16 => "i16".into(),
         CTy::I32 => "i32".into(),
         CTy::I64 => "i64".into(),
+        CTy::U64 => "u64".into(),
         CTy::U8 => "u8".into(),
         CTy::U16 => "u16".into(),
         CTy::U32 => "u32".into(),
@@ -1455,7 +1475,8 @@ fn scalar_of(name: &str) -> Option<CTy> {
         "u8" => CTy::U8,
         "u16" => CTy::U16,
         "u32" => CTy::U32,
-        "i64" | "u64" => CTy::I64,
+        "i64" => CTy::I64,
+        "u64" => CTy::U64,
         // v0 只支持 64 位目标，所以 `isize`/`usize` 都折成 `int64_t`；
         // `usize` 暂且保持有符号（core 里有 47 处在当 i64 用），见 README 类型表。
         "isize" | "usize" => CTy::I64,
@@ -1883,7 +1904,7 @@ impl Codegen {
             let Some((key, sym, self_cty)) = self.impl_target_parts(&b.target) else {
                 self.err(
                     "LX0251",
-                    "代码生成暂不支持该 impl 目标类型（内建类型支持 str/char/bool/i8/i16/i32/u8/u16/u32/i64/f64；isize/usize 与 i64 同型，暂不支持）",
+                    "代码生成暂不支持该 impl 目标类型（内建类型支持 str/char/bool/i8/i16/i32/i64/u8/u16/u32/u64/f64；isize/usize 与 i64 同型，暂不支持）",
                     Span::default(),
                 );
                 continue;
@@ -2442,6 +2463,14 @@ static void lx_slot_exit(lx_unwind_frame *f) {\n\
              static lx_str lx_str_from_i64(int64_t v) {\n\
                  char buf[32];\n\
                  int n = snprintf(buf, sizeof buf, \"%lld\", (long long)v);\n\
+                 char *p = lx_gc_new((size_t)n + 1);\n\
+                 if (!p) { fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }\n\
+                 memcpy(p, buf, (size_t)n + 1);\n\
+                 return (lx_str){ p, n };\n\
+             }\n\
+             static lx_str lx_str_from_u64(uint64_t v) {\n\
+                 char buf[32];\n\
+                 int n = snprintf(buf, sizeof buf, \"%llu\", (unsigned long long)v);\n\
                  char *p = lx_gc_new((size_t)n + 1);\n\
                  if (!p) { fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }\n\
                  memcpy(p, buf, (size_t)n + 1);\n\
@@ -10803,6 +10832,145 @@ static void __N___clear(__N__ *m) {
         out
     }
 
+    /// `expr catch (e) { … }`（错误路径设计稿 §4.2）：自带降落垫的语句表达式。
+    ///
+    /// 生成形状：
+    ///
+    /// ```text
+    /// __extension__ ({
+    ///     <T> _v;                                  /* 结果槽，两条路径都先写后读 */
+    ///     lx_unwind_frame _lx_cN;
+    ///     _lx_cN.prev = lx_unwind_top;
+    ///     lx_unwind_top = &_lx_cN;
+    ///     if (lx_setjmp(_lx_cN.jb) == 0) {
+    ///         _v = <左侧表达式>;
+    ///         lx_unwind_top = _lx_cN.prev;
+    ///     } else {
+    ///         lx_panic_note(&_lx_rep);
+    ///         lx_unwind_top = _lx_cN.prev;
+    ///         lx_panicking = 0;                    /* 只在 catch 入口复位 */
+    ///         _v = <catch 块>;
+    ///     }
+    ///     _v;
+    /// })
+    /// ```
+    ///
+    /// 三个踩准的点（§4.2）：`lx_panicking = 0` 只在 else 分支入口；结果槽不必
+    /// `volatile`（长跳转后先赋值再读，不存在残值）；绑定 `e` 直接映到
+    /// `lx_panic_msg`（GC 根持有、不复制、也不产生要登记根的栈槽）。
+    fn gen_catch_value(
+        &mut self,
+        e: &Expr,
+        operand: &Expr,
+        bind: Option<&str>,
+        block: &Block,
+        expected: Option<CTy>,
+    ) -> (String, Option<CTy>) {
+        // 类型来源三选一：期望类型 → 左值静态类型 → catch 块的尾类型。
+        // 最后一档兜的是「左侧发散」`{ return 5 } catch { 0 }`：左值没有值类型，
+        // 而 sema 已按「发散时整体取块类型」定过口径（§4.1 规则 2）。
+        let vt = match expected
+            .clone()
+            .or_else(|| self.peek_ty(operand))
+            .or_else(|| self.peek_block_tail(block))
+        {
+            Some(t) => t,
+            None => {
+                self.err(
+                    "LX0251",
+                    "代码生成无法推断 `catch` 左值的类型（给 `let` 加类型标注）",
+                    e.span,
+                );
+                CTy::I32
+            }
+        };
+        let unit = matches!(vt, CTy::Unit);
+        let arr = match &vt {
+            CTy::Array(elem, Some(n)) => Some((elem.c(), *n)),
+            _ => None,
+        };
+        let fid = self.block_id;
+        self.block_id += 1;
+        let ind = self.indent();
+        let inner = format!("{ind}    ");
+        let mut out = String::from("__extension__ ({\n");
+        if !unit {
+            match &arr {
+                // 数组不能整体赋值：声明带维长，落值走 memcpy
+                Some((elem, n)) => {
+                    let _ = writeln!(out, "{inner}{elem} _v{fid}[{n}];");
+                }
+                None => {
+                    let _ = writeln!(out, "{inner}{} _v{fid};", vt.c_slot());
+                }
+            }
+        }
+        let _ = writeln!(out, "{inner}lx_unwind_frame _lx_c{fid};");
+        let _ = writeln!(out, "{inner}_lx_c{fid}.prev = lx_unwind_top;");
+        let _ = writeln!(out, "{inner}lx_unwind_top = &_lx_c{fid};");
+        let _ = writeln!(out, "{inner}if (lx_setjmp(_lx_c{fid}.jb) == 0) {{");
+        // 左侧表达式按「本层已经压栈」生成：体内 `return` / `break` / `?`
+        // 靠 `fr_stack` 里这一层把 `lx_unwind_top` 一起退掉，否则会把死帧
+        // 留在链上，后续 panic 一跳就跳进已返回的栈。
+        let saved_env = self.env.clone();
+        let saved_var_expr = self.var_expr.clone();
+        let saved_var_cell = self.var_cell.clone();
+        self.fr_stack.push(FrCtx {
+            token: String::new(),
+            fields: Vec::new(),
+            frameless: false,
+        });
+        self.depth += 1;
+        let (x, xt) = self.expr_expect(operand, if unit { None } else { Some(vt.clone()) });
+        self.depth -= 1;
+        self.fr_stack.pop();
+        self.depth += 1;
+        if unit {
+            let _ = writeln!(out, "{inner}    {x};");
+        } else if let Some((elem, _)) = &arr {
+            let _ = writeln!(
+                out,
+                "{inner}    memcpy((void *)_v{fid}, (const void *)({x}), sizeof(_v{fid}));"
+            );
+            let _ = elem;
+        } else {
+            let _ = writeln!(out, "{inner}    _v{fid} = {};", coerce(&xt, &vt, x));
+        }
+        let _ = writeln!(out, "{inner}    lx_unwind_top = _lx_c{fid}.prev;");
+        let _ = writeln!(out, "{inner}}} else {{");
+        let _ = writeln!(out, "{inner}    lx_panic_note(&_lx_rep);");
+        let _ = writeln!(out, "{inner}    lx_unwind_top = _lx_c{fid}.prev;");
+        let _ = writeln!(out, "{inner}    lx_panicking = 0;");
+        if let Some(name) = bind {
+            // 载荷直接借用 `lx_panic_msg`（GC 根持有，不复制、也没有新的栈槽要登记根）
+            self.env.insert(name.to_string(), CTy::Str);
+            self.var_expr
+                .insert(name.to_string(), "lx_panic_msg".into());
+        }
+        let (bx, bt) =
+            self.gen_block_value(block, if unit { None } else { Some(vt.clone()) }, e.span);
+        if unit {
+            let _ = writeln!(out, "{inner}    {bx};");
+        } else if arr.is_some() {
+            let _ = writeln!(
+                out,
+                "{inner}    memcpy((void *)_v{fid}, (const void *)({bx}), sizeof(_v{fid}));"
+            );
+        } else {
+            let _ = writeln!(out, "{inner}    _v{fid} = {};", coerce(&bt, &vt, bx));
+        }
+        self.depth -= 1;
+        self.env = saved_env;
+        self.var_expr = saved_var_expr;
+        self.var_cell = saved_var_cell;
+        let _ = writeln!(out, "{inner}}}");
+        if !unit {
+            let _ = writeln!(out, "{inner}_v{fid};");
+        }
+        out.push_str(&format!("{ind}}})"));
+        (out, Some(vt))
+    }
+
     /// 把块当表达式求值（match 分支 `{ ... }` / 块值）
     /// 末尾未写分号的表达式作为值，整体是 GNU 语句表达式。
     fn gen_block_value(
@@ -11101,8 +11269,14 @@ static void __N___clear(__N__ *m) {
             }
             StmtKind::Assign { place, op, value } => {
                 self.mark_moves_in_expr(value);
-                let (l, _) = self.expr(place);
-                let (r, _) = self.expr(value);
+                let (l, lt) = self.expr(place);
+                // 赋值的右侧按左侧类型取宽：`v[1] = 18446744073709551615` 字面量
+                // 必须落成 `UINT64_C(...)`，否则在 C 里当有符号字面量报溢出警告
+                let (r, _) = if lt.is_some() {
+                    self.expr_expect(value, lt)
+                } else {
+                    self.expr(value)
+                };
                 let o = match op {
                     AssignOp::Assign => "=",
                     AssignOp::Add => "+=",
@@ -12598,12 +12772,17 @@ static void __N___clear(__N__ *m) {
     }
 
     fn variant_def_in(&self, ename: &str, path: &[String]) -> Option<(String, usize, VariantDef)> {
-        if path.len() != 2 {
-            return None;
-        }
+        // 枚举名由调用方从值的 C 类型给出，所以短写（`Row`，只有一段）和全名
+        // （`Kind::Row`，两段）都能落到同一张变体表上；构造位置不带枚举名的
+        // 表达式仍走 `path.len() != 2` 的老路（那里没有值类型可依）。
+        let vname = match path.len() {
+            1 => path[0].clone(),
+            2 => path[1].clone(),
+            _ => return None,
+        };
         let full = self.qualified_type_name(ename)?;
         let def = self.enums.get(&full)?;
-        let idx = def.variants.iter().position(|v| v.name == path[1])?;
+        let idx = def.variants.iter().position(|v| v.name == vname)?;
         Some((full, idx, def.variants[idx].clone()))
     }
 
@@ -13203,6 +13382,7 @@ static void __N___clear(__N__ *m) {
                 | CTy::I32
                 | CTy::U32
                 | CTy::I64
+                | CTy::U64
                 | CTy::F64
                 | CTy::Bool
                 | CTy::Char
@@ -13739,6 +13919,7 @@ static void __N___clear(__N__ *m) {
                         | CTy::I32
                         | CTy::U32
                         | CTy::I64
+                        | CTy::U64
                         | CTy::U8
                         | CTy::U16
                         | CTy::F64
@@ -13753,7 +13934,7 @@ static void __N___clear(__N__ *m) {
                     );
                     return (Vec::new(), String::new());
                 }
-                let (x, _) = self.expr(e);
+                let (x, _) = self.expr_expect(e, Some(dty.clone()));
                 let cond = match dty {
                     CTy::Str => format!("lx_str_eq({value}, {x})"),
                     _ => format!("({value}) == ({x})"),
@@ -14020,6 +14201,9 @@ static void __N___clear(__N__ *m) {
                 let want = match (self.peek_ty(lhs), self.peek_ty(rhs)) {
                     (Some(a), Some(b)) if a == b => Some(a),
                     (Some(CTy::U32), Some(_)) | (Some(_), Some(CTy::U32)) => Some(CTy::U32),
+                    // 一侧是 u64、另一侧是字面量：字面量按 u64 落地（不能让它落成
+                    // int 与 uint64_t 混算，否则大值会按有符号解释）
+                    (Some(CTy::U64), Some(_)) | (Some(_), Some(CTy::U64)) => Some(CTy::U64),
                     _ => None,
                 };
                 let (l, lt) = self.expr_expect(lhs, want.clone());
@@ -14147,6 +14331,9 @@ static void __N___clear(__N__ *m) {
                                 Some(a.clone())
                             } else if a == &CTy::F64 || b == &CTy::F64 {
                                 Some(CTy::F64)
+                            } else if a == &CTy::U64 || b == &CTy::U64 {
+                                // u64 与字面量混算：留在 u64，别降到 i64 把大值截成负数
+                                Some(CTy::U64)
                             } else if a == &CTy::I64 || b == &CTy::I64 {
                                 Some(CTy::I64)
                             } else if a == &CTy::U32 || b == &CTy::U32 {
@@ -15092,6 +15279,13 @@ static void __N___clear(__N__ *m) {
                 let (code, _) = self.expr(&m);
                 return (code, Some(vt));
             }
+            ExprKind::Catch {
+                operand,
+                bind,
+                block,
+            } => {
+                return self.gen_catch_value(e, operand, bind.as_deref(), block, expected.cloned());
+            }
             ExprKind::Call { callee, args } => self.call(callee, args, e.span, expected.cloned()),
             other => {
                 let _ = other;
@@ -15185,10 +15379,56 @@ static void __N___clear(__N__ *m) {
             .filter(|p| p.self_kind.is_none())
             .filter_map(|p| p.ty.as_ref())
             .collect();
-        let mut map: HashMap<String, CTy> = HashMap::new();
-        for (t, a) in decl.iter().zip(args.iter()) {
-            if let Some(at) = self.peek_ty(a) {
-                self.unify_type(t, &at, &tgens, &mut map);
+        let map: HashMap<String, CTy> = HashMap::new();
+        let mut arg_tys: Vec<Option<CTy>> = args.iter().map(|a| self.peek_ty(a)).collect();
+        // 闭包字面量：按声明形参（`fn(usize): T`）绑定参数类型，再窥探体类型得到 T
+        for (i, a) in args.iter().enumerate() {
+            if arg_tys[i].is_some() {
+                continue;
+            }
+            let ExprKind::Closure { params, body, .. } = &a.kind else {
+                continue;
+            };
+            let Some(Type::Fn { params: tys, .. }) = decl.get(i) else {
+                continue;
+            };
+            let saved_subst = std::mem::replace(&mut self.subst, map.clone());
+            let mut ptys = Vec::new();
+            for t in tys {
+                match self.cty_of(t) {
+                    Some(c) => ptys.push(c),
+                    None => {
+                        ptys.clear();
+                        break;
+                    }
+                }
+            }
+            self.subst = saved_subst;
+            if ptys.len() != params.len() {
+                continue;
+            }
+            let saved_env = self.env.clone();
+            for (p, t) in params.iter().zip(ptys.iter()) {
+                if let Some(n) = &p.name {
+                    self.env.insert(n.clone(), t.clone());
+                }
+            }
+            let rt = match body {
+                ClosureBody::Expr(e) => self.peek_ty(e),
+                ClosureBody::Block(b) => self.peek_block_tail(b),
+            };
+            self.env = saved_env;
+            if let Some(rt) = rt {
+                arg_tys[i] = Some(CTy::Closure {
+                    params: ptys,
+                    ret: Box::new(rt),
+                });
+            }
+        }
+        let mut map = map;
+        for (t, at) in decl.iter().zip(arg_tys.iter()) {
+            if let Some(at) = at {
+                self.unify_type(t, at, &tgens, &mut map);
             }
         }
         let mut iargs = Vec::new();
@@ -15205,10 +15445,44 @@ static void __N___clear(__N__ *m) {
                 }
             }
         }
+        // 内建容器（`Vec`/`Map`/`Set`）的关联函数：前缀与接收者 C 类型同
+        // `instantiate_container_method`，如 `Vec__i32__filled`
+        if matches!(base.as_str(), "Vec" | "Map" | "Set") {
+            let (prefix, self_cty) = match base.as_str() {
+                "Vec" if iargs.len() == 1 => {
+                    let e = iargs[0].clone();
+                    self.ensure_vec(&e);
+                    (format!("Vec__{}", self.mangle(&e)), CTy::Vec(Box::new(e)))
+                }
+                "Set" if iargs.len() == 1 => {
+                    let k = iargs[0].clone();
+                    self.ensure_map(&k, &CTy::Bool);
+                    (
+                        format!("Set__{}", self.mangle(&k)),
+                        CTy::Map(Box::new(k), Box::new(CTy::Bool)),
+                    )
+                }
+                "Map" if iargs.len() == 2 => {
+                    let k = iargs[0].clone();
+                    let v = iargs[1].clone();
+                    self.ensure_map(&k, &v);
+                    (
+                        format!("Map__{}__{}", self.mangle(&k), self.mangle(&v)),
+                        CTy::Map(Box::new(k), Box::new(v)),
+                    )
+                }
+                _ => return None,
+            };
+            let self_ty = self_cty.c();
+            return self
+                .instantiate_with_own(&prefix, &prefix, &self_ty, &self_cty, &f, map, args, span);
+        }
         let concrete = if self.generic_structs.contains_key(&base) {
             self.instantiate_struct(&base, &iargs)?
-        } else {
+        } else if self.generic_enums.contains_key(&base) {
             self.instantiate_enum(&base, &iargs)?
+        } else {
+            return None;
         };
         // 目标实参已在 map 里，方法自己的泛型一并从实参推断，拼在具体类型名后面
         self.instantiate_with_own(
@@ -15601,7 +15875,15 @@ static void __N___clear(__N__ *m) {
             // 标准库（S1）：标量数值方法。接收者先绑到临时，副作用表达式只求值一次。
             if matches!(
                 &recv,
-                CTy::I8 | CTy::I16 | CTy::I32 | CTy::U32 | CTy::I64 | CTy::U8 | CTy::U16 | CTy::F64
+                CTy::I8
+                    | CTy::I16
+                    | CTy::I32
+                    | CTy::U32
+                    | CTy::I64
+                    | CTy::U64
+                    | CTy::U8
+                    | CTy::U16
+                    | CTy::F64
             ) {
                 let arg = if by_ref { format!("*{b}") } else { b.clone() };
                 let ct = recv.c();
@@ -15681,13 +15963,21 @@ static void __N___clear(__N__ *m) {
                         let e = coerce(&et, &CTy::U32, e);
                         let res = if narrow {
                             narrow_wrap(&recv, "_r")
+                        } else if matches!(recv, CTy::U64) {
+                            "(uint64_t)_r".into()
                         } else {
                             format!("({ct})_r")
                         };
+                        // u64 的乘方全程在 uint64_t 里做：有符号中间量遇到大底数会 UB
+                        let work = if matches!(recv, CTy::U64) {
+                            "uint64_t"
+                        } else {
+                            "int64_t"
+                        };
                         return (
                             format!(
-                                "__extension__ ({{ int64_t _b = (int64_t)({arg}); \
-                                 int64_t _e = (int64_t)({e}); int64_t _r = 1; \
+                                "__extension__ ({{ {work} _b = ({work})({arg}); \
+                                 int64_t _e = (int64_t)({e}); {work} _r = 1; \
                                  while (_e > 0) {{ if ((_e & 1) != 0) _r *= _b; _b *= _b; _e >>= 1; }} \
                                  {res}; }})"
                             ),
@@ -17676,6 +17966,7 @@ static void __N___clear(__N__ *m) {
             | CTy::I16
             | CTy::I32
             | CTy::I64
+            | CTy::U64
             | CTy::U8
             | CTy::U16
             | CTy::U32
@@ -17703,6 +17994,7 @@ static void __N___clear(__N__ *m) {
             CTy::I8 => format!("lx_str_from_i64((int64_t)(int8_t)({x}))"),
             CTy::I16 => format!("lx_str_from_i64((int64_t)(int16_t)({x}))"),
             CTy::I32 | CTy::I64 => format!("lx_str_from_i64((int64_t)({x}))"),
+            CTy::U64 => format!("lx_str_from_u64({x})"),
             CTy::U8 => format!("lx_str_from_i64((int64_t)(uint8_t)({x}))"),
             CTy::U16 => format!("lx_str_from_i64((int64_t)(uint16_t)({x}))"),
             CTy::U32 => format!("lx_str_from_i64((int64_t)(uint32_t)({x}))"),
@@ -17760,6 +18052,7 @@ static void __N___clear(__N__ *m) {
             CTy::I8 => format!("lx_str_from_i64((int64_t)(int8_t)({x}))"),
             CTy::I16 => format!("lx_str_from_i64((int64_t)(int16_t)({x}))"),
             CTy::I32 | CTy::I64 => format!("lx_str_from_i64((int64_t)({x}))"),
+            CTy::U64 => format!("lx_str_from_u64({x})"),
             CTy::U8 => format!("lx_str_from_i64((int64_t)(uint8_t)({x}))"),
             CTy::U16 => format!("lx_str_from_i64((int64_t)(uint16_t)({x}))"),
             CTy::U32 => format!("lx_str_from_i64((int64_t)(uint32_t)({x}))"),
@@ -17841,6 +18134,7 @@ static void __N___clear(__N__ *m) {
                 CTy::I32 => "%d",
                 CTy::U32 => "%u",
                 CTy::I64 => "%lld",
+                CTy::U64 => "%llu",
                 CTy::F64 => "%g",
                 CTy::Bool => "%s",
                 CTy::Char => "%c",
@@ -17870,6 +18164,8 @@ static void __N___clear(__N__ *m) {
                 // LP64 平台上 `int64_t` 是 `long`，直接配 `%lld` 会告警
                 // （Linux 的 -Wformat 会点名），这里统一显式转 `long long`。
                 printf.push_str(&format!("(long long)({x})"));
+            } else if t == CTy::U64 {
+                printf.push_str(&format!("(unsigned long long)({x})"));
             } else {
                 printf.push_str(&x);
             }
@@ -18112,6 +18408,8 @@ fn int_cast(to: &CTy, x: &str) -> String {
 fn int_literal(digits: &str, t: &CTy) -> String {
     if matches!(t, CTy::I64) {
         format!("INT64_C({digits})")
+    } else if matches!(t, CTy::U64) {
+        format!("UINT64_C({digits})")
     } else {
         digits.to_string()
     }
@@ -18128,14 +18426,19 @@ fn coerce(from: &Option<CTy>, to: &CTy, x: String) -> String {
         (Some(CTy::I32), CTy::F64)
         | (Some(CTy::I32), CTy::I64)
         | (Some(CTy::I32), CTy::U32)
+        | (Some(CTy::I32), CTy::U64)
         | (Some(CTy::U32), CTy::F64)
-        | (Some(CTy::U32), CTy::I64) => x,
+        | (Some(CTy::U32), CTy::I64)
+        | (Some(CTy::U32), CTy::U64) => x,
         (Some(CTy::F64), CTy::I32) => format!("((int32_t){x})"),
         (Some(CTy::F64), CTy::U32) => format!("((uint32_t){x})"),
         (Some(CTy::F64), CTy::I64) => format!("((int64_t){x})"),
+        (Some(CTy::F64), CTy::U64) => format!("((uint64_t){x})"),
         (Some(CTy::I64), CTy::I32) => format!("((int32_t){x})"),
         (Some(CTy::I64), CTy::U32) => format!("((uint32_t){x})"),
         (Some(CTy::U32), CTy::I32) => format!("((int32_t){x})"),
+        (Some(CTy::U64), CTy::I32) => format!("((int32_t){x})"),
+        (Some(CTy::U64), CTy::U32) => format!("((uint32_t){x})"),
         _ => x,
     }
 }

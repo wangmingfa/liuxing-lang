@@ -1,0 +1,61 @@
+// `expr catch (e) { … }`：panic 边界（错误路径设计稿 §4）。
+//
+// `catch` 是后缀关键字，绑住它前面整个表达式；左侧正常产出时取它的值，
+// 左侧 panic 时接住载荷、`lx_panicking` 复位后求值 `catch` 块，
+// 块值成为整体值。绑定可省：`catch (e)` 绑 panic 载荷文本，`catch { }` 不绑。
+//
+// 输出：
+// 6
+// 接住：负数
+// -1
+// -7
+// 4
+// 外层接住：二次
+// 9
+// 0
+
+fn risky(n: i32): i32 {
+    if n < 0 {
+        panic("负数")
+    }
+    n * 2
+}
+
+// ① 单表达式左值 + 绑定 e：正常路径不碰 catch 块
+fn single(n: i32): i32 {
+    risky(n) catch (e) {
+        println("接住：" + e)
+        -1
+    }
+}
+
+// ② 绑定省略：只关心「崩没崩」
+fn no_binding(n: i32): i32 {
+    risky(n) catch { -7 }
+}
+
+// ③ 块左值：多行准备代码 + 兜底（块本身就是表达式）
+fn from_block(n: i32): i32 {
+    {
+        let doubled = risky(n)
+        doubled / 2
+    } catch { 0 }
+}
+
+// ④ catch 块里再 panic：接住之后允许再抛，交给外层接住
+fn rethrow(): i32 {
+    risky(-1) catch { panic("二次") }
+}
+
+fn main() {
+    println(risky(3) catch { -1 })
+    println(single(-1))
+    println(no_binding(-3))
+    println(from_block(4))
+    let outer = rethrow() catch (e) {
+        println("外层接住：" + e)
+        0
+    }
+    println((risky(9) catch { 0 }) / 2)
+    println(outer)
+}

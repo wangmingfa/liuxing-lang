@@ -146,7 +146,7 @@
     "keywords": {
       "patterns": [
         {
-          "match": "\\b(if|else|while|loop|for|in|match|return|break|continue|defer|errdefer|as|or)\\b",
+          "match": "\\b(if|else|while|loop|for|in|match|return|break|continue|defer|errdefer|as|or|catch)\\b",
           "name": "keyword.control.lx"
         },
         {

@@ -453,6 +453,14 @@ pub enum ExprKind {
         operand: Box<Expr>,
         block: Block,
     },
+    /// `expr catch (e) { … }`：panic 边界（错误路径设计稿 §4）。
+    /// 左侧正常产出即取该值；左侧 panic 则接住载荷进 `catch` 块，块值成为整体值。
+    /// `bind` 是 `catch (e)` 的可省绑定，语义上恒为 `str`（panic 载荷文本）。
+    Catch {
+        operand: Box<Expr>,
+        bind: Option<String>,
+        block: Block,
+    },
     Cast {
         expr: Box<Expr>,
         ty: Type,
@@ -1032,6 +1040,18 @@ fn dump_expr(d: &mut Dumper, depth: usize, e: &Expr) {
         }
         ExprKind::OrElse { operand, block } => {
             d.line(depth, "OrElse");
+            dump_expr(d, depth + 1, operand);
+            dump_block(d, depth + 1, block);
+        }
+        ExprKind::Catch {
+            operand,
+            bind,
+            block,
+        } => {
+            d.line(
+                depth,
+                format!("Catch bind={}", bind.clone().unwrap_or_else(|| "-".into())),
+            );
             dump_expr(d, depth + 1, operand);
             dump_block(d, depth + 1, block);
         }
