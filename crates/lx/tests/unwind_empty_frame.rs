@@ -1,0 +1,245 @@
+//! ③ §9 阶段 4：空帧裁剪。
+//!
+//! `while` 体这类块里没有任何清理可跑，那套 `lx_unwind_frame` + `setjmp`
+//! 降落垫对语义没有贡献。阶段 4 用**语法判据**（`block_needs_frame`）把它们
+//! 整层省掉：不压帧、不发 `setjmp`、不登记 GC 作用域，块尾只剩
+//! `lx_cleanup_flush` + `LX_RETHROW_IF_PANICKING`。
+//!
+//! 这里守两件事：
+//!
+//! 1. 语义完全等价——`tests/core/unwind_empty_frame.lx` 里同一个计算写两遍
+//!    （空帧版 / 有帧版），`-O0/-O1/-O2` 三档输出必须逐字节相同；
+//! 2. 裁剪真的发生了——直接数生成的 C：空帧循环体里不许出现 `setjmp`，
+//!    带 `let` 的同一个循环体必须还有。只认结构不认块编号（`_lx_u*` 会漂）。
+
+use std::path::PathBuf;
+use std::process::Command;
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+}
+
+/// `-O` 只认命令行最后一个：包一层 `cc "$@" -O<n>`，让 `lx` 自己那条
+/// `-std=c99 -O1 -pthread` 被后面的旗标盖掉。
+#[cfg(unix)]
+fn cc_with_opt(opt: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    // 同一个测试二进制里的多个用例会并发跑，pid 相同、opt 也可能相同：
+    // 文件名必须逐次唯一，否则一边 `fs::write` 截断、另一边 `exec` 就撞
+    // `Text file busy (ETXTBSY)`。
+    static SCRIPT_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = SCRIPT_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let path = std::env::temp_dir().join(format!(
+        "lx-cc-emptyframe-{opt}-{}-{n}.sh",
+        std::process::id()
+    ));
+    std::fs::write(&path, format!("#!/bin/sh\nexec cc \"$@\" {opt}\n"))
+        .expect("写 cc 包装脚本失败");
+    let mut perm = std::fs::metadata(&path)
+        .expect("stat cc 包装脚本失败")
+        .permissions();
+    perm.set_mode(0o755);
+    std::fs::set_permissions(&path, perm).expect("chmod cc 包装脚本失败");
+    path
+}
+
+#[cfg(not(unix))]
+fn cc_with_opt(_opt: &str) -> PathBuf {
+    PathBuf::from("cc")
+}
+
+fn run_once(name: &str, opt: &str) -> (Option<i32>, String, String) {
+    let entry = repo_root().join("tests/core").join(name);
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .env("CC", cc_with_opt(opt))
+        .output()
+        .expect("启动 lx 失败");
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"),
+        String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n"),
+    )
+}
+
+fn check(name: &str, want_out: &str, want_code: i32) {
+    let mut seen: Vec<(String, Option<i32>)> = Vec::new();
+    for opt in ["-O0", "-O1", "-O2"] {
+        let (code, stdout, stderr) = run_once(name, opt);
+        assert!(
+            !stderr.contains("panicked"),
+            "{name} {opt}：codegen 断言 panic\nstderr:\n{stderr}"
+        );
+        assert_eq!(
+            stdout, want_out,
+            "{name} {opt} stdout 不符\nstderr:\n{stderr}"
+        );
+        assert_eq!(
+            code,
+            Some(want_code),
+            "{name} {opt} rc 不符\nstderr:\n{stderr}"
+        );
+        seen.push((stdout, code));
+    }
+    assert!(
+        seen.iter().all(|x| *x == seen[0]),
+        "{name}：三档不一致 {seen:?}"
+    );
+}
+
+fn emit_c(name: &str) -> String {
+    // 同一个用例文件会被好几个用例共用，路径必须逐次唯一：一边 `fs::write`
+    // 一边被另一个用例删掉，另一边 `read_to_string` 就是 NotFound。
+    static EMIT_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = EMIT_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let entry = repo_root().join("tests/core").join(name);
+    let out =
+        std::env::temp_dir().join(format!("lx-emptyframe-{name}-{}-{n}.c", std::process::id()));
+    let st = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("build")
+        .arg(&entry)
+        .arg("--emit-c")
+        .arg("--c")
+        .arg(&out)
+        .output()
+        .expect("启动 lx build 失败");
+    assert!(
+        st.status.success(),
+        "{name} 生成 C 失败：{}",
+        String::from_utf8_lossy(&st.stderr)
+    );
+    let c = std::fs::read_to_string(&out).expect("读生成 C 失败");
+    let _ = std::fs::remove_file(&out);
+    c
+}
+
+/// 把一段临时源码编成 C——比对「同一个循环体加不加 `let`」只差几个 `setjmp`。
+fn emit_c_src(tag: &str, src: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("lx-emptyframe-src-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("建临时目录失败");
+    let entry = dir.join("probe.lx");
+    std::fs::write(&entry, src).expect("写临时源码失败");
+    let out = dir.join("probe.c");
+    let st = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("build")
+        .arg(&entry)
+        .arg("--emit-c")
+        .arg("--c")
+        .arg(&out)
+        .output()
+        .expect("启动 lx build 失败");
+    assert!(
+        st.status.success(),
+        "{tag} 生成 C 失败：{}",
+        String::from_utf8_lossy(&st.stderr)
+    );
+    let c = std::fs::read_to_string(&out).expect("读生成 C 失败");
+    let _ = std::fs::remove_file(&out);
+    c
+}
+
+fn setjmps(c: &str) -> usize {
+    c.matches("lx_setjmp(").count()
+}
+
+/// 抠出 C 里某个函数从签名到配对 `}` 的正文。函数名稳定、块编号不稳定，
+/// 所以断言只认函数名与结构，不认 `_lx_u*` 的号码。
+fn fn_body<'a>(c: &'a str, sig: &str) -> &'a str {
+    let s = c
+        .find(sig)
+        .unwrap_or_else(|| panic!("生成的 C 里找不到函数：{sig}"));
+    let rest = &c[s..];
+    let e = rest
+        .find("\n}\n")
+        .unwrap_or_else(|| panic!("函数 {sig} 没有闭合"));
+    &rest[..e]
+}
+
+/// 空帧版 / 有帧版同一个计算：输出必须逐字节相同（三档一致）
+#[test]
+fn frameless_and_kept_blocks_agree() {
+    check("unwind_empty_frame.lx", "15\n15\n1\n8\n2\n1\n", 101);
+}
+
+/// 空帧循环体里不许有降落垫：整段就是「赋值 + 块尾 flush/rethrow」
+#[test]
+fn frameless_loop_body_has_no_landing_pad() {
+    let c = emit_c("unwind_empty_frame.lx");
+    // 注意：std 的泛型实例里也有 `while (v_i < v_n)`（名字是碰巧），
+    // 所以断言必须先裁到目标函数里面。
+    let frameless = fn_body(&c, "static int64_t lx_frameless(int64_t a0) {");
+    let trimmed_body = "while (v_i < v_n) {\n        v_k = (v_k + INT64_C(2));\n        v_s.x = (v_s.x + INT64_C(3));\n        v_i += INT64_C(1);\n        lx_cleanup_flush(&_lx_rep);\n        LX_RETHROW_IF_PANICKING();\n";
+    assert_eq!(
+        frameless.matches(trimmed_body).count(),
+        1,
+        "空帧循环体里还留着帧装置：\n{frameless}"
+    );
+    // 函数体块自己还带一个（它有 `let`）：循环体一个都没贡献
+    assert_eq!(
+        frameless.matches("lx_setjmp(").count(),
+        1,
+        "空帧循环体多了降落垫：\n{frameless}"
+    );
+    // 同一个条件的循环体，只是体里多了一条 `let`：帧必须还在
+    let kept = fn_body(&c, "static int64_t lx_kept(int64_t a0) {");
+    assert!(
+        kept.contains("while (v_i < v_n) {\n        lx_unwind_frame"),
+        "有清理的块被误裁了：\n{kept}"
+    );
+    assert_eq!(
+        kept.matches("lx_setjmp(").count(),
+        2,
+        "有帧循环体应当多一个降落垫：\n{kept}"
+    );
+}
+
+/// 函数体只有尾表达式 / 只有一条 `return`：整条函数帧都被裁掉
+#[test]
+fn function_level_empty_frame_is_trimmed() {
+    let c = emit_c("unwind_empty_frame.lx");
+    for sig in [
+        "static int64_t lx_add1(int64_t a0) {",
+        "static int64_t lx_bare_return(int64_t a0) {",
+    ] {
+        let body = fn_body(&c, sig);
+        assert!(
+            !body.contains("lx_setjmp(") && !body.contains("lx_unwind_frame"),
+            "{sig} 还带着空帧：\n{body}"
+        );
+        assert!(
+            !body.contains("_lx_clean_"),
+            "{sig} 还留着降落垫标签：\n{body}"
+        );
+    }
+    // 反例：函数体只有一条 `while`（判空帧），而循环体里有 `let` + 调用 → 有帧。
+    // 展开要从循环体垫一路展开到调用者，中间那层没压过的函数帧不能被退。
+    let crossed = fn_body(&c, "static int64_t lx_crossed(int64_t a0) {");
+    assert!(
+        crossed.contains("    while (v_start < INT64_C(3)) {\n        lx_unwind_frame"),
+        "`lx_crossed` 的函数帧没裁：\n{crossed}"
+    );
+}
+
+/// 数 `setjmp`：同一个循环体，体里加一条 `let` 只应该多出一个降落垫
+#[test]
+fn trim_removes_exactly_one_setjmp_per_block() {
+    let empty = emit_c_src(
+        "empty",
+        "fn main() {\n    let mut i = 0_i64\n    let mut k = 0_i64\n    while i < 3 {\n        k = k + 1_i64\n        i += 1_i64\n    }\n    println(k)\n}\n",
+    );
+    let kept = emit_c_src(
+        "kept",
+        "fn main() {\n    let mut i = 0_i64\n    let mut k = 0_i64\n    while i < 3 {\n        let step = 1_i64\n        k = k + step\n        i += 1_i64\n    }\n    println(k)\n}\n",
+    );
+    assert_eq!(
+        setjmps(&kept),
+        setjmps(&empty) + 1,
+        "空帧没裁或裁多了：empty={} kept={}",
+        setjmps(&empty),
+        setjmps(&kept)
+    );
+}

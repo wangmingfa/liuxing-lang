@@ -1,0 +1,77 @@
+// 回归护栏 §9 阶段 4：空帧裁剪。
+//
+// 没有任何清理可跑的块不再压帧、不再发 `lx_setjmp`：`while` 体里只有赋值与
+// 算术时，那套降落垫对语义没有任何贡献。同一个计算这里写两遍——「空帧版」
+//（循环体只有赋值/算术）与「有帧版」（循环体带 `let`）——两行输出必须逐字节
+// 相同，证明省掉的只是开销。
+//
+// 最后一节让 panic 越过一层被裁掉的函数帧：那层没压栈，展开路径上就绝不能
+// 去退 `lx_unwind_top`，否则读到的是别人家的帧。
+
+struct P { x: i64 }
+
+// 函数体只有一条尾表达式：整条函数都不压帧
+fn add1(a: i64): i64 {
+    a + 1_i64
+}
+
+fn frameless(n: i64): i64 {
+    let mut k = 0_i64
+    let mut s = P { x: 0_i64 }
+    let mut i = 0_i64
+    while i < n {
+        k = k + 2_i64
+        s.x = s.x + 3_i64
+        i += 1_i64
+    }
+    k + s.x
+}
+
+fn kept(n: i64): i64 {
+    let mut k = 0_i64
+    let mut s = P { x: 0_i64 }
+    let mut i = 0_i64
+    while i < n {
+        let step = 2_i64
+        k = k + step
+        s.x = s.x + step + 1_i64
+        i += 1_i64
+    }
+    k + s.x
+}
+
+// 循环体里只有 `i += 1` 与裸 `break`：这一层也是空帧，早退要跳过它
+fn bare_break(): i64 {
+    let mut i = 0_i64
+    loop {
+        i += 1_i64
+        break
+    }
+    i
+}
+
+// 函数体只有一条 `return`：空帧里早退，仍然只能退外层已压的帧
+fn bare_return(x: i64): i64 {
+    return x * 2_i64
+}
+
+// 函数体块只有一条 `while`（条件廉价、尾表达式廉价）→ 整条函数帧被裁掉；
+// 循环体里有 `let` 与调用，panic 从这里展开时必须越过那层没压过的帧。
+fn crossed(start: i64): i64 {
+    while start < 3_i64 {
+        let mut t = start
+        t += 1_i64
+        println(t)
+        panic("boom")
+    }
+    start
+}
+
+fn main() {
+    println(frameless(3_i64))
+    println(kept(3_i64))
+    println(bare_break())
+    println(bare_return(4_i64))
+    println(add1(1_i64))
+    println(crossed(0_i64))
+}
