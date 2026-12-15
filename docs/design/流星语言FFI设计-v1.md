@@ -1,13 +1,3 @@
----
-title: 流星语言 FFI 设计 v1
-summary: "给出 lx 对接 C 库（C FFI）的完整设计骨架：语法/属性形态（extern \"c\" + 符号重命名 + 所有权契约）、C99 ABI 类型映射表、所有权与借用契约的落地边界、作为前置基建的跨平台与目标差异化编译配置（target 选择优先级、cfg 谓词 + base/per-target 分层、缓存键、编译器方言、按 OS/架构差异的全维度清单）、DESIGN §24 三个待定项，以及必须作者拍板的问题与分期落地路径。本稿只做设计，不含实现。"
-doc_version: 1
-status: 设计稿（待评审，不含实现）
-date: 2026-12-15
-related: 流星语言资源、异步与并发设计规范-v1.1.md §7.5/§17.2、流星语言系统接口分层设计-v1.md、DESIGN.md §24、.agents/TASKS.md FFI 条（P3）
-language: zh-CN
----
-
 # 流星语言 FFI 设计 v1
 
 > 本文件是**设计稿**，只回答「FFI 怎么做、先定什么、哪些要拍板」，不改语法、不改语义、不动代码。
@@ -23,6 +13,7 @@ language: zh-CN
 4. **三条已定案护栏不能推翻**：外部库内存不属托管堆、必须 `defer` 释放（DESIGN §24.6）；FFI 指针默认不 `share`，跨线程要 `unsafe share` 显式担责（资源规范 §17.2）；持有裸指针的类型必须在类型文档声明所有权且 `drop()` 只释放一次（§7.5）。
 5. **分期落地**：阶段 0 构建配置基建（前置）→ 阶段 1 只做 C99 声明生成 + 符号重命名 + 标量 ABI（跑通 `printf`/`getpid`）→ 阶段 2 字符串/指针 ABI + 所有权注解 → 阶段 3 闭包交互 + 线程注册 + 函数指针兼容（DESIGN §24 三个待定）。先验证通路，难的所有权/回调后置。
 6. **成本判断**：TASKS.md 标「大」。标量通路成本低（后端已是 C99），成本几乎全在「配置基建 + sema 所有权契约 + codegen 全调用点按名重排」三块；闭包/线程/回调是另一个量级，别和前两阶段捆绑。
+7. **本轮又挖出六处没被标记的空白，其中两处比 P1–P7 更根本**：①`*T` 在语法层根本不存在（`Type`/`Ty` 都没有指针种类），但 §3.2/§4 都在引用它（P8）；②GC 虽是**非移动** mark-sweep，但「不搬家」≠「不回收」，`borrow` 实参必须跨 extern 调用压 GC 根（P9）。另有 `owned` 与 move/`defer` 的边界（P10）、错误映射细则（P11）、struct 按值 ABI 白名单（P12）、symbol 去重（P13），以及两份设计文档对 GC 的口径矛盾（P14，而它正是 P2 的前提）。详见 §8.1。
 
 ## 1. 现状与护栏
 
@@ -81,6 +72,18 @@ extern "c" fn c_send_key_in_window(
 - OS 归一化：`MOON_HOST_OS` 透传优先、`process.platform` 兜底，统一映射成 `macos/windows/linux`，兼容 `darwin`/`win32` 别名。
 - 编译器方言：`clang/gcc` 用 `-framework Cocoa`/`-lobjc`，MSVC 用 `.lib` + `link.exe`；同一 flag 不能通用。
 
+### 1.4 口径冲突：GC 到底是不是非移动（P14，P2 的前提）
+
+| 出处 | 原话 | 判断 |
+| --- | --- | --- |
+| 资源规范 v1.1 第 37 行 | 「不在本文范围：…、GC（Liuxing 不使用追踪式 GC）」 | 与代码不符，疑为笔误 |
+| DESIGN §13.1 | 「Liuxing 第一版采用 Go 风格 Tracing GC」 | 与代码一致 |
+| DESIGN `:757`、`:1140` | 「第一版采用 Non-moving Mark-Sweep」「正式决议：Non-moving Mark-Sweep + Size-Class Allocator」 | 与代码一致 |
+
+代码侧证据：`codegen.rs:2684` 的 `lx_gc_hdr` 对象头、`:2774` 的 `lx_gc_mark` 标记阶段、`csplit.rs` 的托管缓冲区——都是 tracing + 非移动的实现。
+
+**为什么这不是措辞问题**：`borrow` 的安全性完全建立在「GC 回收时不搬动对象」之上。若对象会移动，§5.1 的借用论证要整体重写。建议以 DESIGN 为准，把资源规范那行改为「GC（本规范不展开，见 DESIGN §13）」。
+
 ## 2. 目标与非目标
 
 **目标**
@@ -117,7 +120,7 @@ extern fn send_key(title: &str, key: &str, mods: i32, down: i32) -> i32;
 | 属性 | 语义 | 落地强度（待定） |
 | --- | --- | --- |
 | `borrow = [names...]` | C 侧只读借用、不保存指针；不转移所有权，调用后 lx 仍持有 | 弱：纯文档 + lint；强：sema 据此放宽 `&str` 借用检查 |
-| `owned = [names...]` | 所有权移交 C 侧，lx 不再释放；可传 `*T`/句柄 | 强：sema 标记该参数「已移动」，与现有 move 语义一致 |
+| `owned = [names...]` | 所有权移交 C 侧，lx 不再释放；可传 `*T`/句柄（`*T` 语法层尚不存在，见 P8） | 强：sema 标记该参数「已移动」，与现有 move 语义一致（细则见 P10） |
 | 默认（未标注） | 标量按值传递；指针/`&str` 类型**要求显式标注**，否则拒绝生成 | 强制：缺标注即拒绝生成 |
 
 `borrow` 的落地强度是核心分歧：
@@ -135,7 +138,7 @@ extern fn send_key(title: &str, key: &str, mods: i32, down: i32) -> i32;
 | `f32/f64` | `float/double` | 值 | 直接对应 |
 | `bool` | `int` 或 `_Bool`（**待拍板 P3**） | 值 | MoonUI 侧多用 `Int32` 传 0/1，建议 v1 映射 `int` 并显式归一化 0/1 |
 | `str` / `&str` | `lx_str` 整体，或 `const char* + int64_t` 两段 | 视契约 | 见 §5 |
-| `*T` / 外部句柄 | `void*` 或具体指针类型 | 值 | 默认不 `share`（§17.2），须 `borrow`/`owned` 标注 |
+| `*T` / 外部句柄 | `void*` 或具体指针类型 | 值 | 默认不 `share`（§17.2），须 `borrow`/`owned` 标注；**语法层目前无此类型，见 P8** |
 | `()` / 无返回 | `void` | — | — |
 
 **待拍板 P3（bool）** 与 **待拍板 P4（str 传法）** 见 §5。
@@ -147,7 +150,7 @@ extern fn send_key(title: &str, key: &str, mods: i32, down: i32) -> i32;
 - **方案 A（整体传 `lx_str`）**：C 侧收到 `lx_str{const char* data; int64_t len;}`。优点改起来最简单（一个结构体值）；缺点要求 C 侧按 lx 的 ABI 读这个结构，通用性差，只适合专门给 lx 写的 C 库。
 - **方案 B（拆 `char* + len` 两段）**：`#[ffi(..., borrow = ["title"])]` 时按 `lx_str` 拆成两个 C 实参（如 MoonUI 的 `title, title_len`）。优点通用，能接任意按长度取字符串的 C API；缺点要在 codegen 里约定「哪些参数对是 buffer/len」，签名与实参的对应关系要固定规则（建议：**紧随其后的下一个形参即 len**，且类型必须是整型）。
 
-**建议 v1 先做 A**（打通通路），B 作为紧跟的一步；两者都要求 `borrow` 契约声明，避免悬垂指针。
+**建议 v1 先做 B，A 作为可选优化后置**（本稿初期曾建议先 A，本轮修正）：MoonUI 实测 926 处 `extern` 几乎全是 `Bytes + len` 两段式，「C 侧愿意 include lx 私有 ABI 头」是少数场景；先 B 才能在阶段 1 就接真实的第三方 C 库。两者都要求 `borrow` 契约声明，避免悬垂指针；实参的调用期根保护见 P9。
 
 ### 5.2 函数一等值 / 泛型推断的边界
 
@@ -274,13 +277,80 @@ BuildSpec {
 | P4 | 字符串传法 | A) 整体 `lx_str`；B) 拆 `char* + len` | A 先做，B 紧跟 |
 | P5 | 配置节名/形状 | `[[native]]` + `[native.build.target]` 等，属性名可换 | 先定结构，名可议 |
 | P6 | MSVC 支持 | v1 只 GCC/clang；或 v1 含 MSVC | 只 GCC/clang，Windows 走 MinGW/Clang-Cl |
-| P7 | 错误映射 | FFI 失败 → `Result` 还是 `panic` | 贴「Result 为主」，由包装函数决定 |
+| P7 | 错误映射 | FFI 失败 → `Result` 还是 `panic` | 贴「Result 为主」，由包装函数决定；细则拆解见 P11 |
+| P8 | 指针/句柄类型表示 | A) 新 `Ptr<T>` 不透明句柄；B) `u64` 承载；C) `#[ffi]` 内隐式 `void*` | A（B 在 32 位会截断指针，C 让 P10 无处落地） |
+| P9 | `borrow` 实参的调用期 GC 根 | A) 调用点自动压根；B) sema 拒绝非变量实参 | A |
+| P10 | `owned` 与 move/`defer` 边界 | 见 §8.1 四个子问题 | 按已移动处理、拒 Copy、复用 `LX0201`、禁双重释放 |
+| P11 | FFI 错误映射细则 | 见 §8.1 四行表 | 不自动映射返回码；`NULL`→`Option<Ptr<T>>`；标准 `FfiError` |
+| P12 | struct/枚举按值跨 FFI | A) 只允许纯标量字段；B) 一律禁止 | A（布局天然与 C 一致，见 §8.1） |
+| P13 | `extern fn` 可见性与符号去重 | 见 §8.1 四行表 | 沿用可见性规则；按 symbol 去重；异签名同符号报错 |
+| P14 | GC 口径裁决（P2 的前提） | 以 DESIGN（非移动 tracing）为准 / 以资源规范为准 | 以 DESIGN 为准，改资源规范那行措辞 |
+
+### 8.1 本轮新增空白的选项与后果
+
+#### P8 指针 / 句柄类型表示（最根本，先于 §3/§4 定稿）
+
+现状：`Type`（`ast.rs:620`）只有 `Path/Ref/Array/Slice/Tuple/Fn/Dyn/Never`；`Ty`（`sema.rs:115`）只有 `Unit/Never/Bool/Char/Int/Float/Str/Named/Ref/Array/Slice/Tuple/Fn/Param/Future/Error`。**两处都没有指针/句柄种类**，而 §3.2、§4 已经在引用 `*T`。
+
+| 选项 | 说明 | 代价 | 后果 |
+| --- | --- | --- | --- |
+| A `Ptr<T>` 不透明句柄 | 只可传参、比较、判空、交还释放；不解引用、不做指针算术 | 动 `Type`/`Ty`/`render`/codegen 四处 | 语义最干净；`share` 推导与 `defer` 释放都有明确落点；`FILE*`/`sqlite3*` 能直接表达 |
+| B 句柄用 `u64` 承载 | 学 fd 的做法 | 零改动 | 32 位平台指针宽度会被截断（实错）；任意整数可当句柄混用，类型安全全丢 |
+| C `#[ffi]` 内隐式 `void*` | 只在 extern 声明里出现 | parser 改动最小 | 形成「半私有类型」，sema 无法做 move/share 推理，P10 无处落地 |
+
+建议 A。
+
+#### P9 `borrow` 实参的调用期 GC 根保护（安全缺口）
+
+非移动 GC 只保证「不搬家」，**不保证「不在你持有期间回收」**。`f(s.trim())` 这类临时值在 extern 调用窗口里可能没有根，GC 一跑就回收 → C 侧拿到已释放缓冲。资源规范 `:1543` 已经踩过同类坑（panic 载荷改为「借用 + GC 根」才修掉跨线程 use-after-free）。
+
+| 选项 | 说明 | 后果 |
+| --- | --- | --- |
+| A 调用点自动压根 | codegen 在每个 extern 调用外压临时根作用域（复用 `lx_gc_scope_push/pop`），返回后弹 | 临时值也安全；成本是每调用一对压弹 |
+| B sema 拒绝非变量实参 | 强制 `let t = s.trim()` 后再传 | ergonomics 退化明显，且 `let` 临时值仍可能不在根活跃区间，没真解决 |
+
+建议 A。
+
+#### P10 `owned` 与 move / `defer` 的语义边界
+
+| 子问题 | 建议结论 |
+| --- | --- |
+| `owned` 后能否在 `defer` 体里访问该变量 | 不能，按已移动处理 |
+| `owned` 传 `Copy` 类型 | 拒绝（对 Copy 无意义，且掩盖意图） |
+| 传后再读该变量 | 复用 `LX0201`「使用已移动的值」，不新增错误码 |
+| 与 DESIGN §24.6「外部内存必须 `defer` 释放」 | 写清「`owned` 移交后不得再对该句柄 `defer` 释放」，否则双重释放 |
+
+#### P11 FFI 错误映射细则
+
+原 P7 只写「贴 Result 为主」，不可执行。拆成四条：
+
+| 子问题 | 建议结论 |
+| --- | --- |
+| 返回码怎么变 `Result` | v1 **不自动映射**：不猜「0 成功」还是「负值错误」，由包装 fn 手写 |
+| `NULL` 怎么表达 | `Option<Ptr<T>>`（依赖 P8） |
+| `E` 用什么类型 | 标准类型 `FfiError { code: i32, msg: Option<str> }`；`msg` 由库自己的 `*_strerror` 填，不假设 strerror 语义 |
+| errno | 提供 `last_error()` 读取入口，不做隐式捕获 |
+
+#### P12 struct / 枚举按值跨 FFI
+
+事实：用户 struct 直接吐成 `typedef struct {name} { 字段... }`（`codegen.rs:5031-5033`），字段按声明顺序、无 packing 属性 → **纯标量字段的 struct 布局天然与 C 一致**。但含 `str`/`Vec`/`enum`/闭包的字段不是 C 兼容布局（`lx_str`、`lx_closure` 是 lx 私有表示）。
+
+建议：v1 只允许「字段全为标量或定长数组」的 struct 按值传递，其余在 sema 拒绝并提示改用 `Ptr<T>` 句柄。需新增一条检查。
+
+#### P13 `extern fn` 可见性与符号去重
+
+| 子问题 | 建议结论 |
+| --- | --- |
+| 是否需要 `pub` | 沿用现有可见性规则：`pub extern fn` 跨模块可用，非 pub 仅同模块 |
+| 同一 symbol 多处声明 | 按 symbol 名去重，只生成一份 C 声明 |
+| 不同签名映射同一 symbol | 报错（语义必然错） |
+| 缺省 `symbol` 时的名字 | 用 lx 函数名，不带 `mod` 前缀（C 符号扁平），文档提示冲突风险 |
 
 ## 9. 分期落地路径（成本从低到高）
 
 - **阶段 0（前置基建）**：target 选择器 + manifest 配置节 + `BuildSpec` 收拢 + 缓存键。先把 §6 立起来，哪怕此时还没有 extern。
-- **阶段 1（标量通路）**：词法/语法 `extern fn` + `#[ffi]` 属性解析 → AST `is_extern` → `symbol` 重命名 → codegen 生成 C 声明与调用 → 用 `printf`/`getpid` 验证通路。此阶段不碰 sema 所有权契约。
-- **阶段 2（字符串/指针 + 所有权）**：`lx_str` 传法（A→B）、`*T`/句柄、`borrow`/`owned` 契约、sema 标注「已移动」、托管内存 `defer` 释放落地。
+- **阶段 1（标量通路）**：词法/语法 `extern fn` + `#[ffi]` 属性解析 → AST `is_extern` → `symbol` 重命名与去重（P13）→ codegen 生成 C 声明与调用 → 用 `printf`/`getpid` 验证通路。此阶段不碰 sema 所有权契约、不需要 `Ptr<T>`。
+- **阶段 2（字符串/指针 + 所有权）**：先落 **P8 `Ptr<T>`**（§3.2/§4 的表要等它）→ 字符串传法（B 为主、A 可选）→ P9 调用期根保护 → `borrow`/`owned` 契约 + P10 边界 → P11 错误映射 → P12 struct 白名单 → 托管内存 `defer` 释放落地。
 - **阶段 3（§24 三待定）**：闭包/函数指针/线程注册，单独出设计稿。
 
 **如果只先做一件**：做阶段 0 的 target 配置基建——它是纯增益、不依赖任何 ABI 决策，且是后续每个平台 FFI 的前提。
@@ -291,17 +361,21 @@ BuildSpec {
 - **ABI 映射**：每类定宽整数往返一个 C 函数；bool 0/1 归一化；字符串 A/B 两种传法各一个用例。
 - **所有权**：`owned` 参数后 lx 侧不可再访问（move 语义）；`borrow` 参数调用后底层缓冲仍可用；未标注指针被拒。
 - **平台**：本地 clang + `CC=gcc-14` 各跑一遍（AGENTS.md 提示 GCC/clang 对 C99 宽容度不同）；CI 的 ubuntu/windows/macOS 三平台兜底。
+- **P9 根保护**：`borrow` 传临时值（`f(s.trim())`）+ 压低 `LX_GC_MAX_HEAP` 强制触发 GC，在 ASan 下断言不出现 use-after-free。
+- **P12 struct 布局**：含纯标量字段的 struct 往返 C 函数，对 `sizeof` 与字段偏移做断言；含 `str` 字段的 struct 应被拒绝。
+- **P13 符号去重**：两个模块声明同一 symbol 只生成一份 C 声明；异签名同 symbol 必须报错。
 - **门禁**：`cargo test -p lx`、`lx check docs/tutorial/*.md docs/design/*.md --verify-output`、`lx reference --check`、`lx fmt --check`、`cargo fmt --check`。
 
 ## 11. 与 TASKS.md 的关系
 
 - TASKS.md FFI 条（P3，「大」）已含 MoonBit 蓝本备注；本稿是该条目「设计先行」要求的产出，**不另立条目、不改动看板**。
 - 本稿把条目的「先定 ABI、裸指针所有权、线程注册协议」展开为可执行骨架，并新增一条条目此前没强调的前置项：**跨平台编译配置基建**（§6）。
-- 实现开工前，若 §8 的 P1-P7 有拍板结论，先把结论回填进本稿与 TASKS.md 备注，再动代码。
+- 实现开工前，若 §8 的 P1-P14 有拍板结论，先把结论回填进本稿与 TASKS.md 备注，再动代码；其中 **P8（`Ptr<T>`）与 P14（GC 口径）建议先行**——它们分别决定 §3/§4 的写法与 P2 的论证基础。
 
 ## 附录 A：本轮取证来源
 
 - **lx 现状**：`main.rs`（cc 参数 4 处、CC 默认值、cfg!(windows)）、`manifest.rs:94`、`ast.rs:79`、`sema.rs:5800`、`codegen.rs`（按位置发射）、`csplit.rs:468`（lx_str）——均为 `main` HEAD `230cdcc` 当次读数。
+- **本轮（P8-P14）新增取证**：`ast.rs:620` 的 `Type` 枚举与 `sema.rs:115` 的 `Ty` 枚举均无指针/句柄种类；`codegen.rs:5031-5033` 用户 struct 发射为 `typedef struct {name} {…}`（字段按声明顺序、无 packing）；DESIGN `:757`/`:1140`/`:1679` 非移动 mark-sweep 决议；`codegen.rs:2684`（`lx_gc_hdr`）、`:2774`（`lx_gc_mark`）的 tracing 实现证据；资源规范 `:1543`（panic 载荷「借用 + GC 根」与 ASan 报错）。
 - **护栏**：DESIGN.md §24.6 / §999 / §1057 / §1589；资源规范 v1.1 §7.5 / §17.2（决议 C-13、C-15）；系统接口分层设计-v1.md 第 123/149 行。
 - **MoonUI 蓝本**：全库 1173 个 `.mbt`；`extern "c"` 926、`#borrow` 452、`#owned` 32；`backends/native-macos/scaffold.mbt` 声明样例；`prebuild-link.js` 头注（hostOS 归一化、cc-link-flags 分层坑、flag 进缓存键 T233/T157、MSVC 方言差异）；`moon.mod.json` 的 preferred/supported-target。
 - **取值声明**：上述条数、flag、行号都是 2026-12-15 的实测值；实现前按技能要求重新核，不要把本稿取值当永久定案。
