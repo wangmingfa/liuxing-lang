@@ -97,6 +97,11 @@ true
 false
 1
 1
+100
+200
+-1
+2
+true
 ";
     assert_eq!(stdout, want, "结构体键的 Map/Set 行为与预期不符");
 }
@@ -194,6 +199,111 @@ fn main() {
     let (ok, err) = check("bad-hash-sig", src);
     assert!(!ok, "hash 签名不对应当报错：\n{err}");
     assert!(err.contains("LX0314"), "应当报 LX0314：\n{err}");
+}
+
+#[test]
+fn derive_hash_struct_key_works() {
+    let src = r#"#[derive(Eq, Hash)]
+copy struct Point { x: i32, y: i32 }
+
+fn main() {
+    let mut m: Map<Point, i32> = Map::new()
+    m.insert(Point { x: 1, y: 2 }, 10)
+    m.insert(Point { x: 3, y: 4 }, 20)
+    println(m.get_or(Point { x: 1, y: 2 }, 0))
+    println(m.get_or(Point { x: 3, y: 4 }, 0))
+    println(m.get_or(Point { x: 9, y: 9 }, -1))
+    println(m.len())
+}
+"#;
+    let (ok, stdout, stderr) = run("derive-hash-struct", src);
+    assert!(ok, "stderr:\n{stderr}");
+    assert_eq!(stdout, "10\n20\n-1\n2\n", "派生 Hash 的结构体键应当可用");
+}
+
+#[test]
+fn derive_hash_enum_key_works() {
+    let src = r#"#[derive(Eq, Hash)]
+copy enum Color { Red, Green, Blue(i32) }
+
+fn main() {
+    let mut s: Set<Color> = Set::new()
+    s.insert(Color::Red)
+    s.insert(Color::Blue(3))
+    println(s.contains(Color::Red))
+    println(s.contains(Color::Green))
+    println(s.contains(Color::Blue(3)))
+    println(s.contains(Color::Blue(4)))
+    println(s.len())
+}
+"#;
+    let (ok, stdout, stderr) = run("derive-hash-enum", src);
+    assert!(ok, "stderr:\n{stderr}");
+    assert_eq!(
+        stdout, "true\nfalse\ntrue\nfalse\n2\n",
+        "派生 Hash 的枚举键应当可用"
+    );
+}
+
+#[test]
+fn derive_hash_bad_field_reports_lx0315() {
+    let src = r#"#[derive(Hash)]
+struct Bad { items: Vec<i32> }
+
+fn main() {
+    let x = 1
+}
+"#;
+    let (ok, err) = check("derive-hash-bad-field", src);
+    assert!(!ok, "字段没有 Hash 能力应当报错：\n{err}");
+    assert!(err.contains("LX0315"), "应当报 LX0315：\n{err}");
+    assert!(err.contains("items"), "消息应点明字段名：\n{err}");
+}
+
+#[test]
+fn derive_hash_with_manual_impl_reports_lx0231() {
+    let src = r#"#[derive(Hash)]
+copy struct Point { x: i32 }
+
+impl Hash for Point {
+    fn hash(&self, seed: u64): u64 {
+        self.x.hash(seed)
+    }
+}
+
+fn main() {
+    let mut m: Map<Point, i32> = Map::new()
+    m.insert(Point { x: 1 }, 1)
+}
+"#;
+    let (ok, err) = check("derive-hash-dup", src);
+    assert!(!ok, "派生与手写并存应当报错：\n{err}");
+    assert!(err.contains("LX0231"), "应当报 LX0231（重复定义）：\n{err}");
+}
+
+#[test]
+fn derive_hash_on_generic_or_tuple_struct_reports_lx0311() {
+    let generic = r#"#[derive(Hash)]
+struct Box<T> { v: T }
+
+fn main() {
+    let x = 1
+}
+"#;
+    let (ok, err) = check("derive-hash-generic", generic);
+    assert!(!ok, "泛型结构体派生 Hash 应当报错：\n{err}");
+    assert!(err.contains("LX0311"), "应当报 LX0311：\n{err}");
+
+    let tuple = r#"#[derive(Hash)]
+struct Pair(i32, i32)
+
+fn main() {
+    let x = 1
+}
+"#;
+    let (ok, err) = check("derive-hash-tuple", tuple);
+    assert!(!ok, "元组结构体派生 Hash 应当报错：\n{err}");
+    assert!(err.contains("LX0311"), "应当报 LX0311：\n{err}");
 }
 
 #[test]

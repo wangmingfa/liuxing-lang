@@ -1,7 +1,7 @@
 # 流星语言 Map/Set 键设计 v1
 
 > 看板条目：P2「`Map`/`Set` 键只支持整数/`char`/`bool`/`str`，结构体当键要 `impl Hash` + `impl Eq`」
-> 状态：**设计定案（12-15）**，实施分四步（见 §10）；步骤 1、2 已落地，步骤 3（`#[derive(Hash)]`）、4（文档收口）未做
+> 状态：**设计定案（12-15）**，实施分四步（见 §10）；步骤 1、2、3 已落地，步骤 4（文档收口）未做
 
 ## 1. 为什么需要这份稿
 
@@ -92,7 +92,7 @@ Map 的键表 / 值表 / 状态表是托管对象，`lx_gc_scan` 逐字保守扫
 | --- | --- | --- |
 | **Copy**（无析构语义） | `copy struct` / `copy enum` | sema：`Class::is_copy()` |
 | **Eq**（相等语义） | `impl Eq for T { fn eq(&self, other: &T): bool }` 或 `#[derive(Eq)]` | sema：`trait_impls` |
-| **Hash**（哈希） | `impl Hash for T { fn hash(&self, seed: u64) -> u64 }`（§4） | sema：`trait_impls` |
+| **Hash**（哈希） | `impl Hash for T { fn hash(&self, seed: u64): u64 }`（§4） | sema：`trait_impls` |
 
 **为什么 Hash 是必需的而不是可选**：可选的话，没实现 Hash 的键类型只能退化线性扫描，
 用户会拿到一个「能跑但 O(n)」的表，且没有任何提示；必需的话，能力边界是显式的，
@@ -104,7 +104,7 @@ Map 的键表 / 值表 / 状态表是托管对象，`lx_gc_scan` 逐字保守扫
 
 ```
 impl Hash for Point {
-    fn hash(&self, seed: u64) -> u64 {
+    fn hash(&self, seed: u64): u64 {
         seed
     }
 }
@@ -121,7 +121,7 @@ impl Hash for Point {
 
 ```
 impl Point {
-    fn hash(&self, seed: u64) -> u64 {
+    fn hash(&self, seed: u64): u64 {
         self.x.hash(seed) ^ self.y.hash(seed)
     }
 }
@@ -157,18 +157,25 @@ impl Point {
 struct Point { x: i32, y: i32 }
 ```
 
-生成的 impl 按字段顺序混合：
+生成的 impl 按字段顺序**链式混合**：
 
 ```
 impl Hash for Point {
-    fn hash(&self, seed: u64) -> u64 {
-        <各字段按序 hash 后混合>
+    fn hash(&self, seed: u64): u64 {
+        self.y.hash(self.x.hash(seed))
     }
 }
 ```
 
+- **链式而不是异或**：异或会把两个相等的字段抵消（`x == y` 时哈希塌成 0），
+  链式还保住了字段顺序。
+- **枚举**：变体序号混进 seed（`seed ^ 变体序号`），载荷再按声明顺序链式混合——
+  序号保证不同变体的 seed 不同，否则 `E::A` 与 `E::B` 可能撞成同一个哈希。
+- **零字段**：哈希就是 seed 本身。
+
 字段限制照 `derive(Eq)` 的口径（标量 / `str` / 已实现 `Hash` 的具名类型），
-泛型与元组结构体仍不支持（LX0311）。
+不合规的字段报 `LX0315`；泛型与元组结构体仍不支持（LX0311）；
+与手写 `impl Hash` 并存按重复定义报 LX0231。
 
 ## 7. 析构与所有权
 
@@ -185,7 +192,7 @@ impl Hash for Point {
 | 码 | 级别 | 含义 |
 | --- | --- | --- |
 | `LX0313` | error | `Map`/`Set` 的键类型不合格（缺 Copy / Eq / Hash，或不是标量） |
-| `LX0314` | error | 键类型的 `hash` 方法签名不对（要 `fn hash(&self, seed: u64) -> u64`） |
+| `LX0314` | error | 键类型的 `hash` 方法签名不对（要 `fn hash(&self, seed: u64): u64`） |
 
 （`LX0312` 已被「`catch` 绑定遮蔽拆码」占用，见 SPEC v0.62。）
 
@@ -202,7 +209,7 @@ impl Hash for Point {
    验收：手写 `impl Hash` 的类型可当键，插入 / 查找 / 删除 / 迭代都对；缺 `Hash` 或 `Eq`
    报 `LX0313`、不是 `copy` 报 `LX0313`。
    落地口径：
-   - `impl Hash for T` 的方法形状由 `LX0314` 把关（`fn hash(&self, seed: u64) -> u64`）；
+   - `impl Hash for T` 的方法形状由 `LX0314` 把关（`fn hash(&self, seed: u64): u64`）；
    - 键 helper 的哈希转调 `T_hash(&k, LX_HASH_SEED)`、相等转调 `T_eq(&a, &b)`；只有
      `impl Ord` 时相等走 `lx_ord_<T>` 判零（总序蕴含等价）；
    - 方法定义在函数体段、键 helper 在 typedef 段——C99 不允许隐式声明，所以键 helper
@@ -210,8 +217,10 @@ impl Hash for Point {
    - 标量与 `str` 的内建 `hash` 方法与 `lx_hash_<K>` 用同一套混合（`lx_mix64` /
      种子化 FNV-1a），保证「同一份值算出的哈希一致」；
    - 浮点键按位混合（§12-3 一并落地）。
-3. **`#[derive(Hash)]`**：声明期展开，字段限制照 `derive(Eq)`。验收：`#[derive(Eq, Hash)]`
-   的类型可直接当键；与手写 `impl Hash` 并存报 LX0231。
+3. **`#[derive(Hash)]`**（12-15 已落地）：声明期展开，字段限制照 `derive(Eq)`。
+   验收：`#[derive(Eq, Hash)]` 的类型可直接当键；与手写 `impl Hash` 并存报 LX0231。
+   落地口径：字段按声明顺序链式混合、枚举把变体序号混进 seed（见 §6）、
+   字段没有 Hash 能力报 LX0315。
 4. **文档同步**：SPEC §8.4、教程 08.collections、README、附录 21.9 码表、参考手册重生成。
 
 ## 11. 明确不做
@@ -226,7 +235,8 @@ impl Hash for Point {
 ## 12. 待决问题
 
 1. **枚举作键**：v1 已放开（用户手写 `impl Eq` + `impl Hash`，载荷的哈希怎么混
-   由用户自己定）；`#[derive(Hash)]` 还没做，枚举的派生哈希要定口径（变体序号 + 载荷）。
+   由用户自己定）；`#[derive(Hash)]` 的枚举口径也定了——变体序号混进 seed、
+   载荷按声明顺序链式混合（见 §6）。
 2. **泛型 struct 作键**：`impl<T> Hash for Wrapper<T>` 的单态化与 mangle
    （`TWrapper_i32` 之类）在 v0 的泛型 impl 支持下是否够用。v1 不支持泛型 struct 键。
 3. **浮点键的哈希**：已随步骤 2 改成按位混合（`lx_f64_bits`）——此前 `(uint64_t)(k)`

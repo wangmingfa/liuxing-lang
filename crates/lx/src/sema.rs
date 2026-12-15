@@ -646,6 +646,7 @@ impl Checker {
         self.signatures(prog);
         self.check_ord_impls(prog);
         self.check_derive_eq_impls(prog);
+        self.check_derive_hash_impls(prog);
         self.drop_analysis(prog);
         self.bodies(prog);
         self.resolve_borrows();
@@ -1565,6 +1566,96 @@ impl Checker {
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// `#[derive(Hash)]` 的字段类型预检（Map/Set 键设计 v1 §6）。
+    ///
+    /// 字段要有 Hash 能力：标量 / `str` 内建有；具名类型要 `impl Hash`
+    /// （或 `#[derive(Hash)]`）。不预检的话，缺 Hash 的字段会在派生 impl 的
+    /// 方法体里报「未知方法 hash」，看不出是哪个字段的问题。
+    fn check_derive_hash_impls(&mut self, prog: &Program) {
+        for item in &prog.items {
+            match item {
+                Item::Mod(m) => {
+                    let dummy = Program {
+                        items: m.items.clone().unwrap_or_default(),
+                        pkg_deps: Vec::new(),
+                        pkg_prefixes: Vec::new(),
+                    };
+                    self.mod_path.push(m.name.clone());
+                    self.check_derive_hash_impls(&dummy);
+                    self.mod_path.pop();
+                }
+                Item::Impl(b) => {
+                    let is_hash = b.derived
+                        && b.trait_path
+                            .as_ref()
+                            .and_then(|p| p.last())
+                            .is_some_and(|s| s == "Hash");
+                    if !is_hash {
+                        continue;
+                    }
+                    let tgens = impl_block_generics(b);
+                    let target = self.lower_ty(&b.target, &tgens, b.target_span());
+                    let Ty::Named { name, .. } = &target else {
+                        continue;
+                    };
+                    if let Some(info) = self.structs.get(name).cloned() {
+                        for (fname, fty) in &info.fields {
+                            if !self.hash_derive_field_ok(fty) {
+                                self.err_at(
+                                    "LX0315",
+                                    format!(
+                                        "`#[derive(Hash)]` 的字段 `{fname}: {}` 不支持派生哈希（可用：整数/浮点/bool/char/str，以及已实现 `Hash` 的 struct/enum）",
+                                        fty.render()
+                                    ),
+                                    info.span,
+                                );
+                            }
+                        }
+                    } else if let Some(info) = self.enums.get(name).cloned() {
+                        for (vname, fields) in &info.variants {
+                            let list: Vec<(String, Ty)> = match fields {
+                                VarFields::Unit => Vec::new(),
+                                VarFields::Tuple(ts) => ts
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, t)| (i.to_string(), t.clone()))
+                                    .collect(),
+                                VarFields::Struct(fs) => fs.clone(),
+                            };
+                            for (fname, fty) in &list {
+                                if !self.hash_derive_field_ok(fty) {
+                                    self.err_at(
+                                        "LX0315",
+                                        format!(
+                                            "`#[derive(Hash)]` 的变体 `{vname}` 字段 `{fname}: {}` 不支持派生哈希（可用：整数/浮点/bool/char/str，以及已实现 `Hash` 的 struct/enum）",
+                                            fty.render()
+                                        ),
+                                        info.span,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// 派生 `Hash` 的字段可用性：标量 / `str` 内建有 `hash` 方法；
+    /// 具名类型要 `impl Hash`（`trait_impls` 此时已完整）。
+    fn hash_derive_field_ok(&self, t: &Ty) -> bool {
+        match t {
+            Ty::Int(_) | Ty::Float(_) | Ty::Char | Ty::Bool | Ty::Str => true,
+            Ty::Named { name, args } if args.is_empty() => self
+                .trait_impls
+                .get(name)
+                .is_some_and(|v| v.iter().any(|x| x == "Hash")),
+            Ty::Error => true,
+            _ => false,
         }
     }
 
@@ -6225,7 +6316,7 @@ impl Checker {
             return self.user_method(&key, name, args, base, &deref);
         }
         // Map/Set 键设计 v1 §4.2：标量与 `str` 的内建 `hash` 方法。
-        // 形状 `fn hash(&self, seed: u64) -> u64`：用户写 `impl Hash` 时把 seed
+        // 形状 `fn hash(&self, seed: u64): u64`：用户写 `impl Hash` 时把 seed
         // 往下传给字段的 `hash`。内建实现与运行时的 `lx_hash_<K>` 用同一套混合，
         // 保证「同一份值算出的哈希一致」。
         if matches!(
@@ -8350,7 +8441,7 @@ impl Checker {
                 _ => false,
             },
             // 哈希能力（Map/Set 键设计 v1 §3）。标量与 `str` 内建有 `hash` 方法；
-            // 具名类型要 `impl Hash for T { fn hash(&self, seed: u64) -> u64 }`。
+            // 具名类型要 `impl Hash for T { fn hash(&self, seed: u64): u64 }`。
             "Hash" => match t {
                 Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Str => true,
                 Ty::Ref { inner, .. } => self.satisfies(inner, "Hash"),
@@ -8494,14 +8585,14 @@ impl Checker {
     /// `Map`/`Set` 的键类型资格（Map/Set 键设计 v1 §3、§10 步骤 1）。
     /// `impl Hash for T` 的方法签名检查（Map/Set 键设计 v1 §4.1）。
     ///
-    /// 形状必须是 `fn hash(&self, seed: u64) -> u64`：seed 让用户把哈希往下传给
+    /// 形状必须是 `fn hash(&self, seed: u64): u64`：seed 让用户把哈希往下传给
     /// 字段的 `hash`，返回值是 u64（与运行时的 `uint64_t` 对齐）。
     /// 签名不对报 LX0314——键的哈希是表的正确性前提，不能拖到运行期才发现。
     fn check_hash_impl_sig(&mut self, b: &ImplBlock) {
         let Some(m) = b.methods.iter().find(|m| m.name == "hash") else {
             self.err_at(
                 "LX0314",
-                "`impl Hash` 必须提供 `hash` 方法（形状：`fn hash(&self, seed: u64) -> u64`）",
+                "`impl Hash` 必须提供 `hash` 方法（形状：`fn hash(&self, seed: u64): u64`）",
                 b.target_span(),
             );
             return;
@@ -8616,7 +8707,7 @@ impl Checker {
         }
         if !self.satisfies(&t, "Hash") {
             return Some(format!(
-                "`{name}` 没有实现 `Hash`（哈希）：写 `impl Hash for {name} {{ fn hash(&self, seed: u64) -> u64 {{ … }} }}`"
+                "`{name}` 没有实现 `Hash`（哈希）：写 `impl Hash for {name} {{ fn hash(&self, seed: u64): u64 {{ … }} }}`"
             ));
         }
         None
@@ -8851,7 +8942,7 @@ fn builtin_traits() -> HashMap<String, Vec<String>> {
     let mut m = HashMap::new();
     m.insert("Display".to_string(), vec!["to_string".to_string()]);
     m.insert("Eq".to_string(), vec!["eq".to_string()]);
-    // Map/Set 键设计 v1 §4.1：`impl Hash for T { fn hash(&self, seed: u64) -> u64 }`。
+    // Map/Set 键设计 v1 §4.1：`impl Hash for T { fn hash(&self, seed: u64): u64 }`。
     // 带 seed 才能把哈希往下传给字段的 `hash`；返回值 u64 与运行时的 uint64_t 对齐。
     m.insert("Hash".to_string(), vec!["hash".to_string()]);
     // Ord 没有方法名：`impl Ord for P {}` 是空体标记，比较函数由 codegen
