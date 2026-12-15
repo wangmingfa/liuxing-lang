@@ -130,7 +130,8 @@ s[lo..hi]  s[i]                  // 切片 / 单字节（只读）
 let mut v: Vec<i32> = Vec::new()
 v.push(1); v.pop()               // pop -> Option<i32>
 v[0] = 9
-for x in v { ... }               // 消费 v
+for x in v { ... }               // 遍历 v（不消费，之后仍可用）
+for k, v in m { ... }            // Map：键、值（等价 for (k, v) in m.pairs()）
 for x in &v[..] { ... }          // 借用遍历
 let sl = &a[1..4]
 sl.fill(9); sl.swap(0, 2)        // 仅 &mut [T]

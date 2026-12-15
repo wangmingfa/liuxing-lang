@@ -1,0 +1,84 @@
+// isize / usize 的 impl（本轮放开）：`CTy` 新增 `Isize` / `Usize` 两个逻辑变体，
+// `isize` 的 C 侧仍是 `int64_t`（与 `i64` 同型），`usize` 落地 `uint64_t`（真无符号，
+// 打印/比较/混算按无符号口径）。impl 表键独立，所以 `impl i64` / `impl isize` /
+// `impl usize` 各登记各的，不会互相串台。
+// 这个文件锁四件事：三种 64 位宽整数的方法互不串台、容器元素与结构体字段能反推
+// 出正确表键、负数 isize 边界、usize 仍走有符号口径（不是 u64）。
+// 注：二进制运算的操作数不继承 let 标注的期望类型（统一数值提升是另一条 P3），
+// 所以大边界字面量直接写在 let 右值上，不在减法/比较里现拼。
+struct Sizes {
+    n: isize,
+    m: usize,
+}
+
+impl i64 {
+    fn tag(&self): i64 {
+        return 60
+    }
+}
+
+impl isize {
+    fn tag(&self): i64 {
+        return 80
+    }
+
+    fn double(&self): isize {
+        return self + self
+    }
+}
+
+impl usize {
+    fn tag(&self): i64 {
+        return 90
+    }
+
+    fn half(&self): usize {
+        return self / 2
+    }
+}
+
+impl i32 {
+    fn tag(&self): i64 {
+        return 30
+    }
+}
+
+impl u32 {
+    fn tag(&self): i64 {
+        return 40
+    }
+}
+
+fn main() {
+    let a: isize = 21
+    let b: usize = 42
+    let c: i64 = 7
+    let d: i32 = 5
+    let e: u32 = 6
+    println(a.tag())
+    println(b.tag())
+    println(c.tag())
+    println(d.tag())
+    println(e.tag())
+    let mut v: Vec<usize> = Vec::new()
+    v.push(42)
+    println(v[0].half())
+    let s = Sizes { n: -21, m: 42 }
+    println(s.n.double())
+    println(s.m.half())
+    let mn: isize = -2147483649
+    println(mn)
+    println(mn + 1)
+    println(mn / 2)
+    println(mn < 0)
+    let top: usize = 2147483649
+    let z: usize = 0
+    println(top)
+    println(top > z)
+    println(z - 1)
+    println(top / 2)
+    let g: usize = b * 2
+    println(g.half())
+    let h: isize = a + 1
+    println(h.double())
+}

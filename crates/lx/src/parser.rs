@@ -1008,10 +1008,19 @@ impl Parser<'_, '_> {
             } else {
                 None
             };
+            self.separators();
+            // `fn m(&self): T { … }` 带默认体；`fn m(&self): T;` 是纯签名（分号可省，换行收尾亦可）。
+            let body = if self.at(&Tok::LBrace) {
+                Some(self.block()?)
+            } else {
+                self.eat(&Tok::Semi);
+                None
+            };
             methods.push(FnSig {
                 name: mname,
                 params,
                 ret,
+                body,
             });
         }
         Ok(Item::Trait(TraitDecl {

@@ -64,6 +64,17 @@ impl IntTy {
         )
     }
 
+    /// 位宽。`isize`/`usize` 按目标平台 64 位算（v0 只支持 64 位目标，
+    /// 与 codegen 侧落成 `int64_t` 一致）。
+    fn width(self) -> u32 {
+        match self {
+            IntTy::I8 | IntTy::U8 => 8,
+            IntTy::I16 | IntTy::U16 => 16,
+            IntTy::I32 | IntTy::U32 => 32,
+            IntTy::I64 | IntTy::Isize | IntTy::U64 | IntTy::Usize => 64,
+        }
+    }
+
     /// 字面量允许的取值范围（两端包含）。`isize`/`usize` 按目标平台 64 位算
     /// （v0 只支持 64 位目标，与 codegen 侧落成 `int64_t` 一致）。
     fn range(self) -> (i128, i128) {
@@ -484,6 +495,8 @@ pub struct Checker {
     pending_captures: Vec<(usize, bool)>,
     /// 声明的 trait：名字 -> 方法名
     traits: HashMap<String, Vec<String>>,
+    /// trait 方法的默认实现体：trait 名 -> 方法名 -> 带体的签名。impl 缺省该方法时回落到它。
+    trait_defaults: HashMap<String, HashMap<String, FnSig>>,
     /// 类型名 -> 该类型实现过的 trait
     trait_impls: HashMap<String, Vec<String>>,
     /// 当前正在检查的函数/方法的泛型约束
@@ -609,6 +622,7 @@ impl Checker {
             pending_borrows: Vec::new(),
             pending_captures: Vec::new(),
             traits: builtin_traits(),
+            trait_defaults: HashMap::new(),
             trait_impls: HashMap::new(),
             cur_bounds: Vec::new(),
             cur_generics: Vec::new(),
@@ -1069,6 +1083,13 @@ impl Checker {
                         t.name.clone(),
                         t.methods.iter().map(|m| m.name.clone()).collect(),
                     );
+                    let mut defaults = HashMap::new();
+                    for m in &t.methods {
+                        if m.body.is_some() {
+                            defaults.insert(m.name.clone(), m.clone());
+                        }
+                    }
+                    self.trait_defaults.insert(t.name.clone(), defaults);
                 }
                 Item::Struct(s) => {
                     let generics = generic_names(&s.generics);
@@ -1080,6 +1101,18 @@ impl Checker {
                             s.span,
                             &format!("结构体 `{}` 的字段 `{}`", s.name, f.name),
                         );
+                        // unit 能绑不能传：C 后端表达不了 void 字段
+                        // （`{.u = lx_f()}` 初始化 void 编不过），字段声明直接拦
+                        if matches!(&ty, Ty::Unit) || matches!(&ty, Ty::Tuple(v) if v.is_empty()) {
+                            self.err_at(
+                                "LX0211",
+                                format!(
+                                    "结构体 `{}` 的字段 `{}` 不能是 `()` 类型（unit 能绑不能传）",
+                                    s.name, f.name
+                                ),
+                                s.span,
+                            );
+                        }
                         fields.push((f.name.clone(), ty));
                     }
                     if s.is_copy {
@@ -1332,6 +1365,68 @@ impl Checker {
                                     from_core,
                                 },
                             );
+                        }
+                    }
+                    // trait 默认方法回落：impl 没写的带体默认方法，按默认体登记到本类型上。
+                    // 纯签名（无体）的方法仍按现行宽松口径，不强制 impl 必须提供。
+                    if let (Some(tr), Some(k)) = (&b.trait_path, &key) {
+                        let tr_name = tr.last().cloned().unwrap_or_default();
+                        let defaults: Vec<(String, FnSig)> = self
+                            .trait_defaults
+                            .get(&tr_name)
+                            .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                            .unwrap_or_default();
+                        {
+                            let provided: HashSet<&str> =
+                                b.methods.iter().map(|m| m.name.as_str()).collect();
+                            for (dname, dsig) in &defaults {
+                                if provided.contains(dname.as_str())
+                                    || self.methods.contains_key(&(k.clone(), dname.clone()))
+                                {
+                                    continue;
+                                }
+                                let mut fparams = Vec::new();
+                                let mut dself = None;
+                                for p in &dsig.params {
+                                    if let Some(sk) = p.self_kind {
+                                        dself = Some(sk);
+                                        continue;
+                                    }
+                                    match &p.ty {
+                                        Some(t) => {
+                                            fparams.push(self.lower_ty(t, &tgens, b.target_span()))
+                                        }
+                                        None => fparams.push(Ty::Error),
+                                    }
+                                }
+                                let dret = dsig
+                                    .ret
+                                    .as_ref()
+                                    .map(|t| {
+                                        self.lower_ty_stored(
+                                            t,
+                                            &tgens,
+                                            b.target_span(),
+                                            &format!("默认方法 `{}` 的返回类型", dname),
+                                        )
+                                    })
+                                    .unwrap_or(Ty::Unit);
+                                self.methods.insert(
+                                    (k.clone(), dname.clone()),
+                                    MethodInfo {
+                                        own_generics: Vec::new(),
+                                        target_generics: tgens.clone(),
+                                        bounds: Vec::new(),
+                                        target_bounds: generic_bounds(&b.generics),
+                                        self_kind: dself,
+                                        params: fparams,
+                                        ret: dret,
+                                        span: b.target_span(),
+                                        is_blocking: false,
+                                        from_core: false,
+                                    },
+                                );
+                            }
                         }
                     }
                 }
@@ -2815,6 +2910,11 @@ impl Checker {
         match (a, b) {
             (_, Ty::Never) => true,
             (Ty::Never, _) => true,
+            // 源码里写出来的 `()` 解析成空元组（Tuple(empty)），块值/表达式
+            // 推断出的是 Ty::Unit——两者是同一个类型，都渲染成 `()`。只豁免
+            // (Unit, Unit) 会让「期望 ()，实际 ()」这种自相矛盾的诊断冒出来
+            // （`let u = f()` 后 `g(u)`、`fn f(): () { }` 都撞过）。
+            (Ty::Unit, Ty::Tuple(t)) | (Ty::Tuple(t), Ty::Unit) if t.is_empty() => true,
             (Ty::Unit, Ty::Unit) => true,
             (Ty::Bool, Ty::Bool) | (Ty::Char, Ty::Char) | (Ty::Str, Ty::Str) => true,
             (Ty::Int(x), Ty::Int(y)) => x == y,
@@ -2872,6 +2972,20 @@ impl Checker {
     fn eq_or_report(&mut self, got: &Ty, want: &Ty, what: &str) {
         if !self.compatible(got, want) {
             self.future_mismatch(got, want, what);
+        }
+    }
+
+    /// `()` 作实参：C 后端表达不了 void 参数（`static void f(void a0)` 编不过），
+    /// 而 `()` 值本身是有用的（能绑 `let u = f()`、能标注 `let v: () = u`）。
+    /// 边界一句话：unit 能绑不能传——实参位置直接给明确诊断，不生成非法 C。
+    fn unit_arg_error(&mut self, got: &Ty, want: &Ty, arg: Option<&Expr>) {
+        let unit_like = |t: &Ty| matches!(t, Ty::Unit) || matches!(t, Ty::Tuple(v) if v.is_empty());
+        if unit_like(got) && unit_like(want) {
+            self.diags.push(Diag::new(
+                "LX0211",
+                "unit 值不能作函数实参（unit 能绑不能传：写 `let u = …` 或返回值用 `()`）",
+                arg.map(|e| e.span).unwrap_or(self.cur_span),
+            ));
         }
     }
 
@@ -3462,7 +3576,11 @@ impl Checker {
         // 都沿用这份副本的 `data`/`len`。循环体内 push 触发 realloc 之后，副本里
         // 的 `data` 就是悬垂指针（实测 ASan: heap-use-after-free）。因此按一次
         // 贯穿循环体的共享借用处理：体内改写源向量报 LX0217，只读不受影响。
-        if matches!(&it, Ty::Named { name, args } if name == "Vec" && args.len() == 1) {
+        // `Map` 同理：迭代器直接扫桶数组，体内 `insert`/`remove`/`clear` 会重排
+        // 甚至释放桶数组（与 `m.pairs()` 在方法调用处的登记同一口径）。
+        if matches!(&it, Ty::Named { name, args }
+            if (name == "Vec" && args.len() == 1) || (name == "Map" && args.len() == 2))
+        {
             if let Some((local, path)) = self.place_path(iter) {
                 self.borrows.push(Borr {
                     local,
@@ -3480,9 +3598,21 @@ impl Checker {
                 });
             }
         }
-        let elem = match self.iter_elem(&it) {
-            Some(t) => t,
-            None => {
+        // `Map` 可以直接 `for`：元素是 `pairs()` 的 `(K, V)`。双绑定
+        // `for k, v in m` 把第一个模式绑键、第二个绑值（与 `for i, v in xs` 的
+        // 「索引、元素」同一形状——Map 的「索引概念」就是键）；元组模式
+        // `for (k, v) in m` 与单绑定 `for pair in m` 照常按 `(K, V)` 走。
+        // 代码生成把源换成 `m.pairs()`，不新增一条遍历生成路径。
+        let map_pair = match &it {
+            Ty::Named { name, args } if name == "Map" && args.len() == 2 => {
+                Some((args[0].clone(), args[1].clone()))
+            }
+            _ => None,
+        };
+        let elem = match (&map_pair, self.iter_elem(&it)) {
+            (Some((k, v)), _) => Ty::Tuple(vec![k.clone(), v.clone()]),
+            (None, Some(t)) => t,
+            (None, None) => {
                 self.err(
                     "LX0227",
                     format!("{} 不能用作 `for` 的迭代对象", it.render()),
@@ -3508,10 +3638,20 @@ impl Checker {
         let elem_mut = elem_carries_mut_ref(&elem);
         // 下标类型统一 `usize`（与 `len()` / `enumerate()` 的下标同口径）。
         // 源序在前：先绑下标，元素同名时元素遮蔽下标。
-        if let Some(ip) = index_pat {
-            self.bind_pat(ip, &Ty::Int(IntTy::Usize), false, false);
+        // `Map` 的双绑定不是「下标 + 元素」而是「键 + 值」，单绑定/元组模式按
+        // `(K, V)` 绑——三种形状在代码生成里都落到 `m.pairs()` 的元组解构。
+        match (&map_pair, index_pat) {
+            (Some((k, v)), Some(ip)) => {
+                self.bind_pat(ip, k, false, false);
+                self.bind_pat(pat, v, false, false);
+            }
+            (Some(_), None) => self.bind_pat(pat, &elem, false, false),
+            (None, Some(ip)) => {
+                self.bind_pat(ip, &Ty::Int(IntTy::Usize), false, false);
+                self.bind_pat(pat, &elem, elem_mut, false);
+            }
+            (None, None) => self.bind_pat(pat, &elem, elem_mut, false),
         }
-        self.bind_pat(pat, &elem, elem_mut, false);
         let saved = std::mem::replace(&mut self.in_loop, true);
         self.break_stack.push(BreakTarget {
             is_value: false,
@@ -4300,14 +4440,22 @@ impl Checker {
     fn expr_inner(&mut self, e: &Expr, expected: Option<&Ty>) -> Ty {
         match &e.kind {
             ExprKind::Int { raw, suffix } => {
-                let kind = suffix
-                    .as_deref()
-                    .and_then(IntTy::from_name)
-                    .or_else(|| match expected {
-                        Some(Ty::Int(k)) => Some(*k),
-                        _ => None,
-                    })
-                    .unwrap_or(IntTy::I32);
+                let kind =
+                    suffix
+                        .as_deref()
+                        .and_then(IntTy::from_name)
+                        .or_else(|| match expected {
+                            Some(Ty::Int(k)) => Some(*k),
+                            _ => None,
+                        });
+                // 无后缀整数字面量遇到浮点上下文（`1 + 2.5`、`f(1)` 而 `f` 收 `f64`）
+                // 时直接落成浮点：这不是类型转换，只是字面量自己挑表示法。
+                if kind.is_none() && matches!(expected, Some(Ty::Float(_))) {
+                    let neg = self.neg_lit;
+                    self.check_int_range(raw, IntTy::I64, neg);
+                    return Ty::Float(FloatTy::F64);
+                }
+                let kind = kind.unwrap_or(IntTy::I32);
                 let neg = self.neg_lit;
                 self.check_int_range(raw, kind, neg);
                 Ty::Int(kind)
@@ -5457,33 +5605,31 @@ impl Checker {
             }
             Eq | Ne => {
                 // 比较是借比较：结构体（`impl Eq`/`impl Ord`）比较后仍然可用
-                let l = self.read_arg_expect(lhs, None);
-                let r = self.read_arg_expect(rhs, Some(&l));
-                self.eq_or_report(&r, &l, "比较两边的类型不一致");
-                if !self.comparable(&l) && !self.in_derived_eq_body {
+                let (l, r) = self.num_pair_read(lhs, rhs);
+                let t = self.promote_or_report(&l, &r, rhs.span, "比较两边的类型不一致");
+                if !self.comparable(&t) && !self.in_derived_eq_body {
                     self.cur_span = lhs.span;
                     self.err(
                         "LX0244",
-                        format!("{} 没有实现 Eq，不能直接用 `==` 比较", l.render()),
+                        format!("{} 没有实现 Eq，不能直接用 `==` 比较", t.render()),
                     );
                 }
                 Ty::Bool
             }
             Lt | Le | Gt | Ge => {
                 // 同上：`a < b` 不该把 `a` 移走（codegen 里只是取了两份临时副本）
-                let l = self.read_arg_expect(lhs, None);
-                let r = self.read_arg_expect(rhs, Some(&l));
-                self.eq_or_report(&r, &l, "比较两边的类型不一致");
-                if !(self.is_numeric(&l)
-                    || matches!(l, Ty::Char | Ty::Str)
-                    || self.satisfies(&l, "Ord"))
+                let (l, r) = self.num_pair_read(lhs, rhs);
+                let t = self.promote_or_report(&l, &r, rhs.span, "比较两边的类型不一致");
+                if !(self.is_numeric(&t)
+                    || matches!(t, Ty::Char | Ty::Str)
+                    || self.satisfies(&t, "Ord"))
                 {
                     self.err(
                         "LX0221",
                         format!(
                             "{} 不能做大小比较{}",
-                            l.render(),
-                            if matches!(l, Ty::Param(_)) {
+                            t.render(),
+                            if matches!(t, Ty::Param(_)) {
                                 "（泛型参数需要写 `T: Ord` 界限）"
                             } else {
                                 ""
@@ -5503,17 +5649,15 @@ impl Checker {
                 l
             }
             Add | Sub | Mul | Div | Rem => {
-                let l = self.expr(lhs, None);
-                let r = self.expr(rhs, Some(&l));
-                self.eq_or_report(&r, &l, "算术运算两边的类型不一致");
+                let (l, r) = self.num_pair(lhs, rhs);
                 if op == Add && matches!(l, Ty::Str) && matches!(r, Ty::Str) {
                     return Ty::Str;
                 }
-                if !self.is_numeric(&l) {
+                if !self.is_numeric(&l) && !self.is_numeric(&r) {
                     self.err("LX0221", format!("算术运算符不能作用于 {}", l.render()));
                     return Ty::Error;
                 }
-                l
+                self.promote_or_report(&l, &r, rhs.span, "算术运算两边的类型不一致")
             }
         }
     }
@@ -5916,6 +6060,7 @@ impl Checker {
                     self.point += 1;
                     self.fn_end = self.fn_end.max(self.point);
                     let at = self.expr(a, Some(p));
+                    self.unit_arg_error(&at, p, Some(a));
                     self.eq_or_report(&at, p, "参数类型不匹配");
                     actual.push(at);
                 }
@@ -6786,6 +6931,7 @@ impl Checker {
                             return Ty::Unit;
                         }
                         let at = self.expr(&args[0], Some(&elem));
+                        self.unit_arg_error(&at, &elem, Some(&args[0]));
                         self.eq_or_report(&at, &elem, "`push` 参数类型不匹配");
                         return Ty::Unit;
                     }
@@ -7632,6 +7778,7 @@ impl Checker {
         if m.own_generics.is_empty() {
             for (a, p) in args.iter().zip(m.params.iter()) {
                 let at = self.expr(a, Some(p));
+                self.unit_arg_error(&at, p, Some(a));
                 self.eq_or_report(&at, p, "参数类型不匹配");
             }
             return m.ret.clone();
@@ -7773,6 +7920,7 @@ impl Checker {
         self.check_target_bounds(m, &targs);
         if m.own_generics.is_empty() {
             for (a, p) in actual.iter().zip(params.iter()) {
+                self.unit_arg_error(a, p, None);
                 self.eq_or_report(a, p, "参数类型不匹配");
             }
             return ret;
@@ -8918,6 +9066,101 @@ impl Checker {
 
     fn is_numeric(&self, t: &Ty) -> bool {
         matches!(t, Ty::Int(_) | Ty::Float(_))
+    }
+
+    /// 二元运算两侧的数值提升（SPEC §12）：给出「共同类型」，`None` 表示不隐式提升。
+    ///
+    /// 规则只有三条，前提都是**不悄悄改符号**：
+    /// 1. 同型不动；
+    /// 2. 任一侧是 `f64` → `f64`（整数转浮点按 C 的常规转换；`i64` 超过 2^53 会丢精度，
+    ///    这是选择隐式提升时就接受的取舍，需要精确整数运算就别混浮点）；
+    /// 3. 两侧都是整数且**同符号** → 取宽度大的；同宽时 `isize`/`usize` 优先
+    ///    （同族内换名字不改 C 表示：`isize` 与 `i64` 都是 `int64_t`，`usize` 与 `u64`
+    ///    都是 `uint64_t`，与 codegen 的 `promote_cty` 同口径）。
+    ///
+    /// **符号混合不提升**：`i32` 与 `u32`、`i64` 与 `u64` 一律要求显式 `as`。
+    /// C 里 `-1 < 1u` 是 false，这类静默转换是 bug 温床，宁可多写一个 `as`。
+    fn promote_numeric(&self, a: &Ty, b: &Ty) -> Option<Ty> {
+        if a == b {
+            return Some(a.clone());
+        }
+        match (a, b) {
+            // 浮点只有 f64 一种（`f32` 是保留位，尚未落地）
+            (Ty::Float(_), Ty::Float(_)) => Some(Ty::Float(FloatTy::F64)),
+            (Ty::Float(_), Ty::Int(_)) | (Ty::Int(_), Ty::Float(_)) => {
+                Some(Ty::Float(FloatTy::F64))
+            }
+            (Ty::Int(x), Ty::Int(y)) => {
+                if x.is_signed() != y.is_signed() {
+                    return None;
+                }
+                let w = if x.width() >= y.width() { *x } else { *y };
+                // 同宽同符号但名字不同：只有 `i64`/`isize` 与 `u64`/`usize` 两组
+                let w = if x.width() == y.width() {
+                    match (x, y) {
+                        (IntTy::Isize, _) | (_, IntTy::Isize) => IntTy::Isize,
+                        (IntTy::Usize, _) | (_, IntTy::Usize) => IntTy::Usize,
+                        _ => w,
+                    }
+                } else {
+                    w
+                };
+                Some(Ty::Int(w))
+            }
+            _ => None,
+        }
+    }
+
+    /// 求值二元运算的两个操作数，字面量优先跟随对面：
+    /// `u8 + 1` 的 `1` 是 `u8`，`1 + 2.5` 的 `1` 是 `2.5` 的浮点。
+    /// 左侧不是字面量时按「左定右」——与改前一致，只是不再要求右侧必须同型。
+    fn num_pair(&mut self, lhs: &Expr, rhs: &Expr) -> (Ty, Ty) {
+        if is_int_literal(Some(lhs)) {
+            let r = self.expr(rhs, None);
+            let l = self.expr(lhs, Some(&r));
+            (l, r)
+        } else {
+            let l = self.expr(lhs, None);
+            let r = self.expr(rhs, Some(&l));
+            (l, r)
+        }
+    }
+
+    /// `num_pair` 的只读版本：比较是借比较，不能把操作数移走。
+    fn num_pair_read(&mut self, lhs: &Expr, rhs: &Expr) -> (Ty, Ty) {
+        if is_int_literal(Some(lhs)) {
+            let r = self.read_arg_expect(rhs, None);
+            let l = self.read_arg_expect(lhs, Some(&r));
+            (l, r)
+        } else {
+            let l = self.read_arg_expect(lhs, None);
+            let r = self.read_arg_expect(rhs, Some(&l));
+            (l, r)
+        }
+    }
+
+    /// 给出二元运算的共同类型；不成立时报错并返回 `Ty::Error`。
+    ///
+    /// 报错分三种，`what` 只用于最后那种（非数值、也非符号混合的普通类型不一致），
+    /// 保持各处原有文案。
+    fn promote_or_report(&mut self, l: &Ty, r: &Ty, span: Span, what: &str) -> Ty {
+        if let Some(t) = self.promote_numeric(l, r) {
+            return t;
+        }
+        self.cur_span = span;
+        if self.is_numeric(l) && self.is_numeric(r) {
+            self.err(
+                "LX0211",
+                format!(
+                    "两侧的有符号性不同（{} 与 {}）：不隐式提升，请显式 `as` 表态",
+                    l.render(),
+                    r.render()
+                ),
+            );
+            return Ty::Error;
+        }
+        self.eq_or_report(r, l, what);
+        l.clone()
     }
 
     fn castable(&self, from: &Ty, to: &Ty) -> bool {
@@ -11293,6 +11536,44 @@ fn main() {
     #[test]
     fn type_mismatch_in_let() {
         let c = codes("fn main() {\n let x: i32 = 1.0\n }");
+        assert!(c.contains(&"LX0211"), "实际：{c:?}");
+    }
+
+    /// unit 值：`()` 写的类型（空元组）与推断出的 Ty::Unit 是同一类型——
+    /// 「期望 ()，实际 ()」的自相矛盾诊断不再出现；能绑（let/返回/标注）能跑
+    #[test]
+    fn unit_bind_and_return_ok() {
+        let c = codes(
+            "fn f(): () { }\n\
+             fn main() {\n\
+                 let u = f()\n\
+                 let v: () = u\n\
+             }",
+        );
+        assert!(c.is_empty(), "实际：{c:?}");
+    }
+
+    /// unit 作实参：明确报「能绑不能传」，不再生成 void C 或自相矛盾文案
+    #[test]
+    fn unit_as_argument_is_rejected() {
+        let c = codes(
+            "fn f(): () { }\n\
+             fn g(x: ()) { }\n\
+             fn main() {\n\
+                 let u = f()\n\
+                 g(u)\n\
+             }",
+        );
+        assert!(c.contains(&"LX0211"), "实际：{c:?}");
+    }
+
+    /// unit 作结构体字段：声明期就拦（C 表达不了 void 字段）
+    #[test]
+    fn unit_struct_field_is_rejected() {
+        let c = codes(
+            "struct S { u: () }\n\
+             fn main() { }",
+        );
         assert!(c.contains(&"LX0211"), "实际：{c:?}");
     }
 
