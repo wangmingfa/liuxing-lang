@@ -2144,6 +2144,38 @@ impl Checker {
         }
     }
 
+    /// 错误路径设计稿 §7.1 第 1 条：语句位置裸丢弃 `Result`/`Option` 给 `W0121`。
+    ///
+    /// 只盯「调用形状」（`f()`、`x.f()`、`f().await`）——`if` / `match` / 块作语句时，
+    /// 它们的值类型是各分支拼出来的，报在这里只会变成噪音。`let _ = …` 走的是
+    /// `Let` 语句、不经过这里，天然不告警（设计稿要求「显式丢弃」静默）。
+    ///
+    /// 告警而非错误：存量代码里裸调用很多，直接升错误会一次打红全部门禁；
+    /// 按仓库纪律先报告，存量清零后再进 `lx check --strict`。
+    fn warn_dropped_result(&mut self, expr: &Expr, ty: &Ty, span: Span) {
+        let Ty::Named { name, .. } = ty else { return };
+        if name != "Result" && name != "Option" {
+            return;
+        }
+        let mut bare = expr;
+        while let ExprKind::Group(inner) = &bare.kind {
+            bare = inner;
+        }
+        let discarded_call = match &bare.kind {
+            ExprKind::Call { .. } => true,
+            ExprKind::Await { base } => matches!(base.kind, ExprKind::Call { .. }),
+            _ => false,
+        };
+        if !discarded_call {
+            return;
+        }
+        self.diags.push(Diag::new(
+            "W0121",
+            format!("丢弃了 `{name}`：用 `?` 传播、`or {{ … }}` 就地兜底，或 `let _ = …` 显式丢弃"),
+            span,
+        ));
+    }
+
     fn read_local(&mut self, idx: usize, mutate: bool) -> Ty {
         if self.locals[idx].borrowed && mutate {
             self.err("LX0214", "借用的数据不可修改");
@@ -3015,6 +3047,11 @@ impl Checker {
                     let want = if i + 1 == n && !*semi { expected } else { None };
                     let ty = self.expr(expr, want);
                     self.group_stmt_root = false;
+                    // 错误路径设计稿 §7.1 第 1 条：语句位置裸丢弃 `Result`/`Option`
+                    // 给 `W0121`。块尾不带分号的表达式是块值，不算丢弃。
+                    if !(i + 1 == n && !*semi) {
+                        self.warn_dropped_result(expr, &ty, st.span);
+                    }
                     // §16.6 E0411：句柄不得丢弃——裸 `spawn` 语句没有 await/cancel 点
                     if matches!(expr.kind, ExprKind::Spawn { .. }) {
                         self.err(
