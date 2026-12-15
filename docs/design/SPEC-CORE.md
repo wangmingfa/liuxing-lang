@@ -120,6 +120,7 @@ true  false  self   as
 ```
 
 保留字（v0 不可作为标识符使用，也不产生语法）：`dyn`、`move`、`ref`、`where`、`async`、`await`、`unsafe`。
+`type` 是上下文关键字（只在项位置声明函数类型别名时生效，见 §3.1），不是保留字，仍可作标识符。
 
 ## 2.4 字面量
 
@@ -155,7 +156,7 @@ program      = { item } ;
 
 item         = mod_decl | use_decl | fn_decl | struct_decl
              | enum_decl | trait_decl | impl_block
-             | const_decl | global_let ;
+             | const_decl | global_let | type_alias ;
 
 mod_decl     = "pub"? "mod" ident ( ";" | "{" { item } "}" ) ;
 use_decl     = "use" path [ "as" ident ] [ ";" ] ;
@@ -182,6 +183,7 @@ impl_block   = "impl" type [ "for" type ] "{" { fn_decl } "}" ;
 
 const_decl   = "pub"? "const" ident ":" type "=" expr [ ";" ] ;
 global_let   = "pub"? "let" "mut"? ident [ ":" type ] "=" expr [ ";" ] ;
+type_alias   = "pub"? "type" ident "=" type [ ";" ] ;   // RHS 目前必须是函数类型 `fn(...)`
 
 generic_params = "<" generic_param { "," generic_param } ">" ;
 generic_param  = ident [ ":" bound { "+" bound } ] ;
@@ -191,6 +193,12 @@ bound          = path ;
 约束：`global_let` 只能出现在模块顶层；`mut` 在顶层表示线程受限的全局可变量（DESIGN §24.5）。
 `pub(all)` 是解析期糖：把 `struct` 全部字段（含元组结构体位置字段）/ `enum` 全部变体的具名字段标成 `pub`，
 等价于逐字段写 `pub`，不新增 AST 形态；它只能出现在 `struct` / `enum` 前，其它项或 `pub(crate)` 等其它括号形态报 `LX0297`。
+
+`type` 别名目前只开放**函数类型别名**（RHS 必须是 `fn(...)`，否则 `LX0298`）：它是纯书写别名，不是独立类型——
+解析期/语义期在类型位置直接按等价的函数类型处理，不参与方法登记、不接受类型实参（`LX0238`）、不能作为 `impl` 目标
+（`LX0251`），循环引用报 `LX0299`。别名可标 `pub` 跨模块引用（未标 `pub` 跨模块访问报 `LX0277`），与 `struct`/`enum`
+同名报 `LX0231`。`type` 是上下文关键字（不在词法关键字表里：只在项位置、后跟标识符时解析成别名声明），
+仍可作为普通标识符（如 `let type = …`）。
 
 ## 3.2 语句
 
