@@ -12,26 +12,32 @@
 //! 生成的节标题就是签名（`### pub fn sum3(a: i32, b: i32, c: i32): i32`），
 //! 下方是注释正文。`//` 普通注释不当文档（免得把实现说明混进手册），
 //! 空行会断开"注释块与项"的关联；`#[test]` 一类属性行不算断开。
+//!
+//! `--strict` 额外扫一遍源码里的 `pub` 项：缺 `///` 的给 `W0120` 告警写到
+//! stderr；只告警不阻断（退出码仍是 0），手册内容与不带 `--strict` 时一致。
 
 use std::path::Path;
 
 use crate::ast::{
     EnumDecl, FnDecl, FnSig, ImplBlock, Item, Param, SelfKind, StructDecl, TraitDecl,
 };
-use crate::diagnostics::{self, line_col};
-use crate::lexer;
+use crate::diagnostics::{self, Diag, line_col};
+use crate::lexer::{self, Tok};
 use crate::parser;
 
-/// `lx doc <文件.lx|目录>... [-o <输出.md>]`
+/// `lx doc <文件.lx|目录>... [-o <输出.md>] [--strict]`
 ///
 /// 不给 `-o` 就打到标准输出；给目录时只看该目录下直接的 `*.lx`（不递归），
 /// 并且用目录里的 `lx.toml` 的 `[package] name` 当手册标题。
+/// `--strict` 只加告警（stderr），不改变手册内容与退出码。
 pub fn run(args: &[String]) -> u8 {
     let mut out: Option<String> = None;
+    let mut strict = false;
     let mut paths: Vec<String> = Vec::new();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--strict" => strict = true,
             "-o" | "--out" => {
                 i += 1;
                 match args.get(i) {
@@ -91,6 +97,7 @@ pub fn run(args: &[String]) -> u8 {
     // 先收集每个文件的文档段，再从标题行生成目录（索引页）。
     // 目录锚点直接由实际生成的标题文字算出，保证链接与标题一一对应。
     let mut parts: Vec<String> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
     for f in &files {
         let src = match std::fs::read_to_string(f) {
             Ok(s) => s,
@@ -99,6 +106,11 @@ pub fn run(args: &[String]) -> u8 {
                 return 2;
             }
         };
+        if strict {
+            for d in missing_doc_diags(&src) {
+                warnings.push(diagnostics::render(f, &src, &d));
+            }
+        }
         match docs_for(&src, f) {
             Ok(part) => parts.push(part),
             Err(rendered) => {
@@ -106,6 +118,17 @@ pub fn run(args: &[String]) -> u8 {
                 return 1;
             }
         }
+    }
+
+    // 告警只进 stderr，不影响手册内容与退出码（先告警不阻断，见看板 lint 线）。
+    for w in &warnings {
+        eprintln!("{w}\n");
+    }
+    if !warnings.is_empty() {
+        eprintln!(
+            "{} 个 pub 项缺少文档注释（`lx doc` 告警，不阻断）",
+            warnings.len()
+        );
     }
 
     let mut md = String::new();
@@ -350,8 +373,18 @@ fn bullets(out: &mut String, body: &str) {
     }
 }
 
-/// 项上方紧邻的 `///` 注释块（`#[…]` 属性行不算断开；空行或别的行就断开）。
+/// 项上方紧邻的 `///` 注释块的正文（`#[…]` 属性行不算断开；空行或别的行就断开）。
 fn doc_above(lines: &[&str], offset: usize) -> String {
+    doc_block_above(lines, offset)
+        .join("\n")
+        .trim_end()
+        .to_string()
+}
+
+/// 抽 `doc_above` 的行收集部分：返回紧邻的 doc 行正文（已去 `/// ` 前缀、按源码顺序）。
+/// 与 `doc_above` 的唯一差别是不合并成串——lint 只需判断"有没有 doc 块"，
+/// 空 `///` 占位也算存在（正文是空串），这样"显式留空占位"不会被当成缺文档。
+fn doc_block_above<'a>(lines: &'a [&'a str], offset: usize) -> Vec<&'a str> {
     let (line, _) = line_col(&lines.join("\n"), offset);
     let mut idx = line.saturating_sub(1); // 0 基，指到项所在行
     while idx > 0 {
@@ -377,7 +410,59 @@ fn doc_above(lines: &[&str], offset: usize) -> String {
         idx -= 1;
     }
     picked.reverse();
-    picked.join("\n").trim_end().to_string()
+    picked
+}
+
+/// `--strict`：扫源码里所有 `pub` 顶层项（含 `impl` 内 pub 方法），缺 `///` 的给
+/// `W0120` 告警。走一遍 lexer token 找 `pub` 起点，不碰 parser/AST——这样 trait
+/// 这种 AST 里没 span 的项也能定位。`pub` 字段不单独算项（跟随 struct 的文档即可）。
+fn missing_doc_diags(src: &str) -> Vec<Diag> {
+    let lines: Vec<&str> = src.lines().collect();
+    let mut diags = Vec::new();
+    let tokens = lexer::lex(src, &mut diags);
+    // 有词法错误就不报缺文档（先让语法错误说话），免得噪音掩盖真问题
+    if diagnostics::error_count(&diags) > 0 {
+        return Vec::new();
+    }
+
+    // 找 `pub` token 后面紧跟的项关键字位置。`pub` 之后可能的修饰：
+    // `async` / `blocking` / `copy` / `unsafe` / `share`（share 是上下文键，落到 Ident）。
+    let mut i = 0;
+    while i < tokens.len() {
+        if tokens[i].tok != Tok::Pub {
+            i += 1;
+            continue;
+        }
+        let mut j = i + 1;
+        // 跳过 pub 与项关键字之间的修饰 token
+        while j < tokens.len()
+            && matches!(
+                tokens[j].tok,
+                Tok::Async | Tok::Blocking | Tok::Copy | Tok::Unsafe
+            )
+        {
+            j += 1;
+        }
+        if j < tokens.len() && matches!(&tokens[j].tok, Tok::Ident(s) if s == "share") {
+            j += 1;
+        }
+        // 项起点是这一行的 pub token（doc_above 从 pub 所在行往上找注释）
+        let is_item = j < tokens.len()
+            && matches!(
+                tokens[j].tok,
+                Tok::Fn | Tok::Struct | Tok::Enum | Tok::Trait | Tok::Const | Tok::Let
+            );
+        if is_item && doc_block_above(&lines, tokens[i].span.start).is_empty() {
+            let kind = tokens[j].tok.text();
+            diags.push(Diag::new(
+                "W0120",
+                format!("pub {kind} 缺少文档注释；无话可写请放一行空的 `///` 占位"),
+                crate::diagnostics::Span::new(tokens[i].span.start, tokens[i].span.end),
+            ));
+        }
+        i += 1;
+    }
+    diags
 }
 
 fn sig_fn(f: &FnDecl) -> String {
@@ -628,6 +713,71 @@ mod tests {
     fn syntax_error_is_reported_instead_of_docs() {
         let e = docs_for("fn (", "bad.lx").unwrap_err();
         assert!(e.contains("bad.lx"), "{e}");
+    }
+
+    // ---- `--strict`：pub 项缺文档告警（W0120）--------------------------------
+
+    #[test]
+    fn strict_flags_pub_items_without_docs() {
+        let src = "\
+             pub fn a() { }\n\
+             pub struct S { x: i32 }\n\
+             pub enum E { A }\n\
+             pub trait T { fn m(); }\n\
+             pub const C: i32 = 1;\n\
+             pub let g: i32 = 2;\n";
+        let ds = missing_doc_diags(src);
+        assert_eq!(ds.len(), 6, "六个 pub 项都该告警：{ds:?}");
+        assert!(ds.iter().all(|d| d.code == "W0120"), "{ds:?}");
+        let codes = ds.iter().map(|d| d.msg.clone()).collect::<Vec<_>>();
+        assert!(codes.iter().any(|m| m.contains("pub fn")), "{codes:?}");
+        assert!(codes.iter().any(|m| m.contains("pub trait")), "{codes:?}");
+    }
+
+    #[test]
+    fn strict_kinds_private_and_empty_placeholder() {
+        let src = "\
+             fn private() { }\n\
+             /// 有文档。\n\
+             pub fn documented() { }\n\
+             ///\n\
+             pub fn placeholder() { }\n\
+             #[test]\n\
+             /// 属性隔开仍算有文档。\n\
+             pub fn attributed() { }\n";
+        let ds = missing_doc_diags(src);
+        assert!(
+            ds.is_empty(),
+            "私有/有文档/空占位/属性隔开都不该告警：{ds:?}"
+        );
+    }
+
+    #[test]
+    fn strict_catches_pub_methods_in_impl() {
+        let src = "\
+             /// 类型说明。\n\
+             pub struct S { x: i32 }\n\
+             impl S {\n\
+                 /// 取 x。\n\
+                 pub fn get(&self): i32 { self.x }\n\
+                 pub fn bad(&self): i32 { 0 }\n\
+             }\n";
+        let ds = missing_doc_diags(src);
+        assert_eq!(ds.len(), 1, "只有 impl 里那个没文档的 pub fn 告警：{ds:?}");
+        assert!(ds[0].msg.contains("pub fn"), "{:?}", ds[0]);
+    }
+
+    #[test]
+    fn strict_respects_attribute_and_blank_line_boundary() {
+        let src = "\
+             /// 这条挂到 a 上。\n\
+             #[test]\n\
+             pub fn a() { }\n\
+             /// 空行断开，b 没文档。\n\
+             \n\
+             pub fn b() { }\n";
+        let ds = missing_doc_diags(src);
+        assert_eq!(ds.len(), 1, "只有 b 告警：{ds:?}");
     }
 
     #[test]

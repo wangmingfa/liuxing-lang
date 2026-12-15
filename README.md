@@ -48,7 +48,7 @@ lx build [<文件.lx>] [-o <可执行>] [--emit-c [<输出.c>]] [--locked] [--bi
 lx new   <目录> [--lib] [--name <包名>]           生成包骨架（lx.toml + main.lx / lib.lx）
 lx run   [<文件>...] [--bin <名字>]               生成 C99 → cc 编译 → 运行 → 清理
 lx fmt   <文件.lx>... [--check] [--stdout]        重排缩进与行内空格，不改变换行结构
-lx doc   <文件.lx|目录>... [-o <输出.md>]        从 `///` 注释生成 Markdown 手册（默认 stdout）
+lx doc   <文件.lx|目录>... [-o <输出.md>] [--strict]  从 `///` 注释生成 Markdown 手册（默认 stdout；`--strict` 对缺文档的 pub 项告警）
 lx test  <文件.lx|目录>... [-j N] [--filter <子串>] [--list] [--ignored] [--update]
                                                   跑标了 `#[test]` 的函数（一测一进程，默认按 CPU 核数并行），并顺带跑 `///` 注释里的 ```lx 块；`--ignored` 只跑 `#[ignore]` 的测试，`--update` 生成/刷新 `#[snapshot]` 测试的快照文件
                                                   包内 `X_test.lx` 黑盒（`@X::` 只见 pub）、`X_wbtest.lx` 白盒（拼进 `mod X`，私有也可见）
@@ -60,6 +60,8 @@ lx lsp                                            语言服务器（stdio），�
 `lx build` 默认把可执行文件放在**源文件同目录、同名**（`examples/hello.lx` → `examples/hello`），`-o` 可改名或换路径；`--emit-c`（或 `--c <路径>`）只生成 C99 源码、不编译，用于看中间产物或自己调 `cc` 参数。
 
 `lx doc` 把源码里的文档注释整理成 Markdown：`///` 是项说明（紧贴在被说明的 `fn`/`struct`/`enum` 上方，`#[test]` 这类属性行不算断开），`//!` 是文件说明，`//` 普通注释不进手册，空行会断开注释块。签名从 AST 渲染（`pub fn fib(n: i32): i32` 这样的标题），`impl` 里的方法各自成小节。手册开头自动生成目录（文件→项两级，GitHub 风格锚点，重名加 `-1`/`-2`）。给目录时只看该目录下直接的 `*.lx`（不递归），有 `lx.toml` 就用它的 `[package] name` 当手册标题。语法有错时不产出文档、直接报诊断（退出码 1）。
+
+`lx doc --strict` 额外检查所有 `pub` 项（含 `impl` 内的 pub 方法）：缺 `///` 的给 `W0120` 告警写到 stderr，**只告警不阻断**（退出码仍 0，手册内容不变）。无话可写的项放一行空的 `///` 即算显式占位、不告警；这条是「先告警、存量补齐后再转门禁」的文档质量线入口。
 
 `lx run` 用 `$CC`（缺省 `cc`，macOS 上是 clang）编译到临时目录，跑完删除可执行文件和中间 `.c`。`run` 不接受 `--c`/`-o`，要留产物请用 `build`。
 
