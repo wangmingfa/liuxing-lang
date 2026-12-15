@@ -162,8 +162,27 @@ lx — Liuxing 编译器（流星）
   lx lsp                                    # 语言服务器（stdio，供 Zed 等编辑器接入）
 ";
 
+/// 专用线程栈预留：Windows 主线程默认栈仅 1MB，debug 构建下 codegen 遍历会逼近
+/// 该上限而被栈保护页打断（`thread 'main' … overflowed its stack`）。把命令分发放进
+/// 一条放大栈预留的线程，主线程只负责 join；macOS/Linux 默认主线程已是 8MB，这里只起
+/// 兜底作用。根因（codegen 单帧 / 遍历深度偏大）另立待认领条目跟踪。
+const WORK_STACK_SIZE: usize = 4 * 1024 * 1024;
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    match std::thread::Builder::new()
+        .stack_size(WORK_STACK_SIZE)
+        .spawn({
+            let args = args.clone();
+            move || dispatch(&args)
+        }) {
+        Ok(handle) => handle.join().unwrap_or(ExitCode::FAILURE),
+        // 线程起不来时退回主线程执行，保证 CLI 不因包装层报错。
+        Err(_) => dispatch(&args),
+    }
+}
+
+fn dispatch(args: &[String]) -> ExitCode {
     match args.first().map(|s| s.as_str()) {
         Some("--help" | "-h") | None => {
             print!("{USAGE}");
