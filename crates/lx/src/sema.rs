@@ -3371,7 +3371,11 @@ impl Checker {
         // 都沿用这份副本的 `data`/`len`。循环体内 push 触发 realloc 之后，副本里
         // 的 `data` 就是悬垂指针（实测 ASan: heap-use-after-free）。因此按一次
         // 贯穿循环体的共享借用处理：体内改写源向量报 LX0217，只读不受影响。
-        if matches!(&it, Ty::Named { name, args } if name == "Vec" && args.len() == 1) {
+        // `Map` 同理：迭代器直接扫桶数组，体内 `insert`/`remove`/`clear` 会重排
+        // 甚至释放桶数组（与 `m.pairs()` 在方法调用处的登记同一口径）。
+        if matches!(&it, Ty::Named { name, args }
+            if (name == "Vec" && args.len() == 1) || (name == "Map" && args.len() == 2))
+        {
             if let Some((local, path)) = self.place_path(iter) {
                 self.borrows.push(Borr {
                     local,
@@ -3389,9 +3393,21 @@ impl Checker {
                 });
             }
         }
-        let elem = match self.iter_elem(&it) {
-            Some(t) => t,
-            None => {
+        // `Map` 可以直接 `for`：元素是 `pairs()` 的 `(K, V)`。双绑定
+        // `for k, v in m` 把第一个模式绑键、第二个绑值（与 `for i, v in xs` 的
+        // 「索引、元素」同一形状——Map 的「索引概念」就是键）；元组模式
+        // `for (k, v) in m` 与单绑定 `for pair in m` 照常按 `(K, V)` 走。
+        // 代码生成把源换成 `m.pairs()`，不新增一条遍历生成路径。
+        let map_pair = match &it {
+            Ty::Named { name, args } if name == "Map" && args.len() == 2 => {
+                Some((args[0].clone(), args[1].clone()))
+            }
+            _ => None,
+        };
+        let elem = match (&map_pair, self.iter_elem(&it)) {
+            (Some((k, v)), _) => Ty::Tuple(vec![k.clone(), v.clone()]),
+            (None, Some(t)) => t,
+            (None, None) => {
                 self.err(
                     "LX0227",
                     format!("{} 不能用作 `for` 的迭代对象", it.render()),
@@ -3417,10 +3433,20 @@ impl Checker {
         let elem_mut = elem_carries_mut_ref(&elem);
         // 下标类型统一 `usize`（与 `len()` / `enumerate()` 的下标同口径）。
         // 源序在前：先绑下标，元素同名时元素遮蔽下标。
-        if let Some(ip) = index_pat {
-            self.bind_pat(ip, &Ty::Int(IntTy::Usize), false, false);
+        // `Map` 的双绑定不是「下标 + 元素」而是「键 + 值」，单绑定/元组模式按
+        // `(K, V)` 绑——三种形状在代码生成里都落到 `m.pairs()` 的元组解构。
+        match (&map_pair, index_pat) {
+            (Some((k, v)), Some(ip)) => {
+                self.bind_pat(ip, k, false, false);
+                self.bind_pat(pat, v, false, false);
+            }
+            (Some(_), None) => self.bind_pat(pat, &elem, false, false),
+            (None, Some(ip)) => {
+                self.bind_pat(ip, &Ty::Int(IntTy::Usize), false, false);
+                self.bind_pat(pat, &elem, elem_mut, false);
+            }
+            (None, None) => self.bind_pat(pat, &elem, elem_mut, false),
         }
-        self.bind_pat(pat, &elem, elem_mut, false);
         let saved = std::mem::replace(&mut self.in_loop, true);
         self.break_stack.push(BreakTarget {
             is_value: false,

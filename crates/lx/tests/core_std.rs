@@ -1991,3 +1991,49 @@ fn core_args_empty_without_dashdash() {
     assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
     assert_eq!(stdout, "0\n（无参数）\n", "stderr:\n{stderr}");
 }
+
+/// `Map` 直接作 `for` 的迭代对象：元素是 `pairs()` 的 `(K, V)`，
+/// `for k, v in m` 的第一个模式是键、第二个是值；元组模式与单绑定按元组走。
+/// 覆盖结构体值、`break` / `continue`、空表、嵌套 `for i, x in xs`、
+/// 以及遍历结束后表照常可用。
+#[test]
+fn map_for_matches_expectation() {
+    let entry = repo_root().join("tests/core/map_for.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = "\
+a
+1
+b
+2
+1
+a
+2
+b
+a
+1
+b
+2
+5
+3
+1
+0
+row
+2
+7
+9
+3
+3
+";
+    assert_eq!(stdout, want, "stderr:\n{stderr}");
+}

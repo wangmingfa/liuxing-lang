@@ -1,0 +1,90 @@
+// tests/core/map_for.lx：`Map` 直接作 `for` 的迭代对象。
+//
+// 口径：元素是 `pairs()` 的 `(K, V)`——`for k, v in m` 的第一个模式绑**键**、
+// 第二个绑值（与 `for i, v in xs` 的「索引、元素」同一形状，Map 的「索引概念」
+// 就是键）；`for (k, v) in m` 与 `for pair in m` 按元组走。
+// 遍历顺序与 `m.pairs()` 完全一致（同一条生成路径）。
+// 输出固定在 crates/lx/tests/core_std.rs 的 `map_for_matches_expectation`。
+
+struct Item { n: i32, tag: str }
+
+fn main() {
+    let mut m: Map<str, i32> = Map::new()
+    m.insert("a", 1)
+    m.insert("b", 2)
+
+    // 1. 双绑定：键 + 值
+    for k, v in m {
+        println(k)
+        println(v)
+    }
+
+    // 2. 元组模式：元素就是 (K, V)
+    for (k, v) in m {
+        println(v)
+        println(k)
+    }
+
+    // 3. 单绑定：拿到整对
+    for pair in m {
+        println(pair.0)
+        println(pair.1)
+    }
+
+    // 4. 双绑定不是「下标 + 元素」：第一个是键，可以直接参与运算
+    let mut sum = 0
+    for k, v in m {
+        sum = sum + (k.len() as i32) + v
+    }
+    println(sum)
+
+    // 5. 结构体值 + continue / break（遍历顺序按桶位置，断言只数个数）
+    let mut q: Map<i32, Item> = Map::new()
+    q.insert(1, Item { n: 10, tag: "x" })
+    q.insert(2, Item { n: 20, tag: "y" })
+    q.insert(3, Item { n: 30, tag: "z" })
+    let mut seen = 0
+    for id, item in q {
+        seen = seen + 1
+        if seen == 3 {
+            break
+        }
+    }
+    println(seen)
+    // continue 的效果单独跑一遍完整遍历（统计 n <= 10 的项，与顺序无关）
+    let mut small = 0
+    for id, item in q {
+        if item.n > 10 {
+            continue
+        }
+        small = small + 1
+    }
+    println(small)
+
+    // 6. 空表不进循环体
+    let empty: Map<i32, i32> = Map::new()
+    let mut hits = 0
+    for k, v in empty {
+        hits = hits + 1
+    }
+    println(hits)
+
+    // 7. 嵌套：值是 Vec，内层继续 `for i, x in xs`
+    let mut nested: Map<str, Vec<i32>> = Map::new()
+    let mut xs: Vec<i32> = Vec::new()
+    xs.push(7)
+    xs.push(8)
+    nested.insert("row", xs)
+    for name, row in nested {
+        println(name)
+        println(row.len())
+        for i, x in row {
+            println(x + (i as i32))
+        }
+    }
+
+    // 8. 遍历结束（不可变借用释放）后表照常用
+    m.insert("c", 3)
+    println(m.len())
+    println(m["c"])
+}

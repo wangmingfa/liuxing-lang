@@ -11551,6 +11551,40 @@ static void __N___clear(__N__ *m) {
                 iter,
                 body,
             } => {
+                // `for k, v in m` / `for (k, v) in m` / `for pair in m`：Map 直接迭代。
+                // 语义层已把元素定成 `pairs()` 的 `(K, V)`（双绑定 = 键、值），这里把
+                // 源换成 `m.pairs()`、双绑定合成元组模式，再走下面既有的「迭代器」
+                // 分支——不新增一条遍历生成路径，借用/GC/`break`/`continue` 全部复用。
+                // Set 不走这里：它在 C 侧同样是 `lx_map_K_bool`，`peek_ty` 分不出
+                // 两者，而 Set 的元素是裸键不是对；Set 继续用 `s.iter()`。
+                if let Some(CTy::Map(..)) = self.peek_ty(iter) {
+                    let pairs_call = Expr {
+                        kind: ExprKind::Call {
+                            callee: Box::new(Expr {
+                                kind: ExprKind::Field {
+                                    base: Box::new(iter.clone()),
+                                    name: "pairs".into(),
+                                },
+                                span: iter.span,
+                            }),
+                            args: Vec::new(),
+                        },
+                        span: iter.span,
+                    };
+                    let synth = Stmt {
+                        kind: StmtKind::For {
+                            pat: match index_pat {
+                                Some(ip) => Pat::Tuple(vec![ip.clone(), pat.clone()]),
+                                None => pat.clone(),
+                            },
+                            index_pat: None,
+                            iter: pairs_call,
+                            body: body.clone(),
+                        },
+                        span: st.span,
+                    };
+                    return self.gen_stmt_inner(&synth);
+                }
                 // `for x in 数组`（含数组字面量）：长度编译期已知，数组表达式在 C 里退化为首元素指针
                 if let Some(CTy::Array(elem, Some(n))) = self.peek_ty(iter) {
                     let elem = *elem;
