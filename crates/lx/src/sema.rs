@@ -3306,13 +3306,17 @@ impl Checker {
             ExprKind::Index { base, index } => {
                 self.lint_await_not_tail(base);
                 let b = self.expr_nc_read(base);
-                let i = self.expr(index, None);
-                if !self.is_int(&i) {
-                    self.err("LX0229", "下标必须是整数");
-                }
+                let _ = self.index_expr(&b, index);
                 let t = self.index_ty(&b);
-                // 下标读取也算对底层位置的一次读，用于确定借用最后使用点
-                if let Some((local, path)) = self.place_path(e) {
+                // 下标读取也算对底层位置的一次读，用于确定借用最后使用点。
+                // `Map` 的下标是查表（等价一次 `get_or` 读），访问记在基址上；
+                // 其它容器的下标是槽位，路径带 `[]` 段。
+                let at = if self.map_key_ty(&b).is_some() {
+                    self.place_path(base)
+                } else {
+                    self.place_path(e)
+                };
+                if let Some((local, path)) = at {
                     self.access(local, path, AccessKind::Read);
                 }
                 t
@@ -3352,6 +3356,11 @@ impl Checker {
                     self.err("LX0203", "字符串不能按字节写入");
                     return;
                 }
+                // v1 的 `m[k]` 只做读：要写入用 `insert`（`get_or_insert` 给的是槽位地址）
+                if self.map_key_ty(&bt).is_some() {
+                    self.err("LX0203", "`m[k]` 只支持读；要写入请用 `insert`");
+                    return;
+                }
             }
             let _ = self.read_local(idx, true);
             self.require_writable(idx);
@@ -3380,6 +3389,11 @@ impl Checker {
             }
             ExprKind::Index { base, index } => {
                 let bt = self.place_read(base);
+                if let Some(k) = self.map_key_ty(&bt) {
+                    self.err("LX0203", "`m[k]` 只支持读；要写入请用 `insert`");
+                    let _ = self.expr(index, Some(&k));
+                    return;
+                }
                 let _ = self.expr(index, None);
                 if matches!(strip_ref(&bt), Ty::Str) {
                     self.err("LX0203", "字符串不能按字节写入");
@@ -3976,10 +3990,7 @@ impl Checker {
             ExprKind::Call { callee, args } => self.call(callee, args, expected),
             ExprKind::Index { base, index } => {
                 let b = self.expr_nc(base, None);
-                let i = self.expr(index, None);
-                if !self.is_int(&i) {
-                    self.err("LX0229", "下标必须是整数");
-                }
+                let _ = self.index_expr(&b, index);
                 let t = self.index_ty(&b);
                 if let Some((local, path)) = self.place_path(e) {
                     self.access(local, path, AccessKind::Read);
@@ -8079,11 +8090,39 @@ impl Checker {
             Ty::Array(e, _) => (*e).clone(),
             Ty::Slice(e) => (*e).clone(),
             Ty::Named { name, args } if name == "Vec" && args.len() == 1 => args[0].clone(),
+            // `m[k]`：键值容器的下标是**键**，取出来的是值类型
+            Ty::Named { name, args } if name == "Map" && args.len() == 2 => args[1].clone(),
             Ty::Str => Ty::Char,
             Ty::Error => Ty::Error,
             other => {
                 self.err("LX0230", format!("{} 不能被下标访问", other.render()));
                 Ty::Error
+            }
+        }
+    }
+
+    /// `m[k]` 的键类型：只有 `Map<K, V>` 的下标是键而不是序号。
+    fn map_key_ty(&self, base: &Ty) -> Option<Ty> {
+        match strip_ref(base) {
+            Ty::Named { name, args } if name == "Map" && args.len() == 2 => Some(args[0].clone()),
+            _ => None,
+        }
+    }
+
+    /// 下标表达式求值：`Map` 的下标按键类型 K 检查，其余类型必须是整数序号。
+    fn index_expr(&mut self, base_ty: &Ty, index: &Expr) -> Ty {
+        match self.map_key_ty(base_ty) {
+            Some(k) => {
+                let kt = self.expr(index, Some(&k));
+                self.eq_or_report(&kt, &k, "`m[k]` 的键类型不匹配");
+                kt
+            }
+            None => {
+                let i = self.expr(index, None);
+                if !self.is_int(&i) {
+                    self.err("LX0229", "下标必须是整数");
+                }
+                i
             }
         }
     }
