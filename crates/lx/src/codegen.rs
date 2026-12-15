@@ -13,7 +13,7 @@
 //! v0 其余未覆盖项（`Result` 方法族等）报 LX0250/LX0251。
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use crate::ast::*;
@@ -284,11 +284,14 @@ fn collect_suspend_edges(e: &Expr, out: &mut Vec<String>) {
             collect_suspend_edges(body, out);
         }
         ExprKind::TaskGroup { body } => collect_suspend_block(body, out),
-        ExprKind::StructLit { fields, .. } => {
+        ExprKind::StructLit { fields, rest, .. } => {
             for f in fields {
                 if let Some(v) = &f.value {
                     collect_suspend_edges(v, out);
                 }
+            }
+            if let Some(r) = rest {
+                collect_suspend_edges(r, out);
             }
         }
         ExprKind::Range { lo, hi, .. } => {
@@ -490,13 +493,17 @@ pub struct Codegen {
     /// M7：状态机生成上下文（Some = 当前函数按 poll 状态机编译，let 提升
     /// 进 env 结构；None = 普通栈形态）
     sm: Option<SmCtx>,
-    /// M7：已生成的 poll 信息（fn 名 → 源码 + p 槽数），调用点构造 env 用
-    poll_cache: HashMap<String, (String, usize)>,
+    /// M7：已生成的 poll 信息（fn 名 → 源码 + p 槽数），调用点构造 env 用。
+    /// BTreeMap：发射顺序按键字典序，保证同一份源码两次生成的 C 产物逐字节一致
+    /// （HashMap 迭代序随随机种子变化，是此前产物 md5 不稳定的根因）。
+    poll_cache: BTreeMap<String, (String, usize)>,
     /// M8：`with_timeout` / `race` 的站点级 poll 函数——每个调用点一份（结果
     /// 类型不同，不能共用），生成后攒在这里，与 poll_cache 同一段发射。
     timer_polls: Vec<String>,
     /// `with_timeout` 站点的自增序号（`lx_wtpoll_N` / `lx_racepoll_N`）
     wt_seq: u32,
+    /// 函数式更新 `T { ..base, f: v }` 的临时变量序号（`_r{n}` / `_b{n}`）
+    rest_seq: usize,
     /// M7：gen_async_poll 过程中记录的 p 槽数（生成完毕后并入 poll_cache）
     poll_slots: HashMap<String, usize>,
     methods: HashMap<(String, String), MethodSig>,
@@ -736,11 +743,14 @@ fn unwind_reads(e: &Expr, in_defer: bool, out: &mut UnwindReads) {
                 unwind_reads(b, in_defer, out);
             }
         }
-        ExprKind::StructLit { fields, .. } => {
+        ExprKind::StructLit { fields, rest, .. } => {
             for f in fields {
                 if let Some(v) = &f.value {
                     unwind_reads(v, in_defer, out);
                 }
+            }
+            if let Some(r) = rest {
+                unwind_reads(r, in_defer, out);
             }
         }
         ExprKind::Block(b) | ExprKind::Loop(b) | ExprKind::TaskGroup { body: b } => {
@@ -1128,9 +1138,10 @@ fn generate_inner(
         async_fns: std::collections::HashSet::new(),
         suspending_fns: std::collections::HashSet::new(),
         sm: None,
-        poll_cache: HashMap::new(),
+        poll_cache: BTreeMap::new(),
         timer_polls: Vec::new(),
         wt_seq: 0,
+        rest_seq: 0,
         poll_slots: HashMap::new(),
         methods: HashMap::new(),
         generic_fns: HashMap::new(),
@@ -2435,6 +2446,25 @@ static void lx_slot_exit(lx_unwind_frame *f) {\n\
              static bool lx_str_eq(lx_str a, lx_str b) {\n\
                  if (a.len != b.len) return false;\n\
                  return a.len == 0 || memcmp(a.data, b.data, (size_t)a.len) == 0;\n\
+             }\n\
+             /* Map/Set 键设计 v1 §4.2：哈希混合。标量哈希的核心是 lx_mix64；\n\
+                内建 hash 方法与运行时的 lx_hash_<K> 用同一套，保证\n\
+                「同一份值算出的哈希一致」。种子固定（v1 不做随机化，设计稿 §11）。 */\n\
+             #define LX_HASH_SEED 0x9E3779B97F4A7C15ULL\n\
+             static uint64_t lx_mix64(uint64_t x) {\n\
+                 x ^= x >> 33; x *= 0xff51afd7ed558ccdULL; x ^= x >> 33;\n\
+                 return x;\n\
+             }\n\
+             /* 浮点键按位混合（设计稿 §12-3）：截断成整数会让 1.5 与 1.0 同桶。\n\
+                -0.0 与 0.0 相等，位模式先归一，否则相等的键哈希不同。 */\n\
+             static uint64_t lx_f64_bits(double v) {\n\
+                 uint64_t u; if (v == 0.0) v = 0.0; memcpy(&u, &v, sizeof u); return u;\n\
+             }\n\
+             /* 字符串哈希：FNV-1a，初始值取 seed */\n\
+             static uint64_t lx_str_hash_seeded(lx_str s, uint64_t seed) {\n\
+                 uint64_t h = seed;\n\
+                 for (int64_t i = 0; i < s.len; i += 1) { h ^= (unsigned char)s.data[i]; h *= 1099511628211ULL; }\n\
+                 return h;\n\
              }\n\
              static int32_t lx_str_cmp(lx_str a, lx_str b) {\n\
                  int64_t n = a.len < b.len ? a.len : b.len;\n\
@@ -7776,26 +7806,118 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             return;
         }
         let kc = k.c();
+        // 具名键类型（Map/Set 键设计 v1 §3）：哈希与相等都转调用户的方法
+        // （`impl Hash` / `impl Eq`）。方法定义在后面的函数体段，这里先发原型——
+        // C99 不允许隐式声明。
+        if let CTy::Named(n) = k {
+            self.emit_named_key_helpers(n, &mk, &kc);
+            return;
+        }
         let tpl: &str = if matches!(k, CTy::Str) {
             r#"
 static uint64_t lx_hash___MK__(lx_str s) {
-    uint64_t h = 14695981039346656037ULL;
-    for (int64_t i = 0; i < s.len; i += 1) { h ^= (unsigned char)s.data[i]; h *= 1099511628211ULL; }
-    return h;
+    return lx_str_hash_seeded(s, LX_HASH_SEED);
 }
 static int lx_eq___MK__(lx_str a, lx_str b) { return lx_str_eq(a, b); }
+"#
+        } else if matches!(k, CTy::F64) {
+            // 浮点按位混合（设计稿 §12-3）：截断成整数会让 1.5 与 1.0 同桶。
+            r#"
+static uint64_t lx_hash___MK__(__KC__ k) {
+    return lx_mix64(LX_HASH_SEED ^ lx_f64_bits(k));
+}
+static int lx_eq___MK__(__KC__ a, __KC__ b) { return a == b; }
 "#
         } else {
             r#"
 static uint64_t lx_hash___MK__(__KC__ k) {
-    uint64_t x = (uint64_t)(k);
-    x ^= x >> 33; x *= 0xff51afd7ed558ccdULL; x ^= x >> 33;
-    return x;
+    return lx_mix64(LX_HASH_SEED ^ (uint64_t)(k));
 }
 static int lx_eq___MK__(__KC__ a, __KC__ b) { return a == b; }
 "#
         };
         let code = tpl.replace("__MK__", &mk).replace("__KC__", &kc);
+        self.out.push_str(&code);
+    }
+
+    /// 具名键类型（struct / enum）的哈希与相等 helper。
+    ///
+    /// 哈希转调用户的 `impl Hash`（`T_hash`），相等转调 `impl Eq`（`T_eq`）；
+    /// 只有 `impl Ord` 时相等走 `lx_ord_<T>` 判零（总序蕴含等价）。
+    /// 方法体在后面的函数体段，这里先发原型——C99 不允许隐式声明。
+    fn emit_named_key_helpers(&mut self, n: &str, mk: &str, kc: &str) {
+        let Some(hash_sig) = self
+            .methods
+            .get(&(n.to_string(), "hash".to_string()))
+            .cloned()
+        else {
+            // 语义层已经报过 LX0313（缺 Hash），这里兜底免得生成非法 C。
+            self.err(
+                "LX0250",
+                format!("`{n}` 没有 `hash` 方法，不能当 `Map`/`Set` 的键"),
+                Span::default(),
+            );
+            return;
+        };
+        let eq_sig = self
+            .methods
+            .get(&(n.to_string(), "eq".to_string()))
+            .cloned();
+        let vis = self.vis();
+        let hash_proto = format!(
+            "{}{} {}_hash({});",
+            vis,
+            hash_sig.ret.c(),
+            hash_sig.sym,
+            method_params(&hash_sig.self_ty, &hash_sig)
+        );
+        let hash_self = if matches!(hash_sig.self_kind, SelfKind::Value) {
+            "k".to_string()
+        } else {
+            "&k".to_string()
+        };
+        let mut code = format!(
+            "{}\nstatic uint64_t lx_hash_{mk}({kc} k) {{ return {}_hash({}, LX_HASH_SEED); }}\n",
+            hash_proto, hash_sig.sym, hash_self
+        );
+        match eq_sig {
+            Some(eq_sig) => {
+                let eq_proto = format!(
+                    "{}{} {}_eq({});",
+                    vis,
+                    eq_sig.ret.c(),
+                    eq_sig.sym,
+                    method_params(&eq_sig.self_ty, &eq_sig)
+                );
+                let eq_self = if matches!(eq_sig.self_kind, SelfKind::Value) {
+                    "a".to_string()
+                } else {
+                    "&a".to_string()
+                };
+                let eq_other = match eq_sig.params.first() {
+                    Some(CTy::Ref(..)) => "&b".to_string(),
+                    Some(want) => coerce(&Some(CTy::Named(n.to_string())), want, "b".to_string()),
+                    None => "b".to_string(),
+                };
+                code.push_str(&format!(
+                    "{}\nstatic int lx_eq_{mk}({kc} a, {kc} b) {{ return {}_eq({}, {}); }}\n",
+                    eq_proto, eq_sig.sym, eq_self, eq_other
+                ));
+            }
+            None => {
+                if !self.ord_types.contains(n) {
+                    self.err(
+                        "LX0250",
+                        format!("`{n}` 没有 `eq` 方法，不能当 `Map`/`Set` 的键"),
+                        Span::default(),
+                    );
+                    return;
+                }
+                code.push_str(&format!(
+                    "static int lx_eq_{mk}({kc} a, {kc} b) {{ return (lx_ord_{n}(&a, &b) == 0); }}\n"
+                ));
+            }
+        }
         self.out.push_str(&code);
     }
 
@@ -9771,11 +9893,14 @@ static void __N___clear(__N__ *m) {
                     self.mark_moves_in_expr(a);
                 }
             }
-            ExprKind::StructLit { fields, .. } => {
+            ExprKind::StructLit { fields, rest, .. } => {
                 for f in fields {
                     if let Some(v) = &f.value {
                         self.mark_moves_in_expr(v);
                     }
+                }
+                if let Some(r) = rest {
+                    self.mark_moves_in_expr(r);
                 }
             }
             ExprKind::Array(items) | ExprKind::Tuple(items) => {
@@ -12197,7 +12322,9 @@ static void __N___clear(__N__ *m) {
                     ret: Box::new(rt),
                 })
             }
-            ExprKind::StructLit { path, fields } => self.peek_struct_lit(path, fields),
+            ExprKind::StructLit { path, fields, rest } => {
+                self.peek_struct_lit(path, fields, rest.as_deref())
+            }
             ExprKind::Array(items) => {
                 let t = items.first().and_then(|i| self.peek_ty(i))?;
                 Some(CTy::Array(Box::new(t), Some(items.len())))
@@ -12384,7 +12511,17 @@ static void __N___clear(__N__ *m) {
         }
     }
 
-    fn peek_struct_lit(&mut self, path: &Path, fields: &[FieldInit]) -> Option<CTy> {
+    fn peek_struct_lit(
+        &mut self,
+        path: &Path,
+        fields: &[FieldInit],
+        rest: Option<&Expr>,
+    ) -> Option<CTy> {
+        // 函数式更新：结果类型就是基值的类型（sema 已校验两边同结构体），
+        // 泛型实参由基值定死，不必再从字段初值反推。
+        if let Some(r) = rest {
+            return self.peek_ty(r);
+        }
         let name = path.last()?.clone();
         let Some(g) = self.generic_structs.get(&name).cloned() else {
             return Some(CTy::Named(name));
@@ -12469,11 +12606,14 @@ static void __N___clear(__N__ *m) {
                 self.free_vars(elem, bound, out);
                 self.free_vars(count, bound, out);
             }
-            ExprKind::StructLit { fields, .. } => {
+            ExprKind::StructLit { fields, rest, .. } => {
                 for f in fields {
                     if let Some(v) = &f.value {
                         self.free_vars(v, bound, out);
                     }
+                }
+                if let Some(r) = rest {
+                    self.free_vars(r, bound, out);
                 }
             }
             ExprKind::If {
@@ -12709,11 +12849,14 @@ static void __N___clear(__N__ *m) {
                 self.collect_let_names_expr(elem, out);
                 self.collect_let_names_expr(count, out);
             }
-            ExprKind::StructLit { fields, .. } => {
+            ExprKind::StructLit { fields, rest, .. } => {
                 for f in fields {
                     if let Some(v) = &f.value {
                         self.collect_let_names_expr(v, out);
                     }
+                }
+                if let Some(r) = rest {
+                    self.collect_let_names_expr(r, out);
                 }
             }
             ExprKind::Range { lo, hi, .. } => {
@@ -14325,6 +14468,11 @@ static void __N___clear(__N__ *m) {
                         }
                     };
                 }
+                // 浮点取模：C 的 `%` 只接受整数，f64 走 libm 的 `fmod`
+                //（`math.h` 已在前导引入，`-lm` 在链接期无条件补）。结果符号跟随被除数。
+                if matches!(op, BinOp::Rem) && (lt == Some(CTy::F64) || rt == Some(CTy::F64)) {
+                    return (format!("fmod({l}, {r})"), Some(CTy::F64));
+                }
                 let t = if cmp {
                     Some(CTy::Bool)
                 } else {
@@ -14756,11 +14904,16 @@ static void __N___clear(__N__ *m) {
                     Some(at),
                 )
             }
-            ExprKind::StructLit { path, fields } => {
+            ExprKind::StructLit { path, fields, rest } => {
                 let Some(name) = path.last().cloned() else {
                     self.err("LX0251", "空的结构体字面量路径", e.span);
                     return ("0".into(), None);
                 };
+                // 枚举变体不带类型参数，`..base` 无法保证同变体（sema 已拦，这里兜底）
+                if rest.is_some() && path.len() == 2 {
+                    self.err("LX0226", "枚举变体的函数式更新暂不支持：请写全字段", e.span);
+                    return ("0".into(), None);
+                }
                 // 枚举的具名字段变体构造：`Color::Rgb { r: 255, g: 0, b: 0 }`
                 if path.len() == 2 {
                     if let Some((_, idx, vdef)) = self.variant_def_in(&path[0], path) {
@@ -14802,6 +14955,12 @@ static void __N___clear(__N__ *m) {
                         }
                     }
                 }
+                // 函数式更新：结果类型就是基值的具体类型（sema 已校验两边同结构体），
+                // 泛型实参由基值定死，不必再从字段初值反推。
+                let rest_cn = match rest.as_ref().map(|r| self.peek_ty(r)) {
+                    Some(Some(CTy::Named(cn))) => Some(cn),
+                    _ => None,
+                };
                 // 期望类型已经给出具体实例（函数返回 `Pair<T>` 且 T 已替换）时直接用
                 let expected_cn = match expected {
                     Some(CTy::Named(cn))
@@ -14812,7 +14971,15 @@ static void __N___clear(__N__ *m) {
                     _ => None,
                 };
                 // 泛型 struct：按字段初值的类型推断实参，再生成/取回具体 typedef
-                let (cname, def) = if let Some(cn) = expected_cn {
+                let (cname, def) = if let Some(cn) = rest_cn {
+                    match self.structs.get(&cn).cloned() {
+                        Some(fields) => (cn, fields),
+                        None => {
+                            self.err("LX0250", format!("未知的具体类型 `{cn}`"), e.span);
+                            return ("0".into(), None);
+                        }
+                    }
+                } else if let Some(cn) = expected_cn {
                     match self.structs.get(&cn).cloned() {
                         Some(fields) => (cn, fields),
                         None => {
@@ -14870,7 +15037,8 @@ static void __N___clear(__N__ *m) {
                     };
                     (name.clone(), def)
                 };
-                let mut parts = Vec::new();
+                // (字段名, 值表达式, 是否是裸数组初始化器)
+                let mut parts: Vec<(String, String, bool)> = Vec::new();
                 for fi in fields {
                     let Some(fty) = def
                         .iter()
@@ -14884,11 +15052,13 @@ static void __N___clear(__N__ *m) {
                         );
                         continue;
                     };
+                    let mut is_arr = false;
                     let v = match &fi.value {
                         Some(v) => {
                             if let (CTy::Array(elem, Some(n)), ExprKind::Array(items)) =
                                 (&fty, &v.kind)
                             {
+                                is_arr = true;
                                 let mut elems = Vec::new();
                                 for item in items {
                                     let (x, vt) = self.expr(item);
@@ -14917,10 +15087,57 @@ static void __N___clear(__N__ *m) {
                             coerce(&t, &fty, x)
                         }
                     };
-                    parts.push(format!(".{} = {}", fi.name, v));
+                    parts.push((fi.name.clone(), v, is_arr));
+                }
+                // 函数式更新：先算显式字段（保持书写顺序），再算基值，最后补齐
+                // 没显式给出的字段。C 数组不可整体赋值，数组字段走 memcpy。
+                if let Some(r) = rest {
+                    self.rest_seq += 1;
+                    let id = self.rest_seq;
+                    let mut src = format!("{cname} _r{id};");
+                    for (fname, v, is_arr) in &parts {
+                        if *is_arr {
+                            let et = def
+                                .iter()
+                                .find(|(f, _)| f == fname)
+                                .map(|(_, t)| match t {
+                                    CTy::Array(e, _) => e.c(),
+                                    _ => "int".to_string(),
+                                })
+                                .unwrap_or_else(|| "int".to_string());
+                            src.push_str(&format!(
+                                " {{ {et} _t{id}_{fname}[] = {v}; memcpy(_r{id}.{fname}, _t{id}_{fname}, sizeof(_r{id}.{fname})); }}"
+                            ));
+                        } else {
+                            src.push_str(&format!(" _r{id}.{fname} = {v};"));
+                        }
+                    }
+                    let (bx, _) = self.expr_expect(r, Some(CTy::Named(cname.clone())));
+                    src.push_str(&format!(" {cname} _b{id} = {bx};"));
+                    for (fname, fty) in &def {
+                        if parts.iter().any(|(n, _, _)| n == fname) {
+                            continue;
+                        }
+                        if matches!(fty, CTy::Array(..)) {
+                            src.push_str(&format!(
+                                " memcpy(_r{id}.{fname}, _b{id}.{fname}, sizeof(_r{id}.{fname}));"
+                            ));
+                        } else {
+                            src.push_str(&format!(" _r{id}.{fname} = _b{id}.{fname};"));
+                        }
+                    }
+                    src.push_str(&format!(" _r{id}; }})"));
+                    return (format!("__extension__ ({{ {src}"), Some(CTy::Named(cname)));
                 }
                 (
-                    format!("(({cname}){{{}}})", parts.join(", ")),
+                    format!(
+                        "(({cname}){{{}}})",
+                        parts
+                            .iter()
+                            .map(|(n, v, _)| format!(".{n} = {v}"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
                     Some(CTy::Named(cname)),
                 )
             }
@@ -15742,12 +15959,54 @@ static void __N___clear(__N__ *m) {
                     return (out, Some(sig.ret));
                 }
             }
+            // Map/Set 键设计 v1 §4.2：标量的内建 `hash` 方法。
+            // 与运行时的 `lx_hash_<K>` 用同一套混合，保证「同一份值算出的哈希一致」。
+            if matches!(
+                &recv,
+                CTy::I8
+                    | CTy::I16
+                    | CTy::I32
+                    | CTy::U32
+                    | CTy::I64
+                    | CTy::U64
+                    | CTy::U8
+                    | CTy::U16
+                    | CTy::F64
+                    | CTy::Bool
+                    | CTy::Char
+            ) {
+                if name == "hash" {
+                    let arg = if by_ref { format!("*{b}") } else { b.clone() };
+                    if args.len() != 1 {
+                        self.err("LX0251", "`hash` 需要 1 个 seed 参数", span);
+                        return (arg, Some(CTy::U64));
+                    }
+                    let (s, st) = self.expr_expect(&args[0], Some(CTy::U64));
+                    let s = coerce(&st, &CTy::U64, s);
+                    let bits = if matches!(&recv, CTy::F64) {
+                        format!("lx_f64_bits({arg})")
+                    } else {
+                        format!("(uint64_t)({arg})")
+                    };
+                    return (format!("lx_mix64({s} ^ {bits})"), Some(CTy::U64));
+                }
+            }
             if recv == CTy::Str {
                 let arg = if by_ref { format!("*{b}") } else { b.clone() };
                 match name.as_str() {
                     "len" => return (format!("lx_str_len({arg})"), Some(CTy::I64)),
                     "is_empty" => {
                         return (format!("(lx_str_len({arg}) == 0)"), Some(CTy::Bool));
+                    }
+                    // Map/Set 键设计 v1 §4.2：字符串的内建 `hash` 方法（种子化 FNV-1a）。
+                    "hash" => {
+                        if args.len() != 1 {
+                            self.err("LX0251", "`hash` 需要 1 个 seed 参数", span);
+                            return (arg, Some(CTy::U64));
+                        }
+                        let (s, st) = self.expr_expect(&args[0], Some(CTy::U64));
+                        let s = coerce(&st, &CTy::U64, s);
+                        return (format!("lx_str_hash_seeded({arg}, {s})"), Some(CTy::U64));
                     }
                     "trim" => return (format!("lx_str_trim({arg})"), Some(CTy::Str)),
                     "trim_start" => return (format!("lx_str_trim_start({arg})"), Some(CTy::Str)),
@@ -18297,11 +18556,14 @@ fn collect_self_moves_expr(e: &Expr, out: &mut Vec<Vec<String>>) {
             collect_self_moves_expr(lhs, out);
             collect_self_moves_expr(rhs, out);
         }
-        ExprKind::StructLit { fields, .. } => {
+        ExprKind::StructLit { fields, rest, .. } => {
             for f in fields {
                 if let Some(v) = &f.value {
                     collect_self_moves_expr(v, out);
                 }
+            }
+            if let Some(r) = rest {
+                collect_self_moves_expr(r, out);
             }
         }
         ExprKind::Array(items) | ExprKind::Tuple(items) => {

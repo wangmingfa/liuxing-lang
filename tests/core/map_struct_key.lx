@@ -1,0 +1,88 @@
+// `Map`/`Set` 的结构体键（Map/Set 键设计 v1 §3、§4）：手写 `impl Hash` +
+// `impl Eq` 的 `copy struct` 可以当键。
+//
+// 覆盖：插入 / 查找 / 删除 / 遍历 / `Set`；枚举键；标量键不受影响。
+
+copy struct Point { x: i32, y: i32 }
+
+impl Eq for Point {
+    fn eq(&self, other: &Point): bool {
+        self.x == other.x && self.y == other.y
+    }
+}
+
+impl Hash for Point {
+    fn hash(&self, seed: u64): u64 {
+        self.x.hash(seed) ^ self.y.hash(seed)
+    }
+}
+
+copy enum Color { Red, Green }
+
+impl Eq for Color {
+    fn eq(&self, other: &Color): bool {
+        match self {
+            Red => match other { Red => true, Green => false },
+            Green => match other { Red => false, Green => true },
+        }
+    }
+}
+
+impl Hash for Color {
+    fn hash(&self, seed: u64): u64 {
+        match self {
+            Red => seed,
+            Green => seed ^ 1,
+        }
+    }
+}
+
+#[derive(Eq, Hash)]
+copy struct Tag { id: i32, label: str }
+
+fn main() {
+    let mut m: Map<Point, i32> = Map::new()
+    m.insert(Point { x: 1, y: 2 }, 10)
+    m.insert(Point { x: 3, y: 4 }, 20)
+    println(m.get_or(Point { x: 1, y: 2 }, 0))
+    println(m.get_or(Point { x: 3, y: 4 }, 0))
+    println(m.get_or(Point { x: 9, y: 9 }, -1))
+    println(m.len())
+    println(m.contains_key(Point { x: 3, y: 4 }))
+
+    // 哈希顺序不保证，求和避开顺序依赖
+    let mut sum = 0
+    m.for_each((k, v) => { sum = sum + v })
+    println(sum)
+
+    println(m.remove(Point { x: 1, y: 2 }))
+    println(m.len())
+    println(m.contains_key(Point { x: 1, y: 2 }))
+
+    let mut s: Set<Point> = Set::new()
+    s.insert(Point { x: 5, y: 6 })
+    println(s.contains(Point { x: 5, y: 6 }))
+    println(s.contains(Point { x: 6, y: 5 }))
+    println(s.len())
+
+    let mut cs: Set<Color> = Set::new()
+    cs.insert(Color::Red)
+    println(cs.contains(Color::Red))
+    println(cs.contains(Color::Green))
+    println(cs.len())
+
+    // 标量键照旧
+    let mut sm: Map<str, i32> = Map::new()
+    sm.insert("k", 1)
+    println(sm.get_or("k", 0))
+
+    // 派生 Hash 的结构体键
+    let mut tm: Map<Tag, i32> = Map::new()
+    tm.insert(Tag { id: 1, label: "a" }, 100)
+    tm.insert(Tag { id: 2, label: "b" }, 200)
+    println(tm.get_or(Tag { id: 1, label: "a" }, 0))
+    println(tm.get_or(Tag { id: 2, label: "b" }, 0))
+    println(tm.get_or(Tag { id: 3, label: "c" }, -1))
+    println(tm.len())
+    println(tm.contains_key(Tag { id: 2, label: "b" }))
+}

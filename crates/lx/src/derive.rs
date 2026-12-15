@@ -57,6 +57,7 @@ fn expand_items(items: Vec<Item>, diags: &mut Vec<Diag>) -> Vec<Item> {
                                 "Display" => impls.push(display_impl_struct(&s)),
                                 "Eq" => impls.push(eq_impl_struct(&s)),
                                 "Ord" => impls.push(ord_impl(&s.name)),
+                                "Hash" => impls.push(hash_impl_struct(&s)),
                                 _ => {}
                             }
                         }
@@ -83,6 +84,7 @@ fn expand_items(items: Vec<Item>, diags: &mut Vec<Diag>) -> Vec<Item> {
                             match tr.as_str() {
                                 "Display" => impls.push(display_impl_enum(&e)),
                                 "Eq" => impls.push(eq_impl_enum(&e)),
+                                "Hash" => impls.push(hash_impl_enum(&e)),
                                 "Ord" => diags.push(Diag::new(
                                     "LX0249",
                                     format!(
@@ -120,10 +122,10 @@ fn collect_derives(attrs: &[Attr], diags: &mut Vec<Diag>) -> Vec<String> {
     let mut ok = true;
     for a in attrs.iter().filter(|a| a.name == "derive") {
         for arg in &a.args {
-            if !matches!(arg.as_str(), "Eq" | "Ord" | "Display") {
+            if !matches!(arg.as_str(), "Eq" | "Ord" | "Display" | "Hash") {
                 diags.push(Diag::new(
                     "LX0310",
-                    format!("未知的派生 trait `{arg}`；目前只支持 `Eq`、`Ord`、`Display`"),
+                    format!("未知的派生 trait `{arg}`；目前只支持 `Eq`、`Ord`、`Display`、`Hash`"),
                     a.span,
                 ));
                 ok = false;
@@ -268,6 +270,143 @@ fn eq_impl_enum(e: &EnumDecl) -> Item {
         e.span,
     );
     impl_block(&e.name, "Eq", vec![m])
+}
+
+// ---------------------------------------------------------------------------
+// Hash：按字段顺序链式混合（Map/Set 键设计 v1 §6）
+// ---------------------------------------------------------------------------
+
+/// seed 形参：`fn hash(&self, seed: u64): u64`。
+fn seed_param() -> Param {
+    Param {
+        name: Some("seed".to_string()),
+        self_kind: None,
+        is_mut: false,
+        ty: Some(type_path("u64")),
+    }
+}
+
+/// `recv.hash(seed)`：方法调用。
+fn hash_call(recv: Expr, seed: Expr, span: Span) -> Expr {
+    Expr::new(
+        ExprKind::Call {
+            callee: Box::new(Expr::new(
+                ExprKind::Field {
+                    base: Box::new(recv),
+                    name: "hash".to_string(),
+                },
+                span,
+            )),
+            args: vec![seed],
+        },
+        span,
+    )
+}
+
+/// 若干接收者按顺序链式混合：后一个的哈希以先前的结果为 seed。
+///
+/// `Point { x, y }` → `self.y.hash(self.x.hash(seed))`。
+/// 链式而不是异或：异或会把两个相等的字段抵消（`x == y` 时哈希塌成 0），
+/// 链式还保住了字段顺序。
+fn hash_chain(recvs: Vec<Expr>, seed: Expr, span: Span) -> Expr {
+    let mut acc = seed;
+    for r in recvs {
+        acc = hash_call(r, acc, span);
+    }
+    acc
+}
+
+/// 整数字面量（变体序号用）。
+fn int_expr(v: i64, span: Span) -> Expr {
+    Expr::new(
+        ExprKind::Int {
+            raw: v.to_string(),
+            suffix: None,
+        },
+        span,
+    )
+}
+
+fn hash_impl_struct(s: &StructDecl) -> Item {
+    let body = struct_hash_expr(&s.fields, s.span);
+    let m = method(
+        "hash",
+        vec![self_param(), seed_param()],
+        type_path("u64"),
+        body,
+        s.span,
+    );
+    impl_block(&s.name, "Hash", vec![m])
+}
+
+fn hash_impl_enum(e: &EnumDecl) -> Item {
+    let body = enum_hash_expr(e);
+    let m = method(
+        "hash",
+        vec![self_param(), seed_param()],
+        type_path("u64"),
+        body,
+        e.span,
+    );
+    impl_block(&e.name, "Hash", vec![m])
+}
+
+/// struct 的哈希：字段按声明顺序链式混合；零字段就是 seed 本身。
+fn struct_hash_expr(fields: &[FieldDecl], span: Span) -> Expr {
+    let recvs: Vec<Expr> = fields
+        .iter()
+        .map(|f| field_of(self_expr(span), &f.name, span))
+        .collect();
+    hash_chain(recvs, binding_expr("seed", span), span)
+}
+
+/// enum 的哈希：变体序号混进 seed，载荷按声明顺序链式混合。
+///
+/// 序号保证不同变体的 seed 不同——否则 `E::A` 与 `E::B` 可能撞成同一个哈希。
+fn enum_hash_expr(e: &EnumDecl) -> Expr {
+    let span = e.span;
+    if e.variants.is_empty() {
+        return binding_expr("seed", span);
+    }
+    let scrutinee = Expr::new(
+        ExprKind::Unary {
+            op: UnOp::Deref,
+            expr: Box::new(self_expr(span)),
+        },
+        span,
+    );
+    let mut arms = Vec::new();
+    for (idx, v) in e.variants.iter().enumerate() {
+        let seed = Expr::new(
+            ExprKind::Binary {
+                op: BinOp::BitXor,
+                lhs: Box::new(binding_expr("seed", span)),
+                rhs: Box::new(int_expr(idx as i64, span)),
+            },
+            span,
+        );
+        let recvs: Vec<Expr> = match &v.fields {
+            VariantFields::Unit => Vec::new(),
+            VariantFields::Tuple(ts) => (0..ts.len())
+                .map(|i| binding_expr(&format!("p{i}"), span))
+                .collect(),
+            VariantFields::Struct(fs) => (0..fs.len())
+                .map(|i| binding_expr(&format!("p{i}"), span))
+                .collect(),
+        };
+        arms.push(MatchArm {
+            pat: variant_pat(&e.name, v, "p"),
+            guard: None,
+            body: hash_chain(recvs, seed, span),
+        });
+    }
+    Expr::new(
+        ExprKind::Match {
+            scrutinee: Box::new(scrutinee),
+            arms,
+        },
+        span,
+    )
 }
 
 // ---------------------------------------------------------------------------

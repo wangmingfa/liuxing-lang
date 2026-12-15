@@ -646,6 +646,7 @@ impl Checker {
         self.signatures(prog);
         self.check_ord_impls(prog);
         self.check_derive_eq_impls(prog);
+        self.check_derive_hash_impls(prog);
         self.drop_analysis(prog);
         self.bodies(prog);
         self.resolve_borrows();
@@ -1227,7 +1228,7 @@ impl Checker {
                             if !self.traits.contains_key(tr.as_str())
                                 && !matches!(
                                     tr.as_str(),
-                                    "Display" | "Eq" | "Ord" | "IntoIterator" | "Copy"
+                                    "Display" | "Eq" | "Ord" | "IntoIterator" | "Copy" | "Hash"
                                 )
                             {
                                 self.err_at(
@@ -1249,7 +1250,15 @@ impl Checker {
                                 b.target_span(),
                             );
                         } else {
-                            self.trait_impls.entry(k.clone()).or_default().push(tr_name);
+                            self.trait_impls
+                                .entry(k.clone())
+                                .or_default()
+                                .push(tr_name.clone());
+                            // `impl Hash` 的方法签名有硬要求（设计稿 §4.1）：
+                            // 键的哈希是表的正确性前提，签名不对当场报 LX0314。
+                            if tr_name == "Hash" {
+                                self.check_hash_impl_sig(b);
+                            }
                         }
                     }
                     for m in &b.methods {
@@ -1557,6 +1566,96 @@ impl Checker {
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// `#[derive(Hash)]` 的字段类型预检（Map/Set 键设计 v1 §6）。
+    ///
+    /// 字段要有 Hash 能力：标量 / `str` 内建有；具名类型要 `impl Hash`
+    /// （或 `#[derive(Hash)]`）。不预检的话，缺 Hash 的字段会在派生 impl 的
+    /// 方法体里报「未知方法 hash」，看不出是哪个字段的问题。
+    fn check_derive_hash_impls(&mut self, prog: &Program) {
+        for item in &prog.items {
+            match item {
+                Item::Mod(m) => {
+                    let dummy = Program {
+                        items: m.items.clone().unwrap_or_default(),
+                        pkg_deps: Vec::new(),
+                        pkg_prefixes: Vec::new(),
+                    };
+                    self.mod_path.push(m.name.clone());
+                    self.check_derive_hash_impls(&dummy);
+                    self.mod_path.pop();
+                }
+                Item::Impl(b) => {
+                    let is_hash = b.derived
+                        && b.trait_path
+                            .as_ref()
+                            .and_then(|p| p.last())
+                            .is_some_and(|s| s == "Hash");
+                    if !is_hash {
+                        continue;
+                    }
+                    let tgens = impl_block_generics(b);
+                    let target = self.lower_ty(&b.target, &tgens, b.target_span());
+                    let Ty::Named { name, .. } = &target else {
+                        continue;
+                    };
+                    if let Some(info) = self.structs.get(name).cloned() {
+                        for (fname, fty) in &info.fields {
+                            if !self.hash_derive_field_ok(fty) {
+                                self.err_at(
+                                    "LX0315",
+                                    format!(
+                                        "`#[derive(Hash)]` 的字段 `{fname}: {}` 不支持派生哈希（可用：整数/浮点/bool/char/str，以及已实现 `Hash` 的 struct/enum）",
+                                        fty.render()
+                                    ),
+                                    info.span,
+                                );
+                            }
+                        }
+                    } else if let Some(info) = self.enums.get(name).cloned() {
+                        for (vname, fields) in &info.variants {
+                            let list: Vec<(String, Ty)> = match fields {
+                                VarFields::Unit => Vec::new(),
+                                VarFields::Tuple(ts) => ts
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, t)| (i.to_string(), t.clone()))
+                                    .collect(),
+                                VarFields::Struct(fs) => fs.clone(),
+                            };
+                            for (fname, fty) in &list {
+                                if !self.hash_derive_field_ok(fty) {
+                                    self.err_at(
+                                        "LX0315",
+                                        format!(
+                                            "`#[derive(Hash)]` 的变体 `{vname}` 字段 `{fname}: {}` 不支持派生哈希（可用：整数/浮点/bool/char/str，以及已实现 `Hash` 的 struct/enum）",
+                                            fty.render()
+                                        ),
+                                        info.span,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// 派生 `Hash` 的字段可用性：标量 / `str` 内建有 `hash` 方法；
+    /// 具名类型要 `impl Hash`（`trait_impls` 此时已完整）。
+    fn hash_derive_field_ok(&self, t: &Ty) -> bool {
+        match t {
+            Ty::Int(_) | Ty::Float(_) | Ty::Char | Ty::Bool | Ty::Str => true,
+            Ty::Named { name, args } if args.is_empty() => self
+                .trait_impls
+                .get(name)
+                .is_some_and(|v| v.iter().any(|x| x == "Hash")),
+            Ty::Error => true,
+            _ => false,
         }
     }
 
@@ -2844,11 +2943,14 @@ impl Checker {
                     self.lint_deep_await(i, depth);
                 }
             }
-            ExprKind::StructLit { fields, .. } => {
+            ExprKind::StructLit { fields, rest, .. } => {
                 for f in fields {
                     if let Some(v) = &f.value {
                         self.lint_deep_await(v, depth);
                     }
+                }
+                if let Some(r) = rest {
+                    self.lint_deep_await(r, depth);
                 }
             }
             _ => {}
@@ -4901,7 +5003,9 @@ impl Checker {
                     }
                 }
             }
-            ExprKind::StructLit { path, fields } => self.struct_lit(path, fields, expected),
+            ExprKind::StructLit { path, fields, rest } => {
+                self.struct_lit(path, fields, rest.as_deref(), expected)
+            }
             ExprKind::Range { lo, hi, inclusive } => {
                 let _ = inclusive;
                 let want = match expected {
@@ -6215,6 +6319,31 @@ impl Checker {
             && self.methods.contains_key(&(key.clone(), name.to_string()))
         {
             return self.user_method(&key, name, args, base, &deref);
+        }
+        // Map/Set 键设计 v1 §4.2：标量与 `str` 的内建 `hash` 方法。
+        // 形状 `fn hash(&self, seed: u64): u64`：用户写 `impl Hash` 时把 seed
+        // 往下传给字段的 `hash`。内建实现与运行时的 `lx_hash_<K>` 用同一套混合，
+        // 保证「同一份值算出的哈希一致」。
+        if matches!(
+            deref,
+            Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Str
+        ) && name == "hash"
+        {
+            if args.len() != 1 {
+                self.err("LX0210", "`hash` 需要 1 个 seed 参数");
+                for a in args {
+                    let _ = self.expr_nc(a, None);
+                }
+            }
+            if let Some((local, path)) = self.place_path(base) {
+                self.access(local, path, AccessKind::Read);
+            }
+            if let Some(a) = args.first() {
+                let want = Ty::Int(IntTy::U64);
+                let at = self.expr(a, Some(&want));
+                self.eq_or_report(&at, &want, "`hash` 的 seed 必须是 `u64`");
+            }
+            return Ty::Int(IntTy::U64);
         }
         if matches!(deref, Ty::Str) {
             match name {
@@ -7660,7 +7789,13 @@ impl Checker {
         self.check_generic_call(&info, &params, &actual, callee)
     }
 
-    fn struct_lit(&mut self, path: &Path, fields: &[FieldInit], expected: Option<&Ty>) -> Ty {
+    fn struct_lit(
+        &mut self,
+        path: &Path,
+        fields: &[FieldInit],
+        rest: Option<&Expr>,
+        expected: Option<&Ty>,
+    ) -> Ty {
         // `@m::P { }` 整条路径就是结构体；只有整条路径不是结构体时，
         // 才把末段当枚举变体（`@m::C::Red { }`）。
         let (name, variant) = if let Ok(key) = self
@@ -7734,6 +7869,36 @@ impl Checker {
             for (i, g) in &got {
                 unify(&info.fields[*i].1, g, &mut inferred);
             }
+            // 函数式更新：`..base` 的其余字段从这里搬，所以 base 必须就是本结构体。
+            // 泛型实参一并纳入推断（`Pair<i32> { ..p }` 的 T 由 p 定）。
+            if let Some(r) = rest {
+                let want = Ty::Named {
+                    name: name.clone(),
+                    args: Vec::new(),
+                };
+                let bt = self.expr(r, Some(&want));
+                match &bt {
+                    Ty::Named { name: bn, args: ba } if *bn == name => {
+                        for (gn, a) in info.generics.iter().zip(ba.iter()) {
+                            match inferred.get(gn).cloned() {
+                                Some(prev) => self.eq_or_report(
+                                    a,
+                                    &prev,
+                                    "`..` 基值的泛型实参与字段初值推断不一致",
+                                ),
+                                None => {
+                                    inferred.insert(gn.clone(), a.clone());
+                                }
+                            }
+                        }
+                    }
+                    Ty::Error => {}
+                    _ => self.err(
+                        "LX0222",
+                        format!("`..` 的基值必须是 `{name}`，实际是 {}", bt.render()),
+                    ),
+                }
+            }
             let mut args = Vec::new();
             for gname in &info.generics {
                 match inferred.get(gname) {
@@ -7751,9 +7916,11 @@ impl Checker {
                 let want = substitute(&info.generics, &args, &info.fields[*i].1);
                 self.eq_or_report(g, &want, "字段初值类型不匹配");
             }
-            for (i, (n, _)) in info.fields.iter().enumerate() {
-                if !used[i] {
-                    self.err("LX0212", format!("构造 `{name}` 缺少字段 `{n}`"));
+            if rest.is_none() {
+                for (i, (n, _)) in info.fields.iter().enumerate() {
+                    if !used[i] {
+                        self.err("LX0212", format!("构造 `{name}` 缺少字段 `{n}`"));
+                    }
                 }
             }
             return Ty::Named { name, args };
@@ -7761,6 +7928,15 @@ impl Checker {
 
         // 结构体变体
         let vname = variant.unwrap_or_default();
+        // 变体的函数式更新暂不支持：枚举类型不携带变体信息，静态上无法保证
+        // `..base` 与目标同变体，静默拷错字段比不支持更糟。
+        if rest.is_some() {
+            self.err(
+                "LX0226",
+                "枚举变体的函数式更新暂不支持：枚举类型不带变体信息，编译器无法保证 `..基值` 与目标同变体；请写全字段",
+            );
+            return Ty::Error;
+        }
         let Some(name) = self
             .keys_for(&name)
             .into_iter()
@@ -8316,6 +8492,18 @@ impl Checker {
                 Ty::Error => true,
                 _ => false,
             },
+            // 哈希能力（Map/Set 键设计 v1 §3）。标量与 `str` 内建有 `hash` 方法；
+            // 具名类型要 `impl Hash for T { fn hash(&self, seed: u64): u64 }`。
+            "Hash" => match t {
+                Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Str => true,
+                Ty::Ref { inner, .. } => self.satisfies(inner, "Hash"),
+                Ty::Named { name, .. } => self
+                    .trait_impls
+                    .get(name)
+                    .is_some_and(|v| v.iter().any(|x| x == "Hash")),
+                Ty::Error => true,
+                _ => false,
+            },
             // 大小比较能力。v1 只有标量与 `str`：代码生成直接落 C 的 `<`，
             // `str` 走 `lx_str_cmp`；结构体等自定义类型暂不能排序。
             // 只列代码生成真能比较的类型：数组/元组/引用落的是结构体或指针，
@@ -8447,35 +8635,134 @@ impl Checker {
     }
 
     /// `Map`/`Set` 的键类型资格（Map/Set 键设计 v1 §3、§10 步骤 1）。
+    /// `impl Hash for T` 的方法签名检查（Map/Set 键设计 v1 §4.1）。
     ///
-    /// v1 只放行标量与 `str`：运行时的 `lx_hash_<K>` / `lx_eq_<K>` 模板按这两种
-    /// 生成，结构体键会生成非法 C（`(uint64_t)(struct)`），而语义层此前不拦——
-    /// 诊断要拖到 cc 阶段才炸。结构体键要等 `impl Hash` + `impl Eq` 落地
-    /// （设计稿 §3、§10 步骤 2）。
+    /// 形状必须是 `fn hash(&self, seed: u64): u64`：seed 让用户把哈希往下传给
+    /// 字段的 `hash`，返回值是 u64（与运行时的 `uint64_t` 对齐）。
+    /// 签名不对报 LX0314——键的哈希是表的正确性前提，不能拖到运行期才发现。
+    fn check_hash_impl_sig(&mut self, b: &ImplBlock) {
+        let Some(m) = b.methods.iter().find(|m| m.name == "hash") else {
+            self.err_at(
+                "LX0314",
+                "`impl Hash` 必须提供 `hash` 方法（形状：`fn hash(&self, seed: u64): u64`）",
+                b.target_span(),
+            );
+            return;
+        };
+        let gens = impl_block_generics(b);
+        let mut has_self = false;
+        let mut extra: Vec<&Param> = Vec::new();
+        for p in &m.params {
+            if p.self_kind.is_some() {
+                has_self = true;
+            } else {
+                extra.push(p);
+            }
+        }
+        if !has_self {
+            self.err_at("LX0314", "`hash` 方法必须带 `&self` 接收者", m.span);
+        }
+        if extra.len() != 1 {
+            self.err_at(
+                "LX0314",
+                format!("`hash` 方法只接受一个 seed 参数（实际 {} 个）", extra.len()),
+                m.span,
+            );
+        } else if let Some(t) = &extra[0].ty {
+            let ty = self.lower_ty(t, &gens, m.span);
+            if ty != Ty::Int(IntTy::U64) {
+                self.err_at(
+                    "LX0314",
+                    format!("`hash` 的 seed 参数必须是 `u64`（实际 `{}`）", ty.render()),
+                    m.span,
+                );
+            }
+        }
+        match &m.ret {
+            Some(t) => {
+                let ty = self.lower_ty(t, &gens, m.span);
+                if ty != Ty::Int(IntTy::U64) {
+                    self.err_at(
+                        "LX0314",
+                        format!("`hash` 的返回类型必须是 `u64`（实际 `{}`）", ty.render()),
+                        m.span,
+                    );
+                }
+            }
+            None => self.err_at("LX0314", "`hash` 方法必须返回 `u64`", m.span),
+        }
+    }
+
+    ///
+    /// 键类型资格（Map/Set 键设计 v1 §3）：标量直接合格；具名的 struct / enum
+    /// 要 Copy + Eq + Hash 三条件齐。运行时的 `lx_hash_<K>` / `lx_eq_<K>` 对
+    /// 具名键类型转调用户的 `T_hash` / `T_eq`，所以这三条件就是表的正确性前提。
     fn check_map_key_ty(&mut self, k: &Ty, span: Span) {
-        if Self::map_key_ty_ok(k) {
+        if self.map_key_ty_ok(k) {
+            return;
+        }
+        // 具名类型缺哪一条说哪一条（设计稿 §3 的三条件：Copy + Eq + Hash）。
+        if let Ty::Named { name, args } = k
+            && args.is_empty()
+            && let Some(why) = self.named_key_reason(name)
+        {
+            self.err_at(
+                "LX0313",
+                format!("`Map`/`Set` 的键类型 `{name}` 不能作键：{why}"),
+                span,
+            );
             return;
         }
         self.err_at(
             "LX0313",
             format!(
-                "`Map`/`Set` 的键类型 `{}` 不能作键：v1 只支持整数 / `char` / `bool` / `str`（结构体键要 `impl Hash` + `impl Eq`，见 Map/Set 键设计稿）",
+                "`Map`/`Set` 的键类型 `{}` 不能作键：只支持整数 / `char` / `bool` / `str`，以及实现了 `Hash` + `Eq` 的 `copy` struct / enum（泛型 struct / enum 键 v1 不支持，见 Map/Set 键设计稿）",
                 k.render()
             ),
             span,
         );
     }
 
-    /// 键类型是否在 v1 的支持范围内（Map/Set 键设计 v1 §3）。
+    /// 键类型是否合格（Map/Set 键设计 v1 §3）。
     ///
-    /// 浮点仍放行：它今天能跑，只是哈希把浮点截断成整数部分（设计稿 §12-3）。
+    /// 标量（整数 / 浮点 / `char` / `bool` / `str`）直接合格；
+    /// 具名的 struct / enum 要三条件齐：Copy + Eq + Hash。
     /// 类型没解析出来（`Ty::Error`）或还是泛型参数时不叠加诊断。
-    fn map_key_ty_ok(k: &Ty) -> bool {
+    fn map_key_ty_ok(&self, k: &Ty) -> bool {
         match k {
             Ty::Int(_) | Ty::Float(_) | Ty::Char | Ty::Bool | Ty::Str => true,
             Ty::Error | Ty::Param(_) => true,
+            Ty::Named { name, args } if args.is_empty() => self.named_key_reason(name).is_none(),
             _ => false,
         }
+    }
+
+    /// 具名键类型不合格的原因（合格返回 None）。
+    ///
+    /// 三条件：Copy（键按值存进表、插入序账本里再存一份，带 drop 会双重析构）、
+    /// Eq（相等语义——`==` 对结构体本就要求它）、Hash（哈希）。
+    fn named_key_reason(&self, name: &str) -> Option<String> {
+        if !self.structs.contains_key(name) && !self.enums.contains_key(name) {
+            return Some("它不是用户定义的 `struct` / `enum`".to_string());
+        }
+        let t = Ty::Named {
+            name: name.to_string(),
+            args: Vec::new(),
+        };
+        if !self.class(&t).is_copy() {
+            return Some(format!(
+                "`{name}` 不是 `copy` 类型：键按值存进表、插入序账本里再存一份，带 `drop` 会双重析构"
+            ));
+        }
+        if !self.satisfies(&t, "Eq") {
+            return Some(format!("`{name}` 没有实现 `Eq`（相等语义）"));
+        }
+        if !self.satisfies(&t, "Hash") {
+            return Some(format!(
+                "`{name}` 没有实现 `Hash`（哈希）：写 `impl Hash for {name} {{ fn hash(&self, seed: u64): u64 {{ … }} }}`"
+            ));
+        }
+        None
     }
 
     /// `m[k]` 的键类型：只有 `Map<K, V>` 的下标是键而不是序号。
@@ -8707,6 +8994,9 @@ fn builtin_traits() -> HashMap<String, Vec<String>> {
     let mut m = HashMap::new();
     m.insert("Display".to_string(), vec!["to_string".to_string()]);
     m.insert("Eq".to_string(), vec!["eq".to_string()]);
+    // Map/Set 键设计 v1 §4.1：`impl Hash for T { fn hash(&self, seed: u64): u64 }`。
+    // 带 seed 才能把哈希往下传给字段的 `hash`；返回值 u64 与运行时的 uint64_t 对齐。
+    m.insert("Hash".to_string(), vec!["hash".to_string()]);
     // Ord 没有方法名：`impl Ord for P {}` 是空体标记，比较函数由 codegen
     // 按字段声明顺序生成（§11.4.2），方法表为空即“不要求实现任何方法”。
     m.insert("Ord".to_string(), Vec::new());
@@ -9487,11 +9777,14 @@ fn walk_drop_expr(e: &Expr, out: &mut Vec<(&'static str, String, Span)>) {
         }
         ExprKind::TaskGroup { body } => walk_drop_block(body, out),
         ExprKind::Await { base } => walk_drop_expr(base, out),
-        ExprKind::StructLit { fields, .. } => {
+        ExprKind::StructLit { fields, rest, .. } => {
             for f in fields {
                 if let Some(v) = &f.value {
                     walk_drop_expr(v, out);
                 }
+            }
+            if let Some(r) = rest {
+                walk_drop_expr(r, out);
             }
         }
         ExprKind::Range { lo, hi, .. } => {
