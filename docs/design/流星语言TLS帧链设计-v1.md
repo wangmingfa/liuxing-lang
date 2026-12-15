@@ -600,7 +600,7 @@ fn run_at(fixture: &str, opt: &str) -> (String, i32) { /* CC=<wrapper> lx run */
 | **1** | 帧值槽基础设施 + 聚合量 / cell 指针入链；标量维持 `volatile`；弹链全改原语 | 用例 1/2 三档全对；四门禁绿；`examples` md5 不变 | 中 |
 | **2（已落地 2026-12-13，`daca2c8`）** | 标量入链：`payload_ok` 去掉标量排除、`decl_assign` 接 `payload_home`、`bind_slot_decl` 接管 4 个 `for` 绑定点 + 第 5 点（`for i in a..b` 的循环变量原本内联在 `for` 头部，绕过 `decl_q`）；**`volatile` 不降 `LX_SLOT`**，只剩形参 / 闭包形参 / drop-hoist 三个消费者（理由见 §9.1） | 7 个新 fixture 三档全绿；`cargo test -p lx` 629；clippy 清单净增 0；87 个 example 的生成 C 与上一提交规范化后逐字节一致 | 中 |
 | **3（已落地 2026-12-14，见 §9.2）** | `addr` 槽位入链（GC 根生命周期审查）；句柄读点位按「链上 / 未链上」分流 | `debug_check_vol_addr` 删除、换成「取址必进链」的发射期断言；`unwind_addr_*.lx` 三档全绿 | 中偏大 |
-| **4（可选）** | 空帧裁剪（§1.3 事实 3）+ 函数级单帧 / `switch(0)` | `setjmp` 次数下降的实测报告 | 大 |
+| **4（空帧裁剪已落地 2026-12-15，见 §9.3）** | 空帧裁剪（§1.3 事实 3）；函数级单帧 / `switch(0)` 按§9.3 的理由留到下一阶段 | 75 个 example 的 `lx_setjmp(` 总数 11219 → 8387；三档 `-O` 输出不变 | 大 |
 
 **不建议跳阶段：** 阶段 1 不动标量，是为了把「新增机制」与「已有机制退场」分开；两者同时改，出错时无法定位是那一半。
 ### 9.1 阶段 2 落地记录（2026-12-13）
@@ -631,6 +631,43 @@ fn run_at(fixture: &str, opt: &str) -> (String, i32) { /* CC=<wrapper> lx run */
 **断言替换**：`debug_check_vol_addr`（扫「加了 volatile 的槽位不能出现 `&slot`」）整个删除。阶段 3 之后 `decl_q` 只会给「没取过地址」的槽位加限定符，这条扫描在构造上就不可能命中；换成 `check_defer_reads` 里带牙的那条：`defer` 体按值读、又取过地址的槽位，槽位表达式必须是 `_fr…`（形参 / `drop` hoist / 捕获单元 / 状态机字段这几条走不了块帧的路径显式放行）。
 
 **`LX_RELOAD` 的退场范围**：只在「链上」的句柄释放站点退场——`emit_drop_of` 新增 `unwind_read(base)`，`base` 是 `_fr…` 就直接读，否则照旧 `LX_RELOAD` 包一层。任务体 / 线程体的 `_lx_sink` 还原仍在函数级（没有块帧可挂），留给阶段 4；也就是说这一阶段把兼容层**收窄**而不是删除，README 第 27 条按这个口径写。
+
+### 9.3 阶段 4 落地记录：空帧裁剪（2026-12-15）
+
+**改法**：`gen_block_impl` 生成块体前先用语法判据 `block_needs_frame` 定下本层要不要帧，裁掉的层只剩块体本身加 `lx_cleanup_flush(&_lx_rep); LX_RETHROW_IF_PANICKING();`（即 §1.3 的目标形态）。判据取**语法白名单**，不看生成结果：`restore_unwind_to`（`return` / `break` / `continue` / `?`）在块体生成途中就要知道本层压没压栈，决策必须提前定下来（占位符延后解析看不到这个请求）。
+
+**判据要求两件事，缺一不可**：
+
+1. 本块**不登记任何清理**——`defer`、局部量释放、「已初始化」标志，长的都是展开时要跑的东西；没有它，降落垫只剩那两句空操作。
+2. 本块**不做任何 GC 登记**——`lx_gc_scope_push()` 现在是每个块一对；裁掉 `setjmp` 之后展开路径不会再回到本块执行 `pop`，留着 `push` 就会在 `lx_gc_t.mstack` 上白留一格（每展开一次长一格）；判据保证块内不登记根，所以「连 `push` 一起省」与原来等价。
+   反向的坑也存在：只砍帧不砍 GC，那么 `gc_pending()` 会让块内 `return` 多发一次 `pop`，提前回收外层根 → UAF。
+
+**注意 §9.2 的「函数级」例外**：裁掉的层不声明 `lx_unwind_frame`、不写 `prev`/`top`、不 `gc_scope_push`、不发 `setjmp`、没有 `_lx_clean_*` 标签、块尾不出链；`restore_unwind_to` 改按层读 `FrCtx.frameless` 跳过裁剪层（既不 `lx_frame_exit()` 也不裸弹），`unwind_depth` 记账照旧逐层 `+=/-=`。`payload_ok` 对裁剪层返回 false；判据被破时用 `assert!`（release 也生效）当场炸掉，而不是静默少跑清理。
+
+**编号不变**：裁剪块照旧消耗 `block_id` / `fr_seq`，所以其他块生成的 C 字节级不变（`_lx_u{fid}` 号码不偏移），结果只有被裁层自己变短。
+
+**实测（`lx_setjmp(` 个数，改前 → 改后）**：
+
+| 集合 | 文件数 | 总数 | 变化 |
+| --- | --- | --- | --- |
+| `examples/*.lx` | 75 | 11219 → 8387 | **-2832（-25.2%）** |
+| `tests/core/*.lx` | 71 | 10930 → 8169 | **-2761（-25.3%）** |
+
+代表性样本（同一份源码、只换编译器）：
+
+| 样本 | 形状 | 改前 | 改后 | 差 |
+| --- | --- | --- | --- | --- |
+| `examples/timeout.lx` | 递归 | 150 | 113 | -37 |
+| `examples/collections_iter.lx` | 循环 + 早退 | 150 | 109 | -41 |
+| `examples/result.lx` | 嵌套错误处理（`?` + `match`，本语言无 `try/catch`） | 147 | 110 | -37 |
+| `examples/defer.lx` | `defer` | 148 | 110 | -38 |
+| `examples/task_group_await.lx` | task group + await | 175 | 138 | -37 |
+
+绝对值虚高（每份文件都包含 core/std 全量实例化，约 150 处），所以只有**同一非平台的编译器前后 delta** 有意义；上表的 `-37 ~ -41` 就是“每份文件里那几十个空帧块”的规模，而不是编译器自己的体积变化。
+
+**回归护栏**：`tests/core/unwind_empty_frame.lx` 把同一个计算写两遍（空帧版 / 有帧版，输出必须逐字节相同），并让 panic 展开越过一层被裁掉的函数帧（那层没压栈，展开路径上就绝不能去退 `lx_unwind_top`）；`crates/lx/tests/unwind_empty_frame.rs` 直接数生成的 C：空帧循环体里一个 `setjmp` 都不许有、函数体只有尾表达式/`return` 时整条函数帧被裁、同一循环体加一条 `let` 恰多一个降落垫。断言只认结构不认块编号（std 泛型实例里也有 `while (v_i < v_n)`，必须先裁到目标函数）。
+
+**本次不做「函数级单帧 / `switch(0)`」**：它把 N 个块帧压成一个、并改掉降落垫的控制流结构，展开路径与清理序列都要重写，与上文「语义完全等价只省开销」的取舍相反；而且它才能把形参 / 闭包形参 / drop-hoist 的 `volatile` 收摄（见 §9.1 末段）。留作下一阶段，单独一笔、单独回滚。
 
 ## 附录 A：不依赖本设计、建议先单独修的两笔
 
