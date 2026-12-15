@@ -4337,7 +4337,7 @@ impl Checker {
                 if let Some(name) = bind {
                     if self.lookup_local(name).is_some() {
                         self.err(
-                            "LX0307",
+                            "LX0312",
                             format!("`catch ({name})` 与外层已有的 `{name}` 重名，换一个绑定名"),
                         );
                     }
