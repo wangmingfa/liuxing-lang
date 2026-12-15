@@ -21,6 +21,7 @@
 | 流星 TLS 帧链阶段 5 收尾①：`LX0251`（`impl` 目标类型既不是内建也不可见）的提示文案补上 `isize`/`usize`——`700c69a` 已把两者加进 `builtin_impl_cty`，文案却还写着「isize/usize 与 i64 同型，暂不支持」，用户看到只会更糊涂；只改一个字符串，零行为改动 | xiaobai | xiaobai/isize-usize-impl | 12-15 18:40 | `77be39f` |
 | 流星 TLS 帧链阶段 5 收尾②：单帧展开分派号兜底——`switch (_lx_st)` 的 `default` 先判 `_lx_st == 0`（panic 打在函数体顶层的合法值）走原路，否则跳 `_lx_bad_st`：`fprintf(stderr, …)` 报出 `__func__` 与 `(int)_lx_st` 后 `abort()`；用显式语句不用 `assert`（`NDEBUG` 下会被抹掉）；兜底块放在 `_lx_clean_fn` 之前，函数体尾部 `goto _lx_clean_fn` 绕开它；只对单帧函数发 | xiaobai | xiaobai/frame-identity-guard | 12-15 18:50 | `9fc889c`；176 份 `--emit-c`（`tests/core` + `examples` + `core`）剔掉兜底 7 行后与改前逐字节一致（共 9820 处）；`crates/lx/tests/tls_single_frame.rs` 新增 2 例；`cargo test -p lx` 913 / 43 / 0；examples 78 = 74×rc0 + 4×rc101 |
 | P2 trait 默认方法体（默认实现回落）：trait 方法可带默认函数体，`impl` 缺省该方法时调用回落到默认体、主动覆盖同名方法则用实现体；默认体内部 `self.other()` 沿「impl 实现 → 其他默认方法」回落链解析；纯签名（无体）方法仍按宽松口径不强制 `impl` 提供。不碰 `dyn Trait` / 关联类型 / trait 继承 | doubao-agent | feat/trait-default-method | 12-15 | `crates/lx/src/ast.rs`、`parser.rs`、`sema.rs`、`codegen.rs`、`tests/core/trait_default.lx`、`crates/lx/tests/trait_default.rs`、教程 12、SPEC §4.3 |
+| P3 Unicode 字符串口径（设计稿）：现状 `char` 落成 C 的 `char`（8 位、符号性平台相关），`s[i]` 返回单字节 `char` 且 `char as u32` 会符号扩展（`s[0]` 取到 `4294967268`），`len`/`trim`/大小写/`split` 全按字节，`chars()` 返回 `Vec<u32>` 码点；`'中'` 字面量直接生成非法 C。本稿定 `char` 扩到 32 位（`uint32_t`）、`s[i]` 改返回 `u8`、`chars()` 改返回 `Vec<char>`、Unicode 大小写走压缩区间表（380 条 / 约 6 KB），分 P0–P3 四期落地，P3 明确不做 grapheme | doubao | wb/unicode-str | 12-15 20:20 | `docs/design/流星语言Unicode字符串设计-v1.md` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -39,7 +40,6 @@
 | 优先级 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- | --- |
 | P2 | trait 能力有限：无 `dyn Trait`、关联类型、trait 继承（默认方法体已落地，见已完成表；教程 12.traits.md:105、18.runtime.md:69；SPEC D-05 明确 v0 不做 trait object） | 大 | `crates/lx/src/sema.rs`、`codegen.rs`、`docs/design/SPEC-CORE.md` | 12-13 全局差距盘点新增；设计先行：单态化下 `dyn Trait` 要引入 vtable 与胖指针，是 P3 级改造；下一批增量是关联类型，别一次全做 |
-| P3 | Unicode 字符串：`len`/`trim`/大小写/`split` 全按字节，`chars` 只返回码点 | 大 | runtime、`core/str.lx` | 设计先行：下标口径（字节 vs 码点）、`char` 扩到 4 字节的连锁影响、`Vec<u32>` 与 `str` 的互转 |
 | P3 | 去掉 `match` 的 `__extension__ ({ … })`：MSVC / `-pedantic-errors` 会拒 | 大 | parser/sema/codegen | 要引 MIR 或临时变量提升；和「类型转换表」一起做才划算 |
 | P3 | 序列化（JSON）：无 `parse`/`stringify`；教程/依赖示例里的 `examples/deps/json/` 只是演示包依赖机制的桩（`parse(s)` 实际返回 `s.len()*2`），不是真 JSON | 大 | `core/`（新 `json.lx`）、`sema.rs`/`codegen.rs`（若走内建） | 12-13 标准库拆分新增；设计先行：动态 JSON 值怎么表示（递归 enum + `Map<str, T>`？递归泛型现在支持吗）、数字精度 i64 还是 f64；先在 lx 里写影子实现，别一上来就内建 |
 | P3 | 网络 socket / HTTP 客户端：无 socket/connect/请求 API；教程 17 章举的 socket 只是「GC 管不了的外部资源」概念，没有可用 API | 大 | `core/`（新 net 模块）、runtime、`docs/design/流星语言资源、异步与并发设计规范-v1.1.md` | 12-13 标准库拆分新增；设计先行：句柄进 `MustClose`/`drop` 体系、阻塞调用走 `spawn_blocking`、async 接口与 `task_group` 取消怎么配合；最小集先做同步 TCP 连接 + 收发 |
