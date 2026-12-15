@@ -1947,7 +1947,7 @@ impl Codegen {
             let Some((key, sym, self_cty)) = self.impl_target_parts(&b.target) else {
                 self.err(
                     "LX0251",
-                    "代码生成暂不支持该 impl 目标类型（内建类型支持 str/char/bool/i8/i16/i32/i64/u8/u16/u32/u64/f64；isize/usize 与 i64 同型，暂不支持）",
+                    "代码生成暂不支持该 impl 目标类型（内建类型支持 str/char/bool/i8/i16/i32/i64/isize/usize/u8/u16/u32/u64/f64）",
                     Span::default(),
                 );
                 continue;
@@ -10717,12 +10717,24 @@ static void __N___clear(__N__ *m) {
             };
             out.push_str(&format!("        case {st}: {set}goto _lx_clean_{fid};\n"));
         }
-        out.push_str("        default: goto _lx_clean_fn;\n");
+        // 展开分派兜底（§9 阶段 5）：`_lx_st` 合法值只有两种——0（panic 打在
+        // 函数体顶层，不在任何带帧块里）和某个 case 的号。落到别的号说明记录与
+        // 分派表脱节，那是编译器 bug；以前这里默默 `goto _lx_clean_fn`，会把本该
+        // 跑的那层清理整段跳过，出错现场一片安静。改成当场中止并报出函数名与号。
+        // 不用 `assert`：release 构建（`NDEBUG`）下会被抹掉，兜底不能依赖它。
+        out.push_str("        default:\n");
+        out.push_str("            if (_lx_st == 0) goto _lx_clean_fn;\n");
+        out.push_str("            goto _lx_bad_st;\n");
         out.push_str("        }\n");
         out.push_str("    }\n");
         out.push_str(&body.replace(ST_SET_OPEN, "").replace(ST_SET_CLOSE, ""));
         out = out.replace(POP_FN_TOKEN, "lx_unwind_top = _lx_fn.prev;");
         // 展开跑到函数出口：先把 `_lx_fn` 弹回去（重复赋值是幂等的），再交给调用者
+        // 正常跑完的函数体直直落到这里，不能被下面的兜底块拦截
+        out.push_str("    goto _lx_clean_fn;\n");
+        out.push_str("_lx_bad_st:;\n");
+        out.push_str("    fprintf(stderr, \"panic: 单帧展开分派号越界：%s 的 _lx_st=%d 不在分派表里（编译器 bug）\\n\", __func__, (int)_lx_st);\n");
+        out.push_str("    abort();\n");
         out.push_str("_lx_clean_fn:;\n");
         out.push_str("    lx_unwind_top = _lx_fn.prev;\n");
         out.push_str("    LX_RETHROW_IF_PANICKING();\n");

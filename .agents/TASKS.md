@@ -5,10 +5,21 @@
 
 **硬规则见 [`AGENTS.md`](../AGENTS.md) 的「任务认领：别做别人已经在做的事」，这里只放清单和格式。**
 
+**当前 main**：`9fc889c`（12-15 18:55 核对；`git branch -r --no-merged origin/main` 为空，远端没有活着的开发分支）
+
+**现状核对（12-15 18:55 实测）**
+
+- 主仓 `/Volumes/Data/Projects/liuxing-lang` 在 `main`，`git status --short` 0 行。
+- 僵尸分支：远端 `wb/*` 26 条 + 本地 `workbuddy` 已于 12-15 18:20 按「已并入 main / 无独有提交 / 无 worktree 占用」逐条验完删掉；当时保留的 `wb/func-update`（2 条独有提交）与 `wb/tutorial-trim`（worktree 占用）后来都合入了 main。
+- 活着的 worktree：`-doubao`（`a2aa33a`）、`-mapfor`（`wb/map-for`）、`-mapkey-doc`（`docs/mapkey-doc`）、`-match-short`（`wb/match-short`）、`-numpromo`（`wb/num-promo`）、`-struct-update`（`wb/struct-update`）、`-tuttrim`（`wb/tutorial-trim`）、`-vol`（`xiaobai/volatile-params`）、`-board`（旧看板分支 `a4a1082`，内容已被本条取代，可删）。这些分支都已并入 main，worktree 只是还停在旧提交。
+- 门禁基线（`9fc889c`）：`cargo test -p lx` 913 passed / 43 套件 / 0 failed；examples 78 = 74×rc0 + 4×rc101；docs `--verify-output` 0 失败、`reference --check` 一致、`lx fmt` / `cargo fmt` 干净；clippy 对同基底去行号多重集净增 0。
+
 ## 进行中
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| 流星 TLS 帧链阶段 5 收尾①：`LX0251`（`impl` 目标类型既不是内建也不可见）的提示文案补上 `isize`/`usize`——`700c69a` 已把两者加进 `builtin_impl_cty`，文案却还写着「isize/usize 与 i64 同型，暂不支持」，用户看到只会更糊涂；只改一个字符串，零行为改动 | xiaobai | xiaobai/isize-usize-impl | 12-15 18:40 | `77be39f` |
+| 流星 TLS 帧链阶段 5 收尾②：单帧展开分派号兜底——`switch (_lx_st)` 的 `default` 先判 `_lx_st == 0`（panic 打在函数体顶层的合法值）走原路，否则跳 `_lx_bad_st`：`fprintf(stderr, …)` 报出 `__func__` 与 `(int)_lx_st` 后 `abort()`；用显式语句不用 `assert`（`NDEBUG` 下会被抹掉）；兜底块放在 `_lx_clean_fn` 之前，函数体尾部 `goto _lx_clean_fn` 绕开它；只对单帧函数发 | xiaobai | xiaobai/frame-identity-guard | 12-15 18:50 | `9fc889c`；176 份 `--emit-c`（`tests/core` + `examples` + `core`）剔掉兜底 7 行后与改前逐字节一致（共 9820 处）；`crates/lx/tests/tls_single_frame.rs` 新增 2 例；`cargo test -p lx` 913 / 43 / 0；examples 78 = 74×rc0 + 4×rc101 |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -26,7 +37,6 @@
 
 | 优先级 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- | --- |
-| P2 | `Map`/`Set` 结构体键步骤 4：文档收口——把四步（语义层拦不合格键 / 手写 `impl Hash` / `#[derive(Hash)]`）的口径与已知限制收成一处 | 小 | `docs/design/SPEC-CORE.md`、`docs/design/流星语言MapSet键设计-v1.md`、`docs/tutorial/08.collections.md`、`docs/tutorial/21.appendix.md`、`README.md` | 12-15 步骤 1–3 已落地，各文档也随实现同步过（SPEC §3.1/§8.4/§17、教程 08 §8.9.1、附录 21、README、参考手册、设计稿）。步骤 4 剩下的缺口是**跨文档的收口**：把「相等的键必须哈希相同是契约、编译器不验证、v1 不做运行期检测」「泛型 struct / 元组 struct 键 v1 不支持」这两条已知限制在 SPEC / 教程 / 附录 / 设计稿之间对齐成同一口径，并复核参考手册与 SPEC 码表一致 |
 | P2 | sema unit 值错误文案自相矛盾：`let u = f()` 后 `g(u)` 报「期望 `()`，实际 `()`」 | 小 | `crates/lx/src/sema.rs` | 用户 12-12 明确「本轮不动」；边界一句话：unit 能绑不能传，文案就按这句写（xiaobai 提，原文保留） |
 | P2 | trait 能力有限：无 `dyn Trait`、关联类型、默认方法体、trait 继承（教程 12.traits.md:105、18.runtime.md:69；SPEC D-05 明确 v0 不做 trait object） | 大 | `crates/lx/src/sema.rs`、`codegen.rs`、`docs/design/SPEC-CORE.md` | 12-13 全局差距盘点新增；设计先行：单态化下 `dyn Trait` 要引入 vtable 与胖指针，是 P3 级改造；先把默认方法体/关联类型这类增量补上，别一次全做 |
 | P3 | Unicode 字符串：`len`/`trim`/大小写/`split` 全按字节，`chars` 只返回码点 | 大 | runtime、`core/str.lx` | 设计先行：下标口径（字节 vs 码点）、`char` 扩到 4 字节的连锁影响、`Vec<u32>` 与 `str` 的互转 |
@@ -38,6 +48,7 @@
 | P3 | 子进程管理：无 spawn 进程 / 退出码 / 管道 API（编译器自己启动 cc 是 Rust 侧的事，与 lx 程序无关） | 中 | `crates/lx/src/codegen.rs`、runtime | 12-13 标准库拆分新增；先区分「OS 进程」与已有的 `spawn`/`spawn_thread`（任务/线程）；句柄同样进 `MustClose`，退出码走 `Result` 还是 int 先定 |
 | P3 | 「系统接口分层」总设计稿：哪些能力走同步、哪些走 async、句柄如何统一进 `MustClose`/`drop`、错误走 `Result` 还是 panic | 中 | `docs/design/`（新设计稿） | 12-13 标准库拆分新增（承接原「标准库广度」条的设计部分）；是所有 I/O/网络/进程条目的前置，先出稿再动代码；`async drop` 未定（另列 P3）会限制这份设计，写清边界 |
 | P3 | 无 FFI：`extern fn` / 裸指针在代码里没有生成路径，DESIGN §24 把「闭包与 FFI 交互」「FFI 函数指针兼容」「FFI 线程注册注销」列为待定 | 大 | `crates/lx/src/parser.rs`、`sema.rs`、`codegen.rs`、`docs/design/DESIGN.md` | 12-13 全局差距盘点新增；设计先行：先定 ABI、裸指针所有权（`share` 推导见资源规范 §17）与线程注册协议，否则生成非法 C。**12-14 MoonBit 调研给出现成蓝本**（不另立条）：`extern "c" fn f(a: T) -> R = "symbol"` 的重命名形态（MoonUI 靠它给 C 符号统一加前缀避免污染）+ `#borrow(path, mode)` 借用契约注解，后者声明「C 侧只借用、不保存指针」，于是能安全递出 `&str` 底层缓冲而不必转移所有权——正是 lx 保守 NLL 近似缺的「人替编译器补信息」出口，建议一并写进 ABI 设计；lx 后端本就吐 C99，FFI 成本显著低于 LLVM 系实现 |
+| P3 | 形参 / 闭包形参 / `drop` hoist 的 `volatile` 收摄（设计稿 §9.1 末段：阶段 2 之后 `volatile` 只剩这一族消费者，等函数级帧落地再收）：单帧已落地，可以把「函数入口压帧之前就发射」的形参搬进值槽，指针形态退回普通 `T *`（GC 根与 `drop` 形参不再吃 `volatile T *`） | 大 | `crates/lx/src/codegen.rs`（`decl_q` / `bind_param` / `drop_slot_decl` / `payload_home` / 闭包 prologue） | 12-15 18:55 xiaobai 探过一轮，判定它不是「删个限定符」而是「给形参开函数级值槽」，停下来留档：形参是 C 签名参数，值槽只能挂到函数体最外层那个块帧上（`lx_slot_enter` 在块入口、早于任何用户语句），要①最外层块无条件带帧并把形参编进 payload 结构②`bind_param` 里那条 `lx_gc_push(&v_x)` 挪到槽就位之后、改用 `&_frX->v_x`③`drop` 出口同样改指槽④`check_defer_reads` 的放行条件收窄；闭包形参走 `alloc_cell`/prologue 另一条路、`drop` hoist 走 `drop_slot_decl`，三条得一起动。验收必须是 `-O0/-O1/-O2` 输出逐字节不变（53 个 `unwind*` 加 `defer*`/`drop*`/`panic*`），GC 根的压/弹顺序最容易错 |
 | P3 | 包管理只有本地路径依赖：`lx.toml [deps]` 是别名→目录，无远程 registry、无包发布、无版本解析（`semver.rs` 只做版本比较） | 大 | `crates/lx/src/manifest.rs`、`semver.rs`、`lockfile.rs`、`newpkg.rs` | 12-13 全局差距盘点新增；设计先行：仓库协议、依赖解析与校验、离线缓存；本地依赖已够教程用，不阻塞前面的语言能力 |
 | P3 | GC 无分代、无压缩/移动、无真正 safepoint，根是词法作用域式（教程 18.runtime.md:65、DESIGN §13–20） | 大 | `crates/lx/src/codegen.rs`（内嵌 runtime）、`docs/design/DESIGN.md` | 12-13 全局差距盘点新增；当前自适应阈值已缓解存活堆大的场景，先确认是否真需要，别为「完整」二字过度设计；要动先出设计稿 |
 | P3 | `async drop` 未定：资源规范 v1.1 的 11.2 三个未解难题仍未解，当前 `drop()` 不 `await`、清理阶段不可取消（规范 1703 行） | 大 | `crates/lx/src/sema.rs`、`codegen.rs`、`docs/design/流星语言资源、异步与并发设计规范-v1.1.md` | 12-13 全局差距盘点新增；规范已明确 v1.1 不解决，要动先出设计稿；否则在文档里写「永久限制」把预期钉死，别悬着 |
@@ -85,6 +96,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| P2 `Map`/`Set` 结构体键步骤 4：文档收口（纯文档，无语义/代码改动）——开工前先在 `/tmp` 探针实测两类边界键在当前编译器下的真实表现，避免文档写出与实现不符的承诺。统一后的键资格口径：① 标量（整数/浮点/`char`/`bool`/`str`）自带内建 hash/eq，直接可作键；② 具名、**非泛型** `copy struct`/`copy enum` 三条齐才可作键——**Copy**（键按值存表、插入序账本再存一份，带 drop 双重析构）、**Eq**、**Hash**（手写 impl 或 `#[derive]`），缺哪条报 `LX0313`，`hash` 签名不对报 `LX0314`；③ **泛型** `struct`/`enum` 键 v1 不支持：即便手写 `impl Eq`/`impl Hash` 也报 `LX0313`；④ **元组结构体**：`#[derive(Eq/Hash)]` 报 `LX0311`，手写 `impl Eq` + `impl Hash` 可作键（已实测 codegen 合法，`lx_hash_`/`lx_eq_` 正常生成）；⑤ 不可变借用、切片、元组不作键。契约口径：「相等的键必须哈希相同」是契约、编译器不验证，v1 也不做运行期一致性检测；违反后果是相等键散到不同桶、`get` 找不到已插入键（表坏但不崩），`hash` 须用全部参与相等的字段。对齐位置：SPEC §8.4（header 升 v0.70，修订表标注文档对齐无语义变化）、键设计 v1 稿 §3/§4.3/§5/§10/§11/§12-2、教程 08 §8.9/§8.9.1、教程 12 derive 限制、附录 21.7 小结（21.9 码表未动，与 SPEC 已一致）、README 第 15 条；顺手清掉 README 两条过期旧句（Map 不能直接 for 迭代、`get` 不返回 `Option<V>`）。诊断码 LX0311/0313/0314/0315/0231 三处一致，未改码表 | doubao-agent | docs/mapkey-doc | 12-15 | `82fc0fc`（认领）、`b820ff9`（文档）、合并 `7418327`（并入 main）；`cargo test -p lx` 913 passed / 0 failed（652 库内 + 261 集成，本任务无新增测试；合入 main 后首跑发现并行工位 `wb/num-promo` 未隔离 `CARGO_TARGET_DIR`，把过期测试二进制编进共享 main target，`cargo clean -p lx` 清 346.3 MiB 缓存后全量重建回绿）；docs `--verify-output` 0 失败 0 不符、`reference --check` 一致、`lx fmt` / `cargo fmt` 干净；README 计数按实跑校正到 913（652 + 261，`tls_single_frame` 3→5） |
 | P2 放开 `impl isize` / `impl usize`：`CTy` 加 `Isize`/`Usize` 独立逻辑变体（C 侧仍落 `int64_t`，与 `i64` 同型），mangle/格式化/混算/coerce 全跟 i64 同族，存量生成 C 文本逐字不变；impl 双向表（名字→CTy、CTy→表键）各归各的，`impl i64`/`impl isize`/`impl usize` 同名方法互不串台，独立身份只作 impl 表键；`wide_int_union` 同族混算保持本类型（isize > usize > i64）。负向测试 `builtin_impl_rejects_isize_usize` 改正向，新增 `isize_usize` 3 例 + `tests/core/isize_usize_impl.lx`（三表不串台、容器/字段反推、负数 isize、usize 有符号口径）；`usize` 真无符号口径另立 P3 | doubao-agent（接盘 xiaobai 草稿） | feat/isize-usize-impl | 12-15 17:55 | 700c69a（并入 main 2187f5e）；`cargo test -p lx` 908 passed / 0 failed（649 库内 + 259 集成，新增 `isize_usize` 3）；docs `--verify-output` 0 失败 0 不符、`reference --check` 一致、`lx fmt` / `cargo fmt` 干净；SPEC v0.68、README、教程 04/09/18 同步 |
 | `Map` 直接作 `for` 的迭代对象：元素是 `pairs()` 的 `(K, V)`——`for k, v in m` 第一个模式绑**键**（类型 `K`）、第二个绑值（`V`）（与 `for i, v in xs` 的「索引 + 元素」同一形状，Map 的「索引概念」就是键）；`for (k, v) in m` 与 `for pair in m` 按 `(K, V)` 元组走。三种形状在 codegen 里都换成 `m.pairs()` 走既有迭代器分支，不新增遍历路径，顺序与显式 `pairs()` 逐字节一致（哈希桶位置，跨平台稳定但非插入序）。遍历期间按贯穿循环体的共享借用处理（体内 `insert`/`remove`/`clear` 报 `LX0217`），遍历结束后表照常可用（`for` 不消费容器）。`Set` 不走这条（C 侧同为 `lx_map_T_bool`、元素是裸键），仍用 `s.iter()`。顺手修正参考手册模板里 `for x in v` 的「消费 v」旧注释（实测遍历 `Vec` 不移动容器，与教程 08 §8.5 口径对齐）。测试 `crates/lx/tests/map_for.rs` 4 例 + `tests/core/map_for.lx` + `examples/map_for.lx`；文档同笔：SPEC v0.67 §6.14 第 6 条、教程 08 §8.14「直接 `for` 遍历」+ §8.5 标题、教程 07 双绑定小节、附录 21.5、参考手册重生成（诊断码 123 条） | coze-agent | wb/map-for | 12-15 17:52 | `0578c6b`（并入 main）；测试 905 = 649 + 256（新增 `map_for` 4 + `core_std` 1）；docs `--verify-output` 0 失败、`reference --check` 一致、双 fmt 干净；README 计数与已知限制第 16 条同步 |
 | 结构体函数式更新 `Type { field: v, ..base }`：`..base` 写在字段列表末尾，其余字段从基值**搬移**（与字段级移动检查同口径：Move 类型基值被部分移动后不可整体再用，`copy` 类型等价复制）；基值类型必须是目标结构体（LX0222），枚举变体不支持（LX0226），有 `..` 时 LX0212 缺字段豁免；泛型实参由基值定死。**设计拐弯**：原定「复制语义 + 要求 base 是 `copy`」实测不可行——带 `Option` 字段的结构体加 `copy` 直接撞 `LX0205`，而 MoonUI 的 `Style { ..sparse_style(), size: 20 }` 正是这种形状；改走搬移后临时值做基值完全够用（`let o = w.o` 后 `w.b` 仍可读，部分移动本来就支持）。codegen 走语句表达式：先算显式字段（保持书写顺序）、再算基值、最后补未覆盖字段，C 数组不可整体赋值故走 `memcpy` | coze-agent | wb/struct-update | 12-15 17:05 | `32c35ad`（并入 main）、`8c2ceee`（实现）；测试 892 = 649 + 243（新增 `struct_update` 8 + `tests/core/struct_update.lx`）；docs `--verify-output` 0 失败、`reference --check` 一致（诊断码 122 条）、双 fmt 干净；SPEC v0.65 §3.3、教程 09 §9.4.1、附录 21.5/21.9、README 同步 |
