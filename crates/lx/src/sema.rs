@@ -7479,7 +7479,10 @@ impl Checker {
                     .map(|g| map.get(g).cloned().unwrap_or_else(|| Ty::Param(g.clone())))
                     .collect();
                 let at = if let ExprKind::Closure { params, ret, body } = &a.kind {
-                    if let Ty::Fn { params: dparams, .. } = p {
+                    if let Ty::Fn {
+                        params: dparams, ..
+                    } = p
+                    {
                         // 闭包字面量：按声明形参（`fn(usize): T`）只约束参数类型，
                         // 返回类型交给闭包体 / 标注推出；否则 `T` 会把期望类型钉成未知泛型
                         let given: Vec<Ty> = dparams
@@ -8625,10 +8628,9 @@ fn generic_names(g: &[GenericParam]) -> Vec<String> {
 fn ty_mentions(t: &Ty, gens: &[String]) -> bool {
     match t {
         Ty::Param(n) => gens.iter().any(|g| g == n),
-        Ty::Ref { inner, .. }
-        | Ty::Array(inner, _)
-        | Ty::Slice(inner)
-        | Ty::Future(inner) => ty_mentions(inner, gens),
+        Ty::Ref { inner, .. } | Ty::Array(inner, _) | Ty::Slice(inner) | Ty::Future(inner) => {
+            ty_mentions(inner, gens)
+        }
         Ty::Tuple(items) => items.iter().any(|t| ty_mentions(t, gens)),
         Ty::Fn { params, ret, .. } => {
             params.iter().any(|t| ty_mentions(t, gens)) || ty_mentions(ret, gens)

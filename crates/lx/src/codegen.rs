@@ -14965,10 +14965,7 @@ static void __N___clear(__N__ *m) {
                 "Vec" if iargs.len() == 1 => {
                     let e = iargs[0].clone();
                     self.ensure_vec(&e);
-                    (
-                        format!("Vec__{}", self.mangle(&e)),
-                        CTy::Vec(Box::new(e)),
-                    )
+                    (format!("Vec__{}", self.mangle(&e)), CTy::Vec(Box::new(e)))
                 }
                 "Set" if iargs.len() == 1 => {
                     let k = iargs[0].clone();
@@ -14990,16 +14987,8 @@ static void __N___clear(__N__ *m) {
                 _ => return None,
             };
             let self_ty = self_cty.c();
-            return self.instantiate_with_own(
-                &prefix,
-                &prefix,
-                &self_ty,
-                &self_cty,
-                &f,
-                map,
-                args,
-                span,
-            );
+            return self
+                .instantiate_with_own(&prefix, &prefix, &self_ty, &self_cty, &f, map, args, span);
         }
         let concrete = if self.generic_structs.contains_key(&base) {
             self.instantiate_struct(&base, &iargs)?

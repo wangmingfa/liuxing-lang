@@ -106,10 +106,16 @@ fn filled_rejects_non_copy_element() {
 
 #[test]
 fn vec_init_reports_arg_count_errors() {
-    let (ok, err) = check("filled-args", "fn main() {\n    let v = Vec::filled(3)\n}\n");
+    let (ok, err) = check(
+        "filled-args",
+        "fn main() {\n    let v = Vec::filled(3)\n}\n",
+    );
     assert!(!ok, "少给参数应当报错：\n{err}");
     assert!(err.contains("LX0210"), "期望 LX0210，实际：\n{err}");
-    assert!(err.contains("Vec::filled"), "消息应指向 Vec::filled：\n{err}");
+    assert!(
+        err.contains("Vec::filled"),
+        "消息应指向 Vec::filled：\n{err}"
+    );
 
     let (ok, err) = check(
         "fromfn-args",
@@ -117,7 +123,10 @@ fn vec_init_reports_arg_count_errors() {
     );
     assert!(!ok, "少给参数应当报错：\n{err}");
     assert!(err.contains("LX0210"), "期望 LX0210，实际：\n{err}");
-    assert!(err.contains("Vec::from_fn"), "消息应指向 Vec::from_fn：\n{err}");
+    assert!(
+        err.contains("Vec::from_fn"),
+        "消息应指向 Vec::from_fn：\n{err}"
+    );
 }
 
 #[test]
@@ -135,7 +144,10 @@ fn fmt_keeps_vec_init_idempotent() {
     );
     let once = std::fs::read_to_string(&p).unwrap();
     assert!(once.contains("Vec::filled(3, false)"), "fmt 结果：\n{once}");
-    assert!(once.contains("Vec::from_fn(2, (i) => i * 3)"), "fmt 结果：\n{once}");
+    assert!(
+        once.contains("Vec::from_fn(2, (i) => i * 3)"),
+        "fmt 结果：\n{once}"
+    );
     let second = run_lx(&["fmt", path]);
     assert!(second.status.success(), "fmt 二次失败");
     let twice = std::fs::read_to_string(&p).unwrap();
