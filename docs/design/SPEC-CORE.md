@@ -1,6 +1,6 @@
 # Liuxing 核心语言规范：语法与类型系统
 
-**版本：** v0.55（v0.55 补 §8.4：`Map<K, V>` 支持下标读 `m[k]`——下标是**键**（类型 K），取出来的是**值**（类型 V，按值拷出，与 `Vec` 下标同口径），键不存在时 panic（走 panic 通道，消息指向 `get` / `get_or`）；v1 只支持读，`m[k] = v` 报 LX0203，写入用 `insert`；v0.54 补 §7.1 `let _ = expr` 显式丢弃与 `W0121` 裸丢弃告警：`_` 只求值不绑定、不进借用表，语句位置裸丢弃 `Result`/`Option` 只告警不阻断；v0.53 新增 §6.20 `expr or { … }`：值通道就地兜底，是 `match` 的糖——`Result<T,E>` 取 `Ok`、`Err` 进兜底块并隐式绑定 `e: E`，`Option<T>` 取 `Some`、`None` 进兜底块（不绑 `e`），兜底块类型必须等于成功载荷；`or` 升为关键字；v0.52 补 §6.14 第 5 条：`for i, v in xs` 双绑定循环头——第一个模式是下标（`usize`），第二个是元素；范围只产生一个值，不接受双绑定，报 LX0241；v0.51 补 §6.19.6：`--split` 多单元下 core 的方法体只定义一次，切分器按整块处理跨行函数头与跨行注释；v0.50 补 §6.19.8 `char` 的 ASCII 层，`to_upper`/`to_lower` 随之改写为 lx；v0.49 补 §6.19.7 泛型目标 impl：`impl Vec<T>` 按接收者实例化、方法体的类型参数可用；v0.48 增 §6.19 预置标准库 `core`：`core/*.lx` 由 `include_str!` 内嵌、无条件注入在用户程序之前，`core` 为保留名（`LX0295`），优先级为用户 impl > core > 内建）；v0.47 增 §6.18 内建类型的 `impl`：`str`/`char`/`bool`/`i32`/`u32`/`i64`/`f64` 可写方法并同名覆盖内建方法，`self` 按值传，符号前缀 `lx_impl_{类型名}`；v0.46 增 §6.17 字符串解析与切分：`to_i32`/`to_i64`/`to_f64`、`chars`/`lines`/`split`；v0.45 增 §6.16 标量数值方法；v0.44 补运行时参数口径：GC 触发比较已提交字节、回收后按存活堆比例抬阈值（DESIGN §19.2），分配失败先回收重试一次再 panic，语言层不提供手动回收入口（§19.3，`gc.collect()` 一类名字是 `LX0206`），阈值初值与统计输出走 `LX_GC_THRESHOLD`/`LX_GC_STATS`；v0.43（v0.43 只改运行时口径，语法与类型系统不变：托管对象从"闭包环境"扩到字符串/`Vec`/`Map` 的数据缓冲，指向对象内部的视图指针由运行时自维护的对象起点二分索引解析回所属对象（不是 C 栈保守扫描），回收触发条件为堆字节预算；v0.42（v0.42 修正借用判定的两处口径：语句末尾拉伸限定在同一词法作用域、`for x in Vec` 按贯穿循环体的共享借用处理；v0.41 把 §6.15 的入口从 `Vec<T>` 扩到切片与 `Map`/`Set`（`keys()`/`values()`/`pairs()`、`Set::iter()`），急切组合子改由 `{data,len}` 句柄共用，`zip` 参数接受 `Vec` 或切片；v0.40 新增 §6.15 惰性迭代器链 `Iter<T>`：`Vec<T>::iter()` + 适配器 + 消费端，语法与类型系统口径见该节；v0.39 把 `u32` 从 `int32_t` 改为 `uint32_t`，是无符号语义的修正；v0.38 补齐四处代码生成覆盖：`for x in 数组`、`char ↔ u32` 互转、块值类型推断、闭包参数按形参推断，均无语义变化；v0.37 仅统一预置容器类型名大小写：`Vec<T>`、`Vec::new()`，无语义变化；v0.36 口径为 v0 已冻结，M3 借用/span/trait 约束/代码生成（含捕获闭包、泛型函数/struct/enum/方法单态化、方法自带泛型、块状 match 分支、if 作为值、关联函数、Vec<T>、切片、`Option`/`Result` 与 `?`、`Option`/`Result` 双向转换、`Result` 安全方法、`defer`、print/println；M4.1 闭包捕获变量堆提升，M4.2 `for`/`match` 绑定捕获提升，M4.3 闭包返回闭包类型推断，M4.4 字符串运行时，M4.5 模板插值/字符串切片，M4.6 `d` 模板编译期 dedent；v0.35 不再支持自由函数 `len(x)`，统一 `.len()`，数组也支持）已落地）
+**版本：** v0.56（v0.56 补 §6.10/§7.2 `errdefer`：错误退出专用清理——`?` 早退与 `panic` 展开执行，正常块尾 / `return` / `break` / `continue` 不执行；同层先 normal 再 error、各段逆序；`?` 早退先构造错误值并挂 GC 根再清理；顶层报 `LX0307`，无错误退出路径告警 `W0122`；`errdefer` 成为关键字；v0.55 补 §8.4：`Map<K, V>` 支持下标读 `m[k]`——下标是**键**（类型 K），取出来的是**值**（类型 V，按值拷出，与 `Vec` 下标同口径），键不存在时 panic（走 panic 通道，消息指向 `get` / `get_or`）；v1 只支持读，`m[k] = v` 报 LX0203，写入用 `insert`；v0.54 补 §7.1 `let _ = expr` 显式丢弃与 `W0121` 裸丢弃告警：`_` 只求值不绑定、不进借用表，语句位置裸丢弃 `Result`/`Option` 只告警不阻断；v0.53 新增 §6.20 `expr or { … }`：值通道就地兜底，是 `match` 的糖——`Result<T,E>` 取 `Ok`、`Err` 进兜底块并隐式绑定 `e: E`，`Option<T>` 取 `Some`、`None` 进兜底块（不绑 `e`），兜底块类型必须等于成功载荷；`or` 升为关键字；v0.52 补 §6.14 第 5 条：`for i, v in xs` 双绑定循环头——第一个模式是下标（`usize`），第二个是元素；范围只产生一个值，不接受双绑定，报 LX0241；v0.51 补 §6.19.6：`--split` 多单元下 core 的方法体只定义一次，切分器按整块处理跨行函数头与跨行注释；v0.50 补 §6.19.8 `char` 的 ASCII 层，`to_upper`/`to_lower` 随之改写为 lx；v0.49 补 §6.19.7 泛型目标 impl：`impl Vec<T>` 按接收者实例化、方法体的类型参数可用；v0.48 增 §6.19 预置标准库 `core`：`core/*.lx` 由 `include_str!` 内嵌、无条件注入在用户程序之前，`core` 为保留名（`LX0295`），优先级为用户 impl > core > 内建）；v0.47 增 §6.18 内建类型的 `impl`：`str`/`char`/`bool`/`i32`/`u32`/`i64`/`f64` 可写方法并同名覆盖内建方法，`self` 按值传，符号前缀 `lx_impl_{类型名}`；v0.46 增 §6.17 字符串解析与切分：`to_i32`/`to_i64`/`to_f64`、`chars`/`lines`/`split`；v0.45 增 §6.16 标量数值方法；v0.44 补运行时参数口径：GC 触发比较已提交字节、回收后按存活堆比例抬阈值（DESIGN §19.2），分配失败先回收重试一次再 panic，语言层不提供手动回收入口（§19.3，`gc.collect()` 一类名字是 `LX0206`），阈值初值与统计输出走 `LX_GC_THRESHOLD`/`LX_GC_STATS`；v0.43（v0.43 只改运行时口径，语法与类型系统不变：托管对象从"闭包环境"扩到字符串/`Vec`/`Map` 的数据缓冲，指向对象内部的视图指针由运行时自维护的对象起点二分索引解析回所属对象（不是 C 栈保守扫描），回收触发条件为堆字节预算；v0.42（v0.42 修正借用判定的两处口径：语句末尾拉伸限定在同一词法作用域、`for x in Vec` 按贯穿循环体的共享借用处理；v0.41 把 §6.15 的入口从 `Vec<T>` 扩到切片与 `Map`/`Set`（`keys()`/`values()`/`pairs()`、`Set::iter()`），急切组合子改由 `{data,len}` 句柄共用，`zip` 参数接受 `Vec` 或切片；v0.40 新增 §6.15 惰性迭代器链 `Iter<T>`：`Vec<T>::iter()` + 适配器 + 消费端，语法与类型系统口径见该节；v0.39 把 `u32` 从 `int32_t` 改为 `uint32_t`，是无符号语义的修正；v0.38 补齐四处代码生成覆盖：`for x in 数组`、`char ↔ u32` 互转、块值类型推断、闭包参数按形参推断，均无语义变化；v0.37 仅统一预置容器类型名大小写：`Vec<T>`、`Vec::new()`，无语义变化；v0.36 口径为 v0 已冻结，M3 借用/span/trait 约束/代码生成（含捕获闭包、泛型函数/struct/enum/方法单态化、方法自带泛型、块状 match 分支、if 作为值、关联函数、Vec<T>、切片、`Option`/`Result` 与 `?`、`Option`/`Result` 双向转换、`Result` 安全方法、`defer`、print/println；M4.1 闭包捕获变量堆提升，M4.2 `for`/`match` 绑定捕获提升，M4.3 闭包返回闭包类型推断，M4.4 字符串运行时，M4.5 模板插值/字符串切片，M4.6 `d` 模板编译期 dedent；v0.35 不再支持自由函数 `len(x)`，统一 `.len()`，数组也支持）已落地）
 **项目：** Liuxing Programming Language（流星）  
 **命令名：** `lx`  
 **源文件扩展名：** `.lx`  
@@ -53,6 +53,7 @@
 | v0.45 | 标准库 S1：新增 §6.16 标量数值方法 `abs`/`min`/`max`/`clamp`/`pow`；同类型进出、无隐式提升，接收者只求值一次 |
 | v0.47 | 内建类型可写 `impl`：目标限 `str`/`char`/`bool`/`i32`/`u32`/`i64`/`f64`，方法可同名覆盖内建方法，`self` 按值传，C 符号前缀 `lx_impl_{类型名}`（§6.18） |
 | v0.46 | 标准库 S2：新增 §6.17 字符串 `to_i32`/`to_i64`/`to_f64`（严格整串解析，越界得 `None`）、`chars`（`Vec<u32>` 码点）、`lines`、`split`；临时 `Vec` 也能直接取 `.len()` |
+| v0.56 | 新增 `errdefer`（错误路径设计稿 §5）：仅在 `?` 早退与 `panic` 展开时执行的清理，正常块尾 / `return` / `break` / `continue` 不执行；同层先 `defer` 再 `errdefer`、各段逆序；`?` 早退先构造错误值（托管值挂 GC 根）再清理；`errdefer` 成为关键字，顶层报 `LX0307`，返回类型非 `Result`/`Option` 且块内无 `?` 告警 `W0122`（§6.10、§7.2） |
 | v0.55 | 补 §8.4：`Map<K, V>` 支持下标读 `m[k]`——下标是键（类型 K），取出来的是值（类型 V，按值拷出，与 `Vec` 下标同口径）；键不存在时 panic（panic 通道，消息指向 `get` / `get_or`）；v1 只支持读，`m[k] = v` 报 LX0203 |
 | v0.54 | §7.1 支持 `let _ = expr` 显式丢弃（右侧照常求值、`_` 不绑定不进借用表），并对语句位置裸丢弃 `Result`/`Option` 报 `W0121`：只盯调用形状 `f()`/`x.f()`/`f().await`，只告警不阻断 |
 | v0.53 | 新增 §6.20 `expr or { … }` 就地兜底：后缀关键字、绑住前置整个表达式；`Result` 的兜底块隐式绑定 `e: E`，`Option` 不绑定；左侧不是 `Result`/`Option` 报 LX0308，兜底块类型不符按 `match` 分支口径报 LX0211；`or` 因此成为关键字 |
@@ -119,6 +120,7 @@
 ```text
 let   mut    fn     struct  enum    impl    trait   copy
 mod   use    pub    const   defer   return  if      else
+errdefer
 match while  loop   for     in      break   continue
 true  false  self   as      or
 ```
@@ -218,11 +220,12 @@ bound          = path ;
 
 ```ebnf
 block        = "{" { stmt } "}" ;
-stmt         = let_stmt | defer_stmt | assign_stmt | return_stmt
+stmt         = let_stmt | defer_stmt | errdefer_stmt | assign_stmt | return_stmt
              | break_stmt | continue_stmt | loop_stmt | expr_stmt ;
 
 let_stmt     = "let" [ "mut" ] pattern [ ":" type ] "=" expr [ ";" ] ;
 defer_stmt   = "defer" expr [ ";" ] ;
+errdefer_stmt= "errdefer" expr [ ";" ] ;
 assign_stmt  = place ( "=" | "+=" | "-=" | "*=" | "/=" ) expr [ ";" ] ;
 return_stmt  = "return" [ expr ] [ ";" ] ;
 break_stmt   = "break" [ ";" ] ;
@@ -581,17 +584,20 @@ static void lx_slice_i32_check(lx_slice_i32 s, int64_t i);
 9. **可变切片**：`&mut [T]` 与 `&[T]` 共用 `lx_slice_T` 表示，区别只在语义层。`let s = &mut a[..]` 后可 `s[i] = x`、`s[i].field = x`、把 `s` 传给 `&mut [T]` 形参、或从函数返回；C 端 `s[i]` 仍是 `&((T*)s.data)[i]` 这个左值，写入不需要额外转换。`&mut [T]` 的绑定本身不必 `let mut s`（改写的是它指向的数据，不是切换指向）。
 10. **切片方法**：每个元素类型另生成 `_fill` 与 `_swap`。`s.fill(x)` → `lx_slice_T_fill(s, x)`，循环写每个元素，要求 `T` 是 Copy/Share（非 Copy 报 LX0250）；`s.swap(i, j)` → `lx_slice_T_swap(s, i, j)`，先用 `_check` 检查两个下标，再用临时变量交换，对 Move 类型也成立。两者都要求接收者可写：`&[T]` 上调用报 LX0204。
 
-## 6.10 `defer` 的 v0 代码生成
+## 6.10 `defer` / `errdefer` 的 v0 代码生成
 
-`defer` 不生成 C 的 `defer`（C 没有），而是在代码生成阶段把被延迟的调用收集到当前词法作用域的清理列表，最后按后进先出执行：
+`defer` / `errdefer` 不生成 C 的 `defer`（C 没有），而是在代码生成阶段把被延迟的调用收集到当前词法作用域的清理列表，最后按后进先出执行：
 
 1. 进入每个块（函数体、`if` 分支、`match` 分支块、循环体、普通 `{}` 块）时压入一层清理栈；正常走到块尾时逆序发射该层清理。
 2. `return` 之前发射所有仍存活作用域的清理；如果有返回值，先把返回值求值到 `_retN` 临时变量，再执行清理，最后 `return _retN;`，保证返回值先于清理确定。
 3. `break` / `continue` 只发射循环体内部各层的清理，不执行循环外的 `defer`；嵌套循环按最内层循环确定清理边界。
 4. 同一作用域内多个 `defer` 逆序；内层作用域先于外层。
 5. v0 在**作用域退出点**求值 `defer` 的调用表达式，变量取退出时的值，不做 `defer` 语句点的实参快照。
-6. `panic` 直接 `exit(1)`，不执行任何 `defer`（v0 无 unwind）。
+6. `panic` 走帧链展开：每层先执行已登记的 `defer`（逆序），再执行 `errdefer`（逆序），然后释放局部量，最后把 panic 交给上层或进程（退出码 101）。
 7. 函数/方法/闭包各自有独立的清理栈；泛型实例化递归生成函数体时不会污染外层函数的 defer。
+8. `errdefer` 与 `defer` 共用清理栈但分开两段：每层先 normal 再 error、各段内部仍逆序。块尾正常退出、`return`、`break`、`continue` 只发 normal；`?` 早退与降落垫（panic 展开）两段都发。降落垫用块级标志区分「展开进入」，正常块尾不跑 `errdefer`。
+9. `?` 早退点先把错误值构造到 `_rtryN` 临时量（托管类型挂 GC 根），再执行清理，最后 `return`——`errdefer` 或析构里引用块内变量时不会被提前释放（错误路径设计稿 §5.3）。
+10. `errdefer` 与 `defer` 同形同约束（参数必须是调用表达式，返回 `()` 或 `Result<(), E>`）；写在块外报 `LX0307`；返回值不是 `Result`/`Option` 且块内没有 `?` 时报 `W0122`（只告警不阻断，panic 展开仍会触发）。
 
 ```lx
 fn read_config(path: str): str {
@@ -804,19 +810,20 @@ let _ = may_fail()
 - `_` 是**显式丢弃**：右侧照常求值、副作用照常发生，但 `_` 不产生绑定、不进借用表，也不触发 §7.1 的丢弃告警。
 - 语句位置裸丢弃 `Result`/`Option`（`f()`、`x.f()`、`f().await`）给 `W0121`，只告警不阻断；`if`/`match`/块作语句时值类型由各分支拼出，不在告警范围。落地记录见错误路径设计稿 §7。
 
-## 7.2 `defer`
+## 7.2 `defer` 与 `errdefer`
 
 ```lx
 let f = open("data.txt")
 defer f.close()
+errdefer remove_partial("data.tmp")
 ```
 
-1. `defer` 的参数必须是类型为 `()` 的调用表达式。
-2. 同一作用域内多个 `defer` 按逆序执行。
-3. 在正常退出、`return`、`break`、`continue` 时执行。
-4. `panic` 直接终止进程，不执行 `defer`（v0 无 unwind，见 §13）。
-5. `defer` 体中不得借用返回值所依赖的对象；违反按借用冲突报错。
-6. **v0 实现**：`defer` 在作用域退出点求值调用表达式（变量取退出时的值），正常退出、`return`、`break`、`continue` 都执行；`panic` 不执行。代码生成细节见 §6.10。
+1. `defer` / `errdefer` 的参数必须是调用表达式，返回类型为 `()` 或 `Result<(), E>`（`Result` 的失败进清理报告，不外抛）。
+2. 同一作用域内多个 `defer` 按逆序执行；多个 `errdefer` 也按逆序执行；同层先全部 `defer` 再全部 `errdefer`。
+3. `defer` 在正常退出、`return`、`break`、`continue`、`?` 早退与 `panic` 展开时都执行；`errdefer` 只在 `?` 早退与 `panic` 展开时执行，正常块尾 / `return` / `break` / `continue` 不执行。
+4. `panic` 按块作用域展开，逐层执行 `defer`、`errdefer` 与局部量析构后以退出码 101 终止（见 §13）。
+5. `defer` / `errdefer` 体中不得借用返回值所依赖的对象；违反按借用冲突报错。
+6. **v0 实现**：在作用域退出点求值调用表达式（变量取退出时的值）；清理发射序见 §6.10。`errdefer` 写在块外报 `LX0307`；返回值不是 `Result`/`Option` 且块内没有 `?` 时告警 `W0122`。
 
 ## 7.3 赋值
 
@@ -1070,10 +1077,10 @@ v0 代码生成的实际实现见 §6.8 与 §6.9：`Vec::new`、`push`、`pop`�
 
 # 13. 错误处理
 
-1. 无异常、无 unwind。
+1. 无 checked exception；`panic` 走帧链展开（见 §6.10 与《错误路径设计 v1》§2）。
 2. 可恢复错误走 `Result<T, E>`，`?` 在错误时提前返回 `Err`，要求所在函数返回同类型 `Result`。
 3. `Option<T>` 用 `match` 或 `?`（`?` 于 `Option` 返回 `None`）。
-4. `panic` 立即终止进程，退出码非零；`defer` 不执行。
+4. `panic` 按块作用域展开，逐层执行 `defer`/`errdefer` 与局部量析构，最后以退出码 101 终止进程。
 5. **分配失败**：运行时先触发一次 GC 重试，仍失败则 `panic("out of memory")` 终止。v0 不把内存失败做成可恢复错误，理由见 §16。
 
 # 14. 编译流程与入口
@@ -1200,4 +1207,5 @@ Source → Lexer → Parser → AST
 | LX0272 | `use` 的路径无法解析（没有同名函数、类型或常量） | §10 |
 | LX0273 | `use ... as 别名` 暂未实现 | §10 |
 | LX0304 | 整数字面量超出目标类型范围 | §4.1 第 5 条 |
+| LX0307 | `errdefer` 用在块外 | §6.10/§7.2 |
 | LX0311 | `#[derive(...)]` v1 不支持泛型类型或元组结构体 | §3.1 |
