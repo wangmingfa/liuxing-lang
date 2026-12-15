@@ -9,6 +9,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| `Map`/`Set` 结构体键步骤 2：`impl Hash for T { fn hash(&self, seed: u64) -> u64 }` 落地——内建标量/`str` 的 `hash` 方法 + codegen 为具名键类型生成 `lx_hash_<K>`（调 `T_hash`）与 `lx_eq_<K>`（调 `T_eq`），键资格放宽到 Copy + Eq + Hash；`hash` 方法签名不对报 LX0314 | mavis | mavis/map-hash | 12-15 16:05 | `crates/lx/src/sema.rs`、`crates/lx/src/codegen.rs`、`crates/lx/tests/map_hash.rs`、`docs/design/SPEC-CORE.md`、`docs/tutorial/08.collections.md` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -26,7 +27,7 @@
 
 | 优先级 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- | --- |
-| P2 | `Map`/`Set` 结构体键步骤 2–4：`impl Hash for T { fn hash(&self, seed: u64) -> u64 }` 落地 + `#[derive(Hash)]` + 文档同步 | 大 | `crates/lx/src/sema.rs`、`codegen.rs`、`derive.rs`、`docs/design/SPEC-CORE.md` | 12-15 设计稿已定（`docs/design/流星语言MapSet键设计-v1.md` §4/§6/§10），步骤 1 已把不合格键拦在语义层（`LX0313`）；步骤 2 把 `impl Hash` 挂到 impl 上、生成 per-key `lx_hash_*`，步骤 3 `#[derive(Hash)]`，步骤 4 文档同步；坑：键要 Copy（`copy struct`）、`ord` 账本要跟着存、哈希碰撞由开放寻址天然处理但「相等⟹哈希相同」编译期不验证 |
+| P2 | `Map`/`Set` 结构体键步骤 3–4：`#[derive(Hash)]`（照 `derive(Eq)` 的路子展开成 `impl Hash`，字段限制同 derive(Eq)）+ 文档收口 | 大 | `crates/lx/src/derive.rs`、`crates/lx/src/sema.rs`、`docs/design/SPEC-CORE.md` | 12-15 设计稿已定（`docs/design/流星语言MapSet键设计-v1.md` §6/§10）；步骤 2 已落地手写 `impl Hash`（键资格 Copy + Eq + Hash），步骤 1 已把不合格键拦在语义层（`LX0313`）；步骤 3 要把派生哈希按字段顺序混合、泛型与元组结构体仍报 LX0311；坑：派生哈希与手写 `impl Hash` 并存报 LX0231、枚举的变体序号 + 载荷混合口径要定 |
 | P2 | sema unit 值错误文案自相矛盾：`let u = f()` 后 `g(u)` 报「期望 `()`，实际 `()`」 | 小 | `crates/lx/src/sema.rs` | 用户 12-12 明确「本轮不动」；边界一句话：unit 能绑不能传，文案就按这句写（xiaobai 提，原文保留） |
 | P2 | trait 能力有限：无 `dyn Trait`、关联类型、默认方法体、trait 继承（教程 12.traits.md:105、18.runtime.md:69；SPEC D-05 明确 v0 不做 trait object） | 大 | `crates/lx/src/sema.rs`、`codegen.rs`、`docs/design/SPEC-CORE.md` | 12-13 全局差距盘点新增；设计先行：单态化下 `dyn Trait` 要引入 vtable 与胖指针，是 P3 级改造；先把默认方法体/关联类型这类增量补上，别一次全做 |
 | P2 | 放开 `impl isize` / `impl usize`：`CTy` 给 `isize`/`usize` 加独立逻辑变体（不再折叠成 `i64`/`u64`），让 impl 表能按类型反推登记 | 中 | `crates/lx/src/codegen.rs`（`CTy`、`scalar_of`、`builtin_impl_cty`/`builtin_impl_key_cty`）、`sema.rs` | 现状：`impl isize`/`impl usize` 报 `LX0251`（负向测试 `builtin_impl_rejects_isize_usize` 钉死该行为）；C 侧与 `i64` 同型，调用点反推不到独立 impl 表键，硬放会错调 `impl i64`。验收：`impl isize` 方法只接 isize 接收者、不抢 `impl i64`；名字→CTy 与反推双向表、打印/字面量口径同步；既有负向测试改正向 |
