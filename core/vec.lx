@@ -6,13 +6,15 @@
 //      `Option<&mut T>`），越界落 `None`，对标 Rust 的同名方法；
 //   2. 会改内容的方法（`&mut self`）：`reverse` / `insert` / `remove` /
 //      `truncate` / `drain` / `retain` / `swap` / `extend` / `dedup`；
-//   3. 带界限的 `impl<T: Ord> Vec<T>`：`sort()`；
-//   4. `Vec<str>` 专属：`join(sep)`。
+//   3. 带界限的 `impl<T: Ord> Vec<T>`：`sort()` 等排序 / 查找；
+//   4. `Vec<str>` 专属：`join(sep)`；
+//   5. 构造：`Vec::filled(n, x)`（`impl<T: Copy>`，按长度 + 初值）与
+//      `Vec::from_fn(n, f)`（按长度 + 下标闭包，元素不必 Copy）。
 //
 // 改写内容不需要「元素可复制」或「可比较」的界限：`&mut self[..]` 拿到切片后
 // 用切片自带的 `swap` 做**字节级重排**，元素的所有权始终留在向量里，既不读值
-// 也不比较值。真正需要界限的是 `sort`（要比大小）和 `fill(x)`（要复制 x），
-// 那两个还没做。
+// 也不比较值。真正需要界限的是 `sort`（要比大小，`impl<T: Ord>`）和
+// `Vec::filled`（要按元素复制初值，`impl<T: Copy>`）。
 //
 // 内建已经有了的（push/pop/len/map/filter/fold/iter…）不要在这里重名：
 // 代码生成先走内建分支，重名也不会生效。
@@ -694,5 +696,39 @@ impl Vec<str> {
             i = i + 1
         }
         return out
+    }
+}
+
+// ---- 构造：按长度 + 初值 / 下标闭包 -----------------------------------------
+// 不是新语法：就是两个关联函数，对标 V 的 `[]T{len: n, init: x}`。
+// `Vec::filled` 要复制同一个初值 n 次，所以要求 `T: Copy`（含可共享的 `str`）；
+// 元素不可复制（结构体 / 含 `Vec` 的类型等）时用 `Vec::from_fn` 按下标现算。
+
+impl<T> Vec<T> {
+    // 长度 `n` 的向量，第 `i` 个元素是 `f(i)`；`n == 0` 时不调用 `f`。
+    // 闭包收 `usize` 下标，可捕获可变状态（`fn mut` 形参，收 `fn` 也行）
+    fn from_fn(n: usize, mut f: fn mut(usize): T): Vec<T> {
+        let mut v: Vec<T> = Vec::new()
+        let mut i: usize = 0
+        while i < n {
+            v.push(f(i))
+            i = i + 1
+        }
+        return v
+    }
+}
+
+impl<T: Copy> Vec<T> {
+    // 长度 `n` 的向量，每个元素都是 `x` 的副本；`n == 0` 得空表。
+    // `T` 须为 Copy/Share（整数、浮点、`bool`、`char`、`str`、定长数组/元组、
+    // `copy struct|enum`），否则报 LX0249，改用 `from_fn`
+    fn filled(n: usize, x: T): Vec<T> {
+        let mut v: Vec<T> = Vec::new()
+        let mut i: usize = 0
+        while i < n {
+            v.push(x)
+            i = i + 1
+        }
+        return v
     }
 }

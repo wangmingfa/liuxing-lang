@@ -1222,7 +1222,10 @@ impl Checker {
                     for (g, bs) in generic_bounds(&b.generics) {
                         for tr in &bs {
                             if !self.traits.contains_key(tr.as_str())
-                                && !matches!(tr.as_str(), "Display" | "Eq" | "Ord" | "IntoIterator")
+                                && !matches!(
+                                    tr.as_str(),
+                                    "Display" | "Eq" | "Ord" | "IntoIterator" | "Copy"
+                                )
                             {
                                 self.err_at(
                                     "LX0249",
@@ -7469,7 +7472,31 @@ impl Checker {
             }
         } else {
             for (a, p) in args.iter().zip(m.params.iter()) {
-                let at = self.expr(a, None);
+                // 还推断不出的目标类型参数先保留成 Param，供形参里的 fn(…) 提示使用
+                let partial: Vec<Ty> = m
+                    .target_generics
+                    .iter()
+                    .map(|g| map.get(g).cloned().unwrap_or_else(|| Ty::Param(g.clone())))
+                    .collect();
+                let at = if let ExprKind::Closure { params, ret, body } = &a.kind {
+                    if let Ty::Fn { params: dparams, .. } = p {
+                        // 闭包字面量：按声明形参（`fn(usize): T`）只约束参数类型，
+                        // 返回类型交给闭包体 / 标注推出；否则 `T` 会把期望类型钉成未知泛型
+                        let given: Vec<Ty> = dparams
+                            .iter()
+                            .map(|t| substitute(&m.target_generics, &partial, t))
+                            .collect();
+                        self.check_closure_given_params(params, ret.as_ref(), body, &given)
+                    } else {
+                        self.expr(a, None)
+                    }
+                } else if ty_mentions(p, &m.target_generics) {
+                    self.expr(a, None)
+                } else {
+                    // 形参不含目标类型参数（如 `n: usize`）：照常给期望类型，
+                    // 让字面量实参（`Vec::filled(3, false)` 的 `3`）按形参取宽度
+                    self.expr(a, Some(p))
+                };
                 unify(p, &at, &mut map);
                 actual.push(at);
             }
@@ -8199,6 +8226,15 @@ impl Checker {
                 Ty::Error => true,
                 _ => false,
             },
+            // 复制能力（SPEC §4.1 的四类复制）：Copy 与 Share 都算可复制
+            //（整数/浮点/bool/char、`str`/切片/不可变借用、元素可复制的
+            // 数组/元组/`copy struct|enum`）。泛型参数必须自己声明 `: Copy`
+            // 才算——与 `Ord` 同口径，未声明的 `T` 按 Move 处理。
+            "Copy" => match t {
+                Ty::Param(n) => self.bound_declared(n, "Copy"),
+                Ty::Error => true,
+                other => self.class(other).is_copy(),
+            },
             other => match t {
                 Ty::Named { name, .. } => self
                     .trait_impls
@@ -8583,6 +8619,23 @@ fn unify(pat: &Ty, act: &Ty, out: &mut HashMap<String, Ty>) {
 
 fn generic_names(g: &[GenericParam]) -> Vec<String> {
     g.iter().map(|p| p.name.clone()).collect()
+}
+
+/// 类型里是否出现了给定的泛型参数名（决定关联函数实参要不要带期望类型提示）
+fn ty_mentions(t: &Ty, gens: &[String]) -> bool {
+    match t {
+        Ty::Param(n) => gens.iter().any(|g| g == n),
+        Ty::Ref { inner, .. }
+        | Ty::Array(inner, _)
+        | Ty::Slice(inner)
+        | Ty::Future(inner) => ty_mentions(inner, gens),
+        Ty::Tuple(items) => items.iter().any(|t| ty_mentions(t, gens)),
+        Ty::Fn { params, ret, .. } => {
+            params.iter().any(|t| ty_mentions(t, gens)) || ty_mentions(ret, gens)
+        }
+        Ty::Named { args, .. } => args.iter().any(|t| ty_mentions(t, gens)),
+        _ => false,
+    }
 }
 
 fn strip_ref(t: &Ty) -> Ty {

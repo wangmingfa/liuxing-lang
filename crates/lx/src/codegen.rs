@@ -14892,10 +14892,56 @@ static void __N___clear(__N__ *m) {
             .filter(|p| p.self_kind.is_none())
             .filter_map(|p| p.ty.as_ref())
             .collect();
-        let mut map: HashMap<String, CTy> = HashMap::new();
-        for (t, a) in decl.iter().zip(args.iter()) {
-            if let Some(at) = self.peek_ty(a) {
-                self.unify_type(t, &at, &tgens, &mut map);
+        let map: HashMap<String, CTy> = HashMap::new();
+        let mut arg_tys: Vec<Option<CTy>> = args.iter().map(|a| self.peek_ty(a)).collect();
+        // 闭包字面量：按声明形参（`fn(usize): T`）绑定参数类型，再窥探体类型得到 T
+        for (i, a) in args.iter().enumerate() {
+            if arg_tys[i].is_some() {
+                continue;
+            }
+            let ExprKind::Closure { params, body, .. } = &a.kind else {
+                continue;
+            };
+            let Some(Type::Fn { params: tys, .. }) = decl.get(i) else {
+                continue;
+            };
+            let saved_subst = std::mem::replace(&mut self.subst, map.clone());
+            let mut ptys = Vec::new();
+            for t in tys {
+                match self.cty_of(t) {
+                    Some(c) => ptys.push(c),
+                    None => {
+                        ptys.clear();
+                        break;
+                    }
+                }
+            }
+            self.subst = saved_subst;
+            if ptys.len() != params.len() {
+                continue;
+            }
+            let saved_env = self.env.clone();
+            for (p, t) in params.iter().zip(ptys.iter()) {
+                if let Some(n) = &p.name {
+                    self.env.insert(n.clone(), t.clone());
+                }
+            }
+            let rt = match body {
+                ClosureBody::Expr(e) => self.peek_ty(e),
+                ClosureBody::Block(b) => self.peek_block_tail(b),
+            };
+            self.env = saved_env;
+            if let Some(rt) = rt {
+                arg_tys[i] = Some(CTy::Closure {
+                    params: ptys,
+                    ret: Box::new(rt),
+                });
+            }
+        }
+        let mut map = map;
+        for (t, at) in decl.iter().zip(arg_tys.iter()) {
+            if let Some(at) = at {
+                self.unify_type(t, at, &tgens, &mut map);
             }
         }
         let mut iargs = Vec::new();
@@ -14912,10 +14958,55 @@ static void __N___clear(__N__ *m) {
                 }
             }
         }
+        // 内建容器（`Vec`/`Map`/`Set`）的关联函数：前缀与接收者 C 类型同
+        // `instantiate_container_method`，如 `Vec__i32__filled`
+        if matches!(base.as_str(), "Vec" | "Map" | "Set") {
+            let (prefix, self_cty) = match base.as_str() {
+                "Vec" if iargs.len() == 1 => {
+                    let e = iargs[0].clone();
+                    self.ensure_vec(&e);
+                    (
+                        format!("Vec__{}", self.mangle(&e)),
+                        CTy::Vec(Box::new(e)),
+                    )
+                }
+                "Set" if iargs.len() == 1 => {
+                    let k = iargs[0].clone();
+                    self.ensure_map(&k, &CTy::Bool);
+                    (
+                        format!("Set__{}", self.mangle(&k)),
+                        CTy::Map(Box::new(k), Box::new(CTy::Bool)),
+                    )
+                }
+                "Map" if iargs.len() == 2 => {
+                    let k = iargs[0].clone();
+                    let v = iargs[1].clone();
+                    self.ensure_map(&k, &v);
+                    (
+                        format!("Map__{}__{}", self.mangle(&k), self.mangle(&v)),
+                        CTy::Map(Box::new(k), Box::new(v)),
+                    )
+                }
+                _ => return None,
+            };
+            let self_ty = self_cty.c();
+            return self.instantiate_with_own(
+                &prefix,
+                &prefix,
+                &self_ty,
+                &self_cty,
+                &f,
+                map,
+                args,
+                span,
+            );
+        }
         let concrete = if self.generic_structs.contains_key(&base) {
             self.instantiate_struct(&base, &iargs)?
-        } else {
+        } else if self.generic_enums.contains_key(&base) {
             self.instantiate_enum(&base, &iargs)?
+        } else {
+            return None;
         };
         // 目标实参已在 map 里，方法自己的泛型一并从实参推断，拼在具体类型名后面
         self.instantiate_with_own(

@@ -1,0 +1,77 @@
+// core/vec.lx 构造器自测：Vec::filled（长度 + 初值，要求 T: Copy）与
+// Vec::from_fn（长度 + 下标闭包，元素不必 Copy）
+
+struct Point {
+    x: i32,
+    y: i32
+}
+
+copy struct Tag {
+    id: i32,
+    name: str
+}
+
+fn twice(i: usize): i32 {
+    return (i * 2) as i32
+}
+
+fn main() {
+    // 1) filled：整数、bool、str、char、f64、空表
+    let zeros = Vec::filled(4, 0)
+    println(zeros.len())
+    println(zeros[3])
+    let bits = Vec::filled(3, false)
+    println(bits[1])
+    let names = Vec::filled(2, "lx")
+    println(names.len())
+    println(names[1])
+    let marks = Vec::filled(2, 'z')
+    println(marks[0])
+    let halves = Vec::filled(2, 1.5)
+    println(halves[1])
+    let len0 = Vec::filled(0, 9)
+    println(len0.len())
+
+    // 2) filled：元素可复制的结构体与元组（copy struct / 全 Copy 元组）
+    let tags = Vec::filled(2, Tag { id: 7, name: "a" })
+    println(tags.len())
+    println(tags[1].id)
+    println(tags[0].name)
+    let pairs = Vec::filled(2, (3, true))
+    println(pairs[1].0)
+
+    // 3) filled 之后照常可改（位图占位表的典型用法）
+    let mut bitmap = Vec::filled(4, false)
+    bitmap[1] = true
+    bitmap[3] = true
+    println(bitmap[0])
+    println(bitmap[1])
+    println(bitmap[2])
+    println(bitmap[3])
+
+    // 4) from_fn：按下标现算（标注类型 / 省略类型的闭包两种写法）
+    let evens = Vec::from_fn(5, (i: usize): i32 => (i * 2) as i32)
+    println(evens.len())
+    println(evens[4])
+    let tens = Vec::from_fn(3, (i) => i * 10)
+    println(tens[2])
+
+    // 5) from_fn：非 Copy 元素（结构体、内层 Vec）
+    let pts = Vec::from_fn(3, (i: usize): Point => Point { x: i as i32, y: (i * i) as i32 })
+    println(pts[2].x)
+    println(pts[2].y)
+    let rows = Vec::from_fn(2, (i: usize): Vec<i32> => Vec::filled(2, i as i32))
+    println(rows.len())
+    println(rows[1][0])
+    println(rows[1][1])
+
+    // 6) from_fn：可捕获并修改外层状态（fn mut 闭包）；也可传函数名
+    let mut k: i32 = 10
+    let seq = Vec::from_fn(3, (i: usize): i32 => { k = k + 1; k + i as i32 })
+    println(seq[0])
+    println(seq[2])
+    println(k)
+    let refs = Vec::from_fn(3, twice)
+    println(refs[2])
+    println(Vec::from_fn(0, (i: usize): i32 => i as i32).len())
+}
