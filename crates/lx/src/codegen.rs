@@ -10524,7 +10524,11 @@ static void __N___clear(__N__ *m) {
         out.push_str("        switch (_lx_st) {\n");
         for (st, fid, err) in &ff.cases {
             // 错误路径 §5.2：`errdefer` 只在展开来路上跑，标志只能在分派表里置位
-            let set = if *err { format!("_lx_e{fid} = 1; ") } else { String::new() };
+            let set = if *err {
+                format!("_lx_e{fid} = 1; ")
+            } else {
+                String::new()
+            };
             out.push_str(&format!("        case {st}: {set}goto _lx_clean_{fid};\n"));
         }
         out.push_str("        default: goto _lx_clean_fn;\n");
