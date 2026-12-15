@@ -1225,7 +1225,10 @@ impl Checker {
                     for (g, bs) in generic_bounds(&b.generics) {
                         for tr in &bs {
                             if !self.traits.contains_key(tr.as_str())
-                                && !matches!(tr.as_str(), "Display" | "Eq" | "Ord" | "IntoIterator")
+                                && !matches!(
+                                    tr.as_str(),
+                                    "Display" | "Eq" | "Ord" | "IntoIterator" | "Copy"
+                                )
                             {
                                 self.err_at(
                                     "LX0249",
@@ -3874,6 +3877,24 @@ impl Checker {
         }
     }
 
+    /// 具名变体模式（`E::V { … }` 或短写 `V { … }`）的目标枚举与变体名。
+    ///
+    /// 短写的枚举名直接取被匹配值类型本身——纯类型驱动，不去全局猜名字。
+    /// 普通结构体名优先：`self.structs` 里能查到就按结构体模式走（那里还会校验
+    /// 被匹配值确实是该结构体），查不到才落到这里当变体。
+    fn struct_pat_variant_target(&self, path: &Path, dty: &Ty) -> Option<(String, String)> {
+        let vname = path.last().cloned().unwrap_or_default();
+        if path.len() >= 2 {
+            return Some((path[path.len() - 2].clone(), vname));
+        }
+        match dty {
+            Ty::Named { name: tn, .. } if self.enum_key_of(tn).is_some() => {
+                Some((tn.clone(), vname))
+            }
+            _ => None,
+        }
+    }
+
     /// 结构体模式：字段名对齐；不带 `..` 时必须写全所有字段
     fn bind_struct_pat(
         &mut self,
@@ -3901,9 +3922,7 @@ impl Checker {
                 }
             }
             info.fields
-        } else if path.len() >= 2 {
-            let ename = path[path.len() - 2].clone();
-            let vname = path[path.len() - 1].clone();
+        } else if let Some((ename, vname)) = self.struct_pat_variant_target(path, &dty) {
             // 短名兜底：`Ordering::Less` 在 core 模块里
             let ekey = self.enum_key_of(&ename);
             match dty {
@@ -3938,6 +3957,19 @@ impl Checker {
                     return;
                 }
             }
+        } else if path.len() < 2 {
+            // 短写但被匹配值不是枚举：`V { … }` 既不是结构体名，也取不到枚举名
+            if matches!(dty, Ty::Error) {
+                return;
+            }
+            self.err(
+                "LX0209",
+                format!(
+                    "`{name}` 是具名变体短写，需要被匹配值是枚举，实际是 {}",
+                    dty.render()
+                ),
+            );
+            return;
         } else {
             self.err("LX0207", format!("未知类型 `{name}`"));
             return;
@@ -3977,17 +4009,47 @@ impl Checker {
 
     fn bind_variant_pat(&mut self, path: &Path, fields: Option<&[Pat]>, ty: &Ty) {
         let variant = path.last().cloned().unwrap_or_default();
-        if path.len() < 2 {
-            self.err("LX0209", format!("未限定的变体模式 `{variant}`"));
-            return;
-        }
-        // 枚举前缀可以是模块路径（`@m::C::Red`），先折成全路径键
-        let enum_name = self
-            .path_keys(&path[..path.len() - 1])
-            .into_iter()
-            .find(|k| self.enums.contains_key(k))
-            .or_else(|| self.enum_key_of(&path[path.len() - 2]))
-            .unwrap_or_else(|| path[path.len() - 2].clone());
+        // 枚举前缀可以是模块路径（`@m::C::Red`），先折成全路径键。
+        //
+        // 短写（`Row`）没有前缀，枚举名只能从被匹配值类型取：纯类型驱动，
+        // 不做「全局变体名索引」那套猜测（对齐 MoonBit 的
+        // 「when `tree` has a known type」——lx 没有构造子进作用域的机制，
+        // 建全局索引还要处理跨模块同名歧义，收益不值）。
+        let enum_name = if path.len() < 2 {
+            let dty = strip_ref(ty);
+            if matches!(dty, Ty::Error) {
+                return;
+            }
+            let Ty::Named { name: tn, .. } = &dty else {
+                self.err(
+                    "LX0209",
+                    format!(
+                        "`{variant}` 是变体短写，需要被匹配值是枚举，实际是 {}",
+                        dty.render()
+                    ),
+                );
+                return;
+            };
+            match self.enum_key_of(tn) {
+                Some(k) => k,
+                None => {
+                    self.err(
+                        "LX0209",
+                        format!(
+                            "`{variant}` 是变体短写，但被匹配值类型 {} 不是枚举",
+                            dty.render()
+                        ),
+                    );
+                    return;
+                }
+            }
+        } else {
+            self.path_keys(&path[..path.len() - 1])
+                .into_iter()
+                .find(|k| self.enums.contains_key(k))
+                .or_else(|| self.enum_key_of(&path[path.len() - 2]))
+                .unwrap_or_else(|| path[path.len() - 2].clone())
+        };
         if enum_name.contains("::") {
             let span = self.cur_span;
             if !self.require_visible(&enum_name, span, "类型") {
@@ -7525,7 +7587,34 @@ impl Checker {
             }
         } else {
             for (a, p) in args.iter().zip(m.params.iter()) {
-                let at = self.expr(a, None);
+                // 还推断不出的目标类型参数先保留成 Param，供形参里的 fn(…) 提示使用
+                let partial: Vec<Ty> = m
+                    .target_generics
+                    .iter()
+                    .map(|g| map.get(g).cloned().unwrap_or_else(|| Ty::Param(g.clone())))
+                    .collect();
+                let at = if let ExprKind::Closure { params, ret, body } = &a.kind {
+                    if let Ty::Fn {
+                        params: dparams, ..
+                    } = p
+                    {
+                        // 闭包字面量：按声明形参（`fn(usize): T`）只约束参数类型，
+                        // 返回类型交给闭包体 / 标注推出；否则 `T` 会把期望类型钉成未知泛型
+                        let given: Vec<Ty> = dparams
+                            .iter()
+                            .map(|t| substitute(&m.target_generics, &partial, t))
+                            .collect();
+                        self.check_closure_given_params(params, ret.as_ref(), body, &given)
+                    } else {
+                        self.expr(a, None)
+                    }
+                } else if ty_mentions(p, &m.target_generics) {
+                    self.expr(a, None)
+                } else {
+                    // 形参不含目标类型参数（如 `n: usize`）：照常给期望类型，
+                    // 让字面量实参（`Vec::filled(3, false)` 的 `3`）按形参取宽度
+                    self.expr(a, Some(p))
+                };
                 unify(p, &at, &mut map);
                 actual.push(at);
             }
@@ -8255,6 +8344,15 @@ impl Checker {
                 Ty::Error => true,
                 _ => false,
             },
+            // 复制能力（SPEC §4.1 的四类复制）：Copy 与 Share 都算可复制
+            //（整数/浮点/bool/char、`str`/切片/不可变借用、元素可复制的
+            // 数组/元组/`copy struct|enum`）。泛型参数必须自己声明 `: Copy`
+            // 才算——与 `Ord` 同口径，未声明的 `T` 按 Move 处理。
+            "Copy" => match t {
+                Ty::Param(n) => self.bound_declared(n, "Copy"),
+                Ty::Error => true,
+                other => self.class(other).is_copy(),
+            },
             other => match t {
                 Ty::Named { name, .. } => self
                     .trait_impls
@@ -8639,6 +8737,22 @@ fn unify(pat: &Ty, act: &Ty, out: &mut HashMap<String, Ty>) {
 
 fn generic_names(g: &[GenericParam]) -> Vec<String> {
     g.iter().map(|p| p.name.clone()).collect()
+}
+
+/// 类型里是否出现了给定的泛型参数名（决定关联函数实参要不要带期望类型提示）
+fn ty_mentions(t: &Ty, gens: &[String]) -> bool {
+    match t {
+        Ty::Param(n) => gens.iter().any(|g| g == n),
+        Ty::Ref { inner, .. } | Ty::Array(inner, _) | Ty::Slice(inner) | Ty::Future(inner) => {
+            ty_mentions(inner, gens)
+        }
+        Ty::Tuple(items) => items.iter().any(|t| ty_mentions(t, gens)),
+        Ty::Fn { params, ret, .. } => {
+            params.iter().any(|t| ty_mentions(t, gens)) || ty_mentions(ret, gens)
+        }
+        Ty::Named { args, .. } => args.iter().any(|t| ty_mentions(t, gens)),
+        _ => false,
+    }
 }
 
 fn strip_ref(t: &Ty) -> Ty {
