@@ -13954,7 +13954,7 @@ static void __N___clear(__N__ *m) {
                 // 先解一层引用，下面的分支才认得它是数组/切片/Vec/str
                 let by_ref = matches!(&bt, Some(CTy::Ref(..)));
                 let b = if by_ref { format!("(*{b})") } else { b };
-                let (i, _) = self.expr(index);
+                let (i, ity) = self.expr(index);
                 let et = match bt.map(|t| t.deref()) {
                     Some(CTy::Array(elem, _)) => Some(*elem),
                     Some(CTy::Slice(elem)) => {
@@ -13991,6 +13991,36 @@ static void __N___clear(__N__ *m) {
                                 "__extension__ ({{ lx_str {tmp} = {b}; lx_str_at({tmp}, (int64_t)({i})); }})"
                             ),
                             Some(CTy::Char),
+                        );
+                    }
+                    Some(CTy::Map(k, v)) => {
+                        // `m[k]`：按键查表，把值**按值**拷出来（与 `Vec` 下标同口径）。
+                        // 缺键走 panic 通道（`lx_panic_raise`）：能被 `catch` 接住，
+                        // 也会照常跑 `defer`/`drop`。
+                        let k = *k;
+                        let v = *v;
+                        let mname = self.ensure_map(&k, &v);
+                        let kk = coerce(&ity, &k, i);
+                        self.block_id += 1;
+                        let id = self.block_id;
+                        let f = format!("_mf{id}");
+                        let slot = format!("_mi{id}");
+                        let tmp = format!("_mv{id}");
+                        let msg = "map 下标：键不存在（要可选值用 `get`，要默认值用 `get_or`）";
+                        // 语句表达式的最后一条语句必须带分号，否则 GCC 解析不过
+                        let val = if v == CTy::Unit {
+                            "lx_nothing();".to_string()
+                        } else {
+                            format!("{} {tmp} = {tmp}m.vals[{slot}]; {tmp};", v.c())
+                        };
+                        return (
+                            format!(
+                                "__extension__ ({{ {mname} {tmp}m = {b}; int {f} = 0; \
+                                 int64_t {slot} = {mname}_slot(&{tmp}m, {kk}, &{f}); \
+                                 if (!{f}) lx_panic_raise((lx_str){{ \"{msg}\", \
+                                 (int64_t)(sizeof(\"{msg}\") - 1) }}); {val} }})"
+                            ),
+                            Some(v),
                         );
                     }
                     Some(other) => {
