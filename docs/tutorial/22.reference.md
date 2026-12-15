@@ -148,6 +148,7 @@ fn(T): R        函数/闭包类型
 fn mut(...): R  会修改捕获环境的闭包类型
 Type<T>         泛型实例
 Option<T> / Result<T, E>
+T?              Option<T> 的后缀糖（str? = Option<str>；&T? = &Option<T>）
 Iter<T>         惰性迭代器
 Future<T>       异步计算（.await 取结果）
 ThreadHandle / TaskHandle / TaskGroup
