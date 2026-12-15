@@ -147,7 +147,7 @@ fn isize_usize_impl_paths_agree_across_opt_levels() {
 true\n\
 2147483649\n\
 true\n\
--1\n\
+18446744073709551615\n\
 1073741824\n\
 42\n\
 44\n",
@@ -169,13 +169,15 @@ fn impl_tables_are_distinct() {
     }
 }
 
-/// 逻辑变体不进 mangle：`Vec<usize>` 的 C 名字仍是 `lx_vec_i64`。
-/// 假如 `mangle_ty` 把 `usize` 单独写出去，这里就会多出 `lx_vec_usize`——
-/// 存量 `Vec<i64>` 的生成 C 也会跟着变，破坏「旧代码逐字节不变」。
+/// usize 真无符号后 mangle 独立：`Vec<usize>` 落 `lx_vec_usize`（C 侧
+/// `uint64_t`，与 `lx_vec_i64` 分开——否则 `typedef uint64_t i64` 与先前的
+/// `typedef int64_t i64` 重定义冲突）。`isize` 仍与 `i64` 共用名。
 #[test]
-fn usize_vec_mangles_as_i64() {
+fn usize_vec_mangles_as_usize() {
     let c = emit_c("isize_usize_impl.lx");
-    assert!(c.contains("lx_vec_i64"), "`Vec<usize>` 应当落 `lx_vec_i64`");
-    assert!(!c.contains("lx_vec_usize"), "不该有 `lx_vec_usize`");
+    assert!(
+        c.contains("lx_vec_usize"),
+        "`Vec<usize>` 应当落 `lx_vec_usize`"
+    );
     assert!(!c.contains("lx_vec_isize"), "不该有 `lx_vec_isize`");
 }
