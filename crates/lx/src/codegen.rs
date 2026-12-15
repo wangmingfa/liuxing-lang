@@ -583,6 +583,8 @@ pub struct Codegen {
     fr_stack: Vec<FrCtx>,
     /// 值槽占位符的序号（只用来给每块发一个唯一 token）
     fr_seq: usize,
+    /// ③ §9 阶段 5：当前 C 函数的函数级单帧上下文（`switch (_lx_st)` 分派）
+    fn_frame: FnFrame,
     /// ③ §5.1：本函数里「defer 体里按值读」的源码名（进入函数体时的预扫描结果）
     unwind_byval: HashSet<String>,
     /// ③ §5.1：本函数里任何位置取过地址（`&x` / `&mut x`）的源码名。
@@ -821,7 +823,42 @@ struct FrCtx {
     /// ③ §9 阶段 4：本块是「空帧」——不压帧、不发 `setjmp`、不登记 GC 作用域
     /// （判据见 `block_needs_frame`）
     frameless: bool,
+    /// ③ §9 阶段 5：本层是否真的往 `lx_unwind_top` 链上压过帧。
+    /// 函数级单帧里只有函数入口那一条在链上，块层一律 `false`；被排除的语句
+    /// 表达式区（`match` 分支体 / `__extension__` 值块）仍是旧形态 `true`。
+    chained: bool,
+    /// ③ §9 阶段 5：本层在函数展开分派表里的号（0 = 不占号）
+    st: u32,
 }
+
+/// ③ §9 阶段 5：当前正在生成的这个 C 函数走不走「函数级单帧 + `switch (_lx_st)`
+/// 分派」（见设计稿 §9.3）。每个 C 函数一份上下文：
+///
+/// - `single`：本函数要不要（能）走新形态；
+/// - `region`：嵌套层数——正处在被排除的 GNU 语句表达式里（`goto` 不能跳进
+///   表达式内部，那里仍按旧形态逐块压栈）；
+/// - `cases`：函数入口分派表要登记的块编号（块体生成完才知道，见 `fn_frame_finish`）。
+#[derive(Default, Clone)]
+struct FnFrame {
+    /// 本函数走不走函数级单帧
+    single: bool,
+    /// 被排除的生成区嵌套层数（>0 时 `gen_block` 退回旧形态）
+    region: u32,
+    /// 下一个展开分派号（函数内从 1 递增；`0` = 不在任何块帧里）
+    next_st: u32,
+    /// 已登记的分派表：(分派号, 块编号)
+    cases: Vec<(u32, usize)>,
+}
+
+/// ③ §9 阶段 5：函数出口「弹出函数级帧」的占位符。生成函数体时还定不下来本函数
+/// 到底有没有帧（要看整函数有没有块需要帧），先埋占位符，装配时回填。
+const POP_FN_TOKEN: &str = "\u{3}popfn\u{3}";
+
+/// ③ §9 阶段 5：函数级单帧的 `_lx_st` 赋值占位符。函数里到底有没有块真的需要
+/// 降落垫，要等函数体生成完才知道；所以先埋占位符，装配时再决定换成真语句
+/// 还是整段抹掉（函数里可能根本没有 `_lx_st` 这个变量）。
+const ST_SET_OPEN: &str = "\u{3}st\u{3}";
+const ST_SET_CLOSE: &str = "\u{3}endst\u{3}";
 
 /// ③ §9 阶段 1/2：值槽字段的 C 声明片段。数组必须带维长，
 /// 且落值只能 `memcpy`（C 里数组不能整体赋值）。
@@ -1127,6 +1164,7 @@ fn generate_inner(
         unwind_depth: 0,
         fr_stack: Vec::new(),
         fr_seq: 0,
+        fn_frame: FnFrame::default(),
         loop_unwind: Vec::new(),
         init_id: 0,
         block_flags: Vec::new(),
@@ -2223,44 +2261,75 @@ static void *lx_gc_new(size_t n);\n\
              #define LX_FRAME_RETIRE_MAX 64\n\
              static __thread lx_unwind_frame *lx_frame_retire[LX_FRAME_RETIRE_MAX];\n\
              static __thread int lx_frame_retire_n;\n\
+             /* ③ §9 阶段 5：帧结构体的读写必须走 volatile 指针。它是在 setjmp\n\
+             之后被写、longjmp 之后被读的自动变量，C11 7.13.2.1p3 规定这种\n\
+             变量的值不确定；clang -O1 会把「读到不确定值」当 UB 优化，把\n\
+             `lx_frame_release` 之后的清理序列整段删成 `ud2`（实测：函数级单帧\n\
+             形态下 -O1/-O2 直接 SIGILL，而 -O0 与 -fsanitize=undefined 反而\n\
+             能跑）。读写落在内存里，longjmp 回来后看到的就是最后写进去的值。 */\n\
              static void *lx_frame_enter(lx_unwind_frame *f, size_t n) {\n\
-                 f->prev = lx_unwind_top;\n\
-                 f->water = lx_frame_used;\n\
-                 f->on_heap = 0;\n\
-                 f->payload = (void *)0;\n\
+                volatile lx_unwind_frame *vf = f;\n\
+                 vf->prev = lx_unwind_top;\n\
+                 vf->water = lx_frame_used;\n\
+                 vf->on_heap = 0;\n\
+                 vf->payload = (void *)0;\n\
                  if (n) {\n\
              uint32_t need = (uint32_t)n;\n\
              if (lx_frame_used + need <= LX_FRAME_ARENA) {\n\
-                         f->payload = lx_frame_arena + lx_frame_used;\n\
+                         vf->payload = lx_frame_arena + lx_frame_used;\n\
                          lx_frame_used += (uint32_t)n;\n\
                      } else {\n\
-                         f->payload = malloc(n);\n\
-                         f->on_heap = 1;\n\
+                         vf->payload = malloc(n);\n\
+                         vf->on_heap = 1;\n\
                      }\n\
                  }\n\
                  lx_unwind_top = f;\n\
-                 return f->payload;\n\
+                 return vf->payload;\n\
+             }\n\
+             /* stage5: value-slot alloc, never touches lx_unwind_top */\n\
+static void *lx_slot_enter(lx_unwind_frame *f, size_t n) {\n\
+volatile lx_unwind_frame *vf = f;\n\
+                 vf->prev = lx_unwind_top;\n\
+                 vf->water = lx_frame_used;\n\
+                 vf->on_heap = 0;\n\
+                 vf->payload = (void *)0;\n\
+                 if (n) {\n\
+             uint32_t need = (uint32_t)n;\n\
+             if (lx_frame_used + need <= LX_FRAME_ARENA) {\n\
+                         vf->payload = lx_frame_arena + lx_frame_used;\n\
+                         lx_frame_used += (uint32_t)n;\n\
+                     } else {\n\
+                         vf->payload = malloc(n);\n\
+                         vf->on_heap = 1;\n\
+                     }\n\
+                 }\n\
+                 return vf->payload;\n\
              }\n\
              /* 出链：只动控制流链，值槽留到清理跑完再回收（§9 阶段 1 的不变式） */\n\
-             static void lx_frame_pop(void) { lx_unwind_top = lx_unwind_top->prev; }\n\
+             static void lx_frame_pop(void) { volatile lx_unwind_frame *vf = lx_unwind_top; lx_unwind_top = vf->prev; }\n\
              static void lx_frame_release(lx_unwind_frame *f) {\n\
-                 if (f->on_heap && f->payload) {\n\
-                     free(f->payload);\n\
-                     f->payload = (void *)0;\n\
-                     f->on_heap = 0;\n\
-                 } else if (f->water < lx_frame_used) {\n\
-                     lx_frame_used = f->water;\n\
+                volatile lx_unwind_frame *vf = f;\n\
+                 if (vf->on_heap && vf->payload) {\n\
+                     free(vf->payload);\n\
+                     vf->payload = (void *)0;\n\
+                     vf->on_heap = 0;\n\
+                 } else if (vf->water < lx_frame_used) {\n\
+                     lx_frame_used = vf->water;\n\
                  }\n\
              }\n\
              /* 早退：先出链（控制流不再回本块），值槽挂进 retire 列表 */\n\
-             static void lx_frame_exit(void) {\n\
-                 lx_unwind_frame *f = lx_unwind_top;\n\
-                 lx_unwind_top = f->prev;\n\
+                          /* stage5: early block exit only retires the slot frame */\n\
+static void lx_slot_exit(lx_unwind_frame *f) {\n\
                  if (lx_frame_retire_n < LX_FRAME_RETIRE_MAX) {\n\
                      lx_frame_retire[lx_frame_retire_n++] = f;\n\
                  } else {\n\
                      lx_frame_release(f);\n\
                  }\n\
+             }\n\
+             static void lx_frame_exit(void) {\n\
+                 volatile lx_unwind_frame *vf = lx_unwind_top;\n\
+                 lx_unwind_top = vf->prev;\n\
+                 lx_slot_exit((lx_unwind_frame *)vf);\n\
              }\n\
              static void lx_frame_retire_flush(void) {\n\
                  while (lx_frame_retire_n > 0) {\n\
@@ -5594,7 +5663,11 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 let _ = self.register_drop_local(name, &format!("v_{name}"), &t);
             }
         }
-        s.push_str(&self.gen_block(&f.body));
+        // ③ §9 阶段 5：函数体走「函数级单帧」——所有块级降落垫并成函数入口一个
+        let ff = self.fn_frame_begin();
+        let mut fbody = String::new();
+        fbody.push_str(&self.gen_block(&f.body));
+        s.push_str(&self.fn_frame_finish(ff, fbody));
         if let Some(scope) = self.cleanups.pop() {
             self.emit_drops_rooted(&[scope.as_slice()], &mut s, "    ");
         }
@@ -7020,11 +7093,17 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             let _ = self.register_drop_local(name, &format!("v_{name}"), &t);
             idx += 1;
         }
+        // ③ §9 阶段 5：方法体同样走函数级单帧
+        let ff = self.fn_frame_begin();
+        let mut fbody = String::new();
         if m.name == "drop" {
-            s.push_str(&self.gen_drop_body(&m.body));
+            // §7.3：`drop()` 体的语句级保护边界（`LX_GUARD`）里不能有 `goto`
+            // 跳进去，这一整段保持逐块压栈
+            fbody.push_str(&self.in_stmt_expr(|cg| cg.gen_drop_body(&m.body)));
         } else {
-            s.push_str(&self.gen_block(&m.body));
+            fbody.push_str(&self.gen_block(&m.body));
         }
+        s.push_str(&self.fn_frame_finish(ff, fbody));
         if let Some(scope) = self.cleanups.pop() {
             self.emit_drops_rooted(&[scope.as_slice()], &mut s, "    ");
         }
@@ -10014,24 +10093,56 @@ static void __N___clear(__N__ *m) {
         // 逐层看：有值槽的层用原语，无值槽的层保持裸出链。两者不能混——
         // 裸压栈只写了 `prev`，`payload/water/on_heap` 是未初始化的栈垃圾，
         // 把它交给 `lx_frame_release` 会去 `free` 一个野指针。
-        // （也正因为如此，无值槽的块压栈、出链、生成的 C 一字不改。）
-        // ③ §9 阶段 4：整层被裁掉的空帧两样都不是——它压根没压栈，所以这里一个字都不发。
         // ③ §9 阶段 4：被裁成空帧的层根本没压栈，出链也要跳过——少退一层会把外层
         // 帧顶掉，而清理序列还在接着跑，读到的是别人家的值槽。
+        // ③ §9 阶段 5：函数级单帧的层（`!chained`）只退值槽，一个字节都不碰
+        // `lx_unwind_top`——`_lx_fn` 从函数入口到出口只进出各一次。
         let lo = base.min(self.fr_stack.len());
-        let levels: Vec<(bool, bool)> = self.fr_stack[lo..]
+        let levels: Vec<(bool, bool, bool, String)> = self.fr_stack[lo..]
             .iter()
-            .map(|f| (!f.fields.is_empty(), f.frameless))
+            .map(|f| {
+                (
+                    !f.fields.is_empty(),
+                    f.frameless,
+                    f.chained,
+                    f.token.clone(),
+                )
+            })
             .collect();
-        for (payload, frameless) in levels.iter().rev() {
+        for (payload, frameless, chained, token) in levels.iter().rev() {
             if *frameless {
                 continue;
             }
-            if *payload {
-                let _ = writeln!(out, "{}lx_frame_exit();", self.indent());
-            } else {
-                let _ = writeln!(out, "{}lx_unwind_top = lx_unwind_top->prev;", self.indent());
+            if *chained {
+                if *payload {
+                    let _ = writeln!(out, "{}lx_frame_exit();", self.indent());
+                } else {
+                    let _ = writeln!(out, "{}lx_unwind_top = lx_unwind_top->prev;", self.indent());
+                }
+            } else if *payload {
+                let _ = writeln!(out, "{}lx_slot_exit(&_lx_u{token});", self.indent());
             }
+        }
+        if !self.fn_frame.single {
+            return;
+        }
+        // 活层退回 `base` 之下最近的有帧层（没有了就是 0 = 不在任何块帧里）。
+        // 返回路径清理期间如果再 Panic，rethrow 落到 `_lx_fn` 后必须走 `default:`
+        // 到 `_lx_clean_fn`——留着内层号会把某块的清理跑第二遍。
+        let st = self.fr_stack[..lo]
+            .iter()
+            .rev()
+            .find(|f| !f.frameless && f.st != 0)
+            .map(|f| f.st)
+            .unwrap_or(0);
+        let _ = writeln!(
+            out,
+            "{}{ST_SET_OPEN}_lx_st = {st};{ST_SET_CLOSE}",
+            self.indent()
+        );
+        if base == 0 {
+            // 函数出口：`_lx_fn` 也要弹掉（重复赋值是幂等的，展开路径不会多退）
+            let _ = writeln!(out, "{}{POP_FN_TOKEN}", self.indent());
         }
     }
 
@@ -10241,11 +10352,101 @@ static void __N___clear(__N__ *m) {
         self.gen_block_impl(b, false)
     }
 
+    /// ③ §9 阶段 5：进入一个 C 函数体——后续块生成改走「函数级单帧」。
+    /// 返回上一层的上下文（通常就是默认值），`fn_frame_finish` 负责还原。
+    fn fn_frame_begin(&mut self) -> FnFrame {
+        std::mem::replace(
+            &mut self.fn_frame,
+            FnFrame {
+                single: true,
+                region: 0,
+                next_st: 0,
+                cases: Vec::new(),
+            },
+        )
+    }
+
+    /// ③ §9 阶段 5：收尾一个 C 函数体（`body` 是 `fn_frame_begin` 之后生成的
+    /// 全部 C）。没有任何块真的需要降落垫时，占位符整段抹掉——生成的 C 与
+    /// 阶段 4 逐字一致；有块需要时才在函数入口装单帧 + `switch` 展开分派表。
+    fn fn_frame_finish(&mut self, saved: FnFrame, body: String) -> String {
+        let ff = std::mem::replace(&mut self.fn_frame, saved);
+        debug_assert_eq!(ff.region, 0, "§9 阶段 5：语句表达式生成区 region 没配平");
+        if ff.cases.is_empty() {
+            return Self::strip_st_placeholders(&body).replace(POP_FN_TOKEN, "");
+        }
+        let mut out = String::new();
+        // `volatile`：setjmp 早于块入口对它的赋值，C11 7.13.2.1 下非 volatile
+        // 自动变量在 longjmp 之后值不确定（-O2 会把它回收成 setjmp 时的 0，
+        // 于是展开路径跳到错误的块。-O0 反而"能跑"）。
+        out.push_str("    volatile int _lx_st = 0;\n");
+        out.push_str("    lx_unwind_frame _lx_fn;\n");
+        out.push_str("    _lx_fn.prev = lx_unwind_top;\n");
+        out.push_str("    lx_unwind_top = &_lx_fn;\n");
+        out.push_str("    if (lx_setjmp(_lx_fn.jb) != 0) {\n");
+        out.push_str("        lx_panic_note(&_lx_rep);\n");
+        // 展开到哪一层由 `_lx_st` 记录：块入口赋本层号，块尾退回外层号
+        out.push_str("        switch (_lx_st) {\n");
+        for (st, fid) in &ff.cases {
+            out.push_str(&format!("        case {st}: goto _lx_clean_{fid};\n"));
+        }
+        out.push_str("        default: goto _lx_clean_fn;\n");
+        out.push_str("        }\n");
+        out.push_str("    }\n");
+        out.push_str(&body.replace(ST_SET_OPEN, "").replace(ST_SET_CLOSE, ""));
+        out = out.replace(POP_FN_TOKEN, "lx_unwind_top = _lx_fn.prev;");
+        // 展开跑到函数出口：先把 `_lx_fn` 弹回去（重复赋值是幂等的），再交给调用者
+        out.push_str("_lx_clean_fn:;\n");
+        out.push_str("    lx_unwind_top = _lx_fn.prev;\n");
+        out.push_str("    LX_RETHROW_IF_PANICKING();\n");
+        out
+    }
+
+    /// ③ §9 阶段 5：把 `ST_SET_OPEN`/`ST_SET_CLOSE` 之间的占位语句整段删掉
+    /// （函数里没有 `_lx_st` 这个变量时用）。
+    fn strip_st_placeholders(s: &str) -> String {
+        let mut out = String::with_capacity(s.len());
+        let mut rest = s;
+        while let Some(i) = rest.find(ST_SET_OPEN) {
+            out.push_str(&rest[..i]);
+            let after = &rest[i + ST_SET_OPEN.len()..];
+            match after.find(ST_SET_CLOSE) {
+                Some(j) => rest = &after[j + ST_SET_CLOSE.len()..],
+                None => {
+                    out.push_str(after);
+                    return out;
+                }
+            }
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// ③ §9 阶段 5：进入一段「GNU 语句表达式」生成区。里面的块**不能**当 `goto`
+    /// 目标——跳进去会跳过表达式自己的声明（`__extension__ ({ ... })` 的作用域），
+    /// 所以这一整段仍走阶段 4 的「逐块压栈」形态。
+    fn in_stmt_expr<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        self.fn_frame.region += 1;
+        let r = f(self);
+        self.fn_frame.region -= 1;
+        r
+    }
+
     fn gen_block_impl(&mut self, b: &Block, tail_is_return: bool) -> String {
         // ③ §9 阶段 4：空帧裁剪。判据只看块的语法形态（见 `block_needs_frame`），
         // 必须**在生成块体之前**定下来：块体里的 `return` / `break` / `continue` / `?`
         // 会在生成途中调 `restore_unwind_to`，它得知道本层到底压没压栈。
         let frameless = !block_needs_frame(b);
+        // ③ §9 阶段 5：本层走不走「函数级单帧」。函数体默认走；被排除的生成区
+        // （GNU 语句表达式内部：`goto` 不能跳进去）仍旧逐块压栈。
+        let one_frame = self.fn_frame.single && self.fn_frame.region == 0;
+        // 展开分派号：只给真需要帧的层发，函数内从 1 递增（0 = 不在任何块帧里）
+        let st = if !frameless && one_frame {
+            self.fn_frame.next_st += 1;
+            self.fn_frame.next_st
+        } else {
+            0
+        };
         // C 侧块本身有 `{ }` 作用域，但 self.env / var_expr / var_cell 是跨语句的表，
         // 必须一起存回。否则块内的同名绑定会在块结束后继续污染外层：
         // 名字解析到已出作用域的槽位，或者按块内的类型去打印块外的变量。
@@ -10267,6 +10468,8 @@ static void __N___clear(__N__ *m) {
             token: fr_token.clone(),
             fields: Vec::new(),
             frameless,
+            chained: !one_frame,
+            st,
         });
         let mut s = String::new();
         // ③ §9 阶段 4：裁掉的层连 GC 作用域一起省。展开路径不会再回到本块执行
@@ -10292,6 +10495,8 @@ static void __N___clear(__N__ *m) {
             token: fr_token.clone(),
             fields: Vec::new(),
             frameless,
+            chained: !one_frame,
+            st,
         });
         let mut clean = String::new();
         if frameless {
@@ -10345,6 +10550,10 @@ static void __N___clear(__N__ *m) {
         // 没进链的块占位符不会出现在任何输出里，生成的 C 一字不改。
         let fid = self.block_id;
         self.block_id += 1;
+        if !frameless && one_frame {
+            // ③ §9 阶段 5：登记到函数入口的展开分派表
+            self.fn_frame.cases.push((st, fid));
+        }
         let s = s.replace(&fr_token, &fid.to_string());
         let clean = clean.replace(&fr_token, &fid.to_string());
         // ② §5.1 作用域降落垫：本块的清理序列只写一份，正常退出与 Panic 展开
@@ -10367,32 +10576,60 @@ static void __N___clear(__N__ *m) {
                     flags.join(" = 0, ")
                 );
             }
-            let _ = writeln!(out, "{indent}lx_unwind_frame _lx_u{fid};");
-            if fr.fields.is_empty() {
+            // ③ §9 阶段 5：函数级单帧下空负载块连帧头都不存
+            if !one_frame || !fr.fields.is_empty() {
+                let _ = writeln!(out, "{indent}lx_unwind_frame _lx_u{fid};");
+            }
+            if !one_frame && fr.fields.is_empty() {
                 let _ = writeln!(out, "{indent}_lx_u{fid}.prev = lx_unwind_top;");
                 let _ = writeln!(out, "{indent}lx_unwind_top = &_lx_u{fid};");
-            } else {
+            } else if !fr.fields.is_empty() {
                 // ③ §9 阶段 1：只含「本块要进链的槽位」的结构体，值槽落在帧 arena
                 let _ = writeln!(out, "{indent}typedef struct lx_frg_{fid} {{");
                 for (fname, ft) in &fr.fields {
                     let _ = writeln!(out, "{indent}    {};", payload_field_decl(ft, fname));
                 }
                 let _ = writeln!(out, "{indent}}} lx_frg_{fid};");
+                // ③ §9 阶段 5：单帧形态只分值槽、不压链；指针本身必须 volatile
+                // （函数入口的 setjmp 早于这次赋值，C11 7.13.2.1 下非 volatile 自动
+                // 变量在 longjmp 后值不确定；指向的值槽在静态 arena 里，不受影响）。
+                let ptr = if one_frame { "* volatile " } else { "*" };
+                let enter = if one_frame {
+                    "lx_slot_enter"
+                } else {
+                    "lx_frame_enter"
+                };
                 let _ = writeln!(
                     out,
-                    "{indent}lx_frg_{fid} *_fr{fid} = (lx_frg_{fid} *)lx_frame_enter(&_lx_u{fid}, sizeof(lx_frg_{fid}));"
+                    "{indent}lx_frg_{fid} {ptr}_fr{fid} = (lx_frg_{fid} *){enter}(&_lx_u{fid}, sizeof(lx_frg_{fid}));"
                 );
             }
             let _ = writeln!(out, "{indent}lx_gc_scope_push();");
-            let _ = writeln!(out, "{indent}if (lx_setjmp(_lx_u{fid}.jb) != 0) {{");
-            let _ = writeln!(out, "{indent}    lx_panic_note(&_lx_rep);");
-            let _ = writeln!(out, "{indent}    goto _lx_clean_{fid};");
-            let _ = writeln!(out, "{indent}}}");
+            if one_frame {
+                // ③ §9 阶段 5：降落垫与展开分派都在函数入口，这里只记「活在哪个层」
+                let _ = writeln!(out, "{indent}_lx_st = {st};");
+            } else {
+                let _ = writeln!(out, "{indent}if (lx_setjmp(_lx_u{fid}.jb) != 0) {{");
+                let _ = writeln!(out, "{indent}    lx_panic_note(&_lx_rep);");
+                let _ = writeln!(out, "{indent}    goto _lx_clean_{fid};");
+                let _ = writeln!(out, "{indent}}}");
+            }
         }
         out.push_str(&s);
         if !frameless {
             let _ = writeln!(out, "{indent}_lx_clean_{fid}:;");
-            if fr.fields.is_empty() {
+            // ③ §9 阶段 5：本块退出（正常或展开）后，活层回到外层最近的有帧层；
+            // 外层没有了就是 0（= 不在任何块帧里）。
+            let outer_st = self
+                .fr_stack
+                .iter()
+                .rev()
+                .find(|f| !f.frameless && f.st != 0)
+                .map(|f| f.st)
+                .unwrap_or(0);
+            if one_frame {
+                let _ = writeln!(out, "{indent}_lx_st = {outer_st};");
+            } else if fr.fields.is_empty() {
                 let _ = writeln!(out, "{indent}lx_unwind_top = _lx_u{fid}.prev;");
             } else {
                 // 出链只动控制流；值槽留到清理跑完再回收（见 finish_defer_scope 的 release）
@@ -10406,6 +10643,15 @@ static void __N___clear(__N__ *m) {
     /// 把块当表达式求值（match 分支 `{ ... }` / 块值）
     /// 末尾未写分号的表达式作为值，整体是 GNU 语句表达式。
     fn gen_block_value(
+        &mut self,
+        b: &Block,
+        expected: Option<CTy>,
+        span: Span,
+    ) -> (String, Option<CTy>) {
+        self.in_stmt_expr(|cg| cg.gen_block_value_inner(b, expected, span))
+    }
+
+    fn gen_block_value_inner(
         &mut self,
         b: &Block,
         expected: Option<CTy>,
@@ -11324,21 +11570,22 @@ static void __N___clear(__N__ *m) {
         if let Some(t) = &ann_ret {
             self.fn_ret = t.clone();
         }
-        let (body_src, bt) = match body {
+        // ③ §9 阶段 5：闭包体也是一个 C 函数，同样走函数级单帧
+        let ff = self.fn_frame_begin();
+        let (inner, bt) = match body {
             ClosureBody::Expr(e) => {
                 let (x, t) = self.expr(e);
-                (format!("{prologue}    return {};\n", x), t)
+                (format!("    return {};\n", x), t)
             }
             ClosureBody::Block(b) => {
                 self.depth = 1;
                 let tail = ann_ret.clone().or_else(|| self.peek_block_tail(b));
                 self.ret = tail.clone().unwrap_or(CTy::Unit);
                 self.fn_ret = tail.clone().unwrap_or(CTy::Unit);
-                let mut s = prologue;
-                s.push_str(&self.gen_block(b));
-                (s, tail)
+                (self.gen_block(b), tail)
             }
         };
+        let body_src = format!("{prologue}{}", self.fn_frame_finish(ff, inner));
         let rty = ann_ret.or(bt).unwrap_or(CTy::Unit);
         self.unwind_byval = saved_byval;
         self.unwind_addr = saved_addr;
@@ -12155,6 +12402,15 @@ static void __N___clear(__N__ *m) {
         expected: Option<CTy>,
         span: Span,
     ) -> (String, Option<CTy>) {
+        self.in_stmt_expr(|cg| cg.gen_loop_value_inner(b, expected, span))
+    }
+
+    fn gen_loop_value_inner(
+        &mut self,
+        b: &Block,
+        expected: Option<CTy>,
+        span: Span,
+    ) -> (String, Option<CTy>) {
         let (seen_val, peeked) = self.scan_loop_break_ty(b);
         let want = match expected {
             Some(t) if t != CTy::Unit => Some(t),
@@ -12267,6 +12523,17 @@ static void __N___clear(__N__ *m) {
     }
 
     fn gen_if_value(
+        &mut self,
+        cond: &Expr,
+        then_block: &Block,
+        else_: Option<&Expr>,
+        expected: Option<CTy>,
+        span: Span,
+    ) -> (String, Option<CTy>) {
+        self.in_stmt_expr(|cg| cg.gen_if_value_inner(cond, then_block, else_, expected, span))
+    }
+
+    fn gen_if_value_inner(
         &mut self,
         cond: &Expr,
         then_block: &Block,
@@ -12401,6 +12668,15 @@ static void __N___clear(__N__ *m) {
 
     /// `match` 降级成 `switch (tag)`；作为值使用时借助 GNU 语句表达式
     fn gen_match(&mut self, e: &Expr, expected: Option<CTy>, span: Span) -> (String, Option<CTy>) {
+        self.in_stmt_expr(|cg| cg.gen_match_inner(e, expected, span))
+    }
+
+    fn gen_match_inner(
+        &mut self,
+        e: &Expr,
+        expected: Option<CTy>,
+        span: Span,
+    ) -> (String, Option<CTy>) {
         let ExprKind::Match { scrutinee, arms } = &e.kind else {
             return ("0".into(), None);
         };
@@ -20099,8 +20375,13 @@ fn main() {
             .find(|l| l.contains(" = lx_wrap("))
             .expect("找不到 `?` 的展开语句");
         assert!(
-            line.contains("lx_frame_exit();"),
+            line.contains("lx_frame_exit();") || line.contains("lx_slot_exit(&_lx_u"),
             "`?` 早退没弹帧链：{line}"
+        );
+        // 阶段 5：块级单帧只剩值槽要退，控制流链由函数级 `_lx_fn` 一次退完
+        assert!(
+            line.contains("lx_unwind_top = _lx_fn.prev;"),
+            "`?` 早退没退出函数帧链：{line}"
         );
         assert!(
             line.contains("lx_frame_retire_flush();"),
