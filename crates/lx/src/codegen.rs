@@ -13,7 +13,7 @@
 //! v0 其余未覆盖项（`Result` 方法族等）报 LX0250/LX0251。
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use crate::ast::*;
@@ -490,8 +490,10 @@ pub struct Codegen {
     /// M7：状态机生成上下文（Some = 当前函数按 poll 状态机编译，let 提升
     /// 进 env 结构；None = 普通栈形态）
     sm: Option<SmCtx>,
-    /// M7：已生成的 poll 信息（fn 名 → 源码 + p 槽数），调用点构造 env 用
-    poll_cache: HashMap<String, (String, usize)>,
+    /// M7：已生成的 poll 信息（fn 名 → 源码 + p 槽数），调用点构造 env 用。
+    /// BTreeMap：发射顺序按键字典序，保证同一份源码两次生成的 C 产物逐字节一致
+    /// （HashMap 迭代序随随机种子变化，是此前产物 md5 不稳定的根因）。
+    poll_cache: BTreeMap<String, (String, usize)>,
     /// M8：`with_timeout` / `race` 的站点级 poll 函数——每个调用点一份（结果
     /// 类型不同，不能共用），生成后攒在这里，与 poll_cache 同一段发射。
     timer_polls: Vec<String>,
@@ -1128,7 +1130,7 @@ fn generate_inner(
         async_fns: std::collections::HashSet::new(),
         suspending_fns: std::collections::HashSet::new(),
         sm: None,
-        poll_cache: HashMap::new(),
+        poll_cache: BTreeMap::new(),
         timer_polls: Vec::new(),
         wt_seq: 0,
         poll_slots: HashMap::new(),
