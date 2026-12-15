@@ -69,6 +69,8 @@ pub enum Tok {
     Blocking,
     /// `expr or { … }` 的后缀关键字（就地兜底，见错误路径设计稿 §6）
     Or,
+    /// `expr catch { … }` 的后缀关键字（panic 边界，见错误路径设计稿 §4）
+    Catch,
 
     // 分隔与标点
     LParen,
@@ -180,6 +182,7 @@ impl Tok {
             TaskGroup => "task_group",
             Blocking => "blocking",
             Or => "or",
+            Catch => "catch",
             LParen => "(",
             RParen => ")",
             LBrace => "{",
@@ -280,6 +283,7 @@ pub(crate) fn keyword(s: &str) -> Option<Tok> {
         "task_group" => Tok::TaskGroup,
         "blocking" => Tok::Blocking,
         "or" => Tok::Or,
+        "catch" => Tok::Catch,
         _ => return None,
     })
 }

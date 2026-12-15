@@ -749,6 +749,12 @@ fn unwind_reads(e: &Expr, in_defer: bool, out: &mut UnwindReads) {
             unwind_reads(operand, in_defer, out);
             unwind_block(block, in_defer, out);
         }
+        // `catch` 的 catch 分支本身在展开路径上跑（接住 panic 之后），
+        // 但它的求值不是 defer 体，按普通表达式走即可；左侧同理。
+        ExprKind::Catch { operand, block, .. } => {
+            unwind_reads(operand, in_defer, out);
+            unwind_block(block, in_defer, out);
+        }
         // 闭包体是另一个函数的代码：里面的外层名字走的是捕获堆单元，
         // 那条路长的限定符只在单元指针上（见 `cell_decl`）。
         // 关键是 `in_defer` 要传下去：在 defer 体里建、在 defer 体里调的闭包
@@ -10410,6 +10416,145 @@ static void __N___clear(__N__ *m) {
         out
     }
 
+    /// `expr catch (e) { … }`（错误路径设计稿 §4.2）：自带降落垫的语句表达式。
+    ///
+    /// 生成形状：
+    ///
+    /// ```text
+    /// __extension__ ({
+    ///     <T> _v;                                  /* 结果槽，两条路径都先写后读 */
+    ///     lx_unwind_frame _lx_cN;
+    ///     _lx_cN.prev = lx_unwind_top;
+    ///     lx_unwind_top = &_lx_cN;
+    ///     if (lx_setjmp(_lx_cN.jb) == 0) {
+    ///         _v = <左侧表达式>;
+    ///         lx_unwind_top = _lx_cN.prev;
+    ///     } else {
+    ///         lx_panic_note(&_lx_rep);
+    ///         lx_unwind_top = _lx_cN.prev;
+    ///         lx_panicking = 0;                    /* 只在 catch 入口复位 */
+    ///         _v = <catch 块>;
+    ///     }
+    ///     _v;
+    /// })
+    /// ```
+    ///
+    /// 三个踩准的点（§4.2）：`lx_panicking = 0` 只在 else 分支入口；结果槽不必
+    /// `volatile`（长跳转后先赋值再读，不存在残值）；绑定 `e` 直接映到
+    /// `lx_panic_msg`（GC 根持有、不复制、也不产生要登记根的栈槽）。
+    fn gen_catch_value(
+        &mut self,
+        e: &Expr,
+        operand: &Expr,
+        bind: Option<&str>,
+        block: &Block,
+        expected: Option<CTy>,
+    ) -> (String, Option<CTy>) {
+        // 类型来源三选一：期望类型 → 左值静态类型 → catch 块的尾类型。
+        // 最后一档兜的是「左侧发散」`{ return 5 } catch { 0 }`：左值没有值类型，
+        // 而 sema 已按「发散时整体取块类型」定过口径（§4.1 规则 2）。
+        let vt = match expected
+            .clone()
+            .or_else(|| self.peek_ty(operand))
+            .or_else(|| self.peek_block_tail(block))
+        {
+            Some(t) => t,
+            None => {
+                self.err(
+                    "LX0251",
+                    "代码生成无法推断 `catch` 左值的类型（给 `let` 加类型标注）",
+                    e.span,
+                );
+                CTy::I32
+            }
+        };
+        let unit = matches!(vt, CTy::Unit);
+        let arr = match &vt {
+            CTy::Array(elem, Some(n)) => Some((elem.c(), *n)),
+            _ => None,
+        };
+        let fid = self.block_id;
+        self.block_id += 1;
+        let ind = self.indent();
+        let inner = format!("{ind}    ");
+        let mut out = String::from("__extension__ ({\n");
+        if !unit {
+            match &arr {
+                // 数组不能整体赋值：声明带维长，落值走 memcpy
+                Some((elem, n)) => {
+                    let _ = writeln!(out, "{inner}{elem} _v{fid}[{n}];");
+                }
+                None => {
+                    let _ = writeln!(out, "{inner}{} _v{fid};", vt.c_slot());
+                }
+            }
+        }
+        let _ = writeln!(out, "{inner}lx_unwind_frame _lx_c{fid};");
+        let _ = writeln!(out, "{inner}_lx_c{fid}.prev = lx_unwind_top;");
+        let _ = writeln!(out, "{inner}lx_unwind_top = &_lx_c{fid};");
+        let _ = writeln!(out, "{inner}if (lx_setjmp(_lx_c{fid}.jb) == 0) {{");
+        // 左侧表达式按「本层已经压栈」生成：体内 `return` / `break` / `?`
+        // 靠 `fr_stack` 里这一层把 `lx_unwind_top` 一起退掉，否则会把死帧
+        // 留在链上，后续 panic 一跳就跳进已返回的栈。
+        let saved_env = self.env.clone();
+        let saved_var_expr = self.var_expr.clone();
+        let saved_var_cell = self.var_cell.clone();
+        self.fr_stack.push(FrCtx {
+            token: String::new(),
+            fields: Vec::new(),
+            frameless: false,
+        });
+        self.depth += 1;
+        let (x, xt) = self.expr_expect(operand, if unit { None } else { Some(vt.clone()) });
+        self.depth -= 1;
+        self.fr_stack.pop();
+        self.depth += 1;
+        if unit {
+            let _ = writeln!(out, "{inner}    {x};");
+        } else if let Some((elem, _)) = &arr {
+            let _ = writeln!(
+                out,
+                "{inner}    memcpy((void *)_v{fid}, (const void *)({x}), sizeof(_v{fid}));"
+            );
+            let _ = elem;
+        } else {
+            let _ = writeln!(out, "{inner}    _v{fid} = {};", coerce(&xt, &vt, x));
+        }
+        let _ = writeln!(out, "{inner}    lx_unwind_top = _lx_c{fid}.prev;");
+        let _ = writeln!(out, "{inner}}} else {{");
+        let _ = writeln!(out, "{inner}    lx_panic_note(&_lx_rep);");
+        let _ = writeln!(out, "{inner}    lx_unwind_top = _lx_c{fid}.prev;");
+        let _ = writeln!(out, "{inner}    lx_panicking = 0;");
+        if let Some(name) = bind {
+            // 载荷直接借用 `lx_panic_msg`（GC 根持有，不复制、也没有新的栈槽要登记根）
+            self.env.insert(name.to_string(), CTy::Str);
+            self.var_expr
+                .insert(name.to_string(), "lx_panic_msg".into());
+        }
+        let (bx, bt) =
+            self.gen_block_value(block, if unit { None } else { Some(vt.clone()) }, e.span);
+        if unit {
+            let _ = writeln!(out, "{inner}    {bx};");
+        } else if arr.is_some() {
+            let _ = writeln!(
+                out,
+                "{inner}    memcpy((void *)_v{fid}, (const void *)({bx}), sizeof(_v{fid}));"
+            );
+        } else {
+            let _ = writeln!(out, "{inner}    _v{fid} = {};", coerce(&bt, &vt, bx));
+        }
+        self.depth -= 1;
+        self.env = saved_env;
+        self.var_expr = saved_var_expr;
+        self.var_cell = saved_var_cell;
+        let _ = writeln!(out, "{inner}}}");
+        if !unit {
+            let _ = writeln!(out, "{inner}_v{fid};");
+        }
+        out.push_str(&format!("{ind}}})"));
+        (out, Some(vt))
+    }
+
     /// 把块当表达式求值（match 分支 `{ ... }` / 块值）
     /// 末尾未写分号的表达式作为值，整体是 GNU 语句表达式。
     fn gen_block_value(
@@ -14634,6 +14779,13 @@ static void __N___clear(__N__ *m) {
                 let m = desugar_or((**operand).clone(), block.clone(), base, e.span);
                 let (code, _) = self.expr(&m);
                 return (code, Some(vt));
+            }
+            ExprKind::Catch {
+                operand,
+                bind,
+                block,
+            } => {
+                return self.gen_catch_value(e, operand, bind.as_deref(), block, expected.cloned());
             }
             ExprKind::Call { callee, args } => self.call(callee, args, e.span, expected.cloned()),
             other => {

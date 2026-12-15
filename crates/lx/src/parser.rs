@@ -1493,20 +1493,66 @@ impl Parser<'_, '_> {
     }
 
     fn expr(&mut self) -> PResult<Expr> {
-        // `or` 是最低优先级的后缀关键字：绑住它前面整个表达式（设计稿 §6.1），
-        // 所以放在所有二元运算之上、`range_expr` 之下收口。
+        // `or` / `catch` 是最低优先级的后缀关键字：绑住它前面整个表达式
+        // （设计稿 §4.1 规则 7、§6.1），所以放在所有二元运算之上、
+        // `range_expr` 之下收口。两者可选链式混写，但都要求右侧带块。
         let mut e = self.range_expr()?;
-        while self.at(&Tok::Or) {
-            self.bump();
-            let block = self.block()?;
-            let span = e.span;
-            e = self.node(
-                ExprKind::OrElse {
-                    operand: Box::new(e),
-                    block,
-                },
-                span,
-            );
+        loop {
+            if self.at(&Tok::Or) {
+                self.bump();
+                let block = self.block()?;
+                let span = e.span;
+                e = self.node(
+                    ExprKind::OrElse {
+                        operand: Box::new(e),
+                        block,
+                    },
+                    span,
+                );
+                continue;
+            }
+            if self.at(&Tok::Catch) {
+                self.bump();
+                // 绑定可省：`catch { … }`；`catch (e)` 绑载荷；`catch (_)` 等价省略，
+                // `lx fmt` 归一成不带绑定（设计稿 §4.1 规则 3）。
+                let mut bind = None;
+                if self.at(&Tok::LParen) {
+                    self.bump();
+                    let name = if self.at(&Tok::Underscore) {
+                        // `catch (_)` 与省略等价：不产生绑定
+                        self.bump();
+                        None
+                    } else if let Tok::Ident(n) = self.tok().clone() {
+                        self.bump();
+                        Some(n)
+                    } else {
+                        let got = self.tok().describe();
+                        return self
+                            .error("LX0305", format!("`catch (` 里要一个绑定名，实际是{got}"));
+                    };
+                    self.expect(Tok::RParen, "`)`")?;
+                    bind = name;
+                }
+                if !self.at(&Tok::LBrace) {
+                    let got = self.tok().describe();
+                    return self.error(
+                        "LX0305",
+                        format!("`catch` 后面必须是块，实际是{got}（写成 `catch {{ … }}`）"),
+                    );
+                }
+                let block = self.block()?;
+                let span = e.span;
+                e = self.node(
+                    ExprKind::Catch {
+                        operand: Box::new(e),
+                        bind,
+                        block,
+                    },
+                    span,
+                );
+                continue;
+            }
+            break;
         }
         Ok(e)
     }

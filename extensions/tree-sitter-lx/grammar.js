@@ -371,6 +371,7 @@ module.exports = grammar({
       $.method_call_expression,
       $.try_expression,
       $.or_expression,
+      $.catch_expression,
       $.field_expression,
       $.index_expression,
       $.range_expression,
@@ -468,6 +469,20 @@ module.exports = grammar({
       'or',
       field('fallback', $.block),
     )),
+
+    // `expr catch (e) { … }`：panic 边界（错误路径设计稿 §4）。绑定可省。
+    // 注意：左侧只收 `_expression`，不收块形态 `{ … } catch { … }`。
+    // 把 `$.block` 放进表达式位会把 `Rect { w, h }` 解析成「路径 + 块语句」
+    // （struct_literal 是 `prec(-1)`，抢不过），语法树上整片变 ERROR。
+    // 块形态由真正的 parser 支持，编辑器高亮这一形状暂有噪声（见设计稿 §4 已知限制）。
+    catch_expression: $ => prec.left(PREC.struct + 1, seq(
+      field('value', $._expression),
+      'catch',
+      optional(field('binding', $.catch_binding)),
+      field('handler', $.block),
+    )),
+
+    catch_binding: $ => seq('(', field('name', $.identifier), ')'),
 
     field_expression: $ => prec(PREC.index, seq(
       field('object', $._expression),

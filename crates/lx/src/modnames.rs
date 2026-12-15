@@ -625,6 +625,18 @@ impl Renamer {
                 self.rewrite_expr(operand, base, scopes);
                 self.rewrite_block(block, base, scopes);
             }
+            ExprKind::Catch {
+                operand,
+                bind,
+                block,
+            } => {
+                self.rewrite_expr(operand, base, scopes);
+                // 绑定是本地的：进块前把名字登记成一个新作用域，避免块内的
+                // `e` 被误当成模块路径改写
+                let mut inner = scopes.clone();
+                inner.push(HashSet::from_iter(bind.iter().cloned()));
+                self.rewrite_block(block, base, &mut inner);
+            }
             ExprKind::If {
                 cond,
                 then_block,

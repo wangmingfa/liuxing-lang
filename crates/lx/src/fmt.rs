@@ -298,9 +298,10 @@ fn kind_of(t: &Tok) -> Kind {
         | Tok::Match
         | Tok::For
         | Tok::Loop
-        // `expr or { … }` 的后缀关键字：右侧总是表达式（块），
+        // `expr or { … }` / `expr catch { … }` 的后缀关键字：右侧总是块，
         // 归到 Keyword 让 `or -1` 这类写法把一元号贴住操作数
-        | Tok::Or => Kind::Keyword,
+        | Tok::Or
+        | Tok::Catch => Kind::Keyword,
         // `<` `>` 不在此列：泛型与比较只靠 token 无法区分。
         // `&` `|` `^` `!` 也不在此列：一元/二元语义要更多上下文，保守保留原样。
         Tok::FatArrow
@@ -441,6 +442,11 @@ fn space_between(prev: &Atom, cur: &Atom) -> bool {
     // 后缀关键字（`or`）与前置表达式之间必须有空格：`f() or { … }`，
     // 不能落成 `f()or`（`else` / `match` 等接在 `}` 后同理）。
     if cur.kind == Kind::Keyword {
+        return true;
+    }
+    // 关键字后的括号留空格：`catch (e)`、`if (x)`、`return (a + b)`
+    // （`pub(all)` 的贴写法在上面已经先返回了）
+    if prev.kind == Kind::Keyword && cur.kind == Kind::Open {
         return true;
     }
     if cur.kind == Kind::BraceClose {
