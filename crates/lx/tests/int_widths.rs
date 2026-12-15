@@ -368,11 +368,11 @@ fn run_src(name: &str, src: &str) -> (Option<i32>, String) {
     )
 }
 
-/// 窄整数的 impl 放开了，`isize`/`usize` 没有：两者在 C 侧与 `i64` 是同一个
-/// `int64_t`，调用点只能凭 C 类型反推 impl 表键，反推出来永远是 `i64`——假如硬按
-/// 名字注册，`1i64.f()` 会错调 `impl isize` 的方法。所以继续拦，并把原因写进诊断。
+/// 窄整数的 impl 放开后，`isize`/`usize` 也放开了（`CTy` 里给了独立逻辑变体，
+/// 见 `crates/lx/tests/isize_usize.rs`）：C 侧仍与 `i64` 同型，但 impl 表键独立，
+/// 所以 `1i64.f()` 不会错调 `impl isize` 的方法。这里只锁「不再报 LX0251」。
 #[test]
-fn impl_isize_usize_still_rejected() {
+fn impl_isize_usize_accepted() {
     for ty in ["isize", "usize"] {
         let src = format!(
             r"impl {ty} {{
@@ -386,16 +386,8 @@ fn main() {{
     println(a.f())
 }}"
         );
-        let (rc, stderr) = run_src(&format!("impl_{ty}.lx"), &src);
-        assert_ne!(rc, Some(0), "{ty} 的 impl 应当被拒，stderr:\n{stderr}");
-        assert!(
-            stderr.contains("LX0251"),
-            "{ty} 应当报 LX0251，stderr:\n{stderr}"
-        );
-        assert!(
-            stderr.contains(ty),
-            "{ty} 的诊断应当点出类型名，stderr:\n{stderr}"
-        );
+        let (rc, stderr) = check_src(&format!("impl_{ty}.lx"), &src);
+        assert_eq!(rc, Some(0), "{ty} 的 impl 应当通过，stderr:\n{stderr}");
     }
 }
 
