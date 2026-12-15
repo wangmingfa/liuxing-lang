@@ -1992,6 +1992,55 @@ fn core_args_empty_without_dashdash() {
     assert_eq!(stdout, "0\n（无参数）\n", "stderr:\n{stderr}");
 }
 
+/// 统一数值提升（SPEC §12）：整数与浮点混算取 `f64`，同符号整型按宽度提升，
+/// 无后缀字面量跟随对面类型；窄类型结果按窄宽度回绕。
+#[test]
+fn num_promo_matches_expectation() {
+    let entry = repo_root().join("tests/core/num_promo.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = "\
+3.5
+3.5
+3.5
+3.5
+0.5
+6
+3
+3.5
+130000
+160000
+100100
+60200
+144
+144
+-56
+54464
+18446744073709551615
+18446744073709551615
+true
+true
+true
+true
+true
+1
+-1
+6.5
+6.5
+";
+    assert_eq!(stdout, want, "stderr:\n{stderr}");
+}
+
 /// `Map` 直接作 `for` 的迭代对象：元素是 `pairs()` 的 `(K, V)`，
 /// `for k, v in m` 的第一个模式是键、第二个是值；元组模式与单绑定按元组走。
 /// 覆盖结构体值、`break` / `continue`、空表、嵌套 `for i, x in xs`、

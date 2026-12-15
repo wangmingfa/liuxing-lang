@@ -64,6 +64,17 @@ impl IntTy {
         )
     }
 
+    /// 位宽。`isize`/`usize` 按目标平台 64 位算（v0 只支持 64 位目标，
+    /// 与 codegen 侧落成 `int64_t` 一致）。
+    fn width(self) -> u32 {
+        match self {
+            IntTy::I8 | IntTy::U8 => 8,
+            IntTy::I16 | IntTy::U16 => 16,
+            IntTy::I32 | IntTy::U32 => 32,
+            IntTy::I64 | IntTy::Isize | IntTy::U64 | IntTy::Usize => 64,
+        }
+    }
+
     /// 字面量允许的取值范围（两端包含）。`isize`/`usize` 按目标平台 64 位算
     /// （v0 只支持 64 位目标，与 codegen 侧落成 `int64_t` 一致）。
     fn range(self) -> (i128, i128) {
@@ -4357,14 +4368,22 @@ impl Checker {
     fn expr_inner(&mut self, e: &Expr, expected: Option<&Ty>) -> Ty {
         match &e.kind {
             ExprKind::Int { raw, suffix } => {
-                let kind = suffix
-                    .as_deref()
-                    .and_then(IntTy::from_name)
-                    .or_else(|| match expected {
-                        Some(Ty::Int(k)) => Some(*k),
-                        _ => None,
-                    })
-                    .unwrap_or(IntTy::I32);
+                let kind =
+                    suffix
+                        .as_deref()
+                        .and_then(IntTy::from_name)
+                        .or_else(|| match expected {
+                            Some(Ty::Int(k)) => Some(*k),
+                            _ => None,
+                        });
+                // 无后缀整数字面量遇到浮点上下文（`1 + 2.5`、`f(1)` 而 `f` 收 `f64`）
+                // 时直接落成浮点：这不是类型转换，只是字面量自己挑表示法。
+                if kind.is_none() && matches!(expected, Some(Ty::Float(_))) {
+                    let neg = self.neg_lit;
+                    self.check_int_range(raw, IntTy::I64, neg);
+                    return Ty::Float(FloatTy::F64);
+                }
+                let kind = kind.unwrap_or(IntTy::I32);
                 let neg = self.neg_lit;
                 self.check_int_range(raw, kind, neg);
                 Ty::Int(kind)
@@ -5514,33 +5533,31 @@ impl Checker {
             }
             Eq | Ne => {
                 // 比较是借比较：结构体（`impl Eq`/`impl Ord`）比较后仍然可用
-                let l = self.read_arg_expect(lhs, None);
-                let r = self.read_arg_expect(rhs, Some(&l));
-                self.eq_or_report(&r, &l, "比较两边的类型不一致");
-                if !self.comparable(&l) && !self.in_derived_eq_body {
+                let (l, r) = self.num_pair_read(lhs, rhs);
+                let t = self.promote_or_report(&l, &r, rhs.span, "比较两边的类型不一致");
+                if !self.comparable(&t) && !self.in_derived_eq_body {
                     self.cur_span = lhs.span;
                     self.err(
                         "LX0244",
-                        format!("{} 没有实现 Eq，不能直接用 `==` 比较", l.render()),
+                        format!("{} 没有实现 Eq，不能直接用 `==` 比较", t.render()),
                     );
                 }
                 Ty::Bool
             }
             Lt | Le | Gt | Ge => {
                 // 同上：`a < b` 不该把 `a` 移走（codegen 里只是取了两份临时副本）
-                let l = self.read_arg_expect(lhs, None);
-                let r = self.read_arg_expect(rhs, Some(&l));
-                self.eq_or_report(&r, &l, "比较两边的类型不一致");
-                if !(self.is_numeric(&l)
-                    || matches!(l, Ty::Char | Ty::Str)
-                    || self.satisfies(&l, "Ord"))
+                let (l, r) = self.num_pair_read(lhs, rhs);
+                let t = self.promote_or_report(&l, &r, rhs.span, "比较两边的类型不一致");
+                if !(self.is_numeric(&t)
+                    || matches!(t, Ty::Char | Ty::Str)
+                    || self.satisfies(&t, "Ord"))
                 {
                     self.err(
                         "LX0221",
                         format!(
                             "{} 不能做大小比较{}",
-                            l.render(),
-                            if matches!(l, Ty::Param(_)) {
+                            t.render(),
+                            if matches!(t, Ty::Param(_)) {
                                 "（泛型参数需要写 `T: Ord` 界限）"
                             } else {
                                 ""
@@ -5560,17 +5577,15 @@ impl Checker {
                 l
             }
             Add | Sub | Mul | Div | Rem => {
-                let l = self.expr(lhs, None);
-                let r = self.expr(rhs, Some(&l));
-                self.eq_or_report(&r, &l, "算术运算两边的类型不一致");
+                let (l, r) = self.num_pair(lhs, rhs);
                 if op == Add && matches!(l, Ty::Str) && matches!(r, Ty::Str) {
                     return Ty::Str;
                 }
-                if !self.is_numeric(&l) {
+                if !self.is_numeric(&l) && !self.is_numeric(&r) {
                     self.err("LX0221", format!("算术运算符不能作用于 {}", l.render()));
                     return Ty::Error;
                 }
-                l
+                self.promote_or_report(&l, &r, rhs.span, "算术运算两边的类型不一致")
             }
         }
     }
@@ -8979,6 +8994,101 @@ impl Checker {
 
     fn is_numeric(&self, t: &Ty) -> bool {
         matches!(t, Ty::Int(_) | Ty::Float(_))
+    }
+
+    /// 二元运算两侧的数值提升（SPEC §12）：给出「共同类型」，`None` 表示不隐式提升。
+    ///
+    /// 规则只有三条，前提都是**不悄悄改符号**：
+    /// 1. 同型不动；
+    /// 2. 任一侧是 `f64` → `f64`（整数转浮点按 C 的常规转换；`i64` 超过 2^53 会丢精度，
+    ///    这是选择隐式提升时就接受的取舍，需要精确整数运算就别混浮点）；
+    /// 3. 两侧都是整数且**同符号** → 取宽度大的；同宽时 `isize`/`usize` 优先
+    ///    （同族内换名字不改 C 表示：`isize` 与 `i64` 都是 `int64_t`，`usize` 与 `u64`
+    ///    都是 `uint64_t`，与 codegen 的 `promote_cty` 同口径）。
+    ///
+    /// **符号混合不提升**：`i32` 与 `u32`、`i64` 与 `u64` 一律要求显式 `as`。
+    /// C 里 `-1 < 1u` 是 false，这类静默转换是 bug 温床，宁可多写一个 `as`。
+    fn promote_numeric(&self, a: &Ty, b: &Ty) -> Option<Ty> {
+        if a == b {
+            return Some(a.clone());
+        }
+        match (a, b) {
+            // 浮点只有 f64 一种（`f32` 是保留位，尚未落地）
+            (Ty::Float(_), Ty::Float(_)) => Some(Ty::Float(FloatTy::F64)),
+            (Ty::Float(_), Ty::Int(_)) | (Ty::Int(_), Ty::Float(_)) => {
+                Some(Ty::Float(FloatTy::F64))
+            }
+            (Ty::Int(x), Ty::Int(y)) => {
+                if x.is_signed() != y.is_signed() {
+                    return None;
+                }
+                let w = if x.width() >= y.width() { *x } else { *y };
+                // 同宽同符号但名字不同：只有 `i64`/`isize` 与 `u64`/`usize` 两组
+                let w = if x.width() == y.width() {
+                    match (x, y) {
+                        (IntTy::Isize, _) | (_, IntTy::Isize) => IntTy::Isize,
+                        (IntTy::Usize, _) | (_, IntTy::Usize) => IntTy::Usize,
+                        _ => w,
+                    }
+                } else {
+                    w
+                };
+                Some(Ty::Int(w))
+            }
+            _ => None,
+        }
+    }
+
+    /// 求值二元运算的两个操作数，字面量优先跟随对面：
+    /// `u8 + 1` 的 `1` 是 `u8`，`1 + 2.5` 的 `1` 是 `2.5` 的浮点。
+    /// 左侧不是字面量时按「左定右」——与改前一致，只是不再要求右侧必须同型。
+    fn num_pair(&mut self, lhs: &Expr, rhs: &Expr) -> (Ty, Ty) {
+        if is_int_literal(Some(lhs)) {
+            let r = self.expr(rhs, None);
+            let l = self.expr(lhs, Some(&r));
+            (l, r)
+        } else {
+            let l = self.expr(lhs, None);
+            let r = self.expr(rhs, Some(&l));
+            (l, r)
+        }
+    }
+
+    /// `num_pair` 的只读版本：比较是借比较，不能把操作数移走。
+    fn num_pair_read(&mut self, lhs: &Expr, rhs: &Expr) -> (Ty, Ty) {
+        if is_int_literal(Some(lhs)) {
+            let r = self.read_arg_expect(rhs, None);
+            let l = self.read_arg_expect(lhs, Some(&r));
+            (l, r)
+        } else {
+            let l = self.read_arg_expect(lhs, None);
+            let r = self.read_arg_expect(rhs, Some(&l));
+            (l, r)
+        }
+    }
+
+    /// 给出二元运算的共同类型；不成立时报错并返回 `Ty::Error`。
+    ///
+    /// 报错分三种，`what` 只用于最后那种（非数值、也非符号混合的普通类型不一致），
+    /// 保持各处原有文案。
+    fn promote_or_report(&mut self, l: &Ty, r: &Ty, span: Span, what: &str) -> Ty {
+        if let Some(t) = self.promote_numeric(l, r) {
+            return t;
+        }
+        self.cur_span = span;
+        if self.is_numeric(l) && self.is_numeric(r) {
+            self.err(
+                "LX0211",
+                format!(
+                    "两侧的有符号性不同（{} 与 {}）：不隐式提升，请显式 `as` 表态",
+                    l.render(),
+                    r.render()
+                ),
+            );
+            return Ty::Error;
+        }
+        self.eq_or_report(r, l, what);
+        l.clone()
     }
 
     fn castable(&self, from: &Ty, to: &Ty) -> bool {
