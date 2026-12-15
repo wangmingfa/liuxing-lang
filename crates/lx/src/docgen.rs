@@ -19,7 +19,7 @@
 use std::path::Path;
 
 use crate::ast::{
-    EnumDecl, FnDecl, FnSig, ImplBlock, Item, Param, SelfKind, StructDecl, TraitDecl,
+    EnumDecl, FnDecl, FnSig, ImplBlock, Item, Param, SelfKind, StructDecl, TraitDecl, TypeAliasDecl,
 };
 use crate::diagnostics::{self, Diag, line_col};
 use crate::lexer::{self, Tok};
@@ -342,6 +342,14 @@ fn emit_items(items: &[Item], lines: &[&str], level: usize, out: &mut String) {
                     doc_above(lines, g.span.start),
                 );
             }
+            Item::TypeAlias(t) => {
+                section(
+                    out,
+                    level,
+                    &sig_type_alias(t),
+                    doc_above(lines, t.span.start),
+                );
+            }
             Item::Mod(m) => {
                 section(
                     out,
@@ -456,14 +464,23 @@ fn missing_doc_diags(src: &str) -> Vec<Diag> {
         if j < tokens.len() && matches!(&tokens[j].tok, Tok::Ident(s) if s == "share") {
             j += 1;
         }
-        // 项起点是这一行的 pub token（doc_above 从 pub 所在行往上找注释）
-        let is_item = j < tokens.len()
-            && matches!(
-                tokens[j].tok,
-                Tok::Fn | Tok::Struct | Tok::Enum | Tok::Trait | Tok::Const | Tok::Let
-            );
+        // 项起点是这一行的 pub token（doc_above 从 pub 所在行往上找注释）。
+        // `type` 是上下文关键字，在 token 流里是 Ident("type") + 标识符。
+        let is_type_alias = j + 1 < tokens.len()
+            && matches!(&tokens[j].tok, Tok::Ident(s) if s == "type")
+            && matches!(tokens[j + 1].tok, Tok::Ident(_));
+        let is_item = is_type_alias
+            || (j < tokens.len()
+                && matches!(
+                    tokens[j].tok,
+                    Tok::Fn | Tok::Struct | Tok::Enum | Tok::Trait | Tok::Const | Tok::Let
+                ));
         if is_item && doc_block_above(&lines, tokens[i].span.start).is_empty() {
-            let kind = tokens[j].tok.text();
+            let kind = if is_type_alias {
+                "type"
+            } else {
+                tokens[j].tok.text()
+            };
             diags.push(Diag::new(
                 "W0120",
                 format!("pub {kind} 缺少文档注释；无话可写请放一行空的 `///` 占位"),
@@ -473,6 +490,15 @@ fn missing_doc_diags(src: &str) -> Vec<Diag> {
         i += 1;
     }
     diags
+}
+
+fn sig_type_alias(t: &TypeAliasDecl) -> String {
+    format!(
+        "{}type {} = {}",
+        if t.is_pub { "pub " } else { "" },
+        t.name,
+        t.ty.render()
+    )
 }
 
 fn sig_fn(f: &FnDecl) -> String {

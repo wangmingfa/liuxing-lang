@@ -448,7 +448,19 @@ impl Parser<'_, '_> {
             is_unsafe_share = true;
         }
         if pub_all && !matches!(self.tok(), Tok::Struct | Tok::Enum) {
-            return self.error("LX0297", "`pub(all)` 只能用在 `struct` 或 `enum` 前");
+            let is_type_alias = matches!(self.tok(), Tok::Ident(n) if n == "type")
+                && matches!(self.tok_at(1), Tok::Ident(_));
+            if is_type_alias {
+                // 仍按 type 别名继续解析，免得错误恢复把 `fn(...)` 里的 `fn` 当顶层项再报一条
+                let span = self.span();
+                self.diags.push(Diag::new(
+                    "LX0297",
+                    "`pub(all)` 只能用在 `struct` 或 `enum` 前",
+                    span,
+                ));
+            } else {
+                return self.error("LX0297", "`pub(all)` 只能用在 `struct` 或 `enum` 前");
+            }
         }
         match self.tok().clone() {
             Tok::Trait
@@ -494,11 +506,50 @@ impl Parser<'_, '_> {
                 let g = self.global_let(is_pub)?;
                 Ok(Item::GlobalLet(g))
             }
+            // `type Name = fn(...)`：`type` 是上下文关键字（只在项位置、后跟标识符时生效，
+            // 不进词法关键字表，`let type = …` 这类标识符用法不受影响）。
+            Tok::Ident(ref n) if n == "type" && matches!(self.tok_at(1), Tok::Ident(_)) => {
+                if is_unsafe_share {
+                    let span = self.span();
+                    self.diags.push(Diag::new(
+                        "LX0282",
+                        "`unsafe share` 只能用在 `struct` 或 `enum` 声明前",
+                        span,
+                    ));
+                    return Err(PErr { span });
+                }
+                Ok(Item::TypeAlias(self.type_alias_decl(is_pub)?))
+            }
             other => {
                 let d = other.describe();
                 self.error("LX1003", format!("这里需要一个顶层项，实际是{d}"))
             }
         }
+    }
+
+    fn type_alias_decl(&mut self, is_pub: bool) -> PResult<TypeAliasDecl> {
+        let start = self.span();
+        self.bump(); // 上下文关键字 `type`
+        let name = self.ident("类型别名")?;
+        self.expect(Tok::Eq, "`=`")?;
+        let ty = self.ty()?;
+        self.eat(&Tok::Semi);
+        let span = start.merge(self.prev_span());
+        if !matches!(ty, Type::Fn { .. }) {
+            let d = Diag::new(
+                "LX0298",
+                "`type` 别名目前只支持函数类型（`fn(...)`）：结构体/枚举等带方法的类型别名暂不开放",
+                span,
+            );
+            self.diags.push(d);
+            return Err(PErr { span });
+        }
+        Ok(TypeAliasDecl {
+            span,
+            is_pub,
+            name,
+            ty,
+        })
     }
 
     fn generics(&mut self) -> PResult<Vec<GenericParam>> {
@@ -1097,12 +1148,26 @@ impl Parser<'_, '_> {
             }
             Tok::For => {
                 self.bump();
-                let pat = self.pat()?;
+                let first = self.pat()?;
+                // `for i, v in xs`：第一个模式是下标，第二个是元素。
+                // 单绑定 `for v in xs` 保持原样；`for (k, v) in xs` 的元组模式
+                // 由 `pat()` 一次吃完，不走这条分支。
+                let (pat, index_pat) = if self.eat(&Tok::Comma) {
+                    let second = self.pat()?;
+                    (second, Some(first))
+                } else {
+                    (first, None)
+                };
                 self.expect(Tok::In, "`in`")?;
                 let iter = self.cond_expr()?;
                 self.separators();
                 let body = self.block()?;
-                Ok(StmtKind::For { pat, iter, body })
+                Ok(StmtKind::For {
+                    pat,
+                    index_pat,
+                    iter,
+                    body,
+                })
             }
             _ => self.expr_or_assign(),
         }

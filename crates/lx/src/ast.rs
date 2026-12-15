@@ -29,6 +29,8 @@ pub enum Item {
     Use(UseDecl),
     Const(ConstDecl),
     GlobalLet(GlobalLet),
+    /// `type Name = fn(...): Ret;` —— 目前只支持函数类型别名（纯书写别名，不挂 `impl`）
+    TypeAlias(TypeAliasDecl),
 }
 
 #[derive(Debug, Clone)]
@@ -166,6 +168,16 @@ pub struct UseDecl {
 }
 
 #[derive(Debug, Clone)]
+pub struct TypeAliasDecl {
+    /// `type` 关键字的位置（`lx doc` 用）
+    pub span: Span,
+    pub is_pub: bool,
+    pub name: String,
+    /// 目前解析期就限定为 `Type::Fn`（函数类型）
+    pub ty: Type,
+}
+
+#[derive(Debug, Clone)]
 pub struct ConstDecl {
     /// `const` 关键字的位置（`lx doc` 用）
     pub span: Span,
@@ -231,6 +243,8 @@ pub enum StmtKind {
     Loop(Block),
     For {
         pat: Pat,
+        /// `for i, v in xs` 里的 `i`：下标模式。`None` = 单绑定（`for v in xs`）。
+        index_pat: Option<Pat>,
         iter: Expr,
         body: Block,
     },
@@ -791,6 +805,17 @@ fn dump_item(d: &mut Dumper, depth: usize, item: &Item) {
             d.line(depth, format!("Const {}: {}", c.name, c.ty.render()));
             dump_expr(d, depth + 1, &c.value);
         }
+        Item::TypeAlias(t) => {
+            d.line(
+                depth,
+                format!(
+                    "TypeAlias {}{} = {}",
+                    if t.is_pub { "pub " } else { "" },
+                    t.name,
+                    t.ty.render()
+                ),
+            );
+        }
         Item::GlobalLet(g) => {
             let ty = g.ty.as_ref().map(|t| t.render()).unwrap_or("?".into());
             d.line(
@@ -908,8 +933,17 @@ fn dump_stmt(d: &mut Dumper, depth: usize, s: &Stmt) {
             d.line(depth, "Loop");
             dump_block(d, depth + 1, body);
         }
-        StmtKind::For { pat, iter, body } => {
-            d.line(depth, format!("For {}", pat_text(pat)));
+        StmtKind::For {
+            pat,
+            index_pat,
+            iter,
+            body,
+        } => {
+            let head = match index_pat {
+                Some(ip) => format!("For {}, {}", pat_text(ip), pat_text(pat)),
+                None => format!("For {}", pat_text(pat)),
+            };
+            d.line(depth, head);
             dump_expr(d, depth + 1, iter);
             dump_block(d, depth + 1, body);
         }

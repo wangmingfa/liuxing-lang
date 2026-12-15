@@ -341,6 +341,15 @@ struct EnumInfo {
     span: Span,
 }
 
+/// 函数类型别名 `type Name = fn(...)`：登记语法形式，展开成 `Ty` 后缓存。
+#[derive(Clone, Debug)]
+struct AliasInfo {
+    ty: Type,
+    /// 定义所在模块：展开体内未限定类型名时按定义处模块解析（调用点可能在别的模块）
+    module: Vec<String>,
+    span: Span,
+}
+
 #[derive(Clone, Debug)]
 struct Local {
     ty: Ty,
@@ -436,6 +445,14 @@ pub struct Checker {
     methods: HashMap<(String, String), MethodInfo>,
     structs: HashMap<String, StructInfo>,
     enums: HashMap<String, EnumInfo>,
+    /// 函数类型别名：全路径键 -> 定义（解析阶段已限定 RHS 是 `fn(...)`）
+    type_aliases: HashMap<String, AliasInfo>,
+    /// 已展开的别名目标类型（键同 `type_aliases`）
+    alias_tys: HashMap<String, Ty>,
+    /// 声明顺序，供 `lower_aliases` 逐个校验
+    alias_order: Vec<String>,
+    /// 正在展开的别名栈（检测循环引用）
+    alias_active: Vec<String>,
     consts: HashMap<String, Ty>,
     globals: HashMap<String, (Ty, bool)>,
     locals: Vec<Local>,
@@ -560,6 +577,10 @@ impl Checker {
             methods: HashMap::new(),
             structs: HashMap::new(),
             enums: HashMap::new(),
+            type_aliases: HashMap::new(),
+            alias_tys: HashMap::new(),
+            alias_order: Vec::new(),
+            alias_active: Vec::new(),
             consts: HashMap::new(),
             globals: HashMap::new(),
             locals: Vec::new(),
@@ -610,6 +631,7 @@ impl Checker {
     fn run(&mut self, prog: &Program) {
         self.declare(prog);
         self.install_builtin_types();
+        self.lower_aliases();
         self.signatures(prog);
         self.check_ord_impls(prog);
         self.drop_analysis(prog);
@@ -942,7 +964,7 @@ impl Checker {
                     if s.is_unsafe_share {
                         self.unsafe_share.insert(key.clone());
                     }
-                    if self.structs.contains_key(&key) {
+                    if self.structs.contains_key(&key) || self.type_aliases.contains_key(&key) {
                         self.err_at("LX0231", format!("类型 `{}` 重复定义", s.name), s.span);
                     }
                     self.structs.insert(
@@ -962,7 +984,7 @@ impl Checker {
                     if e.is_unsafe_share {
                         self.unsafe_share.insert(key.clone());
                     }
-                    if self.enums.contains_key(&key) {
+                    if self.enums.contains_key(&key) || self.type_aliases.contains_key(&key) {
                         self.err_at("LX0231", format!("类型 `{}` 重复定义", e.name), e.span);
                     }
                     self.enums.insert(
@@ -973,6 +995,27 @@ impl Checker {
                             ..Default::default()
                         },
                     );
+                }
+                Item::TypeAlias(t) => {
+                    let key = self.key_of(&t.name);
+                    if t.is_pub {
+                        self.pub_keys.insert(key.clone());
+                    }
+                    if self.structs.contains_key(&key)
+                        || self.enums.contains_key(&key)
+                        || self.type_aliases.contains_key(&key)
+                    {
+                        self.err_at("LX0231", format!("类型 `{}` 重复定义", t.name), t.span);
+                    }
+                    self.type_aliases.insert(
+                        key.clone(),
+                        AliasInfo {
+                            ty: t.ty.clone(),
+                            module: self.mod_path.clone(),
+                            span: t.span,
+                        },
+                    );
+                    self.alias_order.push(key);
                 }
                 Item::Const(c) => {
                     let key = self.key_of(&c.name);
@@ -1159,6 +1202,13 @@ impl Checker {
                 Item::Impl(b) => {
                     let tgens: Vec<String> = impl_block_generics(b);
                     let target = self.lower_ty(&b.target, &tgens, b.target_span());
+                    if matches!(target, Ty::Fn { .. }) {
+                        self.err_at(
+                            "LX0251",
+                            "`impl` 不能挂在函数类型别名上：别名只是类型位置的书写简写，不支持定义方法",
+                            b.target_span(),
+                        );
+                    }
                     // impl 头上的约束：trait 名必须可用（内建界限或已声明的 trait）
                     for (g, bs) in generic_bounds(&b.generics) {
                         for tr in &bs {
@@ -1444,7 +1494,12 @@ impl Checker {
         };
         // 路径按模块解析（`@a::b::f` / `self::f` / 相对名）；绑定名默认取末段，`as` 可改名
         let bind_name = u.alias.clone().unwrap_or(last.clone());
-        match self.resolve_path(&u.path) {
+        let resolved = self.resolve_path(&u.path).or_else(|| {
+            self.path_keys(&u.path)
+                .into_iter()
+                .find(|k| self.type_aliases.contains_key(k))
+        });
+        match resolved {
             Some(key) => {
                 self.require_visible(&key, u.span, "项");
                 let segs: Vec<String> = key.split("::").map(|s| s.to_string()).collect();
@@ -2163,6 +2218,58 @@ impl Checker {
 
     // ---- 类型转换 ------------------------------------------------------
 
+    /// 逐个校验并展开函数类型别名：即使别名没被用到，体内的未知类型/循环引用也要报出来。
+    fn lower_aliases(&mut self) {
+        for key in self.alias_order.clone() {
+            let span = self
+                .type_aliases
+                .get(&key)
+                .map(|a| a.span)
+                .unwrap_or_default();
+            let _ = self.resolve_alias_ty(&key, span);
+        }
+    }
+
+    /// 把别名键展开成 `Ty`（按定义所在模块解析体内类型名，并缓存结果）。
+    fn resolve_alias_ty(&mut self, key: &str, span: Span) -> Ty {
+        if let Some(t) = self.alias_tys.get(key) {
+            return t.clone();
+        }
+        if self.alias_active.iter().any(|k| k == key) {
+            let leaf = key.rsplit("::").next().unwrap_or(key);
+            self.err_at(
+                "LX0299",
+                format!("类型别名 `{leaf}` 循环引用：函数类型别名不能直接或间接地引用自己"),
+                span,
+            );
+            return Ty::Error;
+        }
+        let Some(info) = self.type_aliases.get(key).cloned() else {
+            return Ty::Error;
+        };
+        self.alias_active.push(key.to_string());
+        let saved = std::mem::replace(&mut self.mod_path, info.module);
+        let ty = self.lower_ty_at(&info.ty, &[], span, 0);
+        self.mod_path = saved;
+        self.alias_active.pop();
+        self.alias_tys.insert(key.to_string(), ty.clone());
+        ty
+    }
+
+    /// 别名的类型实参必须为空（v0 不支持泛型类型别名）。
+    fn alias_args_check(&mut self, key: &str, args: &[Type], span: Span) -> bool {
+        if args.is_empty() {
+            return true;
+        }
+        let leaf = key.rsplit("::").next().unwrap_or(key);
+        self.err_at(
+            "LX0238",
+            format!("`{leaf}` 是函数类型别名，不接受类型实参（v0 不支持泛型类型别名）"),
+            span,
+        );
+        false
+    }
+
     fn lower_ty(&mut self, t: &Type, generics: &[String], span: Span) -> Ty {
         self.lower_ty_at(t, generics, span, 0)
     }
@@ -2197,11 +2304,20 @@ impl Checker {
                         .iter()
                         .map(|a| self.lower_ty_at(a, generics, span, depth + 1))
                         .collect();
-                    if let Some(key) = self
-                        .path_keys(path)
-                        .into_iter()
-                        .find(|k| self.structs.contains_key(k) || self.enums.contains_key(k))
-                    {
+                    if let Some(key) = self.path_keys(path).into_iter().find(|k| {
+                        self.structs.contains_key(k)
+                            || self.enums.contains_key(k)
+                            || self.type_aliases.contains_key(k)
+                    }) {
+                        if self.type_aliases.contains_key(&key) {
+                            if !self.require_visible(&key, span, "类型") {
+                                return Ty::Error;
+                            }
+                            if !self.alias_args_check(&key, args, span) {
+                                return Ty::Error;
+                            }
+                            return self.resolve_alias_ty(&key, span);
+                        }
                         if !self.require_visible(&key, span, "类型") {
                             return Ty::Error;
                         }
@@ -2283,11 +2399,20 @@ impl Checker {
                     .map(|a| self.lower_ty_at(a, generics, span, depth + 1))
                     .collect();
                 // 用户类型用全路径键（`m::Rect`），这样跨模块引用不会互相串
-                if let Some(key) = self
-                    .keys_for(&name)
-                    .into_iter()
-                    .find(|k| self.structs.contains_key(k) || self.enums.contains_key(k))
-                {
+                if let Some(key) = self.keys_for(&name).into_iter().find(|k| {
+                    self.structs.contains_key(k)
+                        || self.enums.contains_key(k)
+                        || self.type_aliases.contains_key(k)
+                }) {
+                    if self.type_aliases.contains_key(&key) {
+                        if !self.require_visible(&key, span, "类型") {
+                            return Ty::Error;
+                        }
+                        if !self.alias_args_check(&key, args, span) {
+                            return Ty::Error;
+                        }
+                        return self.resolve_alias_ty(&key, span);
+                    }
                     return Ty::Named {
                         name: key,
                         args: lowered,
@@ -2765,8 +2890,13 @@ impl Checker {
                     self.last_block_exits_fn = false;
                     Ty::Never
                 }
-                StmtKind::For { pat, iter, body } => {
-                    self.for_stmt(pat, iter, body);
+                StmtKind::For {
+                    pat,
+                    index_pat,
+                    iter,
+                    body,
+                } => {
+                    self.for_stmt(pat, index_pat, iter, body);
                     Ty::Unit
                 }
                 StmtKind::Expr { expr, semi } => {
@@ -3021,7 +3151,7 @@ impl Checker {
         }
     }
 
-    fn for_stmt(&mut self, pat: &Pat, iter: &Expr, body: &Block) {
+    fn for_stmt(&mut self, pat: &Pat, index_pat: &Option<Pat>, iter: &Expr, body: &Block) {
         let it = self.expr_nc(iter, None);
         // 迭代对象若是具名位置（`for x in it`），必须补一次访问记录：借用区间的
         // 右端点只由载体上的访问推出来，`for` 不记账的话 `let it = v.iter()` 的
@@ -3062,6 +3192,15 @@ impl Checker {
                 Ty::Error
             }
         };
+        // `for i, v in xs` 的双绑定要 2 个值，范围只产生 1 个——报形状不匹配。
+        if let Some(_ip) = index_pat {
+            if matches!(&it, Ty::Named { name, args } if name == "Range" && args.len() == 1) {
+                self.err(
+                    "LX0241",
+                    "`for i, v in` 双绑定要 2 个值，范围迭代对象只产生 1 个",
+                );
+            }
+        }
         self.scope_locals.push(self.locals.len());
         self.scopes.push(HashMap::new());
         // 元素类型自带可变引用（`Iter<&mut T>` 或 `Iter<(K, &mut V)>`）时，
@@ -3069,6 +3208,11 @@ impl Checker {
         // 否则元组形式的可变迭代写不进去。`*x = …`（单个 `&mut T`）本来就
         // 走引用解引用，不受这一项影响。
         let elem_mut = elem_carries_mut_ref(&elem);
+        // 下标类型统一 `usize`（与 `len()` / `enumerate()` 的下标同口径）。
+        // 源序在前：先绑下标，元素同名时元素遮蔽下标。
+        if let Some(ip) = index_pat {
+            self.bind_pat(ip, &Ty::Int(IntTy::Usize), false, false);
+        }
         self.bind_pat(pat, &elem, elem_mut, false);
         let saved = std::mem::replace(&mut self.in_loop, true);
         self.break_stack.push(BreakTarget {
