@@ -10491,6 +10491,21 @@ static void __N___clear(__N__ *m) {
         let mut s = String::new();
         match &st.kind {
             StmtKind::Let { pat, ty, init, .. } => {
+                // 错误路径设计稿 §7.1 第 2 条：`let _ = expr` 只求值、不绑定。
+                // 语义与语句位置的裸表达式完全一致（托管值照常受 GC 管、`_` 不产生
+                // 绑定也不进借用表），所以合成一条带分号的表达式语句交给同一条路径，
+                // 临时值释放 / GC 根 / 清理保护边界都不用再写一遍。
+                // 类型标注（`let _: T = …`）在这里不参与推断——结果反正被丢弃。
+                if matches!(pat, Pat::Wild) {
+                    let synth = Stmt {
+                        kind: StmtKind::Expr {
+                            expr: init.clone(),
+                            semi: true,
+                        },
+                        span: st.span,
+                    };
+                    return self.gen_stmt_inner(&synth);
+                }
                 let annotated = ty.as_ref().and_then(|t| self.cty_of(t));
                 let (e, inferred) = self.expr_expect(init, annotated.clone());
                 let want = annotated.or(inferred);
