@@ -80,6 +80,27 @@ jobs:
           cargo run --locked --quiet -p lx -- run examples/hello.lx
           cargo run --locked --quiet -p lx -- run examples/iter_lazy.lx
 
+      # 私有仓库的 job 日志要 admin 才拉得到；失败时把「生成结果 + 测试输出」
+      # 传成 artifact，任何人都能用 artifacts API 下载排查。
+      - name: 失败诊断（收集产物）
+        if: failure()
+        run: |
+          cargo run --locked --quiet -p lx -- reference -o gen.reference.md || true
+          cargo test --locked --workspace > test.log 2>&1 || true
+          git status --porcelain > status.txt || true
+          ls -l gen.reference.md test.log status.txt || true
+
+      - name: 上传失败诊断
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag-${{ matrix.os }}
+          path: |
+            gen.reference.md
+            test.log
+            status.txt
+          retention-days: 7
+
   grammar:
     name: Tree-sitter 语料
     runs-on: ubuntu-latest

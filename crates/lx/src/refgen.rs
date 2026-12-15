@@ -505,6 +505,16 @@ fn read_text(path: &str) -> Result<String, String> {
         .map_err(|e| format!("读不了 `{path}`: {e}"))
 }
 
+/// 报错并返回退出码。CI 上额外发一条 `::error` 工作流注解——私有仓库的 job
+/// 日志要 admin 才能拉，注解（check-run annotations）是唯一能拿到的诊断通道。
+fn emit_fail(msg: &str) -> u8 {
+    eprintln!("error: {msg}");
+    if std::env::var_os("GITHUB_ACTIONS").is_some() {
+        println!("::error::{msg}");
+    }
+    1
+}
+
 /// 找出两份文本的第一处差异：返回 (行号, 生成侧该行, 仓库里该行)。
 /// 只为报错定位用，行号从 1 起，内容截断到 120 字符避免刷屏。
 fn first_diff(existing: &str, want: &str) -> Option<(usize, String, String)> {
@@ -558,25 +568,16 @@ pub fn run(args: &[String]) -> u8 {
 
     let core_entries = match collect_core_methods("core") {
         Ok(e) => e,
-        Err(msg) => {
-            eprintln!("error: {msg}");
-            return 1;
-        }
+        Err(msg) => return emit_fail(&msg),
     };
     let drift = check_builtin_drift();
     let diag = match collect_diagnostics() {
         Ok(d) => d,
-        Err(msg) => {
-            eprintln!("error: {msg}");
-            return 1;
-        }
+        Err(msg) => return emit_fail(&msg),
     };
     let usage = match collect_usage_sections() {
         Ok(u) => u,
-        Err(msg) => {
-            eprintln!("error: {msg}");
-            return 1;
-        }
+        Err(msg) => return emit_fail(&msg),
     };
 
     let md = render(&core_entries, &drift, &diag, &usage);
