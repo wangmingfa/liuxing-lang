@@ -165,12 +165,18 @@ fn mixed_scalar_and_aggregate_share_frame_slot() {
 
 /// 形参残留路径：仍用 `volatile`，不进值槽（函数级帧是阶段 4 的活）
 #[test]
-fn param_still_uses_volatile() {
+fn param_hoisted_to_slot() {
     check("unwind_scalar_param.lx", "9\n", 101);
     let c = emit_c("unwind_scalar_param.lx");
+    // ③ §9 阶段 5 收口：形参搬进函数级帧的值槽（`lx_slot_enter(&_lx_fn, …)`），
+    // 指针形态退回普通 `T *`，不再带 `volatile`（值槽是静态存储期）
     assert!(
-        c.contains("volatile int64_t v_n"),
-        "形参没拿到 volatile：{c}"
+        c.contains("lx_slot_enter(&_lx_fn, sizeof(int64_t))"),
+        "形参没进值槽：{c}"
     );
-    assert!(!c.contains("->v_n"), "形参不该进值槽：{c}");
+    assert!(c.contains("(*v_n)"), "形参值槽映射不是 `(*v_n)`：{c}");
+    assert!(
+        !c.contains("volatile int64_t v_n"),
+        "形参不该再带 volatile：{c}"
+    );
 }

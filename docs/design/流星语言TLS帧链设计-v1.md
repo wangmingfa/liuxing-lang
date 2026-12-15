@@ -612,7 +612,7 @@ fn run_at(fixture: &str, opt: &str) -> (String, i32) { /* CC=<wrapper> lx run */
 
 **`volatile` 为何不降成读侧 `LX_SLOT`**：值槽是 `__thread` 静态存储期对象，`longjmp` 回来读它根本不在 7.13.2.1 的管辖范围内（那条管的是「局部自动变量被修改后从 `setjmp` 返回」）。而 `LX_SLOT` 会让**每一次**读强制访存（`*(volatile T *)&slot`），热循环里就是 3 % 预算的硬开销，换不到正确性。它留作阶段 3 的可选硬化手段，前提是届时能拿性能报告说服人。
 
-**为什么形参 / 闭包形参 / drop-hoist 还留 `volatile`**：这三处在块帧 `lx_frame_enter()` 之前发射，那一刻还没有 `_fr{fid}` 可写；要覆盖得先有函数级帧（阶段 4 的「函数级单帧 / `switch(0)`」）。阶段 2 之后 `volatile` 只剩「形参」这一个消费者，所以 `decl_q` 没删、也没退成三值枚举——留着它等阶段 4 一次性收摊。
+**为什么形参 / 闭包形参 / drop-hoist 还留 `volatile`**（已收口，见 §9.5）：这三处在块帧 `lx_frame_enter()` 之前发射，那一刻还没有 `_fr{fid}` 可写；要覆盖得先有函数级帧（阶段 5 的「函数级单帧 / `switch(0)`」，`daca2c8` 之后的下一阶段）。阶段 2 之后 `volatile` 只剩「形参」这一个消费者，所以 `decl_q` 没删、也没退成三值枚举——留着它等阶段 5 一次性收摊（2026-12-15 已收，见 §9.5：声明段推迟到帧装配时发射、值槽形态 `T * volatile v_n`、`lx_slot_enter` 不再写 `prev`）。
 
 **已知边界（既有缺陷，非阶段 2 引入）**：`match` 分支块发射成 `__extension__({ lx_gc_scope_push(); … })`，没有独立的 `lx_unwind_frame` push + `setjmp`。分支体里 panic 会 `longjmp` 越过这个作用域块，该分支内的 `defer` 不执行（实测 `02c4379` 与阶段 2 二进制都只输出 `panic: boom`，两种二进制行为一致）。修它要么给分支块独立帧，要么把 `match` 的分支体改成块语句，都属阶段 3 之后的活；`unwind_scalar_match.lx` 已改写绕开这个形状。
 
@@ -733,6 +733,21 @@ fn run_at(fixture: &str, opt: &str) -> (String, i32) { /* CC=<wrapper> lx run */
 - `crates/lx/tests/unwind_empty_frame.rs`：断言从「块帧花一个降落垫」改成「块帧不花降落垫，只多一个分派号与一层 `lx_gc_scope_push()`」。
 
 **新不变式（写进断言）**：每个 C 函数块级 `setjmp` ≤ 1。以后任何改动若让某个函数回到「每块一个 `setjmp`」，上面那个 Rust 测试会直接失败。
+
+### 9.5 阶段 5 收口：形参 / 闭包形参 / drop-hoist 的 `volatile` 收摄（2026-12-15）
+
+**背景**：§9.1 末段留的三个 `volatile` 消费者——函数入口压帧之前就发射的形参、闭包形参、`drop` hoist 槽位。阶段 5 的函数级单帧（`_lx_fn`）落地后，这三处有了值槽落点，收摄条件成熟。
+
+**改法**：
+
+1. **声明段推迟到帧装配时发射**（`gen_fn_named` / `gen_method` / `closure` 三处）：形参信息先收集（名字 / 类型 / arg 名），块体生成完按 `cases` 是否为空决定形态——有块需帧（单帧启用）走值槽，无帧退回带 `volatile` 的栈槽（`decl_q` 老口径）。值槽映射（`var_expr` → `(*v_n)`）在块体生成**前**预设（`check_defer_reads` 的断言在块体生成期跑），无单帧时回退成栈槽名。
+2. **值槽形态**：`T * volatile v_n = (T *)lx_slot_enter(&_lx_fn, sizeof(T)); *v_n = a_i;`——指针形态同块帧值槽（`* volatile _fr{fid}`）：指针本身是自动存储期局部量，longjmp 回来非 volatile 会被按 UB 优化掉（-O1 实测读到 4382803866）。值槽在 arena 静态存储期，读侧不用 `LX_RELOAD`（`unwind_read` 识别 `(*v_` 前缀直接返回）。GC 根按值槽口径 `lx_gc_push(v_n, …)`。
+3. **`lx_slot_enter` 不再写 `vf->prev`**：它原本是块帧压链语义（`prev = lx_unwind_top`），形参值槽拿函数级帧 `_lx_fn` 调它时把 `prev` 覆盖成自己——函数出口 `lx_unwind_top = _lx_fn.prev` 退到自己，RETHROW 的 longjmp 目标错乱，**死循环**（实测 hang 5 分钟，sample 调用图显示 `lx_f` ↔ `lx_main` 反复 longjmp）。单帧块帧的 `prev` 没人读（`restore_unwind_to` 单帧层只 `lx_slot_exit`），chained 层走 `lx_frame_enter` 自己写 prev——删掉安全。
+4. **drop-hoist 槽位**：`drop` 方法体恒有 `LX_GUARD`（cases 非空、单帧启用），`gen_drop_body` 的 hoist 段同样搬值槽（`drop_slot_decl` 带 `decl_q` 的那些标量槽位）。`sm` / `drop_hoist` 自身区域内（`payload_ok_param` 排除）保持栈槽。
+
+**实测（`unwind_scalar_param.lx`，改前 → 改后）**：`-O0` 输出 `9`（不变）；`-O1`/`-O2` 改前 `4382803866`（指针被优化掉读到垃圾）→ 改后 `9`（三档一致）。`lx_slot_enter(&_lx_fn, sizeof(int64_t))` 进生成 C，`volatile int64_t v_n` 消失。
+
+**断言更新**：`unwind_scalar_frame.rs` 的 `param_still_uses_volatile` 改名 `param_hoisted_to_slot`——断言从「形参带 volatile、不进值槽」翻成「进 `lx_slot_enter` 值槽、映射 `(*v_n)`、不带 volatile」。`check_defer_reads` 的 debug 断言放行 `(*v_` 前缀（值槽指针形态同 `_fr` 一样是静态存储期）。
 
 ## 附录 A：不依赖本设计、建议先单独修的两笔
 

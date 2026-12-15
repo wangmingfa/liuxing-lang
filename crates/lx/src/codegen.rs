@@ -2466,7 +2466,11 @@ static void *lx_gc_new(size_t n);\n\
              /* stage5: value-slot alloc, never touches lx_unwind_top */\n\
 static void *lx_slot_enter(lx_unwind_frame *f, size_t n) {\n\
 volatile lx_unwind_frame *vf = f;\n\
-                 vf->prev = lx_unwind_top;\n\
+                 /* 不写 `vf->prev`：调用方可能是函数级帧（`_lx_fn`，prev 是\n\
+                  * 外层链接，形参值槽进来一趟就把 prev 覆盖成自己，函数出口退链\n\
+                  * 退到自己 → longjmp 死循环）。单帧块帧的 prev 也没人读——\n\
+                  * `restore_unwind_to` 的单帧层只 `lx_slot_exit`，chained 层走\n\
+                  * `lx_frame_enter` 自己写 prev。 */\n\
                  vf->water = lx_frame_used;\n\
                  vf->on_heap = 0;\n\
                  vf->payload = (void *)0;\n\
@@ -5854,6 +5858,11 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         s.push_str("    lx_cleanup_report _lx_rep = {0};\n");
         self.captured_now = self.captured_in_block(&f.params, &f.body);
         self.cleanups.push(Vec::new());
+        // ③ §9 阶段 5 收口：形参声明段推迟到函数级帧装配时发射——单帧启用
+        // （有块需帧）走值槽（`lx_slot_enter(&_lx_fn, …)`，指针形态退回普通
+        // `T *`，GC 根按值槽口径），无帧退回带 `volatile` 的栈槽（`decl_q`）。
+        // 形参信息先收集，发射形态由 `fn_frame_finish` 装配时按 cases 决定。
+        let mut param_info: Vec<(String, CTy, String)> = Vec::new();
         for (i, p) in f.params.iter().enumerate() {
             let Some(name) = &p.name else { continue };
             let t = sig.params[i].clone();
@@ -5865,7 +5874,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 self.var_cell.insert(name.clone(), cell.clone());
                 self.alloc_cell(&mut s, &t, name, &cell, &format!("a{i}"));
             } else {
-                self.bind_param(&mut s, &t, name, &format!("a{i}"));
+                param_info.push((name.clone(), t.clone(), format!("a{i}")));
             }
             // §17.7：被闭包捕获的形参已经装进 GC 单元（`*_cell`），
             // 同 `let` 的捕获分支一样不登记析构：存储归 GC，确定性清理用 `defer`（W0111）。
@@ -5877,9 +5886,17 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         }
         // ③ §9 阶段 5：函数体走「函数级单帧」——所有块级降落垫并成函数入口一个
         let ff = self.fn_frame_begin();
+        // 形参值槽映射先预设（块体生成期的 `check_defer_reads` 断言要查它）；
+        // 块体生成完按 cases 是否非空回退——无单帧时退回栈槽名
+        self.preset_param_slots(&param_info);
         let mut fbody = String::new();
         fbody.push_str(&self.gen_block(&f.body));
-        s.push_str(&self.fn_frame_finish(ff, fbody));
+        let one_frame = !self.fn_frame.cases.is_empty();
+        if !one_frame {
+            self.reset_param_slots(&param_info);
+        }
+        let param_decls = self.emit_param_decls(&param_info, one_frame);
+        s.push_str(&self.fn_frame_finish(ff, fbody, param_decls));
         if let Some(scope) = self.cleanups.pop() {
             self.emit_drops_rooted(&[scope.as_slice()], &mut s, "    ");
         }
@@ -7335,6 +7352,9 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         if let Some(t) = self_recv {
             self.env.insert("self".into(), t);
         }
+        // ③ §9 阶段 5 收口：方法形参声明段推迟到函数级帧装配时发射（口径同
+        // `gen_fn_named`：单帧启用走值槽，否则带 `volatile` 的栈槽）
+        let mut param_info: Vec<(String, CTy, String)> = Vec::new();
         let mut idx = 0;
         for p in &m.params {
             if p.self_kind.is_some() {
@@ -7350,13 +7370,15 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 self.var_cell.insert(name.clone(), cell.clone());
                 self.alloc_cell(&mut s, &t, name, &cell, &format!("a{idx}"));
             } else {
-                self.bind_param(&mut s, &t, name, &format!("a{idx}"));
+                param_info.push((name.clone(), t.clone(), format!("a{idx}")));
             }
             let _ = self.register_drop_local(name, &format!("v_{name}"), &t);
             idx += 1;
         }
         // ③ §9 阶段 5：方法体同样走函数级单帧
         let ff = self.fn_frame_begin();
+        // 形参值槽映射先预设（块体生成期的断言要查），无单帧时回退
+        self.preset_param_slots(&param_info);
         let mut fbody = String::new();
         if m.name == "drop" {
             // §7.3：`drop()` 体的语句级保护边界（`LX_GUARD`）里不能有 `goto`
@@ -7365,7 +7387,12 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         } else {
             fbody.push_str(&self.gen_block(&m.body));
         }
-        s.push_str(&self.fn_frame_finish(ff, fbody));
+        let one_frame = !self.fn_frame.cases.is_empty();
+        if !one_frame {
+            self.reset_param_slots(&param_info);
+        }
+        let param_decls = self.emit_param_decls(&param_info, one_frame);
+        s.push_str(&self.fn_frame_finish(ff, fbody, param_decls));
         if let Some(scope) = self.cleanups.pop() {
             self.emit_drops_rooted(&[scope.as_slice()], &mut s, "    ");
         }
@@ -9340,8 +9367,12 @@ static void __N___clear(__N__ *m) {
             }
             // ③ §9 阶段 2：标量也进帧值槽了——进链的槽位是静态存储期，不需要
             // `volatile`；走到这里的只剩形参 / drop-hoist 这类残留路径。
+            // ③ §9 阶段 5 收口：形参值槽形态（`(*v_n)`）也是静态存储期（函数级
+            // 帧值槽），同样不需要 volatile。
             debug_assert!(
-                slot.starts_with("_fr") || self.unwind_vol.borrow().contains(&slot),
+                slot.starts_with("_fr")
+                    || slot.starts_with("(*v_")
+                    || self.unwind_vol.borrow().contains(&slot),
                 "③ §9 阶段 2：`{name}`（槽位 `{slot}`）在 defer 体里被按值读，既没进值槽也没加 volatile"
             );
         }
@@ -9470,7 +9501,9 @@ static void __N___clear(__N__ *m) {
     /// 没进链的（形参 / 捕获单元 / 状态机字段）仍走 `LX_RELOAD`——`volatile`
     /// 重载逼编译器回内存取，这是阶段 4 之前剩下的兼容层。
     fn unwind_read(&self, base: &str) -> String {
-        if base.starts_with("_fr") {
+        // ③ §9 阶段 5 收口：值槽形态（`_fr…` 帧字段、形参值槽指针 `(*v_n)`）
+        // 都在静态存储期，longjmp 回来直接读，不用 `LX_RELOAD` 包一层
+        if base.starts_with("_fr") || base.starts_with("(*v_") {
             base.to_string()
         } else {
             format!("LX_RELOAD({base})")
@@ -10789,14 +10822,102 @@ static void __N___clear(__N__ *m) {
         )
     }
 
+    /// ③ §9 阶段 5 收口：块体生成前预设形参值槽映射（`check_defer_reads` 的
+    /// 断言在块体生成期跑，那时声明段还没发射）。判据同 `emit_param_decls` 的
+    /// hoist 分支——按 `single` 预判（函数级单帧默认启用）。
+    fn preset_param_slots(&mut self, params: &[(String, CTy, String)]) {
+        if !self.fn_frame.single {
+            return;
+        }
+        for (name, t, _) in params {
+            if matches!(t, CTy::Closure { .. }) || matches!(t, CTy::Array(..)) {
+                continue;
+            }
+            let slot = format!("v_{name}");
+            if !self.payload_ok_param(name, t)
+                || !self.unwind_byval.contains(name)
+                || self.unwind_addr.contains(name)
+                || self.var_cell.contains_key(name)
+            {
+                continue;
+            }
+            self.var_expr.insert(name.clone(), format!("(*{slot})"));
+        }
+    }
+
+    /// ③ §9 阶段 5 收口：无单帧（cases 空）时把预设的值槽映射回退成栈槽名
+    fn reset_param_slots(&mut self, params: &[(String, CTy, String)]) {
+        for (name, _, _) in params {
+            self.var_expr.insert(name.clone(), format!("v_{name}"));
+        }
+    }
+
+    /// ③ §9 阶段 5 收口：形参声明段。`one_frame`（本函数有块需帧、函数级
+    /// 单帧启用）时收摄 `volatile`——形参搬进 `_lx_fn` 的值槽（`lx_slot_enter`
+    /// 分槽，指针形态退回普通 `T *`，GC 根按值槽口径 `lx_gc_push(v_n, …)`）；
+    /// 否则退回带 `volatile` 的栈槽（`decl_q`，setjmp 早于声明的老口径）。
+    /// 收摄条件同 `decl_q`：标量 + defer 按值读 + 没取址 + 不是捕获单元。
+    fn emit_param_decls(&mut self, params: &[(String, CTy, String)], one_frame: bool) -> String {
+        let mut out = String::new();
+        for (name, t, arg) in params {
+            if matches!(t, CTy::Closure { .. }) || matches!(t, CTy::Array(..)) {
+                // 闭包 / 数组形参不走值槽（闭包提升进 env，数组 memcpy 进栈槽）
+                self.bind_param(&mut out, t, name, arg);
+                continue;
+            }
+            let slot = format!("v_{name}");
+            let hoist = one_frame
+                && self.payload_ok_param(name, t)
+                && self.unwind_byval.contains(name)
+                && !self.unwind_addr.contains(name)
+                && !self.var_cell.contains_key(name);
+            if hoist {
+                // 映射已在 `preset_param_slots` 预设过（块体生成期的断言要查）。
+                // 指针本身要 `volatile`（同块帧值槽 `* volatile _fr{fid}`）：它是自动
+                // 存储期的局部指针，longjmp 回来非 volatile 会被按 UB 优化掉。
+                let _ = writeln!(
+                    out,
+                    "    {} * volatile {slot} = ({} *)lx_slot_enter(&_lx_fn, sizeof({}));",
+                    t.c(),
+                    t.c(),
+                    t.c()
+                );
+                let _ = writeln!(out, "    *{slot} = {arg};");
+                if self.needs_root(t) {
+                    let _ = writeln!(
+                        out,
+                        "    lx_gc_push({slot}, sizeof({slot}) / sizeof(void *));",
+                    );
+                }
+            } else {
+                self.bind_param(&mut out, t, name, arg);
+            }
+        }
+        out
+    }
+
+    /// ③ §9 阶段 5 收口：形参进值槽的判据（`sm` / `drop_hoist` / 数组排除；
+    /// 标量口径同 `decl_q`，byval / 取址 / 捕获单元的检查在 `emit_param_decls`）。
+    fn payload_ok_param(&self, _name: &str, t: &CTy) -> bool {
+        if self.sm.is_some() || self.drop_hoist.is_some() {
+            return false;
+        }
+        if matches!(t, CTy::Array(_, None)) {
+            return false;
+        }
+        is_unwind_scalar(t)
+    }
+
     /// ③ §9 阶段 5：收尾一个 C 函数体（`body` 是 `fn_frame_begin` 之后生成的
     /// 全部 C）。没有任何块真的需要降落垫时，占位符整段抹掉——生成的 C 与
     /// 阶段 4 逐字一致；有块需要时才在函数入口装单帧 + `switch` 展开分派表。
-    fn fn_frame_finish(&mut self, saved: FnFrame, body: String) -> String {
+    fn fn_frame_finish(&mut self, saved: FnFrame, body: String, param_decls: String) -> String {
         let ff = std::mem::replace(&mut self.fn_frame, saved);
         debug_assert_eq!(ff.region, 0, "§9 阶段 5：语句表达式生成区 region 没配平");
         if ff.cases.is_empty() {
-            return Self::strip_st_placeholders(&body).replace(POP_FN_TOKEN, "");
+            // 无块需帧：函数级单帧整段抹掉，形参声明段按旧形态（volatile 栈槽）
+            // 由调用方生成——接在 body 之前（形参声明必须在函数体前）
+            return param_decls + &Self::strip_st_placeholders(&body).replace(POP_FN_TOKEN, "");
         }
         let mut out = String::new();
         // `volatile`：setjmp 早于块入口对它的赋值，C11 7.13.2.1 下非 volatile
@@ -10835,6 +10956,8 @@ static void __N___clear(__N__ *m) {
         out.push_str("            goto _lx_bad_st;\n");
         out.push_str("        }\n");
         out.push_str("    }\n");
+        // 形参声明段：单帧启用后搬进 `_lx_fn` 的值槽（收摄 volatile）
+        out.push_str(&param_decls);
         out.push_str(&body.replace(ST_SET_OPEN, "").replace(ST_SET_CLOSE, ""));
         out = out.replace(POP_FN_TOKEN, "lx_unwind_top = _lx_fn.prev;");
         // 展开跑到函数出口：先把 `_lx_fn` 弹回去（重复赋值是幂等的），再交给调用者
@@ -12261,6 +12384,9 @@ static void __N___clear(__N__ *m) {
             // 只需 _env 参数存在即可
             let _ = writeln!(prologue, "    (void)_env;");
         }
+        // ③ §9 阶段 5 收口：闭包形参声明段推迟到函数级帧装配时发射（口径同
+        // `gen_fn_named`：单帧启用走值槽，否则带 `volatile` 的栈槽）
+        let mut param_info: Vec<(String, CTy, String)> = Vec::new();
         for (i, p) in params.iter().enumerate() {
             if let Some(n) = &p.name {
                 if self.captured_now.contains(n) {
@@ -12270,13 +12396,7 @@ static void __N___clear(__N__ *m) {
                     self.var_cell.insert(n.clone(), cell.clone());
                     self.alloc_cell(&mut prologue, &ptypes[i], n, &cell, &format!("a{i}"));
                 } else {
-                    let slot = format!("v_{n}");
-                    let _ = writeln!(
-                        prologue,
-                        "    {}{} {slot} = a{i};",
-                        self.decl_q(&slot, &ptypes[i]),
-                        ptypes[i].c()
-                    );
+                    param_info.push((n.clone(), ptypes[i].clone(), format!("a{i}")));
                 }
             }
         }
@@ -12287,6 +12407,8 @@ static void __N___clear(__N__ *m) {
         }
         // ③ §9 阶段 5：闭包体也是一个 C 函数，同样走函数级单帧
         let ff = self.fn_frame_begin();
+        // 形参值槽映射先预设（块体生成期的断言要查），无单帧时回退
+        self.preset_param_slots(&param_info);
         let (inner, bt) = match body {
             ClosureBody::Expr(e) => {
                 let (x, t) = self.expr(e);
@@ -12300,7 +12422,12 @@ static void __N___clear(__N__ *m) {
                 (self.gen_block(b), tail)
             }
         };
-        let body_src = format!("{prologue}{}", self.fn_frame_finish(ff, inner));
+        let one_frame = !self.fn_frame.cases.is_empty();
+        if !one_frame {
+            self.reset_param_slots(&param_info);
+        }
+        let param_decls = self.emit_param_decls(&param_info, one_frame);
+        let body_src = format!("{prologue}{}", self.fn_frame_finish(ff, inner, param_decls));
         let rty = ann_ret.or(bt).unwrap_or(CTy::Unit);
         self.unwind_byval = saved_byval;
         self.unwind_addr = saved_addr;
