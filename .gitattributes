@@ -1,0 +1,12 @@
+# 全仓库统一 LF 行尾：Windows 的 core.autocrlf 会把源码/文档 checkout 成 CRLF，
+# 导致 include_str! 嵌进来的模板与 core 源码带 CRLF、生成物与仓库文件对不上。
+* text=auto eol=lf
+
+# 二进制资源不做行尾转换
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.woff binary
+*.woff2 binary

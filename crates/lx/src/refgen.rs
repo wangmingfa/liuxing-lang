@@ -23,7 +23,15 @@ use crate::diagnostics::{self, line_col};
 use crate::lexer;
 use crate::parser;
 
-const TEMPLATE: &str = include_str!("refgen_template.md");
+const TEMPLATE_RAW: &str = include_str!("refgen_template.md");
+
+/// 模板同样要归一成 LF：`include_str!` 是把字节原样嵌进来的，Windows 的
+/// `core.autocrlf=true` checkout 会让模板带 CRLF，生成结果就跟着带 CRLF，
+/// 与仓库里的 LF 文件对不上（`reference --check` 在 Windows 上因此恒红）。
+fn template() -> &'static str {
+    static LF: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    LF.get_or_init(|| TEMPLATE_RAW.replace("\r\n", "\n"))
+}
 
 /// 一个从源码抽出的方法条目。
 #[derive(Clone)]
@@ -1056,7 +1064,7 @@ fn render(
     let mut md = String::new();
     // 模板占位符：{{CORE_API}} / {{BUILTIN_GLOBALS}} / {{BUILTIN_METHODS}} /
     // {{DIAGNOSTICS}} / {{CLI}} / {{ENV_VARS}} / {{EXIT_CODES}} / {{DRIFT}}
-    let mut body = TEMPLATE.to_string();
+    let mut body = template().to_string();
 
     // 内建全局函数表
     let mut g = String::from("| 函数 | 说明 |\n| --- | --- |\n");
@@ -1193,14 +1201,14 @@ mod tests {
 
     #[test]
     fn template_has_all_placeholders() {
-        assert!(TEMPLATE.contains("{{CORE_API}}"));
-        assert!(TEMPLATE.contains("{{BUILTIN_GLOBALS}}"));
-        assert!(TEMPLATE.contains("{{BUILTIN_METHODS}}"));
-        assert!(TEMPLATE.contains("{{DIAGNOSTICS}}"));
-        assert!(TEMPLATE.contains("{{CLI}}"));
-        assert!(TEMPLATE.contains("{{ENV_VARS}}"));
-        assert!(TEMPLATE.contains("{{EXIT_CODES}}"));
-        assert!(TEMPLATE.contains("{{DRIFT}}"));
+        assert!(template().contains("{{CORE_API}}"));
+        assert!(template().contains("{{BUILTIN_GLOBALS}}"));
+        assert!(template().contains("{{BUILTIN_METHODS}}"));
+        assert!(template().contains("{{DIAGNOSTICS}}"));
+        assert!(template().contains("{{CLI}}"));
+        assert!(template().contains("{{ENV_VARS}}"));
+        assert!(template().contains("{{EXIT_CODES}}"));
+        assert!(template().contains("{{DRIFT}}"));
     }
 
     /// 从 USAGE 源码文本按锚点切 CLI / 环境变量 / 退出码三段。

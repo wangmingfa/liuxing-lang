@@ -595,6 +595,9 @@ pub struct Codegen {
     in_defer_body: bool,
     /// ③ §5.1 发射期校验：当前 defer 体里真正按值读到的名字
     seen_byval: HashSet<String>,
+    /// 正在生成 `&x` / `&mut x` 的立即操作数：这是取址，不是按值读，
+    /// 与 `unwind_reads` 的判定保持一致（否则发射期校验会误报）。
+    taking_addr: bool,
     /// 进入循环体时的 `unwind_depth`，`break`/`continue` 只还原循环体内那几层
     loop_unwind: Vec<usize>,
     /// ② §5.1：局部量「已初始化」标志的编号（`_lx_iN`）。展开时只释放真的
@@ -1049,6 +1052,7 @@ fn generate_inner(
         unwind_vol: RefCell::new(HashSet::new()),
         in_defer_body: false,
         seen_byval: HashSet::new(),
+        taking_addr: false,
         structs: HashMap::new(),
         enums: HashMap::new(),
         struct_order: Vec::new(),
@@ -4905,7 +4909,8 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                     let name = tuple_name(&items);
                     let _ = write!(self.out, "typedef struct {name} {{");
                     for (i, t) in items.iter().enumerate() {
-                        let _ = write!(self.out, " {} f{i};", t.c());
+                        let f = format!("f{i}");
+                        let _ = write!(self.out, " {};", payload_field_decl(t, &f));
                     }
                     let _ = writeln!(self.out, " }} {name};\n");
                 }
@@ -4914,14 +4919,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                     let fields = self.structs[&name].clone();
                     let _ = writeln!(self.out, "typedef struct {name} {{");
                     for (fname, fty) in fields {
-                        match &fty {
-                            CTy::Array(elem, Some(n)) => {
-                                let _ = writeln!(self.out, "    {} {}[{}];", elem.c(), fname, n);
-                            }
-                            _ => {
-                                let _ = writeln!(self.out, "    {} {};", fty.c(), fname);
-                            }
-                        }
+                        let _ = writeln!(self.out, "    {};", payload_field_decl(&fty, &fname));
                     }
                     let _ = writeln!(self.out, "}} {name};\n");
                 }
@@ -5426,7 +5424,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             }
             let body = fields
                 .iter()
-                .map(|(f, t)| format!("{} {};", t.c_slot(), f))
+                .map(|(f, t)| format!("{};", payload_field_decl(t, f)))
                 .collect::<Vec<_>>()
                 .join(" ");
             let _ = writeln!(self.out, "        struct {{ {} }} {};", body, v.name);
@@ -8632,7 +8630,21 @@ static void __N___clear(__N__ *m) {
         });
         if let Some((name, pe)) = payload {
             self.var_expr.insert(name, pe.clone());
+            // C 里数组不能整体赋值，值槽也只能 memcpy（复合字面量可以当源指针）
+            if let CTy::Array(..) = ty {
+                return format!("{indent}memcpy({pe}, {value}, sizeof {pe});\n");
+            }
             return format!("{indent}{pe} = {value};\n");
+        }
+        // C 里数组不能整体赋值：字面量用花括号初始化，变量/字段值只能先声明再 memcpy
+        if let CTy::Array(elem, Some(n)) = ty {
+            if let Some(init) = array_init_brace(value, elem, *n) {
+                return format!("{indent}{} {slot}[{n}] = {init};\n", elem.c());
+            }
+            return format!(
+                "{indent}{} {slot}[{n}];\n{indent}memcpy({slot}, {value}, sizeof {slot});\n",
+                elem.c()
+            );
         }
         format!(
             "{indent}{}{} {slot} = {value};\n",
@@ -10626,8 +10638,14 @@ static void __N___clear(__N__ *m) {
                         let _ = writeln!(s, "{}lx_closure {slot} = {e};", self.indent());
                     }
                     CTy::Array(elem, Some(n)) => {
-                        let init = array_init_brace(&e, elem, *n).unwrap_or_else(|| e.clone());
-                        let _ = writeln!(s, "{}{} {slot}[{n}] = {init};", self.indent(), elem.c());
+                        if let Some(init) = array_init_brace(&e, elem, *n) {
+                            let _ =
+                                writeln!(s, "{}{} {slot}[{n}] = {init};", self.indent(), elem.c());
+                        } else {
+                            let _ = writeln!(s, "{}{} {slot}[{n}];", self.indent(), elem.c());
+                            let _ =
+                                writeln!(s, "{}memcpy({slot}, {e}, sizeof {slot});", self.indent());
+                        }
                     }
                     _ => match self.unit_pre_stmt(&self.indent(), &t, &e) {
                         Some(pre) => {
@@ -12091,6 +12109,42 @@ static void __N___clear(__N__ *m) {
         Some((full, idx, def.variants[idx].clone()))
     }
 
+    /// 枚举变体构造表达式。普通载荷直接落复合字面量；含定长数组载荷时
+    /// C 里不能写 `.u.V.f0 = <数组>`（数组不能整体赋值，也不能用复合字面量初始化），
+    /// 改用语句表达式：先声明值、写 tag，再逐字段赋值（数组走 `memcpy`）。
+    fn enum_ctor(
+        &mut self,
+        cname: &str,
+        idx: usize,
+        vname: &str,
+        fields: &[(String, CTy, String)],
+    ) -> String {
+        let has_array = fields.iter().any(|(_, t, _)| matches!(t, CTy::Array(..)));
+        if !has_array {
+            let parts: Vec<String> = fields
+                .iter()
+                .map(|(f, t, v)| variant_field_init(f, t, v.clone()))
+                .collect();
+            return format!(
+                "(({cname}){{ .tag = {idx}, .u.{vname} = {{ {} }} }})",
+                parts.join(", ")
+            );
+        }
+        let id = self.block_id;
+        self.block_id += 1;
+        let tmp = format!("_ev{id}");
+        let mut body = format!("{cname} {tmp}; {tmp}.tag = {idx};");
+        for (f, t, v) in fields {
+            let dst = format!("{tmp}.u.{vname}.{f}");
+            match t {
+                CTy::Array(..) => body.push_str(&format!(" memcpy({dst}, {v}, sizeof {dst});")),
+                _ if *t == CTy::Unit => body.push_str(&format!(" {dst} = 0;")),
+                _ => body.push_str(&format!(" {dst} = {v};")),
+            }
+        }
+        format!("__extension__ ({{ {body} {tmp}; }})")
+    }
+
     /// `if` 作为值：GNU 语句表达式里先声明临时变量，两个分支各自赋值
     /// `loop { … break v … }` 作表达式的代码生成：GNU 语句表达式，结果变量由
     /// 带值 `break` 写入，`break` 后先跑循环体内 `defer` 再跳出。
@@ -13313,8 +13367,9 @@ static void __N___clear(__N__ *m) {
                     return (x.clone(), Some(t.clone()));
                 }
                 if let Some(t) = self.env.get(name).cloned() {
-                    if self.in_defer_body {
+                    if self.in_defer_body && !self.taking_addr {
                         // ③ §5.1 发射期观测：defer 体里按值读到的局部量
+                        // （取址的立即操作数不算按值读，与 unwind_reads 同口径）
                         self.seen_byval.insert(name.clone());
                     }
                     let x = self
@@ -13391,7 +13446,16 @@ static void __N___clear(__N__ *m) {
                     UnOp::Neg | UnOp::Not => expected.cloned(),
                     _ => None,
                 };
+                // 取址的立即操作数不是按值读：打标记让 Path 分支别记 seen_byval
+                // （与 `unwind_reads` 对 `&x` / `&mut x` 的判定同口径）。
+                let takes_addr = matches!(op, UnOp::Ref | UnOp::RefMut)
+                    && matches!(expr.kind, ExprKind::Path(_));
+                let saved_taking = self.taking_addr;
+                if takes_addr {
+                    self.taking_addr = true;
+                }
                 let (x, t) = self.expr_expect(expr, pass);
+                self.taking_addr = saved_taking;
                 match op {
                     // 窄类型的 `-` 也要截断：`-(-128i8)` 在 C 里是 int 的 128
                     UnOp::Neg => match &t {
@@ -13916,7 +13980,7 @@ static void __N___clear(__N__ *m) {
                                         coerce(&t, fty, x)
                                     }
                                 };
-                                parts.push(variant_field_init(fname, fty, v));
+                                parts.push((fname.clone(), fty.clone(), v));
                             }
                             for fi in fields {
                                 if !vdef.named.iter().any(|(n, _)| n == &fi.name) {
@@ -13927,15 +13991,8 @@ static void __N___clear(__N__ *m) {
                                     );
                                 }
                             }
-                            return (
-                                format!(
-                                    "(({}){{ .tag = {idx}, .u.{} = {{ {} }} }})",
-                                    path[0],
-                                    vdef.name,
-                                    parts.join(", ")
-                                ),
-                                Some(CTy::Named(path[0].clone())),
-                            );
+                            let ctor = self.enum_ctor(&path[0], idx, &vdef.name, &parts);
+                            return (ctor, Some(CTy::Named(path[0].clone())));
                         }
                     }
                 }
@@ -14688,20 +14745,10 @@ static void __N___clear(__N__ *m) {
                         // 载荷字段类型作为期望类型，嵌套的无载荷变体（`Some(None)`）才能定位实参
                         let fty = vdef.tuple[i].clone();
                         let (x, at) = self.expr_expect(a, Some(fty.clone()));
-                        inits.push(variant_field_init(
-                            &format!("f{i}"),
-                            &fty,
-                            coerce(&at, &fty, x),
-                        ));
+                        inits.push((format!("f{i}"), fty.clone(), coerce(&at, &fty, x)));
                     }
-                    return (
-                        format!(
-                            "(({cname}){{ .tag = {idx}, .u.{} = {{ {} }} }})",
-                            vdef.name,
-                            inits.join(", ")
-                        ),
-                        Some(CTy::Named(cname)),
-                    );
+                    let ctor = self.enum_ctor(&cname, idx, &vdef.name, &inits);
+                    return (ctor, Some(CTy::Named(cname)));
                 }
             }
             if let Some((ename, idx, vdef)) = self.variant_def(p) {
@@ -14731,16 +14778,10 @@ static void __N___clear(__N__ *m) {
                 for (i, a) in args.iter().enumerate() {
                     let fty = fields[i].1.clone();
                     let (x, at) = self.expr_expect(a, Some(fty.clone()));
-                    inits.push(variant_field_init(&fields[i].0, &fty, coerce(&at, &fty, x)));
+                    inits.push((fields[i].0.clone(), fty.clone(), coerce(&at, &fty, x)));
                 }
-                return (
-                    format!(
-                        "(({ename}){{ .tag = {idx}, .u.{} = {{ {} }} }})",
-                        vdef.name,
-                        inits.join(", ")
-                    ),
-                    Some(CTy::Named(ename)),
-                );
+                let ctor = self.enum_ctor(&ename, idx, &vdef.name, &inits);
+                return (ctor, Some(CTy::Named(ename)));
             }
         }
         if let ExprKind::Field { base, name } = &callee.kind {
@@ -15083,6 +15124,9 @@ static void __N___clear(__N__ *m) {
                         .unwrap_or(false)
                         || tyname.starts_with("Option__")
                     {
+                        // 接收者可能是 `&Option<T>`：内建方法都按值读负载，
+                        // 先解一层，免得生成 `(v_r).tag` 这种对指针取字段的非法 C。
+                        let b = if by_ref { format!("(*{b})") } else { b.clone() };
                         let opt = tyname.clone();
                         let def = self.enums.get(&opt).cloned();
                         let some = def
@@ -15093,6 +15137,21 @@ static void __N___clear(__N__ *m) {
                             .as_ref()
                             .and_then(|d| d.variants.iter().position(|v| v.name == "None"))
                             .unwrap_or(1);
+                        // 这些方法要把载荷落进临时变量/别的变体；定长数组不能整体赋值，
+                        // 与其生成非法 C，不如明确拒绝（构造与 `match` 解构已支持）。
+                        if matches!(elem, CTy::Array(..))
+                            && matches!(
+                                name.as_str(),
+                                "unwrap_or" | "unwrap_or_else" | "expect" | "ok_or" | "ok_or_else"
+                            )
+                        {
+                            self.err(
+                                "LX0251",
+                                format!("定长数组作为 `Option` 载荷暂不支持 `{name}`"),
+                                span,
+                            );
+                            return ("0".into(), Some(CTy::I32));
+                        }
                         match name.as_str() {
                             "is_some" => {
                                 return (format!("(({b}).tag == {some})"), Some(CTy::Bool));
@@ -15270,6 +15329,8 @@ static void __N___clear(__N__ *m) {
                             .unwrap_or(false)
                             || tyname.starts_with("Result__"))
                     {
+                        // 同 Option：`&Result<T, E>` 上的内建方法要先解一层引用。
+                        let b = if by_ref { format!("(*{b})") } else { b.clone() };
                         let elem = targs[0].clone();
                         let err_ty = targs[1].clone();
                         let res = tyname.clone();
@@ -15282,6 +15343,19 @@ static void __N___clear(__N__ *m) {
                             .as_ref()
                             .and_then(|d| d.variants.iter().position(|v| v.name == "Err"))
                             .unwrap_or(1);
+                        if matches!(elem, CTy::Array(..))
+                            && matches!(
+                                name.as_str(),
+                                "unwrap_or" | "unwrap_or_else" | "expect" | "ok" | "err"
+                            )
+                        {
+                            self.err(
+                                "LX0251",
+                                format!("定长数组作为 `Result` 载荷暂不支持 `{name}`"),
+                                span,
+                            );
+                            return ("0".into(), Some(CTy::I32));
+                        }
                         match name.as_str() {
                             "is_ok" => return (format!("(({b}).tag == {ok})"), Some(CTy::Bool)),
                             "is_err" => return (format!("(({b}).tag == {err})"), Some(CTy::Bool)),
@@ -17111,6 +17185,10 @@ static void __N___clear(__N__ *m) {
                 printf.push_str(&format!("({x} ? \"true\" : \"false\")"));
             } else if t == CTy::Str {
                 printf.push_str(&format!("(int)({x}).len, ({x}).data"));
+            } else if t == CTy::I64 {
+                // LP64 平台上 `int64_t` 是 `long`，直接配 `%lld` 会告警
+                // （Linux 的 -Wformat 会点名），这里统一显式转 `long long`。
+                printf.push_str(&format!("(long long)({x})"));
             } else {
                 printf.push_str(&x);
             }
