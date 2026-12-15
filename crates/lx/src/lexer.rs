@@ -67,6 +67,8 @@ pub enum Tok {
     SpawnBlocking,
     TaskGroup,
     Blocking,
+    /// `expr or { … }` 的后缀关键字（就地兜底，见错误路径设计稿 §6）
+    Or,
 
     // 分隔与标点
     LParen,
@@ -177,6 +179,7 @@ impl Tok {
             SpawnBlocking => "spawn_blocking",
             TaskGroup => "task_group",
             Blocking => "blocking",
+            Or => "or",
             LParen => "(",
             RParen => ")",
             LBrace => "{",
@@ -276,6 +279,7 @@ pub(crate) fn keyword(s: &str) -> Option<Tok> {
         "spawn_blocking" => Tok::SpawnBlocking,
         "task_group" => Tok::TaskGroup,
         "blocking" => Tok::Blocking,
+        "or" => Tok::Or,
         _ => return None,
     })
 }

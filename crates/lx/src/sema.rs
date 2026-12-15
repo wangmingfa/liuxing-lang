@@ -3881,6 +3881,28 @@ impl Checker {
                 let b = self.expr_nc(base, None);
                 self.field_ty(&b, name)
             }
+            ExprKind::OrElse { operand, block } => {
+                // `expr or { … }` 是 `match` 的糖：拿到操作数类型后展开成
+                // 一棵普通 `match` 再走既有检查（§6.1/§6.2）。这样移动/借用/
+                // 分支汇合全部复用 match 的记账，不新增一套。
+                let t = self.expr_nc(operand, None);
+                let base = match &t {
+                    Ty::Named { name, .. } if name == "Result" => Some(OrBase::Result),
+                    Ty::Named { name, .. } if name == "Option" => Some(OrBase::Option),
+                    _ => None,
+                };
+                let Some(base) = base else {
+                    if !matches!(t, Ty::Error) {
+                        self.err(
+                            "LX0308",
+                            format!("`or` 的左侧必须是 Result 或 Option，实际是 {}", t.render()),
+                        );
+                    }
+                    return Ty::Error;
+                };
+                let m = desugar_or((**operand).clone(), block.clone(), base, e.span);
+                self.expr(&m, expected)
+            }
             ExprKind::Try(inner) => {
                 let t = self.expr(inner, None);
                 match &t {
@@ -4116,7 +4138,7 @@ impl Checker {
                     let arm_exits = self.last_block_exits_fn;
                     self.cur_span = saved;
                     match &result {
-                        Some(r) => self.eq_or_report(&bt, r, "`match` 各分支类型不一致"),
+                        Some(r) => self.eq_or_report(&bt, r, "各分支类型不一致"),
                         None => result = Some(bt),
                     }
                     self.check_unclosed();

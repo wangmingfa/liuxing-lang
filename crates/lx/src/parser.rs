@@ -1327,7 +1327,22 @@ impl Parser<'_, '_> {
     }
 
     fn expr(&mut self) -> PResult<Expr> {
-        self.range_expr()
+        // `or` 是最低优先级的后缀关键字：绑住它前面整个表达式（设计稿 §6.1），
+        // 所以放在所有二元运算之上、`range_expr` 之下收口。
+        let mut e = self.range_expr()?;
+        while self.at(&Tok::Or) {
+            self.bump();
+            let block = self.block()?;
+            let span = e.span;
+            e = self.node(
+                ExprKind::OrElse {
+                    operand: Box::new(e),
+                    block,
+                },
+                span,
+            );
+        }
+        Ok(e)
     }
 
     fn range_expr(&mut self) -> PResult<Expr> {

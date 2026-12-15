@@ -745,6 +745,10 @@ fn unwind_reads(e: &Expr, in_defer: bool, out: &mut UnwindReads) {
                 unwind_reads(&a.body, in_defer, out);
             }
         }
+        ExprKind::OrElse { operand, block } => {
+            unwind_reads(operand, in_defer, out);
+            unwind_block(block, in_defer, out);
+        }
         // 闭包体是另一个函数的代码：里面的外层名字走的是捕获堆单元，
         // 那条路长的限定符只在单元指针上（见 `cell_decl`）。
         // 关键是 `in_defer` 要传下去：在 defer 体里建、在 defer 体里调的闭包
@@ -11721,6 +11725,13 @@ static void __N___clear(__N__ *m) {
             },
             ExprKind::If { then_block, .. } => self.peek_block_tail(then_block),
             ExprKind::Match { arms, .. } => arms.first().and_then(|a| self.peek_ty(&a.body)),
+            // `or` 的值类型就是操作数成功分支的载荷（`Result<T, E>`/`Option<T>` 的 T）
+            ExprKind::OrElse { operand, .. } => match self.peek_ty(operand) {
+                Some(CTy::Named(oname)) => {
+                    self.inst_args.get(&oname).and_then(|a| a.first().cloned())
+                }
+                _ => None,
+            },
             ExprKind::Block(b) => self.peek_block_tail(b),
             _ => None,
         }
@@ -14448,6 +14459,41 @@ static void __N___clear(__N__ *m) {
                 expected.cloned(),
                 e.span,
             ),
+            ExprKind::OrElse { operand, block } => {
+                // `expr or { … }` 零新增 codegen：按操作数类型展开成 `match`
+                // 再走既有路径（§6.2）。base 只能从实例化后的名义类型反推，
+                // 类型靠 peek_ty（不产出代码）。
+                let base = match self.peek_ty(operand) {
+                    Some(CTy::Named(oname)) => match self.inst_base.get(&oname).cloned() {
+                        Some(b) if b == "Result" => Some(OrBase::Result),
+                        Some(b) if b == "Option" => Some(OrBase::Option),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let Some(base) = base else {
+                    self.err(
+                        "LX0308",
+                        "`or` 的左侧必须是 Result 或 Option（代码生成拿不到类型实参）",
+                        e.span,
+                    );
+                    return ("0".into(), Some(CTy::I32));
+                };
+                // 值类型直接取操作数成功分支的载荷：兜底块里可能只有
+                // `return`/`break`（类型是 `!`），match 发射那一刻拿不到
+                // 结果类型，而声明侧（`let` 推断）要的就是这里的 T。
+                let vt = match self.peek_ty(operand) {
+                    Some(CTy::Named(oname)) => self
+                        .inst_args
+                        .get(&oname)
+                        .and_then(|a| a.first().cloned())
+                        .unwrap_or(CTy::Unit),
+                    _ => CTy::Unit,
+                };
+                let m = desugar_or((**operand).clone(), block.clone(), base, e.span);
+                let (code, _) = self.expr(&m);
+                return (code, Some(vt));
+            }
             ExprKind::Call { callee, args } => self.call(callee, args, e.span, expected.cloned()),
             other => {
                 let _ = other;

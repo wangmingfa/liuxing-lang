@@ -186,11 +186,12 @@ fn precedence_binds_to_nearest_type() {
              let opt: Option<i32> = Option::Some(5)\n\
              let r: &i32? = &opt\n\
              let n = 6\n\
-             let or: (&i32)? = Option::Some(&n)\n\
+             // `or` 12-15 起是关键字（`expr or { }`），不能再当绑定名
+             let alt: (&i32)? = Option::Some(&n)\n\
              let f: fn(): i32? = () => Option::Some(1)\n\
              let g: (fn(): i32)? = Option::Some(() => 2)\n\
              println(r.is_some())\n\
-             println(or.is_some())\n\
+             println(alt.is_some())\n\
              println(f().unwrap_or(0))\n\
              match g {\n\
                  Option::Some(h) => println(h()),\n\

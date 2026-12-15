@@ -365,6 +365,7 @@ module.exports = grammar({
       $.call_expression,
       $.method_call_expression,
       $.try_expression,
+      $.or_expression,
       $.field_expression,
       $.index_expression,
       $.range_expression,
@@ -453,6 +454,14 @@ module.exports = grammar({
     try_expression: $ => prec.left(PREC.call, seq(
       field('value', $._expression),
       '?',
+    )),
+
+    // `expr or { … }`：值通道就地兜底（错误路径设计稿 §6）。后缀关键字
+    // 绑住它前面整个表达式，所以取最低优先级（比区间 `..` 还松）。
+    or_expression: $ => prec.left(PREC.struct + 1, seq(
+      field('value', $._expression),
+      'or',
+      field('fallback', $.block),
     )),
 
     field_expression: $ => prec(PREC.index, seq(

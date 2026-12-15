@@ -538,6 +538,10 @@ impl Renamer {
                 self.rewrite_expr(count, base, scopes);
             }
             ExprKind::Block(b) | ExprKind::Loop(b) => self.rewrite_block(b, base, scopes),
+            ExprKind::OrElse { operand, block } => {
+                self.rewrite_expr(operand, base, scopes);
+                self.rewrite_block(block, base, scopes);
+            }
             ExprKind::If {
                 cond,
                 then_block,

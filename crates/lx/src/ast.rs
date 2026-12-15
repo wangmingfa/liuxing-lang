@@ -321,6 +321,64 @@ impl Expr {
     }
 }
 
+/// `expr or { … }` 的两种操作数形态。类型在 sema / codegen 各自的位置才知道，
+/// 所以展开函数由调用方指定，展开结果是一棵普通的 `match`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OrBase {
+    Result,
+    Option,
+}
+
+/// 把 `operand or { block }` 展开成等价 `match`：
+///
+/// ```text
+/// match operand {
+///     Result::Ok(__or_ok) => __or_ok,
+///     Result::Err(e) => { block },
+/// }
+/// ```
+///
+/// `Option` 时两侧换成 `Some`/`None`，且**不绑定** `e`（`None` 没有载荷可给；
+/// 块里引用 `e` 会照常报「未定义标识符」，与设计稿 §6.1「Option 的 e 是
+/// 空载荷」等价但更诚实）。绑定名 `__or_ok` 前缀保证不会和用户标识符撞。
+pub fn desugar_or(operand: Expr, block: Block, base: OrBase, span: Span) -> Expr {
+    let (ty, ok_variant, err_variant) = match base {
+        OrBase::Result => ("Result", "Ok", "Err"),
+        OrBase::Option => ("Option", "Some", "None"),
+    };
+    let ok_pat = Pat::Variant {
+        path: vec![ty.to_string(), ok_variant.to_string()],
+        fields: Some(vec![Pat::Binding("__or_ok".into())]),
+    };
+    let ok_body = Expr::new(ExprKind::Path(vec!["__or_ok".into()]), span);
+    let err_pat = Pat::Variant {
+        path: vec![ty.to_string(), err_variant.to_string()],
+        fields: match base {
+            OrBase::Result => Some(vec![Pat::Binding("e".into())]),
+            OrBase::Option => None,
+        },
+    };
+    let err_body = Expr::new(ExprKind::Block(block), span);
+    Expr::new(
+        ExprKind::Match {
+            scrutinee: Box::new(operand),
+            arms: vec![
+                MatchArm {
+                    pat: ok_pat,
+                    guard: None,
+                    body: ok_body,
+                },
+                MatchArm {
+                    pat: err_pat,
+                    guard: None,
+                    body: err_body,
+                },
+            ],
+        },
+        span,
+    )
+}
+
 #[derive(Debug, Clone)]
 pub enum ExprKind {
     Int {
@@ -361,6 +419,13 @@ pub enum ExprKind {
         name: String,
     },
     Try(Box<Expr>),
+    /// `expr or { … }`：值通道就地兜底（错误路径设计稿 §6）。
+    /// 语义是 `match` 的糖——sema 与 codegen 都按操作数类型展开成 `Match`
+    /// 再走既有路径（`Result` 的兜底块隐式绑定 `e: E`，`Option` 不绑定）。
+    OrElse {
+        operand: Box<Expr>,
+        block: Block,
+    },
     Cast {
         expr: Box<Expr>,
         ty: Type,
@@ -913,6 +978,11 @@ fn dump_expr(d: &mut Dumper, depth: usize, e: &Expr) {
         ExprKind::Try(e) => {
             d.line(depth, "Try");
             dump_expr(d, depth + 1, e);
+        }
+        ExprKind::OrElse { operand, block } => {
+            d.line(depth, "OrElse");
+            dump_expr(d, depth + 1, operand);
+            dump_block(d, depth + 1, block);
         }
         ExprKind::Cast { expr, ty } => {
             d.line(depth, format!("Cast as {}", ty.render()));
