@@ -184,16 +184,17 @@ fn frameless_loop_body_has_no_landing_pad() {
         1,
         "空帧循环体多了降落垫：\n{frameless}"
     );
-    // 同一个条件的循环体，只是体里多了一条 `let`：帧必须还在
+    // 同一个条件的循环体，只是体里多了一条 `let`：帧必须还在，但阶段 5 之后
+    // 它不再自己发降落垫，只在块入口记一个分派号（`_lx_st = n;`）
     let kept = fn_body(&c, "static int64_t lx_kept(int64_t a0) {");
     assert!(
-        kept.contains("while (v_i < v_n) {\n        lx_unwind_frame"),
+        kept.contains("while (v_i < v_n) {\n        lx_gc_scope_push();\n        _lx_st = "),
         "有清理的块被误裁了：\n{kept}"
     );
     assert_eq!(
         kept.matches("lx_setjmp(").count(),
-        2,
-        "有帧循环体应当多一个降落垫：\n{kept}"
+        1,
+        "函数级单帧之后，块体不该再有降落垫：\n{kept}"
     );
 }
 
@@ -215,18 +216,26 @@ fn function_level_empty_frame_is_trimmed() {
             "{sig} 还留着降落垫标签：\n{body}"
         );
     }
-    // 反例：函数体只有一条 `while`（判空帧），而循环体里有 `let` + 调用 → 有帧。
-    // 展开要从循环体垫一路展开到调用者，中间那层没压过的函数帧不能被退。
+    // 反例：函数体只有一条 `while`（判空帧），而循环体里有 `let` + 调用 → 循环体有帧。
+    // 阶段 5 之后这层帧挂在函数级 `_lx_fn` 上，函数体自己那层仍旧是裁掉的：
+    // 全函数只有入口那一个降落垫，`while` 体在它下面记分派号。
     let crossed = fn_body(&c, "static int64_t lx_crossed(int64_t a0) {");
     assert!(
-        crossed.contains("    while (v_start < INT64_C(3)) {\n        lx_unwind_frame"),
-        "`lx_crossed` 的函数帧没裁：\n{crossed}"
+        crossed.contains("lx_setjmp(_lx_fn.jb)") && setjmps(crossed) == 1,
+        "`lx_crossed` 没有函数级帧：\n{crossed}"
+    );
+    assert!(
+        crossed.contains(
+            "    while (v_start < INT64_C(3)) {\n        lx_gc_scope_push();\n        _lx_st = "
+        ),
+        "`lx_crossed` 的循环体帧没接上函数单帧：\n{crossed}"
     );
 }
 
-/// 数 `setjmp`：同一个循环体，体里加一条 `let` 只应该多出一个降落垫
+/// 数 `setjmp`：阶段 5 之后块帧不再花降落垫——同一个循环体加不加 `let`，
+/// `setjmp` 总数必须一样；差别只剩多出来的一个分派号与一层 GC 作用域。
 #[test]
-fn trim_removes_exactly_one_setjmp_per_block() {
+fn block_frames_cost_no_extra_setjmp() {
     let empty = emit_c_src(
         "empty",
         "fn main() {\n    let mut i = 0_i64\n    let mut k = 0_i64\n    while i < 3 {\n        k = k + 1_i64\n        i += 1_i64\n    }\n    println(k)\n}\n",
@@ -237,9 +246,20 @@ fn trim_removes_exactly_one_setjmp_per_block() {
     );
     assert_eq!(
         setjmps(&kept),
-        setjmps(&empty) + 1,
-        "空帧没裁或裁多了：empty={} kept={}",
+        setjmps(&empty),
+        "块帧又开始花降落垫了（函数级单帧被破）：empty={} kept={}",
         setjmps(&empty),
         setjmps(&kept)
+    );
+    // 分派表与 GC 作用域仍然跟着「块要不要帧」走
+    assert_eq!(
+        kept.matches("\n        case ").count(),
+        empty.matches("\n        case ").count() + 1,
+        "多出来的那个块没登记分派号"
+    );
+    assert_eq!(
+        kept.matches("lx_gc_scope_push();").count(),
+        empty.matches("lx_gc_scope_push();").count() + 1,
+        "空帧裁剪失效：空体也登记了 GC 作用域"
     );
 }
