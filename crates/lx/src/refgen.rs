@@ -495,6 +495,16 @@ static BUILTIN_METHODS: &[BuiltinRow] = &[
 ];
 
 /// `lx reference [-o 路径] [--check]`
+/// 读文本并统一成 LF。仓库在 Windows 上是 CRLF checkout，而词法分析给出的偏移
+/// 是按原始字节算的、`str::lines()` 又会把行尾的 `\r` 丢掉——不归一就会出现
+/// 「行号往前漂、文档注释抓到上一行」的怪现象（2026-12-15 windows CI 上
+/// `reference --check` 就这么红的：`core/char.lx` 的方法说明全变成 `—`）。
+fn read_text(path: &str) -> Result<String, String> {
+    std::fs::read_to_string(path)
+        .map(|s| s.replace("\r\n", "\n"))
+        .map_err(|e| format!("读不了 `{path}`: {e}"))
+}
+
 pub fn run(args: &[String]) -> u8 {
     let mut out_path = "docs/tutorial/22.reference.md".to_string();
     let mut check = false;
@@ -551,9 +561,8 @@ pub fn run(args: &[String]) -> u8 {
 
     if check {
         let existing = std::fs::read_to_string(&out_path).unwrap_or_default();
-        // Windows 的 checkout 默认 `core.autocrlf=true`，工作区的 .md 是 CRLF；
-        // 生成器写的是 LF。比之前先把行尾归一，否则 CI 上这条门禁按平台红绿不定
-        //（2026-12-14 实测 windows-latest 红、ubuntu/macos 绿）。
+        // 工作区的 .md 在 Windows 上是 CRLF（`core.autocrlf=true`），生成器写 LF。
+        // 比之前先把行尾归一，两侧口径一致（同 `read_text` 对输入的处理）。
         let existing = existing.replace("\r\n", "\n");
         if existing == md {
             println!("reference: {out_path} 与源码一致");
@@ -611,7 +620,7 @@ fn collect_core_methods(
 
     let mut result = Vec::new();
     for f in files {
-        let src = std::fs::read_to_string(&f).map_err(|e| format!("读不了 `{f}`: {e}"))?;
+        let src = read_text(&f)?;
         let mut diags = Vec::new();
         let tokens = lexer::lex(&src, &mut diags);
         let program = parser::parse_program(&tokens, &mut diags);
@@ -777,8 +786,8 @@ fn check_builtin_drift() -> Vec<String> {
     // 白名单的 `matches!(name, "n" | ...)`、嵌套 match 的 `"n" => Ty::…`。
     // 这里只做宽松核对：名字作为带引号的字符串在任一文件出现就算存在，
     // 目的仅是发现「整名被删/改名」这种大漂移，不追求精确到分支。
-    let mut src = std::fs::read_to_string("crates/lx/src/sema.rs").unwrap_or_default();
-    src.push_str(&std::fs::read_to_string("crates/lx/src/codegen.rs").unwrap_or_default());
+    let mut src = read_text("crates/lx/src/sema.rs").unwrap_or_default();
+    src.push_str(&read_text("crates/lx/src/codegen.rs").unwrap_or_default());
     let mut warns = Vec::new();
     for row in BUILTIN_GLOBALS.iter().chain(BUILTIN_METHODS.iter()) {
         let needle = format!("\"{}\"", row.name);
@@ -807,10 +816,8 @@ struct DiagGroup {
 /// 两处 LX 码会重叠（SPEC 到 LX0273，appendix 从 LX0201 起），按码去重：
 /// SPEC 里有的用 SPEC 版本（带章节、措辞权威），只在 appendix 出现的补进来。
 fn collect_diagnostics() -> Result<Vec<DiagGroup>, String> {
-    let spec = std::fs::read_to_string("docs/design/SPEC-CORE.md")
-        .map_err(|e| format!("读不了 SPEC-CORE.md: {e}"))?;
-    let appendix = std::fs::read_to_string("docs/tutorial/21.appendix.md")
-        .map_err(|e| format!("读不了 21.appendix.md: {e}"))?;
+    let spec = read_text("docs/design/SPEC-CORE.md")?;
+    let appendix = read_text("docs/tutorial/21.appendix.md")?;
     parse_diagnostics(&spec, &appendix)
 }
 
@@ -936,8 +943,7 @@ struct UsageSections {
 
 /// 读 `crates/lx/src/main.rs` 并抽出 `const USAGE` 里的三段。
 fn collect_usage_sections() -> Result<UsageSections, String> {
-    let src = std::fs::read_to_string("crates/lx/src/main.rs")
-        .map_err(|e| format!("读不了 main.rs: {e}"))?;
+    let src = read_text("crates/lx/src/main.rs")?;
     parse_usage_sections(&src)
 }
 
@@ -1105,6 +1111,19 @@ mod tests {
         } else {
             panic!("应是 impl 块");
         }
+    }
+
+    /// Windows 的 CRLF checkout：行尾必须归一，否则词法偏移与 `lines()` 错位，
+    /// 文档注释会抓到上一行（`core/char.lx` 的说明全变 `—`）。
+    #[test]
+    fn read_text_normalizes_crlf() {
+        let dir = std::env::temp_dir();
+        let path = dir.join(format!("lx_refgen_crlf_{}.txt", std::process::id()));
+        std::fs::write(&path, "a\r\nb\r\n").expect("写临时文件失败");
+        let got = read_text(&path.to_string_lossy()).expect("读临时文件失败");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(got, "a\nb\n");
+        assert!(!got.contains('\r'));
     }
 
     #[test]
