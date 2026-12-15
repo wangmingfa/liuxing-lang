@@ -1,6 +1,6 @@
 # Liuxing 核心语言规范：语法与类型系统
 
-**版本：** v0.51（v0.51 补 §6.19.6：`--split` 多单元下 core 的方法体只定义一次，切分器按整块处理跨行函数头与跨行注释；v0.50 补 §6.19.8 `char` 的 ASCII 层，`to_upper`/`to_lower` 随之改写为 lx；v0.49 补 §6.19.7 泛型目标 impl：`impl Vec<T>` 按接收者实例化、方法体的类型参数可用；v0.48 增 §6.19 预置标准库 `core`：`core/*.lx` 由 `include_str!` 内嵌、无条件注入在用户程序之前，`core` 为保留名（`LX0295`），优先级为用户 impl > core > 内建）；v0.47 增 §6.18 内建类型的 `impl`：`str`/`char`/`bool`/`i32`/`u32`/`i64`/`f64` 可写方法并同名覆盖内建方法，`self` 按值传，符号前缀 `lx_impl_{类型名}`；v0.46 增 §6.17 字符串解析与切分：`to_i32`/`to_i64`/`to_f64`、`chars`/`lines`/`split`；v0.45 增 §6.16 标量数值方法；v0.44 补运行时参数口径：GC 触发比较已提交字节、回收后按存活堆比例抬阈值（DESIGN §19.2），分配失败先回收重试一次再 panic，语言层不提供手动回收入口（§19.3，`gc.collect()` 一类名字是 `LX0206`），阈值初值与统计输出走 `LX_GC_THRESHOLD`/`LX_GC_STATS`；v0.43（v0.43 只改运行时口径，语法与类型系统不变：托管对象从"闭包环境"扩到字符串/`Vec`/`Map` 的数据缓冲，指向对象内部的视图指针由运行时自维护的对象起点二分索引解析回所属对象（不是 C 栈保守扫描），回收触发条件为堆字节预算；v0.42（v0.42 修正借用判定的两处口径：语句末尾拉伸限定在同一词法作用域、`for x in Vec` 按贯穿循环体的共享借用处理；v0.41 把 §6.15 的入口从 `Vec<T>` 扩到切片与 `Map`/`Set`（`keys()`/`values()`/`pairs()`、`Set::iter()`），急切组合子改由 `{data,len}` 句柄共用，`zip` 参数接受 `Vec` 或切片；v0.40 新增 §6.15 惰性迭代器链 `Iter<T>`：`Vec<T>::iter()` + 适配器 + 消费端，语法与类型系统口径见该节；v0.39 把 `u32` 从 `int32_t` 改为 `uint32_t`，是无符号语义的修正；v0.38 补齐四处代码生成覆盖：`for x in 数组`、`char ↔ u32` 互转、块值类型推断、闭包参数按形参推断，均无语义变化；v0.37 仅统一预置容器类型名大小写：`Vec<T>`、`Vec::new()`，无语义变化；v0.36 口径为 v0 已冻结，M3 借用/span/trait 约束/代码生成（含捕获闭包、泛型函数/struct/enum/方法单态化、方法自带泛型、块状 match 分支、if 作为值、关联函数、Vec<T>、切片、`Option`/`Result` 与 `?`、`Option`/`Result` 双向转换、`Result` 安全方法、`defer`、print/println；M4.1 闭包捕获变量堆提升，M4.2 `for`/`match` 绑定捕获提升，M4.3 闭包返回闭包类型推断，M4.4 字符串运行时，M4.5 模板插值/字符串切片，M4.6 `d` 模板编译期 dedent；v0.35 不再支持自由函数 `len(x)`，统一 `.len()`，数组也支持）已落地）
+**版本：** v0.53（v0.53 新增 §6.20 `expr or { … }`：值通道就地兜底，是 `match` 的糖——`Result<T,E>` 取 `Ok`、`Err` 进兜底块并隐式绑定 `e: E`，`Option<T>` 取 `Some`、`None` 进兜底块（不绑 `e`），兜底块类型必须等于成功载荷；`or` 升为关键字；v0.52 补 §6.14 第 5 条：`for i, v in xs` 双绑定循环头——第一个模式是下标（`usize`），第二个是元素；范围只产生一个值，不接受双绑定，报 LX0241；v0.51 补 §6.19.6：`--split` 多单元下 core 的方法体只定义一次，切分器按整块处理跨行函数头与跨行注释；v0.50 补 §6.19.8 `char` 的 ASCII 层，`to_upper`/`to_lower` 随之改写为 lx；v0.49 补 §6.19.7 泛型目标 impl：`impl Vec<T>` 按接收者实例化、方法体的类型参数可用；v0.48 增 §6.19 预置标准库 `core`：`core/*.lx` 由 `include_str!` 内嵌、无条件注入在用户程序之前，`core` 为保留名（`LX0295`），优先级为用户 impl > core > 内建）；v0.47 增 §6.18 内建类型的 `impl`：`str`/`char`/`bool`/`i32`/`u32`/`i64`/`f64` 可写方法并同名覆盖内建方法，`self` 按值传，符号前缀 `lx_impl_{类型名}`；v0.46 增 §6.17 字符串解析与切分：`to_i32`/`to_i64`/`to_f64`、`chars`/`lines`/`split`；v0.45 增 §6.16 标量数值方法；v0.44 补运行时参数口径：GC 触发比较已提交字节、回收后按存活堆比例抬阈值（DESIGN §19.2），分配失败先回收重试一次再 panic，语言层不提供手动回收入口（§19.3，`gc.collect()` 一类名字是 `LX0206`），阈值初值与统计输出走 `LX_GC_THRESHOLD`/`LX_GC_STATS`；v0.43（v0.43 只改运行时口径，语法与类型系统不变：托管对象从"闭包环境"扩到字符串/`Vec`/`Map` 的数据缓冲，指向对象内部的视图指针由运行时自维护的对象起点二分索引解析回所属对象（不是 C 栈保守扫描），回收触发条件为堆字节预算；v0.42（v0.42 修正借用判定的两处口径：语句末尾拉伸限定在同一词法作用域、`for x in Vec` 按贯穿循环体的共享借用处理；v0.41 把 §6.15 的入口从 `Vec<T>` 扩到切片与 `Map`/`Set`（`keys()`/`values()`/`pairs()`、`Set::iter()`），急切组合子改由 `{data,len}` 句柄共用，`zip` 参数接受 `Vec` 或切片；v0.40 新增 §6.15 惰性迭代器链 `Iter<T>`：`Vec<T>::iter()` + 适配器 + 消费端，语法与类型系统口径见该节；v0.39 把 `u32` 从 `int32_t` 改为 `uint32_t`，是无符号语义的修正；v0.38 补齐四处代码生成覆盖：`for x in 数组`、`char ↔ u32` 互转、块值类型推断、闭包参数按形参推断，均无语义变化；v0.37 仅统一预置容器类型名大小写：`Vec<T>`、`Vec::new()`，无语义变化；v0.36 口径为 v0 已冻结，M3 借用/span/trait 约束/代码生成（含捕获闭包、泛型函数/struct/enum/方法单态化、方法自带泛型、块状 match 分支、if 作为值、关联函数、Vec<T>、切片、`Option`/`Result` 与 `?`、`Option`/`Result` 双向转换、`Result` 安全方法、`defer`、print/println；M4.1 闭包捕获变量堆提升，M4.2 `for`/`match` 绑定捕获提升，M4.3 闭包返回闭包类型推断，M4.4 字符串运行时，M4.5 模板插值/字符串切片，M4.6 `d` 模板编译期 dedent；v0.35 不再支持自由函数 `len(x)`，统一 `.len()`，数组也支持）已落地）
 **项目：** Liuxing Programming Language（流星）  
 **命令名：** `lx`  
 **源文件扩展名：** `.lx`  
@@ -53,6 +53,8 @@
 | v0.45 | 标准库 S1：新增 §6.16 标量数值方法 `abs`/`min`/`max`/`clamp`/`pow`；同类型进出、无隐式提升，接收者只求值一次 |
 | v0.47 | 内建类型可写 `impl`：目标限 `str`/`char`/`bool`/`i32`/`u32`/`i64`/`f64`，方法可同名覆盖内建方法，`self` 按值传，C 符号前缀 `lx_impl_{类型名}`（§6.18） |
 | v0.46 | 标准库 S2：新增 §6.17 字符串 `to_i32`/`to_i64`/`to_f64`（严格整串解析，越界得 `None`）、`chars`（`Vec<u32>` 码点）、`lines`、`split`；临时 `Vec` 也能直接取 `.len()` |
+| v0.53 | 新增 §6.20 `expr or { … }` 就地兜底：后缀关键字、绑住前置整个表达式；`Result` 的兜底块隐式绑定 `e: E`，`Option` 不绑定；左侧不是 `Result`/`Option` 报 LX0308，兜底块类型不符按 `match` 分支口径报 LX0211；`or` 因此成为关键字 |
+| v0.52 | `for` 循环头支持双绑定 `for i, v in xs`：第一个模式是下标（`usize`），第二个是元素（可解构元组）；范围只产生一个值，不接受双绑定，报 LX0241（§6.14 第 5 条） |
 
 ---
 
@@ -116,7 +118,7 @@
 let   mut    fn     struct  enum    impl    trait   copy
 mod   use    pub    const   defer   return  if      else
 match while  loop   for     in      break   continue
-true  false  self   as
+true  false  self   as      or
 ```
 
 保留字（v0 不可作为标识符使用，也不产生语法）：`dyn`、`move`、`ref`、`where`、`async`、`await`、`unsafe`。
@@ -226,7 +228,7 @@ continue_stmt= "continue" [ ";" ] ;
 loop_stmt    = while_stmt | loop_while | for_stmt ;
 while_stmt   = "while" expr block ;
 loop_while   = "loop" block ;
-for_stmt     = "for" pattern "in" expr block ;
+for_stmt     = "for" [ pattern "," ] pattern "in" expr block ;
 expr_stmt    = expr [ ";" ] ;
 
 place        = path { "." ident | "[" expr "]" } ;
@@ -237,7 +239,8 @@ place        = path { "." ident | "[" expr "]" } ;
 ## 3.3 表达式
 
 ```ebnf
-expr         = range_expr ;
+expr          = fallback_expr ;
+fallback_expr = range_expr { "or" block } ;   // 就地兜底（§6.20）
 range_expr   = or_expr [ ( ".." | "..=" ) or_expr ] ;
 or_expr      = and_expr { "||" and_expr } ;
 and_expr     = cmp_expr { "&&" cmp_expr } ;
@@ -645,6 +648,7 @@ typedef struct lx_str { const char *data; int64_t len; } lx_str;
 2. `u32` 落地为 `uint32_t`（无符号 32 位），`println` 用 `%u`；无后缀整数字面量跟随期望宽度，`u32` 上下文里的 `1` 也是 `u32`，二元运算两侧同宽。`char` 与 `u32` 的 `as` 互转：`'A' as u32` 生成 `((uint32_t)'A')`，`u32 as char` 生成 `((char)x)`；`as` 的目标类型为 `char` 时不再报 LX0251。
 3. 块表达式作为值：`let x = { …; expr }` 在没有标注类型时，块值类型取尾表达式的类型；生成 `__extension__ ({ … })`，与 `match` 作值的表示一致。
 4. 闭包字面量作实参：实参按被调形参的 `fn(T): U` 类型传入期望类型；闭包参数未标注时逐个取期望类型的 `params[i]`，因此 `apply((x) => x + 1, 4)` 合法，不再要求写成 `(x: i32)`。
+5. `for i, v in xs` 双绑定循环头：第一个模式是**下标**，类型 `usize`（与 `len()` / `enumerate()` 的下标同口径，也与 `for i in 0..v.len()` 的循环变量一致）；第二个模式是**元素**，照常支持元组解构、通配符与嵌套。它与 `for (k, v) in m.pairs()` 不是一回事：后者拆的是「元素本身是元组」，这里拆的是「下标 + 元素」。定长数组与 `Vec`/切片按索引遍历，计数器 `__iN` 的当前值即下标；惰性迭代器本身不带序号，另开一个 `int64_t` 计数器，先绑下标再推进。范围只产生一个值，不接受双绑定，报 LX0241。
 
 ## 6.15 惰性迭代器链 `Iter<T>`（B9.2 / B9.2c）
 
@@ -754,6 +758,32 @@ impl i32 {
 6. **与 `--split` 的关系（C14.1）**：core 的 `impl` 方法体跟用户代码一样带单元标记，整个程序里只定义一次——目标类型是内建类型（`impl str`）的落在包根单元，`impl Vec<T>` 的单态化实例落在 `*inst*` 单元，多单元链接不出现重复符号。切分器按行首形状识别 C 构造，因此把**跨行函数头**与**跨行注释**整块处理（注释里的 `=`/`;` 不参与声明判断），runtime 的 `lx_rt.h` 只放声明与类型。
 7. **泛型目标 impl（S5）**：`impl Vec<T>` / `impl Map<K,V>` 的方法按接收者的具体类型实参单态化：`Vec<i32>` 上的方法生成符号 `lx_impl_Vec__i32_{方法}`，方法体里的 `T` 由 impl 的类型参数代入，`Option<T>` 等泛型返回类型随之实例化；方法体内的类型注解（如 `let out: Vec<T> = Vec::new()`）可用 impl 带来的类型参数。声明阶段目标里的形参名（`impl Vec<T>` 的 `T`、`impl Vec<i32>` 的 `i32`）一律按类型参数处理。限制：方法不能自带泛型参数（`LX0250`）；接收者按值传（与内建类型 impl 一致）；改内容的方法（`reverse`/`sort`/`insert`/`remove`）需要元素可复制或可比较，泛型目标上表达不了这类约束，暂不提供。
 8. **`char` 的 ASCII 层（S6）**：`core/char.lx` 用 `impl char` 提供 `is_ascii` / `is_ascii_digit` / `is_ascii_lowercase` / `is_ascii_uppercase` / `is_ascii_alphabetic` / `is_ascii_alphanumeric` / `is_ascii_whitespace` / `to_ascii_lower` / `to_ascii_upper` / `to_digit(radix)`。`to_digit` 对标 Rust 同名方法：结果必须小于 `radix` 才算命中，`radix == 0` 一律 `None`；`radix > 36` 这里不 panic（Rust 会），因为数字值本来 ≤ 35，结果与按 36 算一致。`char` 是有符号单字节，实现统一用 `(self as u32) & 0xFF` 取无符号值；空白集与 `trim` 一致（空格 / `\t` / `\n` / `\r`）。`core/str.lx` 的 `to_upper` / `to_lower` 由此改写成 lx（`to_string(char)` 走运行库 `lx_str_from_char`）。
+
+## 6.20 `expr or { … }`：值通道就地兜底
+
+`or` 是**后缀关键字**，绑住它前面整个表达式（比 `..` 还松），右侧必须是一个块：
+
+```lx
+let n = path.to_i32() or { 0 }
+let cfg = read_config(p) or {
+    println("读配置失败：" + e)
+    Config::default()
+}
+```
+
+1. **语义**：`expr` 是 `Result<T, E>` 时取 `Ok` 载荷、`Err` 时求值兜底块；是 `Option<T>` 时取 `Some` 载荷、`None` 时求值兜底块。整体类型恒为 `T`。
+2. **绑定**：`Result` 的兜底块隐式绑定 `e: E`（`Err` 的载荷）；`Option` 不绑定（`None` 没有载荷，块里写 `e` 报 `LX0206` 未定义名字）。
+3. **实现**：sema 与 codegen 各自把 `OrElse` 展开成等价 `match` 再走既有路径——`match` 的代码生成一行未改，`or` 不是新控制流：
+
+```lx
+match read_config(p) {
+    Result::Ok(v) => v,
+    Result::Err(e) => { println("读配置失败：" + e); Config::default() },
+}
+```
+
+4. **诊断**：左侧不是 `Result`/`Option` 报 `LX0308`；兜底块类型与 `T` 不一致按 `match` 分支口径报 `LX0211`（文案「各分支类型不一致：期望 X，实际 Y」）。
+5. **与 `?` 的分工**：`?` 是「我也处理不了，往上抛」；`or { }` 是「就地降级、不往上抛」，也不需要函数返回 `Result`——`fn main` 里可以直接用。
 
 # 7. 语句
 
@@ -1143,7 +1173,7 @@ Source → Lexer → Parser → AST
 | LX0238 | `Vec` 类型实参个数不对 | §4.1 |
 | LX0239 | 数组长度不是整数字面量 | §4.1 |
 | LX0240 | `break`/`continue` 不在循环内 | §8.4 |
-| LX0241 | 元组模式形状不匹配 | §8.3 |
+| LX0241 | 元组模式形状不匹配；`for i, v in` 双绑定要 2 个值而范围只给 1 个 | §8.3 |
 | LX0242 | 变体模式的字段个数不对 | §8.3 |
 | LX0243 | `self` 出现在方法外 | §4.3 |
 | LX0244 | 该类型不是 Copy/Share，不能直接比较 | §4.4 |

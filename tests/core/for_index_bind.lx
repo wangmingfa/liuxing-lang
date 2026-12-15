@@ -1,0 +1,118 @@
+// tests/core/for_index_bind.lx：`for i, v in xs` 双绑定循环头（下标 + 元素）。
+//
+// 与 `for (k, v) in ...` 的元组解构是两回事：元组模式拆的是「元素本身是元组」，
+// 这里拆的是「下标 + 元素」。下标类型统一 `usize`（与 `len()` / `enumerate()`
+// 同口径，也与 `for i in 0..v.len()` 一致）。
+//
+// 覆盖：Vec / 定长数组 / 切片 / 惰性迭代器 / iter_mut 就地改 / 元组元素 /
+// 结构体元素 / 下标通配符 / break-continue / 闭包捕获下标 / 嵌套同名遮蔽。
+// 输出固定在 crates/lx/tests/core_std.rs 的 `for_index_bind_matches_expectation`。
+// Map 遍历按桶序、不保证插入顺序，所以 Map 那段只做与顺序无关的累加。
+
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+fn main() {
+    // 1. Vec：下标 + 元素
+    let mut v: Vec<i32> = Vec::new()
+    v.push(10)
+    v.push(20)
+    v.push(30)
+    for i, x in v {
+        println(i)
+        println(x)
+    }
+
+    // 2. 定长数组
+    for i, x in [7, 8, 9] {
+        println(i)
+        println(x)
+    }
+
+    // 3. 切片（借用遍历，不消费源）
+    let mut w: Vec<i32> = Vec::new()
+    w.push(1)
+    w.push(2)
+    w.push(3)
+    for i, x in &w[0..2] {
+        println(i)
+        println(x)
+    }
+    println(w.len())
+
+    // 4. 惰性迭代器
+    for i, x in w.iter() {
+        println(i)
+        println(x)
+    }
+
+    // 5. iter_mut：下标照旧，元素就地改
+    for i, x in w.iter_mut() {
+        *x = *x + 100
+    }
+    println(w[0])
+    println(w[1])
+    println(w[2])
+
+    // 6. 元素本身是元组：Map.pairs()（桶序无关，只累加）
+    let mut m: Map<i32, i32> = Map::new()
+    m.insert(1, 10)
+    m.insert(2, 20)
+    m.insert(3, 30)
+    let mut ksum: i32 = 0
+    let mut vsum: i32 = 0
+    let mut isum: usize = 0
+    for i, (k, val) in m.pairs() {
+        ksum += k
+        vsum += val
+        isum += i
+    }
+    println(ksum)
+    println(vsum)
+    println(isum)
+
+    // 7. 元素是结构体
+    let ps = [Point { x: 1, y: 2 }, Point { x: 3, y: 4 }]
+    for i, p in ps {
+        println(i)
+        println(p.x)
+    }
+
+    // 8. 下标通配符：只要元素
+    for _, x in w {
+        println(x)
+    }
+
+    // 9. break / continue：下标参与判断
+    let mut acc: i32 = 0
+    for i, x in w {
+        if i == 1 {
+            continue
+        }
+        if i == 2 {
+            break
+        }
+        acc += x
+    }
+    println(acc)
+
+    // 10. 闭包捕获下标
+    for i, x in w {
+        let f = (a: i32): i32 => a
+        println(f(x))
+        println(i)
+    }
+
+    // 11. 嵌套循环同名遮蔽：内层下标从 0 重新数
+    let mut pairs: i32 = 0
+    for i, x in w {
+        for i, y in w {
+            if i == 0 {
+                pairs += x + y
+            }
+        }
+    }
+    println(pairs)
+}

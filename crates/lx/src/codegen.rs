@@ -745,6 +745,10 @@ fn unwind_reads(e: &Expr, in_defer: bool, out: &mut UnwindReads) {
                 unwind_reads(&a.body, in_defer, out);
             }
         }
+        ExprKind::OrElse { operand, block } => {
+            unwind_reads(operand, in_defer, out);
+            unwind_block(block, in_defer, out);
+        }
         // 闭包体是另一个函数的代码：里面的外层名字走的是捕获堆单元，
         // 那条路长的限定符只在单元指针上（见 `cell_decl`）。
         // 关键是 `in_defer` 要传下去：在 defer 体里建、在 defer 体里调的闭包
@@ -10811,7 +10815,12 @@ static void __N___clear(__N__ *m) {
                 let _ = writeln!(s, "{}}}", self.indent());
                 let _ = writeln!(s, "{}lx_brk_{}: ;", self.indent(), brk_id);
             }
-            StmtKind::For { pat, iter, body } => {
+            StmtKind::For {
+                pat,
+                index_pat,
+                iter,
+                body,
+            } => {
                 // `for x in 数组`（含数组字面量）：长度编译期已知，数组表达式在 C 里退化为首元素指针
                 if let Some(CTy::Array(elem, Some(n))) = self.peek_ty(iter) {
                     let elem = *elem;
@@ -10835,6 +10844,12 @@ static void __N___clear(__N__ *m) {
                     let saved_var_cell = self.var_cell.clone();
                     let init = format!("{}[{}]", ptr, idx);
                     let indent = format!("{}    ", self.indent());
+                    // 双绑定：下标就是循环计数器的当前值（体内 `__i{id}` 即本轮序号）。
+                    if let Some(ip) = index_pat {
+                        if !self.bind_for_pat(&mut s, ip, &CTy::I64, &idx, &indent, st.span) {
+                            return s;
+                        }
+                    }
                     if !self.bind_for_pat(&mut s, pat, &elem, &init, &indent, st.span) {
                         return s;
                     }
@@ -10865,6 +10880,11 @@ static void __N___clear(__N__ *m) {
                     let h = format!("__h{id}");
                     let e = elem.c();
                     let _ = writeln!(s, "{}{hn} {h} = {b};", self.indent());
+                    // 迭代器本身不带序号，双绑定要另开一个计数器。
+                    let idx = format!("__i{id}");
+                    if index_pat.is_some() {
+                        let _ = writeln!(s, "{}int64_t {idx} = 0;", self.indent());
+                    }
                     let _ = writeln!(s, "{}for (;;) {{", self.indent());
                     let _ = writeln!(
                         s,
@@ -10876,6 +10896,13 @@ static void __N___clear(__N__ *m) {
                     let saved_var_cell = self.var_cell.clone();
                     let init = format!("__x{id}");
                     let indent = format!("{}    ", self.indent());
+                    // 先绑下标（读到的是本轮序号），再推进计数器。
+                    if let Some(ip) = index_pat {
+                        if !self.bind_for_pat(&mut s, ip, &CTy::I64, &idx, &indent, st.span) {
+                            return s;
+                        }
+                        let _ = writeln!(s, "{indent}{idx} += 1;");
+                    }
                     if !self.bind_for_pat(&mut s, pat, &elem, &init, &indent, st.span) {
                         return s;
                     }
@@ -10937,6 +10964,12 @@ static void __N___clear(__N__ *m) {
                     let saved_var_cell = self.var_cell.clone();
                     let init = format!("(({} *){}.data)[{}]", elem.c(), tmp, idx);
                     let indent = format!("{}    ", self.indent());
+                    // 双绑定：下标就是循环计数器的当前值。
+                    if let Some(ip) = index_pat {
+                        if !self.bind_for_pat(&mut s, ip, &CTy::I64, &idx, &indent, st.span) {
+                            return s;
+                        }
+                    }
                     if !self.bind_for_pat(&mut s, pat, &elem, &init, &indent, st.span) {
                         return s;
                     }
@@ -10949,6 +10982,15 @@ static void __N___clear(__N__ *m) {
                     self.env = saved_env;
                     self.var_expr = saved_var_expr;
                     self.var_cell = saved_var_cell;
+                    return s;
+                }
+                // 范围只产生一个值，双绑定在语义阶段已报错（LX0241），这里兜一道。
+                if index_pat.is_some() {
+                    self.err(
+                        "LX0251",
+                        "代码生成暂不支持范围上的 `for i, v in` 双绑定",
+                        st.span,
+                    );
                     return s;
                 }
                 let (lo, hi, inclusive) = match &iter.kind {
@@ -11724,6 +11766,13 @@ static void __N___clear(__N__ *m) {
             },
             ExprKind::If { then_block, .. } => self.peek_block_tail(then_block),
             ExprKind::Match { arms, .. } => arms.first().and_then(|a| self.peek_ty(&a.body)),
+            // `or` 的值类型就是操作数成功分支的载荷（`Result<T, E>`/`Option<T>` 的 T）
+            ExprKind::OrElse { operand, .. } => match self.peek_ty(operand) {
+                Some(CTy::Named(oname)) => {
+                    self.inst_args.get(&oname).and_then(|a| a.first().cloned())
+                }
+                _ => None,
+            },
             ExprKind::Block(b) => self.peek_block_tail(b),
             _ => None,
         }
@@ -11910,10 +11959,18 @@ static void __N___clear(__N__ *m) {
                     self.free_vars_block(body, bound, out);
                 }
                 StmtKind::Loop(body) => self.free_vars_block(body, bound, out),
-                StmtKind::For { pat, iter, body } => {
+                StmtKind::For {
+                    pat,
+                    index_pat,
+                    iter,
+                    body,
+                } => {
                     self.free_vars(iter, bound, out);
                     let mut names = Vec::new();
                     Self::collect_pat_names(pat, &mut names);
+                    if let Some(ip) = index_pat {
+                        Self::collect_pat_names(ip, &mut names);
+                    }
                     for n in names {
                         if !bound.iter().any(|b| b == &n) {
                             bound.push(n);
@@ -11960,8 +12017,16 @@ static void __N___clear(__N__ *m) {
                     self.collect_let_names_block(body, out);
                 }
                 StmtKind::Loop(body) => self.collect_let_names_block(body, out),
-                StmtKind::For { pat, iter, body } => {
+                StmtKind::For {
+                    pat,
+                    index_pat,
+                    iter,
+                    body,
+                } => {
                     Self::collect_pat_names(pat, out);
+                    if let Some(ip) = index_pat {
+                        Self::collect_pat_names(ip, out);
+                    }
                     self.collect_let_names_expr(iter, out);
                     self.collect_let_names_block(body, out);
                 }
@@ -14490,6 +14555,41 @@ static void __N___clear(__N__ *m) {
                 expected.cloned(),
                 e.span,
             ),
+            ExprKind::OrElse { operand, block } => {
+                // `expr or { … }` 零新增 codegen：按操作数类型展开成 `match`
+                // 再走既有路径（§6.2）。base 只能从实例化后的名义类型反推，
+                // 类型靠 peek_ty（不产出代码）。
+                let base = match self.peek_ty(operand) {
+                    Some(CTy::Named(oname)) => match self.inst_base.get(&oname).cloned() {
+                        Some(b) if b == "Result" => Some(OrBase::Result),
+                        Some(b) if b == "Option" => Some(OrBase::Option),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let Some(base) = base else {
+                    self.err(
+                        "LX0308",
+                        "`or` 的左侧必须是 Result 或 Option（代码生成拿不到类型实参）",
+                        e.span,
+                    );
+                    return ("0".into(), Some(CTy::I32));
+                };
+                // 值类型直接取操作数成功分支的载荷：兜底块里可能只有
+                // `return`/`break`（类型是 `!`），match 发射那一刻拿不到
+                // 结果类型，而声明侧（`let` 推断）要的就是这里的 T。
+                let vt = match self.peek_ty(operand) {
+                    Some(CTy::Named(oname)) => self
+                        .inst_args
+                        .get(&oname)
+                        .and_then(|a| a.first().cloned())
+                        .unwrap_or(CTy::Unit),
+                    _ => CTy::Unit,
+                };
+                let m = desugar_or((**operand).clone(), block.clone(), base, e.span);
+                let (code, _) = self.expr(&m);
+                return (code, Some(vt));
+            }
             ExprKind::Call { callee, args } => self.call(callee, args, e.span, expected.cloned()),
             other => {
                 let _ = other;

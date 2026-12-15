@@ -299,7 +299,8 @@ fn derive_eq_rejects_fields_the_backend_cannot_compare() {
         ("ref", "r: &i32", "&i32"),
     ] {
         let src = format!("#[derive(Eq)]\nstruct P {{ {field} }}\nfn main() {{}}\n");
-        let stderr = check_diag(name, &src);
+        let tmp = format!("eq-{name}");
+        let stderr = check_diag(&tmp, &src);
         assert!(
             stderr.contains("LX0244") && stderr.contains("派生相等比较") && stderr.contains(ty),
             "{name} stderr：{stderr}"
