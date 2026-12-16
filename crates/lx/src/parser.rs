@@ -1007,13 +1007,24 @@ impl Parser<'_, '_> {
             {
                 self.bump();
                 let name = self.ident("关联类型名")?;
+                let mut bounds = Vec::new();
+                if self.eat(&Tok::Colon) {
+                    bounds.push(self.path()?);
+                    while self.eat(&Tok::Plus) {
+                        bounds.push(self.path()?);
+                    }
+                }
                 let default = if self.eat(&Tok::Eq) {
                     Some(self.ty()?)
                 } else {
                     None
                 };
                 self.eat(&Tok::Semi);
-                assocs.push(AssocDecl { name, default });
+                assocs.push(AssocDecl {
+                    name,
+                    default,
+                    bounds,
+                });
                 continue;
             }
             self.expect(Tok::Fn, "`fn`")?;

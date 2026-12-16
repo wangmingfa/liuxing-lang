@@ -565,6 +565,8 @@ pub struct Codegen {
     subst: HashMap<String, CTy>,
     /// 当前 impl 块的关联类型绑定：关联类型名 -> 具体 CTy。`Self::Item` 按此回落。
     assoc_cty: HashMap<String, CTy>,
+    /// trait 关联类型默认绑定：trait 名 -> 关联类型名 -> 默认类型。impl 省略绑定时回落。
+    trait_assoc_defaults: HashMap<String, HashMap<String, Type>>,
     out: String,
     lambdas: Vec<(String, String, String)>,
     closure_types: Vec<String>,
@@ -1207,6 +1209,7 @@ fn generate_inner(
         mono_bodies: Vec::new(),
         subst: HashMap::new(),
         assoc_cty: HashMap::new(),
+        trait_assoc_defaults: HashMap::new(),
         out: String::new(),
         lambdas: Vec::new(),
         closure_types: Vec::new(),
@@ -1979,6 +1982,14 @@ impl Codegen {
                 defaults.insert(m.name.clone(), decl);
             }
             self.trait_defaults.insert(t.name.clone(), defaults);
+            let mut assoc_defaults = HashMap::new();
+            for a in &t.assocs {
+                if let Some(d) = &a.default {
+                    assoc_defaults.insert(a.name.clone(), d.clone());
+                }
+            }
+            self.trait_assoc_defaults
+                .insert(t.name.clone(), assoc_defaults);
         }
 
         for item in &prog.items {
@@ -1988,6 +1999,22 @@ impl Codegen {
             for ab in &b.assocs {
                 if let Some(c) = self.cty_of(&ab.ty) {
                     assoc_map.insert(ab.name.clone(), c);
+                }
+            }
+            // trait 上有默认绑定时，impl 省略的关联类型回落默认类型。
+            let assoc_defs: Vec<(String, Type)> = b
+                .trait_path
+                .as_ref()
+                .and_then(|p| p.last())
+                .and_then(|tr| self.trait_assoc_defaults.get(tr))
+                .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                .unwrap_or_default();
+            for (name, d) in assoc_defs {
+                if assoc_map.contains_key(&name) {
+                    continue;
+                }
+                if let Some(c) = self.cty_of(&d) {
+                    assoc_map.insert(name, c);
                 }
             }
             let saved_assoc = std::mem::replace(&mut self.assoc_cty, assoc_map.clone());

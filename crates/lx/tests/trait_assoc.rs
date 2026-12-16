@@ -6,6 +6,8 @@
 //! - 同一 trait 多个 impl 绑定不同类型（i32 / f64 / str），互不串台
 //! - 负向：impl 缺关联类型报 LX0253；绑定了 trait 上不存在的关联类型报 LX0254
 //! - 收尾：默认方法体内部 `Self::Item`（含 `Vec<Self::Item>`）回落；泛型 impl 绑 `Item = T`
+//! - 关联类型默认绑定：trait `type Item = T` 给默认，impl 省略回落、显式覆盖
+//! - 关联类型界限：`type Item: Copy`，impl 绑定时校验具体类型满足 Copy；不满足报 LX0255
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -76,4 +78,37 @@ fn default_body_assoc_fallback_and_generic_impl() {
     assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
     // 两个具体 impl 的默认体互不串台（7 / 2.5）；泛型 impl `Item = T` 单态化成 9 / hi。
     assert_eq!(stdout, "7\n2.5\n9\nhi\n", "stderr:\n{stderr}");
+}
+
+#[test]
+fn assoc_default_binding_fallback_and_override() {
+    let entry = repo_root().join("tests/core/trait_assoc_default.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = run_lx(&["run", entry.to_str().unwrap()]);
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    // IntBox 省略绑定回落默认 i32（7）；FltBox 显式覆盖为 f64（2.5）。
+    assert_eq!(stdout, "7\n2.5\n", "stderr:\n{stderr}");
+}
+
+#[test]
+fn assoc_bound_copy_checked() {
+    let entry = repo_root().join("tests/core/trait_assoc_bound.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = run_lx(&["run", entry.to_str().unwrap()]);
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert_eq!(stdout, "5\n", "stderr:\n{stderr}");
+}
+
+#[test]
+fn assoc_bound_copy_rejected_for_non_copy() {
+    let src = "trait Holder {\n    type Item: Copy\n    fn get(&self): Self::Item\n}\n\nstruct Num { v: i32 }\n\nimpl Holder for Num {\n    type Item = Vec<i32>\n    fn get(&self): Self::Item { Vec::new() }\n}\n\nfn main() {}\n";
+    let stderr = check_diag("bound", src);
+    assert!(stderr.contains("LX0255"), "stderr：{stderr}");
+    assert!(stderr.contains("Item"), "stderr：{stderr}");
 }
