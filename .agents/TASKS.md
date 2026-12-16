@@ -18,7 +18,6 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| fix(ci)：Windows「单元测试」挂 `closure_tail_unit_calls_are_emitted_as_statements`——根因 `lx_ffi_last_error()` 在 `_WIN32` 分支把 `_errno()` 指针直接 `(int32_t)` 转换，MinGW 报 `-Wpointer-to-int-cast`，测试把 warning 当失败；改解引用 `(int32_t)(*_errno())`，与其他平台一致 | workbuddy-agent | fix/ci-windows-errno-cast | 12-16 22:57 | `crates/lx/src/codegen.rs` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -101,6 +100,7 @@
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
+| fix(ci)：Windows「单元测试」挂 `closure_tail_unit_calls_are_emitted_as_statements`——根因 codegen 内嵌 runtime 的 `lx_ffi_last_error()` 在 `_WIN32` 分支把 `_errno()`（MinGW/MSVC 返回 `int*`）直接 `(int32_t)` 转换，既把地址截断当 errno 返回（语义错），又触发 `-Wpointer-to-int-cast`，测试对 stderr 的 `!contains("warning:")` 断言令 warning 即失败；macOS/Linux 分支本就解引用，仅 Windows 漏。改 `(int32_t)(*_errno())` 三分支一致，新增 codegen 单测锁生成 C 文本（本地 clang 看不到 Windows 分支）；README 计数按实跑校正 1048（675+373）。main 基线门禁 1048 passed / docs verify（clang + CC=gcc）/ reference / 双 fmt 全绿，新 CI run `49829729226` 已触发 | workbuddy-agent | fix/ci-windows-errno-cast | 12-16 | `561cd9f` |
 | FFI 阶段 11：回调函数指针边界补齐——`extern fn` 返回位置允许 `fn mut(...): ...`（C ABI 与 `fn` 相同，lx 按独占句柄语义：绑定可变变量调用、不可复制/共享；参数/返回白名单与 LX0321 不变）；验证 C 返回函数指针（`fn`/`fn mut`）可直接传入 `ffi_cb_keep` 保活为 `FfiCallback` 句柄（存入 C 全局回调、GC 压力后跨调用、清理释放），不再有裸指针回包 API 缺口；新增 2 例（FFI 共 54 例），阶段 3 负向用例改为 `fn mut(Vec<i32>)` 白名单校验；阶段 11 设计稿、教程 23.1/23.6/23.7、DESIGN/FFI 总稿进展、阶段 5/10 设计稿边界更新、`examples/ffi_fn_pointer_boundaries.lx`、`tests/core/ffi_fn_pointer_boundaries.lx`；六条门禁全绿（52 套件） | loomy | `feat/ffi-stage11` | 12-16 | `eb8f773` |
 | FFI 阶段 10：C 返回 `Vec<T>`——`extern fn` 返回位置按值接收视图结构体 `{const void *data; int64_t len;}`（C 原型用 `lx_ffi_vec_view`），退出阻塞期后立即深拷贝进 lx 托管 Vec（GC 开启 `lx_gc_alloc` + `lx_gc_keep`）；元素白名单同阶段 8（标量/Ptr/纯标量 struct），`Vec<str>`/嵌套/非纯标量 struct 元素与回调返回 Vec 报 LX0321；空视图得空 Vec，`len<0`/`len>0 && data==NULL`/长度溢出 panic 终止；返回切片仍拒；新增 2 正向 + 1 失败 + 1 负向组（FFI 共 52 例，含 GC 压力保活、返回后 push、C 改源不影响拷贝）；阶段 10 设计稿、教程 23.1/23.2/23.7、DESIGN/FFI 总稿进展、阶段 8/9 设计稿边界更新、`examples/ffi_vec_return.lx`、`tests/core/ffi_vec_return.lx`；六条门禁全绿（52 套件） | loomy | `feat/ffi-stage10` | 12-16 | `87bd7b7` |
 | FFI 阶段 9：切片借用映射——`extern fn` 形参 `&[T]`/`&mut [T]` 标 `borrow` 时展开为 C `T const *`/`T *` + `int64_t len`（元素限标量/Ptr/纯标量 struct，`&[T]` 生成 const 指针、`&mut [T]` 生成可写指针，调用前 `lx_gc_keep(data)` 保活底层缓冲、不移动；缺标注 LX0322、owned LX0319、非法元素/返回切片/回调形参切片报 LX0321）；新增 2 正向 + 1 负向组（FFI 共 48 例，覆盖数组/Vec 切片、区间/空切片、`&mut [i32]` 原地填充、`f64`/`Ptr`/`Point` 元素、C 回调触发 GC 压力下缓冲保活）；阶段 9 设计稿、教程 23.1/23.2/23.7、DESIGN/FFI 总稿进展、`examples/ffi_slice_borrow.lx`、`tests/core/ffi_slice_borrow.lx`；六条门禁全绿（52 套件） | loomy | `feat/ffi-stage9` | 12-16 | `75f02bf` |
