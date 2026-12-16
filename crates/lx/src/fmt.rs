@@ -232,6 +232,8 @@ enum Kind {
     PathSep,
     Dot,
     Question,
+    /// `~`：命名参数标签，贴住前面的标识符（`gap~: i32`）
+    Tilde,
     /// `->`（lexer 产出相邻的 `-` `>`，这里合并）
     Arrow,
     /// 需要两侧空格的运算符
@@ -287,6 +289,7 @@ fn kind_of(t: &Tok) -> Kind {
         Tok::ColonColon => Kind::PathSep,
         Tok::Dot => Kind::Dot,
         Tok::Question => Kind::Question,
+        Tok::Tilde => Kind::Tilde,
         Tok::Pub => Kind::Pub,
         Tok::Return
         | Tok::Break
@@ -419,6 +422,7 @@ fn space_between(prev: &Atom, cur: &Atom) -> bool {
             | Kind::PathSep
             | Kind::Dot
             | Kind::Question
+            | Kind::Tilde
     ) {
         return false;
     }
@@ -428,6 +432,8 @@ fn space_between(prev: &Atom, cur: &Atom) -> bool {
     }
     match prev.kind {
         Kind::Open | Kind::PathSep | Kind::Dot => return false,
+        // `gap~: i32`：`~` 后接冒号已由上面的 cur 规则吃掉，其余情形留空格
+        Kind::Tilde => return true,
         Kind::BraceOpen => return cur.kind != Kind::BraceClose,
         Kind::Comma | Kind::Semi | Kind::Colon => return true,
         // 运算符之后：一元贴住（`-1`、`*r`），二元留空格，行首无法判定时保留原样。

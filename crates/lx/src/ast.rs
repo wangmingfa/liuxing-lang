@@ -135,6 +135,10 @@ pub struct Param {
     pub ty: Option<Type>,
     /// 形参名字（或 `self` 接收者）在源码里的位置，诊断用它定箭头
     pub span: Span,
+    /// `name~: T`：该形参是命名参数（P2=B：有 `~` 的函数，实参必须全命名）
+    pub label: bool,
+    /// `name~: T = expr`：缺省实参表达式；`None` 表示无默认值
+    pub default: Option<Box<Expr>>,
 }
 
 #[derive(Debug, Clone)]
@@ -424,6 +428,66 @@ impl Expr {
     }
 }
 
+/// 把表达式印回一行源码：文档生成器展示形参默认值用（`gap~: i32 = 8`）。
+///
+/// 只覆盖默认值里实际会出现的形态（字面量、路径、调用、二元/一元、字段、元组、
+/// 数组、结构体字面量、`?`）；其余形态退化成 `…`，不为了排版去实现完整打印器。
+pub fn expr_text(e: &Expr) -> String {
+    match &e.kind {
+        ExprKind::Int { raw, suffix } => match suffix {
+            Some(s) => format!("{raw}{s}"),
+            None => raw.clone(),
+        },
+        ExprKind::Float(raw) => raw.clone(),
+        ExprKind::Str(s) => format!("{s:?}"),
+        ExprKind::Char(c) => format!("{c:?}"),
+        ExprKind::Byte(b) => format!("b{}", char::from(*b).escape_default()),
+        ExprKind::Bool(b) => b.to_string(),
+        ExprKind::Path(p) => p.join("::"),
+        ExprKind::SelfExpr => "self".to_string(),
+        ExprKind::Unary { op, expr } => format!("{}{}", op.text(), expr_text(expr)),
+        ExprKind::Binary { op, lhs, rhs } => {
+            format!("{} {} {}", expr_text(lhs), op.text(), expr_text(rhs))
+        }
+        ExprKind::Group(inner) => format!("({})", expr_text(inner)),
+        ExprKind::Call { callee, args, .. } => {
+            let parts: Vec<String> = args.iter().map(expr_text).collect();
+            format!("{}({})", expr_text(callee), parts.join(", "))
+        }
+        ExprKind::Field { base, name } => format!("{}.{name}", expr_text(base)),
+        ExprKind::Index { base, index } => {
+            format!("{}[{}]", expr_text(base), expr_text(index))
+        }
+        ExprKind::Tuple(xs) => {
+            let parts: Vec<String> = xs.iter().map(expr_text).collect();
+            if xs.len() == 1 {
+                format!("({},)", parts[0])
+            } else {
+                format!("({})", parts.join(", "))
+            }
+        }
+        ExprKind::Array(xs) => {
+            let parts: Vec<String> = xs.iter().map(expr_text).collect();
+            format!("[{}]", parts.join(", "))
+        }
+        ExprKind::StructLit { path, fields, rest } => {
+            let mut parts: Vec<String> = fields
+                .iter()
+                .map(|f| match &f.value {
+                    Some(v) => format!("{}: {}", f.name, expr_text(v)),
+                    None => f.name.clone(),
+                })
+                .collect();
+            if rest.is_some() {
+                parts.push("..".to_string());
+            }
+            format!("{} {{ {} }}", path.join("::"), parts.join(", "))
+        }
+        ExprKind::Try(inner) => format!("{}?", expr_text(inner)),
+        _ => "…".to_string(),
+    }
+}
+
 /// `expr or { … }` 的两种操作数形态。类型在 sema / codegen 各自的位置才知道，
 /// 所以展开函数由调用方指定，展开结果是一棵普通的 `match`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -508,6 +572,9 @@ pub enum ExprKind {
     Call {
         callee: Box<Expr>,
         args: Vec<Expr>,
+        /// 命名实参标记，与 `args` 同长：`Some(name)` 表示该实参写作 `name = expr` /
+        /// 简写 `name~`（label 同时就是实参表达式里的同名路径）。
+        labels: Vec<Option<String>>,
     },
     Index {
         base: Box<Expr>,
@@ -1102,7 +1169,7 @@ fn dump_expr(d: &mut Dumper, depth: usize, e: &Expr) {
             dump_expr(d, depth + 1, lhs);
             dump_expr(d, depth + 1, rhs);
         }
-        ExprKind::Call { callee, args } => {
+        ExprKind::Call { callee, args, .. } => {
             d.line(depth, format!("Call args={}", args.len()));
             dump_expr(d, depth + 1, callee);
             for a in args {
@@ -1460,6 +1527,8 @@ pub fn normalize_lifecycle_methods(prog: Program) -> Program {
             is_mut: false,
             ty: None,
             span: Span::default(),
+            label: false,
+            default: None,
         });
     }
     fn walk(items: Vec<Item>) -> Vec<Item> {

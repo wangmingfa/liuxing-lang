@@ -1,0 +1,49 @@
+==================
+命名参数与参数默认值
+==================
+
+fn column(gap~: i32, align~: i32 = gap + 1): i32 {
+    column(align = 2, gap = 1);
+    column(gap~);
+}
+
+---
+
+(source_file
+  (function_item
+    name: (identifier)
+    parameters: (parameters
+      (parameter
+        name: (identifier)
+        type: (type
+          (primitive_type)))
+      (parameter
+        name: (identifier)
+        type: (type
+          (primitive_type))
+        default: (binary_expression
+          left: (path
+            (identifier))
+          right: (literal
+            (number_literal)))))
+    return_type: (type
+      (primitive_type))
+    body: (block
+      (expression_statement
+        (call_expression
+          function: (identifier)
+          arguments: (arguments
+            (labelled_argument
+              label: (identifier)
+              value: (literal
+                (number_literal)))
+            (labelled_argument
+              label: (identifier)
+              value: (literal
+                (number_literal))))))
+      (expression_statement
+        (call_expression
+          function: (identifier)
+          arguments: (arguments
+            (labelled_argument
+              label: (identifier))))))))

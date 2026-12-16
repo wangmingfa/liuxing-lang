@@ -281,7 +281,7 @@ fn collect_suspend_edges(e: &Expr, out: &mut Vec<String>) {
             collect_suspend_edges(lhs, out);
             collect_suspend_edges(rhs, out);
         }
-        ExprKind::Call { callee, args } => {
+        ExprKind::Call { callee, args, .. } => {
             collect_suspend_edges(callee, out);
             for a in args {
                 collect_suspend_edges(a, out);
@@ -404,7 +404,7 @@ fn is_handle_await_init(init: &Expr) -> bool {
     let ExprKind::Await { base } = &init.kind else {
         return false;
     };
-    !matches!(&base.kind, ExprKind::Call { callee, .. }
+    !matches!(&base.kind, ExprKind::Call { callee, args, .. }
         if matches!(&callee.kind, ExprKind::Path(p) if p.len() == 1))
 }
 
@@ -806,7 +806,7 @@ fn unwind_reads(e: &Expr, in_defer: bool, out: &mut UnwindReads) {
             unwind_reads(lhs, in_defer, out);
             unwind_reads(rhs, in_defer, out);
         }
-        ExprKind::Call { callee, args } => {
+        ExprKind::Call { callee, args, .. } => {
             unwind_reads(callee, in_defer, out);
             for a in args {
                 unwind_reads(a, in_defer, out);
@@ -7500,7 +7500,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
     /// `lx_future{fn=&lx_{name}_poll, env=参数+_state+_pK×N 打包}`，结果槽
     /// 仍内联在 future 之后。typedef 由 gen_async_poll 预生成（文件级）。
     fn gen_async_future_expr(&mut self, base: &Expr) -> (String, Option<CTy>) {
-        let ExprKind::Call { callee, args } = &base.kind else {
+        let ExprKind::Call { callee, args, .. } = &base.kind else {
             self.err("LX0251", "挂起 await 的内层必须是 async fn 调用", base.span);
             return ("0".into(), None);
         };
@@ -8158,7 +8158,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                     .or_else(|| self.cap_map.get(&p[0]).map(|(_, t)| t));
                 matches!(t, Some(CTy::Named(n)) if n.starts_with("lx_iter_"))
             }
-            ExprKind::Call { callee, args } => match &callee.kind {
+            ExprKind::Call { callee, args, .. } => match &callee.kind {
                 ExprKind::Field { base, name } => match name.as_str() {
                     // `iter()` / `iter_mut()` 无形参，这里只认方法名
                     // （接收者是否 Vec 交给语义层判）
@@ -10786,7 +10786,7 @@ static void __N___clear(__N__ *m) {
                 self.mark_moves_in_expr(lhs);
                 self.mark_moves_in_expr(rhs);
             }
-            ExprKind::Call { callee, args } => {
+            ExprKind::Call { callee, args, .. } => {
                 if !matches!(callee.kind, ExprKind::Field { .. }) {
                     self.mark_moves_in_expr(callee);
                 }
@@ -10933,7 +10933,7 @@ static void __N___clear(__N__ *m) {
     ///
     /// 返回 `None` 表示这不是 `close()` 调用（或返回的不是 `Result`），按原样发射。
     fn defer_close_record(&self, e: &Expr, call: &str, ty: Option<&CTy>) -> Option<String> {
-        let ExprKind::Call { callee, args } = &e.kind else {
+        let ExprKind::Call { callee, args, .. } = &e.kind else {
             return None;
         };
         if !args.is_empty() {
@@ -12571,6 +12571,7 @@ static void __N___clear(__N__ *m) {
                                 span: iter.span,
                             }),
                             args: Vec::new(),
+                            labels: Vec::new(),
                         },
                         span: iter.span,
                     };
@@ -13407,7 +13408,7 @@ static void __N___clear(__N__ *m) {
                 }
                 Some(CTy::Tuple(ts))
             }
-            ExprKind::Call { callee, args } => match &callee.kind {
+            ExprKind::Call { callee, args, .. } => match &callee.kind {
                 ExprKind::Path(p) if p.len() == 2 => {
                     if let Some(sig) = self.methods.get(&(p[0].clone(), p[1].clone())).cloned() {
                         if matches!(sig.self_kind, SelfKind::Static) {
@@ -13656,7 +13657,7 @@ static void __N___clear(__N__ *m) {
                 self.free_vars(lhs, bound, out);
                 self.free_vars(rhs, bound, out);
             }
-            ExprKind::Call { callee, args } => {
+            ExprKind::Call { callee, args, .. } => {
                 self.free_vars(callee, bound, out);
                 for a in args {
                     self.free_vars(a, bound, out);
@@ -13889,7 +13890,7 @@ static void __N___clear(__N__ *m) {
                 self.collect_let_names_expr(lhs, out);
                 self.collect_let_names_expr(rhs, out);
             }
-            ExprKind::Call { callee, args } => {
+            ExprKind::Call { callee, args, .. } => {
                 self.collect_let_names_expr(callee, out);
                 for a in args {
                     self.collect_let_names_expr(a, out);
@@ -16796,7 +16797,9 @@ static void __N___clear(__N__ *m) {
             } => {
                 return self.gen_catch_value(e, operand, bind.as_deref(), block, expected.cloned());
             }
-            ExprKind::Call { callee, args } => self.call(callee, args, e.span, expected.cloned()),
+            ExprKind::Call { callee, args, .. } => {
+                self.call(callee, args, e.span, expected.cloned())
+            }
             other => {
                 let _ = other;
                 self.err("LX0250", "代码生成暂不支持该表达式", e.span);
@@ -19529,6 +19532,7 @@ static void __N___clear(__N__ *m) {
                                     span: callee.span,
                                 }),
                                 args: args.to_vec(),
+                                labels: vec![None; args.len()],
                             },
                             span: callee.span,
                         };
@@ -20863,7 +20867,7 @@ fn collect_self_moves_expr(e: &Expr, out: &mut Vec<Vec<String>>) {
             ClosureBody::Expr(x) => collect_self_moves_expr(x, out),
             ClosureBody::Block(b) => collect_self_moves_block(b, out),
         },
-        ExprKind::Call { callee, args } => {
+        ExprKind::Call { callee, args, .. } => {
             collect_self_moves_expr(callee, out);
             for a in args {
                 collect_self_moves_expr(a, out);

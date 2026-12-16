@@ -590,7 +590,7 @@ impl Renamer {
                 self.rewrite_expr(lhs, base, scopes);
                 self.rewrite_expr(rhs, base, scopes);
             }
-            ExprKind::Call { callee, args } => {
+            ExprKind::Call { callee, args, .. } => {
                 self.rewrite_expr(callee, base, scopes);
                 for a in args {
                     self.rewrite_expr(a, base, scopes);

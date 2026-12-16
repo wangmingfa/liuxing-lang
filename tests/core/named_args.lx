@@ -1,0 +1,101 @@
+// tests/core/named_args.lx：命名参数 + 参数默认值（设计稿 v1，P1=B/P2=B/P3=A/P5=B/P6=A）。
+//
+// 覆盖：三种声明形态（`x~: T` / `x~: T = expr` / `x~: T?`）、任意书写顺序、
+// `gap~` 简写转发、默认值引用前参（含承接临时量的求值顺序）、方法、关联函数、
+// 泛型函数、经函数值调用（必须位置且给全）。
+// 输出固定在 crates/lx/tests/named_args.rs 的 `named_args_matches_expectation`。
+
+fn column(gap~: i32, align~: i32): i32 {
+    gap * 10 + align
+}
+
+fn padded(gap~: i32 = 8, align~: i32 = gap + 1): i32 {
+    gap * 100 + align
+}
+
+fn image(width~: i32?, height~: i32?): i32 {
+    match width {
+        Option::Some(w) => match height { Option::Some(h) => w + h, Option::None => w },
+        Option::None => 0,
+    }
+}
+
+fn pair(a~: i32, b~: i32 = a): (i32, i32) {
+    (a, b)
+}
+
+fn twice(x~: i32 = 3): i32 {
+    x * 2
+}
+
+fn apply(f: fn(i32): i32, v: i32): i32 {
+    f(v)
+}
+
+// 默认值引用前参且前参本身也是默认值：承接后求值顺序 = 声明顺序
+fn chain(a~: i32 = 2, b~: i32 = a * 10, c~: i32 = a + b): i32 {
+    a * 10000 + b * 100 + c
+}
+
+struct Slab {
+    base: i32,
+}
+
+impl Slab {
+    fn size(&self, mul~: i32 = 2, off~: i32 = mul + 1): i32 {
+        self.base * mul + off
+    }
+
+    fn build(base~: i32, extra~: i32 = base): i32 {
+        base * 10 + extra
+    }
+}
+
+fn pick<T>(first~: T): T {
+    first
+}
+
+fn main() {
+    // 1. 必给标签：任意顺序
+    println(column(gap = 1, align = 2))
+    println(column(align = 4, gap = 3))
+
+    // 2. 全部省略 / 只给一部分
+    println(padded())
+    println(padded(gap = 2))
+    println(padded(align = 9))
+
+    // 3. `T?` 缺省 None；显式给 Option
+    println(image())
+    println(image(width = Option::Some(4)))
+    println(image(height = Option::Some(6), width = Option::Some(4)))
+
+    // 4. 默认值引用前参
+    let p = pair(a = 5)
+    println(p.0)
+    println(p.1)
+
+    // 5. `gap~` 简写：同名变量转发
+    let gap = 7
+    println(padded(gap~))
+
+    // 6. 方法 / 关联函数
+    let s = Slab { base: 3 }
+    println(s.size())
+    println(s.size(mul = 5))
+    println(s.size(off = 0, mul = 1))
+    println(Slab::build(base = 4))
+    println(Slab::build(extra = 9, base = 4))
+
+    // 7. 泛型函数（默认值不能引用泛型形参：复制性未知，见 LX0343）
+    println(pick(first = 11))
+    println(pick(first = "x"))
+
+    // 8. 求值顺序 = 声明顺序（默认值链）
+    println(chain())
+    println(chain(a = 5))
+    println(chain(b = 1, a = 3))
+
+    // 9. 经函数值调用：标签不进类型，必须位置且给全
+    println(apply(twice, 4))
+}

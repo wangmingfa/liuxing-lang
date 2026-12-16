@@ -15,6 +15,7 @@ mod fmt;
 mod lexer;
 mod lint;
 mod lockfile;
+mod lower;
 mod lsp;
 mod manifest;
 mod modnames;
@@ -940,7 +941,9 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         eprintln!("\n{} 个错误", diagnostics::error_count(&diags));
         return 1;
     }
-    diags.extend(sema::check(&program));
+    // 构建路径：检查 + 归一命名实参/默认值（设计稿 P1=B），codegen 只看归一后的程序
+    let (program, sema_diags) = sema::check_and_lower(&program);
+    diags.extend(sema_diags);
     // 丢弃豁免审计（设计稿 §7.3）
     lint::audit_expanded(&mut diags, &sm);
     // §6.7：告警照常打印，但不阻断代码生成
@@ -1723,7 +1726,9 @@ fn prepare_file(
         }
         return failed(s, 1);
     }
-    diags.extend(sema::check(&program));
+    // 构建路径：检查 + 归一命名实参/默认值（设计稿 P1=B）
+    let (upper, sema_diags) = sema::check_and_lower(&program);
+    diags.extend(sema_diags);
     // 丢弃豁免审计（设计稿 §7.3）
     lint::audit_expanded(&mut diags, &sm);
     // 警告无论后面成不成都得打出来，先攒着
@@ -1740,6 +1745,8 @@ fn prepare_file(
         return failed(warn, 1);
     }
 
+    // 从这里往下 codegen 只看归一后的程序（命名实参已排成位置实参）
+    let program = upper;
     let tests = collect_tests(&program.items);
 
     // 文档示例：`///` 里的 ```lx 块，与 `#[test]` 一起跑。围栏标记跟 `lx check`
@@ -2021,9 +2028,12 @@ fn run_doc_test(b: &docmd::DocBlock, path: &str, idx: usize) -> TestResult {
     let src = format!("{}{}", unit, module::core_prelude());
     let mut diags = Vec::new();
     let tokens = lexer::lex(&src, &mut diags);
-    let program = parser::parse_program(&tokens, &mut diags);
+    let mut program = parser::parse_program(&tokens, &mut diags);
     if diagnostics::error_count(&diags) == 0 {
-        diags.extend(sema::check(&program));
+        // 构建路径：归一命名实参/默认值（设计稿 P1=B）
+        let (lowered, sema_diags) = sema::check_and_lower(&program);
+        program = lowered;
+        diags.extend(sema_diags);
         // 丢弃豁免审计（设计稿 §7.3）：文档块里的行内标记同样生效
         lint::audit(&mut diags, &src, path);
     }

@@ -1,0 +1,37 @@
+// 命名参数与参数默认值（设计稿 v1）：
+// 形参带 `~` 就是命名参数；任一形参带 `~`，实参就必须全部命名（P2=B）。
+// 有默认值的形参可以省略；默认值按声明顺序求值（P6=A）。
+
+fn column(gap~: i32, align~: i32): i32 {
+    gap * 10 + align
+}
+
+fn padded(gap~: i32 = 8, align~: i32 = gap + 1): i32 {
+    gap * 100 + align
+}
+
+// `T?` 形参缺省即 `None`（不再新增 `label?` 语法）
+fn area(width~: i32, height~: i32?): i32 {
+    let h = match height {
+        Option::Some(h) => h,
+        Option::None => width,
+    }
+    width * h
+}
+
+fn main() {
+    // 命名实参可以任意顺序书写
+    println(column(align = 2, gap = 1))
+
+    // 默认值可以整体省略，也可以只给一部分
+    println(padded())
+    println(padded(gap = 3))
+
+    // `gap~` 是 `gap = gap` 的简写：同名变量转发
+    let gap = 4
+    println(padded(gap~))
+
+    // `T?` 形参给不给都行
+    println(area(width = 3))
+    println(area(width = 3, height = Option::Some(5)))
+}

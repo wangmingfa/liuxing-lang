@@ -96,8 +96,10 @@ module.exports = grammar({
     parameter: $ => seq(
       optional('mut'),
       field('name', $.identifier),
+      optional('~'),
       ':',
       field('type', $.type),
+      optional(seq('=', field('default', $._expression))),
     ),
 
     self_parameter: $ => seq(
@@ -501,7 +503,20 @@ module.exports = grammar({
       ']',
     )),
 
-    arguments: $ => seq('(', commaSepNl($, $._expression), ')'),
+    arguments: $ => seq(
+      '(',
+      commaSepNl($, choice($.labelled_argument, $._expression)),
+      ')',
+    ),
+
+    // 命名实参：`label = expr`；`label~` 是 `label = label` 的简写
+    labelled_argument: $ => seq(
+      field('label', $.identifier),
+      choice(
+        '~',
+        seq('=', field('value', $._expression)),
+      ),
+    ),
 
     if_expression: $ => prec.right(seq(
       'if',

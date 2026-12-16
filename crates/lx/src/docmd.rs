@@ -888,8 +888,12 @@ fn exec_block(b: &Block, path: &str, idx: usize) -> RunResult {
     let mut diags = Vec::new();
     let tokens = lexer::lex(&src, &mut diags);
     let program = parser::parse_program(&tokens, &mut diags);
+    let mut program = program;
     if diags.is_empty() {
-        diags.extend(sema::check(&program));
+        // 构建路径：归一命名实参/默认值，codegen 只看位置实参
+        let (lowered, sema_diags) = sema::check_and_lower(&program);
+        program = lowered;
+        diags.extend(sema_diags);
         // 丢弃豁免审计（设计稿 §7.3）
         crate::lint::audit(&mut diags, &src, path);
     }

@@ -1,0 +1,25 @@
+{
+  "$schema": "https://tree-sitter.github.io/tree-sitter/assets/schemas/config.schema.json",
+  "grammars": [
+    {
+      "name": "lx",
+      "camelcase": "Lx",
+      "title": "流星语言 lx",
+      "scope": "source.lx",
+      "file-types": ["lx"],
+      "injection-regex": "^lx$",
+      "class-name": "TreeSitterLx"
+    }
+  ],
+  "metadata": {
+    "version": "0.1.0",
+    "license": "MIT",
+    "description": "Tree-sitter grammar for 流星语言 (lx)",
+    "links": {
+      "repository": "https://github.com/vmic/liuxing-lang"
+    }
+  },
+  "bindings": {
+    "c": true
+  }
+}

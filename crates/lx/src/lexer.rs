@@ -115,6 +115,8 @@ pub enum Tok {
     Caret,
     Bang,
     Question,
+    /// `~`：命名参数标签（声明形参后缀与调用简写）
+    Tilde,
     PlusEq,
     MinusEq,
     StarEq,
@@ -226,6 +228,7 @@ impl Tok {
             Caret => "^",
             Bang => "!",
             Question => "?",
+            Tilde => "~",
             PlusEq => "+=",
             MinusEq => "-=",
             StarEq => "*=",
@@ -977,6 +980,7 @@ impl Lexer<'_, '_> {
             }
             b'^' => Tok::Caret,
             b'?' => Tok::Question,
+            b'~' => Tok::Tilde,
             other => {
                 let span = self.sp(start, self.pos);
                 self.diags.push(Diag::new(

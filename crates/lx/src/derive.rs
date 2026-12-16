@@ -184,6 +184,8 @@ fn self_param() -> Param {
         is_mut: false,
         ty: None,
         span: Span::default(),
+        label: false,
+        default: None,
     }
 }
 
@@ -197,6 +199,8 @@ fn other_param(type_name: &str) -> Param {
             inner: Box::new(type_path(type_name)),
         }),
         span: Span::default(),
+        label: false,
+        default: None,
     }
 }
 
@@ -289,6 +293,8 @@ fn seed_param() -> Param {
         is_mut: false,
         ty: Some(type_path("u64")),
         span: Span::default(),
+        label: false,
+        default: None,
     }
 }
 
@@ -304,6 +310,7 @@ fn hash_call(recv: Expr, seed: Expr, span: Span) -> Expr {
                 span,
             )),
             args: vec![seed],
+            labels: vec![None],
         },
         span,
     )
@@ -453,6 +460,7 @@ fn to_string_call(arg: Expr, span: Span) -> Expr {
                 span,
             )),
             args: vec![arg],
+            labels: vec![None],
         },
         span,
     )

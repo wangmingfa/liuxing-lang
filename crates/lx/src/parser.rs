@@ -987,6 +987,8 @@ impl Parser<'_, '_> {
                 is_mut: false,
                 ty: None,
                 span: start.merge(self.prev_span()),
+                label: false,
+                default: None,
             });
         }
         if self.at(&Tok::Amp) {
@@ -999,6 +1001,8 @@ impl Parser<'_, '_> {
                     is_mut: false,
                     ty: None,
                     span: start.merge(self.prev_span()),
+                    label: false,
+                    default: None,
                 });
             }
             if matches!(self.tok_at(1), Tok::Mut) && matches!(self.tok_at(2), Tok::SelfKw) {
@@ -1009,23 +1013,50 @@ impl Parser<'_, '_> {
                     is_mut: false,
                     ty: None,
                     span: start.merge(self.prev_span()),
+                    label: false,
+                    default: None,
                 });
             }
         }
         let is_mut = self.eat(&Tok::Mut);
         let name_span = self.span();
         let name = self.ident("参数名")?;
+        // `name~`：命名参数标签。`~` 必须紧跟在形参名后（新语法，无历史写法冲突）。
+        let label = self.eat(&Tok::Tilde);
         let ty = if self.eat(&Tok::Colon) {
             Some(self.ty()?)
         } else {
             None
         };
+        if self.at(&Tok::Eq) {
+            if !label {
+                self.diags.push(Diag::new(
+                    "LX0343",
+                    "只有命名形参（`name~: T`）才能带默认值；请写成 `name~: T = 默认值`"
+                        .to_string(),
+                    name_span,
+                ));
+            }
+            self.bump();
+            let default = self.expr()?;
+            return Ok(Param {
+                name: Some(name),
+                self_kind: None,
+                is_mut,
+                ty,
+                span: name_span,
+                label,
+                default: Some(Box::new(default)),
+            });
+        }
         Ok(Param {
             name: Some(name),
             self_kind: None,
             is_mut,
             ty,
             span: name_span,
+            label,
+            default: None,
         })
     }
 
@@ -2090,12 +2121,13 @@ impl Parser<'_, '_> {
                     self.allow_struct = true;
                     let r = self.call_args();
                     self.allow_struct = saved;
-                    let args = r?;
+                    let (args, labels) = r?;
                     let start = e.span;
                     e = self.node(
                         ExprKind::Call {
                             callee: Box::new(e),
                             args,
+                            labels,
                         },
                         start,
                     );
@@ -2159,20 +2191,49 @@ impl Parser<'_, '_> {
         Ok(e)
     }
 
-    fn call_args(&mut self) -> PResult<Vec<Expr>> {
+    /// 实参表。返回 `(args, labels)`，两者同长；`labels[i]` 为 `Some(name)` 表示该实参
+    /// 是命名实参：`name = expr`（歧义判定见 `labeled_arg`）。
+    fn call_args(&mut self) -> PResult<(Vec<Expr>, Vec<Option<String>>)> {
         let mut args = Vec::new();
+        let mut labels = Vec::new();
         loop {
             if self.eat(&Tok::RParen) {
                 break;
             }
-            args.push(self.expr()?);
+            let (a, label) = self.labeled_arg()?;
+            args.push(a);
+            labels.push(label);
             if self.eat(&Tok::Comma) {
                 continue;
             }
             self.expect(Tok::RParen, "`)`")?;
             break;
         }
-        Ok(args)
+        Ok((args, labels))
+    }
+
+    /// 单个实参：`ident = expr` 是命名实参，`ident ~` 是简写（等价 `ident = ident`），
+    /// 其余走普通表达式。
+    ///
+    /// 歧义：`f(a = 1)` 只在「`ident` 后紧跟单个 `=`」时才按命名实参解析；`f(a == 1)`
+    /// 是 `EqEq`，不受影响；`f(x = y)` 里的 `=`（赋值表达式）在实参位置本来就不是合法
+    /// 表达式，所以这里抢下 `=` 不会改变既有合法程序的语义。
+    fn labeled_arg(&mut self) -> PResult<(Expr, Option<String>)> {
+        if let (Tok::Ident(name), Tok::Eq) = (self.tok().clone(), self.tok_at(1).clone()) {
+            let name = name.clone();
+            self.bump();
+            self.bump();
+            let value = self.expr()?;
+            return Ok((value, Some(name)));
+        }
+        if let (Tok::Ident(name), Tok::Tilde) = (self.tok().clone(), self.tok_at(1).clone()) {
+            let ident_span = self.span();
+            self.bump();
+            self.bump();
+            let expr = Expr::new(ExprKind::Path(vec![name.clone()]), ident_span);
+            return Ok((expr, Some(name)));
+        }
+        Ok((self.expr()?, None))
     }
 
     fn index_or_slice(&mut self, base: Expr) -> PResult<Expr> {
@@ -2285,6 +2346,7 @@ impl Parser<'_, '_> {
                             span,
                         )),
                         args: vec![expr],
+                        labels: vec![None],
                     },
                     span,
                 );

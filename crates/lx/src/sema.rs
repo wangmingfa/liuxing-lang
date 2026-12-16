@@ -307,6 +307,12 @@ struct FnInfo {
     /// 泛型参数名 -> 声明的 trait 约束
     bounds: Vec<(String, Vec<String>)>,
     params: Vec<Ty>,
+    /// 形参名（与 `params` 同长；`self` 槽为 `None`），命名实参按它匹配
+    param_names: Vec<Option<String>>,
+    /// 形参是否带 `~`（命名参数，P2=B）
+    param_labels: Vec<bool>,
+    /// 形参默认值表达式（与 `params` 同长）
+    param_defaults: Vec<Option<Expr>>,
     ret: Ty,
     /// 闭包/函数值：无捕获闭包与普通函数都是 `fn`
     span: Span,
@@ -361,6 +367,12 @@ struct MethodInfo {
     target_bounds: Vec<(String, Vec<String>)>,
     self_kind: Option<SelfKind>,
     params: Vec<Ty>,
+    /// 形参名（与 `params` 同长）
+    param_names: Vec<Option<String>>,
+    /// 形参是否带 `~`
+    param_labels: Vec<bool>,
+    /// 形参默认值表达式（与 `params` 同长）
+    param_defaults: Vec<Option<Expr>>,
     ret: Ty,
     span: Span,
     /// `blocking fn`（§17.5）：drop 内调用报 E0214
@@ -479,6 +491,9 @@ struct BreakTarget {
 
 pub struct Checker {
     diags: Vec<Diag>,
+    /// 命名实参归一的结果：调用点 span.start -> 按声明顺序排好、已补默认值的实参。
+    /// `check_and_lower` 按这张表改写 AST；只读 `check` 直接忽略。
+    lowered: HashMap<usize, crate::lower::Lowered>,
     /// 当前模块路径（空 = 包根）。符号表用全路径作键（`a::b::f`），
     /// 裸名字按「当前模块 → 祖先 → `use` 绑定 → 包根」解析。
     mod_path: Vec<String>,
@@ -636,6 +651,327 @@ pub struct Checker {
     loop_exit: Vec<Vec<Vec<Vec<String>>>>,
 }
 
+/// 从 AST 形参表抽出（名字, 是否标签, 默认值）三元组，供命名实参匹配与默认值注入。
+/// 与 `FnInfo::params` / `MethodInfo::params` 一样跳过 `self` 槽（接收者另记）。
+fn param_meta(ps: &[Param]) -> (Vec<Option<String>>, Vec<bool>, Vec<Option<Expr>>) {
+    let mut names = Vec::with_capacity(ps.len());
+    let mut labels = Vec::with_capacity(ps.len());
+    let mut defaults = Vec::with_capacity(ps.len());
+    for p in ps {
+        if p.self_kind.is_some() {
+            continue;
+        }
+        names.push(p.name.clone());
+        labels.push(p.label);
+        defaults.push(p.default.as_deref().cloned());
+    }
+    (names, labels, defaults)
+}
+
+/// 调用目标声明的形参元信息（按声明顺序、不含 `self`）。
+struct CallMeta<'a> {
+    names: &'a [Option<String>],
+    labels: &'a [bool],
+    defaults: &'a [Option<Expr>],
+    types: &'a [Ty],
+}
+
+/// 命名实参归一的检查结果。
+enum NormOutcome {
+    /// 该调用没有标签也没有默认值，按原路径走（既有代码零改动）。
+    NotApplicable,
+    /// 已经报错，调用方只做一遍宽松求值即可，不要再逐参检查（避免级联）。
+    Failed,
+    /// 归一完成：`args` 按声明顺序补齐（含默认值），`pre[i]` 非空表示该位置的
+    /// 实参来自默认值、已在这里检查过类型（调用方不要再查一遍）。
+    Done {
+        args: Vec<Expr>,
+        pre: Vec<Option<Ty>>,
+        lowered: crate::lower::Lowered,
+    },
+}
+
+/// `T?`（= `Option<T>`）形参：带 `~` 时缺省即 `None`，不需要写默认值。
+fn is_option_ty(t: &Ty) -> bool {
+    matches!(t, Ty::Named { name, args } if name == "Option" && args.len() == 1)
+}
+
+/// `Ty` → AST `Type`：给承接临时量写类型标注用（`let _np0_0: i64 = 8`）。
+///
+/// 不标注的话字面量默认值会被定成 `i32`（`let x = 0` 的既有口径），传给 `i64`
+/// 形参就报 LX0211。类型系统里写不出来的（`Future`、泛型占位、错误类型）返回
+/// `None`，交给 codegen 的推断兜底——这些类型不会以字面量形式成为默认值。
+fn ty_to_type(t: &Ty) -> Option<Type> {
+    let path_ty = |name: &str| Type::Path {
+        path: name.split("::").map(str::to_string).collect(),
+        args: Vec::new(),
+    };
+    Some(match t {
+        Ty::Unit => Type::Tuple(Vec::new()),
+        Ty::Never => Type::Never,
+        Ty::Bool => path_ty("bool"),
+        Ty::Char => path_ty("char"),
+        Ty::Str => path_ty("str"),
+        Ty::Int(k) => path_ty(k.name()),
+        Ty::Float(k) => path_ty(k.name()),
+        Ty::Named { name, args } => Type::Path {
+            path: name.split("::").map(str::to_string).collect(),
+            args: args.iter().map(ty_to_type).collect::<Option<Vec<_>>>()?,
+        },
+        Ty::Ref { mutable, inner } => Type::Ref {
+            mutable: *mutable,
+            inner: Box::new(ty_to_type(inner)?),
+        },
+        Ty::Ptr(inner) => Type::Path {
+            path: vec!["Ptr".to_string()],
+            args: vec![ty_to_type(inner)?],
+        },
+        Ty::Slice(inner) => Type::Slice(Box::new(ty_to_type(inner)?)),
+        Ty::Array(inner, n) => Type::Array {
+            elem: Box::new(ty_to_type(inner)?),
+            len: Box::new(Expr::new(
+                ExprKind::Int {
+                    raw: n.to_string(),
+                    suffix: None,
+                },
+                Span::new(0, 0),
+            )),
+        },
+        Ty::Tuple(items) => Type::Tuple(items.iter().map(ty_to_type).collect::<Option<Vec<_>>>()?),
+        Ty::Fn {
+            is_mut,
+            params,
+            ret,
+        } => Type::Fn {
+            is_mut: *is_mut,
+            params: params.iter().map(ty_to_type).collect::<Option<Vec<_>>>()?,
+            ret: if matches!(&**ret, Ty::Unit) {
+                None
+            } else {
+                Some(Box::new(ty_to_type(ret)?))
+            },
+        },
+        Ty::Param(_) | Ty::Future(_) | Ty::Error => return None,
+    })
+}
+
+impl Checker {
+    /// 命名实参归一（设计稿 §3、P1=B）。
+    ///
+    /// 三种结果见 [`NormOutcome`]。这里只做「标签→位置 + 补齐缺省」，**类型检查
+    /// 交给调用方原来的按位置绑定循环**：显式实参照旧逐参检查，注入的默认值在声明处
+    /// 已经查过（`check_param_defaults`），这里只在 `pre` 里打标记跳过。
+    fn normalize_call(
+        &mut self,
+        meta: CallMeta<'_>,
+        args: &[Expr],
+        labels: &[Option<String>],
+        callee: &Expr,
+        call_span: Span,
+        target: &str,
+    ) -> NormOutcome {
+        let fn_labelled = meta.labels.iter().any(|b| *b);
+        let has_label = labels.iter().any(|l| l.is_some());
+        if !fn_labelled {
+            if has_label {
+                self.err_at(
+                    "LX0340",
+                    format!("{target} 没有命名形参（形参都没带 `~`），不能按名传参"),
+                    call_span,
+                );
+                return NormOutcome::Failed;
+            }
+            return NormOutcome::NotApplicable;
+        }
+        if labels.len() != args.len() || meta.names.len() != meta.labels.len() {
+            // 内建/合成签名没有形参元信息：标签无处匹配（P5=B 的同一口径）
+            if has_label {
+                self.err_at(
+                    "LX0345",
+                    format!("{target} 没有可用的命名形参信息，不支持命名实参"),
+                    call_span,
+                );
+                return NormOutcome::Failed;
+            }
+            return NormOutcome::NotApplicable;
+        }
+        let n = meta.names.len();
+        let mut filled: Vec<Option<usize>> = vec![None; n];
+        let mut ok = true;
+        for (i, l) in labels.iter().enumerate() {
+            let Some(lab) = l else {
+                self.err_at(
+                    "LX0344",
+                    format!(
+                        "{target} 的形参带 `~`，实参必须全部命名（P2=B）：写成 `{lab_name} = 值`",
+                        lab_name = meta
+                            .names
+                            .get(i)
+                            .and_then(|n| n.clone())
+                            .unwrap_or_default()
+                    ),
+                    args[i].span,
+                );
+                ok = false;
+                continue;
+            };
+            let slot = meta
+                .names
+                .iter()
+                .position(|n| n.as_deref() == Some(lab.as_str()));
+            let Some(slot) = slot else {
+                self.err_at(
+                    "LX0340",
+                    format!("{target} 没有名为 `{lab}` 的形参"),
+                    args[i].span,
+                );
+                ok = false;
+                continue;
+            };
+            if filled[slot].is_some() {
+                self.err_at(
+                    "LX0342",
+                    format!("形参 `{lab}` 被重复提供（{target}）"),
+                    args[i].span,
+                );
+                ok = false;
+                continue;
+            }
+            filled[slot] = Some(i);
+        }
+        // 缺省填充：显式默认值 > `T?` 的 None > 缺参报错
+        let mut injected: Vec<Option<Expr>> = vec![None; n];
+        for slot in 0..n {
+            if filled[slot].is_some() {
+                continue;
+            }
+            if let Some(d) = meta.defaults.get(slot).and_then(|d| d.clone()) {
+                injected[slot] = Some(d);
+            } else if meta.types.get(slot).is_some_and(is_option_ty) {
+                injected[slot] = Some(Expr::new(
+                    ExprKind::Path(vec!["Option".to_string(), "None".to_string()]),
+                    call_span,
+                ));
+            } else {
+                let name = meta.names[slot].clone().unwrap_or_default();
+                self.err_at(
+                    "LX0341",
+                    format!("缺少必给实参 `{name}`（{target}）"),
+                    call_span,
+                );
+                ok = false;
+            }
+        }
+        if !ok {
+            return NormOutcome::Failed;
+        }
+        // 归一结果按声明顺序（P6=A：求值顺序 = 声明顺序）
+        let mut ordered: Vec<Expr> = Vec::with_capacity(n);
+        let mut pre: Vec<Option<Ty>> = Vec::with_capacity(n);
+        for slot in 0..n {
+            match filled[slot] {
+                Some(ai) => {
+                    ordered.push(args[ai].clone());
+                    pre.push(None);
+                }
+                None => {
+                    let d = injected[slot]
+                        .take()
+                        .unwrap_or_else(|| Expr::new(ExprKind::Bool(false), call_span));
+                    ordered.push(d);
+                    pre.push(meta.types.get(slot).cloned());
+                }
+            }
+        }
+        // 默认值引用了前参时必须先把已求值的实参承接成临时量，否则会重复求值。
+        // 承接范围取「最后一个被引用的形参」为止的前缀：默认值只能引用前面的形参，
+        // 前缀承接后其余实参仍在调用点按声明顺序求值，整体求值顺序不变（P6=A）。
+        let mut last_ref: Option<usize> = None;
+        for slot in 0..n {
+            if pre[slot].is_none() {
+                continue;
+            }
+            crate::lower::walk_ro(
+                &ordered[slot],
+                &mut |e| {
+                    if let ExprKind::Path(p) = &e.kind
+                        && p.len() == 1
+                        && let Some(j) = meta
+                            .names
+                            .iter()
+                            .position(|n| n.as_deref() == Some(p[0].as_str()))
+                    {
+                        last_ref = Some(last_ref.map_or(j, |m: usize| m.max(j)));
+                    }
+                },
+                &mut |_| {},
+            );
+        }
+        let lowered = if last_ref.is_some() {
+            let mut stmts = Vec::with_capacity(n);
+            let mut call_args: Vec<Expr> = Vec::with_capacity(n);
+            for slot in 0..n {
+                let tmp = format!("_np{}_{}", call_span.start, slot);
+                let mut value = ordered[slot].clone();
+                // 只有**注入的默认值**里的形参引用要换成承接变量（承接变量都是 Copy，
+                // 读不移动）。显式实参里出现的同名路径指向调用方作用域的变量，
+                // 原样保留——否则 `padded(gap = gap)` 会写成自引用。
+                if pre[slot].is_some() {
+                    crate::lower::visit_expr_mut(&mut value, &mut |e| {
+                        if let ExprKind::Path(p) = &mut e.kind
+                            && p.len() == 1
+                            && let Some(j) = meta
+                                .names
+                                .iter()
+                                .position(|n| n.as_deref() == Some(p[0].as_str()))
+                        {
+                            *p = vec![format!("_np{}_{}", call_span.start, j)];
+                        }
+                    });
+                }
+                // 承接变量必须带形参类型：字面量默认值（`= 8`）不标注会被定成 i32
+                let ty = meta.types.get(slot).and_then(ty_to_type);
+                stmts.push(Stmt {
+                    kind: StmtKind::Let {
+                        pat: Pat::Binding(tmp.clone(), ordered[slot].span),
+                        ty,
+                        init: value,
+                        is_mut: false,
+                    },
+                    span: ordered[slot].span,
+                });
+                call_args.push(Expr::new(ExprKind::Path(vec![tmp]), ordered[slot].span));
+            }
+            let call = Expr::new(
+                ExprKind::Call {
+                    callee: Box::new(callee.clone()),
+                    args: call_args,
+                    labels: vec![None; n],
+                },
+                call_span,
+            );
+            stmts.push(Stmt {
+                kind: StmtKind::Expr {
+                    expr: call,
+                    semi: false,
+                },
+                span: call_span,
+            });
+            crate::lower::Lowered::Block(Box::new(Expr::new(
+                ExprKind::Block(Block { stmts }),
+                call_span,
+            )))
+        } else {
+            crate::lower::Lowered::Args(ordered.clone())
+        };
+        NormOutcome::Done {
+            args: ordered,
+            pre,
+            lowered,
+        }
+    }
+}
+
 pub fn check(prog: &Program) -> Vec<Diag> {
     let mut c = Checker::new(prog);
     c.run(prog);
@@ -663,10 +999,32 @@ fn dedup_diags(diags: Vec<Diag>) -> Vec<Diag> {
     out
 }
 
+/// 构建路径用：检查 + 把「命名实参 + 默认值」归一成位置实参，返回改写后的 Program。
+///
+/// 只做一件事：`ExprKind::Call` 的 `args`/`labels` 归一（label 清空、缺省实参补齐）。
+/// `codegen` 因此一行都不用改（P1=B 的收益）。只读路径（`check`/`lsp`/`docgen`/`lint`）
+/// 继续用 `check`，两者对同一份源码的**诊断结论必须一致**——归一表只在诊断通过后才会被
+/// 用来改写 AST，不会引入新的报错。
+///
+/// 下划线变量（`_np{span.start}_{i}`）承接需要被默认值引用的前参实参，避免重复求值。
+pub fn check_and_lower(prog: &Program) -> (Program, Vec<Diag>) {
+    let mut c = Checker::new(prog);
+    c.run(prog);
+    let diags = std::mem::take(&mut c.diags);
+    if diags.iter().any(|d| !d.is_warning()) {
+        return (prog.clone(), diags);
+    }
+    let mut out = prog.clone();
+    let mut table = std::mem::take(&mut c.lowered);
+    crate::lower::lower_calls(&mut out, &mut table);
+    (out, diags)
+}
+
 impl Checker {
     fn new(prog: &Program) -> Checker {
         Checker {
             diags: Vec::new(),
+            lowered: HashMap::new(),
             mod_path: Vec::new(),
             force_std: false,
             use_bindings: HashMap::new(),
@@ -1378,12 +1736,16 @@ impl Checker {
                         })
                         .unwrap_or(Ty::Unit);
                     let ffi = self.analyze_ffi(f, &params, &ret);
+                    let (param_names, param_labels, param_defaults) = param_meta(&f.params);
                     self.fns.insert(
                         self.key_of(&f.name),
                         FnInfo {
                             generics,
                             bounds: generic_bounds(&f.generics),
                             params,
+                            param_names,
+                            param_labels,
+                            param_defaults,
                             ret,
                             span: f.span,
                             is_blocking: f.is_blocking,
@@ -1573,6 +1935,7 @@ impl Checker {
                                     m.span,
                                 );
                             }
+                            let (param_names, param_labels, param_defaults) = param_meta(&m.params);
                             self.methods.insert(
                                 (name.clone(), m.name.clone()),
                                 MethodInfo {
@@ -1582,6 +1945,9 @@ impl Checker {
                                     target_bounds: generic_bounds(&b.generics),
                                     self_kind,
                                     params,
+                                    param_names,
+                                    param_labels,
+                                    param_defaults,
                                     ret,
                                     span: m.span,
                                     is_blocking: m.is_blocking,
@@ -1634,6 +2000,8 @@ impl Checker {
                                         )
                                     })
                                     .unwrap_or(Ty::Unit);
+                                let (param_names, param_labels, param_defaults) =
+                                    param_meta(&dsig.params);
                                 self.methods.insert(
                                     (k.clone(), dname.clone()),
                                     MethodInfo {
@@ -1643,6 +2011,9 @@ impl Checker {
                                         target_bounds: generic_bounds(&b.generics),
                                         self_kind: dself,
                                         params: fparams,
+                                        param_names,
+                                        param_labels,
+                                        param_defaults,
                                         ret: dret,
                                         span: b.target_span(),
                                         is_blocking: false,
@@ -1794,6 +2165,9 @@ impl Checker {
                                         mutable: false,
                                         inner: Box::new(target.clone()),
                                     }],
+                                    param_names: vec![Some("other".to_string())],
+                                    param_labels: vec![false],
+                                    param_defaults: vec![None],
                                     ret: Ty::Named {
                                         name: ord_ty,
                                         args: Vec::new(),
@@ -2943,6 +3317,9 @@ impl Checker {
                 }
             }
         }
+        // 默认值必须在形参声明之后检查：它可以引用**前面的**形参（P3=A），
+        // 但不得引用自身/后续形参、不得出现 return/defer，且被引用的形参必须 Copy。
+        self.check_param_defaults(f, &generics);
         // 泛型参数在当前函数内可用（较低优先级，仅作类型名）
         let _ = &info.generics;
 
@@ -3065,6 +3442,129 @@ impl Checker {
 
     // ---- 作用域 --------------------------------------------------------
 
+    /// 形参默认值的声明点检查（设计稿 P3=A / §3.7）。
+    ///
+    /// 默认值在**调用点**求值，因此它只能看见形参表本身：
+    /// - 可引用前面的形参，且该形参必须 `Copy`（否则默认值会移动刚绑定的形参）；
+    /// - 不得引用自身或后面的形参（定序不了）；
+    /// - 不得出现 `return` / `defer` / `errdefer`（调用点上下文没有这些）；
+    /// - 表达式必须与形参类型一致。
+    fn check_param_defaults(&mut self, f: &FnDecl, generics: &[String]) {
+        if f.params.iter().all(|p| p.default.is_none()) {
+            return;
+        }
+        if f.is_extern {
+            self.err_at(
+                "LX0343",
+                format!(
+                    "`extern fn {}` 的形参不能有默认值（C 侧没有缺省实参）",
+                    f.name
+                ),
+                f.span,
+            );
+            return;
+        }
+        // 形参名 → (位置, 类型)，只含非 self 形参
+        let mut names: Vec<(String, Ty)> = Vec::new();
+        for p in &f.params {
+            if p.self_kind.is_some() {
+                continue;
+            }
+            let ty = match &p.ty {
+                Some(t) => self.lower_ty(t, generics, f.span),
+                None => Ty::Error,
+            };
+            names.push((p.name.clone().unwrap_or_default(), ty));
+        }
+        for (i, p) in f
+            .params
+            .iter()
+            .filter(|p| p.self_kind.is_none())
+            .enumerate()
+        {
+            let Some(d) = &p.default else { continue };
+            let pname = names[i].0.clone();
+            let mut bad = false;
+            crate::lower::walk_ro(
+                d,
+                &mut |e| {
+                    if let ExprKind::Path(path) = &e.kind
+                        && path.len() == 1
+                        && let Some(j) = names.iter().position(|(n, _)| *n == path[0])
+                    {
+                        if j >= i {
+                            let why = if j == i {
+                                "引用自身"
+                            } else {
+                                "引用了后面的形参（顺序无法确定）"
+                            };
+                            self.err_at(
+                                "LX0343",
+                                format!("形参 `{}` 的默认值{why}", names[i].0),
+                                e.span,
+                            );
+                            bad = true;
+                        } else if !self.class(&names[j].1).is_copy() {
+                            // 泛型形参的复制性要到单态化才确定，v1 一律拒绝：
+                            // 承接临时量既进默认值又进调用，非 Copy 会被用两次。
+                            let why = if names[j].1.has_param() {
+                                "在单态化前无法判定是否 Copy"
+                            } else {
+                                "非 Copy"
+                            };
+                            self.err_at(
+                                "LX0343",
+                                format!(
+                                    "默认值引用的形参 `{}` 类型是 {}（{why}）：默认值会把它移走",
+                                    names[j].0,
+                                    names[j].1.render()
+                                ),
+                                e.span,
+                            );
+                            bad = true;
+                        }
+                    }
+                },
+                &mut |_| {},
+            );
+            // return / defer / errdefer 在默认值里没有意义（求值点在调用方）
+            let mut banned: Option<&'static str> = None;
+            crate::lower::walk_ro(d, &mut |_| {}, &mut |s| {
+                if banned.is_some() {
+                    return;
+                }
+                match s.kind {
+                    StmtKind::Return(_) => banned = Some("return"),
+                    StmtKind::Defer(_) => banned = Some("defer"),
+                    StmtKind::ErrDefer(_) => banned = Some("errdefer"),
+                    _ => {}
+                }
+            });
+            if banned.is_some() {
+                self.err_at(
+                    "LX0343",
+                    format!(
+                        "形参 `{}` 的默认值里不能出现 `{}`（在调用点求值，没有这些语义）",
+                        names[i].0,
+                        banned.unwrap_or_default()
+                    ),
+                    d.span,
+                );
+                bad = true;
+            }
+            if bad {
+                continue;
+            }
+            // 类型：默认值必须能当形参用（字面量按形参宽度取值）
+            let want = names[i].1.clone();
+            self.cur_span = d.span;
+            let got = self.expr(d, Some(&want));
+            self.unit_arg_error(&got, &want, Some(d));
+            self.eq_or_report(&got, &want, "默认值类型与形参类型不匹配");
+            let _ = pname;
+        }
+    }
+
     fn declare_local(&mut self, name: &str, ty: Ty, mutable: bool, borrowed: bool, span: Span) {
         let depth = self.scopes.len();
         let idx = self.locals.len();
@@ -3117,7 +3617,7 @@ impl Checker {
     ///
     /// 只认 place 形式（`conn`、`conn.a`）；容器元素、跨函数转移不在 v1 范围内。
     fn mark_defer_captures(&mut self, e: &Expr, span: Span) {
-        let ExprKind::Call { callee, args } = &e.kind else {
+        let ExprKind::Call { callee, args, .. } = &e.kind else {
             return;
         };
         let mut roots: Vec<usize> = Vec::new();
@@ -4073,7 +4573,7 @@ impl Checker {
     /// `depth` = 从表达式根到当前节点的调用层数。
     fn lint_deep_await(&mut self, e: &Expr, depth: usize) {
         match &e.kind {
-            ExprKind::Call { callee, args } => {
+            ExprKind::Call { callee, args, .. } => {
                 self.lint_deep_await(callee, depth);
                 for a in args {
                     self.lint_deep_await(a, depth + 1);
@@ -5660,7 +6160,11 @@ impl Checker {
             }
             ExprKind::Unary { op, expr } => self.unary(*op, expr, expected),
             ExprKind::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs),
-            ExprKind::Call { callee, args } => self.call(callee, args, expected),
+            ExprKind::Call {
+                callee,
+                args,
+                labels,
+            } => self.call(callee, args, labels, expected),
             ExprKind::Index { base, index } => {
                 let b = self.expr_nc(base, None);
                 if matches!(b, Ty::Ptr(_)) {
@@ -7038,7 +7542,16 @@ impl Checker {
         }
     }
 
-    fn call(&mut self, callee: &Expr, args: &[Expr], expected: Option<&Ty>) -> Ty {
+    fn call(
+        &mut self,
+        callee: &Expr,
+        args: &[Expr],
+        labels: &[Option<String>],
+        expected: Option<&Ty>,
+    ) -> Ty {
+        // 归一表按调用点 span 索引；此处的 cur_span 就是这次 `Call` 表达式的区间
+        // （`expr` 在进入 `expr_inner` 前已设好，callee 求值会改写它，先存下来）。
+        let call_span = self.cur_span;
         // 内建 `Vec::new()`：类型从上下文期望类型取
         if let ExprKind::Path(p) = &callee.kind {
             if p.len() == 2 && p[0] == "Vec" && p[1] == "new" {
@@ -7133,7 +7646,7 @@ impl Checker {
             if p.len() == 2 {
                 if let Some(m) = self.methods.get(&(p[0].clone(), p[1].clone())).cloned() {
                     if m.self_kind.is_none() {
-                        return self.assoc_call(&p[0], &p[1], &m, args, callee);
+                        return self.assoc_call(&p[0], &p[1], &m, args, labels, callee);
                     }
                 }
                 if let Some(info) = self.enums.get(&p[0]).cloned() {
@@ -7200,7 +7713,7 @@ impl Checker {
         }
         // 方法调用：base.name(args)
         if let ExprKind::Field { base, name } = &callee.kind {
-            return self.method_call(base, name, args);
+            return self.method_call(base, name, args, labels);
         }
         let callee_name = match &callee.kind {
             ExprKind::Path(p) if p.len() == 1 => Some(p[0].clone()),
@@ -7568,6 +8081,76 @@ impl Checker {
                     return (*ret).clone();
                 }
                 let is_variadic = ffi_callee.as_ref().is_some_and(|fi| fi.is_variadic);
+                // 命名实参 + 默认值归一（设计稿 §3、P1=B）：标签排回声明顺序、补齐缺省。
+                // 归一后的实参直接走下面的按位置绑定循环，codegen 不必知道命名参数。
+                let mut owned_args: Vec<Expr> = args.to_vec();
+                let mut pre: Vec<Option<Ty>> = Vec::new();
+                let has_label = labels.iter().any(|l| l.is_some());
+                let target_info = callee_name.as_deref().and_then(|n| self.unshadowed_fn(n));
+                if is_variadic && has_label {
+                    self.err(
+                        "LX0344",
+                        "C 变参函数不支持命名实参：位置实参之后的部分无法按名匹配",
+                    );
+                    for a in args {
+                        let _ = self.expr(a, None);
+                    }
+                    return (*ret).clone();
+                }
+                if !is_variadic
+                    && let Some(info) = target_info
+                    && info.param_names.len() == params.len()
+                {
+                    let target = format!("函数 `{}`", callee_name.as_deref().unwrap_or_default());
+                    match self.normalize_call(
+                        CallMeta {
+                            names: &info.param_names,
+                            labels: &info.param_labels,
+                            defaults: &info.param_defaults,
+                            types: &params,
+                        },
+                        args,
+                        labels,
+                        callee,
+                        call_span,
+                        &target,
+                    ) {
+                        NormOutcome::NotApplicable => {}
+                        NormOutcome::Failed => {
+                            for a in args {
+                                let _ = self.expr(a, None);
+                            }
+                            return (*ret).clone();
+                        }
+                        NormOutcome::Done {
+                            args: normalized,
+                            pre: pre_types,
+                            lowered,
+                        } => {
+                            self.lowered.insert(call_span.start, lowered);
+                            owned_args = normalized;
+                            pre = pre_types;
+                        }
+                    }
+                } else if has_label {
+                    // §4 / P5=B：标签不进函数类型，经函数值调用时无从校验
+                    let what = if callee_name.is_some() {
+                        "函数值"
+                    } else {
+                        "非函数名的被调用者"
+                    };
+                    self.err(
+                        "LX0345",
+                        format!(
+                            "经{what}调用不支持命名实参：标签与默认值只存在于声明上，不在函数类型里；请改用位置实参（默认值不会注入）"
+                        ),
+                    );
+                    for a in args {
+                        let _ = self.expr(a, None);
+                    }
+                    return (*ret).clone();
+                }
+                let args: &[Expr] = &owned_args;
                 let arity_ok = if is_variadic {
                     args.len() >= params.len()
                 } else {
@@ -7589,6 +8172,12 @@ impl Checker {
                 for (i, (a, p)) in args.iter().zip(params.iter()).enumerate() {
                     self.point += 1;
                     self.fn_end = self.fn_end.max(self.point);
+                    // 注入的默认值已在声明处查过类型（`check_param_defaults`），
+                    // 这里不再逐参比对，避免把 `T?` 的 None 和字面量宽度重复判一遍。
+                    if let Some(t) = pre.get(i).and_then(|t| t.clone()) {
+                        actual.push(t);
+                        continue;
+                    }
                     // 阶段 3：回调实参必须是裸函数名（顶层 lx fn / extern fn），
                     // 闭包与函数值变量拒绝；签名需与回调形参的 fn(...) 完全一致。
                     if ffi_callee
@@ -7795,9 +8384,15 @@ impl Checker {
     /// `let` 绑定的值，它的捕获不会进借用登记——等于允许在迭代器/槽位地址
     /// 还活着的时候改容器，`push` 一扩容就是悬垂写。这里按「改过的捕获变量
     /// 算调用期间的一次独占借用」补上检查：只挡写（读不会让地址失效）。
-    fn method_call(&mut self, base: &Expr, name: &str, args: &[Expr]) -> Ty {
+    fn method_call(
+        &mut self,
+        base: &Expr,
+        name: &str,
+        args: &[Expr],
+        labels: &[Option<String>],
+    ) -> Ty {
         self.pending_captures.clear();
-        let ty = self.method_call_impl(base, name, args);
+        let ty = self.method_call_impl(base, name, args, labels);
         let caps = std::mem::take(&mut self.pending_captures);
         if let Some(root) = self.recv_root_local(base) {
             if caps.iter().any(|(c, mutated)| *c == root && *mutated) {
@@ -7812,7 +8407,14 @@ impl Checker {
         ty
     }
 
-    fn method_call_impl(&mut self, base: &Expr, name: &str, args: &[Expr]) -> Ty {
+    fn method_call_impl(
+        &mut self,
+        base: &Expr,
+        name: &str,
+        args: &[Expr],
+        labels: &[Option<String>],
+    ) -> Ty {
+        let call_span = self.cur_span;
         // §3.3：禁止手动析构。编译器在作用域退出时自动释放，手动调 `drop()`
         // 会让同一个值被释放两次（§8.5 `E0212`）。
         // `drop` 体内的字段析构由 `walk_drop_block` 单独报，这里跳过避免重复。
@@ -8087,7 +8689,7 @@ impl Checker {
         if let Some(key) = builtin_impl_key(&deref)
             && self.methods.contains_key(&(key.clone(), name.to_string()))
         {
-            return self.user_method(&key, name, args, base, &deref);
+            return self.user_method(&key, name, args, labels, call_span, base, &deref);
         }
         // Map/Set 键设计 v1 §4.2：标量与 `str` 的内建 `hash` 方法。
         // 形状 `fn hash(&self, seed: u64): u64`：用户写 `impl Hash` 时把 seed
@@ -9353,12 +9955,21 @@ impl Checker {
             }
             return Ty::Error;
         }
-        self.user_method(&lookup, name, args, base, &deref)
+        self.user_method(&lookup, name, args, labels, call_span, base, &deref)
     }
 
     /// 用户 `impl` 里声明的方法（含给内建类型写的 impl）。
     /// 调用方负责先确认 `methods` 表里有 `(key, name)`。
-    fn user_method(&mut self, key: &str, name: &str, args: &[Expr], base: &Expr, deref: &Ty) -> Ty {
+    fn user_method(
+        &mut self,
+        key: &str,
+        name: &str,
+        args: &[Expr],
+        labels: &[Option<String>],
+        call_span: Span,
+        base: &Expr,
+        deref: &Ty,
+    ) -> Ty {
         let mut m = self.methods[&(key.to_string(), name.to_string())].clone();
         // §17.5：blocking 方法同码检查（E0214 / E0520 框架）
         if m.is_blocking && self.in_drop_body > 0 {
@@ -9427,6 +10038,51 @@ impl Checker {
                 self.borrow_escape(base, mutable);
             }
         }
+        // 命名实参 + 默认值归一（与自由函数同一套规则）
+        let mut owned_args: Vec<Expr> = args.to_vec();
+        let mut pre: Vec<Option<Ty>> = Vec::new();
+        if m.param_names.len() == m.params.len() {
+            let target = format!("方法 `{name}`");
+            // 合成块里的调用点要写成 `base.name(...)`，接收者不能丢
+            let callee = Expr::new(
+                ExprKind::Field {
+                    base: Box::new(base.clone()),
+                    name: name.to_string(),
+                },
+                call_span,
+            );
+            match self.normalize_call(
+                CallMeta {
+                    names: &m.param_names,
+                    labels: &m.param_labels,
+                    defaults: &m.param_defaults,
+                    types: &m.params,
+                },
+                args,
+                labels,
+                &callee,
+                call_span,
+                &target,
+            ) {
+                NormOutcome::NotApplicable => {}
+                NormOutcome::Failed => {
+                    for a in args {
+                        let _ = self.expr(a, None);
+                    }
+                    return m.ret.clone();
+                }
+                NormOutcome::Done {
+                    args: normalized,
+                    pre: pre_types,
+                    lowered,
+                } => {
+                    self.lowered.insert(call_span.start, lowered);
+                    owned_args = normalized;
+                    pre = pre_types;
+                }
+            }
+        }
+        let args: &[Expr] = &owned_args;
         if args.len() != m.params.len() {
             self.err(
                 "LX0210",
@@ -9442,7 +10098,10 @@ impl Checker {
             return m.ret.clone();
         }
         if m.own_generics.is_empty() {
-            for (a, p) in args.iter().zip(m.params.iter()) {
+            for (i, (a, p)) in args.iter().zip(m.params.iter()).enumerate() {
+                if pre.get(i).is_some_and(|t| t.is_some()) {
+                    continue;
+                }
                 let at = self.expr(a, Some(p));
                 self.unit_arg_error(&at, p, Some(a));
                 self.eq_or_report(&at, p, "参数类型不匹配");
@@ -9451,7 +10110,11 @@ impl Checker {
         }
         // 方法自身的 `U`：从实参推断，检查 bound，再替换签名
         let mut actual = Vec::new();
-        for (a, p) in args.iter().zip(m.params.iter()) {
+        for (i, (a, p)) in args.iter().zip(m.params.iter()).enumerate() {
+            if let Some(t) = pre.get(i).and_then(|t| t.clone()) {
+                actual.push(t);
+                continue;
+            }
             self.point += 1;
             self.fn_end = self.fn_end.max(self.point);
             let at = self.expr(a, Some(p));
@@ -9461,6 +10124,9 @@ impl Checker {
             generics: m.own_generics.clone(),
             bounds: m.bounds.clone(),
             params: m.params.clone(),
+            param_names: m.param_names.clone(),
+            param_labels: m.param_labels.clone(),
+            param_defaults: m.param_defaults.clone(),
             ret: m.ret.clone(),
             span: m.span,
             is_blocking: m.is_blocking,
@@ -9509,8 +10175,47 @@ impl Checker {
         name: &str,
         m: &MethodInfo,
         args: &[Expr],
+        labels: &[Option<String>],
         callee: &Expr,
     ) -> Ty {
+        let call_span = self.cur_span;
+        // 命名实参 + 默认值归一（与自由函数、方法同一套规则）
+        let mut owned_args: Vec<Expr> = args.to_vec();
+        let mut pre: Vec<Option<Ty>> = Vec::new();
+        if m.param_names.len() == m.params.len() {
+            let target = format!("关联函数 `{tyname}::{name}`");
+            match self.normalize_call(
+                CallMeta {
+                    names: &m.param_names,
+                    labels: &m.param_labels,
+                    defaults: &m.param_defaults,
+                    types: &m.params,
+                },
+                args,
+                labels,
+                callee,
+                call_span,
+                &target,
+            ) {
+                NormOutcome::NotApplicable => {}
+                NormOutcome::Failed => {
+                    for a in args {
+                        let _ = self.expr(a, None);
+                    }
+                    return m.ret.clone();
+                }
+                NormOutcome::Done {
+                    args: normalized,
+                    pre: pre_types,
+                    lowered,
+                } => {
+                    self.lowered.insert(call_span.start, lowered);
+                    owned_args = normalized;
+                    pre = pre_types;
+                }
+            }
+        }
+        let args: &[Expr] = &owned_args;
         if args.len() != m.params.len() {
             self.err(
                 "LX0210",
@@ -9528,11 +10233,20 @@ impl Checker {
         let mut map: HashMap<String, Ty> = HashMap::new();
         let mut actual = Vec::new();
         if m.target_generics.is_empty() {
-            for (a, p) in args.iter().zip(m.params.iter()) {
+            for (i, (a, p)) in args.iter().zip(m.params.iter()).enumerate() {
+                if let Some(t) = pre.get(i).and_then(|t| t.clone()) {
+                    actual.push(t);
+                    continue;
+                }
                 actual.push(self.expr(a, Some(p)));
             }
         } else {
-            for (a, p) in args.iter().zip(m.params.iter()) {
+            for (i, (a, p)) in args.iter().zip(m.params.iter()).enumerate() {
+                if let Some(t) = pre.get(i).and_then(|t| t.clone()) {
+                    unify(p, &t, &mut map);
+                    actual.push(t);
+                    continue;
+                }
                 // 还推断不出的目标类型参数先保留成 Param，供形参里的 fn(…) 提示使用
                 let partial: Vec<Ty> = m
                     .target_generics
@@ -9597,6 +10311,9 @@ impl Checker {
             generics: m.own_generics.clone(),
             bounds: m.bounds.clone(),
             params: params.clone(),
+            param_names: m.param_names.clone(),
+            param_labels: m.param_labels.clone(),
+            param_defaults: m.param_defaults.clone(),
             ret: ret.clone(),
             span: m.span,
             is_blocking: m.is_blocking,
@@ -11656,7 +12373,7 @@ fn walk_drop_stmt(st: &Stmt, out: &mut Vec<(&'static str, String, Span)>) {
 
 fn walk_drop_expr(e: &Expr, out: &mut Vec<(&'static str, String, Span)>) {
     match &e.kind {
-        ExprKind::Call { callee, args } => {
+        ExprKind::Call { callee, args, .. } => {
             match &callee.kind {
                 ExprKind::Field { base, name } if name == "drop" => {
                     let msg = if matches!(base.kind, ExprKind::SelfExpr) {

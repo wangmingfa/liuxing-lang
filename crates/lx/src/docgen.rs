@@ -675,11 +675,19 @@ fn param_text(p: &Param) -> String {
             SelfKind::Static => "Self".to_string(),
         };
     }
-    let name = p.name.clone().unwrap_or_else(|| "_".to_string());
-    match &p.ty {
+    // 命名参数：`name~: T`，有默认值时再带 `= expr`
+    let mut name = p.name.clone().unwrap_or_else(|| "_".to_string());
+    if p.label {
+        name.push('~');
+    }
+    let mut s = match &p.ty {
         Some(t) => format!("{}: {}", name, t.render()),
         None => name,
+    };
+    if let Some(d) = &p.default {
+        s.push_str(&format!(" = {}", crate::ast::expr_text(d)));
     }
+    s
 }
 
 fn ret_text(r: &Option<crate::ast::Type>) -> String {
