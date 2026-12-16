@@ -975,11 +975,6 @@ fn main() {
 fn stage3_callback_negative_diagnostics() {
     let cases: &[(&str, &str, &str)] = &[
         (
-            "cb_async",
-            "#[ffi(symbol = \"f\")]\nextern fn c(cb: fn(i32): i32): i32;\nasync fn a(x: i32): i32 { x }\nfn main() {\n    println(c(a))\n}\n",
-            "LX0323",
-        ),
-        (
             "cb_mismatch",
             "#[ffi(symbol = \"f\")]\nextern fn c(cb: fn(i32): i32): i32;\nfn inc(x: i64): i64 { x + 1 }\nfn main() {\n    println(c(inc))\n}\n",
             "LX0321",
@@ -1769,11 +1764,6 @@ fn stage6_negative_diagnostics() {
             "keep_arity",
             "fn main() { let _x = ffi_cb_keep() }\n",
             "LX0210",
-        ),
-        (
-            "keep_async",
-            "async fn a(x: i32): i32 { x }\nfn main() { let _x = ffi_cb_keep(a) }\n",
-            "LX0323",
         ),
         (
             "keep_generic",
@@ -2664,7 +2654,7 @@ fn main() {
 }
 
 // ---------------------------------------------------------------------------
-// 阶段 12：`blocking fn` 作 C 回调（async 仍 LX0323）
+// 阶段 12/16：`blocking fn` 与 `async fn` 作 C 回调
 // ---------------------------------------------------------------------------
 
 const STAGE12_ADAPTER: &str = r#"#include <stdint.h>
@@ -2722,29 +2712,6 @@ fn main() {
         stderr_of(&out)
     );
     assert_eq!(stdout_of(&out), "42\n7\n15\n");
-}
-
-#[test]
-fn stage12_async_still_rejected_as_callback() {
-    let cases: &[(&str, &str)] = &[
-        (
-            "async_direct_cb",
-            "#[ffi(symbol = \"f\")]\nextern fn c(cb: fn(i32): i32): i32;\nasync fn a(x: i32): i32 { x }\nfn main() { println(c(a)) }\n",
-        ),
-        (
-            "async_keep_cb",
-            "async fn a(x: i32): i32 { x }\nfn main() { let _x = ffi_cb_keep(a) }\n",
-        ),
-    ];
-    for (name, src) in cases {
-        let out = run_project(name, src, None, &[]);
-        assert!(!out.status.success(), "{name} 应拒绝 async 回调");
-        let err = stderr_of(&out);
-        assert!(
-            err.contains("error[LX0323]"),
-            "{name} 期望 LX0323，stderr:\n{err}"
-        );
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3037,4 +3004,74 @@ fn main() {
         stderr_of(&out)
     );
     assert_eq!(stdout_of(&out), "7\n11\n6\n21\n-1\n");
+}
+
+// ---------------------------------------------------------------------------
+// 阶段 16：`async fn` 作 C 回调与保活回调（同步驱动 Future 至完成）
+// ---------------------------------------------------------------------------
+
+const STAGE16_ADAPTER: &str = r#"#include <stdint.h>
+typedef int32_t (*S16Cb)(int32_t);
+int32_t s16_apply(S16Cb cb, int32_t x) { return cb(x); }
+static S16Cb s16_saved = 0;
+void s16_store(S16Cb cb) { s16_saved = cb; }
+int32_t s16_call_saved(int32_t x) { return s16_saved ? s16_saved(x) : -1; }
+void s16_clear(void) { s16_saved = 0; }
+"#;
+
+#[test]
+fn stage16_async_fn_as_c_callback_and_kept() {
+    let src = r#"#[ffi(symbol = "s16_apply")]
+extern fn apply(cb: fn(i32): i32, x: i32): i32;
+#[ffi(symbol = "s16_store")]
+extern fn store(cb: fn(i32): i32): ();
+#[ffi(symbol = "s16_call_saved")]
+extern fn call_saved(x: i32): i32;
+#[ffi(symbol = "s16_clear")]
+extern fn clear(): ();
+
+async fn quick(x: i32): i32 { x + 5 }
+
+async fn slow(x: i32): i32 {
+    sleep(5).await
+    x * 2
+}
+
+async fn yield_twice(x: i32): i32 {
+    yield_now().await
+    yield_now().await
+    x + 1
+}
+
+fn main() {
+    println(apply(quick, 37))
+    println(apply(slow, 21))
+    println(apply(yield_twice, 41))
+
+    let cb = ffi_cb_keep(quick)
+    store(cb)
+    println(call_saved(2))
+    clear()
+    ffi_cb_release(cb)
+
+    let cb2 = ffi_cb_keep(slow)
+    store(cb2)
+    println(call_saved(5))
+    clear()
+    ffi_cb_release(cb2)
+}
+"#;
+    let out = run_project(
+        "stage16_async_cb",
+        src,
+        Some(STAGE16_ADAPTER),
+        &[("LX_RUN_TIMEOUT", "30")],
+    );
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+    assert_eq!(stdout_of(&out), "42\n42\n42\n7\n10\n");
 }

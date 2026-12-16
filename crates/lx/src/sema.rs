@@ -6209,9 +6209,10 @@ impl Checker {
         }
     }
 
-    /// 阶段 3/12：校验 C 回调实参——只接受当前可见的顶层 lx fn / extern fn 的裸函数名，
-    /// 拒绝闭包字面量、闭包/函数值变量、泛型/async 目标，并要求签名完全一致；
-    /// `blocking fn` 可作 C 回调（C 调用方本来就是同步阻塞上下文，直接同步执行函数体）。
+    /// 阶段 3/12/16：校验 C 回调实参——只接受当前可见的顶层 lx fn / extern fn 的裸函数名，
+    /// 拒绝闭包字面量、闭包/函数值变量/泛型目标，并要求签名完全一致；
+    /// `blocking fn` 与 `async fn` 均可作 C 回调：C 调用方是同步阻塞上下文，适配器同步驱动
+    /// async Future 至完成（非挂起直接执行同步体，真挂起用 NULL waker poll 循环）。
     fn check_ffi_callback_arg(&mut self, a: &Expr, want: &Ty) {
         let Ty::Fn {
             params: wparams,
@@ -6235,13 +6236,6 @@ impl Checker {
             // 未知名字由随后 expr 的 LX0206 报告
             return;
         };
-        if info.is_async {
-            self.err(
-                "LX0323",
-                format!("async 函数 `{name}` 不能作为 C 回调实参：C 调用方无法驱动 lx 状态机，请包一层同步 fn 或 blocking fn"),
-            );
-            return;
-        }
         let (params_for_check, ret_for_check) = if info.generics.is_empty() {
             (info.params.clone(), info.ret.clone())
         } else {
@@ -7058,16 +7052,6 @@ impl Checker {
                 && self.lookup_local(&p[0]).is_none()
             {
                 if let Some(info) = self.fn_of(&p[0]).cloned() {
-                    if info.is_async {
-                        self.err(
-                            "LX0323",
-                            format!(
-                                "async 函数 `{}` 不能保活为 C 回调：C 调用方无法驱动 lx 状态机，请包一层同步 fn 或 blocking fn",
-                                p[0]
-                            ),
-                        );
-                        return Ty::Error;
-                    }
                     if !info.generics.is_empty() {
                         self.err(
                             "LX0323",

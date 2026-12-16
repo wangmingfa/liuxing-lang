@@ -557,6 +557,8 @@ pub struct Codegen {
     ffi_vec_returns: Vec<CTy>,
     /// 阶段 3：已生成的 C 回调适配器（lx fn 名 → `lx_ffi_cb_<name>`）
     ffi_cb_wrappers: HashMap<String, String>,
+    /// FFI 阶段 16：async fn 作 C 回调时的同步驱动 helper（按函数名缓存）。
+    ffi_async_helpers: HashMap<String, String>,
     /// FFI 阶段 4：C 返回函数指针时生成的 lx 闭包 trampoline（签名键 → 函数名）
     cfn_tramps: HashMap<String, String>,
     /// FFI 阶段 4：闭包/方法值作 C 回调时的调用点静态环境槽
@@ -1237,6 +1239,7 @@ fn generate_inner(
         extern_decls: BTreeMap::new(),
         ffi_vec_returns: Vec::new(),
         ffi_cb_wrappers: HashMap::new(),
+        ffi_async_helpers: HashMap::new(),
         cfn_tramps: HashMap::new(),
         ffi_cb_slots: Vec::new(),
         ffi_cb_slot_seq: 0,
@@ -8880,7 +8883,12 @@ static void __N___clear(__N__ *m) {
             params.push(format!("{} a{i}", t.c()));
             args.push(format!("a{i}"));
         }
-        let call = format!("lx_{name}({})", args.join(", "));
+        let target = if self.async_fns.contains(name) {
+            self.ensure_ffi_async_sync(name)
+        } else {
+            format!("lx_{name}")
+        };
+        let call = format!("{target}({})", args.join(", "));
         let body = if sig.ret == CTy::Unit {
             format!("    {call};\n")
         } else {
@@ -19373,7 +19381,7 @@ static void __N___clear(__N__ *m) {
             return false;
         }
         self.externs.contains_key(&p[0])
-            || (self.fns.contains_key(&p[0]) && !self.async_fns.contains(&p[0]))
+            || self.fns.contains_key(&p[0])
             || self.generic_fns.contains_key(&p[0])
     }
 
@@ -19603,7 +19611,7 @@ static void __N___clear(__N__ *m) {
                     }
                     return "0".to_string();
                 }
-                if self.fns.contains_key(&p[0]) && !self.async_fns.contains(&p[0]) {
+                if self.fns.contains_key(&p[0]) {
                     let name = p[0].clone();
                     let cb = self.ensure_ffi_callback_wrapper(&name);
                     return format!("&{cb}");
@@ -19620,6 +19628,75 @@ static void __N___clear(__N__ *m) {
     }
 
     /// 阶段 3：为一个被用作 C 回调的顶层 lx 函数生成 C ABI 适配器（只生成一次）。
+    /// FFI 阶段 16：为 async fn 作 C 回调生成同步驱动 helper。
+    ///
+    /// 非挂起 async fn 的同步体就是普通 C 函数 `lx_{name}`，直接调用；真挂起
+    /// async fn 没有同步体，按 `gen_async_poll` 预生成的 `lx_fe_{name}` env 布局
+    /// 打包参数与清空状态槽，用 NULL waker 循环 poll 直到 Ready（`sleep` 在 NULL
+    /// waker 下走阻塞等待，`yield_now` 等返回 Pending 的 Future 由循环重 poll）。
+    fn ensure_ffi_async_sync(&mut self, name: &str) -> String {
+        if let Some(h) = self.ffi_async_helpers.get(name) {
+            return h.clone();
+        }
+        let helper = format!("lx_ffi_async_sync_{name}");
+        let sig = self.fns[name].clone();
+        let cparams = if sig.params.is_empty() {
+            "void".to_string()
+        } else {
+            sig.params
+                .iter()
+                .enumerate()
+                .map(|(i, t)| format!("{} a{i}", t.c()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let args = (0..sig.params.len())
+            .map(|i| format!("a{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let body = if self.suspending_fns.contains(name) {
+            let env_name = format!("lx_fe_{name}");
+            let mut body = format!(
+                "    {env_name} *_e = ({env_name} *)lx_gc_alloc(sizeof({env_name}));\n    lx_gc_keep((void *)_e);\n"
+            );
+            for i in 0..sig.params.len() {
+                body.push_str(&format!("    _e->f{i} = a{i};\n"));
+            }
+            body.push_str("    _e->_state = 0;\n");
+            let p_slots = self.poll_slots.get(name).copied().unwrap_or(0);
+            for k in 0..p_slots {
+                body.push_str(&format!("    _e->_p{k} = (void *)0;\n"));
+            }
+            for fname in self.poll_flags.get(name).cloned().unwrap_or_default() {
+                body.push_str(&format!("    _e->{fname} = 0;\n"));
+            }
+            if sig.ret == CTy::Unit {
+                body.push_str(&format!(
+                    "    while (lx_{name}_poll((void *)_e, (void *)0, (void *)0) != 0) {{ }}\n"
+                ));
+            } else {
+                let retc = sig.ret.c();
+                body.push_str(&format!("    {retc} _res;\n"));
+                body.push_str(&format!(
+                    "    while (lx_{name}_poll((void *)_e, (void *)&_res, (void *)0) != 0) {{ }}\n    return _res;\n"
+                ));
+            }
+            body
+        } else if sig.ret == CTy::Unit {
+            format!("    lx_{name}({args});\n")
+        } else {
+            format!("    return lx_{name}({args});\n")
+        };
+        self.push_lambda(
+            helper.clone(),
+            format!("{} {helper}({cparams})", sig.ret.c()),
+            body,
+        );
+        self.ffi_async_helpers
+            .insert(name.to_string(), helper.clone());
+        helper
+    }
+
     fn ensure_ffi_callback_wrapper(&mut self, name: &str) -> String {
         if let Some(w) = self.ffi_cb_wrappers.get(name) {
             return w.clone();
@@ -19663,7 +19740,12 @@ static void __N___clear(__N__ *m) {
             cps.join(", ")
         };
         let retc = sig.ret.c();
-        let call = format!("lx_{name}({})", callargs.join(", "));
+        let target = if self.async_fns.contains(name) {
+            self.ensure_ffi_async_sync(name)
+        } else {
+            format!("lx_{name}")
+        };
+        let call = format!("{target}({})", callargs.join(", "));
         let head = "    int _cb_saved = 0;\n    int _cb_reg = lx_ffi_thread_enter(&_cb_saved);\n    lx_gc_scope_push();\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {\n";
         let tail_ok = "        lx_unwind_top = _uf.prev;\n        lx_gc_scope_pop();\n        lx_ffi_thread_leave(_cb_reg, _cb_saved);\n";
         let panic_arm = "    } else {\n        lx_unwind_top = _uf.prev;\n        lx_gc_scope_pop();\n        lx_ffi_thread_leave(_cb_reg, _cb_saved);\n        fprintf(stderr, \"panic: %.*s\\n\", (int)lx_panic_msg.len, lx_panic_msg.data);\n        lx_panicking = 0;\n        abort();\n    }\n";
