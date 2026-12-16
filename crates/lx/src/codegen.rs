@@ -19550,11 +19550,16 @@ static void __N___clear(__N__ *m) {
         } else {
             cps.join(", ")
         };
-        let retc = ret.c();
+        let lx_retc = ret.c();
+        let retc = if **ret == CTy::Str {
+            "const char *".to_string()
+        } else {
+            lx_retc.clone()
+        };
         let mut closure_fn_params = vec!["void *".to_string()];
         closure_fn_params.extend(lx_param_ctys);
         let call = format!(
-            "(({retc} (*)({}))_c.fn)(_c.env{}{})",
+            "(({lx_retc} (*)({}))_c.fn)(_c.env{}{})",
             closure_fn_params.join(", "),
             if callargs.is_empty() { "" } else { ", " },
             callargs.join(", ")
@@ -19566,9 +19571,13 @@ static void __N___clear(__N__ *m) {
             format!(
                 "{head}        lx_closure _c = {slot};\n        if (!_c.fn) {{ fprintf(stderr, \"panic: null closure callback\\n\"); abort(); }}\n{locals}        {call};\n{tail_ok}        return;\n{panic_arm}"
             )
+        } else if **ret == CTy::Str {
+            format!(
+                "{head}        lx_closure _c = {slot};\n        if (!_c.fn) {{ fprintf(stderr, \"panic: null closure callback\\n\"); abort(); }}\n{locals}        {lx_retc} _r = {call};\n        char *_out = lx_ffi_str_cstr_dup(_r);\n{tail_ok}        return _out;\n{panic_arm}"
+            )
         } else {
             format!(
-                "{head}        lx_closure _c = {slot};\n        if (!_c.fn) {{ fprintf(stderr, \"panic: null closure callback\\n\"); abort(); }}\n{locals}        {retc} _r = {call};\n{tail_ok}        return _r;\n{panic_arm}"
+                "{head}        lx_closure _c = {slot};\n        if (!_c.fn) {{ fprintf(stderr, \"panic: null closure callback\\n\"); abort(); }}\n{locals}        {lx_retc} _r = {call};\n{tail_ok}        return _r;\n{panic_arm}"
             )
         };
         self.push_lambda(cname.clone(), format!("{retc} {cname}({cparams})"), body);
@@ -19685,11 +19694,16 @@ static void __N___clear(__N__ *m) {
                 }
             }
         }
-        let retc = ret.c();
+        let lx_retc = ret.c();
+        let retc = if **ret == CTy::Str {
+            "const char *".to_string()
+        } else {
+            lx_retc.clone()
+        };
         let mut closure_fn_params = vec!["void *".to_string()];
         closure_fn_params.extend(lx_param_ctys);
         let call = format!(
-            "(({retc} (*)({}))_c.fn)(_c.env{}{})",
+            "(({lx_retc} (*)({}))_c.fn)(_c.env{}{})",
             closure_fn_params.join(", "),
             if callargs.is_empty() { "" } else { ", " },
             callargs.join(", ")
@@ -19703,9 +19717,13 @@ static void __N___clear(__N__ *m) {
             format!(
                 "{head}        lx_closure _c = lx_ffi_keep_cb_load(_cb_id);\n        if (!_c.fn) {{ fprintf(stderr, \"panic: FFI 保活回调句柄无效或已释放\\n\"); abort(); }}\n{locals}        {call};\n{tail_ok}        return;\n{panic_arm}"
             )
+        } else if **ret == CTy::Str {
+            format!(
+                "{head}        lx_closure _c = lx_ffi_keep_cb_load(_cb_id);\n        if (!_c.fn) {{ fprintf(stderr, \"panic: FFI 保活回调句柄无效或已释放\\n\"); abort(); }}\n{locals}        {lx_retc} _r = {call};\n        char *_out = lx_ffi_str_cstr_dup(_r);\n{tail_ok}        return _out;\n{panic_arm}"
+            )
         } else {
             format!(
-                "{head}        lx_closure _c = lx_ffi_keep_cb_load(_cb_id);\n        if (!_c.fn) {{ fprintf(stderr, \"panic: FFI 保活回调句柄无效或已释放\\n\"); abort(); }}\n{locals}        {retc} _r = {call};\n{tail_ok}        return _r;\n{panic_arm}"
+                "{head}        lx_closure _c = lx_ffi_keep_cb_load(_cb_id);\n        if (!_c.fn) {{ fprintf(stderr, \"panic: FFI 保活回调句柄无效或已释放\\n\"); abort(); }}\n{locals}        {lx_retc} _r = {call};\n{tail_ok}        return _r;\n{panic_arm}"
             )
         };
         let mut out = format!(
@@ -19955,7 +19973,12 @@ static void __N___clear(__N__ *m) {
         } else {
             cps.join(", ")
         };
-        let retc = sig.ret.c();
+        let lx_retc = sig.ret.c();
+        let retc = if sig.ret == CTy::Str {
+            "const char *".to_string()
+        } else {
+            lx_retc.clone()
+        };
         let target = if self.async_fns.contains(name) {
             self.ensure_ffi_async_sync(name)
         } else {
@@ -19967,9 +19990,13 @@ static void __N___clear(__N__ *m) {
         let panic_arm = "    } else {\n        lx_unwind_top = _uf.prev;\n        lx_gc_scope_pop();\n        lx_ffi_thread_leave(_cb_reg, _cb_saved);\n        fprintf(stderr, \"panic: %.*s\\n\", (int)lx_panic_msg.len, lx_panic_msg.data);\n        lx_panicking = 0;\n        abort();\n    }\n";
         let body = if sig.ret == CTy::Unit {
             format!("{head}{locals}        {call};\n{tail_ok}        return;\n{panic_arm}")
+        } else if sig.ret == CTy::Str {
+            format!(
+                "{head}{locals}        {lx_retc} _r = {call};\n        char *_out = lx_ffi_str_cstr_dup(_r);\n{tail_ok}        return _out;\n{panic_arm}"
+            )
         } else {
             format!(
-                "{head}{locals}        {retc} _r = {call};\n{tail_ok}        return _r;\n{panic_arm}"
+                "{head}{locals}        {lx_retc} _r = {call};\n{tail_ok}        return _r;\n{panic_arm}"
             )
         };
         self.push_lambda(cname.clone(), format!("{retc} {cname}({params})"), body);
@@ -20021,8 +20048,11 @@ static void __N___clear(__N__ *m) {
             }
         }
         let call = format!("_f({})", cargs.join(", "));
+        let lx_ret = ret.c();
         let invoke = if **ret == CTy::Unit {
             format!("    {call};\n")
+        } else if **ret == CTy::Str {
+            format!("    lx_str _r = lx_ffi_str_cstr({call});\n    return _r;\n")
         } else {
             format!("    return {call};\n")
         };
@@ -20031,7 +20061,7 @@ static void __N___clear(__N__ *m) {
         );
         self.push_lambda(
             name.clone(),
-            format!("{cret} {name}({})", lx_params.join(", ")),
+            format!("{lx_ret} {name}({})", lx_params.join(", ")),
             body,
         );
         self.cfn_tramps.insert(key, name.clone());
@@ -20766,7 +20796,12 @@ fn callback_sig_parts(t: &CTy) -> Option<(String, Vec<String>)> {
             _ => ps.push(p.c()),
         }
     }
-    Some((ret.c(), ps))
+    let cret = if **ret == CTy::Str {
+        "const char *".to_string()
+    } else {
+        ret.c()
+    };
+    Some((cret, ps))
 }
 
 /// 生成 extern fn 的 C 声明（C99 原型）：

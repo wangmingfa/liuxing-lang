@@ -985,8 +985,8 @@ fn stage3_callback_negative_diagnostics() {
             "LX0319",
         ),
         (
-            "cb_ret_str",
-            "#[ffi(symbol = \"f\")]\nextern fn c(cb: fn(i32): str): i32;\nfn main() {}\n",
+            "cb_ret_str_ref",
+            "#[ffi(symbol = \"f\")]\nextern fn c(cb: fn(i32): &str): i32;\nfn main() {}\n",
             "LX0321",
         ),
         (
@@ -2804,8 +2804,8 @@ fn main() {
 fn stage13_non_ptr_returns_still_rejected() {
     let cases: &[(&str, &str)] = &[
         (
-            "cb_ret_str",
-            "#[ffi(symbol = \"f\")]\nextern fn c(cb: fn(i32): str): i32;\nfn main() {}\n",
+            "cb_ret_str_ref",
+            "#[ffi(symbol = \"f\")]\nextern fn c(cb: fn(i32): &str): i32;\nfn main() {}\n",
         ),
         (
             "cb_ret_vec",
@@ -2816,8 +2816,8 @@ fn stage13_non_ptr_returns_still_rejected() {
             "#[ffi(symbol = \"f\")]\nextern fn c(): fn(i32): Vec<i32>;\nfn main() {}\n",
         ),
         (
-            "cfn_ret_str",
-            "#[ffi(symbol = \"f\")]\nextern fn c(): fn(i32): str;\nfn main() {}\n",
+            "cfn_ret_str_ref",
+            "#[ffi(symbol = \"f\")]\nextern fn c(): fn(i32): &str;\nfn main() {}\n",
         ),
     ];
     for (name, src) in cases {
@@ -3405,4 +3405,75 @@ fn main() {
         stderr_of(&out)
     );
     assert_eq!(stdout_of(&out), "6\n14\n8\n6\n8\n");
+}
+
+// ---------------------------------------------------------------------------
+// 阶段 22：回调与 C 返回函数指针的返回位置支持 str（C ABI const char*）
+// ---------------------------------------------------------------------------
+
+const STAGE22_ADAPTER: &str = r#"#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef const char *(*S22Cb)(int32_t);
+
+int32_t s22_apply_len(S22Cb cb, int32_t x) {
+    const char *s = cb(x);
+    if (!s) return -1;
+    int32_t n = (int32_t)strlen(s);
+    free((void *)s);
+    return n;
+}
+
+static S22Cb s22_saved = 0;
+void s22_store(S22Cb cb) { s22_saved = cb; }
+int32_t s22_saved_len(int32_t x) {
+    const char *s = s22_saved ? s22_saved(x) : 0;
+    if (!s) return -1;
+    int32_t n = (int32_t)strlen(s);
+    free((void *)s);
+    return n;
+}
+
+static const char *s22_cstr(int32_t i) { return i == 0 ? "zero" : "hello!"; }
+S22Cb s22_get(void) { return s22_cstr; }
+"#;
+
+#[test]
+fn stage22_callback_and_fn_pointer_return_str() {
+    let src = r#"#[ffi(symbol = "s22_apply_len")]
+extern fn apply_len(cb: fn(i32): str, x: i32): i32;
+#[ffi(symbol = "s22_store")]
+extern fn store(cb: fn(i32): str): ();
+#[ffi(symbol = "s22_saved_len")]
+extern fn saved_len(x: i32): i32;
+#[ffi(symbol = "s22_get")]
+extern fn get(): fn(i32): str;
+
+fn label(x: i32): str {
+    if x == 0 { "zero" } else { "hello!" }
+}
+
+fn main() {
+    println(apply_len(label, 0))
+    println(apply_len(label, 1))
+    let prefix = "ok"
+    println(apply_len((x: i32) => prefix, 2))
+    let kept = ffi_cb_keep(label)
+    store(kept)
+    println(saved_len(1))
+    ffi_cb_release(kept)
+    let f = get()
+    println(f(0))
+    println(f(1))
+}
+"#;
+    let out = run_project("stage22_cb_str_return", src, Some(STAGE22_ADAPTER), &[]);
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+    assert_eq!(stdout_of(&out), "4\n6\n2\n6\nzero\nhello!\n");
 }

@@ -1,0 +1,14 @@
+// FFI 阶段 22：回调与 C 返回函数指针的返回位置支持 str（C ABI 为 NUL 终止 const char*）。
+// 实际 C 适配层往返回见 crates/lx/tests/ffi.rs。
+
+#[ffi(symbol = "lx_run_str_cb")]
+extern fn run_str_cb(cb: fn(i32): str): i32;
+
+fn label(x: i32): str {
+    if x == 0 { "zero" } else { "hello!" }
+}
+
+fn main() {
+    println(run_str_cb(label))
+    println("ok")
+}

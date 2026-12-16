@@ -2157,6 +2157,8 @@ impl Checker {
             Ty::Unit | Ty::Bool | Ty::Char | Ty::Int(_) | Ty::Float(FloatTy::F64) | Ty::Ptr(_) => {
                 true
             }
+            // FFI 阶段 22：回调/C 函数指针返回 `str`（C ABI 为 NUL 终止 `const char*`）。
+            Ty::Str => true,
             Ty::Tuple(v) if v.is_empty() => true,
             Ty::Named { name, args } if args.is_empty() && self.ffi_scalar_struct_ok(name) => true,
             Ty::Fn { params, ret, .. } if depth > 0 => {
