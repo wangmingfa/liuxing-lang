@@ -7476,15 +7476,22 @@ impl Checker {
                 if is_variadic {
                     for a in &args[params.len()..] {
                         let at = self.expr(a, None);
+                        // FFI 阶段 14：额外实参除标量外，还支持 Ptr<T>（直传 void*）与
+                        // str/&str（临时 NUL 终止 const char* 拷贝，调用期间有效）。
                         let ok = matches!(
                             at,
-                            Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float(FloatTy::F64) | Ty::Error
-                        );
+                            Ty::Int(_)
+                                | Ty::Bool
+                                | Ty::Char
+                                | Ty::Float(FloatTy::F64)
+                                | Ty::Ptr(_)
+                                | Ty::Error
+                        ) || is_str_view(&at);
                         if !ok {
                             self.err(
                                 "LX0331",
                                 format!(
-                                    "C 变参 `...` 只支持标量实参（整数/bool/char/f64），这里得到 {}",
+                                    "C 变参 `...` 额外实参只支持标量（整数/bool/char/f64）、`Ptr<T>` 与 `str`/`&str`，这里得到 {}",
                                     at.render()
                                 ),
                             );

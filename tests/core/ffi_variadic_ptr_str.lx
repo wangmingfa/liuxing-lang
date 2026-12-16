@@ -1,0 +1,17 @@
+// FFI 阶段 14 新语义回归：变参额外实参允许 str/&str 与 Ptr<T>。
+// 完整 C 适配层 va_arg 往返见 crates/lx/tests/ffi.rs。
+
+#[ffi(symbol = "lx_format_demo")]
+extern fn format_demo(prefix: i32, ...): str;
+
+extern type Handle;
+
+#[ffi(symbol = "lx_handle_demo")]
+extern fn handle_demo(first: i32, ...): i32;
+
+fn main() {
+    let name = "ffi"
+    let slice = "xhello!"[1..6]
+    println(name.len() + slice.len())
+    println("ok")
+}

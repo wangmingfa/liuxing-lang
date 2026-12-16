@@ -2877,6 +2877,24 @@ static void lx_slot_exit(lx_unwind_frame *f) {\n\
                  if (!s) return (lx_str){ \"\", 0 };\n\
                  return lx_ffi_str_copy(s, (int64_t)strlen(s));\n\
              }\n\
+             /* FFI 阶段 14：C 变参里的 str/&str 按 NUL 终止 const char* 传入——
+\
+                临时 malloc 拷贝，调用返回后由调用方 free，C 不得保留该指针。 */
+\
+             static char *lx_ffi_str_cstr_dup(lx_str s) {
+\
+                 char *p = (char *)malloc((size_t)s.len + 1);
+\
+                 if (!p) { fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }
+\
+                 if (s.len > 0) memcpy(p, s.data, (size_t)s.len);
+\
+                 p[s.len] = 0;
+\
+                 return p;
+\
+             }
+\
              static lx_str lx_str_concat(lx_str a, lx_str b) {\n\
                  int64_t n = a.len + b.len;\n\
                  char *p = lx_gc_new((size_t)n + 1);\n\
@@ -19734,15 +19752,35 @@ static void __N___clear(__N__ *m) {
     ) -> (String, Option<CTy>) {
         let mut decls: Vec<String> = Vec::new();
         let mut keeps: Vec<String> = Vec::new();
+        let mut frees: Vec<String> = Vec::new();
         let mut cargs: Vec<String> = Vec::new();
         for (i, a) in args.iter().enumerate() {
             if i >= sig.params.len() {
-                // C 变参 `...`：额外实参按自身标量类型直传，由 C 默认实参提升处理。
+                // C 变参 `...`：标量/Ptr 直传（由 C 默认实参提升处理）；str/&str
+                // 转成临时 NUL 终止 const char*，调用返回后释放（阶段 14）。
                 let (x, at) = self.expr(a);
                 let cty = at.unwrap_or(CTy::I32);
                 let tmp = format!("_ffi_va{i}");
-                decls.push(format!("{} {tmp} = {x};", cty.c()));
-                cargs.push(tmp);
+                match &cty {
+                    CTy::Str => {
+                        decls.push(format!("lx_str {tmp}_s = {x};"));
+                        let buf = format!("_ffi_vac{i}");
+                        decls.push(format!("char *{buf} = lx_ffi_str_cstr_dup({tmp}_s);"));
+                        frees.push(format!("free({buf});"));
+                        cargs.push(buf);
+                    }
+                    CTy::Ref(inner, _) if **inner == CTy::Str => {
+                        decls.push(format!("const lx_str *{tmp}_s = {x};"));
+                        let buf = format!("_ffi_vac{i}");
+                        decls.push(format!("char *{buf} = lx_ffi_str_cstr_dup(*{tmp}_s);"));
+                        frees.push(format!("free({buf});"));
+                        cargs.push(buf);
+                    }
+                    _ => {
+                        decls.push(format!("{} {tmp} = {x};", cty.c()));
+                        cargs.push(tmp);
+                    }
+                }
                 continue;
             }
             let want = sig.params.get(i).cloned().unwrap_or(CTy::I32);
@@ -19853,9 +19891,14 @@ static void __N___clear(__N__ *m) {
             body.push_str(&format!("    {k}\n"));
         }
         body.push_str("    lx_gc_blocking_enter();\n");
+        let free_block = frees
+            .iter()
+            .map(|f| format!("    {f}\n"))
+            .collect::<String>();
         if ret == CTy::Unit {
             body.push_str(&format!("    {}({});\n", ext.symbol, cargs.join(", ")));
             body.push_str("    lx_gc_blocking_exit();\n");
+            body.push_str(&free_block);
             body.push_str("    (void)0;\n");
         } else if ret == CTy::Str {
             body.push_str(&format!(
@@ -19864,6 +19907,7 @@ static void __N___clear(__N__ *m) {
                 cargs.join(", ")
             ));
             body.push_str("    lx_gc_blocking_exit();\n");
+            body.push_str(&free_block);
             body.push_str("    lx_str _ffi_s = lx_ffi_str_cstr(_ffi_r);\n");
             body.push_str("    lx_gc_keep((void *)_ffi_s.data);\n");
             body.push_str("    _ffi_s;\n");
@@ -19880,6 +19924,7 @@ static void __N___clear(__N__ *m) {
                     cargs.join(", ")
                 ));
                 body.push_str("    lx_gc_blocking_exit();\n");
+                body.push_str(&free_block);
                 let tramp = self
                     .ensure_cfn_trampoline(&ret)
                     .unwrap_or_else(|| "NULL".to_string());
@@ -19888,7 +19933,9 @@ static void __N___clear(__N__ *m) {
                 ));
                 body.push_str("    _ffi_c;\n");
             } else {
-                body.push_str("    lx_gc_blocking_exit();\n    (lx_closure){ NULL, NULL };\n");
+                body.push_str("    lx_gc_blocking_exit();\n");
+                body.push_str(&free_block);
+                body.push_str("    (lx_closure){ NULL, NULL };\n");
             }
         } else if let CTy::Vec(elem) = &ret {
             let vname = format!("lx_vec_{}", self.mangle(elem));
@@ -19899,6 +19946,7 @@ static void __N___clear(__N__ *m) {
                 cargs.join(", ")
             ));
             body.push_str("    lx_gc_blocking_exit();\n");
+            body.push_str(&free_block);
             body.push_str(&format!(
                 "    {vname} _ffi_v = {copy}(_ffi_r.data, _ffi_r.len);\n"
             ));
@@ -19911,6 +19959,7 @@ static void __N___clear(__N__ *m) {
                 cargs.join(", ")
             ));
             body.push_str("    lx_gc_blocking_exit();\n");
+            body.push_str(&free_block);
             body.push_str("    _ffi_r;\n");
         }
         let _ = span;

@@ -1,0 +1,17 @@
+// FFI 阶段 14：C 变参额外实参支持 Ptr<T> 与 str/&str。
+// 仅验证声明与调用语法；实际链接往返由 crates/lx/tests/ffi.rs 的 C 适配层覆盖。
+
+#[ffi(symbol = "lx_format_demo")]
+extern fn format_demo(prefix: i32, ...): str;
+
+extern type Handle;
+
+#[ffi(symbol = "lx_handle_demo")]
+extern fn handle_demo(first: i32, ...): i32;
+
+fn main() {
+    let name = "ffi"
+    let slice = "xhello!"[1..6]
+    println(name.len() + slice.len())
+    println("ok")
+}

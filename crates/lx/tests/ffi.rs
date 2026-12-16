@@ -1476,8 +1476,8 @@ fn stage5_negative_diagnostics() {
             "LX0210",
         ),
         (
-            "varargs_extra_str",
-            "#[ffi(symbol = \"f\")]\nextern fn f(a: i32, ...): i32;\nfn main() { let _x = f(1, \"x\"); }\n",
+            "varargs_extra_vec",
+            "#[ffi(symbol = \"f\")]\nextern fn f(a: i32, ...): i32;\nfn main() { let v = [1, 2]\n let _x = f(1, v); }\n",
             "LX0331",
         ),
         (
@@ -2870,5 +2870,91 @@ fn stage13_non_ptr_returns_still_rejected() {
     ];
     for (name, src) in cases {
         assert_check_err(name, src, "LX0321");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 阶段 14：C 变参额外实参支持 `Ptr<T>` 与 `str`/`&str`
+// ---------------------------------------------------------------------------
+
+const STAGE14_ADAPTER: &str = r#"#include <stdint.h>
+#include <stdarg.h>
+#include <stdio.h>
+
+static int32_t s14_marker = 0;
+static char s14_buf[256];
+
+const char *s14_format(int32_t prefix, ...) {
+    va_list ap;
+    va_start(ap, prefix);
+    const char *a = va_arg(ap, const char *);
+    const char *b = va_arg(ap, const char *);
+    void *p = va_arg(ap, void *);
+    int32_t n = va_arg(ap, int32_t);
+    va_end(ap);
+    snprintf(s14_buf, sizeof s14_buf, "%d|%s|%s|%s|%d",
+        (int)prefix,
+        a ? a : "(null)",
+        b ? b : "(null)",
+        p == (void *)&s14_marker ? "hit" : "miss",
+        (int)n);
+    return s14_buf;
+}
+
+int32_t s14_sum(int32_t n, ...) {
+    va_list ap;
+    va_start(ap, n);
+    int32_t total = 0;
+    for (int32_t i = 0; i < n; i += 1) total += va_arg(ap, int32_t);
+    va_end(ap);
+    return total;
+}
+
+void *s14_marker_ptr(void) { return &s14_marker; }
+"#;
+
+#[test]
+fn stage14_variadic_ptr_and_str_extra_args() {
+    let src = r#"#[ffi(symbol = "s14_format")]
+extern fn format(prefix: i32, ...): str;
+#[ffi(symbol = "s14_sum")]
+extern fn sum(n: i32, ...): i32;
+#[ffi(symbol = "s14_marker_ptr")]
+extern fn marker_ptr(): Ptr<()>;
+
+fn main() {
+    let full = "xhello!"
+    let part = full[1..6]
+    let p = marker_ptr()
+    println(format(7, part, &part, p, 42))
+    let p2 = marker_ptr()
+    println(format(0, "", "tail", p2, 0))
+    println(sum(3, 10, 20, -5))
+}
+"#;
+    let out = run_project("stage14_varargs_ptr_str", src, Some(STAGE14_ADAPTER), &[]);
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+    assert_eq!(stdout_of(&out), "7|hello|hello|hit|42\n0||tail|hit|0\n25\n");
+}
+
+#[test]
+fn stage14_variadic_still_rejects_containers_and_nested_callbacks() {
+    let cases: &[(&str, &str)] = &[
+        (
+            "varargs_extra_vec",
+            "#[ffi(symbol = \"f\")]\nextern fn f(a: i32, ...): i32;\nfn main() { let v = [1, 2]\n let _x = f(1, v); }\n",
+        ),
+        (
+            "varargs_extra_fn",
+            "#[ffi(symbol = \"f\")]\nextern fn f(a: i32, ...): i32;\nfn g(x: i32): i32 { x }\nfn main() { let _x = f(1, g); }\n",
+        ),
+    ];
+    for (name, src) in cases {
+        assert_check_err(name, src, "LX0331");
     }
 }
