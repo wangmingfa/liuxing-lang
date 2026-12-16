@@ -1,0 +1,687 @@
+// lx 核心标准库 · JSON 解析与序列化（`core` 是编译器预置模块，无需 import）
+//
+// 用法：
+//   use core::json::parse;
+//   use core::json::stringify;
+//
+// 设计要点（详见 docs/design/流星语言JSON设计-v1.md）：
+// - 动态值用递归 enum `Json` 表示；对象是 `Vec<(str, Json)>`，保留源文本的
+//   键顺序（内建 Map 的迭代序取决于哈希桶，且当前不能作为枚举载荷字段）；
+// - 数字存原始 JSON 数字文本 `Json::Number(str)`，不做 i64/f64 截断：
+//   parse 只做语法校验，stringify 原样输出，大整数和高精度小数都不会丢精度；
+//   需要数值时用 `as_i64()` / `as_f64()`；
+// - 解析错误带字节偏移（0 基）与消息，不 panic；嵌套深度上限 128 防止
+//   恶意输入打爆调用栈；
+// - 字符串支持完整 JSON 转义（含 `\uXXXX` 与 UTF-8 代理对），输出时转义
+//   引号、反斜杠与控制字符，非 ASCII 字符按 UTF-8 原样输出。
+
+/// JSON 动态值。
+///
+/// `Number` 保存原始 JSON 数字文本（已通过语法校验），避免大整数/高精度
+/// 小数被 i64/f64 截断；要取数值用 `as_i64()` / `as_f64()`。
+pub enum Json {
+    Null,
+    Bool(bool),
+    Number(str),
+    Str(str),
+    Array(Vec<Json>),
+    Object(Vec<(str, Json)>)
+}
+
+/// JSON 解析错误：`offset` 是输入串中的字节偏移（0 基），`msg` 是中文说明。
+pub struct JsonError {
+    offset: usize,
+    msg: str
+}
+
+// 递归下降解析器的可变游标（只在本模块内部使用）
+struct Parser {
+    src: str,
+    pos: i64,
+    depth: i64
+}
+
+impl JsonError {
+    /// 便于直接打印/拼接的错误说明：`偏移 N: 消息`
+    fn describe(&self): str {
+        return "偏移 " + to_string(self.offset) + ": " + self.msg
+    }
+}
+
+impl Json {
+    /// 对象中按键取值；重复键以最后一次出现为准，非对象或键不存在得 None
+    fn get(&self, key: str): Option<&Json> {
+        match self {
+            Json::Object(items) => json_object_last(&items, key),
+            _ => Option::None
+        }
+    }
+
+    /// 该值是否为 JSON null
+    fn is_null(&self): bool {
+        match self {
+            Json::Null => true,
+            _ => false
+        }
+    }
+
+    /// 数字文本解析为 i64；非数字、小数/指数写法或越界得 None
+    fn as_i64(&self): Option<i64> {
+        match self {
+            Json::Number(raw) => raw.to_i64(),
+            _ => Option::None
+        }
+    }
+
+    /// 数字文本解析为 f64；非数字得 None（溢出成无穷/NaN 由调用方按需判断）
+    fn as_f64(&self): Option<f64> {
+        match self {
+            Json::Number(raw) => raw.to_f64(),
+            _ => Option::None
+        }
+    }
+}
+
+fn json_object_last(items: &Vec<(str, Json)>, key: str): Option<&Json> {
+    let mut i = items.len() as i64 - 1
+    while i >= 0 {
+        let pair = &items[i as usize]
+        if pair.0 == key {
+            return Option::Some(&pair.1)
+        }
+        i = i - 1
+    }
+    return Option::None
+}
+
+/// 把 i64 包成 JSON 数字。
+pub fn number_i64(v: i64): Json {
+    return Json::Number(to_string(v))
+}
+
+/// 把 f64 包成 JSON 数字；非有限值（NaN/±inf）按 JSON 惯例落成 `Null`。
+/// 小数格式沿用 lx 的 `to_string`（默认 6 位有效数字），需要保留完整
+/// 十进制文本时直接写 `Json::Number("...")`。
+pub fn number_f64(v: f64): Json {
+    // 有限数满足 v - v == 0；NaN 和 ±inf 都不满足
+    if v - v != 0.0 {
+        return Json::Null
+    }
+    let s = to_string(v)
+    let n = s.len() as i64
+    let mut has_marker = false
+    let mut i: i64 = 0
+    while i < n {
+        let b = s[i]
+        if b == b'.' || b == b'e' || b == b'E' {
+            has_marker = true
+        }
+        i = i + 1
+    }
+    if has_marker {
+        return Json::Number(s)
+    }
+    return Json::Number(s + ".0")
+}
+
+/// 解析 JSON 文本：成功返回 `Json`，失败返回带字节偏移的 `JsonError`。
+pub fn parse(src: str): Result<Json, JsonError> {
+    let mut p = Parser { src: src, pos: 0, depth: 0 }
+    p.skip_ws()
+    let v = p.value()?
+    p.skip_ws()
+    if p.pos != src.len() as i64 {
+        return Result::Err(p.error("JSON 末尾有多余内容"))
+    }
+    return Result::Ok(v)
+}
+
+/// 序列化为紧凑 JSON 文本：保留对象/数组顺序，字符串按 JSON 规则转义。
+pub fn stringify(value: &Json): str {
+    return stringify_value(value)
+}
+
+// ---------------------------------------------------------------------------
+// 解析实现
+// ---------------------------------------------------------------------------
+
+fn json_utf8_step(s: str, i: i64): i64 {
+    // 返回从 i 开始的合法 UTF-8 序列字节数；非法返回 0
+    let n = s.len() as i64
+    if i >= n {
+        return 0
+    }
+    let b0 = s[i] as u32
+    if b0 < 0x80 {
+        return 1
+    }
+    let mut len: i64 = 0
+    if b0 >= 0xC2 && b0 <= 0xDF {
+        len = 2
+    } else if b0 == 0xE0 {
+        if i + 2 >= n {
+            return 0
+        }
+        let b1 = s[i + 1] as u32
+        if b1 < 0xA0 || b1 > 0xBF || (s[i + 2] as u32 & 0xC0) != 0x80 {
+            return 0
+        }
+        return 3
+    } else if (b0 >= 0xE1 && b0 <= 0xEC) || b0 == 0xEE || b0 == 0xEF {
+        len = 3
+    } else if b0 == 0xED {
+        if i + 2 >= n {
+            return 0
+        }
+        let b1 = s[i + 1] as u32
+        if b1 < 0x80 || b1 > 0x9F || (s[i + 2] as u32 & 0xC0) != 0x80 {
+            return 0
+        }
+        return 3
+    } else if b0 == 0xF0 {
+        if i + 3 >= n {
+            return 0
+        }
+        let b1 = s[i + 1] as u32
+        if b1 < 0x90 || b1 > 0xBF || (s[i + 2] as u32 & 0xC0) != 0x80 || (s[i + 3] as u32 & 0xC0) != 0x80 {
+            return 0
+        }
+        return 4
+    } else if b0 >= 0xF1 && b0 <= 0xF3 {
+        len = 4
+    } else if b0 == 0xF4 {
+        if i + 3 >= n {
+            return 0
+        }
+        let b1 = s[i + 1] as u32
+        if b1 < 0x80 || b1 > 0x8F || (s[i + 2] as u32 & 0xC0) != 0x80 || (s[i + 3] as u32 & 0xC0) != 0x80 {
+            return 0
+        }
+        return 4
+    } else {
+        return 0
+    }
+    if i + len > n {
+        return 0
+    }
+    let mut k: i64 = 1
+    while k < len {
+        if (s[i + k] as u32 & 0xC0) != 0x80 {
+            return 0
+        }
+        k = k + 1
+    }
+    return len
+}
+
+fn json_hex_val(b: u8): i32 {
+    if b >= b'0' && b <= b'9' {
+        return (b - b'0') as i32
+    }
+    if b >= b'a' && b <= b'f' {
+        return (b - b'a') as i32 + 10
+    }
+    if b >= b'A' && b <= b'F' {
+        return (b - b'A') as i32 + 10
+    }
+    return -1
+}
+
+fn json_cp_to_str(cp: u32): str {
+    let mut cs: Vec<char> = Vec::new()
+    cs.push(cp as char)
+    return str::from_chars(cs)
+}
+
+impl Parser {
+    fn error(&self, msg: str): JsonError {
+        return JsonError { offset: self.pos as usize, msg: msg }
+    }
+
+    fn error_at(&self, pos: i64, msg: str): JsonError {
+        return JsonError { offset: pos as usize, msg: msg }
+    }
+
+    fn skip_ws(&mut self) {
+        let n = self.src.len() as i64
+        while self.pos < n {
+            let b = self.src[self.pos]
+            if b == 32 || b == 9 || b == 10 || b == 13 {
+                self.pos = self.pos + 1
+            } else {
+                return
+            }
+        }
+    }
+
+    fn value(&mut self): Result<Json, JsonError> {
+        self.skip_ws()
+        let n = self.src.len() as i64
+        if self.pos >= n {
+            return Result::Err(self.error("意外的输入结束"))
+        }
+        let b = self.src[self.pos]
+        if b == b'"' {
+            let s: str = match self.string() {
+                Result::Ok(x) => x,
+                Result::Err(e) => { return Result::Err(e) }
+            }
+            return Result::Ok(Json::Str(s))
+        }
+        if b == b'{' {
+            return self.object()
+        }
+        if b == b'[' {
+            return self.array()
+        }
+        if b == b't' {
+            let ok = self.consume_word("true")
+            if !ok {
+                return Result::Err(self.error("期待 `true`"))
+            }
+            return Result::Ok(Json::Bool(true))
+        }
+        if b == b'f' {
+            let ok = self.consume_word("false")
+            if !ok {
+                return Result::Err(self.error("期待 `false`"))
+            }
+            return Result::Ok(Json::Bool(false))
+        }
+        if b == b'n' {
+            let ok = self.consume_word("null")
+            if !ok {
+                return Result::Err(self.error("期待 `null`"))
+            }
+            return Result::Ok(Json::Null)
+        }
+        if b == b'-' || (b >= b'0' && b <= b'9') {
+            let raw: str = match self.number() {
+                Result::Ok(x) => x,
+                Result::Err(e) => { return Result::Err(e) }
+            }
+            return Result::Ok(Json::Number(raw))
+        }
+        return Result::Err(self.error("意外的字符"))
+    }
+
+    fn consume_word(&mut self, word: str): bool {
+        let n = word.len() as i64
+        if self.pos + n > self.src.len() as i64 {
+            return false
+        }
+        let mut i: i64 = 0
+        while i < n {
+            if self.src[self.pos + i] != word[i] {
+                return false
+            }
+            i = i + 1
+        }
+        self.pos = self.pos + n
+        return true
+    }
+
+    fn array(&mut self): Result<Json, JsonError> {
+        let start = self.pos
+        self.depth = self.depth + 1
+        if self.depth > 128 {
+            return Result::Err(self.error_at(start, "嵌套过深（上限 128 层）"))
+        }
+        self.pos = self.pos + 1
+        let mut items: Vec<Json> = Vec::new()
+        self.skip_ws()
+        let n = self.src.len() as i64
+        if self.pos < n && self.src[self.pos] == b']' {
+            self.pos = self.pos + 1
+            self.depth = self.depth - 1
+            return Result::Ok(Json::Array(items))
+        }
+        loop {
+            let v = self.value()?
+            items.push(v)
+            self.skip_ws()
+            if self.pos >= n {
+                return Result::Err(self.error("数组没有闭合"))
+            }
+            let b = self.src[self.pos]
+            if b == b',' {
+                self.pos = self.pos + 1
+                self.skip_ws()
+                if self.pos < n && self.src[self.pos] == b']' {
+                    return Result::Err(self.error("数组不允许尾随逗号"))
+                }
+            } else if b == b']' {
+                self.pos = self.pos + 1
+                self.depth = self.depth - 1
+                return Result::Ok(Json::Array(items))
+            } else {
+                return Result::Err(self.error("数组元素之间缺少逗号或右方括号"))
+            }
+        }
+    }
+
+    fn object(&mut self): Result<Json, JsonError> {
+        let start = self.pos
+        self.depth = self.depth + 1
+        if self.depth > 128 {
+            return Result::Err(self.error_at(start, "嵌套过深（上限 128 层）"))
+        }
+        self.pos = self.pos + 1
+        let mut items: Vec<(str, Json)> = Vec::new()
+        self.skip_ws()
+        let n = self.src.len() as i64
+        if self.pos < n && self.src[self.pos] == b'}' {
+            self.pos = self.pos + 1
+            self.depth = self.depth - 1
+            return Result::Ok(Json::Object(items))
+        }
+        loop {
+            if self.pos >= n || self.src[self.pos] != b'"' {
+                return Result::Err(self.error("对象的键必须是字符串"))
+            }
+            let key: str = match self.string() {
+                Result::Ok(x) => x,
+                Result::Err(e) => { return Result::Err(e) }
+            }
+            self.skip_ws()
+            if self.pos >= n || self.src[self.pos] != b':' {
+                return Result::Err(self.error("对象的键后面缺少冒号"))
+            }
+            self.pos = self.pos + 1
+            let v = self.value()?
+            items.push((key, v))
+            self.skip_ws()
+            if self.pos >= n {
+                return Result::Err(self.error("对象没有闭合"))
+            }
+            let b = self.src[self.pos]
+            if b == b',' {
+                self.pos = self.pos + 1
+                self.skip_ws()
+                if self.pos < n && self.src[self.pos] == b'}' {
+                    return Result::Err(self.error("对象不允许尾随逗号"))
+                }
+            } else if b == b'}' {
+                self.pos = self.pos + 1
+                self.depth = self.depth - 1
+                return Result::Ok(Json::Object(items))
+            } else {
+                return Result::Err(self.error("对象条目之间缺少逗号或右花括号"))
+            }
+        }
+    }
+
+    fn hex4(&mut self): Result<u32, JsonError> {
+        let n = self.src.len() as i64
+        if self.pos + 4 > n {
+            return Result::Err(self.error("`\\u` 转义需要 4 位十六进制"))
+        }
+        let mut v: u32 = 0
+        let mut k: i64 = 0
+        while k < 4 {
+            let d = json_hex_val(self.src[self.pos + k])
+            if d < 0 {
+                return Result::Err(self.error_at(self.pos + k, "`\\u` 转义需要 4 位十六进制"))
+            }
+            v = (v << 4) | (d as u32)
+            k = k + 1
+        }
+        self.pos = self.pos + 4
+        return Result::Ok(v)
+    }
+
+    fn string(&mut self): Result<str, JsonError> {
+        let quote_pos = self.pos
+        self.pos = self.pos + 1
+        let n = self.src.len() as i64
+        let mut pieces: Vec<str> = Vec::new()
+        let mut seg = self.pos
+        while self.pos < n {
+            let b = self.src[self.pos]
+            if b == b'"' {
+                if self.pos > seg {
+                    pieces.push(self.src[seg..self.pos])
+                }
+                self.pos = self.pos + 1
+                return Result::Ok(pieces.join(""))
+            }
+            if b == b'\\' {
+                if self.pos > seg {
+                    pieces.push(self.src[seg..self.pos])
+                }
+                let esc_pos = self.pos
+                self.pos = self.pos + 1
+                if self.pos >= n {
+                    return Result::Err(self.error_at(esc_pos, "字符串中的转义不完整"))
+                }
+                let e = self.src[self.pos]
+                self.pos = self.pos + 1
+                if e == b'"' || e == b'\\' || e == b'/' {
+                    pieces.push(self.src[self.pos - 1..self.pos])
+                } else if e == b'b' {
+                    pieces.push("\u{8}")
+                } else if e == b'f' {
+                    pieces.push("\u{c}")
+                } else if e == b'n' {
+                    pieces.push("\n")
+                } else if e == b'r' {
+                    pieces.push("\r")
+                } else if e == b't' {
+                    pieces.push("\t")
+                } else if e == b'u' {
+                    let cp: u32 = match self.hex4() {
+                        Result::Ok(x) => x,
+                        Result::Err(e) => { return Result::Err(e) }
+                    }
+                    if cp >= 0xD800 && cp <= 0xDBFF {
+                        if self.pos + 1 >= n || self.src[self.pos] != b'\\' || self.src[self.pos + 1] != b'u' {
+                            return Result::Err(self.error_at(esc_pos, "高代理项后缺少低代理项 `\\uXXXX`"))
+                        }
+                        self.pos = self.pos + 2
+                        let lo: u32 = match self.hex4() {
+                            Result::Ok(x) => x,
+                            Result::Err(e) => { return Result::Err(e) }
+                        }
+                        if lo < 0xDC00 || lo > 0xDFFF {
+                            return Result::Err(self.error_at(esc_pos, "代理对不合法"))
+                        }
+                        let full = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00)
+                        pieces.push(json_cp_to_str(full))
+                    } else if cp >= 0xDC00 && cp <= 0xDFFF {
+                        return Result::Err(self.error_at(esc_pos, "孤立的低代理项"))
+                    } else {
+                        pieces.push(json_cp_to_str(cp))
+                    }
+                } else {
+                    return Result::Err(self.error_at(esc_pos, "无意义的转义字符"))
+                }
+                seg = self.pos
+                continue
+            }
+            if b < 0x20 {
+                return Result::Err(self.error("字符串中有未转义的控制字符"))
+            }
+            if b >= 0x80 {
+                let step = json_utf8_step(self.src, self.pos)
+                if step == 0 {
+                    return Result::Err(self.error("字符串不是合法 UTF-8"))
+                }
+                self.pos = self.pos + step
+                continue
+            }
+            self.pos = self.pos + 1
+        }
+        return Result::Err(self.error_at(quote_pos, "字符串没有闭合"))
+    }
+
+    fn number(&mut self): Result<str, JsonError> {
+        let start = self.pos
+        let n = self.src.len() as i64
+        if self.src[self.pos] == b'-' {
+            self.pos = self.pos + 1
+        }
+        if self.pos >= n {
+            return Result::Err(self.error_at(start, "数字不完整"))
+        }
+        let b = self.src[self.pos]
+        if b == b'0' {
+            self.pos = self.pos + 1
+            if self.pos < n && self.src[self.pos] >= b'0' && self.src[self.pos] <= b'9' {
+                return Result::Err(self.error_at(self.pos, "数字不能有前导零"))
+            }
+        } else if b >= b'1' && b <= b'9' {
+            self.pos = self.pos + 1
+            while self.pos < n && self.src[self.pos] >= b'0' && self.src[self.pos] <= b'9' {
+                self.pos = self.pos + 1
+            }
+        } else {
+            return Result::Err(self.error_at(self.pos, "数字格式不对"))
+        }
+        if self.pos < n && self.src[self.pos] == b'.' {
+            self.pos = self.pos + 1
+            if self.pos >= n || self.src[self.pos] < b'0' || self.src[self.pos] > b'9' {
+                return Result::Err(self.error("小数点后至少需要一位数字"))
+            }
+            while self.pos < n && self.src[self.pos] >= b'0' && self.src[self.pos] <= b'9' {
+                self.pos = self.pos + 1
+            }
+        }
+        if self.pos < n && (self.src[self.pos] == b'e' || self.src[self.pos] == b'E') {
+            self.pos = self.pos + 1
+            if self.pos < n && (self.src[self.pos] == b'+' || self.src[self.pos] == b'-') {
+                self.pos = self.pos + 1
+            }
+            if self.pos >= n || self.src[self.pos] < b'0' || self.src[self.pos] > b'9' {
+                return Result::Err(self.error("指数部分至少需要一位数字"))
+            }
+            while self.pos < n && self.src[self.pos] >= b'0' && self.src[self.pos] <= b'9' {
+                self.pos = self.pos + 1
+            }
+        }
+        return Result::Ok(self.src[start..self.pos])
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 序列化实现
+// ---------------------------------------------------------------------------
+
+fn json_hex_digit(n: u32): str {
+    if n < 10 {
+        return "0123456789abcdef"[n as usize..n as usize + 1]
+    }
+    return "0123456789abcdef"[(n + 87) as usize..(n + 88) as usize]
+}
+
+fn json_quote(s: str): str {
+    let mut pieces: Vec<str> = Vec::new()
+    pieces.push("\"")
+    let n = s.len() as i64
+    let mut seg: i64 = 0
+    let mut i: i64 = 0
+    while i < n {
+        let b = s[i]
+        let mut esc = ""
+        let mut has_esc = false
+        if b == b'"' {
+            esc = "\\\""
+            has_esc = true
+        } else if b == b'\\' {
+            esc = "\\\\"
+            has_esc = true
+        } else if b == 8 {
+            esc = "\\b"
+            has_esc = true
+        } else if b == 12 {
+            esc = "\\f"
+            has_esc = true
+        } else if b == 10 {
+            esc = "\\n"
+            has_esc = true
+        } else if b == 13 {
+            esc = "\\r"
+            has_esc = true
+        } else if b == 9 {
+            esc = "\\t"
+            has_esc = true
+        }
+        if has_esc {
+            if i > seg {
+                pieces.push(s[seg..i])
+            }
+            pieces.push(esc)
+            i = i + 1
+            seg = i
+        } else if b < 0x20 {
+            if i > seg {
+                pieces.push(s[seg..i])
+            }
+            let u = b as u32
+            pieces.push("\\u00")
+            pieces.push(json_hex_digit((u >> 4) & 0xF))
+            pieces.push(json_hex_digit(u & 0xF))
+            i = i + 1
+            seg = i
+        } else {
+            i = i + 1
+        }
+    }
+    if n > seg {
+        pieces.push(s[seg..n])
+    }
+    pieces.push("\"")
+    return pieces.join("")
+}
+
+fn json_bool_text(b: bool): str {
+    if b {
+        return "true"
+    }
+    return "false"
+}
+
+fn stringify_array(items: &Vec<Json>): str {
+    let mut pieces: Vec<str> = Vec::new()
+    pieces.push("[")
+    let n = items.len() as i64
+    let mut i: i64 = 0
+    while i < n {
+        if i > 0 {
+            pieces.push(",")
+        }
+        pieces.push(stringify_value(&items[i as usize]))
+        i = i + 1
+    }
+    pieces.push("]")
+    return pieces.join("")
+}
+
+fn stringify_object(items: &Vec<(str, Json)>): str {
+    let mut pieces: Vec<str> = Vec::new()
+    pieces.push("{")
+    let n = items.len() as i64
+    let mut i: i64 = 0
+    while i < n {
+        if i > 0 {
+            pieces.push(",")
+        }
+        let pair = &items[i as usize]
+        pieces.push(json_quote(pair.0))
+        pieces.push(":")
+        pieces.push(stringify_value(&pair.1))
+        i = i + 1
+    }
+    pieces.push("}")
+    return pieces.join("")
+}
+
+fn stringify_value(value: &Json): str {
+    match value {
+        Json::Null => "null",
+        Json::Bool(b) => json_bool_text(b),
+        Json::Number(raw) => raw,
+        Json::Str(s) => json_quote(s),
+        Json::Array(items) => stringify_array(&items),
+        Json::Object(items) => stringify_object(&items)
+    }
+}

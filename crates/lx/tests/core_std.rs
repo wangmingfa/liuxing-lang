@@ -2186,3 +2186,48 @@ fn core_source_files_check_clean() {
         );
     }
 }
+
+#[test]
+fn core_json_parse_stringify_match_expectation() {
+    let entry = repo_root().join("tests/core/json.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = r##"{"a":[1,-2.50e+2,true,false,null],"b":{},"c":[],"d":"hi"}
+123456789012345678901234567890.123456789
+true
+true
+-9223372036854775808
+a
+	"\中😀
+"a\n\t\"\\中😀"
+"a/b"
+""
+2
+true
+none
+{"k":1,"k":2,"z":null}
+{"s":"a\tb\nc\u0001\"\\","i":-42,"f":3.5,"one":1.0,"nan":null,"a":[null,true]}
+ERR 0 意外的输入结束
+ERR 1 数字不能有前导零
+ERR 3 数组不允许尾随逗号
+ERR 7 对象不允许尾随逗号
+ERR 5 对象的键后面缺少冒号
+ERR 0 字符串没有闭合
+ERR 1 高代理项后缺少低代理项 `\uXXXX`
+ERR 5 意外的字符
+ERR 4 JSON 末尾有多余内容
+ERR 2 小数点后至少需要一位数字
+ERR 128 嵌套过深（上限 128 层）
+"##;
+    assert_eq!(stdout, want, "JSON 用例输出不符");
+}

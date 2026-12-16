@@ -199,6 +199,7 @@ const CORE_FILES: &[(&str, &str)] = &[
     ("set", include_str!("../../../core/set.lx")),
     ("ord", include_str!("../../../core/ord.lx")),
     ("ffi", include_str!("../../../core/ffi.lx")),
+    ("json", include_str!("../../../core/json.lx")),
 ];
 
 /// 判断一个输入路径是否指向预置标准库源文件（`core/<name>.lx`，名字在 `CORE_FILES` 里）。
@@ -957,8 +958,11 @@ mod tests {
             out.contains("// # /p/text/upper.lx"),
             "依赖内部 @ 应指它自己的根：{out}"
         );
-        // 键是 json::text::upper，不是 text::upper
-        let json_block = out.split("mod json {").nth(1).unwrap_or_default();
+        // 键是 json::text::upper，不是 text::upper。
+        // 注意 `core` 预置模块里也有 `core::json`（`mod json {`），这里取用户依赖
+        // 那一份（注入在 core 之后），避免误匹配到 core/json.lx。
+        let json_pos = out.rfind("mod json {").expect("应有用户依赖的 mod json");
+        let json_block = &out[json_pos..];
         assert!(json_block.contains("mod text {"), "{out}");
     }
 

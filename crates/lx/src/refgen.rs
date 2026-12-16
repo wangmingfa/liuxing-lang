@@ -675,11 +675,34 @@ fn collect_core_methods(
             return Err(format!("`{f}` 解析失败（生成器只认能解析的源码）"));
         }
         let lines: Vec<&str> = src.lines().collect();
+        let private_types: Vec<String> = program
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                Item::Struct(s) if !s.is_pub => Some(s.name.clone()),
+                Item::Enum(e) if !e.is_pub => Some(e.name.clone()),
+                _ => None,
+            })
+            .collect();
         let mut groups = Vec::new();
+        let mut free_fns: Vec<MethodEntry> = Vec::new();
         for item in &program.items {
             if let Item::Impl(imp) = item {
+                if private_types.iter().any(|n| imp.target.render() == *n) {
+                    continue;
+                }
                 groups.push(impl_entries(imp, &lines));
+            } else if let Item::Fn(f) = item {
+                if f.is_pub {
+                    free_fns.push(MethodEntry {
+                        sig: sig_method(f),
+                        doc: method_doc(&lines, f.span.start),
+                    });
+                }
             }
+        }
+        if !free_fns.is_empty() {
+            groups.push(("顶层函数".to_string(), free_fns));
         }
         let name = Path::new(&f)
             .file_stem()
@@ -1090,7 +1113,11 @@ fn render(
         c.push_str(&format!("#### `core/{file}.lx`\n\n"));
         for (target, methods) in groups {
             c.push_str(&format!("`{target}`\n\n"));
-            c.push_str("| 方法 | 说明 |\n| --- | --- |\n");
+            if target == "顶层函数" {
+                c.push_str("| 函数 | 说明 |\n| --- | --- |\n");
+            } else {
+                c.push_str("| 方法 | 说明 |\n| --- | --- |\n");
+            }
             for e in methods {
                 let doc = e.doc.replace('|', "\\|").replace('\n', " ");
                 if doc.is_empty() {
