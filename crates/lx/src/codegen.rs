@@ -2052,6 +2052,29 @@ impl Codegen {
                         self.generic_methods
                             .insert((key.clone(), m.name.clone()), (gens.clone(), m.clone()));
                     }
+                    // trait 默认方法回落：泛型/带实参目标上未被提供的默认体，同样登记进
+                    // generic_methods，走与提供方法一致的单态化发射路径；否则调用点查不到
+                    // 方法签名，会落到「代码生成只支持直接函数调用」（LX0250）。
+                    if let Some(tr_path) = &b.trait_path {
+                        let tr_name = tr_path.last().cloned().unwrap_or_default();
+                        if let Some(defaults) = self.trait_defaults.get(&tr_name) {
+                            let provided: HashSet<&str> =
+                                b.methods.iter().map(|m| m.name.as_str()).collect();
+                            for (dname, ddecl) in defaults {
+                                if provided.contains(dname.as_str())
+                                    || self
+                                        .generic_methods
+                                        .contains_key(&(key.clone(), dname.clone()))
+                                {
+                                    continue;
+                                }
+                                self.generic_methods.insert(
+                                    (key.clone(), dname.clone()),
+                                    (gens.clone(), ddecl.clone()),
+                                );
+                            }
+                        }
+                    }
                     continue;
                 }
             }

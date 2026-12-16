@@ -45,6 +45,25 @@ anon
 }
 
 #[test]
+fn generic_struct_default_method_dispatch() {
+    let entry = repo_root().join("tests/core/trait_default_generic.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = run_lx(&["run", entry.to_str().unwrap()]);
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = "\
+generic default
+generic default
+anon
+25
+";
+    assert_eq!(stdout, want, "stdout 不匹配：\n{stdout}");
+}
+
+#[test]
 fn signature_only_trait_still_requires_impl_method() {
     let src = "trait Spec {\n    fn value(&self): i64\n}\n\nstruct Box { n: i64 }\n\nimpl Spec for Box {\n    fn value(&self): i64 {\n        self.n\n    }\n}\n\nfn main() {\n    let b = Box { n: 9 }\n    println(b.value())\n}\n";
     let dir = std::env::temp_dir().join(format!("lx-traitdef-{}", std::process::id()));
