@@ -1015,8 +1015,8 @@ fn stage3_callback_negative_diagnostics() {
             "LX0321",
         ),
         (
-            "cb_extern_ret_fn_mut",
-            "#[ffi(symbol = \"f\")]\nextern fn c(): fn mut(i32): i32;\nfn main() {}\n",
+            "cb_extern_ret_fn_mut_bad_param",
+            "#[ffi(symbol = \"f\")]\nextern fn c(): fn mut(Vec<i32>): i32;\nfn main() {}\n",
             "LX0321",
         ),
     ];
@@ -2547,4 +2547,118 @@ fn stage10_negative_diagnostics() {
     for (name, src, code) in cases {
         assert_check_err(name, src, code);
     }
+}
+
+// ---------------------------------------------------------------------------
+// 阶段 11：回调函数指针边界补齐（C 返回 `fn mut` + `ffi_cb_keep` 包装 C 函数指针）
+// ---------------------------------------------------------------------------
+
+const STAGE11_ADAPTER: &str = r#"#include <stdint.h>
+
+typedef int32_t (*S11MutOp)(int32_t);
+static int32_t s11_add7(int32_t x) { return x + 7; }
+S11MutOp s11_get_mut_op(void) { return s11_add7; }
+
+typedef int64_t (*S11LenMutOp)(const char *, int64_t);
+static int64_t s11_blen(const char *s, int64_t n) { (void)s; return n; }
+S11LenMutOp s11_get_mut_lenop(void) { return s11_blen; }
+
+typedef void (*S11WriteMutOp)(int64_t);
+static int64_t s11_sink = 0;
+static void s11_store(int64_t v) { s11_sink = v; }
+S11WriteMutOp s11_get_mut_writer(void) { return s11_store; }
+int64_t s11_read_sink(void) { return s11_sink; }
+
+typedef int32_t (*S11Cb)(int32_t);
+static int32_t s11_add10(int32_t x) { return x + 10; }
+S11Cb s11_get_fn(void) { return s11_add10; }
+int32_t s11_use_cb(S11Cb cb, int32_t x) { return cb(x) * 2; }
+
+static S11Cb s11_saved = 0;
+void s11_store_cb(S11Cb cb) { s11_saved = cb; }
+int32_t s11_call_saved(int32_t x) { return s11_saved ? s11_saved(x) : -1; }
+void s11_clear_cb(void) { s11_saved = 0; }
+"#;
+
+#[test]
+fn stage11_c_return_fn_mut_calls_as_unique_handle() {
+    let src = r#"#[ffi(symbol = "s11_get_mut_op")]
+extern fn get_mut_op(): fn mut(i32): i32;
+#[ffi(symbol = "s11_get_mut_lenop")]
+extern fn get_mut_lenop(): fn mut(str): i64;
+#[ffi(symbol = "s11_get_mut_writer")]
+extern fn get_mut_writer(): fn mut(i64): ();
+#[ffi(symbol = "s11_read_sink")]
+extern fn read_sink(): i64;
+
+fn main() {
+    let mut op = get_mut_op()
+    println(op(35))
+    let mut lenop = get_mut_lenop()
+    println(lenop("hello 世界"))
+    let mut w = get_mut_writer()
+    w(99)
+    println(read_sink())
+    let mut op2 = get_mut_op()
+    println(op2(0))
+}
+"#;
+    let out = run_project("stage11_fn_mut_return", src, Some(STAGE11_ADAPTER), &[]);
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+    assert_eq!(stdout_of(&out), "42\n12\n99\n7\n");
+}
+
+#[test]
+fn stage11_c_returned_fn_pointer_wrapped_by_ffi_cb_keep() {
+    let src = r#"#[ffi(symbol = "s11_get_fn")]
+extern fn get_fn(): fn(i32): i32;
+#[ffi(symbol = "s11_store_cb")]
+extern fn store_cb(cb: fn(i32): i32): ();
+#[ffi(symbol = "s11_call_saved")]
+extern fn call_saved(x: i32): i32;
+#[ffi(symbol = "s11_clear_cb")]
+extern fn clear_cb(): ();
+#[ffi(symbol = "s11_get_mut_op")]
+extern fn get_mut_op(): fn mut(i32): i32;
+#[ffi(symbol = "s11_use_cb")]
+extern fn use_cb(cb: fn mut(i32): i32, x: i32): i32;
+
+fn main() {
+    let h = ffi_cb_keep(get_fn())
+    store_cb(h)
+    let mut i = 0
+    while i < 200 {
+        let s = `gc11-${i}`
+        if s.len() == 0 {
+            panic("unreachable")
+        }
+        i += 1
+    }
+    println(call_saved(5))
+    clear_cb()
+    ffi_cb_release(h)
+
+    let mh = ffi_cb_keep(get_mut_op())
+    println(use_cb(mh, 4))
+    ffi_cb_release(mh)
+}
+"#;
+    let out = run_project(
+        "stage11_keep_cfn",
+        src,
+        Some(STAGE11_ADAPTER),
+        &[("LX_GC_THRESHOLD", "4096"), ("LX_RUN_TIMEOUT", "30")],
+    );
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+    assert_eq!(stdout_of(&out), "15\n22\n");
 }

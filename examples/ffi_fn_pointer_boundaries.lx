@@ -1,0 +1,13 @@
+// FFI 阶段 11：回调函数指针边界示例（C 返回 fn mut 函数指针 + ffi_cb_keep 包装）。
+// 可运行部分演示 fn mut 类型绑定与保活句柄；实际跨 C 调用由 crates/lx/tests/ffi.rs 覆盖。
+
+#[ffi(symbol = "lx_get_mut_op")]
+extern fn get_mut_op(): fn mut(i32): i32;
+
+fn main() {
+    let mut add = (x: i32) => x + 1
+    println(add(1))
+    let cb = ffi_cb_keep((x: i32) => x * 2)
+    println(ffi_cb_userdata(cb) != null)
+    ffi_cb_release(cb)
+}

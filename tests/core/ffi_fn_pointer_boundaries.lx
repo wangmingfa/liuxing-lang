@@ -1,0 +1,14 @@
+// FFI 阶段 11 新语义回归：C 返回 fn mut 函数指针的 extern 声明可过语义，fn mut 值绑定可调用。
+// 完整 C 适配层往返见 crates/lx/tests/ffi.rs。
+
+#[ffi(symbol = "lx_get_mut_op")]
+extern fn get_mut_op(): fn mut(i32): i32;
+
+fn main() {
+    let mut f: fn mut(i32): i32 = (x: i32) => x + 1
+    println(f(1))
+    let cb = ffi_cb_keep((x: i32) => x + 2)
+    println(ffi_cb_userdata(cb) != null)
+    ffi_cb_release(cb)
+    println("ok")
+}

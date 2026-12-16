@@ -2559,20 +2559,16 @@ impl Checker {
                     );
                 }
             }
-            // FFI 阶段 4：C 返回函数指针交给 lx 调用（`extern fn f(): fn(...): ...`）。
-            // ABI 约束与回调形参一致：只接受普通 fn，参数/返回仅限标量、Ptr、str/&str、纯标量 struct。
+            // FFI 阶段 4/11：C 返回函数指针交给 lx 调用（`extern fn f(): fn(...): ...`）。
+            // ABI 约束与回调形参一致：参数/返回仅限标量、Ptr、str/&str、纯标量 struct。
+            // 阶段 11 起返回位置允许 `fn mut(...)`：C 函数指针虽无捕获环境，但每次返回都是
+            // 一个新值，按 `fn mut` 的独占句柄语义使用（要绑定到可变变量才能调用、不可复制/
+            // 共享），C ABI 与 trampoline 与 `fn(...)` 完全相同。
             Ty::Fn {
-                is_mut,
+                is_mut: _,
                 params: cparams,
                 ret: cret,
             } => {
-                if *is_mut {
-                    self.err_at(
-                        "LX0321",
-                        "extern fn 不能返回 `fn mut(...)`：C 函数指针没有闭包环境或可变调用约定",
-                        f.span,
-                    );
-                }
                 let mut bad_param: Option<String> = None;
                 for cp in cparams.iter() {
                     let ok = match cp {
