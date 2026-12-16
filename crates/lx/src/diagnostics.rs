@@ -92,6 +92,43 @@ pub fn render(path: &str, src: &str, d: &Diag) -> String {
     )
 }
 
+/// 终端诊断是否上色：stderr 必须是终端，且没被 `NO_COLOR`（非空）或 `TERM=dumb` 关掉。
+/// `cfg!(test)` 时直接关闭，免得单测在交互终端里跑时把 ANSI 转义带进断言字符串。
+pub fn color_enabled() -> bool {
+    if cfg!(test) {
+        return false;
+    }
+    let term_ok = std::env::var_os("TERM")
+        .as_deref()
+        .and_then(|t| t.to_str())
+        .is_none_or(|t| t != "dumb");
+    use std::io::IsTerminal;
+    std::io::stderr().is_terminal()
+        && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+        && term_ok
+}
+
+/// 按诊断级别上色：warning 黄色（33），error 红色（31）。
+pub fn colorize(text: &str, d: &Diag) -> String {
+    let code = if d.is_warning() { "33" } else { "31" };
+    format!("\x1b[{code}m{text}\x1b[0m")
+}
+
+/// 强制上色的渲染（给测试与需要显式控制的调用方）；终端路径用 [`render_terminal`]。
+pub fn render_colored(path: &str, src: &str, d: &Diag) -> String {
+    colorize(&render(path, src, d), d)
+}
+
+/// 终端输出用的渲染：满足 [`color_enabled`] 时按级别上色，否则与 [`render`] 相同。
+/// `render` 保持纯文本，供文档校验、测试断言与写入文件的内容使用。
+pub fn render_terminal(path: &str, src: &str, d: &Diag) -> String {
+    if color_enabled() {
+        render_colored(path, src, d)
+    } else {
+        render(path, src, d)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,5 +163,23 @@ mod tests {
         assert_eq!(pipe(lines[2]), pipe(lines[3]));
         assert_eq!(pipe(lines[2]), pipe(lines[4]));
         assert_eq!(lines[3], "1000 | x");
+    }
+
+    #[test]
+    fn render_colored_uses_yellow_for_warnings_and_red_for_errors() {
+        let src = "let x = 1\n";
+        let w = Diag::new("W0111", "msg", Span::new(4, 5));
+        let out = render_colored("a.lx", src, &w);
+        assert!(out.starts_with("\x1b[33mwarning[W0111]"), "{out:?}");
+        assert!(out.ends_with("\x1b[0m"), "{out:?}");
+        assert!(out.contains("^\x1b[0m"), "{out:?}");
+
+        let e = Diag::new("E0001", "msg", Span::new(4, 5));
+        let out = render_colored("a.lx", src, &e);
+        assert!(out.starts_with("\x1b[31merror[E0001]"), "{out:?}");
+        assert!(out.ends_with("\x1b[0m"), "{out:?}");
+
+        // 纯文本渲染不带任何转义
+        assert!(!render("a.lx", src, &w).contains('\x1b'));
     }
 }

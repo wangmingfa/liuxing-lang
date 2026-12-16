@@ -15,7 +15,7 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use crate::diagnostics::{Diag, Span, line_col, render};
+use crate::diagnostics::{Diag, Span, line_col, render, render_terminal};
 use crate::lexer::{Tok, lex};
 use crate::manifest::PackageGraph;
 
@@ -128,8 +128,17 @@ impl SourceMap {
         }
     }
 
-    /// 把合并源码坐标下的诊断翻译回原文件并渲染。
+    /// 把合并源码坐标下的诊断翻译回原文件并渲染（纯文本）。
     pub fn render(&self, d: &Diag) -> String {
+        self.render_with(d, render)
+    }
+
+    /// 同 [`Self::render`]，但走到终端时按级别上色（warning 黄 / error 红）。
+    pub fn render_terminal(&self, d: &Diag) -> String {
+        self.render_with(d, render_terminal)
+    }
+
+    fn render_with(&self, d: &Diag, render: fn(&str, &str, &Diag) -> String) -> String {
         match self.lookup(d.span.start) {
             Some(c) => {
                 let shift = d.span.start.saturating_sub(c.exp_start) + c.local_start;

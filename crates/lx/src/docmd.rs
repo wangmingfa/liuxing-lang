@@ -235,7 +235,7 @@ fn unit_source(b: &Block) -> String {
 
 fn render(path: &str, src: &str, ds: &[diagnostics::Diag]) -> Vec<String> {
     ds.iter()
-        .map(|d| diagnostics::render(path, src, d))
+        .map(|d| diagnostics::render_terminal(path, src, d))
         .collect()
 }
 

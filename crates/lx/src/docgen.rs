@@ -108,7 +108,7 @@ pub fn run(args: &[String]) -> u8 {
         };
         if strict {
             for d in missing_doc_diags(&src) {
-                warnings.push(diagnostics::render(f, &src, &d));
+                warnings.push(diagnostics::render_terminal(f, &src, &d));
             }
         }
         match docs_for(&src, f) {
@@ -234,7 +234,7 @@ fn docs_for(src: &str, path: &str) -> Result<String, String> {
     if diagnostics::error_count(&diags) > 0 {
         let mut s = String::new();
         for d in diags.iter().filter(|d| !d.is_warning()) {
-            s.push_str(&diagnostics::render(path, src, d));
+            s.push_str(&diagnostics::render_terminal(path, src, d));
             s.push('\n');
         }
         return Err(s);

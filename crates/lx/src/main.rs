@@ -367,7 +367,7 @@ fn check_file(path: &str, dump: bool, syntax_only: bool, verify: bool) -> u8 {
         Ok(v) => v,
         Err(e) => {
             let d = diagnostics::Diag::new(e.code, e.msg, e.span);
-            eprintln!("{}", diagnostics::render(&e.path, &e.src, &d));
+            eprintln!("{}", diagnostics::render_terminal(&e.path, &e.src, &d));
             return 1;
         }
     };
@@ -390,7 +390,7 @@ fn check_file(path: &str, dump: bool, syntax_only: bool, verify: bool) -> u8 {
     lint::audit_expanded(&mut diags, &sm);
 
     for d in &diags {
-        eprintln!("{}", sm.render(d));
+        eprintln!("{}", sm.render_terminal(d));
     }
 
     // §6.7：`W` 前缀告警只提示，不阻断构建
@@ -626,7 +626,7 @@ fn build_split(
     let (files, diags) = codegen::generate_split(prog, None, loc);
     if !diags.is_empty() {
         for d in &diags {
-            eprintln!("{}", sm.render(d));
+            eprintln!("{}", sm.render_terminal(d));
         }
         eprintln!("\n{} 个代码生成错误，未生成代码", diags.len());
         return 1;
@@ -924,7 +924,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         Ok(v) => v,
         Err(e) => {
             let d = diagnostics::Diag::new(e.code, e.msg, e.span);
-            eprintln!("{}", diagnostics::render(&e.path, &e.src, &d));
+            eprintln!("{}", diagnostics::render_terminal(&e.path, &e.src, &d));
             return 1;
         }
     };
@@ -935,7 +935,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
     program.pkg_prefixes = man.prefixes.clone();
     if diagnostics::error_count(&diags) > 0 {
         for d in &diags {
-            eprintln!("{}", sm.render(d));
+            eprintln!("{}", sm.render_terminal(d));
         }
         eprintln!("\n{} 个错误", diagnostics::error_count(&diags));
         return 1;
@@ -945,11 +945,11 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
     lint::audit_expanded(&mut diags, &sm);
     // §6.7：告警照常打印，但不阻断代码生成
     for d in diags.iter().filter(|d| d.is_warning()) {
-        eprintln!("{}", sm.render(d));
+        eprintln!("{}", sm.render_terminal(d));
     }
     if diagnostics::error_count(&diags) > 0 {
         for d in diags.iter().filter(|d| !d.is_warning()) {
-            eprintln!("{}", sm.render(d));
+            eprintln!("{}", sm.render_terminal(d));
         }
         eprintln!("\n{} 个错误，未生成代码", diagnostics::error_count(&diags));
         return 1;
@@ -977,7 +977,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
     let (c_src, cg_diags) = codegen::generate_located(&program, &|off| sm.locate(off));
     if !cg_diags.is_empty() {
         for d in &cg_diags {
-            eprintln!("{}", sm.render(d));
+            eprintln!("{}", sm.render_terminal(d));
         }
         eprintln!(
             "\n{} 个代码生成错误（超出 M3.4 覆盖范围，见 README「代码生成覆盖范围」）",
@@ -1704,7 +1704,10 @@ fn prepare_file(
             Ok(v) => v,
             Err(e) => {
                 let d = diagnostics::Diag::new(e.code, e.msg, e.span);
-                return failed(format!("{}\n", diagnostics::render(&e.path, &e.src, &d)), 1);
+                return failed(
+                    format!("{}\n", diagnostics::render_terminal(&e.path, &e.src, &d)),
+                    1,
+                );
             }
         };
     let mut diags = Vec::new();
@@ -1715,7 +1718,7 @@ fn prepare_file(
     if diagnostics::error_count(&diags) > 0 {
         let mut s = String::new();
         for d in &diags {
-            s.push_str(&sm.render(d));
+            s.push_str(&sm.render_terminal(d));
             s.push('\n');
         }
         return failed(s, 1);
@@ -1726,12 +1729,12 @@ fn prepare_file(
     // 警告无论后面成不成都得打出来，先攒着
     let mut warn = String::new();
     for d in diags.iter().filter(|d| d.is_warning()) {
-        warn.push_str(&sm.render(d));
+        warn.push_str(&sm.render_terminal(d));
         warn.push('\n');
     }
     if diagnostics::error_count(&diags) > 0 {
         for d in diags.iter().filter(|d| !d.is_warning()) {
-            warn.push_str(&sm.render(d));
+            warn.push_str(&sm.render_terminal(d));
             warn.push('\n');
         }
         return failed(warn, 1);
@@ -1828,7 +1831,7 @@ fn prepare_file(
             codegen::generate_tests_located(&program, &names, &|off| sm.locate(off));
         if !cg_diags.is_empty() {
             for d in &cg_diags {
-                warn.push_str(&sm.render(d));
+                warn.push_str(&sm.render_terminal(d));
                 warn.push('\n');
             }
             return failed(warn, 1);
