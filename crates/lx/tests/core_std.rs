@@ -2155,3 +2155,34 @@ row
 ";
     assert_eq!(stdout, want, "stderr:\n{stderr}");
 }
+
+#[test]
+fn core_source_files_check_clean() {
+    let core_dir = repo_root().join("core");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&core_dir)
+        .expect("读取 core 目录失败")
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("lx"))
+        .collect();
+    files.sort();
+    assert!(!files.is_empty(), "core 目录下没有 .lx 文件");
+    for file in files {
+        let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+            .arg("check")
+            .arg(&file)
+            .output()
+            .expect("启动 lx check 失败");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "core 文件直接检查应当通过：{}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+            file.display()
+        );
+        assert!(
+            stderr.is_empty(),
+            "不应有诊断输出：{}\n{stderr}",
+            file.display()
+        );
+    }
+}

@@ -482,6 +482,8 @@ pub struct Checker {
     /// 当前模块路径（空 = 包根）。符号表用全路径作键（`a::b::f`），
     /// 裸名字按「当前模块 → 祖先 → `use` 绑定 → 包根」解析。
     mod_path: Vec<String>,
+    /// 直接 `lx check core/<name>.lx` 时把根文件也按标准库口径检查（豁免等）
+    force_std: bool,
     /// `use @a::b::f [as g];` 绑定的名字 -> 绝对路径
     use_bindings: HashMap<String, Vec<String>>,
     /// 标了 `pub` 的项的全路径键（跨模块可见；没标只在本模块及子模块可见）
@@ -637,7 +639,28 @@ pub struct Checker {
 pub fn check(prog: &Program) -> Vec<Diag> {
     let mut c = Checker::new(prog);
     c.run(prog);
-    c.diags
+    dedup_diags(c.diags)
+}
+
+/// 直接检查预置标准库源文件（`core/*.lx`）的入口：按标准库口径检查根文件。
+pub fn check_std(prog: &Program) -> Vec<Diag> {
+    let mut c = Checker::new(prog);
+    c.force_std = true;
+    c.run(prog);
+    dedup_diags(c.diags)
+}
+
+/// 同一诊断可能从签名登记与函数体检查两遍降低类型时各报一次（如返回类型
+/// `Option<&mut T>` 的 LX0303）；按 (code, msg, span) 去重，保持首次出现顺序。
+fn dedup_diags(diags: Vec<Diag>) -> Vec<Diag> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(diags.len());
+    for d in diags {
+        if seen.insert((d.code, d.msg.clone(), d.span.start, d.span.end)) {
+            out.push(d);
+        }
+    }
+    out
 }
 
 impl Checker {
@@ -645,6 +668,7 @@ impl Checker {
         Checker {
             diags: Vec::new(),
             mod_path: Vec::new(),
+            force_std: false,
             use_bindings: HashMap::new(),
             pub_keys: std::collections::HashSet::new(),
             pkg_deps: prog.pkg_deps.clone(),
@@ -3479,7 +3503,7 @@ impl Checker {
     /// 标准库（`@core/*.lx`）自己要用 `Option<&mut T>`（`Vec::get_mut`），
     /// 那份代码是我们审过的内部实现；限制只针对用户程序。
     fn in_std(&self) -> bool {
-        self.mod_path.first().map(|s| s == "core").unwrap_or(false)
+        self.force_std || self.mod_path.first().map(|s| s == "core").unwrap_or(false)
     }
 
     /// 解析外部不透明类型的全路径键（`FILE` / `@m::FILE`）。
@@ -13303,6 +13327,15 @@ fn main() {
              fn main() {\n    let mut n = 1\n    bump(&mut n)\n    let r = &mut n\n    *r = 3\n    println(n)\n}",
         );
         assert!(ok.is_empty(), "实际：{ok:?}");
+    }
+
+    #[test]
+    fn nested_mut_ref_diagnostic_is_emitted_once() {
+        let diags = diags_of(
+            "struct S { x: i32 }\nimpl S {\n    fn get_mut(&mut self): Option<&mut i32> {\n        return Option::Some(&mut self.x)\n    }\n}\nfn main() { println(0) }",
+        );
+        let n = diags.iter().filter(|d| d.code == "LX0303").count();
+        assert_eq!(n, 1, "同一处 LX0303 只应报一次：{diags:?}");
     }
 
     #[test]

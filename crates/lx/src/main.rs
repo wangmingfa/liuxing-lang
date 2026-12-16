@@ -379,7 +379,11 @@ fn check_file(path: &str, dump: bool, syntax_only: bool, verify: bool) -> u8 {
     program.pkg_prefixes = man.prefixes.clone();
     // 语法有错就不再跑语义，避免级联噪声
     if !syntax_only && diags.is_empty() {
-        let sema_diags = sema::check(&program);
+        let sema_diags = if module::is_core_source_path(path) {
+            sema::check_std(&program)
+        } else {
+            sema::check(&program)
+        };
         diags.extend(sema_diags);
     }
     // 丢弃豁免审计（设计稿 §7.3）：行内「ok-to-drop: <原因>」标记抑制 W0121

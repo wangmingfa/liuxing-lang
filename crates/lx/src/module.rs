@@ -201,6 +201,21 @@ const CORE_FILES: &[(&str, &str)] = &[
     ("ffi", include_str!("../../../core/ffi.lx")),
 ];
 
+/// 判断一个输入路径是否指向预置标准库源文件（`core/<name>.lx`，名字在 `CORE_FILES` 里）。
+/// 直接 `lx check core/*.lx` 时用它让 sema 按标准库口径检查（`&mut` 回嵌豁免等）。
+pub fn is_core_source_path(path: &str) -> bool {
+    let p = std::path::Path::new(path);
+    let parent = p
+        .parent()
+        .and_then(|d| d.file_name())
+        .and_then(|n| n.to_str());
+    let stem = p.file_stem().and_then(|n| n.to_str());
+    let ext = p.extension().and_then(|n| n.to_str());
+    parent == Some(CORE_ROOT)
+        && ext == Some("lx")
+        && CORE_FILES.iter().any(|(name, _)| Some(*name) == stem)
+}
+
 /// 内嵌源码归一成 LF：`include_str!` 原样嵌字节，Windows 上 checkout 成 CRLF 时
 /// 嵌进来的也是 CRLF；统一掉才能让不同平台的编译结果、诊断行号一致。
 fn lf(src: &str) -> std::borrow::Cow<'_, str> {
