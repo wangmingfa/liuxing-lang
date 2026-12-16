@@ -1000,8 +1000,8 @@ fn stage3_callback_negative_diagnostics() {
             "LX0321",
         ),
         (
-            "cb_nested",
-            "#[ffi(symbol = \"f\")]\nextern fn c(cb: fn(fn(i32): i32): i32): i32;\nfn main() {}\n",
+            "cb_double_nested",
+            "#[ffi(symbol = \"f\")]\nextern fn c(cb: fn(fn(fn(i32): i32): i32): i32): i32;\nfn main() {}\n",
             "LX0321",
         ),
         (
@@ -3286,4 +3286,52 @@ fn main() {
         stderr_of(&out)
     );
     assert_eq!(stdout_of(&out), "42\n105\n10\n116\n");
+}
+
+// ---------------------------------------------------------------------------
+// 阶段 20：回调形参支持嵌套回调
+// ---------------------------------------------------------------------------
+
+const STAGE20_ADAPTER: &str = r#"#include <stdint.h>
+#include <stddef.h>
+
+typedef int32_t (*S20Inner)(int32_t);
+int32_t s20_c_all(int32_t x) { return x + 100; }
+typedef int32_t (*S20Outer)(S20Inner, int32_t);
+int32_t s20_run(S20Outer cb, int32_t x) { return cb(s20_c_all, x); }
+
+static S20Outer s20_saved = NULL;
+void s20_store(S20Outer cb) { s20_saved = cb; }
+int32_t s20_call_saved(int32_t x) { return s20_saved ? s20_saved(s20_c_all, x) : -1; }
+"#;
+
+#[test]
+fn stage20_nested_callback_param() {
+    let src = r#"#[ffi(symbol = "s20_run")]
+extern fn run(cb: fn(fn(i32): i32, i32): i32, x: i32): i32;
+#[ffi(symbol = "s20_store")]
+extern fn store(cb: fn(fn(i32): i32, i32): i32): ();
+#[ffi(symbol = "s20_call_saved")]
+extern fn call_saved(x: i32): i32;
+
+fn apply(f: fn(i32): i32, x: i32): i32 { f(x) + 1 }
+
+fn main() {
+    println(run(apply, 5))
+    let base = 3
+    println(run((f: fn(i32): i32, x: i32) => f(x) * 2 + base, 4))
+    let kept = ffi_cb_keep((f: fn(i32): i32, x: i32) => f(x) - base)
+    store(kept)
+    println(call_saved(7))
+    ffi_cb_release(kept)
+}
+"#;
+    let out = run_project("stage20_nested_cb", src, Some(STAGE20_ADAPTER), &[]);
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+    assert_eq!(stdout_of(&out), "106\n211\n104\n");
 }

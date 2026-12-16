@@ -2121,6 +2121,36 @@ impl Checker {
         s.fields.iter().all(|(_, t)| ffi_scalar_field_ok(t))
     }
 
+    /// FFI 阶段 20：回调形参/C 返回函数指针形参白名单；depth 控制嵌套回调层数
+    /// （1 = 允许一层嵌套回调形参）。
+    fn ffi_cb_param_ok(&self, t: &Ty, depth: u8) -> bool {
+        match t {
+            Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float(FloatTy::F64) | Ty::Ptr(_) => true,
+            t if is_str_view(t) => true,
+            Ty::Named { name, args } if args.is_empty() && self.ffi_scalar_struct_ok(name) => true,
+            Ty::Fn { params, ret, .. } if depth > 0 => {
+                params.iter().all(|p| self.ffi_cb_param_ok(p, depth - 1))
+                    && self.ffi_cb_ret_ok(ret, depth - 1)
+            }
+            _ => false,
+        }
+    }
+
+    fn ffi_cb_ret_ok(&self, t: &Ty, depth: u8) -> bool {
+        match t {
+            Ty::Unit | Ty::Bool | Ty::Char | Ty::Int(_) | Ty::Float(FloatTy::F64) | Ty::Ptr(_) => {
+                true
+            }
+            Ty::Tuple(v) if v.is_empty() => true,
+            Ty::Named { name, args } if args.is_empty() && self.ffi_scalar_struct_ok(name) => true,
+            Ty::Fn { params, ret, .. } if depth > 0 => {
+                params.iter().all(|p| self.ffi_cb_param_ok(p, depth - 1))
+                    && self.ffi_cb_ret_ok(ret, depth - 1)
+            }
+            _ => false,
+        }
+    }
+
     /// 阶段 8：`Vec<T>` 借用映射（展开为 C 的 `T *data, int64_t len`）允许的元素类型。
     /// 元素在 C 侧按同布局数组直接读写，因此只收 ABI 明确的标量、`Ptr<T>` 与纯标量 struct。
     fn ffi_vec_elem_ok(&self, elem: &Ty) -> bool {
@@ -2464,41 +2494,18 @@ impl Checker {
                     }
                     let mut bad_param: Option<String> = None;
                     for cp in cparams.iter() {
-                        let ok = match cp {
-                            Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float(FloatTy::F64) => true,
-                            Ty::Ptr(_) => true,
-                            t if is_str_view(t) => true,
-                            Ty::Named { name, args }
-                                if args.is_empty() && self.ffi_scalar_struct_ok(name) =>
-                            {
-                                true
-                            }
-                            _ => false,
-                        };
-                        if !ok && bad_param.is_none() {
+                        if !self.ffi_cb_param_ok(cp, 1) && bad_param.is_none() {
                             bad_param = Some(cp.render());
                         }
                     }
                     // FFI 阶段 13：回调返回位置允许 `Ptr<T>`（C 侧 `void *`，lx 按
                     // 不可复制不透明句柄返回），与回调形参的 Ptr 支持对齐。
-                    let ret_ok = match cret.as_ref() {
-                        Ty::Unit | Ty::Bool | Ty::Char | Ty::Int(_) | Ty::Float(FloatTy::F64) => {
-                            true
-                        }
-                        Ty::Ptr(_) => true,
-                        Ty::Tuple(v) if v.is_empty() => true,
-                        Ty::Named { name, args }
-                            if args.is_empty() && self.ffi_scalar_struct_ok(name) =>
-                        {
-                            true
-                        }
-                        _ => false,
-                    };
+                    let ret_ok = self.ffi_cb_ret_ok(cret, 0);
                     if let Some(bad) = bad_param {
                         self.err_at(
                             "LX0321",
                             format!(
-                                "extern fn `{}` 的回调形参不支持类型 `{bad}`（回调参数只支持标量、`str`/`&str`、`Ptr<T>` 与纯标量 struct）",
+                                "extern fn `{}` 的回调形参不支持类型 `{bad}`（回调参数只支持标量、`str`/`&str`、`Ptr<T>`、纯标量 struct 与一层嵌套回调）",
                                 f.name
                             ),
                             f.span,
@@ -2520,7 +2527,7 @@ impl Checker {
                     self.err_at(
                         "LX0321",
                         format!(
-                            "extern fn `{}` 的形参类型 `{}` 不能直接跨 FFI 传递（v1 只支持标量、`str`/`&str`、`Ptr<T>` 与纯标量 struct）",
+                            "extern fn `{}` 的形参类型 `{}` 不能直接跨 FFI 传递（v1 只支持标量、`str`/`&str`、`Ptr<T>`、纯标量 struct 与一层嵌套回调）",
                             f.name,
                             ty.render()
                         ),
@@ -2587,33 +2594,12 @@ impl Checker {
             } => {
                 let mut bad_param: Option<String> = None;
                 for cp in cparams.iter() {
-                    let ok = match cp {
-                        Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float(FloatTy::F64) => true,
-                        Ty::Ptr(_) => true,
-                        t if is_str_view(t) => true,
-                        Ty::Named { name, args }
-                            if args.is_empty() && self.ffi_scalar_struct_ok(name) =>
-                        {
-                            true
-                        }
-                        _ => false,
-                    };
-                    if !ok && bad_param.is_none() {
+                    if !self.ffi_cb_param_ok(cp, 0) && bad_param.is_none() {
                         bad_param = Some(cp.render());
                     }
                 }
                 // FFI 阶段 13：C 返回函数指针的返回位置同样允许 `Ptr<T>`。
-                let ret_ok = match cret.as_ref() {
-                    Ty::Unit | Ty::Bool | Ty::Char | Ty::Int(_) | Ty::Float(FloatTy::F64) => true,
-                    Ty::Ptr(_) => true,
-                    Ty::Tuple(v) if v.is_empty() => true,
-                    Ty::Named { name, args }
-                        if args.is_empty() && self.ffi_scalar_struct_ok(name) =>
-                    {
-                        true
-                    }
-                    _ => false,
-                };
+                let ret_ok = self.ffi_cb_ret_ok(cret, 0);
                 if let Some(bad) = bad_param {
                     self.err_at(
                         "LX0321",

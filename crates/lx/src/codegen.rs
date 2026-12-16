@@ -6200,6 +6200,13 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         for s in self.ffi_cb_slots.clone() {
             let _ = writeln!(self.out, "static lx_closure {s};");
         }
+        // FFI 阶段 20：保活回调适配器可能引用嵌套回调 trampoline；trampoline 定义在
+        // lambdas 段，先给保持回调段补原型声明。
+        for (name, sig, _) in self.lambdas.clone() {
+            if name.starts_with("lx_cfn_tramp_") {
+                let _ = writeln!(self.out, "{}{sig};", self.vis());
+            }
+        }
         // FFI 阶段 6：保活回调池的每签名适配函数族（每槽一个 C ABI 入口）
         for (want, sig) in self.ffi_keep_cb_sigs.clone() {
             let code = self.emit_ffi_keep_cb_sig(&want, &sig);
@@ -19457,6 +19464,24 @@ static void __N___clear(__N__ *m) {
                     callargs.push(format!("&_s{i}"));
                     lx_param_ctys.push(p.c());
                 }
+                // FFI 阶段 20：嵌套回调形参——C 函数指针包装为 lx 闭包（env 存裸指针）。
+                CTy::Closure { .. } => {
+                    let (cret, ncps) = callback_sig_parts(p).unwrap_or_default();
+                    let inside = if ncps.is_empty() {
+                        "void".to_string()
+                    } else {
+                        ncps.join(", ")
+                    };
+                    let tramp = self
+                        .ensure_cfn_trampoline(p)
+                        .unwrap_or_else(|| "NULL".into());
+                    cps.push(format!("{cret} (*a{i})({inside})"));
+                    locals.push_str(&format!(
+                        "        lx_closure _cb{i} = (lx_closure){{ .fn = (void*)&{tramp}, .env = (void*)a{i} }};\n"
+                    ));
+                    callargs.push(format!("_cb{i}"));
+                    lx_param_ctys.push(p.c());
+                }
                 _ => {
                     cps.push(format!("{} a{i}", p.c()));
                     callargs.push(format!("a{i}"));
@@ -19499,6 +19524,16 @@ static void __N___clear(__N__ *m) {
         if let Some((_, name)) = self.ffi_keep_cb_sigs.iter().find(|(t, _)| t == want) {
             return name.clone();
         }
+        if let CTy::Closure { params, .. } = want {
+            let nested: Vec<CTy> = params
+                .iter()
+                .filter(|p| matches!(p, CTy::Closure { .. }))
+                .cloned()
+                .collect();
+            for p in &nested {
+                let _ = self.ensure_cfn_trampoline(p);
+            }
+        }
         self.ffi_keep_cb_seq += 1;
         let name = format!("s{}", self.ffi_keep_cb_seq);
         self.ffi_keep_cb_sigs.push((want.clone(), name.clone()));
@@ -19538,6 +19573,22 @@ static void __N___clear(__N__ *m) {
                         "        lx_str _s{i} = lx_ffi_str_copy(a{i}, a{i}_len);\n"
                     ));
                     callargs.push(format!("&_s{i}"));
+                    lx_param_ctys.push(p.c());
+                }
+                CTy::Closure { .. } => {
+                    let (cret, ncps) = callback_sig_parts(p).unwrap_or_default();
+                    let inside = if ncps.is_empty() {
+                        "void".to_string()
+                    } else {
+                        ncps.join(", ")
+                    };
+                    let tramp = cfn_tramp_name_for(p).unwrap_or_else(|| "NULL".into());
+                    cps.push(format!("{cret} (*a{i})({inside})"));
+                    rawargs.push(format!("a{i}"));
+                    locals.push_str(&format!(
+                        "        lx_closure _cb{i} = (lx_closure){{ .fn = (void*)&{tramp}, .env = (void*)a{i} }};\n"
+                    ));
+                    callargs.push(format!("_cb{i}"));
                     lx_param_ctys.push(p.c());
                 }
                 _ => {
@@ -19767,6 +19818,22 @@ static void __N___clear(__N__ *m) {
                     cps.push(format!("void *a{i}"));
                     callargs.push(format!("a{i}"));
                 }
+                CTy::Closure { .. } => {
+                    let (cret, ncps) = callback_sig_parts(p).unwrap_or_default();
+                    let inside = if ncps.is_empty() {
+                        "void".to_string()
+                    } else {
+                        ncps.join(", ")
+                    };
+                    let tramp = self
+                        .ensure_cfn_trampoline(p)
+                        .unwrap_or_else(|| "NULL".into());
+                    cps.push(format!("{cret} (*a{i})({inside})"));
+                    locals.push_str(&format!(
+                        "        lx_closure _cb{i} = (lx_closure){{ .fn = (void*)&{tramp}, .env = (void*)a{i} }};\n"
+                    ));
+                    callargs.push(format!("_cb{i}"));
+                }
                 _ => {
                     cps.push(format!("{} a{i}", p.c()));
                     callargs.push(format!("a{i}"));
@@ -19818,7 +19885,7 @@ static void __N___clear(__N__ *m) {
         if let Some(name) = self.cfn_tramps.get(&key) {
             return Some(name.clone());
         }
-        let name = format!("lx_cfn_tramp_{key}");
+        let name = cfn_tramp_name_for(clo)?;
         let (cret, cps) = callback_sig_parts(clo)?;
         let inside = if cps.is_empty() {
             "void".to_string()
@@ -20527,6 +20594,19 @@ fn place_root(e: &Expr) -> Option<(String, Vec<String>)> {
     }
 }
 
+/// FFI 阶段 20：C 函数指针 trampoline 的稳定名字（按签名生成一次）。
+fn cfn_tramp_name_for(clo: &CTy) -> Option<String> {
+    let CTy::Closure { params, ret } = clo else {
+        return None;
+    };
+    let mut key = format!("cfn_{}", mangle_ty(ret));
+    for p in params {
+        key.push('_');
+        key.push_str(&mangle_ty(p));
+    }
+    Some(format!("lx_cfn_tramp_{key}"))
+}
+
 /// 阶段 3：把回调形参的 `CTy::Closure` 渲染成 C 函数指针的返回类型与参数类型列表。
 /// `str`/`&str` 展开为 `const char *, int64_t`（P4 方案 B）。
 fn callback_sig_parts(t: &CTy) -> Option<(String, Vec<String>)> {
@@ -20545,6 +20625,19 @@ fn callback_sig_parts(t: &CTy) -> Option<(String, Vec<String>)> {
                 ps.push("int64_t".to_string());
             }
             CTy::Ptr(_) => ps.push("void *".to_string()),
+            // FFI 阶段 20：嵌套回调形参渲染为 C 函数指针抽象声明符。
+            CTy::Closure { .. } => {
+                if let Some((cret, cps)) = callback_sig_parts(p) {
+                    let inside = if cps.is_empty() {
+                        "void".to_string()
+                    } else {
+                        cps.join(", ")
+                    };
+                    ps.push(format!("{cret} (*)({inside})"));
+                } else {
+                    ps.push(p.c());
+                }
+            }
             _ => ps.push(p.c()),
         }
     }
