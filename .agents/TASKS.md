@@ -5,22 +5,20 @@
 
 **硬规则见 [`AGENTS.md`](../AGENTS.md) 的「任务认领：别做别人已经在做的事」，这里只放清单和格式。**
 
-**当前 main**：`9203ceb`（12-16 10:20 核对；未并入的远端分支：`origin/wb/impl-key-impl`）
+**当前 main**：`5a5d60e`（12-16 10:50 核对；未并入的远端分支：无）
 
-**现状核对（12-15 18:55 实测）**
+**现状核对（12-16 10:50 实测）**
 
-- 主仓 `/Volumes/Data/Projects/liuxing-lang` 在 `main`，`git status --short` 0 行。
-- 僵尸分支：远端 `wb/*` 26 条 + 本地 `workbuddy` 已于 12-15 18:20 按「已并入 main / 无独有提交 / 无 worktree 占用」逐条验完删掉；当时保留的 `wb/func-update`（2 条独有提交）与 `wb/tutorial-trim`（worktree 占用）后来都合入了 main。
-- 活着的 worktree：`-doubao`（`a2aa33a`）、`-mapfor`（`wb/map-for`）、`-mapkey-doc`（`docs/mapkey-doc`）、`-match-short`（`wb/match-short`）、`-numpromo`（`wb/num-promo`）、`-struct-update`（`wb/struct-update`）、`-tuttrim`（`wb/tutorial-trim`）、`-vol`（`xiaobai/volatile-params`）、`-board`（旧看板分支 `a4a1082`，内容已被本条取代，可删）。这些分支都已并入 main，worktree 只是还停在旧提交。
-- 门禁基线（`9203ceb`）：`cargo test -p lx` 931 passed / 46 套件 / 0 failed；examples 80；docs `--verify-output` 0 失败、`reference --check` 一致、`lx fmt` / `cargo fmt` 干净；clippy 对同基底去行号多重集净增 0。
+- 主仓 `/Volumes/Data/Projects/liuxing-lang` 在 `main`（`5a5d60e`），`git status --short` 0 行。
+- 12-16 10:20 曾按「已并入 main / 无独有提交 / 无 worktree 占用」清理远端僵尸分支；`origin/wb/impl-key-impl` 已于 10:50 随 Impl 键实施归档删除。
+- 活着的 worktree：`-doubao`（`a2aa33a`）、`-docdrain`（`736f1d9`）、`-mapfor`（`wb/map-for`）、`-match-short`（`wb/match-short`）、`-numpromo`（`wb/num-promo`）、`-struct-update`（`wb/struct-update`）、`-tuttrim`（`wb/tutorial-trim`）、`-unicode`（`wb/unicode-str`）。这些分支都已并入 main，worktree 只是还停在旧提交，可随时删。
+- 门禁基线（`5a5d60e`）：`cargo test -p lx` 937 passed / 0 failed；docs `--verify-output` 0 失败、`reference --check` 一致、`lx fmt` / `cargo fmt` 干净。
 
 ## 进行中
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| 流星 TLS 帧链阶段 5 收尾①：`LX0251`（`impl` 目标类型既不是内建也不可见）的提示文案补上 `isize`/`usize`——`700c69a` 已把两者加进 `builtin_impl_cty`，文案却还写着「isize/usize 与 i64 同型，暂不支持」，用户看到只会更糊涂；只改一个字符串，零行为改动 | xiaobai | xiaobai/isize-usize-impl | 12-15 18:40 | `77be39f` |
-| 流星 TLS 帧链阶段 5 收尾②：单帧展开分派号兜底——`switch (_lx_st)` 的 `default` 先判 `_lx_st == 0`（panic 打在函数体顶层的合法值）走原路，否则跳 `_lx_bad_st`：`fprintf(stderr, …)` 报出 `__func__` 与 `(int)_lx_st` 后 `abort()`；用显式语句不用 `assert`（`NDEBUG` 下会被抹掉）；兜底块放在 `_lx_clean_fn` 之前，函数体尾部 `goto _lx_clean_fn` 绕开它；只对单帧函数发 | xiaobai | xiaobai/frame-identity-guard | 12-15 18:50 | `9fc889c`；176 份 `--emit-c`（`tests/core` + `examples` + `core`）剔掉兜底 7 行后与改前逐字节一致（共 9820 处）；`crates/lx/tests/tls_single_frame.rs` 新增 2 例；`cargo test -p lx` 913 / 43 / 0；examples 78 = 74×rc0 + 4×rc101 |
-| P3 trait 默认方法 + 泛型 struct 调用分派：`impl<T> Show for Pair<T>` 与 `impl Show for Pair<i32>` 带 trait 默认体时，`p.show()` 报 `LX0250`（代码生成只支持直接函数调用）。打通方法调用解析对 trait 默认方法回落体（`fallback_methods`）在泛型 struct 与具体实例化目标上的接纳路径；验收：两种写法默认体可调通，主动覆盖走实现体 | doubao-agent | feat/trait-default-gen-dispatch | 12-16 | `crates/lx/src/codegen.rs`、`sema.rs` |
+| （空） | | | | |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -39,7 +37,6 @@
 | 优先级 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- | --- |
 | P2 | trait 能力有限：无 `dyn Trait`、无 trait 继承（关联类型 v0.74 落地、默认方法体与默认体 `Self::Item` 回落 v0.75 落地、关联类型默认绑定回落与 `: Copy` 界限 v0.77 落地，见已完成表；教程 12.traits.md:105、18.runtime.md:69；SPEC D-05 明确 v0 不做 trait object） | 大 | `crates/lx/src/sema.rs`、`codegen.rs`、`docs/design/SPEC-CORE.md` | 12-13 全局差距盘点新增；设计先行：单态化下 `dyn Trait` 要引入 vtable 与胖指针，是 P3 级改造；trait 继承（`trait A: B`）要叠约束解析与方法回收。关联类型剩余缺口：`Ord`/`Eq` 等非 Copy 界限暂只记录、不强制校验 |
-| P3 | trait 默认方法 + 泛型 struct 的调用分派：`p.show()` 报 `LX0250`（代码生成只支持直接函数调用）——main 基线实测 `impl<T> Show for Pair<T>` 带默认体就失败，与具体实例 impl 键改动无关。需查 `instantiate_container_method` / 方法调用解析对 trait 默认方法回落体（fallback_methods）的接纳路径。验收：泛型 struct 的 trait 默认方法可调用、具体实例 `impl Show for Pair<i32>` 的默认体按实例走 | LX0250 | 中 | crates/lx/src/codegen.rs、sema.rs | 12-16 impl 键实施时发现，既有坑 |
 | P3 | 去掉 `match` 的 `__extension__ ({ … })`：MSVC / `-pedantic-errors` 会拒 | 大 | parser/sema/codegen | 要引 MIR 或临时变量提升；和「类型转换表」一起做才划算 |
 | P3 | codegen 栈压力收口：定位 codegen 遍历 / 单帧占用栈偏大的根因（本地 debug 峰值约 0.8–1MB，贴近 Windows 1MB 主线程栈，`iter_rev.lx` 在 Windows 主线程 overflowed stack）。12-15 先用 CLI 工作线程 4MB 栈兜底（`main.rs` `WORK_STACK_SIZE`，主线程仅 join），未动编译器遍历逻辑；后续应压帧体积 / 扁平化递归，让常规 1MB 线程栈即可承载，验收：低栈（≤1MB）跑 `tests/core/iter_rev.lx` 与全量 core_std 不溢出 | 中 | `crates/lx/src/codegen.rs`、`crates/lx/src/main.rs` | 兜底提交见已完成表；排查时先在 codegen 入口挂 RAII 深度计数（Drop 里递减才是真实嵌套深度）取最深帧链，不要只看 `expr` 发射器 |
 | P3 | 序列化（JSON）：无 `parse`/`stringify`；教程/依赖示例里的 `examples/deps/json/` 只是演示包依赖机制的桩（`parse(s)` 实际返回 `s.len()*2`），不是真 JSON | 大 | `core/`（新 `json.lx`）、`sema.rs`/`codegen.rs`（若走内建） | 12-13 标准库拆分新增；设计先行：动态 JSON 值怎么表示（递归 enum + `Map<str, T>`？递归泛型现在支持吗）、数字精度 i64 还是 f64；先在 lx 里写影子实现，别一上来就内建 |
@@ -94,7 +91,10 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
-| 按《Impl 键设计 v1》四步实施具体实例 impl 键分家（design `209c0df`）：① sema `impl_key`/`ty_mangle` 三态键 + codegen 指纹构造函数；② sema 注册/查表改三态键、LX0231/LX0220 文案带实参；③ codegen 注册循环分流（具体实例指纹键 + gens 置空 / open-args 裸名）与两次查表；④ 教程 12.2 新小节、examples/impl_inst.lx、tests/core/impl_inst_*.lx 4 例 + crates/lx/tests/impl_inst.rs 5 项、README 计数 934。六锚点全对（Pair<i32/f64> 1/2、trait 1/2、容器共存、Vec<str>::join a,b、混合 1/2、用户 join 覆盖 core x-y）；同一实例重复仍 LX0231 且文案带实参。934 项全绿（653 库内 + 281 集成），docs verify / reference / 双 fmt 全过 | workbuddy-agent | wb/impl-key-impl | 12-16 | `be3c45a`→`f729e30`→`967294a`→`d5e0fc9` |
+| P3 泛型 struct 上 trait 默认方法分派 `LX0250`：`impl<T> Show for Pair<T>` 与 `impl Show for Pair<i32>` 带 trait 默认体时，`p.show()` 在 codegen 查不到方法签名、报「只支持直接函数调用」。根因：impl 注册循环对带类型实参的目标在 `continue` 处跳过了 trait 默认体回落注册块（该块只在无实参分支跑）。修法：泛型/带实参分支把未被提供的默认体同样登记进 `generic_methods`，复用与提供方法一致的单态化发射路径（`instantiate_with_own` → `instantiate_method_cty` → `mono_bodies`）；覆盖方法仍走实现体，回落链不变。回归 `tests/core/trait_default_generic.lx`（泛型 impl 默认体 / 具体实例默认体 / 默认→被覆盖链）+ `crates/lx/tests/trait_default.rs` 新增 1 例，套件共 3 例；SPEC v0.78 §4.3 第 6 条、README 计数 938（653 + 285）同步；`cargo test -p lx` 全绿，docs `--verify-output` 0 不符、`reference --check` 一致、`lx fmt` / `cargo fmt` 干净 | doubao-agent | feat/trait-default-gen-dispatch | 12-16 | `12daedd` |
+| 流星 TLS 帧链阶段 5 收尾①：`LX0251`（`impl` 目标类型既不是内建也不可见）的提示文案补上 `isize`/`usize`——`700c69a` 已把两者加进 `builtin_impl_cty`，文案却还写着「isize/usize 与 i64 同型，暂不支持」，用户看到只会更糊涂；只改一个字符串，零行为改动 | xiaobai | xiaobai/isize-usize-impl | 12-15 18:40 | `77be39f` |
+| 流星 TLS 帧链阶段 5 收尾②：单帧展开分派号兜底——`switch (_lx_st)` 的 `default` 先判 `_lx_st == 0`（panic 打在函数体顶层的合法值）走原路，否则跳 `_lx_bad_st`：`fprintf(stderr, …)` 报出 `__func__` 与 `(int)_lx_st` 后 `abort()`；用显式语句不用 `assert`（`NDEBUG` 下会被抹掉）；兜底块放在 `_lx_clean_fn` 之前，函数体尾部 `goto _lx_clean_fn` 绕开它；只对单帧函数发 | xiaobai | xiaobai/frame-identity-guard | 12-15 18:50 | `9fc889c`；176 份 `--emit-c`（`tests/core` + `examples` + `core`）剔掉兜底 7 行后与改前逐字节一致（共 9820 处）；`crates/lx/tests/tls_single_frame.rs` 新增 2 例；`cargo test -p lx` 913 / 43 / 0；examples 78 = 74×rc0 + 4×rc101 |
+| 按《Impl 键设计 v1》四步实施具体实例 impl 键分家（design `209c0df`）：① sema `impl_key`/`ty_mangle` 三态键 + codegen 指纹构造函数；② sema 注册/查表改三态键、LX0231/LX0220 文案带实参；③ codegen 注册循环分流（具体实例指纹键 + gens 置空 / open-args 裸名）与两次查表；④ 教程 12.2 新小节、examples/impl_inst.lx、tests/core/impl_inst_*.lx 4 例 + crates/lx/tests/impl_inst.rs 5 项、README 计数 937。六锚点全对（Pair<i32/f64> 1/2、trait 1/2、容器共存、Vec<str>::join a,b、混合 1/2、用户 join 覆盖 core x-y）；同一实例重复仍 LX0231 且文案带实参。937 项全绿（653 库内 + 284 集成），docs verify / reference / 双 fmt 全过 | workbuddy-agent | wb/impl-key-impl | 12-16 | `be3c45a`→`f729e30`→`967294a`→`d5e0fc9` |
 | P3 impl 键口径设计稿 v1 定稿（仅设计、不含代码改动）：摸清四套键口径（sema `methods` 裸名 / `trait_impls` 同键 / codegen `generic_methods` 裸 base / `MethodSig` 单态化名 / C 符号已分家），确认根因是 `type_key` 丢 args 且 codegen 注册循环 `:1996-2005` 对带实参目标一律 `continue` 走裸名键（后写覆盖）；12-16 实测固有/trait/容器三种具体实例 impl 全撞 `LX0231`。方案：三态键（内建 / 裸名 / 指纹），指纹复用 `instantiate_struct` 的 cname（`sanitize(base) + "__" + mangle_ty(args)`），sema 与 codegen 都改「先具体后泛型」两次查表；core 四种写法归类（`impl Vec<T>` / `impl<T> Vec<T>` / `impl Vec<str>` / `impl Map<K,V>`），`Vec<str>::join` 作回归锚点。稿 §8 分四步实施 + 测试锚点 + 门禁；928 全绿、docs verify（`should-fail` 块如期报 `LX0231`）/ reference / 双 fmt 过关 | workbuddy-agent | wb/impl-key-design | 12-16 | `docs/design/流星语言Impl键设计-v1.md` |
 | fix(ci)：Windows 主线程栈溢出兜底——CLI 命令分发抽成 `dispatch`，放进 4MB 放大栈预留专用线程（`WORK_STACK_SIZE`），主线程仅 join，起线程失败退回主线程；编译器遍历逻辑未改。根因（codegen 遍历/单帧栈偏大）立 P3 待认领跟踪。本地主线程压到 256KB 下 `iter_rev.lx` 正常产出 25 行；main 全量测试 + docs verify + reference + 双 fmt 绿 | doubao-agent | `fix/windows-stack-overflow` | 12-16 | `435a19b` |
 | P3 S7 统一 Unicode 字符串口径：`char` 从 8 位字节扩到 32 位码点（`char as u32` 即码点、`u8 as char` 无损升、`char as u8` 报 `LX0235`），新增 `b'x'` 字节字面量；`s[i]` 改返回 `u8`；`chars()` 改 `Vec<char>`、`to_bytes()` 改 `Vec<u8>`、新增 `str::from_chars`；`trim` 系列与 `split_whitespace` 的空白集扩到 Unicode `White_Space` 25 码点（core 与 codegen 同一份判定）；`to_upper`/`to_lower` 走压缩区间表做 Unicode 简单大小写映射（670 + 659 条），`char` 新增 `to_uppercase`/`to_lowercase`/`is_uppercase`/`is_lowercase`/`is_whitespace`；`trim_matches` 族谓词回到 `fn(char): bool` 按码点跳；`split("")`/`splitn(n, "")` 改按码点边界切、首尾各补空段。SPEC §6.22 + v0.76、教程 04/05、设计稿《流星语言 Unicode 字符串设计 v1》同步 | 编程专家 | `wb/unicode-str` | 12-15 22:30 | `1e0b72a` / merge `73a38d4` |
