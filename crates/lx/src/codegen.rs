@@ -19879,7 +19879,63 @@ static void __N___clear(__N__ *m) {
             if i >= sig.params.len() {
                 // C 变参 `...`：标量/Ptr 直传（由 C 默认实参提升处理）；str/&str
                 // 转成临时 NUL 终止 const char*，调用返回后释放（阶段 14）。
+                // FFI 阶段 19：extern fn 裸名不能走普通 expr（那里禁止把 extern 当值），
+                // 变参位置按 C 函数指针直接取符号地址。
+                if let ExprKind::Path(path) = &a.kind
+                    && path.len() == 1
+                    && let Some(ext) = self.externs.get(&path[0]).cloned()
+                {
+                    let want = CTy::Closure {
+                        params: ext.params.clone(),
+                        ret: Box::new(ext.ret.clone()),
+                    };
+                    let tmp = format!("_ffi_va{i}");
+                    if let Some((cret, cps)) = callback_sig_parts(&want) {
+                        let inside = if cps.is_empty() {
+                            "void".to_string()
+                        } else {
+                            cps.join(", ")
+                        };
+                        decls.push(format!("{cret} (*{tmp})({inside}) = &{};", ext.symbol));
+                        cargs.push(tmp);
+                    } else {
+                        decls.push(format!("void *{tmp} = (void *)&{};", ext.symbol));
+                        cargs.push(tmp);
+                    }
+                    continue;
+                }
                 let (x, at) = self.expr(a);
+                // FFI 阶段 19：函数指针额外实参——顶层 fn 直接取函数地址，
+                // 闭包走调用点静态槽；类型为 CTy::Closure（由表达式自身推断）。
+                if let Some(want @ CTy::Closure { .. }) = &at {
+                    let tmp = format!("_ffi_va{i}");
+                    let callee = if self.is_top_level_fn_cb(a) {
+                        self.ffi_callback_expr(a, want)
+                    } else {
+                        self.ffi_cb_slot_seq += 1;
+                        let slot = format!("lx_ffi_cb_slot_{}", self.ffi_cb_slot_seq);
+                        self.ffi_cb_slots.push(slot.clone());
+                        let clo_tmp = format!("_ffi_clo{i}");
+                        decls.push(format!("lx_closure {clo_tmp} = {x};"));
+                        decls.push(format!("{slot} = {clo_tmp};"));
+                        keeps.push(format!("if ({clo_tmp}.env) lx_gc_keep({clo_tmp}.env);"));
+                        let cbname = self.ensure_ffi_closure_callback_wrapper(want, &slot);
+                        format!("&{cbname}")
+                    };
+                    if let Some((cret, cps)) = callback_sig_parts(want) {
+                        let inside = if cps.is_empty() {
+                            "void".to_string()
+                        } else {
+                            cps.join(", ")
+                        };
+                        decls.push(format!("{cret} (*{tmp})({inside}) = {callee};"));
+                        cargs.push(tmp);
+                    } else {
+                        decls.push(format!("void *{tmp} = {callee};"));
+                        cargs.push(tmp);
+                    }
+                    continue;
+                }
                 let cty = at.unwrap_or(CTy::I32);
                 let tmp = format!("_ffi_va{i}");
                 match &cty {

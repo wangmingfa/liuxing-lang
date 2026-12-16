@@ -7491,12 +7491,27 @@ impl Checker {
                                 &at,
                                 Ty::Named { name, args }
                                     if args.is_empty() && self.ffi_scalar_struct_ok(name)
+                            )
+                            // FFI 阶段 19：函数指针作额外实参（签名白名单同回调形参）。
+                            || matches!(
+                                &at,
+                                Ty::Fn { params: cparams, ret: cret, .. }
+                                    if cparams.iter().all(|cp| matches!(
+                                        cp,
+                                        Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float(FloatTy::F64) | Ty::Ptr(_)
+                                    ) || is_str_view(cp)
+                                        || matches!(cp, Ty::Named { name, args } if args.is_empty() && self.ffi_scalar_struct_ok(name)))
+                                        && (matches!(
+                                            cret.as_ref(),
+                                            Ty::Unit | Ty::Bool | Ty::Char | Ty::Int(_) | Ty::Float(FloatTy::F64) | Ty::Ptr(_)
+                                        ) || matches!(cret.as_ref(), Ty::Tuple(v) if v.is_empty())
+                                            || matches!(cret.as_ref(), Ty::Named { name, args } if args.is_empty() && self.ffi_scalar_struct_ok(name)))
                             );
                         if !ok {
                             self.err(
                                 "LX0331",
                                 format!(
-                                    "C 变参 `...` 额外实参只支持标量（整数/bool/char/f64）、`Ptr<T>`、`str`/`&str` 与纯标量 struct，这里得到 {}",
+                                    "C 变参 `...` 额外实参只支持标量（整数/bool/char/f64）、`Ptr<T>`、`str`/`&str`、纯标量 struct 与回调函数指针，这里得到 {}",
                                     at.render()
                                 ),
                             );

@@ -2902,8 +2902,8 @@ fn stage14_variadic_still_rejects_containers_and_nested_callbacks() {
             "#[ffi(symbol = \"f\")]\nextern fn f(a: i32, ...): i32;\nfn main() { let v = [1, 2]\n let _x = f(1, v); }\n",
         ),
         (
-            "varargs_extra_fn",
-            "#[ffi(symbol = \"f\")]\nextern fn f(a: i32, ...): i32;\nfn g(x: i32): i32 { x }\nfn main() { let _x = f(1, g); }\n",
+            "varargs_extra_fn_bad_sig",
+            "#[ffi(symbol = \"f\")]\nextern fn f(a: i32, ...): i32;\nfn g(x: &[i32]): i32 { 0 }\nfn main() { let _x = f(1, g); }\n",
         ),
     ];
     for (name, src) in cases {
@@ -3228,4 +3228,62 @@ fn main() {
         stderr_of(&out)
     );
     assert_eq!(stdout_of(&out), "406\n0\n17\n");
+}
+
+// ---------------------------------------------------------------------------
+// 阶段 19：C 变参额外实参支持函数指针
+// ---------------------------------------------------------------------------
+
+const STAGE19_ADAPTER: &str = r#"#include <stdint.h>
+#include <stdarg.h>
+
+typedef int32_t (*S19Cb)(int32_t);
+int32_t s19_apply_var(int32_t n, ...) {
+    va_list ap;
+    va_start(ap, n);
+    S19Cb cb = va_arg(ap, S19Cb);
+    int32_t x = va_arg(ap, int32_t);
+    va_end(ap);
+    return cb ? cb(x) : -1;
+}
+int32_t s19_apply_two(int32_t n, ...) {
+    va_list ap;
+    va_start(ap, n);
+    S19Cb cb = va_arg(ap, S19Cb);
+    int32_t a = va_arg(ap, int32_t);
+    S19Cb cb2 = va_arg(ap, S19Cb);
+    int32_t b = va_arg(ap, int32_t);
+    va_end(ap);
+    return (cb ? cb(a) : 0) + (cb2 ? cb2(b) : 0);
+}
+int32_t s19_extern_add(int32_t x) { return x + 100; }
+"#;
+
+#[test]
+fn stage19_variadic_callback_extra_args() {
+    let src = r#"#[ffi(symbol = "s19_apply_var")]
+extern fn apply_var(n: i32, ...): i32;
+#[ffi(symbol = "s19_apply_two")]
+extern fn apply_two(n: i32, ...): i32;
+#[ffi(symbol = "s19_extern_add")]
+extern fn ext_add(x: i32): i32;
+
+fn double_it(x: i32): i32 { x * 2 }
+
+fn main() {
+    println(apply_var(1, double_it, 21))
+    println(apply_var(1, ext_add, 5))
+    let base = 7
+    println(apply_var(1, (x: i32) => x + base, 3))
+    println(apply_two(2, double_it, 5, ext_add, 6))
+}
+"#;
+    let out = run_project("stage19_va_cb", src, Some(STAGE19_ADAPTER), &[]);
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+    assert_eq!(stdout_of(&out), "42\n105\n10\n116\n");
 }
