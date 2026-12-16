@@ -9,10 +9,11 @@
 
 ## 1. 为什么需要这份稿
 
-`impl Pair<i32>` 与 `impl Pair<f64>` 写同名方法，当前在 **sema 报 `LX0231`**。
-12-16 实测三种形态全撞：固有 impl、trait impl、内建容器 impl。
+`impl Pair<i32>` 与 `impl Pair<f64>` 写同名方法，修复前在 **sema 报 `LX0231`**。
+12-16 实测三种形态全撞：固有 impl、trait impl、内建容器 impl。下面是修复前的
+撞车示例（历史记录，`no-run` 跳过校验）：
 
-```lx should-fail
+```lx no-run
 struct Pair<T> { a: T, b: T }
 
 impl Pair<i32> {
@@ -31,6 +32,28 @@ fn main() {
 
 ```
 error[LX0231]: 类型 `Pair` 上方法 `tag` 重复定义
+```
+
+修复后（§4 三态键 + §5 两次查表）同一段程序按接收者实例分派（步骤 3 codegen
+分家完成后去掉 `no-run` 转为输出校验）：
+
+```lx no-run
+struct Pair<T> { a: T, b: T }
+
+impl Pair<i32> {
+    fn tag(&self): i64 { return 1 }
+}
+
+impl Pair<f64> {
+    fn tag(&self): i64 { return 2 }
+}
+
+fn main() {
+    let p = Pair { a: 1, b: 2 }
+    let q = Pair { a: 1.5, b: 2.5 }
+    println(p.tag())  // 输出 1
+    println(q.tag())  // 输出 2
+}
 ```
 
 根因一句话：`type_key(&Ty::Named { name, .. })` 只取 `name`、把 `args` 扔了
@@ -249,8 +272,8 @@ cargo test -p lx
 cargo fmt --check
 ```
 
-其中 `docs verify` 会跑本稿的 `should-fail` 块——§1 的撞车示例在步骤 2 之后就会**不再失败**，
-届时须把它翻成普通 `lx` 块或加 `no-run`，这是步骤 4 文档收口的必做项。
+其中 `docs verify` 会跑本稿的代码块——§1 的撞车示例在步骤 2（sema 放行）之后就不再失败，
+已翻成 `lx no-run`（保留为历史记录、不参与校验），并补了修复后可运行的 `lx` 块（输出 1 / 2）。
 
 ## 9. 风险与未决
 

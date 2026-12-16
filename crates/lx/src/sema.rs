@@ -1316,7 +1316,9 @@ impl Checker {
                             }
                         }
                     }
-                    let key = type_key(&target);
+                    // Impl 键设计 v1 §5.1：`impl Pair<i32>` 与 `impl Pair<f64>`
+                    // 用指纹键分家，泛型声明 / open-args 保持裸名（回落通道）
+                    let key = impl_key(&target);
                     if let (Some(tr), Some(k)) = (&b.trait_path, &key) {
                         let tr_name = tr.last().cloned().unwrap_or_default();
                         // trait 必须已声明（内建的 Display/Eq/IntoIterator 始终可用）
@@ -1390,7 +1392,11 @@ impl Checker {
                                 // 重复的 drop 由 drop_analysis 统一报 E0202（§2.1），避免同一处两码
                                 self.err_at(
                                     "LX0231",
-                                    format!("类型 `{name}` 上方法 `{}` 重复定义", m.name),
+                                    format!(
+                                        "类型 `{}` 上方法 `{}` 重复定义",
+                                        target.render(),
+                                        m.name
+                                    ),
                                     m.span,
                                 );
                             }
@@ -7789,14 +7795,31 @@ impl Checker {
                 }
             }
         }
-        if !self.methods.contains_key(&(key.clone(), name.to_string())) {
-            self.err("LX0220", format!("类型 `{key}` 上没有方法 `{name}`"));
+        // Impl 键设计 v1 §5.1：先查具体实例指纹键（可能有专属 impl），
+        // 未命中再回落裸名键（泛型声明 / open-args 的目标）。
+        let fp = impl_key(&deref);
+        let lookup = fp
+            .as_ref()
+            .filter(|fp| {
+                self.methods
+                    .contains_key(&((*fp).clone(), name.to_string()))
+            })
+            .cloned()
+            .unwrap_or_else(|| key.clone());
+        if !self
+            .methods
+            .contains_key(&(lookup.clone(), name.to_string()))
+        {
+            self.err(
+                "LX0220",
+                format!("类型 `{}` 上没有方法 `{name}`", deref.render()),
+            );
             for a in args {
                 let _ = self.expr(a, None);
             }
             return Ty::Error;
         }
-        self.user_method(&key, name, args, base, &deref)
+        self.user_method(&lookup, name, args, base, &deref)
     }
 
     /// 用户 `impl` 里声明的方法（含给内建类型写的 impl）。
