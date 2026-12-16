@@ -6204,8 +6204,9 @@ impl Checker {
         }
     }
 
-    /// 阶段 3：校验 C 回调实参——只接受当前可见的顶层 lx fn / extern fn 的裸函数名，
-    /// 拒绝闭包字面量、闭包/函数值变量、泛型/async/blocking 目标，并要求签名完全一致。
+    /// 阶段 3/12：校验 C 回调实参——只接受当前可见的顶层 lx fn / extern fn 的裸函数名，
+    /// 拒绝闭包字面量、闭包/函数值变量、泛型/async 目标，并要求签名完全一致；
+    /// `blocking fn` 可作 C 回调（C 调用方本来就是同步阻塞上下文，直接同步执行函数体）。
     fn check_ffi_callback_arg(&mut self, a: &Expr, want: &Ty) {
         let Ty::Fn {
             params: wparams,
@@ -6215,9 +6216,9 @@ impl Checker {
         else {
             return;
         };
-        // 阶段 4：闭包字面量/闭包变量/方法值等符合 `fn(...)` 类型的表达式直接交给
+        // 阶段 4/12：闭包字面量/闭包变量/方法值等符合 `fn(...)` 类型的表达式直接交给
         // 常规实参类型检查（`self.expr(a, Some(p))`）比对签名；顶层 lx fn 额外检查
-        // 泛型推断 / async / blocking 这类 C 侧无法直接驱动的目标。
+        // 泛型推断 / async 这类 C 侧无法直接驱动的目标（blocking fn 可直接同步调用）。
         let ExprKind::Path(path) = &a.kind else {
             return;
         };
@@ -6229,10 +6230,10 @@ impl Checker {
             // 未知名字由随后 expr 的 LX0206 报告
             return;
         };
-        if info.is_async || info.is_blocking {
+        if info.is_async {
             self.err(
                 "LX0323",
-                format!("async/blocking 函数 `{name}` 不能作为 C 回调实参：C 调用方无法驱动 lx 状态机或阻塞池，请包一层同步 fn"),
+                format!("async 函数 `{name}` 不能作为 C 回调实参：C 调用方无法驱动 lx 状态机，请包一层同步 fn 或 blocking fn"),
             );
             return;
         }
@@ -7045,17 +7046,18 @@ impl Checker {
                 }
                 return Ty::Error;
             }
-            // 顶层泛型/async/blocking 函数不能直接保活（无期望签名可推断 / C 无法驱动）
+            // 顶层泛型/async 函数不能直接保活（无期望签名可推断 / C 无法驱动）；
+            // blocking fn 可保活为 C 回调（C 调用方本来就是同步阻塞上下文）。
             if let ExprKind::Path(p) = &args[0].kind
                 && p.len() == 1
                 && self.lookup_local(&p[0]).is_none()
             {
                 if let Some(info) = self.fn_of(&p[0]).cloned() {
-                    if info.is_async || info.is_blocking {
+                    if info.is_async {
                         self.err(
                             "LX0323",
                             format!(
-                                "async/blocking 函数 `{}` 不能保活为 C 回调：C 调用方无法驱动 lx 状态机或阻塞池，请包一层同步 fn",
+                                "async 函数 `{}` 不能保活为 C 回调：C 调用方无法驱动 lx 状态机，请包一层同步 fn 或 blocking fn",
                                 p[0]
                             ),
                         );

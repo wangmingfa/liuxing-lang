@@ -2662,3 +2662,87 @@ fn main() {
     );
     assert_eq!(stdout_of(&out), "15\n22\n");
 }
+
+// ---------------------------------------------------------------------------
+// 阶段 12：`blocking fn` 作 C 回调（async 仍 LX0323）
+// ---------------------------------------------------------------------------
+
+const STAGE12_ADAPTER: &str = r#"#include <stdint.h>
+
+typedef int32_t (*S12Cb)(int32_t);
+int32_t s12_apply(S12Cb cb, int32_t x) { return cb(x); }
+
+static S12Cb s12_saved = 0;
+void s12_store(S12Cb cb) { s12_saved = cb; }
+int32_t s12_call_saved(int32_t x) { return s12_saved ? s12_saved(x) : -1; }
+void s12_clear(void) { s12_saved = 0; }
+"#;
+
+#[test]
+fn stage12_blocking_fn_as_c_callback_and_kept() {
+    let src = r#"#[ffi(symbol = "s12_apply")]
+extern fn apply(cb: fn(i32): i32, x: i32): i32;
+#[ffi(symbol = "s12_store")]
+extern fn store(cb: fn(i32): i32): ();
+#[ffi(symbol = "s12_call_saved")]
+extern fn call_saved(x: i32): i32;
+#[ffi(symbol = "s12_clear")]
+extern fn clear(): ();
+
+blocking fn add_five(x: i32): i32 { x + 5 }
+
+fn main() {
+    println(apply(add_five, 37))
+    let cb = ffi_cb_keep(add_five)
+    store(cb)
+    let mut i = 0
+    while i < 200 {
+        let s = `gc12-${i}`
+        if s.len() == 0 {
+            panic("unreachable")
+        }
+        i += 1
+    }
+    println(call_saved(2))
+    clear()
+    ffi_cb_release(cb)
+    println(add_five(10))
+}
+"#;
+    let out = run_project(
+        "stage12_blocking_cb",
+        src,
+        Some(STAGE12_ADAPTER),
+        &[("LX_GC_THRESHOLD", "4096"), ("LX_RUN_TIMEOUT", "30")],
+    );
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+    assert_eq!(stdout_of(&out), "42\n7\n15\n");
+}
+
+#[test]
+fn stage12_async_still_rejected_as_callback() {
+    let cases: &[(&str, &str)] = &[
+        (
+            "async_direct_cb",
+            "#[ffi(symbol = \"f\")]\nextern fn c(cb: fn(i32): i32): i32;\nasync fn a(x: i32): i32 { x }\nfn main() { println(c(a)) }\n",
+        ),
+        (
+            "async_keep_cb",
+            "async fn a(x: i32): i32 { x }\nfn main() { let _x = ffi_cb_keep(a) }\n",
+        ),
+    ];
+    for (name, src) in cases {
+        let out = run_project(name, src, None, &[]);
+        assert!(!out.status.success(), "{name} 应拒绝 async 回调");
+        let err = stderr_of(&out);
+        assert!(
+            err.contains("error[LX0323]"),
+            "{name} 期望 LX0323，stderr:\n{err}"
+        );
+    }
+}

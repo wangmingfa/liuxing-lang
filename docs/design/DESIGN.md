@@ -1351,6 +1351,7 @@ Liuxing 闭包与 GC 系统遵守以下优化原则。
 > **FFI 阶段 9 进展（2026-12-16，`feat/ffi-stage9`）**：切片借用映射落地——`extern fn` 的 `&[T]`/`&mut [T]` 形参须标 `#[ffi(borrow = [...])]`（缺标注 `LX0322`、`owned` 报 `LX0319`），`&[T]` 展开为 `T const *aN, int64_t aN_len`，`&mut [T]` 展开为 `T *aN, int64_t aN_len`；元素限标量、`Ptr<T>` 与纯标量 struct，非法元素/返回切片/回调形参切片报 `LX0321`；调用前 `lx_gc_keep(data)` 保活底层缓冲，不移动，C 可原地读写 `&mut [T]` 元素但不得改长度或保留指针；详见 `流星语言FFI阶段9设计-v1.md` 与教程 23.1/23.2/23.7。
 > **FFI 阶段 10 进展（2026-12-16，`feat/ffi-stage10`）**：C 返回 `Vec<T>` 落地——`extern fn` 返回 `Vec<T>` 按值接收 C 视图结构体 `{const void *data; int64_t len;}`（生成原型用 `lx_ffi_vec_view`），退出阻塞期后立即深拷贝进 lx 托管 Vec（GC 开启走 `lx_gc_alloc` + `lx_gc_keep`）；元素限标量、`Ptr<T>` 与纯标量 struct（非法元素/回调返回 Vec 报 `LX0321`）；空视图得空 Vec，非法 data/len 或长度溢出 panic 终止；返回切片仍拒绝；详见 `流星语言FFI阶段10设计-v1.md` 与教程 23.1/23.2/23.7。
 > **FFI 阶段 11 进展（2026-12-16，`feat/ffi-stage11`）**：回调函数指针边界补齐——C 返回函数指针的返回位置允许 `fn mut(...): ...`（C ABI 与 `fn` 相同，lx 按 `fn mut` 独占句柄语义使用，需绑定可变变量调用，参数/返回白名单不变）；验证并文档化 C 返回函数指针（`fn`/`fn mut`）可直接传入 `ffi_cb_keep` 保活为 `FfiCallback` 句柄（跨调用、GC 压力、释放链路），不再有「裸指针回包 API」缺口；详见 `流星语言FFI阶段11设计-v1.md` 与教程 23.1/23.6/23.7。
+> **FFI 阶段 12 进展（2026-12-16，`feat/ffi-stage12`）**：`blocking fn` 作 C 回调落地——允许 `blocking fn` 直接作 extern 回调实参并经 `ffi_cb_keep` 保活（C 调用方是同步阻塞上下文，直接同步执行函数体，复用既有 C ABI 适配器与保活池）；`async fn` 仍 `LX0323`（C 无法驱动 Future），错误提示引导包一层同步/`blocking fn`；详见 `流星语言FFI阶段12设计-v1.md` 与教程 23.6/23.7。
 
 ## 23.1 闭包与类型系统
 

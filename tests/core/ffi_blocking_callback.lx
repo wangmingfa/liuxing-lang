@@ -1,0 +1,17 @@
+// FFI 阶段 12 新语义回归：blocking fn 可作 extern 回调实参与 ffi_cb_keep 保活。
+// 完整 C 适配层往返见 crates/lx/tests/ffi.rs。
+
+#[ffi(symbol = "lx_apply")]
+extern fn apply(cb: fn(i32): i32, x: i32): i32;
+
+blocking fn add_five(x: i32): i32 {
+    x + 5
+}
+
+fn main() {
+    println(add_five(37))
+    let cb = ffi_cb_keep(add_five)
+    println(ffi_cb_userdata(cb) != null)
+    ffi_cb_release(cb)
+    println("ok")
+}
