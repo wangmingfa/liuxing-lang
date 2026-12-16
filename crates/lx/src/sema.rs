@@ -499,6 +499,10 @@ pub struct Checker {
     trait_defaults: HashMap<String, HashMap<String, FnSig>>,
     /// trait 声明的关联类型：trait 名 -> 关联类型名列表。
     trait_assocs: HashMap<String, Vec<String>>,
+    /// trait 关联类型的默认绑定：trait 名 -> 关联类型名 -> 默认类型。impl 省略该绑定时回落。
+    trait_assoc_defaults: HashMap<String, HashMap<String, Type>>,
+    /// trait 关联类型的界限：trait 名 -> 关联类型名 -> 界限路径列表。impl 绑定时校验。
+    trait_assoc_bounds: HashMap<String, HashMap<String, Vec<Path>>>,
     /// 当前 impl 块的关联类型绑定：关联类型名 -> 已降低的具体类型。`Self::Item` 按此回落。
     cur_assoc: HashMap<String, Ty>,
     /// 类型名 -> 该类型实现过的 trait
@@ -628,6 +632,8 @@ impl Checker {
             traits: builtin_traits(),
             trait_defaults: HashMap::new(),
             trait_assocs: HashMap::new(),
+            trait_assoc_defaults: HashMap::new(),
+            trait_assoc_bounds: HashMap::new(),
             cur_assoc: HashMap::new(),
             trait_impls: HashMap::new(),
             cur_bounds: Vec::new(),
@@ -1100,6 +1106,21 @@ impl Checker {
                         t.name.clone(),
                         t.assocs.iter().map(|a| a.name.clone()).collect(),
                     );
+                    let mut assoc_defaults = HashMap::new();
+                    for a in &t.assocs {
+                        if let Some(d) = &a.default {
+                            assoc_defaults.insert(a.name.clone(), d.clone());
+                        }
+                    }
+                    self.trait_assoc_defaults
+                        .insert(t.name.clone(), assoc_defaults);
+                    let mut assoc_bounds = HashMap::new();
+                    for a in &t.assocs {
+                        if !a.bounds.is_empty() {
+                            assoc_bounds.insert(a.name.clone(), a.bounds.clone());
+                        }
+                    }
+                    self.trait_assoc_bounds.insert(t.name.clone(), assoc_bounds);
                 }
                 Item::Struct(s) => {
                     let generics = generic_names(&s.generics);
@@ -1284,18 +1305,53 @@ impl Checker {
                                 );
                             }
                         }
+                        // 关联类型界限校验：v1 仅强制 `Copy`（按值复制类别）。
+                        let assoc_bounds: Vec<Path> = tr_name
+                            .as_ref()
+                            .and_then(|n| self.trait_assoc_bounds.get(n))
+                            .and_then(|m| m.get(&ab.name))
+                            .cloned()
+                            .unwrap_or_default();
+                        for bd in &assoc_bounds {
+                            if bd.last().map(|s| s == "Copy").unwrap_or(false)
+                                && !self.class(&ty).is_copy()
+                            {
+                                self.err_at(
+                                    "LX0255",
+                                    format!(
+                                        "关联类型 `{}` 绑定的类型不满足 `Copy` 界限（类别：{}）",
+                                        ab.name,
+                                        self.class(&ty).name()
+                                    ),
+                                    b.target_span(),
+                                );
+                            }
+                        }
                         assoc_map.insert(ab.name.clone(), ty);
                     }
                     for exp in &expected {
-                        if !assoc_map.contains_key(exp) {
-                            self.err_at(
+                        if assoc_map.contains_key(exp) {
+                            continue;
+                        }
+                        // trait 上有默认绑定时回落默认类型，否则仍报缺绑定。
+                        let fallback = tr_name
+                            .as_ref()
+                            .and_then(|n| self.trait_assoc_defaults.get(n))
+                            .and_then(|m| m.get(exp));
+                        match fallback {
+                            Some(d) => {
+                                let d = d.clone();
+                                let ty = self.lower_ty(&d, &tgens, b.target_span());
+                                assoc_map.insert(exp.clone(), ty);
+                            }
+                            None => self.err_at(
                                 "LX0253",
                                 format!(
                                     "impl 未提供 trait `{}` 的关联类型 `{exp}`",
                                     tr_name.as_deref().unwrap_or_default()
                                 ),
                                 b.target_span(),
-                            );
+                            ),
                         }
                     }
                     let saved_assoc = std::mem::replace(&mut self.cur_assoc, assoc_map);
@@ -1887,12 +1943,32 @@ impl Checker {
                     if derived_eq {
                         self.in_derived_eq_body = true;
                     }
+                    let tr_name = b.trait_path.as_ref().and_then(|p| p.last()).cloned();
+                    let expected = tr_name
+                        .as_ref()
+                        .and_then(|n| self.trait_assocs.get(n))
+                        .cloned()
+                        .unwrap_or_default();
                     let mut assoc_map: HashMap<String, Ty> = HashMap::new();
                     for ab in &b.assocs {
                         assoc_map.insert(
                             ab.name.clone(),
                             self.lower_ty(&ab.ty, &tgens, b.target_span()),
                         );
+                    }
+                    for exp in &expected {
+                        if assoc_map.contains_key(exp) {
+                            continue;
+                        }
+                        if let Some(d) = tr_name
+                            .as_ref()
+                            .and_then(|n| self.trait_assoc_defaults.get(n))
+                            .and_then(|m| m.get(exp))
+                        {
+                            let d = d.clone();
+                            assoc_map
+                                .insert(exp.clone(), self.lower_ty(&d, &tgens, b.target_span()));
+                        }
                     }
                     let saved_assoc = std::mem::replace(&mut self.cur_assoc, assoc_map);
                     for m in &b.methods {

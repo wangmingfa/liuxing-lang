@@ -138,8 +138,10 @@ pub enum VariantFields {
 #[derive(Debug, Clone)]
 pub struct AssocDecl {
     pub name: String,
-    /// trait 上的默认绑定（`type Item = u32;`）；v1 预留，默认体回落暂不使用。
+    /// trait 上的默认绑定（`type Item = u32;`）；impl 省略该绑定时回落默认类型。
     pub default: Option<Type>,
+    /// 关联类型界限（`type Item: Copy;`）；impl 绑定时校验具体类型满足这些界限。
+    pub bounds: Vec<Path>,
 }
 
 #[derive(Debug, Clone)]
