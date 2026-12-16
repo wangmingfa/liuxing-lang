@@ -711,3 +711,372 @@ fn missing_ffi_source_is_a_clear_error() {
     assert!(!out.status.success());
     assert!(err.contains("ffi/nope.c"), "stderr:\n{err}");
 }
+
+// ---------------------------------------------------------------------------
+// 阶段 3：C 回调 / 函数指针 / 外部线程注册注销
+// ---------------------------------------------------------------------------
+
+const STAGE3_ADAPTER: &str = r#"#include <stdint.h>
+#include <string.h>
+#include <stdlib.h>
+#include <pthread.h>
+#include <time.h>
+
+typedef struct { int32_t x; int64_t y; } S3;
+
+int32_t lx_s3_apply(int32_t (*cb)(int32_t), int32_t x) { return cb(x); }
+int32_t lx_s3_call_unit(void (*cb)(int32_t), int32_t x) { cb(x); return 7; }
+
+S3 lx_s3_struct_cb(S3 (*cb)(S3), int32_t x, int64_t y) {
+    S3 v = { x, y };
+    return cb(v);
+}
+
+static int32_t lx_s3_boxed = 55;
+int32_t lx_s3_read_i32(void *p) { return *(int32_t *)p; }
+void *lx_s3_get_ptr(void) { return &lx_s3_boxed; }
+int32_t lx_s3_ptr_cb(int32_t (*cb)(void *), void *p) { return cb(p); }
+
+int32_t lx_s3_c_arg(int32_t x) { return x * 3; }
+
+void lx_s3_overwrite(void *p) { memset(p, 'Z', 5); }
+int32_t lx_s3_str_cb(int32_t (*cb)(const char *, int64_t, void *)) {
+    char buf[6];
+    memcpy(buf, "hello", 6);
+    int32_t r = cb(buf, 5, buf);
+    return r + (buf[0] == 'Z' ? 100 : 0);
+}
+
+typedef struct { int32_t (*cb)(int32_t); int32_t x; int32_t out; } S3Work;
+static void *s3_worker(void *arg) {
+    S3Work *w = (S3Work *)arg;
+    w->out = w->cb(w->x);
+    return NULL;
+}
+int32_t lx_s3_thread(int32_t (*cb)(int32_t), int32_t x) {
+    pthread_t t;
+    S3Work w = { cb, x, 0 };
+    if (pthread_create(&t, NULL, s3_worker, &w) != 0) return -1;
+    pthread_join(t, NULL);
+    return w.out;
+}
+
+void lx_s3_sleep(int64_t ms) {
+    struct timespec ts;
+    ts.tv_sec = (time_t)(ms / 1000);
+    ts.tv_nsec = (long)((ms % 1000) * 1000000L);
+    while (nanosleep(&ts, &ts) == -1) {}
+}
+
+void lx_s3_call_panic(int32_t (*cb)(int32_t)) { (void)cb(1); }
+"#;
+
+#[test]
+fn stage3_lx_top_level_fn_as_callback_covers_abi_types() {
+    let src = r#"struct S3 {
+    x: i32,
+    y: i64,
+}
+
+#[ffi(symbol = "lx_s3_apply")]
+extern fn c_apply(cb: fn(i32): i32, x: i32): i32;
+
+#[ffi(symbol = "lx_s3_call_unit")]
+extern fn c_call_unit(cb: fn(i32): (), x: i32): i32;
+
+#[ffi(symbol = "lx_s3_struct_cb")]
+extern fn c_struct_cb(cb: fn(S3): S3, x: i32, y: i64): S3;
+
+#[ffi(symbol = "lx_s3_read_i32", borrow = ["p"])]
+extern fn c_read_i32(p: Ptr<()>): i32;
+
+#[ffi(symbol = "lx_s3_get_ptr")]
+extern fn c_get_ptr(): Ptr<()>;
+
+#[ffi(symbol = "lx_s3_ptr_cb", borrow = ["p"])]
+extern fn c_ptr_cb(cb: fn(Ptr<()>): i32, p: Ptr<()>): i32;
+
+#[ffi(symbol = "lx_s3_overwrite", borrow = ["p"])]
+extern fn c_overwrite(p: Ptr<()>): ();
+
+#[ffi(symbol = "lx_s3_str_cb")]
+extern fn c_str_cb(cb: fn(str, Ptr<()>): i32): i32;
+
+fn inc(x: i32): i32 { x + 1 }
+
+fn show(x: i32) {
+    println(x)
+}
+
+fn bump(v: S3): S3 {
+    S3 { x: v.x + 10, y: v.y + 100 }
+}
+
+fn read_p(p: Ptr<()>): i32 {
+    c_read_i32(p)
+}
+
+fn keep_str(s: str, p: Ptr<()>): i32 {
+    c_overwrite(p)
+    if s == "hello" { 1 } else { 0 }
+}
+
+fn main() {
+    println(c_apply(inc, 41))
+    println(c_call_unit(show, 42))
+    let v = c_struct_cb(bump, 5, 7)
+    println(v.x)
+    println(v.y)
+    let pa = c_get_ptr()
+    println(c_ptr_cb(read_p, pa))
+    println(c_str_cb(keep_str))
+}
+"#;
+    let out = run_project("stage3_cb_types", src, Some(STAGE3_ADAPTER), &[]);
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+    assert_eq!(stdout_of(&out), "42\n42\n7\n15\n107\n55\n101\n");
+}
+
+#[test]
+fn stage3_extern_fn_can_be_passed_directly_as_callback() {
+    let src = r#"#[ffi(symbol = "lx_s3_apply")]
+extern fn c_apply(cb: fn(i32): i32, x: i32): i32;
+
+#[ffi(symbol = "lx_s3_c_arg")]
+extern fn c_arg(x: i32): i32;
+
+fn main() {
+    println(c_apply(c_arg, 14))
+}
+"#;
+    let out = run_project("stage3_extern_cb", src, Some(STAGE3_ADAPTER), &[]);
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+    assert_eq!(stdout_of(&out), "42\n");
+}
+
+#[test]
+fn stage3_external_thread_callback_registers_and_survives_gc() {
+    let src = r#"#[ffi(symbol = "lx_s3_thread")]
+extern fn c_thread(cb: fn(i32): i32, x: i32): i32;
+
+fn heavy(x: i32): i32 {
+    let mut s = "a"
+    let mut i = 0
+    while i < 400 {
+        s = s + "b"
+        i += 1
+    }
+    s.len() as i32 + x
+}
+
+fn main() {
+    let h = spawn_thread {
+        let mut i = 0
+        let mut n = 0_i64
+        while i < 30000 {
+            let g = `y-${i}`
+            n += g.len() as i64
+            i += 1
+        }
+        n > 0
+    }
+    println(c_thread(heavy, 5))
+    println(h.await)
+}
+"#;
+    let out = run_project(
+        "stage3_ext_thread",
+        src,
+        Some(STAGE3_ADAPTER),
+        &[("LX_GC_THRESHOLD", "8192"), ("LX_RUN_TIMEOUT", "25")],
+    );
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+    assert_eq!(stdout_of(&out), "406\ntrue\n");
+}
+
+#[test]
+fn stage3_sync_callback_restores_blocking_state_for_nested_extern() {
+    let src = r#"#[ffi(symbol = "lx_s3_apply")]
+extern fn c_apply(cb: fn(i32): i32, x: i32): i32;
+
+#[ffi(symbol = "lx_s3_sleep")]
+extern fn c_sleep(ms: i64): ();
+
+fn slow(x: i32): i32 {
+    c_sleep(80_i64)
+    x + 1
+}
+
+fn main() {
+    let h = spawn_thread {
+        let mut i = 0
+        let mut n = 0_i64
+        while i < 30000 {
+            let g = `x-${i}`
+            n += g.len() as i64
+            i += 1
+        }
+        n > 0
+    }
+    println(c_apply(slow, 41))
+    println(h.await)
+}
+"#;
+    let out = run_project(
+        "stage3_sync_cb",
+        src,
+        Some(STAGE3_ADAPTER),
+        &[("LX_GC_THRESHOLD", "8192"), ("LX_RUN_TIMEOUT", "25")],
+    );
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+    assert_eq!(stdout_of(&out), "42\ntrue\n");
+}
+
+#[test]
+fn stage3_callback_panic_aborts_instead_of_crossing_c_frames() {
+    let src = r#"#[ffi(symbol = "lx_s3_call_panic")]
+extern fn c_call_panic(cb: fn(i32): i32): ();
+
+fn boom(x: i32): i32 {
+    panic("cb-boom")
+}
+
+fn main() {
+    c_call_panic(boom)
+}
+"#;
+    let out = run_project("stage3_panic_cb", src, Some(STAGE3_ADAPTER), &[]);
+    assert!(!out.status.success(), "回调 panic 应终止进程");
+    let err = stderr_of(&out);
+    assert!(err.contains("panic: cb-boom"), "stderr:\n{err}");
+}
+
+#[test]
+fn stage3_callback_negative_diagnostics() {
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "cb_closure_lit",
+            "#[ffi(symbol = \"f\")]\nextern fn c(cb: fn(i32): i32): i32;\nfn main() {\n    println(c((x: i32) => x + 1))\n}\n",
+            "LX0323",
+        ),
+        (
+            "cb_closure_var",
+            "#[ffi(symbol = \"f\")]\nextern fn c(cb: fn(i32): i32): i32;\nfn main() {\n    let f = (x: i32) => x + 1\n    println(c(f))\n}\n",
+            "LX0323",
+        ),
+        (
+            "cb_generic",
+            "#[ffi(symbol = \"f\")]\nextern fn c(cb: fn(i32): i32): i32;\nfn g<T>(x: T): i32 { 1 }\nfn main() {\n    println(c(g))\n}\n",
+            "LX0323",
+        ),
+        (
+            "cb_async",
+            "#[ffi(symbol = \"f\")]\nextern fn c(cb: fn(i32): i32): i32;\nasync fn a(x: i32): i32 { x }\nfn main() {\n    println(c(a))\n}\n",
+            "LX0323",
+        ),
+        (
+            "cb_mismatch",
+            "#[ffi(symbol = \"f\")]\nextern fn c(cb: fn(i32): i32): i32;\nfn inc(x: i64): i64 { x + 1 }\nfn main() {\n    println(c(inc))\n}\n",
+            "LX0321",
+        ),
+        (
+            "cb_borrow_attr",
+            "#[ffi(symbol = \"f\", borrow = [\"cb\"])]\nextern fn c(cb: fn(i32): i32): i32;\nfn main() {}\n",
+            "LX0319",
+        ),
+        (
+            "cb_fn_mut",
+            "#[ffi(symbol = \"f\")]\nextern fn c(cb: fn mut(i32): i32): i32;\nfn main() {}\n",
+            "LX0321",
+        ),
+        (
+            "cb_ret_str",
+            "#[ffi(symbol = \"f\")]\nextern fn c(cb: fn(i32): str): i32;\nfn main() {}\n",
+            "LX0321",
+        ),
+        (
+            "cb_ret_ptr",
+            "#[ffi(symbol = \"f\")]\nextern fn c(cb: fn(i32): Ptr<()>): i32;\nfn main() {}\n",
+            "LX0321",
+        ),
+        (
+            "cb_param_vec",
+            "#[ffi(symbol = \"f\")]\nextern fn c(cb: fn(Vec<i32>): i32): i32;\nfn main() {}\n",
+            "LX0321",
+        ),
+        (
+            "cb_nested",
+            "#[ffi(symbol = \"f\")]\nextern fn c(cb: fn(fn(i32): i32): i32): i32;\nfn main() {}\n",
+            "LX0321",
+        ),
+        (
+            "cb_extern_ret_fn",
+            "#[ffi(symbol = \"f\")]\nextern fn c(): fn(i32): i32;\nfn main() {}\n",
+            "LX0321",
+        ),
+    ];
+    for (name, src, code) in cases {
+        assert_check_err(name, src, code);
+    }
+}
+
+#[test]
+fn stage3_split_build_links_generated_callback_adapter() {
+    let dir = tmp_dir("split_cb");
+    let entry = dir.join("main.lx");
+    write(
+        &entry,
+        r#"#[ffi(symbol = "lx_s3_apply")]
+extern fn c_apply(cb: fn(i32): i32, x: i32): i32;
+
+fn dbl(x: i32): i32 { x * 2 }
+
+fn main() {
+    println(c_apply(dbl, 21))
+}
+"#,
+    );
+    write(
+        &dir.join("lx.toml"),
+        "[package]\nname = \"split_cb\"\n\n[[bin]]\nname = \"split_cb\"\npath = \"main.lx\"\n\n[[ffi]]\nsource = \"ffi/adapter.c\"\n",
+    );
+    write(&dir.join("ffi/adapter.c"), STAGE3_ADAPTER);
+    let exe = dir.join("split_cb_out");
+    let out = lx()
+        .arg("build")
+        .arg(&entry)
+        .arg("--split")
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+    let run = Command::new(&exe).output().unwrap();
+    assert!(run.status.success(), "{}", stderr_of(&run));
+    assert_eq!(stdout_of(&run), "42\n");
+}

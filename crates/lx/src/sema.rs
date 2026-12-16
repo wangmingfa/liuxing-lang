@@ -340,6 +340,8 @@ enum FfiKind {
     BorrowPtr,
     /// `owned` 标注的 `Ptr<T>`：所有权移交 C 侧，按已移动处理（P10）
     OwnedPtr,
+    /// 阶段 3：`extern fn` 形参位置写 `fn(...)`，按 C 函数指针传递（只接受裸函数名）
+    Callback,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -2307,6 +2309,75 @@ impl Checker {
                         );
                     }
                     FfiKind::Value
+                }
+                Ty::Fn {
+                    is_mut,
+                    params: cparams,
+                    ret: cret,
+                } => {
+                    if *is_mut {
+                        self.err_at(
+                            "LX0321",
+                            "extern fn 的回调形参不能是 `fn mut(...)`：C 没有可变闭包调用约定（阶段 3 只接受普通 fn(...)）",
+                            f.span,
+                        );
+                    } else if is_borrow || is_owned {
+                        self.err_at(
+                            "LX0319",
+                            "`borrow`/`owned` 不能标注回调形参：函数指针按值传递，没有所有权移交 C 的语义",
+                            f.span,
+                        );
+                    }
+                    let mut bad_param: Option<String> = None;
+                    for cp in cparams.iter() {
+                        let ok = match cp {
+                            Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float(FloatTy::F64) => true,
+                            Ty::Ptr(_) => true,
+                            t if is_str_view(t) => true,
+                            Ty::Named { name, args }
+                                if args.is_empty() && self.ffi_scalar_struct_ok(name) =>
+                            {
+                                true
+                            }
+                            _ => false,
+                        };
+                        if !ok && bad_param.is_none() {
+                            bad_param = Some(cp.render());
+                        }
+                    }
+                    let ret_ok = match cret.as_ref() {
+                        Ty::Unit | Ty::Bool | Ty::Char | Ty::Int(_) | Ty::Float(FloatTy::F64) => {
+                            true
+                        }
+                        Ty::Tuple(v) if v.is_empty() => true,
+                        Ty::Named { name, args }
+                            if args.is_empty() && self.ffi_scalar_struct_ok(name) =>
+                        {
+                            true
+                        }
+                        _ => false,
+                    };
+                    if let Some(bad) = bad_param {
+                        self.err_at(
+                            "LX0321",
+                            format!(
+                                "extern fn `{}` 的回调形参不支持类型 `{bad}`（回调参数只支持标量、`str`/`&str`、`Ptr<T>` 与纯标量 struct）",
+                                f.name
+                            ),
+                            f.span,
+                        );
+                    } else if !ret_ok {
+                        self.err_at(
+                            "LX0321",
+                            format!(
+                                "extern fn `{}` 的回调形参返回类型 `{}` 不支持（回调返回只支持标量、`()` 与纯标量 struct）",
+                                f.name,
+                                cret.render()
+                            ),
+                            f.span,
+                        );
+                    }
+                    FfiKind::Callback
                 }
                 _ => {
                     self.err_at(
@@ -5781,6 +5852,68 @@ impl Checker {
         }
     }
 
+    /// 阶段 3：校验 C 回调实参——只接受当前可见的顶层 lx fn / extern fn 的裸函数名，
+    /// 拒绝闭包字面量、闭包/函数值变量、泛型/async/blocking 目标，并要求签名完全一致。
+    fn check_ffi_callback_arg(&mut self, a: &Expr, want: &Ty) {
+        let Ty::Fn {
+            params: wparams,
+            ret: wret,
+            ..
+        } = want
+        else {
+            return;
+        };
+        let ExprKind::Path(path) = &a.kind else {
+            self.err(
+                "LX0323",
+                "闭包或函数值不能作为 C 回调实参：请直接传一个顶层 lx fn 或 extern fn 的名字（阶段 3 限制：不把闭包环境带进 C ABI）",
+            );
+            return;
+        };
+        if path.len() != 1 || self.lookup_local(&path[0]).is_some() {
+            self.err(
+                "LX0323",
+                "C 回调实参必须是顶层函数的裸名字（不能是局部函数值变量或路径表达式，阶段 3 限制）",
+            );
+            return;
+        }
+        let name = &path[0];
+        let Some(info) = self.fn_of(name).cloned() else {
+            // 未知名字由随后 expr 的 LX0206 报告
+            return;
+        };
+        if !info.generics.is_empty() {
+            self.err(
+                "LX0323",
+                format!("泛型函数 `{name}` 不能作为 C 回调实参：C 侧没有泛型符号（阶段 3 限制）"),
+            );
+            return;
+        }
+        if info.is_async || info.is_blocking {
+            self.err(
+                "LX0323",
+                format!("async/blocking 函数 `{name}` 不能作为 C 回调实参：C 调用方无法驱动 lx 状态机或阻塞池（阶段 3 限制）"),
+            );
+            return;
+        }
+        let sig_ok = info.params.len() == wparams.len()
+            && info
+                .params
+                .iter()
+                .zip(wparams.iter())
+                .all(|(x, y)| x.render() == y.render())
+            && info.ret.render() == wret.render();
+        if !sig_ok {
+            self.err(
+                "LX0321",
+                format!(
+                    "函数 `{name}` 的签名与回调形参 `{}` 不匹配（回调实参必须声明完全一致的形参和返回类型）",
+                    want.render()
+                ),
+            );
+        }
+    }
+
     fn consume_self(&mut self, ty: &Ty) {
         if !self.class(ty).is_copy() {
             if let Some(idx) = self.lookup_local("self") {
@@ -6717,6 +6850,14 @@ impl Checker {
                 for (i, (a, p)) in args.iter().zip(params.iter()).enumerate() {
                     self.point += 1;
                     self.fn_end = self.fn_end.max(self.point);
+                    // 阶段 3：回调实参必须是裸函数名（顶层 lx fn / extern fn），
+                    // 闭包与函数值变量拒绝；签名需与回调形参的 fn(...) 完全一致。
+                    if ffi_callee
+                        .as_ref()
+                        .is_some_and(|fi| matches!(fi.kinds.get(i), Some(FfiKind::Callback)))
+                    {
+                        self.check_ffi_callback_arg(a, p);
+                    }
                     // FFI 契约（P10）：borrow 形参只读实参，不把 lx 侧值标成已移动；
                     // owned 形参走常规实参检查——`Ptr<T>` 是 Move 类，传完即失效（LX0201）。
                     let borrowed = ffi_callee.as_ref().is_some_and(|fi| {

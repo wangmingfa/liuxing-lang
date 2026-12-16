@@ -232,6 +232,8 @@ enum ExternKind {
     BorrowPtr,
     /// `owned` 的 `Ptr<T>`：按值传，所有权移交 C 侧
     OwnedPtr,
+    /// 阶段 3：C 函数指针形参（`fn(...)` 在 extern fn 形参位置）
+    Callback,
 }
 
 /// 一条 `extern fn` 的代码生成元数据。
@@ -545,6 +547,8 @@ pub struct Codegen {
     externs: HashMap<String, ExternSig>,
     /// 已发射的 C 声明（按符号名去重，P13）：符号 → 声明文本
     extern_decls: BTreeMap<String, String>,
+    /// 阶段 3：已生成的 C 回调适配器（lx fn 名 → `lx_ffi_cb_<name>`）
+    ffi_cb_wrappers: HashMap<String, String>,
     /// §16.2：async fn 名单——调用产出匿名 Future（构造不执行）
     async_fns: std::collections::HashSet<String>,
     /// M7：真挂起 async fn 名单——await 链可达 `yield_now` 的 fn，按 poll
@@ -1215,6 +1219,7 @@ fn generate_inner(
         fn_order: Vec::new(),
         externs: HashMap::new(),
         extern_decls: BTreeMap::new(),
+        ffi_cb_wrappers: HashMap::new(),
         async_fns: std::collections::HashSet::new(),
         suspending_fns: std::collections::HashSet::new(),
         sm: None,
@@ -2377,6 +2382,8 @@ impl Codegen {
             let is_str = ty == CTy::Str || matches!(&ty, CTy::Ref(inner, _) if **inner == CTy::Str);
             let kind = if is_str && is_borrow {
                 ExternKind::BorrowStr
+            } else if matches!(ty, CTy::Closure { .. }) {
+                ExternKind::Callback
             } else if matches!(ty, CTy::Ptr(_)) && is_owned {
                 ExternKind::OwnedPtr
             } else if matches!(ty, CTy::Ptr(_)) && is_borrow {
@@ -2805,6 +2812,15 @@ static void lx_slot_exit(lx_unwind_frame *f) {\n\
                  if (a.len < b.len) return -1;\n\
                  if (a.len > b.len) return 1;\n\
                  return 0;\n\
+             }\n\
+             /* 阶段 3：C 回调的 str/&str 形参拷贝到托管堆，回调返回后不依赖 C 缓冲寿命 */\n\
+             static lx_str lx_ffi_str_copy(const char *data, int64_t len) {\n\
+                 if (len <= 0) return (lx_str){ \"\", 0 };\n\
+                 char *p = lx_gc_new((size_t)len + 1);\n\
+                 if (!p) { fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }\n\
+                 memcpy(p, data, (size_t)len);\n\
+                 p[len] = 0;\n\
+                 return (lx_str){ p, len };\n\
              }\n\
              static lx_str lx_str_concat(lx_str a, lx_str b) {\n\
                  int64_t n = a.len + b.len;\n\
@@ -3328,6 +3344,35 @@ static void lx_gc_thread_exit(void) {
     free(lx_gc_t.rw);
     free(lx_gc_t.keepbuf);
     free(lx_gc_t.mstack);
+}
+
+/* 阶段 3（FFI 回调 / 线程注册协议）：
+   C 回调适配器进入 lx 时调用。外部线程首次进入：tls_init 登记进 GC 线程表，
+   返回 registered=1，退出时 thread_exit 摘链释放；lx 线程（同步回调）已登记，
+   返回 registered=0。进入前保存 blocking 计数并撤销对应的 waiter 标记——
+   回调体是 lx 代码，可分配/可触发回收/可在安全点停车，不能被 GC 当成「阻塞在
+   C 里已停稳」而边扫根边被写入。退出时按原计数恢复 waiter 标记。 */
+static int lx_ffi_thread_enter(int *saved_blocking) {
+    int registered = 0;
+    if (!lx_gc_tls_ready) {
+        lx_gc_tls_init();
+        registered = 1;
+    }
+    int n = lx_gc_t.blocking;
+    *saved_blocking = n;
+    lx_gc_t.blocking = 0;
+    for (int i = 0; i < n; i += 1) lx_gc_unmark_waiter();
+    return registered;
+}
+
+static void lx_ffi_thread_leave(int registered, int saved_blocking) {
+    if (saved_blocking > 0) {
+        lx_gc_t.blocking = saved_blocking;
+        for (int i = 0; i < saved_blocking; i += 1) lx_gc_mark_waiter();
+    }
+    if (registered) {
+        lx_gc_thread_exit();
+    }
 }
 
 static lx_gc_mark lx_gc_enter(void) {
@@ -18977,6 +19022,90 @@ static void __N___clear(__N__ *m) {
         }
     }
 
+    /// 阶段 3：取一个 C 回调实参的表达式文本。`extern fn` 直接取 C 符号地址；
+    /// 顶层 lx fn 生成（或复用）C ABI 适配器。
+    fn ffi_callback_expr(&mut self, a: &Expr, _want: &CTy) -> String {
+        if let ExprKind::Path(p) = &a.kind {
+            if p.len() == 1 {
+                if let Some(ext) = self.externs.get(&p[0]).cloned() {
+                    return format!("&{}", ext.symbol);
+                }
+                if self.fns.contains_key(&p[0]) && !self.async_fns.contains(&p[0]) {
+                    let name = p[0].clone();
+                    let cb = self.ensure_ffi_callback_wrapper(&name);
+                    return format!("&{cb}");
+                }
+            }
+        }
+        self.err(
+            "LX0323",
+            "闭包或函数值不能作为 C 回调实参：请直接传顶层 lx fn / extern fn 的名字（阶段 3 限制）"
+                .to_string(),
+            a.span,
+        );
+        "0".to_string()
+    }
+
+    /// 阶段 3：为一个被用作 C 回调的顶层 lx 函数生成 C ABI 适配器（只生成一次）。
+    fn ensure_ffi_callback_wrapper(&mut self, name: &str) -> String {
+        if let Some(w) = self.ffi_cb_wrappers.get(name) {
+            return w.clone();
+        }
+        let cname = format!("lx_ffi_cb_{name}");
+        let sig = self.fns[name].clone();
+        let mut cps: Vec<String> = Vec::new();
+        let mut locals = String::new();
+        let mut callargs: Vec<String> = Vec::new();
+        for (i, p) in sig.params.iter().enumerate() {
+            match p {
+                CTy::Str => {
+                    cps.push(format!("const char *a{i}"));
+                    cps.push(format!("int64_t a{i}_len"));
+                    locals.push_str(&format!(
+                        "        lx_str _s{i} = lx_ffi_str_copy(a{i}, a{i}_len);\n"
+                    ));
+                    callargs.push(format!("_s{i}"));
+                }
+                CTy::Ref(inner, _) if **inner == CTy::Str => {
+                    cps.push(format!("const char *a{i}"));
+                    cps.push(format!("int64_t a{i}_len"));
+                    locals.push_str(&format!(
+                        "        lx_str _s{i} = lx_ffi_str_copy(a{i}, a{i}_len);\n"
+                    ));
+                    callargs.push(format!("&_s{i}"));
+                }
+                CTy::Ptr(_) => {
+                    cps.push(format!("void *a{i}"));
+                    callargs.push(format!("a{i}"));
+                }
+                _ => {
+                    cps.push(format!("{} a{i}", p.c()));
+                    callargs.push(format!("a{i}"));
+                }
+            }
+        }
+        let params = if cps.is_empty() {
+            "void".to_string()
+        } else {
+            cps.join(", ")
+        };
+        let retc = sig.ret.c();
+        let call = format!("lx_{name}({})", callargs.join(", "));
+        let head = "    int _cb_saved = 0;\n    int _cb_reg = lx_ffi_thread_enter(&_cb_saved);\n    lx_gc_scope_push();\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {\n";
+        let tail_ok = "        lx_unwind_top = _uf.prev;\n        lx_gc_scope_pop();\n        lx_ffi_thread_leave(_cb_reg, _cb_saved);\n";
+        let panic_arm = "    } else {\n        lx_unwind_top = _uf.prev;\n        lx_gc_scope_pop();\n        lx_ffi_thread_leave(_cb_reg, _cb_saved);\n        fprintf(stderr, \"panic: %.*s\\n\", (int)lx_panic_msg.len, lx_panic_msg.data);\n        lx_panicking = 0;\n        abort();\n    }\n";
+        let body = if sig.ret == CTy::Unit {
+            format!("{head}{locals}        {call};\n{tail_ok}        return;\n{panic_arm}")
+        } else {
+            format!(
+                "{head}{locals}        {retc} _r = {call};\n{tail_ok}        return _r;\n{panic_arm}"
+            )
+        };
+        self.push_lambda(cname.clone(), format!("{retc} {cname}({params})"), body);
+        self.ffi_cb_wrappers.insert(name.to_string(), cname.clone());
+        cname
+    }
+
     /// `extern fn` 调用：参数先全部求值落临时量（含 borrow 字符串的 `lx_gc_keep`），
     /// 再 `lx_gc_blocking_enter()` → 调 C 符号 → `lx_gc_blocking_exit()`（P15）。
     /// 整条调用包成 C 的语句表达式（GNU 扩展，本后端已普遍使用）。
@@ -18993,6 +19122,23 @@ static void __N___clear(__N__ *m) {
         for (i, a) in args.iter().enumerate() {
             let want = sig.params.get(i).cloned().unwrap_or(CTy::I32);
             let kind = ext.kinds.get(i).copied().unwrap_or(ExternKind::Value);
+            if kind == ExternKind::Callback {
+                let tmp = format!("_ffi_a{i}");
+                let callee = self.ffi_callback_expr(a, &want);
+                if let Some((cret, cps)) = callback_sig_parts(&want) {
+                    let inside = if cps.is_empty() {
+                        "void".to_string()
+                    } else {
+                        cps.join(", ")
+                    };
+                    decls.push(format!("{cret} (*{tmp})({inside}) = {callee};"));
+                    cargs.push(tmp);
+                } else {
+                    decls.push(format!("void *{tmp} = {callee};"));
+                    cargs.push(tmp);
+                }
+                continue;
+            }
             let (x, at) = self.expr_expect(a, Some(want.clone()));
             let x = coerce(&at, &want, x);
             match kind {
@@ -19429,6 +19575,30 @@ fn place_root(e: &Expr) -> Option<(String, Vec<String>)> {
     }
 }
 
+/// 阶段 3：把回调形参的 `CTy::Closure` 渲染成 C 函数指针的返回类型与参数类型列表。
+/// `str`/`&str` 展开为 `const char *, int64_t`（P4 方案 B）。
+fn callback_sig_parts(t: &CTy) -> Option<(String, Vec<String>)> {
+    let CTy::Closure { params, ret } = t else {
+        return None;
+    };
+    let mut ps: Vec<String> = Vec::new();
+    for p in params {
+        match p {
+            CTy::Str => {
+                ps.push("const char *".to_string());
+                ps.push("int64_t".to_string());
+            }
+            CTy::Ref(inner, _) if **inner == CTy::Str => {
+                ps.push("const char *".to_string());
+                ps.push("int64_t".to_string());
+            }
+            CTy::Ptr(_) => ps.push("void *".to_string()),
+            _ => ps.push(p.c()),
+        }
+    }
+    Some((ret.c(), ps))
+}
+
 /// 生成 extern fn 的 C 声明（C99 原型）：
 /// - `borrow` 的 `str`/`&str` 拆成 `const char *aN, int64_t aN_len`（P4 方案 B）；
 /// - 其余按 CTy 的 C 类型直接发（`Ptr<T>` 统一 `void*`）。
@@ -19439,6 +19609,18 @@ fn extern_c_decl(ext: &ExternSig) -> String {
             ExternKind::BorrowStr => {
                 ps.push(format!("const char *a{i}"));
                 ps.push(format!("int64_t a{i}_len"));
+            }
+            ExternKind::Callback => {
+                if let Some((cret, cps)) = callback_sig_parts(t) {
+                    let inside = if cps.is_empty() {
+                        "void".to_string()
+                    } else {
+                        cps.join(", ")
+                    };
+                    ps.push(format!("{cret} (*a{i})({inside})"));
+                } else {
+                    ps.push(format!("{} a{i}", t.c()));
+                }
             }
             _ => ps.push(format!("{} a{i}", t.c())),
         }
