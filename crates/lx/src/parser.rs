@@ -1357,7 +1357,29 @@ impl Parser<'_, '_> {
             }
             let before = self.pos;
             match self.stmt() {
-                Ok(s) => stmts.push(s),
+                Ok(s) => {
+                    stmts.push(s);
+                    // 语句之间必须有换行或 `;` 分隔。检查「当前/上一个记号」而不是只看当前
+                    // 记号：`let`/表达式语句会自己吃掉结尾的 `;`，`if` 探 else 时也可能
+                    // 已经吃掉 then 块后的换行；只看当前记号会把合法写法误报。
+                    let prev_sep = self.pos > 0
+                        && matches!(self.toks[self.pos - 1].tok, Tok::Newline | Tok::Semi);
+                    if !matches!(
+                        self.tok(),
+                        Tok::Newline | Tok::Semi | Tok::RBrace | Tok::Eof
+                    ) && !prev_sep
+                    {
+                        let got = self.tok().describe();
+                        self.diags.push(Diag::new(
+                            "LX0336",
+                            format!(
+                                "语句没有正确结束：{got} 是多余的记号；`let`/表达式之后要用换行或 `;` 分隔下一条语句"
+                            ),
+                            self.span(),
+                        ));
+                        self.recover_stmt();
+                    }
+                }
                 Err(_) => {
                     self.recover_stmt();
                     if self.pos == before {
@@ -2909,5 +2931,48 @@ fn parse_int_i64(raw: &str) -> Option<i64> {
         i64::from_str_radix(b, 2).ok()
     } else {
         t.parse::<i64>().ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_program;
+    use crate::lexer::lex;
+
+    fn parse_codes(src: &str) -> Vec<&'static str> {
+        let mut diags = Vec::new();
+        let toks = lex(src, &mut diags);
+        let _ = parse_program(&toks, &mut diags);
+        diags.into_iter().map(|d| d.code).collect()
+    }
+
+    #[test]
+    fn extra_tokens_after_statement_report_lx0336() {
+        for src in [
+            "fn main() { let s = 1 2 3; println(s) }",
+            "fn main() {\n    let s = 1 2 3\n    println(s)\n}",
+            "fn main() {\n    1 2 3\n}",
+            "fn main() {\n    let xml = 1\n    let q = xml`<a/>`;\n    println(q)\n}",
+            "fn main() {\n    let x = 1\n    let q = x`a``b`;\n    println(q)\n}",
+            "fn main() {\n    let c = true\n    if c { println(1) } println(2)\n}",
+        ] {
+            let got = parse_codes(src);
+            assert!(got.contains(&"LX0336"), "{src}\n实际：{got:?}");
+        }
+    }
+
+    #[test]
+    fn newline_and_semicolon_still_separate_statements() {
+        for src in [
+            "fn main() { let s = 1; println(s); }",
+            "fn main() {\n    let s = 1\n    println(s)\n}",
+            "fn main() {\n    let c = true\n    if c { println(1) }\n    println(2)\n}",
+            "fn main() {\n    let c = true\n    if c {\n        println(1)\n    }\n    else { println(2) }\n}",
+            "fn main() {\n    let c = true\n    let x = if c { 1 }\n    else { 2 }\n    println(x)\n}",
+            "fn main() {\n    let x = {\n        1;\n        2\n    }\n    println(x)\n}",
+        ] {
+            let got = parse_codes(src);
+            assert!(got.is_empty(), "{src}\n实际：{got:?}");
+        }
     }
 }

@@ -1,7 +1,8 @@
 //! 词法分析（SPEC-CORE §2）。
 //!
 //! 约定：
-//! - `(` `[` 内部不产生 Newline 记号，其余位置换行都产生 Newline；
+//! - `(` `[` 内（最内层未闭合定界符是括号时）不产生 Newline 记号；嵌套的 `{ ... }`
+//!   块里仍产生 Newline，保证括号里的闭包/块语句照常用换行分隔；
 //! - 语句分隔由 Newline 或 `;` 完成，二者等价；
 //! - `<<` / `>>` 不合并成单一记号：词法只产出单个 `<` / `>`，
 //!   由语法分析在表达式位置按相邻性合并，避免与泛型闭合冲突。
@@ -316,7 +317,7 @@ pub fn lex_at(src: &str, base: usize, diags: &mut Vec<Diag>) -> Vec<Token> {
         src,
         base,
         pos: 0,
-        depth: 0,
+        delims: Vec::new(),
         tokens: Vec::new(),
         diags,
     };
@@ -328,7 +329,7 @@ struct Lexer<'a, 'd> {
     src: &'a str,
     base: usize,
     pos: usize,
-    depth: i32,
+    delims: Vec<u8>,
     tokens: Vec<Token>,
     diags: &'d mut Vec<Diag>,
 }
@@ -372,7 +373,7 @@ impl Lexer<'_, '_> {
                     Some(b'\n') => {
                         let start = self.pos;
                         self.pos += 1;
-                        if self.depth == 0 {
+                        if !matches!(self.delims.last(), Some(b'(' | b'[')) {
                             self.add(Tok::Newline, start);
                         }
                     }
@@ -833,28 +834,40 @@ impl Lexer<'_, '_> {
         (c, c.len_utf8())
     }
 
+    fn close_delim(&mut self, open: u8) {
+        if self.delims.last() == Some(&open) {
+            self.delims.pop();
+        }
+    }
+
     fn punct(&mut self, start: usize) {
         let b = self.bump().expect("punct 至少一个字节");
         let n = self.peek();
         let tok = match b {
             b'(' => {
-                self.depth += 1;
+                self.delims.push(b'(');
                 Tok::LParen
             }
             b')' => {
-                self.depth = (self.depth - 1).max(0);
+                self.close_delim(b'(');
                 Tok::RParen
             }
             b'[' => {
-                self.depth += 1;
+                self.delims.push(b'[');
                 Tok::LBracket
             }
             b']' => {
-                self.depth = (self.depth - 1).max(0);
+                self.close_delim(b'[');
                 Tok::RBracket
             }
-            b'{' => Tok::LBrace,
-            b'}' => Tok::RBrace,
+            b'{' => {
+                self.delims.push(b'{');
+                Tok::LBrace
+            }
+            b'}' => {
+                self.close_delim(b'{');
+                Tok::RBrace
+            }
             b',' => Tok::Comma,
             b';' => Tok::Semi,
             b':' => {
@@ -1003,6 +1016,13 @@ mod tests {
         let (toks, _) = lex_all("f(\n1,\n2\n)\n");
         let newlines = toks.iter().filter(|t| t.tok == Tok::Newline).count();
         assert_eq!(newlines, 1, "只有参数表之后那一个换行");
+    }
+
+    #[test]
+    fn keeps_newlines_inside_block_nested_in_parens() {
+        let (toks, _) = lex_all("each((x) => {\n    println(x)\n    println(x)\n})\n");
+        let newlines = toks.iter().filter(|t| t.tok == Tok::Newline).count();
+        assert_eq!(newlines, 4, "块内外四行换行都要保留");
     }
 
     #[test]

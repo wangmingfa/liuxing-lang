@@ -14185,7 +14185,7 @@ fn main() {
         assert!(z.contains(&"LX0211"), "zip 参数非 Iter 应报 LX0211：{z:?}");
         // count 是 usize，不能当 i32 用
         let n = codes(&format!(
-            "{} let mut a: i32 = 0 a = v.iter().count() }}",
+            "{} let mut a: i32 = 0; a = v.iter().count() }}",
             vec_decl()
         ));
         assert!(n.contains(&"LX0211"), "count 返回 usize：{n:?}");
@@ -14195,7 +14195,7 @@ fn main() {
     #[test]
     fn iter_borrows_source_vec_until_last_use() {
         let live = codes(&format!(
-            "{} let it = v.iter() v.push(4) println(it.count()) }}",
+            "{} let it = v.iter(); v.push(4); println(it.count()) }}",
             vec_decl()
         ));
         assert!(
@@ -14204,7 +14204,7 @@ fn main() {
         );
         // 同语句内消费完，借用随之结束，后面的写合法
         let done = codes(&format!(
-            "{} let n = v.iter().count() v.push(4) println(n) }}",
+            "{} let n = v.iter().count(); v.push(4); println(n) }}",
             vec_decl()
         ));
         assert!(done.is_empty(), "迭代器已耗尽，后续写入不该报错：{done:?}");
@@ -14235,7 +14235,7 @@ fn main() {
         );
         // B9.2c：另一方也可以是切片（`&a[..]` 是 `&[i32]`，需要先脱引用）
         let slice_arg = codes(&format!(
-            "{} let a = [9, 8] let r = &a[..] let w2 = v.zip(r) }}",
+            "{} let a = [9, 8]; let r = &a[..]; let w2 = v.zip(r) }}",
             vec_decl()
         ));
         assert!(slice_arg.is_empty(), "zip 传切片不该报错：{slice_arg:?}");
@@ -14821,7 +14821,7 @@ fn main() {
     #[test]
     fn must_close_without_close_warns() {
         let c = codes(&format!(
-            "{CONN} fn main() {{ let a = Conn {{ fd: 1 }} println(\"body\") }}"
+            "{CONN} fn main() {{ let a = Conn {{ fd: 1 }}; println(\"body\") }}"
         ));
         assert_eq!(c, vec!["W0101"], "未 close 应只给告警");
     }
@@ -14830,7 +14830,7 @@ fn main() {
     fn close_via_defer_or_explicit_is_quiet() {
         // `defer conn.close()`（§6.5 标准形式）与显式 close 都不应告警
         let defer_src =
-            format!("{CONN} fn main() {{ let mut a = Conn {{ fd: 1 }} defer a.close() }}");
+            format!("{CONN} fn main() {{ let mut a = Conn {{ fd: 1 }}; defer a.close() }}");
         assert!(codes(&defer_src).is_empty(), "{:?}", codes(&defer_src));
 
         let explicit_src = format!(
@@ -14853,7 +14853,7 @@ fn main() {
         // 移交给其它持有者不算「忘记 close」
         let src = format!(
             "{CONN} fn take(x: Conn) {{ println(\"took\") }}\n\
-             fn main() {{ let a = Conn {{ fd: 1 }} take(a) }}"
+             fn main() {{ let a = Conn {{ fd: 1 }}; take(a) }}"
         );
         let c = codes(&src);
         // 只剩 `take` 的形参未收尾这一条
@@ -14882,7 +14882,7 @@ fn main() {
     #[test]
     fn uncaptured_binding_does_not_warn() {
         let c = codes(&format!(
-            "{RES} fn main() {{ let r = Res {{ id: 1 }} println(r.id) }}"
+            "{RES} fn main() {{ let r = Res {{ id: 1 }}; println(r.id) }}"
         ));
         assert!(c.is_empty(), "{c:?}");
     }
@@ -14947,7 +14947,7 @@ fn main() {
     fn defer_accepts_result_returning_call() {
         // §6.5：脱糖为 `if let Err(e) = … { record_cleanup_error(e) }`
         let c = codes(&format!(
-            "{CONN} fn main() {{ let mut a = Conn {{ fd: 1 }} defer a.close() }}"
+            "{CONN} fn main() {{ let mut a = Conn {{ fd: 1 }}; defer a.close() }}"
         ));
         assert!(!c.contains(&"LX0211"), "{c:?}");
     }
@@ -15029,7 +15029,7 @@ fn main() {
             "struct L { n: i32 }\n\
              struct S { l: L }\n\
              fn use_ref(l: &L) { println(l.n) }\n\
-             impl S { fn drop() { let r = &self.l use_ref(r) println(r.n) } }\n\
+             impl S { fn drop() { let r = &self.l; use_ref(r); println(r.n) } }\n\
              fn main() { }",
         );
         assert!(!c.contains(&"E0302"), "{c:?}");
@@ -15044,8 +15044,8 @@ fn main() {
             "struct Inner { v: i32 }\n\
              struct Outer { inner: Inner, id: i32 }\n\
              impl Inner { fn drop() { println(self.v) } }\n\
-             impl Outer { fn drop() { let i = self.inner println(self.inner.v) println(i.v) } }\n\
-             fn main() { let o = Outer { inner: Inner { v: 1 }, id: 2 } println(o.id) }",
+             impl Outer { fn drop() { let i = self.inner; println(self.inner.v); println(i.v) } }\n\
+             fn main() { let o = Outer { inner: Inner { v: 1 }, id: 2 }; println(o.id) }",
         );
         assert!(c.contains(&"E0301"), "{c:?}");
         // 同一个位置不该同时报核心语言的 LX0201
@@ -15058,7 +15058,7 @@ fn main() {
             "struct Inner { v: i32 }\n\
              struct Outer { inner: Inner }\n\
              impl Inner { fn drop() { println(self.v) } }\n\
-             impl Outer { fn drop() { let i = self.inner let j = self.inner println(i.v) println(j.v) } }\n\
+             impl Outer { fn drop() { let i = self.inner; let j = self.inner; println(i.v); println(j.v) } }\n\
              fn main() { }",
         );
         assert_eq!(c, vec!["E0301"], "{c:?}");
@@ -15071,7 +15071,7 @@ fn main() {
             "struct Inner { v: i32 }\n\
              struct Outer { inner: Inner }\n\
              impl Inner { fn drop() { println(self.v) } }\n\
-             impl Outer { fn drop() { let i = self.inner println(i.v) } }\n\
+             impl Outer { fn drop() { let i = self.inner; println(i.v) } }\n\
              fn main() { }",
         );
         assert!(c.is_empty(), "{c:?}");
@@ -15083,7 +15083,7 @@ fn main() {
         let c = codes(
             "struct P { x: f64 }\n\
              impl P { fn bump(&mut self) { self.x += 1.0 } }\n\
-             fn main() { let mut p = P { x: 0.0 } p.bump() print(p.x) }",
+             fn main() { let mut p = P { x: 0.0 }; p.bump(); print(p.x) }",
         );
         assert!(c.is_empty(), "{c:?}");
     }
@@ -15094,7 +15094,7 @@ fn main() {
         let c = codes(
             "struct R { n: i32 }\n\
              impl R { fn drop() { println(self.n) } }\n\
-             fn main() { let mut r = R { n: 1 } r.drop() }",
+             fn main() { let mut r = R { n: 1 }; r.drop() }",
         );
         assert_eq!(c, vec!["E0212"], "{c:?}");
     }

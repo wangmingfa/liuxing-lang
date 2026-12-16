@@ -20328,8 +20328,8 @@ mod tests {
     fn generic_call_inside_generic_function() {
         let (c, d) = gen_c(
             "fn show<T: Display>(v: T) { print(v) }\n\
-             fn twice<T: Display>(v: T) { show(v) show(v) }\n\
-             fn main() { twice(1) twice(\"x\") }",
+             fn twice<T: Display>(v: T) { show(v); show(v) }\n\
+             fn main() { twice(1); twice(\"x\") }",
         );
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(c.contains("lx_twice__i32"));
@@ -22649,7 +22649,7 @@ fn main() {
     fn spawn_handle_release_waits_on_scope_exit() {
         // 句柄先于块结束离开作用域：释放路径 = 等待 + 归还组引用
         let (c, d) = gen_c(
-            "fn f(n: i64): i64 { n }\nfn main() {\n    task_group {\n        {\n            let h = spawn f(1)\n            (void)0\n        }\n        println(0)\n    }\n}",
+            "fn f(n: i64): i64 { n }\nfn main() {\n    task_group {\n        {\n            let h = spawn f(1)\n            println(0)\n        }\n        println(0)\n    }\n}",
         );
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(
@@ -23262,7 +23262,7 @@ fn main() {
         // M7：含 yield_now 的 async fn 编译成 poll 状态机（switch 分派恢复点），
         // 调用点构造 poll 形态的 Future；非 suspending 的 fetch 保持 M6 形态
         let (c, d) = gen_c(
-            "async fn work(n: i32): i32 { yield_now().await n + 2 }\n\
+            "async fn work(n: i32): i32 { yield_now().await; n + 2 }\n\
              async fn fetch(): i32 { 42 }\n\
              async fn combo(n: i32): i32 {\n    let base = fetch().await\n    yield_now().await\n    base + n\n}\n\
              fn main() {\n    task_group {\n        let h = spawn combo(40).await\n        let v = h.await\n        println(v)\n    }\n}",
@@ -24816,7 +24816,7 @@ fn main() {{}}"
 
     #[test]
     fn unit_local_declares_placeholder_type() {
-        let (c, d) = gen_c("fn main() { let u = () println(\"ok\") }");
+        let (c, d) = gen_c("fn main() { let u = (); println(\"ok\") }");
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(!c.contains("void v_u"), "{c}");
         assert!(c.contains("unsigned char v_u = 0;"), "{c}");
@@ -24841,7 +24841,7 @@ fn main() {{}}"
             "struct L { n: i32 }\n\
              impl L { fn drop() { println(1) } }\n\
              struct P { a: L, b: L }\n\
-             fn main() { let p = P { a: L { n: 1 }, b: L { n: 2 } } println(\"body\") }",
+             fn main() { let p = P { a: L { n: 1 }, b: L { n: 2 } }; println(\"body\") }",
         );
         assert!(d.is_empty(), "实际：{d:?}");
         // 字段被 emit_drop_of 展开成两行，必须逐行 guard（而不是整块一个）
@@ -24884,7 +24884,7 @@ fn main() {{}}"
              impl Inner { fn drop() { println(self.v) } }\n\
              struct Outer { inner: Inner, id: i32 }\n\
              impl Outer { fn into_inner(self): Inner { self.inner } }\n\
-             fn main() { let o = Outer { inner: Inner { v: 1 }, id: 2 } let i = o.into_inner() println(i.v) }",
+             fn main() { let o = Outer { inner: Inner { v: 1 }, id: 2 }; let i = o.into_inner(); println(i.v) }",
         );
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(c.contains("Outer_into_inner(v_o)"), "{c}");
@@ -24902,7 +24902,7 @@ fn main() {{}}"
              impl C { fn drop() { println(2) } }\n\
              struct Cfg { backend: B, cache: C }\n\
              struct S { cfg: Cfg }\n\
-             impl S { fn drop() { let b = self.cfg.backend println(b.n) } }\n\
+             impl S { fn drop() { let b = self.cfg.backend; println(b.n) } }\n\
              fn main() { let s = S { cfg: Cfg { backend: B { n: 1 }, cache: C { n: 2 } } } }",
         );
         assert!(d.is_empty(), "实际：{d:?}");
@@ -25012,7 +25012,7 @@ fn main() {{}}"
                  if self.fd < 0 { return Result::Err(-7) }\n\
                  Result::Ok(())\n\
              } }\n\
-             fn main() { let mut c = Conn { fd: 1 } defer c.close() }",
+             fn main() { let mut c = Conn { fd: 1 }; defer c.close() }",
         );
         assert!(d.is_empty(), "实际：{d:?}");
         // §9 阶段 1：`c` 是清理路径触达的聚合量，落在帧值槽里（arena 上的
@@ -25039,7 +25039,7 @@ fn main() {{}}"
              impl Conn { fn close(): Result<(), CloseError> {\n\
                  Result::Err(CloseError { code: -2, retryable: true })\n\
              } }\n\
-             fn main() { let mut c = Conn { fd: 1 } defer c.close() }",
+             fn main() { let mut c = Conn { fd: 1 }; defer c.close() }",
         );
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(
@@ -25068,7 +25068,7 @@ fn main() {{}}"
             "struct D { n: i32 }\n\
              impl D { fn drop() { println(1) } }\n\
              struct S { d: D }\n\
-             impl S { fn drop() { let x = self.d panic(\"boom\") } }\n\
+             impl S { fn drop() { let x = self.d; panic(\"boom\") } }\n\
              fn main() { }",
         );
         assert!(d.is_empty(), "实际：{d:?}");
