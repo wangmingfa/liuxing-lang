@@ -2958,3 +2958,83 @@ fn stage14_variadic_still_rejects_containers_and_nested_callbacks() {
         assert_check_err(name, src, "LX0331");
     }
 }
+
+// ---------------------------------------------------------------------------
+// 阶段 15：纯标量 struct 字段放宽包含 `Ptr<T>`
+// ---------------------------------------------------------------------------
+
+const STAGE15_ADAPTER: &str = r#"#include <stdint.h>
+
+typedef struct { int64_t tag; void *ptr; } Holder;
+
+static int64_t s15_val = 77;
+void *s15_ptr(void) { return &s15_val; }
+Holder s15_make(int64_t tag) { Holder h = { tag, &s15_val }; return h; }
+int64_t s15_check(Holder h) { return h.ptr == (void *)&s15_val ? h.tag : -1; }
+int64_t s15_sum(Holder *items, int64_t len) {
+    int64_t s = 0;
+    for (int64_t i = 0; i < len; i += 1) {
+        s += items[i].ptr == (void *)&s15_val ? items[i].tag : 1000;
+    }
+    return s;
+}
+typedef Holder (*H15Cb)(Holder);
+Holder s15_apply_cb(H15Cb cb, Holder h) { return cb(h); }
+"#;
+
+#[test]
+fn stage15_struct_with_ptr_fields_value_vec_and_callback() {
+    let src = r#"#[ffi(symbol = "s15_ptr")]
+extern fn c_ptr(): Ptr<()>;
+
+struct Holder {
+    tag: i64,
+    ptr: Ptr<()>,
+}
+
+#[ffi(symbol = "s15_make")]
+extern fn make(tag: i64): Holder;
+
+#[ffi(symbol = "s15_check")]
+extern fn check(h: Holder): i64;
+
+#[ffi(symbol = "s15_sum", borrow = ["items"])]
+extern fn sum(items: Vec<Holder>): i64;
+
+#[ffi(symbol = "s15_apply_cb")]
+extern fn apply_cb(cb: fn(Holder): Holder, h: Holder): Holder;
+
+fn bump(h: Holder): Holder {
+    Holder { tag: h.tag + 1, ptr: h.ptr }
+}
+
+fn main() {
+    let h = make(7)
+    println(check(h))
+
+    let e = bump(make(10))
+    println(check(e))
+
+    let mut v: Vec<Holder> = Vec::new()
+    v.push(make(1))
+    v.push(make(2))
+    v.push(make(3))
+    println(sum(v))
+
+    let r = apply_cb(bump, make(20))
+    println(check(r))
+
+    let n: Ptr<()> = null
+    let z = Holder { tag: 99, ptr: n }
+    println(check(z))
+}
+"#;
+    let out = run_project("stage15_struct_ptr_fields", src, Some(STAGE15_ADAPTER), &[]);
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+    assert_eq!(stdout_of(&out), "7\n11\n6\n21\n-1\n");
+}

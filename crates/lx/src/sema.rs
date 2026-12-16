@@ -15821,7 +15821,9 @@ fn is_str_view(t: &Ty) -> bool {
 /// P12 白名单字段类型：标量或标量的定长数组（不允许嵌套 struct/引用/容器）。
 fn ffi_scalar_field_ok(t: &Ty) -> bool {
     match t {
-        Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float(FloatTy::F64) => true,
+        // FFI 阶段 15：纯标量 struct 字段放宽到 `Ptr<T>`（C 侧 `void *`，布局等价于
+        // 指针字段，仍不可解引用/算术/下标）；数组递归检查元素。
+        Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float(FloatTy::F64) | Ty::Ptr(_) => true,
         Ty::Array(inner, _) => ffi_scalar_field_ok(inner),
         _ => false,
     }
