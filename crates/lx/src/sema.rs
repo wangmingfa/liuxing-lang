@@ -9525,6 +9525,106 @@ fn type_key(t: &Ty) -> Option<String> {
     }
 }
 
+// ---- Impl 键设计 v1（docs/design/流星语言Impl键设计-v1.md）-----------------
+// 三态键：内建 / 裸名 / 指纹。`type_key` 保持原样（drop 分析按类型名不分实例），
+// 这里新增的 `impl_key` 才是 impl 表（methods / trait_impls）的注册与查表键。
+
+/// 名字净化（与 codegen 的 `sanitize` 同口径）——指纹键的 base。
+fn sanitize_name(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect()
+}
+
+/// 类型里是否出现泛型参数（`Ty::Param`）。具体实例的实参全为具体类型时落
+/// 指纹键；含参数（`impl Vec<T>` / `impl Map<K, V>` 的 open-args 写法）落裸名键。
+fn ty_has_param(t: &Ty) -> bool {
+    match t {
+        Ty::Param(_) => true,
+        Ty::Named { args, .. } => args.iter().any(ty_has_param),
+        Ty::Ref { inner, .. } | Ty::Array(inner, _) | Ty::Slice(inner) | Ty::Future(inner) => {
+            ty_has_param(inner)
+        }
+        Ty::Tuple(items) | Ty::Fn { params: items, .. } => items.iter().any(ty_has_param),
+        _ => false,
+    }
+}
+
+/// sema 侧的 mangle（与 codegen 的 `mangle_ty(CTy)` 逐项同口径），用于具体
+/// 实例指纹的实参部分。`isize` 与 `i64` 沿用既有同型口径（都落 `i64`）。
+fn ty_mangle(t: &Ty) -> String {
+    match t {
+        Ty::Int(k) => {
+            if *k == IntTy::Isize {
+                "i64".into()
+            } else {
+                k.name().into()
+            }
+        }
+        Ty::Float(FloatTy::F32) | Ty::Float(FloatTy::F64) => "f64".into(),
+        Ty::Bool => "b".into(),
+        Ty::Char => "c".into(),
+        Ty::Str => "s".into(),
+        Ty::Unit => "u".into(),
+        Ty::Named { name, args } => {
+            if name == "Vec" && args.len() == 1 {
+                format!("vc{}", ty_mangle(&args[0]))
+            } else if name == "Map" && args.len() == 2 {
+                format!("mp{}_{}", ty_mangle(&args[0]), ty_mangle(&args[1]))
+            } else if name == "Set" && args.len() == 1 {
+                // codegen 里 `Set<T>` 就是 `Map<T, bool>`。
+                format!("mp{}_b", ty_mangle(&args[0]))
+            } else if args.is_empty() {
+                format!("T{}", sanitize_name(name))
+            } else {
+                // 嵌套的具体实例（`Pair<Vec<i32>>` 的实参）：codegen 先把内层
+                // 单态化成 `CTy::Named(cname)`，mangle 后是 `T + sanitize(cname)`。
+                let cname = impl_fingerprint_raw(name, args);
+                format!("T{}", sanitize_name(&cname))
+            }
+        }
+        Ty::Ref { inner, mutable } => {
+            format!("{}r{}", if *mutable { "m" } else { "c" }, ty_mangle(inner))
+        }
+        Ty::Array(e, n) => format!("a{}_{}", n, ty_mangle(e)),
+        Ty::Slice(e) => format!("sl{}", ty_mangle(e)),
+        Ty::Tuple(items) => format!(
+            "t{}",
+            items.iter().map(ty_mangle).collect::<Vec<_>>().join("_")
+        ),
+        Ty::Future(_) => "fu".into(),
+        other => other.render(),
+    }
+}
+
+/// 指纹原始拼接：`sanitize(base) + "__" + mangle(arg)`×N——与 codegen
+/// `instantiate_struct` 的 cname 逐字同源。
+fn impl_fingerprint_raw(base: &str, args: &[Ty]) -> String {
+    let mut out = sanitize_name(base);
+    for a in args {
+        out.push_str("__");
+        out.push_str(&ty_mangle(a));
+    }
+    out
+}
+
+/// impl 表的三态键（设计稿 §4.1）：
+/// - 目标带实参且实参全具体 → 指纹（`Pair<i32>` → `Pair__i64`）；
+/// - 目标带实参但含类型参数 → 裸名（`Vec<T>` / `Map<K, V>`）；
+/// - 目标无实参（含内建类型）→ 与 `type_key` 一致（内建 / 裸名）。
+fn impl_key(t: &Ty) -> Option<String> {
+    match strip_ref(t) {
+        Ty::Named { name, args } if !args.is_empty() => {
+            if args.iter().any(ty_has_param) {
+                Some(name)
+            } else {
+                Some(impl_fingerprint_raw(&name, &args))
+            }
+        }
+        other => type_key(&other),
+    }
+}
+
 /// 是否是无后缀整数字面量（`0` 这种可以跟随上下文的写法）
 fn is_int_literal(e: Option<&Expr>) -> bool {
     matches!(e.map(|e| &e.kind), Some(ExprKind::Int { suffix: None, .. }))
@@ -14245,5 +14345,69 @@ fn main() {
              }",
         );
         assert_eq!(c, vec!["LX0201"], "{c:?}");
+    }
+
+    // ---- Impl 键设计 v1：三态键判据单测 ----
+
+    fn named_inst(name: &str, args: Vec<Ty>) -> Ty {
+        Ty::Named {
+            name: name.into(),
+            args,
+        }
+    }
+
+    #[test]
+    fn impl_key_three_states() {
+        use super::{FloatTy, IntTy, impl_key};
+        // 内建 / 无实参具名 → 裸名
+        assert_eq!(impl_key(&Ty::Str).as_deref(), Some("str"));
+        assert_eq!(
+            impl_key(&named_inst("Pair", vec![])).as_deref(),
+            Some("Pair")
+        );
+        // 具体实例 → 指纹（isize 与 i64 同 mangle，v1 既有口径）
+        assert_eq!(
+            impl_key(&named_inst("Pair", vec![Ty::Int(IntTy::I64)])).as_deref(),
+            Some("Pair__i64")
+        );
+        assert_eq!(
+            impl_key(&named_inst("Pair", vec![Ty::Float(FloatTy::F64)])).as_deref(),
+            Some("Pair__f64")
+        );
+        assert_eq!(
+            impl_key(&named_inst("Pair", vec![Ty::Int(IntTy::Isize)])).as_deref(),
+            Some("Pair__i64")
+        );
+        // 内建容器具体实例 → 指纹（Vec__s / Map__i64__b）
+        assert_eq!(
+            impl_key(&named_inst("Vec", vec![Ty::Str])).as_deref(),
+            Some("Vec__s")
+        );
+        assert_eq!(
+            impl_key(&named_inst("Map", vec![Ty::Int(IntTy::I64), Ty::Bool])).as_deref(),
+            Some("Map__i64__b")
+        );
+        // open-args（`Vec<T>` / `Map<K, V>`）→ 裸名
+        assert_eq!(
+            impl_key(&named_inst("Vec", vec![Ty::Param("T".into())])).as_deref(),
+            Some("Vec")
+        );
+        assert_eq!(
+            impl_key(&named_inst(
+                "Map",
+                vec![Ty::Param("K".into()), Ty::Param("V".into())]
+            ))
+            .as_deref(),
+            Some("Map")
+        );
+        // 嵌套具体实例 → 指纹递归（Pair<Vec<i32>> → Pair__vci64）
+        assert_eq!(
+            impl_key(&named_inst(
+                "Pair",
+                vec![named_inst("Vec", vec![Ty::Int(IntTy::I32)])]
+            ))
+            .as_deref(),
+            Some("Pair__vci32")
+        );
     }
 }

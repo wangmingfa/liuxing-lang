@@ -1473,6 +1473,18 @@ fn sanitize(s: &str) -> String {
         .collect()
 }
 
+/// Impl 键设计 v1：具体实例的指纹键，与 `instantiate_struct` 的 `cname`
+/// 逐字同源（sema 侧 `impl_key` 必须算出同样的结果）。
+/// `base` 是类型名（模块前缀由调用方经 `qualified_type_name` 补齐）。
+fn impl_key_fingerprint(base: &str, args: &[CTy]) -> String {
+    let mut out = sanitize(base);
+    for a in args {
+        out.push_str("__");
+        out.push_str(&mangle_ty(a));
+    }
+    out
+}
+
 fn mangle_ty(t: &CTy) -> String {
     match t {
         CTy::I8 => "i8".into(),
@@ -8358,11 +8370,7 @@ static void __N___clear(__N__ *m) {
             );
             return None;
         }
-        let mut cname = sanitize(base);
-        for a in args {
-            cname.push_str("__");
-            cname.push_str(&self.mangle(a));
-        }
+        let cname = impl_key_fingerprint(base, args);
         if self.structs.contains_key(&cname) {
             return Some(cname);
         }
