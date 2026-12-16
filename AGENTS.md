@@ -27,8 +27,9 @@
   `main` 的最新代码合进当前分支，再开始改代码：
 
   ```sh
-  git fetch origin                 # 本地 main 可能是旧的，先取远端
+  git fetch origin                 # 本地 main 可能是旧的，先取远端（无 remote 的副本跳过这句）
   git merge origin/main --no-edit   # 动手前先同步，避免在过期的 main 基线上叠提交
+                                   # 无 remote 时写 git merge main --no-edit
   ```
 
 - 合过来的这版 main 如果本身是红的（门禁不过），说明上次推送出了问题：
@@ -50,6 +51,25 @@
 - 不需要等用户确认再提交——「做完一个完整单元就提交并推送」本身就是默认授权。
   只有破坏性操作（unpublish、撤销已推送的历史、force push 等）仍须用户明确指示，
   尤其是 `main` 上的覆盖式推送：见下节「合入 main 禁止 force push 与覆盖他人提交」。
+
+## 没有 remote 时（本机副本）怎么套用上面的规矩
+
+有些 checkout 根本没配 `origin`（`git remote -v` 空输出、`git branch -r` 一个也没有），
+只是把仓库副本放在本机做并行开发。这类副本上，**凡是依赖远端的步骤整体跳过**，其余规矩一条不少：
+
+- **不做**：`git fetch origin`、`git push origin main`、`git push origin <分支>`、
+  `git branch -r --no-merged origin/main`、`git merge origin/main`、以及
+  `git rev-parse main origin/main <分支>` 那个三方一致核对（没有 `origin/main` 可对照）。
+- **基线换成本地 main**：建工位用 `git worktree add "$REPO-<suffix>" -b <branch> main`，
+  开工前的同步改成 `git merge main --no-edit`。
+- **仍然要做**：worktree 分支开发 → 六条门禁跑绿 → 合进**本地 `main`** → 合完在 main 上再跑
+  一遍。「main 必须始终是绿的」跟有没有远端无关——别的 agent 可能就是从本机这份 main 开分支，
+  合进去一份红的主干照样污染它。
+- **「分支是活着的真实信号」退化成本地信号**：改用 `git branch --list --no-merged main` 看本地
+  还有哪些活，叠加 `git worktree list`。但本机副本**看不见别的机器上的分支**，所以认领与归档
+  仍要写进 `.agents/TASKS.md`——没有远端时看板是唯一跟别的机器共享的事实。
+- **不要把本地 hash 冒充另一台机器的基线**：看板顶部「当前 main」如果记的是别的机器上的提交号，
+  别就地改掉；要更新就注明「本机副本、无 remote」，免得别人以为主干已经推出去了。
 
 ## 提交后必须合入 main 并推送，且把 main 反合回当前分支
 
@@ -75,6 +95,8 @@
   cd - && git push origin <你的分支>
   git merge main --no-edit                         # 反合：保持分支与 main 同步
   ```
+
+  没有 `origin` 时：上面两条 `git push` 和 `git fetch origin` 直接去掉，合完本地 main 就算完（见上节）。
 
 - **动手前先同步**：见最上面的「开工前必须把 main 最新代码合入当前 worktree」——每次
   动手编码前都执行一次，不只是会话开始时。
@@ -115,6 +137,15 @@ cargo fmt --check
 ! grep -rn '^AIGC:' docs/ README.md AGENTS.md .agents/ core/ examples/ tests/ crates/
                                                               # 项目文件里不许有自动注入的 AIGC front-matter（见下节；有输出就是脏）
 ```
+
+**一轮大概多久**（本机 M 系列副本、12-16 实测；数字随机器和缓存变，别当合同）：六条跑完 **≈56 秒**，
+其中 `cargo test -p lx` ≈22s、`lx check docs/*.md --verify-output` ≈32s，剩下四条加起来 <1s
+（`reference --check` 0.06s、`lx fmt --check` 0.10s、`cargo fmt --check` 0.60s、AIGC grep 0.06s）。
+**新 worktree 首轮**再加 ≈12s 编译（`cargo build -p lx` 3.9s + 48 个测试二进制 8.4s），共 **≈1 分 10 秒**。
+可选的 `CC=gcc-14 lx check …` ≈32s（本机没装 gcc-14，用 `CC=clang` 代理量的）。
+
+> 另外：`cargo clippy -p lx` ≈3s，**不在这六条里**，但看板基线写的是「clippy 净增 0」——要卡
+> clippy 就单独跑一轮，别以为门禁绿了它也跟着绿了。
 
 CI 还会跑 Tree-sitter 语料和 macos-15-intel，本地复现不了，靠上面的门禁兜底。
 
@@ -214,6 +245,7 @@ grep -rn '^AIGC:' docs/ README.md AGENTS.md .agents/ core/ examples/ tests/ crat
   git log --oneline -15 origin/main          # 别人刚做了什么
   git branch -r --no-merged origin/main     # 谁手上还有活（远端分支 = 活着的 worktree）
   git worktree list                          # 本机还有哪些工位、各自在哪个分支
+  git branch --list --no-merged main         # 无 remote 时改看本地分支（上面几条靠 origin 的会直接报错）
   git log --oneline -3 -- .agents/TASKS.md  # 看板最新认领
   ```
 
@@ -222,6 +254,10 @@ grep -rn '^AIGC:' docs/ README.md AGENTS.md .agents/ core/ examples/ tests/ crat
   list` 只看到**本机**的工位（别的机器上的 worktree 看不见）、看板可能过期。三者取
   「并集」并叠加下面的「先查重再开工」——任何一条对得上，都说明可能有人在做，换
   任务或去做它的下游，别重做。
+
+  没有 `origin` 时（见前面「没有 remote 时」一节）：`git fetch` 和两条 `origin/main` 命令会直接
+  报错，改看 `git branch --list --no-merged main` + `git worktree list` + 看板，此时看板是唯一
+  跟别的机器共享的信号。
 
 - **认领 = 往看板追加一行 + 提交**。owner 写自己的名字，分支写实际在用的分支，
   涉及文件写清准备动哪几个；提交说明 `chore(tasks): 认领 <任务>`。只追加自己的
@@ -339,7 +375,7 @@ cargo build -p lx
 ```sh
 cd "$REPO"
 git fetch origin
-git worktree add "$REPO-<suffix>" -b <branch> origin/main
+git worktree add "$REPO-<suffix>" -b <branch> origin/main   # 无 remote 就写 main
 ```
 
 `-b <branch>` 从 `origin/main` 拉新分支，别在已有的旧分支上接着开新活。
