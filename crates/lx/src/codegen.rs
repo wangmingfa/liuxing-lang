@@ -2460,6 +2460,36 @@ impl Codegen {
                 self.ffi_vec_returns.push(sig.ret.clone());
             }
         }
+        // FFI 阶段 21：回调形参里的 Vec<T>/&[T] 需要对应 copy helper 与切片 typedef
+        // 在输出前登记（回调适配器在函数体中引用它们）。
+        for cp in ext.params.clone() {
+            let CTy::Closure { params, .. } = cp else {
+                continue;
+            };
+            for pty in params {
+                match &pty {
+                    CTy::Vec(elem) => {
+                        self.ensure_vec(elem);
+                        if let CTy::Vec(inner) = &**elem {
+                            self.ensure_vec(inner);
+                            let inner_ret = CTy::Vec(inner.clone());
+                            if !self.ffi_vec_returns.contains(&inner_ret) {
+                                self.ffi_vec_returns.push(inner_ret);
+                            }
+                        }
+                        if !self.ffi_vec_returns.contains(&pty) {
+                            self.ffi_vec_returns.push(pty.clone());
+                        }
+                    }
+                    CTy::Ref(inner, _) => {
+                        if let CTy::Slice(elem) = &**inner {
+                            self.ensure_slice(elem);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
         // P13：同符号只生成一份 C 声明（sema 已保证异签名会报错）
         if !self.extern_decls.contains_key(&symbol) {
             let decl = extern_c_decl(&ext);
@@ -19482,6 +19512,32 @@ static void __N___clear(__N__ *m) {
                     callargs.push(format!("_cb{i}"));
                     lx_param_ctys.push(p.c());
                 }
+                CTy::Vec(elem) => {
+                    let m = self.mangle(elem);
+                    cps.push(format!("const {} *a{i}", elem.c()));
+                    cps.push(format!("int64_t a{i}_len"));
+                    locals.push_str(&format!(
+                        "        lx_vec_{m} _v{i} = lx_ffi_vec_copy_{m}(a{i}, a{i}_len);\n"
+                    ));
+                    callargs.push(format!("_v{i}"));
+                    lx_param_ctys.push(p.c());
+                }
+                CTy::Ref(inner, mutable) if matches!(&**inner, CTy::Slice(_)) => {
+                    if let CTy::Slice(elem) = &**inner {
+                        cps.push(format!(
+                            "{}{} *a{i}",
+                            if *mutable { "" } else { "const " },
+                            elem.c()
+                        ));
+                        cps.push(format!("int64_t a{i}_len"));
+                        locals.push_str(&format!(
+                            "        {} _s{i}; _s{i}.data = (void *)a{i}; _s{i}.len = a{i}_len;\n",
+                            p.c()
+                        ));
+                        callargs.push(format!("_s{i}"));
+                        lx_param_ctys.push(p.c());
+                    }
+                }
                 _ => {
                     cps.push(format!("{} a{i}", p.c()));
                     callargs.push(format!("a{i}"));
@@ -19590,6 +19646,36 @@ static void __N___clear(__N__ *m) {
                     ));
                     callargs.push(format!("_cb{i}"));
                     lx_param_ctys.push(p.c());
+                }
+                CTy::Vec(elem) => {
+                    let m = self.mangle(elem);
+                    cps.push(format!("const {} *a{i}", elem.c()));
+                    cps.push(format!("int64_t a{i}_len"));
+                    rawargs.push(format!("a{i}"));
+                    rawargs.push(format!("a{i}_len"));
+                    locals.push_str(&format!(
+                        "        lx_vec_{m} _v{i} = lx_ffi_vec_copy_{m}(a{i}, a{i}_len);\n"
+                    ));
+                    callargs.push(format!("_v{i}"));
+                    lx_param_ctys.push(p.c());
+                }
+                CTy::Ref(inner, mutable) if matches!(&**inner, CTy::Slice(_)) => {
+                    if let CTy::Slice(elem) = &**inner {
+                        cps.push(format!(
+                            "{}{} *a{i}",
+                            if *mutable { "" } else { "const " },
+                            elem.c()
+                        ));
+                        cps.push(format!("int64_t a{i}_len"));
+                        rawargs.push(format!("a{i}"));
+                        rawargs.push(format!("a{i}_len"));
+                        locals.push_str(&format!(
+                            "        {} _s{i}; _s{i}.data = (void *)a{i}; _s{i}.len = a{i}_len;\n",
+                            p.c()
+                        ));
+                        callargs.push(format!("_s{i}"));
+                        lx_param_ctys.push(p.c());
+                    }
                 }
                 _ => {
                     cps.push(format!("{} a{i}", p.c()));
@@ -19833,6 +19919,30 @@ static void __N___clear(__N__ *m) {
                         "        lx_closure _cb{i} = (lx_closure){{ .fn = (void*)&{tramp}, .env = (void*)a{i} }};\n"
                     ));
                     callargs.push(format!("_cb{i}"));
+                }
+                CTy::Vec(elem) => {
+                    let m = self.mangle(elem);
+                    cps.push(format!("const {} *a{i}", elem.c()));
+                    cps.push(format!("int64_t a{i}_len"));
+                    locals.push_str(&format!(
+                        "        lx_vec_{m} _v{i} = lx_ffi_vec_copy_{m}(a{i}, a{i}_len);\n"
+                    ));
+                    callargs.push(format!("_v{i}"));
+                }
+                CTy::Ref(inner, mutable) if matches!(&**inner, CTy::Slice(_)) => {
+                    if let CTy::Slice(elem) = &**inner {
+                        cps.push(format!(
+                            "{}{} *a{i}",
+                            if *mutable { "" } else { "const " },
+                            elem.c()
+                        ));
+                        cps.push(format!("int64_t a{i}_len"));
+                        locals.push_str(&format!(
+                            "        {} _s{i}; _s{i}.data = (void *)a{i}; _s{i}.len = a{i}_len;\n",
+                            p.c()
+                        ));
+                        callargs.push(format!("_s{i}"));
+                    }
                 }
                 _ => {
                     cps.push(format!("{} a{i}", p.c()));
@@ -20625,6 +20735,21 @@ fn callback_sig_parts(t: &CTy) -> Option<(String, Vec<String>)> {
                 ps.push("int64_t".to_string());
             }
             CTy::Ptr(_) => ps.push("void *".to_string()),
+            // FFI 阶段 21：容器形参按 view 约定展开为 `T* + int64_t`。
+            CTy::Vec(elem) => {
+                ps.push(format!("const {} *", elem.c()));
+                ps.push("int64_t".to_string());
+            }
+            CTy::Ref(inner, mutable) if matches!(&**inner, CTy::Slice(_)) => {
+                if let CTy::Slice(elem) = &**inner {
+                    ps.push(format!(
+                        "{}{} *",
+                        if *mutable { "" } else { "const " },
+                        elem.c()
+                    ));
+                    ps.push("int64_t".to_string());
+                }
+            }
             // FFI 阶段 20：嵌套回调形参渲染为 C 函数指针抽象声明符。
             CTy::Closure { .. } => {
                 if let Some((cret, cps)) = callback_sig_parts(p) {

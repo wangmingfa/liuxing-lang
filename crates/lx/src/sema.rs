@@ -2128,6 +2128,22 @@ impl Checker {
             Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float(FloatTy::F64) | Ty::Ptr(_) => true,
             t if is_str_view(t) => true,
             Ty::Named { name, args } if args.is_empty() && self.ffi_scalar_struct_ok(name) => true,
+            // FFI 阶段 21：回调形参支持 Vec<T>（按 const T* + len 深拷贝）与
+            // &[T]/&mut [T]（按 T* + len 构造借用视图）；仅顶层回调形参（depth>0）。
+            Ty::Named { name, args }
+                if depth > 0
+                    && name == "Vec"
+                    && args.len() == 1
+                    && self.ffi_vec_elem_ok(&args[0]) =>
+            {
+                true
+            }
+            Ty::Ref { inner, .. }
+                if depth > 0
+                    && matches!(inner.as_ref(), Ty::Slice(elem) if self.ffi_vec_elem_ok(elem)) =>
+            {
+                true
+            }
             Ty::Fn { params, ret, .. } if depth > 0 => {
                 params.iter().all(|p| self.ffi_cb_param_ok(p, depth - 1))
                     && self.ffi_cb_ret_ok(ret, depth - 1)
@@ -2505,7 +2521,7 @@ impl Checker {
                         self.err_at(
                             "LX0321",
                             format!(
-                                "extern fn `{}` 的回调形参不支持类型 `{bad}`（回调参数只支持标量、`str`/`&str`、`Ptr<T>`、纯标量 struct 与一层嵌套回调）",
+                                "extern fn `{}` 的回调形参不支持类型 `{bad}`（回调参数只支持标量、`str`/`&str`、`Ptr<T>`、纯标量 struct、`Vec<T>`/`&[T]` 容器与一层嵌套回调）",
                                 f.name
                             ),
                             f.span,

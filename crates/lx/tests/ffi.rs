@@ -995,8 +995,8 @@ fn stage3_callback_negative_diagnostics() {
             "LX0321",
         ),
         (
-            "cb_param_vec",
-            "#[ffi(symbol = \"f\")]\nextern fn c(cb: fn(Vec<i32>): i32): i32;\nfn main() {}\n",
+            "cb_param_vec_deep_nested",
+            "#[ffi(symbol = \"f\")]\nextern fn c(cb: fn(Vec<Vec<Vec<i32>>>): i32): i32;\nfn main() {}\n",
             "LX0321",
         ),
         (
@@ -2159,8 +2159,8 @@ fn stage8_negative_diagnostics() {
             "LX0321",
         ),
         (
-            "vec_callback_param_rejected",
-            "#[ffi(symbol = \"f\")]\nextern fn f(cb: fn(Vec<i32>): i32): ();\nfn main() {}\n",
+            "vec_callback_param_deep_nested_rejected",
+            "#[ffi(symbol = \"f\")]\nextern fn f(cb: fn(Vec<Vec<Vec<i32>>>): i32): ();\nfn main() {}\n",
             "LX0321",
         ),
     ];
@@ -2336,8 +2336,8 @@ fn stage9_negative_diagnostics() {
             "LX0321",
         ),
         (
-            "slice_callback_param_rejected",
-            "#[ffi(symbol = \"f\")]\nextern fn f(cb: fn(&[i32]): i64): ();\nfn main() {}\n",
+            "slice_callback_param_deep_nested_rejected",
+            "#[ffi(symbol = \"f\")]\nextern fn f(cb: fn(&[Vec<Vec<Vec<i32>>>]): i64): ();\nfn main() {}\n",
             "LX0321",
         ),
     ];
@@ -3334,4 +3334,75 @@ fn main() {
         stderr_of(&out)
     );
     assert_eq!(stdout_of(&out), "106\n211\n104\n");
+}
+
+// ---------------------------------------------------------------------------
+// 阶段 21：回调形参支持容器（Vec<T> / &[T] / &mut [T]）
+// ---------------------------------------------------------------------------
+
+const STAGE21_ADAPTER: &str = r#"#include <stdint.h>
+
+typedef int32_t (*S21VecCb)(const int32_t *, int64_t);
+typedef int32_t (*S21MutCb)(int32_t *, int64_t);
+
+int32_t s21_call_vec(S21VecCb cb, const int32_t *p, int64_t n) { return cb(p, n); }
+int32_t s21_call_slice(S21VecCb cb, const int32_t *p, int64_t n) { return cb(p, n); }
+int32_t s21_call_mut(S21MutCb cb, int32_t *p, int64_t n) { return cb(p, n); }
+static S21VecCb s21_saved = 0;
+void s21_store(S21VecCb cb) { s21_saved = cb; }
+int32_t s21_call_saved(const int32_t *p, int64_t n) { return s21_saved ? s21_saved(p, n) : -1; }
+"#;
+
+#[test]
+fn stage21_callback_container_params() {
+    let src = r#"#[ffi(symbol = "s21_call_vec", borrow = ["p"])]
+extern fn call_vec(cb: fn(Vec<i32>): i32, p: &[i32]): i32;
+#[ffi(symbol = "s21_call_slice", borrow = ["p"])]
+extern fn call_slice(cb: fn(&[i32]): i32, p: &[i32]): i32;
+#[ffi(symbol = "s21_call_mut", borrow = ["p"])]
+extern fn call_mut(cb: fn(&mut [i32]): i32, p: &mut [i32]): i32;
+#[ffi(symbol = "s21_store")]
+extern fn store(cb: fn(Vec<i32>): i32): ();
+#[ffi(symbol = "s21_call_saved", borrow = ["p"])]
+extern fn call_saved(p: &[i32]): i32;
+
+fn sum_vec(v: Vec<i32>): i32 {
+    let mut s = 0
+    let mut i = 0
+    while i < v.len() as i32 {
+        s += v[i]
+        i += 1
+    }
+    s
+}
+
+fn mutate(s: &mut [i32]): i32 {
+    s[0] = s[0] + 5
+    return s[0] + s[1]
+}
+
+fn main() {
+    let mut a: Vec<i32> = Vec::new()
+    a.push(1)
+    a.push(2)
+    a.push(3)
+    println(call_vec(sum_vec, &a[..]))
+    let base = 10
+    println(call_slice((s: &[i32]) => s[0] + s[2] + base, &a[..]))
+    println(call_mut(mutate, &mut a[..]))
+    println(a[0])
+    let kept = ffi_cb_keep((v: Vec<i32>) => v[0] + v[1])
+    store(kept)
+    println(call_saved(&a[..]))
+    ffi_cb_release(kept)
+}
+"#;
+    let out = run_project("stage21_cb_containers", src, Some(STAGE21_ADAPTER), &[]);
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+    assert_eq!(stdout_of(&out), "6\n14\n8\n6\n8\n");
 }
