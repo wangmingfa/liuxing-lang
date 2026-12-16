@@ -1,0 +1,37 @@
+// 闭包尾表达式为 unit 调用（println / print / 返回 () 的用户函数 / 空块）：
+// 不能生成 `return printf(...)` 进返回 void 的闭包函数（GCC/Clang -Wreturn-mismatch）。
+struct Ui {
+    n: i32,
+}
+
+fn each(cb: fn(&Ui)) {
+    let u = Ui { n: 7 }
+    cb(&u)
+}
+
+fn each_mut(mut cb: fn mut(&Ui)) {
+    let u = Ui { n: 8 }
+    cb(&u)
+}
+
+fn noop() {
+}
+
+fn main() {
+    each((u: &Ui) => println(u.n))
+    each((u: &Ui) => print(u.n))
+    println("")
+    each((u: &Ui) => noop())
+    each((u: &Ui) => {})
+    let mut total = 0
+    each_mut((u: &Ui) => println(u.n))
+    each_mut((u: &Ui) => print(u.n))
+    println("")
+    each_mut((u: &Ui) => noop())
+    each_mut((u: &Ui) => {})
+    each_mut((u: &Ui) => {
+        total += 1
+        println(u.n + 1)
+    })
+    println(total)
+}

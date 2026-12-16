@@ -12824,7 +12824,30 @@ static void __N___clear(__N__ *m) {
         let (inner, bt) = match body {
             ClosureBody::Expr(e) => {
                 let (x, t) = self.expr(e);
-                (format!("    return {};\n", x), t)
+                // 闭包表达式尾也是 unit 函数出口：`println`/`print`/返回 `()` 的用户函数
+                // 不能再生成 `return printf(...)`（void 函数返回值，GCC/Clang 直接报
+                // -Wreturn-mismatch）。与块尾/语句位一致，按语句求值丢弃再 `return;`。
+                let is_unit_ty =
+                    |ty: &CTy| *ty == CTy::Unit || matches!(ty, CTy::Tuple(v) if v.is_empty());
+                let unit = match &t {
+                    Some(ty) => is_unit_ty(ty),
+                    // panic 等发散表达式的 t 为空：只有返回类型明确为 unit 时才按 void 出口发
+                    None => {
+                        ann_ret.as_ref().is_some_and(is_unit_ty)
+                            || matches!(
+                                &expected,
+                                Some(CTy::Closure { ret: er, .. }) if is_unit_ty(er)
+                            )
+                    }
+                };
+                if unit {
+                    (
+                        format!("    (void)({});\n    return;\n", x),
+                        Some(CTy::Unit),
+                    )
+                } else {
+                    (format!("    return {};\n", x), t)
+                }
             }
             ClosureBody::Block(b) => {
                 self.depth = 1;
@@ -23932,6 +23955,26 @@ fn main() {
             "语句位置的 if 分支不应把块尾表达式当返回值：{c}"
         );
         assert!(c.contains("lx_vec_i64_push"), "{c}");
+    }
+
+    #[test]
+    fn closure_expr_tail_unit_call_is_statement_not_return() {
+        // 闭包表达式体尾为 unit 内建/返回 () 的用户函数：不能生成 `return printf(...)` /
+        // `return lx_noop()` 进入 void 函数（GCC/Clang 报 -Wreturn-mismatch）
+        let (c, d) = gen_c(
+            "fn apply(cb: fn(i32)) { cb(1) }\n\
+             fn noop() {}\n\
+             fn main() {\n\
+                 apply((x: i32) => println(x))\n\
+                 apply((x: i32) => print(x))\n\
+                 apply((x: i32) => noop())\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(!c.contains("return printf"), "{c}");
+        assert!(!c.contains("return lx_noop"), "{c}");
+        assert!(c.contains("(void)(printf"), "{c}");
+        assert!(c.contains("(void)(lx_noop());"), "{c}");
     }
 
     // ---- S2：字符串解析与切分 ----

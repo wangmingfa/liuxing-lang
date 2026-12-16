@@ -18,7 +18,6 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-|
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -36,7 +35,6 @@
 
 | 优先级 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- | --- |
-| P1 | 闭包尾表达式是 `println` 这类 unit 内建时，codegen 发射 `return printf(...)` 进返回 `void` 的函数，`cc` 报 `-Wreturn-mismatch` 直接编译失败（最小复现：`fn visit(cb: fn(&Ui)) { cb((x: &Ui) => println(x.n)) }`）。修法口径：内建 unit 调用在语句位与闭包尾都要当**语句**发射而不是当值返回，别只打 `println` 一个补丁——同一位置的 `print`、返回 `()` 的用户函数、空块应一起验 | 小-中 | `crates/lx/src/codegen.rs`（闭包体尾部发射路径）、`crates/lx/tests/`（新增回归） | 12-16 lxui 复刻探针 P-15 实测发现，记在 `docs/design/流星语言lxui设计-v1.md` 附录 B（缺陷 D-1）。验收：`tests/core/closure_tail_unit.lx` 覆盖 `fn(&T)` 与 `fn mut(&mut T)` 两种形参、闭包尾分别是 `println` / 空块 / 返回 `()` 的用户调用，都能 `lx run` 跑通，`lx fmt --check` 不受影响 |
 | P3 | `cargo test -p lx` 根治提速（缓解已做，见已完成表 `scripts/test-fast.sh`：本机 24s→约 8s）：剩下的大头是每次 `lx run` 都把约 4000 行重复运行时编进生成的 C 再 `cc`。根治=把运行时预编译成静态库、每次只编用户代码，是 codegen 发射结构重构，需先出设计稿，别在门禁脚本层继续堆优化。验收：标准 `cargo test -p lx` 本身降到 10s 内（不靠快轮脚本） | 大 | `crates/lx/src/codegen.rs`、`crates/lx/src/main.rs` | 12-16 诊断：单次 cc 只 124ms，48 套件串行启动是表层瓶颈、运行时重复编译是根；快轮脚本+O0 已把快轮压到 8s，根治静态库才是标准路径的终解 |
 | P2 | trait 能力有限：无 `dyn Trait`、无 trait 继承（关联类型 v0.74 落地、默认方法体与默认体 `Self::Item` 回落 v0.75 落地、关联类型默认绑定回落与 `: Copy` 界限 v0.77 落地，见已完成表；教程 12.traits.md:105、18.runtime.md:69；SPEC D-05 明确 v0 不做 trait object） | 大 | `crates/lx/src/sema.rs`、`codegen.rs`、`docs/design/SPEC-CORE.md` | 12-13 全局差距盘点新增；设计先行：单态化下 `dyn Trait` 要引入 vtable 与胖指针，是 P3 级改造；trait 继承（`trait A: B`）要叠约束解析与方法回收。关联类型剩余缺口：`Ord`/`Eq` 等非 Copy 界限暂只记录、不强制校验 |
 | P3 | 去掉 `match` 的 `__extension__ ({ … })`：MSVC / `-pedantic-errors` 会拒 | 大 | parser/sema/codegen | 要引 MIR 或临时变量提升；和「类型转换表」一起做才划算 |
@@ -96,6 +94,7 @@
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
+| 闭包表达式尾为 unit 调用 codegen 修复（lxui D-1）：`closure()` 的 `ClosureBody::Expr` 在表达式类型为 `()` 时按语句发射 `(void)(x); return;`，不再生成 `return printf(...)` 进 void 函数（GCC/Clang -Wreturn-mismatch）；仅按表达式类型判 unit，不影响 `flat_map((x)=>b.iter())` 组合子推断。新增 codegen 单测、`tests/core/closure_tail_unit.lx`（`fn(&T)` / `fn mut(&T)`、`println`/`print`/用户 `()` 函数/空块/捕获可变环境）与 `crates/lx/tests/closure_tail_unit.rs` | loomy | `fix/closure-tail-unit` | 12-16 | `94173eb` |
 | FFI 阶段 3 v1（C 回调 / 函数指针 / 线程注册）：`extern fn` 形参位置 `fn(...): ...` 表示 C 函数指针（sema 校验：只允许标量/`str`/`&str`/`Ptr<T>`/纯标量 struct 参数，标量/`()`/struct 返回，拒 `fn mut`/嵌套回调/返回 fn/`str`/`Ptr` 报 LX0321；回调形参带 borrow/owned 报 LX0319）；调用点回调实参必须是顶层 lx fn 或 extern fn 裸名（闭包字面量/闭包变量/泛型/async/blocking 拒绝 LX0323，签名不匹配 LX0321）；codegen 生成 `lx_ffi_cb_<fn>` C ABI 适配器（extern fn 直接 `&symbol`）并输出 C 函数指针声明；运行时 `lx_ffi_thread_enter/leave`（外部线程首次回调 `lx_gc_tls_init` 登记、退出 `lx_gc_thread_exit` 注销；lx 线程同步回调保存 blocking 计数、撤销 waiter 标记、退出恢复）+ panic 屏障（打印 `panic: ...` 后 abort）+ `lx_ffi_str_copy` 托管拷贝；新增设计稿 `流星语言FFI阶段3设计-v1.md`、测试 7 例（共 24 例 FFI 测试）、`examples/ffi_callback.lx`、教程 23.6/23.7，更新索引/DESIGN §23 进展/FFI 设计稿进度 | loomy | `feat/ffi-stage3` | 12-16 | `6e362a0` |
 | FFI 阶段 1+2（阶段 0 见下）：`extern fn` 无函数体 + `#[ffi(...)]` 属性解析/校验（LX0319/0320/0321/0322/0324/0325；`FfiVal::{Str,List}`）；标量/纯标量 struct/Ptr<T>/字符串 `char*+len` ABI 与符号去重声明；`FfiInfo` 契约 + borrow 不移动/owned Ptr 走 Move（LX0201）；`Ptr<T>` 不可解引用/算术/下标（LX0326/0327）、可 `==`/`!=`；P15 阻塞期停世（`lx_gc_blocking_enter` 标 waiter、exit 先解除，codegen 每次 extern 调用自动包 enter/exit，实参先落临时量并 keep）；`core/ffi.lx` `FfiError` + 内建 `last_error()`（各平台 errno）；`main.rs` 读入口上级 `lx.toml` 的 `[[ffi]]` 源、编译缓存对象并链接（普通与 `--split`）；新增 `crates/lx/tests/ffi.rs` 17 例、`examples/ffi_abs.lx`、教程 23 章并更新索引/参考手册/DESIGN §13.1 §24.7 与 FFI 设计稿进度。阶段 3（回调/函数指针/线程注册）仍待设计 | loomy | `feat/ffi` | 12-16 | `94da8f5` |
 | 任务 | owner | 分支 | 完成 | 提交 |
