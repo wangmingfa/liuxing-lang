@@ -1347,6 +1347,8 @@ Liuxing 闭包与 GC 系统遵守以下优化原则。
 > **FFI 阶段 7 进展（2026-12-16，`feat/ffi-stage7`）**：保活回调的 C `void *userdata` 透传落地——新增内建 `ffi_cb_userdata(handle) -> Ptr<()>`，为每个存活保活槽发放稳定、非空、互异的 C userdata 令牌（随 `ffi_cb_release` 失效、槽复用复用令牌地址）；C 回调按原签名（含用户写的 `Ptr<()>` userdata 形参）把 `void *` 原样传回 lx 闭包，支持任意参数位置与跨线程/GC 场景；`extern fn` 的 userdata 形参按 `Ptr` 契约标 `borrow`/`owned`；负向补 `LX0332`/`LX0210`/`LX0201`/`LX0321`；仍不提供裸函数指针回包成 `FfiCallback` 的 API，详见 `流星语言FFI阶段7设计-v1.md` 与教程 23.6/23.7。
 >
 > **FFI 阶段 8 进展（2026-12-16，`feat/ffi-stage8`）**：`Vec<T>` 借用映射落地——`extern fn` 的 `Vec<T>` 形参须标 `#[ffi(borrow = [...])]`（缺标注 `LX0322`、`owned` 报 `LX0319`），展开为 C 的 `T *data, int64_t len` 两份实参；元素限标量、`Ptr<T>` 与纯标量 struct（`Vec<str>`/嵌套容器/含非标量字段 struct 报 `LX0321`）；调用前 `lx_gc_keep(data)` 保住 GC 缓冲，不移动容器，C 可原地读写元素但不得保留指针或改长度；返回位置仍不支持 `Vec<T>`，详见 `流星语言FFI阶段8设计-v1.md` 与教程 23.1/23.2/23.7。
+>
+> **FFI 阶段 9 进展（2026-12-16，`feat/ffi-stage9`）**：切片借用映射落地——`extern fn` 的 `&[T]`/`&mut [T]` 形参须标 `#[ffi(borrow = [...])]`（缺标注 `LX0322`、`owned` 报 `LX0319`），`&[T]` 展开为 `T const *aN, int64_t aN_len`，`&mut [T]` 展开为 `T *aN, int64_t aN_len`；元素限标量、`Ptr<T>` 与纯标量 struct，非法元素/返回切片/回调形参切片报 `LX0321`；调用前 `lx_gc_keep(data)` 保活底层缓冲，不移动，C 可原地读写 `&mut [T]` 元素但不得改长度或保留指针；详见 `流星语言FFI阶段9设计-v1.md` 与教程 23.1/23.2/23.7。
 
 ## 23.1 闭包与类型系统
 

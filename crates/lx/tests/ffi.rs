@@ -2188,3 +2188,185 @@ fn stage8_negative_diagnostics() {
         assert_check_err(name, src, code);
     }
 }
+
+// ---------------------------------------------------------------------------
+// 阶段 9：切片借用映射（`&[T]` / `&mut [T]` 标 borrow 展开为 `const T*`/`T* + len`）
+// ---------------------------------------------------------------------------
+
+const STAGE9_ADAPTER: &str = r#"#include <stdint.h>
+#include <stddef.h>
+
+int64_t s9_sum_i32(int32_t const *a, int64_t n) {
+    int64_t s = 0;
+    for (int64_t i = 0; i < n; i++) s += a[i];
+    return s;
+}
+
+void s9_fill_i32(int32_t *a, int64_t n, int32_t v) {
+    for (int64_t i = 0; i < n; i++) a[i] = v;
+}
+
+double s9_sum_f64(double const *a, int64_t n) {
+    double s = 0.0;
+    for (int64_t i = 0; i < n; i++) s += a[i];
+    return s;
+}
+
+int64_t s9_count_ptrs(void * const *a, int64_t n) {
+    int64_t c = 0;
+    for (int64_t i = 0; i < n; i++) if (a[i]) c++;
+    return c;
+}
+
+typedef struct Point { int32_t x; int32_t y; } Point;
+
+int64_t s9_sum_points(Point const *a, int64_t n) {
+    int64_t s = 0;
+    for (int64_t i = 0; i < n; i++) s += a[i].x + a[i].y;
+    return s;
+}
+
+int64_t s9_visit_i32(int32_t const *a, int64_t n, int32_t (*cb)(int32_t)) {
+    int64_t s = 0;
+    for (int64_t i = 0; i < n; i++) s += cb(a[i]);
+    return s;
+}
+"#;
+
+#[test]
+fn stage9_slice_borrow_call_and_mutate() {
+    let src = r#"#[ffi(symbol = "s9_sum_i32", borrow = ["s"])]
+extern fn sum_slice(s: &[i32]): i64;
+#[ffi(symbol = "s9_fill_i32", borrow = ["s"])]
+extern fn fill_slice(s: &mut [i32], v: i32): ();
+#[ffi(symbol = "s9_sum_f64", borrow = ["s"])]
+extern fn sum_slice_f64(s: &[f64]): f64;
+#[ffi(symbol = "s9_count_ptrs", borrow = ["s"])]
+extern fn count_ptr_slice(s: &[Ptr<()>]): i64;
+struct Point { x: i32, y: i32 }
+#[ffi(symbol = "s9_sum_points", borrow = ["s"])]
+extern fn sum_points_slice(s: &[Point]): i64;
+
+fn main() {
+    let a = [1, 2, 3, 4]
+    println(sum_slice(&a[..]))
+    println(sum_slice(&a[1..3]))
+    println(sum_slice(&a[0..0]))
+
+    let mut b = [0, 0, 0]
+    fill_slice(&mut b[..], 7)
+    println(b[0] + b[1] + b[2])
+
+    let mut v: Vec<i32> = Vec::new()
+    v.push(4)
+    v.push(5)
+    v.push(6)
+    println(sum_slice(&v[1..]))
+    fill_slice(&mut v[..], 2)
+    println(sum_slice(&v[..]))
+
+    let f = [1.5, 2.25]
+    println(sum_slice_f64(&f[..]))
+
+    let mut ps: Vec<Ptr<()>> = Vec::new()
+    ps.push(null)
+    ps.push(null)
+    println(count_ptr_slice(&ps[..]))
+
+    let mut pts: Vec<Point> = Vec::new()
+    pts.push(Point { x: 1, y: 2 })
+    pts.push(Point { x: 10, y: 20 })
+    println(sum_points_slice(&pts[..]))
+}
+"#;
+    let out = run_project("stage9_slice_basic", src, Some(STAGE9_ADAPTER), &[]);
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+    assert_eq!(stdout_of(&out), "10\n5\n0\n21\n11\n6\n3.75\n0\n33\n");
+}
+
+#[test]
+fn stage9_slice_borrow_keeps_buffer_alive_across_callback_gc() {
+    let src = r#"#[ffi(symbol = "s9_visit_i32", borrow = ["s"])]
+extern fn visit_slice(s: &[i32], cb: fn mut(i32): i32): i64;
+
+fn main() {
+    let mut v: Vec<i32> = Vec::new()
+    let mut i = 0
+    while i < 64 {
+        v.push(i)
+        i += 1
+    }
+    let mut acc = 0_i64
+    let cb = ffi_cb_keep((x: i32) => {
+        let mut j = 0
+        while j < 20 {
+            let g = `gc9-${x}-${j}`
+            acc += g.len() as i64
+            j += 1
+        }
+        x
+    })
+    println(visit_slice(&v[..], cb))
+    ffi_cb_release(cb)
+    println(acc > 0)
+    println(v.len())
+}
+"#;
+    let out = run_project(
+        "stage9_slice_gc",
+        src,
+        Some(STAGE9_ADAPTER),
+        &[("LX_GC_THRESHOLD", "4096"), ("LX_RUN_TIMEOUT", "30")],
+    );
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+    assert_eq!(stdout_of(&out), "2016\ntrue\n64\n");
+}
+
+#[test]
+fn stage9_negative_diagnostics() {
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "slice_without_borrow",
+            "#[ffi(symbol = \"f\")]\nextern fn f(s: &[i32]): i64;\nfn main() {}\n",
+            "LX0322",
+        ),
+        (
+            "slice_owned_rejected",
+            "#[ffi(symbol = \"f\", owned = [\"s\"])]\nextern fn f(s: &[i32]): i64;\nfn main() {}\n",
+            "LX0319",
+        ),
+        (
+            "slice_elem_str_rejected",
+            "#[ffi(symbol = \"f\", borrow = [\"s\"])]\nextern fn f(s: &[str]): i64;\nfn main() {}\n",
+            "LX0321",
+        ),
+        (
+            "slice_elem_vec_rejected",
+            "#[ffi(symbol = \"f\", borrow = [\"s\"])]\nextern fn f(s: &[Vec<i32>]): i64;\nfn main() {}\n",
+            "LX0321",
+        ),
+        (
+            "slice_return_rejected",
+            "#[ffi(symbol = \"f\")]\nextern fn f(): &[i32];\nfn main() {}\n",
+            "LX0321",
+        ),
+        (
+            "slice_callback_param_rejected",
+            "#[ffi(symbol = \"f\")]\nextern fn f(cb: fn(&[i32]): i64): ();\nfn main() {}\n",
+            "LX0321",
+        ),
+    ];
+    for (name, src, code) in cases {
+        assert_check_err(name, src, code);
+    }
+}

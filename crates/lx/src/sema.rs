@@ -344,6 +344,8 @@ enum FfiKind {
     OwnedPtr,
     /// 阶段 8：`borrow` 标注的 `Vec<T>`：展开为 `T *data, int64_t len`，不移动容器
     BorrowVec,
+    /// 阶段 9：`borrow` 标注的 `&[T]` / `&mut [T]`：展开为 `const T*`/`T* + int64_t len`
+    BorrowSlice,
     /// 阶段 3：`extern fn` 形参位置写 `fn(...)`，按 C 函数指针传递（只接受裸函数名）
     Callback,
 }
@@ -2323,11 +2325,48 @@ impl Checker {
                         FfiKind::Value
                     }
                 }
+                Ty::Ref { inner, .. } if matches!(inner.as_ref(), Ty::Slice(_)) => {
+                    let Ty::Slice(elem) = inner.as_ref() else {
+                        unreachable!("guard 已确认是 Slice");
+                    };
+                    if is_owned {
+                        self.err_at(
+                            "LX0319",
+                            "`owned` 不能标注 `&[T]`/`&mut [T]` 形参：切片本身就是借用视图，没有所有权可转移；请改用 `#[ffi(borrow = [...])]`",
+                            f.span,
+                        );
+                        FfiKind::Value
+                    } else if !is_borrow {
+                        self.err_at(
+                            "LX0322",
+                            format!(
+                                "extern fn `{}` 的切片形参 `{}` 必须用 `#[ffi(borrow = [...])]` 标注借用契约（展开为 C 的 `const T *data, int64_t len` 或 `T *data, int64_t len`）",
+                                f.name,
+                                type_name_hint(&f.params, i)
+                            ),
+                            f.span,
+                        );
+                        FfiKind::Value
+                    } else if !self.ffi_vec_elem_ok(elem) {
+                        self.err_at(
+                            "LX0321",
+                            format!(
+                                "extern fn `{}` 的切片元素类型 `{}` 不能跨 FFI 借用：元素类型只支持标量、`Ptr<T>` 与纯标量 struct",
+                                f.name,
+                                elem.render()
+                            ),
+                            f.span,
+                        );
+                        FfiKind::Value
+                    } else {
+                        FfiKind::BorrowSlice
+                    }
+                }
                 Ty::Ref { .. } => {
                     self.err_at(
                         "LX0321",
                         format!(
-                            "extern fn `{}` 的形参类型 `{}` 不能跨 FFI 传递：v1 只借用 `&str`，其它引用请改用 `Ptr<T>`",
+                            "extern fn `{}` 的形参类型 `{}` 不能跨 FFI 传递：v1 只借用 `&str` 与 `&[T]`，其它引用请改用 `Ptr<T>`",
                             f.name,
                             ty.render()
                         ),
@@ -2570,7 +2609,7 @@ impl Checker {
             Ty::Ref { .. } => self.err_at(
                 "LX0321",
                 format!(
-                    "extern fn `{}` 不能返回 `{}`：字符串返回值只支持 `str`（C 侧 `const char*`，NUL 终止），不能返回引用",
+                    "extern fn `{}` 不能返回 `{}`：字符串返回值只支持 `str`（C 侧 `const char*`，NUL 终止），不能返回引用或切片",
                     f.name,
                     ret.render()
                 ),
@@ -7381,6 +7420,7 @@ impl Checker {
                             Some(FfiKind::BorrowStr)
                                 | Some(FfiKind::BorrowPtr)
                                 | Some(FfiKind::BorrowVec)
+                                | Some(FfiKind::BorrowSlice)
                         )
                     });
                     let is_cb_param = ffi_callee

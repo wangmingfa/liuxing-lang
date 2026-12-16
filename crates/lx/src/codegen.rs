@@ -234,6 +234,9 @@ enum ExternKind {
     OwnedPtr,
     /// 阶段 8：`borrow` 的 `Vec<T>`：展开为 `T *data, int64_t len` + 调用前 `lx_gc_keep(data)`
     BorrowVec,
+    /// 阶段 9：`borrow` 的 `&[T]` / `&mut [T]`：`bool` 为 `true` 表示 `&mut [T]`（C 原型 `T*`），
+    /// 否则是 `&[T]`（C 原型 `const T*`）；均展开为 `data + int64_t len`
+    BorrowSlice(bool),
     /// 阶段 3：C 函数指针形参（`fn(...)` 在 extern fn 形参位置）
     Callback,
 }
@@ -2417,6 +2420,12 @@ impl Codegen {
                 ExternKind::OwnedPtr
             } else if matches!(ty, CTy::Ptr(_)) && is_borrow {
                 ExternKind::BorrowPtr
+            } else if matches!(ty, CTy::Slice(_)) && is_borrow {
+                let slice_mut = matches!(
+                    f.params.get(i).and_then(|p| p.ty.as_ref()),
+                    Some(Type::Ref { mutable: true, inner }) if matches!(inner.as_ref(), Type::Slice(_))
+                );
+                ExternKind::BorrowSlice(slice_mut)
             } else if matches!(ty, CTy::Vec(_)) && is_borrow {
                 ExternKind::BorrowVec
             } else {
@@ -19768,6 +19777,16 @@ static void __N___clear(__N__ *m) {
                     cargs.push(format!("({} *){tmp}.data", elem.c()));
                     cargs.push(format!("{tmp}.len"));
                 }
+                ExternKind::BorrowSlice(_) => {
+                    let CTy::Slice(elem) = &want else {
+                        unreachable!("BorrowSlice 只用于 &[T]/&mut [T] 形参");
+                    };
+                    let tmp = format!("_ffi_sl{i}");
+                    decls.push(format!("{} {tmp} = {x};", want.c()));
+                    keeps.push(format!("if ({tmp}.data) lx_gc_keep({tmp}.data);"));
+                    cargs.push(format!("({} *){tmp}.data", elem.c()));
+                    cargs.push(format!("{tmp}.len"));
+                }
                 _ => {
                     let tmp = format!("_ffi_a{i}");
                     decls.push(format!("{} {tmp} = {x};", want.c()));
@@ -20257,6 +20276,19 @@ fn extern_c_decl(ext: &ExternSig) -> String {
             ExternKind::BorrowVec => {
                 if let CTy::Vec(elem) = t {
                     ps.push(format!("{} *a{i}", elem.c()));
+                    ps.push(format!("int64_t a{i}_len"));
+                } else {
+                    ps.push(format!("{} a{i}", t.c()));
+                }
+            }
+            ExternKind::BorrowSlice(mutable) => {
+                if let CTy::Slice(elem) = t {
+                    let ptr = if *mutable {
+                        format!("{} *a{i}", elem.c())
+                    } else {
+                        format!("{} const *a{i}", elem.c())
+                    };
+                    ps.push(ptr);
                     ps.push(format!("int64_t a{i}_len"));
                 } else {
                     ps.push(format!("{} a{i}", t.c()));

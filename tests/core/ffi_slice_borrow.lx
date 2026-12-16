@@ -1,0 +1,27 @@
+// FFI 阶段 9 新语义回归：&[T]/&mut [T] 切片的 borrow 形参声明与切片基本使用。
+// 完整 C 适配层往返见 crates/lx/tests/ffi.rs；这里确认 borrow 标注的切片形参可过语义。
+
+#[ffi(symbol = "lx_sum_slice", borrow = ["s"])]
+extern fn sum_slice(s: &[i32]): i64;
+
+#[ffi(symbol = "lx_fill_slice", borrow = ["s"])]
+extern fn fill_slice(s: &mut [i32], v: i32): ();
+
+#[ffi(symbol = "lx_sum_points", borrow = ["s"])]
+extern fn sum_points(s: &[Point]): i64;
+
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+fn main() {
+    let a = [1, 2, 3]
+    let s = &a[..]
+    println(s.len())
+    let mut b = [0, 0]
+    let t = &mut b[..]
+    t[0] = 5
+    println(b[0])
+    println("ok")
+}
