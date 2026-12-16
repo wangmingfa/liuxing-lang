@@ -2174,11 +2174,6 @@ fn stage8_negative_diagnostics() {
             "LX0321",
         ),
         (
-            "vec_return_rejected",
-            "#[ffi(symbol = \"f\")]\nextern fn f(): Vec<i32>;\nfn main() {}\n",
-            "LX0321",
-        ),
-        (
             "vec_callback_param_rejected",
             "#[ffi(symbol = \"f\")]\nextern fn f(cb: fn(Vec<i32>): i32): ();\nfn main() {}\n",
             "LX0321",
@@ -2363,6 +2358,189 @@ fn stage9_negative_diagnostics() {
         (
             "slice_callback_param_rejected",
             "#[ffi(symbol = \"f\")]\nextern fn f(cb: fn(&[i32]): i64): ();\nfn main() {}\n",
+            "LX0321",
+        ),
+    ];
+    for (name, src, code) in cases {
+        assert_check_err(name, src, code);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 阶段 10：C 返回 `Vec<T>`（按值返回视图结构体，进入 lx 立即深拷贝）
+// ---------------------------------------------------------------------------
+
+const STAGE10_ADAPTER: &str = r#"#include <stdint.h>
+#include <stddef.h>
+
+typedef struct { const void *data; int64_t len; } LxVecView;
+
+static int32_t s10_ints[4] = {1, 2, 3, 4};
+static double s10_floats[3] = {0.5, 1.5, 2.5};
+static int32_t s10_pool[2] = {11, 22};
+static void *s10_ptrs[2];
+typedef struct S10Point { int32_t x; int32_t y; } S10Point;
+static S10Point s10_points[2] = {{1, 2}, {3, 4}};
+
+LxVecView s10_get_ints(void) { return (LxVecView){ s10_ints, 4 }; }
+LxVecView s10_get_floats(void) { return (LxVecView){ s10_floats, 3 }; }
+LxVecView s10_get_empty(void) { return (LxVecView){ NULL, 0 }; }
+LxVecView s10_get_ptrs(void) {
+    s10_ptrs[0] = &s10_pool[0];
+    s10_ptrs[1] = &s10_pool[1];
+    return (LxVecView){ s10_ptrs, 2 };
+}
+LxVecView s10_get_points(void) { return (LxVecView){ s10_points, 2 }; }
+LxVecView s10_get_bad_null(void) { return (LxVecView){ NULL, 2 }; }
+void s10_mutate_ints(void) { s10_ints[0] = 99; }
+void s10_mutate_floats(void) { s10_floats[0] = 9.0; }
+void s10_mutate_points(void) { s10_points[0].x = 99; }
+"#;
+
+#[test]
+fn stage10_vec_return_copies_into_owned_vec() {
+    let src = r#"#[ffi(symbol = "s10_get_ints")]
+extern fn get_ints(): Vec<i32>;
+#[ffi(symbol = "s10_get_floats")]
+extern fn get_floats(): Vec<f64>;
+#[ffi(symbol = "s10_get_empty")]
+extern fn get_empty(): Vec<i32>;
+#[ffi(symbol = "s10_get_ptrs")]
+extern fn get_ptrs(): Vec<Ptr<()>>;
+#[ffi(symbol = "s10_get_points")]
+extern fn get_points(): Vec<Point>;
+#[ffi(symbol = "s10_mutate_ints")]
+extern fn mutate_ints(): ();
+#[ffi(symbol = "s10_mutate_floats")]
+extern fn mutate_floats(): ();
+#[ffi(symbol = "s10_mutate_points")]
+extern fn mutate_points(): ();
+struct Point { x: i32, y: i32 }
+
+fn main() {
+    let v = get_ints()
+    println(v.len())
+    println(v[0] + v[1] + v[2] + v[3])
+    mutate_ints()
+    println(v[0])
+
+    let mut vv = get_ints()
+    vv.push(5)
+    println(vv.len())
+    println(vv[4])
+
+    let e = get_empty()
+    println(e.len())
+    let mut e2 = e
+    e2.push(8)
+    println(e2.len())
+
+    let f = get_floats()
+    println(f.len())
+    println(f[0] + f[2])
+    mutate_floats()
+    println(f[0])
+
+    let ps = get_ptrs()
+    println(ps.len())
+    println(ps[0] != null)
+    println(ps[1] != null)
+
+    let pts = get_points()
+    println(pts.len())
+    println(pts[0].x + pts[1].y)
+    mutate_points()
+    println(pts[0].x)
+}
+"#;
+    let out = run_project("stage10_vec_return_basic", src, Some(STAGE10_ADAPTER), &[]);
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+    assert_eq!(
+        stdout_of(&out),
+        "4\n10\n1\n5\n5\n0\n1\n3\n3\n0.5\n2\ntrue\ntrue\n2\n5\n1\n"
+    );
+}
+
+#[test]
+fn stage10_vec_return_survives_gc_pressure() {
+    let src = r#"#[ffi(symbol = "s10_get_ints")]
+extern fn get_ints(): Vec<i32>;
+
+fn main() {
+    let v = get_ints()
+    let mut i = 0
+    while i < 200 {
+        let s = `gc10-${i}`
+        if s.len() == 0 {
+            panic("unreachable")
+        }
+        i += 1
+    }
+    println(v.len())
+    println(v[0] + v[1] + v[2] + v[3])
+    println(v[3])
+}
+"#;
+    let out = run_project(
+        "stage10_vec_return_gc",
+        src,
+        Some(STAGE10_ADAPTER),
+        &[("LX_GC_THRESHOLD", "4096"), ("LX_RUN_TIMEOUT", "30")],
+    );
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+    assert_eq!(stdout_of(&out), "4\n10\n4\n");
+}
+
+#[test]
+fn stage10_vec_return_invalid_view_aborts() {
+    let src = r#"#[ffi(symbol = "s10_get_bad_null")]
+extern fn get_bad(): Vec<i32>;
+
+fn main() {
+    let v = get_bad()
+    println(v.len())
+}
+"#;
+    let out = run_project("stage10_vec_return_bad", src, Some(STAGE10_ADAPTER), &[]);
+    assert!(!out.status.success(), "非法视图应终止进程");
+    let err = stderr_of(&out);
+    assert!(
+        err.contains("panic: invalid C vec return (data/len)"),
+        "stderr:\n{err}"
+    );
+}
+
+#[test]
+fn stage10_negative_diagnostics() {
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "vec_return_str_elem_rejected",
+            "#[ffi(symbol = \"f\")]\nextern fn f(): Vec<str>;\nfn main() {}\n",
+            "LX0321",
+        ),
+        (
+            "vec_return_nested_rejected",
+            "#[ffi(symbol = \"f\")]\nextern fn f(): Vec<Vec<i32>>;\nfn main() {}\n",
+            "LX0321",
+        ),
+        (
+            "vec_return_non_scalar_struct_rejected",
+            "struct Bad { s: str }\n#[ffi(symbol = \"f\")]\nextern fn f(): Vec<Bad>;\nfn main() {}\n",
+            "LX0321",
+        ),
+        (
+            "vec_return_callback_rejected",
+            "#[ffi(symbol = \"f\")]\nextern fn f(cb: fn(): Vec<i32>): ();\nfn main() {}\n",
             "LX0321",
         ),
     ];

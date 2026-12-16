@@ -2544,6 +2544,21 @@ impl Checker {
             // FFI 阶段 4（P4 方案 A）：返回 `str` 按 C 的 NUL 终止 `const char*` 约定，
             // 进入 lx 后立即拷贝到托管堆；C 返回 NULL 时得到空串。
             Ty::Str => {}
+            // FFI 阶段 10：C 按值返回 `lx_ffi_vec_view { const void *data; int64_t len; }`
+            // 视图，进入 lx 后立即拷贝进托管 `Vec<T>`；空视图（data=NULL 或 len=0）得空 Vec。
+            Ty::Named { name, args } if name == "Vec" && args.len() == 1 => {
+                if !self.ffi_vec_elem_ok(&args[0]) {
+                    self.err_at(
+                        "LX0321",
+                        format!(
+                            "extern fn `{}` 返回的 `Vec<{}>` 元素类型不支持（只支持标量、`Ptr<T>` 与纯标量 struct）",
+                            f.name,
+                            args[0].render()
+                        ),
+                        f.span,
+                    );
+                }
+            }
             // FFI 阶段 4：C 返回函数指针交给 lx 调用（`extern fn f(): fn(...): ...`）。
             // ABI 约束与回调形参一致：只接受普通 fn，参数/返回仅限标量、Ptr、str/&str、纯标量 struct。
             Ty::Fn {
@@ -2618,7 +2633,7 @@ impl Checker {
             _ => self.err_at(
                 "LX0321",
                 format!(
-                    "extern fn `{}` 的返回类型 `{}` 不能直接跨 FFI 传递（v1 只支持标量、`()`、`Ptr<T>` 与纯标量 struct）",
+                    "extern fn `{}` 的返回类型 `{}` 不能直接跨 FFI 传递（v1 只支持标量、`()`、`Ptr<T>`、`str`、`Vec<T>` 与纯标量 struct）",
                     f.name,
                     ret.render()
                 ),

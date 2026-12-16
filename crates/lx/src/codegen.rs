@@ -553,6 +553,8 @@ pub struct Codegen {
     externs: HashMap<String, ExternSig>,
     /// 已发射的 C 声明（按符号名去重，P13）：符号 → 声明文本
     extern_decls: BTreeMap<String, String>,
+    /// FFI 阶段 10：`extern fn` 返回的 `Vec<T>` 类型（每个元素类型生成一份拷贝助手）。
+    ffi_vec_returns: Vec<CTy>,
     /// 阶段 3：已生成的 C 回调适配器（lx fn 名 → `lx_ffi_cb_<name>`）
     ffi_cb_wrappers: HashMap<String, String>,
     /// FFI 阶段 4：C 返回函数指针时生成的 lx 闭包 trampoline（签名键 → 函数名）
@@ -1233,6 +1235,7 @@ fn generate_inner(
         fn_order: Vec::new(),
         externs: HashMap::new(),
         extern_decls: BTreeMap::new(),
+        ffi_vec_returns: Vec::new(),
         ffi_cb_wrappers: HashMap::new(),
         cfn_tramps: HashMap::new(),
         ffi_cb_slots: Vec::new(),
@@ -2440,6 +2443,12 @@ impl Codegen {
             ret: sig.ret.clone(),
             is_variadic: f.is_variadic,
         };
+        if let CTy::Vec(elem) = &sig.ret {
+            self.ensure_vec(elem);
+            if !self.ffi_vec_returns.contains(&sig.ret) {
+                self.ffi_vec_returns.push(sig.ret.clone());
+            }
+        }
         // P13：同符号只生成一份 C 声明（sema 已保证异签名会报错）
         if !self.extern_decls.contains_key(&symbol) {
             let decl = extern_c_decl(&ext);
@@ -5985,6 +5994,47 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 name,
                 fn_params(&sig)
             );
+        }
+        if !self.ffi_vec_returns.is_empty() {
+            self.out
+                .push_str("typedef struct { const void *data; int64_t len; } lx_ffi_vec_view;\n");
+            for ret in self.ffi_vec_returns.clone() {
+                let CTy::Vec(elem) = &ret else { continue };
+                let vname = format!("lx_vec_{}", self.mangle(elem));
+                let copy = format!("lx_ffi_vec_copy_{}", self.mangle(elem));
+                let e = elem.c();
+                let _ = writeln!(
+                    self.out,
+                    "static {vname} {copy}(const void *src, int64_t len) {{"
+                );
+                let _ = writeln!(self.out, "    {vname} v = {vname}_new();");
+                let _ = writeln!(
+                    self.out,
+                    "    if (len < 0 || (len > 0 && !src)) {{ fprintf(stderr, \"panic: invalid C vec return (data/len)\\n\"); exit(1); }}"
+                );
+                let _ = writeln!(self.out, "    if (len == 0) return v;");
+                let _ = writeln!(
+                    self.out,
+                    "    if ((uint64_t)len > (uint64_t)(SIZE_MAX / sizeof({e}))) {{ fprintf(stderr, \"panic: C vec return too large\\n\"); exit(1); }}"
+                );
+                let _ = writeln!(self.out, "    size_t bytes = (size_t)len * sizeof({e});");
+                let _ = writeln!(self.out, "    void *buf;");
+                let _ = writeln!(
+                    self.out,
+                    "    if (LX_GC_ON) {{ buf = lx_gc_alloc(bytes); lx_gc_keep(buf); }} else {{ buf = malloc(bytes); }}"
+                );
+                let _ = writeln!(
+                    self.out,
+                    "    if (!buf) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }}"
+                );
+                let _ = writeln!(self.out, "    memcpy(buf, src, bytes);");
+                let _ = writeln!(
+                    self.out,
+                    "    v.data = buf; v.len = len; v.cap = len; return v;"
+                );
+                let _ = writeln!(self.out, "}}");
+            }
+            self.out.push('\n');
         }
         for decl in self.extern_decls.values() {
             self.out.push_str(decl);
@@ -19840,6 +19890,19 @@ static void __N___clear(__N__ *m) {
             } else {
                 body.push_str("    lx_gc_blocking_exit();\n    (lx_closure){ NULL, NULL };\n");
             }
+        } else if let CTy::Vec(elem) = &ret {
+            let vname = format!("lx_vec_{}", self.mangle(elem));
+            let copy = format!("lx_ffi_vec_copy_{}", self.mangle(elem));
+            body.push_str(&format!(
+                "    lx_ffi_vec_view _ffi_r = {}({});\n",
+                ext.symbol,
+                cargs.join(", ")
+            ));
+            body.push_str("    lx_gc_blocking_exit();\n");
+            body.push_str(&format!(
+                "    {vname} _ffi_v = {copy}(_ffi_r.data, _ffi_r.len);\n"
+            ));
+            body.push_str("    _ffi_v;\n");
         } else {
             body.push_str(&format!(
                 "    {} _ffi_r = {}({});\n",
@@ -20329,6 +20392,8 @@ fn extern_c_decl(ext: &ExternSig) -> String {
     }
     let ret = if ext.ret == CTy::Str {
         "const char *".to_string()
+    } else if matches!(&ext.ret, CTy::Vec(_)) {
+        "lx_ffi_vec_view".to_string()
     } else {
         ext.ret.c()
     };

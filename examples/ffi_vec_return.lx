@@ -1,0 +1,25 @@
+// FFI 阶段 10：C 返回 Vec<T> 示例（C 按值返回 {const void *data; int64_t len;} 视图，
+// 生成代码立即拷贝进 lx 托管 Vec）。可运行部分演示 Vec 的基本使用；实际跨 C 往返由
+// crates/lx/tests/ffi.rs 的适配层覆盖。
+
+#[ffi(symbol = "lx_make_ints")]
+extern fn make_ints(): Vec<i32>;
+
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+#[ffi(symbol = "lx_make_points")]
+extern fn make_points(): Vec<Point>;
+
+fn main() {
+    let mut v: Vec<i32> = Vec::new()
+    v.push(7)
+    v.push(8)
+    println(v.len())
+    println(v[0] + v[1])
+    let mut pv: Vec<Point> = Vec::new()
+    pv.push(Point { x: 1, y: 2 })
+    println(pv[0].x + pv[0].y)
+}
