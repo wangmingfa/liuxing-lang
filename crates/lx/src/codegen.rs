@@ -6918,7 +6918,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                     }
                 }
                 StmtKind::Let { pat, init, .. } => {
-                    if let (Pat::Binding(name), ExprKind::Await { base }) = (pat, &init.kind)
+                    if let (Pat::Binding(name, _), ExprKind::Await { base }) = (pat, &init.kind)
                         && self.is_suspending_base(base)
                     {
                         self.open_boundary_case(s);
@@ -9891,7 +9891,7 @@ static void __N___clear(__N__ *m) {
     ) -> bool {
         match pat {
             Pat::Wild => true,
-            Pat::Binding(name) => {
+            Pat::Binding(name, _) => {
                 self.env.insert(name.clone(), ty.clone());
                 if !self.bind_captured(s, indent, name, ty, init) {
                     self.bind_slot_decl(s, indent, name, ty, &ty.c(), init);
@@ -9933,7 +9933,7 @@ static void __N___clear(__N__ *m) {
 
     fn collect_pat_names(pat: &Pat, out: &mut Vec<String>) {
         match pat {
-            Pat::Binding(n) => out.push(n.clone()),
+            Pat::Binding(n, _) => out.push(n.clone()),
             Pat::Tuple(ps) | Pat::Or(ps) => {
                 for p in ps {
                     Self::collect_pat_names(p, out);
@@ -12231,7 +12231,7 @@ static void __N___clear(__N__ *m) {
                     self.gc_root(&mut s, &t, &tmp);
                     return s;
                 }
-                let Pat::Binding(name) = pat else {
+                let Pat::Binding(name, _) = pat else {
                     self.err("LX0251", "代码生成暂不支持复杂 let 模式", st.span);
                     return s;
                 };
@@ -12768,7 +12768,7 @@ static void __N___clear(__N__ *m) {
                 };
                 // 无上界的 `for i in n..` 就是无限循环，靠 `break` 退出
                 let name = match pat {
-                    Pat::Binding(n) => n.clone(),
+                    Pat::Binding(n, _) => n.clone(),
                     Pat::Wild => format!("__d{}", self.depth),
                     _ => {
                         self.err("LX0251", "代码生成暂不支持复杂 for 模式", st.span);
@@ -12805,10 +12805,10 @@ static void __N___clear(__N__ *m) {
                 let saved_env = self.env.clone();
                 let saved_var_expr = self.var_expr.clone();
                 let saved_var_cell = self.var_cell.clone();
-                if matches!(pat, Pat::Binding(_)) {
+                if matches!(pat, Pat::Binding(..)) {
                     self.env.insert(name.clone(), it.clone());
                 }
-                let captured = matches!(pat, Pat::Binding(_)) && self.captured_now.contains(&name);
+                let captured = matches!(pat, Pat::Binding(..)) && self.captured_now.contains(&name);
                 // ③ §9 阶段 2：循环变量同样能进帧值槽。`for` 头部不能带类型声明，
                 // 进了链就只写静态存储期的槽位（`for (_fr32->v_i = 0; …)`）。
                 let payload = if captured {
@@ -13258,7 +13258,7 @@ static void __N___clear(__N__ *m) {
                 break;
             }
             if let StmtKind::Let { pat, init, .. } = &st.kind {
-                if let Pat::Binding(name) = pat {
+                if let Pat::Binding(name, _) = pat {
                     if let Some(t) = self.peek_ty(init) {
                         self.env.insert(name.clone(), t);
                     }
@@ -14380,10 +14380,10 @@ static void __N___clear(__N__ *m) {
             self.cleanups.push(Vec::new());
             self.bind_owns = !is_ref;
             match &arm.pat {
-                Pat::Wild | Pat::Binding(_) => {
+                Pat::Wild | Pat::Binding(..) => {
                     has_default = true;
                     let bind = match &arm.pat {
-                        Pat::Binding(name) => {
+                        Pat::Binding(name, _) => {
                             let t = CTy::Named(ename.clone());
                             let slot = self.declare_slot(name, &t);
                             let mut b = String::new();
@@ -14470,7 +14470,7 @@ static void __N___clear(__N__ *m) {
                             self.needs_release(&f.1)
                                 && fields
                                     .as_ref()
-                                    .is_some_and(|ps| matches!(ps.get(*k), Some(Pat::Binding(_))))
+                                    .is_some_and(|ps| matches!(ps.get(*k), Some(Pat::Binding(..))))
                         })
                         .map(|(_, f)| f)
                         .collect();
@@ -14747,7 +14747,7 @@ static void __N___clear(__N__ *m) {
         // 没有 `_`/绑定兜底分支时补一个运行期防落空（枚举由穷尽性检查保证到不了这里）
         if !arms
             .iter()
-            .any(|a| a.guard.is_none() && matches!(a.pat, Pat::Wild | Pat::Binding(_)))
+            .any(|a| a.guard.is_none() && matches!(a.pat, Pat::Wild | Pat::Binding(..)))
         {
             let _ = writeln!(
                 code,
@@ -14775,7 +14775,7 @@ static void __N___clear(__N__ *m) {
     /// 导航逻辑与 `bind_pat_at` 保持一致，但不生成任何代码。
     fn seed_pat_binds(&mut self, pat: &Pat, ty: &CTy, span: Span) {
         match pat {
-            Pat::Binding(name) => {
+            Pat::Binding(name, _) => {
                 self.env.insert(name.clone(), ty.deref());
             }
             Pat::Tuple(ps) => {
@@ -14860,7 +14860,7 @@ static void __N___clear(__N__ *m) {
         match pat {
             // 只有「自身需要释放」的绑定才算搬走：`n: i32` 这种拷贝无所有权可言，
             // 记成已移出只会让被匹配值漏掉整字段
-            Pat::Binding(_) => {
+            Pat::Binding(..) => {
                 if self.needs_release(ty) {
                     out.push(prefix.to_vec());
                 }
@@ -14936,7 +14936,7 @@ static void __N___clear(__N__ *m) {
     ) -> (Vec<String>, String) {
         match pat {
             Pat::Wild => (Vec::new(), String::new()),
-            Pat::Binding(name) => {
+            Pat::Binding(name, _) => {
                 let mut b = String::new();
                 let slot = self.declare_slot(name, ty);
                 let captured = self.bind_captured(&mut b, indent, name, ty, value);
@@ -15226,7 +15226,9 @@ static void __N___clear(__N__ *m) {
             | Pat::Or(_)
             | Pat::Array { .. } => true,
             Pat::Variant { fields, .. } => match fields {
-                Some(ps) => ps.iter().any(|p| !matches!(p, Pat::Wild | Pat::Binding(_))),
+                Some(ps) => ps
+                    .iter()
+                    .any(|p| !matches!(p, Pat::Wild | Pat::Binding(..))),
                 None => false,
             },
             _ => false,

@@ -2904,7 +2904,7 @@ impl Checker {
             match self_kind {
                 Some(SelfKind::Value) => {
                     let ty = impl_target.clone().unwrap_or(Ty::Error);
-                    self.declare_local("self", ty, p.is_mut, false, f.span);
+                    self.declare_local("self", ty, p.is_mut, false, p.span);
                 }
                 Some(SelfKind::Ref) => {
                     let inner = impl_target.clone().unwrap_or(Ty::Error);
@@ -2916,7 +2916,7 @@ impl Checker {
                         },
                         false,
                         false,
-                        f.span,
+                        p.span,
                     );
                 }
                 Some(SelfKind::Static) => {}
@@ -2930,7 +2930,7 @@ impl Checker {
                         },
                         false,
                         false,
-                        f.span,
+                        p.span,
                     );
                 }
                 None => {
@@ -2939,7 +2939,7 @@ impl Checker {
                         Some(t) => self.lower_ty(t, &generics, f.span),
                         None => Ty::Error,
                     };
-                    self.declare_local(&name, ty, p.is_mut, false, f.span);
+                    self.declare_local(&name, ty, p.is_mut, false, p.span);
                 }
             }
         }
@@ -4513,7 +4513,7 @@ impl Checker {
         self.bind_pat(pat, &bind_ty, is_mut, false);
 
         // 只有一个简单绑定时，把借用/闭包环境挂到新变量上
-        let new_local = if self.locals.len() == before + 1 && matches!(pat, Pat::Binding(_)) {
+        let new_local = if self.locals.len() == before + 1 && matches!(pat, Pat::Binding(..)) {
             Some(before)
         } else {
             None
@@ -5008,8 +5008,8 @@ impl Checker {
     fn bind_pat(&mut self, p: &Pat, ty: &Ty, mutable: bool, borrowed: bool) {
         match p {
             Pat::Wild => {}
-            Pat::Binding(name) => {
-                self.declare_local(name, ty.clone(), mutable, borrowed, self.cur_span);
+            Pat::Binding(name, span) => {
+                self.declare_local(name, ty.clone(), mutable, borrowed, *span);
             }
             Pat::Literal(e) => {
                 let lt = self.expr(e, Some(ty));
@@ -5104,7 +5104,7 @@ impl Checker {
     /// 一个模式在顶层覆盖到的变体名；`None` 表示它能匹配任意值（通配或绑定）
     fn pat_covers_variants(pat: &Pat) -> Option<Vec<String>> {
         match pat {
-            Pat::Wild | Pat::Binding(_) => None,
+            Pat::Wild | Pat::Binding(..) => None,
             Pat::Variant { path, .. } => Some(vec![path.last().cloned().unwrap_or_default()]),
             Pat::Or(ps) => {
                 let mut out = Vec::new();
@@ -10072,7 +10072,7 @@ impl Checker {
         });
         for (i, p) in params.iter().enumerate() {
             let name = p.name.clone().unwrap_or_else(|| format!("_{i}"));
-            self.declare_local(&name, param_tys[i].clone(), p.is_mut, false, self.cur_span);
+            self.declare_local(&name, param_tys[i].clone(), p.is_mut, false, p.span);
         }
         // 闭包体不参与外层 return；也不能借用外层循环的 break/continue
         let saved_ret = std::mem::replace(&mut self.ret_ty, ret_ty.clone());
@@ -15526,6 +15526,13 @@ fn main() {
             "{CONN} fn main() {{ let a = Conn {{ fd: 1 }}; println(\"body\") }}"
         ));
         assert_eq!(c, vec!["W0101"], "未 close 应只给告警");
+        // 箭头落在绑定名 `a` 上，而不是整条 `let` 关键字
+        let src = format!("{CONN} fn main() {{ let a = Conn {{ fd: 1 }}; println(\"body\") }}");
+        let d = diags_of(&src)
+            .into_iter()
+            .find(|d| d.code == "W0101")
+            .unwrap();
+        assert_eq!(&src[d.span.start..d.span.end], "a");
     }
 
     #[test]
@@ -15579,6 +15586,27 @@ fn main() {
              }}"
         ));
         assert_eq!(c, vec!["W0111"], "{c:?}");
+    }
+
+    #[test]
+    fn w0111_span_points_at_binding_and_param_names() {
+        let src = format!(
+            "{RES} fn main() {{\n    let r = Res {{ id: 1 }}\n    let g = () => r.id\n    println(g())\n}}"
+        );
+        let d = diags_of(&src)
+            .into_iter()
+            .find(|d| d.code == "W0111")
+            .unwrap();
+        assert_eq!(&src[d.span.start..d.span.end], "r");
+
+        let src = format!(
+            "{RES} fn take(r: Res) {{\n    let g = () => r.id\n    println(g())\n}}\nfn main() {{ take(Res {{ id: 2 }}) }}"
+        );
+        let d = diags_of(&src)
+            .into_iter()
+            .find(|d| d.code == "W0111")
+            .unwrap();
+        assert_eq!(&src[d.span.start..d.span.end], "r");
     }
 
     #[test]

@@ -183,6 +183,7 @@ fn self_param() -> Param {
         self_kind: Some(SelfKind::Ref),
         is_mut: false,
         ty: None,
+        span: Span::default(),
     }
 }
 
@@ -195,6 +196,7 @@ fn other_param(type_name: &str) -> Param {
             mutable: false,
             inner: Box::new(type_path(type_name)),
         }),
+        span: Span::default(),
     }
 }
 
@@ -286,6 +288,7 @@ fn seed_param() -> Param {
         self_kind: None,
         is_mut: false,
         ty: Some(type_path("u64")),
+        span: Span::default(),
     }
 }
 
@@ -528,7 +531,12 @@ fn enum_display_expr(e: &EnumDecl) -> Expr {
                     let names: Vec<String> = (0..ts.len()).map(|i| format!("p{i}")).collect();
                     let pat = Pat::Variant {
                         path: vec![e.name.clone(), v.name.clone()],
-                        fields: Some(names.iter().map(|n| Pat::Binding(n.clone())).collect()),
+                        fields: Some(
+                            names
+                                .iter()
+                                .map(|n| Pat::Binding(n.clone(), Span::default()))
+                                .collect(),
+                        ),
                     };
                     let mut parts = vec![str_expr(format!("{}::{}(", e.name, v.name), span)];
                     for (i, n) in names.iter().enumerate() {
@@ -558,7 +566,9 @@ fn enum_display_expr(e: &EnumDecl) -> Expr {
                         fields: fs
                             .iter()
                             .zip(&names)
-                            .map(|(f, n)| (f.name.clone(), Pat::Binding(n.clone())))
+                            .map(|(f, n)| {
+                                (f.name.clone(), Pat::Binding(n.clone(), Span::default()))
+                            })
                             .collect(),
                         rest: false,
                     };
@@ -655,7 +665,7 @@ fn variant_pat(enum_name: &str, v: &VariantDecl, prefix: &str) -> Pat {
             path: vec![enum_name.to_string(), v.name.clone()],
             fields: Some(
                 (0..ts.len())
-                    .map(|i| Pat::Binding(format!("{prefix}{i}")))
+                    .map(|i| Pat::Binding(format!("{prefix}{i}"), Span::default()))
                     .collect(),
             ),
         },
@@ -664,7 +674,12 @@ fn variant_pat(enum_name: &str, v: &VariantDecl, prefix: &str) -> Pat {
             fields: fs
                 .iter()
                 .enumerate()
-                .map(|(i, f)| (f.name.clone(), Pat::Binding(format!("{prefix}{i}"))))
+                .map(|(i, f)| {
+                    (
+                        f.name.clone(),
+                        Pat::Binding(format!("{prefix}{i}"), Span::default()),
+                    )
+                })
                 .collect(),
             rest: false,
         },

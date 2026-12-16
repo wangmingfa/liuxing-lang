@@ -133,6 +133,8 @@ pub struct Param {
     pub self_kind: Option<SelfKind>,
     pub is_mut: bool,
     pub ty: Option<Type>,
+    /// 形参名字（或 `self` 接收者）在源码里的位置，诊断用它定箭头
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]
@@ -449,13 +451,13 @@ pub fn desugar_or(operand: Expr, block: Block, base: OrBase, span: Span) -> Expr
     };
     let ok_pat = Pat::Variant {
         path: vec![ty.to_string(), ok_variant.to_string()],
-        fields: Some(vec![Pat::Binding("__or_ok".into())]),
+        fields: Some(vec![Pat::Binding("__or_ok".into(), Span::default())]),
     };
     let ok_body = Expr::new(ExprKind::Path(vec!["__or_ok".into()]), span);
     let err_pat = Pat::Variant {
         path: vec![ty.to_string(), err_variant.to_string()],
         fields: match base {
-            OrBase::Result => Some(vec![Pat::Binding("e".into())]),
+            OrBase::Result => Some(vec![Pat::Binding("e".into(), Span::default())]),
             OrBase::Option => None,
         },
     };
@@ -625,7 +627,7 @@ pub struct MatchArm {
 #[derive(Debug, Clone)]
 pub enum Pat {
     Wild,
-    Binding(String),
+    Binding(String, Span),
     Literal(Box<Expr>),
     Tuple(Vec<Pat>),
     /// 结构体模式：`Point { x: 0, y, .. }`
@@ -652,7 +654,7 @@ impl Pat {
     /// 收集模式（递归地）引入的绑定变量名，用于 `|` 各分支的一致性检查
     pub fn binding_names(&self, out: &mut Vec<String>) {
         match self {
-            Pat::Binding(name) => out.push(name.clone()),
+            Pat::Binding(name, _) => out.push(name.clone()),
             Pat::Wild | Pat::Literal(_) => {}
             Pat::Tuple(ps) | Pat::Or(ps) => {
                 for p in ps {
@@ -682,7 +684,7 @@ impl Pat {
     /// 模式是否（递归地）引入绑定变量
     pub fn binds(&self) -> bool {
         match self {
-            Pat::Binding(_) => true,
+            Pat::Binding(..) => true,
             Pat::Wild | Pat::Literal(_) => false,
             Pat::Tuple(ps) | Pat::Or(ps) => ps.iter().any(Pat::binds),
             Pat::Array { items, .. } => items.iter().any(Pat::binds),
@@ -1270,7 +1272,7 @@ fn dump_expr(d: &mut Dumper, depth: usize, e: &Expr) {
 pub fn pat_text(p: &Pat) -> String {
     match p {
         Pat::Wild => "_".to_string(),
-        Pat::Binding(n) => n.clone(),
+        Pat::Binding(n, _) => n.clone(),
         Pat::Literal(e) => match &e.kind {
             ExprKind::Int { raw, .. } => raw.clone(),
             ExprKind::Float(f) => f.clone(),
@@ -1336,7 +1338,7 @@ pub fn pat_text(p: &Pat) -> String {
                 }
                 first = false;
                 match p {
-                    Pat::Binding(n) if n == name => s.push_str(name),
+                    Pat::Binding(n, _) if n == name => s.push_str(name),
                     _ => {
                         s.push_str(name);
                         s.push_str(": ");
@@ -1447,6 +1449,7 @@ pub fn normalize_lifecycle_methods(prog: Program) -> Program {
             self_kind: Some(SelfKind::RefMut),
             is_mut: false,
             ty: None,
+            span: Span::default(),
         });
     }
     fn walk(items: Vec<Item>) -> Vec<Item> {

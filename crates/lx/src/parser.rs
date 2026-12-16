@@ -977,6 +977,7 @@ impl Parser<'_, '_> {
     }
 
     fn param(&mut self) -> PResult<Param> {
+        let start = self.span();
         // self / &self / &mut self
         if self.at(&Tok::SelfKw) {
             self.bump();
@@ -985,6 +986,7 @@ impl Parser<'_, '_> {
                 self_kind: Some(SelfKind::Value),
                 is_mut: false,
                 ty: None,
+                span: start.merge(self.prev_span()),
             });
         }
         if self.at(&Tok::Amp) {
@@ -996,6 +998,7 @@ impl Parser<'_, '_> {
                     self_kind: Some(SelfKind::Ref),
                     is_mut: false,
                     ty: None,
+                    span: start.merge(self.prev_span()),
                 });
             }
             if matches!(self.tok_at(1), Tok::Mut) && matches!(self.tok_at(2), Tok::SelfKw) {
@@ -1005,10 +1008,12 @@ impl Parser<'_, '_> {
                     self_kind: Some(SelfKind::RefMut),
                     is_mut: false,
                     ty: None,
+                    span: start.merge(self.prev_span()),
                 });
             }
         }
         let is_mut = self.eat(&Tok::Mut);
+        let name_span = self.span();
         let name = self.ident("参数名")?;
         let ty = if self.eat(&Tok::Colon) {
             Some(self.ty()?)
@@ -1020,6 +1025,7 @@ impl Parser<'_, '_> {
             self_kind: None,
             is_mut,
             ty,
+            span: name_span,
         })
     }
 
@@ -2907,6 +2913,7 @@ impl Parser<'_, '_> {
                 Ok(Pat::Array { items, rest })
             }
             Tok::Ident(_) | Tok::At => {
+                let pspan = self.span();
                 let path = self.path()?;
                 if self.eat(&Tok::LParen) {
                     let mut fields = Vec::new();
@@ -2942,12 +2949,13 @@ impl Parser<'_, '_> {
                             self.expect(Tok::RBrace, "`}`")?;
                             break;
                         }
+                        let fname_span = self.span();
                         let fname = self.ident("字段名")?;
                         let fp = if self.eat(&Tok::Colon) {
                             self.pat()?
                         } else {
                             // `Point { x }` 是 `x: x` 的简写
-                            Pat::Binding(fname.clone())
+                            Pat::Binding(fname.clone(), fname_span)
                         };
                         fields.push((fname, fp));
                         if self.eat(&Tok::Comma) {
@@ -2963,7 +2971,7 @@ impl Parser<'_, '_> {
                         .next()
                         .is_some_and(|c| c.is_lowercase() || c == '_')
                 {
-                    Ok(Pat::Binding(path[0].clone()))
+                    Ok(Pat::Binding(path[0].clone(), pspan))
                 } else {
                     Ok(Pat::Variant { path, fields: None })
                 }

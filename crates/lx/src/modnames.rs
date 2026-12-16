@@ -523,7 +523,7 @@ impl Renamer {
 
     fn rewrite_pat(&mut self, p: &mut Pat, base: &[String], scopes: &mut Vec<HashSet<String>>) {
         match p {
-            Pat::Wild | Pat::Binding(_) => {}
+            Pat::Wild | Pat::Binding(..) => {}
             Pat::Literal(e) => self.rewrite_expr(e, base, scopes),
             Pat::Tuple(ps) | Pat::Or(ps) => {
                 for x in ps {
@@ -785,7 +785,7 @@ fn type_params(t: &Type) -> Vec<String> {
 
 fn pat_bindings(p: &Pat, out: &mut HashSet<String>) {
     match p {
-        Pat::Binding(n) => {
+        Pat::Binding(n, _) => {
             out.insert(n.clone());
         }
         Pat::Tuple(ps) | Pat::Or(ps) => {
