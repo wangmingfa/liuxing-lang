@@ -1337,6 +1337,8 @@ Liuxing 闭包与 GC 系统遵守以下优化原则。
 以下事项尚未获得正式决议，不应擅自认定。
 
 > **FFI 阶段 3 进展（2026-12-16，`feat/ffi-stage3`）**：闭包与 FFI 交互的 v1 边界（闭包拒绝作 C 回调，`LX0323`）、函数指针回调（`extern fn` 形参位置 `fn(...): ...`，可传顶层 lx `fn`/`extern fn` 名）、外部线程自动注册/注销协议与 panic 屏障已定稿并落地，详见 `流星语言FFI阶段3设计-v1.md` 与教程 23.6；本节其余子项仍未定。
+>
+> **FFI 阶段 4 进展（2026-12-16，`feat/ffi-stage4`）**：补齐 `extern type` 外部不透明类型、`null` 与 `Ptr<T>` 判空/整数互转、extern 返回 `str`（NUL 终止 `const char*`，NULL→空串）、C 返回函数指针（按签名 trampoline 包成 `lx_closure`）、闭包/方法值回调（调用点静态环境槽，限同步调用）、C 适配层手工线程 `lx_ffi_thread_register/unregister` API，详见 `流星语言FFI阶段4设计-v1.md` 与教程 23.2/23.3/23.6；泛型/async/blocking 回调与长期保存的闭包回调仍不在支持范围。
 
 ## 23.1 闭包与类型系统
 

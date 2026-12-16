@@ -31,6 +31,15 @@ pub enum Item {
     GlobalLet(GlobalLet),
     /// `type Name = fn(...): Ret;` —— 目前只支持函数类型别名（纯书写别名，不挂 `impl`）
     TypeAlias(TypeAliasDecl),
+    /// `extern type Name;`：外部不透明类型，只能出现在 `Ptr<Name>` 里作类型标记
+    ExternType(ExternTypeDecl),
+}
+
+#[derive(Debug, Clone)]
+pub struct ExternTypeDecl {
+    pub span: Span,
+    pub is_pub: bool,
+    pub name: String,
 }
 
 #[derive(Debug, Clone)]
@@ -900,6 +909,16 @@ fn dump_item(d: &mut Dumper, depth: usize, item: &Item) {
                     if t.is_pub { "pub " } else { "" },
                     t.name,
                     t.ty.render()
+                ),
+            );
+        }
+        Item::ExternType(t) => {
+            d.line(
+                depth,
+                format!(
+                    "ExternType {}{}",
+                    if t.is_pub { "pub " } else { "" },
+                    t.name
                 ),
             );
         }

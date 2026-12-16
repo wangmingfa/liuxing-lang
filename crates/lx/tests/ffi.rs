@@ -292,8 +292,8 @@ fn extern_signature_type_checks() {
             "extern fn f(x: Vec<i32>): i32;\nfn main() {}\n",
             "LX0321",
         ),
-        // 返回 str 暂不支持（方案 B 只有参数）
-        ("str_ret", "extern fn f(): str;\nfn main() {}\n", "LX0321"),
+        // 返回引用不支持（字符串返回值只支持 `str` / C 侧 `const char*`）
+        ("ref_ret", "extern fn f(): &str;\nfn main() {}\n", "LX0321"),
         // f32 尚未落地
         (
             "f32_param",
@@ -975,16 +975,6 @@ fn main() {
 fn stage3_callback_negative_diagnostics() {
     let cases: &[(&str, &str, &str)] = &[
         (
-            "cb_closure_lit",
-            "#[ffi(symbol = \"f\")]\nextern fn c(cb: fn(i32): i32): i32;\nfn main() {\n    println(c((x: i32) => x + 1))\n}\n",
-            "LX0323",
-        ),
-        (
-            "cb_closure_var",
-            "#[ffi(symbol = \"f\")]\nextern fn c(cb: fn(i32): i32): i32;\nfn main() {\n    let f = (x: i32) => x + 1\n    println(c(f))\n}\n",
-            "LX0323",
-        ),
-        (
             "cb_generic",
             "#[ffi(symbol = \"f\")]\nextern fn c(cb: fn(i32): i32): i32;\nfn g<T>(x: T): i32 { 1 }\nfn main() {\n    println(c(g))\n}\n",
             "LX0323",
@@ -1030,8 +1020,13 @@ fn stage3_callback_negative_diagnostics() {
             "LX0321",
         ),
         (
-            "cb_extern_ret_fn",
-            "#[ffi(symbol = \"f\")]\nextern fn c(): fn(i32): i32;\nfn main() {}\n",
+            "cb_extern_ret_fn_bad_param",
+            "#[ffi(symbol = \"f\")]\nextern fn c(): fn(Vec<i32>): i32;\nfn main() {}\n",
+            "LX0321",
+        ),
+        (
+            "cb_extern_ret_fn_mut",
+            "#[ffi(symbol = \"f\")]\nextern fn c(): fn mut(i32): i32;\nfn main() {}\n",
             "LX0321",
         ),
     ];
@@ -1079,4 +1074,258 @@ fn main() {
     let run = Command::new(&exe).output().unwrap();
     assert!(run.status.success(), "{}", stderr_of(&run));
     assert_eq!(stdout_of(&run), "42\n");
+}
+
+// ---------------------------------------------------------------------------
+// 阶段 4：extern type / NULL / Ptr-整数转换 / str 返回 / C 返回函数指针 /
+// 闭包回调 / 手工线程注册 API
+// ---------------------------------------------------------------------------
+
+const STAGE4_ADAPTER: &str = r#"#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <pthread.h>
+
+typedef struct { int32_t x; } S4Box;
+void *s4_box_new(int32_t x) { S4Box *b = (S4Box *)malloc(sizeof(S4Box)); b->x = x; return b; }
+int32_t s4_box_get(void *p) { return ((S4Box *)p)->x; }
+void s4_box_free(void *p) { free(p); }
+void *s4_null_ptr(void) { return NULL; }
+int32_t s4_is_null(void *p) { return p == NULL; }
+
+const char *s4_hello(void) { return "hello 世界"; }
+const char *s4_null_str(void) { return NULL; }
+
+typedef int32_t (*S4IntOp)(int32_t);
+static int32_t s4_add7(int32_t x) { return x + 7; }
+S4IntOp s4_get_op(void) { return s4_add7; }
+
+typedef int64_t (*S4LenOp)(const char *, int64_t);
+static int64_t s4_blen(const char *s, int64_t n) { (void)s; return n; }
+S4LenOp s4_get_lenop(void) { return s4_blen; }
+
+static int64_t s4_sink = 0;
+static void s4_store(int64_t v) { s4_sink = v; }
+typedef void (*S4VoidOp)(int64_t);
+S4VoidOp s4_get_writer(void) { return s4_store; }
+int64_t s4_read_sink(void) { return s4_sink; }
+
+typedef int32_t (*S4Cb)(int32_t);
+int32_t s4_apply(S4Cb cb, int32_t x) { return cb(x); }
+int32_t s4_apply2(S4Cb a, S4Cb b, int32_t x) { return a(x) + b(x); }
+
+extern int lx_ffi_thread_register(void);
+extern void lx_ffi_thread_unregister(int token);
+typedef struct { S4Cb cb; int32_t x; int32_t out; } S4Work;
+static void *s4_worker(void *arg) {
+    S4Work *w = (S4Work *)arg;
+    int tok = lx_ffi_thread_register();
+    w->out = w->cb(w->x) + 1;
+    lx_ffi_thread_unregister(tok);
+    return NULL;
+}
+int32_t s4_run_thread(S4Cb cb, int32_t x) {
+    pthread_t t;
+    S4Work w = { cb, x, 0 };
+    if (pthread_create(&t, NULL, s4_worker, &w) != 0) return -1;
+    pthread_join(t, NULL);
+    return w.out;
+}
+"#;
+
+#[test]
+fn stage4_extern_type_null_and_ptr_casts() {
+    let src = r#"extern type S4Box;
+
+#[ffi(symbol = "s4_box_new")]
+extern fn box_new(x: i32): Ptr<S4Box>;
+#[ffi(symbol = "s4_box_get", borrow = ["p"])]
+extern fn box_get(p: Ptr<S4Box>): i32;
+#[ffi(symbol = "s4_box_free", owned = ["p"])]
+extern fn box_free(p: Ptr<S4Box>): ();
+#[ffi(symbol = "s4_null_ptr")]
+extern fn null_ptr(): Ptr<S4Box>;
+#[ffi(symbol = "s4_is_null", borrow = ["p"])]
+extern fn is_null(p: Ptr<S4Box>): i32;
+
+fn main() {
+    let p = box_new(42)
+    println(is_null(p))
+    println(p == null)
+    println(null != p)
+    println(box_get(p))
+    let addr = p as usize
+    println(addr > 0)
+    let q = addr as Ptr<S4Box>
+    println(q == null)
+    println(box_get(q))
+    box_free(q)
+    let n = null_ptr()
+    println(n == null)
+    println(is_null(n))
+    let z: Ptr<S4Box> = null
+    println(z == null)
+    println(is_null(null))
+    println(n as usize)
+    println((0 as usize) as Ptr<S4Box> == null)
+}
+"#;
+    let out = run_project("stage4_types", src, Some(STAGE4_ADAPTER), &[]);
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+    assert_eq!(
+        stdout_of(&out),
+        "0\nfalse\ntrue\n42\ntrue\nfalse\n42\ntrue\n1\ntrue\n1\n0\ntrue\n"
+    );
+}
+
+#[test]
+fn stage4_extern_str_return_copies_and_null_is_empty() {
+    let src = r#"#[ffi(symbol = "s4_hello")]
+extern fn hello(): str;
+#[ffi(symbol = "s4_null_str")]
+extern fn null_str(): str;
+
+fn main() {
+    let s = hello()
+    println(s)
+    println(s.len())
+    let e = null_str()
+    println(e.len())
+    println("[" + e + "]")
+}
+"#;
+    let out = run_project("stage4_strret", src, Some(STAGE4_ADAPTER), &[]);
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+    assert_eq!(stdout_of(&out), "hello 世界\n12\n0\n[]\n");
+}
+
+#[test]
+fn stage4_c_returns_function_pointer_called_as_closure() {
+    let src = r#"#[ffi(symbol = "s4_get_op")]
+extern fn get_op(): fn(i32): i32;
+#[ffi(symbol = "s4_get_lenop")]
+extern fn get_lenop(): fn(str): i64;
+#[ffi(symbol = "s4_get_writer")]
+extern fn get_writer(): fn(i64): ();
+#[ffi(symbol = "s4_read_sink")]
+extern fn read_sink(): i64;
+
+fn main() {
+    let op = get_op()
+    println(op(35))
+    let lenop = get_lenop()
+    println(lenop("hello 世界"))
+    let w = get_writer()
+    w(99)
+    println(read_sink())
+}
+"#;
+    let out = run_project("stage4_cfn", src, Some(STAGE4_ADAPTER), &[]);
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+    assert_eq!(stdout_of(&out), "42\n12\n99\n");
+}
+
+#[test]
+fn stage4_closure_and_capturing_closure_callbacks() {
+    let src = r#"#[ffi(symbol = "s4_apply")]
+extern fn apply(cb: fn(i32): i32, x: i32): i32;
+#[ffi(symbol = "s4_apply2")]
+extern fn apply2(a: fn(i32): i32, b: fn(i32): i32, x: i32): i32;
+
+fn main() {
+    println(apply((x: i32) => x + 1, 5))
+    let k = 10
+    let f = (x: i32) => x + k
+    println(apply(f, 5))
+    println(apply2((x: i32) => x + 1, (x: i32) => x * 2, 5))
+}
+"#;
+    let out = run_project("stage4_clo_cb", src, Some(STAGE4_ADAPTER), &[]);
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+    assert_eq!(stdout_of(&out), "6\n15\n16\n");
+}
+
+#[test]
+fn stage4_manual_thread_register_api() {
+    let src = r#"#[ffi(symbol = "s4_run_thread")]
+extern fn run_thread(cb: fn(i32): i32, x: i32): i32;
+
+fn double_it(x: i32): i32 { x * 2 }
+
+fn main() {
+    println(run_thread(double_it, 20))
+}
+"#;
+    let out = run_project("stage4_thread_api", src, Some(STAGE4_ADAPTER), &[]);
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+    assert_eq!(stdout_of(&out), "41\n");
+}
+
+#[test]
+fn stage4_negative_diagnostics() {
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "extern_type_direct_value",
+            "extern type FILE;\nfn main() { let f: FILE = null }\n",
+            "LX0328",
+        ),
+        (
+            "extern_type_missing_semi",
+            "extern type FILE\nfn main() {}\n",
+            "LX0316",
+        ),
+        (
+            "extern_type_duplicate",
+            "extern type FILE;\nstruct FILE { x: i32 }\nfn main() {}\n",
+            "LX0231",
+        ),
+        (
+            "null_no_expected_type",
+            "fn main() { let p = null }\n",
+            "LX0329",
+        ),
+        (
+            "null_compare_non_ptr",
+            "fn main() { println(1 == null) }\n",
+            "LX0221",
+        ),
+        (
+            "null_cast_non_ptr",
+            "fn main() { println(null as i32) }\n",
+            "LX0235",
+        ),
+        (
+            "fn_ret_param_vec",
+            "#[ffi(symbol = \"f\")]\nextern fn c(): fn(Vec<i32>): i32;\nfn main() {}\n",
+            "LX0321",
+        ),
+    ];
+    for (name, src, code) in cases {
+        assert_check_err(name, src, code);
+    }
 }

@@ -347,6 +347,7 @@ impl Renamer {
                     out.push(Item::GlobalLet(g));
                 }
                 Item::Trait(t) => out.push(Item::Trait(t.clone())),
+                Item::ExternType(t) => out.push(Item::ExternType(t.clone())),
             }
         }
     }

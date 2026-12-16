@@ -493,6 +493,8 @@ pub struct Checker {
     methods: HashMap<(String, String), MethodInfo>,
     structs: HashMap<String, StructInfo>,
     enums: HashMap<String, EnumInfo>,
+    /// `extern type Name;` 外部不透明类型键（只能用于 `Ptr<Name>` 作类型标记）
+    extern_types: HashSet<String>,
     /// 函数类型别名：全路径键 -> 定义（解析阶段已限定 RHS 是 `fn(...)`）
     type_aliases: HashMap<String, AliasInfo>,
     /// 已展开的别名目标类型（键同 `type_aliases`）
@@ -643,6 +645,7 @@ impl Checker {
             methods: HashMap::new(),
             structs: HashMap::new(),
             enums: HashMap::new(),
+            extern_types: HashSet::new(),
             type_aliases: HashMap::new(),
             alias_tys: HashMap::new(),
             alias_order: Vec::new(),
@@ -1058,7 +1061,10 @@ impl Checker {
                     if s.is_unsafe_share {
                         self.unsafe_share.insert(key.clone());
                     }
-                    if self.structs.contains_key(&key) || self.type_aliases.contains_key(&key) {
+                    if self.structs.contains_key(&key)
+                        || self.type_aliases.contains_key(&key)
+                        || self.extern_types.contains(&key)
+                    {
                         self.err_at("LX0231", format!("类型 `{}` 重复定义", s.name), s.span);
                     }
                     self.structs.insert(
@@ -1078,7 +1084,10 @@ impl Checker {
                     if e.is_unsafe_share {
                         self.unsafe_share.insert(key.clone());
                     }
-                    if self.enums.contains_key(&key) || self.type_aliases.contains_key(&key) {
+                    if self.enums.contains_key(&key)
+                        || self.type_aliases.contains_key(&key)
+                        || self.extern_types.contains(&key)
+                    {
                         self.err_at("LX0231", format!("类型 `{}` 重复定义", e.name), e.span);
                     }
                     self.enums.insert(
@@ -1098,6 +1107,7 @@ impl Checker {
                     if self.structs.contains_key(&key)
                         || self.enums.contains_key(&key)
                         || self.type_aliases.contains_key(&key)
+                        || self.extern_types.contains(&key)
                     {
                         self.err_at("LX0231", format!("类型 `{}` 重复定义", t.name), t.span);
                     }
@@ -1110,6 +1120,20 @@ impl Checker {
                         },
                     );
                     self.alias_order.push(key);
+                }
+                Item::ExternType(t) => {
+                    let key = self.key_of(&t.name);
+                    if t.is_pub {
+                        self.pub_keys.insert(key.clone());
+                    }
+                    if self.structs.contains_key(&key)
+                        || self.enums.contains_key(&key)
+                        || self.type_aliases.contains_key(&key)
+                        || self.extern_types.contains(&key)
+                    {
+                        self.err_at("LX0231", format!("类型 `{}` 重复定义", t.name), t.span);
+                    }
+                    self.extern_types.insert(key);
                 }
                 Item::Const(c) => {
                     let key = self.key_of(&c.name);
@@ -2420,10 +2444,75 @@ impl Checker {
                 "`f32` 尚未落地，extern fn 不能返回 `f32`",
                 f.span,
             ),
-            Ty::Str | Ty::Ref { .. } => self.err_at(
+            // FFI 阶段 4（P4 方案 A）：返回 `str` 按 C 的 NUL 终止 `const char*` 约定，
+            // 进入 lx 后立即拷贝到托管堆；C 返回 NULL 时得到空串。
+            Ty::Str => {}
+            // FFI 阶段 4：C 返回函数指针交给 lx 调用（`extern fn f(): fn(...): ...`）。
+            // ABI 约束与回调形参一致：只接受普通 fn，参数/返回仅限标量、Ptr、str/&str、纯标量 struct。
+            Ty::Fn {
+                is_mut,
+                params: cparams,
+                ret: cret,
+            } => {
+                if *is_mut {
+                    self.err_at(
+                        "LX0321",
+                        "extern fn 不能返回 `fn mut(...)`：C 函数指针没有闭包环境或可变调用约定",
+                        f.span,
+                    );
+                }
+                let mut bad_param: Option<String> = None;
+                for cp in cparams.iter() {
+                    let ok = match cp {
+                        Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float(FloatTy::F64) => true,
+                        Ty::Ptr(_) => true,
+                        t if is_str_view(t) => true,
+                        Ty::Named { name, args }
+                            if args.is_empty() && self.ffi_scalar_struct_ok(name) =>
+                        {
+                            true
+                        }
+                        _ => false,
+                    };
+                    if !ok && bad_param.is_none() {
+                        bad_param = Some(cp.render());
+                    }
+                }
+                let ret_ok = match cret.as_ref() {
+                    Ty::Unit | Ty::Bool | Ty::Char | Ty::Int(_) | Ty::Float(FloatTy::F64) => true,
+                    Ty::Tuple(v) if v.is_empty() => true,
+                    Ty::Named { name, args }
+                        if args.is_empty() && self.ffi_scalar_struct_ok(name) =>
+                    {
+                        true
+                    }
+                    _ => false,
+                };
+                if let Some(bad) = bad_param {
+                    self.err_at(
+                        "LX0321",
+                        format!(
+                            "extern fn `{}` 返回的函数指针不支持参数类型 `{bad}`（只支持标量、`str`/`&str`、`Ptr<T>` 与纯标量 struct）",
+                            f.name
+                        ),
+                        f.span,
+                    );
+                } else if !ret_ok {
+                    self.err_at(
+                        "LX0321",
+                        format!(
+                            "extern fn `{}` 返回的函数指针不支持返回类型 `{}`（只支持标量、`()` 与纯标量 struct）",
+                            f.name,
+                            cret.render()
+                        ),
+                        f.span,
+                    );
+                }
+            }
+            Ty::Ref { .. } => self.err_at(
                 "LX0321",
                 format!(
-                    "extern fn `{}` 不能返回 `{}`：v1 字符串 ABI 只落地方案 B（参数 char*+len），返回值请用 out 参数或 `Ptr<u8>`",
+                    "extern fn `{}` 不能返回 `{}`：字符串返回值只支持 `str`（C 侧 `const char*`，NUL 终止），不能返回引用",
                     f.name,
                     ret.render()
                 ),
@@ -3229,6 +3318,19 @@ impl Checker {
         self.mod_path.first().map(|s| s == "core").unwrap_or(false)
     }
 
+    /// 解析外部不透明类型的全路径键（`FILE` / `@m::FILE`）。
+    fn extern_type_key_of(&self, path: &[String]) -> Option<String> {
+        if path.len() == 1 {
+            self.name_keys(&path[0])
+                .into_iter()
+                .find(|k| self.extern_types.contains(k))
+        } else {
+            self.path_keys(path)
+                .into_iter()
+                .find(|k| self.extern_types.contains(k))
+        }
+    }
+
     fn lower_ty_stored(&mut self, t: &Type, generics: &[String], span: Span, what: &str) -> Ty {
         if matches!(t, Type::Ref { mutable: true, .. }) && !self.in_std() {
             self.err_at(
@@ -3285,6 +3387,28 @@ impl Checker {
                             args: lowered,
                         };
                     }
+                    if let Some(key) = self
+                        .path_keys(path)
+                        .into_iter()
+                        .find(|k| self.extern_types.contains(k))
+                    {
+                        if !self.require_visible(&key, span, "类型") {
+                            return Ty::Error;
+                        }
+                        self.err_at(
+                            "LX0328",
+                            format!(
+                                "外部不透明类型 `{}` 不能直接当值类型，只能作为 `Ptr<...>` 的类型标记",
+                                path.iter()
+                                    .filter(|s| s.as_str() != "@" && s.as_str() != "self")
+                                    .cloned()
+                                    .collect::<Vec<_>>()
+                                    .join("::")
+                            ),
+                            span,
+                        );
+                        return Ty::Error;
+                    }
                     let shown: Vec<&str> = path
                         .iter()
                         .filter(|s| s.as_str() != "@" && s.as_str() != "self")
@@ -3309,7 +3433,22 @@ impl Checker {
                             );
                             return Ty::Error;
                         }
-                        let inner = self.lower_ty_at(&args[0], generics, span, depth + 1);
+                        let inner = match &args[0] {
+                            Type::Path { path, args: pa } if pa.is_empty() => {
+                                if let Some(key) = self.extern_type_key_of(path) {
+                                    if !self.require_visible(&key, span, "类型") {
+                                        return Ty::Error;
+                                    }
+                                    Ty::Named {
+                                        name: key,
+                                        args: Vec::new(),
+                                    }
+                                } else {
+                                    self.lower_ty_at(&args[0], generics, span, depth + 1)
+                                }
+                            }
+                            _ => self.lower_ty_at(&args[0], generics, span, depth + 1),
+                        };
                         return Ty::Ptr(Box::new(inner));
                     }
                     "f32" => return Ty::Float(FloatTy::F32),
@@ -3415,6 +3554,23 @@ impl Checker {
                         name,
                         args: lowered,
                     };
+                }
+                if let Some(key) = self
+                    .name_keys(&name)
+                    .into_iter()
+                    .find(|k| self.extern_types.contains(k))
+                {
+                    if !self.require_visible(&key, span, "类型") {
+                        return Ty::Error;
+                    }
+                    self.err_at(
+                        "LX0328",
+                        format!(
+                            "外部不透明类型 `{name}` 不能直接当值类型，只能作为 `Ptr<...>` 的类型标记"
+                        ),
+                        span,
+                    );
+                    return Ty::Error;
                 }
                 self.err_at("LX0207", format!("未知类型 `{name}`"), span);
                 Ty::Error
@@ -5129,7 +5285,21 @@ impl Checker {
             ExprKind::Char(_) => Ty::Char,
             ExprKind::Byte(_) => Ty::Int(IntTy::U8),
             ExprKind::Bool(_) => Ty::Bool,
-            ExprKind::Path(p) => self.path_value(p),
+            ExprKind::Path(p) => {
+                if self.is_null_path(p, e.span) {
+                    match expected {
+                        Some(t @ Ty::Ptr(_)) => return t.clone(),
+                        _ => {
+                            self.err(
+                                "LX0329",
+                                "无法推断 `null` 的指针类型，请写类型标注（如 `let p: Ptr<FILE> = null`）或与 `Ptr` 比较",
+                            );
+                            return Ty::Error;
+                        }
+                    }
+                }
+                self.path_value(p)
+            }
             ExprKind::SelfExpr => {
                 // `self` 是一个真正的局部：`&self` 里它是 `&T`，按值方法里是 `T`。
                 // 这里只取类型，不发访问事件——`self` 作为 `self.field` 的前缀时
@@ -5360,9 +5530,19 @@ impl Checker {
                 }
             }
             ExprKind::Cast { expr, ty } => {
-                let from = self.expr(expr, None);
                 let gens = self.cur_generics.clone();
                 let to = self.lower_ty(ty, &gens, self.cur_span);
+                let from = if let ExprKind::Path(p) = &expr.kind {
+                    if self.is_null_path(p, expr.span) {
+                        if !matches!(to, Ty::Ptr(_) | Ty::Error) {
+                            self.err("LX0235", format!("不能从 `null` 转换到 {}", to.render()));
+                        }
+                        return to;
+                    }
+                    self.expr(expr, None)
+                } else {
+                    self.expr(expr, None)
+                };
                 if !self.castable(&from, &to) {
                     self.err(
                         "LX0235",
@@ -5866,18 +6046,13 @@ impl Checker {
         else {
             return;
         };
+        // 阶段 4：闭包字面量/闭包变量/方法值等符合 `fn(...)` 类型的表达式直接交给
+        // 常规实参类型检查（`self.expr(a, Some(p))`）比对签名；顶层 lx fn 额外检查
+        // 泛型 / async / blocking 这类 C 侧无法直接驱动的目标。
         let ExprKind::Path(path) = &a.kind else {
-            self.err(
-                "LX0323",
-                "闭包或函数值不能作为 C 回调实参：请直接传一个顶层 lx fn 或 extern fn 的名字（阶段 3 限制：不把闭包环境带进 C ABI）",
-            );
             return;
         };
         if path.len() != 1 || self.lookup_local(&path[0]).is_some() {
-            self.err(
-                "LX0323",
-                "C 回调实参必须是顶层函数的裸名字（不能是局部函数值变量或路径表达式，阶段 3 限制）",
-            );
             return;
         }
         let name = &path[0];
@@ -5888,14 +6063,14 @@ impl Checker {
         if !info.generics.is_empty() {
             self.err(
                 "LX0323",
-                format!("泛型函数 `{name}` 不能作为 C 回调实参：C 侧没有泛型符号（阶段 3 限制）"),
+                format!("泛型函数 `{name}` 不能作为 C 回调实参：C 侧没有泛型符号，请显式包一层非泛型 fn 再传"),
             );
             return;
         }
         if info.is_async || info.is_blocking {
             self.err(
                 "LX0323",
-                format!("async/blocking 函数 `{name}` 不能作为 C 回调实参：C 调用方无法驱动 lx 状态机或阻塞池（阶段 3 限制）"),
+                format!("async/blocking 函数 `{name}` 不能作为 C 回调实参：C 调用方无法驱动 lx 状态机或阻塞池，请包一层同步 fn"),
             );
             return;
         }
@@ -5923,6 +6098,19 @@ impl Checker {
                 self.access(idx, Vec::new(), AccessKind::Move);
             }
         }
+    }
+
+    /// 判断一个单段路径是否解析为 FFI 的 `null` 字面量：只当它没有被局部量/
+    /// 常量/全局量/函数名遮蔽时成立。
+    fn is_null_path(&self, p: &Path, _span: Span) -> bool {
+        if p.len() != 1 || p[0] != "null" {
+            return false;
+        }
+        self.lookup_local("null").is_none()
+            && self.const_of("null").is_none()
+            && self.global_of("null").is_none()
+            && !self.fns.contains_key("null")
+            && !self.extern_syms.values().any(|v| v.4.ends_with("::null"))
     }
 
     fn path_value(&mut self, p: &Path) -> Ty {
@@ -6350,6 +6538,29 @@ impl Checker {
                 Ty::Bool
             }
             Eq | Ne => {
+                // FFI 阶段 4：`p == null` / `null == p`（`null` 只作为 Ptr 空值哨兵）
+                let l_is_null =
+                    matches!(&lhs.kind, ExprKind::Path(p) if self.is_null_path(p, lhs.span));
+                let r_is_null =
+                    matches!(&rhs.kind, ExprKind::Path(p) if self.is_null_path(p, rhs.span));
+                if l_is_null || r_is_null {
+                    if l_is_null && r_is_null {
+                        self.err(
+                            "LX0329",
+                            "`null == null` 无法推断指针类型，请写 `Ptr<T>` 变量比较",
+                        );
+                        return Ty::Bool;
+                    }
+                    let other = if l_is_null { rhs } else { lhs };
+                    let t = self.read_arg_expect(other, None);
+                    if !matches!(t, Ty::Ptr(_) | Ty::Error) {
+                        self.err(
+                            "LX0221",
+                            format!("`null` 只能与 `Ptr<T>` 比较，这里得到 {}", t.render()),
+                        );
+                    }
+                    return Ty::Bool;
+                }
                 // 比较是借比较：结构体（`impl Eq`/`impl Ord`）比较后仍然可用
                 let (l, r) = self.num_pair_read(lhs, rhs);
                 // P8：Ptr 允许相等比较（同标记或任一侧 `Ptr<()>`，C 侧裸指针比较）
@@ -10033,6 +10244,9 @@ impl Checker {
             // 字节升成码点（U+0000..=U+00FF）无损；反向 `char as u8` 会把码点截成
             // 一个字节，几乎总是 bug，所以不放行——真要低字节就写 `(c as u32) & 0xFF`
             (Int(IntTy::U8), Char) => true,
+            // FFI 阶段 4：`Ptr<T>` 与整数互转（`usize` 地址算术/序列化场景），
+            // 以及不同标记指针之间的显式转换。
+            (Ptr(_), Int(_)) | (Int(_), Ptr(_)) | (Ptr(_), Ptr(_)) => true,
             _ => false,
         }
     }

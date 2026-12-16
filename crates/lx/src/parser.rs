@@ -484,6 +484,16 @@ impl Parser<'_, '_> {
                 ));
                 Err(PErr { span })
             }
+            Tok::Extern if matches!(self.tok_at(1), Tok::Ident(n) if n == "type") => {
+                if let Some(a) = attrs.first() {
+                    self.diags.push(Diag::new(
+                        "LX0281",
+                        format!("属性 `#[{}]` 不能用在 extern type 声明前", a.name),
+                        a.span,
+                    ));
+                }
+                self.extern_type_decl(is_pub)
+            }
             Tok::Fn | Tok::Async | Tok::Blocking | Tok::Extern => {
                 self.check_fn_attrs(&attrs)?;
                 Ok(Item::Fn(self.fn_decl(is_pub, attrs)?))
@@ -814,6 +824,30 @@ impl Parser<'_, '_> {
             }
         }
         Ok(out)
+    }
+
+    /// `extern type Name;`：外部不透明类型（FFI 稿 P8 扩展），只能用于 `Ptr<Name>`。
+    fn extern_type_decl(&mut self, is_pub: bool) -> PResult<Item> {
+        let span = self.span();
+        self.bump(); // extern
+        self.bump(); // type（已在 item() 里确认）
+        let name = self.ident("外部类型名")?;
+        let had_semi = {
+            let mut k = 0;
+            while matches!(self.tok_at(k), Tok::Newline) {
+                k += 1;
+            }
+            matches!(self.tok_at(k), Tok::Semi)
+        };
+        self.separators();
+        if !had_semi {
+            self.diags.push(Diag::new(
+                "LX0316",
+                format!("`extern type {name}` 是声明，结尾要写 `;`"),
+                self.span(),
+            ));
+        }
+        Ok(Item::ExternType(ExternTypeDecl { span, is_pub, name }))
     }
 
     fn fn_decl(&mut self, is_pub: bool, attrs: Vec<Attr>) -> PResult<FnDecl> {

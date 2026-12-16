@@ -549,6 +549,11 @@ pub struct Codegen {
     extern_decls: BTreeMap<String, String>,
     /// 阶段 3：已生成的 C 回调适配器（lx fn 名 → `lx_ffi_cb_<name>`）
     ffi_cb_wrappers: HashMap<String, String>,
+    /// FFI 阶段 4：C 返回函数指针时生成的 lx 闭包 trampoline（签名键 → 函数名）
+    cfn_tramps: HashMap<String, String>,
+    /// FFI 阶段 4：闭包/方法值作 C 回调时的调用点静态环境槽
+    ffi_cb_slots: Vec<String>,
+    ffi_cb_slot_seq: usize,
     /// §16.2：async fn 名单——调用产出匿名 Future（构造不执行）
     async_fns: std::collections::HashSet<String>,
     /// M7：真挂起 async fn 名单——await 链可达 `yield_now` 的 fn，按 poll
@@ -1220,6 +1225,9 @@ fn generate_inner(
         externs: HashMap::new(),
         extern_decls: BTreeMap::new(),
         ffi_cb_wrappers: HashMap::new(),
+        cfn_tramps: HashMap::new(),
+        ffi_cb_slots: Vec::new(),
+        ffi_cb_slot_seq: 0,
         async_fns: std::collections::HashSet::new(),
         suspending_fns: std::collections::HashSet::new(),
         sm: None,
@@ -1663,7 +1671,15 @@ impl Codegen {
             Type::Path { path, args } if !args.is_empty() => {
                 let name = path.last()?;
                 if name == "Ptr" && args.len() == 1 {
-                    let inner = self.cty_of(&args[0])?;
+                    // `extern type FILE` 的实参不生成 C typedef（Ptr 统一是 void*）；
+                    // 用 Named 占位保留 mangle 区分度。
+                    let inner = self.cty_of(&args[0]).unwrap_or_else(|| {
+                        let raw = match &args[0] {
+                            Type::Path { path, .. } => path.join("_"),
+                            _ => "opaque".to_string(),
+                        };
+                        CTy::Named(format!("extern_{raw}"))
+                    });
                     return Some(CTy::Ptr(Box::new(inner)));
                 }
                 if name == "Vec" {
@@ -2822,6 +2838,11 @@ static void lx_slot_exit(lx_unwind_frame *f) {\n\
                  p[len] = 0;\n\
                  return (lx_str){ p, len };\n\
              }\n\
+             /* FFI 阶段 4：C 返回 NUL 终止 const char* → 托管 lx_str；NULL 视为空串 */\n\
+             static lx_str lx_ffi_str_cstr(const char *s) {\n\
+                 if (!s) return (lx_str){ \"\", 0 };\n\
+                 return lx_ffi_str_copy(s, (int64_t)strlen(s));\n\
+             }\n\
              static lx_str lx_str_concat(lx_str a, lx_str b) {\n\
                  int64_t n = a.len + b.len;\n\
                  char *p = lx_gc_new((size_t)n + 1);\n\
@@ -3371,6 +3392,24 @@ static void lx_ffi_thread_leave(int registered, int saved_blocking) {
         for (int i = 0; i < saved_blocking; i += 1) lx_gc_mark_waiter();
     }
     if (registered) {
+        lx_gc_thread_exit();
+    }
+}
+
+/* 阶段 4：C 适配层手工线程注册/注销 API。
+   外部 C 线程可先调用 lx_ffi_thread_register() 登记进 GC 线程表并保持根栈，
+   之后多次调用 lx 回调时生成的适配器不会重复登记/注销；线程结束前调用
+   lx_ffi_thread_unregister(token)。token 为 1 表示本次调用完成了登记，
+   0 表示线程已登记（例如在 lx 线程里误调，注销时无操作）。 */
+int lx_ffi_thread_register(void) {
+    if (!lx_gc_tls_ready) {
+        lx_gc_tls_init();
+        return 1;
+    }
+    return 0;
+}
+void lx_ffi_thread_unregister(int token) {
+    if (token) {
         lx_gc_thread_exit();
     }
 }
@@ -5940,6 +5979,10 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
 
         for t in self.closure_types.clone() {
             self.out.push_str(&t);
+        }
+        // FFI 阶段 4：闭包/方法值作 C 回调的调用点环境槽（每个调用点一份）
+        for s in self.ffi_cb_slots.clone() {
+            let _ = writeln!(self.out, "static lx_closure {s};");
         }
         // M7：poll 状态机函数——先于 lambdas 输出（任务体 lambda 会引用
         // suspending fn 的 poll 符号；poll 自身只引用 closure_types 的 typedef
@@ -12975,6 +13018,9 @@ static void __N___clear(__N__ *m) {
             ExprKind::Bool(_) => Some(CTy::Bool),
             ExprKind::Path(p) if p.len() == 1 => {
                 let n = &p[0];
+                if n == "null" && !self.fns.contains_key(n) && !self.externs.contains_key(n) {
+                    return Some(CTy::Ptr(Box::new(CTy::Unit)));
+                }
                 if let Some((_, t)) = self.cap_map.get(n) {
                     return Some(t.clone());
                 }
@@ -14989,6 +15035,17 @@ static void __N___clear(__N__ *m) {
                         .unwrap_or_else(|| format!("v_{name}"));
                     return (x, Some(t));
                 }
+                // FFI 阶段 4：`null` 空指针字面量
+                if name == "null"
+                    && !self.fns.contains_key(name)
+                    && !self.externs.contains_key(name)
+                {
+                    let t = match expected {
+                        Some(t @ CTy::Ptr(_)) => t.clone(),
+                        _ => CTy::Ptr(Box::new(CTy::Unit)),
+                    };
+                    return ("((void *)0)".into(), Some(t));
+                }
                 // extern fn 是静态符号绑定，不作为一等函数值传递（FFI 稿 §5.2）
                 if self.externs.contains_key(name) {
                     self.err(
@@ -15280,8 +15337,22 @@ static void __N___clear(__N__ *m) {
                 }
             }
             ExprKind::Cast { expr, ty } => {
-                let (x, _) = self.expr(expr);
-                match self.cty_of(ty) {
+                let (x, xt) = self.expr(expr);
+                let target = self.cty_of(ty);
+                let from_ptr = matches!(xt, Some(CTy::Ptr(_)));
+                match target {
+                    // Ptr<T> 目标统一落成 `void*`（从整数或另一个 Ptr 转）
+                    Some(t @ CTy::Ptr(_)) => {
+                        if from_ptr {
+                            (format!("((void *)({}))", x), Some(t))
+                        } else {
+                            (format!("((void *)(uintptr_t)({}))", x), Some(t))
+                        }
+                    }
+                    // Ptr<T> 源转整数：先经 uintptr_t 再截到目标宽度
+                    Some(t) if t.is_int() && from_ptr => {
+                        (format!("(({})(uintptr_t)({}))", t.c(), x), Some(t))
+                    }
                     // 整数目标收窄走掩码（`-1 as u8` 必须是 255，而不是看编译器心情）
                     Some(t) if t.is_int() => (int_cast(&t, &x), Some(t)),
                     // `char` 在 C 里就是一字节整数，`u32 as char` / `'A' as u32` 直接强转
@@ -19045,6 +19116,88 @@ static void __N___clear(__N__ *m) {
         }
     }
 
+    /// 阶段 4：是否是可以用静态适配器直接转换的顶层函数名（extern fn / 非 async lx fn）。
+    fn is_top_level_fn_cb(&self, a: &Expr) -> bool {
+        let ExprKind::Path(p) = &a.kind else {
+            return false;
+        };
+        if p.len() != 1 || self.env.contains_key(&p[0]) || self.cap_map.contains_key(&p[0]) {
+            return false;
+        }
+        self.externs.contains_key(&p[0])
+            || (self.fns.contains_key(&p[0]) && !self.async_fns.contains(&p[0]))
+    }
+
+    /// 阶段 4：为闭包/方法值回调生成 C ABI 适配器。闭包环境存放在调用点的
+    /// 静态槽 `slot` 里；适配器负责线程 enter/leave、panic 屏障与 `str` 拷贝，
+    /// 然后按 lx 闭包调用约定 `ret (*)(void *env, lx_args...)` 调环境里的函数。
+    fn ensure_ffi_closure_callback_wrapper(&mut self, want: &CTy, slot: &str) -> String {
+        let CTy::Closure { params, ret } = want else {
+            return "NULL".to_string();
+        };
+        self.lambda_id += 1;
+        let cname = format!("lx_ffi_cbclo_{}", self.lambda_id);
+        let mut cps: Vec<String> = Vec::new();
+        let mut locals = String::new();
+        let mut callargs: Vec<String> = Vec::new();
+        let mut lx_param_ctys: Vec<String> = Vec::new();
+        for (i, p) in params.iter().enumerate() {
+            match p {
+                CTy::Str => {
+                    cps.push(format!("const char *a{i}"));
+                    cps.push(format!("int64_t a{i}_len"));
+                    locals.push_str(&format!(
+                        "        lx_str _s{i} = lx_ffi_str_copy(a{i}, a{i}_len);\n"
+                    ));
+                    callargs.push(format!("_s{i}"));
+                    lx_param_ctys.push(p.c());
+                }
+                CTy::Ref(inner, _) if **inner == CTy::Str => {
+                    cps.push(format!("const char *a{i}"));
+                    cps.push(format!("int64_t a{i}_len"));
+                    locals.push_str(&format!(
+                        "        lx_str _s{i} = lx_ffi_str_copy(a{i}, a{i}_len);\n"
+                    ));
+                    callargs.push(format!("&_s{i}"));
+                    lx_param_ctys.push(p.c());
+                }
+                _ => {
+                    cps.push(format!("{} a{i}", p.c()));
+                    callargs.push(format!("a{i}"));
+                    lx_param_ctys.push(p.c());
+                }
+            }
+        }
+        let cparams = if cps.is_empty() {
+            "void".to_string()
+        } else {
+            cps.join(", ")
+        };
+        let retc = ret.c();
+        let mut closure_fn_params = vec!["void *".to_string()];
+        closure_fn_params.extend(lx_param_ctys);
+        let call = format!(
+            "(({retc} (*)({}))_c.fn)(_c.env{}{})",
+            closure_fn_params.join(", "),
+            if callargs.is_empty() { "" } else { ", " },
+            callargs.join(", ")
+        );
+        let head = "    int _cb_saved = 0;\n    int _cb_reg = lx_ffi_thread_enter(&_cb_saved);\n    lx_gc_scope_push();\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {\n";
+        let tail_ok = "        lx_unwind_top = _uf.prev;\n        lx_gc_scope_pop();\n        lx_ffi_thread_leave(_cb_reg, _cb_saved);\n";
+        let panic_arm = "    } else {\n        lx_unwind_top = _uf.prev;\n        lx_gc_scope_pop();\n        lx_ffi_thread_leave(_cb_reg, _cb_saved);\n        fprintf(stderr, \"panic: %.*s\\n\", (int)lx_panic_msg.len, lx_panic_msg.data);\n        lx_panicking = 0;\n        abort();\n    }\n";
+        let body = if **ret == CTy::Unit {
+            format!(
+                "{head}        lx_closure _c = {slot};\n        if (!_c.fn) {{ fprintf(stderr, \"panic: null closure callback\\n\"); abort(); }}\n{locals}        {call};\n{tail_ok}        return;\n{panic_arm}"
+            )
+        } else {
+            format!(
+                "{head}        lx_closure _c = {slot};\n        if (!_c.fn) {{ fprintf(stderr, \"panic: null closure callback\\n\"); abort(); }}\n{locals}        {retc} _r = {call};\n{tail_ok}        return _r;\n{panic_arm}"
+            )
+        };
+        self.push_lambda(cname.clone(), format!("{retc} {cname}({cparams})"), body);
+        cname
+    }
+
     /// 阶段 3：取一个 C 回调实参的表达式文本。`extern fn` 直接取 C 符号地址；
     /// 顶层 lx fn 生成（或复用）C ABI 适配器。
     fn ffi_callback_expr(&mut self, a: &Expr, _want: &CTy) -> String {
@@ -19129,6 +19282,67 @@ static void __N___clear(__N__ *m) {
         cname
     }
 
+    /// FFI 阶段 4：把 C 返回的裸函数指针包装成 lx 闭包。
+    ///
+    /// lx 闭包约定首参是 `void *env`（`closure_call` 把 `.fn` 当
+    /// `ret (*)(void*, params...)` 调），因此按签名生成一份 trampoline：
+    /// 把包在 `.env` 里的 C 函数指针取出来，按 C ABI（`str` 展开成
+    /// `const char* + len`）调用。只按签名生成一次。
+    fn ensure_cfn_trampoline(&mut self, clo: &CTy) -> Option<String> {
+        let CTy::Closure { params, ret } = clo else {
+            return None;
+        };
+        let mut key = format!("cfn_{}", mangle_ty(ret));
+        for p in params {
+            key.push('_');
+            key.push_str(&mangle_ty(p));
+        }
+        if let Some(name) = self.cfn_tramps.get(&key) {
+            return Some(name.clone());
+        }
+        let name = format!("lx_cfn_tramp_{key}");
+        let (cret, cps) = callback_sig_parts(clo)?;
+        let inside = if cps.is_empty() {
+            "void".to_string()
+        } else {
+            cps.join(", ")
+        };
+        let mut lx_params = vec!["void *_env".to_string()];
+        for (i, p) in params.iter().enumerate() {
+            lx_params.push(format!("{} a{i}", p.c()));
+        }
+        let mut cargs: Vec<String> = Vec::new();
+        for (i, p) in params.iter().enumerate() {
+            match p {
+                CTy::Str => {
+                    cargs.push(format!("a{i}.data"));
+                    cargs.push(format!("a{i}.len"));
+                }
+                CTy::Ref(inner, _) if **inner == CTy::Str => {
+                    cargs.push(format!("a{i}->data"));
+                    cargs.push(format!("a{i}->len"));
+                }
+                _ => cargs.push(format!("a{i}")),
+            }
+        }
+        let call = format!("_f({})", cargs.join(", "));
+        let invoke = if **ret == CTy::Unit {
+            format!("    {call};\n")
+        } else {
+            format!("    return {call};\n")
+        };
+        let body = format!(
+            "    if (!_env) {{ fprintf(stderr, \"panic: null function pointer\\n\"); abort(); }}\n    {cret} (*_f)({inside}) = ({cret} (*)({inside}))_env;\n{invoke}"
+        );
+        self.push_lambda(
+            name.clone(),
+            format!("{cret} {name}({})", lx_params.join(", ")),
+            body,
+        );
+        self.cfn_tramps.insert(key, name.clone());
+        Some(name)
+    }
+
     /// `extern fn` 调用：参数先全部求值落临时量（含 borrow 字符串的 `lx_gc_keep`），
     /// 再 `lx_gc_blocking_enter()` → 调 C 符号 → `lx_gc_blocking_exit()`（P15）。
     /// 整条调用包成 C 的语句表达式（GNU 扩展，本后端已普遍使用）。
@@ -19147,7 +19361,24 @@ static void __N___clear(__N__ *m) {
             let kind = ext.kinds.get(i).copied().unwrap_or(ExternKind::Value);
             if kind == ExternKind::Callback {
                 let tmp = format!("_ffi_a{i}");
-                let callee = self.ffi_callback_expr(a, &want);
+                let callee = if self.is_top_level_fn_cb(a) {
+                    self.ffi_callback_expr(a, &want)
+                } else {
+                    // 阶段 4：闭包字面量/闭包变量/方法值——在调用点求值成 lx_closure，
+                    // 存进该调用点的静态槽，C 适配器从槽里取 fn/env 调用。
+                    let (cx, _) = self.expr_expect(a, Some(want.clone()));
+                    self.ffi_cb_slot_seq += 1;
+                    let slot = format!("lx_ffi_cb_slot_{}", self.ffi_cb_slot_seq);
+                    self.ffi_cb_slots.push(slot.clone());
+                    let clo_tmp = format!("_ffi_clo{i}");
+                    decls.push(format!("lx_closure {clo_tmp} = {cx};"));
+                    decls.push(format!("{slot} = {clo_tmp};"));
+                    if matches!(&want, CTy::Closure { .. }) {
+                        keeps.push(format!("if ({clo_tmp}.env) lx_gc_keep({clo_tmp}.env);"));
+                    }
+                    let cbname = self.ensure_ffi_closure_callback_wrapper(&want, &slot);
+                    format!("&{cbname}")
+                };
                 if let Some((cret, cps)) = callback_sig_parts(&want) {
                     let inside = if cps.is_empty() {
                         "void".to_string()
@@ -19200,6 +19431,39 @@ static void __N___clear(__N__ *m) {
             body.push_str(&format!("    {}({});\n", ext.symbol, cargs.join(", ")));
             body.push_str("    lx_gc_blocking_exit();\n");
             body.push_str("    (void)0;\n");
+        } else if ret == CTy::Str {
+            body.push_str(&format!(
+                "    const char *_ffi_r = {}({});\n",
+                ext.symbol,
+                cargs.join(", ")
+            ));
+            body.push_str("    lx_gc_blocking_exit();\n");
+            body.push_str("    lx_str _ffi_s = lx_ffi_str_cstr(_ffi_r);\n");
+            body.push_str("    lx_gc_keep((void *)_ffi_s.data);\n");
+            body.push_str("    _ffi_s;\n");
+        } else if let CTy::Closure { .. } = &ret {
+            if let Some((cret, cps)) = callback_sig_parts(&ret) {
+                let inside = if cps.is_empty() {
+                    "void".to_string()
+                } else {
+                    cps.join(", ")
+                };
+                body.push_str(&format!(
+                    "    {cret} (*_ffi_r)({inside}) = {}({});\n",
+                    ext.symbol,
+                    cargs.join(", ")
+                ));
+                body.push_str("    lx_gc_blocking_exit();\n");
+                let tramp = self
+                    .ensure_cfn_trampoline(&ret)
+                    .unwrap_or_else(|| "NULL".to_string());
+                body.push_str(&format!(
+                    "    lx_closure _ffi_c = (lx_closure){{ .fn = (void*)&{tramp}, .env = (void*)_ffi_r }};\n"
+                ));
+                body.push_str("    _ffi_c;\n");
+            } else {
+                body.push_str("    lx_gc_blocking_exit();\n    (lx_closure){ NULL, NULL };\n");
+            }
         } else {
             body.push_str(&format!(
                 "    {} _ffi_r = {}({});\n",
@@ -19653,7 +19917,22 @@ fn extern_c_decl(ext: &ExternSig) -> String {
     } else {
         ps.join(", ")
     };
-    format!("extern {} {}({});", ext.ret.c(), ext.symbol, params)
+    if let CTy::Closure { .. } = &ext.ret {
+        if let Some((cret, cps)) = callback_sig_parts(&ext.ret) {
+            let inside = if cps.is_empty() {
+                "void".to_string()
+            } else {
+                cps.join(", ")
+            };
+            return format!("extern {cret} (*{}({params}))({inside});", ext.symbol);
+        }
+    }
+    let ret = if ext.ret == CTy::Str {
+        "const char *".to_string()
+    } else {
+        ext.ret.c()
+    };
+    format!("extern {} {}({});", ret, ext.symbol, params)
 }
 
 fn fn_params(sig: &FnSig) -> String {

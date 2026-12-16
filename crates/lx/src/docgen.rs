@@ -354,6 +354,18 @@ fn emit_items(items: &[Item], lines: &[&str], level: usize, out: &mut String) {
                     doc_above(lines, t.span.start),
                 );
             }
+            Item::ExternType(t) => {
+                section(
+                    out,
+                    level,
+                    &format!(
+                        "{}extern type {};",
+                        if t.is_pub { "pub " } else { "" },
+                        t.name
+                    ),
+                    doc_above(lines, t.span.start),
+                );
+            }
             Item::Mod(m) => {
                 section(
                     out,
