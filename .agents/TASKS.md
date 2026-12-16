@@ -5,14 +5,14 @@
 
 **硬规则见 [`AGENTS.md`](../AGENTS.md) 的「任务认领：别做别人已经在做的事」，这里只放清单和格式。**
 
-**当前 main**：`5a5d60e`（12-16 10:50 核对；未并入的远端分支：无）
+**当前 main**：`e02c762`（12-16 11:10 核对；未并入的远端分支：无）
 
 **现状核对（12-16 10:50 实测）**
 
 - 主仓 `/Volumes/Data/Projects/liuxing-lang` 在 `main`（`5a5d60e`），`git status --short` 0 行。
 - 12-16 10:20 曾按「已并入 main / 无独有提交 / 无 worktree 占用」清理远端僵尸分支；`origin/wb/impl-key-impl` 已于 10:50 随 Impl 键实施归档删除。
-- 活着的 worktree：`-doubao`（`a2aa33a`）、`-docdrain`（`736f1d9`）、`-mapfor`（`wb/map-for`）、`-match-short`（`wb/match-short`）、`-numpromo`（`wb/num-promo`）、`-struct-update`（`wb/struct-update`）、`-tuttrim`（`wb/tutorial-trim`）、`-unicode`（`wb/unicode-str`）。这些分支都已并入 main，worktree 只是还停在旧提交，可随时删。
-- 门禁基线（`5a5d60e`）：`cargo test -p lx` 937 passed / 0 failed；docs `--verify-output` 0 失败、`reference --check` 一致、`lx fmt` / `cargo fmt` 干净。
+- 活着的 worktree：`-doubao`（`a2aa33a`）、`-docdrain`（`736f1d9`，已合并待清）、`-docverify`（`e02c762`，已合并待清）、`-mapfor`（`wb/map-for`）、`-match-short`（`wb/match-short`）、`-numpromo`（`wb/num-promo`）、`-struct-update`（`wb/struct-update`）、`-tuttrim`（`wb/tutorial-trim`）、`-unicode`（`wb/unicode-str`）。这些分支都已并入 main，worktree 只是还停在旧提交，可随时删。
+- 门禁基线（`e02c762`）：`cargo test -p lx` 946 passed / 48 套件 / 0 failed；docs `--verify-output` 0 失败、`reference --check` 一致、`lx fmt` / `cargo fmt` 干净、clippy 净增 0。
 
 ## 进行中
 
@@ -91,6 +91,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| P2 `lx check --verify-output` 收紧：块跑不通（编不过 / 运行时 panic / 非零退出）不再降级成「跳过」而是算失败，诊断带 .md 行号 + 退出码 + stderr 末三行；新增围栏标记 `should-panic`（非零退出才算过，`lx check`/`lx run`/`lx test` 三条路都认，不核对输出）；`RunResult` 拆 `Broken`/`Exited`、`Verdict` 加 `RunFail`/`Unsupported`，汇总行单列「未覆盖」；顺带修单测并发时临时文件名撞车（`lx-md{pid}-{idx}` 加自增序号）。起因：08 章 drain 越界示例 panic 却因降级一直是绿的。教程 08 补 should-panic 反例、20.5 标记说明、README 门禁口径同步 | 编程专家 | `wb/doc-verify-strict` | 12-16 11:10 | `fbd6d87` / merge `e02c762` |
 | P3 泛型 struct 上 trait 默认方法分派 `LX0250`：`impl<T> Show for Pair<T>` 与 `impl Show for Pair<i32>` 带 trait 默认体时，`p.show()` 在 codegen 查不到方法签名、报「只支持直接函数调用」。根因：impl 注册循环对带类型实参的目标在 `continue` 处跳过了 trait 默认体回落注册块（该块只在无实参分支跑）。修法：泛型/带实参分支把未被提供的默认体同样登记进 `generic_methods`，复用与提供方法一致的单态化发射路径（`instantiate_with_own` → `instantiate_method_cty` → `mono_bodies`）；覆盖方法仍走实现体，回落链不变。回归 `tests/core/trait_default_generic.lx`（泛型 impl 默认体 / 具体实例默认体 / 默认→被覆盖链）+ `crates/lx/tests/trait_default.rs` 新增 1 例，套件共 3 例；SPEC v0.78 §4.3 第 6 条、README 计数 938（653 + 285）同步；`cargo test -p lx` 全绿，docs `--verify-output` 0 不符、`reference --check` 一致、`lx fmt` / `cargo fmt` 干净 | doubao-agent | feat/trait-default-gen-dispatch | 12-16 | `12daedd` |
 | 流星 TLS 帧链阶段 5 收尾①：`LX0251`（`impl` 目标类型既不是内建也不可见）的提示文案补上 `isize`/`usize`——`700c69a` 已把两者加进 `builtin_impl_cty`，文案却还写着「isize/usize 与 i64 同型，暂不支持」，用户看到只会更糊涂；只改一个字符串，零行为改动 | xiaobai | xiaobai/isize-usize-impl | 12-15 18:40 | `77be39f` |
 | 流星 TLS 帧链阶段 5 收尾②：单帧展开分派号兜底——`switch (_lx_st)` 的 `default` 先判 `_lx_st == 0`（panic 打在函数体顶层的合法值）走原路，否则跳 `_lx_bad_st`：`fprintf(stderr, …)` 报出 `__func__` 与 `(int)_lx_st` 后 `abort()`；用显式语句不用 `assert`（`NDEBUG` 下会被抹掉）；兜底块放在 `_lx_clean_fn` 之前，函数体尾部 `goto _lx_clean_fn` 绕开它；只对单帧函数发 | xiaobai | xiaobai/frame-identity-guard | 12-15 18:50 | `9fc889c`；176 份 `--emit-c`（`tests/core` + `examples` + `core`）剔掉兜底 7 行后与改前逐字节一致（共 9820 处）；`crates/lx/tests/tls_single_frame.rs` 新增 2 例；`cargo test -p lx` 913 / 43 / 0；examples 78 = 74×rc0 + 4×rc101 |
