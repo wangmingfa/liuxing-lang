@@ -36,6 +36,8 @@
 
 | 优先级 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- | --- |
+| P2 | 嵌套数组字面量生成非法 C：`let m = [[1, 2], [3, 4]]` 生成 `int32_t v_m[2] = {((int32_t[2]){1, 2}), …}`，元素级复合字面量被当成标量初始化（缺一层展开 / `*`），clang 报 `incompatible pointer to integer conversion`；`lx check` 阶段不拦，到 cc 才炸 | 小 | `crates/lx/src/codegen.rs`（数组字面量生成） | 验收：`[[1,2],[3,4]][1][0]` 打印 3，且 `tests/core/` 加用例；注意元素本身也可能是 `lx_str` 这类带 GC 的类型（现有字符串数组另有 `-Wsizeof-array-div` 警告，一并看） |
+| P2 | 数组作返回值生成非法 C：`fn make(): [i32; 2] { [5, 6] }` 的返回类型没落到 C 侧（函数签名退化成 `int32_t`），直接 `return ((int32_t[2]){5, 6})`——clang 报 `incompatible pointer to integer conversion` + `-Wreturn-stack-address`（返回栈上复合字面量地址） | 中 | `crates/lx/src/codegen.rs`（函数签名 / return 路径） | 验收：数组返回值能赋值、能下标；按值返回要么走 sret 隐藏指针，要么改成返回 `Vec`，先出小设计再动代码 |
 | P2 | trait 能力有限：无 `dyn Trait`、无 trait 继承（关联类型 v0.74 落地、默认方法体与默认体 `Self::Item` 回落 v0.75 落地、关联类型默认绑定回落与 `: Copy` 界限 v0.77 落地，见已完成表；教程 12.traits.md:105、18.runtime.md:69；SPEC D-05 明确 v0 不做 trait object） | 大 | `crates/lx/src/sema.rs`、`codegen.rs`、`docs/design/SPEC-CORE.md` | 12-13 全局差距盘点新增；设计先行：单态化下 `dyn Trait` 要引入 vtable 与胖指针，是 P3 级改造；trait 继承（`trait A: B`）要叠约束解析与方法回收。关联类型剩余缺口：`Ord`/`Eq` 等非 Copy 界限暂只记录、不强制校验 |
 | P3 | 去掉 `match` 的 `__extension__ ({ … })`：MSVC / `-pedantic-errors` 会拒 | 大 | parser/sema/codegen | 要引 MIR 或临时变量提升；和「类型转换表」一起做才划算 |
 | P3 | codegen 栈压力收口：定位 codegen 遍历 / 单帧占用栈偏大的根因（本地 debug 峰值约 0.8–1MB，贴近 Windows 1MB 主线程栈，`iter_rev.lx` 在 Windows 主线程 overflowed stack）。12-15 先用 CLI 工作线程 4MB 栈兜底（`main.rs` `WORK_STACK_SIZE`，主线程仅 join），未动编译器遍历逻辑；后续应压帧体积 / 扁平化递归，让常规 1MB 线程栈即可承载，验收：低栈（≤1MB）跑 `tests/core/iter_rev.lx` 与全量 core_std 不溢出 | 中 | `crates/lx/src/codegen.rs`、`crates/lx/src/main.rs` | 兜底提交见已完成表；排查时先在 codegen 入口挂 RAII 深度计数（Drop 里递减才是真实嵌套深度）取最深帧链，不要只看 `expr` 发射器 |
