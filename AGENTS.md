@@ -81,7 +81,7 @@
   ```sh
   cd "$REPO-<suffix>"                              # 你的 worktree，先把门禁跑完
   source env.sh
-  cargo test -p lx                                # 单元 + core_std + shadow_std + split_core
+  ./scripts/test-fast.sh                          # 单元 + 集成测试（快轮：并行跑，CI 仍跑标准 cargo test）
   ./target/debug/lx check docs/tutorial/*.md docs/design/*.md --verify-output
   ./target/debug/lx reference --check
   ./target/debug/lx fmt --check core/*.lx examples/*.lx tests/core/*.lx
@@ -90,7 +90,7 @@
 
   cd "$REPO"                                      # 主仓库，跑在 main 上
   git merge <你的分支> --no-edit
-  cargo test -p lx && ./target/debug/lx check docs/tutorial/*.md docs/design/*.md --verify-output && ./target/debug/lx reference --check
+  ./scripts/test-fast.sh && ./target/debug/lx check docs/tutorial/*.md docs/design/*.md --verify-output && ./target/debug/lx reference --check
   git push origin main                             # 只有上面跑绿才允许 push
   cd - && git push origin <你的分支>
   git merge main --no-edit                         # 反合：保持分支与 main 同步
@@ -129,7 +129,7 @@
 六条命令，缺一条都不算绿：
 
 ```sh
-cargo test -p lx                                              # 单元 + core_std / shadow_std / split_core
+./scripts/test-fast.sh                                        # 单元 + 集成测试（快轮；标准版 cargo test -p lx 由 CI 跑）
 ./target/debug/lx check docs/tutorial/*.md docs/design/*.md --verify-output    # 文档代码块与行尾输出注释（教程 + 设计稿）
 ./target/debug/lx reference --check                          # 22 章 Reference 与 core/sema 源码一致（改了 API 要重跑生成器）
 ./target/debug/lx fmt --check core/*.lx examples/*.lx tests/core/*.lx
@@ -139,10 +139,15 @@ cargo fmt --check
 ```
 
 **一轮大概多久**（本机 M4 Max 14 核、12-16 实测；数字随机器和缓存变，别当合同）：六条跑完
-**≈14 秒**（两条大头都并行化后）——`lx check docs/*.md --verify-output` 从 32s 降到 ≈6s，
-`cargo test -p lx` 24s 用 `./scripts/test-fast.sh` 快轮降到 ≈8s（见下），剩下四条加起来 <1s。
-**不用快轮脚本**时 `cargo test -p lx` 仍是 ≈24s，整轮 ≈30s——CI 与最终确认走这条标准路。
+**≈15 秒**——上面第 1 条已换成快轮脚本 `./scripts/test-fast.sh`（≈8s），
+`lx check docs/*.md --verify-output` ≈6s，剩下四条加起来 <1s。
 **新 worktree 首轮**再加 ≈12s 编译（`cargo build -p lx` 3.9s + 48 个测试二进制 8.4s）。
+
+**本地门禁与 CI 的分工**：本地六条第 1 条用快轮脚本，为的是多 agent 并行开发时不互相拖慢；
+它与标准 `cargo test -p lx` 三个差别——只跑 `-p lx`（不含 workspace 其它 crate）、测试内 `lx`
+用 `-O0`、套件并行启动——但**用例集合和断言完全一致**，退出码口径也一致（任一失败即非 0）。
+权威的**标准路径在 GitHub CI**：`cargo test --locked --workspace` 四平台 + `LX_OPT_LEVEL` 默认 O1，
+CI 绿才算真绿。所以本地快轮红了一定要修，本地绿了也别忘 CI 才是最终裁判。
 
 > `lx check --verify-output` 的并行度：默认 CPU 核数，环境变量 `LX_JOBS=N` 可覆盖（1 = 串行）。
 > 块与块并行检查、诊断按原顺序回填，`LX_JOBS=1` 与并行版输出逐字节一致（回归测试在
@@ -363,7 +368,7 @@ cargo build -p lx
   git fetch origin
   git log --oneline HEAD..origin/main   # 有输出 = 远端前进过，必须先反合
   git merge origin/main --no-edit       # 在 worktree 里反合，解决冲突
-  cargo test -p lx                      # 绿了再往下走
+  ./scripts/test-fast.sh                # 绿了再往下走
   ```
 
   有输出就说明别人推过东西，**先合并、再推**；合并冲突在主干侧按 main 的意图解
