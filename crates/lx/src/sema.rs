@@ -3467,9 +3467,12 @@ impl Checker {
                 ret,
             } => Ty::Fn {
                 is_mut: *is_mut,
+                // 函数类型的形参等价于普通函数形参：顶层允许 `&mut T`（调用点只借用一次），
+                // 其内部仍按嵌套位置收紧（`Vec<&mut T>` 等继续 LX0303）。
+                // 返回类型继续按嵌套位置处理：函数不能返回 `&mut`（生命周期会逃逸）。
                 params: params
                     .iter()
-                    .map(|t| self.lower_ty_at(t, generics, span, depth + 1))
+                    .map(|t| self.lower_ty_at(t, generics, span, 0))
                     .collect(),
                 ret: Box::new(
                     ret.as_ref()
@@ -12631,6 +12634,25 @@ fn main() {
              fn main() {\n    let mut n = 1\n    bump(&mut n)\n    let r = &mut n\n    *r = 3\n    println(n)\n}",
         );
         assert!(ok.is_empty(), "实际：{ok:?}");
+    }
+
+    #[test]
+    fn mut_ref_is_allowed_in_fn_type_parameter_position() {
+        let ok = codes(
+            "fn each(cb: fn(&mut i32)) {\n    let mut n = 1\n    cb(&mut n)\n}\n\
+             fn visit(mut cb: fn mut(&mut i32)) {\n    let mut n = 2\n    cb(&mut n)\n}\n\
+             fn main() {\n    each((p: &mut i32) => { *p = 3 })\n    visit((p: &mut i32) => { *p = 4 })\n}",
+        );
+        assert!(ok.is_empty(), "实际：{ok:?}");
+        // 函数类型的返回位置仍不能返回 `&mut`；形参内部嵌套的容器/元组也不放宽
+        for prog in [
+            "fn h(cb: fn(): &mut i32) {}\nfn main() { println(0) }",
+            "fn h(cb: fn(&mut Vec<&mut i32>)) {}\nfn main() { println(0) }",
+            "fn h(cb: fn((&mut i32, i32))) {}\nfn main() { println(0) }",
+        ] {
+            let got = codes(prog);
+            assert!(got.contains(&"LX0303"), "{prog}\n实际：{got:?}");
+        }
     }
 
     #[test]
