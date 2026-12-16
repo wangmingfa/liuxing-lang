@@ -7475,6 +7475,9 @@ impl Checker {
                         let at = self.expr(a, None);
                         // FFI 阶段 14：额外实参除标量外，还支持 Ptr<T>（直传 void*）与
                         // str/&str（临时 NUL 终止 const char* 拷贝，调用期间有效）。
+                        // FFI 阶段 18：额外实参再放开纯标量 struct（字段白名单同
+                        // 阶段 15：标量/Ptr<T>/标量定长数组），C 侧按同布局 struct 用
+                        // va_arg(ap, S) 读取。
                         let ok = matches!(
                             at,
                             Ty::Int(_)
@@ -7483,12 +7486,17 @@ impl Checker {
                                 | Ty::Float(FloatTy::F64)
                                 | Ty::Ptr(_)
                                 | Ty::Error
-                        ) || is_str_view(&at);
+                        ) || is_str_view(&at)
+                            || matches!(
+                                &at,
+                                Ty::Named { name, args }
+                                    if args.is_empty() && self.ffi_scalar_struct_ok(name)
+                            );
                         if !ok {
                             self.err(
                                 "LX0331",
                                 format!(
-                                    "C 变参 `...` 额外实参只支持标量（整数/bool/char/f64）、`Ptr<T>` 与 `str`/`&str`，这里得到 {}",
+                                    "C 变参 `...` 额外实参只支持标量（整数/bool/char/f64）、`Ptr<T>`、`str`/`&str` 与纯标量 struct，这里得到 {}",
                                     at.render()
                                 ),
                             );

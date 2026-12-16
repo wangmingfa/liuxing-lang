@@ -1476,8 +1476,8 @@ fn stage5_negative_diagnostics() {
             "LX0331",
         ),
         (
-            "varargs_extra_struct",
-            "#[ffi(symbol = \"f\")]\nextern fn f(a: i32, ...): i32;\nstruct S { x: i32 }\nfn main() { let s = S { x: 1 }; let _y = f(1, s); }\n",
+            "varargs_extra_struct_with_str",
+            "#[ffi(symbol = \"f\")]\nextern fn f(a: i32, ...): i32;\nstruct S { x: str }\nfn main() { let s = S { x: \"a\" }; let _y = f(1, s); }\n",
             "LX0331",
         ),
         (
@@ -3174,4 +3174,58 @@ fn main() {
         stderr_of(&out)
     );
     assert_eq!(stdout_of(&out), "8\n8\n3\nalpha\n0\nxy\n6\n6\n2\n32\n");
+}
+
+// ---------------------------------------------------------------------------
+// 阶段 18：C 变参额外实参支持纯标量 struct
+// ---------------------------------------------------------------------------
+
+const STAGE18_ADAPTER: &str = r#"#include <stdint.h>
+#include <stdarg.h>
+
+typedef struct { int32_t a; int64_t b; } S18Pair;
+int64_t s18_sum_pairs(int64_t n, ...) {
+    va_list ap;
+    va_start(ap, n);
+    int64_t total = 0;
+    for (int64_t i = 0; i < n; i++) {
+        S18Pair p = va_arg(ap, S18Pair);
+        total += (int64_t)p.a * 100 + p.b;
+    }
+    va_end(ap);
+    return total;
+}
+int32_t s18_first_plus(int32_t bias, ...) {
+    va_list ap;
+    va_start(ap, bias);
+    S18Pair p = va_arg(ap, S18Pair);
+    va_end(ap);
+    return p.a + bias;
+}
+"#;
+
+#[test]
+fn stage18_variadic_scalar_struct_args() {
+    let src = r#"struct Pair { a: i32, b: i64 }
+#[ffi(symbol = "s18_sum_pairs")]
+extern fn sum_pairs(n: i64, ...): i64;
+#[ffi(symbol = "s18_first_plus")]
+extern fn first_plus(bias: i32, ...): i32;
+
+fn main() {
+    let p1 = Pair { a: 1, b: 2 }
+    let p2 = Pair { a: 3, b: 4 }
+    println(sum_pairs(2, p1, p2))
+    println(sum_pairs(0))
+    println(first_plus(10, Pair { a: 7, b: 9 }))
+}
+"#;
+    let out = run_project("stage18_va_struct", src, Some(STAGE18_ADAPTER), &[]);
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+    assert_eq!(stdout_of(&out), "406\n0\n17\n");
 }
