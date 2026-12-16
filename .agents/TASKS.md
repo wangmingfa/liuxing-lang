@@ -5,7 +5,7 @@
 
 **硬规则见 [`AGENTS.md`](../AGENTS.md) 的「任务认领：别做别人已经在做的事」，这里只放清单和格式。**
 
-**当前 main**：`0a528c3`（12-16 20:50 核对；其后仅有只动本表的 `chore(tasks)` 提交；未并入的分支：无）
+**当前 main**：`4f21a29`（12-16 22:50 核对；命名参数 `feat/named-params` 已并入；未并入的分支：无）
 
 **现状核对（12-16 10:50 实测）**
 
@@ -35,7 +35,7 @@
 
 | 优先级 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- | --- |
-| P2 | **命名参数 + 参数默认值**（作者 2026-12-16 拍板优先做，已成 DSL 阶段 2 的硬前置）：按《流星语言命名参数与默认值设计-v1.md》实施——`Tok::Tilde`、`params()` 收 `~`/`= expr`、`call_args()` 收 `label = e` / `label ~`、`sema` 新增 `check_and_lower` 做实参归一、P2=B 强制命名（位置调用报 `LX0344`）、默认值按声明顺序调用点求值且限引用 `Copy` 前参。验收：该稿 §11 阶段 0–4 全绿；**`lx check`（只读路径）与 `lx build` 对命名调用的结论必须一致**（DSL 展开在 sema 之前，只读路径不能落后）；`--emit-c` 对拍归一产物与手写全参调用逐字一致 | 大 | `crates/lx/src/{lexer,parser,ast,sema,main}.rs`、`crates/lx/src/fmt.rs`、3 份 grammar.js | 设计稿《命名参数与默认值设计-v1.md》§11；DSL 稿 §11「前置 B」、附录 B |
+| P3 | **用户函数退化成函数值 codegen 失败**（12-16 实现命名参数时发现）：`let f = twice; f(4)` 对顶层用户函数生成 `lx_closure v_f = lx_twice;`（把函数指针当结构体赋值），编译失败。经参数传入（`apply(twice, 4)`）正常 | 中 | `crates/lx/src/codegen.rs` | 验收：`let f = 顶层fn; f(args)` 与直接调用行为一致；函数类型标注/推断两条路径都覆盖；加 `tests/core/` 与 `crates/lx/tests/` 回归。命名参数测试因此改用 `apply(twice, 4)` 绕开 |
 | P3 | **顶层 item 之间缺分隔校验**（12-16 复核 `6d39481` 发现）：`fn f(): i64 { 1 } fn g(): i64 { 2 }` 同行静默通过。`block()` 已加语句分隔检查，`parse_program` 的 item 循环没有对应检查 | 小 | `crates/lx/src/parser.rs` | 验收：顶层两个 item 同行且无分隔报 `LX0336`；合法（换行分隔）不误报；加 `tests/core` 反向用例；六条门禁 |
 | P3 | **`let a = 1;;` 被静默接受**（12-16 复核 `6d39481` 发现）：双分号当空语句，与 `let a = 1; 2` 报 `LX0336` 口径不一致 | 小 | `crates/lx/src/parser.rs` | 先定口径：允许空语句（保持现状、写进教程）或报错；两者都可，但需在 DSL 稿 §12.1 与教程里写清 |
 | P3 | `cargo test -p lx` 根治提速（缓解已做，见已完成表 `scripts/test-fast.sh`：本机 24s→约 8s）：剩下的大头是每次 `lx run` 都把约 4000 行重复运行时编进生成的 C 再 `cc`。根治=把运行时预编译成静态库、每次只编用户代码，是 codegen 发射结构重构，需先出设计稿，别在门禁脚本层继续堆优化。验收：标准 `cargo test -p lx` 本身降到 10s 内（不靠快轮脚本） | 大 | `crates/lx/src/codegen.rs`、`crates/lx/src/main.rs` | 12-16 诊断：单次 cc 只 124ms，48 套件串行启动是表层瓶颈、运行时重复编译是根；快轮脚本+O0 已把快轮压到 8s，根治静态库才是标准路径的终解 |
@@ -111,6 +111,7 @@
 | FFI 阶段 1+2（阶段 0 见下）：`extern fn` 无函数体 + `#[ffi(...)]` 属性解析/校验（LX0319/0320/0321/0322/0324/0325；`FfiVal::{Str,List}`）；标量/纯标量 struct/Ptr<T>/字符串 `char*+len` ABI 与符号去重声明；`FfiInfo` 契约 + borrow 不移动/owned Ptr 走 Move（LX0201）；`Ptr<T>` 不可解引用/算术/下标（LX0326/0327）、可 `==`/`!=`；P15 阻塞期停世（`lx_gc_blocking_enter` 标 waiter、exit 先解除，codegen 每次 extern 调用自动包 enter/exit，实参先落临时量并 keep）；`core/ffi.lx` `FfiError` + 内建 `last_error()`（各平台 errno）；`main.rs` 读入口上级 `lx.toml` 的 `[[ffi]]` 源、编译缓存对象并链接（普通与 `--split`）；新增 `crates/lx/tests/ffi.rs` 17 例、`examples/ffi_abs.lx`、教程 23 章并更新索引/参考手册/DESIGN §13.1 §24.7 与 FFI 设计稿进度。阶段 3（回调/函数指针/线程注册）仍待设计 | loomy | `feat/ffi` | 12-16 | `94da8f5` |
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| P2 命名参数 + 参数默认值（设计稿 v1，P1=B/P2=B/P3=A/P5=B/P6=A）：`Tok::Tilde`；声明 `x~: T` / `x~: T = expr` / `x~: T?`；调用 `label = expr` / `label~`；sema 内部归一（`check_and_lower` + `lower.rs` 改写调用点，codegen 不变，临时量带类型标注保证默认值推断正确）；带标签函数强制全命名（位置/混排 `LX0344`），无标签函数拒绝标签（`LX0340`），缺必给 `LX0341`、重复 `LX0342`、默认值非法 `LX0343`（自身/后参/非 Copy 前参/`return`/非 `~` 带默认值）、函数值调用 `LX0345`；默认值按声明顺序求值。方法/关联函数/泛型函数均支持。文档同步教程 06.6（原 6.6–6.10 顺延）、`examples/named_args.lx`、`tests/core/named_args.lx` + `crates/lx/tests/named_args.rs`（1 正向逐行 + 8 负向）、tree-sitter grammar 与 corpus（25 parses 全过，新增 `tree-sitter.json` 以 ABI 15 生成）；六条门禁全绿（53 套件） | wangmingfa | `feat/named-params` | 2026-12-16 | '2d97cb6' |
 | JSON 构造字面量（MoonBit 风格，只做构造、模式匹配暂不做）：期望类型为 `core::json::Json` 时，对象 `{ "k": v, ... }`、数组 `[...]`、数字/字符串/布尔/`null` 与空对象 `{}` 直接构造 `Json`；数字去 `_` 后按 RFC 8259 校验并保存原文（拒 `0x`/前导零/类型后缀），对象保序保重复键；覆盖 `let`/返回/实参/结构体字段/枚举载荷/`if`/`match` 分支与 `&Json`（`stringify(&{"a":1})` 可用）；非 Json 变量不隐式转换，无期望类型报 `LX0337`、非法值报 `LX0338`；新增 `ExprKind::JsonObject`、parser `json_object_ahead`、sema 期望分派、codegen `gen_json_literal`、`modnames` 递归改名；测试 `tests/core/json_literal.lx`、`examples/json_literal.lx`、`core_std::core_json_literal_match_expectation`；文档 JSON 设计稿 §6、教程 8.17.1、README 测试计数 1038（673+365，core_std 55）；Tree-sitter 高亮因与结构体字面量/块表达式 LR 歧义暂未适配（已记设计稿 §6 与待认领）；六条门禁全绿（52 套件） | doubao-agent | feat/json-literal | 12-16 | ``01e8cc3`` |
 | JSON 标准库 v1：`core/json.lx` 纯 lx 实现 RFC 8259 `parse`/`stringify`——`pub enum Json`（`Null`/`Bool`/`Number(str)` 保原文不截断/`Str`/`Array(Vec<Json>)`/`Object(Vec<(str, Json)>)` 保键序、重复键全部保留且 `get` 取最后一次）；解析支持空白/对象/数组/字符串转义与 UTF-16 代理对/UTF-8 校验/数字严格语法，错误 `JsonError{offset,msg}` + `describe`，嵌套上限 128；`stringify` 紧凑输出转义引号/反斜杠/控制字符；辅助 `Json::get`/`is_null`/`as_i64`/`as_f64`、`number_i64`/`number_f64`（NaN/±inf→null）；`CORE_FILES` 注册，refgen 收录 core 顶层 `pub fn` 并过滤私有 impl，参考手册重生成；测试 `tests/core/json.lx` + `core_std::core_json_parse_stringify_match_expectation`（并修 module 测试被 `core::json` 的 `mod json {` 误匹配）；文档：设计稿 `流星语言JSON设计-v1.md`、教程 8.17、README core 清单与测试计数 1034（670+364，core_std 54）；六条门禁全绿（52 套件） | loomy | `feat/json` | 12-16 | `4f83898` |
 | FFI 阶段 23：纯标量 struct 支持嵌套纯标量 struct 字段——`ffi_scalar_struct_ok` 递归检查嵌套非泛型 struct 字段（深度上限 16），覆盖按值传参/返回、容器元素、回调与变参额外实参；含 `str`/容器/引用字段仍 `LX0321`；新增 1 例（FFI 共 69 例）；阶段 23 设计稿、教程 23.7、DESIGN/FFI 总稿进展、`examples/ffi_nested_struct.lx`、`tests/core/ffi_nested_struct.lx`；六条门禁全绿（52 套件） | loomy | `feat/ffi-stage23` | 12-16 | `3e8ed1c` |
