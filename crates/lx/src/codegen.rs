@@ -3831,7 +3831,7 @@ static void lx_gc_pop_to(size_t top) {
 /* FFI 稿 P11：读取本线程 errno。`last_error()` 内建发射到这里；不做隐式捕获。 */
 static int32_t lx_ffi_last_error(void) {
 #if defined(_WIN32)
-    return (int32_t)_errno();
+    return (int32_t)(*_errno());
 #elif defined(__APPLE__)
     return (int32_t)(*__error());
 #else
@@ -21318,6 +21318,24 @@ mod tests {
         let prog = parse_program(&toks, &mut diags);
         assert!(diags.is_empty(), "语法错误：{diags:?}");
         generate(&prog)
+    }
+
+    /// Windows 的 `_errno()` 返回 `int*`（MinGW/MSVC 同），必须解引用后再转 i32：
+    /// 直接 `(int32_t)_errno()` 既把地址截断当 errno 返回（语义错），
+    /// 又在 MinGW 上触发 `-Wpointer-to-int-cast`（CI 单元测试把 warning 当失败）。
+    /// macOS/Linux 分支本来就解引用，这里锁住三分支形态一致。
+    #[test]
+    fn ffi_last_error_derefs_errno_pointer() {
+        let (c, d) = gen_c("fn main() { last_error() }");
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("return (int32_t)(*_errno());"),
+            "Windows 分支必须解引用 _errno()：未找到，实际 C：\n{c}"
+        );
+        assert!(
+            !c.contains("return (int32_t)_errno();"),
+            "不能再把 _errno() 指针直接转 int32：实际 C：\n{c}"
+        );
     }
 
     /// 站点编号由发射顺序决定，断言不应当耦合具体编号——这里按「语句内容」找

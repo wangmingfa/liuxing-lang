@@ -18,6 +18,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| fix(ci)：Windows「单元测试」挂 `closure_tail_unit_calls_are_emitted_as_statements`——根因 `lx_ffi_last_error()` 在 `_WIN32` 分支把 `_errno()` 指针直接 `(int32_t)` 转换，MinGW 报 `-Wpointer-to-int-cast`，测试把 warning 当失败；改解引用 `(int32_t)(*_errno())`，与其他平台一致 | workbuddy-agent | fix/ci-windows-errno-cast | 12-16 22:57 | `crates/lx/src/codegen.rs` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
