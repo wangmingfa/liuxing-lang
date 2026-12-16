@@ -5,14 +5,14 @@
 
 **硬规则见 [`AGENTS.md`](../AGENTS.md) 的「任务认领：别做别人已经在做的事」，这里只放清单和格式。**
 
-**当前 main**：`93c8d51`（12-15 22:30 核对；`git branch -r --no-merged origin/main` 为空，远端没有活着的开发分支）
+**当前 main**：`9203ceb`（12-16 10:20 核对；未并入的远端分支：`origin/wb/impl-key-impl`）
 
 **现状核对（12-15 18:55 实测）**
 
 - 主仓 `/Volumes/Data/Projects/liuxing-lang` 在 `main`，`git status --short` 0 行。
 - 僵尸分支：远端 `wb/*` 26 条 + 本地 `workbuddy` 已于 12-15 18:20 按「已并入 main / 无独有提交 / 无 worktree 占用」逐条验完删掉；当时保留的 `wb/func-update`（2 条独有提交）与 `wb/tutorial-trim`（worktree 占用）后来都合入了 main。
 - 活着的 worktree：`-doubao`（`a2aa33a`）、`-mapfor`（`wb/map-for`）、`-mapkey-doc`（`docs/mapkey-doc`）、`-match-short`（`wb/match-short`）、`-numpromo`（`wb/num-promo`）、`-struct-update`（`wb/struct-update`）、`-tuttrim`（`wb/tutorial-trim`）、`-vol`（`xiaobai/volatile-params`）、`-board`（旧看板分支 `a4a1082`，内容已被本条取代，可删）。这些分支都已并入 main，worktree 只是还停在旧提交。
-- 门禁基线（`93c8d51`）：`cargo test -p lx` 928 passed / 46 套件 / 0 failed；examples 80；docs `--verify-output` 0 失败、`reference --check` 一致、`lx fmt` / `cargo fmt` 干净；clippy 对同基底去行号多重集净增 0。
+- 门禁基线（`9203ceb`）：`cargo test -p lx` 931 passed / 46 套件 / 0 failed；examples 80；docs `--verify-output` 0 失败、`reference --check` 一致、`lx fmt` / `cargo fmt` 干净；clippy 对同基底去行号多重集净增 0。
 
 ## 进行中
 
