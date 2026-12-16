@@ -2108,17 +2108,39 @@ impl Checker {
         }
     }
 
-    /// P12：结构体能否按值跨 FFI——字段必须全是标量（含 `char`/`bool`/`f64`）或
-    /// 这些标量的定长数组；泛型、嵌套结构体、引用、容器一律拒绝（C 侧布局只有
-    /// 标量对齐一致，不在白名单里的布局不承诺）。
+    /// P12：结构体能否按值跨 FFI——字段必须全是标量（含 `char`/`bool`/`f64`）、
+    /// `Ptr<T>`、这些标量的定长数组或嵌套的纯标量 struct；泛型、含 `str`/容器字段、
+    /// 引用一律拒绝（C 侧布局只有白名单内的对齐一致）。
     fn ffi_scalar_struct_ok(&self, name: &str) -> bool {
+        self.ffi_scalar_struct_ok_depth(name, 0)
+    }
+
+    /// FFI 阶段 23：纯标量 struct 允许嵌套纯标量 struct 字段（深度上限 16 防递归）。
+    fn ffi_scalar_struct_ok_depth(&self, name: &str, depth: u8) -> bool {
+        if depth > 16 {
+            return false;
+        }
         let Some(s) = self.structs.get(name) else {
             return false;
         };
         if !s.generics.is_empty() {
             return false;
         }
-        s.fields.iter().all(|(_, t)| ffi_scalar_field_ok(t))
+        s.fields
+            .iter()
+            .all(|(_, t)| self.ffi_scalar_field_ok(t, depth))
+    }
+
+    fn ffi_scalar_field_ok(&self, t: &Ty, depth: u8) -> bool {
+        match t {
+            // FFI 阶段 15：字段放宽到 `Ptr<T>`；阶段 23：允许嵌套纯标量 struct。
+            Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float(FloatTy::F64) | Ty::Ptr(_) => true,
+            Ty::Array(inner, _) => self.ffi_scalar_field_ok(inner, depth),
+            Ty::Named { name, args } if args.is_empty() => {
+                self.ffi_scalar_struct_ok_depth(name, depth.saturating_add(1))
+            }
+            _ => false,
+        }
     }
 
     /// FFI 阶段 20：回调形参/C 返回函数指针形参白名单；depth 控制嵌套回调层数
@@ -2532,7 +2554,7 @@ impl Checker {
                         self.err_at(
                             "LX0321",
                             format!(
-                                "extern fn `{}` 的回调形参返回类型 `{}` 不支持（回调返回只支持标量、`()`、`Ptr<T>` 与纯标量 struct）",
+                                "extern fn `{}` 的回调形参返回类型 `{}` 不支持（回调返回只支持标量、`()`、`Ptr<T>`、`str` 与纯标量 struct）",
                                 f.name,
                                 cret.render()
                             ),
@@ -15843,15 +15865,6 @@ fn is_str_view(t: &Ty) -> bool {
 }
 
 /// P12 白名单字段类型：标量或标量的定长数组（不允许嵌套 struct/引用/容器）。
-fn ffi_scalar_field_ok(t: &Ty) -> bool {
-    match t {
-        // FFI 阶段 15：纯标量 struct 字段放宽到 `Ptr<T>`（C 侧 `void *`，布局等价于
-        // 指针字段，仍不可解引用/算术/下标）；数组递归检查元素。
-        Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float(FloatTy::F64) | Ty::Ptr(_) => true,
-        Ty::Array(inner, _) => ffi_scalar_field_ok(inner),
-        _ => false,
-    }
-}
 
 /// 诊断里给人看的形参名（没写名字就报序号）。
 fn type_name_hint(params: &[Param], i: usize) -> String {

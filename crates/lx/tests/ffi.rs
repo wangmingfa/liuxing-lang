@@ -3477,3 +3477,68 @@ fn main() {
     );
     assert_eq!(stdout_of(&out), "4\n6\n2\n6\nzero\nhello!\n");
 }
+
+// ---------------------------------------------------------------------------
+// 阶段 23：纯标量 struct 支持嵌套纯标量 struct 字段
+// ---------------------------------------------------------------------------
+
+const STAGE23_ADAPTER: &str = r#"#include <stdint.h>
+
+typedef struct S23Inner { int32_t a; int32_t b; } S23Inner;
+typedef struct S23Outer { S23Inner in; int32_t arr[2]; } S23Outer;
+
+S23Outer s23_make(int32_t x) {
+    S23Outer o;
+    o.in.a = x;
+    o.in.b = x + 1;
+    o.arr[0] = x * 2;
+    o.arr[1] = x * 3;
+    return o;
+}
+
+int32_t s23_sum(S23Outer o) {
+    return o.in.a + o.in.b + o.arr[0] + o.arr[1];
+}
+
+S23Outer s23_apply(S23Outer (*cb)(S23Outer), S23Outer o) { return cb(o); }
+"#;
+
+#[test]
+fn stage23_nested_scalar_struct_fields() {
+    let src = r#"struct Inner { a: i32, b: i32 }
+struct Outer { inner: Inner, arr: [i32; 2] }
+
+#[ffi(symbol = "s23_make")]
+extern fn make(x: i32): Outer;
+#[ffi(symbol = "s23_sum")]
+extern fn sum(o: Outer): i32;
+#[ffi(symbol = "s23_apply")]
+extern fn apply(cb: fn(Outer): Outer, o: Outer): Outer;
+
+fn bump(o: Outer): Outer {
+    let mut r = o
+    r.inner.a += 10
+    r.arr[1] += 1
+    r
+}
+
+fn main() {
+    let o = make(3)
+    println(o.inner.b)
+    println(o.arr[1])
+    println(sum(o))
+    let r = apply(bump, make(3))
+    println(r.inner.a)
+    println(r.arr[1])
+    println(sum(r))
+}
+"#;
+    let out = run_project("stage23_nested_struct", src, Some(STAGE23_ADAPTER), &[]);
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+    assert_eq!(stdout_of(&out), "4\n9\n22\n13\n10\n33\n");
+}
