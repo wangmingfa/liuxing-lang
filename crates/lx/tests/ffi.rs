@@ -441,7 +441,11 @@ void lx_ffi_box_add(void *p, int32_t d) { ((Box *)p)->x += d; }
 
 void lx_ffi_box_free(void *p) { free(p); }
 
-int32_t lx_ffi_sum_pt(int32_t x, int64_t y) { return (int32_t)((int64_t)x + y); }
+/* 阶段 12/P12：纯标量 struct 按值传参，C 侧签名必须与生成代码的
+   `extern int32_t lx_ffi_sum_pt(Pt a0)` 一致。SysV 下旧的「双标量」写法
+   碰巧靠寄存器拆分对齐才通过，Windows x64 的 struct 传参走指针会错位。 */
+typedef struct { int32_t x; int64_t y; } Pt;
+int32_t lx_ffi_sum_pt(Pt p) { return (int32_t)((int64_t)p.x + p.y); }
 
 void lx_ffi_sleep_ms(int64_t ms) {
     struct timespec ts;
@@ -3342,12 +3346,20 @@ fn main() {
 
 const STAGE21_ADAPTER: &str = r#"#include <stdint.h>
 
+/* Vec 形参回调按 `const int32_t*, int64_t` 两参数展开（生成代码同签名）。 */
 typedef int32_t (*S21VecCb)(const int32_t *, int64_t);
-typedef int32_t (*S21MutCb)(int32_t *, int64_t);
+/* 切片形参回调按 `lx_slice_i32`（`{void *data; int64_t len}`）struct 按值展开，
+   与生成代码 `int32_t (*)(lx_slice_i32)` 一致。旧的「指针 + 长度」两参数写法
+   在 SysV 下靠寄存器拆分碰巧对齐，Windows x64 的 struct-by-value 走指针会错位崩溃。 */
+typedef struct { void *data; int64_t len; } S21Slice;
+typedef int32_t (*S21SliceCb)(S21Slice);
 
 int32_t s21_call_vec(S21VecCb cb, const int32_t *p, int64_t n) { return cb(p, n); }
-int32_t s21_call_slice(S21VecCb cb, const int32_t *p, int64_t n) { return cb(p, n); }
-int32_t s21_call_mut(S21MutCb cb, int32_t *p, int64_t n) { return cb(p, n); }
+static S21Slice s21_slice_of(const int32_t *p, int64_t n) {
+    S21Slice s; s.data = (void *)p; s.len = n; return s;
+}
+int32_t s21_call_slice(S21SliceCb cb, const int32_t *p, int64_t n) { return cb(s21_slice_of(p, n)); }
+int32_t s21_call_mut(S21SliceCb cb, int32_t *p, int64_t n) { return cb(s21_slice_of(p, n)); }
 static S21VecCb s21_saved = 0;
 void s21_store(S21VecCb cb) { s21_saved = cb; }
 int32_t s21_call_saved(const int32_t *p, int64_t n) { return s21_saved ? s21_saved(p, n) : -1; }
