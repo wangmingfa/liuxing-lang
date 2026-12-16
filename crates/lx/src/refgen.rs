@@ -147,6 +147,11 @@ static BUILTIN_GLOBALS: &[BuiltinRow] = &[
         doc: "单调时钟（毫秒），适合计时。",
     },
     BuiltinRow {
+        name: "last_error",
+        sig: "last_error(): i32",
+        doc: "读取本线程最近一次 C 调用的 errno（FFI 稿 P11，不做隐式捕获）。",
+    },
+    BuiltinRow {
         name: "utc_iso",
         sig: "utc_iso(): str",
         doc: "UTC 时间 ISO-8601 字符串。",

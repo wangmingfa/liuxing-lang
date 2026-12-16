@@ -48,7 +48,11 @@ pub struct FnDecl {
     pub generics: Vec<GenericParam>,
     pub params: Vec<Param>,
     pub ret: Option<Type>,
-    pub body: Block,
+    /// `extern fn` 的外部函数声明：无函数体（FFI 稿 v1.2，P1=A）。
+    /// 为 true 时 `body` 必为 `None`，且只能出现在顶层。
+    pub is_extern: bool,
+    /// 函数体；`extern fn` 为 `None`（对齐 `Method.body` 的同类处理）。
+    pub body: Option<Block>,
 }
 
 #[derive(Debug, Clone)]
@@ -58,6 +62,41 @@ pub struct Attr {
     /// 属性参数；目前只有 `#[derive(Eq, Ord, Display)]` 使用，
     /// 其它属性（`#[test]` 等）恒为空。
     pub args: Vec<String>,
+    /// `#[ffi(...)]` 的键值实参（FFI 稿 v1.2 阶段 1b）。保留标量/列表两种
+    /// 书写形态：`symbol = "abs"` 是 `FfiVal::Str`，`borrow = ["s"]` 是
+    /// `FfiVal::List`，由语义层按每个键的约定分别校验（`symbol` 只收标量，
+    /// `borrow`/`owned` 只收列表）。其它属性恒为空。
+    pub kv: Vec<(String, FfiVal)>,
+}
+
+/// `#[ffi(...)]` 的一个实参值：字符串标量或字符串列表。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FfiVal {
+    Str(String),
+    List(Vec<String>),
+}
+
+impl Attr {
+    /// 取某个键的列表值（`key = [...]`）；标量或未写返回 None。
+    pub fn kv_list(&self, key: &str) -> Option<&[String]> {
+        self.kv.iter().find_map(|(k, v)| match v {
+            FfiVal::List(vals) if k == key => Some(vals.as_slice()),
+            _ => None,
+        })
+    }
+
+    /// 取字符串标量键的值（`key = "..."`）；写成列表或未写返回 None。
+    pub fn kv_str(&self, key: &str) -> Option<&str> {
+        self.kv.iter().find_map(|(k, v)| match v {
+            FfiVal::Str(s) if k == key => Some(s.as_str()),
+            _ => None,
+        })
+    }
+
+    /// 是否存在某个键（不论标量还是列表）。
+    pub fn has_kv(&self, key: &str) -> bool {
+        self.kv.iter().any(|(k, _)| k == key)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -911,7 +950,11 @@ fn dump_fn(d: &mut Dumper, depth: usize, f: &FnDecl) {
         };
         d.line(depth + 1, format!("Param {what}"));
     }
-    dump_block(d, depth + 1, &f.body);
+    match &f.body {
+        Some(b) => dump_block(d, depth + 1, b),
+        // `extern fn` 没有函数体，dump 里显式标出来
+        None => d.line(depth + 1, "extern 声明（无函数体）".to_string()),
+    }
 }
 
 fn dump_block(d: &mut Dumper, depth: usize, b: &Block) {

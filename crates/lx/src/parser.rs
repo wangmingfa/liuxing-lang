@@ -367,6 +367,8 @@ impl Parser<'_, '_> {
                 | Tok::Unsafe
                 | Tok::Hash
                 | Tok::Fn
+                // `extern fn`：项恢复要把它当项起点，否则声明里出错会跳过整项
+                | Tok::Extern
                 | Tok::Struct
                 | Tok::Enum
                 | Tok::Trait
@@ -482,7 +484,7 @@ impl Parser<'_, '_> {
                 ));
                 Err(PErr { span })
             }
-            Tok::Fn | Tok::Async | Tok::Blocking => {
+            Tok::Fn | Tok::Async | Tok::Blocking | Tok::Extern => {
                 self.check_fn_attrs(&attrs)?;
                 Ok(Item::Fn(self.fn_decl(is_pub, attrs)?))
             }
@@ -680,7 +682,100 @@ impl Parser<'_, '_> {
                     return Err(PErr { span });
                 }
                 self.expect(Tok::RBracket, "`]`")?;
-                out.push(Attr { span, name, args });
+                out.push(Attr {
+                    span,
+                    name,
+                    args,
+                    kv: Vec::new(),
+                });
+            } else if name == "ffi" {
+                // `#[ffi(abi = "c", symbol = "abs", borrow = ["s"], owned = ["p"])]`
+                // ——FFI 稿 v1.2 阶段 1b，P1=A。只认 `key = 值`，值必须是字符串字面量
+                // 或字符串字面量数组；键不校验语义（交 sema，便于集中报未知键）。
+                if !self.eat(&Tok::LParen) {
+                    self.diags.push(Diag::new(
+                        "LX0320",
+                        "`#[ffi(...)]` 需要括号里的键值实参，如 `#[ffi(symbol = \"abs\", borrow = [\"s\"])]`",
+                        span,
+                    ));
+                    return Err(PErr { span });
+                }
+                let mut kv: Vec<(String, crate::ast::FfiVal)> = Vec::new();
+                loop {
+                    if self.eat(&Tok::RParen) {
+                        break;
+                    }
+                    let key = self.ident("ffi 参数名")?;
+                    self.expect(Tok::Eq, "`=`")?;
+                    let val = if self.eat(&Tok::LBracket) {
+                        let mut vals = Vec::new();
+                        loop {
+                            if self.eat(&Tok::RBracket) {
+                                break;
+                            }
+                            match self.tok().clone() {
+                                Tok::Str(v) => {
+                                    vals.push(v);
+                                    self.bump();
+                                }
+                                _ => {
+                                    self.diags.push(Diag::new(
+                                        "LX0320",
+                                        "`#[ffi(...)]` 的列表元素必须是字符串字面量",
+                                        self.span(),
+                                    ));
+                                    return Err(PErr { span });
+                                }
+                            }
+                            if self.eat(&Tok::Comma) {
+                                continue;
+                            }
+                            self.expect(Tok::RBracket, "`]`")?;
+                            break;
+                        }
+                        crate::ast::FfiVal::List(vals)
+                    } else {
+                        match self.tok().clone() {
+                            Tok::Str(v) => {
+                                self.bump();
+                                crate::ast::FfiVal::Str(v)
+                            }
+                            _ => {
+                                self.diags.push(Diag::new(
+                                    "LX0320",
+                                    format!("`#[ffi({key} = ...)]` 的值必须是字符串或字符串数组"),
+                                    self.span(),
+                                ));
+                                return Err(PErr { span });
+                            }
+                        }
+                    };
+                    if kv.iter().any(|(k, _)| *k == key) {
+                        self.diags.push(Diag::new(
+                            "LX0320",
+                            format!("`#[ffi(...)]` 的键 `{key}` 重复了"),
+                            span,
+                        ));
+                        return Err(PErr { span });
+                    }
+                    kv.push((key, val));
+                    if self.eat(&Tok::Comma) {
+                        // 允许尾逗号：`#[ffi(symbol = "abs",)]`
+                        if self.eat(&Tok::RParen) {
+                            break;
+                        }
+                        continue;
+                    }
+                    self.expect(Tok::RParen, "`)`")?;
+                    break;
+                }
+                self.expect(Tok::RBracket, "`]`")?;
+                out.push(Attr {
+                    span,
+                    name,
+                    args: Vec::new(),
+                    kv,
+                });
             } else {
                 if !self.at(&Tok::RBracket) {
                     let span = self.span();
@@ -710,6 +805,7 @@ impl Parser<'_, '_> {
                     span,
                     name,
                     args: Vec::new(),
+                    kv: Vec::new(),
                 });
             }
             // 属性与被标注项可以隔一个换行：`#[test]` 自己占一行是惯用写法
@@ -722,9 +818,19 @@ impl Parser<'_, '_> {
 
     fn fn_decl(&mut self, is_pub: bool, attrs: Vec<Attr>) -> PResult<FnDecl> {
         let span = self.span();
+        // `extern fn`（FFI 稿 v1.2 P1=A）：外部函数声明，没有函数体。
+        // 写在 `fn` 之前；extern 不与 async/blocking 叠加（那是 C 函数，不挂 lx 运行时）。
+        let is_extern = self.eat(&Tok::Extern);
         let is_async = self.eat(&Tok::Async);
         let is_blocking = self.eat(&Tok::Blocking);
         self.expect(Tok::Fn, "`fn`")?;
+        if is_extern && (is_async || is_blocking) {
+            self.diags.push(Diag::new(
+                "LX0317",
+                "`extern fn` 不能和 `async`/`blocking` 一起用：外部函数由 C 实现，不走 lx 运行时",
+                span,
+            ));
+        }
         let name = self.ident("函数名")?;
         let generics = self.generics()?;
         let params = self.params()?;
@@ -733,8 +839,33 @@ impl Parser<'_, '_> {
         } else {
             None
         };
+        // `separators()` 会把 `;` 当普通分隔符吃掉，所以分号必须在这里先探测，
+        // 否则合法的 `extern fn f(): i32;` 会被误判成缺分号。
+        let had_semi = {
+            let mut k = 0;
+            while matches!(self.tok_at(k), Tok::Newline) {
+                k += 1;
+            }
+            matches!(self.tok_at(k), Tok::Semi)
+        };
         self.separators();
-        let body = self.block()?;
+        // 外部声明以 `;` 结尾、不读块；普通函数必须有体。
+        let body = if is_extern {
+            if !had_semi {
+                self.diags.push(Diag::new(
+                    "LX0316",
+                    format!("`extern fn {name}` 是声明，结尾要写 `;`，不能带函数体"),
+                    self.span(),
+                ));
+                // 容错：把误写的函数体吃掉，避免整文件解析连锁失败。
+                if self.at(&Tok::LBrace) {
+                    let _ = self.block();
+                }
+            }
+            None
+        } else {
+            Some(self.block()?)
+        };
         Ok(FnDecl {
             span,
             is_pub,
@@ -745,6 +876,7 @@ impl Parser<'_, '_> {
             generics,
             params,
             ret,
+            is_extern,
             body,
         })
     }

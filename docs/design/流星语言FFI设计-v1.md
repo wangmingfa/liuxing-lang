@@ -4,7 +4,11 @@
 > 文中的 Liuxing 片段一律标 `text`，C 片段标 `c`，TOML / JS 片段各自标注，都不参与 `lx check` 的编译校验（门禁会跳过没有 `lx` 围栏的文件）。
 > 现状基线：v1.1 修订（2026-12-16）实测于 `main` HEAD `c827bb1`；文中的条数、参数位置、flag 取值都是当次读数，仓库与 MoonUI 都会变，实现前请重新核。
 > v1 初稿的行号取自某个未注明的中间提交（与 `230cdcc` 也对不上），本轮已按 `c827bb1` 全部重测并替换。
+> **v1.2 决议落地（2026-12-16，HEAD `1e83dc9`）**：作者已逐条拍板 P1–P15，结论见 §8 表「决议」列；本轮把建议转成决议、配置节名按作者意见由 `[[native]]` 改为 `[[ffi]]`（与 `#[ffi]` 属性对应），并化解 §9 的口径冲突——FFI 阶段 0 独立推进，lxui 稿第 95 行「别开 FFI 阶段 0」那条备注对纯 FFI 工作不作数。文中「待拍板」「建议」字样除历史叙述外均已被决议覆盖。
 > 定位：本稿承接「系统接口分层设计 v1」明确留给 FFI 的位置（该稿第 149 行「本稿只定句柄归属；ABI/所有权/线程注册另立设计稿」）。
+>
+> **实现进展（2026-12-16，`feat/ffi`）**：阶段 0 构建配置基建、阶段 1（`extern fn` 无函数体、`#[ffi(...)]` 属性解析与校验、`symbol`/ABI 映射、P13 声明去重）与阶段 2（`Ptr<T>`、P4-B 字符串 `char* + len`、P9 调用期 keep、P10 owned move、P11 `FfiError`/`last_error()`、P12 纯标量 struct、P15 阻塞期停世协议）已实现并有回归测试（`crates/lx/tests/ffi.rs`）与教程 23 章；阶段 3（闭包/函数指针、线程注册、外部线程回调）按本稿约定另行出设计稿，尚未实现。
+
 
 ## 0. 结论摘要
 
@@ -110,7 +114,7 @@ extern "c" fn c_send_key_in_window(
 
 ### 3.1 声明（贴 MoonBit，收敛进属性）
 
-设计提案（待拍板 P1）：
+声明形态（P1 已拍板 A：`#[ffi(...)] extern fn` 统一属性）：
 
 ```text
 #[ffi(abi = "c", symbol = "moonui_native_send_key",
@@ -128,7 +132,7 @@ extern fn send_key(title: &str, key: &str, mods: i32, down: i32) -> i32;
 
 ### 3.2 所有权契约属性（关键，需拍板 P2）
 
-| 属性 | 语义 | 落地强度（待定） |
+| 属性 | 语义 | 落地强度（P2 已拍板 A：v1 弱落地，文档+lint） |
 | --- | --- | --- |
 | `borrow = [names...]` | C 侧只读借用、不保存指针；不转移所有权，调用后 lx 仍持有 | 弱：纯文档 + lint；强：sema 据此放宽 `&str` 借用检查 |
 | `owned = [names...]` | 所有权移交 C 侧，lx 不再释放；可传 `Ptr<T>`（规格见 §8.1 P8） | 强：sema 标记该参数「已移动」，与现有 move 语义一致（细则见 P10） |
@@ -167,7 +171,7 @@ extern fn send_key(title: &str, key: &str, mods: i32, down: i32) -> i32;
 - **方案 A（整体传 `lx_str`）**：C 侧收到 `lx_str{const char* data; int64_t len;}`。优点改起来最简单（一个结构体值）；缺点要求 C 侧按 lx 的 ABI 读这个结构，通用性差，只适合专门给 lx 写的 C 库。
 - **方案 B（拆 `char* + len` 两段）**：`#[ffi(..., borrow = ["title"])]` 时按 `lx_str` 拆成两个 C 实参（如 MoonUI 的 `title, title_len`）。优点通用，能接任意按长度取字符串的 C API；缺点要在 codegen 里约定「哪些参数对是 buffer/len」，签名与实参的对应关系要固定规则（建议：**紧随其后的下一个形参即 len**，且类型必须是整型）。
 
-**建议 v1 先做 B，A 作为可选优化后置**（本稿初期曾建议先 A，v1.1 修正）。MoonUI 自有代码实测 464 处 `extern "c" fn` 几乎全是 `Bytes + len` 两段式，「C 侧愿意 include lx 私有 ABI 头」是少数场景；先 B 才能在阶段 1 就接真实的第三方 C 库。
+**P4 已拍板：B 先做，A 作为可选优化后置**（本稿初期曾建议先 A，v1.1 修正，拍板确认）。MoonUI 自有代码实测 464 处 `extern "c" fn` 几乎全是 `Bytes + len` 两段式，「C 侧愿意 include lx 私有 ABI 头」是少数场景；先 B 才能在阶段 1 就接真实的第三方 C 库。
 
 **方案 B 的语义代价（v1.1 补）**：一个 lx 形参对应**两个** C 实参，这会打破三处现有假设：
 1. **arity 检查**：`sema.rs:6214` 是 `args.len() != params.len()`，B 下必须改为「按 ABI 展开后的实参数」计数；
@@ -208,28 +212,28 @@ extern fn send_key(title: &str, key: &str, mods: i32, down: i32) -> i32;
 
 ### 6.3 配置模型：cfg 谓词 + base/per-target 分层合并
 
-在 `lx.toml` 新增一节（属性名待拍板 P5，这里用 `[[native]]` 示意）。
+在 `lx.toml` 新增一节（P5 已拍板用 `[[ffi]]`，与 `#[ffi]` 属性对应）。
 
-**前置：当前 manifest 解析器读不了下面这份配置。** `manifest.rs::parse`（`:204`）是私手写的逐行 `key = "value"`；`unquote` 只剥引号，`parse_inline_table`（`:528`）只认 `{k = v}`。因此 `cflags = ["-std=c99"]` 会**不报错地**被读成字面字符串 `["-std=c99"]`，而 `[native.build.target."cfg(os=macos)"]` 这种带引号的嵌套表名根本不支持。阶段 0 要么换用真的 TOML 解析器，要么在现有解析器上加「数组字面量 + 带引号表名」两段；这笔账没算进去的话，§9「阶段 0 是纯增益前置」不成立。
+**前置：当前 manifest 解析器读不了下面这份配置。** `manifest.rs::parse`（`:204`）是私手写的逐行 `key = "value"`；`unquote` 只剥引号，`parse_inline_table`（`:528`）只认 `{k = v}`。因此 `cflags = ["-std=c99"]` 会**不报错地**被读成字面字符串 `["-std=c99"]`，而 `[ffi.build.target."cfg(os=macos)"]` 这种带引号的嵌套表名根本不支持。阶段 0 要么换用真的 TOML 解析器，要么在现有解析器上加「数组字面量 + 带引号表名」两段；这笔账没算进去的话，§9「阶段 0 是纯增益前置」不成立。
 
 ```toml
-[[native]]                       # 一组 FFI 绑定 + 可选 C 源
-source = "native/adapter.c"
+[[ffi]]                          # 一组 FFI 绑定 + 可选 C 源（P5 定名，与 #[ffi] 对应）
+source = "ffi/adapter.c"
 
-[native.build]
+[ffi.build]
 cflags  = ["-std=c99", "-Wall"]
 ldflags = ["-lm"]
 
-[native.build.target."cfg(os=macos)"]
+[ffi.build.target."cfg(os=macos)"]
 cflags  = ["-framework", "Cocoa", "-framework", "Metal"]   # 追加
 
-[native.build.target."cfg(os=linux)"]
+[ffi.build.target."cfg(os=linux)"]
 ldflags = ["-lgtk-4", "-lcairo"]                           # 追加
 
-[native.build.target."cfg(os=windows)"]
+[ffi.build.target."cfg(os=windows)"]
 ldflags = ["user32.lib", "gdi32.lib"]                       # 形态不同
 
-[native.build.target."cfg(os=macos, arch=aarch64)"]
+[ffi.build.target."cfg(os=macos, arch=aarch64)"]
 cflags = ["-arch", "arm64"]                                 # 更具体的命中优先
 ```
 
@@ -301,23 +305,25 @@ BuildSpec {
 
 ## 8. 必须作者拍板的问题汇总
 
-| 编号 | 问题 | 选项 | 建议 |
+作者已于 2026-12-16 逐条拍板，下表「决议」列即最终口径（不再是建议）；实现照此执行，改口径需重新拍板。
+
+| 编号 | 问题 | 选项 | 决议（2026-12-16 拍板） |
 | --- | --- | --- | --- |
-| P1 | 语法形态 | A) `#[ffi(...)] extern fn` 统一属性；B) MoonBit 式独立 `#borrow` + `extern "c"` | A（复用属性体系） |
-| P2 | `borrow` 落地强度 | A) 弱（文档+lint，v1）；B) 强（sema 豁免借用检查） | A 先行，B 后置 |
-| P3 | bool 表示 | A) 映射 `int` 并归一化 0/1；B) C `bool`（`<stdbool.h>`） | **已定：B**（v1.1 改）。后端本来就发 `bool`，struct 字段实测也是 `bool`；选 A 会造出两套约定并撞 P12 |
-| P4 | 字符串传法 | A) 整体 `lx_str`；B) 拆 `char* + len` | **已定：B 先做、A 后置可选**（v1.1 统一口径，§5.1 与本节已对齐；v1 初稿此处写「A 先做」，与 §5.1 矛盾） |
-| P5 | 配置节名/形状 | `[[native]]` + `[native.build.target]` 等，属性名可换 | 先定结构，名可议 |
-| P6 | MSVC 支持 | v1 只 GCC/clang；或 v1 含 MSVC | 只 GCC/clang，Windows 走 MinGW/Clang-Cl |
-| P7 | 错误映射 | FFI 失败 → `Result` 还是 `panic` | 贴「Result 为主」，由包装函数决定；细则拆解见 P11 |
-| P8 | 指针/句柄类型表示 | A) 新 `Ptr<T>` 不透明句柄；B) `u64` 承载；C) `#[ffi]` 内隐式 `void*` | **已定：A**。语法复用泛型路径（parser 零改动），`Ty::Ptr` 独立；完整规格见 §8.1 |
-| P9 | `borrow` 实参的调用期 GC 根 | A) 调用点自动压根；B) sema 拒绝非变量实参 | **v1.1 重写，见 §8.1**。原论证有误：`lx_gc_scope_push` 不产生根，临时值在块内已被 `lx_gc_new` 的 `lx_gc_keep` 兜住 |
-| P10 | `owned` 与 move/`defer` 边界 | 见 §8.1 四个子问题 | 按已移动处理、拒 Copy、复用 `LX0201`、禁双重释放 |
-| P11 | FFI 错误映射细则 | 见 §8.1 四行表 | 不自动映射返回码；`NULL`→`Option<Ptr<T>>`；标准 `FfiError` |
-| P12 | struct/枚举按值跨 FFI | A) 只允许纯标量字段；B) 一律禁止 | A（布局天然与 C 一致，见 §8.1） |
-| P13 | `extern fn` 可见性与符号去重 | 见 §8.1 四行表 | 沿用可见性规则；按 symbol 去重；异签名同符号报错 |
-| P14 | GC 口径裁决（P2 的前提） | 以 DESIGN（非移动 tracing）为准 / 以资源规范为准 | **已定：以 DESIGN 为准**，已改资源规范那行措辞（§1.4） |
-| P15 | FFI 阻塞期的 GC 停世协议（**v1.1 新增**） | 见 §8.1 | 阻塞进 C 前必须让本线程退出 `others` 计数 |
+| P1 | 语法形态 | A) `#[ffi(...)] extern fn` 统一属性；B) MoonBit 式独立 `#borrow` + `extern "c"` | **A**：统一 `#[ffi(...)] extern fn`，复用属性体系（原建议即 A） |
+| P2 | `borrow` 落地强度 | A) 弱（文档+lint，v1）；B) 强（sema 豁免借用检查） | **A 弱落地先行**（文档+lint，不进 sema），B 后置 |
+| P3 | bool 表示 | A) 映射 `int` 并归一化 0/1；B) C `bool`（`<stdbool.h>`） | **B**：C `bool`。后端本来就发 `bool`，struct 字段实测也是 `bool`；选 A 会造出两套约定并撞 P12（v1.1 已定，拍板确认） |
+| P4 | 字符串传法 | A) 整体 `lx_str`；B) 拆 `char* + len` | **B 先做、A 后置可选**（拍板确认；§5.1 与本节已对齐） |
+| P5 | 配置节名/形状 | `[[native]]` / `[[ffi]]` + `[*.build.target]` 等 | **`[[ffi]]` 系列**（作者 2026-12-16 改：用 `ffi` 与 `#[ffi]` 属性对应，不用稿子原建议的 `native`）。结构照 §6.3，只换节名 |
+| P6 | MSVC 支持 | v1 只 GCC/clang；或 v1 含 MSVC | **只 GCC/clang**，Windows 走 MinGW/Clang-Cl；保留 `--target` 前缀与 `--sysroot` 入口（原建议即此） |
+| P7 | 错误映射 | FFI 失败 → `Result` 还是 `panic` | **不自动映射，由包装函数决定**（贴 Result 为主）；细则见 P11（原建议即此） |
+| P8 | 指针/句柄类型表示 | A) 新 `Ptr<T>` 不透明句柄；B) `u64` 承载；C) `#[ffi]` 内隐式 `void*` | **A**：`Ty::Ptr` 独立、parser 零改动；完整规格见 §8.1（v1.1 已定，拍板确认） |
+| P9 | `borrow` 实参的调用期 GC 根 | A) 调用点自动压根；B) sema 拒绝非变量实参 | **A+C**：调用点压根（视图跨块时），且与 P15 叠加——keep 必须在 `blocking_enter` 之前（§8.1 v1.1 重写） |
+| P10 | `owned` 与 move/`defer` 边界 | 见 §8.1 四个子问题 | **全套**：按已移动处理、拒 Copy、复用 `LX0201`、禁双重释放（原建议即此） |
+| P11 | FFI 错误映射细则 | 见 §8.1 四行表 | **全套**：不自动映射返回码；`NULL`→`Option<Ptr<T>>`；标准 `FfiError`；`last_error()` 读 errno（原建议即此） |
+| P12 | struct/枚举按值跨 FFI | A) 只允许纯标量字段；B) 一律禁止 | **A**：只允许字段全为标量/定长数组的 struct 按值传，其余 sema 拒绝并提示 `Ptr<T>`（原建议即此） |
+| P13 | `extern fn` 可见性与符号去重 | 见 §8.1 四行表 | **全套**：沿用可见性；按 symbol 去重；异签名同符号报错；缺省用 lx 函数名；形参名校验 `LX0319`；borrow/owned 互斥（原建议即此） |
+| P14 | GC 口径裁决（P2 的前提） | 以 DESIGN（非移动 tracing）为准 / 以资源规范为准 | **以 DESIGN 为准**（v1.1 已裁决落地，§1.4；拍板确认） |
+| P15 | FFI 阻塞期的 GC 停世协议（v1.1 新增） | 见 §8.1 | **C+A**：codegen 在每次 extern 调用外包 `blocking_enter/exit`（C），enter 内部改走 `mark_waiter`（A）；borrow 实参 keep 在 enter 之前；同步改 DESIGN §24.8 |
 
 ### 8.1 本轮新增空白的选项与后果
 
@@ -468,11 +474,13 @@ DESIGN 把 `lx_gc_blocking_enter/exit` 当成「阻塞线程不被 GC 等待」�
 - **阶段 2（字符串/指针 + 所有权）**：先落 **P8 `Ptr<T>`**（§3.2/§4 的表要等它）→ 字符串传法（B 为主、A 可选）+ NUL 终止约定 → P9 调用期根保护（视图跨块 + 返回值窗口）→ **P15 阻塞期停世协议**（阶段 1 的同步 C 调用已经会踩）→ `borrow`/`owned` 契约 + P10 边界 → P11 错误映射 → P12 struct 白名单 → 托管内存 `defer` 释放落地。
 - **阶段 3（DESIGN §23.1/23.3/23.5 三待定）**：闭包/函数指针/线程注册，单独出设计稿。
 
-**如果只先做一件**：做阶段 0 的 target 配置基建——它不依赖任何 ABI 决策，且是后续每个平台 FFI 的前提。**但「纯增益」要加个限定**：manifest 解析器要扩（数组 + 嵌套引号表名），且 TASKS.md 第 94 行已有一条相反的口径——「未定之前…也不要开 FFI 阶段 0 的构建配置改动（会撞 `main.rs` 五处写死的 cc / link flag）」。两条建议冲突，开工前要在看板上对齐：要么先认领「构建配置抽取」这条，要么把阶段 0 排到 lxui 四条拍板之后。
+**如果只先做一件**：做阶段 0 的 target 配置基建——它不依赖任何 ABI 决策，且是后续每个平台 FFI 的前提。**但「纯增益」要加个限定**：manifest 解析器要扩（数组 + 嵌套引号表名），且要在 `BuildSpec` 收拢时理顺 `main.rs` 里写死的 cc / link flag。
+
+**口径冲突已解决（2026-12-16 作者拍板）**：lxui 复刻稿曾在待决备注里写「未定之前…不要开 FFI 阶段 0 的构建配置改动」，那是针对 **lxui 复刻**的拍板前提；本次是**纯 FFI 工作**，与该前提无关。作者已拍板 FFI 阶段 0 独立推进、那条备注对本次不作数，并在 lxui 稿同步注明（避免两处口径打架）。
 
 ## 10. 测试与验证策略
 
-- **配置基建**：同一份 `[[native]]` 配置在 `os=macos/linux/windows` 下解析出的 `cflags/ldflags` 断言；改 flag 后缓存键变化、触发重编的回归。
+- **配置基建**：同一份 `[[ffi]]` 配置在 `os=macos/linux/windows` 下解析出的 `cflags/ldflags` 断言；改 flag 后缓存键变化、触发重编的回归。
 - **ABI 映射**：每类定宽整数往返一个 C 函数；bool 0/1 归一化；字符串 A/B 两种传法各一个用例。
 - **所有权**：`owned` 参数后 lx 侧不可再访问（move 语义）；`borrow` 参数调用后底层缓冲仍可用；未标注指针被拒。
 - **平台**：本地 clang + `CC=gcc-14` 各跑一遍（AGENTS.md 提示 GCC/clang 对 C99 宽容度不同）；CI 的 ubuntu/windows/macOS 三平台兜底。
@@ -487,7 +495,7 @@ DESIGN 把 `lx_gc_blocking_enter/exit` 当成「阻塞线程不被 GC 等待」�
 
 - TASKS.md FFI 条（P3，「大」）已含 MoonBit 蓝本备注；本稿是该条目「设计先行」要求的产出，**不另立条目、不改动看板**。
 - 本稿把条目的「先定 ABI、裸指针所有权、线程注册协议」展开为可执行骨架，并新增一条条目此前没强调的前置项：**跨平台编译配置基建**（§6）。
-- 实现开工前，若 §8 的 P1–P15 有拍板结论，先把结论回填进本稿与 TASKS.md 备注，再动代码；其中 **P8（`Ptr<T>`）、P14（GC 口径）、P15（阻塞协议）建议先行**——它们分别决定 §3/§4 的写法、P2 的论证基础和阶段 1 能否跑通。
+- 实现开工前的拍板已完成（2026-12-16）：P1–P15 结论已回填本稿 §8「决议」列与 TASKS.md FFI 条备注；阶段 0+1 由作者拍板一并推进。**P15（阻塞协议）与阶段 1 的同步 C 调用捆绑落地**——它决定阶段 1 在多线程 + GC 触发时能否跑通，不能拖到阶段 2。
 
 ## 附录 A：本轮取证来源
 

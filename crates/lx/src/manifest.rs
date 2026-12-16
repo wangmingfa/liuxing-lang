@@ -103,6 +103,8 @@ pub struct Manifest {
     pub bins: Vec<Bin>,
     /// 依赖别名 -> 目录与版本要求
     pub deps: BTreeMap<String, DepSpec>,
+    /// `[[ffi]]` 绑定（FFI 阶段 0；配置节名 P5 定为 ffi）
+    pub ffi: Vec<crate::buildcfg::FfiEntry>,
 }
 
 impl Manifest {
@@ -220,6 +222,8 @@ pub fn parse(text: &str, path: &str, dir: &str) -> Result<Manifest, ManifestErro
             let name = line[2..line.len() - 2].trim().to_string();
             if name == "bin" {
                 m.bins.push(Bin::default());
+            } else if name == "ffi" {
+                m.ffi.push(crate::buildcfg::FfiEntry::default());
             }
             section = format!("[[{name}]]");
             continue;
@@ -426,6 +430,67 @@ pub fn parse(text: &str, path: &str, dir: &str) -> Result<Manifest, ManifestErro
                     },
                 );
             }
+            // FFI 阶段 0：`[[ffi]]` / `[ffi.build]` / `[ffi.build.target."cfg(...)"]`。
+            // 解析失败用 LX0280（ffi 配置专用），不污染既有的 LX0278 语义。
+            s if s == "[[ffi]]" || s.starts_with("ffi.") || s == "ffi" => {
+                let Some(e) = m.ffi.last_mut() else {
+                    return Err(ManifestError::new(
+                        "LX0280",
+                        path,
+                        format!("第 {} 行 `{section}` 出现在任何 `[[ffi]]` 之前", lineno + 1),
+                    ));
+                };
+                let is_target = section.contains(".target.");
+                if key == "source" && !is_target {
+                    e.source = Some(join_dir(dir, &val));
+                } else if key == "cflags" || key == "ldflags" {
+                    let arr = parse_array(v.trim()).ok_or_else(|| {
+                        ManifestError::new(
+                            "LX0280",
+                            path,
+                            format!(
+                                "第 {} 行 `{key}` 必须是字符串数组，如 `[\"-Wall\", \"-O2\"]`：{v}",
+                                lineno + 1
+                            ),
+                        )
+                    })?;
+                    if is_target {
+                        // 从节名里抠出 cfg 谓词：`ffi.build.target."cfg(...)"`。
+                        let pred = extract_cfg_pred(&section).ok_or_else(|| {
+                            ManifestError::new(
+                                "LX0280",
+                                path,
+                                format!("第 {} 行 target 节名缺 cfg 谓词：{section}", lineno + 1),
+                            )
+                        })?;
+                        let slot = match e.targets.iter().position(|(p, _, _)| p == &pred) {
+                            Some(i) => i,
+                            None => {
+                                e.targets.push((pred.clone(), Vec::new(), Vec::new()));
+                                e.targets.len() - 1
+                            }
+                        };
+                        if key == "cflags" {
+                            e.targets[slot].1 = arr;
+                        } else {
+                            e.targets[slot].2 = arr;
+                        }
+                    } else if key == "cflags" {
+                        e.cflags = arr;
+                    } else {
+                        e.ldflags = arr;
+                    }
+                } else {
+                    return Err(ManifestError::new(
+                        "LX0280",
+                        path,
+                        format!(
+                            "第 {} 行 `{section}` 的字段 `{key}` 不认识（只认 source / cflags / ldflags）",
+                            lineno + 1
+                        ),
+                    ));
+                }
+            }
             _ => {}
         }
     }
@@ -559,6 +624,58 @@ fn inline_pair(text: &str) -> Option<(String, String)> {
     }
     let (k, v) = t.split_once('=')?;
     Some((unquote(k.trim()), unquote(v.trim())))
+}
+
+/// 解析字符串数组字面量 `["a", "b"]` → `["a", "b"]`。空数组合法。
+/// 只接受字符串元素；非数组或非字符串返回 None（调用方报 LX0280）。
+fn parse_array(text: &str) -> Option<Vec<String>> {
+    let t = text.trim();
+    let inner = t.strip_prefix('[')?.strip_suffix(']')?;
+    if inner.trim().is_empty() {
+        return Some(Vec::new());
+    }
+    let mut out = Vec::new();
+    let mut buf = String::new();
+    let mut in_str = false;
+    let mut escaped = false;
+    for ch in inner.chars() {
+        match ch {
+            '\\' if in_str && !escaped => {
+                escaped = true;
+                buf.push(ch);
+            }
+            '"' if !escaped => {
+                in_str = !in_str;
+                buf.push(ch);
+            }
+            ',' if !in_str => {
+                out.push(unquote(buf.trim()));
+                buf.clear();
+            }
+            _ => {
+                escaped = false;
+                buf.push(ch);
+            }
+        }
+    }
+    if !in_str && !buf.trim().is_empty() {
+        out.push(unquote(buf.trim()));
+    }
+    if in_str {
+        return None;
+    }
+    // 逐项确认原本是带引号的字符串（unquote 会把裸词也剥出来，这里要拒绝）
+    if out.iter().any(|s| s.is_empty()) {
+        return None;
+    }
+    Some(out)
+}
+
+/// 从 `[ffi.build.target."cfg(os=macos)"]` 里抠出 `cfg(os=macos)`。
+fn extract_cfg_pred(section: &str) -> Option<String> {
+    let i = section.find(".target.")? + ".target.".len();
+    let rest = section[i..].trim();
+    Some(unquote(rest))
 }
 
 /// 去掉行尾注释；引号里的 `#` 不算注释。
@@ -884,6 +1001,45 @@ mod tests {
         // 只要路径的老写法
         let m = parse("[deps]\njson = \"../json\"\n", "/p/lx.toml", "/p").unwrap();
         assert!(m.deps["json"].req.is_none());
+    }
+
+    #[test]
+    fn parses_ffi_config_with_arrays_and_target_sections() {
+        let text = r#"
+[package]
+name = "app"
+
+[[ffi]]
+source = "ffi/adapter.c"
+
+[ffi.build]
+cflags = ["-std=c99", "-Wall"]
+ldflags = ["-lm"]
+
+[ffi.build.target."cfg(os=macos)"]
+cflags = ["-framework", "Cocoa"]
+
+[ffi.build.target."cfg(os=linux)"]
+ldflags = ["-lgtk-4"]
+"#;
+        let m = parse(text, "/p/lx.toml", "/p").unwrap();
+        assert_eq!(m.ffi.len(), 1);
+        let e = &m.ffi[0];
+        assert_eq!(e.source.as_deref(), Some("/p/ffi/adapter.c"));
+        assert_eq!(e.cflags, vec!["-std=c99", "-Wall"]);
+        assert_eq!(e.ldflags, vec!["-lm"]);
+        assert_eq!(e.targets.len(), 2);
+        assert_eq!(e.targets[0].0, "cfg(os=macos)");
+        assert_eq!(e.targets[0].1, vec!["-framework", "Cocoa"]);
+        assert_eq!(e.targets[1].0, "cfg(os=linux)");
+        assert_eq!(e.targets[1].2, vec!["-lgtk-4"]);
+    }
+
+    #[test]
+    fn ffi_config_rejects_non_array_flags() {
+        let text = "[[ffi]]\n[ffi.build]\ncflags = \"-Wall\"\n";
+        let e = parse(text, "/p/lx.toml", "/p").unwrap_err();
+        assert_eq!(e.code, "LX0280");
     }
 
     #[test]

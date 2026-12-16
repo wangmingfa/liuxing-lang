@@ -75,6 +75,8 @@ pub enum Tok {
     Or,
     /// `expr catch { … }` 的后缀关键字（panic 边界，见错误路径设计稿 §4）
     Catch,
+    /// `extern fn`：FFI 外部函数声明（FFI 稿 v1.2，P1=A）
+    Extern,
 
     // 分隔与标点
     LParen,
@@ -189,6 +191,7 @@ impl Tok {
             Blocking => "blocking",
             Or => "or",
             Catch => "catch",
+            Extern => "extern",
             LParen => "(",
             RParen => ")",
             LBrace => "{",
@@ -292,6 +295,7 @@ pub(crate) fn keyword(s: &str) -> Option<Tok> {
         "blocking" => Tok::Blocking,
         "or" => Tok::Or,
         "catch" => Tok::Catch,
+        "extern" => Tok::Extern,
         _ => return None,
     })
 }

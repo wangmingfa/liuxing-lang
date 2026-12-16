@@ -140,6 +140,9 @@ pub enum Ty {
         mutable: bool,
         inner: Box<Ty>,
     },
+    /// FFI 指针/句柄（FFI 稿 v1.2 P8）：不透明、不可解引用、不可算术、不 Copy、不 share。
+    /// 语法层复用泛型路径 `Ptr<T>`（parser 零改动），`T` 只作类型标记，C 侧统一 `void*`。
+    Ptr(Box<Ty>),
     Array(Box<Ty>, usize),
     Slice(Box<Ty>),
     Tuple(Vec<Ty>),
@@ -191,7 +194,9 @@ impl Ty {
         match self {
             Ty::Param(_) => true,
             Ty::Named { args, .. } => args.iter().any(|a| a.has_param()),
-            Ty::Ref { inner, .. } | Ty::Array(inner, _) | Ty::Slice(inner) => inner.has_param(),
+            Ty::Ref { inner, .. } | Ty::Ptr(inner) | Ty::Array(inner, _) | Ty::Slice(inner) => {
+                inner.has_param()
+            }
             Ty::Tuple(items) => items.iter().any(|i| i.has_param()),
             Ty::Fn { params, ret, .. } => params.iter().any(|p| p.has_param()) || ret.has_param(),
             Ty::Future(inner) => inner.has_param(),
@@ -223,6 +228,7 @@ impl Ty {
                     format!("&{}", inner.render())
                 }
             }
+            Ty::Ptr(inner) => format!("Ptr<{}>", inner.render()),
             Ty::Array(e, n) => format!("[{}; {}]", e.render(), n),
             Ty::Slice(e) => format!("[{}]", e.render()),
             Ty::Tuple(items) => {
@@ -308,6 +314,32 @@ struct FnInfo {
     is_blocking: bool,
     /// `async fn`（§16）：调用产出匿名 Future
     is_async: bool,
+    /// `extern fn`（FFI 稿 v1.2）：外部 C 函数声明
+    is_extern: bool,
+    /// FFI 元数据（仅 extern fn；非 extern 为 None）
+    ffi: Option<FfiInfo>,
+}
+
+/// `extern fn` 的 ABI 元数据（FFI 稿 v1.2 阶段 1/2，代码生成与调用检查共用）。
+#[derive(Clone, Debug, Default)]
+struct FfiInfo {
+    /// C 符号名（缺省为 lx 函数名；模块前缀不进符号名，P13）
+    symbol: String,
+    /// 每个形参的 ABI 方式，与 `FnInfo::params` 同长
+    kinds: Vec<FfiKind>,
+}
+
+/// 单个 FFI 形参的传递方式（FFI 稿 v1.2 §3.2 / §4 / §5.1）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FfiKind {
+    /// 标量 / 纯标量 struct：按值直接传
+    Value,
+    /// `borrow` 标注的 `str` / `&str`：拆成 `const char*, int64_t` 两段（P4 方案 B）
+    BorrowStr,
+    /// `borrow` 标注的 `Ptr<T>`：只读传递，不移动
+    BorrowPtr,
+    /// `owned` 标注的 `Ptr<T>`：所有权移交 C 侧，按已移动处理（P10）
+    OwnedPtr,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -446,6 +478,9 @@ pub struct Checker {
     use_bindings: HashMap<String, Vec<String>>,
     /// 标了 `pub` 的项的全路径键（跨模块可见；没标只在本模块及子模块可见）
     pub_keys: std::collections::HashSet<String>,
+    /// 已登记的 FFI 符号：符号名 -> (形参 ABI 列表, 形参类型, 返回类型, 声明位置, lx 函数键)。
+    /// P13：同一 symbol 多处声明只生成一份 C 声明；异签名映射同一 symbol 报 LX0324。
+    extern_syms: HashMap<String, (Vec<FfiKind>, Vec<Ty>, Ty, Span, String)>,
     /// 依赖别名（`lx.toml [deps]`）。这些名字是**别的包**的根，
     /// `@` 与裸名字向上查找都到包边界为止。
     pkg_deps: Vec<String>,
@@ -655,6 +690,7 @@ impl Checker {
             task_kind_stack: Vec::new(),
             nest_depth: 0,
             unsafe_share: std::collections::HashSet::new(),
+            extern_syms: HashMap::new(),
             share_cache: std::cell::RefCell::new(HashMap::new()),
             share_visiting: std::cell::RefCell::new(std::collections::HashSet::new()),
             task_group_depth: 0,
@@ -880,9 +916,26 @@ impl Checker {
     }
 
     fn struct_of(&self, name: &str) -> Option<&StructInfo> {
-        self.keys_for(name)
+        self.struct_key_of(name).and_then(|k| self.structs.get(&k))
+    }
+
+    /// 按短名解析 struct 键：先走当前模块/use 视角，再按「模块后缀唯一」兜底
+    /// （`FfiError` → `core::ffi::FfiError`，同 `enum_key_of` 的口径）。
+    fn struct_key_of(&self, name: &str) -> Option<String> {
+        if let Some(k) = self
+            .keys_for(name)
             .into_iter()
-            .find_map(|k| self.structs.get(&k))
+            .find(|k| self.structs.contains_key(k))
+        {
+            return Some(k);
+        }
+        let suffix = format!("::{name}");
+        let mut hits = self.structs.keys().filter(|k| k.ends_with(&suffix));
+        let first = hits.next()?.clone();
+        if hits.next().is_some() {
+            return None;
+        }
+        Some(first)
     }
 
     fn enum_of(&self, name: &str) -> Option<&EnumInfo> {
@@ -1263,6 +1316,7 @@ impl Checker {
                             )
                         })
                         .unwrap_or(Ty::Unit);
+                    let ffi = self.analyze_ffi(f, &params, &ret);
                     self.fns.insert(
                         self.key_of(&f.name),
                         FnInfo {
@@ -1273,6 +1327,8 @@ impl Checker {
                             span: f.span,
                             is_blocking: f.is_blocking,
                             is_async: f.is_async,
+                            is_extern: f.is_extern,
+                            ffi,
                         },
                     );
                 }
@@ -2015,6 +2071,331 @@ impl Checker {
         }
     }
 
+    /// P12：结构体能否按值跨 FFI——字段必须全是标量（含 `char`/`bool`/`f64`）或
+    /// 这些标量的定长数组；泛型、嵌套结构体、引用、容器一律拒绝（C 侧布局只有
+    /// 标量对齐一致，不在白名单里的布局不承诺）。
+    fn ffi_scalar_struct_ok(&self, name: &str) -> bool {
+        let Some(s) = self.structs.get(name) else {
+            return false;
+        };
+        if !s.generics.is_empty() {
+            return false;
+        }
+        s.fields.iter().all(|(_, t)| ffi_scalar_field_ok(t))
+    }
+
+    /// FFI 稿 v1.2 阶段 1/2：校验 `extern fn` 的 `#[ffi(...)]` 属性与签名。
+    ///
+    /// 同时负责 P13 的可见性/符号去重：同一 symbol 多处声明只登记一次 C 声明，
+    /// 异签名映射同一 symbol 报 LX0324。
+    fn analyze_ffi(&mut self, f: &FnDecl, params: &[Ty], ret: &Ty) -> Option<FfiInfo> {
+        let attrs: Vec<&Attr> = f.attrs.iter().filter(|a| a.name == "ffi").collect();
+        if !f.is_extern {
+            if let Some(a) = attrs.first() {
+                self.err_at("LX0320", "`#[ffi(...)]` 只能用在 `extern fn` 上", a.span);
+            }
+            return None;
+        }
+        if !f.generics.is_empty() {
+            self.err_at(
+                "LX0321",
+                format!(
+                    "`extern fn {}` 不支持泛型参数：C 符号没有泛型（FFI 稿 §5.2）",
+                    f.name
+                ),
+                f.span,
+            );
+        }
+        let mut symbol = f.name.clone();
+        let mut borrow_names: Vec<String> = Vec::new();
+        let mut owned_names: Vec<String> = Vec::new();
+        if attrs.len() > 1 {
+            for a in attrs.iter().skip(1) {
+                self.err_at(
+                    "LX0320",
+                    format!("`extern fn {}` 只能写一次 `#[ffi(...)]`", f.name),
+                    a.span,
+                );
+            }
+        }
+        if let Some(a) = attrs.first() {
+            for (k, v) in &a.kv {
+                match k.as_str() {
+                    "abi" => match v {
+                        crate::ast::FfiVal::Str(s) if s == "c" => {}
+                        crate::ast::FfiVal::Str(s) => self.err_at(
+                            "LX0320",
+                            format!("不支持的 FFI ABI `{s}`：v1 只支持 `abi = \"c\"`"),
+                            a.span,
+                        ),
+                        crate::ast::FfiVal::List(_) => self.err_at(
+                            "LX0320",
+                            "`abi` 需要一个字符串标量，如 `abi = \"c\"`",
+                            a.span,
+                        ),
+                    },
+                    "symbol" => match v {
+                        crate::ast::FfiVal::Str(s) if is_c_ident(s) => symbol = s.clone(),
+                        crate::ast::FfiVal::Str(s) => self.err_at(
+                            "LX0320",
+                            format!("`symbol = \"{s}\"` 不是合法的 C 标识符"),
+                            a.span,
+                        ),
+                        crate::ast::FfiVal::List(_) => self.err_at(
+                            "LX0320",
+                            "`symbol` 需要一个字符串标量，如 `symbol = \"abs\"`",
+                            a.span,
+                        ),
+                    },
+                    "borrow" => match v {
+                        crate::ast::FfiVal::List(vs) => borrow_names = vs.clone(),
+                        crate::ast::FfiVal::Str(_) => self.err_at(
+                            "LX0320",
+                            "`borrow` 需要一个字符串列表，如 `borrow = [\"s\"]`",
+                            a.span,
+                        ),
+                    },
+                    "owned" => match v {
+                        crate::ast::FfiVal::List(vs) => owned_names = vs.clone(),
+                        crate::ast::FfiVal::Str(_) => self.err_at(
+                            "LX0320",
+                            "`owned` 需要一个字符串列表，如 `owned = [\"p\"]`",
+                            a.span,
+                        ),
+                    },
+                    other => self.err_at(
+                        "LX0320",
+                        format!(
+                            "`#[ffi(...)]` 不支持键 `{other}`（支持 abi、symbol、borrow、owned）"
+                        ),
+                        a.span,
+                    ),
+                }
+            }
+        }
+        // P13：borrow/owned 按形参名引用，必须具名、存在、不重复、互斥（LX0319）
+        let param_names: Vec<Option<String>> = f
+            .params
+            .iter()
+            .filter(|p| p.self_kind.is_none())
+            .map(|p| p.name.clone())
+            .collect();
+        let mut borrow_idx = vec![false; params.len()];
+        let mut owned_idx = vec![false; params.len()];
+        for (key, names, flags) in [
+            ("borrow", &borrow_names, &mut borrow_idx),
+            ("owned", &owned_names, &mut owned_idx),
+        ] {
+            let mut seen: Vec<&str> = Vec::new();
+            for name in names.iter() {
+                if seen.contains(&name.as_str()) {
+                    self.err_at(
+                        "LX0319",
+                        format!("`#[ffi({key} = [...])]` 里的形参 `{name}` 重复了"),
+                        f.span,
+                    );
+                    continue;
+                }
+                seen.push(name.as_str());
+                match param_names
+                    .iter()
+                    .position(|n| n.as_deref() == Some(name.as_str()))
+                {
+                    Some(i) => flags[i] = true,
+                    None => {
+                        let anon = f.params.iter().any(|p| p.name.is_none());
+                        let msg = if anon {
+                            format!(
+                                "`#[ffi({key} = [...])]` 引用了不存在的形参 `{name}`：extern fn 的形参必须具名才能被 borrow/owned 引用"
+                            )
+                        } else {
+                            format!(
+                                "`#[ffi({key} = [...])]` 引用了不存在的形参 `{name}`（extern fn `{}` 没有这个形参）",
+                                f.name
+                            )
+                        };
+                        self.err_at("LX0319", msg, f.span);
+                    }
+                }
+            }
+        }
+        for i in 0..params.len() {
+            if borrow_idx[i] && owned_idx[i] {
+                let name = param_names.get(i).and_then(|n| n.as_deref()).unwrap_or("?");
+                self.err_at(
+                    "LX0319",
+                    format!("形参 `{name}` 不能同时出现在 `borrow` 和 `owned` 中（契约互斥）"),
+                    f.span,
+                );
+            }
+        }
+        // ABI 类型映射（FFI 稿 §4）：v1 只承诺标量、`str`/`&str`（方案 B）、`Ptr<T>` 与
+        // 纯标量 struct；其余类型在语义层拒绝，避免吐出非法 C。
+        let mut kinds = vec![FfiKind::Value; params.len()];
+        for (i, ty) in params.iter().enumerate() {
+            let is_borrow = borrow_idx[i];
+            let is_owned = owned_idx[i];
+            let kind = match ty {
+                Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float(FloatTy::F64) => FfiKind::Value,
+                Ty::Float(FloatTy::F32) => {
+                    self.err_at(
+                        "LX0321",
+                        "`f32` 尚未落地（当前浮点只有 `f64`），extern fn 不接受 `f32` 形参",
+                        f.span,
+                    );
+                    FfiKind::Value
+                }
+                _ if is_str_view(ty) => {
+                    if is_borrow {
+                        FfiKind::BorrowStr
+                    } else {
+                        if !is_owned {
+                            self.err_at(
+                                "LX0322",
+                                format!(
+                                    "extern fn `{}` 的 `str`/`&str` 形参必须用 `#[ffi(borrow = [\"name\"])]` 标注借用契约（P9）",
+                                    f.name
+                                ),
+                                f.span,
+                            );
+                        } else {
+                            self.err_at(
+                                "LX0319",
+                                "`owned` 只能用于 `Ptr<T>` 形参：`str`/`&str` 是借用的字节视图（Copy），没有所有权可转移",
+                                f.span,
+                            );
+                        }
+                        FfiKind::Value
+                    }
+                }
+                Ty::Ref { .. } => {
+                    self.err_at(
+                        "LX0321",
+                        format!(
+                            "extern fn `{}` 的形参类型 `{}` 不能跨 FFI 传递：v1 只借用 `&str`，其它引用请改用 `Ptr<T>`",
+                            f.name,
+                            ty.render()
+                        ),
+                        f.span,
+                    );
+                    FfiKind::Value
+                }
+                Ty::Ptr(_) => {
+                    if is_owned {
+                        FfiKind::OwnedPtr
+                    } else if is_borrow {
+                        FfiKind::BorrowPtr
+                    } else {
+                        self.err_at(
+                            "LX0322",
+                            format!(
+                                "extern fn `{}` 的 `Ptr<T>` 形参 `{}` 必须用 `#[ffi(borrow = [...])]`（只借不转交）或 `owned`（所有权移交 C）显式标注（P10）",
+                                f.name,
+                                type_name_hint(&f.params, i)
+                            ),
+                            f.span,
+                        );
+                        FfiKind::Value
+                    }
+                }
+                Ty::Named { name, args } if args.is_empty() && self.ffi_scalar_struct_ok(name) => {
+                    if is_borrow || is_owned {
+                        self.err_at(
+                            "LX0319",
+                            "`borrow`/`owned` 只能标注 `Ptr<T>` 或 `str`/`&str` 形参：纯标量 struct 按值拷贝，不存在所有权契约",
+                            f.span,
+                        );
+                    }
+                    FfiKind::Value
+                }
+                _ => {
+                    self.err_at(
+                        "LX0321",
+                        format!(
+                            "extern fn `{}` 的形参类型 `{}` 不能直接跨 FFI 传递（v1 只支持标量、`str`/`&str`、`Ptr<T>` 与纯标量 struct）",
+                            f.name,
+                            ty.render()
+                        ),
+                        f.span,
+                    );
+                    FfiKind::Value
+                }
+            };
+            // 标量上的多余 borrow/owned 标注（Ptr/str 分支已在上面处理）
+            if matches!(kind, FfiKind::Value)
+                && (is_borrow || is_owned)
+                && matches!(ty, Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float(_))
+            {
+                let key = if is_borrow { "borrow" } else { "owned" };
+                self.err_at(
+                    "LX0319",
+                    format!(
+                        "`#[ffi({key} = [...])]` 只能标注 `Ptr<T>`（或 `str`/`&str` 的 borrow）形参，`{}` 是标量按值传递",
+                        ty.render()
+                    ),
+                    f.span,
+                );
+            }
+            kinds[i] = kind;
+        }
+        // 返回类型（v1 暂不支持返回 str：方案 A 未落地；NULL 用 Ptr<T>）
+        match ret {
+            Ty::Unit | Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float(FloatTy::F64) => {}
+            Ty::Tuple(v) if v.is_empty() => {}
+            Ty::Ptr(_) => {}
+            Ty::Named { name, args } if args.is_empty() && self.ffi_scalar_struct_ok(name) => {}
+            Ty::Float(FloatTy::F32) => self.err_at(
+                "LX0321",
+                "`f32` 尚未落地，extern fn 不能返回 `f32`",
+                f.span,
+            ),
+            Ty::Str | Ty::Ref { .. } => self.err_at(
+                "LX0321",
+                format!(
+                    "extern fn `{}` 不能返回 `{}`：v1 字符串 ABI 只落地方案 B（参数 char*+len），返回值请用 out 参数或 `Ptr<u8>`",
+                    f.name,
+                    ret.render()
+                ),
+                f.span,
+            ),
+            _ => self.err_at(
+                "LX0321",
+                format!(
+                    "extern fn `{}` 的返回类型 `{}` 不能直接跨 FFI 传递（v1 只支持标量、`()`、`Ptr<T>` 与纯标量 struct）",
+                    f.name,
+                    ret.render()
+                ),
+                f.span,
+            ),
+        }
+        // P13：同一 symbol 多处声明按签名去重，异签名报 LX0324
+        let key = self.key_of(&f.name);
+        if let Some((ek, ep, er, _, ename)) = self.extern_syms.get(&symbol) {
+            let same = *ek == kinds
+                && ep.len() == params.len()
+                && ep
+                    .iter()
+                    .zip(params.iter())
+                    .all(|(a, b)| a.render() == b.render())
+                && er.render() == ret.render();
+            if !same {
+                self.err_at(
+                    "LX0324",
+                    format!(
+                        "符号 `{symbol}` 被多个 `extern fn` 以不同签名声明（此前由 `{ename}` 声明）"
+                    ),
+                    f.span,
+                );
+            }
+        } else {
+            self.extern_syms.insert(
+                symbol.clone(),
+                (kinds.clone(), params.to_vec(), ret.clone(), f.span, key),
+            );
+        }
+        Some(FfiInfo { symbol, kinds })
+    }
+
     fn check_fn(
         &mut self,
         f: &FnDecl,
@@ -2217,15 +2598,33 @@ impl Checker {
         // 泛型参数在当前函数内可用（较低优先级，仅作类型名）
         let _ = &info.generics;
 
+        // `extern fn`（FFI 稿 v1.2 P1=A）：签名与形参已登记，调用按 ABI 直接映射到
+        // C 符号，没有 lx 函数体可检查，下面整段跳过。阶段 1 只支持顶层 extern。
+        if f.is_extern {
+            if impl_target.is_some() {
+                self.err_at(
+                    "LX0318",
+                    format!("`extern fn {}` 只能写在顶层，不能作为方法", f.name),
+                    f.span,
+                );
+            }
+            return;
+        }
+        // 下面都是「有体函数」的检查。非 extern 的 FnDecl 必有体（parser 保证），
+        // 拿不到就跳过体检查，不做 unwrap 以免坏输入直接 panic。
+        let Some(body) = &f.body else {
+            return;
+        };
+
         if f.name == "drop" && impl_target.is_some() {
             // §8.1 P5：drop 体的禁令与 moved-out 检查
-            self.check_drop_body(&f.body);
+            self.check_drop_body(body);
         }
         if f.name == "close" && impl_target.is_some() {
             // §6.1：`close()` 不得调用自身的 `drop()`（无意义，且 drop 会在
             // 作用域退出时再跑一次）。其余 drop 相关禁令不适用于 close。
             let mut hits = Vec::new();
-            walk_drop_block(&f.body, &mut hits);
+            walk_drop_block(body, &mut hits);
             for (code, msg, span) in hits {
                 if code == "E0212" && msg.contains("自身的") {
                     self.diags.push(Diag::new(
@@ -2245,11 +2644,11 @@ impl Checker {
         }
         let body_ty = if f.name == "drop" && impl_target.is_some() {
             self.in_drop_body += 1;
-            let t = self.block(&f.body, Some(&ret));
+            let t = self.block(body, Some(&ret));
             self.in_drop_body -= 1;
             t
         } else {
-            self.block(&f.body, Some(&ret))
+            self.block(body, Some(&ret))
         };
         if f.is_async && impl_target.is_none() && f.generics.is_empty() {
             self.in_async -= 1;
@@ -2828,6 +3227,20 @@ impl Checker {
                     return Ty::Int(k);
                 }
                 match name.as_str() {
+                    // FFI 稿 P8：`Ptr<T>` 复用泛型路径，parser 零改动；T 只作标记，
+                    // 允许 `Ptr<()>`（纯地址）。缺实参/多实参报 LX0325。
+                    "Ptr" => {
+                        if args.len() != 1 {
+                            self.err_at(
+                                "LX0325",
+                                "`Ptr<T>` 需要正好 1 个类型实参（纯地址句柄写 `Ptr<()>`）",
+                                span,
+                            );
+                            return Ty::Error;
+                        }
+                        let inner = self.lower_ty_at(&args[0], generics, span, depth + 1);
+                        return Ty::Ptr(Box::new(inner));
+                    }
                     "f32" => return Ty::Float(FloatTy::F32),
                     "f64" => return Ty::Float(FloatTy::F64),
                     "bool" => return Ty::Bool,
@@ -2890,11 +3303,27 @@ impl Checker {
                     .map(|a| self.lower_ty_at(a, generics, span, depth + 1))
                     .collect();
                 // 用户类型用全路径键（`m::Rect`），这样跨模块引用不会互相串
-                if let Some(key) = self.keys_for(&name).into_iter().find(|k| {
-                    self.structs.contains_key(k)
-                        || self.enums.contains_key(k)
-                        || self.type_aliases.contains_key(k)
-                }) {
+                if let Some(key) = self
+                    .keys_for(&name)
+                    .into_iter()
+                    .find(|k| {
+                        self.structs.contains_key(k)
+                            || self.enums.contains_key(k)
+                            || self.type_aliases.contains_key(k)
+                    })
+                    .or_else(|| {
+                        if args.is_empty()
+                            && self
+                                .keys_for(&name)
+                                .iter()
+                                .all(|k| !self.type_aliases.contains_key(k))
+                        {
+                            self.struct_key_of(&name)
+                        } else {
+                            None
+                        }
+                    })
+                {
                     if self.type_aliases.contains_key(&key) {
                         if !self.require_visible(&key, span, "类型") {
                             return Ty::Error;
@@ -3002,6 +3431,8 @@ impl Checker {
                 _ => Class::Move,
             },
             Ty::Slice(_) => Class::Share,
+            // Ptr 不 Copy：两个副本谁负责释放无法推断（P8）；语义上是 Move
+            Ty::Ptr(_) => Class::Move,
             Ty::Tuple(items) => {
                 if items.iter().all(|t| self.class(t).is_copy()) {
                     Class::Copy
@@ -3084,6 +3515,10 @@ impl Checker {
             ) => {
                 // &mut T 可协变为 &T
                 (*m1 || !*m2) && self.compatible(i1, i2)
+            }
+            // Ptr 的 T 只是标记；允许 `Ptr<()>` ↔ `Ptr<T>` 互传（类型擦除/还原场景）
+            (Ty::Ptr(i1), Ty::Ptr(i2)) => {
+                matches!(**i1, Ty::Unit) || matches!(**i2, Ty::Unit) || self.compatible(i1, i2)
             }
             (Ty::Array(e1, n1), Ty::Array(e2, n2)) => n1 == n2 && self.compatible(e1, e2),
             (Ty::Slice(e1), Ty::Slice(e2)) => self.compatible(e1, e2),
@@ -4644,6 +5079,14 @@ impl Checker {
             ExprKind::Call { callee, args } => self.call(callee, args, expected),
             ExprKind::Index { base, index } => {
                 let b = self.expr_nc(base, None);
+                if matches!(b, Ty::Ptr(_)) {
+                    self.err(
+                        "LX0327",
+                        "`Ptr<T>` 是不透明句柄，不能下标访问（P8：v1 只支持持有/传递）",
+                    );
+                    let _ = self.expr(index, None);
+                    return Ty::Error;
+                }
                 let _ = self.index_expr(&b, index);
                 let t = self.index_ty(&b);
                 if let Some((local, path)) = self.place_path(e) {
@@ -5499,6 +5942,14 @@ impl Checker {
                         ret: Box::new(Ty::Str),
                     };
                 }
+                // FFI 稿 P11：读取本线程 errno（不做隐式捕获，失败后显式调）
+                "last_error" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![],
+                        ret: Box::new(Ty::Int(IntTy::I32)),
+                    };
+                }
                 // §9.3：清理报告的读取接口（读当前函数的报告）；
                 // `cleanup_spill` 是写入侧（§9.4 堆收集），并入后无返回值
                 "cleanup_total" | "cleanup_failures" | "cleanup_overflow" | "cleanup_spilled" => {
@@ -5729,6 +6180,16 @@ impl Checker {
                 let t = self.expr_nc(e, None);
                 match t {
                     Ty::Ref { inner, .. } => (*inner).clone(),
+                    Ty::Ptr(_) => {
+                        self.err(
+                            "LX0326",
+                            format!(
+                                "`{}` 是不透明句柄，不能解引用（P8：FFI 指针只做持有/传递）",
+                                t.render()
+                            ),
+                        );
+                        Ty::Error
+                    }
                     Ty::Error => Ty::Error,
                     other => {
                         self.err(
@@ -5755,6 +6216,16 @@ impl Checker {
             Eq | Ne => {
                 // 比较是借比较：结构体（`impl Eq`/`impl Ord`）比较后仍然可用
                 let (l, r) = self.num_pair_read(lhs, rhs);
+                // P8：Ptr 允许相等比较（同标记或任一侧 `Ptr<()>`，C 侧裸指针比较）
+                if matches!(l, Ty::Ptr(_)) || matches!(r, Ty::Ptr(_)) {
+                    if !self.compatible(&l, &r) {
+                        self.err(
+                            "LX0221",
+                            format!("比较两边的类型不一致：{} 与 {}", l.render(), r.render()),
+                        );
+                    }
+                    return Ty::Bool;
+                }
                 let t = self.promote_or_report(&l, &r, rhs.span, "比较两边的类型不一致");
                 if !self.comparable(&t) && !self.in_derived_eq_body {
                     self.cur_span = lhs.span;
@@ -5799,6 +6270,13 @@ impl Checker {
             }
             Add | Sub | Mul | Div | Rem => {
                 let (l, r) = self.num_pair(lhs, rhs);
+                if matches!(l, Ty::Ptr(_)) || matches!(r, Ty::Ptr(_)) {
+                    self.err(
+                        "LX0327",
+                        "`Ptr<T>` 是不透明句柄，不能做指针算术（P8：v1 只支持持有/传递，不解引用也不偏移）",
+                    );
+                    return Ty::Error;
+                }
                 if op == Add && matches!(l, Ty::Str) && matches!(r, Ty::Str) {
                     return Ty::Str;
                 }
@@ -6112,6 +6590,20 @@ impl Checker {
             }
             return Ty::Error;
         }
+        // FFI：判断本次调用是否命中 extern fn，以及各形参的借用/所有权契约
+        let ffi_callee: Option<FfiInfo> = match &callee.kind {
+            ExprKind::Path(p) if p.len() == 1 => {
+                if self.lookup_local(&p[0]).is_none() {
+                    self.fn_of(&p[0]).and_then(|f| f.ffi.clone())
+                } else {
+                    None
+                }
+            }
+            ExprKind::Path(p) => self
+                .resolve_path(p)
+                .and_then(|k| self.fns.get(&k).and_then(|f| f.ffi.clone())),
+            _ => None,
+        };
         match callee_ty {
             Ty::Fn {
                 is_mut,
@@ -6222,10 +6714,22 @@ impl Checker {
                     return (*ret).clone();
                 }
                 let mut actual = Vec::new();
-                for (a, p) in args.iter().zip(params.iter()) {
+                for (i, (a, p)) in args.iter().zip(params.iter()).enumerate() {
                     self.point += 1;
                     self.fn_end = self.fn_end.max(self.point);
-                    let at = self.expr(a, Some(p));
+                    // FFI 契约（P10）：borrow 形参只读实参，不把 lx 侧值标成已移动；
+                    // owned 形参走常规实参检查——`Ptr<T>` 是 Move 类，传完即失效（LX0201）。
+                    let borrowed = ffi_callee.as_ref().is_some_and(|fi| {
+                        matches!(
+                            fi.kinds.get(i),
+                            Some(FfiKind::BorrowStr) | Some(FfiKind::BorrowPtr)
+                        )
+                    });
+                    let at = if borrowed {
+                        self.read_arg_expect(a, Some(p))
+                    } else {
+                        self.expr(a, Some(p))
+                    };
                     self.unit_arg_error(&at, p, Some(a));
                     self.eq_or_report(&at, p, "参数类型不匹配");
                     actual.push(at);
@@ -8007,6 +8511,8 @@ impl Checker {
             span: m.span,
             is_blocking: m.is_blocking,
             is_async: false,
+            is_extern: false,
+            ffi: None,
         };
         self.check_generic_call(&info, &m.params, &actual, base)
     }
@@ -8141,6 +8647,8 @@ impl Checker {
             span: m.span,
             is_blocking: m.is_blocking,
             is_async: false,
+            is_extern: false,
+            ffi: None,
         };
         self.check_generic_call(&info, &params, &actual, callee)
     }
@@ -8172,11 +8680,7 @@ impl Checker {
 
         // 结构体变量
         if variant.is_none() {
-            let Some(key) = self
-                .keys_for(&name)
-                .into_iter()
-                .find(|k| self.structs.contains_key(k))
-            else {
+            let Some(key) = self.struct_key_of(&name) else {
                 self.err("LX0207", format!("未知类型 `{name}`"));
                 return Ty::Error;
             };
@@ -10382,6 +10886,8 @@ impl Checker {
             // Error 不再引发连锁报错
             Ty::Error => true,
             Ty::Ref { .. } => false,
+            // FFI 指针默认不 share（资源规范 §17.2）；跨线程要 `unsafe share` 显式担责
+            Ty::Ptr(_) => false,
             Ty::Param(_) => false,
             Ty::Array(elem, _) | Ty::Slice(elem) => self.is_share(elem),
             Ty::Tuple(items) => items.iter().all(|t| self.is_share(t)),
@@ -14509,4 +15015,38 @@ fn main() {
             Some("Pair__vci32")
         );
     }
+}
+
+/// FFI 符号名合法性：非空、首字符字母/下划线、其余字母数字/下划线。
+fn is_c_ident(s: &str) -> bool {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// FFI 借用字符串视图：`str` 值或 `&str` 引用。
+fn is_str_view(t: &Ty) -> bool {
+    matches!(t, Ty::Str) || matches!(t, Ty::Ref { inner, .. } if matches!(**inner, Ty::Str))
+}
+
+/// P12 白名单字段类型：标量或标量的定长数组（不允许嵌套 struct/引用/容器）。
+fn ffi_scalar_field_ok(t: &Ty) -> bool {
+    match t {
+        Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float(FloatTy::F64) => true,
+        Ty::Array(inner, _) => ffi_scalar_field_ok(inner),
+        _ => false,
+    }
+}
+
+/// 诊断里给人看的形参名（没写名字就报序号）。
+fn type_name_hint(params: &[Param], i: usize) -> String {
+    params
+        .iter()
+        .filter(|p| p.self_kind.is_none())
+        .nth(i)
+        .and_then(|p| p.name.clone())
+        .unwrap_or_else(|| format!("#{}", i + 1))
 }

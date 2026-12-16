@@ -198,6 +198,7 @@ const CORE_FILES: &[(&str, &str)] = &[
     ("map", include_str!("../../../core/map.lx")),
     ("set", include_str!("../../../core/set.lx")),
     ("ord", include_str!("../../../core/ord.lx")),
+    ("ffi", include_str!("../../../core/ffi.lx")),
 ];
 
 /// 内嵌源码归一成 LF：`include_str!` 原样嵌字节，Windows 上 checkout 成 CRLF 时

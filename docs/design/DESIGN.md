@@ -722,7 +722,7 @@ Liuxing 第一版采用 Go 风格 Tracing GC。
 > 临时根作用域（析构体在根栈还原之后才跑）。阈值按 §19.2 自适应（已提交字节 +
 > `max(L×50%, 256KB)`），对象头压到 8 字节、空闲块按 §20.2 固定档位复用（16B–512B
 > 一档 16B，512B–32KiB 细档位/整页，>32KiB 独立路径），`LX_GC_MAX_HEAP` 提供
-> §24.7 的堆上限联动，`lx_gc_blocking_enter/exit` 提供 §24.8 的阻塞点。§14.3 的
+> §24.7 的堆上限联动；`lx_gc_blocking_enter/exit` 的阻塞点已由 FFI 调用自动包裹落地（enter 同时 `lx_gc_mark_waiter()`，exit 先解除 waiter 再恢复回收资格；阻塞线程的根栈按「进入前实参已压临时量 + keep」纪律保持不变，回收者可直接扫描）。§14.3 的
 > 编译期类型描述符、§17 多线程、分代/移动/安全点仍是后续工作。
 
 正式决议：
@@ -1586,7 +1586,7 @@ fn read_config(path: str): str {
 | `G` / `M` 初值 | 0.5 / 16 MiB，可在 0.25 到 1.0 之间按分配速率调整 |
 | 堆上限 | 支持配置 RSS 上限，逼近时强制 GC，仍不足则终止（panic） |
 | 分配失败 | 先 GC 重试一次，再失败 `panic("out of memory")` 终止，不做 unwinding；与 `SPEC-CORE.md` §13 对齐 |
-| 阻塞点 | 新增 `lx_gc_blocking_enter()` / `lx_gc_blocking_exit()`，包住外部 I/O、FFI、锁等待；进入后该线程 Root Stack 视为稳定，GC 不等待它 |
+| 阻塞点 | 新增 `lx_gc_blocking_enter()` / `lx_gc_blocking_exit()`，包住外部 I/O、FFI、锁等待；进入后该线程 Root Stack 视为稳定，GC 不等待它。**已实现**：enter 调 `lx_gc_mark_waiter()`，exit 先 `lx_gc_unmark_waiter()` 再减阻塞计数；codegen 对每次 `extern fn` 调用自动包 enter/exit（实参与 borrow 实参 keep 在 enter 之前） |
 
 ## 24.8 P1-08 新增待定事项
 

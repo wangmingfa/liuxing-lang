@@ -396,7 +396,9 @@ impl Renamer {
                 scopes[0].insert(n.clone());
             }
         }
-        self.rewrite_block(&mut f.body, base, &mut scopes);
+        if let Some(b) = &mut f.body {
+            self.rewrite_block(b, base, &mut scopes);
+        }
     }
 
     fn rewrite_ty(&mut self, t: &mut Type, base: &[String], gs: &HashSet<String>) {

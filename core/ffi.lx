@@ -1,0 +1,10 @@
+// lx 核心标准库 · FFI 错误类型（FFI 稿 v1.2 P11）
+//
+// 标准错误载荷：C 包装函数把返回码/errno 翻译成 `FfiError` 后由 lx 侧包进
+// `Result<T, FfiError>`。`msg` 由库自己的 `*_strerror` 填，不假设 strerror 语义；
+// `code == 0` 表示成功。errno 用内建 `last_error()` 显式读取，不做隐式捕获。
+
+pub struct FfiError {
+    code: i32,
+    msg: Option<str>,
+}

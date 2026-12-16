@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 mod ast;
+mod buildcfg;
 mod codegen;
 mod csplit;
 mod derive;
@@ -25,6 +26,7 @@ mod refgen;
 mod sema;
 mod semver;
 
+use buildcfg::{BuildSpec, Target};
 use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -85,7 +87,7 @@ lx — Liuxing 编译器（流星）
         --verify-output  仅对 .md：把每块真正跑一遍，核对行尾的 `// 输出` 注释
                          块跑不通（编不过 / 运行非零退出）算失败；要演示 panic
                          就在围栏写 should-panic，那种块反过来要求非零退出
-  build [<文件.lx>] [-o <可执行>] [--emit-c [<输出.c>]] [--split] [--locked] [--bin <名字>]
+  build [<文件.lx>] [-o <可执行>] [--emit-c [<输出.c>]] [--split] [--locked] [--bin <名字>] [--target <os-arch>]
         生成可执行文件，默认放在源文件同目录、与源文件同名（Windows 上补 .exe）
         不给文件时按当前目录 lx.toml 的 [[bin]] 选入口（只有一个直接用，多个要 --bin）
         -o <名字>          指定可执行文件名或路径
@@ -95,6 +97,7 @@ lx — Liuxing 编译器（流星）
                          与 --emit-c 同用时，<路径> 表示输出目录
         --locked         只校验 lx.lock、不自动更新（对不上报 LX0293）
         --bin <名字>      选 [[bin]] 里的哪个入口；产物名用 [[bin]] 的 name
+        --target <os-arch> FFI 目标（如 macos-aarch64/linux-x86_64）；优先于 LX_TARGET
   run   [<文件>...] [--split] [--bin <名字>]
         生成 C99 → 调用 cc 编译到临时目录 → 运行 → 清理，透传程序退出码
         --split          按模块分别编译成 .o 再链接
@@ -133,6 +136,9 @@ lx — Liuxing 编译器（流星）
 
 环境变量：
   CC                 指定 C 编译器（默认 cc，macOS 上即 clang）
+  LX_TARGET          FFI 目标（os / os-arch，别名 darwin→macos、win32→windows）；低于 --target
+  LX_OPT_LEVEL       生成 C 的 cc 优化级别 0/1/2/3/s（默认 1；白名单，乱填回退 1）
+  LX_JOBS            文档块/测试并行度（默认 CPU 核数；1 = 串行）
   CARGO_TARGET_DIR   指定 Rust 构建产物目录（默认由 CARGO_HOME/config.toml 决定）
   LX_BIN             指定现成的 lx 可执行文件（仅 lx.sh 用）
   LX_PROFILE=release 用 release 构建（仅 lx.sh 用）
@@ -610,6 +616,7 @@ fn build_split(
     c_out: Option<String>,
     sm: &module::SourceMap,
     cc: &str,
+    target: Option<&str>,
     loc: &dyn Fn(usize) -> (String, usize),
 ) -> u8 {
     let (files, diags) = codegen::generate_split(prog, None, loc);
@@ -686,15 +693,11 @@ fn build_split(
         }
         let src = dir.join(name);
         let obj = src.with_extension("o");
-        let st = std::process::Command::new(cc)
+        let spec = build_spec_for(Some(path), target);
+        let st = std::process::Command::new(&spec.cc)
+            // cflags 默认含 -std=c99 / <opt> / -pthread（逐单元编译需要 pthread，故保留）
+            .args(&spec.cflags)
             .args([
-                "-std=c99",
-                cc_opt_level(),
-                // GC 分配锁 / spill 表 / 执行器运行时（§17.1）引用 pthread；
-                // 运行时无条件发射这些代码，所以 -pthread 也是无条件的。
-                // macOS 的 pthread 在 libSystem 里，这个标志是空操作；Linux
-                // 上缺它会在链接期报未定义符号。
-                "-pthread",
                 "-c",
                 "-Wno-unused-function",
                 "-Wno-unused-variable",
@@ -736,12 +739,18 @@ fn build_split(
             }
         }
     };
-    let mut link = std::process::Command::new(cc);
-    link.arg("-pthread");
-    // 浮点方法 sqrt/pow/powf/floor/ceil 生成的代码引用 libm 符号；
-    // 链接期无条件补 -lm（macOS 的 libm 在 libSystem 里，此标志是空操作；
-    // Linux/MinGW 缺它会在链接期报 undefined reference to `pow`/`sqrt`）。
-    link.arg("-lm");
+    let link_spec = build_spec_for(Some(path), target);
+    match compile_ffi_sources(&link_spec) {
+        Ok(v) => objs.extend(v),
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 1;
+        }
+    }
+    let mut link = std::process::Command::new(&link_spec.cc);
+    // ldflags 默认 = [-pthread, -lm]：libm 供 sqrt/pow/floor/ceil 的符号，
+    // macOS 是空操作、Linux/MinGW 缺它会 undefined reference。
+    link.args(&link_spec.ldflags);
     link.arg("-o").arg(&exe_path);
     for o in &objs {
         link.arg(o);
@@ -796,6 +805,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
     let mut split = false; // C14：每个模块单独出 .o
     let mut locked = false; // C16：只校验 lx.lock，不自动更新
     let mut bin: Option<String> = None; // 选 [[bin]] 里的哪个入口
+    let mut target: Option<String> = None; // --target：FFI 目标三元组（优先于 LX_TARGET）
     let mut file: Option<&String> = None;
     let mut i = 0;
     while i < args.len() {
@@ -830,6 +840,16 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
                     Some(p) => bin = Some(p.clone()),
                     None => {
                         eprintln!("error: `--bin` 需要一个 [[bin]] 的名字");
+                        return 2;
+                    }
+                }
+            }
+            "--target" => {
+                i += 1;
+                match args.get(i) {
+                    Some(p) => target = Some(p.clone()),
+                    None => {
+                        eprintln!("error: `--target` 需要一个目标（如 macos-aarch64）");
                         return 2;
                     }
                 }
@@ -944,6 +964,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
             c_out.clone(),
             &sm,
             &cc,
+            target.as_deref(),
             &loc,
         );
     }
@@ -1006,11 +1027,26 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         }
     };
 
-    let status = std::process::Command::new(&cc)
-        // -pthread：理由同上方逐单元编译分支（运行时无条件引用 pthread）
-        .args(["-std=c99", cc_opt_level(), "-pthread", "-o"])
-        .arg(&exe_path)
+    let spec = build_spec_for(Some(path), target.as_deref());
+    let ffi_objs = match compile_ffi_sources(&spec) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("error: {e}");
+            let _ = std::fs::remove_file(&c_path);
+            return 1;
+        }
+    };
+    let mut cc_cmd = std::process::Command::new(&spec.cc);
+    // cflags 默认 = [-std=c99, <opt>, -pthread]，与旧行为逐字等价；[[ffi]] 条目追加在末尾
+    cc_cmd.args(&spec.cflags);
+    for o in &ffi_objs {
+        cc_cmd.arg(o);
+    }
+    let status = cc_cmd
         .arg(&c_path)
+        .arg("-o")
+        .arg(&exe_path)
+        .args(&spec.ldflags)
         .status();
     match status {
         Ok(s) if s.success() => {}
@@ -1166,6 +1202,71 @@ fn cc_opt_level() -> &'static str {
         Ok("s") => "-Os",
         _ => "-O1",
     }
+}
+
+/// 当前构建参数（阶段 0）：默认 cflags/ldflags 与旧代码写死的逐字等价，
+/// 所以 4 处 cc 调用改从 BuildSpec 取后行为不变。target 走 --target/LX_TARGET/宿主，
+/// 供阶段 1 接 extern 时按 [[ffi]] 配置注入 sources/ldflags。
+fn current_build_spec(cli_target: Option<&str>) -> BuildSpec {
+    BuildSpec::default_for(cc_opt_level(), Target::resolve(cli_target))
+}
+
+/// FFI 阶段 1：把入口文件所在包 `lx.toml` 的 `[[ffi]]` 配置（外部 C 源与
+/// per-target flags）合并进构建参数；没有清单时等价于 [`current_build_spec`]。
+fn build_spec_for(entry: Option<&str>, cli_target: Option<&str>) -> BuildSpec {
+    let mut spec = current_build_spec(cli_target);
+    if let Some(entry) = entry {
+        let dir = paths::parent(entry);
+        if let Ok(m) = manifest::load_dir(&dir) {
+            for e in &m.ffi {
+                spec.merge_entry(e);
+            }
+        }
+    }
+    spec
+}
+
+/// 编译 `[[ffi]] source` 列出的外部 C 源为 `.o`（带 stage 0 缓存：
+/// 键 = 源 mtime + cc + flags + target，flag 或源码变了键就变）。
+fn compile_ffi_sources(spec: &BuildSpec) -> Result<Vec<std::path::PathBuf>, String> {
+    let mut objs = Vec::new();
+    for src in &spec.sources {
+        let spath = std::path::Path::new(src);
+        if !spath.exists() {
+            return Err(format!("`[[ffi]] source` 指定的 C 源文件不存在：`{src}`"));
+        }
+        let key = spec.cache_key(spath);
+        let cached = std::env::temp_dir().join(format!("lx-ffi-{key:016x}.o"));
+        if !cached.exists() {
+            let tmp =
+                std::env::temp_dir().join(format!("lx-ffi-{key:016x}-{}.o", std::process::id()));
+            let st = std::process::Command::new(&spec.cc)
+                .args(&spec.cflags)
+                .arg("-c")
+                .arg(spath)
+                .arg("-o")
+                .arg(&tmp)
+                .status();
+            match st {
+                Ok(s) if s.success() => {
+                    let _ = std::fs::rename(&tmp, &cached);
+                }
+                Ok(s) => {
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(format!(
+                        "`cc` 编译外部 C 源 `{src}` 失败（退出码 {:?}）",
+                        s.code()
+                    ));
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(format!("无法执行 `{}` 编译 `{src}`：{e}", spec.cc));
+                }
+            }
+        }
+        objs.push(cached);
+    }
+    Ok(objs)
 }
 
 /// 按 `jobs` 个 worker 跑完 `f(0..n)`，结果按索引顺序返回。
@@ -1747,9 +1848,11 @@ fn prepare_file(
             pid,
             cfg!(windows),
         ));
-        let status = std::process::Command::new(&cc)
-            // -pthread：理由同上方逐单元编译分支（运行时无条件引用 pthread）
-            .args(["-std=c99", cc_opt_level(), "-pthread", "-o"])
+        let spec = current_build_spec(None);
+        let status = std::process::Command::new(&spec.cc)
+            // cflags 默认 = [-std=c99, <opt>, -pthread]，与旧行为逐字等价
+            .args(&spec.cflags)
+            .arg("-o")
             .arg(&exe_path)
             .arg(&c_path)
             .status();
@@ -1987,9 +2090,11 @@ fn run_doc_test(b: &docmd::DocBlock, path: &str, idx: usize) -> TestResult {
             snapshot_out: None,
         };
     }
-    let compiled = std::process::Command::new(&cc)
-        // -pthread：运行时无条件引用 pthread，与 `#[test]` 那条路保持一致
-        .args(["-std=c99", cc_opt_level(), "-pthread", "-o"])
+    let spec = current_build_spec(None);
+    let compiled = std::process::Command::new(&spec.cc)
+        // cflags 默认 = [-std=c99, <opt>, -pthread]，与 `#[test]` 那条路等价
+        .args(&spec.cflags)
+        .arg("-o")
         .arg(&exe_path)
         .arg(&c_path)
         .output();

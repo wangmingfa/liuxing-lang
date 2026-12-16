@@ -57,7 +57,9 @@ enum CTy {
     Str,
     Unit,
     Named(String),
-    Ref(Box<CTy>, bool),            // (inner, mutable)
+    Ref(Box<CTy>, bool), // (inner, mutable)
+    /// FFI 不透明指针/句柄（FFI 稿 P8）：C 侧统一 `void*`；内参只用于 mangling/显示
+    Ptr(Box<CTy>),
     Array(Box<CTy>, Option<usize>), // elem, len
     Closure {
         params: Vec<CTy>,
@@ -124,6 +126,7 @@ impl CTy {
                 let q = if *mutable { "" } else { "const " };
                 format!("{q}{} *", inner.c())
             }
+            CTy::Ptr(_) => "void *".into(),
             CTy::Array(elem, _) => elem.c(),
             CTy::Closure { .. } => "lx_closure".into(),
             CTy::Vec(elem) => format!("lx_vec_{}", mangle_ty(elem)),
@@ -214,6 +217,28 @@ struct VariantDef {
 
 #[derive(Clone)]
 struct FnSig {
+    params: Vec<CTy>,
+    ret: CTy,
+}
+
+/// `extern fn` 的形参 ABI 方式（与 sema 的 FfiKind 对应；从 `#[ffi(...)]` 重算）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExternKind {
+    /// 标量 / 纯标量 struct：按值直接传
+    Value,
+    /// `borrow` 的 `str`/`&str`：展开为 `const char*, int64_t` + 调用前 `lx_gc_keep`
+    BorrowStr,
+    /// `borrow` 的 `Ptr<T>`：按值传，不移动
+    BorrowPtr,
+    /// `owned` 的 `Ptr<T>`：按值传，所有权移交 C 侧
+    OwnedPtr,
+}
+
+/// 一条 `extern fn` 的代码生成元数据。
+#[derive(Clone, Debug)]
+struct ExternSig {
+    symbol: String,
+    kinds: Vec<ExternKind>,
     params: Vec<CTy>,
     ret: CTy,
 }
@@ -516,6 +541,10 @@ pub struct Codegen {
     ord_types: std::collections::HashSet<String>,
     fns: HashMap<String, FnSig>,
     fn_order: Vec<String>,
+    /// `extern fn`（扁平化后的 lx 名 → ABI 元数据）；不进 lx 原型/定义发射
+    externs: HashMap<String, ExternSig>,
+    /// 已发射的 C 声明（按符号名去重，P13）：符号 → 声明文本
+    extern_decls: BTreeMap<String, String>,
     /// §16.2：async fn 名单——调用产出匿名 Future（构造不执行）
     async_fns: std::collections::HashSet<String>,
     /// M7：真挂起 async fn 名单——await 链可达 `yield_now` 的 fn，按 poll
@@ -1184,6 +1213,8 @@ fn generate_inner(
         ord_types: std::collections::HashSet::new(),
         fns: HashMap::new(),
         fn_order: Vec::new(),
+        externs: HashMap::new(),
+        extern_decls: BTreeMap::new(),
         async_fns: std::collections::HashSet::new(),
         suspending_fns: std::collections::HashSet::new(),
         sm: None,
@@ -1510,6 +1541,7 @@ fn mangle_ty(t: &CTy) -> String {
         CTy::Unit => "u".into(),
         CTy::Named(n) => format!("T{}", sanitize(n)),
         CTy::Ref(inner, m) => format!("{}r{}", if *m { "m" } else { "c" }, mangle_ty(inner)),
+        CTy::Ptr(inner) => format!("p{}", mangle_ty(inner)),
         CTy::Array(e, n) => format!("a{}_{}", n.unwrap_or(0), mangle_ty(e)),
         CTy::Closure { .. } => "fn".into(),
         CTy::Vec(e) => format!("vc{}", mangle_ty(e)),
@@ -1625,6 +1657,10 @@ impl Codegen {
         match t {
             Type::Path { path, args } if !args.is_empty() => {
                 let name = path.last()?;
+                if name == "Ptr" && args.len() == 1 {
+                    let inner = self.cty_of(&args[0])?;
+                    return Some(CTy::Ptr(Box::new(inner)));
+                }
                 if name == "Vec" {
                     let elem = self.cty_of(args.first()?)?;
                     self.ensure_vec(&elem);
@@ -1954,10 +1990,13 @@ impl Codegen {
             let Item::Fn(f) = item else { continue };
             if self.collect_fn(f) {
                 let sig = self.fn_sig(f);
-                self.fns.insert(f.name.clone(), sig);
+                self.fns.insert(f.name.clone(), sig.clone());
                 self.fn_order.push(f.name.clone());
                 if f.is_async {
                     self.async_fns.insert(f.name.clone());
+                }
+                if f.is_extern {
+                    self.collect_extern(f, &sig);
                 }
             }
         }
@@ -1977,7 +2016,8 @@ impl Codegen {
                     generics: Vec::new(),
                     params: m.params.clone(),
                     ret: m.ret.clone(),
-                    body,
+                    is_extern: false,
+                    body: Some(body),
                 };
                 defaults.insert(m.name.clone(), decl);
             }
@@ -2310,6 +2350,54 @@ impl Codegen {
                 .and_then(|t| self.cty_of(t))
                 .unwrap_or(CTy::Unit),
         }
+    }
+
+    /// 从 `#[ffi(...)]` 与签名重建一条 `extern fn` 的 ABI 元数据，并登记 C 声明。
+    fn collect_extern(&mut self, f: &FnDecl, sig: &FnSig) {
+        let attr = f.attrs.iter().find(|a| a.name == "ffi");
+        let leaf = f.name.rsplit("__").next().unwrap_or(&f.name).to_string();
+        let symbol = attr
+            .and_then(|a| a.kv_str("symbol"))
+            .map(str::to_string)
+            .unwrap_or(leaf);
+        let borrow: Vec<&str> = attr
+            .and_then(|a| a.kv_list("borrow"))
+            .map(|v| v.iter().map(|s| s.as_str()).collect())
+            .unwrap_or_default();
+        let owned: Vec<&str> = attr
+            .and_then(|a| a.kv_list("owned"))
+            .map(|v| v.iter().map(|s| s.as_str()).collect())
+            .unwrap_or_default();
+        let mut kinds = Vec::with_capacity(f.params.len());
+        for (i, p) in f.params.iter().enumerate() {
+            let name = p.name.as_deref().unwrap_or("");
+            let is_borrow = borrow.contains(&name);
+            let is_owned = owned.contains(&name);
+            let ty = sig.params.get(i).cloned().unwrap_or(CTy::I32);
+            let is_str = ty == CTy::Str || matches!(&ty, CTy::Ref(inner, _) if **inner == CTy::Str);
+            let kind = if is_str && is_borrow {
+                ExternKind::BorrowStr
+            } else if matches!(ty, CTy::Ptr(_)) && is_owned {
+                ExternKind::OwnedPtr
+            } else if matches!(ty, CTy::Ptr(_)) && is_borrow {
+                ExternKind::BorrowPtr
+            } else {
+                ExternKind::Value
+            };
+            kinds.push(kind);
+        }
+        let ext = ExternSig {
+            symbol: symbol.clone(),
+            kinds,
+            params: sig.params.clone(),
+            ret: sig.ret.clone(),
+        };
+        // P13：同符号只生成一份 C 声明（sema 已保证异签名会报错）
+        if !self.extern_decls.contains_key(&symbol) {
+            let decl = extern_c_decl(&ext);
+            self.extern_decls.insert(symbol, decl);
+        }
+        self.externs.insert(f.name.clone(), ext);
     }
 
     // ---- 输出 -------------------------------------------------------------
@@ -3558,14 +3646,33 @@ static void lx_gc_pop_to(size_t top) {
     lx_gc_safepoint();
 }
 
-/* §24.8 阻塞点：外部 I/O、FFI、锁等待期间不触发回收。允许嵌套，退到最外层时
-   补一次——阻塞期间攒下的垃圾在这里一次性收掉。单线程非移动 GC 不需要"等这个
-   线程停下来"，所以语义收敛成"这段时间别收"：阻塞期间分配的块只进了 keepbuf，
-   而调用方手里的外部指针还没登记成根，这时候回收就是误杀。 */
-void lx_gc_blocking_enter(void) { lx_gc_t.blocking += 1; }
+/* FFI 稿 P11：读取本线程 errno。`last_error()` 内建发射到这里；不做隐式捕获。 */
+static int32_t lx_ffi_last_error(void) {
+#if defined(_WIN32)
+    return (int32_t)_errno();
+#elif defined(__APPLE__)
+    return (int32_t)(*__error());
+#else
+    return (int32_t)(*__errno_location());
+#endif
+}
+
+/* §24.8 阻塞点（FFI 稿 P15）：外部 I/O、FFI、锁等待期间不触发回收，并告诉
+   停世回收者「本线程阻塞在 C 里，可以直扫我的根，不必等我停车」——进入时
+   接上执行器的 waiter 协议（mark_waiter，计入 safe_blocked），退出时撤销。
+   调用约定：enter 之前必须先把自己的 GC 操作做完（比如 borrow 实参的
+   lx_gc_keep）——标记窗口内不得再碰任何 GC 状态，否则与「已停稳」重复计数。
+   允许嵌套，退到最外层时补一次回收——阻塞期间攒下的垃圾在这里一次性收掉。 */
+void lx_gc_blocking_enter(void) {
+    lx_gc_t.blocking += 1;
+    lx_gc_mark_waiter();
+}
 
 void lx_gc_blocking_exit(void) {
     if (lx_gc_t.blocking == 0) return;
+    /* 先撤销阻塞标记：若停世请求在途，unmark_waiter 内部会先停车等放行，
+       之后才能安全地碰分配锁/触发回收。 */
+    lx_gc_unmark_waiter();
     lx_gc_lock();
     lx_gc_t.blocking -= 1;
     int trigger = lx_gc_t.blocking == 0 && LX_GC_ON
@@ -5676,6 +5783,9 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         // C14：切分模式下去掉 `static`，这些函数要跨编译单元链接
         let vis = self.vis();
         for name in self.fn_order.clone() {
+            if self.externs.contains_key(&name) {
+                continue;
+            }
             let sig = self.fns[&name].clone();
             let _ = writeln!(
                 self.out,
@@ -5685,6 +5795,10 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 name,
                 fn_params(&sig)
             );
+        }
+        for decl in self.extern_decls.values() {
+            self.out.push_str(decl);
+            self.out.push('\n');
         }
         let mut method_keys: Vec<(String, String)> = self.methods.keys().cloned().collect();
         method_keys.sort();
@@ -6032,6 +6146,11 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
 
     /// 用给定的 C 函数名生成函数体（泛型单态化会传入 `f__i32` 之类的名字）
     fn gen_fn_named(&mut self, cname: &str, f: &FnDecl, sig: &FnSig) -> String {
+        // `extern fn` 没有函数体（FFI 稿 v1.2）：这里只生成定义，声明另有通路，
+        // 无体直接产出空串，避免把 None 当块去生成。
+        let Some(body) = &f.body else {
+            return String::new();
+        };
         // 泛型单态化会在生成调用者函数体途中递归进来，必须还原上下文
         let saved_env = std::mem::take(&mut self.env);
         let saved_ret = self.ret.clone();
@@ -6066,7 +6185,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let saved_vol = self.unwind_vol.replace(HashSet::new());
         let saved_seen = std::mem::take(&mut self.seen_byval);
         let saved_in_defer = std::mem::replace(&mut self.in_defer_body, false);
-        self.prescan_unwind(&f.body);
+        self.prescan_unwind(body);
         let mut s = String::new();
         let _ = writeln!(
             s,
@@ -6077,7 +6196,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             fn_params(sig)
         );
         s.push_str("    lx_cleanup_report _lx_rep = {0};\n");
-        self.captured_now = self.captured_in_block(&f.params, &f.body);
+        self.captured_now = self.captured_in_block(&f.params, body);
         self.cleanups.push(Vec::new());
         // ③ §9 阶段 5 收口：形参声明段推迟到函数级帧装配时发射——单帧启用
         // （有块需帧）走值槽（`lx_slot_enter(&_lx_fn, …)`，指针形态退回普通
@@ -6111,7 +6230,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         // 块体生成完按 cases 是否非空回退——无单帧时退回栈槽名
         self.preset_param_slots(&param_info);
         let mut fbody = String::new();
-        fbody.push_str(&self.gen_block(&f.body));
+        fbody.push_str(&self.gen_block(body));
         let one_frame = !self.fn_frame.cases.is_empty();
         if !one_frame {
             self.reset_param_slots(&param_info);
@@ -6170,8 +6289,10 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             if let Item::Fn(f) = item {
                 if f.is_async && self.fns.contains_key(&f.name) {
                     let mut callees = Vec::new();
-                    collect_suspend_block(&f.body, &mut callees);
-                    collect_handle_await_stmts(&f.body.stmts, &mut callees);
+                    if let Some(body) = &f.body {
+                        collect_suspend_block(body, &mut callees);
+                        collect_handle_await_stmts(&body.stmts, &mut callees);
+                    }
                     edges.insert(f.name.clone(), callees);
                 }
             }
@@ -6256,6 +6377,11 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
     /// 内层引用槽 + 提升局部量；语句级挂起点切成 `switch(e->_state)` 的
     /// case（fallthrough 顺序执行）。普通 C 函数 `lx_{name}` 不再生成。
     fn gen_async_poll(&mut self, f: &FnDecl) -> String {
+        // `extern fn` 没有函数体（FFI 稿 v1.2）：poll 桩需要体，无体直接返回空。
+        // 变量名避开下面 `let mut body = String::new()`。
+        let Some(fbody) = &f.body else {
+            return String::new();
+        };
         let sig = self.fns[&f.name].clone();
         let ret = sig.ret.clone();
         let env_name = format!("lx_fe_{}", f.name);
@@ -6298,7 +6424,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let saved_vol = self.unwind_vol.replace(HashSet::new());
         let saved_seen = std::mem::take(&mut self.seen_byval);
         let saved_in_defer = std::mem::replace(&mut self.in_defer_body, false);
-        self.prescan_unwind(&f.body);
+        self.prescan_unwind(fbody);
         let mut sm = SmCtx {
             env_name: env_name.clone(),
             fields: Vec::new(),
@@ -6324,7 +6450,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             is_error: false,
         }]);
         let mut body = String::new();
-        self.gen_sm_block(&f.body, ret.clone(), &f.name, &mut body);
+        self.gen_sm_block(fbody, ret.clone(), &f.name, &mut body);
         // gen_sm_block 只管语句与 case 切换，最后一个 case 由调用方关闭
         body.push_str(
             "    }
@@ -7521,6 +7647,11 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
     }
 
     fn gen_method(&mut self, key: &str, sym: &str, self_cty: &CTy, m: &FnDecl) -> String {
+        // `extern fn` 没有函数体（FFI 稿 v1.2）：这里只生成定义，声明另有通路，
+        // 无体直接产出空串，避免把 None 当块去生成。
+        let Some(body) = &m.body else {
+            return String::new();
+        };
         let sig = self.methods[&(key.to_string(), m.name.clone())].clone();
         let saved_fn_ret = self.fn_ret.clone();
         let saved_defers = std::mem::take(&mut self.defers);
@@ -7551,8 +7682,8 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let saved_vol = self.unwind_vol.replace(HashSet::new());
         let saved_seen = std::mem::take(&mut self.seen_byval);
         let saved_in_defer = std::mem::replace(&mut self.in_defer_body, false);
-        self.prescan_unwind(&m.body);
-        self.captured_now = self.captured_in_block(&m.params, &m.body);
+        self.prescan_unwind(body);
+        self.captured_now = self.captured_in_block(&m.params, body);
         self.cleanups.push(Vec::new());
         let mut s = String::new();
         let _ = writeln!(
@@ -7604,9 +7735,9 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         if m.name == "drop" {
             // §7.3：`drop()` 体的语句级保护边界（`LX_GUARD`）里不能有 `goto`
             // 跳进去，这一整段保持逐块压栈
-            fbody.push_str(&self.in_stmt_expr(|cg| cg.gen_drop_body(&m.body)));
+            fbody.push_str(&self.in_stmt_expr(|cg| cg.gen_drop_body(body)));
         } else {
-            fbody.push_str(&self.gen_block(&m.body));
+            fbody.push_str(&self.gen_block(body));
         }
         let one_frame = !self.fn_frame.cases.is_empty();
         if !one_frame {
@@ -9726,7 +9857,9 @@ static void __N___clear(__N__ *m) {
             return Vec::new();
         };
         let mut out = Vec::new();
-        collect_self_moves_block(&f.body, &mut out);
+        if let Some(body) = &f.body {
+            collect_self_moves_block(body, &mut out);
+        }
         out
     }
 
@@ -12970,6 +13103,7 @@ static void __N___clear(__N__ *m) {
                         // `utc_iso` 把 epoch 秒排成 UTC 串
                         "unix_sec" | "unix_ms" | "monotonic_ms" => Some(CTy::I64),
                         "utc_iso" => Some(CTy::Str),
+                        "last_error" => Some(CTy::I32),
                         // M7：内建挂起源——调用产出 Future<()>
                         "yield_now" => Some(CTy::Future(Box::new(CTy::Unit))),
                         // M8：`sleep(ms)` → Future<()>；`deadline_in(ms)` → i64 时刻
@@ -14787,6 +14921,17 @@ static void __N___clear(__N__ *m) {
                         .unwrap_or_else(|| format!("v_{name}"));
                     return (x, Some(t));
                 }
+                // extern fn 是静态符号绑定，不作为一等函数值传递（FFI 稿 §5.2）
+                if self.externs.contains_key(name) {
+                    self.err(
+                        "LX0321",
+                        format!(
+                            "`extern fn {name}` 不能作为函数值传递（FFI 稿 §5.2：静态符号绑定，不做闭包）"
+                        ),
+                        e.span,
+                    );
+                    return ("0".into(), Some(CTy::I32));
+                }
                 // 函数名作为值：生成 `lx_<name>`，调用点再包成 lx_closure
                 if let Some(sig) = self.fns.get(name) {
                     return (
@@ -15577,7 +15722,11 @@ static void __N___clear(__N__ *m) {
                     let d = self.structs.get(&cn).cloned().unwrap_or_default();
                     (cn, d)
                 } else {
-                    let Some(def) = self.structs.get(&name).cloned() else {
+                    // 预置库公开类型（`FfiError` → `core__ffi__FfiError`）按后缀唯一兜底
+                    let resolved = self
+                        .qualified_type_name(&name)
+                        .unwrap_or_else(|| name.clone());
+                    let Some(def) = self.structs.get(&resolved).cloned() else {
                         self.err(
                             "LX0250",
                             format!("代码生成暂不支持该构造（`{name}` 不是已知 struct）"),
@@ -15585,7 +15734,7 @@ static void __N___clear(__N__ *m) {
                         );
                         return ("0".into(), Some(CTy::I32));
                     };
-                    (name.clone(), def)
+                    (resolved, def)
                 };
                 // (字段名, 值表达式, 是否是裸数组初始化器)
                 let mut parts: Vec<(String, String, bool)> = Vec::new();
@@ -18341,6 +18490,15 @@ static void __N___clear(__N__ *m) {
             }
             // 标准库广度：时间。`unix_sec`/`unix_ms` 是 UTC epoch，`utc_iso` 把
             // epoch 秒排成 `YYYY-MM-DDTHH:MM:SSZ`；`monotonic_ms` 只给算间隔用。
+            "last_error" => {
+                if !args.is_empty() {
+                    self.err("LX0210", "`last_error` 不接受参数", span);
+                    for a in args {
+                        let _ = self.expr(a);
+                    }
+                }
+                ("lx_ffi_last_error()".into(), Some(CTy::I32))
+            }
             "unix_sec" => self.time_builtin_no_args(args, "unix_sec", "lx_wall_sec()", span),
             "unix_ms" => self.time_builtin_no_args(args, "unix_ms", "lx_wall_ms()", span),
             "monotonic_ms" => self.time_builtin_no_args(args, "monotonic_ms", "lx_now_ms()", span),
@@ -18702,6 +18860,9 @@ static void __N___clear(__N__ *m) {
                     self.err("LX0250", format!("未知函数 `{name}`"), span);
                     return ("0".to_string(), None);
                 };
+                if let Some(ext) = self.externs.get(&name).cloned() {
+                    return self.emit_extern_call(&ext, &sig, args, span);
+                }
                 // §16.2：async fn 调用只构造匿名 Future（GC 对象），不执行
                 // 函数体；`.await` 才同步执行（决定 B 偏差）。参数打包进
                 // GC 堆的 env 结构（实参类型 = 声明参数类型），结果槽内联
@@ -18814,6 +18975,74 @@ static void __N___clear(__N__ *m) {
                 (out, Some(sig.ret))
             }
         }
+    }
+
+    /// `extern fn` 调用：参数先全部求值落临时量（含 borrow 字符串的 `lx_gc_keep`），
+    /// 再 `lx_gc_blocking_enter()` → 调 C 符号 → `lx_gc_blocking_exit()`（P15）。
+    /// 整条调用包成 C 的语句表达式（GNU 扩展，本后端已普遍使用）。
+    fn emit_extern_call(
+        &mut self,
+        ext: &ExternSig,
+        sig: &FnSig,
+        args: &[Expr],
+        span: Span,
+    ) -> (String, Option<CTy>) {
+        let mut decls: Vec<String> = Vec::new();
+        let mut keeps: Vec<String> = Vec::new();
+        let mut cargs: Vec<String> = Vec::new();
+        for (i, a) in args.iter().enumerate() {
+            let want = sig.params.get(i).cloned().unwrap_or(CTy::I32);
+            let kind = ext.kinds.get(i).copied().unwrap_or(ExternKind::Value);
+            let (x, at) = self.expr_expect(a, Some(want.clone()));
+            let x = coerce(&at, &want, x);
+            match kind {
+                ExternKind::BorrowStr => {
+                    if want == CTy::Str {
+                        let tmp = format!("_ffi_s{i}");
+                        decls.push(format!("lx_str {tmp} = {x};"));
+                        keeps.push(format!("lx_gc_keep((void *){tmp}.data);"));
+                        cargs.push(format!("{tmp}.data"));
+                        cargs.push(format!("{tmp}.len"));
+                    } else {
+                        let tmp = format!("_ffi_s{i}");
+                        decls.push(format!("const lx_str *{tmp} = {x};"));
+                        keeps.push(format!("lx_gc_keep((void *){tmp}->data);"));
+                        cargs.push(format!("{tmp}->data"));
+                        cargs.push(format!("{tmp}->len"));
+                    }
+                }
+                _ => {
+                    let tmp = format!("_ffi_a{i}");
+                    decls.push(format!("{} {tmp} = {x};", want.c()));
+                    cargs.push(tmp);
+                }
+            }
+        }
+        let ret = sig.ret.clone();
+        let mut body = String::new();
+        for d in &decls {
+            body.push_str(&format!("    {d}\n"));
+        }
+        for k in &keeps {
+            body.push_str(&format!("    {k}\n"));
+        }
+        body.push_str("    lx_gc_blocking_enter();\n");
+        if ret == CTy::Unit {
+            body.push_str(&format!("    {}({});\n", ext.symbol, cargs.join(", ")));
+            body.push_str("    lx_gc_blocking_exit();\n");
+            body.push_str("    (void)0;\n");
+        } else {
+            body.push_str(&format!(
+                "    {} _ffi_r = {}({});\n",
+                ret.c(),
+                ext.symbol,
+                cargs.join(", ")
+            ));
+            body.push_str("    lx_gc_blocking_exit();\n");
+            body.push_str("    _ffi_r;\n");
+        }
+        let _ = span;
+        (format!("__extension__ ({{\n{body}}})"), Some(ret))
     }
 
     /// 该 C 类型能否转成字符串（元组要求元素都可转）
@@ -19198,6 +19427,28 @@ fn place_root(e: &Expr) -> Option<(String, Vec<String>)> {
         ExprKind::Group(x) => place_root(x),
         _ => None,
     }
+}
+
+/// 生成 extern fn 的 C 声明（C99 原型）：
+/// - `borrow` 的 `str`/`&str` 拆成 `const char *aN, int64_t aN_len`（P4 方案 B）；
+/// - 其余按 CTy 的 C 类型直接发（`Ptr<T>` 统一 `void*`）。
+fn extern_c_decl(ext: &ExternSig) -> String {
+    let mut ps: Vec<String> = Vec::new();
+    for (i, (t, k)) in ext.params.iter().zip(ext.kinds.iter()).enumerate() {
+        match k {
+            ExternKind::BorrowStr => {
+                ps.push(format!("const char *a{i}"));
+                ps.push(format!("int64_t a{i}_len"));
+            }
+            _ => ps.push(format!("{} a{i}", t.c())),
+        }
+    }
+    let params = if ps.is_empty() {
+        "void".to_string()
+    } else {
+        ps.join(", ")
+    };
+    format!("extern {} {}({});", ext.ret.c(), ext.symbol, params)
 }
 
 fn fn_params(sig: &FnSig) -> String {
@@ -21555,7 +21806,7 @@ b"""
         );
         // 阻塞点：进入后不触发回收，退到最外层补一次
         assert!(
-            c.contains("void lx_gc_blocking_enter(void) { lx_gc_t.blocking += 1; }")
+            c.contains("void lx_gc_blocking_enter(void) {\n    lx_gc_t.blocking += 1;\n    lx_gc_mark_waiter();\n}")
                 && c.contains("void lx_gc_blocking_exit(void) {"),
             "缺少 §24.8 的阻塞点"
         );

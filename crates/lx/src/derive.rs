@@ -209,7 +209,8 @@ fn method(name: &str, params: Vec<Param>, ret: Type, body: Expr, span: Span) -> 
         generics: Vec::new(),
         params,
         ret: Some(ret),
-        body: Block {
+        is_extern: false,
+        body: Some(Block {
             stmts: vec![Stmt {
                 kind: StmtKind::Expr {
                     expr: body,
@@ -217,7 +218,7 @@ fn method(name: &str, params: Vec<Param>, ret: Type, body: Expr, span: Span) -> 
                 },
                 span,
             }],
-        },
+        }),
     }
 }
 
