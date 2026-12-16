@@ -1145,6 +1145,11 @@ const MAX_JOBS: usize = 32;
 
 /// 默认并行度：CPU 核数。与 cargo、MoonBit 一致——默认就并行，`-j 1` 才是串行。
 fn default_jobs() -> usize {
+    if let Ok(s) = std::env::var("LX_JOBS") {
+        if let Ok(n) = s.parse::<usize>() {
+            return n.clamp(1, MAX_JOBS);
+        }
+    }
     std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1)

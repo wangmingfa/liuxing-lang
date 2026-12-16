@@ -138,14 +138,25 @@ cargo fmt --check
                                                               # 项目文件里不许有自动注入的 AIGC front-matter（见下节；有输出就是脏）
 ```
 
-**一轮大概多久**（本机 M 系列副本、12-16 实测；数字随机器和缓存变，别当合同）：六条跑完 **≈56 秒**，
-其中 `cargo test -p lx` ≈22s、`lx check docs/*.md --verify-output` ≈32s，剩下四条加起来 <1s
-（`reference --check` 0.06s、`lx fmt --check` 0.10s、`cargo fmt --check` 0.60s、AIGC grep 0.06s）。
-**新 worktree 首轮**再加 ≈12s 编译（`cargo build -p lx` 3.9s + 48 个测试二进制 8.4s），共 **≈1 分 10 秒**。
-可选的 `CC=gcc-14 lx check …` ≈32s（本机没装 gcc-14，用 `CC=clang` 代理量的）。
+**一轮大概多久**（本机 M4 Max 14 核、12-16 实测；数字随机器和缓存变，别当合同）：六条跑完
+**≈30 秒**——`lx check docs/*.md --verify-output` 已并行化，从 32s 降到 ≈6s（见下），
+`cargo test -p lx` ≈22s 仍是大头，剩下四条加起来 <1s（`reference --check` 0.06s、
+`lx fmt --check` 0.10s、`cargo fmt --check` 0.60s、AIGC grep 0.06s）。
+**新 worktree 首轮**再加 ≈12s 编译（`cargo build -p lx` 3.9s + 48 个测试二进制 8.4s），共 **≈45 秒**。
+
+> `lx check --verify-output` 的并行度：默认 CPU 核数，环境变量 `LX_JOBS=N` 可覆盖（1 = 串行）。
+> 块与块并行检查、诊断按原顺序回填，`LX_JOBS=1` 与并行版输出逐字节一致（回归测试在
+> `crates/lx/tests/doc_verify.rs::parallel_check_matches_serial_byte_for_byte`）。`LX_JOBS` 同时作用于
+> `lx test` 的并行度；`lx test -j N` 显式值仍优先。
+
+> 可选的 `CC=gcc-14 lx check …`：本机没装 gcc-14，用 `CC=clang` 代理量的 ≈32s（并行后应同比例降）。
 
 > 另外：`cargo clippy -p lx` ≈3s，**不在这六条里**，但看板基线写的是「clippy 净增 0」——要卡
 > clippy 就单独跑一轮，别以为门禁绿了它也跟着绿了。
+
+> `cargo test -p lx` 的 22s 是纯执行（编译只 0.12s）：48 个测试二进制被 cargo 串行启动，
+> 每个用例都起 `lx` → 生成约 7000 行 C（其中约 4000 行是重复编译的运行时）→ `cc`。根治要把运行时
+> 预编译成静态库，是语言后端重构，另立条目，别塞进门禁优化。
 
 CI 还会跑 Tree-sitter 语料和 macos-15-intel，本地复现不了，靠上面的门禁兜底。
 

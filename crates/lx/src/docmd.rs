@@ -355,7 +355,27 @@ fn check_block(b: &Block, path: &str, syntax_only: bool) -> Verdict {
 }
 
 /// `lx check <file.md>`：逐块检查；`verify` 时额外执行并核对行尾的 `// 输出` 注释。
+/// 一个 lx 代码块的检查产物：输出行按块攒着，全部回收后再按原顺序打印。
+///
+/// `lx check --verify-output` 要跑上千个块，每块的耗时几乎全在 `cc`（生成的 C 约 7 千行，
+/// 大头是运行时），而块与块互不依赖，所以按 `parallel_map` 并行；但诊断顺序必须稳定
+/// （人和 CI 都按 `.md` 行号读），所以 worker 只写本地缓冲，回填时按索引保序。
+struct BlockOut {
+    out: Vec<String>,
+    err: Vec<String>,
+    pass: usize,
+    skip: usize,
+    unsupported: usize,
+    fail: usize,
+    mismatch: usize,
+}
+
 pub fn check_md(path: &str, src: &str, syntax_only: bool, verify: bool) -> u8 {
+    check_md_jobs(path, src, syntax_only, verify, crate::default_jobs())
+}
+
+/// `jobs` 个 worker 跑完同一份 `.md` 里的全部 lx 块。`jobs = 1` 与并行版输出逐字节一致。
+pub fn check_md_jobs(path: &str, src: &str, syntax_only: bool, verify: bool, jobs: usize) -> u8 {
     let blocks = extract(src);
     let lx: Vec<&Block> = blocks.iter().filter(|b| b.is_lx()).collect();
     if lx.is_empty() {
@@ -363,79 +383,23 @@ pub fn check_md(path: &str, src: &str, syntax_only: bool, verify: bool) -> u8 {
         return 0;
     }
 
+    let outs = crate::parallel_map(lx.len(), jobs, |i| {
+        check_one(lx[i], path, i, syntax_only, verify)
+    });
     let (mut pass, mut skip, mut unsupported, mut fail, mut mismatch) =
         (0usize, 0usize, 0usize, 0usize, 0usize);
-    for (i, b) in lx.iter().enumerate() {
-        if let Some(bad) = unknown_flag_error(b, path) {
-            fail += 1;
-            println!("{path}:{}  失败", b.line);
-            for l in bad {
-                eprintln!("{l}");
-            }
-            continue;
+    for o in &outs {
+        for l in &o.out {
+            println!("{l}");
         }
-        if b.has_flag("no-run") {
-            skip += 1;
-            println!("{path}:{}  跳过（标记 no-run）", b.line);
-            continue;
+        for l in &o.err {
+            eprintln!("{l}");
         }
-        match check_block(b, path, syntax_only) {
-            Verdict::Pass(note) => {
-                pass += 1;
-                if !verify {
-                    println!("{path}:{}  通过（{note}）", b.line);
-                    continue;
-                }
-                match verify_block(b, path, i) {
-                    Verdict::Pass(v) => {
-                        println!("{path}:{}  通过（{note}；输出校验：{v}）", b.line)
-                    }
-                    Verdict::Skip(v) => {
-                        println!("{path}:{}  通过（{note}；输出未校验：{v}）", b.line)
-                    }
-                    Verdict::Unsupported(v) => {
-                        unsupported += 1;
-                        println!("{path}:{}  通过（{note}；输出未校验：{v}）", b.line)
-                    }
-                    Verdict::Fail(lines) => {
-                        mismatch += 1;
-                        println!("{path}:{}  检查通过，但输出与注释不符", b.line);
-                        for l in lines {
-                            eprintln!("{l}");
-                        }
-                    }
-                    Verdict::RunFail(lines) => {
-                        fail += 1;
-                        println!("{path}:{}  失败（代码块没跑通）", b.line);
-                        for l in lines {
-                            eprintln!("{l}");
-                        }
-                    }
-                }
-            }
-            Verdict::Skip(note) => {
-                skip += 1;
-                println!("{path}:{}  跳过（{note}）", b.line);
-            }
-            Verdict::Unsupported(note) => {
-                skip += 1;
-                println!("{path}:{}  跳过（{note}）", b.line);
-            }
-            Verdict::Fail(lines) => {
-                fail += 1;
-                println!("{path}:{}  失败", b.line);
-                for l in lines {
-                    eprintln!("{l}");
-                }
-            }
-            Verdict::RunFail(lines) => {
-                fail += 1;
-                println!("{path}:{}  失败（代码块没跑通）", b.line);
-                for l in lines {
-                    eprintln!("{l}");
-                }
-            }
-        }
+        pass += o.pass;
+        skip += o.skip;
+        unsupported += o.unsupported;
+        fail += o.fail;
+        mismatch += o.mismatch;
     }
 
     if verify {
@@ -450,6 +414,99 @@ pub fn check_md(path: &str, src: &str, syntax_only: bool, verify: bool) -> u8 {
         );
     }
     if fail > 0 || mismatch > 0 { 1 } else { 0 }
+}
+
+/// 单块检查（原 `check_md` 循环体搬入）。只把 `println!`/`eprintln!` 换成写进本地缓冲、
+/// `continue` 换成 `return o`，判定逻辑一字未动。
+fn check_one(b: &Block, path: &str, i: usize, syntax_only: bool, verify: bool) -> BlockOut {
+    let mut o = BlockOut {
+        out: Vec::new(),
+        err: Vec::new(),
+        pass: 0,
+        skip: 0,
+        unsupported: 0,
+        fail: 0,
+        mismatch: 0,
+    };
+    if let Some(bad) = unknown_flag_error(b, path) {
+        o.fail += 1;
+        o.out.push(format!("{path}:{}  失败", b.line));
+        for l in bad {
+            o.err.push(format!("{l}"));
+        }
+        return o;
+    }
+    if b.has_flag("no-run") {
+        o.skip += 1;
+        o.out
+            .push(format!("{path}:{}  跳过（标记 no-run）", b.line));
+        return o;
+    }
+    match check_block(b, path, syntax_only) {
+        Verdict::Pass(note) => {
+            o.pass += 1;
+            if !verify {
+                o.out.push(format!("{path}:{}  通过（{note}）", b.line));
+                return o;
+            }
+            match verify_block(b, path, i) {
+                Verdict::Pass(v) => o
+                    .out
+                    .push(format!("{path}:{}  通过（{note}；输出校验：{v}）", b.line)),
+                Verdict::Skip(v) => o.out.push(format!(
+                    "{path}:{}  通过（{note}；输出未校验：{v}）",
+                    b.line
+                )),
+                Verdict::Unsupported(v) => {
+                    o.unsupported += 1;
+                    o.out.push(format!(
+                        "{path}:{}  通过（{note}；输出未校验：{v}）",
+                        b.line
+                    ))
+                }
+                Verdict::Fail(lines) => {
+                    o.mismatch += 1;
+                    o.out
+                        .push(format!("{path}:{}  检查通过，但输出与注释不符", b.line));
+                    for l in lines {
+                        o.err.push(format!("{l}"));
+                    }
+                }
+                Verdict::RunFail(lines) => {
+                    o.fail += 1;
+                    o.out
+                        .push(format!("{path}:{}  失败（代码块没跑通）", b.line));
+                    for l in lines {
+                        o.err.push(format!("{l}"));
+                    }
+                }
+            }
+        }
+        Verdict::Skip(note) => {
+            o.skip += 1;
+            o.out.push(format!("{path}:{}  跳过（{note}）", b.line));
+        }
+        Verdict::Unsupported(note) => {
+            o.skip += 1;
+            o.out.push(format!("{path}:{}  跳过（{note}）", b.line));
+        }
+        Verdict::Fail(lines) => {
+            o.fail += 1;
+            o.out.push(format!("{path}:{}  失败", b.line));
+            for l in lines {
+                o.err.push(format!("{l}"));
+            }
+        }
+        Verdict::RunFail(lines) => {
+            o.fail += 1;
+            o.out
+                .push(format!("{path}:{}  失败（代码块没跑通）", b.line));
+            for l in lines {
+                o.err.push(format!("{l}"));
+            }
+        }
+    }
+    o
 }
 
 /// 一处 `println` 行尾注释所要求的输出行。

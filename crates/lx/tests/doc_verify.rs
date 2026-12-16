@@ -60,3 +60,73 @@ fn should_panic_block_fails_when_it_returns_normally() {
     assert_eq!(out.status.code(), Some(1), "stderr = {stderr}");
     assert!(stderr.contains("正常退出"), "stderr = {stderr}");
 }
+
+// ---- 并行化的保序回归 --------------------------------------------------
+//
+// `lx check --verify-output` 把 `.md` 里的块并行检查（`LX_JOBS`，默认 CPU 核数）。
+// 判定逻辑与诊断文案必须与串行（`LX_JOBS=1`）逐字节一致——CI 和人都是按行号读的。
+// 这块混了「输出校验通过 / 跳过 / 失败」多种形态，能把回填顺序与计数都锁住。
+
+const MIXED: &str = "\
+```lx
+fn main() {
+    println(1)   // 输出 1
+}
+```
+
+```lx no-run
+fn main() { println(2) }
+```
+
+```lx
+fn main() {
+    println(3)   // 输出 999
+}
+```
+
+```lx
+fn main() {
+    println(4)   // 输出 4
+}
+```
+";
+
+fn run_lx_jobs(jobs: &str, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_lx"))
+        .env("LX_JOBS", jobs)
+        .args(args)
+        .output()
+        .expect("启动 lx 失败")
+}
+
+#[test]
+fn parallel_check_matches_serial_byte_for_byte() {
+    let path = write_md("parallel", MIXED);
+    let args = ["check", path.to_str().unwrap(), "--verify-output"];
+    let serial = run_lx_jobs("1", &args);
+    let parallel = run_lx_jobs("4", &args);
+    let _ = std::fs::remove_file(&path);
+
+    assert_eq!(
+        serial.status.code(),
+        parallel.status.code(),
+        "退出码必须与串行一致"
+    );
+    assert_eq!(
+        serial.stdout, parallel.stdout,
+        "stdout 必须与串行逐字节一致（诊断保序）"
+    );
+    assert_eq!(
+        serial.stderr, parallel.stderr,
+        "stderr 必须与串行逐字节一致"
+    );
+    // 混排用例本身要真的踩到「输出不符」分支，否则这个测试是空的
+    assert!(
+        String::from_utf8_lossy(&serial.stdout).contains("输出与注释不符"),
+        "用例应含一处输出不符"
+    );
+    assert!(
+        String::from_utf8_lossy(&serial.stdout).contains("跳过"),
+        "用例应含一处跳过"
+    );
+}
