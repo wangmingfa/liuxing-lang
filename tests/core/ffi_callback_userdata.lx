@@ -1,0 +1,15 @@
+// FFI 阶段 7 新语义回归：保活回调 userdata 令牌（ffi_cb_userdata）。
+// 完整 C 往返见 crates/lx/tests/ffi.rs；这里验证内建可用、令牌稳定非空与 Move 释放。
+
+fn make_cb(base: i32): FfiCallback<fn(i32, Ptr<()>): i32> {
+    ffi_cb_keep((x: i32, data: Ptr<()>) => if data != null { x + base } else { -1 })
+}
+
+fn main() {
+    let cb = make_cb(10)
+    let ud: Ptr<()> = ffi_cb_userdata(cb)
+    println(ud != null)
+    println(ud == ffi_cb_userdata(cb))
+    ffi_cb_release(cb)
+    println("ok")
+}

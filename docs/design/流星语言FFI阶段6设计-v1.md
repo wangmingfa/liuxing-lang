@@ -123,7 +123,8 @@
   - `async`/`blocking` 回调仍 `LX0323`（C 无法驱动 lx 状态机）。
   - 字符串/容器自动类型映射仍不做；`extern fn` 声明本身仍不支持泛型参数。
   - C 返回函数指针的返回位置 `fn mut(...)` 仍拒 `LX0321`。
-  - 不提供 `void *userdata` 透传或把裸函数指针从 C 重新包回 `FfiCallback` 的 API。
+  - 不提供 `void *userdata` 透传或把裸函数指针从 C 重新包回 `FfiCallback` 的 API
+    （前者已由阶段 7 的 `ffi_cb_userdata` 补齐，见 `流星语言FFI阶段7设计-v1.md`；后者仍未做）。
 
 ## 4. 测试与文档
 

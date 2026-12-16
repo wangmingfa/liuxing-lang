@@ -4418,6 +4418,17 @@ static void lx_ffi_keep_cb_release(int64_t id) {
     if (c.env) lx_gc_root_remove(c.env);
 }
 
+/* FFI 阶段 7：每个保活槽一枚稳定的 C userdata 令牌（真实内存地址，非空、互异）。
+   令牌不携带可解引用内容，只作 C 侧 `void *userdata` 的透明身份；槽空闲/无效时返回 NULL。 */
+static unsigned char lx_ffi_keep_cb_tokens[LX_FFI_KEEP_CB_MAX];
+static void *lx_ffi_keep_cb_userdata(int64_t id) {
+    if (id <= 0 || id > LX_FFI_KEEP_CB_MAX) return NULL;
+    pthread_mutex_lock(&lx_ffi_keep_cb_mtx);
+    void *tok = lx_ffi_keep_cb_used[id - 1] ? (void *)&lx_ffi_keep_cb_tokens[id - 1] : NULL;
+    pthread_mutex_unlock(&lx_ffi_keep_cb_mtx);
+    return tok;
+}
+
 "#,
         );
         /* ② §5.1 作用域降落垫：展开时把首个 Panic 记进报告，不依赖任何堆分配。 */
@@ -13312,6 +13323,7 @@ static void __N___clear(__N__ *m) {
                         "last_error" => Some(CTy::I32),
                         "ffi_cb_keep" => Some(CTy::I64),
                         "ffi_cb_release" => Some(CTy::Unit),
+                        "ffi_cb_userdata" => Some(CTy::Ptr(Box::new(CTy::Unit))),
                         // M7：内建挂起源——调用产出 Future<()>
                         "yield_now" => Some(CTy::Future(Box::new(CTy::Unit))),
                         // M8：`sleep(ms)` → Future<()>；`deadline_in(ms)` → i64 时刻
@@ -19055,6 +19067,24 @@ static void __N___clear(__N__ *m) {
                         "__extension__ ({{ lx_closure _kc{id} = {cx}; lx_ffi_keep_cb_save_{sig}(_kc{id}); }})"
                     ),
                     Some(CTy::I64),
+                );
+            }
+            "ffi_cb_userdata" => {
+                if args.len() != 1 {
+                    self.err(
+                        "LX0210",
+                        "`ffi_cb_userdata` 需要 1 个保活回调句柄实参",
+                        span,
+                    );
+                    for a in args {
+                        let _ = self.expr(a);
+                    }
+                    return ("NULL".into(), Some(CTy::Ptr(Box::new(CTy::Unit))));
+                }
+                let (x, _) = self.expr(&args[0]);
+                return (
+                    format!("lx_ffi_keep_cb_userdata((int64_t)({x}))"),
+                    Some(CTy::Ptr(Box::new(CTy::Unit))),
                 );
             }
             "ffi_cb_release" => {

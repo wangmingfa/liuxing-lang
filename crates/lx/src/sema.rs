@@ -6996,6 +6996,39 @@ impl Checker {
                 args: vec![at],
             };
         }
+        // FFI 阶段 7：取保活回调的 C `void *userdata` 令牌。
+        // 令牌非空、同一句柄重复取返回同一地址、不同存活句柄互不相同；随句柄释放失效。
+        // 只读句柄，不移动它（随后仍可传给 extern 回调形参或 ffi_cb_release）。
+        if callee_name.as_deref() == Some("ffi_cb_userdata") {
+            if args.len() != 1 {
+                self.err(
+                    "LX0210",
+                    format!(
+                        "`ffi_cb_userdata` 需要 1 个保活回调句柄实参，实际给了 {}",
+                        args.len()
+                    ),
+                );
+                for a in args {
+                    let _ = self.expr_nc(a, None);
+                }
+                return Ty::Error;
+            }
+            let at = self.read_arg_expect(&args[0], None);
+            if at.is_error() {
+                return Ty::Error;
+            }
+            if !matches!(&at, Ty::Named { name, .. } if name == "FfiCallback") {
+                self.err(
+                    "LX0332",
+                    format!(
+                        "`ffi_cb_userdata` 需要一个 `ffi_cb_keep` 返回的保活回调句柄，实际给了 {}",
+                        at.render()
+                    ),
+                );
+                return Ty::Error;
+            }
+            return Ty::Ptr(Box::new(Ty::Unit));
+        }
         if callee_name.as_deref() == Some("ffi_cb_release") {
             if args.len() != 1 {
                 self.err(

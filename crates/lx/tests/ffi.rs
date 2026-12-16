@@ -1820,3 +1820,188 @@ fn stage6_negative_diagnostics() {
         assert_check_err(name, src, code);
     }
 }
+
+// ---------------------------------------------------------------------------
+// 阶段 7：保活回调的 C `void *userdata` 透传（`ffi_cb_userdata`）
+// ---------------------------------------------------------------------------
+
+const STAGE7_ADAPTER: &str = r#"#include <stdint.h>
+#include <pthread.h>
+
+typedef int32_t (*S7Cb)(int32_t x, void *userdata);
+static S7Cb s7_cb = NULL;
+static void *s7_ud = NULL;
+void s7_register(S7Cb cb, void *userdata) { s7_cb = cb; s7_ud = userdata; }
+int32_t s7_invoke(int32_t x) { return s7_cb ? s7_cb(x, s7_ud) : -1; }
+void *s7_current(void) { return s7_ud; }
+void s7_clear(void) { s7_cb = NULL; s7_ud = NULL; }
+
+typedef int32_t (*S7LeadCb)(void *userdata, int32_t x);
+static S7LeadCb s7_lead_cb = NULL;
+static void *s7_lead_ud = NULL;
+void s7_register_lead(S7LeadCb cb, void *userdata) { s7_lead_cb = cb; s7_lead_ud = userdata; }
+int32_t s7_invoke_lead(int32_t x) { return s7_lead_cb ? s7_lead_cb(s7_lead_ud, x) : -1; }
+void s7_clear_lead(void) { s7_lead_cb = NULL; s7_lead_ud = NULL; }
+
+static pthread_t s7_thread;
+static pthread_mutex_t s7_mtx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t s7_cv = PTHREAD_COND_INITIALIZER;
+static S7Cb s7_tcb = NULL;
+static void *s7_tud = NULL;
+static int s7_ready = 0;
+static int s7_go = 0;
+static int32_t s7_result = -1;
+
+static void *s7_worker(void *arg) {
+    (void)arg;
+    pthread_mutex_lock(&s7_mtx);
+    s7_ready = 1;
+    pthread_cond_broadcast(&s7_cv);
+    while (!s7_go) pthread_cond_wait(&s7_cv, &s7_mtx);
+    int32_t r = s7_tcb ? s7_tcb(7, s7_tud) : -1;
+    s7_result = r;
+    pthread_mutex_unlock(&s7_mtx);
+    return NULL;
+}
+
+void s7_thread_start(S7Cb cb, void *userdata) {
+    s7_tcb = cb;
+    s7_tud = userdata;
+    s7_ready = 0;
+    s7_go = 0;
+    s7_result = -1;
+    pthread_create(&s7_thread, NULL, s7_worker, NULL);
+    pthread_mutex_lock(&s7_mtx);
+    while (!s7_ready) pthread_cond_wait(&s7_cv, &s7_mtx);
+    pthread_mutex_unlock(&s7_mtx);
+}
+
+int32_t s7_thread_fire(void) {
+    pthread_mutex_lock(&s7_mtx);
+    s7_go = 1;
+    pthread_cond_broadcast(&s7_cv);
+    pthread_mutex_unlock(&s7_mtx);
+    pthread_join(s7_thread, NULL);
+    return s7_result;
+}
+"#;
+
+#[test]
+fn stage7_userdata_token_roundtrips_through_c_callback() {
+    let src = r#"#[ffi(symbol = "s7_register", borrow = ["data"])]
+extern fn register(cb: fn(i32, Ptr<()>): i32, data: Ptr<()>): ();
+#[ffi(symbol = "s7_invoke")]
+extern fn invoke(x: i32): i32;
+#[ffi(symbol = "s7_current")]
+extern fn current(): Ptr<()>;
+#[ffi(symbol = "s7_clear")]
+extern fn clear(): ();
+
+fn main() {
+    let base = 100
+    let cb = ffi_cb_keep((x: i32, data: Ptr<()>) => if data != null { x + base } else { -1 })
+    let ud: Ptr<()> = ffi_cb_userdata(cb)
+    println(ud != null)
+    println(ud == ffi_cb_userdata(cb))
+    register(cb, ud)
+    println(invoke(5))
+    println(current() == ud)
+    println(current() == ffi_cb_userdata(cb))
+
+    let cb2 = ffi_cb_keep((x: i32, data: Ptr<()>) => if data != null { x * 2 } else { -99 })
+    println(ffi_cb_userdata(cb2) != null)
+    println(ud != ffi_cb_userdata(cb2))
+    clear()
+    ffi_cb_release(cb)
+    ffi_cb_release(cb2)
+}
+"#;
+    let out = run_project("stage7_userdata_basic", src, Some(STAGE7_ADAPTER), &[]);
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+    assert_eq!(stdout_of(&out), "true\ntrue\n105\ntrue\ntrue\ntrue\ntrue\n");
+}
+
+#[test]
+fn stage7_userdata_leading_parameter_and_cross_thread_gc() {
+    let src = r#"#[ffi(symbol = "s7_register_lead", borrow = ["data"])]
+extern fn register_lead(cb: fn(Ptr<()>, i32): i32, data: Ptr<()>): ();
+#[ffi(symbol = "s7_invoke_lead")]
+extern fn invoke_lead(x: i32): i32;
+#[ffi(symbol = "s7_clear_lead")]
+extern fn clear_lead(): ();
+
+#[ffi(symbol = "s7_thread_start", borrow = ["data"])]
+extern fn thread_start(cb: fn(i32, Ptr<()>): i32, data: Ptr<()>): ();
+#[ffi(symbol = "s7_thread_fire")]
+extern fn thread_fire(): i32;
+
+fn main() {
+    let lead = ffi_cb_keep((data: Ptr<()>, x: i32) => if data != null { x + 2 } else { -1 })
+    register_lead(lead, ffi_cb_userdata(lead))
+    println(invoke_lead(40))
+    clear_lead()
+    ffi_cb_release(lead)
+
+    let base = 35
+    let cb = ffi_cb_keep((x: i32, data: Ptr<()>) => if data != null { x + base } else { -1 })
+    thread_start(cb, ffi_cb_userdata(cb))
+    let mut i = 0
+    let mut n = 0_i64
+    while i < 4000 {
+        let g = `u-${i}`
+        n += g.len() as i64
+        i += 1
+    }
+    println(thread_fire())
+    println(n > 0)
+    ffi_cb_release(cb)
+}
+"#;
+    let out = run_project(
+        "stage7_userdata_lead_thread",
+        src,
+        Some(STAGE7_ADAPTER),
+        &[("LX_GC_THRESHOLD", "8192"), ("LX_RUN_TIMEOUT", "30")],
+    );
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+    assert_eq!(stdout_of(&out), "42\n42\ntrue\n");
+}
+
+#[test]
+fn stage7_negative_diagnostics() {
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "userdata_non_handle",
+            "fn main() { let x = 1\n let _u = ffi_cb_userdata(x) }\n",
+            "LX0332",
+        ),
+        (
+            "userdata_arity",
+            "fn main() { let _u = ffi_cb_userdata() }\n",
+            "LX0210",
+        ),
+        (
+            "userdata_after_release_moves",
+            "fn main() {\n let cb = ffi_cb_keep((x: i32) => x)\n ffi_cb_release(cb)\n let _u = ffi_cb_userdata(cb)\n}\n",
+            "LX0201",
+        ),
+        (
+            "kept_callback_signature_must_keep_userdata_param",
+            "#[ffi(symbol = \"f\", borrow = [\"data\"])]\nextern fn c(cb: fn(i32, Ptr<()>): i32, data: Ptr<()>): ();\nfn main() {\n let cb = ffi_cb_keep((x: i32) => x)\n c(cb, null)\n ffi_cb_release(cb)\n}\n",
+            "LX0321",
+        ),
+    ];
+    for (name, src, code) in cases {
+        assert_check_err(name, src, code);
+    }
+}
