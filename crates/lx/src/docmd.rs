@@ -7,7 +7,8 @@
 //! - 含顶层 `fn`/`struct` 等项的块：完整检查（库式代码，不需要 main）；
 //! - 纯语句片段：包进 `fn main` 后检查，若引用了上文定义的名字则视为“依赖上文”跳过；
 //! - 围栏可带标记：`no-run`（只示意，整块跳过）、`should-fail`（期望检查报错）、
-//!   `warn-ok`（块本身就在演示某个告警，告警不算文档缺陷）。标记按词精确匹配，
+//!   `warn-ok`（块本身就在演示某个告警，告警不算文档缺陷）、`should-panic`（期望运行时
+//!   非零退出，正常退出反而算失败，与 `#[should_panic]` 同义）。标记按词精确匹配，
 //!   不认识的标记（如手滑写成 `lx warn`）直接报错，不会静默退化成普通块。
 //!
 //! 诊断的行号会映射回 `.md` 的真实行号（在单元源码前补空行实现）。
@@ -72,7 +73,7 @@ impl Block {
 
 /// 围栏上认识的标记（`lx <标记> ...` 的后续单词）。
 /// 不在这里的单词一律报错：谁手滑写 `lx warn`，那块就会静默退化成普通 `lx` 块。
-const KNOWN_FLAGS: [&str; 3] = ["no-run", "should-fail", "warn-ok"];
+const KNOWN_FLAGS: [&str; 4] = ["no-run", "should-fail", "warn-ok", "should-panic"];
 
 /// `lx test` 从 `.lx` 源码里抽出来的一个文档示例。
 ///
@@ -87,6 +88,8 @@ pub(crate) struct DocBlock {
     pub no_run: bool,
     /// 标了 `should-fail`：期望编不过，编过了反而算失败
     pub should_fail: bool,
+    /// 标了 `should-panic`：期望运行非零退出（panic），正常退出反而算失败
+    pub should_panic: bool,
     /// 包好 `fn main` 的可执行源码；`None` 表示只有项定义、没有可跑的东西
     pub unit: Option<String>,
 }
@@ -199,6 +202,7 @@ pub(crate) fn doc_blocks_of(src: &str) -> Vec<DocBlock> {
             unknown: b.unknown_flags().into_iter().map(str::to_string).collect(),
             no_run: b.has_flag("no-run"),
             should_fail: b.has_flag("should-fail"),
+            should_panic: b.has_flag("should-panic"),
             // 只有项定义的块没有 `fn main`，单独成程序链接不过；这类块归 `lx check`
             // 管（那边只做检查不链接），这里跳过。
             unit: match shape(&b) {
@@ -238,7 +242,13 @@ fn render(path: &str, src: &str, ds: &[diagnostics::Diag]) -> Vec<String> {
 enum Verdict {
     Pass(String),
     Skip(String),
+    /// 前端通过、输出无法校验：代码生成还没覆盖（实现限制，不是文档错误）。
+    /// 与 `Skip` 分开计数，免得「跳过」变成一个什么都装的筐。
+    Unsupported(String),
+    /// 输出与注释对不上
     Fail(Vec<String>),
+    /// 块跑不通（编译失败 / 运行非零退出）：连「输出对不对」都没得谈
+    RunFail(Vec<String>),
 }
 
 /// `warn-ok` 块：把告警从诊断里摘掉（返回被摘掉的码），只剩错误才会让块变红。
@@ -353,7 +363,8 @@ pub fn check_md(path: &str, src: &str, syntax_only: bool, verify: bool) -> u8 {
         return 0;
     }
 
-    let (mut pass, mut skip, mut fail, mut mismatch) = (0usize, 0usize, 0usize, 0usize);
+    let (mut pass, mut skip, mut unsupported, mut fail, mut mismatch) =
+        (0usize, 0usize, 0usize, 0usize, 0usize);
     for (i, b) in lx.iter().enumerate() {
         if let Some(bad) = unknown_flag_error(b, path) {
             fail += 1;
@@ -382,9 +393,20 @@ pub fn check_md(path: &str, src: &str, syntax_only: bool, verify: bool) -> u8 {
                     Verdict::Skip(v) => {
                         println!("{path}:{}  通过（{note}；输出未校验：{v}）", b.line)
                     }
+                    Verdict::Unsupported(v) => {
+                        unsupported += 1;
+                        println!("{path}:{}  通过（{note}；输出未校验：{v}）", b.line)
+                    }
                     Verdict::Fail(lines) => {
                         mismatch += 1;
                         println!("{path}:{}  检查通过，但输出与注释不符", b.line);
+                        for l in lines {
+                            eprintln!("{l}");
+                        }
+                    }
+                    Verdict::RunFail(lines) => {
+                        fail += 1;
+                        println!("{path}:{}  失败（代码块没跑通）", b.line);
                         for l in lines {
                             eprintln!("{l}");
                         }
@@ -395,9 +417,20 @@ pub fn check_md(path: &str, src: &str, syntax_only: bool, verify: bool) -> u8 {
                 skip += 1;
                 println!("{path}:{}  跳过（{note}）", b.line);
             }
+            Verdict::Unsupported(note) => {
+                skip += 1;
+                println!("{path}:{}  跳过（{note}）", b.line);
+            }
             Verdict::Fail(lines) => {
                 fail += 1;
                 println!("{path}:{}  失败", b.line);
+                for l in lines {
+                    eprintln!("{l}");
+                }
+            }
+            Verdict::RunFail(lines) => {
+                fail += 1;
+                println!("{path}:{}  失败（代码块没跑通）", b.line);
                 for l in lines {
                     eprintln!("{l}");
                 }
@@ -407,7 +440,7 @@ pub fn check_md(path: &str, src: &str, syntax_only: bool, verify: bool) -> u8 {
 
     if verify {
         println!(
-            "{path}: {pass} 通过，{skip} 跳过，{fail} 失败，{mismatch} 个输出不符（共 {} 个 lx 块）",
+            "{path}: {pass} 通过，{skip} 跳过，{unsupported} 未覆盖，{fail} 失败，{mismatch} 个输出不符（共 {} 个 lx 块）",
             lx.len()
         );
     } else {
@@ -557,17 +590,61 @@ fn verify_block(b: &Block, path: &str, idx: usize) -> Verdict {
     if printfn_in_non_main(b) {
         return Verdict::Skip("函数体内有 println，行数取决于调用次数".to_string());
     }
-    let Some(wants) = expect_lines(b) else {
-        return Verdict::Skip("有 println 缺少可判定的行尾注释".to_string());
+    // 标了 `should-panic`：示例本身就是反例（越界、没兜底的 `match`…），
+    // 期望它跑起来、然后非零退出。判定对象是「panic 有没有发生」，输出不参与核对，
+    // 所以也不需要每行 `println` 都写 `// 输出`。
+    let should_panic = b.has_flag("should-panic");
+    let wants = if should_panic {
+        Vec::new()
+    } else {
+        let Some(wants) = expect_lines(b) else {
+            return Verdict::Skip("有 println 缺少可判定的行尾注释".to_string());
+        };
+        if wants.is_empty() {
+            return Verdict::Skip("没有 println".to_string());
+        }
+        wants
     };
-    if wants.is_empty() {
-        return Verdict::Skip("没有 println".to_string());
-    }
 
     let (out, warned) = match exec_block(b, path, idx) {
-        RunResult::Ok { out, warned, .. } => (out, warned),
-        RunResult::Unsupported(_) => return Verdict::Skip("超出代码生成覆盖范围".to_string()),
-        RunResult::Failed => return Verdict::Skip("块本身跑不通（见 `lx run`）".to_string()),
+        RunResult::Ok { out, warned, .. } => {
+            if should_panic {
+                return Verdict::RunFail(vec![format!(
+                    "error: 块标记为 should-panic，但正常退出（退出码 0）\n  --> {path}:{}\n   要演示 panic 就把触发它的语句写进块里，否则去掉这个标记",
+                    b.line
+                )]);
+            }
+            (out, warned)
+        }
+        RunResult::Unsupported(lines) => {
+            for l in lines {
+                eprintln!("{l}");
+            }
+            return Verdict::Unsupported("超出代码生成覆盖范围".to_string());
+        }
+        // 跑不通（编不过 / 链接不过）连「示例对不对」都没得谈：算失败。
+        // 以前这里降级成跳过，于是运行期 panic 的示例会被静默放行（08 章 drain 那条
+        // 就是这么漏了两天）。
+        RunResult::Broken => {
+            return Verdict::RunFail(vec![format!(
+                "error: 代码块跑不通（编译或运行准备失败，见上方诊断）\n  --> {path}:{}",
+                b.line
+            )]);
+        }
+        RunResult::Exited { code, err, .. } => {
+            if should_panic {
+                return Verdict::Pass(format!("如期非零退出（{}）", exit_code_text(code)));
+            }
+            let mut lines = vec![format!(
+                "error: 代码块运行时退出码 {}（示例应当正常跑完；要演示 panic 就在围栏写 should-panic）\n  --> {path}:{}",
+                exit_code_text(code),
+                b.line
+            )];
+            for l in tail_lines(&err, 3) {
+                lines.push(format!("   {l}"));
+            }
+            return Verdict::RunFail(lines);
+        }
     };
 
     let lines: Vec<&str> = out.lines().collect();
@@ -647,7 +724,30 @@ enum RunResult {
     },
     /// 前端通过，但代码生成还没覆盖（属于实现限制，不算文档错误）
     Unsupported(Vec<String>),
-    Failed,
+    /// 块本身没跑起来：编译失败、`cc` 不可用、进程起不来
+    Broken,
+    /// 跑起来了，但退出码非 0（panic / `assert` 失败 / `main` 返回错误）
+    Exited {
+        out: String,
+        err: String,
+        /// `None` = 被信号终止
+        code: Option<i32>,
+    },
+}
+
+/// 退出码的展示形式（`None` 是被信号杀掉，别打印成 `None`）
+fn exit_code_text(code: Option<i32>) -> String {
+    match code {
+        Some(n) => n.to_string(),
+        None => "信号终止".to_string(),
+    }
+}
+
+/// 取 stderr 末尾 `n` 行非空内容：panic 消息通常在最后一行
+fn tail_lines(s: &str, n: usize) -> Vec<&str> {
+    let all: Vec<&str> = s.lines().filter(|l| !l.trim().is_empty()).collect();
+    let start = all.len().saturating_sub(n);
+    all[start..].to_vec()
 }
 
 /// `lx run <file.md>`：只运行含顶层 `fn main` 的块，输出程序 stdout 并汇总。
@@ -676,6 +776,10 @@ pub fn run_md(path: &str, src: &str) -> u8 {
         println!("\n{path}:{}  运行代码块 #{}", b.line, i + 1);
         match exec_block(b, path, i) {
             RunResult::Ok { out, err, warned } => {
+                if b.has_flag("should-panic") {
+                    failed += 1;
+                    println!("  标记 should-panic，但正常退出（退出码 0）");
+                }
                 if !warned.is_empty() {
                     println!("  摘掉告警（{}）", warned.join("、"));
                 }
@@ -693,7 +797,24 @@ pub fn run_md(path: &str, src: &str) -> u8 {
                     eprintln!("{l}");
                 }
             }
-            RunResult::Failed => failed += 1,
+            RunResult::Broken => {
+                failed += 1;
+                println!("  跑不通（见上方诊断）");
+            }
+            RunResult::Exited { out, err, code } => {
+                if !out.trim().is_empty() {
+                    println!("{}", out.trim_end());
+                }
+                if !err.trim().is_empty() {
+                    eprintln!("{}", err.trim_end());
+                }
+                if b.has_flag("should-panic") {
+                    println!("  如期非零退出（{}）", exit_code_text(code));
+                } else {
+                    failed += 1;
+                    println!("  退出码 {}（示例应当正常跑完）", exit_code_text(code));
+                }
+            }
         }
     }
 
@@ -720,7 +841,7 @@ fn exec_block(b: &Block, path: &str, idx: usize) -> RunResult {
         for l in render(path, &src, &diags) {
             eprintln!("{l}");
         }
-        return RunResult::Failed;
+        return RunResult::Broken;
     }
 
     // §9.3：站点表按文档内偏移还原行号（unit_source 已用空行对齐到 md 行号）
@@ -732,11 +853,15 @@ fn exec_block(b: &Block, path: &str, idx: usize) -> RunResult {
     }
 
     let pid = std::process::id();
-    let c_path = std::env::temp_dir().join(format!("lx-md{pid}-{idx}.c"));
-    let exe_path = std::env::temp_dir().join(format!("lx-md{pid}-{idx}"));
+    // 临时文件名必须每块唯一：单测是并发跑的，只带 `pid + idx` 会让不同文件里
+    // 序号相同的块互相踩（表现为随机的「编译失败」）。
+    static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let c_path = std::env::temp_dir().join(format!("lx-md{pid}-{idx}-{seq}.c"));
+    let exe_path = std::env::temp_dir().join(format!("lx-md{pid}-{idx}-{seq}"));
     if let Err(e) = std::fs::write(&c_path, &c_src) {
         eprintln!("error: 写入 `{}` 失败: {e}", c_path.display());
-        return RunResult::Failed;
+        return RunResult::Broken;
     }
 
     let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
@@ -754,12 +879,12 @@ fn exec_block(b: &Block, path: &str, idx: usize) -> RunResult {
                 eprintln!("{}", err.trim_end());
             }
             let _ = std::fs::remove_file(&c_path);
-            return RunResult::Failed;
+            return RunResult::Broken;
         }
         Err(e) => {
             eprintln!("error: 无法执行 `{cc}`: {e}");
             let _ = std::fs::remove_file(&c_path);
-            return RunResult::Failed;
+            return RunResult::Broken;
         }
     }
 
@@ -774,19 +899,18 @@ fn exec_block(b: &Block, path: &str, idx: usize) -> RunResult {
             if o.status.success() {
                 RunResult::Ok { out, err, warned }
             } else {
-                if !out.trim().is_empty() {
-                    println!("{}", out.trim_end());
+                // 不在这里打印：`should-panic` 块的「非零退出」是预期结果，
+                // 由调用方决定算通过还是算失败（以及怎么措辞）。
+                RunResult::Exited {
+                    out,
+                    err,
+                    code: o.status.code(),
                 }
-                if !err.trim().is_empty() {
-                    eprintln!("{}", err.trim_end());
-                }
-                eprintln!("error: 程序退出码 {:?}", o.status.code());
-                RunResult::Failed
             }
         }
         Err(e) => {
             eprintln!("error: 运行生成的程序失败: {e}");
-            RunResult::Failed
+            RunResult::Broken
         }
     }
 }
@@ -884,6 +1008,8 @@ fn main() {
             Verdict::Pass(note) => assert!(note.contains("W0111"), "note = {note}"),
             Verdict::Fail(l) => panic!("warn-ok 应容忍告警：{l:?}"),
             Verdict::Skip(n) => panic!("不应跳过：{n}"),
+            Verdict::Unsupported(n) => panic!("不应判未覆盖：{n}"),
+            Verdict::RunFail(l) => panic!("不应跑不通：{l:?}"),
         }
     }
 
@@ -905,6 +1031,8 @@ fn main() {
             Verdict::Fail(_) => {}
             Verdict::Pass(n) => panic!("warn-ok 不应豁免真错误：{n}"),
             Verdict::Skip(n) => panic!("不应跳过：{n}"),
+            Verdict::Unsupported(n) => panic!("不应判未覆盖：{n}"),
+            Verdict::RunFail(l) => panic!("不应跑不通：{l:?}"),
         }
     }
 
@@ -939,8 +1067,82 @@ fn main() {
         match exec_block(&bs[0], "t.md", 0) {
             RunResult::Ok { warned, .. } => assert!(warned.contains(&"W0111"), "{warned:?}"),
             RunResult::Unsupported(l) => panic!("不应超出代码生成：{l:?}"),
-            RunResult::Failed => panic!("不应失败"),
+            RunResult::Broken => panic!("不应跑不通"),
+            RunResult::Exited { code, .. } => panic!("不应非零退出：{code:?}"),
         }
+    }
+
+    /// 运行期 panic 的块必须算失败。
+    /// 以前这里降级成「跳过（块本身跑不通）」，于是 08 章 drain 那条越界示例
+    /// 在门禁里一直是绿的——`--verify-output` 名不副实。
+    #[test]
+    fn verify_fails_when_block_panics() {
+        let md = "```lx\nfn main() {\n    println(1)   // 输出 1\n    panic(\"boom\")\n}\n```\n";
+        let bs = extract(md);
+        match verify_block(&bs[0], "t.md", 0) {
+            Verdict::RunFail(lines) => {
+                assert!(lines[0].contains("运行时退出码"), "{lines:?}");
+                assert!(lines[0].contains("t.md:"), "诊断要带 md 行号：{lines:?}");
+            }
+            Verdict::Fail(lines) => panic!("运行期 panic 不是「输出对不上」：{lines:?}"),
+            Verdict::Pass(n) => panic!("panic 的块不该通过：{n}"),
+            Verdict::Skip(n) => panic!("panic 的块不该被跳过：{n}"),
+            Verdict::Unsupported(n) => panic!("不应判未覆盖：{n}"),
+        }
+    }
+
+    /// `should-panic` 块：非零退出才是预期，正常退出反而变红
+    #[test]
+    fn should_panic_flag_accepts_expected_panic() {
+        let md = "```lx should-panic\nfn main() {\n    println(1)   // 输出 1\n    panic(\"boom\")\n}\n```\n";
+        let bs = extract(md);
+        match verify_block(&bs[0], "t.md", 0) {
+            Verdict::Pass(n) => assert!(n.contains("如期非零退出"), "note = {n}"),
+            Verdict::Fail(l) | Verdict::RunFail(l) => {
+                panic!("标了 should-panic 的 panic 块应通过：{l:?}")
+            }
+            Verdict::Skip(n) => panic!("不应跳过：{n}"),
+            Verdict::Unsupported(n) => panic!("不应判未覆盖：{n}"),
+        }
+    }
+
+    #[test]
+    fn should_panic_flag_rejects_clean_exit() {
+        let md = "```lx should-panic\nfn main() {\n    println(1)   // 输出 1\n}\n```\n";
+        let bs = extract(md);
+        match verify_block(&bs[0], "t.md", 0) {
+            Verdict::RunFail(l) => assert!(l[0].contains("正常退出"), "{l:?}"),
+            Verdict::Fail(l) => panic!("这不是「输出对不上」：{l:?}"),
+            Verdict::Pass(n) => panic!("标了 should-panic 却正常退出，应算失败：{n}"),
+            Verdict::Skip(n) => panic!("不应跳过：{n}"),
+            Verdict::Unsupported(n) => panic!("不应判未覆盖：{n}"),
+        }
+    }
+
+    /// `should-panic` 块不核对输出，所以不要求每行 `println` 都写 `// 输出`——
+    /// 反例的重点是「炸了」，不是「炸之前打印了什么」
+    #[test]
+    fn should_panic_block_skips_output_expectation() {
+        let md = "```lx should-panic\nfn main() {\n    let mut v: Vec<i32> = Vec::new()\n    v.push(1)\n    println(v[3])\n}\n```\n";
+        let bs = extract(md);
+        match verify_block(&bs[0], "t.md", 0) {
+            Verdict::Pass(n) => assert!(n.contains("如期非零退出"), "note = {n}"),
+            Verdict::Skip(n) => panic!("should-panic 块不该因为缺 `// 输出` 被跳过：{n}"),
+            Verdict::Fail(l) => panic!("应通过：{l:?}"),
+            Verdict::RunFail(l) => panic!("应通过：{l:?}"),
+            Verdict::Unsupported(n) => panic!("不应判未覆盖：{n}"),
+        }
+    }
+
+    /// 标记要能被 `lx check`（Block）和 `lx test`（DocBlock）两条路都认出来
+    #[test]
+    fn should_panic_flag_is_known_on_both_paths() {
+        let b = &extract("```lx should-panic\nlet a = 1\n```\n")[0];
+        assert!(b.unknown_flags().is_empty(), "should-panic 应是合法标记");
+        assert!(b.has_flag("should-panic"));
+        let src = "/// ```lx should-panic\n/// panic(\"x\")\n/// ```\nfn main() {}\n";
+        let docs = doc_blocks_of(src);
+        assert!(docs[0].should_panic, "`lx test` 那条路也要带上标记");
     }
 
     #[test]

@@ -4,7 +4,7 @@
 
 按学习顺序拆分（01 认识语言 → 18 语法速查），入口 [tutorial/00.index.md](tutorial/00.index.md)。
 
-教程与设计稿里的 `lx` 代码块是活的：`lx check docs/tutorial/*.md docs/design/*.md --verify-output` 会把每块当成独立编译单元检查，并核对行尾 `// 输出` 注释；`lx run` 能跑含 `fn main` 的块。CI 门禁跑的就是这条。设计稿里尚未实现的语法块用 `no-run` 显式标注（见根目录 README 的「设计稿的门禁口径」）。
+教程与设计稿里的 `lx` 代码块是活的：`lx check docs/tutorial/*.md docs/design/*.md --verify-output` 会把每块当成独立编译单元检查，并核对行尾 `// 输出` 注释；`lx run` 能跑含 `fn main` 的块。CI 门禁跑的就是这条。**块跑不通就算失败**——编不过、运行时 panic、非零退出都红，不再降级成「跳过」；要演示 panic 的块在围栏写 `should-panic`，那种块反过来要求非零退出。设计稿里尚未实现的语法块用 `no-run` 显式标注（见根目录 README 的「设计稿的门禁口径」）。
 
 ## `design/` —— 设计文档
 

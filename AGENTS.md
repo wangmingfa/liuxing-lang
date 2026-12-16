@@ -151,7 +151,8 @@ CC=gcc-14 ./target/debug/lx check docs/tutorial/*.md docs/design/*.md --verify-o
   新语法的 example 与 tests 放仓库根的 `examples/` 与 `tests/core/`（命名跟特性走，
   别塞进别人的文件里）。
 - **门禁不替你兜底**：`lx check docs/tutorial/*.md --verify-output` 只校验**已有**教程
-  里的代码块能编译、行尾输出对得上——**防的是「文档坏了」，不是「文档滞后」**。
+  里的代码块能编译、能跑完、行尾输出对得上（跑不通算失败，不再降级成「跳过」；
+  故意演示 panic 的块要写 `should-panic`）——**防的是「文档坏了」，不是「文档滞后」**。
   你加了特性不写进教程，这道门禁照样绿。所以同步文档是这一节的责任，不是门禁的。
 - **提交规范**：文档和代码**同一笔**提交（见上一节「一个完整单元」），提交说明写清
   「教程 X.Y 同步」；`.agents/TASKS.md` 归档那行也要带上，这是别人核对完成度的依据。
