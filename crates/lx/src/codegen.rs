@@ -555,6 +555,9 @@ pub struct Codegen {
     /// FFI 阶段 4：闭包/方法值作 C 回调时的调用点静态环境槽
     ffi_cb_slots: Vec<String>,
     ffi_cb_slot_seq: usize,
+    /// FFI 阶段 6：闭包回调保活池的签名族（CTy::Closure, 签名槽后缀）
+    ffi_keep_cb_sigs: Vec<(CTy, String)>,
+    ffi_keep_cb_seq: usize,
     /// §16.2：async fn 名单——调用产出匿名 Future（构造不执行）
     async_fns: std::collections::HashSet<String>,
     /// M7：真挂起 async fn 名单——await 链可达 `yield_now` 的 fn，按 poll
@@ -1229,6 +1232,8 @@ fn generate_inner(
         cfn_tramps: HashMap::new(),
         ffi_cb_slots: Vec::new(),
         ffi_cb_slot_seq: 0,
+        ffi_keep_cb_sigs: Vec::new(),
+        ffi_keep_cb_seq: 0,
         async_fns: std::collections::HashSet::new(),
         suspending_fns: std::collections::HashSet::new(),
         sm: None,
@@ -1671,6 +1676,10 @@ impl Codegen {
         match t {
             Type::Path { path, args } if !args.is_empty() => {
                 let name = path.last()?;
+                // 阶段 6：保活回调句柄在 C 侧是 int64_t 槽号（只在 extern 回调实参处转成函数指针）
+                if name == "FfiCallback" && args.len() == 1 {
+                    return Some(CTy::I64);
+                }
                 if name == "Ptr" && args.len() == 1 {
                     // `extern type FILE` 的实参不生成 C typedef（Ptr 统一是 void*）；
                     // 用 Named 占位保留 mangle 区分度。
@@ -4339,6 +4348,76 @@ static void lx_gc_root_remove(void *p) {
     pthread_mutex_unlock(&lx_gc_proots_mtx);
 }
 
+/* FFI 阶段 6：闭包回调保活池。
+   每个被 ffi_cb_keep 保活的闭包占一个槽：槽里存闭包值（fn/env）和该槽对应
+   签名族的 C ABI 适配函数指针；env 登记进 GC 永久根表（lx_gc_root_add），
+   跨调用/跨线程都可达，直到 ffi_cb_release 释放槽并摘根。槽号即句柄（1 起，
+   0 无效）；不同回调签名的池共享同一组槽，适配器表按签名各自生成。 */
+#define LX_FFI_KEEP_CB_MAX 64
+static lx_closure lx_ffi_keep_cb_slots[LX_FFI_KEEP_CB_MAX];
+static void *lx_ffi_keep_cb_adapters[LX_FFI_KEEP_CB_MAX];
+static int lx_ffi_keep_cb_used[LX_FFI_KEEP_CB_MAX];
+static pthread_mutex_t lx_ffi_keep_cb_mtx = PTHREAD_MUTEX_INITIALIZER;
+
+static int64_t lx_ffi_keep_cb_reserve(lx_closure c) {
+    int found = -1;
+    pthread_mutex_lock(&lx_ffi_keep_cb_mtx);
+    for (int i = 0; i < LX_FFI_KEEP_CB_MAX; i += 1) {
+        if (!lx_ffi_keep_cb_used[i]) {
+            found = i;
+            lx_ffi_keep_cb_used[i] = 1;
+            lx_ffi_keep_cb_slots[i] = c;
+            lx_ffi_keep_cb_adapters[i] = NULL;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&lx_ffi_keep_cb_mtx);
+    if (found < 0) {
+        fprintf(stderr, "panic: FFI 回调保活池已满（最多 %d 个，请先释放不再使用的 ffi_cb_release 句柄）\n", LX_FFI_KEEP_CB_MAX);
+        abort();
+    }
+    if (c.env) lx_gc_root_add(c.env);
+    return (int64_t)(found + 1);
+}
+
+static void lx_ffi_keep_cb_bind(int64_t id, void *adapter) {
+    if (id <= 0 || id > LX_FFI_KEEP_CB_MAX) return;
+    pthread_mutex_lock(&lx_ffi_keep_cb_mtx);
+    lx_ffi_keep_cb_adapters[id - 1] = adapter;
+    pthread_mutex_unlock(&lx_ffi_keep_cb_mtx);
+}
+
+static void *lx_ffi_keep_cb_ptr(int64_t id) {
+    if (id <= 0 || id > LX_FFI_KEEP_CB_MAX) return NULL;
+    pthread_mutex_lock(&lx_ffi_keep_cb_mtx);
+    void *a = lx_ffi_keep_cb_adapters[id - 1];
+    pthread_mutex_unlock(&lx_ffi_keep_cb_mtx);
+    return a;
+}
+
+static lx_closure lx_ffi_keep_cb_load(int64_t id) {
+    lx_closure c = {0};
+    if (id <= 0 || id > LX_FFI_KEEP_CB_MAX) return c;
+    pthread_mutex_lock(&lx_ffi_keep_cb_mtx);
+    if (lx_ffi_keep_cb_used[id - 1]) c = lx_ffi_keep_cb_slots[id - 1];
+    pthread_mutex_unlock(&lx_ffi_keep_cb_mtx);
+    return c;
+}
+
+static void lx_ffi_keep_cb_release(int64_t id) {
+    lx_closure c = {0};
+    if (id <= 0 || id > LX_FFI_KEEP_CB_MAX) return;
+    pthread_mutex_lock(&lx_ffi_keep_cb_mtx);
+    if (lx_ffi_keep_cb_used[id - 1]) {
+        lx_ffi_keep_cb_used[id - 1] = 0;
+        c = lx_ffi_keep_cb_slots[id - 1];
+        lx_ffi_keep_cb_slots[id - 1] = (lx_closure){0};
+        lx_ffi_keep_cb_adapters[id - 1] = NULL;
+    }
+    pthread_mutex_unlock(&lx_ffi_keep_cb_mtx);
+    if (c.env) lx_gc_root_remove(c.env);
+}
+
 "#,
         );
         /* ② §5.1 作用域降落垫：展开时把首个 Panic 记进报告，不依赖任何堆分配。 */
@@ -5986,6 +6065,11 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         // FFI 阶段 4：闭包/方法值作 C 回调的调用点环境槽（每个调用点一份）
         for s in self.ffi_cb_slots.clone() {
             let _ = writeln!(self.out, "static lx_closure {s};");
+        }
+        // FFI 阶段 6：保活回调池的每签名适配函数族（每槽一个 C ABI 入口）
+        for (want, sig) in self.ffi_keep_cb_sigs.clone() {
+            let code = self.emit_ffi_keep_cb_sig(&want, &sig);
+            self.out.push_str(&code);
         }
         // M7：poll 状态机函数——先于 lambdas 输出（任务体 lambda 会引用
         // suspending fn 的 poll 符号；poll 自身只引用 closure_types 的 typedef
@@ -13226,6 +13310,8 @@ static void __N___clear(__N__ *m) {
                         "unix_sec" | "unix_ms" | "monotonic_ms" => Some(CTy::I64),
                         "utc_iso" => Some(CTy::Str),
                         "last_error" => Some(CTy::I32),
+                        "ffi_cb_keep" => Some(CTy::I64),
+                        "ffi_cb_release" => Some(CTy::Unit),
                         // M7：内建挂起源——调用产出 Future<()>
                         "yield_now" => Some(CTy::Future(Box::new(CTy::Unit))),
                         // M8：`sleep(ms)` → Future<()>；`deadline_in(ms)` → i64 时刻
@@ -18942,6 +19028,49 @@ static void __N___clear(__N__ *m) {
                 let (x, _) = self.expr(a);
                 (format!("lx_cleanup_detail(&_lx_rep, {x})"), Some(CTy::Str))
             }
+            // FFI 阶段 6：闭包回调保活
+            "ffi_cb_keep" => {
+                if args.len() != 1 {
+                    self.err("LX0210", "`ffi_cb_keep` 需要 1 个回调实参", span);
+                    for a in args {
+                        let _ = self.expr(a);
+                    }
+                    return ("0".into(), Some(CTy::I64));
+                }
+                let (cx, ct) = self.expr(&args[0]);
+                let cx = self.closure_arg_value(&args[0], cx);
+                let Some(want @ CTy::Closure { .. }) = ct else {
+                    self.err(
+                        "LX0332",
+                        "`ffi_cb_keep` 的实参不是回调类型（需要 fn(...): ... 或闭包）",
+                        span,
+                    );
+                    return ("0".into(), Some(CTy::I64));
+                };
+                let sig = self.ensure_ffi_keep_cb_sig(&want);
+                let id = self.block_id;
+                self.block_id += 1;
+                return (
+                    format!(
+                        "__extension__ ({{ lx_closure _kc{id} = {cx}; lx_ffi_keep_cb_save_{sig}(_kc{id}); }})"
+                    ),
+                    Some(CTy::I64),
+                );
+            }
+            "ffi_cb_release" => {
+                if args.len() != 1 {
+                    self.err("LX0210", "`ffi_cb_release` 需要 1 个回调句柄实参", span);
+                    for a in args {
+                        let _ = self.expr(a);
+                    }
+                    return ("(void)0".into(), Some(CTy::Unit));
+                }
+                let (x, _) = self.expr(&args[0]);
+                return (
+                    format!("lx_ffi_keep_cb_release((int64_t)({x}))"),
+                    Some(CTy::Unit),
+                );
+            }
             // M7：内建挂起源——调用只构造 Future<()>（poll 里首次唤醒 waker
             // 返回 Pending，再次 poll Ready），不执行任何用户代码
             "yield_now" => {
@@ -19207,6 +19336,128 @@ static void __N___clear(__N__ *m) {
         cname
     }
 
+    /// 阶段 6：登记/复用闭包回调保活池的签名族名。
+    fn ensure_ffi_keep_cb_sig(&mut self, want: &CTy) -> String {
+        if let Some((_, name)) = self.ffi_keep_cb_sigs.iter().find(|(t, _)| t == want) {
+            return name.clone();
+        }
+        self.ffi_keep_cb_seq += 1;
+        let name = format!("s{}", self.ffi_keep_cb_seq);
+        self.ffi_keep_cb_sigs.push((want.clone(), name.clone()));
+        name
+    }
+
+    /// 阶段 6：生成保活回调的 C ABI 适配函数族（每个槽一个入口）、适配表与保存函数。
+    fn emit_ffi_keep_cb_sig(&self, want: &CTy, sig: &str) -> String {
+        const MAX: usize = 64;
+        let CTy::Closure { params, ret } = want else {
+            return String::new();
+        };
+        let mut cps: Vec<String> = Vec::new();
+        let mut rawargs: Vec<String> = Vec::new();
+        let mut locals = String::new();
+        let mut callargs: Vec<String> = Vec::new();
+        let mut lx_param_ctys: Vec<String> = Vec::new();
+        for (i, p) in params.iter().enumerate() {
+            match p {
+                CTy::Str => {
+                    cps.push(format!("const char *a{i}"));
+                    cps.push(format!("int64_t a{i}_len"));
+                    rawargs.push(format!("a{i}"));
+                    rawargs.push(format!("a{i}_len"));
+                    locals.push_str(&format!(
+                        "        lx_str _s{i} = lx_ffi_str_copy(a{i}, a{i}_len);\n"
+                    ));
+                    callargs.push(format!("_s{i}"));
+                    lx_param_ctys.push(p.c());
+                }
+                CTy::Ref(inner, _) if **inner == CTy::Str => {
+                    cps.push(format!("const char *a{i}"));
+                    cps.push(format!("int64_t a{i}_len"));
+                    rawargs.push(format!("a{i}"));
+                    rawargs.push(format!("a{i}_len"));
+                    locals.push_str(&format!(
+                        "        lx_str _s{i} = lx_ffi_str_copy(a{i}, a{i}_len);\n"
+                    ));
+                    callargs.push(format!("&_s{i}"));
+                    lx_param_ctys.push(p.c());
+                }
+                _ => {
+                    cps.push(format!("{} a{i}", p.c()));
+                    rawargs.push(format!("a{i}"));
+                    callargs.push(format!("a{i}"));
+                    lx_param_ctys.push(p.c());
+                }
+            }
+        }
+        let retc = ret.c();
+        let mut closure_fn_params = vec!["void *".to_string()];
+        closure_fn_params.extend(lx_param_ctys);
+        let call = format!(
+            "(({retc} (*)({}))_c.fn)(_c.env{}{})",
+            closure_fn_params.join(", "),
+            if callargs.is_empty() { "" } else { ", " },
+            callargs.join(", ")
+        );
+        let mut invoke_params = vec!["int64_t _cb_id".to_string()];
+        invoke_params.extend(cps.clone());
+        let head = "    int _cb_saved = 0;\n    int _cb_reg = lx_ffi_thread_enter(&_cb_saved);\n    lx_gc_scope_push();\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {\n";
+        let tail_ok = "        lx_unwind_top = _uf.prev;\n        lx_gc_scope_pop();\n        lx_ffi_thread_leave(_cb_reg, _cb_saved);\n";
+        let panic_arm = "    } else {\n        lx_unwind_top = _uf.prev;\n        lx_gc_scope_pop();\n        lx_ffi_thread_leave(_cb_reg, _cb_saved);\n        fprintf(stderr, \"panic: %.*s\\n\", (int)lx_panic_msg.len, lx_panic_msg.data);\n        lx_panicking = 0;\n        abort();\n    }\n";
+        let body = if **ret == CTy::Unit {
+            format!(
+                "{head}        lx_closure _c = lx_ffi_keep_cb_load(_cb_id);\n        if (!_c.fn) {{ fprintf(stderr, \"panic: FFI 保活回调句柄无效或已释放\\n\"); abort(); }}\n{locals}        {call};\n{tail_ok}        return;\n{panic_arm}"
+            )
+        } else {
+            format!(
+                "{head}        lx_closure _c = lx_ffi_keep_cb_load(_cb_id);\n        if (!_c.fn) {{ fprintf(stderr, \"panic: FFI 保活回调句柄无效或已释放\\n\"); abort(); }}\n{locals}        {retc} _r = {call};\n{tail_ok}        return _r;\n{panic_arm}"
+            )
+        };
+        let mut out = format!(
+            "static {retc} lx_ffi_keep_cb_invoke_{sig}({}) {{\n{body}}}\n",
+            invoke_params.join(", ")
+        );
+        let wrapper_params = if cps.is_empty() {
+            "void".to_string()
+        } else {
+            cps.join(", ")
+        };
+        let pass_args = if rawargs.is_empty() {
+            String::new()
+        } else {
+            format!(", {}", rawargs.join(", "))
+        };
+        for k in 0..MAX {
+            let wname = format!("lx_ffi_keep_cb_{sig}_s{k}");
+            if **ret == CTy::Unit {
+                let _ = writeln!(
+                    out,
+                    "static void {wname}({wrapper_params}) {{ lx_ffi_keep_cb_invoke_{sig}(INT64_C({}){pass_args}); }}",
+                    k + 1
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "static {retc} {wname}({wrapper_params}) {{ return lx_ffi_keep_cb_invoke_{sig}(INT64_C({}){pass_args}); }}",
+                    k + 1
+                );
+            }
+        }
+        let table: Vec<String> = (0..MAX)
+            .map(|k| format!("(void *)&lx_ffi_keep_cb_{sig}_s{k}"))
+            .collect();
+        let _ = writeln!(
+            out,
+            "static void *const lx_ffi_keep_cb_adapters_{sig}[{MAX}] = {{ {} }};",
+            table.join(", ")
+        );
+        let _ = writeln!(
+            out,
+            "static int64_t lx_ffi_keep_cb_save_{sig}(lx_closure c) {{\n    int64_t id = lx_ffi_keep_cb_reserve(c);\n    lx_ffi_keep_cb_bind(id, lx_ffi_keep_cb_adapters_{sig}[id - 1]);\n    return id;\n}}"
+        );
+        out
+    }
+
     /// 阶段 3：取一个 C 回调实参的表达式文本。`extern fn` 直接取 C 符号地址；
     /// 顶层 lx fn 生成（或复用）C ABI 适配器。
     fn ffi_callback_expr(&mut self, a: &Expr, want: &CTy) -> String {
@@ -19408,20 +19659,37 @@ static void __N___clear(__N__ *m) {
                 let callee = if self.is_top_level_fn_cb(a) {
                     self.ffi_callback_expr(a, &want)
                 } else {
-                    // 阶段 4：闭包字面量/闭包变量/方法值——在调用点求值成 lx_closure，
-                    // 存进该调用点的静态槽，C 适配器从槽里取 fn/env 调用。
-                    let (cx, _) = self.expr_expect(a, Some(want.clone()));
-                    self.ffi_cb_slot_seq += 1;
-                    let slot = format!("lx_ffi_cb_slot_{}", self.ffi_cb_slot_seq);
-                    self.ffi_cb_slots.push(slot.clone());
-                    let clo_tmp = format!("_ffi_clo{i}");
-                    decls.push(format!("lx_closure {clo_tmp} = {cx};"));
-                    decls.push(format!("{slot} = {clo_tmp};"));
-                    if matches!(&want, CTy::Closure { .. }) {
-                        keeps.push(format!("if ({clo_tmp}.env) lx_gc_keep({clo_tmp}.env);"));
+                    let (cx, cat) = self.expr_expect(a, Some(want.clone()));
+                    if matches!(cat, Some(CTy::I64)) {
+                        // 阶段 6：保活回调句柄——槽里已经有永久根，直接取该槽的
+                        // C ABI 适配指针；不再占用调用点静态槽。
+                        let id_tmp = format!("_ffi_kcb{i}");
+                        decls.push(format!("int64_t {id_tmp} = {cx};"));
+                        if let Some((cret, cps)) = callback_sig_parts(&want) {
+                            let inside = if cps.is_empty() {
+                                "void".to_string()
+                            } else {
+                                cps.join(", ")
+                            };
+                            format!("({cret} (*)({inside}))lx_ffi_keep_cb_ptr({id_tmp})")
+                        } else {
+                            format!("lx_ffi_keep_cb_ptr({id_tmp})")
+                        }
+                    } else {
+                        // 阶段 4：闭包字面量/闭包变量/方法值——在调用点求值成 lx_closure，
+                        // 存进该调用点的静态槽，C 适配器从槽里取 fn/env 调用。
+                        self.ffi_cb_slot_seq += 1;
+                        let slot = format!("lx_ffi_cb_slot_{}", self.ffi_cb_slot_seq);
+                        self.ffi_cb_slots.push(slot.clone());
+                        let clo_tmp = format!("_ffi_clo{i}");
+                        decls.push(format!("lx_closure {clo_tmp} = {cx};"));
+                        decls.push(format!("{slot} = {clo_tmp};"));
+                        if matches!(&want, CTy::Closure { .. }) {
+                            keeps.push(format!("if ({clo_tmp}.env) lx_gc_keep({clo_tmp}.env);"));
+                        }
+                        let cbname = self.ensure_ffi_closure_callback_wrapper(&want, &slot);
+                        format!("&{cbname}")
                     }
-                    let cbname = self.ensure_ffi_closure_callback_wrapper(&want, &slot);
-                    format!("&{cbname}")
                 };
                 if let Some((cret, cps)) = callback_sig_parts(&want) {
                     let inside = if cps.is_empty() {

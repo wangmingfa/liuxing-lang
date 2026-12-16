@@ -1341,6 +1341,8 @@ Liuxing 闭包与 GC 系统遵守以下优化原则。
 > **FFI 阶段 4 进展（2026-12-16，`feat/ffi-stage4`）**：补齐 `extern type` 外部不透明类型、`null` 与 `Ptr<T>` 判空/整数互转、extern 返回 `str`（NUL 终止 `const char*`，NULL→空串）、C 返回函数指针（按签名 trampoline 包成 `lx_closure`）、闭包/方法值回调（调用点静态环境槽，限同步调用）、C 适配层手工线程 `lx_ffi_thread_register/unregister` API，详见 `流星语言FFI阶段4设计-v1.md` 与教程 23.2/23.3/23.6；泛型/async/blocking 回调与长期保存的闭包回调仍不在支持范围。
 >
 > **FFI 阶段 5 进展（2026-12-16，`feat/ffi-stage5`）**：第一批回调/声明边界落地——泛型顶层 lx 函数作 C 回调（调用点推断 + 单态化实例 + C 适配器）、`fn mut` 回调放开（返回位置仍拒）、变参 C 函数 `...`（至少一个固定形参，额外实参限标量）、`extern type Handle<T>` 泛型标记与嵌套标记参数，详见 `流星语言FFI阶段5设计-v1.md` 与教程 23.1/23.3/23.6/23.7；`async`/`blocking` 回调、长期保存的闭包回调与 `Ptr` 解引用仍不在支持范围。
+>
+> **FFI 阶段 6 进展（2026-12-16，`feat/ffi-stage6`）**：第二批闭包回调长期保活落地——新增 `ffi_cb_keep` / `ffi_cb_release` 与线性句柄类型 `FfiCallback<fn(...): ...>`，全局 64 槽保活池 + 每签名 C ABI 适配函数族 + GC 永久根（`lx_gc_root_add/remove`），支持闭包跨函数返回、跨 GC、跨外部线程被 C 再次调用，槽满报错、释放后槽复用、句柄签名不匹配 `LX0321` / 类型误用 `LX0332`；`Ptr` 解引用/算术与字符串/容器自动映射等仍不在支持范围，详见 `流星语言FFI阶段6设计-v1.md` 与教程 23.6/23.7。
 
 ## 23.1 闭包与类型系统
 

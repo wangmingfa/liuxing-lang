@@ -1,0 +1,16 @@
+// FFI 阶段 6 新语义回归：闭包回调保活句柄（ffi_cb_keep / ffi_cb_release / FfiCallback）。
+// 只做保活与释放；C 侧跨调用/跨线程实际调用由 crates/lx/tests/ffi.rs 用 C 适配层覆盖。
+
+fn inc(x: i32): i32 { x + 1 }
+
+fn make_adder(base: i32): FfiCallback<fn(i32): i32> {
+    ffi_cb_keep((x: i32) => x + base)
+}
+
+fn main() {
+    let cb: FfiCallback<fn(i32): i32> = ffi_cb_keep(inc)
+    let made = make_adder(10)
+    ffi_cb_release(cb)
+    ffi_cb_release(made)
+    println("ok")
+}

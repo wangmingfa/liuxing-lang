@@ -1,0 +1,13 @@
+// FFI 阶段 6：闭包回调保活句柄（`FfiCallback<fn(...): ...>`）示例。
+// 可运行部分只演示保活/释放；跨调用、跨线程与 GC 压力由 crates/lx/tests/ffi.rs 用 C 适配层覆盖。
+
+fn inc(x: i32): i32 { x + 1 }
+
+fn main() {
+    let cb: FfiCallback<fn(i32): i32> = ffi_cb_keep(inc)
+    let base = 10
+    let made = ffi_cb_keep((x: i32) => x + base)
+    ffi_cb_release(cb)
+    ffi_cb_release(made)
+    println("ok")
+}

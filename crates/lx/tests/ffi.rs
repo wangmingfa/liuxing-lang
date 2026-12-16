@@ -1520,3 +1520,303 @@ fn stage5_negative_diagnostics() {
         assert_check_err(name, src, code);
     }
 }
+
+// ---------------------------------------------------------------------------
+// 阶段 6：闭包回调保活池（`ffi_cb_keep` / `ffi_cb_release` / `FfiCallback`）
+// ---------------------------------------------------------------------------
+
+const STAGE6_ADAPTER: &str = r#"#include <stdint.h>
+#include <pthread.h>
+
+typedef int32_t (*S6Cb)(int32_t);
+static S6Cb s6_cb = NULL;
+void s6_register(S6Cb cb) { s6_cb = cb; }
+int32_t s6_invoke(int32_t x) { return s6_cb ? s6_cb(x) : -1; }
+void s6_clear(void) { s6_cb = NULL; }
+
+typedef int64_t (*S6StrCb)(const char *, int64_t);
+static S6StrCb s6_str_cb = NULL;
+void s6_register_str(S6StrCb cb) { s6_str_cb = cb; }
+int64_t s6_invoke_str(const char *s, int64_t n) { return s6_str_cb ? s6_str_cb(s, n) : -1; }
+void s6_clear_str(void) { s6_str_cb = NULL; }
+
+static pthread_t s6_thread;
+static pthread_mutex_t s6_mtx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t s6_cv = PTHREAD_COND_INITIALIZER;
+static S6Cb s6_thread_cb = NULL;
+static int s6_ready = 0;
+static int s6_go = 0;
+static int32_t s6_result = -1;
+
+static void *s6_worker(void *arg) {
+    (void)arg;
+    pthread_mutex_lock(&s6_mtx);
+    s6_ready = 1;
+    pthread_cond_broadcast(&s6_cv);
+    while (!s6_go) pthread_cond_wait(&s6_cv, &s6_mtx);
+    int32_t r = s6_thread_cb ? s6_thread_cb(7) : -1;
+    s6_result = r;
+    pthread_mutex_unlock(&s6_mtx);
+    return NULL;
+}
+
+void s6_thread_start(S6Cb cb) {
+    s6_thread_cb = cb;
+    s6_ready = 0;
+    s6_go = 0;
+    s6_result = -1;
+    pthread_create(&s6_thread, NULL, s6_worker, NULL);
+    pthread_mutex_lock(&s6_mtx);
+    while (!s6_ready) pthread_cond_wait(&s6_cv, &s6_mtx);
+    pthread_mutex_unlock(&s6_mtx);
+}
+
+int32_t s6_thread_fire(void) {
+    pthread_mutex_lock(&s6_mtx);
+    s6_go = 1;
+    pthread_cond_broadcast(&s6_cv);
+    pthread_mutex_unlock(&s6_mtx);
+    pthread_join(s6_thread, NULL);
+    return s6_result;
+}
+"#;
+
+#[test]
+fn stage6_kept_capturing_callback_survives_return_and_gc() {
+    let src = r#"#[ffi(symbol = "s6_register")]
+extern fn register(cb: fn(i32): i32): ();
+#[ffi(symbol = "s6_invoke")]
+extern fn invoke(x: i32): i32;
+#[ffi(symbol = "s6_clear")]
+extern fn clear(): ();
+
+fn make_adder(base: i32): FfiCallback<fn(i32): i32> {
+    ffi_cb_keep((x: i32) => x + base)
+}
+
+fn main() {
+    let a = make_adder(7)
+    let b = make_adder(70)
+    register(a)
+    println(invoke(5))
+    register(b)
+    println(invoke(5))
+    register(a)
+    println(invoke(5))
+    let mut i = 0
+    let mut n = 0_i64
+    while i < 5000 {
+        let g = `p-${i}`
+        n += g.len() as i64
+        i += 1
+    }
+    register(a)
+    println(invoke(6))
+    register(b)
+    println(invoke(6))
+    println(n > 0)
+    clear()
+    ffi_cb_release(a)
+    ffi_cb_release(b)
+}
+"#;
+    let out = run_project(
+        "stage6_keep_gc",
+        src,
+        Some(STAGE6_ADAPTER),
+        &[("LX_GC_THRESHOLD", "8192"), ("LX_RUN_TIMEOUT", "30")],
+    );
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+    assert_eq!(stdout_of(&out), "12\n75\n12\n13\n76\ntrue\n");
+}
+
+#[test]
+fn stage6_kept_callback_survives_cross_thread_and_gc() {
+    let src = r#"#[ffi(symbol = "s6_thread_start")]
+extern fn thread_start(cb: fn(i32): i32): ();
+#[ffi(symbol = "s6_thread_fire")]
+extern fn thread_fire(): i32;
+
+fn make_adder(base: i32): FfiCallback<fn(i32): i32> {
+    ffi_cb_keep((x: i32) => x + base)
+}
+
+fn main() {
+    let cb = make_adder(35)
+    thread_start(cb)
+    let mut i = 0
+    let mut n = 0_i64
+    while i < 4000 {
+        let g = `t-${i}`
+        n += g.len() as i64
+        i += 1
+    }
+    println(thread_fire())
+    println(n > 0)
+    ffi_cb_release(cb)
+}
+"#;
+    let out = run_project(
+        "stage6_keep_thread",
+        src,
+        Some(STAGE6_ADAPTER),
+        &[("LX_GC_THRESHOLD", "8192"), ("LX_RUN_TIMEOUT", "30")],
+    );
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+    assert_eq!(stdout_of(&out), "42\ntrue\n");
+}
+
+#[test]
+fn stage6_kept_callback_str_signature_slot_reuse_and_top_level_fn() {
+    let src = r#"#[ffi(symbol = "s6_register")]
+extern fn register(cb: fn(i32): i32): ();
+#[ffi(symbol = "s6_invoke")]
+extern fn invoke(x: i32): i32;
+#[ffi(symbol = "s6_clear")]
+extern fn clear(): ();
+#[ffi(symbol = "s6_register_str")]
+extern fn register_str(cb: fn(str): i64): ();
+#[ffi(symbol = "s6_invoke_str", borrow = ["s"])]
+extern fn invoke_str(s: str): i64;
+#[ffi(symbol = "s6_clear_str")]
+extern fn clear_str(): ();
+
+fn inc(x: i32): i32 { x + 1 }
+
+fn main() {
+    let pre = "pre-"
+    let cb = ffi_cb_keep((s: str) => (pre.len() + s.len()) as i64)
+    register_str(cb)
+    println(invoke_str("hello"))
+    clear_str()
+    ffi_cb_release(cb)
+
+    let mut i = 0
+    let mut sum = 0
+    while i < 80 {
+        let cb2 = ffi_cb_keep((x: i32) => x + i)
+        register(cb2)
+        sum += invoke(1)
+        clear()
+        ffi_cb_release(cb2)
+        i += 1
+    }
+    println(sum)
+
+    let cb3 = ffi_cb_keep(inc)
+    register(cb3)
+    println(invoke(41))
+    clear()
+    ffi_cb_release(cb3)
+}
+"#;
+    let out = run_project("stage6_keep_reuse", src, Some(STAGE6_ADAPTER), &[]);
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+    assert_eq!(stdout_of(&out), "9\n3240\n42\n");
+}
+
+#[test]
+fn stage6_kept_callback_panic_aborts_instead_of_crossing_c_frames() {
+    let src = r#"#[ffi(symbol = "s6_register")]
+extern fn register(cb: fn(i32): i32): ();
+#[ffi(symbol = "s6_invoke")]
+extern fn invoke(x: i32): i32;
+#[ffi(symbol = "s6_clear")]
+extern fn clear(): ();
+
+fn boom(x: i32): i32 {
+    panic("keep-boom")
+}
+
+fn main() {
+    let cb = ffi_cb_keep(boom)
+    register(cb)
+    println(invoke(1))
+    clear()
+    ffi_cb_release(cb)
+}
+"#;
+    let out = run_project("stage6_keep_panic", src, Some(STAGE6_ADAPTER), &[]);
+    assert!(!out.status.success(), "保活回调 panic 应终止进程");
+    let err = stderr_of(&out);
+    assert!(err.contains("panic: keep-boom"), "stderr:\n{err}");
+}
+
+#[test]
+fn stage6_negative_diagnostics() {
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "keep_non_fn",
+            "fn main() { let _x = ffi_cb_keep(1) }\n",
+            "LX0332",
+        ),
+        (
+            "keep_arity",
+            "fn main() { let _x = ffi_cb_keep() }\n",
+            "LX0210",
+        ),
+        (
+            "keep_async",
+            "async fn a(x: i32): i32 { x }\nfn main() { let _x = ffi_cb_keep(a) }\n",
+            "LX0323",
+        ),
+        (
+            "keep_generic",
+            "fn g<T>(x: T): T { x }\nfn main() { let _x = ffi_cb_keep(g) }\n",
+            "LX0323",
+        ),
+        (
+            "release_non_handle",
+            "fn main() { let x = 1\n ffi_cb_release(x) }\n",
+            "LX0332",
+        ),
+        (
+            "release_arity",
+            "fn main() { ffi_cb_release() }\n",
+            "LX0210",
+        ),
+        (
+            "release_twice_moves",
+            "fn main() {\n let cb = ffi_cb_keep((x: i32) => x)\n ffi_cb_release(cb)\n ffi_cb_release(cb)\n}\n",
+            "LX0201",
+        ),
+        (
+            "keep_handle_signature_mismatch",
+            "#[ffi(symbol = \"f\")]\nextern fn c(cb: fn(i64): i64): ();\nfn main() {\n let cb = ffi_cb_keep((x: i32) => x)\n c(cb)\n ffi_cb_release(cb)\n}\n",
+            "LX0321",
+        ),
+        (
+            "ffi_callback_bad_type_arg",
+            "fn main() { let _x: FfiCallback<i32> = 1 }\n",
+            "LX0332",
+        ),
+        (
+            "ffi_callback_wrong_arity",
+            "fn main() { let _x: FfiCallback<fn(i32): i32, fn(i32): i32> = 1 }\n",
+            "LX0238",
+        ),
+        (
+            "keep_handle_not_normal_fn_value",
+            "fn call(f: fn(i32): i32): i32 { f(1) }\nfn main() {\n let cb = ffi_cb_keep((x: i32) => x)\n let _y = call(cb)\n ffi_cb_release(cb)\n}\n",
+            "LX0211",
+        ),
+    ];
+    for (name, src, code) in cases {
+        assert_check_err(name, src, code);
+    }
+}

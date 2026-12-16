@@ -3493,6 +3493,33 @@ impl Checker {
                         let inner = self.lower_marker_ty(&args[0], generics, span, depth + 1);
                         return Ty::Ptr(Box::new(inner));
                     }
+                    // FFI 阶段 6：保活回调句柄（`ffi_cb_keep` 返回），只接受一个回调签名
+                    "FfiCallback" => {
+                        if args.len() != 1 {
+                            self.err_at(
+                                "LX0238",
+                                "`FfiCallback<fn(...): ...>` 需要正好 1 个回调签名类型实参",
+                                span,
+                            );
+                            return Ty::Error;
+                        }
+                        let inner = self.lower_ty_at(&args[0], generics, span, depth + 1);
+                        if !inner.is_error() && !matches!(inner, Ty::Fn { .. }) {
+                            self.err_at(
+                                "LX0332",
+                                format!(
+                                    "`FfiCallback` 的类型实参必须是 `fn(...): ...` 回调签名，实际给了 {}",
+                                    inner.render()
+                                ),
+                                span,
+                            );
+                            return Ty::Error;
+                        }
+                        return Ty::Named {
+                            name: "FfiCallback".into(),
+                            args: vec![inner],
+                        };
+                    }
                     "f32" => return Ty::Float(FloatTy::F32),
                     "f64" => return Ty::Float(FloatTy::F64),
                     "bool" => return Ty::Bool,
@@ -3732,6 +3759,10 @@ impl Checker {
                 }
                 if name == "str" {
                     return Class::Share;
+                }
+                // 阶段 6：保活回调句柄是线性的 Move 值，只应由 `ffi_cb_release` 消费一次
+                if name == "FfiCallback" {
+                    return Class::Move;
                 }
                 if let Some(s) = self.structs.get(name) {
                     if s.is_copy {
@@ -6903,6 +6934,97 @@ impl Checker {
             }
             return Ty::Error;
         }
+        // FFI 阶段 6：闭包回调保活句柄。
+        // `ffi_cb_keep(closure) -> FfiCallback<fn(...): ...>` 把闭包放进运行时保活池并
+        // 持有 GC 永久根；句柄可传给 extern fn 的回调形参（C 保存函数指针后仍可调用），
+        // 用完后必须用 `ffi_cb_release(handle)` 显式释放。
+        if callee_name.as_deref() == Some("ffi_cb_keep") {
+            if args.len() != 1 {
+                self.err(
+                    "LX0210",
+                    format!("`ffi_cb_keep` 需要 1 个回调实参，实际给了 {}", args.len()),
+                );
+                for a in args {
+                    let _ = self.expr_nc(a, None);
+                }
+                return Ty::Error;
+            }
+            // 顶层泛型/async/blocking 函数不能直接保活（无期望签名可推断 / C 无法驱动）
+            if let ExprKind::Path(p) = &args[0].kind
+                && p.len() == 1
+                && self.lookup_local(&p[0]).is_none()
+            {
+                if let Some(info) = self.fn_of(&p[0]).cloned() {
+                    if info.is_async || info.is_blocking {
+                        self.err(
+                            "LX0323",
+                            format!(
+                                "async/blocking 函数 `{}` 不能保活为 C 回调：C 调用方无法驱动 lx 状态机或阻塞池，请包一层同步 fn",
+                                p[0]
+                            ),
+                        );
+                        return Ty::Error;
+                    }
+                    if !info.generics.is_empty() {
+                        self.err(
+                            "LX0323",
+                            format!(
+                                "泛型函数 `{}` 不能直接传给 `ffi_cb_keep`（没有期望签名可供推断），请包一层非泛型 fn 或传入闭包",
+                                p[0]
+                            ),
+                        );
+                        return Ty::Error;
+                    }
+                }
+            }
+            let at = self.read_arg_expect(&args[0], None);
+            if at.is_error() {
+                return Ty::Error;
+            }
+            if !matches!(at, Ty::Fn { .. }) {
+                self.err(
+                    "LX0332",
+                    format!(
+                        "`ffi_cb_keep` 需要一个 `fn(...): ...` 回调（顶层函数或闭包），实际给了 {}",
+                        at.render()
+                    ),
+                );
+                return Ty::Error;
+            }
+            return Ty::Named {
+                name: "FfiCallback".into(),
+                args: vec![at],
+            };
+        }
+        if callee_name.as_deref() == Some("ffi_cb_release") {
+            if args.len() != 1 {
+                self.err(
+                    "LX0210",
+                    format!(
+                        "`ffi_cb_release` 需要 1 个回调句柄实参，实际给了 {}",
+                        args.len()
+                    ),
+                );
+                for a in args {
+                    let _ = self.expr_nc(a, None);
+                }
+                return Ty::Unit;
+            }
+            let at = self.expr(&args[0], None);
+            if at.is_error() {
+                return Ty::Unit;
+            }
+            if !matches!(&at, Ty::Named { name, .. } if name == "FfiCallback") {
+                self.err(
+                    "LX0332",
+                    format!(
+                        "`ffi_cb_release` 需要一个 `ffi_cb_keep` 返回的保活回调句柄，实际给了 {}",
+                        at.render()
+                    ),
+                );
+            }
+            return Ty::Unit;
+        }
         // M7（§16.3）：`yield_now` 是唯一的内建挂起源——调用产出 `Future<()>`
         // （函数体不执行），`.await` 它让出当前任务（waker 立即重提交）。
         // 不是 fn 值，不能当变量引用。
@@ -7180,13 +7302,36 @@ impl Checker {
                             Some(FfiKind::BorrowStr) | Some(FfiKind::BorrowPtr)
                         )
                     });
-                    let at = if borrowed {
+                    let is_cb_param = ffi_callee
+                        .as_ref()
+                        .is_some_and(|fi| matches!(fi.kinds.get(i), Some(FfiKind::Callback)));
+                    // 回调实参（包括阶段 6 的保活回调句柄）只读不移动：C 在本次调用期间
+                    // 只借用函数指针，句柄本身仍由 lx 侧持有，调用后用 ffi_cb_release 释放。
+                    let at = if borrowed || is_cb_param {
                         self.read_arg_expect(a, Some(p))
                     } else {
                         self.expr(a, Some(p))
                     };
-                    self.unit_arg_error(&at, p, Some(a));
-                    self.eq_or_report(&at, p, "参数类型不匹配");
+                    if is_cb_param
+                        && let Ty::Named { name, args } = &at
+                        && name == "FfiCallback"
+                        && args.len() == 1
+                    {
+                        let inner = &args[0];
+                        if inner.render() != p.render() {
+                            self.err(
+                                "LX0321",
+                                format!(
+                                    "保活回调句柄签名 `{}` 与回调形参 `{}` 不匹配",
+                                    inner.render(),
+                                    p.render()
+                                ),
+                            );
+                        }
+                    } else {
+                        self.unit_arg_error(&at, p, Some(a));
+                        self.eq_or_report(&at, p, "参数类型不匹配");
+                    }
                     actual.push(at);
                 }
                 if is_variadic {
