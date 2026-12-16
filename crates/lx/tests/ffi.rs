@@ -975,11 +975,6 @@ fn main() {
 fn stage3_callback_negative_diagnostics() {
     let cases: &[(&str, &str, &str)] = &[
         (
-            "cb_generic",
-            "#[ffi(symbol = \"f\")]\nextern fn c(cb: fn(i32): i32): i32;\nfn g<T>(x: T): i32 { 1 }\nfn main() {\n    println(c(g))\n}\n",
-            "LX0323",
-        ),
-        (
             "cb_async",
             "#[ffi(symbol = \"f\")]\nextern fn c(cb: fn(i32): i32): i32;\nasync fn a(x: i32): i32 { x }\nfn main() {\n    println(c(a))\n}\n",
             "LX0323",
@@ -993,11 +988,6 @@ fn stage3_callback_negative_diagnostics() {
             "cb_borrow_attr",
             "#[ffi(symbol = \"f\", borrow = [\"cb\"])]\nextern fn c(cb: fn(i32): i32): i32;\nfn main() {}\n",
             "LX0319",
-        ),
-        (
-            "cb_fn_mut",
-            "#[ffi(symbol = \"f\")]\nextern fn c(cb: fn mut(i32): i32): i32;\nfn main() {}\n",
-            "LX0321",
         ),
         (
             "cb_ret_str",
@@ -1323,6 +1313,207 @@ fn stage4_negative_diagnostics() {
             "fn_ret_param_vec",
             "#[ffi(symbol = \"f\")]\nextern fn c(): fn(Vec<i32>): i32;\nfn main() {}\n",
             "LX0321",
+        ),
+    ];
+    for (name, src, code) in cases {
+        assert_check_err(name, src, code);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 阶段 5：变参 C 函数 / `fn mut` 回调 / 泛型顶层函数回调 / `extern type` 泛型参数
+// ---------------------------------------------------------------------------
+
+const STAGE5_ADAPTER: &str = r#"#include <stdint.h>
+#include <stdarg.h>
+#include <stdlib.h>
+
+typedef struct { int32_t x; } S5Box;
+void *s5_box_new(int32_t x) { S5Box *b = (S5Box *)malloc(sizeof(S5Box)); b->x = x; return b; }
+int32_t s5_box_get(void *p) { return ((S5Box *)p)->x; }
+void *s5_pair_of(void *p) { return p; }
+void s5_box_free(void *p) { free(p); }
+
+int32_t s5_sum(int32_t n, ...) {
+    va_list ap;
+    va_start(ap, n);
+    int32_t s = 0;
+    for (int32_t i = 0; i < n; i++) s += va_arg(ap, int);
+    va_end(ap);
+    return s;
+}
+
+double s5_dsum(int32_t n, ...) {
+    va_list ap;
+    va_start(ap, n);
+    double s = 0;
+    for (int32_t i = 0; i < n; i++) s += va_arg(ap, double);
+    va_end(ap);
+    return s;
+}
+
+typedef int32_t (*S5Cb)(int32_t);
+int32_t s5_apply(S5Cb cb, int32_t x) { return cb(x); }
+
+typedef int64_t (*S5Cb64)(int64_t);
+int64_t s5_apply64(S5Cb64 cb, int64_t x) { return cb(x); }
+
+typedef int32_t (*S5Cb2)(int32_t, int64_t);
+int32_t s5_apply2(S5Cb2 cb, int32_t a, int64_t b) { return cb(a, b); }
+"#;
+
+#[test]
+fn stage5_variadic_extern_fn_run() {
+    let src = r#"#[ffi(symbol = "s5_sum")]
+extern fn sum(n: i32, ...): i32;
+#[ffi(symbol = "s5_dsum")]
+extern fn dsum(n: i32, ...): f64;
+
+fn main() {
+    println(sum(0))
+    println(sum(3, 10, 20, -5))
+    println(sum(3, 10, 20, 30,))
+    println(dsum(2, 1.5, 2.25) == 3.75)
+}
+"#;
+    let out = run_project("stage5_varargs", src, Some(STAGE5_ADAPTER), &[]);
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+    assert_eq!(stdout_of(&out), "0\n25\n60\ntrue\n");
+}
+
+#[test]
+fn stage5_generic_fn_and_fn_mut_callbacks_run() {
+    let src = r#"#[ffi(symbol = "s5_apply")]
+extern fn apply(cb: fn mut(i32): i32, x: i32): i32;
+#[ffi(symbol = "s5_apply64")]
+extern fn apply64(cb: fn(i64): i64, x: i64): i64;
+#[ffi(symbol = "s5_apply2")]
+extern fn apply2(cb: fn(i32, i64): i32, a: i32, b: i64): i32;
+
+fn id<T>(x: T): T { x }
+fn pick<A, B>(a: A, b: B): A { a }
+fn inc(x: i32): i32 { x + 1 }
+
+fn main() {
+    println(apply(inc, 4))
+    println(apply((x: i32) => x * 2, 5))
+    println(apply(id, 9))
+    println(apply64(id, 42 as i64))
+    println(apply2(pick, 7, 99 as i64))
+}
+"#;
+    let out = run_project("stage5_generic_cb", src, Some(STAGE5_ADAPTER), &[]);
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+    assert_eq!(stdout_of(&out), "5\n10\n9\n42\n7\n");
+}
+
+#[test]
+fn stage5_extern_type_generic_markers_run() {
+    let src = r#"extern type S5Box;
+extern type Handle<T>;
+extern type Pair<A, B>;
+
+#[ffi(symbol = "s5_box_new")]
+extern fn box_new(x: i32): Ptr<Handle<S5Box>>;
+#[ffi(symbol = "s5_box_get", borrow = ["p"])]
+extern fn box_get(p: Ptr<Handle<S5Box>>): i32;
+#[ffi(symbol = "s5_pair_of", borrow = ["p"])]
+extern fn pair_of(p: Ptr<Handle<S5Box>>): Ptr<Pair<S5Box, Handle<S5Box>>>;
+#[ffi(symbol = "s5_box_free", owned = ["p"])]
+extern fn box_free(p: Ptr<Handle<S5Box>>): ();
+
+fn main() {
+    let p = box_new(77)
+    println(box_get(p))
+    let q = pair_of(p)
+    println(q != null)
+    println(q == null)
+    println(box_get(p))
+    box_free(p)
+}
+"#;
+    let out = run_project("stage5_extern_generics", src, Some(STAGE5_ADAPTER), &[]);
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+    assert_eq!(stdout_of(&out), "77\ntrue\nfalse\n77\n");
+}
+
+#[test]
+fn stage5_negative_diagnostics() {
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "varargs_only_ellipsis",
+            "#[ffi(symbol = \"f\")]\nextern fn f(...): i32;\nfn main() {}\n",
+            "LX0330",
+        ),
+        (
+            "varargs_not_last",
+            "#[ffi(symbol = \"f\")]\nextern fn f(a: i32, ..., b: i32): i32;\nfn main() {}\n",
+            "LX0330",
+        ),
+        (
+            "varargs_non_extern",
+            "fn f(a: i32, ...): i32 { a }\nfn main() {}\n",
+            "LX0330",
+        ),
+        (
+            "varargs_too_few",
+            "#[ffi(symbol = \"f\")]\nextern fn f(a: i32, ...): i32;\nfn main() { let _x = f(); }\n",
+            "LX0210",
+        ),
+        (
+            "varargs_extra_str",
+            "#[ffi(symbol = \"f\")]\nextern fn f(a: i32, ...): i32;\nfn main() { let _x = f(1, \"x\"); }\n",
+            "LX0331",
+        ),
+        (
+            "varargs_extra_struct",
+            "#[ffi(symbol = \"f\")]\nextern fn f(a: i32, ...): i32;\nstruct S { x: i32 }\nfn main() { let s = S { x: 1 }; let _y = f(1, s); }\n",
+            "LX0331",
+        ),
+        (
+            "extern_type_generic_too_few",
+            "extern type H<T>;\nextern fn f(p: Ptr<H>): ();\nfn main() {}\n",
+            "LX0238",
+        ),
+        (
+            "extern_type_generic_too_many",
+            "extern type H<T>;\nextern fn f(p: Ptr<H<i32, i32>>): ();\nfn main() {}\n",
+            "LX0238",
+        ),
+        (
+            "extern_type_generic_direct_value",
+            "extern type H<T>;\nfn main() { let _x: H<i32> = null }\n",
+            "LX0328",
+        ),
+        (
+            "generic_cb_uninferable",
+            "#[ffi(symbol = \"f\")]\nextern fn c(cb: fn(i32): i32): i32;\nfn g<T>(x: i32): i32 { x }\nfn main() { let _x = c(g); }\n",
+            "LX0323",
+        ),
+        (
+            "generic_cb_ret_mismatch",
+            "#[ffi(symbol = \"f\")]\nextern fn c(cb: fn(i32): i32): i32;\nfn g<T>(x: T): i64 { 0 }\nfn main() { let _x = c(g); }\n",
+            "LX0321",
+        ),
+        (
+            "generic_cb_bound_not_satisfied",
+            "trait Marker {}\n#[ffi(symbol = \"f\")]\nextern fn c(cb: fn(i32): i32): i32;\nfn need_marker<T: Marker>(x: T): T { x }\nfn main() { let _x = c(need_marker); }\n",
+            "LX0249",
         ),
     ];
     for (name, src, code) in cases {

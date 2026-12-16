@@ -832,6 +832,7 @@ impl Parser<'_, '_> {
         self.bump(); // extern
         self.bump(); // type（已在 item() 里确认）
         let name = self.ident("外部类型名")?;
+        let generics = self.generics()?;
         let had_semi = {
             let mut k = 0;
             while matches!(self.tok_at(k), Tok::Newline) {
@@ -847,7 +848,12 @@ impl Parser<'_, '_> {
                 self.span(),
             ));
         }
-        Ok(Item::ExternType(ExternTypeDecl { span, is_pub, name }))
+        Ok(Item::ExternType(ExternTypeDecl {
+            span,
+            is_pub,
+            name,
+            generics,
+        }))
     }
 
     fn fn_decl(&mut self, is_pub: bool, attrs: Vec<Attr>) -> PResult<FnDecl> {
@@ -867,7 +873,7 @@ impl Parser<'_, '_> {
         }
         let name = self.ident("函数名")?;
         let generics = self.generics()?;
-        let params = self.params()?;
+        let (params, is_variadic) = self.params(is_extern)?;
         let ret = if self.eat(&Tok::Colon) {
             Some(self.ty()?)
         } else {
@@ -911,15 +917,53 @@ impl Parser<'_, '_> {
             params,
             ret,
             is_extern,
+            is_variadic,
             body,
         })
     }
 
-    fn params(&mut self) -> PResult<Vec<Param>> {
+    fn params(&mut self, allow_variadic: bool) -> PResult<(Vec<Param>, bool)> {
         self.expect(Tok::LParen, "`(`")?;
         let mut out = Vec::new();
+        let mut variadic = false;
         loop {
             if self.eat(&Tok::RParen) {
+                break;
+            }
+            // `...` 被词法器切成 `..` + `.`；只允许出现在 extern fn 参数表最后
+            if self.at(&Tok::DotDot) && matches!(self.tok_at(1), Tok::Dot) {
+                let vspan = self.span();
+                self.bump();
+                self.bump();
+                variadic = true;
+                if !allow_variadic {
+                    self.diags.push(Diag::new(
+                        "LX0330",
+                        "`...` 变参只能用于 `extern fn` 声明".to_string(),
+                        vspan,
+                    ));
+                } else if out.is_empty() {
+                    self.diags.push(Diag::new(
+                        "LX0330",
+                        "C 变参 `...` 前至少要有一个具名固定形参（为了跨编译器可移植性）"
+                            .to_string(),
+                        vspan,
+                    ));
+                }
+                if self.eat(&Tok::Comma) {
+                    // 允许尾逗号
+                }
+                if !self.eat(&Tok::RParen) {
+                    self.diags.push(Diag::new(
+                        "LX0330",
+                        "`...` 必须是参数表中的最后一项，后面不能再有形参".to_string(),
+                        self.span(),
+                    ));
+                    while !self.at(&Tok::RParen) && !self.at(&Tok::Eof) {
+                        self.bump();
+                    }
+                    let _ = self.eat(&Tok::RParen);
+                }
                 break;
             }
             out.push(self.param()?);
@@ -929,7 +973,7 @@ impl Parser<'_, '_> {
             self.expect(Tok::RParen, "`)`")?;
             break;
         }
-        Ok(out)
+        Ok((out, variadic))
     }
 
     fn param(&mut self) -> PResult<Param> {
@@ -1195,7 +1239,7 @@ impl Parser<'_, '_> {
             }
             self.expect(Tok::Fn, "`fn`")?;
             let mname = self.ident("方法名")?;
-            let params = self.params()?;
+            let (params, _) = self.params(false)?;
             let ret = if self.eat(&Tok::Colon) {
                 Some(self.ty()?)
             } else {
@@ -2756,7 +2800,7 @@ impl Parser<'_, '_> {
 
     fn closure(&mut self) -> PResult<Expr> {
         let start = self.span();
-        let params = self.params()?;
+        let (params, _) = self.params(false)?;
         let ret = if self.eat(&Tok::Colon) {
             Some(self.ty()?)
         } else {

@@ -327,6 +327,8 @@ struct FfiInfo {
     symbol: String,
     /// 每个形参的 ABI 方式，与 `FnInfo::params` 同长
     kinds: Vec<FfiKind>,
+    /// `extern fn f(a: i32, ...)`：C 变参声明
+    is_variadic: bool,
 }
 
 /// 单个 FFI 形参的传递方式（FFI 稿 v1.2 §3.2 / §4 / §5.1）。
@@ -480,9 +482,9 @@ pub struct Checker {
     use_bindings: HashMap<String, Vec<String>>,
     /// 标了 `pub` 的项的全路径键（跨模块可见；没标只在本模块及子模块可见）
     pub_keys: std::collections::HashSet<String>,
-    /// 已登记的 FFI 符号：符号名 -> (形参 ABI 列表, 形参类型, 返回类型, 声明位置, lx 函数键)。
+    /// 已登记的 FFI 符号：符号名 -> (形参 ABI 列表, 形参类型, 返回类型, 是否变参, 声明位置, lx 函数键)。
     /// P13：同一 symbol 多处声明只生成一份 C 声明；异签名映射同一 symbol 报 LX0324。
-    extern_syms: HashMap<String, (Vec<FfiKind>, Vec<Ty>, Ty, Span, String)>,
+    extern_syms: HashMap<String, (Vec<FfiKind>, Vec<Ty>, Ty, bool, Span, String)>,
     /// 依赖别名（`lx.toml [deps]`）。这些名字是**别的包**的根，
     /// `@` 与裸名字向上查找都到包边界为止。
     pkg_deps: Vec<String>,
@@ -495,6 +497,8 @@ pub struct Checker {
     enums: HashMap<String, EnumInfo>,
     /// `extern type Name;` 外部不透明类型键（只能用于 `Ptr<Name>` 作类型标记）
     extern_types: HashSet<String>,
+    /// 外部类型的泛型参数个数（`extern type Handle<T>;` → 1）
+    extern_type_generics: HashMap<String, usize>,
     /// 函数类型别名：全路径键 -> 定义（解析阶段已限定 RHS 是 `fn(...)`）
     type_aliases: HashMap<String, AliasInfo>,
     /// 已展开的别名目标类型（键同 `type_aliases`）
@@ -646,6 +650,7 @@ impl Checker {
             structs: HashMap::new(),
             enums: HashMap::new(),
             extern_types: HashSet::new(),
+            extern_type_generics: HashMap::new(),
             type_aliases: HashMap::new(),
             alias_tys: HashMap::new(),
             alias_order: Vec::new(),
@@ -1133,6 +1138,8 @@ impl Checker {
                     {
                         self.err_at("LX0231", format!("类型 `{}` 重复定义", t.name), t.span);
                     }
+                    self.extern_type_generics
+                        .insert(key.clone(), t.generics.len());
                     self.extern_types.insert(key);
                 }
                 Item::Const(c) => {
@@ -2132,6 +2139,16 @@ impl Checker {
                 f.span,
             );
         }
+        if f.is_variadic && params.is_empty() {
+            self.err_at(
+                "LX0330",
+                format!(
+                    "`extern fn {}` 的变参 `...` 前至少需要一个具名固定形参（为了跨编译器可移植性）",
+                    f.name
+                ),
+                f.span,
+            );
+        }
         let mut symbol = f.name.clone();
         let mut borrow_names: Vec<String> = Vec::new();
         let mut owned_names: Vec<String> = Vec::new();
@@ -2339,13 +2356,8 @@ impl Checker {
                     params: cparams,
                     ret: cret,
                 } => {
-                    if *is_mut {
-                        self.err_at(
-                            "LX0321",
-                            "extern fn 的回调形参不能是 `fn mut(...)`：C 没有可变闭包调用约定（阶段 3 只接受普通 fn(...)）",
-                            f.span,
-                        );
-                    } else if is_borrow || is_owned {
+                    let _ = is_mut;
+                    if is_borrow || is_owned {
                         self.err_at(
                             "LX0319",
                             "`borrow`/`owned` 不能标注回调形参：函数指针按值传递，没有所有权移交 C 的语义",
@@ -2530,8 +2542,9 @@ impl Checker {
         }
         // P13：同一 symbol 多处声明按签名去重，异签名报 LX0324
         let key = self.key_of(&f.name);
-        if let Some((ek, ep, er, _, ename)) = self.extern_syms.get(&symbol) {
+        if let Some((ek, ep, er, ev, _, ename)) = self.extern_syms.get(&symbol) {
             let same = *ek == kinds
+                && *ev == f.is_variadic
                 && ep.len() == params.len()
                 && ep
                     .iter()
@@ -2550,10 +2563,21 @@ impl Checker {
         } else {
             self.extern_syms.insert(
                 symbol.clone(),
-                (kinds.clone(), params.to_vec(), ret.clone(), f.span, key),
+                (
+                    kinds.clone(),
+                    params.to_vec(),
+                    ret.clone(),
+                    f.is_variadic,
+                    f.span,
+                    key,
+                ),
             );
         }
-        Some(FfiInfo { symbol, kinds })
+        Some(FfiInfo {
+            symbol,
+            kinds,
+            is_variadic: f.is_variadic,
+        })
     }
 
     fn check_fn(
@@ -3331,6 +3355,39 @@ impl Checker {
         }
     }
 
+    /// 降低 `Ptr<T>` 的标记实参：不透明类型 `extern type Handle<T>;` 可以直接
+    /// 作为标记（包括嵌套在别的外部类型实参里），且不会像正常值类型那样报 LX0328。
+    fn lower_marker_ty(&mut self, t: &Type, generics: &[String], span: Span, depth: usize) -> Ty {
+        if let Type::Path { path, args } = t
+            && let Some(key) = self.extern_type_key_of(path)
+        {
+            if !self.require_visible(&key, span, "类型") {
+                return Ty::Error;
+            }
+            let want = *self.extern_type_generics.get(&key).unwrap_or(&0);
+            if args.len() != want {
+                self.err_at(
+                    "LX0238",
+                    format!(
+                        "外部类型 `{key}` 需要 {want} 个类型实参，实际给了 {}",
+                        args.len()
+                    ),
+                    span,
+                );
+                return Ty::Error;
+            }
+            let lowered = args
+                .iter()
+                .map(|a| self.lower_marker_ty(a, generics, span, depth + 1))
+                .collect();
+            return Ty::Named {
+                name: key,
+                args: lowered,
+            };
+        }
+        self.lower_ty_at(t, generics, span, depth)
+    }
+
     fn lower_ty_stored(&mut self, t: &Type, generics: &[String], span: Span, what: &str) -> Ty {
         if matches!(t, Type::Ref { mutable: true, .. }) && !self.in_std() {
             self.err_at(
@@ -3433,22 +3490,7 @@ impl Checker {
                             );
                             return Ty::Error;
                         }
-                        let inner = match &args[0] {
-                            Type::Path { path, args: pa } if pa.is_empty() => {
-                                if let Some(key) = self.extern_type_key_of(path) {
-                                    if !self.require_visible(&key, span, "类型") {
-                                        return Ty::Error;
-                                    }
-                                    Ty::Named {
-                                        name: key,
-                                        args: Vec::new(),
-                                    }
-                                } else {
-                                    self.lower_ty_at(&args[0], generics, span, depth + 1)
-                                }
-                            }
-                            _ => self.lower_ty_at(&args[0], generics, span, depth + 1),
-                        };
+                        let inner = self.lower_marker_ty(&args[0], generics, span, depth + 1);
                         return Ty::Ptr(Box::new(inner));
                     }
                     "f32" => return Ty::Float(FloatTy::F32),
@@ -6048,7 +6090,7 @@ impl Checker {
         };
         // 阶段 4：闭包字面量/闭包变量/方法值等符合 `fn(...)` 类型的表达式直接交给
         // 常规实参类型检查（`self.expr(a, Some(p))`）比对签名；顶层 lx fn 额外检查
-        // 泛型 / async / blocking 这类 C 侧无法直接驱动的目标。
+        // 泛型推断 / async / blocking 这类 C 侧无法直接驱动的目标。
         let ExprKind::Path(path) = &a.kind else {
             return;
         };
@@ -6060,13 +6102,6 @@ impl Checker {
             // 未知名字由随后 expr 的 LX0206 报告
             return;
         };
-        if !info.generics.is_empty() {
-            self.err(
-                "LX0323",
-                format!("泛型函数 `{name}` 不能作为 C 回调实参：C 侧没有泛型符号，请显式包一层非泛型 fn 再传"),
-            );
-            return;
-        }
         if info.is_async || info.is_blocking {
             self.err(
                 "LX0323",
@@ -6074,13 +6109,70 @@ impl Checker {
             );
             return;
         }
-        let sig_ok = info.params.len() == wparams.len()
-            && info
+        let (params_for_check, ret_for_check) = if info.generics.is_empty() {
+            (info.params.clone(), info.ret.clone())
+        } else {
+            // 阶段 5：泛型顶层函数作 C 回调——用期望的 C 回调签名反推类型实参，
+            // 校验约束后再比对实例化后的签名。
+            let mut inferred: HashMap<String, Ty> = HashMap::new();
+            for (p, w) in info.params.iter().zip(wparams.iter()) {
+                unify(p, w, &mut inferred);
+            }
+            unify(&info.ret, wret, &mut inferred);
+            let mut type_args: Vec<Ty> = Vec::new();
+            let mut ok = true;
+            for g in &info.generics {
+                match inferred.get(g) {
+                    Some(t) => {
+                        if !t.is_error() {
+                            if let Some((_, bounds)) = info.bounds.iter().find(|(b, _)| b == g) {
+                                for b in bounds {
+                                    if !self.satisfies(t, b) {
+                                        self.err(
+                                            "LX0249",
+                                            format!(
+                                                "类型 {} 不满足约束 `{}: {}`（泛型回调 `{name}`）",
+                                                t.render(),
+                                                g,
+                                                b
+                                            ),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        type_args.push(t.clone());
+                    }
+                    None => {
+                        self.err(
+                            "LX0323",
+                            format!(
+                                "无法从 C 回调形参 `{}` 推断泛型函数 `{name}` 的类型参数 `{g}`，请显式包一层非泛型 fn",
+                                want.render()
+                            ),
+                        );
+                        ok = false;
+                        type_args.push(Ty::Error);
+                    }
+                }
+            }
+            if !ok {
+                return;
+            }
+            let ps: Vec<Ty> = info
                 .params
+                .iter()
+                .map(|p| substitute(&info.generics, &type_args, p))
+                .collect();
+            let r = substitute(&info.generics, &type_args, &info.ret);
+            (ps, r)
+        };
+        let sig_ok = params_for_check.len() == wparams.len()
+            && params_for_check
                 .iter()
                 .zip(wparams.iter())
                 .all(|(x, y)| x.render() == y.render())
-            && info.ret.render() == wret.render();
+            && ret_for_check.render() == wret.render();
         if !sig_ok {
             self.err(
                 "LX0321",
@@ -6110,7 +6202,7 @@ impl Checker {
             && self.const_of("null").is_none()
             && self.global_of("null").is_none()
             && !self.fns.contains_key("null")
-            && !self.extern_syms.values().any(|v| v.4.ends_with("::null"))
+            && !self.extern_syms.values().any(|v| v.5.ends_with("::null"))
     }
 
     fn path_value(&mut self, p: &Path) -> Ty {
@@ -7050,11 +7142,19 @@ impl Checker {
                     }
                     return (*ret).clone();
                 }
-                if args.len() != params.len() {
-                    self.err(
-                        "LX0210",
-                        format!("需要 {} 个参数，实际给了 {}", params.len(), args.len()),
-                    );
+                let is_variadic = ffi_callee.as_ref().is_some_and(|fi| fi.is_variadic);
+                let arity_ok = if is_variadic {
+                    args.len() >= params.len()
+                } else {
+                    args.len() == params.len()
+                };
+                if !arity_ok {
+                    let msg = if is_variadic {
+                        format!("需要至少 {} 个参数，实际给了 {}", params.len(), args.len())
+                    } else {
+                        format!("需要 {} 个参数，实际给了 {}", params.len(), args.len())
+                    };
+                    self.err("LX0210", msg);
                     for a in args {
                         let _ = self.expr(a, None);
                     }
@@ -7088,6 +7188,24 @@ impl Checker {
                     self.unit_arg_error(&at, p, Some(a));
                     self.eq_or_report(&at, p, "参数类型不匹配");
                     actual.push(at);
+                }
+                if is_variadic {
+                    for a in &args[params.len()..] {
+                        let at = self.expr(a, None);
+                        let ok = matches!(
+                            at,
+                            Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float(FloatTy::F64) | Ty::Error
+                        );
+                        if !ok {
+                            self.err(
+                                "LX0331",
+                                format!(
+                                    "C 变参 `...` 只支持标量实参（整数/bool/char/f64），这里得到 {}",
+                                    at.render()
+                                ),
+                            );
+                        }
+                    }
                 }
                 // §16.2：调用 async fn 只构造匿名 Future，不执行函数体。
                 // 直接递归报 E0402（状态机会包含自身，大小无限）。

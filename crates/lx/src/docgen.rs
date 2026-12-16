@@ -359,9 +359,21 @@ fn emit_items(items: &[Item], lines: &[&str], level: usize, out: &mut String) {
                     out,
                     level,
                     &format!(
-                        "{}extern type {};",
+                        "{}extern type {}{};",
                         if t.is_pub { "pub " } else { "" },
-                        t.name
+                        t.name,
+                        if t.generics.is_empty() {
+                            String::new()
+                        } else {
+                            format!(
+                                "<{}>",
+                                t.generics
+                                    .iter()
+                                    .map(|g| g.name.clone())
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            )
+                        }
                     ),
                     doc_above(lines, t.span.start),
                 );

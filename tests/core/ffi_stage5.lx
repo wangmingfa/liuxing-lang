@@ -1,0 +1,32 @@
+// FFI 阶段 5 新语法/语义回归：extern type 泛型标记、变参 C 声明、fn mut 回调签名、
+// 泛型顶层函数。可运行部分只用 libc localeconv/abs，不依赖 C 适配层。
+
+extern type LocaleInfo;
+extern type Handle<T>;
+extern type Pair<A, B>;
+
+#[ffi(symbol = "localeconv")]
+extern fn localeconv(): Ptr<Handle<LocaleInfo>>;
+
+#[ffi(symbol = "abs")]
+extern fn c_abs(x: i32): i32;
+
+// 仅验证声明语法；实际链接运行由 crates/lx/tests/ffi.rs 用 C 适配层覆盖。
+#[ffi(symbol = "lx_sum")]
+extern fn demo_sum(n: i32, ...): i32;
+
+#[ffi(symbol = "lx_apply")]
+extern fn demo_apply(cb: fn mut(i32): i32, x: i32): i32;
+
+fn id<T>(x: T): T { x }
+
+fn main() {
+    let p = localeconv()
+    println(p != null)
+    let q = p as Ptr<Pair<LocaleInfo, Handle<LocaleInfo>>>
+    println(q != null)
+    let z: Ptr<Handle<LocaleInfo>> = null
+    println(z == null)
+    println(c_abs(-3))
+    println(id(5))
+}

@@ -243,6 +243,7 @@ struct ExternSig {
     kinds: Vec<ExternKind>,
     params: Vec<CTy>,
     ret: CTy,
+    is_variadic: bool,
 }
 
 /// M7：状态机生成上下文。`sm` 为 Some 时，`declare_slot` 把局部量提升进
@@ -2038,6 +2039,7 @@ impl Codegen {
                     params: m.params.clone(),
                     ret: m.ret.clone(),
                     is_extern: false,
+                    is_variadic: false,
                     body: Some(body),
                 };
                 defaults.insert(m.name.clone(), decl);
@@ -2414,6 +2416,7 @@ impl Codegen {
             kinds,
             params: sig.params.clone(),
             ret: sig.ret.clone(),
+            is_variadic: f.is_variadic,
         };
         // P13：同符号只生成一份 C 声明（sema 已保证异签名会报错）
         if !self.extern_decls.contains_key(&symbol) {
@@ -9213,6 +9216,11 @@ static void __N___clear(__N__ *m) {
             }
             (Type::Array { elem, .. }, CTy::Array(e, _)) => {
                 self.unify_type(elem, e, generics, map);
+            }
+            (Type::Path { path, args }, CTy::Ptr(ai))
+                if path.len() == 1 && path[0] == "Ptr" && args.len() == 1 =>
+            {
+                self.unify_type(&args[0], ai, generics, map);
             }
             (Type::Fn { params, ret, .. }, CTy::Closure { params: ps, ret: r }) => {
                 for (pt, at) in params.iter().zip(ps) {
@@ -19126,6 +19134,7 @@ static void __N___clear(__N__ *m) {
         }
         self.externs.contains_key(&p[0])
             || (self.fns.contains_key(&p[0]) && !self.async_fns.contains(&p[0]))
+            || self.generic_fns.contains_key(&p[0])
     }
 
     /// 阶段 4：为闭包/方法值回调生成 C ABI 适配器。闭包环境存放在调用点的
@@ -19200,11 +19209,37 @@ static void __N___clear(__N__ *m) {
 
     /// 阶段 3：取一个 C 回调实参的表达式文本。`extern fn` 直接取 C 符号地址；
     /// 顶层 lx fn 生成（或复用）C ABI 适配器。
-    fn ffi_callback_expr(&mut self, a: &Expr, _want: &CTy) -> String {
+    fn ffi_callback_expr(&mut self, a: &Expr, want: &CTy) -> String {
         if let ExprKind::Path(p) = &a.kind {
             if p.len() == 1 {
                 if let Some(ext) = self.externs.get(&p[0]).cloned() {
                     return format!("&{}", ext.symbol);
+                }
+                if let Some(f) = self.generic_fns.get(&p[0]).cloned() {
+                    // 泛型顶层函数作回调：用 C 回调签名反推类型实参并单态化实例，
+                    // 再给实例名生成 C ABI 适配器。
+                    let name = p[0].clone();
+                    let mut map: HashMap<String, CTy> = HashMap::new();
+                    let gens: Vec<String> = f.generics.iter().map(|g| g.name.clone()).collect();
+                    if let CTy::Closure {
+                        params: wps,
+                        ret: wr,
+                    } = want
+                    {
+                        for (pt, at) in f.params.iter().zip(wps.iter()) {
+                            if let Some(t) = &pt.ty {
+                                self.unify_type(t, at, &gens, &mut map);
+                            }
+                        }
+                        if let Some(rt) = &f.ret {
+                            self.unify_type(rt, wr, &gens, &mut map);
+                        }
+                    }
+                    if let Some(cname) = self.instantiate_generic(&name, &map, a.span) {
+                        let cb = self.ensure_ffi_callback_wrapper(&cname);
+                        return format!("&{cb}");
+                    }
+                    return "0".to_string();
                 }
                 if self.fns.contains_key(&p[0]) && !self.async_fns.contains(&p[0]) {
                     let name = p[0].clone();
@@ -19357,6 +19392,15 @@ static void __N___clear(__N__ *m) {
         let mut keeps: Vec<String> = Vec::new();
         let mut cargs: Vec<String> = Vec::new();
         for (i, a) in args.iter().enumerate() {
+            if i >= sig.params.len() {
+                // C 变参 `...`：额外实参按自身标量类型直传，由 C 默认实参提升处理。
+                let (x, at) = self.expr(a);
+                let cty = at.unwrap_or(CTy::I32);
+                let tmp = format!("_ffi_va{i}");
+                decls.push(format!("{} {tmp} = {x};", cty.c()));
+                cargs.push(tmp);
+                continue;
+            }
             let want = sig.params.get(i).cloned().unwrap_or(CTy::I32);
             let kind = ext.kinds.get(i).copied().unwrap_or(ExternKind::Value);
             if kind == ExternKind::Callback {
@@ -19912,11 +19956,14 @@ fn extern_c_decl(ext: &ExternSig) -> String {
             _ => ps.push(format!("{} a{i}", t.c())),
         }
     }
-    let params = if ps.is_empty() {
+    let mut params = if ps.is_empty() {
         "void".to_string()
     } else {
         ps.join(", ")
     };
+    if ext.is_variadic {
+        params.push_str(", ...");
+    }
     if let CTy::Closure { .. } = &ext.ret {
         if let Some((cret, cps)) = callback_sig_parts(&ext.ret) {
             let inside = if cps.is_empty() {

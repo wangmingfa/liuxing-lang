@@ -210,6 +210,7 @@ fn method(name: &str, params: Vec<Param>, ret: Type, body: Expr, span: Span) -> 
         params,
         ret: Some(ret),
         is_extern: false,
+        is_variadic: false,
         body: Some(Block {
             stmts: vec![Stmt {
                 kind: StmtKind::Expr {

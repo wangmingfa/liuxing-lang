@@ -40,6 +40,8 @@ pub struct ExternTypeDecl {
     pub span: Span,
     pub is_pub: bool,
     pub name: String,
+    /// 仅作类型标记的泛型参数（`extern type Handle<T>;` 里写 `Ptr<Handle<i32>>`）
+    pub generics: Vec<GenericParam>,
 }
 
 #[derive(Debug, Clone)]
@@ -60,6 +62,8 @@ pub struct FnDecl {
     /// `extern fn` 的外部函数声明：无函数体（FFI 稿 v1.2，P1=A）。
     /// 为 true 时 `body` 必为 `None`，且只能出现在顶层。
     pub is_extern: bool,
+    /// `extern fn f(a: i32, ...)`：C 变参声明（阶段 5）
+    pub is_variadic: bool,
     /// 函数体；`extern fn` 为 `None`（对齐 `Method.body` 的同类处理）。
     pub body: Option<Block>,
 }
