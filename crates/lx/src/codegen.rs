@@ -2008,10 +2008,22 @@ impl Codegen {
             if let Type::Path { path, args } = &b.target {
                 if !args.is_empty() {
                     let base = path.last().cloned().unwrap_or_default();
-                    let gens = impl_target_generics(&b.target);
+                    // Impl 键设计 v1 §5.2：带实参的 impl 分两态——
+                    // - 实参全可解析成具体 CTy（`impl Pair<i32>` / `impl Vec<str>`）：
+                    //   指纹键 `Pair__i64`，gens 置空（§7.2①：`i32` 别当泛型参数）；
+                    // - 实参含类型参数（core 的 `impl Vec<T>` / `impl Map<K,V>`）：
+                    //   裸名键 + 单态化参数，走调用点替换。
+                    let concrete = args
+                        .iter()
+                        .map(|a| self.cty_of(a))
+                        .collect::<Option<Vec<_>>>();
+                    let (key, gens) = match concrete {
+                        Some(ats) => (impl_key_fingerprint(&base, &ats), Vec::new()),
+                        None => (base, impl_target_generics(&b.target)),
+                    };
                     for m in &b.methods {
                         self.generic_methods
-                            .insert((base.clone(), m.name.clone()), (gens.clone(), m.clone()));
+                            .insert((key.clone(), m.name.clone()), (gens.clone(), m.clone()));
                     }
                     continue;
                 }
@@ -8488,7 +8500,14 @@ static void __N___clear(__N__ *m) {
                 span,
             );
         };
-        let (tgens, f) = self.generic_methods.get(&(base, name.to_string()))?.clone();
+        // Impl 键设计 v1 §5.2：先查具体实例指纹键（`impl Pair<i32>` 的专属方法体），
+        // 未命中回落裸名键（`impl<T> Pair<T>` 的泛型方法体）。具体实例的 gens 已置空，
+        // `iargs` 不再替换签名——签名在注册期已按实参保存在 `methods` 表里。
+        let (tgens, f) = self
+            .generic_methods
+            .get(&(ty.to_string(), name.to_string()))
+            .or_else(|| self.generic_methods.get(&(base, name.to_string())))?
+            .clone();
         let iargs = self.inst_args.get(ty).cloned().unwrap_or_default();
         let map: HashMap<String, CTy> = tgens.iter().cloned().zip(iargs).collect();
         self.instantiate_with_own(ty, ty, ty, &CTy::Named(ty.to_string()), &f, map, args, span)
@@ -8712,27 +8731,37 @@ static void __N___clear(__N__ *m) {
             CTy::Map(k, v) => ("Map", vec![(**k).clone(), (**v).clone()]),
             _ => return None,
         };
-        let (tgens, f) = self
+        // 指纹键：与 `instantiate_struct` 的 cname 同构（`Vec__s` / `Map__i64__b`）。
+        let fp = impl_key_fingerprint(base, &iargs);
+        // Impl 键设计 v1 §5.2：先查具体实例（`impl Vec<i32>` / `impl Vec<str>`），
+        // 未命中回落裸名（`impl<T> Vec<T>`）。具体实例的 gens 已置空，签名在注册期
+        // 已按实参落好，不能再做 tgens.zip(iargs) 替换。
+        let (tgens, f) = if let Some(found) = self
             .generic_methods
-            .get(&(base.to_string(), name.to_string()))?
-            .clone();
-        if tgens.len() != iargs.len() {
-            self.err(
-                "LX0250",
-                format!(
-                    "`impl {base}` 需要 {} 个类型参数，实际是 {}",
-                    tgens.len(),
-                    iargs.len()
-                ),
-                span,
-            );
-            return None;
-        }
-        let mut prefix = base.to_string();
-        for t in &iargs {
-            prefix.push_str("__");
-            prefix.push_str(&self.mangle(t));
-        }
+            .get(&(fp.clone(), name.to_string()))
+            .cloned()
+        {
+            found
+        } else {
+            let found = self
+                .generic_methods
+                .get(&(base.to_string(), name.to_string()))?
+                .clone();
+            if found.0.len() != iargs.len() {
+                self.err(
+                    "LX0250",
+                    format!(
+                        "`impl {base}` 需要 {} 个类型参数，实际是 {}",
+                        found.0.len(),
+                        iargs.len()
+                    ),
+                    span,
+                );
+                return None;
+            }
+            found
+        };
+        let prefix = fp;
         let map: HashMap<String, CTy> = tgens.iter().cloned().zip(iargs.iter().cloned()).collect();
         // 方法自带泛型参数（`impl<T: Ord> Vec<T> { fn sort_by_key<K: Ord>(..) }`）：
         // 元素类型先定 `Vec__i32`，方法自己的泛型再从实参推断、拼在后面

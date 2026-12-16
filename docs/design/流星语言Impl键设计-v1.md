@@ -34,10 +34,9 @@ fn main() {
 error[LX0231]: 类型 `Pair` 上方法 `tag` 重复定义
 ```
 
-修复后（§4 三态键 + §5 两次查表）同一段程序按接收者实例分派（步骤 3 codegen
-分家完成后去掉 `no-run` 转为输出校验）：
+修复后（§4 三态键 + §5 两次查表）同一段程序按接收者实例分派：
 
-```lx no-run
+```lx
 struct Pair<T> { a: T, b: T }
 
 impl Pair<i32> {
