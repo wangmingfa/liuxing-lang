@@ -689,7 +689,7 @@ fn build_split(
         let st = std::process::Command::new(cc)
             .args([
                 "-std=c99",
-                "-O1",
+                cc_opt_level(),
                 // GC 分配锁 / spill 表 / 执行器运行时（§17.1）引用 pthread；
                 // 运行时无条件发射这些代码，所以 -pthread 也是无条件的。
                 // macOS 的 pthread 在 libSystem 里，这个标志是空操作；Linux
@@ -1008,7 +1008,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
 
     let status = std::process::Command::new(&cc)
         // -pthread：理由同上方逐单元编译分支（运行时无条件引用 pthread）
-        .args(["-std=c99", "-O1", "-pthread", "-o"])
+        .args(["-std=c99", cc_opt_level(), "-pthread", "-o"])
         .arg(&exe_path)
         .arg(&c_path)
         .status();
@@ -1153,6 +1153,19 @@ fn default_jobs() -> usize {
     std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1)
+}
+
+/// C 编译的优化级别。默认 `-O1`（与历史行为一致）；测试等场景可用
+/// `LX_OPT_LEVEL=0` 换编译速度（本机实测单个 ~7000 行 C：O1 124ms / O0 85ms）。
+/// 只接受白名单值，乱填一律回退 O1——它进 `cc` 命令行，不能让任意字符串注入。
+fn cc_opt_level() -> &'static str {
+    match std::env::var("LX_OPT_LEVEL").as_deref() {
+        Ok("0") => "-O0",
+        Ok("2") => "-O2",
+        Ok("3") => "-O3",
+        Ok("s") => "-Os",
+        _ => "-O1",
+    }
 }
 
 /// 按 `jobs` 个 worker 跑完 `f(0..n)`，结果按索引顺序返回。
@@ -1736,7 +1749,7 @@ fn prepare_file(
         ));
         let status = std::process::Command::new(&cc)
             // -pthread：理由同上方逐单元编译分支（运行时无条件引用 pthread）
-            .args(["-std=c99", "-O1", "-pthread", "-o"])
+            .args(["-std=c99", cc_opt_level(), "-pthread", "-o"])
             .arg(&exe_path)
             .arg(&c_path)
             .status();
@@ -1976,7 +1989,7 @@ fn run_doc_test(b: &docmd::DocBlock, path: &str, idx: usize) -> TestResult {
     }
     let compiled = std::process::Command::new(&cc)
         // -pthread：运行时无条件引用 pthread，与 `#[test]` 那条路保持一致
-        .args(["-std=c99", "-O1", "-pthread", "-o"])
+        .args(["-std=c99", cc_opt_level(), "-pthread", "-o"])
         .arg(&exe_path)
         .arg(&c_path)
         .output();

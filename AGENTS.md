@@ -139,15 +139,20 @@ cargo fmt --check
 ```
 
 **一轮大概多久**（本机 M4 Max 14 核、12-16 实测；数字随机器和缓存变，别当合同）：六条跑完
-**≈30 秒**——`lx check docs/*.md --verify-output` 已并行化，从 32s 降到 ≈6s（见下），
-`cargo test -p lx` ≈22s 仍是大头，剩下四条加起来 <1s（`reference --check` 0.06s、
-`lx fmt --check` 0.10s、`cargo fmt --check` 0.60s、AIGC grep 0.06s）。
-**新 worktree 首轮**再加 ≈12s 编译（`cargo build -p lx` 3.9s + 48 个测试二进制 8.4s），共 **≈45 秒**。
+**≈14 秒**（两条大头都并行化后）——`lx check docs/*.md --verify-output` 从 32s 降到 ≈6s，
+`cargo test -p lx` 24s 用 `./scripts/test-fast.sh` 快轮降到 ≈8s（见下），剩下四条加起来 <1s。
+**不用快轮脚本**时 `cargo test -p lx` 仍是 ≈24s，整轮 ≈30s——CI 与最终确认走这条标准路。
+**新 worktree 首轮**再加 ≈12s 编译（`cargo build -p lx` 3.9s + 48 个测试二进制 8.4s）。
 
 > `lx check --verify-output` 的并行度：默认 CPU 核数，环境变量 `LX_JOBS=N` 可覆盖（1 = 串行）。
 > 块与块并行检查、诊断按原顺序回填，`LX_JOBS=1` 与并行版输出逐字节一致（回归测试在
 > `crates/lx/tests/doc_verify.rs::parallel_check_matches_serial_byte_for_byte`）。`LX_JOBS` 同时作用于
 > `lx test` 的并行度；`lx test -j N` 显式值仍优先。
+
+> 测试快轮：`./scripts/test-fast.sh` 把 48 个测试二进制并行跑（cargo test 是串行启动它们），
+> 并让内部的 `lx` 用 `-O0` 编译生成代码，本机 24s → ≈8s。默认 4 二进制 × 4 线程，
+> `TEST_PARALLEL` / `TEST_THREADS` 可调，退出码与 `cargo test` 一致（任一失败即非 0）。
+> `LX_OPT_LEVEL=0|1|2|3|s` 控制编译器 cc 优化级别（默认 1），白名单、不改语义。CI 不受影响。
 
 > 可选的 `CC=gcc-14 lx check …`：本机没装 gcc-14，用 `CC=clang` 代理量的 ≈32s（并行后应同比例降）。
 
