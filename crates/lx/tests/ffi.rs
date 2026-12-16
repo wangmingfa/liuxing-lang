@@ -2149,13 +2149,8 @@ fn stage8_negative_diagnostics() {
             "LX0319",
         ),
         (
-            "vec_elem_str_rejected",
-            "#[ffi(symbol = \"f\", borrow = [\"a\"])]\nextern fn f(a: Vec<str>): ();\nfn main() {}\n",
-            "LX0321",
-        ),
-        (
-            "vec_elem_nested_rejected",
-            "#[ffi(symbol = \"f\", borrow = [\"a\"])]\nextern fn f(a: Vec<Vec<i32>>): ();\nfn main() {}\n",
+            "vec_elem_deep_nested_rejected",
+            "#[ffi(symbol = \"f\", borrow = [\"a\"])]\nextern fn f(a: Vec<Vec<Vec<i32>>>): ();\nfn main() {}\n",
             "LX0321",
         ),
         (
@@ -2331,13 +2326,8 @@ fn stage9_negative_diagnostics() {
             "LX0319",
         ),
         (
-            "slice_elem_str_rejected",
-            "#[ffi(symbol = \"f\", borrow = [\"s\"])]\nextern fn f(s: &[str]): i64;\nfn main() {}\n",
-            "LX0321",
-        ),
-        (
-            "slice_elem_vec_rejected",
-            "#[ffi(symbol = \"f\", borrow = [\"s\"])]\nextern fn f(s: &[Vec<i32>]): i64;\nfn main() {}\n",
+            "slice_elem_deep_nested_rejected",
+            "#[ffi(symbol = \"f\", borrow = [\"s\"])]\nextern fn f(s: &[Vec<Vec<i32>>]): i64;\nfn main() {}\n",
             "LX0321",
         ),
         (
@@ -2514,13 +2504,8 @@ fn main() {
 fn stage10_negative_diagnostics() {
     let cases: &[(&str, &str, &str)] = &[
         (
-            "vec_return_str_elem_rejected",
-            "#[ffi(symbol = \"f\")]\nextern fn f(): Vec<str>;\nfn main() {}\n",
-            "LX0321",
-        ),
-        (
-            "vec_return_nested_rejected",
-            "#[ffi(symbol = \"f\")]\nextern fn f(): Vec<Vec<i32>>;\nfn main() {}\n",
+            "vec_return_deep_nested_rejected",
+            "#[ffi(symbol = \"f\")]\nextern fn f(): Vec<Vec<Vec<i32>>>;\nfn main() {}\n",
             "LX0321",
         ),
         (
@@ -3074,4 +3059,119 @@ fn main() {
         stderr_of(&out)
     );
     assert_eq!(stdout_of(&out), "42\n42\n42\n7\n10\n");
+}
+
+// ---------------------------------------------------------------------------
+// 阶段 17：容器元素放宽 `str` 与嵌套 `Vec<Vec<T>>`
+// ---------------------------------------------------------------------------
+
+const STAGE17_ADAPTER: &str = r#"#include <stdint.h>
+typedef struct { const char *data; int64_t len; } lx_str;
+typedef struct { void *data; int64_t len; int64_t cap; } lx_vec_i32;
+typedef struct { const void *data; int64_t len; } S17View;
+
+int64_t s17_str_sum(lx_str *items, int64_t n) {
+    int64_t s = 0;
+    for (int64_t i = 0; i < n; i += 1) s += items[i].len;
+    return s;
+}
+int64_t s17_str_slice_sum(const lx_str *items, int64_t n) {
+    int64_t s = 0;
+    for (int64_t i = 0; i < n; i += 1) s += items[i].len;
+    return s;
+}
+S17View s17_strs_make(void) {
+    static lx_str arr[3];
+    static int inited = 0;
+    if (!inited) {
+        arr[0].data = "alpha"; arr[0].len = 5;
+        arr[1].data = ""; arr[1].len = 0;
+        arr[2].data = "xy"; arr[2].len = 2;
+        inited = 1;
+    }
+    return (S17View){ arr, 3 };
+}
+int64_t s17_nested_sum(lx_vec_i32 *rows, int64_t n) {
+    int64_t s = 0;
+    for (int64_t i = 0; i < n; i += 1) {
+        const int32_t *a = (const int32_t *)rows[i].data;
+        for (int64_t j = 0; j < rows[i].len; j += 1) s += a[j];
+    }
+    return s;
+}
+int64_t s17_nested_slice_sum(const lx_vec_i32 *rows, int64_t n) {
+    int64_t s = 0;
+    for (int64_t i = 0; i < n; i += 1) {
+        const int32_t *a = (const int32_t *)rows[i].data;
+        for (int64_t j = 0; j < rows[i].len; j += 1) s += a[j];
+    }
+    return s;
+}
+static int32_t s17_n0[2] = { 1, 2 };
+static int32_t s17_n1[3] = { 10, 20, 30 };
+S17View s17_nested_make(void) {
+    static lx_vec_i32 rows[2];
+    rows[0] = (lx_vec_i32){ (void *)s17_n0, 2, 2 };
+    rows[1] = (lx_vec_i32){ (void *)s17_n1, 3, 3 };
+    return (S17View){ rows, 2 };
+}
+"#;
+
+#[test]
+fn stage17_vec_str_and_nested_vec_elements() {
+    let src = r#"#[ffi(symbol = "s17_str_sum", borrow = ["items"])]
+extern fn str_sum(items: Vec<str>): i64;
+#[ffi(symbol = "s17_str_slice_sum", borrow = ["items"])]
+extern fn str_slice_sum(items: &[str]): i64;
+#[ffi(symbol = "s17_strs_make")]
+extern fn strs_make(): Vec<str>;
+#[ffi(symbol = "s17_nested_sum", borrow = ["rows"])]
+extern fn nested_sum(rows: Vec<Vec<i32>>): i64;
+#[ffi(symbol = "s17_nested_slice_sum", borrow = ["rows"])]
+extern fn nested_slice_sum(rows: &[Vec<i32>]): i64;
+#[ffi(symbol = "s17_nested_make")]
+extern fn nested_make(): Vec<Vec<i32>>;
+
+fn main() {
+    let mut names: Vec<str> = Vec::new()
+    names.push("abc")
+    names.push("hello")
+    println(str_sum(names))
+    println(str_slice_sum(&names[..]))
+
+    let got = strs_make()
+    println(got.len())
+    println(got[0])
+    println(got[1].len())
+    println(got[2])
+
+    let mut r1: Vec<i32> = Vec::new()
+    r1.push(1)
+    r1.push(2)
+    let mut r2: Vec<i32> = Vec::new()
+    r2.push(3)
+    let mut rows: Vec<Vec<i32>> = Vec::new()
+    rows.push(r1)
+    rows.push(r2)
+    println(nested_sum(rows))
+    println(nested_slice_sum(&rows[..]))
+
+    let grid = nested_make()
+    println(grid.len())
+    println(grid[0][1] + grid[1][2])
+}
+"#;
+    let out = run_project(
+        "stage17_vec_elements",
+        src,
+        Some(STAGE17_ADAPTER),
+        &[("LX_GC_THRESHOLD", "4096"), ("LX_RUN_TIMEOUT", "30")],
+    );
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+    assert_eq!(stdout_of(&out), "8\n8\n3\nalpha\n0\nxy\n6\n6\n2\n32\n");
 }

@@ -2448,6 +2448,14 @@ impl Codegen {
         };
         if let CTy::Vec(elem) = &sig.ret {
             self.ensure_vec(elem);
+            // 阶段 17：嵌套 Vec 返回需要内层 copy helper 先定义，递归登记。
+            if let CTy::Vec(inner) = &**elem {
+                self.ensure_vec(inner);
+                let inner_ret = CTy::Vec(inner.clone());
+                if !self.ffi_vec_returns.contains(&inner_ret) {
+                    self.ffi_vec_returns.push(inner_ret);
+                }
+            }
             if !self.ffi_vec_returns.contains(&sig.ret) {
                 self.ffi_vec_returns.push(sig.ret.clone());
             }
@@ -6048,7 +6056,38 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                     self.out,
                     "    if (!buf) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }}"
                 );
-                let _ = writeln!(self.out, "    memcpy(buf, src, bytes);");
+                if *elem.as_ref() == CTy::Str {
+                    // 阶段 17：逐元素深拷贝字符串内容，避免返回后 C 缓冲失效成悬垂。
+                    let _ = writeln!(self.out, "    const lx_str *_srcs = (const lx_str *)src;");
+                    let _ = writeln!(self.out, "    lx_str *_dsts = (lx_str *)buf;");
+                    let _ = writeln!(self.out, "    for (int64_t _i = 0; _i < len; _i += 1) {{");
+                    let _ = writeln!(
+                        self.out,
+                        "        if (_srcs[_i].len < 0 || (_srcs[_i].len > 0 && !_srcs[_i].data)) {{ fprintf(stderr, \"panic: invalid C vec return (data/len)\\n\"); exit(1); }}"
+                    );
+                    let _ = writeln!(
+                        self.out,
+                        "        _dsts[_i] = lx_ffi_str_copy(_srcs[_i].len > 0 ? _srcs[_i].data : \"\", _srcs[_i].len);"
+                    );
+                    let _ = writeln!(self.out, "    }}");
+                } else if let CTy::Vec(inner) = elem.as_ref() {
+                    // 阶段 17：嵌套 Vec 逐元素递归深拷贝内层。
+                    let inner_copy = format!("lx_ffi_vec_copy_{}", self.mangle(inner));
+                    let inner_name = format!("lx_vec_{}", self.mangle(inner));
+                    let _ = writeln!(
+                        self.out,
+                        "    const {inner_name} *_srcs = (const {inner_name} *)src;"
+                    );
+                    let _ = writeln!(self.out, "    {inner_name} *_dsts = ({inner_name} *)buf;");
+                    let _ = writeln!(self.out, "    for (int64_t _i = 0; _i < len; _i += 1) {{");
+                    let _ = writeln!(
+                        self.out,
+                        "        _dsts[_i] = {inner_copy}(_srcs[_i].data, _srcs[_i].len);"
+                    );
+                    let _ = writeln!(self.out, "    }}");
+                } else {
+                    let _ = writeln!(self.out, "    memcpy(buf, src, bytes);");
+                }
                 let _ = writeln!(
                     self.out,
                     "    v.data = buf; v.len = len; v.cap = len; return v;"

@@ -2125,7 +2125,20 @@ impl Checker {
     /// 元素在 C 侧按同布局数组直接读写，因此只收 ABI 明确的标量、`Ptr<T>` 与纯标量 struct。
     fn ffi_vec_elem_ok(&self, elem: &Ty) -> bool {
         match elem {
-            Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float(FloatTy::F64) | Ty::Ptr(_) => true,
+            // FFI 阶段 17：`str`（C 侧 lx_str {const char*, int64}）与嵌套
+            // `Vec<T>`（C 侧 lx_vec_T {void*, int64, int64}）可作容器元素；
+            // 嵌套仅限一层结构递归，内层元素仍须满足本白名单。
+            Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float(FloatTy::F64) | Ty::Ptr(_) | Ty::Str => {
+                true
+            }
+            // 只允许一层嵌套：内层元素不能再是 Vec（避免深层嵌套 ABI 递归复杂度）。
+            Ty::Named { name, args }
+                if name == "Vec"
+                    && args.len() == 1
+                    && !matches!(&args[0], Ty::Named { name: n, .. } if n == "Vec") =>
+            {
+                self.ffi_vec_elem_ok(&args[0])
+            }
             Ty::Named { name, args } if args.is_empty() && self.ffi_scalar_struct_ok(name) => true,
             _ => false,
         }
@@ -2351,7 +2364,7 @@ impl Checker {
                         self.err_at(
                             "LX0321",
                             format!(
-                                "extern fn `{}` 的切片元素类型 `{}` 不能跨 FFI 借用：元素类型只支持标量、`Ptr<T>` 与纯标量 struct",
+                                "extern fn `{}` 的切片元素类型 `{}` 不能跨 FFI 借用：元素类型只支持标量、`Ptr<T>`、`str`、纯标量 struct 与嵌套 `Vec<T>`",
                                 f.name,
                                 elem.render()
                             ),
@@ -2415,7 +2428,7 @@ impl Checker {
                         self.err_at(
                             "LX0321",
                             format!(
-                                "extern fn `{}` 的 `Vec<{}>` 形参不能跨 FFI 借用：元素类型只支持标量、`Ptr<T>` 与纯标量 struct",
+                                "extern fn `{}` 的 `Vec<{}>` 形参不能跨 FFI 借用：元素类型只支持标量、`Ptr<T>`、`str`、纯标量 struct 与嵌套 `Vec<T>`",
                                 f.name,
                                 args[0].render()
                             ),
@@ -2554,7 +2567,7 @@ impl Checker {
                     self.err_at(
                         "LX0321",
                         format!(
-                            "extern fn `{}` 返回的 `Vec<{}>` 元素类型不支持（只支持标量、`Ptr<T>` 与纯标量 struct）",
+                            "extern fn `{}` 返回的 `Vec<{}>` 元素类型不支持（只支持标量、`Ptr<T>`、`str`、纯标量 struct 与嵌套 `Vec<T>`）",
                             f.name,
                             args[0].render()
                         ),
