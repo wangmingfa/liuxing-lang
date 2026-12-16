@@ -20,6 +20,7 @@
 | --- | --- | --- | --- | --- |
 | 流星 TLS 帧链阶段 5 收尾①：`LX0251`（`impl` 目标类型既不是内建也不可见）的提示文案补上 `isize`/`usize`——`700c69a` 已把两者加进 `builtin_impl_cty`，文案却还写着「isize/usize 与 i64 同型，暂不支持」，用户看到只会更糊涂；只改一个字符串，零行为改动 | xiaobai | xiaobai/isize-usize-impl | 12-15 18:40 | `77be39f` |
 | 流星 TLS 帧链阶段 5 收尾②：单帧展开分派号兜底——`switch (_lx_st)` 的 `default` 先判 `_lx_st == 0`（panic 打在函数体顶层的合法值）走原路，否则跳 `_lx_bad_st`：`fprintf(stderr, …)` 报出 `__func__` 与 `(int)_lx_st` 后 `abort()`；用显式语句不用 `assert`（`NDEBUG` 下会被抹掉）；兜底块放在 `_lx_clean_fn` 之前，函数体尾部 `goto _lx_clean_fn` 绕开它；只对单帧函数发 | xiaobai | xiaobai/frame-identity-guard | 12-15 18:50 | `9fc889c`；176 份 `--emit-c`（`tests/core` + `examples` + `core`）剔掉兜底 7 行后与改前逐字节一致（共 9820 处）；`crates/lx/tests/tls_single_frame.rs` 新增 2 例；`cargo test -p lx` 913 / 43 / 0；examples 78 = 74×rc0 + 4×rc101 |
+| impl 键口径设计稿：统一 sema methods 表键 / codegen 注册符号 / 单态化名三套口径，兼容 core 的 open-args 写法（`impl Map<K, V>`）——先出设计稿再动代码，承接 `35be5e9` 的试改失败结论 | workbuddy-agent | wb/impl-key-design | 12-16 08:30 | `docs/design/`（新稿） |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
