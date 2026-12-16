@@ -66,6 +66,7 @@
   ./target/debug/lx reference --check
   ./target/debug/lx fmt --check core/*.lx examples/*.lx tests/core/*.lx
   cargo fmt --check
+  ! grep -rn '^AIGC:' docs/ README.md AGENTS.md .agents/ core/ examples/ tests/ crates/
 
   cd "$REPO"                                      # 主仓库，跑在 main 上
   git merge <你的分支> --no-edit
@@ -103,7 +104,7 @@
 
 ## 门禁清单：合 main 前必须全绿
 
-五条命令，缺一条都不算绿：
+六条命令，缺一条都不算绿：
 
 ```sh
 cargo test -p lx                                              # 单元 + core_std / shadow_std / split_core
@@ -111,6 +112,8 @@ cargo test -p lx                                              # 单元 + core_st
 ./target/debug/lx reference --check                          # 22 章 Reference 与 core/sema 源码一致（改了 API 要重跑生成器）
 ./target/debug/lx fmt --check core/*.lx examples/*.lx tests/core/*.lx
 cargo fmt --check
+! grep -rn '^AIGC:' docs/ README.md AGENTS.md .agents/ core/ examples/ tests/ crates/
+                                                              # 项目文件里不许有自动注入的 AIGC front-matter（见下节；有输出就是脏）
 ```
 
 CI 还会跑 Tree-sitter 语料和 macos-15-intel，本地复现不了，靠上面的门禁兜底。
@@ -160,6 +163,30 @@ CC=gcc-14 ./target/debug/lx check docs/tutorial/*.md docs/design/*.md --verify-o
   真的写了新特性、跑得出输出——不是空壳占位；新语法的 example 能 `lx run` 跑通、
   tests 回归输出逐行对得上，`lx fmt --check core/*.lx examples/*.lx tests/core/*.lx`
   不红（example/tests 也是格式门禁的覆盖范围）。
+
+## 项目文件里不许出现 AIGC 标识块
+
+导出/交付链路偶尔会在 markdown 文件**开头**盖上一段合规 front-matter——十行：`---` / `AIGC:` /
+`Label` / `ContentProducer` / `ProduceID` / `ReservedCode1` / `ContentPropagator` / `PropagateID` /
+`ReservedCode2` / `---`，然后才是 `# 标题`。这不是内容，是自动加的，肉眼很容易漏。
+仓库里的文件必须干净：首行就是标题、`git diff` 只有自己的改动、别人复制粘贴也不会带出无关字段。
+
+真实发生过两次：`docs/design/流星语言FFI设计-v1.md`（专门用 `5b368d5 docs(design): 移除 FFI 稿中自动注入的 AIGC 标识块`
+删过一次）、`docs/design/流星语言lxui设计-v1.md`（同一块再次出现，正文 449 行没变、开头多了 10 行）。
+所以它进了上面「门禁清单」的第六位，不靠自觉。
+
+```sh
+grep -rn '^AIGC:' docs/ README.md AGENTS.md .agents/ core/ examples/ tests/ crates/   # 有输出就是脏
+```
+
+- **修法**：删掉文件开头 `---` … `AIGC:` … `---` 整段（十行），确认首行恢复成 `# 标题`，再跑一遍
+  `./target/debug/lx check docs/design/*.md --verify-output`（front-matter 在不在都不影响这道门禁，
+  但删完顺手确认一下没误伤正文）。
+- **已经误提交的**：单独一笔 `docs(design): 移除自动注入的 AIGC 标识块`，不要和功能提交混在一起
+  （参照 `5b368d5`），避免别人反合时把戳又带回来。
+- **同理拦掉其它工具自动落盘的杂物**：`.loomy-skill-learned-*` 这类技能加载副本、编辑器/脚本
+  临时产物，都不许留在项目目录里，也不靠 `.gitignore` 变通——直接删。提交前 `git status --short`
+  应当只剩你自己的改动。
 
 ## 修 main 红：先认领，别重复修
 
@@ -248,7 +275,7 @@ CC=gcc-14 ./target/debug/lx check docs/tutorial/*.md docs/design/*.md --verify-o
   `git log --oneline -5 origin/main -- <文件>`，看最近有没有别人在改同一段；
 - 一次提交只碰一个主题：不要在一个提交里同时改 sema 的借用检查和 codegen 的
   Map 模板——冲突时这两种改动混在一起，别人没法按意图解；
-- 冲突一律**按 main 的意图解**（别人已经推进的设计优先），解完必须重跑五条门禁；
+- 冲突一律**按 main 的意图解**（别人已经推进的设计优先），解完必须重跑六条门禁；
 - 长期解法是把大文件按职责拆开（如 codegen 里 Map / Vec / str 模板分文件），
   拆之前先把「谁在动哪块」对齐，别两个人同时拆同一个文件。
 

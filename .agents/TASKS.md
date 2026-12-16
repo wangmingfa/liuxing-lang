@@ -36,6 +36,7 @@
 
 | 优先级 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- | --- |
+| P1 | 闭包尾表达式是 `println` 这类 unit 内建时，codegen 发射 `return printf(...)` 进返回 `void` 的函数，`cc` 报 `-Wreturn-mismatch` 直接编译失败（最小复现：`fn visit(cb: fn(&Ui)) { cb((x: &Ui) => println(x.n)) }`）。修法口径：内建 unit 调用在语句位与闭包尾都要当**语句**发射而不是当值返回，别只打 `println` 一个补丁——同一位置的 `print`、返回 `()` 的用户函数、空块应一起验 | 小-中 | `crates/lx/src/codegen.rs`（闭包体尾部发射路径）、`crates/lx/tests/`（新增回归） | 12-16 lxui 复刻探针 P-15 实测发现，记在 `docs/design/流星语言lxui设计-v1.md` 附录 B（缺陷 D-1）。验收：`tests/core/closure_tail_unit.lx` 覆盖 `fn(&T)` 与 `fn mut(&mut T)` 两种形参、闭包尾分别是 `println` / 空块 / 返回 `()` 的用户调用，都能 `lx run` 跑通，`lx fmt --check` 不受影响 |
 | P2 | trait 能力有限：无 `dyn Trait`、无 trait 继承（关联类型 v0.74 落地、默认方法体与默认体 `Self::Item` 回落 v0.75 落地、关联类型默认绑定回落与 `: Copy` 界限 v0.77 落地，见已完成表；教程 12.traits.md:105、18.runtime.md:69；SPEC D-05 明确 v0 不做 trait object） | 大 | `crates/lx/src/sema.rs`、`codegen.rs`、`docs/design/SPEC-CORE.md` | 12-13 全局差距盘点新增；设计先行：单态化下 `dyn Trait` 要引入 vtable 与胖指针，是 P3 级改造；trait 继承（`trait A: B`）要叠约束解析与方法回收。关联类型剩余缺口：`Ord`/`Eq` 等非 Copy 界限暂只记录、不强制校验 |
 | P3 | 去掉 `match` 的 `__extension__ ({ … })`：MSVC / `-pedantic-errors` 会拒 | 大 | parser/sema/codegen | 要引 MIR 或临时变量提升；和「类型转换表」一起做才划算 |
 | P3 | codegen 栈压力收口：定位 codegen 遍历 / 单帧占用栈偏大的根因（本地 debug 峰值约 0.8–1MB，贴近 Windows 1MB 主线程栈，`iter_rev.lx` 在 Windows 主线程 overflowed stack）。12-15 先用 CLI 工作线程 4MB 栈兜底（`main.rs` `WORK_STACK_SIZE`，主线程仅 join），未动编译器遍历逻辑；后续应压帧体积 / 扁平化递归，让常规 1MB 线程栈即可承载，验收：低栈（≤1MB）跑 `tests/core/iter_rev.lx` 与全量 core_std 不溢出 | 中 | `crates/lx/src/codegen.rs`、`crates/lx/src/main.rs` | 兜底提交见已完成表；排查时先在 codegen 入口挂 RAII 深度计数（Drop 里递减才是真实嵌套深度）取最深帧链，不要只看 `expr` 发射器 |
@@ -86,11 +87,17 @@
   表达「欢迎第三方实现」、内部 trait 默认封闭，对框架类库是刚需；但 lx 当前 trait 一律可实现，
   收紧是破坏性变更（存量 `impl` 会报错）。与上面 `pub(all)`（已登记 P2）合起来才是完整的
   可见性体系，建议一并拍板再动。
+- **lxui 复刻的口径与前置条件**（`docs/design/流星语言lxui设计-v1.md` §9 P1–P14）：要作者先拍四条——
+  ①「百分百」取 A（API / 语义等价）还是同时追 B（视觉等价）/ C（内存与帧耗时指标等价）；②文本栈走
+  FFI 绑系统 shaping 还是 lx 自研（直接决定 B 档能不能达）；③widget 表示用封闭 `enum Widget` 还是先修
+  `LX0246` 走 trait + 泛型；④几何是全 `f64` 还是先补 `f32` 与无托管数据块。**未定之前不要动 `parser.rs`
+  的模板词法，也不要开 FFI 阶段 0 的构建配置改动**（会撞 `main.rs` 五处写死的 cc / link flag）。
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| 新增《流星语言 lxui 设计 v1》（用 lx + `ui` DSL 百分百复刻 DEEIX-AI/cpui）+ AGENTS.md 门禁升到六条（禁 AIGC front-matter）：cpui 侧实测 6 crate / 139,078 行 / 328 依赖包 / 449 处 unsafe，API 面 108 导出类型 + `Ui` 165 方法 + `Style` 93 链式方法；lx 侧 16 项探针实测（`&mut` 不能进函数类型 `LX0303`、无 `mut self`、无生命周期 `LX0004`、trait 方法在类型参数上不可调 `LX0246`、无 `f32`、数组字面量不等于 `Vec`、命名参数未实现 `LX1002`），据此定「值树 + 封闭枚举 + 84 标签 + 形参声明驱动属性映射」取向，并把「百分百」拆成 A/B/C 三档口径与 P1–P14 待拍板，包名定为 `lxui`。AGENTS 新增小节 + 第六位门禁（自动注入戳子已真实踩过两次：FFI 稿 `5b368d5`、本稿），顺带把 `.loomy-skill-learned-*` 一类工具落盘杂物一并拦掉。纯文档改动，本稿不含 `lx` 围栏 | loomy | `docs/lxui-design` | 12-16 14:25 | `3154ab1` / `63a84c2` |
 | P2 `lx check --verify-output` 收紧：块跑不通（编不过 / 运行时 panic / 非零退出）不再降级成「跳过」而是算失败，诊断带 .md 行号 + 退出码 + stderr 末三行；新增围栏标记 `should-panic`（非零退出才算过，`lx check`/`lx run`/`lx test` 三条路都认，不核对输出）；`RunResult` 拆 `Broken`/`Exited`、`Verdict` 加 `RunFail`/`Unsupported`，汇总行单列「未覆盖」；顺带修单测并发时临时文件名撞车（`lx-md{pid}-{idx}` 加自增序号）。起因：08 章 drain 越界示例 panic 却因降级一直是绿的。教程 08 补 should-panic 反例、20.5 标记说明、README 门禁口径同步 | 编程专家 | `wb/doc-verify-strict` | 12-16 11:10 | `fbd6d87` / merge `e02c762` |
 | P3 泛型 struct 上 trait 默认方法分派 `LX0250`：`impl<T> Show for Pair<T>` 与 `impl Show for Pair<i32>` 带 trait 默认体时，`p.show()` 在 codegen 查不到方法签名、报「只支持直接函数调用」。根因：impl 注册循环对带类型实参的目标在 `continue` 处跳过了 trait 默认体回落注册块（该块只在无实参分支跑）。修法：泛型/带实参分支把未被提供的默认体同样登记进 `generic_methods`，复用与提供方法一致的单态化发射路径（`instantiate_with_own` → `instantiate_method_cty` → `mono_bodies`）；覆盖方法仍走实现体，回落链不变。回归 `tests/core/trait_default_generic.lx`（泛型 impl 默认体 / 具体实例默认体 / 默认→被覆盖链）+ `crates/lx/tests/trait_default.rs` 新增 1 例，套件共 3 例；SPEC v0.78 §4.3 第 6 条、README 计数 938（653 + 285）同步；`cargo test -p lx` 全绿，docs `--verify-output` 0 不符、`reference --check` 一致、`lx fmt` / `cargo fmt` 干净 | doubao-agent | feat/trait-default-gen-dispatch | 12-16 | `12daedd` |
 | 流星 TLS 帧链阶段 5 收尾①：`LX0251`（`impl` 目标类型既不是内建也不可见）的提示文案补上 `isize`/`usize`——`700c69a` 已把两者加进 `builtin_impl_cty`，文案却还写着「isize/usize 与 i64 同型，暂不支持」，用户看到只会更糊涂；只改一个字符串，零行为改动 | xiaobai | xiaobai/isize-usize-impl | 12-15 18:40 | `77be39f` |

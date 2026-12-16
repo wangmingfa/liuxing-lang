@@ -1,0 +1,449 @@
+# 流星语言 lxui 设计 v1（用 lx + `ui` DSL 复刻 cpui）
+
+> 本文件是**设计稿**，只回答「cpui 怎么在 lx + DSL 上复刻、先定什么、哪些要拍板」，不改语法、不改语义、不动代码。
+> 文中的 Liuxing 片段一律标 `text`，TOML 标 `toml`，分层图用 `mermaid`——它们都不参与 `lx check` 的编译校验（门禁会跳过没有 `lx` 围栏的文件）。cpui 的 Rust 原文以行内代码引用，不建 `rust` 围栏。`ui`...`` 前缀、命名参数、FFI 都还没实现，无法编译。
+> 现状基线：lx 侧实测于 `main` HEAD `40bb404`；cpui 侧实测于 `github.com/DEEIX-AI/cpui` 的 `dev` 浅克隆（2026-12-16 抓取，仓库 230 commits，v0.3 系列）。文中的行数、条数、行号、错误码都是当次读数，实现前请重新核。
+> 诉求来源（作者 2026-12-16）：**把 cpui 这个项目用 lx + DSL 的方式百分百复刻实现**，复刻工程定名 **`lxui`**（包结构见 §4.2）。本稿的第一件事就是把「百分百」拆成可验收的口径（§2），第二件事是把 lx 当前到底差多远逐条实测（§3）。
+
+## 0. 结论摘要
+
+1. **cpui 不是一个 widget 库，是六个工程叠起来的一栈**。实测规模：6 个 crate、**139,078 行 Rust、394 个文件、328 个 Cargo 依赖包、449 处 `unsafe`**；对外 API 面是 **108 个导出类型 + `Ui` 的 165 个方法 + `Style` 的 93 个链式方法 + 1,022 个 `pub fn`**。所以「百分百复刻」不可能是一张任务卡，必须按层切（§1、§7）。
+
+2. **「百分百」要先定档**，否则验收无从判定。本稿把它拆成三档：**A API/语义等价**（同名同参同返回、示例与测试可移植）——可达；**B 视觉等价**（同一字体同一字号排版结果肉眼一致）——取决于文本栈走哪条路；**C 指标等价**（28MB 内存、800×600 帧 0.1ms、10 万行滚动 0.2ms/帧、稳定帧零分配、闲置零 CPU）——**以 lx 当前后端拿不到**。建议 v1 锁 A、B 尽力、C 只作目标不写进验收（P1）。
+
+3. **最硬的一条语言阻塞：cpui 的骨架写法在 lx 里根本写不出来。** cpui 的 children 是 `pub fn children<R>(mut self, f: impl FnOnce(&mut Ui<'a>) -> R) -> R`（`ui/container.rs:1084`），而 lx 实测 **`&mut` 不能嵌进函数类型**：`fn visit(cb: fn(&mut Ui))` 直接报 **`LX0303`**。同理 `mut self` 接收者不存在（`parser.rs:769-806` 的 `param()` 只认 `self` / `&self` / `&mut self`），生命周期参数在**词法层**就没有（`struct E<'a>` → `LX0004` 字符字面量不合法）。
+
+4. **因此复刻的取向必须换：值树，不是闭包树。** 这恰好是 DSL 的天然形状——`ui`...`` 本来就是嵌套字面量。cpui 用闭包是为了绕开 Rust 的所有权，lx 有 GC 托管句柄，直接写「父节点把子节点 `Vec<Widget>` 当实参收下去」反而更短。**这条不是妥协，是本稿与直觉方案最大的分歧点**（§4.4、§5.4）。
+
+5. **trait 泛型分派也写不出来，必须落成封闭枚举。** lx 实测 **类型参数上不能调用方法**（`fn twice<T: W>(x: T) { x.measure() }` → `LX0246`），且 SPEC §4.3 第 4 条明确 `dyn Trait` 是保留位、D-05 定 v0 不做。cpui 的 `pub trait Widget` + `pub struct Element<'u, 'a, W: Widget>`（`ui/widget.rs:427`）整条泛型包装链在 lx 只能改成 **`enum Widget { ... }` 分派**——实测递归枚举 + `Vec<W>` 完全可用。**这与 DSL「标签集有限、展开期无类型信息」正好契合**（DSL 稿 §1.2），代价是第三方不能自定义 widget 类型，要靠 `custom` 逃生舱（P4、§5.9）。
+
+6. **链式 builder 可以保留，但 `Style` 必须是 struct。** 按值 `self` + `let mut s = self; s.f = v; s` 的链式写法实测跑通；而 enum 变体载荷经 `match &mut s` 写回被借用检查拦住（`LX0214` 借用的数据不可修改 / `LX0228`），所以 cpui 里凡是「链上改字段」的类型在 lx 侧一律落 `struct` + `&mut self` 或按值 self，不能是带载荷的 enum（§3 第 5 行）。
+
+7. **回调能存，但调用要先绑局部。** `(n.on_click)()` 实测报 **`LX0250`**（代码生成只支持直接函数调用），`let f = n.on_click; f()` 实测可用。更麻烦的是**写捕获的闭包是 `fn mut`，属 Unique，不可复制**——从 `&mut node` 里 move 出来调一次，节点上就空了。长期绑定（菜单项、快捷键、托盘）建议改用 **具名 `Action` + `match` 分派**（cpui 自己就有 `action::{Action, Keymap}`，同构可搬），每帧重建的一次性回调才用闭包（§5.5）。
+
+8. **属性→实参的映射靠「形参声明」，不靠类型推断，也不需要 schema 表。** 展开期读得到整个 `Program` 的 `FnDecl`（命名参数稿 §12 已确认这点），所以 `gap="8"` 看目标形参写的是 `i64` 还是 `f64` 决定发整数还是浮点；`align="center"` 看形参类型名拼成 `Align::Center`；`value="self.name"` 看形参是 `&mut str` 就自动补 `&mut`。**这把 DSL 稿 §12「表只留标签别名与属性改名」再往前推一步：值种类直接从形参声明取，零配置**（新增 P12 拍板，并要回填 DSL 稿）。
+
+9. **但 `children` 现在落不了地**：lx 的 `[a, b]` 是**定长数组**（类型写作 `[W; 2]`），实测不能当 `Vec<W>` 传参；集合初始化字面量还挂在 TASKS 的 P2。所以 DSL 展开 v1 只能发 `Vec::new()` + 逐个 `push` 的序列，或等集合字面量落地——**这一条同时撞上 cpui 的「稳定帧零分配」约束**，需要配套的跨帧缓冲复用设计（P6、§6.5）。另外 DSL 稿 §5.4 的示例 `column(gap = 8, children = [text("a")])` 在当前编译器下**不合法**，要一并修订。
+
+10. **平台层没有纯 lx 路线**。cpui 依赖 winit / harfrust / skrifa / zeno / accesskit / fluent-\* / zune-jpeg / image-webp / miniz_oxide / memmap2，lx **没有 FFI**（`keyword()` 全表无 `extern`；`main.rs:691/740/744/1011/1734` 把 `-std=c99 -O1 -pthread`、`-lm` 写死）。这些 crate 一个都调不到，而 HarfBuzz 级别的 OpenType shaping 自己写等于先重做一遍 harfrust。**唯一现实路线是先落地《FFI 设计 v1》的阶段 0–1（target 选择器 + 分层 flags + 标量 ABI），再绑系统能力**：CoreText / DirectWrite / HarfBuzz+Cairo 或纯 HarfBuzz、Cocoa / Win32 / X11+Wayland、AT-SPI / UIA / NSAccessibility（§6、P2）。
+
+11. **纯计算的部分确实可以用 lx 写**，而且是这轮实测里最亮的一面：布局求解、样式级联、命中测试、damage 比较、路径光栅化、alpha 混合、PNG/位图合成，全都只要 `Vec<u8>`/`Vec<f64>` + 下标写 + 递归函数，实测都能跑（`Vec<u8>` 像素缓冲逐字节写入通过）。也就是说 **139k 行里约 60% 可以 lx 化，剩下 40%（渲染后端呈现 + 平台 + 字体引擎 + 无障碍 + i18n）必须走 FFI 或明确划出范围**（§1 归属列、§7）。
+
+12. **顺手记一个真缺陷**：闭包尾表达式是 `println(...)` 这类 unit 内建调用时，codegen 会发 `return printf(...)` 进 void 函数，`cc` 报 `-Wreturn-mismatch` 编不过（`fn visit(cb: fn(&Ui))` + `visit((x) => println(x.n))` 复现）。复刻工程会大量踩到这个形状，建议单独立项（§3 缺陷 D-1）。
+
+## 1. 复刻对象实测：规模、分层、API 面
+
+### 1.1 代码规模与归属判定
+
+| crate | 行数 | 文件 | `pub fn` | 角色 | 复刻归属 |
+| --- | --- | --- | --- | --- | --- |
+| `cpui` | 95,081 | 244 | 1,022 | 帧模型、布局、108 类 widget、输入、主题、窗口、无障碍 | **lx 可写**（除平台/文本引擎） |
+| `cpui-render` | 29,087 | 87 | 168 | CPU 光栅化、字体、shaping、排版、PNG、呈现后端 | **一半 lx、一半 FFI** |
+| `cpui-desktop` | 5,450 | 32 | — | 托盘、全局快捷键、单实例、剪贴板扩展 | **FFI** |
+| `cpui-icons` | 3,697 | 4 | — | 内置图标几何（`lib.rs` 3,205 行几乎全是数据表） | **lx 可写**（数据表 + SVG 路径） |
+| `cpui-notify` | 2,051 | 15 | — | 系统通知（freedesktop / toast / apple） | **FFI** |
+| `cpui-test` | 1,849 | 6 | — | 测试 harness、element 断言、快照 | **lx 可写** |
+| 合计 | **139,078** | **394** | — | — | — |
+
+按目录粗分 `cpui` 内部体量：`style.rs` 2,388 行 / `ui/popup.rs` 2,148 / `context.rs` 2,113 / `ui.rs` 2,090 / `app/view.rs` 1,684 / `layout.rs` 1,360 / `ui/widget.rs` 1,271 / `ui/table.rs` 1,458 / `ui/calendar.rs` 1,201 / `ui/text_input.rs` 1,149（+`editor.rs` 944）/ `platform.rs` 1,002 / `i18n`+`fluent` 相关若干。**体量前 12 个文件合计 19,877 行**（占 `cpui` 本体近 21%），是复刻的主战场。
+
+### 1.2 API 面（「百分百」要数的东西）
+
+| 维度 | 实测值 | 出处 |
+| --- | --- | --- |
+| 导出类型（widget/结果/枚举） | 108 | `crates/cpui/src/lib.rs` 的 `pub use ui::{...}` |
+| `impl Ui` 方法 | 165 | `ui.rs` + `ui/*.rs` 全量扫描 |
+| 返回 `Element` 的 widget 入口 | 30 | 同上（`button`/`text`/`checkbox`/…） |
+| `Style` 链式方法 | 93 | `style.rs` 两个 `impl Style` 块 |
+| `Element` 通用配置方法 | 33 | `ui/widget.rs`（`impl Element`） |
+| `Element` 类型专属方法 | 81（共 114） | 分布在 `ui/{text,button,feedback,canvas,menu,image,...}.rs` 11 个文件 |
+| `Response` 结果方法 | 18 | `ui/widget.rs`（`clicked`/`hovered`/`changed`…） |
+| 平台后端 | 5 | `platform/{apple,windows,linux,android,web}.rs` |
+| 示例 | 10 | `crates/cpui/examples/*.rs` |
+| 集成测试 | 72 | `crates/cpui/tests/integration/` |
+| 文档（含 zh-CN 镜像） | 30 | `docs/**/*.md` |
+
+### 1.3 cpui 的运行时契约（来自 `docs/design.md`，是复刻必须尊重的东西）
+
+- **即时模式**：每帧重建整棵接口；widget 在写下它的地方返回交互结果。
+- **一帧会重建到稳定为止**：输入/布局改变状态后，同帧内重建，显示不会晚一帧。
+- **闲置零成本**：无输入、无动画、无 `request_repaint` 就不建帧。
+- **damage 最小化**：每个节点的输出与上一帧比较，只重画差异区。
+- **稳定帧零分配**：builder 活在栈上，文本写进复用缓冲。
+- **身份 = 结构位置**（父 + 类型 + 同类序号），变动的列表要 `ui.key`。
+- **六条 API 原则**，其中第 4 条「**Events are return values, not callbacks**」与本稿的 DSL 取向正面冲突，处理见 §5.5。
+- 指标：800×600 空闲窗口 28MB、`hello` 产物 3MB、整帧 ≈0.1ms、10 万行列表滚动 ≈0.2ms/帧。
+
+## 2. 「百分百」的三档口径（P1 要先拍）
+
+| 档 | 定义 | 怎么验收 | lx 当前 |
+| --- | --- | --- | --- |
+| **A API/语义等价** | 108 个导出类型、165 个 `Ui` 方法、93 个 `Style` 方法都有 lx 等价物（形状可不同，语义一致）；10 个示例可移植、72 个集成测试移植后全绿 | 移植清单逐项打勾 + 对拍脚本 | ✅ 可达，纯工作量 |
+| **B 视觉等价** | 同一文本、同一字号、同一主题下截图肉眼一致（允许 ±1px hinting 差） | 快照比对（cpui-test 的 `snapshot` 同构搬过来） | ⚠️ 取决于文本栈路线（P2） |
+| **C 指标等价** | 28MB / 0.1ms 帧 / 0.2ms 滚动 / 稳定帧零分配 / 闲置零 CPU | 移植 `tools/cpui-bench` + `tests/zero_alloc.rs` | ❌ 当前后端达不到（f64、GC 每帧、`-O1`、无 SIMD、无内联控制） |
+
+**判定办法建议**：A 档逐项硬验收；B 档按「像素差 ≤1px 且 SSIM ≥ 阈值」放行；C 档写进设计目标而不是复刻定义——否则「百分百」这个词会永远欠着（P1）。
+
+## 3. lx 现状：复刻所需能力逐条实测
+
+探针都是 2026-12-16 在 `main` `40bb404` 上用 `./target/debug/lx run` 实跑的，编号见附录 B。
+
+| # | cpui 需要的能力 | lx 实测结论 | 证据 | 复刻口径 |
+| --- | --- | --- | --- | --- |
+| 1 | 子节点闭包 `impl FnOnce(&mut Ui) -> R` | ❌ **`&mut` 不能进函数类型** → `LX0303` | 探针 P-03 | 改**值树**：children 作 `Vec<Widget>` 实参（§5.4） |
+| 2 | `pub trait Widget` + `Element<'u,'a,W: Widget>` | ❌ 类型参数上不能调方法 → `LX0246`；无 `dyn Trait`（SPEC §4.3-4、D-05） | 探针 P-04 | 改**封闭 `enum Widget`**；实测递归枚举 + `Vec` 可用（P-05） |
+| 3 | 生命周期参数（`Ui<'a>`） | ❌ 词法层无 `'a` → `LX0004` | 探针 P-06 | 用不带生命周期的引用字段（实测 `struct B { r: &i64 }` 可用，P-07）或改 id 索引 |
+| 4 | `mut self` 接收者 | ❌ 只认 `self`/`&self`/`&mut self` | `parser.rs:769-806` | 按值 `self` + `let mut s = self` 返回 Self（实测链式可跑，P-01） |
+| 5 | enum 变体字段链式改写 | ❌ `match &mut s` 写回被拦 → `LX0214` / `LX0228` | 探针 P-08 | `Style`/builder 一律 `struct`，不用 enum 载荷 |
+| 6 | 节点存回调并调用 | ⚠️ `(n.cb)()` → `LX0250`；`let f = n.cb; f()` 可用 | 探针 P-09 | 展开器统一发「先绑后调」；另登记 codegen 小缺口 |
+| 7 | 写捕获的闭包存进节点 | ⚠️ `fn mut` 是 Unique，不可复制，move 出即空 | SPEC §4.1 | 一次性回调用闭包；常驻绑定用**具名 Action**（§5.5） |
+| 8 | `children = [a, b]` | ❌ `[..]` 是定长数组 `[W; 2]`，不能传 `Vec<W>` | 探针 P-02/P-10 | 展开成 `Vec::new()`+`push`；或等 TASKS 的「集合初始化字面量」 |
+| 9 | 数组→切片形参 | ⚠️ 传 `&[i64]` 要显式 `&[1,2,3]` | 探针 P-11 | 展开器统一补 `&` |
+| 10 | 属性可选/无序（命名参数 + 默认值） | ❌ 只有设计稿，`fn f(gap: i64 = 8)` → `LX1002` | 探针 P-12 | 依赖《命名参数与默认值设计 v1》阶段 0–2 落地（P10） |
+| 11 | 库 API 的方法级可见性 | ⚠️ `impl` 方法不能写 `pub`（`fn_decl(false, …)`） | `parser.rs:1104` | 可见性粒度只能到类型；复刻包内部按模块边界控制 |
+| 12 | ambient/全局帧状态 | ❌ 顶层 `let mut` 在函数体内不可写 → `LX0203` | 探针 P-13 | 帧状态只能沿形参传递（值树方案不受影响） |
+| 13 | 几何用 `f32` | ⚠️ `f32` 是保留位，只有 `f64` | SPEC §4.1、README 限制 9 | 全量 `f64`（内存翻倍，见 P5 与 §6.5） |
+| 14 | 调 C（窗口/字体/呈现/无障碍） | ❌ 无 `extern`、无裸指针；构建 flag 写死 | `lexer.rs:251` 关键字表、`main.rs:691/740/744/1011/1734` | 依赖《FFI 设计 v1》阶段 0–1（P2） |
+| 15 | 文本语义（字素簇/归一化/完整折叠） | ⚠️ 只有简单大小写与 `White_Space` 集 | README 限制 14 | 排版层要补；或 shaping 全交给系统引擎 |
+| 16 | 多线程并行光栅化 | ✅ `spawn`/`task_group`/`spawn_blocking` 已落地，但借用与泛型参数不 `share` | 教程 19 | 像素缓冲要 `unsafe share struct` 包一层（§6.4） |
+| 17 | 像素缓冲就地写 | ✅ `Vec<u8>` 下标写 + `Vec::filled(n, 0)` 实测通过 | 探针 P-14 | 光栅化可直接 lx 写 |
+| 18 | 递归数据树 | ✅ `enum W { Text(str), Row(Vec<W>) }` 实测可建可遍历 | 探针 P-05 | 值树基座成立 |
+
+**缺陷 D-1**（建议单独立项）：闭包尾表达式为 unit 内建（`println`）时，codegen 发出 `return printf(...)` 进 void 函数，`cc` 报 `-Wreturn-mismatch` 编译失败。复现：`fn visit(cb: fn(&Ui)) { let u = Ui { n: 3 }; cb(&u) }` + `visit((x: &Ui) => println(x.n))`（探针 P-15）。复刻里「回调体最后一句是副作用调用」是常态，必须修。
+
+## 4. 总体架构
+
+### 4.1 分层
+
+```mermaid
+flowchart TD
+  A["L4 应用层：用户 .lx + ui`...` DSL"] --> B["L3 DSL 展开器（编译器内 dsl::expand）"]
+  B --> C["L2 框架层 cpui.lx：值树 / Style / layout / context / damage / 108 类 widget"]
+  C --> D["L1 渲染层 lxr.lx：几何 / 路径 / 光栅 / 合成 / 位图 / 排版求解"]
+  D --> E["L0 系统绑定 extern \"c\"：窗口 · 输入 · 呈现 · 字体引擎 · 剪贴板 · 对话框 · 无障碍"]
+  C --> F["L2.5 主题与图标：theme.lx / icons.lx（数据表）"]
+```
+
+- **L0 必须是薄层**：只暴露「拿一个 surface、收事件、送帧、解码字形/度量」四类原语，其余一律上移到 lx，避免平台代码扩散（cpui 自己也把平台差异关在 `platform/` 与 `present/`）。
+- **L1/L2 是 lx 化的主体**，也是「百分百」真正能量化的部分。
+- **L3 由 DSL 稿负责**，本稿只做它的实例化（cpui 这一套标签/属性/语义）。
+
+### 4.2 lx 侧包结构（对齐 `lx.toml` 本地路径依赖，C13.6）
+
+```toml
+# 框架本体包（复刻项目对外名 = 业务侧 `use` 名，作者 2026-12-16 定）
+[package] name = "lxui"
+[deps]
+lxr   = "packages/lxr"     # 渲染：几何/光栅/合成/位图（对上游 `cpui-render`）
+lxpf  = "packages/lxpf"    # 平台原语（FFI 声明 + C shim，对上游 `cpui-desktop` / `cpui-notify`）
+icons = "packages/icons"   # 图标几何表（对上游 `cpui-icons`）
+frame = "packages/frame"   # 测试 harness（对上游 `cpui-test`）
+```
+
+> 命名口径：**`lxui` 就是上游 `cpui` 那个 crate 在 lx 侧的对应物**（对拍关系见 §1.1 的 crate 表，不再单独保留一个 `cpui` 包名），业务代码写 `use @lxui::{App, run, Options}`；示例工程（`hello` / `gallery` / `catalog`）另建入口包依赖 `lxui`，不参与对拍命名。本包内部的文件划分（`ui.rs` + `ui/*.rs`、`style.rs`、`layout.rs` …）仍与上游逐文件对齐，对拍靠文件名而不是包名。
+
+**依赖是单层的**（依赖自己的 `lx.toml` 不读，README 限制 17），所以 `lxui` 不能依赖 `lxr` 又让 `lxr` 依赖 `lxpf`——**L0/L1/L2 要么并成两个包，要么由入口包统一拼合**，这是排期时要落地的一条硬约束（P9）。
+
+### 4.3 帧模型映射
+
+| cpui 概念 | 形态（Rust） | lx 复刻形态 | 说明 |
+| --- | --- | --- | --- |
+| `App` trait | `fn ui(&mut self, &mut Ui)` | `trait App { fn build(&mut self): Vec<Widget>; ... }` | 返回**值树**而非往 `Ui` 里画（§4.4） |
+| `Ui<'a>` | 帧内构造器 + 状态 | 不需要：DSL 展开成纯函数调用 | 省掉生命周期是最大收益 |
+| `Element<'u,'a,W>` | 泛型包装 + 33 通用 / 81 类型专属方法 | `Widget` 枚举 + 统一 `with_*` 配置函数 | 见 P4 |
+| `Response` | `clicked()`/`hovered()`… | 事件派发后回调；或帧返回 `Vec<Event>` | 见 §5.5 |
+| `Id` | 父 + 类型 + 同类序号 | 展开期静态算（标签序列即位置） | DSL 天然给出稳定序列 |
+| `Content` enum（`element.rs`） | Box/Text/Rich/Input/… | 同名 `enum Content` | 实测递归枚举可用 |
+| `Style` | 93 链式方法 | `struct Style` + 按值链式（实测可行） | 属性名 = 方法名 |
+| `Theme` | named colors/sizes，亮暗 + 5 灰阶 | `struct Theme` + 常量表 | 可直接搬 |
+| `Action`/`Keymap` | 具名动作 + 快捷键 | `enum`/`str` 键 + `match` | 替代常驻闭包 |
+
+### 4.4 为什么是值树（这条决定后面所有设计）
+
+1. 语言侧写不出闭包树（§3 第 1 行 `LX0303`）；
+2. DSL 稿 §1.2 已证明**展开期没有类型信息**，「按期望类型决定 children 怎么解析」做不到，只能按语法约定发固定形状——值形状最简单；
+3. MoonUI 实测教训 3（DSL 稿 §1.4）：**包裹式链会换掉树的身份**，children 必须作构造参数；
+4. 值树让「帧间 diff / damage」变成对 `Vec<Widget>` 的结构比较，比 Rust 侧的节点重放更好测。
+
+代价：cpui 的「一帧内就地拿结果」变成「帧后派发」，交互结果的书写位置从声明行移到回调里（§5.5 处理）。
+
+## 5. DSL 设计：把 cpui 写成 `ui`...``
+
+> 语法基座沿用《DSL 设计 v1》：**sigil 前缀**、`ui`...`` 内置转换器、`#[dsl(prefix=...)]` 扩展任意 DSL、错误定位复用 `content_start`、`lx fmt` 不受影响。本稿只补「cpui 作为目标框架」的映射规则与新增拍板点。
+
+### 5.1 标签集
+
+| 组 | 标签（示例） | 数量 |
+| --- | --- | --- |
+| 文本与展示 | `text` `heading` `title` `icon` `image` `avatar` `badge` `alert` `kbd` `skeleton` `spinner` `progress` `empty` `rich-text` | 14 |
+| 输入与控件 | `button` `toggle` `toggle-group` `checkbox` `radio` `radio-group` `switch` `slider` `range-slider` `color-picker` `number-input` `text-input` `textarea` `select` `combobox` `date-picker` `date-range-picker` `calendar` `time-input` `tabs` `sidebar-item` `collapsible` `accordion` `form` `field` | 25 |
+| 数据 | `list` `keyed-list` `table` `table-column` `tree` `tree-item` `pagination` `description-list` | 8 |
+| 浮层与菜单 | `popover` `dialog` `alert-dialog` `sheet` `drawer` `dropdown-menu` `context-menu` `menu-bar` `menu` `menu-item` `submenu` `menu-label` `menu-separator` `toast` `tooltip` `hover-card` `floating-panel` | 17 |
+| 布局 | `row` `column` `flow` `grid` `grid-cols` `stack` `container` `card` `resizable` `scroll` `overlay` `separator` `spacer` `available-width` `segmented` `steps` `breadcrumb` | 17 |
+| 自绘 | `canvas` `painter` `custom` | 3 |
+
+合计 **84 个标签**——这就是 v1 要覆盖的闭合集合，与 §5.9 的 `Widget` 枚举变体逐一对应（数量按上表分组相加）。
+
+命名规则沿用 DSL 稿 §5.4：全小写 → 自由函数；`kebab-case` → `snake_case` 函数名（`range-slider` → `range_slider`）；首字母大写 → 类型构造。**`<form>` 这类既是容器又是入口的，统一按函数**。
+
+### 5.2 属性 → 实参（核心规则）
+
+展开器在展开期读目标 `FnDecl` 的 `Param`，按**声明类型**决定属性值怎么发：
+
+| 形参声明 | 属性写法 | 展开 | 备注 |
+| --- | --- | --- | --- |
+| `gap~: i64` / `usize` / `i32` | `gap="8"` | `gap = 8` | 整数字面量按期望类型落地（SPEC §4.1-5） |
+| `w~: f64` | `w="200"` / `w="12.5"` | `w = 200.0` | 无 `f32`，一律 `f64`（P5） |
+| `wrap~: bool` | `wrap="true"` / 空值属性 `wrap` | `wrap = true` | 空值即 `true`（HTML 习惯） |
+| `align~: Align` | `align="center"` | `align = Align::Center` | 按变体名大小写不敏感匹配；不中 → `LX0347` |
+| `variant~: ButtonVariant` | `variant="primary"` | `variant = ButtonVariant::Primary` | 同上 |
+| `color~: Color` / `str` | `color="red"` / `color="#ff0000"` | `Color::RED` / `Color::from_hex("#ff0000")` | 命名色查 `Theme`；十六进制走构造（P7） |
+| `length~: Length` | `w="fill"` / `w="min"` | `w = Length::Fill` | 长度类属性接受数字 + 关键字双形态 |
+| `text~: str` | `text="hi"` / 文本子节点 | `text = "hi"` | 子节点是纯文本时即内容实参（P8） |
+| `value~: &mut str` | `value="self.name"` | `value = &mut self.name` | 形参是 `&mut` 才补 `&mut`；写非可变位置报常规借用错 |
+| `children~: Vec<Widget>` | 元素子节点 | `children = __c0`（§5.4） | 子节点数不固定，必须走 push 序列 |
+| `on_click~: fn()` | `on_click="{ do_save }"` | `on_click = do_save` | `{...}` 是 lx 表达式内插 |
+
+三条硬约束要写进手册：属性**无序**、**可省略**（省略 = 走形参默认值，所以命名参数稿必须落地）、**值只能是字面量 / `${expr}` / `{expr}` 三种形态**之一，不接受任意 lx 语法（否则 DSL 就变成第二套表达式语法）。
+
+### 5.3 子节点展开：值序列
+
+```text
+// 源码
+ui`<column gap="8" p="16">
+     <text>${app.title}</text>
+     <button primary on_click="{ app.on_add }">Add</button>
+   </column>`
+
+// 展开（伪 lx，等集合字面量落地后压成一行）
+let __c0: Vec<Widget> = Vec::new()
+__c0.push(text(content = app.title))                  // 文本子节点即内容实参
+__c0.push(button("Add", variant = ButtonVariant::Primary, on_click = { app.on_add }))
+column(gap = 8, p = 16, children = __c0)
+```
+
+要点：临时名走 codegen 已有的 `_tmp{block_id}` 套路（DSL 稿 §0.9），不与用户标识符撞；`push` 序列让**声明顺序 = 树内顺序**，直接决定 §5.7 的 id；若「集合初始化字面量」（TASKS P2）先落地，展开器可发 `[a, b]` 字面量，少一半语句。
+
+### 5.4 事件：从「返回值」翻成「回调属性」
+
+cpui 原则 4 是 `if ui.button("Save").clicked() { … }`。值树没有返回值通道，本稿给两条并存写法：
+
+| 写法 | 形态 | 适用 |
+| --- | --- | --- |
+| **回调属性**（主推） | `<button on_click="{ () => { app.count = app.count + 1 } }">Click</button>` | 一次性动作；闭包每帧重建，`fn mut` move 出即调，符合即时模式 |
+| **具名动作**（常驻） | `<button action="save" icon="disk">Save</button>` + `fn actions(a: Action) { match a.name { "save" => … } }` | 快捷键、菜单项、托盘；规避 `fn mut` 不可复制（§3 第 7 行） |
+
+`on_*` 全集按 cpui 的 `Response` 字段与内容映射，属性名按 HTML 习惯取（`on_blur` ← `lost_focus`、`on_input` ← `changed`、`on_dblclick` ← `double_clicked`）：`on_click` `on_secondary_click` `on_middle_click` `on_dblclick` `on_hover` `on_focus` `on_blur` `on_change` `on_submit` `on_paste` `on_close` `on_drag_start` `on_drop` `on_sort`。属性值既给 `{闭包表达式}` 也给 `{函数名}`；未知 `on_*` → `LX0348`。
+
+**代价要讲清**：值树 + 回调使「同帧内先点再改后面的 widget」这类 cpui 语义（一帧重建到稳定）需要框架侧显式实现——`build` 后跑事件派发，若状态变了就**重跑 `build` 直到稳定或上限 N 次**。这条要落成框架规则（P13），否则行为与 cpui 不一致。
+
+### 5.5 条件、循环、片段
+
+- 插值仍是 `${expr}` / `{expr}`，`${}` 里可写任意 lx 表达式（DSL 稿 P11=B）。
+- **子节点位置的 `${}` 必须是 `Widget` 或 `Vec<Widget>`**：后者按序列 spread 进 children（`LX0349` 检查元素类型）。这样 `<for>`/`<if>` 这类指令标签在 v1 就不必新增——用 `${app.items.map(...)}` 即可。若作者希望保留 XML 风格的 `<for item="x" in="xs">`，本稿倾向**不做**（第二套控制流语法，且与「语义由前缀承载」冲突），列 P3 拍板。
+- **单根约束**：DSL 稿 P4 定「恰好一个根元素」。`App::build` 返回 `Vec<Widget>` 时用户天然想写多根。选项：A 放松为「根可以是片段」；B 要求显式 `<stack>`/`<fragment>` 包裹。**推荐 A**（UI 场景比 XML 数据场景更需要片段；`Vec<Widget>` 作产物比 `Vec<XmlNode>` 自然），并同步修订 DSL 稿 P4。
+
+### 5.6 id / key
+
+cpui 的 id = 父 + 类型 + 同类序号。展开期已知标签序列，所以：
+
+- 静态标签：展开器直接把「第 k 个同类」编进构造调用（`button_n = 1`），零运行时成本。
+- 插值产生的子树：`${expr}` 展开时包一层 `keyed(id = <expr-hash>, inner)`，对应 cpui 的 `Ui::key`；**列表项必须写 key**，否则 `LX0350` 告警（W 级），因为帧间 damage 与焦点会错乱。
+
+### 5.7 样式：属性、命名样式与 CSS-ish 逃生舱
+
+- 93 个 `Style` 方法即 93 个属性名，一一对应（`p` `px` `gap` `w` `min_w` `justify` `items` `bg` `rounded` `border` `shadow` `opacity` `flex_row` …）。
+- 容器入口（`row` `column` `stack` `grid` `container` `card`）的形参表带全部布局类属性；控件入口的 `Element` 类属性（`w` `bg` `rounded` `tooltip` `disabled` …）由统一的 `style~: Style` 实参承载。
+- 命名样式：`class="primary"` → 查 `Theme` 的命名样式表（cpui 的 theme 就是 named colors/sizes 集合）。**`class` 是运行时查表，不是编译期展开**——因为它依赖状态（亮/暗、密度），而展开期没有类型信息也读不到运行态。
+- 不做 CSS 文件解析（那是 `css`...`` 前缀该干的事，属 L3 用户 DSL，列 §9 不做项）。
+
+### 5.8 一个完整样例（counter）
+
+```text
+use @lxui::{App, run, Options}
+
+copy struct Counter { count: i64, name: str }
+
+impl App for Counter {
+    fn build(&mut self): Vec<Widget> {
+        ui`<column p="24" gap="12">
+             <heading>${d`Clicked ${self.count} times`}</heading>
+             <button primary on_click="{ () => { self.count = self.count + 1 } }">Click</button>
+             <text-input value="self.name" placeholder="Name"/>
+             <progress w="200">${self.count as f64 / 10.0}</progress>
+           </column>`
+    }
+}
+
+fn main(): Result<(), Error> { run(Options::new(), Counter { count: 0, name: "" }) }
+```
+
+注：`App::build` 的形状就是 §4.3 定的那个（返回**值树**，不接 `Ui`）；`self.count = self.count + 1` 写在闭包里 → 该闭包是 `fn mut`，`button` 每帧重建、move 出即调，符合语义（§3 第 7 行）；`value="self.name"` 展开成 `value = &mut self.name`，实测 `&mut 结构体字段` 作实参合法（探针 P-16）；`copy struct` 只是示例取值——实际带 `str` 字段的 `copy` 要过 §3 第 5 行那条字段可复制校验。
+
+### 5.9 自定义 widget 与第三方扩展
+
+封闭枚举（P4）意味着第三方不能加 `<my-widget>`。三条出口：
+
+1. `<custom>` 标签 → `custom(content = ..., paint = ...)`，对应 cpui 的 `Ui::custom` / `custom_area`；
+2. 用户用 `#[dsl(prefix = "myui")]` 注册自己的展开器，把标签映射到**自己 package 里的函数**（DSL 稿 §7）——不碰 cpui 的枚举；
+3. 框架侧预留 `Widget::Ext(handle)` 变体，装运行时构造的节点（**只在需要时开**，会削弱穷尽性检查，见 P4）。
+
+### 5.10 新增错误码（建议 LX0346–LX0359）
+
+`LX0330–LX0339` 归 DSL 稿，`LX0340–LX0345` 归命名参数稿，本稿从 346 起段：
+
+| 码 | 触发 |
+| --- | --- |
+| `LX0346` | `ui` 标签的属性在目标形参表里不存在 |
+| `LX0347` | 属性值无法映射到声明的枚举变体 |
+| `LX0348` | 未知事件属性 `on_*` |
+| `LX0349` | 子节点插值的类型不是 `Widget` / `Vec<Widget>` |
+| `LX0350` | （W 级）列表插值缺 key |
+| `LX0351` | 属性值不是字面量 / `${}` / `{}` 三形态之一 |
+| `LX0352` | `value=` 之类的绑定目标不是可变位置 |
+| `LX0353` | `class` 名在 `Theme` 里查不到（若延后到运行时则改报运行期消息） |
+| `LX0354` | `ui` 前缀内出现 DOCTYPE/命名空间（沿用 DSL 稿 `LX0334` 口径） |
+
+## 6. 渲染层与平台层：只有一条现实路线
+
+### 6.1 依赖 → 系统等价物 → 复刻策略
+
+| cpui 依赖 | 用途 | 体量 | lx 复刻策略 |
+| --- | --- | --- | --- |
+| `winit` | 窗口、输入、事件循环 | 跨 5 平台 | **FFI**：Cocoa / Win32 / X11+Wayland，或先绑 `cpui-desktop` 需要的最小子集 |
+| `harfrust` | OpenType shaping（GSUB/GPOS） | 数万行 | **FFI 绑 HarfBuzz**；自研列为不做项 |
+| `skrifa` | 字体二进制读取 | 大 | **FFI 绑 CoreText/DirectWrite/FreeType**；sfnt 最小子集可 lx 写 |
+| `zeno` / `unicode-bidi` | Bidi | 中 | 可 lx 写（算法封闭、纯计算）；或绑系统 |
+| `unicode-segmentation` | 字素簇 | 小 | **lx 可写**（表 + 状态机），是文本正确性的最小刚需 |
+| `accesskit` + `accesskit_winit` | 无障碍树 | 大 | **FFI** 三套（AT-SPI / UIA / NSAccessibility）；建议后置（P11） |
+| `miniz_oxide` / `zune-jpeg` / `image-webp` | 图片解码 | 中 | PNG/DEFLATE **lx 可写**；JPEG/WebP 建议 **FFI** 或 v1 砍 |
+| `memmap2` | 字体文件映射 | 小 | FFI（`mmap`/`MapViewOfFile`） |
+| `fluent-*` + `unic-langid` | i18n | 中 | 表 + 插值 **lx 可写**（简化口径）；复数规则用 CLDR 子集（P12） |
+| `softbuffer` | 呈现 | 小 | FFI（`IOSurface` / `ANativeWindow` / Wayland shm / DIB） |
+
+### 6.2 能力表（允许 / 禁止）
+
+| 能力 | v1 | 理由 |
+| --- | --- | --- |
+| lx 写布局、样式级联、命中、damage、alpha 混合、路径填充 | ✅ 允许 | 纯计算，实测原语够用 |
+| lx 写 PNG 解码 + 位图缩放 | ✅ 允许 | DEFLATE 可实现，`Vec<u8>` 写入够用 |
+| lx 自研 OpenType shaping | ❌ 禁止（划出范围） | 等于重做 harfrust；且无法保证 B 档视觉等价 |
+| 直接调系统窗口/剪贴板/文件对话框/托盘 | ✅ 允许（经 FFI） | 唯一通路 |
+| `Ptr<T>` 之外持有外部内存 | ❌ 禁止 | 外部内存不属托管堆，必须 `defer` 释放（FFI 稿既定护栏） |
+| FFI 对象跨线程 `share` | ❌ 禁止（默认） | FFI 稿既定：指针默认不 share |
+| 像素缓冲跨线程并行 | ⚠️ 需 `unsafe share struct` | 教程 19.1 唯一手写入口 |
+| SIMD / 手写内联汇编加速 | ❌ v1 不做 | 后端只发 C99；与 C 档指标一起议 |
+
+### 6.3 构建与跨平台（当前工程里根本没有）
+
+复刻会**立刻**需要 FFI 稿 §6 的那套东西，不是将来：`.dylib`/`.framework`/`.lib` 链接、`-framework Cocoa`、`pkg-config`、MSVC 方言、`--target` 选择、参数进缓存键。现在 `main.rs` 五处写死 `-std=c99 -O1 -pthread` 与 `-lm`，任何平台后端一进来就崩。**顺序上必须「先构建配置，再 extern 声明」**（沿用 FFI 稿摘要 1）。
+
+### 6.4 线程与 `share`
+
+cpui 的「大重绘摊到多线程」在 lx 侧要求：`Bitmap` 这类像素缓冲是可跨线程的托管对象——`Vec<u8>` 不 share，得 `unsafe share struct Canvas { px: Vec<u8> }` + 作者保证不重叠写。区域划分（按行带切）是不重叠的天然方案，建议框架就按 **strip 并行**设计，避免锁。
+
+### 6.5 零分配与帧预算（C 档欠的账）
+
+lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可缓解但不等于达标：
+
+- **跨帧复用**：把 children 的 `Vec` 池化（`Context` 持 `Vec<Vec<Widget>>` 空闲栈）；
+- **避免 `str` 拼接**：文本一律走 `(Range<u32>)` 索引 + 共享大缓冲（cpui 的 `element.rs` 正是 `text: Range<u32>`，lx 可直接照搬）；
+- **`f64` 替代 `f32`** 让几何体内存翻倍——是 C 档的主要差距之一；
+- **`-O1` + 无内联控制**：光栅化内循环性能与 C 版不可比。
+
+结论：这些是**改进项**，不是达标项。要真追 C 档，得单开「lx 无托管/无分配数据块」的语言能力（P5、§9）。
+
+## 7. 分期落地（成本从低到高，每阶段都要能独立验收）
+
+| 阶段 | 内容 | 前置 | 验证 | 量级 |
+| --- | --- | --- | --- | --- |
+| **-1 语言前置** | 修 D-1；定 P1–P14；补 `LX0346+` 段占位 | 本稿拍板 | 探针全部转绿或明确绕行 | 小–中 |
+| **0 FFI 地基** | FFI 稿阶段 0–1：target 选择器 + 分层 flags + 标量 ABI + `Ptr<T>` | 《FFI 设计 v1》 | C 侧 hello 窗口 + 送一帧纯色 | 大 |
+| **1 渲染核心** | `lxr`：几何/路径/光栅/alpha/合成/`Vec<u8>` 位图；离屏出 PNG | 阶段 0（png 可选 FFI） | 与 cpui-render 同图对拍像素 | 大 |
+| **2 文本** | 字素簇（lx 写）+ shaping（FFI）+ 行排版 + bidi | 阶段 0–1 | 样例段落逐行盒与 cpui 一致（B 档） | 大 |
+| **3 框架骨架** | `Style`(93) / `Content` / 布局求解 / `Id` / damage / `Response` 派发 / 稳定帧重建规则 | 命名参数 + 集合展开 | 静态布局快照对拍、单测 | 大 |
+| **4 DSL 内置映射** | `ui`...`` + §5.2 映射 + children 展开 + 错误码 | DSL 稿阶段 1–2 | `<column><text>a</text></column>` 展开产物正确；负向报 `LX0346–0352` | 中 |
+| **5 widget 全量** | 108 个导出类型（落到 §5.1 的 84 个标签 + 配置/结果类型），按六组顺序推（布局→文本→输入→浮层→数据→自绘） | 阶段 3–4 | 每组一张对拍表；`gallery` 可跑 | **最大**（≈数万人时） |
+| **6 平台外围** | 剪贴板 / 文件对话框 / 托盘 / 通知 / 全局快捷键 / 单实例 / 多窗口 | 阶段 0 | 桌面用例逐条手测 | 中–大 |
+| **7 无障碍 + i18n + 图标** | AccessKit 等价、`t!` 等价、图标几何表移植 | 阶段 2、6 | 屏幕阅读器冒烟；`icons` 示例全量渲染 | 中 |
+| **8 测试与验收** | 移植 `cpui-test` harness + 72 集成测试 + 10 示例 + `tools/cpui-bench` | 全部 | A 档清单 100%、B 档快照、C 档读数（不达标也如实记录） | 中 |
+
+**关键路径**是阶段 0（FFI）与阶段 2（文本）；**工作量墙**是阶段 5。如果只想要「能用 lx + DSL 写界面」，做完 0–4 就有一个可用的 UI DSL 前端，不必撞阶段 5 的墙——建议按这个切法拍 P1 与排期。
+
+## 8. 明确不做（省得下次重复讨论）
+
+| 不做 | 理由 |
+| --- | --- |
+| 自研 OpenType shaping | 等于重做 harfrust；且 B 档一致性仍无保证。走 FFI |
+| `<>` 字面量进语法 | DSL 稿 §1.3 已定（Scala 3 dropped、lx 的 `<` 三重歧义） |
+| `<for>` / `<if>` 指令标签 | 第二套控制流语法，且与「语义由前缀承载」冲突；`${}` 插值 + `map` 足够（P3） |
+| 事件返回值通道（`.clicked()` 原样保留） | 值树没有返回槽；强做要求「期望类型驱动展开」，展开期拿不到类型（DSL 稿 §1.2） |
+| GPU 后端 / 视频 / 3D 内嵌 | cpui 自己也是 non-goal |
+| 浏览器作为受支持平台 | cpui 的 `platform/web.rs` 只为官网 demo；lx 侧没有 wasm 后端 |
+| iOS / Android 首版 | cpui 自己标 experimental；lx 侧要重写一套呈现，性价比最低 |
+| CSS 文件解析 | 属 `css`...`` 用户 DSL，不是框架职责 |
+| 追平 C 档指标 | 需要「无托管数据块 + f32 + SIMD 表达」三项语言能力，另立设计稿 |
+| 把复刻代码塞进 `crates/lx/` | 复刻是**库工程**（`packages/`），语言能力才进编译器 |
+
+## 9. 必须作者拍板的问题
+
+| # | 问题 | 选项 | 推荐 | 代价 / 连锁 |
+| --- | --- | --- | --- | --- |
+| P1 | 「百分百」取哪档 | A 仅 A 档 / B A+B / C A+B+C | **B** | C 档当前不可达；选了等于给工程挂一张永远欠着的账 |
+| P2 | 文本栈路线 | A 全 FFI 绑系统 shaping / B lx 自研 / C 先只做 Latin 子集 | **A**（阶段 2 前 B 不可行） | A 让复刻绑上三套平台代码；C 会让中文不可用（cpui 是 CJK 友好框架） |
+| P3 | `<for>`/`<if>` 指令标签 | A 不做 / B 做 | **A** | B 要同步改 DSL 稿 §4.4 的子集边界与 `LX0333` 单根口径 |
+| P4 | widget 表示 | A 封闭 `enum Widget` / B trait+泛型（需先修 `LX0246`） / C 枚举 + `Ext` 逃生舱 | **A 起步，需要时升 C** | B 是「trait 方法在类型参数上可调」的语言级改造，牵动单态化与 mangle；C 削弱穷尽性检查 |
+| P5 | 数值与内存口径 | A 全 `f64` / B 先补 `f32` 再复刻 / C 补「无托管 `f32` 数据块」 | **A 起步，阶段 1 前拍 B/C** | 渲染层内存与吞吐直接受这条影响；选 A 就要在文档里写死 C 档不达标 |
+| P6 | children 展开形态 | A `Vec::new`+`push` 序列 / B 等集合字面量 / C 定长数组 + 长度实参 | **A**（B 落地后改发字面量） | A 每帧有分配；与 §6.5 池化绑定 |
+| P7 | 颜色/命名值语法 | A 关键字 + `#rrggbb` 双形态 / B 只关键字 / C 引入 `color` 子 DSL | **A** | B 不够用（cpui 主题里颜色是 named 但支持任意色）；C 多一套语法 |
+| P8 | 文本子节点语义 | A 纯文本子节点即内容实参 / B 必须显式 `text="..."` | **A** | A 与 HTML 直觉一致；B 让 `<button>Add</button>` 写不顺 |
+| P9 | 包结构（单层依赖限制） | 结构：A 合并成 2 包 / B 先解依赖传递 / C 入口包统一拼合 | 结构 **A**（`lxpf+lxr+lxui` 合成一个 lib 包） | B 要动 `manifest.rs`/`module.rs`，是包管理条目范围，别为复刻先动。包名已定：框架本体与项目同名 `lxui`（对上游 `cpui`），2026-12-16 拍定，不再单独保留 `cpui` 包名 |
+| P10 | 是否把「命名参数 + 默认值 + 集合字面量」列为复刻硬前置 | A 是 / B 先做位置式展开回退 | **A** | B 会让 DSL 稿 §12 的「表驱动默认值」复活（上一版已撤销） |
+| P11 | 无障碍排期 | A 阶段 7 / B 提前到阶段 5 / C 划出范围 | **A** | B 会让每加一个 widget 都要维护一棵语义树，工作量翻倍 |
+| P12 | i18n 口径 | A 简化表 + 复数子集 / B 完整 Fluent / C v1 不做 | **A** | B 要搬 fluent-syntax 解析器，纯自研量大 |
+| P13 | 帧内重建到稳定的实现 | A 框架内循环重跑 build（带上限）/ B 单趟 + 下一帧生效 | **A**（对齐 cpui「不会晚一帧」） | A 要求事件派发与状态读取可重入，回调不能改外部世界两次 |
+| P14 | 复刻代码放哪 / 是否登记看板 | A 本稿只设计，先不动 TASKS / B 按阶段拆条目登记 | **A**（要登记时按看板规矩走查重 + worktree） | 这条与阶段 5 的墙有关：登记前先确认档期，否则占坑不做会挡别人 |
+
+## 10. 验收与对拍方案
+
+1. **API 覆盖清单**：从 `lib.rs` 的 108 个导出类型 + 165 个 `Ui` 方法 + 93 个 `Style` 方法生成 checklist（脚本可复用 `tools/` 的取值方式），逐项标「已移植 / 已改写 / 不做 + 理由」。**A 档验收 = 清单里没有未标注项**。
+2. **示例移植**：`hello` `gallery` `catalog` `list` `canvas` `icons` `theme` `windows` `overlay` `i18n` 十个逐个跑通（10 个里 `i18n` 依赖 P12）。
+3. **测试移植**：72 个集成测试 + `cpui-test` 的 element 断言与 snapshot 机制；`tests/zero_alloc.rs` 挪到 C 档，只读数不判红。
+4. **视觉对拍**：同分辨率同 DPI 同主题截图，逐图 diff（±1px 容差），先做 B 档基线集（文本排版、表格、日历、色彩选择器）。
+5. **性能读数**：移植 `tools/cpui-bench`，输出与 cpui 官方数字并排列在文档里，**如实标注差距**，不许只挑好看的项。
+6. **门禁**：本仓库规矩照走——worktree 分支 → 只改 `docs/design/` → AGENTS.md 六条门禁 → 合 main → 拆 worktree。本稿不含 `lx` 围栏，`lx check docs/**/*.md --verify-output` 会跳过；后续若把示例改成 `lx` 围栏，必须同步保证可编可跑。
+
+## 11. 与既有设计稿和看板的关系
+
+- **需要回填《DSL 设计 v1》的三处**：①§5.4 示例 `children = [text("a")]` 当前不合法（数组字面量 ≠ `Vec`），要改成 push 序列或挂前置条件；②§12/§5.4 的属性映射要从「只留别名与改名」扩到「**值种类取自形参声明**」（本稿 §5.2）；③P4 单根约束需要为 UI 场景放松（P3/§5.5）。
+- **依赖《命名参数与默认值设计 v1》**：已定稿的 P1=B / P2=B / P3=A / P5=B / P8=B 全部是本稿 §5.2 的地基；P8=B（字段默认值另立）意味着 struct 目标的省略属性还得另立条目（P10）。
+- **依赖《FFI 设计 v1》**：阶段 0 就是它的前两阶段；`Ptr<T>` 定稿与「外部内存 `defer` 释放、FFI 指针默认不 share」两条护栏直接进本稿 §6.2。
+- **语言侧新增缺口清单**（是否登记由作者定，本稿不动看板）：`&mut` 进函数类型（`LX0303`，本稿取向已绕开，但闭包树方案要靠它）、trait 方法在类型参数上可调（`LX0246`，P4=B 才需要）、`mut self` 接收者、enum 载荷经 `match &mut` 可写（`LX0214`）、集合初始化字面量（已在板）、`f32`/无托管数据块（P5）、缺陷 D-1。
+- **AGENTS.md 的硬约束**：本稿不改编译器代码、不改 `docs/tutorial/`、不改 `SPEC-CORE.md`；任何语法承诺都标「设计稿」。
+
+## 附录 A：取证来源
+
+- **cpui 侧**（`/tmp/cpui-ref`，2026-12-16 浅克隆，`dev` 分支）：`README.md`（规模与指标）、`docs/design.md`（帧模型、六条 API 原则、分层表）、`crates/cpui/src/lib.rs`（108 导出类型、模块表）、`ui.rs` + `ui/*.rs`（165 个 `impl Ui` 方法，分布在 `ui.rs` 与 49 个子模块）、`ui/container.rs:1084`（`children` 闭包签名）、`ui/widget.rs:30/427`（`Response` 字段、`Element<'u,'a,W: Widget>`）、`element.rs`（`Content` 用 `Range<u32>` 索引共享文本缓冲）、`style.rs`（93 个 `Style` 方法）、`platform/{apple,windows,linux,android,web}.rs`、`crates/*/Cargo.toml` 与 `Cargo.lock`（328 包）。
+- **lx 侧**：`parser.rs:769-806`（`param()` 的三种接收者）、`:1104`（impl 方法 `fn_decl(false, …)`）、`lexer.rs:20-25`（`Tok::Template` 无 `prefix` 字段）、`lexer.rs:251`（`keyword()` 全表无 `extern`）、`sema.rs:7076/7922`（`LX0246`）、`main.rs:691/740/744/1011/1734`（写死的 cc/link flag）、`docs/design/SPEC-CORE.md` §4.1（四类复制语义、`f32` 保留位）、§4.3（`dyn Trait` 不做）、README「已知限制」9/14/17/22、`.agents/TASKS.md`（FFI、集合字面量、trait 能力等条目现状）、《DSL 设计 v1》《命名参数与默认值设计 v1》《FFI 设计 v1》三份稿。
+- **取值声明**：以上数字与行号是当次读数；cpui 在 `dev` 上持续推进，实现前重新核。
+
+## 附录 B：本轮探针清单（`/tmp/lxp/`，未入库）
+
+| 编号 | 文件 | 测什么 | 结果 |
+| --- | --- | --- | --- |
+| P-01 | `p2_chain.lx` | 按值 self 链式 builder | ✅ 通过（输出 100 / 8） |
+| P-02 | `p3b.lx` | 数组字面量当 `Vec` 实参 | ❌ 类型 `[Node; 2]` ≠ `Vec<Node>` |
+| P-03 | `p27_fnty2.lx` | `fn(&mut Ui)` 形参类型 | ❌ `LX0303` |
+| P-04 | `p20_bound.lx`/`p21_gm.lx` | 类型参数上调 trait 方法 | ❌ `LX0246` |
+| P-05 | `p22_enum.lx` | 递归枚举 + `Vec` 树 | ✅ 通过（输出 2） |
+| P-06 | `p18_lt2.lx` | `struct E<'a>` | ❌ `LX0004` |
+| P-07 | `p19_reffld.lx` | `struct B { r: &i64 }` | ✅ 通过（输出 9） |
+| P-08 | `p24_mutmut2.lx` | `match &mut s` 写 enum 字段 | ❌ `LX0214`/`LX0228` |
+| P-09 | `p34_cbwork.lx` | 节点存 `fn` 字段 + 先绑后调 | ✅ 通过（连调三次） |
+| P-10 | `p14_tree.lx` | `enum W { Row(Vec<W>) }` + 字面量 | ❌ 同 P-02 |
+| P-11 | `p35_coerce.lx` | 定长数组传 `&[T]`、字面量跟期望类型 | ⚠️ 需显式 `&`；整数/浮点字面量跟随形参成立 |
+| P-12 | `p5_named.lx` | `fn f(gap: i64 = 8)` | ❌ `LX1002` |
+| P-13 | `p33_glob2.lx` | 顶层 `let mut` 在 `main` 内写 | ❌ `LX0203` |
+| P-14 | `p15_px.lx` | `Vec<u8>` 像素缓冲下标写 | ⚠️ 可用，但 `Vec::filled` 要 `usize`、`u8` 需显式 `as` |
+| P-15 | `p26_fnty.lx` | `fn(&Ui)` 闭包尾是 `println` | ❌ **缺陷 D-1**：生成 `return printf(...)` |
+| P-16 | `p32_final.lx` | `&mut 结构体字段` 作实参 | ✅ 该处无报错（借用本身合法） |
