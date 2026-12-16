@@ -2466,10 +2466,13 @@ impl Checker {
                             bad_param = Some(cp.render());
                         }
                     }
+                    // FFI 阶段 13：回调返回位置允许 `Ptr<T>`（C 侧 `void *`，lx 按
+                    // 不可复制不透明句柄返回），与回调形参的 Ptr 支持对齐。
                     let ret_ok = match cret.as_ref() {
                         Ty::Unit | Ty::Bool | Ty::Char | Ty::Int(_) | Ty::Float(FloatTy::F64) => {
                             true
                         }
+                        Ty::Ptr(_) => true,
                         Ty::Tuple(v) if v.is_empty() => true,
                         Ty::Named { name, args }
                             if args.is_empty() && self.ffi_scalar_struct_ok(name) =>
@@ -2491,7 +2494,7 @@ impl Checker {
                         self.err_at(
                             "LX0321",
                             format!(
-                                "extern fn `{}` 的回调形参返回类型 `{}` 不支持（回调返回只支持标量、`()` 与纯标量 struct）",
+                                "extern fn `{}` 的回调形参返回类型 `{}` 不支持（回调返回只支持标量、`()`、`Ptr<T>` 与纯标量 struct）",
                                 f.name,
                                 cret.render()
                             ),
@@ -2586,8 +2589,10 @@ impl Checker {
                         bad_param = Some(cp.render());
                     }
                 }
+                // FFI 阶段 13：C 返回函数指针的返回位置同样允许 `Ptr<T>`。
                 let ret_ok = match cret.as_ref() {
                     Ty::Unit | Ty::Bool | Ty::Char | Ty::Int(_) | Ty::Float(FloatTy::F64) => true,
+                    Ty::Ptr(_) => true,
                     Ty::Tuple(v) if v.is_empty() => true,
                     Ty::Named { name, args }
                         if args.is_empty() && self.ffi_scalar_struct_ok(name) =>
@@ -2609,7 +2614,7 @@ impl Checker {
                     self.err_at(
                         "LX0321",
                         format!(
-                            "extern fn `{}` 返回的函数指针不支持返回类型 `{}`（只支持标量、`()` 与纯标量 struct）",
+                            "extern fn `{}` 返回的函数指针不支持返回类型 `{}`（只支持标量、`()`、`Ptr<T>` 与纯标量 struct）",
                             f.name,
                             cret.render()
                         ),

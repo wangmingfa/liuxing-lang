@@ -995,8 +995,8 @@ fn stage3_callback_negative_diagnostics() {
             "LX0321",
         ),
         (
-            "cb_ret_ptr",
-            "#[ffi(symbol = \"f\")]\nextern fn c(cb: fn(i32): Ptr<()>): i32;\nfn main() {}\n",
+            "cb_ret_vec",
+            "#[ffi(symbol = \"f\")]\nextern fn c(cb: fn(i32): Vec<i32>): i32;\nfn main() {}\n",
             "LX0321",
         ),
         (
@@ -2744,5 +2744,131 @@ fn stage12_async_still_rejected_as_callback() {
             err.contains("error[LX0323]"),
             "{name} 期望 LX0323，stderr:\n{err}"
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 阶段 13：回调与 C 返回函数指针的返回位置支持 `Ptr<T>`
+// ---------------------------------------------------------------------------
+
+const STAGE13_ADAPTER: &str = r#"#include <stdint.h>
+
+static int32_t s13_data[3] = {10, 20, 30};
+
+void *s13_elem(int32_t i) { return &s13_data[i]; }
+int32_t s13_is_elem(void *p, int32_t i) { return p == &s13_data[i]; }
+
+typedef void *(*S13PtrCb)(void *);
+void *s13_apply_ptr(S13PtrCb cb, void *p) { return cb(p); }
+
+typedef void *(*S13PickCb)(int32_t);
+static void *s13_pick(int32_t i) { return &s13_data[i]; }
+S13PickCb s13_get_pick(void) { return s13_pick; }
+S13PickCb s13_get_mut_pick(void) { return s13_pick; }
+void *s13_invoke_pick(S13PickCb cb, int32_t i) { return cb(i); }
+"#;
+
+#[test]
+fn stage13_callback_returning_ptr_direct_and_kept() {
+    let src = r#"#[ffi(symbol = "s13_apply_ptr", borrow = ["p"])]
+extern fn apply_ptr(cb: fn(Ptr<()>): Ptr<()>, p: Ptr<()>): Ptr<()>;
+#[ffi(symbol = "s13_elem")]
+extern fn elem(i: i32): Ptr<()>;
+#[ffi(symbol = "s13_is_elem", borrow = ["p"])]
+extern fn is_elem(p: Ptr<()>, i: i32): i32;
+
+fn pass_through(p: Ptr<()>): Ptr<()> { p }
+fn make_null(p: Ptr<()>): Ptr<()> {
+    if p != null { null } else { p }
+}
+
+fn main() {
+    let p = elem(1)
+    let q = apply_ptr(pass_through, p)
+    println(is_elem(q, 1))
+    let n = apply_ptr(make_null, p)
+    println(n == null)
+
+    let h = ffi_cb_keep((x: Ptr<()>) => x)
+    let q2 = apply_ptr(h, p)
+    println(is_elem(q2, 1))
+    let n2 = apply_ptr(h, null)
+    println(n2 == null)
+    ffi_cb_release(h)
+}
+"#;
+    let out = run_project("stage13_cb_ret_ptr", src, Some(STAGE13_ADAPTER), &[]);
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+    assert_eq!(stdout_of(&out), "1\ntrue\n1\ntrue\n");
+}
+
+#[test]
+fn stage13_c_returned_fn_pointer_returning_ptr_and_kept() {
+    let src = r#"#[ffi(symbol = "s13_get_pick")]
+extern fn get_pick(): fn(i32): Ptr<()>;
+#[ffi(symbol = "s13_get_mut_pick")]
+extern fn get_mut_pick(): fn mut(i32): Ptr<()>;
+#[ffi(symbol = "s13_invoke_pick")]
+extern fn invoke_pick(cb: fn(i32): Ptr<()>, i: i32): Ptr<()>;
+#[ffi(symbol = "s13_is_elem", borrow = ["p"])]
+extern fn is_elem(p: Ptr<()>, i: i32): i32;
+
+fn main() {
+    let op = get_pick()
+    let p = op(2)
+    println(is_elem(p, 2))
+
+    let mut mop = get_mut_pick()
+    let m = mop(0)
+    println(is_elem(m, 0))
+
+    let h = ffi_cb_keep(get_pick())
+    let q = invoke_pick(h, 1)
+    println(is_elem(q, 1))
+    ffi_cb_release(h)
+}
+"#;
+    let out = run_project(
+        "stage13_cfn_ret_ptr",
+        src,
+        Some(STAGE13_ADAPTER),
+        &[("LX_GC_THRESHOLD", "4096"), ("LX_RUN_TIMEOUT", "30")],
+    );
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+    assert_eq!(stdout_of(&out), "1\n1\n1\n");
+}
+
+#[test]
+fn stage13_non_ptr_returns_still_rejected() {
+    let cases: &[(&str, &str)] = &[
+        (
+            "cb_ret_str",
+            "#[ffi(symbol = \"f\")]\nextern fn c(cb: fn(i32): str): i32;\nfn main() {}\n",
+        ),
+        (
+            "cb_ret_vec",
+            "#[ffi(symbol = \"f\")]\nextern fn c(cb: fn(i32): Vec<i32>): i32;\nfn main() {}\n",
+        ),
+        (
+            "cfn_ret_vec",
+            "#[ffi(symbol = \"f\")]\nextern fn c(): fn(i32): Vec<i32>;\nfn main() {}\n",
+        ),
+        (
+            "cfn_ret_str",
+            "#[ffi(symbol = \"f\")]\nextern fn c(): fn(i32): str;\nfn main() {}\n",
+        ),
+    ];
+    for (name, src) in cases {
+        assert_check_err(name, src, "LX0321");
     }
 }
