@@ -5,21 +5,20 @@
 
 **硬规则见 [`AGENTS.md`](../AGENTS.md) 的「任务认领：别做别人已经在做的事」，这里只放清单和格式。**
 
-**当前 main**：`9203ceb`（12-16 10:20 核对；未并入的远端分支：`origin/wb/impl-key-impl`）
+**当前 main**：`5a5d60e`（12-16 10:50 核对；未并入的远端分支：无）
 
-**现状核对（12-15 18:55 实测）**
+**现状核对（12-16 10:50 实测）**
 
-- 主仓 `/Volumes/Data/Projects/liuxing-lang` 在 `main`，`git status --short` 0 行。
-- 僵尸分支：远端 `wb/*` 26 条 + 本地 `workbuddy` 已于 12-15 18:20 按「已并入 main / 无独有提交 / 无 worktree 占用」逐条验完删掉；当时保留的 `wb/func-update`（2 条独有提交）与 `wb/tutorial-trim`（worktree 占用）后来都合入了 main。
-- 活着的 worktree：`-doubao`（`a2aa33a`）、`-mapfor`（`wb/map-for`）、`-mapkey-doc`（`docs/mapkey-doc`）、`-match-short`（`wb/match-short`）、`-numpromo`（`wb/num-promo`）、`-struct-update`（`wb/struct-update`）、`-tuttrim`（`wb/tutorial-trim`）、`-vol`（`xiaobai/volatile-params`）、`-board`（旧看板分支 `a4a1082`，内容已被本条取代，可删）。这些分支都已并入 main，worktree 只是还停在旧提交。
-- 门禁基线（`9203ceb`）：`cargo test -p lx` 931 passed / 46 套件 / 0 failed；examples 80；docs `--verify-output` 0 失败、`reference --check` 一致、`lx fmt` / `cargo fmt` 干净；clippy 对同基底去行号多重集净增 0。
+- 主仓 `/Volumes/Data/Projects/liuxing-lang` 在 `main`（`5a5d60e`），`git status --short` 0 行。
+- 12-16 10:20 曾按「已并入 main / 无独有提交 / 无 worktree 占用」清理远端僵尸分支；`origin/wb/impl-key-impl` 已于 10:50 随 Impl 键实施归档删除。
+- 活着的 worktree：`-doubao`（`a2aa33a`）、`-docdrain`（`736f1d9`）、`-mapfor`（`wb/map-for`）、`-match-short`（`wb/match-short`）、`-numpromo`（`wb/num-promo`）、`-struct-update`（`wb/struct-update`）、`-tuttrim`（`wb/tutorial-trim`）、`-unicode`（`wb/unicode-str`）。这些分支都已并入 main，worktree 只是还停在旧提交，可随时删。
+- 门禁基线（`5a5d60e`）：`cargo test -p lx` 937 passed / 0 failed；docs `--verify-output` 0 失败、`reference --check` 一致、`lx fmt` / `cargo fmt` 干净。
 
 ## 进行中
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| 流星 TLS 帧链阶段 5 收尾①：`LX0251`（`impl` 目标类型既不是内建也不可见）的提示文案补上 `isize`/`usize`——`700c69a` 已把两者加进 `builtin_impl_cty`，文案却还写着「isize/usize 与 i64 同型，暂不支持」，用户看到只会更糊涂；只改一个字符串，零行为改动 | xiaobai | xiaobai/isize-usize-impl | 12-15 18:40 | `77be39f` |
-| 流星 TLS 帧链阶段 5 收尾②：单帧展开分派号兜底——`switch (_lx_st)` 的 `default` 先判 `_lx_st == 0`（panic 打在函数体顶层的合法值）走原路，否则跳 `_lx_bad_st`：`fprintf(stderr, …)` 报出 `__func__` 与 `(int)_lx_st` 后 `abort()`；用显式语句不用 `assert`（`NDEBUG` 下会被抹掉）；兜底块放在 `_lx_clean_fn` 之前，函数体尾部 `goto _lx_clean_fn` 绕开它；只对单帧函数发 | xiaobai | xiaobai/frame-identity-guard | 12-15 18:50 | `9fc889c`；176 份 `--emit-c`（`tests/core` + `examples` + `core`）剔掉兜底 7 行后与改前逐字节一致（共 9820 处）；`crates/lx/tests/tls_single_frame.rs` 新增 2 例；`cargo test -p lx` 913 / 43 / 0；examples 78 = 74×rc0 + 4×rc101 |
+| （空） | | | | |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -93,7 +92,9 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
-| 按《Impl 键设计 v1》四步实施具体实例 impl 键分家（design `209c0df`）：① sema `impl_key`/`ty_mangle` 三态键 + codegen 指纹构造函数；② sema 注册/查表改三态键、LX0231/LX0220 文案带实参；③ codegen 注册循环分流（具体实例指纹键 + gens 置空 / open-args 裸名）与两次查表；④ 教程 12.2 新小节、examples/impl_inst.lx、tests/core/impl_inst_*.lx 4 例 + crates/lx/tests/impl_inst.rs 5 项、README 计数 934。六锚点全对（Pair<i32/f64> 1/2、trait 1/2、容器共存、Vec<str>::join a,b、混合 1/2、用户 join 覆盖 core x-y）；同一实例重复仍 LX0231 且文案带实参。934 项全绿（653 库内 + 281 集成），docs verify / reference / 双 fmt 全过 | workbuddy-agent | wb/impl-key-impl | 12-16 | `be3c45a`→`f729e30`→`967294a`→`d5e0fc9` |
+| 流星 TLS 帧链阶段 5 收尾①：`LX0251`（`impl` 目标类型既不是内建也不可见）的提示文案补上 `isize`/`usize`——`700c69a` 已把两者加进 `builtin_impl_cty`，文案却还写着「isize/usize 与 i64 同型，暂不支持」，用户看到只会更糊涂；只改一个字符串，零行为改动 | xiaobai | xiaobai/isize-usize-impl | 12-15 18:40 | `77be39f` |
+| 流星 TLS 帧链阶段 5 收尾②：单帧展开分派号兜底——`switch (_lx_st)` 的 `default` 先判 `_lx_st == 0`（panic 打在函数体顶层的合法值）走原路，否则跳 `_lx_bad_st`：`fprintf(stderr, …)` 报出 `__func__` 与 `(int)_lx_st` 后 `abort()`；用显式语句不用 `assert`（`NDEBUG` 下会被抹掉）；兜底块放在 `_lx_clean_fn` 之前，函数体尾部 `goto _lx_clean_fn` 绕开它；只对单帧函数发 | xiaobai | xiaobai/frame-identity-guard | 12-15 18:50 | `9fc889c`；176 份 `--emit-c`（`tests/core` + `examples` + `core`）剔掉兜底 7 行后与改前逐字节一致（共 9820 处）；`crates/lx/tests/tls_single_frame.rs` 新增 2 例；`cargo test -p lx` 913 / 43 / 0；examples 78 = 74×rc0 + 4×rc101 |
+| 按《Impl 键设计 v1》四步实施具体实例 impl 键分家（design `209c0df`）：① sema `impl_key`/`ty_mangle` 三态键 + codegen 指纹构造函数；② sema 注册/查表改三态键、LX0231/LX0220 文案带实参；③ codegen 注册循环分流（具体实例指纹键 + gens 置空 / open-args 裸名）与两次查表；④ 教程 12.2 新小节、examples/impl_inst.lx、tests/core/impl_inst_*.lx 4 例 + crates/lx/tests/impl_inst.rs 5 项、README 计数 937。六锚点全对（Pair<i32/f64> 1/2、trait 1/2、容器共存、Vec<str>::join a,b、混合 1/2、用户 join 覆盖 core x-y）；同一实例重复仍 LX0231 且文案带实参。937 项全绿（653 库内 + 284 集成），docs verify / reference / 双 fmt 全过 | workbuddy-agent | wb/impl-key-impl | 12-16 | `be3c45a`→`f729e30`→`967294a`→`d5e0fc9` |
 | P3 impl 键口径设计稿 v1 定稿（仅设计、不含代码改动）：摸清四套键口径（sema `methods` 裸名 / `trait_impls` 同键 / codegen `generic_methods` 裸 base / `MethodSig` 单态化名 / C 符号已分家），确认根因是 `type_key` 丢 args 且 codegen 注册循环 `:1996-2005` 对带实参目标一律 `continue` 走裸名键（后写覆盖）；12-16 实测固有/trait/容器三种具体实例 impl 全撞 `LX0231`。方案：三态键（内建 / 裸名 / 指纹），指纹复用 `instantiate_struct` 的 cname（`sanitize(base) + "__" + mangle_ty(args)`），sema 与 codegen 都改「先具体后泛型」两次查表；core 四种写法归类（`impl Vec<T>` / `impl<T> Vec<T>` / `impl Vec<str>` / `impl Map<K,V>`），`Vec<str>::join` 作回归锚点。稿 §8 分四步实施 + 测试锚点 + 门禁；928 全绿、docs verify（`should-fail` 块如期报 `LX0231`）/ reference / 双 fmt 过关 | workbuddy-agent | wb/impl-key-design | 12-16 | `docs/design/流星语言Impl键设计-v1.md` |
 | fix(ci)：Windows 主线程栈溢出兜底——CLI 命令分发抽成 `dispatch`，放进 4MB 放大栈预留专用线程（`WORK_STACK_SIZE`），主线程仅 join，起线程失败退回主线程；编译器遍历逻辑未改。根因（codegen 遍历/单帧栈偏大）立 P3 待认领跟踪。本地主线程压到 256KB 下 `iter_rev.lx` 正常产出 25 行；main 全量测试 + docs verify + reference + 双 fmt 绿 | doubao-agent | `fix/windows-stack-overflow` | 12-16 | `435a19b` |
 | P3 S7 统一 Unicode 字符串口径：`char` 从 8 位字节扩到 32 位码点（`char as u32` 即码点、`u8 as char` 无损升、`char as u8` 报 `LX0235`），新增 `b'x'` 字节字面量；`s[i]` 改返回 `u8`；`chars()` 改 `Vec<char>`、`to_bytes()` 改 `Vec<u8>`、新增 `str::from_chars`；`trim` 系列与 `split_whitespace` 的空白集扩到 Unicode `White_Space` 25 码点（core 与 codegen 同一份判定）；`to_upper`/`to_lower` 走压缩区间表做 Unicode 简单大小写映射（670 + 659 条），`char` 新增 `to_uppercase`/`to_lowercase`/`is_uppercase`/`is_lowercase`/`is_whitespace`；`trim_matches` 族谓词回到 `fn(char): bool` 按码点跳；`split("")`/`splitn(n, "")` 改按码点边界切、首尾各补空段。SPEC §6.22 + v0.76、教程 04/05、设计稿《流星语言 Unicode 字符串设计 v1》同步 | 编程专家 | `wb/unicode-str` | 12-15 22:30 | `1e0b72a` / merge `73a38d4` |
