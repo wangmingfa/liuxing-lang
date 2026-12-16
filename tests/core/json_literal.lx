@@ -1,0 +1,82 @@
+use core::json::Json;
+use core::json::stringify;
+
+fn show(j: core::json::Json): str {
+    stringify(&j)
+}
+
+fn build(): core::json::Json {
+    {
+        "name": "lx",
+        "version": 4,
+        "ratio": 1.50,
+        "big": 123456789012345678901234567890,
+        "ok": true,
+        "none": null,
+        "neg": -2.5,
+        "empty_obj": {},
+        "empty_arr": [],
+        "tags": ["a", 2, false, null],
+        "nested": { "k": "v" },
+        "dup": 1,
+        "dup": 2,
+        "escaped": "a\"b\\c\n",
+    }
+}
+
+fn main() {
+    // 1. 对象/数组/标量字面量按期望类型 Json 递归构造
+    let j: Json = build()
+    println(stringify(&j))
+    println(show({ "direct": 1 }))
+    println(stringify(&[{ "k": 1 }, { "k": 2 }]))
+
+    // 2. 期望类型也可来自函数返回值/结构体字段/枚举载荷
+    let boxed: Boxed = Boxed { payload: { "k": "v" }, note: "x" }
+    println(stringify(&boxed.payload))
+    let opt: Option<Json> = Option::Some({ "opt": [1, 2] })
+    match opt {
+        Option::Some(v) => println(stringify(&v)),
+        Option::None => println("none"),
+    }
+
+    // 3. 顶层标量/数组/空对象字面量
+    let num: Json = 42
+    let s: Json = "hello"
+    let b: Json = true
+    let n: Json = null
+    let arr: Json = [1, true, "x"]
+    let empty: Json = {}
+    println(stringify(&num))
+    println(stringify(&s))
+    println(stringify(&b))
+    println(stringify(&n))
+    println(stringify(&arr))
+    println(stringify(&empty))
+
+    // 4. 数字保原文（去掉下划线），支持大整数/指数/负零；已有 Json 变量可作字段值
+    let inner: Json = Json::Bool(false)
+    let nums: Json = {
+        "underscore": 1_000,
+        "neg_zero": -0,
+        "exp": 1e3,
+        "inner": inner,
+        "empty": [],
+    }
+    println(stringify(&nums))
+
+    // 5. 多行、尾随逗号、空行与空块
+    let multi: Json = {
+        "a": 1,
+        "b": [
+            "x",
+            "y",
+        ],
+    }
+    println(stringify(&multi))
+}
+
+struct Boxed {
+    payload: core::json::Json,
+    note: str
+}

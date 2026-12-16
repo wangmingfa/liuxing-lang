@@ -2231,3 +2231,85 @@ ERR 128 嵌套过深（上限 128 层）
 "##;
     assert_eq!(stdout, want, "JSON 用例输出不符");
 }
+
+#[test]
+fn core_json_literal_match_expectation() {
+    let entry = repo_root().join("tests/core/json_literal.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = r##"{"name":"lx","version":4,"ratio":1.50,"big":123456789012345678901234567890,"ok":true,"none":null,"neg":-2.5,"empty_obj":{},"empty_arr":[],"tags":["a",2,false,null],"nested":{"k":"v"},"dup":1,"dup":2,"escaped":"a\"b\\c\n"}
+{"direct":1}
+[{"k":1},{"k":2}]
+{"k":"v"}
+{"opt":[1,2]}
+42
+"hello"
+true
+null
+[1,true,"x"]
+{}
+{"underscore":1000,"neg_zero":-0,"exp":1e3,"inner":false,"empty":[]}
+{"a":1,"b":["x","y"]}
+"##;
+    assert_eq!(stdout, want, "JSON 字面量用例输出不符");
+
+    let dir = std::env::temp_dir().join(format!("lx-json-literal-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let bad_cases = [
+        (
+            "no-expected",
+            "fn main() { let x = {\"a\": 1} }\n",
+            "LX0337",
+        ),
+        (
+            "variable",
+            "use core::json::Json;\nfn main() {\n    let n = 3\n    let x: Json = {\"a\": n}\n}\n",
+            "LX0338",
+        ),
+        (
+            "suffix",
+            "use core::json::Json;\nfn main() { let x: Json = {\"a\": 1i64} }\n",
+            "LX0338",
+        ),
+        (
+            "hex",
+            "use core::json::Json;\nfn main() { let x: Json = 0x10 }\n",
+            "LX0338",
+        ),
+        (
+            "leading-zero",
+            "use core::json::Json;\nfn main() { let x: Json = 01 }\n",
+            "LX0338",
+        ),
+    ];
+    for (name, src, code) in bad_cases {
+        let file = dir.join(format!("{name}.lx"));
+        std::fs::write(&file, src).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+            .arg("check")
+            .arg(&file)
+            .output()
+            .expect("启动 lx check 失败");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success(),
+            "{name} 应当报 {code} 却通过了\nsource:\n{src}\nstderr:\n{stderr}"
+        );
+        assert!(
+            stderr.contains(&format!("error[{code}]")),
+            "{name} 期望 {code}\nsource:\n{src}\nstderr:\n{stderr}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

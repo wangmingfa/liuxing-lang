@@ -2524,6 +2524,7 @@ impl Parser<'_, '_> {
             Tok::If => self.if_expr(),
             Tok::Match => self.match_expr(),
             Tok::Loop => self.loop_expr(),
+            Tok::LBrace if self.json_object_ahead() => self.json_object_lit(),
             Tok::LBrace => {
                 let sp = self.span();
                 let block = self.block()?;
@@ -2715,6 +2716,77 @@ impl Parser<'_, '_> {
             },
             start,
         ))
+    }
+
+    /// 判断 `{` 是否开始一个 JSON 对象字面量：跳过换行后必须是
+    /// 字符串字面量 + 冒号，避免把 `{ "hi" }` 这种块表达式误判成对象。
+    fn json_object_ahead(&self) -> bool {
+        let mut i = self.pos + 1;
+        while matches!(self.toks.get(i).map(|t| &t.tok), Some(Tok::Newline)) {
+            i += 1;
+        }
+        if !matches!(self.toks.get(i).map(|t| &t.tok), Some(Tok::Str(_))) {
+            return false;
+        }
+        i += 1;
+        while matches!(self.toks.get(i).map(|t| &t.tok), Some(Tok::Newline)) {
+            i += 1;
+        }
+        matches!(self.toks.get(i).map(|t| &t.tok), Some(Tok::Colon))
+    }
+
+    fn skip_newlines(&mut self) {
+        while matches!(self.tok(), Tok::Newline) {
+            self.bump();
+        }
+    }
+
+    fn json_object_lit(&mut self) -> PResult<Expr> {
+        let saved = self.allow_struct;
+        self.allow_struct = true;
+        let r = self.json_object_lit_body();
+        self.allow_struct = saved;
+        r
+    }
+
+    fn json_object_lit_body(&mut self) -> PResult<Expr> {
+        self.expect(Tok::LBrace, "`{`")?;
+        let mut fields = Vec::new();
+        loop {
+            self.skip_newlines();
+            if self.eat(&Tok::RBrace) {
+                break;
+            }
+            let key = match self.tok().clone() {
+                Tok::Str(s) => {
+                    self.bump();
+                    s
+                }
+                other => {
+                    return self.error(
+                        "LX1009",
+                        format!(
+                            "JSON 对象字面量的键必须是字符串字面量，实际是{}",
+                            other.describe()
+                        ),
+                    );
+                }
+            };
+            self.skip_newlines();
+            self.expect(Tok::Colon, "`:`")?;
+            self.skip_newlines();
+            let value = self.expr()?;
+            fields.push((key, value));
+            self.skip_newlines();
+            if self.eat(&Tok::Comma) {
+                continue;
+            }
+            if self.eat(&Tok::RBrace) {
+                break;
+            }
+            return self.error("LX1001", "JSON 对象字面量的字段之间需要 `,` 分隔");
+        }
+        Ok(self.node(ExprKind::JsonObject(fields), self.prev_span()))
     }
 
     fn struct_lit(&mut self, path: Path) -> PResult<Expr> {

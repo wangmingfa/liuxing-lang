@@ -545,6 +545,9 @@ pub enum ExprKind {
     },
     Tuple(Vec<Expr>),
     Array(Vec<Expr>),
+    /// `{ "k": v, ... }`：只在期望类型是 `core::json::Json` 时合法，
+    /// 直接构造 `Json::Object`（保留字段顺序与重复键）。
+    JsonObject(Vec<(String, Expr)>),
     ArrayRepeat {
         elem: Box<Expr>,
         count: Box<Expr>,
@@ -1165,6 +1168,13 @@ fn dump_expr(d: &mut Dumper, depth: usize, e: &Expr) {
             d.line(depth, format!("Array len={}", items.len()));
             for i in items {
                 dump_expr(d, depth + 1, i);
+            }
+        }
+        ExprKind::JsonObject(fields) => {
+            d.line(depth, format!("JsonObject len={}", fields.len()));
+            for (k, v) in fields {
+                d.line(depth + 1, format!("Field {k:?}"));
+                dump_expr(d, depth + 2, v);
             }
         }
         ExprKind::ArrayRepeat { elem, count } => {

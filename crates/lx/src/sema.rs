@@ -4941,8 +4941,19 @@ impl Checker {
     }
 
     fn borrow(&mut self, e: &Expr, mutable: bool) -> Ty {
+        self.borrow_expect(e, mutable, None)
+    }
+
+    fn borrow_expect(&mut self, e: &Expr, mutable: bool, expected_inner: Option<&Ty>) -> Ty {
         let borrow_span = self.cur_span;
-        let inner = self.place_read_borrow(e);
+        // 带期望类型时，JSON 字面量（`&{ ... }`）由期望类型决定为 `Json`；
+        // 变量/字段等位置表达式仍走不触发 move 的读取路径。
+        let inner = match expected_inner {
+            Some(want) if Self::is_json_ty(want) && self.place_path(e).is_none() => {
+                self.expr(e, Some(want))
+            }
+            _ => self.place_read_borrow(e),
+        };
         // `&mut x` 的借用目标是 `x`，不是这个借用表达式本身
         let target: &Expr = match &e.kind {
             ExprKind::Unary {
@@ -5487,7 +5498,99 @@ impl Checker {
         }
     }
 
+    fn json_literal_ty() -> Ty {
+        Ty::Named {
+            name: "core::json::Json".into(),
+            args: Vec::new(),
+        }
+    }
+
+    fn is_json_ty(t: &Ty) -> bool {
+        matches!(t, Ty::Named { name, args } if name == "core::json::Json" && args.is_empty())
+    }
+
+    fn check_json_number(&mut self, raw: &str, suffix: Option<&str>, neg: bool, span: Span) {
+        if suffix.is_some() {
+            self.err_at(
+                "LX0338",
+                "JSON 数字字面量不能带类型后缀（如 `1i64`）；JSON 数字按原始文本保存，直接写 `1` 即可",
+                span,
+            );
+            return;
+        }
+        let digits = raw.replace('_', "");
+        let text = if neg { format!("-{digits}") } else { digits };
+        if !json_number_syntax(&text) {
+            self.err_at(
+                "LX0338",
+                format!(
+                    "`{text}` 不是合法的 JSON 数字字面量：JSON 只接受十进制数字，不能有前导零或 `0x`/`0o`/`0b` 前缀"
+                ),
+                span,
+            );
+        }
+    }
+
+    fn check_json_value(&mut self, e: &Expr) -> Ty {
+        let want = Self::json_literal_ty();
+        let t = self.expr(e, Some(&want));
+        if !t.is_error() && !Self::is_json_ty(&t) {
+            self.err_at(
+                "LX0338",
+                format!(
+                    "JSON 字面量里的值必须是 JSON 字面量或 `Json` 值，实际是 {}；变量请先用 `number_i64(...)` / `number_f64(...)` 或 `Json::...` 显式构造",
+                    t.render()
+                ),
+                e.span,
+            );
+        }
+        want
+    }
+
     fn expr_inner(&mut self, e: &Expr, expected: Option<&Ty>) -> Ty {
+        if expected.is_some_and(Self::is_json_ty) {
+            match &e.kind {
+                ExprKind::Int { raw, suffix } => {
+                    self.check_json_number(raw, suffix.as_deref(), false, e.span);
+                    return Self::json_literal_ty();
+                }
+                ExprKind::Float(raw) => {
+                    self.check_json_number(raw, None, false, e.span);
+                    return Self::json_literal_ty();
+                }
+                ExprKind::Str(_) | ExprKind::Bool(_) => return Self::json_literal_ty(),
+                ExprKind::Path(p) if self.is_null_path(p, e.span) => {
+                    return Self::json_literal_ty();
+                }
+                ExprKind::Unary {
+                    op: UnOp::Neg,
+                    expr: inner,
+                } => {
+                    if let ExprKind::Int { raw, suffix } = &inner.kind {
+                        self.check_json_number(raw, suffix.as_deref(), true, e.span);
+                        return Self::json_literal_ty();
+                    }
+                    if let ExprKind::Float(raw) = &inner.kind {
+                        self.check_json_number(raw, None, true, e.span);
+                        return Self::json_literal_ty();
+                    }
+                }
+                ExprKind::Array(items) => {
+                    for it in items {
+                        self.check_json_value(it);
+                    }
+                    return Self::json_literal_ty();
+                }
+                ExprKind::JsonObject(fields) => {
+                    for (_, v) in fields {
+                        self.check_json_value(v);
+                    }
+                    return Self::json_literal_ty();
+                }
+                ExprKind::Block(b) if b.stmts.is_empty() => return Self::json_literal_ty(),
+                _ => {}
+            }
+        }
         match &e.kind {
             ExprKind::Int { raw, suffix } => {
                 let kind =
@@ -5839,6 +5942,17 @@ impl Checker {
                     _ => 0,
                 };
                 Ty::Array(Box::new(t), n)
+            }
+            ExprKind::JsonObject(fields) => {
+                for (_, v) in fields {
+                    let _ = self.expr(v, None);
+                }
+                self.err_at(
+                    "LX0337",
+                    "JSON 对象字面量 `{ ... }` 需要 `Json` 期望类型：请写 `let j: Json = { ... }`，或放在返回/形参/字段为 `Json` 的位置",
+                    e.span,
+                );
+                Ty::Error
             }
             ExprKind::Loop(b) => {
                 let saved_loop = std::mem::replace(&mut self.in_loop, true);
@@ -6780,8 +6894,14 @@ impl Checker {
                 }
                 t
             }
-            UnOp::Ref => self.borrow(e, false),
-            UnOp::RefMut => self.borrow(e, true),
+            UnOp::Ref | UnOp::RefMut => {
+                let want_mut = matches!(op, UnOp::RefMut);
+                let want_inner = expected.and_then(|t| match t {
+                    Ty::Ref { mutable, inner } if *mutable == want_mut => Some((**inner).clone()),
+                    _ => None,
+                });
+                self.borrow_expect(e, want_mut, want_inner.as_ref())
+            }
             UnOp::Deref => {
                 let t = self.expr_nc(e, None);
                 match t {
@@ -15935,4 +16055,50 @@ fn type_name_hint(params: &[Param], i: usize) -> String {
         .nth(i)
         .and_then(|p| p.name.clone())
         .unwrap_or_else(|| format!("#{}", i + 1))
+}
+
+/// 校验去掉下划线后的数字文本是否是合法 JSON number（RFC 8259）。
+fn json_number_syntax(s: &str) -> bool {
+    let b = s.as_bytes();
+    let mut i = 0;
+    if i < b.len() && b[i] == b'-' {
+        i += 1;
+    }
+    if i >= b.len() {
+        return false;
+    }
+    if b[i] == b'0' {
+        i += 1;
+        if i < b.len() && b[i].is_ascii_digit() {
+            return false;
+        }
+    } else if b[i].is_ascii_digit() {
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+    } else {
+        return false;
+    }
+    if i < b.len() && b[i] == b'.' {
+        i += 1;
+        if i >= b.len() || !b[i].is_ascii_digit() {
+            return false;
+        }
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+    }
+    if i < b.len() && matches!(b[i], b'e' | b'E') {
+        i += 1;
+        if i < b.len() && matches!(b[i], b'+' | b'-') {
+            i += 1;
+        }
+        if i >= b.len() || !b[i].is_ascii_digit() {
+            return false;
+        }
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+    }
+    i == b.len()
 }

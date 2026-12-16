@@ -1,0 +1,24 @@
+// JSON 构造字面量：期望类型是 Json 时，对象/数组/数字/字符串/布尔/null
+// 直接写成接近 JSON 的语法，不再手写 Vec<(str, Json)>。
+use core::json::Json;
+use core::json::stringify;
+
+fn show(j: core::json::Json): str {
+    stringify(&j)
+}
+
+fn main() {
+    let config: Json = {
+        "name": "lx",
+        "version": 4,
+        "score": 1.50,
+        "big": 9007199254740993123456789,
+        "enabled": true,
+        "extra": null,
+        "tags": ["lang", "json"],
+        "nested": { "empty": {}, "items": [1, 2, 3] },
+    }
+    println(stringify(&config))
+    println(show({ "direct": "argument" }))
+    println(stringify(&[{ "id": 1 }, { "id": 2 }]))
+}

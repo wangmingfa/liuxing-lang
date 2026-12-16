@@ -621,6 +621,11 @@ impl Renamer {
                     self.rewrite_expr(x, base, scopes);
                 }
             }
+            ExprKind::JsonObject(fields) => {
+                for (_, v) in fields {
+                    self.rewrite_expr(v, base, scopes);
+                }
+            }
             ExprKind::ArrayRepeat { elem, count } => {
                 self.rewrite_expr(elem, base, scopes);
                 self.rewrite_expr(count, base, scopes);

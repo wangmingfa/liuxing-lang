@@ -2,7 +2,7 @@
 
 > 对应看板 P3「序列化（JSON）：无 `parse`/`stringify`」。
 > 实现位置：`core/json.lx`（预置 `core` 模块下的 `json` 子模块，纯 lx 影子实现，不动编译器内建）。
-> 测试：`tests/core/json.lx` + `crates/lx/tests/core_std.rs::core_json_parse_stringify_match_expectation`。
+> 测试：`tests/core/json.lx`、`tests/core/json_literal.lx` + `crates/lx/tests/core_std.rs::core_json_parse_stringify_match_expectation` / `core_json_literal_match_expectation`。
 
 ## 1. 目标与非目标
 
@@ -13,6 +13,7 @@
 - 解析失败返回**带字节偏移的中文错误**，不 panic；嵌套深度上限 128 防恶意输入打爆调用栈。
 - 大整数、高精度小数**不丢精度**；对象保留源文本/构造时的键顺序。
 - 公开构造/读取辅助：`number_i64` / `number_f64`、`Json::get` / `is_null` / `as_i64` / `as_f64`、`JsonError::describe`。
+- 语言层提供 **JSON 构造字面量**（v1.1）：当期望类型是 `core::json::Json` 时，`{ "k": v, ... }`、`[...]`、数字/字符串/布尔/`null` 直接构造 `Json`；模式匹配暂不做。
 
 **非目标（v1，留待后续）**
 
@@ -114,9 +115,58 @@ fn main() {
 
 注意：`use core::json::Json;` 在函数体内绑定可用于 `let` 类型标注/构造/模式；**函数签名**里的类型位置需要写全路径 `core::json::Json`（sema 目前先做签名再做 `use` 绑定，属已知顺序限制；测试 `parse_result` 即按全路径书写）。解析/序列化函数本身可用 `use` 后的短名调用。
 
-## 6. 验证与后续
+## 6. JSON 构造字面量（v1.1，语法糖）
+
+借鉴 MoonBit 的「期望类型驱动的字面量重载」，让动态 JSON 的构造接近 JSON 文本本身；**只做构造，不做 JSON 模式匹配**。
+
+```lx
+use core::json::Json;
+use core::json::stringify;
+
+fn build(): core::json::Json {
+    {
+        "name": "lx",
+        "score": 1.50,
+        "ok": true,
+        "none": null,
+        "tags": ["a", 2, false],
+        "nested": {"empty": {}},
+    }
+}
+
+fn main() {
+    let j: Json = build()
+    println(stringify(&j))
+    println(stringify(&{"direct": [1, 2]}))   // 取地址的临时值同样可用
+}
+```
+
+规则：
+
+- **期望类型是 `core::json::Json` 时触发**：`let j: Json = …`、函数返回值/实参、结构体/枚举字段、`&json_literal`（期望 `&Json`）等位置都会把期望类型传下来。
+  - 对象：`{ "key": value, ... }`，键必须是字符串字面量；允许换行与尾随逗号；保留键顺序与重复键（重复键全部写入 `Json::Object`，`get` 仍取最后一次）。
+  - 数组：复用现有 `[...]` 语法，递归要求元素也是 `Json`；`[]` 是空数组。
+  - 标量：数字（含 `-1` 与 `1_000`）、字符串、`true`/`false`、`null` 分别落成 `Json::Number` / `Json::Str` / `Json::Bool` / `Json::Null`。
+  - 空对象：期望 `Json` 的 `{}` 落成 `Json::Object(Vec::new())`；非 `Json` 位置的空 `{}` 仍是原来的空块/`()`。
+  - 值可以是一个已有的 `Json` 表达式（变量、`Json::...` 构造、返回 `Json` 的调用）。
+- **只支持字面量，不做任意类型的隐式转换**：`{"a": n}` 里的 `n` 若是 `i32`/`str` 等非 `Json` 类型会报 `LX0338`，需显式用 `number_i64(n)` / `number_f64(n)` / `Json::Str(...)` 等构造。这样避免引入全局隐式转换，也不掩盖精度/所有权语义。
+- **数字保真**：数字字面量去掉 `_` 后必须符合 RFC 8259 number 语法；十进制整数不按 `i32`/`i64` 截断，直接保存原文（如 `123456789012345678901234567890`）。不接受 `0x`/`0o`/`0b`、前导零（`01`）或类型后缀（`1i64`），报 `LX0338`。
+- **没有期望类型时报 `LX0337`**：`let x = {"a": 1}` 这种无标注写法无法推断是对象字面量，诊断提示补 `let x: Json = …` 或放到返回/形参/字段为 `Json` 的位置。
+- **不改变普通数组/块的语义**：解析器只在 `{` 后看到「字符串 + 冒号」时按 JSON 对象解析；`{ "hi" }` 仍是块表达式。`[...]` 是否成为 JSON 数组完全由 sema 的期望类型决定。
+
+实现位置：
+
+- `parser.rs`：`ExprKind::JsonObject`，解析 `{ "k": v, ... }`（`json_object_ahead` 负责与块/结构体区分）。
+- `sema.rs`：`core::json::Json` 期望类型下的字面量分派、`LX0337`/`LX0338` 校验、`borrow_expect` 让 `&{...}` 拿到内层 `Json` 期望。
+- `codegen.rs`：`gen_json_literal` 用已有的 `Json` 枚举构造器与 `Vec` 运行时构建对象/数组；不需要改 `core/json.lx` 的运行时。
+- 模式匹配暂不支持 `{ "k": Number(n), .. }` 形式，后续单独立设计。
+
+> 已知限制：Tree-sitter 语法高亮暂未识别新的 JSON 对象字面量（解析器对 `Rect { w, h }` 与 `{ "k": v }` 的 LR 歧义需要单独调整语法），不影响 `lx` 编译与运行。
+
+## 7. 验证与后续
 
 - `tests/core/json.lx`：基本类型、空白、顺序、数字原文保真、`as_i64` 越界、`number_i64`/`number_f64`/NaN→null、转义与代理对、对象 `get` 重复键/缺失、`is_null`、错误偏移/消息、深度 128 上限。
 - `crates/lx/tests/core_std.rs::core_json_parse_stringify_match_expectation`：逐行精确比对上述输出；`core_source_files_check_clean` 自动覆盖 `core/json.lx` 的直接检查零诊断。
 - 文档：教程 `08.collections.md` 的 JSON 小节、`README.md` 的 core 清单、`lx reference` 重生成。
 - 后续可选：`stringify_pretty`、流式解析、`Json::eq`/索引辅助、`#[derive(Json)]`（需 trait/derive 代码生成，另立设计）。
+- JSON 构造字面量：`tests/core/json_literal.lx`（对象/数组/标量/空对象/重复键/转义/数字保真/`&{...}`/调用/返回/字段/枚举载荷/多行尾随逗号）与 `core_json_literal_match_expectation` 精确比对输出，并覆盖 `LX0337`/`LX0338` 负向诊断；`examples/json_literal.lx` 为可直接运行的演示。后续可选：Tree-sitter 语法高亮适配、JSON 模式匹配。

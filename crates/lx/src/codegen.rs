@@ -832,6 +832,11 @@ fn unwind_reads(e: &Expr, in_defer: bool, out: &mut UnwindReads) {
             unwind_reads(elem, in_defer, out);
             unwind_reads(count, in_defer, out);
         }
+        ExprKind::JsonObject(fields) => {
+            for (_, v) in fields {
+                unwind_reads(v, in_defer, out);
+            }
+        }
         ExprKind::Range { lo, hi, .. } => {
             for b in [lo, hi].into_iter().flatten() {
                 unwind_reads(b, in_defer, out);
@@ -15251,6 +15256,157 @@ static void __N___clear(__N__ *m) {
             .map(|(_, t)| t.clone())
     }
 
+    fn json_variant_idx(&self, cname: &str, vname: &str, fallback: usize) -> usize {
+        self.enums
+            .get(cname)
+            .and_then(|def| def.variants.iter().position(|v| v.name == vname))
+            .unwrap_or(fallback)
+    }
+
+    fn json_null_expr(&self, cname: &str) -> String {
+        let idx = self.json_variant_idx(cname, "Null", 0);
+        format!("(({cname}){{ .tag = {idx} }})")
+    }
+
+    fn json_field_expr(
+        &mut self,
+        cname: &str,
+        vname: &str,
+        fallback: usize,
+        field_ty: CTy,
+        value: String,
+    ) -> String {
+        let idx = self.json_variant_idx(cname, vname, fallback);
+        self.enum_ctor(cname, idx, vname, &[("f0".into(), field_ty, value)])
+    }
+
+    fn json_number_expr(&mut self, cname: &str, text: &str) -> String {
+        let lit = lx_str_lit(text);
+        self.json_field_expr(cname, "Number", 2, CTy::Str, lit)
+    }
+
+    fn json_object_expr(
+        &mut self,
+        fields: &[(String, Expr)],
+        cname: &str,
+    ) -> (String, Option<CTy>) {
+        let json_cty = CTy::Named(cname.to_string());
+        let pair_cty = CTy::Tuple(vec![CTy::Str, json_cty.clone()]);
+        let pair_cname = self.ensure_tuple(&[CTy::Str, json_cty.clone()]);
+        let vec_cname = self.ensure_vec(&pair_cty);
+        let id = self.block_id;
+        self.block_id += 1;
+        let var = format!("_jv{id}");
+        let mut body = format!("__extension__ ({{\n    {vec_cname} {var} = {vec_cname}_new();\n");
+        for (key, v) in fields {
+            let key_lit = lx_str_lit(key);
+            let (val, _) = self.expr_expect(v, Some(json_cty.clone()));
+            let pair = format!("(({pair_cname}){{ .f0 = {key_lit}, .f1 = {val} }})");
+            body.push_str(&format!("    {vec_cname}_push(&{var}, {pair});\n"));
+        }
+        let idx = self.json_variant_idx(cname, "Object", 5);
+        let ctor = self.enum_ctor(
+            cname,
+            idx,
+            "Object",
+            &[("f0".into(), CTy::Vec(Box::new(pair_cty)), var.clone())],
+        );
+        body.push_str(&format!("    {ctor};\n}})"));
+        (body, Some(json_cty))
+    }
+
+    fn json_array_expr(&mut self, items: &[Expr], cname: &str) -> (String, Option<CTy>) {
+        let json_cty = CTy::Named(cname.to_string());
+        let vec_cname = self.ensure_vec(&json_cty);
+        let id = self.block_id;
+        self.block_id += 1;
+        let var = format!("_jv{id}");
+        let mut body = format!("__extension__ ({{\n    {vec_cname} {var} = {vec_cname}_new();\n");
+        for it in items {
+            let (val, _) = self.expr_expect(it, Some(json_cty.clone()));
+            body.push_str(&format!("    {vec_cname}_push(&{var}, {val});\n"));
+        }
+        let idx = self.json_variant_idx(cname, "Array", 4);
+        let ctor = self.enum_ctor(
+            cname,
+            idx,
+            "Array",
+            &[(
+                "f0".into(),
+                CTy::Vec(Box::new(json_cty.clone())),
+                var.clone(),
+            )],
+        );
+        body.push_str(&format!("    {ctor};\n}})"));
+        (body, Some(json_cty))
+    }
+
+    /// 期望类型是 `core::json::Json` 时，把字面量直接构造为 Json 值。
+    /// 返回 `None` 表示这不是 Json 字面量（例如变量或函数调用），交回常规路径。
+    fn gen_json_literal(&mut self, e: &Expr, cname: &str) -> Option<(String, Option<CTy>)> {
+        let json_cty = CTy::Named(cname.to_string());
+        match &e.kind {
+            ExprKind::Int { raw, .. } => {
+                let digits = raw.replace('_', "");
+                Some((self.json_number_expr(cname, &digits), Some(json_cty)))
+            }
+            ExprKind::Float(raw) => {
+                let digits = raw.replace('_', "");
+                Some((self.json_number_expr(cname, &digits), Some(json_cty)))
+            }
+            ExprKind::Unary {
+                op: UnOp::Neg,
+                expr: inner,
+            } => match &inner.kind {
+                ExprKind::Int { raw, .. } => {
+                    let text = format!("-{}", raw.replace('_', ""));
+                    Some((self.json_number_expr(cname, &text), Some(json_cty)))
+                }
+                ExprKind::Float(raw) => {
+                    let text = format!("-{}", raw.replace('_', ""));
+                    Some((self.json_number_expr(cname, &text), Some(json_cty)))
+                }
+                _ => None,
+            },
+            ExprKind::Str(s) => {
+                let lit = lx_str_lit(s);
+                Some((
+                    self.json_field_expr(cname, "Str", 3, CTy::Str, lit),
+                    Some(json_cty),
+                ))
+            }
+            ExprKind::Bool(b) => {
+                let lit = b.to_string();
+                Some((
+                    self.json_field_expr(cname, "Bool", 1, CTy::Bool, lit),
+                    Some(json_cty),
+                ))
+            }
+            ExprKind::Path(p) if p.len() == 1 && p[0] == "null" => {
+                if self.env.contains_key("null")
+                    || self.cap_map.contains_key("null")
+                    || self.fns.contains_key("null")
+                    || self.externs.contains_key("null")
+                {
+                    return None;
+                }
+                Some((self.json_null_expr(cname), Some(json_cty)))
+            }
+            ExprKind::Group(inner) => {
+                if let Some(r) = self.gen_json_literal(inner, cname) {
+                    Some(r)
+                } else {
+                    let (x, t) = self.expr_expect(inner, Some(json_cty));
+                    Some((x, t))
+                }
+            }
+            ExprKind::Array(items) => Some(self.json_array_expr(items, cname)),
+            ExprKind::JsonObject(fields) => Some(self.json_object_expr(fields, cname)),
+            ExprKind::Block(b) if b.stmts.is_empty() => Some(self.json_object_expr(&[], cname)),
+            _ => None,
+        }
+    }
+
     fn expr(&mut self, e: &Expr) -> (String, Option<CTy>) {
         self.expr_expect(e, None)
     }
@@ -15264,6 +15420,13 @@ static void __N___clear(__N__ *m) {
     }
 
     fn expr_kind(&mut self, e: &Expr, expected: Option<&CTy>) -> (String, Option<CTy>) {
+        if let Some(CTy::Named(cname)) = expected {
+            if cname == "core__json__Json" {
+                if let Some(r) = self.gen_json_literal(e, cname) {
+                    return r;
+                }
+            }
+        }
         match &e.kind {
             ExprKind::Int { raw, suffix } => {
                 let digits = raw.replace('_', "");
@@ -15395,6 +15558,21 @@ static void __N___clear(__N__ *m) {
                 // `let t: (u8, i16) = (7, -2)` 里的 `-2` 会被报成 i32，元组名就对不上
                 let pass = match op {
                     UnOp::Neg | UnOp::Not => expected.cloned(),
+                    UnOp::Ref | UnOp::RefMut => {
+                        let want_mut = matches!(op, UnOp::RefMut);
+                        match expected {
+                            Some(CTy::Ref(inner, mutable))
+                                if *mutable == want_mut
+                                    && matches!(
+                                        &**inner,
+                                        CTy::Named(n) if n == "core__json__Json"
+                                    ) =>
+                            {
+                                Some((**inner).clone())
+                            }
+                            _ => None,
+                        }
+                    }
                     _ => None,
                 };
                 // 取址的立即操作数不是按值读：打标记让 Path 分支别记 seen_byval
@@ -21081,6 +21259,10 @@ fn coerce(from: &Option<CTy>, to: &CTy, x: String) -> String {
         (Some(CTy::U64), CTy::U32) => format!("((uint32_t){x})"),
         _ => x,
     }
+}
+
+fn lx_str_lit(s: &str) -> String {
+    format!("((lx_str){{ \"{}\", INT64_C({}) }})", c_escape(s), s.len())
 }
 
 fn c_escape(s: &str) -> String {
