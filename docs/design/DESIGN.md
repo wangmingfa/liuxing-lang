@@ -1345,6 +1345,8 @@ Liuxing 闭包与 GC 系统遵守以下优化原则。
 > **FFI 阶段 6 进展（2026-12-16，`feat/ffi-stage6`）**：第二批闭包回调长期保活落地——新增 `ffi_cb_keep` / `ffi_cb_release` 与线性句柄类型 `FfiCallback<fn(...): ...>`，全局 64 槽保活池 + 每签名 C ABI 适配函数族 + GC 永久根（`lx_gc_root_add/remove`），支持闭包跨函数返回、跨 GC、跨外部线程被 C 再次调用，槽满报错、释放后槽复用、句柄签名不匹配 `LX0321` / 类型误用 `LX0332`；`Ptr` 已拍板维持不透明句柄（方案 C：不引入 `unsafe`/解引用/算术/下标，读写走 C 适配层访问器），字符串/容器自动映射等仍不在支持范围，详见 `流星语言FFI阶段6设计-v1.md` 与教程 23.3/23.6/23.7。
 >
 > **FFI 阶段 7 进展（2026-12-16，`feat/ffi-stage7`）**：保活回调的 C `void *userdata` 透传落地——新增内建 `ffi_cb_userdata(handle) -> Ptr<()>`，为每个存活保活槽发放稳定、非空、互异的 C userdata 令牌（随 `ffi_cb_release` 失效、槽复用复用令牌地址）；C 回调按原签名（含用户写的 `Ptr<()>` userdata 形参）把 `void *` 原样传回 lx 闭包，支持任意参数位置与跨线程/GC 场景；`extern fn` 的 userdata 形参按 `Ptr` 契约标 `borrow`/`owned`；负向补 `LX0332`/`LX0210`/`LX0201`/`LX0321`；仍不提供裸函数指针回包成 `FfiCallback` 的 API，详见 `流星语言FFI阶段7设计-v1.md` 与教程 23.6/23.7。
+>
+> **FFI 阶段 8 进展（2026-12-16，`feat/ffi-stage8`）**：`Vec<T>` 借用映射落地——`extern fn` 的 `Vec<T>` 形参须标 `#[ffi(borrow = [...])]`（缺标注 `LX0322`、`owned` 报 `LX0319`），展开为 C 的 `T *data, int64_t len` 两份实参；元素限标量、`Ptr<T>` 与纯标量 struct（`Vec<str>`/嵌套容器/含非标量字段 struct 报 `LX0321`）；调用前 `lx_gc_keep(data)` 保住 GC 缓冲，不移动容器，C 可原地读写元素但不得保留指针或改长度；返回位置仍不支持 `Vec<T>`，详见 `流星语言FFI阶段8设计-v1.md` 与教程 23.1/23.2/23.7。
 
 ## 23.1 闭包与类型系统
 

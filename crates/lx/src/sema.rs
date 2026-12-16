@@ -342,6 +342,8 @@ enum FfiKind {
     BorrowPtr,
     /// `owned` 标注的 `Ptr<T>`：所有权移交 C 侧，按已移动处理（P10）
     OwnedPtr,
+    /// 阶段 8：`borrow` 标注的 `Vec<T>`：展开为 `T *data, int64_t len`，不移动容器
+    BorrowVec,
     /// 阶段 3：`extern fn` 形参位置写 `fn(...)`，按 C 函数指针传递（只接受裸函数名）
     Callback,
 }
@@ -2117,6 +2119,16 @@ impl Checker {
         s.fields.iter().all(|(_, t)| ffi_scalar_field_ok(t))
     }
 
+    /// 阶段 8：`Vec<T>` 借用映射（展开为 C 的 `T *data, int64_t len`）允许的元素类型。
+    /// 元素在 C 侧按同布局数组直接读写，因此只收 ABI 明确的标量、`Ptr<T>` 与纯标量 struct。
+    fn ffi_vec_elem_ok(&self, elem: &Ty) -> bool {
+        match elem {
+            Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float(FloatTy::F64) | Ty::Ptr(_) => true,
+            Ty::Named { name, args } if args.is_empty() && self.ffi_scalar_struct_ok(name) => true,
+            _ => false,
+        }
+    }
+
     /// FFI 稿 v1.2 阶段 1/2：校验 `extern fn` 的 `#[ffi(...)]` 属性与签名。
     ///
     /// 同时负责 P13 的可见性/符号去重：同一 symbol 多处声明只登记一次 C 声明，
@@ -2341,11 +2353,45 @@ impl Checker {
                         FfiKind::Value
                     }
                 }
+                Ty::Named { name, args } if name == "Vec" && args.len() == 1 => {
+                    if is_owned {
+                        self.err_at(
+                            "LX0319",
+                            "`owned` 不能标注 `Vec<T>` 形参：元素缓冲区由 lx 托管，不能把所有权交给 C；请改用 `#[ffi(borrow = [...])]` 借用",
+                            f.span,
+                        );
+                        FfiKind::Value
+                    } else if !is_borrow {
+                        self.err_at(
+                            "LX0322",
+                            format!(
+                                "extern fn `{}` 的 `Vec<T>` 形参 `{}` 必须用 `#[ffi(borrow = [...])]` 标注借用契约（展开为 C 的 `T *data, int64_t len`）",
+                                f.name,
+                                type_name_hint(&f.params, i)
+                            ),
+                            f.span,
+                        );
+                        FfiKind::Value
+                    } else if !self.ffi_vec_elem_ok(&args[0]) {
+                        self.err_at(
+                            "LX0321",
+                            format!(
+                                "extern fn `{}` 的 `Vec<{}>` 形参不能跨 FFI 借用：元素类型只支持标量、`Ptr<T>` 与纯标量 struct",
+                                f.name,
+                                args[0].render()
+                            ),
+                            f.span,
+                        );
+                        FfiKind::Value
+                    } else {
+                        FfiKind::BorrowVec
+                    }
+                }
                 Ty::Named { name, args } if args.is_empty() && self.ffi_scalar_struct_ok(name) => {
                     if is_borrow || is_owned {
                         self.err_at(
                             "LX0319",
-                            "`borrow`/`owned` 只能标注 `Ptr<T>` 或 `str`/`&str` 形参：纯标量 struct 按值拷贝，不存在所有权契约",
+                            "`borrow`/`owned` 只能标注 `Ptr<T>`、`str`/`&str` 或 `Vec<T>` 形参：纯标量 struct 按值拷贝，不存在所有权契约",
                             f.span,
                         );
                     }
@@ -7332,7 +7378,9 @@ impl Checker {
                     let borrowed = ffi_callee.as_ref().is_some_and(|fi| {
                         matches!(
                             fi.kinds.get(i),
-                            Some(FfiKind::BorrowStr) | Some(FfiKind::BorrowPtr)
+                            Some(FfiKind::BorrowStr)
+                                | Some(FfiKind::BorrowPtr)
+                                | Some(FfiKind::BorrowVec)
                         )
                     });
                     let is_cb_param = ffi_callee

@@ -88,7 +88,8 @@ C 库常见注册模式 `register(cb, void *userdata)`：C 保存回调指针和
     指针仍按阶段 4 包装成普通 `lx_closure` 使用）。
   - 保活池仍固定 64 槽、无自动扩容/淘汰；无 `void *userdata` 到 lx 闭包环境的自动注入
     （闭包捕获状态与 C userdata 令牌是两条正交通道）。
-  - `async`/`blocking` 回调、字符串/容器自动映射、`Ptr` 解引用/算术/下标等既定边界不变。
+  - `async`/`blocking` 回调、`Ptr` 解引用/算术/下标等既定边界不变；容器映射中的 `Vec<T>` 借用
+    形参已由阶段 8 补齐（见 `流星语言FFI阶段8设计-v1.md`，仅形参、标量/Ptr/纯标量 struct 元素）。
 
 ## 4. 测试与文档
 

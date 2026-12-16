@@ -232,6 +232,8 @@ enum ExternKind {
     BorrowPtr,
     /// `owned` 的 `Ptr<T>`：按值传，所有权移交 C 侧
     OwnedPtr,
+    /// 阶段 8：`borrow` 的 `Vec<T>`：展开为 `T *data, int64_t len` + 调用前 `lx_gc_keep(data)`
+    BorrowVec,
     /// 阶段 3：C 函数指针形参（`fn(...)` 在 extern fn 形参位置）
     Callback,
 }
@@ -2415,6 +2417,8 @@ impl Codegen {
                 ExternKind::OwnedPtr
             } else if matches!(ty, CTy::Ptr(_)) && is_borrow {
                 ExternKind::BorrowPtr
+            } else if matches!(ty, CTy::Vec(_)) && is_borrow {
+                ExternKind::BorrowVec
             } else {
                 ExternKind::Value
             };
@@ -19753,6 +19757,17 @@ static void __N___clear(__N__ *m) {
                         cargs.push(format!("{tmp}->len"));
                     }
                 }
+                ExternKind::BorrowVec => {
+                    let CTy::Vec(elem) = &want else {
+                        unreachable!("BorrowVec 只用于 Vec<T> 形参");
+                    };
+                    let tmp = format!("_ffi_v{i}");
+                    decls.push(format!("{} {tmp} = {x};", want.c()));
+                    // 空 Vec 的 data 可能是 NULL；null 指针不是 GC 对象，不能交给 lx_gc_keep。
+                    keeps.push(format!("if ({tmp}.data) lx_gc_keep({tmp}.data);"));
+                    cargs.push(format!("({} *){tmp}.data", elem.c()));
+                    cargs.push(format!("{tmp}.len"));
+                }
                 _ => {
                     let tmp = format!("_ffi_a{i}");
                     decls.push(format!("{} {tmp} = {x};", want.c()));
@@ -20238,6 +20253,14 @@ fn extern_c_decl(ext: &ExternSig) -> String {
             ExternKind::BorrowStr => {
                 ps.push(format!("const char *a{i}"));
                 ps.push(format!("int64_t a{i}_len"));
+            }
+            ExternKind::BorrowVec => {
+                if let CTy::Vec(elem) = t {
+                    ps.push(format!("{} *a{i}", elem.c()));
+                    ps.push(format!("int64_t a{i}_len"));
+                } else {
+                    ps.push(format!("{} a{i}", t.c()));
+                }
             }
             ExternKind::Callback => {
                 if let Some((cret, cps)) = callback_sig_parts(t) {

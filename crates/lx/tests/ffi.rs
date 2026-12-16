@@ -286,11 +286,11 @@ fn extern_signature_type_checks() {
             "extern fn f(x: &i32): i32;\nfn main() {}\n",
             "LX0321",
         ),
-        // 容器不可跨 FFI
+        // Vec 形参缺 borrow（阶段 8 起支持 borrow 借用映射，缺契约报 LX0322）
         (
             "vec_param",
             "extern fn f(x: Vec<i32>): i32;\nfn main() {}\n",
-            "LX0321",
+            "LX0322",
         ),
         // 返回引用不支持（字符串返回值只支持 `str` / C 侧 `const char*`）
         ("ref_ret", "extern fn f(): &str;\nfn main() {}\n", "LX0321"),
@@ -1998,6 +1998,189 @@ fn stage7_negative_diagnostics() {
         (
             "kept_callback_signature_must_keep_userdata_param",
             "#[ffi(symbol = \"f\", borrow = [\"data\"])]\nextern fn c(cb: fn(i32, Ptr<()>): i32, data: Ptr<()>): ();\nfn main() {\n let cb = ffi_cb_keep((x: i32) => x)\n c(cb, null)\n ffi_cb_release(cb)\n}\n",
+            "LX0321",
+        ),
+    ];
+    for (name, src, code) in cases {
+        assert_check_err(name, src, code);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 阶段 8：`Vec<T>` 借用映射（`borrow` 标注展开为 `T *data, int64_t len`）
+// ---------------------------------------------------------------------------
+
+const STAGE8_ADAPTER: &str = r#"#include <stdint.h>
+#include <stddef.h>
+
+int64_t s8_sum_i32(int32_t *a, int64_t n) {
+    int64_t s = 0;
+    for (int64_t i = 0; i < n; i++) s += a[i];
+    return s;
+}
+
+void s8_scale_i32(int32_t *a, int64_t n, int32_t k) {
+    for (int64_t i = 0; i < n; i++) a[i] *= k;
+}
+
+double s8_sum_f64(double *a, int64_t n) {
+    double s = 0.0;
+    for (int64_t i = 0; i < n; i++) s += a[i];
+    return s;
+}
+
+int64_t s8_count_ptrs(void **a, int64_t n) {
+    int64_t c = 0;
+    for (int64_t i = 0; i < n; i++) if (a[i]) c++;
+    return c;
+}
+
+typedef struct Point { int32_t x; int32_t y; } Point;
+
+int64_t s8_sum_points(Point *a, int64_t n) {
+    int64_t s = 0;
+    for (int64_t i = 0; i < n; i++) s += a[i].x + a[i].y;
+    return s;
+}
+
+int64_t s8_visit_i32(int32_t *a, int64_t n, int32_t (*cb)(int32_t)) {
+    int64_t s = 0;
+    for (int64_t i = 0; i < n; i++) s += cb(a[i]);
+    return s;
+}
+"#;
+
+#[test]
+fn stage8_vec_borrow_call_and_mutate() {
+    let src = r#"#[ffi(symbol = "s8_sum_i32", borrow = ["a"])]
+extern fn sum_i32(a: Vec<i32>): i64;
+#[ffi(symbol = "s8_scale_i32", borrow = ["a"])]
+extern fn scale_i32(a: Vec<i32>, k: i32): ();
+#[ffi(symbol = "s8_sum_f64", borrow = ["a"])]
+extern fn sum_f64(a: Vec<f64>): f64;
+#[ffi(symbol = "s8_count_ptrs", borrow = ["a"])]
+extern fn count_ptrs(a: Vec<Ptr<()>>): i64;
+struct Point { x: i32, y: i32 }
+#[ffi(symbol = "s8_sum_points", borrow = ["a"])]
+extern fn sum_points(a: Vec<Point>): i64;
+
+fn main() {
+    let mut v: Vec<i32> = Vec::new()
+    v.push(1)
+    v.push(2)
+    v.push(3)
+    println(sum_i32(v))
+    scale_i32(v, 3)
+    println(sum_i32(v))
+    println(v.len())
+    let e: Vec<i32> = Vec::new()
+    println(sum_i32(e))
+
+    let mut f: Vec<f64> = Vec::new()
+    f.push(1.5)
+    f.push(2.25)
+    println(sum_f64(f))
+
+    let mut ps: Vec<Ptr<()>> = Vec::new()
+    ps.push(null)
+    ps.push(null)
+    println(count_ptrs(ps))
+
+    let mut pts: Vec<Point> = Vec::new()
+    pts.push(Point { x: 1, y: 2 })
+    pts.push(Point { x: 10, y: 20 })
+    println(sum_points(pts))
+}
+"#;
+    let out = run_project("stage8_vec_basic", src, Some(STAGE8_ADAPTER), &[]);
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+    assert_eq!(stdout_of(&out), "6\n18\n3\n0\n3.75\n0\n33\n");
+}
+
+#[test]
+fn stage8_vec_borrow_keeps_buffer_alive_across_callback_gc() {
+    let src = r#"#[ffi(symbol = "s8_visit_i32", borrow = ["a"])]
+extern fn visit_i32(a: Vec<i32>, cb: fn mut(i32): i32): i64;
+
+fn main() {
+    let mut v: Vec<i32> = Vec::new()
+    let mut i = 0
+    while i < 64 {
+        v.push(i)
+        i += 1
+    }
+    let mut acc = 0_i64
+    let cb = ffi_cb_keep((x: i32) => {
+        let mut j = 0
+        while j < 20 {
+            let g = `gc-${x}-${j}`
+            acc += g.len() as i64
+            j += 1
+        }
+        x
+    })
+    println(visit_i32(v, cb))
+    ffi_cb_release(cb)
+    println(acc > 0)
+    println(v.len())
+}
+"#;
+    let out = run_project(
+        "stage8_vec_gc",
+        src,
+        Some(STAGE8_ADAPTER),
+        &[("LX_GC_THRESHOLD", "4096"), ("LX_RUN_TIMEOUT", "30")],
+    );
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+    assert_eq!(stdout_of(&out), "2016\ntrue\n64\n");
+}
+
+#[test]
+fn stage8_negative_diagnostics() {
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "vec_without_borrow",
+            "#[ffi(symbol = \"f\")]\nextern fn f(a: Vec<i32>): ();\nfn main() {}\n",
+            "LX0322",
+        ),
+        (
+            "vec_owned_rejected",
+            "#[ffi(symbol = \"f\", owned = [\"a\"])]\nextern fn f(a: Vec<i32>): ();\nfn main() {}\n",
+            "LX0319",
+        ),
+        (
+            "vec_elem_str_rejected",
+            "#[ffi(symbol = \"f\", borrow = [\"a\"])]\nextern fn f(a: Vec<str>): ();\nfn main() {}\n",
+            "LX0321",
+        ),
+        (
+            "vec_elem_nested_rejected",
+            "#[ffi(symbol = \"f\", borrow = [\"a\"])]\nextern fn f(a: Vec<Vec<i32>>): ();\nfn main() {}\n",
+            "LX0321",
+        ),
+        (
+            "vec_elem_non_scalar_struct_rejected",
+            "struct Bad { s: str }\n#[ffi(symbol = \"f\", borrow = [\"a\"])]\nextern fn f(a: Vec<Bad>): ();\nfn main() {}\n",
+            "LX0321",
+        ),
+        (
+            "vec_return_rejected",
+            "#[ffi(symbol = \"f\")]\nextern fn f(): Vec<i32>;\nfn main() {}\n",
+            "LX0321",
+        ),
+        (
+            "vec_callback_param_rejected",
+            "#[ffi(symbol = \"f\")]\nextern fn f(cb: fn(Vec<i32>): i32): ();\nfn main() {}\n",
             "LX0321",
         ),
     ];

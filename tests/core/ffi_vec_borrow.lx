@@ -1,0 +1,25 @@
+// FFI 阶段 8 新语义回归：Vec<T> 借用形参声明与 Vec 基本使用。
+// 完整 C 适配层往返见 crates/lx/tests/ffi.rs；这里确认 borrow 标注的 Vec 形参可过语义。
+
+#[ffi(symbol = "lx_sum_i32", borrow = ["a"])]
+extern fn sum_i32(a: Vec<i32>): i64;
+
+#[ffi(symbol = "lx_sum_points", borrow = ["a"])]
+extern fn sum_points(a: Vec<Point>): i64;
+
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+fn main() {
+    let mut v: Vec<i32> = Vec::new()
+    v.push(1)
+    v.push(2)
+    v.push(3)
+    println(v.len())
+    let mut pts: Vec<Point> = Vec::new()
+    pts.push(Point { x: 1, y: 2 })
+    println(pts.len())
+    println("ok")
+}
