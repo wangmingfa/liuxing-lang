@@ -1,0 +1,6 @@
+// 定长数组下标越界是运行期错误（与 Vec / 切片 / str 同口径）
+fn main() {
+    let v = [1, 4]
+    println(v[0])
+    println(v[2])
+}

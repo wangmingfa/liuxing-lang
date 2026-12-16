@@ -2024,6 +2024,34 @@ fn core_io_panic_reports_the_message() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 定长数组下标越界：运行期 panic（不是打印垃圾值，也不是 UB）
+#[test]
+fn core_array_index_out_of_bounds_panics() {
+    let entry = repo_root().join("tests/core/array_bounds.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success(),
+        "应当 panic；stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("panic: array index out of bounds"),
+        "缺少数组越界 panic；stderr:\n{stderr}"
+    );
+    // 越界前那句已经正常打印出来
+    assert!(
+        stdout.contains('1'),
+        "越界前的语句应当先执行；stdout:\n{stdout}"
+    );
+}
+
 /// 命令行参数：`lx run 文件 -- b a c` 把 `--` 之后原样透传，`args()` 只给用户参数
 /// （不含程序名），元素能 join / sort；不带 `--` 时是空表。
 #[test]

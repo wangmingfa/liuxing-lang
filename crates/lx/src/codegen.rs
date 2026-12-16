@@ -2820,6 +2820,11 @@ static void lx_slot_exit(lx_unwind_frame *f) {\n\
              static uint8_t lx_str_at(lx_str s, int64_t i) {\n\
                  if (i < 0 || i >= s.len) { fprintf(stderr, \"panic: string index out of bounds\\n\"); exit(1); }\n\
                  return (uint8_t)s.data[i];\n\
+             }\n\
+             /* 定长数组下标检查（§6.x）：长度是编译期常量，直接传进来比；\n\
+                与 Vec/slice/str 同口径——panic 到 stderr 并 exit(1)，不接入 catch。 */\n\
+             static void lx_arr_check(int64_t i, int64_t n) {\n\
+                 if (i < 0 || i >= n) { fprintf(stderr, \"panic: array index out of bounds\\n\"); exit(1); }\n\
              }\n\n",
         );
         /* 一次性文件读写 / 标准输入（§17.x）：只做「打开 → 读写 → 关闭」，
@@ -15301,7 +15306,19 @@ static void __N___clear(__N__ *m) {
                 let b = if by_ref { format!("(*{b})") } else { b };
                 let (i, ity) = self.expr(index);
                 let et = match bt.map(|t| t.deref()) {
-                    Some(CTy::Array(elem, _)) => Some(*elem),
+                    // 定长数组：长度是编译期常量，生成带边界检查的左值
+                    // （`v[i]` 既能读也能赋值，所以必须留成左值，不能用临时量）
+                    Some(CTy::Array(elem, Some(n))) => {
+                        let elem = *elem;
+                        return (
+                            format!(
+                                "(*(__extension__ ({{ int64_t _ai = (int64_t)({i}); lx_arr_check(_ai, {n}); &(({b})[_ai]); }})))"
+                            ),
+                            Some(elem),
+                        );
+                    }
+                    // 函数参数退化成的不定长数组（`T a[]`）：长度未知，检查不了
+                    Some(CTy::Array(elem, None)) => Some(*elem),
                     Some(CTy::Slice(elem)) => {
                         let elem = *elem;
                         let sname = self.ensure_slice(&elem);
