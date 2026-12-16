@@ -20,7 +20,7 @@
 | 代码生成 `codegen.rs`（AST → C99） | ✅ M3.4：标量、struct、enum + `match`、方法、数组、闭包（含捕获）；M3.5：泛型单态化、trait impl 方法体、`print` 走 Display；M3.6：泛型 struct；M3.7：泛型 enum + `match`；M3.8：泛型方法；M3.9：方法自带泛型 `U` + 块状 `match` 分支；M3.10：`if` 作为值、关联函数 `Type::func`；M3.11：`Vec<T>`（new/push/len/is_empty/clear/下标/for）；M3.12：切片 `&v[lo..hi]` / `&[T]`（范围/下标/len/is_empty/for、push 冲突检查）；M3.13：可变切片 `&mut [T]`（写入/形参/返回、容器写冲突检查）；M3.14：切片方法 `fill`/`swap`、`Vec::pop` + 内建 `Option<T>`；M3.15：`Option` 的 `unwrap_or`/`unwrap_or_else`/`expect`/`is_some`/`is_none` 与 `?` 传播（不做裸 `unwrap`）；M3.16：内建 `Result<T,E>` 代码生成（`Ok`/`Err`、`match`、`Result__T__E`）与 `Result` 的 `?` 提前返回；M3.17：`defer` 代码生成（词法作用域逆序清理，覆盖 return/break/continue/`?`）；M3.18：`Result` 安全方法族 `is_ok`/`is_err`/`unwrap_or`/`unwrap_or_else`/`expect`（不做裸 `unwrap`/`unwrap_err`）；M3.19：`Result` 转换方法 `ok`/`err` -> `Option`；M3.20：`Option::ok_or`/`ok_or_else` -> `Result`；M4.1：闭包捕获变量堆提升（外层与闭包共享状态）；M4.2：`for`/`match` 绑定捕获提升；M4.3：闭包返回闭包的类型推断；M4.4：字符串运行时（`lx_str` 长度/比较/拼接、`str.len()`/`is_empty()`）；M4.5：反引号模板插值、字符串范围切片；M4.6：`d` 模板编译期 dedent、统一 `.len()`；M4.7：`Vec` 急切迭代器组合子（`for_each`/`filter`/`fold`/`any`/`all`，闭包实参在语句表达式内展开一次循环）；M4.8：`Vec` 组合子补齐 `map`（结果元素类型由闭包体反推）/`reduce`/`take`/`skip`/`enumerate`/`zip`；M4.11：切片组合子（`&[T]`/`&mut [T]` 上 `for_each`/`any`/`all`/`fold`/`map`/`filter`/`reduce`/`take`/`skip`/`enumerate`/`zip`/`iter`，与 `Vec` 共用一份展开，结果落回 `Vec`）；M4.12：`Map`/`Set` 的迭代入口（`keys()`/`values()`/`pairs()`/`iter()` 产 `Iter` 句柄，跳过空槽与墓碑）；C12：错误处理三形状（`expr catch (e) { }` panic 边界、`{ … } catch (e) { }` 块左值、`expr or { }` 值通道兜底）；M4.10：同名重复绑定（遮蔽）与块作用域隔离（异型/同型都换 C 槽位，块结束恢复名字表）；M4.9：惰性迭代器链 `Iter<T>`（`v.iter()` + `map`/`filter`/`take`/`skip`/`enumerate`/`zip`/`chain`/`step_by`/`flat_map`/`rev` 适配器，`next`/`collect`/`fold`/`count`/`nth`/`last`/`for_each`/`any`/`all` 与 `for x in it` 消费）；C11.1：闭包环境进入 GC（非移动标记-清除 + 显式根区间，作用域式根）；C11.2：字符串/`Vec`/`Map` 数据缓冲进入 GC，标记阶段用对象起点二分索引解析内部指针（切片与 `trim` 视图保活），触发条件为 256KB 堆字节预算；C11.3：触发口径改已提交字节、阈值按 §19.2 比例增长自适应、大对象先抬阈值、分配失败先回收重试一次、`LX_GC_STATS` 诊断；S7：Unicode 字符串口径（`char` 扩到 32 位码点、`s[i]` 改返回 `u8` 并新增 `b'x'` 字面量、`chars()` 改 `Vec<char>`、`trim`/`split_whitespace` 认 Unicode `White_Space`、`to_upper`/`to_lower` 走压缩区间表、`split("")` 按码点切，见 SPEC §6.22） |
 | CLI `main.rs` | ✅ `lx check` / `lx build` / `lx run` / `lx doc` / `lx lsp` |
 
-测试：`cargo test` 共 937 个（653 库内单测 + 284 集成：`core_std` 52、`pkgtest` 9、`doctest` 6、`doc_strict` 3、`option_suffix` 7、`pub_all` 5、`type_alias` 10、`derive` 12、`ignore_attr` 6、`int_widths` 8、`errdefer` 8、`vec_init` 5、`catch` 6、`args_cli` 5、`test_asserts` 3、`test_snapshot` 4、`unwind_scalar_frame` 7、`unwind_addr_frame` 3、`unwind_frame_chain` 5、`unit_value_slot` 6、`spawn_closure` 4、`split_core` 5、`shadow_std` 2、`unwind_prescan` 2、`unwind_cell_ptr` 1、`unwind_try_early` 1、`unwind_volatile` 1、`unwind_empty_frame` 4、`test_parallel` 6、`defer_addr_arg` 1、`or_else` 5、`ok_to_drop` 7、`let_wild` 6、`match_short` 6、`map_key` 4、`map_hash` 12、`tls_single_frame` 5、`struct_update` 8、`float_mod` 3、`codegen_determinism` 3、`isize_usize` 3、`map_for` 4、`num_promo` 7、`trait_default` 2、`trait_assoc` 7、`impl_inst` 5，含 NLL、字段级部分移动、span 精度、trait 约束、`self` 字段写入、`print`/`println` 只读实参、闭包环境与 `Vec` 组合子展开、`map` 元素类型反推、惰性链的状态与 `next` 展开、迭代器借用冲突、遮蔽重绑定的槽位与块作用域恢复、切片与 Map/Set 迭代的借用冲突、GC 根登记、缓冲托管与启用开关）。
+测试：`cargo test` 共 945 个（658 库内单测 + 287 集成：`core_std` 52、`pkgtest` 9、`doctest` 6、`doc_strict` 3、`doc_verify` 3、`option_suffix` 7、`pub_all` 5、`type_alias` 10、`derive` 12、`ignore_attr` 6、`int_widths` 8、`errdefer` 8、`vec_init` 5、`catch` 6、`args_cli` 5、`test_asserts` 3、`test_snapshot` 4、`unwind_scalar_frame` 7、`unwind_addr_frame` 3、`unwind_frame_chain` 5、`unit_value_slot` 6、`spawn_closure` 4、`split_core` 5、`shadow_std` 2、`unwind_prescan` 2、`unwind_cell_ptr` 1、`unwind_try_early` 1、`unwind_volatile` 1、`unwind_empty_frame` 4、`test_parallel` 6、`defer_addr_arg` 1、`or_else` 5、`ok_to_drop` 7、`let_wild` 6、`match_short` 6、`map_key` 4、`map_hash` 12、`tls_single_frame` 5、`struct_update` 8、`float_mod` 3、`codegen_determinism` 3、`isize_usize` 3、`map_for` 4、`num_promo` 7、`trait_default` 2、`trait_assoc` 7、`impl_inst` 5，含 NLL、字段级部分移动、span 精度、trait 约束、`self` 字段写入、`print`/`println` 只读实参、闭包环境与 `Vec` 组合子展开、`map` 元素类型反推、惰性链的状态与 `next` 展开、迭代器借用冲突、遮蔽重绑定的槽位与块作用域恢复、切片与 Map/Set 迭代的借用冲突、GC 根登记、缓冲托管与启用开关）。
 
 
 ## 构建与运行
@@ -118,6 +118,7 @@ lx test src/                       # 包目录：收 lib.lx / main.lx / *_test.l
 | `lx no-run` | 纯示意（语法速查表、占位符），整块跳过 |
 | `lx should-fail` | 反面示例，必须检查报错；通过反而算失败 |
 | `lx warn-ok` | 块本身在演示某个告警（如 `W0111`），告警不算文档缺陷，只卡错误 |
+| `lx should-panic` | 反面示例，必须跑起来并**非零退出**（越界、没兜底的 `match`）；正常退出反而算失败，与 `#[should_panic]` 同义 |
 
 标记按词精确匹配；写了上表以外的词（比如手滑成 `lx warn`）直接报 “未知的围栏标记”，
 不会静默退化成普通 `lx` 块——否则那一块的告警就会被当成文档缺陷。
@@ -129,7 +130,9 @@ lx test src/                       # 包目录：收 lib.lx / main.lx / *_test.l
 - 纯语句片段：包进 `fn main` 后检查；诊断出现未定义名字/类型（`LX0206`/`LX0207`/`LX0249`）时视为“引用了上文块”，跳过而不报错。
 - 项和语句混在同一块：lx 不支持嵌套 `fn`，无法独立成编译单元，跳过。
 
-`run` 里分三种结果：正常执行、失败（前端或 `cc` 报错）、超出代码生成覆盖范围（前端过了但 C99 生成不了，属实现限制，不计为文档错误）。
+`run` 里分三种结果：正常执行、跑不通（前端或 `cc` 报错、运行时非零退出）、超出代码生成覆盖范围（前端过了但 C99 生成不了，属实现限制，不计为文档错误）。
+
+`--verify-output` 下**跑不通就算失败**，不再降级成「跳过」：编不过、运行时 panic、非零退出都会让门禁变红，诊断里带 `.md` 行号和退出码。要演示 panic 的示例在围栏写 `should-panic`，那种块反过来要求非零退出——否则「示例跑不起来」会一直躲在「跳过」里（`08.collections.md` 的 `drain` 越界示例就这么漏过一次）。
 
 CI 里跑 `lx check docs/tutorial/*.md docs/design/*.md` 即可挡住“改了语言行为、文档没跟上”。
 

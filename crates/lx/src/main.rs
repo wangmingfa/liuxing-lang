@@ -83,6 +83,8 @@ lx — Liuxing 编译器（流星）
         --dump-ast       额外打印 AST
         --syntax-only    只跑词法+语法，跳过语义
         --verify-output  仅对 .md：把每块真正跑一遍，核对行尾的 `// 输出` 注释
+                         块跑不通（编不过 / 运行非零退出）算失败；要演示 panic
+                         就在围栏写 should-panic，那种块反过来要求非零退出
   build [<文件.lx>] [-o <可执行>] [--emit-c [<输出.c>]] [--split] [--locked] [--bin <名字>]
         生成可执行文件，默认放在源文件同目录、与源文件同名（Windows 上补 .exe）
         不给文件时按当前目录 lx.toml 的 [[bin]] 选入口（只有一个直接用，多个要 --bin）
@@ -1622,7 +1624,7 @@ fn prepare_file(
     for d in docmd::doc_blocks_of(&raw) {
         if let Some(flag) = d.unknown.first() {
             doc_err.push_str(&format!(
-                "error: {path}:{} 的文档示例围栏标记 `{flag}` 不认识（认 no-run / should-fail / warn-ok）\n",
+                "error: {path}:{} 的文档示例围栏标记 `{flag}` 不认识（认 no-run / should-fail / warn-ok / should-panic）\n",
                 d.line.saturating_sub(1)
             ));
             continue;
@@ -2005,9 +2007,29 @@ fn run_doc_test(b: &docmd::DocBlock, path: &str, idx: usize) -> TestResult {
     let result = std::process::Command::new(&exe_path).output();
     let _ = std::fs::remove_file(&exe_path);
     match result {
-        Ok(o) if o.status.success() => TestResult {
+        Ok(o) if o.status.success() => {
+            if b.should_panic {
+                return TestResult {
+                    ok: false,
+                    lines: vec![
+                        format!("test {name} ... FAILED"),
+                        "    （围栏标了 should-panic，但示例正常退出）".to_string(),
+                    ],
+                    snapshot_out: None,
+                };
+            }
+            TestResult {
+                ok: true,
+                lines: vec![format!("test {name} ... ok")],
+                snapshot_out: None,
+            }
+        }
+        Ok(o) if b.should_panic => TestResult {
             ok: true,
-            lines: vec![format!("test {name} ... ok")],
+            lines: vec![format!(
+                "test {name} ... ok（如期 panic：{}）",
+                describe_exit(&o.status)
+            )],
             snapshot_out: None,
         },
         Ok(o) => {
