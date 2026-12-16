@@ -35,6 +35,7 @@
 
 | 优先级 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- | --- |
+| P0 | **parser 静默吞掉表达式后的多余记号**（12-16 DSL 稿复查时实测）：`let s = 1 2 3;` 通过且 s=1；`let q = xml\`<a/>\`;`（xml 是变量）通过且模板被丢弃；`let q = x\`a\`\`b\`;` 同样。根因 `parser.rs:1483` 的 `self.eat(&Tok::Semi);` 丢弃返回值，`expr_or_assign` 的 `StmtKind::Expr` 分支同模式。影响：DSL 前缀词法上线后，所有「前缀未生效」的负向测试都会假绿（多余模板被静默吞掉）。验收：`let`/表达式语句没吃到底分隔符时报错（建议复用 `LX1002` 期望记号口径或新 `LX0336`），加 `tests/core` 回归；修完跑六条门禁。与 DSL 无关，单独修 | 小 | `crates/lx/src/parser.rs` | 设计稿 §12.1 记录；**不要混进 DSL 条目** |
 | P3 | `cargo test -p lx` 根治提速（缓解已做，见已完成表 `scripts/test-fast.sh`：本机 24s→约 8s）：剩下的大头是每次 `lx run` 都把约 4000 行重复运行时编进生成的 C 再 `cc`。根治=把运行时预编译成静态库、每次只编用户代码，是 codegen 发射结构重构，需先出设计稿，别在门禁脚本层继续堆优化。验收：标准 `cargo test -p lx` 本身降到 10s 内（不靠快轮脚本） | 大 | `crates/lx/src/codegen.rs`、`crates/lx/src/main.rs` | 12-16 诊断：单次 cc 只 124ms，48 套件串行启动是表层瓶颈、运行时重复编译是根；快轮脚本+O0 已把快轮压到 8s，根治静态库才是标准路径的终解 |
 | P2 | trait 能力有限：无 `dyn Trait`、无 trait 继承（关联类型 v0.74 落地、默认方法体与默认体 `Self::Item` 回落 v0.75 落地、关联类型默认绑定回落与 `: Copy` 界限 v0.77 落地，见已完成表；教程 12.traits.md:105、18.runtime.md:69；SPEC D-05 明确 v0 不做 trait object） | 大 | `crates/lx/src/sema.rs`、`codegen.rs`、`docs/design/SPEC-CORE.md` | 12-13 全局差距盘点新增；设计先行：单态化下 `dyn Trait` 要引入 vtable 与胖指针，是 P3 级改造；trait 继承（`trait A: B`）要叠约束解析与方法回收。关联类型剩余缺口：`Ord`/`Eq` 等非 Copy 界限暂只记录、不强制校验 |
 | P3 | 去掉 `match` 的 `__extension__ ({ … })`：MSVC / `-pedantic-errors` 会拒 | 大 | parser/sema/codegen | 要引 MIR 或临时变量提升；和「类型转换表」一起做才划算 |
