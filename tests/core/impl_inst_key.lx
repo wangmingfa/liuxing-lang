@@ -1,0 +1,21 @@
+// Impl 键设计 v1 §8.2：同一泛型 struct 的两个具体实例写同名方法，
+// 按接收者实例分派到各自方法体（修复前第二个同名方法报 LX0231）。
+
+struct Pair<T> { a: T, b: T }
+
+impl Pair<i32> {
+    fn tag(&self): i64 { return 1 }
+}
+
+impl Pair<f64> {
+    fn tag(&self): i64 { return 2 }
+}
+
+fn main() {
+    let p = Pair { a: 1, b: 2 }
+    let q = Pair { a: 1.5, b: 2.5 }
+    println(p.tag())
+    println(q.tag())
+    println(p.a)
+    println(q.b)
+}
