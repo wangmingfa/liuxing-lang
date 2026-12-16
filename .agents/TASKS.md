@@ -5,7 +5,7 @@
 
 **硬规则见 [`AGENTS.md`](../AGENTS.md) 的「任务认领：别做别人已经在做的事」，这里只放清单和格式。**
 
-**当前 main**：`e02c762`（12-16 11:10 核对；未并入的远端分支：无）
+**当前 main**：`0a528c3`（12-16 20:40 核对；未并入的分支：无）
 
 **现状核对（12-16 10:50 实测）**
 
@@ -106,6 +106,7 @@
 | FFI 阶段 1+2（阶段 0 见下）：`extern fn` 无函数体 + `#[ffi(...)]` 属性解析/校验（LX0319/0320/0321/0322/0324/0325；`FfiVal::{Str,List}`）；标量/纯标量 struct/Ptr<T>/字符串 `char*+len` ABI 与符号去重声明；`FfiInfo` 契约 + borrow 不移动/owned Ptr 走 Move（LX0201）；`Ptr<T>` 不可解引用/算术/下标（LX0326/0327）、可 `==`/`!=`；P15 阻塞期停世（`lx_gc_blocking_enter` 标 waiter、exit 先解除，codegen 每次 extern 调用自动包 enter/exit，实参先落临时量并 keep）；`core/ffi.lx` `FfiError` + 内建 `last_error()`（各平台 errno）；`main.rs` 读入口上级 `lx.toml` 的 `[[ffi]]` 源、编译缓存对象并链接（普通与 `--split`）；新增 `crates/lx/tests/ffi.rs` 17 例、`examples/ffi_abs.lx`、教程 23 章并更新索引/参考手册/DESIGN §13.1 §24.7 与 FFI 设计稿进度。阶段 3（回调/函数指针/线程注册）仍待设计 | loomy | `feat/ffi` | 12-16 | `94da8f5` |
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| 更正三份设计稿的错误码段归属（`LX0330`–`LX0332`/`LX0336` 已被 FFI 与 parser 占用，DSL 移到 `LX0360`–`LX0369`）；DSL 稿 §12.1 由「待修」改写为「已由 `6d39481` 修复」并记录两个残留缺口 | wangmingfa | `fix/parser-stray-token` | 2026-12-16 | `596fb3c` |
 | FFI 阶段 7：保活回调的 C `void *userdata` 透传——新增 `ffi_cb_userdata(handle) -> Ptr<()>` 令牌（存活期内非空/稳定/互异，随 `ffi_cb_release` 失效、槽复用复用令牌地址；只读不移动句柄，错误码 LX0332/LX0210/LX0201）；回调签名保持与 C 原型完全一致（`Ptr<()>` userdata 形参可在任意位置/多个），保活适配器原样转发 C `void *`；`extern fn` 的 data 形参按 Ptr 契约标 `borrow`/`owned`；新增 2 正向 + 1 负向组（共 42 例 FFI 测试，覆盖 C 往返、令牌属性、首位 userdata、外部线程 + GC 压力）、`examples/ffi_callback_userdata.lx`、`tests/core/ffi_callback_userdata.lx`、阶段 7 设计稿、教程 23.6/23.7 与 DESIGN/FFI 稿进展、阶段 6 稿边界备注、P3 剩余边界改写；六条门禁全绿（52 套件） | loomy | `feat/ffi-stage7` | 12-16 | `5156602` |
 | FFI `Ptr<T>` 路线拍板为方案 C：维持不透明句柄，不引入 `unsafe` 块/解引用/指针算术/下标（`LX0326`/`LX0327` 不变），C 内存读写统一走 C 适配层访问器函数（对齐 MoonBit `#external` 不透明句柄 + C wrapper 路线）；阶段 6 设计稿、教程 23.3/23.7、DESIGN 与 FFI 稿进展同步，TASKS P3 剩余边界改写；六条门禁全绿（52 套件） | loomy | `docs/ffi-ptr-decision` | 12-16 | `ebe6171` |
 | FFI 阶段 6 第二批：闭包回调保活池（固定 64 槽共享池 + 每签名 C ABI 适配函数族 + GC 永久根 `lx_gc_root_add/remove`）与显式 `ffi_cb_keep`/`ffi_cb_release` 线性句柄 `FfiCallback<fn(...): ...>`（跨函数返回/跨调用/跨线程/GC 压力有效、槽满 panic abort、释放后槽复用、签名不匹配 LX0321、类型误用 LX0332/LX0323/LX0210/LX0238/LX0211、重复释放 LX0201）；新增 FFI 集成 4 正向 + 11 负向（共 39 例）、`examples/ffi_callback_keep.lx`、`tests/core/ffi_callback_keep.lx`、阶段 6 设计稿、教程 23.6/23.7 与 DESIGN/FFI 稿进展；六条门禁全绿（52 套件）。`Ptr` 解引用/算术仍留待单独设计提案 | loomy | `feat/ffi-stage6` | 12-16 | `791501e` |
