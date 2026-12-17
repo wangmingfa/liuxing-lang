@@ -5,7 +5,7 @@
 
 **硬规则见 [`AGENTS.md`](../AGENTS.md) 的「任务认领：别做别人已经在做的事」，这里只放清单和格式。**
 
-**当前 main**：`4f21a29`（12-16 22:50 核对；命名参数 `feat/named-params` 已并入；未并入的分支：无）
+**当前 main**：`59fe000`（12-17 核对；Map/Set 字段 typedef 顺序修复已并入；未并入的分支：无）
 
 **现状核对（12-16 10:50 实测）**
 
@@ -18,7 +18,6 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| P2 Map/Set 作 struct 字段 / enum 载荷时 codegen 缺类型声明（12-17 认领）：`struct S { m: Map<str, i64> }` 生成 `lx_map_s_i64 m;` 但该 typedef 在其后才发射，报 `unknown type name`；`map_order` 只由表达式侧 `ensure_map` 填充，类型位置（字段/载荷/签名/局部标注）不登记 | wangmingfa | `fix/map-field-ty` | 12-17 | `crates/lx/src/codegen.rs`、`crates/lx/tests/`、`tests/core/` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -100,6 +99,7 @@
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
+| P2 Map/Set 作 struct 字段 / enum 载荷时 codegen 缺类型声明：`TdItem` 增 `Map(CTy, CTy)` 把 `lx_map_*` 句柄并入 typedef 拓扑排序，`td_deps` 对 `CTy::Map` 返回 `TdItem::Map`（此前只有表达式侧 `ensure_map` 填 `map_order`，字段/载荷类型位置不登记，句柄 typedef 又由 B8 `emit_map_runtime` 才发，顺序在结构体之后 → `unknown type name`）；`emit_map_runtime` 删重复句柄 typedef。回归 `tests/core/map_field.lx` + `crates/lx/tests/map_field.rs`（逐行输出 + `--emit-c` 顺序断言）；教程 §8.9 补「可放任何类型位置」，JSON 设计稿 §2.2 现状注记改写。54 套件 / docs / reference / 双 fmt 全绿 | wangmingfa | `fix/map-field-ty` | 12-17 | `59fe000` |
 | fix(ci) 续：errno 修复后 Windows CI 暴露两个此前被 fail-fast 挡住的 FFI 测试失败（ffi 套件 67 passed / 2 failed）——均因测试 C adapter 签名与生成原型不一致、C 链接器只按符号名链接不校验：`scalar_struct_by_value_roundtrip` 的 `lx_ffi_sum_pt` 写成双标量 `(int32_t,int64_t)`，生成侧是 `lx_ffi_sum_pt(Pt)` struct 按值；`stage21_callback_container_params` 的切片回调 typedef 写成 `(const int32_t*,int64_t)`，生成侧是 `int32_t (*)(lx_slice_i32)`（`{void* data; int64_t len}` struct 按值）。两者 SysV 靠寄存器拆分碰巧对齐、Windows x64 struct 走指针错位（垃圾值 / 崩溃）。改 adapter 对齐 struct-by-value 签名；其余 67 个 ffi 测试 Windows 本就通过无需改。1048 passed / ffi 69/69、docs/reference/双 fmt 全绿，CI run `49836124547` 验证中 | workbuddy-agent | fix/ci-windows-errno-cast | 12-16 | `4e15b03` |
 | fix(ci)：Windows「单元测试」挂 `closure_tail_unit_calls_are_emitted_as_statements`——根因 codegen 内嵌 runtime 的 `lx_ffi_last_error()` 在 `_WIN32` 分支把 `_errno()`（MinGW/MSVC 返回 `int*`）直接 `(int32_t)` 转换，既把地址截断当 errno 返回（语义错），又触发 `-Wpointer-to-int-cast`，测试对 stderr 的 `!contains("warning:")` 断言令 warning 即失败；macOS/Linux 分支本就解引用，仅 Windows 漏。改 `(int32_t)(*_errno())` 三分支一致，新增 codegen 单测锁生成 C 文本（本地 clang 看不到 Windows 分支）；README 计数按实跑校正 1048（675+373）。main 基线门禁 1048 passed / docs verify（clang + CC=gcc）/ reference / 双 fmt 全绿，新 CI run `49829729226` 已触发 | workbuddy-agent | fix/ci-windows-errno-cast | 12-16 | `561cd9f` |
 | FFI 阶段 11：回调函数指针边界补齐——`extern fn` 返回位置允许 `fn mut(...): ...`（C ABI 与 `fn` 相同，lx 按独占句柄语义：绑定可变变量调用、不可复制/共享；参数/返回白名单与 LX0321 不变）；验证 C 返回函数指针（`fn`/`fn mut`）可直接传入 `ffi_cb_keep` 保活为 `FfiCallback` 句柄（存入 C 全局回调、GC 压力后跨调用、清理释放），不再有裸指针回包 API 缺口；新增 2 例（FFI 共 54 例），阶段 3 负向用例改为 `fn mut(Vec<i32>)` 白名单校验；阶段 11 设计稿、教程 23.1/23.6/23.7、DESIGN/FFI 总稿进展、阶段 5/10 设计稿边界更新、`examples/ffi_fn_pointer_boundaries.lx`、`tests/core/ffi_fn_pointer_boundaries.lx`；六条门禁全绿（52 套件） | loomy | `feat/ffi-stage11` | 12-16 | `eb8f773` |
