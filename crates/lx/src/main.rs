@@ -29,9 +29,12 @@ mod sema;
 mod semver;
 
 use buildcfg::{BuildSpec, Target};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::io::{IsTerminal, Write};
+use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 /// 读入口文件同目录的 `lx.toml`，出错时把完整诊断文本作为 `Err` 返回。
@@ -83,7 +86,7 @@ lx — Liuxing 编译器（流星）
   lx <子命令> [参数...]
 
 子命令：
-  check <文件|目录>... [-j N] [--verbose] [--dump-ast] [--syntax-only] [--verify-output]
+  check <文件|目录>... [-j N] [--verbose] [--dump-ast] [--syntax-only] [--verify-output] [--no-cache]
         只做词法/语法/语义检查，不生成代码。
         文件可以是 .lx，也可以是 .md（抽取其中所有 ```lx 代码块逐块检查）
         给目录时递归查找其中的 .lx / .md / .markdown，跳过以 `.` 开头的隐藏项和符号链接
@@ -96,6 +99,7 @@ lx — Liuxing 编译器（流星）
         --verify-output  仅对 .md：把每块真正跑一遍，核对行尾的 `// 输出` 注释
                          块跑不通（编不过 / 运行非零退出）算失败；要演示 panic
                          就在围栏写 should-panic，那种块反过来要求非零退出
+        --no-cache       关闭 .lx 检查结果缓存，本次全部重新检查
   build [<文件.lx>] [-o <可执行>] [--emit-c [<输出.c>]] [--split] [--locked] [--bin <名字>] [--target <os-arch>]
         生成可执行文件，默认放在源文件同目录、与源文件同名（Windows 上补 .exe）
         不给文件时按当前目录 lx.toml 的 [[bin]] 选入口（只有一个直接用，多个要 --bin）
@@ -150,6 +154,9 @@ lx — Liuxing 编译器（流星）
   LX_TARGET          FFI 目标（os / os-arch，别名 darwin→macos、win32→windows）；低于 --target
   LX_OPT_LEVEL       生成 C 的 cc 优化级别 0/1/2/3/s（默认 1；白名单，乱填回退 1）
   LX_JOBS            多文件检查/文档块/测试并行度（默认 CPU 核数；1 = 串行）
+  LX_NO_CHECK_CACHE=1  关闭 .lx 检查结果缓存（等价于 --no-cache）
+  LX_CHECK_CACHE_DIR  改缓存目录（默认 lx 二进制所在 target/ 下的 lx-check-cache/v1）
+  LX_CHECK_CACHE_STATS=1  在 stderr 打一行 `check-cache: N hit, M miss`（调试用）
   LX_TEST_LIVE=0     关闭 `lx test` 终端实时进度，强制使用顺序输出（管道下始终关闭）
   CARGO_TARGET_DIR   指定 Rust 构建产物目录（默认由 CARGO_HOME/config.toml 决定）
   LX_BIN             指定现成的 lx 可执行文件（仅 lx.sh 用）
@@ -332,6 +339,273 @@ impl CheckBuf {
                 print!("{text}");
             }
         }
+    }
+
+    // ---- 增量缓存的序列化：不带 serde 依赖，固定小格式，损坏即当 miss ----
+    fn encode(&self, key: &str) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(CHECK_CACHE_MAGIC);
+        put_cache_str(&mut out, key);
+        put_cache_u64(&mut out, self.rc as u64);
+        let st = &self.stats;
+        for v in [
+            st.is_md as u64,
+            st.errors as u64,
+            st.warnings as u64,
+            st.blocks_pass as u64,
+            st.blocks_skip as u64,
+            st.blocks_fail as u64,
+            st.blocks_mismatch as u64,
+            st.blocks_unsupported as u64,
+        ] {
+            put_cache_u64(&mut out, v);
+        }
+        put_cache_u64(&mut out, self.chunks.len() as u64);
+        for (is_err, verbose_only, text) in &self.chunks {
+            out.push((*is_err as u8) | ((*verbose_only as u8) << 1));
+            put_cache_str(&mut out, text);
+        }
+        out
+    }
+
+    fn decode(data: &[u8], key: &str) -> Option<Self> {
+        if data.len() < CHECK_CACHE_MAGIC.len() || &data[..8] != CHECK_CACHE_MAGIC {
+            return None;
+        }
+        let mut pos = 8usize;
+        if get_cache_str(data, &mut pos)? != key {
+            return None;
+        }
+        let rc = get_cache_u64(data, &mut pos)? as u8;
+        let mut nums = [0u64; 8];
+        for n in &mut nums {
+            *n = get_cache_u64(data, &mut pos)?;
+        }
+        let chunk_count = get_cache_u64(data, &mut pos)? as usize;
+        // 防止损坏文件把长度字段放大到 OOM：每块至少 9 字节，按剩余长度夹一下。
+        if chunk_count > (data.len() - pos) / 9 {
+            return None;
+        }
+        let mut chunks = Vec::with_capacity(chunk_count);
+        for _ in 0..chunk_count {
+            let flags = *data.get(pos)?;
+            pos += 1;
+            let text = get_cache_str(data, &mut pos)?;
+            chunks.push((flags & 1 != 0, flags & 2 != 0, text));
+        }
+        Some(CheckBuf {
+            chunks,
+            rc,
+            stats: CheckStats {
+                is_md: nums[0] != 0,
+                errors: nums[1] as usize,
+                warnings: nums[2] as usize,
+                blocks_pass: nums[3] as usize,
+                blocks_skip: nums[4] as usize,
+                blocks_fail: nums[5] as usize,
+                blocks_mismatch: nums[6] as usize,
+                blocks_unsupported: nums[7] as usize,
+            },
+        })
+    }
+}
+
+const CHECK_CACHE_MAGIC: &[u8; 8] = b"LXCHK001";
+
+fn put_cache_u64(out: &mut Vec<u8>, v: u64) {
+    out.extend_from_slice(&v.to_le_bytes());
+}
+
+fn get_cache_u64(data: &[u8], pos: &mut usize) -> Option<u64> {
+    let bytes = data.get(*pos..*pos + 8)?;
+    *pos += 8;
+    let mut buf = [0u8; 8];
+    buf.copy_from_slice(bytes);
+    Some(u64::from_le_bytes(buf))
+}
+
+fn put_cache_str(out: &mut Vec<u8>, s: &str) {
+    put_cache_u64(out, s.len() as u64);
+    out.extend_from_slice(s.as_bytes());
+}
+
+fn get_cache_str(data: &[u8], pos: &mut usize) -> Option<String> {
+    let n = get_cache_u64(data, pos)? as usize;
+    let bytes = data.get(*pos..(*pos).checked_add(n)?)?;
+    *pos += n;
+    String::from_utf8(bytes.to_vec()).ok()
+}
+
+/// FNV-1a 64：只用于缓存键，非密码学哈希。
+struct Fnv64(u64);
+
+impl Fnv64 {
+    fn new() -> Self {
+        Fnv64(0xcbf2_9ce4_8422_2325)
+    }
+
+    fn feed(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 ^= b as u64;
+            self.0 = self.0.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+
+    fn feed_str(&mut self, s: &str) {
+        self.feed(&(s.len() as u64).to_le_bytes());
+        self.feed(s.as_bytes());
+    }
+
+    fn finish(self) -> u64 {
+        self.0
+    }
+}
+
+fn cache_env_on(name: &str) -> bool {
+    std::env::var(name)
+        .map(|v| !matches!(v.trim(), "" | "0" | "false" | "FALSE" | "no"))
+        .unwrap_or(false)
+}
+
+/// `lx check` 的持久化结果缓存。默认放在 `$(current_exe)/../lx-check-cache/v1`
+/// （即 target 下，已被 .gitignore 覆盖），可用 `LX_CHECK_CACHE_DIR` 覆盖。
+struct CheckCache {
+    dir: PathBuf,
+    enabled: bool,
+    binary_id: String,
+    hits: AtomicUsize,
+    misses: AtomicUsize,
+}
+
+impl CheckCache {
+    fn new(enabled: bool) -> Self {
+        let dir = std::env::var("LX_CHECK_CACHE_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| {
+                std::env::current_exe()
+                    .ok()
+                    .and_then(|p| p.parent().and_then(|d| d.parent()).map(|d| d.to_path_buf()))
+                    .unwrap_or_else(|| PathBuf::from("target"))
+                    .join("lx-check-cache")
+                    .join("v1")
+            });
+        CheckCache {
+            dir,
+            enabled,
+            // 内嵌 core 源码、sema 规则都随二进制变化；重建二进制必须让旧缓存整体失效。
+            binary_id: lx_binary_fingerprint(),
+            hits: AtomicUsize::new(0),
+            misses: AtomicUsize::new(0),
+        }
+    }
+
+    fn key(
+        &self,
+        path: &str,
+        raw: &str,
+        deps: &[(String, String)],
+        graph: &str,
+        dump: bool,
+        syntax_only: bool,
+        verify: bool,
+    ) -> String {
+        let mut h = Fnv64::new();
+        h.feed_str("lx-check-cache-v1");
+        h.feed_str(&self.binary_id);
+        h.feed_str(path); // 诊断里带的路径文本
+        h.feed_str(raw);
+        h.feed_str(graph); // lx.toml 解析出的依赖图
+        h.feed(&[
+            dump as u8,
+            syntax_only as u8,
+            verify as u8,
+            diagnostics::color_enabled() as u8,
+        ]);
+        let mut deps = deps.to_vec();
+        deps.sort_by(|a, b| a.0.cmp(&b.0));
+        for (p, src) in deps {
+            h.feed_str(&p);
+            h.feed_str(&src);
+        }
+        format!("{:016x}", h.finish())
+    }
+
+    fn get(&self, key: &str) -> Option<CheckBuf> {
+        if !self.enabled {
+            return None;
+        }
+        let data = std::fs::read(self.dir.join(format!("{key}.bin"))).ok()?;
+        match CheckBuf::decode(&data, key) {
+            Some(buf) => {
+                self.hits.fetch_add(1, Ordering::Relaxed);
+                Some(buf)
+            }
+            None => None,
+        }
+    }
+
+    fn put(&self, key: &str, buf: &CheckBuf) {
+        if !self.enabled {
+            return;
+        }
+        self.misses.fetch_add(1, Ordering::Relaxed);
+        if std::fs::create_dir_all(&self.dir).is_err() {
+            return;
+        }
+        let tmp = self.dir.join(format!("{key}.{}.tmp", std::process::id()));
+        if std::fs::write(&tmp, buf.encode(key)).is_err() {
+            return;
+        }
+        let dst = self.dir.join(format!("{key}.bin"));
+        let _ = std::fs::remove_file(&dst);
+        let _ = std::fs::rename(&tmp, &dst);
+    }
+
+    fn report(&self) {
+        if !cache_env_on("LX_CHECK_CACHE_STATS") {
+            return;
+        }
+        eprintln!(
+            "check-cache: {} hit, {} miss",
+            self.hits.load(Ordering::Relaxed),
+            self.misses.load(Ordering::Relaxed)
+        );
+    }
+}
+
+fn lx_binary_fingerprint() -> String {
+    let mut h = Fnv64::new();
+    h.feed_str(env!("CARGO_PKG_VERSION"));
+    if let Ok(exe) = std::env::current_exe() {
+        h.feed_str(&exe.to_string_lossy());
+        match std::fs::read(&exe) {
+            Ok(bytes) => h.feed(&bytes),
+            Err(_) => {
+                if let Ok(md) = std::fs::metadata(&exe) {
+                    h.feed(format!("{:?}:{:?}", md.len(), md.modified()).as_bytes());
+                }
+            }
+        }
+    }
+    format!("{:016x}", h.finish())
+}
+
+/// 展开模块时记录实际读到的文件：它们是检查结果的一部分，任一变化都要让缓存失效。
+struct RecordingResolver {
+    files: RefCell<Vec<(String, String)>>,
+}
+
+impl module::Resolver for RecordingResolver {
+    fn locate(&self, dir: &str, name: &str) -> Option<String> {
+        module::FsResolver.locate(dir, name)
+    }
+
+    fn read(&self, path: &str) -> Option<String> {
+        let src = module::FsResolver.read(path)?;
+        self.files
+            .borrow_mut()
+            .push((path.to_string(), src.clone()));
+        Some(src)
     }
 }
 
@@ -536,6 +810,7 @@ fn check(args: &[String]) -> u8 {
     let mut dump = false;
     let mut syntax_only = false;
     let mut verify = false;
+    let mut no_cache = false;
     let mut jobs: Option<usize> = None;
     let mut inputs: Vec<&String> = Vec::new();
     let mut i = 0;
@@ -545,6 +820,7 @@ fn check(args: &[String]) -> u8 {
             "--dump-ast" | "--dump" => dump = true,
             "--syntax-only" => syntax_only = true,
             "--verify-output" | "--verify" => verify = true,
+            "--no-cache" => no_cache = true,
             // 并行度：`-j 4` / `-j4` / `--jobs 4` / `--jobs=4`（与 `lx test` 同形）
             "-j" | "--jobs" => {
                 i += 1;
@@ -606,6 +882,9 @@ fn check(args: &[String]) -> u8 {
         .map(|(idx, _)| idx)
         .collect();
 
+    // 增量缓存：未变化的 .lx 文件直接回放上次诊断；`.md` 仍需逐块检查。
+    let cache = CheckCache::new(!no_cache && !cache_env_on("LX_NO_CHECK_CACHE"));
+
     // 依赖图按父目录去重预加载：同目录的 N 个文件原本各解析一次 lx.toml，
     // 这里只解析一次再共享。错误信息按目录存，逐文件复制，与逐文件加载一致。
     let lx_dirs: Vec<String> = {
@@ -635,7 +914,15 @@ fn check(args: &[String]) -> u8 {
             workers,
             |k| {
                 let idx = lx_positions[k];
-                check_file(&files[idx], dump, syntax_only, verify, budget, &man_cache)
+                check_file(
+                    &files[idx],
+                    dump,
+                    syntax_only,
+                    verify,
+                    budget,
+                    &man_cache,
+                    &cache,
+                )
             },
             |ev| match ev {
                 Some((_i, _buf)) => progress.advance(1),
@@ -655,6 +942,7 @@ fn check(args: &[String]) -> u8 {
                 verify,
                 budget,
                 &man_cache,
+                &cache,
             ));
             progress.advance(1);
         }
@@ -699,6 +987,7 @@ fn check(args: &[String]) -> u8 {
         errors,
         started.elapsed(),
     );
+    cache.report();
     rc
 }
 
@@ -774,6 +1063,7 @@ fn check_file(
     verify: bool,
     md_jobs: usize,
     man_cache: &HashMap<String, Result<manifest::PackageGraph, String>>,
+    cache: &CheckCache,
 ) -> CheckBuf {
     let mut buf = CheckBuf::default();
     let raw = match std::fs::read_to_string(path) {
@@ -813,13 +1103,34 @@ fn check_file(
             }
         },
     };
-    let (src, sm) = match module::expand_file_with(&raw, path, &module::FsResolver, &man) {
+    // 先展开一次：既拿到后续检查用的源码，也顺便记录所有依赖文件用于缓存键。
+    // 展开只读文件，远便宜于语义分析，未命中缓存也不会带来明显重复开销。
+    let rec = RecordingResolver {
+        files: RefCell::new(Vec::new()),
+    };
+    let expanded = module::expand_file_with(&raw, path, &rec, &man);
+    let deps = rec.files.borrow().clone();
+    let key = cache.key(
+        path,
+        &raw,
+        &deps,
+        &format!("{:?}", man.as_ref()),
+        dump,
+        syntax_only,
+        verify,
+    );
+    if let Some(hit) = cache.get(&key) {
+        return hit;
+    }
+
+    let (src, sm) = match expanded {
         Ok(v) => v,
         Err(e) => {
             let d = diagnostics::Diag::new(e.code, e.msg, e.span);
             buf.errln(diagnostics::render_terminal(&e.path, &e.src, &d));
             buf.stats.errors = 1;
             buf.set_rc(1);
+            cache.put(&key, &buf);
             return buf;
         }
     };
@@ -875,6 +1186,7 @@ fn check_file(
         buf.errln(format!("\n{errors} 个错误"));
         buf.set_rc(1);
     }
+    cache.put(&key, &buf);
     buf
 }
 
