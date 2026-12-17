@@ -24,11 +24,11 @@ fn classify(j: &core::json::Json) {
         "hello" => println("hello"),
         "world" | "lx" => println("world-or-lx"),
         1 => println("int-one"),
-        1.0 => println("float-one"),
+        1.5 => println("float-one"),
         -2 => println("neg-two"),
         true | false => println("bool"),
         null => println("null"),
-        Json::Number(raw) => {
+        Json::Number(_, raw) => {
             println("number")
             println(raw)
         }
@@ -39,12 +39,12 @@ fn classify(j: &core::json::Json) {
 
 fn exact(j: &core::json::Json) {
     match j {
-        { "a": Number(raw), "b": Number(raw2) } => {
+        { "a": Number(_, raw), "b": Number(_, raw2) } => {
             println("exact")
             println(raw)
             println(raw2)
         }
-        { "a": Number(raw), .. } => {
+        { "a": Number(_, raw), .. } => {
             println("with-rest")
             println(raw)
         }
@@ -54,7 +54,7 @@ fn exact(j: &core::json::Json) {
 
 fn strict(j: &core::json::Json) {
     match j {
-        { "a": Number(raw) } => {
+        { "a": Number(_, raw) } => {
             println("strict")
             println(raw)
         }
@@ -64,8 +64,8 @@ fn strict(j: &core::json::Json) {
 
 fn guard_demo(j: &core::json::Json) {
     let r = match j {
-        { "a": Number(raw), .. } if raw == "10" => "guard-ok",
-        { "a": Number(raw), .. } => {
+        { "a": Number(_, raw), .. } if raw == "10" => "guard-ok",
+        { "a": Number(_, raw), .. } => {
             println(raw)
             "guard-fallback"
         }
@@ -79,7 +79,7 @@ fn total(j: core::json::Json): str {
         { .. } => "object",
         [..] => "array",
         Str(_) => "string",
-        Number(_) => "number",
+        Number(_, _) => "number",
         true | false => "bool",
         null => "null",
     }
@@ -92,7 +92,7 @@ fn report(j: core::json::Json) {
             println(stringify(&first))
             println(stringify(&last))
         }
-        { "a": Number(raw) as num, .. } => {
+        { "a": Number(_, raw) as num, .. } => {
             println(raw)
             println(stringify(&num))
         }
@@ -159,6 +159,22 @@ fn opt_str(j: &core::json::Json) {
     match j {
         { "name"?: Some(Str(s)), .. } => println(s)
         _ => println("opt-str-miss"),
+    }
+}
+
+fn num_lit(j: &core::json::Json) {
+    match j {
+        0 => println("zero")
+        1 => println("one")
+        1.5 => println("one-five")
+        _ => println("other"),
+    }
+}
+
+fn num_bind(j: &core::json::Json) {
+    match j {
+        Json::Number(n, raw) => println(to_string(n) + "/" + raw)
+        _ => println("not-num"),
     }
 }
 
@@ -276,6 +292,22 @@ fn main() {
     opt_present(&o2)
     opt_present(&o3)
     opt_str(&o4)
+    let n1: Json = 1.0
+    num_lit(&n1)
+    match parse("1e0") {
+        Result::Ok(v) => num_lit(&v),
+        Result::Err(_) => println("parse-err"),
+    }
+    let n2: Json = 1.5
+    num_lit(&n2)
+    match parse("-0") {
+        Result::Ok(v) => num_lit(&v),
+        Result::Err(_) => println("parse-err"),
+    }
+    match parse("1.50") {
+        Result::Ok(v) => num_bind(&v),
+        Result::Err(_) => println("parse-err"),
+    }
     println(stringify(&hello()))
 
 }

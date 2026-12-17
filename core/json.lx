@@ -7,9 +7,9 @@
 // 设计要点（详见 docs/design/流星语言JSON设计-v1.md）：
 // - 动态值用递归 enum `Json` 表示；对象是 `Vec<(str, Json)>`，保留源文本的
 //   键顺序（内建 Map 的迭代序取决于哈希桶，且当前不能作为枚举载荷字段）；
-// - 数字存原始 JSON 数字文本 `Json::Number(str)`，不做 i64/f64 截断：
-//   parse 只做语法校验，stringify 原样输出，大整数和高精度小数都不会丢精度；
-//   需要数值时用 `as_i64()` / `as_f64()`；
+// - 数字存 `Json::Number(f64, str)`：第一字段是数值（匹配/比较用），
+//   第二字段是原始 JSON 数字文本（stringify 原样输出，大整数/高精度小数
+//   不丢精度）；两者在 parse / 构造时同时生成，需要精确读取用 `as_i64()`；
 // - 解析错误带字节偏移（0 基）与消息，不 panic；嵌套深度上限 128 防止
 //   恶意输入打爆调用栈；
 // - 字符串支持完整 JSON 转义（含 `\uXXXX` 与 UTF-8 代理对），输出时转义
@@ -17,12 +17,13 @@
 
 /// JSON 动态值。
 ///
-/// `Number` 保存原始 JSON 数字文本（已通过语法校验），避免大整数/高精度
-/// 小数被 i64/f64 截断；要取数值用 `as_i64()` / `as_f64()`。
+/// `Number` 同时保存数值（f64，用于模式匹配里的数值比较/绑定）与原始
+/// JSON 数字文本（已通过语法校验，stringify 原样输出，避免大整数/高精度
+/// 小数被截断）；精确整数/十进制文本读取用 `as_i64()` 或直接绑定原文。
 pub enum Json {
     Null,
     Bool(bool),
-    Number(str),
+    Number(f64, str),
     Str(str),
     Array(Vec<Json>),
     Object(Vec<(str, Json)>)
@@ -72,7 +73,7 @@ impl Json {
     }
 
     /// JSON 值深比较：标量/数组按顺序，对象按键值多重集合比较（忽略键顺序，
-    /// 重复键按出现次数配对）；数字按原始文本比较（`1` 与 `1.0` 不相等）
+    /// 重复键按出现次数配对）；数字按数值比较（`1` 与 `1.0` 相等）
     fn eq(&self, other: &Json): bool {
         return json_eq(self, other)
     }
@@ -113,7 +114,7 @@ impl Json {
     /// 数字文本解析为 i64；非数字、小数/指数写法或越界得 None
     fn as_i64(&self): Option<i64> {
         match self {
-            Json::Number(raw) => raw.to_i64(),
+            Json::Number(_, raw) => raw.to_i64(),
             _ => Option::None
         }
     }
@@ -121,7 +122,7 @@ impl Json {
     /// 数字文本解析为 f64；非数字得 None（溢出成无穷/NaN 由调用方按需判断）
     fn as_f64(&self): Option<f64> {
         match self {
-            Json::Number(raw) => raw.to_f64(),
+            Json::Number(_, raw) => raw.to_f64(),
             _ => Option::None
         }
     }
@@ -141,12 +142,12 @@ fn json_object_last(items: &Vec<(str, Json)>, key: str): Option<&Json> {
 
 /// 把 i64 包成 JSON 数字。
 pub fn number_i64(v: i64): Json {
-    return Json::Number(to_string(v))
+    return Json::Number(v as f64, to_string(v))
 }
 
 /// 把 f64 包成 JSON 数字；非有限值（NaN/±inf）按 JSON 惯例落成 `Null`。
 /// 小数格式沿用 lx 的 `to_string`（默认 6 位有效数字），需要保留完整
-/// 十进制文本时直接写 `Json::Number("...")`。
+/// 十进制文本时直接写 `Json::Number(值, "...")`（第二字段为原文）。
 pub fn number_f64(v: f64): Json {
     // 有限数满足 v - v == 0；NaN 和 ±inf 都不满足
     if v - v != 0.0 {
@@ -164,9 +165,9 @@ pub fn number_f64(v: f64): Json {
         i = i + 1
     }
     if has_marker {
-        return Json::Number(s)
+        return Json::Number(v, s)
     }
-    return Json::Number(s + ".0")
+    return Json::Number(v, s + ".0")
 }
 
 /// 解析 JSON 文本：成功返回 `Json`，失败返回带字节偏移的 `JsonError`。
@@ -351,7 +352,11 @@ impl Parser {
                 Result::Ok(x) => x,
                 Result::Err(e) => { return Result::Err(e) }
             }
-            return Result::Ok(Json::Number(raw))
+            let num: f64 = match raw.to_f64() {
+                Option::Some(x) => x,
+                Option::None => 0.0
+            }
+            return Result::Ok(Json::Number(num, raw))
         }
         return Result::Err(self.error("意外的字符"))
     }
@@ -730,7 +735,7 @@ fn stringify_value(value: &Json): str {
     match value {
         Json::Null => "null",
         Json::Bool(b) => json_bool_text(b),
-        Json::Number(raw) => raw,
+        Json::Number(_, raw) => raw,
         Json::Str(s) => json_quote(s),
         Json::Array(items) => stringify_array(&items),
         Json::Object(items) => stringify_object(&items)
@@ -816,8 +821,8 @@ fn json_eq(a: &Json, b: &Json): bool {
             Json::Bool(y) => x == y,
             _ => false
         },
-        Json::Number(x) => match b {
-            Json::Number(y) => x == y,
+        Json::Number(x, _) => match b {
+            Json::Number(y, _) => x == y,
             _ => false
         },
         Json::Str(x) => match b {

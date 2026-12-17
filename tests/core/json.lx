@@ -146,7 +146,7 @@ fn main() {
         Option::None => println("missing"),
     }
 
-    // 8. eq 深比较（对象忽略键序，重复键按次数配对；数字按原文）
+    // 8. eq 深比较（对象忽略键序，重复键按次数配对；数字按数值，1 == 1.0）
     let e1: Json = { "a": 1, "b": [true, { "x": null }] }
     let e2: Json = { "b": [true, { "x": null }], "a": 1 }
     let e3: Json = { "a": 2, "b": [true, { "x": null }] }

@@ -16019,13 +16019,13 @@ static void __N___clear(__N__ *m) {
                     ExprKind::Str(_) => format!("(({value}).u.Str.f0)"),
                     ExprKind::Bool(_) => format!("(({value}).u.Bool.f0)"),
                     ExprKind::Int { .. } | ExprKind::Float(_) => {
-                        format!("(({value}).u.Number.f0)")
+                        format!("(({value}).u.Number.f1)")
                     }
                     ExprKind::Unary {
                         op: UnOp::Neg,
                         expr: inner,
                     } if matches!(&inner.kind, ExprKind::Int { .. } | ExprKind::Float(_)) => {
-                        format!("(({value}).u.Number.f0)")
+                        format!("(({value}).u.Number.f1)")
                     }
                     _ => value.to_string(),
                 };
@@ -16341,8 +16341,8 @@ static void __N___clear(__N__ *m) {
                         };
                         let cond = if let Some(text) = num_text {
                             format!(
-                                "({value}).tag == {num_idx} && lx_str_eq(({value}).u.Number.f0, {})",
-                                lx_str_lit(&text)
+                                "({value}).tag == {num_idx} && (({value}).u.Number.f0 == {})",
+                                json_double_lit(&text)
                             )
                         } else {
                             match &lit.kind {
@@ -16634,8 +16634,16 @@ static void __N___clear(__N__ *m) {
     }
 
     fn json_number_expr(&mut self, cname: &str, text: &str) -> String {
-        let lit = lx_str_lit(text);
-        self.json_field_expr(cname, "Number", 2, CTy::Str, lit)
+        let idx = self.json_variant_idx(cname, "Number", 2);
+        self.enum_ctor(
+            cname,
+            idx,
+            "Number",
+            &[
+                ("f0".into(), CTy::F64, json_double_lit(text)),
+                ("f1".into(), CTy::Str, lx_str_lit(text)),
+            ],
+        )
     }
 
     fn json_object_expr(
@@ -22956,6 +22964,15 @@ fn coerce(from: &Option<CTy>, to: &CTy, x: String) -> String {
         (Some(CTy::U64), CTy::I32) => format!("((int32_t){x})"),
         (Some(CTy::U64), CTy::U32) => format!("((uint32_t){x})"),
         _ => x,
+    }
+}
+
+fn json_double_lit(text: &str) -> String {
+    let t = text.replace('_', "");
+    if t.contains('.') || t.contains('e') || t.contains('E') {
+        format!("((double){t})")
+    } else {
+        format!("((double){t}.0)")
     }
 }
 

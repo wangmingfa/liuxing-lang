@@ -2241,7 +2241,7 @@ lx
 true
 true
 false
-false
+true
 true
 false
 true
@@ -2372,10 +2372,9 @@ array
 hello
 world-or-lx
 int-one
-float-one
+int-one
 neg-two
-number
-1.5
+float-one
 bool
 null
 object
@@ -2433,6 +2432,11 @@ opt-absent-miss
 1
 opt-present-miss
 lx
+one
+one
+one-five
+zero
+1.5/1.50
 "hi"
 "##;
     assert_eq!(stdout, want, "JSON 模式匹配用例输出不符");

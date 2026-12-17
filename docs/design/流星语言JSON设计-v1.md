@@ -21,7 +21,7 @@
 - 不做流式解析/大文件增量解析。
 - 不做编译器内建或 `#[derive(Json)]`；先以纯 lx 标准库模块落地，验证 API 与边界。
 - 不支持 JSON 注释、尾随逗号、NaN/Infinity 字面量（`JSON.parse` 也拒绝）。
-- `number_f64` 的小数格式沿用 lx 的 `to_string`（默认 6 位有效数字）；需要保留完整十进制文本时直接写 `Json::Number("...")`（或经由 `parse` 得到）。
+- `number_f64` 的小数格式沿用 lx 的 `to_string`（默认 6 位有效数字）；需要保留完整十进制文本时直接写 `Json::Number(值, "...")`（第二字段为原文；或经由 `parse` 得到）。
 
 ## 2. 动态值表示
 
@@ -29,7 +29,7 @@
 pub enum Json {
     Null,
     Bool(bool),
-    Number(str),          // 原始 JSON 数字文本，已通过语法校验
+    Number(f64, str),     // 数值（匹配/比较用） + 原始 JSON 数字文本（stringify 保真）
     Str(str),
     Array(Vec<Json>),
     Object(Vec<(str, Json)>)
@@ -40,10 +40,10 @@ pub enum Json {
 
 JSON 本身没有整数精度上限，也没有规定小数必须是 IEEE-754 double。若把 `1.234567890123456789` 解析成 `f64`，再 `stringify` 会变成另一个数；超过 `i64` 的整数同理。因此 v1 采用与 `serde_json::Number` 相同的思路：
 
-- `parse` 只做数字语法校验，原文保存在 `Json::Number(raw)`；
+- `parse` 做数字语法校验，构造 `Json::Number(f64, raw)`：第一字段按原文转成 f64 用于数值匹配/比较，第二字段保存原始文本供 `stringify` 原样输出；
 - `stringify` 原样输出 `raw`，所以 `parse(s)` 再 `stringify` 对数字是**逐字符保真**的（`-2.50e+2` 不会变成 `-250`）；
 - 需要数值时显式调用 `as_i64()`（整数且落在 `i64` 范围才有值）或 `as_f64()`（交给 `str.to_f64()`）；
-- 手工构造数字：`number_i64(v)` 直接 `to_string(v)`；`number_f64(v)` 对 NaN/±inf 按 JSON 惯例（同 JS `JSON.stringify`）落成 `Json::Null`，有限数保证带小数点/指数标记（如 `1.0`），不会产出非法 JSON。`Json::Number("...")` 是公开变体，调用方手工传入时必须保证是合法 JSON 数字文本（`stringify` 不再二次校验）。
+- 手工构造数字：`number_i64(v)` 写 `Json::Number(v as f64, to_string(v))`；`number_f64(v)` 对 NaN/±inf 按 JSON 惯例（同 JS `JSON.stringify`）落成 `Json::Null`，有限数保证第二字段带小数点/指数标记（如 `1.0`），不会产出非法 JSON。`Json::Number(f64, str)` 是公开变体，调用方手工传入时第二字段必须是合法 JSON 数字文本、第一字段应与文本一致（`stringify` 不再二次校验，只输出第二字段）。
 
 ### 2.2 为什么对象是 `Vec<(str, Json)>` 而不是 `Map<str, Json>`
 
@@ -51,7 +51,7 @@ JSON 本身没有整数精度上限，也没有规定小数必须是 IEEE-754 do
 - 重复键：`parse` 原样保留所有键值对（`stringify` 也保留），`Json::get(key)` 按常见解析器习惯**以最后一次出现为准**。
 - JSON 往返不依赖哈希表——`Map` 的迭代序取决于哈希桶，`stringify` 要保序，`Vec` 是唯一两者都满足的载体。**注**：`Map` 作结构体/枚举字段的 codegen 缺口已在 12-17 修复（`TdItem::Map` 并入 typedef 依赖排序，`lx_map_*` 句柄声明排在用它的 struct 之前，回归见 `tests/core/map_field.lx`），本条不再以「编不过」为由。
 
-`Json::Number(str)` 直接写 `String` 里的原始文本，`Object` / `Array` 由 `Vec` 承载，递归 enum 由 `Vec<Json>` 打破直接自包含，当前编译器可直接编译（`tests/core/json.lx` 覆盖嵌套 `[ {"a":[...]}]`）。
+`Json::Number(f64, str)` 的第二字段直接写 `String` 里的原始文本（第一字段存数值），`Object` / `Array` 由 `Vec` 承载，递归 enum 由 `Vec<Json>` 打破直接自包含，当前编译器可直接编译（`tests/core/json.lx` 覆盖嵌套 `[ {"a":[...]}]`）。
 
 ## 3. 解析行为（`parse`）
 
@@ -86,9 +86,9 @@ pub struct JsonError {
 
 - 输出紧凑 JSON：无多余空白；数组 `[a,b]`、对象 `{"k":v,...}`，对象/数组保持原顺序。
 - 字符串转义：`"` → `\"`、`\` → `\\`、退格/换页/换行/回车/制表 → `\b \f \n \r \t`，其它 `< 0x20` 控制字符 → `\u00xx`（小写十六进制）；非 ASCII 原样 UTF-8 输出；`/` 不转义。
-- 数字：`Json::Number(raw)` 原样输出。
+- 数字：`Json::Number(_, raw)` 原样输出第二字段原文。
 - `Json::Bool` → `true`/`false`，`Json::Null` → `null`。
-- 不检验手工构造的 `Json::Number` 文本（文档约定合法）；`stringify` 不返回 `Result`，含非法数字文本的手工值属于调用方违约。
+- 不检验手工构造的 `Json::Number` 文本（文档约定合法，只输出第二字段）；`stringify` 不返回 `Result`，含非法数字文本的手工值属于调用方违约。
 
 ### 4.1 格式化输出 `stringify_pretty`
 
@@ -172,7 +172,7 @@ fn main() {
 - **期望类型是 `core::json::Json` 时触发**：`let j: Json = …`、函数返回值/实参、结构体/枚举字段、`&json_literal`（期望 `&Json`）等位置都会把期望类型传下来。
   - 对象：`{ "key": value, ... }`，键必须是字符串字面量；允许换行与尾随逗号；保留键顺序与重复键（重复键全部写入 `Json::Object`，`get` 仍取最后一次）。
   - 数组：复用现有 `[...]` 语法，递归要求元素也是 `Json`；`[]` 是空数组。
-  - 标量：数字（含 `-1` 与 `1_000`）、字符串、`true`/`false`、`null` 分别落成 `Json::Number` / `Json::Str` / `Json::Bool` / `Json::Null`。
+  - 标量：数字（含 `-1` 与 `1_000`）、字符串、`true`/`false`、`null` 分别落成 `Json::Number(数值, 原文)` / `Json::Str` / `Json::Bool` / `Json::Null`。
   - 空对象：期望 `Json` 的 `{}` 落成 `Json::Object(Vec::new())`；非 `Json` 位置的空 `{}` 仍是原来的空块/`()`。
   - 值可以是一个已有的 `Json` 表达式（变量、`Json::...` 构造、返回 `Json` 的调用）。
 - **只支持字面量，不做任意类型的隐式转换**：`{"a": n}` 里的 `n` 若是 `i32`/`str` 等非 `Json` 类型会报 `LX0338`，需显式用 `number_i64(n)` / `number_f64(n)` / `Json::Str(...)` 等构造。这样避免引入全局隐式转换，也不掩盖精度/所有权语义。
@@ -185,7 +185,7 @@ fn main() {
 - `parser.rs`：`ExprKind::JsonObject`，解析 `{ "k": v, ... }`（`json_object_ahead` 负责与块/结构体区分）。
 - `sema.rs`：`core::json::Json` 期望类型下的字面量分派、`LX0337`/`LX0338` 校验、`borrow_expect` 让 `&{...}` 拿到内层 `Json` 期望。
 - `codegen.rs`：`gen_json_literal` 用已有的 `Json` 枚举构造器与 `Vec` 运行时构建对象/数组；不需要改 `core/json.lx` 的运行时。
-- 模式匹配见 6.2（`{ "k": Number(n), .. }` 形式已支持）。
+- 模式匹配见 6.2（`{ "k": Number(n, raw), .. }` 形式已支持）。
 
 > 已知限制：Tree-sitter 语法高亮暂未识别新的 JSON 对象字面量（解析器对 `Rect { w, h }` 与 `{ "k": v }` 的 LR 歧义需要单独调整语法），不影响 `lx` 编译与运行。
 
@@ -225,10 +225,10 @@ fn describe(j: core::json::Json) {
 - **对象模式 `{ "k": pat, .. }`**：键必须是字符串字面量；字段间逗号分隔，允许换行、尾随逗号；`..` 可省略或写在末尾（允许尾随逗号）。空对象模式 `{}` 匹配无键对象，`{ .. }` 匹配任意对象。
 - **数组模式 `[...]`**：在 `Json` 上复用数组语法匹配 `Json::Array`。不带 `..` 要求长度精确相等；带 `..` 时长度至少为列出项数，`..` 可位于首/中/尾，`..` 之后的项从数组末尾对齐；`..name` 把剩余部分绑定为切片视图（Json 数组得 `&[Json]`，普通数组/切片/Vec 得 `&[T]`），可写 `[first, ..mid, last]`。普通数组/切片/Vec 同样支持 `..name`。
 - **JSON 字面量模式**：字符串匹配 `Json::Str` 且原文相等；`true` / `false` 匹配 `Json::Bool`；`null` 匹配 `Json::Null`；数字按原始文本精确匹配（去掉源下划线后比较，支持一元负号；`1` 不匹配 `1.0` 或 `1e0`）。
-- **枚举变体模式**：`Json::Array(items)`、`Json::Object(items)`、`Number(raw)`、`Str(s)`、`Bool(b)`、`Null` 继续可用，并且内部可以继续嵌套 JSON 模式（如 `Json::Array([Json::Null, ..])`）。
-- **绑定**：裸小写名绑定 `Json` 子值；`Str(s)` 绑定 `str`；`Number(raw)` 绑定原始数字文本 `str`。`|` 组合可用于字面量/无绑定模式（如 `"a" | "b"`、`true | false`）；带绑定的 `|`（如 `[Str("a"), x] | [x, Str("a")]`）要求各分支绑同一组变量，parser 会把嵌套/顶层带绑定 `|` 按笛卡尔积展开成多条分支。
+- **枚举变体模式**：`Json::Array(items)`、`Json::Object(items)`、`Number(n, raw)`、`Str(s)`、`Bool(b)`、`Null` 继续可用，并且内部可以继续嵌套 JSON 模式（如 `Json::Array([Json::Null, ..])`）。
+- **绑定与数字数值语义**：裸小写名绑定 `Json` 子值；`Str(s)` 绑定 `str`；`Number(n, raw)` 的 `n` 绑定数值 `f64`、`raw` 绑定原始数字文本 `str`。数字字面量模式按**数值**匹配：`1` 同时匹配 `"1"`、`"1.0"`、`"1e0"`，`1.5` 匹配 `"1.50"`，`-0` 匹配 `0`；`Json::eq` 的数字比较也按数值（`1 == 1.0`），`stringify` 仍输出原始文本。`|` 组合可用于字面量/无绑定模式（如 `"a" | "b"`、`true | false`）；带绑定的 `|`（如 `[Str("a"), x] | [x, Str("a")]`）要求各分支绑同一组变量，parser 会把嵌套/顶层带绑定 `|` 按笛卡尔积展开成多条分支。
 - **`with` 默认绑定**：`Some(x) | (None with x = 0)` 中 `(pat with x = expr)` 给该分支补默认值，仅当该分支命中且内层模式未绑定 `x` 时使用；`with` 只在括号内书写，可写多个 `name = expr`。
-- **`as` 绑定**：`as` 的优先级低于 `|`，`"a" | "b" as s` 绑定整个或模式的值；`as` 可用于任意类型。在 Json 上，直接容器/字面量模式绑定提取后的原生值：`{ ... } as whole` 的 `whole` 是 `Object` 负载 `Vec<(str, Json)>`、`[..] as xs` 是 `Vec<Json>`、`"hi" as s` 是 `str`、`true as b` 是 `bool`、数字字面量 `as` 得到原始文本 `str`；枚举变体模式（如 `Number(raw) as n`、`Json::Str(s) as whole`）仍绑定整体 `Json` 视图。匹配 `&Json` 时绑定的是借用/拷贝视图。`str` 等字段内部也可写 `Str("a" | "b" as s)`，得到的 `s: str`。
+- **`as` 绑定**：`as` 的优先级低于 `|`，`"a" | "b" as s` 绑定整个或模式的值；`as` 可用于任意类型。在 Json 上，直接容器/字面量模式绑定提取后的原生值：`{ ... } as whole` 的 `whole` 是 `Object` 负载 `Vec<(str, Json)>`、`[..] as xs` 是 `Vec<Json>`、`"hi" as s` 是 `str`、`true as b` 是 `bool`、数字字面量 `as` 得到原始文本 `str`；枚举变体模式（如 `Number(n, raw) as num`、`Json::Str(s) as whole`）仍绑定整体 `Json` 视图。匹配 `&Json` 时绑定的是借用/拷贝视图。`str` 等字段内部也可写 `Str("a" | "b" as s)`，得到的 `s: str`。
 
 ### 6.2.2 语义
 
@@ -237,9 +237,9 @@ fn describe(j: core::json::Json) {
 - **对象查找与重复键**：数据对象中同一键出现多次时，按**最后一次**出现的值匹配（与 `Json::get` 一致）。模式里重复写同一个键报 `LX0241`。
 - **键集合精确性**：对象模式不带 `..` 时，要求数据对象不出现模式外的键，且模式里的必需键都存在（可选键 `"k"?` 可缺席，但仍在允许键集合内）；重复键仍只算一个键（计数按出现次数，但集合去重）。带 `..` 时只要求模式列出的必需键存在并匹配，可选键按 `None`/`Some` 语义匹配，允许额外键。
 - **嵌套与 `&Json`**：匹配 `&Json` 时先按值视图解构，嵌套绑定与 `as` 绑定都是 `Json` 拷贝视图/`str` 借用视图，不移动原 JSON 数据；借用里不能按值移出。
-- **穷尽性**：`match Json` 未写 `_`/裸绑定兜底时，按 `Json` 的六个变体统计覆盖，但只把**不可反驳**的模式算作覆盖整个变体：`{ .. }` → `Object`、`[..]` → `Array`、`Str(_)`/`Str(s)` → `Str`、`Number(_)`/`Number(raw)` → `Number`、`true` 与 `false` 合起来（或 `Bool(_)`）→ `Bool`、`null` → `Null`、`as` 透传内层覆盖；`"x"`、`1`、`{ "a": 1 }`、`[1, ..]` 这类只匹配部分值的模式不算覆盖，需要补全分支或 `_`。带守卫的分支不计入覆盖。缺失变体报 `LX0237`。
+- **穷尽性**：`match Json` 未写 `_`/裸绑定兜底时，按 `Json` 的六个变体统计覆盖，但只把**不可反驳**的模式算作覆盖整个变体：`{ .. }` → `Object`、`[..]` → `Array`、`Str(_)`/`Str(s)` → `Str`、`Number(_, _)`/`Number(n, raw)` → `Number`、`true` 与 `false` 合起来（或 `Bool(_)`）→ `Bool`、`null` → `Null`、`as` 透传内层覆盖；`"x"`、`1`、`{ "a": 1 }`、`[1, ..]` 这类只匹配部分值的模式不算覆盖，需要补全分支或 `_`。带守卫的分支不计入覆盖。缺失变体报 `LX0237`。
 - **多行规则**：对象模式的大括号内可任意换行，键值对之间与 `..` 后允许尾随逗号；数组模式的方括号内规则相同；模式可在 `match` 臂里跨多行书写，`as name` 紧跟在子模式之后。
-- **代码生成**：所有 JSON 模式统一走 if 链（`pat_forces_chain`），不进入 `switch`。对象模式用 `lx_json_pat_obj_get` 从后往前按 key 查找最后一次出现，`lx_json_pat_obj_only` 校验无 `..` 时的键集合；数组按下标/尾部偏移访问；字面量比较 tag 与原始值（字符串/数字用 `lx_str_eq`）；`as` 绑定拷贝子模式值视图。生成的辅助函数只在程序加载 `core::json::Json` 时发射。
+- **代码生成**：所有 JSON 模式统一走 if 链（`pat_forces_chain`），不进入 `switch`。对象模式用 `lx_json_pat_obj_get` 从后往前按 key 查找最后一次出现，`lx_json_pat_obj_only` 校验无 `..` 时的键集合；数组按下标/尾部偏移访问；字面量比较 tag 与值（字符串用 `lx_str_eq`，数字用第一字段 f64 数值比较）；`as` 绑定拷贝子模式值视图。生成的辅助函数只在程序加载 `core::json::Json` 时发射。
 
 实现位置：
 
