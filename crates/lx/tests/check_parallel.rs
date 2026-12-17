@@ -12,7 +12,11 @@ fn fixture(name: &str, files: &[(&str, &str)]) -> PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     for (file, body) in files {
-        std::fs::write(dir.join(file), body).unwrap();
+        let path = dir.join(file);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, body).unwrap();
     }
     dir
 }
@@ -234,5 +238,137 @@ fn invalid_jobs_value_is_rejected() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn directory_argument_recursively_collects_checkable_files_sorted() {
+    let dir = fixture(
+        "dirrec",
+        &[
+            ("b.lx", "fn main() { println(2) }\n"),
+            ("a.lx", "fn main() { println(1) }\n"),
+            (
+                "sub/deep/doc.md",
+                "```lx\nfn main() {\n    println(3)   // 输出 3\n}\n```\n",
+            ),
+            (
+                "sub/x.markdown",
+                "```lx\nfn main() {\n    println(4)   // 输出 4\n}\n```\n",
+            ),
+            ("sub/z.lx", "fn main() { println(5) }\n"),
+            ("sub/deep/notes.txt", "不是 lx/md，应跳过\n"),
+            (".hidden/bad.lx", BAD),
+            (".dot.lx", BAD),
+            ("sub/.hidden.md", "```lx\nfn main( {\n```\n"),
+        ],
+    );
+    let d = dir.to_str().unwrap();
+
+    let quiet1 = run(&["check", "-j", "1", "--verify-output", d], None);
+    let quiet4 = run(&["check", "-j", "4", "--verify-output", d], None);
+    same(&quiet1, &quiet4);
+    assert!(
+        quiet1.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&quiet1.stderr)
+    );
+    let qout = String::from_utf8_lossy(&quiet1.stdout);
+    assert_eq!(
+        qout.as_ref(),
+        "\nCheck Files  5 passed (5)\n     Blocks  2 passed (2)\n",
+        "目录递归应收集 .lx/.md/.markdown 并跳过隐藏项：\n{qout}"
+    );
+
+    let verb = run(
+        &["check", "-j", "4", "--verbose", "--verify-output", d],
+        None,
+    );
+    assert!(
+        verb.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&verb.stderr)
+    );
+    let vout = String::from_utf8_lossy(&verb.stdout);
+    let a = vout.find("a.lx").expect(&vout);
+    let b = vout.find("b.lx").expect(&vout);
+    let doc = vout.find("deep/doc.md").expect(&vout);
+    let x = vout.find("x.markdown").expect(&vout);
+    let z = vout.find("sub/z.lx").expect(&vout);
+    assert!(
+        a < b && b < doc && doc < x && x < z,
+        "目录展开后应按路径排序：\n{vout}"
+    );
+    assert!(!vout.contains(".hidden"), "不应展开隐藏目录/文件：\n{vout}");
+    assert!(vout.contains("Check Files  5 passed (5)"), "{vout}");
+    assert!(vout.contains("     Blocks  2 passed (2)"), "{vout}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn directory_and_file_arguments_preserve_cli_order() {
+    let dir = fixture(
+        "dirmix",
+        &[
+            ("first.lx", "fn main() {}\n"),
+            ("pkg/a.lx", "fn main() {}\n"),
+            ("pkg/b.lx", "fn main() {}\n"),
+            ("last.lx", "fn main() {}\n"),
+        ],
+    );
+    let first = dir.join("first.lx");
+    let last = dir.join("last.lx");
+    let pkg = dir.join("pkg");
+    let out = run(
+        &[
+            "check",
+            "-j",
+            "4",
+            "--verbose",
+            first.to_str().unwrap(),
+            pkg.to_str().unwrap(),
+            last.to_str().unwrap(),
+        ],
+        None,
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "stdout:\n{stdout}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let pf = stdout.find("first.lx").expect(&stdout);
+    let pa = stdout.find("pkg/a.lx").expect(&stdout);
+    let pb = stdout.find("pkg/b.lx").expect(&stdout);
+    let pl = stdout.find("last.lx").expect(&stdout);
+    assert!(
+        pf < pa && pa < pb && pb < pl,
+        "混合参数顺序不对：\n{stdout}"
+    );
+    assert!(stdout.contains("Check Files  4 passed (4)"), "{stdout}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn directory_without_checkable_files_is_an_error() {
+    let dir = fixture(
+        "dirempty",
+        &[
+            ("readme.txt", "no lx here\n"),
+            (".hidden.lx", "fn main() {}\n"),
+        ],
+    );
+    let out = run(&["check", dir.to_str().unwrap()], None);
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("没有找到可检查的文件"), "stderr: {err}");
+
+    let noargs = run(&["check"], None);
+    assert_eq!(noargs.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&noargs.stderr);
+    assert!(err.contains("需要一个源文件或目录"), "stderr: {err}");
+
     let _ = std::fs::remove_dir_all(&dir);
 }

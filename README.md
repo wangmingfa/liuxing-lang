@@ -47,7 +47,7 @@ cargo run -p lx -- check examples/scalars.lx --dump-ast
 ## CLI
 
 ```
-lx check <文件>... [-j N] [--verbose] [--dump-ast] [--syntax-only]    词法 + 语法 + 语义检查（多文件 .lx 默认按 CPU 核数并行）
+lx check <文件|目录>... [-j N] [--verbose] [--dump-ast] [--syntax-only]   词法 + 语法 + 语义检查（多文件 .lx 默认按 CPU 核数并行）
 lx build [<文件.lx>] [-o <可执行>] [--emit-c [<输出.c>]] [--locked] [--bin <名字>]
                                                   前端检查 → C99 → cc 编译 → 可执行
 lx new   <目录> [--lib] [--name <包名>]           生成包骨架（lx.toml + main.lx / lib.lx）
@@ -60,7 +60,7 @@ lx test  <文件.lx|目录>... [-j N] [--filter <子串>] [--list] [--ignored] [
 lx lsp                                            语言服务器（stdio），供编辑器接入诊断/悬停/跳转
 ```
 
-`check` 和 `run` 都接受多个文件，`.md` 也行：会把文档里的 lx 围栏块抽出来逐块处理，见下节「文档代码块」。`lx check` 检查多个 `.lx` 时默认按 CPU 核数并行（受 `LX_JOBS` 与 `-j N` 控制，`-j 1` 串行）；输出仍按命令行文件顺序回放，并行与串行的 stdout/stderr 逐字节一致。`.md` 文件保持原有的块级并行。
+`check` 和 `run` 都接受多个文件，`.md` 也行：会把文档里的 lx 围栏块抽出来逐块处理，见下节「文档代码块」。`lx check` 还接受目录：递归查找目录下的 `.lx` / `.md` / `.markdown`（跳过以 `.` 开头的隐藏文件/目录和符号链接，目录内结果按路径排序），可与文件参数混用并保持命令行顺序；目录里没有可检查文件时报错退出 2。`lx check` 检查多个 `.lx` 时默认按 CPU 核数并行（受 `LX_JOBS` 与 `-j N` 控制，`-j 1` 串行）；输出仍按展开后的文件顺序回放，并行与串行的 stdout/stderr 逐字节一致。`.md` 文件保持原有的块级并行。
 
 默认只显示 warning / error 与末尾汇总（`Check Files`、有 `.md` 时加 `Blocks`、非零的 `Warnings` / `Errors`，交互终端再加 `Duration`），逐文件「检查通过」和 `.md` 块通过/跳过明细都不打印；加 `--verbose`（`-v`）恢复完整明细（汇总仍保留）。
 

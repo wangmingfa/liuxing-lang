@@ -81,9 +81,10 @@ lx — Liuxing 编译器（流星）
   lx <子命令> [参数...]
 
 子命令：
-  check <文件>... [-j N] [--verbose] [--dump-ast] [--syntax-only] [--verify-output]
+  check <文件|目录>... [-j N] [--verbose] [--dump-ast] [--syntax-only] [--verify-output]
         只做词法/语法/语义检查，不生成代码。
         文件可以是 .lx，也可以是 .md（抽取其中所有 ```lx 代码块逐块检查）
+        给目录时递归查找其中的 .lx / .md / .markdown，跳过以 `.` 开头的隐藏项和符号链接
         .lx 里的 `mod NAME;` 会自动去磁盘加载 NAME.lx / NAME/mod.lx（只给入口文件即可）
         -j N             多文件检查并行度，默认 CPU 核数；`-j 1` 串行
                          （.lx 按文件并行、.md 按块并行、多个 .md 依次处理）
@@ -167,6 +168,7 @@ lx — Liuxing 编译器（流星）
   lx check examples/shape.lx --dump-ast
   lx check docs/tutorial/*.md                          # 检查教程里所有 lx 代码块
   lx check docs/tutorial/*.md --verify-output          # 再核对每行 `// 输出` 注释
+  lx check examples                                    # 递归检查目录下所有 .lx / .md
   lx build examples/hello.lx                    # → examples/hello
   lx build examples/hello.lx --emit-c --c /tmp/hello.c
   lx build examples/multi_file/main.lx --split --emit-c --c /tmp/split
@@ -420,6 +422,56 @@ fn print_check_summary(
     println!("\n{}", lines.join("\n"));
 }
 
+/// `lx check` 目录参数可收集的文件：`.lx` 与 Markdown（`.md` / `.markdown`，不区分大小写）。
+fn is_checkable_file(path: &std::path::Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|x| x.to_str())
+        .map(|x| x.to_ascii_lowercase());
+    matches!(ext.as_deref(), Some("lx") | Some("md") | Some("markdown"))
+}
+
+/// 递归收集目录下的可检查文件：跳过以 `.` 开头的隐藏项与符号链接（避免扫 `.git` /
+/// 循环链接），结果按完整路径字符串排序，保证输出顺序确定。
+fn collect_check_dir(dir: &std::path::Path, out: &mut Vec<String>) -> Result<(), String> {
+    let rd = std::fs::read_dir(dir)
+        .map_err(|e| format!("error: 无法读取目录 `{}`: {e}", dir.display()))?;
+    for entry in rd {
+        let entry = entry.map_err(|e| format!("error: 无法读取目录 `{}`: {e}", dir.display()))?;
+        if entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let ft = entry
+            .file_type()
+            .map_err(|e| format!("error: 无法读取 `{}`: {e}", entry.path().display()))?;
+        let pb = entry.path();
+        if ft.is_dir() {
+            collect_check_dir(&pb, out)?;
+        } else if ft.is_file() && is_checkable_file(&pb) {
+            out.push(pb.to_string_lossy().to_string());
+        }
+    }
+    Ok(())
+}
+
+/// 把 `lx check` 的位置参数展开成要检查的文件列表：普通文件按原顺序保留，目录递归
+/// 展开（目录内按路径排序）。不存在或不可读的普通路径原样留给 `check_file` 报错。
+fn expand_check_paths(inputs: &[&String]) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for p in inputs {
+        let path = std::path::Path::new(p.as_str());
+        if path.is_dir() {
+            let mut found = Vec::new();
+            collect_check_dir(path, &mut found)?;
+            found.sort();
+            out.extend(found);
+        } else {
+            out.push((*p).clone());
+        }
+    }
+    Ok(out)
+}
+
 fn check(args: &[String]) -> u8 {
     let started = Instant::now();
     let mut verbose = false;
@@ -427,7 +479,7 @@ fn check(args: &[String]) -> u8 {
     let mut syntax_only = false;
     let mut verify = false;
     let mut jobs: Option<usize> = None;
-    let mut files: Vec<&String> = Vec::new();
+    let mut inputs: Vec<&String> = Vec::new();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -463,12 +515,23 @@ fn check(args: &[String]) -> u8 {
                 eprintln!("error: 未知选项 `{other}`");
                 return 2;
             }
-            _ => files.push(&args[i]),
+            _ => inputs.push(&args[i]),
         }
         i += 1;
     }
+    if inputs.is_empty() {
+        eprintln!("error: `check` 需要一个源文件或目录");
+        return 2;
+    }
+    let files = match expand_check_paths(&inputs) {
+        Ok(v) => v,
+        Err(msg) => {
+            eprintln!("{msg}");
+            return 2;
+        }
+    };
     if files.is_empty() {
-        eprintln!("error: `check` 需要一个源文件路径");
+        eprintln!("error: 没有找到可检查的文件（目录会递归查找 .lx / .md）");
         return 2;
     }
 
@@ -490,7 +553,7 @@ fn check(args: &[String]) -> u8 {
         let workers = budget.min(lx_positions.len());
         let outs = parallel_map(lx_positions.len(), workers, |k| {
             let idx = lx_positions[k];
-            check_file(files[idx], dump, syntax_only, verify, budget)
+            check_file(&files[idx], dump, syntax_only, verify, budget)
         });
         for (k, buf) in outs.into_iter().enumerate() {
             results[lx_positions[k]] = Some(buf);
@@ -498,7 +561,7 @@ fn check(args: &[String]) -> u8 {
     }
     for (idx, md) in is_md.iter().enumerate() {
         if *md {
-            results[idx] = Some(check_file(files[idx], dump, syntax_only, verify, budget));
+            results[idx] = Some(check_file(&files[idx], dump, syntax_only, verify, budget));
         }
     }
 
