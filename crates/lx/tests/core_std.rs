@@ -2421,6 +2421,13 @@ true
 2
 synchronize
 7
+10
+40
+2
+20
+1
+2
+2
 "hi"
 "##;
     assert_eq!(stdout, want, "JSON 模式匹配用例输出不符");

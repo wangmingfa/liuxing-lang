@@ -129,6 +129,18 @@ fn as_native(j: &core::json::Json) {
     }
 }
 
+fn json_rest(j: &core::json::Json) {
+    match j {
+        [first, ..mid, last] => {
+            println(stringify(&first))
+            println(stringify(&last))
+            println(mid.len())
+            println(stringify(&mid[0]))
+        }
+        _ => println("rest-miss"),
+    }
+}
+
 fn main() {
     let u1: Json = parse("{\"user\":\"wmf\",\"tags\":[\"a\",\"b\"]}") or { Json::Null }
     classify(&u1)
@@ -220,6 +232,20 @@ fn main() {
         _ => 0,
     }
     println(seven)
+    let jr: Json = [10, 20, 30, 40]
+    json_rest(&jr)
+    let mut vrest: Vec<i32> = Vec::new()
+    vrest.push(1)
+    vrest.push(2)
+    vrest.push(3)
+    match vrest {
+        [head, ..mid] => {
+            println(head)
+            println(mid.len())
+            println(mid[0])
+        }
+        _ => println("vec-rest-miss"),
+    }
     println(stringify(&hello()))
 
 }

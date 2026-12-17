@@ -5912,13 +5912,29 @@ impl Checker {
                     );
                 }
             },
-            Pat::Array { items, rest } => {
+            Pat::Array {
+                items,
+                rest,
+                rest_name,
+            } => {
                 let was_borrowed = matches!(ty, Ty::Ref { .. }) || borrowed;
+                let declare_rest = |this: &mut Self, elem: &Ty| {
+                    if let Some((name, span)) = rest_name {
+                        this.declare_local(
+                            name,
+                            Ty::Slice(Box::new(elem.clone())),
+                            mutable,
+                            was_borrowed,
+                            *span,
+                        );
+                    }
+                };
                 if Self::is_json_ty(&strip_ref(ty)) {
                     let json_ty = Self::json_literal_ty();
                     for p in items.iter() {
                         self.bind_pat(p, &json_ty, mutable, was_borrowed);
                     }
+                    declare_rest(self, &json_ty);
                     return;
                 }
                 match strip_ref(ty) {
@@ -5937,12 +5953,14 @@ impl Checker {
                             for p in items.iter() {
                                 self.bind_pat(p, &e, mutable, was_borrowed);
                             }
+                            declare_rest(self, &e);
                         }
                     }
                     Ty::Slice(e) => {
                         for p in items.iter() {
                             self.bind_pat(p, &e, mutable, was_borrowed);
                         }
+                        declare_rest(self, &e);
                     }
                     Ty::Named { name, args }
                         if (name == "Vec" || name == "Iter") && args.len() == 1 =>
@@ -5950,6 +5968,7 @@ impl Checker {
                         for p in items.iter() {
                             self.bind_pat(p, &args[0], mutable, was_borrowed);
                         }
+                        declare_rest(self, &args[0]);
                     }
                     Ty::Error => {}
                     other => {

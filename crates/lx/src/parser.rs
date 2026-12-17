@@ -2927,11 +2927,16 @@ impl Parser<'_, '_> {
                 }
             }
             Pat::Tuple(ps) => cross(ps).into_iter().map(Pat::Tuple).collect(),
-            Pat::Array { items, rest } => cross(items)
+            Pat::Array {
+                items,
+                rest,
+                rest_name,
+            } => cross(items)
                 .into_iter()
                 .map(|xs| Pat::Array {
                     items: xs,
                     rest: *rest,
+                    rest_name: rest_name.clone(),
                 })
                 .collect(),
             Pat::Variant { path, fields } => match fields {
@@ -3319,10 +3324,11 @@ impl Parser<'_, '_> {
                 }
             }
             Tok::LBracket => {
-                // 数组 / 切片 / Vec 模式：`[a, b]`、`[a, ..]`、`[.., z]`、`[a, .., z]`
+                // 数组 / 切片 / Vec 模式：`[a, b]`、`[a, ..]`、`[a, ..rest, b]`
                 self.bump();
                 let mut items = Vec::new();
                 let mut rest: Option<usize> = None;
+                let mut rest_name: Option<(String, Span)> = None;
                 loop {
                     self.skip_newlines();
                     if self.eat(&Tok::RBracket) {
@@ -3333,6 +3339,14 @@ impl Parser<'_, '_> {
                             return self.error("LX1010", "数组模式里只能有一个 `..`");
                         }
                         rest = Some(items.len());
+                        self.skip_newlines();
+                        if let Tok::Ident(name) = self.tok().clone() {
+                            let sp = self.span();
+                            self.bump();
+                            rest_name = Some((name, sp));
+                        } else if self.at(&Tok::Underscore) {
+                            self.bump();
+                        }
                         self.skip_newlines();
                         if self.eat(&Tok::Comma) {
                             continue;
@@ -3348,7 +3362,11 @@ impl Parser<'_, '_> {
                     self.expect(Tok::RBracket, "`]`")?;
                     break;
                 }
-                Ok(Pat::Array { items, rest })
+                Ok(Pat::Array {
+                    items,
+                    rest,
+                    rest_name,
+                })
             }
             Tok::Ident(_) | Tok::At => {
                 let pspan = self.span();

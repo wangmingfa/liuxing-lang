@@ -15794,13 +15794,19 @@ static void __N___clear(__N__ *m) {
                     }
                 }
             }
-            Pat::Array { items, .. } => {
+            Pat::Array {
+                items, rest_name, ..
+            } => {
                 let dty = ty.deref();
                 let elem = match &dty {
                     CTy::Named(n) if n == "core__json__Json" => CTy::Named(n.clone()),
                     CTy::Array(e, _) | CTy::Vec(e) | CTy::Slice(e) => (**e).clone(),
                     _ => return,
                 };
+                if let Some((name, _)) = rest_name {
+                    self.env
+                        .insert(name.clone(), CTy::Slice(Box::new(elem.clone())));
+                }
                 for p in items {
                     self.seed_pat_binds(p, &elem, span);
                 }
@@ -16105,7 +16111,11 @@ static void __N___clear(__N__ *m) {
                 }
                 (conds, binds)
             }
-            Pat::Array { items, rest } => {
+            Pat::Array {
+                items,
+                rest,
+                rest_name,
+            } => {
                 let d = ty.deref();
                 if let CTy::Named(n) = &d {
                     if n == "core__json__Json" {
@@ -16136,6 +16146,20 @@ static void __N___clear(__N__ *m) {
                             let (c, b) = self.bind_pat_at(p, &json_cty, &sub, indent, span);
                             conds.extend(c);
                             binds.push_str(&b);
+                        }
+                        if let Some((rname, rspan)) = rest_name {
+                            let count = items.len();
+                            let trailing = count.saturating_sub(rest_at);
+                            let sname = self.ensure_slice(&json_cty);
+                            let data = format!("({value}).u.Array.f0.data");
+                            let total = format!("({value}).u.Array.f0.len");
+                            let slice_expr = format!(
+                                "{sname}_range({data}, {total}, (int64_t){rest_at}, (int64_t)({total} - {trailing}))"
+                            );
+                            let sty = CTy::Slice(Box::new(json_cty.clone()));
+                            let slot = self.declare_slot(rname, &sty);
+                            binds.push_str(&self.decl_assign(indent, &sty, &slot, &slice_expr));
+                            let _ = rspan;
                         }
                         self.bind_owns = saved_owns;
                         return (conds, binds);
@@ -16201,6 +16225,26 @@ static void __N___clear(__N__ *m) {
                     let (c, b) = self.bind_pat_at(p, &elem, &sub, indent, span);
                     conds.extend(c);
                     binds.push_str(&b);
+                }
+                if let Some((rname, rspan)) = rest_name {
+                    let count = items.len();
+                    let trailing = count.saturating_sub(rest_at);
+                    let sname = self.ensure_slice(&elem);
+                    let (data, total) = if dynamic {
+                        (format!("({value}).data"), format!("({value}).len"))
+                    } else {
+                        (
+                            format!("(void*)({value})"),
+                            format!("{}", static_len.unwrap_or(0)),
+                        )
+                    };
+                    let slice_expr = format!(
+                        "{sname}_range({data}, {total}, (int64_t){rest_at}, (int64_t)({total} - {trailing}))"
+                    );
+                    let sty = CTy::Slice(Box::new(elem.clone()));
+                    let slot = self.declare_slot(rname, &sty);
+                    binds.push_str(&self.decl_assign(indent, &sty, &slot, &slice_expr));
+                    let _ = rspan;
                 }
                 self.bind_owns = saved_owns;
                 (conds, binds)

@@ -52,6 +52,17 @@ fn as_native(j: &core::json::Json) {
     }
 }
 
+fn rest_demo(j: &core::json::Json) {
+    match j {
+        [first, ..mid, last] => {
+            println(stringify(&first))
+            println(stringify(&last))
+            println(mid.len())
+        }
+        _ => println("rest-miss"),
+    }
+}
+
 fn main() {
     let u: Json = parse("{\"type\":\"user\",\"name\":\"lx\",\"tags\":[\"lang\",\"json\"]}") or { Json::Null }
     show(&u)
@@ -76,4 +87,6 @@ fn main() {
     println(opt_default(Option::None))
     let nj: Json = parse("{\"import\":[\"a\",\"b\"],\"action\":\"synchronize\"}") or { Json::Null }
     as_native(&nj)
+    let jr: Json = [10, 20, 30, 40]
+    rest_demo(&jr)
 }

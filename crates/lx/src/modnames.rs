@@ -810,7 +810,12 @@ fn pat_bindings(p: &Pat, out: &mut HashSet<String>) {
                 pat_bindings(x, out);
             }
         }
-        Pat::Array { items, .. } => {
+        Pat::Array {
+            items, rest_name, ..
+        } => {
+            if let Some((name, _)) = rest_name {
+                out.insert(name.clone());
+            }
             for x in items {
                 pat_bindings(x, out);
             }

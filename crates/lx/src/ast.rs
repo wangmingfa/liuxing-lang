@@ -717,6 +717,8 @@ pub enum Pat {
     Array {
         items: Vec<Pat>,
         rest: Option<usize>,
+        /// `..name` 的剩余切片绑定（`None` 表示 `..` 仅丢弃或没有 `..`）。
+        rest_name: Option<(String, Span)>,
     },
     /// JSON 对象模式：`{ "k": pat, .. }`；仅在 `match Json` / `match &Json` 中启用。
     JsonObject {
@@ -748,7 +750,12 @@ impl Pat {
                     p.binding_names(out);
                 }
             }
-            Pat::Array { items, .. } => {
+            Pat::Array {
+                items, rest_name, ..
+            } => {
+                if let Some((name, _)) = rest_name {
+                    out.push(name.clone());
+                }
                 for p in items {
                     p.binding_names(out);
                 }
@@ -789,7 +796,9 @@ impl Pat {
             Pat::Binding(..) => true,
             Pat::Wild | Pat::Literal(_) => false,
             Pat::Tuple(ps) | Pat::Or(ps) => ps.iter().any(Pat::binds),
-            Pat::Array { items, .. } => items.iter().any(Pat::binds),
+            Pat::Array {
+                items, rest_name, ..
+            } => rest_name.is_some() || items.iter().any(Pat::binds),
             Pat::Variant {
                 fields: Some(ps), ..
             } => ps.iter().any(Pat::binds),
@@ -1405,15 +1414,24 @@ pub fn pat_text(p: &Pat) -> String {
             s.push(')');
             s
         }
-        Pat::Array { items, rest } => {
+        Pat::Array {
+            items,
+            rest,
+            rest_name,
+        } => {
             let rest_at = rest.unwrap_or(items.len());
+            let rest_text = match rest_name {
+                Some((name, _)) => format!("..{name}"),
+                None => "..".to_string(),
+            };
             let mut s = String::from("[");
             for (i, p) in items.iter().enumerate() {
                 if i > 0 {
                     s.push_str(", ");
                 }
                 if i == rest_at {
-                    s.push_str(".., ");
+                    s.push_str(&rest_text);
+                    s.push_str(", ");
                 }
                 s.push_str(&pat_text(p));
             }
@@ -1421,7 +1439,7 @@ pub fn pat_text(p: &Pat) -> String {
                 if !items.is_empty() {
                     s.push_str(", ");
                 }
-                s.push_str("..");
+                s.push_str(&rest_text);
             }
             s.push(']');
             s
