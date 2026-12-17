@@ -543,7 +543,7 @@ impl Renamer {
                     self.rewrite_pat(x, base, scopes);
                 }
             }
-            Pat::Variant { path, fields } => {
+            Pat::Variant { path, fields, .. } => {
                 self.rewrite_variant_path(path, base);
                 if let Some(fs) = fields {
                     for x in fs {

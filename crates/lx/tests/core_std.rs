@@ -2437,6 +2437,10 @@ one
 one-five
 zero
 1.5/1.50
+7
+9
+2.5
+not-num
 "hi"
 "##;
     assert_eq!(stdout, want, "JSON 模式匹配用例输出不符");
@@ -2474,6 +2478,11 @@ zero
             "non-string-key",
             "use core::json::Json;\nfn main() {\n    let x: Json = null\n    match x {\n        { a: 1 } => println(\"x\"),\n        _ => println(\"y\"),\n    }\n}\n",
             "LX1009",
+        ),
+        (
+            "variant-arity-without-rest",
+            "use core::json::Json;\nfn main() {\n    let x: Json = 1\n    match x {\n        Number(n) => println(to_string(n)),\n        _ => println(\"x\"),\n    }\n}\n",
+            "LX0242",
         ),
         (
             "optional-key-bad-pattern",

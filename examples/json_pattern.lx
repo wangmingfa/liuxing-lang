@@ -71,6 +71,13 @@ fn optional_demo(j: &core::json::Json) {
     }
 }
 
+fn number_first(j: &core::json::Json) {
+    match j {
+        Number(n, ..) => println(to_string(n)),
+        _ => println("not-num"),
+    }
+}
+
 fn main() {
     let u: Json = parse("{\"type\":\"user\",\"name\":\"lx\",\"tags\":[\"lang\",\"json\"]}") or { Json::Null }
     show(&u)
@@ -101,4 +108,6 @@ fn main() {
     let jb: Json = { "user": "wmf", "note": "hi" }
     optional_demo(&ja)
     optional_demo(&jb)
+    let jn: Json = 1.5
+    number_first(&jn)
 }

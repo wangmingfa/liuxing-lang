@@ -15427,7 +15427,7 @@ static void __N___clear(__N__ *m) {
                         join_drops(body, &drops)
                     );
                 }
-                Pat::Variant { path, fields } => {
+                Pat::Variant { path, fields, .. } => {
                     let Some((_, idx, vdef)) = self.variant_def_in(&ename, path) else {
                         self.err("LX0251", "代码生成找不到该变体", span);
                         self.bind_owns = false;
@@ -15819,6 +15819,7 @@ static void __N___clear(__N__ *m) {
                         if let Pat::Variant {
                             path,
                             fields: Some(ps),
+                            ..
                         } = p
                         {
                             if path.last().map(String::as_str) == Some("Some") {
@@ -15832,7 +15833,7 @@ static void __N___clear(__N__ *m) {
                     }
                 }
             }
-            Pat::Variant { path, fields } => {
+            Pat::Variant { path, fields, .. } => {
                 let dty = ty.deref();
                 let Some(n) = dty.named() else { return };
                 if !self.enums.contains_key(n) {
@@ -15938,7 +15939,7 @@ static void __N___clear(__N__ *m) {
                     }
                 }
             }
-            Pat::Variant { path, fields } => {
+            Pat::Variant { path, fields, .. } => {
                 let dty = ty.deref();
                 let Some(n) = dty.named() else { return };
                 let Some((_, _, vdef)) = self.variant_def_in(n, path) else {
@@ -16063,7 +16064,7 @@ static void __N___clear(__N__ *m) {
                 }
                 (Vec::new(), b)
             }
-            Pat::Variant { path, fields } => {
+            Pat::Variant { path, fields, .. } => {
                 let dty = ty.deref();
                 let inner = match dty.named() {
                     Some(n) if self.enums.contains_key(n) => n.to_string(),
@@ -16447,7 +16448,7 @@ static void __N___clear(__N__ *m) {
                     if *optional {
                         match p {
                             Pat::Wild => {}
-                            Pat::Variant { path, fields } => {
+                            Pat::Variant { path, fields, .. } => {
                                 let v = path.last().map(String::as_str).unwrap_or("");
                                 if v == "None" {
                                     conds.push(format!("{ptr} == NULL"));

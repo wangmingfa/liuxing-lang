@@ -6012,7 +6012,7 @@ impl Checker {
                         // `"k"? : Some(pat)` 匹配存在且值满足 pat，`_` 不限制存在性。
                         let ok = match p {
                             Pat::Wild => true,
-                            Pat::Variant { path, fields } => {
+                            Pat::Variant { path, fields, .. } => {
                                 let v = path.last().map(String::as_str).unwrap_or("");
                                 match (v, fields) {
                                     ("None", None) => true,
@@ -6056,7 +6056,9 @@ impl Checker {
                 self.declare_local(name, bind_ty, mutable, was_borrowed, *span);
                 self.bind_pat(pat, ty, mutable, borrowed);
             }
-            Pat::Variant { path, fields } => self.bind_variant_pat(path, fields.as_deref(), ty),
+            Pat::Variant { path, fields, rest } => {
+                self.bind_variant_pat(path, fields.as_deref(), *rest, ty)
+            }
             Pat::With { pat, defaults } => {
                 let mut inner_names = Vec::new();
                 pat.binding_names(&mut inner_names);
@@ -6099,11 +6101,13 @@ impl Checker {
     fn pat_covers_variants(pat: &Pat, is_json: bool) -> Option<Vec<String>> {
         match pat {
             Pat::Wild | Pat::Binding(..) => None,
-            Pat::Variant { path, fields } => {
+            Pat::Variant { path, fields, rest } => {
                 let name = path.last().cloned().unwrap_or_default();
                 if !is_json {
                     return Some(vec![name]);
                 }
+                // `..` 省略的剩余字段不再附加条件，所以覆盖率只看列出的字段。
+                let _ = rest;
                 let irrefutable_fields = match fields {
                     None => true,
                     Some(ps) => ps
@@ -6387,7 +6391,7 @@ impl Checker {
         }
     }
 
-    fn bind_variant_pat(&mut self, path: &Path, fields: Option<&[Pat]>, ty: &Ty) {
+    fn bind_variant_pat(&mut self, path: &Path, fields: Option<&[Pat]>, rest: bool, ty: &Ty) {
         let variant = path.last().cloned().unwrap_or_default();
         // 枚举前缀可以是模块路径（`@m::C::Red`），先折成全路径键。
         //
@@ -6453,7 +6457,12 @@ impl Checker {
             VarFields::Struct(fs) => fs.iter().map(|(_, t)| t.clone()).collect(),
         };
         let pats_len = fields.map(|f| f.len()).unwrap_or(0);
-        if field_tys.len() != pats_len {
+        let bad_arity = if rest {
+            pats_len > field_tys.len()
+        } else {
+            field_tys.len() != pats_len
+        };
+        if bad_arity {
             self.err(
                 "LX0242",
                 format!(

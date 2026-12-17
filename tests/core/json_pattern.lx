@@ -2,6 +2,8 @@ use core::json::Json;
 use core::json::parse;
 use core::json::stringify;
 
+enum Pair { Pair(i32, str, bool) }
+
 fn hello(): core::json::Json {
     "hi"
 }
@@ -178,6 +180,19 @@ fn num_bind(j: &core::json::Json) {
     }
 }
 
+fn pair_first(p: Pair) {
+    match p {
+        Pair(a, ..) => println(a),
+    }
+}
+
+fn number_first(j: &core::json::Json) {
+    match j {
+        Number(n, ..) => println(to_string(n)),
+        _ => println("not-num"),
+    }
+}
+
 fn main() {
     let u1: Json = parse("{\"user\":\"wmf\",\"tags\":[\"a\",\"b\"]}") or { Json::Null }
     classify(&u1)
@@ -306,6 +321,16 @@ fn main() {
     }
     match parse("1.50") {
         Result::Ok(v) => num_bind(&v),
+        Result::Err(_) => println("parse-err"),
+    }
+    pair_first(Pair::Pair(7, "x", true))
+    pair_first(Pair::Pair(9, "y", false))
+    match parse("2.50") {
+        Result::Ok(v) => number_first(&v),
+        Result::Err(_) => println("parse-err"),
+    }
+    match parse("\"s\"") {
+        Result::Ok(v) => number_first(&v),
         Result::Err(_) => println("parse-err"),
     }
     println(stringify(&hello()))

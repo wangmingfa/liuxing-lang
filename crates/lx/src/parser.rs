@@ -2939,12 +2939,13 @@ impl Parser<'_, '_> {
                     rest_name: rest_name.clone(),
                 })
                 .collect(),
-            Pat::Variant { path, fields } => match fields {
+            Pat::Variant { path, fields, rest } => match fields {
                 Some(ps) => cross(ps)
                     .into_iter()
                     .map(|xs| Pat::Variant {
                         path: path.clone(),
                         fields: Some(xs),
+                        rest: *rest,
                     })
                     .collect(),
                 None => vec![pat.clone()],
@@ -3380,11 +3381,23 @@ impl Parser<'_, '_> {
                 let path = self.path()?;
                 if self.eat(&Tok::LParen) {
                     let mut fields = Vec::new();
+                    let mut rest = false;
                     loop {
+                        self.skip_newlines();
                         if self.eat(&Tok::RParen) {
                             break;
                         }
+                        if self.eat(&Tok::DotDot) {
+                            rest = true;
+                            self.skip_newlines();
+                            if self.eat(&Tok::Comma) {
+                                self.skip_newlines();
+                            }
+                            self.expect(Tok::RParen, "`)`")?;
+                            break;
+                        }
                         fields.push(self.pat()?);
+                        self.skip_newlines();
                         if self.eat(&Tok::Comma) {
                             continue;
                         }
@@ -3394,6 +3407,7 @@ impl Parser<'_, '_> {
                     Ok(Pat::Variant {
                         path,
                         fields: Some(fields),
+                        rest,
                     })
                 } else if self.at(&Tok::LBrace) {
                     // 结构体模式：`Point { x: 0, y, .. }`
@@ -3436,7 +3450,11 @@ impl Parser<'_, '_> {
                 {
                     Ok(Pat::Binding(path[0].clone(), pspan))
                 } else {
-                    Ok(Pat::Variant { path, fields: None })
+                    Ok(Pat::Variant {
+                        path,
+                        fields: None,
+                        rest: false,
+                    })
                 }
             }
             other => {

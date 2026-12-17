@@ -516,6 +516,7 @@ pub fn desugar_or(operand: Expr, block: Block, base: OrBase, span: Span) -> Expr
     let ok_pat = Pat::Variant {
         path: vec![ty.to_string(), ok_variant.to_string()],
         fields: Some(vec![Pat::Binding("__or_ok".into(), Span::default())]),
+        rest: false,
     };
     let ok_body = Expr::new(ExprKind::Path(vec!["__or_ok".into()]), span);
     let err_pat = Pat::Variant {
@@ -524,6 +525,7 @@ pub fn desugar_or(operand: Expr, block: Block, base: OrBase, span: Span) -> Expr
             OrBase::Result => Some(vec![Pat::Binding("e".into(), Span::default())]),
             OrBase::Option => None,
         },
+        rest: false,
     };
     let err_body = Expr::new(ExprKind::Block(block), span);
     Expr::new(
@@ -709,6 +711,8 @@ pub enum Pat {
     Variant {
         path: Path,
         fields: Option<Vec<Pat>>,
+        /// `Variant(a, ..)`：允许省略末尾未列出的字段。
+        rest: bool,
     },
     Or(Vec<Pat>),
     /// 数组 / 切片 / `Vec` 模式：`[0, 1]`、`[0, ..]`、`[.., z]`、`[a, .., z]`。
@@ -1445,7 +1449,7 @@ pub fn pat_text(p: &Pat) -> String {
             s.push(']');
             s
         }
-        Pat::Variant { path, fields } => {
+        Pat::Variant { path, fields, rest } => {
             let mut s = path.join("::");
             if let Some(fs) = fields {
                 s.push('(');
@@ -1455,7 +1459,15 @@ pub fn pat_text(p: &Pat) -> String {
                     }
                     s.push_str(&pat_text(p));
                 }
+                if *rest {
+                    if !fs.is_empty() {
+                        s.push_str(", ");
+                    }
+                    s.push_str("..");
+                }
                 s.push(')');
+            } else if *rest {
+                s.push_str("(..)");
             }
             s
         }

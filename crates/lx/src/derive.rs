@@ -523,6 +523,7 @@ fn enum_display_expr(e: &EnumDecl) -> Expr {
                 Pat::Variant {
                     path: vec![e.name.clone(), v.name.clone()],
                     fields: None,
+                    rest: false,
                 },
                 str_expr(format!("{}::{}", e.name, v.name), span),
             ),
@@ -532,6 +533,7 @@ fn enum_display_expr(e: &EnumDecl) -> Expr {
                         Pat::Variant {
                             path: vec![e.name.clone(), v.name.clone()],
                             fields: Some(Vec::new()),
+                            rest: false,
                         },
                         str_expr(format!("{}::{}()", e.name, v.name), span),
                     )
@@ -545,6 +547,7 @@ fn enum_display_expr(e: &EnumDecl) -> Expr {
                                 .map(|n| Pat::Binding(n.clone(), Span::default()))
                                 .collect(),
                         ),
+                        rest: false,
                     };
                     let mut parts = vec![str_expr(format!("{}::{}(", e.name, v.name), span)];
                     for (i, n) in names.iter().enumerate() {
@@ -668,6 +671,7 @@ fn variant_pat(enum_name: &str, v: &VariantDecl, prefix: &str) -> Pat {
         VariantFields::Unit => Pat::Variant {
             path: vec![enum_name.to_string(), v.name.clone()],
             fields: None,
+            rest: false,
         },
         VariantFields::Tuple(ts) => Pat::Variant {
             path: vec![enum_name.to_string(), v.name.clone()],
@@ -676,6 +680,7 @@ fn variant_pat(enum_name: &str, v: &VariantDecl, prefix: &str) -> Pat {
                     .map(|i| Pat::Binding(format!("{prefix}{i}"), Span::default()))
                     .collect(),
             ),
+            rest: false,
         },
         VariantFields::Struct(fs) => Pat::Struct {
             path: vec![enum_name.to_string(), v.name.clone()],
