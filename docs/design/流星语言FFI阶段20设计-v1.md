@@ -41,4 +41,4 @@
   C 侧传入 C 函数指针作为嵌套回调，覆盖顶层 lx fn、闭包字面量与 `ffi_cb_keep` 跨调用三种
   形态。
 - 教程 23.6/23.7；`DESIGN.md`、FFI 总稿进展；阶段 3/13 边界备注；示例
-  `examples/ffi_nested_callback.lx`、夹具 `tests/core/ffi_nested_callback.lx`。
+  `examples/ffi/ffi_nested_callback.lx`、夹具 `tests/core/ffi_nested_callback.lx`。

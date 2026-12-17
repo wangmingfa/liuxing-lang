@@ -47,5 +47,5 @@
   - `stage12_blocking_fn_as_c_callback_and_kept`：`blocking fn` 直接作 `apply` 回调、
     `ffi_cb_keep` 保活后存入 C 全局、GC 压力（阈值 4096）后跨调用、清理并释放。
   - `stage12_async_still_rejected_as_callback`：`async fn` 直接回调与 `ffi_cb_keep` 均报 `LX0323`。
-- 示例 `examples/ffi_blocking_callback.lx`、回归夹具 `tests/core/ffi_blocking_callback.lx`；
+- 示例 `examples/ffi/ffi_blocking_callback.lx`、回归夹具 `tests/core/ffi_blocking_callback.lx`；
   教程 23.6/23.7；`DESIGN.md`、FFI 总稿进展；阶段 10/11 设计稿边界更新。

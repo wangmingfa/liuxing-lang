@@ -491,7 +491,7 @@ DESIGN 把 `lx_gc_blocking_enter/exit` 当成「阻塞线程不被 GC 等待」�
 - **P13 符号去重**：两个模块声明同一 symbol 只生成一份 C 声明；异签名同 symbol 必须报错；`borrow` 引用拼错/匿名形参/既 borrow 又 owned 各报错。
 - **P15 阻塞协议**：注册线程在 extern 里 `sleep`，另一线程触发 STW，断言回收在超时内完成（当前实现会挂住）。
 - **ABI 边界**：`char` 往返（值域 `0..=0x10FFFF`，不发生 UTF-8 编码）、`&str` 形参的 C 类型是 `const lx_str *`、NUL 终止视图（slice/trim 结果）传给 `strlen` 的负向例。
-- **门禁**：六条——`./scripts/test-fast.sh`、`lx check docs/tutorial/*.md docs/design/*.md --verify-output`、`lx reference --check`、`lx fmt --check core/*.lx examples/*.lx tests/core/*.lx`、`cargo fmt --check`、`! grep -rn '^AIGC:' docs/ README.md AGENTS.md .agents/ core/ examples/ tests/ crates/`（v1.1 补齐：AGENTS.md 已加入第 6 条 AIGC front-matter 检查）。
+- **门禁**：六条——`./scripts/test-fast.sh`、`lx check docs/tutorial/*.md docs/design/*.md --verify-output`、`lx reference --check`、`lx fmt --check core/*.lx $(find examples -name "*.lx" | sort) tests/core/*.lx`、`cargo fmt --check`、`! grep -rn '^AIGC:' docs/ README.md AGENTS.md .agents/ core/ examples/ tests/ crates/`（v1.1 补齐：AGENTS.md 已加入第 6 条 AIGC front-matter 检查）。
 
 ## 11. 与 TASKS.md 的关系
 

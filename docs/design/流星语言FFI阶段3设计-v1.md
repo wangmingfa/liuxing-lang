@@ -166,4 +166,4 @@ static void lx_ffi_thread_leave(int registered, int saved_blocking) {
 - **str 语义**：C 回调参数传栈/堆临时缓冲，回调返回后 C 立即覆写缓冲；lx 侧把参数存进 `Vec<str>` 返回后再打印，验证托管拷贝仍为原内容。
 - **panic 屏障**：C 调用 lx 回调，回调内 `panic("cb-boom")`，子进程应非零终止（SIGABRT），stderr 含 `panic: cb-boom`。
 - **负向**：闭包字面量作回调 `LX0323`、闭包变量作回调 `LX0323`、泛型/async 顶层函数作回调 `LX0323`；回调签名不匹配 `LX0321`；回调形参带 `borrow`/`owned` `LX0319`；`fn mut` 回调 `LX0321`；回调返回 `str`/`Ptr`/嵌套回调 `LX0321`。
-- **门禁**：六条照旧；`cargo fmt --check`、`lx check docs/tutorial/*.md docs/design/*.md --verify-output`、`lx reference --check`、`lx fmt --check core/*.lx examples/*.lx tests/core/*.lx`、AIGC 检查。
+- **门禁**：六条照旧；`cargo fmt --check`、`lx check docs/tutorial/*.md docs/design/*.md --verify-output`、`lx reference --check`、`lx fmt --check core/*.lx $(find examples -name "*.lx" | sort) tests/core/*.lx`、AIGC 检查。

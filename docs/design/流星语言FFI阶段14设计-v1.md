@@ -53,4 +53,4 @@ C 回调/日志函数）：
   - `stage14_variadic_still_rejects_containers_and_nested_callbacks`：`Vec` 与函数值仍报 `LX0331`。
 - 阶段 5 负向组的 `varargs_extra_str` 改为 `varargs_extra_vec`（保留非白名单拒绝覆盖）。
 - 教程 23.1/23.7；`DESIGN.md`、FFI 总稿进展；阶段 13 设计稿边界备注；示例
-  `examples/ffi_variadic_ptr_str.lx`、夹具 `tests/core/ffi_variadic_ptr_str.lx`。
+  `examples/ffi/ffi_variadic_ptr_str.lx`、夹具 `tests/core/ffi_variadic_ptr_str.lx`。

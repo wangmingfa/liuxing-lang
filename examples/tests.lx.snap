@@ -1,6 +1,0 @@
-# lx test 快照文件：由 `lx test --update` 生成，别手工改。
-# 每个标了 `#[snapshot]` 的测试一段，名字带模块路径。
-
-<<< prints_snapshot >>>
-snapshot line one
-42

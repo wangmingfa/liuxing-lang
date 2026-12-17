@@ -267,7 +267,7 @@ f = generic_methods[(ty, method)]        // 具体实例的方法体
 cargo test -p lx
 ./target/debug/lx check docs/tutorial/*.md docs/design/*.md --verify-output
 ./target/debug/lx reference --check
-./target/debug/lx fmt --check core/*.lx examples/*.lx tests/core/*.lx
+./target/debug/lx fmt --check core/*.lx $(find examples -name "*.lx" | sort) tests/core/*.lx
 cargo fmt --check
 ```
 

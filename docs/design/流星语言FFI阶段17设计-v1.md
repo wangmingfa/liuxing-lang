@@ -44,4 +44,4 @@
   `Vec<str>`/`&[str]` borrow 元素长度求和；C 返回 `Vec<str>` 含空串并逐元素核对深拷贝结果；
   `Vec<Vec<i32>>`/`&[Vec<i32>]` borrow 求和；C 返回嵌套 Vec 深拷贝后索引求和。
 - 教程 23.1/23.2/23.7；`DESIGN.md`、FFI 总稿进展；阶段 16 设计稿边界备注；示例
-  `examples/ffi_nested_vec.lx`、夹具 `tests/core/ffi_nested_vec.lx`。
+  `examples/ffi/ffi_nested_vec.lx`、夹具 `tests/core/ffi_nested_vec.lx`。

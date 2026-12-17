@@ -77,14 +77,14 @@ jobs:
 
       - name: 示例冒烟（覆盖 run → cc → 执行）
         run: |
-          cargo run --locked --quiet -p lx -- run examples/hello.lx
-          cargo run --locked --quiet -p lx -- run examples/iter_lazy.lx
+          cargo run --locked --quiet -p lx -- run examples/basics/hello.lx
+          cargo run --locked --quiet -p lx -- run examples/std/iter_lazy.lx
 
       - name: 丢弃豁免审计（行内 ok-to-drop）
         # 审计违规（W0123–W0126）阻断：原因非法、判据文件写豁免、豁免成片出现、
         # no-channel 缺同文件上报调用。W0121 本身仍只告警（存量清零后再转门禁）。
         run: |
-          out=$(cargo run --locked --quiet -p lx -- check core/*.lx examples/*.lx 2>&1 || true)
+          out=$(cargo run --locked --quiet -p lx -- check core/*.lx $(find examples -name "*.lx" | sort) 2>&1 || true)
           if echo "$out" | grep -qE 'W012[3-6]'; then
             echo "$out" | grep -E 'W012[3-6]'
             echo "::error::丢弃豁免审计违规"
@@ -154,7 +154,7 @@ jobs:
         continue-on-error: true
         run: |
           cargo build --locked -p lx
-          ./target/debug/lx fmt --check examples/*.lx && echo "示例源码格式规范"
+          ./target/debug/lx fmt --check $(find examples -name "*.lx" | sort) && echo "示例源码格式规范"
 
       - name: 提示
         run: echo "::notice::rustfmt 已是门禁；clippy 当前只报告、不阻断，清理完存量告警后再转门禁。"

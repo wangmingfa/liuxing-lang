@@ -2,10 +2,10 @@
 # lx.sh —— 模拟“已安装好的 lx”命令。
 #
 # 用法与正式发布一致：
-#   ./lx.sh check examples/shape.lx
-#   ./lx.sh build examples/hello.lx --c /tmp/hello.c
-#   ./lx.sh run   examples/hello.lx
-#   ./lx.sh fmt   examples/hello.lx        # 就地格式化；--check 只检查
+#   ./lx.sh check examples/types/shape.lx
+#   ./lx.sh build examples/basics/hello.lx --c /tmp/hello.c
+#   ./lx.sh run   examples/basics/hello.lx
+#   ./lx.sh fmt   examples/basics/hello.lx        # 就地格式化；--check 只检查
 #
 # 装成全局命令（软链到 PATH，之后源码更新无需重装）：
 #   ./lx.sh install        # → 落到 $CARGO_HOME/bin 或 ~/.local/bin 里的 lx

@@ -84,5 +84,5 @@ C 库处理连续数组通常接收 `(T *data, int64_t len)`，而 lx 侧自然�
   - 负向 `stage8_negative_diagnostics`：缺 `borrow`（`LX0322`）、`owned`（`LX0319`）、
     `Vec<str>` / `Vec<Vec<i32>>` / 非纯标量 struct 元素 / 返回 `Vec<i32>` / 回调形参 `Vec<i32>`
     （`LX0321`）。
-- 示例 `examples/ffi_vec_borrow.lx`、回归夹具 `tests/core/ffi_vec_borrow.lx`；教程 23.1/23.2/23.7；
+- 示例 `examples/ffi/ffi_vec_borrow.lx`、回归夹具 `tests/core/ffi_vec_borrow.lx`；教程 23.1/23.2/23.7；
   `docs/design/DESIGN.md`、`流星语言FFI设计-v1.md` 追加阶段 8 进展，阶段 7 设计稿边界更新。

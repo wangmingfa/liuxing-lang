@@ -34,4 +34,4 @@
 - `crates/lx/tests/ffi.rs` 新增 `stage19_variadic_callback_extra_args`（FFI 共 65 例）：
   C 侧 `va_arg` 取函数指针调用（顶层 fn、extern fn、闭包三种形态），以及一次变参传两个回调。
 - 教程 23.1/23.7；`DESIGN.md`、FFI 总稿进展；阶段 18 边界备注；示例
-  `examples/ffi_variadic_callback.lx`、夹具 `tests/core/ffi_variadic_callback.lx`。
+  `examples/ffi/ffi_variadic_callback.lx`、夹具 `tests/core/ffi_variadic_callback.lx`。

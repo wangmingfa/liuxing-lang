@@ -274,14 +274,6 @@ fn sum_all(v: &Vec<i64>): i64 {
     s
 }
 
-
-
-
-
-
-
-
-
 // ---- Stats 操作 ----
 
 fn stats_new(): Stats {
@@ -328,10 +320,6 @@ async fn async_sum(v: &Vec<i64>): i64 {
     }
     s
 }
-
-
-
-
 
 fn defer_inc(): i64 {
     1

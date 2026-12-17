@@ -84,7 +84,7 @@
   ./scripts/test-fast.sh                          # 单元 + 集成测试（快轮：并行跑，CI 仍跑标准 cargo test）
   ./target/debug/lx check docs/tutorial/*.md docs/design/*.md --verify-output
   ./target/debug/lx reference --check
-  ./target/debug/lx fmt --check core/*.lx examples/*.lx tests/core/*.lx
+  ./target/debug/lx fmt --check core/*.lx $(find examples -name "*.lx" | sort) tests/core/*.lx
   cargo fmt --check
   ! grep -rn '^AIGC:' docs/ README.md AGENTS.md .agents/ core/ examples/ tests/ crates/
 
@@ -132,7 +132,7 @@
 ./scripts/test-fast.sh                                        # 单元 + 集成测试（快轮；标准版 cargo test -p lx 由 CI 跑）
 ./target/debug/lx check docs/tutorial/*.md docs/design/*.md --verify-output    # 文档代码块与行尾输出注释（教程 + 设计稿）
 ./target/debug/lx reference --check                          # 22 章 Reference 与 core/sema 源码一致（改了 API 要重跑生成器）
-./target/debug/lx fmt --check core/*.lx examples/*.lx tests/core/*.lx
+./target/debug/lx fmt --check core/*.lx $(find examples -name "*.lx" | sort) tests/core/*.lx
 cargo fmt --check
 ! grep -rn '^AIGC:' docs/ README.md AGENTS.md .agents/ core/ examples/ tests/ crates/
                                                               # 项目文件里不许有自动注入的 AIGC front-matter（见下节；有输出就是脏）
@@ -204,8 +204,8 @@ CC=gcc-14 ./target/debug/lx check docs/tutorial/*.md docs/design/*.md --verify-o
   - 修了行为（即使对外签名没变，比如 `break` 不再被 `match` 的 `switch` 抢走）。
 - **落到哪**：`docs/tutorial/` 对应章节（按主题找已有小节，别新建平行章节）；
   CLI 用法清单同步 `README.md`；语法总览类改动看 `docs/tutorial/02.syntax.md`；
-  新语法的 example 与 tests 放仓库根的 `examples/` 与 `tests/core/`（命名跟特性走，
-  别塞进别人的文件里）。
+  新语法的 example 与 tests 放仓库根的 `examples/<主题>/` 与 `tests/core/`（命名跟特性走，
+  别塞进别人的文件里；目录规则见下节「examples/ 目录规范」）。
 - **门禁不替你兜底**：`lx check docs/tutorial/*.md --verify-output` 只校验**已有**教程
   里的代码块能编译、能跑完、行尾输出对得上（跑不通算失败，不再降级成「跳过」；
   故意演示 panic 的块要写 `should-panic`）——**防的是「文档坏了」，不是「文档滞后」**。
@@ -214,8 +214,22 @@ CC=gcc-14 ./target/debug/lx check docs/tutorial/*.md docs/design/*.md --verify-o
   「教程 X.Y 同步」；`.agents/TASKS.md` 归档那行也要带上，这是别人核对完成度的依据。
 - **改完自验**：`lx check docs/tutorial/*.md --verify-output` 跑绿，且新增的教程代码块
   真的写了新特性、跑得出输出——不是空壳占位；新语法的 example 能 `lx run` 跑通、
-  tests 回归输出逐行对得上，`lx fmt --check core/*.lx examples/*.lx tests/core/*.lx`
+  tests 回归输出逐行对得上，`lx fmt --check core/*.lx $(find examples -name "*.lx" | sort) tests/core/*.lx`
   不红（example/tests 也是格式门禁的覆盖范围）。
+
+## examples/ 目录规范
+
+`examples/` 是用户侧可运行的演示入口，顶层不再堆单文件。新增或修改示例必须遵守：
+
+- **顶层只放主题目录和 5 个特殊目录**，禁止在 `examples/` 根目录新建 `.lx` / `.snap` 文件。
+  - 主题目录固定为 10 个：`basics/`（基础语法与控制流）、`types/`（结构体/枚举/泛型/trait/impl/别名）、`std/`（标准库与集合/IO/迭代器）、`errors/`（Option/Result/catch/or/defer/errdefer/panic）、`memory/`（所有权/借用/drop/close/GC）、`async/`（async/spawn/task_group/future/race/sleep/timeout）、`ffi/`、`json/`、`dsl/`、`tooling/`（测试与工具链用法）。
+  - 特殊目录保持现状：`bench/`（压测）、`deps/`（多层依赖包）、`failing/`（故意失败用例）、`multi_bin/`（多入口包）、`multi_file/`（多文件模块）。只有工程结构/压测/失败夹具可建独立目录，普通单功能演示禁止建独立目录；新增主题或特殊目录要先改本节。
+- **单文件示例**：路径 `examples/<主题>/<特性>.lx`，文件名全小写 `snake_case`，直接描述特性（不要用 `demo`/`example`/`test`/`stageN` 这类前后缀）。一个文件只演示一个特性，同特性多个场景在文件内用函数分节，不按场景拆多个近似文件。文件顶部注释写明演示内容和运行方式。
+- **回归配套**：新增/修改特性示例时同步补 `tests/core/<特性>.lx`（名称尽量同名），需要逐行输出断言的加入 `core_std` expectation；教程、设计稿、README 里的示例路径同一笔提交更新。
+- **快照**：`<源文件>.snap` 必须与源文件同目录，由 `lx test <文件> --update` 生成，不手改、不放到别处。
+- **多文件/包示例**：放独立目录（`examples/<主题>/<项目名>/`，包示例必须带 `lx.toml`），入口沿用 `main.lx` / `lib.lx`，不能拆成多个顶层单文件。
+- **格式门禁递归覆盖**：`examples/` 已按主题分层，格式检查用
+  `lx fmt --check core/*.lx $(find examples -name "*.lx" | sort) tests/core/*.lx`（`lx fmt` 不接受目录参数），不要再写 `examples/*.lx`。
 
 ## 项目文件里不许出现 AIGC 标识块
 

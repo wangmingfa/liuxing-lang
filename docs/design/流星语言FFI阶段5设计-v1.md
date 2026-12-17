@@ -91,5 +91,5 @@
 - 集成测试 `crates/lx/tests/ffi.rs`：新增阶段 5 正向 3 例（变参 C 函数含 `f64` 变参、
   泛型顶层函数 + `fn mut` 回调、`extern type` 泛型与嵌套标记）与负向 12 例（`LX0330`/`LX0331`/
   `LX0210`/`LX0238`/`LX0328`/`LX0323`/`LX0321`/`LX0249`）；阶段 3 原 `cb_generic`/`cb_fn_mut` 负例随支持移除。
-- 示例 `examples/ffi_stage5.lx`、回归夹具 `tests/core/ffi_stage5.lx`；教程 23.1/23.3/23.6/23.7 同步；
+- 示例 `examples/ffi/ffi_stage5.lx`、回归夹具 `tests/core/ffi_stage5.lx`；教程 23.1/23.3/23.6/23.7 同步；
   `docs/design/DESIGN.md` 与 `流星语言FFI设计-v1.md` 追加阶段 5 进展。

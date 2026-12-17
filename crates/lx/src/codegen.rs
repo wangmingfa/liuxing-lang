@@ -27348,7 +27348,7 @@ fn main() {
 
     // `repeat` 是原语层的内建方法（一次分配 + memcpy，O(n)）；core/str.lx 不写同名
     // impl。回归点：一旦 core 里又出现 `fn repeat`，impl 会盖住内建方法，退化成
-    // n 次拼接的 O(n²) 分配风暴（examples/gc_medium.lx 曾因 20000 次 repeat 跑 30s 无输出）。
+    // n 次拼接的 O(n²) 分配风暴（examples/memory/gc_medium.lx 曾因 20000 次 repeat 跑 30s 无输出）。
     #[test]
     fn str_repeat_uses_runtime_primitive_not_core_impl() {
         let (c, d) = gen_c(

@@ -234,7 +234,7 @@ s.byte_at(i: usize): Option<u8>     // 等价于 get，只是名字更明确
 
 **推荐改成 `Vec<char>`**。前提是决策一选 B（`char` 已能装码点）。改动点：
 - `core/str.lx` 的 `chars()` 返回类型改 `Vec<char>`，`core_utf8_decode` 返回的 `u32` 转 `char` 时用 `as`（同宽重解释，见 §6.2 的 `as` 口径）
-- `tests/core/str_core.lx` 与 `examples/string_parse.lx` 的输出会变——`println(cs[0])` 从打 `20013` 变成打 `中`。这是**期望的**语义改进，测试期望值要跟着改
+- `tests/core/str_core.lx` 与 `examples/std/string_parse.lx` 的输出会变——`println(cs[0])` 从打 `20013` 变成打 `中`。这是**期望的**语义改进，测试期望值要跟着改
 
 同理 `to_bytes()` 返回 `Vec<u32>` 改 `Vec<u8>`（注释里自己都写着「接口早于 `u8` 落地，先不改签名」，现在改）。
 
@@ -374,7 +374,7 @@ s.byte_at(i: usize): Option<u8>     // 等价于 get，只是名字更明确
 
 **推荐新增 `b'x'`**：lexer 在 `char_lit()` 前加一个分支，看到 `b'` 就按字节解析（只允许 0x00-0x7F 的单字节或 `\xNN` 转义），`Tok::Byte(u8)`，`ExprKind::Byte(u8)`，类型 `Ty::Int(U8)`。
 
-按仓库规矩，新增语法要同时落 `examples/byte_literal.lx` + `tests/core/byte_literal.lx`。
+按仓库规矩，新增语法要同时落 `examples/basics/byte_literal.lx` + `tests/core/byte_literal.lx`。
 
 影响面：`core/str.lx` 里 `'\n'` 比较 1 处、`core_is_ws` 的 4 个字符常量 4 处、`core_fold_byte` 2 处（`'a'`/`'z'`/`'A'`/`'Z'` 4 个），合计约 9 处要改成 `b'x'`。
 
@@ -383,11 +383,11 @@ s.byte_at(i: usize): Option<u8>     // 等价于 get，只是名字更明确
 | 文件 | 改动 |
 | --- | --- |
 | `tests/core/str_core.lx` | `chars()` 输出从数字变字符（第 97 行附近）；`len_chars()` 不变 |
-| `examples/string_parse.lx` | 同上 |
+| `examples/std/string_parse.lx` | 同上 |
 | `crates/lx/tests/core_std.rs` | 期望输出跟着改 |
 | 新增 `tests/core/unicode_str.lx` | 覆盖：`'中' as u32` = 20013、`"中文abc".len()` = 9、`len_chars()` = 5、`chars()` 长度 5、`from_chars` 往返、`char_at`、`trim` 去全角空格、`to_upper`/`to_lower` 非 ASCII |
-| 新增 `examples/unicode_str.lx` | 精简版，8-10 行输出 |
-| 新增 `tests/core/byte_literal.lx` + `examples/byte_literal.lx` | `b'x'` 语法 |
+| 新增 `examples/std/unicode_str.lx` | 精简版，8-10 行输出 |
+| 新增 `tests/core/byte_literal.lx` + `examples/basics/byte_literal.lx` | `b'x'` 语法 |
 | `crates/lx/tests/` 里所有断言 `s[i]` 生成 `lx_str_at` 且返回 char 的用例 | 改断言类型 |
 | `crates/lx/tests/int_widths.rs` | `char as u8` 从放行改报错，负例要加 |
 

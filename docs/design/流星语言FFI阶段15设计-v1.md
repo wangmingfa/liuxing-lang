@@ -26,4 +26,4 @@
   （FFI 套件共 62 例）：extern 返回/按值接收 `Holder { tag, ptr }`、lx 侧构造并返回、
   `Vec<Holder>` borrow 元素数组、回调参数/返回、`null` 指针字段。
 - 教程 23.1 结构体白名单；`DESIGN.md`、FFI 总稿进展；阶段 14 设计稿边界备注；示例
-  `examples/ffi_struct_ptr_fields.lx`、夹具 `tests/core/ffi_struct_ptr_fields.lx`。
+  `examples/ffi/ffi_struct_ptr_fields.lx`、夹具 `tests/core/ffi_struct_ptr_fields.lx`。

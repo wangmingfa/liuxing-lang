@@ -542,7 +542,7 @@ lx_frame_reset(base_water);                /* release：强制归零，自愈 */
 阶段 1 实测（2026-12-13）：
 
 - 进链的都是聚合量，本来就在内存里；`-O1` 下 defer 闭包调用 200M 次，阶段 0 的基线 3.49–3.64 s → 3.61–3.72 s（约 +4%，与阶段 0 引入闭包那笔同量级），没有额外可观测代价。
-- **`examples/` 的 md5 对照不再是可靠门禁**：`lx build --emit-c` 的输出依赖哈希迭代顺序（同一份二进制连跑两次，`examples/race.lx` 的生成 C md5 就不同——多个 `lx_*_poll` 的发射顺序会变）。所以门禁改成**行为等价**：75 个 example 用旧/新 codegen 各自生成 C、`cc -O1` 编译、跑，比对 stdout + 退出码 → 74 个完全一致；`spawn_blocking_storm` 当时报了一条偶发 SIGSEGV（旧二进制 5 次里也崩 1 次，与新改动无关，不崩时输出 md5 相同）；后经查明就是 `lx_task_group_task_done` 读已释放句柄那个既有缺陷（origin/main `7c1b132` 已修），合并后 -O1/-O2 各跑 20 次零崩溃、输出 md5 相同。
+- **`examples/` 的 md5 对照不再是可靠门禁**：`lx build --emit-c` 的输出依赖哈希迭代顺序（同一份二进制连跑两次，`examples/async/race.lx` 的生成 C md5 就不同——多个 `lx_*_poll` 的发射顺序会变）。所以门禁改成**行为等价**：75 个 example 用旧/新 codegen 各自生成 C、`cc -O1` 编译、跑，比对 stdout + 退出码 → 74 个完全一致；`spawn_blocking_storm` 当时报了一条偶发 SIGSEGV（旧二进制 5 次里也崩 1 次，与新改动无关，不崩时输出 md5 相同）；后经查明就是 `lx_task_group_task_done` 读已释放句柄那个既有缺陷（origin/main `7c1b132` 已修），合并后 -O1/-O2 各跑 20 次零崩溃、输出 md5 相同。
 
 ### 7.4 ABI
 
@@ -616,7 +616,7 @@ fn run_at(fixture: &str, opt: &str) -> (String, i32) { /* CC=<wrapper> lx run */
 
 **已知边界（既有缺陷，非阶段 2 引入）**：`match` 分支块发射成 `__extension__({ lx_gc_scope_push(); … })`，没有独立的 `lx_unwind_frame` push + `setjmp`。分支体里 panic 会 `longjmp` 越过这个作用域块，该分支内的 `defer` 不执行（实测 `02c4379` 与阶段 2 二进制都只输出 `panic: boom`，两种二进制行为一致）。修它要么给分支块独立帧，要么把 `match` 的分支体改成块语句，都属阶段 3 之后的活；`unwind_scalar_match.lx` 已改写绕开这个形状。
 
-**另一条与本题无关的旧瑕疵**：`emit-c` 的 poll 段顺序不确定——`poll_cache` 是 `std::collections::HashMap`，同一份二进制连跑两次生成的 C 也不同（`examples/race.lx` 连跑 8 次 8 个 md5，差异全在 `lx_*_poll` 的前置声明与定义顺序）。所以任何逐字节比对门禁都必须先把 poll 段排序规范化，md5 判等报废。已记入 `.agents/TASKS.md` 的 P2。
+**另一条与本题无关的旧瑕疵**：`emit-c` 的 poll 段顺序不确定——`poll_cache` 是 `std::collections::HashMap`，同一份二进制连跑两次生成的 C 也不同（`examples/async/race.lx` 连跑 8 次 8 个 md5，差异全在 `lx_*_poll` 的前置声明与定义顺序）。所以任何逐字节比对门禁都必须先把 poll 段排序规范化，md5 判等报废。已记入 `.agents/TASKS.md` 的 P2。
 
 
 ### 9.2 阶段 3 落地记录（2026-12-14）
@@ -658,11 +658,11 @@ fn run_at(fixture: &str, opt: &str) -> (String, i32) { /* CC=<wrapper> lx run */
 
 | 样本 | 形状 | 改前 | 改后 | 差 |
 | --- | --- | --- | --- | --- |
-| `examples/timeout.lx` | 递归 | 150 | 113 | -37 |
-| `examples/collections_iter.lx` | 循环 + 早退 | 150 | 109 | -41 |
-| `examples/result.lx` | 嵌套错误处理（`?` + `match`，本语言无 `try/catch`） | 147 | 110 | -37 |
-| `examples/defer.lx` | `defer` | 148 | 110 | -38 |
-| `examples/task_group_await.lx` | task group + await | 175 | 138 | -37 |
+| `examples/async/timeout.lx` | 递归 | 150 | 113 | -37 |
+| `examples/std/collections_iter.lx` | 循环 + 早退 | 150 | 109 | -41 |
+| `examples/errors/result.lx` | 嵌套错误处理（`?` + `match`，本语言无 `try/catch`） | 147 | 110 | -37 |
+| `examples/errors/defer.lx` | `defer` | 148 | 110 | -38 |
+| `examples/async/task_group_await.lx` | task group + await | 175 | 138 | -37 |
 
 绝对值虚高（每份文件都包含 core/std 全量实例化，约 150 处），所以只有**同一非平台的编译器前后 delta** 有意义；上表的 `-37 ~ -41` 就是“每份文件里那几十个空帧块”的规模，而不是编译器自己的体积变化。
 
@@ -717,12 +717,12 @@ fn run_at(fixture: &str, opt: &str) -> (String, i32) { /* CC=<wrapper> lx run */
 
 | 样本 | 改前 | 改后 | 差 |
 | --- | --- | --- | --- |
-| `examples/timeout.lx` | 113 | 63 | -50 |
-| `examples/collections_iter.lx` | 109 | 57 | -52 |
-| `examples/result.lx` | 110 | 59 | -51 |
-| `examples/defer.lx` | 110 | 59 | -51 |
-| `examples/panic_unwind.lx` | 111 | 60 | -51 |
-| `examples/hello.lx` | 107 | 57 | -50 |
+| `examples/async/timeout.lx` | 113 | 63 | -50 |
+| `examples/std/collections_iter.lx` | 109 | 57 | -52 |
+| `examples/errors/result.lx` | 110 | 59 | -51 |
+| `examples/errors/defer.lx` | 110 | 59 | -51 |
+| `examples/errors/panic_unwind.lx` | 111 | 60 | -51 |
+| `examples/basics/hello.lx` | 107 | 57 | -50 |
 
 每份文件都含 core/std 全量实例化（约 110 处），所以绝对值虚高，只有同一基底的 delta 有意义：**每个函数稳定省掉约 50 处降落垫**，剩下的 57 左右是「每函数一个 `_lx_fn` 降落垫」加上排除区（语句表达式 / `poll` / 任务体 / `LX_GUARD` / `catch` 边界）。
 

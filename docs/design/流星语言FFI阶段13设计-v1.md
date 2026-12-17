@@ -55,4 +55,4 @@
     仍报 `LX0321`。
 - 阶段 3 负向组的 `cb_ret_ptr` 改为 `cb_ret_vec`（保留非 `Ptr` 返回拒绝覆盖）。
 - 教程 23.6/23.7；`DESIGN.md`、FFI 总稿进展；阶段 11/12 设计稿边界备注；示例
-  `examples/ffi_ptr_callback_return.lx`、夹具 `tests/core/ffi_ptr_callback_return.lx`。
+  `examples/ffi/ffi_ptr_callback_return.lx`、夹具 `tests/core/ffi_ptr_callback_return.lx`。

@@ -49,4 +49,4 @@ Future”）。本阶段让适配器**在 C 调用期间同步驱动 async Futur
   保活后经 C 全局跨调用、`yield_now().await` 两次循环 poll 后返回；删除阶段 3/6/12 的
   async 负向用例（改为正向覆盖）。
 - 教程 23.6/23.7；`DESIGN.md`、FFI 总稿进展；阶段 12/15 设计稿边界备注；示例
-  `examples/ffi_async_callback.lx`、夹具 `tests/core/ffi_async_callback.lx`。
+  `examples/ffi/ffi_async_callback.lx`、夹具 `tests/core/ffi_async_callback.lx`。

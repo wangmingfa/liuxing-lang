@@ -102,7 +102,7 @@ C 库常见注册模式 `register(cb, void *userdata)`：C 保存回调指针和
     带 userdata 令牌的回调仍返回正确结果。
   - 负向 `stage7_negative_diagnostics`：`LX0332`（非句柄）、`LX0210`（arity）、`LX0201`
     （release 后再取）、`LX0321`（保活闭包漏写 userdata 形参、签名不一致）。
-- 示例 `examples/ffi_callback_userdata.lx`、回归夹具 `tests/core/ffi_callback_userdata.lx`；
+- 示例 `examples/ffi/ffi_callback_userdata.lx`、回归夹具 `tests/core/ffi_callback_userdata.lx`；
   教程 23.6 新增「保活回调的 C `void *userdata`：`ffi_cb_userdata`」小节并更新 23.7 边界；
   `docs/design/DESIGN.md`、`流星语言FFI设计-v1.md` 追加阶段 7 进展；
   阶段 6 设计稿的 userdata 边界注明已由阶段 7 补齐。

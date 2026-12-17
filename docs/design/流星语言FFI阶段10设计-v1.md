@@ -76,5 +76,5 @@
   - 失败 `stage10_vec_return_invalid_view_aborts`：`data = NULL, len = 2` 触发 panic 终止。
   - 负向 `stage10_negative_diagnostics`：`Vec<str>`、`Vec<Vec<i32>>`、非纯标量 struct 元素、
     回调返回 `Vec<i32>` 均报 `LX0321`。
-- 示例 `examples/ffi_vec_return.lx`、回归夹具 `tests/core/ffi_vec_return.lx`；教程 23.1/23.2/23.7；
+- 示例 `examples/ffi/ffi_vec_return.lx`、回归夹具 `tests/core/ffi_vec_return.lx`；教程 23.1/23.2/23.7；
   `docs/design/DESIGN.md`、`流星语言FFI设计-v1.md` 追加阶段 10 进展，阶段 8/9 设计稿边界更新。

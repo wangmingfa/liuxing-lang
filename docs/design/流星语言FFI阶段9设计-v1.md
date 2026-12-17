@@ -85,6 +85,6 @@ lx 函数习惯用 `&[T]` / `&mut [T]` 表示借用一段连续元素，阶段 8
     回调 lx 闭包，回调内制造 GC 压力，底层 Vec 缓冲保持存活且求和正确。
   - 负向 `stage9_negative_diagnostics`：缺 `borrow`（`LX0322`）、`owned`（`LX0319`）、
     `&[str]`/`&[Vec<i32>]` 元素、返回 `&[i32]`、回调形参 `&[i32]`（`LX0321`）。
-- 示例 `examples/ffi_slice_borrow.lx`、回归夹具 `tests/core/ffi_slice_borrow.lx`；教程
+- 示例 `examples/ffi/ffi_slice_borrow.lx`、回归夹具 `tests/core/ffi_slice_borrow.lx`；教程
   23.1/23.2/23.7；`docs/design/DESIGN.md`、`流星语言FFI设计-v1.md` 追加阶段 9 进展，阶段 8
   设计稿边界更新。

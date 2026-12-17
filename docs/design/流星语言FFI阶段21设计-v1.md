@@ -43,5 +43,5 @@
 - `crates/lx/tests/ffi.rs` 新增 `stage21_callback_container_params`（FFI 共 67 例）：覆盖
   顶层 fn `Vec<i32>`、闭包捕获 `&[i32]`、顶层 fn `&mut [i32]` 原地修改回写、`ffi_cb_keep`
   跨调用保活回调的 `Vec<i32>` 形参；阶段 3/8/9 负向用例改为更深嵌套仍报 `LX0321`。
-- 教程 23.6/23.7；`DESIGN.md`、FFI 总稿进展；示例 `examples/ffi_callback_containers.lx`、
+- 教程 23.6/23.7；`DESIGN.md`、FFI 总稿进展；示例 `examples/ffi/ffi_callback_containers.lx`、
   夹具 `tests/core/ffi_callback_containers.lx`。

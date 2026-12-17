@@ -64,6 +64,6 @@
   - `stage11_c_returned_fn_pointer_wrapped_by_ffi_cb_keep`：`ffi_cb_keep(get_fn())` 句柄存进 C
     全局回调、制造 GC 压力（阈值 4096）后跨调用再次调用、清理并释放；同时覆盖
     `ffi_cb_keep(get_mut_op())` 作为 `fn mut` 回调句柄传给 extern。
-- 示例 `examples/ffi_fn_pointer_boundaries.lx`、回归夹具
+- 示例 `examples/ffi/ffi_fn_pointer_boundaries.lx`、回归夹具
   `tests/core/ffi_fn_pointer_boundaries.lx`；教程 23.1/23.6/23.7；`DESIGN.md`、FFI 总稿进展；
   阶段 10 设计稿边界更新（阶段 5 历史设计稿保留当时口径）。

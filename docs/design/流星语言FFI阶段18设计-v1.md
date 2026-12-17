@@ -33,4 +33,4 @@
   `sum_pairs(2, p1, p2)` 经 `va_list` 读取两个 `Pair` 按字段加权求和；零个额外实参；
   内联结构体字面量作额外实参。
 - 教程 23.1/23.7；`DESIGN.md`、FFI 总稿进展；阶段 14/17 边界备注；示例
-  `examples/ffi_variadic_struct.lx`、夹具 `tests/core/ffi_variadic_struct.lx`。
+  `examples/ffi/ffi_variadic_struct.lx`、夹具 `tests/core/ffi_variadic_struct.lx`。

@@ -656,13 +656,22 @@ mod tests {
     #[test]
     fn examples_stay_valid_and_idempotent() {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples");
+        fn collect_lx(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir)
+                .expect("examples 目录")
+                .filter_map(|e| e.ok())
+            {
+                let p = e.path();
+                if p.is_dir() {
+                    collect_lx(&p, out);
+                } else if p.extension().map(|x| x == "lx").unwrap_or(false) {
+                    out.push(p);
+                }
+            }
+        }
         let mut checked = 0usize;
-        let mut entries: Vec<_> = std::fs::read_dir(dir)
-            .expect("examples 目录")
-            .filter_map(|e| e.ok())
-            .map(|e| e.path())
-            .filter(|p| p.extension().map(|x| x == "lx").unwrap_or(false))
-            .collect();
+        let mut entries: Vec<_> = Vec::new();
+        collect_lx(std::path::Path::new(dir), &mut entries);
         entries.sort();
         for p in entries {
             let src = std::fs::read_to_string(&p).expect("读取示例");
@@ -681,7 +690,12 @@ mod tests {
     fn formatting_examples_keeps_them_valid() {
         // 抽样验证：格式化不会引入诊断。用语义干净的示例做断言。
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples");
-        for name in ["hello.lx", "closures.lx", "strings.lx", "iterators.lx"] {
+        for name in [
+            "basics/hello.lx",
+            "basics/closures.lx",
+            "std/strings.lx",
+            "std/iterators.lx",
+        ] {
             let p = std::path::Path::new(dir).join(name);
             let Ok(src) = std::fs::read_to_string(&p) else {
                 continue;

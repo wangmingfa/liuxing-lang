@@ -112,7 +112,7 @@ fn poll_prototypes_emit_in_lexical_order() {
 /// 仓库里的 race 例子（多个 async fn + 两个 race 站点）两次生成也必须一致。
 #[test]
 fn race_example_is_deterministic() {
-    let entry = repo_root().join("examples").join("race.lx");
+    let entry = repo_root().join("examples").join("async").join("race.lx");
     let dir = std::env::temp_dir().join(format!("lx-codegen-det-race-{}", std::process::id()));
     fs::create_dir_all(&dir).expect("建临时目录失败");
     let mut texts = Vec::new();

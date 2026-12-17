@@ -75,14 +75,14 @@ npx --yes @vscode/vsce publish --no-dependencies
 cd extensions/tree-sitter-lx && tree-sitter test          # 语料全绿
 grep -c 'ERROR\|MISSING' test/corpus/*.txt                # 期望树里不该有 ERROR
 cd .. && node vscode-lx/test/smoke.js                     # 扩展协议冒烟
-cd .. && ./lx.sh fmt --check examples/*.lx                # 示例格式零差异
+cd .. && ./lx.sh fmt --check $(find examples -name "*.lx" | sort)  # 示例格式零差异
 ```
 
 再确认 `extension.toml` 的 `rev` 与公开 grammar 仓库 HEAD 一致，两份 README 里的安装命令能直接复制运行。
 
 ## 已知语法限制
 
-Tree-sitter 语法已补齐绝大多数构造（`tree-sitter parse examples/*.lx`：191 个示例里
+Tree-sitter 语法已补齐绝大多数构造（`tree-sitter parse $(find examples -name "*.lx")`：示例文件里
 182 个零 `ERROR`；语料 31 条全绿）。已补：`@` 路径、属性（`#[test]`/`#[derive]`/
 `#[ffi(…, borrow = […])]`）、`extern fn`/`async fn`/`.await`/`spawn` 前缀调用/
 `task_group { … }` 块调用、`extern type`、`type` 别名、trait 关联类型、泛型 `impl<T>`、

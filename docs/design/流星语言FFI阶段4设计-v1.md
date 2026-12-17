@@ -95,6 +95,6 @@ extern fn open(p: Ptr<FILE>): Ptr<Conn>;
 - 集成测试 `crates/lx/tests/ffi.rs` 新增阶段 4 正向 5 例（extern type/null/Ptr 转换、str 返回、
   C 返回函数指针、闭包回调、手工线程 API）与负向 7 例（LX0328/0316/0231/0329/0221/0235/0321），
   并更新原负向用例中已放行的闭包回调和 fn 返回项。
-- 示例 `examples/ffi_opaque.lx`、回归夹具 `tests/core/ffi_stage4.lx`；教程 23.2/23.3/23.6/23.7 同步。
+- 示例 `examples/ffi/ffi_opaque.lx`、回归夹具 `tests/core/ffi_stage4.lx`；教程 23.2/23.3/23.6/23.7 同步。
 - 仍未做：泛型顶层函数/`async`/`blocking`/`fn mut` 回调、闭包回调异步保活与并发槽隔离、
   变参 C 函数、`Ptr` 算术/解引用、`extern type` 泛型参数、自动字符串/容器映射。

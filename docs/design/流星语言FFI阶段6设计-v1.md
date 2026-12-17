@@ -137,5 +137,5 @@
   - 负向：`LX0332`（非回调、release 非句柄、`FfiCallback<i32>`）、`LX0210`（arity）、`LX0323`
     （async/泛型顶层函数）、`LX0201`（重复 release 移动）、`LX0321`（句柄签名不匹配）、`LX0238`
     （类型实参个数）、`LX0211`（句柄当普通 fn 值传参）。
-- 示例 `examples/ffi_callback_keep.lx`、回归夹具 `tests/core/ffi_callback_keep.lx`；教程 23.6/23.7 同步；
+- 示例 `examples/ffi/ffi_callback_keep.lx`、回归夹具 `tests/core/ffi_callback_keep.lx`；教程 23.6/23.7 同步；
   `docs/design/DESIGN.md` 与 `流星语言FFI设计-v1.md` 追加阶段 6 进展。

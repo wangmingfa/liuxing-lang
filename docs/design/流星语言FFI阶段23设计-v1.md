@@ -28,5 +28,5 @@
 
 - `crates/lx/tests/ffi.rs` 新增 `stage23_nested_scalar_struct_fields`（FFI 共 69 例）：
   覆盖嵌套 struct 来自 C 返回、按值传参求和、回调形参/返回按值搬运。
-- 教程 23.1/23.7；`DESIGN.md`、FFI 总稿进展；示例 `examples/ffi_nested_struct.lx`、
+- 教程 23.1/23.7；`DESIGN.md`、FFI 总稿进展；示例 `examples/ffi/ffi_nested_struct.lx`、
   夹具 `tests/core/ffi_nested_struct.lx`。

@@ -37,5 +37,5 @@
   覆盖顶层 fn、捕获闭包、`ffi_cb_keep` 跨调用保活回调返回 `str`，以及 C 返回函数指针
   返回 `const char*` 经 trampoline 转成 lx `str`；阶段 3/13 负向 `cb_ret_str`/`cfn_ret_str`
   改为 `&str` 返回仍报 `LX0321`。
-- 教程 23.6/23.7；`DESIGN.md`、FFI 总稿进展；示例 `examples/ffi_callback_str_return.lx`、
+- 教程 23.6/23.7；`DESIGN.md`、FFI 总稿进展；示例 `examples/ffi/ffi_callback_str_return.lx`、
   夹具 `tests/core/ffi_callback_str_return.lx`。
