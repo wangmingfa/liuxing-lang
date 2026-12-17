@@ -51,6 +51,10 @@ pub struct Renamer {
     pkg_deps: Vec<String>,
     /// C15：所有依赖包的键前缀，用来算当前模块的包边界
     pkg_prefixes: Vec<String>,
+    /// 顶层 `const` 键 -> (声明所在模块, 初值表达式)，用于解析 JSON 对象模式的常量键
+    const_defs: HashMap<String, (Vec<String>, Expr)>,
+    /// 能编译期求成字符串的 `const` 键 -> 字符串值
+    const_str_vals: HashMap<String, String>,
 }
 
 /// 改写整个程序：返回摊平 + 改名后的项列表。
@@ -68,11 +72,14 @@ pub fn rename_program(prog: &Program) -> Program {
         uses: HashMap::new(),
         pkg_deps: prog.pkg_deps.clone(),
         pkg_prefixes: prog.pkg_prefixes.clone(),
+        const_defs: HashMap::new(),
+        const_str_vals: HashMap::new(),
     };
     let mut base = Vec::new();
     r.collect(&prog.items, &mut base);
     r.collect_uses(&prog.items, &mut base);
     r.collect_alias_defs(&prog.items, &mut base);
+    r.resolve_const_strs();
 
     let mut out = Vec::new();
     let mut base = Vec::new();
@@ -103,7 +110,9 @@ impl Renamer {
                     self.aliases.insert(key(base, &t.name));
                 }
                 Item::Const(c) => {
-                    self.consts.insert(key(base, &c.name));
+                    let k = key(base, &c.name);
+                    self.consts.insert(k.clone());
+                    self.const_defs.insert(k, (base.clone(), c.value.clone()));
                 }
                 Item::GlobalLet(g) => {
                     self.globals.insert(key(base, &g.name));
@@ -181,6 +190,58 @@ impl Renamer {
         self.alias_active.remove(k);
         self.alias_bodies.insert(k.to_string(), t.clone());
         Some(t)
+    }
+
+    fn resolve_const_strs(&mut self) {
+        let keys: Vec<String> = self.const_defs.keys().cloned().collect();
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for k in &keys {
+                if self.const_str_vals.contains_key(k) {
+                    continue;
+                }
+                let Some((ctx, e)) = self.const_defs.get(k).cloned() else {
+                    continue;
+                };
+                let mut stack = vec![k.clone()];
+                if let Some(v) = self.eval_const_str(&e, &ctx, &mut stack) {
+                    self.const_str_vals.insert(k.clone(), v);
+                    changed = true;
+                }
+            }
+        }
+    }
+
+    fn eval_const_str(&self, e: &Expr, ctx: &[String], stack: &mut Vec<String>) -> Option<String> {
+        match &e.kind {
+            ExprKind::Str(s) => Some(s.clone()),
+            ExprKind::Group(inner) => self.eval_const_str(inner, ctx, stack),
+            ExprKind::Binary {
+                op: BinOp::Add,
+                lhs,
+                rhs,
+            } => {
+                let a = self.eval_const_str(lhs, ctx, stack)?;
+                let b = self.eval_const_str(rhs, ctx, stack)?;
+                Some(a + &b)
+            }
+            ExprKind::Path(p) => {
+                let k = self.resolve(ctx, p)?;
+                if stack.iter().any(|x| x == &k) {
+                    return None;
+                }
+                if let Some(v) = self.const_str_vals.get(&k) {
+                    return Some(v.clone());
+                }
+                let (dctx, de) = self.const_defs.get(&k)?.clone();
+                stack.push(k);
+                let r = self.eval_const_str(&de, &dctx, stack);
+                stack.pop();
+                r
+            }
+            _ => None,
+        }
     }
 
     // ---- 解析 -----------------------------------------------------------
@@ -552,7 +613,14 @@ impl Renamer {
                 }
             }
             Pat::JsonObject { fields, .. } => {
-                for (_, _, x) in fields {
+                for (key, _, x) in fields.iter_mut() {
+                    if let JsonPatKey::Path(path, _) = key {
+                        if let Some(k) = self.resolve(base, path) {
+                            if let Some(v) = self.const_str_vals.get(&k) {
+                                *key = JsonPatKey::Str(v.clone());
+                            }
+                        }
+                    }
                     self.rewrite_pat(x, base, scopes);
                 }
             }

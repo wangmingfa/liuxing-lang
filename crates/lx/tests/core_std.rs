@@ -2380,8 +2380,9 @@ null
 object
 with-rest
 2
-with-rest
+exact
 1
+2
 with-rest
 7
 no-match
@@ -2390,7 +2391,8 @@ exact
 2
 strict
 7
-strict-no
+strict
+1
 strict
 2
 guard-ok
@@ -2441,6 +2443,8 @@ zero
 9
 2.5
 not-num
+const:1
+const:7
 "hi"
 "##;
     assert_eq!(stdout, want, "JSON 模式匹配用例输出不符");
@@ -2477,7 +2481,22 @@ not-num
         (
             "non-string-key",
             "use core::json::Json;\nfn main() {\n    let x: Json = null\n    match x {\n        { a: 1 } => println(\"x\"),\n        _ => println(\"y\"),\n    }\n}\n",
-            "LX1009",
+            "LX0241",
+        ),
+        (
+            "const-key-not-str",
+            "use core::json::Json;\nconst K: i32 = 1\nfn main() {\n    let x: Json = null\n    match x {\n        { K: 1 } => println(\"x\"),\n        _ => println(\"y\"),\n    }\n}\n",
+            "LX0241",
+        ),
+        (
+            "const-key-unknown",
+            "use core::json::Json;\nfn main() {\n    let x: Json = null\n    match x {\n        { MISSING: 1 } => println(\"x\"),\n        _ => println(\"y\"),\n    }\n}\n",
+            "LX0241",
+        ),
+        (
+            "const-key-duplicate",
+            "use core::json::Json;\nconst K: str = \"a\"\nfn main() {\n    let x: Json = null\n    match x {\n        { \"a\": 1, K: 2 } => println(\"x\"),\n        _ => println(\"y\"),\n    }\n}\n",
+            "LX0241",
         ),
         (
             "variant-arity-without-rest",

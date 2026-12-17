@@ -90,6 +90,44 @@ impl ConstInits {
         self.eval_at(e, ctx, &mut stack)
     }
 
+    /// 求一个字符串常量表达式：字符串字面量、括号、字符串常量引用、`+` 拼接。
+    pub fn eval_str(
+        &self,
+        e: &Expr,
+        ctx: &[String],
+        stack: &mut Vec<String>,
+    ) -> Result<String, String> {
+        match &e.kind {
+            ExprKind::Str(s) => Ok(s.clone()),
+            ExprKind::Group(inner) => self.eval_str(inner, ctx, stack),
+            ExprKind::Binary { op, lhs, rhs } if matches!(op, BinOp::Add) => {
+                let a = self.eval_str(lhs, ctx, stack)?;
+                let b = self.eval_str(rhs, ctx, stack)?;
+                Ok(a + &b)
+            }
+            ExprKind::Path(p) => {
+                let Some(key) = self
+                    .candidate_keys(ctx, p)
+                    .into_iter()
+                    .find(|k| self.defs.contains_key(k))
+                else {
+                    return Err(format!("未知常量 `{}`", p.join("::")));
+                };
+                if stack.iter().any(|k| k == &key) {
+                    return Err(format!("常量 `{}` 循环引用", p.join("::")));
+                }
+                let Some(def) = self.defs.get(&key) else {
+                    return Err(format!("未知常量 `{}`", p.join("::")));
+                };
+                stack.push(key);
+                let r = self.eval_str(&def.value, &def.ctx, stack);
+                stack.pop();
+                r
+            }
+            _ => Err("不是字符串字面量或字符串常量".to_string()),
+        }
+    }
+
     fn eval_at(&self, e: &Expr, ctx: &[String], stack: &mut Vec<String>) -> Result<i128, String> {
         match &e.kind {
             ExprKind::Int { raw, .. } => {

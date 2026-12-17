@@ -4,6 +4,8 @@ use core::json::Json;
 use core::json::parse;
 use core::json::stringify;
 
+const USER_KEY: str = "user"
+
 fn show(j: &core::json::Json) {
     match j {
         { "type": "user", "name": Str(name), "tags": [first, ..] } as whole => {
@@ -78,6 +80,13 @@ fn number_first(j: &core::json::Json) {
     }
 }
 
+fn const_open_demo(j: &core::json::Json) {
+    match j {
+        { USER_KEY: Str(name) } => println("const-key: " + name),
+        _ => println("const-key-miss"),
+    }
+}
+
 fn main() {
     let u: Json = parse("{\"type\":\"user\",\"name\":\"lx\",\"tags\":[\"lang\",\"json\"]}") or { Json::Null }
     show(&u)
@@ -110,4 +119,6 @@ fn main() {
     optional_demo(&jb)
     let jn: Json = 1.5
     number_first(&jn)
+    let jo: Json = { "user": "lx", "extra": true }
+    const_open_demo(&jo)
 }

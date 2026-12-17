@@ -4,6 +4,9 @@ use core::json::stringify;
 
 enum Pair { Pair(i32, str, bool) }
 
+const PAT_KEY: str = "a"
+const PAT_ALIAS: str = PAT_KEY
+
 fn hello(): core::json::Json {
     "hi"
 }
@@ -193,6 +196,13 @@ fn number_first(j: &core::json::Json) {
     }
 }
 
+fn const_key_demo(j: &core::json::Json) {
+    match j {
+        { PAT_ALIAS: Number(_, raw), .. } => println("const:" + raw),
+        _ => println("const-miss"),
+    }
+}
+
 fn main() {
     let u1: Json = parse("{\"user\":\"wmf\",\"tags\":[\"a\",\"b\"]}") or { Json::Null }
     classify(&u1)
@@ -333,6 +343,9 @@ fn main() {
         Result::Ok(v) => number_first(&v),
         Result::Err(_) => println("parse-err"),
     }
+    const_key_demo(&o1)
+    let ca: Json = { "a": 7, "z": 1 }
+    const_key_demo(&ca)
     println(stringify(&hello()))
 
 }

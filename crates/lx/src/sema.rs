@@ -5999,7 +5999,10 @@ impl Checker {
                 let was_borrowed = matches!(ty, Ty::Ref { .. }) || borrowed;
                 let json_ty = Self::json_literal_ty();
                 let mut seen = std::collections::HashSet::new();
-                for (key, optional, p) in fields {
+                for (raw_key, optional, p) in fields {
+                    let Some(key) = self.resolve_json_pat_key(raw_key) else {
+                        continue;
+                    };
                     if !seen.insert(key.clone()) {
                         self.err(
                             "LX0241",
@@ -6387,6 +6390,57 @@ impl Checker {
                     "LX0241",
                     format!("结构体模式 `{name}` 缺少字段 {list}；不想逐个处理可在末尾写 `..`"),
                 );
+            }
+        }
+    }
+
+    /// 解析 JSON 对象模式的键为字符串；常量键必须是 `str` 类型且初值可编译期求值。
+    fn resolve_json_pat_key(&mut self, key: &crate::ast::JsonPatKey) -> Option<String> {
+        use crate::ast::JsonPatKey;
+        match key {
+            JsonPatKey::Str(s) => Some(s.clone()),
+            JsonPatKey::Path(path, span) => {
+                let found = self
+                    .path_keys(path)
+                    .into_iter()
+                    .find(|k| self.const_inits.defs.contains_key(k) && self.consts.contains_key(k));
+                let Some(k) = found else {
+                    self.err(
+                        "LX0241",
+                        format!(
+                            "JSON 对象模式的键 `{}` 不是字符串字面量或 str 常量",
+                            path.join("::")
+                        ),
+                    );
+                    return None;
+                };
+                if !matches!(self.consts.get(&k), Some(Ty::Str)) {
+                    self.err(
+                        "LX0241",
+                        format!(
+                            "JSON 对象模式的常量键 `{}` 必须是 str 类型",
+                            path.join("::")
+                        ),
+                    );
+                    return None;
+                }
+                let def = self.const_inits.defs.get(&k).cloned();
+                let Some(def) = def else { return None };
+                let mut stack = Vec::new();
+                match self.const_inits.eval_str(&def.value, &def.ctx, &mut stack) {
+                    Ok(v) => Some(v),
+                    Err(msg) => {
+                        self.err(
+                            "LX0241",
+                            format!(
+                                "JSON 对象模式的常量键 `{}` 无法在编译期求值为字符串：{msg}",
+                                path.join("::")
+                            ),
+                        );
+                        let _ = span;
+                        None
+                    }
+                }
             }
         }
     }

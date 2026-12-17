@@ -16424,26 +16424,27 @@ static void __N___clear(__N__ *m) {
                 let json_cty = CTy::Named(json_name.clone());
                 let idx = self.json_variant_idx(&json_name, "Object", 5);
                 let mut conds = vec![format!("({value}).tag == {idx}")];
-                if !*rest {
-                    if fields.is_empty() {
-                        conds.push(format!("lx_json_pat_obj_only(&({value}), NULL, 0)"));
-                    } else {
-                        // 可选键缺席不算多余键：允许的键集合 = 所有列出键。
-                        let keys = fields
-                            .iter()
-                            .map(|(key, _, _)| lx_str_lit(key))
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        conds.push(format!(
-                            "lx_json_pat_obj_only(&({value}), (const lx_str[]){{{keys}}}, (int64_t){})",
-                            fields.len()
-                        ));
-                    }
-                }
+                // MoonBit Map 模式语义：对象模式始终开放，未列出的键一律忽略；
+                // 需要精确键数时用守卫 `if j.len().unwrap_or(0) == N`。
+                let _ = rest;
                 let mut binds = String::new();
                 let saved_owns = std::mem::replace(&mut self.bind_owns, false);
                 for (key, optional, p) in fields {
-                    let key_lit = lx_str_lit(key);
+                    let key_s = match key {
+                        crate::ast::JsonPatKey::Str(s) => s.clone(),
+                        crate::ast::JsonPatKey::Path(path, _) => {
+                            self.err(
+                                "LX0251",
+                                format!(
+                                    "JSON 对象模式的常量键 `{}` 未能解析为字符串",
+                                    path.join("::")
+                                ),
+                                span,
+                            );
+                            continue;
+                        }
+                    };
+                    let key_lit = lx_str_lit(&key_s);
                     let ptr = format!("lx_json_pat_obj_get(&({value}), {key_lit})");
                     if *optional {
                         match p {

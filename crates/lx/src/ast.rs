@@ -696,6 +696,13 @@ pub struct MatchArm {
     pub body: Expr,
 }
 
+/// JSON 对象模式的键：字符串字面量，或编译期 `str` 常量路径。
+#[derive(Debug, Clone)]
+pub enum JsonPatKey {
+    Str(String),
+    Path(Path, Span),
+}
+
 #[derive(Debug, Clone)]
 pub enum Pat {
     Wild,
@@ -727,7 +734,7 @@ pub enum Pat {
     /// JSON 对象模式：`{ "k": pat, .. }`；仅在 `match Json` / `match &Json` 中启用。
     JsonObject {
         /// 字段：(键, 是否可选 `"k"? : pat`, 子模式)
-        fields: Vec<(String, bool, Pat)>,
+        fields: Vec<(JsonPatKey, bool, Pat)>,
         rest: bool,
     },
     /// 子模式值绑定：`pat as name`；目前只用于 Json 模式。
@@ -1507,7 +1514,11 @@ pub fn pat_text(p: &Pat) -> String {
                 }
                 first = false;
                 let q = if *optional { "?" } else { "" };
-                s.push_str(&format!("{key:?}{q}: {}", pat_text(p)));
+                let kt = match key {
+                    JsonPatKey::Str(k) => format!("{k:?}"),
+                    JsonPatKey::Path(p, _) => p.join("::"),
+                };
+                s.push_str(&format!("{kt}{q}: {}", pat_text(p)));
             }
             if *rest {
                 if !first {

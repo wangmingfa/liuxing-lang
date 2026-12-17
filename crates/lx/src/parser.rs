@@ -3233,13 +3233,18 @@ impl Parser<'_, '_> {
                     let key = match self.tok().clone() {
                         Tok::Str(s) => {
                             self.bump();
-                            s
+                            crate::ast::JsonPatKey::Str(s)
+                        }
+                        Tok::Ident(_) | Tok::At => {
+                            let sp = self.span();
+                            let path = self.path()?;
+                            crate::ast::JsonPatKey::Path(path, sp)
                         }
                         other => {
                             return self.error(
                                 "LX1009",
                                 format!(
-                                    "JSON 对象模式的键必须是字符串字面量，实际是{}",
+                                    "JSON 对象模式的键必须是字符串字面量或 str 常量，实际是{}",
                                     other.describe()
                                 ),
                             );
