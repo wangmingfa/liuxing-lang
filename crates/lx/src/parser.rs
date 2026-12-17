@@ -1352,6 +1352,7 @@ impl Parser<'_, '_> {
                 });
                 continue;
             }
+            let mspan = self.span();
             self.expect(Tok::Fn, "`fn`")?;
             let mname = self.ident("方法名")?;
             let (params, _) = self.params(false)?;
@@ -1369,6 +1370,7 @@ impl Parser<'_, '_> {
                 None
             };
             methods.push(FnSig {
+                span: mspan.merge(self.prev_span()),
                 name: mname,
                 params,
                 ret,
@@ -1384,6 +1386,7 @@ impl Parser<'_, '_> {
     }
 
     fn impl_block(&mut self) -> PResult<Item> {
+        let start = self.span();
         self.expect(Tok::Impl, "`impl`")?;
         // 三种写法：`impl Type { .. }`、`impl Trait for Type { .. }`、
         // 以及带界限的 `impl<T: Ord> Type { .. }`
@@ -1429,6 +1432,7 @@ impl Parser<'_, '_> {
             methods.push(self.fn_decl(false, Vec::new())?);
         }
         Ok(Item::Impl(ImplBlock {
+            span: start.merge(self.prev_span()),
             generics,
             target,
             trait_path,

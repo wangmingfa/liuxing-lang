@@ -1,0 +1,58 @@
+// trait impl 签名校验（P2 trait 能力第 1 步）：
+// - trait 方法签名必须与 impl 一致（接收者 / 参数类型 / 返回类型）
+// - impl 缺省带默认体的方法合法；显式覆盖默认体时签名同样要一致
+// - 关联类型 `Self::Item` 按本 impl 绑定回落，写 `Self::Item` 或具体类型等价
+// - 泛型 impl 的关联类型绑到类型参数 `T`，签名按单态化比对
+
+trait Shape {
+    type Num
+    fn identity(&self, v: Self::Num): Self::Num
+    fn label(&self): str {
+        "shape"
+    }
+}
+
+struct Rect {
+    w: i32,
+}
+
+impl Shape for Rect {
+    type Num = i32
+    fn identity(&self, v: i32): i32 {
+        self.w + v
+    }
+}
+
+struct Sq {
+    n: i32,
+}
+
+impl Shape for Sq {
+    type Num = i32
+    fn identity(&self, v: Self::Num): Self::Num {
+        v + self.n
+    }
+    fn label(&self): str {
+        "sq"
+    }
+}
+
+struct Gen<T> {
+    v: T,
+}
+
+impl<T> Shape for Gen<T> {
+    type Num = T
+    fn identity(&self, v: T): T {
+        v
+    }
+}
+
+fn main() {
+    let r = Rect { w: 2 }
+    let s = Sq { n: 3 }
+    let g: Gen<i32> = Gen { v: 4 }
+    println(`${r.label()} ${r.identity(5)}`)
+    println(`${s.label()} ${s.identity(5)}`)
+    println(g.identity(9))
+}

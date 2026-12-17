@@ -591,6 +591,9 @@ pub struct Checker {
     pending_captures: Vec<(usize, bool)>,
     /// 声明的 trait：名字 -> 方法名
     traits: HashMap<String, Vec<String>>,
+    /// 用户声明 trait 的完整方法签名：trait 名 -> 方法名 -> 签名。
+    /// `impl Trait for Type` 的方法必须与本表逐项一致（缺必需方法 / 签名不符 / 多出方法都报错）。
+    trait_method_sigs: HashMap<String, HashMap<String, FnSig>>,
     /// trait 方法的默认实现体：trait 名 -> 方法名 -> 带体的签名。impl 缺省该方法时回落到它。
     trait_defaults: HashMap<String, HashMap<String, FnSig>>,
     /// trait 声明的关联类型：trait 名 -> 关联类型名列表。
@@ -1209,6 +1212,7 @@ impl Checker {
             pending_borrows: Vec::new(),
             pending_captures: Vec::new(),
             traits: builtin_traits(),
+            trait_method_sigs: HashMap::new(),
             trait_defaults: HashMap::new(),
             trait_assocs: HashMap::new(),
             trait_assoc_defaults: HashMap::new(),
@@ -1730,6 +1734,13 @@ impl Checker {
                         t.name.clone(),
                         t.methods.iter().map(|m| m.name.clone()).collect(),
                     );
+                    self.trait_method_sigs.insert(
+                        t.name.clone(),
+                        t.methods
+                            .iter()
+                            .map(|m| (m.name.clone(), m.clone()))
+                            .collect(),
+                    );
                     let mut defaults = HashMap::new();
                     for m in &t.methods {
                         if m.body.is_some() {
@@ -1997,6 +2008,14 @@ impl Checker {
                         }
                     }
                     let saved_assoc = std::mem::replace(&mut self.cur_assoc, assoc_map);
+                    // 用户声明 trait 的 impl 完整性 / 签名校验（内建 trait 各有专门检查，
+                    // 如 Hash→LX0314、Ord 空体检查，不走这里）。
+                    if let Some(tr) = &b.trait_path {
+                        let tr_name = tr.last().cloned().unwrap_or_default();
+                        if self.trait_method_sigs.contains_key(&tr_name) {
+                            self.check_trait_impl_sig(b, &tr_name, &tgens);
+                        }
+                    }
                     // impl 头上的约束：trait 名必须可用（内建界限或已声明的 trait）
                     for (g, bs) in generic_bounds(&b.generics) {
                         for tr in &bs {
@@ -12940,6 +12959,170 @@ impl Checker {
     /// 形状必须是 `fn hash(&self, seed: u64): u64`：seed 让用户把哈希往下传给
     /// 字段的 `hash`，返回值是 u64（与运行时的 `uint64_t` 对齐）。
     /// 签名不对报 LX0314——键的哈希是表的正确性前提，不能拖到运行期才发现。
+    /// 用户声明 trait 的 impl 完整性 / 签名校验（§4.3 第 5 条）。
+    /// - 缺少无默认体的必需方法 → LX0256
+    /// - 方法签名与 trait 声明不一致 → LX0257
+    /// - impl 多出 trait 未声明的方法 → LX0258
+    /// 内建 trait（Display/Eq/Ord/Hash/IntoIterator）没有 AST 声明，沿用专门检查。
+    fn check_trait_impl_sig(&mut self, b: &ImplBlock, tr_name: &str, tgens: &[String]) {
+        let sigs = self
+            .trait_method_sigs
+            .get(tr_name)
+            .cloned()
+            .unwrap_or_default();
+        let mut provided: HashSet<String> = HashSet::new();
+        for m in &b.methods {
+            let Some(tsig) = sigs.get(&m.name) else {
+                self.err_at(
+                    "LX0258",
+                    format!(
+                        "trait `{tr_name}` 没有声明方法 `{}`，impl 里不能额外定义",
+                        m.name
+                    ),
+                    m.span,
+                );
+                continue;
+            };
+            provided.insert(m.name.clone());
+            self.check_one_trait_method_sig(tr_name, m, tsig, tgens);
+        }
+        for (name, tsig) in &sigs {
+            if tsig.body.is_none() && !provided.contains(name) {
+                self.err_at(
+                    "LX0256",
+                    format!(
+                        "impl 缺少 trait `{tr_name}` 要求的方法 `{name}`（签名见 trait 声明处）"
+                    ),
+                    b.span,
+                );
+            }
+        }
+    }
+
+    fn check_one_trait_method_sig(
+        &mut self,
+        tr_name: &str,
+        m: &FnDecl,
+        tsig: &FnSig,
+        tgens: &[String],
+    ) {
+        let mismatch = |this: &mut Self, detail: String| {
+            this.err_at(
+                "LX0257",
+                format!("trait `{tr_name}` 的方法 `{}` 签名不一致：{detail}", m.name),
+                m.span,
+            );
+        };
+        if !m.generics.is_empty() {
+            mismatch(
+                self,
+                format!(
+                    "trait 方法不支持自己的类型参数，impl 多写了 `{}`",
+                    m.generics[0].name
+                ),
+            );
+            return;
+        }
+        if m.is_async || m.is_blocking {
+            mismatch(
+                self,
+                "trait 方法声明不支持 `async` / `blocking` 标记".to_string(),
+            );
+            return;
+        }
+        let norm_self = |k: Option<SelfKind>| match k {
+            None | Some(SelfKind::Static) => None,
+            other => other,
+        };
+        let tself = norm_self(tsig.params.iter().find_map(|p| p.self_kind));
+        let iself = norm_self(m.params.iter().find_map(|p| p.self_kind));
+        if tself != iself {
+            let label = |k: Option<SelfKind>| match k {
+                None => "无接收者",
+                Some(SelfKind::Value) => "self",
+                Some(SelfKind::Ref) => "&self",
+                Some(SelfKind::RefMut) => "&mut self",
+                Some(SelfKind::Static) => "无接收者",
+            };
+            mismatch(
+                self,
+                format!(
+                    "接收者不一致（trait 要求 `{}`，impl 写了 `{}`）",
+                    label(tself),
+                    label(iself)
+                ),
+            );
+            return;
+        }
+        let tparams: Vec<&Param> = tsig
+            .params
+            .iter()
+            .filter(|p| p.self_kind.is_none())
+            .collect();
+        let iparams: Vec<&Param> = m.params.iter().filter(|p| p.self_kind.is_none()).collect();
+        if tparams.len() != iparams.len() {
+            mismatch(
+                self,
+                format!(
+                    "参数个数不一致（trait 要求 {} 个，impl 写了 {} 个）",
+                    tparams.len(),
+                    iparams.len()
+                ),
+            );
+            return;
+        }
+        let mut gens = generic_names(&m.generics);
+        for g in tgens {
+            if !gens.contains(g) {
+                gens.push(g.clone());
+            }
+        }
+        for (i, (tp, ip)) in tparams.iter().zip(iparams.iter()).enumerate() {
+            if tp.label != ip.label {
+                mismatch(self, format!("第 {} 个参数的命名标记 `~` 不一致", i + 1));
+                return;
+            }
+            let tt = match &tp.ty {
+                Some(t) => self.lower_ty(t, tgens, m.span),
+                None => Ty::Error,
+            };
+            let it = match &ip.ty {
+                Some(t) => self.lower_ty(t, &gens, m.span),
+                None => Ty::Error,
+            };
+            if tt != it && !tt.is_error() && !it.is_error() {
+                mismatch(
+                    self,
+                    format!(
+                        "第 {} 个参数类型不一致（trait 要求 `{}`，impl 写了 `{}`）",
+                        i + 1,
+                        tt.render(),
+                        it.render()
+                    ),
+                );
+                return;
+            }
+        }
+        let tret = match &tsig.ret {
+            Some(t) => self.lower_ty(t, tgens, m.span),
+            None => Ty::Unit,
+        };
+        let iret = match &m.ret {
+            Some(t) => self.lower_ty(t, &gens, m.span),
+            None => Ty::Unit,
+        };
+        if tret != iret && !tret.is_error() && !iret.is_error() {
+            mismatch(
+                self,
+                format!(
+                    "返回类型不一致（trait 要求 `{}`，impl 写了 `{}`）",
+                    tret.render(),
+                    iret.render()
+                ),
+            );
+        }
+    }
+
     fn check_hash_impl_sig(&mut self, b: &ImplBlock) {
         let Some(m) = b.methods.iter().find(|m| m.name == "hash") else {
             self.err_at(

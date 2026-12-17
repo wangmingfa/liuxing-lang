@@ -219,6 +219,8 @@ pub struct TraitDecl {
 
 #[derive(Debug, Clone)]
 pub struct FnSig {
+    /// trait 方法声明的源码位置（签名校验 / 缺失方法诊断用）
+    pub span: Span,
     pub name: String,
     pub params: Vec<Param>,
     pub ret: Option<Type>,
@@ -229,6 +231,8 @@ pub struct FnSig {
 
 #[derive(Debug, Clone)]
 pub struct ImplBlock {
+    /// 整个 `impl … { … }` 块的源码范围（诊断定位用）
+    pub span: Span,
     /// `impl<T: Ord> Vec<T>` 声明的泛型参数（含界限）；空表示沿用目标里的裸名作参数
     pub generics: Vec<GenericParam>,
     pub target: Type,
@@ -1593,9 +1597,11 @@ pub fn lower_struct_methods(prog: Program) -> Program {
                         .collect(),
                 };
                 let methods = s.methods.clone();
+                let span = s.span;
                 items.push(Item::Struct(s));
                 if !methods.is_empty() {
                     items.push(Item::Impl(ImplBlock {
+                        span,
                         generics: Vec::new(),
                         target,
                         trait_path: None,

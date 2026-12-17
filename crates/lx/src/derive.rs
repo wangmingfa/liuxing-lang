@@ -178,6 +178,7 @@ fn type_path(name: &str) -> Type {
 
 fn impl_block(name: &str, trait_name: &str, methods: Vec<FnDecl>) -> Item {
     Item::Impl(ImplBlock {
+        span: Span::default(),
         generics: Vec::new(),
         target: type_path(name),
         trait_path: Some(vec![trait_name.to_string()]),

@@ -35,7 +35,7 @@
 | 优先级 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- | --- |
 | P3 | `cargo test -p lx` 根治提速（缓解已做，见已完成表 `scripts/test-fast.sh`：本机 24s→约 8s）：剩下的大头是每次 `lx run` 都把约 4000 行重复运行时编进生成的 C 再 `cc`。根治=把运行时预编译成静态库、每次只编用户代码，是 codegen 发射结构重构，需先出设计稿，别在门禁脚本层继续堆优化。验收：标准 `cargo test -p lx` 本身降到 10s 内（不靠快轮脚本） | 大 | `crates/lx/src/codegen.rs`、`crates/lx/src/main.rs` | 12-16 诊断：单次 cc 只 124ms，48 套件串行启动是表层瓶颈、运行时重复编译是根；快轮脚本+O0 已把快轮压到 8s，根治静态库才是标准路径的终解 |
-| P2 | trait 能力有限：无 `dyn Trait`、无 trait 继承（关联类型 v0.74 落地、默认方法体与默认体 `Self::Item` 回落 v0.75 落地、关联类型默认绑定回落与 `: Copy` 界限 v0.77 落地，见已完成表；教程 12.traits.md:105、18.runtime.md:69；SPEC D-05 明确 v0 不做 trait object） | 大 | `crates/lx/src/sema.rs`、`codegen.rs`、`docs/design/SPEC-CORE.md` | 12-13 全局差距盘点新增；设计先行：单态化下 `dyn Trait` 要引入 vtable 与胖指针，是 P3 级改造；trait 继承（`trait A: B`）要叠约束解析与方法回收。关联类型剩余缺口：`Ord`/`Eq` 等非 Copy 界限暂只记录、不强制校验 |
+| P2 | trait 能力剩余缺口（第 1 步 impl 完整性与签名校验已完成，见已完成表）：(1) 泛型 `T: Trait` 函数体内调用 trait 方法（含默认方法回落、关联类型投影 `T::Item`）目前报 LX0246；(2) trait 继承 `trait B: A` / 多重 `A + B` 未支持（parser LX1002）；(3) 关联类型非 Copy 界限（`Ord`/`Eq`/`Hash`/`Display` 等）只记录不强制；(4) `dyn Trait` 运行时多态（胖指针/vtable/对象安全）未做，P3 级设计先行 | 大 | `crates/lx/src/sema.rs`、`codegen.rs`、`docs/design/SPEC-CORE.md` | 12-17 更新：第 1 步落地 `LX0256`/`LX0257`/`LX0258`、`Self::Item` 回落比较、默认方法可省略、内建 trait 沿用专门校验；后续按 trait 能力 4 步推进 |
 | P3 | 去掉 `match` 的 `__extension__ ({ … })`：MSVC / `-pedantic-errors` 会拒 | 大 | parser/sema/codegen | 要引 MIR 或临时变量提升；和「类型转换表」一起做才划算 |
 | P3 | 网络 socket / HTTP 客户端：无 socket/connect/请求 API；教程 17 章举的 socket 只是「GC 管不了的外部资源」概念，没有可用 API | 大 | `core/`（新 net 模块）、runtime、`docs/design/流星语言资源、异步与并发设计规范-v1.1.md` | 12-13 标准库拆分新增；设计先行：句柄进 `MustClose`/`drop` 体系、阻塞调用走 `spawn_blocking`、async 接口与 `task_group` 取消怎么配合；最小集先做同步 TCP 连接 + 收发 |
 | P3 | 子进程管理：无 spawn 进程 / 退出码 / 管道 API（编译器自己启动 cc 是 Rust 侧的事，与 lx 程序无关） | 中 | `crates/lx/src/codegen.rs`、runtime | 12-13 标准库拆分新增；先区分「OS 进程」与已有的 `spawn`/`spawn_thread`（任务/线程）；句柄同样进 `MustClose`，退出码走 `Result` 还是 int 先定 |
@@ -257,6 +257,8 @@
 | P3 match 臂块接入函数级单帧：`match` 在语句位置/`let` 初值/`return`/简单左值赋值右侧改为 direct 语句模式（结果落临时量），臂体为 Block 时用 `gen_block_impl_ctx` 直接展开并把块尾赋给结果临时量，不再包 `gen_block_value` 语句表达式；臂块及块内 while/if 统一接函数入口 `_lx_fn` + `_lx_st` 分派表，每 C 函数仍 ≤1 个 `lx_setjmp`。任意子表达式位置保持语句表达式回退。回归 `tests/core/unwind_single_frame.lx::match_blocks` + `tls_single_frame.rs::match_arm_blocks_stay_single_frame`；README 与 TLS 帧链设计稿 §9.4/§9.6 同步 | wangmingfa | `fix/match-arm-block-single-frame` | 12-17 | `a10933d` |
 
 | 「系统接口分层」总设计稿 v2：保留 v1 的 L0/L1/L2 与 MustClose、async drop 禁区；补齐错误通道矩阵（`Result`/`Option`/`?`/`or {}`/`catch`/`defer`/`errdefer`/panic 分工）、`catch` 不接 `Err` 只兜 panic、panic 便利入口收紧到 L0 成对、错误载荷 v2 统一 `str`、`spawn_blocking` 与线程/FFI 边界、L1 文件/锁/子进程与 L2 socket/channel 收尾口径、关键取舍对比与后续条目验收锚点；v1 标注已被取代 | doubao-agent | `docs/sys-interface-v2` | 12-17 | `31aaf62` |
+
+| P2 trait 能力第 1/4 步：impl 完整性与签名校验——`impl Trait for Type` 缺无默认体的必需方法报 LX0256；接收者/参数个数/参数类型/命名标记/返回类型不一致，或额外自身泛型 / async / blocking 报 LX0257；impl 多出 trait 未声明方法报 LX0258；带默认体的方法可省略且覆盖仍校验；`Self::Item` 按本 impl 关联类型绑定回落比较；内建 Display/Eq/Ord/Hash/IntoIterator 沿用专门校验。同步 SPEC v0.82 §4.3 第 5/8 条与诊断码表、教程 12.2、README、22.reference；新增 `tests/core/trait_impl_check.lx`、`examples/types/trait_impl_check.lx` 与 9 个端到端测试 | doubao-agent | `feat/trait-impl-signatures` | 12-17 | `1a3a4ca` |
 
 ## 怎么用（30 秒版）
 
