@@ -57,11 +57,56 @@ impl Json {
         }
     }
 
+    /// 数组按下标取值；非数组或越界得 None
+    fn at(&self, index: usize): Option<&Json> {
+        match self {
+            Json::Array(items) => {
+                if index < items.len() {
+                    Option::Some(&items[index])
+                } else {
+                    Option::None
+                }
+            },
+            _ => Option::None
+        }
+    }
+
+    /// JSON 值深比较：标量/数组按顺序，对象按键值多重集合比较（忽略键顺序，
+    /// 重复键按出现次数配对）；数字按原始文本比较（`1` 与 `1.0` 不相等）
+    fn eq(&self, other: &Json): bool {
+        return json_eq(self, other)
+    }
+
     /// 该值是否为 JSON null
     fn is_null(&self): bool {
         match self {
             Json::Null => true,
             _ => false
+        }
+    }
+
+    /// 布尔值；非 Bool 得 None
+    fn as_bool(&self): Option<bool> {
+        match self {
+            Json::Bool(b) => Option::Some(b),
+            _ => Option::None
+        }
+    }
+
+    /// 字符串值；非 Str 得 None
+    fn as_str(&self): Option<str> {
+        match self {
+            Json::Str(s) => Option::Some(s),
+            _ => Option::None
+        }
+    }
+
+    /// 数组元素个数或对象键值对个数（重复键也计数）；标量得 None
+    fn len(&self): Option<usize> {
+        match self {
+            Json::Array(items) => Option::Some(items.len()),
+            Json::Object(items) => Option::Some(items.len()),
+            _ => Option::None
         }
     }
 
@@ -139,6 +184,12 @@ pub fn parse(src: str): Result<Json, JsonError> {
 /// 序列化为紧凑 JSON 文本：保留对象/数组顺序，字符串按 JSON 规则转义。
 pub fn stringify(value: &Json): str {
     return stringify_value(value)
+}
+
+/// 序列化为带缩进的 JSON 文本：每层两个空格，对象冒号后加一个空格；
+/// 空数组/空对象仍写 `[]` / `{}`，其余键顺序与转义规则同 `stringify`。
+pub fn stringify_pretty(value: &Json): str {
+    return stringify_pretty_value(value, 0)
 }
 
 // ---------------------------------------------------------------------------
@@ -684,4 +735,151 @@ fn stringify_value(value: &Json): str {
         Json::Array(items) => stringify_array(&items),
         Json::Object(items) => stringify_object(&items)
     }
+}
+
+fn json_indent(depth: i64): str {
+    let mut out = ""
+    let mut i: i64 = 0
+    while i < depth {
+        out = out + "  "
+        i = i + 1
+    }
+    return out
+}
+
+fn stringify_pretty_array(items: &Vec<Json>, depth: i64): str {
+    let n = items.len() as i64
+    if n == 0 {
+        return "[]"
+    }
+    let mut pieces: Vec<str> = Vec::new()
+    pieces.push("[\n")
+    let child_indent = json_indent(depth + 1)
+    let mut i: i64 = 0
+    while i < n {
+        pieces.push(child_indent)
+        pieces.push(stringify_pretty_value(&items[i as usize], depth + 1))
+        if i + 1 < n {
+            pieces.push(",\n")
+        } else {
+            pieces.push("\n")
+        }
+        i = i + 1
+    }
+    pieces.push(json_indent(depth))
+    pieces.push("]")
+    return pieces.join("")
+}
+
+fn stringify_pretty_object(items: &Vec<(str, Json)>, depth: i64): str {
+    let n = items.len() as i64
+    if n == 0 {
+        return "{}"
+    }
+    let mut pieces: Vec<str> = Vec::new()
+    pieces.push("{\n")
+    let child_indent = json_indent(depth + 1)
+    let mut i: i64 = 0
+    while i < n {
+        let pair = &items[i as usize]
+        pieces.push(child_indent)
+        pieces.push(json_quote(pair.0))
+        pieces.push(": ")
+        pieces.push(stringify_pretty_value(&pair.1, depth + 1))
+        if i + 1 < n {
+            pieces.push(",\n")
+        } else {
+            pieces.push("\n")
+        }
+        i = i + 1
+    }
+    pieces.push(json_indent(depth))
+    pieces.push("}")
+    return pieces.join("")
+}
+
+fn stringify_pretty_value(value: &Json, depth: i64): str {
+    match value {
+        Json::Array(items) => stringify_pretty_array(&items, depth),
+        Json::Object(items) => stringify_pretty_object(&items, depth),
+        _ => stringify_value(value)
+    }
+}
+
+fn json_eq(a: &Json, b: &Json): bool {
+    match a {
+        Json::Null => match b {
+            Json::Null => true,
+            _ => false
+        },
+        Json::Bool(x) => match b {
+            Json::Bool(y) => x == y,
+            _ => false
+        },
+        Json::Number(x) => match b {
+            Json::Number(y) => x == y,
+            _ => false
+        },
+        Json::Str(x) => match b {
+            Json::Str(y) => x == y,
+            _ => false
+        },
+        Json::Array(x) => match b {
+            Json::Array(y) => json_eq_array(&x, &y),
+            _ => false
+        },
+        Json::Object(x) => match b {
+            Json::Object(y) => json_eq_object(&x, &y),
+            _ => false
+        }
+    }
+}
+fn json_eq_array(a: &Vec<Json>, b: &Vec<Json>): bool {
+    let n = a.len() as i64
+    if n != b.len() as i64 {
+        return false
+    }
+    let mut i: i64 = 0
+    while i < n {
+        if !json_eq(&a[i as usize], &b[i as usize]) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn json_eq_object(a: &Vec<(str, Json)>, b: &Vec<(str, Json)>): bool {
+    let n = a.len() as i64
+    if n != b.len() as i64 {
+        return false
+    }
+    let mut used: Vec<bool> = Vec::new()
+    let mut k: i64 = 0
+    while k < n {
+        used.push(false)
+        k = k + 1
+    }
+    let mut i: i64 = 0
+    while i < n {
+        let pa = &a[i as usize]
+        let mut found = false
+        let mut j: i64 = 0
+        while j < n {
+            if !used[j as usize] {
+                let pb = &b[j as usize]
+                if pa.0 == pb.0 && json_eq(&pa.1, &pb.1) {
+                    used[j as usize] = true
+                    found = true
+                    break
+                }
+            }
+            j = j + 1
+        }
+        if !found {
+            return false
+        }
+        i = i + 1
+    }
+    return true
 }

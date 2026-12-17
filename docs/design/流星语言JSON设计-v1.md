@@ -8,16 +8,16 @@
 
 **目标（v1）**
 
-- 提供 `parse(src: str) -> Result<Json, JsonError>` 与 `stringify(&Json) -> str`。
+- 提供 `parse(src: str) -> Result<Json, JsonError>`、`stringify(&Json) -> str` 与 `stringify_pretty(&Json) -> str`。
 - 按 RFC 8259 校验 JSON 文本：对象/数组/字符串/数字/`true`/`false`/`null`、四种空白、完整字符串转义（含 `\uXXXX` 与 UTF-8 代理对）。
 - 解析失败返回**带字节偏移的中文错误**，不 panic；嵌套深度上限 128 防恶意输入打爆调用栈。
 - 大整数、高精度小数**不丢精度**；对象保留源文本/构造时的键顺序。
-- 公开构造/读取辅助：`number_i64` / `number_f64`、`Json::get` / `is_null` / `as_i64` / `as_f64`、`JsonError::describe`。
+- 公开构造/读取辅助：`number_i64` / `number_f64`、`Json::get` / `at` / `len` / `eq` / `is_null` / `as_bool` / `as_str` / `as_i64` / `as_f64`、`JsonError::describe`。
 - 语言层提供 **JSON 构造字面量**（v1.1）：当期望类型是 `core::json::Json` 时，`{ "k": v, ... }`、`[...]`、数字/字符串/布尔/`null` 直接构造 `Json`；模式匹配暂不做。
 
 **非目标（v1，留待后续）**
 
-- 不做 `stringify_pretty`（缩进格式）、不做流式解析/大文件增量解析。
+- 不做流式解析/大文件增量解析。
 - 不做编译器内建或 `#[derive(Json)]`；先以纯 lx 标准库模块落地，验证 API 与边界。
 - 不支持 JSON 注释、尾随逗号、NaN/Infinity 字面量（`JSON.parse` 也拒绝）。
 - `number_f64` 的小数格式沿用 lx 的 `to_string`（默认 6 位有效数字）；需要保留完整十进制文本时直接写 `Json::Number("...")`（或经由 `parse` 得到）。
@@ -88,6 +88,31 @@ pub struct JsonError {
 - 数字：`Json::Number(raw)` 原样输出。
 - `Json::Bool` → `true`/`false`，`Json::Null` → `null`。
 - 不检验手工构造的 `Json::Number` 文本（文档约定合法）；`stringify` 不返回 `Result`，含非法数字文本的手工值属于调用方违约。
+
+### 4.1 格式化输出 `stringify_pretty`
+
+- 每层缩进 2 个空格；数组元素与对象键值对各占一行，分隔逗号紧跟在上一个值后。
+- 对象键后固定 `": "`；空数组输出 `[]`、空对象输出 `{}`（不换行展开）。
+- 标量复用 `stringify_value` 的转义规则；末尾**不**追加换行。
+- 例：
+
+```json
+{
+  "a": 1,
+  "b": [
+    true,
+    null
+  ]
+}
+```
+
+## 4.2 深比较与读取辅助
+
+- `Json::eq(&self, other: &Json) -> bool`：递归深比较。`Null`/`Bool`/`Number`/`Str` 标量按类型和原值比较（`Number` 比较原始文本，因此 `1` 与 `1.0` 不相等）；`Array` 长度相同且逐元素相等；`Object` 忽略键顺序，重复键按键值**多重集合**配对（同一键值出现次数一致即相等）。
+- `Json::at(&self, index: usize) -> Option<&Json>`：仅 `Array` 且 `index < items.len()` 返回值引用，越界或非数组得 `None`。
+- `Json::len(&self) -> Option<usize>`：数组元素个数或对象键值对个数（重复键也计数）；标量得 `None`。
+- `Json::as_bool` / `Json::as_str`：类型匹配返回值（`str` 为借用视图），否则 `None`。
+- 不提供返回 `&Vec<...>` 的 `as_array` / `as_object`：需要遍历容器时直接 `match` 枚举变体或配合 `at` / `get` / `len`（避免把 match 绑定里的容器句柄副本地址返回出去）。
 
 ## 5. 模块加载与使用方式
 
@@ -165,8 +190,8 @@ fn main() {
 
 ## 7. 验证与后续
 
-- `tests/core/json.lx`：基本类型、空白、顺序、数字原文保真、`as_i64` 越界、`number_i64`/`number_f64`/NaN→null、转义与代理对、对象 `get` 重复键/缺失、`is_null`、错误偏移/消息、深度 128 上限。
+- `tests/core/json.lx`：基本类型、空白、顺序、数字原文保真、`as_i64` 越界、`number_i64`/`number_f64`/NaN→null、转义与代理对、对象 `get` 重复键/缺失、`is_null`、错误偏移/消息、深度 128 上限；以及 `at` / `len` / `as_bool` / `as_str`、`eq` 深比较（对象键序、数组顺序、重复键多重集合、数字原文）、`stringify_pretty` 缩进与空容器。
 - `crates/lx/tests/core_std.rs::core_json_parse_stringify_match_expectation`：逐行精确比对上述输出；`core_source_files_check_clean` 自动覆盖 `core/json.lx` 的直接检查零诊断。
 - 文档：教程 `08.collections.md` 的 JSON 小节、`README.md` 的 core 清单、`lx reference` 重生成。
-- 后续可选：`stringify_pretty`、流式解析、`Json::eq`/索引辅助、`#[derive(Json)]`（需 trait/derive 代码生成，另立设计）。
+- 后续可选：流式解析/大文件增量解析、`#[derive(Json)]`（需 trait/derive 代码生成，另立设计）、`examples/deps/json` 改调用 `core::json`。
 - JSON 构造字面量：`tests/core/json_literal.lx`（对象/数组/标量/空对象/重复键/转义/数字保真/`&{...}`/调用/返回/字段/枚举载荷/多行尾随逗号）与 `core_json_literal_match_expectation` 精确比对输出，并覆盖 `LX0337`/`LX0338` 负向诊断；`examples/json_literal.lx` 为可直接运行的演示。后续可选：Tree-sitter 语法高亮适配、JSON 模式匹配。

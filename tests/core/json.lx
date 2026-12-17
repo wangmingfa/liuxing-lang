@@ -2,6 +2,7 @@ use core::json::Json;
 use core::json::JsonError;
 use core::json::parse;
 use core::json::stringify;
+use core::json::stringify_pretty;
 use core::json::number_i64;
 use core::json::number_f64;
 
@@ -102,4 +103,70 @@ fn main() {
     // 6. 嵌套深度上限 128
     let deep = "[".repeat(129) + "]".repeat(129)
     println(parse_result(deep))
+
+    // 7. 读取辅助：at / len / as_bool / as_str
+    let arr: Json = [true, "hi", { "k": 1 }, []]
+    match arr.at(0) {
+        Option::Some(v) => println(v.as_bool().unwrap_or(false)),
+        Option::None => println("missing"),
+    }
+    match arr.at(1) {
+        Option::Some(v) => println(v.as_str().unwrap_or("")),
+        Option::None => println("missing"),
+    }
+    match arr.at(99) {
+        Option::Some(_) => println("bad"),
+        Option::None => println("none"),
+    }
+    match arr.at(2) {
+        Option::Some(v) => match v.get("k") {
+            Option::Some(n) => println(n.as_i64().unwrap_or(0)),
+            Option::None => println("missing"),
+        },
+        Option::None => println("missing"),
+    }
+    match arr.len() {
+        Option::Some(n) => println(n),
+        Option::None => println("none"),
+    }
+    println(arr.as_bool().is_none())
+    let record: Json = { "name": "lx", "flag": true, "n": 3 }
+    println(record.len().unwrap_or(0))
+    println(record.as_bool().is_none())
+    match record.as_str() {
+        Option::Some(s) => println(s),
+        Option::None => println("none"),
+    }
+    match record.get("name") {
+        Option::Some(v) => println(v.as_str().unwrap_or("")),
+        Option::None => println("missing"),
+    }
+    match record.get("flag") {
+        Option::Some(v) => println(v.as_bool().unwrap_or(false)),
+        Option::None => println("missing"),
+    }
+
+    // 8. eq 深比较（对象忽略键序，重复键按次数配对；数字按原文）
+    let e1: Json = { "a": 1, "b": [true, { "x": null }] }
+    let e2: Json = { "b": [true, { "x": null }], "a": 1 }
+    let e3: Json = { "a": 2, "b": [true, { "x": null }] }
+    println(e1.eq(&e2))
+    println(e1.eq(&e3))
+    let n1: Json = 1
+    let n2: Json = 1.0
+    println(n1.eq(&n2))
+    let arr_eq1: Json = [1, { "k": 1 }, 1]
+    let arr_eq2: Json = [1, { "k": 1 }, 1]
+    let arr_eq3: Json = [1, 1, { "k": 1 }]
+    println(arr_eq1.eq(&arr_eq2))
+    println(arr_eq1.eq(&arr_eq3))
+    let dup1: Json = { "a": 1, "a": 2 }
+    let dup2: Json = { "a": 2, "a": 1 }
+    let dup3: Json = { "a": 1, "a": 1 }
+    println(dup1.eq(&dup2))
+    println(dup1.eq(&dup3))
+
+    // 9. stringify_pretty：两空格缩进、冒号后空格、空容器保持单行
+    let pretty: Json = { "name": "lx", "tags": ["a", 1, true], "empty_obj": {}, "empty_arr": [], "nested": { "k": "v\"x" } }
+    println(stringify_pretty(&pretty))
 }

@@ -2228,6 +2228,37 @@ ERR 5 意外的字符
 ERR 4 JSON 末尾有多余内容
 ERR 2 小数点后至少需要一位数字
 ERR 128 嵌套过深（上限 128 层）
+true
+hi
+none
+1
+4
+true
+3
+true
+none
+lx
+true
+true
+false
+false
+true
+false
+true
+false
+{
+  "name": "lx",
+  "tags": [
+    "a",
+    1,
+    true
+  ],
+  "empty_obj": {},
+  "empty_arr": [],
+  "nested": {
+    "k": "v\"x"
+  }
+}
 "##;
     assert_eq!(stdout, want, "JSON 用例输出不符");
 }
