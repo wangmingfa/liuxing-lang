@@ -38,6 +38,12 @@ fn fn_value_matches_expectation() {
 12
 14
 16
+18
+20
+22
+12
+13
+14
 ";
     assert_eq!(stdout, want);
 }

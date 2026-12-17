@@ -494,6 +494,12 @@ pub struct Checker {
     /// 命名实参归一的结果：调用点 span.start -> 按声明顺序排好、已补默认值的实参。
     /// `check_and_lower` 按这张表改写 AST；只读 `check` 直接忽略。
     lowered: HashMap<usize, crate::lower::Lowered>,
+    /// 泛型函数作值的候选局部：局部下标 -> (泛型参数名, `let` 语句 span)。
+    /// 调用点从实参反推具体类型后，回填一条 `let` 类型标注（`inferred_let_types`）。
+    fn_value_generics: HashMap<usize, (Vec<String>, Span)>,
+    /// 反推得到的 `let` 类型标注：`let` 语句 span.start -> 合成类型。
+    /// `check_and_lower` 把它补到原本没写标注的 `let` 上，供 codegen 单态化。
+    inferred_let_types: HashMap<usize, Type>,
     /// 当前模块路径（空 = 包根）。符号表用全路径作键（`a::b::f`），
     /// 裸名字按「当前模块 → 祖先 → `use` 绑定 → 包根」解析。
     mod_path: Vec<String>,
@@ -1016,7 +1022,8 @@ pub fn check_and_lower(prog: &Program) -> (Program, Vec<Diag>) {
     }
     let mut out = prog.clone();
     let mut table = std::mem::take(&mut c.lowered);
-    crate::lower::lower_calls(&mut out, &mut table);
+    let let_types = std::mem::take(&mut c.inferred_let_types);
+    crate::lower::lower_calls(&mut out, &mut table, &let_types);
     (out, diags)
 }
 
@@ -1025,6 +1032,8 @@ impl Checker {
         Checker {
             diags: Vec::new(),
             lowered: HashMap::new(),
+            fn_value_generics: HashMap::new(),
+            inferred_let_types: HashMap::new(),
             mod_path: Vec::new(),
             force_std: false,
             use_bindings: HashMap::new(),
@@ -3258,6 +3267,7 @@ impl Checker {
         let saved_generics = std::mem::replace(&mut self.cur_generics, generics.clone());
         self.cur_span = f.span;
 
+        let fn_local_start = self.locals.len();
         self.scope_locals.push(self.locals.len());
 
         self.scopes.push(HashMap::new());
@@ -3436,6 +3446,25 @@ impl Checker {
         self.cur_generics = saved_generics;
         // §6.7：形参层的 `MustClose` 值同样要在函数出口前收尾
         self.check_unclosed();
+        // 未在调用点推断出类型实参的泛型函数值：在函数出口统一报 LX0252，
+        // 让 `lx check` 与 `lx run` 看到同一条诊断（不必拖到 codegen）。
+        let leftover: Vec<(usize, Vec<String>, Span)> = self
+            .fn_value_generics
+            .iter()
+            .filter(|(idx, _)| **idx >= fn_local_start)
+            .map(|(idx, (gens, span))| (*idx, gens.clone(), *span))
+            .collect();
+        for (idx, gens, span) in leftover {
+            self.fn_value_generics.remove(&idx);
+            self.err_at(
+                "LX0252",
+                format!(
+                    "无法推断泛型函数值的类型实参 `{}`：请写明确的 `fn(...)` 类型标注，或在调用点提供实参以便反推",
+                    gens.first().map(String::as_str).unwrap_or("T")
+                ),
+                span,
+            );
+        }
         self.scope_locals.pop();
         self.scopes.pop();
     }
@@ -4990,6 +5019,7 @@ impl Checker {
     }
 
     fn let_stmt(&mut self, pat: &Pat, ty: Option<&Type>, init: &Expr, is_mut: bool) {
+        let let_span = self.cur_span;
         self.lint_deep_await(init, 0);
         // §16.6 E0411：句柄赋给 `_` = 丢弃
         if matches!(pat, Pat::Wild) && matches!(init.kind, ExprKind::Spawn { .. }) {
@@ -5023,6 +5053,18 @@ impl Checker {
             self.pending_captures.clear();
             return;
         };
+
+        // 泛型函数作值：`let f = ident`。这里先记下候选局部；调用点
+        // `f(6)` 再从实参反推 `T = i32`，回填 `let` 的类型标注供 codegen 单态化。
+        if ty.is_none()
+            && let ExprKind::Path(p) = &init.kind
+            && p.len() == 1
+            && let Some(info) = self.unshadowed_fn(&p[0])
+            && !info.generics.is_empty()
+        {
+            self.fn_value_generics
+                .insert(new_local, (info.generics.clone(), let_span));
+        }
 
         let is_direct_ref = direct_ref(init) || ret_borrow_kind(&bind_ty).is_some();
         // 迭代器句柄也是借用的载体：`let it = v.iter()` 之后写 v 应当冲突，
@@ -8293,6 +8335,11 @@ impl Checker {
                     }
                     return Ty::Future(Box::new(*ret));
                 }
+                // 泛型函数作值后的调用：`let f = ident; f(6)`——从实参反推类型实参，
+                // 更新局部变量类型并回填 `let` 标注，后面的 codegen 才能单态化。
+                if let Some(ret) = self.specialize_fn_value_call(callee, &actual) {
+                    return ret;
+                }
                 // 泛型函数：从实参推断类型实参，检查 trait 约束
                 if let Some(name) = &callee_name {
                     if let Some(info) = self.unshadowed_fn(name) {
@@ -8340,6 +8387,68 @@ impl Checker {
                 Ty::Error
             }
         }
+    }
+
+    /// 对 `let f = ident` 这种泛型函数值绑定，在 `f(args)` 调用点从实参反推
+    /// 泛型实参，把局部类型改成具体 `fn(...)`，并登记 `let` 的类型标注。
+    fn specialize_fn_value_call(&mut self, callee: &Expr, actual: &[Ty]) -> Option<Ty> {
+        let ExprKind::Path(p) = &callee.kind else {
+            return None;
+        };
+        if p.len() != 1 {
+            return None;
+        }
+        let idx = self.lookup_local(&p[0])?;
+        let (generics, let_span) = self.fn_value_generics.get(&idx)?.clone();
+        let Ty::Fn {
+            is_mut,
+            params,
+            ret,
+        } = self.locals[idx].ty.clone()
+        else {
+            return None;
+        };
+        if !params.iter().any(|t| t.has_param()) && !ret.has_param() {
+            return None;
+        }
+        let mut map: HashMap<String, Ty> = HashMap::new();
+        for (p, a) in params.iter().zip(actual.iter()) {
+            unify(p, a, &mut map);
+        }
+        let mut type_args = Vec::with_capacity(generics.len());
+        for g in &generics {
+            match map.get(g) {
+                Some(t) => type_args.push(t.clone()),
+                None => {
+                    let span = self.cur_span;
+                    self.fn_value_generics.remove(&idx);
+                    self.err_at(
+                        "LX0252",
+                        format!(
+                            "无法从调用实参推断泛型函数值的类型实参 `{g}`；请给变量写明确的 `fn(...)` 类型标注"
+                        ),
+                        span,
+                    );
+                    return Some(Ty::Error);
+                }
+            }
+        }
+        let new_params: Vec<Ty> = params
+            .iter()
+            .map(|t| substitute(&generics, &type_args, t))
+            .collect();
+        let new_ret = substitute(&generics, &type_args, &ret);
+        let new_ty = Ty::Fn {
+            is_mut,
+            params: new_params,
+            ret: Box::new(new_ret.clone()),
+        };
+        self.locals[idx].ty = new_ty.clone();
+        self.fn_value_generics.remove(&idx);
+        if let Some(ast_ty) = ty_to_ast(&new_ty) {
+            self.inferred_let_types.insert(let_span.start, ast_ty);
+        }
+        Some(new_ret)
     }
 
     /// 泛型函数调用：推断类型实参、校验 trait 约束、替换返回类型。
@@ -9946,6 +10055,54 @@ impl Checker {
             .methods
             .contains_key(&(lookup.clone(), name.to_string()))
         {
+            // 结构体字段存了函数值：`h.cb(3)` 是间接调用字段里的 `fn(...)`，
+            // 不是方法调用。字段类型在 `deref` 上查，命中就按函数值调用口径检查。
+            let field_fn = self
+                .struct_field_ty_of(&deref, name)
+                .filter(|t| matches!(t, Ty::Fn { .. }));
+            if let Some(Ty::Fn {
+                is_mut,
+                params,
+                ret,
+            }) = field_fn
+            {
+                if labels.iter().any(|l| l.is_some()) {
+                    self.err(
+                        "LX0345",
+                        "经函数值调用不支持命名实参：标签与默认值只存在于声明上，不在函数类型里；请改用位置实参（默认值不会注入）",
+                    );
+                    for a in args {
+                        let _ = self.expr(a, None);
+                    }
+                    return (*ret).clone();
+                }
+                if args.len() != params.len() {
+                    self.err(
+                        "LX0210",
+                        format!("需要 {} 个参数，实际给了 {}", params.len(), args.len()),
+                    );
+                    for a in args {
+                        let _ = self.expr(a, None);
+                    }
+                    return (*ret).clone();
+                }
+                let mut actual = Vec::new();
+                for (a, p) in args.iter().zip(params.iter()) {
+                    self.point += 1;
+                    self.fn_end = self.fn_end.max(self.point);
+                    let at = self.expr(a, Some(p));
+                    self.unit_arg_error(&at, p, Some(a));
+                    self.eq_or_report(&at, p, "参数类型不匹配");
+                    actual.push(at);
+                }
+                if is_mut {
+                    match self.root_local(base) {
+                        Some(idx) => self.check_mutable(idx),
+                        None => self.err("LX0204", "调用 `fn mut` 需要一个可变的闭包变量"),
+                    }
+                }
+                return (*ret).clone();
+            }
             self.err(
                 "LX0220",
                 format!("类型 `{}` 上没有方法 `{name}`", deref.render()),
@@ -11114,6 +11271,18 @@ impl Checker {
         }
     }
 
+    /// 不报诊断地查结构体字段类型（供 `h.cb(3)` 回落判断字段是否为函数值）。
+    fn struct_field_ty_of(&self, base: &Ty, name: &str) -> Option<Ty> {
+        let inner = strip_ref(base);
+        if let Ty::Named { name: tn, args } = &inner
+            && let Some(info) = self.structs.get(tn)
+            && let Some((_, t)) = info.fields.iter().find(|(n, _)| n == name)
+        {
+            return Some(substitute(&info.generics, args, t));
+        }
+        None
+    }
+
     fn field_ty(&mut self, base: &Ty, name: &str) -> Ty {
         let inner = strip_ref(base);
         // 元组按位置取字段：`t.0`、`t.1`
@@ -11692,6 +11861,47 @@ fn unify(pat: &Ty, act: &Ty, out: &mut HashMap<String, Ty>) {
         }
         _ => {}
     }
+}
+
+/// 把已具体化的语义类型转回 AST 类型（供 lowering 补 `let` 标注）。
+fn ty_to_ast(t: &Ty) -> Option<Type> {
+    let scalar = |name: &str| Type::Path {
+        path: vec![name.to_string()],
+        args: Vec::new(),
+    };
+    Some(match t {
+        Ty::Unit => Type::Tuple(Vec::new()),
+        Ty::Never => Type::Never,
+        Ty::Bool => scalar("bool"),
+        Ty::Char => scalar("char"),
+        Ty::Int(k) => scalar(k.name()),
+        Ty::Float(k) => scalar(k.name()),
+        Ty::Str => scalar("str"),
+        Ty::Named { name, args } => Type::Path {
+            path: name.split("::").map(str::to_string).collect(),
+            args: args.iter().map(ty_to_ast).collect::<Option<Vec<_>>>()?,
+        },
+        Ty::Ref { mutable, inner } => Type::Ref {
+            mutable: *mutable,
+            inner: Box::new(ty_to_ast(inner)?),
+        },
+        Ty::Ptr(inner) => Type::Path {
+            path: vec!["Ptr".to_string()],
+            args: vec![ty_to_ast(inner)?],
+        },
+        Ty::Slice(inner) => Type::Slice(Box::new(ty_to_ast(inner)?)),
+        Ty::Tuple(items) => Type::Tuple(items.iter().map(ty_to_ast).collect::<Option<Vec<_>>>()?),
+        Ty::Fn {
+            is_mut,
+            params,
+            ret,
+        } => Type::Fn {
+            is_mut: *is_mut,
+            params: params.iter().map(ty_to_ast).collect::<Option<Vec<_>>>()?,
+            ret: Some(Box::new(ty_to_ast(ret)?)),
+        },
+        Ty::Param(_) | Ty::Array(..) | Ty::Future(_) | Ty::Error => return None,
+    })
 }
 
 fn generic_names(g: &[GenericParam]) -> Vec<String> {

@@ -19,6 +19,18 @@ fn pick(): fn(i64): i64 {
     twice
 }
 
+fn ident<T>(x: T): T {
+    x
+}
+
+fn first<A, B>(a: A, b: B): B {
+    b
+}
+
+struct Holder {
+    cb: fn(i64): i64,
+}
+
 fn main() {
     // 1. 推断路径：不给标注
     let f = twice
@@ -36,4 +48,23 @@ fn main() {
     println(p(7))
     // 6. 同一个顶层函数既能直接调用、也能当值：两条路径互不干扰
     println(twice(8))
+    // 7. 结构体字段里的函数值：`holder.cb(9)` 不是方法调用
+    let holder = Holder { cb: twice }
+    println(holder.cb(9))
+    // 8. 容器元素里的函数值：`table[0](10)`
+    let mut table: Vec<fn(i64): i64> = Vec::new()
+    table.push(twice)
+    println(table[0](10))
+    // 9. 调用结果直接再调用：`pick()(11)`
+    println(pick()(11))
+    // 10. 泛型函数作值：调用点从实参反推类型实参
+    let gi = ident
+    let x: i64 = 12
+    println(gi(x))
+    let gi2: fn(i64): i64 = ident
+    println(gi2(13))
+    // 11. 多泛型参数作值
+    let gp = first
+    let y: i64 = 14
+    println(gp(true, y))
 }

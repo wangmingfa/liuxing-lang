@@ -318,7 +318,7 @@ examples/
   float_mod.lx        浮点 `%`：libm fmod 结果符号跟随被除数
   int_widths.lx       i8/i16/u8/u16/isize/usize 真宽度、回绕、`as` 截断、打印符号扩展、窄类型容器/数组/元组与 match
   isize_usize_impl.lx `impl isize` / `impl usize` / `impl i64` 各自独立、容器与字段反推表键、64 位边界
-  fn_value.lx / type_alias.lx / fn_mut_ref_param.lx / fn_shadow.lx / closure_tail_unit.lx  函数值、类型别名、`&mut` 形参、同名函数遮蔽、unit 尾表达式闭包
+  fn_value.lx / type_alias.lx / fn_mut_ref_param.lx / fn_shadow.lx / closure_tail_unit.lx  函数值（含字段/下标/调用结果间接调用、泛型函数作值）、类型别名、`&mut` 形参、同名函数遮蔽、unit 尾表达式闭包
   pub_all.lx          `pub(all)` 一键公开 struct 字段 / enum 变体字段
   mut_receiver.lx     `&mut self` 写入穿透调用方句柄（Vec/Map）
   ord_cmp.lx / ord_then.lx  Ordering 三态、`reverse`、`then`/`then_with` 延迟求值与链式排序
@@ -463,7 +463,7 @@ env.sh                非交互 shell 的工具链路径
 2. **从借用里读字段的绑定**被标成"借用视图"：可以读、不能改、不能移出。v0 用这个近似代替 match ergonomics 的精确规则。
 3. **下标与解引用路径不区分元素**：`v[0]` 与 `v[1]` 都记为 `[]` 段，`*r` 记为 `*` 段，重叠判定偏保守。
 4. **诊断定位粒度**：表达式级错误已精确到子表达式（`Expr` 带 span），但项级（`fn`/`struct`/`impl`）与部分语句级错误仍落在整个项/语句上。
-5. **泛型：调用点推断 + 约束检查 + 单态化生成已做**；函数只从参数位置推断（返回类型不反推），泛型 struct/enum 从字段初值、变体载荷或期望类型推断，不做跨函数传播；泛型方法先按接收者实参替换 `T`，再从实参推断自己的 `U`；`impl` 方法不校验是否与 `trait` 声明签名一致。
+5. **泛型：调用点推断 + 约束检查 + 单态化生成已做**；函数只从参数位置推断（返回类型不反推），泛型 struct/enum 从字段初值、变体载荷或期望类型推断，不做跨函数传播；泛型方法先按接收者实参替换 `T`，再从实参推断自己的 `U`；泛型函数作值（`let f = ident`）可从后续调用实参反推类型实参，或写显式 `fn(...)` 标注，推断不出报 `LX0252`；`impl` 方法不校验是否与 `trait` 声明签名一致。
 6. **match 只做顶层穷尽性检查**：检查枚举的每个变体是否都有分支（`LX0237`），嵌套模式内部不深究；不检查不可达分支。
 7. **`defer` 在退出点求值**：v0 不保存 `defer` 语句点的实参快照，清理调用读取的是作用域退出时的变量值；`panic` 路径（v1.1）会按块作用域栈由内向外展开，逐层执行 `defer`、`errdefer` 与局部量 `drop`（设计规范 §5.7），但展开期间不检查取消位。
 8. **模式匹配的覆盖范围**：标量/元组/结构体/枚举/定长数组/切片/`Vec` 作 `match` 被匹配值，或模式（`0 | 1`、`A(x) | B(x)` 共用一段体，各备选绑定必须同名）、数组模式任意位置的 `..`（`[a, .., z]`、`[.., last]`、`[..]`）、`let` 的结构体解构、元组类型/字面量/解构与打印、结构体模式（含 `..`）与具名字段变体模式、无上界的 `for i in n..`、分支守卫与嵌套变体模式都已覆盖。

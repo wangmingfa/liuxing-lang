@@ -8690,6 +8690,57 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         s
     }
 
+    /// 间接位置（字段 / 下标 / 调用结果）的函数值调用：只求值被调用者一次，
+    /// 落到临时 `lx_closure`，再按 `fn(...)` 签名发射 C 调用。
+    fn indirect_closure_call(
+        &mut self,
+        callee: &Expr,
+        args: &[Expr],
+        span: Span,
+    ) -> (String, Option<CTy>) {
+        let (fv, ft) = self.expr(callee);
+        let Some(CTy::Closure { params, ret }) = ft else {
+            self.err("LX0245", "被调用值不是函数值", span);
+            for a in args {
+                let _ = self.expr(a);
+            }
+            return ("0".into(), None);
+        };
+        if args.len() != params.len() {
+            self.err(
+                "LX0210",
+                format!("需要 {} 个参数，实际给了 {}", params.len(), args.len()),
+                span,
+            );
+            for a in args {
+                let _ = self.expr(a);
+            }
+            return ("0".into(), Some(*ret));
+        }
+        self.block_id += 1;
+        let id = self.block_id;
+        let fc = format!("_fc{id}");
+        let mut cp = vec!["void*".to_string()];
+        for p in &params {
+            cp.push(p.c());
+        }
+        let mut call = format!("((({} (*)({})){fc}.fn)({fc}.env", ret.c(), cp.join(", "));
+        for (i, a) in args.iter().enumerate() {
+            let want = &params[i];
+            let (x, at) = self.expr_expect(a, Some(want.clone()));
+            call.push_str(", ");
+            call.push_str(&coerce(&at, want, x));
+        }
+        call.push_str("))");
+        let body = if *ret == CTy::Unit {
+            format!("{call}; (void)0;")
+        } else {
+            format!("{call};")
+        };
+        let out = format!("__extension__ ({{ lx_closure {fc} = {fv}; {body} }})");
+        (out, Some(*ret))
+    }
+
     fn ensure_map(&mut self, k: &CTy, v: &CTy) -> String {
         let name = format!("lx_map_{}_{}", self.mangle(k), self.mangle(v));
         if self.maps.insert(name.clone()) {
@@ -8980,6 +9031,38 @@ static void __N___clear(__N__ *m) {
         self.inst_base.insert(cname.clone(), base.to_string());
         self.struct_order.push(cname.clone());
         Some(cname)
+    }
+
+    /// 泛型函数作值：按期望的 `fn(...)` 类型反推泛型实参并实例化，返回实例名。
+    fn instantiate_generic_fn_value(
+        &mut self,
+        name: &str,
+        params: &[CTy],
+        ret: &CTy,
+        span: Span,
+    ) -> Option<String> {
+        let f = self.generic_fns.get(name).cloned()?;
+        let gens: Vec<String> = f.generics.iter().map(|g| g.name.clone()).collect();
+        let mut map: HashMap<String, CTy> = HashMap::new();
+        for (p, at) in f.params.iter().zip(params.iter()) {
+            if let Some(pt) = &p.ty {
+                self.unify_type(pt, at, &gens, &mut map);
+            }
+        }
+        if let Some(rt) = &f.ret {
+            self.unify_type(rt, ret, &gens, &mut map);
+        }
+        for g in &gens {
+            if !map.contains_key(g) {
+                self.err(
+                    "LX0252",
+                    format!("无法从 `fn(...)` 类型推断泛型函数 `{name}` 的类型实参 `{g}`"),
+                    span,
+                );
+                return None;
+            }
+        }
+        self.instantiate_generic(name, &map, span)
     }
 
     /// 为某次方法调用实例化泛型方法（目标类型实参 + 方法自身实参）
@@ -15539,6 +15622,33 @@ static void __N___clear(__N__ *m) {
                     });
                     return (lit, Some(t));
                 }
+                // 泛型函数作值：需要上下文给出具体 `fn(...)` 类型（显式标注，
+                // 或 sema 从调用点反推后补上的 `let` 标注），按它单态化出实例再包 thunk。
+                if self.generic_fns.contains_key(name) {
+                    if let Some(CTy::Closure { params, ret }) = expected.cloned() {
+                        if let Some(cname) =
+                            self.instantiate_generic_fn_value(name, &params, &ret, e.span)
+                        {
+                            let t = CTy::Closure {
+                                params,
+                                ret: ret.clone(),
+                            };
+                            let lit = self.fn_closure_thunk(&cname).unwrap_or_else(|| {
+                                format!("((lx_closure){{ .fn = (void*)&lx_{cname}, .env = NULL }})")
+                            });
+                            return (lit, Some(t));
+                        }
+                        return ("0".into(), None);
+                    }
+                    self.err(
+                        "LX0252",
+                        format!(
+                            "无法推断泛型函数 `{name}` 作值时的类型实参，请标注变量类型（如 `let f: fn(i64): i64 = {name}`）"
+                        ),
+                        e.span,
+                    );
+                    return ("0".into(), None);
+                }
                 (format!("v_{name}"), None)
             }
             ExprKind::Path(p) if p.len() == 2 => {
@@ -18980,6 +19090,13 @@ static void __N___clear(__N__ *m) {
                     return (out, Some(sig.ret));
                 }
             }
+        }
+        // 函数值在间接位置被调用：`h.cb(3)`（字段）、`v[0](4)`（下标）、
+        // `pick()(5)`（调用结果）。先把值落到临时闭包，再按其 fn(...) 签名调用。
+        if !matches!(callee.kind, ExprKind::Path(_))
+            && matches!(self.peek_ty(callee), Some(CTy::Closure { .. }))
+        {
+            return self.indirect_closure_call(callee, args, span);
         }
         let name = match &callee.kind {
             ExprKind::Path(p) if p.len() == 1 => p[0].clone(),

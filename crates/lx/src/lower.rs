@@ -24,9 +24,13 @@ pub enum Lowered {
 ///
 /// 表按 `span.start` 索引；命中即从表里摘掉，避免「合成块里的调用点与原调用点
 /// 同 span」造成的自递归。
-pub fn lower_calls(prog: &mut Program, lowered: &mut HashMap<usize, Lowered>) {
+pub fn lower_calls(
+    prog: &mut Program,
+    lowered: &mut HashMap<usize, Lowered>,
+    let_types: &HashMap<usize, Type>,
+) {
     for item in &mut prog.items {
-        lower_item(item, lowered);
+        lower_item(item, lowered, let_types);
     }
 }
 
@@ -338,187 +342,211 @@ fn visit_block_mut(b: &mut Block, f: &mut impl FnMut(&mut Expr)) {
     }
 }
 
-fn lower_item(item: &mut Item, table: &mut HashMap<usize, Lowered>) {
+fn lower_item(
+    item: &mut Item,
+    table: &mut HashMap<usize, Lowered>,
+    let_types: &HashMap<usize, Type>,
+) {
     match item {
-        Item::Fn(f) => lower_fn(f, table),
+        Item::Fn(f) => lower_fn(f, table, let_types),
         Item::Struct(s) => {
             for m in &mut s.methods {
-                lower_fn(m, table);
+                lower_fn(m, table, let_types);
             }
         }
         Item::Enum(_) | Item::Use(_) | Item::ExternType(_) => {}
         Item::Trait(t) => {
             for m in &mut t.methods {
-                lower_sig(m, table);
+                lower_sig(m, table, let_types);
             }
         }
         Item::Impl(i) => {
             for m in &mut i.methods {
-                lower_fn(m, table);
+                lower_fn(m, table, let_types);
             }
             for a in &mut i.assocs {
-                lower_ty(&mut a.ty, table);
+                lower_ty(&mut a.ty, table, let_types);
             }
         }
         Item::Mod(m) => {
             if let Some(items) = &mut m.items {
                 for it in items {
-                    lower_item(it, table);
+                    lower_item(it, table, let_types);
                 }
             }
         }
         Item::Const(c) => {
-            lower_ty(&mut c.ty, table);
-            lower_expr(&mut c.value, table);
+            lower_ty(&mut c.ty, table, let_types);
+            lower_expr(&mut c.value, table, let_types);
         }
         Item::GlobalLet(g) => {
             if let Some(t) = &mut g.ty {
-                lower_ty(t, table);
+                lower_ty(t, table, let_types);
             }
-            lower_expr(&mut g.value, table);
+            lower_expr(&mut g.value, table, let_types);
         }
-        Item::TypeAlias(a) => lower_ty(&mut a.ty, table),
+        Item::TypeAlias(a) => lower_ty(&mut a.ty, table, let_types),
     }
 }
 
-fn lower_sig(sig: &mut FnSig, table: &mut HashMap<usize, Lowered>) {
+fn lower_sig(
+    sig: &mut FnSig,
+    table: &mut HashMap<usize, Lowered>,
+    let_types: &HashMap<usize, Type>,
+) {
     for p in &mut sig.params {
-        lower_param(p, table);
+        lower_param(p, table, let_types);
     }
     if let Some(b) = &mut sig.body {
-        lower_block(b, table);
+        lower_block(b, table, let_types);
     }
 }
 
-fn lower_fn(f: &mut FnDecl, table: &mut HashMap<usize, Lowered>) {
+fn lower_fn(f: &mut FnDecl, table: &mut HashMap<usize, Lowered>, let_types: &HashMap<usize, Type>) {
     for p in &mut f.params {
-        lower_param(p, table);
+        lower_param(p, table, let_types);
     }
     if let Some(t) = &mut f.ret {
-        lower_ty(t, table);
+        lower_ty(t, table, let_types);
     }
     if let Some(b) = &mut f.body {
-        lower_block(b, table);
+        lower_block(b, table, let_types);
     }
 }
 
-fn lower_param(p: &mut Param, table: &mut HashMap<usize, Lowered>) {
+fn lower_param(
+    p: &mut Param,
+    table: &mut HashMap<usize, Lowered>,
+    let_types: &HashMap<usize, Type>,
+) {
     if let Some(t) = &mut p.ty {
-        lower_ty(t, table);
+        lower_ty(t, table, let_types);
     }
     if let Some(d) = &mut p.default {
-        lower_expr(d, table);
+        lower_expr(d, table, let_types);
     }
 }
 
-fn lower_ty(t: &mut Type, table: &mut HashMap<usize, Lowered>) {
+fn lower_ty(t: &mut Type, table: &mut HashMap<usize, Lowered>, let_types: &HashMap<usize, Type>) {
     match t {
         Type::Path { args, .. } => {
             for a in args {
-                lower_ty(a, table);
+                lower_ty(a, table, let_types);
             }
         }
-        Type::Ref { inner, .. } => lower_ty(inner, table),
+        Type::Ref { inner, .. } => lower_ty(inner, table, let_types),
         Type::Array { elem, len } => {
-            lower_ty(elem, table);
-            lower_expr(len, table);
+            lower_ty(elem, table, let_types);
+            lower_expr(len, table, let_types);
         }
-        Type::Slice(inner) => lower_ty(inner, table),
+        Type::Slice(inner) => lower_ty(inner, table, let_types),
         Type::Tuple(ts) => {
             for x in ts {
-                lower_ty(x, table);
+                lower_ty(x, table, let_types);
             }
         }
         Type::Fn { params, ret, .. } => {
             for x in params {
-                lower_ty(x, table);
+                lower_ty(x, table, let_types);
             }
             if let Some(r) = ret {
-                lower_ty(r, table);
+                lower_ty(r, table, let_types);
             }
         }
         Type::Dyn(_) | Type::Never => {}
     }
 }
 
-fn lower_block(b: &mut Block, table: &mut HashMap<usize, Lowered>) {
+fn lower_block(
+    b: &mut Block,
+    table: &mut HashMap<usize, Lowered>,
+    let_types: &HashMap<usize, Type>,
+) {
     for s in &mut b.stmts {
-        lower_stmt(s, table);
+        lower_stmt(s, table, let_types);
     }
 }
 
-fn lower_stmt(s: &mut Stmt, table: &mut HashMap<usize, Lowered>) {
+fn lower_stmt(s: &mut Stmt, table: &mut HashMap<usize, Lowered>, let_types: &HashMap<usize, Type>) {
+    // 泛型函数作值且调用点已反推类型：把合成的 `fn(...)` 标注补到 `let` 上。
+    if let Some(t) = let_types.get(&s.span.start) {
+        if let StmtKind::Let { ty, .. } = &mut s.kind {
+            if ty.is_none() {
+                *ty = Some(t.clone());
+            }
+        }
+    }
     match &mut s.kind {
         StmtKind::Let { pat, ty, init, .. } => {
-            lower_pat(pat, table);
+            lower_pat(pat, table, let_types);
             if let Some(t) = ty {
-                lower_ty(t, table);
+                lower_ty(t, table, let_types);
             }
-            lower_expr(init, table);
+            lower_expr(init, table, let_types);
         }
-        StmtKind::Defer(e) | StmtKind::ErrDefer(e) => lower_expr(e, table),
+        StmtKind::Defer(e) | StmtKind::ErrDefer(e) => lower_expr(e, table, let_types),
         StmtKind::Assign { place, value, .. } => {
-            lower_expr(place, table);
-            lower_expr(value, table);
+            lower_expr(place, table, let_types);
+            lower_expr(value, table, let_types);
         }
         StmtKind::Return(e) | StmtKind::Break(e) => {
             if let Some(e) = e {
-                lower_expr(e, table);
+                lower_expr(e, table, let_types);
             }
         }
         StmtKind::Continue => {}
         StmtKind::While { cond, body } => {
-            lower_expr(cond, table);
-            lower_block(body, table);
+            lower_expr(cond, table, let_types);
+            lower_block(body, table, let_types);
         }
-        StmtKind::Loop(b) => lower_block(b, table),
+        StmtKind::Loop(b) => lower_block(b, table, let_types),
         StmtKind::For {
             pat,
             index_pat,
             iter,
             body,
         } => {
-            lower_pat(pat, table);
+            lower_pat(pat, table, let_types);
             if let Some(p) = index_pat {
-                lower_pat(p, table);
+                lower_pat(p, table, let_types);
             }
-            lower_expr(iter, table);
-            lower_block(body, table);
+            lower_expr(iter, table, let_types);
+            lower_block(body, table, let_types);
         }
-        StmtKind::Expr { expr, .. } => lower_expr(expr, table),
+        StmtKind::Expr { expr, .. } => lower_expr(expr, table, let_types),
     }
 }
 
-fn lower_pat(p: &mut Pat, table: &mut HashMap<usize, Lowered>) {
+fn lower_pat(p: &mut Pat, table: &mut HashMap<usize, Lowered>, let_types: &HashMap<usize, Type>) {
     match p {
-        Pat::Literal(e) => lower_expr(e, table),
+        Pat::Literal(e) => lower_expr(e, table, let_types),
         Pat::Tuple(ps) | Pat::Or(ps) => {
             for x in ps {
-                lower_pat(x, table);
+                lower_pat(x, table, let_types);
             }
         }
         Pat::Array { items, .. } => {
             for x in items {
-                lower_pat(x, table);
+                lower_pat(x, table, let_types);
             }
         }
         Pat::Variant { fields, .. } => {
             if let Some(ps) = fields {
                 for x in ps {
-                    lower_pat(x, table);
+                    lower_pat(x, table, let_types);
                 }
             }
         }
         Pat::Struct { fields, .. } => {
             for (_, x) in fields {
-                lower_pat(x, table);
+                lower_pat(x, table, let_types);
             }
         }
         Pat::Wild | Pat::Binding(..) => {}
     }
 }
 
-fn lower_expr(e: &mut Expr, table: &mut HashMap<usize, Lowered>) {
+fn lower_expr(e: &mut Expr, table: &mut HashMap<usize, Lowered>, let_types: &HashMap<usize, Type>) {
     let key = e.span.start;
     match &mut e.kind {
         ExprKind::Int { .. }
@@ -533,106 +561,106 @@ fn lower_expr(e: &mut Expr, table: &mut HashMap<usize, Lowered>) {
         | ExprKind::Try(expr)
         | ExprKind::Cast { expr, .. }
         | ExprKind::Group(expr)
-        | ExprKind::Await { base: expr } => lower_expr(expr, table),
+        | ExprKind::Await { base: expr } => lower_expr(expr, table, let_types),
         ExprKind::Binary { lhs, rhs, .. } => {
-            lower_expr(lhs, table);
-            lower_expr(rhs, table);
+            lower_expr(lhs, table, let_types);
+            lower_expr(rhs, table, let_types);
         }
         ExprKind::Index { base, index } => {
-            lower_expr(base, table);
-            lower_expr(index, table);
+            lower_expr(base, table, let_types);
+            lower_expr(index, table, let_types);
         }
         ExprKind::Slice { base, lo, hi, .. } => {
-            lower_expr(base, table);
+            lower_expr(base, table, let_types);
             if let Some(x) = lo {
-                lower_expr(x, table);
+                lower_expr(x, table, let_types);
             }
             if let Some(x) = hi {
-                lower_expr(x, table);
+                lower_expr(x, table, let_types);
             }
         }
-        ExprKind::Field { base, .. } => lower_expr(base, table),
+        ExprKind::Field { base, .. } => lower_expr(base, table, let_types),
         ExprKind::OrElse { operand, block } => {
-            lower_expr(operand, table);
-            lower_block(block, table);
+            lower_expr(operand, table, let_types);
+            lower_block(block, table, let_types);
         }
         ExprKind::Catch {
             operand,
             block,
             bind: _,
         } => {
-            lower_expr(operand, table);
-            lower_block(block, table);
+            lower_expr(operand, table, let_types);
+            lower_block(block, table, let_types);
         }
         ExprKind::Tuple(xs) | ExprKind::Array(xs) => {
             for x in xs {
-                lower_expr(x, table);
+                lower_expr(x, table, let_types);
             }
         }
         ExprKind::ArrayRepeat { elem, count } => {
-            lower_expr(elem, table);
-            lower_expr(count, table);
+            lower_expr(elem, table, let_types);
+            lower_expr(count, table, let_types);
         }
         ExprKind::Block(b) | ExprKind::Loop(b) | ExprKind::TaskGroup { body: b } => {
-            lower_block(b, table)
+            lower_block(b, table, let_types)
         }
         ExprKind::If {
             cond,
             then_block,
             else_,
         } => {
-            lower_expr(cond, table);
-            lower_block(then_block, table);
+            lower_expr(cond, table, let_types);
+            lower_block(then_block, table, let_types);
             if let Some(x) = else_ {
-                lower_expr(x, table);
+                lower_expr(x, table, let_types);
             }
         }
         ExprKind::Match { scrutinee, arms } => {
-            lower_expr(scrutinee, table);
+            lower_expr(scrutinee, table, let_types);
             for arm in arms {
-                lower_pat(&mut arm.pat, table);
+                lower_pat(&mut arm.pat, table, let_types);
                 if let Some(g) = &mut arm.guard {
-                    lower_expr(g, table);
+                    lower_expr(g, table, let_types);
                 }
-                lower_expr(&mut arm.body, table);
+                lower_expr(&mut arm.body, table, let_types);
             }
         }
         ExprKind::Closure { params, ret, body } => {
             for p in params {
-                lower_param(p, table);
+                lower_param(p, table, let_types);
             }
             if let Some(t) = ret {
-                lower_ty(t, table);
+                lower_ty(t, table, let_types);
             }
             match body {
-                ClosureBody::Expr(x) => lower_expr(x, table),
-                ClosureBody::Block(b) => lower_block(b, table),
+                ClosureBody::Expr(x) => lower_expr(x, table, let_types),
+                ClosureBody::Block(b) => lower_block(b, table, let_types),
             }
         }
         ExprKind::SpawnThread { body }
         | ExprKind::Spawn { body }
-        | ExprKind::SpawnBlocking { body } => lower_expr(body, table),
+        | ExprKind::SpawnBlocking { body } => lower_expr(body, table, let_types),
         ExprKind::StructLit { fields, rest, .. } => {
             for f in fields {
                 if let Some(v) = &mut f.value {
-                    lower_expr(v, table);
+                    lower_expr(v, table, let_types);
                 }
             }
             if let Some(r) = rest {
-                lower_expr(r, table);
+                lower_expr(r, table, let_types);
             }
         }
         ExprKind::JsonObject(fields) => {
             for (_, v) in fields {
-                lower_expr(v, table);
+                lower_expr(v, table, let_types);
             }
         }
         ExprKind::Range { lo, hi, .. } => {
             if let Some(x) = lo {
-                lower_expr(x, table);
+                lower_expr(x, table, let_types);
             }
             if let Some(x) = hi {
-                lower_expr(x, table);
+                lower_expr(x, table, let_types);
             }
         }
         ExprKind::Call {
@@ -640,9 +668,9 @@ fn lower_expr(e: &mut Expr, table: &mut HashMap<usize, Lowered>) {
             args,
             labels,
         } => {
-            lower_expr(callee, table);
+            lower_expr(callee, table, let_types);
             for a in args.iter_mut() {
-                lower_expr(a, table);
+                lower_expr(a, table, let_types);
             }
             match table.remove(&key) {
                 Some(Lowered::Args(new_args)) => {
@@ -650,7 +678,7 @@ fn lower_expr(e: &mut Expr, table: &mut HashMap<usize, Lowered>) {
                     *labels = vec![None; args.len()];
                     // 补进来的默认值里也可能有需要归一的调用，接着往下改
                     for a in args.iter_mut() {
-                        lower_expr(a, table);
+                        lower_expr(a, table, let_types);
                     }
                 }
                 Some(Lowered::Block(block)) => {
