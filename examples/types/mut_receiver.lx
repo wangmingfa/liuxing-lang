@@ -1,0 +1,33 @@
+// 内建容器（Vec/Map）的 `impl` 里，`&mut self` 必须作用在调用方的句柄上。
+// 曾经代码生成把容器接收者一律按值传（句柄副本），`self.push(...)` 改的是副本，
+// 调用方看到的 len 永远是 0；这里把两边都钉住。
+impl Vec<i32> {
+    fn push_twice(&mut self, x: i32) {
+        self.push(x);
+        self.push(x);
+    }
+}
+
+impl Map<str, i32> {
+    fn bump(&mut self, k: str) {
+        let old = self.get_or(k, 0)
+        let next = old + 1
+        self.insert(k, next);
+    }
+}
+
+fn main() {
+    let mut v: Vec<i32> = Vec::new()
+    v.push(9)
+    v.push_twice(1)
+    println(v.len())       // 3（按值传会是 1）
+    println(v.last().unwrap_or(-1))  // 1
+
+    let mut m: Map<str, i32> = Map::new()
+    m.bump("a")
+    m.bump("a")
+    m.bump("b")
+    println(m.len())           // 2
+    println(m.get_or("a", 0))  // 2
+    println(m.get_or("b", 0))  // 1
+}

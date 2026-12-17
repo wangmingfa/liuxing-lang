@@ -1,0 +1,58 @@
+// 伪随机数：同 seed 序列可复现、`rand_range` 半开 `[lo, hi)`、`random()` 非负。
+// 断言只看语义（可复现/落界/都出现），不锁死具体数值——换算法不该让测试红。
+fn main() {
+    // 同种子同序列；不同种子不同序列
+    seed(42)
+    let a1 = random()
+    let a2 = random()
+    seed(42)
+    println(random() == a1)
+    println(random() == a2)
+    seed(43)
+    println(random() == a1)
+
+    // 半开区间：500 次全部落在 [0, 10)，10 个值都出现过
+    let mut seen: Vec<bool> = Vec::new()
+    let mut i = 0
+    while i < 10 {
+        seen.push(false)
+        i = i + 1
+    }
+    let mut inside = 0
+    let mut n = 0
+    while n < 500 {
+        let v = rand_range(0, 10)
+        if v >= 0 && v < 10 {
+            inside = inside + 1
+            seen[v] = true
+        }
+        n = n + 1
+    }
+    println(inside)
+    let mut distinct = 0
+    let mut k = 0
+    while k < 10 {
+        if seen[k] {
+            distinct = distinct + 1
+        }
+        k = k + 1
+    }
+    println(distinct)
+
+    // 负数区间 [-5, -1)
+    println(rand_range(-5, -1) < 0)
+
+    // 单元素区间恒为 lo
+    println(rand_range(7, 8))
+
+    // random() 非负
+    let mut neg = 0
+    let mut m = 0
+    while m < 200 {
+        if random() < 0 {
+            neg = neg + 1
+        }
+        m = m + 1
+    }
+    println(neg)
+}

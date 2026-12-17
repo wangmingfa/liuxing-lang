@@ -1,0 +1,114 @@
+// core/set.lx：`Set<T>` 的五个集合运算（is_subset / is_disjoint / union /
+// intersection / difference）。
+//
+// 输出顺序：结果集的迭代序由哈希桶位置决定，不保证稳定，所以这里一律
+// `dump` 成 `Vec` 再排序打印，断言才是确定的。
+
+fn dump_int(s: &Set<i32>) {
+    let mut v: Vec<i32> = Vec::new()
+    let it = s.iter()
+    for x in it {
+        v.push(x)
+    }
+    v.sort()
+    let mut i: usize = 0
+    let n = v.len()
+    while i < n {
+        println(v[i])
+        i = i + 1
+    }
+}
+
+fn dump_str(s: &Set<str>) {
+    let mut v: Vec<str> = Vec::new()
+    let it = s.iter()
+    for x in it {
+        v.push(x)
+    }
+    v.sort()
+    let mut i: usize = 0
+    let n = v.len()
+    while i < n {
+        println(v[i])
+        i = i + 1
+    }
+}
+
+fn main() {
+    let mut a: Set<i32> = Set::new()
+    a.insert(1)
+    a.insert(2)
+    a.insert(3)
+    let mut b: Set<i32> = Set::new()
+    b.insert(2)
+    b.insert(3)
+    b.insert(4)
+
+    // 1) is_subset：{2,3} 是 a 的子集；a 不是 b 的子集；自己是自己的子集
+    let mut c: Set<i32> = Set::new()
+    c.insert(2)
+    c.insert(3)
+    println(c.is_subset(&a))
+    println(a.is_subset(&b))
+    println(a.is_subset(&a))
+
+    // 2) is_disjoint：a 与 {2,3} 有交集 → false；与 {7} → true
+    println(a.is_disjoint(&c))
+    let mut d: Set<i32> = Set::new()
+    d.insert(7)
+    println(a.is_disjoint(&d))
+
+    // 3) union：{1,2,3} ∪ {2,3,4} = {1,2,3,4}
+    let u = a.union(&b)
+    println(u.len())
+    dump_int(&u)
+
+    // 4) intersection：{2,3}
+    let i = a.intersection(&b)
+    println(i.len())
+    dump_int(&i)
+
+    // 5) difference：a \ b = {1}；b \ a = {4}
+    let x = a.difference(&b)
+    println(x.len())
+    dump_int(&x)
+    let y = b.difference(&a)
+    println(y.len())
+    dump_int(&y)
+
+    // 6) 空集边界：空集是任何集合的子集、空集与谁都不相交、
+    //    并集/交集/差集按代数直觉落空或有
+    let mut empty: Set<i32> = Set::new()
+    println(empty.is_subset(&a))
+    println(a.is_subset(&empty))
+    println(empty.is_disjoint(&a))
+    let u2 = a.union(&empty)
+    println(u2.len())
+    let i2 = a.intersection(&empty)
+    println(i2.len())
+    let x2 = a.difference(&empty)
+    println(x2.len())
+    let x3 = empty.difference(&a)
+    println(x3.len())
+    empty.insert(1)
+
+    // 7) str 元素：{apple, banana} 与 {banana, cherry}
+    let mut s1: Set<str> = Set::new()
+    s1.insert("apple")
+    s1.insert("banana")
+    let mut s2: Set<str> = Set::new()
+    s2.insert("banana")
+    s2.insert("cherry")
+    let su = s1.union(&s2)
+    println(su.len())
+    dump_str(&su)
+    let si = s1.intersection(&s2)
+    println(si.len())
+    dump_str(&si)
+    let mut one: Set<str> = Set::new()
+    one.insert("banana")
+    println(one.is_subset(&s1))
+    // 链式调用接在临时值上会发 `&f(...)`（取右值地址），先落变量
+    let sdiff = s1.difference(&s2)
+    println(sdiff.len())
+}

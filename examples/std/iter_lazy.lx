@@ -1,0 +1,59 @@
+// 惰性迭代器链：Iter<T> 只是 {状态指针, next 函数指针}
+// 适配器（map/filter/take/skip/enumerate/zip）不推进游标，
+// 真正的遍历发生在消费端（next/collect/count/fold/for_each/any/all 或 for 循环）
+fn main() {
+    let mut v: Vec<i32> = Vec::new();
+    let mut i: i32 = 1;
+    while i <= 9 {
+        v.push(i);
+        i = i + 1;
+    }
+
+    // 链式消费：中间结果不落地成向量
+    let hot = v.iter().map((x) => x * 2).filter((x) => x > 10).take(3);
+    let got = hot.collect();
+    println(got.len());
+    println(got[0]);
+    println(got[2]);
+
+    // 一次遍历出结果
+    println(v.iter().fold(0, (a, x) => a + x));
+    println(v.iter().count());
+    println(v.iter().any((x) => x > 8));
+    println(v.iter().all((x) => x > 0));
+
+    // 手工驱动：next 返回 Option<T>
+    let mut it = v.iter();
+    println(it.next().unwrap_or(-1));
+    println(it.next().unwrap_or(-1));
+    println(it.next().unwrap_or(-1));
+
+    // for 循环走同一套 next
+    let mut odd_sum = 0;
+    for x in v.iter().filter((x) => x % 2 == 1) {
+        odd_sum = odd_sum + x;
+    }
+    println(odd_sum);
+
+    // 元组元素
+    let mut mixed: usize = 0;
+    for p in v.iter().take(3).enumerate() {
+        mixed = mixed + p.0;
+    }
+    println(mixed);
+
+    // zip 两条链
+    let tags = v.iter().map((x) => "t");
+    let mut seen = 0;
+    for pr in v.iter().zip(tags).take(4) {
+        if pr.1 == "t" {
+            seen = seen + 1;
+        }
+    }
+    println(seen);
+
+    // 链上改外层变量（可变捕获）
+    let mut hits = 0;
+    v.iter().filter((x) => x > 6).for_each((x) => { hits = hits + 1 });
+    println(hits);
+}

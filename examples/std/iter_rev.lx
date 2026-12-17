@@ -1,0 +1,66 @@
+// examples/std/iter_rev.lx：惰性 `Iter<T>` 的适配器 `rev()`。
+//
+// 句柄里没有反向游标、上游长度也未知，所以 `rev()` 一构造就把上游整条抽进内部
+// 缓冲，再按下标倒着吐：结果与 Rust `iter().rev().collect()` 一致，代价是构造期
+// O(n) 的时间与内存（这一点写进教程 §8.12 与 README 已知限制）。
+// 输出固定在 `crates/lx/tests/core_std.rs` 的 `iter_rev_matches_expectation`。
+
+struct P {
+    v: i32,
+}
+
+fn main() {
+    let mut a: Vec<i32> = Vec::new();
+    a.push(1);
+    a.push(2);
+    a.push(3);
+
+    // ---- 基本倒序：计数 / 逐项 / nth / last ----
+    println(a.iter().rev().count());                 // 3
+    for x in a.iter().rev() {
+        println(x);                                  // 3 2 1
+    }
+    println(a.iter().rev().nth(1).unwrap_or(-1));    // 2
+    println(a.iter().rev().last().unwrap_or(-1));    // 1
+
+    // ---- collect：倒序结果物化成 Vec ----
+    let r = a.iter().rev().collect();
+    println(r.len());                                // 3
+    println(r[0]);                                   // 3
+
+    // ---- 空链 ----
+    let mut e: Vec<i32> = Vec::new();
+    println(e.iter().rev().count());                 // 0
+    println(e.iter().rev().next().unwrap_or(-1));    // -1
+
+    // ---- 结构体元素 ----
+    let mut ps: Vec<P> = Vec::new();
+    ps.push(P { v: 1 });
+    ps.push(P { v: 2 });
+    for p in ps.iter().rev() {
+        println(p.v);                                // 2 1
+    }
+
+    // ---- 叠 map / flat_map / chain / step_by / take ----
+    println(a.iter().map((x) => x * 10).rev().nth(0).unwrap_or(-1)); // 30
+    let mut b: Vec<i32> = Vec::new();
+    b.push(7);
+    b.push(8);
+    println(a.iter().flat_map((x) => b.iter()).rev().count());       // 6（3 × 2）
+    println(a.iter().flat_map((x) => b.iter()).rev().nth(0).unwrap_or(-1)); // 8
+    println(a.iter().chain(b.iter()).rev().nth(0).unwrap_or(-1));    // 8
+    println(a.iter().rev().step_by(2).count());                      // 2（3、1）
+    println(a.iter().rev().take(1).count());                         // 1
+
+    // ---- rev().rev() 回到原序 ----
+    for x in a.iter().rev().rev() {
+        println(x);                                  // 1 2 3
+    }
+
+    // ---- 手写 next：游标从尾往前推 ----
+    let mut it = a.iter().rev();
+    println(it.next().unwrap_or(-1));                // 3
+    println(it.next().unwrap_or(-1));                // 2
+    println(it.next().unwrap_or(-1));                // 1
+    println(it.next().unwrap_or(-1));                // -1
+}

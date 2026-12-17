@@ -1,0 +1,28 @@
+// FFI 阶段 17：容器元素支持 str 与嵌套 Vec<Vec<T>>。
+// 仅验证声明与 lx 侧构造；实际 C 适配层往返见 crates/lx/tests/ffi.rs。
+
+#[ffi(symbol = "lx_str_sum", borrow = ["items"])]
+extern fn str_sum(items: Vec<str>): i64;
+
+#[ffi(symbol = "lx_make_strs")]
+extern fn make_strs(): Vec<str>;
+
+#[ffi(symbol = "lx_nested_sum", borrow = ["rows"])]
+extern fn nested_sum(rows: Vec<Vec<i32>>): i64;
+
+#[ffi(symbol = "lx_make_grid")]
+extern fn make_grid(): Vec<Vec<i32>>;
+
+fn main() {
+    let mut names: Vec<str> = Vec::new()
+    names.push("abc")
+    names.push("hello")
+    let mut row: Vec<i32> = Vec::new()
+    row.push(1)
+    row.push(2)
+    let mut rows: Vec<Vec<i32>> = Vec::new()
+    rows.push(row)
+    println(names.len())
+    println(rows.len())
+    println("ok")
+}

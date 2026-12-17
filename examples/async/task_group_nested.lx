@@ -1,0 +1,40 @@
+// §16.6 / §17.7：嵌套 task_group 的取消传播。
+// 组进入时把父组记进 TLS 链；组级取消先向下叫醒子组，子组再叫醒自己的
+// 子任务，所以外层取消能一路传到底（睡着的孙子任务也立刻醒）。
+//
+// 注：子任务里的 `.await` 是同步阻塞（M4 约定 B），所以这个例子需要至少 2 个 worker（默认 = 核数）；
+// `LX_THREADS=1` 下两层阻塞等待会自锁。
+
+async fn nap(ms: i64, n: i64): i64 {
+    sleep(ms)
+    n
+}
+
+async fn inner(): i64 {
+    // 内层组：子任务睡 1.5s
+    task_group {
+        let d = spawn nap(1500, 3).await
+        let v: i64 = d.await
+        println(v)
+        v
+    }
+}
+
+fn outer(): i64 {
+    task_group {
+        let m = spawn inner().await
+        let q = spawn nap(10, 9).await
+        let vq: i64 = q.await
+        // 提前退出：外层取消 → 内层组 → 内层的子任务（孙子）一起收尾
+        if vq == 9 { return 1 }
+        let vm: i64 = m.await
+        vm
+    }
+}
+
+fn main() {
+    let t0 = deadline_in(0)
+    println(outer())
+    println(deadline_in(0) - t0 < 800)
+    println(0)
+}

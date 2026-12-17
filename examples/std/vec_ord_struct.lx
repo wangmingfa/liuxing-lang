@@ -1,0 +1,66 @@
+// `impl Ord for P {}` 自测：按字段声明顺序生成的字典序比较
+struct Point {
+    x: i32,
+    y: i32
+}
+
+impl Ord for Point {}
+
+// 嵌套：先比 p（递归到 Point 的比较），再比 tag（str 按字节）
+struct Named {
+    p: Point,
+    tag: str
+}
+
+impl Ord for Named {}
+
+fn main() {
+    // 直接比较：先比 x，相等再比 y
+    let a = Point { x: 1, y: 2 }
+    let b = Point { x: 1, y: 3 }
+    let c = Point { x: 2, y: 0 }
+    println(a < b)
+    println(a < c)
+    println(b > c)
+    println(c > b)
+    println(a <= a)
+    println(a >= b)
+    // Ord 蕴含 Eq：`==` / `!=` 走同一个比较函数的三态结果
+    println(a == a)
+    println(a != b)
+    println(a == b)
+
+    // 排序：`impl<T: Ord> Vec<T>::sort` 接受 Vec<Point>
+    let mut v: Vec<Point> = Vec::new()
+    v.push(Point { x: 2, y: 1 })
+    v.push(Point { x: 1, y: 9 })
+    v.push(Point { x: 1, y: 2 })
+    v.push(Point { x: 2, y: 0 })
+    v.sort()
+    for i in 0..v.len() {
+        println(v[i].x)
+        println(v[i].y)
+    }
+
+    // 排完再 dedup：判等同样落到 lx_ord_Point 上
+    let mut d: Vec<Point> = Vec::new()
+    d.push(Point { x: 1, y: 1 })
+    d.push(Point { x: 1, y: 1 })
+    d.push(Point { x: 2, y: 2 })
+    d.sort()
+    d.dedup()
+    println(d.len())
+    println(d[0].x)
+    println(d[1].x)
+
+    // 嵌套 struct：p 相同才轮到 str 字段
+    let n1 = Named { p: Point { x: 1, y: 1 }, tag: "b" }
+    let n2 = Named { p: Point { x: 1, y: 1 }, tag: "a" }
+    println(n1 > n2)
+    let mut ns: Vec<Named> = Vec::new()
+    ns.push(n1)
+    ns.push(n2)
+    ns.sort()
+    println(ns[0].tag)
+    println(ns[1].tag)
+}

@@ -1,0 +1,29 @@
+// §7.3 move 出的值按局部量释放：`drop()` 体 Panic 时也不泄漏
+//
+// `let x = self.field` 之后 x 是普通局部量。如果 drop 体随后 Panic，
+// 普通 `let` 的释放会被 longjmp 跳过——所以编译器把这类局部量 hoist 到
+// 函数顶部，并给每条语句各自一层保护边界：Panic 被捕获、延迟，跳到出口
+// 统一释放，最后再重抛（§5.2 的顺序）。
+//
+// 预期输出：body / moved leaf / moved leaf /
+//           panic: boom after move（退出码 101）
+
+struct Leaf { name: str }
+impl Leaf { fn drop() { println(self.name) } }
+
+struct Holder { inner: Leaf }
+
+impl Holder {
+    fn drop() {
+        // §7.1：直接字段 move（动态索引会报 E0304）
+        let x = self.inner
+        println(x.name)
+        // §7.3：x 在这里之后仍是普通局部量；下面 Panic 后出口照样释放它
+        panic("boom after move")
+    }
+}
+
+fn main() {
+    let h = Holder { inner: Leaf { name: "moved leaf" } }
+    println("body")
+}

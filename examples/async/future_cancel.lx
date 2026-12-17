@@ -1,0 +1,49 @@
+// §16.7 future 级取消（M8）：组合子的落败分支 / 超时分支会把内层 future
+// 一并取消——sleep 的计时器当场摘掉，不留一个到点才响的陈旧唤醒。
+//
+// 取消幂等：`lx_future_cancel` 的 cancelled 位只置一次，sleep 的 st == 2
+// 短路；再 poll 一次也立即 Ready，不注册新计时器。
+//
+// 预期输出：0 / 0 / 0 / true / true
+
+async fn raceLoser(): i64 {
+    race(sleep(5), sleep(300)).await
+    pending_timers()          // 落败的 300ms 计时器已被取消 → 0
+}
+
+async fn timeoutLoser(): i64 {
+    let r = with_timeout(deadline_in(20), sleep(400)).await
+    let expired = match r {
+        Result::Ok(_) => false,
+        Result::Err(_) => true,
+    }
+    let n = pending_timers()
+    if expired { n } else { n + 1000 }   // 真超时 = 取消内层 → 0
+}
+
+async fn nap(ms: i64): i64 {
+    sleep(ms)
+    1
+}
+
+fn groupCancel(): i64 {
+    task_group {
+        let slow = spawn nap(3000).await
+        sleep(80)
+        slow.cancel()
+        let v: i64 = slow.await
+        pending_timers()      // 被取消的 sleep 计时器已摘 → 0
+    }
+}
+
+fn main() {
+    task_group {
+        let a = spawn raceLoser().await
+        println(a.await)
+        let b = spawn timeoutLoser().await
+        println(b.await)
+    }
+    println(groupCancel())
+    println(pending_timers() == 0)   // 全部收尾后一个不剩
+    println(pending_timers() == 0)   // 重复读：取消幂等，不会再冒出来
+}

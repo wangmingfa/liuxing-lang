@@ -1,0 +1,34 @@
+// `loop` 作为表达式：break 带值，把循环结果交给接收方
+
+fn next_power2(target: i32): i32 {
+    let mut p = 1
+    return loop {
+        if p >= target { break p }
+        p *= 2
+    }
+}
+
+fn main() {
+    // loop 取首个 break 的值
+    let first = loop { break 42 }
+    println(first)
+
+    // 累加器：结果类型从 break 表达式推断
+    let mut n = 0
+    let doubled = loop {
+        n += 1
+        if n == 3 { break n * 2 }
+    }
+    println(doubled)
+
+    println(next_power2(1))
+    println(next_power2(3))
+    println(next_power2(17))
+
+    // 字符串结果同样成立
+    let label = loop {
+        n += 1
+        if n == 5 { break "done" }
+    }
+    println(label)
+}

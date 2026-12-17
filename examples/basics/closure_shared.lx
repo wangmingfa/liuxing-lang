@@ -1,0 +1,26 @@
+// M4.1：捕获变量提升到堆单元，外层与闭包共享同一份状态
+fn make_counter(start: i32): fn mut(): i32 {
+    let mut count = start
+    return () => {
+        count += 1
+        count
+    }
+}
+
+fn main() {
+    let mut shared = 0
+    let mut bump = () => {
+        shared += 1
+        shared
+    }
+    println(bump())
+    println(bump())
+    println(shared)
+
+    let mut c1 = make_counter(0)
+    let mut c2 = make_counter(10)
+    println(c1())
+    println(c1())
+    println(c2())
+    println(c1())
+}

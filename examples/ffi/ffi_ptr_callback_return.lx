@@ -1,0 +1,18 @@
+// FFI 阶段 13：回调与 C 返回函数指针的返回位置支持 Ptr<T>。
+// 可运行部分演示 lx 侧回调签名与 ffi_cb_keep 保活；实际 C 往返见
+// crates/lx/tests/ffi.rs 的适配层。
+
+#[ffi(symbol = "lx_apply_ptr", borrow = ["p"])]
+extern fn apply_ptr(cb: fn(Ptr<()>): Ptr<()>, p: Ptr<()>): Ptr<()>;
+
+fn pass_through(p: Ptr<()>): Ptr<()> {
+    p
+}
+
+fn main() {
+    let n: Ptr<()> = null
+    println(pass_through(n) == null)
+    let h = ffi_cb_keep(pass_through)
+    println(ffi_cb_userdata(h) != null)
+    ffi_cb_release(h)
+}

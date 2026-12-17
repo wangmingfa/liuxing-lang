@@ -1,0 +1,53 @@
+// §17.5 blocking fn 与 spawn_blocking：阻塞边界与阻塞池
+//
+// 可能阻塞的 API 标 `blocking fn`（API 侧声明）：
+//   - drop 内调用 blocking fn 报 E0214（清理段禁止阻塞）
+//   - async 上下文直接调用报 E0520（待异步接线）
+//   - drop 内调用黑名单函数给 W0110 告警（覆盖未标注的绑定）
+// `spawn_blocking <expr>` 把调用交给阻塞池（默认 2×核数，LX_BLOCKING 覆盖），
+// 排队不占用工作线程；返回 TaskHandle<T>，`.await` 同步阻塞取回。
+
+blocking fn read_all(n: i64): i64 {
+    // 模拟阻塞 I/O：自旋等待 n 轮
+    let mut i = 0_i64
+    while i < n * 2_000_000 {
+        i += 1
+    }
+    n * 2
+}
+
+fn compute(n: i64): i64 {
+    let mut s = 0_i64
+    let mut i = 0_i64
+    while i < n {
+        s += i
+        i += 1
+    }
+    s
+}
+
+fn boom(): i64 {
+    panic("blocking boom")
+}
+
+fn main() {
+    // 块外 spawn_blocking：组为空，句柄释放路径兜底等待
+    let h = spawn_blocking read_all(10)
+    let v: i64 = h.await
+    println(v)
+
+    // 组内 spawn_blocking：计入组，块退出 drain 一并等待
+    task_group {
+        let a = spawn compute(1_000_000)
+        let b = spawn_blocking read_all(5)
+        let va: i64 = a.await
+        let vb: i64 = b.await
+        println(va + vb)
+    }
+
+    // 阻塞任务 panic 照常经句柄传播到等待方
+    let h2 = spawn_blocking boom()
+    let r = h2.await
+    println(r)
+    println(0)
+}

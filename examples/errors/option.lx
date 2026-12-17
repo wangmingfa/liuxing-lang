@@ -1,0 +1,44 @@
+// Option<T>：unwrap_or / unwrap_or_else / expect / is_some / is_none 与 `?` 传播
+fn take_two(v: &mut Vec<i32>): Option<i32> {
+    let a = v.pop()?
+    let b = v.pop()?
+    Option::Some(a + b)
+}
+
+fn main() {
+    let mut v: Vec<i32> = Vec::new()
+    v.push(1)
+    v.push(2)
+    v.push(3)
+    v.push(4)
+    println(v.pop().unwrap_or(0))
+    println(v.pop().unwrap_or_else(() => 99))
+    println(v.pop().is_some())
+    println(v.pop().expect("need one"))
+    println(v.pop().is_none())
+
+    match take_two(&mut v) {
+        Option::Some(x) => println(x),
+        Option::None => println(-1),
+    }
+
+    let mut w: Vec<i32> = Vec::new()
+    w.push(10)
+    w.push(20)
+    match take_two(&mut w) {
+        Option::Some(x) => println(x),
+        Option::None => println(-1),
+    }
+
+    // Option -> Result
+    let mut p: Vec<i32> = Vec::new()
+    p.push(5)
+    match p.pop().ok_or("empty") {
+        Result::Ok(x) => println(x),
+        Result::Err(e) => println(e),
+    }
+    match p.pop().ok_or_else(() => "empty") {
+        Result::Ok(x) => println(x),
+        Result::Err(e) => println(e),
+    }
+}

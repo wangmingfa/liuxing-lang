@@ -1,0 +1,21 @@
+// 标量数值方法（S1）：abs / min / max / clamp / pow，全部“同类型进出”
+fn main() {
+    let a: i32 = -7
+    println(a.abs())            // 7
+    println(a.min(3))           // -7
+    println(a.max(3))           // 3
+    println(a.clamp(-5, 5))     // -5
+
+    // 指数必须是 u32；快速幂，不依赖 libm
+    println(2_i64.pow(10))      // 1024
+    println(3_i32.pow(0))       // 1
+
+    // 浮点：abs / min / max / clamp（暂不提供 pow、sqrt）
+    let f: f64 = -2.5
+    println(f.abs())            // 2.5
+    println(f.min(0.0))         // -2.5
+    println(f.clamp(-1.0, 1.0)) // -1
+
+    // 链式：方法结果仍是同类型，可以继续点
+    println((a.abs() + 10).clamp(0, 20).max(15))  // 17
+}

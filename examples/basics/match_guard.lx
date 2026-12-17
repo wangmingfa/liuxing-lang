@@ -1,0 +1,21 @@
+enum Sign {
+    Neg(i32),
+    Zero,
+    Pos(i32),
+}
+
+fn classify(s: Sign): str {
+    match s {
+        Sign::Neg(n) if n < 0 => "negative",
+        Sign::Pos(n) if n > 0 => "positive",
+        Sign::Zero => "zero",
+        _ => "other",
+    }
+}
+
+fn main() {
+    println(classify(Sign::Pos(5)))
+    println(classify(Sign::Neg(-3)))
+    println(classify(Sign::Pos(-2)))
+    println(classify(Sign::Zero))
+}

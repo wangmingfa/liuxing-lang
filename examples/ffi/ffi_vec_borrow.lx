@@ -1,0 +1,17 @@
+// FFI 阶段 8：Vec<T> 借用映射示例（形参标 borrow 时展开为 C 的 T *data, int64_t len）。
+// 可运行部分演示 Vec 的构造与读取；实际跨 C 调用由 crates/lx/tests/ffi.rs 的适配层覆盖。
+
+#[ffi(symbol = "lx_sum_i32", borrow = ["a"])]
+extern fn sum_i32(a: Vec<i32>): i64;
+
+#[ffi(symbol = "lx_scale_i32", borrow = ["a"])]
+extern fn scale_i32(a: Vec<i32>, k: i32): ();
+
+fn main() {
+    let mut v: Vec<i32> = Vec::new()
+    v.push(1)
+    v.push(2)
+    v.push(3)
+    println(v.len())
+    println(v[0] + v[1] + v[2])
+}

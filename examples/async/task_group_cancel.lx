@@ -1,0 +1,41 @@
+// §16.6 / §17.7 task_group 取消语义：组级取消向下传播、协作式取消点、
+// 块提前退出（return / ?）先取消再 drain、cancel() 幂等。
+//
+// 取消是协作式的：置标志 + 唤醒挂起任务，任务在下一个挂起点的
+// `lx_check_cancelled()` 处收尾；不伪造结果——取消后 `.await` 拿到的
+// 仍是任务自己产出的值。
+
+async fn nap(ms: i64, n: i64): i64 {
+    sleep(ms)
+    n
+}
+
+fn early_return(): i64 {
+    task_group {
+        let a = spawn nap(10, 1).await
+        let b = spawn nap(1500, 2).await
+        let va: i64 = a.await
+        // 提前 return：块退出先发组级取消，b 的 sleep 立即 Ready，
+        // 句柄释放的 drain 不会等满 1.5s
+        if va == 1 { return 100 }
+        let vb: i64 = b.await
+        va + vb
+    }
+}
+
+fn main() {
+    let t0 = deadline_in(0)
+    println(early_return())
+    println(deadline_in(0) - t0 < 800)
+
+    // 显式取消：cancel() 幂等（重复调用无害），重复取消不会改变结果
+    task_group {
+        let h = spawn nap(1500, 7).await
+        h.cancel()
+        h.cancel()
+        let v: i64 = h.await
+        println(v)
+    }
+    println(deadline_in(0) - t0 < 1000)
+    println(0)
+}

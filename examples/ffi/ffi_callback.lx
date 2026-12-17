@@ -1,0 +1,10 @@
+#[ffi(symbol = "atexit")]
+extern fn c_atexit(cb: fn(): ()): i32;
+
+fn bye() {
+    println("bye")
+}
+
+fn main() {
+    println(c_atexit(bye))
+}

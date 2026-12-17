@@ -1,0 +1,11 @@
+// §17.3：`spawn () => { … }` 的任务体就是箭头闭包本身的一次 0 参调用，
+// 与 `spawn f()` 同一条路径。原缺陷：parser 在闭包外又多包了一层块，
+// 任务体退化成「只把闭包造出来」，于是下面两行一行都不打。
+fn main() {
+    task_group {
+        let a = spawn () => { println("inline") }
+        a.await
+    }
+    let b = spawn_blocking () => { println("inline-blocking") }
+    b.await
+}

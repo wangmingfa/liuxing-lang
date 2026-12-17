@@ -1,0 +1,17 @@
+// FFI 阶段 12：blocking fn 作 C 回调示例（C 调用方是同步阻塞上下文，直接同步执行）。
+// 可运行部分演示 blocking fn 直接调用与 ffi_cb_keep 保活；实际跨 C 回调由
+// crates/lx/tests/ffi.rs 的适配层覆盖。
+
+#[ffi(symbol = "lx_apply")]
+extern fn apply(cb: fn(i32): i32, x: i32): i32;
+
+blocking fn add_five(x: i32): i32 {
+    x + 5
+}
+
+fn main() {
+    println(add_five(37))
+    let cb = ffi_cb_keep(add_five)
+    println(ffi_cb_userdata(cb) != null)
+    ffi_cb_release(cb)
+}

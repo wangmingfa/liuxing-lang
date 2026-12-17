@@ -1,0 +1,31 @@
+// defer：同一作用域逆序执行，正常退出、return、continue/break 都会清理
+fn log(x: str) {
+    println(x)
+}
+
+fn read(ok: bool): i32 {
+    defer log("read-cleanup")
+    if ok {
+        42
+    } else {
+        -1
+    }
+}
+
+fn main() {
+    defer log("main-cleanup")
+
+    println(read(true))
+    println(read(false))
+
+    let mut i = 0
+    while i < 2 {
+        defer log("loop-cleanup")
+        i += 1
+        if i == 1 {
+            continue
+        }
+    }
+
+    println("done")
+}

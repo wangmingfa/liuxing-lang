@@ -1,0 +1,32 @@
+struct Point { x: i32, y: i32 }
+
+impl Point {
+    fn new(x: i32, y: i32): Point { Point { x: x, y: y } }
+    fn sum(&self): i32 { self.x + self.y }
+}
+
+struct Pair<T> { a: T, b: T }
+
+impl Pair<T> {
+    fn new(a: T, b: T): Pair<T> { Pair { a: a, b: b } }
+}
+
+fn sign(n: i32): i32 {
+    if n > 0 { 1 } else if n < 0 { -1 } else { 0 }
+}
+
+fn main() {
+    println(sign(-3))
+    println(sign(0))
+    println(sign(4))
+
+    let p = Point::new(2, 5)
+    let q = if p.sum() > 5 {
+        let doubled = p.sum() * 2
+        Pair::new(doubled, 0)
+    } else {
+        Pair::new(0, 0)
+    }
+    println(q.a)
+    println(q.b)
+}

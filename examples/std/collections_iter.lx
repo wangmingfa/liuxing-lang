@@ -1,0 +1,86 @@
+// 切片组合子 + Map/Set 迭代入口
+// 切片上的 iter() 与 Map 的 keys()/values()/pairs()、Set 的 iter() 都返回 Iter<T> 句柄，
+// 因此惰性链的适配器（map/filter/take/skip/enumerate/zip）与
+// 消费端（next/collect/count/fold/for_each/any/all、for x in it）自动可用。
+// 顺序由哈希桶位置决定，同一份代码在任何平台上稳定。
+// 输出依次是：140 true true 2 2 140 2 1 40 140 144 3 3 6 6 3 0 2 2 12 2 21 4 2
+fn main() {
+    let mut v: Vec<i32> = Vec::new();
+    let mut i: i32 = 1;
+    while i <= 6 {
+        v.push(i * 10);
+        i = i + 1;
+    }
+
+    // ---- 切片：&v[1..5] 就是 [20,30,40,50] ----
+    let s = &v[1..5];
+    let mut sum: i32 = 0;
+    s.for_each((x) => { sum += x });
+    println(sum);
+    println(s.any((x) => x > 45));
+    println(s.all((x) => x >= 20));
+    let big = s.filter((x) => x >= 40);
+    println(big.len());
+    let tens = s.map((x) => x / 10);
+    println(tens[0]);
+    println(s.fold(0, (a, b) => a + b));
+    let head = s.take(2);
+    println(head.len());
+    let tail = s.skip(3);
+    println(tail.len());
+    let en = s.enumerate();
+    println(en[2].1);
+    let rr = s.reduce((a, b) => a + b);
+    println(rr.unwrap_or(0));
+    // 惰性链：中间结果不落地成向量
+    let mut chain: i32 = 0;
+    for x in s.iter().map((x) => x + 1) {
+        chain += x;
+    }
+    println(chain);
+    println(s.iter().filter((x) => x > 25).count());
+
+    // ---- Map：keys/values 是 Iter，pairs 吐 (K, V) 元组 ----
+    let mut ages: Map<str, i32> = Map::new();
+    ages.insert("a", 1);
+    ages.insert("b", 2);
+    ages.insert("c", 3);
+    println(ages.keys().count());
+    println(ages.values().fold(0, (a, b) => a + b));
+    let mut acc: i32 = 0;
+    for kv in ages.pairs() {
+        acc += kv.1;
+    }
+    println(acc);
+    let names = ages.keys().collect();
+    println(names.len());
+    ages.remove("b");
+    // 已删除的键留在墓碑槽里，迭代时按状态字节跳过
+    let mut gone: i32 = 0;
+    for k in ages.keys() {
+        if k == "b" {
+            gone += 1;
+        }
+    }
+    println(gone);
+    println(ages.keys().count());
+
+    // ---- Set：iter() 直接吐元素 ----
+    let mut seen: Set<i32> = Set::new();
+    seen.insert(5);
+    seen.insert(7);
+    seen.insert(5);
+    println(seen.iter().count());
+    println(seen.iter().fold(0, (a, b) => a + b));
+    let tripled = seen.iter().map((x) => x * 3).collect();
+    println(tripled.len());
+
+    // ---- zip：另一方可以是切片，也可以是 Vec ----
+    let pair_src = [4, 5];
+    let ps = &pair_src[..];
+    let paired = tripled.zip(ps);
+    let first = paired[0];
+    println(first.0);                                     // 21
+    println(first.1);                                     // 4
+    println(paired.len());                                // 2
+}

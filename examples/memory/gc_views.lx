@@ -1,0 +1,45 @@
+// C11.2：字符串缓冲、Vec 数据缓冲、Map 三张表都成了可回收对象
+// 关键在于"基柄不再引用、只剩指向对象内部的视图"这种存活形态：
+// 标记阶段用按对象起点排序的二分索引把内部指针解析回所属对象，
+// 两段 15000 轮的垃圾分配确保中途真的发生了回收，不是空跑。
+// 于是视图既不会被提前释放，也不需要像 C11.1 那样整体停用回收。
+// 输出依次是：10 abcdefghij 30 435 0 29
+fn main() {
+    let mut keep = "";
+    {
+        let a = "abcdef" + "ghij";
+        keep = a.trim();
+    }
+    let mut i: i32 = 0;
+    while i < 15000 {
+        let j = "x" + "y";
+        let z = j + "z";
+        if z.len() > 999 { println(z); }
+        i += 1;
+    }
+    println(keep.len());
+    println(keep);
+
+    let mut v: Vec<i32> = Vec::new();
+    let mut n: i32 = 0;
+    while n < 30 {
+        v.push(n);
+        n += 1;
+    }
+    let s = &v[..];
+    let mut k: i32 = 0;
+    while k < 15000 {
+        let mut junk: Vec<i32> = Vec::new();
+        junk.push(k);
+        junk.push(k);
+        k += 1;
+    }
+    println(s.len());
+    let mut t = 0;
+    for x in s {
+        t += x;
+    }
+    println(t);
+    println(v[0]);
+    println(v[29]);
+}

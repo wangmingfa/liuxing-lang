@@ -1,0 +1,47 @@
+// `match` 的 move 追踪（§7.2）：分支绑定把载荷「搬出来」，由分支作用域负责释放；
+// 被匹配值（局部量或临时值）不再重复释放，没被绑定的部分仍归它自己。
+struct Handle { tag: i32 }
+
+impl Handle {
+    fn drop() {
+        println(self.tag)
+    }
+}
+
+enum Slot {
+    Empty,
+    One(Handle),
+    Pair(Handle, Handle),
+}
+
+struct Pair2 { left: Handle, right: Handle }
+
+fn mk(): Slot {
+    Slot::Pair(Handle { tag: 1 }, Handle { tag: 2 })
+}
+
+fn main() {
+    // 临时值：载荷搬进 a / b，分支末尾逆序释放 2 → 1
+    match mk() {
+        Slot::Pair(a, b) => println("temp"),
+        _ => println("other"),
+    }
+    // 局部量：绑定接管载荷，原来的局部量在作用域退出时跳过这两个字段
+    let s = mk()
+    match s {
+        Slot::Pair(a, b) => println("place"),
+        _ => println("other"),
+    }
+    // 没被绑定的载荷仍归被匹配值：3 在分支末尾释放，4 留到作用域退出
+    let keep = Slot::Pair(Handle { tag: 3 }, Handle { tag: 4 })
+    match keep {
+        Slot::Pair(a, _) => println("partial"),
+        _ => println("other"),
+    }
+    // 结构体字段同理：6 → 5（逆声明序）
+    let p = Pair2 { left: Handle { tag: 5 }, right: Handle { tag: 6 } }
+    match p {
+        Pair2 { left, right } => println("struct"),
+    }
+    println("end")
+}

@@ -1,0 +1,44 @@
+// §16.6 / §17.3 task_group + spawn：工作池并发、句柄 await、协作式取消
+fn add(n: i64): i64 {
+    let mut s = 0_i64
+    let mut i = 0_i64
+    while i < 1_000_000 {
+        s += i
+        i += 1
+    }
+    s + n
+}
+
+fn maybe_cancelled(n: i64): i64 {
+    // 协作式取消检查点（§17.7）：被 cancel 后任务在这里提前返回
+    let mut i = 0_i64
+    while i < 1_000_000 {
+        if check_cancelled() { return -1 }
+        i += 1
+    }
+    n
+}
+
+fn main() {
+    task_group {
+        // 并发提交：并发度由 spawn 次数决定；await 顺序只决定收集顺序
+        let h1 = spawn add(1)
+        let h2 = spawn add(2)
+        let h3 = spawn add(3)
+        let v1: i64 = h1.await
+        let v2: i64 = h2.await
+        let v3: i64 = h3.await
+        println(v1 + v2 + v3)
+
+        // 协作式取消：先 cancel 再 await，任务在检查点提前返回
+        let h4 = spawn maybe_cancelled(42)
+        h4.cancel()
+        let v4: i64 = h4.await
+        println(v4)
+
+        // 不 await：块退出 drain 等待全部未完成子任务完成（结构化并发）
+        let h5 = spawn add(5)
+        println(-1)
+    }
+    println(0)
+}

@@ -1,0 +1,30 @@
+// examples/basics/const_top.lx：顶层 `const` 的编译期折叠与按值内联。
+// `const` 不落存储，每个使用点展开编译期算好的值；初值只能写
+// 字面量、常量和它们之间的运算（调用/下标/字段访问报 LX0370）。
+
+const BASE: i32 = 2 * 3
+// 前向引用：A 写在 B 前面也行，按依赖顺序求值
+const A: i32 = BASE + 1
+const TITLE: str = "const demo"
+const MASK: u8 = 0xFF
+const PI2: f64 = 3.14159 * 2.0
+
+struct Pt {
+    x: i32
+    y: i32
+}
+
+const ORIGIN: Pt = Pt { x: 0, y: 0 }
+const PAIR: (i32, i32) = (A, BASE)
+const LUT: [i32; 3] = [10, 20, 30]
+
+fn main() {
+    println(TITLE)
+    println(A)
+    println(BASE)
+    println(MASK)
+    println(PI2)
+    println(ORIGIN.x + ORIGIN.y)
+    println(PAIR.0 + PAIR.1)
+    println(LUT[2])
+}

@@ -1,0 +1,14 @@
+// FFI 阶段 23：纯标量 struct 支持嵌套纯标量 struct 字段。
+// 实际 C 适配层往返回见 crates/lx/tests/ffi.rs。
+
+struct Inner { a: i32, b: i32 }
+struct Outer { inner: Inner, arr: [i32; 2] }
+
+#[ffi(symbol = "lx_make_outer")]
+extern fn make_outer(x: i32): Outer;
+
+fn main() {
+    let o = make_outer(3)
+    println(o.inner.b)
+    println(o.arr[1])
+}

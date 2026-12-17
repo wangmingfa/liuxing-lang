@@ -1,0 +1,26 @@
+// 枚举载荷析构（§3.5）：只有当前活跃变体的载荷被释放，按 tag 分派，
+// 载荷内部仍按逆声明顺序递归。
+struct Log { tag: i32 }
+
+impl Log {
+    fn drop() {
+        println(self.tag)
+    }
+}
+
+enum Slot {
+    Empty,
+    One(Log),
+    Pair(Log, Log),
+}
+
+fn main() {
+    // Pair 的载荷逆序释放：3 → 2
+    let p = Slot::Pair(Log { tag: 2 }, Log { tag: 3 })
+    // 无载荷变体不产生释放动作
+    let e = Slot::Empty
+    // 嵌套枚举：Option 的活跃变体是 Some，其载荷是 Slot::One，递归释放 4
+    let inner = Slot::One(Log { tag: 4 })
+    let opt: Option<Slot> = Option::Some(inner)
+    println("body")
+}

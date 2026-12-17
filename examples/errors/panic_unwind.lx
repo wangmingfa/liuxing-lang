@@ -1,0 +1,43 @@
+// §5.1 作用域降落垫（v1.1 ②）：Panic 展开回到「本块已有的」清理序列，
+// 而不是另生成一份清理计划。每个块装一层 `lx_unwind_frame`，`setjmp`
+// 非 0 就 `goto` 到本块自己的出口，跑完正常退出时同一段清理序列再重抛。
+//
+// 未初始化的局部量靠 init flag 守住：`stop` 为真时 `late` 从未赋值，
+// 它的析构槽必须是 0，否则会对垃圾调 drop（旧版就是这里打出空 tag）。
+//
+// 预期输出（rc=101，stderr `panic: stop`）：
+//   defer-inner
+//   drop-a
+//   defer-outer
+//   drop-outer
+//
+// 同一作用域里 defer 先跑、局部量析构后跑（各自逆序）；`late` 从不出现。
+struct Res { tag: str }
+
+impl Res {
+    fn drop() {
+        println(self.tag)
+    }
+}
+
+fn inner(stop: bool) {
+    let a = Res { tag: "drop-a" }
+    defer println("defer-inner")
+    if stop {
+        panic("stop")
+    }
+    // 走不到：init flag 保证这里不会对未初始化槽位跑析构
+    let late = Res { tag: "drop-late" }
+    println(late.tag)
+}
+
+fn outer() {
+    defer println("defer-outer")
+    let o = Res { tag: "drop-outer" }
+    inner(true)
+    println("not reached")
+}
+
+fn main() {
+    outer()
+}

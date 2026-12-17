@@ -1,0 +1,95 @@
+// §9.4 / §10.4 清理报告跨保护边界归并
+//
+// 清理报告是「本函数的」：块与函数共享一份，函数出口并入**保护边界**
+// （任务体 / 线程体 / 组）持有的报告，边界再向组归并。所以跨函数保留
+// 不需要调用方在清理路径上做任何事——只搬记录与引用，不分配、不重排、O(1)。
+//
+// `cleanup_spill()` 是**读取侧**的显式动作（把报告并进进程级堆收集），
+// 不在清理路径上：清理路径只有 `lx_cleanup_push` 的定长写入。
+//
+// 三条路径都落进边界报告：
+//   1) 正常返回   → 清理失败条目（total ≥ 1）
+//   2) Panic 展开 → 条目 + 载荷（has_panic 置位）
+//   3) 取消       → cancelled 置位，但**不计入** total()（取消不是失败，§10.1）
+//
+// 读取接口（参数是任务 / 线程句柄的 `&`）：
+//   cleanup_task_total(h)     边界报告总数（明细 + 溢出）
+//   cleanup_task_panic(h)     边界报告是否带 Panic 载荷
+//   cleanup_task_cancelled(h) 边界是否被取消
+
+struct Fail {
+    code: i32,
+}
+
+struct Conn {
+    fd: i32,
+    closed: bool,
+}
+
+impl Conn {
+    // §6.1：同步、`&mut self`、`Result<(), E>`；§6.3：幂等
+    fn close(&mut self): Result<(), Fail> {
+        if self.closed {
+            return Result::Ok(())
+        }
+        self.closed = true
+        if self.fd == 7 {
+            return Result::Err(Fail { code: -7 })
+        }
+        Result::Ok(())
+    }
+
+    fn drop() {
+        println("  drop conn")
+    }
+}
+
+async fn nap(ms: i64, n: i64): i64 {
+    sleep(ms).await
+    n
+}
+
+fn main() {
+    task_group {
+        // ---- 1. 正常返回 ----
+        let a = spawn {
+            {
+                let mut c = Conn { fd: 7, closed: false }
+                defer c.close()
+            }
+            let r: i64 = 0
+            r
+        }
+        let _va: i64 = a.await
+        println("normal:")
+        println(cleanup_task_total(&a))
+        println(cleanup_task_panic(&a))
+        println(cleanup_task_cancelled(&a))
+
+        // ---- 2. Panic 展开 ----
+        // 不 await：panic 会经等待方传到 main。另开一个任务当延时，
+        // 等它自己收尾后再读报告。
+        let b = spawn {
+            {
+                let mut c = Conn { fd: 7, closed: false }
+                defer c.close()
+            }
+            panic("cleanup boundary boom")
+        }
+        let z = spawn nap(100, 0).await
+        let _vz: i64 = z.await
+        println("panic:")
+        println(cleanup_task_total(&b))
+        println(cleanup_task_panic(&b))
+        println(cleanup_task_cancelled(&b))
+
+        // ---- 3. 取消：cancelled 置位，total 不变 ----
+        let c = spawn nap(1000, 9).await
+        c.cancel()
+        let _vc: i64 = c.await
+        println("cancel:")
+        println(cleanup_task_total(&c))
+        println(cleanup_task_panic(&c))
+        println(cleanup_task_cancelled(&c))
+    }
+}

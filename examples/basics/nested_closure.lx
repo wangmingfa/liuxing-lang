@@ -1,0 +1,14 @@
+// M4.3：闭包返回闭包，返回类型由尾表达式自动推断
+fn main() {
+    let make = (start: i32) => {
+        let mut count = start
+        () => {
+            count += 1
+            count
+        }
+    }
+
+    let mut c = make(10)
+    println(c())
+    println(c())
+}

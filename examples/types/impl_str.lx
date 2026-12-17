@@ -1,0 +1,28 @@
+// 内建类型写方法（§6.18）：`str` / `i32` 上的 impl。
+//
+// lx 的标准库目前靠编译器内建实现。这个例子演示迁移路径：
+// 同名 impl 会接管调用，内置分派就不再参与。这里只新增方法，
+// 所以 `"abc".len()` 仍然是内建实现。
+
+impl str {
+    fn shout(&self): str {
+        return self.to_upper() + "!"
+    }
+
+    fn wrap(&self, left: str, right: str): str {
+        return left + self + right
+    }
+}
+
+impl i32 {
+    fn doubled(&self): i32 {
+        return self * 2
+    }
+}
+
+fn main() {
+    println("hi".shout())          // HI!
+    println("lx".wrap("[", "]"))   // [lx]
+    println(21.doubled())          // 42
+    println("abc".len())           // 3（内建，没有被覆盖）
+}

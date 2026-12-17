@@ -1,0 +1,10 @@
+// print 不换行，println 在末尾加换行
+fn main() {
+    print("Hello, ")
+    print("Liuxing")
+    println("!")
+    print(1)
+    print(" + ")
+    print(2)
+    println(" = 3")
+}

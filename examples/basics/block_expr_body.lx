@@ -1,0 +1,54 @@
+// 多行「兜底体」用块表达式：`let x = { 多条语句; 尾表达式 }` 本身就是表达式，
+// 值和 `catch` 用法都不需要新语法。
+//
+// 顺带覆盖 `?` 的成功值丢弃：`fail()?` 的失败值是 `()`，所在函数返回
+// `Result<i32, str>`，此前被误判成 LX0211「成功值类型 () 与返回类型 i32
+// 不一致」；现在允许 `Result<(), E>` 的 `?` 在 `Result<T, E>` 函数里只取
+// 成败、丢弃成功值。
+//
+// 输出：
+// 提交前
+// 回滚
+// 失败：失败
+// 3
+
+fn main() {
+    let n = {
+        let a = 1;
+        let b = 2;
+        a + b
+    };
+    println(n);
+
+    let r = work();
+    match r {
+        Result::Ok(v) => println(v),
+        Result::Err(e) => println("失败：" + e),
+    }
+}
+
+fn work(): Result<i32, str> {
+    let mut committed = false;
+    defer finish(&mut committed);
+    println("提交前");
+
+    // 块表达式当右值，里面照样能 `?` 早退（退出的是 work 这一层）
+    let n = {
+        let a = 1;
+        fail()?;
+        a
+    };
+
+    committed = true;
+    Result::Ok(n)
+}
+
+fn fail(): Result<(), str> {
+    Result::Err("失败")
+}
+
+fn finish(c: &mut bool) {
+    if ! * c {
+        println("回滚");
+    }
+}

@@ -1,0 +1,72 @@
+// 多值匹配：元组、结构体、枚举具名字段变体一起当 match 的被匹配值
+
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+enum Color {
+    Rgb { r: i32, g: i32, b: i32 },
+    Named(str),
+}
+
+// 元组：按位置比较，模式里可以混字面量与绑定
+fn grid(t: (i32, i32)): str {
+    match t {
+        (0, 0) => "origin",
+        (x, 0) => "on-x",
+        (_, y) => "on-y",
+    }
+}
+
+// 结构体：按字段名比较，`..` 忽略其余字段
+fn quad(p: Point): str {
+    match p {
+        Point { x: 0, y: 0 } => "origin",
+        Point { x, y: 0 } => "on-x",
+        Point { x: 0, .. } => "on-y",
+        _ => "quad",
+    }
+}
+
+// 具名字段变体：先比变体，再比字段；守卫照常可用
+fn tone(c: Color): str {
+    match c {
+        Color::Rgb { r: 255, .. } => "bright",
+        Color::Rgb { r, g: 0, b: 0 } if r < 64 => "dark-red",
+        Color::Rgb { .. } => "mixed",
+        Color::Named(s) => s,
+        _ => "other",
+    }
+}
+
+// 嵌套组合：元组里套枚举
+fn probe(t: (Color, i32)): i32 {
+    match t {
+        (Color::Rgb { r, .. }, n) => r + n,
+        (Color::Named(_), n) => n,
+        _ => 0,
+    }
+}
+
+fn main() {
+    println(grid((0, 0)))
+    println(grid((3, 0)))
+    println(grid((0, 7)))
+
+    println(quad(Point { x: 0, y: 0 }))
+    println(quad(Point { x: 1, y: 1 }))
+
+    println(tone(Color::Rgb { r: 255, g: 10, b: 10 }))
+    println(tone(Color::Rgb { r: 8, g: 0, b: 0 }))
+    println(tone(Color::Rgb { r: 128, g: 64, b: 32 }))
+    println(tone(Color::Named("gray")))
+
+    println(probe((Color::Rgb { r: 10, g: 0, b: 0 }, 5)))
+    println(probe((Color::Named("x"), 9)))
+
+    // let 也能用结构体模式解构
+    let Point { x, y } = Point { x: 5, y: 6 }
+    println(x)
+    println(y)
+}

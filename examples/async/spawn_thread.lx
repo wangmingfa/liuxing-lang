@@ -1,0 +1,31 @@
+// §17.4 spawn_thread：真 OS 线程 + 结果回传 + 句柄等待 + 作用域退出自动 join
+fn busy(n: i64): i64 {
+    let mut s = 0_i64
+    let mut i = 0_i64
+    while i < 2_000_000 {
+        s += i
+        i += 1
+    }
+    s + n
+}
+
+fn main() {
+    // 基本切片：块体求值结果经句柄 await 取回
+    let h = spawn_thread {
+        busy(3) * 2
+    }
+    println(h.await)
+
+    // 捕获外层局部量（按闭包捕获管线检查 share，E0503 兜底）
+    let base: i64 = 100
+    let h2 = spawn_thread {
+        base + busy(0)
+    }
+    println(h2.await)
+
+    // 不 await：作用域退出自动 join（等待而非取消）
+    let h3 = spawn_thread {
+        busy(1)
+    }
+    println(-1)
+}

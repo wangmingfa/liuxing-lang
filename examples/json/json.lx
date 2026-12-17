@@ -1,0 +1,172 @@
+use core::json::Json;
+use core::json::JsonError;
+use core::json::parse;
+use core::json::stringify;
+use core::json::stringify_pretty;
+use core::json::number_i64;
+use core::json::number_f64;
+
+fn parse_result(s: str): str {
+    let r: Result<core::json::Json, core::json::JsonError> = parse(s)
+    match r {
+        Result::Ok(v) => "OK " + stringify(&v),
+        Result::Err(e) => "ERR " + to_string(e.offset) + " " + e.msg,
+    }
+}
+
+fn main() {
+    // 1. 基本类型、空白、对象键顺序、数字原文保留
+    let doc = parse(" { \"a\" : [ 1 , -2.50e+2 , true , false , null ] , \"b\" : {} , \"c\" : [] , \"d\" : \"hi\" } ")
+    match doc {
+        Result::Ok(v) => println(stringify(&v)),
+        Result::Err(e) => println(e.describe()),
+    }
+    // 2. 数字精度：超长整数/小数原样往返，as_i64 越界为 None
+    let big = parse("123456789012345678901234567890.123456789")
+    match big {
+        Result::Ok(v) => {
+            println(stringify(&v))
+            println(v.as_i64().is_none())
+            println(v.as_f64().unwrap_or(0.0) > 0.0)
+        },
+        Result::Err(e) => println(e.describe()),
+    }
+    let n = parse("-9223372036854775808")
+    match n {
+        Result::Ok(v) => println(v.as_i64().unwrap_or(1)),
+        Result::Err(e) => println(e.describe()),
+    }
+    // 3. 转义与代理对
+    let esc = parse("\"a\\n\\t\\\"\\\\\\u4e2d\\uD83D\\uDE00\"")
+    match esc {
+        Result::Ok(v) => {
+            match v {
+                Json::Str(s) => println(s),
+                _ => println("not-str"),
+            }
+            println(stringify(&v))
+        },
+        Result::Err(e) => println(e.describe()),
+    }
+    let slash = parse("\"a\\/b\"")
+    match slash {
+        Result::Ok(v) => println(stringify(&v)),
+        Result::Err(e) => println(e.describe()),
+    }
+    let empty_str = parse("\"\"")
+    match empty_str {
+        Result::Ok(v) => println(stringify(&v)),
+        Result::Err(e) => println(e.describe()),
+    }
+    // 4. 对象 get（重复键取最后）、is_null、手工构造与序列化转义
+    let obj = parse("{\"k\":1,\"k\":2,\"z\":null}")
+    match obj {
+        Result::Ok(v) => {
+            match v.get("k") {
+                Option::Some(x) => println(stringify(x)),
+                Option::None => println("missing"),
+            }
+            match v.get("z") {
+                Option::Some(x) => println(x.is_null()),
+                Option::None => println("missing"),
+            }
+            match v.get("nope") {
+                Option::Some(_) => println("bad"),
+                Option::None => println("none"),
+            }
+            println(stringify(&v))
+        },
+        Result::Err(e) => println(e.describe()),
+    }
+    let mut pairs: Vec<(str, Json)> = Vec::new()
+    pairs.push(("s", Json::Str("a\tb\nc\u{1}\"\\")))
+    pairs.push(("i", number_i64(-42)))
+    pairs.push(("f", number_f64(3.5)))
+    pairs.push(("one", number_f64(1.0)))
+    pairs.push(("nan", number_f64(0.0 / 0.0)))
+    let mut items: Vec<Json> = Vec::new()
+    items.push(Json::Null)
+    items.push(Json::Bool(true))
+    pairs.push(("a", Json::Array(items)))
+    println(stringify(&Json::Object(pairs)))
+    // 5. 错误位置与消息
+    println(parse_result(""))
+    println(parse_result("01"))
+    println(parse_result("[1,]"))
+    println(parse_result("{\"a\":1,}"))
+    println(parse_result("{\"a\" 1}"))
+    println(parse_result("\"abc"))
+    println(parse_result("\"\\uD800\""))
+    println(parse_result("{\"a\":}"))
+    println(parse_result("[1] x"))
+    println(parse_result("1."))
+    // 6. 嵌套深度上限 128
+    let deep = "[".repeat(129) + "]".repeat(129)
+    println(parse_result(deep))
+
+    // 7. 读取辅助：at / len / as_bool / as_str
+    let arr: Json = [true, "hi", { "k": 1 }, []]
+    match arr.at(0) {
+        Option::Some(v) => println(v.as_bool().unwrap_or(false)),
+        Option::None => println("missing"),
+    }
+    match arr.at(1) {
+        Option::Some(v) => println(v.as_str().unwrap_or("")),
+        Option::None => println("missing"),
+    }
+    match arr.at(99) {
+        Option::Some(_) => println("bad"),
+        Option::None => println("none"),
+    }
+    match arr.at(2) {
+        Option::Some(v) => match v.get("k") {
+            Option::Some(n) => println(n.as_i64().unwrap_or(0)),
+            Option::None => println("missing"),
+        },
+        Option::None => println("missing"),
+    }
+    match arr.len() {
+        Option::Some(n) => println(n),
+        Option::None => println("none"),
+    }
+    println(arr.as_bool().is_none())
+    let record: Json = { "name": "lx", "flag": true, "n": 3 }
+    println(record.len().unwrap_or(0))
+    println(record.as_bool().is_none())
+    match record.as_str() {
+        Option::Some(s) => println(s),
+        Option::None => println("none"),
+    }
+    match record.get("name") {
+        Option::Some(v) => println(v.as_str().unwrap_or("")),
+        Option::None => println("missing"),
+    }
+    match record.get("flag") {
+        Option::Some(v) => println(v.as_bool().unwrap_or(false)),
+        Option::None => println("missing"),
+    }
+
+    // 8. eq 深比较（对象忽略键序，重复键按次数配对；数字按原文）
+    let e1: Json = { "a": 1, "b": [true, { "x": null }] }
+    let e2: Json = { "b": [true, { "x": null }], "a": 1 }
+    let e3: Json = { "a": 2, "b": [true, { "x": null }] }
+    println(e1.eq(&e2))
+    println(e1.eq(&e3))
+    let n1: Json = 1
+    let n2: Json = 1.0
+    println(n1.eq(&n2))
+    let arr_eq1: Json = [1, { "k": 1 }, 1]
+    let arr_eq2: Json = [1, { "k": 1 }, 1]
+    let arr_eq3: Json = [1, 1, { "k": 1 }]
+    println(arr_eq1.eq(&arr_eq2))
+    println(arr_eq1.eq(&arr_eq3))
+    let dup1: Json = { "a": 1, "a": 2 }
+    let dup2: Json = { "a": 2, "a": 1 }
+    let dup3: Json = { "a": 1, "a": 1 }
+    println(dup1.eq(&dup2))
+    println(dup1.eq(&dup3))
+
+    // 9. stringify_pretty：两空格缩进、冒号后空格、空容器保持单行
+    let pretty: Json = { "name": "lx", "tags": ["a", 1, true], "empty_obj": {}, "empty_arr": [], "nested": { "k": "v\"x" } }
+    println(stringify_pretty(&pretty))
+}

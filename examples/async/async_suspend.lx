@@ -1,0 +1,38 @@
+// §16 真挂起（M7）：waker + 执行器任务化 + work stealing 搬移挂起态。
+//
+// `yield_now()` 是唯一的内建挂起源：poll 一次立即 Pending 并唤醒 waker
+//（任务重新入队——可被任意工作线程窃走恢复），再次 poll Ready。
+// 任务体含真挂起 await 时整个任务编译成 poll 状态机：Pending 时让出
+// worker（不占线程），恢复点由 switch(e->_state) 分派。
+//
+// 语义不变的部分：句柄的 `.await` 仍是同步阻塞（决定 B 已发布语义）；
+// 非 suspending async fn 保持 M6 形态（同步 trampoline）；诊断族
+// E0404/E0408/E0409 约束真挂起 await 只能出现在 spawn 任务体的语句位置。
+
+async fn steps(n: i32): i32 {
+    // 两次让出：任务挂起 → waker 重入队 → 恢复继续（可能换了工作线程）
+    yield_now().await
+    yield_now().await
+    n * 2
+}
+
+async fn ping(x: i32): i32 {
+    yield_now().await
+    x + 1
+}
+
+fn main() {
+    // 多任务交错挂起：并发度 = spawn 次数；await 顺序只决定收集顺序
+    task_group {
+        let a = spawn steps(20).await
+        let b = spawn ping(9).await
+        let va = a.await
+        let vb = b.await
+        println(va)
+        println(vb)
+    }
+    // 句柄 await 仍走同步阻塞（M3/M4 语义），可与真挂起任务混用
+    let t = spawn_thread { 100 }
+    println(t.await)
+    println(0)
+}

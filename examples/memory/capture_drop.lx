@@ -1,0 +1,64 @@
+// §17.7 / §17.9 闭包捕获与确定性析构的边界（W0111）
+// 被闭包捕获的绑定会被提升到托管堆：存储归 GC，作用域退出不执行 drop()。
+// 要确定性收尾就用 defer 注册；只捕获所需字段则保住原本的析构。
+
+struct Res { tag: str }
+
+impl Res {
+    fn drop() {
+        println(`drop-${self.tag}`)
+    }
+}
+
+struct FlushError { code: i32 }
+
+struct Sink { name: str, closed: bool }
+
+impl Sink {
+    fn close(&mut self): Result<(), FlushError> {
+        if self.closed { return Result::Ok(()) }
+        self.closed = true
+        println(`close-${self.name}`)
+        Result::Ok(())
+    }
+}
+
+impl Sink {
+    fn drop() {
+        println(`drop-${self.name}`)
+    }
+}
+
+fn capture_whole(): i32 {
+    // 整个值被闭包捕获：函数出口不跑 drop()，由 GC 回收存储
+    let r = Res { tag: "captured" }
+    let g = () => r.tag
+    println(g())
+    1
+}
+
+fn copy_field(): i32 {
+    // 只捕获需要的字段：r 留在栈上，出口照常析构
+    let r = Res { tag: "field" }
+    let tag = r.tag
+    let g = () => tag
+    println(g())
+    2
+}
+
+fn defer_close(): i32 {
+    // 被捕获也拦不住 defer：确定性收尾由 defer 保证
+    let mut s = Sink { name: "sink", closed: false }
+    defer s.close()
+    let g = () => s.name
+    println(g())
+    3
+}
+
+fn main() {
+    println(capture_whole())
+    println(copy_field())
+    println(defer_close())
+    println("pending")
+    println(pending_timers())
+}

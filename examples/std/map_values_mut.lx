@@ -1,0 +1,71 @@
+// examples/std/map_values_mut.lx：Map 的可变迭代与「查不到就插」。
+//   - values_mut() / iter_mut()：`next()` 给 `&mut V`，写回表内槽位
+//   - get_or_insert(k, v)：命中给已有槽位，未命中先插再给槽位
+// 输出固定在 crates/lx/tests/core_std.rs 的 `core_map_values_mut_expectation`。
+
+struct Counter {
+    n: i32,
+    tag: i32
+}
+
+fn bump(x: &mut i32) {
+    *x = *x + 1
+}
+
+fn main() {
+    // 1) values_mut：标量值就地改
+    let mut m: Map<str, i32> = Map::new()
+    m.insert("a", 1)
+    m.insert("b", 2)
+    for v in m.values_mut() {
+        *v = *v * 10
+    }
+    for v in m.values() {
+        println(v)
+    }
+
+    // 2) values_mut：结构体值改字段
+    let mut cs: Map<str, Counter> = Map::new()
+    cs.insert("c", Counter { n: 5, tag: 1 })
+    for p in cs.values_mut() {
+        p.n = p.n + 1
+    }
+    for p in cs.values() {
+        println(p.n)
+        println(p.tag)
+    }
+
+    // 3) iter_mut：键 + 可变值成对，写回的值能被后续读到
+    let mut m2: Map<str, i32> = Map::new()
+    m2.insert("k", 7)
+    for e in m2.iter_mut() {
+        *e.1 = *e.1 + 3
+        println(e.0)
+    }
+    println(m2.get_or("k", -1))
+
+    // 4) get_or_insert：未命中先插，命中不覆盖
+    let mut g: Map<str, i32> = Map::new()
+    {
+        let r = g.get_or_insert("a", 0)
+        *r = *r + 5
+    }
+    println(g.get_or("a", -1))
+    println(g.len() as i64)
+    {
+        let r2 = g.get_or_insert("a", 99)
+        println(*r2)
+    }
+    {
+        let r3 = g.get_or_insert("b", 7)
+        println(*r3)
+    }
+    println(g.len() as i64)
+
+    // 5) 返回值是槽位地址，可以交给 `&mut` 形参就地改
+    {
+        let r4 = g.get_or_insert("a", 0)
+        bump(r4)
+    }
+    println(g.get_or("a", -1))
+}

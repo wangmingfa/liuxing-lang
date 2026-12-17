@@ -1,0 +1,70 @@
+// examples/basics/fn_value.lx：顶层用户函数退化成函数值。
+// 12-17 修的缺陷：`let f = twice` 曾生成 `lx_closure v_f = lx_twice;`
+// （把裸函数指针当结构体赋值），cc 直接编译失败。
+// 输出断言在 crates/lx/tests/fn_value.rs 的 `fn_value_matches_expectation`。
+
+fn twice(x: i64): i64 {
+    x * 2
+}
+
+fn add(a: i64, b: i64): i64 {
+    a + b
+}
+
+fn apply(f: fn(i64): i64, x: i64): i64 {
+    f(x)
+}
+
+fn pick(): fn(i64): i64 {
+    twice
+}
+
+fn ident<T>(x: T): T {
+    x
+}
+
+fn first<A, B>(a: A, b: B): B {
+    b
+}
+
+struct Holder {
+    cb: fn(i64): i64,
+}
+
+fn main() {
+    // 1. 推断路径：不给标注
+    let f = twice
+    println(f(4))
+    // 2. 标注路径：显式写函数类型
+    let g: fn(i64): i64 = twice
+    println(g(5))
+    // 3. 双参函数作值
+    let h = add
+    println(h(1, 2))
+    // 4. 函数值再传给函数类型形参
+    println(apply(f, 6))
+    // 5. 函数返回函数值
+    let p = pick()
+    println(p(7))
+    // 6. 同一个顶层函数既能直接调用、也能当值：两条路径互不干扰
+    println(twice(8))
+    // 7. 结构体字段里的函数值：`holder.cb(9)` 不是方法调用
+    let holder = Holder { cb: twice }
+    println(holder.cb(9))
+    // 8. 容器元素里的函数值：`table[0](10)`
+    let mut table: Vec<fn(i64): i64> = Vec::new()
+    table.push(twice)
+    println(table[0](10))
+    // 9. 调用结果直接再调用：`pick()(11)`
+    println(pick()(11))
+    // 10. 泛型函数作值：调用点从实参反推类型实参
+    let gi = ident
+    let x: i64 = 12
+    println(gi(x))
+    let gi2: fn(i64): i64 = ident
+    println(gi2(13))
+    // 11. 多泛型参数作值
+    let gp = first
+    let y: i64 = 14
+    println(gp(true, y))
+}
