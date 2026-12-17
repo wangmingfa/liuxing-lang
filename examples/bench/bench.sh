@@ -2,6 +2,8 @@
 # bench.sh -- bench_stress.lx full optimization level cold/hot compile timing
 #
 # Usage: cd ~/shared/liuxing-lang && sh examples/bench/bench.sh
+#
+# 编译或运行失败时把完整诊断打到 stderr 并以非零码退出，不再静默吞错。
 
 set -e
 
@@ -15,6 +17,22 @@ BIN="/tmp/bench_stress"
 
 now() { python3 -c "import time; print(time.time())"; }
 elapsed() { python3 -c "import sys; s,e=sys.stdin.read().split(); print(f'{float(e)-float(s):.2f}')"; }
+
+# 执行一条命令：成功时丢弃输出（benchmark 只要计时），失败时把完整输出打到
+# stderr 并以命令原退出码退出。修复前这些地方用 `>/dev/null 2>&1` 或管道
+# `| tail -1` 把诊断吞掉，编译失败只能看到脚本无声中断、看不到任何错误。
+ensure() {
+    desc=$1
+    shift
+    if _out=$("$@" 2>&1); then
+        return 0
+    else
+        _rc=$?
+        printf '\n[FAIL] %s (exit %d)\n' "$desc" "$_rc" >&2
+        printf '%s\n' "$_out" >&2
+        exit "$_rc"
+    fi
+}
 
 # Fixed column widths shared by the header, separator and data rows so the
 # vertical bars always line up, whatever the measured values are.
@@ -35,14 +53,14 @@ rm -rf target
 
 printf "  compiler build: "
 S=$(now)
-cargo build -p lx 2>&1 | tail -1
+ensure "compiler build (cargo build -p lx)" cargo build -p lx
 E=$(now)
 echo "$S $E" | elapsed | tr -d '\n'
 echo "s"
 
 printf "  lx -> C:       "
 S=$(now)
-./lx.sh build "$EXAMPLE" --emit-c --c "$C_OUT" >/dev/null 2>&1
+ensure "lx build --emit-c ($EXAMPLE)" ./lx.sh build "$EXAMPLE" --emit-c --c "$C_OUT"
 E=$(now)
 echo "$S $E" | elapsed | tr -d '\n'
 echo "s"
@@ -53,12 +71,22 @@ table_head
 for LEVEL in $LEVELS; do
     printf "  %-6s | " "-$LEVEL"
     S=$(now)
-    cc -"$LEVEL" -o "$BIN" "$C_OUT" -lm 2>/dev/null
+    ensure "cc -$LEVEL ($C_OUT)" cc -"$LEVEL" -o "$BIN" "$C_OUT" -lm
     E=$(now)
     CC=$(echo "$S $E" | elapsed)
     printf "%-7s | " "${CC}s"
 
-    RUN=$( { S2=$(now); "$BIN" >/dev/null 2>&1; E2=$(now); echo "$S2 $E2" | elapsed; } 2>/dev/null )
+    S2=$(now)
+    if _run_out=$("$BIN" 2>&1); then
+        :
+    else
+        _rc=$?
+        printf '\n[FAIL] 运行 %s (exit %d)\n' "$BIN" "$_rc" >&2
+        printf '%s\n' "$_run_out" >&2
+        exit "$_rc"
+    fi
+    E2=$(now)
+    RUN=$(echo "$S2 $E2" | elapsed)
     printf "%s\n" "${RUN}s"
 done
 
@@ -69,7 +97,7 @@ echo "--- Hot (compiler ready, rebuild example only) ---"
 
 printf "  lx -> C:       "
 S=$(now)
-./lx.sh build "$EXAMPLE" --emit-c --c "$C_OUT" >/dev/null 2>&1
+ensure "lx build --emit-c ($EXAMPLE)" ./lx.sh build "$EXAMPLE" --emit-c --c "$C_OUT"
 E=$(now)
 echo "$S $E" | elapsed | tr -d '\n'
 echo "s"
@@ -80,12 +108,22 @@ table_head
 for LEVEL in $LEVELS; do
     printf "  %-6s | " "-$LEVEL"
     S=$(now)
-    cc -"$LEVEL" -o "$BIN" "$C_OUT" -lm 2>/dev/null
+    ensure "cc -$LEVEL ($C_OUT)" cc -"$LEVEL" -o "$BIN" "$C_OUT" -lm
     E=$(now)
     CC=$(echo "$S $E" | elapsed)
     printf "%-7s | " "${CC}s"
 
-    RUN=$( { S2=$(now); "$BIN" >/dev/null 2>&1; E2=$(now); echo "$S2 $E2" | elapsed; } 2>/dev/null )
+    S2=$(now)
+    if _run_out=$("$BIN" 2>&1); then
+        :
+    else
+        _rc=$?
+        printf '\n[FAIL] 运行 %s (exit %d)\n' "$BIN" "$_rc" >&2
+        printf '%s\n' "$_run_out" >&2
+        exit "$_rc"
+    fi
+    E2=$(now)
+    RUN=$(echo "$S2 $E2" | elapsed)
     printf "%s\n" "${RUN}s"
 done
 
