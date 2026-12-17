@@ -547,7 +547,21 @@ struct DropLine {
     text: String,
 }
 
+/// 顶层 `let` / `let mut` 的静态全局存储信息。
+#[derive(Clone)]
+struct GlobalInfo {
+    cty: CTy,
+    mutable: bool,
+    init: Expr,
+    span: Span,
+}
+
 pub struct Codegen {
+    globals: HashMap<String, GlobalInfo>,
+    /// 收集顺序（声明顺序）；发射 typedef/存储/原型按它稳定排序
+    global_order: Vec<String>,
+    /// 初始化顺序（按初值依赖拓扑排序，被依赖者在前）
+    global_init_order: Vec<String>,
     structs: HashMap<String, Vec<(String, CTy)>>,
     enums: HashMap<String, EnumDef>,
     struct_order: Vec<String>,
@@ -1246,6 +1260,7 @@ fn test_main(tests: &[String]) -> String {
         let _ = writeln!(s, "        puts(\"{}\");", esc(t));
     }
     s.push_str("        return 0;\n    }\n");
+    s.push_str("    lx_init_globals();\n");
     s.push_str(
         "    if (argc > 1) {\n        if (!lx_test_dispatch(argv[1])) {\n            fprintf(stderr, \"error: 未知测试 `%s`\\n\", argv[1]);\n            return 2;\n        }\n        lx_gc_report();\n        return 0;\n    }\n",
     );
@@ -1405,6 +1420,9 @@ fn generate_inner(
         top_consts: HashMap::new(),
         top_const_names: HashSet::new(),
         const_inits: crate::constint::ConstInits::default(),
+        globals: HashMap::new(),
+        global_order: Vec::new(),
+        global_init_order: Vec::new(),
     };
     // 内建 Option/Result 必须在收集签名前可见，Vec::pop 与 `?` 的返回类型依赖它们
     g.generic_enums
@@ -2435,6 +2453,64 @@ impl Codegen {
                 );
             }
         }
+        self.collect_globals(prog);
+    }
+
+    /// 收集顶层 `let` / `let mut`：静态存储类型与初始化拓扑序。
+    fn collect_globals(&mut self, prog: &Program) {
+        let mut entries: Vec<(String, CTy, bool, Expr, Span)> = Vec::new();
+        for item in &prog.items {
+            let Item::GlobalLet(g) = item else { continue };
+            let cty =
+                g.ty.as_ref()
+                    .and_then(|t| self.cty_of(t))
+                    .or_else(|| self.peek_ty(&g.value));
+            let Some(cty) = cty else {
+                self.err(
+                    "LX0250",
+                    format!("代码生成暂不支持全局变量 `{}` 的类型", g.name),
+                    g.span,
+                );
+                continue;
+            };
+            entries.push((g.name.clone(), cty, g.is_mut, g.value.clone(), g.span));
+        }
+        if entries.is_empty() {
+            return;
+        }
+        for (name, cty, mutable, init, span) in entries {
+            self.global_order.push(name.clone());
+            self.globals.insert(
+                name,
+                GlobalInfo {
+                    cty,
+                    mutable,
+                    init,
+                    span,
+                },
+            );
+        }
+        let pairs_expr: Vec<(String, Expr)> = self
+            .global_order
+            .iter()
+            .map(|n| {
+                let g = &self.globals[n];
+                (n.clone(), g.init.clone())
+            })
+            .collect();
+        let pairs: Vec<(&str, &Expr)> = pairs_expr.iter().map(|(n, e)| (n.as_str(), e)).collect();
+        let io = crate::globals::init_order(&pairs);
+        self.global_init_order = io
+            .order
+            .iter()
+            .filter_map(|&i| self.global_order.get(i).cloned())
+            .collect();
+        // 环由 sema 报 LX0373；这里仍补齐未进顺序的节点，避免漏初始化
+        for n in &self.global_order {
+            if !self.global_init_order.contains(n) {
+                self.global_init_order.push(n.clone());
+            }
+        }
     }
 
     /// 顶层 `const` 的编译期折叠（v0 口径：按值内联，不落存储）。
@@ -2447,21 +2523,6 @@ impl Codegen {
     /// 前向引用（`const A: i32 = B; const B: i32 = 1`）靠 `Pending` 重试收敛，
     /// 收敛不了就是循环引用，同样报 `LX0370`。
     fn collect_consts(&mut self, prog: &Program) {
-        // 顶层 `let` / `let mut` 是要可寻址存储的全局变量，v0 没有；
-        // 明确报错，而不是生成引用未声明变量的 C。
-        for item in &prog.items {
-            if let Item::GlobalLet(g) = item {
-                self.err(
-                    "LX0372",
-                    format!(
-                        "顶层 `let`（全局变量 `{}`）暂不支持；需要编译期常量请改用 `const`",
-                        g.name
-                    ),
-                    g.span,
-                );
-            }
-        }
-
         let mut pending: Vec<(String, CTy, Expr)> = Vec::new();
         for item in &prog.items {
             let Item::Const(c) = item else { continue };
@@ -4319,6 +4380,23 @@ static void **lx_gc_proots;
 static size_t lx_gc_proots_n, lx_gc_proots_cap;
 static pthread_mutex_t lx_gc_proots_mtx = PTHREAD_MUTEX_INITIALIZER;
 
+/* 全局变量存储槽根表：初始化开始前由 lx_init_globals 逐个登记，每轮标记扫描。
+   槽大小按机器字取整（union 带 void* 对齐，sizeof 是字宽整数倍）。 */
+typedef struct lx_gc_gslot { void *base; size_t words; } lx_gc_gslot;
+static lx_gc_gslot lx_gc_gslots[4096];
+static size_t lx_gc_gslots_n;
+
+static void lx_gc_register_global_slot(void *base, size_t bytes) {
+    if (!base || bytes == 0) return;
+    pthread_mutex_lock(&lx_gc_proots_mtx);
+    if (lx_gc_gslots_n < sizeof(lx_gc_gslots) / sizeof(lx_gc_gslots[0])) {
+        lx_gc_gslots[lx_gc_gslots_n].base = base;
+        lx_gc_gslots[lx_gc_gslots_n].words = bytes / sizeof(void *);
+        lx_gc_gslots_n += 1;
+    }
+    pthread_mutex_unlock(&lx_gc_proots_mtx);
+}
+
 static void lx_gc_mark_all(void) {
     /* 回收在 lx_gc_alloc_mtx 内进行：注册表此刻不会增删，各线程缓冲静止。
        每个线程各自的 keepbuf 与根栈都要扫——对象由哪个线程分配、根登记在
@@ -4331,6 +4409,8 @@ static void lx_gc_mark_all(void) {
     /* M7：挂起任务的持久根（定义与 API 在任务运行时区，这里只扫） */
     pthread_mutex_lock(&lx_gc_proots_mtx);
     if (lx_gc_proots_n) lx_gc_scan(lx_gc_proots, lx_gc_proots_n);
+    for (size_t gi = 0; gi < lx_gc_gslots_n; gi += 1)
+        lx_gc_scan(lx_gc_gslots[gi].base, lx_gc_gslots[gi].words);
     pthread_mutex_unlock(&lx_gc_proots_mtx);
     while (lx_gc_wl_n) {
         lx_gc_hdr *h = lx_gc_wl[--lx_gc_wl_n];
@@ -6370,7 +6450,25 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
 
         // 函数体先全部生成（闭包会在这期间被收集）
         self.compute_suspending(prog);
-        let mut bodies = String::new();
+        // 全局初始化函数要在 typedef 发射前生成：初值表达式可能实例化泛型/容器/闭包，
+        // 这些类型排在后面统一发 typedef。
+        let global_init_fn = self.gen_global_init_fn();
+        let global_defs = if self.split {
+            format!(
+                "/*@u *entry*/\n{}{}{}",
+                self.gen_global_storage_defs(),
+                self.gen_global_accessor_defs(),
+                global_init_fn
+            )
+        } else {
+            format!(
+                "{}{}{}",
+                self.gen_global_storage_defs(),
+                self.gen_global_accessor_defs(),
+                global_init_fn
+            )
+        };
+        let mut bodies = global_defs;
         for item in &prog.items {
             if let Item::Fn(f) = item {
                 if self.fns.contains_key(&f.name) {
@@ -6496,6 +6594,8 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 }
             }
         }
+
+        self.emit_global_decls();
 
         // JSON 模式匹配辅助：按 key 从后往前找（重复键取最后一次出现）。
         // 只在程序加载了 core::json::Json 时发射，避免没用到 JSON 的程序引不到类型。
@@ -7052,7 +7152,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 ));
             }
             self.out.push_str(
-                "int main(int argc, char **argv) {\n    lx_args_capture(argc, argv);\n    lx_main();\n    lx_cleanup_exit_hook();\n    lx_cleanup_spill_free();\n    lx_gc_report();\n    lx_gc_free_all();\n    return 0;\n}\n",
+                "int main(int argc, char **argv) {\n    lx_args_capture(argc, argv);\n    lx_init_globals();\n    lx_main();\n    lx_cleanup_exit_hook();\n    lx_cleanup_spill_free();\n    lx_gc_report();\n    lx_gc_free_all();\n    return 0;\n}\n",
             );
         } else {
             self.out.push_str("int main(void) { return 0; }\n");
@@ -7072,6 +7172,198 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             _ => "1",
         };
         self.out = self.out.replace("__LX_GC_REUSE__", reuse);
+    }
+
+    /// 全局存储槽的 typedef、跨单元 extern 声明、accessor 与 `lx_init_globals` 原型。
+    /// 定义统一在 bodies 段（切分模式落 `*entry` 单元）；这里只发声明，供各 TU 使用。
+    fn emit_global_decls(&mut self) {
+        let vis = self.vis();
+        for name in self.global_order.clone() {
+            let Some(info) = self.globals.get(&name).cloned() else {
+                continue;
+            };
+            let m = &name;
+            if let CTy::Array(elem, Some(n)) = &info.cty {
+                let _ = writeln!(
+                    self.out,
+                    "typedef union lx_gslot_{m} {{ {} v[{n}]; void *lx_align; }} lx_gslot_{m};",
+                    elem.c()
+                );
+            } else {
+                let _ = writeln!(
+                    self.out,
+                    "typedef union lx_gslot_{m} {{ {} v; void *lx_align; }} lx_gslot_{m};",
+                    info.cty.c()
+                );
+            }
+            if self.split {
+                let _ = writeln!(self.out, "extern lx_gslot_{m} lx_glob_{m};");
+                let _ = writeln!(self.out, "extern unsigned char lx_glob_{m}_init;");
+                if info.mutable {
+                    let _ = writeln!(self.out, "extern pthread_t lx_glob_{m}_owner;");
+                }
+            }
+            let proto = match &info.cty {
+                CTy::Array(elem, Some(n)) => {
+                    format!("{} (*lx_glob_{m}_ptr(void))[{n}]", elem.c())
+                }
+                _ => format!("{} *lx_glob_{m}_ptr(void)", info.cty.c()),
+            };
+            let _ = writeln!(self.out, "{vis}{proto};");
+        }
+        let _ = writeln!(self.out, "{vis}void lx_init_globals(void);");
+    }
+
+    /// 全局存储槽与初始化标志（及可变全局的线程归属）定义。
+    fn gen_global_storage_defs(&mut self) -> String {
+        if self.global_order.is_empty() {
+            return String::new();
+        }
+        let vis = self.vis();
+        let mut out = String::new();
+        for name in self.global_order.clone() {
+            let Some(info) = self.globals.get(&name).cloned() else {
+                continue;
+            };
+            let _ = writeln!(out, "{vis}lx_gslot_{name} lx_glob_{name};");
+            let _ = writeln!(out, "{vis}unsigned char lx_glob_{name}_init = 0;");
+            if info.mutable {
+                let _ = writeln!(out, "{vis}pthread_t lx_glob_{name}_owner;");
+            }
+        }
+        out.push('\n');
+        out
+    }
+
+    /// 取全局存储地址的 accessor：检查初始化完成标志；可变全局再检查线程归属。
+    fn gen_global_accessor_defs(&mut self) -> String {
+        if self.global_order.is_empty() {
+            return String::new();
+        }
+        let vis = self.vis();
+        let mut out = String::new();
+        for name in self.global_order.clone() {
+            let Some(info) = self.globals.get(&name).cloned() else {
+                continue;
+            };
+            let m = &name;
+            let head = match &info.cty {
+                CTy::Array(elem, Some(n)) => {
+                    format!("{} (*lx_glob_{m}_ptr(void))[{n}]", elem.c())
+                }
+                _ => format!("{} *lx_glob_{m}_ptr(void)", info.cty.c()),
+            };
+            let uninit = lx_str_lit(&format!("全局变量 `{name}` 在初始化完成前被访问"));
+            let _ = writeln!(out, "{vis}{head} {{");
+            let _ = writeln!(out, "    if (!lx_glob_{m}_init) lx_panic_raise({uninit});");
+            if info.mutable {
+                let wrong = lx_str_lit(&format!("可变全局变量 `{name}` 只能在初始化它的线程访问"));
+                let _ = writeln!(
+                    out,
+                    "    if (!pthread_equal(lx_glob_{m}_owner, pthread_self())) lx_panic_raise({wrong});"
+                );
+            }
+            let _ = writeln!(out, "    return &lx_glob_{m}.v;");
+            let _ = writeln!(out, "}}\n");
+        }
+        out
+    }
+
+    /// 生成 `lx_init_globals`：先登记所有可能含托管指针的槽为 GC 根（在首次分配前），
+    /// 再按依赖拓扑序求初值并置 initialized 标志。
+    fn gen_global_init_fn(&mut self) -> String {
+        let saved_env = std::mem::take(&mut self.env);
+        let saved_var_expr = std::mem::take(&mut self.var_expr);
+        let saved_var_cell = std::mem::take(&mut self.var_cell);
+        let saved_captured = std::mem::take(&mut self.captured_now);
+        let saved_ret = self.ret.clone();
+        let saved_fn_ret = self.fn_ret.clone();
+        let saved_depth = self.depth;
+        let saved_defers = std::mem::take(&mut self.defers);
+        let saved_cleanups = std::mem::take(&mut self.cleanups);
+        let saved_loop_defers = std::mem::take(&mut self.loop_defers);
+        let saved_loop_cleanups = std::mem::take(&mut self.loop_cleanups);
+        let saved_breaks = std::mem::take(&mut self.break_lvals);
+        let saved_tg = std::mem::take(&mut self.task_groups);
+        let saved_fg = std::mem::take(&mut self.flat_groups);
+        let saved_unwind = self.unwind_depth;
+        let saved_fr = std::mem::take(&mut self.fr_stack);
+        let saved_loop_unwind = std::mem::take(&mut self.loop_unwind);
+        let saved_sm = self.sm.take();
+        let saved_sm_flags = std::mem::take(&mut self.sm_flags);
+        let saved_block_flags = std::mem::take(&mut self.block_flags);
+        let saved_site = self.site_span.replace(0);
+        let saved_unit = self.cur_unit.clone();
+        self.cur_unit = "*entry".to_string();
+        self.env.clear();
+        self.ret = CTy::Unit;
+        self.fn_ret = CTy::Unit;
+        self.depth = 1;
+        self.unwind_depth = 0;
+
+        let mut body = String::new();
+        // 先登记根：必须在初始化表达式触发任何分配之前完成。
+        for name in self.global_order.clone() {
+            let Some(info) = self.globals.get(&name).cloned() else {
+                continue;
+            };
+            if self.needs_root(&info.cty) {
+                let _ = writeln!(
+                    body,
+                    "    lx_gc_register_global_slot((void *)&lx_glob_{name}, sizeof(lx_glob_{name}));"
+                );
+            }
+        }
+        for name in self.global_init_order.clone() {
+            let Some(info) = self.globals.get(&name).cloned() else {
+                continue;
+            };
+            self.site_span.set(info.span.start);
+            if info.mutable {
+                let _ = writeln!(body, "    lx_glob_{name}_owner = pthread_self();");
+            }
+            let (x, got) = self.expr_expect(&info.init, Some(info.cty.clone()));
+            let x = coerce(&got, &info.cty, x);
+            match &info.cty {
+                CTy::Array(..) => {
+                    let _ = writeln!(
+                        body,
+                        "    memcpy(lx_glob_{name}.v, {x}, sizeof(lx_glob_{name}.v));"
+                    );
+                }
+                _ => {
+                    let _ = writeln!(body, "    lx_glob_{name}.v = {x};");
+                }
+            }
+            let _ = writeln!(body, "    lx_glob_{name}_init = 1;");
+        }
+
+        let vis = self.vis();
+        let code = format!("{vis}void lx_init_globals(void) {{\n{body}}}\n\n");
+
+        self.cur_unit = saved_unit;
+        self.site_span.set(saved_site);
+        self.block_flags = saved_block_flags;
+        self.sm_flags = saved_sm_flags;
+        self.sm = saved_sm;
+        self.loop_unwind = saved_loop_unwind;
+        self.fr_stack = saved_fr;
+        self.unwind_depth = saved_unwind;
+        self.flat_groups = saved_fg;
+        self.task_groups = saved_tg;
+        self.break_lvals = saved_breaks;
+        self.loop_cleanups = saved_loop_cleanups;
+        self.loop_defers = saved_loop_defers;
+        self.cleanups = saved_cleanups;
+        self.defers = saved_defers;
+        self.depth = saved_depth;
+        self.fn_ret = saved_fn_ret;
+        self.ret = saved_ret;
+        self.captured_now = saved_captured;
+        self.var_cell = saved_var_cell;
+        self.var_expr = saved_var_expr;
+        self.env = saved_env;
+        code
     }
 
     /// struct / 元组 typedef 的依赖顺序：被引用的类型先定义
@@ -14469,6 +14761,9 @@ static void __N___clear(__N__ *m) {
                 if let Some((t, _)) = self.top_consts.get(n) {
                     return Some(t.clone());
                 }
+                if let Some(g) = self.globals.get(n) {
+                    return Some(g.cty.clone());
+                }
                 // 函数名作为值（方法泛型参数 `U` 的推断依赖它）
                 if let Some(sig) = self.fns.get(n) {
                     return Some(CTy::Closure {
@@ -17181,6 +17476,11 @@ static void __N___clear(__N__ *m) {
                     .cloned()
                     .unwrap_or_else(|| format!("v_{name}"));
                 return (x, Some(t));
+            }
+            // 顶层 `let` / `let mut`：真实静态存储，经 check-初始化/线程归属的
+            // accessor 取地址再解引用（字段/下标/取址/赋值都基于这个左值）。
+            if let Some(info) = self.globals.get(name).cloned() {
+                return (format!("(*lx_glob_{name}_ptr())"), Some(info.cty.clone()));
             }
             // FFI 阶段 4：`null` 空指针字面量
             if name == "null" && !self.fns.contains_key(name) && !self.externs.contains_key(name) {
@@ -28512,7 +28812,7 @@ fn main() {{}}"
         assert!(c.contains("    lx_cleanup_spill(&_lx_rep);\n"), "{c}");
         assert!(
             c.contains(
-                "int main(int argc, char **argv) {\n    lx_args_capture(argc, argv);\n    lx_main();\n    lx_cleanup_exit_hook();\n    lx_cleanup_spill_free();\n"
+                "int main(int argc, char **argv) {\n    lx_args_capture(argc, argv);\n    lx_init_globals();\n    lx_main();\n    lx_cleanup_exit_hook();\n    lx_cleanup_spill_free();\n"
             ),
             "{c}"
         );

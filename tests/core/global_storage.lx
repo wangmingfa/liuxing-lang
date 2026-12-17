@@ -1,0 +1,52 @@
+// tests/core/global_storage.lx：全局存储（顶层 let / let mut）回归。
+// 输出逐行断言在 crates/lx/tests/globals.rs 的 global_storage_matches_expectation。
+
+let A = B + 1
+let B = 2
+const OFFSET: i32 = 3
+let mut COUNTER: i32 = 0
+let mut LABELS: Vec<str> = Vec::new()
+let mut ARR: [i32; 3] = [1, 2, 3]
+let mut TEXT: str = "hi"
+
+struct Box {
+    n: i32
+}
+
+impl Box {
+    fn add(&mut self, k: i32): i32 {
+        self.n += k
+        self.n
+    }
+}
+
+let mut BOX: Box = Box { n: 5 }
+
+fn bump(): i32 {
+    COUNTER += 1
+    COUNTER
+}
+
+fn main() {
+    println(A)
+    println(B)
+    println(bump())
+    println(bump())
+    LABELS.push("a")
+    LABELS.push("b")
+    println(LABELS.len())
+    println(LABELS[1])
+    ARR[1] = 9
+    println(ARR[1])
+    println(BOX.add(OFFSET))
+    println(BOX.n)
+    let p: &i32 = &B
+    println(*p)
+    let mp: &mut i32 = &mut COUNTER
+    *mp = 40
+    println(COUNTER)
+    TEXT = "bye"
+    println(TEXT)
+    let h = spawn_thread { B * 10 }
+    println(h.await)
+}

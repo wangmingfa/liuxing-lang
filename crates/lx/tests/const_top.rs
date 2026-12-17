@@ -126,11 +126,16 @@ fn const_top_rejects_non_constant_init() {
 
 /// 顶层 `let` 没有存储：明确报 LX0372，而不是生成引用未声明变量的 C。
 #[test]
-fn top_level_let_reports() {
+fn top_level_let_invalid_type_reports() {
     let dir = std::env::temp_dir().join(format!("lx-globallet-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
     let src = dir.join("g.lx");
-    std::fs::write(&src, "let G: i32 = 5\nfn main() { println(G) }\n").expect("写临时文件失败");
+    // 顶层 let 已支持全局存储（LX0372 改为“全局变量类型非法”）；借用不能当静态槽。
+    std::fs::write(
+        &src,
+        "let X: i32 = 1\nlet G: &i32 = &X\nfn main() { println(*G) }\n",
+    )
+    .expect("写临时文件失败");
 
     let out = Command::new(env!("CARGO_BIN_EXE_lx"))
         .arg("check")

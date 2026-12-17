@@ -518,6 +518,9 @@ pub struct Checker {
     /// 反推得到的 `let` 类型标注：`let` 语句 span.start -> 合成类型。
     /// `check_and_lower` 把它补到原本没写标注的 `let` 上，供 codegen 单态化。
     inferred_let_types: HashMap<usize, Type>,
+    /// 推断出的全局变量类型（按 GlobalLet 声明 span.start）：`check_and_lower`
+    /// 在 AST 归一阶段回填到没写类型标注的全局上，codegen 才能落到 C 类型。
+    inferred_global_types: HashMap<usize, Type>,
     /// 当前模块路径（空 = 包根）。符号表用全路径作键（`a::b::f`），
     /// 裸名字按「当前模块 → 祖先 → `use` 绑定 → 包根」解析。
     mod_path: Vec<String>,
@@ -1082,8 +1085,77 @@ pub fn check_and_lower(prog: &Program) -> (Program, Vec<Diag>) {
     let mut out = prog.clone();
     let mut table = std::mem::take(&mut c.lowered);
     let let_types = std::mem::take(&mut c.inferred_let_types);
+    let global_types = std::mem::take(&mut c.inferred_global_types);
     crate::lower::lower_calls(&mut out, &mut table, &let_types);
+    fill_global_types(&mut out.items, &global_types);
     (out, diags)
+}
+
+/// 按源程序声明顺序收集全局变量（含嵌套模块），返回
+/// `(span.start, 符号表键, 源码名, 所在模块路径, GlobalLet)`。
+#[allow(clippy::type_complexity)]
+fn collect_global_lets(
+    items: &[crate::ast::Item],
+    prefix: &[String],
+    out: &mut Vec<(usize, String, String, Vec<String>, crate::ast::GlobalLet)>,
+) {
+    for item in items {
+        match item {
+            crate::ast::Item::GlobalLet(g) => {
+                let key = if prefix.is_empty() {
+                    g.name.clone()
+                } else {
+                    format!("{}::{}", prefix.join("::"), g.name)
+                };
+                out.push((
+                    g.span.start,
+                    key,
+                    g.name.clone(),
+                    prefix.to_vec(),
+                    g.clone(),
+                ));
+            }
+            crate::ast::Item::Mod(m) => {
+                if let Some(inner) = &m.items {
+                    let mut next = prefix.to_vec();
+                    next.push(m.name.clone());
+                    collect_global_lets(inner, &next, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// 全局变量不能是借用 / 切片 / Future / 空类型（以及含这些元素的数组/元组）。
+fn global_ty_invalid(t: &Ty) -> bool {
+    match t {
+        Ty::Unit | Ty::Never | Ty::Ref { .. } | Ty::Slice(_) | Ty::Future(_) => true,
+        Ty::Array(e, _) | Ty::Ptr(e) => global_ty_invalid(e),
+        Ty::Tuple(items) => items.iter().any(global_ty_invalid),
+        _ => false,
+    }
+}
+
+/// 把推断出的全局变量类型补到未标注的 `Item::GlobalLet` 上（递归进内联模块）。
+fn fill_global_types(items: &mut [crate::ast::Item], types: &HashMap<usize, Type>) {
+    for item in items {
+        match item {
+            crate::ast::Item::GlobalLet(g) => {
+                if g.ty.is_none() {
+                    if let Some(t) = types.get(&g.span.start) {
+                        g.ty = Some(t.clone());
+                    }
+                }
+            }
+            crate::ast::Item::Mod(m) => {
+                if let Some(inner) = &mut m.items {
+                    fill_global_types(inner, types);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 impl Checker {
@@ -1093,6 +1165,7 @@ impl Checker {
             lowered: HashMap::new(),
             fn_value_generics: HashMap::new(),
             inferred_let_types: HashMap::new(),
+            inferred_global_types: HashMap::new(),
             mod_path: Vec::new(),
             force_std: false,
             use_bindings: HashMap::new(),
@@ -1176,6 +1249,7 @@ impl Checker {
         self.check_derive_eq_impls(prog);
         self.check_derive_hash_impls(prog);
         self.drop_analysis(prog);
+        self.infer_globals(prog);
         self.bodies(prog);
         self.check_consts(prog);
         self.resolve_borrows();
@@ -2119,23 +2193,31 @@ impl Checker {
                     self.consts.insert(self.key_of(&c.name), ty);
                 }
                 Item::GlobalLet(g) => {
-                    // v0 没有全局存储：顶层 `let` 明确拒绝，别让 codegen 生成
-                    // 引用未声明变量的 C（那是 `lx check` 绿、`lx run` 编译失败的坑）
-                    self.err_at(
-                        "LX0372",
-                        format!(
-                            "顶层 `let`（全局变量 `{}`）暂不支持；需要编译期常量请改用 `const`",
-                            g.name
-                        ),
-                        g.span,
-                    );
+                    // 显式标注先落类型；没标注留 Ty::Error，由 infer_globals 按
+                    // 初始化依赖的拓扑顺序从初值推断（见 run 流水线）。
                     let ty = match &g.ty {
-                        Some(t) => self.lower_ty_stored(
-                            t,
-                            &[],
-                            g.span,
-                            &format!("全局 `{}` 的类型", g.name),
-                        ),
+                        Some(t) => {
+                            let ty = self.lower_ty_stored(
+                                t,
+                                &[],
+                                g.span,
+                                &format!("全局 `{}` 的类型", g.name),
+                            );
+                            if global_ty_invalid(&ty) {
+                                self.err_at(
+                                    "LX0372",
+                                    format!(
+                                        "全局变量 `{}` 的类型不能是 {}（借用 / 切片 / 空类型 / Future 不能作为静态全局存储）",
+                                        g.name,
+                                        ty.render()
+                                    ),
+                                    g.span,
+                                );
+                                Ty::Error
+                            } else {
+                                ty
+                            }
+                        }
                         None => Ty::Error,
                     };
                     self.globals.insert(self.key_of(&g.name), (ty, g.is_mut));
@@ -2518,6 +2600,116 @@ impl Checker {
 
     // ---- 第三遍：函数体 -------------------------------------------------
 
+    /// 全局变量（顶层 `let` / `let mut`）的初值检查与类型推断。
+    ///
+    /// 改名后的平铺程序用来算初始化依赖拓扑序（`globals::init_order`）；
+    /// 真正检查仍用原程序，才能让模块/`use` 路径在正确 `mod_path` 下解析。
+    fn infer_globals(&mut self, prog: &Program) {
+        let mut originals = Vec::new();
+        collect_global_lets(&prog.items, &[], &mut originals);
+        if originals.is_empty() {
+            return;
+        }
+        // 改名后包平铺成顶层 GlobalLet，span 保留；用它算依赖与环。
+        let flat = crate::modnames::rename_program(prog);
+        let flat_spans: Vec<usize> = flat
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                Item::GlobalLet(g) => Some(g.span.start),
+                _ => None,
+            })
+            .collect();
+        let flat_exprs = crate::globals::global_exprs(&flat);
+        let pairs: Vec<(&str, &Expr)> = flat_exprs.iter().map(|(n, e)| (n.as_str(), e)).collect();
+        let io = crate::globals::init_order(&pairs);
+
+        let orig_by_span: HashMap<usize, String> = originals
+            .iter()
+            .map(|(span, _, name, _, _)| (*span, name.clone()))
+            .collect();
+        for cyc in &io.cycles {
+            let mut names = Vec::new();
+            let mut spans = Vec::new();
+            for &i in cyc {
+                if let Some(&span) = flat_spans.get(i) {
+                    spans.push(span);
+                    names.push(
+                        orig_by_span
+                            .get(&span)
+                            .cloned()
+                            .unwrap_or_else(|| flat_exprs[i].0.clone()),
+                    );
+                }
+            }
+            if let Some(first) = names.first() {
+                let mut chain = names.clone();
+                chain.push(first.clone());
+                let span = spans
+                    .first()
+                    .and_then(|s| originals.iter().find(|(sp, ..)| sp == s))
+                    .map(|(_, _, _, _, g)| g.span)
+                    .unwrap_or_default();
+                self.err_at(
+                    "LX0373",
+                    format!("全局变量初始化形成循环依赖：{}", chain.join(" -> ")),
+                    span,
+                );
+            }
+        }
+
+        let rank_by_span: HashMap<usize, usize> = io
+            .order
+            .iter()
+            .enumerate()
+            .filter_map(|(rank, &i)| flat_spans.get(i).map(|&s| (s, rank)))
+            .collect();
+        // order 已保证依赖在前；环内成员在 DFS 顺序里也会出现，补齐剩余节点。
+        let mut ordered: Vec<usize> = (0..originals.len()).collect();
+        ordered.sort_by_key(|&i| {
+            rank_by_span
+                .get(&originals[i].0)
+                .copied()
+                .unwrap_or(usize::MAX)
+        });
+
+        let saved_mod = std::mem::take(&mut self.mod_path);
+        for i in ordered {
+            let (span, key, _name, mod_path, g) = originals[i].clone();
+            self.mod_path = mod_path;
+            self.cur_span = g.span;
+            let (cur_ty, is_mut) = self
+                .globals
+                .get(&key)
+                .cloned()
+                .unwrap_or((Ty::Error, g.is_mut));
+            let annotated = !cur_ty.is_error();
+            let before_errs = self.diags.iter().filter(|d| !d.is_warning()).count();
+            let want = if annotated {
+                Some(cur_ty.clone())
+            } else {
+                None
+            };
+            let got = self.expr(&g.value, want.as_ref());
+            if annotated {
+                let want = cur_ty.clone();
+                self.eq_or_report(&got, &want, "全局变量初值类型与标注不符");
+            } else if !got.is_error() {
+                if let Some(ast) = ty_to_ast(&got) {
+                    self.inferred_global_types.insert(span, ast);
+                }
+                self.globals.insert(key.clone(), (got, is_mut));
+            } else if self.diags.iter().filter(|d| !d.is_warning()).count() == before_errs {
+                self.err_at(
+                    "LX0252",
+                    format!("无法推断全局变量 `{_name}` 的类型，请补充类型标注"),
+                    g.span,
+                );
+            }
+        }
+        self.mod_path = saved_mod;
+    }
+
     fn bodies(&mut self, prog: &Program) {
         for item in &prog.items {
             match item {
@@ -2579,15 +2771,6 @@ impl Checker {
                         .unwrap_or(Ty::Error);
                     let got = self.expr(&c.value, Some(&want));
                     self.eq_or_report(&got, &want, "常量初值类型与标注不符");
-                }
-                Item::GlobalLet(g) => {
-                    self.cur_span = Span::default();
-                    let want = self
-                        .global_of(&self.key_of(&g.name))
-                        .map(|(t, _)| t.clone())
-                        .unwrap_or(Ty::Error);
-                    let got = self.expr(&g.value, Some(&want));
-                    self.eq_or_report(&got, &want, "全局变量初值类型与标注不符");
                 }
                 Item::Mod(m) => {
                     let dummy = Program {
@@ -5720,6 +5903,24 @@ impl Checker {
             self.access(idx, path, AccessKind::Write);
             return;
         }
+        if let Some((_, gm)) = self.global_root_expr(e) {
+            if !gm {
+                self.err(
+                    "LX0204",
+                    "不可变全局变量不能被赋值或可变借用（声明为 `let mut` 才可写）",
+                );
+                return;
+            }
+            if let ExprKind::Index { base, .. } = &e.kind {
+                let bt = self.place_read(base);
+                if matches!(strip_ref(&bt), Ty::Str) {
+                    self.err("LX0203", "字符串不能按字节写入");
+                } else if self.map_key_ty(&bt).is_some() {
+                    self.err("LX0203", "`m[k]` 只支持读；要写入请用 `insert`");
+                }
+            }
+            return;
+        }
         match &e.kind {
             ExprKind::Path(p) if p.len() == 1 => match self.lookup_local(&p[0]) {
                 Some(idx) => {
@@ -5768,6 +5969,89 @@ impl Checker {
             },
             ExprKind::Group(inner) => self.place_write(inner),
             _ => self.err("LX0203", "这里不是可赋值的目标"),
+        }
+    }
+
+    /// 路径指向全局变量时返回（符号键，是否 `let mut`）；局部/常量遮蔽优先。
+    fn global_binding(&self, p: &Path) -> Option<(String, bool)> {
+        if p.len() == 1 {
+            if self.lookup_local(&p[0]).is_some() || self.const_of(&p[0]).is_some() {
+                return None;
+            }
+            let k = self
+                .name_keys(&p[0])
+                .into_iter()
+                .find(|k| self.globals.contains_key(k))?;
+            let (_, m) = self.globals.get(&k)?;
+            Some((k, *m))
+        } else {
+            let k = self.resolve_path(p)?;
+            let (_, m) = self.globals.get(&k)?;
+            Some((k, *m))
+        }
+    }
+
+    /// 位置表达式（Path / Group / Field / Index / Slice）的根是全局变量时返回它。
+    fn global_root_expr(&self, e: &Expr) -> Option<(String, bool)> {
+        match &e.kind {
+            ExprKind::Path(p) => self.global_binding(p),
+            ExprKind::Group(inner) => self.global_root_expr(inner),
+            ExprKind::Field { base, .. }
+            | ExprKind::Index { base, .. }
+            | ExprKind::Slice { base, .. } => self.global_root_expr(base),
+            _ => None,
+        }
+    }
+
+    /// 对接收者/基址做可写检查：局部根照旧走借用与可变检查，全局根只认 `let mut`。
+    fn require_base_writable(&mut self, base: &Expr) {
+        if let Some(idx) = self.root_local(base) {
+            self.require_writable(idx);
+        } else if let Some((_, gm)) = self.global_root_expr(base) {
+            if !gm {
+                let span = base.span;
+                self.cur_span = span;
+                self.err(
+                    "LX0204",
+                    "不可变全局变量不能被赋值或可变借用（声明为 `let mut` 才可写）",
+                );
+            }
+        }
+    }
+
+    /// 按值消费一个位置：局部登记 Move；全局非 Copy 类型按 LX0374 拒绝移出。
+    fn consume_base(&mut self, base: &Expr) {
+        if let Some((local, path)) = self.place_path(base) {
+            self.access(local, path, AccessKind::Move);
+        } else if let Some((gkey, _)) = self.global_root_expr(base) {
+            let ty = self
+                .globals
+                .get(&gkey)
+                .map(|(t, _)| t.clone())
+                .unwrap_or(Ty::Error);
+            let ty = if matches!(base.kind, ExprKind::Path(_)) {
+                ty
+            } else {
+                self.cur_span = base.span;
+                self.expr_nc_read(base)
+            };
+            self.check_global_move(&gkey, &ty);
+        }
+    }
+
+    fn check_global_move(&mut self, gkey: &str, ty: &Ty) {
+        if ty.is_error() || ty.has_param() {
+            return;
+        }
+        if !self.class(ty).is_copy() {
+            let name = gkey.rsplit("::").next().unwrap_or(gkey).to_string();
+            self.err(
+                "LX0374",
+                format!(
+                    "不能从全局变量 `{name}` 按值移出 {} 类型的值；请用字段/下标/方法访问，或先借用 `&`/`&mut`",
+                    ty.render()
+                ),
+            );
         }
     }
 
@@ -5827,6 +6111,16 @@ impl Checker {
             ExprKind::Group(g) => &**g,
             _ => e,
         };
+        if self.place_path(target).is_none() {
+            if let Some((_, gm)) = self.global_root_expr(target) {
+                if mutable && !gm {
+                    self.err(
+                        "LX0204",
+                        "不可变全局变量不能被可变借用（声明为 `let mut` 才可借用 `&mut`）",
+                    );
+                }
+            }
+        }
         if let Some((idx, rel)) = self.place_path(target) {
             if mutable {
                 let _ = self.read_local(idx, true);
@@ -7293,6 +7587,9 @@ impl Checker {
             };
             self.cur_span = e.span;
             self.access(local, path, kind);
+        } else if let Some((gkey, _)) = self.global_root_expr(e) {
+            self.cur_span = e.span;
+            self.check_global_move(&gkey, &ty);
         }
         self.cur_span = saved;
         ty
@@ -9914,9 +10211,7 @@ impl Checker {
                         if args.len() != 1 {
                             self.err("LX0210", "`unwrap_or` 需要 1 个参数");
                         }
-                        if let Some((local, path)) = self.place_path(base) {
-                            self.access(local, path, AccessKind::Move);
-                        }
+                        self.consume_base(base);
                         if let Some(a) = args.first() {
                             let at = self.expr(a, Some(&elem));
                             self.eq_or_report(&at, &elem, "`unwrap_or` 的默认值类型不匹配");
@@ -9927,9 +10222,7 @@ impl Checker {
                         if args.len() != 1 {
                             self.err("LX0210", "`unwrap_or_else` 需要 1 个参数");
                         }
-                        if let Some((local, path)) = self.place_path(base) {
-                            self.access(local, path, AccessKind::Move);
-                        }
+                        self.consume_base(base);
                         if let Some(a) = args.first() {
                             let want = Ty::Fn {
                                 is_mut: false,
@@ -9954,9 +10247,7 @@ impl Checker {
                         if args.len() != 1 {
                             self.err("LX0210", "`expect` 需要 1 个参数");
                         }
-                        if let Some((local, path)) = self.place_path(base) {
-                            self.access(local, path, AccessKind::Move);
-                        }
+                        self.consume_base(base);
                         if let Some(a) = args.first() {
                             let at = self.expr(a, Some(&Ty::Str));
                             self.eq_or_report(&at, &Ty::Str, "`expect` 的消息必须是 str");
@@ -9976,9 +10267,7 @@ impl Checker {
                         if args.len() != 1 {
                             self.err("LX0210", "`ok_or` 需要 1 个参数");
                         }
-                        if let Some((local, path)) = self.place_path(base) {
-                            self.access(local, path, AccessKind::Move);
-                        }
+                        self.consume_base(base);
                         let err_ty = match args.first() {
                             Some(a) => self.expr(a, None),
                             None => Ty::Error,
@@ -9995,9 +10284,7 @@ impl Checker {
                         if args.len() != 1 {
                             self.err("LX0210", "`ok_or_else` 需要 1 个参数");
                         }
-                        if let Some((local, path)) = self.place_path(base) {
-                            self.access(local, path, AccessKind::Move);
-                        }
+                        self.consume_base(base);
                         let at = match args.first() {
                             Some(a) => self.expr(a, None),
                             None => Ty::Error,
@@ -10042,9 +10329,7 @@ impl Checker {
                         if args.len() != 1 {
                             self.err("LX0210", "`unwrap_or` 需要 1 个参数");
                         }
-                        if let Some((local, path)) = self.place_path(base) {
-                            self.access(local, path, AccessKind::Move);
-                        }
+                        self.consume_base(base);
                         if let Some(a) = args.first() {
                             let at = self.expr(a, Some(&elem));
                             self.eq_or_report(&at, &elem, "`unwrap_or` 的默认值类型不匹配");
@@ -10055,9 +10340,7 @@ impl Checker {
                         if args.len() != 1 {
                             self.err("LX0210", "`unwrap_or_else` 需要 1 个参数");
                         }
-                        if let Some((local, path)) = self.place_path(base) {
-                            self.access(local, path, AccessKind::Move);
-                        }
+                        self.consume_base(base);
                         if let Some(a) = args.first() {
                             let want = Ty::Fn {
                                 is_mut: false,
@@ -10082,9 +10365,7 @@ impl Checker {
                         if args.len() != 1 {
                             self.err("LX0210", "`expect` 需要 1 个参数");
                         }
-                        if let Some((local, path)) = self.place_path(base) {
-                            self.access(local, path, AccessKind::Move);
-                        }
+                        self.consume_base(base);
                         if let Some(a) = args.first() {
                             let at = self.expr(a, Some(&Ty::Str));
                             self.eq_or_report(&at, &Ty::Str, "`expect` 的消息必须是 str");
@@ -10104,9 +10385,7 @@ impl Checker {
                         if !args.is_empty() {
                             self.err("LX0210", format!("`{name}` 不接受参数"));
                         }
-                        if let Some((local, path)) = self.place_path(base) {
-                            self.access(local, path, AccessKind::Move);
-                        }
+                        self.consume_base(base);
                         let inner = if name == "ok" { elem } else { err };
                         return Ty::Named {
                             name: "Option".into(),
@@ -10529,9 +10808,7 @@ impl Checker {
                     if args.len() != want {
                         self.err("LX0210", format!("`{name}` 需要 {want} 个参数"));
                     }
-                    if let Some(idx) = self.root_local(base) {
-                        self.require_writable(idx);
-                    }
+                    self.require_base_writable(base);
                     if let Some((local, path)) = self.place_path(base) {
                         self.access(local, path, AccessKind::Write);
                     }
@@ -10607,9 +10884,7 @@ impl Checker {
                         if !args.is_empty() {
                             self.err("LX0210", "`clear` 不接受参数");
                         }
-                        if let Some(idx) = self.root_local(base) {
-                            self.require_writable(idx);
-                        }
+                        self.require_base_writable(base);
                         return Ty::Unit;
                     }
                     "push" => {
@@ -10633,9 +10908,7 @@ impl Checker {
                         if !args.is_empty() {
                             self.err("LX0210", "`pop` 不接受参数");
                         }
-                        if let Some(idx) = self.root_local(base) {
-                            self.require_writable(idx);
-                        }
+                        self.require_base_writable(base);
                         self.point += 1;
                         if let Some((local, path)) = self.place_path(base) {
                             self.access(local, path, AccessKind::Write);
@@ -10988,9 +11261,7 @@ impl Checker {
                         if !args.is_empty() {
                             self.err("LX0210", "`clear` 不接受参数");
                         }
-                        if let Some(idx) = self.root_local(base) {
-                            self.require_writable(idx);
-                        }
+                        self.require_base_writable(base);
                         return Ty::Unit;
                     }
                     "insert" => {
@@ -11059,9 +11330,7 @@ impl Checker {
                         if args.len() != 2 {
                             self.err("LX0210", "`get_or_insert` 需要 2 个参数（键与默认值）");
                         }
-                        if let Some(idx) = self.root_local(base) {
-                            self.require_writable(idx);
-                        }
+                        self.require_base_writable(base);
                         self.point += 1;
                         if let Some((local, path)) = self.place_path(base) {
                             self.access(local, path, AccessKind::Write);
@@ -11093,9 +11362,7 @@ impl Checker {
                                 "`get_or_insert_with` 需要 2 个参数（键与默认值闭包）",
                             );
                         }
-                        if let Some(idx) = self.root_local(base) {
-                            self.require_writable(idx);
-                        }
+                        self.require_base_writable(base);
                         self.point += 1;
                         if let Some((local, path)) = self.place_path(base) {
                             self.access(local, path, AccessKind::Write);
@@ -11127,9 +11394,7 @@ impl Checker {
                         if args.len() != 2 {
                             self.err("LX0210", "`and_modify` 需要 2 个参数（键与闭包）");
                         }
-                        if let Some(idx) = self.root_local(base) {
-                            self.require_writable(idx);
-                        }
+                        self.require_base_writable(base);
                         self.point += 1;
                         if let Some((local, path)) = self.place_path(base) {
                             self.access(local, path, AccessKind::Write);
@@ -11212,9 +11477,7 @@ impl Checker {
                         if args.len() != 1 {
                             self.err("LX0210", "`remove` 需要 1 个参数");
                         }
-                        if let Some(idx) = self.root_local(base) {
-                            self.require_writable(idx);
-                        }
+                        self.require_base_writable(base);
                         self.point += 1;
                         if let Some((local, path)) = self.place_path(base) {
                             self.access(local, path, AccessKind::Write);
@@ -11342,9 +11605,7 @@ impl Checker {
                         if !args.is_empty() {
                             self.err("LX0210", "`clear` 不接受参数");
                         }
-                        if let Some(idx) = self.root_local(base) {
-                            self.require_writable(idx);
-                        }
+                        self.require_base_writable(base);
                         return Ty::Unit;
                     }
                     "insert" | "contains" | "remove" => {
@@ -11513,9 +11774,7 @@ impl Checker {
             Some(SelfKind::Value) => {
                 let ct = self.class(&deref);
                 if !ct.is_copy() {
-                    if let Some((local, path)) = self.place_path(base) {
-                        self.access(local, path, AccessKind::Move);
-                    }
+                    self.consume_base(base);
                 }
             }
             None => {}

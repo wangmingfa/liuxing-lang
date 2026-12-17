@@ -1,0 +1,70 @@
+// 全局存储（顶层 let / let mut）：可寻址静态存储、运行期初始化、跨函数可变。
+// 运行：lx run examples/memory/global_storage.lx（或 --split 验证多单元）
+//
+// 规则：
+// - 顶层 `let` 只读，`let mut` 可写、可 `&mut` 借出、可调 `&mut self` 方法；
+// - 初值是任意运行期表达式，按依赖拓扑序在 main 之前初始化一次（允许前向引用）；
+// - 借用 / 切片 / Future / 空类型不能做全局存储（LX0372），初始化成环报 LX0373；
+// - Vec / Map 等非 Copy 值不能按值移出全局（LX0374），用字段/下标/方法/借用访问；
+// - `let` 全局初始化后跨线程可读；`let mut` 全局归属初始化线程，跨线程访问 panic。
+
+let FORWARD = BASE + 1
+let BASE: i32 = 10
+const STEP: i32 = 2
+
+let mut counter: i32 = 0
+let mut labels: Vec<str> = Vec::new()
+let mut grid: [i32; 3] = [4, 5, 6]
+
+struct Acc {
+    n: i32
+}
+
+impl Acc {
+    fn add(&mut self, k: i32): i32 {
+        self.n += k
+        self.n
+    }
+}
+
+let mut acc: Acc = Acc { n: 1 }
+
+fn bump(): i32 {
+    counter += 1
+    counter
+}
+
+fn main() {
+    // 1. 前向引用与运行期初始化顺序
+    println(BASE)
+    println(FORWARD)
+
+    // 2. 跨函数写入与取回
+    println(bump())
+    println(bump())
+    counter += 10
+    println(counter)
+
+    // 3. 非 Copy 容器：push / 下标 / length 都直接操作静态槽
+    labels.push("a")
+    labels.push("b")
+    println(labels.len())
+    println(labels[1])
+
+    // 4. 数组下标赋值与 & / &mut 稳定地址
+    grid[1] = 50
+    println(grid[1])
+    let p: &i32 = &BASE
+    println(*p)
+    let slot: &mut i32 = &mut counter
+    *slot = 99
+    println(counter)
+
+    // 5. 可变全局调 &mut self 方法
+    println(acc.add(STEP))
+    println(acc.n)
+
+    // 6. 不可变全局可跨线程读（可变全局跨线程访问会 panic，见 tests/core/global_storage.lx）
+    let h = spawn_thread { BASE * 3 }
+    println(h.await)
+}

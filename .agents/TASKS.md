@@ -18,6 +18,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| P3 可寻址全局量（顶层 `let`/`let mut`、`static` 语义）：先出设计稿，比较静态存储、初始化顺序、线程安全与 GC 根口径 | doubao-agent | `feat/global-storage` | 12-17 | `crates/lx/src/codegen.rs`、`sema.rs`、`docs/design/SPEC-CORE.md` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -34,7 +35,6 @@
 **规模口径**：小 ≈ 半天内、只动一两个函数；中 ≈ 一天、跨 sema+codegen；大 ≈ 要多轮 + 设计稿。
 | 优先级 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- | --- |
-| P3 | 可寻址全局量（顶层 `let`/`let mut`、`static` 语义）：v0 的顶层 `const` 只能按值内联，`lx` 目前**没有**带存储位置的全局变量——顶层 `let` 直接报 `LX0372`。要支持跨函数共享可变状态（计数器、缓存、惰性单例）需要设计：静态存储 + 初始化顺序（`const` 初值不能依赖运行时）、`&GLOBAL` 稳定地址、线程安全口径（单线程 v0 还是 TSAN 级别）、以及 GC/运行时根如何扫到全局区 | 中 | `crates/lx/src/codegen.rs`、`crates/lx/src/sema.rs`、`docs/design/SPEC-CORE.md` | 12-17 随顶层 `const` 落地拆出：文档已说明「可寻址全局量是另一份设计」；先出设计稿再动 codegen |
 | P3 | `cargo test -p lx` 根治提速（缓解已做，见已完成表 `scripts/test-fast.sh`：本机 24s→约 8s）：剩下的大头是每次 `lx run` 都把约 4000 行重复运行时编进生成的 C 再 `cc`。根治=把运行时预编译成静态库、每次只编用户代码，是 codegen 发射结构重构，需先出设计稿，别在门禁脚本层继续堆优化。验收：标准 `cargo test -p lx` 本身降到 10s 内（不靠快轮脚本） | 大 | `crates/lx/src/codegen.rs`、`crates/lx/src/main.rs` | 12-16 诊断：单次 cc 只 124ms，48 套件串行启动是表层瓶颈、运行时重复编译是根；快轮脚本+O0 已把快轮压到 8s，根治静态库才是标准路径的终解 |
 | P2 | trait 能力有限：无 `dyn Trait`、无 trait 继承（关联类型 v0.74 落地、默认方法体与默认体 `Self::Item` 回落 v0.75 落地、关联类型默认绑定回落与 `: Copy` 界限 v0.77 落地，见已完成表；教程 12.traits.md:105、18.runtime.md:69；SPEC D-05 明确 v0 不做 trait object） | 大 | `crates/lx/src/sema.rs`、`codegen.rs`、`docs/design/SPEC-CORE.md` | 12-13 全局差距盘点新增；设计先行：单态化下 `dyn Trait` 要引入 vtable 与胖指针，是 P3 级改造；trait 继承（`trait A: B`）要叠约束解析与方法回收。关联类型剩余缺口：`Ord`/`Eq` 等非 Copy 界限暂只记录、不强制校验 |
 | P3 | 去掉 `match` 的 `__extension__ ({ … })`：MSVC / `-pedantic-errors` 会拒 | 大 | parser/sema/codegen | 要引 MIR 或临时变量提升；和「类型转换表」一起做才划算 |
