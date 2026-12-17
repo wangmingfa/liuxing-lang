@@ -1,0 +1,79 @@
+// trait 继承（P2 trait 能力第 2 步）：
+// - `trait B: A` 单继承与 `trait D: L + R` 多重继承；钻石继承的父 trait 方法去重
+// - 子 trait 默认方法可以调用父 trait 方法，并引用父 trait 的关联类型 `Self::Item`
+// - `impl B for T` 必须同时提供父 trait 的 impl；父 impl 写在子 impl 后也可以
+// - 泛型 impl 继承：父 trait 的 `type Item = T` 在子 trait 默认方法里随单态化回落
+
+trait Base {
+    type Item
+    fn get(&self): Self::Item
+    fn base(&self): i32 { 10 }
+}
+
+trait Left: Base {
+    fn left(&self): i32 { self.base() + 1 }
+}
+
+trait Right: Base {
+    fn right(&self): i32 { self.base() + 2 }
+}
+
+trait Both: Left + Right {
+    fn total(&self): i32 { self.base() + self.left() + self.right() }
+}
+
+trait ShowItem: Base {
+    fn show(&self): Self::Item { self.get() }
+    fn extra(&self): i32
+}
+
+struct S { v: i32 }
+
+impl Base for S {
+    type Item = i32
+    fn get(&self): i32 { self.v }
+}
+
+impl Left for S {}
+impl Right for S {}
+impl Both for S {}
+
+impl ShowItem for S {
+    fn extra(&self): i32 { 4 }
+}
+
+struct Wrap<T> { v: T }
+
+impl<T> Base for Wrap<T> {
+    type Item = T
+    fn get(&self): T { self.v }
+}
+
+impl<T> ShowItem for Wrap<T> {
+    fn extra(&self): i32 { 40 }
+}
+
+trait LateA {
+    fn late(&self): i32 { 3 }
+}
+trait LateB: LateA {}
+struct Late {}
+
+// 父 impl 写在子 impl 之后也应通过（签名登记完统一校验）
+impl LateB for Late {}
+impl LateA for Late {}
+
+fn main() {
+    let s = S { v: 4 }
+    println(s.base())
+    println(s.left())
+    println(s.right())
+    println(s.total())
+    println(s.get())
+    println(s.show())
+    println(s.extra())
+    let w: Wrap<i32> = Wrap { v: 9 }
+    println(w.show())
+    let l = Late {}
+    println(l.late())
+}

@@ -639,6 +639,15 @@ pub struct Codegen {
     assoc_cty: HashMap<String, CTy>,
     /// trait 关联类型默认绑定：trait 名 -> 关联类型名 -> 默认类型。impl 省略绑定时回落。
     trait_assoc_defaults: HashMap<String, HashMap<String, Type>>,
+    /// trait 直接父接口与传递祖先（codegen 侧与 sema 同口径，供子 trait impl 合并父关联类型绑定）。
+    trait_supers: HashMap<String, Vec<String>>,
+    trait_ancestors: HashMap<String, Vec<String>>,
+    /// 已处理的用户 trait impl 关联类型绑定：`(impl 目标 Debug 串, trait 名) -> 绑定`。
+    trait_impl_assocs: HashMap<(String, String), HashMap<String, CTy>>,
+    /// 同上，但保留 AST 类型（`type Item = T` 这种泛型绑定在单态化时才能落成具体 CTy）。
+    trait_impl_assoc_asts: HashMap<(String, String), HashMap<String, Type>>,
+    /// 泛型 impl 的关联类型绑定 AST：impl 基名 -> 关联类型名 -> 类型 AST。
+    generic_assoc_asts: HashMap<String, HashMap<String, Type>>,
     out: String,
     lambdas: Vec<(String, String, String)>,
     closure_types: Vec<String>,
@@ -1347,6 +1356,11 @@ fn generate_inner(
         subst: HashMap::new(),
         assoc_cty: HashMap::new(),
         trait_assoc_defaults: HashMap::new(),
+        trait_supers: HashMap::new(),
+        trait_ancestors: HashMap::new(),
+        trait_impl_assocs: HashMap::new(),
+        trait_impl_assoc_asts: HashMap::new(),
+        generic_assoc_asts: HashMap::new(),
         out: String::new(),
         lambdas: Vec::new(),
         closure_types: Vec::new(),
@@ -1624,6 +1638,25 @@ fn sanitize(s: &str) -> String {
 /// Impl 键设计 v1：具体实例的指纹键，与 `instantiate_struct` 的 `cname`
 /// 逐字同源（sema 侧 `impl_key` 必须算出同样的结果）。
 /// `base` 是类型名（模块前缀由调用方经 `qualified_type_name` 补齐）。
+/// codegen 侧展开 trait 祖先（与 sema 的去重/防环口径一致；环由 sema 报 LX0259）。
+fn collect_codegen_ancestors(
+    supers: &HashMap<String, Vec<String>>,
+    name: &str,
+    visiting: &mut Vec<String>,
+    out: &mut Vec<String>,
+) {
+    let parents = supers.get(name).cloned().unwrap_or_default();
+    for p in parents {
+        if visiting.contains(&p) || out.contains(&p) {
+            continue;
+        }
+        out.push(p.clone());
+        visiting.push(p.clone());
+        collect_codegen_ancestors(supers, &p, visiting, out);
+        visiting.pop();
+    }
+}
+
 fn impl_key_fingerprint(base: &str, args: &[CTy]) -> String {
     let mut out = sanitize(base);
     for a in args {
@@ -2183,10 +2216,87 @@ impl Codegen {
             }
             self.trait_assoc_defaults
                 .insert(t.name.clone(), assoc_defaults);
+            let supers: Vec<String> =
+                t.supers
+                    .iter()
+                    .filter_map(|p| p.last().cloned())
+                    .fold(Vec::new(), |mut acc, n| {
+                        if !acc.contains(&n) {
+                            acc.push(n);
+                        }
+                        acc
+                    });
+            self.trait_supers.insert(t.name.clone(), supers);
+        }
+        let trait_names: Vec<String> = self.trait_supers.keys().cloned().collect();
+        for tn in trait_names {
+            let mut out: Vec<String> = Vec::new();
+            let mut visiting: Vec<String> = vec![tn.clone()];
+            collect_codegen_ancestors(&self.trait_supers, &tn, &mut visiting, &mut out);
+            self.trait_ancestors.insert(tn, out);
         }
 
         for item in &prog.items {
             let Item::Impl(b) = item else { continue };
+            let impl_tr_name = b.trait_path.as_ref().and_then(|p| p.last()).cloned();
+            let impl_target_key = format!("{:?}", b.target);
+            let impl_ancestors = impl_tr_name
+                .as_ref()
+                .and_then(|tr| self.trait_ancestors.get(tr))
+                .cloned()
+                .unwrap_or_default();
+            // 关联类型绑定 AST（含父 trait 继承）：泛型绑定 `type Item = T` 要到
+            // 单态化时才能落具体 CTy，先保留 AST 供 `generic_assoc_asts` 用。
+            let mut assoc_ast_map: HashMap<String, Type> = HashMap::new();
+            for ab in &b.assocs {
+                assoc_ast_map.insert(ab.name.clone(), ab.ty.clone());
+            }
+            if let Some(tr) = &impl_tr_name {
+                if let Some(defs) = self.trait_assoc_defaults.get(tr) {
+                    for (n, d) in defs {
+                        assoc_ast_map.entry(n.clone()).or_insert(d.clone());
+                    }
+                }
+                for anc in &impl_ancestors {
+                    if let Some(m) = self
+                        .trait_impl_assoc_asts
+                        .get(&(impl_target_key.clone(), anc.clone()))
+                    {
+                        for (n, t) in m {
+                            assoc_ast_map.entry(n.clone()).or_insert(t.clone());
+                        }
+                        continue;
+                    }
+                    for pitem in &prog.items {
+                        let Item::Impl(pb) = pitem else { continue };
+                        if pb
+                            .trait_path
+                            .as_ref()
+                            .and_then(|p| p.last())
+                            .map(|s| s.as_str())
+                            != Some(anc.as_str())
+                        {
+                            continue;
+                        }
+                        if format!("{:?}", pb.target) != impl_target_key {
+                            continue;
+                        }
+                        for ab in &pb.assocs {
+                            assoc_ast_map
+                                .entry(ab.name.clone())
+                                .or_insert(ab.ty.clone());
+                        }
+                        if let Some(defs) = self.trait_assoc_defaults.get(anc) {
+                            for (n, d) in defs {
+                                assoc_ast_map.entry(n.clone()).or_insert(d.clone());
+                            }
+                        }
+                        break;
+                    }
+                }
+                self.trait_impl_assoc_asts
+                    .insert((impl_target_key.clone(), tr.clone()), assoc_ast_map.clone());
+            }
             // 关联类型绑定：降低成 CTy，供本 impl 方法签名里的 `Self::Item` 回落。
             let mut assoc_map: HashMap<String, CTy> = HashMap::new();
             for ab in &b.assocs {
@@ -2202,13 +2312,60 @@ impl Codegen {
                 .and_then(|tr| self.trait_assoc_defaults.get(tr))
                 .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
                 .unwrap_or_default();
-            for (name, d) in assoc_defs {
-                if assoc_map.contains_key(&name) {
+            for (name, d) in &assoc_defs {
+                if assoc_map.contains_key(name) {
                     continue;
                 }
-                if let Some(c) = self.cty_of(&d) {
-                    assoc_map.insert(name, c);
+                if let Some(c) = self.cty_of(d) {
+                    assoc_map.insert(name.clone(), c);
                 }
+            }
+            // 子 trait 的 impl 不重复绑定父 trait 的关联类型：从父 impl 的绑定合并。
+            if let Some(tr) = &impl_tr_name {
+                let tkey = impl_target_key.clone();
+                let ancestors = impl_ancestors.clone();
+                for anc in ancestors {
+                    if let Some(m) = self.trait_impl_assocs.get(&(tkey.clone(), anc.clone())) {
+                        for (n, t) in m {
+                            assoc_map.entry(n.clone()).or_insert(t.clone());
+                        }
+                        continue;
+                    }
+                    // 父 impl 写在后面：在同一 Program 里找同目标的父 impl 现算绑定。
+                    for pitem in &prog.items {
+                        let Item::Impl(pb) = pitem else { continue };
+                        if pb
+                            .trait_path
+                            .as_ref()
+                            .and_then(|p| p.last())
+                            .map(|s| s.as_str())
+                            != Some(anc.as_str())
+                        {
+                            continue;
+                        }
+                        if format!("{:?}", pb.target) != tkey {
+                            continue;
+                        }
+                        for ab in &pb.assocs {
+                            if let Some(c) = self.cty_of(&ab.ty) {
+                                assoc_map.entry(ab.name.clone()).or_insert(c);
+                            }
+                        }
+                        if let Some(defs) = self.trait_assoc_defaults.get(&anc).cloned() {
+                            for (n, d) in defs {
+                                if assoc_map.contains_key(&n) {
+                                    continue;
+                                }
+                                if let Some(c) = self.cty_of(&d) {
+                                    assoc_map.insert(n, c);
+                                }
+                            }
+                        }
+                        break;
+                    }
+                }
+                self.trait_impl_assocs
+                    .insert((tkey, tr.clone()), assoc_map.clone());
             }
             let saved_assoc = std::mem::replace(&mut self.assoc_cty, assoc_map.clone());
             // `impl Ord for P {}` 是空体标记：先登记，函数体等 typedef 齐了统一生成
@@ -2239,8 +2396,12 @@ impl Codegen {
                         .collect::<Option<Vec<_>>>();
                     let (key, gens) = match concrete {
                         Some(ats) => (impl_key_fingerprint(&base, &ats), Vec::new()),
-                        None => (base, impl_target_generics(&b.target)),
+                        None => (base.clone(), impl_target_generics(&b.target)),
                     };
+                    if !gens.is_empty() {
+                        self.generic_assoc_asts
+                            .insert(base.clone(), assoc_ast_map.clone());
+                    }
                     for m in &b.methods {
                         self.generic_methods
                             .insert((key.clone(), m.name.clone()), (gens.clone(), m.clone()));
@@ -10456,6 +10617,20 @@ static void __N___clear(__N__ *m) {
             return;
         }
         let saved_subst = std::mem::replace(&mut self.subst, map);
+        let base_key = self
+            .inst_base
+            .get(prefix)
+            .cloned()
+            .unwrap_or_else(|| prefix.to_string());
+        let saved_assoc = self.generic_assoc_asts.get(&base_key).cloned().map(|amap| {
+            let mut am = HashMap::new();
+            for (n, t) in amap {
+                if let Some(c) = self.cty_of(&t) {
+                    am.insert(n, c);
+                }
+            }
+            std::mem::replace(&mut self.assoc_cty, am)
+        });
         let saved_env = std::mem::take(&mut self.env);
         let saved_ret = self.ret.clone();
         let saved_depth = self.depth;
@@ -10520,6 +10695,9 @@ static void __N___clear(__N__ *m) {
         self.env = saved_env;
         self.ret = saved_ret;
         self.depth = saved_depth;
+        if let Some(sa) = saved_assoc {
+            self.assoc_cty = sa;
+        }
     }
 
     /// `impl Vec<T> { … }` / `impl Map<K,V> { … }` / `impl Set<T> { … }`（S5）：

@@ -210,8 +210,12 @@ pub struct AssocBinding {
 
 #[derive(Debug, Clone)]
 pub struct TraitDecl {
+    /// 整个 `trait … { … }` 声明的源码范围（诊断定位用）
+    pub span: Span,
     pub is_pub: bool,
     pub name: String,
+    /// 父 trait：`trait B: A + C` 里的 `[A, C]`（直接父接口，按源序）
+    pub supers: Vec<Path>,
     pub methods: Vec<FnSig>,
     /// trait 声明的关联类型：`type Item;` 或 `type Item = u32;`。
     pub assocs: Vec<AssocDecl>,

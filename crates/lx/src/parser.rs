@@ -1315,8 +1315,21 @@ impl Parser<'_, '_> {
     }
 
     fn trait_decl(&mut self, is_pub: bool) -> PResult<Item> {
+        let start = self.span();
         self.expect(Tok::Trait, "`trait`")?;
         let name = self.ident("trait 名")?;
+        self.separators();
+        let mut supers = Vec::new();
+        if self.eat(&Tok::Colon) {
+            loop {
+                supers.push(self.path()?);
+                self.separators();
+                if !self.eat(&Tok::Plus) {
+                    break;
+                }
+                self.separators();
+            }
+        }
         self.separators();
         self.expect(Tok::LBrace, "`{`")?;
         let mut methods = Vec::new();
@@ -1378,8 +1391,10 @@ impl Parser<'_, '_> {
             });
         }
         Ok(Item::Trait(TraitDecl {
+            span: start.merge(self.prev_span()),
             is_pub,
             name,
+            supers,
             methods,
             assocs,
         }))

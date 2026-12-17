@@ -594,7 +594,16 @@ pub struct Checker {
     /// 用户声明 trait 的完整方法签名：trait 名 -> 方法名 -> 签名。
     /// `impl Trait for Type` 的方法必须与本表逐项一致（缺必需方法 / 签名不符 / 多出方法都报错）。
     trait_method_sigs: HashMap<String, HashMap<String, FnSig>>,
-    /// trait 方法的默认实现体：trait 名 -> 方法名 -> 带体的签名。impl 缺省该方法时回落到它。
+    /// trait 直接父接口：trait 名 -> 直接父 trait 名（按声明顺序、去重）。
+    trait_supers: HashMap<String, Vec<String>>,
+    /// trait 传递祖先（不含自身、去重保序）：`trait C: A + B` 沿着父链展开，用于约束传递与默认收敛。
+    trait_ancestors: HashMap<String, Vec<String>>,
+    /// 已登记的用户 trait impl 的关联类型绑定：`(impl 键, trait 名) -> 关联类型名 -> 具体类型`。
+    /// 子 trait 的 impl 不再重复绑定父 trait 的关联类型，而是从这里合并父 impl 的绑定。
+    trait_impl_assocs: HashMap<(String, String), HashMap<String, Ty>>,
+    /// 用户 trait impl 的登记点：`(impl 键, trait 名, 源码位置)`，签名登记完后统一校验父 trait 实现。
+    trait_impl_sites: Vec<(String, String, Span)>,
+    /// trait 方法的默认实现体：trait 名 -> 方法名 -> 含默认体的签名。impl 缺省该方法时回落到它。
     trait_defaults: HashMap<String, HashMap<String, FnSig>>,
     /// trait 声明的关联类型：trait 名 -> 关联类型名列表。
     trait_assocs: HashMap<String, Vec<String>>,
@@ -1213,6 +1222,10 @@ impl Checker {
             pending_captures: Vec::new(),
             traits: builtin_traits(),
             trait_method_sigs: HashMap::new(),
+            trait_supers: HashMap::new(),
+            trait_ancestors: HashMap::new(),
+            trait_impl_assocs: HashMap::new(),
+            trait_impl_sites: Vec::new(),
             trait_defaults: HashMap::new(),
             trait_assocs: HashMap::new(),
             trait_assoc_defaults: HashMap::new(),
@@ -1254,6 +1267,7 @@ impl Checker {
         self.install_builtin_types();
         self.lower_aliases();
         self.signatures(prog);
+        self.check_trait_supertrait_impls();
         self.check_ord_impls(prog);
         self.check_derive_eq_impls(prog);
         self.check_derive_hash_impls(prog);
@@ -1726,48 +1740,130 @@ impl Checker {
 
     // ---- 第二遍：签名 ---------------------------------------------------
 
+    fn register_trait_shell(&mut self, t: &crate::ast::TraitDecl) {
+        self.traits.insert(
+            t.name.clone(),
+            t.methods.iter().map(|m| m.name.clone()).collect(),
+        );
+        self.trait_method_sigs.insert(
+            t.name.clone(),
+            t.methods
+                .iter()
+                .map(|m| (m.name.clone(), m.clone()))
+                .collect(),
+        );
+        let mut defaults = HashMap::new();
+        for m in &t.methods {
+            if m.body.is_some() {
+                defaults.insert(m.name.clone(), m.clone());
+            }
+        }
+        self.trait_defaults.insert(t.name.clone(), defaults);
+        self.trait_assocs.insert(
+            t.name.clone(),
+            t.assocs.iter().map(|a| a.name.clone()).collect(),
+        );
+        let mut assoc_defaults = HashMap::new();
+        for a in &t.assocs {
+            if let Some(d) = &a.default {
+                assoc_defaults.insert(a.name.clone(), d.clone());
+            }
+        }
+        self.trait_assoc_defaults
+            .insert(t.name.clone(), assoc_defaults);
+        let mut assoc_bounds = HashMap::new();
+        for a in &t.assocs {
+            if !a.bounds.is_empty() {
+                assoc_bounds.insert(a.name.clone(), a.bounds.clone());
+            }
+        }
+        self.trait_assoc_bounds.insert(t.name.clone(), assoc_bounds);
+        self.trait_supers.entry(t.name.clone()).or_default();
+        self.trait_ancestors.entry(t.name.clone()).or_default();
+    }
+
+    /// 解析 `trait B: A + C` 的直接父接口：父 trait 必须已声明（或为内建），
+    /// 重名去重并保留源序；父链展开在 `compute_trait_ancestors` 里统一做。
+    fn resolve_trait_supers(&mut self, t: &crate::ast::TraitDecl) {
+        let mut supers: Vec<String> = Vec::new();
+        for p in &t.supers {
+            let Some(name) = p.last().cloned() else {
+                continue;
+            };
+            if !self.traits.contains_key(&name) {
+                self.err_at(
+                    "LX0249",
+                    format!("trait `{}` 继承的父 trait `{name}` 未定义", t.name),
+                    t.span,
+                );
+                continue;
+            }
+            if !supers.contains(&name) {
+                supers.push(name);
+            }
+        }
+        self.trait_supers.insert(t.name.clone(), supers);
+    }
+
+    fn compute_trait_ancestors(&mut self, t: &crate::ast::TraitDecl) {
+        let mut out: Vec<String> = Vec::new();
+        let mut visiting: Vec<String> = vec![t.name.clone()];
+        let mut cycle = false;
+        self.collect_trait_ancestors(&t.name, &mut visiting, &mut out, &mut cycle);
+        if cycle {
+            self.err_at(
+                "LX0259",
+                format!("trait `{}` 的继承关系成环", t.name),
+                t.span,
+            );
+        }
+        self.trait_ancestors.insert(t.name.clone(), out);
+    }
+
+    fn collect_trait_ancestors(
+        &self,
+        name: &str,
+        visiting: &mut Vec<String>,
+        out: &mut Vec<String>,
+        cycle: &mut bool,
+    ) {
+        let supers = self.trait_supers.get(name).cloned().unwrap_or_default();
+        for p in supers {
+            if visiting.contains(&p) {
+                *cycle = true;
+                continue;
+            }
+            if out.contains(&p) {
+                continue;
+            }
+            out.push(p.clone());
+            visiting.push(p.clone());
+            self.collect_trait_ancestors(&p, visiting, out, cycle);
+            visiting.pop();
+        }
+    }
+
     fn signatures(&mut self, prog: &Program) {
+        // trait 先统一登记壳，再解析继承与成员：父 trait 可以声明在子 trait 之后
+        //（同一模块内前向引用），也给 impl 校验提供完整的父链。
+        for item in &prog.items {
+            if let Item::Trait(t) = item {
+                self.register_trait_shell(t);
+            }
+        }
+        for item in &prog.items {
+            if let Item::Trait(t) = item {
+                self.resolve_trait_supers(t);
+            }
+        }
+        for item in &prog.items {
+            if let Item::Trait(t) = item {
+                self.compute_trait_ancestors(t);
+            }
+        }
         for item in &prog.items {
             match item {
-                Item::Trait(t) => {
-                    self.traits.insert(
-                        t.name.clone(),
-                        t.methods.iter().map(|m| m.name.clone()).collect(),
-                    );
-                    self.trait_method_sigs.insert(
-                        t.name.clone(),
-                        t.methods
-                            .iter()
-                            .map(|m| (m.name.clone(), m.clone()))
-                            .collect(),
-                    );
-                    let mut defaults = HashMap::new();
-                    for m in &t.methods {
-                        if m.body.is_some() {
-                            defaults.insert(m.name.clone(), m.clone());
-                        }
-                    }
-                    self.trait_defaults.insert(t.name.clone(), defaults);
-                    self.trait_assocs.insert(
-                        t.name.clone(),
-                        t.assocs.iter().map(|a| a.name.clone()).collect(),
-                    );
-                    let mut assoc_defaults = HashMap::new();
-                    for a in &t.assocs {
-                        if let Some(d) = &a.default {
-                            assoc_defaults.insert(a.name.clone(), d.clone());
-                        }
-                    }
-                    self.trait_assoc_defaults
-                        .insert(t.name.clone(), assoc_defaults);
-                    let mut assoc_bounds = HashMap::new();
-                    for a in &t.assocs {
-                        if !a.bounds.is_empty() {
-                            assoc_bounds.insert(a.name.clone(), a.bounds.clone());
-                        }
-                    }
-                    self.trait_assoc_bounds.insert(t.name.clone(), assoc_bounds);
-                }
+                Item::Trait(_) => {}
                 Item::Struct(s) => {
                     let generics = generic_names(&s.generics);
                     let mut fields = Vec::new();
@@ -1939,6 +2035,9 @@ impl Checker {
                             b.target_span(),
                         );
                     }
+                    // Impl 键设计 v1 §5.1：`impl Pair<i32>` 与 `impl Pair<f64>`
+                    // 用指纹键分家，泛型声明 / open-args 保持裸名（回落通道）
+                    let key = impl_key(&target);
                     // 关联类型绑定：降低成具体类型，`Self::Item` 方法签名按此回落。
                     let tr_name = b.trait_path.as_ref().and_then(|p| p.last()).cloned();
                     let expected = tr_name
@@ -2007,13 +2106,28 @@ impl Checker {
                             ),
                         }
                     }
-                    let saved_assoc = std::mem::replace(&mut self.cur_assoc, assoc_map);
+                    let impl_k = key.clone().unwrap_or_else(|| target.render());
+                    if let Some(en) = &tr_name {
+                        if self.trait_method_sigs.contains_key(en) {
+                            self.merge_inherited_assocs(
+                                &mut assoc_map,
+                                prog,
+                                &impl_k,
+                                en,
+                                &target,
+                                b.target_span(),
+                            );
+                        }
+                    }
+                    let saved_assoc = std::mem::replace(&mut self.cur_assoc, assoc_map.clone());
                     // 用户声明 trait 的 impl 完整性 / 签名校验（内建 trait 各有专门检查，
                     // 如 Hash→LX0314、Ord 空体检查，不走这里）。
                     if let Some(tr) = &b.trait_path {
                         let tr_name = tr.last().cloned().unwrap_or_default();
                         if self.trait_method_sigs.contains_key(&tr_name) {
                             self.check_trait_impl_sig(b, &tr_name, &tgens);
+                            self.trait_impl_assocs
+                                .insert((impl_k.clone(), tr_name.clone()), assoc_map.clone());
                         }
                     }
                     // impl 头上的约束：trait 名必须可用（内建界限或已声明的 trait）
@@ -2033,9 +2147,6 @@ impl Checker {
                             }
                         }
                     }
-                    // Impl 键设计 v1 §5.1：`impl Pair<i32>` 与 `impl Pair<f64>`
-                    // 用指纹键分家，泛型声明 / open-args 保持裸名（回落通道）
-                    let key = impl_key(&target);
                     if let (Some(tr), Some(k)) = (&b.trait_path, &key) {
                         let tr_name = tr.last().cloned().unwrap_or_default();
                         // trait 必须已声明（内建的 Display/Eq/IntoIterator 始终可用）
@@ -2050,6 +2161,10 @@ impl Checker {
                                 .entry(k.clone())
                                 .or_default()
                                 .push(tr_name.clone());
+                            if self.trait_method_sigs.contains_key(&tr_name) {
+                                self.trait_impl_sites
+                                    .push((k.clone(), tr_name.clone(), b.span));
+                            }
                             // `impl Hash` 的方法签名有硬要求（设计稿 §4.1）：
                             // 键的哈希是表的正确性前提，签名不对当场报 LX0314。
                             if tr_name == "Hash" {
@@ -2776,6 +2891,19 @@ impl Checker {
                             let d = d.clone();
                             assoc_map
                                 .insert(exp.clone(), self.lower_ty(&d, &tgens, b.target_span()));
+                        }
+                    }
+                    if let Some(en) = &tr_name {
+                        if self.trait_method_sigs.contains_key(en) {
+                            let impl_k = impl_key(&target).unwrap_or_else(|| target.render());
+                            self.merge_inherited_assocs(
+                                &mut assoc_map,
+                                prog,
+                                &impl_k,
+                                en,
+                                &target,
+                                b.target_span(),
+                            );
                         }
                     }
                     let saved_assoc = std::mem::replace(&mut self.cur_assoc, assoc_map);
@@ -12775,10 +12903,7 @@ impl Checker {
                 Ty::Int(_) | Ty::Float(_) | Ty::Str | Ty::Char | Ty::Bool => true,
                 // 元组逐元素可 Display 时整体可 Display，如 `(1, "hi")`
                 Ty::Tuple(items) => items.iter().all(|i| self.satisfies(i, "Display")),
-                Ty::Named { name, .. } => self
-                    .trait_impls
-                    .get(name)
-                    .is_some_and(|v| v.iter().any(|x| x == "Display")),
+                Ty::Named { name, .. } => self.named_impls_trait(name, "Display"),
                 Ty::Param(n) => self.param_has_bound(n, "Display"),
                 Ty::Error => true,
                 _ => false,
@@ -12788,11 +12913,10 @@ impl Checker {
                 Ty::Ref { inner, .. } => self.satisfies(inner, "Eq"),
                 Ty::Array(e, _) => self.satisfies(e, "Eq"),
                 Ty::Tuple(items) => items.iter().all(|i| self.satisfies(i, "Eq")),
-                Ty::Named { name, .. } => self
-                    .trait_impls
-                    .get(name)
-                    // 总序蕴含等价：`impl Ord for P {}` 时 `==` 走比较函数的三态结果
-                    .is_some_and(|v| v.iter().any(|x| x == "Eq" || x == "Ord")),
+                // 总序蕴含等价：`impl Ord for P {}` 时 `==` 走比较函数的三态结果
+                Ty::Named { name, .. } => {
+                    self.named_impls_trait(name, "Eq") || self.named_impls_trait(name, "Ord")
+                }
                 Ty::Param(n) => self.param_has_bound(n, "Eq"),
                 Ty::Error => true,
                 _ => false,
@@ -12802,10 +12926,7 @@ impl Checker {
             "Hash" => match t {
                 Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Str => true,
                 Ty::Ref { inner, .. } => self.satisfies(inner, "Hash"),
-                Ty::Named { name, .. } => self
-                    .trait_impls
-                    .get(name)
-                    .is_some_and(|v| v.iter().any(|x| x == "Hash")),
+                Ty::Named { name, .. } => self.named_impls_trait(name, "Hash"),
                 Ty::Error => true,
                 _ => false,
             },
@@ -12816,10 +12937,7 @@ impl Checker {
             // C 的指针比较比的是地址）。
             "Ord" => match t {
                 Ty::Int(_) | Ty::Float(_) | Ty::Char | Ty::Bool | Ty::Str => true,
-                Ty::Named { name, .. } => self
-                    .trait_impls
-                    .get(name)
-                    .is_some_and(|v| v.iter().any(|x| x == "Ord")),
+                Ty::Named { name, .. } => self.named_impls_trait(name, "Ord"),
                 // 泛型参数必须自己声明 `: Ord` 才算——这里不能沿用 param_has_bound
                 // 的「不在表里就当满足」，否则 `impl Vec<T> { a < b }` 会被静默放过
                 Ty::Param(n) => self.bound_declared(n, "Ord"),
@@ -12831,10 +12949,7 @@ impl Checker {
                 Ty::Named { name, .. } if name == "Vec" || name == "Range" || name == "Iter" => {
                     true
                 }
-                Ty::Named { name, .. } => self
-                    .trait_impls
-                    .get(name)
-                    .is_some_and(|v| v.iter().any(|x| x == "IntoIterator")),
+                Ty::Named { name, .. } => self.named_impls_trait(name, "IntoIterator"),
                 Ty::Param(n) => self.param_has_bound(n, "IntoIterator"),
                 Ty::Error => true,
                 _ => false,
@@ -12849,10 +12964,7 @@ impl Checker {
                 other => self.class(other).is_copy(),
             },
             other => match t {
-                Ty::Named { name, .. } => self
-                    .trait_impls
-                    .get(name)
-                    .is_some_and(|v| v.iter().any(|x| x == other)),
+                Ty::Named { name, .. } => self.named_impls_trait(name, other),
                 Ty::Param(n) => self.param_has_bound(n, other),
                 Ty::Error => true,
                 _ => false,
@@ -12872,20 +12984,36 @@ impl Checker {
     }
 
     /// 当前上下文是否显式声明了 `n: tr`（严格版：没在表里就是没有）。
+    /// trait 继承传递：声明父约束即拥有祖先约束（`trait B: A` → `T: B` 蕴含 `T: A`）。
+    fn trait_implies(&self, have: &str, want: &str) -> bool {
+        have == want
+            || self
+                .trait_ancestors
+                .get(have)
+                .is_some_and(|v| v.iter().any(|x| x == want))
+    }
+
     fn bound_declared(&self, n: &str, tr: &str) -> bool {
         self.cur_bounds
             .iter()
             .find(|(g, _)| g == n)
-            .is_some_and(|(_, bs)| bs.iter().any(|b| b == tr))
+            .is_some_and(|(_, bs)| bs.iter().any(|b| self.trait_implies(b, tr)))
     }
 
-    /// 当前函数的泛型参数 n 是否声明了约束 tr。
+    /// 当前函数的泛型参数 n 是否声明了约束 tr（含父 trait 传递）。
     fn param_has_bound(&self, n: &str, tr: &str) -> bool {
         match self.cur_bounds.iter().find(|(g, _)| g == n) {
-            Some((_, bs)) => bs.iter().any(|b| b == tr),
+            Some((_, bs)) => bs.iter().any(|b| self.trait_implies(b, tr)),
             // 非泛型上下文（例如方法里的 T）不额外限制
             None => true,
         }
+    }
+
+    /// 具名类型是否实现了 tr（含 trait 继承传递）。
+    fn named_impls_trait(&self, name: &str, tr: &str) -> bool {
+        self.trait_impls
+            .get(name)
+            .is_some_and(|v| v.iter().any(|x| self.trait_implies(x, tr)))
     }
 
     /// 不报诊断地查结构体字段类型（供 `h.cb(3)` 回落判断字段是否为函数值）。
@@ -12959,6 +13087,100 @@ impl Checker {
     /// 形状必须是 `fn hash(&self, seed: u64): u64`：seed 让用户把哈希往下传给
     /// 字段的 `hash`，返回值是 u64（与运行时的 `uint64_t` 对齐）。
     /// 签名不对报 LX0314——键的哈希是表的正确性前提，不能拖到运行期才发现。
+    /// 把父 trait impl 的关联类型绑定并入子 trait impl 的 `cur_assoc` 视角：
+    /// 子 trait 的 `Self::Item` 可能指向父 trait 声明的关联类型，而绑定写在父 impl 里。
+    fn merge_inherited_assocs(
+        &mut self,
+        assoc_map: &mut HashMap<String, Ty>,
+        prog: &Program,
+        key: &str,
+        tr_name: &str,
+        target: &Ty,
+        span: Span,
+    ) {
+        let ancestors = self
+            .trait_ancestors
+            .get(tr_name)
+            .cloned()
+            .unwrap_or_default();
+        for anc in ancestors {
+            if let Some(m) = self.trait_impl_assocs.get(&(key.to_string(), anc.clone())) {
+                for (n, t) in m {
+                    assoc_map.entry(n.clone()).or_insert(t.clone());
+                }
+                continue;
+            }
+            // 同模块内父 impl 可能写在子 impl 之后：按目标类型形状匹配并替换泛型参数。
+            let mut found = false;
+            for item in &prog.items {
+                let Item::Impl(pb) = item else {
+                    continue;
+                };
+                if pb
+                    .trait_path
+                    .as_ref()
+                    .and_then(|p| p.last())
+                    .map(|s| s.as_str())
+                    != Some(anc.as_str())
+                {
+                    continue;
+                }
+                let ptgens = impl_block_generics(pb);
+                let ptarget = self.lower_ty(&pb.target, &ptgens, pb.target_span());
+                let mut map: HashMap<String, Ty> = HashMap::new();
+                if !align_target_params(&ptarget, target, &mut map) {
+                    continue;
+                }
+                let child_args: Vec<Ty> = ptgens
+                    .iter()
+                    .map(|g| map.get(g).cloned().unwrap_or(Ty::Error))
+                    .collect();
+                for ab in &pb.assocs {
+                    let ty = self.lower_ty(&ab.ty, &ptgens, pb.target_span());
+                    let ty = substitute(&ptgens, &child_args, &ty);
+                    assoc_map.entry(ab.name.clone()).or_insert(ty);
+                }
+                if let Some(defs) = self.trait_assoc_defaults.get(&anc).cloned() {
+                    for (n, d) in defs {
+                        if assoc_map.contains_key(&n) {
+                            continue;
+                        }
+                        let ty = self.lower_ty(&d, &ptgens, pb.target_span());
+                        let ty = substitute(&ptgens, &child_args, &ty);
+                        assoc_map.insert(n, ty);
+                    }
+                }
+                found = true;
+                break;
+            }
+            let _ = (found, span);
+        }
+    }
+
+    /// 子 trait 的 impl 必须同时提供每个父 trait 的 impl（签名登记完后统一校验，
+    /// 这样父 impl 写在子 impl 之后也能通过）。
+    fn check_trait_supertrait_impls(&mut self) {
+        let sites = self.trait_impl_sites.clone();
+        for (key, tr, span) in sites {
+            let supers = self.trait_supers.get(&tr).cloned().unwrap_or_default();
+            for sup in supers {
+                let ok = self
+                    .trait_impls
+                    .get(&key)
+                    .is_some_and(|v| v.iter().any(|x| x == &sup));
+                if !ok {
+                    self.err_at(
+                        "LX0261",
+                        format!(
+                            "`impl {tr}` 缺少父 trait `{sup}` 的实现：同一类型还需补 `impl {sup} for …`"
+                        ),
+                        span,
+                    );
+                }
+            }
+        }
+    }
+
     /// 用户声明 trait 的 impl 完整性 / 签名校验（§4.3 第 5 条）。
     /// - 缺少无默认体的必需方法 → LX0256
     /// - 方法签名与 trait 声明不一致 → LX0257
@@ -13896,6 +14118,46 @@ fn impl_key(t: &Ty) -> Option<String> {
 /// 是否是无后缀整数字面量（`0` 这种可以跟随上下文的写法）
 fn is_int_literal(e: Option<&Expr>) -> bool {
     matches!(e.map(|e| &e.kind), Some(ExprKind::Int { suffix: None, .. }))
+}
+
+/// 把父 trait impl 的目标类型与子 impl 的目标类型对齐，得到父泛型参数到子类型实参的映射。
+/// 用于父 impl 写在子 impl 后面时，仍能把父关联类型绑定里的 `T` 换到子 impl 的泛型参数。
+fn align_target_params(p: &Ty, c: &Ty, out: &mut HashMap<String, Ty>) -> bool {
+    match (p, c) {
+        (Ty::Param(n), c) => match out.get(n) {
+            Some(prev) => prev == c,
+            None => {
+                out.insert(n.clone(), c.clone());
+                true
+            }
+        },
+        (Ty::Named { name: n1, args: a1 }, Ty::Named { name: n2, args: a2 })
+            if n1 == n2 && a1.len() == a2.len() =>
+        {
+            a1.iter()
+                .zip(a2.iter())
+                .all(|(x, y)| align_target_params(x, y, out))
+        }
+        (
+            Ty::Ref {
+                mutable: m1,
+                inner: i1,
+            },
+            Ty::Ref {
+                mutable: m2,
+                inner: i2,
+            },
+        ) if m1 == m2 => align_target_params(i1, i2, out),
+        (Ty::Array(e1, n1), Ty::Array(e2, n2)) if n1 == n2 => align_target_params(e1, e2, out),
+        (Ty::Slice(e1), Ty::Slice(e2)) => align_target_params(e1, e2, out),
+        (Ty::Ptr(e1), Ty::Ptr(e2)) => align_target_params(e1, e2, out),
+        (Ty::Future(e1), Ty::Future(e2)) => align_target_params(e1, e2, out),
+        (Ty::Tuple(a), Ty::Tuple(b)) if a.len() == b.len() => a
+            .iter()
+            .zip(b.iter())
+            .all(|(x, y)| align_target_params(x, y, out)),
+        _ => p == c,
+    }
 }
 
 fn substitute(generics: &[String], args: &[Ty], t: &Ty) -> Ty {
