@@ -575,7 +575,16 @@ fn expanded_diags(src: &str, path: &str, resolver: &dyn Resolver) -> Vec<Diag> {
     let mut prog = parse_program(&toks, &mut all);
     prog.pkg_deps = man.root_aliases();
     prog.pkg_prefixes = man.prefixes.clone();
-    all.extend(crate::sema::check(&prog));
+    // 编辑 core/<name>.lx 时按标准库口径检查，与 `lx check` 对齐（main.rs 里
+    // is_core_source_path → check_std）。否则 core 文件在展开后是根模块，
+    // mod_path 第一段不是 "core"，`&mut` 回嵌的 in_std() 豁免失效，会把
+    // Vec::get_mut 这类合法写法误报成 LX0303。
+    let sema_diags = if crate::module::is_core_source_path(path) {
+        crate::sema::check_std(&prog)
+    } else {
+        crate::sema::check(&prog)
+    };
+    all.extend(sema_diags);
     // 丢弃豁免审计（设计稿 §7.3）：按原文件判，别把子模块的豁免算到父文件头上
     crate::lint::audit_expanded(&mut all, &sm);
     let mut mine = Vec::new();
@@ -3078,6 +3087,47 @@ mod tests {
             "core 根目录应从 crates/lx 上两级到仓库根"
         );
         assert!(crate::paths::is_file(&crate::paths::join(&root, "str.lx")));
+    }
+
+    /// 编辑 core/<name>.lx 时诊断按标准库口径走 check_std，`&mut` 回嵌合法。
+    /// 回归：LSP 曾用普通 sema::check 把 `Vec::get_mut` 的 `Option<&mut T>`
+    /// 误报成 LX0303，而 `lx check core/*.lx` 全过；同一份代码放普通文件仍须报。
+    #[test]
+    fn core_source_diagnostics_exempt_lx0303() {
+        let src = "pub struct V {}\nimpl V { fn get_mut(&mut self): Option<&mut i32> { return Option::None } }\n";
+        let open = |path: &str| {
+            let uri = path_to_uri(path);
+            let mut files = std::collections::HashMap::new();
+            files.insert(path.to_string(), src.to_string());
+            let mut srv = Server::with_resolver(Box::new(MemResolver(files)));
+            let params = Json::obj(vec![(
+                "textDocument",
+                Json::obj(vec![
+                    ("uri", Json::str(&uri)),
+                    ("version", Json::num(1)),
+                    ("text", Json::str(src)),
+                ]),
+            )]);
+            let req = Json::obj(vec![
+                ("jsonrpc", Json::str("2.0")),
+                ("method", Json::str("textDocument/didOpen")),
+                ("params", params),
+            ]);
+            let notify = srv.handle(&req).notify;
+            codes_for(&notify, &uri).expect("didOpen 应发布诊断")
+        };
+
+        let core_codes = open("/proj/core/vec.lx");
+        assert!(
+            !core_codes.iter().any(|c| c == "LX0303"),
+            "core 源文件的 &mut 回嵌不该报 LX0303，实际={core_codes:?}"
+        );
+
+        let user_codes = open("/proj/main.lx");
+        assert!(
+            user_codes.iter().any(|c| c == "LX0303"),
+            "普通文件的 &mut 回嵌仍须报 LX0303，实际={user_codes:?}"
+        );
     }
 
     /// `core::…` 路径跳进标准库源码：`use` 行与类型标注都落进 core/<模块>.lx
