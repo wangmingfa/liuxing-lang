@@ -1,0 +1,111 @@
+// 泛型 bound 方法解析与关联类型投影（P2 trait 能力第 3 步）。
+// 覆盖：`T: A` 内 `x.m()`、默认方法、`&mut self`、继承约束传递、`T::Item` /
+// `Self::Item` 单态化（多实例 + 泛型 impl 嵌套投影）。
+
+trait A {
+    type Item;
+    fn get(&self): Self::Item
+    fn add(&self, y: i64): i64 { 100 }
+    fn bump(&mut self): i64
+}
+
+struct P {
+    x: i64
+}
+
+impl A for P {
+    type Item = i64
+    fn get(&self): Self::Item {
+        self.x
+    }
+    fn add(&self, y: i64): i64 {
+        self.x + y
+    }
+    fn bump(&mut self): i64 {
+        self.x = self.x + 1
+        self.x
+    }
+}
+
+struct Q {
+    s: str
+}
+
+impl A for Q {
+    type Item = str
+    fn get(&self): Self::Item {
+        self.s
+    }
+    fn bump(&mut self): i64 {
+        0
+    }
+}
+
+trait Base {
+    type Out;
+    fn base(&self): Self::Out
+}
+
+trait Child: Base {
+    fn twice(&self): str {
+        "ok"
+    }
+}
+
+impl Base for P {
+    type Out = i64
+    fn base(&self): Self::Out {
+        self.x
+    }
+}
+
+impl Child for P {}
+
+struct W<T> {
+    v: T
+}
+
+trait Wrap {
+    type Out;
+    fn out(&self): Self::Out
+}
+
+impl<T: A> Wrap for W<T> {
+    type Out = T::Item
+    fn out(&self): Self::Out {
+        self.v.get()
+    }
+}
+
+fn get_it<T: A>(t: &T): T::Item {
+    t.get()
+}
+
+fn call_add<T: A>(t: &T): i64 {
+    t.add(2)
+}
+
+fn bump_it<T: A>(t: &mut T): i64 {
+    t.bump()
+}
+
+fn child_get<T: Child>(t: &T): T::Out {
+    t.base()
+}
+
+fn via_wrap<X: Wrap>(x: &X): X::Out {
+    x.out()
+}
+
+fn main() {
+    let mut p = P { x: 4 }
+    println(get_it(&p))
+    println(call_add(&p))
+    println(bump_it(&mut p))
+    println(p.x)
+    let q = Q { s: "hi" }
+    println(get_it(&q))
+    println(child_get(&p))
+    let w = W { v: P { x: 8 } }
+    println(via_wrap(&w))
+}

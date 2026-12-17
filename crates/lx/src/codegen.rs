@@ -635,6 +635,16 @@ pub struct Codegen {
     instantiated: std::collections::HashSet<String>,
     mono_bodies: Vec<String>,
     subst: HashMap<String, CTy>,
+    /// 泛型实例化期间的关联类型投影：`(类型参数名, 关联类型名) -> 具体 CTy`。
+    /// 由约束与实参类型的 trait impl 绑定算出，供 `T::Item` / `Self::Item` 落 C 类型。
+    subst_proj: HashMap<(String, String), CTy>,
+    /// 已登记的具体目标 trait impl 关联类型绑定：`(目标 CTy 的 C 名, trait) -> 关联类型 -> CTy`。
+    impl_assocs_by_cty: HashMap<(String, String), HashMap<String, CTy>>,
+    /// 泛型 impl 目标（`impl<T> A for Vec<T>`）的目标类型参数名列表，供投影单态化。
+    generic_assoc_target_gens: HashMap<String, Vec<String>>,
+    /// 泛型 impl 目标类型参数上声明的 trait 约束（`impl<T: A> B for W<T>`），
+    /// 用于在单态化方法体 / 关联类型投影时解析 `T::Item` 这类嵌套投影。
+    generic_impl_bounds: HashMap<String, Vec<(String, Vec<String>)>>,
     /// 当前 impl 块的关联类型绑定：关联类型名 -> 具体 CTy。`Self::Item` 按此回落。
     assoc_cty: HashMap<String, CTy>,
     /// trait 关联类型默认绑定：trait 名 -> 关联类型名 -> 默认类型。impl 省略绑定时回落。
@@ -1354,6 +1364,10 @@ fn generate_inner(
         instantiated: std::collections::HashSet::new(),
         mono_bodies: Vec::new(),
         subst: HashMap::new(),
+        subst_proj: HashMap::new(),
+        impl_assocs_by_cty: HashMap::new(),
+        generic_assoc_target_gens: HashMap::new(),
+        generic_impl_bounds: HashMap::new(),
         assoc_cty: HashMap::new(),
         trait_assoc_defaults: HashMap::new(),
         trait_supers: HashMap::new(),
@@ -1788,10 +1802,20 @@ impl Codegen {
     }
 
     fn cty_of(&mut self, t: &Type) -> Option<CTy> {
-        // 关联类型投影 `Self::Item`：按当前 impl 绑定回落。
+        // 关联类型投影 `Self::Item` / `T::Item`：impl 上下文直接按绑定回落，
+        // 泛型实例化期间按当前实参对应的 trait impl 绑定解析。
         if let Type::Path { path, args } = t {
-            if args.is_empty() && path.len() == 2 && path[0] == "Self" {
-                return self.assoc_cty.get(&path[1]).cloned();
+            if args.is_empty() && path.len() == 2 {
+                if path[0] == "Self" {
+                    return self.assoc_cty.get(&path[1]).cloned();
+                }
+                if let Some(c) = self
+                    .subst_proj
+                    .get(&(path[0].clone(), path[1].clone()))
+                    .cloned()
+                {
+                    return Some(c);
+                }
             }
         }
         // 泛型实例化期间，`T` 直接解析成已经推断好的具体类型
@@ -2366,6 +2390,10 @@ impl Codegen {
                 }
                 self.trait_impl_assocs
                     .insert((tkey, tr.clone()), assoc_map.clone());
+                if let Some(cty) = self.cty_of(&b.target) {
+                    self.impl_assocs_by_cty
+                        .insert((cty.c(), tr.clone()), assoc_map.clone());
+                }
             }
             let saved_assoc = std::mem::replace(&mut self.assoc_cty, assoc_map.clone());
             // `impl Ord for P {}` 是空体标记：先登记，函数体等 typedef 齐了统一生成
@@ -2401,6 +2429,21 @@ impl Codegen {
                     if !gens.is_empty() {
                         self.generic_assoc_asts
                             .insert(base.clone(), assoc_ast_map.clone());
+                        self.generic_assoc_target_gens
+                            .insert(base.clone(), gens.clone());
+                        let bounds: Vec<(String, Vec<String>)> = b
+                            .generics
+                            .iter()
+                            .map(|g| {
+                                (
+                                    g.name.clone(),
+                                    g.bounds.iter().filter_map(|p| p.last().cloned()).collect(),
+                                )
+                            })
+                            .collect();
+                        if !bounds.is_empty() {
+                            self.generic_impl_bounds.insert(base.clone(), bounds);
+                        }
                     }
                     for m in &b.methods {
                         self.generic_methods
@@ -10622,6 +10665,18 @@ static void __N___clear(__N__ *m) {
             .get(prefix)
             .cloned()
             .unwrap_or_else(|| prefix.to_string());
+        let mut proj_map: HashMap<(String, String), CTy> = HashMap::new();
+        if let Some(bounds) = self.generic_impl_bounds.get(&base_key).cloned() {
+            for (g, trs) in bounds {
+                let Some(concrete) = self.subst.get(&g).cloned() else {
+                    continue;
+                };
+                for tr in trs {
+                    self.collect_bound_projections(&g, &concrete, &tr, &mut proj_map);
+                }
+            }
+        }
+        let saved_proj = std::mem::replace(&mut self.subst_proj, proj_map);
         let saved_assoc = self.generic_assoc_asts.get(&base_key).cloned().map(|amap| {
             let mut am = HashMap::new();
             for (n, t) in amap {
@@ -10692,6 +10747,7 @@ static void __N___clear(__N__ *m) {
         }
 
         self.subst = saved_subst;
+        self.subst_proj = saved_proj;
         self.env = saved_env;
         self.ret = saved_ret;
         self.depth = saved_depth;
@@ -10967,6 +11023,78 @@ static void __N___clear(__N__ *m) {
     }
 
     /// 首次见到某个具体类型组合时生成一份特化函数，返回调用名
+    /// 收集一个约束 `T: tr` 下可由实参类型 `concrete` 的 impl 绑定解析出的
+    /// 所有关联类型投影，写入 `out[(T, assoc)]`（含父 trait 继承的绑定）。
+    fn collect_bound_projections(
+        &mut self,
+        gname: &str,
+        concrete: &CTy,
+        tr: &str,
+        out: &mut HashMap<(String, String), CTy>,
+    ) {
+        let mut chain = vec![tr.to_string()];
+        if let Some(anc) = self.trait_ancestors.get(tr) {
+            chain.extend(anc.iter().cloned());
+        }
+        for candidate in chain {
+            if let Some(map) = self
+                .impl_assocs_by_cty
+                .get(&(concrete.c(), candidate.clone()))
+            {
+                for (assoc, cty) in map {
+                    out.insert((gname.to_string(), assoc.clone()), cty.clone());
+                }
+                continue;
+            }
+            // 泛型 impl（`impl<T> A for W<T>` / `Vec<T>`）：按实参代入 AST 现算
+            let (base, args) = match concrete {
+                CTy::Vec(e) => ("Vec".to_string(), vec![(**e).clone()]),
+                CTy::Map(k, v) => ("Map".to_string(), vec![(**k).clone(), (**v).clone()]),
+                CTy::Named(n) => {
+                    let base = n.split("__").next().unwrap_or(n).to_string();
+                    let args = self.inst_args.get(n).cloned().unwrap_or_default();
+                    (base, args)
+                }
+                _ => continue,
+            };
+            let Some(assoc_asts) = self.generic_assoc_asts.get(&base).cloned() else {
+                continue;
+            };
+            let gens = self
+                .generic_assoc_target_gens
+                .get(&base)
+                .cloned()
+                .unwrap_or_default();
+            if gens.len() != args.len() {
+                continue;
+            }
+            let subst: HashMap<String, CTy> =
+                gens.iter().cloned().zip(args.iter().cloned()).collect();
+            // 泛型 impl 头上的约束（`impl<T: A> B for W<T>`）在计算 `type Out = T::Item`
+            // 这类嵌套投影时还要再解析一层。
+            let mut inner_proj: HashMap<(String, String), CTy> = HashMap::new();
+            if let Some(bounds) = self.generic_impl_bounds.get(&base).cloned() {
+                for (tg, trs) in bounds {
+                    let Some(arg_cty) = subst.get(&tg).cloned() else {
+                        continue;
+                    };
+                    for tr in trs {
+                        self.collect_bound_projections(&tg, &arg_cty, &tr, &mut inner_proj);
+                    }
+                }
+            }
+            let saved = std::mem::replace(&mut self.subst, subst);
+            let saved_proj = std::mem::replace(&mut self.subst_proj, inner_proj);
+            for (assoc, ast) in assoc_asts {
+                if let Some(cty) = self.cty_of(&ast) {
+                    out.insert((gname.to_string(), assoc), cty);
+                }
+            }
+            self.subst = saved;
+            self.subst_proj = saved_proj;
+        }
+    }
+
     fn instantiate_generic(
         &mut self,
         name: &str,
@@ -10998,6 +11126,18 @@ static void __N___clear(__N__ *m) {
             return Some(cname);
         }
         let saved = std::mem::replace(&mut self.subst, map.clone());
+        let mut proj_map: HashMap<(String, String), CTy> = HashMap::new();
+        for g in &f.generics {
+            let Some(concrete) = map.get(&g.name).cloned() else {
+                continue;
+            };
+            for b in &g.bounds {
+                if let Some(tr) = b.last() {
+                    self.collect_bound_projections(&g.name, &concrete, tr, &mut proj_map);
+                }
+            }
+        }
+        let saved_proj = std::mem::replace(&mut self.subst_proj, proj_map);
         let mut params = Vec::new();
         let mut ok = true;
         for p in &f.params {
@@ -11031,6 +11171,7 @@ static void __N___clear(__N__ *m) {
         };
         if !ok {
             self.subst = saved;
+            self.subst_proj = saved_proj;
             return None;
         }
         let sig = FnSig { params, ret };
@@ -11043,6 +11184,7 @@ static void __N___clear(__N__ *m) {
         self.cur_unit = saved_unit;
         self.mono_bodies.push(body);
         self.subst = saved;
+        self.subst_proj = saved_proj;
         Some(cname)
     }
 

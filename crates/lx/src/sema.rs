@@ -153,6 +153,13 @@ pub enum Ty {
     },
     /// 泛型参数占位（仅在检查泛型签名时出现）
     Param(String),
+    /// 关联类型投影（`T::Item` / 约束上下文中的 `Self::Item`）：单态化前保持符号形式，
+    /// 调用点把 `param` 替换成具体类型后按该类型的 trait impl 解析成实际类型。
+    Projection {
+        param: Box<Ty>,
+        trait_name: String,
+        assoc: String,
+    },
     /// §16.2 匿名 Future：`async fn` 的调用结果。用户不能命名（E0401 的
     /// 类型位限制由「无法写出」保证），只能在表达式位置被 `.await` 消费。
     Future(Box<Ty>),
@@ -193,6 +200,7 @@ impl Ty {
     fn has_param(&self) -> bool {
         match self {
             Ty::Param(_) => true,
+            Ty::Projection { param, .. } => param.has_param(),
             Ty::Named { args, .. } => args.iter().any(|a| a.has_param()),
             Ty::Ref { inner, .. } | Ty::Ptr(inner) | Ty::Array(inner, _) | Ty::Slice(inner) => {
                 inner.has_param()
@@ -250,6 +258,11 @@ impl Ty {
             }
             Ty::Future(inner) => format!("Future<Output = {}>", inner.render()),
             Ty::Param(p) => p.clone(),
+            Ty::Projection {
+                param,
+                trait_name: _,
+                assoc,
+            } => format!("{}::{assoc}", param.render()),
             Ty::Error => "<错误>".into(),
         }
     }
@@ -601,6 +614,8 @@ pub struct Checker {
     /// 已登记的用户 trait impl 的关联类型绑定：`(impl 键, trait 名) -> 关联类型名 -> 具体类型`。
     /// 子 trait 的 impl 不再重复绑定父 trait 的关联类型，而是从这里合并父 impl 的绑定。
     trait_impl_assocs: HashMap<(String, String), HashMap<String, Ty>>,
+    /// 泛型 impl 目标（`impl<T> A for W<T>`）的裸键 -> 目标类型参数名列表（用于投影单态化）。
+    trait_impl_target_gens: HashMap<(String, String), Vec<String>>,
     /// 用户 trait impl 的登记点：`(impl 键, trait 名, 源码位置)`，签名登记完后统一校验父 trait 实现。
     trait_impl_sites: Vec<(String, String, Span)>,
     /// trait 方法的默认实现体：trait 名 -> 方法名 -> 含默认体的签名。impl 缺省该方法时回落到它。
@@ -613,6 +628,8 @@ pub struct Checker {
     trait_assoc_bounds: HashMap<String, HashMap<String, Vec<Path>>>,
     /// 当前 impl 块的关联类型绑定：关联类型名 -> 已降低的具体类型。`Self::Item` 按此回落。
     cur_assoc: HashMap<String, Ty>,
+    /// 正在降低某条泛型约束下的 trait 方法签名时，`Self` 对应的泛型参数名。
+    cur_self_param: Option<String>,
     /// 类型名 -> 该类型实现过的 trait
     trait_impls: HashMap<String, Vec<String>>,
     /// 当前正在检查的函数/方法的泛型约束
@@ -794,6 +811,17 @@ fn ty_to_type(t: &Ty) -> Option<Type> {
             } else {
                 Some(Box::new(ty_to_type(ret)?))
             },
+        },
+        Ty::Projection {
+            param,
+            trait_name: _,
+            assoc,
+        } => match &**param {
+            Ty::Param(p) => Type::Path {
+                path: vec![p.clone(), assoc.clone()],
+                args: Vec::new(),
+            },
+            _ => return None,
         },
         Ty::Param(_) | Ty::Future(_) | Ty::Error => return None,
     })
@@ -1225,12 +1253,14 @@ impl Checker {
             trait_supers: HashMap::new(),
             trait_ancestors: HashMap::new(),
             trait_impl_assocs: HashMap::new(),
+            trait_impl_target_gens: HashMap::new(),
             trait_impl_sites: Vec::new(),
             trait_defaults: HashMap::new(),
             trait_assocs: HashMap::new(),
             trait_assoc_defaults: HashMap::new(),
             trait_assoc_bounds: HashMap::new(),
             cur_assoc: HashMap::new(),
+            cur_self_param: None,
             trait_impls: HashMap::new(),
             cur_bounds: Vec::new(),
             cur_generics: Vec::new(),
@@ -1981,6 +2011,8 @@ impl Checker {
                 }
                 Item::Fn(f) => {
                     let generics = generic_names(&f.generics);
+                    let saved_bounds =
+                        std::mem::replace(&mut self.cur_bounds, generic_bounds(&f.generics));
                     let mut params = Vec::new();
                     for p in &f.params {
                         match &p.ty {
@@ -2006,6 +2038,7 @@ impl Checker {
                         })
                         .unwrap_or(Ty::Unit);
                     let ffi = self.analyze_ffi(f, &params, &ret);
+                    self.cur_bounds = saved_bounds;
                     let (param_names, param_labels, param_defaults) = param_meta(&f.params);
                     self.fns.insert(
                         self.key_of(&f.name),
@@ -2027,6 +2060,8 @@ impl Checker {
                 }
                 Item::Impl(b) => {
                     let tgens: Vec<String> = impl_block_generics(b);
+                    let saved_bounds =
+                        std::mem::replace(&mut self.cur_bounds, generic_bounds(&b.generics));
                     let target = self.lower_ty(&b.target, &tgens, b.target_span());
                     if matches!(target, Ty::Fn { .. }) {
                         self.err_at(
@@ -2128,6 +2163,10 @@ impl Checker {
                             self.check_trait_impl_sig(b, &tr_name, &tgens);
                             self.trait_impl_assocs
                                 .insert((impl_k.clone(), tr_name.clone()), assoc_map.clone());
+                            if !tgens.is_empty() {
+                                self.trait_impl_target_gens
+                                    .insert((impl_k.clone(), tr_name.clone()), tgens.clone());
+                            }
                         }
                     }
                     // impl 头上的约束：trait 名必须可用（内建界限或已声明的 trait）
@@ -2321,6 +2360,7 @@ impl Checker {
                         }
                     }
                     self.cur_assoc = saved_assoc;
+                    self.cur_bounds = saved_bounds;
                 }
                 Item::Const(c) => {
                     let ty = self.lower_ty_stored(
@@ -2855,8 +2895,9 @@ impl Checker {
                 Item::Fn(f) => self.check_fn(f, None, &[], &[]),
                 Item::Impl(b) => {
                     let tgens = impl_block_generics(b);
-                    let target = self.lower_ty(&b.target, &tgens, b.target_span());
                     let tbounds = generic_bounds(&b.generics);
+                    let saved_bounds = std::mem::replace(&mut self.cur_bounds, tbounds.clone());
+                    let target = self.lower_ty(&b.target, &tgens, b.target_span());
                     let derived_eq = b.derived
                         && b.trait_path
                             .as_ref()
@@ -2911,6 +2952,7 @@ impl Checker {
                         self.check_fn(m, Some(target.clone()), &tgens, &tbounds);
                     }
                     self.cur_assoc = saved_assoc;
+                    self.cur_bounds = saved_bounds;
                     self.in_derived_eq_body = saved;
                 }
                 Item::Const(c) => {
@@ -3897,6 +3939,13 @@ impl Checker {
                 generics.push(g.clone());
             }
         }
+        // 方法体里既能看见自己 `fn f<U: …>` 的约束，也能看见 impl 头上的
+        // `impl<T: Ord> Vec<T>`——后者决定方法体里能不能对 `T` 做大小比较；
+        // 返回类型里的 `T::Item` 投影也需要约束表，所以在降级签名前就换好。
+        let saved_bounds = std::mem::replace(
+            &mut self.cur_bounds,
+            merge_bounds(generic_bounds(&f.generics), extra_bounds),
+        );
         let ret = f
             .ret
             .as_ref()
@@ -3906,12 +3955,6 @@ impl Checker {
         let saved_self = self.self_ty.take();
         let saved_ret = std::mem::replace(&mut self.ret_ty, ret.clone());
         let saved_span = self.cur_span;
-        // 方法体里既能看见自己 `fn f<U: …>` 的约束，也能看见 impl 头上的
-        // `impl<T: Ord> Vec<T>`——后者决定方法体里能不能对 `T` 做大小比较
-        let saved_bounds = std::mem::replace(
-            &mut self.cur_bounds,
-            merge_bounds(generic_bounds(&f.generics), extra_bounds),
-        );
         let saved_generics = std::mem::replace(&mut self.cur_generics, generics.clone());
         self.cur_span = f.span;
 
@@ -4758,12 +4801,49 @@ impl Checker {
                     if let Some(ty) = self.cur_assoc.get(&path[1]).cloned() {
                         return ty;
                     }
+                    if let Some(p) = self.cur_self_param.clone() {
+                        if let Some((tr, assoc)) = self.find_generic_assoc(&p, &path[1]) {
+                            return Ty::Projection {
+                                param: Box::new(Ty::Param(p)),
+                                trait_name: tr,
+                                assoc,
+                            };
+                        }
+                    }
                     self.err_at(
                         "LX0254",
                         format!("`Self::{}` 不是当前 trait 的关联类型", path[1]),
                         span,
                     );
                     return Ty::Error;
+                }
+                // `T::Item`：泛型参数上的关联类型投影，约束里必须声明该关联类型。
+                if args.is_empty() && path.len() == 2 && generics.contains(&path[0]) {
+                    let p = path[0].clone();
+                    match self.find_generic_assoc_strict(&p, &path[1]) {
+                        Ok((tr, assoc)) => {
+                            return Ty::Projection {
+                                param: Box::new(Ty::Param(p)),
+                                trait_name: tr,
+                                assoc,
+                            };
+                        }
+                        Err(Some(msg)) => {
+                            self.err_at("LX0262", msg, span);
+                            return Ty::Error;
+                        }
+                        Err(None) => {
+                            self.err_at(
+                                "LX0254",
+                                format!(
+                                    "`{p}::{}`：泛型参数 `{p}` 的约束里没有关联类型 `{}`",
+                                    path[1], path[1]
+                                ),
+                                span,
+                            );
+                            return Ty::Error;
+                        }
+                    }
                 }
                 // 限定类型路径（`@shape::Rect`）：先按模块路径解析出全路径键
                 if path.len() > 1 {
@@ -5065,6 +5145,7 @@ impl Checker {
 
     fn class(&self, t: &Ty) -> Class {
         match t {
+            Ty::Projection { .. } => Class::Move,
             Ty::Unit | Ty::Never | Ty::Bool | Ty::Char => Class::Copy,
             Ty::Int(_) | Ty::Float(_) => Class::Copy,
             Ty::Str => Class::Share,
@@ -5200,6 +5281,18 @@ impl Checker {
                     && self.compatible(r1, r2)
             }
             (Ty::Future(f1), Ty::Future(f2)) => self.compatible(f1, f2),
+            (
+                Ty::Projection {
+                    param: p1,
+                    trait_name: t1,
+                    assoc: a1,
+                },
+                Ty::Projection {
+                    param: p2,
+                    trait_name: t2,
+                    assoc: a2,
+                },
+            ) => t1 == t2 && a1 == a2 && self.compatible(p1, p2),
             (Ty::Param(_), _) | (_, Ty::Param(_)) => true,
             _ => false,
         }
@@ -10266,7 +10359,21 @@ impl Checker {
                 }
             }
         }
-        substitute(&info.generics, &type_args, &info.ret)
+        for (p, a) in params.iter().zip(actual.iter()) {
+            let want = self.resolve_projections(substitute(&info.generics, &type_args, p));
+            if !self.compatible(a, &want) {
+                self.err(
+                    "LX0211",
+                    format!(
+                        "参数类型不匹配：期望 {}，实际 {}",
+                        want.render(),
+                        a.render()
+                    ),
+                );
+            }
+        }
+        let out = substitute(&info.generics, &type_args, &info.ret);
+        self.resolve_projections(out)
     }
 
     /// 方法调用的统一入口：先跑一遍分派，再看这次调用里有没有「闭包实参改
@@ -11003,6 +11110,9 @@ impl Checker {
                 }
                 _ => {}
             }
+        }
+        if let Ty::Param(p) = &deref {
+            return self.bound_param_method_call(p, name, args, labels, base, call_span, &deref);
         }
         let Some(key) = type_key(&deref) else {
             self.err("LX0246", format!("{} 上不能调用方法", deref.render()));
@@ -12983,6 +13093,290 @@ impl Checker {
         }
     }
 
+    /// 泛型参数 `param` 的约束里查找关联类型 `assoc`：返回 `(声明它的 trait, assoc 名)`。
+    /// 多个约束都声明同名关联类型时返回 `Err(Some(...))` 作为歧义诊断。
+    fn find_generic_assoc_strict(
+        &self,
+        param: &str,
+        assoc: &str,
+    ) -> Result<(String, String), Option<String>> {
+        let bounds: Vec<String> = self
+            .cur_bounds
+            .iter()
+            .find(|(g, _)| g == param)
+            .map(|(_, b)| b.clone())
+            .unwrap_or_default();
+        let mut hits: Vec<String> = Vec::new();
+        for b in &bounds {
+            let mut chain = vec![b.clone()];
+            if let Some(anc) = self.trait_ancestors.get(b) {
+                for a in anc {
+                    if !chain.contains(a) {
+                        chain.push(a.clone());
+                    }
+                }
+            }
+            for tr in chain {
+                if self
+                    .trait_assocs
+                    .get(&tr)
+                    .is_some_and(|v| v.iter().any(|a| a == assoc))
+                    && !hits.contains(&tr)
+                {
+                    hits.push(tr);
+                }
+            }
+        }
+        match hits.len() {
+            0 => Err(None),
+            1 => Ok((hits[0].clone(), assoc.to_string())),
+            _ => Err(Some(format!(
+                "泛型参数 `{param}` 的多个约束都声明了关联类型 `{assoc}`（{}），无法确定 `{param}::{assoc}` 指向哪一个",
+                hits.join("、")
+            ))),
+        }
+    }
+
+    /// 同 `find_generic_assoc_strict`，只取唯一命中（供 `Self::Item` 的兜底路径）。
+    fn find_generic_assoc(&self, param: &str, assoc: &str) -> Option<(String, String)> {
+        self.find_generic_assoc_strict(param, assoc).ok()
+    }
+
+    /// 泛型参数 `T` 上的方法调用 `x.m(...)`：从 `T` 的 trait 约束里找方法签名。
+    /// 多个约束都声明同名方法时报 `LX0262`；没有约束或约束里没有该方法报 `LX0246`。
+    fn bound_param_method_call(
+        &mut self,
+        param: &str,
+        name: &str,
+        args: &[Expr],
+        labels: &[Option<String>],
+        base: &Expr,
+        call_span: Span,
+        deref: &Ty,
+    ) -> Ty {
+        let bounds: Vec<String> = self
+            .cur_bounds
+            .iter()
+            .find(|(g, _)| g == param)
+            .map(|(_, b)| b.clone())
+            .unwrap_or_default();
+        let mut found: Vec<(String, FnSig)> = Vec::new();
+        for b in &bounds {
+            let mut chain = vec![b.clone()];
+            if let Some(anc) = self.trait_ancestors.get(b) {
+                for a in anc {
+                    if !chain.contains(a) {
+                        chain.push(a.clone());
+                    }
+                }
+            }
+            for tr in chain {
+                if let Some(sig) = self
+                    .trait_method_sigs
+                    .get(&tr)
+                    .and_then(|m| m.get(name))
+                    .cloned()
+                {
+                    if !found.iter().any(|(t, _)| t == &tr) {
+                        found.push((tr, sig));
+                    }
+                }
+            }
+        }
+        if found.is_empty() {
+            let hint = if bounds.is_empty() {
+                format!("`{param}` 没有任何 trait 约束")
+            } else {
+                format!("约束 `{param}: {}` 未声明它", bounds.join(" + "))
+            };
+            self.err("LX0246", format!("{param} 上不能调用方法 `{name}`：{hint}"));
+            for a in args {
+                let _ = self.expr(a, None);
+            }
+            return Ty::Error;
+        }
+        if found.len() > 1 {
+            let names: Vec<String> = found.iter().map(|(t, _)| t.clone()).collect();
+            self.err(
+                "LX0262",
+                format!(
+                    "泛型参数 `{param}` 的多个约束都声明了方法 `{name}`（{}），无法确定调用哪一个",
+                    names.join("、")
+                ),
+            );
+            for a in args {
+                let _ = self.expr(a, None);
+            }
+            return Ty::Error;
+        }
+        let (decl_tr, sig) = found.remove(0);
+        if !sig.params.iter().any(|p| p.self_kind.is_some()) {
+            self.err(
+                "LX0246",
+                format!("`{decl_tr}::{name}` 是没有 `self` 的关联函数，不能通过 `x.{name}()` 调用"),
+            );
+            for a in args {
+                let _ = self.expr(a, None);
+            }
+            return sig
+                .ret
+                .as_ref()
+                .map(|t| self.lower_ty(t, &self.cur_generics.clone(), call_span))
+                .unwrap_or(Ty::Unit);
+        }
+        // 把 trait 方法签名按当前泛型参数降级成 MethodInfo：`Self` 记成 `param`，
+        // `Self::Item` 变成 `Projection(param, 声明 trait, Item)`。
+        let generics = self.cur_generics.clone();
+        let saved_assoc = self.cur_assoc.clone();
+        let saved_self = self.cur_self_param.replace(param.to_string());
+        let mut amap: HashMap<String, Ty> = HashMap::new();
+        let mut chain = vec![decl_tr.clone()];
+        if let Some(anc) = self.trait_ancestors.get(&decl_tr) {
+            for a in anc {
+                if !chain.contains(a) {
+                    chain.push(a.clone());
+                }
+            }
+        }
+        for tr in &chain {
+            if let Some(names) = self.trait_assocs.get(tr) {
+                for a in names {
+                    amap.entry(a.clone()).or_insert_with(|| Ty::Projection {
+                        param: Box::new(Ty::Param(param.to_string())),
+                        trait_name: tr.clone(),
+                        assoc: a.clone(),
+                    });
+                }
+            }
+        }
+        self.cur_assoc = amap;
+        let mut params = Vec::new();
+        for p in &sig.params {
+            if p.self_kind.is_some() {
+                continue;
+            }
+            params.push(match &p.ty {
+                Some(t) => self.lower_ty(t, &generics, sig.span),
+                None => Ty::Error,
+            });
+        }
+        let ret = sig
+            .ret
+            .as_ref()
+            .map(|t| self.lower_ty(t, &generics, sig.span))
+            .unwrap_or(Ty::Unit);
+        self.cur_assoc = saved_assoc;
+        self.cur_self_param = saved_self;
+        let self_kind = sig.params.iter().find_map(|p| p.self_kind);
+        let (param_names, param_labels, param_defaults) = param_meta(&sig.params);
+        let m = MethodInfo {
+            own_generics: Vec::new(),
+            target_generics: Vec::new(),
+            bounds: Vec::new(),
+            target_bounds: Vec::new(),
+            self_kind,
+            params,
+            param_names,
+            param_labels,
+            param_defaults,
+            ret,
+            span: sig.span,
+            is_blocking: false,
+            from_core: false,
+        };
+        let key = format!("__bound__{param}__{decl_tr}__{name}");
+        self.methods.insert((key.clone(), name.to_string()), m);
+        let out = self.user_method(&key, name, args, labels, call_span, base, deref);
+        self.methods.remove(&(key, name.to_string()));
+        out
+    }
+
+    /// 把仍带具体类型参数的 `Projection`（调用点已经替换掉泛型参数后）按该类型的
+    /// trait impl 关联类型绑定解析成实际类型；找不到时原样保留。
+    fn resolve_projections(&self, ty: Ty) -> Ty {
+        match ty {
+            Ty::Projection {
+                param,
+                trait_name,
+                assoc,
+            } => {
+                let param = self.resolve_projections(*param);
+                if !matches!(param, Ty::Param(_))
+                    && let Some(key) = impl_key(&param)
+                {
+                    let mut chain = vec![trait_name.clone()];
+                    if let Some(anc) = self.trait_ancestors.get(&trait_name) {
+                        chain.extend(anc.iter().cloned());
+                    }
+                    for tr in chain.clone() {
+                        if let Some(map) = self.trait_impl_assocs.get(&(key.clone(), tr)) {
+                            if let Some(t) = map.get(&assoc).cloned() {
+                                return self.resolve_projections(t);
+                            }
+                        }
+                    }
+                    // 泛型 impl：键是裸类型名（`W` / `Vec`），绑定里是目标泛型参数，
+                    // 按具体实参代入后再解析。
+                    if let Ty::Named { name, args } = &param {
+                        if !args.is_empty() {
+                            for tr in chain {
+                                if let Some(map) =
+                                    self.trait_impl_assocs.get(&(name.clone(), tr.clone()))
+                                    && let Some(t) = map.get(&assoc).cloned()
+                                    && let Some(gens) =
+                                        self.trait_impl_target_gens.get(&(name.clone(), tr))
+                                    && gens.len() == args.len()
+                                {
+                                    let subst = substitute(gens, args, &t);
+                                    return self.resolve_projections(subst);
+                                }
+                            }
+                        }
+                    }
+                }
+                Ty::Projection {
+                    param: Box::new(param),
+                    trait_name,
+                    assoc,
+                }
+            }
+            Ty::Ref { mutable, inner } => Ty::Ref {
+                mutable,
+                inner: Box::new(self.resolve_projections(*inner)),
+            },
+            Ty::Ptr(inner) => Ty::Ptr(Box::new(self.resolve_projections(*inner))),
+            Ty::Array(e, n) => Ty::Array(Box::new(self.resolve_projections(*e)), n),
+            Ty::Slice(e) => Ty::Slice(Box::new(self.resolve_projections(*e))),
+            Ty::Tuple(items) => Ty::Tuple(
+                items
+                    .into_iter()
+                    .map(|t| self.resolve_projections(t))
+                    .collect(),
+            ),
+            Ty::Fn {
+                is_mut,
+                params,
+                ret,
+            } => Ty::Fn {
+                is_mut,
+                params: params
+                    .into_iter()
+                    .map(|t| self.resolve_projections(t))
+                    .collect(),
+                ret: Box::new(self.resolve_projections(*ret)),
+            },
+            Ty::Named { name, args } => Ty::Named {
+                name,
+                args: args
+                    .into_iter()
+                    .map(|t| self.resolve_projections(t))
+                    .collect(),
+            },
+            Ty::Future(inner) => Ty::Future(Box::new(self.resolve_projections(*inner))),
+            other => other,
+        }
+    }
+
     /// 当前上下文是否显式声明了 `n: tr`（严格版：没在表里就是没有）。
     /// trait 继承传递：声明父约束即拥有祖先约束（`trait B: A` → `T: B` 蕴含 `T: A`）。
     fn trait_implies(&self, have: &str, want: &str) -> bool {
@@ -13832,6 +14226,18 @@ fn unify(pat: &Ty, act: &Ty, out: &mut HashMap<String, Ty>) {
                 out.entry(n.clone()).or_insert_with(|| t.clone());
             }
         }
+        (
+            Ty::Projection {
+                param: pp,
+                trait_name: pt,
+                assoc: pa,
+            },
+            Ty::Projection {
+                param: ap,
+                trait_name: at,
+                assoc: aa,
+            },
+        ) if pt == at && pa == aa => unify(pp, ap, out),
         (Ty::Ref { inner: p, .. }, Ty::Ref { inner: a, .. }) => unify(p, a, out),
         (Ty::Array(p, _), Ty::Array(a, _)) => unify(p, a, out),
         (Ty::Slice(p), Ty::Slice(a)) => unify(p, a, out),
@@ -13903,7 +14309,9 @@ fn ty_to_ast(t: &Ty) -> Option<Type> {
             params: params.iter().map(ty_to_ast).collect::<Option<Vec<_>>>()?,
             ret: Some(Box::new(ty_to_ast(ret)?)),
         },
-        Ty::Param(_) | Ty::Array(..) | Ty::Future(_) | Ty::Error => return None,
+        Ty::Projection { .. } | Ty::Param(_) | Ty::Array(..) | Ty::Future(_) | Ty::Error => {
+            return None;
+        }
     })
 }
 
@@ -14031,6 +14439,7 @@ fn sanitize_name(s: &str) -> String {
 fn ty_has_param(t: &Ty) -> bool {
     match t {
         Ty::Param(_) => true,
+        Ty::Projection { param, .. } => ty_has_param(param),
         Ty::Named { args, .. } => args.iter().any(ty_has_param),
         Ty::Ref { inner, .. } | Ty::Array(inner, _) | Ty::Slice(inner) | Ty::Future(inner) => {
             ty_has_param(inner)
@@ -14083,6 +14492,16 @@ fn ty_mangle(t: &Ty) -> String {
             items.iter().map(ty_mangle).collect::<Vec<_>>().join("_")
         ),
         Ty::Future(_) => "fu".into(),
+        Ty::Projection {
+            param,
+            trait_name,
+            assoc,
+        } => format!(
+            "pr{}_{}_{}",
+            ty_mangle(param),
+            sanitize_name(trait_name),
+            sanitize_name(assoc)
+        ),
         other => other.render(),
     }
 }
@@ -14165,6 +14584,15 @@ fn substitute(generics: &[String], args: &[Ty], t: &Ty) -> Ty {
         Ty::Param(p) => match generics.iter().position(|g| g == p) {
             Some(i) => args.get(i).cloned().unwrap_or(Ty::Error),
             None => t.clone(),
+        },
+        Ty::Projection {
+            param,
+            trait_name,
+            assoc,
+        } => Ty::Projection {
+            param: Box::new(substitute(generics, args, param)),
+            trait_name: trait_name.clone(),
+            assoc: assoc.clone(),
         },
         Ty::Ref { mutable, inner } => Ty::Ref {
             mutable: *mutable,
@@ -14815,7 +15243,7 @@ impl Checker {
             Ty::Ref { .. } => false,
             // FFI 指针默认不 share（资源规范 §17.2）；跨线程要 `unsafe share` 显式担责
             Ty::Ptr(_) => false,
-            Ty::Param(_) => false,
+            Ty::Param(_) | Ty::Projection { .. } => false,
             Ty::Array(elem, _) | Ty::Slice(elem) => self.is_share(elem),
             Ty::Tuple(items) => items.iter().all(|t| self.is_share(t)),
             Ty::Fn { .. } => true,
