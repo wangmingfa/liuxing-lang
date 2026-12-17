@@ -29,6 +29,7 @@ mod sema;
 mod semver;
 
 use buildcfg::{BuildSpec, Target};
+use std::collections::{HashMap, HashSet};
 use std::io::{IsTerminal, Write};
 use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime};
@@ -472,6 +473,63 @@ fn expand_check_paths(inputs: &[&String]) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// `check` 多文件时的实时进度条：只在 stderr 是终端时原地刷新（`\r`），
+/// 非终端（管道/测试）完全静默，保证输出逐字节一致。
+/// 计数与耗时在主线程更新，不与 worker 抢 stdout。
+struct CheckProgress {
+    enabled: bool,
+    done: usize,
+    total: usize,
+    started: Instant,
+    width: usize,
+}
+
+impl CheckProgress {
+    fn new(total: usize, started: Instant) -> Self {
+        let enabled = diagnostics::ansi_allowed(std::io::stderr().is_terminal()) && total > 1;
+        CheckProgress {
+            enabled,
+            done: 0,
+            total,
+            started,
+            width: total.to_string().len(),
+        }
+    }
+
+    /// 完成一个文件（或等待间隙的 tick）：刷新进度行。
+    fn advance(&mut self, n: usize) {
+        if !self.enabled {
+            return;
+        }
+        self.done += n;
+        let pct = if self.total == 0 {
+            100
+        } else {
+            self.done * 100 / self.total
+        };
+        let line = format!(
+            "  \x1b[2K\rchecking {:w$}/{:w$} files ({pct:>3}%)  {}",
+            self.done,
+            self.total,
+            fmt_elapsed_short(self.started.elapsed()),
+            w = self.width,
+        );
+        let mut err = std::io::stderr();
+        let _ = err.write_all(line.as_bytes());
+        let _ = err.flush();
+    }
+
+    /// 完成后清掉进度行，让后续诊断/汇总从干净的一行开始。
+    fn finish(&mut self) {
+        if !self.enabled {
+            return;
+        }
+        let pad = " ".repeat(self.width * 2 + 32);
+        let _ = std::io::stderr().write_all(format!("  \x1b[2K\r{pad}\r").as_bytes());
+        let _ = std::io::stderr().flush();
+    }
+}
+
 fn check(args: &[String]) -> u8 {
     let started = Instant::now();
     let mut verbose = false;
@@ -548,22 +606,60 @@ fn check(args: &[String]) -> u8 {
         .map(|(idx, _)| idx)
         .collect();
 
+    // 依赖图按父目录去重预加载：同目录的 N 个文件原本各解析一次 lx.toml，
+    // 这里只解析一次再共享。错误信息按目录存，逐文件复制，与逐文件加载一致。
+    let lx_dirs: Vec<String> = {
+        let mut seen = HashSet::new();
+        lx_positions
+            .iter()
+            .map(|&idx| paths::parent(&files[idx]))
+            .filter(|d| seen.insert(d.clone()))
+            .collect()
+    };
+    let dir_graphs = parallel_map(lx_dirs.len(), budget.min(lx_dirs.len()), |i| {
+        let d = &lx_dirs[i];
+        let probe = paths::join(d, "lx.toml");
+        load_manifest_msg(&probe)
+    });
+    let man_cache: HashMap<String, Result<manifest::PackageGraph, String>> =
+        lx_dirs.into_iter().zip(dir_graphs).collect();
+
     let mut results: Vec<Option<CheckBuf>> = (0..files.len()).map(|_| None).collect();
+    let mut progress = CheckProgress::new(files.len(), started);
     if !lx_positions.is_empty() {
         let workers = budget.min(lx_positions.len());
-        let outs = parallel_map(lx_positions.len(), workers, |k| {
-            let idx = lx_positions[k];
-            check_file(&files[idx], dump, syntax_only, verify, budget)
-        });
+        // 用 parallel_map_live：每完成一个文件就推进度，等待间隙 tick 刷耗时。
+        // 结果仍按索引回填，回放顺序与串行版逐字节一致。
+        let outs = parallel_map_live(
+            lx_positions.len(),
+            workers,
+            |k| {
+                let idx = lx_positions[k];
+                check_file(&files[idx], dump, syntax_only, verify, budget, &man_cache)
+            },
+            |ev| match ev {
+                Some((_i, _buf)) => progress.advance(1),
+                None => progress.advance(0),
+            },
+        );
         for (k, buf) in outs.into_iter().enumerate() {
             results[lx_positions[k]] = Some(buf);
         }
     }
     for (idx, md) in is_md.iter().enumerate() {
         if *md {
-            results[idx] = Some(check_file(&files[idx], dump, syntax_only, verify, budget));
+            results[idx] = Some(check_file(
+                &files[idx],
+                dump,
+                syntax_only,
+                verify,
+                budget,
+                &man_cache,
+            ));
+            progress.advance(1);
         }
     }
+    progress.finish();
 
     let mut rc = 0u8;
     let mut files_passed = 0usize;
@@ -671,7 +767,14 @@ fn fmt_cmd(args: &[String]) -> u8 {
     rc
 }
 
-fn check_file(path: &str, dump: bool, syntax_only: bool, verify: bool, md_jobs: usize) -> CheckBuf {
+fn check_file(
+    path: &str,
+    dump: bool,
+    syntax_only: bool,
+    verify: bool,
+    md_jobs: usize,
+    man_cache: &HashMap<String, Result<manifest::PackageGraph, String>>,
+) -> CheckBuf {
     let mut buf = CheckBuf::default();
     let raw = match std::fs::read_to_string(path) {
         Ok(s) => s,
@@ -689,14 +792,26 @@ fn check_file(path: &str, dump: bool, syntax_only: bool, verify: bool, md_jobs: 
 
     // 跨文件模块：先把 `mod NAME;` 展开成 inline 块，后续各阶段无需感知多文件。
     // `sm` 负责把合并坐标的诊断翻译回原文件与行号。
-    let man = match load_manifest_msg(path) {
-        Ok(m) => m,
-        Err(msg) => {
-            buf.err(msg);
+    // 依赖图按父目录共享（check() 预加载）：同目录文件不必各解析一次 lx.toml。
+    let dir = paths::parent(path);
+    let man = match man_cache.get(&dir) {
+        Some(Ok(m)) => std::borrow::Cow::Borrowed(m),
+        Some(Err(msg)) => {
+            buf.err(msg.clone());
             buf.stats.errors = 1;
             buf.set_rc(2);
             return buf;
         }
+        // 缓存未命中只在未来新增调用点时出现；兜底现加载，行为与旧版一致
+        None => match load_manifest_msg(path) {
+            Ok(m) => std::borrow::Cow::Owned(m),
+            Err(msg) => {
+                buf.err(msg);
+                buf.stats.errors = 1;
+                buf.set_rc(2);
+                return buf;
+            }
+        },
     };
     let (src, sm) = match module::expand_file_with(&raw, path, &module::FsResolver, &man) {
         Ok(v) => v,
