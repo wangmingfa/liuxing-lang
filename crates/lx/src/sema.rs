@@ -5988,11 +5988,35 @@ impl Checker {
         }
     }
 
-    /// 一个模式在顶层覆盖到的变体名；`None` 表示它能匹配任意值（通配或绑定）
+    /// 一个模式在顶层覆盖到的变体名；`None` 表示它能匹配任意值（通配或绑定）。
+    ///
+    /// Json 的变体覆盖要求真正“能匹配该变体全部值”：`"x"` 只匹配部分字符串、
+    /// `[1, ..]` 只匹配部分数组、`{ "a": 1 }` 只匹配部分对象，都不能算覆盖整个变体。
+    /// Bool 用 `Bool:true` / `Bool:false` 两格分别记录，`true | false` 合起来才算覆盖。
     fn pat_covers_variants(pat: &Pat, is_json: bool) -> Option<Vec<String>> {
         match pat {
             Pat::Wild | Pat::Binding(..) => None,
-            Pat::Variant { path, .. } => Some(vec![path.last().cloned().unwrap_or_default()]),
+            Pat::Variant { path, fields } => {
+                let name = path.last().cloned().unwrap_or_default();
+                if !is_json {
+                    return Some(vec![name]);
+                }
+                let irrefutable_fields = match fields {
+                    None => true,
+                    Some(ps) => ps
+                        .iter()
+                        .all(Self::pat_is_irrefutable_for_json_variant_field),
+                };
+                if !irrefutable_fields {
+                    return Some(Vec::new());
+                }
+                if name == "Bool" {
+                    // `Bool(b)` / `Bool(_)` 覆盖 true 和 false；`Bool(true)` 这类
+                    // 字面量字段由 `irrefutable_fields` 判为不可覆盖，不会走到这里。
+                    return Some(vec!["Bool".into()]);
+                }
+                Some(vec![name])
+            }
             Pat::Or(ps) => {
                 let mut out = Vec::new();
                 for p in ps {
@@ -6004,16 +6028,24 @@ impl Checker {
                 Some(out)
             }
             Pat::As { pat, .. } => Self::pat_covers_variants(pat, is_json),
-            Pat::JsonObject { .. } => {
+            Pat::JsonObject { fields, rest } => {
                 if is_json {
-                    Some(vec!["Object".into()])
+                    if *rest && fields.is_empty() {
+                        Some(vec!["Object".into()])
+                    } else {
+                        Some(Vec::new())
+                    }
                 } else {
                     Some(Vec::new())
                 }
             }
-            Pat::Array { .. } => {
+            Pat::Array { items, rest, .. } => {
                 if is_json {
-                    Some(vec!["Array".into()])
+                    if rest.is_some() && items.is_empty() {
+                        Some(vec!["Array".into()])
+                    } else {
+                        Some(Vec::new())
+                    }
                 } else {
                     Some(Vec::new())
                 }
@@ -6024,14 +6056,15 @@ impl Checker {
             Pat::Literal(e) => {
                 if is_json {
                     let v = match &e.kind {
-                        ExprKind::Str(_) => "Str",
-                        ExprKind::Bool(_) => "Bool",
-                        ExprKind::Int { .. } | ExprKind::Float(_) => "Number",
+                        ExprKind::Str(_) => return Some(Vec::new()),
+                        ExprKind::Bool(true) => "Bool:true",
+                        ExprKind::Bool(false) => "Bool:false",
+                        ExprKind::Int { .. } | ExprKind::Float(_) => return Some(Vec::new()),
                         ExprKind::Unary {
                             op: UnOp::Neg,
                             expr: inner,
                         } if matches!(&inner.kind, ExprKind::Int { .. } | ExprKind::Float(_)) => {
-                            "Number"
+                            return Some(Vec::new());
                         }
                         ExprKind::Path(p) if p.len() == 1 && p[0] == "null" => "Null",
                         _ => return Some(Vec::new()),
@@ -6044,6 +6077,20 @@ impl Checker {
             }
             // 元组模式不适用；当作"没有覆盖任何变体"，避免误报
             Pat::Tuple(_) => Some(Vec::new()),
+        }
+    }
+
+    /// 变体构造器字段模式是否一定能匹配该字段的所有值（用于变体覆盖判定）。
+    fn pat_is_irrefutable_for_json_variant_field(p: &Pat) -> bool {
+        match p {
+            Pat::Wild | Pat::Binding(..) => true,
+            Pat::As { pat, .. } => Self::pat_is_irrefutable_for_json_variant_field(pat),
+            Pat::Array { items, rest, .. } => {
+                // `[..]` 对 Vec/切片恒真；`[]`/`[x, ..]` 都有额外形状约束
+                rest.is_some() && items.is_empty()
+            }
+            Pat::JsonObject { fields, rest } => *rest && fields.is_empty(),
+            _ => false,
         }
     }
 
@@ -6074,11 +6121,23 @@ impl Checker {
             }
         }
 
+        let covered_variant = |n: &str| -> bool {
+            if !is_json {
+                return covered.iter().any(|c| c == n);
+            }
+            if n == "Bool" {
+                covered.iter().any(|c| c == "Bool")
+                    || (covered.iter().any(|c| c == "Bool:true")
+                        && covered.iter().any(|c| c == "Bool:false"))
+            } else {
+                covered.iter().any(|c| c == n)
+            }
+        };
         let missing: Vec<String> = info
             .variants
             .iter()
             .map(|(n, _)| n.clone())
-            .filter(|n| !covered.iter().any(|c| c == n))
+            .filter(|n| !covered_variant(n))
             .collect();
         if !missing.is_empty() {
             let list = missing

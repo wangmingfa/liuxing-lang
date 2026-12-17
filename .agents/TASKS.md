@@ -18,6 +18,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| P3 JSON 模式匹配对齐 MoonBit（10 项：穷尽性、or 绑定/with、as 原生绑定、数组 ..rest、可选键、数字语义、构造器 ..、常量键/开放语义、嵌套诊断、is 表达式） | doubao-agent | feat/json-match-parity | 12-17 | crates/lx/src/{ast,parser,sema,codegen,lower,modnames}.rs、tests/core/、crates/lx/tests/、docs/、README.md |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 

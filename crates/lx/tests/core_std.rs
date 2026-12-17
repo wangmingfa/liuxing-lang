@@ -2433,6 +2433,11 @@ true
             "LX0237",
         ),
         (
+            "refutable-json-not-exhaustive",
+            "use core::json::Json;\nfn main() {\n    let x: Json = null\n    let y = match x {\n        { \"a\": 1 } => \"o\",\n        [1, ..] => \"a\",\n        \"s\" => \"s\",\n        1 => \"n\",\n        true => \"t\",\n        false => \"f\",\n        null => \"z\",\n    }\n    println(y)\n}\n",
+            "LX0237",
+        ),
+        (
             "object-on-non-json",
             "fn main() {\n    let n = 1\n    match n {\n        { \"a\": 1 } => println(\"x\"),\n        _ => println(\"y\"),\n    }\n}\n",
             "LX0241",

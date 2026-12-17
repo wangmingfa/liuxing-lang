@@ -78,8 +78,8 @@ fn total(j: core::json::Json): str {
     match j {
         { .. } => "object",
         [..] => "array",
-        "x" => "string",
-        3 => "number",
+        Str(_) => "string",
+        Number(_) => "number",
         true | false => "bool",
         null => "null",
     }
