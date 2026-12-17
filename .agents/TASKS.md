@@ -18,7 +18,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| P3 可寻址全局量（顶层 `let`/`let mut`、`static` 语义）：先出设计稿，比较静态存储、初始化顺序、线程安全与 GC 根口径 | doubao-agent | `feat/global-storage` | 12-17 | `crates/lx/src/codegen.rs`、`sema.rs`、`docs/design/SPEC-CORE.md` |
+| P3 可寻址全局量（顶层 `let`/`let mut`，方案 B 不新增 `static`）：静态存储、运行期 `lx_init_globals()` 初始化、直接引用稳定拓扑排序（环 `LX0373`）、`&G`/`&mut G` 稳定地址、不可变写入 `LX0204`、非 Copy 移出 `LX0374`、非法槽类型复用 `LX0372`、initialized/线程归属运行期检查、GC 4096 全局根槽扫描、`--split` 单次定义；`lx test` 每测试隔离。新增 `globals.rs`、`tests/globals.rs`（7 项）、`examples/memory/global_storage.lx`、`tests/core/global_storage.lx`；SPEC-CORE v0.81 / DESIGN §24.5 / 教程 03 §3.5.1 / README / `22.reference.md` 同步；六条门禁全绿（62 测试二进制、docs 61 文件/325 块） | doubao-agent | `feat/global-storage` | 12-17 | `967a554` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
