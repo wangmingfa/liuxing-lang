@@ -40,6 +40,8 @@ cargo run -p lx -- check examples/basics/scalars.lx --dump-ast
 
 **测试快轮**：`cargo test -p lx` 串行启动 48 个测试二进制（本机约 24s），本地反复跑很费时。`./scripts/test-fast.sh` 先把它们编好再并行跑（默认 4 个二进制 × 每个 4 线程），并让测试内的 `lx` 用 `-O0` 编译生成代码（测试不关心优化级别），本机实测 **24s → 约 8s**。用 `TEST_PARALLEL` / `TEST_THREADS` 调并发、`LX_OPT_LEVEL=1` 关掉 O0；退出码与 `cargo test` 一致（任一二进制失败即非 0）。这只是本地快轮，CI 仍走标准 `cargo test --locked --workspace`。
 
+**运行库缓存编译**：`build`/`run` 把生成 C 里的运行库（GC/字符串/panic，几千行）按「运行库全文 + cc + flags + target」缓存成 `.o`（默认 `temp_dir/lx-rt-cache`，`LX_RT_CACHE_DIR` 可覆盖），程序部分每次现编再链接；站点表（§9.3）随程序走，运行库文本因此跨程序稳定，重复构建不再重编运行库（实测 ffi 套件 user CPU 28.1s → 25.0s，约 -11%；标准 `cargo test` 墙钟受套件内并行掩盖，收益在 CPU 与快轮口径）。`--split` 同一套缓存；`--emit-c` 产物除 `LX_SITE_COUNT` 改字面计数（跨编译单元需要）外逐字节不变。
+
 编译器 `LX_OPT_LEVEL=0|1|2|3|s` 控制生成 C 的 `cc` 优化级别（默认 1），仅影响编译速度与产物性能、不改语言语义；`LX_JOBS=N` 控制 `lx check` 的多文件检查、`lx check --verify-output` 的文档块与 `lx test` 的并行度（默认 CPU 核数，1 = 串行）；`LX_TEST_LIVE=0` 关闭 `lx test` 在交互终端里的实时进度显示，强制回到原有的顺序输出（管道/CI 下本来就按顺序重放）。
 
 没有 `rust-toolchain.toml`，不绑定具体版本。

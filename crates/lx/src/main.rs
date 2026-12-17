@@ -33,6 +33,7 @@ mod semver;
 use buildcfg::{BuildSpec, Target};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::hash::Hasher;
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -1428,7 +1429,13 @@ fn build_split(
     };
     let mut writes: Vec<(String, String)> = vec![
         ("lx_rt.h".into(), guard("LX_RT_H", &files.rt_header)),
-        ("lx_rt.c".into(), files.rt_source.clone()),
+        (
+            "lx_rt.c".into(),
+            format!(
+                "#include \"lx_rt.h\"\n\n{}",
+                extract_sites_table(&files.rt_source).0
+            ),
+        ),
         (
             "lx_prog.h".into(),
             guard(
@@ -1437,8 +1444,15 @@ fn build_split(
             ),
         ),
     ];
+    let (_, sites_table) = extract_sites_table(&files.rt_source);
     for (key, src) in &files.units {
-        writes.push((format!("{}.c", unit_file_name(key)), src.clone()));
+        let mut src = src.clone();
+        if key.is_empty() {
+            // 站点表落根单元：一个定义、跨单元 extern 引用（头文件已有声明）
+            src.push_str("\n");
+            src.push_str(&sites_table);
+        }
+        writes.push((format!("{}.c", unit_file_name(key)), src));
     }
     for (name, text) in &writes {
         let p = dir.join(name);
@@ -1458,15 +1472,28 @@ fn build_split(
         return 0;
     }
 
-    // 逐单元编译，再链接
+    // 逐单元编译，再链接。运行库 lx_rt.c 走缓存编译（与单文件路径同一套键），
+    // 内容不变时不再重编那几千行。
     let mut objs: Vec<std::path::PathBuf> = Vec::new();
+    let spec = build_spec_for(Some(path), target);
     for (name, _) in &writes {
         if !name.ends_with(".c") {
             continue;
         }
+        if name == "lx_rt.c" {
+            let rt_src = dir.join(name);
+            match compile_runtime_cached(&rt_src, &spec) {
+                Ok(o) => objs.push(o),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    eprintln!("       中间产物保留在 `{}`", dir.display());
+                    return 1;
+                }
+            }
+            continue;
+        }
         let src = dir.join(name);
         let obj = src.with_extension("o");
-        let spec = build_spec_for(Some(path), target);
         let st = std::process::Command::new(&spec.cc)
             // cflags 默认含 -std=c99 / <opt> / -pthread（逐单元编译需要 pthread，故保留）
             .args(&spec.cflags)
@@ -1765,24 +1792,19 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         .unwrap_or_else(|| "out".to_string());
     let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
 
-    // 只生成 C：--emit-c / --c
+    // 只生成 C：--emit-c / --c（剥掉切分标记，产物与旧版逐字节一致）
     if emit_c {
+        let marker = "/*@runtime-end*/";
+        let text = c_src.replace("\n/*@runtime-end*/\n", "");
         let c_path = c_out
             .clone()
             .unwrap_or_else(|| src_path.with_extension("c").to_string_lossy().to_string());
-        if let Err(e) = std::fs::write(&c_path, &c_src) {
+        if let Err(e) = std::fs::write(&c_path, &text) {
             eprintln!("error: 写入 `{c_path}` 失败: {e}");
             return 1;
         }
         println!("{path}: 已生成 C99 → {c_path}");
         return 0;
-    }
-
-    // 编译成可执行：中间 C 一律放临时目录，源码树里不留垃圾
-    let c_path = std::env::temp_dir().join(format!("lx-{stem}-{}.c", std::process::id()));
-    if let Err(e) = std::fs::write(&c_path, &c_src) {
-        eprintln!("error: 写入临时文件 `{}` 失败: {e}", c_path.display());
-        return 1;
     }
 
     let exe_path = if run {
@@ -1807,30 +1829,106 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         Ok(v) => v,
         Err(e) => {
             eprintln!("error: {e}");
-            let _ = std::fs::remove_file(&c_path);
             return 1;
         }
     };
-    let mut cc_cmd = std::process::Command::new(&spec.cc);
-    // cflags 默认 = [-std=c99, <opt>, -pthread]，与旧行为逐字等价；[[ffi]] 条目追加在末尾
-    cc_cmd.args(&spec.cflags);
-    for o in &ffi_objs {
-        cc_cmd.arg(o);
+
+    // 编译成可执行：中间产物放临时目录，源码树里不留垃圾。
+    // 运行库（GC/字符串/panic，几千行）按内容+cc+flags 缓存成 .o，只编一次；
+    // 程序部分（用户代码）每次现编再链接。生成器按 /*@runtime-end*/ 标记切分，
+    // 运行库经 csplit::externalize_runtime 拆成「头文件原型 + .c 定义」，程序 TU
+    // include 头文件即可（切分模式的同一套拆分，保证符号可见）。
+    let dir = std::env::temp_dir().join(format!("lx-build-{stem}-{}", std::process::id()));
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        eprintln!("error: 无法创建临时目录 `{}`: {e}", dir.display());
+        return 1;
     }
-    let status = cc_cmd
-        .arg(&c_path)
+    let marker = "/*@runtime-end*/";
+    let rt_c = dir.join("lx_rt.c");
+    let rt_h = dir.join("lx_rt.h");
+    let prog_c = dir.join("lx_prog.c");
+    let split_at = c_src.find(marker);
+    let rt_part = split_at.map(|i| &c_src[..i]);
+    if let Some(at) = split_at {
+        let split = crate::csplit::externalize_runtime(rt_part.unwrap());
+        let mut guard_body = String::from("#ifndef LX_RT_H\n#define LX_RT_H\n\n");
+        guard_body.push_str(&split.header);
+        guard_body.push_str("\n#endif\n");
+        if let Err(e) = std::fs::write(&rt_h, guard_body) {
+            eprintln!("error: 写入 `{}` 失败: {e}", rt_h.display());
+            return 1;
+        }
+        // 站点表是程序相关数据：从运行库搬进程序 TU，运行库文本跨程序稳定，
+        // 缓存才能命中（否则每个程序都要重编几千行运行库）。
+        let (rt_body, sites) = extract_sites_table(&split.body);
+        let mut rt_src = String::from("#include \"lx_rt.h\"\n\n");
+        rt_src.push_str(&rt_body);
+        if let Err(e) = std::fs::write(&rt_c, rt_src) {
+            eprintln!("error: 写入 `{}` 失败: {e}", rt_c.display());
+            return 1;
+        }
+        let mut prog_src = String::from("#include \"lx_rt.h\"\n\n");
+        prog_src.push_str(&c_src[at + marker.len()..]);
+        prog_src.push_str("\n");
+        prog_src.push_str(&sites);
+        if let Err(e) = std::fs::write(&prog_c, prog_src) {
+            eprintln!("error: 写入 `{}` 失败: {e}", prog_c.display());
+            return 1;
+        }
+    } else {
+        // 兜底：没有切分标记（理论不达）就按旧口径整文件编译
+        if let Err(e) = std::fs::write(&prog_c, &c_src) {
+            eprintln!("error: 写入 `{}` 失败: {e}", prog_c.display());
+            return 1;
+        }
+    }
+
+    let mut objs: Vec<std::path::PathBuf> = Vec::new();
+    if rt_part.is_some() {
+        match compile_runtime_cached(&rt_c, &spec) {
+            Ok(o) => objs.push(o),
+            Err(e) => {
+                eprintln!("error: {e}");
+                eprintln!("       中间产物保留在 `{}`", dir.display());
+                return 1;
+            }
+        }
+    }
+    let prog_obj = dir.join("lx_prog.o");
+    let st = std::process::Command::new(&spec.cc)
+        .args(&spec.cflags)
+        .arg("-c")
+        .arg(&prog_c)
         .arg("-o")
-        .arg(&exe_path)
-        .args(&spec.ldflags)
+        .arg(&prog_obj)
         .status();
-    match status {
+    match st {
         Ok(s) if s.success() => {}
         Ok(s) => {
             eprintln!("error: `{cc}` 编译失败（退出码 {:?}）", s.code());
-            eprintln!(
-                "       中间 C 源码保留在 `{}`，可手动检查",
-                c_path.display()
-            );
+            eprintln!("       中间 C 源码保留在 `{}`，可手动检查", dir.display());
+            return 1;
+        }
+        Err(e) => {
+            eprintln!("error: 无法执行 `{cc}`: {e}");
+            return 1;
+        }
+    }
+    objs.push(prog_obj);
+    objs.extend(ffi_objs);
+
+    let mut link = std::process::Command::new(&spec.cc);
+    // ldflags 默认 = [-pthread, -lm]：与旧口径一致（libm 供 sqrt/pow 等符号）
+    link.args(&spec.ldflags);
+    link.arg("-o").arg(&exe_path);
+    for o in &objs {
+        link.arg(o);
+    }
+    match link.status() {
+        Ok(s) if s.success() => {}
+        Ok(s) => {
+            eprintln!("error: 链接失败（退出码 {:?}）", s.code());
+            eprintln!("       中间产物保留在 `{}`", dir.display());
             return 1;
         }
         Err(e) => {
@@ -1844,10 +1942,10 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         let _guard = TempRunExe(exe_path.clone());
         let code = run_exe(&exe_path, prog_args);
         let _ = std::fs::remove_file(&exe_path);
-        let _ = std::fs::remove_file(&c_path);
+        let _ = std::fs::remove_dir_all(&dir);
         code
     } else {
-        let _ = std::fs::remove_file(&c_path);
+        let _ = std::fs::remove_dir_all(&dir);
         println!("{path}: 已生成可执行文件 → {}", exe_path.display());
         0
     }
@@ -2042,6 +2140,128 @@ fn compile_ffi_sources(spec: &BuildSpec) -> Result<Vec<std::path::PathBuf>, Stri
         objs.push(cached);
     }
     Ok(objs)
+}
+
+/// 运行库缓存编译：GC/字符串/panic 这几千行 C 每次构建都重编是 `cargo test`
+/// 的主要开销（实测 O0 下单文件 ~7000 行也要 85ms，几十套件串行就是秒级）。
+/// 运行库内容只随「用到的运行时特性」变化（GC 开不开、有没有 executor…），
+/// 与用户代码无关，所以按 (运行库全文, cc, flags, target) 做键缓存 `.o`：
+/// 命中直接复用，未命中编一次再原子 rename 进缓存目录。并发进程撞同一个键
+/// 时各编各的临时文件、只 rename 一次，失败的一方回退现编，不互相污染。
+/// 目录可用 `LX_RT_CACHE_DIR` 覆盖（默认 temp_dir/lx-rt-cache）。
+fn compile_runtime_cached(
+    rt_c: &std::path::Path,
+    spec: &BuildSpec,
+) -> Result<std::path::PathBuf, String> {
+    let src = std::fs::read_to_string(rt_c)
+        .map_err(|e| format!("读取运行库 `{}` 失败：{e}", rt_c.display()))?;
+    let root = match std::env::var("LX_RT_CACHE_DIR") {
+        Ok(d) => std::path::PathBuf::from(d),
+        Err(_) => std::env::temp_dir().join("lx-rt-cache"),
+    };
+    let _ = std::fs::create_dir_all(&root);
+    let mut key = std::collections::hash_map::DefaultHasher::new();
+    key.write(src.as_bytes());
+    key.write(spec.cc.as_bytes());
+    for f in &spec.cflags {
+        key.write(f.as_bytes());
+    }
+    key.write(spec.target.os.as_bytes());
+    key.write(spec.target.arch.as_bytes());
+    let key = key.finish();
+    let cached = root.join(format!("rt-{key:016x}.o"));
+    if cached.exists() {
+        return Ok(cached);
+    }
+    let tmp = root.join(format!("rt-{key:016x}-{}.o", std::process::id()));
+    let st = std::process::Command::new(&spec.cc)
+        .args(&spec.cflags)
+        .arg("-c")
+        .arg("-Wno-unused-function")
+        .arg("-Wno-unused-variable")
+        .arg("-Wno-unused-const-variable")
+        .arg(rt_c)
+        .arg("-o")
+        .arg(&tmp)
+        .status();
+    let ok = match st {
+        Ok(s) if s.success() => true,
+        Ok(s) => {
+            eprintln!(
+                "error: `{}` 编译运行库失败（退出码 {:?}）",
+                spec.cc,
+                s.code()
+            );
+            false
+        }
+        Err(e) => {
+            eprintln!("error: 无法执行 `{}` 编译运行库：{e}", spec.cc);
+            false
+        }
+    };
+    if !ok {
+        let _ = std::fs::remove_file(&tmp);
+        // 编译失败也要有明确退出码（旧路径直接 return 1，这里用 Err 传递）
+        return Err(format!("`{}` 编译运行库失败", spec.cc));
+    }
+    match std::fs::rename(&tmp, &cached) {
+        Ok(_) => {}
+        Err(e) => {
+            // rename 失败（并发撞键/权限）不致命：临时文件还在就用它
+            if tmp.exists() {
+                return Ok(tmp);
+            }
+            return Err(format!("缓存运行库失败：{e}"));
+        }
+    }
+    Ok(cached)
+}
+
+/// 从运行库正文里搬出「站点表」（`lx_sites[]`，§9.3）：它是程序相关数据，
+/// 留在运行库里会让运行库文本随每个程序变化，缓存永远 miss。搬进程序 TU 后
+/// 运行库只剩 GC 开关/阈值等少数变量，跨程序高度稳定。头文件里的
+/// `extern` 声明与 `LX_SITE_COUNT`（sizeof 口径）不变，链接照旧。
+/// 返回 `(去掉站点表的运行库正文, 站点表定义文本)`。
+fn extract_sites_table(body: &str) -> (String, String) {
+    let mut lines: Vec<&str> = body.lines().collect();
+    for (i, l) in lines.iter().enumerate() {
+        let t = l.trim_start();
+        if t.starts_with("const lx_site lx_sites[]") || t.starts_with("lx_site lx_sites[]") {
+            // 花括号平衡吃掉整个表（含收尾 `};`）
+            let mut depth = 0i32;
+            let mut end = i;
+            for (j, l) in lines.iter().enumerate().skip(i) {
+                for ch in l.chars() {
+                    if ch == '{' {
+                        depth += 1;
+                    } else if ch == '}' {
+                        depth -= 1;
+                    }
+                }
+                if depth == 0 && l.trim_end().ends_with(';') {
+                    end = j;
+                    break;
+                }
+            }
+            let table: Vec<&str> = lines[i..=end].to_vec();
+            let mut out = String::new();
+            for l in &lines[..i] {
+                out.push_str(l);
+                out.push('\n');
+            }
+            for l in &lines[end + 1..] {
+                out.push_str(l);
+                out.push('\n');
+            }
+            let mut def = String::new();
+            for l in &table {
+                def.push_str(l);
+                def.push('\n');
+            }
+            return (out, def);
+        }
+    }
+    (body.to_string(), String::new())
 }
 
 /// 按 `jobs` 个 worker 跑完 `f(0..n)`，结果按索引顺序返回。

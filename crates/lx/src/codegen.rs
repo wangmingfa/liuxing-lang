@@ -6940,12 +6940,12 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
 "#,
         );
 
-        // C14：运行库到此为止。切分时按这个标记把前面那段拆成 lx_rt.h + lx_rt.c，
+        // 运行库到此为止。按这个标记把前面那段拆成 lx_rt.h + lx_rt.c（切分模式
+        // 直接用；单文件模式 main 侧也按它把运行库单独缓存编译，只编程序部分），
         // 之后的内容都是程序相关（类型、辅助函数、函数体），进头文件或各模块的 TU。
         // 用文本标记而不是偏移量：emit 之后还有占位符替换会改变长度。
-        if self.split {
-            self.out.push_str("\n/*@runtime-end*/\n");
-        }
+        // 标记本身是 C 注释，留在 --emit-c 产物里无害（main 写出前会剥掉）。
+        self.out.push_str("\n/*@runtime-end*/\n");
 
         // 函数体先全部生成（闭包会在这期间被收集）
         self.compute_suspending(prog);
@@ -12960,7 +12960,13 @@ static void __N___clear(__N__ *m) {
             );
         }
         s.push_str("};\n");
-        s.push_str("#define LX_SITE_COUNT ((uint32_t)(sizeof(lx_sites) / sizeof(lx_sites[0])))\n");
+        // 站点表可能被切分模式外置到另一个编译单元（单文件模式 main 侧也会把
+        // 它从运行库搬进程序 TU），那时 `sizeof` 拿到的是不完整类型——直接发
+        // 字面计数，跨 TU 都能用。
+        s.push_str(&format!(
+            "#define LX_SITE_COUNT ((uint32_t){})\n",
+            sites.len()
+        ));
         s
     }
 
