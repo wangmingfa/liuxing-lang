@@ -181,11 +181,10 @@ lx — Liuxing 编译器（流星）
   lx lsp                                    # 语言服务器（stdio，供 Zed 等编辑器接入）
 ";
 
-/// 专用线程栈预留：Windows 主线程默认栈仅 1MB，debug 构建下 codegen 遍历会逼近
-/// 该上限而被栈保护页打断（`thread 'main' … overflowed its stack`）。把命令分发放进
-/// 一条放大栈预留的线程，主线程只负责 join；macOS/Linux 默认主线程已是 8MB，这里只起
-/// 兜底作用。根因（codegen 单帧 / 遍历深度偏大）另立待认领条目跟踪。
-const WORK_STACK_SIZE: usize = 4 * 1024 * 1024;
+/// CLI 工作线程统一使用 1MB 栈（与 Windows 主线程默认栈一致），作为 codegen 遍历
+/// 深度与单帧栈占用的硬预算；主线程只负责 join。codegen 已压帧/拆分巨型函数，
+/// `tests/core/iter_rev.lx` 与全量 core_std 在该上限下通过，不要再靠放大栈掩盖回归。
+const WORK_STACK_SIZE: usize = 1024 * 1024;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -3279,6 +3278,16 @@ mod tests {
         Duration, Instant, LivePhase, LiveReporter, Prepared, TestInfo, TestResult, TimedOut,
         collect_tests, live_test_enabled, temp_exe_file_name,
     };
+
+    #[test]
+    fn work_stack_stays_within_1mb_budget() {
+        // codegen 已按 1MB 预算拆分巨型函数帧；回归试金石由 core_std 的 CLI 子进程
+        // 自动覆盖（WORK_STACK_SIZE 即子进程工作线程栈），这里锁住预算本身不被放大。
+        assert!(
+            super::WORK_STACK_SIZE <= 1024 * 1024,
+            "codegen 工作线程栈预算不应超过 1MB"
+        );
+    }
 
     #[test]
     fn normal_exit_keeps_its_code() {

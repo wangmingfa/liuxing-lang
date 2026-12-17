@@ -12395,235 +12395,7 @@ static void __N___clear(__N__ *m) {
     fn gen_stmt_inner(&mut self, st: &Stmt) -> String {
         let mut s = String::new();
         match &st.kind {
-            StmtKind::Let { pat, ty, init, .. } => {
-                // 错误路径设计稿 §7.1 第 2 条：`let _ = expr` 只求值、不绑定。
-                // 语义与语句位置的裸表达式完全一致（托管值照常受 GC 管、`_` 不产生
-                // 绑定也不进借用表），所以合成一条带分号的表达式语句交给同一条路径，
-                // 临时值释放 / GC 根 / 清理保护边界都不用再写一遍。
-                // 类型标注（`let _: T = …`）在这里不参与推断——结果反正被丢弃。
-                if matches!(pat, Pat::Wild) {
-                    let synth = Stmt {
-                        kind: StmtKind::Expr {
-                            expr: init.clone(),
-                            semi: true,
-                        },
-                        span: st.span,
-                    };
-                    return self.gen_stmt_inner(&synth);
-                }
-                let annotated = ty.as_ref().and_then(|t| self.cty_of(t));
-                let peek_match = if matches!(init.kind, ExprKind::Match { .. }) {
-                    annotated.clone().or_else(|| self.peek_ty(init))
-                } else {
-                    None
-                };
-                let direct_match = matches!(init.kind, ExprKind::Match { .. })
-                    && !matches!(peek_match, Some(CTy::Unit) | Some(CTy::Array(..)));
-                let mut match_pre = String::new();
-                let (e, inferred) = if direct_match {
-                    self.block_id += 1;
-                    let tmp = format!("_mv{}", self.block_id);
-                    let (stmts, inf) =
-                        self.gen_match_direct(init, annotated.clone(), init.span, Some(&tmp));
-                    if let Some(t) = annotated.clone().or(inf.clone()) {
-                        if t != CTy::Unit && !matches!(t, CTy::Array(..)) {
-                            let _ = writeln!(match_pre, "{}{} {};", self.indent(), t.c_slot(), tmp);
-                            let _ = writeln!(match_pre, "{}{{", self.indent());
-                            match_pre.push_str(&stmts);
-                            let _ = writeln!(match_pre, "{}}}", self.indent());
-                        }
-                    }
-                    (tmp, inf)
-                } else {
-                    self.expr_expect(init, annotated.clone())
-                };
-                s.push_str(&match_pre);
-                let want = annotated.or(inferred);
-                let Some(t) = want else {
-                    self.err("LX0251", "代码生成无法推断变量类型", st.span);
-                    return s;
-                };
-                // `let (a, b) = expr`：先落到临时变量，再按模式拆开绑定
-                if matches!(pat, Pat::Tuple(_) | Pat::Struct { .. }) {
-                    self.block_id += 1;
-                    let tmp = format!("__tup{}", self.block_id);
-                    let _ = writeln!(s, "{}{} {} = {};", self.indent(), t.c(), tmp, e);
-                    let indent = self.indent();
-                    let (conds, binds) = self.bind_pat_at(&pat, &t, &tmp, &indent, st.span);
-                    if !conds.is_empty() {
-                        self.err(
-                            "LX0251",
-                            "`let` 模式必须对所有值成立，不能包含字面量判断",
-                            st.span,
-                        );
-                    }
-                    s.push_str(&binds);
-                    self.gc_root(&mut s, &t, &tmp);
-                    return s;
-                }
-                let Pat::Binding(name, _) = pat else {
-                    self.err("LX0251", "代码生成暂不支持复杂 let 模式", st.span);
-                    return s;
-                };
-                // M7：状态机体——局部量提升进 env，无 C 声明、无栈根登记；
-                // drop 站点照常登记（引用 env 字段，Ready 尾统一发射）
-                if self.sm.is_some() {
-                    let slot = self.declare_slot(name, &t);
-                    self.mark_moves_in_expr(init);
-                    let flag = self.register_drop_local_flag(name, &slot, &t);
-                    match self.unit_pre_stmt(&self.indent(), &t, &e) {
-                        Some(pre) => {
-                            s.push_str(&pre);
-                            let _ = writeln!(s, "{}{} = 0;", self.indent(), slot);
-                        }
-                        None => {
-                            let _ = writeln!(s, "{}{} = {};", self.indent(), slot, e);
-                        }
-                    }
-                    if let Some(f) = &flag {
-                        let _ = writeln!(s, "{}{} = 1;", self.indent(), f);
-                    }
-                    return s;
-                }
-                let slot = self.declare_slot(name, &t);
-                if self.captured_now.contains(name) {
-                    self.cell_id += 1;
-                    let cell = format!("_cell_{}_{}", name, self.cell_id);
-                    let decl = self.cell_decl(&t, name, &cell);
-                    let _ = writeln!(
-                        s,
-                        "{}{} = lx_gc_alloc(sizeof(*{}));",
-                        self.indent(),
-                        decl,
-                        cell
-                    );
-                    let _ = writeln!(s, "{}lx_gc_keep({});", self.indent(), cell);
-                    match &t {
-                        CTy::Array(..) => {
-                            let _ = writeln!(
-                                s,
-                                "{}memcpy(*{}, {}, sizeof(*{}));",
-                                self.indent(),
-                                cell,
-                                e,
-                                cell
-                            );
-                        }
-                        _ => {
-                            let _ = writeln!(s, "{}*{} = {};", self.indent(), cell, e);
-                        }
-                    }
-                    self.var_expr.insert(name.clone(), format!("(*{cell})"));
-                    self.var_cell.insert(name.clone(), cell);
-                    return s;
-                }
-                // ③ §9 阶段 1：清理路径触达的聚合量搬进帧值槽（静态存储期，
-                // longjmp 之后读到的必定是最后写进去的值）。
-                let payload = self.payload_home(name, &slot, &t);
-                if let Some(pe) = &payload {
-                    self.var_expr.insert(name.to_string(), pe.clone());
-                }
-                self.mark_moves_in_expr(init);
-                // §7.3：`drop()` 体顶层的局部量已 hoist 到函数顶部声明，
-                // 这里只做赋值并置「已初始化」标志，释放统一在出口执行
-                if self.depth == 1
-                    && let Some(i) = self.drop_hoist.as_ref().and_then(|h| h.get(&slot)).copied()
-                {
-                    match self.unit_pre_stmt(&self.indent(), &t, &e) {
-                        Some(pre) => {
-                            s.push_str(&pre);
-                            let _ = writeln!(s, "{}{} = 0;", self.indent(), slot);
-                        }
-                        None => {
-                            let _ = writeln!(s, "{}{} = {};", self.indent(), slot, e);
-                        }
-                    }
-                    let _ = writeln!(s, "{}_lx_h{i} = 1;", self.indent());
-                    self.gc_root(&mut s, &t, &slot);
-                    return s;
-                }
-                let slot_ref = self
-                    .var_expr
-                    .get(name)
-                    .cloned()
-                    .unwrap_or_else(|| slot.clone());
-                let flag = self.register_drop_local_flag(name, &slot_ref, &t);
-                if let Some(pe) = &payload {
-                    // 值槽：只赋值，不再声明 C 局部量
-                    match &t {
-                        CTy::Array(elem, Some(n)) => match array_init_brace(&e, elem, *n) {
-                            // C 里数组不能整体赋值，值槽只能 memcpy
-                            Some(init) => {
-                                let _ = writeln!(
-                                    s,
-                                    "{}memcpy({pe}, ({}[{}]){}, sizeof {pe});",
-                                    self.indent(),
-                                    elem.c(),
-                                    n,
-                                    init
-                                );
-                            }
-                            None => {
-                                let _ = writeln!(
-                                    s,
-                                    "{}memcpy({pe}, {}, sizeof {pe});",
-                                    self.indent(),
-                                    e
-                                );
-                            }
-                        },
-                        _ => {
-                            let _ = writeln!(s, "{}{} = {};", self.indent(), pe, e);
-                        }
-                    }
-                    self.gc_root(&mut s, &t, pe);
-                    if let Some(f) = &flag {
-                        let _ = writeln!(s, "{}{} = 1;", self.indent(), f);
-                    }
-                    return s;
-                }
-                match &t {
-                    CTy::Closure { .. } => {
-                        let _ = writeln!(s, "{}lx_closure {slot} = {e};", self.indent());
-                    }
-                    CTy::Array(elem, Some(n)) => {
-                        if let Some(init) = array_init_brace(&e, elem, *n) {
-                            let _ =
-                                writeln!(s, "{}{} {slot}[{n}] = {init};", self.indent(), elem.c());
-                        } else {
-                            let _ = writeln!(s, "{}{} {slot}[{n}];", self.indent(), elem.c());
-                            let _ =
-                                writeln!(s, "{}memcpy({slot}, {e}, sizeof {slot});", self.indent());
-                        }
-                    }
-                    _ => match self.unit_pre_stmt(&self.indent(), &t, &e) {
-                        Some(pre) => {
-                            s.push_str(&pre);
-                            let _ = writeln!(
-                                s,
-                                "{}{}{} {slot} = 0;",
-                                self.indent(),
-                                self.decl_q(&slot, &t),
-                                t.c_slot()
-                            );
-                        }
-                        None => {
-                            let _ = writeln!(
-                                s,
-                                "{}{}{} {slot} = {e};",
-                                self.indent(),
-                                self.decl_q(&slot, &t),
-                                t.c_slot()
-                            );
-                        }
-                    },
-                }
-                self.gc_root(&mut s, &t, &slot);
-                // §5.1：赋值落地才算「已初始化」，展开时只释放到这一步的槽位
-                if let Some(f) = &flag {
-                    let _ = writeln!(s, "{}{} = 1;", self.indent(), f);
-                }
-            }
+            StmtKind::Let { .. } => s = self.gen_stmt_let(st),
             StmtKind::Assign { place, op, value } => {
                 self.mark_moves_in_expr(value);
                 let (l, lt) = self.expr(place);
@@ -12689,89 +12461,7 @@ static void __N___clear(__N__ *m) {
                 }
             }
             StmtKind::Return(e) => self.gen_return(e.as_ref(), &mut s),
-            StmtKind::Expr { expr, .. } => {
-                self.mark_moves_in_expr(expr);
-                match &expr.kind {
-                    ExprKind::If {
-                        cond,
-                        then_block,
-                        else_,
-                    } => s.push_str(&self.gen_if_chain(cond, then_block, else_.as_deref(), true)),
-                    ExprKind::Block(b) => {
-                        let _ = writeln!(s, "{}{{", self.indent());
-                        self.depth += 1;
-                        s.push_str(&self.gen_stmt_block(b));
-                        self.depth -= 1;
-                        let _ = writeln!(s, "{}}}", self.indent());
-                    }
-                    ExprKind::Match { .. } => {
-                        let (c, _) = self.gen_match_direct(expr, Some(CTy::Unit), st.span, None);
-                        let _ = writeln!(s, "{}{{", self.indent());
-                        s.push_str(&c);
-                        let _ = writeln!(s, "{}}}", self.indent());
-                    }
-                    _ => {
-                        let (e, t) = self.expr(expr);
-                        // 有值表达式作语句时结果被丢弃：非 void 转一次 void，
-                        // 避免 cc 的 -Wunused-value 噪声（嵌套块里的结果被
-                        // 语句表达式“用”了，展平进 case 后没有这个掩护）。
-                        let non_void = t.as_ref().is_some_and(|t| !matches!(t, CTy::Unit));
-                        // §4.3：语句结束时释放临时拥有值。place 表达式（局部量、字段、下标）
-                        // 指向既有存储，不是临时值，不能被释放。
-                        let mut bare = expr;
-                        while let ExprKind::Group(inner) = &bare.kind {
-                            bare = inner;
-                        }
-                        // `()` 的槽位读出来是 1 字节占位值（`v_x`、`e->v_x`），语言层
-                        // 是 unit 但 C 侧是普通值，同样要转一次才不报 -Wunused-value；
-                        // `()` 的函数调用本身是 void，不用转。
-                        let unit_place =
-                            matches!(t.as_ref(), Some(CTy::Unit)) && is_place_expr(bare);
-                        let tmp_ty = t
-                            .filter(|t| self.needs_release(t))
-                            .filter(|_| !is_place_expr(bare));
-                        if let Some(t) = tmp_ty {
-                            self.block_id += 1;
-                            let tmp = format!("_tmp{}", self.block_id);
-                            let decl = match &t {
-                                CTy::Closure { .. } => format!("lx_closure {tmp}"),
-                                CTy::Array(elem, Some(n)) => format!("{} {tmp}[{n}]", elem.c()),
-                                _ => format!("{} {tmp}", t.c()),
-                            };
-                            let _ = writeln!(s, "{}{decl} = {e};", self.indent());
-                            let indent = self.indent();
-                            let mut dropped = Vec::new();
-                            self.emit_drop_of(&mut dropped, &tmp, "", &t, &[], "&_lx_rep");
-                            // §4.3 语句末尾的临时值：登记成根再释放，理由同 `emit_drops_rooted`
-                            let _ = writeln!(s, "{indent}lx_gc_scope_push();");
-                            if self.needs_root(&t) {
-                                let _ = writeln!(
-                                    s,
-                                    "{indent}lx_gc_push(&{tmp}, sizeof({tmp}) / sizeof(void *));"
-                                );
-                            }
-                            // §5.1：临时值的释放同样套保护边界，Panic 不得吞掉后续清理
-                            for line in &dropped {
-                                let _ = writeln!(
-                                    s,
-                                    "{indent}{}",
-                                    Self::guard_call("_lx_rep", line.site, &line.text)
-                                );
-                            }
-                            let _ = writeln!(s, "{indent}lx_gc_scope_pop();");
-                        } else {
-                            // 块表达式（`?`、`match` 等）作语句时结果被丢弃，
-                            // 显式转 void，避免 cc 的 -Wunused-value 噪声
-                            let stmt = if non_void || unit_place || e.starts_with("__extension__") {
-                                format!("(void)({e})")
-                            } else {
-                                e
-                            };
-                            let _ = writeln!(s, "{}{};", self.indent(), stmt);
-                        }
-                    }
-                }
-            }
+            StmtKind::Expr { .. } => s = self.gen_stmt_expr(st),
             StmtKind::While { cond, body } => {
                 let c = self.cond_string(cond);
                 let _ = writeln!(s, "{}while {} {{", self.indent(), c);
@@ -12791,323 +12481,7 @@ static void __N___clear(__N__ *m) {
                 let _ = writeln!(s, "{}}}", self.indent());
                 let _ = writeln!(s, "{}lx_brk_{}: ;", self.indent(), brk_id);
             }
-            StmtKind::For {
-                pat,
-                index_pat,
-                iter,
-                body,
-            } => {
-                // `for k, v in m` / `for (k, v) in m` / `for pair in m`：Map 直接迭代。
-                // 语义层已把元素定成 `pairs()` 的 `(K, V)`（双绑定 = 键、值），这里把
-                // 源换成 `m.pairs()`、双绑定合成元组模式，再走下面既有的「迭代器」
-                // 分支——不新增一条遍历生成路径，借用/GC/`break`/`continue` 全部复用。
-                // Set 不走这里：它在 C 侧同样是 `lx_map_K_bool`，`peek_ty` 分不出
-                // 两者，而 Set 的元素是裸键不是对；Set 继续用 `s.iter()`。
-                if let Some(CTy::Map(..)) = self.peek_ty(iter) {
-                    let pairs_call = Expr {
-                        kind: ExprKind::Call {
-                            callee: Box::new(Expr {
-                                kind: ExprKind::Field {
-                                    base: Box::new(iter.clone()),
-                                    name: "pairs".into(),
-                                },
-                                span: iter.span,
-                            }),
-                            args: Vec::new(),
-                            labels: Vec::new(),
-                        },
-                        span: iter.span,
-                    };
-                    let synth = Stmt {
-                        kind: StmtKind::For {
-                            pat: match index_pat {
-                                Some(ip) => Pat::Tuple(vec![ip.clone(), pat.clone()]),
-                                None => pat.clone(),
-                            },
-                            index_pat: None,
-                            iter: pairs_call,
-                            body: body.clone(),
-                        },
-                        span: st.span,
-                    };
-                    return self.gen_stmt_inner(&synth);
-                }
-                // `for x in 数组`（含数组字面量）：长度编译期已知，数组表达式在 C 里退化为首元素指针
-                if let Some(CTy::Array(elem, Some(n))) = self.peek_ty(iter) {
-                    let elem = *elem;
-                    self.block_id += 1;
-                    let ptr = format!("__a{}", self.block_id);
-                    let idx = format!("__i{}", self.block_id);
-                    self.block_id += 1;
-                    let (b, _) = self.expr(iter);
-                    let _ = writeln!(s, "{}{} *{} = ({});", self.indent(), elem.c(), ptr, b);
-                    let _ = writeln!(
-                        s,
-                        "{}for (int64_t {} = 0; {} < {}; {} += 1) {{",
-                        self.indent(),
-                        idx,
-                        idx,
-                        n,
-                        idx
-                    );
-                    let saved_env = self.env.clone();
-                    let saved_var_expr = self.var_expr.clone();
-                    let saved_var_cell = self.var_cell.clone();
-                    let init = format!("{}[{}]", ptr, idx);
-                    let indent = format!("{}    ", self.indent());
-                    // 双绑定：下标就是循环计数器的当前值（体内 `__i{id}` 即本轮序号）。
-                    if let Some(ip) = index_pat {
-                        if !self.bind_for_pat(&mut s, ip, &CTy::I64, &idx, &indent, st.span) {
-                            return s;
-                        }
-                    }
-                    if !self.bind_for_pat(&mut s, pat, &elem, &init, &indent, st.span) {
-                        return s;
-                    }
-                    self.depth += 1;
-                    let (lb, brk_id) = self.gen_loop_body(body);
-                    s.push_str(&lb);
-                    self.depth -= 1;
-                    let _ = writeln!(s, "{}}}", self.indent());
-                    let _ = writeln!(s, "{}lx_brk_{}: ;", self.indent(), brk_id);
-                    self.env = saved_env;
-                    self.var_expr = saved_var_expr;
-                    self.var_cell = saved_var_cell;
-                    return s;
-                }
-                // `for x in 迭代器`：句柄绑到临时，逐次 next 到耗尽为止
-                if self.is_iter_expr(iter) {
-                    let (b, bt) = self.expr(iter);
-                    let hn = match &bt {
-                        Some(CTy::Named(n)) if self.iter_elem.contains_key(n) => n.clone(),
-                        _ => {
-                            self.err("LX0251", "代码生成拿不到迭代器的元素类型", st.span);
-                            return s;
-                        }
-                    };
-                    let elem = self.iter_elem[&hn].clone();
-                    self.block_id += 1;
-                    let id = self.block_id;
-                    let h = format!("__h{id}");
-                    let e = elem.c();
-                    let _ = writeln!(s, "{}{hn} {h} = {b};", self.indent());
-                    // 迭代器本身不带序号，双绑定要另开一个计数器。
-                    let idx = format!("__i{id}");
-                    if index_pat.is_some() {
-                        let _ = writeln!(s, "{}int64_t {idx} = 0;", self.indent());
-                    }
-                    let _ = writeln!(s, "{}for (;;) {{", self.indent());
-                    let _ = writeln!(
-                        s,
-                        "{}    {e} __x{id}; if (!{h}.nx({h}.st, &__x{id})) break;",
-                        self.indent()
-                    );
-                    let saved_env = self.env.clone();
-                    let saved_var_expr = self.var_expr.clone();
-                    let saved_var_cell = self.var_cell.clone();
-                    let init = format!("__x{id}");
-                    let indent = format!("{}    ", self.indent());
-                    // 先绑下标（读到的是本轮序号），再推进计数器。
-                    if let Some(ip) = index_pat {
-                        if !self.bind_for_pat(&mut s, ip, &CTy::I64, &idx, &indent, st.span) {
-                            return s;
-                        }
-                        let _ = writeln!(s, "{indent}{idx} += 1;");
-                    }
-                    if !self.bind_for_pat(&mut s, pat, &elem, &init, &indent, st.span) {
-                        return s;
-                    }
-                    self.depth += 1;
-                    let (lb, brk_id) = self.gen_loop_body(body);
-                    s.push_str(&lb);
-                    self.depth -= 1;
-                    let _ = writeln!(s, "{}}}", self.indent());
-                    let _ = writeln!(s, "{}lx_brk_{}: ;", self.indent(), brk_id);
-                    self.env = saved_env;
-                    self.var_expr = saved_var_expr;
-                    self.var_cell = saved_var_cell;
-                    return s;
-                }
-                // `for x in Vec / 切片`：按索引遍历，元素拷出后绑定。
-                //
-                // 迭代对象不再要求是裸变量名：按**求值后的类型**分派，`Vec<T>` 或切片
-                // 就收。于是方法返回值（`for x in s.split(",")`）、字段（`b.items`）、
-                // 下标（`vv[0]`）、切片借用（`&v[0..2]`）、函数返回值（`make()`）都能
-                // 直接当循环对象，不必先 `let` 一行。
-                if let Some((b, seq_ty, elem)) = self.for_seq_operand(iter) {
-                    // place 表达式（局部量/字段/下标/切片）指向既有存储：这里只复制一份
-                    // 不拥有缓冲区的头部，缓冲区仍归源对象，不登记根也不释放。
-                    // 临时值（方法/函数返回值）自带所有权，按「循环前先 `let` 一行」
-                    // 处理：登记 GC 根 + 当前作用域末释放，于是 return / `?` 的每条出口
-                    // 都由既有清理机制统一收尾，既不漏释放也不漏根。
-                    // （状态机里局部量不在栈上，按原样只落临时，不登记根与释放）
-                    let owned = !is_place_expr(iter) && self.sm.is_none();
-                    let is_vec = matches!(seq_ty, CTy::Vec(_));
-                    self.block_id += 1;
-                    let id = self.block_id;
-                    let idx = format!("__i{id}");
-                    let tmp = if is_vec {
-                        format!("__v{id}")
-                    } else {
-                        format!("__s{id}")
-                    };
-                    let tname = if is_vec {
-                        self.ensure_vec(&elem)
-                    } else {
-                        self.ensure_slice(&elem)
-                    };
-                    let _ = writeln!(s, "{}{} {} = {};", self.indent(), tname, tmp, b);
-                    if owned {
-                        self.gc_root(&mut s, &seq_ty, &tmp);
-                        self.push_drop_local(&tmp, &tmp, &seq_ty, false);
-                    }
-                    let _ = writeln!(
-                        s,
-                        "{}for (int64_t {} = 0; {} < {}.len; {} += 1) {{",
-                        self.indent(),
-                        idx,
-                        idx,
-                        tmp,
-                        idx
-                    );
-                    let saved_env = self.env.clone();
-                    let saved_var_expr = self.var_expr.clone();
-                    let saved_var_cell = self.var_cell.clone();
-                    let init = format!("(({} *){}.data)[{}]", elem.c(), tmp, idx);
-                    let indent = format!("{}    ", self.indent());
-                    // 双绑定：下标就是循环计数器的当前值。
-                    if let Some(ip) = index_pat {
-                        if !self.bind_for_pat(&mut s, ip, &CTy::I64, &idx, &indent, st.span) {
-                            return s;
-                        }
-                    }
-                    if !self.bind_for_pat(&mut s, pat, &elem, &init, &indent, st.span) {
-                        return s;
-                    }
-                    self.depth += 1;
-                    let (lb, brk_id) = self.gen_loop_body(body);
-                    s.push_str(&lb);
-                    self.depth -= 1;
-                    let _ = writeln!(s, "{}}}", self.indent());
-                    let _ = writeln!(s, "{}lx_brk_{}: ;", self.indent(), brk_id);
-                    self.env = saved_env;
-                    self.var_expr = saved_var_expr;
-                    self.var_cell = saved_var_cell;
-                    return s;
-                }
-                // 范围只产生一个值，双绑定在语义阶段已报错（LX0241），这里兜一道。
-                if index_pat.is_some() {
-                    self.err(
-                        "LX0251",
-                        "代码生成暂不支持范围上的 `for i, v in` 双绑定",
-                        st.span,
-                    );
-                    return s;
-                }
-                let (lo, hi, inclusive) = match &iter.kind {
-                    ExprKind::Range { lo, hi, inclusive } => (lo, hi, inclusive),
-                    _ => {
-                        self.err(
-                            "LX0251",
-                            "代码生成只支持 `for i in a..b` 或 `for x in Vec`",
-                            st.span,
-                        );
-                        return s;
-                    }
-                };
-                // 无上界的 `for i in n..` 就是无限循环，靠 `break` 退出
-                let name = match pat {
-                    Pat::Binding(n, _) => n.clone(),
-                    Pat::Wild => format!("__d{}", self.depth),
-                    _ => {
-                        self.err("LX0251", "代码生成暂不支持复杂 for 模式", st.span);
-                        return s;
-                    }
-                };
-                // `for i in ..n` 等价于 `0..n`
-                let (l, lt) = match lo {
-                    Some(e) => self.expr(e),
-                    None => ("0".to_string(), Some(CTy::I32)),
-                };
-                let (h, ht) = match hi {
-                    Some(e) => self.expr(e),
-                    None => (String::new(), None),
-                };
-                // 两端类型不同时取更“宽”的那一边：`0..v.len()` 的循环变量应是 int64_t
-                let it = match (lt.clone(), ht.clone()) {
-                    (Some(a), Some(b)) if a.is_num() && b.is_num() => {
-                        if a == b {
-                            a
-                        } else if a == CTy::I32 {
-                            b
-                        } else {
-                            a
-                        }
-                    }
-                    (Some(a), _) if a.is_num() => a,
-                    (_, Some(b)) if b.is_num() => b,
-                    _ => CTy::I32,
-                };
-                // 有上界才比较；无上界留空 → `for (i = n; ; i += 1)`
-                let bound = hi.is_some();
-                let cmp = if *inclusive { "<=" } else { "<" };
-                let saved_env = self.env.clone();
-                let saved_var_expr = self.var_expr.clone();
-                let saved_var_cell = self.var_cell.clone();
-                if matches!(pat, Pat::Binding(..)) {
-                    self.env.insert(name.clone(), it.clone());
-                }
-                let captured = matches!(pat, Pat::Binding(..)) && self.captured_now.contains(&name);
-                // ③ §9 阶段 2：循环变量同样能进帧值槽。`for` 头部不能带类型声明，
-                // 进了链就只写静态存储期的槽位（`for (_fr32->v_i = 0; …)`）。
-                let payload = if captured {
-                    None
-                } else {
-                    self.payload_home(&name, &format!("v_{name}"), &it)
-                };
-                let loop_var = if captured {
-                    self.block_id += 1;
-                    format!("__idx{}", self.block_id)
-                } else if let Some(pe) = payload.clone() {
-                    self.var_expr.insert(name.clone(), pe.clone());
-                    pe
-                } else {
-                    format!("v_{}", name)
-                };
-                let decl_ty = if payload.is_some() {
-                    String::new()
-                } else {
-                    format!("{} ", it.c())
-                };
-                let cond = if bound {
-                    format!("{} {} {}", loop_var, cmp, coerce(&ht, &it, h))
-                } else {
-                    String::new()
-                };
-                let _ = writeln!(
-                    s,
-                    "{}for ({}{} = {}; {}; {} += 1) {{",
-                    self.indent(),
-                    decl_ty,
-                    loop_var,
-                    l,
-                    cond,
-                    loop_var
-                );
-                if captured {
-                    let indent = format!("{}    ", self.indent());
-                    self.bind_captured(&mut s, &indent, &name, &it, &loop_var);
-                }
-                self.depth += 1;
-                let (lb, brk_id) = self.gen_loop_body(body);
-                s.push_str(&lb);
-                self.depth -= 1;
-                let _ = writeln!(s, "{}}}", self.indent());
-                let _ = writeln!(s, "{}lx_brk_{}: ;", self.indent(), brk_id);
-                self.env = saved_env;
-                self.var_expr = saved_var_expr;
-                self.var_cell = saved_var_cell;
-            }
+            StmtKind::For { .. } => s = self.gen_stmt_for(st),
             StmtKind::Break(val) => {
                 // 带值 break：先写入 `loop` 表达式的结果变量，再跑循环体内 defer，最后跳出
                 if let Some(v) = val {
@@ -13154,6 +12528,646 @@ static void __N___clear(__N__ *m) {
                 }
             }
         }
+        s
+    }
+
+    fn gen_stmt_let(&mut self, st: &Stmt) -> String {
+        let StmtKind::Let { pat, ty, init, .. } = &st.kind else {
+            return String::new();
+        };
+        let mut s = String::new();
+        // 错误路径设计稿 §7.1 第 2 条：`let _ = expr` 只求值、不绑定。
+        // 语义与语句位置的裸表达式完全一致（托管值照常受 GC 管、`_` 不产生
+        // 绑定也不进借用表），所以合成一条带分号的表达式语句交给同一条路径，
+        // 临时值释放 / GC 根 / 清理保护边界都不用再写一遍。
+        // 类型标注（`let _: T = …`）在这里不参与推断——结果反正被丢弃。
+        if matches!(pat, Pat::Wild) {
+            let synth = Stmt {
+                kind: StmtKind::Expr {
+                    expr: init.clone(),
+                    semi: true,
+                },
+                span: st.span,
+            };
+            return self.gen_stmt_inner(&synth);
+        }
+        let annotated = ty.as_ref().and_then(|t| self.cty_of(t));
+        let peek_match = if matches!(init.kind, ExprKind::Match { .. }) {
+            annotated.clone().or_else(|| self.peek_ty(init))
+        } else {
+            None
+        };
+        let direct_match = matches!(init.kind, ExprKind::Match { .. })
+            && !matches!(peek_match, Some(CTy::Unit) | Some(CTy::Array(..)));
+        let mut match_pre = String::new();
+        let (e, inferred) = if direct_match {
+            self.block_id += 1;
+            let tmp = format!("_mv{}", self.block_id);
+            let (stmts, inf) =
+                self.gen_match_direct(init, annotated.clone(), init.span, Some(&tmp));
+            if let Some(t) = annotated.clone().or(inf.clone()) {
+                if t != CTy::Unit && !matches!(t, CTy::Array(..)) {
+                    let _ = writeln!(match_pre, "{}{} {};", self.indent(), t.c_slot(), tmp);
+                    let _ = writeln!(match_pre, "{}{{", self.indent());
+                    match_pre.push_str(&stmts);
+                    let _ = writeln!(match_pre, "{}}}", self.indent());
+                }
+            }
+            (tmp, inf)
+        } else {
+            self.expr_expect(init, annotated.clone())
+        };
+        s.push_str(&match_pre);
+        let want = annotated.or(inferred);
+        let Some(t) = want else {
+            self.err("LX0251", "代码生成无法推断变量类型", st.span);
+            return s;
+        };
+        // `let (a, b) = expr`：先落到临时变量，再按模式拆开绑定
+        if matches!(pat, Pat::Tuple(_) | Pat::Struct { .. }) {
+            self.block_id += 1;
+            let tmp = format!("__tup{}", self.block_id);
+            let _ = writeln!(s, "{}{} {} = {};", self.indent(), t.c(), tmp, e);
+            let indent = self.indent();
+            let (conds, binds) = self.bind_pat_at(&pat, &t, &tmp, &indent, st.span);
+            if !conds.is_empty() {
+                self.err(
+                    "LX0251",
+                    "`let` 模式必须对所有值成立，不能包含字面量判断",
+                    st.span,
+                );
+            }
+            s.push_str(&binds);
+            self.gc_root(&mut s, &t, &tmp);
+            return s;
+        }
+        let Pat::Binding(name, _) = pat else {
+            self.err("LX0251", "代码生成暂不支持复杂 let 模式", st.span);
+            return s;
+        };
+        // M7：状态机体——局部量提升进 env，无 C 声明、无栈根登记；
+        // drop 站点照常登记（引用 env 字段，Ready 尾统一发射）
+        if self.sm.is_some() {
+            let slot = self.declare_slot(name, &t);
+            self.mark_moves_in_expr(init);
+            let flag = self.register_drop_local_flag(name, &slot, &t);
+            match self.unit_pre_stmt(&self.indent(), &t, &e) {
+                Some(pre) => {
+                    s.push_str(&pre);
+                    let _ = writeln!(s, "{}{} = 0;", self.indent(), slot);
+                }
+                None => {
+                    let _ = writeln!(s, "{}{} = {};", self.indent(), slot, e);
+                }
+            }
+            if let Some(f) = &flag {
+                let _ = writeln!(s, "{}{} = 1;", self.indent(), f);
+            }
+            return s;
+        }
+        let slot = self.declare_slot(name, &t);
+        if self.captured_now.contains(name) {
+            self.cell_id += 1;
+            let cell = format!("_cell_{}_{}", name, self.cell_id);
+            let decl = self.cell_decl(&t, name, &cell);
+            let _ = writeln!(
+                s,
+                "{}{} = lx_gc_alloc(sizeof(*{}));",
+                self.indent(),
+                decl,
+                cell
+            );
+            let _ = writeln!(s, "{}lx_gc_keep({});", self.indent(), cell);
+            match &t {
+                CTy::Array(..) => {
+                    let _ = writeln!(
+                        s,
+                        "{}memcpy(*{}, {}, sizeof(*{}));",
+                        self.indent(),
+                        cell,
+                        e,
+                        cell
+                    );
+                }
+                _ => {
+                    let _ = writeln!(s, "{}*{} = {};", self.indent(), cell, e);
+                }
+            }
+            self.var_expr.insert(name.clone(), format!("(*{cell})"));
+            self.var_cell.insert(name.clone(), cell);
+            return s;
+        }
+        // ③ §9 阶段 1：清理路径触达的聚合量搬进帧值槽（静态存储期，
+        // longjmp 之后读到的必定是最后写进去的值）。
+        let payload = self.payload_home(name, &slot, &t);
+        if let Some(pe) = &payload {
+            self.var_expr.insert(name.to_string(), pe.clone());
+        }
+        self.mark_moves_in_expr(init);
+        // §7.3：`drop()` 体顶层的局部量已 hoist 到函数顶部声明，
+        // 这里只做赋值并置「已初始化」标志，释放统一在出口执行
+        if self.depth == 1
+            && let Some(i) = self.drop_hoist.as_ref().and_then(|h| h.get(&slot)).copied()
+        {
+            match self.unit_pre_stmt(&self.indent(), &t, &e) {
+                Some(pre) => {
+                    s.push_str(&pre);
+                    let _ = writeln!(s, "{}{} = 0;", self.indent(), slot);
+                }
+                None => {
+                    let _ = writeln!(s, "{}{} = {};", self.indent(), slot, e);
+                }
+            }
+            let _ = writeln!(s, "{}_lx_h{i} = 1;", self.indent());
+            self.gc_root(&mut s, &t, &slot);
+            return s;
+        }
+        let slot_ref = self
+            .var_expr
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| slot.clone());
+        let flag = self.register_drop_local_flag(name, &slot_ref, &t);
+        if let Some(pe) = &payload {
+            // 值槽：只赋值，不再声明 C 局部量
+            match &t {
+                CTy::Array(elem, Some(n)) => match array_init_brace(&e, elem, *n) {
+                    // C 里数组不能整体赋值，值槽只能 memcpy
+                    Some(init) => {
+                        let _ = writeln!(
+                            s,
+                            "{}memcpy({pe}, ({}[{}]){}, sizeof {pe});",
+                            self.indent(),
+                            elem.c(),
+                            n,
+                            init
+                        );
+                    }
+                    None => {
+                        let _ = writeln!(s, "{}memcpy({pe}, {}, sizeof {pe});", self.indent(), e);
+                    }
+                },
+                _ => {
+                    let _ = writeln!(s, "{}{} = {};", self.indent(), pe, e);
+                }
+            }
+            self.gc_root(&mut s, &t, pe);
+            if let Some(f) = &flag {
+                let _ = writeln!(s, "{}{} = 1;", self.indent(), f);
+            }
+            return s;
+        }
+        match &t {
+            CTy::Closure { .. } => {
+                let _ = writeln!(s, "{}lx_closure {slot} = {e};", self.indent());
+            }
+            CTy::Array(elem, Some(n)) => {
+                if let Some(init) = array_init_brace(&e, elem, *n) {
+                    let _ = writeln!(s, "{}{} {slot}[{n}] = {init};", self.indent(), elem.c());
+                } else {
+                    let _ = writeln!(s, "{}{} {slot}[{n}];", self.indent(), elem.c());
+                    let _ = writeln!(s, "{}memcpy({slot}, {e}, sizeof {slot});", self.indent());
+                }
+            }
+            _ => match self.unit_pre_stmt(&self.indent(), &t, &e) {
+                Some(pre) => {
+                    s.push_str(&pre);
+                    let _ = writeln!(
+                        s,
+                        "{}{}{} {slot} = 0;",
+                        self.indent(),
+                        self.decl_q(&slot, &t),
+                        t.c_slot()
+                    );
+                }
+                None => {
+                    let _ = writeln!(
+                        s,
+                        "{}{}{} {slot} = {e};",
+                        self.indent(),
+                        self.decl_q(&slot, &t),
+                        t.c_slot()
+                    );
+                }
+            },
+        }
+        self.gc_root(&mut s, &t, &slot);
+        // §5.1：赋值落地才算「已初始化」，展开时只释放到这一步的槽位
+        if let Some(f) = &flag {
+            let _ = writeln!(s, "{}{} = 1;", self.indent(), f);
+        }
+        s
+    }
+
+    fn gen_stmt_expr(&mut self, st: &Stmt) -> String {
+        let StmtKind::Expr { expr, .. } = &st.kind else {
+            return String::new();
+        };
+        let mut s = String::new();
+        self.mark_moves_in_expr(expr);
+        match &expr.kind {
+            ExprKind::If {
+                cond,
+                then_block,
+                else_,
+            } => s.push_str(&self.gen_if_chain(cond, then_block, else_.as_deref(), true)),
+            ExprKind::Block(b) => {
+                let _ = writeln!(s, "{}{{", self.indent());
+                self.depth += 1;
+                s.push_str(&self.gen_stmt_block(b));
+                self.depth -= 1;
+                let _ = writeln!(s, "{}}}", self.indent());
+            }
+            ExprKind::Match { .. } => {
+                let (c, _) = self.gen_match_direct(expr, Some(CTy::Unit), st.span, None);
+                let _ = writeln!(s, "{}{{", self.indent());
+                s.push_str(&c);
+                let _ = writeln!(s, "{}}}", self.indent());
+            }
+            _ => {
+                let (e, t) = self.expr(expr);
+                // 有值表达式作语句时结果被丢弃：非 void 转一次 void，
+                // 避免 cc 的 -Wunused-value 噪声（嵌套块里的结果被
+                // 语句表达式“用”了，展平进 case 后没有这个掩护）。
+                let non_void = t.as_ref().is_some_and(|t| !matches!(t, CTy::Unit));
+                // §4.3：语句结束时释放临时拥有值。place 表达式（局部量、字段、下标）
+                // 指向既有存储，不是临时值，不能被释放。
+                let mut bare = expr;
+                while let ExprKind::Group(inner) = &bare.kind {
+                    bare = inner;
+                }
+                // `()` 的槽位读出来是 1 字节占位值（`v_x`、`e->v_x`），语言层
+                // 是 unit 但 C 侧是普通值，同样要转一次才不报 -Wunused-value；
+                // `()` 的函数调用本身是 void，不用转。
+                let unit_place = matches!(t.as_ref(), Some(CTy::Unit)) && is_place_expr(bare);
+                let tmp_ty = t
+                    .filter(|t| self.needs_release(t))
+                    .filter(|_| !is_place_expr(bare));
+                if let Some(t) = tmp_ty {
+                    self.block_id += 1;
+                    let tmp = format!("_tmp{}", self.block_id);
+                    let decl = match &t {
+                        CTy::Closure { .. } => format!("lx_closure {tmp}"),
+                        CTy::Array(elem, Some(n)) => format!("{} {tmp}[{n}]", elem.c()),
+                        _ => format!("{} {tmp}", t.c()),
+                    };
+                    let _ = writeln!(s, "{}{decl} = {e};", self.indent());
+                    let indent = self.indent();
+                    let mut dropped = Vec::new();
+                    self.emit_drop_of(&mut dropped, &tmp, "", &t, &[], "&_lx_rep");
+                    // §4.3 语句末尾的临时值：登记成根再释放，理由同 `emit_drops_rooted`
+                    let _ = writeln!(s, "{indent}lx_gc_scope_push();");
+                    if self.needs_root(&t) {
+                        let _ = writeln!(
+                            s,
+                            "{indent}lx_gc_push(&{tmp}, sizeof({tmp}) / sizeof(void *));"
+                        );
+                    }
+                    // §5.1：临时值的释放同样套保护边界，Panic 不得吞掉后续清理
+                    for line in &dropped {
+                        let _ = writeln!(
+                            s,
+                            "{indent}{}",
+                            Self::guard_call("_lx_rep", line.site, &line.text)
+                        );
+                    }
+                    let _ = writeln!(s, "{indent}lx_gc_scope_pop();");
+                } else {
+                    // 块表达式（`?`、`match` 等）作语句时结果被丢弃，
+                    // 显式转 void，避免 cc 的 -Wunused-value 噪声
+                    let stmt = if non_void || unit_place || e.starts_with("__extension__") {
+                        format!("(void)({e})")
+                    } else {
+                        e
+                    };
+                    let _ = writeln!(s, "{}{};", self.indent(), stmt);
+                }
+            }
+        }
+        s
+    }
+
+    fn gen_stmt_for(&mut self, st: &Stmt) -> String {
+        let StmtKind::For {
+            pat,
+            index_pat,
+            iter,
+            body,
+        } = &st.kind
+        else {
+            return String::new();
+        };
+        let mut s = String::new();
+        // `for k, v in m` / `for (k, v) in m` / `for pair in m`：Map 直接迭代。
+        // 语义层已把元素定成 `pairs()` 的 `(K, V)`（双绑定 = 键、值），这里把
+        // 源换成 `m.pairs()`、双绑定合成元组模式，再走下面既有的「迭代器」
+        // 分支——不新增一条遍历生成路径，借用/GC/`break`/`continue` 全部复用。
+        // Set 不走这里：它在 C 侧同样是 `lx_map_K_bool`，`peek_ty` 分不出
+        // 两者，而 Set 的元素是裸键不是对；Set 继续用 `s.iter()`。
+        if let Some(CTy::Map(..)) = self.peek_ty(iter) {
+            let pairs_call = Expr {
+                kind: ExprKind::Call {
+                    callee: Box::new(Expr {
+                        kind: ExprKind::Field {
+                            base: Box::new(iter.clone()),
+                            name: "pairs".into(),
+                        },
+                        span: iter.span,
+                    }),
+                    args: Vec::new(),
+                    labels: Vec::new(),
+                },
+                span: iter.span,
+            };
+            let synth = Stmt {
+                kind: StmtKind::For {
+                    pat: match index_pat {
+                        Some(ip) => Pat::Tuple(vec![ip.clone(), pat.clone()]),
+                        None => pat.clone(),
+                    },
+                    index_pat: None,
+                    iter: pairs_call,
+                    body: body.clone(),
+                },
+                span: st.span,
+            };
+            return self.gen_stmt_inner(&synth);
+        }
+        // `for x in 数组`（含数组字面量）：长度编译期已知，数组表达式在 C 里退化为首元素指针
+        if let Some(CTy::Array(elem, Some(n))) = self.peek_ty(iter) {
+            let elem = *elem;
+            self.block_id += 1;
+            let ptr = format!("__a{}", self.block_id);
+            let idx = format!("__i{}", self.block_id);
+            self.block_id += 1;
+            let (b, _) = self.expr(iter);
+            let _ = writeln!(s, "{}{} *{} = ({});", self.indent(), elem.c(), ptr, b);
+            let _ = writeln!(
+                s,
+                "{}for (int64_t {} = 0; {} < {}; {} += 1) {{",
+                self.indent(),
+                idx,
+                idx,
+                n,
+                idx
+            );
+            let saved_env = self.env.clone();
+            let saved_var_expr = self.var_expr.clone();
+            let saved_var_cell = self.var_cell.clone();
+            let init = format!("{}[{}]", ptr, idx);
+            let indent = format!("{}    ", self.indent());
+            // 双绑定：下标就是循环计数器的当前值（体内 `__i{id}` 即本轮序号）。
+            if let Some(ip) = index_pat {
+                if !self.bind_for_pat(&mut s, ip, &CTy::I64, &idx, &indent, st.span) {
+                    return s;
+                }
+            }
+            if !self.bind_for_pat(&mut s, pat, &elem, &init, &indent, st.span) {
+                return s;
+            }
+            self.depth += 1;
+            let (lb, brk_id) = self.gen_loop_body(body);
+            s.push_str(&lb);
+            self.depth -= 1;
+            let _ = writeln!(s, "{}}}", self.indent());
+            let _ = writeln!(s, "{}lx_brk_{}: ;", self.indent(), brk_id);
+            self.env = saved_env;
+            self.var_expr = saved_var_expr;
+            self.var_cell = saved_var_cell;
+            return s;
+        }
+        // `for x in 迭代器`：句柄绑到临时，逐次 next 到耗尽为止
+        if self.is_iter_expr(iter) {
+            let (b, bt) = self.expr(iter);
+            let hn = match &bt {
+                Some(CTy::Named(n)) if self.iter_elem.contains_key(n) => n.clone(),
+                _ => {
+                    self.err("LX0251", "代码生成拿不到迭代器的元素类型", st.span);
+                    return s;
+                }
+            };
+            let elem = self.iter_elem[&hn].clone();
+            self.block_id += 1;
+            let id = self.block_id;
+            let h = format!("__h{id}");
+            let e = elem.c();
+            let _ = writeln!(s, "{}{hn} {h} = {b};", self.indent());
+            // 迭代器本身不带序号，双绑定要另开一个计数器。
+            let idx = format!("__i{id}");
+            if index_pat.is_some() {
+                let _ = writeln!(s, "{}int64_t {idx} = 0;", self.indent());
+            }
+            let _ = writeln!(s, "{}for (;;) {{", self.indent());
+            let _ = writeln!(
+                s,
+                "{}    {e} __x{id}; if (!{h}.nx({h}.st, &__x{id})) break;",
+                self.indent()
+            );
+            let saved_env = self.env.clone();
+            let saved_var_expr = self.var_expr.clone();
+            let saved_var_cell = self.var_cell.clone();
+            let init = format!("__x{id}");
+            let indent = format!("{}    ", self.indent());
+            // 先绑下标（读到的是本轮序号），再推进计数器。
+            if let Some(ip) = index_pat {
+                if !self.bind_for_pat(&mut s, ip, &CTy::I64, &idx, &indent, st.span) {
+                    return s;
+                }
+                let _ = writeln!(s, "{indent}{idx} += 1;");
+            }
+            if !self.bind_for_pat(&mut s, pat, &elem, &init, &indent, st.span) {
+                return s;
+            }
+            self.depth += 1;
+            let (lb, brk_id) = self.gen_loop_body(body);
+            s.push_str(&lb);
+            self.depth -= 1;
+            let _ = writeln!(s, "{}}}", self.indent());
+            let _ = writeln!(s, "{}lx_brk_{}: ;", self.indent(), brk_id);
+            self.env = saved_env;
+            self.var_expr = saved_var_expr;
+            self.var_cell = saved_var_cell;
+            return s;
+        }
+        // `for x in Vec / 切片`：按索引遍历，元素拷出后绑定。
+        //
+        // 迭代对象不再要求是裸变量名：按**求值后的类型**分派，`Vec<T>` 或切片
+        // 就收。于是方法返回值（`for x in s.split(",")`）、字段（`b.items`）、
+        // 下标（`vv[0]`）、切片借用（`&v[0..2]`）、函数返回值（`make()`）都能
+        // 直接当循环对象，不必先 `let` 一行。
+        if let Some((b, seq_ty, elem)) = self.for_seq_operand(iter) {
+            // place 表达式（局部量/字段/下标/切片）指向既有存储：这里只复制一份
+            // 不拥有缓冲区的头部，缓冲区仍归源对象，不登记根也不释放。
+            // 临时值（方法/函数返回值）自带所有权，按「循环前先 `let` 一行」
+            // 处理：登记 GC 根 + 当前作用域末释放，于是 return / `?` 的每条出口
+            // 都由既有清理机制统一收尾，既不漏释放也不漏根。
+            // （状态机里局部量不在栈上，按原样只落临时，不登记根与释放）
+            let owned = !is_place_expr(iter) && self.sm.is_none();
+            let is_vec = matches!(seq_ty, CTy::Vec(_));
+            self.block_id += 1;
+            let id = self.block_id;
+            let idx = format!("__i{id}");
+            let tmp = if is_vec {
+                format!("__v{id}")
+            } else {
+                format!("__s{id}")
+            };
+            let tname = if is_vec {
+                self.ensure_vec(&elem)
+            } else {
+                self.ensure_slice(&elem)
+            };
+            let _ = writeln!(s, "{}{} {} = {};", self.indent(), tname, tmp, b);
+            if owned {
+                self.gc_root(&mut s, &seq_ty, &tmp);
+                self.push_drop_local(&tmp, &tmp, &seq_ty, false);
+            }
+            let _ = writeln!(
+                s,
+                "{}for (int64_t {} = 0; {} < {}.len; {} += 1) {{",
+                self.indent(),
+                idx,
+                idx,
+                tmp,
+                idx
+            );
+            let saved_env = self.env.clone();
+            let saved_var_expr = self.var_expr.clone();
+            let saved_var_cell = self.var_cell.clone();
+            let init = format!("(({} *){}.data)[{}]", elem.c(), tmp, idx);
+            let indent = format!("{}    ", self.indent());
+            // 双绑定：下标就是循环计数器的当前值。
+            if let Some(ip) = index_pat {
+                if !self.bind_for_pat(&mut s, ip, &CTy::I64, &idx, &indent, st.span) {
+                    return s;
+                }
+            }
+            if !self.bind_for_pat(&mut s, pat, &elem, &init, &indent, st.span) {
+                return s;
+            }
+            self.depth += 1;
+            let (lb, brk_id) = self.gen_loop_body(body);
+            s.push_str(&lb);
+            self.depth -= 1;
+            let _ = writeln!(s, "{}}}", self.indent());
+            let _ = writeln!(s, "{}lx_brk_{}: ;", self.indent(), brk_id);
+            self.env = saved_env;
+            self.var_expr = saved_var_expr;
+            self.var_cell = saved_var_cell;
+            return s;
+        }
+        // 范围只产生一个值，双绑定在语义阶段已报错（LX0241），这里兜一道。
+        if index_pat.is_some() {
+            self.err(
+                "LX0251",
+                "代码生成暂不支持范围上的 `for i, v in` 双绑定",
+                st.span,
+            );
+            return s;
+        }
+        let (lo, hi, inclusive) = match &iter.kind {
+            ExprKind::Range { lo, hi, inclusive } => (lo, hi, inclusive),
+            _ => {
+                self.err(
+                    "LX0251",
+                    "代码生成只支持 `for i in a..b` 或 `for x in Vec`",
+                    st.span,
+                );
+                return s;
+            }
+        };
+        // 无上界的 `for i in n..` 就是无限循环，靠 `break` 退出
+        let name = match pat {
+            Pat::Binding(n, _) => n.clone(),
+            Pat::Wild => format!("__d{}", self.depth),
+            _ => {
+                self.err("LX0251", "代码生成暂不支持复杂 for 模式", st.span);
+                return s;
+            }
+        };
+        // `for i in ..n` 等价于 `0..n`
+        let (l, lt) = match lo {
+            Some(e) => self.expr(e),
+            None => ("0".to_string(), Some(CTy::I32)),
+        };
+        let (h, ht) = match hi {
+            Some(e) => self.expr(e),
+            None => (String::new(), None),
+        };
+        // 两端类型不同时取更“宽”的那一边：`0..v.len()` 的循环变量应是 int64_t
+        let it = match (lt.clone(), ht.clone()) {
+            (Some(a), Some(b)) if a.is_num() && b.is_num() => {
+                if a == b {
+                    a
+                } else if a == CTy::I32 {
+                    b
+                } else {
+                    a
+                }
+            }
+            (Some(a), _) if a.is_num() => a,
+            (_, Some(b)) if b.is_num() => b,
+            _ => CTy::I32,
+        };
+        // 有上界才比较；无上界留空 → `for (i = n; ; i += 1)`
+        let bound = hi.is_some();
+        let cmp = if *inclusive { "<=" } else { "<" };
+        let saved_env = self.env.clone();
+        let saved_var_expr = self.var_expr.clone();
+        let saved_var_cell = self.var_cell.clone();
+        if matches!(pat, Pat::Binding(..)) {
+            self.env.insert(name.clone(), it.clone());
+        }
+        let captured = matches!(pat, Pat::Binding(..)) && self.captured_now.contains(&name);
+        // ③ §9 阶段 2：循环变量同样能进帧值槽。`for` 头部不能带类型声明，
+        // 进了链就只写静态存储期的槽位（`for (_fr32->v_i = 0; …)`）。
+        let payload = if captured {
+            None
+        } else {
+            self.payload_home(&name, &format!("v_{name}"), &it)
+        };
+        let loop_var = if captured {
+            self.block_id += 1;
+            format!("__idx{}", self.block_id)
+        } else if let Some(pe) = payload.clone() {
+            self.var_expr.insert(name.clone(), pe.clone());
+            pe
+        } else {
+            format!("v_{}", name)
+        };
+        let decl_ty = if payload.is_some() {
+            String::new()
+        } else {
+            format!("{} ", it.c())
+        };
+        let cond = if bound {
+            format!("{} {} {}", loop_var, cmp, coerce(&ht, &it, h))
+        } else {
+            String::new()
+        };
+        let _ = writeln!(
+            s,
+            "{}for ({}{} = {}; {}; {} += 1) {{",
+            self.indent(),
+            decl_ty,
+            loop_var,
+            l,
+            cond,
+            loop_var
+        );
+        if captured {
+            let indent = format!("{}    ", self.indent());
+            self.bind_captured(&mut s, &indent, &name, &it, &loop_var);
+        }
+        self.depth += 1;
+        let (lb, brk_id) = self.gen_loop_body(body);
+        s.push_str(&lb);
+        self.depth -= 1;
+        let _ = writeln!(s, "{}}}", self.indent());
+        let _ = writeln!(s, "{}lx_brk_{}: ;", self.indent(), brk_id);
+        self.env = saved_env;
+        self.var_expr = saved_var_expr;
+        self.var_cell = saved_var_cell;
         s
     }
 
@@ -15745,1327 +15759,29 @@ static void __N___clear(__N__ *m) {
             ExprKind::Char(c) => (c_char_lit(*c), Some(CTy::Char)),
             ExprKind::Byte(b) => (format!("((uint8_t){b})"), Some(CTy::U8)),
             ExprKind::Bool(b) => (b.to_string(), Some(CTy::Bool)),
-            ExprKind::Path(p) if p.len() == 1 => {
-                let name = &p[0];
-                if let Some((x, t)) = self.cap_map.get(name) {
-                    return (x.clone(), Some(t.clone()));
-                }
-                if let Some(t) = self.env.get(name).cloned() {
-                    if self.in_defer_body && !self.taking_addr {
-                        // ③ §5.1 发射期观测：defer 体里按值读到的局部量
-                        // （取址的立即操作数不算按值读，与 unwind_reads 同口径）
-                        self.seen_byval.insert(name.clone());
-                    }
-                    let x = self
-                        .var_expr
-                        .get(name)
-                        .cloned()
-                        .unwrap_or_else(|| format!("v_{name}"));
-                    return (x, Some(t));
-                }
-                // FFI 阶段 4：`null` 空指针字面量
-                if name == "null"
-                    && !self.fns.contains_key(name)
-                    && !self.externs.contains_key(name)
-                {
-                    let t = match expected {
-                        Some(t @ CTy::Ptr(_)) => t.clone(),
-                        _ => CTy::Ptr(Box::new(CTy::Unit)),
-                    };
-                    return ("((void *)0)".into(), Some(t));
-                }
-                // extern fn 是静态符号绑定，不作为一等函数值传递（FFI 稿 §5.2）
-                if self.externs.contains_key(name) {
-                    self.err(
-                        "LX0321",
-                        format!(
-                            "`extern fn {name}` 不能作为函数值传递（FFI 稿 §5.2：静态符号绑定，不做闭包）"
-                        ),
-                        e.span,
-                    );
-                    return ("0".into(), Some(CTy::I32));
-                }
-                // 函数名作为值：闭包的值表示是 `lx_closure`，所以这里直接包成
-                // 带 `void* env` 的 thunk（`fn_closure_thunk`），不能把裸函数指针
-                // `lx_<name>` 当结构体赋值——`let f = twice` 会生成
-                // `lx_closure v_f = lx_twice;` 被 cc 拒绝。
-                // 直接调用不走这里（`call()` 先认函数名），所以不会多包一层。
-                if let Some(sig) = self.fns.get(name) {
-                    let t = CTy::Closure {
-                        params: sig.params.clone(),
-                        ret: Box::new(sig.ret.clone()),
-                    };
-                    let lit = self.fn_closure_thunk(name).unwrap_or_else(|| {
-                        format!("((lx_closure){{ .fn = (void*)&lx_{name}, .env = NULL }})")
-                    });
-                    return (lit, Some(t));
-                }
-                // 泛型函数作值：需要上下文给出具体 `fn(...)` 类型（显式标注，
-                // 或 sema 从调用点反推后补上的 `let` 标注），按它单态化出实例再包 thunk。
-                if self.generic_fns.contains_key(name) {
-                    if let Some(CTy::Closure { params, ret }) = expected.cloned() {
-                        if let Some(cname) =
-                            self.instantiate_generic_fn_value(name, &params, &ret, e.span)
-                        {
-                            let t = CTy::Closure {
-                                params,
-                                ret: ret.clone(),
-                            };
-                            let lit = self.fn_closure_thunk(&cname).unwrap_or_else(|| {
-                                format!("((lx_closure){{ .fn = (void*)&lx_{cname}, .env = NULL }})")
-                            });
-                            return (lit, Some(t));
-                        }
-                        return ("0".into(), None);
-                    }
-                    self.err(
-                        "LX0252",
-                        format!(
-                            "无法推断泛型函数 `{name}` 作值时的类型实参，请标注变量类型（如 `let f: fn(i64): i64 = {name}`）"
-                        ),
-                        e.span,
-                    );
-                    return ("0".into(), None);
-                }
-                (format!("v_{name}"), None)
-            }
-            ExprKind::Path(p) if p.len() == 2 => {
-                if let Some(g) = self.generic_enums.get(&p[0]).cloned() {
-                    if let Some(v) = g.variants.iter().find(|v| v.name == p[1]) {
-                        if matches!(v.fields, VariantFields::Unit) {
-                            if let Some(CTy::Named(cname)) = expected {
-                                if let Some(def) = self.enums.get(cname).cloned() {
-                                    if let Some(idx) =
-                                        def.variants.iter().position(|d| d.name == p[1])
-                                    {
-                                        return (
-                                            format!("(({cname}){{ .tag = {idx} }})"),
-                                            Some(CTy::Named(cname.clone())),
-                                        );
-                                    }
-                                }
-                            }
-                            self.err(
-                                "LX0250",
-                                format!(
-                                    "泛型 enum 的无载荷变体 `{}::{}` 需要类型标注才能确定实参",
-                                    p[0], p[1]
-                                ),
-                                e.span,
-                            );
-                            return ("0".into(), Some(CTy::I32));
-                        }
-                        self.err("LX0250", format!("变体 `{}` 需要构造参数", v.name), e.span);
-                        return ("0".into(), Some(CTy::I32));
-                    }
-                }
-                if let Some((ename, idx, vdef)) = self.variant_def(p) {
-                    if vdef.tuple.is_empty() && vdef.named.is_empty() {
-                        return (
-                            format!("(({ename}){{ .tag = {idx} }})"),
-                            Some(CTy::Named(ename)),
-                        );
-                    }
-                    self.err(
-                        "LX0250",
-                        format!("变体 `{}` 需要构造参数", vdef.name),
-                        e.span,
-                    );
-                }
-                ("0".into(), Some(CTy::I32))
-            }
+            ExprKind::Path(p) if p.len() == 1 || p.len() == 2 => self.gen_path_expr(e, expected),
             ExprKind::Block(b) => self.gen_block_value(b, expected.cloned(), e.span),
             ExprKind::SelfExpr => ("v_self".to_string(), self.env.get("self").cloned()),
             ExprKind::Group(inner) => self.expr(inner),
-            ExprKind::Unary { op, expr } => {
-                // `-`/`!` 的结果类型跟着操作数走，期望类型得传下去：否则
-                // `let t: (u8, i16) = (7, -2)` 里的 `-2` 会被报成 i32，元组名就对不上
-                let pass = match op {
-                    UnOp::Neg | UnOp::Not => expected.cloned(),
-                    UnOp::Ref | UnOp::RefMut => {
-                        let want_mut = matches!(op, UnOp::RefMut);
-                        match expected {
-                            Some(CTy::Ref(inner, mutable))
-                                if *mutable == want_mut
-                                    && matches!(
-                                        &**inner,
-                                        CTy::Named(n) if n == "core__json__Json"
-                                    ) =>
-                            {
-                                Some((**inner).clone())
-                            }
-                            _ => None,
-                        }
-                    }
-                    _ => None,
-                };
-                // 取址的立即操作数不是按值读：打标记让 Path 分支别记 seen_byval
-                // （与 `unwind_reads` 对 `&x` / `&mut x` 的判定同口径）。
-                let takes_addr = matches!(op, UnOp::Ref | UnOp::RefMut)
-                    && matches!(expr.kind, ExprKind::Path(_));
-                let saved_taking = self.taking_addr;
-                if takes_addr {
-                    self.taking_addr = true;
-                }
-                let (x, t) = self.expr_expect(expr, pass);
-                self.taking_addr = saved_taking;
-                match op {
-                    // 窄类型的 `-` 也要截断：`-(-128i8)` 在 C 里是 int 的 128
-                    UnOp::Neg => match &t {
-                        Some(nt) if nt.is_narrow_int() => (narrow_wrap(nt, &format!("-{x}")), t),
-                        _ => (format!("(-{x})"), t),
-                    },
-                    UnOp::Not => (format!("(!{x})"), Some(CTy::Bool)),
-                    UnOp::Ref | UnOp::RefMut
-                        if matches!(&expr.kind, ExprKind::Slice { .. })
-                            || matches!(t, Some(CTy::Slice(_))) =>
-                    {
-                        (x, t)
-                    }
-                    UnOp::Ref | UnOp::RefMut => {
-                        let inner = t.unwrap_or(CTy::I32);
-                        let text = if is_place_expr(expr) {
-                            format!("(&{x})")
-                        } else {
-                            // C 不能取临时值的地址（`&3` 非法）：包成 C99 复合
-                            // 字面量数组，再取首元素——生命周期到所在表达式结束，
-                            // 够一次借比较/一次调用用（SPEC-CORE「右值接收者」同款）
-                            let cty = inner.c();
-                            format!("(&(({cty}[]){{ {x} }})[0])")
-                        };
-                        (text, Some(CTy::Ref(Box::new(inner), *op == UnOp::RefMut)))
-                    }
-                    UnOp::Deref => {
-                        let inner = t.map(|t| t.deref()).unwrap_or(CTy::I32);
-                        (format!("(*{x})"), Some(inner))
-                    }
-                }
-            }
-            ExprKind::Binary { op, lhs, rhs } => {
-                // 字面量跟随对面（与 sema 的 `num_pair` 同一口径）：`u8 + 1` 的 `1`
-                // 落成 `u8`，`1 + 2.5` 的 `1` 落成 `f64`。剩下两侧都是实值的情形
-                // 直接按共同类型落地。
-                let (la, ra) = (self.peek_ty(lhs), self.peek_ty(rhs));
-                let want = if is_bare_int_lit(lhs) && is_bare_int_lit(rhs) {
-                    Some(CTy::I32)
-                } else if is_bare_int_lit(rhs) {
-                    la.clone().filter(|t| t.is_num())
-                } else if is_bare_int_lit(lhs) {
-                    ra.clone().filter(|t| t.is_num())
-                } else {
-                    match (&la, &ra) {
-                        (Some(a), Some(b)) => promote_cty(a, b),
-                        _ => None,
-                    }
-                };
-                let (l, lt) = self.expr_expect(lhs, want.clone());
-                let (r, rt) = self.expr_expect(rhs, want);
-                // `impl Ord for P {}`：`a < b` 落成三次态比较。C 不能直接比结构体，
-                // 而操作数可能是临时值（调用返回值、下标访问），先落到临时变量再取地址。
-                if let (Some(CTy::Named(n)), Some(rt)) = (&lt, &rt) {
-                    if rt == &CTy::Named(n.clone()) && self.ord_types.contains(n) {
-                        let rel = match op {
-                            BinOp::Lt => "< 0",
-                            BinOp::Le => "<= 0",
-                            BinOp::Gt => "> 0",
-                            BinOp::Ge => ">= 0",
-                            BinOp::Eq => "== 0",
-                            BinOp::Ne => "!= 0",
-                            _ => "",
-                        };
-                        if !rel.is_empty() {
-                            let id = self.block_id;
-                            self.block_id += 1;
-                            let ta = format!("_oa{id}");
-                            let tb = format!("_ob{id}");
-                            let c = lt.clone().unwrap().c();
-                            return (
-                                format!(
-                                    "__extension__ ({{ {c} {ta} = {l}; {c} {tb} = {r}; (lx_ord_{n}(&{ta}, &{tb}) {rel}); }})"
-                                ),
-                                Some(CTy::Bool),
-                            );
-                        }
-                    }
-                    // 派生的 `impl Eq for P { fn eq(&self, other: &P): bool }`：
-                    // `==` / `!=` 直接调生成的 `P_eq`（C 不能对结构体用 `==`）。
-                    if matches!(rt, CTy::Named(m) if m == n)
-                        && !self.ord_types.contains(n)
-                        && matches!(op, BinOp::Eq | BinOp::Ne)
-                    {
-                        if let Some(sig) = self.methods.get(&(n.clone(), "eq".to_string())).cloned()
-                        {
-                            let id = self.block_id;
-                            self.block_id += 1;
-                            let ta = format!("_ea{id}");
-                            let tb = format!("_eb{id}");
-                            let c = CTy::Named(n.clone()).c();
-                            let a_arg = if matches!(sig.self_kind, SelfKind::Value) {
-                                ta.clone()
-                            } else {
-                                format!("&{ta}")
-                            };
-                            let b_arg = match sig.params.first() {
-                                Some(CTy::Ref(..)) => format!("&{tb}"),
-                                Some(want) => {
-                                    coerce(&Some(CTy::Named(n.clone())), want, tb.clone())
-                                }
-                                None => tb.clone(),
-                            };
-                            let call = format!("{n}_eq({a_arg}, {b_arg})");
-                            let cmp = if matches!(op, BinOp::Ne) {
-                                format!("!{call}")
-                            } else {
-                                call
-                            };
-                            return (
-                                format!(
-                                    "__extension__ ({{ {c} {ta} = {l}; {c} {tb} = {r}; {cmp}; }})"
-                                ),
-                                Some(CTy::Bool),
-                            );
-                        }
-                    }
-                }
-                let o = match op {
-                    BinOp::Add => "+",
-                    BinOp::Sub => "-",
-                    BinOp::Mul => "*",
-                    BinOp::Div => "/",
-                    BinOp::Rem => "%",
-                    BinOp::And => "&&",
-                    BinOp::Or => "||",
-                    BinOp::Eq => "==",
-                    BinOp::Ne => "!=",
-                    BinOp::Lt => "<",
-                    BinOp::Le => "<=",
-                    BinOp::Gt => ">",
-                    BinOp::Ge => ">=",
-                    BinOp::BitAnd => "&",
-                    BinOp::BitOr => "|",
-                    BinOp::BitXor => "^",
-                    BinOp::Shl => "<<",
-                    BinOp::Shr => ">>",
-                };
-                let cmp = matches!(
-                    op,
-                    BinOp::Eq
-                        | BinOp::Ne
-                        | BinOp::Lt
-                        | BinOp::Le
-                        | BinOp::Gt
-                        | BinOp::Ge
-                        | BinOp::And
-                        | BinOp::Or
-                );
-                if lt == Some(CTy::Str) && rt == Some(CTy::Str) {
-                    return match op {
-                        BinOp::Add => (format!("lx_str_concat({l}, {r})"), Some(CTy::Str)),
-                        BinOp::Eq => (format!("lx_str_eq({l}, {r})"), Some(CTy::Bool)),
-                        BinOp::Ne => (format!("(!lx_str_eq({l}, {r}))"), Some(CTy::Bool)),
-                        BinOp::Lt => (format!("(lx_str_cmp({l}, {r}) < 0)"), Some(CTy::Bool)),
-                        BinOp::Le => (format!("(lx_str_cmp({l}, {r}) <= 0)"), Some(CTy::Bool)),
-                        BinOp::Gt => (format!("(lx_str_cmp({l}, {r}) > 0)"), Some(CTy::Bool)),
-                        BinOp::Ge => (format!("(lx_str_cmp({l}, {r}) >= 0)"), Some(CTy::Bool)),
-                        _ => {
-                            self.err("LX0251", "字符串只支持 `+` 拼接与比较", e.span);
-                            ("0".into(), Some(CTy::Bool))
-                        }
-                    };
-                }
-                // 浮点取模：C 的 `%` 只接受整数，f64 走 libm 的 `fmod`
-                //（`math.h` 已在前导引入，`-lm` 在链接期无条件补）。结果符号跟随被除数。
-                if matches!(op, BinOp::Rem) && (lt == Some(CTy::F64) || rt == Some(CTy::F64)) {
-                    return (format!("fmod({l}, {r})"), Some(CTy::F64));
-                }
-                let t = if cmp {
-                    Some(CTy::Bool)
-                } else {
-                    match (&lt, &rt) {
-                        (Some(a), Some(b)) if a.is_num() && b.is_num() => {
-                            // 与 sema 的 `promote_numeric` 同一张表（SPEC §12）。
-                            // 兜底只服务「字面量在 C 侧落成 `int`」这种两侧符号不同的
-                            // 情形（`u8 + (-1)`），sema 已把它算成同型，这里按窄侧收敛。
-                            promote_cty(a, b).or_else(|| {
-                                if let Some(w) = wide_int_union(a, b) {
-                                    Some(w)
-                                } else if a.is_narrow_int() {
-                                    Some(a.clone())
-                                } else if b.is_narrow_int() {
-                                    Some(b.clone())
-                                } else {
-                                    Some(CTy::I32)
-                                }
-                            })
-                        }
-                        _ => lt.clone().or(rt.clone()),
-                    }
-                };
-                // 窄宽度的结果回落到本类型：C 里整型提升会把 `u8 + u8` 算成 int，
-                // 不截断就等于没有宽度（改前 `200u8 + 200u8` 打成 400）。
-                match &t {
-                    Some(nt) if !cmp && nt.is_narrow_int() => {
-                        let raw = format!("{l} {o} {r}");
-                        (narrow_wrap(nt, &raw), t)
-                    }
-                    _ => (format!("({l} {o} {r})"), t),
-                }
-            }
-            ExprKind::Cast { expr, ty } => {
-                let (x, xt) = self.expr(expr);
-                let target = self.cty_of(ty);
-                let from_ptr = matches!(xt, Some(CTy::Ptr(_)));
-                match target {
-                    // Ptr<T> 目标统一落成 `void*`（从整数或另一个 Ptr 转）
-                    Some(t @ CTy::Ptr(_)) => {
-                        if from_ptr {
-                            (format!("((void *)({}))", x), Some(t))
-                        } else {
-                            (format!("((void *)(uintptr_t)({}))", x), Some(t))
-                        }
-                    }
-                    // Ptr<T> 源转整数：先经 uintptr_t 再截到目标宽度
-                    Some(t) if t.is_int() && from_ptr => {
-                        (format!("(({})(uintptr_t)({}))", t.c(), x), Some(t))
-                    }
-                    // 整数目标收窄走掩码（`-1 as u8` 必须是 255，而不是看编译器心情）
-                    Some(t) if t.is_int() => (int_cast(&t, &x), Some(t)),
-                    // `char` 在 C 里就是一字节整数，`u32 as char` / `'A' as u32` 直接强转
-                    Some(t) if t.is_num() || matches!(t, CTy::Char) => {
-                        (format!("(({}){})", t.c(), x), Some(t))
-                    }
-                    _ => {
-                        self.err("LX0251", "代码生成暂不支持该类型转换", e.span);
-                        (x, None)
-                    }
-                }
-            }
-            ExprKind::Field { base, name } => {
-                let (b, bt) = self.expr(base);
-                let Some(bt) = bt else {
-                    self.err("LX0251", "代码生成无法推断字段访问的类型", e.span);
-                    return (format!("{b}.{name}"), None);
-                };
-                let ft = self.field_of(&bt, name);
-                if ft.is_none() {
-                    self.err("LX0251", format!("代码生成找不到字段 `{name}`"), e.span);
-                }
-                let arrow = matches!(bt, CTy::Ref(..));
-                let fname = match bt.deref() {
-                    CTy::Tuple(_) => format!("f{name}"),
-                    _ => name.clone(),
-                };
-                (format!("{b}{}{fname}", if arrow { "->" } else { "." }), ft)
-            }
-            ExprKind::Slice {
-                base,
-                lo,
-                hi,
-                inclusive,
-            } => {
-                let (b, bt) = self.expr(base);
-                // 基址是引用（`&self` 容器接收者里的 `self[..]`、`&v[..]`）时先解一层，
-                // 否则 `Ref(Vec)` / `Ref(Str)` 落不到下面任何一个分支
-                let by_ref = matches!(&bt, Some(CTy::Ref(..)));
-                let b = if by_ref { format!("(*{b})") } else { b };
-                let bt = bt.map(|t| t.deref());
-                if bt == Some(CTy::Str) {
-                    let id = self.block_id;
-                    self.block_id += 1;
-                    let tmp = format!("_ss{id}");
-                    let lo_s = match lo {
-                        Some(x) => self.expr(x).0,
-                        None => "0".into(),
-                    };
-                    let hi_s = match hi {
-                        Some(x) => {
-                            let h = self.expr(x).0;
-                            if *inclusive {
-                                format!("(({h}) + 1)")
-                            } else {
-                                h
-                            }
-                        }
-                        None => format!("{tmp}.len"),
-                    };
-                    return (
-                        format!(
-                            "__extension__ ({{ lx_str {tmp} = {b}; lx_str_slice({tmp}, (int64_t)({lo_s}), (int64_t)({hi_s})); }})"
-                        ),
-                        Some(CTy::Str),
-                    );
-                }
-                let (data, n, et) = match bt {
-                    Some(CTy::Array(elem, Some(n))) => {
-                        (format!("(void*)({b})"), n.to_string(), *elem)
-                    }
-                    Some(CTy::Vec(elem)) => (format!("({b}).data"), format!("({b}).len"), *elem),
-                    Some(CTy::Slice(elem)) => (format!("({b}).data"), format!("({b}).len"), *elem),
-                    _ => {
-                        self.err("LX0251", "代码生成只支持对数组或 Vec 取切片", e.span);
-                        ("NULL".into(), "0".into(), CTy::I32)
-                    }
-                };
-                let name = self.ensure_slice(&et);
-                let lo_s = match lo {
-                    Some(x) => self.expr(x).0,
-                    None => "0".into(),
-                };
-                let hi_s = match hi {
-                    Some(x) => {
-                        let h = self.expr(x).0;
-                        if *inclusive {
-                            format!("(({h}) + 1)")
-                        } else {
-                            h
-                        }
-                    }
-                    None => n.clone(),
-                };
-                return (
-                    format!("{name}_range({data}, {n}, (int64_t)({lo_s}), (int64_t)({hi_s}))"),
-                    Some(CTy::Slice(Box::new(et))),
-                );
-            }
-            ExprKind::Try(inner) => {
-                let (x, xt) = self.expr(inner);
-                let Some(CTy::Named(oname)) = xt.clone() else {
-                    self.err("LX0250", "`?` 的操作数不是 Option 或 Result", e.span);
-                    return ("0".into(), Some(CTy::I32));
-                };
-                let Some(args) = self.inst_args.get(&oname).cloned() else {
-                    self.err(
-                        "LX0250",
-                        format!("`?` 无法解析 `{oname}` 的类型实参"),
-                        e.span,
-                    );
-                    return ("0".into(), Some(CTy::I32));
-                };
-                let base = self.inst_base.get(&oname).cloned().unwrap_or_default();
-                let elem = args.first().cloned().unwrap_or(CTy::I32);
-                // 用 `fn_ret` 而不是 `ret`：循环体/块生成时 `ret` 会被临时置成
-                // Unit（表示块不产出值），但 `?` 提前返回的出口始终是所在函数（§4.2）
-                let CTy::Named(rname) = self.fn_ret.clone() else {
-                    self.err("LX0250", "`?` 只能用于返回 Option 或 Result 的函数", e.span);
-                    return ("0".into(), Some(elem));
-                };
-                let id = self.block_id;
-                self.block_id += 1;
-                let tmp = format!("_try{id}");
-                if base == "Option" {
-                    let def = self.enums.get(&oname).cloned();
-                    let some = def
-                        .as_ref()
-                        .and_then(|d| d.variants.iter().position(|v| v.name == "Some"))
-                        .unwrap_or(0);
-                    let rdef = self.enums.get(&rname).cloned();
-                    let rnone = rdef
-                        .as_ref()
-                        .and_then(|d| d.variants.iter().position(|v| v.name == "None"))
-                        .unwrap_or(1);
-                    // `?` 提前返回同样是函数出口，必须先跑已登记的 defer，再按 §4.2
-                    // 逆序释放已初始化的局部量（含形参），最后才把 Err 交回去
-                    let mut dsp = String::new();
-                    self.cancel_groups_on_exit(&mut dsp);
-                    // `?` 早退是错误退出路径：`errdefer` 与 `defer` 都要跑
-                    //（错误路径设计稿 §5.2）
-                    self.append_defers_with_error(0, &mut dsp);
-                    self.append_cleanups(0, &mut dsp);
-                    // `?` 提前返回同样是一次函数出口：帧链必须弹净。只跑 defer/
-                    // cleanup 就跳走会把降落垫留在链上——阶段 1 起还会连带 arena
-                    // 水位一起漏（每走一次早退漏一层）。
-                    self.restore_unwind_to(0, &mut dsp);
-                    if self.has_payload() {
-                        let _ = writeln!(dsp, "{}lx_frame_retire_flush();", self.indent());
-                    }
-                    let dsp = format!("{} LX_RETHROW_IF_PANICKING();", dsp.replace('\n', " "));
-                    // `()` 载荷没有数据，取占位 0，避免生成 `void` 表达式
-                    let val = if elem == CTy::Unit {
-                        "0".to_string()
-                    } else {
-                        format!("{tmp}.u.Some.f0")
-                    };
-                    return (
-                        format!(
-                            "__extension__ ({{ {oname} {tmp} = {x}; if ({tmp}.tag != {some}) {{ {dsp} return (({rname}){{ .tag = {rnone} }}); }} {val}; }})"
-                        ),
-                        Some(elem),
-                    );
-                }
-                if base == "Result" {
-                    let def = self.enums.get(&oname).cloned();
-                    let ok = def
-                        .as_ref()
-                        .and_then(|d| d.variants.iter().position(|v| v.name == "Ok"))
-                        .unwrap_or(0);
-                    let rbase = self.inst_base.get(&rname).cloned().unwrap_or_default();
-                    if rbase != "Result" {
-                        self.err("LX0250", "`?` 只能用于返回 Result 的函数", e.span);
-                        return ("0".into(), Some(elem));
-                    }
-                    let rdef = self.enums.get(&rname).cloned();
-                    let rerr = rdef
-                        .as_ref()
-                        .and_then(|d| d.variants.iter().position(|v| v.name == "Err"))
-                        .unwrap_or(1);
-                    // 设计稿 §5.3：错误值必须先构造好并挂 GC 根，再跑清理——
-                    // `errdefer`/析构里若引用块内变量，清理先跑会把值释放掉。
-                    let ret_tmp = format!("_rtry{id}");
-                    let mut dsp = String::new();
-                    let ind = self.indent();
-                    let _ = writeln!(dsp, "{ind}{rname} {ret_tmp};");
-                    let _ = writeln!(dsp, "{ind}{ret_tmp}.tag = {rerr};");
-                    let _ = writeln!(
-                        dsp,
-                        "{ind}memcpy(&{ret_tmp}.u.Err, &{tmp}.u.Err, sizeof {ret_tmp}.u.Err);"
-                    );
-                    self.gc_root(&mut dsp, &CTy::Named(rname.clone()), &ret_tmp);
-                    self.cancel_groups_on_exit(&mut dsp);
-                    self.append_defers_with_error(0, &mut dsp);
-                    self.append_cleanups(0, &mut dsp);
-                    // `?` 提前返回同样是一次函数出口：帧链必须弹净。只跑 defer/
-                    // cleanup 就跳走会把降落垫留在链上——阶段 1 起还会连带 arena
-                    // 水位一起漏（每走一次早退漏一层）。
-                    self.restore_unwind_to(0, &mut dsp);
-                    if self.has_payload() {
-                        let _ = writeln!(dsp, "{}lx_frame_retire_flush();", self.indent());
-                    }
-                    let dsp = format!("{} LX_RETHROW_IF_PANICKING();", dsp.replace('\n', " "));
-                    let val = if elem == CTy::Unit {
-                        "0".to_string()
-                    } else {
-                        format!("{tmp}.u.Ok.f0")
-                    };
-                    // 错误载荷只搬 `.Err` 那一支：`u` 是覆盖所有变体的共用
-                    // 联合，成功类型不同（`Result<(), E>` 的 `?` 用在返回
-                    // `Result<T, E>` 的函数里）时两边 Ok 载荷布局不一致，
-                    // 整体拷贝 `u` 会让 C 报 incompatible type；错误类型按
-                    // §6.8.9 必须一致，所以 `.Err` 的结构是同一份，用 `memcpy`
-                    // 搬它避开变体名/字段名差异。
-                    return (
-                        format!(
-                            "__extension__ ({{ {oname} {tmp} = {x}; if ({tmp}.tag != {ok}) {{ {dsp} return {ret_tmp}; }} {val}; }})"
-                        ),
-                        Some(elem),
-                    );
-                }
-                self.err("LX0250", format!("`?` 不支持 `{oname}` 这个类型"), e.span);
-                return ("0".into(), Some(elem));
-            }
-            ExprKind::Index { base, index } => {
-                let (b, bt) = self.expr(base);
-                // `&self` 收到的下标基址是指针（容器 impl 的指针接收者、`&v[i]` 之类），
-                // 先解一层引用，下面的分支才认得它是数组/切片/Vec/str
-                let by_ref = matches!(&bt, Some(CTy::Ref(..)));
-                let b = if by_ref { format!("(*{b})") } else { b };
-                let (i, ity) = self.expr(index);
-                let et = match bt.map(|t| t.deref()) {
-                    Some(CTy::Array(elem, _)) => Some(*elem),
-                    Some(CTy::Slice(elem)) => {
-                        let elem = *elem;
-                        let sname = self.ensure_slice(&elem);
-                        // 指向 `const` 的引用不能塞进非 const 的临时指针（-Wdiscarded-qualifiers）
-                        let q = if by_ref { "const " } else { "" };
-                        return (
-                            format!(
-                                "(*({{ {q}{sname} _s = ({b}); int64_t _i = (int64_t)({i}); {sname}_check(&_s, _i); &((({} *)_s.data)[_i]); }}))",
-                                elem.c()
-                            ),
-                            Some(elem),
-                        );
-                    }
-                    Some(CTy::Vec(elem)) => {
-                        let elem = *elem;
-                        let vname = self.ensure_vec(&elem);
-                        let q = if by_ref { "const " } else { "" };
-                        return (
-                            format!(
-                                "(*({{ {q}{vname} _v = ({b}); int64_t _i = (int64_t)({i}); {vname}_check(&_v, _i); &((({} *)_v.data)[_i]); }}))",
-                                elem.c()
-                            ),
-                            Some(elem),
-                        );
-                    }
-                    Some(CTy::Str) => {
-                        let id = self.block_id;
-                        self.block_id += 1;
-                        let tmp = format!("_sid{id}");
-                        return (
-                            format!(
-                                "__extension__ ({{ lx_str {tmp} = {b}; lx_str_at({tmp}, (int64_t)({i})); }})"
-                            ),
-                            Some(CTy::U8),
-                        );
-                    }
-                    Some(CTy::Map(k, v)) => {
-                        // `m[k]`：按键查表，把值**按值**拷出来（与 `Vec` 下标同口径）。
-                        // 缺键走 panic 通道（`lx_panic_raise`）：能被 `catch` 接住，
-                        // 也会照常跑 `defer`/`drop`。
-                        let k = *k;
-                        let v = *v;
-                        let mname = self.ensure_map(&k, &v);
-                        let kk = coerce(&ity, &k, i);
-                        self.block_id += 1;
-                        let id = self.block_id;
-                        let f = format!("_mf{id}");
-                        let slot = format!("_mi{id}");
-                        let tmp = format!("_mv{id}");
-                        let msg = "map 下标：键不存在（要可选值用 `get`，要默认值用 `get_or`）";
-                        // 语句表达式的最后一条语句必须带分号，否则 GCC 解析不过
-                        let val = if v == CTy::Unit {
-                            "lx_nothing();".to_string()
-                        } else {
-                            format!("{} {tmp} = {tmp}m.vals[{slot}]; {tmp};", v.c())
-                        };
-                        return (
-                            format!(
-                                "__extension__ ({{ {mname} {tmp}m = {b}; int {f} = 0; \
-                                 int64_t {slot} = {mname}_slot(&{tmp}m, {kk}, &{f}); \
-                                 if (!{f}) lx_panic_raise((lx_str){{ \"{msg}\", \
-                                 (int64_t)(sizeof(\"{msg}\") - 1) }}); {val} }})"
-                            ),
-                            Some(v),
-                        );
-                    }
-                    Some(other) => {
-                        let _ = other;
-                        self.err("LX0251", "代码生成暂不支持该类型下标", e.span);
-                        None
-                    }
-                    None => None,
-                };
-                (format!("{b}[{i}]"), et)
-            }
-            ExprKind::Array(items) => {
-                // 期望类型给了元素类型就用它：`let a: [u8; 3] = [7, 8, 9]` 的元素要真落成
-                // `uint8_t`，否则 C 里 `(int32_t[3]){…}` 初始化 `uint8_t[3]` 直接编不过
-                let want = match expected {
-                    Some(CTy::Array(elem, _)) => Some((**elem).clone()),
-                    _ => None,
-                };
-                let mut ty = None;
-                let mut parts = Vec::new();
-                for it in items {
-                    let (x, t) = self.expr_expect(it, want.clone());
-                    let t = t.or_else(|| want.clone());
-                    if ty.is_none() {
-                        ty = t.clone();
-                    }
-                    parts.push((x, t));
-                }
-                let et = ty.clone().unwrap_or(CTy::I32);
-                let n = items.len();
-                let at = CTy::Array(Box::new(et.clone()), Some(n));
-                let body = parts
-                    .iter()
-                    .map(|(x, t)| coerce(t, &et, x.clone()))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                (format!("(({}[{}]){{{}}})", et.c(), n, body), Some(at))
-            }
-            ExprKind::Tuple(items) => {
-                // 空元组就是 unit
-                if items.is_empty() {
-                    return ("0".into(), Some(CTy::Unit));
-                }
-                let mut parts = Vec::new();
-                let mut ts = Vec::new();
-                for it in items {
-                    // 期望类型里对应的元素类型交给元素表达式，`(None, 0)` 这类才好推断
-                    let want = match expected {
-                        Some(CTy::Tuple(want_ts)) if want_ts.len() == items.len() => {
-                            Some(want_ts[ts.len()].clone())
-                        }
-                        _ => None,
-                    };
-                    let (x, t) = self.expr_expect(it, want.clone());
-                    let t = t.or(want).unwrap_or(CTy::I32);
-                    parts.push(x);
-                    ts.push(t);
-                }
-                let name = self.ensure_tuple(&ts);
-                let body = parts
-                    .iter()
-                    .enumerate()
-                    .map(|(i, x)| format!(".f{i} = {x}"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                (format!("(({name}){{ {body} }})"), Some(CTy::Tuple(ts)))
-            }
-            ExprKind::ArrayRepeat { elem, count } => {
-                let want = match expected {
-                    Some(CTy::Array(e, _)) => Some((**e).clone()),
-                    _ => None,
-                };
-                let (x, t) = self.expr_expect(elem, want.clone());
-                let t = t.or(want);
-                let (c, _) = self.expr(count);
-                let et = t.unwrap_or(CTy::I32);
-                let at = CTy::Array(Box::new(et.clone()), array_len(count));
-                (
-                    format!(
-                        "(({}[{}]){{[0 ... (int)(({}) - 1)] = {}}})",
-                        et.c(),
-                        c,
-                        c,
-                        x
-                    ),
-                    Some(at),
-                )
-            }
-            ExprKind::StructLit { path, fields, rest } => {
-                let Some(name) = path.last().cloned() else {
-                    self.err("LX0251", "空的结构体字面量路径", e.span);
-                    return ("0".into(), None);
-                };
-                // 枚举变体不带类型参数，`..base` 无法保证同变体（sema 已拦，这里兜底）
-                if rest.is_some() && path.len() == 2 {
-                    self.err("LX0226", "枚举变体的函数式更新暂不支持：请写全字段", e.span);
-                    return ("0".into(), None);
-                }
-                // 枚举的具名字段变体构造：`Color::Rgb { r: 255, g: 0, b: 0 }`
-                if path.len() == 2 {
-                    if let Some((_, idx, vdef)) = self.variant_def_in(&path[0], path) {
-                        if !vdef.named.is_empty() {
-                            let mut parts = Vec::new();
-                            for (fname, fty) in &vdef.named {
-                                let Some(fi) = fields.iter().find(|f| &f.name == fname) else {
-                                    self.err("LX0251", format!("缺少字段 `{fname}`"), e.span);
-                                    continue;
-                                };
-                                let v = match &fi.value {
-                                    Some(v) => {
-                                        let (x, vt) = self.expr_expect(v, Some(fty.clone()));
-                                        coerce(&vt, fty, x)
-                                    }
-                                    None => {
-                                        let t = self.env.get(fname).cloned();
-                                        let x = self
-                                            .var_expr
-                                            .get(fname)
-                                            .cloned()
-                                            .unwrap_or_else(|| format!("v_{fname}"));
-                                        coerce(&t, fty, x)
-                                    }
-                                };
-                                parts.push((fname.clone(), fty.clone(), v));
-                            }
-                            for fi in fields {
-                                if !vdef.named.iter().any(|(n, _)| n == &fi.name) {
-                                    self.err(
-                                        "LX0251",
-                                        format!("变体 `{}` 没有字段 `{}`", vdef.name, fi.name),
-                                        e.span,
-                                    );
-                                }
-                            }
-                            let ctor = self.enum_ctor(&path[0], idx, &vdef.name, &parts);
-                            return (ctor, Some(CTy::Named(path[0].clone())));
-                        }
-                    }
-                }
-                // 函数式更新：结果类型就是基值的具体类型（sema 已校验两边同结构体），
-                // 泛型实参由基值定死，不必再从字段初值反推。
-                let rest_cn = match rest.as_ref().map(|r| self.peek_ty(r)) {
-                    Some(Some(CTy::Named(cn))) => Some(cn),
-                    _ => None,
-                };
-                // 期望类型已经给出具体实例（函数返回 `Pair<T>` 且 T 已替换）时直接用
-                let expected_cn = match expected {
-                    Some(CTy::Named(cn))
-                        if self.inst_base.get(cn).map(|b| b == &name).unwrap_or(false) =>
-                    {
-                        Some(cn.clone())
-                    }
-                    _ => None,
-                };
-                // 泛型 struct：按字段初值的类型推断实参，再生成/取回具体 typedef
-                let (cname, def) = if let Some(cn) = rest_cn {
-                    match self.structs.get(&cn).cloned() {
-                        Some(fields) => (cn, fields),
-                        None => {
-                            self.err("LX0250", format!("未知的具体类型 `{cn}`"), e.span);
-                            return ("0".into(), None);
-                        }
-                    }
-                } else if let Some(cn) = expected_cn {
-                    match self.structs.get(&cn).cloned() {
-                        Some(fields) => (cn, fields),
-                        None => {
-                            self.err("LX0250", format!("未知的具体类型 `{cn}`"), e.span);
-                            return ("0".into(), None);
-                        }
-                    }
-                } else if let Some(g) = self.generic_structs.get(&name).cloned() {
-                    let gens: Vec<String> = g.generics.iter().map(|p| p.name.clone()).collect();
-                    let mut map = HashMap::new();
-                    for fi in fields {
-                        let Some(decl) = g.fields.iter().find(|f| f.name == fi.name) else {
-                            continue;
-                        };
-                        let at = match &fi.value {
-                            Some(v) => self.peek_ty(v),
-                            None => self.env.get(&fi.name).cloned(),
-                        };
-                        if let Some(at) = at {
-                            self.unify_type(&decl.ty, &at, &gens, &mut map);
-                        }
-                    }
-                    let mut args = Vec::new();
-                    let mut ok = true;
-                    for gn in &gens {
-                        match map.get(gn) {
-                            Some(t) => args.push(t.clone()),
-                            None => {
-                                self.err(
-                                    "LX0250",
-                                    format!("无法从字段初值推断 `{name}` 的泛型实参 `{gn}`"),
-                                    e.span,
-                                );
-                                ok = false;
-                                break;
-                            }
-                        }
-                    }
-                    if !ok {
-                        return ("0".into(), Some(CTy::I32));
-                    }
-                    let Some(cn) = self.instantiate_struct(&name, &args) else {
-                        return ("0".into(), Some(CTy::I32));
-                    };
-                    let d = self.structs.get(&cn).cloned().unwrap_or_default();
-                    (cn, d)
-                } else {
-                    // 预置库公开类型（`FfiError` → `core__ffi__FfiError`）按后缀唯一兜底
-                    let resolved = self
-                        .qualified_type_name(&name)
-                        .unwrap_or_else(|| name.clone());
-                    let Some(def) = self.structs.get(&resolved).cloned() else {
-                        self.err(
-                            "LX0250",
-                            format!("代码生成暂不支持该构造（`{name}` 不是已知 struct）"),
-                            e.span,
-                        );
-                        return ("0".into(), Some(CTy::I32));
-                    };
-                    (resolved, def)
-                };
-                // (字段名, 值表达式, 是否是裸数组初始化器)
-                let mut parts: Vec<(String, String, bool)> = Vec::new();
-                for fi in fields {
-                    let Some(fty) = def
-                        .iter()
-                        .find(|(f, _)| f == &fi.name)
-                        .map(|(_, t)| t.clone())
-                    else {
-                        self.err(
-                            "LX0251",
-                            format!("代码生成找不到字段 `{}`", fi.name),
-                            e.span,
-                        );
-                        continue;
-                    };
-                    let mut is_arr = false;
-                    let v = match &fi.value {
-                        Some(v) => {
-                            if let (CTy::Array(elem, Some(n)), ExprKind::Array(items)) =
-                                (&fty, &v.kind)
-                            {
-                                is_arr = true;
-                                let mut elems = Vec::new();
-                                for item in items {
-                                    let (x, vt) = self.expr(item);
-                                    elems.push(coerce(&vt, elem, x));
-                                }
-                                if items.len() != *n {
-                                    self.err(
-                                        "LX0251",
-                                        format!("数组字段 `{}` 需要 {n} 个元素", fi.name),
-                                        v.span,
-                                    );
-                                }
-                                format!("{{ {} }}", elems.join(", "))
-                            } else {
-                                let (x, vt) = self.expr_expect(v, Some(fty.clone()));
-                                coerce(&vt, &fty, x)
-                            }
-                        }
-                        None => {
-                            let t = self.env.get(&fi.name).cloned();
-                            let x = self
-                                .var_expr
-                                .get(&fi.name)
-                                .cloned()
-                                .unwrap_or_else(|| format!("v_{}", fi.name));
-                            coerce(&t, &fty, x)
-                        }
-                    };
-                    parts.push((fi.name.clone(), v, is_arr));
-                }
-                // 函数式更新：先算显式字段（保持书写顺序），再算基值，最后补齐
-                // 没显式给出的字段。C 数组不可整体赋值，数组字段走 memcpy。
-                if let Some(r) = rest {
-                    self.rest_seq += 1;
-                    let id = self.rest_seq;
-                    let mut src = format!("{cname} _r{id};");
-                    for (fname, v, is_arr) in &parts {
-                        if *is_arr {
-                            let et = def
-                                .iter()
-                                .find(|(f, _)| f == fname)
-                                .map(|(_, t)| match t {
-                                    CTy::Array(e, _) => e.c(),
-                                    _ => "int".to_string(),
-                                })
-                                .unwrap_or_else(|| "int".to_string());
-                            src.push_str(&format!(
-                                " {{ {et} _t{id}_{fname}[] = {v}; memcpy(_r{id}.{fname}, _t{id}_{fname}, sizeof(_r{id}.{fname})); }}"
-                            ));
-                        } else {
-                            src.push_str(&format!(" _r{id}.{fname} = {v};"));
-                        }
-                    }
-                    let (bx, _) = self.expr_expect(r, Some(CTy::Named(cname.clone())));
-                    src.push_str(&format!(" {cname} _b{id} = {bx};"));
-                    for (fname, fty) in &def {
-                        if parts.iter().any(|(n, _, _)| n == fname) {
-                            continue;
-                        }
-                        if matches!(fty, CTy::Array(..)) {
-                            src.push_str(&format!(
-                                " memcpy(_r{id}.{fname}, _b{id}.{fname}, sizeof(_r{id}.{fname}));"
-                            ));
-                        } else {
-                            src.push_str(&format!(" _r{id}.{fname} = _b{id}.{fname};"));
-                        }
-                    }
-                    src.push_str(&format!(" _r{id}; }})"));
-                    return (format!("__extension__ ({{ {src}"), Some(CTy::Named(cname)));
-                }
-                (
-                    format!(
-                        "(({cname}){{{}}})",
-                        parts
-                            .iter()
-                            .map(|(n, v, _)| format!(".{n} = {v}"))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ),
-                    Some(CTy::Named(cname)),
-                )
-            }
+            ExprKind::Unary { .. } => self.gen_unary_expr(e, expected),
+            ExprKind::Binary { .. } => self.gen_binary_expr(e),
+            ExprKind::Cast { .. } => self.gen_cast_expr(e),
+            ExprKind::Field { .. } => self.gen_field_expr(e),
+            ExprKind::Slice { .. } => self.gen_slice_expr(e),
+            ExprKind::Try(..) => self.gen_try_expr(e),
+            ExprKind::Index { .. } => self.gen_index_expr(e),
+            ExprKind::Array(..) => self.gen_array_expr(e, expected),
+            ExprKind::Tuple(..) => self.gen_tuple_expr(e, expected),
+            ExprKind::ArrayRepeat { .. } => self.gen_array_repeat_expr(e, expected),
+            ExprKind::StructLit { .. } => self.gen_struct_lit_expr(e, expected),
             ExprKind::Closure { params, ret, body } => {
                 self.closure(params, ret, body, e.span, expected.cloned())
             }
-            ExprKind::SpawnThread { body } => {
-                // §17.4：先按普通闭包生成（提升 + env），再交给 lx_thread_spawn。
-                // 结果槽内联在句柄 GC 对象之后，等待方 memcpy 取回。
-                let (cc, ct) = self.expr(body);
-                let ret = match &ct {
-                    Some(CTy::Closure { ret, .. }) => (**ret).clone(),
-                    _ => CTy::Unit,
-                };
-                self.lambda_id += 1;
-                let id = self.lambda_id;
-                let name = format!("lx_thread_body_{id}");
-                let retc = ret.c();
-                let work = if ret == CTy::Unit {
-                    "        ((void (*)(void *))_h->task.fn)(_h->task.env);\n".to_string()
-                } else {
-                    format!(
-                        "        {retc} _r = (({retc} (*)(void *))_h->task.fn)(_h->task.env);\n        memcpy(lx_thread_ret(_h), &_r, sizeof(_r));\n"
-                    )
-                };
-                let body_src = format!(
-                    "    lx_thread_handle *_h = (lx_thread_handle *)arg;\n    lx_gc_tls_init();\n    /* §10.4：本线程就是保护边界，闭包函数体的报告往这里汇 */\n    lx_cleanup_report *_lx_sink = lx_cleanup_sink;\n    lx_cleanup_sink = &_h->cleanup;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg;\n        lx_panicking = 0;\n    }}\n    pthread_mutex_lock(&_h->mtx);\n    _h->done = 1;\n    pthread_cond_broadcast(&_h->cv);\n    pthread_mutex_unlock(&_h->mtx);\n    lx_cleanup_sink = LX_RELOAD(_lx_sink);\n    lx_gc_thread_exit();\n    return 0;\n"
-                );
-                self.push_lambda(name.clone(), format!("void *{name}(void *arg)"), body_src);
-                let retsz = if ret == CTy::Unit {
-                    "0".to_string()
-                } else {
-                    format!("sizeof({retc})")
-                };
-                let code = format!(
-                    "__extension__ ({{ lx_closure _st{id} = {cc}; lx_thread_handle *_h{id} = lx_thread_spawn(&_st{id}, {retsz}, &{name}); _h{id}; }})"
-                );
-                (code, Some(CTy::ThreadHandle(Box::new(ret))))
-            }
-            ExprKind::Spawn { body } => {
-                // §17.3：spawn 提交到执行器工作队列（可被 work stealing）。
-                // 与 spawn_thread 同一条闭包管线（提升 + env），任务体包装不同：
-                // 工作线程已有 GC TLS，不重新 init；完成后归还组引用。
-                // M7：任务体含真挂起 await → 任务化——任务体编译为 poll
-                // 状态机闭包，包装改 poll 循环（Pending 让出 worker，waker
-                // 唤醒后重新入队，可被任意工作线程窃走恢复）。
-                let Some(gname) = self.task_groups.last().cloned() else {
-                    self.err(
-                        "LX0251",
-                        "spawn 必须在 task_group 块内生成（sema 已拦，这里兜底）",
-                        e.span,
-                    );
-                    return ("0".into(), None);
-                };
-                let ExprKind::Closure {
-                    params: _,
-                    ret: ann,
-                    body: cb,
-                } = &body.kind
-                else {
-                    self.err("LX0290", "`spawn` 的对象必须是表达式", e.span);
-                    return ("0".into(), None);
-                };
-                let taskified = self.spawn_body_suspends(cb);
-                let (cc, ret) = if taskified {
-                    let (lit, rty) = self.gen_spawn_taskified(cb, ann, e.span);
-                    (lit, rty.unwrap_or(CTy::Unit))
-                } else {
-                    let (cc, ct) = self.expr(body);
-                    let ret = match &ct {
-                        Some(CTy::Closure { ret, .. }) => (**ret).clone(),
-                        _ => CTy::Unit,
-                    };
-                    (cc, ret)
-                };
-                self.lambda_id += 1;
-                let id = self.lambda_id;
-                let name = format!("lx_task_body_{id}");
-                let retc = ret.c();
-                let work = if taskified {
-                    // 任务体状态机 poll 循环：Ready 走完成路径；Pending 让出
-                    // worker（挂起登记持久根；已唤醒则立即重入队自己）
-                    "        pthread_mutex_lock(&_h->mtx);\n        _h->queued = 0;\n        _h->suspended = 0;\n        lx_gc_root_remove(_h->tsm_env);\n        pthread_mutex_unlock(&_h->mtx);\n        int _pr;\n        for (;;) {\n            _pr = ((int (*)(void *, void *, void *))_h->task.fn)(_h->task.env, lx_task_ret(_h), (void *)_h);\n            if (_pr == 0) break;\n            pthread_mutex_lock(&_h->mtx);\n            if (_h->wake_pending) {\n                _h->wake_pending = 0;\n                _h->queued = 1;\n                lx_task_resubmit(_h);\n                pthread_mutex_unlock(&_h->mtx);\n                lx_unwind_top = _uf.prev;\n                lx_task_cur = _sc;\n                lx_task_group_cur = _sg;\n                return;\n            }\n            _h->suspended = 1;\n            lx_gc_root_add(_h->tsm_env);\n            pthread_mutex_unlock(&_h->mtx);\n            lx_unwind_top = _uf.prev;\n            lx_task_cur = _sc;\n            lx_task_group_cur = _sg;\n            return;\n        }\n".to_string()
-                } else if ret == CTy::Unit {
-                    "        ((void (*)(void *))_h->task.fn)(_h->task.env);\n".to_string()
-                } else {
-                    format!(
-                        "        {retc} _r = (({retc} (*)(void *))_h->task.fn)(_h->task.env);\n        memcpy(lx_task_ret(_h), &_r, sizeof(_r));\n"
-                    )
-                };
-                let body_src = if taskified {
-                    format!(
-                        "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    /* §10.4：本任务就是保护边界，函数体的报告往这里汇 */\n    lx_cleanup_report *_lx_sink = lx_cleanup_sink;\n    lx_cleanup_sink = &_h->cleanup;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg;\n        lx_panicking = 0;\n        lx_gc_root_remove(_h->tsm_env);\n    }}\n    /* 取消不算失败，只记到 TaskOutcome（§10.1） */\n    if (_h->cancelled) _h->cleanup.cancelled = 1;\n    lx_cleanup_sink = LX_RELOAD(_lx_sink);\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_task_group_task_done(_h);\n    lx_task_finish(_h);\n"
-                    )
-                } else {
-                    format!(
-                        "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    /* §10.4：本任务就是保护边界，函数体的报告往这里汇 */\n    lx_cleanup_report *_lx_sink = lx_cleanup_sink;\n    lx_cleanup_sink = &_h->cleanup;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg;\n        lx_panicking = 0;\n    }}\n    /* 取消不算失败，只记到 TaskOutcome（§10.1） */\n    if (_h->cancelled) _h->cleanup.cancelled = 1;\n    lx_cleanup_sink = LX_RELOAD(_lx_sink);\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_task_group_task_done(_h);\n    lx_task_finish(_h);\n"
-                    )
-                };
-                self.push_lambda(
-                    name.clone(),
-                    format!("void {name}(void *arg, lx_rt_task *self)"),
-                    body_src,
-                );
-                let retsz = if ret == CTy::Unit {
-                    "0".to_string()
-                } else {
-                    format!("sizeof({retc})")
-                };
-                let tsm_set = if taskified {
-                    format!("_h{id}->tsm_env = (void *)_st{id}.env; ")
-                } else {
-                    String::new()
-                };
-                let code = format!(
-                    "__extension__ ({{ lx_closure _st{id} = {cc}; lx_task_handle *_h{id} = lx_task_spawn(&_st{id}, {retsz}, &{name}, {gname}); {tsm_set}_h{id}; }})"
-                );
-                (code, Some(CTy::TaskHandle(Box::new(ret))))
-            }
-            ExprKind::SpawnBlocking { body } => {
-                // §17.5：spawn_blocking 提交阻塞池（与工作池分离）。任务体包装
-                // 与 spawn 相同（TLS 上下文 + panic 捕获 + 完成通知）；组可以
-                // 为 NULL（块外调用不计 drain），组内则计入 pending。
-                let gname = self
-                    .task_groups
-                    .last()
-                    .cloned()
-                    .unwrap_or_else(|| "(lx_task_group *)0".into());
-                // M9（§17.5）：任务体含真挂起 await 时同样任务化——阻塞池
-                // worker 在挂起点让出线程，waker 唤醒后经 lx_task_resubmit
-                // 回到阻塞池续跑，不落到工作池上（池隔离在恢复路径也成立）。
-                let (cc, ret, taskified) = match &body.kind {
-                    ExprKind::Closure {
-                        ret: ann, body: cb, ..
-                    } if self.spawn_body_suspends(cb) => {
-                        let (lit, rty) = self.gen_spawn_taskified(cb, ann, e.span);
-                        (lit, rty.unwrap_or(CTy::Unit), true)
-                    }
-                    _ => {
-                        let (cc, ct) = self.expr(body);
-                        let ret = match &ct {
-                            Some(CTy::Closure { ret, .. }) => (**ret).clone(),
-                            _ => CTy::Unit,
-                        };
-                        (cc, ret, false)
-                    }
-                };
-                self.lambda_id += 1;
-                let id = self.lambda_id;
-                let name = format!("lx_task_body_{id}");
-                let retc = ret.c();
-                let work = if taskified {
-                    /* 与 spawn 同一份 poll 循环：Pending 让出线程（登记持久根），
-                    已唤醒则经 lx_task_resubmit 立即重入队（回到阻塞池） */
-                    "        pthread_mutex_lock(&_h->mtx);\n        _h->queued = 0;\n        _h->suspended = 0;\n        lx_gc_root_remove(_h->tsm_env);\n        pthread_mutex_unlock(&_h->mtx);\n        int _pr;\n        for (;;) {\n            _pr = ((int (*)(void *, void *, void *))_h->task.fn)(_h->task.env, lx_task_ret(_h), (void *)_h);\n            if (_pr == 0) break;\n            pthread_mutex_lock(&_h->mtx);\n            if (_h->wake_pending) {\n                _h->wake_pending = 0;\n                _h->queued = 1;\n                lx_task_resubmit(_h);\n                pthread_mutex_unlock(&_h->mtx);\n                lx_unwind_top = _uf.prev;\n                lx_task_cur = _sc;\n                lx_task_group_cur = _sg;\n                return;\n            }\n            _h->suspended = 1;\n            lx_gc_root_add(_h->tsm_env);\n            pthread_mutex_unlock(&_h->mtx);\n            lx_unwind_top = _uf.prev;\n            lx_task_cur = _sc;\n            lx_task_group_cur = _sg;\n            return;\n        }\n".to_string()
-                } else if ret == CTy::Unit {
-                    "        ((void (*)(void *))_h->task.fn)(_h->task.env);\n".to_string()
-                } else {
-                    format!(
-                        "        {retc} _r = (({retc} (*)(void *))_h->task.fn)(_h->task.env);\n        memcpy(lx_task_ret(_h), &_r, sizeof(_r));\n"
-                    )
-                };
-                let body_src = format!(
-                    "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    /* §10.4：本任务就是保护边界，函数体的报告往这里汇 */\n    lx_cleanup_report *_lx_sink = lx_cleanup_sink;\n    lx_cleanup_sink = &_h->cleanup;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg;\n        lx_panicking = 0;\n    }}\n    /* 取消不算失败，只记到 TaskOutcome（§10.1） */\n    if (_h->cancelled) _h->cleanup.cancelled = 1;\n    lx_cleanup_sink = LX_RELOAD(_lx_sink);\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_task_group_task_done(_h);\n    lx_task_finish(_h);\n"
-                );
-                self.push_lambda(
-                    name.clone(),
-                    format!("void {name}(void *arg, lx_rt_task *self)"),
-                    body_src,
-                );
-                let retsz = if ret == CTy::Unit {
-                    "0".to_string()
-                } else {
-                    format!("sizeof({retc})")
-                };
-                let tsm_set = if taskified {
-                    format!("_h{id}->tsm_env = (void *)_st{id}.env; ")
-                } else {
-                    String::new()
-                };
-                let code = format!(
-                    "__extension__ ({{ lx_closure _st{id} = {cc}; lx_task_handle *_h{id} = lx_task_spawn_blocking(&_st{id}, {retsz}, &{name}, {gname}); {tsm_set}_h{id}; }})"
-                );
-                (code, Some(CTy::TaskHandle(Box::new(ret))))
-            }
-            ExprKind::TaskGroup { body } => {
-                // §16.6：task_group 块。组是 malloc 的引用计数结构（堆分配，
-                // 句柄逃逸出块时组仍存活）；块退出 drain——等待全部未完成
-                // 子任务完成再取块值。`return`/`break` 提前离开的路径经 defer
-                // 机制同样执行 drain（结构化并发）。
-                let gname = format!("_tg{}", self.block_id);
-                self.block_id += 1;
-                let site = self.site_label(e.span.start, "", "", "task-group");
-                self.defers.push(vec![DeferItem {
-                    text: format!("lx_task_group_abort({gname});"),
-                    site,
-                    is_error: false,
-                }]);
-                self.task_groups.push(gname.clone());
-                // 块值要接住：gen_block_value 在 want=Some 时把值写入
-                // `m_blk{进入时的 block_id}` 变量，末尾再把这个变量交出去。
-                // Unit 不算值（`void m_blk` 不是合法 C）
-                let want = expected
-                    .cloned()
-                    .or_else(|| self.peek_block_tail(body))
-                    .filter(|t| *t != CTy::Unit);
-                // 块值先落到组外层的临时变量：gen_block_value 内部声明的
-                // `m_blk{id}` 活在它自己的语句表达式里，组块外面取不到。
-                let tvar = format!("m_tg{}v", self.block_id);
-                let has_val = want.is_some();
-                let (bx, bt) = self.gen_block_value(body, want.clone(), e.span);
-                self.task_groups.pop();
-                let scope = self.defers.pop().unwrap_or_default();
-                let mut code = String::from("__extension__ ({\n");
-                let _ = writeln!(code, "    lx_task_group *{gname} = lx_task_group_new();");
-                let _ = writeln!(code, "    lx_task_group_enter({gname});");
-                let vty = bt
-                    .clone()
-                    .or_else(|| want.clone())
-                    .filter(|t| *t != CTy::Unit);
-                match &vty {
-                    Some(t) => {
-                        let _ = writeln!(code, "    {} {tvar} = {bx};", t.c());
-                    }
-                    None => {
-                        let _ = writeln!(code, "    {bx};");
-                    }
-                }
-                // 正常路径：块值取完后 end（只 drain，不取消）。defer 栈已弹回，
-                // 这里手动发射（defer 机制只负责 return/break/`?` 等提前离开的路径）
-                let _ = scope; // 提前离开路径已由 defer 栈上的 abort 项负责
-                let _ = writeln!(
-                    code,
-                    "    {}",
-                    Self::guard_call("_lx_rep", site, &format!("lx_task_group_end({gname});"))
-                );
-                if has_val && vty.is_some() {
-                    let _ = writeln!(code, "    {tvar};");
-                }
-                code.push_str("})");
-                (code, vty)
-            }
-            ExprKind::Await { base } => {
-                let (bc, bt) = self.expr(base);
-                match bt {
-                    Some(CTy::ThreadHandle(inner)) => {
-                        let code = if *inner == CTy::Unit {
-                            format!("((void)lx_thread_wait({bc}))")
-                        } else {
-                            let ic = inner.c();
-                            format!(
-                                "__extension__ ({{ void *_r{0} = lx_thread_wait({bc}); {ic} _v{0}; memcpy(&_v{0}, _r{0}, sizeof(_v{0})); _v{0}; }})",
-                                self.block_id
-                            )
-                        };
-                        if *inner != CTy::Unit {
-                            self.block_id += 1;
-                        }
-                        (code, Some((*inner).clone()))
-                    }
-                    Some(CTy::TaskHandle(inner)) => {
-                        let code = if *inner == CTy::Unit {
-                            format!("((void)lx_task_wait({bc}))")
-                        } else {
-                            let ic = inner.c();
-                            format!(
-                                "__extension__ ({{ void *_r{0} = lx_task_wait({bc}); {ic} _v{0}; memcpy(&_v{0}, _r{0}, sizeof(_v{0})); _v{0}; }})",
-                                self.block_id
-                            )
-                        };
-                        if *inner != CTy::Unit {
-                            self.block_id += 1;
-                        }
-                        (code, Some((*inner).clone()))
-                    }
-                    // §16.2：匿名 Future 的 await = 同步执行状态机到完成
-                    //（决定 B 偏差）。结果槽内联在 lx_future 之后，trampoline
-                    // 把结果写进 GC 内存，经 future 的根保持可达。
-                    // M7：内层真挂起（poll 形态）不允许出现在表达式中间——
-                    // 语句位置已由状态机切分（gen_sm_boundary）处理，能走到
-                    // 这里的是传染漏判或 sema 漏拦，fail loud。
-                    Some(CTy::Future(inner)) => {
-                        if self.is_suspending_base(&base) {
-                            self.err(
-                                "LX0251",
-                                "真挂起的 `.await` 出现在非语句位置（传染漏判或检查遗漏）：M7 只支持语句级挂起点",
-                                e.span,
-                            );
-                            return ("0".into(), None);
-                        }
-                        let id = self.block_id;
-                        self.block_id += 1;
-                        let ret_ptr = format!("(void *)((char *)_fa{id} + sizeof(lx_future))");
-                        let code = if *inner == CTy::Unit {
-                            format!(
-                                "__extension__ ({{ lx_future *_fa{id} = {bc}; _fa{id}->fn(_fa{id}->env, {ret_ptr}, (void *)0); (void)0; }})"
-                            )
-                        } else {
-                            let retc = inner.c();
-                            format!(
-                                "__extension__ ({{ lx_future *_fa{id} = {bc}; {retc} _fr{id}; _fa{id}->fn(_fa{id}->env, {ret_ptr}, (void *)0); memcpy(&_fr{id}, (char *)_fa{id} + sizeof(lx_future), sizeof(_fr{id})); _fr{id}; }})"
-                            )
-                        };
-                        (code, Some((*inner).clone()))
-                    }
-                    _ => {
-                        self.err(
-                            "LX0286",
-                            "`await` 只能用于 spawn_thread / spawn 的句柄或 async fn 的 Future",
-                            e.span,
-                        );
-                        ("0".into(), None)
-                    }
-                }
-            }
+            ExprKind::SpawnThread { .. } => self.gen_spawn_thread_expr(e),
+            ExprKind::Spawn { .. } => self.gen_spawn_expr(e),
+            ExprKind::SpawnBlocking { .. } => self.gen_spawn_blocking_expr(e),
+            ExprKind::TaskGroup { .. } => self.gen_task_group_expr(e, expected),
+            ExprKind::Await { .. } => self.gen_await_expr(e),
             ExprKind::Loop(b) => self.gen_loop_value(b, expected.cloned(), e.span),
             ExprKind::If {
                 cond,
@@ -17078,41 +15794,7 @@ static void __N___clear(__N__ *m) {
                 expected.cloned(),
                 e.span,
             ),
-            ExprKind::OrElse { operand, block } => {
-                // `expr or { … }` 零新增 codegen：按操作数类型展开成 `match`
-                // 再走既有路径（§6.2）。base 只能从实例化后的名义类型反推，
-                // 类型靠 peek_ty（不产出代码）。
-                let base = match self.peek_ty(operand) {
-                    Some(CTy::Named(oname)) => match self.inst_base.get(&oname).cloned() {
-                        Some(b) if b == "Result" => Some(OrBase::Result),
-                        Some(b) if b == "Option" => Some(OrBase::Option),
-                        _ => None,
-                    },
-                    _ => None,
-                };
-                let Some(base) = base else {
-                    self.err(
-                        "LX0308",
-                        "`or` 的左侧必须是 Result 或 Option（代码生成拿不到类型实参）",
-                        e.span,
-                    );
-                    return ("0".into(), Some(CTy::I32));
-                };
-                // 值类型直接取操作数成功分支的载荷：兜底块里可能只有
-                // `return`/`break`（类型是 `!`），match 发射那一刻拿不到
-                // 结果类型，而声明侧（`let` 推断）要的就是这里的 T。
-                let vt = match self.peek_ty(operand) {
-                    Some(CTy::Named(oname)) => self
-                        .inst_args
-                        .get(&oname)
-                        .and_then(|a| a.first().cloned())
-                        .unwrap_or(CTy::Unit),
-                    _ => CTy::Unit,
-                };
-                let m = desugar_or((**operand).clone(), block.clone(), base, e.span);
-                let (code, _) = self.expr(&m);
-                return (code, Some(vt));
-            }
+            ExprKind::OrElse { .. } => self.gen_or_else_expr(e),
             ExprKind::Catch {
                 operand,
                 bind,
@@ -17129,6 +15811,1418 @@ static void __N___clear(__N__ *m) {
                 ("0".to_string(), Some(CTy::I32))
             }
         }
+    }
+
+    fn gen_path_expr(&mut self, e: &Expr, expected: Option<&CTy>) -> (String, Option<CTy>) {
+        let ExprKind::Path(p) = &e.kind else {
+            return ("0".into(), None);
+        };
+        if p.len() == 1 {
+            let name = &p[0];
+            if let Some((x, t)) = self.cap_map.get(name) {
+                return (x.clone(), Some(t.clone()));
+            }
+            if let Some(t) = self.env.get(name).cloned() {
+                if self.in_defer_body && !self.taking_addr {
+                    // ③ §5.1 发射期观测：defer 体里按值读到的局部量
+                    // （取址的立即操作数不算按值读，与 unwind_reads 同口径）
+                    self.seen_byval.insert(name.clone());
+                }
+                let x = self
+                    .var_expr
+                    .get(name)
+                    .cloned()
+                    .unwrap_or_else(|| format!("v_{name}"));
+                return (x, Some(t));
+            }
+            // FFI 阶段 4：`null` 空指针字面量
+            if name == "null" && !self.fns.contains_key(name) && !self.externs.contains_key(name) {
+                let t = match expected {
+                    Some(t @ CTy::Ptr(_)) => t.clone(),
+                    _ => CTy::Ptr(Box::new(CTy::Unit)),
+                };
+                return ("((void *)0)".into(), Some(t));
+            }
+            // extern fn 是静态符号绑定，不作为一等函数值传递（FFI 稿 §5.2）
+            if self.externs.contains_key(name) {
+                self.err(
+                "LX0321",
+                format!(
+                    "`extern fn {name}` 不能作为函数值传递（FFI 稿 §5.2：静态符号绑定，不做闭包）"
+                ),
+                e.span,
+            );
+                return ("0".into(), Some(CTy::I32));
+            }
+            // 函数名作为值：闭包的值表示是 `lx_closure`，所以这里直接包成
+            // 带 `void* env` 的 thunk（`fn_closure_thunk`），不能把裸函数指针
+            // `lx_<name>` 当结构体赋值——`let f = twice` 会生成
+            // `lx_closure v_f = lx_twice;` 被 cc 拒绝。
+            // 直接调用不走这里（`call()` 先认函数名），所以不会多包一层。
+            if let Some(sig) = self.fns.get(name) {
+                let t = CTy::Closure {
+                    params: sig.params.clone(),
+                    ret: Box::new(sig.ret.clone()),
+                };
+                let lit = self.fn_closure_thunk(name).unwrap_or_else(|| {
+                    format!("((lx_closure){{ .fn = (void*)&lx_{name}, .env = NULL }})")
+                });
+                return (lit, Some(t));
+            }
+            // 泛型函数作值：需要上下文给出具体 `fn(...)` 类型（显式标注，
+            // 或 sema 从调用点反推后补上的 `let` 标注），按它单态化出实例再包 thunk。
+            if self.generic_fns.contains_key(name) {
+                if let Some(CTy::Closure { params, ret }) = expected.cloned() {
+                    if let Some(cname) =
+                        self.instantiate_generic_fn_value(name, &params, &ret, e.span)
+                    {
+                        let t = CTy::Closure {
+                            params,
+                            ret: ret.clone(),
+                        };
+                        let lit = self.fn_closure_thunk(&cname).unwrap_or_else(|| {
+                            format!("((lx_closure){{ .fn = (void*)&lx_{cname}, .env = NULL }})")
+                        });
+                        return (lit, Some(t));
+                    }
+                    return ("0".into(), None);
+                }
+                self.err(
+                "LX0252",
+                format!(
+                    "无法推断泛型函数 `{name}` 作值时的类型实参，请标注变量类型（如 `let f: fn(i64): i64 = {name}`）"
+                ),
+                e.span,
+            );
+                return ("0".into(), None);
+            }
+            (format!("v_{name}"), None)
+        } else if p.len() == 2 {
+            if let Some(g) = self.generic_enums.get(&p[0]).cloned() {
+                if let Some(v) = g.variants.iter().find(|v| v.name == p[1]) {
+                    if matches!(v.fields, VariantFields::Unit) {
+                        if let Some(CTy::Named(cname)) = expected {
+                            if let Some(def) = self.enums.get(cname).cloned() {
+                                if let Some(idx) = def.variants.iter().position(|d| d.name == p[1])
+                                {
+                                    return (
+                                        format!("(({cname}){{ .tag = {idx} }})"),
+                                        Some(CTy::Named(cname.clone())),
+                                    );
+                                }
+                            }
+                        }
+                        self.err(
+                            "LX0250",
+                            format!(
+                                "泛型 enum 的无载荷变体 `{}::{}` 需要类型标注才能确定实参",
+                                p[0], p[1]
+                            ),
+                            e.span,
+                        );
+                        return ("0".into(), Some(CTy::I32));
+                    }
+                    self.err("LX0250", format!("变体 `{}` 需要构造参数", v.name), e.span);
+                    return ("0".into(), Some(CTy::I32));
+                }
+            }
+            if let Some((ename, idx, vdef)) = self.variant_def(p) {
+                if vdef.tuple.is_empty() && vdef.named.is_empty() {
+                    return (
+                        format!("(({ename}){{ .tag = {idx} }})"),
+                        Some(CTy::Named(ename)),
+                    );
+                }
+                self.err(
+                    "LX0250",
+                    format!("变体 `{}` 需要构造参数", vdef.name),
+                    e.span,
+                );
+            }
+            ("0".into(), Some(CTy::I32))
+        } else {
+            self.err("LX0250", "代码生成暂不支持该表达式", e.span);
+            ("0".to_string(), Some(CTy::I32))
+        }
+    }
+
+    fn gen_unary_expr(&mut self, e: &Expr, expected: Option<&CTy>) -> (String, Option<CTy>) {
+        let ExprKind::Unary { op, expr } = &e.kind else {
+            return ("0".into(), None);
+        };
+        // `-`/`!` 的结果类型跟着操作数走，期望类型得传下去：否则
+        // `let t: (u8, i16) = (7, -2)` 里的 `-2` 会被报成 i32，元组名就对不上
+        let pass = match op {
+            UnOp::Neg | UnOp::Not => expected.cloned(),
+            UnOp::Ref | UnOp::RefMut => {
+                let want_mut = matches!(op, UnOp::RefMut);
+                match expected {
+                    Some(CTy::Ref(inner, mutable))
+                        if *mutable == want_mut
+                            && matches!(
+                                &**inner,
+                                CTy::Named(n) if n == "core__json__Json"
+                            ) =>
+                    {
+                        Some((**inner).clone())
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        // 取址的立即操作数不是按值读：打标记让 Path 分支别记 seen_byval
+        // （与 `unwind_reads` 对 `&x` / `&mut x` 的判定同口径）。
+        let takes_addr =
+            matches!(op, UnOp::Ref | UnOp::RefMut) && matches!(expr.kind, ExprKind::Path(_));
+        let saved_taking = self.taking_addr;
+        if takes_addr {
+            self.taking_addr = true;
+        }
+        let (x, t) = self.expr_expect(expr, pass);
+        self.taking_addr = saved_taking;
+        match op {
+            // 窄类型的 `-` 也要截断：`-(-128i8)` 在 C 里是 int 的 128
+            UnOp::Neg => match &t {
+                Some(nt) if nt.is_narrow_int() => (narrow_wrap(nt, &format!("-{x}")), t),
+                _ => (format!("(-{x})"), t),
+            },
+            UnOp::Not => (format!("(!{x})"), Some(CTy::Bool)),
+            UnOp::Ref | UnOp::RefMut
+                if matches!(&expr.kind, ExprKind::Slice { .. })
+                    || matches!(t, Some(CTy::Slice(_))) =>
+            {
+                (x, t)
+            }
+            UnOp::Ref | UnOp::RefMut => {
+                let inner = t.unwrap_or(CTy::I32);
+                let text = if is_place_expr(expr) {
+                    format!("(&{x})")
+                } else {
+                    // C 不能取临时值的地址（`&3` 非法）：包成 C99 复合
+                    // 字面量数组，再取首元素——生命周期到所在表达式结束，
+                    // 够一次借比较/一次调用用（SPEC-CORE「右值接收者」同款）
+                    let cty = inner.c();
+                    format!("(&(({cty}[]){{ {x} }})[0])")
+                };
+                (text, Some(CTy::Ref(Box::new(inner), *op == UnOp::RefMut)))
+            }
+            UnOp::Deref => {
+                let inner = t.map(|t| t.deref()).unwrap_or(CTy::I32);
+                (format!("(*{x})"), Some(inner))
+            }
+        }
+    }
+
+    fn gen_binary_expr(&mut self, e: &Expr) -> (String, Option<CTy>) {
+        let ExprKind::Binary { op, lhs, rhs } = &e.kind else {
+            return ("0".into(), None);
+        };
+        // 字面量跟随对面（与 sema 的 `num_pair` 同一口径）：`u8 + 1` 的 `1`
+        // 落成 `u8`，`1 + 2.5` 的 `1` 落成 `f64`。剩下两侧都是实值的情形
+        // 直接按共同类型落地。
+        let (la, ra) = (self.peek_ty(lhs), self.peek_ty(rhs));
+        let want = if is_bare_int_lit(lhs) && is_bare_int_lit(rhs) {
+            Some(CTy::I32)
+        } else if is_bare_int_lit(rhs) {
+            la.clone().filter(|t| t.is_num())
+        } else if is_bare_int_lit(lhs) {
+            ra.clone().filter(|t| t.is_num())
+        } else {
+            match (&la, &ra) {
+                (Some(a), Some(b)) => promote_cty(a, b),
+                _ => None,
+            }
+        };
+        let (l, lt) = self.expr_expect(lhs, want.clone());
+        let (r, rt) = self.expr_expect(rhs, want);
+        // `impl Ord for P {}`：`a < b` 落成三次态比较。C 不能直接比结构体，
+        // 而操作数可能是临时值（调用返回值、下标访问），先落到临时变量再取地址。
+        if let (Some(CTy::Named(n)), Some(rt)) = (&lt, &rt) {
+            if rt == &CTy::Named(n.clone()) && self.ord_types.contains(n) {
+                let rel = match op {
+                    BinOp::Lt => "< 0",
+                    BinOp::Le => "<= 0",
+                    BinOp::Gt => "> 0",
+                    BinOp::Ge => ">= 0",
+                    BinOp::Eq => "== 0",
+                    BinOp::Ne => "!= 0",
+                    _ => "",
+                };
+                if !rel.is_empty() {
+                    let id = self.block_id;
+                    self.block_id += 1;
+                    let ta = format!("_oa{id}");
+                    let tb = format!("_ob{id}");
+                    let c = lt.clone().unwrap().c();
+                    return (
+                        format!(
+                            "__extension__ ({{ {c} {ta} = {l}; {c} {tb} = {r}; (lx_ord_{n}(&{ta}, &{tb}) {rel}); }})"
+                        ),
+                        Some(CTy::Bool),
+                    );
+                }
+            }
+            // 派生的 `impl Eq for P { fn eq(&self, other: &P): bool }`：
+            // `==` / `!=` 直接调生成的 `P_eq`（C 不能对结构体用 `==`）。
+            if matches!(rt, CTy::Named(m) if m == n)
+                && !self.ord_types.contains(n)
+                && matches!(op, BinOp::Eq | BinOp::Ne)
+            {
+                if let Some(sig) = self.methods.get(&(n.clone(), "eq".to_string())).cloned() {
+                    let id = self.block_id;
+                    self.block_id += 1;
+                    let ta = format!("_ea{id}");
+                    let tb = format!("_eb{id}");
+                    let c = CTy::Named(n.clone()).c();
+                    let a_arg = if matches!(sig.self_kind, SelfKind::Value) {
+                        ta.clone()
+                    } else {
+                        format!("&{ta}")
+                    };
+                    let b_arg = match sig.params.first() {
+                        Some(CTy::Ref(..)) => format!("&{tb}"),
+                        Some(want) => coerce(&Some(CTy::Named(n.clone())), want, tb.clone()),
+                        None => tb.clone(),
+                    };
+                    let call = format!("{n}_eq({a_arg}, {b_arg})");
+                    let cmp = if matches!(op, BinOp::Ne) {
+                        format!("!{call}")
+                    } else {
+                        call
+                    };
+                    return (
+                        format!("__extension__ ({{ {c} {ta} = {l}; {c} {tb} = {r}; {cmp}; }})"),
+                        Some(CTy::Bool),
+                    );
+                }
+            }
+        }
+        let o = match op {
+            BinOp::Add => "+",
+            BinOp::Sub => "-",
+            BinOp::Mul => "*",
+            BinOp::Div => "/",
+            BinOp::Rem => "%",
+            BinOp::And => "&&",
+            BinOp::Or => "||",
+            BinOp::Eq => "==",
+            BinOp::Ne => "!=",
+            BinOp::Lt => "<",
+            BinOp::Le => "<=",
+            BinOp::Gt => ">",
+            BinOp::Ge => ">=",
+            BinOp::BitAnd => "&",
+            BinOp::BitOr => "|",
+            BinOp::BitXor => "^",
+            BinOp::Shl => "<<",
+            BinOp::Shr => ">>",
+        };
+        let cmp = matches!(
+            op,
+            BinOp::Eq
+                | BinOp::Ne
+                | BinOp::Lt
+                | BinOp::Le
+                | BinOp::Gt
+                | BinOp::Ge
+                | BinOp::And
+                | BinOp::Or
+        );
+        if lt == Some(CTy::Str) && rt == Some(CTy::Str) {
+            return match op {
+                BinOp::Add => (format!("lx_str_concat({l}, {r})"), Some(CTy::Str)),
+                BinOp::Eq => (format!("lx_str_eq({l}, {r})"), Some(CTy::Bool)),
+                BinOp::Ne => (format!("(!lx_str_eq({l}, {r}))"), Some(CTy::Bool)),
+                BinOp::Lt => (format!("(lx_str_cmp({l}, {r}) < 0)"), Some(CTy::Bool)),
+                BinOp::Le => (format!("(lx_str_cmp({l}, {r}) <= 0)"), Some(CTy::Bool)),
+                BinOp::Gt => (format!("(lx_str_cmp({l}, {r}) > 0)"), Some(CTy::Bool)),
+                BinOp::Ge => (format!("(lx_str_cmp({l}, {r}) >= 0)"), Some(CTy::Bool)),
+                _ => {
+                    self.err("LX0251", "字符串只支持 `+` 拼接与比较", e.span);
+                    ("0".into(), Some(CTy::Bool))
+                }
+            };
+        }
+        // 浮点取模：C 的 `%` 只接受整数，f64 走 libm 的 `fmod`
+        //（`math.h` 已在前导引入，`-lm` 在链接期无条件补）。结果符号跟随被除数。
+        if matches!(op, BinOp::Rem) && (lt == Some(CTy::F64) || rt == Some(CTy::F64)) {
+            return (format!("fmod({l}, {r})"), Some(CTy::F64));
+        }
+        let t = if cmp {
+            Some(CTy::Bool)
+        } else {
+            match (&lt, &rt) {
+                (Some(a), Some(b)) if a.is_num() && b.is_num() => {
+                    // 与 sema 的 `promote_numeric` 同一张表（SPEC §12）。
+                    // 兜底只服务「字面量在 C 侧落成 `int`」这种两侧符号不同的
+                    // 情形（`u8 + (-1)`），sema 已把它算成同型，这里按窄侧收敛。
+                    promote_cty(a, b).or_else(|| {
+                        if let Some(w) = wide_int_union(a, b) {
+                            Some(w)
+                        } else if a.is_narrow_int() {
+                            Some(a.clone())
+                        } else if b.is_narrow_int() {
+                            Some(b.clone())
+                        } else {
+                            Some(CTy::I32)
+                        }
+                    })
+                }
+                _ => lt.clone().or(rt.clone()),
+            }
+        };
+        // 窄宽度的结果回落到本类型：C 里整型提升会把 `u8 + u8` 算成 int，
+        // 不截断就等于没有宽度（改前 `200u8 + 200u8` 打成 400）。
+        match &t {
+            Some(nt) if !cmp && nt.is_narrow_int() => {
+                let raw = format!("{l} {o} {r}");
+                (narrow_wrap(nt, &raw), t)
+            }
+            _ => (format!("({l} {o} {r})"), t),
+        }
+    }
+
+    fn gen_cast_expr(&mut self, e: &Expr) -> (String, Option<CTy>) {
+        let ExprKind::Cast { expr, ty } = &e.kind else {
+            return ("0".into(), None);
+        };
+        let (x, xt) = self.expr(expr);
+        let target = self.cty_of(ty);
+        let from_ptr = matches!(xt, Some(CTy::Ptr(_)));
+        match target {
+            // Ptr<T> 目标统一落成 `void*`（从整数或另一个 Ptr 转）
+            Some(t @ CTy::Ptr(_)) => {
+                if from_ptr {
+                    (format!("((void *)({}))", x), Some(t))
+                } else {
+                    (format!("((void *)(uintptr_t)({}))", x), Some(t))
+                }
+            }
+            // Ptr<T> 源转整数：先经 uintptr_t 再截到目标宽度
+            Some(t) if t.is_int() && from_ptr => {
+                (format!("(({})(uintptr_t)({}))", t.c(), x), Some(t))
+            }
+            // 整数目标收窄走掩码（`-1 as u8` 必须是 255，而不是看编译器心情）
+            Some(t) if t.is_int() => (int_cast(&t, &x), Some(t)),
+            // `char` 在 C 里就是一字节整数，`u32 as char` / `'A' as u32` 直接强转
+            Some(t) if t.is_num() || matches!(t, CTy::Char) => {
+                (format!("(({}){})", t.c(), x), Some(t))
+            }
+            _ => {
+                self.err("LX0251", "代码生成暂不支持该类型转换", e.span);
+                (x, None)
+            }
+        }
+    }
+
+    fn gen_field_expr(&mut self, e: &Expr) -> (String, Option<CTy>) {
+        let ExprKind::Field { base, name } = &e.kind else {
+            return ("0".into(), None);
+        };
+        let (b, bt) = self.expr(base);
+        let Some(bt) = bt else {
+            self.err("LX0251", "代码生成无法推断字段访问的类型", e.span);
+            return (format!("{b}.{name}"), None);
+        };
+        let ft = self.field_of(&bt, name);
+        if ft.is_none() {
+            self.err("LX0251", format!("代码生成找不到字段 `{name}`"), e.span);
+        }
+        let arrow = matches!(bt, CTy::Ref(..));
+        let fname = match bt.deref() {
+            CTy::Tuple(_) => format!("f{name}"),
+            _ => name.clone(),
+        };
+        (format!("{b}{}{fname}", if arrow { "->" } else { "." }), ft)
+    }
+
+    fn gen_slice_expr(&mut self, e: &Expr) -> (String, Option<CTy>) {
+        let ExprKind::Slice {
+            base,
+            lo,
+            hi,
+            inclusive,
+        } = &e.kind
+        else {
+            return ("0".into(), None);
+        };
+        let (b, bt) = self.expr(base);
+        // 基址是引用（`&self` 容器接收者里的 `self[..]`、`&v[..]`）时先解一层，
+        // 否则 `Ref(Vec)` / `Ref(Str)` 落不到下面任何一个分支
+        let by_ref = matches!(&bt, Some(CTy::Ref(..)));
+        let b = if by_ref { format!("(*{b})") } else { b };
+        let bt = bt.map(|t| t.deref());
+        if bt == Some(CTy::Str) {
+            let id = self.block_id;
+            self.block_id += 1;
+            let tmp = format!("_ss{id}");
+            let lo_s = match lo {
+                Some(x) => self.expr(x).0,
+                None => "0".into(),
+            };
+            let hi_s = match hi {
+                Some(x) => {
+                    let h = self.expr(x).0;
+                    if *inclusive {
+                        format!("(({h}) + 1)")
+                    } else {
+                        h
+                    }
+                }
+                None => format!("{tmp}.len"),
+            };
+            return (
+                format!(
+                    "__extension__ ({{ lx_str {tmp} = {b}; lx_str_slice({tmp}, (int64_t)({lo_s}), (int64_t)({hi_s})); }})"
+                ),
+                Some(CTy::Str),
+            );
+        }
+        let (data, n, et) = match bt {
+            Some(CTy::Array(elem, Some(n))) => (format!("(void*)({b})"), n.to_string(), *elem),
+            Some(CTy::Vec(elem)) => (format!("({b}).data"), format!("({b}).len"), *elem),
+            Some(CTy::Slice(elem)) => (format!("({b}).data"), format!("({b}).len"), *elem),
+            _ => {
+                self.err("LX0251", "代码生成只支持对数组或 Vec 取切片", e.span);
+                ("NULL".into(), "0".into(), CTy::I32)
+            }
+        };
+        let name = self.ensure_slice(&et);
+        let lo_s = match lo {
+            Some(x) => self.expr(x).0,
+            None => "0".into(),
+        };
+        let hi_s = match hi {
+            Some(x) => {
+                let h = self.expr(x).0;
+                if *inclusive {
+                    format!("(({h}) + 1)")
+                } else {
+                    h
+                }
+            }
+            None => n.clone(),
+        };
+        return (
+            format!("{name}_range({data}, {n}, (int64_t)({lo_s}), (int64_t)({hi_s}))"),
+            Some(CTy::Slice(Box::new(et))),
+        );
+    }
+
+    fn gen_try_expr(&mut self, e: &Expr) -> (String, Option<CTy>) {
+        let ExprKind::Try(inner) = &e.kind else {
+            return ("0".into(), None);
+        };
+        let (x, xt) = self.expr(inner);
+        let Some(CTy::Named(oname)) = xt.clone() else {
+            self.err("LX0250", "`?` 的操作数不是 Option 或 Result", e.span);
+            return ("0".into(), Some(CTy::I32));
+        };
+        let Some(args) = self.inst_args.get(&oname).cloned() else {
+            self.err(
+                "LX0250",
+                format!("`?` 无法解析 `{oname}` 的类型实参"),
+                e.span,
+            );
+            return ("0".into(), Some(CTy::I32));
+        };
+        let base = self.inst_base.get(&oname).cloned().unwrap_or_default();
+        let elem = args.first().cloned().unwrap_or(CTy::I32);
+        // 用 `fn_ret` 而不是 `ret`：循环体/块生成时 `ret` 会被临时置成
+        // Unit（表示块不产出值），但 `?` 提前返回的出口始终是所在函数（§4.2）
+        let CTy::Named(rname) = self.fn_ret.clone() else {
+            self.err("LX0250", "`?` 只能用于返回 Option 或 Result 的函数", e.span);
+            return ("0".into(), Some(elem));
+        };
+        let id = self.block_id;
+        self.block_id += 1;
+        let tmp = format!("_try{id}");
+        if base == "Option" {
+            let def = self.enums.get(&oname).cloned();
+            let some = def
+                .as_ref()
+                .and_then(|d| d.variants.iter().position(|v| v.name == "Some"))
+                .unwrap_or(0);
+            let rdef = self.enums.get(&rname).cloned();
+            let rnone = rdef
+                .as_ref()
+                .and_then(|d| d.variants.iter().position(|v| v.name == "None"))
+                .unwrap_or(1);
+            // `?` 提前返回同样是函数出口，必须先跑已登记的 defer，再按 §4.2
+            // 逆序释放已初始化的局部量（含形参），最后才把 Err 交回去
+            let mut dsp = String::new();
+            self.cancel_groups_on_exit(&mut dsp);
+            // `?` 早退是错误退出路径：`errdefer` 与 `defer` 都要跑
+            //（错误路径设计稿 §5.2）
+            self.append_defers_with_error(0, &mut dsp);
+            self.append_cleanups(0, &mut dsp);
+            // `?` 提前返回同样是一次函数出口：帧链必须弹净。只跑 defer/
+            // cleanup 就跳走会把降落垫留在链上——阶段 1 起还会连带 arena
+            // 水位一起漏（每走一次早退漏一层）。
+            self.restore_unwind_to(0, &mut dsp);
+            if self.has_payload() {
+                let _ = writeln!(dsp, "{}lx_frame_retire_flush();", self.indent());
+            }
+            let dsp = format!("{} LX_RETHROW_IF_PANICKING();", dsp.replace('\n', " "));
+            // `()` 载荷没有数据，取占位 0，避免生成 `void` 表达式
+            let val = if elem == CTy::Unit {
+                "0".to_string()
+            } else {
+                format!("{tmp}.u.Some.f0")
+            };
+            return (
+                format!(
+                    "__extension__ ({{ {oname} {tmp} = {x}; if ({tmp}.tag != {some}) {{ {dsp} return (({rname}){{ .tag = {rnone} }}); }} {val}; }})"
+                ),
+                Some(elem),
+            );
+        }
+        if base == "Result" {
+            let def = self.enums.get(&oname).cloned();
+            let ok = def
+                .as_ref()
+                .and_then(|d| d.variants.iter().position(|v| v.name == "Ok"))
+                .unwrap_or(0);
+            let rbase = self.inst_base.get(&rname).cloned().unwrap_or_default();
+            if rbase != "Result" {
+                self.err("LX0250", "`?` 只能用于返回 Result 的函数", e.span);
+                return ("0".into(), Some(elem));
+            }
+            let rdef = self.enums.get(&rname).cloned();
+            let rerr = rdef
+                .as_ref()
+                .and_then(|d| d.variants.iter().position(|v| v.name == "Err"))
+                .unwrap_or(1);
+            // 设计稿 §5.3：错误值必须先构造好并挂 GC 根，再跑清理——
+            // `errdefer`/析构里若引用块内变量，清理先跑会把值释放掉。
+            let ret_tmp = format!("_rtry{id}");
+            let mut dsp = String::new();
+            let ind = self.indent();
+            let _ = writeln!(dsp, "{ind}{rname} {ret_tmp};");
+            let _ = writeln!(dsp, "{ind}{ret_tmp}.tag = {rerr};");
+            let _ = writeln!(
+                dsp,
+                "{ind}memcpy(&{ret_tmp}.u.Err, &{tmp}.u.Err, sizeof {ret_tmp}.u.Err);"
+            );
+            self.gc_root(&mut dsp, &CTy::Named(rname.clone()), &ret_tmp);
+            self.cancel_groups_on_exit(&mut dsp);
+            self.append_defers_with_error(0, &mut dsp);
+            self.append_cleanups(0, &mut dsp);
+            // `?` 提前返回同样是一次函数出口：帧链必须弹净。只跑 defer/
+            // cleanup 就跳走会把降落垫留在链上——阶段 1 起还会连带 arena
+            // 水位一起漏（每走一次早退漏一层）。
+            self.restore_unwind_to(0, &mut dsp);
+            if self.has_payload() {
+                let _ = writeln!(dsp, "{}lx_frame_retire_flush();", self.indent());
+            }
+            let dsp = format!("{} LX_RETHROW_IF_PANICKING();", dsp.replace('\n', " "));
+            let val = if elem == CTy::Unit {
+                "0".to_string()
+            } else {
+                format!("{tmp}.u.Ok.f0")
+            };
+            // 错误载荷只搬 `.Err` 那一支：`u` 是覆盖所有变体的共用
+            // 联合，成功类型不同（`Result<(), E>` 的 `?` 用在返回
+            // `Result<T, E>` 的函数里）时两边 Ok 载荷布局不一致，
+            // 整体拷贝 `u` 会让 C 报 incompatible type；错误类型按
+            // §6.8.9 必须一致，所以 `.Err` 的结构是同一份，用 `memcpy`
+            // 搬它避开变体名/字段名差异。
+            return (
+                format!(
+                    "__extension__ ({{ {oname} {tmp} = {x}; if ({tmp}.tag != {ok}) {{ {dsp} return {ret_tmp}; }} {val}; }})"
+                ),
+                Some(elem),
+            );
+        }
+        self.err("LX0250", format!("`?` 不支持 `{oname}` 这个类型"), e.span);
+        return ("0".into(), Some(elem));
+    }
+
+    fn gen_index_expr(&mut self, e: &Expr) -> (String, Option<CTy>) {
+        let ExprKind::Index { base, index } = &e.kind else {
+            return ("0".into(), None);
+        };
+        let (b, bt) = self.expr(base);
+        // `&self` 收到的下标基址是指针（容器 impl 的指针接收者、`&v[i]` 之类），
+        // 先解一层引用，下面的分支才认得它是数组/切片/Vec/str
+        let by_ref = matches!(&bt, Some(CTy::Ref(..)));
+        let b = if by_ref { format!("(*{b})") } else { b };
+        let (i, ity) = self.expr(index);
+        let et = match bt.map(|t| t.deref()) {
+            Some(CTy::Array(elem, _)) => Some(*elem),
+            Some(CTy::Slice(elem)) => {
+                let elem = *elem;
+                let sname = self.ensure_slice(&elem);
+                // 指向 `const` 的引用不能塞进非 const 的临时指针（-Wdiscarded-qualifiers）
+                let q = if by_ref { "const " } else { "" };
+                return (
+                    format!(
+                        "(*({{ {q}{sname} _s = ({b}); int64_t _i = (int64_t)({i}); {sname}_check(&_s, _i); &((({} *)_s.data)[_i]); }}))",
+                        elem.c()
+                    ),
+                    Some(elem),
+                );
+            }
+            Some(CTy::Vec(elem)) => {
+                let elem = *elem;
+                let vname = self.ensure_vec(&elem);
+                let q = if by_ref { "const " } else { "" };
+                return (
+                    format!(
+                        "(*({{ {q}{vname} _v = ({b}); int64_t _i = (int64_t)({i}); {vname}_check(&_v, _i); &((({} *)_v.data)[_i]); }}))",
+                        elem.c()
+                    ),
+                    Some(elem),
+                );
+            }
+            Some(CTy::Str) => {
+                let id = self.block_id;
+                self.block_id += 1;
+                let tmp = format!("_sid{id}");
+                return (
+                    format!(
+                        "__extension__ ({{ lx_str {tmp} = {b}; lx_str_at({tmp}, (int64_t)({i})); }})"
+                    ),
+                    Some(CTy::U8),
+                );
+            }
+            Some(CTy::Map(k, v)) => {
+                // `m[k]`：按键查表，把值**按值**拷出来（与 `Vec` 下标同口径）。
+                // 缺键走 panic 通道（`lx_panic_raise`）：能被 `catch` 接住，
+                // 也会照常跑 `defer`/`drop`。
+                let k = *k;
+                let v = *v;
+                let mname = self.ensure_map(&k, &v);
+                let kk = coerce(&ity, &k, i);
+                self.block_id += 1;
+                let id = self.block_id;
+                let f = format!("_mf{id}");
+                let slot = format!("_mi{id}");
+                let tmp = format!("_mv{id}");
+                let msg = "map 下标：键不存在（要可选值用 `get`，要默认值用 `get_or`）";
+                // 语句表达式的最后一条语句必须带分号，否则 GCC 解析不过
+                let val = if v == CTy::Unit {
+                    "lx_nothing();".to_string()
+                } else {
+                    format!("{} {tmp} = {tmp}m.vals[{slot}]; {tmp};", v.c())
+                };
+                return (
+                    format!(
+                        "__extension__ ({{ {mname} {tmp}m = {b}; int {f} = 0; \
+                         int64_t {slot} = {mname}_slot(&{tmp}m, {kk}, &{f}); \
+                         if (!{f}) lx_panic_raise((lx_str){{ \"{msg}\", \
+                         (int64_t)(sizeof(\"{msg}\") - 1) }}); {val} }})"
+                    ),
+                    Some(v),
+                );
+            }
+            Some(other) => {
+                let _ = other;
+                self.err("LX0251", "代码生成暂不支持该类型下标", e.span);
+                None
+            }
+            None => None,
+        };
+        (format!("{b}[{i}]"), et)
+    }
+
+    fn gen_array_expr(&mut self, e: &Expr, expected: Option<&CTy>) -> (String, Option<CTy>) {
+        let ExprKind::Array(items) = &e.kind else {
+            return ("0".into(), None);
+        };
+        // 期望类型给了元素类型就用它：`let a: [u8; 3] = [7, 8, 9]` 的元素要真落成
+        // `uint8_t`，否则 C 里 `(int32_t[3]){…}` 初始化 `uint8_t[3]` 直接编不过
+        let want = match expected {
+            Some(CTy::Array(elem, _)) => Some((**elem).clone()),
+            _ => None,
+        };
+        let mut ty = None;
+        let mut parts = Vec::new();
+        for it in items {
+            let (x, t) = self.expr_expect(it, want.clone());
+            let t = t.or_else(|| want.clone());
+            if ty.is_none() {
+                ty = t.clone();
+            }
+            parts.push((x, t));
+        }
+        let et = ty.clone().unwrap_or(CTy::I32);
+        let n = items.len();
+        let at = CTy::Array(Box::new(et.clone()), Some(n));
+        let body = parts
+            .iter()
+            .map(|(x, t)| coerce(t, &et, x.clone()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        (format!("(({}[{}]){{{}}})", et.c(), n, body), Some(at))
+    }
+
+    fn gen_tuple_expr(&mut self, e: &Expr, expected: Option<&CTy>) -> (String, Option<CTy>) {
+        let ExprKind::Tuple(items) = &e.kind else {
+            return ("0".into(), None);
+        };
+        // 空元组就是 unit
+        if items.is_empty() {
+            return ("0".into(), Some(CTy::Unit));
+        }
+        let mut parts = Vec::new();
+        let mut ts = Vec::new();
+        for it in items {
+            // 期望类型里对应的元素类型交给元素表达式，`(None, 0)` 这类才好推断
+            let want = match expected {
+                Some(CTy::Tuple(want_ts)) if want_ts.len() == items.len() => {
+                    Some(want_ts[ts.len()].clone())
+                }
+                _ => None,
+            };
+            let (x, t) = self.expr_expect(it, want.clone());
+            let t = t.or(want).unwrap_or(CTy::I32);
+            parts.push(x);
+            ts.push(t);
+        }
+        let name = self.ensure_tuple(&ts);
+        let body = parts
+            .iter()
+            .enumerate()
+            .map(|(i, x)| format!(".f{i} = {x}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        (format!("(({name}){{ {body} }})"), Some(CTy::Tuple(ts)))
+    }
+
+    fn gen_array_repeat_expr(&mut self, e: &Expr, expected: Option<&CTy>) -> (String, Option<CTy>) {
+        let ExprKind::ArrayRepeat { elem, count } = &e.kind else {
+            return ("0".into(), None);
+        };
+        let want = match expected {
+            Some(CTy::Array(e, _)) => Some((**e).clone()),
+            _ => None,
+        };
+        let (x, t) = self.expr_expect(elem, want.clone());
+        let t = t.or(want);
+        let (c, _) = self.expr(count);
+        let et = t.unwrap_or(CTy::I32);
+        let at = CTy::Array(Box::new(et.clone()), array_len(count));
+        (
+            format!(
+                "(({}[{}]){{[0 ... (int)(({}) - 1)] = {}}})",
+                et.c(),
+                c,
+                c,
+                x
+            ),
+            Some(at),
+        )
+    }
+
+    fn gen_struct_lit_expr(&mut self, e: &Expr, expected: Option<&CTy>) -> (String, Option<CTy>) {
+        let ExprKind::StructLit { path, fields, rest } = &e.kind else {
+            return ("0".into(), None);
+        };
+        let Some(name) = path.last().cloned() else {
+            self.err("LX0251", "空的结构体字面量路径", e.span);
+            return ("0".into(), None);
+        };
+        // 枚举变体不带类型参数，`..base` 无法保证同变体（sema 已拦，这里兜底）
+        if rest.is_some() && path.len() == 2 {
+            self.err("LX0226", "枚举变体的函数式更新暂不支持：请写全字段", e.span);
+            return ("0".into(), None);
+        }
+        // 枚举的具名字段变体构造：`Color::Rgb { r: 255, g: 0, b: 0 }`
+        if path.len() == 2 {
+            if let Some((_, idx, vdef)) = self.variant_def_in(&path[0], path) {
+                if !vdef.named.is_empty() {
+                    let mut parts = Vec::new();
+                    for (fname, fty) in &vdef.named {
+                        let Some(fi) = fields.iter().find(|f| &f.name == fname) else {
+                            self.err("LX0251", format!("缺少字段 `{fname}`"), e.span);
+                            continue;
+                        };
+                        let v = match &fi.value {
+                            Some(v) => {
+                                let (x, vt) = self.expr_expect(v, Some(fty.clone()));
+                                coerce(&vt, fty, x)
+                            }
+                            None => {
+                                let t = self.env.get(fname).cloned();
+                                let x = self
+                                    .var_expr
+                                    .get(fname)
+                                    .cloned()
+                                    .unwrap_or_else(|| format!("v_{fname}"));
+                                coerce(&t, fty, x)
+                            }
+                        };
+                        parts.push((fname.clone(), fty.clone(), v));
+                    }
+                    for fi in fields {
+                        if !vdef.named.iter().any(|(n, _)| n == &fi.name) {
+                            self.err(
+                                "LX0251",
+                                format!("变体 `{}` 没有字段 `{}`", vdef.name, fi.name),
+                                e.span,
+                            );
+                        }
+                    }
+                    let ctor = self.enum_ctor(&path[0], idx, &vdef.name, &parts);
+                    return (ctor, Some(CTy::Named(path[0].clone())));
+                }
+            }
+        }
+        // 函数式更新：结果类型就是基值的具体类型（sema 已校验两边同结构体），
+        // 泛型实参由基值定死，不必再从字段初值反推。
+        let rest_cn = match rest.as_ref().map(|r| self.peek_ty(r)) {
+            Some(Some(CTy::Named(cn))) => Some(cn),
+            _ => None,
+        };
+        // 期望类型已经给出具体实例（函数返回 `Pair<T>` 且 T 已替换）时直接用
+        let expected_cn = match expected {
+            Some(CTy::Named(cn)) if self.inst_base.get(cn).map(|b| b == &name).unwrap_or(false) => {
+                Some(cn.clone())
+            }
+            _ => None,
+        };
+        // 泛型 struct：按字段初值的类型推断实参，再生成/取回具体 typedef
+        let (cname, def) = if let Some(cn) = rest_cn {
+            match self.structs.get(&cn).cloned() {
+                Some(fields) => (cn, fields),
+                None => {
+                    self.err("LX0250", format!("未知的具体类型 `{cn}`"), e.span);
+                    return ("0".into(), None);
+                }
+            }
+        } else if let Some(cn) = expected_cn {
+            match self.structs.get(&cn).cloned() {
+                Some(fields) => (cn, fields),
+                None => {
+                    self.err("LX0250", format!("未知的具体类型 `{cn}`"), e.span);
+                    return ("0".into(), None);
+                }
+            }
+        } else if let Some(g) = self.generic_structs.get(&name).cloned() {
+            let gens: Vec<String> = g.generics.iter().map(|p| p.name.clone()).collect();
+            let mut map = HashMap::new();
+            for fi in fields {
+                let Some(decl) = g.fields.iter().find(|f| f.name == fi.name) else {
+                    continue;
+                };
+                let at = match &fi.value {
+                    Some(v) => self.peek_ty(v),
+                    None => self.env.get(&fi.name).cloned(),
+                };
+                if let Some(at) = at {
+                    self.unify_type(&decl.ty, &at, &gens, &mut map);
+                }
+            }
+            let mut args = Vec::new();
+            let mut ok = true;
+            for gn in &gens {
+                match map.get(gn) {
+                    Some(t) => args.push(t.clone()),
+                    None => {
+                        self.err(
+                            "LX0250",
+                            format!("无法从字段初值推断 `{name}` 的泛型实参 `{gn}`"),
+                            e.span,
+                        );
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if !ok {
+                return ("0".into(), Some(CTy::I32));
+            }
+            let Some(cn) = self.instantiate_struct(&name, &args) else {
+                return ("0".into(), Some(CTy::I32));
+            };
+            let d = self.structs.get(&cn).cloned().unwrap_or_default();
+            (cn, d)
+        } else {
+            // 预置库公开类型（`FfiError` → `core__ffi__FfiError`）按后缀唯一兜底
+            let resolved = self
+                .qualified_type_name(&name)
+                .unwrap_or_else(|| name.clone());
+            let Some(def) = self.structs.get(&resolved).cloned() else {
+                self.err(
+                    "LX0250",
+                    format!("代码生成暂不支持该构造（`{name}` 不是已知 struct）"),
+                    e.span,
+                );
+                return ("0".into(), Some(CTy::I32));
+            };
+            (resolved, def)
+        };
+        // (字段名, 值表达式, 是否是裸数组初始化器)
+        let mut parts: Vec<(String, String, bool)> = Vec::new();
+        for fi in fields {
+            let Some(fty) = def
+                .iter()
+                .find(|(f, _)| f == &fi.name)
+                .map(|(_, t)| t.clone())
+            else {
+                self.err(
+                    "LX0251",
+                    format!("代码生成找不到字段 `{}`", fi.name),
+                    e.span,
+                );
+                continue;
+            };
+            let mut is_arr = false;
+            let v = match &fi.value {
+                Some(v) => {
+                    if let (CTy::Array(elem, Some(n)), ExprKind::Array(items)) = (&fty, &v.kind) {
+                        is_arr = true;
+                        let mut elems = Vec::new();
+                        for item in items {
+                            let (x, vt) = self.expr(item);
+                            elems.push(coerce(&vt, elem, x));
+                        }
+                        if items.len() != *n {
+                            self.err(
+                                "LX0251",
+                                format!("数组字段 `{}` 需要 {n} 个元素", fi.name),
+                                v.span,
+                            );
+                        }
+                        format!("{{ {} }}", elems.join(", "))
+                    } else {
+                        let (x, vt) = self.expr_expect(v, Some(fty.clone()));
+                        coerce(&vt, &fty, x)
+                    }
+                }
+                None => {
+                    let t = self.env.get(&fi.name).cloned();
+                    let x = self
+                        .var_expr
+                        .get(&fi.name)
+                        .cloned()
+                        .unwrap_or_else(|| format!("v_{}", fi.name));
+                    coerce(&t, &fty, x)
+                }
+            };
+            parts.push((fi.name.clone(), v, is_arr));
+        }
+        // 函数式更新：先算显式字段（保持书写顺序），再算基值，最后补齐
+        // 没显式给出的字段。C 数组不可整体赋值，数组字段走 memcpy。
+        if let Some(r) = rest {
+            self.rest_seq += 1;
+            let id = self.rest_seq;
+            let mut src = format!("{cname} _r{id};");
+            for (fname, v, is_arr) in &parts {
+                if *is_arr {
+                    let et = def
+                        .iter()
+                        .find(|(f, _)| f == fname)
+                        .map(|(_, t)| match t {
+                            CTy::Array(e, _) => e.c(),
+                            _ => "int".to_string(),
+                        })
+                        .unwrap_or_else(|| "int".to_string());
+                    src.push_str(&format!(
+                        " {{ {et} _t{id}_{fname}[] = {v}; memcpy(_r{id}.{fname}, _t{id}_{fname}, sizeof(_r{id}.{fname})); }}"
+                    ));
+                } else {
+                    src.push_str(&format!(" _r{id}.{fname} = {v};"));
+                }
+            }
+            let (bx, _) = self.expr_expect(r, Some(CTy::Named(cname.clone())));
+            src.push_str(&format!(" {cname} _b{id} = {bx};"));
+            for (fname, fty) in &def {
+                if parts.iter().any(|(n, _, _)| n == fname) {
+                    continue;
+                }
+                if matches!(fty, CTy::Array(..)) {
+                    src.push_str(&format!(
+                        " memcpy(_r{id}.{fname}, _b{id}.{fname}, sizeof(_r{id}.{fname}));"
+                    ));
+                } else {
+                    src.push_str(&format!(" _r{id}.{fname} = _b{id}.{fname};"));
+                }
+            }
+            src.push_str(&format!(" _r{id}; }})"));
+            return (format!("__extension__ ({{ {src}"), Some(CTy::Named(cname)));
+        }
+        (
+            format!(
+                "(({cname}){{{}}})",
+                parts
+                    .iter()
+                    .map(|(n, v, _)| format!(".{n} = {v}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Some(CTy::Named(cname)),
+        )
+    }
+
+    fn gen_spawn_thread_expr(&mut self, e: &Expr) -> (String, Option<CTy>) {
+        let ExprKind::SpawnThread { body } = &e.kind else {
+            return ("0".into(), None);
+        };
+        // §17.4：先按普通闭包生成（提升 + env），再交给 lx_thread_spawn。
+        // 结果槽内联在句柄 GC 对象之后，等待方 memcpy 取回。
+        let (cc, ct) = self.expr(body);
+        let ret = match &ct {
+            Some(CTy::Closure { ret, .. }) => (**ret).clone(),
+            _ => CTy::Unit,
+        };
+        self.lambda_id += 1;
+        let id = self.lambda_id;
+        let name = format!("lx_thread_body_{id}");
+        let retc = ret.c();
+        let work = if ret == CTy::Unit {
+            "        ((void (*)(void *))_h->task.fn)(_h->task.env);\n".to_string()
+        } else {
+            format!(
+                "        {retc} _r = (({retc} (*)(void *))_h->task.fn)(_h->task.env);\n        memcpy(lx_thread_ret(_h), &_r, sizeof(_r));\n"
+            )
+        };
+        let body_src = format!(
+            "    lx_thread_handle *_h = (lx_thread_handle *)arg;\n    lx_gc_tls_init();\n    /* §10.4：本线程就是保护边界，闭包函数体的报告往这里汇 */\n    lx_cleanup_report *_lx_sink = lx_cleanup_sink;\n    lx_cleanup_sink = &_h->cleanup;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg;\n        lx_panicking = 0;\n    }}\n    pthread_mutex_lock(&_h->mtx);\n    _h->done = 1;\n    pthread_cond_broadcast(&_h->cv);\n    pthread_mutex_unlock(&_h->mtx);\n    lx_cleanup_sink = LX_RELOAD(_lx_sink);\n    lx_gc_thread_exit();\n    return 0;\n"
+        );
+        self.push_lambda(name.clone(), format!("void *{name}(void *arg)"), body_src);
+        let retsz = if ret == CTy::Unit {
+            "0".to_string()
+        } else {
+            format!("sizeof({retc})")
+        };
+        let code = format!(
+            "__extension__ ({{ lx_closure _st{id} = {cc}; lx_thread_handle *_h{id} = lx_thread_spawn(&_st{id}, {retsz}, &{name}); _h{id}; }})"
+        );
+        (code, Some(CTy::ThreadHandle(Box::new(ret))))
+    }
+
+    fn gen_spawn_expr(&mut self, e: &Expr) -> (String, Option<CTy>) {
+        let ExprKind::Spawn { body } = &e.kind else {
+            return ("0".into(), None);
+        };
+        // §17.3：spawn 提交到执行器工作队列（可被 work stealing）。
+        // 与 spawn_thread 同一条闭包管线（提升 + env），任务体包装不同：
+        // 工作线程已有 GC TLS，不重新 init；完成后归还组引用。
+        // M7：任务体含真挂起 await → 任务化——任务体编译为 poll
+        // 状态机闭包，包装改 poll 循环（Pending 让出 worker，waker
+        // 唤醒后重新入队，可被任意工作线程窃走恢复）。
+        let Some(gname) = self.task_groups.last().cloned() else {
+            self.err(
+                "LX0251",
+                "spawn 必须在 task_group 块内生成（sema 已拦，这里兜底）",
+                e.span,
+            );
+            return ("0".into(), None);
+        };
+        let ExprKind::Closure {
+            params: _,
+            ret: ann,
+            body: cb,
+        } = &body.kind
+        else {
+            self.err("LX0290", "`spawn` 的对象必须是表达式", e.span);
+            return ("0".into(), None);
+        };
+        let taskified = self.spawn_body_suspends(cb);
+        let (cc, ret) = if taskified {
+            let (lit, rty) = self.gen_spawn_taskified(cb, ann, e.span);
+            (lit, rty.unwrap_or(CTy::Unit))
+        } else {
+            let (cc, ct) = self.expr(body);
+            let ret = match &ct {
+                Some(CTy::Closure { ret, .. }) => (**ret).clone(),
+                _ => CTy::Unit,
+            };
+            (cc, ret)
+        };
+        self.lambda_id += 1;
+        let id = self.lambda_id;
+        let name = format!("lx_task_body_{id}");
+        let retc = ret.c();
+        let work = if taskified {
+            // 任务体状态机 poll 循环：Ready 走完成路径；Pending 让出
+            // worker（挂起登记持久根；已唤醒则立即重入队自己）
+            "        pthread_mutex_lock(&_h->mtx);\n        _h->queued = 0;\n        _h->suspended = 0;\n        lx_gc_root_remove(_h->tsm_env);\n        pthread_mutex_unlock(&_h->mtx);\n        int _pr;\n        for (;;) {\n            _pr = ((int (*)(void *, void *, void *))_h->task.fn)(_h->task.env, lx_task_ret(_h), (void *)_h);\n            if (_pr == 0) break;\n            pthread_mutex_lock(&_h->mtx);\n            if (_h->wake_pending) {\n                _h->wake_pending = 0;\n                _h->queued = 1;\n                lx_task_resubmit(_h);\n                pthread_mutex_unlock(&_h->mtx);\n                lx_unwind_top = _uf.prev;\n                lx_task_cur = _sc;\n                lx_task_group_cur = _sg;\n                return;\n            }\n            _h->suspended = 1;\n            lx_gc_root_add(_h->tsm_env);\n            pthread_mutex_unlock(&_h->mtx);\n            lx_unwind_top = _uf.prev;\n            lx_task_cur = _sc;\n            lx_task_group_cur = _sg;\n            return;\n        }\n".to_string()
+        } else if ret == CTy::Unit {
+            "        ((void (*)(void *))_h->task.fn)(_h->task.env);\n".to_string()
+        } else {
+            format!(
+                "        {retc} _r = (({retc} (*)(void *))_h->task.fn)(_h->task.env);\n        memcpy(lx_task_ret(_h), &_r, sizeof(_r));\n"
+            )
+        };
+        let body_src = if taskified {
+            format!(
+                "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    /* §10.4：本任务就是保护边界，函数体的报告往这里汇 */\n    lx_cleanup_report *_lx_sink = lx_cleanup_sink;\n    lx_cleanup_sink = &_h->cleanup;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg;\n        lx_panicking = 0;\n        lx_gc_root_remove(_h->tsm_env);\n    }}\n    /* 取消不算失败，只记到 TaskOutcome（§10.1） */\n    if (_h->cancelled) _h->cleanup.cancelled = 1;\n    lx_cleanup_sink = LX_RELOAD(_lx_sink);\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_task_group_task_done(_h);\n    lx_task_finish(_h);\n"
+            )
+        } else {
+            format!(
+                "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    /* §10.4：本任务就是保护边界，函数体的报告往这里汇 */\n    lx_cleanup_report *_lx_sink = lx_cleanup_sink;\n    lx_cleanup_sink = &_h->cleanup;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg;\n        lx_panicking = 0;\n    }}\n    /* 取消不算失败，只记到 TaskOutcome（§10.1） */\n    if (_h->cancelled) _h->cleanup.cancelled = 1;\n    lx_cleanup_sink = LX_RELOAD(_lx_sink);\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_task_group_task_done(_h);\n    lx_task_finish(_h);\n"
+            )
+        };
+        self.push_lambda(
+            name.clone(),
+            format!("void {name}(void *arg, lx_rt_task *self)"),
+            body_src,
+        );
+        let retsz = if ret == CTy::Unit {
+            "0".to_string()
+        } else {
+            format!("sizeof({retc})")
+        };
+        let tsm_set = if taskified {
+            format!("_h{id}->tsm_env = (void *)_st{id}.env; ")
+        } else {
+            String::new()
+        };
+        let code = format!(
+            "__extension__ ({{ lx_closure _st{id} = {cc}; lx_task_handle *_h{id} = lx_task_spawn(&_st{id}, {retsz}, &{name}, {gname}); {tsm_set}_h{id}; }})"
+        );
+        (code, Some(CTy::TaskHandle(Box::new(ret))))
+    }
+
+    fn gen_spawn_blocking_expr(&mut self, e: &Expr) -> (String, Option<CTy>) {
+        let ExprKind::SpawnBlocking { body } = &e.kind else {
+            return ("0".into(), None);
+        };
+        // §17.5：spawn_blocking 提交阻塞池（与工作池分离）。任务体包装
+        // 与 spawn 相同（TLS 上下文 + panic 捕获 + 完成通知）；组可以
+        // 为 NULL（块外调用不计 drain），组内则计入 pending。
+        let gname = self
+            .task_groups
+            .last()
+            .cloned()
+            .unwrap_or_else(|| "(lx_task_group *)0".into());
+        // M9（§17.5）：任务体含真挂起 await 时同样任务化——阻塞池
+        // worker 在挂起点让出线程，waker 唤醒后经 lx_task_resubmit
+        // 回到阻塞池续跑，不落到工作池上（池隔离在恢复路径也成立）。
+        let (cc, ret, taskified) = match &body.kind {
+            ExprKind::Closure {
+                ret: ann, body: cb, ..
+            } if self.spawn_body_suspends(cb) => {
+                let (lit, rty) = self.gen_spawn_taskified(cb, ann, e.span);
+                (lit, rty.unwrap_or(CTy::Unit), true)
+            }
+            _ => {
+                let (cc, ct) = self.expr(body);
+                let ret = match &ct {
+                    Some(CTy::Closure { ret, .. }) => (**ret).clone(),
+                    _ => CTy::Unit,
+                };
+                (cc, ret, false)
+            }
+        };
+        self.lambda_id += 1;
+        let id = self.lambda_id;
+        let name = format!("lx_task_body_{id}");
+        let retc = ret.c();
+        let work = if taskified {
+            /* 与 spawn 同一份 poll 循环：Pending 让出线程（登记持久根），
+            已唤醒则经 lx_task_resubmit 立即重入队（回到阻塞池） */
+            "        pthread_mutex_lock(&_h->mtx);\n        _h->queued = 0;\n        _h->suspended = 0;\n        lx_gc_root_remove(_h->tsm_env);\n        pthread_mutex_unlock(&_h->mtx);\n        int _pr;\n        for (;;) {\n            _pr = ((int (*)(void *, void *, void *))_h->task.fn)(_h->task.env, lx_task_ret(_h), (void *)_h);\n            if (_pr == 0) break;\n            pthread_mutex_lock(&_h->mtx);\n            if (_h->wake_pending) {\n                _h->wake_pending = 0;\n                _h->queued = 1;\n                lx_task_resubmit(_h);\n                pthread_mutex_unlock(&_h->mtx);\n                lx_unwind_top = _uf.prev;\n                lx_task_cur = _sc;\n                lx_task_group_cur = _sg;\n                return;\n            }\n            _h->suspended = 1;\n            lx_gc_root_add(_h->tsm_env);\n            pthread_mutex_unlock(&_h->mtx);\n            lx_unwind_top = _uf.prev;\n            lx_task_cur = _sc;\n            lx_task_group_cur = _sg;\n            return;\n        }\n".to_string()
+        } else if ret == CTy::Unit {
+            "        ((void (*)(void *))_h->task.fn)(_h->task.env);\n".to_string()
+        } else {
+            format!(
+                "        {retc} _r = (({retc} (*)(void *))_h->task.fn)(_h->task.env);\n        memcpy(lx_task_ret(_h), &_r, sizeof(_r));\n"
+            )
+        };
+        let body_src = format!(
+            "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    /* §10.4：本任务就是保护边界，函数体的报告往这里汇 */\n    lx_cleanup_report *_lx_sink = lx_cleanup_sink;\n    lx_cleanup_sink = &_h->cleanup;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg;\n        lx_panicking = 0;\n    }}\n    /* 取消不算失败，只记到 TaskOutcome（§10.1） */\n    if (_h->cancelled) _h->cleanup.cancelled = 1;\n    lx_cleanup_sink = LX_RELOAD(_lx_sink);\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_task_group_task_done(_h);\n    lx_task_finish(_h);\n"
+        );
+        self.push_lambda(
+            name.clone(),
+            format!("void {name}(void *arg, lx_rt_task *self)"),
+            body_src,
+        );
+        let retsz = if ret == CTy::Unit {
+            "0".to_string()
+        } else {
+            format!("sizeof({retc})")
+        };
+        let tsm_set = if taskified {
+            format!("_h{id}->tsm_env = (void *)_st{id}.env; ")
+        } else {
+            String::new()
+        };
+        let code = format!(
+            "__extension__ ({{ lx_closure _st{id} = {cc}; lx_task_handle *_h{id} = lx_task_spawn_blocking(&_st{id}, {retsz}, &{name}, {gname}); {tsm_set}_h{id}; }})"
+        );
+        (code, Some(CTy::TaskHandle(Box::new(ret))))
+    }
+
+    fn gen_task_group_expr(&mut self, e: &Expr, expected: Option<&CTy>) -> (String, Option<CTy>) {
+        let ExprKind::TaskGroup { body } = &e.kind else {
+            return ("0".into(), None);
+        };
+        // §16.6：task_group 块。组是 malloc 的引用计数结构（堆分配，
+        // 句柄逃逸出块时组仍存活）；块退出 drain——等待全部未完成
+        // 子任务完成再取块值。`return`/`break` 提前离开的路径经 defer
+        // 机制同样执行 drain（结构化并发）。
+        let gname = format!("_tg{}", self.block_id);
+        self.block_id += 1;
+        let site = self.site_label(e.span.start, "", "", "task-group");
+        self.defers.push(vec![DeferItem {
+            text: format!("lx_task_group_abort({gname});"),
+            site,
+            is_error: false,
+        }]);
+        self.task_groups.push(gname.clone());
+        // 块值要接住：gen_block_value 在 want=Some 时把值写入
+        // `m_blk{进入时的 block_id}` 变量，末尾再把这个变量交出去。
+        // Unit 不算值（`void m_blk` 不是合法 C）
+        let want = expected
+            .cloned()
+            .or_else(|| self.peek_block_tail(body))
+            .filter(|t| *t != CTy::Unit);
+        // 块值先落到组外层的临时变量：gen_block_value 内部声明的
+        // `m_blk{id}` 活在它自己的语句表达式里，组块外面取不到。
+        let tvar = format!("m_tg{}v", self.block_id);
+        let has_val = want.is_some();
+        let (bx, bt) = self.gen_block_value(body, want.clone(), e.span);
+        self.task_groups.pop();
+        let scope = self.defers.pop().unwrap_or_default();
+        let mut code = String::from("__extension__ ({\n");
+        let _ = writeln!(code, "    lx_task_group *{gname} = lx_task_group_new();");
+        let _ = writeln!(code, "    lx_task_group_enter({gname});");
+        let vty = bt
+            .clone()
+            .or_else(|| want.clone())
+            .filter(|t| *t != CTy::Unit);
+        match &vty {
+            Some(t) => {
+                let _ = writeln!(code, "    {} {tvar} = {bx};", t.c());
+            }
+            None => {
+                let _ = writeln!(code, "    {bx};");
+            }
+        }
+        // 正常路径：块值取完后 end（只 drain，不取消）。defer 栈已弹回，
+        // 这里手动发射（defer 机制只负责 return/break/`?` 等提前离开的路径）
+        let _ = scope; // 提前离开路径已由 defer 栈上的 abort 项负责
+        let _ = writeln!(
+            code,
+            "    {}",
+            Self::guard_call("_lx_rep", site, &format!("lx_task_group_end({gname});"))
+        );
+        if has_val && vty.is_some() {
+            let _ = writeln!(code, "    {tvar};");
+        }
+        code.push_str("})");
+        (code, vty)
+    }
+
+    fn gen_await_expr(&mut self, e: &Expr) -> (String, Option<CTy>) {
+        let ExprKind::Await { base } = &e.kind else {
+            return ("0".into(), None);
+        };
+        let (bc, bt) = self.expr(base);
+        match bt {
+            Some(CTy::ThreadHandle(inner)) => {
+                let code = if *inner == CTy::Unit {
+                    format!("((void)lx_thread_wait({bc}))")
+                } else {
+                    let ic = inner.c();
+                    format!(
+                        "__extension__ ({{ void *_r{0} = lx_thread_wait({bc}); {ic} _v{0}; memcpy(&_v{0}, _r{0}, sizeof(_v{0})); _v{0}; }})",
+                        self.block_id
+                    )
+                };
+                if *inner != CTy::Unit {
+                    self.block_id += 1;
+                }
+                (code, Some((*inner).clone()))
+            }
+            Some(CTy::TaskHandle(inner)) => {
+                let code = if *inner == CTy::Unit {
+                    format!("((void)lx_task_wait({bc}))")
+                } else {
+                    let ic = inner.c();
+                    format!(
+                        "__extension__ ({{ void *_r{0} = lx_task_wait({bc}); {ic} _v{0}; memcpy(&_v{0}, _r{0}, sizeof(_v{0})); _v{0}; }})",
+                        self.block_id
+                    )
+                };
+                if *inner != CTy::Unit {
+                    self.block_id += 1;
+                }
+                (code, Some((*inner).clone()))
+            }
+            // §16.2：匿名 Future 的 await = 同步执行状态机到完成
+            //（决定 B 偏差）。结果槽内联在 lx_future 之后，trampoline
+            // 把结果写进 GC 内存，经 future 的根保持可达。
+            // M7：内层真挂起（poll 形态）不允许出现在表达式中间——
+            // 语句位置已由状态机切分（gen_sm_boundary）处理，能走到
+            // 这里的是传染漏判或 sema 漏拦，fail loud。
+            Some(CTy::Future(inner)) => {
+                if self.is_suspending_base(&base) {
+                    self.err(
+                        "LX0251",
+                        "真挂起的 `.await` 出现在非语句位置（传染漏判或检查遗漏）：M7 只支持语句级挂起点",
+                        e.span,
+                    );
+                    return ("0".into(), None);
+                }
+                let id = self.block_id;
+                self.block_id += 1;
+                let ret_ptr = format!("(void *)((char *)_fa{id} + sizeof(lx_future))");
+                let code = if *inner == CTy::Unit {
+                    format!(
+                        "__extension__ ({{ lx_future *_fa{id} = {bc}; _fa{id}->fn(_fa{id}->env, {ret_ptr}, (void *)0); (void)0; }})"
+                    )
+                } else {
+                    let retc = inner.c();
+                    format!(
+                        "__extension__ ({{ lx_future *_fa{id} = {bc}; {retc} _fr{id}; _fa{id}->fn(_fa{id}->env, {ret_ptr}, (void *)0); memcpy(&_fr{id}, (char *)_fa{id} + sizeof(lx_future), sizeof(_fr{id})); _fr{id}; }})"
+                    )
+                };
+                (code, Some((*inner).clone()))
+            }
+            _ => {
+                self.err(
+                    "LX0286",
+                    "`await` 只能用于 spawn_thread / spawn 的句柄或 async fn 的 Future",
+                    e.span,
+                );
+                ("0".into(), None)
+            }
+        }
+    }
+
+    fn gen_or_else_expr(&mut self, e: &Expr) -> (String, Option<CTy>) {
+        let ExprKind::OrElse { operand, block } = &e.kind else {
+            return ("0".into(), None);
+        };
+        // `expr or { … }` 零新增 codegen：按操作数类型展开成 `match`
+        // 再走既有路径（§6.2）。base 只能从实例化后的名义类型反推，
+        // 类型靠 peek_ty（不产出代码）。
+        let base = match self.peek_ty(operand) {
+            Some(CTy::Named(oname)) => match self.inst_base.get(&oname).cloned() {
+                Some(b) if b == "Result" => Some(OrBase::Result),
+                Some(b) if b == "Option" => Some(OrBase::Option),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(base) = base else {
+            self.err(
+                "LX0308",
+                "`or` 的左侧必须是 Result 或 Option（代码生成拿不到类型实参）",
+                e.span,
+            );
+            return ("0".into(), Some(CTy::I32));
+        };
+        // 值类型直接取操作数成功分支的载荷：兜底块里可能只有
+        // `return`/`break`（类型是 `!`），match 发射那一刻拿不到
+        // 结果类型，而声明侧（`let` 推断）要的就是这里的 T。
+        let vt = match self.peek_ty(operand) {
+            Some(CTy::Named(oname)) => self
+                .inst_args
+                .get(&oname)
+                .and_then(|a| a.first().cloned())
+                .unwrap_or(CTy::Unit),
+            _ => CTy::Unit,
+        };
+        let m = desugar_or((**operand).clone(), block.clone(), base, e.span);
+        let (code, _) = self.expr(&m);
+        return (code, Some(vt));
     }
 
     fn emit_assoc(
@@ -17340,1933 +17434,18 @@ static void __N___clear(__N__ *m) {
         span: Span,
         expected: Option<CTy>,
     ) -> (String, Option<CTy>) {
-        // 内建 `Vec::new()`
-        if let ExprKind::Path(p) = &callee.kind {
-            if p.len() == 2 && p[0] == "Vec" && p[1] == "new" {
-                if !args.is_empty() {
-                    self.err("LX0251", "`Vec::new` 不接受参数", span);
-                }
-                if let Some(CTy::Vec(elem)) = expected {
-                    let elem = *elem;
-                    let name = self.ensure_vec(&elem);
-                    return (format!("{name}_new()"), Some(CTy::Vec(Box::new(elem))));
-                }
-                self.err(
-                    "LX0252",
-                    "无法推断 `Vec::new()` 的元素类型，请标注变量类型",
-                    span,
-                );
-                return ("0".into(), Some(CTy::I32));
-            }
-            if p.len() == 2 && (p[0] == "Map" || p[0] == "Set") && p[1] == "new" {
-                if !args.is_empty() {
-                    self.err("LX0251", format!("`{}::new` 不接受参数", p[0]), span);
-                }
-                if let Some(CTy::Map(k, v)) = expected {
-                    let (k, v) = (*k, *v);
-                    let name = self.ensure_map(&k, &v);
-                    return (
-                        format!("{name}_new()"),
-                        Some(CTy::Map(Box::new(k), Box::new(v))),
-                    );
-                }
-                self.err(
-                    "LX0252",
-                    format!("无法推断 `{}::new()` 的类型，请标注变量类型", p[0]),
-                    span,
-                );
-                return ("0".into(), Some(CTy::I32));
-            }
-            // 内建 `str::from_chars(cs)`：码点序列编码回 UTF-8 串
-            if p.len() == 2 && p[0] == "str" && p[1] == "from_chars" {
-                if args.len() != 1 {
-                    self.err("LX0251", "`str::from_chars` 需要 1 个参数", span);
-                    return ("((lx_str){ \"\", 0 })".into(), Some(CTy::Str));
-                }
-                // 落临时变量：`x` 可能是函数调用，直接写两遍 `.data`/`.len` 会跑两次
-                let (x, xt) = self.expr(&args[0]);
-                let Some(vty) = xt.filter(|t| matches!(t, CTy::Vec(_))) else {
-                    self.err("LX0211", "`str::from_chars` 需要一个 `Vec<char>`", span);
-                    return ("((lx_str){ \"\", 0 })".into(), Some(CTy::Str));
-                };
-                let id = self.block_id;
-                self.block_id += 1;
-                let tmp = format!("_vc{id}");
-                return (
-                    format!(
-                        "__extension__ ({{ {} {tmp} = {x}; lx_str_from_cps({tmp}.data, {tmp}.len); }})",
-                        vty.c()
-                    ),
-                    Some(CTy::Str),
-                );
-            }
+        if let Some(r) = self.call_path_builtins(callee, args, span, expected.clone()) {
+            return r;
         }
-        if let ExprKind::Path(p) = &callee.kind {
-            if p.len() == 1 {
-                if let Some(CTy::Closure { params, ret }) = self.env.get(&p[0]).cloned() {
-                    let var = self
-                        .var_expr
-                        .get(&p[0])
-                        .cloned()
-                        .or_else(|| self.cap_map.get(&p[0]).map(|(x, _)| x.clone()))
-                        .unwrap_or_else(|| format!("v_{}", p[0]));
-                    let var = if var.starts_with("v_")
-                        && var[2..]
-                            .chars()
-                            .all(|c| c.is_ascii_alphanumeric() || c == '_')
-                    {
-                        var
-                    } else {
-                        format!("({var})")
-                    };
-                    let mut cast_params = vec!["void*".to_string()];
-                    for t in &params {
-                        cast_params.push(t.c());
-                    }
-                    // 外层括号：结果可能直接进 `if (…)` / `while (…)`
-                    let mut out = format!(
-                        "((({} (*)({})){var}.fn)({var}.env",
-                        ret.c(),
-                        cast_params.join(", "),
-                    );
-                    for (i, a) in args.iter().enumerate() {
-                        let (x, at) = self.expr(a);
-                        let want = params.get(i).cloned().unwrap_or(CTy::I32);
-                        out.push_str(", ");
-                        out.push_str(&coerce(&at, &want, x));
-                    }
-                    out.push_str("))");
-                    return (out, Some(*ret));
-                }
-            }
+        if let Some(r) = self.call_path_closure(callee, args) {
+            return r;
         }
-        // Type::func(args)：没有 self 的关联函数
-        if let ExprKind::Path(p) = &callee.kind {
-            if p.len() == 2 {
-                if let Some(sig) = self.methods.get(&(p[0].clone(), p[1].clone())).cloned() {
-                    if matches!(sig.self_kind, SelfKind::Static) {
-                        return self.emit_assoc(&p[0], &p[1], args, span);
-                    }
-                }
-                if let Some(prefix) = self.instantiate_generic_assoc(&p[0], &p[1], args, span) {
-                    return self.emit_assoc(&prefix, &p[1], args, span);
-                }
-            }
-        }
-        if let ExprKind::Path(p) = &callee.kind {
-            // 泛型 enum 变体构造：从载荷推断实参，先实例化再生成
-            if let Some(g) = self.generic_enums.get(&p[0]).cloned() {
-                if let Some(v) = g.variants.iter().find(|v| v.name == p[1]).cloned() {
-                    let VariantFields::Tuple(ts) = &v.fields else {
-                        self.err(
-                            "LX0250",
-                            format!("泛型 enum 的结构体变体 `{}` 暂不支持代码生成", v.name),
-                            span,
-                        );
-                        return ("0".into(), Some(CTy::I32));
-                    };
-                    let gens: Vec<String> = g.generics.iter().map(|gp| gp.name.clone()).collect();
-                    let arg_tys: Vec<Option<CTy>> = args.iter().map(|a| self.peek_ty(a)).collect();
-                    let mut map = HashMap::new();
-                    // 例如 `Result::Err("bad")` 的 `T` 只能由外层期望类型提供。
-                    if let Some(CTy::Named(en)) = expected {
-                        if self.inst_base.get(&en).map(|b| b == &p[0]).unwrap_or(false) {
-                            if let Some(ats) = self.inst_args.get(&en).cloned() {
-                                for (g, at) in gens.iter().zip(ats) {
-                                    map.entry(g.clone()).or_insert(at);
-                                }
-                            }
-                        }
-                    }
-                    for (t, at) in ts.iter().zip(arg_tys.iter()) {
-                        if let Some(at) = at {
-                            self.unify_type(t, at, &gens, &mut map);
-                        }
-                    }
-                    let mut ats = Vec::new();
-                    let mut missing = false;
-                    for gn in &gens {
-                        match map.get(gn) {
-                            Some(t) => ats.push(t.clone()),
-                            None => {
-                                self.err(
-                                    "LX0252",
-                                    format!("无法从变体载荷推断 `{}` 的泛型实参 `{gn}`", p[0]),
-                                    span,
-                                );
-                                missing = true;
-                                ats.push(CTy::I32);
-                            }
-                        }
-                    }
-                    if missing {
-                        return ("0".into(), Some(CTy::I32));
-                    }
-                    let Some(cname) = self.instantiate_enum(&p[0], &ats) else {
-                        return ("0".into(), Some(CTy::I32));
-                    };
-                    let def = self.enums[&cname].clone();
-                    let Some(idx) = def.variants.iter().position(|d| d.name == v.name) else {
-                        self.err("LX0251", "代码生成找不到该变体", span);
-                        return ("0".into(), Some(CTy::Named(cname)));
-                    };
-                    let vdef = def.variants[idx].clone();
-                    if vdef.tuple.len() != args.len() {
-                        self.err(
-                            "LX0251",
-                            format!(
-                                "变体 `{}` 需要 {} 个字段，实际 {}",
-                                vdef.name,
-                                vdef.tuple.len(),
-                                args.len()
-                            ),
-                            span,
-                        );
-                        return ("0".into(), Some(CTy::Named(cname)));
-                    }
-                    let mut inits = Vec::new();
-                    for (i, a) in args.iter().enumerate() {
-                        // 载荷字段类型作为期望类型，嵌套的无载荷变体（`Some(None)`）才能定位实参
-                        let fty = vdef.tuple[i].clone();
-                        let (x, at) = self.expr_expect(a, Some(fty.clone()));
-                        inits.push((format!("f{i}"), fty.clone(), coerce(&at, &fty, x)));
-                    }
-                    let ctor = self.enum_ctor(&cname, idx, &vdef.name, &inits);
-                    return (ctor, Some(CTy::Named(cname)));
-                }
-            }
-            if let Some((ename, idx, vdef)) = self.variant_def(p) {
-                let fields: Vec<(String, CTy)> = if !vdef.named.is_empty() {
-                    vdef.named.clone()
-                } else {
-                    vdef.tuple
-                        .iter()
-                        .enumerate()
-                        .map(|(i, t)| (format!("f{i}"), t.clone()))
-                        .collect()
-                };
-                if fields.len() != args.len() {
-                    self.err(
-                        "LX0251",
-                        format!(
-                            "变体 `{}` 需要 {} 个字段，实际 {}",
-                            vdef.name,
-                            fields.len(),
-                            args.len()
-                        ),
-                        span,
-                    );
-                    return ("0".into(), Some(CTy::Named(ename)));
-                }
-                let mut inits = Vec::new();
-                for (i, a) in args.iter().enumerate() {
-                    let fty = fields[i].1.clone();
-                    let (x, at) = self.expr_expect(a, Some(fty.clone()));
-                    inits.push((fields[i].0.clone(), fty.clone(), coerce(&at, &fty, x)));
-                }
-                let ctor = self.enum_ctor(&ename, idx, &vdef.name, &inits);
-                return (ctor, Some(CTy::Named(ename)));
-            }
+        if let Some(r) = self.call_path_assoc(callee, args, span, expected.clone()) {
+            return r;
         }
         if let ExprKind::Field { base, name } = &callee.kind {
-            let (b, bt) = self.expr(base);
-            let by_ref = matches!(&bt, Some(CTy::Ref(..)));
-            let recv = bt.unwrap_or(CTy::I32).deref();
-            // 内建类型上的用户 impl（`impl str { fn chars(&self) … }`）优先于内建方法，
-            // 顺序与 sema 一致；self 按值传（str 是 16 字节可复制视图，C 里不能对右值取址）。
-            if let Some(k) = builtin_impl_key_cty(&recv) {
-                // 内建目标上的泛型方法（`impl str { fn tag<U>(&self, x: U) }`）声明阶段只登记、
-                // 不落签名，这里按实参单态化一份再走同一套发射
-                let prefix = if self.methods.contains_key(&(k.to_string(), name.clone())) {
-                    k.to_string()
-                } else {
-                    self.instantiate_generic_method(k, name, args, span)
-                        .unwrap_or_else(|| k.to_string())
-                };
-                // 找不到就落到下面的内建方法表（`str.len()` 这些）
-                if let Some(sig) = self.methods.get(&(prefix, name.clone())).cloned() {
-                    let arg = if by_ref { format!("*{b}") } else { b.clone() };
-                    let mut out = format!("{}_{}({}", sig.sym, name, arg);
-                    for (i, a) in args.iter().enumerate() {
-                        let want = sig.params.get(i).cloned().unwrap_or(CTy::I32);
-                        let (x, at) = self.expr_expect(a, Some(want.clone()));
-                        out.push_str(", ");
-                        out.push_str(&coerce(&at, &want, x));
-                    }
-                    out.push(')');
-                    return (out, Some(sig.ret));
-                }
-            }
-            // `char` 的 Unicode 判定与简单大小写映射：查压缩区间表（见 unicode_case_tbl.c.in）。
-            // 判定用「有反方向映射」近似 Rust 的字母大小写属性，与 `to_uppercase`/`to_lowercase` 自洽。
-            if recv == CTy::Char {
-                let arg = if by_ref { format!("*{b}") } else { b.clone() };
-                let one =
-                    |body: &str| format!("(__extension__ ({{ uint32_t _cc = {arg}; {body}; }}))");
-                match name.as_str() {
-                    "to_uppercase" => return (format!("lx_char_upper({arg})"), Some(CTy::Char)),
-                    "to_lowercase" => return (format!("lx_char_lower({arg})"), Some(CTy::Char)),
-                    "is_uppercase" => {
-                        return (one("lx_char_lower(_cc) != _cc"), Some(CTy::Bool));
-                    }
-                    "is_lowercase" => {
-                        return (one("lx_char_upper(_cc) != _cc"), Some(CTy::Bool));
-                    }
-                    "is_whitespace" => return (format!("lx_ws_cp({arg})"), Some(CTy::Bool)),
-                    _ => {}
-                }
-            }
-            // Map/Set 键设计 v1 §4.2：标量的内建 `hash` 方法。
-            // 与运行时的 `lx_hash_<K>` 用同一套混合，保证「同一份值算出的哈希一致」。
-            if matches!(
-                &recv,
-                CTy::I8
-                    | CTy::I16
-                    | CTy::I32
-                    | CTy::U32
-                    | CTy::I64
-                    | CTy::Isize
-                    | CTy::Usize
-                    | CTy::U64
-                    | CTy::U8
-                    | CTy::U16
-                    | CTy::F64
-                    | CTy::Bool
-                    | CTy::Char
-            ) {
-                if name == "hash" {
-                    let arg = if by_ref { format!("*{b}") } else { b.clone() };
-                    if args.len() != 1 {
-                        self.err("LX0251", "`hash` 需要 1 个 seed 参数", span);
-                        return (arg, Some(CTy::U64));
-                    }
-                    let (s, st) = self.expr_expect(&args[0], Some(CTy::U64));
-                    let s = coerce(&st, &CTy::U64, s);
-                    let bits = if matches!(&recv, CTy::F64) {
-                        format!("lx_f64_bits({arg})")
-                    } else {
-                        format!("(uint64_t)({arg})")
-                    };
-                    return (format!("lx_mix64({s} ^ {bits})"), Some(CTy::U64));
-                }
-            }
-            if recv == CTy::Str {
-                let arg = if by_ref { format!("*{b}") } else { b.clone() };
-                match name.as_str() {
-                    "len" => return (format!("lx_str_len({arg})"), Some(CTy::I64)),
-                    "is_empty" => {
-                        return (format!("(lx_str_len({arg}) == 0)"), Some(CTy::Bool));
-                    }
-                    // Map/Set 键设计 v1 §4.2：字符串的内建 `hash` 方法（种子化 FNV-1a）。
-                    "hash" => {
-                        if args.len() != 1 {
-                            self.err("LX0251", "`hash` 需要 1 个 seed 参数", span);
-                            return (arg, Some(CTy::U64));
-                        }
-                        let (s, st) = self.expr_expect(&args[0], Some(CTy::U64));
-                        let s = coerce(&st, &CTy::U64, s);
-                        return (format!("lx_str_hash_seeded({arg}, {s})"), Some(CTy::U64));
-                    }
-                    "trim" => return (format!("lx_str_trim({arg})"), Some(CTy::Str)),
-                    "trim_start" => return (format!("lx_str_trim_start({arg})"), Some(CTy::Str)),
-                    "trim_end" => return (format!("lx_str_trim_end({arg})"), Some(CTy::Str)),
-                    "to_upper" => return (format!("lx_str_to_upper({arg})"), Some(CTy::Str)),
-                    "to_lower" => return (format!("lx_str_to_lower({arg})"), Some(CTy::Str)),
-                    "starts_with" | "ends_with" | "contains" | "index_of" | "count" => {
-                        if args.len() != 1 {
-                            self.err("LX0251", format!("`{name}` 需要 1 个参数"), span);
-                            return (format!("lx_str_len({arg})"), Some(CTy::I64));
-                        }
-                        let (sub, st) = self.expr_expect(&args[0], Some(CTy::Str));
-                        let sub = coerce(&st, &CTy::Str, sub);
-                        let out = match name.as_str() {
-                            "starts_with" => {
-                                (format!("lx_str_starts_with({arg}, {sub})"), Some(CTy::Bool))
-                            }
-                            "ends_with" => {
-                                (format!("lx_str_ends_with({arg}, {sub})"), Some(CTy::Bool))
-                            }
-                            "contains" => {
-                                (format!("lx_str_contains({arg}, {sub})"), Some(CTy::Bool))
-                            }
-                            "index_of" => {
-                                (format!("lx_str_index_of({arg}, {sub})"), Some(CTy::I64))
-                            }
-                            _ => (format!("lx_str_count({arg}, {sub})"), Some(CTy::I64)),
-                        };
-                        return out;
-                    }
-                    "replace" => {
-                        if args.len() != 2 {
-                            self.err("LX0251", "`replace` 需要 2 个参数", span);
-                            return (arg, Some(CTy::Str));
-                        }
-                        let (f, ft) = self.expr_expect(&args[0], Some(CTy::Str));
-                        let f = coerce(&ft, &CTy::Str, f);
-                        let (t2, tt) = self.expr_expect(&args[1], Some(CTy::Str));
-                        let t2 = coerce(&tt, &CTy::Str, t2);
-                        return (format!("lx_str_replace({arg}, {f}, {t2})"), Some(CTy::Str));
-                    }
-                    "repeat" => {
-                        if args.len() != 1 {
-                            self.err("LX0251", "`repeat` 需要 1 个参数", span);
-                            return (arg, Some(CTy::Str));
-                        }
-                        let (n, nt) = self.expr_expect(&args[0], Some(CTy::I64));
-                        let n = coerce(&nt, &CTy::I64, n);
-                        return (format!("lx_str_repeat({arg}, {n})"), Some(CTy::Str));
-                    }
-                    // S2：解析成 Option。失败（空串/多余字符/溢出）落 None。
-                    "to_i32" | "to_i64" | "to_f64" => {
-                        let (ity, parse) = match name.as_str() {
-                            "to_i32" => (CTy::I32, "lx_str_parse_i32"),
-                            "to_i64" => (CTy::I64, "lx_str_parse_i64"),
-                            _ => (CTy::F64, "lx_str_parse_f64"),
-                        };
-                        let Some(cname) = self.instantiate_enum("Option", &[ity.clone()]) else {
-                            self.err("LX0250", format!("`{name}` 生成 Option 失败"), span);
-                            return (arg, Some(CTy::Str));
-                        };
-                        let ct = ity.c();
-                        return (
-                            format!(
-                                "__extension__ ({{ lx_str _s = {arg}; {ct} _v = 0; {cname} _o; \
-                                 if ({parse}(_s, &_v)) {{ _o.tag = 0; _o.u.Some.f0 = _v; }} \
-                                 else {{ _o.tag = 1; }} _o; }})"
-                            ),
-                            Some(CTy::Named(cname)),
-                        );
-                    }
-                    // S2：UTF-8 解码成码点，`char` 只有 1 字节所以落成 `Vec<u32>`
-                    "chars" => {
-                        let vname = self.ensure_vec(&CTy::U32);
-                        return (
-                            format!(
-                                "__extension__ ({{ {vname} _v = {vname}_new(); lx_str _s = {arg}; \
-                                 int64_t _i = 0; while (_i < _s.len) {{ int64_t _n = 0; \
-                                 int64_t _cp = lx_utf8_decode(_s, _i, &_n); \
-                                 {vname}_push(&_v, (uint32_t)_cp); _i += _n; }} _v; }})"
-                            ),
-                            Some(CTy::Vec(Box::new(CTy::U32))),
-                        );
-                    }
-                    // S2：按行切分。行尾 `\r` 去掉；末尾换行不额外产出空行
-                    "lines" => {
-                        let vname = self.ensure_vec(&CTy::Str);
-                        return (
-                            format!(
-                                "__extension__ ({{ {vname} _v = {vname}_new(); lx_str _s = {arg}; \
-                                 int64_t _i = 0; int64_t _st = 0; \
-                                 while (_i <= _s.len) {{ \
-                                 if (_i == _s.len || _s.data[_i] == '\\n') {{ \
-                                 int64_t _en = _i; \
-                                 if (_en > _st && _s.data[_en - 1] == '\\r') _en -= 1; \
-                                 if (_i < _s.len || _en > _st) {{ \
-                                 {vname}_push(&_v, (lx_str){{ _s.data + _st, _en - _st }}); }} \
-                                 _st = _i + 1; }} _i += 1; }} _v; }})"
-                            ),
-                            Some(CTy::Vec(Box::new(CTy::Str))),
-                        );
-                    }
-                    // S2：按子串切分。空分隔符整串原样返回，避免死循环
-                    "split" => {
-                        if args.len() != 1 {
-                            self.err("LX0251", "`split` 需要 1 个分隔符参数", span);
-                            return (arg, Some(CTy::Str));
-                        }
-                        let (sep, st) = self.expr_expect(&args[0], Some(CTy::Str));
-                        let sep = coerce(&st, &CTy::Str, sep);
-                        let vname = self.ensure_vec(&CTy::Str);
-                        return (
-                            format!(
-                                "__extension__ ({{ {vname} _v = {vname}_new(); lx_str _s = {arg}; \
-                                 lx_str _sep = {sep}; if (_sep.len == 0) {{ \
-                                 {vname}_push(&_v, _s); }} else {{ int64_t _i = 0; \
-                                 while (_i <= _s.len) {{ lx_str _r = (lx_str){{ _s.data + _i, _s.len - _i }}; \
-                                 int64_t _j = lx_str_index_of(_r, _sep); \
-                                 if (_j < 0) {{ {vname}_push(&_v, _r); break; }} \
-                                 {vname}_push(&_v, (lx_str){{ _s.data + _i, _j }}); \
-                                 _i += _j + _sep.len; }} }} _v; }})"
-                            ),
-                            Some(CTy::Vec(Box::new(CTy::Str))),
-                        );
-                    }
-                    _ => {}
-                }
-            }
-            // 标准库（S1）：标量数值方法。接收者先绑到临时，副作用表达式只求值一次。
-            if matches!(
-                &recv,
-                CTy::I8
-                    | CTy::I16
-                    | CTy::I32
-                    | CTy::U32
-                    | CTy::I64
-                    | CTy::Isize
-                    | CTy::Usize
-                    | CTy::U64
-                    | CTy::U8
-                    | CTy::U16
-                    | CTy::F64
-            ) {
-                let arg = if by_ref { format!("*{b}") } else { b.clone() };
-                let ct = recv.c();
-                let is_float = matches!(&recv, CTy::F64);
-                // 窄整数的结果在 C 里会被提升成 int，出本类型值域时要先回绕
-                let narrow = recv.is_narrow_int();
-                match name.as_str() {
-                    // 浮点一元 libm 方法；接收者绑到临时，副作用表达式只求值一次。
-                    "sqrt" | "floor" | "ceil" if is_float => {
-                        if !args.is_empty() {
-                            self.err("LX0251", format!("`{name}` 不接受参数"), span);
-                            return (arg, Some(recv));
-                        }
-                        let cfun: &str = match name.as_str() {
-                            "sqrt" => "sqrt",
-                            "floor" => "floor",
-                            _ => "ceil",
-                        };
-                        return (
-                            format!("__extension__ ({{ {ct} _v = {arg}; {cfun}(_v); }})"),
-                            Some(recv),
-                        );
-                    }
-                    "abs" => {
-                        let zero = if is_float { "0.0" } else { "0" };
-                        let body = format!("(_v < {zero}) ? -_v : _v");
-                        // `(-128i8).abs()` 在 C 里算出 128（int 域），回绕回 i8 才是 -128
-                        let body = if narrow {
-                            narrow_wrap(&recv, &body)
-                        } else {
-                            body
-                        };
-                        return (
-                            format!("__extension__ ({{ {ct} _v = {arg}; {body}; }})"),
-                            Some(recv),
-                        );
-                    }
-                    "min" | "max" => {
-                        if args.len() != 1 {
-                            self.err("LX0251", format!("`{name}` 需要 1 个参数"), span);
-                            return (arg, Some(recv));
-                        }
-                        let (o, ot) = self.expr_expect(&args[0], Some(recv.clone()));
-                        let o = coerce(&ot, &recv, o);
-                        let op = if name == "min" { "<" } else { ">" };
-                        return (
-                            format!(
-                                "__extension__ ({{ {ct} _a = {arg}; {ct} _b = {o}; \
-                                 (_a {op} _b) ? _a : _b; }})"
-                            ),
-                            Some(recv),
-                        );
-                    }
-                    "clamp" => {
-                        if args.len() != 2 {
-                            self.err("LX0251", "`clamp` 需要 2 个参数", span);
-                            return (arg, Some(recv));
-                        }
-                        let (lo, lt) = self.expr_expect(&args[0], Some(recv.clone()));
-                        let lo = coerce(&lt, &recv, lo);
-                        let (hi, ht) = self.expr_expect(&args[1], Some(recv.clone()));
-                        let hi = coerce(&ht, &recv, hi);
-                        return (
-                            format!(
-                                "__extension__ ({{ {ct} _v = {arg}; {ct} _lo = {lo}; {ct} _hi = {hi}; \
-                                 (_v < _lo) ? _lo : ((_v > _hi) ? _hi : _v); }})"
-                            ),
-                            Some(recv),
-                        );
-                    }
-                    "pow" if !is_float => {
-                        if args.len() != 1 {
-                            self.err("LX0251", "`pow` 需要 1 个指数参数", span);
-                            return (arg, Some(recv));
-                        }
-                        let (e, et) = self.expr_expect(&args[0], Some(CTy::U32));
-                        let e = coerce(&et, &CTy::U32, e);
-                        let res = if narrow {
-                            narrow_wrap(&recv, "_r")
-                        } else if matches!(recv, CTy::U64) {
-                            "(uint64_t)_r".into()
-                        } else {
-                            format!("({ct})_r")
-                        };
-                        // u64 的乘方全程在 uint64_t 里做：有符号中间量遇到大底数会 UB
-                        let work = if matches!(recv, CTy::U64) {
-                            "uint64_t"
-                        } else {
-                            "int64_t"
-                        };
-                        return (
-                            format!(
-                                "__extension__ ({{ {work} _b = ({work})({arg}); \
-                                 int64_t _e = (int64_t)({e}); {work} _r = 1; \
-                                 while (_e > 0) {{ if ((_e & 1) != 0) _r *= _b; _b *= _b; _e >>= 1; }} \
-                                 {res}; }})"
-                            ),
-                            Some(recv),
-                        );
-                    }
-                    // 浮点幂：pow 指数 u32（转 double），powf 指数 f64，都走 libm 的 pow(double,double)。
-                    "pow" | "powf" if is_float => {
-                        if args.len() != 1 {
-                            self.err("LX0251", format!("`{name}` 需要 1 个指数参数"), span);
-                            return (arg, Some(recv));
-                        }
-                        let want = if name == "pow" { CTy::U32 } else { CTy::F64 };
-                        let (e, et) = self.expr_expect(&args[0], Some(want.clone()));
-                        let e = coerce(&et, &want, e);
-                        let exp = if name == "pow" {
-                            format!("(double)({e})")
-                        } else {
-                            e
-                        };
-                        return (
-                            format!("__extension__ ({{ {ct} _v = {arg}; pow(_v, {exp}); }})"),
-                            Some(recv),
-                        );
-                    }
-                    _ => {}
-                }
-            }
-            if let CTy::Array(elem, n) = &recv {
-                let arr = if by_ref { format!("(*{b})") } else { b.clone() };
-                let count = match n {
-                    Some(n) => format!("INT64_C({n})"),
-                    None => format!("((int64_t)(sizeof({arr}) / sizeof({})))", elem.c()),
-                };
-                match name.as_str() {
-                    "len" => return (count, Some(CTy::I64)),
-                    "is_empty" => return (format!("({count} == INT64_C(0))"), Some(CTy::Bool)),
-                    _ => {}
-                }
-            }
-            if let CTy::Slice(elem) = &recv {
-                let elem = (**elem).clone();
-                let sname = self.ensure_slice(&elem);
-                match name.as_str() {
-                    "len" => return (format!("{sname}_len(&{b})"), Some(CTy::I64)),
-                    "is_empty" => {
-                        return (format!("({sname}_len(&{b}) == 0)"), Some(CTy::Bool));
-                    }
-                    "fill" => {
-                        let Some(a) = args.first() else {
-                            self.err("LX0251", "`fill` 需要 1 个参数", span);
-                            return ("0".into(), Some(CTy::Unit));
-                        };
-                        let (x, xt) = self.expr_expect(a, Some(elem.clone()));
-                        let x = coerce(&xt, &elem, x);
-                        return (format!("{sname}_fill({b}, {x})"), Some(CTy::Unit));
-                    }
-                    "swap" => {
-                        if args.len() != 2 {
-                            self.err("LX0251", "`swap` 需要 2 个参数", span);
-                            return ("0".into(), Some(CTy::Unit));
-                        }
-                        let (i, it) = self.expr_expect(&args[0], Some(CTy::I64));
-                        let (j, jt) = self.expr_expect(&args[1], Some(CTy::I64));
-                        let i = coerce(&it, &CTy::I64, i);
-                        let j = coerce(&jt, &CTy::I64, j);
-                        return (format!("{sname}_swap({b}, {i}, {j})"), Some(CTy::Unit));
-                    }
-                    // ---- B9.2c：切片组合子，与 Vec 共用展开（句柄同为 {data,len}）----
-                    "for_each" | "any" | "all" | "filter" | "map" | "take" | "skip"
-                    | "enumerate" | "zip" | "reduce" | "fold" | "iter" | "iter_mut" => {
-                        if let Some(r) = self.seq_combinator(name, args, &elem, &sname, &b, span) {
-                            return r;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            if let CTy::Named(tyname) = &recv {
-                if let Some(elem) = self.inst_args.get(tyname).and_then(|a| a.first()).cloned() {
-                    if self
-                        .inst_base
-                        .get(tyname)
-                        .map(|b| b == "Option")
-                        .unwrap_or(false)
-                        || tyname.starts_with("Option__")
-                    {
-                        // 接收者可能是 `&Option<T>`：内建方法都按值读负载，
-                        // 先解一层，免得生成 `(v_r).tag` 这种对指针取字段的非法 C。
-                        let b = if by_ref { format!("(*{b})") } else { b.clone() };
-                        let opt = tyname.clone();
-                        let def = self.enums.get(&opt).cloned();
-                        let some = def
-                            .as_ref()
-                            .and_then(|d| d.variants.iter().position(|v| v.name == "Some"))
-                            .unwrap_or(0);
-                        let none = def
-                            .as_ref()
-                            .and_then(|d| d.variants.iter().position(|v| v.name == "None"))
-                            .unwrap_or(1);
-                        // 这些方法要把载荷落进临时变量/别的变体；定长数组不能整体赋值，
-                        // 与其生成非法 C，不如明确拒绝（构造与 `match` 解构已支持）。
-                        if matches!(elem, CTy::Array(..))
-                            && matches!(
-                                name.as_str(),
-                                "unwrap_or" | "unwrap_or_else" | "expect" | "ok_or" | "ok_or_else"
-                            )
-                        {
-                            self.err(
-                                "LX0251",
-                                format!("定长数组作为 `Option` 载荷暂不支持 `{name}`"),
-                                span,
-                            );
-                            return ("0".into(), Some(CTy::I32));
-                        }
-                        match name.as_str() {
-                            "is_some" => {
-                                return (format!("(({b}).tag == {some})"), Some(CTy::Bool));
-                            }
-                            "is_none" => {
-                                return (format!("(({b}).tag == {none})"), Some(CTy::Bool));
-                            }
-                            "ok_or" => {
-                                let Some(a) = args.first() else {
-                                    self.err("LX0251", "`ok_or` 需要 1 个参数", span);
-                                    return ("0".into(), Some(CTy::I32));
-                                };
-                                let (x, xt) = self.expr(a);
-                                let err_ty = xt.unwrap_or(CTy::I32);
-                                let Some(res) = self
-                                    .instantiate_enum("Result", &[elem.clone(), err_ty.clone()])
-                                else {
-                                    return ("0".into(), Some(CTy::I32));
-                                };
-                                let def = self.enums.get(&res).cloned();
-                                let rok = def
-                                    .as_ref()
-                                    .and_then(|d| d.variants.iter().position(|v| v.name == "Ok"))
-                                    .unwrap_or(0);
-                                let rerr = def
-                                    .as_ref()
-                                    .and_then(|d| d.variants.iter().position(|v| v.name == "Err"))
-                                    .unwrap_or(1);
-                                let id = self.block_id;
-                                self.block_id += 1;
-                                let tmp = format!("_opt{id}");
-                                let rv = format!("_res{id}");
-                                let ev = format!("_e{id}");
-                                return (
-                                    format!(
-                                        "__extension__ ({{ {opt} {tmp} = {b}; {} {ev} = {x}; {res} {rv}; if ({tmp}.tag == {some}) {{ {rv}.tag = {rok}; {rv}.u.Ok.f0 = {tmp}.u.Some.f0; }} else {{ {rv}.tag = {rerr}; {rv}.u.Err.f0 = {ev}; }} {rv}; }})",
-                                        err_ty.c()
-                                    ),
-                                    Some(CTy::Named(res)),
-                                );
-                            }
-                            "ok_or_else" => {
-                                let Some(a) = args.first() else {
-                                    self.err("LX0251", "`ok_or_else` 需要 1 个参数", span);
-                                    return ("0".into(), Some(CTy::I32));
-                                };
-                                let (f, ft) = self.expr(a);
-                                let err_ty = match &ft {
-                                    Some(CTy::Closure { ret, .. }) => (**ret).clone(),
-                                    _ => CTy::I32,
-                                };
-                                let f = match &a.kind {
-                                    ExprKind::Path(p)
-                                        if p.len() == 1
-                                            && !self.env.contains_key(&p[0])
-                                            && !self.cap_map.contains_key(&p[0])
-                                            && self.fns.contains_key(&p[0]) =>
-                                    {
-                                        self.fn_closure_thunk(&p[0]).unwrap_or(f)
-                                    }
-                                    _ => f,
-                                };
-                                let Some(res) = self
-                                    .instantiate_enum("Result", &[elem.clone(), err_ty.clone()])
-                                else {
-                                    return ("0".into(), Some(CTy::I32));
-                                };
-                                let def = self.enums.get(&res).cloned();
-                                let rok = def
-                                    .as_ref()
-                                    .and_then(|d| d.variants.iter().position(|v| v.name == "Ok"))
-                                    .unwrap_or(0);
-                                let rerr = def
-                                    .as_ref()
-                                    .and_then(|d| d.variants.iter().position(|v| v.name == "Err"))
-                                    .unwrap_or(1);
-                                let id = self.block_id;
-                                self.block_id += 1;
-                                let tmp = format!("_opt{id}");
-                                let rv = format!("_res{id}");
-                                let fc = format!("_f{id}");
-                                return (
-                                    format!(
-                                        "__extension__ ({{ {opt} {tmp} = {b}; {res} {rv}; if ({tmp}.tag == {some}) {{ {rv}.tag = {rok}; {rv}.u.Ok.f0 = {tmp}.u.Some.f0; }} else {{ lx_closure {fc} = {f}; {rv}.tag = {rerr}; {rv}.u.Err.f0 = (({} (*)(void*)){fc}.fn)({fc}.env); }} {rv}; }})",
-                                        err_ty.c()
-                                    ),
-                                    Some(CTy::Named(res)),
-                                );
-                            }
-                            "unwrap_or" => {
-                                let Some(a) = args.first() else {
-                                    self.err("LX0251", "`unwrap_or` 需要 1 个参数", span);
-                                    return ("0".into(), Some(elem));
-                                };
-                                let id = self.block_id;
-                                self.block_id += 1;
-                                let (x, xt) = self.expr_expect(a, Some(elem.clone()));
-                                let x = coerce(&xt, &elem, x);
-                                let tmp = format!("_opt{id}");
-                                let r = format!("_r{id}");
-                                return (
-                                    format!(
-                                        "__extension__ ({{ {opt} {tmp} = {b}; {} {r} = {x}; if ({tmp}.tag == {some}) {r} = {tmp}.u.Some.f0; {r}; }})",
-                                        elem.c()
-                                    ),
-                                    Some(elem),
-                                );
-                            }
-                            "unwrap_or_else" => {
-                                let Some(a) = args.first() else {
-                                    self.err("LX0251", "`unwrap_or_else` 需要 1 个参数", span);
-                                    return ("0".into(), Some(elem));
-                                };
-                                let id = self.block_id;
-                                self.block_id += 1;
-                                let want = CTy::Closure {
-                                    params: Vec::new(),
-                                    ret: Box::new(elem.clone()),
-                                };
-                                let (f, ft) = self.expr_expect(a, Some(want.clone()));
-                                let f = match (&want, &a.kind) {
-                                    (CTy::Closure { .. }, ExprKind::Path(p))
-                                        if p.len() == 1
-                                            && !self.env.contains_key(&p[0])
-                                            && !self.cap_map.contains_key(&p[0])
-                                            && self.fns.contains_key(&p[0]) =>
-                                    {
-                                        self.fn_closure_thunk(&p[0])
-                                            .unwrap_or_else(|| coerce(&ft, &want, f))
-                                    }
-                                    _ => coerce(&ft, &want, f),
-                                };
-                                let tmp = format!("_opt{id}");
-                                let r = format!("_r{id}");
-                                let fc = format!("_f{id}");
-                                return (
-                                    format!(
-                                        "__extension__ ({{ {opt} {tmp} = {b}; {} {r}; if ({tmp}.tag == {some}) {r} = {tmp}.u.Some.f0; else {{ lx_closure {fc} = {f}; {r} = (({} (*)(void*)){fc}.fn)({fc}.env); }} {r}; }})",
-                                        elem.c(),
-                                        elem.c()
-                                    ),
-                                    Some(elem),
-                                );
-                            }
-                            "expect" => {
-                                let Some(a) = args.first() else {
-                                    self.err("LX0251", "`expect` 需要 1 个参数", span);
-                                    return ("0".into(), Some(elem));
-                                };
-                                let id = self.block_id;
-                                self.block_id += 1;
-                                let (m, mt) = self.expr_expect(a, Some(CTy::Str));
-                                let m = coerce(&mt, &CTy::Str, m);
-                                let tmp = format!("_opt{id}");
-                                let msg = format!("_m{id}");
-                                return (
-                                    format!(
-                                        "__extension__ ({{ {opt} {tmp} = {b}; lx_str {msg} = {m}; if ({tmp}.tag == {none}) {{ fprintf(stderr, \"panic: %.*s\\n\", (int){msg}.len, {msg}.data); exit(1); }} {tmp}.u.Some.f0; }})"
-                                    ),
-                                    Some(elem),
-                                );
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-            }
-            if let CTy::Named(tyname) = &recv {
-                if let Some(targs) = self.inst_args.get(tyname).cloned() {
-                    if targs.len() == 2
-                        && (self
-                            .inst_base
-                            .get(tyname)
-                            .map(|b| b == "Result")
-                            .unwrap_or(false)
-                            || tyname.starts_with("Result__"))
-                    {
-                        // 同 Option：`&Result<T, E>` 上的内建方法要先解一层引用。
-                        let b = if by_ref { format!("(*{b})") } else { b.clone() };
-                        let elem = targs[0].clone();
-                        let err_ty = targs[1].clone();
-                        let res = tyname.clone();
-                        let def = self.enums.get(&res).cloned();
-                        let ok = def
-                            .as_ref()
-                            .and_then(|d| d.variants.iter().position(|v| v.name == "Ok"))
-                            .unwrap_or(0);
-                        let err = def
-                            .as_ref()
-                            .and_then(|d| d.variants.iter().position(|v| v.name == "Err"))
-                            .unwrap_or(1);
-                        if matches!(elem, CTy::Array(..))
-                            && matches!(
-                                name.as_str(),
-                                "unwrap_or" | "unwrap_or_else" | "expect" | "ok" | "err"
-                            )
-                        {
-                            self.err(
-                                "LX0251",
-                                format!("定长数组作为 `Result` 载荷暂不支持 `{name}`"),
-                                span,
-                            );
-                            return ("0".into(), Some(CTy::I32));
-                        }
-                        match name.as_str() {
-                            "is_ok" => return (format!("(({b}).tag == {ok})"), Some(CTy::Bool)),
-                            "is_err" => return (format!("(({b}).tag == {err})"), Some(CTy::Bool)),
-                            "ok" | "err" => {
-                                let is_ok = name == "ok";
-                                let inner = if is_ok { elem.clone() } else { err_ty.clone() };
-                                let Some(opt) = self.instantiate_enum("Option", &[inner.clone()])
-                                else {
-                                    return ("0".into(), Some(CTy::I32));
-                                };
-                                let def = self.enums.get(&opt).cloned();
-                                let some = def
-                                    .as_ref()
-                                    .and_then(|d| d.variants.iter().position(|v| v.name == "Some"))
-                                    .unwrap_or(0);
-                                let none = def
-                                    .as_ref()
-                                    .and_then(|d| d.variants.iter().position(|v| v.name == "None"))
-                                    .unwrap_or(1);
-                                let id = self.block_id;
-                                self.block_id += 1;
-                                let tmp = format!("_res{id}");
-                                let o = format!("_opt{id}");
-                                let (src_tag, src_field) = if is_ok {
-                                    (ok.to_string(), "u.Ok.f0")
-                                } else {
-                                    (err.to_string(), "u.Err.f0")
-                                };
-                                return (
-                                    format!(
-                                        "__extension__ ({{ {res} {tmp} = {b}; {opt} {o}; if ({tmp}.tag == {src_tag}) {{ {o}.tag = {some}; {o}.u.Some.f0 = {tmp}.{src_field}; }} else {{ {o}.tag = {none}; }} {o}; }})"
-                                    ),
-                                    Some(CTy::Named(opt)),
-                                );
-                            }
-                            "unwrap_or" => {
-                                let Some(a) = args.first() else {
-                                    self.err("LX0251", "`unwrap_or` 需要 1 个参数", span);
-                                    return ("0".into(), Some(elem));
-                                };
-                                let id = self.block_id;
-                                self.block_id += 1;
-                                let (x, xt) = self.expr_expect(a, Some(elem.clone()));
-                                let x = coerce(&xt, &elem, x);
-                                let tmp = format!("_res{id}");
-                                let r = format!("_r{id}");
-                                return (
-                                    format!(
-                                        "__extension__ ({{ {res} {tmp} = {b}; {} {r} = {x}; if ({tmp}.tag == {ok}) {r} = {tmp}.u.Ok.f0; {r}; }})",
-                                        elem.c()
-                                    ),
-                                    Some(elem),
-                                );
-                            }
-                            "unwrap_or_else" => {
-                                let Some(a) = args.first() else {
-                                    self.err("LX0251", "`unwrap_or_else` 需要 1 个参数", span);
-                                    return ("0".into(), Some(elem));
-                                };
-                                let id = self.block_id;
-                                self.block_id += 1;
-                                let want = CTy::Closure {
-                                    params: Vec::new(),
-                                    ret: Box::new(elem.clone()),
-                                };
-                                let (f, ft) = self.expr_expect(a, Some(want.clone()));
-                                let f = match (&want, &a.kind) {
-                                    (CTy::Closure { .. }, ExprKind::Path(p))
-                                        if p.len() == 1
-                                            && !self.env.contains_key(&p[0])
-                                            && !self.cap_map.contains_key(&p[0])
-                                            && self.fns.contains_key(&p[0]) =>
-                                    {
-                                        self.fn_closure_thunk(&p[0])
-                                            .unwrap_or_else(|| coerce(&ft, &want, f))
-                                    }
-                                    _ => coerce(&ft, &want, f),
-                                };
-                                let tmp = format!("_res{id}");
-                                let r = format!("_r{id}");
-                                let fc = format!("_f{id}");
-                                return (
-                                    format!(
-                                        "__extension__ ({{ {res} {tmp} = {b}; {} {r}; if ({tmp}.tag == {ok}) {r} = {tmp}.u.Ok.f0; else {{ lx_closure {fc} = {f}; {r} = (({} (*)(void*)){fc}.fn)({fc}.env); }} {r}; }})",
-                                        elem.c(),
-                                        elem.c()
-                                    ),
-                                    Some(elem),
-                                );
-                            }
-                            "expect" => {
-                                let Some(a) = args.first() else {
-                                    self.err("LX0251", "`expect` 需要 1 个参数", span);
-                                    return ("0".into(), Some(elem));
-                                };
-                                let id = self.block_id;
-                                self.block_id += 1;
-                                let (m, mt) = self.expr_expect(a, Some(CTy::Str));
-                                let m = coerce(&mt, &CTy::Str, m);
-                                let tmp = format!("_res{id}");
-                                let msg = format!("_m{id}");
-                                return (
-                                    format!(
-                                        "__extension__ ({{ {res} {tmp} = {b}; lx_str {msg} = {m}; if ({tmp}.tag == {err}) {{ fprintf(stderr, \"panic: %.*s\\n\", (int){msg}.len, {msg}.data); exit(1); }} {tmp}.u.Ok.f0; }})"
-                                    ),
-                                    Some(elem),
-                                );
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-            }
-            // §16.6 / §17.3：TaskHandle 上的 cancel()（协作式取消标志位）
-            if let CTy::TaskHandle(_) = &recv
-                && name == "cancel"
-            {
-                if !args.is_empty() {
-                    self.err("LX0251", "`cancel` 不接受参数", span);
-                }
-                return (format!("lx_task_cancel({b})"), Some(CTy::Unit));
-            }
-            if let CTy::Vec(elem) = &recv {
-                let elem = (**elem).clone();
-                let vname = self.ensure_vec(&elem);
-                match name.as_str() {
-                    // 句柄按值复制不影响语义，先落临时是为了让 `s.lines().len()`
-                    // 这种「临时向量直接取长度」也能编译（不能对右值取地址）。
-                    "len" => {
-                        let src = if by_ref { format!("*({b})") } else { b.clone() };
-                        return (
-                            format!("__extension__ ({{ {vname} _t = {src}; {vname}_len(&_t); }})"),
-                            Some(CTy::I64),
-                        );
-                    }
-                    "is_empty" => {
-                        let src = if by_ref { format!("*({b})") } else { b.clone() };
-                        return (
-                            format!(
-                                "__extension__ ({{ {vname} _t = {src}; {vname}_len(&_t) == 0; }})"
-                            ),
-                            Some(CTy::Bool),
-                        );
-                    }
-                    "clear" => {
-                        if by_ref {
-                            return (format!("(({b})->len = 0, (void)0)"), Some(CTy::Unit));
-                        }
-                        return (format!("(({b}).len = 0, (void)0)"), Some(CTy::Unit));
-                    }
-                    "push" => {
-                        let Some(a) = args.first() else {
-                            self.err("LX0251", "`push` 需要 1 个参数", span);
-                            return ("0".into(), Some(CTy::Unit));
-                        };
-                        let (x, xt) = self.expr_expect(a, Some(elem.clone()));
-                        let x = coerce(&xt, &elem, x);
-                        let recv_arg = if by_ref { b.clone() } else { format!("&{b}") };
-                        return (format!("{vname}_push({recv_arg}, {x})"), Some(CTy::Unit));
-                    }
-                    "pop" => {
-                        if !args.is_empty() {
-                            self.err("LX0251", "`pop` 不接受参数", span);
-                        }
-                        let opt = self.instantiate_enum("Option", &[elem.clone()]);
-                        let recv_arg = if by_ref { b.clone() } else { format!("&{b}") };
-                        return (format!("{vname}_pop({recv_arg})"), opt.map(CTy::Named));
-                    }
-                    // ---- B9.2c：组合子交给公共实现（Vec 与切片共用同一份展开）----
-                    "for_each" | "any" | "all" | "filter" | "map" | "take" | "skip"
-                    | "enumerate" | "zip" | "reduce" | "fold" | "iter" | "iter_mut" => {
-                        // `&mut Vec<T>` / `&Vec<T>` 接收者拿到的是指针，组合子要的是
-                        // 句柄值（迭代器状态里存一份句柄副本），所以先解一层。
-                        let src = if by_ref { format!("(*{b})") } else { b.clone() };
-                        if let Some(r) = self.seq_combinator(name, args, &elem, &vname, &src, span)
-                        {
-                            return r;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            // B8：Map/Set 方法（Set 的 recv 即 Map(K, Bool)）。键值类型来自 CTy::Map。
-            // ---- B9.2b：惰性迭代器链 ----
-            // 适配器（map/filter/take/skip/enumerate/zip）只登记状态、不推进，
-            // 真正的遍历发生在消费端（next/collect/count/fold/for_each/any/all）。
-            if let CTy::Named(n) = &recv {
-                if let Some(ie) = self.iter_elem.get(n).cloned() {
-                    let elem = ie;
-                    let e = elem.c();
-                    let hname = self.ensure_iter(&elem);
-                    match name.as_str() {
-                        "map" => {
-                            let Some(a) = args.first() else {
-                                self.err("LX0251", "`map` 需要 1 个闭包参数", span);
-                                return ("0".into(), Some(CTy::Named(hname)));
-                            };
-                            let (fc, ft) = self.expr_expect(
-                                a,
-                                Some(CTy::Closure {
-                                    params: vec![elem.clone()],
-                                    ret: Box::new(CTy::Unit),
-                                }),
-                            );
-                            // 输出元素类型同样从闭包体反推
-                            let out = match &ft {
-                                Some(CTy::Closure { ret, .. }) => (**ret).clone(),
-                                _ => CTy::Unit,
-                            };
-                            let o = out.c();
-                            let oh = self.ensure_iter(&out);
-                            self.block_id += 1;
-                            let id = self.block_id;
-                            let call = self.closure_call(
-                                "s->f",
-                                &ft,
-                                std::slice::from_ref(&elem),
-                                &o,
-                                &[format!("_x{id}")],
-                            );
-                            let expr = self.iter_state_expr(
-                                id,
-                                &format!("{hname} up; lx_closure f"),
-                                &format!("lx_closure _f{id} = {fc}; {hname} _h{id} = {b};"),
-                                &format!("_sp{id}->up = _h{id}; _sp{id}->f = _f{id};"),
-                                &out,
-                                &format!(
-                                    "{{ {e} _x{id}; if (!s->up.nx(s->up.st, &_x{id})) return false; \
-                                     *out = {call}; return true; }}"
-                                ),
-                            );
-                            return (expr, Some(CTy::Named(oh)));
-                        }
-                        "filter" => {
-                            let Some(a) = args.first() else {
-                                self.err("LX0251", "`filter` 需要 1 个闭包参数", span);
-                                return ("0".into(), Some(CTy::Named(hname)));
-                            };
-                            let (fc, ft) = self.expr_expect(
-                                a,
-                                Some(CTy::Closure {
-                                    params: vec![elem.clone()],
-                                    ret: Box::new(CTy::Bool),
-                                }),
-                            );
-                            self.block_id += 1;
-                            let id = self.block_id;
-                            let call = self.closure_call(
-                                "s->f",
-                                &ft,
-                                std::slice::from_ref(&elem),
-                                "bool",
-                                &[format!("_x{id}")],
-                            );
-                            let expr = self.iter_state_expr(
-                                id,
-                                &format!("{hname} up; lx_closure f"),
-                                &format!("lx_closure _f{id} = {fc}; {hname} _h{id} = {b};"),
-                                &format!("_sp{id}->up = _h{id}; _sp{id}->f = _f{id};"),
-                                &elem,
-                                &format!(
-                                    "{{ {e} _x{id}; for (;;) {{ \
-                                     if (!s->up.nx(s->up.st, &_x{id})) return false; \
-                                     if ({call}) {{ *out = _x{id}; return true; }} }} }}"
-                                ),
-                            );
-                            return (expr, Some(CTy::Named(hname)));
-                        }
-                        // B9.2b：倒序遍历。句柄没有反向状态、上游长度未知，所以构造期
-                        // 把上游整条抽进一个内部 `Vec`，再按下标倒着吐（结果同
-                        // Rust `iter().rev().collect()`，代价是构造期 O(n)）。
-                        "rev" => {
-                            if !args.is_empty() {
-                                self.err("LX0251", "`rev` 不接受参数", span);
-                            }
-                            let vname = self.ensure_vec(&elem);
-                            self.block_id += 1;
-                            let id = self.block_id;
-                            let expr = self.iter_state_expr(
-                                id,
-                                &format!("{vname} buf; int64_t i"),
-                                &format!(
-                                    "{hname} _h{id} = {b}; {vname} _b{id} = {vname}_new(); \
-                                     {{ {e} _t{id}; while (_h{id}.nx(_h{id}.st, &_t{id})) \
-                                     {{ {vname}_push(&_b{id}, _t{id}); }} }}"
-                                ),
-                                &format!("_sp{id}->buf = _b{id}; _sp{id}->i = _b{id}.len - 1;"),
-                                &elem,
-                                &format!(
-                                    "if (s->i < 0) return false; \
-                                     *out = (({e} *)s->buf.data)[s->i]; s->i -= 1; return true;"
-                                ),
-                            );
-                            return (expr, Some(CTy::Named(hname)));
-                        }
-                        // B9.2b：每个元素摊成一个子迭代器再掏空（同 Rust `flat_map`）。
-                        // 状态里多存一个 `inner` 子句柄与 `has` 标志：先把当前子句柄
-                        // 取空，取空了才向上游要下一个元素换新句柄。
-                        "flat_map" => {
-                            let Some(a) = args.first() else {
-                                self.err("LX0251", "`flat_map` 需要 1 个闭包参数", span);
-                                return ("0".into(), Some(CTy::Named(hname)));
-                            };
-                            let (fc, ft) = self.expr_expect(
-                                a,
-                                Some(CTy::Closure {
-                                    params: vec![elem.clone()],
-                                    ret: Box::new(CTy::Unit),
-                                }),
-                            );
-                            let want = match &ft {
-                                Some(CTy::Closure { ret, .. }) => match &**ret {
-                                    CTy::Named(m) if self.iter_elem.contains_key(m) => {
-                                        Some(m.clone())
-                                    }
-                                    _ => None,
-                                },
-                                _ => None,
-                            };
-                            let Some(ih) = want else {
-                                self.err(
-                                    "LX0251",
-                                    "`flat_map` 的闭包必须返回一个 `Iter<U>`（块体里 `let` 出来的集合类型推不出来，可改成表达式体 `(x) => 已有集合.iter()`）",
-                                    span,
-                                );
-                                return ("0".into(), Some(CTy::Named(hname)));
-                            };
-                            let u = self.iter_elem[&ih].clone();
-                            let oh = self.ensure_iter(&u);
-                            self.block_id += 1;
-                            let id = self.block_id;
-                            let call = self.closure_call(
-                                "s->f",
-                                &ft,
-                                std::slice::from_ref(&elem),
-                                &ih,
-                                &[format!("_x{id}")],
-                            );
-                            let expr = self.iter_state_expr(
-                                id,
-                                &format!("{hname} up; {ih} inner; lx_closure f; int has"),
-                                &format!("lx_closure _f{id} = {fc}; {hname} _h{id} = {b};"),
-                                &format!(
-                                    "_sp{id}->up = _h{id}; _sp{id}->f = _f{id}; _sp{id}->has = 0;"
-                                ),
-                                &u,
-                                &format!(
-                                    "{{ {e} _x{id}; for (;;) {{ \
-                                     if (s->has) {{ if (s->inner.nx(s->inner.st, out)) return true; \
-                                     s->has = 0; }} \
-                                     if (!s->up.nx(s->up.st, &_x{id})) return false; \
-                                     s->inner = {call}; s->has = 1; }} }}"
-                                ),
-                            );
-                            return (expr, Some(CTy::Named(oh)));
-                        }
-                        "take" | "skip" => {
-                            let Some(a) = args.first() else {
-                                self.err("LX0251", format!("`{name}` 需要 1 个数量参数"), span);
-                                return ("0".into(), Some(CTy::Named(hname)));
-                            };
-                            let (nc, _nt) = self.expr(a);
-                            self.block_id += 1;
-                            let id = self.block_id;
-                            let body = if name == "take" {
-                                format!(
-                                    "if (s->i >= s->n) return false; \
-                                     if (!s->up.nx(s->up.st, out)) return false; \
-                                     s->i += 1; return true;"
-                                )
-                            } else {
-                                format!(
-                                    "{{ {e} _x{id}; while (s->i < s->n) {{ \
-                                     if (!s->up.nx(s->up.st, &_x{id})) return false; s->i += 1; }} \
-                                     return s->up.nx(s->up.st, out); }}"
-                                )
-                            };
-                            let expr = self.iter_state_expr(
-                                id,
-                                &format!("{hname} up; int64_t n; int64_t i;"),
-                                &format!("{hname} _h{id} = {b};"),
-                                &format!(
-                                    "_sp{id}->up = _h{id}; _sp{id}->n = (int64_t)({nc}); _sp{id}->i = 0;"
-                                ),
-                                &elem,
-                                &body,
-                            );
-                            return (expr, Some(CTy::Named(hname)));
-                        }
-                        "enumerate" => {
-                            if !args.is_empty() {
-                                self.err("LX0251", "`enumerate` 不接受参数", span);
-                            }
-                            // usize 在代码生成里落地成 int64_t（与标量映射表一致）
-                            let pt = vec![CTy::I64, elem.clone()];
-                            let _ = self.ensure_tuple(&pt);
-                            let oh = self.ensure_iter(&CTy::Tuple(pt.clone()));
-                            self.block_id += 1;
-                            let id = self.block_id;
-                            let expr = self.iter_state_expr(
-                                id,
-                                &format!("{hname} up; int64_t i;"),
-                                &format!("{hname} _h{id} = {b};"),
-                                &format!("_sp{id}->up = _h{id}; _sp{id}->i = 0;"),
-                                &CTy::Tuple(pt),
-                                &format!(
-                                    "{{ {e} _x{id}; if (!s->up.nx(s->up.st, &_x{id})) return false; \
-                                     out->f0 = s->i; out->f1 = _x{id}; s->i += 1; return true; }}"
-                                ),
-                            );
-                            return (expr, Some(CTy::Named(oh)));
-                        }
-                        "zip" => {
-                            let Some(a) = args.first() else {
-                                self.err("LX0251", "`zip` 需要 1 个迭代器参数", span);
-                                return ("0".into(), Some(CTy::Named(hname)));
-                            };
-                            let (oc, ot) = self.expr(a);
-                            let on = match &ot {
-                                Some(CTy::Named(m)) if self.iter_elem.contains_key(m) => m.clone(),
-                                _ => {
-                                    self.err("LX0251", "`zip` 只接受另一个 `Iter`", span);
-                                    return ("0".into(), Some(CTy::Named(hname)));
-                                }
-                            };
-                            let oe = self.iter_elem[&on].clone();
-                            let oe_c = oe.c();
-                            let pt = vec![elem.clone(), oe.clone()];
-                            let _ = self.ensure_tuple(&pt);
-                            let oh = self.ensure_iter(&CTy::Tuple(pt.clone()));
-                            self.block_id += 1;
-                            let id = self.block_id;
-                            let expr = self.iter_state_expr(
-                                id,
-                                &format!("{hname} a; {on} b;"),
-                                &format!("{hname} _ha{id} = {b}; {on} _hb{id} = {oc};"),
-                                &format!("_sp{id}->a = _ha{id}; _sp{id}->b = _hb{id};"),
-                                &CTy::Tuple(pt),
-                                &format!(
-                                    "{{ {e} _x{id}; {oe_c} _y{id}; \
-                                     if (!s->a.nx(s->a.st, &_x{id})) return false; \
-                                     if (!s->b.nx(s->b.st, &_y{id})) return false; \
-                                     out->f0 = _x{id}; out->f1 = _y{id}; return true; }}"
-                                ),
-                            );
-                            return (expr, Some(CTy::Named(oh)));
-                        }
-                        // B9.2b：两条链首尾相接——先掏完 `a`，再接 `b`（同 Rust `chain`）
-                        "chain" => {
-                            let Some(a) = args.first() else {
-                                self.err("LX0251", "`chain` 需要 1 个迭代器参数", span);
-                                return ("0".into(), Some(CTy::Named(hname)));
-                            };
-                            let (oc, ot) = self.expr(a);
-                            let on = match &ot {
-                                Some(CTy::Named(m)) if self.iter_elem.contains_key(m) => m.clone(),
-                                _ => {
-                                    self.err("LX0251", "`chain` 只接受另一个 `Iter`", span);
-                                    return ("0".into(), Some(CTy::Named(hname)));
-                                }
-                            };
-                            if self.iter_elem[&on] != elem {
-                                self.err("LX0251", "`chain` 两侧元素类型必须一致", span);
-                                return ("0".into(), Some(CTy::Named(hname)));
-                            }
-                            self.block_id += 1;
-                            let id = self.block_id;
-                            let expr = self.iter_state_expr(
-                                id,
-                                &format!("{hname} a; {on} b;"),
-                                &format!("{hname} _ha{id} = {b}; {on} _hb{id} = {oc};"),
-                                &format!("_sp{id}->a = _ha{id}; _sp{id}->b = _hb{id};"),
-                                &elem,
-                                &format!(
-                                    "if (s->a.nx(s->a.st, out)) return true; return s->b.nx(s->b.st, out);"
-                                ),
-                            );
-                            return (expr, Some(CTy::Named(hname)));
-                        }
-                        // B9.2b：首个必取，之后每条之前丢 `n-1` 个（同 Rust `step_by`；
-                        // 步长 < 1 钳到 1，即退化成不跳）
-                        "step_by" => {
-                            let Some(a) = args.first() else {
-                                self.err("LX0251", "`step_by` 需要 1 个步长参数", span);
-                                return ("0".into(), Some(CTy::Named(hname)));
-                            };
-                            let (nc, _nt) = self.expr(a);
-                            self.block_id += 1;
-                            let id = self.block_id;
-                            let expr = self.iter_state_expr(
-                                id,
-                                &format!("{hname} up; int64_t n; int64_t skip;"),
-                                &format!("{hname} _h{id} = {b};"),
-                                &format!(
-                                    "_sp{id}->up = _h{id}; _sp{id}->n = (int64_t)({nc}); if (_sp{id}->n < 1) _sp{id}->n = 1; _sp{id}->skip = 0;"
-                                ),
-                                &elem,
-                                &format!(
-                                    "{{ {e} _x{id}; while (s->skip > 0) {{ if (!s->up.nx(s->up.st, &_x{id})) return false; s->skip -= 1; }} if (!s->up.nx(s->up.st, out)) return false; s->skip = s->n - 1; return true; }}"
-                                ),
-                            );
-                            return (expr, Some(CTy::Named(hname)));
-                        }
-                        "next" => {
-                            if !args.is_empty() {
-                                self.err("LX0251", "`next` 不接受参数", span);
-                            }
-                            let Some(opt) = self.instantiate_enum("Option", &[elem.clone()]) else {
-                                self.err("LX0251", "`next` 需要内建 `Option`", span);
-                                return ("0".into(), Some(CTy::Unit));
-                            };
-                            let def = self.enums.get(&opt).cloned();
-                            let some = def
-                                .as_ref()
-                                .and_then(|d| d.variants.iter().position(|v| v.name == "Some"))
-                                .unwrap_or(0);
-                            let none = def
-                                .as_ref()
-                                .and_then(|d| d.variants.iter().position(|v| v.name == "None"))
-                                .unwrap_or(1);
-                            self.block_id += 1;
-                            let id = self.block_id;
-                            return (
-                                format!(
-                                    "__extension__ ({{ {hname} _h{id} = {b}; {e} _x{id}; {opt} _r{id}; \
-                                     if (_h{id}.nx(_h{id}.st, &_x{id})) {{ _r{id}.tag = {some}; \
-                                     _r{id}.u.Some.f0 = _x{id}; }} else {{ _r{id}.tag = {none}; }} \
-                                     _r{id}; }})"
-                                ),
-                                Some(CTy::Named(opt)),
-                            );
-                        }
-                        "collect" => {
-                            if !args.is_empty() {
-                                self.err("LX0251", "`collect` 不接受参数", span);
-                            }
-                            let vname = self.ensure_vec(&elem);
-                            self.block_id += 1;
-                            let id = self.block_id;
-                            return (
-                                format!(
-                                    "__extension__ ({{ {hname} _h{id} = {b}; {vname} _o{id} = \
-                                     {vname}_new(); {e} _x{id}; \
-                                     while (_h{id}.nx(_h{id}.st, &_x{id})) {{ {vname}_push(&_o{id}, _x{id}); }} \
-                                     _o{id}; }})"
-                                ),
-                                Some(CTy::Vec(Box::new(elem))),
-                            );
-                        }
-                        "count" => {
-                            if !args.is_empty() {
-                                self.err("LX0251", "`count` 不接受参数", span);
-                            }
-                            self.block_id += 1;
-                            let id = self.block_id;
-                            return (
-                                format!(
-                                    "__extension__ ({{ {hname} _h{id} = {b}; int64_t _c{id} = 0; \
-                                     {e} _x{id}; while (_h{id}.nx(_h{id}.st, &_x{id})) _c{id} += 1; \
-                                     _c{id}; }})"
-                                ),
-                                Some(CTy::I64),
-                            );
-                        }
-                        // 消费端：跳过前 n 个、返回第 n 个（0 基），游标停在它之后；
-                        // 空流 / 越界 / 负数都是 None。
-                        "nth" => {
-                            let Some(a) = args.first() else {
-                                self.err("LX0251", "`nth` 需要 1 个下标参数", span);
-                                return ("0".into(), Some(CTy::Named(hname)));
-                            };
-                            let Some(opt) = self.instantiate_enum("Option", &[elem.clone()]) else {
-                                self.err("LX0251", "`nth` 需要内建 `Option`", span);
-                                return ("0".into(), Some(CTy::Unit));
-                            };
-                            let def = self.enums.get(&opt).cloned();
-                            let some = def
-                                .as_ref()
-                                .and_then(|d| d.variants.iter().position(|v| v.name == "Some"))
-                                .unwrap_or(0);
-                            let none = def
-                                .as_ref()
-                                .and_then(|d| d.variants.iter().position(|v| v.name == "None"))
-                                .unwrap_or(1);
-                            let (nc, _nt) = self.expr(a);
-                            self.block_id += 1;
-                            let id = self.block_id;
-                            return (
-                                format!(
-                                    "__extension__ ({{ {hname} _h{id} = {b}; int64_t _n{id} = (int64_t)({nc}); \
-                                     {e} _x{id}; {opt} _r{id}; _r{id}.tag = {none}; \
-                                     if (_n{id} >= 0) {{ int64_t _i{id} = 0; \
-                                     while (_h{id}.nx(_h{id}.st, &_x{id})) {{ \
-                                     if (_i{id} == _n{id}) {{ _r{id}.tag = {some}; \
-                                     _r{id}.u.Some.f0 = _x{id}; break; }} _i{id} += 1; }} }} \
-                                     _r{id}; }})"
-                                ),
-                                Some(CTy::Named(opt)),
-                            );
-                        }
-                        // 消费端：跑完整条链，返回最后一个元素；空流得 None。
-                        // 不拦无限流（当前语言造不出无限迭代器，见已知限制）。
-                        "last" => {
-                            if !args.is_empty() {
-                                self.err("LX0251", "`last` 不接受参数", span);
-                            }
-                            let Some(opt) = self.instantiate_enum("Option", &[elem.clone()]) else {
-                                self.err("LX0251", "`last` 需要内建 `Option`", span);
-                                return ("0".into(), Some(CTy::Unit));
-                            };
-                            let def = self.enums.get(&opt).cloned();
-                            let some = def
-                                .as_ref()
-                                .and_then(|d| d.variants.iter().position(|v| v.name == "Some"))
-                                .unwrap_or(0);
-                            let none = def
-                                .as_ref()
-                                .and_then(|d| d.variants.iter().position(|v| v.name == "None"))
-                                .unwrap_or(1);
-                            self.block_id += 1;
-                            let id = self.block_id;
-                            return (
-                                format!(
-                                    "__extension__ ({{ {hname} _h{id} = {b}; {e} _x{id}; {opt} _r{id}; \
-                                     _r{id}.tag = {none}; \
-                                     while (_h{id}.nx(_h{id}.st, &_x{id})) {{ _r{id}.tag = {some}; \
-                                     _r{id}.u.Some.f0 = _x{id}; }} _r{id}; }})"
-                                ),
-                                Some(CTy::Named(opt)),
-                            );
-                        }
-                        "fold" => {
-                            if args.len() != 2 {
-                                self.err("LX0251", "`fold` 需要 2 个参数（初值与闭包）", span);
-                                return ("0".into(), Some(CTy::Unit));
-                            }
-                            let (ic, ity) = self.expr(&args[0]);
-                            let acc = ity.unwrap_or(CTy::I32);
-                            let params = vec![acc.clone(), elem.clone()];
-                            let (fc, ft) = self.expr_expect(
-                                &args[1],
-                                Some(CTy::Closure {
-                                    params: params.clone(),
-                                    ret: Box::new(acc.clone()),
-                                }),
-                            );
-                            self.block_id += 1;
-                            let id = self.block_id;
-                            let call = self.closure_call(
-                                &format!("_f{id}"),
-                                &ft,
-                                &params,
-                                &acc.c(),
-                                &[format!("_acc{id}"), format!("_x{id}")],
-                            );
-                            return (
-                                format!(
-                                    "__extension__ ({{ lx_closure _f{id} = {fc}; {hname} _h{id} = {b}; \
-                                     {} _acc{id} = {ic}; {e} _x{id}; \
-                                     while (_h{id}.nx(_h{id}.st, &_x{id})) {{ _acc{id} = {call}; }} \
-                                     _acc{id}; }})",
-                                    acc.c()
-                                ),
-                                Some(acc),
-                            );
-                        }
-                        "for_each" | "any" | "all" => {
-                            let Some(a) = args.first() else {
-                                self.err("LX0251", format!("`{name}` 需要 1 个闭包参数"), span);
-                                return ("0".into(), Some(CTy::Unit));
-                            };
-                            let cret = if name == "for_each" {
-                                CTy::Unit
-                            } else {
-                                CTy::Bool
-                            };
-                            let (fc, ft) = self.expr_expect(
-                                a,
-                                Some(CTy::Closure {
-                                    params: vec![elem.clone()],
-                                    ret: Box::new(cret.clone()),
-                                }),
-                            );
-                            self.block_id += 1;
-                            let id = self.block_id;
-                            let call = self.closure_call(
-                                &format!("_f{id}"),
-                                &ft,
-                                std::slice::from_ref(&elem),
-                                &cret.c(),
-                                &[format!("_x{id}")],
-                            );
-                            let (head, inner, tail, rt) = match name.as_str() {
-                                "for_each" => (
-                                    String::new(),
-                                    format!("{call};"),
-                                    "(void)0".to_string(),
-                                    CTy::Unit,
-                                ),
-                                "any" => (
-                                    "bool _r = false".into(),
-                                    format!("if ({call}) {{ _r = true; break; }}"),
-                                    "_r".to_string(),
-                                    CTy::Bool,
-                                ),
-                                _ => (
-                                    "bool _r = true".into(),
-                                    format!("if (!({call})) {{ _r = false; break; }}"),
-                                    "_r".to_string(),
-                                    CTy::Bool,
-                                ),
-                            };
-                            let head = if head.is_empty() {
-                                String::new()
-                            } else {
-                                format!("{head}; ")
-                            };
-                            return (
-                                format!(
-                                    "__extension__ ({{ lx_closure _f{id} = {fc}; {hname} _h{id} = {b}; \
-                                     {e} _x{id}; {head}while (_h{id}.nx(_h{id}.st, &_x{id})) {{ {inner} }} \
-                                     {tail}; }})"
-                                ),
-                                Some(rt),
-                            );
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            if let CTy::Map(k, v) = &recv {
-                let (k, v) = ((**k).clone(), (**v).clone());
-                let mname = self.ensure_map(&k, &v);
-                let recv_arg = if by_ref { b.clone() } else { format!("&{b}") };
-                match name.as_str() {
-                    "len" => return (format!("{mname}_len({recv_arg})"), Some(CTy::I64)),
-                    "is_empty" => {
-                        return (format!("({mname}_len({recv_arg}) == 0)"), Some(CTy::Bool));
-                    }
-                    "clear" => return (format!("{mname}_clear({recv_arg})"), Some(CTy::Unit)),
-                    "contains_key" | "contains" => {
-                        if args.len() != 1 {
-                            self.err("LX0251", format!("`{name}` 需要 1 个参数"), span);
-                            return ("0".into(), Some(CTy::Bool));
-                        }
-                        let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
-                        let kk = coerce(&kt, &k, kk);
-                        return (
-                            format!("{mname}_contains({recv_arg}, {kk})"),
-                            Some(CTy::Bool),
-                        );
-                    }
-                    "get" => {
-                        if args.len() != 1 {
-                            self.err("LX0251", "`get` 需要 1 个参数", span);
-                            return ("0".into(), Some(v));
-                        }
-                        let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
-                        let kk = coerce(&kt, &k, kk);
-                        let payload = CTy::Ref(Box::new(v.clone()), false);
-                        let Some(opt) = self.instantiate_enum("Option", &[payload]) else {
-                            self.err("LX0251", "`get` 需要 Option 枚举", span);
-                            return ("0".into(), Some(v));
-                        };
-                        let def = self.enums.get(&opt).cloned();
-                        let some = def
-                            .as_ref()
-                            .and_then(|d| d.variants.iter().position(|x| x.name == "Some"))
-                            .unwrap_or(0);
-                        let none = def
-                            .as_ref()
-                            .and_then(|d| d.variants.iter().position(|x| x.name == "None"))
-                            .unwrap_or(1);
-                        // 槽位查找是表内静态函数 `__slot`：命中就给值的地址，
-                        // 未命中（或空表）落 None。地址指向表内槽位，活到借用结束。
-                        self.block_id += 1;
-                        let id = self.block_id;
-                        let (o, f, i) = (format!("_g{id}"), format!("_gf{id}"), format!("_gi{id}"));
-                        return (
-                            format!(
-                                "__extension__ ({{ {opt} {o}; {o}.tag = {none}; if (({recv_arg})->cap != 0) {{ int {f} = 0; int64_t {i} = {mname}_slot(({recv_arg}), {kk}, &{f}); if ({f}) {{ {o}.tag = {some}; {o}.u.Some.f0 = &(({recv_arg})->vals[{i}]); }} }} {o}; }})"
-                            ),
-                            Some(CTy::Named(opt)),
-                        );
-                    }
-                    "get_mut" => {
-                        if args.len() != 1 {
-                            self.err("LX0251", "`get_mut` 需要 1 个参数", span);
-                            return ("0".into(), Some(v));
-                        }
-                        let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
-                        let kk = coerce(&kt, &k, kk);
-                        let payload = CTy::Ref(Box::new(v.clone()), true);
-                        let Some(opt) = self.instantiate_enum("Option", &[payload]) else {
-                            self.err("LX0251", "`get_mut` 需要 Option 枚举", span);
-                            return ("0".into(), Some(v));
-                        };
-                        let def = self.enums.get(&opt).cloned();
-                        let some = def
-                            .as_ref()
-                            .and_then(|d| d.variants.iter().position(|x| x.name == "Some"))
-                            .unwrap_or(0);
-                        let none = def
-                            .as_ref()
-                            .and_then(|d| d.variants.iter().position(|x| x.name == "None"))
-                            .unwrap_or(1);
-                        self.block_id += 1;
-                        let id = self.block_id;
-                        let (o, f, i) =
-                            (format!("_gm{id}"), format!("_gmf{id}"), format!("_gmi{id}"));
-                        return (
-                            format!(
-                                "__extension__ ({{ {opt} {o}; {o}.tag = {none}; if (({recv_arg})->cap != 0) {{ int {f} = 0; int64_t {i} = {mname}_slot(({recv_arg}), {kk}, &{f}); if ({f}) {{ {o}.tag = {some}; {o}.u.Some.f0 = &(({recv_arg})->vals[{i}]); }} }} {o}; }})"
-                            ),
-                            Some(CTy::Named(opt)),
-                        );
-                    }
-                    // 查不到就插、然后给槽位地址：`let r = m.get_or_insert(k, v)`
-                    // 之后 `*r = …` 直接落表内。命中时不重建桶（`_slot` 一次即可），
-                    // 未命中时 `_insert` 可能重排/扩容，所以插入后**重新**取下标。
-                    "get_or_insert" => {
-                        if args.len() != 2 {
-                            self.err(
-                                "LX0251",
-                                "`get_or_insert` 需要 2 个参数（键与默认值）",
-                                span,
-                            );
-                            return ("0".into(), Some(v));
-                        }
-                        let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
-                        let kk = coerce(&kt, &k, kk);
-                        let (vv, vt) = self.expr_expect(&args[1], Some(v.clone()));
-                        let vv = coerce(&vt, &v, vv);
-                        self.block_id += 1;
-                        let id = self.block_id;
-                        let (f, i) = (format!("_gif{id}"), format!("_gii{id}"));
-                        return (
-                            format!(
-                                "__extension__ ({{ int {f} = 0; int64_t {i} = 0; \
-                                 if (({recv_arg})->cap != 0) {{ {i} = {mname}_slot(({recv_arg}), {kk}, &{f}); }} \
-                                 if (!{f}) {{ {mname}_insert(({recv_arg}), {kk}, {vv}); {i} = {mname}_slot(({recv_arg}), {kk}, &{f}); }} \
-                                 &({recv_arg})->vals[{i}]; }})"
-                            ),
-                            Some(CTy::Ref(Box::new(v.clone()), true)),
-                        );
-                    }
-                    // 懒默认值：命中就一次都不调用闭包，未命中才算默认值并插表。
-                    "get_or_insert_with" => {
-                        if args.len() != 2 {
-                            self.err(
-                                "LX0251",
-                                "`get_or_insert_with` 需要 2 个参数（键与默认值闭包）",
-                                span,
-                            );
-                            return ("0".into(), Some(CTy::Ref(Box::new(v.clone()), true)));
-                        }
-                        let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
-                        let kk = coerce(&kt, &k, kk);
-                        let (fc, ft) = self.expr_expect(
-                            &args[1],
-                            Some(CTy::Closure {
-                                params: vec![],
-                                ret: Box::new(v.clone()),
-                            }),
-                        );
-                        // 裸函数名（`make`）要包成 `lx_closure` 才能当值调用：
-                        // 内建方法这条路径没有普通方法调用「形参期望闭包就换
-                        // thunk」的兜底，留着 `lx_make` 会在 C 里赋值类型不符。
-                        let fc = self.closure_arg_value(&args[1], fc);
-                        self.block_id += 1;
-                        let id = self.block_id;
-                        let (f, i) = (format!("_gif{id}"), format!("_gii{id}"));
-                        let call = self.closure_call(&format!("_f{id}"), &ft, &[], &v.c(), &[]);
-                        return (
-                            format!(
-                                "__extension__ ({{ lx_closure _f{id} = {fc}; int {f} = 0; int64_t {i} = 0; \
-                                 if (({recv_arg})->cap != 0) {{ {i} = {mname}_slot(({recv_arg}), {kk}, &{f}); }} \
-                                 if (!{f}) {{ {mname}_insert(({recv_arg}), {kk}, {call}); \
-                                 {i} = {mname}_slot(({recv_arg}), {kk}, &{f}); }} \
-                                 &({recv_arg})->vals[{i}]; }})"
-                            ),
-                            Some(CTy::Ref(Box::new(v.clone()), true)),
-                        );
-                    }
-                    // 命中才改：把槽位地址交给闭包，没命中什么都不做、返回 false。
-                    "and_modify" => {
-                        if args.len() != 2 {
-                            self.err("LX0251", "`and_modify` 需要 2 个参数（键与闭包）", span);
-                            return ("0".into(), Some(CTy::Bool));
-                        }
-                        let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
-                        let kk = coerce(&kt, &k, kk);
-                        let payload = CTy::Ref(Box::new(v.clone()), true);
-                        let (fc, ft) = self.expr_expect(
-                            &args[1],
-                            Some(CTy::Closure {
-                                params: vec![payload.clone()],
-                                ret: Box::new(CTy::Unit),
-                            }),
-                        );
-                        let fc = self.closure_arg_value(&args[1], fc);
-                        self.block_id += 1;
-                        let id = self.block_id;
-                        let (f, i) = (format!("_amf{id}"), format!("_ami{id}"));
-                        let call = self.closure_call(
-                            &format!("_f{id}"),
-                            &ft,
-                            &[payload.clone()],
-                            "void",
-                            &[format!("&({recv_arg})->vals[{i}]")],
-                        );
-                        return (
-                            format!(
-                                "__extension__ ({{ lx_closure _f{id} = {fc}; int {f} = 0; int64_t {i} = 0; \
-                                 if (({recv_arg})->cap != 0) {{ {i} = {mname}_slot(({recv_arg}), {kk}, &{f}); }} \
-                                 if ({f}) {{ {call}; }} {f} != 0; }})"
-                            ),
-                            Some(CTy::Bool),
-                        );
-                    }
-                    "get_or" => {
-                        if args.len() != 2 {
-                            self.err("LX0251", "`get_or` 需要 2 个参数", span);
-                            return ("0".into(), Some(v));
-                        }
-                        let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
-                        let kk = coerce(&kt, &k, kk);
-                        let (dd, dt) = self.expr_expect(&args[1], Some(v.clone()));
-                        let dd = coerce(&dt, &v, dd);
-                        return (format!("{mname}_get_or({recv_arg}, {kk}, {dd})"), Some(v));
-                    }
-                    // ---- B9.2c：Map/Set 的迭代入口，产 Iter 句柄 ----
-                    // Set 在代码生成里就是 Map(K, Bool)：`iter`/`keys` 都吐键，
-                    // Map 的 `pairs` 吐 (K, V) 元组。空槽(0)与墓碑(2)跳过，
-                    // 所以删除过的表不会吐出已不存在的项。
-                    "keys" | "iter" | "values" | "pairs" | "values_mut" | "iter_mut" => {
-                        if !args.is_empty() {
-                            self.err("LX0251", format!("`{name}` 不接受参数"), span);
-                        }
-                        let (oe, pick) = match name.as_str() {
-                            "values" => (v.clone(), "s->src.vals[_j]".to_string()),
-                            // 可变值迭代：元素类型 `&mut V` 让迭代句柄的 `out`
-                            // 变成 `V **`，写的是表内槽位地址（与 `Vec::iter_mut`
-                            // 「`*out = &data[i]`」同一份展开）。
-                            "values_mut" => (
-                                CTy::Ref(Box::new(v.clone()), true),
-                                "&s->src.vals[_j]".to_string(),
-                            ),
-                            "iter_mut" => {
-                                let pt = vec![k.clone(), CTy::Ref(Box::new(v.clone()), true)];
-                                let tn = self.ensure_tuple(&pt);
-                                (
-                                    CTy::Tuple(pt),
-                                    format!(
-                                        "(({tn}){{ .f0 = s->src.keys[_j], .f1 = &s->src.vals[_j] }})"
-                                    ),
-                                )
-                            }
-                            "pairs" => {
-                                let pt = vec![k.clone(), v.clone()];
-                                let tn = self.ensure_tuple(&pt);
-                                (
-                                    CTy::Tuple(pt),
-                                    format!(
-                                        "(({tn}){{ .f0 = s->src.keys[_j], .f1 = s->src.vals[_j] }})"
-                                    ),
-                                )
-                            }
-                            _ => (k.clone(), "s->src.keys[_j]".to_string()),
-                        };
-                        self.block_id += 1;
-                        let id = self.block_id;
-                        let hname = self.ensure_iter(&oe);
-                        // 接收者是 `&self`（指针）时迭代状态里要放**句柄副本**，
-                        // 否则 `lx_map == lx_map*` 直接 C 类型不匹配
-                        let src = if by_ref { format!("*({b})") } else { b.clone() };
-                        let expr = self.iter_state_expr(
-                            id,
-                            &format!("{mname} src; int64_t i;"),
-                            &format!("{mname} _m{id} = {src};"),
-                            &format!("_sp{id}->src = _m{id}; _sp{id}->i = 0;"),
-                            &oe,
-                            &format!(
-                                "for (;;) {{ if (s->i >= s->src.cap) return false; \
-                                 int64_t _j = s->i; s->i += 1; \
-                                 if (s->src.st[_j] == 1) {{ *out = {pick}; return true; }} }}",
-                                pick = pick
-                            ),
-                        );
-                        return (expr, Some(CTy::Named(hname)));
-                    }
-                    "insert" => {
-                        let recv_ins = recv_arg.clone();
-                        if args.len() == 1 {
-                            // Set 语义：值恒 true，返回是否新建
-                            let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
-                            let kk = coerce(&kt, &k, kk);
-                            return (
-                                format!("{mname}_insert({recv_ins}, {kk}, true)"),
-                                Some(CTy::Bool),
-                            );
-                        } else if args.len() == 2 {
-                            let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
-                            let kk = coerce(&kt, &k, kk);
-                            let (vv, vt) = self.expr_expect(&args[1], Some(v.clone()));
-                            let vv = coerce(&vt, &v, vv);
-                            return (
-                                format!("{mname}_insert({recv_ins}, {kk}, {vv})"),
-                                Some(CTy::Bool),
-                            );
-                        }
-                        self.err("LX0251", "`insert` 需要 1 或 2 个参数", span);
-                        return ("0".into(), Some(CTy::Bool));
-                    }
-                    "remove" => {
-                        if args.len() != 1 {
-                            self.err("LX0251", "`remove` 需要 1 个参数", span);
-                            return ("0".into(), Some(CTy::Bool));
-                        }
-                        let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
-                        let kk = coerce(&kt, &k, kk);
-                        return (format!("{mname}_remove({recv_arg}, {kk})"), Some(CTy::Bool));
-                    }
-                    _ => {}
-                }
-            }
-            // S5：`impl Vec<T>` / `impl Map<K,V>` / `impl Set<T>` 的方法（内建分支没接住的）
-            if matches!(recv, CTy::Vec(_) | CTy::Map(..))
-                && let Some((prefix, sig)) =
-                    self.instantiate_container_method(&recv, name, args, span)
-            {
-                let out = self.emit_method_call(&prefix, name, &sig, &recv, base, &b, by_ref, args);
-                return (out, Some(sig.ret));
-            }
-            if let Some(ty) = recv.named().map(|s| s.to_string()) {
-                let prefix = if self.methods.contains_key(&(ty.clone(), name.clone())) {
-                    ty.clone()
-                } else {
-                    self.instantiate_generic_method(&ty, name, args, span)
-                        .unwrap_or_else(|| ty.clone())
-                };
-                if let Some(sig) = self.methods.get(&(prefix.clone(), name.clone())).cloned() {
-                    let out =
-                        self.emit_method_call(&prefix, name, &sig, &recv, base, &b, by_ref, args);
-                    return (out, Some(sig.ret));
-                }
+            if let Some(r) = self.call_field(base, name.clone(), args, span) {
+                return r;
             }
         }
         // 函数值在间接位置被调用：`h.cb(3)`（字段）、`v[0](4)`（下标）、
@@ -19815,151 +17994,2269 @@ static void __N___clear(__N__ *m) {
                 let (x, _) = self.expr(&args[0]);
                 (format!("lx_deadline_in((int64_t)({x}))"), Some(CTy::I64))
             }
-            _ => {
-                // 泛型函数：先按实参推断类型参数，再取（或生成）特化实例
-                if let Some(f) = self.generic_fns.get(&name).cloned() {
-                    let mut vals = Vec::new();
-                    for a in args {
-                        vals.push(self.expr(a));
-                    }
-                    let tys: Vec<Option<CTy>> = vals.iter().map(|(_, t)| t.clone()).collect();
-                    let map = self.infer_generic(&f, &tys);
-                    let Some(cname) = self.instantiate_generic(&name, &map, span) else {
-                        return ("0".to_string(), None);
-                    };
-                    let sig = self.fns[&cname].clone();
-                    let mut out = format!("lx_{cname}(");
-                    for (i, (a, (x, at))) in args.iter().zip(vals.into_iter()).enumerate() {
-                        if i > 0 {
-                            out.push_str(", ");
-                        }
-                        let want = sig.params.get(i).cloned().unwrap_or(CTy::I32);
-                        let x = self.closure_arg(a, x, &at, &want);
-                        out.push_str(&x);
-                    }
-                    out.push(')');
-                    return (out, Some(sig.ret));
+            _ => return self.call_user_fn(name.clone(), callee, args, span),
+        }
+    }
+    fn call_user_fn(
+        &mut self,
+        name: String,
+        callee: &Expr,
+        args: &[Expr],
+        span: Span,
+    ) -> (String, Option<CTy>) {
+        // 泛型函数：先按实参推断类型参数，再取（或生成）特化实例
+        if let Some(f) = self.generic_fns.get(&name).cloned() {
+            let mut vals = Vec::new();
+            for a in args {
+                vals.push(self.expr(a));
+            }
+            let tys: Vec<Option<CTy>> = vals.iter().map(|(_, t)| t.clone()).collect();
+            let map = self.infer_generic(&f, &tys);
+            let Some(cname) = self.instantiate_generic(&name, &map, span) else {
+                return ("0".to_string(), None);
+            };
+            let sig = self.fns[&cname].clone();
+            let mut out = format!("lx_{cname}(");
+            for (i, (a, (x, at))) in args.iter().zip(vals.into_iter()).enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
                 }
-                let Some(sig) = self.fns.get(&name).cloned() else {
-                    self.err("LX0250", format!("未知函数 `{name}`"), span);
-                    return ("0".to_string(), None);
-                };
-                if let Some(ext) = self.externs.get(&name).cloned() {
-                    return self.emit_extern_call(&ext, &sig, args, span);
-                }
-                // §16.2：async fn 调用只构造匿名 Future（GC 对象），不执行
-                // 函数体；`.await` 才同步执行（决定 B 偏差）。参数打包进
-                // GC 堆的 env 结构（实参类型 = 声明参数类型），结果槽内联
-                // 在 lx_future 之后——await 把结果写进 GC 内存，经 future
-                // 的根保持可达，与 spawn_thread 的句柄结果槽同理。
-                if self.async_fns.contains(&name) {
-                    // M7：suspending async fn 走 poll 状态机形态（lx_{name}_poll）
-                    if self.suspending_fns.contains(&name) {
-                        let call = Expr {
-                            kind: ExprKind::Call {
-                                callee: Box::new(Expr {
-                                    kind: ExprKind::Path(vec![name.clone()]),
-                                    span: callee.span,
-                                }),
-                                args: args.to_vec(),
-                                labels: vec![None; args.len()],
-                            },
+                let want = sig.params.get(i).cloned().unwrap_or(CTy::I32);
+                let x = self.closure_arg(a, x, &at, &want);
+                out.push_str(&x);
+            }
+            out.push(')');
+            return (out, Some(sig.ret));
+        }
+        let Some(sig) = self.fns.get(&name).cloned() else {
+            self.err("LX0250", format!("未知函数 `{name}`"), span);
+            return ("0".to_string(), None);
+        };
+        if let Some(ext) = self.externs.get(&name).cloned() {
+            return self.emit_extern_call(&ext, &sig, args, span);
+        }
+        // §16.2：async fn 调用只构造匿名 Future（GC 对象），不执行
+        // 函数体；`.await` 才同步执行（决定 B 偏差）。参数打包进
+        // GC 堆的 env 结构（实参类型 = 声明参数类型），结果槽内联
+        // 在 lx_future 之后——await 把结果写进 GC 内存，经 future
+        // 的根保持可达，与 spawn_thread 的句柄结果槽同理。
+        if self.async_fns.contains(&name) {
+            // M7：suspending async fn 走 poll 状态机形态（lx_{name}_poll）
+            if self.suspending_fns.contains(&name) {
+                let call = Expr {
+                    kind: ExprKind::Call {
+                        callee: Box::new(Expr {
+                            kind: ExprKind::Path(vec![name.clone()]),
                             span: callee.span,
-                        };
-                        return self.gen_async_future_expr(&call);
-                    }
-                    self.lambda_id += 1;
-                    let id = self.lambda_id;
-                    let tramp = format!("lx_async_tramp_{id}");
-                    let ret = sig.ret.clone();
-                    let ret_is_unit = ret == CTy::Unit;
-                    // 参数类型先定，实参按它求值（字面量宽度/闭包推断依赖期望类型）
-                    let mut arg_code = Vec::new();
-                    for (i, a) in args.iter().enumerate() {
-                        let want = sig.params.get(i).cloned().unwrap_or(CTy::I32);
-                        let (x, at) = self.expr_expect(a, Some(want.clone()));
-                        let x = self.closure_arg(a, x, &at, &want);
-                        arg_code.push((want, x));
-                    }
-                    let env_layout = sig
-                        .params
-                        .iter()
-                        .enumerate()
-                        .map(|(i, t)| format!("{} f{};", t.c(), i))
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    let (env_alloc, env_ptr) = if sig.params.is_empty() {
-                        (String::new(), "(void *)0".to_string())
-                    } else {
-                        let inits = arg_code
-                            .iter()
-                            .enumerate()
-                            .map(|(i, (_, x))| format!("    _e{id}->f{i} = {x};"))
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        (
-                            format!(
-                                "typedef struct {{ {env_layout} }} _fe{id};\n    _fe{id} *_e{id} = (_fe{id} *)lx_gc_alloc(sizeof(_fe{id}));\n    lx_gc_keep((void *)_e{id});\n{inits}\n"
-                            ),
-                            format!("(void *)_e{id}"),
-                        )
-                    };
-                    // 返回 `()` 时没有结果槽，但 lx_future 本体仍要占 sizeof(lx_future)：
-                    // 这里曾经发 `lx_gc_alloc(0)`，结果 0 字节块的写入（fn/env/
-                    // cancelled/cancel 四个字段）直接踩坏堆——macOS 上被分配器
-                    // 的富余量掩盖，glibc 上稳定报 sysmalloc assertion。
-                    let ret_size_c = if ret_is_unit {
-                        "sizeof(lx_future)".to_string()
-                    } else {
-                        format!("sizeof(lx_future) + sizeof({})", ret.c())
-                    };
-                    let code = format!(
-                        "__extension__ ({{\n    lx_future *_f{id} = (lx_future *)lx_gc_alloc({ret_size_c});\n    lx_gc_keep((void *)_f{id});\n{env_alloc}    _f{id}->fn = &{tramp};\n    _f{id}->env = {env_ptr};\n    _f{id}->cancelled = 0;\n    _f{id}->cancel = (void (*)(void *))0;\n    _f{id};\n}})"
-                    );
-                    // trampoline：env 结构与调用点的 _fe{id} 同布局（都由 sig
-                    // 参数类型生成），经 void* 传接
-                    let call_args = if sig.params.is_empty() {
-                        String::new()
-                    } else {
-                        sig.params
-                            .iter()
-                            .enumerate()
-                            .map(|(i, _)| format!("a->f{i}"))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    };
-                    let body = if ret_is_unit {
-                        format!(
-                            "    typedef struct {{ {env_layout} }} _ft{id};\n    _ft{id} *a = (_ft{id} *)env;\n    lx_{name}({call_args});\n    (void)ret;\n    return 0;\n"
-                        )
-                    } else {
-                        let retc = ret.c();
-                        format!(
-                            "    typedef struct {{ {env_layout} }} _ft{id};\n    _ft{id} *a = (_ft{id} *)env;\n    {retc} _r = lx_{name}({call_args});\n    if (ret) {{ memcpy(ret, &_r, sizeof(_r)); }}\n    return 0;\n"
-                        )
-                    };
-                    self.push_lambda(
-                        tramp.clone(),
-                        format!("int {tramp}(void *env, void *ret, void *w)"),
-                        body,
-                    );
-                    return (code, Some(CTy::Future(Box::new(ret))));
+                        }),
+                        args: args.to_vec(),
+                        labels: vec![None; args.len()],
+                    },
+                    span: callee.span,
+                };
+                return self.gen_async_future_expr(&call);
+            }
+            self.lambda_id += 1;
+            let id = self.lambda_id;
+            let tramp = format!("lx_async_tramp_{id}");
+            let ret = sig.ret.clone();
+            let ret_is_unit = ret == CTy::Unit;
+            // 参数类型先定，实参按它求值（字面量宽度/闭包推断依赖期望类型）
+            let mut arg_code = Vec::new();
+            for (i, a) in args.iter().enumerate() {
+                let want = sig.params.get(i).cloned().unwrap_or(CTy::I32);
+                let (x, at) = self.expr_expect(a, Some(want.clone()));
+                let x = self.closure_arg(a, x, &at, &want);
+                arg_code.push((want, x));
+            }
+            let env_layout = sig
+                .params
+                .iter()
+                .enumerate()
+                .map(|(i, t)| format!("{} f{};", t.c(), i))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let (env_alloc, env_ptr) = if sig.params.is_empty() {
+                (String::new(), "(void *)0".to_string())
+            } else {
+                let inits = arg_code
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (_, x))| format!("    _e{id}->f{i} = {x};"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                (
+                    format!(
+                        "typedef struct {{ {env_layout} }} _fe{id};\n    _fe{id} *_e{id} = (_fe{id} *)lx_gc_alloc(sizeof(_fe{id}));\n    lx_gc_keep((void *)_e{id});\n{inits}\n"
+                    ),
+                    format!("(void *)_e{id}"),
+                )
+            };
+            // 返回 `()` 时没有结果槽，但 lx_future 本体仍要占 sizeof(lx_future)：
+            // 这里曾经发 `lx_gc_alloc(0)`，结果 0 字节块的写入（fn/env/
+            // cancelled/cancel 四个字段）直接踩坏堆——macOS 上被分配器
+            // 的富余量掩盖，glibc 上稳定报 sysmalloc assertion。
+            let ret_size_c = if ret_is_unit {
+                "sizeof(lx_future)".to_string()
+            } else {
+                format!("sizeof(lx_future) + sizeof({})", ret.c())
+            };
+            let code = format!(
+                "__extension__ ({{\n    lx_future *_f{id} = (lx_future *)lx_gc_alloc({ret_size_c});\n    lx_gc_keep((void *)_f{id});\n{env_alloc}    _f{id}->fn = &{tramp};\n    _f{id}->env = {env_ptr};\n    _f{id}->cancelled = 0;\n    _f{id}->cancel = (void (*)(void *))0;\n    _f{id};\n}})"
+            );
+            // trampoline：env 结构与调用点的 _fe{id} 同布局（都由 sig
+            // 参数类型生成），经 void* 传接
+            let call_args = if sig.params.is_empty() {
+                String::new()
+            } else {
+                sig.params
+                    .iter()
+                    .enumerate()
+                    .map(|(i, _)| format!("a->f{i}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let body = if ret_is_unit {
+                format!(
+                    "    typedef struct {{ {env_layout} }} _ft{id};\n    _ft{id} *a = (_ft{id} *)env;\n    lx_{name}({call_args});\n    (void)ret;\n    return 0;\n"
+                )
+            } else {
+                let retc = ret.c();
+                format!(
+                    "    typedef struct {{ {env_layout} }} _ft{id};\n    _ft{id} *a = (_ft{id} *)env;\n    {retc} _r = lx_{name}({call_args});\n    if (ret) {{ memcpy(ret, &_r, sizeof(_r)); }}\n    return 0;\n"
+                )
+            };
+            self.push_lambda(
+                tramp.clone(),
+                format!("int {tramp}(void *env, void *ret, void *w)"),
+                body,
+            );
+            return (code, Some(CTy::Future(Box::new(ret))));
+        }
+        let mut out = format!("lx_{name}(");
+        for (i, a) in args.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            let want = sig.params.get(i).cloned().unwrap_or(CTy::I32);
+            // 期望类型先交给实参：闭包参数类型、整数字面量宽度都靠它推断
+            let (x, at) = self.expr_expect(a, Some(want.clone()));
+            let x = self.closure_arg(a, x, &at, &want);
+            out.push_str(&x);
+        }
+        out.push(')');
+        (out, Some(sig.ret))
+    }
+
+    fn call_path_builtins(
+        &mut self,
+        callee: &Expr,
+        args: &[Expr],
+        span: Span,
+        expected: Option<CTy>,
+    ) -> Option<(String, Option<CTy>)> {
+        if let ExprKind::Path(p) = &callee.kind {
+            if p.len() == 2 && p[0] == "Vec" && p[1] == "new" {
+                if !args.is_empty() {
+                    self.err("LX0251", "`Vec::new` 不接受参数", span);
                 }
-                let mut out = format!("lx_{name}(");
-                for (i, a) in args.iter().enumerate() {
-                    if i > 0 {
-                        out.push_str(", ");
-                    }
-                    let want = sig.params.get(i).cloned().unwrap_or(CTy::I32);
-                    // 期望类型先交给实参：闭包参数类型、整数字面量宽度都靠它推断
-                    let (x, at) = self.expr_expect(a, Some(want.clone()));
-                    let x = self.closure_arg(a, x, &at, &want);
-                    out.push_str(&x);
+                if let Some(CTy::Vec(elem)) = expected {
+                    let elem = *elem;
+                    let name = self.ensure_vec(&elem);
+                    return Some((format!("{name}_new()"), Some(CTy::Vec(Box::new(elem)))));
                 }
-                out.push(')');
-                (out, Some(sig.ret))
+                self.err(
+                    "LX0252",
+                    "无法推断 `Vec::new()` 的元素类型，请标注变量类型",
+                    span,
+                );
+                return Some(("0".into(), Some(CTy::I32)));
+            }
+            if p.len() == 2 && (p[0] == "Map" || p[0] == "Set") && p[1] == "new" {
+                if !args.is_empty() {
+                    self.err("LX0251", format!("`{}::new` 不接受参数", p[0]), span);
+                }
+                if let Some(CTy::Map(k, v)) = expected {
+                    let (k, v) = (*k, *v);
+                    let name = self.ensure_map(&k, &v);
+                    return Some((
+                        format!("{name}_new()"),
+                        Some(CTy::Map(Box::new(k), Box::new(v))),
+                    ));
+                }
+                self.err(
+                    "LX0252",
+                    format!("无法推断 `{}::new()` 的类型，请标注变量类型", p[0]),
+                    span,
+                );
+                return Some(("0".into(), Some(CTy::I32)));
+            }
+            // 内建 `str::from_chars(cs)`：码点序列编码回 UTF-8 串
+            if p.len() == 2 && p[0] == "str" && p[1] == "from_chars" {
+                if args.len() != 1 {
+                    self.err("LX0251", "`str::from_chars` 需要 1 个参数", span);
+                    return Some(("((lx_str){ \"\", 0 })".into(), Some(CTy::Str)));
+                }
+                // 落临时变量：`x` 可能是函数调用，直接写两遍 `.data`/`.len` 会跑两次
+                let (x, xt) = self.expr(&args[0]);
+                let Some(vty) = xt.filter(|t| matches!(t, CTy::Vec(_))) else {
+                    self.err("LX0211", "`str::from_chars` 需要一个 `Vec<char>`", span);
+                    return Some(("((lx_str){ \"\", 0 })".into(), Some(CTy::Str)));
+                };
+                let id = self.block_id;
+                self.block_id += 1;
+                let tmp = format!("_vc{id}");
+                return Some((
+                    format!(
+                        "__extension__ ({{ {} {tmp} = {x}; lx_str_from_cps({tmp}.data, {tmp}.len); }})",
+                        vty.c()
+                    ),
+                    Some(CTy::Str),
+                ));
             }
         }
+        None
+    }
+
+    fn call_path_closure(&mut self, callee: &Expr, args: &[Expr]) -> Option<(String, Option<CTy>)> {
+        if let ExprKind::Path(p) = &callee.kind {
+            if p.len() == 1 {
+                if let Some(CTy::Closure { params, ret }) = self.env.get(&p[0]).cloned() {
+                    let var = self
+                        .var_expr
+                        .get(&p[0])
+                        .cloned()
+                        .or_else(|| self.cap_map.get(&p[0]).map(|(x, _)| x.clone()))
+                        .unwrap_or_else(|| format!("v_{}", p[0]));
+                    let var = if var.starts_with("v_")
+                        && var[2..]
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    {
+                        var
+                    } else {
+                        format!("({var})")
+                    };
+                    let mut cast_params = vec!["void*".to_string()];
+                    for t in &params {
+                        cast_params.push(t.c());
+                    }
+                    // 外层括号：结果可能直接进 `if (…)` / `while (…)`
+                    let mut out = format!(
+                        "((({} (*)({})){var}.fn)({var}.env",
+                        ret.c(),
+                        cast_params.join(", "),
+                    );
+                    for (i, a) in args.iter().enumerate() {
+                        let (x, at) = self.expr(a);
+                        let want = params.get(i).cloned().unwrap_or(CTy::I32);
+                        out.push_str(", ");
+                        out.push_str(&coerce(&at, &want, x));
+                    }
+                    out.push_str("))");
+                    return Some((out, Some(*ret)));
+                }
+            }
+        }
+        None
+    }
+
+    fn call_path_assoc(
+        &mut self,
+        callee: &Expr,
+        args: &[Expr],
+        span: Span,
+        expected: Option<CTy>,
+    ) -> Option<(String, Option<CTy>)> {
+        if let ExprKind::Path(p) = &callee.kind {
+            if p.len() == 2 {
+                if let Some(sig) = self.methods.get(&(p[0].clone(), p[1].clone())).cloned() {
+                    if matches!(sig.self_kind, SelfKind::Static) {
+                        return Some(self.emit_assoc(&p[0], &p[1], args, span));
+                    }
+                }
+                if let Some(prefix) = self.instantiate_generic_assoc(&p[0], &p[1], args, span) {
+                    return Some(self.emit_assoc(&prefix, &p[1], args, span));
+                }
+            }
+        }
+        if let ExprKind::Path(p) = &callee.kind {
+            // 泛型 enum 变体构造：从载荷推断实参，先实例化再生成
+            if let Some(g) = self.generic_enums.get(&p[0]).cloned() {
+                if let Some(v) = g.variants.iter().find(|v| v.name == p[1]).cloned() {
+                    let VariantFields::Tuple(ts) = &v.fields else {
+                        self.err(
+                            "LX0250",
+                            format!("泛型 enum 的结构体变体 `{}` 暂不支持代码生成", v.name),
+                            span,
+                        );
+                        return Some(("0".into(), Some(CTy::I32)));
+                    };
+                    let gens: Vec<String> = g.generics.iter().map(|gp| gp.name.clone()).collect();
+                    let arg_tys: Vec<Option<CTy>> = args.iter().map(|a| self.peek_ty(a)).collect();
+                    let mut map = HashMap::new();
+                    // 例如 `Result::Err("bad")` 的 `T` 只能由外层期望类型提供。
+                    if let Some(CTy::Named(en)) = expected {
+                        if self.inst_base.get(&en).map(|b| b == &p[0]).unwrap_or(false) {
+                            if let Some(ats) = self.inst_args.get(&en).cloned() {
+                                for (g, at) in gens.iter().zip(ats) {
+                                    map.entry(g.clone()).or_insert(at);
+                                }
+                            }
+                        }
+                    }
+                    for (t, at) in ts.iter().zip(arg_tys.iter()) {
+                        if let Some(at) = at {
+                            self.unify_type(t, at, &gens, &mut map);
+                        }
+                    }
+                    let mut ats = Vec::new();
+                    let mut missing = false;
+                    for gn in &gens {
+                        match map.get(gn) {
+                            Some(t) => ats.push(t.clone()),
+                            None => {
+                                self.err(
+                                    "LX0252",
+                                    format!("无法从变体载荷推断 `{}` 的泛型实参 `{gn}`", p[0]),
+                                    span,
+                                );
+                                missing = true;
+                                ats.push(CTy::I32);
+                            }
+                        }
+                    }
+                    if missing {
+                        return Some(("0".into(), Some(CTy::I32)));
+                    }
+                    let Some(cname) = self.instantiate_enum(&p[0], &ats) else {
+                        return Some(("0".into(), Some(CTy::I32)));
+                    };
+                    let def = self.enums[&cname].clone();
+                    let Some(idx) = def.variants.iter().position(|d| d.name == v.name) else {
+                        self.err("LX0251", "代码生成找不到该变体", span);
+                        return Some(("0".into(), Some(CTy::Named(cname))));
+                    };
+                    let vdef = def.variants[idx].clone();
+                    if vdef.tuple.len() != args.len() {
+                        self.err(
+                            "LX0251",
+                            format!(
+                                "变体 `{}` 需要 {} 个字段，实际 {}",
+                                vdef.name,
+                                vdef.tuple.len(),
+                                args.len()
+                            ),
+                            span,
+                        );
+                        return Some(("0".into(), Some(CTy::Named(cname))));
+                    }
+                    let mut inits = Vec::new();
+                    for (i, a) in args.iter().enumerate() {
+                        // 载荷字段类型作为期望类型，嵌套的无载荷变体（`Some(None)`）才能定位实参
+                        let fty = vdef.tuple[i].clone();
+                        let (x, at) = self.expr_expect(a, Some(fty.clone()));
+                        inits.push((format!("f{i}"), fty.clone(), coerce(&at, &fty, x)));
+                    }
+                    let ctor = self.enum_ctor(&cname, idx, &vdef.name, &inits);
+                    return Some((ctor, Some(CTy::Named(cname))));
+                }
+            }
+            if let Some((ename, idx, vdef)) = self.variant_def(p) {
+                let fields: Vec<(String, CTy)> = if !vdef.named.is_empty() {
+                    vdef.named.clone()
+                } else {
+                    vdef.tuple
+                        .iter()
+                        .enumerate()
+                        .map(|(i, t)| (format!("f{i}"), t.clone()))
+                        .collect()
+                };
+                if fields.len() != args.len() {
+                    self.err(
+                        "LX0251",
+                        format!(
+                            "变体 `{}` 需要 {} 个字段，实际 {}",
+                            vdef.name,
+                            fields.len(),
+                            args.len()
+                        ),
+                        span,
+                    );
+                    return Some(("0".into(), Some(CTy::Named(ename))));
+                }
+                let mut inits = Vec::new();
+                for (i, a) in args.iter().enumerate() {
+                    let fty = fields[i].1.clone();
+                    let (x, at) = self.expr_expect(a, Some(fty.clone()));
+                    inits.push((fields[i].0.clone(), fty.clone(), coerce(&at, &fty, x)));
+                }
+                let ctor = self.enum_ctor(&ename, idx, &vdef.name, &inits);
+                return Some((ctor, Some(CTy::Named(ename))));
+            }
+        }
+        None
+    }
+
+    fn call_field(
+        &mut self,
+        base: &Expr,
+        name: String,
+        args: &[Expr],
+        span: Span,
+    ) -> Option<(String, Option<CTy>)> {
+        let (b, bt) = self.expr(base);
+        let by_ref = matches!(&bt, Some(CTy::Ref(..)));
+        let recv = bt.unwrap_or(CTy::I32).deref();
+        if let Some(r) =
+            self.call_field_builtins(recv.clone(), name.clone(), args, span, b.clone(), by_ref)
+        {
+            return Some(r);
+        }
+        if let Some(r) = self.call_field_scalar_methods(
+            recv.clone(),
+            name.clone(),
+            args,
+            span,
+            b.clone(),
+            by_ref,
+        ) {
+            return Some(r);
+        }
+        if let CTy::Array(elem, n) = &recv {
+            let arr = if by_ref { format!("(*{b})") } else { b.clone() };
+            let count = match n {
+                Some(n) => format!("INT64_C({n})"),
+                None => format!("((int64_t)(sizeof({arr}) / sizeof({})))", elem.c()),
+            };
+            match name.as_str() {
+                "len" => return Some((count, Some(CTy::I64))),
+                "is_empty" => return Some((format!("({count} == INT64_C(0))"), Some(CTy::Bool))),
+                _ => {}
+            }
+        }
+        if let CTy::Slice(elem) = &recv {
+            let elem = (**elem).clone();
+            let sname = self.ensure_slice(&elem);
+            match name.as_str() {
+                "len" => return Some((format!("{sname}_len(&{b})"), Some(CTy::I64))),
+                "is_empty" => {
+                    return Some((format!("({sname}_len(&{b}) == 0)"), Some(CTy::Bool)));
+                }
+                "fill" => {
+                    let Some(a) = args.first() else {
+                        self.err("LX0251", "`fill` 需要 1 个参数", span);
+                        return Some(("0".into(), Some(CTy::Unit)));
+                    };
+                    let (x, xt) = self.expr_expect(a, Some(elem.clone()));
+                    let x = coerce(&xt, &elem, x);
+                    return Some((format!("{sname}_fill({b}, {x})"), Some(CTy::Unit)));
+                }
+                "swap" => {
+                    if args.len() != 2 {
+                        self.err("LX0251", "`swap` 需要 2 个参数", span);
+                        return Some(("0".into(), Some(CTy::Unit)));
+                    }
+                    let (i, it) = self.expr_expect(&args[0], Some(CTy::I64));
+                    let (j, jt) = self.expr_expect(&args[1], Some(CTy::I64));
+                    let i = coerce(&it, &CTy::I64, i);
+                    let j = coerce(&jt, &CTy::I64, j);
+                    return Some((format!("{sname}_swap({b}, {i}, {j})"), Some(CTy::Unit)));
+                }
+                // ---- B9.2c：切片组合子，与 Vec 共用展开（句柄同为 {data,len}）----
+                "for_each" | "any" | "all" | "filter" | "map" | "take" | "skip" | "enumerate"
+                | "zip" | "reduce" | "fold" | "iter" | "iter_mut" => {
+                    if let Some(r) = self.seq_combinator(&name, args, &elem, &sname, &b, span) {
+                        return Some(r);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(r) =
+            self.call_field_named_a(recv.clone(), name.clone(), args, span, b.clone(), by_ref)
+        {
+            return Some(r);
+        }
+        if let Some(r) =
+            self.call_field_named_b(recv.clone(), name.clone(), args, span, b.clone(), by_ref)
+        {
+            return Some(r);
+        }
+        // §16.6 / §17.3：TaskHandle 上的 cancel()（协作式取消标志位）
+        if let CTy::TaskHandle(_) = &recv
+            && name == "cancel"
+        {
+            if !args.is_empty() {
+                self.err("LX0251", "`cancel` 不接受参数", span);
+            }
+            return Some((format!("lx_task_cancel({b})"), Some(CTy::Unit)));
+        }
+        if let Some(r) =
+            self.call_field_vec(recv.clone(), name.clone(), args, span, b.clone(), by_ref)
+        {
+            return Some(r);
+        }
+        if let Some(r) =
+            self.call_field_iter(recv.clone(), name.clone(), args, span, b.clone(), by_ref)
+        {
+            return Some(r);
+        }
+        if let Some(r) =
+            self.call_field_map(recv.clone(), name.clone(), args, span, b.clone(), by_ref)
+        {
+            return Some(r);
+        }
+        // S5：`impl Vec<T>` / `impl Map<K,V>` / `impl Set<T>` 的方法（内建分支没接住的）
+        if matches!(recv, CTy::Vec(_) | CTy::Map(..))
+            && let Some((prefix, sig)) = self.instantiate_container_method(&recv, &name, args, span)
+        {
+            let out = self.emit_method_call(&prefix, &name, &sig, &recv, base, &b, by_ref, args);
+            return Some((out, Some(sig.ret)));
+        }
+        if let Some(ty) = recv.named().map(|s| s.to_string()) {
+            let prefix = if self.methods.contains_key(&(ty.clone(), name.clone())) {
+                ty.clone()
+            } else {
+                self.instantiate_generic_method(&ty, &name, args, span)
+                    .unwrap_or_else(|| ty.clone())
+            };
+            if let Some(sig) = self.methods.get(&(prefix.clone(), name.clone())).cloned() {
+                let out =
+                    self.emit_method_call(&prefix, &name, &sig, &recv, base, &b, by_ref, args);
+                return Some((out, Some(sig.ret)));
+            }
+        }
+        None
+    }
+
+    fn call_field_builtins(
+        &mut self,
+        recv: CTy,
+        name: String,
+        args: &[Expr],
+        span: Span,
+        b: String,
+        by_ref: bool,
+    ) -> Option<(String, Option<CTy>)> {
+        // 内建类型上的用户 impl（`impl str { fn chars(&self) … }`）优先于内建方法，
+        // 顺序与 sema 一致；self 按值传（str 是 16 字节可复制视图，C 里不能对右值取址）。
+        if let Some(k) = builtin_impl_key_cty(&recv) {
+            // 内建目标上的泛型方法（`impl str { fn tag<U>(&self, x: U) }`）声明阶段只登记、
+            // 不落签名，这里按实参单态化一份再走同一套发射
+            let prefix = if self.methods.contains_key(&(k.to_string(), name.clone())) {
+                k.to_string()
+            } else {
+                self.instantiate_generic_method(k, &name, args, span)
+                    .unwrap_or_else(|| k.to_string())
+            };
+            // 找不到就落到下面的内建方法表（`str.len()` 这些）
+            if let Some(sig) = self.methods.get(&(prefix, name.clone())).cloned() {
+                let arg = if by_ref { format!("*{b}") } else { b.clone() };
+                let mut out = format!("{}_{}({}", sig.sym, name, arg);
+                for (i, a) in args.iter().enumerate() {
+                    let want = sig.params.get(i).cloned().unwrap_or(CTy::I32);
+                    let (x, at) = self.expr_expect(a, Some(want.clone()));
+                    out.push_str(", ");
+                    out.push_str(&coerce(&at, &want, x));
+                }
+                out.push(')');
+                return Some((out, Some(sig.ret)));
+            }
+        }
+        // `char` 的 Unicode 判定与简单大小写映射：查压缩区间表（见 unicode_case_tbl.c.in）。
+        // 判定用「有反方向映射」近似 Rust 的字母大小写属性，与 `to_uppercase`/`to_lowercase` 自洽。
+        if recv == CTy::Char {
+            let arg = if by_ref { format!("*{b}") } else { b.clone() };
+            let one = |body: &str| format!("(__extension__ ({{ uint32_t _cc = {arg}; {body}; }}))");
+            match name.as_str() {
+                "to_uppercase" => return Some((format!("lx_char_upper({arg})"), Some(CTy::Char))),
+                "to_lowercase" => return Some((format!("lx_char_lower({arg})"), Some(CTy::Char))),
+                "is_uppercase" => {
+                    return Some((one("lx_char_lower(_cc) != _cc"), Some(CTy::Bool)));
+                }
+                "is_lowercase" => {
+                    return Some((one("lx_char_upper(_cc) != _cc"), Some(CTy::Bool)));
+                }
+                "is_whitespace" => return Some((format!("lx_ws_cp({arg})"), Some(CTy::Bool))),
+                _ => {}
+            }
+        }
+        // Map/Set 键设计 v1 §4.2：标量的内建 `hash` 方法。
+        // 与运行时的 `lx_hash_<K>` 用同一套混合，保证「同一份值算出的哈希一致」。
+        if matches!(
+            &recv,
+            CTy::I8
+                | CTy::I16
+                | CTy::I32
+                | CTy::U32
+                | CTy::I64
+                | CTy::Isize
+                | CTy::Usize
+                | CTy::U64
+                | CTy::U8
+                | CTy::U16
+                | CTy::F64
+                | CTy::Bool
+                | CTy::Char
+        ) {
+            if name == "hash" {
+                let arg = if by_ref { format!("*{b}") } else { b.clone() };
+                if args.len() != 1 {
+                    self.err("LX0251", "`hash` 需要 1 个 seed 参数", span);
+                    return Some((arg, Some(CTy::U64)));
+                }
+                let (s, st) = self.expr_expect(&args[0], Some(CTy::U64));
+                let s = coerce(&st, &CTy::U64, s);
+                let bits = if matches!(&recv, CTy::F64) {
+                    format!("lx_f64_bits({arg})")
+                } else {
+                    format!("(uint64_t)({arg})")
+                };
+                return Some((format!("lx_mix64({s} ^ {bits})"), Some(CTy::U64)));
+            }
+        }
+        if recv == CTy::Str {
+            let arg = if by_ref { format!("*{b}") } else { b.clone() };
+            match name.as_str() {
+                "len" => return Some((format!("lx_str_len({arg})"), Some(CTy::I64))),
+                "is_empty" => {
+                    return Some((format!("(lx_str_len({arg}) == 0)"), Some(CTy::Bool)));
+                }
+                // Map/Set 键设计 v1 §4.2：字符串的内建 `hash` 方法（种子化 FNV-1a）。
+                "hash" => {
+                    if args.len() != 1 {
+                        self.err("LX0251", "`hash` 需要 1 个 seed 参数", span);
+                        return Some((arg, Some(CTy::U64)));
+                    }
+                    let (s, st) = self.expr_expect(&args[0], Some(CTy::U64));
+                    let s = coerce(&st, &CTy::U64, s);
+                    return Some((format!("lx_str_hash_seeded({arg}, {s})"), Some(CTy::U64)));
+                }
+                "trim" => return Some((format!("lx_str_trim({arg})"), Some(CTy::Str))),
+                "trim_start" => return Some((format!("lx_str_trim_start({arg})"), Some(CTy::Str))),
+                "trim_end" => return Some((format!("lx_str_trim_end({arg})"), Some(CTy::Str))),
+                "to_upper" => return Some((format!("lx_str_to_upper({arg})"), Some(CTy::Str))),
+                "to_lower" => return Some((format!("lx_str_to_lower({arg})"), Some(CTy::Str))),
+                "starts_with" | "ends_with" | "contains" | "index_of" | "count" => {
+                    if args.len() != 1 {
+                        self.err("LX0251", format!("`{name}` 需要 1 个参数"), span);
+                        return Some((format!("lx_str_len({arg})"), Some(CTy::I64)));
+                    }
+                    let (sub, st) = self.expr_expect(&args[0], Some(CTy::Str));
+                    let sub = coerce(&st, &CTy::Str, sub);
+                    let out = match name.as_str() {
+                        "starts_with" => {
+                            (format!("lx_str_starts_with({arg}, {sub})"), Some(CTy::Bool))
+                        }
+                        "ends_with" => (format!("lx_str_ends_with({arg}, {sub})"), Some(CTy::Bool)),
+                        "contains" => (format!("lx_str_contains({arg}, {sub})"), Some(CTy::Bool)),
+                        "index_of" => (format!("lx_str_index_of({arg}, {sub})"), Some(CTy::I64)),
+                        _ => (format!("lx_str_count({arg}, {sub})"), Some(CTy::I64)),
+                    };
+                    return Some(out);
+                }
+                "replace" => {
+                    if args.len() != 2 {
+                        self.err("LX0251", "`replace` 需要 2 个参数", span);
+                        return Some((arg, Some(CTy::Str)));
+                    }
+                    let (f, ft) = self.expr_expect(&args[0], Some(CTy::Str));
+                    let f = coerce(&ft, &CTy::Str, f);
+                    let (t2, tt) = self.expr_expect(&args[1], Some(CTy::Str));
+                    let t2 = coerce(&tt, &CTy::Str, t2);
+                    return Some((format!("lx_str_replace({arg}, {f}, {t2})"), Some(CTy::Str)));
+                }
+                "repeat" => {
+                    if args.len() != 1 {
+                        self.err("LX0251", "`repeat` 需要 1 个参数", span);
+                        return Some((arg, Some(CTy::Str)));
+                    }
+                    let (n, nt) = self.expr_expect(&args[0], Some(CTy::I64));
+                    let n = coerce(&nt, &CTy::I64, n);
+                    return Some((format!("lx_str_repeat({arg}, {n})"), Some(CTy::Str)));
+                }
+                // S2：解析成 Option。失败（空串/多余字符/溢出）落 None。
+                "to_i32" | "to_i64" | "to_f64" => {
+                    let (ity, parse) = match name.as_str() {
+                        "to_i32" => (CTy::I32, "lx_str_parse_i32"),
+                        "to_i64" => (CTy::I64, "lx_str_parse_i64"),
+                        _ => (CTy::F64, "lx_str_parse_f64"),
+                    };
+                    let Some(cname) = self.instantiate_enum("Option", &[ity.clone()]) else {
+                        self.err("LX0250", format!("`{name}` 生成 Option 失败"), span);
+                        return Some((arg, Some(CTy::Str)));
+                    };
+                    let ct = ity.c();
+                    return Some((
+                        format!(
+                            "__extension__ ({{ lx_str _s = {arg}; {ct} _v = 0; {cname} _o; \
+                             if ({parse}(_s, &_v)) {{ _o.tag = 0; _o.u.Some.f0 = _v; }} \
+                             else {{ _o.tag = 1; }} _o; }})"
+                        ),
+                        Some(CTy::Named(cname)),
+                    ));
+                }
+                // S2：UTF-8 解码成码点，`char` 只有 1 字节所以落成 `Vec<u32>`
+                "chars" => {
+                    let vname = self.ensure_vec(&CTy::U32);
+                    return Some((
+                        format!(
+                            "__extension__ ({{ {vname} _v = {vname}_new(); lx_str _s = {arg}; \
+                             int64_t _i = 0; while (_i < _s.len) {{ int64_t _n = 0; \
+                             int64_t _cp = lx_utf8_decode(_s, _i, &_n); \
+                             {vname}_push(&_v, (uint32_t)_cp); _i += _n; }} _v; }})"
+                        ),
+                        Some(CTy::Vec(Box::new(CTy::U32))),
+                    ));
+                }
+                // S2：按行切分。行尾 `\r` 去掉；末尾换行不额外产出空行
+                "lines" => {
+                    let vname = self.ensure_vec(&CTy::Str);
+                    return Some((
+                        format!(
+                            "__extension__ ({{ {vname} _v = {vname}_new(); lx_str _s = {arg}; \
+                             int64_t _i = 0; int64_t _st = 0; \
+                             while (_i <= _s.len) {{ \
+                             if (_i == _s.len || _s.data[_i] == '\\n') {{ \
+                             int64_t _en = _i; \
+                             if (_en > _st && _s.data[_en - 1] == '\\r') _en -= 1; \
+                             if (_i < _s.len || _en > _st) {{ \
+                             {vname}_push(&_v, (lx_str){{ _s.data + _st, _en - _st }}); }} \
+                             _st = _i + 1; }} _i += 1; }} _v; }})"
+                        ),
+                        Some(CTy::Vec(Box::new(CTy::Str))),
+                    ));
+                }
+                // S2：按子串切分。空分隔符整串原样返回，避免死循环
+                "split" => {
+                    if args.len() != 1 {
+                        self.err("LX0251", "`split` 需要 1 个分隔符参数", span);
+                        return Some((arg, Some(CTy::Str)));
+                    }
+                    let (sep, st) = self.expr_expect(&args[0], Some(CTy::Str));
+                    let sep = coerce(&st, &CTy::Str, sep);
+                    let vname = self.ensure_vec(&CTy::Str);
+                    return Some((
+                        format!(
+                            "__extension__ ({{ {vname} _v = {vname}_new(); lx_str _s = {arg}; \
+                             lx_str _sep = {sep}; if (_sep.len == 0) {{ \
+                             {vname}_push(&_v, _s); }} else {{ int64_t _i = 0; \
+                             while (_i <= _s.len) {{ lx_str _r = (lx_str){{ _s.data + _i, _s.len - _i }}; \
+                             int64_t _j = lx_str_index_of(_r, _sep); \
+                             if (_j < 0) {{ {vname}_push(&_v, _r); break; }} \
+                             {vname}_push(&_v, (lx_str){{ _s.data + _i, _j }}); \
+                             _i += _j + _sep.len; }} }} _v; }})"
+                        ),
+                        Some(CTy::Vec(Box::new(CTy::Str))),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn call_field_scalar_methods(
+        &mut self,
+        recv: CTy,
+        name: String,
+        args: &[Expr],
+        span: Span,
+        b: String,
+        by_ref: bool,
+    ) -> Option<(String, Option<CTy>)> {
+        // 标准库（S1）：标量数值方法。接收者先绑到临时，副作用表达式只求值一次。
+        if matches!(
+            &recv,
+            CTy::I8
+                | CTy::I16
+                | CTy::I32
+                | CTy::U32
+                | CTy::I64
+                | CTy::Isize
+                | CTy::Usize
+                | CTy::U64
+                | CTy::U8
+                | CTy::U16
+                | CTy::F64
+        ) {
+            let arg = if by_ref { format!("*{b}") } else { b.clone() };
+            let ct = recv.c();
+            let is_float = matches!(&recv, CTy::F64);
+            // 窄整数的结果在 C 里会被提升成 int，出本类型值域时要先回绕
+            let narrow = recv.is_narrow_int();
+            match name.as_str() {
+                // 浮点一元 libm 方法；接收者绑到临时，副作用表达式只求值一次。
+                "sqrt" | "floor" | "ceil" if is_float => {
+                    if !args.is_empty() {
+                        self.err("LX0251", format!("`{name}` 不接受参数"), span);
+                        return Some((arg, Some(recv)));
+                    }
+                    let cfun: &str = match name.as_str() {
+                        "sqrt" => "sqrt",
+                        "floor" => "floor",
+                        _ => "ceil",
+                    };
+                    return Some((
+                        format!("__extension__ ({{ {ct} _v = {arg}; {cfun}(_v); }})"),
+                        Some(recv),
+                    ));
+                }
+                "abs" => {
+                    let zero = if is_float { "0.0" } else { "0" };
+                    let body = format!("(_v < {zero}) ? -_v : _v");
+                    // `(-128i8).abs()` 在 C 里算出 128（int 域），回绕回 i8 才是 -128
+                    let body = if narrow {
+                        narrow_wrap(&recv, &body)
+                    } else {
+                        body
+                    };
+                    return Some((
+                        format!("__extension__ ({{ {ct} _v = {arg}; {body}; }})"),
+                        Some(recv),
+                    ));
+                }
+                "min" | "max" => {
+                    if args.len() != 1 {
+                        self.err("LX0251", format!("`{name}` 需要 1 个参数"), span);
+                        return Some((arg, Some(recv)));
+                    }
+                    let (o, ot) = self.expr_expect(&args[0], Some(recv.clone()));
+                    let o = coerce(&ot, &recv, o);
+                    let op = if name == "min" { "<" } else { ">" };
+                    return Some((
+                        format!(
+                            "__extension__ ({{ {ct} _a = {arg}; {ct} _b = {o}; \
+                             (_a {op} _b) ? _a : _b; }})"
+                        ),
+                        Some(recv),
+                    ));
+                }
+                "clamp" => {
+                    if args.len() != 2 {
+                        self.err("LX0251", "`clamp` 需要 2 个参数", span);
+                        return Some((arg, Some(recv)));
+                    }
+                    let (lo, lt) = self.expr_expect(&args[0], Some(recv.clone()));
+                    let lo = coerce(&lt, &recv, lo);
+                    let (hi, ht) = self.expr_expect(&args[1], Some(recv.clone()));
+                    let hi = coerce(&ht, &recv, hi);
+                    return Some((
+                        format!(
+                            "__extension__ ({{ {ct} _v = {arg}; {ct} _lo = {lo}; {ct} _hi = {hi}; \
+                             (_v < _lo) ? _lo : ((_v > _hi) ? _hi : _v); }})"
+                        ),
+                        Some(recv),
+                    ));
+                }
+                "pow" if !is_float => {
+                    if args.len() != 1 {
+                        self.err("LX0251", "`pow` 需要 1 个指数参数", span);
+                        return Some((arg, Some(recv)));
+                    }
+                    let (e, et) = self.expr_expect(&args[0], Some(CTy::U32));
+                    let e = coerce(&et, &CTy::U32, e);
+                    let res = if narrow {
+                        narrow_wrap(&recv, "_r")
+                    } else if matches!(recv, CTy::U64) {
+                        "(uint64_t)_r".into()
+                    } else {
+                        format!("({ct})_r")
+                    };
+                    // u64 的乘方全程在 uint64_t 里做：有符号中间量遇到大底数会 UB
+                    let work = if matches!(recv, CTy::U64) {
+                        "uint64_t"
+                    } else {
+                        "int64_t"
+                    };
+                    return Some((
+                        format!(
+                            "__extension__ ({{ {work} _b = ({work})({arg}); \
+                             int64_t _e = (int64_t)({e}); {work} _r = 1; \
+                             while (_e > 0) {{ if ((_e & 1) != 0) _r *= _b; _b *= _b; _e >>= 1; }} \
+                             {res}; }})"
+                        ),
+                        Some(recv),
+                    ));
+                }
+                // 浮点幂：pow 指数 u32（转 double），powf 指数 f64，都走 libm 的 pow(double,double)。
+                "pow" | "powf" if is_float => {
+                    if args.len() != 1 {
+                        self.err("LX0251", format!("`{name}` 需要 1 个指数参数"), span);
+                        return Some((arg, Some(recv)));
+                    }
+                    let want = if name == "pow" { CTy::U32 } else { CTy::F64 };
+                    let (e, et) = self.expr_expect(&args[0], Some(want.clone()));
+                    let e = coerce(&et, &want, e);
+                    let exp = if name == "pow" {
+                        format!("(double)({e})")
+                    } else {
+                        e
+                    };
+                    return Some((
+                        format!("__extension__ ({{ {ct} _v = {arg}; pow(_v, {exp}); }})"),
+                        Some(recv),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn call_field_named_a(
+        &mut self,
+        recv: CTy,
+        name: String,
+        args: &[Expr],
+        span: Span,
+        b: String,
+        by_ref: bool,
+    ) -> Option<(String, Option<CTy>)> {
+        if let CTy::Named(tyname) = &recv {
+            if let Some(elem) = self.inst_args.get(tyname).and_then(|a| a.first()).cloned() {
+                if self
+                    .inst_base
+                    .get(tyname)
+                    .map(|b| b == "Option")
+                    .unwrap_or(false)
+                    || tyname.starts_with("Option__")
+                {
+                    // 接收者可能是 `&Option<T>`：内建方法都按值读负载，
+                    // 先解一层，免得生成 `(v_r).tag` 这种对指针取字段的非法 C。
+                    let b = if by_ref { format!("(*{b})") } else { b.clone() };
+                    let opt = tyname.clone();
+                    let def = self.enums.get(&opt).cloned();
+                    let some = def
+                        .as_ref()
+                        .and_then(|d| d.variants.iter().position(|v| v.name == "Some"))
+                        .unwrap_or(0);
+                    let none = def
+                        .as_ref()
+                        .and_then(|d| d.variants.iter().position(|v| v.name == "None"))
+                        .unwrap_or(1);
+                    // 这些方法要把载荷落进临时变量/别的变体；定长数组不能整体赋值，
+                    // 与其生成非法 C，不如明确拒绝（构造与 `match` 解构已支持）。
+                    if matches!(elem, CTy::Array(..))
+                        && matches!(
+                            name.as_str(),
+                            "unwrap_or" | "unwrap_or_else" | "expect" | "ok_or" | "ok_or_else"
+                        )
+                    {
+                        self.err(
+                            "LX0251",
+                            format!("定长数组作为 `Option` 载荷暂不支持 `{name}`"),
+                            span,
+                        );
+                        return Some(("0".into(), Some(CTy::I32)));
+                    }
+                    match name.as_str() {
+                        "is_some" => {
+                            return Some((format!("(({b}).tag == {some})"), Some(CTy::Bool)));
+                        }
+                        "is_none" => {
+                            return Some((format!("(({b}).tag == {none})"), Some(CTy::Bool)));
+                        }
+                        "ok_or" => {
+                            let Some(a) = args.first() else {
+                                self.err("LX0251", "`ok_or` 需要 1 个参数", span);
+                                return Some(("0".into(), Some(CTy::I32)));
+                            };
+                            let (x, xt) = self.expr(a);
+                            let err_ty = xt.unwrap_or(CTy::I32);
+                            let Some(res) =
+                                self.instantiate_enum("Result", &[elem.clone(), err_ty.clone()])
+                            else {
+                                return Some(("0".into(), Some(CTy::I32)));
+                            };
+                            let def = self.enums.get(&res).cloned();
+                            let rok = def
+                                .as_ref()
+                                .and_then(|d| d.variants.iter().position(|v| v.name == "Ok"))
+                                .unwrap_or(0);
+                            let rerr = def
+                                .as_ref()
+                                .and_then(|d| d.variants.iter().position(|v| v.name == "Err"))
+                                .unwrap_or(1);
+                            let id = self.block_id;
+                            self.block_id += 1;
+                            let tmp = format!("_opt{id}");
+                            let rv = format!("_res{id}");
+                            let ev = format!("_e{id}");
+                            return Some((
+                                format!(
+                                    "__extension__ ({{ {opt} {tmp} = {b}; {} {ev} = {x}; {res} {rv}; if ({tmp}.tag == {some}) {{ {rv}.tag = {rok}; {rv}.u.Ok.f0 = {tmp}.u.Some.f0; }} else {{ {rv}.tag = {rerr}; {rv}.u.Err.f0 = {ev}; }} {rv}; }})",
+                                    err_ty.c()
+                                ),
+                                Some(CTy::Named(res)),
+                            ));
+                        }
+                        "ok_or_else" => {
+                            let Some(a) = args.first() else {
+                                self.err("LX0251", "`ok_or_else` 需要 1 个参数", span);
+                                return Some(("0".into(), Some(CTy::I32)));
+                            };
+                            let (f, ft) = self.expr(a);
+                            let err_ty = match &ft {
+                                Some(CTy::Closure { ret, .. }) => (**ret).clone(),
+                                _ => CTy::I32,
+                            };
+                            let f = match &a.kind {
+                                ExprKind::Path(p)
+                                    if p.len() == 1
+                                        && !self.env.contains_key(&p[0])
+                                        && !self.cap_map.contains_key(&p[0])
+                                        && self.fns.contains_key(&p[0]) =>
+                                {
+                                    self.fn_closure_thunk(&p[0]).unwrap_or(f)
+                                }
+                                _ => f,
+                            };
+                            let Some(res) =
+                                self.instantiate_enum("Result", &[elem.clone(), err_ty.clone()])
+                            else {
+                                return Some(("0".into(), Some(CTy::I32)));
+                            };
+                            let def = self.enums.get(&res).cloned();
+                            let rok = def
+                                .as_ref()
+                                .and_then(|d| d.variants.iter().position(|v| v.name == "Ok"))
+                                .unwrap_or(0);
+                            let rerr = def
+                                .as_ref()
+                                .and_then(|d| d.variants.iter().position(|v| v.name == "Err"))
+                                .unwrap_or(1);
+                            let id = self.block_id;
+                            self.block_id += 1;
+                            let tmp = format!("_opt{id}");
+                            let rv = format!("_res{id}");
+                            let fc = format!("_f{id}");
+                            return Some((
+                                format!(
+                                    "__extension__ ({{ {opt} {tmp} = {b}; {res} {rv}; if ({tmp}.tag == {some}) {{ {rv}.tag = {rok}; {rv}.u.Ok.f0 = {tmp}.u.Some.f0; }} else {{ lx_closure {fc} = {f}; {rv}.tag = {rerr}; {rv}.u.Err.f0 = (({} (*)(void*)){fc}.fn)({fc}.env); }} {rv}; }})",
+                                    err_ty.c()
+                                ),
+                                Some(CTy::Named(res)),
+                            ));
+                        }
+                        "unwrap_or" => {
+                            let Some(a) = args.first() else {
+                                self.err("LX0251", "`unwrap_or` 需要 1 个参数", span);
+                                return Some(("0".into(), Some(elem)));
+                            };
+                            let id = self.block_id;
+                            self.block_id += 1;
+                            let (x, xt) = self.expr_expect(a, Some(elem.clone()));
+                            let x = coerce(&xt, &elem, x);
+                            let tmp = format!("_opt{id}");
+                            let r = format!("_r{id}");
+                            return Some((
+                                format!(
+                                    "__extension__ ({{ {opt} {tmp} = {b}; {} {r} = {x}; if ({tmp}.tag == {some}) {r} = {tmp}.u.Some.f0; {r}; }})",
+                                    elem.c()
+                                ),
+                                Some(elem),
+                            ));
+                        }
+                        "unwrap_or_else" => {
+                            let Some(a) = args.first() else {
+                                self.err("LX0251", "`unwrap_or_else` 需要 1 个参数", span);
+                                return Some(("0".into(), Some(elem)));
+                            };
+                            let id = self.block_id;
+                            self.block_id += 1;
+                            let want = CTy::Closure {
+                                params: Vec::new(),
+                                ret: Box::new(elem.clone()),
+                            };
+                            let (f, ft) = self.expr_expect(a, Some(want.clone()));
+                            let f = match (&want, &a.kind) {
+                                (CTy::Closure { .. }, ExprKind::Path(p))
+                                    if p.len() == 1
+                                        && !self.env.contains_key(&p[0])
+                                        && !self.cap_map.contains_key(&p[0])
+                                        && self.fns.contains_key(&p[0]) =>
+                                {
+                                    self.fn_closure_thunk(&p[0])
+                                        .unwrap_or_else(|| coerce(&ft, &want, f))
+                                }
+                                _ => coerce(&ft, &want, f),
+                            };
+                            let tmp = format!("_opt{id}");
+                            let r = format!("_r{id}");
+                            let fc = format!("_f{id}");
+                            return Some((
+                                format!(
+                                    "__extension__ ({{ {opt} {tmp} = {b}; {} {r}; if ({tmp}.tag == {some}) {r} = {tmp}.u.Some.f0; else {{ lx_closure {fc} = {f}; {r} = (({} (*)(void*)){fc}.fn)({fc}.env); }} {r}; }})",
+                                    elem.c(),
+                                    elem.c()
+                                ),
+                                Some(elem),
+                            ));
+                        }
+                        "expect" => {
+                            let Some(a) = args.first() else {
+                                self.err("LX0251", "`expect` 需要 1 个参数", span);
+                                return Some(("0".into(), Some(elem)));
+                            };
+                            let id = self.block_id;
+                            self.block_id += 1;
+                            let (m, mt) = self.expr_expect(a, Some(CTy::Str));
+                            let m = coerce(&mt, &CTy::Str, m);
+                            let tmp = format!("_opt{id}");
+                            let msg = format!("_m{id}");
+                            return Some((
+                                format!(
+                                    "__extension__ ({{ {opt} {tmp} = {b}; lx_str {msg} = {m}; if ({tmp}.tag == {none}) {{ fprintf(stderr, \"panic: %.*s\\n\", (int){msg}.len, {msg}.data); exit(1); }} {tmp}.u.Some.f0; }})"
+                                ),
+                                Some(elem),
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn call_field_named_b(
+        &mut self,
+        recv: CTy,
+        name: String,
+        args: &[Expr],
+        span: Span,
+        b: String,
+        by_ref: bool,
+    ) -> Option<(String, Option<CTy>)> {
+        if let CTy::Named(tyname) = &recv {
+            if let Some(targs) = self.inst_args.get(tyname).cloned() {
+                if targs.len() == 2
+                    && (self
+                        .inst_base
+                        .get(tyname)
+                        .map(|b| b == "Result")
+                        .unwrap_or(false)
+                        || tyname.starts_with("Result__"))
+                {
+                    // 同 Option：`&Result<T, E>` 上的内建方法要先解一层引用。
+                    let b = if by_ref { format!("(*{b})") } else { b.clone() };
+                    let elem = targs[0].clone();
+                    let err_ty = targs[1].clone();
+                    let res = tyname.clone();
+                    let def = self.enums.get(&res).cloned();
+                    let ok = def
+                        .as_ref()
+                        .and_then(|d| d.variants.iter().position(|v| v.name == "Ok"))
+                        .unwrap_or(0);
+                    let err = def
+                        .as_ref()
+                        .and_then(|d| d.variants.iter().position(|v| v.name == "Err"))
+                        .unwrap_or(1);
+                    if matches!(elem, CTy::Array(..))
+                        && matches!(
+                            name.as_str(),
+                            "unwrap_or" | "unwrap_or_else" | "expect" | "ok" | "err"
+                        )
+                    {
+                        self.err(
+                            "LX0251",
+                            format!("定长数组作为 `Result` 载荷暂不支持 `{name}`"),
+                            span,
+                        );
+                        return Some(("0".into(), Some(CTy::I32)));
+                    }
+                    match name.as_str() {
+                        "is_ok" => return Some((format!("(({b}).tag == {ok})"), Some(CTy::Bool))),
+                        "is_err" => {
+                            return Some((format!("(({b}).tag == {err})"), Some(CTy::Bool)));
+                        }
+                        "ok" | "err" => {
+                            let is_ok = name == "ok";
+                            let inner = if is_ok { elem.clone() } else { err_ty.clone() };
+                            let Some(opt) = self.instantiate_enum("Option", &[inner.clone()])
+                            else {
+                                return Some(("0".into(), Some(CTy::I32)));
+                            };
+                            let def = self.enums.get(&opt).cloned();
+                            let some = def
+                                .as_ref()
+                                .and_then(|d| d.variants.iter().position(|v| v.name == "Some"))
+                                .unwrap_or(0);
+                            let none = def
+                                .as_ref()
+                                .and_then(|d| d.variants.iter().position(|v| v.name == "None"))
+                                .unwrap_or(1);
+                            let id = self.block_id;
+                            self.block_id += 1;
+                            let tmp = format!("_res{id}");
+                            let o = format!("_opt{id}");
+                            let (src_tag, src_field) = if is_ok {
+                                (ok.to_string(), "u.Ok.f0")
+                            } else {
+                                (err.to_string(), "u.Err.f0")
+                            };
+                            return Some((
+                                format!(
+                                    "__extension__ ({{ {res} {tmp} = {b}; {opt} {o}; if ({tmp}.tag == {src_tag}) {{ {o}.tag = {some}; {o}.u.Some.f0 = {tmp}.{src_field}; }} else {{ {o}.tag = {none}; }} {o}; }})"
+                                ),
+                                Some(CTy::Named(opt)),
+                            ));
+                        }
+                        "unwrap_or" => {
+                            let Some(a) = args.first() else {
+                                self.err("LX0251", "`unwrap_or` 需要 1 个参数", span);
+                                return Some(("0".into(), Some(elem)));
+                            };
+                            let id = self.block_id;
+                            self.block_id += 1;
+                            let (x, xt) = self.expr_expect(a, Some(elem.clone()));
+                            let x = coerce(&xt, &elem, x);
+                            let tmp = format!("_res{id}");
+                            let r = format!("_r{id}");
+                            return Some((
+                                format!(
+                                    "__extension__ ({{ {res} {tmp} = {b}; {} {r} = {x}; if ({tmp}.tag == {ok}) {r} = {tmp}.u.Ok.f0; {r}; }})",
+                                    elem.c()
+                                ),
+                                Some(elem),
+                            ));
+                        }
+                        "unwrap_or_else" => {
+                            let Some(a) = args.first() else {
+                                self.err("LX0251", "`unwrap_or_else` 需要 1 个参数", span);
+                                return Some(("0".into(), Some(elem)));
+                            };
+                            let id = self.block_id;
+                            self.block_id += 1;
+                            let want = CTy::Closure {
+                                params: Vec::new(),
+                                ret: Box::new(elem.clone()),
+                            };
+                            let (f, ft) = self.expr_expect(a, Some(want.clone()));
+                            let f = match (&want, &a.kind) {
+                                (CTy::Closure { .. }, ExprKind::Path(p))
+                                    if p.len() == 1
+                                        && !self.env.contains_key(&p[0])
+                                        && !self.cap_map.contains_key(&p[0])
+                                        && self.fns.contains_key(&p[0]) =>
+                                {
+                                    self.fn_closure_thunk(&p[0])
+                                        .unwrap_or_else(|| coerce(&ft, &want, f))
+                                }
+                                _ => coerce(&ft, &want, f),
+                            };
+                            let tmp = format!("_res{id}");
+                            let r = format!("_r{id}");
+                            let fc = format!("_f{id}");
+                            return Some((
+                                format!(
+                                    "__extension__ ({{ {res} {tmp} = {b}; {} {r}; if ({tmp}.tag == {ok}) {r} = {tmp}.u.Ok.f0; else {{ lx_closure {fc} = {f}; {r} = (({} (*)(void*)){fc}.fn)({fc}.env); }} {r}; }})",
+                                    elem.c(),
+                                    elem.c()
+                                ),
+                                Some(elem),
+                            ));
+                        }
+                        "expect" => {
+                            let Some(a) = args.first() else {
+                                self.err("LX0251", "`expect` 需要 1 个参数", span);
+                                return Some(("0".into(), Some(elem)));
+                            };
+                            let id = self.block_id;
+                            self.block_id += 1;
+                            let (m, mt) = self.expr_expect(a, Some(CTy::Str));
+                            let m = coerce(&mt, &CTy::Str, m);
+                            let tmp = format!("_res{id}");
+                            let msg = format!("_m{id}");
+                            return Some((
+                                format!(
+                                    "__extension__ ({{ {res} {tmp} = {b}; lx_str {msg} = {m}; if ({tmp}.tag == {err}) {{ fprintf(stderr, \"panic: %.*s\\n\", (int){msg}.len, {msg}.data); exit(1); }} {tmp}.u.Ok.f0; }})"
+                                ),
+                                Some(elem),
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn call_field_vec(
+        &mut self,
+        recv: CTy,
+        name: String,
+        args: &[Expr],
+        span: Span,
+        b: String,
+        by_ref: bool,
+    ) -> Option<(String, Option<CTy>)> {
+        if let CTy::Vec(elem) = &recv {
+            let elem = (**elem).clone();
+            let vname = self.ensure_vec(&elem);
+            match name.as_str() {
+                // 句柄按值复制不影响语义，先落临时是为了让 `s.lines().len()`
+                // 这种「临时向量直接取长度」也能编译（不能对右值取地址）。
+                "len" => {
+                    let src = if by_ref { format!("*({b})") } else { b.clone() };
+                    return Some((
+                        format!("__extension__ ({{ {vname} _t = {src}; {vname}_len(&_t); }})"),
+                        Some(CTy::I64),
+                    ));
+                }
+                "is_empty" => {
+                    let src = if by_ref { format!("*({b})") } else { b.clone() };
+                    return Some((
+                        format!("__extension__ ({{ {vname} _t = {src}; {vname}_len(&_t) == 0; }})"),
+                        Some(CTy::Bool),
+                    ));
+                }
+                "clear" => {
+                    if by_ref {
+                        return Some((format!("(({b})->len = 0, (void)0)"), Some(CTy::Unit)));
+                    }
+                    return Some((format!("(({b}).len = 0, (void)0)"), Some(CTy::Unit)));
+                }
+                "push" => {
+                    let Some(a) = args.first() else {
+                        self.err("LX0251", "`push` 需要 1 个参数", span);
+                        return Some(("0".into(), Some(CTy::Unit)));
+                    };
+                    let (x, xt) = self.expr_expect(a, Some(elem.clone()));
+                    let x = coerce(&xt, &elem, x);
+                    let recv_arg = if by_ref { b.clone() } else { format!("&{b}") };
+                    return Some((format!("{vname}_push({recv_arg}, {x})"), Some(CTy::Unit)));
+                }
+                "pop" => {
+                    if !args.is_empty() {
+                        self.err("LX0251", "`pop` 不接受参数", span);
+                    }
+                    let opt = self.instantiate_enum("Option", &[elem.clone()]);
+                    let recv_arg = if by_ref { b.clone() } else { format!("&{b}") };
+                    return Some((format!("{vname}_pop({recv_arg})"), opt.map(CTy::Named)));
+                }
+                // ---- B9.2c：组合子交给公共实现（Vec 与切片共用同一份展开）----
+                "for_each" | "any" | "all" | "filter" | "map" | "take" | "skip" | "enumerate"
+                | "zip" | "reduce" | "fold" | "iter" | "iter_mut" => {
+                    // `&mut Vec<T>` / `&Vec<T>` 接收者拿到的是指针，组合子要的是
+                    // 句柄值（迭代器状态里存一份句柄副本），所以先解一层。
+                    let src = if by_ref { format!("(*{b})") } else { b.clone() };
+                    if let Some(r) = self.seq_combinator(&name, args, &elem, &vname, &src, span) {
+                        return Some(r);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn call_field_iter(
+        &mut self,
+        recv: CTy,
+        name: String,
+        args: &[Expr],
+        span: Span,
+        b: String,
+        _by_ref: bool,
+    ) -> Option<(String, Option<CTy>)> {
+        // B8：Map/Set 方法（Set 的 recv 即 Map(K, Bool)）。键值类型来自 CTy::Map。
+        // ---- B9.2b：惰性迭代器链 ----
+        // 适配器（map/filter/take/skip/enumerate/zip）只登记状态、不推进，
+        // 真正的遍历发生在消费端（next/collect/count/fold/for_each/any/all）。
+        if let CTy::Named(n) = &recv {
+            if let Some(ie) = self.iter_elem.get(n).cloned() {
+                let elem = ie;
+                let e = elem.c();
+                let hname = self.ensure_iter(&elem);
+                if let Some(r) = self.call_field_iter_adapter(
+                    &name,
+                    args,
+                    span,
+                    elem.clone(),
+                    e.clone(),
+                    hname.clone(),
+                    b.clone(),
+                ) {
+                    return Some(r);
+                }
+                if let Some(r) = self.call_field_iter_consumer(&name, args, span, elem, e, hname, b)
+                {
+                    return Some(r);
+                }
+            }
+        }
+        None
+    }
+
+    fn call_field_iter_adapter(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+        elem: CTy,
+        e: String,
+        hname: String,
+        b: String,
+    ) -> Option<(String, Option<CTy>)> {
+        match name {
+            "map" => {
+                let Some(a) = args.first() else {
+                    self.err("LX0251", "`map` 需要 1 个闭包参数", span);
+                    return Some(("0".into(), Some(CTy::Named(hname))));
+                };
+                let (fc, ft) = self.expr_expect(
+                    a,
+                    Some(CTy::Closure {
+                        params: vec![elem.clone()],
+                        ret: Box::new(CTy::Unit),
+                    }),
+                );
+                // 输出元素类型同样从闭包体反推
+                let out = match &ft {
+                    Some(CTy::Closure { ret, .. }) => (**ret).clone(),
+                    _ => CTy::Unit,
+                };
+                let o = out.c();
+                let oh = self.ensure_iter(&out);
+                self.block_id += 1;
+                let id = self.block_id;
+                let call = self.closure_call(
+                    "s->f",
+                    &ft,
+                    std::slice::from_ref(&elem),
+                    &o,
+                    &[format!("_x{id}")],
+                );
+                let expr = self.iter_state_expr(
+                    id,
+                    &format!("{hname} up; lx_closure f"),
+                    &format!("lx_closure _f{id} = {fc}; {hname} _h{id} = {b};"),
+                    &format!("_sp{id}->up = _h{id}; _sp{id}->f = _f{id};"),
+                    &out,
+                    &format!(
+                        "{{ {e} _x{id}; if (!s->up.nx(s->up.st, &_x{id})) return false; \
+                         *out = {call}; return true; }}"
+                    ),
+                );
+                return Some((expr, Some(CTy::Named(oh))));
+            }
+            "filter" => {
+                let Some(a) = args.first() else {
+                    self.err("LX0251", "`filter` 需要 1 个闭包参数", span);
+                    return Some(("0".into(), Some(CTy::Named(hname))));
+                };
+                let (fc, ft) = self.expr_expect(
+                    a,
+                    Some(CTy::Closure {
+                        params: vec![elem.clone()],
+                        ret: Box::new(CTy::Bool),
+                    }),
+                );
+                self.block_id += 1;
+                let id = self.block_id;
+                let call = self.closure_call(
+                    "s->f",
+                    &ft,
+                    std::slice::from_ref(&elem),
+                    "bool",
+                    &[format!("_x{id}")],
+                );
+                let expr = self.iter_state_expr(
+                    id,
+                    &format!("{hname} up; lx_closure f"),
+                    &format!("lx_closure _f{id} = {fc}; {hname} _h{id} = {b};"),
+                    &format!("_sp{id}->up = _h{id}; _sp{id}->f = _f{id};"),
+                    &elem,
+                    &format!(
+                        "{{ {e} _x{id}; for (;;) {{ \
+                         if (!s->up.nx(s->up.st, &_x{id})) return false; \
+                         if ({call}) {{ *out = _x{id}; return true; }} }} }}"
+                    ),
+                );
+                return Some((expr, Some(CTy::Named(hname))));
+            }
+            // B9.2b：倒序遍历。句柄没有反向状态、上游长度未知，所以构造期
+            // 把上游整条抽进一个内部 `Vec`，再按下标倒着吐（结果同
+            // Rust `iter().rev().collect()`，代价是构造期 O(n)）。
+            "rev" => {
+                if !args.is_empty() {
+                    self.err("LX0251", "`rev` 不接受参数", span);
+                }
+                let vname = self.ensure_vec(&elem);
+                self.block_id += 1;
+                let id = self.block_id;
+                let expr = self.iter_state_expr(
+                    id,
+                    &format!("{vname} buf; int64_t i"),
+                    &format!(
+                        "{hname} _h{id} = {b}; {vname} _b{id} = {vname}_new(); \
+                         {{ {e} _t{id}; while (_h{id}.nx(_h{id}.st, &_t{id})) \
+                         {{ {vname}_push(&_b{id}, _t{id}); }} }}"
+                    ),
+                    &format!("_sp{id}->buf = _b{id}; _sp{id}->i = _b{id}.len - 1;"),
+                    &elem,
+                    &format!(
+                        "if (s->i < 0) return false; \
+                         *out = (({e} *)s->buf.data)[s->i]; s->i -= 1; return true;"
+                    ),
+                );
+                return Some((expr, Some(CTy::Named(hname))));
+            }
+            // B9.2b：每个元素摊成一个子迭代器再掏空（同 Rust `flat_map`）。
+            // 状态里多存一个 `inner` 子句柄与 `has` 标志：先把当前子句柄
+            // 取空，取空了才向上游要下一个元素换新句柄。
+            "flat_map" => {
+                let Some(a) = args.first() else {
+                    self.err("LX0251", "`flat_map` 需要 1 个闭包参数", span);
+                    return Some(("0".into(), Some(CTy::Named(hname))));
+                };
+                let (fc, ft) = self.expr_expect(
+                    a,
+                    Some(CTy::Closure {
+                        params: vec![elem.clone()],
+                        ret: Box::new(CTy::Unit),
+                    }),
+                );
+                let want = match &ft {
+                    Some(CTy::Closure { ret, .. }) => match &**ret {
+                        CTy::Named(m) if self.iter_elem.contains_key(m) => Some(m.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let Some(ih) = want else {
+                    self.err(
+                        "LX0251",
+                        "`flat_map` 的闭包必须返回一个 `Iter<U>`（块体里 `let` 出来的集合类型推不出来，可改成表达式体 `(x) => 已有集合.iter()`）",
+                        span,
+                    );
+                    return Some(("0".into(), Some(CTy::Named(hname))));
+                };
+                let u = self.iter_elem[&ih].clone();
+                let oh = self.ensure_iter(&u);
+                self.block_id += 1;
+                let id = self.block_id;
+                let call = self.closure_call(
+                    "s->f",
+                    &ft,
+                    std::slice::from_ref(&elem),
+                    &ih,
+                    &[format!("_x{id}")],
+                );
+                let expr = self.iter_state_expr(
+                    id,
+                    &format!("{hname} up; {ih} inner; lx_closure f; int has"),
+                    &format!("lx_closure _f{id} = {fc}; {hname} _h{id} = {b};"),
+                    &format!("_sp{id}->up = _h{id}; _sp{id}->f = _f{id}; _sp{id}->has = 0;"),
+                    &u,
+                    &format!(
+                        "{{ {e} _x{id}; for (;;) {{ \
+                         if (s->has) {{ if (s->inner.nx(s->inner.st, out)) return true; \
+                         s->has = 0; }} \
+                         if (!s->up.nx(s->up.st, &_x{id})) return false; \
+                         s->inner = {call}; s->has = 1; }} }}"
+                    ),
+                );
+                return Some((expr, Some(CTy::Named(oh))));
+            }
+            "take" | "skip" => {
+                let Some(a) = args.first() else {
+                    self.err("LX0251", format!("`{name}` 需要 1 个数量参数"), span);
+                    return Some(("0".into(), Some(CTy::Named(hname))));
+                };
+                let (nc, _nt) = self.expr(a);
+                self.block_id += 1;
+                let id = self.block_id;
+                let body = if name == "take" {
+                    format!(
+                        "if (s->i >= s->n) return false; \
+                         if (!s->up.nx(s->up.st, out)) return false; \
+                         s->i += 1; return true;"
+                    )
+                } else {
+                    format!(
+                        "{{ {e} _x{id}; while (s->i < s->n) {{ \
+                         if (!s->up.nx(s->up.st, &_x{id})) return false; s->i += 1; }} \
+                         return s->up.nx(s->up.st, out); }}"
+                    )
+                };
+                let expr = self.iter_state_expr(
+                    id,
+                    &format!("{hname} up; int64_t n; int64_t i;"),
+                    &format!("{hname} _h{id} = {b};"),
+                    &format!("_sp{id}->up = _h{id}; _sp{id}->n = (int64_t)({nc}); _sp{id}->i = 0;"),
+                    &elem,
+                    &body,
+                );
+                return Some((expr, Some(CTy::Named(hname))));
+            }
+            "enumerate" => {
+                if !args.is_empty() {
+                    self.err("LX0251", "`enumerate` 不接受参数", span);
+                }
+                // usize 在代码生成里落地成 int64_t（与标量映射表一致）
+                let pt = vec![CTy::I64, elem.clone()];
+                let _ = self.ensure_tuple(&pt);
+                let oh = self.ensure_iter(&CTy::Tuple(pt.clone()));
+                self.block_id += 1;
+                let id = self.block_id;
+                let expr = self.iter_state_expr(
+                    id,
+                    &format!("{hname} up; int64_t i;"),
+                    &format!("{hname} _h{id} = {b};"),
+                    &format!("_sp{id}->up = _h{id}; _sp{id}->i = 0;"),
+                    &CTy::Tuple(pt),
+                    &format!(
+                        "{{ {e} _x{id}; if (!s->up.nx(s->up.st, &_x{id})) return false; \
+                         out->f0 = s->i; out->f1 = _x{id}; s->i += 1; return true; }}"
+                    ),
+                );
+                return Some((expr, Some(CTy::Named(oh))));
+            }
+            "zip" => {
+                let Some(a) = args.first() else {
+                    self.err("LX0251", "`zip` 需要 1 个迭代器参数", span);
+                    return Some(("0".into(), Some(CTy::Named(hname))));
+                };
+                let (oc, ot) = self.expr(a);
+                let on = match &ot {
+                    Some(CTy::Named(m)) if self.iter_elem.contains_key(m) => m.clone(),
+                    _ => {
+                        self.err("LX0251", "`zip` 只接受另一个 `Iter`", span);
+                        return Some(("0".into(), Some(CTy::Named(hname))));
+                    }
+                };
+                let oe = self.iter_elem[&on].clone();
+                let oe_c = oe.c();
+                let pt = vec![elem.clone(), oe.clone()];
+                let _ = self.ensure_tuple(&pt);
+                let oh = self.ensure_iter(&CTy::Tuple(pt.clone()));
+                self.block_id += 1;
+                let id = self.block_id;
+                let expr = self.iter_state_expr(
+                    id,
+                    &format!("{hname} a; {on} b;"),
+                    &format!("{hname} _ha{id} = {b}; {on} _hb{id} = {oc};"),
+                    &format!("_sp{id}->a = _ha{id}; _sp{id}->b = _hb{id};"),
+                    &CTy::Tuple(pt),
+                    &format!(
+                        "{{ {e} _x{id}; {oe_c} _y{id}; \
+                         if (!s->a.nx(s->a.st, &_x{id})) return false; \
+                         if (!s->b.nx(s->b.st, &_y{id})) return false; \
+                         out->f0 = _x{id}; out->f1 = _y{id}; return true; }}"
+                    ),
+                );
+                return Some((expr, Some(CTy::Named(oh))));
+            }
+            // B9.2b：两条链首尾相接——先掏完 `a`，再接 `b`（同 Rust `chain`）
+            "chain" => {
+                let Some(a) = args.first() else {
+                    self.err("LX0251", "`chain` 需要 1 个迭代器参数", span);
+                    return Some(("0".into(), Some(CTy::Named(hname))));
+                };
+                let (oc, ot) = self.expr(a);
+                let on = match &ot {
+                    Some(CTy::Named(m)) if self.iter_elem.contains_key(m) => m.clone(),
+                    _ => {
+                        self.err("LX0251", "`chain` 只接受另一个 `Iter`", span);
+                        return Some(("0".into(), Some(CTy::Named(hname))));
+                    }
+                };
+                if self.iter_elem[&on] != elem {
+                    self.err("LX0251", "`chain` 两侧元素类型必须一致", span);
+                    return Some(("0".into(), Some(CTy::Named(hname))));
+                }
+                self.block_id += 1;
+                let id = self.block_id;
+                let expr = self.iter_state_expr(
+                    id,
+                    &format!("{hname} a; {on} b;"),
+                    &format!("{hname} _ha{id} = {b}; {on} _hb{id} = {oc};"),
+                    &format!("_sp{id}->a = _ha{id}; _sp{id}->b = _hb{id};"),
+                    &elem,
+                    &format!(
+                        "if (s->a.nx(s->a.st, out)) return true; return s->b.nx(s->b.st, out);"
+                    ),
+                );
+                return Some((expr, Some(CTy::Named(hname))));
+            }
+            // B9.2b：首个必取，之后每条之前丢 `n-1` 个（同 Rust `step_by`；
+            // 步长 < 1 钳到 1，即退化成不跳）
+            "step_by" => {
+                let Some(a) = args.first() else {
+                    self.err("LX0251", "`step_by` 需要 1 个步长参数", span);
+                    return Some(("0".into(), Some(CTy::Named(hname))));
+                };
+                let (nc, _nt) = self.expr(a);
+                self.block_id += 1;
+                let id = self.block_id;
+                let expr = self.iter_state_expr(
+                    id,
+                    &format!("{hname} up; int64_t n; int64_t skip;"),
+                    &format!("{hname} _h{id} = {b};"),
+                    &format!(
+                        "_sp{id}->up = _h{id}; _sp{id}->n = (int64_t)({nc}); if (_sp{id}->n < 1) _sp{id}->n = 1; _sp{id}->skip = 0;"
+                    ),
+                    &elem,
+                    &format!(
+                        "{{ {e} _x{id}; while (s->skip > 0) {{ if (!s->up.nx(s->up.st, &_x{id})) return false; s->skip -= 1; }} if (!s->up.nx(s->up.st, out)) return false; s->skip = s->n - 1; return true; }}"
+                    ),
+                );
+                return Some((expr, Some(CTy::Named(hname))));
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn call_field_iter_consumer(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+        elem: CTy,
+        e: String,
+        hname: String,
+        b: String,
+    ) -> Option<(String, Option<CTy>)> {
+        match name {
+            "next" => {
+                if !args.is_empty() {
+                    self.err("LX0251", "`next` 不接受参数", span);
+                }
+                let Some(opt) = self.instantiate_enum("Option", &[elem.clone()]) else {
+                    self.err("LX0251", "`next` 需要内建 `Option`", span);
+                    return Some(("0".into(), Some(CTy::Unit)));
+                };
+                let def = self.enums.get(&opt).cloned();
+                let some = def
+                    .as_ref()
+                    .and_then(|d| d.variants.iter().position(|v| v.name == "Some"))
+                    .unwrap_or(0);
+                let none = def
+                    .as_ref()
+                    .and_then(|d| d.variants.iter().position(|v| v.name == "None"))
+                    .unwrap_or(1);
+                self.block_id += 1;
+                let id = self.block_id;
+                return Some((
+                    format!(
+                        "__extension__ ({{ {hname} _h{id} = {b}; {e} _x{id}; {opt} _r{id}; \
+                         if (_h{id}.nx(_h{id}.st, &_x{id})) {{ _r{id}.tag = {some}; \
+                         _r{id}.u.Some.f0 = _x{id}; }} else {{ _r{id}.tag = {none}; }} \
+                         _r{id}; }})"
+                    ),
+                    Some(CTy::Named(opt)),
+                ));
+            }
+            "collect" => {
+                if !args.is_empty() {
+                    self.err("LX0251", "`collect` 不接受参数", span);
+                }
+                let vname = self.ensure_vec(&elem);
+                self.block_id += 1;
+                let id = self.block_id;
+                return Some((
+                    format!(
+                        "__extension__ ({{ {hname} _h{id} = {b}; {vname} _o{id} = \
+                         {vname}_new(); {e} _x{id}; \
+                         while (_h{id}.nx(_h{id}.st, &_x{id})) {{ {vname}_push(&_o{id}, _x{id}); }} \
+                         _o{id}; }})"
+                    ),
+                    Some(CTy::Vec(Box::new(elem))),
+                ));
+            }
+            "count" => {
+                if !args.is_empty() {
+                    self.err("LX0251", "`count` 不接受参数", span);
+                }
+                self.block_id += 1;
+                let id = self.block_id;
+                return Some((
+                    format!(
+                        "__extension__ ({{ {hname} _h{id} = {b}; int64_t _c{id} = 0; \
+                         {e} _x{id}; while (_h{id}.nx(_h{id}.st, &_x{id})) _c{id} += 1; \
+                         _c{id}; }})"
+                    ),
+                    Some(CTy::I64),
+                ));
+            }
+            // 消费端：跳过前 n 个、返回第 n 个（0 基），游标停在它之后；
+            // 空流 / 越界 / 负数都是 None。
+            "nth" => {
+                let Some(a) = args.first() else {
+                    self.err("LX0251", "`nth` 需要 1 个下标参数", span);
+                    return Some(("0".into(), Some(CTy::Named(hname))));
+                };
+                let Some(opt) = self.instantiate_enum("Option", &[elem.clone()]) else {
+                    self.err("LX0251", "`nth` 需要内建 `Option`", span);
+                    return Some(("0".into(), Some(CTy::Unit)));
+                };
+                let def = self.enums.get(&opt).cloned();
+                let some = def
+                    .as_ref()
+                    .and_then(|d| d.variants.iter().position(|v| v.name == "Some"))
+                    .unwrap_or(0);
+                let none = def
+                    .as_ref()
+                    .and_then(|d| d.variants.iter().position(|v| v.name == "None"))
+                    .unwrap_or(1);
+                let (nc, _nt) = self.expr(a);
+                self.block_id += 1;
+                let id = self.block_id;
+                return Some((
+                    format!(
+                        "__extension__ ({{ {hname} _h{id} = {b}; int64_t _n{id} = (int64_t)({nc}); \
+                         {e} _x{id}; {opt} _r{id}; _r{id}.tag = {none}; \
+                         if (_n{id} >= 0) {{ int64_t _i{id} = 0; \
+                         while (_h{id}.nx(_h{id}.st, &_x{id})) {{ \
+                         if (_i{id} == _n{id}) {{ _r{id}.tag = {some}; \
+                         _r{id}.u.Some.f0 = _x{id}; break; }} _i{id} += 1; }} }} \
+                         _r{id}; }})"
+                    ),
+                    Some(CTy::Named(opt)),
+                ));
+            }
+            // 消费端：跑完整条链，返回最后一个元素；空流得 None。
+            // 不拦无限流（当前语言造不出无限迭代器，见已知限制）。
+            "last" => {
+                if !args.is_empty() {
+                    self.err("LX0251", "`last` 不接受参数", span);
+                }
+                let Some(opt) = self.instantiate_enum("Option", &[elem.clone()]) else {
+                    self.err("LX0251", "`last` 需要内建 `Option`", span);
+                    return Some(("0".into(), Some(CTy::Unit)));
+                };
+                let def = self.enums.get(&opt).cloned();
+                let some = def
+                    .as_ref()
+                    .and_then(|d| d.variants.iter().position(|v| v.name == "Some"))
+                    .unwrap_or(0);
+                let none = def
+                    .as_ref()
+                    .and_then(|d| d.variants.iter().position(|v| v.name == "None"))
+                    .unwrap_or(1);
+                self.block_id += 1;
+                let id = self.block_id;
+                return Some((
+                    format!(
+                        "__extension__ ({{ {hname} _h{id} = {b}; {e} _x{id}; {opt} _r{id}; \
+                         _r{id}.tag = {none}; \
+                         while (_h{id}.nx(_h{id}.st, &_x{id})) {{ _r{id}.tag = {some}; \
+                         _r{id}.u.Some.f0 = _x{id}; }} _r{id}; }})"
+                    ),
+                    Some(CTy::Named(opt)),
+                ));
+            }
+            "fold" => {
+                if args.len() != 2 {
+                    self.err("LX0251", "`fold` 需要 2 个参数（初值与闭包）", span);
+                    return Some(("0".into(), Some(CTy::Unit)));
+                }
+                let (ic, ity) = self.expr(&args[0]);
+                let acc = ity.unwrap_or(CTy::I32);
+                let params = vec![acc.clone(), elem.clone()];
+                let (fc, ft) = self.expr_expect(
+                    &args[1],
+                    Some(CTy::Closure {
+                        params: params.clone(),
+                        ret: Box::new(acc.clone()),
+                    }),
+                );
+                self.block_id += 1;
+                let id = self.block_id;
+                let call = self.closure_call(
+                    &format!("_f{id}"),
+                    &ft,
+                    &params,
+                    &acc.c(),
+                    &[format!("_acc{id}"), format!("_x{id}")],
+                );
+                return Some((
+                    format!(
+                        "__extension__ ({{ lx_closure _f{id} = {fc}; {hname} _h{id} = {b}; \
+                         {} _acc{id} = {ic}; {e} _x{id}; \
+                         while (_h{id}.nx(_h{id}.st, &_x{id})) {{ _acc{id} = {call}; }} \
+                         _acc{id}; }})",
+                        acc.c()
+                    ),
+                    Some(acc),
+                ));
+            }
+            "for_each" | "any" | "all" => {
+                let Some(a) = args.first() else {
+                    self.err("LX0251", format!("`{name}` 需要 1 个闭包参数"), span);
+                    return Some(("0".into(), Some(CTy::Unit)));
+                };
+                let cret = if name == "for_each" {
+                    CTy::Unit
+                } else {
+                    CTy::Bool
+                };
+                let (fc, ft) = self.expr_expect(
+                    a,
+                    Some(CTy::Closure {
+                        params: vec![elem.clone()],
+                        ret: Box::new(cret.clone()),
+                    }),
+                );
+                self.block_id += 1;
+                let id = self.block_id;
+                let call = self.closure_call(
+                    &format!("_f{id}"),
+                    &ft,
+                    std::slice::from_ref(&elem),
+                    &cret.c(),
+                    &[format!("_x{id}")],
+                );
+                let (head, inner, tail, rt) = match name {
+                    "for_each" => (
+                        String::new(),
+                        format!("{call};"),
+                        "(void)0".to_string(),
+                        CTy::Unit,
+                    ),
+                    "any" => (
+                        "bool _r = false".into(),
+                        format!("if ({call}) {{ _r = true; break; }}"),
+                        "_r".to_string(),
+                        CTy::Bool,
+                    ),
+                    _ => (
+                        "bool _r = true".into(),
+                        format!("if (!({call})) {{ _r = false; break; }}"),
+                        "_r".to_string(),
+                        CTy::Bool,
+                    ),
+                };
+                let head = if head.is_empty() {
+                    String::new()
+                } else {
+                    format!("{head}; ")
+                };
+                return Some((
+                    format!(
+                        "__extension__ ({{ lx_closure _f{id} = {fc}; {hname} _h{id} = {b}; \
+                         {e} _x{id}; {head}while (_h{id}.nx(_h{id}.st, &_x{id})) {{ {inner} }} \
+                         {tail}; }})"
+                    ),
+                    Some(rt),
+                ));
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn call_field_map(
+        &mut self,
+        recv: CTy,
+        name: String,
+        args: &[Expr],
+        span: Span,
+        b: String,
+        by_ref: bool,
+    ) -> Option<(String, Option<CTy>)> {
+        if let CTy::Map(k, v) = &recv {
+            let (k, v) = ((**k).clone(), (**v).clone());
+            let mname = self.ensure_map(&k, &v);
+            let recv_arg = if by_ref { b.clone() } else { format!("&{b}") };
+            match name.as_str() {
+                "len" => return Some((format!("{mname}_len({recv_arg})"), Some(CTy::I64))),
+                "is_empty" => {
+                    return Some((format!("({mname}_len({recv_arg}) == 0)"), Some(CTy::Bool)));
+                }
+                "clear" => return Some((format!("{mname}_clear({recv_arg})"), Some(CTy::Unit))),
+                "contains_key" | "contains" => {
+                    if args.len() != 1 {
+                        self.err("LX0251", format!("`{name}` 需要 1 个参数"), span);
+                        return Some(("0".into(), Some(CTy::Bool)));
+                    }
+                    let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
+                    let kk = coerce(&kt, &k, kk);
+                    return Some((
+                        format!("{mname}_contains({recv_arg}, {kk})"),
+                        Some(CTy::Bool),
+                    ));
+                }
+                "get" => {
+                    if args.len() != 1 {
+                        self.err("LX0251", "`get` 需要 1 个参数", span);
+                        return Some(("0".into(), Some(v)));
+                    }
+                    let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
+                    let kk = coerce(&kt, &k, kk);
+                    let payload = CTy::Ref(Box::new(v.clone()), false);
+                    let Some(opt) = self.instantiate_enum("Option", &[payload]) else {
+                        self.err("LX0251", "`get` 需要 Option 枚举", span);
+                        return Some(("0".into(), Some(v)));
+                    };
+                    let def = self.enums.get(&opt).cloned();
+                    let some = def
+                        .as_ref()
+                        .and_then(|d| d.variants.iter().position(|x| x.name == "Some"))
+                        .unwrap_or(0);
+                    let none = def
+                        .as_ref()
+                        .and_then(|d| d.variants.iter().position(|x| x.name == "None"))
+                        .unwrap_or(1);
+                    // 槽位查找是表内静态函数 `__slot`：命中就给值的地址，
+                    // 未命中（或空表）落 None。地址指向表内槽位，活到借用结束。
+                    self.block_id += 1;
+                    let id = self.block_id;
+                    let (o, f, i) = (format!("_g{id}"), format!("_gf{id}"), format!("_gi{id}"));
+                    return Some((
+                        format!(
+                            "__extension__ ({{ {opt} {o}; {o}.tag = {none}; if (({recv_arg})->cap != 0) {{ int {f} = 0; int64_t {i} = {mname}_slot(({recv_arg}), {kk}, &{f}); if ({f}) {{ {o}.tag = {some}; {o}.u.Some.f0 = &(({recv_arg})->vals[{i}]); }} }} {o}; }})"
+                        ),
+                        Some(CTy::Named(opt)),
+                    ));
+                }
+                "get_mut" => {
+                    if args.len() != 1 {
+                        self.err("LX0251", "`get_mut` 需要 1 个参数", span);
+                        return Some(("0".into(), Some(v)));
+                    }
+                    let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
+                    let kk = coerce(&kt, &k, kk);
+                    let payload = CTy::Ref(Box::new(v.clone()), true);
+                    let Some(opt) = self.instantiate_enum("Option", &[payload]) else {
+                        self.err("LX0251", "`get_mut` 需要 Option 枚举", span);
+                        return Some(("0".into(), Some(v)));
+                    };
+                    let def = self.enums.get(&opt).cloned();
+                    let some = def
+                        .as_ref()
+                        .and_then(|d| d.variants.iter().position(|x| x.name == "Some"))
+                        .unwrap_or(0);
+                    let none = def
+                        .as_ref()
+                        .and_then(|d| d.variants.iter().position(|x| x.name == "None"))
+                        .unwrap_or(1);
+                    self.block_id += 1;
+                    let id = self.block_id;
+                    let (o, f, i) = (format!("_gm{id}"), format!("_gmf{id}"), format!("_gmi{id}"));
+                    return Some((
+                        format!(
+                            "__extension__ ({{ {opt} {o}; {o}.tag = {none}; if (({recv_arg})->cap != 0) {{ int {f} = 0; int64_t {i} = {mname}_slot(({recv_arg}), {kk}, &{f}); if ({f}) {{ {o}.tag = {some}; {o}.u.Some.f0 = &(({recv_arg})->vals[{i}]); }} }} {o}; }})"
+                        ),
+                        Some(CTy::Named(opt)),
+                    ));
+                }
+                // 查不到就插、然后给槽位地址：`let r = m.get_or_insert(k, v)`
+                // 之后 `*r = …` 直接落表内。命中时不重建桶（`_slot` 一次即可），
+                // 未命中时 `_insert` 可能重排/扩容，所以插入后**重新**取下标。
+                "get_or_insert" => {
+                    if args.len() != 2 {
+                        self.err(
+                            "LX0251",
+                            "`get_or_insert` 需要 2 个参数（键与默认值）",
+                            span,
+                        );
+                        return Some(("0".into(), Some(v)));
+                    }
+                    let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
+                    let kk = coerce(&kt, &k, kk);
+                    let (vv, vt) = self.expr_expect(&args[1], Some(v.clone()));
+                    let vv = coerce(&vt, &v, vv);
+                    self.block_id += 1;
+                    let id = self.block_id;
+                    let (f, i) = (format!("_gif{id}"), format!("_gii{id}"));
+                    return Some((
+                        format!(
+                            "__extension__ ({{ int {f} = 0; int64_t {i} = 0; \
+                             if (({recv_arg})->cap != 0) {{ {i} = {mname}_slot(({recv_arg}), {kk}, &{f}); }} \
+                             if (!{f}) {{ {mname}_insert(({recv_arg}), {kk}, {vv}); {i} = {mname}_slot(({recv_arg}), {kk}, &{f}); }} \
+                             &({recv_arg})->vals[{i}]; }})"
+                        ),
+                        Some(CTy::Ref(Box::new(v.clone()), true)),
+                    ));
+                }
+                // 懒默认值：命中就一次都不调用闭包，未命中才算默认值并插表。
+                "get_or_insert_with" => {
+                    if args.len() != 2 {
+                        self.err(
+                            "LX0251",
+                            "`get_or_insert_with` 需要 2 个参数（键与默认值闭包）",
+                            span,
+                        );
+                        return Some(("0".into(), Some(CTy::Ref(Box::new(v.clone()), true))));
+                    }
+                    let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
+                    let kk = coerce(&kt, &k, kk);
+                    let (fc, ft) = self.expr_expect(
+                        &args[1],
+                        Some(CTy::Closure {
+                            params: vec![],
+                            ret: Box::new(v.clone()),
+                        }),
+                    );
+                    // 裸函数名（`make`）要包成 `lx_closure` 才能当值调用：
+                    // 内建方法这条路径没有普通方法调用「形参期望闭包就换
+                    // thunk」的兜底，留着 `lx_make` 会在 C 里赋值类型不符。
+                    let fc = self.closure_arg_value(&args[1], fc);
+                    self.block_id += 1;
+                    let id = self.block_id;
+                    let (f, i) = (format!("_gif{id}"), format!("_gii{id}"));
+                    let call = self.closure_call(&format!("_f{id}"), &ft, &[], &v.c(), &[]);
+                    return Some((
+                        format!(
+                            "__extension__ ({{ lx_closure _f{id} = {fc}; int {f} = 0; int64_t {i} = 0; \
+                             if (({recv_arg})->cap != 0) {{ {i} = {mname}_slot(({recv_arg}), {kk}, &{f}); }} \
+                             if (!{f}) {{ {mname}_insert(({recv_arg}), {kk}, {call}); \
+                             {i} = {mname}_slot(({recv_arg}), {kk}, &{f}); }} \
+                             &({recv_arg})->vals[{i}]; }})"
+                        ),
+                        Some(CTy::Ref(Box::new(v.clone()), true)),
+                    ));
+                }
+                // 命中才改：把槽位地址交给闭包，没命中什么都不做、返回 false。
+                "and_modify" => {
+                    if args.len() != 2 {
+                        self.err("LX0251", "`and_modify` 需要 2 个参数（键与闭包）", span);
+                        return Some(("0".into(), Some(CTy::Bool)));
+                    }
+                    let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
+                    let kk = coerce(&kt, &k, kk);
+                    let payload = CTy::Ref(Box::new(v.clone()), true);
+                    let (fc, ft) = self.expr_expect(
+                        &args[1],
+                        Some(CTy::Closure {
+                            params: vec![payload.clone()],
+                            ret: Box::new(CTy::Unit),
+                        }),
+                    );
+                    let fc = self.closure_arg_value(&args[1], fc);
+                    self.block_id += 1;
+                    let id = self.block_id;
+                    let (f, i) = (format!("_amf{id}"), format!("_ami{id}"));
+                    let call = self.closure_call(
+                        &format!("_f{id}"),
+                        &ft,
+                        &[payload.clone()],
+                        "void",
+                        &[format!("&({recv_arg})->vals[{i}]")],
+                    );
+                    return Some((
+                        format!(
+                            "__extension__ ({{ lx_closure _f{id} = {fc}; int {f} = 0; int64_t {i} = 0; \
+                             if (({recv_arg})->cap != 0) {{ {i} = {mname}_slot(({recv_arg}), {kk}, &{f}); }} \
+                             if ({f}) {{ {call}; }} {f} != 0; }})"
+                        ),
+                        Some(CTy::Bool),
+                    ));
+                }
+                "get_or" => {
+                    if args.len() != 2 {
+                        self.err("LX0251", "`get_or` 需要 2 个参数", span);
+                        return Some(("0".into(), Some(v)));
+                    }
+                    let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
+                    let kk = coerce(&kt, &k, kk);
+                    let (dd, dt) = self.expr_expect(&args[1], Some(v.clone()));
+                    let dd = coerce(&dt, &v, dd);
+                    return Some((format!("{mname}_get_or({recv_arg}, {kk}, {dd})"), Some(v)));
+                }
+                // ---- B9.2c：Map/Set 的迭代入口，产 Iter 句柄 ----
+                // Set 在代码生成里就是 Map(K, Bool)：`iter`/`keys` 都吐键，
+                // Map 的 `pairs` 吐 (K, V) 元组。空槽(0)与墓碑(2)跳过，
+                // 所以删除过的表不会吐出已不存在的项。
+                "keys" | "iter" | "values" | "pairs" | "values_mut" | "iter_mut" => {
+                    if !args.is_empty() {
+                        self.err("LX0251", format!("`{name}` 不接受参数"), span);
+                    }
+                    let (oe, pick) = match name.as_str() {
+                        "values" => (v.clone(), "s->src.vals[_j]".to_string()),
+                        // 可变值迭代：元素类型 `&mut V` 让迭代句柄的 `out`
+                        // 变成 `V **`，写的是表内槽位地址（与 `Vec::iter_mut`
+                        // 「`*out = &data[i]`」同一份展开）。
+                        "values_mut" => (
+                            CTy::Ref(Box::new(v.clone()), true),
+                            "&s->src.vals[_j]".to_string(),
+                        ),
+                        "iter_mut" => {
+                            let pt = vec![k.clone(), CTy::Ref(Box::new(v.clone()), true)];
+                            let tn = self.ensure_tuple(&pt);
+                            (
+                                CTy::Tuple(pt),
+                                format!(
+                                    "(({tn}){{ .f0 = s->src.keys[_j], .f1 = &s->src.vals[_j] }})"
+                                ),
+                            )
+                        }
+                        "pairs" => {
+                            let pt = vec![k.clone(), v.clone()];
+                            let tn = self.ensure_tuple(&pt);
+                            (
+                                CTy::Tuple(pt),
+                                format!(
+                                    "(({tn}){{ .f0 = s->src.keys[_j], .f1 = s->src.vals[_j] }})"
+                                ),
+                            )
+                        }
+                        _ => (k.clone(), "s->src.keys[_j]".to_string()),
+                    };
+                    self.block_id += 1;
+                    let id = self.block_id;
+                    let hname = self.ensure_iter(&oe);
+                    // 接收者是 `&self`（指针）时迭代状态里要放**句柄副本**，
+                    // 否则 `lx_map == lx_map*` 直接 C 类型不匹配
+                    let src = if by_ref { format!("*({b})") } else { b.clone() };
+                    let expr = self.iter_state_expr(
+                        id,
+                        &format!("{mname} src; int64_t i;"),
+                        &format!("{mname} _m{id} = {src};"),
+                        &format!("_sp{id}->src = _m{id}; _sp{id}->i = 0;"),
+                        &oe,
+                        &format!(
+                            "for (;;) {{ if (s->i >= s->src.cap) return false; \
+                             int64_t _j = s->i; s->i += 1; \
+                             if (s->src.st[_j] == 1) {{ *out = {pick}; return true; }} }}",
+                            pick = pick
+                        ),
+                    );
+                    return Some((expr, Some(CTy::Named(hname))));
+                }
+                "insert" => {
+                    let recv_ins = recv_arg.clone();
+                    if args.len() == 1 {
+                        // Set 语义：值恒 true，返回是否新建
+                        let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
+                        let kk = coerce(&kt, &k, kk);
+                        return Some((
+                            format!("{mname}_insert({recv_ins}, {kk}, true)"),
+                            Some(CTy::Bool),
+                        ));
+                    } else if args.len() == 2 {
+                        let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
+                        let kk = coerce(&kt, &k, kk);
+                        let (vv, vt) = self.expr_expect(&args[1], Some(v.clone()));
+                        let vv = coerce(&vt, &v, vv);
+                        return Some((
+                            format!("{mname}_insert({recv_ins}, {kk}, {vv})"),
+                            Some(CTy::Bool),
+                        ));
+                    }
+                    self.err("LX0251", "`insert` 需要 1 或 2 个参数", span);
+                    return Some(("0".into(), Some(CTy::Bool)));
+                }
+                "remove" => {
+                    if args.len() != 1 {
+                        self.err("LX0251", "`remove` 需要 1 个参数", span);
+                        return Some(("0".into(), Some(CTy::Bool)));
+                    }
+                    let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
+                    let kk = coerce(&kt, &k, kk);
+                    return Some((format!("{mname}_remove({recv_arg}, {kk})"), Some(CTy::Bool)));
+                }
+                _ => {}
+            }
+        }
+        None
     }
 
     /// 阶段 4：是否是可以用静态适配器直接转换的顶层函数名（extern fn / 非 async lx fn）。
