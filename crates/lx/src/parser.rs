@@ -2888,7 +2888,7 @@ impl Parser<'_, '_> {
                 }
             }
             Pat::JsonObject { fields, .. } => {
-                for (_, p) in fields {
+                for (_, _, p) in fields {
                     self.validate_or_bindings(p);
                 }
             }
@@ -2961,11 +2961,16 @@ impl Parser<'_, '_> {
                     .collect()
             }
             Pat::JsonObject { fields, rest } => {
-                let pats: Vec<Pat> = fields.iter().map(|(_, p)| p.clone()).collect();
+                let pats: Vec<Pat> = fields.iter().map(|(_, _, p)| p.clone()).collect();
                 cross(&pats)
                     .into_iter()
                     .map(|xs| Pat::JsonObject {
-                        fields: fields.iter().map(|(k, _)| k.clone()).zip(xs).collect(),
+                        fields: fields
+                            .iter()
+                            .map(|(k, o, _)| (k.clone(), *o))
+                            .zip(xs)
+                            .map(|((k, o), p)| (k, o, p))
+                            .collect(),
                         rest: *rest,
                     })
                     .collect()
@@ -3240,10 +3245,12 @@ impl Parser<'_, '_> {
                         }
                     };
                     self.skip_newlines();
+                    let optional = self.eat(&Tok::Question);
+                    self.skip_newlines();
                     self.expect(Tok::Colon, "`:`")?;
                     self.skip_newlines();
                     let p = self.pat()?;
-                    fields.push((key, p));
+                    fields.push((key, optional, p));
                     self.skip_newlines();
                     if self.eat(&Tok::Comma) {
                         continue;

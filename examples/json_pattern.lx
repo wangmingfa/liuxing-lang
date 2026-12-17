@@ -63,6 +63,14 @@ fn rest_demo(j: &core::json::Json) {
     }
 }
 
+fn optional_demo(j: &core::json::Json) {
+    match j {
+        { "note"?: None, "user": u } => println("no-note: " + stringify(&u))
+        { "note"?: Some(Str(s)), "user": u, .. } => println(stringify(&u) + " -> " + s)
+        _ => println("other"),
+    }
+}
+
 fn main() {
     let u: Json = parse("{\"type\":\"user\",\"name\":\"lx\",\"tags\":[\"lang\",\"json\"]}") or { Json::Null }
     show(&u)
@@ -89,4 +97,8 @@ fn main() {
     as_native(&nj)
     let jr: Json = [10, 20, 30, 40]
     rest_demo(&jr)
+    let ja: Json = { "user": "wmf" }
+    let jb: Json = { "user": "wmf", "note": "hi" }
+    optional_demo(&ja)
+    optional_demo(&jb)
 }

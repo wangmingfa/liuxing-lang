@@ -722,7 +722,8 @@ pub enum Pat {
     },
     /// JSON 对象模式：`{ "k": pat, .. }`；仅在 `match Json` / `match &Json` 中启用。
     JsonObject {
-        fields: Vec<(String, Pat)>,
+        /// 字段：(键, 是否可选 `"k"? : pat`, 子模式)
+        fields: Vec<(String, bool, Pat)>,
         rest: bool,
     },
     /// 子模式值绑定：`pat as name`；目前只用于 Json 模式。
@@ -773,7 +774,7 @@ impl Pat {
                 }
             }
             Pat::JsonObject { fields, .. } => {
-                for (_, p) in fields {
+                for (_, _, p) in fields {
                     p.binding_names(out);
                 }
             }
@@ -804,7 +805,7 @@ impl Pat {
             } => ps.iter().any(Pat::binds),
             Pat::Variant { .. } => false,
             Pat::Struct { fields, .. } => fields.iter().any(|(_, p)| p.binds()),
-            Pat::JsonObject { fields, .. } => fields.iter().any(|(_, p)| p.binds()),
+            Pat::JsonObject { fields, .. } => fields.iter().any(|(_, _, p)| p.binds()),
             Pat::As { .. } => true,
             Pat::With { pat, defaults } => !defaults.is_empty() || pat.binds(),
         }
@@ -1488,12 +1489,13 @@ pub fn pat_text(p: &Pat) -> String {
         Pat::JsonObject { fields, rest } => {
             let mut s = String::from("{ ");
             let mut first = true;
-            for (key, p) in fields {
+            for (key, optional, p) in fields {
                 if !first {
                     s.push_str(", ");
                 }
                 first = false;
-                s.push_str(&format!("{key:?}: {}", pat_text(p)));
+                let q = if *optional { "?" } else { "" };
+                s.push_str(&format!("{key:?}{q}: {}", pat_text(p)));
             }
             if *rest {
                 if !first {

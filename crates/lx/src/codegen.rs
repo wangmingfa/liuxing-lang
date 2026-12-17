@@ -15814,8 +15814,22 @@ static void __N___clear(__N__ *m) {
             Pat::JsonObject { fields, .. } => {
                 let CTy::Named(n) = ty.deref() else { return };
                 let json_cty = CTy::Named(n);
-                for (_, p) in fields {
-                    self.seed_pat_binds(p, &json_cty, span);
+                for (_, optional, p) in fields {
+                    if *optional {
+                        if let Pat::Variant {
+                            path,
+                            fields: Some(ps),
+                        } = p
+                        {
+                            if path.last().map(String::as_str) == Some("Some") {
+                                if let Some(inner) = ps.first() {
+                                    self.seed_pat_binds(inner, &json_cty, span);
+                                }
+                            }
+                        }
+                    } else {
+                        self.seed_pat_binds(p, &json_cty, span);
+                    }
                 }
             }
             Pat::Variant { path, fields } => {
@@ -16413,9 +16427,10 @@ static void __N___clear(__N__ *m) {
                     if fields.is_empty() {
                         conds.push(format!("lx_json_pat_obj_only(&({value}), NULL, 0)"));
                     } else {
+                        // 可选键缺席不算多余键：允许的键集合 = 所有列出键。
                         let keys = fields
                             .iter()
-                            .map(|(key, _)| lx_str_lit(key))
+                            .map(|(key, _, _)| lx_str_lit(key))
                             .collect::<Vec<_>>()
                             .join(", ");
                         conds.push(format!(
@@ -16426,15 +16441,38 @@ static void __N___clear(__N__ *m) {
                 }
                 let mut binds = String::new();
                 let saved_owns = std::mem::replace(&mut self.bind_owns, false);
-                for (key, p) in fields {
+                for (key, optional, p) in fields {
                     let key_lit = lx_str_lit(key);
-                    conds.push(format!(
-                        "lx_json_pat_obj_get(&({value}), {key_lit}) != NULL"
-                    ));
-                    let sub = format!("(*lx_json_pat_obj_get(&({value}), {key_lit}))");
-                    let (c, b) = self.bind_pat_at(p, &json_cty, &sub, indent, span);
-                    conds.extend(c);
-                    binds.push_str(&b);
+                    let ptr = format!("lx_json_pat_obj_get(&({value}), {key_lit})");
+                    if *optional {
+                        match p {
+                            Pat::Wild => {}
+                            Pat::Variant { path, fields } => {
+                                let v = path.last().map(String::as_str).unwrap_or("");
+                                if v == "None" {
+                                    conds.push(format!("{ptr} == NULL"));
+                                } else if v == "Some" {
+                                    conds.push(format!("{ptr} != NULL"));
+                                    if let Some(ps) = fields {
+                                        if let Some(inner) = ps.first() {
+                                            let sub = format!("(*{ptr})");
+                                            let (c, b) = self
+                                                .bind_pat_at(inner, &json_cty, &sub, indent, span);
+                                            conds.extend(c);
+                                            binds.push_str(&b);
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    } else {
+                        conds.push(format!("{ptr} != NULL"));
+                        let sub = format!("(*{ptr})");
+                        let (c, b) = self.bind_pat_at(p, &json_cty, &sub, indent, span);
+                        conds.extend(c);
+                        binds.push_str(&b);
+                    }
                 }
                 self.bind_owns = saved_owns;
                 (conds, binds)

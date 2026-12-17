@@ -552,7 +552,7 @@ impl Renamer {
                 }
             }
             Pat::JsonObject { fields, .. } => {
-                for (_, x) in fields {
+                for (_, _, x) in fields {
                     self.rewrite_pat(x, base, scopes);
                 }
             }
@@ -833,7 +833,7 @@ fn pat_bindings(p: &Pat, out: &mut HashSet<String>) {
             }
         }
         Pat::JsonObject { fields, .. } => {
-            for (_, x) in fields {
+            for (_, _, x) in fields {
                 pat_bindings(x, out);
             }
         }

@@ -141,6 +141,27 @@ fn json_rest(j: &core::json::Json) {
     }
 }
 
+fn opt_absent(j: &core::json::Json) {
+    match j {
+        { "b"?: None, "a": x } => println(stringify(&x))
+        _ => println("opt-absent-miss"),
+    }
+}
+
+fn opt_present(j: &core::json::Json) {
+    match j {
+        { "b"?: Some(2), "a": x, .. } => println(stringify(&x))
+        _ => println("opt-present-miss"),
+    }
+}
+
+fn opt_str(j: &core::json::Json) {
+    match j {
+        { "name"?: Some(Str(s)), .. } => println(s)
+        _ => println("opt-str-miss"),
+    }
+}
+
 fn main() {
     let u1: Json = parse("{\"user\":\"wmf\",\"tags\":[\"a\",\"b\"]}") or { Json::Null }
     classify(&u1)
@@ -246,6 +267,15 @@ fn main() {
         }
         _ => println("vec-rest-miss"),
     }
+    let o1: Json = { "a": 1 }
+    let o2: Json = { "a": 1, "b": 2 }
+    let o3: Json = { "a": 1, "b": 5 }
+    let o4: Json = { "name": "lx" }
+    opt_absent(&o1)
+    opt_absent(&o2)
+    opt_present(&o2)
+    opt_present(&o3)
+    opt_str(&o4)
     println(stringify(&hello()))
 
 }

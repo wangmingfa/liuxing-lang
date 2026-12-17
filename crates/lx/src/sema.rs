@@ -5999,7 +5999,7 @@ impl Checker {
                 let was_borrowed = matches!(ty, Ty::Ref { .. }) || borrowed;
                 let json_ty = Self::json_literal_ty();
                 let mut seen = std::collections::HashSet::new();
-                for (key, p) in fields {
+                for (key, optional, p) in fields {
                     if !seen.insert(key.clone()) {
                         self.err(
                             "LX0241",
@@ -6007,7 +6007,46 @@ impl Checker {
                         );
                         continue;
                     }
-                    self.bind_pat(p, &json_ty, mutable, was_borrowed);
+                    if *optional {
+                        // MoonBit Map 可选键语义：`"k"? : None` 匹配缺失，
+                        // `"k"? : Some(pat)` 匹配存在且值满足 pat，`_` 不限制存在性。
+                        let ok = match p {
+                            Pat::Wild => true,
+                            Pat::Variant { path, fields } => {
+                                let v = path.last().map(String::as_str).unwrap_or("");
+                                match (v, fields) {
+                                    ("None", None) => true,
+                                    ("None", Some(ps)) if ps.is_empty() => true,
+                                    ("Some", Some(ps)) if ps.len() == 1 => {
+                                        self.bind_pat(&ps[0], &json_ty, mutable, was_borrowed);
+                                        true
+                                    }
+                                    ("Some", Some(ps)) if ps.len() != 1 => {
+                                        self.err(
+                                            "LX0241",
+                                            format!(
+                                                "可选键 `{key}?` 的 `Some` 模式需要恰好 1 个子模式，实际 {} 个",
+                                                ps.len()
+                                            ),
+                                        );
+                                        true
+                                    }
+                                    _ => false,
+                                }
+                            }
+                            _ => false,
+                        };
+                        if !ok {
+                            self.err(
+                                "LX0241",
+                                format!(
+                                    "可选键 `{key}?` 的模式需写 `None`、`Some(pat)` 或 `_`（键缺失对应 None，存在对应 Some(值)）"
+                                ),
+                            );
+                        }
+                    } else {
+                        self.bind_pat(p, &json_ty, mutable, was_borrowed);
+                    }
                 }
             }
             Pat::As { pat, name, span } => {

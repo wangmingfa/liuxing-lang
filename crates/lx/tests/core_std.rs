@@ -2428,6 +2428,11 @@ synchronize
 1
 2
 2
+1
+opt-absent-miss
+1
+opt-present-miss
+lx
 "hi"
 "##;
     assert_eq!(stdout, want, "JSON 模式匹配用例输出不符");
@@ -2465,6 +2470,11 @@ synchronize
             "non-string-key",
             "use core::json::Json;\nfn main() {\n    let x: Json = null\n    match x {\n        { a: 1 } => println(\"x\"),\n        _ => println(\"y\"),\n    }\n}\n",
             "LX1009",
+        ),
+        (
+            "optional-key-bad-pattern",
+            "use core::json::Json;\nfn main() {\n    let x: Json = null\n    match x {\n        { \"a\"? : 1 } => println(\"x\"),\n        _ => println(\"y\"),\n    }\n}\n",
+            "LX0241",
         ),
     ];
     for (name, src, code) in bad_cases {
