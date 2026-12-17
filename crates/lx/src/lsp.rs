@@ -1306,7 +1306,7 @@ impl Server {
                 uri: uri.to_string(),
                 text: None,
                 span: def.decl_span,
-                detail: format!("{}: {}", def.name, def.ty),
+                detail: local_detail(doc, def),
             });
         }
         // 兜底：类型未解析时 sema 不会登记模式绑定（如 `if x is Number(n, ..)` 的 n）。
@@ -1369,20 +1369,13 @@ impl Server {
             return Reply::ok(Json::Null);
         };
         let text = format!("```lx\n{}\n```", target.detail);
-        // range 指向请求文档里光标所在的名字：跨文件时目标 span 属于另一文件，
-        // 不能拿来计算行号，改用光标处标识符/限定路径的 span。
-        let span = if target.text.is_some() {
-            qualified_path_at(&doc.paths, off)
-                .map(|p| p.span)
-                .or_else(|| {
-                    word_in(&doc.idents, off).and_then(|name| {
-                        doc.idents.iter().find(|(n, _)| *n == name).map(|(_, s)| *s)
-                    })
-                })
-                .unwrap_or(target.span)
-        } else {
-            target.span
-        };
+        // range 指向请求文档里光标所在的那个标识符/限定路径：不能用目标 span——
+        // 局部量的目标 span 是声明处，编辑器会把提示框锚到声明处而不是鼠标下。
+        // （旧逻辑同文件分支直接用 target.span，hover 使用处时会弹到 let/模式绑定的位置。）
+        let span = word_at(&doc.idents, off)
+            .map(|(_, s)| s)
+            .or_else(|| qualified_path_at(&doc.paths, off).map(|p| p.span))
+            .unwrap_or(target.span);
         Reply::ok(Json::obj(vec![
             (
                 "contents",
@@ -1590,16 +1583,48 @@ fn sym_json(doc: &Doc, s: &Symbol) -> Json {
     ])
 }
 
-fn word_in(idents: &[(String, Span)], off: usize) -> Option<String> {
-    idents
+fn word_at<'a>(idents: &'a [(String, Span)], off: usize) -> Option<(&'a str, Span)> {
+    let (n, sp) = idents
         .iter()
         .find(|(_, sp)| off >= sp.start && off < sp.end)
         .or_else(|| {
             idents
                 .iter()
                 .find(|(_, sp)| off > sp.start && off <= sp.end)
-        })
-        .map(|(n, _)| n.clone())
+        })?;
+    Some((n.as_str(), *sp))
+}
+
+fn word_in(idents: &[(String, Span)], off: usize) -> Option<String> {
+    word_at(idents, off).map(|(n, _)| n.to_string())
+}
+
+/// 局部量 hover 的详情：`名字: 类型`。
+/// 单文件分析不展开 core 依赖，`Json` 这类导入类型解析不到时 sema 会给出
+/// `Ty::Error`（渲染成 `<错误>` / `&<错误>`）；这时不把 `<错误>` 当类型给用户看，
+/// 退回源码里手写的类型标注（`let user: Json` / 形参 `j: &Json`），没写标注就只显示名字。
+fn local_detail(doc: &Doc, def: &crate::sema::LocalSym) -> String {
+    let ty = if def.ty.contains("<错误>") {
+        written_type_after(&doc.text, def.decl_span.end)
+    } else {
+        Some(def.ty.clone())
+    };
+    match ty {
+        Some(t) => format!("{}: {}", def.name, t),
+        None => def.name.clone(),
+    }
+}
+
+/// 声明处名字之后紧跟的 `: 类型` 原文（`let x: Json = …`、形参 `j: &Json,`）。
+/// 只用于类型解析失败时的 hover 降级，取到边界符（`=` `,` `)` `{` `;` 换行）为止。
+fn written_type_after(text: &str, from: usize) -> Option<String> {
+    let rest = text.get(from..)?.trim_start();
+    let rest = rest.strip_prefix(':')?;
+    let end = rest
+        .find(|c: char| matches!(c, '=' | ',' | ')' | '{' | ';' | '\n'))
+        .unwrap_or(rest.len());
+    let t = rest[..end].trim();
+    (!t.is_empty()).then(|| t.to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -3499,5 +3524,56 @@ mod tests {
         } else {
             panic!("definition 应返回数组");
         }
+    }
+
+    /// hover 的 range 必须锚在鼠标所在的标识符上：局部量跳转目标 span 是声明处，
+    /// 直接拿它当 range 会让提示框弹到声明处而不是鼠标下。
+    #[test]
+    fn hover_range_anchors_at_cursor_identifier() {
+        let src = "fn main() {\n    let value: i32 = 5\n    let y = value + 1\n    println(y)\n}\n";
+        let uri = "file:///hover_range.lx";
+        let mut srv = Server::new();
+        open_at(&mut srv, uri, src);
+        let line = src.lines().nth(2).unwrap();
+        let col = line.find("value").unwrap() as u32;
+        let rep = srv.handle(&pos_at(uri, 1, "textDocument/hover", 2, col));
+        let val = hover_value(rep);
+        assert!(val.contains("value: i32"), "hover 应带类型：{val}");
+        // 重新发一次请求取 range（hover_value 消耗了 Reply）
+        let rep = srv.handle(&pos_at(uri, 2, "textDocument/hover", 2, col));
+        let r = rep.response.expect("hover");
+        let start = r
+            .get("range")
+            .and_then(|q| q.get("start"))
+            .expect("range.start");
+        assert_eq!(
+            start.get("line").and_then(|n| n.as_i64()),
+            Some(2),
+            "range 应在鼠标所在行"
+        );
+        assert_eq!(
+            start.get("character").and_then(|n| n.as_i64()),
+            Some(col as i64),
+            "range 应落在鼠标处标识符，而不是声明处"
+        );
+    }
+
+    /// 单文件分析解析不到 core 类型时（`let user: Json = …`），sema 给的是
+    /// `Ty::Error`；hover 不应显示 `<错误>`，应退回源码里写的类型标注。
+    #[test]
+    fn hover_unresolved_type_uses_written_annotation() {
+        let src = "fn main() {\n    let user: Json = { \"user\": \"lx\" }\n    println(user)\n}\n";
+        let uri = "file:///unknown_ty.lx";
+        let mut srv = Server::new();
+        open_at(&mut srv, uri, src);
+        // 声明处 hover
+        let h = hover_value(srv.handle(&pos_at(uri, 1, "textDocument/hover", 1, 8)));
+        assert!(h.contains("user: Json"), "应退回手写标注：{h}");
+        assert!(!h.contains("错误"), "不应把 Ty::Error 渲染给用户：{h}");
+        // 使用处 hover
+        let col = src.lines().nth(2).unwrap().find("user").unwrap() as u32;
+        let h = hover_value(srv.handle(&pos_at(uri, 2, "textDocument/hover", 2, col)));
+        assert!(h.contains("user: Json"), "使用处也应显示标注类型：{h}");
+        assert!(!h.contains("错误"), "不应出现 <错误>：{h}");
     }
 }
