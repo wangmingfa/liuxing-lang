@@ -489,6 +489,24 @@ struct BreakTarget {
     ty: Option<Ty>,
 }
 
+/// 局部量符号信息（供 LSP 定义跳转 / hover 用）。与 `locals` 下标一一对应。
+#[derive(Clone, Debug)]
+pub struct LocalSym {
+    pub name: String,
+    /// 声明（或模式绑定）处名字的 span
+    pub decl_span: Span,
+    /// 声明处的类型（已渲染）
+    pub ty: String,
+}
+
+/// 一次 `check_with_locals` 的副产物：局部量声明表 + 引用表。
+/// 引用表的 span 是光标所在标识符，值是 `locals` / `local_syms` 的下标。
+#[derive(Clone, Debug, Default)]
+pub struct LocalSyms {
+    pub defs: Vec<LocalSym>,
+    pub refs: Vec<(Span, usize)>,
+}
+
 pub struct Checker {
     diags: Vec<Diag>,
     /// 命名实参归一的结果：调用点 span.start -> 按声明顺序排好、已补默认值的实参。
@@ -540,6 +558,8 @@ pub struct Checker {
     const_inits: crate::constint::ConstInits,
     globals: HashMap<String, (Ty, bool)>,
     locals: Vec<Local>,
+    /// LSP 局部量符号副产物（只在 `check_with_locals` 路径填充）
+    local_syms: LocalSyms,
     scopes: Vec<HashMap<String, usize>>,
     /// 与 `scopes` 同步的局部量起点：作用域退出时只看本层新增的条目。
     /// 只看 `decl_depth` 不够——不同函数的同层作用域深度相同，会互相串味。
@@ -1012,9 +1032,15 @@ impl Checker {
 }
 
 pub fn check(prog: &Program) -> Vec<Diag> {
+    check_with_locals(prog).0
+}
+
+/// 同 [`check`]，但额外返回局部量声明/引用表，供 LSP 定义跳转与 hover 用。
+/// 诊断结论与 `check` 逐字一致（同一套 Checker，只是多收集了符号信息）。
+pub fn check_with_locals(prog: &Program) -> (Vec<Diag>, LocalSyms) {
     let mut c = Checker::new(prog);
     c.run(prog);
-    dedup_diags(c.diags)
+    (dedup_diags(c.diags), c.local_syms)
 }
 
 /// 直接检查预置标准库源文件（`core/*.lx`）的入口：按标准库口径检查根文件。
@@ -1087,6 +1113,7 @@ impl Checker {
             const_inits: crate::constint::ConstInits::default(),
             globals: HashMap::new(),
             locals: Vec::new(),
+            local_syms: LocalSyms::default(),
             scopes: vec![HashMap::new()],
             scope_locals: vec![0],
             self_ty: None,
@@ -3876,6 +3903,12 @@ impl Checker {
         let depth = self.scopes.len();
         let idx = self.locals.len();
         let must_close = self.ty_must_close(&ty);
+        // LSP：声明表与 locals 同下标；临时量（空名）留占位以对齐下标。
+        self.local_syms.defs.push(LocalSym {
+            name: name.to_string(),
+            decl_span: span,
+            ty: ty.render(),
+        });
         self.locals.push(Local {
             ty,
             mutable,
@@ -4071,6 +4104,8 @@ impl Checker {
     }
 
     fn read_local(&mut self, idx: usize, mutate: bool) -> Ty {
+        // LSP：记录一次局部量引用；cur_span 已被调用方设为标识符/表达式 span。
+        self.local_syms.refs.push((self.cur_span, idx));
         if self.locals[idx].borrowed && mutate {
             self.err("LX0214", "借用的数据不可修改");
             return Ty::Error;

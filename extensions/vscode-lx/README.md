@@ -8,10 +8,10 @@
 - 语法高亮：关键字（含 `dyn`/`move`/`ref`/`where`/`async`/`await`/`unsafe` 等保留字）、类型、字面量、函数/方法调用、字符串模板 `${}` 插值、`d` 模板前缀
 - snippet：`fn`/`fnmain`/`struct`/`enum`/`impl`/`trait`/`match`/`matchguard`/`for`/`loop`/`iter`/`defer`/`modf` 等 25 条，`.lx` 里直接输入前缀即可
 - 文件图标：`.lx` 用 `icons/lx-dark.png` / `icons/lx-light.png`（`contributes.languages[].icon`，随"语言图标"生效的图标主题显示）
-- 诊断（`LX0xxx`）、悬停签名、跳转定义、文档大纲（顶层 + 子符号）
+- 诊断（`LX0xxx`）、悬停签名与局部量类型、跳转定义（含局部变量）、文档大纲（顶层 + 子符号）
 - 命令面板 `Liuxing: 重启语言服务器`
 
-语言服务器能力与限制和 `lx lsp` 完全一致。跳转定义支持跨文件：限定路径（`@shape::poly::name()`）、`use` 后的裸名（`use @lib::fib;` 之后写 `fib(10)`）、`use` 行上的任意段、依赖别名（`use libpkg::hi;` 按 `lx.toml [deps]` 与依赖的 `[lib] path` 定位）、标准库（`core::json::Json` 与 `'a'.is_ascii()` 这类内建方法调用跳进 `core/<模块>.lx` 源码；`LX_CORE_DIR` 可覆盖标准库目录）。包根按最近的 `lx.toml` 算，`@`/`self::`/`super::` 相对包根解析；inline `mod` 仍在本文件内解析。
+语言服务器能力与限制和 `lx lsp` 完全一致。跳转定义还支持同文件的局部变量（`let`、形参、`if x is P(n, ..)` 等模式绑定，从使用处跳回声明处），hover 显示 `名字: 类型`；跨文件支持：限定路径（`@shape::poly::name()`）、`use` 后的裸名（`use @lib::fib;` 之后写 `fib(10)`）、`use` 行上的任意段、依赖别名（`use libpkg::hi;` 按 `lx.toml [deps]` 与依赖的 `[lib] path` 定位）、标准库（`core::json::Json` 与 `'a'.is_ascii()` 这类内建方法调用跳进 `core/<模块>.lx` 源码；`LX_CORE_DIR` 可覆盖标准库目录）。包根按最近的 `lx.toml` 算，`@`/`self::`/`super::` 相对包根解析；inline `mod` 仍在本文件内解析。
 
 ## 本地安装
 

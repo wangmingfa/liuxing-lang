@@ -44,7 +44,7 @@ ln -sfn "$PWD/extensions/vscode-lx" ~/.vscode/extensions/wmf.liuxing-lang-0.0.1
   - Zed：扩展自带 `Liuxing Icons` 图标主题（`icon_themes/lx-icons.json`），在 `zed: icon theme selector` 里选它即可
   - VSCode：走 `contributes.languages[].icon`（`icons/lx-dark.png` / `icons/lx-light.png`），凡是"语言图标"生效的图标主题（含默认 Seti）都会用它
 - 两者共用 `lx lsp`：实时诊断、悬停签名、分层文档符号；改子模块时父文件诊断会连带刷新
-- 跳转定义（`lx lsp`）覆盖五类：限定路径 `@shape::poly::name()`、`use` 后裸名 `fib(10)`、`use` 行上的每一段（模块段跳文件、末段跳符号）、依赖别名 `use libpkg::hi;`（按 `lx.toml [deps]` + 依赖自己的 `[lib] path` 定位）、**标准库** `core::json::Json` 与内建方法调用 `'a'.is_ascii()`（跳进仓库 `core/<模块>.lx` 源码）。包根 = 最近的 `lx.toml` 所在目录，`@`/`self::`/`super::` 相对它解析；`core` 是编译器保留的命名空间（LX0295 禁止用户定义），固定解析到标准库源码目录。标准库目录按编译期 `CARGO_MANIFEST_DIR` 推导（`<仓库根>/core`），`LX_CORE_DIR` 环境变量可覆盖；源码树不可达的安装版二进制上 core 跳转降级为「不跳」，其余功能不受影响。方法调用命中标准库多文件同名实现时返回全部位置，编辑器列清单
+- 跳转定义（`lx lsp`）覆盖六类：**局部变量**（`let`、形参、`if x is P(n, ..)` 等模式绑定，从使用处跳回声明处；hover 显示 `名字: 类型`）、限定路径 `@shape::poly::name()`、`use` 后裸名 `fib(10)`、`use` 行上的每一段（模块段跳文件、末段跳符号）、依赖别名 `use libpkg::hi;`（按 `lx.toml [deps]` + 依赖自己的 `[lib] path` 定位）、**标准库** `core::json::Json` 与内建方法调用 `'a'.is_ascii()`（跳进仓库 `core/<模块>.lx` 源码）。包根 = 最近的 `lx.toml` 所在目录，`@`/`self::`/`super::` 相对它解析；`core` 是编译器保留的命名空间（LX0295 禁止用户定义），固定解析到标准库源码目录。标准库目录按编译期 `CARGO_MANIFEST_DIR` 推导（`<仓库根>/core`），`LX_CORE_DIR` 环境变量可覆盖；源码树不可达的安装版二进制上 core 跳转降级为「不跳」，其余功能不受影响。方法调用命中标准库多文件同名实现时返回全部位置，编辑器列清单
 
 LSP 服务器是编译器自带的 `lx lsp` 子命令（Rust，复用词法/语法/语义分析，不再依赖 Python）。`lib.rs` 启动时按 PATH 里的 `lx` → 仓库根 `lx.sh` 的顺序定位；两者都找不到时直接报错，不会静默不启动。
 

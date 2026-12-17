@@ -419,6 +419,8 @@ pub struct Doc {
     pub paths: Vec<QualifiedPath>,
     /// 顶层（含 inline mod 内）的 `use` 导入表：绑定名 → 路径，供裸名跳转用
     pub imports: Vec<Import>,
+    /// 局部量声明/引用表：let / 形参 / 模式绑定 / self 及其使用处，供局部跳转与 hover 用
+    pub locals: crate::sema::LocalSyms,
     pub starts: Vec<usize>,
 }
 
@@ -506,7 +508,8 @@ pub fn analyze(src: &str) -> Doc {
     let mut diags = Vec::new();
     let tokens = lex(src, &mut diags);
     let prog = parse_program(&tokens, &mut diags);
-    diags.extend(crate::sema::check(&prog));
+    let (sema_diags, locals) = crate::sema::check_with_locals(&prog);
+    diags.extend(sema_diags);
     let idents: Vec<(String, Span)> = tokens
         .iter()
         .filter_map(|t| match &t.tok {
@@ -526,6 +529,7 @@ pub fn analyze(src: &str) -> Doc {
         idents,
         paths,
         imports,
+        locals,
         starts: line_starts(src),
     }
 }
@@ -1272,6 +1276,86 @@ impl Server {
         None
     }
 
+    /// 光标落在局部量的引用或声明处 → 跳到声明处，detail 带类型。
+    /// `refs` 由 sema 按作用域解析后记录（遮蔽正确），取覆盖 off 的最窄 span。
+    fn local_target(doc: &Doc, off: usize, uri: &str) -> Option<Target> {
+        let mut best: Option<(usize, usize)> = None; // (span 宽度, def 下标)
+        for (span, idx) in &doc.locals.refs {
+            if off >= span.start && off <= span.end && *idx < doc.locals.defs.len() {
+                let width = span.end - span.start;
+                if best.map_or(true, |(w, _)| width < w) {
+                    best = Some((width, *idx));
+                }
+            }
+        }
+        if best.is_none() {
+            // 光标在声明处本身：点 n 跳 n、hover 出类型
+            for (idx, def) in doc.locals.defs.iter().enumerate() {
+                let span = def.decl_span;
+                if off >= span.start && off <= span.end {
+                    let width = span.end - span.start;
+                    if best.is_none() || width < best.unwrap().0 {
+                        best = Some((width, idx));
+                    }
+                }
+            }
+        }
+        if let Some((_, idx)) = best {
+            let def = &doc.locals.defs[idx];
+            return Some(Target {
+                uri: uri.to_string(),
+                text: None,
+                span: def.decl_span,
+                detail: format!("{}: {}", def.name, def.ty),
+            });
+        }
+        // 兜底：类型未解析时 sema 不会登记模式绑定（如 `if x is Number(n, ..)` 的 n）。
+        // 若该名字在 sema 表里完全没出现、也不是顶层符号/import/方法/限定路径段，
+        // 按「同名首次出现」作为声明处——模式绑定通常就是该名字在源码里的第一次出现。
+        // 上下文排除必须是保守的：方法调用和 a::b 路径段交给 resolve_targets 后续逻辑。
+        if method_call_name(doc, off).is_some() {
+            return None;
+        }
+        // 字段访问 `v.field` / `v.method`：光标前最近的非空白字符是 `.`，
+        // 交回后续逻辑（字段与方法语义不同，不能按同名跳转）。
+        let before = doc
+            .text
+            .get(..off.min(doc.text.len()))
+            .unwrap_or(&doc.text)
+            .trim_end();
+        if before.ends_with('.') {
+            return None;
+        }
+        if let Some(qp) = qualified_path_at(&doc.paths, off) {
+            if part_index_at(doc, qp, off).is_some() || (off >= qp.span.start && off <= qp.span.end)
+            {
+                return None;
+            }
+        }
+        let name = word_in(&doc.idents, off)?;
+        let in_sema = doc.locals.defs.iter().any(|d| d.name == name)
+            || doc.locals.refs.iter().any(|(s, i)| {
+                *i < doc.locals.defs.len() && doc.locals.defs[*i].name == name && s.start <= off
+            });
+        if in_sema || Self::find_sym(doc, &name).is_some() {
+            return None;
+        }
+        if doc.imports.iter().any(|i| i.name == name) {
+            return None;
+        }
+        let first = doc
+            .idents
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, s)| *s)?;
+        Some(Target {
+            uri: uri.to_string(),
+            text: None,
+            span: first,
+            detail: name.clone(),
+        })
+    }
+
     fn on_hover(&self, params: &Json) -> Reply {
         let (uri, line, col) = match pos_params(params) {
             Some(v) => v,
@@ -1802,6 +1886,11 @@ impl Server {
         }
         // 1) 当前文件：单个标识符命中符号表
         if let Some(name) = word_in(&doc.idents, off) {
+            // 1a) 局部量（let / 形参 / 模式绑定 / self）优先：局部遮蔽顶层符号。
+            // 引用表按 span 命中，声明处也按 decl_span 命中（点声明跳自己、hover 出类型）。
+            if let Some(t) = Self::local_target(doc, off, uri) {
+                return vec![t];
+            }
             if let Some(sym) = Self::find_sym(doc, &name) {
                 return vec![Target {
                     uri: uri.to_string(),
@@ -3357,5 +3446,58 @@ mod tests {
             .clone();
         assert_eq!(caps.get("referencesProvider"), Some(&Json::Bool(true)));
         assert_eq!(caps.get("renameProvider"), Some(&Json::Bool(true)));
+    }
+
+    fn hover_value(reply: Reply) -> String {
+        let v = reply.response.expect("hover 结果");
+        v.get("contents")
+            .and_then(|c| c.get("value"))
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .to_string()
+    }
+
+    /// 局部量（let / 形参）定义跳转 + hover 带类型，走 sema 符号路径。
+    #[test]
+    fn local_definition_and_hover() {
+        let src = "fn main() {\n    let x: i32 = 5\n    let y = x + 1\n    println(y)\n}\n";
+        let uri = "file:///local.lx";
+        let mut srv = Server::new();
+        open_at(&mut srv, uri, src);
+        // `let x` 在 line1 ch8；`x + 1` 的 x 在 line2 ch12
+        let (_, ln) = definition_loc(srv.handle(&pos_at(uri, 1, "textDocument/definition", 2, 12)));
+        assert_eq!(ln, 1, "使用处应跳到 let x 声明行");
+        let h = hover_value(srv.handle(&pos_at(uri, 2, "textDocument/hover", 2, 12)));
+        assert!(h.contains("x: i32"), "hover 应带局部量类型，实际={h}");
+    }
+
+    /// 类型未解析时的模式绑定（如 `if num is Number(n, ..) && n == ...`）：
+    /// 守卫里的 n 应跳到模式里的 n，反向跳自己。
+    #[test]
+    fn local_definition_for_is_pattern_binding() {
+        let src = "fn main() {\n    let num = 5\n    let is_five = if num is Number(n, ..) && n == 5.0 { true } else { false }\n    println(is_five)\n}\n";
+        let uri = "file:///ispat.lx";
+        let mut srv = Server::new();
+        open_at(&mut srv, uri, src);
+        let line = src.lines().nth(2).unwrap();
+        let decl_col = line.find("n, ..").unwrap() as u32;
+        let use_col = line.find("n ==").unwrap() as u32;
+        // 守卫里的 n → 模式里的 n（同一行）
+        let (_, ln) =
+            definition_loc(srv.handle(&pos_at(uri, 1, "textDocument/definition", 2, use_col)));
+        assert_eq!(ln, 2);
+        let r = srv.handle(&pos_at(uri, 2, "textDocument/definition", 2, use_col));
+        let resp = r.response.expect("definition");
+        if let Json::Arr(xs) = resp {
+            let ch = xs[0]
+                .get("range")
+                .and_then(|q| q.get("start"))
+                .and_then(|s| s.get("character"))
+                .and_then(|n| n.as_i64())
+                .unwrap_or(-1);
+            assert_eq!(ch, decl_col as i64, "应跳到模式绑定 n 的列");
+        } else {
+            panic!("definition 应返回数组");
+        }
     }
 }
