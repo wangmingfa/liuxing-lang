@@ -18,6 +18,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| P2 trait 能力第 5 步：`dyn Trait` 运行时多态（第一批借用胖指针 `&dyn Trait`/`&mut dyn Trait`）——对象安全检查、`&T -> &dyn Trait` 强转、vtable 与 shim 代码生成、默认方法/父 trait 向上强转、泛型 impl 与 `--split`、诊断/测试/教程/SPEC | doubao-agent | `feat/dyn-trait` | 12-17 | `crates/lx/src/ast.rs`、`parser.rs`、`sema.rs`、`codegen.rs`、`crates/lx/tests/`、`tests/core/`、`examples/types/`、`docs/design/SPEC-CORE.md`、`docs/tutorial/12.traits.md`、`docs/design/`、`README.md` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 

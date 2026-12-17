@@ -163,6 +163,10 @@ pub enum Ty {
     /// §16.2 匿名 Future：`async fn` 的调用结果。用户不能命名（E0401 的
     /// 类型位限制由「无法写出」保证），只能在表达式位置被 `.await` 消费。
     Future(Box<Ty>),
+    /// `dyn Trait`（第一批仅出现在 `&dyn Trait` / `&mut dyn Trait` 的借用胖指针里）
+    Dyn {
+        trait_name: String,
+    },
     Error,
 }
 
@@ -208,6 +212,7 @@ impl Ty {
             Ty::Tuple(items) => items.iter().any(|i| i.has_param()),
             Ty::Fn { params, ret, .. } => params.iter().any(|p| p.has_param()) || ret.has_param(),
             Ty::Future(inner) => inner.has_param(),
+            Ty::Dyn { .. } => false,
             _ => false,
         }
     }
@@ -257,6 +262,7 @@ impl Ty {
                 )
             }
             Ty::Future(inner) => format!("Future<Output = {}>", inner.render()),
+            Ty::Dyn { trait_name } => format!("dyn {trait_name}"),
             Ty::Param(p) => p.clone(),
             Ty::Projection {
                 param,
@@ -626,6 +632,10 @@ pub struct Checker {
     trait_assoc_defaults: HashMap<String, HashMap<String, Type>>,
     /// trait 关联类型的界限：trait 名 -> 关联类型名 -> 界限路径列表。impl 绑定时校验。
     trait_assoc_bounds: HashMap<String, HashMap<String, Vec<Path>>>,
+    /// 代码里出现的 `&dyn Trait` / `&mut dyn Trait`（trait 名，span），签名后统一校验 trait 存在与对象安全。
+    dyn_refs: Vec<(String, Span)>,
+    /// 对象安全校验过的 trait -> 是否通过（同一 trait 只诊断一次）
+    dyn_trait_checked: HashMap<String, bool>,
     /// 当前 impl 块的关联类型绑定：关联类型名 -> 已降低的具体类型。`Self::Item` 按此回落。
     cur_assoc: HashMap<String, Ty>,
     /// 正在降低某条泛型约束下的 trait 方法签名时，`Self` 对应的泛型参数名。
@@ -788,6 +798,7 @@ fn ty_to_type(t: &Ty) -> Option<Type> {
             args: vec![ty_to_type(inner)?],
         },
         Ty::Slice(inner) => Type::Slice(Box::new(ty_to_type(inner)?)),
+        Ty::Dyn { trait_name } => Type::Dyn(trait_name.split("::").map(str::to_string).collect()),
         Ty::Array(inner, n) => Type::Array {
             elem: Box::new(ty_to_type(inner)?),
             len: Box::new(Expr::new(
@@ -1175,7 +1186,9 @@ fn collect_global_lets(
 /// 全局变量不能是借用 / 切片 / Future / 空类型（以及含这些元素的数组/元组）。
 fn global_ty_invalid(t: &Ty) -> bool {
     match t {
-        Ty::Unit | Ty::Never | Ty::Ref { .. } | Ty::Slice(_) | Ty::Future(_) => true,
+        Ty::Unit | Ty::Never | Ty::Ref { .. } | Ty::Slice(_) | Ty::Future(_) | Ty::Dyn { .. } => {
+            true
+        }
         Ty::Array(e, _) | Ty::Ptr(e) => global_ty_invalid(e),
         Ty::Tuple(items) => items.iter().any(global_ty_invalid),
         _ => false,
@@ -1259,6 +1272,8 @@ impl Checker {
             trait_assocs: HashMap::new(),
             trait_assoc_defaults: HashMap::new(),
             trait_assoc_bounds: HashMap::new(),
+            dyn_refs: Vec::new(),
+            dyn_trait_checked: HashMap::new(),
             cur_assoc: HashMap::new(),
             cur_self_param: None,
             trait_impls: HashMap::new(),
@@ -1305,6 +1320,7 @@ impl Checker {
         self.drop_analysis(prog);
         self.infer_globals(prog);
         self.bodies(prog);
+        self.check_dyn_traits();
         self.check_consts(prog);
         self.resolve_borrows();
         self.suspend_analysis();
@@ -5056,6 +5072,18 @@ impl Checker {
                 Ty::Error
             }
             Type::Ref { mutable, inner } => {
+                // `&dyn Trait` / `&mut dyn Trait`：借用胖指针（第一批 trait object）。
+                if let Type::Dyn(path) = inner.as_ref() {
+                    let Some(name) = path.last().cloned() else {
+                        self.err_at("LX0263", "`dyn` 后缺少 trait 名", span);
+                        return Ty::Error;
+                    };
+                    self.dyn_refs.push((name.clone(), span));
+                    return Ty::Ref {
+                        mutable: *mutable,
+                        inner: Box::new(Ty::Dyn { trait_name: name }),
+                    };
+                }
                 // §5.2：`&mut` 不是可存储的引用。它只在「形参 / `let` 局部别名」
                 // 这两个位置有意义——生命周期止于这次调用或这个块。一旦嵌进
                 // 泛型实参、元组、数组、切片元素（`Vec<&mut T>`、`Option<&mut T>`），
@@ -5118,7 +5146,11 @@ impl Checker {
                 ),
             },
             Type::Dyn(_) => {
-                self.err_at("LX0225", "v0 不支持 `dyn`（无 trait object）", span);
+                self.err_at(
+                    "LX0225",
+                    "`dyn Trait` 只能写成借用形式 `&dyn Trait` 或 `&mut dyn Trait`（第一批不支持拥有式 trait object）",
+                    span,
+                );
                 Ty::Error
             }
             Type::Never => Ty::Never,
@@ -5192,8 +5224,24 @@ impl Checker {
             }
             // 匿名 Future 是一次性值（await 消费），复制没有意义
             Ty::Future(_) => Class::Move,
+            Ty::Dyn { .. } => Class::Move,
             Ty::Param(_) => Class::Move,
             Ty::Error => Class::Copy,
+        }
+    }
+
+    /// 引用内层类型能否强转成 `dyn Trait`（不检查外层的 `&`/`&mut` 可变性）。
+    fn dyn_inner_compatible(&self, got: &Ty, tr: &str) -> bool {
+        match got {
+            Ty::Error => true,
+            Ty::Dyn { trait_name } => {
+                trait_name == tr
+                    || self
+                        .trait_ancestors
+                        .get(trait_name)
+                        .is_some_and(|v| v.iter().any(|x| x == tr))
+            }
+            other => self.satisfies(other, tr),
         }
     }
 
@@ -5230,7 +5278,20 @@ impl Checker {
                 },
             ) => {
                 // &mut T 可协变为 &T
-                (*m1 || !*m2) && self.compatible(i1, i2)
+                if let Ty::Dyn { trait_name } = i2.as_ref() {
+                    // `&T` / `&mut T` → `&dyn Trait` / `&mut dyn Trait`；
+                    // `&dyn Child` → `&dyn Parent`（父 trait 向上强转）
+                    (*m1 || !*m2) && self.dyn_inner_compatible(i1, trait_name)
+                } else {
+                    (*m1 || !*m2) && self.compatible(i1, i2)
+                }
+            }
+            (Ty::Dyn { trait_name: t1 }, Ty::Dyn { trait_name: t2 }) => {
+                t1 == t2
+                    || self
+                        .trait_ancestors
+                        .get(t1)
+                        .is_some_and(|v| v.iter().any(|x| x == t2))
             }
             // Ptr 的 T 只是标记；允许 `Ptr<()>` ↔ `Ptr<T>` 互传（类型擦除/还原场景）
             (Ty::Ptr(i1), Ty::Ptr(i2)) => {
@@ -10422,6 +10483,10 @@ impl Checker {
         }
         let recv = self.expr_nc(base, None);
         let deref = strip_ref(&recv);
+        if let Ty::Dyn { trait_name } = &deref {
+            let tr = trait_name.clone();
+            return self.dyn_method_call(&tr, &recv, name, args, labels, call_span, base, &deref);
+        }
         // §16.6 / §17.3：TaskHandle 上唯一的方法是显式 `cancel()`（协作式取消）
         if let Ty::Named { name: tyname, .. } = &deref
             && tyname == "TaskHandle"
@@ -11956,6 +12021,132 @@ impl Checker {
 
     /// 用户 `impl` 里声明的方法（含给内建类型写的 impl）。
     /// 调用方负责先确认 `methods` 表里有 `(key, name)`。
+    /// `&dyn Trait` / `&mut dyn Trait` 上的方法调用：查 trait 及其父 trait 的方法签名，
+    /// 复用 user_method 做参数归一/类型检查/借用登记。返回类型直接取签名（对象安全已禁 `Self`）。
+    fn dyn_method_call(
+        &mut self,
+        tr: &str,
+        recv: &Ty,
+        name: &str,
+        args: &[Expr],
+        labels: &[Option<String>],
+        call_span: Span,
+        base: &Expr,
+        deref: &Ty,
+    ) -> Ty {
+        let recv_mut = matches!(recv, Ty::Ref { mutable: true, inner, .. } if matches!(**inner, Ty::Dyn { .. }));
+        let mut chain = vec![tr.to_string()];
+        if let Some(anc) = self.trait_ancestors.get(tr) {
+            for a in anc {
+                if !chain.contains(a) {
+                    chain.push(a.clone());
+                }
+            }
+        }
+        let mut found: Vec<(String, FnSig)> = Vec::new();
+        for t in &chain {
+            if let Some(sig) = self
+                .trait_method_sigs
+                .get(t)
+                .and_then(|m| m.get(name))
+                .cloned()
+            {
+                if !found.iter().any(|(x, _)| x == t) {
+                    found.push((t.clone(), sig));
+                }
+            }
+        }
+        if found.is_empty() {
+            self.err(
+                "LX0246",
+                format!(
+                    "`&dyn {tr}` 上不能调用方法 `{name}`：trait `{tr}` 及其父 trait 都未声明它"
+                ),
+            );
+            for a in args {
+                let _ = self.expr(a, None);
+            }
+            return Ty::Error;
+        }
+        if found.len() > 1 {
+            let names: Vec<String> = found.iter().map(|(t, _)| t.clone()).collect();
+            self.err(
+                "LX0262",
+                format!(
+                    "`&dyn {tr}` 调用方法 `{name}` 有歧义：{} 都声明了它",
+                    names.join("、")
+                ),
+            );
+            for a in args {
+                let _ = self.expr(a, None);
+            }
+            return Ty::Error;
+        }
+        let (decl_tr, sig) = found.remove(0);
+        let self_kind = sig.params.iter().find_map(|p| p.self_kind);
+        if !matches!(self_kind, Some(SelfKind::Ref) | Some(SelfKind::RefMut)) {
+            self.err(
+                "LX0264",
+                format!("trait `{decl_tr}` 的方法 `{name}` 不满足对象安全：接收者必须是 `&self` 或 `&mut self`"),
+            );
+            for a in args {
+                let _ = self.expr(a, None);
+            }
+            return Ty::Error;
+        }
+        if matches!(self_kind, Some(SelfKind::RefMut)) && !recv_mut {
+            self.err(
+                "LX0204",
+                format!("`{decl_tr}::{name}` 需要 `&mut self`，只能通过 `&mut dyn {tr}` 调用（当前是不可变胖指针）"),
+            );
+        }
+        let saved_self = self.cur_self_param.take();
+        let saved_assoc = std::mem::take(&mut self.cur_assoc);
+        let mut params = Vec::new();
+        for p in &sig.params {
+            if p.self_kind.is_some() {
+                continue;
+            }
+            params.push(match &p.ty {
+                Some(t) => self.lower_ty(t, &[], sig.span),
+                None => Ty::Error,
+            });
+        }
+        let ret = sig
+            .ret
+            .as_ref()
+            .map(|t| self.lower_ty(t, &[], sig.span))
+            .unwrap_or(Ty::Unit);
+        self.cur_self_param = saved_self;
+        self.cur_assoc = saved_assoc;
+        let (param_names, param_labels, param_defaults) = param_meta(&sig.params);
+        let m = MethodInfo {
+            own_generics: Vec::new(),
+            target_generics: Vec::new(),
+            bounds: Vec::new(),
+            target_bounds: Vec::new(),
+            // 已报过不可变胖指针错误时按 `&self` 登记借用，避免 user_method 再报一遍重复的 LX0204
+            self_kind: if matches!(self_kind, Some(SelfKind::RefMut)) && !recv_mut {
+                Some(SelfKind::Ref)
+            } else {
+                self_kind
+            },
+            params,
+            param_names,
+            param_labels,
+            param_defaults,
+            ret,
+            span: sig.span,
+            is_blocking: false,
+            from_core: false,
+        };
+        let key = format!("__dyn__{tr}");
+        self.methods.insert((key.clone(), name.to_string()), m);
+        let out = self.user_method(&key, name, args, labels, call_span, base, deref);
+        self.methods.remove(&(key, name.to_string()));
+        out
+    }
+
     fn user_method(
         &mut self,
         key: &str,
@@ -13619,6 +13810,104 @@ impl Checker {
         }
     }
 
+    /// 校验所有 `&dyn Trait` / `&mut dyn Trait` 引用：trait 存在、第一批仅用户 trait、
+    /// 对象安全（接收者 `&self`/`&mut self`、签名不含 `Self`、无关联类型、父 trait 也对象安全）。
+    fn check_dyn_traits(&mut self) {
+        let refs = std::mem::take(&mut self.dyn_refs);
+        for (tr, span) in refs {
+            let ok = self.check_dyn_trait(&tr, span);
+            let _ = ok;
+        }
+    }
+
+    fn check_dyn_trait(&mut self, tr: &str, span: Span) -> bool {
+        if let Some(ok) = self.dyn_trait_checked.get(tr) {
+            return *ok;
+        }
+        // 先占位防环（循环父 trait 已在 step 2 单独诊断）
+        self.dyn_trait_checked.insert(tr.to_string(), false);
+        let mut ok = true;
+        if !self.trait_method_sigs.contains_key(tr) {
+            if self.traits.contains_key(tr) {
+                self.err_at(
+                    "LX0263",
+                    format!("`&dyn {tr}`：`{tr}` 是内建 trait，第一批 trait object 只支持用户自定义 trait"),
+                    span,
+                );
+            } else {
+                self.err_at("LX0263", format!("`&dyn {tr}`：未知 trait `{tr}`"), span);
+            }
+            ok = false;
+        }
+        if ok {
+            if self.trait_assocs.get(tr).is_some_and(|v| !v.is_empty()) {
+                self.err_at(
+                    "LX0264",
+                    format!(
+                        "trait `{tr}` 带关联类型，暂不能作为 trait object（对象安全要求无关联类型）"
+                    ),
+                    span,
+                );
+                ok = false;
+            }
+            let sigs: Vec<(String, FnSig)> = self
+                .trait_method_sigs
+                .get(tr)
+                .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                .unwrap_or_default();
+            let mut sigs = sigs;
+            sigs.sort_by(|a, b| a.0.cmp(&b.0));
+            for (mname, sig) in &sigs {
+                let recv = sig.params.iter().find_map(|p| p.self_kind);
+                if !matches!(recv, Some(SelfKind::Ref) | Some(SelfKind::RefMut)) {
+                    self.err_at(
+                        "LX0264",
+                        format!(
+                            "trait `{tr}` 的方法 `{mname}` 不满足对象安全：接收者必须是 `&self` 或 `&mut self`"
+                        ),
+                        sig.span,
+                    );
+                    ok = false;
+                }
+                let mut has_self = sig.ret.as_ref().is_some_and(type_mentions_self);
+                for p in &sig.params {
+                    if p.self_kind.is_none() {
+                        if let Some(t) = &p.ty {
+                            if type_mentions_self(t) {
+                                has_self = true;
+                            }
+                        }
+                    }
+                }
+                if has_self {
+                    self.err_at(
+                        "LX0264",
+                        format!(
+                            "trait `{tr}` 的方法 `{mname}` 不满足对象安全：参数或返回类型里出现 `Self`"
+                        ),
+                        sig.span,
+                    );
+                    ok = false;
+                }
+            }
+            let supers = self.trait_supers.get(tr).cloned().unwrap_or_default();
+            for sup in supers {
+                if !self.check_dyn_trait(&sup, span) {
+                    self.err_at(
+                        "LX0264",
+                        format!(
+                            "trait `{tr}` 不能作为 trait object：父 trait `{sup}` 不满足对象安全"
+                        ),
+                        span,
+                    );
+                    ok = false;
+                }
+            }
+        }
+        self.dyn_trait_checked.insert(tr.to_string(), ok);
+        ok
+    }
+
     fn check_assoc_bound_ty(
         &mut self,
         trait_name: &str,
@@ -14390,6 +14679,7 @@ fn ty_to_ast(t: &Ty) -> Option<Type> {
             args: vec![ty_to_ast(inner)?],
         },
         Ty::Slice(inner) => Type::Slice(Box::new(ty_to_ast(inner)?)),
+        Ty::Dyn { trait_name } => Type::Dyn(trait_name.split("::").map(str::to_string).collect()),
         Ty::Tuple(items) => Type::Tuple(items.iter().map(ty_to_ast).collect::<Option<Vec<_>>>()?),
         Ty::Fn {
             is_mut,
@@ -14583,6 +14873,7 @@ fn ty_mangle(t: &Ty) -> String {
             items.iter().map(ty_mangle).collect::<Vec<_>>().join("_")
         ),
         Ty::Future(_) => "fu".into(),
+        Ty::Dyn { trait_name } => format!("dy{}", sanitize_name(trait_name)),
         Ty::Projection {
             param,
             trait_name,
@@ -15340,7 +15631,7 @@ impl Checker {
             Ty::Fn { .. } => true,
             // 匿名 Future 装着任意跨挂起点状态：不 share（§16.5 的 dyn 版本
             // 按装箱前具体类型推导，v0 匿名一律不共享）
-            Ty::Future(_) => false,
+            Ty::Future(_) | Ty::Dyn { .. } => false,
             Ty::Named { name, args } => self.named_is_share(name, args),
         }
     }
@@ -19598,4 +19889,22 @@ fn json_number_syntax(s: &str) -> bool {
         }
     }
     i == b.len()
+}
+
+/// 类型 AST 中是否出现 `Self`（trait object 对象安全检查用）。
+fn type_mentions_self(t: &Type) -> bool {
+    match t {
+        Type::Path { path, args } => {
+            path.first().is_some_and(|p| p == "Self") || args.iter().any(type_mentions_self)
+        }
+        Type::Ref { inner, .. } | Type::Slice(inner) => type_mentions_self(inner),
+        Type::Array { elem, .. } => type_mentions_self(elem),
+        Type::Tuple(ts) => ts.iter().any(type_mentions_self),
+        Type::Fn { params, ret, .. } => {
+            params.iter().any(type_mentions_self)
+                || ret.as_ref().is_some_and(|r| type_mentions_self(r))
+        }
+        Type::Dyn(path) => path.first().is_some_and(|p| p == "Self"),
+        Type::Never => false,
+    }
 }

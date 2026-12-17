@@ -82,6 +82,8 @@ enum CTy {
     /// 内参是 Output 类型。构造不执行，await 同步跑完（决定 B 偏差），
     /// 不 await 丢弃 = GC 直接回收（不执行函数体）
     Future(Box<CTy>),
+    /// `&dyn Trait` / `&mut dyn Trait` 借用胖指针（值传递的结构体 `lx_dyn_<Trait>`）
+    DynRef(String, bool),
 }
 
 /// C11：GC 作用域标记的清理条目。它借 defer 机制在每条出口上还原根栈，
@@ -143,6 +145,7 @@ impl CTy {
             CTy::ThreadHandle(_) => "lx_thread_handle *".into(),
             CTy::TaskHandle(_) => "lx_task_handle *".into(),
             CTy::Future(_) => "lx_future *".into(),
+            CTy::DynRef(tr, _) => format!("lx_dyn_{}", sanitize(tr)),
         }
     }
 
@@ -198,6 +201,7 @@ impl CTy {
     fn deref(&self) -> CTy {
         match self {
             CTy::Ref(inner, _) => (**inner).clone(),
+            CTy::DynRef(tr, _) => CTy::Named(format!("__dyn_{tr}")),
             other => other.clone(),
         }
     }
@@ -649,6 +653,19 @@ pub struct Codegen {
     assoc_cty: HashMap<String, CTy>,
     /// trait 关联类型默认绑定：trait 名 -> 关联类型名 -> 默认类型。impl 省略绑定时回落。
     trait_assoc_defaults: HashMap<String, HashMap<String, Type>>,
+    /// 用户 trait 声明的方法签名（按声明顺序），`dyn Trait` 的 vtable 布局来源。
+    trait_method_sigs: HashMap<String, Vec<crate::ast::FnSig>>,
+    /// 具体类型实现了哪些 trait：`(mangle_ty(CTy), trait 名)`；供 `&T -> &dyn Trait` 找 vtable。
+    impl_traits_by_mangle: HashSet<(String, String)>,
+    /// 泛型 impl 目标基名（`impl<T> Trait for Wrap<T>` 的 `Wrap`）-> trait 名。
+    generic_impl_traits: HashMap<String, Vec<String>>,
+    /// 代码里出现过的 `&dyn Trait`（trait 名），typedef 段按此输出去重。
+    dyn_traits_used: std::collections::BTreeSet<String>,
+    /// 需要生成的 `(trait, mangle_ty(具体类型))` vtable，及其具体类型。
+    dyn_vtables: std::collections::BTreeSet<(String, String)>,
+    dyn_vtable_cty: HashMap<(String, String), CTy>,
+    /// 已出现的 `&dyn Child -> &dyn Parent` 向上强转对（需要 inline helper）
+    dyn_upcasts: std::collections::BTreeSet<(String, String)>,
     /// trait 直接父接口与传递祖先（codegen 侧与 sema 同口径，供子 trait impl 合并父关联类型绑定）。
     trait_supers: HashMap<String, Vec<String>>,
     trait_ancestors: HashMap<String, Vec<String>>,
@@ -1370,6 +1387,13 @@ fn generate_inner(
         generic_impl_bounds: HashMap::new(),
         assoc_cty: HashMap::new(),
         trait_assoc_defaults: HashMap::new(),
+        trait_method_sigs: HashMap::new(),
+        impl_traits_by_mangle: HashSet::new(),
+        generic_impl_traits: HashMap::new(),
+        dyn_traits_used: std::collections::BTreeSet::new(),
+        dyn_vtables: std::collections::BTreeSet::new(),
+        dyn_vtable_cty: HashMap::new(),
+        dyn_upcasts: std::collections::BTreeSet::new(),
         trait_supers: HashMap::new(),
         trait_ancestors: HashMap::new(),
         trait_impl_assocs: HashMap::new(),
@@ -1715,6 +1739,7 @@ fn mangle_ty(t: &CTy) -> String {
         CTy::ThreadHandle(_) => "th".into(),
         CTy::TaskHandle(_) => "tk".into(),
         CTy::Future(_) => "fu".into(),
+        CTy::DynRef(tr, _) => format!("dy{}", sanitize(tr)),
     }
 }
 
@@ -1894,7 +1919,15 @@ impl Codegen {
                 let _ = mutable;
                 self.cty_of(inner)
             }
-            Type::Ref { mutable, inner } => Some(CTy::Ref(Box::new(self.cty_of(inner)?), *mutable)),
+            Type::Ref { mutable, inner } => {
+                if let Type::Dyn(path) = inner.as_ref() {
+                    let tr = path.last().cloned()?;
+                    self.dyn_traits_used.insert(tr.clone());
+                    return Some(CTy::DynRef(tr, *mutable));
+                }
+                Some(CTy::Ref(Box::new(self.cty_of(inner)?), *mutable))
+            }
+            Type::Dyn(_) => None,
             Type::Slice(inner) => {
                 let elem = self.cty_of(inner)?;
                 self.ensure_slice(&elem);
@@ -2232,6 +2265,8 @@ impl Codegen {
                 defaults.insert(m.name.clone(), decl);
             }
             self.trait_defaults.insert(t.name.clone(), defaults);
+            self.trait_method_sigs
+                .insert(t.name.clone(), t.methods.clone());
             let mut assoc_defaults = HashMap::new();
             for a in &t.assocs {
                 if let Some(d) = &a.default {
@@ -2263,6 +2298,19 @@ impl Codegen {
         for item in &prog.items {
             let Item::Impl(b) = item else { continue };
             let impl_tr_name = b.trait_path.as_ref().and_then(|p| p.last()).cloned();
+            if let Some(tr) = &impl_tr_name {
+                if let Some(cty) = self.cty_of(&b.target) {
+                    self.impl_traits_by_mangle
+                        .insert((mangle_ty(&cty), tr.clone()));
+                } else if let Type::Path { path, .. } = &b.target {
+                    if let Some(base) = path.last() {
+                        self.generic_impl_traits
+                            .entry(base.clone())
+                            .or_default()
+                            .push(tr.clone());
+                    }
+                }
+            }
             let impl_target_key = format!("{:?}", b.target);
             let impl_ancestors = impl_tr_name
                 .as_ref()
@@ -2766,7 +2814,7 @@ impl Codegen {
             for (name, cty, value) in pending {
                 match self.const_fold(&value, Some(&cty)) {
                     ConstFold::Done(v, t) => {
-                        let v = coerce(&Some(t), &cty, v);
+                        let v = self.coerce(&Some(t), &cty, v);
                         self.top_consts.insert(name, (cty, v));
                         progress = true;
                     }
@@ -3076,7 +3124,7 @@ impl Codegen {
                     if et.is_none() {
                         et = Some(base.clone());
                     }
-                    parts.push(coerce(&Some(base.clone()), &base, x));
+                    parts.push(self.coerce(&Some(base.clone()), &base, x));
                 }
                 let et = et.unwrap_or(CTy::I32);
                 let n = items.len();
@@ -3249,7 +3297,7 @@ impl Codegen {
                         ConstFold::Done(x, t) => (x, t),
                         other => return other,
                     };
-                    inits.push((fname, fty.clone(), coerce(&Some(at), &fty, x)));
+                    inits.push((fname, fty.clone(), self.coerce(&Some(at), &fty, x)));
                 }
                 let ctor = self.enum_ctor(&cname, idx, &vdef.name, &inits);
                 ConstFold::Done(ctor, CTy::Named(cname))
@@ -3269,7 +3317,7 @@ impl Codegen {
             None => Expr::new(ExprKind::Path(vec![fi.name.clone()]), Span::default()),
         };
         match self.const_fold(&value, Some(fty)) {
-            ConstFold::Done(x, t) => ConstFold::Done(coerce(&Some(t), fty, x), fty.clone()),
+            ConstFold::Done(x, t) => ConstFold::Done(self.coerce(&Some(t), fty, x), fty.clone()),
             ConstFold::Pending => ConstFold::Pending,
             ConstFold::Reject(m) => ConstFold::Reject(format!("字段 `{}`：{m}", fi.name)),
         }
@@ -3429,6 +3477,253 @@ impl Codegen {
     }
 
     // ---- 输出 -------------------------------------------------------------
+
+    fn dyn_trait_typedef_order(&self) -> Vec<String> {
+        let mut roots: Vec<String> = self.dyn_traits_used.iter().cloned().collect();
+        roots.sort();
+        let mut out = Vec::new();
+        let mut visited = HashSet::new();
+        let mut visiting = HashSet::new();
+        for r in roots {
+            self.visit_dyn_trait(&r, &mut visited, &mut visiting, &mut out);
+        }
+        out
+    }
+
+    fn visit_dyn_trait(
+        &self,
+        tr: &str,
+        visited: &mut HashSet<String>,
+        visiting: &mut HashSet<String>,
+        out: &mut Vec<String>,
+    ) {
+        if visited.contains(tr) || visiting.contains(tr) {
+            return;
+        }
+        visiting.insert(tr.to_string());
+        if let Some(anc) = self.trait_ancestors.get(tr) {
+            for a in anc {
+                self.visit_dyn_trait(a, visited, visiting, out);
+            }
+        }
+        if let Some(sigs) = self.trait_method_sigs.get(tr) {
+            for sig in sigs {
+                let mut deps = Vec::new();
+                for p in &sig.params {
+                    if let Some(t) = &p.ty {
+                        collect_dyn_refs_type(t, &mut deps);
+                    }
+                }
+                if let Some(r) = &sig.ret {
+                    collect_dyn_refs_type(r, &mut deps);
+                }
+                for d in deps {
+                    self.visit_dyn_trait(&d, visited, visiting, out);
+                }
+            }
+        }
+        visiting.remove(tr);
+        if visited.insert(tr.to_string()) {
+            out.push(tr.to_string());
+        }
+    }
+
+    /// `dyn Trait` 胖指针结构体的前置 typedef：胖指针只含 `void *` 与指向
+    /// vtable（不完整结构）的指针，所以必须赶在普通 struct typedef 之前，
+    /// 否则 `struct Holder { s: &dyn Shape }` 里 `lx_dyn_Shape` 还未定义。
+    fn emit_dyn_forward(&mut self) {
+        for tr in self.dyn_trait_typedef_order() {
+            let st = sanitize(&tr);
+            let _ = writeln!(self.out, "typedef struct lx_vtable_{st} lx_vtable_{st};");
+            let _ = writeln!(
+                self.out,
+                "typedef struct {{ void *data; const lx_vtable_{st} *vt; }} lx_dyn_{st};"
+            );
+        }
+        if !self.dyn_traits_used.is_empty() {
+            self.out.push('\n');
+        }
+    }
+
+    /// vtable 结构体定义（放在普通 struct typedef 之后：方法形参/返回可以先用到
+    /// 任意已定义的用户类型）。
+    fn emit_dyn_typedefs(&mut self) {
+        for tr in self.dyn_trait_typedef_order() {
+            let st = sanitize(&tr);
+            let ancs = self.trait_ancestors.get(&tr).cloned().unwrap_or_default();
+            let _ = writeln!(self.out, "struct lx_vtable_{st} {{");
+            for a in &ancs {
+                let _ = writeln!(
+                    self.out,
+                    "    const lx_vtable_{} *super_{};",
+                    sanitize(a),
+                    sanitize(a)
+                );
+            }
+            let sigs = self.trait_method_sigs.get(&tr).cloned().unwrap_or_default();
+            let mut parts = Vec::new();
+            for sig in &sigs {
+                let ret = sig
+                    .ret
+                    .as_ref()
+                    .and_then(|t| self.cty_of(t))
+                    .map(|c| self.c_val(&c))
+                    .unwrap_or_else(|| "void".into());
+                let mut ps = vec!["void *".to_string()];
+                for p in &sig.params {
+                    if p.self_kind.is_some() {
+                        continue;
+                    }
+                    let Some(c) = p.ty.as_ref().and_then(|t| self.cty_of(t)) else {
+                        continue;
+                    };
+                    match c {
+                        CTy::Array(e, _) => ps.push(format!("{} *", e.c())),
+                        other => ps.push(other.c()),
+                    }
+                }
+                parts.push(format!("    {ret} (*{})({});", sig.name, ps.join(", ")));
+            }
+            if ancs.is_empty() && parts.is_empty() {
+                parts.push("    int _dummy;".into());
+            }
+            for line in parts {
+                let _ = writeln!(self.out, "{line}");
+            }
+            let _ = writeln!(self.out, "}};\n");
+        }
+    }
+
+    /// `dyn Trait` 的 inline 调用/强转 helper 与 shim/vtable 静态实例。
+    /// 位置在方法原型之后、函数体之前：shim 可以拿到所有方法原型。
+    fn emit_dyn_tables(&mut self) {
+        let order = self.dyn_trait_typedef_order();
+        // inline 调用 helper（按 trait 方法声明顺序）
+        for tr in &order {
+            let st = sanitize(tr);
+            let sigs = self.trait_method_sigs.get(tr).cloned().unwrap_or_default();
+            for sig in &sigs {
+                let ret_c = sig.ret.as_ref().and_then(|t| self.cty_of(t));
+                let ret = ret_c
+                    .as_ref()
+                    .map(|c| self.c_val(c))
+                    .unwrap_or_else(|| "void".into());
+                let mut ps = vec![format!("lx_dyn_{st} _d")];
+                let mut arg_names: Vec<String> = vec!["_d.data".to_string()];
+                let mut idx = 0usize;
+                for p in &sig.params {
+                    if p.self_kind.is_some() {
+                        continue;
+                    }
+                    let Some(c) = p.ty.as_ref().and_then(|t| self.cty_of(t)) else {
+                        continue;
+                    };
+                    let decl = match &c {
+                        CTy::Array(e, _) => format!("{} *p{idx}", e.c()),
+                        other => format!("{} p{idx}", other.c()),
+                    };
+                    ps.push(decl);
+                    arg_names.push(format!("p{idx}"));
+                    idx += 1;
+                }
+                let call = format!("_d.vt->{}({})", sig.name, arg_names.join(", "));
+                let body = if ret == "void" {
+                    format!("    {call};")
+                } else {
+                    format!("    return {call};")
+                };
+                let _ = writeln!(
+                    self.out,
+                    "static inline {ret} lx_dyn_call_{st}_{}({}) {{\n{body}\n}}",
+                    sig.name,
+                    ps.join(", ")
+                );
+            }
+        }
+        for (child, parent) in self.dyn_upcasts.clone() {
+            let sc = sanitize(&child);
+            let sp = sanitize(&parent);
+            let _ = writeln!(
+                self.out,
+                "static inline lx_dyn_{sp} lx_dyn_upcast_{sc}_{sp}(lx_dyn_{sc} _d) {{\n    lx_dyn_{sp} _r;\n    _r.data = _d.data;\n    _r.vt = _d.vt->super_{sp};\n    return _r;\n}}"
+            );
+        }
+        // 按 trait 拓扑序输出 vtable：父 vtable 先定义，子 vtable 可直接取地址
+        let pairs: Vec<(String, String)> = self.dyn_vtables.iter().cloned().collect();
+        for tr in &order {
+            let mut mine: Vec<(String, String)> =
+                pairs.iter().filter(|(t, _)| t == tr).cloned().collect();
+            mine.sort_by(|a, b| a.1.cmp(&b.1));
+            if mine.is_empty() {
+                continue;
+            }
+            let st = sanitize(tr);
+            let sigs = self.trait_method_sigs.get(tr).cloned().unwrap_or_default();
+            for (_t, m) in mine {
+                let Some(cty) = self.dyn_vtable_cty.get(&(tr.clone(), m.clone())).cloned() else {
+                    continue;
+                };
+                // 每个 trait 方法生成薄 shim
+                for sig in &sigs {
+                    let Some(msig) = self.ensure_cty_trait_method(&cty, &sig.name) else {
+                        continue;
+                    };
+                    let shim = format!("lx_vt_shim_{st}_{m}_{}", sanitize(&sig.name));
+                    let ret = self.c_val(&msig.ret);
+                    let cself = cty.c();
+                    let mut ps = vec!["void *_p".to_string()];
+                    let mut args: Vec<String> = Vec::new();
+                    match msig.self_kind {
+                        SelfKind::Value => args.push(format!("(*(({cself} *)_p))")),
+                        SelfKind::Ref => args.push(format!("((const {cself} *)_p)")),
+                        SelfKind::RefMut => args.push(format!("(({cself} *)_p)")),
+                        SelfKind::Static => {}
+                    }
+                    let mut idx = 0usize;
+                    for pt in &msig.params {
+                        let (decl, arg) = match pt {
+                            CTy::Array(e, _) => (format!("{} *p{idx}", e.c()), format!("p{idx}")),
+                            other => (format!("{} p{idx}", other.c()), format!("p{idx}")),
+                        };
+                        ps.push(decl);
+                        args.push(arg);
+                        idx += 1;
+                    }
+                    let call = format!("{}_{}({})", msig.sym, sig.name, args.join(", "));
+                    let body = if ret == "void" {
+                        format!("    {call};")
+                    } else {
+                        format!("    return {call};")
+                    };
+                    let _ = writeln!(
+                        self.out,
+                        "static {ret} {shim}({}) {{\n{body}\n}}",
+                        ps.join(", ")
+                    );
+                }
+                // 静态 vtable 实例
+                let ancs = self.trait_ancestors.get(tr).cloned().unwrap_or_default();
+                let _ = writeln!(self.out, "static const lx_vtable_{st} lx_vt_{st}_{m} = {{");
+                for a in &ancs {
+                    let sa = sanitize(a);
+                    let _ = writeln!(self.out, "    .super_{sa} = &lx_vt_{sa}_{m},");
+                }
+                if ancs.is_empty() && sigs.is_empty() {
+                    let _ = writeln!(self.out, "    ._dummy = 0,");
+                }
+                for sig in &sigs {
+                    let _ = writeln!(
+                        self.out,
+                        "    .{} = lx_vt_shim_{st}_{m}_{},",
+                        sig.name,
+                        sanitize(&sig.name)
+                    );
+                }
+                let _ = writeln!(self.out, "}};");
+            }
+            self.out.push('\n');
+        }
+    }
 
     fn emit(&mut self, prog: &Program) {
         self.out.push_str(
@@ -6740,6 +7035,8 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         }
         // 数组返回值包装结构体先按已知签名补齐：函数原型/闭包签名会用到它，而那些
         // 声明在下面的 typedef 段之后才发（函数体的生成期也可能已经登记过）。
+        self.ensure_dyn_vtables_all();
+        self.emit_dyn_forward();
         let known_rets: Vec<CTy> = self
             .fns
             .values()
@@ -6799,6 +7096,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             }
         }
 
+        self.emit_dyn_typedefs();
         self.emit_global_decls();
 
         // JSON 模式匹配辅助：按 key 从后往前找（重复键取最后一次出现）。
@@ -7169,6 +7467,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             );
         }
         self.out.push('\n');
+        self.emit_dyn_tables();
 
         // drop glue（§8.3）：先给全部需要的类型发原型，再发定义，互相引用无需排序
         let glue_types: Vec<String> = self
@@ -7527,7 +7826,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 let _ = writeln!(body, "    lx_glob_{name}_owner = pthread_self();");
             }
             let (x, got) = self.expr_expect(&info.init, Some(info.cty.clone()));
-            let x = coerce(&got, &info.cty, x);
+            let x = self.coerce(&got, &info.cty, x);
             match &info.cty {
                 CTy::Array(..) => {
                     let _ = writeln!(
@@ -8191,7 +8490,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                         // 普通尾值：求值写 _ret，随后落出 switch 由统一尾部收尾
                         //（复合表达式不是左值，先落临时再 memcpy）
                         let (x, t) = self.expr_expect(expr, Some(ret.clone()));
-                        let x = coerce(&t, &ret, x);
+                        let x = self.coerce(&t, &ret, x);
                         let retc = self.c_val(&ret);
                         match &ret {
                             CTy::Array(..) => {
@@ -9017,7 +9316,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 let _ = writeln!(body, "    case 0: {{");
                 let (x, t) = self.expr_expect(e, Some(rty.clone()));
                 if rty != CTy::Unit {
-                    let x = coerce(&t, &rty, x);
+                    let x = self.coerce(&t, &rty, x);
                     let retc = self.c_val(&rty);
                     let _ = writeln!(body, "    {{ {retc} _rv = ({x});");
                     let _ = writeln!(
@@ -10093,7 +10392,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             let want = &params[i];
             let (x, at) = self.expr_expect(a, Some(want.clone()));
             call.push_str(", ");
-            call.push_str(&coerce(&at, want, x));
+            call.push_str(&self.coerce(&at, want, x));
         }
         call.push_str("))");
         let body = if *ret == CTy::Unit {
@@ -10214,7 +10513,9 @@ static int lx_eq___MK__(__KC__ a, __KC__ b) { return a == b; }
                 };
                 let eq_other = match eq_sig.params.first() {
                     Some(CTy::Ref(..)) => "&b".to_string(),
-                    Some(want) => coerce(&Some(CTy::Named(n.to_string())), want, "b".to_string()),
+                    Some(want) => {
+                        self.coerce(&Some(CTy::Named(n.to_string())), want, "b".to_string())
+                    }
                     None => "b".to_string(),
                 };
                 code.push_str(&format!(
@@ -10481,7 +10782,7 @@ static void __N___clear(__N__ *m) {
                 }
             }
         }
-        coerce(at, want, x)
+        self.coerce(at, want, x)
     }
 
     fn instantiate_generic_method(
@@ -10866,7 +11167,7 @@ static void __N___clear(__N__ *m) {
                         format!("((lx_closure){{ .fn = (void*)&lx_{}, .env = NULL }})", p[0])
                     })
                 }
-                _ => coerce(&at, &want, x),
+                _ => self.coerce(&at, &want, x),
             };
             out.push_str(&x);
         }
@@ -11273,6 +11574,7 @@ static void __N___clear(__N__ *m) {
             }
             // 句柄的 task.env 指向闭包环境，必须登记成根（GC 扫描才能保住环境）
             CTy::ThreadHandle(_) => true,
+            CTy::DynRef(..) => true,
             CTy::Ref(inner, _) | CTy::Slice(inner) | CTy::Vec(inner) | CTy::Array(inner, _) => {
                 self.holds_ptr(inner, seen)
             }
@@ -11329,7 +11631,8 @@ static void __N___clear(__N__ *m) {
             | CTy::Slice(_)
             | CTy::Ref(..)
             | CTy::ThreadHandle(_)
-            | CTy::Future(_) => true,
+            | CTy::Future(_)
+            | CTy::DynRef(..) => true,
             CTy::Array(e, _) => self.root_scan(e, seen),
             CTy::Tuple(ts) => ts.iter().any(|x| self.root_scan(x, seen)),
             CTy::Named(n) => {
@@ -12847,6 +13150,171 @@ static void __N___clear(__N__ *m) {
     }
 
     /// ③ §9 阶段 1/2：登记并返回值槽的 C 表达式（`_fr{fid}->v_x`）；不进链时 None。
+    /// 类型强转（含 `&T -> &dyn Trait`、`&dyn Child -> &dyn Parent` 胖指针包装）。
+    fn coerce(&mut self, from: &Option<CTy>, to: &CTy, x: String) -> String {
+        if let CTy::DynRef(ttr, _) = to {
+            if let Some(CTy::DynRef(ftr, _)) = from {
+                if ftr == ttr {
+                    return x;
+                }
+                if self
+                    .trait_ancestors
+                    .get(ftr)
+                    .is_some_and(|v| v.iter().any(|a| a == ttr))
+                {
+                    self.dyn_traits_used.insert(ftr.clone());
+                    self.dyn_traits_used.insert(ttr.clone());
+                    self.dyn_upcasts.insert((ftr.clone(), ttr.clone()));
+                    return format!("lx_dyn_upcast_{}_{}({})", sanitize(ftr), sanitize(ttr), x);
+                }
+            }
+            if let Some(CTy::Ref(inner, _)) = from {
+                self.dyn_traits_used.insert(ttr.clone());
+                self.ensure_dyn_pair(ttr, inner);
+                let vt = format!("lx_vt_{}_{}", sanitize(ttr), mangle_ty(inner));
+                return format!(
+                    "((lx_dyn_{}){{ .data = (void *)({}), .vt = &{} }})",
+                    sanitize(ttr),
+                    x,
+                    vt
+                );
+            }
+        }
+        coerce_basic(from, to, x)
+    }
+
+    /// 登记 `(trait, 具体类型)` 的 vtable，并递归登记所有父 trait 的 vtable。
+    fn ensure_dyn_pair(&mut self, tr: &str, cty: &CTy) {
+        let key = (tr.to_string(), mangle_ty(cty));
+        if self.dyn_vtables.contains(&key) {
+            return;
+        }
+        self.dyn_traits_used.insert(tr.to_string());
+        self.dyn_vtables.insert(key.clone());
+        self.dyn_vtable_cty.insert(key, cty.clone());
+        let ancs = self.trait_ancestors.get(tr).cloned().unwrap_or_default();
+        for a in ancs {
+            self.ensure_dyn_pair(&a, cty);
+        }
+    }
+
+    /// 在 emit 阶段固定点：把所有需要 vtable 的泛型方法实例化出来，直到不再出现新强转。
+    fn ensure_dyn_vtables_all(&mut self) {
+        loop {
+            let before = (
+                self.dyn_vtables.len(),
+                self.dyn_upcasts.len(),
+                self.dyn_traits_used.len(),
+                self.methods.len(),
+            );
+            self.ensure_dyn_trait_sig_ctys();
+            let items: Vec<(String, CTy)> = self
+                .dyn_vtables
+                .iter()
+                .filter_map(|k| {
+                    self.dyn_vtable_cty
+                        .get(k)
+                        .cloned()
+                        .map(|c| (k.0.clone(), c))
+                })
+                .collect();
+            for (tr, cty) in items {
+                let ms: Vec<String> = self
+                    .trait_method_sigs
+                    .get(&tr)
+                    .map(|v| v.iter().map(|s| s.name.clone()).collect())
+                    .unwrap_or_default();
+                for m in ms {
+                    self.ensure_cty_trait_method(&cty, &m);
+                }
+            }
+            // 收集泛型方法体里可能出现的新强转（instantiate 已把体放进 mono_bodies），
+            // 下一轮继续处理；若三项计数都没变化即可停。
+            let now = (
+                self.dyn_vtables.len(),
+                self.dyn_upcasts.len(),
+                self.dyn_traits_used.len(),
+                self.methods.len(),
+            );
+            if now == before {
+                break;
+            }
+        }
+        // 最后把这次固定点里新出现的强转也处理掉（确保所有 trait 签名 cty 已登记）。
+        let items: Vec<(String, CTy)> = self
+            .dyn_vtables
+            .iter()
+            .filter_map(|k| {
+                self.dyn_vtable_cty
+                    .get(k)
+                    .cloned()
+                    .map(|c| (k.0.clone(), c))
+            })
+            .collect();
+        for (tr, cty) in items {
+            let ms: Vec<String> = self
+                .trait_method_sigs
+                .get(&tr)
+                .map(|v| v.iter().map(|s| s.name.clone()).collect())
+                .unwrap_or_default();
+            for m in ms {
+                self.ensure_cty_trait_method(&cty, &m);
+            }
+        }
+        self.ensure_dyn_trait_sig_ctys();
+    }
+
+    /// 预先登记所有 dyn trait 方法签名里出现的类型（含返回数组包装 / 嵌套 dyn），
+    /// 这样 typedef 段不会在函数体发射时才发现新 struct/retarr。
+    fn ensure_dyn_trait_sig_ctys(&mut self) {
+        let traits: Vec<String> = self.dyn_traits_used.iter().cloned().collect();
+        for tr in traits {
+            let sigs = self.trait_method_sigs.get(&tr).cloned().unwrap_or_default();
+            for sig in sigs {
+                for p in &sig.params {
+                    if let Some(t) = &p.ty {
+                        let _ = self.cty_of(t);
+                    }
+                }
+                if let Some(r) = &sig.ret {
+                    if let Some(c) = self.cty_of(r) {
+                        let _ = self.c_val(&c);
+                    }
+                }
+            }
+        }
+    }
+
+    /// 确保具体类型 `cty` 上的 trait 方法 `m` 已经注册/单态化到 `self.methods`。
+    fn ensure_cty_trait_method(&mut self, cty: &CTy, m: &str) -> Option<MethodSig> {
+        if let CTy::Named(n) = cty {
+            if let Some(sig) = self.methods.get(&(n.clone(), m.to_string())) {
+                return Some(sig.clone());
+            }
+            // 泛型 impl 单态化：`impl<T> Trait for Wrap<T>` 的 `Wrap__Circle`
+            if self
+                .generic_methods
+                .contains_key(&(n.clone(), m.to_string()))
+                || self.inst_base.get(n).is_some_and(|b| {
+                    self.generic_methods
+                        .contains_key(&(b.clone(), m.to_string()))
+                })
+            {
+                let _ = self.instantiate_generic_method(n, m, &[], Span::default());
+                if let Some(sig) = self.methods.get(&(n.clone(), m.to_string())) {
+                    return Some(sig.clone());
+                }
+            }
+            return None;
+        }
+        if let Some(k) = builtin_impl_key_cty(cty) {
+            if let Some(sig) = self.methods.get(&(k.to_string(), m.to_string())) {
+                return Some(sig.clone());
+            }
+        }
+        None
+    }
+
     fn payload_home(&mut self, name: &str, slot: &str, t: &CTy) -> Option<String> {
         if !self.payload_ok(name, t) {
             return None;
@@ -13011,7 +13479,9 @@ static void __N___clear(__N__ *m) {
                     let (v, vt) = self.expr_expect(e, Some(r.clone()));
                     let tmp = format!("_ret{}", self.block_id);
                     self.block_id += 1;
-                    self.decl_ret_tmp(out, &self.indent(), &r, &tmp, &coerce(&vt, &r, v));
+                    let cv = self.coerce(&vt, &r, v);
+                    let ind = self.indent();
+                    self.decl_ret_tmp(out, &ind, &r, &tmp, &cv);
                     payload_ret = Some(tmp);
                 }
                 Some(e) => {
@@ -13050,7 +13520,7 @@ static void __N___clear(__N__ *m) {
                     if gc > 0 {
                         self.gc_pops_for_return(out);
                     }
-                    let x = coerce(&vt, &r, v);
+                    let x = self.coerce(&vt, &r, v);
                     if !self.gen_arr_return(out, &self.indent(), &r, &x) {
                         let _ = writeln!(out, "{}return {};", self.indent(), x);
                     }
@@ -13079,7 +13549,9 @@ static void __N___clear(__N__ *m) {
                     let (v, vt) = self.expr_expect(e, Some(r.clone()));
                     let t = format!("_ret{}", self.block_id);
                     self.block_id += 1;
-                    self.decl_ret_tmp(out, &self.indent(), &r, &t, &coerce(&vt, &r, v));
+                    let cv = self.coerce(&vt, &r, v);
+                    let ind = self.indent();
+                    self.decl_ret_tmp(out, &ind, &r, &t, &cv);
                     t
                 };
                 self.append_defers(0, out);
@@ -13458,7 +13930,7 @@ static void __N___clear(__N__ *m) {
                                     "{}{} = {};",
                                     self.indent(),
                                     dest,
-                                    coerce(&vt, ty, v)
+                                    self.coerce(&vt, ty, v)
                                 );
                                 continue;
                             }
@@ -13751,7 +14223,7 @@ static void __N___clear(__N__ *m) {
             );
             let _ = elem;
         } else {
-            let _ = writeln!(out, "{inner}    _v{fid} = {};", coerce(&xt, &vt, x));
+            let _ = writeln!(out, "{inner}    _v{fid} = {};", self.coerce(&xt, &vt, x));
         }
         let _ = writeln!(out, "{inner}    lx_unwind_top = _lx_c{fid}.prev;");
         let _ = writeln!(out, "{inner}}} else {{");
@@ -13774,7 +14246,7 @@ static void __N___clear(__N__ *m) {
                 "{inner}    memcpy((void *)_v{fid}, (const void *)({bx}), sizeof(_v{fid}));"
             );
         } else {
-            let _ = writeln!(out, "{inner}    _v{fid} = {};", coerce(&bt, &vt, bx));
+            let _ = writeln!(out, "{inner}    _v{fid} = {};", self.coerce(&bt, &vt, bx));
         }
         self.depth -= 1;
         self.env = saved_env;
@@ -13839,7 +14311,8 @@ static void __N___clear(__N__ *m) {
                     let (x, t) = self.expr_expect(expr, ret.clone());
                     if let Some(w) = &ret {
                         let w = w.clone();
-                        self.emit_val_assign(&mut code, "", &w, &var, &coerce(&t, &w, x));
+                        let cx = self.coerce(&t, &w, x);
+                        self.emit_val_assign(&mut code, "", &w, &var, &cx);
                         val_ty = Some(w);
                     } else if let Some(ty) = t.clone().filter(|ty| *ty != CTy::Unit) {
                         // 没有期望类型时，块值类型就是尾表达式的类型，供外层 `let x = { .. }` 推断。
@@ -13996,7 +14469,8 @@ static void __N___clear(__N__ *m) {
                         let (ve, vt) = self.expr_expect(v, Some(ty.clone()));
                         let ve = Self::unparen(&ve).to_string();
                         let indent = self.indent();
-                        self.emit_val_assign(&mut s, &indent, &ty, &name, &coerce(&vt, &ty, ve));
+                        let cve = self.coerce(&vt, &ty, ve);
+                        self.emit_val_assign(&mut s, &indent, &ty, &name, &cve);
                     } else {
                         // 非 `loop` 表达式里的带值 break（语义层已报错），仅求值副作用
                         let _ = self.expr(v);
@@ -14086,6 +14560,11 @@ static void __N___clear(__N__ *m) {
             self.expr_expect(init, annotated.clone())
         };
         s.push_str(&match_pre);
+        let e = if let Some(a) = &annotated {
+            self.coerce(&inferred, a, e)
+        } else {
+            e
+        };
         let want = annotated.or(inferred);
         let Some(t) = want else {
             self.err("LX0251", "代码生成无法推断变量类型", st.span);
@@ -14649,7 +15128,7 @@ static void __N___clear(__N__ *m) {
             format!("{} ", it.c())
         };
         let cond = if bound {
-            format!("{} {} {}", loop_var, cmp, coerce(&ht, &it, h))
+            format!("{} {} {}", loop_var, cmp, self.coerce(&ht, &it, h))
         } else {
             String::new()
         };
@@ -16058,7 +16537,8 @@ static void __N___clear(__N__ *m) {
             Some(e) => {
                 let (v, vt) = self.expr_expect(e, Some(want.clone()));
                 let _ = writeln!(code, "    else {{");
-                self.emit_val_assign(&mut code, "        ", &want, &var, &coerce(&vt, &want, v));
+                let cv = self.coerce(&vt, &want, v);
+                self.emit_val_assign(&mut code, "        ", &want, &var, &cv);
                 let _ = writeln!(code, "    }}");
             }
             None => {
@@ -16102,7 +16582,8 @@ static void __N___clear(__N__ *m) {
                     let (v, vt) = self.expr_expect(expr, Some(want.clone()));
                     let want = want.clone();
                     let indent = self.indent();
-                    self.emit_val_assign(&mut s, &indent, &want, var, &coerce(&vt, &want, v));
+                    let cv = self.coerce(&vt, &want, v);
+                    self.emit_val_assign(&mut s, &indent, &want, var, &cv);
                     consumed = true;
                     continue;
                 }
@@ -16166,7 +16647,8 @@ static void __N___clear(__N__ *m) {
             Some(r @ CTy::Array(..)) => {
                 let mut s = String::new();
                 let indent = self.indent();
-                self.emit_val_assign(&mut s, &indent, r, val, &coerce(&bt, r, b));
+                let cb = self.coerce(&bt, r, b);
+                self.emit_val_assign(&mut s, &indent, r, val, &cb);
                 s
             }
             _ => arm_value(val, &b, &bt, ret_ty),
@@ -18051,7 +18533,7 @@ static void __N___clear(__N__ *m) {
                     };
                     let b_arg = match sig.params.first() {
                         Some(CTy::Ref(..)) => format!("&{tb}"),
-                        Some(want) => coerce(&Some(CTy::Named(n.clone())), want, tb.clone()),
+                        Some(want) => self.coerce(&Some(CTy::Named(n.clone())), want, tb.clone()),
                         None => tb.clone(),
                     };
                     let call = format!("{n}_eq({a_arg}, {b_arg})");
@@ -18463,7 +18945,7 @@ static void __N___clear(__N__ *m) {
                 let k = *k;
                 let v = *v;
                 let mname = self.ensure_map(&k, &v);
-                let kk = coerce(&ity, &k, i);
+                let kk = self.coerce(&ity, &k, i);
                 self.block_id += 1;
                 let id = self.block_id;
                 let f = format!("_mf{id}");
@@ -18521,7 +19003,7 @@ static void __N___clear(__N__ *m) {
         let at = CTy::Array(Box::new(et.clone()), Some(n));
         let body = parts
             .iter()
-            .map(|(x, t)| coerce(t, &et, x.clone()))
+            .map(|(x, t)| self.coerce(t, &et, x.clone()))
             .collect::<Vec<_>>()
             .join(", ");
         (format!("(({}[{}]){{{}}})", et.c(), n, body), Some(at))
@@ -18636,7 +19118,7 @@ static void __N___clear(__N__ *m) {
                         let v = match &fi.value {
                             Some(v) => {
                                 let (x, vt) = self.expr_expect(v, Some(fty.clone()));
-                                coerce(&vt, fty, x)
+                                self.coerce(&vt, fty, x)
                             }
                             None => {
                                 let t = self.env.get(fname).cloned();
@@ -18645,7 +19127,7 @@ static void __N___clear(__N__ *m) {
                                     .get(fname)
                                     .cloned()
                                     .unwrap_or_else(|| format!("v_{fname}"));
-                                coerce(&t, fty, x)
+                                self.coerce(&t, fty, x)
                             }
                         };
                         parts.push((fname.clone(), fty.clone(), v));
@@ -18769,7 +19251,7 @@ static void __N___clear(__N__ *m) {
                         let mut elems = Vec::new();
                         for item in items {
                             let (x, vt) = self.expr(item);
-                            elems.push(coerce(&vt, elem, x));
+                            elems.push(self.coerce(&vt, elem, x));
                         }
                         if items.len() != *n {
                             self.err(
@@ -18784,7 +19266,7 @@ static void __N___clear(__N__ *m) {
                         // 字面量里赋值，记为数组值走 memcpy 构造（见下方集中处理）
                         let is_arr = matches!(fty, CTy::Array(..));
                         let (x, vt) = self.expr_expect(v, Some(fty.clone()));
-                        (coerce(&vt, &fty, x), is_arr)
+                        (self.coerce(&vt, &fty, x), is_arr)
                     }
                 }
                 None => {
@@ -18795,7 +19277,7 @@ static void __N___clear(__N__ *m) {
                         .get(&fi.name)
                         .cloned()
                         .unwrap_or_else(|| format!("v_{}", fi.name));
-                    (coerce(&t, &fty, x), is_arr)
+                    (self.coerce(&t, &fty, x), is_arr)
                 }
             };
             parts.push((fi.name.clone(), v, is_arr));
@@ -19548,7 +20030,7 @@ static void __N___clear(__N__ *m) {
                     return ("0".into(), None);
                 }
                 let (k, kt) = self.expr_expect(&args[0], Some(CTy::Str));
-                let k = coerce(&kt, &CTy::Str, k);
+                let k = self.coerce(&kt, &CTy::Str, k);
                 let Some(cname) = self.instantiate_enum("Option", &[CTy::Str]) else {
                     self.err("LX0250", "`env` 生成 `Option<str>` 失败", span);
                     return ("0".into(), None);
@@ -19571,9 +20053,9 @@ static void __N___clear(__N__ *m) {
                     return ("false".into(), Some(CTy::Bool));
                 }
                 let (k, kt) = self.expr_expect(&args[0], Some(CTy::Str));
-                let k = coerce(&kt, &CTy::Str, k);
+                let k = self.coerce(&kt, &CTy::Str, k);
                 let (v, vt) = self.expr_expect(&args[1], Some(CTy::Str));
-                let v = coerce(&vt, &CTy::Str, v);
+                let v = self.coerce(&vt, &CTy::Str, v);
                 (format!("lx_env_set({k}, {v})"), Some(CTy::Bool))
             }
             // 标准库广度：伪随机数。`random()` 一个非负 i64；`rand_range` 半开
@@ -19601,9 +20083,9 @@ static void __N___clear(__N__ *m) {
                     return ("0".into(), Some(CTy::I64));
                 }
                 let (lo, lt) = self.expr_expect(&args[0], Some(CTy::I64));
-                let lo = coerce(&lt, &CTy::I64, lo);
+                let lo = self.coerce(&lt, &CTy::I64, lo);
                 let (hi, ht) = self.expr_expect(&args[1], Some(CTy::I64));
-                let hi = coerce(&ht, &CTy::I64, hi);
+                let hi = self.coerce(&ht, &CTy::I64, hi);
                 // 空区间是编程错误（不是外部输入），按 `0..n` 越界的口径 panic，
                 // 不给默认值——静默返回 lo 会把调用方的错算成随机结果。
                 let msg = "rand_range: 空区间（hi <= lo）";
@@ -19626,7 +20108,7 @@ static void __N___clear(__N__ *m) {
                     return ("(void)0".into(), Some(CTy::Unit));
                 }
                 let (n, nt) = self.expr_expect(&args[0], Some(CTy::I64));
-                let n = coerce(&nt, &CTy::I64, n);
+                let n = self.coerce(&nt, &CTy::I64, n);
                 (format!("lx_rand_seed({n})"), Some(CTy::Unit))
             }
             // 标准库广度：启动参数。`args()` 把捕获的 argv 包成 `Vec<str>`——
@@ -19672,7 +20154,7 @@ static void __N___clear(__N__ *m) {
                     return ("((lx_str){ \"\", INT64_C(0) })".into(), Some(CTy::Str));
                 }
                 let (x, xt) = self.expr_expect(&args[0], Some(CTy::I64));
-                let x = coerce(&xt, &CTy::I64, x);
+                let x = self.coerce(&xt, &CTy::I64, x);
                 (format!("lx_utc_iso({x})"), Some(CTy::Str))
             }
             // §17.20：计时器观测（调试）——已注册、尚未触发或取消的计时器数
@@ -19850,7 +20332,7 @@ static void __N___clear(__N__ *m) {
                             let b_arg = match sig.params.first() {
                                 Some(CTy::Ref(..)) => format!("&{lb}"),
                                 Some(want) => {
-                                    coerce(&Some(CTy::Named(n.clone())), want, lb.clone())
+                                    self.coerce(&Some(CTy::Named(n.clone())), want, lb.clone())
                                 }
                                 None => lb.clone(),
                             };
@@ -20311,7 +20793,7 @@ static void __N___clear(__N__ *m) {
                         let (x, at) = self.expr(a);
                         let want = params.get(i).cloned().unwrap_or(CTy::I32);
                         out.push_str(", ");
-                        out.push_str(&coerce(&at, &want, x));
+                        out.push_str(&self.coerce(&at, &want, x));
                     }
                     out.push_str("))");
                     return Some((out, Some(*ret)));
@@ -20416,7 +20898,7 @@ static void __N___clear(__N__ *m) {
                         // 载荷字段类型作为期望类型，嵌套的无载荷变体（`Some(None)`）才能定位实参
                         let fty = vdef.tuple[i].clone();
                         let (x, at) = self.expr_expect(a, Some(fty.clone()));
-                        inits.push((format!("f{i}"), fty.clone(), coerce(&at, &fty, x)));
+                        inits.push((format!("f{i}"), fty.clone(), self.coerce(&at, &fty, x)));
                     }
                     let ctor = self.enum_ctor(&cname, idx, &vdef.name, &inits);
                     return Some((ctor, Some(CTy::Named(cname))));
@@ -20449,7 +20931,7 @@ static void __N___clear(__N__ *m) {
                 for (i, a) in args.iter().enumerate() {
                     let fty = fields[i].1.clone();
                     let (x, at) = self.expr_expect(a, Some(fty.clone()));
-                    inits.push((fields[i].0.clone(), fty.clone(), coerce(&at, &fty, x)));
+                    inits.push((fields[i].0.clone(), fty.clone(), self.coerce(&at, &fty, x)));
                 }
                 let ctor = self.enum_ctor(&ename, idx, &vdef.name, &inits);
                 return Some((ctor, Some(CTy::Named(ename))));
@@ -20466,6 +20948,80 @@ static void __N___clear(__N__ *m) {
         span: Span,
     ) -> Option<(String, Option<CTy>)> {
         let (b, bt) = self.expr(base);
+        if let Some(CTy::DynRef(tr, _)) = &bt {
+            let tr = tr.clone();
+            let mut chain = vec![tr.clone()];
+            if let Some(anc) = self.trait_ancestors.get(&tr) {
+                for a in anc {
+                    if !chain.contains(a) {
+                        chain.push(a.clone());
+                    }
+                }
+            }
+            let mut decl: Option<String> = None;
+            let mut sig_ast: Option<crate::ast::FnSig> = None;
+            for t in &chain {
+                if let Some(sig) = self
+                    .trait_method_sigs
+                    .get(t)
+                    .and_then(|v| v.iter().find(|s| s.name == name))
+                    .cloned()
+                {
+                    decl = Some(t.clone());
+                    sig_ast = Some(sig);
+                    break;
+                }
+            }
+            let Some(decl) = decl else {
+                self.err("LX0251", format!("`&dyn {tr}` 上找不到方法 `{name}`"), span);
+                return Some(("0".into(), Some(CTy::I32)));
+            };
+            let sig = sig_ast.unwrap();
+            let mut cparams: Vec<CTy> = Vec::new();
+            for p in &sig.params {
+                if p.self_kind.is_some() {
+                    continue;
+                }
+                let pt =
+                    p.ty.as_ref()
+                        .and_then(|t| self.cty_of(t))
+                        .unwrap_or(CTy::Unit);
+                cparams.push(pt);
+            }
+            let ret = sig
+                .ret
+                .as_ref()
+                .and_then(|t| self.cty_of(t))
+                .unwrap_or(CTy::Unit);
+            self.dyn_traits_used.insert(tr.clone());
+            self.dyn_traits_used.insert(decl.clone());
+            let recv_expr = if decl != tr {
+                if self
+                    .trait_ancestors
+                    .get(&tr)
+                    .is_some_and(|v| v.iter().any(|a| a == &decl))
+                {
+                    self.dyn_upcasts.insert((tr.clone(), decl.clone()));
+                    format!("lx_dyn_upcast_{}_{}({})", sanitize(&tr), sanitize(&decl), b)
+                } else {
+                    b.clone()
+                }
+            } else {
+                b.clone()
+            };
+            let mut call_args: Vec<String> = vec![recv_expr];
+            for (a, want) in args.iter().zip(cparams.iter()) {
+                let (x, at) = self.expr_expect(a, Some(want.clone()));
+                call_args.push(self.coerce(&at, want, x));
+            }
+            let call = format!(
+                "lx_dyn_call_{}_{}({})",
+                sanitize(&decl),
+                sanitize(&name),
+                call_args.join(", ")
+            );
+            return Some((call, Some(ret)));
+        }
         let by_ref = matches!(&bt, Some(CTy::Ref(..)));
         let recv = bt.unwrap_or(CTy::I32).deref();
         if let Some(r) =
@@ -20509,7 +21065,7 @@ static void __N___clear(__N__ *m) {
                         return Some(("0".into(), Some(CTy::Unit)));
                     };
                     let (x, xt) = self.expr_expect(a, Some(elem.clone()));
-                    let x = coerce(&xt, &elem, x);
+                    let x = self.coerce(&xt, &elem, x);
                     return Some((format!("{sname}_fill({b}, {x})"), Some(CTy::Unit)));
                 }
                 "swap" => {
@@ -20519,8 +21075,8 @@ static void __N___clear(__N__ *m) {
                     }
                     let (i, it) = self.expr_expect(&args[0], Some(CTy::I64));
                     let (j, jt) = self.expr_expect(&args[1], Some(CTy::I64));
-                    let i = coerce(&it, &CTy::I64, i);
-                    let j = coerce(&jt, &CTy::I64, j);
+                    let i = self.coerce(&it, &CTy::I64, i);
+                    let j = self.coerce(&jt, &CTy::I64, j);
                     return Some((format!("{sname}_swap({b}, {i}, {j})"), Some(CTy::Unit)));
                 }
                 // ---- B9.2c：切片组合子，与 Vec 共用展开（句柄同为 {data,len}）----
@@ -20618,7 +21174,7 @@ static void __N___clear(__N__ *m) {
                     let want = sig.params.get(i).cloned().unwrap_or(CTy::I32);
                     let (x, at) = self.expr_expect(a, Some(want.clone()));
                     out.push_str(", ");
-                    out.push_str(&coerce(&at, &want, x));
+                    out.push_str(&self.coerce(&at, &want, x));
                 }
                 out.push(')');
                 return Some((out, Some(sig.ret)));
@@ -20667,7 +21223,7 @@ static void __N___clear(__N__ *m) {
                     return Some((arg, Some(CTy::U64)));
                 }
                 let (s, st) = self.expr_expect(&args[0], Some(CTy::U64));
-                let s = coerce(&st, &CTy::U64, s);
+                let s = self.coerce(&st, &CTy::U64, s);
                 let bits = if matches!(&recv, CTy::F64) {
                     format!("lx_f64_bits({arg})")
                 } else {
@@ -20690,7 +21246,7 @@ static void __N___clear(__N__ *m) {
                         return Some((arg, Some(CTy::U64)));
                     }
                     let (s, st) = self.expr_expect(&args[0], Some(CTy::U64));
-                    let s = coerce(&st, &CTy::U64, s);
+                    let s = self.coerce(&st, &CTy::U64, s);
                     return Some((format!("lx_str_hash_seeded({arg}, {s})"), Some(CTy::U64)));
                 }
                 "trim" => return Some((format!("lx_str_trim({arg})"), Some(CTy::Str))),
@@ -20704,7 +21260,7 @@ static void __N___clear(__N__ *m) {
                         return Some((format!("lx_str_len({arg})"), Some(CTy::I64)));
                     }
                     let (sub, st) = self.expr_expect(&args[0], Some(CTy::Str));
-                    let sub = coerce(&st, &CTy::Str, sub);
+                    let sub = self.coerce(&st, &CTy::Str, sub);
                     let out = match name.as_str() {
                         "starts_with" => {
                             (format!("lx_str_starts_with({arg}, {sub})"), Some(CTy::Bool))
@@ -20722,9 +21278,9 @@ static void __N___clear(__N__ *m) {
                         return Some((arg, Some(CTy::Str)));
                     }
                     let (f, ft) = self.expr_expect(&args[0], Some(CTy::Str));
-                    let f = coerce(&ft, &CTy::Str, f);
+                    let f = self.coerce(&ft, &CTy::Str, f);
                     let (t2, tt) = self.expr_expect(&args[1], Some(CTy::Str));
-                    let t2 = coerce(&tt, &CTy::Str, t2);
+                    let t2 = self.coerce(&tt, &CTy::Str, t2);
                     return Some((format!("lx_str_replace({arg}, {f}, {t2})"), Some(CTy::Str)));
                 }
                 "repeat" => {
@@ -20733,7 +21289,7 @@ static void __N___clear(__N__ *m) {
                         return Some((arg, Some(CTy::Str)));
                     }
                     let (n, nt) = self.expr_expect(&args[0], Some(CTy::I64));
-                    let n = coerce(&nt, &CTy::I64, n);
+                    let n = self.coerce(&nt, &CTy::I64, n);
                     return Some((format!("lx_str_repeat({arg}, {n})"), Some(CTy::Str)));
                 }
                 // S2：解析成 Option。失败（空串/多余字符/溢出）落 None。
@@ -20795,7 +21351,7 @@ static void __N___clear(__N__ *m) {
                         return Some((arg, Some(CTy::Str)));
                     }
                     let (sep, st) = self.expr_expect(&args[0], Some(CTy::Str));
-                    let sep = coerce(&st, &CTy::Str, sep);
+                    let sep = self.coerce(&st, &CTy::Str, sep);
                     let vname = self.ensure_vec(&CTy::Str);
                     return Some((
                         format!(
@@ -20883,7 +21439,7 @@ static void __N___clear(__N__ *m) {
                         return Some((arg, Some(recv)));
                     }
                     let (o, ot) = self.expr_expect(&args[0], Some(recv.clone()));
-                    let o = coerce(&ot, &recv, o);
+                    let o = self.coerce(&ot, &recv, o);
                     let op = if name == "min" { "<" } else { ">" };
                     return Some((
                         format!(
@@ -20899,9 +21455,9 @@ static void __N___clear(__N__ *m) {
                         return Some((arg, Some(recv)));
                     }
                     let (lo, lt) = self.expr_expect(&args[0], Some(recv.clone()));
-                    let lo = coerce(&lt, &recv, lo);
+                    let lo = self.coerce(&lt, &recv, lo);
                     let (hi, ht) = self.expr_expect(&args[1], Some(recv.clone()));
-                    let hi = coerce(&ht, &recv, hi);
+                    let hi = self.coerce(&ht, &recv, hi);
                     return Some((
                         format!(
                             "__extension__ ({{ {ct} _v = {arg}; {ct} _lo = {lo}; {ct} _hi = {hi}; \
@@ -20916,7 +21472,7 @@ static void __N___clear(__N__ *m) {
                         return Some((arg, Some(recv)));
                     }
                     let (e, et) = self.expr_expect(&args[0], Some(CTy::U32));
-                    let e = coerce(&et, &CTy::U32, e);
+                    let e = self.coerce(&et, &CTy::U32, e);
                     let res = if narrow {
                         narrow_wrap(&recv, "_r")
                     } else if matches!(recv, CTy::U64) {
@@ -20948,7 +21504,7 @@ static void __N___clear(__N__ *m) {
                     }
                     let want = if name == "pow" { CTy::U32 } else { CTy::F64 };
                     let (e, et) = self.expr_expect(&args[0], Some(want.clone()));
-                    let e = coerce(&et, &want, e);
+                    let e = self.coerce(&et, &want, e);
                     let exp = if name == "pow" {
                         format!("(double)({e})")
                     } else {
@@ -21108,7 +21664,7 @@ static void __N___clear(__N__ *m) {
                             let id = self.block_id;
                             self.block_id += 1;
                             let (x, xt) = self.expr_expect(a, Some(elem.clone()));
-                            let x = coerce(&xt, &elem, x);
+                            let x = self.coerce(&xt, &elem, x);
                             let tmp = format!("_opt{id}");
                             let r = format!("_r{id}");
                             return Some((
@@ -21139,9 +21695,9 @@ static void __N___clear(__N__ *m) {
                                         && self.fns.contains_key(&p[0]) =>
                                 {
                                     self.fn_closure_thunk(&p[0])
-                                        .unwrap_or_else(|| coerce(&ft, &want, f))
+                                        .unwrap_or_else(|| self.coerce(&ft, &want, f))
                                 }
-                                _ => coerce(&ft, &want, f),
+                                _ => self.coerce(&ft, &want, f),
                             };
                             let tmp = format!("_opt{id}");
                             let r = format!("_r{id}");
@@ -21163,7 +21719,7 @@ static void __N___clear(__N__ *m) {
                             let id = self.block_id;
                             self.block_id += 1;
                             let (m, mt) = self.expr_expect(a, Some(CTy::Str));
-                            let m = coerce(&mt, &CTy::Str, m);
+                            let m = self.coerce(&mt, &CTy::Str, m);
                             let tmp = format!("_opt{id}");
                             let msg = format!("_m{id}");
                             return Some((
@@ -21272,7 +21828,7 @@ static void __N___clear(__N__ *m) {
                             let id = self.block_id;
                             self.block_id += 1;
                             let (x, xt) = self.expr_expect(a, Some(elem.clone()));
-                            let x = coerce(&xt, &elem, x);
+                            let x = self.coerce(&xt, &elem, x);
                             let tmp = format!("_res{id}");
                             let r = format!("_r{id}");
                             return Some((
@@ -21303,9 +21859,9 @@ static void __N___clear(__N__ *m) {
                                         && self.fns.contains_key(&p[0]) =>
                                 {
                                     self.fn_closure_thunk(&p[0])
-                                        .unwrap_or_else(|| coerce(&ft, &want, f))
+                                        .unwrap_or_else(|| self.coerce(&ft, &want, f))
                                 }
-                                _ => coerce(&ft, &want, f),
+                                _ => self.coerce(&ft, &want, f),
                             };
                             let tmp = format!("_res{id}");
                             let r = format!("_r{id}");
@@ -21327,7 +21883,7 @@ static void __N___clear(__N__ *m) {
                             let id = self.block_id;
                             self.block_id += 1;
                             let (m, mt) = self.expr_expect(a, Some(CTy::Str));
-                            let m = coerce(&mt, &CTy::Str, m);
+                            let m = self.coerce(&mt, &CTy::Str, m);
                             let tmp = format!("_res{id}");
                             let msg = format!("_m{id}");
                             return Some((
@@ -21386,7 +21942,7 @@ static void __N___clear(__N__ *m) {
                         return Some(("0".into(), Some(CTy::Unit)));
                     };
                     let (x, xt) = self.expr_expect(a, Some(elem.clone()));
-                    let x = coerce(&xt, &elem, x);
+                    let x = self.coerce(&xt, &elem, x);
                     let recv_arg = if by_ref { b.clone() } else { format!("&{b}") };
                     return Some((format!("{vname}_push({recv_arg}, {x})"), Some(CTy::Unit)));
                 }
@@ -22037,7 +22593,7 @@ static void __N___clear(__N__ *m) {
                         return Some(("0".into(), Some(CTy::Bool)));
                     }
                     let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
-                    let kk = coerce(&kt, &k, kk);
+                    let kk = self.coerce(&kt, &k, kk);
                     return Some((
                         format!("{mname}_contains({recv_arg}, {kk})"),
                         Some(CTy::Bool),
@@ -22049,7 +22605,7 @@ static void __N___clear(__N__ *m) {
                         return Some(("0".into(), Some(v)));
                     }
                     let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
-                    let kk = coerce(&kt, &k, kk);
+                    let kk = self.coerce(&kt, &k, kk);
                     let payload = CTy::Ref(Box::new(v.clone()), false);
                     let Some(opt) = self.instantiate_enum("Option", &[payload]) else {
                         self.err("LX0251", "`get` 需要 Option 枚举", span);
@@ -22082,7 +22638,7 @@ static void __N___clear(__N__ *m) {
                         return Some(("0".into(), Some(v)));
                     }
                     let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
-                    let kk = coerce(&kt, &k, kk);
+                    let kk = self.coerce(&kt, &k, kk);
                     let payload = CTy::Ref(Box::new(v.clone()), true);
                     let Some(opt) = self.instantiate_enum("Option", &[payload]) else {
                         self.err("LX0251", "`get_mut` 需要 Option 枚举", span);
@@ -22120,9 +22676,9 @@ static void __N___clear(__N__ *m) {
                         return Some(("0".into(), Some(v)));
                     }
                     let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
-                    let kk = coerce(&kt, &k, kk);
+                    let kk = self.coerce(&kt, &k, kk);
                     let (vv, vt) = self.expr_expect(&args[1], Some(v.clone()));
-                    let vv = coerce(&vt, &v, vv);
+                    let vv = self.coerce(&vt, &v, vv);
                     self.block_id += 1;
                     let id = self.block_id;
                     let (f, i) = (format!("_gif{id}"), format!("_gii{id}"));
@@ -22147,7 +22703,7 @@ static void __N___clear(__N__ *m) {
                         return Some(("0".into(), Some(CTy::Ref(Box::new(v.clone()), true))));
                     }
                     let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
-                    let kk = coerce(&kt, &k, kk);
+                    let kk = self.coerce(&kt, &k, kk);
                     let (fc, ft) = self.expr_expect(
                         &args[1],
                         Some(CTy::Closure {
@@ -22181,7 +22737,7 @@ static void __N___clear(__N__ *m) {
                         return Some(("0".into(), Some(CTy::Bool)));
                     }
                     let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
-                    let kk = coerce(&kt, &k, kk);
+                    let kk = self.coerce(&kt, &k, kk);
                     let payload = CTy::Ref(Box::new(v.clone()), true);
                     let (fc, ft) = self.expr_expect(
                         &args[1],
@@ -22216,9 +22772,9 @@ static void __N___clear(__N__ *m) {
                         return Some(("0".into(), Some(v)));
                     }
                     let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
-                    let kk = coerce(&kt, &k, kk);
+                    let kk = self.coerce(&kt, &k, kk);
                     let (dd, dt) = self.expr_expect(&args[1], Some(v.clone()));
-                    let dd = coerce(&dt, &v, dd);
+                    let dd = self.coerce(&dt, &v, dd);
                     return Some((format!("{mname}_get_or({recv_arg}, {kk}, {dd})"), Some(v)));
                 }
                 // ---- B9.2c：Map/Set 的迭代入口，产 Iter 句柄 ----
@@ -22286,16 +22842,16 @@ static void __N___clear(__N__ *m) {
                     if args.len() == 1 {
                         // Set 语义：值恒 true，返回是否新建
                         let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
-                        let kk = coerce(&kt, &k, kk);
+                        let kk = self.coerce(&kt, &k, kk);
                         return Some((
                             format!("{mname}_insert({recv_ins}, {kk}, true)"),
                             Some(CTy::Bool),
                         ));
                     } else if args.len() == 2 {
                         let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
-                        let kk = coerce(&kt, &k, kk);
+                        let kk = self.coerce(&kt, &k, kk);
                         let (vv, vt) = self.expr_expect(&args[1], Some(v.clone()));
-                        let vv = coerce(&vt, &v, vv);
+                        let vv = self.coerce(&vt, &v, vv);
                         return Some((
                             format!("{mname}_insert({recv_ins}, {kk}, {vv})"),
                             Some(CTy::Bool),
@@ -22310,7 +22866,7 @@ static void __N___clear(__N__ *m) {
                         return Some(("0".into(), Some(CTy::Bool)));
                     }
                     let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
-                    let kk = coerce(&kt, &k, kk);
+                    let kk = self.coerce(&kt, &k, kk);
                     return Some((format!("{mname}_remove({recv_arg}, {kk})"), Some(CTy::Bool)));
                 }
                 _ => {}
@@ -23092,7 +23648,7 @@ static void __N___clear(__N__ *m) {
                 continue;
             }
             let (x, at) = self.expr_expect(a, Some(want.clone()));
-            let x = coerce(&at, &want, x);
+            let x = self.coerce(&at, &want, x);
             match kind {
                 ExternKind::BorrowStr => {
                     if want == CTy::Str {
@@ -23456,7 +24012,7 @@ static void __N___clear(__N__ *m) {
 
 fn arm_value(dest: &str, body: &str, bt: &Option<CTy>, ret_ty: &Option<CTy>) -> String {
     match ret_ty {
-        Some(r) => format!("{dest} = {};", coerce(bt, r, body.to_string())),
+        Some(r) => format!("{dest} = {};", coerce_basic(bt, r, body.to_string())),
         None => format!("{};", body),
     }
 }
@@ -23916,7 +24472,7 @@ fn wide_int_union(a: &CTy, b: &CTy) -> Option<CTy> {
     Some(CTy::I64)
 }
 
-fn coerce(from: &Option<CTy>, to: &CTy, x: String) -> String {
+fn coerce_basic(from: &Option<CTy>, to: &CTy, x: String) -> String {
     match (from, to) {
         (Some(a), b) if a == b => x,
         // `i64`/`isize`/`usize` 共用 `int64_t`：互转在 C 侧是恒等转换
@@ -29282,5 +29838,41 @@ fn main() {{}}"
         assert!(!c.contains("void v_"), "env 字段成了 void：{c}");
         assert!(c.contains("unsigned char v_v;"), "{c}");
         assert!(c.contains("(e->v_v) = 0;"), "{c}");
+    }
+}
+
+/// 收集类型 AST 里 `&dyn Trait` / `&mut dyn Trait` 的 trait 名（typedef 依赖排序用）。
+fn collect_dyn_refs_type(t: &Type, out: &mut Vec<String>) {
+    match t {
+        Type::Ref { inner, .. } => {
+            if let Type::Dyn(path) = inner.as_ref() {
+                if let Some(n) = path.last() {
+                    out.push(n.clone());
+                }
+            } else {
+                collect_dyn_refs_type(inner, out);
+            }
+        }
+        Type::Path { args, .. } => {
+            for a in args {
+                collect_dyn_refs_type(a, out);
+            }
+        }
+        Type::Slice(inner) => collect_dyn_refs_type(inner, out),
+        Type::Array { elem, .. } => collect_dyn_refs_type(elem, out),
+        Type::Tuple(ts) => {
+            for x in ts {
+                collect_dyn_refs_type(x, out);
+            }
+        }
+        Type::Fn { params, ret, .. } => {
+            for p in params {
+                collect_dyn_refs_type(p, out);
+            }
+            if let Some(r) = ret {
+                collect_dyn_refs_type(r, out);
+            }
+        }
+        Type::Dyn(_) | Type::Never => {}
     }
 }

@@ -1,0 +1,101 @@
+// `dyn Trait` 借用胖指针（第一批）：`&dyn Trait` / `&mut dyn Trait`、
+// 用户 trait vtable 分派、trait 继承向上强转、默认方法、泛型 impl 单态化。
+
+trait Named {
+    fn name(&self): str
+    fn greet(&self): str { "hello" }
+}
+
+trait Shape: Named {
+    fn area(&self): f64
+    fn same_kind(&self, other: &dyn Shape): bool
+}
+
+trait Counter {
+    fn inc(&mut self)
+    fn get(&self): i64
+}
+
+struct Circle { r: f64 }
+struct Rect { w: f64, h: f64 }
+struct Wrap<T> { v: T }
+struct Tally { n: i64 }
+
+impl Named for Circle {
+    fn name(&self): str { "circle" }
+}
+
+impl Shape for Circle {
+    fn area(&self): f64 { 3.0 * self.r * self.r }
+    fn same_kind(&self, other: &dyn Shape): bool {
+        other.name() == "circle"
+    }
+}
+
+impl Named for Rect {
+    fn name(&self): str { "rect" }
+}
+
+impl Shape for Rect {
+    fn area(&self): f64 { self.w * self.h }
+    fn same_kind(&self, other: &dyn Shape): bool {
+        other.name() == "rect"
+    }
+}
+
+impl<T: Shape> Named for Wrap<T> {
+    fn name(&self): str { "wrap" }
+}
+
+impl<T: Shape> Shape for Wrap<T> {
+    fn area(&self): f64 { self.v.area() + 1.0 }
+    fn same_kind(&self, other: &dyn Shape): bool {
+        other.area() == self.area()
+    }
+}
+
+impl Counter for Tally {
+    fn inc(&mut self) { self.n = self.n + 1 }
+    fn get(&self): i64 { self.n }
+}
+
+fn show(s: &dyn Shape) {
+    println(s.greet())
+    println(s.name())
+    println(s.area())
+}
+
+fn count_up(c: &mut dyn Counter) {
+    c.inc()
+    c.inc()
+    c.inc()
+    println(c.get())
+}
+
+fn area_of(s: &dyn Shape): f64 {
+    s.area()
+}
+
+fn main() {
+    let c = Circle { r: 2.0 }
+    let r = Rect { w: 3.0, h: 4.0 }
+    show(&c)
+    show(&r)
+    let s1: &dyn Shape = &c
+    let s2: &dyn Shape = &r
+    println(s1.same_kind(s2))
+    println(s2.same_kind(s2))
+    let parent: &dyn Named = s1
+    println(parent.name())
+    println(parent.greet())
+    let w: Wrap<Circle> = Wrap { v: c }
+    println(area_of(&w))
+    let mut t = Tally { n: 10 }
+    count_up(&mut t)
+    println(t.n)
+    let mc: &mut dyn Counter = &mut t
+    mc.inc()
+    println(mc.get())
+    let rm: &dyn Counter = mc
+    println(rm.get())
+}
