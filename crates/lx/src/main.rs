@@ -1864,8 +1864,9 @@ impl LiveReporter {
             self.total_ignored,
             self.total_tests,
         );
+        // 总结上方留一个空行，和逐文件结果隔开（与 vitest 的观感一致）。
         let text = format!(
-            " Test Files  {files}\n      Tests  {tests}\n   Duration  {}\n",
+            "\n Test Files  {files}\n      Tests  {tests}\n   Duration  {}\n",
             fmt_duration_secs(elapsed)
         );
         let _ = self.out.write_all(text.as_bytes());
@@ -3321,9 +3322,13 @@ mod tests {
             r.finish(Duration::from_millis(30), true);
         }
         let text = String::from_utf8_lossy(&out.borrow()).to_string();
-        assert!(text.contains(" Test Files  1 passed (1)\n"), "{text}");
-        assert!(text.contains("      Tests  2 passed (2)\n"), "{text}");
-        assert!(text.contains("   Duration  0.03s\n"), "{text}");
+        // 清掉页脚后先补一个换行，再打最终汇总——总结上方留出空行。
+        assert!(
+            text.ends_with(
+                "\x1b[J\n Test Files  1 passed (1)\n      Tests  2 passed (2)\n   Duration  0.03s\n"
+            ),
+            "{text}"
+        );
     }
 
     #[test]
