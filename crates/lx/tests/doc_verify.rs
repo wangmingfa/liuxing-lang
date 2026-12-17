@@ -133,7 +133,7 @@ fn parallel_check_matches_serial_byte_for_byte() {
         "{default_out}"
     );
     assert!(
-        default_out.contains("        Blocks  1 mismatch | 3 passed | 1 skipped (5)"),
+        default_out.contains("     Blocks  1 mismatch | 3 passed | 1 skipped (5)"),
         "{default_out}"
     );
 

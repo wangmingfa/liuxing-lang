@@ -382,14 +382,14 @@ fn print_check_summary(
     let files_total = files_passed + files_failed;
     let mut lines = Vec::new();
     lines.push(format!(
-        " Check  Files  {}",
+        "Check Files  {}",
         check_summary_counts(color, files_failed, 0, files_passed, 0, files_total)
     ));
     if md_seen {
         let total = blocks_pass + blocks_skip + blocks_fail + blocks_mismatch;
         if total > 0 {
             lines.push(format!(
-                "        Blocks  {}",
+                "     Blocks  {}",
                 check_summary_counts(
                     color,
                     blocks_fail,
@@ -403,13 +403,13 @@ fn print_check_summary(
     }
     if warnings > 0 {
         lines.push(format!(
-            "        Warnings  {}",
+            "   Warnings  {}",
             check_paint(color, "33", &warnings.to_string())
         ));
     }
     if errors > 0 {
         lines.push(format!(
-            "        Errors  {}",
+            "     Errors  {}",
             check_paint(color, "31", &errors.to_string())
         ));
     }
@@ -417,7 +417,7 @@ fn print_check_summary(
     if stdout_tty {
         lines.push(format!("   Duration  {:.2}s", elapsed.as_secs_f64()));
     }
-    println!("{}", lines.join("\n"));
+    println!("\n{}", lines.join("\n"));
 }
 
 fn check(args: &[String]) -> u8 {

@@ -83,12 +83,11 @@ fn serial_and_parallel_output_are_byte_identical() {
     let out = String::from_utf8_lossy(&serial.stdout);
     assert!(!out.contains("检查通过"), "默认不应有成功日志：\n{out}");
     assert!(!out.contains("a_ok.lx"), "默认不应列成功文件：\n{out}");
-    assert!(
-        out.contains(" Check  Files  2 failed | 3 passed (5)"),
-        "{out}"
+    assert_eq!(
+        out.as_ref(),
+        "\nCheck Files  2 failed | 3 passed (5)\n   Warnings  1\n     Errors  2\n",
+        "汇总应前置空行且标签/数值列对齐：\n{out}"
     );
-    assert!(out.contains("        Warnings  1"), "{out}");
-    assert!(out.contains("        Errors  2"), "{out}");
 
     // --verbose 恢复逐文件明细，且 stdout 按命令行文件顺序回放
     let mut v1: Vec<String> = vec!["check".into(), "--verbose".into(), "-j".into(), "1".into()];
@@ -110,7 +109,7 @@ fn serial_and_parallel_output_are_byte_identical() {
     assert!(a < b && b < e, "verbose stdout 顺序不对：\n{vout}");
     assert!(vout.contains("a_ok.lx: 词法、语法与语义检查通过"), "{vout}");
     assert!(
-        vout.contains(" Check  Files  2 failed | 3 passed (5)"),
+        vout.contains("Check Files  2 failed | 3 passed (5)"),
         "{vout}"
     );
     // 并行与串行 stderr 里诊断都包含各文件的错误/告警
@@ -185,8 +184,8 @@ fn mixed_lx_and_markdown_keep_command_line_order() {
     let pc = stdout.find("c.lx:").unwrap();
     assert!(pa < pb && pb < pc, "输出顺序不对：\n{stdout}");
     assert!(stdout.contains(" Block  Files  3 passed (3)") == false);
-    assert!(stdout.contains(" Check  Files  3 passed (3)"), "{stdout}");
-    assert!(stdout.contains("        Blocks  1 passed (1)"), "{stdout}");
+    assert!(stdout.contains("Check Files  3 passed (3)"), "{stdout}");
+    assert!(stdout.contains("     Blocks  1 passed (1)"), "{stdout}");
 
     // 默认模式只打汇总（不打印 a.lx/b.md/c.lx 明细）
     let quiet = run(
@@ -204,7 +203,11 @@ fn mixed_lx_and_markdown_keep_command_line_order() {
     let qout = String::from_utf8_lossy(&quiet.stdout);
     assert!(quiet.status.success(), "{qout}");
     assert!(!qout.contains("检查通过"), "{qout}");
-    assert!(qout.contains(" Check  Files  3 passed (3)"), "{qout}");
+    assert_eq!(
+        qout.as_ref(),
+        "\nCheck Files  3 passed (3)\n     Blocks  1 passed (1)\n",
+        "{qout}"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

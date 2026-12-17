@@ -97,6 +97,7 @@
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
+| P3 `lx check` 汇总排版修复：汇总前补空行；`Check Files` / `Blocks` / `Warnings` / `Errors` / `Duration` 标签右对齐到 11 列、数值列对齐，去掉 `Check` 行前导空格；`check_parallel` 精确断言默认汇总文本，README/教程 20 文案同步；六条门禁全绿 | doubao-agent | `fix/check-summary-layout` | 12-17 | `c9810c6` |
 | P3 `lx check` 静默默认 + 汇总 + `--verbose`：默认只输出 warning/error 与末尾汇总（`Check  Files`、含 `.md` 时 `Blocks`、非零 `Warnings`/`Errors`、交互终端 `Duration`，管道不印耗时保持串行/并行逐字节一致）；逐文件“检查通过”和 `.md` 块通过/跳过明细收起，`--verbose`/`-v` 恢复完整明细且汇总保留。`CheckBuf` 增加 verbose 分块标记，`BlockOut` 保留每行标记以维持原顺序；README/教程 20/22.reference 同步；回归 `check_parallel` 与 `doc_verify` 覆盖默认静默、verbose 明细及 `-j1`/`-j4` 逐字节一致。六条门禁全绿（56 二进制、docs 0 失败、reference 一致、双 fmt、无 AIGC） | doubao-agent | `feat/check-quiet-summary` | 12-17 | `137620f` |
 | P3 空语句报错：一处分号只结束一条语句，多写的 `;` 此前被静默当空语句（`let a = 1;;`、`{ ; }`、`fn f() {};;`）。`block()`/`program()` 在语句/项位置统计跳过的 `;` 个数（上一条语句没自己吃结尾分号时最多 1 个），超出即报 `LX0336`，span 指到第一个多余分号；单个 `;` 仍合法（含 `if`/`while`/`match` 之后）。回归 `parser_statement_sep.rs::empty_statements_are_rejected`/`single_semicolons_stay_legal`；教程 §2.4 第 6 条，DSL 稿 §11 前置 A 与 §12.1 缺口表关闭。六条门禁全绿（56 二进制、docs 0 失败、reference 一致、双 fmt、无 AIGC）| wangmingfa | `fix/empty-stmt` | 12-17 | `9bd18d7` |
 | P3 顶层 item 分隔校验：`parse_program` 的 item 循环复用 `block()` 的判据（看当前/上一个记号，避免项解析吃掉结束记号后误报），`fn f(): i64 { 1 } fn g(): i64 { 2 }` 报 `LX0336`，`;` 分隔合法。回归 `tests/core/item_sep.lx` + `parser_statement_sep.rs::top_level_items_need_separators_too`/`item_separator_fixture_runs`；教程 §2.4 补顶层项同口径，DSL 稿 §12.1 缺口表标注已修 | wangmingfa | `fix/top-item-sep` | 12-17 | `95df641` |
