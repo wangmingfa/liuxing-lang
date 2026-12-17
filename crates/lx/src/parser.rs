@@ -359,6 +359,40 @@ impl Parser<'_, '_> {
         }
     }
 
+    /// 跳过换行/分号分隔符，返回其中 `;` 的个数。
+    ///
+    /// 用于「空语句」判定：语句位置上的分号只有两种合法来源——上一条语句没
+    /// 自己吃掉自己的结尾分号（此时最多一个），或者语句自己吃掉了（此时不该
+    /// 再有）。多出来的 `;` 是空语句，要报 `LX0336`。
+    fn skip_separators_counting_semi(&mut self) -> (usize, Span) {
+        // span 取「第一个 `;`」的位置，而不是分隔符序列开头：序列常常以换行打头，
+        // 报错时箭头指到换行上会看不出是哪处分号多余。没有 `;` 时退回当前记号位置。
+        let mut span = self.span();
+        let mut saw_semi = false;
+        let mut n = 0;
+        while matches!(self.tok(), Tok::Newline | Tok::Semi) {
+            if matches!(self.tok(), Tok::Semi) {
+                if !saw_semi {
+                    span = self.span();
+                    saw_semi = true;
+                }
+                n += 1;
+            }
+            self.bump();
+        }
+        (n, span)
+    }
+
+    /// 判「语句/项位置上的分号是不是空语句」。`prev_consumed_semi` 表示上一条
+    /// 语句/项自己吃掉了结尾的 `;`；`had_prev` 表示前面确实有一条语句/项
+    /// （块/程序开头就是 `;` 也算空语句）。返回 true 表示有多的分号。
+    fn empty_semicolon(prev_consumed_semi: bool, had_prev: bool, semis: usize) -> bool {
+        if !had_prev {
+            return semis > 0;
+        }
+        semis > usize::from(!prev_consumed_semi)
+    }
+
     fn at_item_start(&self) -> bool {
         matches!(
             self.tok(),
@@ -384,8 +418,18 @@ impl Parser<'_, '_> {
 
     fn program(&mut self) -> Program {
         let mut items = Vec::new();
+        // 与 `block()` 同一口径：空语句（多出来的 `;`）一律报错。
+        let mut prev_consumed_semi = false;
+        let mut had_prev = false;
         loop {
-            self.separators();
+            let (semis, semi_span) = self.skip_separators_counting_semi();
+            if Self::empty_semicolon(prev_consumed_semi, had_prev, semis) {
+                self.diags.push(Diag::new(
+                    "LX0336",
+                    "多余的分号：空语句不允许；一处分号只用来结束一条语句",
+                    semi_span,
+                ));
+            }
             if matches!(self.tok(), Tok::Eof) {
                 break;
             }
@@ -393,6 +437,9 @@ impl Parser<'_, '_> {
             match self.item() {
                 Ok(item) => {
                     items.push(item);
+                    had_prev = true;
+                    prev_consumed_semi =
+                        self.pos > 0 && matches!(self.toks[self.pos - 1].tok, Tok::Semi);
                     // 顶层项之间同样必须有换行或 `;` 分隔（与 `block()` 的语句
                     // 分隔检查同一口径）：`fn f(): i64 { 1 } fn g(): i64 { 2 }`
                     // 写成一行且无分隔时要报错，别静默当成两个项。
@@ -1482,8 +1529,19 @@ impl Parser<'_, '_> {
     fn block(&mut self) -> PResult<Block> {
         self.expect(Tok::LBrace, "`{`")?;
         let mut stmts = Vec::new();
+        // 上一条语句自己有没有吃掉结尾的 `;`（`let`/表达式语句会吃，`if`/`while`
+        // 等不带分号的语句不吃）。用来判「这里的分号是不是空语句」。
+        let mut prev_consumed_semi = false;
+        let mut had_prev = false;
         loop {
-            self.separators();
+            let (semis, semi_span) = self.skip_separators_counting_semi();
+            if Self::empty_semicolon(prev_consumed_semi, had_prev, semis) {
+                self.diags.push(Diag::new(
+                    "LX0336",
+                    "多余的分号：空语句不允许；一处分号只用来结束一条语句",
+                    semi_span,
+                ));
+            }
             if self.eat(&Tok::RBrace) {
                 break;
             }
@@ -1494,6 +1552,9 @@ impl Parser<'_, '_> {
             match self.stmt() {
                 Ok(s) => {
                     stmts.push(s);
+                    had_prev = true;
+                    prev_consumed_semi =
+                        self.pos > 0 && matches!(self.toks[self.pos - 1].tok, Tok::Semi);
                     // 语句之间必须有换行或 `;` 分隔。检查「当前/上一个记号」而不是只看当前
                     // 记号：`let`/表达式语句会自己吃掉结尾的 `;`，`if` 探 else 时也可能
                     // 已经吃掉 then 块后的换行；只看当前记号会把合法写法误报。

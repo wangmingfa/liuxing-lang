@@ -96,6 +96,70 @@ fn item_separator_fixture_runs() {
 }
 
 #[test]
+fn empty_statements_are_rejected() {
+    // 一处分号只结束一条语句：多出来的 `;` 是空语句，必须报错（不许静默接受）。
+    assert_lx0336("let-double-semi", "fn main() { let a = 1;; println(a) }\n");
+    assert_lx0336(
+        "expr-double-semi",
+        "fn main() {\n    let a = 1;\n    a;;\n}\n",
+    );
+    assert_lx0336(
+        "assign-double-semi",
+        "fn main() {\n    let mut a = 1\n    a = 5;; a = 6\n}\n",
+    );
+    assert_lx0336(
+        "break-double-semi",
+        "fn main() {\n    loop { break;; }\n}\n",
+    );
+    assert_lx0336(
+        "block-leading-semi",
+        "fn main() {\n    ;\n    println(1)\n}\n",
+    );
+    assert_lx0336("block-only-semi", "fn main() { ; }\n");
+    // 顶层项同一口径
+    assert_lx0336(
+        "item-double-semi",
+        "fn f(): i64 { 1 };;\nfn main() { println(f()) }\n",
+    );
+    assert_lx0336(
+        "struct-double-semi",
+        "struct A { x: i32 };;\nfn main() { println(1) }\n",
+    );
+    assert_lx0336(
+        "type-double-semi",
+        "type T = fn(): i32;;\nfn main() { println(1) }\n",
+    );
+}
+
+#[test]
+fn single_semicolons_stay_legal() {
+    // 一个 `;` 结束一条语句/项是合法的，包括 `if`/`while`/`match` 这些不吃分号的语句之后。
+    let file = tmp_file(
+        "single-semi",
+        concat!(
+            "struct A { x: i32 }\n;\n",
+            "enum E { P }\n;\n",
+            "fn main() {\n",
+            "    let a = 1;\n",
+            "    let b = { let t = 2; t };\n",
+            "    if a == 1 { println(a) };\n",
+            "    while false { };\n",
+            "    let e = E::P;\n",
+            "    match e { E::P => println(b) }\n",
+            "}\n",
+        ),
+    );
+    let out = lx().arg("run").arg(&file).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    assert_eq!(out.status.code(), Some(0), "stderr:\n{stderr}");
+    assert_eq!(stdout, "1\n2\n", "stderr:\n{stderr}");
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
 fn newline_and_semicolon_separators_still_work() {
     let entry = repo_root().join("tests/core/statement_sep.lx");
     assert!(entry.exists(), "找不到用例：{}", entry.display());

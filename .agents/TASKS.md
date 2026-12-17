@@ -5,7 +5,7 @@
 
 **硬规则见 [`AGENTS.md`](../AGENTS.md) 的「任务认领：别做别人已经在做的事」，这里只放清单和格式。**
 
-**当前 main**：`95df641`（12-17 核对；Map/Set 字段 typedef、函数值 thunk、顶层项分隔均已并入；未并入的分支：无）
+**当前 main**：`b1111df`（12-17 核对；Map/Set 字段 typedef、函数值 thunk、顶层项分隔、多文件并行检查均已并入；未并入的分支：`feat/test-live-reporter`，他人在建）
 
 **现状核对（12-16 10:50 实测）**
 
@@ -18,6 +18,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| 空语句（多写的 `;`）报 `LX0336` | wangmingfa | `fix/empty-stmt` | 12-17 | `crates/lx/src/parser.rs`、`crates/lx/tests/parser_statement_sep.rs`、`docs/tutorial/02.syntax.md`、`docs/design/流星语言DSL设计-v1.md` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -35,7 +36,7 @@
 | 优先级 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- | --- |
 | P3 | **函数值的间接位置调用仍不可用**（12-17 修 `let f = fn` 时探到，均为既有缺口、非本次回归）：① `h.cb(3)`（struct 字段存函数值再调用）被 sema 当成方法调用，报 `LX0220`；② `v[0](4)`（Vec/数组元素是函数值再调用）落 codegen「超出 M3.4 覆盖范围」；③ `pick()(5)`（调用结果直接再调用）同样 codegen 不支持；④ 泛型函数作值 `let f = ident` 仍报 codegen 错误（需要从调用点反推类型实参）。验收：四种位置都按被调用值的 `fn(...)` 签名生成 `((ret(*)(void*,…))v.fn)(v.env, …)`；加 `tests/core/fn_value` 用例 | 中 | `crates/lx/src/sema.rs`、`codegen.rs` | 12-17 登记：动前先看 `call()` 里 `ExprKind::Field` / `ExprKind::Index` / 调用结果三条分支；`h.cb(3)` 要先把 sema 的「方法名解析失败」改成回落字段类型 |
-| P3 | **`let a = 1;;` 被静默接受**（12-16 复核 `6d39481` 发现）：双分号当空语句，与 `let a = 1; 2` 报 `LX0336` 口径不一致 | 小 | `crates/lx/src/parser.rs` | 先定口径：允许空语句（保持现状、写进教程）或报错；两者都可，但需在 DSL 稿 §12.1 与教程里写清 |
+| P1 | **顶层 `const` 引用未声明变量**（12-17 修空语句时探到，既有缺口、非本次回归）：`const K: i32 = 1` + `println(K)` 生成的 C 里读 `v_K`，变量从没声明 → `use of undeclared identifier 'v_K'`，cc 失败。`lx check` 能过，`lx build`/`lx run` 挂在 cc。验收：`lx run` 打印 `1`；补 `tests/core/const_top.lx` 与 codegen 断言（常量按值内联或发 `static const`，两条路都对）；跑通 docs 里所有用顶层 `const` 的块 | 小 | `crates/lx/src/codegen.rs`、`crates/lx/src/sema.rs` | 12-17 登记：先在 codegen 里找顶层 item 的常量发射分支（`Item::Const`），确认是「引用了不存在的局部变量」还是「常量根本没发射」；`lx check` 绿不代表能编，必须跑 `lx run` |
 | P3 | `cargo test -p lx` 根治提速（缓解已做，见已完成表 `scripts/test-fast.sh`：本机 24s→约 8s）：剩下的大头是每次 `lx run` 都把约 4000 行重复运行时编进生成的 C 再 `cc`。根治=把运行时预编译成静态库、每次只编用户代码，是 codegen 发射结构重构，需先出设计稿，别在门禁脚本层继续堆优化。验收：标准 `cargo test -p lx` 本身降到 10s 内（不靠快轮脚本） | 大 | `crates/lx/src/codegen.rs`、`crates/lx/src/main.rs` | 12-16 诊断：单次 cc 只 124ms，48 套件串行启动是表层瓶颈、运行时重复编译是根；快轮脚本+O0 已把快轮压到 8s，根治静态库才是标准路径的终解 |
 | P2 | trait 能力有限：无 `dyn Trait`、无 trait 继承（关联类型 v0.74 落地、默认方法体与默认体 `Self::Item` 回落 v0.75 落地、关联类型默认绑定回落与 `: Copy` 界限 v0.77 落地，见已完成表；教程 12.traits.md:105、18.runtime.md:69；SPEC D-05 明确 v0 不做 trait object） | 大 | `crates/lx/src/sema.rs`、`codegen.rs`、`docs/design/SPEC-CORE.md` | 12-13 全局差距盘点新增；设计先行：单态化下 `dyn Trait` 要引入 vtable 与胖指针，是 P3 级改造；trait 继承（`trait A: B`）要叠约束解析与方法回收。关联类型剩余缺口：`Ord`/`Eq` 等非 Copy 界限暂只记录、不强制校验 |
 | P3 | 去掉 `match` 的 `__extension__ ({ … })`：MSVC / `-pedantic-errors` 会拒 | 大 | parser/sema/codegen | 要引 MIR 或临时变量提升；和「类型转换表」一起做才划算 |
