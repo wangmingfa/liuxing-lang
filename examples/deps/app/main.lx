@@ -1,9 +1,20 @@
 // 依赖用法：首段是 `lx.toml [deps]` 里的别名，不带 `@`（`@` 只指自己的包）
 use json::parse;
+use json::stringify;
 use json::util::twice as two;
 
 fn main() {
-    println(parse("42"))            // 42 的两个字节 × 2 = 4
+    let doc = parse("{\"n\": 21, \"name\": \"lx\"}").unwrap_or(core::json::Json::Null)
+    println(stringify(&doc))        // {"n":21,"name":"lx"}
+    match doc.get("n") {
+        Option::Some(v) => {
+            match v.as_i64() {
+                Option::Some(x) => println(two(x as i32)),   // 42
+                Option::None => println("n 不是整数")
+            }
+        },
+        Option::None => println("缺少 n")
+    }
     println(two(5))                 // 10
     println(json::util::twice(7))   // 14
     println(json::loud("lx"))       // 依赖的依赖（json → text）：lx → LX

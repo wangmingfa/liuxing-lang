@@ -68,6 +68,9 @@ impl ConstInits {
                         out.push(p.join("::"));
                     }
                 }
+                if floor > 0 && matches!(head.as_str(), "core" | "Result" | "Option") {
+                    out.push(join(segs));
+                }
                 out
             }
         }

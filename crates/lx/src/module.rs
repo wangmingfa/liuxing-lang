@@ -668,9 +668,13 @@ fn scan_dep_refs(src: &str, deps: &BTreeMap<String, bool>) -> Vec<(String, Vec<S
             }
         }
         let alias = segs[0].clone();
-        let rest: Vec<String> = segs[1..].to_vec();
-        if !out.iter().any(|(a, r)| *a == alias && *r == rest) {
-            out.push((alias, rest));
+        // 与包内 `@` 扫描一致：路径逐段前缀都要尝试加载，否则 `json::util::twice`
+        // 整段当作文件路径去找 `util/twice.lx`，依赖的子模块 `util.lx` 就永远加载不到。
+        for k in 1..=segs.len() {
+            let rest: Vec<String> = segs[1..k].to_vec();
+            if !out.iter().any(|(a, r)| *a == alias && *r == rest) {
+                out.push((alias.clone(), rest));
+            }
         }
         i = j.max(i + 1);
     }
@@ -942,6 +946,26 @@ mod tests {
         assert!(out.contains("mod json {"), "依赖应包成 mod json：{out}");
         assert!(out.contains("// # /p/json/lib.lx"), "{out}");
         assert!(out.contains("mod util {"), "{out}");
+        assert!(out.contains("// # /p/json/util.lx"), "{out}");
+    }
+
+    #[test]
+    fn loads_dep_submodule_referenced_only_by_entry() {
+        // 依赖的 lib.lx 自己没提 `@util`，入口包直接 `use json::util::twice`：
+        // 扫描依赖路径时要逐段前缀尝试，util.lx 才会被加载。
+        let res = map(&[
+            ("/p/json/lib.lx", "pub fn parse(): i32 { 1 }\n"),
+            ("/p/json/util.lx", "pub fn twice(x: i32): i32 { x * 2 }\n"),
+        ]);
+        let g = crate::manifest::graph_of("/p", &[("json", "/p/json")]);
+        let (out, _sm) = expand_file_with(
+            "use json::util::twice;\nfn main() { println(twice(1)) }\n",
+            "/p/main.lx",
+            &res,
+            &g,
+        )
+        .unwrap();
+        assert!(out.contains("mod util {"), "依赖子模块应加载：{out}");
         assert!(out.contains("// # /p/json/util.lx"), "{out}");
     }
 

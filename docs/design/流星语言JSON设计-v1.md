@@ -337,5 +337,5 @@ API：
 - `is` 模式表达式：`tests/core/is_pattern.lx` + `core_std::core_is_pattern_expectation`（Json 绑定/守卫/枚举/独立 bool/负向 LX1010），`examples/is_pattern.lx` 演示。
 - `#[derive(Json)]`：`tests/core/json_derive.lx` + `core_std::core_json_derive_expectation`（结构体/枚举/可选/容器/嵌套/跨模块/错误路径），`crates/lx/tests/derive.rs` 覆盖 `LX0311` 负向（不支持字段/泛型/元组结构体），`examples/json_derive.lx` 演示。
 - `JsonStream`：`tests/core/json_stream.lx` + `core_std::core_json_stream_expectation` 覆盖逐字节/多步长分块、跨块字符串键与代理对/数字/字面量、错误粘性、尾随内容与深度 128/129，`examples/json_stream.lx` 演示。
-- 后续可选：`examples/deps/json` 改调用 `core::json`；SAX 风格事件流（本阶段不做）。
+- 后续可选：SAX 风格事件流（本阶段不做）。
 - JSON 构造字面量：`tests/core/json_literal.lx`（对象/数组/标量/空对象/重复键/转义/数字保真/`&{...}`/调用/返回/字段/枚举载荷/多行尾随逗号）与 `core_json_literal_match_expectation` 精确比对输出，并覆盖 `LX0337`/`LX0338` 负向诊断；`examples/json_literal.lx` 为可直接运行的演示。后续可选：Tree-sitter 语法高亮适配、JSON 模式匹配。

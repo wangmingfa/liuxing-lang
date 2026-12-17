@@ -1,7 +1,12 @@
 // 依赖包的根模块（`lib.lx`）：`json::parse` 就是这里；`@` 指 json 自己的根。
-// 它可以引用自己声明的依赖 `text`（落在 `json::text::…`），入口包则不行。
-pub fn parse(s: str): i32 {
-    @util::twice(s.len() as i32)
+// 解析/序列化委托给预置模块 `core::json`，并保留包内 util 子模块与依赖 text
+// （`json::loud` 走 `text::shout` → `text::upper::up`）演示多层依赖。
+pub fn parse(s: str): Result<core::json::Json, core::json::JsonError> {
+    return core::json::parse(s)
+}
+
+pub fn stringify(v: &core::json::Json): str {
+    return core::json::stringify(v)
 }
 
 pub fn loud(s: str): str {

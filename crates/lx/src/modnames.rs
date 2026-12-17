@@ -293,6 +293,9 @@ impl Renamer {
                     v.extend_from_slice(segs);
                     out.push(v.join("::"));
                 }
+                if floor > 0 && matches!(head.as_str(), "core" | "Result" | "Option") {
+                    out.push(segs.join("::"));
+                }
                 out
             }
         }
@@ -330,6 +333,9 @@ impl Renamer {
                     return Some(k.clone());
                 }
             }
+        }
+        if floor > 0 && matches!(name, "Result" | "Option") && self.is_item(name) {
+            return Some(name.to_string());
         }
         None
     }

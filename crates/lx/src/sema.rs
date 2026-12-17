@@ -1363,6 +1363,11 @@ impl Checker {
                     v.extend_from_slice(segs);
                     out.push(v.join("::"));
                 }
+                // `core` 是全局预置模块，`Result`/`Option` 是根级预置 enum：
+                // 依赖包里的裸路径按包边界截断后，仍要能回落到全局根。
+                if floor > 0 && matches!(head.as_str(), "core" | "Result" | "Option") {
+                    out.push(segs.join("::"));
+                }
                 out
             }
         }
@@ -1378,6 +1383,9 @@ impl Checker {
         }
         if let Some(p) = self.use_bindings.get(name) {
             out.push(p.join("::"));
+        }
+        if self.pkg_root_len() > 0 && matches!(name, "Result" | "Option") {
+            out.push(name.to_string());
         }
         out
     }
@@ -14424,6 +14432,14 @@ mod tests {
         prog.pkg_deps = deps.iter().map(|d| d.to_string()).collect();
         prog.pkg_prefixes = prog.pkg_deps.clone();
         check(&prog).into_iter().map(|d| d.code).collect()
+    }
+
+    /// 依赖包（模块路径以依赖别名为前缀）里仍能解析根级预置类型 `Result`/`Option`
+    /// 与全局 `core::*` 路径：不能因为包边界把候选键截断在依赖前缀里。
+    #[test]
+    fn dep_package_resolves_prelude_and_core_paths() {
+        let src = "mod core {\n    mod demo {\n        pub fn make(): i32 { return 1 }\n    }\n}\nfn main() {\n    match json::f() {\n        Result::Ok(x) => println(x),\n        Result::Err(_) => println(0)\n    }\n}\nmod json {\n    pub fn f(): Result<i32, str> {\n        let x = core::demo::make()\n        return Result::Ok(x)\n    }\n}\n";
+        assert_eq!(codes_with_deps(src, &["json"]), Vec::<&'static str>::new());
     }
 
     // ---- S13：可变迭代器（`Vec::iter_mut` / `&mut [T]::iter_mut`）----
