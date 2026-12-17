@@ -81,12 +81,13 @@ lx — Liuxing 编译器（流星）
   lx <子命令> [参数...]
 
 子命令：
-  check <文件>... [-j N] [--dump-ast] [--syntax-only] [--verify-output]
+  check <文件>... [-j N] [--verbose] [--dump-ast] [--syntax-only] [--verify-output]
         只做词法/语法/语义检查，不生成代码。
         文件可以是 .lx，也可以是 .md（抽取其中所有 ```lx 代码块逐块检查）
         .lx 里的 `mod NAME;` 会自动去磁盘加载 NAME.lx / NAME/mod.lx（只给入口文件即可）
         -j N             多文件检查并行度，默认 CPU 核数；`-j 1` 串行
                          （.lx 按文件并行、.md 按块并行、多个 .md 依次处理）
+        --verbose, -v    打印每个文件/代码块的通过、跳过明细（默认只显示告警、错误和汇总）
         --dump-ast       额外打印 AST
         --syntax-only    只跑词法+语法，跳过语义
         --verify-output  仅对 .md：把每块真正跑一遍，核对行尾的 `// 输出` 注释
@@ -258,21 +259,42 @@ fn is_test_file(path: &str) -> bool {
     stem.ends_with("_test") || stem.ends_with("_wbtest")
 }
 
+/// 单个文件的检查统计，用于末尾汇总（`-j 1` 与并行版都必须一致）。
+#[derive(Default, Clone, Copy)]
+pub(crate) struct CheckStats {
+    pub(crate) is_md: bool,
+    /// `.lx` 诊断里的 error 数；Markdown 按失败/输出不符的块数计。
+    pub(crate) errors: usize,
+    /// `.lx` 诊断里的 warning 数（告警不阻断检查）。
+    pub(crate) warnings: usize,
+    pub(crate) blocks_pass: usize,
+    pub(crate) blocks_skip: usize,
+    pub(crate) blocks_fail: usize,
+    pub(crate) blocks_mismatch: usize,
+    pub(crate) blocks_unsupported: usize,
+}
+
 /// 单个文件的检查输出缓冲：按发生顺序记下 stdout/stderr 片段，最后由 `check`
 /// 按命令行文件顺序统一回放——并行时不会跨文件交错，`-j 1` 与并行版逐字节一致。
+/// `verbose_only` 片段是「检查通过 / 跳过」明细，默认不打印，`--verbose` 才回放。
 #[derive(Default)]
 pub(crate) struct CheckBuf {
-    chunks: Vec<(bool, String)>,
+    chunks: Vec<(bool, bool, String)>,
     rc: u8,
+    pub(crate) stats: CheckStats,
 }
 
 impl CheckBuf {
+    fn push(&mut self, is_err: bool, verbose_only: bool, text: String) {
+        self.chunks.push((is_err, verbose_only, text));
+    }
+
     pub(crate) fn out(&mut self, s: impl Into<String>) {
-        self.chunks.push((false, s.into()));
+        self.push(false, false, s.into());
     }
 
     pub(crate) fn err(&mut self, s: impl Into<String>) {
-        self.chunks.push((true, s.into()));
+        self.push(true, false, s.into());
     }
 
     pub(crate) fn outln(&mut self, s: impl AsRef<str>) {
@@ -283,6 +305,11 @@ impl CheckBuf {
         self.err(format!("{}\n", s.as_ref()));
     }
 
+    /// 只有 `--verbose` 才打印的成功/跳过行（默认交给汇总统计）。
+    pub(crate) fn voutln(&mut self, s: impl AsRef<str>) {
+        self.push(false, true, format!("{}\n", s.as_ref()));
+    }
+
     pub(crate) fn set_rc(&mut self, rc: u8) {
         self.rc = rc;
     }
@@ -291,8 +318,11 @@ impl CheckBuf {
         self.rc
     }
 
-    fn emit(&self) {
-        for (is_err, text) in &self.chunks {
+    fn emit(&self, verbose: bool) {
+        for (is_err, verbose_only, text) in &self.chunks {
+            if *verbose_only && !verbose {
+                continue;
+            }
             if *is_err {
                 eprint!("{text}");
             } else {
@@ -302,7 +332,97 @@ impl CheckBuf {
     }
 }
 
+fn check_paint(color: bool, code: &str, s: &str) -> String {
+    if color {
+        format!("\x1b[{code}m{s}\x1b[0m")
+    } else {
+        s.to_string()
+    }
+}
+
+fn check_summary_counts(
+    color: bool,
+    failed: usize,
+    mismatch: usize,
+    passed: usize,
+    skipped: usize,
+    total: usize,
+) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if failed > 0 {
+        parts.push(check_paint(color, "31", &format!("{failed} failed")));
+    }
+    if mismatch > 0 {
+        parts.push(check_paint(color, "31", &format!("{mismatch} mismatch")));
+    }
+    if passed > 0 || (failed == 0 && mismatch == 0 && skipped == 0) {
+        parts.push(check_paint(color, "32", &format!("{passed} passed")));
+    }
+    if skipped > 0 {
+        parts.push(check_paint(color, "33", &format!("{skipped} skipped")));
+    }
+    format!("{} ({total})", parts.join(" | "))
+}
+
+/// `lx check` 末尾的汇总（默认输出；`--verbose` 也保留）。
+fn print_check_summary(
+    files_passed: usize,
+    files_failed: usize,
+    md_seen: bool,
+    blocks_pass: usize,
+    blocks_skip: usize,
+    blocks_fail: usize,
+    blocks_mismatch: usize,
+    warnings: usize,
+    errors: usize,
+    elapsed: Duration,
+) {
+    let stdout_tty = std::io::stdout().is_terminal();
+    let color = diagnostics::ansi_allowed(stdout_tty);
+    let files_total = files_passed + files_failed;
+    let mut lines = Vec::new();
+    lines.push(format!(
+        " Check  Files  {}",
+        check_summary_counts(color, files_failed, 0, files_passed, 0, files_total)
+    ));
+    if md_seen {
+        let total = blocks_pass + blocks_skip + blocks_fail + blocks_mismatch;
+        if total > 0 {
+            lines.push(format!(
+                "        Blocks  {}",
+                check_summary_counts(
+                    color,
+                    blocks_fail,
+                    blocks_mismatch,
+                    blocks_pass,
+                    blocks_skip,
+                    total
+                )
+            ));
+        }
+    }
+    if warnings > 0 {
+        lines.push(format!(
+            "        Warnings  {}",
+            check_paint(color, "33", &warnings.to_string())
+        ));
+    }
+    if errors > 0 {
+        lines.push(format!(
+            "        Errors  {}",
+            check_paint(color, "31", &errors.to_string())
+        ));
+    }
+    // 耗时随调度波动；只在交互终端显示，管道里保持串行/并行输出逐字节一致。
+    if stdout_tty {
+        lines.push(format!("   Duration  {:.2}s", elapsed.as_secs_f64()));
+    }
+    println!("{}", lines.join("\n"));
+}
+
 fn check(args: &[String]) -> u8 {
+    let started = Instant::now();
+    let mut verbose = false;
     let mut dump = false;
     let mut syntax_only = false;
     let mut verify = false;
@@ -311,6 +431,7 @@ fn check(args: &[String]) -> u8 {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--verbose" | "-v" => verbose = true,
             "--dump-ast" | "--dump" => dump = true,
             "--syntax-only" => syntax_only = true,
             "--verify-output" | "--verify" => verify = true,
@@ -382,10 +503,43 @@ fn check(args: &[String]) -> u8 {
     }
 
     let mut rc = 0u8;
+    let mut files_passed = 0usize;
+    let mut files_failed = 0usize;
+    let mut md_seen = false;
+    let (mut blocks_pass, mut blocks_skip, mut blocks_fail, mut blocks_mismatch) = (0, 0, 0, 0);
+    let (mut warnings, mut errors) = (0, 0);
     for buf in results.into_iter().flatten() {
-        buf.emit();
-        rc = rc.max(buf.rc());
+        buf.emit(verbose);
+        let frc = buf.rc();
+        rc = rc.max(frc);
+        if frc == 0 {
+            files_passed += 1;
+        } else {
+            files_failed += 1;
+        }
+        let st = buf.stats;
+        warnings += st.warnings;
+        errors += st.errors;
+        if st.is_md {
+            md_seen = true;
+            blocks_pass += st.blocks_pass;
+            blocks_skip += st.blocks_skip;
+            blocks_fail += st.blocks_fail;
+            blocks_mismatch += st.blocks_mismatch;
+        }
     }
+    print_check_summary(
+        files_passed,
+        files_failed,
+        md_seen,
+        blocks_pass,
+        blocks_skip,
+        blocks_fail,
+        blocks_mismatch,
+        warnings,
+        errors,
+        started.elapsed(),
+    );
     rc
 }
 
@@ -460,6 +614,7 @@ fn check_file(path: &str, dump: bool, syntax_only: bool, verify: bool, md_jobs: 
         Ok(s) => s,
         Err(e) => {
             buf.errln(format!("error: 无法读取 `{path}`: {e}"));
+            buf.stats.errors = 1;
             buf.set_rc(2);
             return buf;
         }
@@ -475,6 +630,7 @@ fn check_file(path: &str, dump: bool, syntax_only: bool, verify: bool, md_jobs: 
         Ok(m) => m,
         Err(msg) => {
             buf.err(msg);
+            buf.stats.errors = 1;
             buf.set_rc(2);
             return buf;
         }
@@ -484,6 +640,7 @@ fn check_file(path: &str, dump: bool, syntax_only: bool, verify: bool, md_jobs: 
         Err(e) => {
             let d = diagnostics::Diag::new(e.code, e.msg, e.span);
             buf.errln(diagnostics::render_terminal(&e.path, &e.src, &d));
+            buf.stats.errors = 1;
             buf.set_rc(1);
             return buf;
         }
@@ -513,6 +670,8 @@ fn check_file(path: &str, dump: bool, syntax_only: bool, verify: bool, md_jobs: 
     // §6.7：`W` 前缀告警只提示，不阻断构建
     let errors = diagnostics::error_count(&diags);
     let warnings = diags.len() - errors;
+    buf.stats.errors = errors;
+    buf.stats.warnings = warnings;
     if errors == 0 {
         let stage = if syntax_only {
             "词法与语法"
@@ -524,7 +683,7 @@ fn check_file(path: &str, dump: bool, syntax_only: bool, verify: bool, md_jobs: 
         } else {
             String::new()
         };
-        buf.outln(format!(
+        buf.voutln(format!(
             "{}: {stage}检查通过（{} 个记号{}）",
             path,
             tokens.len(),

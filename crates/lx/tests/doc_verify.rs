@@ -43,7 +43,12 @@ fn panicking_block_fails_the_gate() {
 fn should_panic_block_passes_when_it_panics() {
     let body = PANICS.replacen("```lx\n", "```lx should-panic\n", 1);
     let path = write_md("should-panic", &body);
-    let out = run_lx(&["check", path.to_str().unwrap(), "--verify-output"]);
+    let out = run_lx(&[
+        "check",
+        path.to_str().unwrap(),
+        "--verify-output",
+        "--verbose",
+    ]);
     let _ = std::fs::remove_file(&path);
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(0), "stdout = {stdout}");
@@ -102,10 +107,10 @@ fn run_lx_jobs(jobs: &str, args: &[&str]) -> std::process::Output {
 #[test]
 fn parallel_check_matches_serial_byte_for_byte() {
     let path = write_md("parallel", MIXED);
-    let args = ["check", path.to_str().unwrap(), "--verify-output"];
+    let p = path.to_str().unwrap();
+    let args = ["check", p, "--verify-output"];
     let serial = run_lx_jobs("1", &args);
     let parallel = run_lx_jobs("4", &args);
-    let _ = std::fs::remove_file(&path);
 
     assert_eq!(
         serial.status.code(),
@@ -120,13 +125,28 @@ fn parallel_check_matches_serial_byte_for_byte() {
         serial.stderr, parallel.stderr,
         "stderr 必须与串行逐字节一致"
     );
-    // 混排用例本身要真的踩到「输出不符」分支，否则这个测试是空的
+    // 乱序用例默认只显示失败块与汇总：输出不符要保留，通过/跳过交给汇总。
+    let default_out = String::from_utf8_lossy(&serial.stdout);
+    assert!(default_out.contains("输出与注释不符"), "{default_out}");
     assert!(
-        String::from_utf8_lossy(&serial.stdout).contains("输出与注释不符"),
-        "用例应含一处输出不符"
+        !default_out.contains("跳过（标记 no-run）"),
+        "{default_out}"
     );
     assert!(
-        String::from_utf8_lossy(&serial.stdout).contains("跳过"),
-        "用例应含一处跳过"
+        default_out.contains("        Blocks  1 mismatch | 3 passed | 1 skipped (5)"),
+        "{default_out}"
     );
+
+    // --verbose 时明细与汇总都在，且串行/并行仍逐字节一致。
+    let vargs = ["check", p, "--verify-output", "--verbose"];
+    let vserial = run_lx_jobs("1", &vargs);
+    let vparallel = run_lx_jobs("4", &vargs);
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(vserial.status.code(), Some(1));
+    assert_eq!(vserial.stdout, vparallel.stdout);
+    assert_eq!(vserial.stderr, vparallel.stderr);
+    let verbose_out = String::from_utf8_lossy(&vserial.stdout);
+    assert!(verbose_out.contains("输出与注释不符"), "{verbose_out}");
+    assert!(verbose_out.contains("跳过（标记 no-run）"), "{verbose_out}");
+    assert!(verbose_out.contains("通过（"), "{verbose_out}");
 }

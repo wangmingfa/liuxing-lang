@@ -79,12 +79,40 @@ fn serial_and_parallel_output_are_byte_identical() {
     same(&serial, &parallel);
     same(&serial, &default);
 
-    // stdout 按命令行文件顺序回放
+    // 默认只留告警/错误与末尾汇总，不打印逐文件成功日志。
     let out = String::from_utf8_lossy(&serial.stdout);
-    let a = out.find("a_ok.lx").unwrap();
-    let b = out.find("b_warn.lx").unwrap();
-    let e = out.find("e_ok.lx").unwrap();
-    assert!(a < b && b < e, "stdout 顺序不对：\n{out}");
+    assert!(!out.contains("检查通过"), "默认不应有成功日志：\n{out}");
+    assert!(!out.contains("a_ok.lx"), "默认不应列成功文件：\n{out}");
+    assert!(
+        out.contains(" Check  Files  2 failed | 3 passed (5)"),
+        "{out}"
+    );
+    assert!(out.contains("        Warnings  1"), "{out}");
+    assert!(out.contains("        Errors  2"), "{out}");
+
+    // --verbose 恢复逐文件明细，且 stdout 按命令行文件顺序回放
+    let mut v1: Vec<String> = vec!["check".into(), "--verbose".into(), "-j".into(), "1".into()];
+    v1.extend(files.iter().cloned());
+    let v4: Vec<String> = {
+        let mut v = v1.clone();
+        v[3] = "4".into();
+        v
+    };
+    let v1_args: Vec<&str> = v1.iter().map(String::as_str).collect();
+    let v4_args: Vec<&str> = v4.iter().map(String::as_str).collect();
+    let vserial = run(&v1_args, None);
+    let vparallel = run(&v4_args, None);
+    same(&vserial, &vparallel);
+    let vout = String::from_utf8_lossy(&vserial.stdout);
+    let a = vout.find("a_ok.lx").unwrap();
+    let b = vout.find("b_warn.lx").unwrap();
+    let e = vout.find("e_ok.lx").unwrap();
+    assert!(a < b && b < e, "verbose stdout 顺序不对：\n{vout}");
+    assert!(vout.contains("a_ok.lx: 词法、语法与语义检查通过"), "{vout}");
+    assert!(
+        vout.contains(" Check  Files  2 failed | 3 passed (5)"),
+        "{vout}"
+    );
     // 并行与串行 stderr 里诊断都包含各文件的错误/告警
     let err = String::from_utf8_lossy(&parallel.stderr);
     assert!(err.contains("W0111"), "{err}");
@@ -141,6 +169,7 @@ fn mixed_lx_and_markdown_keep_command_line_order() {
             "check",
             "-j",
             "4",
+            "--verbose",
             "--verify-output",
             a.to_str().unwrap(),
             b.to_str().unwrap(),
@@ -155,6 +184,27 @@ fn mixed_lx_and_markdown_keep_command_line_order() {
     let pb = stdout.find("b.md:").unwrap();
     let pc = stdout.find("c.lx:").unwrap();
     assert!(pa < pb && pb < pc, "输出顺序不对：\n{stdout}");
+    assert!(stdout.contains(" Block  Files  3 passed (3)") == false);
+    assert!(stdout.contains(" Check  Files  3 passed (3)"), "{stdout}");
+    assert!(stdout.contains("        Blocks  1 passed (1)"), "{stdout}");
+
+    // 默认模式只打汇总（不打印 a.lx/b.md/c.lx 明细）
+    let quiet = run(
+        &[
+            "check",
+            "-j",
+            "4",
+            "--verify-output",
+            a.to_str().unwrap(),
+            b.to_str().unwrap(),
+            c.to_str().unwrap(),
+        ],
+        None,
+    );
+    let qout = String::from_utf8_lossy(&quiet.stdout);
+    assert!(quiet.status.success(), "{qout}");
+    assert!(!qout.contains("检查通过"), "{qout}");
+    assert!(qout.contains(" Check  Files  3 passed (3)"), "{qout}");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

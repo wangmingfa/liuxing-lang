@@ -11,7 +11,7 @@
 - 诊断（`LX0xxx`）、悬停签名、跳转定义、文档大纲（顶层 + 子符号）
 - 命令面板 `Liuxing: 重启语言服务器`
 
-语言服务器能力与限制和 `lx lsp` 完全一致。跳转定义支持跨文件：限定路径（`@shape::poly::name()`）、`use` 后的裸名（`use @lib::fib;` 之后写 `fib(10)`）、`use` 行上的任意段、依赖别名（`use libpkg::hi;` 按 `lx.toml [deps]` 与依赖的 `[lib] path` 定位）。包根按最近的 `lx.toml` 算，`@`/`self::`/`super::` 相对包根解析；inline `mod` 仍在本文件内解析。
+语言服务器能力与限制和 `lx lsp` 完全一致。跳转定义支持跨文件：限定路径（`@shape::poly::name()`）、`use` 后的裸名（`use @lib::fib;` 之后写 `fib(10)`）、`use` 行上的任意段、依赖别名（`use libpkg::hi;` 按 `lx.toml [deps]` 与依赖的 `[lib] path` 定位）、标准库（`core::json::Json` 与 `'a'.is_ascii()` 这类内建方法调用跳进 `core/<模块>.lx` 源码；`LX_CORE_DIR` 可覆盖标准库目录）。包根按最近的 `lx.toml` 算，`@`/`self::`/`super::` 相对包根解析；inline `mod` 仍在本文件内解析。
 
 ## 本地安装
 

@@ -1006,6 +1006,9 @@ pub struct Server {
     resolver: Box<dyn Resolver>,
     /// 编辑器打开的工作区根路径（从 didOpen 的文件路径推导），用于兜底解析模块
     workspace_root: Option<String>,
+    /// 标准库源码根目录（`core/`）：`core::…` 路径与内建方法调用跳到这里。
+    /// None（安装版二进制且源码树不可达）时 core 跳转降级为「不跳」，其余功能不受影响
+    core_root: Option<String>,
     shutdown: bool,
 }
 
@@ -1020,6 +1023,7 @@ impl Server {
             docs: std::collections::HashMap::new(),
             resolver,
             workspace_root: None,
+            core_root: core_root_dir(),
             shutdown: false,
         }
     }
@@ -1268,7 +1272,7 @@ impl Server {
             return Reply::ok(Json::Null);
         };
         let off = byte_of_lsp(&doc.text, &doc.starts, line, col);
-        let Some(target) = self.resolve_target(&uri, off) else {
+        let Some(target) = self.resolve_targets(&uri, off).into_iter().next() else {
             return Reply::ok(Json::Null);
         };
         let text = format!("```lx\n{}\n```", target.detail);
@@ -1313,23 +1317,31 @@ impl Server {
             return Reply::ok(Json::Null);
         };
         let off = byte_of_lsp(&doc.text, &doc.starts, line, col);
-        let Some(target) = self.resolve_target(&uri, off) else {
+        // 一处光标可能命中多个目标（方法调用在标准库多文件里有同名实现），全部返回交给编辑器列清单
+        let targets = self.resolve_targets(&uri, off);
+        if targets.is_empty() {
             return Reply::ok(Json::Null);
-        };
-        // 跨文件用目标文档行表，同文件用请求文档行表
-        let target_starts;
-        let (src, starts) = match &target.text {
-            Some(t) => {
-                target_starts = line_starts(t);
-                (t.as_str(), target_starts.as_slice())
-            }
-            None => (doc.text.as_str(), doc.starts.as_slice()),
-        };
-        let mut r = range_json(src, starts, target.span);
-        if let Json::Obj(kv) = &mut r {
-            kv.insert(0, ("uri".to_string(), Json::str(target.uri)));
         }
-        Reply::ok(Json::Arr(vec![r]))
+        let arr: Vec<Json> = targets
+            .iter()
+            .map(|target| {
+                // 跨文件用目标文档行表，同文件用请求文档行表
+                let target_starts;
+                let (src, starts) = match &target.text {
+                    Some(t) => {
+                        target_starts = line_starts(t);
+                        (t.as_str(), target_starts.as_slice())
+                    }
+                    None => (doc.text.as_str(), doc.starts.as_slice()),
+                };
+                let mut r = range_json(src, starts, target.span);
+                if let Json::Obj(kv) = &mut r {
+                    kv.insert(0, ("uri".to_string(), Json::str(target.uri.clone())));
+                }
+                r
+            })
+            .collect();
+        Reply::ok(Json::Arr(arr))
     }
 
     fn on_document_symbol(&self, params: &Json) -> Reply {
@@ -1757,11 +1769,15 @@ struct Target {
 }
 
 impl Server {
-    /// 解析光标处的符号。优先当前文件（兼容 inline mod 与同文件符号），
-    /// 未命中且光标在限定路径上时，沿 `mod` 链跨文件查找。
-    fn resolve_target(&self, uri: &str, off: usize) -> Option<Target> {
-        let doc = self.docs.get(uri)?;
-        let path = uri_to_path(uri)?;
+    /// 解析光标处的符号，可能命中多处（方法调用在标准库多文件里有同名实现）。
+    /// 优先级：`use` 行 → 当前文件符号 → `use` 裸名 → 内建方法调用（core）→ 限定路径。
+    fn resolve_targets(&self, uri: &str, off: usize) -> Vec<Target> {
+        let Some(doc) = self.docs.get(uri) else {
+            return Vec::new();
+        };
+        let Some(path) = uri_to_path(uri) else {
+            return Vec::new();
+        };
         // 0) 光标在 `use` 语句上：直接跳到被导入的东西
         if let Some(imp) = doc
             .imports
@@ -1771,41 +1787,66 @@ impl Server {
             let upto = import_part_index(doc, imp, off) + 1;
             if upto >= 2 {
                 if let Some(t) = self.resolve_segs(&path, &imp.path[..upto]) {
-                    return Some(t);
+                    return vec![t];
                 }
             }
         }
         // 1) 当前文件：单个标识符命中符号表
         if let Some(name) = word_in(&doc.idents, off) {
             if let Some(sym) = Self::find_sym(doc, &name) {
-                return Some(Target {
+                return vec![Target {
                     uri: uri.to_string(),
                     text: None,
                     span: sym.name_span,
                     detail: sym.detail.clone(),
-                });
+                }];
             }
             // 1b) 裸名来自 `use`：跳到导入处定义的符号（跨文件）
             if let Some(imp) = doc.imports.iter().find(|i| i.name == name) {
                 if let Some(t) = self.resolve_segs(&path, &imp.path) {
-                    return Some(t);
+                    return vec![t];
                 }
+            }
+            // 1c) 方法调用（`recv.method(`）且本地未命中：兜底到标准库 impl 表
+            if method_call_name(doc, off).is_some() {
+                return self.core_method_targets(&name);
             }
         }
         // 2) 跨文件：光标落在限定路径 a::b::c 上，只解析到光标所在的那一段
-        let qp = qualified_path_at(&doc.paths, off)?;
-        let upto = part_index_at(doc, qp, off)
-            .map(|i| i + 1)
-            .unwrap_or(qp.parts.len());
-        if upto < 2 {
-            return None;
+        if let Some(qp) = qualified_path_at(&doc.paths, off) {
+            let upto = part_index_at(doc, qp, off)
+                .map(|i| i + 1)
+                .unwrap_or(qp.parts.len());
+            if upto >= 2 {
+                if let Some(t) = self.resolve_segs(&path, &qp.parts[..upto]) {
+                    return vec![t];
+                }
+            }
         }
-        self.resolve_segs(&path, &qp.parts[..upto])
+        Vec::new()
     }
 
-    /// 把一条路径（可能以 `@` / `self` / `super` / 依赖别名开头）解析到定义处。
+    /// 在标准库源码里找同名方法定义（`recv.method(...)` 本地未命中时的兜底）。
+    /// 遍历 `core/<name>.lx` 的全部符号（含 impl 内的方法），返回所有命中；
+    /// core 源码不可达（安装版二进制）时返回空。
+    fn core_method_targets(&self, name: &str) -> Vec<Target> {
+        let Some(root) = self.core_root.clone() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (fname, _) in crate::module::CORE_FILES {
+            let file = crate::paths::join(&root, &format!("{fname}.lx"));
+            let Some(text) = self.resolver.read(&file) else {
+                continue;
+            };
+            collect_named(&analyze(&text).syms, name, &file, &text, &mut out);
+        }
+        out
+    }
+
+    /// 把一条路径（可能以 `@` / `self` / `super` / 依赖别名 / `core` 开头）解析到定义处。
     fn resolve_segs(&self, from: &str, segs: &[String]) -> Option<Target> {
-        let (anchor, rest) = anchor_of(from, segs)?;
+        let (anchor, rest) = anchor_of(&self.core_root, from, segs)?;
         if rest.is_empty() {
             // 整个路径就是一个模块：依赖是库根文件，包内是空路径（不跳）
             return match &anchor {
@@ -1858,11 +1899,21 @@ enum Anchor {
 }
 
 /// 把 `segs` 拆成"锚点 + 包内剩余段"。
-fn anchor_of(from: &str, segs: &[String]) -> Option<(Anchor, Vec<String>)> {
+fn anchor_of(
+    core_root: &Option<String>,
+    from: &str,
+    segs: &[String],
+) -> Option<(Anchor, Vec<String>)> {
     let mut rest: Vec<String> = segs.to_vec();
     let first = rest.first()?.clone();
     let root = pkg_root_dir(from);
     let anchor = match first.as_str() {
+        // `core` 是编译器保留的标准库命名空间（用户定义自己的 core 报 LX0295），
+        // 解析到标准库源码目录，而不是包内恰好同名的目录
+        "core" if core_root.is_some() => {
+            rest.remove(0);
+            Anchor::Dir(core_root.clone().unwrap())
+        }
         "@" => {
             rest.remove(0);
             Anchor::Dir(root.clone())
@@ -1894,6 +1945,25 @@ fn anchor_of(from: &str, segs: &[String]) -> Option<(Anchor, Vec<String>)> {
         },
     };
     Some((anchor, rest))
+}
+
+/// 标准库源码根目录（`core/`）。编译期从 `CARGO_MANIFEST_DIR`（`crates/lx`）
+/// 推导 `<仓库根>/core`；`LX_CORE_DIR` 环境变量优先，供源码树外的安装版覆盖。
+/// 目录里连 `str.lx` 都没有就当作没有标准库源码——core 跳转降级为「不跳」，
+/// 其余 LSP 功能不受影响。
+fn core_root_dir() -> Option<String> {
+    if let Ok(p) = std::env::var("LX_CORE_DIR") {
+        if crate::paths::is_file(&crate::paths::join(&p, "str.lx")) {
+            return Some(p);
+        }
+    }
+    let manifest = option_env!("CARGO_MANIFEST_DIR")?;
+    let d = crate::paths::join(manifest, "../../../core");
+    if crate::paths::is_file(&crate::paths::join(&d, "str.lx")) {
+        Some(d)
+    } else {
+        None
+    }
 }
 
 /// 包根目录：从文件所在目录逐级上找 `lx.toml`；没有清单就当作单文件包。
@@ -1968,6 +2038,45 @@ fn find_chain(doc: &Doc, names: &[String]) -> Option<(Span, String)> {
     }
     let s = last?;
     Some((s.name_span, s.detail.clone()))
+}
+
+/// 在符号树里递归找 `name`，命中即收集（core 方法兜底用）。
+fn collect_named(syms: &[Symbol], name: &str, file: &str, text: &str, out: &mut Vec<Target>) {
+    for s in syms {
+        if s.name == name {
+            out.push(Target {
+                uri: path_to_uri(file),
+                text: Some(text.to_string()),
+                span: s.name_span,
+                detail: s.detail.clone(),
+            });
+        }
+        collect_named(&s.children, name, file, text, out);
+    }
+}
+
+/// 光标处是不是方法调用名（`recv.method(`）：标识符前紧跟 `.`、
+/// 其后紧跟 `(`。字段访问（`v.len`）与区间（`a..b`）都不算。
+fn method_call_name(doc: &Doc, off: usize) -> Option<String> {
+    let (name, sp) = doc
+        .idents
+        .iter()
+        .find(|(_, sp)| off >= sp.start && off < sp.end)
+        .or_else(|| {
+            doc.idents
+                .iter()
+                .find(|(_, sp)| off > sp.start && off <= sp.end)
+        })?
+        .clone();
+    let before = doc.text[..sp.start].trim_end_matches([' ', '\t']);
+    if !before.ends_with('.') || before.ends_with("..") {
+        return None;
+    }
+    let after = doc.text[sp.end..].trim_start_matches([' ', '\t']);
+    if !after.starts_with('(') {
+        return None;
+    }
+    Some(name)
 }
 
 fn pos_params(params: &Json) -> Option<(String, u32, u32)> {
@@ -2953,6 +3062,82 @@ mod tests {
         );
         assert_eq!(ln, 0);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// `core::…` 路径跳进标准库源码：`use` 行与类型标注都落进 core/<模块>.lx
+    #[test]
+    fn core_path_definition_jumps_into_stdlib() {
+        let mut files = std::collections::HashMap::new();
+        files.insert(
+            "/proj/core/json.lx".to_string(),
+            "pub struct Json {}\nimpl Json { pub fn null(): Json { Json {} } }\n".to_string(),
+        );
+        let src = "use core::json::Json;\nfn main() { let j: core::json::Json = Json::null(); }\n";
+        files.insert("/proj/main.lx".to_string(), src.to_string());
+        let mut srv = Server::with_resolver(Box::new(MemResolver(files)));
+        srv.core_root = Some("/proj/core".to_string());
+
+        let main = "file:///proj/main.lx";
+        open_at(&mut srv, main, src);
+        let starts = line_starts(src);
+        // use 行上的 core::json::Json：光标在末段 Json，跳 struct Json 的定义行
+        let (line, ch) = lsp_pos_of(src, &starts, src.find("::Json").unwrap() + 2);
+        let (target, ln) =
+            definition_loc(srv.handle(&pos_at(main, 1, "textDocument/definition", line, ch)));
+        assert_eq!(target, path_to_uri("/proj/core/json.lx"));
+        assert_eq!(ln, 0, "应落在 struct Json 定义行");
+        // 类型标注里的 core::json::Json：同样落进标准库
+        let (line, ch) = lsp_pos_of(src, &starts, src.rfind("::Json").unwrap() + 2);
+        let (target, ln) =
+            definition_loc(srv.handle(&pos_at(main, 2, "textDocument/definition", line, ch)));
+        assert_eq!(target, path_to_uri("/proj/core/json.lx"));
+        assert_eq!(ln, 0);
+    }
+
+    /// 内建方法调用 `'a'.shout()` 跳进 core/char.lx 的 impl 表；
+    /// 字段访问（`v.len`，后面不是 `(`）不兜底 core
+    #[test]
+    fn core_method_call_jumps_into_stdlib_impl() {
+        let mut files = std::collections::HashMap::new();
+        files.insert(
+            "/proj/core/char.lx".to_string(),
+            "impl char {\n    pub fn shout(self): str { \"hi\" }\n}\n".to_string(),
+        );
+        files.insert(
+            "/proj/main.lx".to_string(),
+            "fn main() { println('a'.shout()) }\n".to_string(),
+        );
+        files.insert(
+            "/proj/field.lx".to_string(),
+            "struct V { len: i32 }\nfn main() { let v = V { len: 1 }; let n = v.len; }\n"
+                .to_string(),
+        );
+        let mut srv = Server::with_resolver(Box::new(MemResolver(files)));
+        srv.core_root = Some("/proj/core".to_string());
+
+        let main = "file:///proj/main.lx";
+        let src = "fn main() { println('a'.shout()) }\n";
+        open_at(&mut srv, main, src);
+        let starts = line_starts(src);
+        let (line, ch) = lsp_pos_of(src, &starts, src.find("shout").unwrap());
+        let (target, ln) =
+            definition_loc(srv.handle(&pos_at(main, 1, "textDocument/definition", line, ch)));
+        assert_eq!(target, path_to_uri("/proj/core/char.lx"));
+        assert_eq!(ln, 1, "应落在 impl char 里的 fn shout（第 2 行）");
+
+        // 字段访问不是方法调用：definition 应回空
+        let field = "file:///proj/field.lx";
+        let fsrc = "struct V { len: i32 }\nfn main() { let v = V { len: 1 }; let n = v.len; }\n";
+        open_at(&mut srv, field, fsrc);
+        let fstarts = line_starts(fsrc);
+        let (line, ch) = lsp_pos_of(fsrc, &fstarts, fsrc.rfind("v.len").unwrap() + 2);
+        let rep = srv.handle(&pos_at(field, 2, "textDocument/definition", line, ch));
+        let is_empty = match rep.response {
+            Some(Json::Arr(v)) if v.is_empty() => true,
+            Some(Json::Null) => true,
+            _ => false,
+        };
+        assert!(is_empty, "字段访问不应跳 core，应回空结果");
     }
 
     #[test]

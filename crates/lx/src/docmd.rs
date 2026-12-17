@@ -361,13 +361,24 @@ fn check_block(b: &Block, path: &str, syntax_only: bool) -> Verdict {
 /// 大头是运行时），而块与块互不依赖，所以按 `parallel_map` 并行；但诊断顺序必须稳定
 /// （人和 CI 都按 `.md` 行号读），所以 worker 只写本地缓冲，回填时按索引保序。
 struct BlockOut {
-    out: Vec<String>,
+    /// `(verbose_only, line)`：通过/跳过行只在 `--verbose` 打印，失败行默认也打印。
+    out: Vec<(bool, String)>,
     err: Vec<String>,
     pass: usize,
     skip: usize,
     unsupported: usize,
     fail: usize,
     mismatch: usize,
+}
+
+impl BlockOut {
+    fn always(&mut self, line: String) {
+        self.out.push((false, line));
+    }
+
+    fn verbose(&mut self, line: String) {
+        self.out.push((true, line));
+    }
 }
 
 pub fn check_md(path: &str, src: &str, syntax_only: bool, verify: bool) -> crate::CheckBuf {
@@ -387,7 +398,8 @@ pub fn check_md_jobs(
     let blocks = extract(src);
     let lx: Vec<&Block> = blocks.iter().filter(|b| b.is_lx()).collect();
     if lx.is_empty() {
-        buf.outln(format!("{path}: 没有 ```lx 代码块"));
+        buf.stats.is_md = true;
+        buf.voutln(format!("{path}: 没有 ```lx 代码块"));
         return buf;
     }
 
@@ -397,8 +409,12 @@ pub fn check_md_jobs(
     let (mut pass, mut skip, mut unsupported, mut fail, mut mismatch) =
         (0usize, 0usize, 0usize, 0usize, 0usize);
     for o in &outs {
-        for l in &o.out {
-            buf.outln(l);
+        for (verbose_only, l) in &o.out {
+            if *verbose_only {
+                buf.voutln(l);
+            } else {
+                buf.outln(l);
+            }
         }
         for l in &o.err {
             buf.errln(l);
@@ -411,16 +427,26 @@ pub fn check_md_jobs(
     }
 
     if verify {
-        buf.outln(format!(
+        buf.voutln(format!(
             "{path}: {pass} 通过，{skip} 跳过，{unsupported} 未覆盖，{fail} 失败，{mismatch} 个输出不符（共 {} 个 lx 块）",
             lx.len()
         ));
     } else {
-        buf.outln(format!(
+        buf.voutln(format!(
             "{path}: {pass} 通过，{skip} 跳过，{fail} 失败（共 {} 个 lx 块）",
             lx.len()
         ));
     }
+    buf.stats = crate::CheckStats {
+        is_md: true,
+        errors: fail + mismatch,
+        warnings: 0,
+        blocks_pass: pass,
+        blocks_skip: skip,
+        blocks_fail: fail,
+        blocks_mismatch: mismatch,
+        blocks_unsupported: unsupported,
+    };
     buf.set_rc(if fail > 0 || mismatch > 0 { 1 } else { 0 });
     buf
 }
@@ -439,7 +465,7 @@ fn check_one(b: &Block, path: &str, i: usize, syntax_only: bool, verify: bool) -
     };
     if let Some(bad) = unknown_flag_error(b, path) {
         o.fail += 1;
-        o.out.push(format!("{path}:{}  失败", b.line));
+        o.always(format!("{path}:{}  失败", b.line));
         for l in bad {
             o.err.push(format!("{l}"));
         }
@@ -447,44 +473,41 @@ fn check_one(b: &Block, path: &str, i: usize, syntax_only: bool, verify: bool) -
     }
     if b.has_flag("no-run") {
         o.skip += 1;
-        o.out
-            .push(format!("{path}:{}  跳过（标记 no-run）", b.line));
+        o.verbose(format!("{path}:{}  跳过（标记 no-run）", b.line));
         return o;
     }
     match check_block(b, path, syntax_only) {
         Verdict::Pass(note) => {
             o.pass += 1;
             if !verify {
-                o.out.push(format!("{path}:{}  通过（{note}）", b.line));
+                o.verbose(format!("{path}:{}  通过（{note}）", b.line));
                 return o;
             }
             match verify_block(b, path, i) {
-                Verdict::Pass(v) => o
-                    .out
-                    .push(format!("{path}:{}  通过（{note}；输出校验：{v}）", b.line)),
-                Verdict::Skip(v) => o.out.push(format!(
+                Verdict::Pass(v) => {
+                    o.verbose(format!("{path}:{}  通过（{note}；输出校验：{v}）", b.line))
+                }
+                Verdict::Skip(v) => o.verbose(format!(
                     "{path}:{}  通过（{note}；输出未校验：{v}）",
                     b.line
                 )),
                 Verdict::Unsupported(v) => {
                     o.unsupported += 1;
-                    o.out.push(format!(
+                    o.verbose(format!(
                         "{path}:{}  通过（{note}；输出未校验：{v}）",
                         b.line
                     ))
                 }
                 Verdict::Fail(lines) => {
                     o.mismatch += 1;
-                    o.out
-                        .push(format!("{path}:{}  检查通过，但输出与注释不符", b.line));
+                    o.always(format!("{path}:{}  检查通过，但输出与注释不符", b.line));
                     for l in lines {
                         o.err.push(format!("{l}"));
                     }
                 }
                 Verdict::RunFail(lines) => {
                     o.fail += 1;
-                    o.out
-                        .push(format!("{path}:{}  失败（代码块没跑通）", b.line));
+                    o.always(format!("{path}:{}  失败（代码块没跑通）", b.line));
                     for l in lines {
                         o.err.push(format!("{l}"));
                     }
@@ -493,23 +516,22 @@ fn check_one(b: &Block, path: &str, i: usize, syntax_only: bool, verify: bool) -
         }
         Verdict::Skip(note) => {
             o.skip += 1;
-            o.out.push(format!("{path}:{}  跳过（{note}）", b.line));
+            o.verbose(format!("{path}:{}  跳过（{note}）", b.line));
         }
         Verdict::Unsupported(note) => {
             o.skip += 1;
-            o.out.push(format!("{path}:{}  跳过（{note}）", b.line));
+            o.verbose(format!("{path}:{}  跳过（{note}）", b.line));
         }
         Verdict::Fail(lines) => {
             o.fail += 1;
-            o.out.push(format!("{path}:{}  失败", b.line));
+            o.always(format!("{path}:{}  失败", b.line));
             for l in lines {
                 o.err.push(format!("{l}"));
             }
         }
         Verdict::RunFail(lines) => {
             o.fail += 1;
-            o.out
-                .push(format!("{path}:{}  失败（代码块没跑通）", b.line));
+            o.always(format!("{path}:{}  失败（代码块没跑通）", b.line));
             for l in lines {
                 o.err.push(format!("{l}"));
             }

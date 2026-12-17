@@ -44,7 +44,7 @@ ln -sfn "$PWD/extensions/vscode-lx" ~/.vscode/extensions/wmf.liuxing-lang-0.0.1
   - Zed：扩展自带 `Liuxing Icons` 图标主题（`icon_themes/lx-icons.json`），在 `zed: icon theme selector` 里选它即可
   - VSCode：走 `contributes.languages[].icon`（`icons/lx-dark.png` / `icons/lx-light.png`），凡是"语言图标"生效的图标主题（含默认 Seti）都会用它
 - 两者共用 `lx lsp`：实时诊断、悬停签名、分层文档符号；改子模块时父文件诊断会连带刷新
-- 跳转定义（`lx lsp`）覆盖四类：限定路径 `@shape::poly::name()`、`use` 后裸名 `fib(10)`、`use` 行上的每一段（模块段跳文件、末段跳符号）、依赖别名 `use libpkg::hi;`（按 `lx.toml [deps]` + 依赖自己的 `[lib] path` 定位）。包根 = 最近的 `lx.toml` 所在目录，`@`/`self::`/`super::` 相对它解析
+- 跳转定义（`lx lsp`）覆盖五类：限定路径 `@shape::poly::name()`、`use` 后裸名 `fib(10)`、`use` 行上的每一段（模块段跳文件、末段跳符号）、依赖别名 `use libpkg::hi;`（按 `lx.toml [deps]` + 依赖自己的 `[lib] path` 定位）、**标准库** `core::json::Json` 与内建方法调用 `'a'.is_ascii()`（跳进仓库 `core/<模块>.lx` 源码）。包根 = 最近的 `lx.toml` 所在目录，`@`/`self::`/`super::` 相对它解析；`core` 是编译器保留的命名空间（LX0295 禁止用户定义），固定解析到标准库源码目录。标准库目录按编译期 `CARGO_MANIFEST_DIR` 推导（`<仓库根>/core`），`LX_CORE_DIR` 环境变量可覆盖；源码树不可达的安装版二进制上 core 跳转降级为「不跳」，其余功能不受影响。方法调用命中标准库多文件同名实现时返回全部位置，编辑器列清单
 
 LSP 服务器是编译器自带的 `lx lsp` 子命令（Rust，复用词法/语法/语义分析，不再依赖 Python）。`lib.rs` 启动时按 PATH 里的 `lx` → 仓库根 `lx.sh` 的顺序定位；两者都找不到时直接报错，不会静默不启动。
 
@@ -82,7 +82,22 @@ cd .. && ./lx.sh fmt --check examples/*.lx                # 示例格式零差�
 
 ## 已知语法限制
 
-Tree-sitter 语法覆盖了当前语言全部构造（`examples/*.lx` 全部零 `ERROR`，`docs/` 里 210 个代码块中 209 个零 `ERROR`）。唯一剩下的缺口是**括号内跨行续写**：
+**Tree-sitter 语法落后于语言**（`tree-sitter-lx/grammar.js` 停在较早的语法面上）。
+实测（`tree-sitter parse examples/*.lx`）：199 个示例里 70 个带 `ERROR` 节点（共 431 个），
+`tree-sitter test` 的 25 条语料全绿是因为语料没跟上。编译器已支持、grammar 缺失的构造：
+
+- `@` 开头的模块路径（`@a::f()`、`@core::json::Json`）——`path` 规则只认 `Ident (:: Ident)*`
+- 属性：`#[test]`、`#[derive(…)]`、`#[ffi(…)]`、`#[should_panic]`、`#[ignore]`、`#[snapshot]`
+- `extern fn`（FFI 声明）、`async fn`、`.await`（`async` 会落成游离表达式语句）
+- `type Name = …` 类型别名、结构体函数式更新 `..base`、`T?` Option 后缀类型
+- 形参的命名参数标记 `gap~: i32`（grammar 只认实参侧的 `~`）、顶层项之间的 `;` 分隔
+
+TextMate 语法（VSCode）是正则高亮，关键词面覆盖尚可（`async`/`await`/`or`/`catch`/`errdefer` 都在），
+但属性与上面这些结构性构造同样没有专门高亮。修法：扩 `grammar.js`（`path` 收 `@` 前缀、
+加 `attribute`/`extern_fn`/`async_fn`/`await`/`type_alias`/`struct_update`/`option_suffix` 规则）→
+`tree-sitter generate` → 跑 wasm 脚本 → 补语料到 100%，顺带把 README 这节删掉。
+
+另一个独立缺口是**括号内跨行续写**：
 
 ```lx
 let total = (1

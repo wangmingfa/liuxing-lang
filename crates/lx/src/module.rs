@@ -200,7 +200,7 @@ pub struct ExtraPart {
 /// 为什么要无条件加载：`impl` 是全局扩展，不是「用到才引入」的普通项。
 /// 如果按引用加载，没人写 `@core::str` 就不会编译 core，`s.chars()` 只能落回内建。
 /// 新增文件在这里加一行即可（`include_str!` 会让 cargo 跟踪改动）。
-const CORE_FILES: &[(&str, &str)] = &[
+pub const CORE_FILES: &[(&str, &str)] = &[
     ("str", include_str!("../../../core/str.lx")),
     ("vec", include_str!("../../../core/vec.lx")),
     ("char", include_str!("../../../core/char.lx")),
