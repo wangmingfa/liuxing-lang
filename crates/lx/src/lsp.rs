@@ -568,11 +568,30 @@ fn collect_uses(items: &[crate::ast::Item], out: &mut Vec<Import>) {
 /// 展开失败（找不到模块/循环引用）时，`ModuleError` 的 span 本就是相对当前
 /// 文件原文的，直接转成一条诊断报在当前文件即可。
 fn expanded_diags(src: &str, path: &str, resolver: &dyn Resolver) -> Vec<Diag> {
+    expanded_analysis(src, path, resolver).0
+}
+
+/// 同 [`expanded_diags`]，同时返回当前文件的局部量表。
+///
+/// 单文件 `analyze` 不展开 `use core::…`，`Json` 这类导入类型会变成 `Ty::Error`，
+/// 模式绑定（`num is Number(n, ..)` 的 `n`）连 def 都登记不上，hover 只能显示名字。
+/// 这里在模块展开后的全文上做同一遍 sema（诊断本来就跑这一遍），把落在当前文件的
+/// 声明/引用 span 经 SourceMap 映射回原文，hover 就能给出推断类型（如 `n: f64`）。
+fn expanded_analysis(
+    src: &str,
+    path: &str,
+    resolver: &dyn Resolver,
+) -> (Vec<Diag>, crate::sema::LocalSyms) {
     // 编辑器里也按 `lx.toml` 的依赖解析，否则依赖引用的文件加载不进来
     let man = crate::manifest::load_graph(path).unwrap_or_default();
     let (expanded, sm) = match crate::module::expand_file_with(src, path, resolver, &man) {
         Ok(v) => v,
-        Err(e) => return vec![Diag::new(e.code, e.msg, e.span)],
+        Err(e) => {
+            return (
+                vec![Diag::new(e.code, e.msg, e.span)],
+                crate::sema::LocalSyms::default(),
+            );
+        }
     };
     let mut all = Vec::new();
     let toks = lex(&expanded, &mut all);
@@ -583,10 +602,10 @@ fn expanded_diags(src: &str, path: &str, resolver: &dyn Resolver) -> Vec<Diag> {
     // is_core_source_path → check_std）。否则 core 文件在展开后是根模块，
     // mod_path 第一段不是 "core"，`&mut` 回嵌的 in_std() 豁免失效，会把
     // Vec::get_mut 这类合法写法误报成 LX0303。
-    let sema_diags = if crate::module::is_core_source_path(path) {
-        crate::sema::check_std(&prog)
+    let (sema_diags, all_locals) = if crate::module::is_core_source_path(path) {
+        crate::sema::check_std_with_locals(&prog)
     } else {
-        crate::sema::check(&prog)
+        crate::sema::check_with_locals(&prog)
     };
     all.extend(sema_diags);
     // 丢弃豁免审计（设计稿 §7.3）：按原文件判，别把子模块的豁免算到父文件头上
@@ -598,7 +617,33 @@ fn expanded_diags(src: &str, path: &str, resolver: &dyn Resolver) -> Vec<Diag> {
             mine.push(Diag::new(d.code, d.msg, span));
         }
     }
-    mine
+    // 只保留当前文件的局部量：defs 里下标会变，refs 的 idx 要跟着重映射
+    let mut locals = crate::sema::LocalSyms::default();
+    let mut remap = std::collections::HashMap::new();
+    for (idx, def) in all_locals.defs.iter().enumerate() {
+        if def.name.is_empty() || (def.decl_span.start == 0 && def.decl_span.end == 0) {
+            continue;
+        }
+        let (dpath, span) = sm.map_span(def.decl_span);
+        if dpath == path {
+            remap.insert(idx, locals.defs.len());
+            locals.defs.push(crate::sema::LocalSym {
+                name: def.name.clone(),
+                decl_span: span,
+                ty: def.ty.clone(),
+            });
+        }
+    }
+    for (span, idx) in &all_locals.refs {
+        let Some(&new_idx) = remap.get(idx) else {
+            continue;
+        };
+        let (rpath, rspan) = sm.map_span(*span);
+        if rpath == path {
+            locals.refs.push((rspan, new_idx));
+        }
+    }
+    (mine, locals)
 }
 
 /// 把编辑器里未保存的缓冲区叠加到真实文件系统之上。
@@ -1123,17 +1168,18 @@ impl Server {
         let mut doc = analyze(&text);
         doc.version = version;
         // 符号表/idents/paths 仍来自单文件分析（span 是原文坐标，跳转/悬停依赖它）。
-        // 诊断改用模块展开后的全文重算，`mod NAME;` 不再被误报为语法错误或未定义名字；
-        // 经 SourceMap 还原后只留当前文件的诊断，子模块错误归子模块文件。
+        // 诊断与局部量表改用模块展开后的全文重算，`mod NAME;` 不再被误报为语法错误或
+        // 未定义名字，`use core::json::Json` 这类导入类型也能解析出真实类型；
+        // 经 SourceMap 还原后只留当前文件的诊断/局部量，子模块的归子模块文件。
         let mut edited_path = None;
         if let Some(path) = uri_to_path(uri) {
-            doc.diags = {
-                let overlay = Overlay {
-                    inner: self.resolver.as_ref(),
-                    docs: &self.docs,
-                };
-                expanded_diags(&text, &path, &overlay)
+            let overlay = Overlay {
+                inner: self.resolver.as_ref(),
+                docs: &self.docs,
             };
+            let (diags, locals) = expanded_analysis(&text, &path, &overlay);
+            doc.diags = diags;
+            doc.locals = locals;
             edited_path = Some(path);
         }
         let mut notes = vec![(
@@ -3575,5 +3621,25 @@ mod tests {
         let h = hover_value(srv.handle(&pos_at(uri, 2, "textDocument/hover", 2, col)));
         assert!(h.contains("user: Json"), "使用处也应显示标注类型：{h}");
         assert!(!h.contains("错误"), "不应出现 <错误>：{h}");
+    }
+
+    /// `use core::json::Json` 展开后能解析出真实类型：`if num is Number(n, ..)`
+    /// 的模式绑定 n hover 应显示 `n: f64`，而不是只有名字。
+    #[test]
+    fn hover_is_pattern_binding_shows_inferred_type() {
+        let src = "use core::json::Json;\nfn main() {\n    let num: Json = 5\n    let ok = if num is Number(n, ..) && n == 5.0 { true } else { false }\n    println(ok)\n}\n";
+        let uri = "file:///ispat_hover.lx";
+        let mut srv = Server::new();
+        open_at(&mut srv, uri, src);
+        let line = src.lines().nth(3).unwrap();
+        // 模式里的绑定 n
+        let decl_col = line.find("n, ..").unwrap() as u32;
+        let h = hover_value(srv.handle(&pos_at(uri, 3, "textDocument/hover", 3, decl_col)));
+        assert!(h.contains("n: f64"), "模式绑定应显示推断类型：{h}");
+        assert!(!h.contains("错误"), "不应出现 <错误>：{h}");
+        // 守卫里的使用处 n
+        let use_col = line.find("n ==").unwrap() as u32;
+        let h = hover_value(srv.handle(&pos_at(uri, 3, "textDocument/hover", 3, use_col)));
+        assert!(h.contains("n: f64"), "守卫里的 n 也应显示推断类型：{h}");
     }
 }

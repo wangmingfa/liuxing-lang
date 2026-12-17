@@ -1048,10 +1048,15 @@ pub fn check_with_locals(prog: &Program) -> (Vec<Diag>, LocalSyms) {
 
 /// 直接检查预置标准库源文件（`core/*.lx`）的入口：按标准库口径检查根文件。
 pub fn check_std(prog: &Program) -> Vec<Diag> {
+    check_std_with_locals(prog).0
+}
+
+/// 同 [`check_std`]，但额外返回局部量表（供 LSP 分析编辑中的 core 文件）。
+pub fn check_std_with_locals(prog: &Program) -> (Vec<Diag>, LocalSyms) {
     let mut c = Checker::new(prog);
     c.force_std = true;
     c.run(prog);
-    dedup_diags(c.diags)
+    (dedup_diags(c.diags), c.local_syms)
 }
 
 /// 同一诊断可能从签名登记与函数体检查两遍降低类型时各报一次（如返回类型
