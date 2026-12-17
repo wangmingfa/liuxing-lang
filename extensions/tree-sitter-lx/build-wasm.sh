@@ -50,9 +50,23 @@ fi
 # 先按 grammar.js 重新生成 parser.c / node-types.json，再编译 wasm
 "$TS" generate
 
-# tree-sitter 认的是 TREE_SITTER_WASI_SDK_PATH；WASI_SDK_PATH 保持兼容
-WASI_SDK_PATH="$WASI_SDK" \
-TREE_SITTER_WASI_SDK_PATH="$WASI_SDK" \
-    "$TS" build --wasm -o lx.wasm
+# 编译 wasm。
+# 优先走 tree-sitter CLI 的 wasm 通道（需要 emcc 或 docker/podman）；这几样都没有时
+# 直接用 wasi-sdk 的 clang 编 side module——与 CLI 产物同形态：导出 tree_sitter_lx，
+# 导入宿主提供的 env.memory / env.__indirect_function_table，不依赖 WASI 运行时。
+if command -v emcc >/dev/null 2>&1 || command -v docker >/dev/null 2>&1 || command -v podman >/dev/null 2>&1; then
+    # tree-sitter 认的是 TREE_SITTER_WASI_SDK_PATH；WASI_SDK_PATH 保持兼容
+    WASI_SDK_PATH="$WASI_SDK" \
+    TREE_SITTER_WASI_SDK_PATH="$WASI_SDK" \
+        "$TS" build --wasm -o lx.wasm
+else
+    echo "tree-sitter CLI 的 wasm 构建需要 emcc/docker/podman；改用 wasi-sdk clang 直接编译"
+    SYSROOT="$WASI_SDK/share/wasi-sysroot"
+    "$WASI_SDK/bin/clang" --target=wasm32 -Oz -fno-exceptions -fvisibility=hidden \
+        -fPIC -shared -nostdlib \
+        -isystem "$SYSROOT/include/wasm32-wasi" \
+        -Wl,--no-entry -Wl,--export=tree_sitter_lx -Wl,--strip-all \
+        -o lx.wasm src/parser.c -Isrc
+fi
 
 ls -lh lx.wasm

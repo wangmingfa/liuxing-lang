@@ -1,0 +1,66 @@
+==================
+is 模式表达式
+==================
+
+fn main() {
+    let ok = if num is Number(n, ..) && n == 5.0 { true } else { false }
+    if num is Str(_) | Number(..) { println("x") }
+}
+
+---
+
+(source_file
+  (function_item
+    (identifier)
+    (parameters)
+    (block
+      (let_statement
+        (pattern
+          (identifier))
+        (if_expression
+          (binary_expression
+            (is_expression
+              (path
+                (identifier))
+              (pattern
+                (path_pattern
+                  (path
+                    (identifier))
+                  (pattern
+                    (identifier))
+                  (rest_pattern))))
+            (binary_expression
+              (path
+                (identifier))
+              (literal
+                (number_literal))))
+          (block
+            (expression_statement
+              (literal
+                (boolean_literal))))
+          (block
+            (expression_statement
+              (literal
+                (boolean_literal))))))
+      (expression_statement
+        (if_expression
+          (is_expression
+            (path
+              (identifier))
+            (pattern
+              (path_pattern
+                (path
+                  (identifier))
+                (pattern
+                  (wildcard_pattern)))
+              (path_pattern
+                (path
+                  (identifier))
+                (rest_pattern))))
+          (block
+            (expression_statement
+              (call_expression
+                (identifier)
+                (arguments
+                  (literal
+                    (string_literal)))))))))))

@@ -82,22 +82,25 @@ cd .. && ./lx.sh fmt --check examples/*.lx                # 示例格式零差�
 
 ## 已知语法限制
 
-Tree-sitter 语法已补齐绝大多数构造（`tree-sitter parse examples/*.lx`：199 个示例里
-195 个零 `ERROR`；语料 30 条全绿）。已补：`@` 路径、属性（`#[test]`/`#[derive]`/
+Tree-sitter 语法已补齐绝大多数构造（`tree-sitter parse examples/*.lx`：191 个示例里
+182 个零 `ERROR`；语料 31 条全绿）。已补：`@` 路径、属性（`#[test]`/`#[derive]`/
 `#[ffi(…, borrow = […])]`）、`extern fn`/`async fn`/`.await`/`spawn` 前缀调用/
 `task_group { … }` 块调用、`extern type`、`type` 别名、trait 关联类型、泛型 `impl<T>`、
 `T?` Option 后缀（type 层统一收）、`..base` 函数式更新、`[.., t]` 数组头部省略、
+`is` 模式表达式与 `&&` 守卫（`if x is Number(n, ..) && guard { … }`）/模式剩余项 `..`、
 变参 `extern fn f(…, ...)`、`pub(all)`、字节字面量 `b'a'`、unit `()`、JSON 对象字面量、
 `self` 方法调用等。
 
-剩余 4 个文件的 `ERROR`（Tree-sitter GLR 深层歧义，编译器与 LSP 均不受影响）：
+剩余 9 个文件的 `ERROR`（Tree-sitter GLR 深层歧义，编译器与 LSP 均不受影响）：
 
+- **JSON 对象模式 / 嵌套 JSON 对象字面量**（`json_pattern.lx`、`is_pattern.lx`、`json.lx`、
+  `json_literal.lx`）：`{ "k": pat }` 对象模式尚未进语法；嵌套 `json_object` 与错误恢复的
+  `struct_literal` 并存（MISSING identifier）
 - **块形态 `catch`**（`{ … } catch { … }`，如 `catch.lx`）：catch 的表达式形态已支持，
   块后缀形态与语句层块歧义，grammar 注释与设计稿 §4 有记录
 - **`self::` 模块路径**（`mod_calls.lx`）：`self` 作路径首段与 `self.closed` 字段访问歧义
 - **嵌套块值 + 行尾无分号**（`statement_sep.lx`）：块 `}` 归属的 GLR 歧义（MISSING "}"）
-- **嵌套 JSON 对象**（`json_literal.lx`）：嵌套 `json_object` 与错误恢复的 `struct_literal`
-  并存（MISSING identifier）
+- 另有 `const_top.lx`、`fn_value.lx` 各 2–3 处零星的语句/模式边界歧义
 
 另一个独立缺口是**括号内跨行续写**：
 
@@ -136,6 +139,8 @@ extensions/sync-dev-grammar.sh   # 同步 grammar 镜像并刷新 extension.toml
 - `LX_BINARIES=<目录>`：旧用法，目录下含 `tree-sitter-cli/` 与 `wasi-sdk/`
 
 找不到时会报缺哪个并给出对应的环境变量，不会静默失败。注意 tree-sitter 认的环境变量是 `TREE_SITTER_WASI_SDK_PATH`，只设 `WASI_SDK_PATH` 它会自己去联网下载 clang。另：tree-sitter 优化 wasm 用的 binaryen 走它自己的缓存目录（如 `~/.cache/tree-sitter/binaryen`），与上面工具链位置无关。
+
+tree-sitter CLI 的 wasm 通道需要本机有 emcc 或 docker/podman；三者都没有时脚本会自动改用 wasi-sdk 的 clang 直接编译 `src/parser.c`（产物与 CLI 同形态：导出 `tree_sitter_lx`、内存由宿主提供），不需要额外装工具。
 
 ## 测试 LSP
 

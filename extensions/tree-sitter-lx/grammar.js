@@ -52,6 +52,8 @@ module.exports = grammar({
     [$.break_statement],
     [$.closure_parameter, $.path],
     [$._pattern_atom, $.path],
+    // `x is Path(…)` 里 `(` 是变体模式实参还是紧随其后的别的构造，交给 GLR 分叉
+    [$.path_pattern],
     [$.named_type],
     // type 层 seq(choice, optional('?'))：`&`/tuple 后的 `?` 归属歧义（impl &(a, b)?）
     [$.type],
@@ -353,7 +355,9 @@ module.exports = grammar({
     // -----------------------------------------------------------------
 
     // `|` 并模式：`pat_atom ('|' pat_atom)*`，与 parser.rs 的 pat() 一致
-    pattern: $ => seq($._pattern_atom, repeat(seq('|', $._pattern_atom))),
+    // `|` 并模式由 pattern 自己吃掉：`x is A | B` 是 `x is (A | B)`，
+    // 不是 `(x is A) | B`（prec.right 让 `|` 留在 pattern 里）。
+    pattern: $ => prec.right(seq($._pattern_atom, repeat(seq('|', $._pattern_atom)))),
 
     _pattern_atom: $ => choice(
       $.identifier,
@@ -392,12 +396,15 @@ module.exports = grammar({
       optional(seq(':', field('pattern', $.pattern))),
     ),
 
+    // 剩余项：`Variant(a, ..)` / `(a, ..)` / `[a, ..rest]`（`..` 可带绑定名）
+    rest_pattern: $ => seq('..', optional($.identifier)),
+
     path_pattern: $ => prec(PREC.call, seq(
       $.path,
-      optional(seq('(', commaSep($.pattern), ')')),
+      optional(seq('(', commaSep(choice($.pattern, $.rest_pattern)), ')')),
     )),
 
-    tuple_pattern: $ => seq('(', commaSep($.pattern), ')'),
+    tuple_pattern: $ => seq('(', commaSep(choice($.pattern, $.rest_pattern)), ')'),
 
     // -----------------------------------------------------------------
     // 表达式
@@ -405,6 +412,7 @@ module.exports = grammar({
 
     _expression: $ => choice(
       $.binary_expression,
+      $.is_expression,
       $.unary_expression,
       $.cast_expression,
       $.call_expression,
@@ -486,6 +494,14 @@ module.exports = grammar({
       field('value', $._expression),
       'as',
       field('type', $.type),
+    )),
+
+    // `expr is pat`：模式判定（`if x is Pat && guard { … }` 的条件）。
+    // 优先级在 `&&` 与位运算之间，`a && b is P` 解析为 `a && (b is P)`。
+    is_expression: $ => prec.left(PREC.compare, seq(
+      field('value', $._expression),
+      'is',
+      field('pattern', $.pattern),
     )),
 
     range_expression: $ => prec.left(PREC.range, seq(
