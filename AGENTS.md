@@ -203,7 +203,7 @@ CC=gcc-14 ./target/debug/lx check docs/tutorial/*.md docs/design/*.md --verify-o
   - 改了报错文案或错误码（用户会照着诊断修代码）；
   - 修了行为（即使对外签名没变，比如 `break` 不再被 `match` 的 `switch` 抢走）。
 - **落到哪**：`docs/tutorial/` 对应章节（按主题找已有小节，别新建平行章节）；
-  CLI 用法清单同步 `README.md`；语法总览类改动看 `docs/tutorial/02.syntax.md`；
+  CLI 用法清单同步 `PROGRESS.md`；语法总览类改动看 `docs/tutorial/02.syntax.md`；
   新语法的 example 与 tests 放仓库根的 `examples/<主题>/` 与 `tests/core/`（命名跟特性走，
   别塞进别人的文件里；目录规则见下节「examples/ 目录规范」）。
 - **门禁不替你兜底**：`lx check docs/tutorial/*.md --verify-output` 只校验**已有**教程
