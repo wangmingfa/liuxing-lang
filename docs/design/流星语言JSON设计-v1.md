@@ -251,10 +251,30 @@ fn describe(j: core::json::Json) {
 - `lower.rs` / `modnames.rs`：补齐新模式的类型 lowering 与模块名改写/绑定名收集。
 - `fmt.rs`：token 流格式化无需专门处理，`as` 与对象模式经 `lx fmt` 保持幂等。
 
+### 6.2.3 `is` 模式表达式（v1.3）
+
+语法：
+
+- `expr is pat`：布尔表达式，`true` 表示 `expr` 匹配 `pat`；可直接用于 `if`/`while` 条件、`let`、函数实参、`println` 等任意表达式位置。
+- `if expr is pat { then } else { else }`（可接 `else if`）：`pat` 的绑定变量在 `then` 分支可见；`if expr is pat && guard { ... }` 的 `guard` 作为 match 守卫，可引用 `pat` 绑定的变量，且短路求值。
+- 优先级：`is` 位于比较层级（高于 `&&`/`||`，低于算术与位运算）；`expr is pat && cond` 解析为 `(expr is pat) && cond`（条件位置且 `is` 在最前时按带绑定条件脱糖为 `match` 守卫）。
+- 独立 `expr is pat` 不允许模式绑定变量（报 `LX1010`）；需要绑定只能用 `if expr is pat { ... }` 条件形式。
+
+语义与实现：
+
+- 所有 `match` 模式（Json 对象/数组/字面量/可选键/常量键、枚举变体、字面量、`as`/`|`/`with`、`..`）均可用于 `is`；模式类型检查复用 `match` 的 `bind_pat` 与注册表，类型不匹配的报错同 `match`。
+- parser 直接脱糖为现有 `ExprKind::Match`：
+  - `expr is pat` → `match expr { pat => true, _ => false }`；
+  - `if expr is pat [&& guard] { then } else { else }` → `match expr { pat [if guard] => then, _ => else }`，无 `else` 时 else 分支为空块（unit）。
+  代码生成与作用域复用现有 `match`，`_` 分支标记为语法合成（`MatchArm.span = Span::default()`），sema 不对合成 `_` 发 `W0127` 不可达告警。
+- 已知边界：`if a && expr is pat` 不提供绑定作用域（按普通表达式脱糖，带绑定报 `LX1010`）；模式内附带绑定但未在 then/guard 使用的变量同样按 `match` 规则检查。
+- 回归：`examples/is_pattern.lx`、`tests/core/is_pattern.lx` 与 `core_std::core_is_pattern_expectation`（正向输出逐行比对 + 独立 `is` 绑定负向 `LX1010`）。
+
 ## 7. 验证与后续
 
 - `tests/core/json.lx`：基本类型、空白、顺序、数字原文保真、`as_i64` 越界、`number_i64`/`number_f64`/NaN→null、转义与代理对、对象 `get` 重复键/缺失、`is_null`、错误偏移/消息、深度 128 上限；以及 `at` / `len` / `as_bool` / `as_str`、`eq` 深比较（对象键序、数组顺序、重复键多重集合、数字原文）、`stringify_pretty` 缩进与空容器。
 - `crates/lx/tests/core_std.rs::core_json_parse_stringify_match_expectation`：逐行精确比对上述输出；`core_source_files_check_clean` 自动覆盖 `core/json.lx` 的直接检查零诊断。
 - 文档：教程 `08.collections.md` 的 JSON 小节、`README.md` 的 core 清单、`lx reference` 重生成。
+- `is` 模式表达式：`tests/core/is_pattern.lx` + `core_std::core_is_pattern_expectation`（Json 绑定/守卫/枚举/独立 bool/负向 LX1010），`examples/is_pattern.lx` 演示。
 - 后续可选：流式解析/大文件增量解析、`#[derive(Json)]`（需 trait/derive 代码生成，另立设计）、`examples/deps/json` 改调用 `core::json`。
 - JSON 构造字面量：`tests/core/json_literal.lx`（对象/数组/标量/空对象/重复键/转义/数字保真/`&{...}`/调用/返回/字段/枚举载荷/多行尾随逗号）与 `core_json_literal_match_expectation` 精确比对输出，并覆盖 `LX0337`/`LX0338` 负向诊断；`examples/json_literal.lx` 为可直接运行的演示。后续可选：Tree-sitter 语法高亮适配、JSON 模式匹配。

@@ -6812,7 +6812,7 @@ impl Checker {
             for arm in arms {
                 let unreachable = Self::json_cover_total(&prior)
                     || self.pat_fully_subsumed_by_prior(&prior_pats, &arm.pat);
-                if unreachable {
+                if unreachable && arm.span != Span::default() {
                     self.diags.push(Diag::new(
                         "W0127",
                         "该分支不可达：已被前面的模式完全覆盖",

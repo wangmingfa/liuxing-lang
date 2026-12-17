@@ -15363,6 +15363,10 @@ static void __N___clear(__N__ *m) {
         let mut seen = vec![false; variants.len()];
         let mut has_default = false;
         for arm in arms {
+            // 通配/绑定分支之后的任何分支都不可达；不要再生成第二个 `default:`
+            if has_default {
+                break;
+            }
             if arm.guard.is_some() {
                 self.err("LX0251", "代码生成暂不支持 `match` 分支守卫", span);
                 continue;

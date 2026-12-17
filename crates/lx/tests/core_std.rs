@@ -2593,3 +2593,60 @@ fn core_json_unreachable_arm_warning_expectation() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn core_is_pattern_expectation() {
+    let entry = repo_root().join("tests/core/is_pattern.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    let want = r##"admin:wmf
+user:lx
+empty
+array:7
+other
+true
+false
+true
+and-right
+five
+wild
+stmt-empty
+10
+0
+6
+5
+8
+3
+-1
+"##;
+    assert_eq!(stdout, want, "is 模式表达式输出不符");
+
+    let dir = std::env::temp_dir().join(format!("lx-is-pattern-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let bad = dir.join("bind.lx");
+    std::fs::write(
+        &bad,
+        "use core::json::Json;\nfn main() {\n    let j: core::json::Json = 1\n    let b = j is Str(s)\n    println(b)\n}\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("check")
+        .arg(&bad)
+        .output()
+        .expect("启动 lx check 失败");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success(),
+        "独立 is 表达式绑定变量应报错：\n{stderr}"
+    );
+    assert!(stderr.contains("LX1010"), "期望 LX1010：\n{stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

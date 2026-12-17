@@ -13,6 +13,7 @@ pub fn parse_program(toks: &[Token], diags: &mut Vec<Diag>) -> Program {
         pos: 0,
         diags,
         allow_struct: true,
+        stop_is_at: None,
     };
     let p = crate::ast::lower_struct_methods(p.program());
     let p = crate::ast::normalize_lifecycle_methods(p);
@@ -26,6 +27,7 @@ pub fn parse_expr_tokens(toks: &[Token], diags: &mut Vec<Diag>) -> Option<Expr> 
         pos: 0,
         diags,
         allow_struct: true,
+        stop_is_at: None,
     };
     let e = match p.expr() {
         Ok(e) => e,
@@ -45,6 +47,8 @@ struct Parser<'t, 'd> {
     pos: usize,
     diags: &'d mut Vec<Diag>,
     allow_struct: bool,
+    /// 只在 `if` 条件顶层停下的 `is` 下标（供 `if x is pat { ... }` 绑定作用域）。
+    stop_is_at: Option<usize>,
 }
 
 /// 找到模板插值 `${ ... }` 的匹配 `}`，跳过字符串/字符/嵌套模板。
@@ -2039,7 +2043,7 @@ impl Parser<'_, '_> {
     }
 
     fn cmp_expr(&mut self) -> PResult<Expr> {
-        let lhs = self.bitor_expr()?;
+        let lhs = self.is_expr()?;
         let op = match self.tok() {
             Tok::EqEq => BinOp::Eq,
             Tok::Ne => BinOp::Ne,
@@ -2050,8 +2054,53 @@ impl Parser<'_, '_> {
             _ => return Ok(lhs),
         };
         self.bump();
-        let rhs = self.bitor_expr()?;
+        let rhs = self.is_expr()?;
         Ok(self.bin(op, lhs, rhs))
+    }
+
+    /// `expr is pat`：布尔模式测试。独立表达式不允许绑定变量（绑定只在
+    /// `if expr is pat { ... }` 的 then 分支可见）；这里直接脱糖成 `match`
+    /// 复用 pattern 语义、类型检查和代码生成，`_` 分支标记为语法合成。
+    fn is_expr(&mut self) -> PResult<Expr> {
+        let mut e = self.bitor_expr()?;
+        loop {
+            if !self.at(&Tok::Is) || self.stop_is_at == Some(self.pos) {
+                break;
+            }
+            let span = e.span;
+            self.bump();
+            let pat = self.pat()?;
+            if pat.binds() {
+                self.diags.push(Diag::new(
+                    "LX1010",
+                    "`is` 表达式里的模式不能绑定变量；需要绑定请用 `if value is 模式 { ... }` 条件形式",
+                    span,
+                ));
+            }
+            let yes = self.node(ExprKind::Bool(true), span);
+            let no = self.node(ExprKind::Bool(false), span);
+            e = self.node(
+                ExprKind::Match {
+                    scrutinee: Box::new(e),
+                    arms: vec![
+                        MatchArm {
+                            pat,
+                            guard: None,
+                            body: yes,
+                            span,
+                        },
+                        MatchArm {
+                            pat: Pat::Wild,
+                            guard: None,
+                            body: no,
+                            span: Span::default(),
+                        },
+                    ],
+                },
+                span,
+            );
+        }
+        Ok(e)
     }
 
     fn bitor_expr(&mut self) -> PResult<Expr> {
@@ -2755,6 +2804,64 @@ impl Parser<'_, '_> {
     fn if_expr(&mut self) -> PResult<Expr> {
         let start = self.span();
         self.expect(Tok::If, "`if`")?;
+        // `if expr is pat { then } else { else }`：脱糖成 match，让模式绑定
+        // 的作用域自然落在 then 分支里。
+        if let Some(is_idx) = self.top_level_is_index() {
+            let saved = self.stop_is_at;
+            self.stop_is_at = Some(is_idx);
+            let scrutinee = self.cond_expr();
+            self.stop_is_at = saved;
+            let scrutinee = scrutinee?;
+            self.expect(Tok::Is, "`is`")?;
+            let pat = self.pat()?;
+            // `if x is Some(v) && cond { … }`：`&& cond` 作为 match 守卫，
+            // 守卫里可以直接用模式绑定的变量。
+            let guard = if self.eat(&Tok::AmpAmp) {
+                Some(self.cond_expr()?)
+            } else {
+                None
+            };
+            let arm_span = start.merge(self.prev_span());
+            self.separators();
+            let then_block = self.block()?;
+            let then_span = self.prev_span();
+            self.separators();
+            let else_ = if self.eat(&Tok::Else) {
+                self.separators();
+                if self.at(&Tok::If) {
+                    Some(self.if_expr()?)
+                } else {
+                    let b = self.block()?;
+                    Some(self.node(ExprKind::Block(b), self.prev_span()))
+                }
+            } else {
+                None
+            };
+            let then_expr = self.node(ExprKind::Block(then_block), then_span);
+            let else_expr = else_.unwrap_or_else(|| {
+                self.node(ExprKind::Block(Block { stmts: Vec::new() }), then_span)
+            });
+            return Ok(self.node(
+                ExprKind::Match {
+                    scrutinee: Box::new(scrutinee),
+                    arms: vec![
+                        MatchArm {
+                            pat,
+                            guard,
+                            body: then_expr,
+                            span: arm_span,
+                        },
+                        MatchArm {
+                            pat: Pat::Wild,
+                            guard: None,
+                            body: else_expr,
+                            span: Span::default(),
+                        },
+                    ],
+                },
+                start,
+            ));
+        }
         let cond = self.cond_expr()?;
         self.separators();
         let then_block = self.block()?;
@@ -2778,6 +2885,58 @@ impl Parser<'_, '_> {
             },
             start,
         ))
+    }
+
+    /// 向前扫描 `if` 条件：找括号/方括号/花括号深度 0 且位于 then 块 `{` 之前的 `is`。
+    fn top_level_is_index(&self) -> Option<usize> {
+        let mut i = self.pos;
+        let mut paren = 0i32;
+        let mut bracket = 0i32;
+        let mut brace = 0i32;
+        let mut saw_bool_op = false;
+        while i < self.toks.len() {
+            match &self.toks[i].tok {
+                Tok::Newline => {}
+                Tok::Eof => break,
+                // `&&`/`||` 先出现说明 `is` 只是条件的一部分（如 `a && x is pat`），
+                // 走普通条件解析（独立 is 表达式不允许绑定）。
+                Tok::AmpAmp | Tok::PipePipe if paren == 0 && bracket == 0 && brace == 0 => {
+                    saw_bool_op = true;
+                }
+                Tok::LParen => paren += 1,
+                Tok::RParen => {
+                    if paren == 0 {
+                        break;
+                    }
+                    paren -= 1;
+                }
+                Tok::LBracket => bracket += 1,
+                Tok::RBracket => {
+                    if bracket == 0 {
+                        break;
+                    }
+                    bracket -= 1;
+                }
+                Tok::LBrace => {
+                    if paren == 0 && bracket == 0 && brace == 0 {
+                        break;
+                    }
+                    brace += 1;
+                }
+                Tok::RBrace => {
+                    if brace == 0 {
+                        break;
+                    }
+                    brace -= 1;
+                }
+                Tok::Is if paren == 0 && bracket == 0 && brace == 0 && !saw_bool_op => {
+                    return Some(i);
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        None
     }
 
     fn match_expr(&mut self) -> PResult<Expr> {

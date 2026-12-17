@@ -1,0 +1,82 @@
+use core::json::Json;
+use core::json::stringify;
+
+enum Shape {
+    Circle(f64),
+    Rect(i32, i32),
+}
+
+fn json_kind(j: &core::json::Json) {
+    if j is { "user": Str(name), "admin"?: Some(true) } {
+        println("admin:" + name)
+    } else if j is { "user": Str(name) } {
+        println("user:" + name)
+    } else if j is [] {
+        println("empty")
+    } else if j is [first, ..] {
+        println("array:" + stringify(&first))
+    } else {
+        println("other")
+    }
+}
+
+fn shape_score(s: Shape): i32 {
+    if s is Shape::Circle(r) && r > 1.0 {
+        10
+    } else if s is Shape::Rect(w, h) && w > h {
+        w * h
+    } else if s is Shape::Rect(w, h) {
+        w + h
+    } else {
+        0
+    }
+}
+
+fn opt_or(o: Option<i32>): i32 {
+    if o is Some(v) && v > 3 {
+        v * 2
+    } else if o is Some(v) {
+        v + 1
+    } else {
+        -1
+    }
+}
+
+fn main() {
+    let a: Json = { "user": "wmf", "admin": true }
+    let b: Json = { "user": "lx" }
+    let c: Json = []
+    let d: Json = [7, 8]
+    let e: Json = 5
+    json_kind(&a)
+    json_kind(&b)
+    json_kind(&c)
+    json_kind(&d)
+    json_kind(&e)
+
+    println(e is Number(..))
+    println(e is Str(_))
+    println(d is [_, _])
+    let ok = true
+    if ok && e is Number(..) {
+        println("and-right")
+    }
+    if e is Number(n, ..) && n == 5.0 {
+        println("five")
+    }
+    if e is _ {
+        println("wild")
+    }
+    let empty: Json = []
+    if empty is [] {
+        println("stmt-empty")
+    }
+
+    println(shape_score(Shape::Circle(2.0)))
+    println(shape_score(Shape::Circle(0.5)))
+    println(shape_score(Shape::Rect(3, 2)))
+    println(shape_score(Shape::Rect(2, 3)))
+    println(opt_or(Option::Some(4)))
+    println(opt_or(Option::Some(2)))
+    println(opt_or(Option::None))
+}

@@ -305,7 +305,8 @@ fn kind_of(t: &Tok) -> Kind {
         // `expr or { … }` / `expr catch { … }` 的后缀关键字：右侧总是块，
         // 归到 Keyword 让 `or -1` 这类写法把一元号贴住操作数
         | Tok::Or
-        | Tok::Catch => Kind::Keyword,
+        | Tok::Catch
+        | Tok::Is => Kind::Keyword,
         // `<` `>` 不在此列：泛型与比较只靠 token 无法区分。
         // `&` `|` `^` `!` 也不在此列：一元/二元语义要更多上下文，保守保留原样。
         Tok::FatArrow

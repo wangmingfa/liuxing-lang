@@ -58,6 +58,8 @@ pub enum Tok {
     False,
     SelfKw,
     As,
+    /// `expr is pat`：Json/枚举模式判定表达式（条件位置可绑定）。
+    Is,
 
     // 保留字（SPEC §2.3）
     Dyn,
@@ -180,6 +182,7 @@ impl Tok {
             False => "false",
             SelfKw => "self",
             As => "as",
+            Is => "is",
             Dyn => "dyn",
             Move => "move",
             Ref => "ref",
@@ -285,6 +288,7 @@ pub(crate) fn keyword(s: &str) -> Option<Tok> {
         "false" => Tok::False,
         "self" => Tok::SelfKw,
         "as" => Tok::As,
+        "is" => Tok::Is,
         "dyn" => Tok::Dyn,
         "move" => Tok::Move,
         "ref" => Tok::Ref,
