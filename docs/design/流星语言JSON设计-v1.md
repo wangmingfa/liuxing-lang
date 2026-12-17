@@ -109,7 +109,7 @@ pub struct JsonError {
 
 ## 4.2 深比较与读取辅助
 
-- `Json::eq(&self, other: &Json) -> bool`：递归深比较。`Null`/`Bool`/`Number`/`Str` 标量按类型和原值比较（`Number` 比较原始文本，因此 `1` 与 `1.0` 不相等）；`Array` 长度相同且逐元素相等；`Object` 忽略键顺序，重复键按键值**多重集合**配对（同一键值出现次数一致即相等）。
+- `Json::eq(&self, other: &Json) -> bool`：递归深比较。`Null`/`Bool`/`Number`/`Str` 标量按类型和原值比较（`Number` 按数值比较（`1 == 1.0`））；`Array` 长度相同且逐元素相等；`Object` 忽略键顺序，重复键按键值**多重集合**配对（同一键值出现次数一致即相等）。
 - `Json::at(&self, index: usize) -> Option<&Json>`：仅 `Array` 且 `index < items.len()` 返回值引用，越界或非数组得 `None`。
 - `Json::len(&self) -> Option<usize>`：数组元素个数或对象键值对个数（重复键也计数）；标量得 `None`。
 - `Json::as_bool` / `Json::as_str`：类型匹配返回值（`str` 为借用视图），否则 `None`。
@@ -210,7 +210,7 @@ fn describe(j: core::json::Json) {
         [1, 2, ..] => println("array starts 1,2"),
         "ping" => println("ping"),
         1 => println("number 1"),
-        1.0 => println("number 1.0"),
+        2.5 => println("number 2.5"),
         -2 => println("number -2"),
         true | false => println("bool"),
         null => println("null"),
@@ -224,7 +224,7 @@ fn describe(j: core::json::Json) {
 
 - **对象模式 `{ "k": pat, .. }`**：键可以是字符串字面量，或编译期 `str` 常量（路径解析同普通常量引用，可前向/可 `use`/可模块路径；非常量、非 `str` 或初值不可编译期求值报 `LX0241`；重复键按解析后的键判断）。字段间逗号分隔，允许换行、尾随逗号；对象模式**始终开放**（MoonBit Map 模式语义）：未列出的键一律忽略，`..` 只是显式开放标记（可省略，可写在末尾并允许尾随逗号）。空对象模式 `{}` 匹配任意对象，`{ .. }` 同样匹配任意对象。
 - **数组模式 `[...]`**：在 `Json` 上复用数组语法匹配 `Json::Array`。不带 `..` 要求长度精确相等；带 `..` 时长度至少为列出项数，`..` 可位于首/中/尾，`..` 之后的项从数组末尾对齐；`..name` 把剩余部分绑定为切片视图（Json 数组得 `&[Json]`，普通数组/切片/Vec 得 `&[T]`），可写 `[first, ..mid, last]`。普通数组/切片/Vec 同样支持 `..name`。
-- **JSON 字面量模式**：字符串匹配 `Json::Str` 且原文相等；`true` / `false` 匹配 `Json::Bool`；`null` 匹配 `Json::Null`；数字按原始文本精确匹配（去掉源下划线后比较，支持一元负号；`1` 不匹配 `1.0` 或 `1e0`）。
+- **JSON 字面量模式**：字符串匹配 `Json::Str` 且原文相等；`true` / `false` 匹配 `Json::Bool`；`null` 匹配 `Json::Null`；数字按**数值**匹配（`1` 同时匹配 `"1"`、`"1.0"`、`"1e0"`，`1.5` 匹配 `"1.50"`，`-0` 匹配 `0`，支持一元负号）。
 - **枚举变体模式**：`Json::Array(items)`、`Json::Object(items)`、`Number(n, raw)`、`Str(s)`、`Bool(b)`、`Null` 继续可用，并且内部可以继续嵌套 JSON 模式（如 `Json::Array([Json::Null, ..])`）。
 - **绑定与数字数值语义**：裸小写名绑定 `Json` 子值；`Str(s)` 绑定 `str`；`Number(n, raw)` 的 `n` 绑定数值 `f64`、`raw` 绑定原始数字文本 `str`（也可写 `Number(n, ..)` 只取数值）。数字字面量模式按**数值**匹配：`1` 同时匹配 `"1"`、`"1.0"`、`"1e0"`，`1.5` 匹配 `"1.50"`，`-0` 匹配 `0`；`Json::eq` 的数字比较也按数值（`1 == 1.0`），`stringify` 仍输出原始文本。`|` 组合可用于字面量/无绑定模式（如 `"a" | "b"`、`true | false`）；带绑定的 `|`（如 `[Str("a"), x] | [x, Str("a")]`）要求各分支绑同一组变量，parser 会把嵌套/顶层带绑定 `|` 按笛卡尔积展开成多条分支。
 - **`with` 默认绑定**：`Some(x) | (None with x = 0)` 中 `(pat with x = expr)` 给该分支补默认值，仅当该分支命中且内层模式未绑定 `x` 时使用；`with` 只在括号内书写，可写多个 `name = expr`。
@@ -237,7 +237,8 @@ fn describe(j: core::json::Json) {
 - **对象查找与重复键**：数据对象中同一键出现多次时，按**最后一次**出现的值匹配（与 `Json::get` 一致）。模式里重复写同一个键报 `LX0241`。
 - **开放语义**：对象模式无论是否写 `..` 都只检查列出的键（必需键存在且匹配，可选键按 `None`/`Some` 语义匹配），数据中额外键被忽略；MoonBit Map 模式没有闭合语法，需要精确键数时写守卫 `if j.len().unwrap_or(0) == N`（重复键仍按出现次数计入 `len`）。
 - **嵌套与 `&Json`**：匹配 `&Json` 时先按值视图解构，嵌套绑定与 `as` 绑定都是 `Json` 拷贝视图/`str` 借用视图，不移动原 JSON 数据；借用里不能按值移出。
-- **穷尽性**：`match Json` 未写 `_`/裸绑定兜底时，按 `Json` 的六个变体统计覆盖，但只把**不可反驳**的模式算作覆盖整个变体：`{ .. }` → `Object`、`[..]` → `Array`、`Str(_)`/`Str(s)` → `Str`、`Number(_, _)`/`Number(n, raw)` → `Number`、`true` 与 `false` 合起来（或 `Bool(_)`）→ `Bool`、`null` → `Null`、`as` 透传内层覆盖；`"x"`、`1`、`{ "a": 1 }`、`[1, ..]` 这类只匹配部分值的模式不算覆盖，需要补全分支或 `_`。带守卫的分支不计入覆盖。缺失变体报 `LX0237`。
+- **穷尽性与嵌套覆盖**：`match Json` 未写 `_`/裸绑定兜底时按 `Json` 的六个变体统计覆盖，并细化嵌套形状：`Bool` 分 `true`/`false` 两格统计（缺一边报 `Json::Bool(false)` 这类具体缺失）；数组按长度分区统计——`[..]`/`[..rest]` 覆盖全部数组，`[]` + `[_, ..]`（列表项均为通配）合起来也覆盖全部长度，`[..]` 的列表项带不可反驳约束时同样覆盖对应长度；对象按开放语义统计——`{}`/`{ .. }`/只含 `"? : _"` 的模式覆盖全部对象，多个对象模式若在「键存在/缺席」的所有组合上完备（如 `{ "k"? : None }` 与 `{ "k"? : Some(_) }` 合起来）也覆盖 `Object`；带非通配值约束（如 `{ "k": Str(_) }`）保守不算完备覆盖。`{ ... }`、`[..]`、`Str(_)`/`Str(s)`、`Number(_, _)`/`Number(n, raw)`、`true` 与 `false` 合起来（或 `Bool(_)`）、`null`、`as`/`with` 透传内层；`"x"`、`1`、`[1, ..]` 只匹配部分值。带守卫的分支不计入覆盖；缺失时报 `LX0237` 并列出缺失变体或具体缺口。
+- **不可达分支诊断（`W0127`）**：Json `match` 中某分支被前面无守卫的模式完全覆盖时给 `W0127` 告警（只告警不阻断）：包括前序分支合起来已覆盖整个 Json（后面的 `_`/兜底分支不可达）、重复模式（`Str("a")` 两次、`Str(_)` 之后的 `Str("a")`）、`{ .. }` 之后的任意对象模式、`[..]` 之后的数组模式、相同的字面量/构造器模式（`true` 与 `Bool(true)`、`"s"` 与 `Str("s")`、`null` 与 `Null` 视为等价）。带守卫的分支不压后续分支，但自身被前面完全覆盖时同样告警。
 - **多行规则**：对象模式的大括号内可任意换行，键值对之间与 `..` 后允许尾随逗号；数组模式的方括号内规则相同；模式可在 `match` 臂里跨多行书写，`as name` 紧跟在子模式之后。
 - **代码生成**：所有 JSON 模式统一走 if 链（`pat_forces_chain`），不进入 `switch`。对象模式只按每个列出的键调用 `lx_json_pat_obj_get` 从后往前查找最后一次出现（开放匹配不校验键集合），常量键在 modnames 阶段解析为字符串字面量；数组按下标/尾部偏移访问；字面量比较 tag 与值（字符串用 `lx_str_eq`，数字用第一字段 f64 数值比较）；`as` 绑定拷贝子模式值视图。生成的辅助函数只在程序加载 `core::json::Json` 时发射。
 
@@ -245,7 +246,7 @@ fn describe(j: core::json::Json) {
 
 - `ast.rs`：`Pat::JsonObject { fields, rest }`、`Pat::As { pat, name, span }`，同步 `binding_names` / `binds` / `pat_text`。
 - `parser.rs`：`pat_with_as` 解析 `pat as name`；`pat_atom` 解析 `{ "k": pat, .. }` 与 `null` 字面量模式；数组模式支持多行换行。
-- `sema.rs`：`bind_pat` 对 `Json` 校验对象模式重复键、`as` 仅限 `Json`、字面量仅限 JSON 标量；`pat_covers_variants` 带 `is_json` 上下文计算穷尽性。
+- `sema.rs`：`bind_pat` 对 `Json` 校验对象模式重复键、`as` 仅限 `Json`、字面量仅限 JSON 标量；`JsonCover`/`pat_subsumes_json` 计算嵌套穷尽覆盖与 `W0127` 不可达分支。
 - `codegen.rs`：`bind_pat_at` 展开对象/数组/字面量/`as` 条件与绑定；`gen_guarded_match` 的 if 链与所有权追踪复用现有路径；`pat_forces_chain` 强制链式匹配；typedef 之后按需发射 `lx_json_pat_obj_get` / `lx_json_pat_obj_only`。
 - `lower.rs` / `modnames.rs`：补齐新模式的类型 lowering 与模块名改写/绑定名收集。
 - `fmt.rs`：token 流格式化无需专门处理，`as` 与对象模式经 `lx fmt` 保持幂等。

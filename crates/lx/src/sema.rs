@@ -764,6 +764,36 @@ fn ty_to_type(t: &Ty) -> Option<Type> {
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum JsonObjReq {
+    Present,
+    Absent,
+}
+
+/// Json 模式的覆盖摘要：用于穷尽性检查与不可达分支诊断。
+#[derive(Default)]
+struct JsonCover {
+    wildcard: bool,
+    null: bool,
+    bool_true: bool,
+    bool_false: bool,
+    number: bool,
+    string: bool,
+    array_any: bool,
+    array_exact: std::collections::HashSet<usize>,
+    array_thresholds: Vec<usize>,
+    object_any: bool,
+    object_pats: Vec<Vec<(String, JsonObjReq)>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum JsonAtom {
+    Null,
+    Bool(bool),
+    Str(String),
+    Number(u64),
+}
+
 impl Checker {
     /// 命名实参归一（设计稿 §3、P1=B）。
     ///
@@ -6192,19 +6222,576 @@ impl Checker {
 
     /// 变体构造器字段模式是否一定能匹配该字段的所有值（用于变体覆盖判定）。
     fn pat_is_irrefutable_for_json_variant_field(p: &Pat) -> bool {
+        let p = Self::unwrap_pat(p);
         match p {
             Pat::Wild | Pat::Binding(..) => true,
-            Pat::As { pat, .. } => Self::pat_is_irrefutable_for_json_variant_field(pat),
+            Pat::Or(ps) => ps
+                .iter()
+                .any(|q| Self::pat_is_irrefutable_for_json_variant_field(q)),
             Pat::Array { items, rest, .. } => {
                 // `[..]` 对 Vec/切片恒真；`[]`/`[x, ..]` 都有额外形状约束
                 rest.is_some() && items.is_empty()
             }
-            Pat::JsonObject { fields, rest } => *rest && fields.is_empty(),
+            Pat::JsonObject { fields, .. } => {
+                // 开放语义下 `{}`、`{ .. }` 与只含可选通配键的对象模式匹配所有对象
+                fields.iter().all(|(_, optional, p)| {
+                    *optional && matches!(Self::unwrap_pat(p), Pat::Wild | Pat::Binding(..))
+                })
+            }
             _ => false,
         }
     }
 
-    /// 穷尽性检查：只看枚举的被匹配值，且只看顶层变体（嵌套模式与标量不做深究）
+    fn unwrap_pat(mut p: &Pat) -> &Pat {
+        loop {
+            match p {
+                Pat::As { pat, .. } | Pat::With { pat, .. } => p = pat,
+                _ => return p,
+            }
+        }
+    }
+
+    /// 匹配任意 Json 值（不只是某一变体）的模式：通配/绑定/可展开为通配的 as/with/or。
+    fn json_any_value_irrefutable(p: &Pat) -> bool {
+        let p = Self::unwrap_pat(p);
+        match p {
+            Pat::Wild | Pat::Binding(..) => true,
+            Pat::Or(ps) => ps.iter().any(Self::json_any_value_irrefutable),
+            _ => false,
+        }
+    }
+
+    fn json_number_key(e: &Expr) -> Option<u64> {
+        let (neg, inner) = match &e.kind {
+            ExprKind::Unary {
+                op: UnOp::Neg,
+                expr,
+            } => (true, expr.as_ref()),
+            _ => (false, e),
+        };
+        let text = match &inner.kind {
+            ExprKind::Int { raw, suffix } if suffix.is_none() => raw.clone(),
+            ExprKind::Float(s) => s.clone(),
+            _ => return None,
+        };
+        let v: f64 = text.replace('_', "").parse().ok()?;
+        let v = if neg { -v } else { v };
+        let v = if v == 0.0 { 0.0 } else { v };
+        Some(v.to_bits())
+    }
+
+    fn json_literal_atom(e: &Expr) -> Option<JsonAtom> {
+        match &e.kind {
+            ExprKind::Str(s) => Some(JsonAtom::Str(s.clone())),
+            ExprKind::Bool(b) => Some(JsonAtom::Bool(*b)),
+            ExprKind::Int { .. } | ExprKind::Float(_) => {
+                Some(JsonAtom::Number(Self::json_number_key(e)?))
+            }
+            ExprKind::Unary {
+                op: UnOp::Neg,
+                expr,
+            } if matches!(expr.kind, ExprKind::Int { .. } | ExprKind::Float(_)) => {
+                Some(JsonAtom::Number(Self::json_number_key(e)?))
+            }
+            ExprKind::Path(p) if p.len() == 1 && p[0] == "null" => Some(JsonAtom::Null),
+            _ => None,
+        }
+    }
+
+    /// 识别同时以字面量模式和构造器模式书写的同一 JSON 原子值：
+    /// `true` ↔ `Bool(true)`、`"s"` ↔ `Str("s")`、`null` ↔ `Null`。
+    fn json_pat_atom(p: &Pat) -> Option<JsonAtom> {
+        let p = Self::unwrap_pat(p);
+        match p {
+            Pat::Literal(e) => Self::json_literal_atom(e),
+            Pat::Variant { path, fields, .. } => {
+                let name = path.last().map(String::as_str)?;
+                let fs = fields.as_ref();
+                match name {
+                    "Null" if fs.is_none_or(|v| v.is_empty()) => Some(JsonAtom::Null),
+                    "Bool" => {
+                        let fs = fs?;
+                        if fs.len() != 1 {
+                            return None;
+                        }
+                        match Self::json_pat_atom(&fs[0])? {
+                            JsonAtom::Bool(b) => Some(JsonAtom::Bool(b)),
+                            _ => None,
+                        }
+                    }
+                    "Str" => {
+                        let fs = fs?;
+                        if fs.len() != 1 {
+                            return None;
+                        }
+                        match Self::json_pat_atom(&fs[0])? {
+                            JsonAtom::Str(s) => Some(JsonAtom::Str(s)),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn json_pat_subsumes_atom(&self, a: &Pat, atom: &JsonAtom) -> bool {
+        let a = Self::unwrap_pat(a);
+        if matches!(a, Pat::Wild | Pat::Binding(..)) {
+            return true;
+        }
+        if let Pat::Or(ps) = a {
+            return ps.iter().any(|p| self.json_pat_subsumes_atom(p, atom));
+        }
+        if let Some(aa) = Self::json_pat_atom(a) {
+            return &aa == atom;
+        }
+        let Pat::Variant { path, fields, .. } = a else {
+            return false;
+        };
+        let name = path.last().map(String::as_str).unwrap_or("");
+        let fs = fields.as_ref();
+        match atom {
+            JsonAtom::Null => name == "Null" && fs.is_none_or(|v| v.is_empty()),
+            JsonAtom::Bool(b) => {
+                name == "Bool"
+                    && fs.is_some_and(|v| {
+                        v.len() == 1 && self.json_pat_subsumes_atom(&v[0], &JsonAtom::Bool(*b))
+                    })
+            }
+            JsonAtom::Str(s) => {
+                name == "Str"
+                    && fs.is_some_and(|v| {
+                        v.len() == 1
+                            && self.json_pat_subsumes_atom(&v[0], &JsonAtom::Str(s.clone()))
+                    })
+            }
+            JsonAtom::Number(n) => {
+                name == "Number"
+                    && fs.is_some_and(|v| {
+                        !v.is_empty() && self.json_pat_subsumes_atom(&v[0], &JsonAtom::Number(*n))
+                    })
+            }
+        }
+    }
+
+    /// 对象模式若能用「键在/不在」约束表达则返回约束列表；含不可判定值约束时返回 None
+    /// （保守地不参与"覆盖全部对象"判定，避免误报穷尽）。
+    fn json_object_constraints(
+        &self,
+        fields: &[(JsonPatKey, bool, Pat)],
+    ) -> Option<Vec<(String, JsonObjReq)>> {
+        let mut out = Vec::new();
+        for (raw_key, optional, p) in fields {
+            let key = self.resolve_json_pat_key_quiet(raw_key)?;
+            let p = Self::unwrap_pat(p);
+            if *optional {
+                if matches!(p, Pat::Wild | Pat::Binding(..)) {
+                    continue;
+                }
+                if let Pat::Variant { path, fields, .. } = p {
+                    let v = path.last().map(String::as_str).unwrap_or("");
+                    if v == "None" && fields.as_ref().is_none_or(|fs| fs.is_empty()) {
+                        out.push((key, JsonObjReq::Absent));
+                        continue;
+                    }
+                    if v == "Some"
+                        && fields.as_ref().is_some_and(|fs| {
+                            fs.len() == 1 && Self::json_any_value_irrefutable(&fs[0])
+                        })
+                    {
+                        out.push((key, JsonObjReq::Present));
+                        continue;
+                    }
+                }
+                return None;
+            }
+            if Self::json_any_value_irrefutable(p) {
+                out.push((key, JsonObjReq::Present));
+            } else {
+                return None;
+            }
+        }
+        Some(out)
+    }
+
+    fn json_cover_add(&self, cov: &mut JsonCover, pat: &Pat) {
+        let pat = Self::unwrap_pat(pat);
+        match pat {
+            Pat::Wild | Pat::Binding(..) => cov.wildcard = true,
+            Pat::Or(ps) => {
+                for p in ps {
+                    self.json_cover_add(cov, p);
+                }
+            }
+            Pat::Literal(e) => match Self::json_literal_atom(e) {
+                Some(JsonAtom::Null) => cov.null = true,
+                Some(JsonAtom::Bool(true)) => cov.bool_true = true,
+                Some(JsonAtom::Bool(false)) => cov.bool_false = true,
+                _ => {}
+            },
+            Pat::Variant { path, fields, rest } => {
+                let name = path.last().map(String::as_str).unwrap_or("");
+                match name {
+                    "Null" if fields.as_ref().is_none_or(|v| v.is_empty()) => cov.null = true,
+                    "Bool" => {
+                        if let Some(fs) = fields {
+                            if fs.len() == 1 {
+                                match Self::json_pat_atom(&fs[0]) {
+                                    Some(JsonAtom::Bool(true)) => cov.bool_true = true,
+                                    Some(JsonAtom::Bool(false)) => cov.bool_false = true,
+                                    _ if Self::json_any_value_irrefutable(&fs[0]) => {
+                                        cov.bool_true = true;
+                                        cov.bool_false = true;
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                    "Number" => {
+                        if fields.as_ref().is_none_or(|fs| {
+                            fs.iter()
+                                .all(|p| Self::pat_is_irrefutable_for_json_variant_field(p))
+                        }) {
+                            cov.number = true;
+                        }
+                    }
+                    "Str" => {
+                        if fields.as_ref().is_none_or(|fs| {
+                            fs.iter()
+                                .all(|p| Self::pat_is_irrefutable_for_json_variant_field(p))
+                        }) {
+                            cov.string = true;
+                        }
+                    }
+                    "Array" => {
+                        if fields.as_ref().is_none_or(|fs| {
+                            fs.iter()
+                                .all(|p| Self::pat_is_irrefutable_for_json_variant_field(p))
+                        }) {
+                            cov.array_any = true;
+                        } else if let Some(fs) = fields {
+                            if fs.len() == 1 {
+                                self.json_cover_add_array(cov, &fs[0]);
+                            }
+                        }
+                    }
+                    "Object" => {
+                        if fields.as_ref().is_none_or(|fs| {
+                            fs.iter()
+                                .all(|p| Self::pat_is_irrefutable_for_json_variant_field(p))
+                        }) {
+                            cov.object_any = true;
+                        } else if let Some(fs) = fields {
+                            if fs.len() == 1 {
+                                self.json_cover_add(cov, &fs[0]);
+                            }
+                        }
+                    }
+                    _ => {
+                        let _ = rest;
+                    }
+                }
+            }
+            Pat::JsonObject { fields, .. } => {
+                if let Some(c) = self.json_object_constraints(fields) {
+                    if c.is_empty() {
+                        cov.object_any = true;
+                    } else {
+                        cov.object_pats.push(c);
+                    }
+                }
+            }
+            Pat::Array { items, rest, .. } => {
+                if items.iter().all(Self::json_any_value_irrefutable) {
+                    if rest.is_some() {
+                        cov.array_thresholds.push(items.len());
+                    } else {
+                        cov.array_exact.insert(items.len());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn json_cover_add_array(&self, cov: &mut JsonCover, pat: &Pat) {
+        let p = Self::unwrap_pat(pat);
+        match p {
+            Pat::Array { items, rest, .. } => {
+                if items.iter().all(Self::json_any_value_irrefutable) {
+                    if rest.is_some() {
+                        cov.array_thresholds.push(items.len());
+                    } else {
+                        cov.array_exact.insert(items.len());
+                    }
+                }
+            }
+            Pat::Variant { .. } | Pat::Or(_) => self.json_cover_add(cov, p),
+            _ => {}
+        }
+    }
+
+    fn json_array_covered(cov: &JsonCover) -> bool {
+        if cov.array_any {
+            return true;
+        }
+        let Some(&threshold) = cov.array_thresholds.iter().min() else {
+            return false;
+        };
+        (0..threshold).all(|len| cov.array_exact.contains(&len))
+    }
+
+    fn json_object_covered(cov: &JsonCover) -> bool {
+        if cov.object_any {
+            return true;
+        }
+        if cov.object_pats.is_empty() {
+            return false;
+        }
+        let mut keys: Vec<String> = Vec::new();
+        for cons in &cov.object_pats {
+            for (k, _) in cons {
+                if !keys.contains(k) {
+                    keys.push(k.clone());
+                }
+            }
+        }
+        // 键存在性空间最多 12 个键（4096 种组合）；超过时保守判未覆盖。
+        if keys.len() > 12 {
+            return false;
+        }
+        let total = 1usize << keys.len();
+        for mask in 0..total {
+            let covered = cov.object_pats.iter().any(|cons| {
+                cons.iter().all(|(k, req)| {
+                    let idx = keys.iter().position(|x| x == k).unwrap();
+                    let present = (mask >> idx) & 1 == 1;
+                    match req {
+                        JsonObjReq::Present => present,
+                        JsonObjReq::Absent => !present,
+                    }
+                })
+            });
+            if !covered {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn json_cover_total(cov: &JsonCover) -> bool {
+        cov.wildcard
+            || (cov.null
+                && cov.bool_true
+                && cov.bool_false
+                && cov.number
+                && cov.string
+                && Self::json_array_covered(cov)
+                && Self::json_object_covered(cov))
+    }
+
+    /// `a` 是否覆盖 `b` 能匹配的全部值（用于不可达分支告警，保守优先不误报）。
+    fn pat_subsumes_json(&self, a: &Pat, b: &Pat) -> bool {
+        let a = Self::unwrap_pat(a);
+        let b = Self::unwrap_pat(b);
+        if matches!(a, Pat::Wild | Pat::Binding(..)) {
+            return true;
+        }
+        if matches!(b, Pat::Wild | Pat::Binding(..)) {
+            return false;
+        }
+        if let Pat::Or(ps) = b {
+            return ps.iter().all(|p| self.pat_subsumes_json(a, p));
+        }
+        if let Pat::Or(ps) = a {
+            return ps.iter().any(|p| self.pat_subsumes_json(p, b));
+        }
+        if let Some(bb) = Self::json_pat_atom(b) {
+            return self.json_pat_subsumes_atom(a, &bb);
+        }
+        match (a, b) {
+            (Pat::JsonObject { fields: fa, .. }, Pat::JsonObject { fields: fb, .. }) => {
+                let mut bfields: Vec<(String, bool, &Pat)> = Vec::new();
+                for (k, opt, p) in fb {
+                    let Some(k) = self.resolve_json_pat_key_quiet(k) else {
+                        return false;
+                    };
+                    bfields.push((k, *opt, p));
+                }
+                for (raw_k, opt_a, pa) in fa {
+                    let Some(ka) = self.resolve_json_pat_key_quiet(raw_k) else {
+                        return false;
+                    };
+                    let pa = Self::unwrap_pat(pa);
+                    if *opt_a && matches!(pa, Pat::Wild | Pat::Binding(..)) {
+                        continue;
+                    }
+                    let Some((_, opt_b, pb)) = bfields.iter().find(|(k, _, _)| *k == ka) else {
+                        return false;
+                    };
+                    let pb = Self::unwrap_pat(pb);
+                    if *opt_a {
+                        let Pat::Variant {
+                            path,
+                            fields: Some(fs),
+                            ..
+                        } = pa
+                        else {
+                            return false;
+                        };
+                        let v = path.last().map(String::as_str).unwrap_or("");
+                        if v == "None" && fs.is_empty() {
+                            let b_none = matches!(
+                                pb,
+                                Pat::Variant { path, fields, .. }
+                                    if path.last().map(String::as_str) == Some("None")
+                                        && fields.as_ref().is_none_or(|f| f.is_empty())
+                            );
+                            if !(*opt_b && b_none) {
+                                return false;
+                            }
+                            continue;
+                        }
+                        if v == "Some" && fs.len() == 1 {
+                            let inner_b = if *opt_b {
+                                let Pat::Variant {
+                                    path,
+                                    fields: Some(fbs),
+                                    ..
+                                } = pb
+                                else {
+                                    return false;
+                                };
+                                if path.last().map(String::as_str) != Some("Some") || fbs.len() != 1
+                                {
+                                    return false;
+                                }
+                                &fbs[0]
+                            } else {
+                                pb
+                            };
+                            if !self.pat_subsumes_json(&fs[0], inner_b) {
+                                return false;
+                            }
+                            continue;
+                        }
+                        return false;
+                    }
+                    let inner_b = if *opt_b {
+                        let Pat::Variant {
+                            path,
+                            fields: Some(fbs),
+                            ..
+                        } = pb
+                        else {
+                            return false;
+                        };
+                        if path.last().map(String::as_str) != Some("Some") || fbs.len() != 1 {
+                            return false;
+                        }
+                        &fbs[0]
+                    } else {
+                        pb
+                    };
+                    if !self.pat_subsumes_json(pa, inner_b) {
+                        return false;
+                    }
+                }
+                true
+            }
+            (
+                Pat::Array {
+                    items: ia,
+                    rest: ra,
+                    ..
+                },
+                Pat::Array {
+                    items: ib,
+                    rest: rb,
+                    ..
+                },
+            ) => {
+                if ra.is_some() && ia.is_empty() {
+                    return true;
+                }
+                if ra.is_some() && ia.iter().all(Self::json_any_value_irrefutable) {
+                    return ib.len() >= ia.len();
+                }
+                ra == rb
+                    && ia.len() == ib.len()
+                    && ia
+                        .iter()
+                        .zip(ib.iter())
+                        .all(|(x, y)| self.pat_subsumes_json(x, y))
+            }
+            (
+                Pat::Variant {
+                    path: pa,
+                    fields: fa,
+                    rest: ra,
+                },
+                Pat::Variant {
+                    path: pb,
+                    fields: fb,
+                    rest: rb,
+                },
+            ) => {
+                let na = pa.last().map(String::as_str).unwrap_or("");
+                let nb = pb.last().map(String::as_str).unwrap_or("");
+                if na != nb {
+                    return false;
+                }
+                match (fa.as_ref(), fb.as_ref()) {
+                    (None, None) => true,
+                    (Some(fa), Some(fb)) => {
+                        if *ra {
+                            if fa.len() > fb.len() {
+                                return false;
+                            }
+                            for i in 0..fa.len() {
+                                if i < fb.len() {
+                                    if !self.pat_subsumes_json(&fa[i], &fb[i]) {
+                                        return false;
+                                    }
+                                } else if !Self::json_any_value_irrefutable(&fa[i])
+                                    && !matches!(Self::unwrap_pat(&fa[i]), Pat::Literal(_))
+                                {
+                                    return false;
+                                }
+                            }
+                            true
+                        } else {
+                            if *rb || fa.len() != fb.len() {
+                                return false;
+                            }
+                            fa.iter()
+                                .zip(fb.iter())
+                                .all(|(x, y)| self.pat_subsumes_json(x, y))
+                        }
+                    }
+                    (None, Some(fb)) => fb.is_empty(),
+                    (Some(fa), None) => fa.is_empty(),
+                }
+            }
+            _ => false,
+        }
+    }
+
+    fn pat_fully_subsumed_by_prior(&self, prior: &[&Pat], pat: &Pat) -> bool {
+        let pat = Self::unwrap_pat(pat);
+        if let Pat::Or(ps) = pat {
+            return ps
+                .iter()
+                .all(|p| self.pat_fully_subsumed_by_prior(prior, p));
+        }
+        prior.iter().any(|a| self.pat_subsumes_json(a, pat))
+    }
+
+    /// 穷尽性检查：枚举被匹配值；Json 还做 Bool/数组长度/对象键存在性的嵌套覆盖，
+    /// 并对被前面无守卫模式完全覆盖的分支给 `W0127` 不可达告警。
     fn check_match_exhaustive(&mut self, scrutinee: &Ty, arms: &[MatchArm]) {
         // 只检查枚举；标量、元组等不检查，避免误报
         let mut ty = scrutinee;
@@ -6219,35 +6806,77 @@ impl Checker {
         };
         let is_json = Self::is_json_ty(ty);
 
+        if is_json {
+            let mut prior = JsonCover::default();
+            let mut prior_pats: Vec<&Pat> = Vec::new();
+            for arm in arms {
+                let unreachable = Self::json_cover_total(&prior)
+                    || self.pat_fully_subsumed_by_prior(&prior_pats, &arm.pat);
+                if unreachable {
+                    self.diags.push(Diag::new(
+                        "W0127",
+                        "该分支不可达：已被前面的模式完全覆盖",
+                        arm.span,
+                    ));
+                }
+                if arm.guard.is_none() {
+                    self.json_cover_add(&mut prior, &arm.pat);
+                    prior_pats.push(&arm.pat);
+                }
+            }
+            let mut missing: Vec<String> = Vec::new();
+            if !prior.wildcard {
+                for (vn, _) in &info.variants {
+                    let miss = match vn.as_str() {
+                        "Null" => (!prior.null).then(|| "`Json::Null`".to_string()),
+                        "Bool" => match (prior.bool_true, prior.bool_false) {
+                            (true, true) => None,
+                            (false, false) => Some("`Json::Bool`".to_string()),
+                            (true, false) => Some("`Json::Bool(false)`".to_string()),
+                            (false, true) => Some("`Json::Bool(true)`".to_string()),
+                        },
+                        "Number" => (!prior.number).then(|| "`Json::Number`".to_string()),
+                        "Str" => (!prior.string).then(|| "`Json::Str`".to_string()),
+                        "Array" => {
+                            (!Self::json_array_covered(&prior)).then(|| "`Json::Array`".to_string())
+                        }
+                        "Object" => (!Self::json_object_covered(&prior))
+                            .then(|| "`Json::Object`".to_string()),
+                        _ => (!prior.wildcard).then(|| format!("`Json::{vn}`")),
+                    };
+                    if let Some(m) = miss {
+                        missing.push(m);
+                    }
+                }
+            }
+            if !missing.is_empty() {
+                let list = missing.join("、");
+                self.err(
+                    "LX0237",
+                    format!(
+                        "`match` 没有覆盖所有情况，缺少 {list}；不需要处理的分支可以写 `_ => {{ }}`"
+                    ),
+                );
+            }
+            return;
+        }
+
         let mut covered: Vec<String> = Vec::new();
         for arm in arms {
             // 带守卫的分支不保证命中，保守地不算覆盖
             if arm.guard.is_some() {
                 continue;
             }
-            match Self::pat_covers_variants(&arm.pat, is_json) {
+            match Self::pat_covers_variants(&arm.pat, false) {
                 None => return,
                 Some(mut v) => covered.append(&mut v),
             }
         }
-
-        let covered_variant = |n: &str| -> bool {
-            if !is_json {
-                return covered.iter().any(|c| c == n);
-            }
-            if n == "Bool" {
-                covered.iter().any(|c| c == "Bool")
-                    || (covered.iter().any(|c| c == "Bool:true")
-                        && covered.iter().any(|c| c == "Bool:false"))
-            } else {
-                covered.iter().any(|c| c == n)
-            }
-        };
         let missing: Vec<String> = info
             .variants
             .iter()
             .map(|(n, _)| n.clone())
-            .filter(|n| !covered_variant(n))
+            .filter(|n| !covered.iter().any(|c| c == n))
             .collect();
         if !missing.is_empty() {
             let list = missing
@@ -6395,6 +7024,28 @@ impl Checker {
     }
 
     /// 解析 JSON 对象模式的键为字符串；常量键必须是 `str` 类型且初值可编译期求值。
+    /// 只读解析常量键（不报诊断），供穷尽性/不可达的覆盖判定使用；
+    /// 真正的诊断由 bind_pat 阶段的 resolve_json_pat_key 发。
+    fn resolve_json_pat_key_quiet(&self, key: &crate::ast::JsonPatKey) -> Option<String> {
+        use crate::ast::JsonPatKey;
+        match key {
+            JsonPatKey::Str(s) => Some(s.clone()),
+            JsonPatKey::Path(path, _) => {
+                let k = self.path_keys(path).into_iter().find(|k| {
+                    self.const_inits.defs.contains_key(k) && self.consts.contains_key(k)
+                })?;
+                if !matches!(self.consts.get(&k), Some(Ty::Str)) {
+                    return None;
+                }
+                let def = self.const_inits.defs.get(&k)?;
+                let mut stack = Vec::new();
+                self.const_inits
+                    .eval_str(&def.value, &def.ctx, &mut stack)
+                    .ok()
+            }
+        }
+    }
+
     fn resolve_json_pat_key(&mut self, key: &crate::ast::JsonPatKey) -> Option<String> {
         use crate::ast::JsonPatKey;
         match key {

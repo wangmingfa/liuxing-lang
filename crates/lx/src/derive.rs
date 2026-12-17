@@ -411,6 +411,7 @@ fn enum_hash_expr(e: &EnumDecl) -> Expr {
             pat: variant_pat(&e.name, v, "p"),
             guard: None,
             body: hash_chain(recvs, seed, span),
+            span,
         });
     }
     Expr::new(
@@ -600,6 +601,7 @@ fn enum_display_expr(e: &EnumDecl) -> Expr {
             pat,
             guard: None,
             body,
+            span,
         });
     }
     Expr::new(
@@ -745,11 +747,13 @@ fn enum_eq_expr(e: &EnumDecl) -> Expr {
                         pat: variant_pat(&e.name, v, "q"),
                         guard: None,
                         body: all_of(cmp_parts, span),
+                        span,
                     },
                     MatchArm {
                         pat: Pat::Wild,
                         guard: None,
                         body: bool_expr(false, span),
+                        span,
                     },
                 ],
             },
@@ -759,6 +763,7 @@ fn enum_eq_expr(e: &EnumDecl) -> Expr {
             pat: variant_pat(&e.name, v, "p"),
             guard: None,
             body: inner_match,
+            span,
         });
     }
     Expr::new(

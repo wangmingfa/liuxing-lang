@@ -2792,6 +2792,7 @@ impl Parser<'_, '_> {
             if self.eat(&Tok::RBrace) {
                 break;
             }
+            let arm_span = self.span();
             let pat = self.pat()?;
             // 或模式带绑定时，各备选必须绑同一组名字（顺序无关）；`with`
             // 提供的默认绑定也算该分支的绑定。任意嵌套层级的 `|` 都要检查并展开。
@@ -2813,6 +2814,7 @@ impl Parser<'_, '_> {
                     pat: alt,
                     guard: guard.clone(),
                     body: body.clone(),
+                    span: arm_span,
                 });
             }
             self.eat(&Tok::Comma);

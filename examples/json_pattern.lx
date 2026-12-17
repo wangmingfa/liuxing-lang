@@ -22,7 +22,7 @@ fn show(j: &core::json::Json) {
         [..] => println("array"),
         "ping" => println("ping"),
         1 => println("number one"),
-        1.0 => println("float one point zero"),
+        2.5 => println("number two point five"),
         null => println("nothing"),
         true | false => println("boolean"),
         { .. } => println("object"),
@@ -98,7 +98,7 @@ fn main() {
     show(&p)
     let one: Json = 1
     show(&one)
-    let onef: Json = 1.0
+    let onef: Json = 2.5
     show(&onef)
     let z: Json = null
     show(&z)

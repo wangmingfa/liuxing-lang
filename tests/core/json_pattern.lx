@@ -203,6 +203,31 @@ fn const_key_demo(j: &core::json::Json) {
     }
 }
 
+fn nested_total(j: &core::json::Json): str {
+    match j {
+        Null => "null",
+        Bool(true) => "true",
+        Bool(false) => "false",
+        Number(..) => "number",
+        Str(_) => "string",
+        [] => "empty",
+        [_, ..] => "array",
+        {} => "object",
+    }
+}
+
+fn obj_partition(j: &core::json::Json): str {
+    match j {
+        Null => "null",
+        Bool(_) => "bool",
+        Number(..) => "number",
+        Str(_) => "string",
+        [..] => "array",
+        { "kind"?: None } => "no-kind",
+        { "kind"?: Some(_) } => "has-kind",
+    }
+}
+
 fn main() {
     let u1: Json = parse("{\"user\":\"wmf\",\"tags\":[\"a\",\"b\"]}") or { Json::Null }
     classify(&u1)
@@ -347,5 +372,23 @@ fn main() {
     let ca: Json = { "a": 7, "z": 1 }
     const_key_demo(&ca)
     println(stringify(&hello()))
-
+    let jnull: Json = null
+    let jtrue: Json = true
+    let jfalse: Json = false
+    let jnum: Json = 1
+    let jstr: Json = "s"
+    let jempty: Json = []
+    let jarr: Json = [1]
+    let jobj: Json = {}
+    println(nested_total(&jnull))
+    println(nested_total(&jtrue))
+    println(nested_total(&jfalse))
+    println(nested_total(&jnum))
+    println(nested_total(&jstr))
+    println(nested_total(&jempty))
+    println(nested_total(&jarr))
+    println(nested_total(&jobj))
+    let jk: Json = { "kind": 1 }
+    println(obj_partition(&jobj))
+    println(obj_partition(&jk))
 }

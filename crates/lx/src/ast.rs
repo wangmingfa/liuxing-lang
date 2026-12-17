@@ -536,11 +536,13 @@ pub fn desugar_or(operand: Expr, block: Block, base: OrBase, span: Span) -> Expr
                     pat: ok_pat,
                     guard: None,
                     body: ok_body,
+                    span,
                 },
                 MatchArm {
                     pat: err_pat,
                     guard: None,
                     body: err_body,
+                    span,
                 },
             ],
         },
@@ -694,6 +696,8 @@ pub struct MatchArm {
     pub pat: Pat,
     pub guard: Option<Expr>,
     pub body: Expr,
+    /// 分支源码范围（用于不可达分支等定位在模式起点）。
+    pub span: Span,
 }
 
 /// JSON 对象模式的键：字符串字面量，或编译期 `str` 常量路径。

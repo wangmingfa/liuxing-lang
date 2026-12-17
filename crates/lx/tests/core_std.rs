@@ -2446,6 +2446,16 @@ not-num
 const:1
 const:7
 "hi"
+null
+true
+false
+number
+string
+empty
+array
+object
+no-kind
+has-kind
 "##;
     assert_eq!(stdout, want, "JSON 模式匹配用例输出不符");
 
@@ -2461,6 +2471,21 @@ const:7
         (
             "missing-variant",
             "use core::json::Json;\nfn main() {\n    let x: Json = null\n    let y = match x {\n        { .. } => \"o\",\n        [..] => \"a\",\n        \"s\" => \"s\",\n        1 => \"n\",\n        true => \"b\",\n    }\n    println(y)\n}\n",
+            "LX0237",
+        ),
+        (
+            "nested-bool-missing-false",
+            "use core::json::Json;\nfn main() {\n    let x: Json = null\n    let y = match x {\n        { .. } => \"o\",\n        [..] => \"a\",\n        Str(_) => \"s\",\n        Number(..) => \"n\",\n        Bool(true) => \"t\",\n        Null => \"z\",\n    }\n    println(y)\n}\n",
+            "LX0237",
+        ),
+        (
+            "nested-array-missing-len",
+            "use core::json::Json;\nfn main() {\n    let x: Json = null\n    let y = match x {\n        { .. } => \"o\",\n        [] => \"a\",\n        Str(_) => \"s\",\n        Number(..) => \"n\",\n        Bool(_) => \"b\",\n        Null => \"z\",\n    }\n    println(y)\n}\n",
+            "LX0237",
+        ),
+        (
+            "nested-object-missing-presence",
+            "use core::json::Json;\nfn main() {\n    let x: Json = null\n    let y = match x {\n        [..] => \"a\",\n        { \"kind\"?: None } => \"o\",\n        Str(_) => \"s\",\n        Number(..) => \"n\",\n        Bool(_) => \"b\",\n        Null => \"z\",\n    }\n    println(y)\n}\n",
             "LX0237",
         ),
         (
@@ -2527,5 +2552,44 @@ const:7
             "{name} 期望 {code}\nsource:\n{src}\nstderr:\n{stderr}"
         );
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn core_json_unreachable_arm_warning_expectation() {
+    let dir = std::env::temp_dir().join(format!("lx-json-unreachable-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let warn_src = "use core::json::Json;\nfn main() {\n    let j: core::json::Json = 1\n    let s = match j {\n        Str(\"a\") => \"a\",\n        Str(_) => \"str\",\n        1 => \"one\",\n        Number(..) => \"num\",\n        true | false => \"bool\",\n        Null => \"null\",\n        [..] => \"arr\",\n        { .. } => \"obj\",\n        _ => \"dead\",\n    }\n    println(s)\n}\n";
+    let warn_file = dir.join("unreachable.lx");
+    std::fs::write(&warn_file, warn_src).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("check")
+        .arg(&warn_file)
+        .output()
+        .expect("启动 lx check 失败");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "不可达分支只该告警不阻断：\n{stderr}");
+    assert!(
+        stderr.contains("warning[W0127]"),
+        "期望 W0127 不可达分支告警：\n{stderr}"
+    );
+
+    let dup_src = "use core::json::Json;\nfn main() {\n    let j: core::json::Json = \"a\"\n    let s = match j {\n        Str(\"a\") => \"1\",\n        Str(\"a\") => \"2\",\n        _ => \"other\",\n    }\n    println(s)\n}\n";
+    let dup_file = dir.join("duplicate.lx");
+    std::fs::write(&dup_file, dup_src).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("check")
+        .arg(&dup_file)
+        .output()
+        .expect("启动 lx check 失败");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "重复模式只该告警不阻断：\n{stderr}");
+    assert!(
+        stderr.contains("warning[W0127]"),
+        "重复模式应报 W0127：\n{stderr}"
+    );
+
     let _ = std::fs::remove_dir_all(&dir);
 }
