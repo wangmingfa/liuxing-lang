@@ -1,0 +1,91 @@
+// core/vec.lx：切出视图（split_at / chunks / windows）与原地旋转（rotate_left / rotate_right）。
+// 视图是借用，不拷贝；旋转是原地三次反转。
+
+fn main() {
+    let mut v: Vec<i32> = Vec::new()
+    v.push(1)
+    v.push(2)
+    v.push(3)
+    v.push(4)
+    v.push(5)
+
+    // split_at：两半都是视图
+    let (left, right) = v.split_at(2)
+    println(left.len())    // 2
+    println(right.len())   // 3
+    println(left[0])       // 1
+    println(right[0])      // 3
+    let (z, all) = v.split_at(0)
+    println(z.len())       // 0
+    println(all.len())     // 5
+    let (full, e) = v.split_at(99)
+    println(full.len())    // 5
+    println(e.len())       // 0
+
+    // chunks：最后一段不足也算一段
+    let cs = v.chunks(2)
+    println(cs.len())      // 3
+    println(cs[0].len())   // 2
+    println(cs[1].len())   // 2
+    println(cs[2].len())   // 1
+    println(cs[2][0])      // 5
+    println(v.chunks(0).len())   // 0
+    println(v.chunks(5).len())   // 1
+
+    // windows：步长 1，长度 n
+    let ws = v.windows(3)
+    println(ws.len())      // 3
+    println(ws[0][0])      // 1
+    println(ws[1][0])      // 2
+    println(ws[2][2])      // 5
+    println(v.windows(0).len())   // 0
+    println(v.windows(6).len())   // 0
+    println(v.windows(5).len())   // 1
+
+    // 换成 str 元素同样成立
+    let mut w: Vec<str> = Vec::new()
+    w.push("a")
+    w.push("b")
+    w.push("c")
+    let (p, q) = w.split_at(1)
+    println(p[0] + q[1])   // ac
+    println(w.chunks(2).len())   // 2
+
+    // rotate_left / rotate_right：原地，位移先取模
+    let mut r: Vec<i32> = Vec::new()
+    r.push(1)
+    r.push(2)
+    r.push(3)
+    r.push(4)
+    r.push(5)
+    r.rotate_left(2)
+    for x in r {
+        println(x)          // 3 4 5 1 2
+    }
+
+    let mut r2: Vec<i32> = Vec::new()
+    r2.push(1)
+    r2.push(2)
+    r2.push(3)
+    r2.push(4)
+    r2.push(5)
+    r2.rotate_right(2)
+    for x in r2 {
+        println(x)          // 4 5 1 2 3
+    }
+
+    // 整圈、零位移、空表、单元素都不动
+    let mut r3: Vec<i32> = Vec::new()
+    r3.push(1)
+    r3.push(2)
+    r3.push(3)
+    r3.rotate_left(0)
+    r3.rotate_left(3)
+    r3.rotate_left(4)
+    println(r3[0])          // 2
+    println(r3[2])          // 1
+    let mut empty: Vec<i32> = Vec::new()
+    empty.rotate_left(3)
+    empty.rotate_right(3)
+    println(empty.len())    // 0
+}

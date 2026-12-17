@@ -1,0 +1,9 @@
+// examples/failing/map_subscript_missing.lx：`m[k]` 键不存在时 panic。
+//
+// panic 走的是语言的 panic 通道（`lx_panic_raise`）：会照常跑 `defer`/`drop`，
+// 退出码 101；`catch` 落地后还能被接住。
+fn main() {
+    let mut m: Map<i32, i32> = Map::new()
+    m.insert(1, 10)
+    println(m[2])
+}

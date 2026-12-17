@@ -1,0 +1,31 @@
+// 用户声明的 `fn f` 不能污染 `@core` 里同名的闭包参数：
+// `core/map.lx`、`core/vec.lx` 的组合子参数就叫 `f`，名字解析必须让局部参数
+// 遮蔽全局函数（否则 `f(p.0, p.1)` 会被当成调用用户那个 async fn，报一堆
+// 无关的 E0403 / LX0221）。
+async fn f(k: str, v: i32): bool {
+    k.len() > 0 && v > 0
+}
+
+fn main() {
+    let mut m: Map<str, i32> = Map::new()
+    m.insert("a", 1)
+    m.insert("b", 2)
+    println(m.any((k, v) => v > 1))
+    println(m.all((k, v) => v > 0))
+    println(m.count_if((k, v) => v > 1))
+    let mut sum = 0
+    m.for_each((k, v) => { sum = sum + v })
+    println(sum)
+    m.retain((k, v) => *v > 1)
+    println(m.len())
+
+    let mut vs: Vec<i32> = Vec::new()
+    vs.push(1)
+    vs.push(2)
+    vs.push(3)
+    println(vs.count_if((x) => x > 1))
+    println(vs.any((x) => x > 5))
+    println(vs.all((x) => x > 0))
+    vs.retain((x) => *x > 2)
+    println(vs.len())
+}

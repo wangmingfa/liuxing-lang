@@ -1,0 +1,58 @@
+// 内建 Map::get / get_mut：借出表内那份值，get_mut 可直接改。
+// 两者都按“逃逸借用”处理：绑成具名变量后，期间改同一张表会落 LX0217。
+
+struct Counter {
+    n: i32
+}
+
+fn main() {
+    let mut m: Map<str, i32> = Map::new()
+    m.insert("a", 1)
+    m.insert("b", 2)
+
+    // 1) get_mut 命中：改得动原表
+    match m.get_mut("a") {
+        Option::Some(v) => {
+            *v = *v + 10
+        }
+        Option::None => println("none"),
+    }
+    println(m.get_or("a", 0))
+
+    // 2) get_mut 未命中：落 None，表不变
+    match m.get_mut("zz") {
+        Option::Some(v) => {
+            *v = 0
+        }
+        Option::None => println("missing"),
+    }
+    println(m.len() as i64)
+
+    // 3) 值类型是结构体：借出后改字段
+    let mut cs: Map<str, Counter> = Map::new()
+    cs.insert("c", Counter { n: 5 })
+    match cs.get_mut("c") {
+        Option::Some(p) => {
+            p.n = 9
+        }
+        Option::None => println("none"),
+    }
+    println(cs.get_or("c", Counter { n: 0 }).n)
+
+    // 4) 值类型是 str：换掉整个串
+    let mut ms: Map<i32, str> = Map::new()
+    ms.insert(7, "old")
+    match ms.get_mut(7) {
+        Option::Some(s) => {
+            *s = "new"
+        }
+        Option::None => println("none"),
+    }
+    println(ms.get_or(7, "?"))
+
+    // 5) get 只读：读到的就是刚才改过的值
+    match m.get("a") {
+        Option::Some(v) => println(*v),
+        Option::None => println(-1),
+    }
+}

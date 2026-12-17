@@ -1,0 +1,102 @@
+// core/vec.lx 自测：binary_search / sort_unstable(+_by) / dedup_by，以及 struct 元素的 contains / index_of
+struct P {
+    x: i32,
+    y: i32
+}
+
+impl Ord for P {}
+
+// 把 `Result<i64, i64>` 打成 "ok 下标" / "err 插入位置"
+fn show(r: Result<i64, i64>) {
+    match r {
+        Result::Ok(i) => {
+            print("ok ")
+            println(i)
+        }
+        Result::Err(i) => {
+            print("err ")
+            println(i)
+        }
+    }
+}
+
+fn main() {
+    // ---- binary_search：整数（命中头/中/尾 + 三个插入位置）
+    let mut v: Vec<i32> = Vec::new()
+    v.push(1)
+    v.push(3)
+    v.push(5)
+    v.push(7)
+    let a = 5
+    show(v.binary_search(&a))
+    let b = 1
+    show(v.binary_search(&b))
+    let c = 7
+    show(v.binary_search(&c))
+    let d = 0
+    show(v.binary_search(&d))
+    let e = 4
+    show(v.binary_search(&e))
+    let f = 9
+    show(v.binary_search(&f))
+
+    // ---- 空表：只有 Err(0)
+    let empty: Vec<i32> = Vec::new()
+    let g = 1
+    show(empty.binary_search(&g))
+
+    // ---- str：按字节字典序
+    let mut s: Vec<str> = Vec::new()
+    s.push("apple")
+    s.push("fig")
+    s.push("pear")
+    let h = "fig"
+    show(s.binary_search(&h))
+    let i = "banana"
+    show(s.binary_search(&i))
+
+    // ---- 结构体（impl Ord）：先比 x 再比 y
+    let mut ps: Vec<P> = Vec::new()
+    ps.push(P { x: 1, y: 5 })
+    ps.push(P { x: 2, y: 1 })
+    ps.push(P { x: 3, y: 0 })
+    ps.sort()
+    let q1 = P { x: 2, y: 1 }
+    show(ps.binary_search(&q1))
+    let q2 = P { x: 2, y: 2 }
+    show(ps.binary_search(&q2))
+
+    // ---- sort_unstable / sort_unstable_by：与 sort / sort_by 同一份实现
+    let mut w: Vec<i32> = Vec::new()
+    w.push(3)
+    w.push(1)
+    w.push(2)
+    w.sort_unstable()
+    println(w[0])
+    println(w[2])
+
+    let mut ps2: Vec<P> = Vec::new()
+    ps2.push(P { x: 2, y: 0 })
+    ps2.push(P { x: 1, y: 9 })
+    ps2.sort_unstable()
+    println(ps2[0].x)
+    ps2.sort_unstable_by((a, b) => a.y < b.y)
+    println(ps2[0].x)
+
+    // ---- dedup_by：只比 x，保留每段先出现的元素
+    let mut d: Vec<P> = Vec::new()
+    d.push(P { x: 1, y: 1 })
+    d.push(P { x: 1, y: 2 })
+    d.push(P { x: 2, y: 3 })
+    d.push(P { x: 2, y: 4 })
+    d.dedup_by((a, b) => a.x == b.x)
+    println(d.len())
+    println(d[0].y)
+    println(d[1].y)
+
+    // ---- struct 的 contains / index_of：Ord 蕴含 Eq 之后直接用
+    let found = P { x: 2, y: 3 }
+    println(d.contains(found))
+    let target = P { x: 2, y: 3 }
+    println(d.index_of(target))
+}

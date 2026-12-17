@@ -1,0 +1,38 @@
+// 函数类型形参允许顶层 `&mut T`：回调只在调用期间借用实参，
+// 不把引用存进函数值/容器；`fn(&mut T)` 与 `fn mut(&mut T)` 都可用。
+struct Ui {
+    n: i32,
+}
+
+fn visit(mut cb: fn mut(&mut Ui)) {
+    let mut u = Ui { n: 1 }
+    cb(&mut u)
+    println(u.n)
+}
+
+fn each(cb: fn(&mut i32)) {
+    let mut x = 10
+    cb(&mut x)
+    println(x)
+}
+
+fn add_one(p: &mut i32) {
+    *p = *p + 1
+}
+
+fn main() {
+    visit((u: &mut Ui) => {
+        *u = Ui { n: 7 }
+    })
+    each((p: &mut i32) => {
+        *p = *p + 5
+    })
+    each(add_one)
+    let mut n = 3
+    let f: fn(&mut i32) = (p: &mut i32) => { *p = *p * 2 }
+    f(&mut n)
+    println(n)
+    let mut g: fn mut(&mut i32) = (p: &mut i32) => { *p = *p + 1 }
+    g(&mut n)
+    println(n)
+}

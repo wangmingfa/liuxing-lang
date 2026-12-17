@@ -1,0 +1,15 @@
+// 真实失败用例演示：故意让 `lx test` 返回非零，不属于 `lx test examples/` 的默认通过集。
+//
+// 运行：`lx test examples/failing/tests_failing.lx`（预期 2 个失败：断言失败 + 未预期 panic）
+fn main() {
+}
+
+#[test]
+fn assert_failure() {
+    assert_eq(1 + 1, 3)
+}
+
+#[test]
+fn panic_failure() {
+    panic("unexpected panic")
+}

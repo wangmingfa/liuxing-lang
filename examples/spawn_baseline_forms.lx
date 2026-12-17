@@ -1,0 +1,15 @@
+// 回归护栏：剥壳只对箭头闭包生效，`spawn { … }` 与 `spawn f()` 的任务体语义不变。
+fn f(): i32 { 7 }
+
+fn main() {
+    task_group {
+        let b = spawn { println("block") }
+        b.await
+        let a = spawn f()
+        let va = a.await
+        println(va)
+        let c = spawn () => 8
+        let vc = c.await
+        println(va + vc)
+    }
+}

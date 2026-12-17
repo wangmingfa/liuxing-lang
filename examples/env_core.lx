@@ -1,0 +1,44 @@
+// 环境变量：缺键走 None、空值是 Some("")、覆盖写、Option 链与 match。
+// 只碰自己设定的键，不依赖宿主环境（CI 上 HOME/PATH 未必都在）。
+fn main() {
+    // 缺键：None，不 panic
+    println(env("LX_TEST_ENV_ABSENT_7C1").is_none())
+    println(env("LX_TEST_ENV_ABSENT_7C1").unwrap_or("fallback"))
+
+    // 写入并读回
+    println(set_env("LX_TEST_ENV_A", "hello"))
+    println(env("LX_TEST_ENV_A").unwrap_or("?"))
+
+    // 覆盖写
+    set_env("LX_TEST_ENV_A", "world")
+    println(env("LX_TEST_ENV_A").unwrap_or("?"))
+
+    // 空值/缺键的区分在 Windows 上无法验证：MSVC 与 MinGW 的 _putenv_s 用空串表示
+    // “删除该键”，`set_env("K", "")` 之后 `env("K")` 是 None（README 已知限制 29）。
+    // 这里只验“写过非空值再覆盖”这条可移植路径。
+
+    // 读到的 str 是普通 GC 字符串：能进容器、能取长度
+    let mut names: Vec<str> = Vec::new()
+    names.push(env("LX_TEST_ENV_A").unwrap_or(""))
+    println(names.len())
+    println(names[0])
+
+    // match 与 ? 两条常用路径
+    match env("LX_TEST_ENV_A") {
+        Option::Some(v) => println(v),
+        Option::None => println("none"),
+    }
+    println(read_len().unwrap_or("none"))
+    println(missing().is_none())
+}
+
+fn read_len(): Option<str> {
+    let v = env("LX_TEST_ENV_A")?
+    Option::Some(v)
+}
+
+/// 缺键时 `?` 提前返回 None，不 panic
+fn missing(): Option<str> {
+    let v = env("LX_TEST_ENV_ABSENT_7C1")?
+    Option::Some(v)
+}

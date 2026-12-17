@@ -1,0 +1,5 @@
+// `read_file_or_panic` 失败直接 panic（脚本便利入口）
+fn main() {
+    let s = read_file_or_panic("io_never_exists.txt")
+    println(s.len())
+}

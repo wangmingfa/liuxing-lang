@@ -1,0 +1,109 @@
+// `T?` 是 `Option<T>` 的后缀糖：解析阶段直接归一到同一个 Option 类型。
+// 覆盖返回类型、let 注解、struct 字段、泛型实参、元组整体、impl 方法、
+// fn 类型返回位、Option<fn> 与双层 Option；`?` 传播语义不变。
+
+struct Entry {
+    name: str?,
+    tags: Vec<str?>,
+}
+
+fn find(xs: &Vec<i32>, target: i32): i32? {
+    for x in xs.iter() {
+        if x == target {
+            return Option::Some(x)
+        }
+    }
+    Option::None
+}
+
+fn need(): str? {
+    let x: str? = Option::None
+    let y = x?
+    Option::Some(y)
+}
+
+impl Entry {
+    fn tag_count(&self): usize? {
+        Option::Some(self.tags.len())
+    }
+}
+
+fn main() {
+    // 返回类型 T?
+    let mut data: Vec<i32> = Vec::new()
+    data.push(10)
+    data.push(20)
+    data.push(30)
+    match find(&data, 20) {
+        Option::Some(v) => println(v),
+        Option::None => println(-1),
+    }
+    println(find(&data, 99).is_none())
+
+    // let 注解
+    let a: i32? = Option::Some(1)
+    let b: i32? = Option::None
+    println(a.unwrap_or(0))
+    println(b.unwrap_or(0))
+
+    // struct 字段与字段类型里的泛型实参
+    let e = Entry { name: Option::Some("hi"), tags: Vec::new() }
+    match e.name {
+        Option::Some(n) => println(n),
+        Option::None => println("none"),
+    }
+    println(e.tags.len())
+    println(e.tag_count().unwrap_or(0))
+
+    // 泛型实参：Vec<Option<i32>>
+    let mut xs: Vec<i32?> = Vec::new()
+    xs.push(Option::Some(3))
+    xs.push(Option::None)
+    println(xs.len())
+    match xs[0] {
+        Option::Some(v) => println(v),
+        Option::None => println(0),
+    }
+
+    // 元组整体：Option<(i32, str)>
+    let p: (i32, str)? = Option::Some((7, "seven"))
+    match p {
+        Option::Some(t) => println(t.0),
+        Option::None => println(-1),
+    }
+
+    // fn(): i32? 是「返回 Option 的函数」
+    let f: fn(): i32? = () => Option::Some(5)
+    println(f().unwrap_or(0))
+
+    // (fn(): i32)? 是「Option 包着函数」
+    let g: (fn(): i32)? = Option::Some(() => 9)
+    match g {
+        Option::Some(h) => println(h()),
+        Option::None => println(-1),
+    }
+
+    // 双层 Option
+    let d: Option<i32?> = Option::Some(Option::Some(42))
+    match d {
+        Option::Some(inner) => println(inner.unwrap_or(0)),
+        Option::None => println(-1),
+    }
+
+    // `?` 传播不受影响
+    println(need().is_none())
+
+    // 定长数组当 Option 载荷：字面量与变量两种构造、match 解构
+    let nums: [i32; 3]? = Option::Some([8, 9, 10])
+    match nums {
+        Option::Some(v) => println(v[2]),
+        Option::None => println(-1),
+    }
+    let base: [i32; 3] = [11, 12, 13]
+    let more: [i32; 3]? = Option::Some(base)
+    match more {
+        Option::Some(v) => println(v[1]),
+        Option::None => println(-1),
+    }
+    println(nums.is_some())
+}

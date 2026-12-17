@@ -1,0 +1,298 @@
+// 整数类型宽度的回归：i8/i16/u8/u16 必须是真宽度（C 的 int8_t/uint8_t …），
+// isize 落到 64 位；打印按符号扩展，as 是截断（带掩码），算术按 2^N 回绕。
+// 下面每一段都锁一个曾经的「假宽度」现象：不修的话输出就是错的那个数（注释里写改前值）。
+fn pick(x: u8): u8 {
+    x
+}
+
+struct Pair {
+    n: u8,
+    m: i16,
+}
+
+fn main() {
+    // u8 加法回绕：改前 200 + 200 打成 400
+    let a: u8 = 200
+    let b: u8 = 200
+    println(a + b)
+    // 一侧是字面量也回绕：C 里 u8 + int 会整型提升到 int，改前 200 * 2 打成 400
+    println(a * 2)
+    println(a - b)
+    println(255 as u8 + 1)
+
+    // 移位 / 位运算也落在本类型：改前 255 << 1 打成 510
+    let i: u8 = 255
+    println(i << 1)
+    println(i & 0x0F)
+
+    // i8 边界：-128 / 127 本身合法，加减越界要回绕（改前 127 + 1 打成 128、-128 - 1 打成 -129）
+    let d: i8 = -128
+    let e: i8 = 127
+    println(d)
+    println(e)
+    println(e + 1)
+    println(d - 1)
+    println(-d)
+
+    // i16 / u16 边界，同样回绕
+    let f: u16 = 65535
+    let g: i16 = -32768
+    println(f)
+    println(f + 1)
+    println(g)
+    println(g - 1)
+    println(g * 2)
+
+    // isize 按目标平台 64 位落地
+    let h: isize = 9223372036854775807
+    println(h)
+
+    // 打印必须按符号扩展：u8 的 255 不能打成 -1，i8 的 -1 不能打成 255
+    println(i)
+    println(d)
+
+    // as 是截断而不是拒绝
+    println(i as i8)
+    println(i as i16)
+    println(-1 as u8)
+    println(200 as i8)
+    println(0xFF as u8)
+    println(1_000 as u16)
+    println(d as u16)
+
+    // 除、取模、比较
+    println(i / 2)
+    println(i % 10)
+    println(i > a)
+
+    // 窄类型可以当形参/结构体字段/泛型实参
+    println(pick(7))
+    let p = Pair { n: 255, m: -3 }
+    println(p.n)
+    println(p.m)
+    let mut v: Vec<u8> = Vec::new()
+    v.push(255)
+    println(v[0])
+    println(v.len())
+
+    // 数组字面量 / 重复的元素类型要落成真宽度：C 里 `(int32_t[3]){…}` 初始化
+    // `uint8_t[3]` 直接编不过（不修的话下面两行在 cc 阶段报 error）
+    let arr: [u8; 3] = [7, 8, 9]
+    println(arr[0] + arr[1] + arr[2])
+    let rep: [u8; 4] = [7; 4]
+    println(rep[3])
+    let idx: u8 = 2
+    println(arr[idx])
+
+    // 元组元素同理：期望类型要传到 `-2` 上，否则元组名算成 lx_tup_u8_i32、C 里类型不匹配
+    let tp: (u8, i16) = (7, -2)
+    println(tp.0)
+    println(tp.1)
+
+    // match 的字面量模式：窄整数不再被拦（不修的话报 LX0250 / LX0251）
+    let mx: u8 = 5
+    match mx {
+        5 => println(50)
+        _ => println(0)
+    }
+    let my: i16 = 2
+    match my {
+        2 => println(22)
+        _ => println(0)
+    }
+
+    // 标量方法：窄有符号的 abs 要回绕（-128 的绝对值仍是 -128）；无符号没有 abs
+    println(d.abs())
+    println(e.abs())
+    println((-128 as i8).abs())
+    // min / clamp 的结果也留在本类型
+    let three: u8 = 3
+    let lo: u8 = 1
+    let hi: u8 = 10
+    println(i.min(three))
+    println(i.clamp(lo, hi))
+    // pow 也按本类型回绕：200^2 = 40000 -> 64，65535^2 = 4294836225 -> 1
+    println(a.pow(2))
+    println(f.pow(2))
+
+    // 窄整数当循环上界：range 元素类型跟随另一端，`0..lim` 的 n 是 u8
+    let lim: u8 = 3
+    let mut sum: i32 = 0
+    for n in 0..lim {
+        sum = sum + (n as i32)
+    }
+    println(sum)
+
+    // 窄整数转浮点
+    println(a as f64)
+
+    // 窄整数上的用户 impl
+    impls()
+
+    // u64 真宽度（uint64_t）与 char <-> u8 互换
+    u64_checks()
+}
+
+// 窄整数上的用户 impl（这一轮放开的）：`self` 按真宽度传（C 里是 `uint8_t v_self`），
+// 返回值也留在本类型。改前这四段都报 LX0251，整个文件编不过。
+impl u8 {
+    fn double(&self): u8 {
+        return self + self
+    }
+}
+
+impl i8 {
+    fn flip(&self): i8 {
+        return -self
+    }
+}
+
+impl i16 {
+    fn clamp0(&self): i16 {
+        if self < 0 {
+            return 0
+        }
+        return self
+    }
+}
+
+impl u16 {
+    fn hi(&self): u8 {
+        return (self >> 8) as u8
+    }
+
+    fn tag(): str {
+        return "u16"
+    }
+}
+
+fn impls() {
+    let a8: u8 = 200
+    // 方法体里的算术也回绕：200 + 200 = 400 -> 144
+    println(a8.double())
+    // 连链两次：144 + 144 = 288 -> 32，证明返回值确实是 u8
+    println(a8.double().double())
+    let b8: i8 = 5
+    println(b8.flip())
+    let c16: i16 = -3
+    println(c16.clamp0())
+    let d16: u16 = 65535
+    println(d16.hi())
+    // 无 self 的关联函数：`u16::tag()`
+    println(u16::tag())
+    // 接收者是容器元素 / 结构体字段也能找到
+    let mut v: Vec<u8> = Vec::new()
+    v.push(200)
+    println(v[0].double())
+    let pr = Pair { n: 200, m: 0 }
+    println(pr.n.double())
+}
+
+// u64 落地成真正的 uint64_t（改前与 i64 共用 int64_t：MAX 打成 -1、比较与除法
+// 全按有符号、to_string/println 也按符号），以及 `char` 是 32 位码点。
+struct U64Pair {
+    n: u64,
+    flag: bool
+}
+
+impl u64 {
+    fn twice(&self): u64 {
+        return self + self
+    }
+    fn is_max(&self): bool {
+        return self > 18446744073709551614u64
+    }
+}
+
+fn u64_checks() {
+    let m: u64 = 18446744073709551615
+    let z: u64 = 0
+    // 打印按无符号（改前 -1），比较按无符号（改前 false）
+    println(m)
+    println(m > z)
+    // 同型算术按 2^64 回绕
+    println(m + 1)
+    println(z - 1)
+    println(m / 2)
+    println(m % 10)
+    // 一侧是字面量也留在 u64
+    let u: u64 = 100
+    println(u + 1)
+    println(u * 3)
+    // 移位落在 64 位无符号域
+    println(1u64 << 63)
+    println(m >> 1)
+    // 方法是本类型进出：min/max/clamp/pow（pow 的大底数不能按有符号算）
+    println(7u64.min(9))
+    println(7u64.max(9))
+    println(7u64.clamp(0, 5))
+    println(3u64.pow(4))
+    println(2u64.pow(63))
+    println(m.pow(2))
+    // as 转换：到 i64/i32/u8 截断，从负数 i32 位模式重解释
+    println(m as i64)
+    println(m as i32)
+    println(m as u8)
+    println((-1) as u64)
+    println(3.9 as u64)
+    // 字符串化（to_string 与反引号模板插值）
+    println(to_string(m))
+    println(`u=${m}`)
+    // 字面量赋值右侧也要按左侧类型取宽（不带后缀也不该出 C 警告）
+    let mut x: u64 = 0
+    x = 18446744073709551615
+    println(x)
+    // 数组 / 元组 / 结构体字段
+    let arr: [u64; 2] = [1, 18446744073709551615]
+    println(arr[1])
+    let tp: (u64, bool) = (7, true)
+    println(tp)
+    let up = U64Pair {
+        n: 18446744073709551615,
+        flag: true
+    }
+    println(up.n)
+    // match 字面量模式
+    match x {
+        18446744073709551615 => println(1)
+        _ => println(0)
+    }
+    // for 循环：计数器跟随 64 位无符号
+    let mut sum: u64 = 0
+    for i in 0u64..4u64 {
+        sum = sum + i
+    }
+    println(sum)
+    // Vec<u64> 排序按无符号比较（MAX 必须排在最后）
+    let mut v: Vec<u64> = Vec::new()
+    v.push(18446744073709551615)
+    v.push(2)
+    v.push(100)
+    v.sort()
+    println(v[0])
+    println(v[2])
+    // Map/Set 用 u64 键
+    let mut mp: Map<u64, i32> = Map::new()
+    mp.insert(18446744073709551615, 7)
+    println(mp.get(18446744073709551615).is_some())
+    println(mp.get(1).is_some())
+    let mut st: Set<u64> = Set::new()
+    st.insert(18446744073709551615)
+    st.insert(2)
+    st.insert(18446744073709551615)
+    println(st.len())
+    // u64 上的用户 impl
+    println((5u64).twice())
+    println(m.is_max())
+
+    // char 是 32 位 Unicode 标量值：`char as u32` 就是码点本身，`u8 as char`
+    // 是 U+0000..=U+00FF 的无损升；反向 `char as u8` 会截断码点，不放行
+    let ch: char = 'A'
+    println(ch as u32)
+    println('中' as u32)
+    let back: char = 20013u32 as char
+    println(back)
+    let c255: char = 255u8 as char
+    println(c255 as u32)
+    println('中')
+}

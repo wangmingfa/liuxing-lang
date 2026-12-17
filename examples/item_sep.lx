@@ -1,0 +1,19 @@
+// 顶层项分隔回归：换行与分号都合法，同一行两个项必须写分隔。
+struct A { x: i32 }; struct B { y: i32 }
+enum E { P, Q }; type Cb = fn(i32): i32
+impl A { fn get(&self): i32 { self.x } }
+fn f(): i32 { 1 } // 行尾注释不影响分隔判定
+fn g(): i32 { 2 }
+pub fn h(): i32 { 3 }
+
+fn main() {
+    let a = A { x: 5 }
+    let b = B { y: 6 }
+    let c: Cb = (n: i32): i32 => n * 2
+    println(a.get() + b.y + f() + g() + h())
+    match E::P {
+        E::P => println("p"),
+        E::Q => println("q"),
+    }
+    println(c(4))
+}

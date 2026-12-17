@@ -289,7 +289,7 @@ examples/
   drop_field_chain.lx 字段链部分移动：`self.cfg.backend` 只让位自己，同级字段照常释放（§8.3）（可 `lx run`）
   cleanup_report.lx   清理报告：站点表还原 文件:行/类型/路径，`cleanup_total/failures/detail` 读取接口（§9）（可 `lx run`）
   cleanup_boundary_report.lx 报告跨保护边界汇聚：正常返回 / Panic 展开 / 取消三条路径（§9.6、§10.4）（可 `lx run`）
-  tests.lx            `#[test]` 测试函数：assert 通过/失败、Vec 与字符串断言（`lx test` 运行）
+  tests.lx            `#[test]` 全场景：普通通过、`assert_eq`、`#[should_panic]`（panic 与断言失败两种来源）、`#[ignore]` 跳过、`#[snapshot]` 快照（`lx test`，`--update` 刷新 `.snap`；预期失败的 `assert`/panic 示例见 `failing/tests_failing.lx`，`failing/map_subscript_missing.lx` 演示缺键下标 panic 退出 101）
   gc_closures.lx        GC：闭包环境/捕获单元的分配与回收压力（可 `lx run`）
   slices.lx           切片：`&a[1..4]` / `&a[..]` / `&a[..=2]` / `&v[1..]`、`&[T]` 与 `&mut [T]` 形参、`s[i]` 读写、`len`/`is_empty`、`fill`/`swap`（可 `lx run`）
   print_lines.lx      `print` 不换行 / `println` 末尾换行 / 无参 `println()`（可 `lx run`）
@@ -303,6 +303,52 @@ examples/
   iterators.lx        `Vec` 急切组合子：`filter`/`fold`/`reduce`/`map`/`take`/`skip`/`enumerate`/`zip`/`any`/`all`/`for_each`、捕获谓词、反推元素类型、元组元素（可 `lx run`）
   multi_bin/          一个包两支入口：`[[bin]]` 登记 `tool`/`bench`，共用 `lib.lx`（`lx run --bin tool`）
   multi_file/         跨文件模块：`main.lx` + `geom.lx` + `shape.lx` + `shape/poly.lx`，按 `@` 路径自动加载，只跑入口即可（可 `lx run`）
+  更多特性场景（均与 `tests/core` 对拍，可 `lx run`，除非另注）：
+  errdefer.lx         错误路径清理：`errdefer` 只在 `?`/panic 出错时执行，正常返回只跑 `defer`；嵌套块、局部捕获、循环出口
+  let_wild.lx         `let _ = expr`：求值并丢弃、不绑定不进借用表，副作用照常
+  for_index_bind.lx   `for i, v in xs` 下标+元素双绑定：Vec/数组/切片/iter_mut/pairs/结构体/通配符/break-continue
+  for_tuple_binding.lx `for (k, v) in ...` 元组解构：Map.pairs/数组/Vec/iter_mut/通配符/嵌套元组
+  loop_match_break.lx `match` 分支里的 `break`/`continue`/带值 `break` 作用于外层循环（含 defer）
+  match_short.lx      match 变体短写（省略枚举名）与全名混用
+  block_expr_body.lx  块表达式/语句体与半角分隔写法
+  statement_sep.lx / item_sep.lx / for_temp_iter.lx / defer_addr_arg.lx  语句与项分隔、for 临时迭代器、defer 捕获地址
+  num_promo.lx        统一数值提升与符号混合规则（已有示例，含浮点 `%`；边界见 float_mod.lx）
+  float_mod.lx        浮点 `%`：libm fmod 结果符号跟随被除数
+  int_widths.lx       i8/i16/u8/u16/isize/usize 真宽度、回绕、`as` 截断、打印符号扩展、窄类型容器/数组/元组与 match
+  isize_usize_impl.lx `impl isize` / `impl usize` / `impl i64` 各自独立、容器与字段反推表键、64 位边界
+  fn_value.lx / type_alias.lx / fn_mut_ref_param.lx / fn_shadow.lx / closure_tail_unit.lx  函数值、类型别名、`&mut` 形参、同名函数遮蔽、unit 尾表达式闭包
+  pub_all.lx          `pub(all)` 一键公开 struct 字段 / enum 变体字段
+  mut_receiver.lx     `&mut self` 写入穿透调用方句柄（Vec/Map）
+  ord_cmp.lx / ord_then.lx  Ordering 三态、`reverse`、`then`/`then_with` 延迟求值与链式排序
+  option_suffix.lx    `T?` 后缀糖：返回/let/字段/泛型实参/元组/fn 返回位/双层 Option/数组载荷与 `?` 传播
+  derive.lx           `#[derive(Eq, Ord, Display)]` 结构体/枚举/嵌套/泛型约束、排序与 assert_eq
+  trait_default.lx / trait_default_generic.lx / trait_assoc.lx / trait_assoc_default.lx / trait_assoc_bound.lx / trait_assoc_polish.lx
+                      trait 默认方法回落/覆盖、泛型默认方法、关联类型声明与绑定、默认体里的 Self::Item、关联类型界限 `type Item: Copy`、泛型 impl 关联类型
+  impl_inst_container.lx / impl_inst_key.lx / impl_inst_mixed.lx / impl_inst_trait.lx / impl_method_generics.lx
+                      impl 实例化/容器/键/混合/trait 组合、泛型关联函数与实例方法
+  vec_get.lx          Vec::get/get_mut/first_mut/last_mut 与 Map::get 的 Option 借用口径（越界、负下标、空表、结构体改字段）
+  vec_min_max.lx      min/max/min_by/max_by/binary_search_by（Ord/闭包/空表/命中与插入点）
+  vec_more.lx         swap/extend/dedup/Vec<str>::join
+  vec_sort.lx / vec_sort_cmp.lx  sort/sort_by/sort_unstable/dedup_by 与按 cmp 排序稳定/降序
+  vec_search.lx       binary_search/sort_unstable/dedup_by/contains/index_of
+  vec_key.lx          sort_by_key/sort_unstable_by_key/dedup_by_key/binary_search_by_key
+  vec_slices.lx       split_at/chunks/windows/rotate_left/rotate_right 视图与原地旋转
+  vec_drain.lx        drain(begin,end)：取出一段并收缩源向量（裁剪/空段/所有权搬运）
+  vec_iter_mut.lx     Vec::iter_mut 就地改元素（&mut helper、结构体字段、str、切片、next、break）
+  vec_mut.lx / vec_init.lx / vec_ord_struct.lx  Vec 改内容方法、初始化方法、`impl Ord` 结构体排序
+  map_core.lx / map_get_mut.lx / map_sorted.lx / map_values_mut.lx / map_upsert.lx / map_field.lx / map_subscript.lx / set_ops.lx
+                      Map 基础、get_mut、按键排序、values_mut/iter_mut/get_or_insert、get_or_insert_with/and_modify、作为字段、下标读写、集合交并差/子集
+  char_core.lx / str_core.lx / str_split.lx  char 方法、字符串核心方法、split_once/rsplit_once/splitn/trim_matches
+  json.lx             core::json::Json 解析/序列化/错误偏移/深度上限（配合 json_literal.lx 构造字面量）
+  args_core.lx / env_core.lx / random_core.lx / wallclock_core.lx  命令行参数、环境变量、可复现随机数、UTC 墙钟/单调时钟
+  async_main.lx       `async fn main` 入口与 task_group/spawn
+  spawn_baseline_forms.lx / spawn_inline_await_value.lx / spawn_inline_closure.lx  spawn 各种形态与内联 await/闭包
+  iter_chain_step.lx / iter_flat_map.lx / iter_nth_last.lx / iter_rev.lx  惰性迭代器 chain/step_by、flat_map、nth/last、rev（构造期物化）
+  io.lx               文件读写内建 write_file/append_file/read_file/read_file_or_panic（会在当前目录生成 io_demo.txt）
+  ffi_stage4.lx       extern type、null、Ptr↔usize 转换
+  failing/tests_failing.lx     真实失败测试演示（预期 2 failed，退出码 1）
+  failing/map_subscript_missing.lx  `m[k]` 缺键 panic 通道（退出码 101）
+  failing/io_panic.lx  `read_file_or_panic` 缺文件直接 panic
 assets/               logo（`logo-source.png` 原图、`logo.png` 透明主标志、`logo-badge.png` 深色底板、`gen_logo.py` 生成脚本）
 docs/tutorial/        官方教程（按学习顺序拆分，入口 docs/tutorial/00.index.md）
 docs/design/          设计文档：DESIGN.md（总体设计）、SPEC-CORE.md（语言规范）、资源/异步/并发专题

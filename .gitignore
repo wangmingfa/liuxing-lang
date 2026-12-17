@@ -16,6 +16,7 @@ tests/**/*.c
 
 /examples/*
 !/examples/*.lx
+!/examples/*.snap
 # 但依赖示例的清单与锁文件要进版本库（其余产物仍然忽略）
 !/examples/*/
 !/examples/**/*.lx

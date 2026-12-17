@@ -1,0 +1,34 @@
+// 文件读写内建：`write_file` / `append_file` / `read_file` / `read_file_or_panic`。
+// 会在当前工作目录生成 `io_demo.txt`（运行完可手动删除）。
+fn main() {
+    match write_file("io_demo.txt", "hello\nlx\n") {
+        Result::Ok(n) => println(n),
+        Result::Err(m) => println(m),
+    }
+    println(read_file_or_panic("io_demo.txt").len())
+    match append_file("io_demo.txt", "tail") {
+        Result::Ok(n) => println(n),
+        Result::Err(_) => println(-1),
+    }
+    match read_file("io_demo.txt") {
+        Result::Ok(s) => println(s.len()),
+        Result::Err(_) => println(-1),
+    }
+    match write_file("io_empty.txt", "") {
+        Result::Ok(n) => println(n),
+        Result::Err(_) => println(-1),
+    }
+    match read_file("io_empty.txt") {
+        Result::Ok(s) => println(s.len()),
+        Result::Err(_) => println(-1),
+    }
+    match read_file("io_never_exists.txt") {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(_) => println("err"),
+    }
+    match write_file("io_demo.txt", "z") {
+        Result::Ok(n) => println(n),
+        Result::Err(_) => println(-1),
+    }
+    println(read_file_or_panic("io_demo.txt"))
+}

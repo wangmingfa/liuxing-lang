@@ -1,0 +1,43 @@
+// core/ord.lx：Ordering::then / then_with —— 多键比较的链式写法。
+// 规则：相等才看下一级；不相等直接沿用自己。then_with 的闭包只有第一键相等时才求值。
+
+struct Item {
+    rank: i32,
+    id: i32
+}
+
+fn main() {
+    // 1) then：三态直接链，Equal 让位给下一级，其它保持自己
+    println(Ordering::Equal.then(Ordering::Less).is_lt())      // true
+    println(Ordering::Less.then(Ordering::Greater).is_lt())    // true
+    println(Ordering::Greater.then(Ordering::Less).is_gt())    // true
+    println(Ordering::Equal.then(Ordering::Equal).is_eq())     // true
+
+    // 2) then_with：相等时闭包求值
+    let mut calls = 0
+    let eq = Ordering::Equal.then_with(() => {
+        calls = calls + 1
+        Ordering::Greater
+    })
+    println(eq.is_gt())   // true
+    println(calls)        // 1
+
+    // 3) 不相等时闭包根本不跑（calls 不涨）
+    let ne = Ordering::Less.then_with(() => {
+        calls = calls + 1
+        Ordering::Greater
+    })
+    println(ne.is_lt())   // true
+    println(calls)        // 1
+
+    // 4) 多键排序：rank 升序，rank 相同再按 id 升序
+    let mut v: Vec<Item> = Vec::new()
+    v.push(Item { rank: 2, id: 1 })
+    v.push(Item { rank: 1, id: 3 })
+    v.push(Item { rank: 1, id: 1 })
+    v.push(Item { rank: 1, id: 2 })
+    v.sort_by((a, b) => a.rank.cmp(&b.rank).then(a.id.cmp(&b.id)).is_lt())
+    for it in v {
+        println(it.rank * 10 + it.id)
+    }
+}

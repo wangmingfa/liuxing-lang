@@ -1,0 +1,56 @@
+// core/ord.lx：Ordering 三态比较 + 各类型 cmp。
+// `impl Ord for P {}` 由编译器按字段字典序生成 cmp；内建类型的 cmp 写在 core 里。
+// 注意：内建目标的 `self` 在语义上按值传，所以比较统一写 `self < *other`；
+// 调用侧 `cmp` 收 `&T`，字面量要先绑成变量再取地址。
+
+struct Point {
+    x: i32,
+    y: i32
+}
+
+impl Ord for Point {}
+
+fn main() {
+    // 1) 结构体字典序：先比 x，再比 y
+    let a = Point { x: 1, y: 2 }
+    let b = Point { x: 1, y: 3 }
+    println(a.cmp(&b).is_lt())
+    println(a.cmp(&a).is_eq())
+    println(b.cmp(&a).is_gt())
+    println(b.cmp(&a).reverse().is_lt())
+
+    // 2) match 到三个变体
+    match a.cmp(&b) {
+        Ordering::Less => println("less"),
+        Ordering::Equal => println("equal"),
+        Ordering::Greater => println("greater"),
+    }
+
+    // 3) 内建类型：i32 / str / char / bool / f64
+    let i: i32 = 3
+    let j: i32 = 9
+    println(i.cmp(&j).is_lt())
+    let s1 = "abc"
+    let s2 = "abd"
+    println(s1.cmp(&s2).is_lt())
+    println(s2.cmp(&s1).is_gt())
+    let c1 = 'a'
+    let c2 = 'b'
+    println(c1.cmp(&c2).is_lt())
+    let b1 = true
+    let b2 = false
+    println(b2.cmp(&b1).is_lt())
+    let f1: f64 = 1.5
+    let f2: f64 = 0.5
+    println(f1.cmp(&f2).is_gt())
+
+    // 4) 用 cmp 的结果当排序谓词（sort_by 收布尔谓词，不是 Ordering）
+    let mut v: Vec<i32> = Vec::new()
+    v.push(30)
+    v.push(10)
+    v.push(20)
+    v.sort_by((x, y) => x.cmp(y).is_lt())
+    println(v[0])
+    println(v[1])
+    println(v[2])
+}

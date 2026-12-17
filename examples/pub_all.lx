@@ -1,0 +1,45 @@
+// `pub(all)`：一键公开 struct 全部字段 / enum 全部变体的字段（解析期展开成逐个 pub）。
+// 运行结果验证语法被接受、构造与解构行为与逐字段写 pub 一致。
+
+/// 全公开配置。
+pub(all) struct Config { host: str, port: i32 }
+
+/// 只有项公开（对照）。
+pub struct Plain { value: i32 }
+
+/// 全公开事件。
+pub(all) enum Event {
+    Started,
+    Tick(i32),
+    Named { name: str, code: i32 },
+}
+
+mod geom {
+    /// 全公开点。
+    pub(all) struct Point { x: i32, y: i32 }
+
+    /// 已经有 pub 的字段照样保留。
+    pub(all) struct Pair { pub a: i32, b: i32 }
+}
+
+fn main() {
+    let c = Config { host: "localhost", port: 8080 }
+    println(c.host)
+    println(c.port)
+    let p = @geom::Point { x: 3, y: 4 }
+    println(p.x + p.y)
+    let q = @geom::Pair { a: 1, b: 2 }
+    println(q.a)
+    println(q.b)
+    let ev = Event::Named { name: "ready", code: 0 }
+    match ev {
+        Event::Started => println("started"),
+        Event::Tick(n) => println(n),
+        Event::Named { name, code } => {
+            println(name)
+            println(code)
+        }
+    }
+    let plain = Plain { value: 7 }
+    println(plain.value)
+}

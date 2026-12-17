@@ -1,0 +1,39 @@
+// `let _ = expr`：只求值、不绑定（错误路径设计稿 §7.1 第 2 条）。
+//
+// 语义是「求值并丢弃」：右侧照常执行、副作用照常发生，托管值照常受 GC 管，
+// 但 `_` 不产生绑定、不进借用表，也不会触发 `W0121`（那是给裸丢弃的）。
+// 与裸表达式语句的区别只有一个：写 `let _ =` 是**显式**声明「我知道我在丢」。
+//
+// 输出：
+// 调用了 Result 版本
+// 调用了 Option 版本
+// 块照常执行
+// 完成
+
+fn log_and_ok(): Result<i32, str> {
+    println("调用了 Result 版本")
+    Result::Ok(1)
+}
+
+fn log_and_some(): Option<i32> {
+    println("调用了 Option 版本")
+    Option::Some(2)
+}
+
+fn main() {
+    // Result / Option：右侧的副作用必须发生
+    let _ = log_and_ok()
+    let _ = log_and_some()
+
+    // 标量、带类型标注、聚合值、块
+    let _ = 1
+    let _: i32 = 5
+    let _ = [1, 2, 3]
+    let _ = (1, "x")
+    let _ = {
+        println("块照常执行")
+        7
+    }
+
+    println("完成")
+}
