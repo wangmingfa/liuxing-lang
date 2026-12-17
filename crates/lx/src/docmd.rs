@@ -94,7 +94,10 @@ pub(crate) struct DocBlock {
     pub unit: Option<String>,
 }
 
-const ITEM_KWS: [&str; 12] = [
+/// 顶层项的关键字。`const` 只能出现在项位置（语句位置是 `let`），所以它
+/// 和别的项一样算「块自带定义」；但 `let` 不能列进来——它在语句位置是
+/// 绝大多数教程块的写法，列进来会把纯语句块误判成 `Mixed` 而整块跳过。
+const ITEM_KWS: [&str; 14] = [
     "fn ",
     "pub fn ",
     "struct ",
@@ -107,6 +110,8 @@ const ITEM_KWS: [&str; 12] = [
     "trait ",
     "use ",
     "pub use ",
+    "const ",
+    "pub const ",
 ];
 
 fn is_top_item_line(l: &str) -> bool {

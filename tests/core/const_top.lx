@@ -1,0 +1,72 @@
+// tests/core/const_top.lx：顶层 `const` 按值内联（v0 口径）。
+// 12-17 修的缺陷：`const K: i32 = 1` 后 `println(K)` 生成的是 `v_K`，
+// 而 `v_K` 从未声明，cc 直接 `use of undeclared identifier`——`lx check` 却是绿的。
+// 输出断言在 crates/lx/tests/const_top.rs 的 `const_top_matches_expectation`。
+
+const B: i32 = 2 * 3
+// 前向引用：折叠按不动点收敛，A 引用声明在后面的 B
+const A: i32 = B + 1
+const NAME: str = "lx"
+const HALF_PI: f64 = 3.14159 * 0.5
+const MASK: u8 = 0xFF
+const FLAG: bool = true && !false
+const CH: char = 'A'
+const NEG: i16 = -7
+const PAIR: (i32, i32) = (A, B)
+const ARR: [i32; 3] = [1, 2, 3]
+const ZEROS: [u8; 2] = [0; 2]
+
+struct Pt {
+    x: i32
+    y: i32
+}
+
+const ORIGIN: Pt = Pt { x: 0, y: 0 }
+const SCALED: Pt = Pt { x: A * 10, y: B as i32 }
+
+#[derive(Eq)]
+enum Kind {
+    Red,
+    Blue,
+    Scan(i32),
+    Row { n: i32 },
+}
+
+const K: Kind = Kind::Red
+const S: Kind = Kind::Scan(7)
+const R: Kind = Kind::Row { n: 9 }
+
+fn main() {
+    // 1. 标量：整数、浮点、字符串、字符、布尔
+    println(A)
+    println(B)
+    println(NAME)
+    println(HALF_PI)
+    println(MASK)
+    println(FLAG)
+    println(CH)
+    println(NEG)
+    // 2. 复合值：元组、定长数组、重复初始化
+    println(PAIR.0 + PAIR.1)
+    println(ARR[2])
+    println(ZEROS[0] + ZEROS[1])
+    // 3. 结构体常量与枚举常量（含带载荷的变体）
+    println(ORIGIN.x + SCALED.x)
+    println(SCALED.y)
+    println(K == Kind::Red)
+    match S {
+        Kind::Scan(n) => println(n),
+        _ => println(-1),
+    }
+    match R {
+        Kind::Row { n } => println(n),
+        _ => println(-2),
+    }
+    // 4. 使用点各自展开，互不影响：标量常量还能被借用来读
+    let b: &i32 = &A
+    println(*b)
+    // 5. 常量参与后续运算与窄类型回绕
+    let mut m = MASK
+    m = m + 1
+    println(m)
+}

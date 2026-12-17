@@ -756,6 +756,33 @@ pub struct Codegen {
     site_span: Cell<usize>,
     /// 类型声明位置：glue 里的释放站点归到类型声明那一行
     type_span: HashMap<String, usize>,
+    /// 顶层 `const` 的编译期值：已 mangle 的名字 → (类型, 可直接内联的 C 常量表达式)。
+    ///
+    /// v0 走「按值内联」：`const` 不落存储位置，每个使用点展开编译期算好的值。
+    /// 这既是 SPEC「`const` 必须常量求值」的直接表达，也不必为 `--split` 造一份
+    /// 跨编译单元的常量符号，更不用给整数常量建全局槽位与 GC 根。代价是同一条
+    /// 常量表达式可能在生成 C 里出现多次（值相同，无语义差别）。
+    top_consts: HashMap<String, (CTy, String)>,
+    /// 顶层 `const` 的名字（已 mangle）。和 `top_consts` 分开记：折叠时靠它区分
+    /// 「引用了声明在后面的常量」（`Pending`，重试会收敛）与「根本不是常量」。
+    top_const_names: HashSet<String>,
+}
+
+/// 常量折叠一个节点的结果。`Pending` 只用于「引用的常量还没折出来」——
+/// 顶层常量允许引用声明在后面的常量，`collect_consts` 靠重试收敛。
+enum ConstFold {
+    /// 折好了：可直接内联的 C 表达式 + 它的 C 类型
+    Done(String, CTy),
+    Pending,
+    Reject(String),
+}
+
+/// 顶层 `const` 初值的语法白名单判定。
+enum ConstScan {
+    Ok,
+    /// 引用了某个尚未折出来的顶层常量
+    Pending,
+    Bad(String),
 }
 
 /// ③ §5.1 预扫描结果：函数体里「defer 体按值读」与「任何位置取过地址」的名字。
@@ -1348,6 +1375,8 @@ fn generate_inner(
         site_keys: RefCell::new(HashMap::new()),
         site_span: Cell::new(0),
         type_span: HashMap::new(),
+        top_consts: HashMap::new(),
+        top_const_names: HashSet::new(),
     };
     // 内建 Option/Result 必须在收集签名前可见，Vec::pop 与 `?` 的返回类型依赖它们
     g.generic_enums
@@ -2036,6 +2065,7 @@ impl Codegen {
         }
 
         self.check_field_cycles(prog);
+        self.collect_consts(prog);
 
         for item in &prog.items {
             let Item::Fn(f) = item else { continue };
@@ -2351,6 +2381,578 @@ impl Codegen {
                     },
                 );
             }
+        }
+    }
+
+    /// 顶层 `const` 的编译期折叠（v0 口径：按值内联，不落存储）。
+    ///
+    /// 允许的初值形态是**纯表达式**：字面量、前面（或后面）声明的常量、
+    /// 一元 `-`/`!`、数值/布尔二元运算、`as` 数值转换、元组/定长数组字面量、
+    /// 结构体字面量与枚举变体构造。凡是需要调用、分配、取地址或读运行时的
+    /// 形态一律拒绝并报 `LX0370`——`const` 必须常量求值（SPEC-CORE §7.1）。
+    ///
+    /// 前向引用（`const A: i32 = B; const B: i32 = 1`）靠 `Pending` 重试收敛，
+    /// 收敛不了就是循环引用，同样报 `LX0370`。
+    fn collect_consts(&mut self, prog: &Program) {
+        // 顶层 `let` / `let mut` 是要可寻址存储的全局变量，v0 没有；
+        // 明确报错，而不是生成引用未声明变量的 C。
+        for item in &prog.items {
+            if let Item::GlobalLet(g) = item {
+                self.err(
+                    "LX0372",
+                    format!(
+                        "顶层 `let`（全局变量 `{}`）暂不支持；需要编译期常量请改用 `const`",
+                        g.name
+                    ),
+                    g.span,
+                );
+            }
+        }
+
+        let mut pending: Vec<(String, CTy, Expr)> = Vec::new();
+        for item in &prog.items {
+            let Item::Const(c) = item else { continue };
+            // 名字先全部登记：折叠时靠它区分「声明在后面的常量」与「根本不是常量」
+            self.top_const_names.insert(c.name.clone());
+            let Some(cty) = self.cty_of(&c.ty) else {
+                self.err(
+                    "LX0370",
+                    format!(
+                        "代码生成暂不支持常量 `{}` 的类型 `{}`",
+                        c.name,
+                        c.ty.render()
+                    ),
+                    c.span,
+                );
+                continue;
+            };
+            if !self.const_eligible_cty(&cty) {
+                self.err(
+                    "LX0370",
+                    format!(
+                        "常量 `{}` 的类型 `{}` 不能按值内联（含指针、容器或借用；这些值需要存储与析构）",
+                        c.name,
+                        c.ty.render()
+                    ),
+                    c.span,
+                );
+                continue;
+            }
+            pending.push((c.name.clone(), cty, c.value.clone()));
+        }
+
+        // 折叠到不动点：每轮至少折出一个才算有进展，否则剩下的就是环
+        loop {
+            let mut next = Vec::new();
+            let mut progress = false;
+            for (name, cty, value) in pending {
+                match self.const_fold(&value, Some(&cty)) {
+                    ConstFold::Done(v, t) => {
+                        let v = coerce(&Some(t), &cty, v);
+                        self.top_consts.insert(name, (cty, v));
+                        progress = true;
+                    }
+                    ConstFold::Pending => next.push((name, cty, value)),
+                    ConstFold::Reject(msg) => {
+                        self.err(
+                            "LX0370",
+                            format!("常量 `{name}` 的初值无法在编译期求出：{msg}"),
+                            value.span,
+                        );
+                        progress = true;
+                    }
+                }
+            }
+            pending = next;
+            if pending.is_empty() || !progress {
+                break;
+            }
+        }
+        for (name, _, value) in pending {
+            self.err(
+                "LX0370",
+                format!("常量 `{name}` 的初值无法在编译期求出（循环引用，或引用了求不出的常量）"),
+                value.span,
+            );
+        }
+    }
+
+    /// 一个 C 类型能否按值内联成常量：只要它**不含**指针、容器、闭包、借用。
+    fn const_eligible_cty(&self, t: &CTy) -> bool {
+        match t {
+            CTy::I8
+            | CTy::I16
+            | CTy::I32
+            | CTy::U8
+            | CTy::U16
+            | CTy::U32
+            | CTy::I64
+            | CTy::U64
+            | CTy::Isize
+            | CTy::Usize
+            | CTy::F64
+            | CTy::Bool
+            | CTy::Char
+            | CTy::Str => true,
+            CTy::Array(elem, Some(_)) => self.const_eligible_cty(elem),
+            CTy::Tuple(ts) => ts.iter().all(|t| self.const_eligible_cty(t)),
+            CTy::Named(n) => {
+                if let Some(fields) = self.structs.get(n) {
+                    fields.iter().all(|(_, t)| self.const_eligible_cty(t))
+                } else if let Some(def) = self.enums.get(n) {
+                    def.variants.iter().all(|v| {
+                        v.tuple.iter().all(|t| self.const_eligible_cty(t))
+                            && v.named.iter().all(|(_, t)| self.const_eligible_cty(t))
+                    })
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// 折叠一个表达式。`expected` 与 `expr_kind` 同义：只用来决定无后缀字面量和
+    /// 泛型枚举变体的落地类型。
+    fn const_fold(&mut self, e: &Expr, expected: Option<&CTy>) -> ConstFold {
+        match &e.kind {
+            ExprKind::Int { raw, suffix } => {
+                let digits = raw.replace('_', "");
+                let (text, t) = match suffix.as_deref() {
+                    Some("f64") | Some("f32") => (digits, CTy::F64),
+                    Some(s) => match scalar_of(s) {
+                        Some(t) => (int_literal(&digits, &t), t),
+                        None => (digits, CTy::I32),
+                    },
+                    None => match expected {
+                        Some(t) if t.is_num() => (int_literal(&digits, t), t.clone()),
+                        _ => (digits, CTy::I32),
+                    },
+                };
+                ConstFold::Done(text, t)
+            }
+            ExprKind::Float(raw) => ConstFold::Done(raw.replace('_', ""), CTy::F64),
+            ExprKind::Str(s) => ConstFold::Done(lx_str_lit(s), CTy::Str),
+            ExprKind::Char(c) => ConstFold::Done(c_char_lit(*c), CTy::Char),
+            ExprKind::Byte(b) => ConstFold::Done(format!("((uint8_t){b})"), CTy::U8),
+            ExprKind::Bool(b) => ConstFold::Done(b.to_string(), CTy::Bool),
+            ExprKind::Path(p) if p.len() == 1 => {
+                let name = &p[0];
+                if let Some((t, v)) = self.top_consts.get(name) {
+                    return ConstFold::Done(v.clone(), t.clone());
+                }
+                if self.top_const_names.contains(name) {
+                    // 声明在后面的常量：下一轮重试
+                    return ConstFold::Pending;
+                }
+                ConstFold::Reject(format!("`{name}` 不是常量"))
+            }
+            ExprKind::Path(p) if p.len() == 2 => {
+                // 泛型枚举（`Option::None`）的落地类型只能来自标注
+                if self.generic_enums.contains_key(&p[0]) {
+                    let Some(CTy::Named(cname)) = expected else {
+                        return ConstFold::Reject(format!(
+                            "泛型枚举变体 `{}::{}` 需要类型标注才能确定实参",
+                            p[0], p[1]
+                        ));
+                    };
+                    if self.inst_base.get(cname).map(|b| b == &p[0]) != Some(true) {
+                        return ConstFold::Reject(format!(
+                            "泛型枚举变体 `{}::{}` 与标注类型 `{cname}` 不符",
+                            p[0], p[1]
+                        ));
+                    }
+                    let Some(def) = self.enums.get(cname).cloned() else {
+                        return ConstFold::Reject(format!("未知的实例类型 `{cname}`"));
+                    };
+                    let Some(idx) = def.variants.iter().position(|v| v.name == p[1]) else {
+                        return ConstFold::Reject(format!("`{cname}` 没有变体 `{}`", p[1]));
+                    };
+                    let vdef = &def.variants[idx];
+                    if vdef.tuple.is_empty() && vdef.named.is_empty() {
+                        return ConstFold::Done(
+                            format!("(({cname}){{ .tag = {idx} }})"),
+                            CTy::Named(cname.clone()),
+                        );
+                    }
+                    return ConstFold::Reject(format!("变体 `{}` 需要构造参数", vdef.name));
+                }
+                if let Some((ename, idx, vdef)) = self.variant_def(p) {
+                    if vdef.tuple.is_empty() && vdef.named.is_empty() {
+                        return ConstFold::Done(
+                            format!("(({ename}){{ .tag = {idx} }})"),
+                            CTy::Named(ename),
+                        );
+                    }
+                    return ConstFold::Reject(format!("变体 `{}` 需要构造参数", vdef.name));
+                }
+                ConstFold::Reject(format!("`{}` 不是可求值的变体", p.join("::")))
+            }
+            ExprKind::Group(inner) => self.const_fold(inner, expected),
+            ExprKind::Unary { op, expr } => match op {
+                UnOp::Neg => match self.const_fold(expr, expected) {
+                    ConstFold::Done(x, t) => {
+                        if !t.is_num() {
+                            return ConstFold::Reject("一元 `-` 只能作用于数值".into());
+                        }
+                        if t.is_narrow_int() {
+                            ConstFold::Done(narrow_wrap(&t, &format!("-{x}")), t)
+                        } else {
+                            ConstFold::Done(format!("(-{x})"), t)
+                        }
+                    }
+                    other => other,
+                },
+                UnOp::Not => match self.const_fold(expr, None) {
+                    ConstFold::Done(x, CTy::Bool) => ConstFold::Done(format!("(!{x})"), CTy::Bool),
+                    ConstFold::Done(_, t) => {
+                        ConstFold::Reject(format!("一元 `!` 只能作用于 `bool`，实际 `{}`", t.c()))
+                    }
+                    other => other,
+                },
+                UnOp::Ref | UnOp::RefMut | UnOp::Deref => {
+                    ConstFold::Reject("常量不能取地址或解引用（v0 常量按值内联，没有地址）".into())
+                }
+            },
+            ExprKind::Binary { op, lhs, rhs } => {
+                let (l, lt) = match self.const_fold(lhs, None) {
+                    ConstFold::Done(x, t) => (x, t),
+                    other => return other,
+                };
+                let (r, rt) = match self.const_fold(rhs, None) {
+                    ConstFold::Done(x, t) => (x, t),
+                    other => return other,
+                };
+                if lt == CTy::Str || rt == CTy::Str {
+                    // 字符串运算要调运行时（拼接会分配），不是常量表达式
+                    return ConstFold::Reject("常量里的字符串只能作为值本身，不能参与运算".into());
+                }
+                let o = match op {
+                    BinOp::Add => "+",
+                    BinOp::Sub => "-",
+                    BinOp::Mul => "*",
+                    BinOp::Div => "/",
+                    BinOp::Rem => "%",
+                    BinOp::And => "&&",
+                    BinOp::Or => "||",
+                    BinOp::Eq => "==",
+                    BinOp::Ne => "!=",
+                    BinOp::Lt => "<",
+                    BinOp::Le => "<=",
+                    BinOp::Gt => ">",
+                    BinOp::Ge => ">=",
+                    BinOp::BitAnd => "&",
+                    BinOp::BitOr => "|",
+                    BinOp::BitXor => "^",
+                    BinOp::Shl => "<<",
+                    BinOp::Shr => ">>",
+                };
+                let cmp = matches!(
+                    op,
+                    BinOp::Eq
+                        | BinOp::Ne
+                        | BinOp::Lt
+                        | BinOp::Le
+                        | BinOp::Gt
+                        | BinOp::Ge
+                        | BinOp::And
+                        | BinOp::Or
+                );
+                if cmp {
+                    return ConstFold::Done(format!("({l} {o} {r})"), CTy::Bool);
+                }
+                if !lt.is_num() || !rt.is_num() {
+                    return ConstFold::Reject(format!(
+                        "常量不支持 `{}` 与 `{}` 的 `{o}` 运算",
+                        lt.c(),
+                        rt.c()
+                    ));
+                }
+                // 与 `expr_kind` 同一张提升表（SPEC §12）
+                let t = promote_cty(&lt, &rt)
+                    .or_else(|| wide_int_union(&lt, &rt))
+                    .or_else(|| {
+                        if lt.is_narrow_int() {
+                            Some(lt.clone())
+                        } else if rt.is_narrow_int() {
+                            Some(rt.clone())
+                        } else {
+                            Some(CTy::I32)
+                        }
+                    })
+                    .unwrap_or(CTy::I32);
+                let raw = format!("{l} {o} {r}");
+                let text = if t.is_narrow_int() {
+                    narrow_wrap(&t, &raw)
+                } else {
+                    format!("({raw})")
+                };
+                ConstFold::Done(text, t)
+            }
+            ExprKind::Cast { expr, ty } => {
+                let (x, xt) = match self.const_fold(expr, None) {
+                    ConstFold::Done(x, t) => (x, t),
+                    other => return other,
+                };
+                let Some(target) = self.cty_of(ty) else {
+                    return ConstFold::Reject("常量里的 `as` 目标类型不受支持".into());
+                };
+                if target.is_int() && xt.is_int() {
+                    return ConstFold::Done(int_cast(&target, &x), target);
+                }
+                if (target.is_num() || target == CTy::Char)
+                    && (xt.is_num() || xt == CTy::Char || xt == CTy::Bool)
+                {
+                    return ConstFold::Done(format!("(({}){x})", target.c()), target);
+                }
+                ConstFold::Reject(format!(
+                    "常量不支持 `{}` → `{}` 的 `as` 转换",
+                    xt.c(),
+                    target.c()
+                ))
+            }
+            ExprKind::Tuple(items) => {
+                if items.is_empty() {
+                    return ConstFold::Done("0".into(), CTy::Unit);
+                }
+                let mut parts = Vec::new();
+                let mut ts = Vec::new();
+                for it in items {
+                    let want = match expected {
+                        Some(CTy::Tuple(want_ts)) if want_ts.len() == items.len() => {
+                            Some(want_ts[ts.len()].clone())
+                        }
+                        _ => None,
+                    };
+                    let (x, t) = match self.const_fold(it, want.as_ref()) {
+                        ConstFold::Done(x, t) => (x, t),
+                        other => return other,
+                    };
+                    let t = want.unwrap_or(t);
+                    parts.push(x);
+                    ts.push(t);
+                }
+                let name = self.ensure_tuple(&ts);
+                let body = parts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, x)| format!(".f{i} = {x}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                ConstFold::Done(format!("(({name}){{ {body} }})"), CTy::Tuple(ts))
+            }
+            ExprKind::Array(items) => {
+                let want = match expected {
+                    Some(CTy::Array(elem, _)) => Some((**elem).clone()),
+                    _ => None,
+                };
+                let mut parts = Vec::new();
+                let mut et = want.clone();
+                for it in items {
+                    let (x, t) = match self.const_fold(it, et.as_ref()) {
+                        ConstFold::Done(x, t) => (x, t),
+                        other => return other,
+                    };
+                    // 元素按共同类型落地：`[1, 2u8]` 的 `1` 要真写进 `uint8_t`
+                    let base = et.clone().unwrap_or(t);
+                    if et.is_none() {
+                        et = Some(base.clone());
+                    }
+                    parts.push(coerce(&Some(base.clone()), &base, x));
+                }
+                let et = et.unwrap_or(CTy::I32);
+                let n = items.len();
+                ConstFold::Done(
+                    format!("(({}[{}]){{{}}})", et.c(), n, parts.join(", ")),
+                    CTy::Array(Box::new(et), Some(n)),
+                )
+            }
+            ExprKind::ArrayRepeat { elem, count } => {
+                let want = match expected {
+                    Some(CTy::Array(e, _)) => Some((**e).clone()),
+                    _ => None,
+                };
+                let (x, t) = match self.const_fold(elem, want.as_ref()) {
+                    ConstFold::Done(x, t) => (x, t),
+                    other => return other,
+                };
+                let et = want.unwrap_or(t);
+                let Some(n) = array_len(count) else {
+                    return ConstFold::Reject("`[x; n]` 的 `n` 必须是整数字面量".into());
+                };
+                if n == 0 {
+                    return ConstFold::Reject("`const` 不支持零长度数组重复初始化器".into());
+                }
+                ConstFold::Done(
+                    format!("(({}[{}]){{[0 ... {}] = {x}}})", et.c(), n, n - 1),
+                    CTy::Array(Box::new(et), Some(n)),
+                )
+            }
+            ExprKind::StructLit { path, fields, rest } => {
+                if rest.is_some() {
+                    return ConstFold::Reject("常量结构体字面量不支持函数式更新 `..base`".into());
+                }
+                let Some(name) = path.last().cloned() else {
+                    return ConstFold::Reject("空的结构体字面量路径".into());
+                };
+                // 枚举的具名字段变体：`Kind::Row { n: 1 }`
+                let named_variant = if path.len() == 2 {
+                    self.variant_def_in(&path[0], path)
+                } else {
+                    None
+                };
+                if let Some((_, idx, vdef)) = named_variant.filter(|(_, _, v)| !v.named.is_empty())
+                {
+                    let mut parts = Vec::new();
+                    for (fname, fty) in &vdef.named {
+                        let Some(fi) = fields.iter().find(|f| &f.name == fname) else {
+                            return ConstFold::Reject(format!("缺少字段 `{fname}`"));
+                        };
+                        let x = match self.const_field_value(fi, fty) {
+                            ConstFold::Done(x, _) => x,
+                            other => return other,
+                        };
+                        parts.push((fname.clone(), fty.clone(), x));
+                    }
+                    if fields.len() != vdef.named.len() {
+                        return ConstFold::Reject(format!(
+                            "变体 `{}` 的字面量字段不完整或多出",
+                            vdef.name
+                        ));
+                    }
+                    let ctor = self.enum_ctor(&path[0], idx, &vdef.name, &parts);
+                    return ConstFold::Done(ctor, CTy::Named(path[0].clone()));
+                }
+                // 具体实例优先取标注（泛型 struct 的实参只可能来自标注）
+                let expected_cn = match expected {
+                    Some(CTy::Named(cn))
+                        if self.inst_base.get(cn).map(|b| b == &name).unwrap_or(false) =>
+                    {
+                        Some(cn.clone())
+                    }
+                    _ => None,
+                };
+                let resolved = match expected_cn {
+                    Some(cn) => cn,
+                    None => self
+                        .qualified_type_name(&name)
+                        .unwrap_or_else(|| name.clone()),
+                };
+                let Some(def) = self.structs.get(&resolved).cloned() else {
+                    return ConstFold::Reject(format!("`{name}` 不是已知的 struct"));
+                };
+                if fields.len() != def.len() {
+                    return ConstFold::Reject(format!(
+                        "常量结构体字面量必须写全字段（`{name}` 有 {} 个）",
+                        def.len()
+                    ));
+                }
+                let mut parts = Vec::new();
+                for (fname, fty) in &def {
+                    let Some(fi) = fields.iter().find(|f| &f.name == fname) else {
+                        return ConstFold::Reject(format!("缺少字段 `{fname}`"));
+                    };
+                    let x = match self.const_field_value(fi, fty) {
+                        ConstFold::Done(x, _) => x,
+                        other => return other,
+                    };
+                    parts.push(format!(".{fname} = {x}"));
+                }
+                ConstFold::Done(
+                    format!("(({resolved}){{ {} }})", parts.join(", ")),
+                    CTy::Named(resolved),
+                )
+            }
+            // 变体构造 `Kind::Scan(7)`：只认 `Enum::Variant(...)`，其它调用一律拒绝
+            ExprKind::Call { callee, args, .. } => {
+                let ExprKind::Path(p) = &callee.kind else {
+                    return ConstFold::Reject(
+                        "常量初值不能调用函数（变体构造 `Enum::Variant(...)` 除外）".into(),
+                    );
+                };
+                if p.len() != 2 {
+                    return ConstFold::Reject(
+                        "常量初值不能调用函数（变体构造 `Enum::Variant(...)` 除外）".into(),
+                    );
+                }
+                let (cname, idx, vdef) = if self.generic_enums.contains_key(&p[0]) {
+                    let Some(CTy::Named(cn)) = expected else {
+                        return ConstFold::Reject(format!(
+                            "泛型枚举变体 `{}::{}` 需要类型标注才能确定实参",
+                            p[0], p[1]
+                        ));
+                    };
+                    if self.inst_base.get(cn).map(|b| b == &p[0]) != Some(true) {
+                        return ConstFold::Reject(format!(
+                            "泛型枚举变体 `{}::{}` 与标注类型 `{cn}` 不符",
+                            p[0], p[1]
+                        ));
+                    }
+                    let Some(def) = self.enums.get(cn).cloned() else {
+                        return ConstFold::Reject(format!("未知的实例类型 `{cn}`"));
+                    };
+                    let Some(i) = def.variants.iter().position(|v| v.name == p[1]) else {
+                        return ConstFold::Reject(format!("`{cn}` 没有变体 `{}`", p[1]));
+                    };
+                    (cn.clone(), i, def.variants[i].clone())
+                } else {
+                    match self.variant_def(p) {
+                        Some((en, i, v)) => (en, i, v),
+                        None => {
+                            return ConstFold::Reject(format!(
+                                "`{}` 不是枚举变体，常量初值不能调用函数",
+                                p.join("::")
+                            ));
+                        }
+                    }
+                };
+                let fields: Vec<(String, CTy)> = if !vdef.named.is_empty() {
+                    vdef.named.clone()
+                } else {
+                    vdef.tuple
+                        .iter()
+                        .enumerate()
+                        .map(|(i, t)| (format!("f{i}"), t.clone()))
+                        .collect()
+                };
+                if fields.len() != args.len() {
+                    return ConstFold::Reject(format!(
+                        "变体 `{}` 需要 {} 个字段，实际 {}",
+                        vdef.name,
+                        fields.len(),
+                        args.len()
+                    ));
+                }
+                let mut inits = Vec::new();
+                for (i, a) in args.iter().enumerate() {
+                    let (fname, fty) = fields[i].clone();
+                    let (x, at) = match self.const_fold(a, Some(&fty)) {
+                        ConstFold::Done(x, t) => (x, t),
+                        other => return other,
+                    };
+                    inits.push((fname, fty.clone(), coerce(&Some(at), &fty, x)));
+                }
+                let ctor = self.enum_ctor(&cname, idx, &vdef.name, &inits);
+                ConstFold::Done(ctor, CTy::Named(cname))
+            }
+            _ => ConstFold::Reject(
+                "该表达式不是编译期可求值的形态（调用、闭包、下标、字段访问、块等都不行）".into(),
+            ),
+        }
+    }
+
+    /// 结构体/变体字段的初值：`f: v` 或简写 `f`（读同名常量）。
+    /// 简写形式在 v0 只接受「同名常量」——结构体字面量的字段简写依赖作用域里的
+    /// 局部量，常量初值里没有作用域，能合法简写的只有常量。
+    fn const_field_value(&mut self, fi: &FieldInit, fty: &CTy) -> ConstFold {
+        let value = match &fi.value {
+            Some(v) => v.clone(),
+            None => Expr::new(ExprKind::Path(vec![fi.name.clone()]), Span::default()),
+        };
+        match self.const_fold(&value, Some(fty)) {
+            ConstFold::Done(x, t) => ConstFold::Done(coerce(&Some(t), fty, x), fty.clone()),
+            ConstFold::Pending => ConstFold::Pending,
+            ConstFold::Reject(m) => ConstFold::Reject(format!("字段 `{}`：{m}", fi.name)),
         }
     }
 
@@ -8178,6 +8780,26 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
 
     /// B9.2b：不生成代码就判断表达式是否产出迭代器句柄。
     /// `for x in ...` 需要先定分支，否则表达式会被展开两遍。
+    /// `&expr` 里 `expr` 是不是一个**标量**顶层常量。
+    ///
+    /// 标量常量内联成裸字面量（`&1` 非法），要包成复合字面量数组再取首元素；
+    /// 结构体/元组/枚举/数组常量本身就内联成复合字面量（C99 左值），`&` 直接可用。
+    fn is_const_path(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Path(p) if p.len() == 1 => {
+                if self.env.contains_key(&p[0]) {
+                    return false;
+                }
+                match self.top_consts.get(&p[0]) {
+                    Some((t, _)) => t.is_num() || matches!(t, CTy::Bool | CTy::Char),
+                    None => false,
+                }
+            }
+            ExprKind::Group(inner) => self.is_const_path(inner),
+            _ => false,
+        }
+    }
+
     fn is_iter_expr(&self, e: &Expr) -> bool {
         match &e.kind {
             ExprKind::Group(i) => self.is_iter_expr(i),
@@ -13558,6 +14180,9 @@ static void __N___clear(__N__ *m) {
                 if let Some(t) = self.env.get(n) {
                     return Some(t.clone());
                 }
+                if let Some((t, _)) = self.top_consts.get(n) {
+                    return Some(t.clone());
+                }
                 // 函数名作为值（方法泛型参数 `U` 的推断依赖它）
                 if let Some(sig) = self.fns.get(n) {
                     return Some(CTy::Closure {
@@ -15822,6 +16447,15 @@ static void __N___clear(__N__ *m) {
             if let Some((x, t)) = self.cap_map.get(name) {
                 return (x.clone(), Some(t.clone()));
             }
+            // 顶层 `const`：按值内联编译期折好的表达式（没有存储位置）。
+            // 放在局部量之前判、但局部量同名时以局部为准（遮蔽）。
+            if let Some((t, v)) = self
+                .top_consts
+                .get(name)
+                .filter(|_| !self.env.contains_key(name))
+            {
+                return (v.clone(), Some(t.clone()));
+            }
             if let Some(t) = self.env.get(name).cloned() {
                 if self.in_defer_body && !self.taking_addr {
                     // ③ §5.1 发射期观测：defer 体里按值读到的局部量
@@ -15996,7 +16630,9 @@ static void __N___clear(__N__ *m) {
             }
             UnOp::Ref | UnOp::RefMut => {
                 let inner = t.unwrap_or(CTy::I32);
-                let text = if is_place_expr(expr) {
+                // 顶层标量常量没有存储位置（按值内联成裸字面量），`&CONST` 走
+                // 下面的复合字面量路径；结构体/数组常量本身是 C 左值，正常取址。
+                let text = if is_place_expr(expr) && !self.is_const_path(expr) {
                     format!("(&{x})")
                 } else {
                     // C 不能取临时值的地址（`&3` 非法）：包成 C99 复合

@@ -256,6 +256,7 @@ crates/lx/
   src/diagnostics.rs  错误渲染
 examples/
   hello.lx            函数、let、println（可 `lx run`）
+  const_top.lx        顶层 `const`：编译期折叠、按值内联、前向引用、结构体/元组/数组常量（可 `lx run`）
   scalars.lx          整数/浮点/bool、while、loop、if、递归调用（可 `lx run`）
   records.lx          struct、`impl` 方法、`&T` 参数、数组、下标、`for-range`（可 `lx run`）
   or_match.lx         或模式 `|`：无绑定并列、各备选同名绑定共用分支体、字段/标量/守卫（可 `lx run`）
@@ -319,6 +320,7 @@ examples/
   int_widths.lx       i8/i16/u8/u16/isize/usize 真宽度、回绕、`as` 截断、打印符号扩展、窄类型容器/数组/元组与 match
   isize_usize_impl.lx `impl isize` / `impl usize` / `impl i64` 各自独立、容器与字段反推表键、64 位边界
   fn_value.lx / type_alias.lx / fn_mut_ref_param.lx / fn_shadow.lx / closure_tail_unit.lx  函数值（含字段/下标/调用结果间接调用、泛型函数作值）、类型别名、`&mut` 形参、同名函数遮蔽、unit 尾表达式闭包
+  const_top.lx        顶层 `const`：按值内联、前向引用、窄类型回绕、结构体/枚举/元组/数组常量、`&常量`
   pub_all.lx          `pub(all)` 一键公开 struct 字段 / enum 变体字段
   mut_receiver.lx     `&mut self` 写入穿透调用方句柄（Vec/Map）
   ord_cmp.lx / ord_then.lx  Ordering 三态、`reverse`、`then`/`then_with` 延迟求值与链式排序

@@ -1116,6 +1116,7 @@ impl Checker {
         self.check_derive_hash_impls(prog);
         self.drop_analysis(prog);
         self.bodies(prog);
+        self.check_consts(prog);
         self.resolve_borrows();
         self.suspend_analysis();
     }
@@ -2044,6 +2045,16 @@ impl Checker {
                     self.consts.insert(self.key_of(&c.name), ty);
                 }
                 Item::GlobalLet(g) => {
+                    // v0 没有全局存储：顶层 `let` 明确拒绝，别让 codegen 生成
+                    // 引用未声明变量的 C（那是 `lx check` 绿、`lx run` 编译失败的坑）
+                    self.err_at(
+                        "LX0372",
+                        format!(
+                            "顶层 `let`（全局变量 `{}`）暂不支持；需要编译期常量请改用 `const`",
+                            g.name
+                        ),
+                        g.span,
+                    );
                     let ty = match &g.ty {
                         Some(t) => self.lower_ty_stored(
                             t,
@@ -2485,15 +2496,19 @@ impl Checker {
                 }
                 Item::Const(c) => {
                     self.cur_span = Span::default();
-                    let want = self.consts.get(&c.name).cloned().unwrap_or(Ty::Error);
+                    // 键是模块内的绝对路径（`a::b::K`），不能拿裸名直接查
+                    let want = self
+                        .consts
+                        .get(&self.key_of(&c.name))
+                        .cloned()
+                        .unwrap_or(Ty::Error);
                     let got = self.expr(&c.value, Some(&want));
                     self.eq_or_report(&got, &want, "常量初值类型与标注不符");
                 }
                 Item::GlobalLet(g) => {
                     self.cur_span = Span::default();
                     let want = self
-                        .globals
-                        .get(&g.name)
+                        .global_of(&self.key_of(&g.name))
                         .map(|(t, _)| t.clone())
                         .unwrap_or(Ty::Error);
                     let got = self.expr(&g.value, Some(&want));
@@ -2512,6 +2527,229 @@ impl Checker {
                 Item::Use(u) => self.check_use(u),
                 _ => {}
             }
+        }
+    }
+
+    /// 顶层 `const` 的初值必须是编译期可求值的纯表达式（SPEC-CORE §7.1）。
+    ///
+    /// 白名单与 codegen 的 `const_fold` 同一张：字面量、常量引用、无载荷变体、
+    /// 一元 `-`/`!`、数值二元运算、数值 `as`、元组/定长数组、结构体字面量、
+    /// 变体构造。调用、下标、字段访问、块、闭包这些要跑运行时的形态报
+    /// `LX0370`——否则 `lx check` 会绿、`lx run` 才在 codegen 里失败。
+    fn check_consts(&mut self, prog: &Program) {
+        let mut items: Vec<ConstDecl> = Vec::new();
+        Self::collect_const_items(prog, &mut items);
+        for c in items {
+            let key = self.key_of(&c.name);
+            let want = self.consts.get(&key).cloned().unwrap_or(Ty::Error);
+            if !want.is_error() && !self.const_ty_eligible(&want) {
+                self.err_at(
+                    "LX0370",
+                    format!(
+                        "常量 `{}` 的类型 `{}` 不能按值内联（含指针、容器或借用；这些值需要存储与析构）",
+                        c.name,
+                        want.render()
+                    ),
+                    c.span,
+                );
+                continue;
+            }
+            if let Some(msg) = self.const_init_reject(&c.value) {
+                self.err_at(
+                    "LX0370",
+                    format!("常量 `{}` 的初值无法在编译期求出：{msg}", c.name),
+                    c.value.span,
+                );
+            }
+        }
+    }
+
+    fn collect_const_items(prog: &Program, out: &mut Vec<ConstDecl>) {
+        for item in &prog.items {
+            match item {
+                Item::Const(c) => out.push(c.clone()),
+                Item::Mod(m) => {
+                    let dummy = Program {
+                        items: m.items.clone().unwrap_or_default(),
+                        pkg_deps: Vec::new(),
+                        pkg_prefixes: Vec::new(),
+                    };
+                    Self::collect_const_items(&dummy, out);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// 一个类型能否按值内联成常量：只要它**不含**指针、容器、闭包、借用。
+    fn const_ty_eligible(&self, t: &Ty) -> bool {
+        match t {
+            Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Str => true,
+            Ty::Array(elem, _) => self.const_ty_eligible(elem),
+            Ty::Tuple(ts) => ts.iter().all(|t| self.const_ty_eligible(t)),
+            Ty::Named { name, args } => {
+                if !args.is_empty() {
+                    // 泛型实例（`Option<i32>`）：底层定义里的 Param 不归这里判，
+                    // 实参本身必须可内联
+                    return args.iter().all(|a| self.const_ty_eligible(a));
+                }
+                if let Some(s) = self.struct_of(name) {
+                    s.fields.iter().all(|(_, t)| self.const_ty_eligible(t))
+                } else if let Some(e) = self.enum_of(name) {
+                    e.variants.iter().all(|(_, f)| match f {
+                        VarFields::Unit => true,
+                        VarFields::Tuple(ts) => ts.iter().all(|t| self.const_ty_eligible(t)),
+                        VarFields::Struct(fs) => fs.iter().all(|(_, t)| self.const_ty_eligible(t)),
+                    })
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// 返回 `Some(原因)` 表示这个初值形态过不了常量求值。
+    fn const_init_reject(&mut self, e: &Expr) -> Option<String> {
+        match &e.kind {
+            ExprKind::Int { .. }
+            | ExprKind::Float(_)
+            | ExprKind::Str(_)
+            | ExprKind::Char(_)
+            | ExprKind::Byte(_)
+            | ExprKind::Bool(_) => None,
+            ExprKind::Path(p) if p.len() == 1 => {
+                if self.const_of(&p[0]).is_some() {
+                    None
+                } else {
+                    Some(format!(
+                        "`{}` 不是常量（常量初值里不能读局部量、全局量或函数）",
+                        p[0]
+                    ))
+                }
+            }
+            ExprKind::Path(p) if p.len() == 2 => {
+                let unit = self
+                    .enum_of(&p[0])
+                    .map(|en| {
+                        en.variants
+                            .iter()
+                            .any(|(n, f)| n == &p[1] && matches!(f, VarFields::Unit))
+                    })
+                    .unwrap_or(false);
+                if unit {
+                    None
+                } else {
+                    Some(format!(
+                        "`{}` 不是可求值的无载荷变体（带载荷的变体要用构造语法）",
+                        p.join("::")
+                    ))
+                }
+            }
+            ExprKind::Group(inner) => self.const_init_reject(inner),
+            ExprKind::Unary { op, expr } => {
+                if matches!(op, UnOp::Ref | UnOp::RefMut | UnOp::Deref) {
+                    return Some("常量不能取地址或解引用（v0 常量按值内联，没有地址）".into());
+                }
+                self.const_init_reject(expr)
+            }
+            ExprKind::Binary { lhs, rhs, .. } => {
+                // 字符串运算要调运行时（拼接会分配），不是常量表达式
+                if self.const_is_str_operand(lhs) || self.const_is_str_operand(rhs) {
+                    return Some("常量里的字符串只能作为值本身，不能参与运算".into());
+                }
+                self.const_init_reject(lhs)
+                    .or_else(|| self.const_init_reject(rhs))
+            }
+            ExprKind::Cast { expr, .. } => self.const_init_reject(expr),
+            ExprKind::Tuple(xs) | ExprKind::Array(xs) => {
+                for x in xs {
+                    if let Some(m) = self.const_init_reject(x) {
+                        return Some(m);
+                    }
+                }
+                None
+            }
+            ExprKind::ArrayRepeat { elem, .. } => self.const_init_reject(elem),
+            ExprKind::StructLit { path, fields, rest } => {
+                if rest.is_some() {
+                    return Some("常量结构体字面量不支持函数式更新 `..base`".into());
+                }
+                if path.len() == 2 {
+                    let is_variant = self
+                        .enum_of(&path[0])
+                        .map(|en| {
+                            en.variants
+                                .iter()
+                                .any(|(n, f)| n == &path[1] && matches!(f, VarFields::Struct(_)))
+                        })
+                        .unwrap_or(false);
+                    if !is_variant {
+                        return Some(format!(
+                            "`{}` 不是可求值的变体（带载荷的变体要用构造语法）",
+                            path.join("::")
+                        ));
+                    }
+                }
+                for f in fields
+                    .iter()
+                    .filter_map(|f| f.value.as_ref().map(|v| (f, v)))
+                {
+                    if let Some(m) = self.const_init_reject(f.1) {
+                        return Some(format!("字段 `{}`：{m}", f.0.name));
+                    }
+                }
+                None
+            }
+            ExprKind::Call { callee, args, .. } => {
+                let ExprKind::Path(p) = &callee.kind else {
+                    return Some("常量初值不能调用函数".into());
+                };
+                if p.len() != 2 {
+                    return Some("常量初值不能调用函数".into());
+                }
+                let fields = self.enum_of(&p[0]).and_then(|en| {
+                    en.variants
+                        .iter()
+                        .find(|(n, _)| n == &p[1])
+                        .map(|(_, f)| match f {
+                            VarFields::Unit => 0usize,
+                            VarFields::Tuple(ts) => ts.len(),
+                            VarFields::Struct(fs) => fs.len(),
+                        })
+                });
+                let Some(n) = fields else {
+                    return Some(format!("`{}` 不是枚举变体", p.join("::")));
+                };
+                if n != args.len() {
+                    return Some(format!(
+                        "变体 `{}` 需要 {n} 个字段，实际 {}",
+                        p[1],
+                        args.len()
+                    ));
+                }
+                for a in args {
+                    if let Some(m) = self.const_init_reject(a) {
+                        return Some(m);
+                    }
+                }
+                None
+            }
+            _ => Some(
+                "该表达式不是编译期可求值的形态（调用、闭包、下标、字段访问、块等都不行）".into(),
+            ),
+        }
+    }
+
+    /// 二元运算的操作数是不是字符串（字面量或 `str` 常量）：字符串运算要分配。
+    fn const_is_str_operand(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Str(_) => true,
+            ExprKind::Path(p) if p.len() == 1 => {
+                self.const_of(&p[0]).map(|t| *t == Ty::Str).unwrap_or(false)
+            }
+            ExprKind::Group(inner) => self.const_is_str_operand(inner),
+            _ => false,
         }
     }
 
