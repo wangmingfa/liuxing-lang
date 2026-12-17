@@ -69,4 +69,5 @@ else
         -o lx.wasm src/parser.c -Isrc
 fi
 
+chmod 644 lx.wasm
 ls -lh lx.wasm
