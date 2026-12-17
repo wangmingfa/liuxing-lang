@@ -766,6 +766,9 @@ pub struct Codegen {
     /// 顶层 `const` 的名字（已 mangle）。和 `top_consts` 分开记：折叠时靠它区分
     /// 「引用了声明在后面的常量」（`Pending`，重试会收敛）与「根本不是常量」。
     top_const_names: HashSet<String>,
+    /// 顶层 `const` 的初值（已 mangle）。`[T; N]` / `[x; n]` 的编译期整数
+    /// 求值走这里，与 sema 共用 `constint` 一套规则。
+    const_inits: crate::constint::ConstInits,
 }
 
 /// 常量折叠一个节点的结果。`Pending` 只用于「引用的常量还没折出来」——
@@ -1377,6 +1380,7 @@ fn generate_inner(
         type_span: HashMap::new(),
         top_consts: HashMap::new(),
         top_const_names: HashSet::new(),
+        const_inits: crate::constint::ConstInits::default(),
     };
     // 内建 Option/Result 必须在收集签名前可见，Vec::pop 与 `?` 的返回类型依赖它们
     g.generic_enums
@@ -1671,16 +1675,17 @@ fn scalar_of(name: &str) -> Option<CTy> {
     })
 }
 
-fn array_len(e: &Expr) -> Option<usize> {
-    match &e.kind {
-        ExprKind::Int { raw, .. } => raw.replace('_', "").parse().ok(),
-        _ => None,
-    }
-}
-
 impl Codegen {
     fn err(&mut self, code: &'static str, msg: impl Into<String>, span: Span) {
         self.diags.push(Diag::new(code, msg, span));
+    }
+
+    /// 编译期整数求值（与 sema 共用 `constint` 的规则）。
+    ///
+    /// 进 codegen 时模块已摊平、名字已 mangle，所以上下文模块取空——初值里的
+    /// 路径也都已改写成单段绝对名。
+    fn const_int(&self, e: &Expr) -> Result<i128, String> {
+        self.const_inits.eval(e, &[])
     }
 
     /// 短名 → 全名兜底。C13.3 进 codegen 前会把模块里的项改名成 `a__b__Name`，
@@ -1809,7 +1814,22 @@ impl Codegen {
             }
             Type::Array { elem, len } => {
                 let e = self.cty_of(elem)?;
-                Some(CTy::Array(Box::new(e), array_len(len)))
+                let n = match self.const_int(len) {
+                    Ok(n) if n > 0 => Some(n as usize),
+                    Ok(_) => {
+                        self.err("LX0239", "数组长度必须是正整数", len.span);
+                        None
+                    }
+                    Err(msg) => {
+                        self.err(
+                            "LX0239",
+                            format!("数组长度必须是编译期整数：{msg}"),
+                            len.span,
+                        );
+                        None
+                    }
+                };
+                Some(CTy::Array(Box::new(e), n))
             }
             Type::Fn { params, ret, .. } => {
                 let mut ps = Vec::new();
@@ -1929,6 +1949,15 @@ impl Codegen {
     }
 
     fn collect(&mut self, prog: &Program) {
+        // `[T; N]` 的 `N` 可能引用顶层常量（含声明在后面的），`cty_of` 一进来就要用到，
+        // 所以先把常量初值登记齐。`prog` 此时已摊平改名，常量名与初值里的路径都是
+        // mangle 后的单段绝对名，与 `constint` 的键口径一致。
+        for item in &prog.items {
+            if let Item::Const(c) = item {
+                self.const_inits
+                    .insert(c.name.clone(), Vec::new(), c.value.clone());
+            }
+        }
         // 先把泛型定义和枚举名字登记齐：struct 字段可以引用同程序里声明在后
         // 面的枚举，`cty_of` 判定“这是个已知类型名”只需要名字在册
         for item in &prog.items {
@@ -2777,12 +2806,13 @@ impl Codegen {
                     other => return other,
                 };
                 let et = want.unwrap_or(t);
-                let Some(n) = array_len(count) else {
-                    return ConstFold::Reject("`[x; n]` 的 `n` 必须是整数字面量".into());
+                let n = match self.const_int(count) {
+                    Ok(n) if n > 0 => n as usize,
+                    Ok(_) => return ConstFold::Reject("数组重复次数必须是正整数".into()),
+                    Err(msg) => {
+                        return ConstFold::Reject(format!("数组重复次数必须是编译期整数：{msg}"));
+                    }
                 };
-                if n == 0 {
-                    return ConstFold::Reject("`const` 不支持零长度数组重复初始化器".into());
-                }
                 ConstFold::Done(
                     format!("(({}[{}]){{[0 ... {}] = {x}}})", et.c(), n, n - 1),
                     CTy::Array(Box::new(et), Some(n)),
@@ -14297,6 +14327,11 @@ static void __N___clear(__N__ *m) {
                 let t = items.first().and_then(|i| self.peek_ty(i))?;
                 Some(CTy::Array(Box::new(t), Some(items.len())))
             }
+            ExprKind::ArrayRepeat { elem, count } => {
+                let t = self.peek_ty(elem)?;
+                let n = self.const_int(count).ok().filter(|n| *n > 0)?;
+                Some(CTy::Array(Box::new(t), Some(n as usize)))
+            }
             ExprKind::Tuple(items) => {
                 if items.is_empty() {
                     return Some(CTy::Unit);
@@ -17430,17 +17465,26 @@ static void __N___clear(__N__ *m) {
         };
         let (x, t) = self.expr_expect(elem, want.clone());
         let t = t.or(want);
-        let (c, _) = self.expr(count);
         let et = t.unwrap_or(CTy::I32);
-        let at = CTy::Array(Box::new(et.clone()), array_len(count));
+        // 重复次数必须是编译期整数：C 的区间指示符要求常量，运行时值编不过
+        let n = match self.const_int(count) {
+            Ok(n) if n > 0 => n as usize,
+            Ok(_) => {
+                self.err("LX0239", "数组重复次数必须是正整数", count.span);
+                return ("0".into(), None);
+            }
+            Err(msg) => {
+                self.err(
+                    "LX0239",
+                    format!("数组重复次数必须是编译期整数：{msg}"),
+                    count.span,
+                );
+                return ("0".into(), None);
+            }
+        };
+        let at = CTy::Array(Box::new(et.clone()), Some(n));
         (
-            format!(
-                "(({}[{}]){{[0 ... (int)(({}) - 1)] = {}}})",
-                et.c(),
-                c,
-                c,
-                x
-            ),
+            format!("(({}[{}]){{[0 ... {}] = {}}})", et.c(), n, n - 1, x),
             Some(at),
         )
     }

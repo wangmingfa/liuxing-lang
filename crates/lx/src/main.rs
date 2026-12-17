@@ -6,6 +6,7 @@
 mod ast;
 mod buildcfg;
 mod codegen;
+mod constint;
 mod csplit;
 mod derive;
 mod diagnostics;

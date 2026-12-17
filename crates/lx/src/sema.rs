@@ -535,6 +535,9 @@ pub struct Checker {
     /// 正在展开的别名栈（检测循环引用）
     alias_active: Vec<String>,
     consts: HashMap<String, Ty>,
+    /// 顶层 `const` 的初值表达式，键与 `consts` 同一套绝对键。
+    /// `[T; N]` / `[x; n]` 的编译期整数求值从这里取常量值。
+    const_inits: crate::constint::ConstInits,
     globals: HashMap<String, (Ty, bool)>,
     locals: Vec<Local>,
     scopes: Vec<HashMap<String, usize>>,
@@ -1051,6 +1054,7 @@ impl Checker {
             alias_order: Vec::new(),
             alias_active: Vec::new(),
             consts: HashMap::new(),
+            const_inits: crate::constint::ConstInits::default(),
             globals: HashMap::new(),
             locals: Vec::new(),
             scopes: vec![HashMap::new()],
@@ -1442,6 +1446,7 @@ impl Checker {
     // ---- 第一遍：名字 ---------------------------------------------------
 
     fn declare(&mut self, prog: &Program) {
+        self.const_inits.pkg_prefixes = self.pkg_prefixes.clone();
         for item in &prog.items {
             match item {
                 Item::Fn(f) => {
@@ -1543,7 +1548,11 @@ impl Checker {
                     if c.is_pub {
                         self.pub_keys.insert(key.clone());
                     }
-                    let _ = self.consts.insert(key, Ty::Error);
+                    let _ = self.consts.insert(key.clone(), Ty::Error);
+                    // `[T; N]` 里的 `N` 可能引用常量（含声明在后面的），初值先登记齐；
+                    // 求值器自己按声明处的模块视角解析裸名字，并检测循环引用。
+                    self.const_inits
+                        .insert(key, self.mod_path.clone(), c.value.clone());
                 }
                 Item::GlobalLet(g) => {
                     let key = self.key_of(&g.name);
@@ -2420,7 +2429,8 @@ impl Checker {
             Some(key) => {
                 self.require_visible(&key, u.span, "项");
                 let segs: Vec<String> = key.split("::").map(|s| s.to_string()).collect();
-                self.use_bindings.insert(bind_name, segs);
+                self.use_bindings.insert(bind_name.clone(), segs.clone());
+                self.const_inits.use_bindings.insert(bind_name, segs);
             }
             None => {
                 let shown: Vec<&str> = u
@@ -4594,16 +4604,17 @@ impl Checker {
             }
             Type::Array { elem, len } => {
                 let e = self.lower_ty_at(elem, generics, span, depth + 1);
-                match &len.kind {
-                    ExprKind::Int { raw, .. } => match raw.replace('_', "").parse::<usize>() {
-                        Ok(n) => Ty::Array(Box::new(e), n),
-                        Err(_) => {
-                            self.err_at("LX0239", "数组长度必须是整数字面量", span);
-                            Ty::Error
-                        }
-                    },
-                    _ => {
-                        self.err_at("LX0239", "数组长度必须是整数字面量", span);
+                // 长度可以是编译期整数：字面量、顶层 `const`、它们的算术组合。
+                // 模块视角取**使用处**的 `mod_path`（常量本身在求值器里用声明处的）。
+                let ctx = self.mod_path.clone();
+                match self.const_inits.eval(len, &ctx) {
+                    Ok(n) if n > 0 => Ty::Array(Box::new(e), n as usize),
+                    Ok(_) => {
+                        self.err_at("LX0239", "数组长度必须是正整数", span);
+                        Ty::Error
+                    }
+                    Err(msg) => {
+                        self.err_at("LX0239", format!("数组长度必须是编译期整数：{msg}"), span);
                         Ty::Error
                     }
                 }
@@ -6839,13 +6850,23 @@ impl Checker {
                     _ => None,
                 };
                 let t = self.expr(elem, want.as_ref());
-                let c = self.expr(count, None);
-                if !self.is_int(&c) {
-                    self.err("LX0229", "数组重复次数必须是整数");
-                }
-                let n = match &count.kind {
-                    ExprKind::Int { raw, .. } => raw.replace('_', "").parse::<usize>().unwrap_or(0),
-                    _ => 0,
+                let _ = self.expr(count, None);
+                // 重复次数必须是编译期整数：C 的区间指示符只吃常量
+                let ctx = self.mod_path.clone();
+                let n = match self.const_inits.eval(count, &ctx) {
+                    Ok(n) if n > 0 => n as usize,
+                    Ok(_) => {
+                        self.err_at("LX0229", "数组重复次数必须是正整数", count.span);
+                        0
+                    }
+                    Err(msg) => {
+                        self.err_at(
+                            "LX0229",
+                            format!("数组重复次数必须是编译期整数：{msg}"),
+                            count.span,
+                        );
+                        0
+                    }
                 };
                 Ty::Array(Box::new(t), n)
             }
