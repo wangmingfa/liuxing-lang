@@ -19,6 +19,7 @@
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
 
+
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
 这些是已经核对过「当前 main 上没有实现」的候选，规模按一个 agent 一轮能做完估算。
@@ -261,6 +262,8 @@
 
 | 「系统接口分层」总设计稿 v2：保留 v1 的 L0/L1/L2 与 MustClose、async drop 禁区；补齐错误通道矩阵（`Result`/`Option`/`?`/`or {}`/`catch`/`defer`/`errdefer`/panic 分工）、`catch` 不接 `Err` 只兜 panic、panic 便利入口收紧到 L0 成对、错误载荷 v2 统一 `str`、`spawn_blocking` 与线程/FFI 边界、L1 文件/锁/子进程与 L2 socket/channel 收尾口径、关键取舍对比与后续条目验收锚点；v1 标注已被取代 | doubao-agent | `docs/sys-interface-v2` | 12-17 | `31aaf62` |
 
+| P2 trait 能力第 5/5 步：`dyn Trait` 运行时多态第一批（借用胖指针 `&dyn Trait`/`&mut dyn Trait`）——`Ty::Dyn` 类型降低与强转（`&T`/`&mut T -> &dyn`/`&mut dyn`、`&dyn Child -> &dyn Parent`、共享不可升可变）；对象安全校验（接收者 `&self`/`&mut self`、签名无 `Self`、无关联类型、父 trait 也对象安全，`LX0264`；未知/内建 trait `LX0263`；裸 `dyn Trait` `LX0225`）；对象方法调用含父 trait/默认方法（`LX0246`/`LX0262`/`LX0204`）；codegen `CTy::DynRef` 胖指针值类型、`lx_dyn_<Trait>` 前置 typedef、`lx_vtable_<Trait>` 方法表、inline 调用/向上强转 helper、薄 shim 与静态 vtable，支持泛型 impl 单态化与 `--split`；新增《流星语言 dyn-Trait 设计 v1》、SPEC v0.86 §4.3 第 10 条与诊断码表、教程 12.5（原 12.5–12.8 顺延）、README 计数 1162（692+470）、22.reference；`crates/lx/tests/dyn_trait.rs` 9 项 + `tests/core/dyn_trait.lx` + `examples/types/dyn_trait.lx` | doubao-agent | `feat/dyn-trait` | 12-17 | `3a38799` |
+| P2 trait 能力第二批：`dyn Trait` 增强——内建 trait object（`&dyn Display`/`Eq`/`Hash`/`Ord`，`IntoIterator` 仍报 `LX0263`）与关联类型绑定语法 `&dyn Trait<Item = T>`/`&mut dyn`；对象安全允许已知 `Self::Assoc`；绑定缺失 `LX0253`/未知 `LX0254`/重复 `LX0264`/界限 `LX0255`/impl 不一致 `LX0211`，默认绑定与祖先绑定投影；codegen 按 `Trait__Assoc_Type` key 参数化胖指针/vtable/shim/upcast/helper；设计稿、SPEC v0.87、教程 12.5、README 计数 1167（692+475）、22.reference 同步；`dyn_trait.rs` 14 项 + `tests/core/dyn_trait.lx` + `examples/types/dyn_trait.lx` 扩展；六条门禁绿 | doubao-agent | `feat/dyn-trait-batch2` | 12-17 | `e2ea1ae` |
 | P2 trait 能力第 4/4 步：关联类型界限全量强制——`type Item: Copy/Display/Eq/Ord/Hash/IntoIterator` 或已声明用户 trait 在 impl 绑定时按具体类型校验，显式绑定与回落默认绑定都检查，不满足 `LX0255`；泛型 impl 绑到类型参数按该参数约束判定，未知界限 `LX0249`；校验移到签名登记后（impl 顺序无关），`satisfies` 统一口径。同步 SPEC v0.85 §4.3 第 7 条与诊断码表、教程 12.3、README 计数 1153、22.reference；`trait_assoc.rs` 新增 11 项、`tests/core/trait_assoc_bounds.lx`、`examples/types/trait_assoc_bounds.lx` | doubao-agent | `feat/trait-assoc-bounds` | 12-17 | `596f5a8` |
 | P2 trait 能力第 3/4 步：泛型 bound 方法解析与关联类型投影——`fn f<T: A>(x: &T) { x.m() }` 按约束（含父 trait 继承）查方法、默认方法回落、多 bound 同名冲突报 `LX0262`、无约束/缺方法报 `LX0246`；`T::Item`/`Self::Item` 投影在调用点按具体 impl 解析（泛型 impl、嵌套 `type Out = T::Item`），未知投影 `LX0254`、实参不匹配 `LX0211`；codegen 单态化 `subst_proj`。同步 SPEC v0.84 §4.3 第 9 条与诊断码表、教程 12.4、README 计数 1142、22.reference；新增 `crates/lx/tests/trait_bound_dispatch.rs` 10 项、`tests/core/trait_bound_dispatch.lx`、`examples/types/trait_bound_dispatch.lx` | doubao-agent | `feat/trait-bound-dispatch` | 12-17 | `8605b01` |
 | P2 trait 能力第 2/4 步：trait 继承——`trait B: A` 单继承与 `trait D: A + B + C` 多重继承（父去重、钻石祖先只算一次、父可声明在后）；父 trait 未定义 `LX0249`、继承成环 `LX0259`；`impl B for T` 必须同时实现全部直接父 trait（缺失 `LX0261`，父 impl 可写在子 impl 后）；父 trait 关联类型绑定与泛型 impl 关联类型 AST 单态化合并到子 trait，`T: B` 传递满足 `A` 约束，子 trait 默认方法可调用父方法与 `Self::Item`；`dyn Trait` 仍不支持。同步 SPEC v0.83 §4.3 第 8 条与语法表/诊断码表、教程 12 trait 继承小节、README、22.reference；新增 `tests/core/trait_inheritance.lx`、`examples/types/trait_inheritance.lx` 与 7 个端到端测试 | doubao-agent | `feat/trait-inheritance` | 12-17 | `b3cb08b` |

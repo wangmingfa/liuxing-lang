@@ -864,7 +864,8 @@ pub enum Type {
         params: Vec<Type>,
         ret: Option<Box<Type>>,
     },
-    Dyn(Path),
+    /// `dyn Trait` / `dyn Trait<Assoc = Ty, ...>`
+    Dyn(Path, Vec<(String, Type)>),
     Never,
 }
 
@@ -934,7 +935,19 @@ impl Type {
                 }
                 s
             }
-            Type::Dyn(p) => format!("dyn {}", p.join("::")),
+            Type::Dyn(p, bindings) => {
+                let mut out = format!("dyn {}", p.join("::"));
+                if !bindings.is_empty() {
+                    let parts: Vec<String> = bindings
+                        .iter()
+                        .map(|(n, t)| format!("{n} = {}", t.render()))
+                        .collect();
+                    out.push('<');
+                    out.push_str(&parts.join(", "));
+                    out.push('>');
+                }
+                out
+            }
             Type::Never => "!".to_string(),
         }
     }

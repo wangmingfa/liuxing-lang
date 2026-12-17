@@ -168,3 +168,36 @@ struct lx_vtable_Shape {
 
 - 第一批不做：拥有式 `dyn Trait`、`Box<dyn Trait>`、内建 trait object、关联类型绑定、trait 泛型参数、跨模块同名 trait 消歧（沿用现有 trait 名字注册口径）。
 - 后续第二批可加入内建 trait object（先 `Display`/`Eq`）与关联类型绑定（`dyn Trait<Item = T>`）。
+
+
+## 6. 第二批：内建 trait object 与关联类型绑定（v0.87）
+
+### 6.1 内建 trait object
+
+支持 `&dyn Display` / `&mut dyn Display`、`&dyn Eq`、`&dyn Hash`、`&dyn Ord`：
+
+- `Display`：vtable 槽 `lx_str (*to_string)(void *)`，shim 按具体类型走 `display_of`（标量/`str`/`char`/`bool`/元组/用户 `impl Display`）；`println`、模板插值与 `.to_string()` 对 `&dyn Display` 可用。继承 `Display` 的用户 trait object 也可调用 `to_string()`（向上强转到 `Display` vtable 槽）。
+- `Hash`：`u64 (*hash)(void *, u64)`，标量/`str`/用户 `impl Hash` 与直接 `.hash(seed)` 同口径；用户 trait 继承 `Hash` 时也可调用。
+- `Eq`：`bool (*eq)(void *, lx_dyn_Eq)`；`d.eq(other)` 的参数类型是 `&dyn Eq`。shim 先比 `other.vt` 是否指向同具体类型的 Eq vtable——不同具体类型返回 `false`，相同类型再调用具体类型的 `impl Eq`（只有 `impl Ord` 时走 `lx_ord_* == 0`）。
+- `Ord`：无方法 marker，仅允许构造 `&dyn Ord` 空 vtable（`_dummy`）；`IntoIterator` 仍不支持 trait object（`LX0263`）。
+
+内建 trait 不是用户 `TraitDecl`，codegen 不为它们收集 `trait_method_sigs`，由 `dyn_sigs_for` 按固定签名合成方法表。
+
+### 6.2 关联类型绑定语法
+
+类型语法支持 `&dyn Trait<Assoc = Ty, ...>` / `&mut dyn Trait<...>`（parser `Type::Dyn(Path, Vec<(String, Type)>)`）：
+
+- 绑定必须覆盖 trait 自身与全部祖先 trait 声明的关联类型；有默认值（`type Out = i64;`）可省略，缺失必需绑定报 `LX0253`，未知关联类型、内建 trait 的绑定报 `LX0254`，同一关联类型重复绑定报 `LX0264`。
+- 绑定类型须满足该关联类型的界限，不满足报 `LX0255`（复用 `check_assoc_bound_ty`）。
+- 绑定规范化：补齐默认值后按关联类型名排序，`Ty::Dyn { trait_name, bindings }` / `CTy::DynRef(String, Vec<(String, CTy)>, bool)` 携带完整绑定。
+- 对象安全允许方法签名出现 `Self::Assoc`（已知关联类型）；裸 `Self` 或未知 `Self::X` 仍报 `LX0264`；关联类型本身不再使 trait 不对象安全。
+- 强转：`&T -> &dyn Trait<Assoc = Ty>` 时除 `satisfies(T, Trait)` 外，还要校验具体 impl 的关联类型绑定与目标绑定一致（不一致报 `LX0211`）；`&dyn Child<...>` 向祖先 `&dyn Parent<...>` 强转时按祖先关联类型名投影子绑定；两个 dyn 值之间的绑定须双向兼容。
+- 方法调用：`dyn_method_call` 把绑定的关联类型注入 `cur_assoc`，`Self::Item` 在签名里按绑定具体类型落 C 类型。
+
+### 6.3 codegen 绑定参数化
+
+- dyn 身份键 `dyn_key_of(trait, bindings)`：无绑定等于 `sanitize(trait)`（与第一批符号完全兼容），有绑定时追加 `__<assoc>_<mangle_ty(ty)>`（绑定已排序）。
+- `lx_dyn_<key>`、`lx_vtable_<key>`、`lx_vt_<key>_<mangle>`、`lx_dyn_call_<key>_<method>`、`lx_dyn_upcast_<child>_<parent>` 全部以 key 为身份；`dyn_meta: key -> (trait, bindings)` 记录 trait 名与绑定。
+- 子 vtable 的 `super_<ancestor_key>` 按子绑定过滤到祖先关联类型得到；`&mut dyn Trait<Item = i64>` 与 `&dyn Trait<Item = i64>` 共享同一 vtable 实例。
+- 新增 dyn key 的嵌套依赖边（`dyn_deps`）：trait 方法签名里的 `&dyn Other<...>` 先于本 trait vtable 结构体 typedef 输出。
+- 发射顺序：vtable 静态实例先做前置声明，解决 `Eq` shim 引用 `lx_vt_Eq_<Type>` 的自引用顺序；`collect` 把 trait 元数据收集挪到函数签名收集之前，使函数参数里的默认绑定在首次 `cty_of` 时即可解析。

@@ -1,5 +1,6 @@
-// 演示 `dyn Trait` 借用胖指针（第一批）：
-// `&dyn Trait` / `&mut dyn Trait`、trait 继承向上强转、默认方法、泛型 impl 单态化。
+// 演示 `dyn Trait` 借用胖指针（第一批 + 第二批）：
+// `&dyn Trait` / `&mut dyn Trait`、trait 继承向上强转、默认方法、泛型 impl 单态化；
+// 第二批：内建 trait object（Display/Eq/Hash/Ord）与关联类型绑定 `&dyn Trait<Item = T>`。
 // 运行：lx run examples/types/dyn_trait.lx
 
 trait Named {
@@ -77,6 +78,65 @@ fn area_of(s: &dyn Shape): f64 {
     s.area()
 }
 
+// ---- 第二批：内建 trait object 与关联类型绑定 ----
+
+struct Metrics { x: i64 }
+
+impl Display for Metrics {
+    fn to_string(&self): str { "metrics" }
+}
+
+impl Hash for Metrics {
+    fn hash(&self, seed: u64): u64 { seed + self.x as u64 }
+}
+
+impl Eq for Metrics {
+    fn eq(&self, other: &Metrics): bool { self.x == other.x }
+}
+
+impl Ord for Metrics {}
+
+trait Batch {
+    type Item;
+    fn first(&self): Self::Item;
+    fn add(&mut self, x: Self::Item);
+}
+
+trait BatchChild: Batch {
+    fn twice(&self): i64;
+}
+
+trait Defaulted {
+    type Out = i64;
+    fn value(&self): Self::Out;
+}
+
+struct Boxed { v: i64 }
+
+impl Batch for Boxed {
+    type Item = i64;
+    fn first(&self): i64 { self.v }
+    fn add(&mut self, x: i64) { self.v = self.v + x }
+}
+
+impl BatchChild for Boxed {
+    fn twice(&self): i64 { self.v * 2 }
+}
+
+impl Defaulted for Boxed {
+    fn value(&self): i64 { self.v }
+}
+
+fn show_display(d: &dyn Display): str { d.to_string() }
+
+fn accept_ord(_o: &dyn Ord) {}
+
+fn read_item(b: &dyn Batch<Item = i64>): i64 { b.first() }
+
+fn grow(b: &mut dyn Batch<Item = i64>) { b.add(4) }
+
+fn default_value(d: &dyn Defaulted): i64 { d.value() }
+
 fn main() {
     let c = Circle { r: 2.0 }
     let r = Rect { w: 3.0, h: 4.0 }
@@ -99,4 +159,30 @@ fn main() {
     println(mc.get())
     let rm: &dyn Counter = mc
     println(rm.get())
+    let m = Metrics { x: 7 }
+    let md: &dyn Display = &m
+    println(show_display(md))
+    println(md)
+    let mh: &dyn Hash = &m
+    println(mh.hash(5))
+    let m2 = Metrics { x: 7 }
+    let m3 = Metrics { x: 8 }
+    let me1: &dyn Eq = &m
+    let me2: &dyn Eq = &m2
+    let me3: &dyn Eq = &m3
+    println(me1.eq(me2))
+    println(me1.eq(me3))
+    let mo: &dyn Ord = &m
+    accept_ord(mo)
+    let mut b = Boxed { v: 3 }
+    let child: &dyn BatchChild<Item = i64> = &b
+    println(child.twice())
+    let parent: &dyn Batch<Item = i64> = child
+    println(read_item(parent))
+    println(read_item(child))
+    let bm: &mut dyn Batch<Item = i64> = &mut b
+    grow(bm)
+    println(b.v)
+    let def: &dyn Defaulted = &b
+    println(default_value(def))
 }

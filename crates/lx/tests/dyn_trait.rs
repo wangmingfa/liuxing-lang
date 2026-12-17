@@ -1,4 +1,4 @@
-//! `dyn Trait` 借用胖指针（第一批）端到端回归。
+//! `dyn Trait` 借用胖指针端到端回归（第一批用户 trait + 第二批内建 trait object / 关联类型绑定）。
 //!
 //! 覆盖：
 //! - `&dyn Trait` / `&mut dyn Trait` 参数、变量、结构体字段、返回值与数组式分发
@@ -54,6 +54,16 @@ hello
 13
 14
 14
+metrics
+metrics
+12
+true
+false
+6
+3
+3
+7
+7
 ";
 
 #[test]
@@ -87,11 +97,11 @@ fn bare_dyn_rejected() {
 
 #[test]
 fn unknown_and_builtin_trait_rejected() {
-    let src = "fn f(a: &dyn NoSuch) {}\nfn g(b: &dyn Display) {}\nfn main() {}\n";
+    let src = "fn f(a: &dyn NoSuch) {}\nfn g(b: &dyn IntoIterator) {}\nfn main() {}\n";
     let stderr = check_diag("unknown", src);
     assert!(stderr.contains("LX0263"), "stderr：{stderr}");
     assert!(stderr.contains("NoSuch"), "stderr：{stderr}");
-    assert!(stderr.contains("Display"), "stderr：{stderr}");
+    assert!(stderr.contains("IntoIterator"), "stderr：{stderr}");
 }
 
 #[test]
@@ -166,4 +176,174 @@ fn main() { let mut s = S { x: 1 }\n let d: &dyn C = &s\n f(d) }
 ";
     let stderr = check_diag("sharedmut", src);
     assert!(stderr.contains("LX0211"), "stderr：{stderr}");
+}
+
+fn run_source(name: &str, src: &str) -> String {
+    let path = write_temp(name, src);
+    let out = run_lx(&["run", path.to_str().unwrap()]);
+    let _ = std::fs::remove_file(&path);
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    stdout
+}
+
+fn check_ok(name: &str, src: &str) {
+    let path = write_temp(name, src);
+    let out = run_lx(&["check", path.to_str().unwrap()]);
+    let _ = std::fs::remove_file(&path);
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn builtin_trait_objects_run() {
+    let src = r#"
+struct P { x: i64 }
+impl Display for P { fn to_string(&self): str { "P!" } }
+impl Hash for P { fn hash(&self, seed: u64): u64 { seed + self.x as u64 } }
+impl Eq for P { fn eq(&self, other: &P): bool { self.x == other.x } }
+impl Ord for P {}
+trait Named: Display { fn name(&self): str }
+impl Named for P { fn name(&self): str { "p" } }
+fn show(d: &dyn Display): str { d.to_string() }
+fn main() {
+    let p = P { x: 7 };
+    let d: &dyn Display = &p;
+    println(show(d));
+    println(d);
+    let h: &dyn Hash = &p;
+    println(h.hash(5));
+    let q = P { x: 7 };
+    let r = P { x: 8 };
+    let e1: &dyn Eq = &p;
+    let e2: &dyn Eq = &q;
+    let e3: &dyn Eq = &r;
+    println(e1.eq(e2));
+    println(e1.eq(e3));
+    let n: i64 = 9;
+    let de: &dyn Eq = &n;
+    println(e1.eq(de));
+    let o: &dyn Ord = &p;
+    let np: &dyn Named = &p;
+    println(np.name());
+    println(np.to_string());
+    println(np);
+}
+"#;
+    let out = run_source("run-builtin", src);
+    assert_eq!(out, "P!\nP!\n12\ntrue\nfalse\nfalse\np\nP!\nP!\n");
+}
+
+#[test]
+fn builtin_display_accepts_scalar_and_str() {
+    let src = r#"
+fn main() {
+    let n: i64 = 123;
+    let d: &dyn Display = &n;
+    println(d.to_string());
+    let s: str = "hi";
+    let ds: &dyn Display = &s;
+    println(ds);
+    let h: &dyn Hash = &s;
+    println(h.hash(0));
+}
+"#;
+    let out = run_source("run-scalar", src);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines[0], "123");
+    assert_eq!(lines[1], "hi");
+    assert_eq!(lines.len(), 3);
+}
+
+#[test]
+fn assoc_type_dyn_binding_runs() {
+    let src = r#"
+trait Base { type Item; fn get(&self): Self::Item; }
+trait Child: Base { fn tag(&self): i64; fn put(&mut self, x: Self::Item); }
+trait Has { type Out = i64; fn val(&self): Self::Out; }
+struct C { v: i64 }
+impl Base for C { type Item = i64; fn get(&self): i64 { self.v } }
+impl Child for C {
+    fn tag(&self): i64 { self.v * 2 }
+    fn put(&mut self, x: i64) { self.v = self.v + x; }
+}
+impl Has for C { fn val(&self): i64 { self.v + 1 } }
+fn get_base(b: &dyn Base<Item = i64>): i64 { b.get() }
+fn bump(c: &mut dyn Child<Item = i64>) { c.put(10); }
+fn main() {
+    let mut c = C { v: 5 };
+    let ch: &dyn Child<Item = i64> = &c;
+    println(ch.tag());
+    println(get_base(ch));
+    let b: &dyn Base<Item = i64> = ch;
+    println(get_base(b));
+    let dm: &mut dyn Child<Item = i64> = &mut c;
+    bump(dm);
+    println(c.v);
+    let h: &dyn Has = &c;
+    println(h.val());
+}
+"#;
+    let out = run_source("run-assoc", src);
+    assert_eq!(out, "10\n5\n5\n15\n16\n");
+}
+
+#[test]
+fn assoc_binding_diagnostics() {
+    let base = r#"
+trait Seq { type Item: Display; fn first(&self): Self::Item; }
+struct A { v: i64 }
+struct N { x: i64 }
+impl Seq for A { type Item = i64; fn first(&self): i64 { self.v } }
+"#;
+    let missing = check_diag(
+        "missing",
+        &format!("{base}fn f(x: &dyn Seq) {{}}\nfn main() {{}}\n"),
+    );
+    assert!(missing.contains("LX0253"), "stderr：{missing}");
+    assert!(missing.contains("Item"), "stderr：{missing}");
+    let unknown = check_diag(
+        "unknown_assoc",
+        &format!("{base}fn f(x: &dyn Seq<Foo = i64>) {{}}\nfn main() {{}}\n"),
+    );
+    assert!(unknown.contains("LX0254"), "stderr：{unknown}");
+    assert!(unknown.contains("Foo"), "stderr：{unknown}");
+    let mismatch = check_diag(
+        "mismatch_assoc",
+        &format!("{base}fn main() {{ let a = A {{ v: 1 }}; let x: &dyn Seq<Item = str> = &a; }}\n"),
+    );
+    assert!(mismatch.contains("LX0211"), "stderr：{mismatch}");
+    let bound = check_diag(
+        "bound_assoc",
+        &format!("{base}fn f(x: &dyn Seq<Item = N>) {{}}\nfn main() {{}}\n"),
+    );
+    assert!(bound.contains("LX0255"), "stderr：{bound}");
+    let dup = check_diag(
+        "dup_assoc",
+        &format!("{base}fn f(x: &dyn Seq<Item = i64, Item = i64>) {{}}\nfn main() {{}}\n"),
+    );
+    assert!(dup.contains("LX0264"), "stderr：{dup}");
+}
+
+#[test]
+fn assoc_binding_object_safety_and_builtin_binding_rejected() {
+    check_ok(
+        "self_assoc_ok",
+        "trait Seq { type Item; fn first(&self): Self::Item }\nfn f(x: &dyn Seq<Item = i64>) {}\nfn main() {}\n",
+    );
+    let bad_self = check_diag(
+        "bare_self_bad",
+        "trait Seq { type Item; fn clone_it(&self): Self }\nfn f(x: &dyn Seq<Item = i64>) {}\nfn main() {}\n",
+    );
+    assert!(bad_self.contains("LX0264"), "stderr：{bad_self}");
+    let builtin = check_diag(
+        "builtin_binding",
+        "fn f(x: &dyn Display<Item = i64>) {}\nfn main() {}\n",
+    );
+    assert!(builtin.contains("LX0254"), "stderr：{builtin}");
 }

@@ -1874,7 +1874,25 @@ impl Parser<'_, '_> {
             }
             Tok::Dyn => {
                 self.bump();
-                Ok(Type::Dyn(self.path()?))
+                let path = self.path()?;
+                let mut bindings = Vec::new();
+                if self.eat(&Tok::Lt) {
+                    loop {
+                        if self.eat(&Tok::Gt) {
+                            break;
+                        }
+                        let name = self.ident("关联类型名")?;
+                        self.expect(Tok::Eq, "`=`")?;
+                        let ty = self.ty()?;
+                        bindings.push((name, ty));
+                        if self.eat(&Tok::Comma) {
+                            continue;
+                        }
+                        self.expect(Tok::Gt, "`>`")?;
+                        break;
+                    }
+                }
+                Ok(Type::Dyn(path, bindings))
             }
             // 类型位置也允许 `@`/`self::`/`super::` 路径：`let r: @shape::Rect`
             Tok::Ident(_) | Tok::At => {

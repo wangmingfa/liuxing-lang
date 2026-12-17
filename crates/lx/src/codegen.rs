@@ -82,8 +82,8 @@ enum CTy {
     /// 内参是 Output 类型。构造不执行，await 同步跑完（决定 B 偏差），
     /// 不 await 丢弃 = GC 直接回收（不执行函数体）
     Future(Box<CTy>),
-    /// `&dyn Trait` / `&mut dyn Trait` 借用胖指针（值传递的结构体 `lx_dyn_<Trait>`）
-    DynRef(String, bool),
+    /// `&dyn Trait<...>` / `&mut dyn Trait<...>` 借用胖指针（值传递的结构体 `lx_dyn_<key>`）
+    DynRef(String, Vec<(String, CTy)>, bool),
 }
 
 /// C11：GC 作用域标记的清理条目。它借 defer 机制在每条出口上还原根栈，
@@ -145,7 +145,7 @@ impl CTy {
             CTy::ThreadHandle(_) => "lx_thread_handle *".into(),
             CTy::TaskHandle(_) => "lx_task_handle *".into(),
             CTy::Future(_) => "lx_future *".into(),
-            CTy::DynRef(tr, _) => format!("lx_dyn_{}", sanitize(tr)),
+            CTy::DynRef(tr, bs, _) => format!("lx_dyn_{}", dyn_key_of(tr, bs)),
         }
     }
 
@@ -201,7 +201,7 @@ impl CTy {
     fn deref(&self) -> CTy {
         match self {
             CTy::Ref(inner, _) => (**inner).clone(),
-            CTy::DynRef(tr, _) => CTy::Named(format!("__dyn_{tr}")),
+            CTy::DynRef(tr, bs, _) => CTy::Named(format!("__dyn_{}", dyn_key_of(tr, bs))),
             other => other.clone(),
         }
     }
@@ -655,13 +655,21 @@ pub struct Codegen {
     trait_assoc_defaults: HashMap<String, HashMap<String, Type>>,
     /// 用户 trait 声明的方法签名（按声明顺序），`dyn Trait` 的 vtable 布局来源。
     trait_method_sigs: HashMap<String, Vec<crate::ast::FnSig>>,
+    /// 用户 trait 自己声明的关联类型名（按声明顺序），用于 `dyn Trait<...>` 绑定解析。
+    trait_assoc_names: HashMap<String, Vec<String>>,
+    /// dyn key -> (trait 名, 规范化关联绑定)；key 形如 `Trait__Item_i64`。
+    dyn_meta: std::collections::BTreeMap<String, (String, Vec<(String, CTy)>)>,
+    /// 正在 lowering 哪个 dyn key 的 trait 方法签名（登记嵌套 dyn 依赖，决定 typedef 顺序）。
+    cur_dyn_ctx: Option<String>,
+    /// dyn key -> 其签名里引用到的其他 dyn key（typedef 拓扑依赖）。
+    dyn_deps: HashMap<String, Vec<String>>,
     /// 具体类型实现了哪些 trait：`(mangle_ty(CTy), trait 名)`；供 `&T -> &dyn Trait` 找 vtable。
     impl_traits_by_mangle: HashSet<(String, String)>,
     /// 泛型 impl 目标基名（`impl<T> Trait for Wrap<T>` 的 `Wrap`）-> trait 名。
     generic_impl_traits: HashMap<String, Vec<String>>,
-    /// 代码里出现过的 `&dyn Trait`（trait 名），typedef 段按此输出去重。
+    /// 代码里出现过的 dyn key，typedef 段按此输出去重。
     dyn_traits_used: std::collections::BTreeSet<String>,
-    /// 需要生成的 `(trait, mangle_ty(具体类型))` vtable，及其具体类型。
+    /// 需要生成的 `(dyn key, mangle_ty(具体类型))` vtable，及其具体类型。
     dyn_vtables: std::collections::BTreeSet<(String, String)>,
     dyn_vtable_cty: HashMap<(String, String), CTy>,
     /// 已出现的 `&dyn Child -> &dyn Parent` 向上强转对（需要 inline helper）
@@ -1388,6 +1396,10 @@ fn generate_inner(
         assoc_cty: HashMap::new(),
         trait_assoc_defaults: HashMap::new(),
         trait_method_sigs: HashMap::new(),
+        trait_assoc_names: HashMap::new(),
+        dyn_meta: std::collections::BTreeMap::new(),
+        cur_dyn_ctx: None,
+        dyn_deps: HashMap::new(),
         impl_traits_by_mangle: HashSet::new(),
         generic_impl_traits: HashMap::new(),
         dyn_traits_used: std::collections::BTreeSet::new(),
@@ -1704,6 +1716,19 @@ fn impl_key_fingerprint(base: &str, args: &[CTy]) -> String {
     out
 }
 
+/// `dyn Trait` / `dyn Trait<Assoc = ...>` 的稳定身份键：无绑定时就是 sanitize(trait)，
+/// 与第一批 C 符号名完全一致；有绑定时追加 `__<assoc>_<mangled-ty>`（绑定按关联名排序）。
+fn dyn_key_of(tr: &str, bindings: &[(String, CTy)]) -> String {
+    let mut out = sanitize(tr);
+    for (n, t) in bindings {
+        out.push_str("__");
+        out.push_str(&sanitize(n));
+        out.push('_');
+        out.push_str(&mangle_ty(t));
+    }
+    out
+}
+
 fn mangle_ty(t: &CTy) -> String {
     match t {
         CTy::I8 => "i8".into(),
@@ -1739,7 +1764,7 @@ fn mangle_ty(t: &CTy) -> String {
         CTy::ThreadHandle(_) => "th".into(),
         CTy::TaskHandle(_) => "tk".into(),
         CTy::Future(_) => "fu".into(),
-        CTy::DynRef(tr, _) => format!("dy{}", sanitize(tr)),
+        CTy::DynRef(tr, bs, _) => format!("dy{}", dyn_key_of(tr, bs)),
     }
 }
 
@@ -1824,6 +1849,195 @@ impl Codegen {
             return None;
         }
         Some(first)
+    }
+
+    fn dyn_key(tr: &str, bindings: &[(String, CTy)]) -> String {
+        dyn_key_of(tr, bindings)
+    }
+
+    /// `tr` 自己 + 祖先 trait 声明的关联类型名，自身优先，保序去重。
+    fn dyn_assoc_names_chain(&self, tr: &str) -> Vec<String> {
+        let mut chain = vec![tr.to_string()];
+        if let Some(anc) = self.trait_ancestors.get(tr) {
+            for a in anc {
+                if !chain.contains(a) {
+                    chain.push(a.clone());
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for t in chain {
+            if let Some(names) = self.trait_assoc_names.get(&t) {
+                for n in names {
+                    if !out.contains(n) {
+                        out.push(n.clone());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// 子 trait object 的 `bindings` 投影到祖先 trait `anc` 上（按祖先链的关联类型名过滤）。
+    fn dyn_bindings_for_trait(&self, anc: &str, bindings: &[(String, CTy)]) -> Vec<(String, CTy)> {
+        let names = self.dyn_assoc_names_chain(anc);
+        bindings
+            .iter()
+            .filter(|(n, _)| names.contains(n))
+            .cloned()
+            .collect()
+    }
+
+    fn dyn_ancestor_key(&self, anc: &str, bindings: &[(String, CTy)]) -> String {
+        Self::dyn_key(anc, &self.dyn_bindings_for_trait(anc, bindings))
+    }
+
+    /// 登记 dyn key 及其所有祖先 key；返回自身 key。
+    fn dyn_register(&mut self, tr: &str, bindings: &[(String, CTy)]) -> String {
+        let key = Self::dyn_key(tr, bindings);
+        self.dyn_traits_used.insert(key.clone());
+        if self.dyn_meta.contains_key(&key) {
+            return key;
+        }
+        self.dyn_meta
+            .insert(key.clone(), (tr.to_string(), bindings.to_vec()));
+        let ancs = self.trait_ancestors.get(tr).cloned().unwrap_or_default();
+        for a in ancs {
+            let ab = self.dyn_bindings_for_trait(&a, bindings);
+            self.dyn_register(&a, &ab);
+        }
+        key
+    }
+
+    fn dyn_meta_of(&self, key: &str) -> (String, Vec<(String, CTy)>) {
+        self.dyn_meta
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| (key.to_string(), Vec::new()))
+    }
+
+    /// 规范化 `&dyn Trait<...>` 的绑定：补齐默认绑定并按关联类型名排序。
+    fn dyn_resolve_bindings(
+        &mut self,
+        tr: &str,
+        provided: Vec<(String, CTy)>,
+    ) -> Vec<(String, CTy)> {
+        let infos: Vec<(String, String)> = {
+            let mut chain = vec![tr.to_string()];
+            if let Some(anc) = self.trait_ancestors.get(tr) {
+                for a in anc {
+                    if !chain.contains(a) {
+                        chain.push(a.clone());
+                    }
+                }
+            }
+            let mut v = Vec::new();
+            for t in chain {
+                if let Some(names) = self.trait_assoc_names.get(&t) {
+                    for n in names {
+                        if !v.iter().any(|(x, _)| x == n) {
+                            v.push((n.clone(), t.clone()));
+                        }
+                    }
+                }
+            }
+            v
+        };
+        let mut map: HashMap<String, CTy> = provided.into_iter().collect();
+        for (name, decl_tr) in infos {
+            if map.contains_key(&name) {
+                continue;
+            }
+            let def = self
+                .trait_assoc_defaults
+                .get(&decl_tr)
+                .and_then(|m| m.get(&name))
+                .cloned();
+            if let Some(dt) = def {
+                if let Some(c) = self.cty_of(&dt) {
+                    map.insert(name, c);
+                }
+            }
+        }
+        let mut out: Vec<(String, CTy)> = map.into_iter().collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    /// `tr` 是否就是 `want` 或是它的父 trait。
+    fn dyn_trait_is(&self, tr: &str, want: &str) -> bool {
+        tr == want
+            || self
+                .trait_ancestors
+                .get(tr)
+                .is_some_and(|v| v.iter().any(|x| x == want))
+    }
+
+    /// 一个 dyn key 的方法表：`(方法名, 返回 CTy, 参数 CTy 列表, 接收者种类)`。
+    /// 用户 trait 按声明顺序；内建 trait object 用固定签名（`Display`/`Hash`/`Eq`/`Ord`）。
+    fn dyn_sigs_for(
+        &mut self,
+        key: &str,
+    ) -> Vec<(String, Option<CTy>, Vec<CTy>, Option<SelfKind>)> {
+        let (tr, bindings) = self.dyn_meta_of(key);
+        match tr.as_str() {
+            "Display" => vec![(
+                "to_string".to_string(),
+                Some(CTy::Str),
+                Vec::new(),
+                Some(SelfKind::Ref),
+            )],
+            "Hash" => vec![(
+                "hash".to_string(),
+                Some(CTy::U64),
+                vec![CTy::U64],
+                Some(SelfKind::Ref),
+            )],
+            "Eq" => vec![(
+                "eq".to_string(),
+                Some(CTy::Bool),
+                vec![CTy::DynRef("Eq".to_string(), Vec::new(), false)],
+                Some(SelfKind::Ref),
+            )],
+            "Ord" => Vec::new(),
+            _ => {
+                let sigs = self.trait_method_sigs.get(&tr).cloned().unwrap_or_default();
+                let amap: HashMap<String, CTy> = bindings.iter().cloned().collect();
+                let saved_assoc = std::mem::replace(&mut self.assoc_cty, amap);
+                let saved_ctx = self.cur_dyn_ctx.replace(key.to_string());
+                let mut out = Vec::new();
+                for sig in &sigs {
+                    let mut ps = Vec::new();
+                    for p in &sig.params {
+                        if p.self_kind.is_some() {
+                            continue;
+                        }
+                        ps.push(
+                            p.ty.as_ref()
+                                .and_then(|t| self.cty_of(t))
+                                .unwrap_or(CTy::Unit),
+                        );
+                    }
+                    let ret = sig.ret.as_ref().and_then(|t| self.cty_of(t));
+                    let self_kind = sig.params.iter().find_map(|p| p.self_kind);
+                    out.push((sig.name.clone(), ret, ps, self_kind));
+                }
+                self.cur_dyn_ctx = saved_ctx;
+                self.assoc_cty = saved_assoc;
+                out
+            }
+        }
+    }
+
+    fn dyn_record_ctx(&mut self, key: &str) {
+        if let Some(ctx) = self.cur_dyn_ctx.clone() {
+            if ctx != key {
+                let e = self.dyn_deps.entry(ctx).or_default();
+                if !e.contains(&key.to_string()) {
+                    e.push(key.to_string());
+                }
+            }
+        }
     }
 
     fn cty_of(&mut self, t: &Type) -> Option<CTy> {
@@ -1920,14 +2134,21 @@ impl Codegen {
                 self.cty_of(inner)
             }
             Type::Ref { mutable, inner } => {
-                if let Type::Dyn(path) = inner.as_ref() {
+                if let Type::Dyn(path, bindings_ast) = inner.as_ref() {
                     let tr = path.last().cloned()?;
-                    self.dyn_traits_used.insert(tr.clone());
-                    return Some(CTy::DynRef(tr, *mutable));
+                    let mut provided = Vec::new();
+                    for (bn, bt) in bindings_ast {
+                        let c = self.cty_of(bt)?;
+                        provided.push((bn.clone(), c));
+                    }
+                    let bindings = self.dyn_resolve_bindings(&tr, provided);
+                    let key = self.dyn_register(&tr, &bindings);
+                    self.dyn_record_ctx(&key);
+                    return Some(CTy::DynRef(tr, bindings, *mutable));
                 }
                 Some(CTy::Ref(Box::new(self.cty_of(inner)?), *mutable))
             }
-            Type::Dyn(_) => None,
+            Type::Dyn(_, _) => None,
             Type::Slice(inner) => {
                 let elem = self.cty_of(inner)?;
                 self.ensure_slice(&elem);
@@ -2229,21 +2450,6 @@ impl Codegen {
         self.collect_consts(prog);
 
         for item in &prog.items {
-            let Item::Fn(f) = item else { continue };
-            if self.collect_fn(f) {
-                let sig = self.fn_sig(f);
-                self.fns.insert(f.name.clone(), sig.clone());
-                self.fn_order.push(f.name.clone());
-                if f.is_async {
-                    self.async_fns.insert(f.name.clone());
-                }
-                if f.is_extern {
-                    self.collect_extern(f, &sig);
-                }
-            }
-        }
-
-        for item in &prog.items {
             let Item::Trait(t) = item else { continue };
             let mut defaults = HashMap::new();
             for m in &t.methods {
@@ -2267,6 +2473,10 @@ impl Codegen {
             self.trait_defaults.insert(t.name.clone(), defaults);
             self.trait_method_sigs
                 .insert(t.name.clone(), t.methods.clone());
+            self.trait_assoc_names.insert(
+                t.name.clone(),
+                t.assocs.iter().map(|a| a.name.clone()).collect(),
+            );
             let mut assoc_defaults = HashMap::new();
             for a in &t.assocs {
                 if let Some(d) = &a.default {
@@ -2293,6 +2503,21 @@ impl Codegen {
             let mut visiting: Vec<String> = vec![tn.clone()];
             collect_codegen_ancestors(&self.trait_supers, &tn, &mut visiting, &mut out);
             self.trait_ancestors.insert(tn, out);
+        }
+
+        for item in &prog.items {
+            let Item::Fn(f) = item else { continue };
+            if self.collect_fn(f) {
+                let sig = self.fn_sig(f);
+                self.fns.insert(f.name.clone(), sig.clone());
+                self.fn_order.push(f.name.clone());
+                if f.is_async {
+                    self.async_fns.insert(f.name.clone());
+                }
+                if f.is_extern {
+                    self.collect_extern(f, &sig);
+                }
+            }
         }
 
         for item in &prog.items {
@@ -3492,39 +3717,30 @@ impl Codegen {
 
     fn visit_dyn_trait(
         &self,
-        tr: &str,
+        key: &str,
         visited: &mut HashSet<String>,
         visiting: &mut HashSet<String>,
         out: &mut Vec<String>,
     ) {
-        if visited.contains(tr) || visiting.contains(tr) {
+        if visited.contains(key) || visiting.contains(key) {
             return;
         }
-        visiting.insert(tr.to_string());
-        if let Some(anc) = self.trait_ancestors.get(tr) {
+        visiting.insert(key.to_string());
+        let (tr, bindings) = self.dyn_meta_of(key);
+        if let Some(anc) = self.trait_ancestors.get(&tr) {
             for a in anc {
-                self.visit_dyn_trait(a, visited, visiting, out);
+                let ak = self.dyn_ancestor_key(a, &bindings);
+                self.visit_dyn_trait(&ak, visited, visiting, out);
             }
         }
-        if let Some(sigs) = self.trait_method_sigs.get(tr) {
-            for sig in sigs {
-                let mut deps = Vec::new();
-                for p in &sig.params {
-                    if let Some(t) = &p.ty {
-                        collect_dyn_refs_type(t, &mut deps);
-                    }
-                }
-                if let Some(r) = &sig.ret {
-                    collect_dyn_refs_type(r, &mut deps);
-                }
-                for d in deps {
-                    self.visit_dyn_trait(&d, visited, visiting, out);
-                }
+        if let Some(deps) = self.dyn_deps.get(key).cloned() {
+            for d in deps {
+                self.visit_dyn_trait(&d, visited, visiting, out);
             }
         }
-        visiting.remove(tr);
-        if visited.insert(tr.to_string()) {
-            out.push(tr.to_string());
+        visiting.remove(key);
+        if visited.insert(key.to_string()) {
+            out.push(key.to_string());
         }
     }
 
@@ -3532,12 +3748,11 @@ impl Codegen {
     /// vtable（不完整结构）的指针，所以必须赶在普通 struct typedef 之前，
     /// 否则 `struct Holder { s: &dyn Shape }` 里 `lx_dyn_Shape` 还未定义。
     fn emit_dyn_forward(&mut self) {
-        for tr in self.dyn_trait_typedef_order() {
-            let st = sanitize(&tr);
-            let _ = writeln!(self.out, "typedef struct lx_vtable_{st} lx_vtable_{st};");
+        for key in self.dyn_trait_typedef_order() {
+            let _ = writeln!(self.out, "typedef struct lx_vtable_{key} lx_vtable_{key};");
             let _ = writeln!(
                 self.out,
-                "typedef struct {{ void *data; const lx_vtable_{st} *vt; }} lx_dyn_{st};"
+                "typedef struct {{ void *data; const lx_vtable_{key} *vt; }} lx_dyn_{key};"
             );
         }
         if !self.dyn_traits_used.is_empty() {
@@ -3545,44 +3760,43 @@ impl Codegen {
         }
     }
 
+    fn dyn_param_decl(c: &CTy, idx: usize) -> String {
+        match c {
+            CTy::Array(e, _) => format!("{} *p{idx}", e.c()),
+            other => format!("{} p{idx}", other.c()),
+        }
+    }
+
     /// vtable 结构体定义（放在普通 struct typedef 之后：方法形参/返回可以先用到
     /// 任意已定义的用户类型）。
     fn emit_dyn_typedefs(&mut self) {
-        for tr in self.dyn_trait_typedef_order() {
-            let st = sanitize(&tr);
-            let ancs = self.trait_ancestors.get(&tr).cloned().unwrap_or_default();
-            let _ = writeln!(self.out, "struct lx_vtable_{st} {{");
+        for key in self.dyn_trait_typedef_order() {
+            let (tr, bindings) = self.dyn_meta_of(&key);
+            let ancs_trait = self.trait_ancestors.get(&tr).cloned().unwrap_or_default();
+            let ancs: Vec<String> = ancs_trait
+                .iter()
+                .map(|a| self.dyn_ancestor_key(a, &bindings))
+                .collect();
+            let sigs = self.dyn_sigs_for(&key);
+            let _ = writeln!(self.out, "struct lx_vtable_{key} {{");
             for a in &ancs {
-                let _ = writeln!(
-                    self.out,
-                    "    const lx_vtable_{} *super_{};",
-                    sanitize(a),
-                    sanitize(a)
-                );
+                let _ = writeln!(self.out, "    const lx_vtable_{a} *super_{a};");
             }
-            let sigs = self.trait_method_sigs.get(&tr).cloned().unwrap_or_default();
             let mut parts = Vec::new();
-            for sig in &sigs {
-                let ret = sig
-                    .ret
+            for (mname, ret_c, params, _sk) in &sigs {
+                let ret = ret_c
                     .as_ref()
-                    .and_then(|t| self.cty_of(t))
-                    .map(|c| self.c_val(&c))
+                    .map(|c| self.c_val(c))
                     .unwrap_or_else(|| "void".into());
                 let mut ps = vec!["void *".to_string()];
-                for p in &sig.params {
-                    if p.self_kind.is_some() {
-                        continue;
-                    }
-                    let Some(c) = p.ty.as_ref().and_then(|t| self.cty_of(t)) else {
-                        continue;
-                    };
-                    match c {
-                        CTy::Array(e, _) => ps.push(format!("{} *", e.c())),
-                        other => ps.push(other.c()),
+                for (i, c) in params.iter().enumerate() {
+                    if let CTy::Array(e, _) = c {
+                        ps.push(format!("{} *p{i}", e.c()));
+                    } else {
+                        ps.push(c.c());
                     }
                 }
-                parts.push(format!("    {ret} (*{})({});", sig.name, ps.join(", ")));
+                parts.push(format!("    {ret} (*{mname})({});", ps.join(", ")));
             }
             if ancs.is_empty() && parts.is_empty() {
                 parts.push("    int _dummy;".into());
@@ -3594,39 +3808,108 @@ impl Codegen {
         }
     }
 
+    fn dyn_builtin_display_expr(&self, cty: &CTy, val: &str) -> String {
+        self.display_of(cty, val)
+            .unwrap_or_else(|| "((lx_str){ \"\", INT64_C(0) })".to_string())
+    }
+
+    /// 内建 `Hash` vtable shim 的哈希表达式（与标量/`str`/用户 `hash` 方法同口径）。
+    fn dyn_builtin_hash_expr(&self, cty: &CTy, val: &str, seed: &str) -> String {
+        match cty {
+            CTy::I8
+            | CTy::I16
+            | CTy::I32
+            | CTy::I64
+            | CTy::Isize
+            | CTy::U8
+            | CTy::U16
+            | CTy::U32
+            | CTy::U64
+            | CTy::Usize
+            | CTy::Bool
+            | CTy::Char => {
+                format!("lx_mix64(({seed}) ^ (uint64_t)({val}))")
+            }
+            CTy::F64 => format!("lx_mix64(({seed}) ^ lx_f64_bits({val}))"),
+            CTy::Str => format!("lx_str_hash_seeded({val}, {seed})"),
+            CTy::Named(n) => {
+                if let Some(sig) = self.methods.get(&(n.clone(), "hash".to_string())) {
+                    let arg = if matches!(sig.self_kind, SelfKind::Value) {
+                        val.to_string()
+                    } else {
+                        format!("&{val}")
+                    };
+                    format!("{}_{}({}, {seed})", sig.sym, "hash", arg)
+                } else {
+                    format!("lx_mix64(({seed}) ^ (uint64_t)({val}))")
+                }
+            }
+            _ => format!("lx_mix64(({seed}) ^ (uint64_t)({val}))"),
+        }
+    }
+
+    /// 内建 `Eq` vtable shim 的具体类型比较表达式。
+    fn dyn_builtin_eq_expr(&self, cty: &CTy, p: &str, o: &str) -> String {
+        match cty {
+            CTy::I8
+            | CTy::I16
+            | CTy::I32
+            | CTy::I64
+            | CTy::Isize
+            | CTy::U8
+            | CTy::U16
+            | CTy::U32
+            | CTy::U64
+            | CTy::Usize
+            | CTy::Bool
+            | CTy::Char => {
+                let c = cty.c();
+                format!("(*((const {c} *)({p}))) == (*((const {c} *)({o})))")
+            }
+            CTy::Str => {
+                format!("lx_str_eq((*((const lx_str *)({p}))), (*((const lx_str *)({o}))))")
+            }
+            CTy::Named(n) => {
+                if let Some(sig) = self.methods.get(&(n.clone(), "eq".to_string())) {
+                    let a = if matches!(sig.self_kind, SelfKind::Value) {
+                        format!("(*((const {n} *)({p})))")
+                    } else {
+                        format!("((const {n} *)({p}))")
+                    };
+                    let b = format!("((const {n} *)({o}))");
+                    format!("{}_{}({}, {})", sig.sym, "eq", a, b)
+                } else if self.ord_types.contains(n) {
+                    format!("lx_ord_{n}((const {n} *)({p}), (const {n} *)({o})) == 0")
+                } else {
+                    "false".to_string()
+                }
+            }
+            _ => "false".to_string(),
+        }
+    }
+
     /// `dyn Trait` 的 inline 调用/强转 helper 与 shim/vtable 静态实例。
     /// 位置在方法原型之后、函数体之前：shim 可以拿到所有方法原型。
     fn emit_dyn_tables(&mut self) {
         let order = self.dyn_trait_typedef_order();
+        for (key, m) in self.dyn_vtables.clone() {
+            let _ = writeln!(self.out, "static const lx_vtable_{key} lx_vt_{key}_{m};");
+        }
         // inline 调用 helper（按 trait 方法声明顺序）
-        for tr in &order {
-            let st = sanitize(tr);
-            let sigs = self.trait_method_sigs.get(tr).cloned().unwrap_or_default();
-            for sig in &sigs {
-                let ret_c = sig.ret.as_ref().and_then(|t| self.cty_of(t));
+        for key in &order {
+            let sigs = self.dyn_sigs_for(key);
+            for (mname, ret_c, params, _sk) in &sigs {
                 let ret = ret_c
                     .as_ref()
                     .map(|c| self.c_val(c))
                     .unwrap_or_else(|| "void".into());
-                let mut ps = vec![format!("lx_dyn_{st} _d")];
+                let mut ps = vec![format!("lx_dyn_{key} _d")];
                 let mut arg_names: Vec<String> = vec!["_d.data".to_string()];
-                let mut idx = 0usize;
-                for p in &sig.params {
-                    if p.self_kind.is_some() {
-                        continue;
-                    }
-                    let Some(c) = p.ty.as_ref().and_then(|t| self.cty_of(t)) else {
-                        continue;
-                    };
-                    let decl = match &c {
-                        CTy::Array(e, _) => format!("{} *p{idx}", e.c()),
-                        other => format!("{} p{idx}", other.c()),
-                    };
-                    ps.push(decl);
-                    arg_names.push(format!("p{idx}"));
-                    idx += 1;
+                for (i, c) in params.iter().enumerate() {
+                    ps.push(Self::dyn_param_decl(c, i));
+                    arg_names.push(format!("p{i}"));
                 }
-                let call = format!("_d.vt->{}({})", sig.name, arg_names.join(", "));
+                let call = format!("_d.vt->{}({})", mname, arg_names.join(", "));
                 let body = if ret == "void" {
                     format!("    {call};")
                 } else {
@@ -3634,89 +3917,115 @@ impl Codegen {
                 };
                 let _ = writeln!(
                     self.out,
-                    "static inline {ret} lx_dyn_call_{st}_{}({}) {{\n{body}\n}}",
-                    sig.name,
+                    "static inline {ret} lx_dyn_call_{key}_{}({}) {{\n{body}\n}}",
+                    sanitize(mname),
                     ps.join(", ")
                 );
             }
         }
         for (child, parent) in self.dyn_upcasts.clone() {
-            let sc = sanitize(&child);
-            let sp = sanitize(&parent);
             let _ = writeln!(
                 self.out,
-                "static inline lx_dyn_{sp} lx_dyn_upcast_{sc}_{sp}(lx_dyn_{sc} _d) {{\n    lx_dyn_{sp} _r;\n    _r.data = _d.data;\n    _r.vt = _d.vt->super_{sp};\n    return _r;\n}}"
+                "static inline lx_dyn_{parent} lx_dyn_upcast_{child}_{parent}(lx_dyn_{child} _d) {{\n    lx_dyn_{parent} _r;\n    _r.data = _d.data;\n    _r.vt = _d.vt->super_{parent};\n    return _r;\n}}"
             );
         }
         // 按 trait 拓扑序输出 vtable：父 vtable 先定义，子 vtable 可直接取地址
         let pairs: Vec<(String, String)> = self.dyn_vtables.iter().cloned().collect();
-        for tr in &order {
+        for key in &order {
             let mut mine: Vec<(String, String)> =
-                pairs.iter().filter(|(t, _)| t == tr).cloned().collect();
+                pairs.iter().filter(|(t, _)| t == key).cloned().collect();
             mine.sort_by(|a, b| a.1.cmp(&b.1));
             if mine.is_empty() {
                 continue;
             }
-            let st = sanitize(tr);
-            let sigs = self.trait_method_sigs.get(tr).cloned().unwrap_or_default();
+            let (tr, bindings) = self.dyn_meta_of(key);
+            let sigs_meta = self.dyn_sigs_for(key);
             for (_t, m) in mine {
-                let Some(cty) = self.dyn_vtable_cty.get(&(tr.clone(), m.clone())).cloned() else {
+                let Some(cty) = self.dyn_vtable_cty.get(&(key.clone(), m.clone())).cloned() else {
                     continue;
                 };
-                // 每个 trait 方法生成薄 shim
-                for sig in &sigs {
-                    let Some(msig) = self.ensure_cty_trait_method(&cty, &sig.name) else {
-                        continue;
-                    };
-                    let shim = format!("lx_vt_shim_{st}_{m}_{}", sanitize(&sig.name));
-                    let ret = self.c_val(&msig.ret);
-                    let cself = cty.c();
-                    let mut ps = vec!["void *_p".to_string()];
-                    let mut args: Vec<String> = Vec::new();
-                    match msig.self_kind {
-                        SelfKind::Value => args.push(format!("(*(({cself} *)_p))")),
-                        SelfKind::Ref => args.push(format!("((const {cself} *)_p)")),
-                        SelfKind::RefMut => args.push(format!("(({cself} *)_p)")),
-                        SelfKind::Static => {}
+                if matches!(tr.as_str(), "Display" | "Hash" | "Eq" | "Ord") {
+                    match tr.as_str() {
+                        "Display" => {
+                            let val = format!("(*((const {} *)_p))", cty.c());
+                            let expr = self.dyn_builtin_display_expr(&cty, &val);
+                            let _ = writeln!(
+                                self.out,
+                                "static lx_str lx_vt_shim_{key}_{m}_to_string(void *_p) {{\n    return {expr};\n}}"
+                            );
+                        }
+                        "Hash" => {
+                            let c = cty.c();
+                            let val = format!("(*((const {c} *)_p))");
+                            let expr = self.dyn_builtin_hash_expr(&cty, &val, "p0");
+                            let _ = writeln!(
+                                self.out,
+                                "static uint64_t lx_vt_shim_{key}_{m}_hash(void *_p, uint64_t p0) {{\n    return {expr};\n}}"
+                            );
+                        }
+                        "Eq" => {
+                            let expr = self.dyn_builtin_eq_expr(&cty, "_p", "_o.data");
+                            let _ = writeln!(
+                                self.out,
+                                "static bool lx_vt_shim_{key}_{m}_eq(void *_p, lx_dyn_Eq _o) {{\n    if (_o.vt != &lx_vt_{key}_{m}) return false;\n    return {expr};\n}}"
+                            );
+                        }
+                        _ => {}
                     }
-                    let mut idx = 0usize;
-                    for pt in &msig.params {
-                        let (decl, arg) = match pt {
-                            CTy::Array(e, _) => (format!("{} *p{idx}", e.c()), format!("p{idx}")),
-                            other => (format!("{} p{idx}", other.c()), format!("p{idx}")),
+                } else {
+                    // 每个 trait 方法生成薄 shim
+                    let trait_sigs = self.trait_method_sigs.get(&tr).cloned().unwrap_or_default();
+                    for sig in &trait_sigs {
+                        let Some(msig) = self.ensure_cty_trait_method(&cty, &sig.name) else {
+                            continue;
                         };
-                        ps.push(decl);
-                        args.push(arg);
-                        idx += 1;
+                        let shim = format!("lx_vt_shim_{key}_{m}_{}", sanitize(&sig.name));
+                        let ret = self.c_val(&msig.ret);
+                        let cself = cty.c();
+                        let mut ps = vec!["void *_p".to_string()];
+                        let mut args: Vec<String> = Vec::new();
+                        match msig.self_kind {
+                            SelfKind::Value => args.push(format!("(*(({cself} *)_p))")),
+                            SelfKind::Ref => args.push(format!("((const {cself} *)_p)")),
+                            SelfKind::RefMut => args.push(format!("(({cself} *)_p)")),
+                            SelfKind::Static => {}
+                        }
+                        for (idx, pt) in msig.params.iter().enumerate() {
+                            ps.push(Self::dyn_param_decl(pt, idx));
+                            args.push(format!("p{idx}"));
+                        }
+                        let call = format!("{}_{}({})", msig.sym, sig.name, args.join(", "));
+                        let body = if ret == "void" {
+                            format!("    {call};")
+                        } else {
+                            format!("    return {call};")
+                        };
+                        let _ = writeln!(
+                            self.out,
+                            "static {ret} {shim}({}) {{\n{body}\n}}",
+                            ps.join(", ")
+                        );
                     }
-                    let call = format!("{}_{}({})", msig.sym, sig.name, args.join(", "));
-                    let body = if ret == "void" {
-                        format!("    {call};")
-                    } else {
-                        format!("    return {call};")
-                    };
-                    let _ = writeln!(
-                        self.out,
-                        "static {ret} {shim}({}) {{\n{body}\n}}",
-                        ps.join(", ")
-                    );
                 }
                 // 静态 vtable 实例
-                let ancs = self.trait_ancestors.get(tr).cloned().unwrap_or_default();
-                let _ = writeln!(self.out, "static const lx_vtable_{st} lx_vt_{st}_{m} = {{");
-                for a in &ancs {
-                    let sa = sanitize(a);
-                    let _ = writeln!(self.out, "    .super_{sa} = &lx_vt_{sa}_{m},");
+                let ancs_trait = self.trait_ancestors.get(&tr).cloned().unwrap_or_default();
+                let _ = writeln!(
+                    self.out,
+                    "static const lx_vtable_{key} lx_vt_{key}_{m} = {{"
+                );
+                for a in &ancs_trait {
+                    let ak = self.dyn_ancestor_key(a, &bindings);
+                    let _ = writeln!(self.out, "    .super_{ak} = &lx_vt_{ak}_{m},");
                 }
-                if ancs.is_empty() && sigs.is_empty() {
+                if ancs_trait.is_empty() && sigs_meta.is_empty() {
                     let _ = writeln!(self.out, "    ._dummy = 0,");
                 }
-                for sig in &sigs {
+                for (mname, _, _, _) in &sigs_meta {
                     let _ = writeln!(
                         self.out,
-                        "    .{} = lx_vt_shim_{st}_{m}_{},",
-                        sig.name,
-                        sanitize(&sig.name)
+                        "    .{} = lx_vt_shim_{key}_{m}_{},",
+                        mname,
+                        sanitize(mname)
                     );
                 }
                 let _ = writeln!(self.out, "}};");
@@ -13158,49 +13467,65 @@ static void __N___clear(__N__ *m) {
     /// ③ §9 阶段 1/2：登记并返回值槽的 C 表达式（`_fr{fid}->v_x`）；不进链时 None。
     /// 类型强转（含 `&T -> &dyn Trait`、`&dyn Child -> &dyn Parent` 胖指针包装）。
     fn coerce(&mut self, from: &Option<CTy>, to: &CTy, x: String) -> String {
-        if let CTy::DynRef(ttr, _) = to {
-            if let Some(CTy::DynRef(ftr, _)) = from {
-                if ftr == ttr {
+        if let CTy::DynRef(ttr, tbind, _) = to {
+            let tkey = self.dyn_register(ttr, tbind);
+            if let Some(CTy::DynRef(ftr, fbind, _)) = from {
+                let fkey = self.dyn_register(ftr, fbind);
+                if fkey == tkey {
                     return x;
                 }
                 if self
                     .trait_ancestors
                     .get(ftr)
                     .is_some_and(|v| v.iter().any(|a| a == ttr))
+                    && tkey == self.dyn_ancestor_key(ttr, fbind)
                 {
-                    self.dyn_traits_used.insert(ftr.clone());
-                    self.dyn_traits_used.insert(ttr.clone());
-                    self.dyn_upcasts.insert((ftr.clone(), ttr.clone()));
-                    return format!("lx_dyn_upcast_{}_{}({})", sanitize(ftr), sanitize(ttr), x);
+                    self.dyn_upcasts.insert((fkey.clone(), tkey.clone()));
+                    return format!("lx_dyn_upcast_{}_{}({})", fkey, tkey, x);
                 }
             }
             if let Some(CTy::Ref(inner, _)) = from {
-                self.dyn_traits_used.insert(ttr.clone());
-                self.ensure_dyn_pair(ttr, inner);
-                let vt = format!("lx_vt_{}_{}", sanitize(ttr), mangle_ty(inner));
+                self.ensure_dyn_pair(&tkey, inner);
+                let vt = format!("lx_vt_{}_{}", tkey, mangle_ty(inner));
                 return format!(
                     "((lx_dyn_{}){{ .data = (void *)({}), .vt = &{} }})",
-                    sanitize(ttr),
-                    x,
-                    vt
+                    tkey, x, vt
                 );
             }
         }
         coerce_basic(from, to, x)
     }
 
-    /// 登记 `(trait, 具体类型)` 的 vtable，并递归登记所有父 trait 的 vtable。
-    fn ensure_dyn_pair(&mut self, tr: &str, cty: &CTy) {
-        let key = (tr.to_string(), mangle_ty(cty));
-        if self.dyn_vtables.contains(&key) {
+    /// 登记 `(dyn key, 具体类型)` 的 vtable，并递归登记所有父 trait（按子绑定投影）的 vtable。
+    fn ensure_dyn_pair(&mut self, key: &str, cty: &CTy) {
+        let (tr, bindings) = self.dyn_meta_of(key);
+        let _ = self.dyn_register(&tr, &bindings);
+        let pair = (key.to_string(), mangle_ty(cty));
+        if self.dyn_vtables.contains(&pair) {
             return;
         }
-        self.dyn_traits_used.insert(tr.to_string());
-        self.dyn_vtables.insert(key.clone());
-        self.dyn_vtable_cty.insert(key, cty.clone());
-        let ancs = self.trait_ancestors.get(tr).cloned().unwrap_or_default();
+        self.dyn_vtables.insert(pair.clone());
+        self.dyn_vtable_cty.insert(pair, cty.clone());
+        let ancs = self.trait_ancestors.get(&tr).cloned().unwrap_or_default();
         for a in ancs {
-            self.ensure_dyn_pair(&a, cty);
+            let ak = self.dyn_ancestor_key(&a, &bindings);
+            let _ = self.dyn_register(&a, &self.dyn_bindings_for_trait(&a, &bindings));
+            self.ensure_dyn_pair(&ak, cty);
+        }
+    }
+
+    fn dyn_method_names_for(&self, key: &str) -> Vec<String> {
+        let (tr, _) = self.dyn_meta_of(key);
+        match tr.as_str() {
+            "Display" => vec!["to_string".to_string()],
+            "Hash" => vec!["hash".to_string()],
+            "Eq" => vec!["eq".to_string()],
+            "Ord" => Vec::new(),
+            _ => self
+                .trait_method_sigs
+                .get(&tr)
+                .map(|v| v.iter().map(|s| s.name.clone()).collect())
+                .unwrap_or_default(),
         }
     }
 
@@ -13224,18 +13549,11 @@ static void __N___clear(__N__ *m) {
                         .map(|c| (k.0.clone(), c))
                 })
                 .collect();
-            for (tr, cty) in items {
-                let ms: Vec<String> = self
-                    .trait_method_sigs
-                    .get(&tr)
-                    .map(|v| v.iter().map(|s| s.name.clone()).collect())
-                    .unwrap_or_default();
-                for m in ms {
+            for (key, cty) in items {
+                for m in self.dyn_method_names_for(&key) {
                     self.ensure_cty_trait_method(&cty, &m);
                 }
             }
-            // 收集泛型方法体里可能出现的新强转（instantiate 已把体放进 mono_bodies），
-            // 下一轮继续处理；若三项计数都没变化即可停。
             let now = (
                 self.dyn_vtables.len(),
                 self.dyn_upcasts.len(),
@@ -13246,7 +13564,6 @@ static void __N___clear(__N__ *m) {
                 break;
             }
         }
-        // 最后把这次固定点里新出现的强转也处理掉（确保所有 trait 签名 cty 已登记）。
         let items: Vec<(String, CTy)> = self
             .dyn_vtables
             .iter()
@@ -13257,13 +13574,8 @@ static void __N___clear(__N__ *m) {
                     .map(|c| (k.0.clone(), c))
             })
             .collect();
-        for (tr, cty) in items {
-            let ms: Vec<String> = self
-                .trait_method_sigs
-                .get(&tr)
-                .map(|v| v.iter().map(|s| s.name.clone()).collect())
-                .unwrap_or_default();
-            for m in ms {
+        for (key, cty) in items {
+            for m in self.dyn_method_names_for(&key) {
                 self.ensure_cty_trait_method(&cty, &m);
             }
         }
@@ -13273,19 +13585,12 @@ static void __N___clear(__N__ *m) {
     /// 预先登记所有 dyn trait 方法签名里出现的类型（含返回数组包装 / 嵌套 dyn），
     /// 这样 typedef 段不会在函数体发射时才发现新 struct/retarr。
     fn ensure_dyn_trait_sig_ctys(&mut self) {
-        let traits: Vec<String> = self.dyn_traits_used.iter().cloned().collect();
-        for tr in traits {
-            let sigs = self.trait_method_sigs.get(&tr).cloned().unwrap_or_default();
-            for sig in sigs {
-                for p in &sig.params {
-                    if let Some(t) = &p.ty {
-                        let _ = self.cty_of(t);
-                    }
-                }
-                if let Some(r) = &sig.ret {
-                    if let Some(c) = self.cty_of(r) {
-                        let _ = self.c_val(&c);
-                    }
+        let keys: Vec<String> = self.dyn_traits_used.iter().cloned().collect();
+        for key in keys {
+            let sigs = self.dyn_sigs_for(&key);
+            for (_name, ret, _ps, _sk) in sigs {
+                if let Some(c) = ret {
+                    let _ = self.c_val(&c);
                 }
             }
         }
@@ -20954,8 +21259,40 @@ static void __N___clear(__N__ *m) {
         span: Span,
     ) -> Option<(String, Option<CTy>)> {
         let (b, bt) = self.expr(base);
-        if let Some(CTy::DynRef(tr, _)) = &bt {
+        if let Some(CTy::DynRef(tr, bindings, _)) = &bt {
             let tr = tr.clone();
+            let bindings = bindings.clone();
+            let key = self.dyn_register(&tr, &bindings);
+            if matches!(tr.as_str(), "Display" | "Hash" | "Eq" | "Ord") {
+                match (tr.as_str(), name.as_str()) {
+                    ("Display", "to_string") => {
+                        return Some((format!("lx_dyn_call_{key}_to_string({b})"), Some(CTy::Str)));
+                    }
+                    ("Hash", "hash") => {
+                        if args.len() != 1 {
+                            self.err("LX0251", "`hash` 需要 1 个 seed 参数", span);
+                            return Some((b, Some(CTy::U64)));
+                        }
+                        let (a, at) = self.expr_expect(&args[0], Some(CTy::U64));
+                        let a = self.coerce(&at, &CTy::U64, a);
+                        return Some((format!("lx_dyn_call_{key}_hash({b}, {a})"), Some(CTy::U64)));
+                    }
+                    ("Eq", "eq") => {
+                        if args.len() != 1 {
+                            self.err("LX0251", "`eq` 需要 1 个 `&dyn Eq` 参数", span);
+                            return Some((b, Some(CTy::Bool)));
+                        }
+                        let want = CTy::DynRef("Eq".to_string(), Vec::new(), false);
+                        let (a, at) = self.expr_expect(&args[0], Some(want.clone()));
+                        let a = self.coerce(&at, &want, a);
+                        return Some((format!("lx_dyn_call_{key}_eq({b}, {a})"), Some(CTy::Bool)));
+                    }
+                    _ => {
+                        self.err("LX0251", format!("`&dyn {tr}` 上找不到方法 `{name}`"), span);
+                        return Some(("0".into(), Some(CTy::I32)));
+                    }
+                }
+            }
             let mut chain = vec![tr.clone()];
             if let Some(anc) = self.trait_ancestors.get(&tr) {
                 for a in anc {
@@ -20979,10 +21316,66 @@ static void __N___clear(__N__ *m) {
                 }
             }
             let Some(decl) = decl else {
+                let owner = match name.as_str() {
+                    "to_string" if self.dyn_trait_is(&tr, "Display") => Some("Display"),
+                    "hash" if self.dyn_trait_is(&tr, "Hash") => Some("Hash"),
+                    "eq" if self.dyn_trait_is(&tr, "Eq") => Some("Eq"),
+                    _ => None,
+                };
+                if let Some(owner) = owner {
+                    let dkey = self.dyn_register(owner, &[]);
+                    let recv_expr = if key == dkey {
+                        b.clone()
+                    } else {
+                        self.dyn_upcasts.insert((key.clone(), dkey.clone()));
+                        format!("lx_dyn_upcast_{}_{}({})", key, dkey, b)
+                    };
+                    match owner {
+                        "Display" => {
+                            return Some((
+                                format!("lx_dyn_call_{dkey}_to_string({recv_expr})"),
+                                Some(CTy::Str),
+                            ));
+                        }
+                        "Hash" => {
+                            if args.len() != 1 {
+                                self.err("LX0251", "`hash` 需要 1 个 seed 参数", span);
+                                return Some((recv_expr, Some(CTy::U64)));
+                            }
+                            let (a, at) = self.expr_expect(&args[0], Some(CTy::U64));
+                            let a = self.coerce(&at, &CTy::U64, a);
+                            return Some((
+                                format!("lx_dyn_call_{dkey}_hash({recv_expr}, {a})"),
+                                Some(CTy::U64),
+                            ));
+                        }
+                        "Eq" => {
+                            if args.len() != 1 {
+                                self.err("LX0251", "`eq` 需要 1 个 `&dyn Eq` 参数", span);
+                                return Some((recv_expr, Some(CTy::Bool)));
+                            }
+                            let want = CTy::DynRef("Eq".to_string(), Vec::new(), false);
+                            let (a, at) = self.expr_expect(&args[0], Some(want.clone()));
+                            let a = self.coerce(&at, &want, a);
+                            return Some((
+                                format!("lx_dyn_call_{dkey}_eq({recv_expr}, {a})"),
+                                Some(CTy::Bool),
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
                 self.err("LX0251", format!("`&dyn {tr}` 上找不到方法 `{name}`"), span);
                 return Some(("0".into(), Some(CTy::I32)));
             };
             let sig = sig_ast.unwrap();
+            let decl_key = if decl == tr {
+                key.clone()
+            } else {
+                self.dyn_ancestor_key(&decl, &bindings)
+            };
+            let amap: HashMap<String, CTy> = bindings.iter().cloned().collect();
+            let saved_assoc = std::mem::replace(&mut self.assoc_cty, amap);
             let mut cparams: Vec<CTy> = Vec::new();
             for p in &sig.params {
                 if p.self_kind.is_some() {
@@ -20999,19 +21392,10 @@ static void __N___clear(__N__ *m) {
                 .as_ref()
                 .and_then(|t| self.cty_of(t))
                 .unwrap_or(CTy::Unit);
-            self.dyn_traits_used.insert(tr.clone());
-            self.dyn_traits_used.insert(decl.clone());
+            self.assoc_cty = saved_assoc;
             let recv_expr = if decl != tr {
-                if self
-                    .trait_ancestors
-                    .get(&tr)
-                    .is_some_and(|v| v.iter().any(|a| a == &decl))
-                {
-                    self.dyn_upcasts.insert((tr.clone(), decl.clone()));
-                    format!("lx_dyn_upcast_{}_{}({})", sanitize(&tr), sanitize(&decl), b)
-                } else {
-                    b.clone()
-                }
+                self.dyn_upcasts.insert((key.clone(), decl_key.clone()));
+                format!("lx_dyn_upcast_{}_{}({})", key, decl_key, b)
             } else {
                 b.clone()
             };
@@ -21022,7 +21406,7 @@ static void __N___clear(__N__ *m) {
             }
             let call = format!(
                 "lx_dyn_call_{}_{}({})",
-                sanitize(&decl),
+                decl_key,
                 sanitize(&name),
                 call_args.join(", ")
             );
@@ -23804,6 +24188,7 @@ static void __N___clear(__N__ *m) {
             CTy::Named(n) => self
                 .methods
                 .contains_key(&(n.clone(), "to_string".to_string())),
+            CTy::DynRef(tr, _, _) => self.dyn_trait_is(tr, "Display"),
             _ => false,
         }
     }
@@ -23838,6 +24223,16 @@ static void __N___clear(__N__ *m) {
                 }
             }
             CTy::Tuple(_) => format!("{}_to_string({x})", t.c()),
+            CTy::DynRef(tr, bs, _) => {
+                if tr == "Display" {
+                    format!("lx_dyn_call_Display_to_string({x})")
+                } else if self.dyn_trait_is(tr, "Display") {
+                    let key = dyn_key_of(tr, bs);
+                    format!("lx_dyn_call_Display_to_string(lx_dyn_upcast_{key}_Display({x}))")
+                } else {
+                    return None;
+                }
+            }
             _ => return None,
         })
     }
@@ -23889,6 +24284,26 @@ static void __N___clear(__N__ *m) {
             CTy::F64 => format!("lx_str_from_f64({x})"),
             CTy::Char => format!("lx_str_from_cp({x})"),
             CTy::Tuple(_) => format!("{}_to_string({x})", t.c()),
+            CTy::DynRef(tr, bs, _) => {
+                let key = self.dyn_register(&tr, &bs);
+                if tr == "Display" {
+                    format!("lx_dyn_call_Display_to_string({x})")
+                } else if self.dyn_trait_is(&tr, "Display") {
+                    let dkey = self.dyn_register("Display", &[]);
+                    self.dyn_upcasts.insert((key.clone(), dkey.clone()));
+                    format!(
+                        "lx_dyn_call_Display_to_string(lx_dyn_upcast_{}_{}({}))",
+                        key, dkey, x
+                    )
+                } else {
+                    self.err(
+                        "LX0251",
+                        format!("`&dyn {tr}` 不支持字符串插值（trait 未继承 Display）"),
+                        a.span,
+                    );
+                    "((lx_str){ \"\", INT64_C(0) })".into()
+                }
+            }
             CTy::Named(n) => {
                 if let Some(sig) = self
                     .methods
@@ -23932,6 +24347,22 @@ static void __N___clear(__N__ *m) {
             // `char` 是 32 位码点，`%c` 只吐一个字节；先编码成 UTF-8 再走字符串路径
             if value.1 == CTy::Char {
                 value = (format!("lx_str_from_cp({})", value.0), CTy::Str);
+            }
+            // `&dyn Display` / 继承 Display 的 trait object 走对应 vtable 调用
+            if let CTy::DynRef(tr, bs, _) = &value.1 {
+                let tr = tr.clone();
+                let bs = bs.clone();
+                if self.dyn_trait_is(&tr, "Display") {
+                    let key = self.dyn_register(&tr, &bs);
+                    let expr = if key == "Display" {
+                        value.0.clone()
+                    } else {
+                        let dkey = self.dyn_register("Display", &[]);
+                        self.dyn_upcasts.insert((key.clone(), dkey.clone()));
+                        format!("lx_dyn_upcast_{}_{}({})", key, dkey, value.0)
+                    };
+                    value = (format!("lx_dyn_call_Display_to_string({expr})"), CTy::Str);
+                }
             }
             // 自定义类型走 Display：调用它的 to_string
             if let CTy::Named(n) = &value.1 {
@@ -29851,7 +30282,7 @@ fn main() {{}}"
 fn collect_dyn_refs_type(t: &Type, out: &mut Vec<String>) {
     match t {
         Type::Ref { inner, .. } => {
-            if let Type::Dyn(path) = inner.as_ref() {
+            if let Type::Dyn(path, _) = inner.as_ref() {
                 if let Some(n) = path.last() {
                     out.push(n.clone());
                 }
@@ -29879,6 +30310,6 @@ fn collect_dyn_refs_type(t: &Type, out: &mut Vec<String>) {
                 collect_dyn_refs_type(r, out);
             }
         }
-        Type::Dyn(_) | Type::Never => {}
+        Type::Dyn(_, _) | Type::Never => {}
     }
 }

@@ -533,7 +533,7 @@ impl Renamer {
                     self.rewrite_ty(r, base, gs);
                 }
             }
-            Type::Dyn(_) | Type::Never => {}
+            Type::Dyn(_, _) | Type::Never => {}
         }
     }
 
