@@ -3163,19 +3163,9 @@ impl Parser<'_, '_> {
     // ---- 模式 ------------------------------------------------------------
 
     fn pat(&mut self) -> PResult<Pat> {
-        let first = self.pat_with_as()?;
-        if !self.at(&Tok::Pipe) {
-            return Ok(first);
-        }
-        let mut parts = vec![first];
-        while self.eat(&Tok::Pipe) {
-            parts.push(self.pat_with_as()?);
-        }
-        Ok(Pat::Or(parts))
-    }
-
-    fn pat_with_as(&mut self) -> PResult<Pat> {
-        let mut p = self.pat_atom()?;
+        // `as` 的优先级低于 `|`：`"a" | "b" as s` 绑定整个或模式匹配到的值。
+        // 单支要用 `as` 时写 `(pat as name) | ...`。
+        let mut p = self.pat_or()?;
         while self.eat(&Tok::As) {
             let span = self.prev_span();
             let name = self.ident("绑定名")?;
@@ -3186,6 +3176,18 @@ impl Parser<'_, '_> {
             };
         }
         Ok(p)
+    }
+
+    fn pat_or(&mut self) -> PResult<Pat> {
+        let first = self.pat_atom()?;
+        if !self.at(&Tok::Pipe) {
+            return Ok(first);
+        }
+        let mut parts = vec![first];
+        while self.eat(&Tok::Pipe) {
+            parts.push(self.pat_atom()?);
+        }
+        Ok(Pat::Or(parts))
     }
 
     fn pat_atom(&mut self) -> PResult<Pat> {

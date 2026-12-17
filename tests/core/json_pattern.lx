@@ -12,7 +12,7 @@ fn classify(j: &core::json::Json) {
             println("user-with-tags")
             println(name)
             println(stringify(&first))
-            println(stringify(&whole))
+            println(stringify(j))
         }
         { "user": Str(name), .. } => {
             println("user-plain")
@@ -118,6 +118,17 @@ fn opt_default(o: Option<i32>): i32 {
     }
 }
 
+fn as_native(j: &core::json::Json) {
+    match j {
+        { "import": [..] as imports, .. } => println(imports.len()),
+        _ => println("no-import"),
+    }
+    match j {
+        { "action": Str("opened" | "synchronize" as action), .. } => println(action),
+        _ => println("no-action"),
+    }
+}
+
 fn main() {
     let u1: Json = parse("{\"user\":\"wmf\",\"tags\":[\"a\",\"b\"]}") or { Json::Null }
     classify(&u1)
@@ -193,7 +204,7 @@ fn main() {
         _ => println("variant-miss"),
     }
     match vn {
-        [..] as whole => println(stringify(&whole)),
+        [..] as whole => println(stringify(&Json::Array(whole))),
         _ => println("ref-miss"),
     }
     let oa: Json = ["a", "z"]
@@ -202,6 +213,13 @@ fn main() {
     println(or_pick(&ob))
     println(opt_default(Option::Some(5)))
     println(opt_default(Option::None))
+    let nj: Json = parse("{\"import\":[\"a\",\"b\"],\"action\":\"synchronize\"}") or { Json::Null }
+    as_native(&nj)
+    let seven = match 7 {
+        7 as x => x,
+        _ => 0,
+    }
+    println(seven)
     println(stringify(&hello()))
 
 }

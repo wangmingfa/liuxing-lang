@@ -4,13 +4,13 @@ use core::json::Json;
 use core::json::parse;
 use core::json::stringify;
 
-fn show(j: core::json::Json) {
+fn show(j: &core::json::Json) {
     match j {
         { "type": "user", "name": Str(name), "tags": [first, ..] } as whole => {
             println("user with tags")
             println(name)
             println(stringify(&first))
-            println(stringify(&whole))
+            println(stringify(j))
         }
         { "type": "user", "name": Str(name), .. } => {
             println("user")
@@ -41,26 +41,39 @@ fn opt_default(o: Option<i32>): i32 {
     }
 }
 
+fn as_native(j: &core::json::Json) {
+    match j {
+        { "import": [..] as imports, .. } => println(imports.len()),
+        _ => println("no-import"),
+    }
+    match j {
+        { "action": Str("opened" | "synchronize" as action), .. } => println(action),
+        _ => println("no-action"),
+    }
+}
+
 fn main() {
     let u: Json = parse("{\"type\":\"user\",\"name\":\"lx\",\"tags\":[\"lang\",\"json\"]}") or { Json::Null }
-    show(u)
+    show(&u)
     let u2: Json = { "type": "user", "name": "guest" }
-    show(u2)
+    show(&u2)
     let resp: Json = [200, "ok", { "body": "done" }]
-    show(resp)
+    show(&resp)
     let p: Json = "ping"
-    show(p)
+    show(&p)
     let one: Json = 1
-    show(one)
+    show(&one)
     let onef: Json = 1.0
-    show(onef)
+    show(&onef)
     let z: Json = null
-    show(z)
+    show(&z)
     let b: Json = false
-    show(b)
+    show(&b)
     let o: Json = { "k": "v" }
-    show(o)
+    show(&o)
     let orv: Json = ["a", "z"]
     println(or_pick(&orv))
     println(opt_default(Option::None))
+    let nj: Json = parse("{\"import\":[\"a\",\"b\"],\"action\":\"synchronize\"}") or { Json::Null }
+    as_native(&nj)
 }

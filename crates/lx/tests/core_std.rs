@@ -2418,6 +2418,9 @@ true
 "z"
 5
 0
+2
+synchronize
+7
 "hi"
 "##;
     assert_eq!(stdout, want, "JSON 模式匹配用例输出不符");
@@ -2444,11 +2447,6 @@ true
         (
             "object-on-non-json",
             "fn main() {\n    let n = 1\n    match n {\n        { \"a\": 1 } => println(\"x\"),\n        _ => println(\"y\"),\n    }\n}\n",
-            "LX0241",
-        ),
-        (
-            "as-on-non-json",
-            "fn main() {\n    let n = 1\n    match n {\n        1 as x => println(x),\n        _ => println(\"y\"),\n    }\n}\n",
             "LX0241",
         ),
         (

@@ -204,7 +204,7 @@ fn describe(j: core::json::Json) {
             println(name)
             println(stringify(&first))
             println(stringify(&last))
-            println(stringify(&whole))
+            println(stringify(&Json::Object(whole)))
         }
         { "type": "user", "name": Str(name), .. } => println(name),
         [1, 2, ..] => println("array starts 1,2"),
@@ -228,7 +228,7 @@ fn describe(j: core::json::Json) {
 - **枚举变体模式**：`Json::Array(items)`、`Json::Object(items)`、`Number(raw)`、`Str(s)`、`Bool(b)`、`Null` 继续可用，并且内部可以继续嵌套 JSON 模式（如 `Json::Array([Json::Null, ..])`）。
 - **绑定**：裸小写名绑定 `Json` 子值；`Str(s)` 绑定 `str`；`Number(raw)` 绑定原始数字文本 `str`。`|` 组合可用于字面量/无绑定模式（如 `"a" | "b"`、`true | false`）；带绑定的 `|`（如 `[Str("a"), x] | [x, Str("a")]`）要求各分支绑同一组变量，parser 会把嵌套/顶层带绑定 `|` 按笛卡尔积展开成多条分支。
 - **`with` 默认绑定**：`Some(x) | (None with x = 0)` 中 `(pat with x = expr)` 给该分支补默认值，仅当该分支命中且内层模式未绑定 `x` 时使用；`with` 只在括号内书写，可写多个 `name = expr`。
-- **`as` 绑定**：`pat as name` 把 `name` 绑定到子模式匹配到的**整体 Json 值**，不是子模式内部提取出的标量。例如 `{ ... } as whole` 的 `whole: Json`，`Number(raw) as n` 的 `n: Json`（仍是 `Number` 变体），`"hi" as s` 的 `s: Json`。`match &Json` 上 `as` 绑定得到的仍是 `Json` 值视图（当前第一批 `as` 仅支持 `Json` 模式，非 `Json` 类型报 `LX0241`）。
+- **`as` 绑定**：`as` 的优先级低于 `|`，`"a" | "b" as s` 绑定整个或模式的值；`as` 可用于任意类型。在 Json 上，直接容器/字面量模式绑定提取后的原生值：`{ ... } as whole` 的 `whole` 是 `Object` 负载 `Vec<(str, Json)>`、`[..] as xs` 是 `Vec<Json>`、`"hi" as s` 是 `str`、`true as b` 是 `bool`、数字字面量 `as` 得到原始文本 `str`；枚举变体模式（如 `Number(raw) as n`、`Json::Str(s) as whole`）仍绑定整体 `Json` 视图。匹配 `&Json` 时绑定的是借用/拷贝视图。`str` 等字段内部也可写 `Str("a" | "b" as s)`，得到的 `s: str`。
 
 ### 6.2.2 语义
 

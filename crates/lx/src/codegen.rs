@@ -15767,7 +15767,8 @@ static void __N___clear(__N__ *m) {
                 self.env.insert(name.clone(), ty.deref());
             }
             Pat::As { pat, name, .. } => {
-                self.env.insert(name.clone(), ty.deref());
+                let bt = self.as_bind_cty(pat, ty);
+                self.env.insert(name.clone(), bt);
                 self.seed_pat_binds(pat, ty, span);
             }
             Pat::With { pat, defaults } => {
@@ -15936,6 +15937,81 @@ static void __N___clear(__N__ *m) {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// `Pat::As` 的绑定 C 类型（与 sema::as_bind_ty 保持同一口径）。
+    fn as_bind_cty(&self, pat: &Pat, ty: &CTy) -> CTy {
+        let logical = ty.deref();
+        let CTy::Named(n) = &logical else {
+            return logical;
+        };
+        if n != "core__json__Json" {
+            return logical;
+        }
+        match pat {
+            Pat::Array { .. } => CTy::Vec(Box::new(logical)),
+            Pat::JsonObject { .. } => CTy::Vec(Box::new(CTy::Tuple(vec![CTy::Str, logical]))),
+            Pat::Literal(e) => {
+                let mut lit = e.as_ref();
+                while let ExprKind::Group(inner) = &lit.kind {
+                    lit = inner;
+                }
+                match &lit.kind {
+                    ExprKind::Str(_) => CTy::Str,
+                    ExprKind::Bool(_) => CTy::Bool,
+                    ExprKind::Int { .. } | ExprKind::Float(_) => CTy::Str,
+                    ExprKind::Unary {
+                        op: UnOp::Neg,
+                        expr: inner,
+                    } if matches!(&inner.kind, ExprKind::Int { .. } | ExprKind::Float(_)) => {
+                        CTy::Str
+                    }
+                    _ => logical,
+                }
+            }
+            _ => logical,
+        }
+    }
+
+    /// `Pat::As` 绑定值的 C 表达式（与 as_bind_cty 配套）。
+    fn as_bind_value(&self, pat: &Pat, ty: &CTy, value: &str) -> (CTy, String) {
+        let logical = ty.deref();
+        let bt = self.as_bind_cty(pat, ty);
+        if bt == logical {
+            return (bt, value.to_string());
+        }
+        let CTy::Named(n) = &logical else {
+            return (bt, value.to_string());
+        };
+        if n != "core__json__Json" {
+            return (bt, value.to_string());
+        }
+        match pat {
+            Pat::Array { .. } => (bt, format!("(({value}).u.Array.f0)")),
+            Pat::JsonObject { .. } => (bt, format!("(({value}).u.Object.f0)")),
+            Pat::Literal(e) => {
+                let mut lit = e.as_ref();
+                while let ExprKind::Group(inner) = &lit.kind {
+                    lit = inner;
+                }
+                let expr = match &lit.kind {
+                    ExprKind::Str(_) => format!("(({value}).u.Str.f0)"),
+                    ExprKind::Bool(_) => format!("(({value}).u.Bool.f0)"),
+                    ExprKind::Int { .. } | ExprKind::Float(_) => {
+                        format!("(({value}).u.Number.f0)")
+                    }
+                    ExprKind::Unary {
+                        op: UnOp::Neg,
+                        expr: inner,
+                    } if matches!(&inner.kind, ExprKind::Int { .. } | ExprKind::Float(_)) => {
+                        format!("(({value}).u.Number.f0)")
+                    }
+                    _ => value.to_string(),
+                };
+                (bt, expr)
+            }
+            _ => (bt, value.to_string()),
         }
     }
 
@@ -16342,14 +16418,14 @@ static void __N___clear(__N__ *m) {
                 (conds, binds)
             }
             Pat::As { pat, name, .. } => {
-                let logical = ty.deref();
+                let (bind_ty, bind_value) = self.as_bind_value(pat, ty, value);
                 let mut binds = String::new();
-                let slot = self.declare_slot(name, &logical);
-                let captured = self.bind_captured(&mut binds, indent, name, &logical, value);
+                let slot = self.declare_slot(name, &bind_ty);
+                let captured = self.bind_captured(&mut binds, indent, name, &bind_ty, &bind_value);
                 if !captured {
-                    binds.push_str(&self.decl_assign(indent, &logical, &slot, value));
+                    binds.push_str(&self.decl_assign(indent, &bind_ty, &slot, &bind_value));
                     if self.bind_owns {
-                        let _ = self.register_drop_local(name, &slot, &logical);
+                        let _ = self.register_drop_local(name, &slot, &bind_ty);
                     }
                 }
                 let (conds, inner) = self.bind_pat_at(pat, ty, value, indent, span);

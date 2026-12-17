@@ -5807,6 +5807,44 @@ impl Checker {
 
     // ---- 模式 ----------------------------------------------------------
 
+    /// `pat as name` 的绑定类型：普通模式绑当前类型；Json 的直接容器/字面量模式
+    /// 绑定提取后的原生值（`[..] as xs` → `Vec<Json>`，`{..} as obj` → Object 负载，
+    /// `"x" as s` → `str` 等）；Json 枚举变体模式仍绑定整体 Json 视图。
+    fn as_bind_ty(&self, pat: &Pat, dty: &Ty) -> Ty {
+        if !Self::is_json_ty(dty) {
+            return dty.clone();
+        }
+        match pat {
+            Pat::Array { .. } => Ty::Named {
+                name: "Vec".into(),
+                args: vec![dty.clone()],
+            },
+            Pat::JsonObject { .. } => Ty::Named {
+                name: "Vec".into(),
+                args: vec![Ty::Tuple(vec![Ty::Str, dty.clone()])],
+            },
+            Pat::Literal(e) => {
+                let mut lit = e.as_ref();
+                while let ExprKind::Group(inner) = &lit.kind {
+                    lit = inner;
+                }
+                match &lit.kind {
+                    ExprKind::Str(_) => Ty::Str,
+                    ExprKind::Bool(_) => Ty::Bool,
+                    ExprKind::Int { .. } | ExprKind::Float(_) => Ty::Str,
+                    ExprKind::Unary {
+                        op: UnOp::Neg,
+                        expr: inner,
+                    } if matches!(&inner.kind, ExprKind::Int { .. } | ExprKind::Float(_)) => {
+                        Ty::Str
+                    }
+                    _ => dty.clone(),
+                }
+            }
+            _ => dty.clone(),
+        }
+    }
+
     fn bind_pat(&mut self, p: &Pat, ty: &Ty, mutable: bool, borrowed: bool) {
         match p {
             Pat::Wild => {}
@@ -5955,20 +5993,9 @@ impl Checker {
             }
             Pat::As { pat, name, span } => {
                 let dty = strip_ref(ty);
-                if !Self::is_json_ty(&dty) {
-                    if !dty.is_error() {
-                        self.err(
-                            "LX0241",
-                            format!(
-                                "`as` 模式绑定目前只支持 `core::json::Json`，实际是 {}",
-                                dty.render()
-                            ),
-                        );
-                    }
-                    return;
-                }
+                let bind_ty = self.as_bind_ty(pat, &dty);
                 let was_borrowed = matches!(ty, Ty::Ref { .. }) || borrowed;
-                self.declare_local(name, dty.clone(), mutable, was_borrowed, *span);
+                self.declare_local(name, bind_ty, mutable, was_borrowed, *span);
                 self.bind_pat(pat, ty, mutable, borrowed);
             }
             Pat::Variant { path, fields } => self.bind_variant_pat(path, fields.as_deref(), ty),
