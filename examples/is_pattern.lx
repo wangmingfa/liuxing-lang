@@ -25,7 +25,8 @@ fn main() {
     describe(&admin)
     describe(&user)
     describe(&items)
-    println(num is Number(n, ..) && n == 5.0)
+    let is_five = if num is Number(n, ..) && n == 5.0 { true } else { false }
+    println(is_five)
     println(num is Str(_))
     if num is Number(n, ..) && n > 1.0 {
         println("gt-one")
