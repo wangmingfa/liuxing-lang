@@ -18,7 +18,6 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| P2 trait 能力第 5 步：`dyn Trait` 运行时多态（第一批借用胖指针 `&dyn Trait`/`&mut dyn Trait`）——对象安全检查、`&T -> &dyn Trait` 强转、vtable 与 shim 代码生成、默认方法/父 trait 向上强转、泛型 impl 与 `--split`、诊断/测试/教程/SPEC | doubao-agent | `feat/dyn-trait` | 12-17 | `crates/lx/src/ast.rs`、`parser.rs`、`sema.rs`、`codegen.rs`、`crates/lx/tests/`、`tests/core/`、`examples/types/`、`docs/design/SPEC-CORE.md`、`docs/tutorial/12.traits.md`、`docs/design/`、`README.md` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -36,7 +35,6 @@
 | 优先级 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- | --- |
 | P3 | `cargo test -p lx` 根治提速（缓解已做，见已完成表 `scripts/test-fast.sh`：本机 24s→约 8s）：剩下的大头是每次 `lx run` 都把约 4000 行重复运行时编进生成的 C 再 `cc`。根治=把运行时预编译成静态库、每次只编用户代码，是 codegen 发射结构重构，需先出设计稿，别在门禁脚本层继续堆优化。验收：标准 `cargo test -p lx` 本身降到 10s 内（不靠快轮脚本） | 大 | `crates/lx/src/codegen.rs`、`crates/lx/src/main.rs` | 12-16 诊断：单次 cc 只 124ms，48 套件串行启动是表层瓶颈、运行时重复编译是根；快轮脚本+O0 已把快轮压到 8s，根治静态库才是标准路径的终解 |
-| P2 | trait 能力剩余缺口（第 1、2、3、4 步已完成，见已完成表）：`dyn Trait` 运行时多态（胖指针/vtable/对象安全）未做，P3 级设计先行 | 大 | `crates/lx/src/sema.rs`、`codegen.rs`、`docs/design/SPEC-CORE.md` | 12-17 更新：第 4 步落地关联类型界限全量强制（`Copy`/`Display`/`Eq`/`Ord`/`Hash`/`IntoIterator`/用户 trait，显式与默认回落、泛型 impl 参数约束、`LX0255`/`LX0249`）；剩余仅 `dyn Trait` 设计稿 |
 | P3 | 去掉 `match` 的 `__extension__ ({ … })`：MSVC / `-pedantic-errors` 会拒 | 大 | parser/sema/codegen | 要引 MIR 或临时变量提升；和「类型转换表」一起做才划算 |
 | P3 | 网络 socket / HTTP 客户端：无 socket/connect/请求 API；教程 17 章举的 socket 只是「GC 管不了的外部资源」概念，没有可用 API | 大 | `core/`（新 net 模块）、runtime、`docs/design/流星语言资源、异步与并发设计规范-v1.1.md` | 12-13 标准库拆分新增；设计先行：句柄进 `MustClose`/`drop` 体系、阻塞调用走 `spawn_blocking`、async 接口与 `task_group` 取消怎么配合；最小集先做同步 TCP 连接 + 收发 |
 | P3 | 子进程管理：无 spawn 进程 / 退出码 / 管道 API（编译器自己启动 cc 是 Rust 侧的事，与 lx 程序无关） | 中 | `crates/lx/src/codegen.rs`、runtime | 12-13 标准库拆分新增；先区分「OS 进程」与已有的 `spawn`/`spawn_thread`（任务/线程）；句柄同样进 `MustClose`，退出码走 `Result` 还是 int 先定 |
@@ -261,6 +259,7 @@
 
 | 「系统接口分层」总设计稿 v2：保留 v1 的 L0/L1/L2 与 MustClose、async drop 禁区；补齐错误通道矩阵（`Result`/`Option`/`?`/`or {}`/`catch`/`defer`/`errdefer`/panic 分工）、`catch` 不接 `Err` 只兜 panic、panic 便利入口收紧到 L0 成对、错误载荷 v2 统一 `str`、`spawn_blocking` 与线程/FFI 边界、L1 文件/锁/子进程与 L2 socket/channel 收尾口径、关键取舍对比与后续条目验收锚点；v1 标注已被取代 | doubao-agent | `docs/sys-interface-v2` | 12-17 | `31aaf62` |
 
+| P2 trait 能力第 5/5 步：`dyn Trait` 运行时多态第一批（借用胖指针 `&dyn Trait`/`&mut dyn Trait`）——`Ty::Dyn` 类型降低与强转（`&T`/`&mut T -> &dyn`/`&mut dyn`、`&dyn Child -> &dyn Parent`、共享不可升可变）；对象安全校验（接收者 `&self`/`&mut self`、签名无 `Self`、无关联类型、父 trait 也对象安全，`LX0264`；未知/内建 trait `LX0263`；裸 `dyn Trait` `LX0225`）；对象方法调用含父 trait/默认方法（`LX0246`/`LX0262`/`LX0204`）；codegen `CTy::DynRef` 胖指针值类型、`lx_dyn_<Trait>` 前置 typedef、`lx_vtable_<Trait>` 方法表、inline 调用/向上强转 helper、薄 shim 与静态 vtable，支持泛型 impl 单态化与 `--split`；新增《流星语言 dyn-Trait 设计 v1》、SPEC v0.86 §4.3 第 10 条与诊断码表、教程 12.5（原 12.5–12.8 顺延）、README 计数 1162（692+470）、22.reference；`crates/lx/tests/dyn_trait.rs` 9 项 + `tests/core/dyn_trait.lx` + `examples/types/dyn_trait.lx` | doubao-agent | `feat/dyn-trait` | 12-17 | `3a38799` |
 | P2 trait 能力第 4/4 步：关联类型界限全量强制——`type Item: Copy/Display/Eq/Ord/Hash/IntoIterator` 或已声明用户 trait 在 impl 绑定时按具体类型校验，显式绑定与回落默认绑定都检查，不满足 `LX0255`；泛型 impl 绑到类型参数按该参数约束判定，未知界限 `LX0249`；校验移到签名登记后（impl 顺序无关），`satisfies` 统一口径。同步 SPEC v0.85 §4.3 第 7 条与诊断码表、教程 12.3、README 计数 1153、22.reference；`trait_assoc.rs` 新增 11 项、`tests/core/trait_assoc_bounds.lx`、`examples/types/trait_assoc_bounds.lx` | doubao-agent | `feat/trait-assoc-bounds` | 12-17 | `596f5a8` |
 | P2 trait 能力第 3/4 步：泛型 bound 方法解析与关联类型投影——`fn f<T: A>(x: &T) { x.m() }` 按约束（含父 trait 继承）查方法、默认方法回落、多 bound 同名冲突报 `LX0262`、无约束/缺方法报 `LX0246`；`T::Item`/`Self::Item` 投影在调用点按具体 impl 解析（泛型 impl、嵌套 `type Out = T::Item`），未知投影 `LX0254`、实参不匹配 `LX0211`；codegen 单态化 `subst_proj`。同步 SPEC v0.84 §4.3 第 9 条与诊断码表、教程 12.4、README 计数 1142、22.reference；新增 `crates/lx/tests/trait_bound_dispatch.rs` 10 项、`tests/core/trait_bound_dispatch.lx`、`examples/types/trait_bound_dispatch.lx` | doubao-agent | `feat/trait-bound-dispatch` | 12-17 | `8605b01` |
 | P2 trait 能力第 2/4 步：trait 继承——`trait B: A` 单继承与 `trait D: A + B + C` 多重继承（父去重、钻石祖先只算一次、父可声明在后）；父 trait 未定义 `LX0249`、继承成环 `LX0259`；`impl B for T` 必须同时实现全部直接父 trait（缺失 `LX0261`，父 impl 可写在子 impl 后）；父 trait 关联类型绑定与泛型 impl 关联类型 AST 单态化合并到子 trait，`T: B` 传递满足 `A` 约束，子 trait 默认方法可调用父方法与 `Self::Item`；`dyn Trait` 仍不支持。同步 SPEC v0.83 §4.3 第 8 条与语法表/诊断码表、教程 12 trait 继承小节、README、22.reference；新增 `tests/core/trait_inheritance.lx`、`examples/types/trait_inheritance.lx` 与 7 个端到端测试 | doubao-agent | `feat/trait-inheritance` | 12-17 | `b3cb08b` |
