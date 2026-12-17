@@ -10,7 +10,7 @@
 //! 手写 JSON 层保持 lx 零依赖；分发逻辑与 IO 分离以便单测。
 
 use crate::diagnostics::{Diag, Span};
-use crate::lexer::{Tok, Token, lex};
+use crate::lexer::{Tok, Token, lex, lex_at};
 use crate::module::{FsResolver, Resolver};
 use crate::parser::parse_program;
 
@@ -504,20 +504,88 @@ fn qualified_paths(toks: &[Token]) -> Vec<QualifiedPath> {
     out
 }
 
+/// 模板字面量 `${...}` 插值里的 token 组：外层 `lex` 把整个模板收成一个
+/// `Tok::Template`（普通模板与 `xml`/`ui` 等 DSL 前缀模板都一样），插值里的
+/// 标识符/路径不在外层 token 流里。这里按 parser（`template_expr`）与 `dsl`
+/// 解析器同一口径扫描 `${...}`（转义与嵌套用 `template_expr_end`），对每段
+/// 插值用 `lex_at` 带上原文件绝对偏移词法化，再递归处理插值里嵌套的模板。
+/// 返回的每组 token 都对应一个独立表达式片段，供补全 `idents`/`paths` 用。
+fn template_inner_token_groups(tokens: &[Token]) -> Vec<Vec<Token>> {
+    let mut groups = Vec::new();
+    for t in tokens {
+        let Tok::Template {
+            raw,
+            content_start,
+            prefix,
+            ..
+        } = &t.tok
+        else {
+            continue;
+        };
+        let dsl = prefix.is_some();
+        let bytes = raw.as_bytes();
+        let mut i = 0usize;
+        while i < raw.len() {
+            if bytes[i] == b'\\' {
+                let skip_next = i + 1 < raw.len()
+                    && if dsl {
+                        // DSL 只认 `\`` 逃生，其余反斜杠是普通字符
+                        bytes[i + 1] == b'`'
+                    } else {
+                        matches!(bytes[i + 1], b'`' | b'$' | b'\\')
+                    };
+                i += if skip_next { 2 } else { 1 };
+                continue;
+            }
+            if bytes[i] == b'$' && i + 1 < raw.len() && bytes[i + 1] == b'{' {
+                let expr_start = i + 2;
+                let Some(end) = crate::parser::template_expr_end(raw, expr_start) else {
+                    break;
+                };
+                let fragment = &raw[expr_start..end];
+                let trimmed = fragment.trim();
+                if !trimmed.is_empty() {
+                    let lead = fragment.len() - fragment.trim_start().len();
+                    let mut inner_diags = Vec::new();
+                    let toks = lex_at(trimmed, content_start + expr_start + lead, &mut inner_diags);
+                    groups.extend(template_inner_token_groups(&toks));
+                    groups.push(toks);
+                }
+                i = end + 1;
+                continue;
+            }
+            let (_, len) = raw[i..].chars().next().map(|c| (c, c.len_utf8())).unwrap();
+            i += len;
+        }
+    }
+    groups
+}
+
 pub fn analyze(src: &str) -> Doc {
     let mut diags = Vec::new();
     let tokens = lex(src, &mut diags);
     let prog = parse_program(&tokens, &mut diags);
     let (sema_diags, locals) = crate::sema::check_with_locals(&prog);
     diags.extend(sema_diags);
-    let idents: Vec<(String, Span)> = tokens
+    let mut idents: Vec<(String, Span)> = tokens
         .iter()
         .filter_map(|t| match &t.tok {
             Tok::Ident(s) => Some((s.clone(), t.span)),
             _ => None,
         })
         .collect();
-    let paths = qualified_paths(&tokens);
+    let mut paths = qualified_paths(&tokens);
+    // 模板 `${…}` 插值里的标识符与限定路径：hover/跳转按光标处 ident 查找，
+    // 缺了它们模板里的变量会像“不可见”一样 hover 为空、跳转无反应。
+    for group in &template_inner_token_groups(&tokens) {
+        idents.extend(group.iter().filter_map(|t| match &t.tok {
+            Tok::Ident(s) => Some((s.clone(), t.span)),
+            _ => None,
+        }));
+        paths.extend(qualified_paths(group));
+    }
+    idents.sort_by_key(|(_, sp)| (sp.start, sp.end));
+    paths.sort_by_key(|p| p.span.start);
     let syms = scan_symbols(src, &tokens);
     let mut imports = Vec::new();
     collect_uses(&prog.items, &mut imports);
@@ -3641,5 +3709,57 @@ mod tests {
         let use_col = line.find("n ==").unwrap() as u32;
         let h = hover_value(srv.handle(&pos_at(uri, 3, "textDocument/hover", 3, use_col)));
         assert!(h.contains("n: f64"), "守卫里的 n 也应显示推断类型：{h}");
+    }
+
+    /// XML DSL 模板 `${…}` 插值里的变量：hover 显示推断类型、跳转回到 let 声明。
+    /// 外层词法把整个 `xml`...`` 收成一个模板 token，插值里的标识符此前不在
+    /// `doc.idents` 里，resolve_targets 第一步就返回空；补进插值 token 后属性值
+    /// 与文本里的变量都能命中 locals（sema 的 DSL 展开保留原文件绝对偏移）。
+    #[test]
+    fn xml_template_interp_definition_and_hover() {
+        let src = r#"fn main() {
+    let n = 7
+    let name = "1x"
+    let doc = xml`<row idx="${n}" label="hi ${name}"><cell>${n * 2}</cell></row>`
+    println(doc.name)
+}
+"#;
+        let uri = "file:///xml_interp.lx";
+        let mut srv = Server::new();
+        open_at(&mut srv, uri, src);
+        let line = src.lines().nth(3).unwrap();
+        let attr_n = (line.find("${n}").unwrap() + 2) as u32;
+        let attr_name = (line.find("${name}").unwrap() + 2) as u32;
+        let expr_n = (line.find("${n *").unwrap() + 2) as u32;
+        // hover：属性值插值与文本表达式里的变量都应带类型
+        let h = hover_value(srv.handle(&pos_at(uri, 1, "textDocument/hover", 3, attr_n)));
+        assert!(h.contains("n: i32"), "属性值插值里的 n 应显示类型：{h}");
+        let h = hover_value(srv.handle(&pos_at(uri, 2, "textDocument/hover", 3, attr_name)));
+        assert!(
+            h.contains("name: str"),
+            "属性值插值里的 name 应显示类型：{h}"
+        );
+        let h = hover_value(srv.handle(&pos_at(uri, 3, "textDocument/hover", 3, expr_n)));
+        assert!(h.contains("n: i32"), "文本插值里的 n 应显示类型：{h}");
+        // definition：从插值变量跳回 let 声明（第 1 行 n / 第 2 行 name）
+        let (_, ln) =
+            definition_loc(srv.handle(&pos_at(uri, 1, "textDocument/definition", 3, attr_n)));
+        assert_eq!(ln, 1, "应跳到 let n 声明行");
+        let (_, ln) =
+            definition_loc(srv.handle(&pos_at(uri, 2, "textDocument/definition", 3, expr_n)));
+        assert_eq!(ln, 1, "文本插值里的 n 也应跳到 let n 声明行");
+        let (_, ln) =
+            definition_loc(srv.handle(&pos_at(uri, 3, "textDocument/definition", 3, attr_name)));
+        assert_eq!(ln, 2, "name 应跳到 let name 声明行");
+        // hover range 锚在插值内的标识符上，而不是声明处
+        let rep = srv.handle(&pos_at(uri, 4, "textDocument/hover", 3, attr_n));
+        let r = rep.response.expect("hover");
+        let ch = r
+            .get("range")
+            .and_then(|q| q.get("start"))
+            .and_then(|s| s.get("character"))
+            .and_then(|n| n.as_i64())
+            .unwrap_or(-1);
+        assert_eq!(ch, attr_n as i64, "hover range 应落在插值内光标处的标识符");
     }
 }

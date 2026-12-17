@@ -38,3 +38,79 @@ fn main() {
           (identifier))
         value: (literal
           (prefixed_template_string))))))
+
+==================
+xml 模板：${…} 插值按表达式解析（文本与属性值）
+==================
+
+fn main() {
+    let doc = xml`<row idx="${n}" label="hi ${name}"><cell>${n * 2}</cell></row>`
+    let deep = xml`<p>${if x < y { inner.name } else { "b" }}</p>`
+}
+
+---
+
+(source_file
+  (function_item
+    name: (identifier)
+    parameters: (parameters)
+    body: (block
+      (let_statement
+        pattern: (pattern
+          (identifier))
+        value: (literal
+          (xml_template
+            (xml_open_tag
+              name: (xml_tag_name)
+              (xml_ws)
+              (xml_attribute
+                name: (xml_attribute_name)
+                value: (xml_attribute_value
+                  (xml_interp
+                    (path
+                      (identifier)))))
+              (xml_ws)
+              (xml_attribute
+                name: (xml_attribute_name)
+                value: (xml_attribute_value
+                  (xml_interp
+                    (path
+                      (identifier))))))
+            (xml_open_tag
+              name: (xml_tag_name))
+            (xml_interp
+              (binary_expression
+                left: (path
+                  (identifier))
+                right: (literal
+                  (number_literal))))
+            (xml_close_tag
+              name: (xml_tag_name))
+            (xml_close_tag
+              name: (xml_tag_name)))))
+      (let_statement
+        pattern: (pattern
+          (identifier))
+        value: (literal
+          (xml_template
+            (xml_open_tag
+              name: (xml_tag_name))
+            (xml_interp
+              (if_expression
+                condition: (binary_expression
+                  left: (path
+                    (identifier))
+                  right: (path
+                    (identifier)))
+                then: (block
+                  (expression_statement
+                    (field_expression
+                      object: (path
+                        (identifier))
+                      field: (identifier))))
+                else: (block
+                  (expression_statement
+                    (literal
+                      (string_literal))))))
+            (xml_close_tag
+              name: (xml_tag_name))))))))

@@ -913,10 +913,16 @@ module.exports = grammar({
 
     xml_attribute_name: $ => /[A-Za-z_][A-Za-z0-9_.:-]*/,
 
-    xml_attribute_value: $ => token(choice(
-      seq('"', /([^"`\\]|\\.)*/, '"'),
-      seq("'", /([^'`\\]|\\.)*/, "'"),
-    )),
+    // 属性值拆成「引号 + 文本/插值 + 引号」：`${…}` 走 lx 表达式规则（变量、
+    // 数字、运算符各自着色），普通文本仍由外层 xml_attribute_value 当字符串
+    xml_attribute_value: $ => choice(
+      seq('"', repeat(choice($.xml_interp, $._xml_attr_text_dq, '$')), '"'),
+      seq("'", repeat(choice($.xml_interp, $._xml_attr_text_sq, '$')), "'"),
+    ),
+
+    _xml_attr_text_dq: $ => token(/([^"`\\$]|\\.)+/),
+
+    _xml_attr_text_sq: $ => token(/([^'`\\$]|\\.)+/),
 
     // 注释按 XML 规则到第一个 `-->`；中间允许单 `-`（`-` 后必须不是 `-`）
     xml_comment: $ => token(seq('<!--', /([^-`\\]|-[^-`\\]|\\.)*/, '-->')),
@@ -927,9 +933,9 @@ module.exports = grammar({
     // `\`` 由 `\\.` 吃掉，不会提前结束模板。
     xml_text: $ => /([^<`\\&$]|\\.)+/,
 
-    // 模板插值 `${expr}`：整体吃掉，避免表达式里的 `<`、引号被当成标签/属性；
-    // 简单的单层 `{…}` 形状（嵌套多层的剩余 `}` 会退化成普通文本，不影响解析）。
-    xml_interp: $ => token(seq('${', /([^`\\}]|\\.)*/, '}')),
+    // 模板插值 `${expr}`：按普通 lx 表达式解析（不包成 token），插值里的
+    // 变量/数字/运算符由现有高亮规则着色；`{` 嵌套由表达式语法自己配对。
+    xml_interp: $ => seq('${', $._expression, '}'),
 
     xml_ws: $ => /[ \t\r\n]+/,
 

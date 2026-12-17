@@ -109,7 +109,10 @@
 (xml_attribute (xml_attribute_value) @string)
 (xml_comment) @comment
 (xml_entity) @string.special
-(xml_interp) @string.special
+; 插值 `${…}` 内部按 lx 表达式解析：变量/数字/运算符走现有规则，
+; 只把插值定界符标成特殊色（不要整体捕获 xml_interp，否则会盖掉内部变量色）
+(xml_interp "${" @string.special)
+(xml_interp "}" @string.special)
 (xml_open_tag "<" @punctuation.bracket)
 (xml_open_tag "/" @punctuation.bracket)
 (xml_open_tag ">" @punctuation.bracket)
