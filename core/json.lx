@@ -651,6 +651,863 @@ impl Parser {
 }
 
 // ---------------------------------------------------------------------------
+// 增量解析（JsonStream）
+// ---------------------------------------------------------------------------
+
+/// 增量 JSON 解析器：分块 `feed(chunk)`，结束时 `finish()` 取根值。
+///
+/// 只保留解析状态与未完成 token（字符串片段、数字原文、字面量进度）以及
+/// 已解析出的容器节点，不保留完整输入。语法错误在出错块内立即返回且具
+/// 粘性；偏移是按已喂入字节累计的绝对偏移。`finish()` 会校验根值完整且
+/// 没有尾随内容；嵌套深度上限同 `parse`（128 层）。每个 chunk 必须是合法
+/// UTF-8 的 `str`，JSON 字符串/数字等 token 可以跨任意多个 chunk 边界。
+pub struct JsonStream {
+    state: i64,
+    frame_kind: Vec<i64>,
+    frame_arrs: Vec<Vec<Json>>,
+    frame_objs: Vec<Vec<(str, Json)>>,
+    frame_keys: Vec<str>,
+    offset: usize,
+    pos: usize,
+    root: Json,
+    failed: bool,
+    finished: bool,
+    err_offset: usize,
+    err_msg: str,
+    str_parts: Vec<str>,
+    str_role: i64,
+    str_start: usize,
+    esc_pos: usize,
+    hex_start: usize,
+    hex_count: i64,
+    hex_val: u32,
+    high_cp: u32,
+    pending_key: str,
+    lit_word: str,
+    lit_index: i64,
+    lit_start: usize,
+    num_raw: str,
+    num_sub: i64,
+    num_start: usize
+}
+
+// 状态编号
+// 0  ExpectRoot          顶层期待一个值
+// 1  ExpectArrayFirst    '[' 后（允许 ']'）
+// 2  ExpectArrayItem     ',' 后（必须是一个值）
+// 3  ExpectObjectFirst   '{' 后（允许 '}' 或键）
+// 4  ExpectObjectKey     ',' 后（必须是键）
+// 5  ExpectColon         键后期待 ':'
+// 6  ExpectObjectValue   冒号后期待值
+// 7  AfterArray          值后（',' 或 ']'）
+// 8  AfterObject         值后（',' 或 '}'）
+// 9  RootDone            根值完成（只允许空白）
+// 10 InString            普通字符串内容
+// 11 InStringEscape      反斜杠后
+// 12 InStringHex         \u 后收集 4 位十六进制
+// 13 InStringSurrogateSlash  高代理项后期待 '\'
+// 14 InStringSurrogateU      高代理项后期待 'u'
+// 15 InStringHexLo            低代理项后收集 4 位十六进制
+// 16 InNumber            数字 token
+// 17 InLiteral           true/false/null token
+// 18 Failed              已失败（错误粘性）
+
+// 数字子状态
+// 1 需要第一位数字（刚读入 '-'）
+// 2 读到整数 0
+// 3 整数部分
+// 4 刚读到 '.'
+// 5 小数部分
+// 6 刚读到 e/E
+// 7 刚读到 e/E 后的符号
+// 8 指数部分
+
+impl JsonStream {
+    /// 新建增量解析器。
+    fn new(): JsonStream {
+        return JsonStream {
+            state: 0,
+            frame_kind: Vec::new(),
+            frame_arrs: Vec::new(),
+            frame_objs: Vec::new(),
+            frame_keys: Vec::new(),
+            offset: 0,
+            pos: 0,
+            root: Json::Null,
+            failed: false,
+            finished: false,
+            err_offset: 0,
+            err_msg: "",
+            str_parts: Vec::new(),
+            str_role: 0,
+            str_start: 0,
+            esc_pos: 0,
+            hex_start: 0,
+            hex_count: 0,
+            hex_val: 0,
+            high_cp: 0,
+            pending_key: "",
+            lit_word: "",
+            lit_index: 0,
+            lit_start: 0,
+            num_raw: "",
+            num_sub: 0,
+            num_start: 0
+        }
+    }
+
+    fn set_error(&mut self, pos: usize, msg: str): bool {
+        self.failed = true
+        self.state = 18
+        self.err_offset = pos
+        self.err_msg = msg
+        self.pos = pos
+        return false
+    }
+
+    fn error_result(&self): JsonError {
+        return JsonError { offset: self.err_offset, msg: self.err_msg }
+    }
+
+    fn push_completed(&mut self, v: Json): bool {
+        let n = self.frame_kind.len()
+        if n == 0 {
+            self.root = v
+            self.state = 9
+            return true
+        }
+        let idx = n - 1
+        if self.frame_kind[idx] == 0 {
+            self.frame_arrs[idx].push(v)
+            self.state = 7
+        } else {
+            let key = self.frame_keys[idx]
+            self.frame_keys[idx] = ""
+            self.frame_objs[idx].push((key, v))
+            self.state = 8
+        }
+        return true
+    }
+
+    fn finish_string(&mut self): bool {
+        let s = self.str_parts.join("")
+        self.str_parts = Vec::new()
+        if self.str_role == 1 {
+            let idx = self.frame_kind.len() - 1
+            self.frame_keys[idx] = s
+            self.state = 5
+            return true
+        }
+        return self.push_completed(Json::Str(s))
+    }
+
+    fn close_container(&mut self): bool {
+        let n = self.frame_kind.len()
+        if n == 0 {
+            let p = self.pos
+            return self.set_error(p, "内部状态错误")
+        }
+        let idx = n - 1
+        let kind = self.frame_kind[idx]
+        match self.frame_kind.remove(idx as usize) {
+            Option::Some(_) => {},
+            Option::None => {}
+        }
+        match self.frame_keys.remove(idx as usize) {
+            Option::Some(_) => {},
+            Option::None => {}
+        }
+        if kind == 0 {
+            let items: Vec<Json> = match self.frame_arrs.remove(idx as usize) {
+                Option::Some(x) => x,
+                Option::None => Vec::new()
+            }
+            match self.frame_objs.remove(idx as usize) {
+                Option::Some(_) => {},
+                Option::None => {}
+            }
+            return self.push_completed(Json::Array(items))
+        }
+        let items: Vec<(str, Json)> = match self.frame_objs.remove(idx as usize) {
+            Option::Some(x) => x,
+            Option::None => Vec::new()
+        }
+        match self.frame_arrs.remove(idx as usize) {
+            Option::Some(_) => {},
+            Option::None => {}
+        }
+        return self.push_completed(Json::Object(items))
+    }
+
+    // 开始一个值；调用方负责把当前字节算作已消费。
+    fn start_value(&mut self, b: u8, abs: usize, piece: str): bool {
+        self.pos = abs
+        if b == b'{' {
+            if self.frame_kind.len() >= 128 {
+                return self.set_error(abs, "嵌套过深（上限 128 层）")
+            }
+            self.frame_kind.push(1)
+            self.frame_arrs.push(Vec::new())
+            self.frame_objs.push(Vec::new())
+            self.frame_keys.push("")
+            self.state = 3
+            return true
+        }
+        if b == b'[' {
+            if self.frame_kind.len() >= 128 {
+                return self.set_error(abs, "嵌套过深（上限 128 层）")
+            }
+            self.frame_kind.push(0)
+            self.frame_arrs.push(Vec::new())
+            self.frame_objs.push(Vec::new())
+            self.frame_keys.push("")
+            self.state = 1
+            return true
+        }
+        if b == b'"' {
+            self.str_parts = Vec::new()
+            self.str_role = 0
+            self.str_start = abs
+            self.state = 10
+            return true
+        }
+        if b == b't' {
+            self.lit_word = "true"
+            self.lit_index = 1
+            self.lit_start = abs
+            self.state = 17
+            return true
+        }
+        if b == b'f' {
+            self.lit_word = "false"
+            self.lit_index = 1
+            self.lit_start = abs
+            self.state = 17
+            return true
+        }
+        if b == b'n' {
+            self.lit_word = "null"
+            self.lit_index = 1
+            self.lit_start = abs
+            self.state = 17
+            return true
+        }
+        if b == b'-' {
+            self.num_raw = "-"
+            self.num_sub = 1
+            self.num_start = abs
+            self.state = 16
+            return true
+        }
+        if b == b'0' {
+            self.num_raw = piece
+            self.num_sub = 2
+            self.num_start = abs
+            self.state = 16
+            return true
+        }
+        if b >= b'1' && b <= b'9' {
+            self.num_raw = piece
+            self.num_sub = 3
+            self.num_start = abs
+            self.state = 16
+            return true
+        }
+        return self.set_error(abs, "意外的字符")
+    }
+
+    fn finish_number_token(&mut self): bool {
+        let raw = self.num_raw
+        self.num_raw = ""
+        let num: f64 = match raw.to_f64() {
+            Option::Some(x) => x,
+            Option::None => 0.0
+        }
+        return self.push_completed(Json::Number(num, raw))
+    }
+
+    fn finish_literal(&mut self): bool {
+        if self.lit_word == "true" {
+            return self.push_completed(Json::Bool(true))
+        }
+        if self.lit_word == "false" {
+            return self.push_completed(Json::Bool(false))
+        }
+        return self.push_completed(Json::Null)
+    }
+
+    /// 喂入一段 JSON 文本（必须是合法 UTF-8 的 `str`）。语法错误立即记下并返回，
+    /// 之后继续 `feed` 不会恢复、也不会覆盖第一个错误。
+    fn feed(&mut self, chunk: str) {
+        if self.failed {
+            return
+        }
+        if self.finished {
+            // 已完成根值后只允许再喂空白；其余算尾随内容
+            let n = chunk.len() as i64
+            let mut k: i64 = 0
+            while k < n {
+                let b = chunk[k]
+                if b == 32 || b == 9 || b == 10 || b == 13 {
+                    k = k + 1
+                } else {
+                    let abs = self.offset + k as usize
+                    self.set_error(abs, "JSON 末尾有多余内容")
+                    return
+                }
+            }
+            self.offset = self.offset + chunk.len() as usize
+            return
+        }
+        let n = chunk.len() as i64
+        let mut i: i64 = 0
+        while i < n && !self.failed {
+            let abs = self.offset + i as usize
+            let b = chunk[i]
+            let st = self.state
+            if st == 0 || st == 1 || st == 2 || st == 3 || st == 4 || st == 5 || st == 6 || st == 7 || st == 8 || st == 9 {
+                // 结构状态：先跳过空白
+                let mut ws = false
+                if b == 32 || b == 9 || b == 10 || b == 13 {
+                    ws = true
+                }
+                if ws {
+                    i = i + 1
+                    continue
+                }
+                self.pos = abs
+                if st == 9 {
+                    self.set_error(abs, "JSON 末尾有多余内容")
+                    break
+                }
+                if st == 1 {
+                    if b == b']' {
+                        i = i + 1
+                        if !self.close_container() {
+                            break
+                        }
+                        continue
+                    }
+                    if !self.start_value(b, abs, chunk[i..i + 1]) {
+                        break
+                    }
+                    i = i + 1
+                    continue
+                }
+                if st == 2 {
+                    if b == b']' {
+                        self.set_error(abs, "数组不允许尾随逗号")
+                        break
+                    }
+                    if !self.start_value(b, abs, chunk[i..i + 1]) {
+                        break
+                    }
+                    i = i + 1
+                    continue
+                }
+                if st == 3 {
+                    if b == b'}' {
+                        i = i + 1
+                        if !self.close_container() {
+                            break
+                        }
+                        continue
+                    }
+                    if b != b'"' {
+                        self.set_error(abs, "对象的键必须是字符串")
+                        break
+                    }
+                    self.str_parts = Vec::new()
+                    self.str_role = 1
+                    self.str_start = abs
+                    self.state = 10
+                    i = i + 1
+                    continue
+                }
+                if st == 4 {
+                    if b == b'}' {
+                        self.set_error(abs, "对象不允许尾随逗号")
+                        break
+                    }
+                    if b != b'"' {
+                        self.set_error(abs, "对象的键必须是字符串")
+                        break
+                    }
+                    self.str_parts = Vec::new()
+                    self.str_role = 1
+                    self.str_start = abs
+                    self.state = 10
+                    i = i + 1
+                    continue
+                }
+                if st == 5 {
+                    if b != b':' {
+                        self.set_error(abs, "对象的键后面缺少冒号")
+                        break
+                    }
+                    self.state = 6
+                    i = i + 1
+                    continue
+                }
+                if st == 6 {
+                    if !self.start_value(b, abs, chunk[i..i + 1]) {
+                        break
+                    }
+                    i = i + 1
+                    continue
+                }
+                if st == 7 {
+                    if b == b',' {
+                        self.state = 2
+                        i = i + 1
+                        continue
+                    }
+                    if b == b']' {
+                        i = i + 1
+                        if !self.close_container() {
+                            break
+                        }
+                        continue
+                    }
+                    self.set_error(abs, "数组元素之间缺少逗号或右方括号")
+                    break
+                }
+                if st == 8 {
+                    if b == b',' {
+                        self.state = 4
+                        i = i + 1
+                        continue
+                    }
+                    if b == b'}' {
+                        i = i + 1
+                        if !self.close_container() {
+                            break
+                        }
+                        continue
+                    }
+                    self.set_error(abs, "对象条目之间缺少逗号或右花括号")
+                    break
+                }
+                // st == 0：顶层期待值
+                if !self.start_value(b, abs, chunk[i..i + 1]) {
+                    break
+                }
+                i = i + 1
+                continue
+            }
+            if st == 17 {
+                // 字面量 token
+                let wlen = self.lit_word.len() as i64
+                if self.lit_index < wlen {
+                    if b != self.lit_word[self.lit_index as usize] {
+                        let msg = "期待 `" + self.lit_word + "`"
+                        let start = self.lit_start
+                        self.set_error(start, msg)
+                        break
+                    }
+                    self.lit_index = self.lit_index + 1
+                    i = i + 1
+                    if self.lit_index == wlen {
+                        if !self.finish_literal() {
+                            break
+                        }
+                    }
+                    continue
+                }
+                i = i + 1
+                continue
+            }
+            if st == 16 {
+                // 数字 token
+                if self.num_sub == 1 {
+                    if b == b'0' {
+                        self.num_raw = self.num_raw + chunk[i..i + 1]
+                        self.num_sub = 2
+                        i = i + 1
+                        continue
+                    }
+                    if b >= b'1' && b <= b'9' {
+                        self.num_raw = self.num_raw + chunk[i..i + 1]
+                        self.num_sub = 3
+                        i = i + 1
+                        continue
+                    }
+                    self.set_error(abs, "数字格式不对")
+                    break
+                }
+                if self.num_sub == 2 {
+                    if b >= b'0' && b <= b'9' {
+                        self.set_error(abs, "数字不能有前导零")
+                        break
+                    }
+                    if b == b'.' {
+                        self.num_raw = self.num_raw + chunk[i..i + 1]
+                        self.num_sub = 4
+                        i = i + 1
+                        continue
+                    }
+                    if b == b'e' || b == b'E' {
+                        self.num_raw = self.num_raw + chunk[i..i + 1]
+                        self.num_sub = 6
+                        i = i + 1
+                        continue
+                    }
+                    if !self.finish_number_token() {
+                        break
+                    }
+                    continue
+                }
+                if self.num_sub == 3 {
+                    if b >= b'0' && b <= b'9' {
+                        self.num_raw = self.num_raw + chunk[i..i + 1]
+                        i = i + 1
+                        continue
+                    }
+                    if b == b'.' {
+                        self.num_raw = self.num_raw + chunk[i..i + 1]
+                        self.num_sub = 4
+                        i = i + 1
+                        continue
+                    }
+                    if b == b'e' || b == b'E' {
+                        self.num_raw = self.num_raw + chunk[i..i + 1]
+                        self.num_sub = 6
+                        i = i + 1
+                        continue
+                    }
+                    if !self.finish_number_token() {
+                        break
+                    }
+                    continue
+                }
+                if self.num_sub == 4 {
+                    if b >= b'0' && b <= b'9' {
+                        self.num_raw = self.num_raw + chunk[i..i + 1]
+                        self.num_sub = 5
+                        i = i + 1
+                        continue
+                    }
+                    self.set_error(abs, "小数点后至少需要一位数字")
+                    break
+                }
+                if self.num_sub == 5 {
+                    if b >= b'0' && b <= b'9' {
+                        self.num_raw = self.num_raw + chunk[i..i + 1]
+                        i = i + 1
+                        continue
+                    }
+                    if b == b'e' || b == b'E' {
+                        self.num_raw = self.num_raw + chunk[i..i + 1]
+                        self.num_sub = 6
+                        i = i + 1
+                        continue
+                    }
+                    if !self.finish_number_token() {
+                        break
+                    }
+                    continue
+                }
+                if self.num_sub == 6 {
+                    if b == b'+' || b == b'-' {
+                        self.num_raw = self.num_raw + chunk[i..i + 1]
+                        self.num_sub = 7
+                        i = i + 1
+                        continue
+                    }
+                    if b >= b'0' && b <= b'9' {
+                        self.num_raw = self.num_raw + chunk[i..i + 1]
+                        self.num_sub = 8
+                        i = i + 1
+                        continue
+                    }
+                    self.set_error(abs, "指数部分至少需要一位数字")
+                    break
+                }
+                if self.num_sub == 7 {
+                    if b >= b'0' && b <= b'9' {
+                        self.num_raw = self.num_raw + chunk[i..i + 1]
+                        self.num_sub = 8
+                        i = i + 1
+                        continue
+                    }
+                    self.set_error(abs, "指数部分至少需要一位数字")
+                    break
+                }
+                // num_sub == 8
+                if b >= b'0' && b <= b'9' {
+                    self.num_raw = self.num_raw + chunk[i..i + 1]
+                    i = i + 1
+                    continue
+                }
+                if !self.finish_number_token() {
+                    break
+                }
+                // 不消费当前字节：数字结束后由新状态重新处理该字节
+                continue
+            }
+            if st == 10 {
+                // 字符串正文：按段收集连续普通字节
+                let mut seg = i
+                let mut moved = false
+                while i < n {
+                    let bb = chunk[i]
+                    let ab = self.offset + i as usize
+                    if bb == b'"' {
+                        if i > seg {
+                            self.str_parts.push(chunk[seg..i])
+                        }
+                        self.pos = ab + 1
+                        i = i + 1
+                        if !self.finish_string() {
+                            moved = true
+                            break
+                        }
+                        moved = true
+                        break
+                    }
+                    if bb == b'\\' {
+                        if i > seg {
+                            self.str_parts.push(chunk[seg..i])
+                        }
+                        self.pos = ab
+                        self.esc_pos = ab
+                        i = i + 1
+                        self.state = 11
+                        moved = true
+                        break
+                    }
+                    if bb < 0x20 {
+                        self.set_error(ab, "字符串中有未转义的控制字符")
+                        moved = true
+                        break
+                    }
+                    i = i + 1
+                }
+                if self.failed {
+                    break
+                }
+                if self.state == 10 && i >= n {
+                    if i > seg {
+                        self.str_parts.push(chunk[seg..i])
+                    }
+                }
+                if !moved && i >= n {
+                    // 已处理到块尾，继续外层循环即退出
+                }
+                continue
+            }
+            if st == 11 {
+                // 转义字符
+                if b == b'"' || b == b'\\' || b == b'/' {
+                    self.str_parts.push(chunk[i..i + 1])
+                    self.state = 10
+                    i = i + 1
+                    continue
+                }
+                if b == b'b' {
+                    self.str_parts.push("\u{8}")
+                    self.state = 10
+                    i = i + 1
+                    continue
+                }
+                if b == b'f' {
+                    self.str_parts.push("\u{c}")
+                    self.state = 10
+                    i = i + 1
+                    continue
+                }
+                if b == b'n' {
+                    self.str_parts.push("\n")
+                    self.state = 10
+                    i = i + 1
+                    continue
+                }
+                if b == b'r' {
+                    self.str_parts.push("\r")
+                    self.state = 10
+                    i = i + 1
+                    continue
+                }
+                if b == b't' {
+                    self.str_parts.push("\t")
+                    self.state = 10
+                    i = i + 1
+                    continue
+                }
+                if b == b'u' {
+                    self.hex_start = abs + 1
+                    self.hex_count = 0
+                    self.hex_val = 0
+                    self.state = 12
+                    i = i + 1
+                    continue
+                }
+                let ep = self.esc_pos
+                self.set_error(ep, "无意义的转义字符")
+                break
+            }
+            if st == 12 {
+                let d = json_hex_val(b)
+                if d < 0 {
+                    self.set_error(abs, "`\\u` 转义需要 4 位十六进制")
+                    break
+                }
+                self.hex_val = (self.hex_val << 4) | (d as u32)
+                self.hex_count = self.hex_count + 1
+                i = i + 1
+                if self.hex_count == 4 {
+                    let cp = self.hex_val
+                    if cp >= 0xD800 && cp <= 0xDBFF {
+                        self.high_cp = cp
+                        self.state = 13
+                    } else if cp >= 0xDC00 && cp <= 0xDFFF {
+                        let ep = self.esc_pos
+                        self.set_error(ep, "孤立的低代理项")
+                        break
+                    } else {
+                        self.str_parts.push(json_cp_to_str(cp))
+                        self.state = 10
+                    }
+                }
+                continue
+            }
+            if st == 13 {
+                if b != b'\\' {
+                    let ep = self.esc_pos
+                    self.set_error(ep, "高代理项后缺少低代理项 `\\uXXXX`")
+                    break
+                }
+                self.state = 14
+                i = i + 1
+                continue
+            }
+            if st == 14 {
+                if b != b'u' {
+                    let ep = self.esc_pos
+                    self.set_error(ep, "高代理项后缺少低代理项 `\\uXXXX`")
+                    break
+                }
+                self.hex_start = abs + 1
+                self.hex_count = 0
+                self.hex_val = 0
+                self.state = 15
+                i = i + 1
+                continue
+            }
+            if st == 15 {
+                let d = json_hex_val(b)
+                if d < 0 {
+                    self.set_error(abs, "`\\u` 转义需要 4 位十六进制")
+                    break
+                }
+                self.hex_val = (self.hex_val << 4) | (d as u32)
+                self.hex_count = self.hex_count + 1
+                i = i + 1
+                if self.hex_count == 4 {
+                    let lo = self.hex_val
+                    if lo < 0xDC00 || lo > 0xDFFF {
+                        let ep = self.esc_pos
+                        self.set_error(ep, "代理对不合法")
+                        break
+                    }
+                    let cp = self.high_cp
+                    let full = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00)
+                    self.str_parts.push(json_cp_to_str(full))
+                    self.state = 10
+                }
+                continue
+            }
+            // 不应该到达
+            self.set_error(abs, "内部状态错误")
+            break
+        }
+        self.offset = self.offset + chunk.len() as usize
+    }
+
+    /// 结束输入并取回解析结果。若根值仍不完整、容器/字符串/转义未闭合或存在
+    /// 语法错误，返回带绝对字节偏移的 `JsonError`（错误具粘性）。
+    fn finish(&mut self): Result<Json, JsonError> {
+        if self.failed {
+            return Result::Err(self.error_result())
+        }
+        if self.finished {
+            return Result::Ok(clone_json(&self.root))
+        }
+        let total = self.offset
+        if self.state == 16 {
+            // 数字在输入结束时收尾
+            if self.num_sub == 1 {
+                let start = self.num_start
+                self.set_error(start, "数字不完整")
+                return Result::Err(self.error_result())
+            }
+            if self.num_sub == 4 {
+                self.set_error(total, "小数点后至少需要一位数字")
+                return Result::Err(self.error_result())
+            }
+            if self.num_sub == 6 || self.num_sub == 7 {
+                self.set_error(total, "指数部分至少需要一位数字")
+                return Result::Err(self.error_result())
+            }
+            let _ok_num = self.finish_number_token()
+            if !_ok_num {
+                return Result::Err(self.error_result())
+            }
+        } else if self.state == 17 {
+            let msg = "期待 `" + self.lit_word + "`"
+            let start = self.lit_start
+            self.set_error(start, msg)
+            return Result::Err(self.error_result())
+        } else if self.state == 10 {
+            let start = self.str_start
+            self.set_error(start, "字符串没有闭合")
+            return Result::Err(self.error_result())
+        } else if self.state == 11 {
+            let ep = self.esc_pos
+            self.set_error(ep, "字符串中的转义不完整")
+            return Result::Err(self.error_result())
+        } else if self.state == 12 || self.state == 15 {
+            let hs = self.hex_start
+            self.set_error(hs, "`\\u` 转义需要 4 位十六进制")
+            return Result::Err(self.error_result())
+        } else if self.state == 13 || self.state == 14 {
+            let ep = self.esc_pos
+            self.set_error(ep, "高代理项后缺少低代理项 `\\uXXXX`")
+            return Result::Err(self.error_result())
+        }
+        if self.failed {
+            return Result::Err(self.error_result())
+        }
+        if self.state == 9 {
+            self.finished = true
+            return Result::Ok(clone_json(&self.root))
+        }
+        if self.state == 0 || self.state == 1 || self.state == 2 || self.state == 6 {
+            self.set_error(total, "意外的输入结束")
+            return Result::Err(self.error_result())
+        }
+        if self.state == 3 || self.state == 4 {
+            self.set_error(total, "对象的键必须是字符串")
+            return Result::Err(self.error_result())
+        }
+        if self.state == 5 {
+            self.set_error(total, "对象的键后面缺少冒号")
+            return Result::Err(self.error_result())
+        }
+        if self.state == 7 {
+            self.set_error(total, "数组没有闭合")
+            return Result::Err(self.error_result())
+        }
+        if self.state == 8 {
+            self.set_error(total, "对象没有闭合")
+            return Result::Err(self.error_result())
+        }
+        self.set_error(total, "内部状态错误")
+        return Result::Err(self.error_result())
+    }
+}
+
+// ---------------------------------------------------------------------------
 // 序列化实现
 // ---------------------------------------------------------------------------
 

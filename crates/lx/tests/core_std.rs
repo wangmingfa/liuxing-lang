@@ -2700,3 +2700,49 @@ $: 期望单键对象
 "##;
     assert_eq!(stdout, want, "json_derive 输出不符");
 }
+
+#[test]
+fn core_json_stream_expectation() {
+    let entry = repo_root().join("tests/core/json_stream.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    let want = r##"step1={"a":[1,-2.5e+3,true,false,null],"b":"hi\n中😀","c":{}}
+step2={"a":[1,-2.5e+3,true,false,null],"b":"hi\n中😀","c":{}}
+step7={"a":[1,-2.5e+3,true,false,null],"b":"hi\n中😀","c":{}}
+big={"a":[1,-2.5e+3,true,false,null],"b":"hi\n中😀","c":{}}
+split={"key":"a😀\n","n":12.5e+3,"t":true,"f":false,"z":null}
+ws="ok"
+ws-again="ok"
+early=true
+trailing=ERR 偏移 5: JSON 末尾有多余内容
+sticky=ERR 偏移 3: 数组不允许尾随逗号
+leading-zero=ERR 偏移 1: 数字不能有前导零
+empty=ERR 偏移 0: 意外的输入结束
+open-arr=ERR 偏移 3: 意外的输入结束
+open-obj=ERR 偏移 6: 对象没有闭合
+key-eof=ERR 偏移 4: 对象的键后面缺少冒号
+colon-eof=ERR 偏移 5: 意外的输入结束
+str-eof=ERR 偏移 0: 字符串没有闭合
+esc-eof=ERR 偏移 2: 字符串中的转义不完整
+hex-eof=ERR 偏移 3: `\u` 转义需要 4 位十六进制
+hex-bad=ERR 偏移 5: `\u` 转义需要 4 位十六进制
+sur-eof=ERR 偏移 1: 高代理项后缺少低代理项 `\uXXXX`
+sur-bad=ERR 偏移 1: 高代理项后缺少低代理项 `\uXXXX`
+low=ERR 偏移 1: 孤立的低代理项
+minus=ERR 偏移 0: 数字不完整
+dot=ERR 偏移 2: 小数点后至少需要一位数字
+exp=ERR 偏移 2: 指数部分至少需要一位数字
+expsign=ERR 偏移 3: 指数部分至少需要一位数字
+lit=ERR 偏移 0: 期待 `true`
+depth128=256
+depth129=ERR 偏移 128: 嵌套过深（上限 128 层）
+"##;
+    assert_eq!(stdout, want, "json_stream 输出不符");
+}

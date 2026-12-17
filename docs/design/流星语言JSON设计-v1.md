@@ -309,6 +309,26 @@ fn describe(j: core::json::Json) {
 - `crates/lx/src/modnames.rs` / `sema.rs`：`T::func` 关联函数在模块展平与类型检查阶段按模块/use 绑定解析。
 - `core/json.lx`：`JsonDecodeError`、`decode_error`、`number_u64`、`clone_json`、`decode_*` 辅助与 `Json::as_u64`。
 
+### 6.4 `JsonStream` 增量解析（v1.5）
+
+`JsonStream` 适合大文件/网络分块输入：只保留解析状态、未完成 token（字符串片段、数字原文、字面量进度）与已完成的容器节点，**不保留完整输入文本**。本阶段不做 SAX 事件流，也不支持 chunk 跨 UTF-8 码点拆分（每个 chunk 必须是合法 UTF-8 的 `str`）。
+
+API：
+
+- `JsonStream::new() -> JsonStream`
+- `stream.feed(chunk: str)`：喂入一块输入；语法错误立即记入流内并置粘性失败（后续 `feed` 不再推进、不覆盖首个错误）；偏移是累计已喂入字节的绝对偏移。空 chunk 合法且无副作用。
+- `stream.finish() -> Result<Json, JsonError>`：结束输入并校验根值完整、没有尾随非空白内容；重复调用成功流返回根值深拷贝。
+
+行为约定：
+
+- 根值可以是任意 JSON 值（标量/数组/对象）；根值完成后仅允许空白，`feed` 再收到非空白立即报 `JSON 末尾有多余内容`。
+- 字符串内容、转义序列（含 `\uXXXX` 与 UTF-16 代理对）、数字（`-`/小数点/指数/前导零检查）、字面量 `true`/`false`/`null` 与对象键均可跨任意 chunk 边界；数字在遇到非数字字符时收尾并把该字符交回结构状态重新处理。
+- 容器状态机覆盖：`[` 后允许 `]`、尾随逗号报错、对象键必须字符串、缺冒号/缺逗号/缺右括号、数组/对象未闭合；`finish` 对未完成状态给出与 `parse` 同类的中文错误与绝对偏移（`意外的输入结束`、`数组没有闭合`、`对象没有闭合`、`字符串没有闭合`、转义不完整/十六进制不足/代理项缺失等）。
+- 嵌套深度上限同 `parse`（128 层，`[`/`{` 计数，超出报 `嵌套过深（上限 128 层）`，偏移为第 129 层容器起始字节）。
+- 错误类型仍为 `JsonError { offset, msg }`，与 `#[derive(Json)]` 的 `JsonDecodeError` 分离。
+
+实现位置：`core/json.lx` 的 `pub struct JsonStream`（状态编号机 + 容器栈 + 帧键存储 + token 字段），`tests/core/json_stream.lx` 与 `core_std::core_json_stream_expectation` 覆盖分块、token 跨界、错误粘性、深度上限与 finish 不完整状态；`examples/json_stream.lx` 演示。
+
 ## 7. 验证与后续
 
 - `tests/core/json.lx`：基本类型、空白、顺序、数字原文保真、`as_i64` 越界、`number_i64`/`number_f64`/NaN→null、转义与代理对、对象 `get` 重复键/缺失、`is_null`、错误偏移/消息、深度 128 上限；以及 `at` / `len` / `as_bool` / `as_str`、`eq` 深比较（对象键序、数组顺序、重复键多重集合、数字原文）、`stringify_pretty` 缩进与空容器。
@@ -316,5 +336,6 @@ fn describe(j: core::json::Json) {
 - 文档：教程 `08.collections.md` 的 JSON 小节、`README.md` 的 core 清单、`lx reference` 重生成。
 - `is` 模式表达式：`tests/core/is_pattern.lx` + `core_std::core_is_pattern_expectation`（Json 绑定/守卫/枚举/独立 bool/负向 LX1010），`examples/is_pattern.lx` 演示。
 - `#[derive(Json)]`：`tests/core/json_derive.lx` + `core_std::core_json_derive_expectation`（结构体/枚举/可选/容器/嵌套/跨模块/错误路径），`crates/lx/tests/derive.rs` 覆盖 `LX0311` 负向（不支持字段/泛型/元组结构体），`examples/json_derive.lx` 演示。
-- 后续可选：流式解析/大文件增量解析（`JsonStream`）、`examples/deps/json` 改调用 `core::json`。
+- `JsonStream`：`tests/core/json_stream.lx` + `core_std::core_json_stream_expectation` 覆盖逐字节/多步长分块、跨块字符串键与代理对/数字/字面量、错误粘性、尾随内容与深度 128/129，`examples/json_stream.lx` 演示。
+- 后续可选：`examples/deps/json` 改调用 `core::json`；SAX 风格事件流（本阶段不做）。
 - JSON 构造字面量：`tests/core/json_literal.lx`（对象/数组/标量/空对象/重复键/转义/数字保真/`&{...}`/调用/返回/字段/枚举载荷/多行尾随逗号）与 `core_json_literal_match_expectation` 精确比对输出，并覆盖 `LX0337`/`LX0338` 负向诊断；`examples/json_literal.lx` 为可直接运行的演示。后续可选：Tree-sitter 语法高亮适配、JSON 模式匹配。

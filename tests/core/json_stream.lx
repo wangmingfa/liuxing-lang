@@ -1,0 +1,117 @@
+// JsonStream 增量解析回归：分块边界、转义/代理对、数字/字面量、错误粘性、深度上限
+
+fn stream_step(s: str, step: i64): Result<core::json::Json, core::json::JsonError> {
+    let mut st = core::json::JsonStream::new()
+    let n = s.len() as i64
+    let mut i: i64 = 0
+    while i < n {
+        let mut j = i + step
+        if j > n {
+            j = n
+        }
+        st.feed(s[i..j])
+        i = j
+    }
+    return st.finish()
+}
+
+fn show(tag: str, res: Result<core::json::Json, core::json::JsonError>) {
+    match res {
+        Result::Ok(v) => println(tag + "=" + core::json::stringify(&v)),
+        Result::Err(e) => println(tag + "=ERR " + e.describe())
+    }
+}
+
+fn main() {
+    let big = "{\"a\": [1, -2.5e+3, true, false, null], \"b\": \"hi\\n\\u4e2d\\uD83D\\uDE00\", \"c\": {}}"
+    show("step1", stream_step(big, 1))
+    show("step2", stream_step(big, 2))
+    show("step7", stream_step(big, 7))
+    show("big", stream_step(big, 100))
+
+    // token 跨块：字符串键、转义、代理对、数字、字面量
+    let mut st = core::json::JsonStream::new()
+    st.feed("")
+    st.feed("{\"k")
+    st.feed("ey\": \"a\\uD83D")
+    st.feed("\\uDE00\\n")
+    st.feed("\", \"n\": 12")
+    st.feed(".5e+")
+    st.feed("3, \"t\": tr")
+    st.feed("ue, \"f\": fa")
+    st.feed("lse, \"z\": nu")
+    st.feed("ll}")
+    show("split", st.finish())
+
+    // 根值可为任意标量，前后空白可跨块
+    let mut s1 = core::json::JsonStream::new()
+    s1.feed(" \n")
+    s1.feed("\t\"ok\"")
+    s1.feed(" \r\n")
+    show("ws", s1.finish())
+    show("ws-again", s1.finish())
+
+    // 根值完成后额外喂入非空白：报错偏移按绝对字节
+    let mut s2 = core::json::JsonStream::new()
+    s2.feed("true")
+    show("early", s2.finish())
+    s2.feed(" x")
+    show("trailing", s2.finish())
+
+    // 语法错误立即报且具粘性
+    let mut s3 = core::json::JsonStream::new()
+    s3.feed("[1,")
+    s3.feed("]")
+    s3.feed("2]")
+    show("sticky", s3.finish())
+    let mut s4 = core::json::JsonStream::new()
+    s4.feed("0")
+    s4.feed("1")
+    show("leading-zero", s4.finish())
+
+    // finish 时尚未闭合/不完整
+    show("empty", stream_step("", 1))
+    show("open-arr", stream_step("[1,", 1))
+    show("open-obj", stream_step("{\"a\":1", 1))
+    show("key-eof", stream_step("{\"a\"", 1))
+    show("colon-eof", stream_step("{\"a\":", 1))
+    show("str-eof", stream_step("\"abc", 1))
+    show("esc-eof", stream_step("\"a\\", 1))
+    show("hex-eof", stream_step("\"\\u12", 1))
+    show("hex-bad", stream_step("\"\\u12\"", 1))
+    show("sur-eof", stream_step("\"\\uD800", 1))
+    show("sur-bad", stream_step("\"\\uD800\"", 1))
+    show("low", stream_step("\"\\uDC00\"", 1))
+    show("minus", stream_step("-", 1))
+    show("dot", stream_step("1.", 1))
+    show("exp", stream_step("1e", 1))
+    show("expsign", stream_step("1e+", 1))
+    show("lit", stream_step("tru", 1))
+
+    // 深度上限：128 层可解析，129 层报嵌套过深
+    let mut ok128 = ""
+    let mut deep129 = ""
+    let mut i: i64 = 0
+    while i < 128 {
+        ok128 = ok128 + "["
+        deep129 = deep129 + "["
+        i = i + 1
+    }
+    deep129 = deep129 + "["
+    let mut i: i64 = 0
+    while i < 128 {
+        ok128 = ok128 + "]"
+        i = i + 1
+    }
+    let mut i: i64 = 0
+    while i < 129 {
+        deep129 = deep129 + "]"
+        i = i + 1
+    }
+    let r128 = stream_step(ok128, 5)
+    match r128 {
+        Result::Ok(v) => println("depth128=" + to_string(core::json::stringify(&v).len())),
+        Result::Err(e) => println("depth128=ERR " + e.describe())
+    }
+    show("depth129", stream_step(deep129, 5))
+}
