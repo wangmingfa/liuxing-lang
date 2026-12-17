@@ -439,6 +439,7 @@ module.exports = grammar({
       $.byte_char_literal,
       $.template_string,
       $.dedent_string,
+      $.prefixed_template_string,
       $.boolean_literal,
     ),
 
@@ -829,6 +830,14 @@ module.exports = grammar({
 
     dedent_string: $ => token(seq(
       'd',
+      '`',
+      repeat(choice(/[^`\\]/, /\\./)),
+      '`',
+    )),
+
+    // DSL sigil 前缀模板（`xml`...``）：前缀是标识符且紧跟反引号
+    prefixed_template_string: $ => token(seq(
+      /[A-Za-z_][A-Za-z0-9_]*/,
       '`',
       repeat(choice(/[^`\\]/, /\\./)),
       '`',

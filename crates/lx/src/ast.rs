@@ -450,6 +450,7 @@ pub fn expr_text(e: &Expr) -> String {
             format!("{} {} {}", expr_text(lhs), op.text(), expr_text(rhs))
         }
         ExprKind::Group(inner) => format!("({})", expr_text(inner)),
+        ExprKind::Dsl { prefix, .. } => format!("{prefix}`…`"),
         ExprKind::Call { callee, args, .. } => {
             let parts: Vec<String> = args.iter().map(expr_text).collect();
             format!("{}({})", expr_text(callee), parts.join(", "))
@@ -677,6 +678,13 @@ pub enum ExprKind {
         inclusive: bool,
     },
     Group(Box<Expr>),
+    /// DSL sigil 字面量占位（`xml`...`` / `ui`...``）：parser 产出原始分段数据，
+    /// 由 `dsl::expand` 在 `derive::expand` 之前替换成展开产物。
+    Dsl {
+        prefix: String,
+        raw: String,
+        content_start: usize,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -1402,6 +1410,9 @@ fn dump_expr(d: &mut Dumper, depth: usize, e: &Expr) {
             if let Some(hi) = hi {
                 dump_expr(d, depth + 1, hi);
             }
+        }
+        ExprKind::Dsl { prefix, .. } => {
+            d.line(depth, format!("Dsl {prefix}"));
         }
     }
 }

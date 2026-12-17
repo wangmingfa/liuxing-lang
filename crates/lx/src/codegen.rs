@@ -840,6 +840,8 @@ fn unwind_reads(e: &Expr, in_defer: bool, out: &mut UnwindReads) {
             _ => unwind_reads(expr, in_defer, out),
         },
         ExprKind::Group(expr) | ExprKind::Try(expr) => unwind_reads(expr, in_defer, out),
+        // 展开产物里不应再出现；出现也只当无副作用
+        ExprKind::Dsl { .. } => {}
         ExprKind::Await { base } => unwind_reads(base, in_defer, out),
         ExprKind::Cast { expr, .. } => unwind_reads(expr, in_defer, out),
         ExprKind::Binary { lhs, rhs, .. } => {

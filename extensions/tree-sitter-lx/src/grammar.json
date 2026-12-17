@@ -2836,6 +2836,10 @@
         },
         {
           "type": "SYMBOL",
+          "name": "prefixed_template_string"
+        },
+        {
+          "type": "SYMBOL",
           "name": "boolean_literal"
         }
       ]
@@ -5778,6 +5782,42 @@
           {
             "type": "STRING",
             "value": "d"
+          },
+          {
+            "type": "STRING",
+            "value": "`"
+          },
+          {
+            "type": "REPEAT",
+            "content": {
+              "type": "CHOICE",
+              "members": [
+                {
+                  "type": "PATTERN",
+                  "value": "[^`\\\\]"
+                },
+                {
+                  "type": "PATTERN",
+                  "value": "\\\\."
+                }
+              ]
+            }
+          },
+          {
+            "type": "STRING",
+            "value": "`"
+          }
+        ]
+      }
+    },
+    "prefixed_template_string": {
+      "type": "TOKEN",
+      "content": {
+        "type": "SEQ",
+        "members": [
+          {
+            "type": "PATTERN",
+            "value": "[A-Za-z_][A-Za-z0-9_]*"
           },
           {
             "type": "STRING",

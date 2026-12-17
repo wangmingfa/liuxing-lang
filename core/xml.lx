@@ -1,0 +1,19 @@
+// lx 核心标准库 · XML 元素树（`core` 是编译器预置模块，无需 import）
+//
+// `xml`...`` 字面量展开为这里的纯数据树（详见 docs/design/流星语言DSL设计-v1.md §5.2）：
+// - 元素节点是 `XmlNode`，属性用 `Vec<(str, str)>` 保序保存；
+// - 子节点是 `Vec<XmlItem>`，元素与文本可区分；
+// - 不依赖 Map/解析器，纯数据、可遍历、可比较、可序列化。
+
+/// 元素节点或文本节点。
+pub enum XmlItem {
+    Element(XmlNode),
+    Text(str)
+}
+
+/// XML 元素：标签名、属性（保序）、子节点。
+pub struct XmlNode {
+    name: str,
+    attrs: Vec<(str, str)>,
+    children: Vec<XmlItem>
+}

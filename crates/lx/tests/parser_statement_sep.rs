@@ -49,7 +49,7 @@ fn trailing_tokens_are_rejected() {
     assert_lx0336("expr-extra", "fn main() {\n    1 2 3\n}\n");
     assert_lx0336(
         "var-template",
-        "fn main() {\n    let xml = 1\n    let q = xml`<a/>`;\n    println(q)\n}\n",
+        "fn main() {\n    let foo = 1\n    let q = foo`<a/>`;\n    println(q)\n}\n",
     );
     assert_lx0336(
         "double-template",

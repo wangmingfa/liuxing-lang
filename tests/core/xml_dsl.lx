@@ -1,0 +1,64 @@
+// DSL `xml` 前缀（docs/design/流星语言DSL设计-v1.md 阶段 1）：
+// `xml`...`` 解析为 XmlNode 纯数据树（core/xml.lx）。
+// 覆盖：单根/自闭合/属性保序/嵌套/插值（属性值 + 文本）/
+//       实体（五个基本 + 数字）/注释丢弃/空白规则/xml:space="preserve"/
+//       反斜杠原样 + `\`` 逃生/嵌套 DSL/XML 标签名与同名变量共存。
+
+fn dump(x: &core::xml::XmlNode, ind: str) {
+    println(ind + "<" + x.name + ">")
+    for (k, v) in x.attrs {
+        println(ind + " @" + k + "=[" + v + "]")
+    }
+    for c in x.children {
+        match c {
+            core::xml::XmlItem::Element(e) => dump(&e, ind + "  "),
+            core::xml::XmlItem::Text(t) => println(ind + " #[" + t + "]")
+        }
+    }
+}
+
+fn main() {
+    // 1. 基本结构、属性顺序、文本 trim、空白节点丢弃
+    let doc = xml`
+      <config version="2" id='a'>
+        <item k="1">hello</item>
+        <item k="2">  spaced  </item>
+        <empty/>
+      </config>`
+    dump(&doc, "")
+    println(doc.attrs.len())
+
+    // 2. 插值：属性值 (str, str) 走 to_string，文本走 to_string 拼接
+    let n = 7
+    let name = "lx"
+    let dyn_doc = xml`<row idx="${n}" label="hi ${name}"><cell>${n * 2}</cell></row>`
+    dump(&dyn_doc, "")
+
+    // 3. 实体：五个基本 + 数字实体；未知实体原样保留
+    let ent = xml`<e a="&lt;&gt;&amp;&quot;&apos;">&lt;x&gt; &#65; &#x42; &bogus;</e>`
+    dump(&ent, "")
+
+    // 4. 注释丢弃；xml:space="preserve" 保留首尾空白
+    let keep = xml`<p xml:space="preserve">  <!-- c -->  keep
+  two  </p>`
+    dump(&keep, "")
+
+    // 5. 反斜杠不转义；\` 才逃生成原文反引号
+    let sl = xml`<s>a\b \` c</s>`
+    dump(&sl, "")
+
+    // 6. 嵌套 DSL：${...} 是普通表达式
+    let inner = xml`<inner>z</inner>`
+    let outer = xml`<outer>${inner.name}</outer>`
+    dump(&outer, "")
+
+    // 7. xml 作为普通标识符仍可用；`foo` 不在前缀表不是 DSL
+    let xml = 41
+    println(xml + 1)
+    let plain = `p${n}q`
+    println(plain)
+
+    // 8. 直接字段访问
+    println(doc.name)
+    println(doc.children.len())
+}

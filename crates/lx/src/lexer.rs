@@ -19,10 +19,15 @@ pub enum Tok {
     Float(String),
     Str(String),
     /// 反引号模板或多行三引号字符串；保留原始内容，交由 parser 解析插值。
+    ///
+    /// `prefix` 是 DSL sigil 的前缀名（`xml`、`ui`）：`Some("xml")` 表示这是
+    /// `xml`...`` 而非普通模板。DSL 字面量**不做** lx 反斜杠转义（XML 里 `\`
+    /// 是普通字符），只认 `\`` 一个逃生序列；parser 见到前缀走 `dsl::expand`。
     Template {
         raw: String,
         content_start: usize,
         dedent: bool,
+        prefix: Option<String>,
     },
     Char(char),
     /// `b'x'`：单字节字面量，值域 `0..=255`，类型 `u8`。
@@ -422,8 +427,11 @@ impl Lexer<'_, '_> {
                     self.pos += 1;
                     self.char_lit(start, true)
                 }
-                b'd' if self.peek_at(1) == Some(b'`') => self.template_lit(start, true),
-                b'`' => self.template_lit(start, false),
+                b'd' if self.peek_at(1) == Some(b'`') => {
+                    self.pos += 1; // 跳过前缀 `d`，让 template_lit 统一停在反引号上
+                    self.template_lit(start, true, None)
+                }
+                b'`' => self.template_lit(start, false, None),
                 b'\'' => self.char_lit(start, false),
                 b'0'..=b'9' => self.number(start),
                 b'a'..=b'z' | b'A'..=b'Z' | b'_' => self.ident(start),
@@ -476,6 +484,15 @@ impl Lexer<'_, '_> {
                 "标识符不能包含 `__`（双下划线留给编译器拼接模块路径）",
                 span,
             ));
+        }
+        // DSL sigil：标识符后**直接**跟反引号且名字在内置前缀表内
+        // （`xml`…``）。多字母前缀只能在这一层识别——单字节特例 `d` 在前面
+        // 已单独处理。不在表内的标识符按普通标识符处理（`x`…`` 仍是
+        // 标识符 + 模板字面量，由 parser 的语句分隔校验拦多余记号）。
+        if self.peek() == Some(b'`') && is_dsl_prefix(text) {
+            let prefix = text.to_string();
+            self.template_lit(start, false, Some(prefix));
+            return;
         }
         let tok = if text == "_" {
             Tok::Underscore
@@ -638,7 +655,7 @@ impl Lexer<'_, '_> {
     /// 三引号多行字符串：保留原始内容（不处理反斜杠转义），可包含换行与单个/两个引号。
     fn triple_string(&mut self, start: usize) {
         self.pos += 3;
-        let content_start = self.pos;
+        let content_start = self.base + self.pos;
         let mut raw = String::new();
         let mut closed = false;
         while self.peek().is_some() {
@@ -664,15 +681,20 @@ impl Lexer<'_, '_> {
                 raw,
                 content_start,
                 dedent: false,
+                prefix: None,
             },
             start,
         );
     }
 
-    /// 反引号模板字符串：保留原始内容，反引号可用 `\`` 转义。
-    fn template_lit(&mut self, start: usize, dedent: bool) {
-        self.pos += if dedent { 2 } else { 1 };
-        let content_start = self.pos;
+    /// 反引号模板：调用时 `self.pos` 必须停在开反引号上。
+    ///
+    /// `raw` 始终是源码原样的字节切片（反斜杠不在这里剥），这样 DSL 里
+    /// `content_start + 相对偏移` 能精确定位回宿主源码；普通模板的转义由
+    /// parser 的 `template_expr` 处理，DSL 的 `\`` 逃生由 `dsl` 解析器处理。
+    fn template_lit(&mut self, start: usize, dedent: bool, prefix: Option<String>) {
+        self.pos += 1;
+        let content_start = self.base + self.pos;
         let mut raw = String::new();
         let mut closed = false;
         while let Some(b) = self.peek() {
@@ -686,6 +708,21 @@ impl Lexer<'_, '_> {
                     raw.push('\\');
                     self.pos += 1;
                     if self.peek().is_some() {
+                        let (c, len) = self.next_char();
+                        raw.push(c);
+                        self.pos += len;
+                    }
+                }
+                // `${ ... }` 区间整体原样收下：里面的字符串/嵌套模板（含反引号）
+                // 属于插值表达式，不能把外层模板提前闭合。区间内容由 parser 的
+                // `template_expr_end` / DSL 解析器再按同一口径扫描。
+                b'$' if self.peek_at(1) == Some(b'{') => {
+                    let rest = &self.src[self.pos..];
+                    if let Some(end_rel) = crate::parser::template_expr_end(rest, 2) {
+                        let take = end_rel + 1;
+                        raw.push_str(&self.src[self.pos..self.pos + take]);
+                        self.pos += take;
+                    } else {
                         let (c, len) = self.next_char();
                         raw.push(c);
                         self.pos += len;
@@ -708,6 +745,7 @@ impl Lexer<'_, '_> {
                 raw,
                 content_start,
                 dedent,
+                prefix,
             },
             start,
         );
@@ -997,6 +1035,12 @@ impl Lexer<'_, '_> {
         };
         self.add(tok, start);
     }
+}
+
+/// 编译器内建 DSL 前缀表（`docs/design/流星语言DSL设计-v1.md` §7.1）。
+/// 未入表的名字后跟反引号不走 DSL 路径（阶段 3 才考虑报 `LX0361`）。
+fn is_dsl_prefix(name: &str) -> bool {
+    matches!(name, "xml")
 }
 
 #[cfg(test)]

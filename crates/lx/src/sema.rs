@@ -8229,6 +8229,9 @@ impl Checker {
                 }
             }
             ExprKind::Group(inner) => self.expr(inner, expected),
+            // DSL 字面量由 `dsl::expand` 在 sema 之前替换掉；走到这里说明展开
+            // 阶段没有运行或已报错（诊断由展开阶段给出），按错误类型兜底。
+            ExprKind::Dsl { .. } => Ty::Error,
         }
     }
 

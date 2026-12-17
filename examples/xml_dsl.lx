@@ -1,0 +1,36 @@
+// DSL `xml` 前缀：`xml`...`` 编译期展开成 core::xml::XmlNode 数据树
+// （name / attrs: Vec<(str, str)> / children: Vec<XmlItem>）。
+fn render(x: &core::xml::XmlNode, pad: str): str {
+    let mut out = pad + "<" + x.name
+    for (k, v) in x.attrs {
+        out = out + " " + k + "=\"" + v + "\""
+    }
+    if x.children.len() == 0 {
+        return out + "/>\n"
+    }
+    out = out + ">\n"
+    for c in x.children {
+        match c {
+            core::xml::XmlItem::Element(e) => { out = out + render(&e, pad + "  ") },
+            core::xml::XmlItem::Text(t) => { out = out + pad + "  " + t + "\n" },
+        }
+    }
+    return out + pad + "</" + x.name + ">\n"
+}
+
+fn main() {
+    let app = "demo"
+    let port = 8080
+    let doc = xml`
+      <config app="${app}" version="2">
+        <server host="127.0.0.1" port="${port}"/>
+        <tags>
+          <tag>a &amp; b</tag>
+          <tag>${app}</tag>
+        </tags>
+      </config>`
+    print(render(&doc, ""))
+    println(doc.name)
+    println(doc.attrs.len())
+    println(doc.children.len())
+}

@@ -23,7 +23,8 @@ pub(crate) fn parse_program_no_derive(toks: &[Token], diags: &mut Vec<Diag>) -> 
         stop_is_at: None,
     };
     let p = crate::ast::lower_struct_methods(p.program());
-    crate::ast::normalize_lifecycle_methods(p)
+    let p = crate::ast::normalize_lifecycle_methods(p);
+    crate::dsl::expand(p, diags)
 }
 
 /// 解析单个表达式片段；模板字符串的 `${ ... }` 用这个入口。
@@ -58,7 +59,7 @@ struct Parser<'t, 'd> {
 }
 
 /// 找到模板插值 `${ ... }` 的匹配 `}`，跳过字符串/字符/嵌套模板。
-fn template_expr_end(raw: &str, start: usize) -> Option<usize> {
+pub(crate) fn template_expr_end(raw: &str, start: usize) -> Option<usize> {
     let bytes = raw.as_bytes();
     let mut i = start;
     let mut depth = 1usize;
@@ -2654,10 +2655,21 @@ impl Parser<'_, '_> {
                 raw,
                 content_start,
                 dedent,
+                prefix,
             } => {
                 let sp = self.span();
                 self.bump();
-                self.template_expr(&raw, content_start, sp, dedent)
+                match prefix {
+                    Some(prefix) => Ok(Expr::new(
+                        ExprKind::Dsl {
+                            prefix,
+                            raw,
+                            content_start,
+                        },
+                        sp,
+                    )),
+                    None => self.template_expr(&raw, content_start, sp, dedent),
+                }
             }
             Tok::Char(c) => {
                 let sp = self.span();
@@ -3691,7 +3703,7 @@ mod tests {
             "fn main() { let s = 1 2 3; println(s) }",
             "fn main() {\n    let s = 1 2 3\n    println(s)\n}",
             "fn main() {\n    1 2 3\n}",
-            "fn main() {\n    let xml = 1\n    let q = xml`<a/>`;\n    println(q)\n}",
+            "fn main() {\n    let foo = 1\n    let q = foo`<a/>`;\n    println(q)\n}",
             "fn main() {\n    let x = 1\n    let q = x`a``b`;\n    println(q)\n}",
             "fn main() {\n    let c = true\n    if c { println(1) } println(2)\n}",
         ] {

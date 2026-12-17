@@ -12,6 +12,7 @@ mod derive;
 mod diagnostics;
 mod docgen;
 mod docmd;
+mod dsl;
 mod fmt;
 mod lexer;
 mod lint;

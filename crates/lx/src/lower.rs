@@ -48,7 +48,8 @@ pub fn walk_ro(e: &Expr, on_expr: &mut impl FnMut(&Expr), on_stmt: &mut impl FnM
         | ExprKind::Byte(_)
         | ExprKind::Bool(_)
         | ExprKind::Path(_)
-        | ExprKind::SelfExpr => {}
+        | ExprKind::SelfExpr
+        | ExprKind::Dsl { .. } => {}
         ExprKind::Unary { expr, .. }
         | ExprKind::Try(expr)
         | ExprKind::Cast { expr, .. }
@@ -199,7 +200,8 @@ pub fn visit_expr_mut(e: &mut Expr, f: &mut impl FnMut(&mut Expr)) {
         | ExprKind::Byte(_)
         | ExprKind::Bool(_)
         | ExprKind::Path(_)
-        | ExprKind::SelfExpr => {}
+        | ExprKind::SelfExpr
+        | ExprKind::Dsl { .. } => {}
         ExprKind::Unary { expr, .. }
         | ExprKind::Try(expr)
         | ExprKind::Cast { expr, .. }
@@ -568,7 +570,8 @@ fn lower_expr(e: &mut Expr, table: &mut HashMap<usize, Lowered>, let_types: &Has
         | ExprKind::Byte(_)
         | ExprKind::Bool(_)
         | ExprKind::Path(_)
-        | ExprKind::SelfExpr => {}
+        | ExprKind::SelfExpr
+        | ExprKind::Dsl { .. } => {}
         ExprKind::Unary { expr, .. }
         | ExprKind::Try(expr)
         | ExprKind::Cast { expr, .. }

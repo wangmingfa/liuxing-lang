@@ -5,7 +5,7 @@
 
 **硬规则见 [`AGENTS.md`](../AGENTS.md) 的「任务认领：别做别人已经在做的事」，这里只放清单和格式。**
 
-**当前 main**：`24d6eee`（12-17 核对；本机副本、无 remote。Map/Set 字段 typedef、函数值 thunk、顶层项分隔、空语句校验、多文件并行检查、JSON 模式匹配、定长数组编译期长度、数组是值（返回值/整体赋值/表达式值）均已并入）
+**当前 main**：`17932a0`（12-17 核对；本机副本、无 remote。examples/deps/json 调用 core::json、DSL 阶段 1 `xml` 前缀元素树、LSP hover 锚点、JSON 第二批均已并入）
 
 **现状核对（12-16 10:50 实测）**
 
@@ -93,6 +93,7 @@
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
+| P2 DSL 阶段 1（`xml` 前缀元素树）：lexer 内建前缀表（`xml` 紧跟反引号 → `Tok::Template{prefix}`，非前缀标识符仍按标识符处理）；parser 有前缀入 `ExprKind::Dsl`；`dsl::expand` 挂在 `normalize_lifecycle_methods` 之后、`derive::expand` 之前；`dsl.rs` 实现 XML 子集解析（元素/嵌套/自闭合/属性引号/注释/五个基本实体+数字实体/空白规则+`xml:space="preserve"`/`${}` 插值含嵌套 DSL，反斜杠不转义仅认 `` \` ``）与展开成 `core::xml::XmlNode` 结构体字面量（`core/xml.lx` 定义 `XmlNode`/`XmlItem` 并进 `CORE_FILES`）；错误码 `LX0362`（内容语法）/`LX0363`（无根或多根）/`LX0364`（DOCTYPE/CDATA/PI/命名空间），诊断定位回宿主源码行列；tree-sitter 三份 grammar 同步 `prefixed_template_string`；测试 `tests/core/xml_dsl.lx` + `crates/lx/tests/xml_dsl.rs`（正向逐行输出、负向错误码与定位、嵌套位置、`--emit-c`）；示例 `examples/xml_dsl.lx`；教程 §5.10、附录 `21.9` 错误码、`22.reference.md` 重生成。六条门禁全绿（61 测试二进制、docs 324 块、reference 一致、双 fmt、无 AIGC），`tree-sitter test` 30/30，clippy 272 持平 | wangmingfa | `feat/dsl-stage01` | 12-17 | `eb9fb42` |
 | P3 `examples/deps/json` 改为调用 `core::json`：依赖包 `parse`/`stringify` 委托 `core::json`，入口包演示解析 JSON、读取字段与 `use json::util::twice as two` 别名，保留 `app → json → text` 多层依赖；顺带修复依赖包内 `core::…`/`Result`/`Option` 被包边界截断（sema/modnames/constint）及入口引用依赖子模块只按整段路径加载、未逐段前缀加载 `util.lx` 的问题，补 2 个单测；教程 02、JSON 设计稿、README 同步；六条门禁全绿（1104 测试、docs 61 文件/458 块） | doubao-agent | feat/deps-json-core | 12-17 | `abdc268` |
 | P3 JSON 后续增强第二批：`#[derive(Json)]`（struct/enum 生成 `to_json`/`from_json`/`from_json_at`、外部标记枚举、`JsonDecodeError`+`decode_*` 辅助、不支持类型/泛型/元组结构体报 `LX0311`、模块内类型关联函数解析修复、示例/测试/设计稿 §6.3/教程 8.17.5/README/参考手册）+ `JsonStream` 增量解析（`new`/`feed`/`finish` 状态机、字符串/转义/代理对/数字/字面量/键跨块、错误粘性绝对偏移、深度上限 128、可重复 finish 校验尾随内容、测试/示例/设计稿 §6.4/教程 8.17.6/README/参考手册）；六条门禁全绿（1100 测试、docs 61 文件/458 块） | doubao-agent | feat/json-batch2 | 12-17 | `09fb716` + `5abcfe3` |
 | P0 数组是值（codegen 全线）：`CTy::Array.c()` 丢维度导致函数声明成元素类型却 `return ((T[n]){...})`、调用点 `memcpy(dst, f(), ...)` 把数组当指针（`lx check` 绿、`lx run` 挂 cc）。C 数组既不可赋值也不可整体返回，改为包装 struct `lx_retarr_<n>_<elem>{ T a[N]; }` 按值返回 + 调用点语句表达式取 `.a`，其余整体拷贝一律 `memcpy`；新增 `c_val`（保留维长）、`ensure_retarr`/`arr_unwrap`/`emit_val_assign`/`gen_arr_return`/`decl_ret_temp`。覆盖：函数/关联/泛型返回值、闭包返回值与间接调用、整体赋值与 `let` 拷贝、`if`/`match`/块/`loop` 值、元组元素、结构体字段（含 `..base`）、`async fn` 普通与挂起状态机（env 槽位 + `_rv` 写回）、`spawn`/`spawn_blocking`/`spawn_thread` 结果与 `await`；`extern fn` 返回数组仍 LX0321。回归 `tests/core/array_value.lx`（12 值位置逐行断言）+ `crates/lx/tests/array_value.rs`（3 例：运行输出、`--emit-c` 断言包装 struct 与 memcpy、拷贝语义）+ `examples/array_value.lx`；教程 8.1「数组是值」、SPEC §4.1 数组行；六条门禁全绿（59 套件、docs 61 文件/319 块、reference 一致、clippy 持平 244） | wangmingfa | `fix/array-return` | 12-17 | `b968d4c` |

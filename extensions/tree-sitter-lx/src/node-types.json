@@ -3659,6 +3659,10 @@
           "named": true
         },
         {
+          "type": "prefixed_template_string",
+          "named": true
+        },
+        {
           "type": "string_literal",
           "named": true
         },
@@ -6870,6 +6874,10 @@
   {
     "type": "or",
     "named": false
+  },
+  {
+    "type": "prefixed_template_string",
+    "named": true
   },
   {
     "type": "pub",
