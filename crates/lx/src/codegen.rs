@@ -98,6 +98,10 @@ enum TdItem {
     Struct(String),
     Tuple(Vec<CTy>),
     Enum(String),
+    /// Map/Set 句柄的 typedef。句柄里存的是键/值类型的指针，所以必须先于「用到这个
+    /// Map 的 struct」、后于「键/值本身是 struct 时的那个 struct」——交给同一套依赖
+    /// 排序解决（否则 `struct S { m: Map<str, i64> }` 会先引用 `lx_map_s_i64`）。
+    Map(CTy, CTy),
 }
 
 impl CTy {
@@ -5799,6 +5803,19 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                     }
                     let _ = writeln!(self.out, "}} {name};\n");
                 }
+                // 只提前发句柄本身；哈希表运行时（函数与 helper）仍留在 B8 段统一发。
+                TdItem::Map(k, v) => {
+                    let mk = mangle_ty(&k);
+                    let mv = mangle_ty(&v);
+                    let name = format!("lx_map_{mk}_{mv}");
+                    let _ = writeln!(
+                        self.out,
+                        "typedef struct {name} {{ {} *keys; {} *vals; unsigned char *st; {} *ord; int64_t ordlen; int64_t ordcap; int64_t len; int64_t filled; int64_t cap; }} {name};",
+                        k.c(),
+                        v.c(),
+                        k.c()
+                    );
+                }
             }
         }
 
@@ -6416,6 +6433,9 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         for name in self.enum_order.clone() {
             self.td_visit(TdItem::Enum(name), &mut order, &mut done);
         }
+        for (k, v) in self.map_order.clone() {
+            self.td_visit(TdItem::Map(k, v), &mut order, &mut done);
+        }
         order
     }
 
@@ -6424,6 +6444,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             TdItem::Struct(n) => n.clone(),
             TdItem::Tuple(items) => tuple_name(items),
             TdItem::Enum(n) => format!("enum {n}"),
+            TdItem::Map(k, v) => format!("lx_map_{}_{}", mangle_ty(k), mangle_ty(v)),
         };
         if !done.insert(key) {
             return;
@@ -6463,6 +6484,13 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                     out
                 })
                 .unwrap_or_default(),
+            // 句柄里是 `__KC__ *` / `__VC__ *`，只有键/值本身是 struct/enum/元组时才要等它们
+            TdItem::Map(k, v) => {
+                let mut out = Vec::new();
+                self.td_deps(k, &mut out);
+                self.td_deps(v, &mut out);
+                out
+            }
         };
         for d in deps {
             self.td_visit(d, order, done);
@@ -6481,6 +6509,8 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             }
             CTy::Tuple(items) => out.push(TdItem::Tuple(items.clone())),
             CTy::Array(elem, _) => self.td_deps(elem, out),
+            // struct 字段 / 枚举载荷 / 元组元素里直接写 Map/Set 时，句柄 typedef 必须先发
+            CTy::Map(k, v) => out.push(TdItem::Map((**k).clone(), (**v).clone())),
             _ => {}
         }
     }
@@ -8796,8 +8826,8 @@ static int lx_eq___MK__(__KC__ a, __KC__ b) { return a == b; }
         let mk = mangle_ty(k);
         let mv = mangle_ty(v);
         let name = format!("lx_map_{mk}_{mv}");
+        // 句柄 typedef 已由 typedef_order（TdItem::Map）先发；这里只发运行时函数
         let tpl = r#"
-typedef struct __N__ { __KC__ *keys; __VC__ *vals; unsigned char *st; __KC__ *ord; int64_t ordlen; int64_t ordcap; int64_t len; int64_t filled; int64_t cap; } __N__;
 static __N__ __N___new(void) { __N__ m; m.keys = 0; m.vals = 0; m.st = 0; m.ord = 0; m.ordlen = 0; m.ordcap = 0; m.len = 0; m.filled = 0; m.cap = 0; return m; }
 /* §4.5：插入序账本，析构按逆插入序进行；表扩容只重排槽位，不影响这里的键序 */
 static void __N___ord_push(__N__ *m, __KC__ k) {

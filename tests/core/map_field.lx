@@ -1,0 +1,89 @@
+// tests/core/map_field.lx：Map/Set 直接作 struct 字段、enum 载荷、嵌套 struct 字段、
+// 函数返回位置的类型声明顺序（12-17 修的缺陷：句柄 typedef 排在使用它的 struct 之后）。
+//
+// 输出固定在 crates/lx/tests/map_field.rs 的 `map_field_matches_expectation`。
+
+struct Bag {
+    counts: Map<str, i64>,
+    tags: Set<str>,
+    label: str,
+}
+
+enum Payload {
+    Table(Map<str, i64>),
+    Marks(Set<i32>),
+    Empty,
+}
+
+struct Inner {
+    m: Map<str, i64>,
+}
+
+struct Outer {
+    inner: Inner,
+    tag: i32,
+}
+
+fn make(): Map<str, i64> {
+    let mut m: Map<str, i64> = Map::new()
+    m.insert("a", 1)
+    m.insert("b", 2)
+    m
+}
+
+fn main() {
+    // 1. struct 字段：Map + Set + 标量混排
+    let mut bag = Bag { counts: Map::new(), tags: Set::new(), label: "bag" }
+    bag.counts.insert("x", 10)
+    bag.counts.insert("y", 20)
+    bag.tags.insert("red")
+    match bag.counts.get("x") {
+        Option::Some(v) => println(*v),
+        Option::None => println(-1),
+    }
+    match bag.counts.get("y") {
+        Option::Some(v) => println(*v),
+        Option::None => println(-1),
+    }
+    println(bag.tags.contains("red"))
+    println(bag.tags.contains("blue"))
+    println(bag.label)
+
+    // 2. enum 载荷：Map / Set / 空
+    let p = Payload::Table(Map::new())
+    match p {
+        Payload::Table(m) => println(m.len() as i64),
+        _ => println(-1),
+    }
+    let q = Payload::Marks(Set::new())
+    match q {
+        Payload::Marks(s) => println(s.len() as i64),
+        _ => println(-2),
+    }
+    match Payload::Empty {
+        Payload::Empty => println("empty"),
+        _ => println("other"),
+    }
+
+    // 3. 嵌套 struct 字段
+    let mut o = Outer { inner: Inner { m: Map::new() }, tag: 5 }
+    o.inner.m.insert("k", 42)
+    match o.inner.m.get("k") {
+        Option::Some(v) => println(*v),
+        Option::None => println(-1),
+    }
+    println(o.tag)
+
+    // 4. 函数返回位置的 Map
+    let m = make()
+    println(m.len() as i64)
+    match m.get("b") {
+        Option::Some(v) => println(*v),
+        Option::None => println(-1),
+    }
+    for k, v in m {
+        print(k)
+        print("=")
+        println(v)
+    }
+}

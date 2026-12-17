@@ -18,6 +18,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| P2 Map/Set 作 struct 字段 / enum 载荷时 codegen 缺类型声明（12-17 认领）：`struct S { m: Map<str, i64> }` 生成 `lx_map_s_i64 m;` 但该 typedef 在其后才发射，报 `unknown type name`；`map_order` 只由表达式侧 `ensure_map` 填充，类型位置（字段/载荷/签名/局部标注）不登记 | wangmingfa | `fix/map-field-ty` | 12-17 | `crates/lx/src/codegen.rs`、`crates/lx/tests/`、`tests/core/` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -42,7 +43,6 @@
 | P2 | trait 能力有限：无 `dyn Trait`、无 trait 继承（关联类型 v0.74 落地、默认方法体与默认体 `Self::Item` 回落 v0.75 落地、关联类型默认绑定回落与 `: Copy` 界限 v0.77 落地，见已完成表；教程 12.traits.md:105、18.runtime.md:69；SPEC D-05 明确 v0 不做 trait object） | 大 | `crates/lx/src/sema.rs`、`codegen.rs`、`docs/design/SPEC-CORE.md` | 12-13 全局差距盘点新增；设计先行：单态化下 `dyn Trait` 要引入 vtable 与胖指针，是 P3 级改造；trait 继承（`trait A: B`）要叠约束解析与方法回收。关联类型剩余缺口：`Ord`/`Eq` 等非 Copy 界限暂只记录、不强制校验 |
 | P3 | 去掉 `match` 的 `__extension__ ({ … })`：MSVC / `-pedantic-errors` 会拒 | 大 | parser/sema/codegen | 要引 MIR 或临时变量提升；和「类型转换表」一起做才划算 |
 | P3 | codegen 栈压力收口：定位 codegen 遍历 / 单帧占用栈偏大的根因（本地 debug 峰值约 0.8–1MB，贴近 Windows 1MB 主线程栈，`iter_rev.lx` 在 Windows 主线程 overflowed stack）。12-15 先用 CLI 工作线程 4MB 栈兜底（`main.rs` `WORK_STACK_SIZE`，主线程仅 join），未动编译器遍历逻辑；后续应压帧体积 / 扁平化递归，让常规 1MB 线程栈即可承载，验收：低栈（≤1MB）跑 `tests/core/iter_rev.lx` 与全量 core_std 不溢出 | 中 | `crates/lx/src/codegen.rs`、`crates/lx/src/main.rs` | 兜底提交见已完成表；排查时先在 codegen 入口挂 RAII 深度计数（Drop 里递减才是真实嵌套深度）取最深帧链，不要只看 `expr` 发射器 |
-| P2 | 结构体/枚举字段直接写 `Map<K,V>` / `Set<T>` 时生成的 C 缺类型声明：`struct S { m: Map<str, i64> }` / `enum E { M(Map<str, i64>) }` 报 `use of undeclared identifier 'lx_map_...'`——`map_order` 的 typedef/运行时在 struct/enum typedef 之后才发射（`cty_of` 到字段类型时已登记，但顺序太晚）；绕行：字段改 `Vec<(K,V)>`（core/json.lx 的 Object 即如此）或把表放局部变量/函数返回。修复方向：结构体/枚举 typedef 前发 map/set 前置声明，或把 map 运行时模板提前并处理元素类型依赖；补 struct/enum 字段 Map/Set 回归测试 | 中 | `crates/lx/src/codegen.rs` | 12-16 实现 `core/json.lx` 时探针发现（`Map<str, Json>` 作对象载荷不可用，改 `Vec<(str, Json)>`）；当前 main 上仍可复现；动前先看 map/vec/struct 发射顺序 |
 | P3 | `match` 臂带块（块内有循环/多分支/返回）时不走函数级单帧：生成多个块级 `lx_setjmp`，破坏 `tls_single_frame::every_c_function_has_at_most_one_setjmp` 的全函数 ≤1 setjmp 保证（core/json.lx 的 `stringify_value`/`Json::get` 初版触发，改为把块体拆成独立 helper 绕过）；修复方向：单帧化/分派表收集覆盖 match 臂块，或对核心 `match` 先做块体外提；补含 match 臂块的 TLS 单帧回归 | 中 | `crates/lx/src/codegen.rs` | 12-16 实现 JSON 时发现；不是正确性 bug（旧块帧语义等价），但会重新引入嵌套降落垫、违背阶段 5 目标 |
 | P3 | 序列化（JSON）后续增强：v1 的 `parse`/`stringify` 已落地（core/json.lx，见已完成表）；剩余可选增强：`stringify_pretty`、流式解析、`Json::eq`/索引辅助、`#[derive(Json)]`；`examples/deps/json/` 仍是演示依赖机制的桩，可改成调用 `core::json` | 中 | `core/json.lx`、`docs/design/流星语言JSON设计-v1.md` | 12-16 从原大条拆出剩余缺口；动前先看设计稿 §1 非目标 |
 | P3 | JSON 字面量后续两缺口：① Tree-sitter 语法高亮未适配 JSON 构造字面量——`{ "k": v }` 与结构体字面量 `Rect { w, h }` / 块表达式存在 LR 歧义，尝试优先级/conflict/拆分规则均导致原 `结构体字段简写` corpus 失败，已整目录回滚；② JSON 模式匹配按作者要求暂缓（`match j { { "a": $x } => ... }` 尚未实现） | 中 | `extensions/tree-sitter-lx/grammar.js`、`crates/lx/src/{parser,sema,codegen}.rs`、JSON 设计稿 | 12-16 登记：① 动前先跑 tree-sitter corpus，保证 `结构体字段简写` 与 JSON 字面量同时解析，`lx` 编译运行不受影响；② 先补设计稿再实现，模式需绑定变量并区分 Json 类型 |

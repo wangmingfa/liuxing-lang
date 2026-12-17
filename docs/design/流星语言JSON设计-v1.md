@@ -48,7 +48,7 @@ JSON 本身没有整数精度上限，也没有规定小数必须是 IEEE-754 do
 
 - 保留**键出现顺序**：JSON 文本顺序在读取、日志、签名、往返时都有意义；内建 `Map` 迭代序取决于哈希桶，且 `Map` 没有直接保序的 `get` 返回方式——用 `Vec` 反而能同时支持 `get` 返回 `Option<&Json>` 与按序 `stringify`。
 - 重复键：`parse` 原样保留所有键值对（`stringify` 也保留），`Json::get(key)` 按常见解析器习惯**以最后一次出现为准**。
-- 语言现状：`Map<str, Json>` 作为枚举/结构体载荷字段在当前 codegen 下会因 `lx_map_*` typedef 发射顺序缺声明（`struct S { m: Map<str, i64> }` 也触发），且 JSON 往返不依赖哈希表；这一 codegen 缺口另记待认领项。
+- JSON 往返不依赖哈希表——`Map` 的迭代序取决于哈希桶，`stringify` 要保序，`Vec` 是唯一两者都满足的载体。**注**：`Map` 作结构体/枚举字段的 codegen 缺口已在 12-17 修复（`TdItem::Map` 并入 typedef 依赖排序，`lx_map_*` 句柄声明排在用它的 struct 之前，回归见 `tests/core/map_field.lx`），本条不再以「编不过」为由。
 
 `Json::Number(str)` 直接写 `String` 里的原始文本，`Object` / `Array` 由 `Vec` 承载，递归 enum 由 `Vec<Json>` 打破直接自包含，当前编译器可直接编译（`tests/core/json.lx` 覆盖嵌套 `[ {"a":[...]}]`）。
 
