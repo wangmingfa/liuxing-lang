@@ -65,6 +65,35 @@ fn in_loop(n: i64): i64 {
     sum
 }
 
+// match 臂带块：块内循环/分支/局部 defer 仍走函数级单帧，不再每块一个 setjmp
+fn match_blocks(tag: i64): i64 {
+    let mut sum = 0_i64
+    match tag {
+        0 => {
+            let a = P { x: 12_i64 }
+            defer println(a.x)
+            let mut i = 0_i64
+            while i < 2_i64 {
+                let p = P { x: i + 1_i64 }
+                defer println(p.x)
+                sum += p.x
+                i += 1_i64
+            }
+            sum + a.x
+        }
+        _ => {
+            if tag > 0_i64 {
+                let b = P { x: tag + 20_i64 }
+                defer println(b.x)
+                sum += b.x
+            } else {
+                sum += 100_i64
+            }
+            sum
+        }
+    }
+}
+
 // panic 越过函数单帧：内层先展开、再外层、最后交给调用者
 fn crossed(n: i64): i64 {
     {
@@ -85,5 +114,7 @@ fn main() {
     println(early(1_i64))
     println(early(0_i64))
     println(in_loop(5_i64))
+    println(match_blocks(0_i64))
+    println(match_blocks(2_i64))
     println(crossed(1_i64))
 }

@@ -11444,8 +11444,54 @@ static void __N___clear(__N__ *m) {
     }
 
     fn gen_return(&mut self, e: Option<&Expr>, out: &mut String) {
-        if let Some(e) = e {
-            self.mark_moves_in_expr(e);
+        if let Some(expr) = e {
+            if matches!(expr.kind, ExprKind::Match { .. }) && self.drop_ret_label.is_none() {
+                self.mark_moves_in_expr(expr);
+                let r = self.fn_ret.clone();
+                let indent = self.indent();
+                if r == CTy::Unit {
+                    let (stmts, _) = self.gen_match_direct(expr, Some(CTy::Unit), expr.span, None);
+                    let _ = writeln!(out, "{indent}{{");
+                    out.push_str(&stmts);
+                    let _ = writeln!(out, "{indent}}}");
+                    self.gen_return(None, out);
+                } else {
+                    self.block_id += 1;
+                    let tmp = format!("_rm{}", self.block_id);
+                    let (stmts, inf) =
+                        self.gen_match_direct(expr, Some(r.clone()), expr.span, Some(&tmp));
+                    let t = inf.unwrap_or_else(|| r.clone());
+                    let _ = writeln!(out, "{indent}{} {};", t.c_slot(), tmp);
+                    let _ = writeln!(out, "{indent}{{");
+                    out.push_str(&stmts);
+                    let _ = writeln!(out, "{indent}}}");
+                    let synth = Expr {
+                        kind: ExprKind::Path(vec![tmp.clone()]),
+                        span: expr.span,
+                    };
+                    let saved_env = self.env.insert(tmp.clone(), t);
+                    let saved_var = self.var_expr.insert(tmp.clone(), tmp.clone());
+                    self.gen_return(Some(&synth), out);
+                    match saved_env {
+                        Some(old) => {
+                            self.env.insert(tmp.clone(), old);
+                        }
+                        None => {
+                            self.env.remove(&tmp);
+                        }
+                    }
+                    match saved_var {
+                        Some(old) => {
+                            self.var_expr.insert(tmp, old);
+                        }
+                        None => {
+                            self.var_expr.remove(&tmp);
+                        }
+                    }
+                }
+                return;
+            }
+            self.mark_moves_in_expr(expr);
         }
         // §7.3：`drop()` 体内的 `return` 统一跳到出口——函数体顶层（已 hoist）
         // 的清理必须在出口执行，这里只收尾嵌套作用域（跳过形参与函数体两层）
@@ -11844,6 +11890,18 @@ static void __N___clear(__N__ *m) {
     }
 
     fn gen_block_impl(&mut self, b: &Block, tail_is_return: bool) -> String {
+        self.gen_block_impl_ctx(b, tail_is_return, None)
+    }
+
+    /// `value_out = Some((dest, ty))`：块尾表达式求值后赋给 `dest`（match 臂块
+    /// 在直接语句模式下用它代替 `gen_block_value` 的语句表达式包装，好让块内
+    /// 嵌套循环/分支继续走函数级单帧）。
+    fn gen_block_impl_ctx(
+        &mut self,
+        b: &Block,
+        tail_is_return: bool,
+        value_out: Option<(&str, &CTy)>,
+    ) -> String {
         // ③ §9 阶段 4：空帧裁剪。判据只看块的语法形态（见 `block_needs_frame`），
         // 必须**在生成块体之前**定下来：块体里的 `return` / `break` / `continue` / `?`
         // 会在生成途中调 `restore_unwind_to`，它得知道本层到底压没压栈。
@@ -11892,11 +11950,40 @@ static void __N___clear(__N__ *m) {
         }
         let n = b.stmts.len();
         for (i, st) in b.stmts.iter().enumerate() {
-            if tail_is_return && i + 1 == n && self.ret != CTy::Unit {
+            let is_last = i + 1 == n;
+            if is_last {
                 if let StmtKind::Expr { expr, semi: false } = &st.kind {
-                    if !matches!(expr.kind, ExprKind::Block(_)) {
-                        self.gen_return(Some(expr), &mut s);
-                        continue;
+                    if let Some((dest, ty)) = value_out {
+                        match &expr.kind {
+                            ExprKind::Block(inner) => {
+                                let _ = writeln!(s, "{}{{", self.indent());
+                                self.depth += 1;
+                                let inner_code =
+                                    self.gen_block_impl_ctx(inner, false, Some((dest, ty)));
+                                s.push_str(&inner_code);
+                                self.depth -= 1;
+                                let _ = writeln!(s, "{}}}", self.indent());
+                                continue;
+                            }
+                            _ => {
+                                self.mark_moves_in_expr(expr);
+                                let (v, vt) = self.expr_expect(expr, Some(ty.clone()));
+                                let _ = writeln!(
+                                    s,
+                                    "{}{} = {};",
+                                    self.indent(),
+                                    dest,
+                                    coerce(&vt, ty, v)
+                                );
+                                continue;
+                            }
+                        }
+                    }
+                    if tail_is_return && self.ret != CTy::Unit {
+                        if !matches!(expr.kind, ExprKind::Block(_)) {
+                            self.gen_return(Some(expr), &mut s);
+                            continue;
+                        }
                     }
                 }
             }
@@ -12325,7 +12412,32 @@ static void __N___clear(__N__ *m) {
                     return self.gen_stmt_inner(&synth);
                 }
                 let annotated = ty.as_ref().and_then(|t| self.cty_of(t));
-                let (e, inferred) = self.expr_expect(init, annotated.clone());
+                let peek_match = if matches!(init.kind, ExprKind::Match { .. }) {
+                    annotated.clone().or_else(|| self.peek_ty(init))
+                } else {
+                    None
+                };
+                let direct_match = matches!(init.kind, ExprKind::Match { .. })
+                    && !matches!(peek_match, Some(CTy::Unit) | Some(CTy::Array(..)));
+                let mut match_pre = String::new();
+                let (e, inferred) = if direct_match {
+                    self.block_id += 1;
+                    let tmp = format!("_mv{}", self.block_id);
+                    let (stmts, inf) =
+                        self.gen_match_direct(init, annotated.clone(), init.span, Some(&tmp));
+                    if let Some(t) = annotated.clone().or(inf.clone()) {
+                        if t != CTy::Unit && !matches!(t, CTy::Array(..)) {
+                            let _ = writeln!(match_pre, "{}{} {};", self.indent(), t.c_slot(), tmp);
+                            let _ = writeln!(match_pre, "{}{{", self.indent());
+                            match_pre.push_str(&stmts);
+                            let _ = writeln!(match_pre, "{}}}", self.indent());
+                        }
+                    }
+                    (tmp, inf)
+                } else {
+                    self.expr_expect(init, annotated.clone())
+                };
+                s.push_str(&match_pre);
                 let want = annotated.or(inferred);
                 let Some(t) = want else {
                     self.err("LX0251", "代码生成无法推断变量类型", st.span);
@@ -12517,7 +12629,23 @@ static void __N___clear(__N__ *m) {
                 let (l, lt) = self.expr(place);
                 // 赋值的右侧按左侧类型取宽：`v[1] = 18446744073709551615` 字面量
                 // 必须落成 `UINT64_C(...)`，否则在 C 里当有符号字面量报溢出警告
-                let (r, _) = if lt.is_some() {
+                let direct_match = matches!(value.kind, ExprKind::Match { .. })
+                    && matches!(place.kind, ExprKind::Path(_))
+                    && lt
+                        .as_ref()
+                        .is_some_and(|t| *t != CTy::Unit && !matches!(t, CTy::Array(..)));
+                let (r, _) = if direct_match {
+                    let ty = lt.clone().unwrap();
+                    self.block_id += 1;
+                    let tmp = format!("_mv{}", self.block_id);
+                    let (stmts, _) =
+                        self.gen_match_direct(value, Some(ty.clone()), value.span, Some(&tmp));
+                    let _ = writeln!(s, "{}{} {};", self.indent(), ty.c_slot(), tmp);
+                    let _ = writeln!(s, "{}{{", self.indent());
+                    s.push_str(&stmts);
+                    let _ = writeln!(s, "{}}}", self.indent());
+                    (tmp, lt)
+                } else if lt.is_some() {
                     self.expr_expect(value, lt)
                 } else {
                     self.expr(value)
@@ -12577,8 +12705,10 @@ static void __N___clear(__N__ *m) {
                         let _ = writeln!(s, "{}}}", self.indent());
                     }
                     ExprKind::Match { .. } => {
-                        let (c, _) = self.gen_match(expr, None, st.span);
-                        let _ = writeln!(s, "{}{};", self.indent(), c);
+                        let (c, _) = self.gen_match_direct(expr, Some(CTy::Unit), st.span, None);
+                        let _ = writeln!(s, "{}{{", self.indent());
+                        s.push_str(&c);
+                        let _ = writeln!(s, "{}}}", self.indent());
                     }
                     _ => {
                         let (e, t) = self.expr(expr);
@@ -14431,7 +14561,49 @@ static void __N___clear(__N__ *m) {
 
     /// `match` 降级成 `switch (tag)`；作为值使用时借助 GNU 语句表达式
     fn gen_match(&mut self, e: &Expr, expected: Option<CTy>, span: Span) -> (String, Option<CTy>) {
-        self.in_stmt_expr(|cg| cg.gen_match_inner(e, expected, span))
+        self.in_stmt_expr(|cg| cg.gen_match_inner(e, expected, span, false, None))
+    }
+
+    /// 直接语句模式：不在 GNU 语句表达式里生成，调用方把返回的语句放进普通
+    /// 块作用域；块尾赋值给 `dest`（无结果时传 None）。这样臂块/嵌套块都还在
+    /// C 函数体内，继续走函数级单帧 `_lx_fn`，不再每个块一个 `lx_setjmp`。
+    fn gen_match_direct(
+        &mut self,
+        e: &Expr,
+        expected: Option<CTy>,
+        span: Span,
+        dest: Option<&str>,
+    ) -> (String, Option<CTy>) {
+        self.gen_match_inner(e, expected, span, true, dest)
+    }
+
+    /// 生成一个 match 臂体；直接模式下若是块体则按普通块生成并写结果到 `val`，
+    /// 避免 `gen_block_value` 再包一层语句表达式把 region 推高。
+    fn gen_match_arm_body(
+        &mut self,
+        body: &Expr,
+        ret_ty: &Option<CTy>,
+        val: &str,
+        direct: bool,
+    ) -> String {
+        if direct {
+            if let ExprKind::Block(b) = &body.kind {
+                self.mark_moves_in_expr(body);
+                self.depth += 1;
+                let out = match ret_ty {
+                    Some(t) => self.gen_block_impl_ctx(b, false, Some((val, t))),
+                    None => self.gen_block_impl_ctx(b, false, None),
+                };
+                self.depth -= 1;
+                return out;
+            }
+        }
+        self.depth += 1;
+        let (b, bt) = self.expr_expect(body, ret_ty.clone());
+        self.depth -= 1;
+        let out = arm_value(val, &b, &bt, ret_ty);
+        self.mark_moves_in_expr(body);
+        out
     }
 
     fn gen_match_inner(
@@ -14439,6 +14611,8 @@ static void __N___clear(__N__ *m) {
         e: &Expr,
         expected: Option<CTy>,
         span: Span,
+        direct: bool,
+        dest: Option<&str>,
     ) -> (String, Option<CTy>) {
         let ExprKind::Match { scrutinee, arms } = &e.kind else {
             return ("0".into(), None);
@@ -14457,7 +14631,7 @@ static void __N___clear(__N__ *m) {
                 .iter()
                 .any(|a| a.guard.is_some() || Self::pat_forces_chain(&a.pat));
         if need_chain {
-            return self.gen_guarded_match(e, expected, span, s, sty);
+            return self.gen_guarded_match(e, expected, span, s, sty, direct, dest);
         }
         let ename = ename.unwrap();
         let is_ref = matches!(sty, CTy::Ref(..));
@@ -14475,7 +14649,12 @@ static void __N___clear(__N__ *m) {
         let saved_env = self.env.clone();
         let saved_var_expr = self.var_expr.clone();
         let saved_var_cell = self.var_cell.clone();
-        let mut code = String::from("__extension__ ({\n");
+        let val_var = dest.unwrap_or("m_val");
+        let mut code = if direct {
+            String::new()
+        } else {
+            String::from("__extension__ ({\n")
+        };
         let _ = writeln!(
             code,
             "    {} m_scrut = {}{};",
@@ -14484,7 +14663,9 @@ static void __N___clear(__N__ *m) {
             s
         );
         if let Some(t) = &ret_ty {
-            let _ = writeln!(code, "    {} m_val;", t.c());
+            if !direct || dest.is_none() {
+                let _ = writeln!(code, "    {} m_val;", t.c());
+            }
         }
         let _ = writeln!(code, "    switch (m_scrut.tag) {{");
         let variants = self.enums[&ename].variants.clone();
@@ -14521,11 +14702,7 @@ static void __N___clear(__N__ *m) {
                         _ => String::new(),
                     };
                     self.bind_owns = false;
-                    self.depth += 1;
-                    let (b, bt) = self.expr_expect(&arm.body, ret_ty.clone());
-                    self.depth -= 1;
-                    let body = arm_value(&b, &bt, &ret_ty);
-                    self.mark_moves_in_expr(&arm.body);
+                    let body = self.gen_match_arm_body(&arm.body, &ret_ty, val_var, direct);
                     let mut drops = String::new();
                     self.append_cleanups_at(self.cleanups.len() - 1, &mut drops, arm_indent);
                     self.cleanups.pop();
@@ -14600,11 +14777,7 @@ static void __N___clear(__N__ *m) {
                             self.mark_field_moved(root, full);
                         }
                     }
-                    self.depth += 1;
-                    let (b, bt) = self.expr_expect(&arm.body, ret_ty.clone());
-                    self.depth -= 1;
-                    let body = arm_value(&b, &bt, &ret_ty);
-                    self.mark_moves_in_expr(&arm.body);
+                    let body = self.gen_match_arm_body(&arm.body, &ret_ty, val_var, direct);
                     let mut drops = String::new();
                     self.append_cleanups_at(self.cleanups.len() - 1, &mut drops, arm_indent);
                     self.cleanups.pop();
@@ -14651,15 +14824,17 @@ static void __N___clear(__N__ *m) {
             let _ = writeln!(code, "        default: break;");
         }
         let _ = writeln!(code, "    }}");
-        match &ret_ty {
-            Some(_) => {
-                let _ = writeln!(code, "    m_val;");
+        if !direct {
+            match &ret_ty {
+                Some(_) => {
+                    let _ = writeln!(code, "    m_val;");
+                }
+                None => {
+                    let _ = writeln!(code, "    (void)0;");
+                }
             }
-            None => {
-                let _ = writeln!(code, "    (void)0;");
-            }
+            code.push_str("})");
         }
-        code.push_str("})");
         self.env = saved_env;
         self.var_expr = saved_var_expr;
         self.var_cell = saved_var_cell;
@@ -14695,6 +14870,8 @@ static void __N___clear(__N__ *m) {
         span: Span,
         s: String,
         sty: CTy,
+        direct: bool,
+        dest: Option<&str>,
     ) -> (String, Option<CTy>) {
         let ExprKind::Match { scrutinee, arms } = &e.kind else {
             return ("0".into(), None);
@@ -14733,7 +14910,12 @@ static void __N___clear(__N__ *m) {
             return ("0".into(), Some(CTy::I32));
         }
         let is_ref = matches!(sty, CTy::Ref(..));
-        let mut code = String::from("__extension__ ({\n");
+        let val_var = dest.unwrap_or("m_val");
+        let mut code = if direct {
+            String::new()
+        } else {
+            String::from("__extension__ ({\n")
+        };
         let ret_ty = match expected.clone() {
             Some(t) if t != CTy::Unit => Some(t),
             Some(_) => None,
@@ -14769,7 +14951,9 @@ static void __N___clear(__N__ *m) {
             );
         }
         if let Some(t) = &ret_ty {
-            let _ = writeln!(code, "    {} m_val;", t.c());
+            if !direct || dest.is_none() {
+                let _ = writeln!(code, "    {} m_val;", t.c());
+            }
         }
         self.block_id += 1;
         let end_label = format!("m_end_{}", self.block_id);
@@ -14825,11 +15009,7 @@ static void __N___clear(__N__ *m) {
                     let (gx, _gt) = self.expr_expect(g, Some(CTy::Bool));
                     let gx = Self::unparen(&gx).to_string();
                     let _ = writeln!(code, "        if ({gx}) {{");
-                    self.depth += 1;
-                    let (b, bt) = self.expr_expect(&arm.body, ret_ty.clone());
-                    self.depth -= 1;
-                    let body = arm_value(&b, &bt, &ret_ty);
-                    self.mark_moves_in_expr(&arm.body);
+                    let body = self.gen_match_arm_body(&arm.body, &ret_ty, val_var, direct);
                     let drops = self.arm_drops(arm_owns, &own_root, &sty, &bound, "            ");
                     let _ = writeln!(
                         code,
@@ -14843,11 +15023,7 @@ static void __N___clear(__N__ *m) {
                     code.push_str(&drops);
                 }
                 None => {
-                    self.depth += 1;
-                    let (b, bt) = self.expr_expect(&arm.body, ret_ty.clone());
-                    self.depth -= 1;
-                    let body = arm_value(&b, &bt, &ret_ty);
-                    self.mark_moves_in_expr(&arm.body);
+                    let body = self.gen_match_arm_body(&arm.body, &ret_ty, val_var, direct);
                     let drops = self.arm_drops(arm_owns, &own_root, &sty, &bound, "        ");
                     let _ = writeln!(
                         code,
@@ -14874,15 +15050,17 @@ static void __N___clear(__N__ *m) {
             );
         }
         let _ = writeln!(code, "    {}: ;", end_label);
-        match &ret_ty {
-            Some(_) => {
-                let _ = writeln!(code, "    m_val;");
+        if !direct {
+            match &ret_ty {
+                Some(_) => {
+                    let _ = writeln!(code, "    m_val;");
+                }
+                None => {
+                    let _ = writeln!(code, "    (void)0;");
+                }
             }
-            None => {
-                let _ = writeln!(code, "    (void)0;");
-            }
+            code.push_str("})");
         }
-        code.push_str("})");
         self.env = saved_env;
         self.var_expr = saved_var_expr;
         self.var_cell = saved_var_cell;
@@ -20919,9 +21097,9 @@ static void __N___clear(__N__ *m) {
     }
 }
 
-fn arm_value(body: &str, bt: &Option<CTy>, ret_ty: &Option<CTy>) -> String {
+fn arm_value(dest: &str, body: &str, bt: &Option<CTy>, ret_ty: &Option<CTy>) -> String {
     match ret_ty {
-        Some(r) => format!("m_val = {};", coerce(bt, r, body.to_string())),
+        Some(r) => format!("{dest} = {};", coerce(bt, r, body.to_string())),
         None => format!("{};", body),
     }
 }
@@ -22024,7 +22202,11 @@ mod tests {
              }",
         );
         assert!(d.is_empty(), "实际：{d:?}");
-        assert!(c.contains("m_blk"), "块值应走语句表达式");
+        assert!(
+            !c.contains("m_blk"),
+            "match 臂块应直接展开，不再包语句表达式：{c}"
+        );
+        assert!(c.contains("m_scrut"), "应生成 match 分派：{c}");
     }
 
     #[test]
@@ -22637,7 +22819,7 @@ b"""
              }",
         );
         assert!(d.is_empty(), "实际：{d:?}");
-        assert!(c.contains("int32_t m_val"), "let 类型应被推断为 i32：{c}");
+        assert!(c.contains("int32_t _mv"), "let 类型应被推断为 i32：{c}");
         assert!(c.contains("int32_t v_h"), "元素绑定 h：{c}");
     }
 
@@ -22800,7 +22982,14 @@ b"""
              }",
         );
         assert!(d.is_empty(), "实际：{d:?}");
-        assert!(c.contains("m_val;"), "match 作值应产出语句表达式值：{c}");
+        assert!(
+            c.contains("lx_str _mv"),
+            "match 作 let 初值应落到结果临时量：{c}"
+        );
+        assert!(
+            !c.contains("m_val;"),
+            "let 位置的 match 不再走语句表达式：{c}"
+        );
     }
 
     #[test]

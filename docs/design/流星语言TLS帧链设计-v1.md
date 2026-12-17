@@ -697,7 +697,7 @@ fn run_at(fixture: &str, opt: &str) -> (String, i32) { /* CC=<wrapper> lx run */
 
 **本次排除、保持旧形态的地方**（均按「语义等价优先」取舍）：
 
-- 语句表达式（`gen_block_value` / `gen_loop_value` / `gen_if_value` / `gen_match` 包出来的 `__extension__({ … })`）：生成期 `region > 0` 时整个块退回旧形态（自己 `setjmp` + 压链），不赌「`goto` 跳不进 / 跳不出语句表达式」在 clang 各档下可靠。`match` 分支体的旧缺陷（§9.1 已记）照旧未修。
+- 语句表达式（`gen_block_value` / `gen_loop_value` / `gen_if_value` / `gen_match` 包出来的 `__extension__({ … })`）：生成期 `region > 0` 时整个块退回旧形态（自己 `setjmp` + 压链），不赌「`goto` 跳不进 / 跳不出语句表达式」在 clang 各档下可靠。其中求值根位置的 `match` 已在 §9.6 改为直接语句降低、臂块接入函数级单帧；其余语句表达式位置仍保持旧形态。
 - `poll` / 任务体 / 线程体 / `LX_GUARD`：自带降落垫，不动。
 - 上游新加的 `expr catch (e) { … }` 边界：自带 `_lx_c{fid}` 降落垫，登记成 `chained`，不进分派表。
 
@@ -748,6 +748,19 @@ fn run_at(fixture: &str, opt: &str) -> (String, i32) { /* CC=<wrapper> lx run */
 **实测（`unwind_scalar_param.lx`，改前 → 改后）**：`-O0` 输出 `9`（不变）；`-O1`/`-O2` 改前 `4382803866`（指针被优化掉读到垃圾）→ 改后 `9`（三档一致）。`lx_slot_enter(&_lx_fn, sizeof(int64_t))` 进生成 C，`volatile int64_t v_n` 消失。
 
 **断言更新**：`unwind_scalar_frame.rs` 的 `param_still_uses_volatile` 改名 `param_hoisted_to_slot`——断言从「形参带 volatile、不进值槽」翻成「进 `lx_slot_enter` 值槽、映射 `(*v_n)`、不带 volatile」。`check_defer_reads` 的 debug 断言放行 `(*v_` 前缀（值槽指针形态同 `_fr` 一样是静态存储期）。
+
+### 9.6 阶段 5 补口：match 臂带块接入函数级单帧（2026-12-17）
+
+**问题**：`match` 此前作值一律包进 `__extension__ ({ ... })`；语句表达式 `region > 0`，臂块里的 `while`/`if` 块退回块级 `setjmp`，一个带多个臂块的函数会出现多个 `lx_setjmp(`，破坏「每 C 函数 ≤ 1」不变量；`core/json.lx` 的 `stringify_value`/`Json::get` 就是这种写法。
+
+**改法**：
+
+- `gen_match_inner` / `gen_guarded_match` 支持直接语句模式（direct）：不在语句表达式里生成，结果写调用方给定的临时量；
+- `StmtKind::Expr(match)`、`let x = match`（带标注或从分支体推断均可）、`return match`、简单左值 `x = match` 走直接语句模式，调用方把匹配分派放进普通 `{ ... }` 块；
+- direct 模式下臂体为 `ExprKind::Block` 时用 `gen_block_impl_ctx(..., Some((dest, ty)))` 直接展开，块尾表达式赋给结果临时量，不再走 `gen_block_value` 的语句表达式包装；臂块与块内 `while`/`if` 于是都落在 C 函数体内，`region == 0`，统一走函数入口 `_lx_fn` + `_lx_st` 分派表（C 允许从函数入口 goto 到 switch case 块内的清理标签）；
+- 仍处于任意子表达式位置（如 `println(match ...)`）的 `match` 保持语句表达式旧形态，`region > 0` 回退块级帧；臂体为非块的普通表达式也仍走原 `gen_match_arm_body` 表达式路径。
+
+**回归**：`tests/core/unwind_single_frame.lx` 新增 `match_blocks`（臂块内含 `while`、`if`、局部 `defer`）；`crates/lx/tests/tls_single_frame.rs` 新增 `match_arm_blocks_stay_single_frame`，断言该函数仍只有 1 个 `lx_setjmp(_lx_fn.jb)` 且存在 `switch (_lx_st)` 分派表；三档 `-O0/-O1/-O2` 输出逐字节一致。
 
 ## 附录 A：不依赖本设计、建议先单独修的两笔
 

@@ -177,7 +177,7 @@ fn setjmps(c: &str) -> usize {
 fn single_frame_paths_agree_across_opt_levels() {
     check(
         "unwind_single_frame.lx",
-        "4\n2\n7\n3\n2\n50\n2\n1\n1103\n1\n2\n3\n42\n21\n11\n",
+        "4\n2\n7\n3\n2\n50\n2\n1\n1103\n1\n2\n3\n1\n2\n12\n15\n22\n22\n42\n21\n11\n",
         101,
     );
 }
@@ -223,7 +223,24 @@ fn every_c_function_has_at_most_one_setjmp() {
             );
         }
     }
-    assert!(with_pad >= 5, "带帧函数只有 {with_pad} 个，用例没覆盖到");
+    assert!(with_pad >= 6, "带帧函数只有 {with_pad} 个，用例没覆盖到");
+}
+
+/// match 臂带块（块内还有 while/if 与局部 defer）不能退回块级 setjmp：
+/// 整条函数只保留入口函数级帧，臂块通过 `_lx_st` 分派接入。
+#[test]
+fn match_arm_blocks_stay_single_frame() {
+    let c = emit_c("unwind_single_frame.lx");
+    let m = fn_body(&c, "static int64_t lx_match_blocks(int64_t a0) {");
+    assert_eq!(setjmps(m), 1, "match 臂带块产生了多个 lx_setjmp：\n{m}");
+    assert!(
+        m.contains("lx_setjmp(_lx_fn.jb)"),
+        "只应保留入口函数级帧：\n{m}"
+    );
+    assert!(
+        m.contains("switch (_lx_st) {"),
+        "臂块应接入函数级展开分派表：\n{m}"
+    );
 }
 
 /// 分派表接得上：每个 `case N:` 都对得上一个 `_lx_clean_N` 标签

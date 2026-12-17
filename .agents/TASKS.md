@@ -234,6 +234,8 @@
 
 | P3 函数值间接位置调用与泛型函数作值：`h.cb(3)` 字段调用按字段 `fn(...)` 类型检查（sema 方法查找失败回落字段类型，非函数字段仍 `LX0220`）；`v[0](4)` / `pick()(5)` 等间接位置 codegen 先求值到临时 `lx_closure` 再按签名调用（被调用表达式只求值一次）；泛型函数作值 `let f = ident` 支持上下文 `fn(...)` 标注与从调用点实参反推类型实参（sema 回填 let 类型、lower 写合成类型、codegen 单态化包 thunk），推断不出 `LX0252` 且 check/run 同口径。回归 `tests/core/fn_value.lx` / `examples/fn_value.lx` / `crates/lx/tests/fn_value.rs`；教程 06、README、SPEC v0.79 §6.7 同步 | wangmingfa | `fix/fn-value-indirect-call` | 12-17 | `5791b8a` |
 
+| P3 match 臂块接入函数级单帧：`match` 在语句位置/`let` 初值/`return`/简单左值赋值右侧改为 direct 语句模式（结果落临时量），臂体为 Block 时用 `gen_block_impl_ctx` 直接展开并把块尾赋给结果临时量，不再包 `gen_block_value` 语句表达式；臂块及块内 while/if 统一接函数入口 `_lx_fn` + `_lx_st` 分派表，每 C 函数仍 ≤1 个 `lx_setjmp`。任意子表达式位置保持语句表达式回退。回归 `tests/core/unwind_single_frame.lx::match_blocks` + `tls_single_frame.rs::match_arm_blocks_stay_single_frame`；README 与 TLS 帧链设计稿 §9.4/§9.6 同步 | wangmingfa | `fix/match-arm-block-single-frame` | 12-17 | `a10933d` |
+
 ## 怎么用（30 秒版）
 
 1. **开工前**（三条命令，别跳过）：
