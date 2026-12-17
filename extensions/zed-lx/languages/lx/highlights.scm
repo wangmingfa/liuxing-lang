@@ -100,3 +100,19 @@
 [
   "," ";" ":" "::" "." "=>"
 ] @punctuation.delimiter
+
+; XML DSL 模板（xml`...`）：按 XML 语义分别着色——标签名、属性名、属性值、
+; 实体与注释各用一类颜色，和普通变量/字符串区分开（文本内容不捕获，保持默认色）
+(xml_open_tag (xml_tag_name) @tag)
+(xml_close_tag (xml_tag_name) @tag)
+(xml_attribute (xml_attribute_name) @attribute)
+(xml_attribute (xml_attribute_value) @string)
+(xml_comment) @comment
+(xml_entity) @string.special
+(xml_interp) @string.special
+(xml_open_tag "<" @punctuation.bracket)
+(xml_open_tag "/" @punctuation.bracket)
+(xml_open_tag ">" @punctuation.bracket)
+(xml_close_tag "</" @punctuation.bracket)
+(xml_close_tag ">" @punctuation.bracket)
+(xml_attribute "=" @punctuation.delimiter)

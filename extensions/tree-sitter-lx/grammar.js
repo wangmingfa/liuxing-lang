@@ -452,6 +452,7 @@ module.exports = grammar({
       $.template_string,
       $.dedent_string,
       $.prefixed_template_string,
+      $.xml_template,
       $.boolean_literal,
     ),
 
@@ -855,13 +856,82 @@ module.exports = grammar({
       '`',
     )),
 
-    // DSL sigil 前缀模板（`xml`...``）：前缀是标识符且紧跟反引号
+    // DSL sigil 前缀模板（`xml`...`` / `ui`...``）：前缀是标识符且紧跟反引号
     prefixed_template_string: $ => token(seq(
       /[A-Za-z_][A-Za-z0-9_]*/,
       '`',
       repeat(choice(/[^`\\]/, /\\./)),
       '`',
     )),
+
+    // XML DSL 模板（`xml`...``）：按 XML 子集做词法切分（注释 / 标签 / 属性 /
+    // 实体 / 文本），只拆出可着色的节点、不做标签嵌套配对——不合法结构交给编译器
+    // 报 LX0362，这里不产生 ERROR，避免高亮整片失效。
+    // 开头 `xml`+反引号合成一个 token，长度比裸标识符 `xml` 长，避免把普通变量
+    // `xml` 误判成模板，也避免与 prefixed_template_string 的前缀分支打架。
+    xml_template: $ => seq(
+      $._xml_template_head,
+      repeat(choice(
+        $.xml_comment,
+        $.xml_close_tag,
+        $.xml_open_tag,
+        $.xml_entity,
+        $.xml_interp,
+        '&',
+        '$',
+        $.xml_text,
+      )),
+      '`',
+    ),
+
+    _xml_template_head: $ => token(prec(1, seq('xml', '`'))),
+
+    xml_open_tag: $ => seq(
+      '<',
+      field('name', $.xml_tag_name),
+      repeat(choice($.xml_attribute, $.xml_ws)),
+      optional('/'),
+      '>',
+    ),
+
+    xml_close_tag: $ => seq(
+      '</',
+      field('name', $.xml_tag_name),
+      optional($.xml_ws),
+      '>',
+    ),
+
+    xml_attribute: $ => seq(
+      field('name', $.xml_attribute_name),
+      optional($.xml_ws),
+      '=',
+      optional($.xml_ws),
+      field('value', $.xml_attribute_value),
+    ),
+
+    xml_tag_name: $ => /[A-Za-z_][A-Za-z0-9_.:-]*/,
+
+    xml_attribute_name: $ => /[A-Za-z_][A-Za-z0-9_.:-]*/,
+
+    xml_attribute_value: $ => token(choice(
+      seq('"', /([^"`\\]|\\.)*/, '"'),
+      seq("'", /([^'`\\]|\\.)*/, "'"),
+    )),
+
+    // 注释按 XML 规则到第一个 `-->`；中间允许单 `-`（`-` 后必须不是 `-`）
+    xml_comment: $ => token(seq('<!--', /([^-`\\]|-[^-`\\]|\\.)*/, '-->')),
+
+    xml_entity: $ => /&(#x[0-9A-Fa-f]+|#[0-9]+|[A-Za-z][A-Za-z0-9]*);/,
+
+    // 文本：直到 `<`、模板结束反引号、转义符、实体 `&` 或插值 `$` 为止；
+    // `\`` 由 `\\.` 吃掉，不会提前结束模板。
+    xml_text: $ => /([^<`\\&$]|\\.)+/,
+
+    // 模板插值 `${expr}`：整体吃掉，避免表达式里的 `<`、引号被当成标签/属性；
+    // 简单的单层 `{…}` 形状（嵌套多层的剩余 `}` 会退化成普通文本，不影响解析）。
+    xml_interp: $ => token(seq('${', /([^`\\}]|\\.)*/, '}')),
+
+    xml_ws: $ => /[ \t\r\n]+/,
 
     line_comment: $ => token(seq('//', /.*/)),
 

@@ -38,7 +38,7 @@ ln -sfn "$PWD/extensions/vscode-lx" ~/.vscode/extensions/wmf.liuxing-lang-0.0.1
 
 ## 当前能力
 
-- Zed：Tree-sitter 语法高亮、括号匹配、自动缩进、代码大纲
+- Zed：Tree-sitter 语法高亮（含 `xml`...`` XML DSL 模板：标签名/属性名/属性值/注释/实体/插值按 XML 语义着色）、括号匹配、自动缩进、代码大纲
 - VSCode：TextMate 语法高亮、括号/引号配对、注释与缩进规则、25 条 snippet（`fn`/`struct`/`match`/`iter`/`defer` 等）
 - 文件图标：`.lx` 与 `lx.toml` 用项目 logo（`assets/logo.png` 派生的两份小图标）
   - Zed：扩展自带 `Liuxing Icons` 图标主题（`icon_themes/lx-icons.json`），在 `zed: icon theme selector` 里选它即可

@@ -1,0 +1,40 @@
+==================
+xml 模板：标签 / 属性 / 实体 / 注释 / 其他前缀
+==================
+
+fn main() {
+    let doc = xml`<config k="v">hello &amp; world<item/><!-- note --></config>`
+    let ui_tag = ui`<div>${x}</div>`
+}
+
+---
+
+(source_file
+  (function_item
+    name: (identifier)
+    parameters: (parameters)
+    body: (block
+      (let_statement
+        pattern: (pattern
+          (identifier))
+        value: (literal
+          (xml_template
+            (xml_open_tag
+              name: (xml_tag_name)
+              (xml_ws)
+              (xml_attribute
+                name: (xml_attribute_name)
+                value: (xml_attribute_value)))
+            (xml_text)
+            (xml_entity)
+            (xml_text)
+            (xml_open_tag
+              name: (xml_tag_name))
+            (xml_comment)
+            (xml_close_tag
+              name: (xml_tag_name)))))
+      (let_statement
+        pattern: (pattern
+          (identifier))
+        value: (literal
+          (prefixed_template_string))))))

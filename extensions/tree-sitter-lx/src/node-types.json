@@ -3983,6 +3983,10 @@
         {
           "type": "template_string",
           "named": true
+        },
+        {
+          "type": "xml_template",
+          "named": true
         }
       ]
     }
@@ -7015,6 +7019,143 @@
     }
   },
   {
+    "type": "xml_attribute",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "xml_attribute_name",
+            "named": true
+          }
+        ]
+      },
+      "value": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "xml_attribute_value",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "xml_ws",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "xml_attribute_name",
+    "named": true,
+    "fields": {}
+  },
+  {
+    "type": "xml_close_tag",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "xml_tag_name",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": false,
+      "required": false,
+      "types": [
+        {
+          "type": "xml_ws",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "xml_open_tag",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "xml_tag_name",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "xml_attribute",
+          "named": true
+        },
+        {
+          "type": "xml_ws",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "xml_tag_name",
+    "named": true,
+    "fields": {}
+  },
+  {
+    "type": "xml_template",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "xml_close_tag",
+          "named": true
+        },
+        {
+          "type": "xml_comment",
+          "named": true
+        },
+        {
+          "type": "xml_entity",
+          "named": true
+        },
+        {
+          "type": "xml_interp",
+          "named": true
+        },
+        {
+          "type": "xml_open_tag",
+          "named": true
+        },
+        {
+          "type": "xml_text",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "!",
     "named": false
   },
@@ -7024,6 +7165,10 @@
   },
   {
     "type": "#",
+    "named": false
+  },
+  {
+    "type": "$",
     "named": false
   },
   {
@@ -7123,6 +7268,10 @@
     "named": false
   },
   {
+    "type": "</",
+    "named": false
+  },
+  {
     "type": "<<",
     "named": false
   },
@@ -7172,6 +7321,10 @@
   },
   {
     "type": "^",
+    "named": false
+  },
+  {
+    "type": "`",
     "named": false
   },
   {
@@ -7442,6 +7595,30 @@
   },
   {
     "type": "wildcard_pattern",
+    "named": true
+  },
+  {
+    "type": "xml_attribute_value",
+    "named": true
+  },
+  {
+    "type": "xml_comment",
+    "named": true
+  },
+  {
+    "type": "xml_entity",
+    "named": true
+  },
+  {
+    "type": "xml_interp",
+    "named": true
+  },
+  {
+    "type": "xml_text",
+    "named": true
+  },
+  {
+    "type": "xml_ws",
     "named": true
   },
   {
