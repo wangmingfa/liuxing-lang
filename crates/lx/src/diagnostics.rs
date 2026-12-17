@@ -92,9 +92,9 @@ pub fn render(path: &str, src: &str, d: &Diag) -> String {
     )
 }
 
-/// 终端诊断是否上色：stderr 必须是终端，且没被 `NO_COLOR`（非空）或 `TERM=dumb` 关掉。
-/// `cfg!(test)` 时直接关闭，免得单测在交互终端里跑时把 ANSI 转义带进断言字符串。
-pub fn color_enabled() -> bool {
+/// 给定输出流是否允许 ANSI 转义：必须是终端，且没被 `NO_COLOR`（非空）或
+/// `TERM=dumb` 关掉。`cfg!(test)` 时直接关闭，免得单测在交互终端里跑时把转义带进断言。
+pub fn ansi_allowed(is_tty: bool) -> bool {
     if cfg!(test) {
         return false;
     }
@@ -102,10 +102,13 @@ pub fn color_enabled() -> bool {
         .as_deref()
         .and_then(|t| t.to_str())
         .is_none_or(|t| t != "dumb");
+    is_tty && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty()) && term_ok
+}
+
+/// 终端诊断是否上色：stderr 必须是终端。
+pub fn color_enabled() -> bool {
     use std::io::IsTerminal;
-    std::io::stderr().is_terminal()
-        && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
-        && term_ok
+    ansi_allowed(std::io::stderr().is_terminal())
 }
 
 /// 按诊断级别上色：warning 黄色（33），error 红色（31）。

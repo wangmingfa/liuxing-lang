@@ -28,6 +28,7 @@ mod sema;
 mod semver;
 
 use buildcfg::{BuildSpec, Target};
+use std::io::{IsTerminal, Write};
 use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -133,6 +134,8 @@ lx — Liuxing 编译器（流星）
         --list           只列出测试名，不运行（`#[ignore]` 的补注「忽略」）
         --ignored        只跑 `#[ignore]` 的测试（默认跳过它们）
         --update         生成/刷新 `#[snapshot]` 测试的快照文件
+        交互终端（stdout 是 TTY）里实时显示测试进度与 `Test Files / Tests / Duration` 汇总；
+        管道/CI 下仍按文件与测试声明顺序重放输出（`LX_TEST_LIVE=0` 可强制关闭实时进度）
 
   --help, -h      显示本帮助
   --version, -V   显示版本
@@ -143,6 +146,7 @@ lx — Liuxing 编译器（流星）
   LX_TARGET          FFI 目标（os / os-arch，别名 darwin→macos、win32→windows）；低于 --target
   LX_OPT_LEVEL       生成 C 的 cc 优化级别 0/1/2/3/s（默认 1；白名单，乱填回退 1）
   LX_JOBS            多文件检查/文档块/测试并行度（默认 CPU 核数；1 = 串行）
+  LX_TEST_LIVE=0     关闭 `lx test` 终端实时进度，强制使用顺序输出（管道下始终关闭）
   CARGO_TARGET_DIR   指定 Rust 构建产物目录（默认由 CARGO_HOME/config.toml 决定）
   LX_BIN             指定现成的 lx 可执行文件（仅 lx.sh 用）
   LX_PROFILE=release 用 release 构建（仅 lx.sh 用）
@@ -1435,6 +1439,605 @@ where
         .collect()
 }
 
+/// 与 `parallel_map` 同语义（结果按输入下标回填），但每完成一个任务就立刻在主线程
+/// 回调 `on_event(Some((i, &v)))`，等待间隙每 100ms 回调一次 `on_event(None)` 用来刷新
+/// 计时页脚。只有主线程碰回调，所以打印不会和 worker 抢 stdout。
+fn parallel_map_live<T, F, C>(n: usize, jobs: usize, f: F, mut on_event: C) -> Vec<T>
+where
+    T: Send,
+    F: Fn(usize) -> T + Sync,
+    C: FnMut(Option<(usize, &T)>),
+{
+    if n == 0 {
+        return Vec::new();
+    }
+    let jobs = jobs.clamp(1, n);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let (tx, rx) = std::sync::mpsc::channel::<(usize, T)>();
+    let mut slots: Vec<Option<T>> = (0..n).map(|_| None).collect();
+    std::thread::scope(|s| {
+        let f_ref = &f;
+        let next_ref = &next;
+        for _ in 0..jobs {
+            let tx = tx.clone();
+            s.spawn(move || {
+                loop {
+                    let i = next_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if i >= n {
+                        break;
+                    }
+                    let v = f_ref(i);
+                    if tx.send((i, v)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(tx);
+        loop {
+            match rx.recv_timeout(Duration::from_millis(100)) {
+                Ok((i, v)) => {
+                    on_event(Some((i, &v)));
+                    slots[i] = Some(v);
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => on_event(None),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+    });
+    slots
+        .into_iter()
+        .map(|x| x.expect("并行结果缺失"))
+        .collect()
+}
+
+fn fmt_elapsed_short(d: Duration) -> String {
+    let ms = d.as_millis();
+    if ms < 1000 {
+        format!("{ms}ms")
+    } else {
+        format!("{:.2}s", d.as_secs_f64())
+    }
+}
+
+fn fmt_duration_secs(d: Duration) -> String {
+    format!("{:.2}s", d.as_secs_f64())
+}
+
+/// `lx test` 在交互终端里走实时进度报告（vitest 风格）；管道/CI/`--list`/Windows
+/// 继续走原来的顺序重放输出，保证脚本与回归测试看到的 stdout/stderr 逐字节稳定。
+#[cfg(windows)]
+fn live_test_enabled(_list: bool) -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+fn live_test_enabled(list: bool) -> bool {
+    if cfg!(test) || list {
+        return false;
+    }
+    if std::env::var_os("LX_TEST_LIVE")
+        .as_deref()
+        .and_then(|v| v.to_str())
+        == Some("0")
+    {
+        return false;
+    }
+    let term_ok = std::env::var_os("TERM")
+        .as_deref()
+        .and_then(|t| t.to_str())
+        .is_none_or(|t| t != "dumb");
+    use std::io::IsTerminal;
+    std::io::stdout().is_terminal() && term_ok
+}
+
+#[derive(Clone, Copy)]
+enum LivePhase {
+    Preparing,
+    Running,
+}
+
+/// `lx test` 的实时报告器：顶部滚动逐条测试结果，底部用 ANSI 光标控制原地刷新
+/// 「Test Files / Tests / Duration」三行汇总；结束后把最终汇总留在屏幕上。
+struct LiveReporter {
+    out: Box<dyn Write>,
+    err: Box<dyn Write>,
+    started: Instant,
+    color: bool,
+    footer_lines: usize,
+    phase: LivePhase,
+    prep_done: usize,
+    prep_total: usize,
+    /// 以 `Prepared` 的下标为键；`Quiet`/`Failed` 文件没有任务，对应 0。
+    file_paths: Vec<String>,
+    file_tasks: Vec<usize>,
+    file_done: Vec<usize>,
+    file_failed: Vec<bool>,
+    file_start: Vec<Option<Duration>>,
+    file_end: Vec<Option<Duration>>,
+    file_total: usize,
+    files_passed: usize,
+    files_failed: usize,
+    files_failed_prep: usize,
+    total_tests: usize,
+    total_ignored: usize,
+    passed: usize,
+    failed: usize,
+}
+
+impl LiveReporter {
+    fn new(
+        out: Box<dyn Write>,
+        err: Box<dyn Write>,
+        color: bool,
+        started: Instant,
+        prep_total: usize,
+    ) -> Self {
+        LiveReporter {
+            out,
+            err,
+            started,
+            color,
+            footer_lines: 0,
+            phase: LivePhase::Preparing,
+            prep_done: 0,
+            prep_total,
+            file_paths: Vec::new(),
+            file_tasks: Vec::new(),
+            file_done: Vec::new(),
+            file_failed: Vec::new(),
+            file_start: Vec::new(),
+            file_end: Vec::new(),
+            file_total: 0,
+            files_passed: 0,
+            files_failed: 0,
+            files_failed_prep: 0,
+            total_tests: 0,
+            total_ignored: 0,
+            passed: 0,
+            failed: 0,
+        }
+    }
+
+    fn paint(&self, code: &str, s: &str) -> String {
+        if self.color {
+            format!("\x1b[{code}m{s}\x1b[0m")
+        } else {
+            s.to_string()
+        }
+    }
+
+    fn counts_text(&self, passed: usize, failed: usize, ignored: usize, total: usize) -> String {
+        let mut parts = Vec::new();
+        if failed > 0 {
+            parts.push(self.paint("31", &format!("{failed} failed")));
+        }
+        // 有失败且无人通过时不再凑一个 `0 passed`；空跑时保留 `0 passed` 让进度可见。
+        if passed > 0 || (failed == 0 && ignored == 0) {
+            parts.push(self.paint("32", &format!("{passed} passed")));
+        }
+        if ignored > 0 {
+            parts.push(self.paint("33", &format!("{ignored} ignored")));
+        }
+        format!("{} ({total})", parts.join(" | "))
+    }
+
+    fn footer_text(&self) -> Vec<String> {
+        let elapsed = fmt_duration_secs(self.started.elapsed());
+        match self.phase {
+            LivePhase::Preparing => vec![
+                format!(
+                    " Test Files  {}/{} prepared",
+                    self.prep_done, self.prep_total
+                ),
+                format!("   Duration  {elapsed}"),
+            ],
+            LivePhase::Running => vec![
+                format!(
+                    " Test Files  {}",
+                    self.counts_text(self.files_passed, self.files_failed, 0, self.file_total)
+                ),
+                format!(
+                    "      Tests  {}",
+                    self.counts_text(
+                        self.passed,
+                        self.failed,
+                        self.total_ignored,
+                        self.total_tests
+                    )
+                ),
+                format!("   Duration  {elapsed}"),
+            ],
+        }
+    }
+
+    fn clear_footer(&mut self) {
+        if self.footer_lines == 0 {
+            return;
+        }
+        let mut s = String::new();
+        if self.footer_lines > 1 {
+            s.push_str(&format!("\x1b[{}A", self.footer_lines - 1));
+        }
+        s.push_str("\r\x1b[J");
+        let _ = self.out.write_all(s.as_bytes());
+        let _ = self.out.flush();
+        self.footer_lines = 0;
+    }
+
+    fn draw_footer(&mut self) {
+        self.clear_footer();
+        let lines = self.footer_text();
+        let mut s = String::new();
+        for (i, line) in lines.iter().enumerate() {
+            if i > 0 {
+                s.push('\n');
+            }
+            s.push_str("\x1b[2K");
+            s.push_str(line);
+        }
+        let _ = self.out.write_all(s.as_bytes());
+        let _ = self.out.flush();
+        self.footer_lines = lines.len();
+    }
+
+    fn tick(&mut self) {
+        self.draw_footer();
+    }
+
+    fn log_out_text(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.clear_footer();
+        let _ = self.out.write_all(text.as_bytes());
+        let _ = self.out.flush();
+        self.draw_footer();
+    }
+
+    fn log_err_text(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.clear_footer();
+        let _ = self.err.write_all(text.as_bytes());
+        let _ = self.err.flush();
+        self.draw_footer();
+    }
+
+    fn log_lines(&mut self, lines: &[String]) {
+        if lines.is_empty() {
+            return;
+        }
+        self.clear_footer();
+        let mut s = String::new();
+        for line in lines {
+            s.push_str(line);
+            s.push('\n');
+        }
+        let _ = self.out.write_all(s.as_bytes());
+        let _ = self.out.flush();
+        self.draw_footer();
+    }
+
+    fn on_prepared(&mut self, p: &Prepared) {
+        self.prep_done += 1;
+        match p {
+            Prepared::Failed { stdout, stderr, .. } => {
+                self.files_failed_prep += 1;
+                self.log_out_text(stdout);
+                self.log_err_text(stderr);
+            }
+            Prepared::Quiet { stdout, stderr, .. } => {
+                self.log_out_text(stdout);
+                self.log_err_text(stderr);
+            }
+            Prepared::Ready { stderr, .. } => {
+                self.log_err_text(stderr);
+            }
+        }
+        self.draw_footer();
+    }
+
+    fn begin_run(&mut self, prepared: &[Prepared], total_ignored: usize) {
+        let n = prepared.len();
+        self.file_paths = vec![String::new(); n];
+        self.file_tasks = vec![0; n];
+        self.file_done = vec![0; n];
+        self.file_failed = vec![false; n];
+        self.file_start = vec![None; n];
+        self.file_end = vec![None; n];
+        let mut task_total = 0usize;
+        let mut ready_files = 0usize;
+        let mut ignored_only_files = 0usize;
+        for (i, p) in prepared.iter().enumerate() {
+            match p {
+                Prepared::Ready {
+                    path, tests, docs, ..
+                } => {
+                    let count = tests.len() + docs.len();
+                    self.file_paths[i] = path.clone();
+                    self.file_tasks[i] = count;
+                    task_total += count;
+                    if count > 0 {
+                        ready_files += 1;
+                    }
+                }
+                Prepared::Quiet { ignored, .. } if *ignored > 0 => {
+                    ignored_only_files += 1;
+                }
+                _ => {}
+            }
+        }
+        self.total_ignored = total_ignored;
+        self.total_tests = task_total + total_ignored;
+        self.file_total = ready_files + ignored_only_files + self.files_failed_prep;
+        self.files_passed = ignored_only_files;
+        self.files_failed = self.files_failed_prep;
+        self.phase = LivePhase::Running;
+        self.draw_footer();
+    }
+
+    fn on_task(&mut self, file: usize, tr: &TimedOut) {
+        let res = &tr.res;
+        let ok = res.ok;
+        if ok {
+            self.passed += 1;
+        } else {
+            self.failed += 1;
+        }
+        let mut lines: Vec<String> = Vec::new();
+        let first = res.lines.first().map(String::as_str).unwrap_or("");
+        let dur = fmt_elapsed_short(tr.dur);
+        let path = &self.file_paths[file];
+        if ok {
+            let marker = self.paint("32", "✓");
+            let text = if path.is_empty() {
+                format!("  {marker} {first} ({dur})")
+            } else {
+                format!("  {marker} {path} › {first} ({dur})")
+            };
+            lines.push(text);
+        } else {
+            let text = if path.is_empty() {
+                format!("  × {first} ({dur})")
+            } else {
+                format!("  × {path} › {first} ({dur})")
+            };
+            lines.push(self.paint("31", &text));
+            for l in res.lines.iter().skip(1) {
+                lines.push(l.clone());
+            }
+        }
+
+        self.file_done[file] += 1;
+        if !ok {
+            self.file_failed[file] = true;
+        }
+        match self.file_start[file] {
+            Some(s) if s <= tr.start_off => {}
+            _ => self.file_start[file] = Some(tr.start_off),
+        }
+        match self.file_end[file] {
+            Some(e) if e >= tr.end_off => {}
+            _ => self.file_end[file] = Some(tr.end_off),
+        }
+        if self.file_tasks[file] > 0 && self.file_done[file] == self.file_tasks[file] {
+            let bad = self.file_failed[file];
+            if bad {
+                self.files_failed += 1;
+            } else {
+                self.files_passed += 1;
+            }
+            let count = self.file_tasks[file];
+            let unit = if count == 1 { "test" } else { "tests" };
+            let fdur = match (self.file_start[file], self.file_end[file]) {
+                (Some(s), Some(e)) => fmt_elapsed_short(e.saturating_sub(s)),
+                _ => "0ms".to_string(),
+            };
+            let line = if bad {
+                self.paint(
+                    "31",
+                    &format!("× {} ({count} {unit}) {fdur}", self.file_paths[file]),
+                )
+            } else {
+                format!(
+                    "{} {} ({count} {unit}) {fdur}",
+                    self.paint("32", "✓"),
+                    self.file_paths[file]
+                )
+            };
+            lines.push(line);
+        }
+        self.log_lines(&lines);
+    }
+
+    fn finish(&mut self, elapsed: Duration, show_summary: bool) {
+        self.clear_footer();
+        if !show_summary {
+            return;
+        }
+        let files = self.counts_text(self.files_passed, self.files_failed, 0, self.file_total);
+        let tests = self.counts_text(
+            self.passed,
+            self.failed,
+            self.total_ignored,
+            self.total_tests,
+        );
+        let text = format!(
+            " Test Files  {files}\n      Tests  {tests}\n   Duration  {}\n",
+            fmt_duration_secs(elapsed)
+        );
+        let _ = self.out.write_all(text.as_bytes());
+        let _ = self.out.flush();
+    }
+}
+
+/// 阶段 B 的单测结果 + 计时信息（实时报告用）。
+struct TimedOut {
+    res: TestResult,
+    dur: Duration,
+    start_off: Duration,
+    end_off: Duration,
+}
+
+fn test_cmd_live(
+    files: &[String],
+    filter: Option<&str>,
+    ignored_only: bool,
+    jobs: usize,
+    update: bool,
+) -> u8 {
+    let started = Instant::now();
+    let color = diagnostics::ansi_allowed(std::io::stdout().is_terminal());
+    let mut reporter = LiveReporter::new(
+        Box::new(std::io::stdout()),
+        Box::new(std::io::stderr()),
+        color,
+        started,
+        files.len(),
+    );
+    reporter.draw_footer();
+
+    let prepared: Vec<Prepared> = parallel_map_live(
+        files.len(),
+        jobs,
+        |i| prepare_file(&files[i], filter, false, ignored_only, i),
+        |ev| match ev {
+            Some((_i, p)) => reporter.on_prepared(p),
+            None => reporter.tick(),
+        },
+    );
+
+    let mut tasks: Vec<Task> = Vec::new();
+    let mut total_ignored = 0usize;
+    for (fi, p) in prepared.iter().enumerate() {
+        match p {
+            Prepared::Ready {
+                tests,
+                docs,
+                ignored,
+                ..
+            } => {
+                total_ignored += *ignored;
+                tasks.extend((0..tests.len()).map(|ti| Task::Unit { file: fi, test: ti }));
+                tasks.extend((0..docs.len()).map(|di| Task::Doc { file: fi, doc: di }));
+            }
+            Prepared::Quiet { ignored, .. } => {
+                total_ignored += *ignored;
+            }
+            Prepared::Failed { .. } => {}
+        }
+    }
+    reporter.begin_run(&prepared, total_ignored);
+
+    let suite_start = Instant::now();
+    let timed: Vec<TimedOut> = parallel_map_live(
+        tasks.len(),
+        jobs,
+        |k| {
+            let start_off = suite_start.elapsed();
+            let t0 = Instant::now();
+            let res = match &tasks[k] {
+                Task::Unit { file, test } => match &prepared[*file] {
+                    Prepared::Ready {
+                        path,
+                        exe: Some(exe),
+                        tests,
+                        snaps,
+                        ..
+                    } => run_one_test(exe, &tests[*test], snaps, path, update),
+                    _ => unreachable!("Unit 任务只从有测试驱动的文件里生成"),
+                },
+                Task::Doc { file, doc } => match &prepared[*file] {
+                    Prepared::Ready { path, docs, .. } => run_doc_test(&docs[*doc], path, k),
+                    _ => unreachable!("Doc 任务只从 Ready 的文件里生成"),
+                },
+            };
+            let dur = t0.elapsed();
+            TimedOut {
+                res,
+                dur,
+                start_off,
+                end_off: start_off + dur,
+            }
+        },
+        |ev| match ev {
+            Some((k, tr)) => {
+                let file = match &tasks[k] {
+                    Task::Unit { file, .. } | Task::Doc { file, .. } => *file,
+                };
+                reporter.on_task(file, tr);
+            }
+            None => reporter.tick(),
+        },
+    );
+
+    // 收尾：清理临时产物 + `--update` 写快照（与原顺序路径一致）。
+    let mut rc = 0u8;
+    let mut k = 0usize;
+    for p in &prepared {
+        match p {
+            Prepared::Failed {
+                rc: frc, cleanup, ..
+            } => {
+                rc = rc.max(*frc);
+                for f in cleanup {
+                    let _ = std::fs::remove_file(f);
+                }
+            }
+            Prepared::Quiet { .. } => {}
+            Prepared::Ready {
+                tests,
+                docs,
+                snap_path,
+                cleanup,
+                ..
+            } => {
+                let mut snap_entries: Vec<(String, String)> = Vec::new();
+                for t in tests {
+                    let tr = &timed[k];
+                    k += 1;
+                    if let Some(out) = &tr.res.snapshot_out {
+                        snap_entries.push((t.name.clone(), out.clone()));
+                    }
+                }
+                for _ in docs {
+                    k += 1;
+                }
+                for f in cleanup {
+                    let _ = std::fs::remove_file(f);
+                }
+                if !snap_entries.is_empty() {
+                    match write_snapshots(snap_path, &snap_entries) {
+                        Ok(n) => {
+                            let line = format!("已更新 {n} 个快照（{snap_path}）");
+                            reporter.log_lines(&[line]);
+                        }
+                        Err(e) => {
+                            let msg = format!("error: 写入快照文件 `{snap_path}` 失败: {e}\n");
+                            reporter.log_err_text(&msg);
+                            rc = rc.max(1);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if reporter.failed > 0 {
+        rc = rc.max(1);
+    }
+    let ran = reporter.passed + reporter.failed;
+    let show_summary = reporter.files_failed_prep > 0 || ran > 0 || reporter.total_ignored > 0;
+    let elapsed = started.elapsed();
+    reporter.finish(elapsed, show_summary);
+    if !show_summary && rc == 0 && !ignored_only {
+        println!("没有找到任何 `#[test]` 函数");
+    }
+    rc
+}
+
 /// 目录展开成要跑的测试文件（不递归：模块文件由入口自己带进来）。
 ///
 /// 普通目录 = 里面所有 `*.lx`；包目录（有 `lx.toml`）= `lib.lx` / `main.lx` 加
@@ -1550,6 +2153,11 @@ fn test_cmd(args: &[String]) -> u8 {
     let jobs = jobs
         .unwrap_or_else(|| if update { 1 } else { default_jobs() })
         .clamp(1, MAX_JOBS);
+
+    // 交互终端走 vitest 风格的实时进度 + 汇总；管道/CI/--list 保持原来的顺序重放。
+    if live_test_enabled(list) {
+        return test_cmd_live(&files, filter.as_deref(), ignored_only, jobs, update);
+    }
 
     // 阶段 A：每个文件各自「展开 → 检查 → 生成测试驱动 → `cc` 编译」。
     // 一文件一次 `cc`，编译是这一段的主要开销，所以并行从这里开始。
@@ -2444,7 +3052,10 @@ fn collect_tests_in(items: &[ast::Item], path: &mut Vec<String>, out: &mut Vec<T
 
 #[cfg(test)]
 mod tests {
-    use super::{TestInfo, collect_tests, temp_exe_file_name};
+    use super::{
+        Duration, Instant, LivePhase, LiveReporter, Prepared, TestInfo, TestResult, TimedOut,
+        collect_tests, live_test_enabled, temp_exe_file_name,
+    };
 
     #[test]
     fn normal_exit_keeps_its_code() {
@@ -2625,5 +3236,147 @@ mod tests {
     #[test]
     fn temp_exe_name_has_exe_extension_on_windows() {
         assert_eq!(temp_exe_file_name("hello", 42, true), "lx-hello-42.exe");
+    }
+
+    struct VecSink(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
+    impl std::io::Write for VecSink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.borrow_mut().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn live_sink() -> (
+        std::rc::Rc<std::cell::RefCell<Vec<u8>>>,
+        std::rc::Rc<std::cell::RefCell<Vec<u8>>>,
+    ) {
+        (
+            std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
+            std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
+        )
+    }
+
+    fn timed(ok: bool, lines: &[&str], ms: u64) -> TimedOut {
+        TimedOut {
+            res: TestResult {
+                ok,
+                lines: lines.iter().map(|s| s.to_string()).collect(),
+                snapshot_out: None,
+            },
+            dur: Duration::from_millis(ms),
+            start_off: Duration::ZERO,
+            end_off: Duration::from_millis(ms),
+        }
+    }
+
+    #[test]
+    fn live_reporter_streams_results_and_final_summary() {
+        let (out, err) = live_sink();
+        {
+            let mut r = LiveReporter::new(
+                Box::new(VecSink(out.clone())),
+                Box::new(VecSink(err.clone())),
+                false,
+                Instant::now(),
+                1,
+            );
+            let prepared = vec![Prepared::Ready {
+                path: "a.lx".into(),
+                tests: Vec::new(),
+                docs: Vec::new(),
+                exe: None,
+                snaps: std::collections::HashMap::new(),
+                snap_path: String::new(),
+                stderr: String::new(),
+                cleanup: Vec::new(),
+                ignored: 0,
+            }];
+            r.begin_run(&prepared, 0);
+            // begin_run 里按 tests/docs 统计任务数，这里手工改成 2 以驱动文件汇总。
+            r.file_tasks = vec![2];
+            r.file_total = 1;
+            r.total_tests = 2;
+            r.on_task(0, &timed(true, &["test t_one ... ok"], 12));
+            let first = String::from_utf8_lossy(&out.borrow()).to_string();
+            assert!(
+                first.contains("✓ a.lx › test t_one ... ok (12ms)"),
+                "{first}"
+            );
+            assert!(first.contains("Test Files  0 passed (1)"), "{first}");
+            assert!(first.contains("Tests  1 passed (2)"), "{first}");
+
+            r.on_task(0, &timed(true, &["test t_two ... ok"], 5));
+            let second = String::from_utf8_lossy(&out.borrow()).to_string();
+            assert!(
+                second.contains("✓ a.lx › test t_two ... ok (5ms)"),
+                "{second}"
+            );
+            assert!(second.contains("✓ a.lx (2 tests) 12ms"), "{second}");
+            assert!(second.contains("Test Files  1 passed (1)"), "{second}");
+            assert!(second.contains("Tests  2 passed (2)"), "{second}");
+
+            r.finish(Duration::from_millis(30), true);
+        }
+        let text = String::from_utf8_lossy(&out.borrow()).to_string();
+        assert!(text.contains(" Test Files  1 passed (1)\n"), "{text}");
+        assert!(text.contains("      Tests  2 passed (2)\n"), "{text}");
+        assert!(text.contains("   Duration  0.03s\n"), "{text}");
+    }
+
+    #[test]
+    fn live_reporter_failure_details_and_colors() {
+        let (out, err) = live_sink();
+        let mut r = LiveReporter::new(
+            Box::new(VecSink(out.clone())),
+            Box::new(VecSink(err.clone())),
+            true,
+            Instant::now(),
+            1,
+        );
+        r.phase = LivePhase::Running;
+        r.file_paths = vec!["bad.lx".into()];
+        r.file_tasks = vec![1];
+        r.file_done = vec![0];
+        r.file_failed = vec![false];
+        r.file_start = vec![None];
+        r.file_end = vec![None];
+        r.file_total = 1;
+        r.total_tests = 1;
+        r.on_task(
+            0,
+            &timed(
+                false,
+                &["test bad ... FAILED", "    left: 1", "   right: 2"],
+                7,
+            ),
+        );
+        r.finish(Duration::from_millis(9), true);
+        let text = String::from_utf8_lossy(&out.borrow()).to_string();
+        assert!(
+            text.contains("\x1b[31m  × bad.lx › test bad ... FAILED (7ms)\x1b[0m"),
+            "{text}"
+        );
+        assert!(text.contains("    left: 1"), "{text}");
+        assert!(
+            text.contains("\x1b[31m× bad.lx (1 test) 7ms\x1b[0m"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Test Files  \x1b[31m1 failed\x1b[0m (1)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Tests  \x1b[31m1 failed\x1b[0m (1)"),
+            "{text}"
+        );
+        assert!(!text.contains("0 passed"), "{text}");
+    }
+
+    #[test]
+    fn live_test_disabled_for_list() {
+        assert!(!live_test_enabled(true));
     }
 }
