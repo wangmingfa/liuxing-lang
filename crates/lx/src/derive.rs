@@ -1,4 +1,4 @@
-//! `#[derive(Eq, Ord, Display)]` 的声明期展开。
+//! `#[derive(Eq, Ord, Display, Hash, Json)]` 的声明期展开。
 //!
 //! 在解析出口（`lower_struct_methods` / `normalize_lifecycle_methods` 之后）把
 //! 类型上的 derive 属性展开成等价的 `impl` 块（`derived: true`），后续 sema /
@@ -58,6 +58,11 @@ fn expand_items(items: Vec<Item>, diags: &mut Vec<Diag>) -> Vec<Item> {
                                 "Eq" => impls.push(eq_impl_struct(&s)),
                                 "Ord" => impls.push(ord_impl(&s.name)),
                                 "Hash" => impls.push(hash_impl_struct(&s)),
+                                "Json" => {
+                                    if let Some(item) = json_impl_struct(&s, diags) {
+                                        impls.push(item);
+                                    }
+                                }
                                 _ => {}
                             }
                         }
@@ -85,6 +90,11 @@ fn expand_items(items: Vec<Item>, diags: &mut Vec<Diag>) -> Vec<Item> {
                                 "Display" => impls.push(display_impl_enum(&e)),
                                 "Eq" => impls.push(eq_impl_enum(&e)),
                                 "Hash" => impls.push(hash_impl_enum(&e)),
+                                "Json" => {
+                                    if let Some(item) = json_impl_enum(&e, diags) {
+                                        impls.push(item);
+                                    }
+                                }
                                 "Ord" => diags.push(Diag::new(
                                     "LX0249",
                                     format!(
@@ -122,10 +132,10 @@ fn collect_derives(attrs: &[Attr], diags: &mut Vec<Diag>) -> Vec<String> {
     let mut ok = true;
     for a in attrs.iter().filter(|a| a.name == "derive") {
         for arg in &a.args {
-            if !matches!(arg.as_str(), "Eq" | "Ord" | "Display" | "Hash") {
+            if !matches!(arg.as_str(), "Eq" | "Ord" | "Display" | "Hash" | "Json") {
                 diags.push(Diag::new(
                     "LX0310",
-                    format!("未知的派生 trait `{arg}`；目前只支持 `Eq`、`Ord`、`Display`、`Hash`"),
+                    format!("未知的派生 trait `{arg}`；目前只支持 `Eq`、`Ord`、`Display`、`Hash`、`Json`"),
                     a.span,
                 ));
                 ok = false;
@@ -773,4 +783,531 @@ fn enum_eq_expr(e: &EnumDecl) -> Expr {
         },
         span,
     )
+}
+
+// ---------------------------------------------------------------------------
+// Json：JSON 序列化 / 反序列化（v1.4）
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+enum JsonTy {
+    Bool,
+    I8,
+    I16,
+    I32,
+    I64,
+    Isize,
+    U8,
+    U16,
+    U32,
+    U64,
+    Usize,
+    F32,
+    F64,
+    Str,
+    Json,
+    Option(Box<JsonTy>),
+    Vec(Box<JsonTy>),
+    Named(String),
+}
+
+impl JsonTy {
+    fn from_ast(ty: &Type) -> Result<JsonTy, String> {
+        match ty {
+            Type::Path { path, args } => {
+                let last = path.last().map(String::as_str).unwrap_or("");
+                if path.len() == 1 && last == "Option" {
+                    if args.len() == 1 {
+                        return Ok(JsonTy::Option(Box::new(JsonTy::from_ast(&args[0])?)));
+                    }
+                    return Err(format!("`{}` 需要且只能有一个类型实参", ty.render()));
+                }
+                if path.len() == 1 && last == "Vec" {
+                    if args.len() == 1 {
+                        return Ok(JsonTy::Vec(Box::new(JsonTy::from_ast(&args[0])?)));
+                    }
+                    return Err(format!("`{}` 需要且只能有一个类型实参", ty.render()));
+                }
+                if !args.is_empty() {
+                    return Err(format!("泛型类型 `{}` 不受支持", ty.render()));
+                }
+                let full = path.join("::");
+                let rendered = ty.render();
+                Ok(match full.as_str() {
+                    "bool" => JsonTy::Bool,
+                    "i8" => JsonTy::I8,
+                    "i16" => JsonTy::I16,
+                    "i32" => JsonTy::I32,
+                    "i64" => JsonTy::I64,
+                    "isize" => JsonTy::Isize,
+                    "u8" => JsonTy::U8,
+                    "u16" => JsonTy::U16,
+                    "u32" => JsonTy::U32,
+                    "u64" => JsonTy::U64,
+                    "usize" => JsonTy::Usize,
+                    "f32" => JsonTy::F32,
+                    "f64" => JsonTy::F64,
+                    "str" => JsonTy::Str,
+                    "Json" | "core::json::Json" => JsonTy::Json,
+                    "char" | "i128" | "u128" => {
+                        return Err(format!("类型 `{}` 不受 Json 派生支持", ty.render()));
+                    }
+                    _ => JsonTy::Named(rendered),
+                })
+            }
+            _ => Err(format!("`{}` 不受支持", ty.render())),
+        }
+    }
+
+    fn lx_type(&self) -> String {
+        match self {
+            JsonTy::Bool => "bool".to_string(),
+            JsonTy::I8 => "i8".to_string(),
+            JsonTy::I16 => "i16".to_string(),
+            JsonTy::I32 => "i32".to_string(),
+            JsonTy::I64 => "i64".to_string(),
+            JsonTy::Isize => "isize".to_string(),
+            JsonTy::U8 => "u8".to_string(),
+            JsonTy::U16 => "u16".to_string(),
+            JsonTy::U32 => "u32".to_string(),
+            JsonTy::U64 => "u64".to_string(),
+            JsonTy::Usize => "usize".to_string(),
+            JsonTy::F32 => "f32".to_string(),
+            JsonTy::F64 => "f64".to_string(),
+            JsonTy::Str => "str".to_string(),
+            JsonTy::Json => "core::json::Json".to_string(),
+            JsonTy::Option(inner) => format!("Option<{}>", inner.lx_type()),
+            JsonTy::Vec(inner) => format!("Vec<{}>", inner.lx_type()),
+            JsonTy::Named(name) => name.clone(),
+        }
+    }
+
+    fn decode_helper(&self) -> Option<&'static str> {
+        Some(match self {
+            JsonTy::Bool => "decode_bool",
+            JsonTy::I8 => "decode_i8",
+            JsonTy::I16 => "decode_i16",
+            JsonTy::I32 => "decode_i32",
+            JsonTy::I64 => "decode_i64",
+            JsonTy::Isize => "decode_isize",
+            JsonTy::U8 => "decode_u8",
+            JsonTy::U16 => "decode_u16",
+            JsonTy::U32 => "decode_u32",
+            JsonTy::U64 => "decode_u64",
+            JsonTy::Usize => "decode_usize",
+            JsonTy::F32 => "decode_f32",
+            JsonTy::F64 => "decode_f64",
+            JsonTy::Str => "decode_str",
+            _ => return None,
+        })
+    }
+}
+
+struct JsonGen {
+    next: usize,
+}
+
+impl JsonGen {
+    fn new() -> JsonGen {
+        JsonGen { next: 0 }
+    }
+
+    fn fresh(&mut self, base: &str) -> String {
+        let id = self.next;
+        self.next += 1;
+        format!("__lx_{base}_{id}")
+    }
+
+    /// 生成把 `val`（类型 T 的值位置表达式）编码成 `core::json::Json` 的表达式。
+    fn encode(&mut self, ty: &JsonTy, val: &str) -> String {
+        if let Some(inner) = ty_opt(ty) {
+            let b = self.fresh("some");
+            let inner_expr = self.encode(inner, &b);
+            return format!(
+                "match &{val} {{\n    Option::Some({b}) => {inner_expr},\n    Option::None => core::json::Json::Null\n}}"
+            );
+        }
+        if let Some(inner) = ty_vec(ty) {
+            let arr = self.fresh("arr");
+            let i = self.fresh("i");
+            let elem = format!("{val}[{i}]");
+            let push = self.encode(inner, &elem);
+            return format!(
+                "{{\n    let mut {arr}: Vec<core::json::Json> = Vec::new()\n    let mut {i}: usize = 0\n    while {i} < {val}.len() {{\n        {arr}.push({push})\n        {i} = {i} + 1\n    }}\n    core::json::Json::Array({arr})\n}}"
+            );
+        }
+        match ty {
+            JsonTy::Bool => format!("core::json::Json::Bool({val})"),
+            JsonTy::Str => format!("core::json::Json::Str({val})"),
+            JsonTy::I8 | JsonTy::I16 | JsonTy::I32 | JsonTy::I64 | JsonTy::Isize => {
+                format!("core::json::number_i64(({val}) as i64)")
+            }
+            JsonTy::U8 | JsonTy::U16 | JsonTy::U32 | JsonTy::U64 | JsonTy::Usize => {
+                format!("core::json::number_u64(({val}) as u64)")
+            }
+            JsonTy::F32 | JsonTy::F64 => format!("core::json::number_f64(({val}) as f64)"),
+            JsonTy::Json => format!("core::json::clone_json(&{val})"),
+            JsonTy::Named(_) => format!("{val}.to_json()"),
+            JsonTy::Option(_) | JsonTy::Vec(_) => unreachable!(),
+        }
+    }
+
+    /// 生成把 `val`（`&Json` 表达式）解码为 T 的表达式；失败时 `return Err`。
+    fn decode(&mut self, ty: &JsonTy, val: &str, path: &str) -> String {
+        if let Some(inner) = ty_opt(ty) {
+            let inner_expr = self.decode(inner, val, path);
+            return format!(
+                "match {val} {{\n    core::json::Json::Null => Option::None,\n    _ => Option::Some({inner_expr})\n}}"
+            );
+        }
+        if let Some(inner) = ty_vec(ty) {
+            let arr = self.fresh("items");
+            let out = self.fresh("out");
+            let i = self.fresh("i");
+            let ep = self.fresh("ep");
+            let el = self.fresh("el");
+            let elem_val = format!("&{arr}[{i}]");
+            let elem_expr = self.decode(inner, &elem_val, &ep);
+            let inner_ty = inner.lx_type();
+            return format!(
+                "{{\n    match {val} {{\n        core::json::Json::Array({arr}) => {{\n            let mut {out}: Vec<{inner_ty}> = Vec::new()\n            let mut {i}: usize = 0\n            while {i} < {arr}.len() {{\n                let {ep}: str = {path} + \"[\" + to_string({i}) + \"]\"\n                let {el}: {inner_ty} = {elem_expr}\n                {out}.push({el})\n                {i} = {i} + 1\n            }}\n            {out}\n        }},\n        _ => {{ return Result::Err(core::json::decode_error({path}, \"期望数组\")) }}\n    }}\n}}"
+            );
+        }
+        if let JsonTy::Json = ty {
+            return format!("core::json::clone_json({val})");
+        }
+        if let JsonTy::Named(name) = ty {
+            let d = self.fresh("d");
+            let e = self.fresh("e");
+            return format!(
+                "match {name}::from_json_at({val}, {path}) {{\n    Result::Ok({d}) => {d},\n    Result::Err({e}) => {{ return Result::Err({e}) }}\n}}"
+            );
+        }
+        let helper = ty.decode_helper().expect("scalar helper");
+        let d = self.fresh("d");
+        let e = self.fresh("e");
+        format!(
+            "match core::json::{helper}({val}, {path}) {{\n    Result::Ok({d}) => {d},\n    Result::Err({e}) => {{ return Result::Err({e}) }}\n}}"
+        )
+    }
+}
+
+fn ty_opt(ty: &JsonTy) -> Option<&JsonTy> {
+    match ty {
+        JsonTy::Option(inner) => Some(inner),
+        _ => None,
+    }
+}
+
+fn ty_vec(ty: &JsonTy) -> Option<&JsonTy> {
+    match ty {
+        JsonTy::Vec(inner) => Some(inner),
+        _ => None,
+    }
+}
+
+/// 用合成源码生成 `impl T { to_json / from_json / from_json_at }`。
+/// 所有合成 token 的 span 统一指向原类型声明，诊断不会落到虚拟源码上。
+fn json_impl_from_source(
+    name: &str,
+    span: Span,
+    to_json_body: &str,
+    from_json_at_body: &str,
+    diags: &mut Vec<Diag>,
+) -> Option<Item> {
+    let src = format!(
+        "impl {name} {{\n    fn to_json(&self): core::json::Json {{\n{to_json_body}    }}\n    fn from_json(__lx_j: &core::json::Json): Result<{name}, core::json::JsonDecodeError> {{\n        return {name}::from_json_at(__lx_j, \"$\")\n    }}\n    fn from_json_at(__lx_v: &core::json::Json, __lx_path: str): Result<{name}, core::json::JsonDecodeError> {{\n{from_json_at_body}    }}\n}}\n"
+    );
+    let mut toks = crate::lexer::lex(&src, &mut Vec::new());
+    for t in &mut toks {
+        t.span = span;
+    }
+    let mut items = crate::parser::parse_program_no_derive(&toks, diags).items;
+    items.pop()
+}
+
+fn json_impl_struct(s: &StructDecl, diags: &mut Vec<Diag>) -> Option<Item> {
+    let mut fields: Vec<(String, JsonTy)> = Vec::new();
+    let mut ok = true;
+    for f in &s.fields {
+        match JsonTy::from_ast(&f.ty) {
+            Ok(ty) => fields.push((f.name.clone(), ty)),
+            Err(msg) => {
+                diags.push(Diag::new(
+                    "LX0311",
+                    format!(
+                        "`#[derive(Json)]` 不支持字段 `{}.{}` 的类型：{msg}；支持 bool/整数/浮点/str/Json/Option/Vec 及已派生 Json 的具名类型",
+                        s.name, f.name
+                    ),
+                    s.span,
+                ));
+                ok = false;
+            }
+        }
+    }
+    if !ok {
+        return None;
+    }
+    let mut g = JsonGen::new();
+    let mut enc = String::new();
+    enc.push_str("        let mut __lx_pairs: Vec<(str, core::json::Json)> = Vec::new()\n");
+    for (fname, ty) in &fields {
+        let expr = g.encode(ty, &format!("self.{fname}"));
+        let v = g.fresh("val");
+        enc.push_str(&format!(
+            "        let {v}: core::json::Json = {expr}\n        __lx_pairs.push((\"{fname}\", {v}))\n"
+        ));
+    }
+    enc.push_str("        return core::json::Json::Object(__lx_pairs)\n");
+
+    let mut init = String::new();
+    let mut dec = String::new();
+    dec.push_str("        match __lx_v {\n            core::json::Json::Object(_) => {\n");
+    for (fname, ty) in &fields {
+        let p = g.fresh("p");
+        let fv = g.fresh("fv");
+        let field = g.fresh("f");
+        let tyname = ty.lx_type();
+        let expr = g.decode(ty, &fv, &p);
+        let missing = if matches!(ty, JsonTy::Option(_)) {
+            "Option::None".to_string()
+        } else {
+            format!("{{ return Result::Err(core::json::decode_error({p}, \"缺少字段\")) }}")
+        };
+        dec.push_str(&format!(
+            "                let {p}: str = __lx_path + \".{fname}\"\n                let {field}: {tyname} = match __lx_v.get(\"{fname}\") {{\n                    Option::Some({fv}) => {expr},\n                    Option::None => {missing}\n                }}\n"
+        ));
+        init.push_str(&format!("{fname}: {field}, "));
+    }
+    dec.push_str(&format!(
+        "                return Result::Ok({} {{ {init}}})\n            }},\n            _ => {{ return Result::Err(core::json::decode_error(__lx_path, \"期望对象\")) }}\n        }}\n",
+        s.name
+    ));
+    json_impl_from_source(&s.name, s.span, &enc, &dec, diags)
+}
+
+enum JsonVariant {
+    Unit,
+    Tuple(Vec<JsonTy>),
+    Struct(Vec<(String, JsonTy)>),
+}
+
+fn json_impl_enum(e: &EnumDecl, diags: &mut Vec<Diag>) -> Option<Item> {
+    let mut variants: Vec<(String, JsonVariant)> = Vec::new();
+    let mut ok = true;
+    for v in &e.variants {
+        match &v.fields {
+            VariantFields::Unit => variants.push((v.name.clone(), JsonVariant::Unit)),
+            VariantFields::Tuple(ts) => {
+                let mut tys = Vec::new();
+                for (idx, t) in ts.iter().enumerate() {
+                    match JsonTy::from_ast(t) {
+                        Ok(ty) => tys.push(ty),
+                        Err(msg) => {
+                            diags.push(Diag::new(
+                                "LX0311",
+                                format!(
+                                    "`#[derive(Json)]` 不支持变体 `{}::{}` 第 {idx} 个载荷的类型：{msg}；支持 bool/整数/浮点/str/Json/Option/Vec 及已派生 Json 的具名类型",
+                                    e.name, v.name
+                                ),
+                                e.span,
+                            ));
+                            ok = false;
+                        }
+                    }
+                }
+                variants.push((v.name.clone(), JsonVariant::Tuple(tys)));
+            }
+            VariantFields::Struct(fs) => {
+                let mut tys = Vec::new();
+                for f in fs {
+                    match JsonTy::from_ast(&f.ty) {
+                        Ok(ty) => tys.push((f.name.clone(), ty)),
+                        Err(msg) => {
+                            diags.push(Diag::new(
+                                "LX0311",
+                                format!(
+                                    "`#[derive(Json)]` 不支持变体 `{}::{}` 字段 `{}` 的类型：{msg}；支持 bool/整数/浮点/str/Json/Option/Vec 及已派生 Json 的具名类型",
+                                    e.name, v.name, f.name
+                                ),
+                                e.span,
+                            ));
+                            ok = false;
+                        }
+                    }
+                }
+                variants.push((v.name.clone(), JsonVariant::Struct(tys)));
+            }
+        }
+    }
+    if !ok {
+        return None;
+    }
+    let mut g = JsonGen::new();
+    // to_json
+    let mut enc = String::new();
+    enc.push_str("        let __lx_out: core::json::Json = match *self {\n");
+    for (vname, v) in &variants {
+        match v {
+            JsonVariant::Unit => {
+                enc.push_str(&format!(
+                    "            {}::{vname} => core::json::Json::Str(\"{vname}\"),\n",
+                    e.name
+                ));
+            }
+            JsonVariant::Tuple(ts) if ts.is_empty() => {
+                enc.push_str(&format!(
+                    "            {}::{vname}() => core::json::Json::Str(\"{vname}\"),\n",
+                    e.name
+                ));
+            }
+            JsonVariant::Struct(fs) if fs.is_empty() => {
+                enc.push_str(&format!(
+                    "            {}::{vname} {{}} => core::json::Json::Str(\"{vname}\"),\n",
+                    e.name
+                ));
+            }
+            JsonVariant::Tuple(ts) => {
+                let names: Vec<String> = (0..ts.len()).map(|_| g.fresh("p")).collect();
+                let pat = format!("{}::{vname}({})", e.name, names.join(", "));
+                let payload = if ts.len() == 1 {
+                    g.encode(&ts[0], &names[0])
+                } else {
+                    let arr = g.fresh("arr");
+                    let mut body = format!(
+                        "{{\n                let mut {arr}: Vec<core::json::Json> = Vec::new()\n"
+                    );
+                    for (idx, ty) in ts.iter().enumerate() {
+                        let expr = g.encode(ty, &names[idx]);
+                        body.push_str(&format!("                {arr}.push({expr})\n"));
+                    }
+                    body.push_str(&format!(
+                        "                core::json::Json::Array({arr})\n            }}"
+                    ));
+                    body
+                };
+                let outer = g.fresh("pairs");
+                enc.push_str(&format!(
+                    "            {pat} => {{\n                let mut {outer}: Vec<(str, core::json::Json)> = Vec::new()\n                {outer}.push((\"{vname}\", {payload}))\n                core::json::Json::Object({outer})\n            }},\n"
+                ));
+            }
+            JsonVariant::Struct(fs) => {
+                let names: Vec<String> = (0..fs.len()).map(|_| g.fresh("p")).collect();
+                let pat_fields: Vec<String> = fs
+                    .iter()
+                    .zip(&names)
+                    .map(|((fname, _), n)| format!("{fname}: {n}"))
+                    .collect();
+                let pat = format!("{}::{vname} {{ {} }}", e.name, pat_fields.join(", "));
+                let inner = g.fresh("in");
+                let outer = g.fresh("pairs");
+                let mut body = format!(
+                    "{{\n                let mut {inner}: Vec<(str, core::json::Json)> = Vec::new()\n"
+                );
+                for (idx, (fname, ty)) in fs.iter().enumerate() {
+                    let expr = g.encode(ty, &names[idx]);
+                    body.push_str(&format!(
+                        "                {inner}.push((\"{fname}\", {expr}))\n"
+                    ));
+                }
+                body.push_str(&format!(
+                    "                let mut {outer}: Vec<(str, core::json::Json)> = Vec::new()\n                {outer}.push((\"{vname}\", core::json::Json::Object({inner})))\n                core::json::Json::Object({outer})\n            }}"
+                ));
+                enc.push_str(&format!("            {pat} => {body},\n"));
+            }
+        }
+    }
+    enc.push_str("        }\n        return __lx_out\n");
+
+    // from_json_at
+    let mut dec = String::new();
+    dec.push_str("        match __lx_v {\n            core::json::Json::Str(__lx_tag) => {\n                match __lx_tag {\n");
+    for (vname, v) in &variants {
+        let ctor = match v {
+            JsonVariant::Unit => format!("{}::{vname}", e.name),
+            JsonVariant::Tuple(ts) if ts.is_empty() => format!("{}::{vname}()", e.name),
+            JsonVariant::Struct(fs) if fs.is_empty() => format!("{}::{vname} {{}}", e.name),
+            _ => continue,
+        };
+        dec.push_str(&format!(
+            "                    \"{vname}\" => {{ return Result::Ok({ctor}) }},\n"
+        ));
+    }
+    dec.push_str("                    _ => { return Result::Err(core::json::decode_error(__lx_path, \"未知枚举变体\")) }\n                }\n            },\n");
+    dec.push_str("            core::json::Json::Object(__lx_pairs) => {\n                if __lx_pairs.len() != 1 {\n                    return Result::Err(core::json::decode_error(__lx_path, \"期望单键对象\"))\n                }\n                let __lx_pair = &__lx_pairs[0]\n                let __lx_tag: str = __lx_pair.0\n                let __lx_payload: &core::json::Json = &__lx_pair.1\n                match __lx_tag {\n");
+    for (vname, v) in &variants {
+        match v {
+            JsonVariant::Unit => continue,
+            JsonVariant::Tuple(ts) if ts.is_empty() => continue,
+            JsonVariant::Struct(fs) if fs.is_empty() => continue,
+            JsonVariant::Tuple(ts) if ts.len() == 1 => {
+                let p = g.fresh("p");
+                let d = g.fresh("f");
+                let expr = g.decode(&ts[0], "__lx_payload", &p);
+                let tyname = ts[0].lx_type();
+                dec.push_str(&format!(
+                    "                    \"{vname}\" => {{\n                        let {p}: str = __lx_path + \".{vname}\"\n                        let {d}: {tyname} = {expr}\n                        return Result::Ok({}::{vname}({d}))\n                    }},\n",
+                    e.name
+                ));
+            }
+            JsonVariant::Tuple(ts) => {
+                let p = g.fresh("p");
+                let arr = g.fresh("items");
+                let mut lines = format!(
+                    "                    \"{vname}\" => {{\n                        let {p}: str = __lx_path + \".{vname}\"\n                        match __lx_payload {{\n                            core::json::Json::Array({arr}) => {{\n                                if {arr}.len() != {} {{\n                                    return Result::Err(core::json::decode_error({p}, \"期望 {} 个元素的数组\"))\n                                }}\n",
+                    ts.len(),
+                    ts.len()
+                );
+                let mut el_names = Vec::new();
+                for (idx, ty) in ts.iter().enumerate() {
+                    let ep = g.fresh("ep");
+                    let el = g.fresh("el");
+                    let tyname = ty.lx_type();
+                    let expr = g.decode(ty, &format!("&{arr}[{idx}]"), &ep);
+                    lines.push_str(&format!(
+                        "                                let {ep}: str = {p} + \"[{idx}]\"\n                                let {el}: {tyname} = {expr}\n"
+                    ));
+                    el_names.push(el);
+                }
+                lines.push_str(&format!(
+                    "                                return Result::Ok({}::{vname}({}))\n                            }},\n                            _ => {{ return Result::Err(core::json::decode_error({p}, \"期望数组\")) }}\n                        }}\n                    }},\n",
+                    e.name,
+                    el_names.join(", ")
+                ));
+                dec.push_str(&lines);
+            }
+            JsonVariant::Struct(fs) => {
+                let p = g.fresh("p");
+                let mut lines = format!(
+                    "                    \"{vname}\" => {{\n                        let {p}: str = __lx_path + \".{vname}\"\n                        match __lx_payload {{\n                            core::json::Json::Object(_) => {{\n"
+                );
+                let mut init = String::new();
+                for (fname, ty) in fs {
+                    let fp = g.fresh("fp");
+                    let fv = g.fresh("fv");
+                    let field = g.fresh("f");
+                    let tyname = ty.lx_type();
+                    let expr = g.decode(ty, &fv, &fp);
+                    let missing = if matches!(ty, JsonTy::Option(_)) {
+                        "Option::None".to_string()
+                    } else {
+                        format!(
+                            "{{ return Result::Err(core::json::decode_error({fp}, \"缺少字段\")) }}"
+                        )
+                    };
+                    lines.push_str(&format!(
+                        "                                let {fp}: str = {p} + \".{fname}\"\n                                let {field}: {tyname} = match __lx_payload.get(\"{fname}\") {{\n                                    Option::Some({fv}) => {expr},\n                                    Option::None => {missing}\n                                }}\n"
+                    ));
+                    init.push_str(&format!("{fname}: {field}, "));
+                }
+                lines.push_str(&format!(
+                    "                                return Result::Ok({}::{vname} {{ {init}}})\n                            }},\n                            _ => {{ return Result::Err(core::json::decode_error({p}, \"期望对象\")) }}\n                        }}\n                    }},\n",
+                    e.name
+                ));
+                dec.push_str(&lines);
+            }
+        }
+    }
+    dec.push_str("                    _ => { return Result::Err(core::json::decode_error(__lx_path, \"未知枚举变体\")) }\n                }\n            },\n            _ => { return Result::Err(core::json::decode_error(__lx_path, \"期望枚举标记（字符串或单键对象）\")) }\n        }\n");
+    json_impl_from_source(&e.name, e.span, &enc, &dec, diags)
 }

@@ -8,6 +8,13 @@ use crate::diagnostics::{Diag, Span};
 use crate::lexer::{Tok, Token, lex_at};
 
 pub fn parse_program(toks: &[Token], diags: &mut Vec<Diag>) -> Program {
+    let p = parse_program_no_derive(toks, diags);
+    crate::derive::expand(p, diags)
+}
+
+/// 解析但不展开 `#[derive(...)]`；供 `derive::expand` 解析自己生成的合成 impl 源码，
+/// 避免递归展开。
+pub(crate) fn parse_program_no_derive(toks: &[Token], diags: &mut Vec<Diag>) -> Program {
     let mut p = Parser {
         toks,
         pos: 0,
@@ -16,8 +23,7 @@ pub fn parse_program(toks: &[Token], diags: &mut Vec<Diag>) -> Program {
         stop_is_at: None,
     };
     let p = crate::ast::lower_struct_methods(p.program());
-    let p = crate::ast::normalize_lifecycle_methods(p);
-    crate::derive::expand(p, diags)
+    crate::ast::normalize_lifecycle_methods(p)
 }
 
 /// 解析单个表达式片段；模板字符串的 `${ ... }` 用这个入口。
@@ -732,7 +738,7 @@ impl Parser<'_, '_> {
                 if !self.eat(&Tok::LParen) {
                     self.diags.push(Diag::new(
                         "LX0310",
-                        "`#[derive(...)]` 需要括号里的 trait 列表（支持 `Eq`、`Ord`、`Display`）",
+                        "`#[derive(...)]` 需要括号里的 trait 列表（支持 `Eq`、`Ord`、`Display`、`Hash`、`Json`）",
                         span,
                     ));
                     return Err(PErr { span });
@@ -757,7 +763,7 @@ impl Parser<'_, '_> {
                 if args.is_empty() {
                     self.diags.push(Diag::new(
                         "LX0310",
-                        "`#[derive(...)]` 的 trait 列表不能为空；支持 `Eq`、`Ord`、`Display`",
+                        "`#[derive(...)]` 的 trait 列表不能为空；支持 `Eq`、`Ord`、`Display`、`Hash`、`Json`",
                         span,
                     ));
                     return Err(PErr { span });
@@ -862,7 +868,7 @@ impl Parser<'_, '_> {
                     let span = self.span();
                     self.diags.push(Diag::new(
                         "LX0282",
-                        "属性暂不支持参数，目前只支持 `#[test]`、`#[should_panic]`、`#[snapshot]`、`#[ignore]`，以及带参数列表的 `#[derive(Eq, Ord, Display)]`",
+                        "属性暂不支持参数，目前只支持 `#[test]`、`#[should_panic]`、`#[snapshot]`、`#[ignore]`，以及带参数列表的 `#[derive(Eq, Ord, Display, Hash, Json)]`",
                         span,
                     ));
                     return Err(PErr { span });

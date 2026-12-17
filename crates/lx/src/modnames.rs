@@ -335,12 +335,26 @@ impl Renamer {
     }
 
     fn enum_of(&self, base: &[String], segs: &[String]) -> Option<String> {
+        if segs.len() == 1 {
+            if let Some(k) = self.resolve_bare(base, &segs[0]) {
+                if self.enums.contains(&k) {
+                    return Some(k);
+                }
+            }
+        }
         self.candidates(base, segs)
             .into_iter()
             .find(|k| self.enums.contains(k))
     }
 
     fn struct_of(&self, base: &[String], segs: &[String]) -> Option<String> {
+        if segs.len() == 1 {
+            if let Some(k) = self.resolve_bare(base, &segs[0]) {
+                if self.structs.contains(&k) {
+                    return Some(k);
+                }
+            }
+        }
         self.candidates(base, segs)
             .into_iter()
             .find(|k| self.structs.contains(k))
@@ -645,9 +659,20 @@ impl Renamer {
             *path = vec![unique_name(&k), v];
             return;
         }
+        // `T::func` 关联函数：前缀是结构体 / 枚举（模块内或 `@mod::T` / use 导入）
+        if let Some(k) = self.struct_of(base, prefix) {
+            let v = path.last().cloned().unwrap_or_default();
+            *path = vec![unique_name(&k), v];
+            return;
+        }
         // `C::Red` 这种：末段的前缀本身就是包根里的枚举
         let last_prefix = vec![path[path.len() - 2].clone()];
         if let Some(k) = self.enum_of(base, &last_prefix) {
+            let v = path.last().cloned().unwrap_or_default();
+            *path = vec![unique_name(&k), v];
+            return;
+        }
+        if let Some(k) = self.struct_of(base, &last_prefix) {
             let v = path.last().cloned().unwrap_or_default();
             *path = vec![unique_name(&k), v];
         }

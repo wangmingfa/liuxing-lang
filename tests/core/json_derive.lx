@@ -1,0 +1,180 @@
+use core::json::stringify;
+use core::json::parse;
+
+#[derive(Json)]
+struct Point {
+    x: i32,
+    y: i32
+}
+
+#[derive(Json)]
+struct Profile {
+    id: i64,
+    name: str,
+    active: bool,
+    score: f64,
+    big: u64,
+    email: Option<str>,
+    tags: Vec<str>,
+    home: Option<Point>,
+    points: Vec<Point>,
+    extra: core::json::Json
+}
+
+#[derive(Json)]
+enum Shape {
+    Empty,
+    Circle(f64),
+    Rect(i32, i32),
+    Label {
+        text: str,
+        size: Option<i32>
+    }
+}
+
+mod geo {
+    #[derive(Json)]
+    pub struct Pair {
+        pub a: i32,
+        pub b: i32
+    }
+}
+
+mod wrapped {
+    use @geo::Pair;
+
+    #[derive(Json)]
+    pub struct Boxed {
+        pub pair: Pair
+    }
+}
+
+fn show_profile(p: &Profile) {
+    println(p.id)
+    println(p.name)
+    println(p.active)
+    println(p.score)
+    println(p.big)
+    match p.email {
+        Option::Some(e) => println("email:" + e),
+        Option::None => println("email:none")
+    }
+    println(p.tags.len())
+    match p.home {
+        Option::Some(x) => println("home:" + to_string(x.x) + "," + to_string(x.y)),
+        Option::None => println("home:none")
+    }
+    println(p.points.len())
+    println(stringify(&p.extra))
+}
+
+fn main() {
+    let mut tags: Vec<str> = Vec::new()
+    tags.push("a")
+    tags.push("b")
+    let mut points: Vec<Point> = Vec::new()
+    points.push(Point { x: 1, y: 2 })
+    points.push(Point { x: -3, y: 4 })
+    let p = Profile {
+        id: 42,
+        name: "wmf",
+        active: true,
+        score: 1.5,
+        big: 18446744073709551615,
+        email: Option::Some("a@b"),
+        tags: tags,
+        home: Option::Some(Point { x: 7, y: 8 }),
+        points: points,
+        extra: core::json::Json::Str("extra")
+    }
+    let j = p.to_json()
+    let text = stringify(&j)
+    println(text)
+    let back = parse(text).unwrap_or(core::json::Json::Null)
+    match Profile::from_json(&back) {
+        Result::Ok(v) => show_profile(&v),
+        Result::Err(e) => println("ERR:" + e.describe())
+    }
+
+    // 可选字段缺失按 None；未知字段忽略
+    let partial = parse("{\"id\": 1, \"name\": \"lx\", \"active\": false, \"score\": 0, \"big\": 0, \"tags\": [], \"points\": [], \"extra\": null, \"future\": 123}").unwrap_or(core::json::Json::Null)
+    match Profile::from_json(&partial) {
+        Result::Ok(v) => {
+            println(v.id)
+            match v.email {
+                Option::Some(_) => println("email:bad"),
+                Option::None => println("email:none")
+            }
+            match v.home {
+                Option::Some(_) => println("home:bad"),
+                Option::None => println("home:none")
+            }
+        },
+        Result::Err(e) => println("ERR:" + e.describe())
+    }
+
+    let mut shapes: Vec<Shape> = Vec::new()
+    shapes.push(Shape::Empty)
+    shapes.push(Shape::Circle(2.5))
+    shapes.push(Shape::Rect(3, 4))
+    shapes.push(Shape::Label { text: "hi", size: Option::None })
+    shapes.push(Shape::Label { text: "yo", size: Option::Some(7) })
+    let mut i: usize = 0
+    while i < shapes.len() {
+        let sj = shapes[i].to_json()
+        let st = stringify(&sj)
+        println(st)
+        match Shape::from_json(&sj) {
+            Result::Ok(s) => println(stringify(&s.to_json()) == st),
+            Result::Err(e) => println("ENUMERR:" + e.describe())
+        }
+        i = i + 1
+    }
+
+    let pair = @geo::Pair { a: 3, b: 4 }
+    println(stringify(&pair.to_json()))
+    let boxed = @wrapped::Boxed { pair: pair }
+    let bj = boxed.to_json()
+    println(stringify(&bj))
+    match @wrapped::Boxed::from_json(&bj) {
+        Result::Ok(v) => println(v.pair.a + v.pair.b),
+        Result::Err(e) => println("MODERR:" + e.describe())
+    }
+
+    // 错误路径与消息
+    let bad_int = parse("{\"x\": 1.5, \"y\": 2}").unwrap_or(core::json::Json::Null)
+    match Point::from_json(&bad_int) {
+        Result::Ok(_) => println("bad"),
+        Result::Err(e) => println(e.describe())
+    }
+    let missing = parse("{\"x\": 1}").unwrap_or(core::json::Json::Null)
+    match Point::from_json(&missing) {
+        Result::Ok(_) => println("bad"),
+        Result::Err(e) => println(e.describe())
+    }
+    let bad_u64 = parse("{\"id\": 1, \"name\": \"x\", \"active\": true, \"score\": 0, \"big\": -1, \"tags\": [], \"points\": [], \"extra\": null}").unwrap_or(core::json::Json::Null)
+    match Profile::from_json(&bad_u64) {
+        Result::Ok(_) => println("bad"),
+        Result::Err(e) => println(e.describe())
+    }
+    let bad_vec = parse("{\"id\": 1, \"name\": \"x\", \"active\": true, \"score\": 0, \"big\": 1, \"tags\": [\"ok\", 2], \"points\": [], \"extra\": null}").unwrap_or(core::json::Json::Null)
+    match Profile::from_json(&bad_vec) {
+        Result::Ok(_) => println("bad"),
+        Result::Err(e) => println(e.describe())
+    }
+    let bad_enum = parse("{\"Rect\": [1]}").unwrap_or(core::json::Json::Null)
+    match Shape::from_json(&bad_enum) {
+        Result::Ok(_) => println("bad"),
+        Result::Err(e) => println(e.describe())
+    }
+    let bad_tag = parse("\"Nope\"").unwrap_or(core::json::Json::Null)
+    match Shape::from_json(&bad_tag) {
+        Result::Ok(_) => println("bad"),
+        Result::Err(e) => println(e.describe())
+    }
+    let bad_obj = parse("{\"Empty\": 1, \"Circle\": 2}").unwrap_or(core::json::Json::Null)
+    match Shape::from_json(&bad_obj) {
+        Result::Ok(_) => println("bad"),
+        Result::Err(e) => println(e.describe())
+    }
+}

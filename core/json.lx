@@ -35,6 +35,13 @@ pub struct JsonError {
     msg: str
 }
 
+/// `#[derive(Json)]` 反序列化错误：`path` 是 JSON 路径（如 `$.user.tags[2]`），
+/// `msg` 是中文说明；与解析语法错误的 `JsonError` 分开。
+pub struct JsonDecodeError {
+    path: str,
+    msg: str
+}
+
 // 递归下降解析器的可变游标（只在本模块内部使用）
 struct Parser {
     src: str,
@@ -47,6 +54,18 @@ impl JsonError {
     fn describe(&self): str {
         return "偏移 " + to_string(self.offset) + ": " + self.msg
     }
+}
+
+impl JsonDecodeError {
+    /// 便于直接打印/拼接的错误说明：`路径: 消息`
+    fn describe(&self): str {
+        return self.path + ": " + self.msg
+    }
+}
+
+/// 构造一个反序列化错误（供 `#[derive(Json)]` 生成的代码与手写转换调用）。
+pub fn decode_error(path: str, msg: str): JsonDecodeError {
+    return JsonDecodeError { path: path, msg: msg }
 }
 
 impl Json {
@@ -119,6 +138,14 @@ impl Json {
         }
     }
 
+    /// 数字文本解析为 u64；非数字、带负号/小数/指数写法或越界得 None
+    fn as_u64(&self): Option<u64> {
+        match self {
+            Json::Number(_, raw) => json_parse_u64(raw),
+            _ => Option::None
+        }
+    }
+
     /// 数字文本解析为 f64；非数字得 None（溢出成无穷/NaN 由调用方按需判断）
     fn as_f64(&self): Option<f64> {
         match self {
@@ -142,6 +169,11 @@ fn json_object_last(items: &Vec<(str, Json)>, key: str): Option<&Json> {
 
 /// 把 i64 包成 JSON 数字。
 pub fn number_i64(v: i64): Json {
+    return Json::Number(v as f64, to_string(v))
+}
+
+/// 把 u64 包成 JSON 数字（原始文本保存完整无符号值）。
+pub fn number_u64(v: u64): Json {
     return Json::Number(v as f64, to_string(v))
 }
 
@@ -887,4 +919,199 @@ fn json_eq_object(a: &Vec<(str, Json)>, b: &Vec<(str, Json)>): bool {
         i = i + 1
     }
     return true
+}
+
+// ---------------------------------------------------------------------------
+// #[derive(Json)] 辅助：深拷贝与标量反序列化
+// ---------------------------------------------------------------------------
+
+/// 深拷贝一个 JSON 值（用于 `#[derive(Json)]` 的 `Json` 字段与 `&Json` 转换）。
+pub fn clone_json(value: &Json): Json {
+    match value {
+        Json::Null => Json::Null,
+        Json::Bool(b) => Json::Bool(b),
+        Json::Number(n, raw) => Json::Number(n, raw),
+        Json::Str(s) => Json::Str(s),
+        Json::Array(items) => {
+            let mut out: Vec<Json> = Vec::new()
+            let mut i: usize = 0
+            while i < items.len() {
+                out.push(clone_json(&items[i]))
+                i = i + 1
+            }
+            Json::Array(out)
+        },
+        Json::Object(items) => {
+            let mut out: Vec<(str, Json)> = Vec::new()
+            let mut i: usize = 0
+            while i < items.len() {
+                out.push((items[i].0, clone_json(&items[i].1)))
+                i = i + 1
+            }
+            Json::Object(out)
+        }
+    }
+}
+
+/// 解析十进制无符号 64 位整数文本（仅供 u64 反序列化）。
+fn json_parse_u64(raw: str): Option<u64> {
+    let n = raw.len() as i64
+    if n == 0 {
+        return Option::None
+    }
+    let mut i: i64 = 0
+    let mut acc: u64 = 0
+    let max: u64 = 18446744073709551615
+    while i < n {
+        let b = raw[i]
+        if b < b'0' || b > b'9' {
+            return Option::None
+        }
+        let d: u64 = (b - b'0') as u64
+        if acc > (max - d) / 10 {
+            return Option::None
+        }
+        acc = acc * 10 + d
+        i = i + 1
+    }
+    return Option::Some(acc)
+}
+
+/// 反序列化 bool。
+pub fn decode_bool(v: &Json, path: str): Result<bool, JsonDecodeError> {
+    match v {
+        Json::Bool(b) => Result::Ok(b),
+        _ => Result::Err(decode_error(path, "期望布尔值"))
+    }
+}
+
+/// 反序列化 i64（整数文本，拒绝小数/指数写法）。
+pub fn decode_i64(v: &Json, path: str): Result<i64, JsonDecodeError> {
+    match v.as_i64() {
+        Option::Some(n) => Result::Ok(n),
+        Option::None => Result::Err(decode_error(path, "期望整数"))
+    }
+}
+
+/// 反序列化 i8（范围检查）。
+pub fn decode_i8(v: &Json, path: str): Result<i8, JsonDecodeError> {
+    let n: i64 = match decode_i64(v, path) {
+        Result::Ok(n) => n,
+        Result::Err(e) => { return Result::Err(e) }
+    }
+    if n < - 128 || n > 127 {
+        return Result::Err(decode_error(path, "整数超出 i8 范围"))
+    }
+    return Result::Ok(n as i8)
+}
+
+/// 反序列化 i16（范围检查）。
+pub fn decode_i16(v: &Json, path: str): Result<i16, JsonDecodeError> {
+    let n: i64 = match decode_i64(v, path) {
+        Result::Ok(n) => n,
+        Result::Err(e) => { return Result::Err(e) }
+    }
+    if n < - 32768 || n > 32767 {
+        return Result::Err(decode_error(path, "整数超出 i16 范围"))
+    }
+    return Result::Ok(n as i16)
+}
+
+/// 反序列化 i32（范围检查）。
+pub fn decode_i32(v: &Json, path: str): Result<i32, JsonDecodeError> {
+    let n: i64 = match decode_i64(v, path) {
+        Result::Ok(n) => n,
+        Result::Err(e) => { return Result::Err(e) }
+    }
+    if n < - 2147483648 || n > 2147483647 {
+        return Result::Err(decode_error(path, "整数超出 i32 范围"))
+    }
+    return Result::Ok(n as i32)
+}
+
+/// 反序列化 isize（64 位范围检查）。
+pub fn decode_isize(v: &Json, path: str): Result<isize, JsonDecodeError> {
+    let n: i64 = match decode_i64(v, path) {
+        Result::Ok(n) => n,
+        Result::Err(e) => { return Result::Err(e) }
+    }
+    return Result::Ok(n as isize)
+}
+
+/// 反序列化 u64（拒绝负号/小数/指数写法）。
+pub fn decode_u64(v: &Json, path: str): Result<u64, JsonDecodeError> {
+    match v.as_u64() {
+        Option::Some(n) => Result::Ok(n),
+        Option::None => Result::Err(decode_error(path, "期望整数"))
+    }
+}
+
+/// 反序列化 u8（范围检查）。
+pub fn decode_u8(v: &Json, path: str): Result<u8, JsonDecodeError> {
+    let n: u64 = match decode_u64(v, path) {
+        Result::Ok(n) => n,
+        Result::Err(e) => { return Result::Err(e) }
+    }
+    if n > 255 {
+        return Result::Err(decode_error(path, "整数超出 u8 范围"))
+    }
+    return Result::Ok(n as u8)
+}
+
+/// 反序列化 u16（范围检查）。
+pub fn decode_u16(v: &Json, path: str): Result<u16, JsonDecodeError> {
+    let n: u64 = match decode_u64(v, path) {
+        Result::Ok(n) => n,
+        Result::Err(e) => { return Result::Err(e) }
+    }
+    if n > 65535 {
+        return Result::Err(decode_error(path, "整数超出 u16 范围"))
+    }
+    return Result::Ok(n as u16)
+}
+
+/// 反序列化 u32（范围检查）。
+pub fn decode_u32(v: &Json, path: str): Result<u32, JsonDecodeError> {
+    let n: u64 = match decode_u64(v, path) {
+        Result::Ok(n) => n,
+        Result::Err(e) => { return Result::Err(e) }
+    }
+    if n > 4294967295 {
+        return Result::Err(decode_error(path, "整数超出 u32 范围"))
+    }
+    return Result::Ok(n as u32)
+}
+
+/// 反序列化 usize（64 位无符号范围）。
+pub fn decode_usize(v: &Json, path: str): Result<usize, JsonDecodeError> {
+    let n: u64 = match decode_u64(v, path) {
+        Result::Ok(n) => n,
+        Result::Err(e) => { return Result::Err(e) }
+    }
+    return Result::Ok(n as usize)
+}
+
+/// 反序列化 f64。
+pub fn decode_f64(v: &Json, path: str): Result<f64, JsonDecodeError> {
+    match v {
+        Json::Number(n, _) => Result::Ok(n),
+        _ => Result::Err(decode_error(path, "期望浮点数"))
+    }
+}
+
+/// 反序列化 f32。
+pub fn decode_f32(v: &Json, path: str): Result<f32, JsonDecodeError> {
+    let n: f64 = match decode_f64(v, path) {
+        Result::Ok(n) => n,
+        Result::Err(e) => { return Result::Err(e) }
+    }
+    return Result::Ok(n as f32)
+}
+
+/// 反序列化字符串。
+pub fn decode_str(v: &Json, path: str): Result<str, JsonDecodeError> {
+    match v {
+        Json::Str(s) => Result::Ok(s),
+        _ => Result::Err(decode_error(path, "期望字符串"))
+    }
 }

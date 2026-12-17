@@ -8977,6 +8977,37 @@ impl Checker {
         }
         // 泛型 enum 的变体构造：从实参推断类型实参
         if let ExprKind::Path(p) = &callee.kind {
+            // 关联函数调用 `Type::func(...)`：类型路径按当前模块 / use 绑定解析成
+            // 规范键（模块内 `P::f`、导入 `P::f`、`@mod::P::f`），再查方法表。
+            if p.len() >= 2 {
+                let prefix = &p[..p.len() - 1];
+                let mname = &p[p.len() - 1];
+                let mut keys: Vec<String> = Vec::new();
+                if prefix.len() == 1 {
+                    keys.push(prefix[0].clone());
+                    for k in self.keys_for(&prefix[0]) {
+                        if !keys.contains(&k) {
+                            keys.push(k);
+                        }
+                    }
+                } else {
+                    keys.extend(self.path_keys(prefix));
+                }
+                for k in keys {
+                    if let Some(m) = self.methods.get(&(k, mname.clone())).cloned() {
+                        if m.self_kind.is_none() {
+                            return self.assoc_call(
+                                &prefix.join("::"),
+                                mname,
+                                &m,
+                                args,
+                                labels,
+                                callee,
+                            );
+                        }
+                    }
+                }
+            }
             if p.len() == 2 {
                 if let Some(m) = self.methods.get(&(p[0].clone(), p[1].clone())).cloned() {
                     if m.self_kind.is_none() {

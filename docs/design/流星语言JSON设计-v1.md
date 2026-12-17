@@ -270,11 +270,51 @@ fn describe(j: core::json::Json) {
 - 已知边界：`if a && expr is pat` 不提供绑定作用域（按普通表达式脱糖，带绑定报 `LX1010`）；模式内附带绑定但未在 then/guard 使用的变量同样按 `match` 规则检查。
 - 回归：`examples/is_pattern.lx`、`tests/core/is_pattern.lx` 与 `core_std::core_is_pattern_expectation`（正向输出逐行比对 + 独立 `is` 绑定负向 `LX1010`）。
 
+### 6.3 `#[derive(Json)]`（v1.4）
+
+语法：`#[derive(Json)]` 写在非泛型具名字段 `struct` 或非泛型 `enum` 前（与 `Eq`/`Ord`/`Display`/`Hash` 可并列）。声明期展开为固有方法：
+
+- `to_json(&self) -> core::json::Json`
+- `from_json(&core::json::Json) -> Result<T, core::json::JsonDecodeError>`
+- `from_json_at(&core::json::Json, path: str)`：内部递归入口，供嵌套派生类型携带路径前缀（用户通常只调 `from_json`）。
+
+字段映射：
+
+| lx 类型 | JSON 表示 / 解码规则 |
+| --- | --- |
+| `bool` | `Json::Bool`，严格匹配 |
+| `i8`/`i16`/`i32`/`i64`/`isize`、`u8`/`u16`/`u32`/`u64`/`usize` | `Json::Number`，按原始文本解析整数并做目标宽度范围检查；拒绝小数/指数/负号（无符号） |
+| `f32`/`f64` | `Json::Number`，取数值字段 |
+| `str` | `Json::Str` |
+| `Option<T>` | `None` → `null`；`Some(v)` → `v`；字段缺失视为 `None` |
+| `Vec<T>` | `Json::Array`，逐元素递归 |
+| `core::json::Json` | 原样深拷贝 |
+| 其他无实参具名类型 | 必须同样 `#[derive(Json)]`，递归调其 `to_json` / `from_json_at` |
+
+- 结构体：`Json::Object`，键按字段声明顺序；未知字段忽略；非 `Option` 字段缺失报 `"缺少字段"`（路径为字段路径）。
+- 枚举（外部标记，serde 风格）：
+  - 无载荷变体（`Empty`、空元组/空结构体变体）↔ 字符串 `"Empty"`；
+  - 单字段元组变体 `Circle(f64)` ↔ `{"Circle": 2.5}`；
+  - 多字段元组变体 `Rect(i32, i32)` ↔ `{"Rect": [3, 4]}`（数组长度必须精确匹配）；
+  - 结构体变体 `Label { text: str, size: Option<i32> }` ↔ `{"Label": {"text": "...", "size": 7}}`（`Option` 字段缺失按 `None`）。
+  解码对象变体时要求恰好一个键（多于/少于都报错），未知标记报 `"未知枚举变体"`。
+- 错误：新增 `JsonDecodeError { path, msg }`（`describe()` 返回 `路径: 消息`），错误路径形如 `$.user.tags[2]`、`$.Rect`；语法解析错误仍用 `JsonError`，两者分开。核心辅助 `decode_bool`/`decode_i8`/…/`decode_f64`/`decode_u64`/`decode_str`、`number_u64`、`clone_json`、`decode_error` 由 `core::json` 提供。
+- 诊断：泛型类型、元组结构体、`#[derive(Json)]` 不支持字段类型（如 `char`、引用、数组、元组、泛型字段）报 `LX0311`；未知派生名仍 `LX0310`。不支持 `rename`/`default`/`flatten` 等字段属性（v1 无属性支持）。
+- 模块内派生与跨模块使用：类型在 `mod` 内或通过 `use @mod::Type` / `@mod::Type::from_json` 调用时，`modnames` 展平阶段把 `类型::关联函数` 路径与结构体/枚举类型前缀一起改写为规范名，`sema` 同步支持模块/use 视角的关联函数查找（修复模块内派生 JSON 类型无法调用静态解码入口的问题）。
+
+实现位置：
+
+- `crates/lx/src/derive.rs`：`JsonTy` 类型白名单与递归展开；`JsonGen` 生成合成 `impl` 源码（字段/变体编码、递归解码与错误路径）；合成 token 的 span 统一指向原声明。
+- `crates/lx/src/parser.rs`：派生列表加入 `Json`；拆分 `parse_program_no_derive` 供合成源码解析。
+- `crates/lx/src/modnames.rs` / `sema.rs`：`T::func` 关联函数在模块展平与类型检查阶段按模块/use 绑定解析。
+- `core/json.lx`：`JsonDecodeError`、`decode_error`、`number_u64`、`clone_json`、`decode_*` 辅助与 `Json::as_u64`。
+
 ## 7. 验证与后续
 
 - `tests/core/json.lx`：基本类型、空白、顺序、数字原文保真、`as_i64` 越界、`number_i64`/`number_f64`/NaN→null、转义与代理对、对象 `get` 重复键/缺失、`is_null`、错误偏移/消息、深度 128 上限；以及 `at` / `len` / `as_bool` / `as_str`、`eq` 深比较（对象键序、数组顺序、重复键多重集合、数字原文）、`stringify_pretty` 缩进与空容器。
 - `crates/lx/tests/core_std.rs::core_json_parse_stringify_match_expectation`：逐行精确比对上述输出；`core_source_files_check_clean` 自动覆盖 `core/json.lx` 的直接检查零诊断。
 - 文档：教程 `08.collections.md` 的 JSON 小节、`README.md` 的 core 清单、`lx reference` 重生成。
 - `is` 模式表达式：`tests/core/is_pattern.lx` + `core_std::core_is_pattern_expectation`（Json 绑定/守卫/枚举/独立 bool/负向 LX1010），`examples/is_pattern.lx` 演示。
-- 后续可选：流式解析/大文件增量解析、`#[derive(Json)]`（需 trait/derive 代码生成，另立设计）、`examples/deps/json` 改调用 `core::json`。
+- `#[derive(Json)]`：`tests/core/json_derive.lx` + `core_std::core_json_derive_expectation`（结构体/枚举/可选/容器/嵌套/跨模块/错误路径），`crates/lx/tests/derive.rs` 覆盖 `LX0311` 负向（不支持字段/泛型/元组结构体），`examples/json_derive.lx` 演示。
+- 后续可选：流式解析/大文件增量解析（`JsonStream`）、`examples/deps/json` 改调用 `core::json`。
 - JSON 构造字面量：`tests/core/json_literal.lx`（对象/数组/标量/空对象/重复键/转义/数字保真/`&{...}`/调用/返回/字段/枚举载荷/多行尾随逗号）与 `core_json_literal_match_expectation` 精确比对输出，并覆盖 `LX0337`/`LX0338` 负向诊断；`examples/json_literal.lx` 为可直接运行的演示。后续可选：Tree-sitter 语法高亮适配、JSON 模式匹配。

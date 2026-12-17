@@ -18,6 +18,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| P3 JSON 后续增强第二批：`#[derive(Json)]`（struct/enum 序列化/反序列化）+ `JsonStream` 增量解析（feed/finish） | doubao-agent | feat/json-batch2 | 12-17 | `crates/lx/src/derive.rs`、`core/json.lx`、`crates/lx/tests/`、`examples/`、`tests/core/`、docs、README |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 

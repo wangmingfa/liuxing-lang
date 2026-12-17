@@ -418,3 +418,37 @@ fn doc_hides_derived_impls_and_strict_checks_pub_types() {
         "有文档的 Point 不应告警：{stderr}"
     );
 }
+
+#[test]
+fn derive_json_unsupported_field_reports_lx0311() {
+    let stderr = check_diag(
+        "json-bad-field",
+        "#[derive(Json)]\nstruct Bad {\n    ok: i32,\n    ch: char,\n}\nfn main() {}\n",
+    );
+    assert!(stderr.contains("LX0311"), "应报 LX0311：\n{stderr}");
+    assert!(
+        stderr.contains("char"),
+        "错误应指出不支持的类型：\n{stderr}"
+    );
+    assert_one_error(&stderr, "Json 字段类型不支持");
+}
+
+#[test]
+fn derive_json_rejects_generic_and_tuple_struct() {
+    let stderr = check_diag(
+        "json-generic",
+        "#[derive(Json)]\nstruct Boxed<T> {\n    v: T,\n}\nfn main() {}\n",
+    );
+    assert!(
+        stderr.contains("LX0311"),
+        "泛型 struct 应报 LX0311：\n{stderr}"
+    );
+    let stderr = check_diag(
+        "json-tuple",
+        "#[derive(Json)]\nstruct Pair(i32, i32);\nfn main() {}\n",
+    );
+    assert!(
+        stderr.contains("LX0311"),
+        "元组 struct 应报 LX0311：\n{stderr}"
+    );
+}

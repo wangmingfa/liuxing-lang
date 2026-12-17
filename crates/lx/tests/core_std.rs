@@ -2650,3 +2650,53 @@ stmt-empty
     assert!(stderr.contains("LX1010"), "期望 LX1010：\n{stderr}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn core_json_derive_expectation() {
+    let entry = repo_root().join("tests/core/json_derive.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    let want = r##"{"id":42,"name":"wmf","active":true,"score":1.5,"big":18446744073709551615,"email":"a@b","tags":["a","b"],"home":{"x":7,"y":8},"points":[{"x":1,"y":2},{"x":-3,"y":4}],"extra":"extra"}
+42
+wmf
+true
+1.5
+18446744073709551615
+email:a@b
+2
+home:7,8
+2
+"extra"
+1
+email:none
+home:none
+"Empty"
+true
+{"Circle":2.5}
+true
+{"Rect":[3,4]}
+true
+{"Label":{"text":"hi","size":null}}
+true
+{"Label":{"text":"yo","size":7}}
+true
+{"a":3,"b":4}
+{"pair":{"a":3,"b":4}}
+7
+$.x: 期望整数
+$.y: 缺少字段
+$.big: 期望整数
+$.tags[1]: 期望字符串
+$.Rect: 期望 2 个元素的数组
+$: 未知枚举变体
+$: 期望单键对象
+"##;
+    assert_eq!(stdout, want, "json_derive 输出不符");
+}
