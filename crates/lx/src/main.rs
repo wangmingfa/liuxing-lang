@@ -1793,16 +1793,16 @@ impl LiveReporter {
         if ok {
             let marker = self.paint("32", "✓");
             let text = if path.is_empty() {
-                format!("  {marker} {first} ({dur})")
+                format!("{marker} {first} ({dur})")
             } else {
-                format!("  {marker} {path} › {first} ({dur})")
+                format!("{marker} {path} › {first} ({dur})")
             };
             lines.push(text);
         } else {
             let text = if path.is_empty() {
-                format!("  × {first} ({dur})")
+                format!("× {first} ({dur})")
             } else {
-                format!("  × {path} › {first} ({dur})")
+                format!("× {path} › {first} ({dur})")
             };
             lines.push(self.paint("31", &text));
             for l in res.lines.iter().skip(1) {
@@ -3303,7 +3303,7 @@ mod tests {
             r.on_task(0, &timed(true, &["test t_one ... ok"], 12));
             let first = String::from_utf8_lossy(&out.borrow()).to_string();
             assert!(
-                first.contains("✓ a.lx › test t_one ... ok (12ms)"),
+                first.contains("\x1b[J✓ a.lx › test t_one ... ok (12ms)\n"),
                 "{first}"
             );
             assert!(first.contains("Test Files  0 passed (1)"), "{first}");
@@ -3361,7 +3361,7 @@ mod tests {
         r.finish(Duration::from_millis(9), true);
         let text = String::from_utf8_lossy(&out.borrow()).to_string();
         assert!(
-            text.contains("\x1b[31m  × bad.lx › test bad ... FAILED (7ms)\x1b[0m"),
+            text.contains("\x1b[31m× bad.lx › test bad ... FAILED (7ms)\x1b[0m"),
             "{text}"
         );
         assert!(text.contains("    left: 1"), "{text}");
