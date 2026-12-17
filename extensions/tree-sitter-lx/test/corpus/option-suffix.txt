@@ -1,0 +1,88 @@
+==================
+option suffix types
+==================
+
+struct Entry {
+    name: str?,
+    tags: Vec<str?>,
+}
+
+fn find(xs: &Vec<i32>, target: i32): i32? { None }
+
+let p: (i32, str)? = Some((7, "seven"))
+
+let g: (fn(): i32)? = Some(() => 9)
+
+---
+
+(source_file
+  (struct_item
+    (identifier)
+    (field_declaration_list
+      (field_declaration
+        (identifier)
+        (type
+          (primitive_type)))
+      (field_declaration
+        (identifier)
+        (type
+          (named_type
+            (path
+              (identifier))
+            (type_arguments
+              (type
+                (primitive_type))))))))
+  (function_item
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type
+          (reference_type
+            (type
+              (named_type
+                (path
+                  (identifier))
+                (type_arguments
+                  (type
+                    (primitive_type))))))))
+      (parameter
+        (identifier)
+        (type
+          (primitive_type))))
+    (type
+      (primitive_type))
+    (block
+      (expression_statement
+        (path
+          (identifier)))))
+  (global_let
+    (identifier)
+    (type
+      (tuple_type
+        (type
+          (primitive_type))
+        (type
+          (primitive_type))))
+    (call_expression
+      (identifier)
+      (arguments
+        (tuple_expression
+          (literal
+            (number_literal))
+          (literal
+            (string_literal))))))
+  (global_let
+    (identifier)
+    (type
+      (parenthesized_type
+        (type
+          (function_type
+            (type
+              (primitive_type))))))
+    (call_expression
+      (identifier)
+      (arguments
+        (closure_expression
+          (literal
+            (number_literal)))))))

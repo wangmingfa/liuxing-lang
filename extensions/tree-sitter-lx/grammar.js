@@ -53,11 +53,13 @@ module.exports = grammar({
     [$.closure_parameter, $.path],
     [$._pattern_atom, $.path],
     [$.named_type],
+    // type 层 seq(choice, optional('?'))：`&`/tuple 后的 `?` 归属歧义（impl &(a, b)?）
+    [$.type],
   ],
 
   rules: {
     // 顶层除项之外也接受裸语句：文档片段块（`n += 1`）、速查表、粘贴半截代码都不至于整片变 ERROR。
-    source_file: $ => repeat(choice($._nl, $._item, $._statement)),
+    source_file: $ => repeat(choice($._nl, $.attribute, $._item, $._statement)),
 
     _nl: $ => /\n+/,
 
@@ -71,6 +73,7 @@ module.exports = grammar({
       $.global_let,
       $.mod_decl,
       $.use_decl,
+      $.type_alias,
     ),
 
     // -----------------------------------------------------------------
@@ -78,18 +81,24 @@ module.exports = grammar({
     // -----------------------------------------------------------------
 
     function_item: $ => seq(
-      optional('pub'),
+      optional($._visibility),
+      optional(choice('async', 'blocking', 'extern')),
       'fn',
       field('name', $.identifier),
       optional($.type_parameters),
       field('parameters', $.parameters),
       optional(seq(':', field('return_type', $.type))),
-      field('body', $.block),
+      // extern fn 声明是 `;` 结尾（无块）：`extern fn c_abs(x: i32): i32;`
+      field('body', choice($.block, ';')),
+      optional(';'),
     ),
 
     parameters: $ => seq(
       '(',
       commaSepNl($, choice($.self_parameter, $.parameter)),
+      optional(','),
+      // 变参：`fn apply_var(n: i32, ...)`——`...` 单独或跟在参数后
+      optional('...'),
       ')',
     ),
 
@@ -125,12 +134,13 @@ module.exports = grammar({
     ),
 
     struct_item: $ => seq(
-      optional('pub'),
+      optional($._visibility),
       optional('copy'),
       'struct',
       field('name', $.identifier),
       optional($.type_parameters),
       choice($.field_declaration_list, $.tuple_field_declaration_list),
+      optional(';'),
     ),
 
     field_declaration_list: $ => seq(
@@ -153,7 +163,7 @@ module.exports = grammar({
     ),
 
     enum_item: $ => seq(
-      optional('pub'),
+      optional($._visibility),
       optional('copy'),
       'enum',
       field('name', $.identifier),
@@ -161,6 +171,7 @@ module.exports = grammar({
       '{',
       commaSepNl($, $.enum_variant),
       '}',
+      optional(';'),
     ),
 
     enum_variant: $ => seq(
@@ -169,12 +180,21 @@ module.exports = grammar({
     ),
 
     trait_item: $ => seq(
-      optional('pub'),
+      optional($._visibility),
       'trait',
       field('name', $.identifier),
       '{',
-      repeat(choice($._nl, $.function_signature)),
+      repeat(choice($._nl, $.function_signature, $.function_item, $.trait_assoc_type)),
       '}',
+    ),
+
+    // trait 体内关联类型：`type Item: Copy` / `type Item = i32`
+    trait_assoc_type: $ => seq(
+      'type',
+      field('name', $.identifier),
+      optional(seq(':', $.trait_bound)),
+      optional(seq('=', field('default', $.type))),
+      optional(';'),
     ),
 
     function_signature: $ => seq(
@@ -186,15 +206,16 @@ module.exports = grammar({
 
     impl_item: $ => seq(
       'impl',
+      optional($.type_parameters),
       field('type', $.type),
       optional(seq('for', field('trait', $.type))),
       '{',
-      repeat(choice($._nl, $.function_item)),
+      repeat(choice($._nl, $.function_item, $.trait_assoc_type)),
       '}',
     ),
 
     const_item: $ => seq(
-      optional('pub'),
+      optional($._visibility),
       'const',
       field('name', $.identifier),
       ':',
@@ -206,19 +227,31 @@ module.exports = grammar({
 
     // 顶层 `let` 优先按 global_let 解析（下面 source_file 也允许裸语句，两者前缀重叠）。
     global_let: $ => prec(1, seq(
-      optional('pub'),
+      optional($._visibility),
       'let',
       optional('mut'),
       field('name', $.identifier),
       optional(seq(':', $.type)),
       '=',
-      choice($._expression, $.block),
+      choice($._expression, $.json_object, $.block),
+      optional(';'),
+    )),
+
+    // `type Name = T;` 类型别名 与 `extern type Name;` 不透明类型
+    // （extern 形态可带泛型参数 `extern type Handle<T>;`，无 `=`）
+    type_alias: $ => prec(1, seq(
+      optional($._visibility),
+      optional('extern'),
+      'type',
+      field('name', $.identifier),
+      optional($.type_parameters),
+      optional(seq('=', field('type', $.type))),
       optional(';'),
     )),
 
     // `mod foo;` / `mod foo { ... }`：与 crates/lx/src/parser.rs 的 mod_decl 一致
     mod_decl: $ => seq(
-      optional('pub'),
+      optional($._visibility),
       'mod',
       field('name', $.identifier),
       choice(
@@ -229,7 +262,7 @@ module.exports = grammar({
 
     // `use crate::a::b;` / `use a::b as c`：与 parser.rs 的 use_decl 一致
     use_decl: $ => seq(
-      optional('pub'),
+      optional($._visibility),
       'use',
       field('path', $.path),
       optional(seq('as', field('alias', $.identifier))),
@@ -266,7 +299,7 @@ module.exports = grammar({
       field('pattern', $.pattern),
       optional(seq(':', $.type)),
       '=',
-      field('value', choice($._expression, $.block)),
+      field('value', choice($._expression, $.json_object, $.block)),
       optional(';'),
     ),
 
@@ -340,6 +373,8 @@ module.exports = grammar({
       optional(choice(
         '..',
         seq(commaSep1($.pattern), optional(seq(',', '..'))),
+        // `[.., t]`：头部省略 + 尾部绑定
+        seq('..', ',', commaSep1($.pattern)),
       )),
       ']',
     ),
@@ -348,7 +383,7 @@ module.exports = grammar({
     struct_pattern: $ => seq(
       field('path', $.path),
       '{',
-      commaSepNl($, choice($.struct_pattern_field, '..')),
+      commaSepNl($, choice($.struct_pattern_field, '..', $.struct_update)),
       '}',
     ),
 
@@ -373,8 +408,11 @@ module.exports = grammar({
       $.unary_expression,
       $.cast_expression,
       $.call_expression,
+      $.block_call_expression,
       $.method_call_expression,
       $.try_expression,
+      $.await_expression,
+      $.spawn_expression,
       $.or_expression,
       $.catch_expression,
       $.field_expression,
@@ -390,6 +428,7 @@ module.exports = grammar({
       $.parenthesized_expression,
       $.path,
       $.self,
+      $.unit_expression,
       $.literal,
     ),
 
@@ -397,12 +436,16 @@ module.exports = grammar({
       $.number_literal,
       $.string_literal,
       $.char_literal,
+      $.byte_char_literal,
       $.template_string,
       $.dedent_string,
       $.boolean_literal,
     ),
 
     boolean_literal: $ => choice('true', 'false'),
+
+    // `()`：unit 值（`Result::Ok(())` 的空实参）
+    unit_expression: $ => seq('(', ')'),
 
     parenthesized_expression: $ => seq('(', $._expression, ')'),
 
@@ -455,6 +498,18 @@ module.exports = grammar({
       field('arguments', $.arguments),
     )),
 
+    // 无括号块实参：`spawn_thread { … }`、`task_group { … }`（并发原语，
+    // 块直接当调用参数；与语句层的 `{ let … }` 块靠 conflict + prec 区分）
+    // function 只收并发原语名（`spawn_thread`/`task_group`/`spawn_blocking` 等），
+    // 不收任意 identifier——否则 `while xs { … }` 的 cond 会被抢成块调用
+    block_call_expression: $ => prec(PREC.call + 1, seq(
+      field('function', choice(
+        'spawn', 'spawn_thread', 'spawn_blocking',
+        'task_group', 'blocking',
+      )),
+      field('body', $.block),
+    )),
+
     method_call_expression: $ => prec(PREC.index + 1, seq(
       field('receiver', $._expression),
       '.',
@@ -465,6 +520,18 @@ module.exports = grammar({
     try_expression: $ => prec.left(PREC.call, seq(
       field('value', $._expression),
       '?',
+    )),
+
+    // `expr.await`：async 链尾取任务结果（与 try 同样绑住前面整个表达式）
+    await_expression: $ => prec.left(PREC.call, seq(
+      field('value', $._expression),
+      '.await',
+    )),
+
+    // `spawn expr` / `spawn_blocking expr`：无括号调用（任务体直接跟表达式）
+    spawn_expression: $ => prec.left(PREC.call, seq(
+      field('function', choice('spawn', 'spawn_blocking')),
+      field('value', $._expression),
     )),
 
     // `expr or { … }`：值通道就地兜底（错误路径设计稿 §6）。后缀关键字
@@ -508,6 +575,7 @@ module.exports = grammar({
       commaSepNl($, choice($.labelled_argument, $._expression)),
       ')',
     ),
+
 
     // 命名实参：`label = expr`；`label~` 是 `label = label` 的简写
     labelled_argument: $ => seq(
@@ -559,9 +627,24 @@ module.exports = grammar({
     struct_literal: $ => prec(-1, seq(
       field('name', $.path),
       '{',
-      commaSepNl($, $.struct_field_initializer),
+      commaSepNl($, choice($.struct_field_initializer, $.struct_update)),
       '}',
     )),
+
+    // JSON 对象字面量：`{ "key": value, ... }`（类型注解是 Json 时的裸对象，
+    // 无类型前缀；与块语句的 `{ … }` 靠「首字段是字符串键」区分）
+    json_object: $ => prec(1, seq(
+      '{',
+      commaSepNl($, $.json_field),
+      '}',
+    )),
+
+    json_field: $ => seq(
+      field('name', $.string_literal),
+      ':',
+      // 值可以是嵌套 JSON 对象（`"nested": { … }`）或任意表达式
+      field('value', choice($._expression, $.json_object)),
+    ),
 
     // `Rect { w: 1 }` 与简写 `Rect { w, h }`（字段名同名变量）都合法。
     struct_field_initializer: $ => choice(
@@ -570,8 +653,17 @@ module.exports = grammar({
         ':',
         field('value', $._expression),
       ),
+      // JSON 对象字面量：字符串键 `"name": value`
+      seq(
+        field('name', $.string_literal),
+        ':',
+        field('value', $._expression),
+      ),
       field('name', $.identifier),
     ),
+
+    // `Type { field: v, ..base }`：函数式更新，其余字段从 base 搬移
+    struct_update: $ => seq('..', $._expression),
 
     array_literal: $ => seq(
       '[',
@@ -584,7 +676,9 @@ module.exports = grammar({
 
     self: $ => 'self',
 
+    // `@` 开头的模块路径（`@a::f()`、`@shape::poly::name()`、`@core::json::Json`）
     path: $ => seq(
+      optional('@'),
       $.identifier,
       repeat(seq('::', $.identifier)),
     ),
@@ -593,19 +687,26 @@ module.exports = grammar({
     // 类型
     // -----------------------------------------------------------------
 
-    type: $ => choice(
-      $.primitive_type,
-      $.named_type,
-      $.reference_type,
-      $.array_type,
-      $.slice_type,
-      $.function_type,
-      $.unit_type,
-      $.tuple_type,
+    type: $ => seq(
+      choice(
+        $.primitive_type,
+        $.named_type,
+        $.reference_type,
+        $.array_type,
+        $.slice_type,
+        $.function_type,
+        $.unit_type,
+        $.tuple_type,
+        // 括号包裹的单类型：`(fn(): i32)?`、`(i32)`（非元组的圆括号类型）
+        $.parenthesized_type,
+      ),
+      // `T?` 后缀统一在 type 层收（T 可以是任意类型形态）
+      optional('?'),
     ),
 
     // 元组类型 `(i32, str)`；`()` 由 unit_type 负责。
     tuple_type: $ => prec(1, seq('(', $._type_list, ')')),
+
 
     _type_list: $ => seq($.type, seq(',', $.type), repeat(seq(',', $.type)), optional(',')),
 
@@ -648,9 +749,39 @@ module.exports = grammar({
 
     unit_type: $ => seq('(', ')'),
 
+    parenthesized_type: $ => seq('(', $.type, ')'),
+
     // -----------------------------------------------------------------
     // 词法
     // -----------------------------------------------------------------
+
+    // `pub` / `pub(all)` / `pub(crate)` 可见性（隐藏规则：不产生节点，
+    // 保持旧语料与既有高亮查询对裸 `pub` 的兼容）
+    _visibility: $ => choice(
+      'pub',
+      seq('pub', '(', choice('all', 'crate'), ')'),
+    ),
+
+    // `#[test]` / `#[derive(Eq, Ord)]` / `#[ffi(symbol = "abs")]`：
+    // 独立成项（见 source_file）：repeat 到 `]` 停，不会贪婪吞掉属性后面
+    // 的 `fn`/参数名；内容按 token 化收，不建子树
+    attribute: $ => seq(
+      '#',
+      '[',
+      repeat(choice(
+        $.identifier,
+        $.string_literal,
+        $.number_literal,
+        '=',
+        ',',
+        '(',
+        ')',
+        // 数组值：`borrow = ["items"]`（array_literal 收完整数组，
+        // 结束 `]` 留给字面量）
+        seq('=', $.array_literal),
+      )),
+      ']',
+    ),
 
     identifier: $ => /[A-Za-z_][A-Za-z0-9_]*/,
 
@@ -677,6 +808,14 @@ module.exports = grammar({
     )),
 
     char_literal: $ => token(seq(
+      "'",
+      repeat1(choice(/[^'\\]/, /\\./)),
+      "'",
+    )),
+
+    // 字节字符 `b'a'`
+    byte_char_literal: $ => token(seq(
+      'b',
       "'",
       repeat1(choice(/[^'\\]/, /\\./)),
       "'",

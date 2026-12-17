@@ -82,20 +82,22 @@ cd .. && ./lx.sh fmt --check examples/*.lx                # 示例格式零差�
 
 ## 已知语法限制
 
-**Tree-sitter 语法落后于语言**（`tree-sitter-lx/grammar.js` 停在较早的语法面上）。
-实测（`tree-sitter parse examples/*.lx`）：199 个示例里 70 个带 `ERROR` 节点（共 431 个），
-`tree-sitter test` 的 25 条语料全绿是因为语料没跟上。编译器已支持、grammar 缺失的构造：
+Tree-sitter 语法已补齐绝大多数构造（`tree-sitter parse examples/*.lx`：199 个示例里
+195 个零 `ERROR`；语料 30 条全绿）。已补：`@` 路径、属性（`#[test]`/`#[derive]`/
+`#[ffi(…, borrow = […])]`）、`extern fn`/`async fn`/`.await`/`spawn` 前缀调用/
+`task_group { … }` 块调用、`extern type`、`type` 别名、trait 关联类型、泛型 `impl<T>`、
+`T?` Option 后缀（type 层统一收）、`..base` 函数式更新、`[.., t]` 数组头部省略、
+变参 `extern fn f(…, ...)`、`pub(all)`、字节字面量 `b'a'`、unit `()`、JSON 对象字面量、
+`self` 方法调用等。
 
-- `@` 开头的模块路径（`@a::f()`、`@core::json::Json`）——`path` 规则只认 `Ident (:: Ident)*`
-- 属性：`#[test]`、`#[derive(…)]`、`#[ffi(…)]`、`#[should_panic]`、`#[ignore]`、`#[snapshot]`
-- `extern fn`（FFI 声明）、`async fn`、`.await`（`async` 会落成游离表达式语句）
-- `type Name = …` 类型别名、结构体函数式更新 `..base`、`T?` Option 后缀类型
-- 形参的命名参数标记 `gap~: i32`（grammar 只认实参侧的 `~`）、顶层项之间的 `;` 分隔
+剩余 4 个文件的 `ERROR`（Tree-sitter GLR 深层歧义，编译器与 LSP 均不受影响）：
 
-TextMate 语法（VSCode）是正则高亮，关键词面覆盖尚可（`async`/`await`/`or`/`catch`/`errdefer` 都在），
-但属性与上面这些结构性构造同样没有专门高亮。修法：扩 `grammar.js`（`path` 收 `@` 前缀、
-加 `attribute`/`extern_fn`/`async_fn`/`await`/`type_alias`/`struct_update`/`option_suffix` 规则）→
-`tree-sitter generate` → 跑 wasm 脚本 → 补语料到 100%，顺带把 README 这节删掉。
+- **块形态 `catch`**（`{ … } catch { … }`，如 `catch.lx`）：catch 的表达式形态已支持，
+  块后缀形态与语句层块歧义，grammar 注释与设计稿 §4 有记录
+- **`self::` 模块路径**（`mod_calls.lx`）：`self` 作路径首段与 `self.closed` 字段访问歧义
+- **嵌套块值 + 行尾无分号**（`statement_sep.lx`）：块 `}` 归属的 GLR 歧义（MISSING "}"）
+- **嵌套 JSON 对象**（`json_literal.lx`）：嵌套 `json_object` 与错误恢复的 `struct_literal`
+  并存（MISSING identifier）
 
 另一个独立缺口是**括号内跨行续写**：
 

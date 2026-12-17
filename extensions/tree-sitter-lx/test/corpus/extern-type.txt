@@ -1,0 +1,79 @@
+==================
+extern type / type alias / generic impl / trait assoc
+==================
+
+extern type LocaleInfo;
+
+extern type Handle<T>;
+
+type Pred = fn(i32): bool
+
+impl<T> Pair<T> {
+    fn get(&self): T { self.a }
+}
+
+trait BoxLike {
+    type Item: Copy
+    fn get(&self): Self::Item
+}
+
+---
+
+(source_file
+  (type_alias
+    (identifier))
+  (type_alias
+    (identifier)
+    (type_parameters
+      (type_parameter
+        (identifier))))
+  (type_alias
+    (identifier)
+    (type
+      (function_type
+        (type
+          (primitive_type))
+        (type
+          (primitive_type)))))
+  (impl_item
+    (type_parameters
+      (type_parameter
+        (identifier)))
+    (type
+      (named_type
+        (path
+          (identifier))
+        (type_arguments
+          (type
+            (named_type
+              (path
+                (identifier)))))))
+    (function_item
+      (identifier)
+      (parameters
+        (self_parameter))
+      (type
+        (named_type
+          (path
+            (identifier))))
+      (block
+        (expression_statement
+          (field_expression
+            (self)
+            (identifier))))))
+  (trait_item
+    (identifier)
+    (trait_assoc_type
+      (identifier)
+      (trait_bound
+        (path
+          (identifier))))
+    (function_signature
+      (identifier)
+      (parameters
+        (self_parameter))
+      (type
+        (named_type
+          (path
+            (identifier)
+            (identifier)))))))

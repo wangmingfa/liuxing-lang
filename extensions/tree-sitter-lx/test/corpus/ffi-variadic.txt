@@ -1,0 +1,44 @@
+==================
+variadic extern fn
+==================
+
+#[ffi(symbol = "lx_apply_var")]
+extern fn apply_var(n: i32, ...): i32;
+
+fn main() {
+    println(apply_var(2, 3, 4))
+}
+
+---
+
+(source_file
+  (attribute
+    (identifier)
+    (identifier)
+    (string_literal))
+  (function_item
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type
+          (primitive_type))))
+    (type
+      (primitive_type)))
+  (function_item
+    (identifier)
+    (parameters)
+    (block
+      (expression_statement
+        (call_expression
+          (identifier)
+          (arguments
+            (call_expression
+              (identifier)
+              (arguments
+                (literal
+                  (number_literal))
+                (literal
+                  (number_literal))
+                (literal
+                  (number_literal))))))))))

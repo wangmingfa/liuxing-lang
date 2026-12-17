@@ -1,0 +1,72 @@
+==================
+async fn / await / spawn / task_group
+==================
+
+async fn fetch(): i32 { inner(21).await }
+
+fn main() {
+    let t = spawn_thread { fetch().await }
+    let h = spawn sum().await
+    task_group {
+        let a = spawn () => { println("inline") }
+        a.await
+    }
+}
+
+---
+
+(source_file
+  (function_item
+    (identifier)
+    (parameters)
+    (type
+      (primitive_type))
+    (block
+      (expression_statement
+        (await_expression
+          (call_expression
+            (identifier)
+            (arguments
+              (literal
+                (number_literal))))))))
+  (function_item
+    (identifier)
+    (parameters)
+    (block
+      (let_statement
+        (pattern
+          (identifier))
+        (block_call_expression
+          (block
+            (expression_statement
+              (await_expression
+                (call_expression
+                  (identifier)
+                  (arguments)))))))
+      (let_statement
+        (pattern
+          (identifier))
+        (await_expression
+          (spawn_expression
+            (call_expression
+              (identifier)
+              (arguments)))))
+      (expression_statement
+        (block_call_expression
+          (block
+            (let_statement
+              (pattern
+                (identifier))
+              (spawn_expression
+                (closure_expression
+                  (block
+                    (expression_statement
+                      (call_expression
+                        (identifier)
+                        (arguments
+                          (literal
+                            (string_literal)))))))))
+            (expression_statement
+              (await_expression
+                (path
+                  (identifier))))))))))

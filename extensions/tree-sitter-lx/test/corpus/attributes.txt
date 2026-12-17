@@ -1,0 +1,78 @@
+==================
+属性：#[test] / #[derive] / #[ffi] / 数组内容
+==================
+
+#[test]
+fn args_empty() {}
+
+#[derive(Eq, Ord, Display)]
+struct Point { x: i32, y: i32 }
+
+#[ffi(symbol = "abs")]
+extern fn c_abs(x: i32): i32;
+
+#[ffi(symbol = "lx_str_sum", borrow = ["items"])]
+extern fn sum(items: &Vec<str>): i32;
+
+---
+
+(source_file
+  (attribute
+    (identifier))
+  (function_item
+    name: (identifier)
+    parameters: (parameters)
+    body: (block))
+  (attribute
+    (identifier)
+    (identifier)
+    (identifier)
+    (identifier))
+  (struct_item
+    name: (identifier)
+    (field_declaration_list
+      (field_declaration
+        name: (identifier)
+        type: (type
+          (primitive_type)))
+      (field_declaration
+        name: (identifier)
+        type: (type
+          (primitive_type)))))
+  (attribute
+    (identifier)
+    (identifier)
+    (string_literal))
+  (function_item
+    name: (identifier)
+    parameters: (parameters
+      (parameter
+        name: (identifier)
+        type: (type
+          (primitive_type))))
+    return_type: (type
+      (primitive_type)))
+  (attribute
+    (identifier)
+    (identifier)
+    (string_literal)
+    (identifier)
+    (array_literal
+      (literal
+        (string_literal))))
+  (function_item
+    name: (identifier)
+    parameters: (parameters
+      (parameter
+        name: (identifier)
+        type: (type
+          (reference_type
+            (type
+              (named_type
+                (path
+                  (identifier))
+                (type_arguments
+                  (type
+                    (primitive_type)))))))))
+    return_type: (type
+      (primitive_type))))
