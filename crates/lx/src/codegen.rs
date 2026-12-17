@@ -102,6 +102,9 @@ enum TdItem {
     /// Map 的 struct」、后于「键/值本身是 struct 时的那个 struct」——交给同一套依赖
     /// 排序解决（否则 `struct S { m: Map<str, i64> }` 会先引用 `lx_map_s_i64`）。
     Map(CTy, CTy),
+    /// 定长数组的返回值包装结构体（`typedef struct { T a[N]; } lx_retarr_…`）。
+    /// 见 `retarr_name`：数组不能整体返回，凡把数组当值带出函数的位置都用它。
+    RetArr(CTy),
 }
 
 impl CTy {
@@ -642,6 +645,9 @@ pub struct Codegen {
     key_helpers: std::collections::HashSet<String>,
     tuple_order: Vec<Vec<CTy>>,
     tuples: std::collections::HashSet<String>,
+    /// 数组返回值包装结构体（`lx_retarr_<n>_<elem>`）的登记表与顺序
+    retarrs: std::collections::HashSet<String>,
+    retarr_order: Vec<CTy>,
     cap_map: HashMap<String, (String, CTy)>,
     /// 当前函数/闭包中“被捕获”的局部变量；这些变量的存储提升为堆单元
     captured_now: HashSet<String>,
@@ -1040,6 +1046,20 @@ fn payload_field_decl(t: &CTy, name: &str) -> String {
     }
 }
 
+/// 定长数组的「返回值包装结构体」名字：`lx_retarr_<n>_<元素 mangle>`。
+///
+/// C 里数组既不能整体赋值，也不能可靠地按值返回（GCC/clang 在返回值位置
+/// 对数组的处理不一致，直接 `return (T[N]){...}` 两边都编不过）。所以凡
+/// 需要把数组当**值**传递的位置（函数/方法/闭包返回值、async 结果槽、
+/// thread 结果槽）统一包成只有一个 `a[N]` 字段的结构体按值传，取用处再用
+/// `_r.a` 拿出数组。解包形式见 `array_unwrap`。
+fn retarr_name(t: &CTy) -> Option<String> {
+    match t {
+        CTy::Array(elem, Some(n)) => Some(format!("lx_retarr_{n}_{}", mangle_ty(elem))),
+        _ => None,
+    }
+}
+
 /// ③ §9 阶段 4：这个块**要不要**帧装置（`lx_unwind_frame` + `setjmp` + GC 作用域）？
 ///
 /// 设计稿 §1.3 事实 3：`while` 体这类块没有任何清理可跑，那套降落垫对它没有语义
@@ -1327,6 +1347,8 @@ fn generate_inner(
         key_helpers: std::collections::HashSet::new(),
         tuple_order: Vec::new(),
         tuples: std::collections::HashSet::new(),
+        retarrs: std::collections::HashSet::new(),
+        retarr_order: Vec::new(),
         cap_map: HashMap::new(),
         captured_now: HashSet::new(),
         var_expr: HashMap::new(),
@@ -6412,6 +6434,17 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         for elem in self.vec_order.clone() {
             let _ = self.instantiate_enum("Option", &[elem]);
         }
+        // 数组返回值包装结构体先按已知签名补齐：函数原型/闭包签名会用到它，而那些
+        // 声明在下面的 typedef 段之后才发（函数体的生成期也可能已经登记过）。
+        let known_rets: Vec<CTy> = self
+            .fns
+            .values()
+            .map(|s| s.ret.clone())
+            .chain(self.methods.values().map(|s| s.ret.clone()))
+            .collect();
+        for r in known_rets {
+            self.ensure_retarr(&r);
+        }
         // struct / 元组 / 枚举的 typedef 互相引用时按依赖排序（元组可含 struct 或枚举，
         // struct 与枚举载荷也可含元组）
         for item in self.typedef_order() {
@@ -6434,6 +6467,17 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                         let _ = writeln!(self.out, "    {};", payload_field_decl(&fty, &fname));
                     }
                     let _ = writeln!(self.out, "}} {name};\n");
+                }
+                TdItem::RetArr(t) => {
+                    let CTy::Array(elem, Some(n)) = &t else {
+                        continue;
+                    };
+                    let name = retarr_name(&t).unwrap_or_default();
+                    let _ = writeln!(
+                        self.out,
+                        "typedef struct {name} {{ {} a[{n}]; }} {name};\n",
+                        elem.c()
+                    );
                 }
                 // 只提前发句柄本身；哈希表运行时（函数与 helper）仍留在 B8 段统一发。
                 TdItem::Map(k, v) => {
@@ -6716,11 +6760,12 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 continue;
             }
             let sig = self.fns[&name].clone();
+            let retc = self.c_val(&sig.ret);
             let _ = writeln!(
                 self.out,
                 "{}{} lx_{}({});",
                 vis,
-                sig.ret.c(),
+                retc,
                 name,
                 fn_params(&sig)
             );
@@ -6804,12 +6849,14 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let mut method_keys: Vec<(String, String)> = self.methods.keys().cloned().collect();
         method_keys.sort();
         for (ty, m) in method_keys {
-            let sig = &self.methods[&(ty.clone(), m.clone())];
+            let sig = self.methods[&(ty.clone(), m.clone())].clone();
+            let retc = self.c_val(&sig.ret);
+            let sig = &sig;
             let _ = writeln!(
                 self.out,
                 "{}{} {}_{}({});",
                 vis,
-                sig.ret.c(),
+                retc,
                 sig.sym,
                 m,
                 method_params(sig.self_ty.clone().as_str(), sig)
@@ -7073,6 +7120,11 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
     fn typedef_order(&self) -> Vec<TdItem> {
         let mut order = Vec::new();
         let mut done: HashSet<String> = HashSet::new();
+        // 数组返回值包装结构体排在最前：函数原型与闭包签名都会用到它，而那些
+        // 原型在 struct/元组 typedef 之前就发了。
+        for t in self.retarr_order.clone() {
+            self.td_visit(TdItem::RetArr(t), &mut order, &mut done);
+        }
         for name in self.struct_order.clone() {
             self.td_visit(TdItem::Struct(name), &mut order, &mut done);
         }
@@ -7094,6 +7146,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             TdItem::Tuple(items) => tuple_name(items),
             TdItem::Enum(n) => format!("enum {n}"),
             TdItem::Map(k, v) => format!("lx_map_{}_{}", mangle_ty(k), mangle_ty(v)),
+            TdItem::RetArr(t) => retarr_name(t).unwrap_or_default(),
         };
         if !done.insert(key) {
             return;
@@ -7140,6 +7193,14 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 self.td_deps(v, &mut out);
                 out
             }
+            TdItem::RetArr(t) => match t {
+                CTy::Array(elem, _) => {
+                    let mut out = Vec::new();
+                    self.td_deps(elem, &mut out);
+                    out
+                }
+                _ => Vec::new(),
+            },
         };
         for d in deps {
             self.td_visit(d, order, done);
@@ -7217,11 +7278,12 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let saved_in_defer = std::mem::replace(&mut self.in_defer_body, false);
         self.prescan_unwind(body);
         let mut s = String::new();
+        let retc = self.c_val(&sig.ret);
         let _ = writeln!(
             s,
             "{}{} lx_{}({}) {{",
             self.vis(),
-            sig.ret.c(),
+            retc,
             cname,
             fn_params(sig)
         );
@@ -7496,7 +7558,14 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let _ = writeln!(td, "typedef struct {} {{", env_name);
         for (fname, t) in &sm.fields {
             // `()` 字段也只能是 1 字节占位（`void` 字段是 incomplete type）
-            let _ = writeln!(td, "    {} {};", t.c_slot(), fname);
+            match t {
+                CTy::Array(elem, Some(n)) => {
+                    let _ = writeln!(td, "    {} {}[{n}];", elem.c(), fname);
+                }
+                _ => {
+                    let _ = writeln!(td, "    {} {};", t.c_slot(), fname);
+                }
+            }
         }
         let _ = writeln!(td, "}} {env_name};\n");
         self.closure_types.push(td);
@@ -7625,11 +7694,19 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                         //（复合表达式不是左值，先落临时再 memcpy）
                         let (x, t) = self.expr_expect(expr, Some(ret.clone()));
                         let x = coerce(&t, &ret, x);
-                        let _ = writeln!(s, "    {{ {} _rv = ({x});", ret.c());
+                        let retc = self.c_val(&ret);
+                        match &ret {
+                            CTy::Array(..) => {
+                                let _ = writeln!(s, "    {{ {retc} _rv;");
+                                let _ = writeln!(s, "    memcpy(_rv.a, {x}, sizeof(_rv.a));");
+                            }
+                            _ => {
+                                let _ = writeln!(s, "    {{ {retc} _rv = ({x});");
+                            }
+                        }
                         let _ = writeln!(
                             s,
-                            "    if (_ret) {{ memcpy(_ret, &_rv, sizeof({})); }} }}",
-                            ret.c()
+                            "    if (_ret) {{ memcpy(_ret, &_rv, sizeof({retc})); }} }}"
                         );
                         continue;
                     }
@@ -7812,21 +7889,29 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             );
         }
         if wants_tail && !ret_is_unit {
+            let rc = self.c_val(&inner_ret);
             let _ = writeln!(
                 s,
-                "    if (_ret) {{ memcpy(_ret, (char *)e->_p{k} + sizeof(lx_future), sizeof({})); }}",
-                inner_ret.c()
+                "    if (_ret) {{ memcpy(_ret, (char *)e->_p{k} + sizeof(lx_future), sizeof({rc})); }}"
             );
         }
         if let Some(name) = bind
             && !ret_is_unit
         {
             let slot = self.declare_slot(name, &inner_ret);
-            let _ = writeln!(
-                s,
-                "    {slot} = *({} *)(void *)((char *)e->_p{k} + sizeof(lx_future));",
-                inner_ret.c()
-            );
+            if matches!(inner_ret, CTy::Array(..)) {
+                // 数组值不可赋值（§4.1）：从结果槽整体拷进 env 字段
+                let _ = writeln!(
+                    s,
+                    "    memcpy({slot}, (char *)e->_p{k} + sizeof(lx_future), sizeof({slot}));"
+                );
+            } else {
+                let _ = writeln!(
+                    s,
+                    "    {slot} = *({} *)(void *)((char *)e->_p{k} + sizeof(lx_future));",
+                    inner_ret.c()
+                );
+            }
         }
         let _ = writeln!(s, "    e->_p{k} = (lx_future *)0;");
     }
@@ -8435,11 +8520,11 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 let (x, t) = self.expr_expect(e, Some(rty.clone()));
                 if rty != CTy::Unit {
                     let x = coerce(&t, &rty, x);
-                    let _ = writeln!(body, "    {{ {} _rv = ({x});", rty.c());
+                    let retc = self.c_val(&rty);
+                    let _ = writeln!(body, "    {{ {retc} _rv = ({x});");
                     let _ = writeln!(
                         body,
-                        "    if (_ret) {{ memcpy(_ret, &_rv, sizeof({})); }} }}",
-                        rty.c()
+                        "    if (_ret) {{ memcpy(_ret, &_rv, sizeof({retc})); }} }}"
                     );
                 } else {
                     let _ = writeln!(body, "    {};", x);
@@ -8467,7 +8552,14 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let _ = writeln!(td, "typedef struct {env_name} {{");
         for (fname, t) in &sm.fields {
             // `()` 字段也只能是 1 字节占位（`void` 字段是 incomplete type）
-            let _ = writeln!(td, "    {} {};", t.c_slot(), fname);
+            match t {
+                CTy::Array(elem, Some(n)) => {
+                    let _ = writeln!(td, "    {} {}[{n}];", elem.c(), fname);
+                }
+                _ => {
+                    let _ = writeln!(td, "    {} {};", t.c_slot(), fname);
+                }
+            }
         }
         let _ = writeln!(td, "}} {env_name};\n");
         self.closure_types.push(td);
@@ -8716,11 +8808,12 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.captured_now = self.captured_in_block(&m.params, body);
         self.cleanups.push(Vec::new());
         let mut s = String::new();
+        let retc = self.c_val(&sig.ret);
         let _ = writeln!(
             s,
             "{}{} {}_{}({}) {{",
             self.vis(),
-            sig.ret.c(),
+            retc,
             sym,
             m.name,
             method_params(&sig.self_ty, &sig)
@@ -8823,6 +8916,109 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             self.tuple_order.push(items.to_vec());
         }
         name
+    }
+
+    /// 登记一个数组返回值包装结构体（`typedef struct { T a[N]; } lx_retarr_…`），
+    /// 返回它的 C 类型名。数组本身没有可返回的 C 类型（见 `retarr_name`）。
+    fn ensure_retarr(&mut self, t: &CTy) -> Option<String> {
+        let name = retarr_name(t)?;
+        if self.retarrs.insert(name.clone()) {
+            self.retarr_order.push(t.clone());
+        }
+        Some(name)
+    }
+
+    /// 把「数组当值」的位置用的 C 类型：数组 → 包装结构体，其余原样。
+    /// 声明/原型/返回语句/结果槽都走它，保证同一个值在各处的 C 类型一致。
+    fn c_val(&mut self, t: &CTy) -> String {
+        match self.ensure_retarr(t) {
+            Some(n) => n,
+            None => t.c(),
+        }
+    }
+
+    /// 把包装结构体值解包成数组表达式：`(__extension__ ({ T _ar = <x>; _ar.a; }))`。
+    /// 结果在 C 里是数组左值——可 `memcpy`、可下标、可退化成指针，与普通的
+    /// 数组表达式（复合字面量）同形，所以调用点以下的生成逻辑不用再分叉。
+    fn arr_unwrap(&mut self, t: &CTy, x: String) -> String {
+        let Some(name) = self.ensure_retarr(t) else {
+            return x;
+        };
+        let id = self.block_id;
+        self.block_id += 1;
+        let tmp = format!("_ar{id}");
+        format!("(__extension__ ({{ {name} {tmp} = {x}; {tmp}.a; }}))")
+    }
+
+    /// 数组值落进具名 C 数组：字面量用花括号初始化（GCC 要求常量初始化器），
+    /// 其余值先声明再 `memcpy`。返回 false 表示不是定长数组类型。
+    fn emit_arr_local(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        t: &CTy,
+        name: &str,
+        value: &str,
+    ) -> bool {
+        let CTy::Array(elem, Some(n)) = t else {
+            return false;
+        };
+        if let Some(init) = array_init_brace(value, elem, *n) {
+            let _ = writeln!(out, "{indent}{} {name}[{n}] = {init};", elem.c());
+        } else {
+            let _ = writeln!(out, "{indent}{} {name}[{n}];", elem.c());
+            let _ = writeln!(out, "{indent}memcpy({name}, {value}, sizeof {name});");
+        }
+        true
+    }
+
+    /// 函数返回数组值：塞进包装结构体再 `return`。返回 false 表示不是数组。
+    fn gen_arr_return(&mut self, out: &mut String, indent: &str, t: &CTy, value: &str) -> bool {
+        let Some(name) = self.ensure_retarr(t) else {
+            return false;
+        };
+        let id = self.block_id;
+        self.block_id += 1;
+        let tmp = format!("_ra{id}");
+        let _ = writeln!(out, "{indent}{name} {tmp};");
+        let _ = writeln!(out, "{indent}memcpy({tmp}.a, {value}, sizeof {tmp}.a);");
+        let _ = writeln!(out, "{indent}return {tmp};");
+        true
+    }
+
+    /// 返回值暂存：`T tmp = value;`。数组没有可赋值的 C 类型，声明带维长再 `memcpy`。
+    /// 把 `value` 落到左值 `target`：数组按 §4.1 值语义整体拷贝（C 数组
+    /// 不可赋值），其余走普通赋值。
+    fn emit_val_assign(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        t: &CTy,
+        target: &str,
+        value: &str,
+    ) {
+        if let CTy::Array(elem, Some(n)) = t {
+            if value.trim_start().starts_with('{') {
+                let id = self.block_id;
+                self.block_id += 1;
+                let tmp = format!("_at{id}");
+                let _ = writeln!(out, "{indent}{} {tmp}[{n}] = {value};", elem.c());
+                let _ = writeln!(out, "{indent}memcpy({target}, {tmp}, sizeof {target});");
+            } else {
+                let _ = writeln!(out, "{indent}memcpy({target}, {value}, sizeof {target});");
+            }
+        } else {
+            let _ = writeln!(out, "{indent}{target} = {value};");
+        }
+    }
+
+    fn decl_ret_tmp(&mut self, out: &mut String, indent: &str, t: &CTy, name: &str, value: &str) {
+        if let CTy::Array(elem, Some(n)) = t {
+            let _ = writeln!(out, "{indent}{} {name}[{n}];", elem.c());
+            let _ = writeln!(out, "{indent}memcpy({name}, {value}, sizeof {name});");
+        } else {
+            let _ = writeln!(out, "{indent}{} {name} = {value};", t.c());
+        }
     }
 
     /// B9.2b：不生成代码就判断表达式是否产出迭代器句柄。
@@ -9333,7 +9529,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
     }
 
     fn closure_call(
-        &self,
+        &mut self,
         fvar: &str,
         ft: &Option<CTy>,
         fallback_params: &[CTy],
@@ -9341,7 +9537,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         args: &[String],
     ) -> String {
         let (rc, pcs) = match ft {
-            Some(CTy::Closure { params, ret }) => (ret.c(), params.clone()),
+            Some(CTy::Closure { params, ret }) => (self.c_val(ret), params.clone()),
             _ => (fallback_ret.to_string(), fallback_params.to_vec()),
         };
         let mut cp = vec!["void*".to_string()];
@@ -9393,7 +9589,8 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         for p in &params {
             cp.push(p.c());
         }
-        let mut call = format!("((({} (*)({})){fc}.fn)({fc}.env", ret.c(), cp.join(", "));
+        let retc = self.c_val(&ret);
+        let mut call = format!("((({retc} (*)({})){fc}.fn)({fc}.env", cp.join(", "));
         for (i, a) in args.iter().enumerate() {
             let want = &params[i];
             let (x, at) = self.expr_expect(a, Some(want.clone()));
@@ -9403,6 +9600,9 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         call.push_str("))");
         let body = if *ret == CTy::Unit {
             format!("{call}; (void)0;")
+        } else if matches!(&*ret, CTy::Array(..)) {
+            let rn = retarr_name(&ret).unwrap_or_default();
+            format!("{rn} _cr{id} = {call}; _cr{id}.a;")
         } else {
             format!("{call};")
         };
@@ -12130,7 +12330,14 @@ static void __N___clear(__N__ *m) {
                     let (stmts, inf) =
                         self.gen_match_direct(expr, Some(r.clone()), expr.span, Some(&tmp));
                     let t = inf.unwrap_or_else(|| r.clone());
-                    let _ = writeln!(out, "{indent}{} {};", t.c_slot(), tmp);
+                    match &t {
+                        CTy::Array(elem, Some(n)) => {
+                            let _ = writeln!(out, "{indent}{} {}[{n}];", elem.c(), tmp);
+                        }
+                        _ => {
+                            let _ = writeln!(out, "{indent}{} {};", t.c_slot(), tmp);
+                        }
+                    }
                     let _ = writeln!(out, "{indent}{{");
                     out.push_str(&stmts);
                     let _ = writeln!(out, "{indent}}}");
@@ -12190,14 +12397,7 @@ static void __N___clear(__N__ *m) {
                     let (v, vt) = self.expr_expect(e, Some(r.clone()));
                     let tmp = format!("_ret{}", self.block_id);
                     self.block_id += 1;
-                    let _ = writeln!(
-                        out,
-                        "{}{} {} = {};",
-                        self.indent(),
-                        r.c(),
-                        tmp,
-                        coerce(&vt, &r, v)
-                    );
+                    self.decl_ret_tmp(out, &self.indent(), &r, &tmp, &coerce(&vt, &r, v));
                     payload_ret = Some(tmp);
                 }
                 Some(e) => {
@@ -12218,7 +12418,10 @@ static void __N___clear(__N__ *m) {
                 let _ = writeln!(out, "{}lx_frame_retire_flush();", self.indent());
                 match &payload_ret {
                     Some(t) => {
-                        let _ = writeln!(out, "{}return {};", self.indent(), t);
+                        let t = t.clone();
+                        if !self.gen_arr_return(out, &self.indent(), &self.fn_ret.clone(), &t) {
+                            let _ = writeln!(out, "{}return {};", self.indent(), t);
+                        }
                     }
                     None => {
                         let _ = writeln!(out, "{}return;", self.indent());
@@ -12233,7 +12436,10 @@ static void __N___clear(__N__ *m) {
                     if gc > 0 {
                         self.gc_pops_for_return(out);
                     }
-                    let _ = writeln!(out, "{}return {};", self.indent(), coerce(&vt, &r, v));
+                    let x = coerce(&vt, &r, v);
+                    if !self.gen_arr_return(out, &self.indent(), &r, &x) {
+                        let _ = writeln!(out, "{}return {};", self.indent(), x);
+                    }
                 }
                 Some(e) => {
                     // unit 函数的尾表达式只求值不取值：加 `(void)` 标掉丢弃，
@@ -12259,14 +12465,7 @@ static void __N___clear(__N__ *m) {
                     let (v, vt) = self.expr_expect(e, Some(r.clone()));
                     let t = format!("_ret{}", self.block_id);
                     self.block_id += 1;
-                    let _ = writeln!(
-                        out,
-                        "{}{} {} = {};",
-                        self.indent(),
-                        r.c(),
-                        t,
-                        coerce(&vt, &r, v)
-                    );
+                    self.decl_ret_tmp(out, &self.indent(), &r, &t, &coerce(&vt, &r, v));
                     t
                 };
                 self.append_defers(0, out);
@@ -12277,7 +12476,10 @@ static void __N___clear(__N__ *m) {
                 // §5.2：清理期 Panic 优先于返回值，先把延迟的 Panic 继续抛
                 let _ = writeln!(out, "{}lx_cleanup_flush(&_lx_rep);", self.indent());
                 let _ = writeln!(out, "{}LX_RETHROW_IF_PANICKING();", self.indent());
-                let _ = writeln!(out, "{}return {};", self.indent(), tmp);
+                let r = self.fn_ret.clone();
+                if !self.gen_arr_return(out, &self.indent(), &r, &tmp) {
+                    let _ = writeln!(out, "{}return {};", self.indent(), tmp);
+                }
             }
             Some(e) => {
                 // 同上：unit 返回值的尾表达式加 `(void)` 标掉丢弃。
@@ -13001,7 +13203,14 @@ static void __N___clear(__N__ *m) {
         self.gc_scope_anon(&mut code);
         let mut gc_closed = false;
         if let Some(w) = &ret {
-            let _ = writeln!(code, "    {} {};", w.c(), var);
+            match w {
+                CTy::Array(elem, Some(n)) => {
+                    let _ = writeln!(code, "    {} {}[{n}];", elem.c(), var);
+                }
+                _ => {
+                    let _ = writeln!(code, "    {} {};", w.c(), var);
+                }
+            }
         }
         self.depth += 1;
         let n = b.stmts.len();
@@ -13015,15 +13224,15 @@ static void __N___clear(__N__ *m) {
                     gc_closed = true;
                     let (x, t) = self.expr_expect(expr, ret.clone());
                     if let Some(w) = &ret {
-                        let _ = writeln!(code, "{} = {};", var, coerce(&t, w, x));
-                        val_ty = Some(w.clone());
+                        let w = w.clone();
+                        self.emit_val_assign(&mut code, "", &w, &var, &coerce(&t, &w, x));
+                        val_ty = Some(w);
                     } else if let Some(ty) = t.clone().filter(|ty| *ty != CTy::Unit) {
                         // 没有期望类型时，块值类型就是尾表达式的类型，供外层 `let x = { .. }` 推断。
                         // 但块尾还会补 defer 清理与 rethrow（§5.1 / §9.4），尾表达式不再是
                         // 最后一句，整个语句表达式会降成 void（C 报 "initializing ... with void"），
                         // 所以先落到临时量，清理跑完再交出去。
-                        let _ = writeln!(code, "{} {};", ty.c(), var);
-                        let _ = writeln!(code, "{} = {};", var, x);
+                        self.decl_ret_tmp(&mut code, "", &ty, &var, &x);
                         val_ty = Some(ty);
                         tail_var = true;
                     } else {
@@ -13081,13 +13290,20 @@ static void __N___clear(__N__ *m) {
                     let tmp = format!("_mv{}", self.block_id);
                     let (stmts, _) =
                         self.gen_match_direct(value, Some(ty.clone()), value.span, Some(&tmp));
-                    let _ = writeln!(s, "{}{} {};", self.indent(), ty.c_slot(), tmp);
+                    match &ty {
+                        CTy::Array(elem, Some(n)) => {
+                            let _ = writeln!(s, "{}{} {}[{n}];", self.indent(), elem.c(), tmp);
+                        }
+                        _ => {
+                            let _ = writeln!(s, "{}{} {};", self.indent(), ty.c_slot(), tmp);
+                        }
+                    }
                     let _ = writeln!(s, "{}{{", self.indent());
                     s.push_str(&stmts);
                     let _ = writeln!(s, "{}}}", self.indent());
-                    (tmp, lt)
+                    (tmp, lt.clone())
                 } else if lt.is_some() {
-                    self.expr_expect(value, lt)
+                    self.expr_expect(value, lt.clone())
                 } else {
                     self.expr(value)
                 };
@@ -13098,7 +13314,15 @@ static void __N___clear(__N__ *m) {
                     AssignOp::Mul => "*=",
                     AssignOp::Div => "/=",
                 };
-                let _ = writeln!(s, "{}{} {} {};", self.indent(), l, o, r);
+                // C 数组不可整体赋值（§4.1）：数组值的赋值走 memcpy
+                if *op == AssignOp::Assign
+                    && matches!(lt, Some(CTy::Array(..)))
+                    && !r.trim_start().starts_with('{')
+                {
+                    let _ = writeln!(s, "{}memcpy({l}, {r}, sizeof {l});", self.indent());
+                } else {
+                    let _ = writeln!(s, "{}{} {} {};", self.indent(), l, o, r);
+                }
             }
             StmtKind::Defer(e) | StmtKind::ErrDefer(e) => {
                 let is_error = matches!(&st.kind, StmtKind::ErrDefer(_));
@@ -13155,9 +13379,10 @@ static void __N___clear(__N__ *m) {
                 // 带值 break：先写入 `loop` 表达式的结果变量，再跑循环体内 defer，最后跳出
                 if let Some(v) = val {
                     if let Some(Some((name, ty))) = self.break_lvals.last().cloned() {
-                        let (ve, _) = self.expr_expect(v, Some(ty.clone()));
+                        let (ve, vt) = self.expr_expect(v, Some(ty.clone()));
                         let ve = Self::unparen(&ve).to_string();
-                        let _ = writeln!(s, "{}{name} = {ve};", self.indent());
+                        let indent = self.indent();
+                        self.emit_val_assign(&mut s, &indent, &ty, &name, &coerce(&vt, &ty, ve));
                     } else {
                         // 非 `loop` 表达式里的带值 break（语义层已报错），仅求值副作用
                         let _ = self.expr(v);
@@ -14089,7 +14314,12 @@ static void __N___clear(__N__ *m) {
                         Some(CTy::Unit),
                     )
                 } else {
-                    (format!("    return {};\n", x), t)
+                    let rt = t.clone().or(ann_ret.clone()).unwrap_or(CTy::Unit);
+                    let mut s = String::new();
+                    if !self.gen_arr_return(&mut s, "    ", &rt, &x) {
+                        let _ = writeln!(s, "    return {x};");
+                    }
+                    (s, t)
                 }
             }
             ClosureBody::Block(b) => {
@@ -14133,11 +14363,18 @@ static void __N___clear(__N__ *m) {
         let ptr_params = {
             let mut v = vec!["void *_env".to_string()];
             for (i, t) in ptypes.iter().enumerate() {
-                v.push(format!("{} a{i}", t.c()));
+                match t {
+                    CTy::Array(elem, n) => {
+                        let d = n.map(|n| n.to_string()).unwrap_or_default();
+                        v.push(format!("{} a{i}[{d}]", elem.c()));
+                    }
+                    _ => v.push(format!("{} a{i}", t.c())),
+                }
             }
             v.join(", ")
         };
-        let sig = format!("{} {}({})", rty.c(), name, ptr_params);
+        let retc = self.c_val(&rty);
+        let sig = format!("{retc} {}({})", name, ptr_params);
         self.push_lambda(name.clone(), sig, body_src);
 
         let lit = if captures.is_empty() {
@@ -15034,7 +15271,14 @@ static void __N___clear(__N__ *m) {
         let var = format!("m_loop{}", self.block_id);
         self.block_id += 1;
         let mut code = String::from("__extension__ ({\n");
-        let _ = writeln!(code, "    {} {};", want.c(), var);
+        match &want {
+            CTy::Array(elem, Some(n)) => {
+                let _ = writeln!(code, "    {} {}[{n}];", elem.c(), var);
+            }
+            _ => {
+                let _ = writeln!(code, "    {} {};", want.c(), var);
+            }
+        }
         let saved_ret = std::mem::replace(&mut self.ret, CTy::Unit);
         self.loop_defers.push(self.defers.len());
         self.loop_cleanups.push(self.cleanups.len());
@@ -15147,7 +15391,14 @@ static void __N___clear(__N__ *m) {
         let var = format!("m_if{}", self.block_id);
         self.block_id += 1;
         let mut code = String::from("__extension__ ({\n");
-        let _ = writeln!(code, "    {} {};", want.c(), var);
+        match &want {
+            CTy::Array(elem, Some(n)) => {
+                let _ = writeln!(code, "    {} {}[{n}];", elem.c(), var);
+            }
+            _ => {
+                let _ = writeln!(code, "    {} {};", want.c(), var);
+            }
+        }
         let saved_ret = std::mem::replace(&mut self.ret, CTy::Unit);
         code.push_str(&self.gen_value_branch(cond, then_block, Some((&var, &want))));
         match else_ {
@@ -15184,13 +15435,13 @@ static void __N___clear(__N__ *m) {
                     e.span,
                 );
                 let _ = writeln!(code, "    else {{");
-                let _ = writeln!(code, "        {} = {};", var, v);
+                self.emit_val_assign(&mut code, "        ", &want, &var, &v);
                 let _ = writeln!(code, "    }}");
             }
             Some(e) => {
                 let (v, vt) = self.expr_expect(e, Some(want.clone()));
                 let _ = writeln!(code, "    else {{");
-                let _ = writeln!(code, "        {} = {};", var, coerce(&vt, &want, v));
+                self.emit_val_assign(&mut code, "        ", &want, &var, &coerce(&vt, &want, v));
                 let _ = writeln!(code, "    }}");
             }
             None => {
@@ -15232,7 +15483,9 @@ static void __N___clear(__N__ *m) {
                     (target, &st.kind)
                 {
                     let (v, vt) = self.expr_expect(expr, Some(want.clone()));
-                    let _ = writeln!(s, "{}{} = {};", self.indent(), var, coerce(&vt, want, v));
+                    let want = want.clone();
+                    let indent = self.indent();
+                    self.emit_val_assign(&mut s, &indent, &want, var, &coerce(&vt, &want, v));
                     consumed = true;
                     continue;
                 }
@@ -15292,7 +15545,15 @@ static void __N___clear(__N__ *m) {
         self.depth += 1;
         let (b, bt) = self.expr_expect(body, ret_ty.clone());
         self.depth -= 1;
-        let out = arm_value(val, &b, &bt, ret_ty);
+        let out = match ret_ty {
+            Some(r @ CTy::Array(..)) => {
+                let mut s = String::new();
+                let indent = self.indent();
+                self.emit_val_assign(&mut s, &indent, r, val, &coerce(&bt, r, b));
+                s
+            }
+            _ => arm_value(val, &b, &bt, ret_ty),
+        };
         self.mark_moves_in_expr(body);
         out
     }
@@ -15355,7 +15616,14 @@ static void __N___clear(__N__ *m) {
         );
         if let Some(t) = &ret_ty {
             if !direct || dest.is_none() {
-                let _ = writeln!(code, "    {} m_val;", t.c());
+                match t {
+                    CTy::Array(elem, Some(n)) => {
+                        let _ = writeln!(code, "    {} m_val[{n}];", elem.c());
+                    }
+                    _ => {
+                        let _ = writeln!(code, "    {} m_val;", t.c());
+                    }
+                }
             }
         }
         let _ = writeln!(code, "    switch (m_scrut.tag) {{");
@@ -15647,7 +15915,14 @@ static void __N___clear(__N__ *m) {
         }
         if let Some(t) = &ret_ty {
             if !direct || dest.is_none() {
-                let _ = writeln!(code, "    {} m_val;", t.c());
+                match t {
+                    CTy::Array(elem, Some(n)) => {
+                        let _ = writeln!(code, "    {} m_val[{n}];", elem.c());
+                    }
+                    _ => {
+                        let _ = writeln!(code, "    {} m_val;", t.c());
+                    }
+                }
             }
         }
         self.block_id += 1;
@@ -17654,6 +17929,22 @@ static void __N___clear(__N__ *m) {
             ts.push(t);
         }
         let name = self.ensure_tuple(&ts);
+        // 数组元素不可写进复合字面量（C 数组不可赋值）：改用语句表达式逐字段构造
+        if ts.iter().any(|t| matches!(t, CTy::Array(..))) {
+            let id = self.block_id;
+            self.block_id += 1;
+            let tmp = format!("_tup{id}");
+            let mut src = format!("{name} {tmp};");
+            for (i, x) in parts.iter().enumerate() {
+                if matches!(ts[i], CTy::Array(..)) {
+                    src.push_str(&format!(" memcpy({tmp}.f{i}, {x}, sizeof {tmp}.f{i});"));
+                } else {
+                    src.push_str(&format!(" {tmp}.f{i} = {x};"));
+                }
+            }
+            src.push_str(&format!(" {tmp}; }})"));
+            return (format!("__extension__ ({{ {src}"), Some(CTy::Tuple(ts)));
+        }
         let body = parts
             .iter()
             .enumerate()
@@ -17850,11 +18141,9 @@ static void __N___clear(__N__ *m) {
                 );
                 continue;
             };
-            let mut is_arr = false;
-            let v = match &fi.value {
+            let (v, is_arr) = match &fi.value {
                 Some(v) => {
                     if let (CTy::Array(elem, Some(n)), ExprKind::Array(items)) = (&fty, &v.kind) {
-                        is_arr = true;
                         let mut elems = Vec::new();
                         for item in items {
                             let (x, vt) = self.expr(item);
@@ -17867,20 +18156,24 @@ static void __N___clear(__N__ *m) {
                                 v.span,
                             );
                         }
-                        format!("{{ {} }}", elems.join(", "))
+                        (format!("{{ {} }}", elems.join(", ")), true)
                     } else {
+                        // 数组字段的整体值（变量/调用结果等）：C 数组不可在复合
+                        // 字面量里赋值，记为数组值走 memcpy 构造（见下方集中处理）
+                        let is_arr = matches!(fty, CTy::Array(..));
                         let (x, vt) = self.expr_expect(v, Some(fty.clone()));
-                        coerce(&vt, &fty, x)
+                        (coerce(&vt, &fty, x), is_arr)
                     }
                 }
                 None => {
+                    let is_arr = matches!(fty, CTy::Array(..));
                     let t = self.env.get(&fi.name).cloned();
                     let x = self
                         .var_expr
                         .get(&fi.name)
                         .cloned()
                         .unwrap_or_else(|| format!("v_{}", fi.name));
-                    coerce(&t, &fty, x)
+                    (coerce(&t, &fty, x), is_arr)
                 }
             };
             parts.push((fi.name.clone(), v, is_arr));
@@ -17925,6 +18218,40 @@ static void __N___clear(__N__ *m) {
             src.push_str(&format!(" _r{id}; }})"));
             return (format!("__extension__ ({{ {src}"), Some(CTy::Named(cname)));
         }
+        // 数组字段整体赋值不可写进复合字面量：改用语句表达式逐字段构造
+        if parts
+            .iter()
+            .any(|(_, v, is_arr)| *is_arr && !v.trim_start().starts_with('{'))
+        {
+            self.rest_seq += 1;
+            let id = self.rest_seq;
+            let mut src = format!("{cname} _r{id};");
+            for (fname, v, is_arr) in &parts {
+                if *is_arr {
+                    let et = def
+                        .iter()
+                        .find(|(f, _)| f == fname)
+                        .map(|(_, t)| match t {
+                            CTy::Array(e, _) => e.c(),
+                            _ => "int".to_string(),
+                        })
+                        .unwrap_or_else(|| "int".to_string());
+                    if v.trim_start().starts_with('{') {
+                        src.push_str(&format!(
+                            " {{ {et} _t{id}_{fname}[] = {v}; memcpy(_r{id}.{fname}, _t{id}_{fname}, sizeof(_r{id}.{fname})); }}"
+                        ));
+                    } else {
+                        src.push_str(&format!(
+                            " memcpy(_r{id}.{fname}, {v}, sizeof(_r{id}.{fname}));"
+                        ));
+                    }
+                } else {
+                    src.push_str(&format!(" _r{id}.{fname} = {v};"));
+                }
+            }
+            src.push_str(&format!(" _r{id}; }})"));
+            return (format!("__extension__ ({{ {src}"), Some(CTy::Named(cname)));
+        }
         (
             format!(
                 "(({cname}){{{}}})",
@@ -17952,7 +18279,7 @@ static void __N___clear(__N__ *m) {
         self.lambda_id += 1;
         let id = self.lambda_id;
         let name = format!("lx_thread_body_{id}");
-        let retc = ret.c();
+        let retc = self.c_val(&ret);
         let work = if ret == CTy::Unit {
             "        ((void (*)(void *))_h->task.fn)(_h->task.env);\n".to_string()
         } else {
@@ -18017,7 +18344,7 @@ static void __N___clear(__N__ *m) {
         self.lambda_id += 1;
         let id = self.lambda_id;
         let name = format!("lx_task_body_{id}");
-        let retc = ret.c();
+        let retc = self.c_val(&ret);
         let work = if taskified {
             // 任务体状态机 poll 循环：Ready 走完成路径；Pending 让出
             // worker（挂起登记持久根；已唤醒则立即重入队自己）
@@ -18093,7 +18420,7 @@ static void __N___clear(__N__ *m) {
         self.lambda_id += 1;
         let id = self.lambda_id;
         let name = format!("lx_task_body_{id}");
-        let retc = ret.c();
+        let retc = self.c_val(&ret);
         let work = if taskified {
             /* 与 spawn 同一份 poll 循环：Pending 让出线程（登记持久根），
             已唤醒则经 lx_task_resubmit 立即重入队（回到阻塞池） */
@@ -18199,6 +18526,11 @@ static void __N___clear(__N__ *m) {
             Some(CTy::ThreadHandle(inner)) => {
                 let code = if *inner == CTy::Unit {
                     format!("((void)lx_thread_wait({bc}))")
+                } else if let Some(rn) = retarr_name(inner.as_ref()) {
+                    format!(
+                        "__extension__ ({{ void *_r{0} = lx_thread_wait({bc}); {rn} _v{0}; memcpy(&_v{0}, _r{0}, sizeof(_v{0})); _v{0}.a; }})",
+                        self.block_id
+                    )
                 } else {
                     let ic = inner.c();
                     format!(
@@ -18214,6 +18546,11 @@ static void __N___clear(__N__ *m) {
             Some(CTy::TaskHandle(inner)) => {
                 let code = if *inner == CTy::Unit {
                     format!("((void)lx_task_wait({bc}))")
+                } else if let Some(rn) = retarr_name(inner.as_ref()) {
+                    format!(
+                        "__extension__ ({{ void *_r{0} = lx_task_wait({bc}); {rn} _v{0}; memcpy(&_v{0}, _r{0}, sizeof(_v{0})); _v{0}.a; }})",
+                        self.block_id
+                    )
                 } else {
                     let ic = inner.c();
                     format!(
@@ -18247,6 +18584,10 @@ static void __N___clear(__N__ *m) {
                 let code = if *inner == CTy::Unit {
                     format!(
                         "__extension__ ({{ lx_future *_fa{id} = {bc}; _fa{id}->fn(_fa{id}->env, {ret_ptr}, (void *)0); (void)0; }})"
+                    )
+                } else if let Some(rn) = retarr_name(inner.as_ref()) {
+                    format!(
+                        "__extension__ ({{ lx_future *_fa{id} = {bc}; {rn} _fr{id}; _fa{id}->fn(_fa{id}->env, {ret_ptr}, (void *)0); memcpy(&_fr{id}, (char *)_fa{id} + sizeof(lx_future), sizeof(_fr{id})); _fr{id}.a; }})"
                     )
                 } else {
                     let retc = inner.c();
@@ -18509,6 +18850,21 @@ static void __N___clear(__N__ *m) {
     }
 
     fn call(
+        &mut self,
+        callee: &Expr,
+        args: &[Expr],
+        span: Span,
+        expected: Option<CTy>,
+    ) -> (String, Option<CTy>) {
+        let (code, ty) = self.call_inner(callee, args, span, expected);
+        // 数组返回值经包装结构按值返回：调用点解包出数组左值（§4.1）
+        if let Some(t @ CTy::Array(_, Some(_))) = ty.clone() {
+            return (self.arr_unwrap(&t, code), ty);
+        }
+        (code, ty)
+    }
+
+    fn call_inner(
         &mut self,
         callee: &Expr,
         args: &[Expr],
@@ -19177,10 +19533,11 @@ static void __N___clear(__N__ *m) {
             // 这里曾经发 `lx_gc_alloc(0)`，结果 0 字节块的写入（fn/env/
             // cancelled/cancel 四个字段）直接踩坏堆——macOS 上被分配器
             // 的富余量掩盖，glibc 上稳定报 sysmalloc assertion。
+            let ret_c = self.c_val(&ret);
             let ret_size_c = if ret_is_unit {
                 "sizeof(lx_future)".to_string()
             } else {
-                format!("sizeof(lx_future) + sizeof({})", ret.c())
+                format!("sizeof(lx_future) + sizeof({ret_c})")
             };
             let code = format!(
                 "__extension__ ({{\n    lx_future *_f{id} = (lx_future *)lx_gc_alloc({ret_size_c});\n    lx_gc_keep((void *)_f{id});\n{env_alloc}    _f{id}->fn = &{tramp};\n    _f{id}->env = {env_ptr};\n    _f{id}->cancelled = 0;\n    _f{id}->cancel = (void (*)(void *))0;\n    _f{id};\n}})"
@@ -19202,7 +19559,7 @@ static void __N___clear(__N__ *m) {
                     "    typedef struct {{ {env_layout} }} _ft{id};\n    _ft{id} *a = (_ft{id} *)env;\n    lx_{name}({call_args});\n    (void)ret;\n    return 0;\n"
                 )
             } else {
-                let retc = ret.c();
+                let retc = self.c_val(&ret);
                 format!(
                     "    typedef struct {{ {env_layout} }} _ft{id};\n    _ft{id} *a = (_ft{id} *)env;\n    {retc} _r = lx_{name}({call_args});\n    if (ret) {{ memcpy(ret, &_r, sizeof(_r)); }}\n    return 0;\n"
                 )
@@ -19323,9 +19680,9 @@ static void __N___clear(__N__ *m) {
                         cast_params.push(t.c());
                     }
                     // 外层括号：结果可能直接进 `if (…)` / `while (…)`
+                    let retc = self.c_val(&ret);
                     let mut out = format!(
-                        "((({} (*)({})){var}.fn)({var}.env",
-                        ret.c(),
+                        "((({retc} (*)({})){var}.fn)({var}.env",
                         cast_params.join(", "),
                     );
                     for (i, a) in args.iter().enumerate() {
@@ -25567,8 +25924,8 @@ fn main() {
             "fn main() {\n    let x = {\n        let a = 1\n        let b = 2\n        a + b\n    }\n    println(x)\n}\n",
         );
         assert!(d.is_empty(), "实际：{d:?}");
-        // 声明、赋值、交出三步都落在 `m_blk` 临时量上
-        assert!(c.matches("m_blk").count() >= 3, "块值没有落到临时量：{c}");
+        // 声明（带初值）、交出两步都落在 `m_blk` 临时量上
+        assert!(c.matches("m_blk").count() >= 2, "块值没有落到临时量：{c}");
     }
 
     #[test]

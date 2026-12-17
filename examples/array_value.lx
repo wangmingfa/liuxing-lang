@@ -1,0 +1,57 @@
+// examples/array_value.lx：定长数组是值（§4.1）——可作返回值、可整体赋值、
+// 可作 if/match/块/loop 的值，也可进元组、结构体字段与闭包返回值。
+// `lx run examples/array_value.lx`
+
+fn make(n: i32): [i32; 3] {
+    [n, n * 2, n * 3]
+}
+
+fn sum(xs: [i32; 3]): i32 {
+    xs[0] + xs[1] + xs[2]
+}
+
+struct Holder {
+    xs: [i32; 3]
+}
+
+impl Holder {
+    fn total(): i32 {
+        let h = Holder { xs: make(2) }
+        sum(h.xs)
+    }
+}
+
+fn main() {
+    // 函数返回数组，直接下标读取
+    println(make(2)[2])
+
+    // 数组整体赋值（值语义：拷贝）
+    let mut a = make(1)
+    let b = a
+    a[0] = 99
+    println(a[0])
+    println(b[0])
+
+    // if / match / loop 的值
+    let c = if a[0] > 0 { make(3) } else { make(0) }
+    println(c[1])
+    let d = match sum(c) {
+        18 => make(4),
+        _ => make(5),
+    }
+    println(d[2])
+    let e = loop {
+        break make(6)
+    }
+    println(e[0])
+
+    // 元组里的数组、结构体字段、关联函数
+    let t = (make(7), 0)
+    println(t.0[1])
+    println(Holder::total())
+
+    // spawn_thread 的数组结果
+    let h = spawn_thread { make(8) }
+    let v = h.await
+    println(v[2])
+}

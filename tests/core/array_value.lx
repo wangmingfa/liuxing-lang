@@ -1,0 +1,101 @@
+// tests/core/array_value.lx：数组是值（§4.1）——定长数组可作返回值、
+// 可整体赋值、可作 if/match/block/loop 的值、可进元组与结构体字段。
+// 修之前 `CTy::Array.c()` 丢掉维度，函数声明成 `int32_t` 却 `return
+// ((int32_t[2]){...})`，`lx check` 绿而 `lx run` 挂在 cc。C 数组既不可
+// 赋值也不可整体返回，codegen 用包装 struct 按值返回、调用点取 `.a`、
+// 其余整体拷贝一律 memcpy。
+// 输出断言在 crates/lx/tests/array_value.rs 的 `array_value_matches_expectation`。
+
+struct Point {
+    tag: i32
+}
+
+struct Holder {
+    xs: [i32; 3],
+    n: i32
+}
+
+impl Point {
+    fn triple(): [i32; 3] {
+        [7, 8, 9]
+    }
+    fn sum(xs: [i32; 3]): i32 {
+        xs[0] + xs[1] + xs[2]
+    }
+}
+
+fn make(n: i32): [i32; 3] {
+    [n, n * 2, n * 3]
+}
+
+fn zero(): [i32; 3] {
+    [0, 0, 0]
+}
+
+fn apply(f: fn(): [i32; 3]): [i32; 3] {
+    f()
+}
+
+fn ident<T>(x: T): T {
+    x
+}
+
+fn main() {
+    // 1. 函数返回数组 + 下标读取
+    let a = make(2)
+    println(a[2])
+
+    // 2. 关联函数返回数组，数组作实参
+    let b = Point::triple()
+    println(Point::sum(b))
+
+    // 3. 数组整体赋值（C 里走 memcpy）
+    let mut c = zero()
+    c = make(1)
+    println(c[1])
+
+    // 4. if 作为值
+    let d = if a[0] > 0 { make(4) } else { zero() }
+    println(d[2])
+
+    // 5. match 作为值
+    let e = match 2 {
+        1 => make(5),
+        _ => make(6),
+    }
+    println(e[0])
+
+    // 6. block 作为值
+    let f = {
+        let t = make(7)
+        t
+    }
+    println(f[0])
+
+    // 7. loop 带值 break
+    let g = loop {
+        break make(8)
+    }
+    println(g[1])
+
+    // 8. 元组里装数组
+    let t = (make(3), 5)
+    println(t.0[2])
+
+    // 9. 结构体字段由数组变量初始化
+    let h = Holder { xs: a, n: 1 }
+    println(h.xs[1])
+
+    // 10. 闭包返回数组（经 fn 类型的形参调用）
+    let clo: fn(): [i32; 3] = () => { [10, 11, 12] }
+    println(apply(clo)[2])
+
+    // 11. 泛型函数原样返回数组
+    let k = ident([13, 14, 15])
+    println(k[0])
+
+    // 12. spawn_thread 的数组结果
+    let th = spawn_thread { [16, 17, 18] }
+    let v = th.await
+    println(v[2])
+}

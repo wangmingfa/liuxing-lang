@@ -375,7 +375,7 @@ types        = type { "," type } ;
 | `!` | — | 无值；可协变到任意类型 |
 | `&T` | Copy | 共享借用，句柄可复制 |
 | `&mut T` | Unique | 独占借用，只可移动 |
-| `[T; N]` | 由 `T` 决定 | `T` 为 Copy/Share 则 Copy，否则 Move；内联存储。`N` 必须是编译期整数（字面量、顶层 `const` 及其算术/位运算/整数 `as`），且 > 0 |
+| `[T; N]` | 由 `T` 决定 | `T` 为 Copy/Share 则 Copy，否则 Move；内联存储。`N` 必须是编译期整数（字面量、顶层 `const` 及其算术/位运算/整数 `as`），且 > 0。是**值**：可作返回值、整体赋值，以及 `if`/`match`/块/`loop` 的值、元组元素、结构体字段；整体赋值按类别复制或移动（C 后端以包装 `struct` 按值返回、`memcpy` 拷贝，对外语义不变）。`extern fn` 不能返回数组（`LX0321`） |
 | `[T]` | — | 无独立值，仅以 `&[T]` / `&mut [T]` 形态出现 |
 | `(T1, ..., Tn)` | 由元素决定 | 全 Copy/Share 则 Copy，否则 Move |
 | `struct` / `enum`（无 `copy`） | Move | 整体移动 |
