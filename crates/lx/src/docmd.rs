@@ -370,17 +370,25 @@ struct BlockOut {
     mismatch: usize,
 }
 
-pub fn check_md(path: &str, src: &str, syntax_only: bool, verify: bool) -> u8 {
+pub fn check_md(path: &str, src: &str, syntax_only: bool, verify: bool) -> crate::CheckBuf {
     check_md_jobs(path, src, syntax_only, verify, crate::default_jobs())
 }
 
 /// `jobs` 个 worker 跑完同一份 `.md` 里的全部 lx 块。`jobs = 1` 与并行版输出逐字节一致。
-pub fn check_md_jobs(path: &str, src: &str, syntax_only: bool, verify: bool, jobs: usize) -> u8 {
+/// 输出写进 `CheckBuf` 返回，由 `check` 按文件顺序统一回放（并行多文件时不交错）。
+pub fn check_md_jobs(
+    path: &str,
+    src: &str,
+    syntax_only: bool,
+    verify: bool,
+    jobs: usize,
+) -> crate::CheckBuf {
+    let mut buf = crate::CheckBuf::default();
     let blocks = extract(src);
     let lx: Vec<&Block> = blocks.iter().filter(|b| b.is_lx()).collect();
     if lx.is_empty() {
-        println!("{path}: 没有 ```lx 代码块");
-        return 0;
+        buf.outln(format!("{path}: 没有 ```lx 代码块"));
+        return buf;
     }
 
     let outs = crate::parallel_map(lx.len(), jobs, |i| {
@@ -390,10 +398,10 @@ pub fn check_md_jobs(path: &str, src: &str, syntax_only: bool, verify: bool, job
         (0usize, 0usize, 0usize, 0usize, 0usize);
     for o in &outs {
         for l in &o.out {
-            println!("{l}");
+            buf.outln(l);
         }
         for l in &o.err {
-            eprintln!("{l}");
+            buf.errln(l);
         }
         pass += o.pass;
         skip += o.skip;
@@ -403,17 +411,18 @@ pub fn check_md_jobs(path: &str, src: &str, syntax_only: bool, verify: bool, job
     }
 
     if verify {
-        println!(
+        buf.outln(format!(
             "{path}: {pass} 通过，{skip} 跳过，{unsupported} 未覆盖，{fail} 失败，{mismatch} 个输出不符（共 {} 个 lx 块）",
             lx.len()
-        );
+        ));
     } else {
-        println!(
+        buf.outln(format!(
             "{path}: {pass} 通过，{skip} 跳过，{fail} 失败（共 {} 个 lx 块）",
             lx.len()
-        );
+        ));
     }
-    if fail > 0 || mismatch > 0 { 1 } else { 0 }
+    buf.set_rc(if fail > 0 || mismatch > 0 { 1 } else { 0 });
+    buf
 }
 
 /// 单块检查（原 `check_md` 循环体搬入）。只把 `println!`/`eprintln!` 换成写进本地缓冲、

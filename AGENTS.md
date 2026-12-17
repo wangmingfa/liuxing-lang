@@ -149,10 +149,11 @@ cargo fmt --check
 权威的**标准路径在 GitHub CI**：`cargo test --locked --workspace` 四平台 + `LX_OPT_LEVEL` 默认 O1，
 CI 绿才算真绿。所以本地快轮红了一定要修，本地绿了也别忘 CI 才是最终裁判。
 
-> `lx check --verify-output` 的并行度：默认 CPU 核数，环境变量 `LX_JOBS=N` 可覆盖（1 = 串行）。
-> 块与块并行检查、诊断按原顺序回填，`LX_JOBS=1` 与并行版输出逐字节一致（回归测试在
-> `crates/lx/tests/doc_verify.rs::parallel_check_matches_serial_byte_for_byte`）。`LX_JOBS` 同时作用于
-> `lx test` 的并行度；`lx test -j N` 显式值仍优先。
+> `lx check` 的多文件检查与 `--verify-output` 文档块并行度：默认 CPU 核数，环境变量 `LX_JOBS=N`
+> 可覆盖（1 = 串行），`lx check -j N` 显式值优先。`.lx` 按文件并行（worker = min(budget, .lx 文件数)），
+> `.md` 保持按块并行并按输入顺序逐个处理；所有输出按命令行文件顺序回放，串行与并行 stdout/stderr
+> 逐字节一致（回归测试：`crates/lx/tests/doc_verify.rs::parallel_check_matches_serial_byte_for_byte`、
+> `crates/lx/tests/check_parallel.rs`）。`LX_JOBS` 同时作用于 `lx test` 的并行度；`lx test -j N` 显式值仍优先。
 
 > 测试快轮：`./scripts/test-fast.sh` 把 48 个测试二进制并行跑（cargo test 是串行启动它们），
 > 并让内部的 `lx` 用 `-O0` 编译生成代码，本机 24s → ≈8s。默认 4 二进制 × 4 线程，

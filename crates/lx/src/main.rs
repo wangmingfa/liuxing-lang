@@ -31,17 +31,18 @@ use buildcfg::{BuildSpec, Target};
 use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime};
 
+/// 读入口文件同目录的 `lx.toml`，出错时把完整诊断文本作为 `Err` 返回。
+fn load_manifest_msg(path: &str) -> Result<manifest::PackageGraph, String> {
+    manifest::load_graph(path)
+        .map_err(|e| format!("error[{}]: {}\n  --> {}\n", e.code, e.msg, e.path))
+}
+
 /// 读入口文件同目录的 `lx.toml`。出错时打印并返回 `None`。
 fn load_manifest(path: &str) -> Option<manifest::PackageGraph> {
-    match manifest::load_graph(path) {
+    match load_manifest_msg(path) {
         Ok(m) => Some(m),
-        Err(e) => {
-            eprintln!(
-                "error[{code}]: {msg}\n  --> {path}",
-                code = e.code,
-                msg = e.msg,
-                path = e.path
-            );
+        Err(msg) => {
+            eprint!("{msg}");
             None
         }
     }
@@ -79,10 +80,12 @@ lx — Liuxing 编译器（流星）
   lx <子命令> [参数...]
 
 子命令：
-  check <文件>... [--dump-ast] [--syntax-only] [--verify-output]
+  check <文件>... [-j N] [--dump-ast] [--syntax-only] [--verify-output]
         只做词法/语法/语义检查，不生成代码。
         文件可以是 .lx，也可以是 .md（抽取其中所有 ```lx 代码块逐块检查）
         .lx 里的 `mod NAME;` 会自动去磁盘加载 NAME.lx / NAME/mod.lx（只给入口文件即可）
+        -j N             多文件检查并行度，默认 CPU 核数；`-j 1` 串行
+                         （.lx 按文件并行、.md 按块并行、多个 .md 依次处理）
         --dump-ast       额外打印 AST
         --syntax-only    只跑词法+语法，跳过语义
         --verify-output  仅对 .md：把每块真正跑一遍，核对行尾的 `// 输出` 注释
@@ -139,7 +142,7 @@ lx — Liuxing 编译器（流星）
   CC                 指定 C 编译器（默认 cc，macOS 上即 clang）
   LX_TARGET          FFI 目标（os / os-arch，别名 darwin→macos、win32→windows）；低于 --target
   LX_OPT_LEVEL       生成 C 的 cc 优化级别 0/1/2/3/s（默认 1；白名单，乱填回退 1）
-  LX_JOBS            文档块/测试并行度（默认 CPU 核数；1 = 串行）
+  LX_JOBS            多文件检查/文档块/测试并行度（默认 CPU 核数；1 = 串行）
   CARGO_TARGET_DIR   指定 Rust 构建产物目录（默认由 CARGO_HOME/config.toml 决定）
   LX_BIN             指定现成的 lx 可执行文件（仅 lx.sh 用）
   LX_PROFILE=release 用 release 构建（仅 lx.sh 用）
@@ -251,31 +254,133 @@ fn is_test_file(path: &str) -> bool {
     stem.ends_with("_test") || stem.ends_with("_wbtest")
 }
 
+/// 单个文件的检查输出缓冲：按发生顺序记下 stdout/stderr 片段，最后由 `check`
+/// 按命令行文件顺序统一回放——并行时不会跨文件交错，`-j 1` 与并行版逐字节一致。
+#[derive(Default)]
+pub(crate) struct CheckBuf {
+    chunks: Vec<(bool, String)>,
+    rc: u8,
+}
+
+impl CheckBuf {
+    pub(crate) fn out(&mut self, s: impl Into<String>) {
+        self.chunks.push((false, s.into()));
+    }
+
+    pub(crate) fn err(&mut self, s: impl Into<String>) {
+        self.chunks.push((true, s.into()));
+    }
+
+    pub(crate) fn outln(&mut self, s: impl AsRef<str>) {
+        self.out(format!("{}\n", s.as_ref()));
+    }
+
+    pub(crate) fn errln(&mut self, s: impl AsRef<str>) {
+        self.err(format!("{}\n", s.as_ref()));
+    }
+
+    pub(crate) fn set_rc(&mut self, rc: u8) {
+        self.rc = rc;
+    }
+
+    fn rc(&self) -> u8 {
+        self.rc
+    }
+
+    fn emit(&self) {
+        for (is_err, text) in &self.chunks {
+            if *is_err {
+                eprint!("{text}");
+            } else {
+                print!("{text}");
+            }
+        }
+    }
+}
+
 fn check(args: &[String]) -> u8 {
     let mut dump = false;
     let mut syntax_only = false;
     let mut verify = false;
+    let mut jobs: Option<usize> = None;
     let mut files: Vec<&String> = Vec::new();
-    for a in args {
-        match a.as_str() {
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
             "--dump-ast" | "--dump" => dump = true,
             "--syntax-only" => syntax_only = true,
             "--verify-output" | "--verify" => verify = true,
+            // 并行度：`-j 4` / `-j4` / `--jobs 4` / `--jobs=4`（与 `lx test` 同形）
+            "-j" | "--jobs" => {
+                i += 1;
+                match args.get(i).and_then(|v| v.parse::<usize>().ok()) {
+                    Some(n) if n >= 1 => jobs = Some(n),
+                    _ => {
+                        eprintln!("error: `-j` 需要一个正整数（如 `-j 4`）");
+                        return 2;
+                    }
+                }
+            }
+            other if other.starts_with("-j") || other.starts_with("--jobs=") => {
+                let v = other
+                    .strip_prefix("--jobs=")
+                    .or_else(|| other.strip_prefix("-j"))
+                    .unwrap_or("");
+                match v.parse::<usize>() {
+                    Ok(n) if n >= 1 => jobs = Some(n),
+                    _ => {
+                        eprintln!("error: `-j` 需要一个正整数（如 `-j 4`）");
+                        return 2;
+                    }
+                }
+            }
             other if other.starts_with('-') => {
                 eprintln!("error: 未知选项 `{other}`");
                 return 2;
             }
-            _ => files.push(a),
+            _ => files.push(&args[i]),
         }
+        i += 1;
     }
     if files.is_empty() {
         eprintln!("error: `check` 需要一个源文件路径");
         return 2;
     }
 
+    // 并行度方案：`-j N` > `LX_JOBS` > CPU 核数，统一 clamp 到 1..=MAX_JOBS。
+    // `.lx` 文件按文件并行，worker 数再收敛到 `min(budget, .lx 文件数)`；
+    // `.md` 文件保持原有「按输入顺序逐个文件处理、文件内按块并行」的线程模型，
+    // 避免出现「文件级 × 块级」两层线程池 N×N 超卖。
+    let budget = jobs.unwrap_or_else(default_jobs).clamp(1, MAX_JOBS);
+    let is_md: Vec<bool> = files.iter().map(|p| is_markdown(p)).collect();
+    let lx_positions: Vec<usize> = is_md
+        .iter()
+        .enumerate()
+        .filter(|(_, md)| !**md)
+        .map(|(idx, _)| idx)
+        .collect();
+
+    let mut results: Vec<Option<CheckBuf>> = (0..files.len()).map(|_| None).collect();
+    if !lx_positions.is_empty() {
+        let workers = budget.min(lx_positions.len());
+        let outs = parallel_map(lx_positions.len(), workers, |k| {
+            let idx = lx_positions[k];
+            check_file(files[idx], dump, syntax_only, verify, budget)
+        });
+        for (k, buf) in outs.into_iter().enumerate() {
+            results[lx_positions[k]] = Some(buf);
+        }
+    }
+    for (idx, md) in is_md.iter().enumerate() {
+        if *md {
+            results[idx] = Some(check_file(files[idx], dump, syntax_only, verify, budget));
+        }
+    }
+
     let mut rc = 0u8;
-    for path in files {
-        rc = rc.max(check_file(path, dump, syntax_only, verify));
+    for buf in results.into_iter().flatten() {
+        buf.emit();
+        rc = rc.max(buf.rc());
     }
     rc
 }
@@ -345,31 +450,38 @@ fn fmt_cmd(args: &[String]) -> u8 {
     rc
 }
 
-fn check_file(path: &str, dump: bool, syntax_only: bool, verify: bool) -> u8 {
+fn check_file(path: &str, dump: bool, syntax_only: bool, verify: bool, md_jobs: usize) -> CheckBuf {
+    let mut buf = CheckBuf::default();
     let raw = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("error: 无法读取 `{path}`: {e}");
-            return 2;
+            buf.errln(format!("error: 无法读取 `{path}`: {e}"));
+            buf.set_rc(2);
+            return buf;
         }
     };
 
     if is_markdown(path) {
-        return docmd::check_md(path, &raw, syntax_only, verify);
+        return docmd::check_md_jobs(path, &raw, syntax_only, verify, md_jobs);
     }
 
     // 跨文件模块：先把 `mod NAME;` 展开成 inline 块，后续各阶段无需感知多文件。
     // `sm` 负责把合并坐标的诊断翻译回原文件与行号。
-    let man = match load_manifest(path) {
-        Some(m) => m,
-        None => return 2,
+    let man = match load_manifest_msg(path) {
+        Ok(m) => m,
+        Err(msg) => {
+            buf.err(msg);
+            buf.set_rc(2);
+            return buf;
+        }
     };
     let (src, sm) = match module::expand_file_with(&raw, path, &module::FsResolver, &man) {
         Ok(v) => v,
         Err(e) => {
             let d = diagnostics::Diag::new(e.code, e.msg, e.span);
-            eprintln!("{}", diagnostics::render_terminal(&e.path, &e.src, &d));
-            return 1;
+            buf.errln(diagnostics::render_terminal(&e.path, &e.src, &d));
+            buf.set_rc(1);
+            return buf;
         }
     };
 
@@ -391,7 +503,7 @@ fn check_file(path: &str, dump: bool, syntax_only: bool, verify: bool) -> u8 {
     lint::audit_expanded(&mut diags, &sm);
 
     for d in &diags {
-        eprintln!("{}", sm.render_terminal(d));
+        buf.errln(sm.render_terminal(d));
     }
 
     // §6.7：`W` 前缀告警只提示，不阻断构建
@@ -408,20 +520,21 @@ fn check_file(path: &str, dump: bool, syntax_only: bool, verify: bool) -> u8 {
         } else {
             String::new()
         };
-        println!(
+        buf.outln(format!(
             "{}: {stage}检查通过（{} 个记号{}）",
             path,
             tokens.len(),
             tail
-        );
+        ));
         if dump {
-            print!("{}", ast::dump_program(&program));
+            buf.out(ast::dump_program(&program));
         }
-        0
+        buf.set_rc(0);
     } else {
-        eprintln!("\n{errors} 个错误");
-        1
+        buf.errln(format!("\n{errors} 个错误"));
+        buf.set_rc(1);
     }
+    buf
 }
 
 /// `build` / `run`：前端检查 → 生成 C → （run 时）调用 cc 编译并执行

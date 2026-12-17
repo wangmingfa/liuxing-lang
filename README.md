@@ -40,14 +40,14 @@ cargo run -p lx -- check examples/scalars.lx --dump-ast
 
 **测试快轮**：`cargo test -p lx` 串行启动 48 个测试二进制（本机约 24s），本地反复跑很费时。`./scripts/test-fast.sh` 先把它们编好再并行跑（默认 4 个二进制 × 每个 4 线程），并让测试内的 `lx` 用 `-O0` 编译生成代码（测试不关心优化级别），本机实测 **24s → 约 8s**。用 `TEST_PARALLEL` / `TEST_THREADS` 调并发、`LX_OPT_LEVEL=1` 关掉 O0；退出码与 `cargo test` 一致（任一二进制失败即非 0）。这只是本地快轮，CI 仍走标准 `cargo test --locked --workspace`。
 
-编译器 `LX_OPT_LEVEL=0|1|2|3|s` 控制生成 C 的 `cc` 优化级别（默认 1），仅影响编译速度与产物性能、不改语言语义；`LX_JOBS=N` 控制 `lx check --verify-output` 与 `lx test` 的并行度（默认 CPU 核数）。
+编译器 `LX_OPT_LEVEL=0|1|2|3|s` 控制生成 C 的 `cc` 优化级别（默认 1），仅影响编译速度与产物性能、不改语言语义；`LX_JOBS=N` 控制 `lx check` 的多文件检查、`lx check --verify-output` 的文档块与 `lx test` 的并行度（默认 CPU 核数，1 = 串行）。
 
 没有 `rust-toolchain.toml`，不绑定具体版本。
 
 ## CLI
 
 ```
-lx check <文件>... [--dump-ast] [--syntax-only]    词法 + 语法 + 语义检查
+lx check <文件>... [-j N] [--dump-ast] [--syntax-only]    词法 + 语法 + 语义检查（多文件 .lx 默认按 CPU 核数并行）
 lx build [<文件.lx>] [-o <可执行>] [--emit-c [<输出.c>]] [--locked] [--bin <名字>]
                                                   前端检查 → C99 → cc 编译 → 可执行
 lx new   <目录> [--lib] [--name <包名>]           生成包骨架（lx.toml + main.lx / lib.lx）
@@ -60,7 +60,7 @@ lx test  <文件.lx|目录>... [-j N] [--filter <子串>] [--list] [--ignored] [
 lx lsp                                            语言服务器（stdio），供编辑器接入诊断/悬停/跳转
 ```
 
-`check` 和 `run` 都接受多个文件，`.md` 也行：会把文档里的 lx 围栏块抽出来逐块处理，见下节「文档代码块」。
+`check` 和 `run` 都接受多个文件，`.md` 也行：会把文档里的 lx 围栏块抽出来逐块处理，见下节「文档代码块」。`lx check` 检查多个 `.lx` 时默认按 CPU 核数并行（受 `LX_JOBS` 与 `-j N` 控制，`-j 1` 串行）；输出仍按命令行文件顺序回放，并行与串行的 stdout/stderr 逐字节一致。`.md` 文件保持原有的块级并行。
 
 `lx build` 默认把可执行文件放在**源文件同目录、同名**（`examples/hello.lx` → `examples/hello`），`-o` 可改名或换路径；`--emit-c`（或 `--c <路径>`）只生成 C99 源码、不编译，用于看中间产物或自己调 `cc` 参数。
 
