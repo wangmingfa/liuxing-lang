@@ -557,6 +557,12 @@ impl Renamer {
                 }
             }
             Pat::As { pat, .. } => self.rewrite_pat(pat, base, scopes),
+            Pat::With { pat, defaults } => {
+                self.rewrite_pat(pat, base, scopes);
+                for (_, e, _) in defaults {
+                    self.rewrite_expr(e, base, scopes);
+                }
+            }
         }
     }
 
@@ -828,6 +834,12 @@ fn pat_bindings(p: &Pat, out: &mut HashSet<String>) {
         }
         Pat::As { pat, name, .. } => {
             out.insert(name.clone());
+            pat_bindings(pat, out);
+        }
+        Pat::With { pat, defaults } => {
+            for (name, _, _) in defaults {
+                out.insert(name.clone());
+            }
             pat_bindings(pat, out);
         }
         _ => {}

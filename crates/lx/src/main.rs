@@ -419,7 +419,7 @@ fn print_check_summary(
     if stdout_tty {
         lines.push(format!("   Duration  {:.2}s", elapsed.as_secs_f64()));
     }
-    println!("\n{}", lines.join("\n"));
+    println!("{}", lines.join("\n"));
 }
 
 /// `lx check` 目录参数可收集的文件：`.lx` 与 Markdown（`.md` / `.markdown`，不区分大小写）。
@@ -727,7 +727,7 @@ fn check_file(path: &str, dump: bool, syntax_only: bool, verify: bool, md_jobs: 
     lint::audit_expanded(&mut diags, &sm);
 
     for d in &diags {
-        buf.errln(sm.render_terminal(d));
+        buf.err(sm.render_terminal_block(d));
     }
 
     // §6.7：`W` 前缀告警只提示，不阻断构建
@@ -966,9 +966,9 @@ fn build_split(
     let (files, diags) = codegen::generate_split(prog, None, loc);
     if !diags.is_empty() {
         for d in &diags {
-            eprintln!("{}", sm.render_terminal(d));
+            eprint!("{}", sm.render_terminal_block(d));
         }
-        eprintln!("\n{} 个代码生成错误，未生成代码", diags.len());
+        eprintln!("{} 个代码生成错误，未生成代码", diags.len());
         return 1;
     }
 
@@ -1275,9 +1275,9 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
     program.pkg_prefixes = man.prefixes.clone();
     if diagnostics::error_count(&diags) > 0 {
         for d in &diags {
-            eprintln!("{}", sm.render_terminal(d));
+            eprint!("{}", sm.render_terminal_block(d));
         }
-        eprintln!("\n{} 个错误", diagnostics::error_count(&diags));
+        eprintln!("{} 个错误", diagnostics::error_count(&diags));
         return 1;
     }
     // 构建路径：检查 + 归一命名实参/默认值（设计稿 P1=B），codegen 只看归一后的程序
@@ -1287,13 +1287,13 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
     lint::audit_expanded(&mut diags, &sm);
     // §6.7：告警照常打印，但不阻断代码生成
     for d in diags.iter().filter(|d| d.is_warning()) {
-        eprintln!("{}", sm.render_terminal(d));
+        eprint!("{}", sm.render_terminal_block(d));
     }
     if diagnostics::error_count(&diags) > 0 {
         for d in diags.iter().filter(|d| !d.is_warning()) {
-            eprintln!("{}", sm.render_terminal(d));
+            eprint!("{}", sm.render_terminal_block(d));
         }
-        eprintln!("\n{} 个错误，未生成代码", diagnostics::error_count(&diags));
+        eprintln!("{} 个错误，未生成代码", diagnostics::error_count(&diags));
         return 1;
     }
 
@@ -1319,10 +1319,10 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
     let (c_src, cg_diags) = codegen::generate_located(&program, &|off| sm.locate(off));
     if !cg_diags.is_empty() {
         for d in &cg_diags {
-            eprintln!("{}", sm.render_terminal(d));
+            eprint!("{}", sm.render_terminal_block(d));
         }
         eprintln!(
-            "\n{} 个代码生成错误（超出 M3.4 覆盖范围，见 README「代码生成覆盖范围」）",
+            "{} 个代码生成错误（超出 M3.4 覆盖范围，见 README「代码生成覆盖范围」）",
             cg_diags.len()
         );
         return 1;

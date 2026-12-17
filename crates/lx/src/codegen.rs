@@ -15770,6 +15770,19 @@ static void __N___clear(__N__ *m) {
                 self.env.insert(name.clone(), ty.deref());
                 self.seed_pat_binds(pat, ty, span);
             }
+            Pat::With { pat, defaults } => {
+                self.seed_pat_binds(pat, ty, span);
+                let mut inner_names = Vec::new();
+                pat.binding_names(&mut inner_names);
+                for (name, e, _) in defaults {
+                    if inner_names.iter().any(|n| n == name) {
+                        continue;
+                    }
+                    if let Some(t) = self.peek_ty(e) {
+                        self.env.insert(name.clone(), t);
+                    }
+                }
+            }
             Pat::Tuple(ps) => {
                 let CTy::Tuple(items) = ty.deref() else {
                     return;
@@ -15870,7 +15883,7 @@ static void __N___clear(__N__ *m) {
                     self.pat_bound_paths(a, ty, prefix, out);
                 }
             }
-            Pat::As { pat, .. } => {
+            Pat::As { pat, .. } | Pat::With { pat, .. } => {
                 self.pat_bound_paths(pat, ty, prefix, out);
             }
             Pat::JsonObject { .. } => {}
@@ -16306,6 +16319,28 @@ static void __N___clear(__N__ *m) {
                 self.bind_owns = saved_owns;
                 (conds, binds)
             }
+            Pat::With { pat, defaults } => {
+                let (conds, mut binds) = self.bind_pat_at(pat, ty, value, indent, span);
+                let mut inner_names = Vec::new();
+                pat.binding_names(&mut inner_names);
+                for (name, e, sp) in defaults {
+                    if inner_names.iter().any(|n| n == name) {
+                        continue;
+                    }
+                    let dt = self.peek_ty(e).unwrap_or(CTy::I32);
+                    let (code, _) = self.expr_expect(e, Some(dt.clone()));
+                    let slot = self.declare_slot(name, &dt);
+                    let captured = self.bind_captured(&mut binds, indent, name, &dt, &code);
+                    if !captured {
+                        binds.push_str(&self.decl_assign(indent, &dt, &slot, &code));
+                        if self.bind_owns {
+                            let _ = self.register_drop_local(name, &slot, &dt);
+                        }
+                    }
+                    let _ = sp;
+                }
+                (conds, binds)
+            }
             Pat::As { pat, name, .. } => {
                 let logical = ty.deref();
                 let mut binds = String::new();
@@ -16388,7 +16423,8 @@ static void __N___clear(__N__ *m) {
             | Pat::Or(_)
             | Pat::Array { .. }
             | Pat::JsonObject { .. }
-            | Pat::As { .. } => true,
+            | Pat::As { .. }
+            | Pat::With { .. } => true,
             Pat::Variant { fields, .. } => match fields {
                 Some(ps) => ps
                     .iter()

@@ -105,6 +105,19 @@ fn report(j: core::json::Json) {
     }
 }
 
+fn or_pick(j: &core::json::Json): str {
+    match j {
+        [Str("a"), x] | [x, Str("a")] => stringify(&x),
+        _ => "miss",
+    }
+}
+
+fn opt_default(o: Option<i32>): i32 {
+    match o {
+        Some(x) | (None with x = 0) => x,
+    }
+}
+
 fn main() {
     let u1: Json = parse("{\"user\":\"wmf\",\"tags\":[\"a\",\"b\"]}") or { Json::Null }
     classify(&u1)
@@ -183,6 +196,12 @@ fn main() {
         [..] as whole => println(stringify(&whole)),
         _ => println("ref-miss"),
     }
+    let oa: Json = ["a", "z"]
+    let ob: Json = ["z", "a"]
+    println(or_pick(&oa))
+    println(or_pick(&ob))
+    println(opt_default(Option::Some(5)))
+    println(opt_default(Option::None))
     println(stringify(&hello()))
 
 }

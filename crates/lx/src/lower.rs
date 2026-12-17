@@ -548,6 +548,12 @@ fn lower_pat(p: &mut Pat, table: &mut HashMap<usize, Lowered>, let_types: &HashM
             }
         }
         Pat::As { pat, .. } => lower_pat(pat, table, let_types),
+        Pat::With { pat, defaults } => {
+            lower_pat(pat, table, let_types);
+            for (_, e, _) in defaults {
+                lower_expr(e, table, let_types);
+            }
+        }
         Pat::Wild | Pat::Binding(..) => {}
     }
 }

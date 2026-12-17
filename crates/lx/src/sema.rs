@@ -5972,6 +5972,24 @@ impl Checker {
                 self.bind_pat(pat, ty, mutable, borrowed);
             }
             Pat::Variant { path, fields } => self.bind_variant_pat(path, fields.as_deref(), ty),
+            Pat::With { pat, defaults } => {
+                let mut inner_names = Vec::new();
+                pat.binding_names(&mut inner_names);
+                for (name, e, span) in defaults {
+                    if inner_names.iter().any(|n| n == name) {
+                        self.err(
+                            "LX0241",
+                            format!("默认绑定 `{name}` 与该分支内层模式已绑定的变量重名"),
+                        );
+                        continue;
+                    }
+                    let dt = self.expr(e, None);
+                    if !dt.is_error() {
+                        self.declare_local(name, dt, mutable, borrowed, *span);
+                    }
+                }
+                self.bind_pat(pat, ty, mutable, borrowed);
+            }
             Pat::Or(ps) => {
                 if ps.iter().any(Pat::binds) {
                     self.err(
@@ -6027,7 +6045,7 @@ impl Checker {
                 }
                 Some(out)
             }
-            Pat::As { pat, .. } => Self::pat_covers_variants(pat, is_json),
+            Pat::As { pat, .. } | Pat::With { pat, .. } => Self::pat_covers_variants(pat, is_json),
             Pat::JsonObject { fields, rest } => {
                 if is_json {
                     if *rest && fields.is_empty() {

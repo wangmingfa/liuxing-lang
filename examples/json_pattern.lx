@@ -28,6 +28,19 @@ fn show(j: core::json::Json) {
     }
 }
 
+fn or_pick(j: &core::json::Json): str {
+    match j {
+        [Str("a"), x] | [x, Str("a")] => stringify(&x),
+        _ => "miss",
+    }
+}
+
+fn opt_default(o: Option<i32>): i32 {
+    match o {
+        Some(x) | (None with x = 0) => x,
+    }
+}
+
 fn main() {
     let u: Json = parse("{\"type\":\"user\",\"name\":\"lx\",\"tags\":[\"lang\",\"json\"]}") or { Json::Null }
     show(u)
@@ -47,4 +60,7 @@ fn main() {
     show(b)
     let o: Json = { "k": "v" }
     show(o)
+    let orv: Json = ["a", "z"]
+    println(or_pick(&orv))
+    println(opt_default(Option::None))
 }

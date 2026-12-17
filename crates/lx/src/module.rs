@@ -138,6 +138,12 @@ impl SourceMap {
         self.render_with(d, render_terminal)
     }
 
+    /// 终端批量输出用：渲染一条诊断并在末尾补一个空行，让连续打印的多条诊断
+    /// 之间有视觉间隔。配套地，汇总行不再自带前导换行，避免多出空行。
+    pub fn render_terminal_block(&self, d: &Diag) -> String {
+        format!("{}\n\n", self.render_terminal(d))
+    }
+
     fn render_with(&self, d: &Diag, render: fn(&str, &str, &Diag) -> String) -> String {
         match self.lookup(d.span.start) {
             Some(c) => {
@@ -1129,6 +1135,24 @@ mod tests {
         let s = sm.render(&Diag::new("LX0206", "x", Span::new(off, off + 4)));
         assert!(s.contains("/p/main.lx"), "应指到主文件：{s}");
         assert!(s.contains(":1:"), "主文件行号不该漂移：{s}");
+    }
+
+    #[test]
+    fn render_terminal_block_leaves_one_blank_line_after_each_diag() {
+        let (text, sm) = expand_file("fn main() { nope() }\n", "/p/main.lx", &map(&[])).unwrap();
+        let off = text.find("nope").expect("应有 nope");
+        let d = Diag::new("LX0206", "x", Span::new(off, off + 4));
+        let plain = sm.render_terminal(&d);
+        let block = sm.render_terminal_block(&d);
+        // 单条渲染无尾随换行；block 恰好在其后补 `\n\n`（一条空行）
+        assert!(!plain.ends_with('\n'));
+        assert_eq!(block, format!("{plain}\n\n"));
+        // 两条 block 串起来，中间正好隔一个空行，不粘连也不多空
+        let joined = format!("{block}{block}");
+        assert!(
+            joined.contains("\n\nerror[LX0206]"),
+            "两条之间应有一个空行：{joined:?}"
+        );
     }
 
     /// 依赖用 `[lib] path` 换库根文件名时，加载器要认它（不是硬编码 lib.lx）

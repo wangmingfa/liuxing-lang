@@ -2414,6 +2414,10 @@ text
 "text"
 true
 [null,true]
+"z"
+"z"
+5
+0
 "hi"
 "##;
     assert_eq!(stdout, want, "JSON 模式匹配用例输出不符");
@@ -2446,6 +2450,11 @@ true
             "as-on-non-json",
             "fn main() {\n    let n = 1\n    match n {\n        1 as x => println(x),\n        _ => println(\"y\"),\n    }\n}\n",
             "LX0241",
+        ),
+        (
+            "or-binding-mismatch",
+            "fn main() {\n    let o: Option<i32> = Option::Some(1)\n    let y = match o {\n        Some(x) | None => x,\n    }\n    println(y)\n}\n",
+            "LX0251",
         ),
         (
             "non-string-key",

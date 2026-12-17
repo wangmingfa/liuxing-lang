@@ -89,7 +89,7 @@ fn serial_and_parallel_output_are_byte_identical() {
     assert!(!out.contains("a_ok.lx"), "默认不应列成功文件：\n{out}");
     assert_eq!(
         out.as_ref(),
-        "\nCheck Files  2 failed | 3 passed (5)\n   Warnings  1\n     Errors  2\n",
+        "Check Files  2 failed | 3 passed (5)\n   Warnings  1\n     Errors  2\n",
         "汇总应前置空行且标签/数值列对齐：\n{out}"
     );
 
@@ -209,7 +209,7 @@ fn mixed_lx_and_markdown_keep_command_line_order() {
     assert!(!qout.contains("检查通过"), "{qout}");
     assert_eq!(
         qout.as_ref(),
-        "\nCheck Files  3 passed (3)\n     Blocks  1 passed (1)\n",
+        "Check Files  3 passed (3)\n     Blocks  1 passed (1)\n",
         "{qout}"
     );
 
@@ -276,7 +276,7 @@ fn directory_argument_recursively_collects_checkable_files_sorted() {
     let qout = String::from_utf8_lossy(&quiet1.stdout);
     assert_eq!(
         qout.as_ref(),
-        "\nCheck Files  5 passed (5)\n     Blocks  2 passed (2)\n",
+        "Check Files  5 passed (5)\n     Blocks  2 passed (2)\n",
         "目录递归应收集 .lx/.md/.markdown 并跳过隐藏项：\n{qout}"
     );
 

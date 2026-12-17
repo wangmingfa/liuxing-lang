@@ -2793,18 +2793,55 @@ impl Parser<'_, '_> {
                 break;
             }
             let pat = self.pat()?;
-            // 或模式带绑定时，各备选必须绑同一组名字（顺序无关）：否则分支体里的
-            // 变量会「有时有、有时没有」，最容易写出只在一条路径上成立的代码。
-            // 就地检查（此时游标停在 `if`/`=>`），错误位置贴着模式。
-            if let Pat::Or(alts) = &pat {
+            // 或模式带绑定时，各备选必须绑同一组名字（顺序无关）；`with`
+            // 提供的默认绑定也算该分支的绑定。任意嵌套层级的 `|` 都要检查并展开。
+            self.validate_or_bindings(&pat);
+            let guard = if self.eat(&Tok::If) {
+                Some(self.expr()?)
+            } else {
+                None
+            };
+            self.expect(Tok::FatArrow, "`=>`")?;
+            self.separators();
+            let body = self.expr()?;
+            // `A(x) | B(x) => …`：各备选都要给同名变量一个来源，展开成多条分支
+            // （守卫与分支体各复制一份）。嵌套在元组/变体/对象里的带绑定 `|`
+            // 也按笛卡尔积展开成整条模式，避免 codegen 处理跨分支绑定。
+            // 不做去重：谁先命中就只跑谁的分支体，语义与「一个模式内部按备选绑定」等价。
+            for alt in Self::expand_pat_arms(&pat) {
+                arms.push(MatchArm {
+                    pat: alt,
+                    guard: guard.clone(),
+                    body: body.clone(),
+                });
+            }
+            self.eat(&Tok::Comma);
+            self.separators();
+        }
+        Ok(self.node(
+            ExprKind::Match {
+                scrutinee: Box::new(scrutinee),
+                arms,
+            },
+            start,
+        ))
+    }
+
+    /// 递归检查所有 `|` 的绑定一致性（顶层与嵌套），`with` 默认绑定计入分支绑定。
+    fn validate_or_bindings(&mut self, pat: &Pat) {
+        match pat {
+            Pat::Or(alts) => {
                 if alts.iter().any(Pat::binds) {
-                    let mut want = Vec::new();
-                    alts[0].binding_names(&mut want);
-                    want.sort();
+                    let names = |p: &Pat| {
+                        let mut v = Vec::new();
+                        p.binding_names(&mut v);
+                        v.sort();
+                        v.dedup();
+                        v
+                    };
+                    let want = names(&alts[0]);
                     for alt in &alts[1..] {
-                        let mut got = Vec::new();
-                        alt.binding_names(&mut got);
-                        got.sort();
+                        let got = names(alt);
                         if got != want {
                             let fmt = |v: &[String]| {
                                 if v.is_empty() {
@@ -2824,41 +2861,127 @@ impl Parser<'_, '_> {
                         }
                     }
                 }
+                for alt in alts {
+                    self.validate_or_bindings(alt);
+                }
             }
-            let guard = if self.eat(&Tok::If) {
-                Some(self.expr()?)
-            } else {
-                None
-            };
-            self.expect(Tok::FatArrow, "`=>`")?;
-            self.separators();
-            let body = self.expr()?;
-            // `A(x) | B(x) => …`：各备选都要给同名变量一个来源，展开成多条分支
-            // （守卫与分支体各复制一份）。不做去重：谁先命中就只跑谁的分支体，
-            // 语义与「一个模式内部按备选绑定」等价。绑定变量的类型按各自分支单独
-            // 检查，所以同名不同类型也能分别成型。
-            match &pat {
-                Pat::Or(alts) if alts.iter().any(Pat::binds) => {
-                    for alt in alts.clone() {
-                        arms.push(MatchArm {
-                            pat: alt,
-                            guard: guard.clone(),
-                            body: body.clone(),
-                        });
+            Pat::Tuple(ps) => {
+                for p in ps {
+                    self.validate_or_bindings(p);
+                }
+            }
+            Pat::Array { items, .. } => {
+                for p in items {
+                    self.validate_or_bindings(p);
+                }
+            }
+            Pat::Variant { fields, .. } => {
+                if let Some(ps) = fields {
+                    for p in ps {
+                        self.validate_or_bindings(p);
                     }
                 }
-                _ => arms.push(MatchArm { pat, guard, body }),
             }
-            self.eat(&Tok::Comma);
-            self.separators();
+            Pat::Struct { fields, .. } => {
+                for (_, p) in fields {
+                    self.validate_or_bindings(p);
+                }
+            }
+            Pat::JsonObject { fields, .. } => {
+                for (_, p) in fields {
+                    self.validate_or_bindings(p);
+                }
+            }
+            Pat::As { pat, .. } | Pat::With { pat, .. } => self.validate_or_bindings(pat),
+            Pat::Wild | Pat::Binding(..) | Pat::Literal(_) => {}
         }
-        Ok(self.node(
-            ExprKind::Match {
-                scrutinee: Box::new(scrutinee),
-                arms,
+    }
+
+    /// 把带绑定的嵌套 `|` 展开成若干条不含该 `|` 的模式（笛卡尔积）。
+    fn expand_pat_arms(pat: &Pat) -> Vec<Pat> {
+        fn cross(ps: &[Pat]) -> Vec<Vec<Pat>> {
+            let Some((first, rest)) = ps.split_first() else {
+                return vec![Vec::new()];
+            };
+            let tails = cross(rest);
+            let mut out = Vec::new();
+            for head in Parser::expand_pat_arms(first) {
+                for tail in &tails {
+                    let mut v = vec![head.clone()];
+                    v.extend(tail.iter().cloned());
+                    out.push(v);
+                }
+            }
+            out
+        }
+        match pat {
+            Pat::Or(alts) => {
+                if alts.iter().any(Pat::binds) {
+                    let mut out = Vec::new();
+                    for alt in alts {
+                        out.extend(Self::expand_pat_arms(alt));
+                    }
+                    out
+                } else {
+                    vec![pat.clone()]
+                }
+            }
+            Pat::Tuple(ps) => cross(ps).into_iter().map(Pat::Tuple).collect(),
+            Pat::Array { items, rest } => cross(items)
+                .into_iter()
+                .map(|xs| Pat::Array {
+                    items: xs,
+                    rest: *rest,
+                })
+                .collect(),
+            Pat::Variant { path, fields } => match fields {
+                Some(ps) => cross(ps)
+                    .into_iter()
+                    .map(|xs| Pat::Variant {
+                        path: path.clone(),
+                        fields: Some(xs),
+                    })
+                    .collect(),
+                None => vec![pat.clone()],
             },
-            start,
-        ))
+            Pat::Struct { path, fields, rest } => {
+                let pats: Vec<Pat> = fields.iter().map(|(_, p)| p.clone()).collect();
+                cross(&pats)
+                    .into_iter()
+                    .map(|xs| Pat::Struct {
+                        path: path.clone(),
+                        fields: fields.iter().map(|(k, _)| k.clone()).zip(xs).collect(),
+                        rest: *rest,
+                    })
+                    .collect()
+            }
+            Pat::JsonObject { fields, rest } => {
+                let pats: Vec<Pat> = fields.iter().map(|(_, p)| p.clone()).collect();
+                cross(&pats)
+                    .into_iter()
+                    .map(|xs| Pat::JsonObject {
+                        fields: fields.iter().map(|(k, _)| k.clone()).zip(xs).collect(),
+                        rest: *rest,
+                    })
+                    .collect()
+            }
+            Pat::As { pat, name, span } => Self::expand_pat_arms(pat)
+                .into_iter()
+                .map(|q| Pat::As {
+                    pat: Box::new(q),
+                    name: name.clone(),
+                    span: *span,
+                })
+                .collect(),
+            Pat::With { pat, defaults } => Self::expand_pat_arms(pat)
+                .into_iter()
+                .map(|q| Pat::With {
+                    pat: Box::new(q),
+                    defaults: defaults.clone(),
+                })
+                .collect(),
+            _ => vec![pat.clone()],
+        }
     }
 
     /// 判断 `{` 是否开始一个 JSON 对象字面量：跳过换行后必须是
@@ -3157,7 +3280,30 @@ impl Parser<'_, '_> {
                     if self.eat(&Tok::RParen) {
                         break;
                     }
-                    items.push(self.pat()?);
+                    let item = self.pat()?;
+                    // `(pat with x = expr, y = expr)`：给或模式分支补默认绑定
+                    if items.is_empty() && matches!(self.tok(), Tok::Ident(s) if s == "with") {
+                        self.bump();
+                        let mut defaults = Vec::new();
+                        loop {
+                            let sp = self.span();
+                            let name = self.ident("默认绑定名")?;
+                            self.expect(Tok::Eq, "`=`")?;
+                            let e = self.expr()?;
+                            defaults.push((name, e, sp));
+                            if self.eat(&Tok::Comma) {
+                                self.skip_newlines();
+                                continue;
+                            }
+                            self.expect(Tok::RParen, "`)`")?;
+                            break;
+                        }
+                        return Ok(Pat::With {
+                            pat: Box::new(item),
+                            defaults,
+                        });
+                    }
+                    items.push(item);
                     if self.eat(&Tok::Comma) {
                         continue;
                     }

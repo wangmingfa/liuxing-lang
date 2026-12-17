@@ -729,6 +729,12 @@ pub enum Pat {
         name: String,
         span: Span,
     },
+    /// 或模式分支的默认绑定：`(None with x = 0)`。defaults 在分支命中且内层
+    /// 模式没有绑定同名变量时生效；通常由 parser 与 `|` 一起展开成多条分支。
+    With {
+        pat: Box<Pat>,
+        defaults: Vec<(String, Expr, Span)>,
+    },
 }
 
 impl Pat {
@@ -768,6 +774,12 @@ impl Pat {
                 out.push(name.clone());
                 pat.binding_names(out);
             }
+            Pat::With { pat, defaults } => {
+                for (name, _, _) in defaults {
+                    out.push(name.clone());
+                }
+                pat.binding_names(out);
+            }
         }
     }
 
@@ -785,6 +797,7 @@ impl Pat {
             Pat::Struct { fields, .. } => fields.iter().any(|(_, p)| p.binds()),
             Pat::JsonObject { fields, .. } => fields.iter().any(|(_, p)| p.binds()),
             Pat::As { .. } => true,
+            Pat::With { pat, defaults } => !defaults.is_empty() || pat.binds(),
         }
     }
 }
@@ -1474,6 +1487,14 @@ pub fn pat_text(p: &Pat) -> String {
             s
         }
         Pat::As { pat, name, .. } => format!("{} as {}", pat_text(pat), name),
+        Pat::With { pat, defaults } => {
+            let ds = defaults
+                .iter()
+                .map(|(n, e, _)| format!("{n} = {}", expr_text(e)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("({} with {ds})", pat_text(pat))
+        }
         Pat::Or(parts) => parts.iter().map(pat_text).collect::<Vec<_>>().join(" | "),
     }
 }
