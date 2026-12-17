@@ -15524,15 +15524,20 @@ static void __N___clear(__N__ *m) {
                     );
                     return ("0".into(), Some(CTy::I32));
                 }
-                // 函数名作为值：生成 `lx_<name>`，调用点再包成 lx_closure
+                // 函数名作为值：闭包的值表示是 `lx_closure`，所以这里直接包成
+                // 带 `void* env` 的 thunk（`fn_closure_thunk`），不能把裸函数指针
+                // `lx_<name>` 当结构体赋值——`let f = twice` 会生成
+                // `lx_closure v_f = lx_twice;` 被 cc 拒绝。
+                // 直接调用不走这里（`call()` 先认函数名），所以不会多包一层。
                 if let Some(sig) = self.fns.get(name) {
-                    return (
-                        format!("lx_{name}"),
-                        Some(CTy::Closure {
-                            params: sig.params.clone(),
-                            ret: Box::new(sig.ret.clone()),
-                        }),
-                    );
+                    let t = CTy::Closure {
+                        params: sig.params.clone(),
+                        ret: Box::new(sig.ret.clone()),
+                    };
+                    let lit = self.fn_closure_thunk(name).unwrap_or_else(|| {
+                        format!("((lx_closure){{ .fn = (void*)&lx_{name}, .env = NULL }})")
+                    });
+                    return (lit, Some(t));
                 }
                 (format!("v_{name}"), None)
             }

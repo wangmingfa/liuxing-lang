@@ -18,6 +18,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| P3 用户函数退化成函数值 codegen（12-17 认领）：`let f = twice` 对顶层用户函数生成 `lx_closure v_f = lx_twice;`（把函数指针当结构体赋值），cc 编译失败；根因是 `expr_kind` 的 `Path` 函数名分支返回裸 `lx_<name>` 却标 `CTy::Closure` | wangmingfa | `fix/fn-value-let` | 12-17 | `crates/lx/src/codegen.rs`、`crates/lx/tests/`、`tests/core/` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
@@ -35,7 +36,7 @@
 
 | 优先级 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- | --- |
-| P3 | **用户函数退化成函数值 codegen 失败**（12-16 实现命名参数时发现）：`let f = twice; f(4)` 对顶层用户函数生成 `lx_closure v_f = lx_twice;`（把函数指针当结构体赋值），编译失败。经参数传入（`apply(twice, 4)`）正常 | 中 | `crates/lx/src/codegen.rs` | 验收：`let f = 顶层fn; f(args)` 与直接调用行为一致；函数类型标注/推断两条路径都覆盖；加 `tests/core/` 与 `crates/lx/tests/` 回归。命名参数测试因此改用 `apply(twice, 4)` 绕开 |
+| P3 | **函数值的间接位置调用仍不可用**（12-17 修 `let f = fn` 时探到，均为既有缺口、非本次回归）：① `h.cb(3)`（struct 字段存函数值再调用）被 sema 当成方法调用，报 `LX0220`；② `v[0](4)`（Vec/数组元素是函数值再调用）落 codegen「超出 M3.4 覆盖范围」；③ `pick()(5)`（调用结果直接再调用）同样 codegen 不支持；④ 泛型函数作值 `let f = ident` 仍报 codegen 错误（需要从调用点反推类型实参）。验收：四种位置都按被调用值的 `fn(...)` 签名生成 `((ret(*)(void*,…))v.fn)(v.env, …)`；加 `tests/core/fn_value` 用例 | 中 | `crates/lx/src/sema.rs`、`codegen.rs` | 12-17 登记：动前先看 `call()` 里 `ExprKind::Field` / `ExprKind::Index` / 调用结果三条分支；`h.cb(3)` 要先把 sema 的「方法名解析失败」改成回落字段类型 |
 | P3 | **顶层 item 之间缺分隔校验**（12-16 复核 `6d39481` 发现）：`fn f(): i64 { 1 } fn g(): i64 { 2 }` 同行静默通过。`block()` 已加语句分隔检查，`parse_program` 的 item 循环没有对应检查 | 小 | `crates/lx/src/parser.rs` | 验收：顶层两个 item 同行且无分隔报 `LX0336`；合法（换行分隔）不误报；加 `tests/core` 反向用例；六条门禁 |
 | P3 | **`let a = 1;;` 被静默接受**（12-16 复核 `6d39481` 发现）：双分号当空语句，与 `let a = 1; 2` 报 `LX0336` 口径不一致 | 小 | `crates/lx/src/parser.rs` | 先定口径：允许空语句（保持现状、写进教程）或报错；两者都可，但需在 DSL 稿 §12.1 与教程里写清 |
 | P3 | `cargo test -p lx` 根治提速（缓解已做，见已完成表 `scripts/test-fast.sh`：本机 24s→约 8s）：剩下的大头是每次 `lx run` 都把约 4000 行重复运行时编进生成的 C 再 `cc`。根治=把运行时预编译成静态库、每次只编用户代码，是 codegen 发射结构重构，需先出设计稿，别在门禁脚本层继续堆优化。验收：标准 `cargo test -p lx` 本身降到 10s 内（不靠快轮脚本） | 大 | `crates/lx/src/codegen.rs`、`crates/lx/src/main.rs` | 12-16 诊断：单次 cc 只 124ms，48 套件串行启动是表层瓶颈、运行时重复编译是根；快轮脚本+O0 已把快轮压到 8s，根治静态库才是标准路径的终解 |
