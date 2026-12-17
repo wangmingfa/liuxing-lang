@@ -1,0 +1,144 @@
+==================
+JSON 对象字面量（嵌套与调用实参）
+==================
+
+fn show(j: Json): str { "ok" }
+
+fn main() {
+    let config: Json = {
+        "name": "lx",
+        "nested": { "empty": {}, "items": [1, 2] },
+    }
+    println(show({ "direct": "argument" }))
+    let arr: Vec<Json> = [{ "id": 1 }, { "id": 2 }]
+}
+
+---
+
+(source_file
+  (function_item
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type
+          (named_type
+            (path
+              (identifier))))))
+    (type
+      (primitive_type))
+    (block
+      (expression_statement
+        (literal
+          (string_literal)))))
+  (function_item
+    (identifier)
+    (parameters)
+    (block
+      (let_statement
+        (pattern
+          (identifier))
+        (type
+          (named_type
+            (path
+              (identifier))))
+        (json_object
+          (json_field
+            (string_literal)
+            (literal
+              (string_literal)))
+          (json_field
+            (string_literal)
+            (json_object
+              (json_field
+                (string_literal)
+                (json_object))
+              (json_field
+                (string_literal)
+                (array_literal
+                  (literal
+                    (number_literal))
+                  (literal
+                    (number_literal))))))))
+      (expression_statement
+        (call_expression
+          (identifier)
+          (arguments
+            (call_expression
+              (identifier)
+              (arguments
+                (json_object
+                  (json_field
+                    (string_literal)
+                    (literal
+                      (string_literal)))))))))
+      (let_statement
+        (pattern
+          (identifier))
+        (type
+          (named_type
+            (path
+              (identifier))
+            (type_arguments
+              (type
+                (named_type
+                  (path
+                    (identifier)))))))
+        (array_literal
+          (json_object
+            (json_field
+              (string_literal)
+              (literal
+                (number_literal))))
+          (json_object
+            (json_field
+              (string_literal)
+              (literal
+                (number_literal)))))))))
+
+==================
+JSON 对象字面量与结构体字面量/条件块消歧
+==================
+
+fn f(flag: bool): i32 {
+    let p = Point { x: 1 }
+    if flag { p.x } else { 0 }
+}
+
+---
+
+(source_file
+  (function_item
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type
+          (primitive_type))))
+    (type
+      (primitive_type))
+    (block
+      (let_statement
+        (pattern
+          (identifier))
+        (struct_literal
+          (path
+            (identifier))
+          (struct_field_initializer
+            (identifier)
+            (literal
+              (number_literal)))))
+      (expression_statement
+        (if_expression
+          (path
+            (identifier))
+          (block
+            (expression_statement
+              (field_expression
+                (path
+                  (identifier))
+                (identifier))))
+          (block
+            (expression_statement
+              (literal
+                (number_literal)))))))))

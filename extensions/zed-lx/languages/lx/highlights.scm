@@ -76,6 +76,11 @@
 (char_literal) @character
 (number_literal) @number
 
+; JSON 字面量：对象键按属性着色（覆盖上面的字符串色），null 常量单列
+(json_field name: (string_literal) @property)
+((identifier) @constant.builtin
+  (#match? @constant.builtin "^null$"))
+
 (line_comment) @comment
 (block_comment) @comment
 

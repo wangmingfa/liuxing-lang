@@ -187,8 +187,6 @@ fn main() {
 - `codegen.rs`：`gen_json_literal` 用已有的 `Json` 枚举构造器与 `Vec` 运行时构建对象/数组；不需要改 `core/json.lx` 的运行时。
 - 模式匹配见 6.2（`{ "k": Number(n, raw), .. }` 形式已支持）。
 
-> 已知限制：Tree-sitter 语法高亮暂未识别新的 JSON 对象字面量（解析器对 `Rect { w, h }` 与 `{ "k": v }` 的 LR 歧义需要单独调整语法），不影响 `lx` 编译与运行。
-
 ## 6.2 JSON 模式匹配（v1.2）
 
 当被匹配值是 `core::json::Json` 或 `&Json` 时，`match` 在原有枚举变体模式之外支持类型驱动的 JSON 形状模式：
@@ -338,4 +336,4 @@ API：
 - `#[derive(Json)]`：`tests/core/json_derive.lx` + `core_std::core_json_derive_expectation`（结构体/枚举/可选/容器/嵌套/跨模块/错误路径），`crates/lx/tests/derive.rs` 覆盖 `LX0311` 负向（不支持字段/泛型/元组结构体），`examples/json/json_derive.lx` 演示。
 - `JsonStream`：`tests/core/json_stream.lx` + `core_std::core_json_stream_expectation` 覆盖逐字节/多步长分块、跨块字符串键与代理对/数字/字面量、错误粘性、尾随内容与深度 128/129，`examples/json/json_stream.lx` 演示。
 - 后续可选：SAX 风格事件流（本阶段不做）。
-- JSON 构造字面量：`tests/core/json_literal.lx`（对象/数组/标量/空对象/重复键/转义/数字保真/`&{...}`/调用/返回/字段/枚举载荷/多行尾随逗号）与 `core_json_literal_match_expectation` 精确比对输出，并覆盖 `LX0337`/`LX0338` 负向诊断；`examples/json/json_literal.lx` 为可直接运行的演示。后续可选：Tree-sitter 语法高亮适配、JSON 模式匹配。
+- JSON 构造字面量：`tests/core/json_literal.lx`（对象/数组/标量/空对象/重复键/转义/数字保真/`&{...}`/调用/返回/字段/枚举载荷/多行尾随逗号）与 `core_json_literal_match_expectation` 精确比对输出，并覆盖 `LX0337`/`LX0338` 负向诊断；`examples/json/json_literal.lx` 为可直接运行的演示。Tree-sitter 语法已适配对象字面量（含嵌套对象、调用实参、数组元素）并以 GLR 冲突消歧与结构体字面量共存；`zed-lx` 高亮查询把 JSON 对象键标为 `property`、`null` 标为 `constant.builtin`；JSON 模式匹配已完成。

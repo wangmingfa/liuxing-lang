@@ -54,6 +54,9 @@ module.exports = grammar({
     [$._pattern_atom, $.path],
     // `x is Path(…)` 里 `(` 是变体模式实参还是紧随其后的别的构造，交给 GLR 分叉
     [$.path_pattern],
+    // `path { … }`：可能是结构体字面量（`Rect { w, h }`），也可能是表达式语句后的
+    // 裸 JSON 对象字面量（`{ "k": v }`）；交给 GLR 按 `{` 后内容分叉。
+    [$._expression, $.struct_literal],
     [$.named_type],
     // type 层 seq(choice, optional('?'))：`&`/tuple 后的 `?` 归属歧义（impl &(a, b)?）
     [$.type],
@@ -235,7 +238,7 @@ module.exports = grammar({
       field('name', $.identifier),
       optional(seq(':', $.type)),
       '=',
-      choice($._expression, $.json_object, $.block),
+      choice($._expression, $.block),
       optional(';'),
     )),
 
@@ -301,7 +304,7 @@ module.exports = grammar({
       field('pattern', $.pattern),
       optional(seq(':', $.type)),
       '=',
-      field('value', choice($._expression, $.json_object, $.block)),
+      field('value', choice($._expression, $.block)),
       optional(';'),
     ),
 
@@ -431,6 +434,7 @@ module.exports = grammar({
       $.match_expression,
       $.closure_expression,
       $.struct_literal,
+      $.json_object,
       $.array_literal,
       $.tuple_expression,
       $.parenthesized_expression,
@@ -641,12 +645,12 @@ module.exports = grammar({
       optional(seq(':', $.type)),
     ),
 
-    struct_literal: $ => prec(-1, seq(
+    struct_literal: $ => seq(
       field('name', $.path),
       '{',
       commaSepNl($, choice($.struct_field_initializer, $.struct_update)),
       '}',
-    )),
+    ),
 
     // JSON 对象字面量：`{ "key": value, ... }`（类型注解是 Json 时的裸对象，
     // 无类型前缀；与块语句的 `{ … }` 靠「首字段是字符串键」区分）
@@ -660,7 +664,7 @@ module.exports = grammar({
       field('name', $.string_literal),
       ':',
       // 值可以是嵌套 JSON 对象（`"nested": { … }`）或任意表达式
-      field('value', choice($._expression, $.json_object)),
+      field('value', $._expression),
     ),
 
     // `Rect { w: 1 }` 与简写 `Rect { w, h }`（字段名同名变量）都合法。

@@ -82,20 +82,20 @@ cd .. && ./lx.sh fmt --check $(find examples -name "*.lx" | sort)  # 示例格�
 
 ## 已知语法限制
 
-Tree-sitter 语法已补齐绝大多数构造（`tree-sitter parse $(find examples -name "*.lx")`：示例文件里
-182 个零 `ERROR`；语料 31 条全绿）。已补：`@` 路径、属性（`#[test]`/`#[derive]`/
+Tree-sitter 语法已补齐绝大多数构造（`tree-sitter parse $(find examples -name "*.lx")`：208 个示例里
+201 个零 `ERROR`/`MISSING`；语料 33 条全绿）。已补：`@` 路径、属性（`#[test]`/`#[derive]`/
 `#[ffi(…, borrow = […])]`）、`extern fn`/`async fn`/`.await`/`spawn` 前缀调用/
 `task_group { … }` 块调用、`extern type`、`type` 别名、trait 关联类型、泛型 `impl<T>`、
 `T?` Option 后缀（type 层统一收）、`..base` 函数式更新、`[.., t]` 数组头部省略、
 `is` 模式表达式与 `&&` 守卫（`if x is Number(n, ..) && guard { … }`）/模式剩余项 `..`、
-变参 `extern fn f(…, ...)`、`pub(all)`、字节字面量 `b'a'`、unit `()`、JSON 对象字面量、
-`self` 方法调用等。
+变参 `extern fn f(…, ...)`、`pub(all)`、字节字面量 `b'a'`、unit `()`、JSON 对象字面量
+（任意表达式位置：嵌套对象、调用实参、数组元素；用 GLR 冲突
+`[$._expression, $.struct_literal]` 与结构体字面量/条件块消歧，`json_literal.lx` 与 `json.lx`
+已无 `ERROR`/`MISSING`）、`self` 方法调用等。
 
-剩余 9 个文件的 `ERROR`（Tree-sitter GLR 深层歧义，编译器与 LSP 均不受影响）：
+剩余 7 个文件的 `ERROR`/`MISSING`（Tree-sitter GLR 深层歧义，编译器与 LSP 均不受影响）：
 
-- **JSON 对象模式 / 嵌套 JSON 对象字面量**（`json_pattern.lx`、`is_pattern.lx`、`json.lx`、
-  `json_literal.lx`）：`{ "k": pat }` 对象模式尚未进语法；嵌套 `json_object` 与错误恢复的
-  `struct_literal` 并存（MISSING identifier）
+- **JSON 对象模式**（`json_pattern.lx`、`is_pattern.lx`）：`{ "k": pat }` 对象模式尚未进语法
 - **块形态 `catch`**（`{ … } catch { … }`，如 `catch.lx`）：catch 的表达式形态已支持，
   块后缀形态与语句层块歧义，grammar 注释与设计稿 §4 有记录
 - **`self::` 模块路径**（`mod_calls.lx`）：`self` 作路径首段与 `self.closed` 字段访问歧义

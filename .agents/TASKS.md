@@ -18,6 +18,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| P3 JSON 字面量 Tree-sitter 高亮：JSON 构造对象字面量在任意表达式位置解析（嵌套对象、调用实参、数组元素等），修复 `json_literal.lx` 等 ERROR，补 corpus 与高亮查询（json_field 键/值），重建语法产物与 wasm | doubao-agent | `feat/tree-sitter-json-literal` | 12-17 | `extensions/tree-sitter-lx/grammar.js`、`src/`、`test/corpus/`、`lx.wasm`、`extensions/README.md` |
 | P3 可寻址全局量（顶层 `let`/`let mut`，方案 B 不新增 `static`）：静态存储、运行期 `lx_init_globals()` 初始化、直接引用稳定拓扑排序（环 `LX0373`）、`&G`/`&mut G` 稳定地址、不可变写入 `LX0204`、非 Copy 移出 `LX0374`、非法槽类型复用 `LX0372`、initialized/线程归属运行期检查、GC 4096 全局根槽扫描、`--split` 单次定义；`lx test` 每测试隔离。新增 `globals.rs`、`tests/globals.rs`（7 项）、`examples/memory/global_storage.lx`、`tests/core/global_storage.lx`；SPEC-CORE v0.81 / DESIGN §24.5 / 教程 03 §3.5.1 / README / `22.reference.md` 同步；六条门禁全绿（62 测试二进制、docs 61 文件/325 块） | doubao-agent | `feat/global-storage` | 12-17 | `967a554` |
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
@@ -38,7 +39,6 @@
 | P3 | `cargo test -p lx` 根治提速（缓解已做，见已完成表 `scripts/test-fast.sh`：本机 24s→约 8s）：剩下的大头是每次 `lx run` 都把约 4000 行重复运行时编进生成的 C 再 `cc`。根治=把运行时预编译成静态库、每次只编用户代码，是 codegen 发射结构重构，需先出设计稿，别在门禁脚本层继续堆优化。验收：标准 `cargo test -p lx` 本身降到 10s 内（不靠快轮脚本） | 大 | `crates/lx/src/codegen.rs`、`crates/lx/src/main.rs` | 12-16 诊断：单次 cc 只 124ms，48 套件串行启动是表层瓶颈、运行时重复编译是根；快轮脚本+O0 已把快轮压到 8s，根治静态库才是标准路径的终解 |
 | P2 | trait 能力有限：无 `dyn Trait`、无 trait 继承（关联类型 v0.74 落地、默认方法体与默认体 `Self::Item` 回落 v0.75 落地、关联类型默认绑定回落与 `: Copy` 界限 v0.77 落地，见已完成表；教程 12.traits.md:105、18.runtime.md:69；SPEC D-05 明确 v0 不做 trait object） | 大 | `crates/lx/src/sema.rs`、`codegen.rs`、`docs/design/SPEC-CORE.md` | 12-13 全局差距盘点新增；设计先行：单态化下 `dyn Trait` 要引入 vtable 与胖指针，是 P3 级改造；trait 继承（`trait A: B`）要叠约束解析与方法回收。关联类型剩余缺口：`Ord`/`Eq` 等非 Copy 界限暂只记录、不强制校验 |
 | P3 | 去掉 `match` 的 `__extension__ ({ … })`：MSVC / `-pedantic-errors` 会拒 | 大 | parser/sema/codegen | 要引 MIR 或临时变量提升；和「类型转换表」一起做才划算 |
-| P3 | JSON 字面量高亮缺口：Tree-sitter 语法高亮未适配 JSON 构造字面量——`{ "k": v }` 与结构体字面量 `Rect { w, h }` / 块表达式存在 LR 歧义，尝试优先级/conflict/拆分规则均导致原 `结构体字段简写` corpus 失败，已整目录回滚 | 中 | `extensions/tree-sitter-lx/grammar.js` | 12-17 拆出：JSON 模式匹配（编译器模式语义/as 绑定）已完成归档；本项动前先跑 tree-sitter corpus，保证 `结构体字段简写` 与 JSON 字面量/对象模式同时解析，`lx` 编译运行不受影响 |
 | P3 | 网络 socket / HTTP 客户端：无 socket/connect/请求 API；教程 17 章举的 socket 只是「GC 管不了的外部资源」概念，没有可用 API | 大 | `core/`（新 net 模块）、runtime、`docs/design/流星语言资源、异步与并发设计规范-v1.1.md` | 12-13 标准库拆分新增；设计先行：句柄进 `MustClose`/`drop` 体系、阻塞调用走 `spawn_blocking`、async 接口与 `task_group` 取消怎么配合；最小集先做同步 TCP 连接 + 收发 |
 | P3 | 子进程管理：无 spawn 进程 / 退出码 / 管道 API（编译器自己启动 cc 是 Rust 侧的事，与 lx 程序无关） | 中 | `crates/lx/src/codegen.rs`、runtime | 12-13 标准库拆分新增；先区分「OS 进程」与已有的 `spawn`/`spawn_thread`（任务/线程）；句柄同样进 `MustClose`，退出码走 `Result` 还是 int 先定 |
 | P3 | 「系统接口分层」总设计稿：哪些能力走同步、哪些走 async、句柄如何统一进 `MustClose`/`drop`、错误走 `Result` 还是 panic | 中 | `docs/design/`（新设计稿） | 12-13 标准库拆分新增（承接原「标准库广度」条的设计部分）；是所有 I/O/网络/进程条目的前置，先出稿再动代码；`async drop` 未定（另列 P3）会限制这份设计，写清边界 |

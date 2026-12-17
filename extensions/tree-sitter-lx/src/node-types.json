@@ -56,6 +56,10 @@
           "named": true
         },
         {
+          "type": "json_object",
+          "named": true
+        },
+        {
           "type": "labelled_argument",
           "named": true
         },
@@ -176,6 +180,10 @@
         },
         {
           "type": "is_expression",
+          "named": true
+        },
+        {
+          "type": "json_object",
           "named": true
         },
         {
@@ -310,6 +318,10 @@
         },
         {
           "type": "is_expression",
+          "named": true
+        },
+        {
+          "type": "json_object",
           "named": true
         },
         {
@@ -484,6 +496,10 @@
             "named": true
           },
           {
+            "type": "json_object",
+            "named": true
+          },
+          {
             "type": "literal",
             "named": true
           },
@@ -631,6 +647,10 @@
             "named": true
           },
           {
+            "type": "json_object",
+            "named": true
+          },
+          {
             "type": "literal",
             "named": true
           },
@@ -748,6 +768,10 @@
           },
           {
             "type": "is_expression",
+            "named": true
+          },
+          {
+            "type": "json_object",
             "named": true
           },
           {
@@ -940,6 +964,10 @@
           },
           {
             "type": "is_expression",
+            "named": true
+          },
+          {
+            "type": "json_object",
             "named": true
           },
           {
@@ -1180,6 +1208,10 @@
           "named": true
         },
         {
+          "type": "json_object",
+          "named": true
+        },
+        {
           "type": "literal",
           "named": true
         },
@@ -1339,6 +1371,10 @@
             "named": true
           },
           {
+            "type": "json_object",
+            "named": true
+          },
+          {
             "type": "literal",
             "named": true
           },
@@ -1495,6 +1531,10 @@
             "named": true
           },
           {
+            "type": "json_object",
+            "named": true
+          },
+          {
             "type": "literal",
             "named": true
           },
@@ -1616,6 +1656,10 @@
           },
           {
             "type": "is_expression",
+            "named": true
+          },
+          {
+            "type": "json_object",
             "named": true
           },
           {
@@ -1790,6 +1834,10 @@
           "named": true
         },
         {
+          "type": "json_object",
+          "named": true
+        },
+        {
           "type": "literal",
           "named": true
         },
@@ -1915,6 +1963,10 @@
         },
         {
           "type": "is_expression",
+          "named": true
+        },
+        {
+          "type": "json_object",
           "named": true
         },
         {
@@ -2124,6 +2176,10 @@
           "named": true
         },
         {
+          "type": "json_object",
+          "named": true
+        },
+        {
           "type": "literal",
           "named": true
         },
@@ -2240,6 +2296,10 @@
         },
         {
           "type": "is_expression",
+          "named": true
+        },
+        {
+          "type": "json_object",
           "named": true
         },
         {
@@ -2417,6 +2477,10 @@
             "named": true
           },
           {
+            "type": "json_object",
+            "named": true
+          },
+          {
             "type": "literal",
             "named": true
           },
@@ -2554,6 +2618,10 @@
           },
           {
             "type": "is_expression",
+            "named": true
+          },
+          {
+            "type": "json_object",
             "named": true
           },
           {
@@ -2934,6 +3002,10 @@
             "named": true
           },
           {
+            "type": "json_object",
+            "named": true
+          },
+          {
             "type": "literal",
             "named": true
           },
@@ -3122,6 +3194,10 @@
             "named": true
           },
           {
+            "type": "json_object",
+            "named": true
+          },
+          {
             "type": "literal",
             "named": true
           },
@@ -3233,6 +3309,10 @@
           },
           {
             "type": "is_expression",
+            "named": true
+          },
+          {
+            "type": "json_object",
             "named": true
           },
           {
@@ -3363,6 +3443,10 @@
           },
           {
             "type": "is_expression",
+            "named": true
+          },
+          {
+            "type": "json_object",
             "named": true
           },
           {
@@ -3642,6 +3726,10 @@
           },
           {
             "type": "is_expression",
+            "named": true
+          },
+          {
+            "type": "json_object",
             "named": true
           },
           {
@@ -3976,6 +4064,10 @@
             "named": true
           },
           {
+            "type": "json_object",
+            "named": true
+          },
+          {
             "type": "literal",
             "named": true
           },
@@ -4087,6 +4179,10 @@
           },
           {
             "type": "is_expression",
+            "named": true
+          },
+          {
+            "type": "json_object",
             "named": true
           },
           {
@@ -4217,6 +4313,10 @@
           },
           {
             "type": "is_expression",
+            "named": true
+          },
+          {
+            "type": "json_object",
             "named": true
           },
           {
@@ -4367,6 +4467,10 @@
           },
           {
             "type": "is_expression",
+            "named": true
+          },
+          {
+            "type": "json_object",
             "named": true
           },
           {
@@ -4581,6 +4685,10 @@
             "named": true
           },
           {
+            "type": "json_object",
+            "named": true
+          },
+          {
             "type": "literal",
             "named": true
           },
@@ -4698,6 +4806,10 @@
           },
           {
             "type": "is_expression",
+            "named": true
+          },
+          {
+            "type": "json_object",
             "named": true
           },
           {
@@ -4857,6 +4969,10 @@
         },
         {
           "type": "is_expression",
+          "named": true
+        },
+        {
+          "type": "json_object",
           "named": true
         },
         {
@@ -5076,6 +5192,10 @@
             "named": true
           },
           {
+            "type": "json_object",
+            "named": true
+          },
+          {
             "type": "literal",
             "named": true
           },
@@ -5187,6 +5307,10 @@
           },
           {
             "type": "is_expression",
+            "named": true
+          },
+          {
+            "type": "json_object",
             "named": true
           },
           {
@@ -5337,6 +5461,10 @@
         },
         {
           "type": "is_expression",
+          "named": true
+        },
+        {
+          "type": "json_object",
           "named": true
         },
         {
@@ -5598,6 +5726,10 @@
             "named": true
           },
           {
+            "type": "json_object",
+            "named": true
+          },
+          {
             "type": "literal",
             "named": true
           },
@@ -5729,6 +5861,10 @@
           },
           {
             "type": "is_expression",
+            "named": true
+          },
+          {
+            "type": "json_object",
             "named": true
           },
           {
@@ -5972,6 +6108,10 @@
           "named": true
         },
         {
+          "type": "json_object",
+          "named": true
+        },
+        {
           "type": "literal",
           "named": true
         },
@@ -6176,6 +6316,10 @@
             "named": true
           },
           {
+            "type": "json_object",
+            "named": true
+          },
+          {
             "type": "literal",
             "named": true
           },
@@ -6293,6 +6437,10 @@
         },
         {
           "type": "is_expression",
+          "named": true
+        },
+        {
+          "type": "json_object",
           "named": true
         },
         {
@@ -6603,6 +6751,10 @@
             "named": true
           },
           {
+            "type": "json_object",
+            "named": true
+          },
+          {
             "type": "literal",
             "named": true
           },
@@ -6792,6 +6944,10 @@
           },
           {
             "type": "is_expression",
+            "named": true
+          },
+          {
+            "type": "json_object",
             "named": true
           },
           {
