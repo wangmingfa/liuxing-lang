@@ -542,6 +542,12 @@ fn lower_pat(p: &mut Pat, table: &mut HashMap<usize, Lowered>, let_types: &HashM
                 lower_pat(x, table, let_types);
             }
         }
+        Pat::JsonObject { fields, .. } => {
+            for (_, x) in fields {
+                lower_pat(x, table, let_types);
+            }
+        }
+        Pat::As { pat, .. } => lower_pat(pat, table, let_types),
         Pat::Wild | Pat::Binding(..) => {}
     }
 }

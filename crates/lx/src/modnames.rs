@@ -551,6 +551,12 @@ impl Renamer {
                     }
                 }
             }
+            Pat::JsonObject { fields, .. } => {
+                for (_, x) in fields {
+                    self.rewrite_pat(x, base, scopes);
+                }
+            }
+            Pat::As { pat, .. } => self.rewrite_pat(pat, base, scopes),
         }
     }
 
@@ -814,6 +820,15 @@ fn pat_bindings(p: &Pat, out: &mut HashSet<String>) {
             for (_, x) in fields {
                 pat_bindings(x, out);
             }
+        }
+        Pat::JsonObject { fields, .. } => {
+            for (_, x) in fields {
+                pat_bindings(x, out);
+            }
+        }
+        Pat::As { pat, name, .. } => {
+            out.insert(name.clone());
+            pat_bindings(pat, out);
         }
         _ => {}
     }

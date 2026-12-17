@@ -2344,3 +2344,127 @@ null
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn core_json_pattern_match_expectation() {
+    let entry = repo_root().join("tests/core/json_pattern.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = r##"user-with-tags
+wmf
+"a"
+{"user":"wmf","tags":["a","b"]}
+user-plain
+lx
+array-1-2
+array-end-9
+array
+hello
+world-or-lx
+int-one
+float-one
+neg-two
+number
+1.5
+bool
+null
+object
+with-rest
+2
+with-rest
+1
+with-rest
+7
+no-match
+exact
+1
+2
+strict
+7
+strict-no
+strict
+2
+guard-ok
+20
+guard-fallback
+no
+object
+array
+string
+number
+bool
+null
+ok
+10
+30
+42
+42
+variant-array-null
+text
+"text"
+true
+[null,true]
+"hi"
+"##;
+    assert_eq!(stdout, want, "JSON 模式匹配用例输出不符");
+
+    let dir = std::env::temp_dir().join(format!("lx-json-pattern-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let bad_cases = [
+        (
+            "duplicate-key",
+            "use core::json::Json;\nfn main() {\n    let x: Json = null\n    match x {\n        { \"a\": 1, \"a\": 2 } => println(\"x\"),\n        _ => println(\"y\"),\n    }\n}\n",
+            "LX0241",
+        ),
+        (
+            "missing-variant",
+            "use core::json::Json;\nfn main() {\n    let x: Json = null\n    let y = match x {\n        { .. } => \"o\",\n        [..] => \"a\",\n        \"s\" => \"s\",\n        1 => \"n\",\n        true => \"b\",\n    }\n    println(y)\n}\n",
+            "LX0237",
+        ),
+        (
+            "object-on-non-json",
+            "fn main() {\n    let n = 1\n    match n {\n        { \"a\": 1 } => println(\"x\"),\n        _ => println(\"y\"),\n    }\n}\n",
+            "LX0241",
+        ),
+        (
+            "as-on-non-json",
+            "fn main() {\n    let n = 1\n    match n {\n        1 as x => println(x),\n        _ => println(\"y\"),\n    }\n}\n",
+            "LX0241",
+        ),
+        (
+            "non-string-key",
+            "use core::json::Json;\nfn main() {\n    let x: Json = null\n    match x {\n        { a: 1 } => println(\"x\"),\n        _ => println(\"y\"),\n    }\n}\n",
+            "LX1009",
+        ),
+    ];
+    for (name, src, code) in bad_cases {
+        let file = dir.join(format!("{name}.lx"));
+        std::fs::write(&file, src).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+            .arg("check")
+            .arg(&file)
+            .output()
+            .expect("启动 lx check 失败");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success(),
+            "{name} 应当报 {code} 却通过了\nsource:\n{src}\nstderr:\n{stderr}"
+        );
+        assert!(
+            stderr.contains(&format!("error[{code}]")),
+            "{name} 期望 {code}\nsource:\n{src}\nstderr:\n{stderr}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

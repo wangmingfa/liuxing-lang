@@ -1,0 +1,188 @@
+use core::json::Json;
+use core::json::parse;
+use core::json::stringify;
+
+fn hello(): core::json::Json {
+    "hi"
+}
+
+fn classify(j: &core::json::Json) {
+    match j {
+        { "user": Str(name), "tags": [first, ..] } as whole => {
+            println("user-with-tags")
+            println(name)
+            println(stringify(&first))
+            println(stringify(&whole))
+        }
+        { "user": Str(name), .. } => {
+            println("user-plain")
+            println(name)
+        }
+        [1, 2, ..] => println("array-1-2"),
+        [.., 9] => println("array-end-9"),
+        [..] => println("array"),
+        "hello" => println("hello"),
+        "world" | "lx" => println("world-or-lx"),
+        1 => println("int-one"),
+        1.0 => println("float-one"),
+        -2 => println("neg-two"),
+        true | false => println("bool"),
+        null => println("null"),
+        Json::Number(raw) => {
+            println("number")
+            println(raw)
+        }
+        { .. } => println("object"),
+        _ => println("other"),
+    }
+}
+
+fn exact(j: &core::json::Json) {
+    match j {
+        { "a": Number(raw), "b": Number(raw2) } => {
+            println("exact")
+            println(raw)
+            println(raw2)
+        }
+        { "a": Number(raw), .. } => {
+            println("with-rest")
+            println(raw)
+        }
+        _ => println("no-match"),
+    }
+}
+
+fn strict(j: &core::json::Json) {
+    match j {
+        { "a": Number(raw) } => {
+            println("strict")
+            println(raw)
+        }
+        _ => println("strict-no"),
+    }
+}
+
+fn guard_demo(j: &core::json::Json) {
+    let r = match j {
+        { "a": Number(raw), .. } if raw == "10" => "guard-ok",
+        { "a": Number(raw), .. } => {
+            println(raw)
+            "guard-fallback"
+        }
+        _ => "no",
+    };
+    println(r)
+}
+
+fn total(j: core::json::Json): str {
+    match j {
+        { .. } => "object",
+        [..] => "array",
+        "x" => "string",
+        3 => "number",
+        true | false => "bool",
+        null => "null",
+    }
+}
+
+fn report(j: core::json::Json) {
+    match j {
+        { "outer": { "inner": Str(v) }, "list": [first, .., last] } => {
+            println(v)
+            println(stringify(&first))
+            println(stringify(&last))
+        }
+        { "a": Number(raw) as num, .. } => {
+            println(raw)
+            println(stringify(&num))
+        }
+        Json::Array([Json::Null, ..]) => println("variant-array-null"),
+        Json::Str(s) as whole => {
+            println(s)
+            println(stringify(&whole))
+        }
+        _ => println("report-other"),
+    }
+}
+
+fn main() {
+    let u1: Json = parse("{\"user\":\"wmf\",\"tags\":[\"a\",\"b\"]}") or { Json::Null }
+    classify(&u1)
+    let u2: Json = { "user": "lx" }
+    classify(&u2)
+    let a1: Json = [1, 2, 3]
+    classify(&a1)
+    let a2: Json = [7, 9]
+    classify(&a2)
+    let a3: Json = [1]
+    classify(&a3)
+    let s1: Json = "hello"
+    classify(&s1)
+    let s2: Json = "world"
+    classify(&s2)
+    let n1: Json = 1
+    classify(&n1)
+    let n2: Json = 1.0
+    classify(&n2)
+    let n3: Json = -2
+    classify(&n3)
+    let n4: Json = 1.5
+    classify(&n4)
+    let b1: Json = true
+    classify(&b1)
+    let z: Json = null
+    classify(&z)
+    let o1: Json = { "k": "v" }
+    classify(&o1)
+
+    let dup: Json = parse("{\"a\":1,\"a\":2}") or { Json::Null }
+    exact(&dup)
+    let extra: Json = { "a": 1, "b": 2, "c": 3 }
+    exact(&extra)
+    let one_key: Json = { "a": 7 }
+    exact(&one_key)
+    let missing: Json = { "b": 9 }
+    exact(&missing)
+    let both: Json = { "a": 1, "b": 2 }
+    exact(&both)
+    strict(&one_key)
+    strict(&extra)
+    strict(&dup)
+
+    let g1: Json = { "a": 10, "x": 1 }
+    guard_demo(&g1)
+    let g2: Json = { "a": 20 }
+    guard_demo(&g2)
+    let g3: Json = [1]
+    guard_demo(&g3)
+
+    println(total(o1))
+    println(total(a1))
+    let tx: Json = "x"
+    println(total(tx))
+    let t3: Json = 3
+    println(total(t3))
+    println(total(b1))
+    println(total(z))
+
+    let nested: Json = { "outer": { "inner": "ok" }, "list": [10, 20, 30] }
+    report(nested)
+    let al: Json = { "a": 42, "extra": true }
+    report(al)
+    let vn: Json = [null, true]
+    report(vn)
+    let sv: Json = "text"
+    report(sv)
+
+    // 顶层枚举变体模式和 &Json 上的 as 绑定
+    match vn {
+        Json::Array([Json::Null, Json::Bool(b)]) => println(b),
+        _ => println("variant-miss"),
+    }
+    match vn {
+        [..] as whole => println(stringify(&whole)),
+        _ => println("ref-miss"),
+    }
+    println(stringify(&hello()))
+
+}

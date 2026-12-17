@@ -2,7 +2,7 @@
 
 > 对应看板 P3「序列化（JSON）：无 `parse`/`stringify`」。
 > 实现位置：`core/json.lx`（预置 `core` 模块下的 `json` 子模块，纯 lx 影子实现，不动编译器内建）。
-> 测试：`tests/core/json.lx`、`tests/core/json_literal.lx` + `crates/lx/tests/core_std.rs::core_json_parse_stringify_match_expectation` / `core_json_literal_match_expectation`。
+> 测试：`tests/core/json.lx`、`tests/core/json_literal.lx`、`tests/core/json_pattern.lx` + `crates/lx/tests/core_std.rs::core_json_parse_stringify_match_expectation` / `core_json_literal_match_expectation` / `core_json_pattern_match_expectation`。
 
 ## 1. 目标与非目标
 
@@ -13,7 +13,8 @@
 - 解析失败返回**带字节偏移的中文错误**，不 panic；嵌套深度上限 128 防恶意输入打爆调用栈。
 - 大整数、高精度小数**不丢精度**；对象保留源文本/构造时的键顺序。
 - 公开构造/读取辅助：`number_i64` / `number_f64`、`Json::get` / `at` / `len` / `eq` / `is_null` / `as_bool` / `as_str` / `as_i64` / `as_f64`、`JsonError::describe`。
-- 语言层提供 **JSON 构造字面量**（v1.1）：当期望类型是 `core::json::Json` 时，`{ "k": v, ... }`、`[...]`、数字/字符串/布尔/`null` 直接构造 `Json`；模式匹配暂不做。
+- 语言层提供 **JSON 构造字面量**（v1.1）：当期望类型是 `core::json::Json` 时，`{ "k": v, ... }`、`[...]`、数字/字符串/布尔/`null` 直接构造 `Json`。
+- 语言层提供 **JSON 模式匹配**（v1.2）：`match Json` / `match &Json` 支持对象模式 `{ "k": pat, .. }`、数组模式、JSON 字面量模式与 `as name` 绑定；原有 `Json::Array(items)` 等枚举变体模式继续可用。
 
 **非目标（v1，留待后续）**
 
@@ -142,7 +143,7 @@ fn main() {
 
 ## 6. JSON 构造字面量（v1.1，语法糖）
 
-借鉴 MoonBit 的「期望类型驱动的字面量重载」，让动态 JSON 的构造接近 JSON 文本本身；**只做构造，不做 JSON 模式匹配**。
+借鉴 MoonBit 的「期望类型驱动的字面量重载」，让动态 JSON 的构造接近 JSON 文本本身；本节只讲构造，模式匹配见 6.2。
 
 ```lx
 use core::json::Json;
@@ -184,9 +185,68 @@ fn main() {
 - `parser.rs`：`ExprKind::JsonObject`，解析 `{ "k": v, ... }`（`json_object_ahead` 负责与块/结构体区分）。
 - `sema.rs`：`core::json::Json` 期望类型下的字面量分派、`LX0337`/`LX0338` 校验、`borrow_expect` 让 `&{...}` 拿到内层 `Json` 期望。
 - `codegen.rs`：`gen_json_literal` 用已有的 `Json` 枚举构造器与 `Vec` 运行时构建对象/数组；不需要改 `core/json.lx` 的运行时。
-- 模式匹配暂不支持 `{ "k": Number(n), .. }` 形式，后续单独立设计。
+- 模式匹配见 6.2（`{ "k": Number(n), .. }` 形式已支持）。
 
 > 已知限制：Tree-sitter 语法高亮暂未识别新的 JSON 对象字面量（解析器对 `Rect { w, h }` 与 `{ "k": v }` 的 LR 歧义需要单独调整语法），不影响 `lx` 编译与运行。
+
+## 6.2 JSON 模式匹配（v1.2）
+
+当被匹配值是 `core::json::Json` 或 `&Json` 时，`match` 在原有枚举变体模式之外支持类型驱动的 JSON 形状模式：
+
+```lx
+use core::json::Json;
+use core::json::parse;
+use core::json::stringify;
+
+fn describe(j: core::json::Json) {
+    match j {
+        { "type": "user", "name": Str(name), "tags": [first, .., last] } as whole => {
+            println(name)
+            println(stringify(&first))
+            println(stringify(&last))
+            println(stringify(&whole))
+        }
+        { "type": "user", "name": Str(name), .. } => println(name),
+        [1, 2, ..] => println("array starts 1,2"),
+        "ping" => println("ping"),
+        1 => println("number 1"),
+        1.0 => println("number 1.0"),
+        -2 => println("number -2"),
+        true | false => println("bool"),
+        null => println("null"),
+        { .. } => println("object"),
+        _ => println("other"),
+    }
+}
+```
+
+### 6.2.1 模式种类
+
+- **对象模式 `{ "k": pat, .. }`**：键必须是字符串字面量；字段间逗号分隔，允许换行、尾随逗号；`..` 可省略或写在末尾（允许尾随逗号）。空对象模式 `{}` 匹配无键对象，`{ .. }` 匹配任意对象。
+- **数组模式 `[...]`**：在 `Json` 上复用数组语法匹配 `Json::Array`。不带 `..` 要求长度精确相等；带 `..` 时长度至少为列出项数，`..` 可位于首/中/尾，`..` 之后的项从数组末尾对齐。普通数组/切片/Vec 的数组模式行为不变。
+- **JSON 字面量模式**：字符串匹配 `Json::Str` 且原文相等；`true` / `false` 匹配 `Json::Bool`；`null` 匹配 `Json::Null`；数字按原始文本精确匹配（去掉源下划线后比较，支持一元负号；`1` 不匹配 `1.0` 或 `1e0`）。
+- **枚举变体模式**：`Json::Array(items)`、`Json::Object(items)`、`Number(raw)`、`Str(s)`、`Bool(b)`、`Null` 继续可用，并且内部可以继续嵌套 JSON 模式（如 `Json::Array([Json::Null, ..])`）。
+- **绑定**：裸小写名绑定 `Json` 子值；`Str(s)` 绑定 `str`；`Number(raw)` 绑定原始数字文本 `str`。`|` 组合可用于字面量/无绑定模式（如 `"a" | "b"`、`true | false`）。
+- **`as` 绑定**：`pat as name` 把 `name` 绑定到子模式匹配到的**整体 Json 值**，不是子模式内部提取出的标量。例如 `{ ... } as whole` 的 `whole: Json`，`Number(raw) as n` 的 `n: Json`（仍是 `Number` 变体），`"hi" as s` 的 `s: Json`。`match &Json` 上 `as` 绑定得到的仍是 `Json` 值视图（当前第一批 `as` 仅支持 `Json` 模式，非 `Json` 类型报 `LX0241`）。
+
+### 6.2.2 语义
+
+- **只在 `Json` 上启用**：sema 根据被匹配值类型（穿透 `&`）判断是否允许对象/数组/字面量模式。非 `Json` 类型写 `{ ... }` 或 `as` 绑定报 `LX0241`。
+- **对象查找与重复键**：数据对象中同一键出现多次时，按**最后一次**出现的值匹配（与 `Json::get` 一致）。模式里重复写同一个键报 `LX0241`。
+- **键集合精确性**：对象模式不带 `..` 时，要求数据对象的**键集合**与模式键集合相等——模式里每个键都必须存在，数据里也不能有模式外的键；重复键仍只算一个键（计数按出现次数，但集合去重）。带 `..` 时只要求模式列出的键存在并匹配，允许额外键。
+- **嵌套与 `&Json`**：匹配 `&Json` 时先按值视图解构，嵌套绑定与 `as` 绑定都是 `Json` 拷贝视图/`str` 借用视图，不移动原 JSON 数据；借用里不能按值移出。
+- **穷尽性**：`match Json` 未写 `_`/裸绑定兜底时，按 `Json` 的六个变体统计覆盖：对象模式 → `Object`、数组模式 → `Array`、字符串字面量 → `Str`、数字字面量 → `Number`、布尔字面量 → `Bool`、`null` → `Null`、`as` 透传内层覆盖；带守卫的分支不计入覆盖。缺失变体报 `LX0237`。
+- **多行规则**：对象模式的大括号内可任意换行，键值对之间与 `..` 后允许尾随逗号；数组模式的方括号内规则相同；模式可在 `match` 臂里跨多行书写，`as name` 紧跟在子模式之后。
+- **代码生成**：所有 JSON 模式统一走 if 链（`pat_forces_chain`），不进入 `switch`。对象模式用 `lx_json_pat_obj_get` 从后往前按 key 查找最后一次出现，`lx_json_pat_obj_only` 校验无 `..` 时的键集合；数组按下标/尾部偏移访问；字面量比较 tag 与原始值（字符串/数字用 `lx_str_eq`）；`as` 绑定拷贝子模式值视图。生成的辅助函数只在程序加载 `core::json::Json` 时发射。
+
+实现位置：
+
+- `ast.rs`：`Pat::JsonObject { fields, rest }`、`Pat::As { pat, name, span }`，同步 `binding_names` / `binds` / `pat_text`。
+- `parser.rs`：`pat_with_as` 解析 `pat as name`；`pat_atom` 解析 `{ "k": pat, .. }` 与 `null` 字面量模式；数组模式支持多行换行。
+- `sema.rs`：`bind_pat` 对 `Json` 校验对象模式重复键、`as` 仅限 `Json`、字面量仅限 JSON 标量；`pat_covers_variants` 带 `is_json` 上下文计算穷尽性。
+- `codegen.rs`：`bind_pat_at` 展开对象/数组/字面量/`as` 条件与绑定；`gen_guarded_match` 的 if 链与所有权追踪复用现有路径；`pat_forces_chain` 强制链式匹配；typedef 之后按需发射 `lx_json_pat_obj_get` / `lx_json_pat_obj_only`。
+- `lower.rs` / `modnames.rs`：补齐新模式的类型 lowering 与模块名改写/绑定名收集。
+- `fmt.rs`：token 流格式化无需专门处理，`as` 与对象模式经 `lx fmt` 保持幂等。
 
 ## 7. 验证与后续
 

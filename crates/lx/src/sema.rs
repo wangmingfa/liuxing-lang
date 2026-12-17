@@ -5803,8 +5803,40 @@ impl Checker {
                 self.declare_local(name, ty.clone(), mutable, borrowed, *span);
             }
             Pat::Literal(e) => {
-                let lt = self.expr(e, Some(ty));
-                self.eq_or_report(&lt, ty, "字面量模式类型不匹配");
+                if Self::is_json_ty(&strip_ref(ty)) {
+                    let json_ty = Self::json_literal_ty();
+                    match &e.kind {
+                        ExprKind::Str(_)
+                        | ExprKind::Bool(_)
+                        | ExprKind::Int { .. }
+                        | ExprKind::Float(_) => {}
+                        ExprKind::Unary {
+                            op: UnOp::Neg,
+                            expr: inner,
+                        } if matches!(&inner.kind, ExprKind::Int { .. } | ExprKind::Float(_)) => {}
+                        ExprKind::Path(p) if p.len() == 1 && p[0] == "null" => {}
+                        _ => {
+                            self.err(
+                                "LX0241",
+                                "JSON 模式里的字面量只能是字符串、数字、true/false 或 null",
+                            );
+                            return;
+                        }
+                    }
+                    let lt = self.expr(e, Some(&json_ty));
+                    if !lt.is_error() && !Self::is_json_ty(&lt) {
+                        self.err(
+                            "LX0241",
+                            format!(
+                                "JSON 字面量模式需要 Json 标量字面量，实际是 {}",
+                                lt.render()
+                            ),
+                        );
+                    }
+                } else {
+                    let lt = self.expr(e, Some(ty));
+                    self.eq_or_report(&lt, ty, "字面量模式类型不匹配");
+                }
             }
             Pat::Tuple(ps) => match strip_ref(ty) {
                 Ty::Tuple(ts) if ts.len() == ps.len() => {
@@ -5833,6 +5865,13 @@ impl Checker {
             },
             Pat::Array { items, rest } => {
                 let was_borrowed = matches!(ty, Ty::Ref { .. }) || borrowed;
+                if Self::is_json_ty(&strip_ref(ty)) {
+                    let json_ty = Self::json_literal_ty();
+                    for p in items.iter() {
+                        self.bind_pat(p, &json_ty, mutable, was_borrowed);
+                    }
+                    return;
+                }
                 match strip_ref(ty) {
                     Ty::Array(e, n) => {
                         if rest.is_none() && items.len() != n {
@@ -5875,6 +5914,52 @@ impl Checker {
             Pat::Struct { path, fields, rest } => {
                 self.bind_struct_pat(path, fields, *rest, ty, mutable, borrowed);
             }
+            Pat::JsonObject { fields, .. } => {
+                let dty = strip_ref(ty);
+                if !Self::is_json_ty(&dty) {
+                    if !dty.is_error() {
+                        self.err(
+                            "LX0241",
+                            format!(
+                                "JSON 对象模式只能用于 `core::json::Json`，实际是 {}；要不先 `match &value` 或标注 Json 类型",
+                                dty.render()
+                            ),
+                        );
+                    }
+                    return;
+                }
+                let was_borrowed = matches!(ty, Ty::Ref { .. }) || borrowed;
+                let json_ty = Self::json_literal_ty();
+                let mut seen = std::collections::HashSet::new();
+                for (key, p) in fields {
+                    if !seen.insert(key.clone()) {
+                        self.err(
+                            "LX0241",
+                            format!("JSON 对象模式里键 `{key}` 重复；每个键只能写一次"),
+                        );
+                        continue;
+                    }
+                    self.bind_pat(p, &json_ty, mutable, was_borrowed);
+                }
+            }
+            Pat::As { pat, name, span } => {
+                let dty = strip_ref(ty);
+                if !Self::is_json_ty(&dty) {
+                    if !dty.is_error() {
+                        self.err(
+                            "LX0241",
+                            format!(
+                                "`as` 模式绑定目前只支持 `core::json::Json`，实际是 {}",
+                                dty.render()
+                            ),
+                        );
+                    }
+                    return;
+                }
+                let was_borrowed = matches!(ty, Ty::Ref { .. }) || borrowed;
+                self.declare_local(name, dty.clone(), mutable, was_borrowed, *span);
+                self.bind_pat(pat, ty, mutable, borrowed);
+            }
             Pat::Variant { path, fields } => self.bind_variant_pat(path, fields.as_deref(), ty),
             Pat::Or(ps) => {
                 if ps.iter().any(Pat::binds) {
@@ -5893,25 +5978,61 @@ impl Checker {
     }
 
     /// 一个模式在顶层覆盖到的变体名；`None` 表示它能匹配任意值（通配或绑定）
-    fn pat_covers_variants(pat: &Pat) -> Option<Vec<String>> {
+    fn pat_covers_variants(pat: &Pat, is_json: bool) -> Option<Vec<String>> {
         match pat {
             Pat::Wild | Pat::Binding(..) => None,
             Pat::Variant { path, .. } => Some(vec![path.last().cloned().unwrap_or_default()]),
             Pat::Or(ps) => {
                 let mut out = Vec::new();
                 for p in ps {
-                    match Self::pat_covers_variants(p) {
+                    match Self::pat_covers_variants(p, is_json) {
                         None => return None,
                         Some(mut v) => out.append(&mut v),
                     }
                 }
                 Some(out)
             }
+            Pat::As { pat, .. } => Self::pat_covers_variants(pat, is_json),
+            Pat::JsonObject { .. } => {
+                if is_json {
+                    Some(vec!["Object".into()])
+                } else {
+                    Some(Vec::new())
+                }
+            }
+            Pat::Array { .. } => {
+                if is_json {
+                    Some(vec!["Array".into()])
+                } else {
+                    Some(Vec::new())
+                }
+            }
             // 具名字段变体模式（`Shape::Rect { w, h }`）也记它最后一段；
             // 普通结构体模式（`Point { x, y }`）的最后一段不会等于任何变体名，按没覆盖算
             Pat::Struct { path, .. } => Some(vec![path.last().cloned().unwrap_or_default()]),
-            // 字面量在枚举上不成立，元组/数组模式不适用；当作"没有覆盖任何变体"，避免误报
-            Pat::Literal(_) | Pat::Tuple(_) | Pat::Array { .. } => Some(Vec::new()),
+            Pat::Literal(e) => {
+                if is_json {
+                    let v = match &e.kind {
+                        ExprKind::Str(_) => "Str",
+                        ExprKind::Bool(_) => "Bool",
+                        ExprKind::Int { .. } | ExprKind::Float(_) => "Number",
+                        ExprKind::Unary {
+                            op: UnOp::Neg,
+                            expr: inner,
+                        } if matches!(&inner.kind, ExprKind::Int { .. } | ExprKind::Float(_)) => {
+                            "Number"
+                        }
+                        ExprKind::Path(p) if p.len() == 1 && p[0] == "null" => "Null",
+                        _ => return Some(Vec::new()),
+                    };
+                    Some(vec![v.to_string()])
+                } else {
+                    // 字面量在枚举上不成立；当作"没有覆盖任何变体"，避免误报
+                    Some(Vec::new())
+                }
+            }
+            // 元组模式不适用；当作"没有覆盖任何变体"，避免误报
+            Pat::Tuple(_) => Some(Vec::new()),
         }
     }
 
@@ -5928,6 +6049,7 @@ impl Checker {
         let Some(info) = self.enums.get(name).cloned() else {
             return;
         };
+        let is_json = Self::is_json_ty(ty);
 
         let mut covered: Vec<String> = Vec::new();
         for arm in arms {
@@ -5935,7 +6057,7 @@ impl Checker {
             if arm.guard.is_some() {
                 continue;
             }
-            match Self::pat_covers_variants(&arm.pat) {
+            match Self::pat_covers_variants(&arm.pat, is_json) {
                 None => return,
                 Some(mut v) => covered.append(&mut v),
             }

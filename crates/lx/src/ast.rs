@@ -718,6 +718,17 @@ pub enum Pat {
         items: Vec<Pat>,
         rest: Option<usize>,
     },
+    /// JSON 对象模式：`{ "k": pat, .. }`；仅在 `match Json` / `match &Json` 中启用。
+    JsonObject {
+        fields: Vec<(String, Pat)>,
+        rest: bool,
+    },
+    /// 子模式值绑定：`pat as name`；目前只用于 Json 模式。
+    As {
+        pat: Box<Pat>,
+        name: String,
+        span: Span,
+    },
 }
 
 impl Pat {
@@ -748,6 +759,15 @@ impl Pat {
                     p.binding_names(out);
                 }
             }
+            Pat::JsonObject { fields, .. } => {
+                for (_, p) in fields {
+                    p.binding_names(out);
+                }
+            }
+            Pat::As { pat, name, .. } => {
+                out.push(name.clone());
+                pat.binding_names(out);
+            }
         }
     }
 
@@ -763,6 +783,8 @@ impl Pat {
             } => ps.iter().any(Pat::binds),
             Pat::Variant { .. } => false,
             Pat::Struct { fields, .. } => fields.iter().any(|(_, p)| p.binds()),
+            Pat::JsonObject { fields, .. } => fields.iter().any(|(_, p)| p.binds()),
+            Pat::As { .. } => true,
         }
     }
 }
@@ -1432,6 +1454,26 @@ pub fn pat_text(p: &Pat) -> String {
             s.push_str(" }");
             s
         }
+        Pat::JsonObject { fields, rest } => {
+            let mut s = String::from("{ ");
+            let mut first = true;
+            for (key, p) in fields {
+                if !first {
+                    s.push_str(", ");
+                }
+                first = false;
+                s.push_str(&format!("{key:?}: {}", pat_text(p)));
+            }
+            if *rest {
+                if !first {
+                    s.push_str(", ");
+                }
+                s.push_str("..");
+            }
+            s.push_str(" }");
+            s
+        }
+        Pat::As { pat, name, .. } => format!("{} as {}", pat_text(pat), name),
         Pat::Or(parts) => parts.iter().map(pat_text).collect::<Vec<_>>().join(" | "),
     }
 }

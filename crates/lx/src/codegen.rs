@@ -6421,6 +6421,23 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             }
         }
 
+        // JSON 模式匹配辅助：按 key 从后往前找（重复键取最后一次出现）。
+        // 只在程序加载了 core::json::Json 时发射，避免没用到 JSON 的程序引不到类型。
+        if let Some(def) = self.enums.get("core__json__Json").cloned() {
+            if let Some(v) = def.variants.iter().find(|v| v.name == "Object") {
+                if let Some(CTy::Vec(pair)) = v.tuple.first() {
+                    let json_c = "core__json__Json";
+                    let vec_c = v.tuple[0].c();
+                    let pair_c = (**pair).c();
+                    let _ = writeln!(
+                        self.out,
+                        "static inline const {json_c} *lx_json_pat_obj_get(const {json_c} *v, lx_str key) {{\n    {vec_c} items = v->u.{vname}.f0;\n    for (int64_t i = items.len - 1; i >= 0; i -= 1) {{\n        const {pair_c} *p = ((const {pair_c} *)items.data) + i;\n        if (lx_str_eq(p->f0, key)) {{\n            return &p->f1;\n        }}\n    }}\n    return NULL;\n}}\nstatic inline bool lx_json_pat_obj_only(const {json_c} *v, const lx_str *keys, int64_t n) {{\n    {vec_c} items = v->u.{vname}.f0;\n    for (int64_t i = 0; i < items.len; i += 1) {{\n        const {pair_c} *p = ((const {pair_c} *)items.data) + i;\n        bool found = false;\n        for (int64_t k = 0; k < n; k += 1) {{\n            if (lx_str_eq(p->f0, keys[k])) {{ found = true; break; }}\n        }}\n        if (!found) return false;\n    }}\n    return true;\n}}\n",
+                        vname = v.name
+                    );
+                }
+            }
+        }
+
         // `impl Ord for P {}`：按字段声明顺序生成字典序比较（§11.4.2）。
         // 先发全部原型再发定义——字段里嵌套另一个 Ord struct 时生成顺序无所谓。
         let mut ord_names: Vec<String> = self
@@ -15714,6 +15731,10 @@ static void __N___clear(__N__ *m) {
             Pat::Binding(name, _) => {
                 self.env.insert(name.clone(), ty.deref());
             }
+            Pat::As { pat, name, .. } => {
+                self.env.insert(name.clone(), ty.deref());
+                self.seed_pat_binds(pat, ty, span);
+            }
             Pat::Tuple(ps) => {
                 let CTy::Tuple(items) = ty.deref() else {
                     return;
@@ -15727,11 +15748,19 @@ static void __N___clear(__N__ *m) {
             Pat::Array { items, .. } => {
                 let dty = ty.deref();
                 let elem = match &dty {
+                    CTy::Named(n) if n == "core__json__Json" => CTy::Named(n.clone()),
                     CTy::Array(e, _) | CTy::Vec(e) | CTy::Slice(e) => (**e).clone(),
                     _ => return,
                 };
                 for p in items {
                     self.seed_pat_binds(p, &elem, span);
+                }
+            }
+            Pat::JsonObject { fields, .. } => {
+                let CTy::Named(n) = ty.deref() else { return };
+                let json_cty = CTy::Named(n);
+                for (_, p) in fields {
+                    self.seed_pat_binds(p, &json_cty, span);
                 }
             }
             Pat::Variant { path, fields } => {
@@ -15806,6 +15835,10 @@ static void __N___clear(__N__ *m) {
                     self.pat_bound_paths(a, ty, prefix, out);
                 }
             }
+            Pat::As { pat, .. } => {
+                self.pat_bound_paths(pat, ty, prefix, out);
+            }
+            Pat::JsonObject { .. } => {}
             Pat::Tuple(ps) => {
                 let CTy::Tuple(items) = ty.deref() else {
                     return;
@@ -15950,6 +15983,40 @@ static void __N___clear(__N__ *m) {
             }
             Pat::Array { items, rest } => {
                 let d = ty.deref();
+                if let CTy::Named(n) = &d {
+                    if n == "core__json__Json" {
+                        let json_name = n.clone();
+                        let json_cty = CTy::Named(json_name.clone());
+                        let idx = self.json_variant_idx(&json_name, "Array", 4);
+                        let mut conds = vec![format!("({value}).tag == {idx}")];
+                        let mut binds = String::new();
+                        let len_cond = if rest.is_some() {
+                            format!("({value}).u.Array.f0.len >= (int64_t){}", items.len())
+                        } else {
+                            format!("({value}).u.Array.f0.len == (int64_t){}", items.len())
+                        };
+                        conds.push(len_cond);
+                        let saved_owns = std::mem::replace(&mut self.bind_owns, false);
+                        let rest_at = rest.unwrap_or(items.len());
+                        let count = items.len();
+                        for (i, p) in items.iter().enumerate() {
+                            let idx_expr = if i >= rest_at && rest.is_some() {
+                                format!("({value}).u.Array.f0.len - {}", count - i)
+                            } else {
+                                format!("{i}")
+                            };
+                            let sub = format!(
+                                "((({}*)(({value}).u.Array.f0.data))[{idx_expr}])",
+                                json_cty.c()
+                            );
+                            let (c, b) = self.bind_pat_at(p, &json_cty, &sub, indent, span);
+                            conds.extend(c);
+                            binds.push_str(&b);
+                        }
+                        self.bind_owns = saved_owns;
+                        return (conds, binds);
+                    }
+                }
                 let (elem, dynamic, static_len) = match &d {
                     CTy::Array(e, Some(n)) => {
                         if rest.is_none() && items.len() != *n {
@@ -16064,6 +16131,71 @@ static void __N___clear(__N__ *m) {
             }
             Pat::Literal(e) => {
                 let dty = ty.deref();
+                if let CTy::Named(n) = &dty {
+                    if n == "core__json__Json" {
+                        let json_name = n.clone();
+                        let mut lit = e.as_ref();
+                        while let ExprKind::Group(inner) = &lit.kind {
+                            lit = inner;
+                        }
+                        let null_idx = self.json_variant_idx(&json_name, "Null", 0);
+                        let bool_idx = self.json_variant_idx(&json_name, "Bool", 1);
+                        let num_idx = self.json_variant_idx(&json_name, "Number", 2);
+                        let str_idx = self.json_variant_idx(&json_name, "Str", 3);
+                        let num_text: Option<String> = match &lit.kind {
+                            ExprKind::Int { raw, .. } => Some(raw.replace('_', "")),
+                            ExprKind::Float(raw) => Some(raw.replace('_', "")),
+                            ExprKind::Unary {
+                                op: UnOp::Neg,
+                                expr: inner,
+                            } => match &inner.kind {
+                                ExprKind::Int { raw, .. } => {
+                                    Some(format!("-{}", raw.replace('_', "")))
+                                }
+                                ExprKind::Float(raw) => Some(format!("-{}", raw.replace('_', ""))),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        let cond = if let Some(text) = num_text {
+                            format!(
+                                "({value}).tag == {num_idx} && lx_str_eq(({value}).u.Number.f0, {})",
+                                lx_str_lit(&text)
+                            )
+                        } else {
+                            match &lit.kind {
+                                ExprKind::Str(s) => format!(
+                                    "({value}).tag == {str_idx} && lx_str_eq(({value}).u.Str.f0, {})",
+                                    lx_str_lit(s)
+                                ),
+                                ExprKind::Bool(b) => format!(
+                                    "({value}).tag == {bool_idx} && ({value}).u.Bool.f0 == {}",
+                                    if *b { "true" } else { "false" }
+                                ),
+                                ExprKind::Path(p) if p.len() == 1 && p[0] == "null" => {
+                                    if self.env.contains_key("null")
+                                        || self.cap_map.contains_key("null")
+                                        || self.fns.contains_key("null")
+                                        || self.externs.contains_key("null")
+                                    {
+                                        self.err(
+                                            "LX0251",
+                                            "`null` 被同名绑定遮蔽，不能用作 JSON 模式字面量",
+                                            span,
+                                        );
+                                        return (Vec::new(), String::new());
+                                    }
+                                    format!("({value}).tag == {null_idx}")
+                                }
+                                _ => {
+                                    self.err("LX0251", "不支持的 JSON 字面量模式", span);
+                                    return (Vec::new(), String::new());
+                                }
+                            }
+                        };
+                        return (vec![cond], String::new());
+                    }
+                }
                 if !matches!(
                     dty,
                     CTy::I8
@@ -16094,6 +16226,65 @@ static void __N___clear(__N__ *m) {
                     _ => format!("({value}) == ({x})"),
                 };
                 (vec![cond], String::new())
+            }
+            Pat::JsonObject { fields, rest } => {
+                let dty = ty.deref();
+                let CTy::Named(n) = &dty else {
+                    self.err("LX0251", "JSON 对象模式的目标不是 Json", span);
+                    return (Vec::new(), String::new());
+                };
+                if n != "core__json__Json" {
+                    self.err("LX0251", "JSON 对象模式的目标不是 Json", span);
+                    return (Vec::new(), String::new());
+                }
+                let json_name = n.clone();
+                let json_cty = CTy::Named(json_name.clone());
+                let idx = self.json_variant_idx(&json_name, "Object", 5);
+                let mut conds = vec![format!("({value}).tag == {idx}")];
+                if !*rest {
+                    if fields.is_empty() {
+                        conds.push(format!("lx_json_pat_obj_only(&({value}), NULL, 0)"));
+                    } else {
+                        let keys = fields
+                            .iter()
+                            .map(|(key, _)| lx_str_lit(key))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        conds.push(format!(
+                            "lx_json_pat_obj_only(&({value}), (const lx_str[]){{{keys}}}, (int64_t){})",
+                            fields.len()
+                        ));
+                    }
+                }
+                let mut binds = String::new();
+                let saved_owns = std::mem::replace(&mut self.bind_owns, false);
+                for (key, p) in fields {
+                    let key_lit = lx_str_lit(key);
+                    conds.push(format!(
+                        "lx_json_pat_obj_get(&({value}), {key_lit}) != NULL"
+                    ));
+                    let sub = format!("(*lx_json_pat_obj_get(&({value}), {key_lit}))");
+                    let (c, b) = self.bind_pat_at(p, &json_cty, &sub, indent, span);
+                    conds.extend(c);
+                    binds.push_str(&b);
+                }
+                self.bind_owns = saved_owns;
+                (conds, binds)
+            }
+            Pat::As { pat, name, .. } => {
+                let logical = ty.deref();
+                let mut binds = String::new();
+                let slot = self.declare_slot(name, &logical);
+                let captured = self.bind_captured(&mut binds, indent, name, &logical, value);
+                if !captured {
+                    binds.push_str(&self.decl_assign(indent, &logical, &slot, value));
+                    if self.bind_owns {
+                        let _ = self.register_drop_local(name, &slot, &logical);
+                    }
+                }
+                let (conds, inner) = self.bind_pat_at(pat, ty, value, indent, span);
+                binds.push_str(&inner);
+                (conds, binds)
             }
             Pat::Or(alts) => {
                 // v0：`|` 组合要求各分支都不引入绑定（`0 | 1`、`Ok | Err(_)` 可以，
@@ -16160,7 +16351,9 @@ static void __N___clear(__N__ *m) {
             | Pat::Tuple(_)
             | Pat::Struct { .. }
             | Pat::Or(_)
-            | Pat::Array { .. } => true,
+            | Pat::Array { .. }
+            | Pat::JsonObject { .. }
+            | Pat::As { .. } => true,
             Pat::Variant { fields, .. } => match fields {
                 Some(ps) => ps
                     .iter()

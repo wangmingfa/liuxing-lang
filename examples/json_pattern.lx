@@ -1,0 +1,50 @@
+// JSON 模式匹配：类型驱动地把动态 Json 当结构来匹配，
+// 对象/数组/字面量模式可组合，`..` 表示忽略其余项，`as name` 绑定子模式整体值。
+use core::json::Json;
+use core::json::parse;
+use core::json::stringify;
+
+fn show(j: core::json::Json) {
+    match j {
+        { "type": "user", "name": Str(name), "tags": [first, ..] } as whole => {
+            println("user with tags")
+            println(name)
+            println(stringify(&first))
+            println(stringify(&whole))
+        }
+        { "type": "user", "name": Str(name), .. } => {
+            println("user")
+            println(name)
+        }
+        [200, "ok", ..] => println("http ok"),
+        [..] => println("array"),
+        "ping" => println("ping"),
+        1 => println("number one"),
+        1.0 => println("float one point zero"),
+        null => println("nothing"),
+        true | false => println("boolean"),
+        { .. } => println("object"),
+        _ => println("other"),
+    }
+}
+
+fn main() {
+    let u: Json = parse("{\"type\":\"user\",\"name\":\"lx\",\"tags\":[\"lang\",\"json\"]}") or { Json::Null }
+    show(u)
+    let u2: Json = { "type": "user", "name": "guest" }
+    show(u2)
+    let resp: Json = [200, "ok", { "body": "done" }]
+    show(resp)
+    let p: Json = "ping"
+    show(p)
+    let one: Json = 1
+    show(one)
+    let onef: Json = 1.0
+    show(onef)
+    let z: Json = null
+    show(z)
+    let b: Json = false
+    show(b)
+    let o: Json = { "k": "v" }
+    show(o)
+}

@@ -3040,19 +3040,91 @@ impl Parser<'_, '_> {
     // ---- 模式 ------------------------------------------------------------
 
     fn pat(&mut self) -> PResult<Pat> {
-        let first = self.pat_atom()?;
+        let first = self.pat_with_as()?;
         if !self.at(&Tok::Pipe) {
             return Ok(first);
         }
         let mut parts = vec![first];
         while self.eat(&Tok::Pipe) {
-            parts.push(self.pat_atom()?);
+            parts.push(self.pat_with_as()?);
         }
         Ok(Pat::Or(parts))
     }
 
+    fn pat_with_as(&mut self) -> PResult<Pat> {
+        let mut p = self.pat_atom()?;
+        while self.eat(&Tok::As) {
+            let span = self.prev_span();
+            let name = self.ident("绑定名")?;
+            p = Pat::As {
+                pat: Box::new(p),
+                name,
+                span,
+            };
+        }
+        Ok(p)
+    }
+
     fn pat_atom(&mut self) -> PResult<Pat> {
         match self.tok().clone() {
+            Tok::Ident(s) if s == "null" => {
+                let sp = self.span();
+                self.bump();
+                let e = Expr::new(ExprKind::Path(vec!["null".into()]), sp);
+                Ok(Pat::Literal(Box::new(e)))
+            }
+            Tok::LBrace => {
+                // JSON 对象模式：`{ "k": pat, .. }`（只在 Json 匹配中由 sema 接受）
+                self.bump();
+                let mut fields = Vec::new();
+                let mut rest = false;
+                loop {
+                    self.skip_newlines();
+                    if self.eat(&Tok::RBrace) {
+                        break;
+                    }
+                    if self.eat(&Tok::DotDot) {
+                        rest = true;
+                        self.skip_newlines();
+                        if self.eat(&Tok::Comma) {
+                            self.skip_newlines();
+                            self.expect(Tok::RBrace, "`}`")?;
+                            break;
+                        }
+                        self.expect(Tok::RBrace, "`}`")?;
+                        break;
+                    }
+                    let key = match self.tok().clone() {
+                        Tok::Str(s) => {
+                            self.bump();
+                            s
+                        }
+                        other => {
+                            return self.error(
+                                "LX1009",
+                                format!(
+                                    "JSON 对象模式的键必须是字符串字面量，实际是{}",
+                                    other.describe()
+                                ),
+                            );
+                        }
+                    };
+                    self.skip_newlines();
+                    self.expect(Tok::Colon, "`:`")?;
+                    self.skip_newlines();
+                    let p = self.pat()?;
+                    fields.push((key, p));
+                    self.skip_newlines();
+                    if self.eat(&Tok::Comma) {
+                        continue;
+                    }
+                    if self.eat(&Tok::RBrace) {
+                        break;
+                    }
+                    return self.error("LX1001", "JSON 对象模式的字段之间需要 `,` 分隔");
+                }
+                Ok(Pat::JsonObject { fields, rest })
+            }
             Tok::Underscore => {
                 self.bump();
                 Ok(Pat::Wild)
@@ -3104,6 +3176,7 @@ impl Parser<'_, '_> {
                 let mut items = Vec::new();
                 let mut rest: Option<usize> = None;
                 loop {
+                    self.skip_newlines();
                     if self.eat(&Tok::RBracket) {
                         break;
                     }
@@ -3112,6 +3185,7 @@ impl Parser<'_, '_> {
                             return self.error("LX1010", "数组模式里只能有一个 `..`");
                         }
                         rest = Some(items.len());
+                        self.skip_newlines();
                         if self.eat(&Tok::Comma) {
                             continue;
                         }
@@ -3119,6 +3193,7 @@ impl Parser<'_, '_> {
                         break;
                     }
                     items.push(self.pat()?);
+                    self.skip_newlines();
                     if self.eat(&Tok::Comma) {
                         continue;
                     }
