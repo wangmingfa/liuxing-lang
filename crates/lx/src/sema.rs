@@ -1297,6 +1297,7 @@ impl Checker {
         self.install_builtin_types();
         self.lower_aliases();
         self.signatures(prog);
+        self.check_trait_assoc_bounds(prog);
         self.check_trait_supertrait_impls();
         self.check_ord_impls(prog);
         self.check_derive_eq_impls(prog);
@@ -1884,6 +1885,7 @@ impl Checker {
         for item in &prog.items {
             if let Item::Trait(t) = item {
                 self.resolve_trait_supers(t);
+                self.validate_trait_assoc_bounds(t);
             }
         }
         for item in &prog.items {
@@ -2092,28 +2094,8 @@ impl Checker {
                                 );
                             }
                         }
-                        // 关联类型界限校验：v1 仅强制 `Copy`（按值复制类别）。
-                        let assoc_bounds: Vec<Path> = tr_name
-                            .as_ref()
-                            .and_then(|n| self.trait_assoc_bounds.get(n))
-                            .and_then(|m| m.get(&ab.name))
-                            .cloned()
-                            .unwrap_or_default();
-                        for bd in &assoc_bounds {
-                            if bd.last().map(|s| s == "Copy").unwrap_or(false)
-                                && !self.class(&ty).is_copy()
-                            {
-                                self.err_at(
-                                    "LX0255",
-                                    format!(
-                                        "关联类型 `{}` 绑定的类型不满足 `Copy` 界限（类别：{}）",
-                                        ab.name,
-                                        self.class(&ty).name()
-                                    ),
-                                    b.target_span(),
-                                );
-                            }
-                        }
+                        // 关联类型界限校验统一在签名登记完成后的
+                        // `check_trait_assoc_bounds` 里做（需要 `trait_impls` 完整）。
                         assoc_map.insert(ab.name.clone(), ty);
                     }
                     for exp in &expected {
@@ -13548,6 +13530,115 @@ impl Checker {
                 break;
             }
             let _ = (found, span);
+        }
+    }
+
+    /// 关联类型界限必须是内建界限或已声明的 trait（全部 trait 壳登记完后校验，
+    /// 允许前向引用）。
+    fn validate_trait_assoc_bounds(&mut self, t: &crate::ast::TraitDecl) {
+        for a in &t.assocs {
+            for bd in &a.bounds {
+                let Some(name) = bd.last() else { continue };
+                if !self.traits.contains_key(name.as_str())
+                    && !matches!(
+                        name.as_str(),
+                        "Display" | "Eq" | "Ord" | "IntoIterator" | "Copy" | "Hash"
+                    )
+                {
+                    self.err_at(
+                        "LX0249",
+                        format!(
+                            "关联类型 `{}` 的界限 `{name}` 未定义（可用：内建界限或已声明的 trait）",
+                            a.name
+                        ),
+                        t.span,
+                    );
+                }
+            }
+        }
+    }
+
+    /// 关联类型界限全量强制（§4.3 第 7 条）：impl 显式绑定的类型与回落默认类型
+    /// 都必须满足 trait 声明的每个界限（`Copy`/`Display`/`Eq`/`Ord`/`Hash`/
+    /// `IntoIterator`/用户 trait）。放在签名登记之后，`trait_impls` 已完整，
+    /// 因此 `impl Display for T` 写在 `impl Holder for T` 之后也能通过。
+    fn check_trait_assoc_bounds(&mut self, prog: &Program) {
+        for item in &prog.items {
+            match item {
+                Item::Mod(m) => {
+                    let dummy = Program {
+                        items: m.items.clone().unwrap_or_default(),
+                        pkg_deps: Vec::new(),
+                        pkg_prefixes: Vec::new(),
+                    };
+                    self.mod_path.push(m.name.clone());
+                    self.check_trait_assoc_bounds(&dummy);
+                    self.mod_path.pop();
+                }
+                Item::Impl(b) => {
+                    let Some(tr) = b.trait_path.as_ref().and_then(|p| p.last()).cloned() else {
+                        continue;
+                    };
+                    let Some(bounds_map) = self.trait_assoc_bounds.get(&tr).cloned() else {
+                        continue;
+                    };
+                    if bounds_map.is_empty() {
+                        continue;
+                    }
+                    let tgens = impl_block_generics(b);
+                    let saved_bounds =
+                        std::mem::replace(&mut self.cur_bounds, generic_bounds(&b.generics));
+                    let mut checked: HashSet<String> = HashSet::new();
+                    for ab in &b.assocs {
+                        let Some(bounds) = bounds_map.get(&ab.name) else {
+                            continue;
+                        };
+                        let ty = self.lower_ty(&ab.ty, &tgens, b.target_span());
+                        self.check_assoc_bound_ty(&tr, &ab.name, &ty, bounds, b.span);
+                        checked.insert(ab.name.clone());
+                    }
+                    let defaults = self
+                        .trait_assoc_defaults
+                        .get(&tr)
+                        .cloned()
+                        .unwrap_or_default();
+                    for (aname, bounds) in &bounds_map {
+                        if checked.contains(aname) {
+                            continue;
+                        }
+                        let Some(d) = defaults.get(aname) else {
+                            continue;
+                        };
+                        let ty = self.lower_ty(d, &tgens, b.target_span());
+                        self.check_assoc_bound_ty(&tr, aname, &ty, bounds, b.span);
+                    }
+                    self.cur_bounds = saved_bounds;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn check_assoc_bound_ty(
+        &mut self,
+        trait_name: &str,
+        assoc: &str,
+        ty: &Ty,
+        bounds: &[Path],
+        span: Span,
+    ) {
+        for bd in bounds {
+            let Some(bound) = bd.last() else { continue };
+            if !self.satisfies(ty, bound) {
+                self.err_at(
+                    "LX0255",
+                    format!(
+                        "trait `{trait_name}` 的关联类型 `{assoc}` 绑定的类型 {} 不满足 `{bound}` 界限",
+                        ty.render()
+                    ),
+                    span,
+                );
+            }
         }
     }
 

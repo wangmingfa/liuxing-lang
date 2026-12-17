@@ -1,0 +1,65 @@
+// 关联类型界限全量强制：trait 声明的每个关联类型界限（Copy / Display / Eq /
+// Hash / Ord / IntoIterator / 用户 trait）都在 impl 绑定时按具体类型校验，
+// 显式绑定与回落默认绑定一视同仁；泛型 impl 绑到类型参数 T 时要求 T 声明的约束满足界限。
+// 校验在签名登记之后进行，`impl Display for P` 写在 `impl Holder for P` 之后也能通过。
+
+trait Marker {}
+
+trait Holder {
+    type Item: Copy + Display + Eq + Hash + Ord + Marker
+    fn get(&self): Self::Item
+}
+
+#[derive(Eq, Ord, Hash)]
+copy struct P { x: i32 }
+
+impl Marker for P {}
+
+impl Holder for P {
+    type Item = P
+    fn get(&self): Self::Item {
+        P { x: self.x }
+    }
+}
+
+impl Display for P {
+    fn to_string(&self): str {
+        `P(${self.x})`
+    }
+}
+
+trait Boxed {
+    type Out: Display
+    fn get(&self): Self::Out
+}
+
+struct W<T> { v: T }
+
+impl<T: Display> Boxed for W<T> {
+    type Out = T
+    fn get(&self): Self::Out {
+        self.v
+    }
+}
+
+trait Defaulted {
+    type Item: Display = i32
+    fn get(&self): Self::Item
+}
+
+struct D {}
+
+impl Defaulted for D {
+    fn get(&self): Self::Item {
+        7
+    }
+}
+
+fn main() {
+    let p = P { x: 3 }
+    println(p.get())
+    let w = W { v: 9 }
+    println(w.get())
+    let d = D {}
+    println(d.get())
+}

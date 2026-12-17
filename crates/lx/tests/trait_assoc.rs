@@ -112,3 +112,124 @@ fn assoc_bound_copy_rejected_for_non_copy() {
     assert!(stderr.contains("LX0255"), "stderr：{stderr}");
     assert!(stderr.contains("Item"), "stderr：{stderr}");
 }
+
+#[test]
+fn assoc_bounds_full_scenarios_run() {
+    let entry = repo_root().join("tests/core/trait_assoc_bounds.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = run_lx(&["run", entry.to_str().unwrap()]);
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert_eq!(stdout, "P(3)\n9\n7\n", "stderr:\n{stderr}");
+}
+
+fn assert_assoc_bound_rejected(name: &str, bound: &str, trait_decl: &str, impl_body: &str) {
+    let src = format!(
+        "trait Marker {{}}\n{trait_decl}\n\nstruct P {{ v: i32 }}\n\nimpl P {{}}\n\n{impl_body}\n\nfn main() {{}}\n"
+    );
+    let stderr = check_diag(name, &src);
+    assert!(stderr.contains("LX0255"), "stderr：{stderr}");
+    assert!(stderr.contains(bound), "stderr：{stderr}");
+}
+
+#[test]
+fn assoc_bound_display_rejected() {
+    assert_assoc_bound_rejected(
+        "bound-display",
+        "Display",
+        "trait Holder {\n    type Item: Display\n}",
+        "impl Holder for P {\n    type Item = P\n}",
+    );
+}
+
+#[test]
+fn assoc_bound_eq_rejected() {
+    assert_assoc_bound_rejected(
+        "bound-eq",
+        "Eq",
+        "trait Holder {\n    type Item: Eq\n}",
+        "impl Holder for P {\n    type Item = P\n}",
+    );
+}
+
+#[test]
+fn assoc_bound_hash_rejected() {
+    assert_assoc_bound_rejected(
+        "bound-hash",
+        "Hash",
+        "trait Holder {\n    type Item: Hash\n}",
+        "impl Holder for P {\n    type Item = P\n}",
+    );
+}
+
+#[test]
+fn assoc_bound_ord_rejected() {
+    assert_assoc_bound_rejected(
+        "bound-ord",
+        "Ord",
+        "trait Holder {\n    type Item: Ord\n}",
+        "impl Holder for P {\n    type Item = P\n}",
+    );
+}
+
+#[test]
+fn assoc_bound_float_not_eq() {
+    assert_assoc_bound_rejected(
+        "bound-float-eq",
+        "Eq",
+        "trait Holder {\n    type Item: Eq\n}",
+        "impl Holder for P {\n    type Item = f64\n}",
+    );
+}
+
+#[test]
+fn assoc_bound_user_trait_rejected() {
+    assert_assoc_bound_rejected(
+        "bound-user",
+        "Marker",
+        "trait Holder {\n    type Item: Marker\n}",
+        "impl Holder for P {\n    type Item = P\n}",
+    );
+}
+
+#[test]
+fn assoc_bound_default_fallback_checked() {
+    let stderr = check_diag(
+        "bound-default",
+        "trait Holder {\n    type Item: Copy = Vec<i32>\n}\n\nstruct P {}\n\nimpl Holder for P {}\n\nfn main() {}\n",
+    );
+    assert!(stderr.contains("LX0255"), "stderr：{stderr}");
+    assert!(stderr.contains("Copy"), "stderr：{stderr}");
+}
+
+#[test]
+fn assoc_bound_generic_impl_requires_param_bound() {
+    let stderr = check_diag(
+        "bound-generic",
+        "trait Boxed {\n    type Out: Display\n}\n\nstruct W<T> { v: T }\n\nimpl<T> Boxed for W<T> {\n    type Out = T\n}\n\nfn main() {}\n",
+    );
+    assert!(stderr.contains("LX0255"), "stderr：{stderr}");
+    assert!(stderr.contains("Display"), "stderr：{stderr}");
+}
+
+#[test]
+fn assoc_bound_unknown_trait_rejected() {
+    let stderr = check_diag(
+        "bound-unknown",
+        "trait Holder {\n    type Item: Nope\n}\n\nfn main() {}\n",
+    );
+    assert!(stderr.contains("LX0249"), "stderr：{stderr}");
+    assert!(stderr.contains("Nope"), "stderr：{stderr}");
+}
+
+#[test]
+fn assoc_bound_multi_bound_checks_each() {
+    let stderr = check_diag(
+        "bound-multi",
+        "trait Holder {\n    type Item: Copy + Hash\n}\n\nstruct P { v: i32 }\n\nimpl Holder for P {\n    type Item = P\n}\n\nfn main() {}\n",
+    );
+    assert!(stderr.contains("LX0255"), "stderr：{stderr}");
+    assert!(stderr.contains("Hash"), "stderr：{stderr}");
+}
