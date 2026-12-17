@@ -391,7 +391,27 @@ impl Parser<'_, '_> {
             }
             let before = self.pos;
             match self.item() {
-                Ok(item) => items.push(item),
+                Ok(item) => {
+                    items.push(item);
+                    // 顶层项之间同样必须有换行或 `;` 分隔（与 `block()` 的语句
+                    // 分隔检查同一口径）：`fn f(): i64 { 1 } fn g(): i64 { 2 }`
+                    // 写成一行且无分隔时要报错，别静默当成两个项。
+                    // 判据同 `block()`：看「当前/上一个记号」，因为项解析可能会
+                    // 吃掉自己的结尾记号。
+                    let prev_sep = self.pos > 0
+                        && matches!(self.toks[self.pos - 1].tok, Tok::Newline | Tok::Semi);
+                    if !matches!(self.tok(), Tok::Newline | Tok::Semi | Tok::Eof) && !prev_sep {
+                        let got = self.tok().describe();
+                        self.diags.push(Diag::new(
+                            "LX0336",
+                            format!(
+                                "顶层项没有正确结束：{got} 是多余的记号；两个顶层项之间要用换行或 `;` 分隔"
+                            ),
+                            self.span(),
+                        ));
+                        self.recover_item();
+                    }
+                }
                 Err(_) => {
                     self.recover_item();
                     if self.pos == before {
