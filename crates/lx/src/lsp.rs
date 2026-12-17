@@ -1958,7 +1958,7 @@ fn core_root_dir() -> Option<String> {
         }
     }
     let manifest = option_env!("CARGO_MANIFEST_DIR")?;
-    let d = crate::paths::join(manifest, "../../../core");
+    let d = crate::paths::join(manifest, "../../core");
     if crate::paths::is_file(&crate::paths::join(&d, "str.lx")) {
         Some(d)
     } else {
@@ -3062,6 +3062,22 @@ mod tests {
         );
         assert_eq!(ln, 0);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 编译期推导的标准库目录必须真的指到仓库 core/（cargo test 下
+    /// CARGO_MANIFEST_DIR 有值，曾因层级写错指向 <共享目录>/core 而静默失效）
+    #[test]
+    fn core_root_dir_finds_repo_core_from_manifest() {
+        let root = core_root_dir().expect("cargo test 下应能推导出仓库 core/");
+        assert_eq!(
+            crate::paths::join(&root, "str.lx"),
+            crate::paths::join(
+                option_env!("CARGO_MANIFEST_DIR").unwrap(),
+                "../../core/str.lx"
+            ),
+            "core 根目录应从 crates/lx 上两级到仓库根"
+        );
+        assert!(crate::paths::is_file(&crate::paths::join(&root, "str.lx")));
     }
 
     /// `core::…` 路径跳进标准库源码：`use` 行与类型标注都落进 core/<模块>.lx
