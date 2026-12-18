@@ -895,6 +895,74 @@ fn async_tcp_stream_roundtrip_and_two_phase_close() {
 }
 
 #[test]
+fn async_tcp_poller_multiplexes_concurrent_sockets() {
+    // 两个 AsyncTcpStream 同时在全局 fd waiter poller 上等待 recv：
+    // 服务端收齐两路请求后统一延迟回复，验证单个 poller 线程同时看多个 fd
+    // 且唤醒通道在挂起/恢复时正常工作；输出按任务句柄顺序稳定。
+    let listener = bind_test_listener();
+    let port = listener.local_addr().unwrap().port();
+    let server = thread::spawn(move || {
+        let (mut c1, _) = listener.accept().unwrap();
+        let (mut c2, _) = listener.accept().unwrap();
+        c1.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        c2.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut b1 = [0u8; 3];
+        let mut b2 = [0u8; 3];
+        c1.read_exact(&mut b1).unwrap();
+        c2.read_exact(&mut b2).unwrap();
+        thread::sleep(Duration::from_millis(80));
+        let r1 = String::from_utf8_lossy(&b1).to_uppercase();
+        let r2 = String::from_utf8_lossy(&b2).to_uppercase();
+        let _ = c1.write_all(r1.as_bytes());
+        let _ = c1.flush();
+        let _ = c2.write_all(r2.as_bytes());
+        let _ = c2.flush();
+    });
+    let port_s = port.to_string();
+    let (out, err, rc) = run_script(
+        "async_tcp_poller_multi.lx",
+        r#"async fn worker(tag: str): Result<str, str> {
+    let port = args()[0].to_i32().unwrap_or(0)
+    let c = core::net::AsyncTcpStream::connect("127.0.0.1", port).await
+    let mut s = c?
+    defer s.close()
+    let msg = tag.to_bytes()
+    let sr = s.send(&msg[..]).await
+    sr?
+    let rr = s.recv(32).await
+    let got = rr?
+    let mut cs: Vec<char> = Vec::new()
+    let mut i: i64 = 0
+    while i < (got.len() as i64) {
+        cs.push(got[i as usize] as char)
+        i = i + 1
+    }
+    Result::Ok(str::from_chars(cs))
+}
+async fn main(): Result<(), str> {
+    let port = args()[0].to_i32().unwrap_or(0)
+    task_group {
+        let h1 = spawn worker("one").await
+        let h2 = spawn worker("two").await
+        let v1: Result<str, str> = h1.await
+        let v2: Result<str, str> = h2.await
+        let r1 = v1?
+        let r2 = v2?
+        println(r1)
+        println(r2)
+    }
+    Result::Ok(())
+}
+"#,
+        &[&port_s],
+    );
+    let _ = server.join();
+    assert_eq!(rc, 0, "stdout: {out}\nstderr: {err}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    assert_eq!(out, "ONE\nTWO\n");
+}
+
+#[test]
 fn async_tcp_stream_connect_refused_and_drop_releases() {
     let listener = bind_test_listener();
     let port = listener.local_addr().unwrap().port();

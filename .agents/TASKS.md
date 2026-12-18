@@ -14,6 +14,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| P3 运行时 IO 多路复用收口：全局 fd waiter poller 改事件驱动——POSIX 唤醒 pipe + 阻塞 `poll(-1)`，Windows 唤醒 socket pair + `WSAPoll`，注册/取消通过唤醒通道立即重建等待集；无等待项时不空转，去掉 10ms 轮询延迟与数组重建空转；补并发/唤醒/取消回归测试与文档 | doubao-agent | feat/fdw-event-poller | 12-18 | `crates/lx/src/codegen.rs`、`crates/lx/tests/net.rs`、`docs/design/流星语言系统接口分层设计-v2.md`、`docs/tutorial/19.concurrency.md`、`docs/design/SPEC-CORE.md`、`.agents/TASKS.md` |
 
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）

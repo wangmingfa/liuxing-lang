@@ -8001,10 +8001,85 @@ typedef struct lx_fdw_ent {
 } lx_fdw_ent;
 static lx_fdw_ent *lx_fdw_head;
 static pthread_mutex_t lx_fdw_mtx = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t lx_fdw_cv = PTHREAD_COND_INITIALIZER;
 static pthread_t lx_fdw_thread;
 static int lx_fdw_started;
+static int lx_fdw_wake_ok;
 static int64_t lx_fdw_next_id = 1;
+static int64_t lx_fdw_wake_r = -1;
+static int64_t lx_fdw_wake_w = -1;
+static int lx_fdw_wake_init(void) {
+#ifdef _WIN32
+    if (lx_net_wsa() != 0) return 0;
+    SOCKET a = socket(AF_INET, SOCK_DGRAM, 0);
+    SOCKET b = socket(AF_INET, SOCK_DGRAM, 0);
+    if (a == INVALID_SOCKET || b == INVALID_SOCKET) {
+        if (a != INVALID_SOCKET) closesocket(a);
+        if (b != INVALID_SOCKET) closesocket(b);
+        return 0;
+    }
+    struct sockaddr_in sa;
+    struct sockaddr_in sb;
+    memset(&sa, 0, sizeof sa);
+    memset(&sb, 0, sizeof sb);
+    sa.sin_family = AF_INET;
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    sa.sin_port = 0;
+    sb.sin_family = AF_INET;
+    sb.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    sb.sin_port = 0;
+    if (bind(a, (struct sockaddr *)&sa, (int)sizeof sa) != 0) { closesocket(a); closesocket(b); return 0; }
+    if (bind(b, (struct sockaddr *)&sb, (int)sizeof sb) != 0) { closesocket(a); closesocket(b); return 0; }
+    int sl = (int)sizeof sa;
+    if (getsockname(a, (struct sockaddr *)&sa, &sl) != 0) { closesocket(a); closesocket(b); return 0; }
+    sl = (int)sizeof sb;
+    if (getsockname(b, (struct sockaddr *)&sb, &sl) != 0) { closesocket(a); closesocket(b); return 0; }
+    if (connect(b, (struct sockaddr *)&sa, (int)sizeof sa) != 0) { closesocket(a); closesocket(b); return 0; }
+    if (connect(a, (struct sockaddr *)&sb, (int)sizeof sb) != 0) { closesocket(a); closesocket(b); return 0; }
+    u_long nb = 1;
+    if (ioctlsocket(a, FIONBIO, &nb) != 0 || ioctlsocket(b, FIONBIO, &nb) != 0) { closesocket(a); closesocket(b); return 0; }
+    lx_fdw_wake_r = (int64_t)(uintptr_t)a;
+    lx_fdw_wake_w = (int64_t)(uintptr_t)b;
+    return 1;
+#else
+    int p[2];
+    if (pipe(p) != 0) return 0;
+    int rfl = fcntl(p[0], F_GETFL, 0);
+    int wfl = fcntl(p[1], F_GETFL, 0);
+    if (rfl < 0 || wfl < 0 || fcntl(p[0], F_SETFL, rfl | O_NONBLOCK) < 0 || fcntl(p[1], F_SETFL, wfl | O_NONBLOCK) < 0) {
+        close(p[0]);
+        close(p[1]);
+        return 0;
+    }
+    lx_fdw_wake_r = (int64_t)p[0];
+    lx_fdw_wake_w = (int64_t)p[1];
+    return 1;
+#endif
+}
+static void lx_fdw_wake_notify(void) {
+#ifdef _WIN32
+    if (!lx_fdw_wake_ok || lx_fdw_wake_w < 0) return;
+    char one = 1;
+    SOCKET s = (SOCKET)(uintptr_t)lx_fdw_wake_w;
+    (void)send(s, &one, 1, 0);
+#else
+    if (!lx_fdw_wake_ok || lx_fdw_wake_w < 0) return;
+    char one = 1;
+    ssize_t r = write((int)lx_fdw_wake_w, &one, 1);
+    (void)r;
+#endif
+}
+static void lx_fdw_wake_drain(void) {
+#ifdef _WIN32
+    if (!lx_fdw_wake_ok || lx_fdw_wake_r < 0) return;
+    char buf[64];
+    SOCKET s = (SOCKET)(uintptr_t)lx_fdw_wake_r;
+    while (recv(s, buf, (int)sizeof buf, 0) > 0) {}
+#else
+    if (!lx_fdw_wake_ok || lx_fdw_wake_r < 0) return;
+    char buf[64];
+    while (read((int)lx_fdw_wake_r, buf, sizeof buf) > 0) {}
+#endif
+}
 #ifdef _WIN32
 #define LX_FDW_IN POLLRDNORM
 #define LX_FDW_OUT POLLWRNORM
@@ -8020,50 +8095,69 @@ static void *lx_fdw_main(void *arg) {
         pthread_mutex_lock(&lx_fdw_mtx);
         int n = 0;
         for (lx_fdw_ent *e = lx_fdw_head; e; e = e->next) if (!e->ready) n += 1;
-        if (n == 0) {
-            pthread_cond_wait(&lx_fdw_cv, &lx_fdw_mtx);
+        if (n == 0 && !lx_fdw_wake_ok) {
             pthread_mutex_unlock(&lx_fdw_mtx);
+            lx_sleep_blocking(10);
             continue;
         }
-        int32_t *ids = (int32_t *)malloc((size_t)n * sizeof(int32_t));
-        if (!ids) { pthread_mutex_unlock(&lx_fdw_mtx); lx_sleep_blocking(1); continue; }
+        int total = n + (lx_fdw_wake_ok ? 1 : 0);
+        int32_t *ids = NULL;
+        void **wakers = NULL;
+        if (n > 0) {
+            ids = (int32_t *)malloc((size_t)n * sizeof(int32_t));
+            wakers = (void **)malloc((size_t)n * sizeof(void *));
+        }
 #ifdef _WIN32
-        WSAPOLLFD *pfds = (WSAPOLLFD *)calloc((size_t)n, sizeof(WSAPOLLFD));
+        WSAPOLLFD *pfds = (WSAPOLLFD *)calloc((size_t)total, sizeof(WSAPOLLFD));
 #else
-        struct pollfd *pfds = (struct pollfd *)calloc((size_t)n, sizeof(struct pollfd));
+        struct pollfd *pfds = (struct pollfd *)calloc((size_t)total, sizeof(struct pollfd));
 #endif
-        if (!pfds) { free(ids); pthread_mutex_unlock(&lx_fdw_mtx); lx_sleep_blocking(1); continue; }
+        int alloc_bad = (n > 0 && (!ids || !wakers)) || !pfds;
+        if (alloc_bad) {
+            free(ids);
+            free(wakers);
+            free(pfds);
+            pthread_mutex_unlock(&lx_fdw_mtx);
+            lx_sleep_blocking(1);
+            continue;
+        }
+        int off = 0;
+        if (lx_fdw_wake_ok) {
+#ifdef _WIN32
+            pfds[0].fd = (SOCKET)(uintptr_t)lx_fdw_wake_r;
+#else
+            pfds[0].fd = (int)lx_fdw_wake_r;
+#endif
+            pfds[0].events = LX_FDW_IN;
+            pfds[0].revents = 0;
+            off = 1;
+        }
         int k = 0;
         for (lx_fdw_ent *e = lx_fdw_head; e && k < n; e = e->next) {
             if (e->ready) continue;
             ids[k] = (int32_t)e->id;
 #ifdef _WIN32
-            pfds[k].fd = (SOCKET)(uintptr_t)e->fd;
-            pfds[k].events = (short)(((e->events & 1) ? LX_FDW_IN : 0) | ((e->events & 2) ? LX_FDW_OUT : 0));
-            pfds[k].revents = 0;
+            pfds[off + k].fd = (SOCKET)(uintptr_t)e->fd;
 #else
-            pfds[k].fd = (int)e->fd;
-            pfds[k].events = (short)(((e->events & 1) ? LX_FDW_IN : 0) | ((e->events & 2) ? LX_FDW_OUT : 0));
-            pfds[k].revents = 0;
+            pfds[off + k].fd = (int)e->fd;
 #endif
+            pfds[off + k].events = (short)(((e->events & 1) ? LX_FDW_IN : 0) | ((e->events & 2) ? LX_FDW_OUT : 0));
+            pfds[off + k].revents = 0;
             k += 1;
         }
         pthread_mutex_unlock(&lx_fdw_mtx);
+        int timeout = lx_fdw_wake_ok ? -1 : 10;
 #ifdef _WIN32
-        int rc = WSAPoll(pfds, (ULONG)k, 10);
+        int rc = WSAPoll(pfds, (ULONG)total, timeout);
 #else
-        int rc = poll(pfds, (nfds_t)k, 10);
+        int rc = poll(pfds, (nfds_t)total, timeout);
 #endif
         if (rc > 0) {
-            void **wakers = (void **)malloc((size_t)k * sizeof(void *));
+            if (lx_fdw_wake_ok && pfds[0].revents) lx_fdw_wake_drain();
             int wc = 0;
             pthread_mutex_lock(&lx_fdw_mtx);
             for (int i = 0; i < k; i++) {
-#ifdef _WIN32
-                short rev = pfds[i].revents;
-#else
-                short rev = pfds[i].revents;
-#endif
+                short rev = pfds[off + i].revents;
                 if (!rev) continue;
                 int64_t id = (int64_t)ids[i];
                 lx_fdw_ent *e = lx_fdw_head;
@@ -8071,7 +8165,8 @@ static void *lx_fdw_main(void *arg) {
                 if (!e || e->ready) continue;
                 e->ready = 1;
                 if (e->waker) {
-                    if (wakers) { wakers[wc++] = e->waker; e->waker = NULL; }
+                    wakers[wc++] = e->waker;
+                    e->waker = NULL;
                 }
             }
             pthread_mutex_unlock(&lx_fdw_mtx);
@@ -8079,10 +8174,10 @@ static void *lx_fdw_main(void *arg) {
                 lx_waker_wake(wakers[i]);
                 lx_task_handle_timer_unref(wakers[i]);
             }
-            free(wakers);
         }
         free(pfds);
         free(ids);
+        free(wakers);
     }
     return NULL;
 }
@@ -8099,13 +8194,17 @@ static int64_t lx_fdw_register(int64_t fd, int32_t events, void *waker) {
     e->next = lx_fdw_head;
     lx_fdw_head = e;
     if (!lx_fdw_started) {
+        lx_fdw_wake_ok = lx_fdw_wake_init();
         lx_fdw_started = 1;
         if (pthread_create(&lx_fdw_thread, (const pthread_attr_t *)0, lx_fdw_main, (void *)0) == 0) {
             pthread_detach(lx_fdw_thread);
+        } else {
+            lx_fdw_started = 0;
         }
     }
-    pthread_cond_broadcast(&lx_fdw_cv);
+    int notify = lx_fdw_started && lx_fdw_wake_ok;
     pthread_mutex_unlock(&lx_fdw_mtx);
+    if (notify) lx_fdw_wake_notify();
     return id;
 }
 static void lx_fdw_cancel(int64_t id) {
@@ -8120,9 +8219,11 @@ static void lx_fdw_cancel(int64_t id) {
         *pp = hit->next;
         w = hit->waker;
     }
-    pthread_cond_broadcast(&lx_fdw_cv);
     pthread_mutex_unlock(&lx_fdw_mtx);
-    if (hit) free(hit);
+    if (hit) {
+        free(hit);
+        if (lx_fdw_wake_ok) lx_fdw_wake_notify();
+    }
     if (w) lx_task_handle_timer_unref(w);
 }
 static int lx_fdw_consume(int64_t id) {
@@ -8142,9 +8243,11 @@ static int lx_fdw_consume(int64_t id) {
         hit = e;
         w = e->waker;
     }
-    pthread_cond_broadcast(&lx_fdw_cv);
     pthread_mutex_unlock(&lx_fdw_mtx);
-    if (hit) free(hit);
+    if (hit) {
+        free(hit);
+        if (lx_fdw_wake_ok) lx_fdw_wake_notify();
+    }
     if (w) lx_task_handle_timer_unref(w);
     return 1;
 }
@@ -32224,6 +32327,28 @@ fn main() {
         assert!(
             c.contains("lx_task_cancel(v_h);") && c.contains("lx_check_cancelled()"),
             "cancel / check_cancelled 没有接上"
+        );
+    }
+
+    #[test]
+    fn fdw_poller_is_event_driven() {
+        let (c, d) = gen_c("async fn main() { sleep(1).await }");
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("static int lx_fdw_wake_init(void)")
+                && c.contains("static void lx_fdw_wake_notify(void)")
+                && c.contains("static void lx_fdw_wake_drain(void)"),
+            "缺少 fd waiter 唤醒通道"
+        );
+        assert!(
+            c.contains("int timeout = lx_fdw_wake_ok ? -1 : 10;")
+                && c.contains("poll(pfds, (nfds_t)total, timeout)")
+                && c.contains("WSAPoll(pfds, (ULONG)total, timeout)"),
+            "poller 未走阻塞 poll + 唤醒通道"
+        );
+        assert!(
+            !c.contains("pthread_cond_wait(&lx_fdw_cv") && !c.contains("(nfds_t)k, 10"),
+            "旧 10ms 轮询路径不应残留"
         );
     }
 
