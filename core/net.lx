@@ -33,6 +33,26 @@ impl TcpStream {
         Result::Ok(TcpStream { fd: s.fd, tls: s.tls, closed: s.closed })
     }
 
+    // 空占位流（已关闭、无 fd；仅用于先声明后赋值的场景）
+    fn none(): TcpStream {
+        return TcpStream { fd: -1, tls: 0, closed: true }
+    }
+
+    // 从连接池收养一条已建好的连接（fd 与 TLS 句柄所有权转给流，close/drop 负责释放）
+    fn from_pooled(fd: i64, tls: i64): TcpStream {
+        return TcpStream { fd: fd, tls: tls, closed: false }
+    }
+
+    // 交还连接池：取出 fd 与 TLS 句柄并标记已关闭（之后 close/drop 不再释放）
+    fn into_pooled(&mut self): (i64, i64) {
+        let fd = self.fd
+        let tls = self.tls
+        self.fd = -1
+        self.tls = 0
+        self.closed = true
+        return (fd, tls)
+    }
+
     // 在已连接（或已 accept）的流上升级 TLS；失败保持原流可继续使用
     fn start_tls(&mut self, host: str): Result<(), str> {
         if self.closed {
@@ -287,6 +307,27 @@ impl AsyncTcpStream {
         Result::Ok(())
     }
 
+    // 空占位流（已关闭、无 fd；仅用于先声明后赋值的场景）
+    fn none(): AsyncTcpStream {
+        return AsyncTcpStream { fd: -1, tls: 0, closed: true, quiesced: false }
+    }
+
+    // 从连接池收养一条已建好的连接（fd 与 TLS 句柄所有权转给流，close/drop 负责释放）
+    fn from_pooled(fd: i64, tls: i64): AsyncTcpStream {
+        return AsyncTcpStream { fd: fd, tls: tls, closed: false, quiesced: false }
+    }
+
+    // 交还连接池：取出 fd 与 TLS 句柄并标记已关闭（之后 close/drop 不再释放；
+    // 不做 quiesce/shutdown，连接保持已握手状态供下一个请求复用）
+    fn into_pooled(&mut self): (i64, i64) {
+        let fd = self.fd
+        let tls = self.tls
+        self.fd = -1
+        self.tls = 0
+        self.closed = true
+        return (fd, tls)
+    }
+
     async fn send(&mut self, data: &[u8]): Result<(), str> {
         let r = net_async_send_all(self.fd, self.tls, data).await
         r
@@ -306,9 +347,18 @@ impl AsyncTcpStream {
 
     // 按消息体定界读取并拼接 prefix（此前已读入的响应头之后多余字节）：
     // content_length >= 0 读满该长度即返回（提前 EOF 时返回已读部分，由调用方判错）；
-    // content_length < 0 读到 EOF，总字节超过 max 返回 Err。
+    // content_length 为 -1 读到 EOF，总字节超过 max 返回 Err；
+    // content_length 为 -2 按 chunked 定界读到终止块（含 trailer）为止（见 recv_chunked）。
     async fn recv_body(&mut self, prefix: &[u8], content_length: i64, max: i64): Result<Vec<u8>, str> {
         let r = net_async_recv_body(self.fd, self.tls, prefix, content_length, max).await
+        r
+    }
+
+    // 按 chunked 定界读到终止块（含 trailer）为止并拼接 prefix；返回含终止块与 trailer
+    // 的原始字节（终止块之后的字节不丢，由调用方决定是否复用连接）；超 max 返回 Err，
+    // 提前 EOF 时返回已读部分（由调用方判错）。走 recv_body 的 chunked 定界（-2）。
+    async fn recv_chunked(&mut self, prefix: &[u8], max: i64): Result<Vec<u8>, str> {
+        let r = net_async_recv_body(self.fd, self.tls, prefix, -2, max).await
         r
     }
 

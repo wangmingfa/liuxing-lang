@@ -5,7 +5,12 @@
 // - 响应 body 支持 Content-Length、Transfer-Encoding: chunked、连接关闭定界
 // - 默认 I/O 超时 30s；响应头上限 64 KiB，响应体上限 64 MiB
 // - 不跟随 3xx 重定向，调用方自行检查 status / Location
-// - 发送 `Connection: close`，每个请求独立建连，语义简单可预期
+// - 默认 `Connection: keep-alive`：响应可复用（HTTP/1.1 且未声明 Connection: close、
+//   定界明确且无多余字节）时连接回收到运行时连接池，后续同 (tls, host, port)
+//   的请求直接复用；空闲 60s 回收（`LX_HTTP_IDLE_MS` 覆盖，0 = 不复用）、
+//   空闲连接用尽或遇到陈旧连接时自动新建（幂等方法在未收到响应头前失败时重放一次）；
+//   响应声明 Connection: close、HTTP/1.0、读到 EOF 定界或正文字节有剩余时按旧语义关闭。
+// `close_all()` 关闭当前进程池中的同步空闲连接；异步客户端见 core::http_async。
 // 异步场景在 async 函数里用 spawn_blocking 包装同步调用（见教程并发章节）。
 
 /// HTTP 响应：状态码、原始头列表（保留大小写与次序）、响应体字节。
@@ -271,6 +276,131 @@ pub fn decode_chunked(raw: &[u8]): Result<Vec<u8>, str> {
     return Result::Ok(out)
 }
 
+// 扫描 chunked 响应体的结束位置（终止块与 trailer 之后的偏移）：
+// 返回 >= 0 表示完整（值即消费字节数）；-1 表示数据还不完整；-2 表示格式错误。
+// 规则与 decode_chunked 一致（十六进制块长、可带 ;扩展、块后 CRLF、trailer 逐行到空行）。
+pub fn chunked_end(raw: &[u8]): i64 {
+    let n = raw.len() as i64
+    let mut pos: i64 = 0
+    loop {
+        let mut line_end: i64 = -1
+        let mut i = pos
+        while i + 1 < n {
+            if raw[i as usize] == b'\r' && raw[i as usize + 1] == b'\n' {
+                line_end = i
+                break
+            }
+            i = i + 1
+        }
+        if line_end < 0 {
+            return -1
+        }
+        let size_text = bytes_to_str(&raw[pos as usize..line_end as usize])
+        let mut hex = size_text
+        let semi = hex.index_of(";")
+        if semi >= 0 {
+            hex = hex[0..semi]
+        }
+        hex = hex.trim()
+        if hex.len() == 0 {
+            return -2
+        }
+        let mut size: i64 = 0
+        let mut k: i64 = 0
+        while k < (hex.len() as i64) {
+            let b = hex[k as usize]
+            let mut d: i64 = -1
+            if b >= b'0' && b <= b'9' {
+                d = (b - b'0') as i64
+            } else if b >= b'a' && b <= b'f' {
+                d = (b - b'a') as i64 + 10
+            } else if b >= b'A' && b <= b'F' {
+                d = (b - b'A') as i64 + 10
+            }
+            if d < 0 {
+                return -2
+            }
+            size = size * 16 + d
+            if size > HTTP_MAX_BODY {
+                return -2
+            }
+            k = k + 1
+        }
+        pos = line_end + 2
+        if size == 0 {
+            loop {
+                let mut te: i64 = -1
+                let mut j = pos
+                while j + 1 < n {
+                    if raw[j as usize] == b'\r' && raw[j as usize + 1] == b'\n' {
+                        te = j
+                        break
+                    }
+                    j = j + 1
+                }
+                if te < 0 {
+                    return -1
+                }
+                if te == pos {
+                    return te + 2
+                }
+                pos = te + 2
+            }
+        }
+        if pos + size + 2 > n {
+            return -1
+        }
+        if raw[(pos + size) as usize] != b'\r' || raw[(pos + size + 1) as usize] != b'\n' {
+            return -2
+        }
+        pos = pos + size + 2
+    }
+}
+
+// 方法是否幂等（连接池复用陈旧连接时只对幂等方法重放一次）。
+pub fn is_idempotent_method(method: str): bool {
+    if method == "GET" || method == "HEAD" || method == "OPTIONS" || method == "TRACE" {
+        return true
+    }
+    return false
+}
+
+// 响应是否允许保持连接：状态行为 HTTP/1.1、状态码非 101，且 Connection 头未含 close。
+// head_bytes 为响应头文本（不含结尾空行），headers 为 parse_response_head 的结果。
+pub fn response_keeps_alive(head_bytes: &[u8], headers: &Vec<(str, str)>, status: i32): bool {
+    if status == 101 {
+        return false
+    }
+    let ver = "HTTP/1.1"
+    let vb = ver.to_bytes()
+    let hv = vb.len() as i64
+    if (head_bytes.len() as i64) < hv {
+        return false
+    }
+    let mut i: i64 = 0
+    while i < hv {
+        if head_bytes[i as usize] != vb[i as usize] {
+            return false
+        }
+        i = i + 1
+    }
+    let mut k: i64 = 0
+    while k < (headers.len() as i64) {
+        let name = headers[k as usize].0
+        let val = headers[k as usize].1
+        if name.ascii_case_eq("connection") && val.to_lower().contains("close") {
+            return false
+        }
+        k = k + 1
+    }
+    return true
+}
+
+// 关闭连接池中的同步空闲连接，返回关闭条数（池为空返回 0）。
+pub fn close_all(): i32 {
+    return net_http_pool_close_all(0)
+}
+
 pub fn is_redirect(status: i32): bool {
     if status == 301 || status == 302 || status == 303 || status == 307 || status == 308 {
         return true
@@ -406,7 +536,7 @@ pub fn resolve_location(base: str, location: str): Result<str, str> {
     return Result::Ok(origin + dir + loc)
 }
 
-// 构造请求头文本（含首行、Host、Connection: close、自定义头、Content-Type/Length）。
+// 构造请求头文本（含首行、Host、Connection: keep-alive、自定义头、Content-Type/Length）。
 // 同步 core::http 与异步 core::http_async 共用；校验方法/URL/自定义头合法性。
 pub fn build_request_head(
     method: str,
@@ -425,7 +555,7 @@ pub fn build_request_head(
     let parts = parse_url(url)?
     let hostheader = parts.1
     let path = parts.2
-    let mut head = method + " " + path + " HTTP/1.1\r\nHost: " + hostheader + "\r\nConnection: close\r\n"
+    let mut head = method + " " + path + " HTTP/1.1\r\nHost: " + hostheader + "\r\nConnection: keep-alive\r\n"
     let mut has_ct = false
     let mut hi: i64 = 0
     while hi < headers.len() as i64 {
@@ -514,7 +644,14 @@ pub fn response_framing(headers: &Vec<(str, str)>): Result<(bool, i64), str> {
     return Result::Ok((chunked, clen))
 }
 
-fn send_once(
+// 单次请求尝试的状态：reused 表示本条连接来自连接池（供重放判定）；
+// head_ok 表示已读到完整响应头（只有此前的失败才允许重放）。
+struct ExchangeState {
+    reused: bool,
+    head_ok: bool,
+}
+
+fn send_attempt(
     method: str,
     url: str,
     headers: &Vec<(str, str)>,
@@ -522,18 +659,52 @@ fn send_once(
     body: &[u8],
     has_body: bool,
     timeout_ms: i64,
+    allow_pool: bool,
+    st: &mut ExchangeState,
 ): Result<HttpResponse, str> {
+    st.reused = false
+    st.head_ok = false
     let parts = parse_url_tls(url)?
     let host = parts.0
     let port = parts.3
+    let tls_on = parts.4
     let head = build_request_head(method, url, headers, content_type, body.len() as i64, has_body)?
-    let mut stream = core::net::TcpStream::connect(host, port)?
+    let mut tls_i: i64 = 0
+    if tls_on {
+        tls_i = 1
+    }
+    let mut ph: i64 = 0
+    if allow_pool {
+        ph = net_http_pool_take(0, tls_i, host, port as i64)
+    }
+    let mut stream = core::net::TcpStream::none()
+    if ph != 0 {
+        let pfd = net_http_pool_fd(ph)
+        let ptls = net_http_pool_tls(ph)
+        net_http_pool_untrack(ph)
+        st.reused = true
+        stream = core::net::TcpStream::from_pooled(pfd, ptls)
+    } else {
+        let cr = core::net::TcpStream::connect(host, port)
+        match cr {
+            Result::Ok(v) => { stream = v },
+            Result::Err(e) => { return Result::Err(e) },
+        }
+    }
     defer stream.close()
     if timeout_ms > 0 {
-        stream.set_timeout(timeout_ms)?
+        let tr = stream.set_timeout(timeout_ms)
+        if tr.is_err() {
+            let e = tr.err().unwrap_or("HTTP: 设置超时失败")
+            return Result::Err(e)
+        }
     }
-    if parts.4 {
-        stream.start_tls(host)?
+    if tls_on && ph == 0 {
+        let tr = stream.start_tls(host)
+        if tr.is_err() {
+            let e = tr.err().unwrap_or("TLS 握手失败")
+            return Result::Err(e)
+        }
     }
 
     let hb = head.to_bytes()
@@ -554,23 +725,39 @@ fn send_once(
             return Result::Err("HTTP: 响应头超过 64 KiB 上限")
         }
     }
+    st.head_ok = true
     let parsed = parse_response_head(&buf[0..he.0 as usize])?
     let status = parsed.0
     let headers_out = parsed.1
     let framing = response_framing(&headers_out)?
     let chunked = framing.0
     let clen = framing.1
-
-    let body_start = he.1 as usize
+    let body_start = he.1
     let mut body_out: Vec<u8> = Vec::new()
-    if chunked {
-        loop {
+    let mut consumed: i64 = buf.len() as i64
+    let mut reusable = true
+    // HEAD 与 1xx/204/304 响应没有消息体（Content-Length 只是元数据）
+    let no_body = method == "HEAD" || status == 204 || status == 304 || (status >= 100 && status < 200)
+    if no_body {
+        consumed = body_start
+        if chunked {
+            reusable = false
+        }
+    } else if chunked {
+        // chunked：读到终止块（含 trailer）为止；keep-alive 下不能等 EOF
+        let mut end: i64 = chunked_end(&buf[body_start as usize..])
+        while end == -1 {
             let got = grow_buf(&mut stream, &mut buf)?
             if got == 0 {
                 break
             }
+            end = chunked_end(&buf[body_start as usize..])
         }
-        body_out = decode_chunked(&buf[body_start..])?
+        let raw_body = &buf[body_start as usize..]
+        body_out = decode_chunked(raw_body)?
+        if end >= 0 {
+            consumed = body_start + end
+        }
     } else if clen >= 0 {
         if clen > HTTP_MAX_BODY {
             return Result::Err("HTTP: 响应体超过 64 MiB 上限")
@@ -585,25 +772,64 @@ fn send_once(
         if (buf.len() as i64) < need {
             return Result::Err("HTTP: 响应体不完整")
         }
-        let mut i: i64 = body_start as i64
+        let mut i: i64 = body_start
         while i < need {
             body_out.push(buf[i as usize])
             i = i + 1
         }
+        consumed = need
     } else {
+        // 无定界（读到 EOF 定界）：连接不可复用
+        reusable = false
         loop {
             let got = grow_buf(&mut stream, &mut buf)?
             if got == 0 {
                 break
             }
         }
-        let mut i: i64 = body_start as i64
+        let mut i: i64 = body_start
         while i < (buf.len() as i64) {
             body_out.push(buf[i as usize])
             i = i + 1
         }
     }
+    // 连接可回池：定界明确、无多余字节、响应允许保持连接
+    if reusable && consumed == buf.len() as i64 && response_keeps_alive(&buf[0..he.0 as usize], &headers_out, status) {
+        let pp = stream.into_pooled()
+        let pfd = pp.0
+        let ptls = pp.1
+        let stored = net_http_pool_put(0, tls_i, host, port as i64, pfd, ptls)
+        if stored == 0 {
+            let _ = net_tls_close_fd(ptls)
+            let _ = net_close_fd(pfd)
+        }
+    }
     return Result::Ok(HttpResponse { status: status, headers: headers_out, body: body_out })
+}
+
+// 单次请求（不跟随重定向）。复用池连接在读到响应头前失败时，幂等方法自动
+// 换新连接重放一次（只重放一次；新连接再失败直接返回）。
+fn send_once(
+    method: str,
+    url: str,
+    headers: &Vec<(str, str)>,
+    content_type: str,
+    body: &[u8],
+    has_body: bool,
+    timeout_ms: i64,
+): Result<HttpResponse, str> {
+    let mut st = ExchangeState { reused: false, head_ok: false }
+    let r = send_attempt(method, url, headers, content_type, body, has_body, timeout_ms, true, &mut st)
+    match r {
+        Result::Ok(resp) => { return Result::Ok(resp) },
+        Result::Err(e) => {
+            if st.reused && !st.head_ok && is_idempotent_method(method) {
+                let mut st2 = ExchangeState { reused: false, head_ok: false }
+                return send_attempt(method, url, headers, content_type, body, has_body, timeout_ms, false, &mut st2)
+            }
+            return Result::Err(e)
+        },
+    }
 }
 
 /// HTTP 请求配置：方法、URL、自定义头、请求体、超时与重定向策略。

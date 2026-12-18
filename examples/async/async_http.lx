@@ -1,5 +1,7 @@
 // 演示 core::http_async 异步 HTTP/1.1 客户端：get / post / request（自动跟随 302）
 // 与 URL 校验错误；本地回环 HTTP 服务由同进程同步 TcpListener 线程提供。
+// 默认 Connection: keep-alive + 异步连接池（与同步池分开，LX_HTTP_IDLE_MS 控制空闲回收，
+// core::http_async::close_all() 关闭池内空闲连接）；此处服务端回 Connection: close 故每次新建连接。
 // 运行：lx run examples/async/async_http.lx
 // 预期输出：hello: 200 AbC hello world / post: 200 none POST:abc /
 // redirect: 200 none hello world / https: ERR HTTP: URL 缺少主机

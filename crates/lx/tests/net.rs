@@ -497,7 +497,7 @@ fn core_http_offline_errors() {
     assert!(err.is_empty(), "不应有诊断：{err}");
     assert_eq!(
         out,
-        "HTTP: URL 缺少主机\nHTTP: 仅支持 http:// 或 https:// URL\nHTTP: URL 端口必须在 1..65535\nHTTP: URL 缺少主机\nHTTP: URL 缺少主机\nHTTP: 请求头名称非法\nHTTP: 请求头值包含非法换行\nHTTP: 不允许自定义托管请求头 Host\nHTTP: 超时不能为负\nHTTP: 重定向次数必须在 0..10\nHTTP: 请求方法非法\n"
+        "HTTP: URL 缺少主机\nHTTP: 仅支持 http:// 或 https:// URL\nHTTP: URL 端口必须在 1..65535\nHTTP: URL 缺少主机\nHTTP: URL 缺少主机\nHTTP: 请求头名称非法\nHTTP: 请求头值包含非法换行\nHTTP: 不允许自定义托管请求头 Host\nHTTP: 超时不能为负\nHTTP: 重定向次数必须在 0..10\nHTTP: 请求方法非法\nchunked_end 15\nchunked_ext 29\nchunked_part -1\nchunked_bad -2\nidem true false true\nkeep true\nkeep_close false\nkeep_10 false\npool 0\n"
     );
 }
 
@@ -674,34 +674,34 @@ fn http_request_builder_headers_redirects_and_timeout() {
                         "/custom" => {
                             let payload = format!("{method} {body_s} {x_custom}");
                             format!(
-                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
+                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                                 payload.len(),
                                 payload
                             )
                             .into_bytes()
                         }
-                        "/start" => b"HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\n\r\n".to_vec(),
-                        "/final" => b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nfinal".to_vec(),
-                        "/post-start" => b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n".to_vec(),
+                        "/start" => b"HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+                        "/final" => b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nfinal".to_vec(),
+                        "/post-start" => b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
                         "/next" => {
                             let payload = format!("POST:{body_s}");
                             format!(
-                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
+                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                                 payload.len(),
                                 payload
                             )
                             .into_bytes()
                         }
-                        "/see-other" => b"HTTP/1.1 303 See Other\r\nLocation: /final\r\nContent-Length: 0\r\n\r\n".to_vec(),
-                        "/dir/start" => b"HTTP/1.1 302 Found\r\nLocation: next\r\nContent-Length: 0\r\n\r\n".to_vec(),
-                        "/dir/next" => b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nrel".to_vec(),
-                        "/loop" => b"HTTP/1.1 302 Found\r\nLocation: /loop\r\nContent-Length: 0\r\n\r\n".to_vec(),
-                        "/missing" => b"HTTP/1.1 302 Found\r\nContent-Length: 0\r\n\r\n".to_vec(),
+                        "/see-other" => b"HTTP/1.1 303 See Other\r\nLocation: /final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+                        "/dir/start" => b"HTTP/1.1 302 Found\r\nLocation: next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+                        "/dir/next" => b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nrel".to_vec(),
+                        "/loop" => b"HTTP/1.1 302 Found\r\nLocation: /loop\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+                        "/missing" => b"HTTP/1.1 302 Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
                         "/slow" => {
                             thread::sleep(Duration::from_millis(400));
-                            b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nslow".to_vec()
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nslow".to_vec()
                         }
-                        _ => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec(),
+                        _ => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
                     };
                     let _ = c.write_all(&resp);
                     let _ = c.flush();

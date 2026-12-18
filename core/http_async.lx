@@ -1,6 +1,12 @@
 // core::http_async —— 基于 core::net::AsyncTcpStream 的异步 HTTP/1.1 客户端。
 // 与 core::http 共用 URL/请求头构造、响应头解析、chunked 解码与重定向地址解析；
-// 支持 http:// 与 https://（TLS 由系统 OpenSSL 动态加载驱动），固定 Connection: close，
+// 支持 http:// 与 https://（TLS 由系统 OpenSSL 动态加载驱动）；默认
+// `Connection: keep-alive`：响应可复用（HTTP/1.1 且未声明 Connection: close、
+// 定界明确且无多余字节）时连接回收到运行时连接池（与同步池按 kind 分开，键同
+// (tls, host, port)），下次同键请求直接复用（不再建连/握手）；空闲 60s 回收
+// （`LX_HTTP_IDLE_MS` 覆盖，0 = 不复用）；复用连接在读到响应头前失败时幂等方法
+// 换新连接重放一次；声明 Connection: close / HTTP/1.0 / 读到 EOF / 正文有剩余时
+// 照旧 quiesce + close。`close_all()` 关闭池中的异步空闲连接。
 // 超时由调用方用 with_timeout 包住整个请求（含重定向重试）。
 // 用法：
 //   use core::http_async::get;
@@ -34,7 +40,214 @@ fn send_payload(body: &[u8], has_body: bool): Vec<u8> {
     out
 }
 
-// 单次异步请求（不跟随重定向）：建连、发请求、读头、按 chunked/Content-Length/EOF 读体。
+// 关闭连接池中的异步空闲连接，返回关闭条数（池为空返回 0）。
+pub fn close_all(): i32 {
+    return net_http_pool_close_all(1)
+}
+
+// 单次异步尝试的失败信息：msg 为文案；retry 表示可换新连接重放一次
+// （复用池连接、幂等方法、且尚未读到响应头时置真）。
+struct AttemptErr {
+    msg: str,
+    retry: bool,
+}
+
+// 取一条可用的异步流：reused 为真时直接收养连接池里的 (pfd, ptls)（不 await）；
+// 否则新建连接并按需完成 TLS。两个 await 都在顶层语句位置（E0408）。
+async fn acquire_async(reused: bool, pfd: i64, ptls: i64, host: str, port: i32, tls: bool): Result<core::net::AsyncTcpStream, str> {
+    if reused {
+        return Result::Ok(core::net::AsyncTcpStream::from_pooled(pfd, ptls))
+    }
+    let c = core::net::AsyncTcpStream::connect(host, port).await
+    let mut s = c?
+    let tr = s.start_tls_if(host, tls).await
+    tr?
+    return Result::Ok(s)
+}
+
+// 单次异步尝试（不跟随重定向）：查池/建连、发请求、读头、按 chunked/Content-Length/EOF 读体；
+// 响应可复用时把连接交还池（不 quiesce），否则 quiesce + close。
+async fn attempt_async(
+    method: str,
+    url: str,
+    headers: &Vec<(str, str)>,
+    content_type: str,
+    body: &[u8],
+    has_body: bool,
+    allow_pool: bool,
+): Result<core::http::HttpResponse, AttemptErr> {
+    let pr = core::http::parse_url_tls(url)
+    let parts: (str, str, str, i32, bool) = match pr {
+        Result::Ok(pv1) => pv1,
+        Result::Err(pe1) => { return Result::Err(AttemptErr { msg: pe1, retry: false }) },
+    }
+    let host = parts.0
+    let port = parts.3
+    let tls_on = parts.4
+    let hr0 = core::http::build_request_head(method, url, headers, content_type, body.len() as i64, has_body)
+    let head: str = match hr0 {
+        Result::Ok(pv2) => pv2,
+        Result::Err(pe2) => { return Result::Err(AttemptErr { msg: pe2, retry: false }) },
+    }
+    // 查池（同步）：命中则取出 fd/TLS 句柄并 untrack 收养
+    let mut tls_i: i64 = 0
+    if tls_on {
+        tls_i = 1
+    }
+    let mut ph: i64 = 0
+    if allow_pool {
+        ph = net_http_pool_take(1, tls_i, host, port as i64)
+    }
+    let mut pfd: i64 = -1
+    let mut ptls: i64 = 0
+    if ph != 0 {
+        pfd = net_http_pool_fd(ph)
+        ptls = net_http_pool_tls(ph)
+        net_http_pool_untrack(ph)
+    }
+    let reused = ph != 0
+    // 复用连接在读到响应头前失败：幂等方法允许换新连接重放一次
+    let retryable = reused && core::http::is_idempotent_method(method)
+    let ar = acquire_async(reused, pfd, ptls, host, port, tls_on).await
+    let mut stream: core::net::AsyncTcpStream = match ar {
+        Result::Ok(pv3) => pv3,
+        Result::Err(pe3) => { return Result::Err(AttemptErr { msg: pe3, retry: false }) },
+    }
+    defer stream.close()
+
+    let hb = head.to_bytes()
+    let sr = stream.send(&hb[..]).await
+    match sr {
+        Result::Ok(_) => {},
+        Result::Err(pe4) => { return Result::Err(AttemptErr { msg: pe4, retry: retryable }) },
+    }
+    let payload = send_payload(body, has_body)
+    let br = stream.send(&payload[..]).await
+    match br {
+        Result::Ok(_) => {},
+        Result::Err(pe5) => { return Result::Err(AttemptErr { msg: pe5, retry: retryable }) },
+    }
+
+    // 读响应头直到 "\r\n\r\n"；上限与同步路径一致（64 KiB）
+    let hr = stream.recv_until("\r\n\r\n", core::http::HTTP_MAX_HEAD).await
+    let mut head_buf: Vec<u8> = Vec::new()
+    match hr {
+        Result::Ok(pv6) => {
+            head_buf = pv6
+        },
+        Result::Err(pe6) => {
+            if pe6.contains("超过上限") {
+                return Result::Err(AttemptErr { msg: "HTTP: 响应头超过 64 KiB 上限", retry: false })
+            }
+            return Result::Err(AttemptErr { msg: pe6, retry: retryable })
+        },
+    }
+    let he = core::http::find_header_end(&head_buf)
+    if he.0 < 0 {
+        return Result::Err(AttemptErr { msg: "HTTP: 连接在响应头结束前关闭", retry: retryable })
+    }
+    // 响应头已读完：之后（解析/读体）的错误一律不重放
+    let parsed = core::http::parse_response_head(&head_buf[0..he.0 as usize])
+    let parsed_v: (i32, Vec<(str, str)>) = match parsed {
+        Result::Ok(pv7) => pv7,
+        Result::Err(pe7) => { return Result::Err(AttemptErr { msg: pe7, retry: false }) },
+    }
+    let status = parsed_v.0
+    let headers_out = parsed_v.1
+    let fr = core::http::response_framing(&headers_out)
+    let framing: (bool, i64) = match fr {
+        Result::Ok(pv8) => pv8,
+        Result::Err(pe8) => { return Result::Err(AttemptErr { msg: pe8, retry: false }) },
+    }
+    let chunked = framing.0
+    let clen = framing.1
+    let body_start = he.1
+    let extra = head_buf.len() as i64 - body_start
+    // HEAD 与 1xx/204/304 响应没有消息体（Content-Length 只是元数据）
+    let no_body = method == "HEAD" || status == 204 || status == 304 || (status >= 100 && status < 200)
+
+    // 统一走一次 recv_body：chunked 用 -2 读到终止块（含 trailer）；无 Content-Length 读到 EOF；
+    // 有 Content-Length 读满 clen；无消息体时不读体（只含头里多读到的 extra）。
+    let mut target_clen: i64 = clen
+    let mut max_body: i64 = core::http::HTTP_MAX_BODY
+    if no_body {
+        target_clen = 0
+        max_body = 0
+    } else if chunked {
+        target_clen = -2
+        max_body = core::http::HTTP_MAX_BODY + core::http::HTTP_MAX_HEAD
+    } else if clen >= 0 {
+        if clen > core::http::HTTP_MAX_BODY {
+            return Result::Err(AttemptErr { msg: "HTTP: 响应体超过 64 MiB 上限", retry: false })
+        }
+        max_body = clen
+    } else if extra > core::http::HTTP_MAX_BODY {
+        return Result::Err(AttemptErr { msg: "HTTP: 响应超过 64 MiB 上限", retry: false })
+    }
+    let bm = stream.recv_body(&head_buf[body_start as usize..], target_clen, max_body).await
+    let mut raw: Vec<u8> = Vec::new()
+    match bm {
+        Result::Ok(pv9) => {
+            raw = pv9
+        },
+        Result::Err(pe9) => {
+            if pe9.contains("超过上限") {
+                return Result::Err(AttemptErr { msg: "HTTP: 响应超过 64 MiB 上限", retry: false })
+            }
+            return Result::Err(AttemptErr { msg: pe9, retry: false })
+        },
+    }
+    let mut body_out: Vec<u8> = Vec::new()
+    let mut reusable = true
+    if no_body {
+        if raw.len() > 0 || chunked {
+            reusable = false
+        }
+    } else if chunked {
+        let end = core::http::chunked_end(&raw[..])
+        let dr = core::http::decode_chunked(&raw[..])
+        body_out = match dr {
+            Result::Ok(pv10) => pv10,
+            Result::Err(pe10) => { return Result::Err(AttemptErr { msg: pe10, retry: false }) },
+        }
+        // 终止块之后还有多余字节：连接语义已不可靠，不复用
+        if end < 0 || end != raw.len() as i64 {
+            reusable = false
+        }
+    } else if clen >= 0 {
+        if (raw.len() as i64) < clen {
+            return Result::Err(AttemptErr { msg: "HTTP: 响应体不完整", retry: false })
+        }
+        if (raw.len() as i64) != clen {
+            reusable = false
+        }
+        body_out = copy_prefix(&raw[..], clen)
+    } else {
+        body_out = raw
+        reusable = false
+    }
+    // 连接可回池：定界明确、无多余字节、响应允许保持连接
+    let keep_head = core::http::response_keeps_alive(&head_buf[0..he.0 as usize], &headers_out, status)
+    if reusable && keep_head {
+        let pp = stream.into_pooled()
+        let pfd2 = pp.0
+        let ptls2 = pp.1
+        let stored = net_http_pool_put(1, tls_i, host, port as i64, pfd2, ptls2)
+        if stored == 0 {
+            let _ = net_tls_close_fd(ptls2)
+            let _ = net_close_fd(pfd2)
+        }
+        return Result::Ok(core::http::HttpResponse { status: status, headers: headers_out, body: body_out })
+    }
+    // 响应已读完：半关闭写方向后关闭（失败不影响已拿到的响应，drop 兜底释放 fd）
+    let q = stream.quiesce().await
+    let _ = q
+    let cl = stream.close()
+    let _ = cl
+    return Result::Ok(core::http::HttpResponse { status: status, headers: headers_out, body: body_out })
+}
+
+// 单次异步请求（不跟随重定向）：先允许复用池连接；失败且标记可重放时换新连接重试一次。
 async fn send_once_async(
     method: str,
     url: str,
@@ -43,94 +256,21 @@ async fn send_once_async(
     body: &[u8],
     has_body: bool,
 ): Result<core::http::HttpResponse, str> {
-    let parts = core::http::parse_url_tls(url)?
-    let host = parts.0
-    let port = parts.3
-    let head = core::http::build_request_head(method, url, headers, content_type, body.len() as i64, has_body)?
-    let c = core::net::AsyncTcpStream::connect(host, port).await
-    let mut stream = c?
-    defer stream.close()
-    let tr = stream.start_tls_if(host, parts.4).await
-    tr?
-
-    let hb = head.to_bytes()
-    let sr = stream.send(&hb[..]).await
-    sr?
-    let payload = send_payload(body, has_body)
-    let br = stream.send(&payload[..]).await
-    br?
-
-    // 读响应头直到 "\r\n\r\n"；上限与同步路径一致（64 KiB）
-    let hr = stream.recv_until("\r\n\r\n", core::http::HTTP_MAX_HEAD).await
-    let mut head_buf: Vec<u8> = Vec::new()
-    match hr {
-        Result::Ok(v) => {
-            head_buf = v
-        },
-        Result::Err(e) => {
-            if e.contains("超过上限") {
-                return Result::Err("HTTP: 响应头超过 64 KiB 上限")
+    let r1 = attempt_async(method, url, headers, content_type, body, has_body, true).await
+    match r1 {
+        Result::Ok(resp) => { return Result::Ok(resp) },
+        Result::Err(e1) => {
+            if !e1.retry {
+                return Result::Err(e1.msg)
             }
-            return Result::Err(e)
         },
     }
-    let he = core::http::find_header_end(&head_buf)
-    if he.0 < 0 {
-        return Result::Err("HTTP: 连接在响应头结束前关闭")
+    let r2 = attempt_async(method, url, headers, content_type, body, has_body, false).await
+    let out: Result<core::http::HttpResponse, str> = match r2 {
+        Result::Ok(resp2) => Result::Ok(resp2),
+        Result::Err(e2) => Result::Err(e2.msg),
     }
-    let parsed = core::http::parse_response_head(&head_buf[0..he.0 as usize])?
-    let status = parsed.0
-    let headers_out = parsed.1
-    let framing = core::http::response_framing(&headers_out)?
-    let chunked = framing.0
-    let clen = framing.1
-    let body_start = he.1
-    let extra = head_buf.len() as i64 - body_start
-
-    // 统一走一次 recv_body：chunked / 无 Content-Length 读到 EOF；有 Content-Length 读满 clen。
-    if clen >= 0 && !chunked && clen > core::http::HTTP_MAX_BODY {
-        return Result::Err("HTTP: 响应体超过 64 MiB 上限")
-    }
-    let mut target_clen = clen
-    let mut max_body = core::http::HTTP_MAX_BODY
-    if chunked {
-        target_clen = -1
-        max_body = core::http::HTTP_MAX_BODY + core::http::HTTP_MAX_HEAD
-    } else if clen >= 0 {
-        max_body = clen
-    } else if extra > core::http::HTTP_MAX_BODY {
-        return Result::Err("HTTP: 响应超过 64 MiB 上限")
-    }
-    let bm = stream.recv_body(&head_buf[body_start..], target_clen, max_body).await
-    let mut raw: Vec<u8> = Vec::new()
-    match bm {
-        Result::Ok(v2) => {
-            raw = v2
-        },
-        Result::Err(e2) => {
-            if e2.contains("超过上限") {
-                return Result::Err("HTTP: 响应超过 64 MiB 上限")
-            }
-            return Result::Err(e2)
-        },
-    }
-    let mut body_out: Vec<u8> = Vec::new()
-    if chunked {
-        body_out = core::http::decode_chunked(&raw[..])?
-    } else if clen >= 0 {
-        if (raw.len() as i64) < clen {
-            return Result::Err("HTTP: 响应体不完整")
-        }
-        body_out = copy_prefix(&raw[..], clen)
-    } else {
-        body_out = raw
-    }
-    // 响应已读完：半关闭写方向后关闭（失败不影响已拿到的响应，drop 兜底释放 fd）
-    let q = stream.quiesce().await
-    let _ = q
-    let cl = stream.close()
-    let _ = cl
-    return Result::Ok(core::http::HttpResponse { status: status, headers: headers_out, body: body_out })
+    return out
 }
 
 // 重定向状态推进辅助：根据当前响应计算下一跳；

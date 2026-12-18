@@ -10002,10 +10002,62 @@ static int lx_anet_accept_poll(void *envv, void *ret, void *w) {
 /* 通用异步读取 future：until(读到分隔串/EOF/上限)、exact(读满 n 字节/EOF)、
    all(读到 EOF/上限)。内部循环跑在 poll 里，用户侧只需一次 await；
    每次非阻塞 recv 拿到的块追加到 malloc 缓冲，完成后交给 Result<Vec<u8>, str>。 */
+/* 扫描 chunked 响应体结束位置：>=0 = 完整（终止块含 trailer 之后的偏移），
+   -1 = 数据还不完整，-2 = 格式错误。规则与 Lx 侧 core::http::chunked_end 一致。 */
+static int64_t lx_anet_chunked_end(const char *buf, int64_t len) {
+    int64_t pos = 0;
+    for (;;) {
+        int64_t line_end = -1;
+        for (int64_t i = pos; i + 1 < len; i++) {
+            if (buf[i] == '\r' && buf[i + 1] == '\n') { line_end = i; break; }
+        }
+        if (line_end < 0) return -1;
+        int64_t lt = pos, rt = line_end;
+        while (lt < rt && (buf[lt] == ' ' || buf[lt] == '\t')) lt++;
+        while (rt > lt && (buf[rt - 1] == ' ' || buf[rt - 1] == '\t')) rt--;
+        int64_t size = 0;
+        int digits = 0;
+        for (int64_t k = lt; k < rt; k++) {
+            char c = buf[k];
+            if (c == ';') break;
+            int d;
+            if (c >= '0' && c <= '9') d = c - '0';
+            else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;
+            else if (c >= 'A' && c <= 'F') d = c - 'A' + 10;
+            else if (c == ' ' || c == '\t') {
+                /* 大小后有空白：其后只允许 ; 扩展或到行尾 */
+                for (int64_t q = k; q < rt; q++) {
+                    if (buf[q] == ';') break;
+                    if (buf[q] != ' ' && buf[q] != '\t') return -2;
+                }
+                break;
+            } else return -2;
+            size = size * 16 + d;
+            if (size > 67108864) return -2;
+            digits++;
+        }
+        if (digits == 0) return -2;
+        pos = line_end + 2;
+        if (size == 0) {
+            for (;;) {
+                int64_t te = -1;
+                for (int64_t j = pos; j + 1 < len; j++) {
+                    if (buf[j] == '\r' && buf[j + 1] == '\n') { te = j; break; }
+                }
+                if (te < 0) return -1;
+                if (te == pos) return te + 2;
+                pos = te + 2;
+            }
+        }
+        if (pos + size + 2 > len) return -1;
+        if (buf[pos + size] != '\r' || buf[pos + size + 1] != '\n') return -2;
+        pos += size + 2;
+    }
+}
 typedef struct lx_anet_read_env {
     int64_t fd;
     int64_t tls;
-    int32_t mode; /* 0=until, 1=exact, 2=all */
+    int32_t mode; /* 0=until, 1=exact, 2=all, 3=body, 4=chunked */
     int64_t want; /* until/all 上限；exact 目标字节数；body: >=0 目标长度，<0 读到 EOF */
     int64_t limit; /* body EOF 模式总字节上限 */
     lx_str needle;
@@ -10097,6 +10149,11 @@ static int lx_anet_read_poll(void *envv, void *ret, void *w) {
             }
             e->st = 0;
         }
+        if (e->mode == 4 && e->len > 0) {
+            if (e->len > e->want) { lx_anet_read_fail(e, ret, lx_net_lit("recv_chunked: 超过上限")); return 0; }
+            int64_t cend0 = lx_anet_chunked_end(e->buf, e->len);
+            if (cend0 >= 0 || cend0 == -2) { lx_anet_read_ok(e, ret); return 0; }
+        }
         int64_t chunk = 8192;
         if (e->mode == 3) {
             if (e->want >= 0) {
@@ -10120,6 +10177,14 @@ static int lx_anet_read_poll(void *envv, void *ret, void *w) {
         } else if (e->mode == 2) {
             if (e->want < 0) { lx_anet_read_fail(e, ret, lx_net_lit("recv_all: 上限不能为负")); return 0; }
             if (e->len >= e->want) chunk = 1; /* 到上限后再读 1 字节判断 EOF */
+            else {
+                int64_t rem = e->want - e->len;
+                if (rem < chunk) chunk = rem;
+            }
+        } else if (e->mode == 4) {
+            if (e->want < 0) { lx_anet_read_fail(e, ret, lx_net_lit("recv_chunked: 上限不能为负")); return 0; }
+            if (e->len > e->want) { lx_anet_read_fail(e, ret, lx_net_lit("recv_chunked: 超过上限")); return 0; }
+            if (e->len >= e->want) chunk = 1; /* 到上限后再读 1 字节判断是否还有数据 */
             else {
                 int64_t rem = e->want - e->len;
                 if (rem < chunk) chunk = rem;
@@ -10170,6 +10235,11 @@ static int lx_anet_read_poll(void *envv, void *ret, void *w) {
             }
         }
         if (e->mode == 1 && e->len >= e->want) { lx_anet_read_ok(e, ret); return 0; }
+        if (e->mode == 4) {
+            if (e->len > e->want) { lx_anet_read_fail(e, ret, lx_net_lit("recv_chunked: 超过上限")); return 0; }
+            int64_t cend = lx_anet_chunked_end(e->buf, e->len);
+            if (cend >= 0 || cend == -2) { lx_anet_read_ok(e, ret); return 0; }
+        }
         if (e->mode == 0 && lx_anet_read_has_needle(e->buf, e->len, e->needle)) {
             lx_anet_read_ok(e, ret); return 0;
         }
@@ -10779,6 +10849,173 @@ static int lx_anet_tls_poll(void *envv, void *ret, void *w) {
         e->wid = lx_fdw_register(e->fd, evt, w);
         return 1;
     }
+}
+"#,
+        );
+        // HTTP/1.1 连接池内建运行时（依赖上方 socket / TLS 运行时）
+        self.out.push_str(r#"
+/* ===== HTTP/1.1 连接池内建运行时（core::http / core::http_async 共用） =====
+   条目按 (kind, tls, host, port) 复用：kind 0 = 同步阻塞 fd（core::http），
+   1 = 异步非阻塞 fd（core::http_async）。空闲超时默认 60000 ms（LX_HTTP_IDLE_MS
+   覆盖，0 = 不复用）；单键最多 4 条、全池最多 32 条。take 命中后由调用方
+   untrack 收养（只释放条目结构，不关 fd/TLS）；明文连接在 take 时用 MSG_PEEK
+   探测对端是否已关，TLS 连接不探测，靠上层幂等重放兜底。 */
+typedef struct lx_http_pool_ent {
+    struct lx_http_pool_ent *next;
+    int32_t kind;
+    int32_t tls;
+    lx_str host;
+    int32_t port;
+    int64_t fd;
+    int64_t sess;
+    int64_t idle_since;
+} lx_http_pool_ent;
+static pthread_mutex_t lx_http_pool_mtx = PTHREAD_MUTEX_INITIALIZER;
+static lx_http_pool_ent *lx_http_pool = NULL;
+
+static int64_t lx_http_pool_idle_ms(void) {
+    const char *e = getenv("LX_HTTP_IDLE_MS");
+    if (!e || !*e) return 60000;
+    char *end = NULL;
+    long long v = strtoll(e, &end, 10);
+    if (end == e || v < 0) return 60000;
+    return (int64_t)v;
+}
+static void lx_http_pool_close_ent(lx_http_pool_ent *e) {
+    if (e->sess) { lx_tls_session_free(e->sess); e->sess = 0; }
+    if (e->fd >= 0) { lx_str m = (lx_str){ NULL, 0 }; lx_net_close(e->fd, &m); e->fd = -1; }
+    if (e->host.data) free((void *)e->host.data);
+    free(e);
+}
+static int lx_http_pool_alive(int64_t fd, int32_t kind) {
+#ifdef _WIN32
+    u_long nb = 1;
+    if (ioctlsocket((SOCKET)(uintptr_t)fd, FIONBIO, &nb) != 0) return 0;
+    char b = 0;
+    int n = recv((SOCKET)(uintptr_t)fd, &b, 1, MSG_PEEK);
+    int e = WSAGetLastError();
+    if (kind == 0) { u_long z = 0; ioctlsocket((SOCKET)(uintptr_t)fd, FIONBIO, &z); }
+    if (n > 0) return 1;
+    if (n == 0) return 0;
+    if (e == WSAEWOULDBLOCK || e == WSAEINTR) return 1;
+    return 0;
+#else
+    int fl = fcntl((int)fd, F_GETFL, 0);
+    if (fl < 0) return 0;
+    if (!(fl & O_NONBLOCK) && fcntl((int)fd, F_SETFL, fl | O_NONBLOCK) != 0) return 0;
+    char b = 0;
+    ssize_t n = recv((int)fd, &b, 1, MSG_PEEK);
+    int e = errno;
+    if (!(fl & O_NONBLOCK)) fcntl((int)fd, F_SETFL, fl);
+    if (n > 0) return 1;
+    if (n == 0) return 0;
+    if (e == EAGAIN || e == EWOULDBLOCK || e == EINTR) return 1;
+    return 0;
+#endif
+}
+static void lx_http_pool_sweep_locked(int64_t now, int32_t kind_only) {
+    lx_http_pool_ent **pp = &lx_http_pool;
+    int64_t idle = lx_http_pool_idle_ms();
+    while (*pp) {
+        lx_http_pool_ent *e = *pp;
+        int drop = 0;
+        if (kind_only < 0 || e->kind == kind_only) {
+            if (idle == 0 || now - e->idle_since >= idle) drop = 1;
+        }
+        if (drop) { *pp = e->next; lx_http_pool_close_ent(e); }
+        else pp = &e->next;
+    }
+}
+static int lx_http_pool_key_eq(lx_http_pool_ent *e, int32_t kind, int32_t tls, lx_str host, int32_t port) {
+    return e->kind == kind && e->tls == tls && e->port == port && e->host.len == host.len
+        && (host.len == 0 || memcmp(e->host.data, host.data, (size_t)host.len) == 0);
+}
+static int64_t lx_net_http_pool_take(int64_t kind, int64_t tls, lx_str host, int64_t port) {
+    int64_t now = lx_now_ms();
+    pthread_mutex_lock(&lx_http_pool_mtx);
+    lx_http_pool_sweep_locked(now, (int32_t)kind);
+    lx_http_pool_ent **pp = &lx_http_pool;
+    int64_t ret = 0;
+    while (*pp) {
+        lx_http_pool_ent *e = *pp;
+        if (lx_http_pool_key_eq(e, (int32_t)kind, (int32_t)tls, host, (int32_t)port)) {
+            *pp = e->next;
+            if (e->tls || lx_http_pool_alive(e->fd, e->kind)) {
+                e->next = NULL;
+                ret = (int64_t)(uintptr_t)e;
+                break;
+            }
+            lx_http_pool_close_ent(e);
+            continue;
+        }
+        pp = &e->next;
+    }
+    pthread_mutex_unlock(&lx_http_pool_mtx);
+    return ret;
+}
+static int64_t lx_net_http_pool_fd(int64_t h) {
+    lx_http_pool_ent *e = (lx_http_pool_ent *)(uintptr_t)h;
+    return e ? e->fd : -1;
+}
+static int64_t lx_net_http_pool_tls(int64_t h) {
+    lx_http_pool_ent *e = (lx_http_pool_ent *)(uintptr_t)h;
+    return e ? e->sess : 0;
+}
+static void lx_net_http_pool_untrack(int64_t h) {
+    lx_http_pool_ent *e = (lx_http_pool_ent *)(uintptr_t)h;
+    if (!e) return;
+    if (e->host.data) free((void *)e->host.data);
+    free(e);
+}
+static int64_t lx_net_http_pool_put(int64_t kind, int64_t tls, lx_str host, int64_t port, int64_t fd, int64_t sess) {
+    if (fd < 0) return 0;
+    int64_t now = lx_now_ms();
+    pthread_mutex_lock(&lx_http_pool_mtx);
+    lx_http_pool_sweep_locked(now, (int32_t)kind);
+    if (lx_http_pool_idle_ms() == 0) { pthread_mutex_unlock(&lx_http_pool_mtx); return 0; }
+    int32_t total = 0, same = 0;
+    for (lx_http_pool_ent *p = lx_http_pool; p; p = p->next) {
+        total++;
+        if (lx_http_pool_key_eq(p, (int32_t)kind, (int32_t)tls, host, (int32_t)port)) same++;
+    }
+    if (same >= 4 || total >= 32) { pthread_mutex_unlock(&lx_http_pool_mtx); return 0; }
+    lx_http_pool_ent *e = (lx_http_pool_ent *)calloc(1, sizeof(lx_http_pool_ent));
+    if (!e) { pthread_mutex_unlock(&lx_http_pool_mtx); return 0; }
+    e->kind = (int32_t)kind;
+    e->tls = (int32_t)tls;
+    e->port = (int32_t)port;
+    e->fd = fd;
+    e->sess = sess;
+    e->idle_since = now;
+    e->host = (lx_str){ NULL, 0 };
+    if (host.len > 0) {
+        char *hc = (char *)malloc((size_t)host.len);
+        if (!hc) { free(e); pthread_mutex_unlock(&lx_http_pool_mtx); return 0; }
+        memcpy(hc, host.data, (size_t)host.len);
+        e->host = (lx_str){ hc, host.len };
+    }
+    e->next = lx_http_pool;
+    lx_http_pool = e;
+    pthread_mutex_unlock(&lx_http_pool_mtx);
+    return 1;
+}
+/* 关闭指定 kind 的空闲连接池条目（kind < 0 关闭全部），返回关闭条数 */
+static int32_t lx_net_http_pool_close_all(int64_t kind) {
+    pthread_mutex_lock(&lx_http_pool_mtx);
+    int32_t n = 0;
+    lx_http_pool_ent **pp = &lx_http_pool;
+    while (*pp) {
+        lx_http_pool_ent *e = *pp;
+        if (kind < 0 || e->kind == (int32_t)kind) {
+            *pp = e->next;
+            lx_http_pool_close_ent(e);
+            n++;
+        } else {
+            pp = &e->next;
+        }
+    }
+    pthread_mutex_unlock(&lx_http_pool_mtx);
+    return n;
 }
 "#,
         );
@@ -15135,8 +15372,9 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                     "__extension__ ({{ int64_t _afd{id} = {f}; int64_t _atl{id} = {tl}; {sname} _apr{id} = {pr}; \
                      int64_t _acl{id} = {cl}; int64_t _amx{id} = {mx}; \
                      lx_anet_read_env *_ae{id} = (lx_anet_read_env *)lx_gc_alloc(sizeof(lx_anet_read_env)); \
-                     lx_gc_keep((void *)_ae{id}); _ae{id}->fd = _afd{id}; _ae{id}->tls = _atl{id}; _ae{id}->mode = 3; \
-                     _ae{id}->want = _acl{id}; _ae{id}->limit = _amx{id}; \
+                     lx_gc_keep((void *)_ae{id}); _ae{id}->fd = _afd{id}; _ae{id}->tls = _atl{id}; \
+                     _ae{id}->mode = ((_acl{id}) == -2) ? 4 : 3; \
+                     _ae{id}->want = ((_acl{id}) == -2) ? _amx{id} : _acl{id}; _ae{id}->limit = _amx{id}; \
                      _ae{id}->needle = (lx_str){{ NULL, 0 }}; \
                      _ae{id}->wid = 0; _ae{id}->st = 0; _ae{id}->have_result = 0; \
                      lx_anet_read_prefix(_ae{id}, (const char *)_apr{id}.data, _apr{id}.len); \
@@ -22643,6 +22881,11 @@ static void __N___clear(__N__ *m) {
                             .instantiate_enum("Result", &[CTy::I32, CTy::Str])
                             .map(CTy::Named),
                         "net_h2_close_all" => Some(CTy::I32),
+                        // HTTP/1.1 连接池内建（kind 0=同步 1=异步）
+                        "net_http_pool_take" | "net_http_pool_put" | "net_http_pool_fd"
+                        | "net_http_pool_tls" => Some(CTy::I64),
+                        "net_http_pool_untrack" => Some(CTy::Unit),
+                        "net_http_pool_close_all" => Some(CTy::I32),
                         "net_send_fd"
                         | "net_shutdown_fd"
                         | "net_close_fd"
@@ -28004,6 +28247,56 @@ static void __N___clear(__N__ *m) {
                 "((int32_t)lx_net_h2_close_all())".to_string(),
                 Some(CTy::I32),
             ),
+            // §6.3：HTTP/1.1 连接池内建（core::http / core::http_async 共用）
+            "net_http_pool_take"
+            | "net_http_pool_put"
+            | "net_http_pool_fd"
+            | "net_http_pool_tls"
+            | "net_http_pool_untrack"
+            | "net_http_pool_close_all" => {
+                let parg = |this: &mut Self, idx: usize, ty: CTy, def: &str| -> String {
+                    let (v, vt) = match args.get(idx) {
+                        Some(a) => this.expr_expect(a, Some(ty.clone())),
+                        None => (def.to_string(), Some(ty.clone())),
+                    };
+                    this.coerce(&vt, &ty, v)
+                };
+                let k = parg(self, 0, CTy::I64, "0");
+                let tl = parg(self, 1, CTy::I64, "0");
+                let host = parg(self, 2, CTy::Str, "((lx_str){ \"\", INT64_C(0) })");
+                let port = parg(self, 3, CTy::I64, "0");
+                match name.as_str() {
+                    "net_http_pool_take" => (
+                        format!("((int64_t)lx_net_http_pool_take({k}, {tl}, {host}, {port}))"),
+                        Some(CTy::I64),
+                    ),
+                    "net_http_pool_fd" => (
+                        format!("((int64_t)lx_net_http_pool_fd({k}))"),
+                        Some(CTy::I64),
+                    ),
+                    "net_http_pool_tls" => (
+                        format!("((int64_t)lx_net_http_pool_tls({k}))"),
+                        Some(CTy::I64),
+                    ),
+                    "net_http_pool_untrack" => {
+                        (format!("lx_net_http_pool_untrack({k})"), Some(CTy::Unit))
+                    }
+                    "net_http_pool_close_all" => (
+                        format!("((int32_t)lx_net_http_pool_close_all({k}))"),
+                        Some(CTy::I32),
+                    ),
+                    _ => {
+                        let fd = parg(self, 4, CTy::I64, "-1");
+                        let sess = parg(self, 5, CTy::I64, "0");
+                        (
+                            format!(
+                                "((int64_t)lx_net_http_pool_put({k}, {tl}, {host}, {port}, {fd}, {sess}))"
+                            ),
+                            Some(CTy::I64),
+                        )
+                    }
+                }
+            }
             // §9.3 读取接口：读的是**当前函数**的清理报告（跨函数调用各自一份，
             // 归并要等 §10 的 Task 边界），所以程序可在 main 里自检清理结果
             "cleanup_total" => (

@@ -49,4 +49,26 @@ fn main() {
         Result::Ok(_) => println("ok?"),
         Result::Err(m) => println(m),
     }
+    // keep-alive / 连接池离线自测：chunked 终止块扫描、幂等方法、保持连接判定、空池关闭
+    println("chunked_end " + to_string(core::http::chunked_end(&"5\r\nHello\r\n0\r\n\r\n".to_bytes()[..])))
+    println("chunked_ext " + to_string(core::http::chunked_end(&"5;ext=1\r\nHello\r\n0\r\nX-T: 1\r\n\r\n".to_bytes()[..])))
+    println("chunked_part " + to_string(core::http::chunked_end(&"5\r\nHel".to_bytes()[..])))
+    println("chunked_bad " + to_string(core::http::chunked_end(&"zz\r\n".to_bytes()[..])))
+    println("idem " + to_string(core::http::is_idempotent_method("GET")) + " " + to_string(core::http::is_idempotent_method("POST")) + " " + to_string(core::http::is_idempotent_method("HEAD")))
+    let ka = "HTTP/1.1 200 OK\r\nContent-Length: 2".to_bytes()
+    match core::http::parse_response_head(&ka[..]) {
+        Result::Ok(p1) => println("keep " + to_string(core::http::response_keeps_alive(&ka[..], &p1.1, p1.0))),
+        Result::Err(m) => println(m),
+    }
+    let kc = "HTTP/1.1 200 OK\r\nConnection: close".to_bytes()
+    match core::http::parse_response_head(&kc[..]) {
+        Result::Ok(p2) => println("keep_close " + to_string(core::http::response_keeps_alive(&kc[..], &p2.1, p2.0))),
+        Result::Err(m) => println(m),
+    }
+    let k10 = "HTTP/1.0 200 OK\r\nContent-Length: 2".to_bytes()
+    match core::http::parse_response_head(&k10[..]) {
+        Result::Ok(p3) => println("keep_10 " + to_string(core::http::response_keeps_alive(&k10[..], &p3.1, p3.0))),
+        Result::Err(m) => println(m),
+    }
+    println("pool " + to_string(core::http::close_all()))
 }

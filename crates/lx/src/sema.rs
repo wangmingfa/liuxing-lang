@@ -11275,6 +11275,55 @@ impl Checker {
                         ret: Box::new(Ty::Int(IntTy::I32)),
                     };
                 }
+                // §6.3：HTTP/1.1 连接池（kind 0=同步 TcpStream / 1=异步 AsyncTcpStream）；
+                // 句柄为池条目指针，untrack 把 fd/tls 交给调用方收养、只释放条目结构
+                "net_http_pool_take" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![
+                            Ty::Int(IntTy::I64),
+                            Ty::Int(IntTy::I64),
+                            Ty::Str,
+                            Ty::Int(IntTy::I64),
+                        ],
+                        ret: Box::new(Ty::Int(IntTy::I64)),
+                    };
+                }
+                "net_http_pool_put" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![
+                            Ty::Int(IntTy::I64),
+                            Ty::Int(IntTy::I64),
+                            Ty::Str,
+                            Ty::Int(IntTy::I64),
+                            Ty::Int(IntTy::I64),
+                            Ty::Int(IntTy::I64),
+                        ],
+                        ret: Box::new(Ty::Int(IntTy::I64)),
+                    };
+                }
+                "net_http_pool_fd" | "net_http_pool_tls" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64)],
+                        ret: Box::new(Ty::Int(IntTy::I64)),
+                    };
+                }
+                "net_http_pool_untrack" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64)],
+                        ret: Box::new(Ty::Unit),
+                    };
+                }
+                "net_http_pool_close_all" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64)],
+                        ret: Box::new(Ty::Int(IntTy::I32)),
+                    };
+                }
                 "net_send_fd" => {
                     return Ty::Fn {
                         is_mut: false,
