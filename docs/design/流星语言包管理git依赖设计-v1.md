@@ -134,4 +134,5 @@ reqs = ["^0.3"]
 - `crates/lx/tests/git_deps.rs` 覆盖默认 HEAD、branch、tag、rev 解析，锁文件生成与 `--locked`，
   锁文件漂移报 `LX0293`，缓存命中后离线/无 git 构建，git 不可用报 `LX0300`，清单字段校验，
   传递 git 依赖。
-- 教程 `docs/tutorial/02.syntax.md` 的「版本要求与锁文件」同步 git 依赖写法、缓存与锁定口径。
+- 教程 `docs/tutorial/24.build.md`（构建系统与包管理）的依赖/锁文件小节同步 git 依赖写法、缓存与锁定口径；
+  `docs/tutorial/02.syntax.md` 保留模块解析语义并指向 24 章。

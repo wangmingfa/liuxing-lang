@@ -141,14 +141,15 @@ lx — Liuxing 编译器（流星）
                          块跑不通（编不过 / 运行非零退出）算失败；要演示 panic
                          就在围栏写 should-panic，那种块反过来要求非零退出
         --no-cache       关闭 .lx 检查结果缓存，本次全部重新检查
-  build [<文件.lx>] [-o <可执行>] [--emit-c [<输出.c>]] [--split] [--locked] [--bin <名字>] [--target <os-arch>]
+  build [<文件.lx>] [-o <可执行>] [--emit-c] [--c <输出.c>] [--split] [--locked] [--bin <名字>] [--target <os-arch>]
         生成可执行文件，默认放在源文件同目录、与源文件同名（Windows 上补 .exe）
         不给文件时按当前目录 lx.toml 的 [[bin]] 选入口（只有一个直接用，多个要 --bin）
-        -o <名字>          指定可执行文件名或路径
-        --emit-c [<路径>]   只生成 C99 源码（默认 <同名>.c），不编译
+        -o <名字>          指定可执行文件名或路径（别名 --out）
+        --emit-c          只生成 C99 源码（默认 <同名>.c），不编译（别名 --emit）
+        --c <路径>        同 --emit-c 并指定输出路径（与 --split 同用时是输出目录）
         --split          每个模块单独出一个 .o 再链接（C14）：产物是
                          lx_rt.h/.c + lx_prog.h + 每模块一个 u_<模块>.c
-                         与 --emit-c 同用时，<路径> 表示输出目录
+                         与 --emit-c 同用时，--c <目录> 表示输出目录
         --locked         只校验 lx.lock、不自动更新（对不上报 LX0293）
         --bin <名字>      选 [[bin]] 里的哪个入口；产物名用 [[bin]] 的 name
         --target <os-arch> FFI 目标（如 macos-aarch64/linux-x86_64）；优先于 LX_TARGET
@@ -199,6 +200,7 @@ lx — Liuxing 编译器（流星）
   LX_CHECK_CACHE_DIR  改缓存目录（默认 lx 二进制所在 target/ 下的 lx-check-cache/v1）
   LX_CHECK_CACHE_STATS=1  在 stderr 打一行 `check-cache: N hit, M miss`（调试用）
   LX_TEST_LIVE=0     关闭 `lx test` 终端实时进度，强制使用顺序输出（管道下始终关闭）
+  LX_RT_CACHE_DIR    运行库 `.o` 缓存目录（默认系统临时目录下的 lx-rt-cache）
   CARGO_TARGET_DIR   指定 Rust 构建产物目录（默认由 CARGO_HOME/config.toml 决定）
   LX_BIN             指定现成的 lx 可执行文件（仅 lx.sh 用）
   LX_PROFILE=release 用 release 构建（仅 lx.sh 用）

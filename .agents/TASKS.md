@@ -18,7 +18,6 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| 构建系统教程独立成章（`24.build.md`）：完整 `lx.toml` 配置示例与字段解释、构建/依赖/锁定/缓存/FFI 构建配置收口，02/20/23 改为指针与同步 | wangmingfa | docs/build-system-chapter | 12-18 | `docs/tutorial/24.build.md`、`00.index.md`、`02.syntax.md`、`20.toolchain.md`、`23.ffi.md`、`PROGRESS.md` |
 
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
@@ -125,6 +124,7 @@
 | FFI 阶段 1+2（阶段 0 见下）：`extern fn` 无函数体 + `#[ffi(...)]` 属性解析/校验（LX0319/0320/0321/0322/0324/0325；`FfiVal::{Str,List}`）；标量/纯标量 struct/Ptr<T>/字符串 `char*+len` ABI 与符号去重声明；`FfiInfo` 契约 + borrow 不移动/owned Ptr 走 Move（LX0201）；`Ptr<T>` 不可解引用/算术/下标（LX0326/0327）、可 `==`/`!=`；P15 阻塞期停世（`lx_gc_blocking_enter` 标 waiter、exit 先解除，codegen 每次 extern 调用自动包 enter/exit，实参先落临时量并 keep）；`core/ffi.lx` `FfiError` + 内建 `last_error()`（各平台 errno）；`main.rs` 读入口上级 `lx.toml` 的 `[[ffi]]` 源、编译缓存对象并链接（普通与 `--split`）；新增 `crates/lx/tests/ffi.rs` 17 例、`examples/ffi_abs.lx`、教程 23 章并更新索引/参考手册/DESIGN §13.1 §24.7 与 FFI 设计稿进度。阶段 3（回调/函数指针/线程注册）仍待设计 | loomy | `feat/ffi` | 12-16 | `94da8f5` |
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| 构建系统教程独立成章（`24.build.md`）：新增《24 · 构建系统与包管理》——包根/目录/构建流水线、`lx.toml` 完整配置示例与逐节字段表（`[package]`/`[lib]`/`[[bin]]`/`[deps]`/`[[ffi]]` + `[ffi.build]`/target `cfg(...)`）、版本要求、git 依赖缓存/离线、`lx.lock`/`--locked`、构建命令与产物、缓存/环境变量、错误排查；02 章清单/版本/入口细节收口到 24 并保留模块解析指针，20.6/23.5 改指针，00.index 增章；同步 USAGE/reference 中 `--emit-c`/`--c`/`--out`/`--emit` 与 `LX_RT_CACHE_DIR` 的说明；六条门禁全绿（73 个测试二进制、文档 65 文件 / 345 块） | wangmingfa | `docs/build-system-chapter` | 12-18 | 实现见本分支 |
 | P3 包管理：git 仓库依赖（本期范围；本地路径依赖已支持）：`lx.toml [deps]` 支持 `{ git = "url", rev/branch/tag = "…" }`（至多一个 ref，`version` 可同用；`path`/`git` 互斥；字段错 LX0278）；新增 `crates/lx/src/gitdep.rs` 做镜像缓存（`LX_GIT_CACHE_DIR` > `$XDG_CACHE_HOME/lx/git` > `~/.cache/lx/git`；`<url_hash>/repo.git` + `src/<commit>` + ready 标记 + 并发锁）、`rev/branch/tag/HEAD` 解析、按 commit 只读检出；`lx.lock` 记录 git/ref/commit（不记缓存路径，路径条目输出不变），`--locked` 校验缺锁/ref 变化/reqs 变化报 LX0293，锁命中且缓存齐全时不调用 git 可离线构建，git 不可用/拉取失败/ref 找不到报 LX0300（`LX_GIT` 可指定可执行文件）；`lx check`/`lx test`/LSP 只读锁不写；传递 git 依赖一并锁定。设计稿 `docs/design/流星语言包管理git依赖设计-v1.md`；教程 02/附录 21/参考手册/PROGRESS/README/newpkg 模板同步；新增 `crates/lx/tests/git_deps.rs` 6 例（HEAD/branch/tag/rev、锁定复用、`--locked` 漂移、离线与无 git、check 不写锁、传递依赖），72 个测试二进制全过；六条门禁全绿 | wangmingfa | `feat/pkg-git-deps` | 12-18 | 设计稿 `1844af5`；实现见本分支 |
 | P3 parser 友好提示：lx 返回类型用 `:` 不是 `->`——`fn f(x: i32) -> i32 {` 原先报级联的 LX1002（`->` 被词法切成 `-`+`>`，错误落在函数体的 `{` 上，看不出是返回类型写错）；fn_decl 在参数表后探测 `-`+`>`，报专门诊断 `LX0382` 并吃掉 `->` 与误写的返回类型，函数体照常解析、只出一条诊断；正常冒号形态不受影响、表达式位置的 `->` 仍走原错误。新增内联回归 `rust_style_arrow_return_reports_lx0382`（3 正向 + 3 负向），70 个测试二进制全过、六条门禁全绿 | wangmingfa | `fix/arrow-return-hint` | 12-18 | `5cb008b` |
 | P2 修复 `Vec::from_fn` 在 impl 方法内闭包捕获 `self` 的 codegen 缺口：free_vars 收集 `SelfExpr`，方法接收者被捕获时提升为 GC cell（按 `&self`/`&mut self`/按值区分类型），闭包体 `SelfExpr` 走 cap_map/var_expr；覆盖 `&self` 与按值 `self`，新增 `vec_init` 端到端回归与 `tests/core/vec_init.lx`/示例输出；68 个测试二进制、docs/reference/双 fmt 全绿，PROGRESS 1170（`vec_init` 6） | doubao-agent | `fix/vec-from-fn-self` | 12-18 | `1b410c2` |
