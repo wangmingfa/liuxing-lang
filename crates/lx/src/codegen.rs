@@ -6972,6 +6972,11 @@ struct lx_task_handle {
     /* §17.5：阻塞池任务归属。挂起唤醒后的续跑要回到阻塞池，不能落进
        工作池，否则阻塞代码占用 async worker，池隔离失效。 */
     int blocking;
+    /* `async fn main` 专用：入口线程没有执行器任务，主驱动用一个轻量
+       lx_task_handle 当真实 waker（不提交 worker、不设 body_fn），
+       计时器/子任务/句柄完成时由 lx_waker_wake 置位并叫醒 condvar。
+       与任务句柄共用 timer_refs/released 的释放协议。 */
+    int main_waker;
     void *body_fn;          /* 任务体包装：waker 重新提交时用 */
     void *tsm_env;          /* 任务体状态机 env（挂起期间登记持久根） */
     pthread_mutex_t mtx;
@@ -7139,8 +7144,20 @@ static lx_task_handle *lx_task_spawn_blocking(lx_closure *task, size_t ret_size,
    工作线程窃走。 */
 static void lx_waker_wake(void *w) {
     lx_task_handle *h = (lx_task_handle *)w;
-    if (!h || !h->body_fn) return;
+    if (!h) return;
     pthread_mutex_lock(&h->mtx);
+    if (h->main_waker) {
+        /* `async fn main` 的同步主线程：不投递队列，只置位并叫醒等待它的
+           condvar（计时器线程/子任务完成路径都可从任意线程调用）。 */
+        h->wake_pending = 1;
+        pthread_cond_broadcast(&h->cv);
+        pthread_mutex_unlock(&h->mtx);
+        return;
+    }
+    if (!h->body_fn) {
+        pthread_mutex_unlock(&h->mtx);
+        return;
+    }
     h->wake_pending = 1;
     if (h->suspended && !h->queued) {
         h->suspended = 0;
@@ -7483,6 +7500,39 @@ static void lx_task_handle_free(lx_task_handle *h) {
     pthread_mutex_destroy(&h->mtx);
     pthread_cond_destroy(&h->cv);
     free(h);
+}
+
+/* `async fn main` 的轻量主 waker：入口线程自己 poll 主状态机，不占 worker。
+   Pending 时睡在 cv 上等计时器/子任务/句柄完成唤醒（唤醒路径统一走
+   lx_waker_wake 的 main_waker 分支）；醒来再 poll，避免把 `_w=NULL` 传给
+   sleep/with_timeout 导致它们退化阻塞或错判超时。 */
+static lx_task_handle *lx_main_waker_new(void) {
+    lx_task_handle *h = (lx_task_handle *)calloc(1, sizeof(lx_task_handle));
+    if (!h) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+    pthread_mutex_init(&h->mtx, NULL);
+    pthread_cond_init(&h->cv, NULL);
+    h->main_waker = 1;
+    return h;
+}
+
+static void lx_main_waker_wait(lx_task_handle *h) {
+    /* 等待期间按安全阻塞登记，允许别的线程触发 GC 回收主线程堆外无根垃圾；
+       主状态机 env 已由 lx_gc_keep 长期保活。 */
+    lx_gc_mark_waiter();
+    pthread_mutex_lock(&h->mtx);
+    while (!h->wake_pending) pthread_cond_wait(&h->cv, &h->mtx);
+    h->wake_pending = 0;
+    pthread_mutex_unlock(&h->mtx);
+    lx_gc_unmark_waiter();
+}
+
+static void lx_main_waker_release(lx_task_handle *h) {
+    if (!h) return;
+    pthread_mutex_lock(&h->mtx);
+    h->released = 1;
+    int can_free = (h->timer_refs == 0);
+    pthread_mutex_unlock(&h->mtx);
+    if (can_free) lx_task_handle_free(h);
 }
 
 static void lx_task_handle_timer_ref(void *w) {
@@ -9379,20 +9429,23 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 // 没有普通函数体（`gen_fn` 直接返回空串），但原型和入口调用
                 // 都还指着 `lx_main`——链接期 `Undefined symbols: _lx_main`。
                 // 这里补一个单任务驱动：env 由 `lx_gc_alloc` 零初始化并登记成根，
-                // 然后一直 poll 到完成。`_w` 传 NULL 时句柄 await 退回同步阻塞
-                // （`lx_task_await_poll` 的约定），所以不会空转。
+                // 再构造一个轻量 main waker（见 lx_main_waker_new）驱动 poll。
+                // 不能传 `_w=NULL`：sleep/with_timeout/race 会走无 waker 的
+                // 同步兜底（sleep 直接阻塞到点、with_timeout 错判内层已完成），
+                // 且句柄 await 会同步阻塞主线程。真实 waker 让计时器、子任务
+                // 与句柄完成都通过 condvar 唤醒入口线程，主状态机真挂起。
                 // 链接性跟原型一致：切分模式下 `lx_main` 是跨单元导出的（非 static）
                 let vis = self.vis();
                 if main_ret == CTy::Unit {
                     self.out.push_str(&format!(
-                        "{vis}void lx_main(void) {{\n    lx_fe_main *e = (lx_fe_main *)lx_gc_alloc(sizeof(lx_fe_main));\n    lx_gc_keep((void *)e);\n    while (lx_main_poll((void *)e, (void *)0, (void *)0)) {{ }}\n}}\n"
+                        "{vis}void lx_main(void) {{\n    lx_fe_main *e = (lx_fe_main *)lx_gc_alloc(sizeof(lx_fe_main));\n    lx_gc_keep((void *)e);\n    lx_task_handle *_mw = lx_main_waker_new();\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _mw;\n    lx_task_group_cur = (lx_task_group *)0;\n    while (lx_main_poll((void *)e, (void *)0, (void *)_mw)) {{\n        lx_main_waker_wait(_mw);\n    }}\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_main_waker_release(_mw);\n}}\n"
                     ));
                 } else {
                     // 非 unit 返回（如 `async fn main(): Result<(), str>`）：
                     // poll 把结果写进 `_ret`，驱动函数要把它带回给入口。
                     let retc = self.c_val(&main_ret);
                     self.out.push_str(&format!(
-                        "{vis}{retc} lx_main(void) {{\n    lx_fe_main *e = (lx_fe_main *)lx_gc_alloc(sizeof(lx_fe_main));\n    lx_gc_keep((void *)e);\n    {retc} _rv;\n    memset(&_rv, 0, sizeof _rv);\n    while (lx_main_poll((void *)e, (void *)&_rv, (void *)0)) {{ }}\n    return _rv;\n}}\n"
+                        "{vis}{retc} lx_main(void) {{\n    lx_fe_main *e = (lx_fe_main *)lx_gc_alloc(sizeof(lx_fe_main));\n    lx_gc_keep((void *)e);\n    lx_task_handle *_mw = lx_main_waker_new();\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _mw;\n    lx_task_group_cur = (lx_task_group *)0;\n    {retc} _rv;\n    memset(&_rv, 0, sizeof _rv);\n    while (lx_main_poll((void *)e, (void *)&_rv, (void *)_mw)) {{\n        lx_main_waker_wait(_mw);\n    }}\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_main_waker_release(_mw);\n    return _rv;\n}}\n"
                     ));
                 }
             }
@@ -30648,8 +30701,14 @@ fn main() {
         );
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(
-            c.contains("lx_main_poll((void *)e, (void *)0, (void *)0))"),
-            "入口没有 poll 驱动：{c}"
+            c.contains("lx_main_poll((void *)e, (void *)0, (void *)_mw)")
+                && c.contains("lx_main_waker_wait(_mw)"),
+            "入口没有用真实 main waker 驱动 poll：{c}"
+        );
+        assert!(
+            c.contains("static lx_task_handle *lx_main_waker_new(void)")
+                && c.contains("h->main_waker = 1;"),
+            "入口缺少 main waker 运行时辅助：{c}"
         );
         assert!(
             c.contains("lx_fe_main *e = (lx_fe_main *)lx_gc_alloc(sizeof(lx_fe_main));"),

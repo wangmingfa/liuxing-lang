@@ -1,0 +1,26 @@
+// `async fn main` 主驱动使用真实 main waker：with_timeout 超时要按 deadline 触发、
+// race 要选先完成的快分支、取消后计时器清零，spawn 句柄 await 也能经 waker 唤醒。
+// 回归旧缺陷：主驱动传 `_w=NULL` 时 sleep 退化成同步阻塞，with_timeout 把 300ms
+// 的内层 sleep 等完误判 Ok，race 也会先阻塞等慢分支。
+async fn nap(ms: i64, val: i64): i64 {
+    sleep(ms).await
+    val
+}
+
+async fn main() {
+    let r = with_timeout(deadline_in(30), nap(300, 1)).await
+    let timed_out = match r {
+        Result::Ok(_) => false,
+        Result::Err(_) => true,
+    }
+    println(timed_out)
+    println(pending_timers())
+    let v = race(nap(300, 7), nap(10, 8)).await
+    println(v)
+    println(pending_timers())
+    task_group {
+        let h = spawn nap(20, 9).await
+        let x: i64 = h.await
+        println(x)
+    }
+}

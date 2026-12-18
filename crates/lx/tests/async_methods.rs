@@ -49,3 +49,11 @@ fn suspending_async_return_and_try_early_exit() {
     );
     assert_eq!(code, Some(0), "stderr:\n{stderr}");
 }
+
+#[test]
+fn async_main_uses_real_waker_for_timers_and_handles() {
+    let (code, stdout, stderr) = run_case("async_main_timeout.lx");
+    assert_eq!(stdout, "true\n0\n8\n0\n9\n", "stderr:\n{stderr}");
+    assert_eq!(code, Some(0), "stderr:\n{stderr}");
+    assert!(stderr.is_empty(), "stderr:\n{stderr}");
+}
