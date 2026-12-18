@@ -10632,6 +10632,10 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             text: GC_POP.to_string(),
             is_error: false,
         }]);
+        // ③ §9 阶段 5 平移进 poll：任务体里的循环/分支块接入函数级单帧
+        //（`_lx_st` 分派），不再各自一个块级降落垫。挂起点只在顶层语句
+        //（E0408 挡死块内 await），所以挂起出口时 `_lx_st` 恒为 0，无需复位。
+        let ff = self.fn_frame_begin();
         let mut body = String::new();
         self.gen_sm_block(fbody, ret.clone(), key, &mut body);
         // gen_sm_block 只管语句与 case 切换，最后一个 case 由调用方关闭
@@ -10644,6 +10648,9 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         // §5.1：poll 函数名 -> 它自己那批「已初始化」标志字段，构造端要清槽
         self.poll_flags
             .insert(key.to_string(), std::mem::take(&mut self.sm_flags));
+        // ③ §9 阶段 5：块生成期把分派登记推进了当前帧（`self.fn_frame`），
+        // 这里取走——`ff` 是 `fn_frame_begin` 换下来的外层帧（cases 为空）
+        let poll_cases = std::mem::take(&mut self.fn_frame.cases);
         // Ready 尾在 gen_sm_block 里已写（含 return 0）——这里组装完整函数
         let mut td = String::new();
         let _ = writeln!(td, "typedef struct {} {{", env_name);
@@ -10678,6 +10685,16 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         // 每次 poll 调用（含挂起恢复重入）配对 push；Pending 出口在边界内
         // pop，Ready 出口由下方统一尾部 pop
         s.push_str("    lx_gc_scope_push();\n");
+        // ③ §9 阶段 5 平移进 poll：体内块接入 `_lx_st` 分派（cases 空 =
+        // 没有块需要帧，声明与分派表整段不发，生成的 C 与旧形态一致）
+        if !poll_cases.is_empty() {
+            s.push_str("    volatile int _lx_st = 0;\n");
+            for (_, fid, err) in &poll_cases {
+                if *err {
+                    s.push_str(&format!("    volatile unsigned char _lx_e{fid} = 0;\n"));
+                }
+            }
+        }
         // ② §5.1 状态机降落垫：整台 switch 一个帧。挂起后再 Panic 也会
         // 回到「当前那个 case 的清理序列」（每个 case 自成块，各自块级清理
         // 已在 case 内发射），这里只负责函数级收尾与 rethrow。
@@ -10686,12 +10703,32 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         s.push_str("    lx_unwind_top = &_lx_usm;\n");
         s.push_str("    if (lx_setjmp(_lx_usm.jb) == 0) {\n");
         s.push_str("    switch (e->_state) {\n");
-        s.push_str(&body);
+        // ③ §9 阶段 5 平移进 poll：占位符装配（同 `fn_frame_finish` 口径——单帧下
+        // `restore_unwind_to` 的 `_lx_st` 复位语句是冗余的，整段删；函数出口弹帧
+        // 占位符换成 `_lx_usm` 的真语句）
+        let body = Self::strip_st_placeholders(&body);
+        s.push_str(&body.replace(POP_FN_TOKEN, "lx_unwind_top = _lx_usm.prev;"));
         s.push_str("    }\n");
         s.push_str("    } else {\n");
         s.push_str("        lx_panic_note(&_lx_rep);\n");
         if sm_has_err {
             s.push_str("        _lx_esm = 1;\n");
+        }
+        if !poll_cases.is_empty() {
+            // 展开分派表：panic 落在哪个块帧就 goto 哪层的清理标签，
+            // 落 0（函数体顶层）或未知号直接落尾部统一清理
+            s.push_str("        switch (_lx_st) {\n");
+            for (st, fid, err) in &poll_cases {
+                let set = if *err {
+                    format!("_lx_e{fid} = 1; ")
+                } else {
+                    String::new()
+                };
+                s.push_str(&format!("        case {st}: {set}goto _lx_clean_{fid};\n"));
+            }
+            s.push_str("        default:\n");
+            s.push_str("            ;\n");
+            s.push_str("        }\n");
         }
         s.push_str("    }\n");
         s.push_str("    lx_unwind_top = _lx_usm.prev;\n");
@@ -10727,6 +10764,8 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             }
         }
         s.push_str("}\n\n");
+        // ③ §9 阶段 5 平移进 poll：恢复外层帧上下文（body 生成期已消费完 cases）
+        self.fn_frame = ff;
         self.env = saved_env;
         self.ret = saved_ret;
         self.fn_ret = saved_fn_ret;
@@ -11775,6 +11814,8 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             text: GC_POP.to_string(),
             is_error: false,
         }]);
+        // ③ §9 阶段 5 平移进任务体：体内块接入函数级单帧（`_lx_st` 分派）。
+        let ff = self.fn_frame_begin();
         let mut body = String::new();
         match cb {
             ClosureBody::Block(b) => {
@@ -11840,14 +11881,44 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             ""
         };
         let err_set = if sm_has_err { " _lx_esm = 1; " } else { "" };
+        // ③ §9 阶段 5 平移进任务体：块生成期把分派登记推进了当前帧，
+        // 这里取走（`ff` 是换下来的外层帧，cases 为空）
+        let task_cases = std::mem::take(&mut self.fn_frame.cases);
+        let mut st_decl = String::new();
+        let mut panic_branch = String::new();
+        if !task_cases.is_empty() {
+            st_decl.push_str("    volatile int _lx_st = 0;\n");
+            for (_, fid, err) in &task_cases {
+                if *err {
+                    st_decl.push_str(&format!("    volatile unsigned char _lx_e{fid} = 0;\n"));
+                }
+            }
+            panic_branch.push_str("        switch (_lx_st) {\n");
+            for (st, fid, err) in &task_cases {
+                let set = if *err {
+                    format!("_lx_e{fid} = 1; ")
+                } else {
+                    String::new()
+                };
+                panic_branch.push_str(&format!("        case {st}: {set}goto _lx_clean_{fid};\n"));
+            }
+            panic_branch.push_str("        default:\n            ;\n        }\n");
+        } else {
+            panic_branch.push_str("        goto _lx_clean_sm;\n");
+        }
+        // ③ §9 阶段 5 平移进任务体：占位符装配（同 `fn_frame_finish` 口径——
+        // `_lx_st` 复位语句整段删，函数出口弹帧占位符换真语句）
+        let body = Self::strip_st_placeholders(&body)
+            .replace(POP_FN_TOKEN, "lx_unwind_top = _lx_usm.prev;");
         let switch_body = format!(
-            "    {env_name} *e = ({env_name} *)_env;\n    lx_cleanup_report _lx_rep = {{0}};\n{err_decl}    (void)_w;\n    lx_unwind_frame _lx_usm;\n    _lx_usm.prev = lx_unwind_top;\n    lx_unwind_top = &_lx_usm;\n    lx_gc_scope_push();\n    if (lx_setjmp(_lx_usm.jb) != 0) {{ lx_panic_note(&_lx_rep);{err_set}goto _lx_clean_sm; }}\n    switch (e->_state) {{\n{body}    }}\n    _lx_clean_sm:;\n    lx_unwind_top = _lx_usm.prev;\n{ready_tail}    return 0;\n"
+            "    {env_name} *e = ({env_name} *)_env;\n    lx_cleanup_report _lx_rep = {{0}};\n{err_decl}{st_decl}    (void)_w;\n    lx_unwind_frame _lx_usm;\n    _lx_usm.prev = lx_unwind_top;\n    lx_unwind_top = &_lx_usm;\n    lx_gc_scope_push();\n    if (lx_setjmp(_lx_usm.jb) != 0) {{ lx_panic_note(&_lx_rep);{err_set}{panic_branch}    }}\n    switch (e->_state) {{\n{body}    }}\n    _lx_clean_sm:;\n    lx_unwind_top = _lx_usm.prev;\n{ready_tail}    return 0;\n"
         );
         self.push_lambda(
             name.clone(),
             format!("int {name}(void *_env, void *_ret, void *_w)"),
             switch_body,
         );
+        self.fn_frame = ff;
         self.env = saved_env;
         self.cap_map = saved_caps;
         self.ret = saved_ret;

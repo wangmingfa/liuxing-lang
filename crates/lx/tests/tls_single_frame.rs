@@ -257,6 +257,44 @@ fn match_arm_blocks_stay_single_frame() {
     );
 }
 
+/// async 状态机 poll 与普通函数同为函数级单帧：poll 内分支块（if/match）
+/// 不发块级 `lx_setjmp`，每个 poll 恰好入口一个 `_lx_usm` 垫。
+/// AsyncTcpStream 的 `quiesce`（if/match 分支）曾在落地时生成 3 个 setjmp，
+/// 现已收口；本断言把「poll 单帧」从 `every_c_function_has_at_most_one_setjmp`
+/// 的豁免变成正向锁。
+#[test]
+fn poll_functions_are_single_frame() {
+    let c = emit_c("async_tcp_stream.lx");
+    let mut polls = 0usize;
+    for f in top_level_fns(&c) {
+        let sig = f.lines().next().unwrap_or("<空>");
+        if !sig.contains("_poll(void") {
+            continue;
+        }
+        polls += 1;
+        assert!(setjmps(f) <= 1, "poll 函数 {sig} 的降落垫不止一个：\n{f}");
+        // 带清理报告的是编译器生成的状态机 poll（任务体/async 方法）：必须
+        // 恰好入口一个 `_lx_usm` 垫 + 状态机 switch；运行时的简单 future
+        // poll（yieldnow/sleep/net）无帧需求，setjmp 为 0。
+        if f.contains("lx_cleanup_report _lx_rep = {0};") {
+            assert_eq!(setjmps(f), 1, "状态机 poll {sig} 的降落垫数量不对：\n{f}");
+            assert!(
+                f.contains("lx_setjmp(_lx_usm.jb)") && f.contains("switch (e->_state)"),
+                "状态机 poll {sig} 不是入口单帧 + 状态机 switch 形态：\n{f}"
+            );
+        }
+        // 块级帧（旧形态 `lx_frame_enter` 压链）不得出现在任何 poll 里
+        assert!(
+            !f.contains("lx_frame_enter("),
+            "poll 函数 {sig} 里有块级帧：\n{f}"
+        );
+    }
+    assert!(
+        polls >= 4,
+        "async_tcp_stream.lx 只切出 {polls} 个 poll 函数，用例没覆盖到"
+    );
+}
+
 /// 分派表接得上：每个 `case N:` 都对得上一个 `_lx_clean_N` 标签
 #[test]
 fn dispatch_table_cases_match_clean_labels() {

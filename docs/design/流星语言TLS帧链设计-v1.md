@@ -601,7 +601,7 @@ fn run_at(fixture: &str, opt: &str) -> (String, i32) { /* CC=<wrapper> lx run */
 | **2（已落地 2026-12-13，`daca2c8`）** | 标量入链：`payload_ok` 去掉标量排除、`decl_assign` 接 `payload_home`、`bind_slot_decl` 接管 4 个 `for` 绑定点 + 第 5 点（`for i in a..b` 的循环变量原本内联在 `for` 头部，绕过 `decl_q`）；**`volatile` 不降 `LX_SLOT`**，只剩形参 / 闭包形参 / drop-hoist 三个消费者（理由见 §9.1） | 7 个新 fixture 三档全绿；`cargo test -p lx` 629；clippy 清单净增 0；87 个 example 的生成 C 与上一提交规范化后逐字节一致 | 中 |
 | **3（已落地 2026-12-14，见 §9.2）** | `addr` 槽位入链（GC 根生命周期审查）；句柄读点位按「链上 / 未链上」分流 | `debug_check_vol_addr` 删除、换成「取址必进链」的发射期断言；`unwind_addr_*.lx` 三档全绿 | 中偏大 |
 | **4（空帧裁剪已落地 2026-12-15，见 §9.3）** | 空帧裁剪（§1.3 事实 3）；函数级单帧 / `switch(0)` 按§9.3 的理由留到下一阶段 | 75 个 example 的 `lx_setjmp(` 总数 11219 → 8387；三档 `-O` 输出不变 | 大 |
-| **5（函数级单帧已落地 2026-12-15，见 §9.4）** | 函数级单帧 / `switch(0)`：每函数一个降落垫 + `_lx_st` 分派；只并 `jmp_buf`，值槽语义零改动；语句表达式 / `poll` / 任务体 / `LX_GUARD` / `catch` 边界不动 | 75 个 example 的 `lx_setjmp(` 8387 → 4591（-45.3%）；每 C 函数 `setjmp` ≤ 1 有断言锁住；三档 `-O` 输出不变 | 大 |
+| **5（函数级单帧已落地 2026-12-15，见 §9.4）** | 函数级单帧 / `switch(0)`：每函数一个降落垫 + `_lx_st` 分派；只并 `jmp_buf`，值槽语义零改动；语句表达式 / `LX_GUARD` / `catch` 边界不动（poll / 任务体后于 §9.7 收口） | 75 个 example 的 `lx_setjmp(` 8387 → 4591（-45.3%）；每 C 函数 `setjmp` ≤ 1 有断言锁住；三档 `-O` 输出不变 | 大 |
 
 **不建议跳阶段：** 阶段 1 不动标量，是为了把「新增机制」与「已有机制退场」分开；两者同时改，出错时无法定位是那一半。
 ### 9.1 阶段 2 落地记录（2026-12-13）
@@ -761,6 +761,19 @@ fn run_at(fixture: &str, opt: &str) -> (String, i32) { /* CC=<wrapper> lx run */
 - 仍处于任意子表达式位置（如 `println(match ...)`）的 `match` 保持语句表达式旧形态，`region > 0` 回退块级帧；臂体为非块的普通表达式也仍走原 `gen_match_arm_body` 表达式路径。
 
 **回归**：`tests/core/unwind_single_frame.lx` 新增 `match_blocks`（臂块内含 `while`、`if`、局部 `defer`）；`crates/lx/tests/tls_single_frame.rs` 新增 `match_arm_blocks_stay_single_frame`，断言该函数仍只有 1 个 `lx_setjmp(_lx_fn.jb)` 且存在 `switch (_lx_st)` 分派表；三档 `-O0/-O1/-O2` 输出逐字节一致。
+
+### 9.7 阶段 5 补口：async 状态机 poll / 任务体接入函数级单帧（2026-12-18）
+
+**问题**：§9.4 落地时显式排除 poll / 任务体——`gen_async_poll` 与 `gen_spawn_taskified` 不建 `FnFrame` 上下文，任务体里的循环/分支块各自发块级降落垫（`_lx_u{fid}` + `lx_setjmp`），与同步函数的函数级单帧不统一（`async_tcp_stream.lx` 的 `main_poll` 实测 2 个 `lx_setjmp`）。
+
+**改法**：
+
+- 两处装配（`gen_async_poll_key` 覆盖 async fn 与 async 方法、`gen_spawn_taskified` 任务体）在生成 body 前 `fn_frame_begin()`（`single=true`），体内块经 `gen_stmt_block` → `gen_block_impl_ctx` 自动接入 `_lx_st` 分派（块入口赋号、块尾回退、`goto _lx_clean_{fid}` 与清理标签照旧）；挂起点只在顶层语句（E0408 挡死块内 await），挂起出口时 `_lx_st` 恒 0，无需复位。
+- 装配时把当前帧（`self.fn_frame`）的 `cases` **取走**再用——`fn_frame_begin` 返回的是换下来的外层帧（cases 恒空），块生成期推进的是新帧；先前误读旧帧导致「块发了 `_lx_st` 语句却没声明」（编译报 undeclared identifier）。
+- `_lx_usm` 的 else 分支按 cases 发 `switch (_lx_st)` 分派表（`case N: goto _lx_clean_N`，`errdefer` 标志同 §9.4 提到函数作用域），cases 空（体内无块需帧）时整段不发，生成的 C 与旧形态逐字一致；占位符装配同 `fn_frame_finish` 口径——`strip_st_placeholders` 整段删 `_lx_st` 复位语句（单帧下冗余），`POP_FN_TOKEN` 换 `lx_unwind_top = _lx_usm.prev;`。
+- 收益：`main_poll` 2 → 1 个 `lx_setjmp`；poll 与同步函数形态统一。
+
+**回归**：`crates/lx/tests/tls_single_frame.rs` 新增 `poll_functions_are_single_frame`（`async_tcp_stream.lx` 的每个 poll ≤ 1 个 setjmp，带清理报告的状态机 poll 恰好入口一个 `_lx_usm` + `switch (e->_state)`，无块级 `lx_frame_enter`）；`unwind_single_frame.lx` 三档 `-O0/-O1/-O2` 输出逐字节一致；async / net 套件全绿。
 
 ## 附录 A：不依赖本设计、建议先单独修的两笔
 
