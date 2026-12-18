@@ -1,8 +1,0 @@
-fn main() {
-    let cs = "流星".chars()
-    println(cs.collect().len())
-    let ls = "a\nb".lines()
-    println(ls.collect().len())
-    let ps = "a,b".split(",")
-    println(ps.collect().len())
-}

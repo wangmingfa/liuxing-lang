@@ -1,5 +1,0 @@
-fn main() {
-    let c = "中"
-    let n = c as u32 < 128
-    println(n)
-}

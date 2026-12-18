@@ -1,5 +1,0 @@
-fn main() {
-    let s = "abc"
-    let n = s.chars().count()
-    println(n)
-}

@@ -1,7 +1,0 @@
-fn main() {
-    let xs = vec_of(10, 20, 30)
-    for i, v in xs {
-        println(i)
-        println(v)
-    }
-}

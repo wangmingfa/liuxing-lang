@@ -1,7 +1,0 @@
-fn main() {
-    let l1 = "a\r\nb\n\nc".lines()
-    println(l1.collect().len())
-    for line in l1.collect() {
-        println(line.len())
-    }
-}

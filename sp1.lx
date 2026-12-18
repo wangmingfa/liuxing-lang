@@ -1,7 +1,0 @@
-fn main() {
-    let s1 = "a,b,,c".split(",")
-    println(s1.collect().len())
-    for p in s1.collect() {
-        println(p.len())
-    }
-}

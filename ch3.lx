@@ -1,6 +1,0 @@
-fn main() {
-    let u = "流星✨a".chars().take(2).count()
-    println(u)
-    let w = "abc".chars().filter(|| true).count()
-    println(w)
-}

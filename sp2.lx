@@ -1,9 +1,0 @@
-fn main() {
-    let s3 = "a".split("").collect()
-    println(s3.len())
-    println(s3.join("|"))
-    let s4 = "".split("").collect()
-    println(s4.len())
-    let s5 = "中文".split("").collect()
-    println(s5.len())
-}

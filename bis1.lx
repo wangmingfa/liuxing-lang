@@ -1,8 +1,0 @@
-fn main() {
-    let cs = "流星✨a".chars()
-    println(cs.collect().len())
-    println(cs.collect()[0])
-    println(cs.collect()[1])
-    println(cs.collect()[2])
-    println(cs.collect()[3])
-}

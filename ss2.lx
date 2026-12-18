@@ -1,5 +1,0 @@
-fn main() {
-    for c in "流星".chars() { println(c) }
-    let v = "a,b".split(",").collect()
-    println(v.len())
-}

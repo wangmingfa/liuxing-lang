@@ -1,9 +1,0 @@
-fn main() {
-    let n = 0
-    for c in "abc".chars() {
-        n = n + 1
-    }
-    println(n)
-    let v = "abc".chars().collect()
-    println(v.len())
-}

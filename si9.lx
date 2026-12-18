@@ -1,7 +1,0 @@
-fn f(s: str) -> i64 {
-    let n = s.chars().count()
-    n
-}
-fn main() {
-    println(f("abc"))
-}

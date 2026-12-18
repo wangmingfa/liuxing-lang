@@ -1,5 +1,0 @@
-fn main() {
-    let s = "abc"
-    let x: Vec<char> = s.chars()
-    println(0)
-}

@@ -1,4 +1,0 @@
-fn main() {
-    let s = "abc"
-    let x = s.chars(1)
-}
