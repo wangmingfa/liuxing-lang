@@ -59,12 +59,12 @@ fn dsl_config_dir(path: &str) -> String {
 }
 
 /// 加载入口文件的 `lx.dsl.toml`（单文件模式从入口目录向上找；包根只看同目录）。
-fn load_dsl_config(path: &str) -> dslcfg::LoadedConfig {
+pub(crate) fn load_dsl_config(path: &str) -> dslcfg::LoadedConfig {
     dslcfg::load_for(&dsl_config_dir(path))
 }
 
 /// 渲染配置诊断（`LX0366`/`LX0360`）：定位指向 `lx.dsl.toml` 本身。
-fn render_config_diags(loaded: &dslcfg::LoadedConfig) -> Vec<String> {
+pub(crate) fn render_config_diags(loaded: &dslcfg::LoadedConfig) -> Vec<String> {
     loaded
         .diags
         .iter()
@@ -1133,7 +1133,12 @@ fn check_file(
     };
 
     if is_markdown(path) {
-        return docmd::check_md_jobs(path, &raw, syntax_only, verify, md_jobs);
+        let dir = paths::parent(path);
+        let loaded_dsl: std::borrow::Cow<dslcfg::LoadedConfig> = match dsl_cache.get(&dir) {
+            Some(c) => std::borrow::Cow::Borrowed(c),
+            None => std::borrow::Cow::Owned(load_dsl_config(path)),
+        };
+        return docmd::check_md_jobs(path, &raw, syntax_only, verify, md_jobs, &loaded_dsl);
     }
 
     // 跨文件模块：先把 `mod NAME;` 展开成 inline 块，后续各阶段无需感知多文件。
@@ -2897,7 +2902,9 @@ fn test_cmd_live(
                     _ => unreachable!("Unit 任务只从有测试驱动的文件里生成"),
                 },
                 Task::Doc { file, doc } => match &prepared[*file] {
-                    Prepared::Ready { path, docs, .. } => run_doc_test(&docs[*doc], path, k),
+                    Prepared::Ready {
+                        path, docs, dsl, ..
+                    } => run_doc_test(&docs[*doc], path, k, dsl),
                     _ => unreachable!("Doc 任务只从 Ready 的文件里生成"),
                 },
             };
@@ -3134,7 +3141,9 @@ fn test_cmd(args: &[String]) -> u8 {
             _ => unreachable!("Unit 任务只从有测试驱动的文件里生成"),
         },
         Task::Doc { file, doc } => match &prepared[*file] {
-            Prepared::Ready { path, docs, .. } => run_doc_test(&docs[*doc], path, k),
+            Prepared::Ready {
+                path, docs, dsl, ..
+            } => run_doc_test(&docs[*doc], path, k, dsl),
             _ => unreachable!("Doc 任务只从 Ready 的文件里生成"),
         },
     });
@@ -3269,6 +3278,8 @@ enum Prepared {
         tests: Vec<TestInfo>,
         /// `///` 注释里的 ```lx 块，`#[test]` 之外单独起进程跑。
         docs: Vec<docmd::DocBlock>,
+        /// 该文件作用域的 `lx.dsl.toml` 配置（文档示例块共用）。
+        dsl: dslcfg::DslConfig,
         snaps: std::collections::HashMap<String, String>,
         snap_path: String,
         /// sema 警告。并行下不能直接 `eprintln!`（会和别的文件交错），
@@ -3584,6 +3595,7 @@ fn prepare_file(
         exe,
         tests: selected,
         docs,
+        dsl: loaded_dsl.config.clone(),
         snaps,
         snap_path,
         stderr: warn,
@@ -3698,14 +3710,19 @@ fn run_one_test(
 ///
 /// 只判「能编、能跑完（退出码 0）」——块里输出对不对归 `lx check --verify-output`
 /// 管，两边分工写在教程 20.5。`should-fail` 的块反过来判：编不过才算过。
-fn run_doc_test(b: &docmd::DocBlock, path: &str, idx: usize) -> TestResult {
+fn run_doc_test(
+    b: &docmd::DocBlock,
+    path: &str,
+    idx: usize,
+    dsl: &dslcfg::DslConfig,
+) -> TestResult {
     let name = doc_name(b);
     let unit = b.unit.as_deref().unwrap_or("");
     // 与 `lx check` 一致：块是独立编译单元，得把 core 预置拼上
     let src = format!("{}{}", unit, module::core_prelude());
     let mut diags = Vec::new();
     let tokens = lexer::lex(&src, &mut diags);
-    let mut program = parser::parse_program(&tokens, &mut diags);
+    let mut program = parser::parse_program_with_dsl(&tokens, &mut diags, dsl);
     if diagnostics::error_count(&diags) == 0 {
         // 构建路径：归一命名实参/默认值（设计稿 P1=B）
         let (lowered, sema_diags) = sema::check_and_lower(&program);
@@ -4253,6 +4270,7 @@ mod tests {
                 path: "a.lx".into(),
                 tests: Vec::new(),
                 docs: Vec::new(),
+                dsl: crate::dslcfg::DslConfig::default(),
                 exe: None,
                 snaps: std::collections::HashMap::new(),
                 snap_path: String::new(),

@@ -13,7 +13,7 @@
 //!
 //! 诊断的行号会映射回 `.md` 的真实行号（在单元源码前补空行实现）。
 
-use crate::{codegen, diagnostics, lexer, parser, sema};
+use crate::{codegen, diagnostics, dslcfg, lexer, parser, sema};
 
 /// 文档中的一个围栏代码块。
 struct Block {
@@ -291,7 +291,7 @@ fn unknown_flag_error(b: &Block, path: &str) -> Option<Vec<String>> {
     )])
 }
 
-fn check_block(b: &Block, path: &str, syntax_only: bool) -> Verdict {
+fn check_block(b: &Block, path: &str, syntax_only: bool, cfg: &dslcfg::DslConfig) -> Verdict {
     // 项定义和语句混在一起时，两种包装方式都不成立（lx 不支持嵌套 fn），只能跳过
     if shape(b) == Shape::Mixed {
         return Verdict::Skip("含顶层定义与语句，无法独立成编译单元".to_string());
@@ -306,7 +306,7 @@ fn check_block(b: &Block, path: &str, syntax_only: bool) -> Verdict {
 
     let mut diags = Vec::new();
     let tokens = lexer::lex(&full, &mut diags);
-    let program = parser::parse_program(&tokens, &mut diags);
+    let program = parser::parse_program_with_dsl(&tokens, &mut diags, cfg);
     let mut warned = tolerate_warnings(b, &mut diags);
 
     if !diags.is_empty() {
@@ -386,8 +386,14 @@ impl BlockOut {
     }
 }
 
-pub fn check_md(path: &str, src: &str, syntax_only: bool, verify: bool) -> crate::CheckBuf {
-    check_md_jobs(path, src, syntax_only, verify, crate::default_jobs())
+pub fn check_md(
+    path: &str,
+    src: &str,
+    syntax_only: bool,
+    verify: bool,
+    dsl: &dslcfg::LoadedConfig,
+) -> crate::CheckBuf {
+    check_md_jobs(path, src, syntax_only, verify, crate::default_jobs(), dsl)
 }
 
 /// `jobs` 个 worker 跑完同一份 `.md` 里的全部 lx 块。`jobs = 1` 与并行版输出逐字节一致。
@@ -398,18 +404,27 @@ pub fn check_md_jobs(
     syntax_only: bool,
     verify: bool,
     jobs: usize,
+    dsl: &dslcfg::LoadedConfig,
 ) -> crate::CheckBuf {
     let mut buf = crate::CheckBuf::default();
+    let cfg_errors = diagnostics::error_count(&dsl.diags);
+    for block in crate::render_config_diags(dsl) {
+        buf.errln(block.trim_end());
+    }
     let blocks = extract(src);
     let lx: Vec<&Block> = blocks.iter().filter(|b| b.is_lx()).collect();
     if lx.is_empty() {
         buf.stats.is_md = true;
+        buf.stats.errors = cfg_errors;
+        if cfg_errors > 0 {
+            buf.set_rc(1);
+        }
         buf.voutln(format!("{path}: 没有 ```lx 代码块"));
         return buf;
     }
 
     let outs = crate::parallel_map(lx.len(), jobs, |i| {
-        check_one(lx[i], path, i, syntax_only, verify)
+        check_one(lx[i], path, i, syntax_only, verify, &dsl.config)
     });
     let (mut pass, mut skip, mut unsupported, mut fail, mut mismatch) =
         (0usize, 0usize, 0usize, 0usize, 0usize);
@@ -444,7 +459,7 @@ pub fn check_md_jobs(
     }
     buf.stats = crate::CheckStats {
         is_md: true,
-        errors: fail + mismatch,
+        errors: fail + mismatch + cfg_errors,
         warnings: 0,
         blocks_pass: pass,
         blocks_skip: skip,
@@ -452,13 +467,24 @@ pub fn check_md_jobs(
         blocks_mismatch: mismatch,
         blocks_unsupported: unsupported,
     };
-    buf.set_rc(if fail > 0 || mismatch > 0 { 1 } else { 0 });
+    buf.set_rc(if fail > 0 || mismatch > 0 || cfg_errors > 0 {
+        1
+    } else {
+        0
+    });
     buf
 }
 
 /// 单块检查（原 `check_md` 循环体搬入）。只把 `println!`/`eprintln!` 换成写进本地缓冲、
 /// `continue` 换成 `return o`，判定逻辑一字未动。
-fn check_one(b: &Block, path: &str, i: usize, syntax_only: bool, verify: bool) -> BlockOut {
+fn check_one(
+    b: &Block,
+    path: &str,
+    i: usize,
+    syntax_only: bool,
+    verify: bool,
+    cfg: &dslcfg::DslConfig,
+) -> BlockOut {
     let mut o = BlockOut {
         out: Vec::new(),
         err: Vec::new(),
@@ -481,14 +507,14 @@ fn check_one(b: &Block, path: &str, i: usize, syntax_only: bool, verify: bool) -
         o.verbose(format!("{path}:{}  跳过（标记 no-run）", b.line));
         return o;
     }
-    match check_block(b, path, syntax_only) {
+    match check_block(b, path, syntax_only, cfg) {
         Verdict::Pass(note) => {
             o.pass += 1;
             if !verify {
                 o.verbose(format!("{path}:{}  通过（{note}）", b.line));
                 return o;
             }
-            match verify_block(b, path, i) {
+            match verify_block(b, path, i, cfg) {
                 Verdict::Pass(v) => {
                     o.verbose(format!("{path}:{}  通过（{note}；输出校验：{v}）", b.line))
                 }
@@ -667,7 +693,7 @@ fn printfn_in_non_main(b: &Block) -> bool {
     false
 }
 
-fn verify_block(b: &Block, path: &str, idx: usize) -> Verdict {
+fn verify_block(b: &Block, path: &str, idx: usize, cfg: &dslcfg::DslConfig) -> Verdict {
     // 反例块本来就编译不过，校验对象是诊断而不是运行输出
     if b.has_flag("should-fail") {
         return Verdict::Skip("反例块，只校验诊断".to_string());
@@ -699,7 +725,7 @@ fn verify_block(b: &Block, path: &str, idx: usize) -> Verdict {
         wants
     };
 
-    let (out, warned) = match exec_block(b, path, idx) {
+    let (out, warned) = match exec_block(b, path, idx, cfg) {
         RunResult::Ok { out, warned, .. } => {
             if should_panic {
                 return Verdict::RunFail(vec![format!(
@@ -845,6 +871,14 @@ fn tail_lines(s: &str, n: usize) -> Vec<&str> {
 
 /// `lx run <file.md>`：只运行含顶层 `fn main` 的块，输出程序 stdout 并汇总。
 pub fn run_md(path: &str, src: &str) -> u8 {
+    let dsl = crate::load_dsl_config(path);
+    if dsl.has_errors() {
+        for block in crate::render_config_diags(&dsl) {
+            eprintln!("{}", block.trim_end());
+        }
+        eprintln!("{} 个错误", diagnostics::error_count(&dsl.diags));
+        return 1;
+    }
     let blocks = extract(src);
     let lx: Vec<&Block> = blocks.iter().filter(|b| b.is_lx()).collect();
     if lx.is_empty() {
@@ -867,7 +901,7 @@ pub fn run_md(path: &str, src: &str) -> u8 {
         }
         ran += 1;
         println!("\n{path}:{}  运行代码块 #{}", b.line, i + 1);
-        match exec_block(b, path, i) {
+        match exec_block(b, path, i, &dsl.config) {
             RunResult::Ok { out, err, warned } => {
                 if b.has_flag("should-panic") {
                     failed += 1;
@@ -917,13 +951,13 @@ pub fn run_md(path: &str, src: &str) -> u8 {
     if failed > 0 { 1 } else { 0 }
 }
 
-fn exec_block(b: &Block, path: &str, idx: usize) -> RunResult {
+fn exec_block(b: &Block, path: &str, idx: usize, cfg: &dslcfg::DslConfig) -> RunResult {
     // 与 check_block 一致：core 追加在末尾，行号对齐不受影响
     let src = format!("{}{}", unit_source(b), crate::module::core_prelude());
 
     let mut diags = Vec::new();
     let tokens = lexer::lex(&src, &mut diags);
-    let program = parser::parse_program(&tokens, &mut diags);
+    let program = parser::parse_program_with_dsl(&tokens, &mut diags, cfg);
     let mut program = program;
     if diags.is_empty() {
         // 构建路径：归一命名实参/默认值，codegen 只看位置实参
@@ -1095,13 +1129,13 @@ fn main() {
 }"###;
         let plain = format!("```lx\n{body}\n```\n");
         let bs = extract(&plain);
-        match check_block(&bs[0], "t.md", false) {
+        match check_block(&bs[0], "t.md", false, &dslcfg::DslConfig::default()) {
             Verdict::Fail(_) => {}
             _ => panic!("没标 warn-ok 时应因 W0111 变红"),
         }
         let marked = format!("```lx warn-ok\n{body}\n```\n");
         let bs = extract(&marked);
-        match check_block(&bs[0], "t.md", false) {
+        match check_block(&bs[0], "t.md", false, &dslcfg::DslConfig::default()) {
             Verdict::Pass(note) => assert!(note.contains("W0111"), "note = {note}"),
             Verdict::Fail(l) => panic!("warn-ok 应容忍告警：{l:?}"),
             Verdict::Skip(n) => panic!("不应跳过：{n}"),
@@ -1119,12 +1153,15 @@ fn main() {
         let plain = format!("```lx\n{body}\n```\n");
         let bs = extract(&plain);
         assert!(
-            matches!(check_block(&bs[0], "t.md", false), Verdict::Fail(_)),
+            matches!(
+                check_block(&bs[0], "t.md", false, &dslcfg::DslConfig::default()),
+                Verdict::Fail(_)
+            ),
             "类型错误本身应判失败"
         );
         let marked = format!("```lx warn-ok\n{body}\n```\n");
         let bs = extract(&marked);
-        match check_block(&bs[0], "t.md", false) {
+        match check_block(&bs[0], "t.md", false, &dslcfg::DslConfig::default()) {
             Verdict::Fail(_) => {}
             Verdict::Pass(n) => panic!("warn-ok 不应豁免真错误：{n}"),
             Verdict::Skip(n) => panic!("不应跳过：{n}"),
@@ -1161,7 +1198,7 @@ fn main() {
              fn main() {\n    let r = R { tag: \"x\" }\n    let g = () => r.tag\n    println(g())\n}";
         let md = format!("```lx warn-ok\n{body}\n```\n");
         let bs = extract(&md);
-        match exec_block(&bs[0], "t.md", 0) {
+        match exec_block(&bs[0], "t.md", 0, &dslcfg::DslConfig::default()) {
             RunResult::Ok { warned, .. } => assert!(warned.contains(&"W0111"), "{warned:?}"),
             RunResult::Unsupported(l) => panic!("不应超出代码生成：{l:?}"),
             RunResult::Broken => panic!("不应跑不通"),
@@ -1176,7 +1213,7 @@ fn main() {
     fn verify_fails_when_block_panics() {
         let md = "```lx\nfn main() {\n    println(1)   // 输出 1\n    panic(\"boom\")\n}\n```\n";
         let bs = extract(md);
-        match verify_block(&bs[0], "t.md", 0) {
+        match verify_block(&bs[0], "t.md", 0, &dslcfg::DslConfig::default()) {
             Verdict::RunFail(lines) => {
                 assert!(lines[0].contains("运行时退出码"), "{lines:?}");
                 assert!(lines[0].contains("t.md:"), "诊断要带 md 行号：{lines:?}");
@@ -1193,7 +1230,7 @@ fn main() {
     fn should_panic_flag_accepts_expected_panic() {
         let md = "```lx should-panic\nfn main() {\n    println(1)   // 输出 1\n    panic(\"boom\")\n}\n```\n";
         let bs = extract(md);
-        match verify_block(&bs[0], "t.md", 0) {
+        match verify_block(&bs[0], "t.md", 0, &dslcfg::DslConfig::default()) {
             Verdict::Pass(n) => assert!(n.contains("如期非零退出"), "note = {n}"),
             Verdict::Fail(l) | Verdict::RunFail(l) => {
                 panic!("标了 should-panic 的 panic 块应通过：{l:?}")
@@ -1207,7 +1244,7 @@ fn main() {
     fn should_panic_flag_rejects_clean_exit() {
         let md = "```lx should-panic\nfn main() {\n    println(1)   // 输出 1\n}\n```\n";
         let bs = extract(md);
-        match verify_block(&bs[0], "t.md", 0) {
+        match verify_block(&bs[0], "t.md", 0, &dslcfg::DslConfig::default()) {
             Verdict::RunFail(l) => assert!(l[0].contains("正常退出"), "{l:?}"),
             Verdict::Fail(l) => panic!("这不是「输出对不上」：{l:?}"),
             Verdict::Pass(n) => panic!("标了 should-panic 却正常退出，应算失败：{n}"),
@@ -1222,7 +1259,7 @@ fn main() {
     fn should_panic_block_skips_output_expectation() {
         let md = "```lx should-panic\nfn main() {\n    let mut v: Vec<i32> = Vec::new()\n    v.push(1)\n    println(v[3])\n}\n```\n";
         let bs = extract(md);
-        match verify_block(&bs[0], "t.md", 0) {
+        match verify_block(&bs[0], "t.md", 0, &dslcfg::DslConfig::default()) {
             Verdict::Pass(n) => assert!(n.contains("如期非零退出"), "note = {n}"),
             Verdict::Skip(n) => panic!("should-panic 块不该因为缺 `// 输出` 被跳过：{n}"),
             Verdict::Fail(l) => panic!("应通过：{l:?}"),

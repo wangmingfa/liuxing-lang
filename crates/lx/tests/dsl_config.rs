@@ -1121,6 +1121,140 @@ fn check_cache_key_includes_dsl_config() {
 }
 
 // ---------------------------------------------------------------------------
+// `lx check` 文档模式 / `lx run <md>` 与 `lx test` 文档示例块加载配置
+// ---------------------------------------------------------------------------
+
+fn write_md_case(name: &str, cfg: Option<&str>, md: &str) -> PathBuf {
+    let dir = tmp_dir(name);
+    if let Some(c) = cfg {
+        std::fs::write(dir.join("lx.dsl.toml"), c).unwrap();
+    }
+    let path = dir.join("guide.md");
+    std::fs::write(&path, md).unwrap();
+    path
+}
+
+fn check_md_output(path: &Path, extra: &[&str]) -> std::process::Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lx"));
+    cmd.arg("check").arg(path).args(extra);
+    cmd.output().unwrap()
+}
+
+#[test]
+fn md_check_and_verify_output_use_sibling_dsl_config() {
+    let md = "```lx\nfn main() {\n    let a = sql`select 1`\n    println(a)   // 输出 \"select 1\"\n}\n```\n";
+    let path = write_md_case("md-check", Some(STR_CFG), md);
+    let out = check_md_output(&path, &["--verify-output", "--verbose"]);
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    let dir = path.parent().unwrap().to_path_buf();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        out.status.success(),
+        "md 所在目录的 lx.dsl.toml 应生效\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(stdout.contains("输出校验"), "stdout:\n{stdout}");
+}
+
+#[test]
+fn md_without_config_still_reports_unregistered_prefix() {
+    let md = "```lx\nfn main() {\n    let a = sql`select 1`\n}\n```\n";
+    let path = write_md_case("md-no-cfg", None, md);
+    let out = check_md_output(&path, &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    let dir = path.parent().unwrap().to_path_buf();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!out.status.success(), "stderr:\n{stderr}");
+    assert!(stderr.contains("error[LX0361]"), "stderr:\n{stderr}");
+}
+
+#[test]
+fn md_check_reports_invalid_dsl_config() {
+    let md = "```lx\nfn main() {\n    println(1)\n}\n```\n";
+    let path = write_md_case(
+        "md-bad-cfg",
+        Some("[[dsl]]\nprefix = \"sql\"\nbase = \"nope\"\n"),
+        md,
+    );
+    let out = check_md_output(&path, &[]);
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    let dir = path.parent().unwrap().to_path_buf();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!out.status.success(), "stderr:\n{stderr}");
+    assert!(
+        stderr.contains("error[LX0366]") && stderr.contains("lx.dsl.toml"),
+        "配置诊断应指向 lx.dsl.toml\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+}
+
+#[test]
+fn md_run_uses_sibling_dsl_config() {
+    let md = "```lx\nfn render(s: str): str {\n    s\n}\nfn main() {\n    println(sql`select 1`)\n}\n```\n";
+    let cfg = "[[dsl]]\nprefix = \"sql\"\nbase = \"str\"\nrender = \"render\"\n";
+    let path = write_md_case("md-run", Some(cfg), md);
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&path)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    let dir = path.parent().unwrap().to_path_buf();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(stdout.contains("select 1"), "stdout:\n{stdout}");
+}
+
+#[test]
+fn md_run_rejects_invalid_dsl_config() {
+    let md = "```lx\nfn main() {\n    println(1)\n}\n```\n";
+    let path = write_md_case(
+        "md-run-bad-cfg",
+        Some("[[dsl]]\nprefix = \"sql\"\nbase = \"nope\"\n"),
+        md,
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&path)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    let dir = path.parent().unwrap().to_path_buf();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(out.status.code(), Some(1), "stderr:\n{stderr}");
+    assert!(stderr.contains("error[LX0366]"), "stderr:\n{stderr}");
+}
+
+#[test]
+fn test_doc_examples_use_file_dsl_config() {
+    let dir = tmp_dir("test-doc-cfg");
+    std::fs::write(dir.join("lx.dsl.toml"), STR_CFG).unwrap();
+    let path = dir.join("main.lx");
+    std::fs::write(
+        &path,
+        "/// ```lx\n/// fn main() {\n///     println(sql`x`)\n/// }\n/// ```\nfn main() {}\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("test")
+        .arg(&path)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        out.status.success(),
+        "lx test 的文档示例应使用同文件配置\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+}
+
+// ---------------------------------------------------------------------------
 // 仓库内示例 / 回归夹具
 // ---------------------------------------------------------------------------
 
