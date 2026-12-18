@@ -1,0 +1,164 @@
+// 交互结果（对齐 cpui `ui/widget.rs` 的 `Response`：18 个结果方法 + `mark_changed`）。
+// 值树没有「一帧内就地拿结果」的返回通道（设计稿 §4.4），`Response` 由 `dispatch` 在帧后按节点生成，
+// 交给宿主按 `Id` 查询；`on_*` 回调路径（§5.4）在同一次派发里触发。
+
+use @geom::Rect
+use @id::Id
+
+/// 一个 widget 本帧的交互结果。字段公开便于框架内构造；对外的稳定面是 cpui 同名方法。
+pub copy struct Response {
+    /// 节点标识原始值（`Id::from_raw` 可还原）。
+    pub id_raw: u64,
+    /// 上一帧矩形（首帧为 `Rect::zero()`，对齐 cpui `last_rect`）。
+    pub last_rect: Rect,
+    /// 指针在控件上（含祖先链）。
+    pub hov: bool,
+    /// 主键按住且按压始于本控件。
+    pub prs: bool,
+    /// 主键在本控件上开始按下。
+    pub prs_start: bool,
+    /// 主键点击在本帧完成。
+    pub clk: bool,
+    /// 连续点击次数。
+    pub clks: u32,
+    /// 右键点击。
+    pub sec: bool,
+    /// 中键点击。
+    pub mid: bool,
+    /// 持有键盘焦点。
+    pub foc: bool,
+    /// 本帧失去焦点。
+    pub lost: bool,
+    /// 本帧按压结束（抬起或取消）。
+    pub rel: bool,
+    /// 焦点环强度 0..1（骨架阶段为 0 或 1，动画淡入留给渲染层）。
+    pub ring: f32,
+    /// 内容变化（输入/滚轮/键盘写入）。
+    pub chg: bool,
+    /// Enter 提交。
+    pub sub: bool,
+    /// 粘贴发生。
+    pub pst: bool,
+    /// 关闭按钮被按下（可关闭控件）。
+    pub cls: bool,
+}
+
+impl Response {
+    /// 空结果（未命中任何交互的默认值）。
+    fn empty(id: u64): Response {
+        return Response {
+            id_raw: id,
+            last_rect: Rect::zero(),
+            hov: false,
+            prs: false,
+            prs_start: false,
+            clk: false,
+            clks: 0,
+            sec: false,
+            mid: false,
+            foc: false,
+            lost: false,
+            rel: false,
+            ring: 0.0f32,
+            chg: false,
+            sub: false,
+            pst: false,
+            cls: false,
+        }
+    }
+
+    /// 控件标识。
+    fn id(&self): Id {
+        return Id::from_raw(self.id_raw)
+    }
+
+    /// 上一帧的矩形（首帧为空）。
+    fn rect(&self): Rect {
+        return self.last_rect
+    }
+
+    /// 指针在控件（或其子节点）上。触摸不算 hover，对齐 cpui。
+    fn hovered(&self): bool {
+        return self.hov
+    }
+
+    /// 主键按住，且按压开始于本控件。
+    fn pressed(&self): bool {
+        return self.prs
+    }
+
+    /// 主键在本帧于本控件上开始按下。
+    fn press_started(&self): bool {
+        return self.prs_start
+    }
+
+    /// 本帧完成一次主键点击（聚焦控件上的 Space/Enter 也算，由派发层折叠进 `clk`）。
+    fn clicked(&self): bool {
+        return self.clk
+    }
+
+    /// 同一控件上的连续点击次数。
+    fn clicks(&self): u32 {
+        return self.clks
+    }
+
+    /// 本帧完成了第二次连击（双击）。
+    fn double_clicked(&self): bool {
+        return self.clk && self.clks >= 2
+    }
+
+    /// 本帧右键点击。
+    fn secondary_clicked(&self): bool {
+        return self.sec
+    }
+
+    /// 本帧中键点击。
+    fn middle_clicked(&self): bool {
+        return self.mid
+    }
+
+    /// 持有键盘焦点（或其一部分，如下拉框的日历）。
+    fn focused(&self): bool {
+        return self.foc
+    }
+
+    /// 本帧失去焦点（Tab、点到别处或应用主动移焦）。
+    fn lost_focus(&self): bool {
+        return self.lost
+    }
+
+    /// 本帧按压结束（无论指针在哪），或拖拽被取消。
+    fn released(&self): bool {
+        return self.rel
+    }
+
+    /// 焦点环强度 0..1。
+    fn focus_ring(&self): f32 {
+        return self.ring
+    }
+
+    /// 内容本帧变化（输入、拖拽、滚轮）。
+    fn changed(&self): bool {
+        return self.chg
+    }
+
+    /// 单行输入里按下 Enter 提交。
+    fn submitted(&self): bool {
+        return self.sub
+    }
+
+    /// 本帧发生粘贴。
+    fn pasted(&self): bool {
+        return self.pst
+    }
+
+    /// 可关闭控件（告警、徽标）的关闭按钮被按下。
+    fn closed(&self): bool {
+        return self.cls
+    }
+
+    /// 手动标记一次变化（自绘控件写入后调用），对齐 cpui `mark_changed`。
+    fn mark_changed(&mut self) {
+        self.chg = true
+    }
+}

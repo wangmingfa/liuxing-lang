@@ -1,7 +1,7 @@
 //! lxui —— 用 lx + `ui` DSL 复刻 cpui 的框架包。
 //!
 //! 初期与编译器同仓库放在 `packages/lxui/`，是普通 lx 库包（不内嵌进 `core`）。
-//! 当前已落地三批：
+//! 当前已落地四批：
 //!
 //! 渲染核心（对应设计稿 L1 `lxr`，按 P9 合并进 `lxui` 包）：
 //! - `lxui::geom`：`Point` / `Size` / `Rect`
@@ -25,6 +25,14 @@
 //! - `lxui::layout`：补齐双栏列表（按比例 + min/max 约束）、浮层定位（Below/Anchored/At/
 //!   Center/Fill/Edge + `float_room`）、`Pin`、滚动偏移与按块平移、基线对齐、`breaks`
 //!   行首换行、可收缩文本叶，并提供 `layout_widget_scaled` 高 DPI 求解入口
+//!
+//! 框架骨架（设计稿阶段 3 第三批，交互骨架）：
+//! - `lxui::event`：`Event`/`Key`/`MouseButton` 事件模型与跨帧 `InputState`
+//!   （指针、按键、hover 链、焦点、连击计数、滚轮/键盘边沿）
+//! - `lxui::response`：对齐 cpui 的 `Response`（18 个结果方法 + `mark_changed`）
+//! - `lxui::dispatch`：`LayoutTree::hit_test` 命中测试、`dispatch` 帧内派发
+//!   （`on_*` 一次性回调、Tab 焦点循环、滚轮冒泡）与 `run_stable` 稳定帧重建（P13=A）
+//! - `lxui::widget`：新增 `focusable`/`closable` 与 16 个 `on_*` 回调构建方法
 //!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 

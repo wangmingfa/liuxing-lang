@@ -1,12 +1,19 @@
 // lxui 框架骨架演示：Style 链式配置、Theme 亮/暗色板、Id 稳定派生、
 // Widget 值树与 flex/stack/grid 布局求解（含绝对定位 inset），布局收尾能力
 // （PairLayout 双栏、float/pin、scroll、baseline、breaks、wrap_leaf）与高 DPI 缩放，
-// 并把布局结果画进 Bitmap。
+// 交互骨架（事件模型、命中测试、Response、on_* 回调与稳定帧重建），并把布局结果画进 Bitmap。
 //
 // 运行方式（在仓库根目录）：
 //   ./target/debug/lx run packages/lxui/examples/framework_demo/main.lx
 
 use lxui::bitmap::Bitmap
+use lxui::dispatch::dispatch
+use lxui::dispatch::find_response
+use lxui::dispatch::run_stable
+use lxui::event::Event
+use lxui::event::InputState
+use lxui::event::Key
+use lxui::event::MouseButton
 use lxui::color::Color
 use lxui::geom::Rect
 use lxui::id::Id
@@ -14,6 +21,7 @@ use lxui::layout::float_room
 use lxui::layout::layout_widget
 use lxui::layout::layout_widget_scaled
 use lxui::raster::fill_rect
+use lxui::response::Response
 use lxui::style::Pin
 use lxui::style::Place
 use lxui::style::Side
@@ -21,6 +29,71 @@ use lxui::style::Sizing
 use lxui::style::Style
 use lxui::theme::Theme
 use lxui::widget::Widget
+
+// ---- 交互骨架演示用的全局计数与回调 ----
+let mut i_clicks = 0
+let mut i_dbls = 0
+let mut i_hovers = 0
+let mut i_leaves = 0
+let mut i_focuses = 0
+let mut i_blurs = 0
+let mut i_presses = 0
+let mut i_releases = 0
+let mut i_wheels = 0
+let mut i_keys = 0
+let mut i_chars = 0
+let mut i_submits = 0
+let mut i_secs = 0
+let mut i_mids = 0
+let mut i_builds = 0
+let mut i_stable_clicks = 0
+
+fn i_on_click() { i_clicks = i_clicks + 1 }
+fn i_on_dbl() { i_dbls = i_dbls + 1 }
+fn i_on_hover() { i_hovers = i_hovers + 1 }
+fn i_on_leave() { i_leaves = i_leaves + 1 }
+fn i_on_focus() { i_focuses = i_focuses + 1 }
+fn i_on_blur() { i_blurs = i_blurs + 1 }
+fn i_on_press() { i_presses = i_presses + 1 }
+fn i_on_release() { i_releases = i_releases + 1 }
+fn i_on_wheel() { i_wheels = i_wheels + 1 }
+fn i_on_key() { i_keys = i_keys + 1 }
+fn i_on_char() { i_chars = i_chars + 1 }
+fn i_on_submit() { i_submits = i_submits + 1 }
+fn i_on_sec() { i_secs = i_secs + 1 }
+fn i_on_mid() { i_mids = i_mids + 1 }
+fn i_stable_click() { i_stable_clicks = i_stable_clicks + 1 }
+
+/// 交互演示树：A（全回调 + 可聚焦）、B（可聚焦 + on_click）、inner（on_wheel）。
+fn make_itree(): Widget {
+    let a0 = Widget::text(Style::default().w(80.0f32).h(24.0f32), "A", 14.0f32, Color::black()).focusable(true)
+    let a1 = a0.on_click(i_on_click)
+    let a2 = a1.on_dblclick(i_on_dbl)
+    let a3 = a2.on_hover(i_on_hover)
+    let a4 = a3.on_leave(i_on_leave)
+    let a5 = a4.on_focus(i_on_focus)
+    let a6 = a5.on_blur(i_on_blur)
+    let a7 = a6.on_press(i_on_press)
+    let a8 = a7.on_release(i_on_release)
+    let a9 = a8.on_key(i_on_key)
+    let a10 = a9.on_char(i_on_char)
+    let a11 = a10.on_submit(i_on_submit)
+    let a12 = a11.on_secondary_click(i_on_sec)
+    let a = a12.on_middle_click(i_on_mid)
+    let b = Widget::text(Style::default().w(80.0f32).h(24.0f32), "B", 14.0f32, Color::black()).focusable(true).on_click(i_on_click)
+    let inner = Widget::container(Style::default().w(60.0f32).h(20.0f32), Vec::new()).on_wheel(i_on_wheel)
+    let p0 = Widget::container(Style::column().w(200.0f32).h(100.0f32), Vec::new())
+    let p1 = p0.child(a)
+    let p2 = p1.child(b)
+    return p2.child(inner)
+}
+
+/// 重建值树、求解布局并派发一帧事件（回调 move 出即调，故每帧都重建）。
+fn isend(st: &mut InputState, evs: Vec<Event>): Vec<Response> {
+    let mut root = make_itree()
+    let tree = layout_widget(&root, 200.0f32, 100.0f32)
+    return dispatch(&mut * st, &mut root, &tree, &evs)
+}
 
 fn main() {
     // ---- Theme：亮/暗两套色板与尺寸 ----
@@ -248,5 +321,95 @@ fn main() {
     let wt = layout_widget(&wrow, 100.0f32, 50.0f32)
     let w2 = wt.rect_of(2)
     println(`wrap_leaf=${w2.x as i32},${w2.width as i32}`)
+
+    // ---- 第四棵树：交互骨架（事件模型 / 命中 / 焦点 / 回调 / 稳定帧重建）----
+    let mut ist = InputState::new()
+    let aid = Id::root().with_usize(0).raw
+    let bid = Id::root().with_usize(1).raw
+
+    // 命中测试与 hover 进入/离开（先移到 A 上，再移到空白处）。
+    let itree = layout_widget(&make_itree(), 200.0f32, 100.0f32)
+    let hit = itree.hit_test(10.0f32, 10.0f32)
+    let hit_idx = match hit { Option::Some(v) => v as i32, Option::None => -1i32 }
+    let mut ev1: Vec<Event> = Vec::new()
+    ev1.push(Event::Move { x: 10.0f32, y: 10.0f32, time: 0.0f64 })
+    let _r1 = isend(&mut ist, ev1)
+    let mut ev2: Vec<Event> = Vec::new()
+    ev2.push(Event::Move { x: 190.0f32, y: 90.0f32, time: 0.1f64 })
+    let _r2 = isend(&mut ist, ev2)
+    println(`ihit=${hit_idx} ihover=${i_hovers},${i_leaves}`)
+
+    // 点击：按下/抬起边沿、clicked、焦点与连击计数。
+    let mut ev3: Vec<Event> = Vec::new()
+    ev3.push(Event::Move { x: 10.0f32, y: 10.0f32, time: 0.2f64 })
+    ev3.push(Event::Press { button: MouseButton::Left, x: 10.0f32, y: 10.0f32, time: 0.3f64 })
+    ev3.push(Event::Release { button: MouseButton::Left, x: 10.0f32, y: 10.0f32, time: 0.4f64 })
+    let rclick = isend(&mut ist, ev3)
+    let mut iresp = "0,0,0,0"
+    match find_response(&rclick, aid) {
+        Option::Some(r) => {
+            iresp = `1,1,1,${r.focus_ring() as i32}`
+        }
+        Option::None => {}
+    }
+    println(`iclick=${i_clicks},${i_presses},${i_releases},${i_focuses},${ist.clicks}`)
+
+    // 双击（0.3s 窗口内第二次点击）。
+    let mut ev4: Vec<Event> = Vec::new()
+    ev4.push(Event::Press { button: MouseButton::Left, x: 10.0f32, y: 10.0f32, time: 0.5f64 })
+    ev4.push(Event::Release { button: MouseButton::Left, x: 10.0f32, y: 10.0f32, time: 0.6f64 })
+    let _r4 = isend(&mut ist, ev4)
+    println(`idbl=${i_dbls},${ist.clicks}`)
+
+    // 右键 / 中键点击。
+    let mut ev5: Vec<Event> = Vec::new()
+    ev5.push(Event::Press { button: MouseButton::Right, x: 10.0f32, y: 10.0f32, time: 1.0f64 })
+    ev5.push(Event::Release { button: MouseButton::Right, x: 10.0f32, y: 10.0f32, time: 1.1f64 })
+    ev5.push(Event::Press { button: MouseButton::Middle, x: 10.0f32, y: 10.0f32, time: 1.2f64 })
+    ev5.push(Event::Release { button: MouseButton::Middle, x: 10.0f32, y: 10.0f32, time: 1.3f64 })
+    let _r5 = isend(&mut ist, ev5)
+    println(`isec=${i_secs},${i_mids}`)
+
+    // 滚轮冒泡：指针在 inner 上触发其 on_wheel。
+    let mut ev6: Vec<Event> = Vec::new()
+    ev6.push(Event::Move { x: 10.0f32, y: 55.0f32, time: 2.0f64 })
+    ev6.push(Event::Wheel { dx: 0.0f32, dy: 2.0f32 })
+    let _r6 = isend(&mut ist, ev6)
+    println(`iwheel=${i_wheels}`)
+
+    // 键盘：焦点回到 A 后 char / Enter 提交（Enter 等效一次点击）。
+    let mut ev7: Vec<Event> = Vec::new()
+    ev7.push(Event::Move { x: 10.0f32, y: 10.0f32, time: 3.0f64 })
+    ev7.push(Event::Press { button: MouseButton::Left, x: 10.0f32, y: 10.0f32, time: 3.1f64 })
+    ev7.push(Event::Release { button: MouseButton::Left, x: 10.0f32, y: 10.0f32, time: 3.2f64 })
+    let _r7 = isend(&mut ist, ev7)
+    let mut ev8: Vec<Event> = Vec::new()
+    ev8.push(Event::Char { c: 'x' })
+    let _r8 = isend(&mut ist, ev8)
+    let mut ev9: Vec<Event> = Vec::new()
+    ev9.push(Event::KeyDown { key: Key::Enter })
+    let _r9 = isend(&mut ist, ev9)
+    println(`ikey=${i_keys},${i_chars},${i_submits}`)
+
+    // Tab 焦点循环：A → B（A 失焦触发 on_blur）。
+    let mut ev10: Vec<Event> = Vec::new()
+    ev10.push(Event::KeyDown { key: Key::Tab })
+    let _r10 = isend(&mut ist, ev10)
+    let at_b = match &ist.focus { Option::Some(v) => v == bid, Option::None => false }
+    println(`itab=${i_blurs},${at_b} iresp=${iresp}`)
+
+    // 稳定帧重建（P13 拍板 A）：点击回调触发后重跑 build，直到无触发（passes=2）。
+    let mut sst = InputState::new()
+    let build = () => {
+        i_builds = i_builds + 1
+        let sa = Widget::text(Style::default().w(80.0f32).h(24.0f32), "S", 14.0f32, Color::black()).on_click(i_stable_click)
+        Widget::container(Style::column().w(200.0f32).h(100.0f32), Vec::new()).child(sa)
+    }
+    let mut ev11: Vec<Event> = Vec::new()
+    ev11.push(Event::Move { x: 10.0f32, y: 10.0f32, time: 4.0f64 })
+    ev11.push(Event::Press { button: MouseButton::Left, x: 10.0f32, y: 10.0f32, time: 4.1f64 })
+    ev11.push(Event::Release { button: MouseButton::Left, x: 10.0f32, y: 10.0f32, time: 4.2f64 })
+    let _rs = run_stable(build, &mut sst, 200.0f32, 100.0f32, &ev11)
+    println(`istable=${sst.passes},${i_builds},${i_stable_clicks}`)
 
 }

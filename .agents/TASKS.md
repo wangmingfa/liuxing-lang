@@ -15,6 +15,7 @@
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
 | DSL `lx.dsl.toml` `base = "str"` 多根/结构解析补全（`roots = "fragment"` + `sep` 顶层切分、`${}`/转义感知、空段跳过与空片段 `LX0365`、配置校验 `LX0366`、LSP 键名/文案、文档与回归） | wangmingfa | feat/dsl-str-roots | 12-18 | `crates/lx/src/dslcfg.rs`、`crates/lx/src/dsl.rs`、`crates/lx/src/lsp.rs`、`crates/lx/tests/dsl_config.rs`、`tests/core/dsl_config/`、`examples/dsl/dsl_config/`、`docs/tutorial/05.strings.md`、`docs/tutorial/21.appendix.md`、`docs/design/流星语言DSL设计-v1.md`、`PROGRESS.md` |
+| lxui 阶段 3 交互骨架：`event.lx` 事件模型与 `InputState`（指针/按键/hover 链/focus/click 计数）、`response.lx` cpui `Response` 18 结果方法、`dispatch.lx` 命中测试与帧内派发（`on_*` 回调、稳定帧重建 P13）；示例与回归同步 | wangmingfa | feat/lxui-interaction | 12-18 | `packages/lxui/event.lx`、`packages/lxui/response.lx`、`packages/lxui/dispatch.lx`、`packages/lxui/widget.lx`、`packages/lxui/lib.lx`、`packages/lxui/examples/framework_demo/`、`crates/lx/tests/lxui.rs`、`docs/design/流星语言lxui设计-v1.md`、`PROGRESS.md` |
 
 
 

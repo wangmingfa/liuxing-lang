@@ -138,6 +138,14 @@ fn framework_demo_layouts_and_prints_expected_rects() {
             "breaks=48,52,18,100",
             "baseline=20,0,5",
             "wrap_leaf=80,50",
+            "ihit=1 ihover=1,1",
+            "iclick=1,1,1,1,1",
+            "idbl=1,2",
+            "isec=1,1",
+            "iwheel=1",
+            "ikey=1,1,1",
+            "itab=1,true iresp=1,1,1,1",
+            "istable=2,2,1",
         ],
         "stdout 不符合预期\nstderr:\n{stderr}"
     );

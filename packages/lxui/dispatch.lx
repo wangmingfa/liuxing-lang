@@ -1,0 +1,439 @@
+// 命中测试与帧内事件派发（对齐 cpui `context.rs` 的输入跟踪；派发模型见设计稿 §5.4 / §5.5）。
+// 一帧的入口是 `dispatch`：先按布局树摄入事件更新 `InputState`，再做命中与焦点转移，
+// 最后与 `Widget` 值树按先序对位走一遍，逐节点生成 `Response` 并触发 `on_*` 回调。
+// 回调 move 出即调、不回填：值树帧末重建，每帧每个回调至多触发一次（§5.4 一次性动作）。
+
+use @event::copy_opt
+use @event::Event
+use @event::InputState
+use @event::MouseButton
+use @event::call
+use @event::take
+use @geom::Point
+use @geom::Rect
+use @layout::LayoutTree
+use @layout::layout_widget
+use @response::Response
+use @widget::Widget
+
+/// 稳定帧重建上限（P13 拍板 A：派发后状态变了就重跑 build，直到无触发或到上限）。
+pub const MAX_STABLE_PASSES: i32 = 8
+
+/// 节点父链哨兵（`LayoutTree` 用 `0xFFFFFFFF` 表示无父）。
+const NO_PARENT: u32 = 4294967295u32
+
+fn opt_eq(a: &Option<u64>, b: u64): bool {
+    return match a {
+        Option::Some(v) => v == b,
+        Option::None => false,
+    }
+}
+
+fn chain_has(chain: &Vec<u64>, id: u64): bool {
+    let n = chain.len()
+    let mut k: usize = 0
+    while k < n {
+        if chain[k] == id {
+            return true
+        }
+        k = k + 1
+    }
+    return false
+}
+
+impl LayoutTree {
+    /// 命中测试：返回包含点 `(x, y)` 的最上层节点索引（兄弟靠后者在上，最深者胜出）。
+    /// 浮层/角标按值树顺序排在流内内容之后，自然盖在上层；裁剪区（滚动视口）暂不参与命中。
+    fn hit_test(&self, x: f32, y: f32): Option<u32> {
+        if self.nodes.len() == 0 {
+            return Option::None
+        }
+        return self.hit_at(0u32, x, y)
+    }
+
+    fn hit_at(&self, idx: u32, x: f32, y: f32): Option<u32> {
+        let node = &self.nodes[idx as usize]
+        let p = Point::new(x, y)
+        if !node.rect.contains(&p) {
+            return Option::None
+        }
+        // 后画的子节点在上：倒序下钻，第一个命中即最深最上层。
+        let n = node.children.len()
+        let mut k: usize = n
+        while k > 0 {
+            k = k - 1
+            let c = node.children[k]
+            let h = self.hit_at(c, x, y)
+            if h.is_some() {
+                return h
+            }
+        }
+        return Option::Some(idx)
+    }
+
+    /// 命中链：自命中节点沿 `parent` 到根，供 `hovered`/焦点回退/滚轮冒泡使用。
+    fn hover_chain(&self, hit: u32): Vec<u64> {
+        let mut out: Vec<u64> = Vec::new()
+        let mut cur: u32 = hit
+        let mut guard: i32 = 0
+        while guard < 4096 {
+            out.push(self.nodes[cur as usize].id.raw)
+            let p = self.nodes[cur as usize].parent
+            if p == NO_PARENT {
+                return out
+            }
+            cur = p
+            guard = guard + 1
+        }
+        return out
+    }
+}
+
+fn hit_id(tree: &LayoutTree, x: f32, y: f32): Option<u64> {
+    let hit = tree.hit_test(x, y)
+    return match hit {
+        Option::Some(i) => Option::Some(tree.nodes[i as usize].id.raw),
+        Option::None => Option::None,
+    }
+}
+
+fn same_opt(a: &Option<u64>, b: &Option<u64>): bool {
+    return match a {
+        Option::Some(v) => match b {
+            Option::Some(w) => v == w,
+            Option::None => false,
+        },
+        Option::None => false,
+    }
+}
+
+/// 按事件序列更新输入状态（指针、按键、按压目标、点击计数）。需要已求解的布局树做命中。
+pub fn process_events(state: &mut InputState, tree: &LayoutTree, events: &Vec<Event>) {
+    let n = events.len()
+    let mut k: usize = 0
+    while k < n {
+        let ev = &events[k]
+        state.apply_event(ev)
+        let px = state.px
+        let py = state.py
+        match ev {
+            Event::Press { button, x, y, time } => {
+                let hit = hit_id(tree, px, py)
+                match button {
+                    MouseButton::Left => {
+                        if state.press.is_none() {
+                            state.press_started_id = copy_opt(&hit)
+                            state.press = hit
+                        }
+                    }
+                    MouseButton::Right => {
+                        if state.press_secondary.is_none() {
+                            state.press_secondary = hit
+                        }
+                    }
+                    MouseButton::Middle => {
+                        if state.press_middle.is_none() {
+                            state.press_middle = hit
+                        }
+                    }
+                }
+            }
+            Event::Release { button, x, y, time } => {
+                let hit = hit_id(tree, px, py)
+                match button {
+                    MouseButton::Left => {
+                        state.released_id = copy_opt(&state.press)
+                        if same_opt(&state.press, &hit) {
+                            state.clicked = true
+                            state.register_click(&state.press)
+                        } else {
+                            state.clicks = 0
+                            state.click_id = Option::None
+                        }
+                        state.press = Option::None
+                    }
+                    MouseButton::Right => {
+                        if same_opt(&state.press_secondary, &hit) {
+                            state.sec_target = copy_opt(&state.press_secondary)
+                        }
+                        state.press_secondary = Option::None
+                    }
+                    MouseButton::Middle => {
+                        if same_opt(&state.press_middle, &hit) {
+                            state.mid_target = copy_opt(&state.press_middle)
+                        }
+                        state.press_middle = Option::None
+                    }
+                }
+            }
+            _ => {}
+        }
+        k = k + 1
+    }
+}
+
+/// 重算命中链（指针位置变化后调用）。
+pub fn update_hover(state: &mut InputState, tree: &LayoutTree) {
+    let hit = tree.hit_test(state.px, state.py)
+    match hit {
+        Option::Some(i) => {
+            state.hover = tree.hover_chain(i)
+        }
+        Option::None => {
+            state.hover = Vec::new()
+        }
+    }
+}
+
+/// 只读收集可聚焦与带滚轮回调的节点（先序），供 Tab 循环、点击取焦与滚轮冒泡。
+fn collect_marks(w: &Widget, tree: &LayoutTree, cursor: &mut u32, focusables: &mut Vec<u64>, holders: &mut Vec<u64>) {
+    let i = *cursor
+    *cursor = i + 1u32
+    if i < tree.nodes.len() as u32 {
+        let id = tree.nodes[i as usize].id.raw
+        if w.focusable {
+            focusables.push(id)
+        }
+        if w.on_wheel.is_some() {
+            holders.push(id)
+        }
+    }
+    let n = w.children.len()
+    let mut k: usize = 0
+    while k < n {
+        collect_marks(&w.children[k], tree, cursor, focusables, holders)
+        k = k + 1
+    }
+}
+
+/// 焦点沿命中链回退：从最上层往下找第一个可聚焦节点。
+fn focus_from_chain(chain: &Vec<u64>, order: &Vec<u64>): Option<u64> {
+    let n = chain.len()
+    let mut k: usize = 0
+    while k < n {
+        if chain_has(order, chain[k]) {
+            return Option::Some(chain[k])
+        }
+        k = k + 1
+    }
+    return Option::None
+}
+
+/// 滚轮目标：命中链里最靠上且挂了 `on_wheel` 的节点（向上冒泡，只派发一次）。
+fn wheel_target(state: &InputState, holders: &Vec<u64>): Option<u64> {
+    if !state.wheel {
+        return Option::None
+    }
+    let n = state.hover.len()
+    let mut k: usize = 0
+    while k < n {
+        if chain_has(holders, state.hover[k]) {
+            return Option::Some(state.hover[k])
+        }
+        k = k + 1
+    }
+    return Option::None
+}
+
+/// Tab / Backtab 在焦点序列里循环（序列来自上一帧；空序列不动焦点）。
+pub fn cycle_focus(state: &mut InputState, back: bool) {
+    let n = state.focus_order.len()
+    if n == 0 {
+        return
+    }
+    let mut at: i64 = -1i64
+    let mut k: usize = 0
+    while k < n {
+        match &state.focus {
+            Option::Some(v) => {
+                if state.focus_order[k] == v {
+                    at = k as i64
+                }
+            }
+            Option::None => {}
+        }
+        k = k + 1
+    }
+    let mut step: i64 = -1i64
+    if back == false {
+        step = 1i64
+    }
+    let mut next: i64 = step
+    if at >= 0i64 {
+        next = at + step
+    }
+    let nn = n as i64
+    next = (next % nn + nn) % nn
+    state.focus = Option::Some(state.focus_order[next as usize])
+}
+
+fn entered(state: &InputState): bool {
+    return match &state.last_key {
+        Option::Some(k) => state.key_down && k.is_enter(),
+        Option::None => false,
+    }
+}
+
+fn response_for(state: &InputState, id: u64, rect: Rect, focusable: bool, wheel_on: bool): Response {
+    let mut r = Response::empty(id)
+    r.last_rect = rect
+    r.hov = chain_has(&state.hover, id)
+    r.prs = opt_eq(&state.press, id) && state.button_down(&MouseButton::Left)
+    r.prs_start = state.pressed_left && opt_eq(&state.press_started_id, id)
+    r.clk = state.clicked && opt_eq(&state.click_id, id)
+    r.clks = state.clicks
+    r.sec = opt_eq(&state.sec_target, id)
+    r.mid = opt_eq(&state.mid_target, id)
+    r.foc = opt_eq(&state.focus, id)
+    r.lost = opt_eq(&state.prev_focus, id) && !opt_eq(&state.focus, id)
+    r.rel = state.released_left && opt_eq(&state.released_id, id)
+    if r.foc && focusable {
+        r.ring = 1.0f32
+    }
+    let typed = state.last_char.is_some() || state.key_down || wheel_on || state.pasted
+    if r.foc && typed {
+        r.chg = true
+    }
+    if r.foc && entered(state) {
+        r.sub = true
+    }
+    if r.foc && state.pasted {
+        r.pst = true
+    }
+    return r
+}
+
+/// 一帧完整派发：返回逐节点 `Response`（先序，与布局树同序），并触发命中的 `on_*` 回调。
+/// 流程：`begin_frame` → `process_events` → `update_hover` → 焦点转移 → 先序对位派发。
+/// 返回后 `state.fired` 标记本帧是否有回调触发（P13 稳定帧重建的重跑信号）。
+pub fn dispatch(state: &mut InputState, root: &mut Widget, tree: &LayoutTree, events: &Vec<Event>): Vec<Response> {
+    state.begin_frame()
+    process_events(&mut * state, tree, events)
+    update_hover(&mut * state, tree)
+
+    let mut focusables: Vec<u64> = Vec::new()
+    let mut holders: Vec<u64> = Vec::new()
+    let mut mark_cursor: u32 = 0u32
+    collect_marks(& * root, tree, &mut mark_cursor, &mut focusables, &mut holders)
+
+    // 焦点转移：点击落在可聚焦节点（或其可聚焦祖先）上则取焦，点空处移焦；Tab 沿上一帧序列循环。
+    if state.clicked {
+        state.focus = focus_from_chain(&state.hover, &focusables)
+    }
+    match &state.last_key {
+        Option::Some(k) => {
+            if k.is_tab() {
+                cycle_focus(&mut * state, k.is_backtab())
+            }
+        }
+        Option::None => {}
+    }
+    // Enter 在焦点节点上等效一次点击（对齐 cpui `Response::clicked` 的键盘口径）。
+    if entered(& * state) {
+        match &state.focus {
+            Option::Some(v) => {
+                state.click_id = Option::Some(v)
+                state.clicked = true
+            }
+            Option::None => {}
+        }
+    }
+    state.focus_gained = match &state.focus {
+        Option::Some(v) => match &state.prev_focus {
+            Option::Some(old) => old != v,
+            Option::None => true,
+        },
+        Option::None => false,
+    }
+    let wt = wheel_target(& * state, &holders)
+
+    let mut out: Vec<Response> = Vec::new()
+    let mut cursor: u32 = 0u32
+    let mut fired = false
+    walk_dispatch(&mut * state, &mut * root, tree, &mut cursor, &mut out, &mut fired, wt)
+    state.focus_order = focusables
+    state.fired = fired
+    return out
+}
+
+fn fire(slot: &mut Option<fn()>, on: bool, fired: &mut bool) {
+    if !on {
+        return
+    }
+    if slot.is_some() {
+        *fired = true
+    }
+    call(take(slot))
+}
+
+fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, cursor: &mut u32, out: &mut Vec<Response>, fired: &mut bool, wt: Option<u64>) {
+    let i = *cursor
+    *cursor = i + 1u32
+    let id = tree.nodes[i as usize].id.raw
+    let rect = tree.nodes[i as usize].rect
+    let focusable = w.focusable
+    let closable = w.closable
+    let wheel_on = opt_eq(&wt, id)
+
+    let mut r = response_for(& * state, id, rect, focusable, wheel_on)
+    if closable && r.clk {
+        r.cls = true
+    }
+
+    fire(&mut w.on_click, r.clk, &mut * fired)
+    fire(&mut w.on_dblclick, r.double_clicked(), &mut * fired)
+    fire(&mut w.on_secondary_click, r.sec, &mut * fired)
+    fire(&mut w.on_middle_click, r.mid, &mut * fired)
+    fire(&mut w.on_press, r.prs_start, &mut * fired)
+    fire(&mut w.on_release, r.rel, &mut * fired)
+    fire(&mut w.on_hover, r.hov && !chain_has(&state.prev_hover, id), &mut * fired)
+    fire(&mut w.on_leave, !r.hov && chain_has(&state.prev_hover, id), &mut * fired)
+    fire(&mut w.on_focus, r.foc && state.focus_gained, &mut * fired)
+    fire(&mut w.on_blur, r.lost, &mut * fired)
+    fire(&mut w.on_wheel, wheel_on, &mut * fired)
+    fire(&mut w.on_key, r.foc && state.key_down, &mut * fired)
+    fire(&mut w.on_char, r.foc && state.last_char.is_some(), &mut * fired)
+    fire(&mut w.on_submit, r.sub, &mut * fired)
+    fire(&mut w.on_paste, r.pst, &mut * fired)
+    fire(&mut w.on_close, r.cls, &mut * fired)
+
+    let n = w.children.len()
+    let mut k: usize = 0
+    while k < n {
+        walk_dispatch(&mut * state, &mut w.children[k], tree, &mut * cursor, &mut * out, &mut * fired, wt)
+        k = k + 1
+    }
+    out.push(r)
+}
+
+/// 稳定帧（P13 拍板 A）：build → layout → dispatch；若本帧有回调触发（`state.fired`），
+/// 重跑 build + layout + dispatch（空事件）直到无触发或达到 `MAX_STABLE_PASSES`。
+/// 返回最后一帧响应；实际轮数写在 `state.passes`。`build` 是每帧重建值树的闭包（`fn mut`）。
+pub fn run_stable(mut build: fn mut(): Widget, state: &mut InputState, width: f32, height: f32, events: &Vec<Event>): Vec<Response> {
+    let mut root = build()
+    let mut tree = layout_widget(&root, width, height)
+    let mut out = dispatch(&mut * state, &mut root, &tree, events)
+    let mut pass = 1
+    let empty: Vec<Event> = Vec::new()
+    while state.fired && pass < MAX_STABLE_PASSES {
+        root = build()
+        tree = layout_widget(&root, width, height)
+        out = dispatch(&mut * state, &mut root, &tree, &empty)
+        pass = pass + 1
+    }
+    state.passes = pass
+    return out
+}
+
+/// 在响应序列里按节点 id 查询（先序收集后宿主常按 `Id` 取用）。
+pub fn find_response(responses: &Vec<Response>, id: u64): Option<Response> {
+    let n = responses.len()
+    let mut k: usize = 0
+    while k < n {
+        if responses[k].id_raw == id {
+            return Option::Some(responses[k])
+        }
+        k = k + 1
+    }
+    return Option::None
+}

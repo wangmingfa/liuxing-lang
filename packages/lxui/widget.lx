@@ -1,5 +1,7 @@
 // 值树节点（对齐 cpui `element.rs` 的 `Content` 与框架的 `Widget` 组合）：
-// 帧由 `Vec<Widget>` 描述，节点持有样式、内容与子节点，不依赖回调闭包。
+// 帧由 `Vec<Widget>` 描述，节点持有样式、内容与子节点。
+// 交互骨架（阶段 3 第三批）：节点可挂 `on_*` 一次性回调与 `focusable`/`closable` 标记；
+// 回调按值 move 出即调（见 `event.lx` 的 `take`/`call`），值树每帧重建，天然符合即时模式（设计稿 §5.4）。
 
 use @color::Color
 use @style::PairLayout
@@ -78,6 +80,42 @@ pub struct Widget {
     pub pans: bool,
     /// 空间不足时允许比内容窄。
     pub yields: bool,
+    /// 可聚焦标记（点击/Tab 进入焦点序列，对齐 cpui `focusable`）。
+    pub focusable: bool,
+    /// 可关闭标记（`closed()` / `on_close` 生效，告警、徽标类控件）。
+    pub closable: bool,
+    /// 主键点击完成。
+    pub on_click: Option<fn()>,
+    /// 右键点击完成。
+    pub on_secondary_click: Option<fn()>,
+    /// 中键点击完成。
+    pub on_middle_click: Option<fn()>,
+    /// 双击（连击达到 2 次且本帧点击）。
+    pub on_dblclick: Option<fn()>,
+    /// 主键在本控件上开始按下。
+    pub on_press: Option<fn()>,
+    /// 本控件上的按压结束（抬起或取消）。
+    pub on_release: Option<fn()>,
+    /// 指针进入本控件（首次进入命中链）。
+    pub on_hover: Option<fn()>,
+    /// 指针离开本控件（上一帧在命中链、本帧不在）。
+    pub on_leave: Option<fn()>,
+    /// 获得键盘焦点。
+    pub on_focus: Option<fn()>,
+    /// 失去键盘焦点（对齐 HTML `on_blur` ← cpui `lost_focus`）。
+    pub on_blur: Option<fn()>,
+    /// 滚轮命中（沿祖先链冒泡到第一个有回调的节点）。
+    pub on_wheel: Option<fn()>,
+    /// 键盘按下且焦点在本控件。
+    pub on_key: Option<fn()>,
+    /// 收到字符且焦点在本控件。
+    pub on_char: Option<fn()>,
+    /// 焦点在本控件时按下 Enter（提交）。
+    pub on_submit: Option<fn()>,
+    /// 焦点在本控件时收到粘贴。
+    pub on_paste: Option<fn()>,
+    /// 可关闭控件的关闭按钮被点击。
+    pub on_close: Option<fn()>,
 }
 
 impl Widget {
@@ -101,6 +139,24 @@ impl Widget {
             both_axes: false,
             pans: false,
             yields: false,
+            focusable: false,
+            closable: false,
+            on_click: Option::None,
+            on_secondary_click: Option::None,
+            on_middle_click: Option::None,
+            on_dblclick: Option::None,
+            on_press: Option::None,
+            on_release: Option::None,
+            on_hover: Option::None,
+            on_leave: Option::None,
+            on_focus: Option::None,
+            on_blur: Option::None,
+            on_wheel: Option::None,
+            on_key: Option::None,
+            on_char: Option::None,
+            on_submit: Option::None,
+            on_paste: Option::None,
+            on_close: Option::None,
         }
     }
 
@@ -283,6 +339,116 @@ impl Widget {
     fn yields(self): Widget {
         let mut w = self
         w.yields = true
+        return w
+    }
+
+    /// 标记可聚焦（点击或 Tab 进入焦点序列）。
+    fn focusable(self, on: bool): Widget {
+        let mut w = self
+        w.focusable = on
+        return w
+    }
+
+    /// 标记可关闭（关闭按钮点击触发 `on_close` / `closed()`）。
+    fn closable(self, on: bool): Widget {
+        let mut w = self
+        w.closable = on
+        return w
+    }
+
+    fn on_click(self, f: fn()): Widget {
+        let mut w = self
+        w.on_click = Option::Some(f)
+        return w
+    }
+
+    fn on_secondary_click(self, f: fn()): Widget {
+        let mut w = self
+        w.on_secondary_click = Option::Some(f)
+        return w
+    }
+
+    fn on_middle_click(self, f: fn()): Widget {
+        let mut w = self
+        w.on_middle_click = Option::Some(f)
+        return w
+    }
+
+    fn on_dblclick(self, f: fn()): Widget {
+        let mut w = self
+        w.on_dblclick = Option::Some(f)
+        return w
+    }
+
+    fn on_press(self, f: fn()): Widget {
+        let mut w = self
+        w.on_press = Option::Some(f)
+        return w
+    }
+
+    fn on_release(self, f: fn()): Widget {
+        let mut w = self
+        w.on_release = Option::Some(f)
+        return w
+    }
+
+    fn on_hover(self, f: fn()): Widget {
+        let mut w = self
+        w.on_hover = Option::Some(f)
+        return w
+    }
+
+    fn on_leave(self, f: fn()): Widget {
+        let mut w = self
+        w.on_leave = Option::Some(f)
+        return w
+    }
+
+    fn on_focus(self, f: fn()): Widget {
+        let mut w = self
+        w.on_focus = Option::Some(f)
+        return w
+    }
+
+    fn on_blur(self, f: fn()): Widget {
+        let mut w = self
+        w.on_blur = Option::Some(f)
+        return w
+    }
+
+    fn on_wheel(self, f: fn()): Widget {
+        let mut w = self
+        w.on_wheel = Option::Some(f)
+        return w
+    }
+
+    fn on_key(self, f: fn()): Widget {
+        let mut w = self
+        w.on_key = Option::Some(f)
+        return w
+    }
+
+    fn on_char(self, f: fn()): Widget {
+        let mut w = self
+        w.on_char = Option::Some(f)
+        return w
+    }
+
+    fn on_submit(self, f: fn()): Widget {
+        let mut w = self
+        w.on_submit = Option::Some(f)
+        return w
+    }
+
+    fn on_paste(self, f: fn()): Widget {
+        let mut w = self
+        w.on_paste = Option::Some(f)
+        return w
+    }
+
+    fn on_close(self, f: fn()): Widget {
+        let mut w = self
+        w.on_close = Option::Some(f)
         return w
     }
 

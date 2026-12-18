@@ -1,0 +1,394 @@
+// 输入事件模型与跨帧输入状态（对齐 cpui `input.rs` 的按键/鼠标枚举与 `context.rs` 的输入跟踪）。
+// 平台层（阶段 0/6）负责把系统事件翻成 `Event` 序列；本模块纯 lx，可在测试里直接注入合成事件。
+
+use @geom::Point
+
+/// 鼠标按键（对齐 cpui `MouseButton`）。
+pub copy enum MouseButton {
+    Left,
+    Right,
+    Middle,
+}
+
+impl MouseButton {
+    /// 按键位图下标（`InputState.buttons` 用）。
+    fn bit(&self): i32 {
+        return match self {
+            MouseButton::Left => 1,
+            MouseButton::Right => 2,
+            MouseButton::Middle => 4,
+        }
+    }
+}
+
+/// 具名按键（对齐 cpui `Key` 的交互子集；字符键走 `Key::Ch`，其余特殊键按 widget 需要再补）。
+pub copy enum Key {
+    Enter,
+    Escape,
+    Tab,
+    Backtab,
+    Space,
+    Backspace,
+    Delete,
+    Left,
+    Right,
+    Up,
+    Down,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    /// 可打印字符键。
+    Ch { c: char },
+}
+
+/// 一条输入事件。`time` 为秒（来自平台时钟），只用于双击窗口判定；测试可注入任一时序。
+pub enum Event {
+    Move { x: f32, y: f32, time: f64 },
+    Press { button: MouseButton, x: f32, y: f32, time: f64 },
+    Release { button: MouseButton, x: f32, y: f32, time: f64 },
+    Wheel { dx: f32, dy: f32 },
+    KeyDown { key: Key },
+    KeyUp { key: Key },
+    Char { c: char },
+    /// 系统粘贴（内容流由平台层送入编辑控件，这里只标记边沿）。
+    Paste,
+}
+
+impl Event {
+    /// 事件携带的指针位置（无位置的事件返回当前值哨兵 `None`）。
+    fn position(&self): Option<Point> {
+        return match self {
+            Event::Move { x, y, time } => Option::Some(Point::new(x, y)),
+            Event::Press { button, x, y, time } => Option::Some(Point::new(x, y)),
+            Event::Release { button, x, y, time } => Option::Some(Point::new(x, y)),
+            _ => Option::None,
+        }
+    }
+}
+
+/// 双击时间窗口（秒），对齐 cpui 默认 0.3s。
+pub const DOUBLE_CLICK_GAP: f64 = 0.3
+
+/// 跨帧输入状态：指针、按键、命中链、焦点与点击计数。
+/// 每帧开头由 `dispatch` 调 `begin_frame` 清掉「本帧边沿」，跨帧字段（按键按住、焦点、hover 链）保留。
+pub struct InputState {
+    /// 最近指针位置。
+    pub px: f32,
+    pub py: f32,
+    /// 按住按键位图（bit0 左 / bit1 右 / bit2 中）。
+    pub buttons: i32,
+    /// 本帧指针移动过。
+    pub moved: bool,
+
+    /// 命中链（自顶向下，含祖先节点 id）；空表示指针不在任何节点上。
+    pub hover: Vec<u64>,
+    /// 上一帧命中链（`on_hover` 进入沿判定用）。
+    pub prev_hover: Vec<u64>,
+
+    /// 当前键盘焦点节点。
+    pub focus: Option<u64>,
+    /// 上一帧焦点（`lost_focus` 判定用）。
+    pub prev_focus: Option<u64>,
+    /// 本帧焦点刚建立（`on_focus` 触发沿）。
+    pub focus_gained: bool,
+
+    /// 各键按下时的目标节点（按住期间不变，抬起/点击沿它算）。
+    pub press: Option<u64>,
+    pub press_secondary: Option<u64>,
+    pub press_middle: Option<u64>,
+
+    /// 本帧边沿：按下 / 抬起 / 完成点击（主键）。
+    pub pressed_left: bool,
+    pub released_left: bool,
+    pub pressed_right: bool,
+    pub released_right: bool,
+    pub pressed_mid: bool,
+    pub released_mid: bool,
+    /// 主键点击在本帧完成（按下与抬起同帧也算）。
+    pub clicked: bool,
+    /// 本帧主键开始按下的目标节点（`press_started()` 判定；同帧按下又抬起时 `press` 已清空，单独留档）。
+    pub press_started_id: Option<u64>,
+    /// 本帧主键按压结束的目标节点（`released()` 判定；抬起后 `press` 已清空，单独留档）。
+    pub released_id: Option<u64>,
+    /// 本帧右键/中键点击完成的目标节点（抬起且与按下同目标才算）。
+    pub sec_target: Option<u64>,
+    pub mid_target: Option<u64>,
+    /// 本帧是否触发过任何 `on_*` 回调（稳定帧重建 P13 的重跑信号）。
+    pub fired: bool,
+    /// 最近一帧的 build 轮数（`run_stable` 写入；无重建时为 1）。
+    pub passes: i32,
+
+    /// 连续点击计数（同一目标且窗口内累加，对齐 cpui `Response::clicks`）。
+    pub clicks: u32,
+    pub click_id: Option<u64>,
+    pub click_time: f64,
+
+    /// 本帧滚轮增量与是否滚动。
+    pub wheel_x: f32,
+    pub wheel_y: f32,
+    pub wheel: bool,
+    /// 本帧最后收到的字符 / 按键 / 粘贴边沿。
+    pub last_char: Option<char>,
+    pub last_key: Option<Key>,
+    pub key_down: bool,
+    pub key_up: bool,
+    pub pasted: bool,
+
+    /// 最近事件时间（秒）。
+    pub time: f64,
+    /// 本帧焦点候选序列（dispatch 按先序重建，Tab 循环用）。
+    pub focus_order: Vec<u64>,
+}
+
+impl InputState {
+    /// 初始状态：指针在原点、无按键、无焦点。
+    fn new(): InputState {
+        return InputState {
+            px: 0.0f32,
+            py: 0.0f32,
+            buttons: 0,
+            moved: false,
+            hover: Vec::new(),
+            prev_hover: Vec::new(),
+            focus: Option::None,
+            prev_focus: Option::None,
+            focus_gained: false,
+            press: Option::None,
+            press_secondary: Option::None,
+            press_middle: Option::None,
+            pressed_left: false,
+            released_left: false,
+            pressed_right: false,
+            released_right: false,
+            pressed_mid: false,
+            released_mid: false,
+            clicked: false,
+            press_started_id: Option::None,
+            released_id: Option::None,
+            sec_target: Option::None,
+            mid_target: Option::None,
+            fired: false,
+            passes: 1,
+            clicks: 0,
+            click_id: Option::None,
+            click_time: 0.0,
+            wheel_x: 0.0f32,
+            wheel_y: 0.0f32,
+            wheel: false,
+            last_char: Option::None,
+            last_key: Option::None,
+            key_down: false,
+            key_up: false,
+            pasted: false,
+            time: 0.0,
+            focus_order: Vec::new(),
+        }
+    }
+
+    /// 某键是否按住。
+    fn button_down(&self, b: &MouseButton): bool {
+        return (self.buttons & b.bit()) != 0
+    }
+
+    /// 命中链是否包含节点 `id`（容器随子节点一起 hover，对齐 cpui `hovered`）。
+    fn is_hovered(&self, id: u64): bool {
+        let n = self.hover.len()
+        let mut k: usize = 0
+        while k < n {
+            if self.hover[k] == id {
+                return true
+            }
+            k = k + 1
+        }
+        return false
+    }
+
+    /// 指针正压在节点 `id` 上（命中链顶）。
+    fn is_pointer_over(&self, id: u64): bool {
+        return self.hover.len() > 0 && self.hover[0] == id
+    }
+
+    /// 帧首清空边沿字段（按住状态与 hover/focus 保留）。
+    fn begin_frame(&mut self) {
+        self.moved = false
+        self.pressed_left = false
+        self.released_left = false
+        self.pressed_right = false
+        self.released_right = false
+        self.pressed_mid = false
+        self.released_mid = false
+        self.clicked = false
+        self.press_started_id = Option::None
+        self.released_id = Option::None
+        self.sec_target = Option::None
+        self.mid_target = Option::None
+        self.fired = false
+        self.wheel_x = 0.0f32
+        self.wheel_y = 0.0f32
+        self.wheel = false
+        self.last_char = Option::None
+        self.last_key = Option::None
+        self.key_down = false
+        self.key_up = false
+        self.pasted = false
+        self.focus_gained = false
+        self.prev_hover = copy_ids(&self.hover)
+        self.prev_focus = copy_opt(&self.focus)
+    }
+
+    /// 摄入一条事件的几何无关部分（指针位置、按键位图、点击计数、滚轮/键盘边沿）。
+    /// 命中目标（`press`）需要布局树，由 `dispatch` 在调用本方法后补齐。
+    fn apply_event(&mut self, ev: &Event) {
+        match ev {
+            Event::Move { x, y, time } => {
+                self.px = x
+                self.py = y
+                self.time = time
+                self.moved = true
+            }
+            Event::Press { button, x, y, time } => {
+                self.px = x
+                self.py = y
+                self.time = time
+                self.buttons = self.buttons | button.bit()
+                match button {
+                    MouseButton::Left => {
+                        self.pressed_left = true
+                    }
+                    MouseButton::Right => {
+                        self.pressed_right = true
+                    }
+                    MouseButton::Middle => {
+                        self.pressed_mid = true
+                    }
+                }
+            }
+            Event::Release { button, x, y, time } => {
+                self.px = x
+                self.py = y
+                self.time = time
+                self.buttons = self.buttons & (!button.bit())
+                match button {
+                    MouseButton::Left => {
+                        self.released_left = true
+                    }
+                    MouseButton::Right => {
+                        self.released_right = true
+                    }
+                    MouseButton::Middle => {
+                        self.released_mid = true
+                    }
+                }
+            }
+            Event::Wheel { dx, dy } => {
+                self.wheel_x = self.wheel_x + dx
+                self.wheel_y = self.wheel_y + dy
+                self.wheel = true
+            }
+            Event::KeyDown { key } => {
+                self.last_key = Option::Some(key)
+                self.key_down = true
+            }
+            Event::KeyUp { key } => {
+                self.last_key = Option::Some(key)
+                self.key_up = true
+            }
+            Event::Char { c } => {
+                self.last_char = Option::Some(c)
+            }
+            Event::Paste => {
+                self.pasted = true
+            }
+        }
+    }
+
+    /// 主键点击完成时更新连击计数（同目标且窗口内累加，否则重置为 1）。
+    fn register_click(&mut self, id: &Option<u64>) {
+        let same = match id {
+            Option::Some(v) => match &self.click_id {
+                Option::Some(old) => old == v,
+                Option::None => false,
+            },
+            Option::None => false,
+        }
+        if same && self.time - self.click_time <= DOUBLE_CLICK_GAP {
+            self.clicks = self.clicks + 1
+        } else {
+            self.clicks = 1
+        }
+        self.click_id = copy_opt(id)
+        self.click_time = self.time
+    }
+}
+
+/// 复制一个 `Option<u64>`（lx 里 `Option<T>` 不按 Copy 处理，跨字段赋值要显式拷）。
+pub fn copy_opt(o: &Option<u64>): Option<u64> {
+    return match o {
+        Option::Some(v) => Option::Some(v),
+        Option::None => Option::None,
+    }
+}
+
+/// 复制一份 id 序列（lx 没有 `Vec::dup`，hover 链快照手写循环）。
+pub fn copy_ids(src: &Vec<u64>): Vec<u64> {
+    let mut out: Vec<u64> = Vec::new()
+    let n = src.len()
+    let mut k: usize = 0
+    while k < n {
+        out.push(src[k])
+        k = k + 1
+    }
+    return out
+}
+
+/// 从 `Option` 槽里取走值并留下 `None`（lx 没有 `Option::take`，回调派发要它把闭包搬出来调一次）。
+pub fn take<T>(slot: &mut Option<T>): Option<T> {
+    let old = *slot
+    *slot = Option::None
+    return old
+}
+
+/// 调用一个可空回调（空则什么都不做）。回调按值 move 出后只能调一次，帧末值树重建——对齐
+/// 设计稿 §5.4「一次性动作；闭包每帧重建」。
+pub fn call(f: Option<fn()>) {
+    match f {
+        Option::Some(g) => { g() }
+        Option::None => {}
+    }
+}
+
+impl Key {
+    /// 是否为 Tab / Backtab 导航键。
+    fn is_tab(&self): bool {
+        return match self {
+            Key::Tab => true,
+            Key::Backtab => true,
+            _ => false,
+        }
+    }
+
+    /// 是否向后导航（Backtab）。
+    fn is_backtab(&self): bool {
+        return match self {
+            Key::Backtab => true,
+            _ => false,
+        }
+    }
+
+    /// 是否为 Enter（提交沿）。
+    fn is_enter(&self): bool {
+        return match self {
+            Key::Enter => true,
+            _ => false,
+        }
+    }
+
+    /// 是否为 Escape（取消沿）。
+    fn is_escape(&self): bool {
+        return match self {
+            Key::Escape => true,
+            _ => false,
+        }
+    }
+}
