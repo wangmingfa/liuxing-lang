@@ -39,3 +39,13 @@ fn task_and_join_handle_type_annotations() {
     assert_eq!(stdout, "0\n42\n20\n", "stderr:\n{stderr}");
     assert_eq!(code, Some(0), "stderr:\n{stderr}");
 }
+
+#[test]
+fn suspending_async_return_and_try_early_exit() {
+    let (code, stdout, stderr) = run_case("async_early_exit.lx");
+    assert_eq!(
+        stdout, "13\nzero\nneg\ndefer\nerrdefer\ndrop\nboom\nu-defer\nn-defer\nnested\n",
+        "stderr:\n{stderr}"
+    );
+    assert_eq!(code, Some(0), "stderr:\n{stderr}");
+}

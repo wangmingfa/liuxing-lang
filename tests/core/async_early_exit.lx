@@ -1,0 +1,93 @@
+// 演示真挂起 async fn / 异步方法里的 `return` 与 `?` 早退：
+// 写回逻辑返回值并执行 defer / errdefer / 局部量析构后以 Ready 退出。
+// 运行：lx run examples/async/async_early_exit.lx
+// 预期输出：13 / zero / neg / defer / errdefer / drop / boom / u-defer / n-defer / nested
+
+async fn parse(x: i32): Result<i32, str> {
+    if x < 0 {
+        return Result::Err("neg")
+    }
+    yield_now().await
+    if x == 0 {
+        return Result::Err("zero")
+    }
+    Result::Ok(x * 2)
+}
+
+struct Acc { base: i32 }
+impl Acc {
+    async fn add(&self, x: i32): Result<i32, str> {
+        let r = parse(x).await
+        let v = r?
+        yield_now().await
+        Result::Ok(self.base + v)
+    }
+}
+
+struct Buf { tag: str }
+impl Buf {
+    fn drop() {
+        println("drop")
+    }
+}
+
+async fn cleanup(): Result<i32, str> {
+    let b = Buf { tag: "b" }
+    defer println("defer")
+    errdefer println("errdefer")
+    yield_now().await
+    let r: Result<i32, str> = Result::Err("boom")
+    let v = r?
+    Result::Ok(v)
+}
+
+async fn nested_err(flag: bool): Result<i32, str> {
+    yield_now().await
+    if flag {
+        defer println("n-defer")
+        let r: Result<i32, str> = Result::Err("nested")
+        let v = r?
+        return Result::Ok(v)
+    }
+    Result::Ok(0)
+}
+
+async fn unit_ret(flag: bool) {
+    defer println("u-defer")
+    yield_now().await
+    if flag {
+        return
+    }
+    println("unreachable")
+}
+
+async fn main(): Result<(), str> {
+    let acc = Acc { base: 3 }
+    let a = acc.add(5).await
+    match a {
+        Result::Ok(av) => println(av),
+        Result::Err(ae) => println(ae),
+    }
+    let b = acc.add(0).await
+    match b {
+        Result::Ok(bv) => println(bv),
+        Result::Err(be) => println(be),
+    }
+    let c = acc.add(-1).await
+    match c {
+        Result::Ok(cv) => println(cv),
+        Result::Err(ce) => println(ce),
+    }
+    let w = cleanup().await
+    match w {
+        Result::Ok(wv) => println(wv),
+        Result::Err(we) => println(we),
+    }
+    unit_ret(true).await
+    let n = nested_err(true).await
+    match n {
+        Result::Ok(nv) => println(nv),
+        Result::Err(ne) => println(ne),
+    }
+    Result::Ok(())
+}

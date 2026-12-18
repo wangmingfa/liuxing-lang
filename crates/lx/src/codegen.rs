@@ -14787,6 +14787,50 @@ static void __N___clear(__N__ *m) {
         }
     }
 
+    /// 状态机（poll / 任务体）内的显式 `return` / `?` 早退：把逻辑返回值写进
+    /// poll 的 `_ret` 输出槽，清理当前所有作用域后 `return 0`（Ready 出口）。
+    /// 不能用普通函数的 C `return <值>`——poll 的 C 返回类型是 `int`（0 Ready / 1 Pending）。
+    fn sm_write_ret(&mut self, out: &mut String, ty: &CTy, value: &str) {
+        if *ty == CTy::Unit {
+            return;
+        }
+        let retc = self.c_val(ty);
+        let ind = self.indent();
+        match ty {
+            CTy::Array(..) => {
+                let _ = writeln!(out, "{ind}{{ {retc} _rv;");
+                let _ = writeln!(out, "{ind}memcpy(_rv.a, {value}, sizeof(_rv.a));");
+                let _ = writeln!(
+                    out,
+                    "{ind}if (_ret) {{ memcpy(_ret, &_rv, sizeof({retc})); }} }}"
+                );
+            }
+            _ => {
+                let _ = writeln!(out, "{ind}{{ {retc} _rv = ({value});");
+                let _ = writeln!(
+                    out,
+                    "{ind}if (_ret) {{ memcpy(_ret, &_rv, sizeof({retc})); }} }}"
+                );
+            }
+        }
+    }
+
+    fn sm_exit_cleanup(&mut self, out: &mut String, with_error: bool) {
+        self.cancel_groups_on_exit(out);
+        if with_error {
+            self.append_defers_with_error(0, out);
+        } else {
+            self.append_defers(0, out);
+        }
+        self.append_cleanups(0, out);
+        self.restore_unwind_to(0, out);
+        let ind = self.indent();
+        let _ = writeln!(out, "{ind}lx_unwind_top = _lx_usm.prev;");
+        let _ = writeln!(out, "{ind}lx_cleanup_flush(&_lx_rep);");
+        let _ = writeln!(out, "{ind}LX_RETHROW_IF_PANICKING();");
+        let _ = writeln!(out, "{ind}return 0;");
+    }
+
     fn gen_return(&mut self, e: Option<&Expr>, out: &mut String) {
         if let Some(expr) = e {
             if matches!(expr.kind, ExprKind::Match { .. }) && self.drop_ret_label.is_none() {
@@ -14843,6 +14887,24 @@ static void __N___clear(__N__ *m) {
                 return;
             }
             self.mark_moves_in_expr(expr);
+        }
+        // 状态机 poll / 任务体：写逻辑返回值到 `_ret`，清理后 Ready 返回 0
+        if self.sm.is_some() && self.drop_ret_label.is_none() {
+            let ret = self.fn_ret.clone();
+            match e {
+                Some(expr) if ret != CTy::Unit => {
+                    let (v, vt) = self.expr_expect(expr, Some(ret.clone()));
+                    let cv = self.coerce(&vt, &ret, v);
+                    self.sm_write_ret(out, &ret, &cv);
+                }
+                Some(expr) => {
+                    let (v, _) = self.expr(expr);
+                    let _ = writeln!(out, "{}(void)({});", self.indent(), v);
+                }
+                None => {}
+            }
+            self.sm_exit_cleanup(out, false);
+            return;
         }
         // §7.3：`drop()` 体内的 `return` 统一跳到出口——函数体顶层（已 hoist）
         // 的清理必须在出口执行，这里只收尾嵌套作用域（跳过形参与函数体两层）
@@ -20326,28 +20388,41 @@ static void __N___clear(__N__ *m) {
             // `?` 提前返回同样是函数出口，必须先跑已登记的 defer，再按 §4.2
             // 逆序释放已初始化的局部量（含形参），最后才把 Err 交回去
             let mut dsp = String::new();
-            self.cancel_groups_on_exit(&mut dsp);
-            // `?` 早退是错误退出路径：`errdefer` 与 `defer` 都要跑
-            //（错误路径设计稿 §5.2）
-            self.append_defers_with_error(0, &mut dsp);
-            self.append_cleanups(0, &mut dsp);
-            // `?` 提前返回同样是一次函数出口：帧链必须弹净。只跑 defer/
-            // cleanup 就跳走会把降落垫留在链上——阶段 1 起还会连带 arena
-            // 水位一起漏（每走一次早退漏一层）。
-            self.restore_unwind_to(0, &mut dsp);
-            if self.has_payload() {
-                let _ = writeln!(dsp, "{}lx_frame_retire_flush();", self.indent());
+            if self.sm.is_some() {
+                let ret_tmp = format!("_rtry{id}");
+                let ind = self.indent();
+                let _ = writeln!(dsp, "{ind}{rname} {ret_tmp} = {{ .tag = {rnone} }};");
+                self.sm_write_ret(&mut dsp, &CTy::Named(rname.clone()), &ret_tmp);
+                self.sm_exit_cleanup(&mut dsp, true);
+            } else {
+                self.cancel_groups_on_exit(&mut dsp);
+                // `?` 早退是错误退出路径：`errdefer` 与 `defer` 都要跑
+                //（错误路径设计稿 §5.2）
+                self.append_defers_with_error(0, &mut dsp);
+                self.append_cleanups(0, &mut dsp);
+                // `?` 提前返回同样是一次函数出口：帧链必须弹净。只跑 defer/
+                // cleanup 就跳走会把降落垫留在链上——阶段 1 起还会连带 arena
+                // 水位一起漏（每走一次早退漏一层）。
+                self.restore_unwind_to(0, &mut dsp);
+                if self.has_payload() {
+                    let _ = writeln!(dsp, "{}lx_frame_retire_flush();", self.indent());
+                }
             }
-            let dsp = format!("{} LX_RETHROW_IF_PANICKING();", dsp.replace('\n', " "));
+            let dsp = dsp.replace('\n', " ");
             // `()` 载荷没有数据，取占位 0，避免生成 `void` 表达式
             let val = if elem == CTy::Unit {
                 "0".to_string()
             } else {
                 format!("{tmp}.u.Some.f0")
             };
+            let fail = if self.sm.is_some() {
+                dsp
+            } else {
+                format!("{dsp} LX_RETHROW_IF_PANICKING(); return (({rname}){{ .tag = {rnone} }});")
+            };
             return (
                 format!(
-                    "__extension__ ({{ {oname} {tmp} = {x}; if ({tmp}.tag != {some}) {{ {dsp} return (({rname}){{ .tag = {rnone} }}); }} {val}; }})"
+                    "__extension__ ({{ {oname} {tmp} = {x}; if ({tmp}.tag != {some}) {{ {fail} }} {val}; }})"
                 ),
                 Some(elem),
             );
@@ -20380,17 +20455,22 @@ static void __N___clear(__N__ *m) {
                 "{ind}memcpy(&{ret_tmp}.u.Err, &{tmp}.u.Err, sizeof {ret_tmp}.u.Err);"
             );
             self.gc_root(&mut dsp, &CTy::Named(rname.clone()), &ret_tmp);
-            self.cancel_groups_on_exit(&mut dsp);
-            self.append_defers_with_error(0, &mut dsp);
-            self.append_cleanups(0, &mut dsp);
-            // `?` 提前返回同样是一次函数出口：帧链必须弹净。只跑 defer/
-            // cleanup 就跳走会把降落垫留在链上——阶段 1 起还会连带 arena
-            // 水位一起漏（每走一次早退漏一层）。
-            self.restore_unwind_to(0, &mut dsp);
-            if self.has_payload() {
-                let _ = writeln!(dsp, "{}lx_frame_retire_flush();", self.indent());
+            if self.sm.is_some() {
+                self.sm_write_ret(&mut dsp, &CTy::Named(rname.clone()), &ret_tmp);
+                self.sm_exit_cleanup(&mut dsp, true);
+            } else {
+                self.cancel_groups_on_exit(&mut dsp);
+                self.append_defers_with_error(0, &mut dsp);
+                self.append_cleanups(0, &mut dsp);
+                // `?` 提前返回同样是一次函数出口：帧链必须弹净。只跑 defer/
+                // cleanup 就跳走会把降落垫留在链上——阶段 1 起还会连带 arena
+                // 水位一起漏（每走一次早退漏一层）。
+                self.restore_unwind_to(0, &mut dsp);
+                if self.has_payload() {
+                    let _ = writeln!(dsp, "{}lx_frame_retire_flush();", self.indent());
+                }
             }
-            let dsp = format!("{} LX_RETHROW_IF_PANICKING();", dsp.replace('\n', " "));
+            let dsp = dsp.replace('\n', " ");
             let val = if elem == CTy::Unit {
                 "0".to_string()
             } else {
@@ -20402,9 +20482,14 @@ static void __N___clear(__N__ *m) {
             // 整体拷贝 `u` 会让 C 报 incompatible type；错误类型按
             // §6.8.9 必须一致，所以 `.Err` 的结构是同一份，用 `memcpy`
             // 搬它避开变体名/字段名差异。
+            let fail = if self.sm.is_some() {
+                dsp
+            } else {
+                format!("{dsp} LX_RETHROW_IF_PANICKING(); return {ret_tmp};")
+            };
             return (
                 format!(
-                    "__extension__ ({{ {oname} {tmp} = {x}; if ({tmp}.tag != {ok}) {{ {dsp} return {ret_tmp}; }} {val}; }})"
+                    "__extension__ ({{ {oname} {tmp} = {x}; if ({tmp}.tag != {ok}) {{ {fail} }} {val}; }})"
                 ),
                 Some(elem),
             );
