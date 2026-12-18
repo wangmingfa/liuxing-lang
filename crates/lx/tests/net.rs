@@ -484,7 +484,7 @@ fn core_net_offline_errors() {
     assert!(err.is_empty(), "不应有诊断：{err}");
     assert_eq!(
         out,
-        "connect: 端口必须在 1..65535\nconnect: 端口必须在 1..65535\nlisten: 端口必须在 0..65535\nlisten: 主机为空\n"
+        "connect: 端口必须在 1..65535\nconnect: 端口必须在 1..65535\nlisten: 端口必须在 0..65535\nlisten: 主机为空\nset_timeout: 毫秒数不能为负\nlisten_timeout_ok true\nTcpListener: 已关闭\n"
     );
 }
 

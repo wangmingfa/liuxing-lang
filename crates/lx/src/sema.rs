@@ -11257,7 +11257,7 @@ impl Checker {
                         }),
                     };
                 }
-                "net_local_port_fd" => {
+                "net_local_port_fd" | "net_peer_port_fd" => {
                     return Ty::Fn {
                         is_mut: false,
                         params: vec![Ty::Int(IntTy::I64)],
@@ -11366,7 +11366,7 @@ impl Checker {
                         }),
                     };
                 }
-                "net_set_timeout_fd" => {
+                "net_set_timeout_fd" | "net_set_nodelay_fd" | "net_set_keepalive_fd" => {
                     return Ty::Fn {
                         is_mut: false,
                         params: vec![Ty::Int(IntTy::I64), Ty::Int(IntTy::I64)],

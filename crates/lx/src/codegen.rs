@@ -5035,6 +5035,7 @@ impl Codegen {
              #include <sys/socket.h>\n\
              #include <sys/time.h>\n\
              #include <netdb.h>\n\
+             #include <netinet/tcp.h>\n\
              #include <fcntl.h>\n\
              #include <poll.h>\n\
              #include <dlfcn.h>\n\n\
@@ -6071,11 +6072,35 @@ static int32_t lx_net_listen(lx_str host, int32_t port, int64_t *out_fd, lx_str 
 static int32_t lx_net_accept(int64_t fd, int64_t *out_fd, lx_str *msg) {
     if (lx_net_wsa() != 0) { *msg = lx_net_lit("accept: 网络初始化失败"); return 2; }
     if (fd < 0) { *msg = lx_net_lit("accept: 无效句柄"); return 1; }
+    SOCKET ls = (SOCKET)(uintptr_t)fd;
+    /* 监听 socket 设了超时（set_timeout）时先用 select 等可读：超时返回 4（"timeout"） */
+    {
+        DWORD tv = 0;
+        int tvl = (int)sizeof tv;
+        if (getsockopt(ls, SOL_SOCKET, SO_RCVTIMEO, (char *)&tv, &tvl) == 0 && tv > 0) {
+            for (;;) {
+                fd_set rfds;
+                FD_ZERO(&rfds);
+                FD_SET(ls, &rfds);
+                struct timeval stv;
+                stv.tv_sec = (long)(tv / 1000);
+                stv.tv_usec = (long)((tv % 1000) * 1000);
+                int sr = select(0, &rfds, NULL, NULL, &stv);
+                if (sr > 0) break;
+                if (sr == 0) { *msg = lx_net_lit("timeout"); return 4; }
+                int se = WSAGetLastError();
+                if (se == WSAEINTR) continue;
+                *msg = lx_net_err_win("accept", se);
+                return 2;
+            }
+        }
+    }
     for (;;) {
-        SOCKET c = accept((SOCKET)(uintptr_t)fd, NULL, NULL);
+        SOCKET c = accept(ls, NULL, NULL);
         if (c != INVALID_SOCKET) { *out_fd = (int64_t)(uintptr_t)c; return 0; }
         int e = WSAGetLastError();
         if (e == WSAEINTR) continue;
+        if (e == WSAEWOULDBLOCK || e == WSAETIMEDOUT) { *msg = lx_net_lit("timeout"); return 4; }
         *msg = lx_net_err_win("accept", e);
         return 2;
     }
@@ -6099,6 +6124,47 @@ static int32_t lx_net_local_port(int64_t fd, int32_t *out_port, lx_str *msg) {
         return 0;
     }
     *msg = lx_net_lit("local_port: 不支持的地址族");
+    return 1;
+}
+static int32_t lx_net_set_nodelay(int64_t fd, int32_t on, lx_str *msg) {
+    if (lx_net_wsa() != 0) { *msg = lx_net_lit("set_nodelay: 网络初始化失败"); return 2; }
+    if (fd < 0) { *msg = lx_net_lit("set_nodelay: 无效句柄"); return 1; }
+    int v = on ? 1 : 0;
+    if (setsockopt((SOCKET)(uintptr_t)fd, IPPROTO_TCP, TCP_NODELAY, (const char *)&v, (int)sizeof v) != 0) {
+        *msg = lx_net_err_win("set_nodelay", WSAGetLastError());
+        return 2;
+    }
+    return 0;
+}
+static int32_t lx_net_set_keepalive(int64_t fd, int32_t on, lx_str *msg) {
+    if (lx_net_wsa() != 0) { *msg = lx_net_lit("set_keepalive: 网络初始化失败"); return 2; }
+    if (fd < 0) { *msg = lx_net_lit("set_keepalive: 无效句柄"); return 1; }
+    int v = on ? 1 : 0;
+    if (setsockopt((SOCKET)(uintptr_t)fd, SOL_SOCKET, SO_KEEPALIVE, (const char *)&v, (int)sizeof v) != 0) {
+        *msg = lx_net_err_win("set_keepalive", WSAGetLastError());
+        return 2;
+    }
+    return 0;
+}
+static int32_t lx_net_peer_port(int64_t fd, int32_t *out_port, lx_str *msg) {
+    if (lx_net_wsa() != 0) { *msg = lx_net_lit("peer_port: 网络初始化失败"); return 2; }
+    if (fd < 0) { *msg = lx_net_lit("peer_port: 无效句柄"); return 1; }
+    struct sockaddr_storage ss;
+    int len = (int)sizeof ss;
+    memset(&ss, 0, sizeof ss);
+    if (getpeername((SOCKET)(uintptr_t)fd, (struct sockaddr *)&ss, &len) != 0) {
+        *msg = lx_net_err_win("peer_port", WSAGetLastError());
+        return 2;
+    }
+    if (ss.ss_family == AF_INET) {
+        *out_port = (int32_t)ntohs(((struct sockaddr_in *)&ss)->sin_port);
+        return 0;
+    }
+    if (ss.ss_family == AF_INET6) {
+        *out_port = (int32_t)ntohs(((struct sockaddr_in6 *)&ss)->sin6_port);
+        return 0;
+    }
+    *msg = lx_net_lit("peer_port: 不支持的地址族");
     return 1;
 }
 "#,
@@ -6295,11 +6361,40 @@ static int32_t lx_net_listen(lx_str host, int32_t port, int64_t *out_fd, lx_str 
 }
 static int32_t lx_net_accept(int64_t fd, int64_t *out_fd, lx_str *msg) {
     if (fd < 0) { *msg = lx_net_lit("accept: 无效句柄"); return 1; }
+    /* macOS/BSD 的 accept 不认 SO_RCVTIMEO：监听 socket 设了超时则先用 poll 等可读，
+       超时返回 4（"timeout"）；EINTR 时按剩余预算继续等。 */
+    {
+        struct timeval tv;
+        socklen_t tvl = (socklen_t)sizeof tv;
+        if (getsockopt((int)fd, SOL_SOCKET, SO_RCVTIMEO, &tv, &tvl) == 0 && (tv.tv_sec > 0 || tv.tv_usec > 0)) {
+            int64_t budget = (int64_t)tv.tv_sec * 1000 + (int64_t)(tv.tv_usec + 999) / 1000;
+            if (budget < 1) budget = 1;
+            int64_t remain = budget;
+            struct timespec t0;
+            struct timespec t1;
+            clock_gettime(CLOCK_MONOTONIC, &t0);
+            for (;;) {
+                struct pollfd pfd;
+                pfd.fd = (int)fd;
+                pfd.events = POLLIN;
+                pfd.revents = 0;
+                int pr = poll(&pfd, 1, (int)(remain > 2147483647 ? 2147483647 : remain));
+                if (pr > 0) break;
+                if (pr == 0) { *msg = lx_net_lit("timeout"); return 4; }
+                if (errno != EINTR) { *msg = lx_net_err("accept", errno); return 2; }
+                clock_gettime(CLOCK_MONOTONIC, &t1);
+                int64_t el = (int64_t)(t1.tv_sec - t0.tv_sec) * 1000 + (int64_t)(t1.tv_nsec - t0.tv_nsec) / 1000000;
+                remain = budget - el;
+                if (remain <= 0) { *msg = lx_net_lit("timeout"); return 4; }
+            }
+        }
+    }
     for (;;) {
         int c = accept((int)fd, NULL, NULL);
         if (c >= 0) { *out_fd = (int64_t)c; return 0; }
         int e = errno;
         if (e == EINTR) continue;
+        if (e == EAGAIN || e == EWOULDBLOCK || e == ETIMEDOUT) { *msg = lx_net_lit("timeout"); return 4; }
         *msg = lx_net_err("accept", e);
         return 2;
     }
@@ -6322,6 +6417,44 @@ static int32_t lx_net_local_port(int64_t fd, int32_t *out_port, lx_str *msg) {
         return 0;
     }
     *msg = lx_net_lit("local_port: 不支持的地址族");
+    return 1;
+}
+static int32_t lx_net_set_nodelay(int64_t fd, int32_t on, lx_str *msg) {
+    if (fd < 0) { *msg = lx_net_lit("set_nodelay: 无效句柄"); return 1; }
+    int v = on ? 1 : 0;
+    if (setsockopt((int)fd, IPPROTO_TCP, TCP_NODELAY, &v, (socklen_t)sizeof v) != 0) {
+        *msg = lx_net_err("set_nodelay", errno);
+        return 2;
+    }
+    return 0;
+}
+static int32_t lx_net_set_keepalive(int64_t fd, int32_t on, lx_str *msg) {
+    if (fd < 0) { *msg = lx_net_lit("set_keepalive: 无效句柄"); return 1; }
+    int v = on ? 1 : 0;
+    if (setsockopt((int)fd, SOL_SOCKET, SO_KEEPALIVE, &v, (socklen_t)sizeof v) != 0) {
+        *msg = lx_net_err("set_keepalive", errno);
+        return 2;
+    }
+    return 0;
+}
+static int32_t lx_net_peer_port(int64_t fd, int32_t *out_port, lx_str *msg) {
+    if (fd < 0) { *msg = lx_net_lit("peer_port: 无效句柄"); return 1; }
+    struct sockaddr_storage ss;
+    socklen_t len = (socklen_t)sizeof ss;
+    memset(&ss, 0, sizeof ss);
+    if (getpeername((int)fd, (struct sockaddr *)&ss, &len) != 0) {
+        *msg = lx_net_err("peer_port", errno);
+        return 2;
+    }
+    if (ss.ss_family == AF_INET) {
+        *out_port = (int32_t)ntohs(((struct sockaddr_in *)&ss)->sin_port);
+        return 0;
+    }
+    if (ss.ss_family == AF_INET6) {
+        *out_port = (int32_t)ntohs(((struct sockaddr_in6 *)&ss)->sin6_port);
+        return 0;
+    }
+    *msg = lx_net_lit("peer_port: 不支持的地址族");
     return 1;
 }
 "#
@@ -22877,7 +23010,7 @@ static void __N___clear(__N__ *m) {
                         | "net_tls_start_fd" => self
                             .instantiate_enum("Result", &[CTy::I64, CTy::Str])
                             .map(CTy::Named),
-                        "net_local_port_fd" => self
+                        "net_local_port_fd" | "net_peer_port_fd" => self
                             .instantiate_enum("Result", &[CTy::I32, CTy::Str])
                             .map(CTy::Named),
                         "net_h2_close_all" => Some(CTy::I32),
@@ -22890,6 +23023,8 @@ static void __N___clear(__N__ *m) {
                         | "net_shutdown_fd"
                         | "net_close_fd"
                         | "net_set_timeout_fd"
+                        | "net_set_nodelay_fd"
+                        | "net_set_keepalive_fd"
                         | "net_tls_send_fd"
                         | "net_tls_shutdown_fd"
                         | "net_tls_close_fd" => self
@@ -27772,7 +27907,7 @@ static void __N___clear(__N__ *m) {
                     Some(CTy::Named(rname)),
                 )
             }
-            "net_local_port_fd" => {
+            "net_local_port_fd" | "net_peer_port_fd" => {
                 let Some(rname) = self.instantiate_enum("Result", &[CTy::I32, CTy::Str]) else {
                     self.err("LX0250", "内建 `Result<i32, str>` 实例化失败", span);
                     return ("0".to_string(), Some(CTy::Unit));
@@ -27782,10 +27917,15 @@ static void __N___clear(__N__ *m) {
                     None => ("0".to_string(), Some(CTy::I64)),
                 };
                 let f = self.coerce(&ft, &CTy::I64, f);
+                let call = if name == "net_peer_port_fd" {
+                    "lx_net_peer_port"
+                } else {
+                    "lx_net_local_port"
+                };
                 (
                     format!(
                         "__extension__ ({{ int64_t _nf = {f}; int32_t _npt = 0; lx_str _nm = (lx_str){{ NULL, 0 }}; \
-                         int32_t _nc = lx_net_local_port(_nf, &_npt, &_nm); {rname} _nr; \
+                         int32_t _nc = {call}(_nf, &_npt, &_nm); {rname} _nr; \
                          if (_nc == 0) {{ _nr.tag = 0; _nr.u.Ok.f0 = _npt; }} \
                          else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
                     ),
@@ -27870,7 +28010,7 @@ static void __N___clear(__N__ *m) {
                     Some(CTy::Named(rname)),
                 )
             }
-            "net_set_timeout_fd" => {
+            "net_set_timeout_fd" | "net_set_nodelay_fd" | "net_set_keepalive_fd" => {
                 let Some(rname) = self.instantiate_enum("Result", &[CTy::Unit, CTy::Str]) else {
                     self.err("LX0250", "内建 `Result<(), str>` 实例化失败", span);
                     return ("0".to_string(), Some(CTy::Unit));
@@ -27885,10 +28025,22 @@ static void __N___clear(__N__ *m) {
                     None => ("0".to_string(), Some(CTy::I64)),
                 };
                 let m = self.coerce(&mt, &CTy::I64, m);
+                let call = if name == "net_set_timeout_fd" {
+                    "lx_net_set_timeout"
+                } else if name == "net_set_nodelay_fd" {
+                    "lx_net_set_nodelay"
+                } else {
+                    "lx_net_set_keepalive"
+                };
+                let val_decl = if name == "net_set_timeout_fd" {
+                    format!("int64_t _nms = {m};")
+                } else {
+                    format!("int32_t _nms = {m};")
+                };
                 (
                     format!(
-                        "__extension__ ({{ int64_t _nf = {f}; int64_t _nms = {m}; lx_str _nm = (lx_str){{ NULL, 0 }}; \
-                         int32_t _nc = lx_net_set_timeout(_nf, _nms, &_nm); {rname} _nr; \
+                        "__extension__ ({{ int64_t _nf = {f}; {val_decl} lx_str _nm = (lx_str){{ NULL, 0 }}; \
+                         int32_t _nc = {call}(_nf, _nms, &_nm); {rname} _nr; \
                          if (_nc == 0) {{ _nr.tag = 0; }} else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
                     ),
                     Some(CTy::Named(rname)),

@@ -9,6 +9,7 @@ fn serve(port: i32): Result<(), str> {
     let mut listener = TcpListener::bind("127.0.0.1", port)?
     defer listener.close()
     let actual = listener.local_port()?
+    listener.set_timeout(5000)?
     println("listening " + to_string(actual))
     if port == 0 {
         return Result::Ok(())

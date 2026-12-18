@@ -1,7 +1,8 @@
 // TCP 网络接口：同步 TcpStream/TcpListener + L2 异步 AsyncTcpStream/AsyncTcpListener。
 //
-// 同步接口提供阻塞语义：TcpStream（connect / send / recv / shutdown / close / set_timeout）
-// 与 TcpListener（bind / accept / local_port / close）。
+// 同步接口提供阻塞语义：TcpStream（connect / send / recv / shutdown / close / set_timeout /
+// set_nodelay / set_keepalive / peer_port）与 TcpListener（bind / accept / local_port /
+// set_timeout / close）；AsyncTcpStream 同步提供 set_nodelay / peer_port。
 // 底层 fd 由编译器内建 `net_*_fd` 操作，跨 POSIX 与 Windows Winsock；
 // 都实现 `close()`（幂等、可失败）与 `drop()`（兜底关闭），
 // 忘记 close 会触发 W0101 告警（见资源规范 §6）。
@@ -114,6 +115,38 @@ impl TcpStream {
         net_set_timeout_fd(self.fd, ms)
     }
 
+    // 开关 Nagle 算法（TCP_NODELAY）：true 关闭 Nagle，小包立即发出
+    fn set_nodelay(&mut self, enable: bool): Result<(), str> {
+        if self.closed {
+            return Result::Err("TcpStream: 已关闭")
+        }
+        let mut v: i64 = 0
+        if enable {
+            v = 1
+        }
+        net_set_nodelay_fd(self.fd, v)
+    }
+
+    // 开关 TCP 保活探测（SO_KEEPALIVE）：空闲连接由系统探测对端是否存活
+    fn set_keepalive(&mut self, enable: bool): Result<(), str> {
+        if self.closed {
+            return Result::Err("TcpStream: 已关闭")
+        }
+        let mut v: i64 = 0
+        if enable {
+            v = 1
+        }
+        net_set_keepalive_fd(self.fd, v)
+    }
+
+    // 对端端口（已连接的客户端流或服务端 accept 的连接）
+    fn peer_port(&self): Result<i32, str> {
+        if self.closed {
+            return Result::Err("TcpStream: 已关闭")
+        }
+        net_peer_port_fd(self.fd)
+    }
+
     // 幂等关闭：已关闭直接 Ok；成功后标记 closed，drop 不再重复关闭
     fn close(&mut self): Result<(), str> {
         if self.closed {
@@ -171,6 +204,15 @@ impl TcpListener {
             return Result::Err("TcpListener: 已关闭")
         }
         net_local_port_fd(self.fd)
+    }
+
+    // 设置 accept 等待超时（毫秒；0 表示不设超时）。超时返回 Err("timeout")，
+    // 监听器不受影响，之后可继续 accept。
+    fn set_timeout(&mut self, ms: i64): Result<(), str> {
+        if self.closed {
+            return Result::Err("TcpListener: 已关闭")
+        }
+        net_set_timeout_fd(self.fd, ms)
     }
 
     // 幂等关闭：已关闭直接 Ok；成功后标记 closed，drop 不再重复关闭
@@ -401,6 +443,26 @@ impl AsyncTcpStream {
 
     fn local_port(&self): Result<i32, str> {
         net_local_port_fd(self.fd)
+    }
+
+    // 开关 Nagle 算法（同步设置，非阻塞 fd 上直接生效）
+    fn set_nodelay(&mut self, enable: bool): Result<(), str> {
+        if self.closed {
+            return Result::Err("AsyncTcpStream: 已关闭")
+        }
+        let mut v: i64 = 0
+        if enable {
+            v = 1
+        }
+        net_set_nodelay_fd(self.fd, v)
+    }
+
+    // 对端端口（已连接的流）
+    fn peer_port(&self): Result<i32, str> {
+        if self.closed {
+            return Result::Err("AsyncTcpStream: 已关闭")
+        }
+        net_peer_port_fd(self.fd)
     }
 
     fn is_closed(&self): bool {

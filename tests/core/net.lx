@@ -16,4 +16,23 @@ fn main() {
         Result::Ok(_) => println("ok?"),
         Result::Err(m) => println(m),
     }
+    // socket 选项离线路径：参数校验与已关闭句柄拒绝（只绑回环临时端口）
+    let lb = core::net::TcpListener::bind("127.0.0.1", 0)
+    let mut lst: core::net::TcpListener = match lb {
+        Result::Ok(v1) => v1,
+        Result::Err(m) => {
+            println(m)
+            return
+        },
+    }
+    match lst.set_timeout(-1) {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
+    println("listen_timeout_ok " + to_string(lst.set_timeout(500).is_ok()))
+    let _ = lst.close()
+    match lst.set_timeout(500) {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
 }
