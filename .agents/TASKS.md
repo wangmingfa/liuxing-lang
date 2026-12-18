@@ -14,7 +14,6 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| DSL 配置按依赖包/多模块作用域：每个包/模块目录可各自携带 `lx.dsl.toml`，依赖包内的 DSL 前缀用依赖包自己的配置，入口包配置不泄漏给依赖，同包多模块按模块目录解析；同步 LSP/缓存/诊断/文档与测试 | wangmingfa | `fix/dsl-scope-pkg` | 12-18 | `crates/lx/src/dslcfg.rs`、`module.rs`、`dsl.rs`、`parser.rs`、`main.rs`、`docmd.rs`、`lsp.rs`、`crates/lx/tests/dsl_config.rs`、`docs/tutorial/05.strings.md`、`docs/design/流星语言DSL设计-v1.md`、`PROGRESS.md` |
 
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
@@ -41,7 +40,7 @@
 | P3 | 属性测试（QuickCheck）：`check(prop, count, seed)` 自动生成输入、`report` 找反例，需 `Arbitrary`/`Shrink`/`Debug` 生成器体系 | 大 | `core/`（新 `quickcheck` 模块）、`sema.rs`/`codegen.rs` | 12-13 MoonBit 测试机制对比新增；设计先行，生成器 + 收缩 + 反例报告 |
 | P3 | 增量编译（热编译）：`lx build` 每次全量跑 lexer→parser→sema→codegen，无缓存层；改一个函数重编整个文件。设计先行：模块级依赖图（改 A 不重编 B）、sema 结果缓存（类型推导不重复跑）、codegen 产物缓存（C 输出不变就不重发 cc）。bench 脚本 `examples/bench/bench.sh` 已就位，当前只能测冷编译（全量），热编译支持后可对比增量收益 | 大 | `crates/lx/src/main.rs`、`module.rs`、`sema.rs`、`codegen.rs` | 12-14 bench 需求新增；设计先行：模块依赖图怎么建（import 链）、sema 缓存粒度（函数级 vs 文件级）、codegen 缓存 key（源码 hash vs 产物 hash）；不阻塞现有功能，但能显著改善开发体验 |
 
-| P2 | `lx.dsl.toml` 配置驱动 DSL 的已知边界：TOML 只支持 `[[dsl]]`/`[[dsl.node]]` 与字符串键值（不支持内联表/数组/数字）；`[[dsl.node]]` 只校验标签名与渲染函数、无逐标签属性白名单；`base = "str"` 不支持多根/结构解析；配置只按目录作用域查找、依赖包不携带自己的 `lx.dsl.toml`；验收锚点见设计稿 §11.3 | 中 | `crates/lx/src/dslcfg.rs`、`crates/lx/src/dsl.rs`、`crates/lx/src/lsp.rs`、`docs/design/流星语言DSL设计-v1.md` | 12-18 阶段 4 回写；认领前先 grep `dslcfg`/`load_with`，逐项和 `lxui` 设计稿口径对齐 |
+| P2 | `lx.dsl.toml` 配置驱动 DSL 的已知边界：TOML 只支持 `[[dsl]]`/`[[dsl.node]]` 与字符串键值（不支持内联表/数组/数字）；`[[dsl.node]]` 只校验标签名与渲染函数、无逐标签属性白名单；`base = "str"` 不支持多根/结构解析；验收锚点见设计稿 §11.3 | 中 | `crates/lx/src/dslcfg.rs`、`crates/lx/src/dsl.rs`、`crates/lx/src/lsp.rs`、`docs/design/流星语言DSL设计-v1.md` | 12-18 阶段 4 回写；12-18 多作用域（依赖包/同包子模块各带 `lx.dsl.toml`）已随 `fix/dsl-scope-pkg` 落地，剩余为上述子集/属性/str 基座限制；认领前先 grep `dslcfg`/`load_with`，逐项和 `lxui` 设计稿口径对齐 |
 | P2 | DSL 阶段 3 之后剩余（`ui` 属性形态补全）：`{expr}` 属性形态、无值布尔属性（`<toggle disabled/>`）、属性 spread、标签 `::` 路径与依赖包 `@pkg` 解析、P14=B struct 字段默认值（现靠 P14=C 常量）；lxui 专属错误码 `LX0346–0359`；空 `ui` 片段应允许返回空 `Vec` 还是报 `LX0365`；混合根返回类型由 sema 报 `LX0211` 保持现状；验收锚点见设计稿 §11.1「已知未做」 | 中 | `crates/lx/src/dsl.rs`、`crates/lx/src/sema.rs`、`crates/lx/src/lower.rs`、`docs/design/流星语言DSL设计-v1.md` | 12-18 阶段 3 回写（运行时逃生舱与 `LX0361` 已随 `feat/dsl-stage3-escape` 落地）；认领前先 grep `LX0365`/`expand_ui`，并和 lxui 设计稿 §9 P1–P14 的口径拍板对齐 |
 
 > 表中 xiaobai 12-12 提的三条：`async fn main`、`lx run` 吞信号已完成，unit 文案仍在 P2（原文保留）。
@@ -85,6 +84,8 @@
   的模板词法，也不要开 FFI 阶段 0 的构建配置改动**（会撞 `main.rs` 五处写死的 cc / link flag）。
 
 ## 已完成（保留最近 20 条，更早的删掉）
+
+| DSL 配置按依赖包/多模块作用域：`DslScopes` 按展开涉及的每个源文件目录解析 `lx.dsl.toml`（遇 `lx.toml` 包根停，依赖包不继承入口配置，同包子目录覆盖包根、兄弟目录互不串用，配置路径+原文进缓存键），`SourceMap::file_paths` + `expand_with_scopes`/`parse_program_with_scopes` 按 span 源文件选作用域；`lx check`/`build`/`run`/`test` 全走多作用域，配置错误诊断并中止（`lx test` 文档示例用宿主文件作用域）；LSP `expanded_analysis` 多作用域 + 配置变更按 `doc_uses_config` 联动已打开文档、诊断只归属当前文件；`dsl_config` 5 例 + `dslcfg` 单测 3 例 + LSP 单测 2 例；教程 §5.13/§20.3、DSL 设计稿 §7.4/§11.3、PROGRESS 同步；六条门禁全绿（76 测试二进制，docs 67 文件/348 块） | wangmingfa | `fix/dsl-scope-pkg` | 12-18 | `06be9e1` / 合并 `d365e6e` |
 
 | P3 `lx run` 提速（清扫限频）：`run_cmd` 每次调用全扫 TMPDIR（实测 11.5 万条目、1.8 万候选各一次 metadata stat，脏 TMPDIR 下 run 多花 ~2.7s 系统时间；干净 0.5s vs 脏 3.4s，禁用清扫归因实验坐实）；修复：marker 文件 `$TMPDIR/lx-sweep-marker` 的 mtime 记上次清扫、1 小时内不重扫，marker 读写失败照扫；实测首扫 4.2s、之后 0.53s；PROGRESS 条目 41 同步 | xiaobai | `fix/sweep-rate-limit` | 12-18 | `63932b6` |
 
