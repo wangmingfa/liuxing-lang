@@ -14,7 +14,6 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| 稳定帧零分配观测开关：`LX_ALLOC_STATS=1` 开启运行期分配计数与内建 `alloc_count(): i64`（`lx_gc_alloc`/`lx_rawbuf_alloc`/运行库 `malloc/calloc/realloc` 旁路计数，默认关闭不计数、热路径无原子计数；未开启返回 -1）；稳定帧 0 分配回归、示例、教程与 `22.reference.md` 同步 | wangmingfa | feat/alloc-stats | 12-18 | `crates/lx/src/codegen.rs`、`crates/lx/src/sema.rs`、`crates/lx/src/main.rs`、`crates/lx/src/refgen.rs`、`crates/lx/tests/zero_alloc.rs`、`examples/memory/alloc_stats.lx`、`tests/core/alloc_stats.lx`、`docs/tutorial/17.resources.md`、`docs/tutorial/18.runtime.md`、`docs/design/流星语言f32与无托管数据块设计-v1.md`、`docs/design/SPEC-CORE.md`、`PROGRESS.md` |
 | DSL `lx.dsl.toml` `base = "str"` 多根/结构解析补全（`roots = "fragment"` + `sep` 顶层切分、`${}`/转义感知、空段跳过与空片段 `LX0365`、配置校验 `LX0366`、LSP 键名/文案、文档与回归） | wangmingfa | feat/dsl-str-roots | 12-18 | `crates/lx/src/dslcfg.rs`、`crates/lx/src/dsl.rs`、`crates/lx/src/lsp.rs`、`crates/lx/tests/dsl_config.rs`、`tests/core/dsl_config/`、`examples/dsl/dsl_config/`、`docs/tutorial/05.strings.md`、`docs/tutorial/21.appendix.md`、`docs/design/流星语言DSL设计-v1.md`、`PROGRESS.md` |
 
 
@@ -160,6 +159,7 @@
 | FFI 阶段 1+2（阶段 0 见下）：`extern fn` 无函数体 + `#[ffi(...)]` 属性解析/校验（LX0319/0320/0321/0322/0324/0325；`FfiVal::{Str,List}`）；标量/纯标量 struct/Ptr<T>/字符串 `char*+len` ABI 与符号去重声明；`FfiInfo` 契约 + borrow 不移动/owned Ptr 走 Move（LX0201）；`Ptr<T>` 不可解引用/算术/下标（LX0326/0327）、可 `==`/`!=`；P15 阻塞期停世（`lx_gc_blocking_enter` 标 waiter、exit 先解除，codegen 每次 extern 调用自动包 enter/exit，实参先落临时量并 keep）；`core/ffi.lx` `FfiError` + 内建 `last_error()`（各平台 errno）；`main.rs` 读入口上级 `lx.toml` 的 `[[ffi]]` 源、编译缓存对象并链接（普通与 `--split`）；新增 `crates/lx/tests/ffi.rs` 17 例、`examples/ffi_abs.lx`、教程 23 章并更新索引/参考手册/DESIGN §13.1 §24.7 与 FFI 设计稿进度。阶段 3（回调/函数指针/线程注册）仍待设计 | loomy | `feat/ffi` | 12-16 | `94da8f5` |
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| P2 稳定帧零分配观测：`LX_ALLOC_STATS=1` 开启运行期分配计数（`lx_gc_alloc`/`lx_rawbuf_alloc`/运行库 malloc 宏旁路，默认关闭无原子累加），内建 `alloc_count(): i64`（未开启 `-1`），稳定帧 0 分配回归、示例/教程/`22.reference.md`/SPEC-CORE v1.14 同步 | wangmingfa | `feat/alloc-stats` | 12-18 | `7326be2`（main 快进） |
 | 阶段 B `RawBuf<T>` 核心（内建泛型 `RawBuf<T>`、`LX0390`–`LX0392`、64 字节对齐 malloc/free 无 GC 布局、构造/方法/索引/切片、move 与确定性析构含 panic 展开、`LX_RAW_STATS` 观测；示例/回归/集成测试 13 例/教程 §17.17/SPEC v1.11/PROGRESS 同步） | wangmingfa | `feat/rawbuf-stage-b` | 12-18 | `1f53eb6` |
 | 清理 `c783c20` 误提交到仓库根目录的 27 个调试用 `.lx` 脚本（`ag*`/`bis*`/`ch*`/`fb*`/`fc1`/`ln1`/`si*`/`sp*`/`ss*`），仓库内无引用 | wangmingfa | `chore/remove-root-scratch-lx` | 12-18 | 实现见本分支 |
 | README「设计借鉴」段精简为一句借鉴与致谢，不再逐项列举具体借鉴内容 | wangmingfa | `docs/readme-acknowledgement` | 12-18 | 实现见本分支 |
