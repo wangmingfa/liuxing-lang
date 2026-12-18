@@ -181,7 +181,10 @@ fn impl_block(name: &str, trait_name: &str, methods: Vec<FnDecl>) -> Item {
         span: Span::default(),
         generics: Vec::new(),
         target: type_path(name),
-        trait_path: Some(vec![trait_name.to_string()]),
+        trait_path: Some(crate::ast::TraitRef {
+            path: vec![trait_name.to_string()],
+            args: Vec::new(),
+        }),
         methods,
         derived: true,
         assocs: Vec::new(),

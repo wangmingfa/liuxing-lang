@@ -1,0 +1,240 @@
+// 泛型 trait（`trait Trait<T>`）端到端回归：
+// - 具体实参 impl（`impl Convert<i64> for Inc` / `impl Convert<str> for Prefix`）
+// - 泛型 impl 模板（`impl<U> Convert<U> for Wrap<U>`）与默认方法回落
+// - 泛型约束 `C: Convert<i64>` 的静态分派与泛型模板满足性
+// - `&dyn Trait<i64>` / `&mut dyn` / 拥有式 `dyn Trait<i64>` / `Box<dyn Trait<i64>>`
+// - 泛型函数形参 `&dyn Show<T>` 从具体实参与已有 dyn 值反推 `T`
+// - 泛型父 trait 向上强转（含父 trait 实参变换 `Parent<Vec<T>>`）
+// - 泛型 trait 的关联类型、默认绑定与拥有式 dyn 绑定
+// - 模块内泛型 trait、trait 参数约束、嵌套泛型实参、`Vec<dyn Trait<i64>>`
+
+trait Convert<T> {
+    fn convert(&self, x: T): T
+    fn twice(&self, x: T): T {
+        self.convert(self.convert(x))
+    }
+}
+
+struct Inc { n: i64 }
+struct Prefix { p: str }
+struct Wrap<U> { v: U }
+
+impl Convert<i64> for Inc {
+    fn convert(&self, x: i64): i64 { x + self.n }
+}
+
+impl Convert<str> for Prefix {
+    fn convert(&self, x: str): str { `${self.p}${x}` }
+}
+
+impl<U> Convert<U> for Wrap<U> {
+    fn convert(&self, x: U): U { x }
+}
+
+fn apply_twice<C: Convert<i64>>(c: &C, x: i64): i64 {
+    c.twice(x)
+}
+
+fn dyn_twice(c: &dyn Convert<i64>, x: i64): i64 {
+    c.twice(x)
+}
+
+trait Acc<T> {
+    fn add(&mut self, x: T)
+    fn sum(&self): T
+}
+
+struct Total { v: i64 }
+
+impl Acc<i64> for Total {
+    fn add(&mut self, x: i64) { self.v = self.v + x }
+    fn sum(&self): i64 { self.v }
+}
+
+fn bump_acc(a: &mut dyn Acc<i64>, x: i64) {
+    a.add(x)
+}
+
+trait Show<T> {
+    fn id(&self, x: T): T
+}
+
+struct Leaf { n: i64 }
+
+impl Show<i64> for Leaf {
+    fn id(&self, x: i64): i64 { x + self.n }
+}
+
+fn use_show<T: Display>(c: &dyn Show<T>, x: T): T {
+    c.id(x)
+}
+
+trait Parent<T> {
+    fn val(&self): T
+}
+
+trait Kid<T>: Parent<T> {
+    fn twice_val(&self): T
+}
+
+struct Pair { a: i64 }
+
+impl Parent<i64> for Pair {
+    fn val(&self): i64 { self.a }
+}
+
+impl Kid<i64> for Pair {
+    fn twice_val(&self): i64 { self.val() * 2 }
+}
+
+trait VecParent<T> {
+    fn vec_val(&self): Vec<T>
+}
+
+trait VecKid<T>: VecParent<T> {
+    fn one(&self): T
+}
+
+struct VP { n: i64 }
+
+impl VecParent<i64> for VP {
+    fn vec_val(&self): Vec<i64> {
+        let mut v: Vec<i64> = Vec::new()
+        v.push(self.n)
+        v
+    }
+}
+
+impl VecKid<i64> for VP {
+    fn one(&self): i64 { self.n }
+}
+
+trait Maker<T> {
+    type Out
+    fn make(&self): Self::Out
+}
+
+struct Boxer<T> { v: T }
+
+impl<T> Maker<T> for Boxer<T> {
+    type Out = T
+    fn make(&self): T { self.v }
+}
+
+trait Batch<T> {
+    type Out = T
+    fn get(&self): Self::Out
+}
+
+struct One { v: i64 }
+
+impl Batch<i64> for One {
+    fn get(&self): i64 { self.v }
+}
+
+trait Label<T: Display> {
+    fn label(&self, x: T): str
+}
+
+struct Tag { p: str }
+
+impl Label<i64> for Tag {
+    fn label(&self, x: i64): str { `${self.p}:${x}` }
+}
+
+struct MapHolder { m: Map<str, i64> }
+
+impl Convert<Map<str, i64>> for MapHolder {
+    fn convert(&self, x: Map<str, i64>): Map<str, i64> { x }
+}
+
+mod util {
+    pub trait Scale<T> {
+        fn scale(&self, x: T): T
+    }
+
+    pub struct Factor { k: i64 }
+
+    impl Scale<i64> for Factor {
+        fn scale(&self, x: i64): i64 { x * self.k }
+    }
+
+    pub fn twice_scale(s: &dyn Scale<i64>, x: i64): i64 {
+        s.scale(s.scale(x))
+    }
+}
+
+fn main() {
+    let inc = Inc { n: 1 }
+    println(inc.twice(5))
+    println(apply_twice(&inc, 6))
+    println(dyn_twice(&inc, 7))
+    let pre = Prefix { p: "hi-" }
+    println(pre.convert("lx"))
+    let w: Wrap<i64> = Wrap { v: 2 as i64 }
+    println(w.twice(8 as i64))
+    println(apply_twice(&w, 9 as i64))
+
+    let od: dyn Convert<i64> = Inc { n: 2 }
+    println(od.twice(3 as i64))
+    let bx: Box<dyn Convert<i64>> = Box::new(Inc { n: 3 })
+    println(bx.convert(4 as i64))
+
+    let mut t = Total { v: 0 }
+    let mut ad: dyn Acc<i64> = Total { v: 10 }
+    bump_acc(&mut ad, 5 as i64)
+    println(ad.sum())
+    let mut bd: dyn Acc<i64> = Total { v: 1 }
+    bump_acc(&mut bd, 2 as i64)
+    println(bd.sum())
+    t.v = ad.sum()
+    println(t.v)
+
+    let leaf = Leaf { n: 10 }
+    println(use_show(&leaf, 4))
+    let ld: &dyn Show<i64> = &leaf
+    println(use_show(ld, 5))
+
+    let p = Pair { a: 6 }
+    let k: &dyn Kid<i64> = &p
+    let par: &dyn Parent<i64> = k
+    println(par.val())
+    println(k.twice_val())
+
+    let vp = VP { n: 7 }
+    let vk: &dyn VecKid<i64> = &vp
+    let vpar: &dyn VecParent<i64> = vk
+    let vv = vpar.vec_val()
+    println(vv.len())
+    println(vk.one())
+
+    let b: Boxer<i64> = Boxer { v: 11 as i64 }
+    println(b.make())
+    let om: dyn Maker<i64, Out = i64> = Boxer { v: 12 as i64 }
+    println(om.make())
+    let one = One { v: 13 }
+    let bdyn: &dyn Batch<i64> = &one
+    println(bdyn.get())
+
+    let tag = Tag { p: "n" }
+    println(tag.label(14))
+
+    let mh = MapHolder { m: Map::new() }
+    let md: &dyn Convert<Map<str, i64>> = &mh
+    let mut m: Map<str, i64> = Map::new()
+    m.insert("k", 15)
+    let m2 = md.convert(m)
+    println(m2.len())
+
+    let f = util::Factor { k: 3 }
+    println(util::twice_scale(&f, 2))
+
+    let mut v: Vec<dyn Convert<i64>> = Vec::new()
+    v.push(Inc { n: 1 })
+    v.push(Box::new(Inc { n: 2 }))
+    let mut total = 0 as i64
+    for c in v {
+        total = total + c.convert(0 as i64)
+    }
+    println(total)
+}

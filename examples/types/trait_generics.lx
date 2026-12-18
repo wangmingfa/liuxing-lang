@@ -1,0 +1,67 @@
+// 泛型 trait：`trait Convert<T>`、泛型 impl、泛型约束、`dyn Trait<T>`
+//
+// 运行：lx run examples/types/trait_generics.lx
+// 预期输出：
+// 7
+// hi-lx
+// 8
+// 14
+// 14
+
+trait Convert<T> {
+    fn convert(&self, x: T): T
+    fn twice(&self, x: T): T {
+        self.convert(self.convert(x))
+    }
+}
+
+struct Inc { n: i64 }
+struct Prefix { p: str }
+struct Wrap<U> { v: U }
+
+impl Convert<i64> for Inc {
+    fn convert(&self, x: i64): i64 { x + self.n }
+}
+
+impl Convert<str> for Prefix {
+    fn convert(&self, x: str): str { `${self.p}${x}` }
+}
+
+impl<U> Convert<U> for Wrap<U> {
+    fn convert(&self, x: U): U { x }
+}
+
+fn apply_twice<C: Convert<i64>>(c: &C, x: i64): i64 {
+    c.twice(x)
+}
+
+fn dyn_twice(c: &dyn Convert<i64>, x: i64): i64 {
+    c.twice(x)
+}
+
+trait Show<T> {
+    fn id(&self, x: T): T
+}
+
+struct Leaf { n: i64 }
+
+impl Show<i64> for Leaf {
+    fn id(&self, x: i64): i64 { x + self.n }
+}
+
+fn use_show<T: Display>(c: &dyn Show<T>, x: T): T {
+    c.id(x)
+}
+
+fn main() {
+    let inc = Inc { n: 1 }
+    println(apply_twice(&inc, 5))
+    let pre = Prefix { p: "hi-" }
+    println(pre.convert("lx"))
+    let w: Wrap<i64> = Wrap { v: 2 as i64 }
+    println(w.twice(8 as i64))
+    let leaf = Leaf { n: 10 }
+    println(use_show(&leaf, 4))
+    let od: dyn Convert<i64> = Inc { n: 2 }
+    println(od.twice(10 as i64))
+}

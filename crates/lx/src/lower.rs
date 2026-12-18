@@ -455,7 +455,7 @@ fn lower_ty(t: &mut Type, table: &mut HashMap<usize, Lowered>, let_types: &HashM
                 lower_ty(r, table, let_types);
             }
         }
-        Type::Dyn(_, _) | Type::Never => {}
+        Type::Dyn(_, _, _) | Type::Never => {}
     }
 }
 

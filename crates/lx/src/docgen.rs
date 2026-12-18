@@ -590,7 +590,7 @@ fn sig_impl(i: &ImplBlock) -> String {
                         g.name,
                         g.bounds
                             .iter()
-                            .map(|b| b.join("::"))
+                            .map(|b| b.render())
                             .collect::<Vec<_>>()
                             .join(" + ")
                     )
@@ -600,7 +600,7 @@ fn sig_impl(i: &ImplBlock) -> String {
         format!("<{}>", parts.join(", "))
     };
     match &i.trait_path {
-        Some(t) => format!("impl{gens} {} for {}", t.join("::"), i.target.render()),
+        Some(t) => format!("impl{gens} {} for {}", t.render(), i.target.render()),
         None => format!("impl{gens} {}", i.target.render()),
     }
 }
@@ -645,7 +645,7 @@ fn generics_text(gs: &[crate::ast::GenericParam]) -> String {
                     g.name,
                     g.bounds
                         .iter()
-                        .map(|b| b.join("::"))
+                        .map(|b| b.render())
                         .collect::<Vec<_>>()
                         .join(" + ")
                 )

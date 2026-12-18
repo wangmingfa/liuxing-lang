@@ -742,7 +742,7 @@ fn impl_head(imp: &ImplBlock) -> String {
                         g.name,
                         g.bounds
                             .iter()
-                            .map(|b| b.join("::"))
+                            .map(|b| b.render())
                             .collect::<Vec<_>>()
                             .join(" + ")
                     )
@@ -752,7 +752,7 @@ fn impl_head(imp: &ImplBlock) -> String {
         format!("<{}>", parts.join(", "))
     };
     match &imp.trait_path {
-        Some(t) => format!("impl{gens} {} for {}", t.join("::"), imp.target.render()),
+        Some(t) => format!("impl{gens} {} for {}", t.render(), imp.target.render()),
         None => format!("impl{gens} {}", imp.target.render()),
     }
 }
@@ -773,7 +773,7 @@ fn sig_method(m: &FnDecl) -> String {
                         g.name,
                         g.bounds
                             .iter()
-                            .map(|b| b.join("::"))
+                            .map(|b| b.render())
                             .collect::<Vec<_>>()
                             .join(" + ")
                     )
