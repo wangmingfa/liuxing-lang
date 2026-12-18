@@ -5,11 +5,7 @@
 
 **硬规则见 [`AGENTS.md`](../AGENTS.md) 的「任务认领：别做别人已经在做的事」，这里只放清单和格式。**
 
-**当前 main**：`f8db0e2`（12-18 核对；本机副本、无 remote。DSL 阶段 3 运行时逃生舱 + `LX0361` 未注册前缀、泛型名义类型别名已并入；DSL 阶段 0–3 全部完成）
-
-**现状核对（12-16 10:50 实测）**
-
-- 主仓 `/Volumes/Data/Projects/liuxing-lang` 在 `main`（`5a5d60e`），`git status --short` 0 行。
+**当前 main**：`980bbcb`（12-18 核对；本机副本、无 remote。三个小缺口（字符串迭代器惰性链 / as 比较提示 / 范围双绑定）已并入，DSL 阶段 0–4 全部完成）ng-lang` 在 `main`（`5a5d60e`），`git status --short` 0 行。
 - 12-16 10:20 曾按「已并入 main / 无独有提交 / 无 worktree 占用」清理远端僵尸分支；`origin/wb/impl-key-impl` 已于 10:50 随 Impl 键实施归档删除。
 - 活着的 worktree：`-doubao`（`a2aa33a`）、`-docdrain`（`736f1d9`，已合并待清）、`-docverify`（`e02c762`，已合并待清）、`-mapfor`（`wb/map-for`）、`-match-short`（`wb/match-short`）、`-numpromo`（`wb/num-promo`）、`-struct-update`（`wb/struct-update`）、`-tuttrim`（`wb/tutorial-trim`）、`-unicode`（`wb/unicode-str`）。这些分支都已并入 main，worktree 只是还停在旧提交，可随时删。
 - 门禁基线（`e02c762`）：`cargo test -p lx` 946 passed / 48 套件 / 0 failed；docs `--verify-output` 0 失败、`reference --check` 一致、`lx fmt` / `cargo fmt` 干净、clippy 净增 0。
@@ -89,6 +85,8 @@
   的模板词法，也不要开 FFI 阶段 0 的构建配置改动**（会撞 `main.rs` 五处写死的 cc / link flag）。
 
 ## 已完成（保留最近 20 条，更早的删掉）
+
+| P2 三个小缺口（字符串迭代器惰性链 + `as` 比较提示 + 范围双绑定）：`chars()`/`lines()`/`split(sep)` 从急切 `Vec` 改惰性 `Iter`（codegen `iter_state_expr` 状态机 + sema 签名 + `is_iter_expr`，链接 `take`/`filter`/`map`/`count`/`collect`，materialize 用 `.collect()`；`core/str.lx` 影子 impl 删除——lx 写不出 Iter 句柄，内建优先）；`c as u32 < 128` 加括号提示 `LX0383`（parser `cast_hint`）；`for i, v in 0..n` 范围双绑定（去掉 `LX0241` 拒绝，`index_pat` 绑循环变量）；合 main 时修 lines 状态机尾段丢失 bug（return 条件误用更新后 `st`，`"a\nb"` 丢 `"b"`，改 `return _has`）+ `core/http.lx` 适配 `.collect()` + 删 `impl_str.lx` 覆盖实验 + 复活 `diff.lx` 对拍；回归 `str_core.lx`/`unicode_str.lx`/`vec_core.lx`/`generic_type_alias.lx`、示例与 SPEC §6.22/教程 05/PROGRESS 条目 39 同步；六条门禁全绿（74 测试二进制，docs 65 文件/345 块） | xiaobai | `fix/small-gaps` | 12-18 | `a53ee29`（含合并 `d16677f`） |
 
 | P3 网络 L2 async socket（`core::net::AsyncTcpStream` 最小集）：`connect`/`send`/`recv`/`quiesce` async 方法 + 同步幂等 `close`（未 quiesce 返回 Err，drop 兜底释放 fd）+ `local_port`/`is_closed`；运行时 fd waiter poller + waker 唤醒，内建 `net_async_connect`/`net_async_send_all`/`net_async_recv` 返回 `Future<Result<_, str>>`（POSIX+Windows 非阻塞实现，取消钩子注销等待项）；顺带修 E0406/E0407 借用后检查只看当前函数借用/访问、异步方法 poll 生成按 key 排序恢复逐字节确定性；examples/async/async_tcp_stream.lx、tests/core 与 net 集成测试；教程 19.9、SPEC v0.93、设计 v2 §6.3、22.reference 同步；六条门禁全绿（74 测试二进制，docs 65 文件/345 块） | doubao-agent | `feat/async-tcp-stream` | 12-18 | `8378479`（认领 `e3aeac3`） |
 | P3 真挂起 async 状态机 `return`/`?` 早退修复：poll 内早退写 `_ret` 后清理（defer/errdefer/task_group 取消/局部析构/GC/降落垫）并 `return 0`，不再把逻辑返回值当成 poll 的 C 返回值；覆盖 Option/Result `?`、嵌套块早退、unit return、drop；examples/async/async_early_exit.lx、tests/core 与集成测试；教程 19.6 同步；六条门禁全绿（74 测试二进制，docs 65 文件/345 块） | doubao-agent | `fix/async-poll-return-try` | 12-18 | `6d6f21f` |
