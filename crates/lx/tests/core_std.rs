@@ -2750,3 +2750,60 @@ depth129=ERR 偏移 128: 嵌套过深（上限 128 层）
 "##;
     assert_eq!(stdout, want, "json_stream 输出不符");
 }
+
+#[test]
+fn f32_matches_expectation() {
+    let entry = repo_root().join("tests/core/f32.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = "\
+2.5
+1.5
+1
+1000
+1000.5
+4
+1
+3.75
+1.66667
+1
+3.5
+3.5
+3.5
+1.5
+true
+true
+true
+2.5
+-2.5
+2.5
+-1
+1.5
+2
+3
+11.3906
+3.375
+2.5
+0.1
+3
+3
+0.333333
+0.333333
+3.5
+3.5
+3
+2
+4
+";
+    assert_eq!(stdout, want, "f32 输出不符");
+}

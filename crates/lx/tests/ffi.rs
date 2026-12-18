@@ -294,12 +294,6 @@ fn extern_signature_type_checks() {
         ),
         // 返回引用不支持（字符串返回值只支持 `str` / C 侧 `const char*`）
         ("ref_ret", "extern fn f(): &str;\nfn main() {}\n", "LX0321"),
-        // f32 尚未落地
-        (
-            "f32_param",
-            "extern fn f(x: f32): i32;\nfn main() {}\n",
-            "LX0321",
-        ),
         // 泛型 extern fn
         (
             "generic",

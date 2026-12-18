@@ -25,9 +25,9 @@ C 库处理连续数组通常接收 `(T *data, int64_t len)`，而 lx 侧自然�
 - `extern fn` 形参类型为 `Vec<T>`（语义类型 `Ty::Named { name: "Vec", args: [T] }`）时必须用
   `#[ffi(borrow = ["参数名"])]` 标注；缺少报 `LX0322`，写 `owned` 报 `LX0319`（元素缓冲区归 lx
   GC 托管，C 不负责释放）。
-- 元素类型白名单：标量 `i8/i16/i32/i64/u8/u16/u32/u64/usize/isize/bool/char/f64`、`Ptr<U>`、
+- 元素类型白名单：标量 `i8/i16/i32/i64/u8/u16/u32/u64/usize/isize/bool/char/f32/f64`、`Ptr<U>`、
   纯标量 struct（复用 `ffi_scalar_struct_ok`，其字段与定长数组均已是 FFI 标量）。其余元素类型
-  报 `LX0321`。`f32` 本身尚未落地，不支持。
+  报 `LX0321`。（阶段 A 起 `f32` 已作为真单精度落地，见《流星语言 f32 与无托管数据块设计 v1》。）
 - 返回位置在阶段 8 时仍不接受 `Vec<T>`（`LX0321`；阶段 10 已按值视图结构体 + 深拷贝补齐）；回调形参的 `fn(...)` 也不接受
   `Vec<T>`（回调签名没有 `borrow` 标注位置，报 `LX0321`）。
 - `borrow` 形参只读实参：`read_arg_expect` 不把 `Vec` 标成已移动；同一 `Vec` 可在多次 extern

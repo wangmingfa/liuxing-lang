@@ -42,7 +42,7 @@ pub fn walk_ro(e: &Expr, on_expr: &mut impl FnMut(&Expr), on_stmt: &mut impl FnM
     on_expr(e);
     match &e.kind {
         ExprKind::Int { .. }
-        | ExprKind::Float(_)
+        | ExprKind::Float { .. }
         | ExprKind::Str(_)
         | ExprKind::Char(_)
         | ExprKind::Byte(_)
@@ -194,7 +194,7 @@ pub fn visit_expr_mut(e: &mut Expr, f: &mut impl FnMut(&mut Expr)) {
     f(e);
     match &mut e.kind {
         ExprKind::Int { .. }
-        | ExprKind::Float(_)
+        | ExprKind::Float { .. }
         | ExprKind::Str(_)
         | ExprKind::Char(_)
         | ExprKind::Byte(_)
@@ -564,7 +564,7 @@ fn lower_expr(e: &mut Expr, table: &mut HashMap<usize, Lowered>, let_types: &Has
     let key = e.span.start;
     match &mut e.kind {
         ExprKind::Int { .. }
-        | ExprKind::Float(_)
+        | ExprKind::Float { .. }
         | ExprKind::Str(_)
         | ExprKind::Char(_)
         | ExprKind::Byte(_)

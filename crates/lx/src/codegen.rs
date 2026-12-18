@@ -98,6 +98,7 @@ enum CTy {
     Usize,
     U64,
     F64,
+    F32,
     Bool,
     Char,
     Str,
@@ -179,6 +180,7 @@ impl CTy {
             CTy::Isize => "int64_t".into(),
             CTy::Usize => "uint64_t".into(),
             CTy::F64 => "double".into(),
+            CTy::F32 => "float".into(),
             CTy::Bool => "bool".into(),
             // `char` 是 Unicode 标量值：落 `uint32_t`，不再是 C 的 8 位 `char`
             CTy::Char => "uint32_t".into(),
@@ -230,6 +232,7 @@ impl CTy {
                 | CTy::Isize
                 | CTy::Usize
                 | CTy::F64
+                | CTy::F32
         )
     }
 
@@ -542,6 +545,7 @@ fn builtin_impl_cty(name: &str) -> Option<CTy> {
         "u8" => Some(CTy::U8),
         "u16" => Some(CTy::U16),
         "f64" => Some(CTy::F64),
+        "f32" => Some(CTy::F32),
         _ => None,
     }
 }
@@ -563,6 +567,7 @@ fn builtin_impl_key_cty(c: &CTy) -> Option<&'static str> {
         CTy::U8 => Some("u8"),
         CTy::U16 => Some("u16"),
         CTy::F64 => Some("f64"),
+        CTy::F32 => Some("f32"),
         _ => None,
     }
 }
@@ -978,7 +983,7 @@ fn unwind_reads(e: &Expr, in_defer: bool, out: &mut UnwindReads) {
         }
         ExprKind::Path(_)
         | ExprKind::Int { .. }
-        | ExprKind::Float(_)
+        | ExprKind::Float { .. }
         | ExprKind::Str(_)
         | ExprKind::Char(_)
         | ExprKind::Byte(_)
@@ -1146,6 +1151,7 @@ fn is_unwind_scalar(t: &CTy) -> bool {
             | CTy::U16
             | CTy::U32
             | CTy::F64
+            | CTy::F32
     )
 }
 
@@ -1265,7 +1271,7 @@ fn expr_is_cleanup_free(e: &Expr) -> bool {
     match &e.kind {
         // 字面量里只有 `Str` 要分配（堆上的字符串），其余是纯值
         ExprKind::Int { .. }
-        | ExprKind::Float(_)
+        | ExprKind::Float { .. }
         | ExprKind::Char(_)
         | ExprKind::Byte(_)
         | ExprKind::Bool(_) => true,
@@ -1862,6 +1868,7 @@ fn mangle_ty(t: &CTy) -> String {
         CTy::U16 => "u16".into(),
         CTy::U32 => "u32".into(),
         CTy::F64 => "f64".into(),
+        CTy::F32 => "f32".into(),
         CTy::Bool => "b".into(),
         CTy::Char => "c".into(),
         CTy::Str => "s".into(),
@@ -1925,7 +1932,8 @@ fn scalar_of(name: &str) -> Option<CTy> {
         // `usize` 暂且保持有符号（core 里有 47 处在当 i64 用），见 README 类型表。
         "isize" => CTy::Isize,
         "usize" => CTy::Usize,
-        "f32" | "f64" => CTy::F64,
+        "f32" => CTy::F32,
+        "f64" => CTy::F64,
         "bool" => CTy::Bool,
         "char" => CTy::Char,
         "str" => CTy::Str,
@@ -3494,6 +3502,7 @@ impl Codegen {
             | CTy::Isize
             | CTy::Usize
             | CTy::F64
+            | CTy::F32
             | CTy::Bool
             | CTy::Char
             | CTy::Str => true,
@@ -3522,19 +3531,31 @@ impl Codegen {
             ExprKind::Int { raw, suffix } => {
                 let digits = raw.replace('_', "");
                 let (text, t) = match suffix.as_deref() {
-                    Some("f64") | Some("f32") => (digits, CTy::F64),
+                    Some("f64") => (float_literal(&digits, &CTy::F64), CTy::F64),
+                    Some("f32") => (float_literal(&digits, &CTy::F32), CTy::F32),
                     Some(s) => match scalar_of(s) {
                         Some(t) => (int_literal(&digits, &t), t),
                         None => (digits, CTy::I32),
                     },
                     None => match expected {
-                        Some(t) if t.is_num() => (int_literal(&digits, t), t.clone()),
+                        Some(t) if t.is_num() => (num_literal(&digits, t), t.clone()),
                         _ => (digits, CTy::I32),
                     },
                 };
                 ConstFold::Done(text, t)
             }
-            ExprKind::Float(raw) => ConstFold::Done(raw.replace('_', ""), CTy::F64),
+            ExprKind::Float { raw, suffix } => {
+                let digits = raw.replace('_', "");
+                let t = match suffix.as_deref() {
+                    Some("f32") => CTy::F32,
+                    Some("f64") => CTy::F64,
+                    _ => match expected {
+                        Some(CTy::F32) => CTy::F32,
+                        _ => CTy::F64,
+                    },
+                };
+                ConstFold::Done(float_literal(&digits, &t), t)
+            }
             ExprKind::Str(s) => ConstFold::Done(lx_str_lit(s), CTy::Str),
             ExprKind::Char(c) => ConstFold::Done(c_char_lit(*c), CTy::Char),
             ExprKind::Byte(b) => ConstFold::Done(format!("((uint8_t){b})"), CTy::U8),
@@ -3622,7 +3643,18 @@ impl Codegen {
                     ConstFold::Done(x, t) => (x, t),
                     other => return other,
                 };
-                let (r, rt) = match self.const_fold(rhs, None) {
+                let rhs_exp = if is_bare_float_lit(rhs) || is_bare_int_lit(rhs) {
+                    if matches!(lt, CTy::F32 | CTy::F64) {
+                        Some(lt.clone())
+                    } else if is_bare_int_lit(rhs) && lt.is_num() {
+                        Some(lt.clone())
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                let (r, rt) = match self.const_fold(rhs, rhs_exp.as_ref()) {
                     ConstFold::Done(x, t) => (x, t),
                     other => return other,
                 };
@@ -3679,11 +3711,25 @@ impl Codegen {
                             Some(lt.clone())
                         } else if rt.is_narrow_int() {
                             Some(rt.clone())
+                        } else if matches!(lt, CTy::F32 | CTy::F64)
+                            || matches!(rt, CTy::F32 | CTy::F64)
+                        {
+                            None
                         } else {
                             Some(CTy::I32)
                         }
-                    })
-                    .unwrap_or(CTy::I32);
+                    });
+                let Some(t) = t else {
+                    return ConstFold::Reject(format!(
+                        "常量里的 `{}` 与 `{}` 类型不能混算",
+                        lt.c(),
+                        rt.c()
+                    ));
+                };
+                if matches!(op, BinOp::Rem) && matches!(t, CTy::F32 | CTy::F64) {
+                    let f = if t == CTy::F32 { "fmodf" } else { "fmod" };
+                    return ConstFold::Done(format!("({f}({l}, {r}))"), t);
+                }
                 let raw = format!("{l} {o} {r}");
                 let text = if t.is_narrow_int() {
                     narrow_wrap(&t, &raw)
@@ -4248,6 +4294,7 @@ impl Codegen {
                 format!("lx_mix64(({seed}) ^ (uint64_t)({val}))")
             }
             CTy::F64 => format!("lx_mix64(({seed}) ^ lx_f64_bits({val}))"),
+            CTy::F32 => format!("lx_mix64(({seed}) ^ lx_f64_bits((double)({val})))"),
             CTy::Str => format!("lx_str_hash_seeded({val}, {seed})"),
             CTy::Named(n) => {
                 if let Some(sig) = self.methods.get(&(n.clone(), "hash".to_string())) {
@@ -4286,9 +4333,9 @@ impl Codegen {
                 let b = format!("(*((const {c} *){o}))");
                 format!("({a} < {b} ? -1 : ({a} > {b} ? 1 : 0))")
             }
-            CTy::F64 => {
-                let a = format!("(*((const double *){p}))");
-                let b = format!("(*((const double *){o}))");
+            CTy::F64 | CTy::F32 => {
+                let a = format!("(*((const {c} *){p}))", c = cty.c());
+                let b = format!("(*((const {c} *){o}))", c = cty.c());
                 format!("({a} < {b} ? -1 : ({a} > {b} ? 1 : 0))")
             }
             CTy::Str => format!("lx_str_cmp((*((const lx_str *){p})), (*((const lx_str *){o})))"),
@@ -16167,6 +16214,13 @@ static uint64_t lx_hash___MK__(__KC__ k) {
 }
 static int lx_eq___MK__(__KC__ a, __KC__ b) { return a == b; }
 "#
+        } else if matches!(k, CTy::F32) {
+            r#"
+static uint64_t lx_hash___MK__(__KC__ k) {
+    return lx_mix64(LX_HASH_SEED ^ lx_f64_bits((double)k));
+}
+static int lx_eq___MK__(__KC__ a, __KC__ b) { return a == b; }
+"#
         } else {
             r#"
 static uint64_t lx_hash___MK__(__KC__ k) {
@@ -21714,7 +21768,10 @@ static void __N___clear(__N__ *m) {
                 Some(s) => scalar_of(s).unwrap_or(CTy::I32),
                 None => CTy::I32,
             }),
-            ExprKind::Float(_) => Some(CTy::F64),
+            ExprKind::Float { suffix, .. } => Some(match suffix.as_deref() {
+                Some("f32") => CTy::F32,
+                _ => CTy::F64,
+            }),
             ExprKind::Str(_) => Some(CTy::Str),
             ExprKind::Char(_) => Some(CTy::Char),
             ExprKind::Byte(_) => Some(CTy::U8),
@@ -23219,6 +23276,7 @@ static void __N___clear(__N__ *m) {
                 | CTy::Usize
                 | CTy::U64
                 | CTy::F64
+                | CTy::F32
                 | CTy::Bool
                 | CTy::Char
                 | CTy::Str
@@ -23620,11 +23678,11 @@ static void __N___clear(__N__ *m) {
                 match &lit.kind {
                     ExprKind::Str(_) => CTy::Str,
                     ExprKind::Bool(_) => CTy::Bool,
-                    ExprKind::Int { .. } | ExprKind::Float(_) => CTy::Str,
+                    ExprKind::Int { .. } | ExprKind::Float { .. } => CTy::Str,
                     ExprKind::Unary {
                         op: UnOp::Neg,
                         expr: inner,
-                    } if matches!(&inner.kind, ExprKind::Int { .. } | ExprKind::Float(_)) => {
+                    } if matches!(&inner.kind, ExprKind::Int { .. } | ExprKind::Float { .. }) => {
                         CTy::Str
                     }
                     _ => logical,
@@ -23658,13 +23716,13 @@ static void __N___clear(__N__ *m) {
                 let expr = match &lit.kind {
                     ExprKind::Str(_) => format!("(({value}).u.Str.f0)"),
                     ExprKind::Bool(_) => format!("(({value}).u.Bool.f0)"),
-                    ExprKind::Int { .. } | ExprKind::Float(_) => {
+                    ExprKind::Int { .. } | ExprKind::Float { .. } => {
                         format!("(({value}).u.Number.f1)")
                     }
                     ExprKind::Unary {
                         op: UnOp::Neg,
                         expr: inner,
-                    } if matches!(&inner.kind, ExprKind::Int { .. } | ExprKind::Float(_)) => {
+                    } if matches!(&inner.kind, ExprKind::Int { .. } | ExprKind::Float { .. }) => {
                         format!("(({value}).u.Number.f1)")
                     }
                     _ => value.to_string(),
@@ -23966,7 +24024,7 @@ static void __N___clear(__N__ *m) {
                         let str_idx = self.json_variant_idx(&json_name, "Str", 3);
                         let num_text: Option<String> = match &lit.kind {
                             ExprKind::Int { raw, .. } => Some(raw.replace('_', "")),
-                            ExprKind::Float(raw) => Some(raw.replace('_', "")),
+                            ExprKind::Float { raw, .. } => Some(raw.replace('_', "")),
                             ExprKind::Unary {
                                 op: UnOp::Neg,
                                 expr: inner,
@@ -23974,7 +24032,9 @@ static void __N___clear(__N__ *m) {
                                 ExprKind::Int { raw, .. } => {
                                     Some(format!("-{}", raw.replace('_', "")))
                                 }
-                                ExprKind::Float(raw) => Some(format!("-{}", raw.replace('_', ""))),
+                                ExprKind::Float { raw, .. } => {
+                                    Some(format!("-{}", raw.replace('_', "")))
+                                }
                                 _ => None,
                             },
                             _ => None,
@@ -24031,6 +24091,7 @@ static void __N___clear(__N__ *m) {
                         | CTy::U8
                         | CTy::U16
                         | CTy::F64
+                        | CTy::F32
                         | CTy::Bool
                         | CTy::Char
                         | CTy::Str
@@ -24352,7 +24413,7 @@ static void __N___clear(__N__ *m) {
                 let digits = raw.replace('_', "");
                 Some((self.json_number_expr(cname, &digits), Some(json_cty)))
             }
-            ExprKind::Float(raw) => {
+            ExprKind::Float { raw, .. } => {
                 let digits = raw.replace('_', "");
                 Some((self.json_number_expr(cname, &digits), Some(json_cty)))
             }
@@ -24364,7 +24425,7 @@ static void __N___clear(__N__ *m) {
                     let text = format!("-{}", raw.replace('_', ""));
                     Some((self.json_number_expr(cname, &text), Some(json_cty)))
                 }
-                ExprKind::Float(raw) => {
+                ExprKind::Float { raw, .. } => {
                     let text = format!("-{}", raw.replace('_', ""));
                     Some((self.json_number_expr(cname, &text), Some(json_cty)))
                 }
@@ -24436,18 +24497,30 @@ static void __N___clear(__N__ *m) {
                 // `u32`，否则 C 里会退化成 unsigned int 与 int 混算，宽度和符号
                 // 都对不上。窄宽度与 i32 用裸数字（它们装得进 C 的 `int`）。
                 match suffix.as_deref() {
-                    Some("f64") | Some("f32") => (digits, Some(CTy::F64)),
+                    Some("f64") => (float_literal(&digits, &CTy::F64), Some(CTy::F64)),
+                    Some("f32") => (float_literal(&digits, &CTy::F32), Some(CTy::F32)),
                     Some(s) => match scalar_of(s) {
                         Some(t) => (int_literal(&digits, &t), Some(t)),
                         None => (digits, Some(CTy::I32)),
                     },
                     None => match expected {
-                        Some(t) if t.is_num() => (int_literal(&digits, t), Some(t.clone())),
+                        Some(t) if t.is_num() => (num_literal(&digits, t), Some(t.clone())),
                         _ => (digits, Some(CTy::I32)),
                     },
                 }
             }
-            ExprKind::Float(raw) => (raw.replace('_', ""), Some(CTy::F64)),
+            ExprKind::Float { raw, suffix } => {
+                let digits = raw.replace('_', "");
+                let t = match suffix.as_deref() {
+                    Some("f32") => CTy::F32,
+                    Some("f64") => CTy::F64,
+                    _ => match expected {
+                        Some(CTy::F32) => CTy::F32,
+                        _ => CTy::F64,
+                    },
+                };
+                (float_literal(&digits, &t), Some(t))
+            }
             ExprKind::Str(s) => (
                 format!("((lx_str){{ \"{}\", INT64_C({}) }})", c_escape(s), s.len()),
                 Some(CTy::Str),
@@ -24759,6 +24832,10 @@ static void __N___clear(__N__ *m) {
             la.clone().filter(|t| t.is_num())
         } else if is_bare_int_lit(lhs) {
             ra.clone().filter(|t| t.is_num())
+        } else if is_bare_float_lit(rhs) {
+            la.clone().filter(|t| matches!(t, CTy::F32 | CTy::F64))
+        } else if is_bare_float_lit(lhs) {
+            ra.clone().filter(|t| matches!(t, CTy::F32 | CTy::F64))
         } else {
             match (&la, &ra) {
                 (Some(a), Some(b)) => promote_cty(a, b),
@@ -24947,10 +25024,17 @@ static void __N___clear(__N__ *m) {
                 }
             };
         }
-        // 浮点取模：C 的 `%` 只接受整数，f64 走 libm 的 `fmod`
+        // 浮点取模：C 的 `%` 只接受整数，f64 走 `fmod`、f32 走 `fmodf`
         //（`math.h` 已在前导引入，`-lm` 在链接期无条件补）。结果符号跟随被除数。
-        if matches!(op, BinOp::Rem) && (lt == Some(CTy::F64) || rt == Some(CTy::F64)) {
+        if matches!(op, BinOp::Rem)
+            && matches!(lt, Some(CTy::F64 | CTy::F32) | None)
+            && (lt == rt || rt.is_none() || rt == Some(CTy::F64) || rt == Some(CTy::F32))
+            && (lt == Some(CTy::F64) || rt == Some(CTy::F64))
+        {
             return (format!("fmod({l}, {r})"), Some(CTy::F64));
+        }
+        if matches!(op, BinOp::Rem) && (lt == Some(CTy::F32) || rt == Some(CTy::F32)) {
+            return (format!("fmodf({l}, {r})"), Some(CTy::F32));
         }
         let t = if cmp {
             Some(CTy::Bool)
@@ -28239,6 +28323,7 @@ static void __N___clear(__N__ *m) {
                 | CTy::U8
                 | CTy::U16
                 | CTy::F64
+                | CTy::F32
                 | CTy::Bool
                 | CTy::Char
         ) {
@@ -28250,10 +28335,10 @@ static void __N___clear(__N__ *m) {
                 }
                 let (s, st) = self.expr_expect(&args[0], Some(CTy::U64));
                 let s = self.coerce(&st, &CTy::U64, s);
-                let bits = if matches!(&recv, CTy::F64) {
-                    format!("lx_f64_bits({arg})")
-                } else {
-                    format!("(uint64_t)({arg})")
+                let bits = match &recv {
+                    CTy::F64 => format!("lx_f64_bits({arg})"),
+                    CTy::F32 => format!("lx_f64_bits((double)({arg}))"),
+                    _ => format!("(uint64_t)({arg})"),
                 };
                 return Some((format!("lx_mix64({s} ^ {bits})"), Some(CTy::U64)));
             }
@@ -28460,10 +28545,11 @@ static void __N___clear(__N__ *m) {
                 | CTy::U8
                 | CTy::U16
                 | CTy::F64
+                | CTy::F32
         ) {
             let arg = if by_ref { format!("*{b}") } else { b.clone() };
             let ct = recv.c();
-            let is_float = matches!(&recv, CTy::F64);
+            let is_float = matches!(&recv, CTy::F64 | CTy::F32);
             // 窄整数的结果在 C 里会被提升成 int，出本类型值域时要先回绕
             let narrow = recv.is_narrow_int();
             match name.as_str() {
@@ -28473,10 +28559,13 @@ static void __N___clear(__N__ *m) {
                         self.err("LX0251", format!("`{name}` 不接受参数"), span);
                         return Some((arg, Some(recv)));
                     }
-                    let cfun: &str = match name.as_str() {
-                        "sqrt" => "sqrt",
-                        "floor" => "floor",
-                        _ => "ceil",
+                    let cfun: &str = match (name.as_str(), recv == CTy::F32) {
+                        ("sqrt", false) => "sqrt",
+                        ("floor", false) => "floor",
+                        ("ceil", false) => "ceil",
+                        ("sqrt", true) => "sqrtf",
+                        ("floor", true) => "floorf",
+                        _ => "ceilf",
                     };
                     return Some((
                         format!("__extension__ ({{ {ct} _v = {arg}; {cfun}(_v); }})"),
@@ -28484,7 +28573,13 @@ static void __N___clear(__N__ *m) {
                     ));
                 }
                 "abs" => {
-                    let zero = if is_float { "0.0" } else { "0" };
+                    let zero = if recv == CTy::F32 {
+                        "0.0f"
+                    } else if is_float {
+                        "0.0"
+                    } else {
+                        "0"
+                    };
                     let body = format!("(_v < {zero}) ? -_v : _v");
                     // `(-128i8).abs()` 在 C 里算出 128（int 域），回绕回 i8 才是 -128
                     let body = if narrow {
@@ -28560,22 +28655,28 @@ static void __N___clear(__N__ *m) {
                         Some(recv),
                     ));
                 }
-                // 浮点幂：pow 指数 u32（转 double），powf 指数 f64，都走 libm 的 pow(double,double)。
+                // 浮点幂：pow 指数 u32，powf 指数同型；f64 走 pow(double,double)，
+                // f32 走 powf(float,float)。
                 "pow" | "powf" if is_float => {
                     if args.len() != 1 {
                         self.err("LX0251", format!("`{name}` 需要 1 个指数参数"), span);
                         return Some((arg, Some(recv)));
                     }
-                    let want = if name == "pow" { CTy::U32 } else { CTy::F64 };
+                    let want = if name == "pow" {
+                        CTy::U32
+                    } else {
+                        recv.clone()
+                    };
                     let (e, et) = self.expr_expect(&args[0], Some(want.clone()));
                     let e = self.coerce(&et, &want, e);
-                    let exp = if name == "pow" {
-                        format!("(double)({e})")
-                    } else {
-                        e
+                    let call = match (recv == CTy::F32, name.as_str()) {
+                        (true, "pow") => format!("powf(_v, (float)({e}))"),
+                        (true, _) => format!("powf(_v, {e})"),
+                        (false, "pow") => format!("pow(_v, (double)({e}))"),
+                        (false, _) => format!("pow(_v, {e})"),
                     };
                     return Some((
-                        format!("__extension__ ({{ {ct} _v = {arg}; pow(_v, {exp}); }})"),
+                        format!("__extension__ ({{ {ct} _v = {arg}; {call}; }})"),
                         Some(recv),
                     ));
                 }
@@ -30651,6 +30752,11 @@ static void __N___clear(__N__ *m) {
                         frees.push(format!("free({buf});"));
                         cargs.push(buf);
                     }
+                    CTy::F32 => {
+                        // C 变参的默认实参提升：float 必须以 double 传入
+                        decls.push(format!("double {tmp} = (double)({x});"));
+                        cargs.push(tmp);
+                    }
                     _ => {
                         decls.push(format!("{} {tmp} = {x};", cty.c()));
                         cargs.push(tmp);
@@ -30857,6 +30963,7 @@ static void __N___clear(__N__ *m) {
             | CTy::U16
             | CTy::U32
             | CTy::F64
+            | CTy::F32
             | CTy::Char => true,
             CTy::Tuple(items) => items.iter().all(|i| self.displayable(i)),
             CTy::Named(n) => self
@@ -30887,6 +30994,7 @@ static void __N___clear(__N__ *m) {
             CTy::U16 => format!("lx_str_from_i64((int64_t)(uint16_t)({x}))"),
             CTy::U32 => format!("lx_str_from_i64((int64_t)(uint32_t)({x}))"),
             CTy::F64 => format!("lx_str_from_f64({x})"),
+            CTy::F32 => format!("lx_str_from_f64((double)({x}))"),
             CTy::Char => format!("lx_str_from_cp({x})"),
             CTy::Named(n) => {
                 let sig = self.methods.get(&(n.clone(), "to_string".to_string()))?;
@@ -30956,6 +31064,7 @@ static void __N___clear(__N__ *m) {
             CTy::U16 => format!("lx_str_from_i64((int64_t)(uint16_t)({x}))"),
             CTy::U32 => format!("lx_str_from_i64((int64_t)(uint32_t)({x}))"),
             CTy::F64 => format!("lx_str_from_f64({x})"),
+            CTy::F32 => format!("lx_str_from_f64((double)({x}))"),
             CTy::Char => format!("lx_str_from_cp({x})"),
             CTy::Tuple(_) => format!("{}_to_string({x})", t.c()),
             CTy::DynRef(tr, bs, _) | CTy::DynOwned(tr, bs) => {
@@ -31074,7 +31183,7 @@ static void __N___clear(__N__ *m) {
                 CTy::U32 => "%u",
                 CTy::I64 | CTy::Isize => "%lld",
                 CTy::U64 | CTy::Usize => "%llu",
-                CTy::F64 => "%g",
+                CTy::F64 | CTy::F32 => "%g",
                 CTy::Bool => "%s",
                 CTy::Unit => "",
                 _ => {
@@ -31098,6 +31207,8 @@ static void __N___clear(__N__ *m) {
                 printf.push_str(&format!("({x} ? \"true\" : \"false\")"));
             } else if t == CTy::Str {
                 printf.push_str(&format!("(int)({x}).len, ({x}).data"));
+            } else if t == CTy::F32 {
+                printf.push_str(&format!("(double)({x})"));
             } else if matches!(t, CTy::I64 | CTy::Isize) {
                 // LP64 平台上 `int64_t` 是 `long`，直接配 `%lld` 会告警
                 // （Linux 的 -Wformat 会点名），这里统一显式转 `long long`。
@@ -31501,8 +31612,15 @@ fn promote_cty(a: &CTy, b: &CTy) -> Option<CTy> {
         return Some(a.clone());
     }
     if a == &CTy::F64 || b == &CTy::F64 {
-        return if a.is_num() && b.is_num() {
+        return if a.is_num() && b.is_num() && *a != CTy::F32 && *b != CTy::F32 {
             Some(CTy::F64)
+        } else {
+            None
+        };
+    }
+    if a == &CTy::F32 || b == &CTy::F32 {
+        return if a.is_num() && b.is_num() {
+            Some(CTy::F32)
         } else {
             None
         };
@@ -31544,6 +31662,33 @@ fn int_width(t: &CTy) -> Option<(u32, bool)> {
 /// 无后缀整数字面量：会跟随对面类型落地，也是 sema 侧 `num_pair` 的判定依据。
 fn is_bare_int_lit(e: &Expr) -> bool {
     matches!(&e.kind, ExprKind::Int { suffix: None, .. })
+}
+
+/// 无后缀浮点字面量：与无后缀整数一样跟随对面浮点一侧。
+fn is_bare_float_lit(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::Float { suffix: None, .. })
+}
+
+/// 浮点字面量的 C 形态：f32 必须带 `f` 后缀（否则 C 先按 double 折叠再截断），
+/// 且 `1f32` 这种没有小数点/指数的字面量要补 `.0`（C99 的 `1f` 非法）。
+fn float_literal(digits: &str, t: &CTy) -> String {
+    let base = if digits.contains('.') || digits.contains('e') || digits.contains('E') {
+        digits.to_string()
+    } else {
+        format!("{digits}.0")
+    };
+    match t {
+        CTy::F32 => format!("{base}f"),
+        _ => base,
+    }
+}
+
+fn num_literal(digits: &str, t: &CTy) -> String {
+    if matches!(t, CTy::F32) {
+        float_literal(digits, t)
+    } else {
+        int_literal(digits, t)
+    }
 }
 
 fn int_literal(digits: &str, t: &CTy) -> String {
@@ -31604,11 +31749,15 @@ fn coerce_basic(from: &Option<CTy>, to: &CTy, x: String) -> String {
         | (Some(CTy::U32), CTy::Isize)
         | (Some(CTy::U32), CTy::Usize)
         | (Some(CTy::U32), CTy::U64) => x,
-        (Some(CTy::F64), CTy::I32) => format!("((int32_t){x})"),
-        (Some(CTy::F64), CTy::U32) => format!("((uint32_t){x})"),
-        (Some(CTy::F64), CTy::I64 | CTy::Isize) => format!("((int64_t){x})"),
-        (Some(CTy::F64), CTy::Usize) => format!("((uint64_t){x})"),
-        (Some(CTy::F64), CTy::U64) => format!("((uint64_t){x})"),
+        (Some(CTy::F64 | CTy::F32), CTy::I32) => format!("((int32_t){x})"),
+        (Some(CTy::F64 | CTy::F32), CTy::U32) => format!("((uint32_t){x})"),
+        (Some(CTy::F64 | CTy::F32), CTy::I64 | CTy::Isize) => format!("((int64_t){x})"),
+        (Some(CTy::F64 | CTy::F32), CTy::Usize) => format!("((uint64_t){x})"),
+        (Some(CTy::F64 | CTy::F32), CTy::U64) => format!("((uint64_t){x})"),
+        (Some(CTy::F64), CTy::F32) => format!("((float){x})"),
+        (Some(CTy::I8 | CTy::I16 | CTy::U8 | CTy::U16 | CTy::I32 | CTy::U32), CTy::F32) => {
+            format!("((float){x})")
+        }
         (Some(CTy::I64 | CTy::Isize | CTy::Usize), CTy::I32) => format!("((int32_t){x})"),
         (Some(CTy::I64 | CTy::Isize | CTy::Usize), CTy::U32) => format!("((uint32_t){x})"),
         (Some(CTy::I64 | CTy::Isize | CTy::Usize), CTy::U64) => format!("((uint64_t){x})"),

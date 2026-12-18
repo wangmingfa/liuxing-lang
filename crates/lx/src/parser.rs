@@ -2121,7 +2121,7 @@ impl Parser<'_, '_> {
             && matches!(
                 self.tok_at(1),
                 Tok::Int { .. }
-                    | Tok::Float(_)
+                    | Tok::Float { .. }
                     | Tok::True
                     | Tok::False
                     | Tok::Str(_)
@@ -2832,10 +2832,10 @@ impl Parser<'_, '_> {
                 self.bump();
                 Ok(Expr::new(ExprKind::Int { raw, suffix }, sp))
             }
-            Tok::Float(raw) => {
+            Tok::Float { raw, suffix } => {
                 let sp = self.span();
                 self.bump();
-                Ok(Expr::new(ExprKind::Float(raw), sp))
+                Ok(Expr::new(ExprKind::Float { raw, suffix }, sp))
             }
             Tok::Str(s) => {
                 let sp = self.span();
@@ -3643,7 +3643,7 @@ impl Parser<'_, '_> {
                 Ok(Pat::Wild)
             }
             Tok::Int { .. }
-            | Tok::Float(_)
+            | Tok::Float { .. }
             | Tok::Str(_)
             | Tok::Char(_)
             | Tok::True

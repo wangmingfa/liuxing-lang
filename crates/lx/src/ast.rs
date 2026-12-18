@@ -463,7 +463,10 @@ pub fn expr_text(e: &Expr) -> String {
             Some(s) => format!("{raw}{s}"),
             None => raw.clone(),
         },
-        ExprKind::Float(raw) => raw.clone(),
+        ExprKind::Float { raw, suffix } => match suffix {
+            Some(s) => format!("{raw}{s}"),
+            None => raw.clone(),
+        },
         ExprKind::Str(s) => format!("{s:?}"),
         ExprKind::Char(c) => format!("{c:?}"),
         ExprKind::Byte(b) => format!("b{}", char::from(*b).escape_default()),
@@ -582,7 +585,10 @@ pub enum ExprKind {
         raw: String,
         suffix: Option<String>,
     },
-    Float(String),
+    Float {
+        raw: String,
+        suffix: Option<String>,
+    },
     Str(String),
     Char(char),
     /// 字节字面量 `b'x'`：值域 `0..=255`，类型 `u8`（字符串下标 `s[i]` 的元素类型）。
@@ -1284,7 +1290,13 @@ fn dump_expr(d: &mut Dumper, depth: usize, e: &Expr) {
             };
             d.line(depth, s);
         }
-        ExprKind::Float(raw) => d.line(depth, format!("Float {raw}")),
+        ExprKind::Float { raw, suffix } => {
+            let s = match suffix {
+                Some(s) => format!("Float {raw}{s}"),
+                None => format!("Float {raw}"),
+            };
+            d.line(depth, s);
+        }
         ExprKind::Str(s) => d.line(depth, format!("Str {s:?}")),
         ExprKind::Char(c) => d.line(depth, format!("Char {c:?}")),
         ExprKind::Byte(b) => d.line(depth, format!("Byte {b}")),
@@ -1486,7 +1498,10 @@ pub fn pat_text(p: &Pat) -> String {
         Pat::Binding(n, _) => n.clone(),
         Pat::Literal(e) => match &e.kind {
             ExprKind::Int { raw, .. } => raw.clone(),
-            ExprKind::Float(f) => f.clone(),
+            ExprKind::Float { raw, suffix } => match suffix {
+                Some(s) => format!("{raw}{s}"),
+                None => raw.clone(),
+            },
             ExprKind::Str(s) => format!("{s:?}"),
             ExprKind::Char(c) => format!("{c:?}"),
             ExprKind::Byte(b) => format!("{b}"),

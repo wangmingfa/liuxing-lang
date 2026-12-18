@@ -1805,7 +1805,13 @@ fn const_for_ty(cx: &mut UiCtx, ty: &Type, owner_mod: &[String], span: Span) -> 
                 ));
             }
             if path.len() == 1 && matches!(name, "f32" | "f64") {
-                return Some(Expr::new(ExprKind::Float("0.0".to_string()), span));
+                return Some(Expr::new(
+                    ExprKind::Float {
+                        raw: "0.0".to_string(),
+                        suffix: None,
+                    },
+                    span,
+                ));
             }
             if path.len() == 1 && name == "bool" {
                 return Some(Expr::new(ExprKind::Bool(false), span));
@@ -2039,7 +2045,7 @@ fn convert_value(
                     } else {
                         format!("{t}.0")
                     };
-                    return Expr::new(ExprKind::Float(raw), span);
+                    return Expr::new(ExprKind::Float { raw, suffix: None }, span);
                 }
                 cx.err(
                     span,

@@ -113,7 +113,7 @@ fn collect_refs_expr(e: &Expr, out: &mut Vec<String>) {
         ExprKind::Path(p) if p.len() == 1 => out.push(p[0].clone()),
         ExprKind::Path(_)
         | ExprKind::Int { .. }
-        | ExprKind::Float(_)
+        | ExprKind::Float { .. }
         | ExprKind::Str(_)
         | ExprKind::Char(_)
         | ExprKind::Byte(_)

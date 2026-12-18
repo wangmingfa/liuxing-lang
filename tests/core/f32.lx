@@ -1,0 +1,89 @@
+// tests/core/f32.lx：f32 真单精度（设计稿 §7 阶段 A）。
+//
+// 覆盖：字面量后缀与期望类型、f32 同型运算/比较/整数混算、方法集、
+// as 转换、常量折叠与运行期一致、struct/Vec/泛型泛型实参的独立单态化。
+// 负向用例（f32 与 f64 混合报 LX0211 等）在 crates/lx/tests/f32.rs。
+// 输出固定在 crates/lx/tests/core_std.rs 的 `f32_matches_expectation`。
+
+struct Pair<T> {
+    a: T,
+    b: T,
+}
+
+struct Point {
+    x: f32,
+    y: f32,
+}
+
+const THIRD: f32 = 1.0f32 / 3.0
+const SUM: f32 = 2.5f32 + 1
+
+fn half(x: f32): f32 {
+    x / 2.0
+}
+
+fn main() {
+    // 1. 字面量：默认 f64，后缀与期望类型取 f32
+    let a: f32 = 2.5
+    let b = 1.5f32
+    let c = 1f32
+    let d = 1e3f32
+    let e = 1_000.5f32
+    println(a)
+    println(b)
+    println(c)
+    println(d)
+    println(e)
+
+    // 2. 同型运算结果是 f32；整数与 f32 混算抬到 f32
+    println(a + b)
+    println(a - b)
+    println(a * b)
+    println(a / b)
+    println(7.0f32 % 2.0)
+    println(2.5f32 + 1)
+    println(1 + 2.5f32)
+    let n: i32 = 3
+    println(n + 0.5f32)
+    println(half(3.0))
+
+    // 3. 比较（同型与整数混比）
+    println(a > b)
+    println(a == 2.5)
+    println(1 < 2.5f32)
+
+    // 4. 方法：同型进出
+    let neg: f32 = -2.5
+    println(neg.abs())
+    println(neg.min(a))
+    println(neg.max(a))
+    println(neg.clamp(-1.0, 1.0))
+    let g: f32 = 2.25
+    println(g.sqrt())
+    println(g.floor())
+    println(g.ceil())
+    println(g.pow(3))
+    println(g.powf(1.5f32))
+
+    // 5. as 转换（按 C 语义截断/舍入）
+    println(a as f64)
+    println(0.1f64 as f32)
+    println(3.9f32 as i32)
+    println(3 as f32)
+
+    // 6. 常量折叠按单精度，与运行期一致
+    println(THIRD)
+    println(1.0f32 / 3.0)
+    println(SUM)
+    println(2.5f32 + 1)
+
+    // 7. struct 字段、Vec<f32>、泛型实参单态化
+    let p = Point { x: 1.0, y: 2.0 }
+    println(p.x + p.y)
+    let mut v: Vec<f32> = Vec::new()
+    v.push(0.5)
+    v.push(1.5f32)
+    println(v[0] + v[1])
+    let pr: Pair<f32> = Pair { a: 1.5, b: 2.5 }
+    println(pr.a + pr.b)
+}

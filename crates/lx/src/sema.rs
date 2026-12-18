@@ -3744,7 +3744,7 @@ impl Checker {
     fn const_init_reject(&mut self, e: &Expr) -> Option<String> {
         match &e.kind {
             ExprKind::Int { .. }
-            | ExprKind::Float(_)
+            | ExprKind::Float { .. }
             | ExprKind::Str(_)
             | ExprKind::Char(_)
             | ExprKind::Byte(_)
@@ -3910,7 +3910,7 @@ impl Checker {
     fn ffi_scalar_field_ok(&self, t: &Ty, depth: u8) -> bool {
         match t {
             // FFI 阶段 15：字段放宽到 `Ptr<T>`；阶段 23：允许嵌套纯标量 struct。
-            Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float(FloatTy::F64) | Ty::Ptr(_) => true,
+            Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float(_) | Ty::Ptr(_) => true,
             Ty::Array(inner, _) => self.ffi_scalar_field_ok(inner, depth),
             Ty::Named { name, args } if args.is_empty() => {
                 self.ffi_scalar_struct_ok_depth(name, depth.saturating_add(1))
@@ -3923,7 +3923,7 @@ impl Checker {
     /// （1 = 允许一层嵌套回调形参）。
     fn ffi_cb_param_ok(&self, t: &Ty, depth: u8) -> bool {
         match t {
-            Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float(FloatTy::F64) | Ty::Ptr(_) => true,
+            Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float(_) | Ty::Ptr(_) => true,
             t if is_str_view(t) => true,
             Ty::Named { name, args } if args.is_empty() && self.ffi_scalar_struct_ok(name) => true,
             // FFI 阶段 21：回调形参支持 Vec<T>（按 const T* + len 深拷贝）与
@@ -3952,9 +3952,7 @@ impl Checker {
 
     fn ffi_cb_ret_ok(&self, t: &Ty, depth: u8) -> bool {
         match t {
-            Ty::Unit | Ty::Bool | Ty::Char | Ty::Int(_) | Ty::Float(FloatTy::F64) | Ty::Ptr(_) => {
-                true
-            }
+            Ty::Unit | Ty::Bool | Ty::Char | Ty::Int(_) | Ty::Float(_) | Ty::Ptr(_) => true,
             // FFI 阶段 22：回调/C 函数指针返回 `str`（C ABI 为 NUL 终止 `const char*`）。
             Ty::Str => true,
             Ty::Tuple(v) if v.is_empty() => true,
@@ -3974,9 +3972,7 @@ impl Checker {
             // FFI 阶段 17：`str`（C 侧 lx_str {const char*, int64}）与嵌套
             // `Vec<T>`（C 侧 lx_vec_T {void*, int64, int64}）可作容器元素；
             // 嵌套仅限一层结构递归，内层元素仍须满足本白名单。
-            Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float(FloatTy::F64) | Ty::Ptr(_) | Ty::Str => {
-                true
-            }
+            Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float(_) | Ty::Ptr(_) | Ty::Str => true,
             // 只允许一层嵌套：内层元素不能再是 Vec（避免深层嵌套 ABI 递归复杂度）。
             Ty::Named { name, args }
                 if name == "Vec"
@@ -4152,15 +4148,7 @@ impl Checker {
             let is_borrow = borrow_idx[i];
             let is_owned = owned_idx[i];
             let kind = match ty {
-                Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float(FloatTy::F64) => FfiKind::Value,
-                Ty::Float(FloatTy::F32) => {
-                    self.err_at(
-                        "LX0321",
-                        "`f32` 尚未落地（当前浮点只有 `f64`），extern fn 不接受 `f32` 形参",
-                        f.span,
-                    );
-                    FfiKind::Value
-                }
+                Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float(_) => FfiKind::Value,
                 _ if is_str_view(ty) => {
                     if is_borrow {
                         FfiKind::BorrowStr
@@ -4371,15 +4359,10 @@ impl Checker {
         }
         // 返回类型（v1 暂不支持返回 str：方案 A 未落地；NULL 用 Ptr<T>）
         match ret {
-            Ty::Unit | Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float(FloatTy::F64) => {}
+            Ty::Unit | Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float(_) => {}
             Ty::Tuple(v) if v.is_empty() => {}
             Ty::Ptr(_) => {}
             Ty::Named { name, args } if args.is_empty() && self.ffi_scalar_struct_ok(name) => {}
-            Ty::Float(FloatTy::F32) => self.err_at(
-                "LX0321",
-                "`f32` 尚未落地，extern fn 不能返回 `f32`",
-                f.span,
-            ),
             // FFI 阶段 4（P4 方案 A）：返回 `str` 按 C 的 NUL 终止 `const char*` 约定，
             // 进入 lx 后立即拷贝到托管堆；C 返回 NULL 时得到空串。
             Ty::Str => {}
@@ -7574,11 +7557,11 @@ impl Checker {
                 match &lit.kind {
                     ExprKind::Str(_) => Ty::Str,
                     ExprKind::Bool(_) => Ty::Bool,
-                    ExprKind::Int { .. } | ExprKind::Float(_) => Ty::Str,
+                    ExprKind::Int { .. } | ExprKind::Float { .. } => Ty::Str,
                     ExprKind::Unary {
                         op: UnOp::Neg,
                         expr: inner,
-                    } if matches!(&inner.kind, ExprKind::Int { .. } | ExprKind::Float(_)) => {
+                    } if matches!(&inner.kind, ExprKind::Int { .. } | ExprKind::Float { .. }) => {
                         Ty::Str
                     }
                     _ => dty.clone(),
@@ -7601,11 +7584,14 @@ impl Checker {
                         ExprKind::Str(_)
                         | ExprKind::Bool(_)
                         | ExprKind::Int { .. }
-                        | ExprKind::Float(_) => {}
+                        | ExprKind::Float { .. } => {}
                         ExprKind::Unary {
                             op: UnOp::Neg,
                             expr: inner,
-                        } if matches!(&inner.kind, ExprKind::Int { .. } | ExprKind::Float(_)) => {}
+                        } if matches!(
+                            &inner.kind,
+                            ExprKind::Int { .. } | ExprKind::Float { .. }
+                        ) => {}
                         ExprKind::Path(p) if p.len() == 1 && p[0] == "null" => {}
                         _ => {
                             self.err(
@@ -7912,11 +7898,15 @@ impl Checker {
                         ExprKind::Str(_) => return Some(Vec::new()),
                         ExprKind::Bool(true) => "Bool:true",
                         ExprKind::Bool(false) => "Bool:false",
-                        ExprKind::Int { .. } | ExprKind::Float(_) => return Some(Vec::new()),
+                        ExprKind::Int { .. } | ExprKind::Float { .. } => return Some(Vec::new()),
                         ExprKind::Unary {
                             op: UnOp::Neg,
                             expr: inner,
-                        } if matches!(&inner.kind, ExprKind::Int { .. } | ExprKind::Float(_)) => {
+                        } if matches!(
+                            &inner.kind,
+                            ExprKind::Int { .. } | ExprKind::Float { .. }
+                        ) =>
+                        {
                             return Some(Vec::new());
                         }
                         ExprKind::Path(p) if p.len() == 1 && p[0] == "null" => "Null",
@@ -7984,7 +7974,7 @@ impl Checker {
         };
         let text = match &inner.kind {
             ExprKind::Int { raw, suffix } if suffix.is_none() => raw.clone(),
-            ExprKind::Float(s) => s.clone(),
+            ExprKind::Float { raw, suffix } if suffix.is_none() => raw.clone(),
             _ => return None,
         };
         let v: f64 = text.replace('_', "").parse().ok()?;
@@ -7997,13 +7987,13 @@ impl Checker {
         match &e.kind {
             ExprKind::Str(s) => Some(JsonAtom::Str(s.clone())),
             ExprKind::Bool(b) => Some(JsonAtom::Bool(*b)),
-            ExprKind::Int { .. } | ExprKind::Float(_) => {
+            ExprKind::Int { .. } | ExprKind::Float { .. } => {
                 Some(JsonAtom::Number(Self::json_number_key(e)?))
             }
             ExprKind::Unary {
                 op: UnOp::Neg,
                 expr,
-            } if matches!(expr.kind, ExprKind::Int { .. } | ExprKind::Float(_)) => {
+            } if matches!(expr.kind, ExprKind::Int { .. } | ExprKind::Float { .. }) => {
                 Some(JsonAtom::Number(Self::json_number_key(e)?))
             }
             ExprKind::Path(p) if p.len() == 1 && p[0] == "null" => Some(JsonAtom::Null),
@@ -9059,8 +9049,8 @@ impl Checker {
                     self.check_json_number(raw, suffix.as_deref(), false, e.span);
                     return Self::json_literal_ty();
                 }
-                ExprKind::Float(raw) => {
-                    self.check_json_number(raw, None, false, e.span);
+                ExprKind::Float { raw, suffix } => {
+                    self.check_json_number(raw, suffix.as_deref(), false, e.span);
                     return Self::json_literal_ty();
                 }
                 ExprKind::Str(_) | ExprKind::Bool(_) => return Self::json_literal_ty(),
@@ -9075,8 +9065,8 @@ impl Checker {
                         self.check_json_number(raw, suffix.as_deref(), true, e.span);
                         return Self::json_literal_ty();
                     }
-                    if let ExprKind::Float(raw) = &inner.kind {
-                        self.check_json_number(raw, None, true, e.span);
+                    if let ExprKind::Float { raw, suffix } = &inner.kind {
+                        self.check_json_number(raw, suffix.as_deref(), true, e.span);
                         return Self::json_literal_ty();
                     }
                 }
@@ -9108,20 +9098,26 @@ impl Checker {
                         });
                 // 无后缀整数字面量遇到浮点上下文（`1 + 2.5`、`f(1)` 而 `f` 收 `f64`）
                 // 时直接落成浮点：这不是类型转换，只是字面量自己挑表示法。
-                if kind.is_none() && matches!(expected, Some(Ty::Float(_))) {
+                if kind.is_none()
+                    && let Some(Ty::Float(k)) = expected
+                {
                     let neg = self.neg_lit;
                     self.check_int_range(raw, IntTy::I64, neg);
-                    return Ty::Float(FloatTy::F64);
+                    return Ty::Float(*k);
                 }
                 let kind = kind.unwrap_or(IntTy::I32);
                 let neg = self.neg_lit;
                 self.check_int_range(raw, kind, neg);
                 Ty::Int(kind)
             }
-            ExprKind::Float(raw) => {
-                let kind = match expected {
-                    Some(Ty::Float(k)) => *k,
-                    _ => FloatTy::F64,
+            ExprKind::Float { raw, suffix } => {
+                let kind = match suffix.as_deref() {
+                    Some("f32") => FloatTy::F32,
+                    Some("f64") => FloatTy::F64,
+                    _ => match expected {
+                        Some(Ty::Float(k)) => *k,
+                        _ => FloatTy::F64,
+                    },
                 };
                 let _ = raw;
                 Ty::Float(kind)
@@ -11769,7 +11765,7 @@ impl Checker {
                             Ty::Int(_)
                                 | Ty::Bool
                                 | Ty::Char
-                                | Ty::Float(FloatTy::F64)
+                                | Ty::Float(_)
                                 | Ty::Ptr(_)
                                 | Ty::Error
                         ) || is_str_view(&at)
@@ -11784,12 +11780,12 @@ impl Checker {
                                 Ty::Fn { params: cparams, ret: cret, .. }
                                     if cparams.iter().all(|cp| matches!(
                                         cp,
-                                        Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float(FloatTy::F64) | Ty::Ptr(_)
+                                        Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float(_) | Ty::Ptr(_)
                                     ) || is_str_view(cp)
                                         || matches!(cp, Ty::Named { name, args } if args.is_empty() && self.ffi_scalar_struct_ok(name)))
                                         && (matches!(
                                             cret.as_ref(),
-                                            Ty::Unit | Ty::Bool | Ty::Char | Ty::Int(_) | Ty::Float(FloatTy::F64) | Ty::Ptr(_)
+                                            Ty::Unit | Ty::Bool | Ty::Char | Ty::Int(_) | Ty::Float(_) | Ty::Ptr(_)
                                         ) || matches!(cret.as_ref(), Ty::Tuple(v) if v.is_empty())
                                             || matches!(cret.as_ref(), Ty::Named { name, args } if args.is_empty() && self.ffi_scalar_struct_ok(name)))
                             );
@@ -11797,7 +11793,7 @@ impl Checker {
                             self.err(
                                 "LX0331",
                                 format!(
-                                    "C 变参 `...` 额外实参只支持标量（整数/bool/char/f64）、`Ptr<T>`、`str`/`&str`、纯标量 struct 与回调函数指针，这里得到 {}",
+                                    "C 变参 `...` 额外实参只支持标量（整数/bool/char/f32/f64）、`Ptr<T>`、`str`/`&str`、纯标量 struct 与回调函数指针，这里得到 {}",
                                     at.render()
                                 ),
                             );
@@ -12708,7 +12704,11 @@ impl Checker {
                     }
                     if let Some(a) = args.first() {
                         let at = self.expr(a, Some(&deref));
-                        self.eq_or_report(&at, &deref, "`powf` 的指数必须是 `f64`");
+                        self.eq_or_report(
+                            &at,
+                            &deref,
+                            &format!("`powf` 的指数必须是 `{}`", deref.render()),
+                        );
                     }
                     return deref.clone();
                 }
@@ -14391,13 +14391,26 @@ impl Checker {
                 return Ty::Error;
             };
             let mut used = vec![false; info.fields.len()];
+            // 期望类型是 `Pair<f32>` 时先取出实参：字段初值按替换后的类型检查，
+            // 否则 `3.0` 会先落成 f64 再与字段的 `T` 对不上。
+            let expected_args: Option<Vec<Ty>> = match expected {
+                Some(Ty::Named { name: en, args: ea })
+                    if *en == name && ea.len() == info.generics.len() =>
+                {
+                    Some(ea.clone())
+                }
+                _ => None,
+            };
             // 先把每个字段的初值类型求出来，再据此推断泛型实参
             let mut got: Vec<(usize, Ty)> = Vec::new();
             for f in fields {
                 match info.fields.iter().position(|(n, _)| *n == f.name) {
                     Some(i) => {
                         used[i] = true;
-                        let want = info.fields[i].1.clone();
+                        let want = match &expected_args {
+                            Some(ea) => substitute(&info.generics, ea, &info.fields[i].1),
+                            None => info.fields[i].1.clone(),
+                        };
                         let g = match &f.value {
                             Some(v) => self.expr(v, Some(&want)),
                             None => {
@@ -16519,11 +16532,8 @@ impl Checker {
             return Some(a.clone());
         }
         match (a, b) {
-            // 浮点只有 f64 一种（`f32` 是保留位，尚未落地）
-            (Ty::Float(_), Ty::Float(_)) => Some(Ty::Float(FloatTy::F64)),
-            (Ty::Float(_), Ty::Int(_)) | (Ty::Int(_), Ty::Float(_)) => {
-                Some(Ty::Float(FloatTy::F64))
-            }
+            // 浮点与整数混算：整数跟随该浮点类型；`f32` 与 `f64` 混合不隐式提升。
+            (Ty::Float(x), Ty::Int(_)) | (Ty::Int(_), Ty::Float(x)) => Some(Ty::Float(*x)),
             (Ty::Int(x), Ty::Int(y)) => {
                 if x.is_signed() != y.is_signed() {
                     return None;
@@ -16583,14 +16593,20 @@ impl Checker {
         }
         self.cur_span = span;
         if self.is_numeric(l) && self.is_numeric(r) {
-            self.err(
-                "LX0211",
+            let msg = if matches!((l, r), (Ty::Float(_), Ty::Float(_))) {
+                format!(
+                    "两侧的浮点精度不同（{} 与 {}）：不隐式提升，请显式 `as` 表态",
+                    l.render(),
+                    r.render()
+                )
+            } else {
                 format!(
                     "两侧的有符号性不同（{} 与 {}）：不隐式提升，请显式 `as` 表态",
                     l.render(),
                     r.render()
-                ),
-            );
+                )
+            };
+            self.err("LX0211", msg);
             return Ty::Error;
         }
         self.eq_or_report(r, l, what);
@@ -17048,7 +17064,8 @@ fn ty_mangle(t: &Ty) -> String {
                 k.name().into()
             }
         }
-        Ty::Float(FloatTy::F32) | Ty::Float(FloatTy::F64) => "f64".into(),
+        Ty::Float(FloatTy::F32) => "f32".into(),
+        Ty::Float(FloatTy::F64) => "f64".into(),
         Ty::Bool => "b".into(),
         Ty::Char => "c".into(),
         Ty::Str => "s".into(),

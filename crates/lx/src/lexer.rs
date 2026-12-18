@@ -16,7 +16,10 @@ pub enum Tok {
         raw: String,
         suffix: Option<String>,
     },
-    Float(String),
+    Float {
+        raw: String,
+        suffix: Option<String>,
+    },
     Str(String),
     /// 反引号模板或多行三引号字符串；保留原始内容，交由 parser 解析插值。
     ///
@@ -147,7 +150,10 @@ impl Tok {
         match self {
             Tok::Ident(s) => format!("标识符 `{s}`"),
             Tok::Int { raw, .. } => format!("整数 `{raw}`"),
-            Tok::Float(raw) => format!("浮点数 `{raw}`"),
+            Tok::Float { raw, suffix } => match suffix {
+                Some(s) => format!("浮点数 `{raw}{s}`"),
+                None => format!("浮点数 `{raw}`"),
+            },
             Tok::Str(_) => "字符串字面量".to_string(),
             Tok::Template { .. } => "模板字符串".to_string(),
             Tok::Char(_) => "字符字面量".to_string(),
@@ -251,7 +257,7 @@ impl Tok {
             Eof => "文件结尾",
             Ident(_) => "标识符",
             Int { .. } => "整数",
-            Float(_) => "浮点数",
+            Float { .. } => "浮点数",
             Str(_) => "字符串",
             Template { .. } => "模板字符串",
             Char(_) => "字符",
@@ -573,7 +579,7 @@ impl Lexer<'_, '_> {
         }
 
         let tok = if is_float {
-            Tok::Float(raw)
+            Tok::Float { raw, suffix }
         } else {
             Tok::Int { raw, suffix }
         };

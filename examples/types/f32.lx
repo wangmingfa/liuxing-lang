@@ -1,0 +1,53 @@
+// examples/types/f32.lx：f32 真单精度类型（见《f32 与无托管数据块设计》阶段 A）。
+//
+// 运行：lx run examples/types/f32.lx
+// 演示：f32 字面量与后缀、同型运算、与整数混算、方法、as 转换、struct / Vec<f32>。
+
+struct Point {
+    x: f32,
+    y: f32,
+}
+
+const THIRD: f32 = 1.0f32 / 3.0
+
+fn main() {
+    // 字面量：默认浮点仍是 f64；标注或后缀才取 f32
+    let a: f32 = 2.5
+    let b = 1.5f32
+    let one = 1f32
+    println(a + b)
+    println(one + 0.5)
+
+    // 同一类型运算结果仍是 f32；整数跟随浮点一侧
+    let n: i32 = 3
+    let scale = n * 0.5f32
+    println(scale)
+    println(a * 2)
+    println(7.0f32 % 2.0)
+
+    // 方法同型进出，走 sqrtf / floorf / ceilf / powf
+    let g: f32 = 2.25
+    println(g.sqrt())
+    println(g.floor())
+    println(g.ceil())
+    println(g.pow(3))
+    println(g.powf(0.5f32))
+
+    // 显式 as 转换
+    let d = a as f64
+    let back = d as f32
+    println(d)
+    println(back as i32)
+
+    // 常量折叠与运行期一致（都用单精度）
+    println(THIRD)
+    println(1.0f32 / 3.0)
+
+    // 结构体与容器
+    let p = Point { x: 1.0, y: 2.0 }
+    println(p.x + p.y)
+    let mut v: Vec<f32> = Vec::new()
+    v.push(0.5)
+    v.push(1.5f32)
+    println(v[0] + v[1])
+}

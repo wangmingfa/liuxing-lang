@@ -889,7 +889,7 @@ impl Renamer {
     fn rewrite_expr(&mut self, e: &mut Expr, base: &[String], scopes: &mut Vec<HashSet<String>>) {
         match &mut e.kind {
             ExprKind::Int { .. }
-            | ExprKind::Float(_)
+            | ExprKind::Float { .. }
             | ExprKind::Str(_)
             | ExprKind::Char(_)
             | ExprKind::Byte(_)
