@@ -1,4 +1,4 @@
-//! `lx.toml`：包清单（包名 + 依赖别名 → 依赖目录）。
+//! `lx.toml`：包清单（包名 + 依赖别名 → 本地目录或 git 仓库）。
 //!
 //! 只认三类内容，其余节/键忽略（不报错，留给将来的字段）：
 //!
@@ -9,6 +9,7 @@
 //! [deps]
 //! json = "../json"          # 相对 lx.toml 所在目录
 //! util = "/opt/lx/util"     # 也可以写绝对路径
+//! text = { git = "https://example.com/text.git", branch = "main" }
 //! ```
 //!
 //! 依赖的根模块文件默认是 `<依赖目录>/lib.lx`（对应 `@`，也就是 `json::…` 的最外层），
@@ -23,18 +24,48 @@
 //! 版本（C16）：包里可以写 `[package] version = "0.3.1"`，依赖可以加版本要求
 //! `json = { path = "../json", version = "^0.3" }`。没有包仓库，版本只做**兼容性校验**：
 //! 实际版本不满足要求报 `LX0292`；解析结果记在包根目录的 `lx.lock` 里。
+//!
+//! git 依赖（12-18）：`alias = { git = "<url>", rev/branch/tag = "…" }` 由 `gitdep`
+//! 拉到本地缓存并检出，`lx.lock` 记录解析到的 commit；`--locked` 校验锁文件一致性。
 
 use std::collections::BTreeMap;
 
 use crate::semver::{Req, Version};
 
-/// `[deps]` 里的一项：目录 + 可选的版本要求。
+/// `[deps]` 里一项的来源：本地目录或 git 仓库。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DepSource {
+    /// 本地目录（已按清单目录拼接、归一）
+    Path(String),
+    /// git 仓库（URL + 可选 rev/branch/tag）
+    Git(GitSpec),
+}
+
+/// git 仓库依赖的清单写法。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitSpec {
+    pub url: String,
+    pub rev: Option<String>,
+    pub branch: Option<String>,
+    pub tag: Option<String>,
+}
+
+/// `[deps]` 里的一项：来源 + 可选的版本要求。
 #[derive(Debug, Clone)]
 pub struct DepSpec {
-    /// 依赖目录（已按清单目录拼接、归一）
-    pub path: String,
+    pub source: DepSource,
     /// `version = "^0.3"` 这类要求；不写就是 `None`（不做校验）
     pub req: Option<Req>,
+}
+
+impl DepSpec {
+    /// 本地路径依赖的目录；git 依赖在解析前没有固定目录，返回 `None`。
+    pub fn path(&self) -> Option<&str> {
+        match &self.source {
+            DepSource::Path(p) => Some(p),
+            DepSource::Git(_) => None,
+        }
+    }
 }
 
 /// 包类型（`[package] kind`）。默认 `Auto`：只看磁盘上有什么文件。
@@ -357,10 +388,17 @@ pub fn parse(text: &str, path: &str, dir: &str) -> Result<Manifest, ManifestErro
                         format!("`{key}` 是模块路径关键字，不能当依赖别名"),
                     ));
                 }
-                // 两种写法：`json = "../json"` 或
-                // `json = { path = "../json", version = "^0.3" }`
+                // 三种写法：
+                // `json = "../json"`、`json = { path = "../json", version = "^0.3" }`
+                // 或 `json = { git = "https://…", branch = "main" }`
                 let raw = v.trim();
-                let (path_val, req_val) = if raw.starts_with('{') {
+                let mut path_val: Option<String> = None;
+                let mut git_val: Option<String> = None;
+                let mut req_val: Option<String> = None;
+                let mut rev_val: Option<String> = None;
+                let mut branch_val: Option<String> = None;
+                let mut tag_val: Option<String> = None;
+                if raw.starts_with('{') {
                     let Some(fields) = parse_inline_table(raw) else {
                         return Err(ManifestError::new(
                             "LX0278",
@@ -368,46 +406,102 @@ pub fn parse(text: &str, path: &str, dir: &str) -> Result<Manifest, ManifestErro
                             format!("第 {} 行的依赖表写坏了：{raw}", lineno + 1),
                         ));
                     };
-                    let mut path_val: Option<String> = None;
-                    let mut req_val: Option<String> = None;
                     for (k, val) in fields {
                         match k.as_str() {
                             "path" => path_val = Some(val),
+                            "git" => git_val = Some(val),
                             "version" => req_val = Some(val),
+                            "rev" => rev_val = Some(val),
+                            "branch" => branch_val = Some(val),
+                            "tag" => tag_val = Some(val),
                             other => {
                                 return Err(ManifestError::new(
                                     "LX0278",
                                     path,
                                     format!(
-                                        "第 {} 行的依赖 `{key}` 有未知字段 `{other}`（只认 path / version）",
+                                        "第 {} 行的依赖 `{key}` 有未知字段 `{other}`（只认 path / git / version / rev / branch / tag）",
                                         lineno + 1
                                     ),
                                 ));
                             }
                         }
                     }
-                    match path_val {
-                        Some(p) => (p, req_val),
-                        None => {
-                            return Err(ManifestError::new(
-                                "LX0278",
-                                path,
-                                format!(
-                                    "依赖 `{key}` 的表里没有 `path`（没有包仓库，依赖只能写本地路径）"
-                                ),
-                            ));
-                        }
-                    }
                 } else {
-                    (unquote(raw), None)
-                };
-                if path_val.is_empty() {
+                    path_val = Some(unquote(raw));
+                }
+                if path_val.is_some() && git_val.is_some() {
                     return Err(ManifestError::new(
                         "LX0278",
                         path,
-                        format!("依赖 `{key}` 没有写路径"),
+                        format!(
+                            "第 {} 行依赖 `{key}` 同时写了 `path` 和 `git`（只能选一种来源）",
+                            lineno + 1
+                        ),
                     ));
                 }
+                let source = if let Some(url) = git_val {
+                    if url.is_empty() {
+                        return Err(ManifestError::new(
+                            "LX0278",
+                            path,
+                            format!("依赖 `{key}` 的 `git` 没有写 URL"),
+                        ));
+                    }
+                    let refs = [&rev_val, &branch_val, &tag_val]
+                        .iter()
+                        .filter(|v| v.is_some())
+                        .count();
+                    if refs > 1 {
+                        return Err(ManifestError::new(
+                            "LX0278",
+                            path,
+                            format!(
+                                "第 {} 行依赖 `{key}` 的 `rev` / `branch` / `tag` 至多写一个",
+                                lineno + 1
+                            ),
+                        ));
+                    }
+                    for (name, val) in [
+                        ("rev", &rev_val),
+                        ("branch", &branch_val),
+                        ("tag", &tag_val),
+                    ] {
+                        if let Some(v) = val
+                            && v.is_empty()
+                        {
+                            return Err(ManifestError::new(
+                                "LX0278",
+                                path,
+                                format!("第 {} 行依赖 `{key}` 的 `{name}` 为空", lineno + 1),
+                            ));
+                        }
+                    }
+                    DepSource::Git(GitSpec {
+                        url,
+                        rev: rev_val,
+                        branch: branch_val,
+                        tag: tag_val,
+                    })
+                } else if let Some(p) = path_val {
+                    if p.is_empty() {
+                        return Err(ManifestError::new(
+                            "LX0278",
+                            path,
+                            format!("依赖 `{key}` 没有写路径"),
+                        ));
+                    }
+                    let full = crate::paths::join(dir, &p);
+                    DepSource::Path(normalize(&full))
+                } else {
+                    return Err(ManifestError::new(
+                        "LX0278",
+                        path,
+                        format!(
+                            "第 {} 行依赖 `{key}` 的表里既没有 `path` 也没有 `git`（依赖只能是本地路径或 git 仓库）",
+                            lineno + 1
+                        ),
+                    ));
+                };
                 let req = match &req_val {
                     Some(t) => match Req::parse(t) {
                         Some(r) => Some(r),
@@ -421,14 +515,7 @@ pub fn parse(text: &str, path: &str, dir: &str) -> Result<Manifest, ManifestErro
                     },
                     None => None,
                 };
-                let full = crate::paths::join(dir, &path_val);
-                m.deps.insert(
-                    key,
-                    DepSpec {
-                        path: normalize(&full),
-                        req,
-                    },
-                );
+                m.deps.insert(key, DepSpec { source, req });
             }
             // FFI 阶段 0：`[[ffi]]` / `[ffi.build]` / `[ffi.build.target."cfg(...)"]`。
             // 解析失败用 LX0280（ffi 配置专用），不污染既有的 LX0278 语义。
@@ -723,6 +810,16 @@ fn is_identifier(s: &str) -> bool {
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+/// git 依赖解析后钉住的来源与 commit（锁文件用）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitResolved {
+    pub url: String,
+    pub rev: Option<String>,
+    pub branch: Option<String>,
+    pub tag: Option<String>,
+    pub commit: String,
+}
+
 /// 依赖图里的一个包实例。
 ///
 /// 同一目录被两个不同别名引入时会各占一个节点（前缀不同、生成的 C 符号也不同），
@@ -731,7 +828,7 @@ fn is_identifier(s: &str) -> bool {
 pub struct PkgNode {
     /// 合并源码里的键前缀（入口包为空）
     pub prefix: Vec<String>,
-    /// 包目录（`lx.toml` 所在目录）
+    /// 包目录（`lx.toml` 所在目录；git 依赖是缓存里的 checkout 目录）
     pub dir: String,
     /// 库根文件：本包 `[lib] path`，没写就是 `<目录>/lib.lx`。入口包留空（入口文件自己就是根）
     pub lib: String,
@@ -747,6 +844,8 @@ pub struct PkgNode {
     pub req: Option<String>,
     /// 父节点（入口包为 `None`），环检测与报错定位用
     pub parent: Option<usize>,
+    /// git 依赖的锁定信息；本地路径依赖为 `None`
+    pub git: Option<GitResolved>,
 }
 
 impl PkgNode {
@@ -802,6 +901,7 @@ pub fn graph_of(root_dir: &str, deps: &[(&str, &str)]) -> PackageGraph {
         version: None,
         req: None,
         parent: None,
+        git: None,
     });
     for (prefix, dir) in deps {
         let segs: Vec<String> = prefix.split("::").map(|s| s.to_string()).collect();
@@ -823,6 +923,7 @@ pub fn graph_of(root_dir: &str, deps: &[(&str, &str)]) -> PackageGraph {
             version: None,
             req: None,
             parent: Some(parent),
+            git: None,
         });
         g.pkgs[parent].deps.insert(alias, idx);
         g.prefixes.push(prefix.to_string());
@@ -839,8 +940,19 @@ pub fn graph_of(root_dir: &str, deps: &[(&str, &str)]) -> PackageGraph {
 const MAX_PKG_DEPTH: usize = 16;
 
 /// 从入口文件出发，递归读取每个包自己的 `lx.toml`，建出整棵依赖图。
+///
+/// 这是 `locked = false` 的便捷入口：`lx check` / `lx test` / LSP 只读锁文件钉住
+/// git commit，不改写 `lx.lock`。`lx build --locked` 用 [`load_graph_with`]。
 pub fn load_graph(entry_path: &str) -> Result<PackageGraph, ManifestError> {
+    load_graph_with(entry_path, false)
+}
+
+/// 同 [`load_graph`]；`locked` 为真时要求每个 git 依赖都能在 `lx.lock` 里找到
+/// 匹配条目，找不到直接报 `LX0293`，不做解析/拉取。
+pub fn load_graph_with(entry_path: &str, locked: bool) -> Result<PackageGraph, ManifestError> {
     let dir = parent_dir(entry_path);
+    let lock_path = crate::paths::join(&dir, "lx.lock");
+    let locked_entries = crate::lockfile::read(&lock_path);
     let mut g = PackageGraph::default();
     g.pkgs.push(PkgNode {
         prefix: Vec::new(),
@@ -852,20 +964,46 @@ pub fn load_graph(entry_path: &str) -> Result<PackageGraph, ManifestError> {
         version: None,
         req: None,
         parent: None,
+        git: None,
     });
     let mut i = 0;
     while i < g.pkgs.len() {
-        let man = load_dir(&g.pkgs[i].dir)?;
+        let pkg_dir = g.pkgs[i].dir.clone();
+        let manifest_path = crate::paths::join(&pkg_dir, "lx.toml");
+        let man = load_dir(&pkg_dir)?;
         if g.pkgs[i].name.is_empty() {
             g.pkgs[i].name = man.name.clone();
         }
         g.pkgs[i].version = man.version;
         if i > 0 {
-            g.pkgs[i].lib = man.lib_file(&g.pkgs[i].dir);
+            g.pkgs[i].lib = man.lib_file(&pkg_dir);
         }
         let mut resolved: BTreeMap<String, usize> = BTreeMap::new();
         for (alias, spec) in &man.deps {
-            let dep_dir = &spec.path;
+            let (dep_dir, git) = match &spec.source {
+                DepSource::Path(p) => (p.clone(), None),
+                DepSource::Git(gs) => {
+                    let (commit, checkout) = resolve_git_dep(
+                        alias,
+                        gs,
+                        &locked_entries,
+                        locked,
+                        &lock_path,
+                        &manifest_path,
+                    )?;
+                    (
+                        checkout,
+                        Some(GitResolved {
+                            url: gs.url.clone(),
+                            rev: gs.rev.clone(),
+                            branch: gs.branch.clone(),
+                            tag: gs.tag.clone(),
+                            commit,
+                        }),
+                    )
+                }
+            };
+            let dep_dir = &dep_dir;
             // 环：沿父链找同一个目录
             let mut cur = Some(i);
             let mut chain: Vec<String> = vec![alias.clone()];
@@ -909,6 +1047,7 @@ pub fn load_graph(entry_path: &str) -> Result<PackageGraph, ManifestError> {
                 version: None,
                 req: spec.req.as_ref().map(|r| r.text.clone()),
                 parent: Some(i),
+                git,
             });
             resolved.insert(alias.clone(), idx);
         }
@@ -964,6 +1103,74 @@ pub fn load_graph(entry_path: &str) -> Result<PackageGraph, ManifestError> {
     Ok(g)
 }
 
+/// 解析一条 git 依赖的 commit：优先沿用 `lx.lock` 里匹配 `(git, rev/branch/tag)` 的条目；
+/// `locked` 下必须命中，否则报 `LX0293`。
+fn resolve_git_dep(
+    alias: &str,
+    gs: &GitSpec,
+    entries: &[crate::lockfile::LockEntry],
+    locked: bool,
+    lock_path: &str,
+    manifest_path: &str,
+) -> Result<(String, String), ManifestError> {
+    let pinned = crate::lockfile::find_git_commit(entries, gs);
+    if locked {
+        let commit = pinned.ok_or_else(|| {
+            ManifestError::new(
+                "LX0293",
+                lock_path,
+                format!(
+                    "`--locked` 下 lx.lock 里没有 git 依赖 `{alias}`（{}）的锁定提交{}；去掉 `--locked` 先构建一次更新锁文件",
+                    gs.url,
+                    ref_description(gs)
+                ),
+            )
+        })?;
+        let dir = crate::gitdep::materialize(&gs.url, &commit)
+            .map_err(|msg| ManifestError::new("LX0300", manifest_path, msg))?;
+        return Ok((commit, dir));
+    }
+    if let Some(commit) = pinned
+        && let Ok(dir) = crate::gitdep::materialize(&gs.url, &commit)
+    {
+        // 锁定 commit 仍可物化就直接沿用（离线/可复现）；缓存被清且上游也找不到时再重新解析
+        return Ok((commit, dir));
+    }
+    crate::gitdep::resolve(gs).map_err(|msg| ManifestError::new("LX0300", manifest_path, msg))
+}
+
+fn ref_description(gs: &GitSpec) -> String {
+    if let Some(r) = &gs.rev {
+        format!("，rev = \"{r}\"")
+    } else if let Some(b) = &gs.branch {
+        format!("，branch = \"{b}\"")
+    } else if let Some(t) = &gs.tag {
+        format!("，tag = \"{t}\"")
+    } else {
+        String::new()
+    }
+}
+
+/// 把一条依赖解析成实际目录（供 LSP 等只读调用方用）：路径依赖直接返回目录，
+/// git 依赖优先用 `root_dir/lx.lock` 里锁定的 commit，没有锁就解析 ref。
+pub fn resolve_dep_dir(root_dir: &str, spec: &DepSpec) -> Result<String, ManifestError> {
+    match &spec.source {
+        DepSource::Path(p) => Ok(p.clone()),
+        DepSource::Git(gs) => {
+            let lock_path = crate::paths::join(root_dir, "lx.lock");
+            let entries = crate::lockfile::read(&lock_path);
+            if let Some(commit) = crate::lockfile::find_git_commit(&entries, gs)
+                && let Ok(dir) = crate::gitdep::materialize(&gs.url, &commit)
+            {
+                return Ok(dir);
+            }
+            crate::gitdep::resolve(gs)
+                .map(|(_, dir)| dir)
+                .map_err(|msg| ManifestError::new("LX0300", &lock_path, msg))
+        }
+    }
+}
+
 /// 目录拼接后的 `..` / `.` 归一（只按字符串处理，不碰文件系统）。
 pub fn normalize(path: &str) -> String {
     crate::paths::normalize(path)
@@ -982,8 +1189,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(m.name, "app");
-        assert_eq!(m.deps["json"].path, "/json");
-        assert_eq!(m.deps["util"].path, "/opt/lx/util");
+        assert_eq!(m.deps["json"].path().unwrap(), "/json");
+        assert_eq!(m.deps["util"].path().unwrap(), "/opt/lx/util");
     }
 
     #[test]
@@ -996,11 +1203,60 @@ mod tests {
         .unwrap();
         assert_eq!(m.version.unwrap().to_string(), "0.1.0");
         let spec = &m.deps["json"];
-        assert_eq!(spec.path, "/json");
+        assert_eq!(spec.path().unwrap(), "/json");
         assert_eq!(spec.req.as_ref().unwrap().text, ">=1.0, <2.0");
         // 只要路径的老写法
         let m = parse("[deps]\njson = \"../json\"\n", "/p/lx.toml", "/p").unwrap();
         assert!(m.deps["json"].req.is_none());
+    }
+
+    #[test]
+    fn parses_git_deps_with_optional_ref_and_version() {
+        let text = "[deps]\nfoo = { git = \"https://example.com/foo.git\" }\nbar = { git = \"https://example.com/bar.git\", branch = \"main\" }\nbaz = { git = \"https://example.com/baz.git\", tag = \"v1.0.0\" }\nqux = { git = \"https://example.com/qux.git\", rev = \"abc1234\" }\nwithver = { git = \"https://example.com/withver.git\", branch = \"main\", version = \"^0.3\" }\n";
+        let m = parse(text, "/p/lx.toml", "/p").unwrap();
+        match &m.deps["foo"].source {
+            DepSource::Git(g) => {
+                assert_eq!(g.url, "https://example.com/foo.git");
+                assert!(g.rev.is_none() && g.branch.is_none() && g.tag.is_none());
+            }
+            other => panic!("应解析成 git 依赖：{other:?}"),
+        }
+        assert!(m.deps["foo"].path().is_none());
+        match &m.deps["bar"].source {
+            DepSource::Git(g) => assert_eq!(g.branch.as_deref(), Some("main")),
+            other => panic!("{other:?}"),
+        }
+        match &m.deps["baz"].source {
+            DepSource::Git(g) => assert_eq!(g.tag.as_deref(), Some("v1.0.0")),
+            other => panic!("{other:?}"),
+        }
+        match &m.deps["qux"].source {
+            DepSource::Git(g) => assert_eq!(g.rev.as_deref(), Some("abc1234")),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(m.deps["withver"].req.as_ref().unwrap().text, "^0.3");
+    }
+
+    #[test]
+    fn rejects_bad_git_dep_fields() {
+        let bad = [
+            // path 与 git 互斥
+            "[deps]\nx = { path = \"../x\", git = \"https://e/x.git\" }\n",
+            // 既没 path 也没 git
+            "[deps]\nx = { version = \"1\" }\n",
+            // git 为空
+            "[deps]\nx = { git = \"\" }\n",
+            // ref 字段冲突
+            "[deps]\nx = { git = \"https://e/x.git\", branch = \"main\", tag = \"v1\" }\n",
+            // 未知字段
+            "[deps]\nx = { git = \"https://e/x.git\", url = \"https://e/x.git\" }\n",
+            // 空 ref
+            "[deps]\nx = { git = \"https://e/x.git\", rev = \"\" }\n",
+        ];
+        for text in bad {
+            let e = parse(text, "/p/lx.toml", "/p").unwrap_err();
+            assert_eq!(e.code, "LX0278", "文本：{text}\n错误：{}", e.msg);
+        }
     }
 
     #[test]
@@ -1253,8 +1509,8 @@ ldflags = ["-lgtk-4"]
             "C:\\\\proj\\\\app",
         )
         .unwrap();
-        assert_eq!(m.deps["abs"].path, "C:/proj/lib");
-        assert_eq!(m.deps["rel"].path, "C:/proj/lib2");
+        assert_eq!(m.deps["abs"].path().unwrap(), "C:/proj/lib");
+        assert_eq!(m.deps["rel"].path().unwrap(), "C:/proj/lib2");
     }
 
     #[test]

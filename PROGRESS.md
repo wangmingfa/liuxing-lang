@@ -34,7 +34,7 @@ cargo run -p lx -- check examples/basics/scalars.lx --dump-ast
 
 **运行库缓存编译**：`build`/`run` 把生成 C 里的运行库（GC/字符串/panic，几千行）按「运行库全文 + cc + flags + target」缓存成 `.o`（默认 `temp_dir/lx-rt-cache`，`LX_RT_CACHE_DIR` 可覆盖），程序部分每次现编再链接；站点表（§9.3）随程序走，运行库文本因此跨程序稳定，重复构建不再重编运行库（实测 ffi 套件 user CPU 28.1s → 25.0s，约 -11%；标准 `cargo test` 墙钟受套件内并行掩盖，收益在 CPU 与快轮口径）。`--split` 同一套缓存；`--emit-c` 产物除 `LX_SITE_COUNT` 改字面计数（跨编译单元需要）外逐字节不变。
 
-编译器 `LX_OPT_LEVEL=0|1|2|3|s` 控制生成 C 的 `cc` 优化级别（默认 1），仅影响编译速度与产物性能、不改语言语义；`LX_JOBS=N` 控制 `lx check` 的多文件检查、`lx check --verify-output` 的文档块与 `lx test` 的并行度（默认 CPU 核数，1 = 串行）；`LX_TEST_LIVE=0` 关闭 `lx test` 在交互终端里的实时进度显示，强制回到原有的顺序输出（管道/CI 下本来就按顺序重放）。
+编译器 `LX_OPT_LEVEL=0|1|2|3|s` 控制生成 C 的 `cc` 优化级别（默认 1），仅影响编译速度与产物性能、不改语言语义；`LX_JOBS=N` 控制 `lx check` 的多文件检查、`lx check --verify-output` 的文档块与 `lx test` 的并行度（默认 CPU 核数，1 = 串行）；`LX_TEST_LIVE=0` 关闭 `lx test` 在交互终端里的实时进度显示，强制回到原有的顺序输出（管道/CI 下本来就按顺序重放）。`LX_GIT_CACHE_DIR` 覆盖 git 依赖缓存目录（默认 `$XDG_CACHE_HOME/lx/git` 或 `~/.cache/lx/git`），`LX_GIT` 指定 git 可执行文件（默认 `git`）。
 
 没有 `rust-toolchain.toml`，不绑定具体版本。
 
@@ -529,7 +529,7 @@ env.sh                非交互 shell 的工具链路径
 
 ## 已落地的主线
 
-- **模块系统 v2（C13–C16）**：全路径符号键、C 符号 mangle、跨模块同名、`@m::T`/`@m::Color::Red`、`pub` 强制、`use ... as`、`lx.toml [deps]`、多层依赖（传递依赖键带声明者前缀，间接依赖不可直引 `LX0290`、成环 `LX0291`）、模块独立编译单元（`lx build --split`）；依赖可写语义化版本要求（`{ path = "../json", version = "^0.3" }`，不满足 `LX0292`），解析结果落 `lx.lock`，`lx build --locked` 只校验（不一致 `LX0293`）。
+- **模块系统 v2（C13–C16）**：全路径符号键、C 符号 mangle、跨模块同名、`@m::T`/`@m::Color::Red`、`pub` 强制、`use ... as`、`lx.toml [deps]`、多层依赖（传递依赖键带声明者前缀，间接依赖不可直引 `LX0290`、成环 `LX0291`）、模块独立编译单元（`lx build --split`）；依赖可写语义化版本要求（`{ path = "../json", version = "^0.3" }`，不满足 `LX0292`），解析结果落 `lx.lock`，`lx build --locked` 只校验（不一致 `LX0293`）；支持 git 仓库依赖（`{ git = "…", rev/branch/tag = "…" }`，镜像缓存 + 按 commit 只读检出，锁定 commit 记入 `lx.lock`，缓存命中后离线/无 git 可重复构建，失败报 `LX0300`）。
 - **模式匹配（C17）**：`|` 分支可带绑定（同名即可共用分支体，守卫按备选各判一次，名字不一致 `LX0251`）；数组 / 切片 / `Vec` 模式里 `..` 可在任意位置（`[.., last]`、`[a, .., z]`），第二个 `..` 报 `LX1010`。
 - **工具链**：`lx new <目录>` 生成可执行包（`lx.toml` + `main.lx`），`--lib` 生成库包（`lib.lx`）；`lx test` 收集 `#[test]` 逐个进程跑（默认并行）；`lx doc` 把 `///` 注释整理成 Markdown 手册（`lx doc examples` 直接出 780 行）。
 

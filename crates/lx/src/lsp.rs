@@ -2236,8 +2236,9 @@ fn module_dir(from: &str, root: &str) -> String {
 fn dep_lib(root: &str, alias: &str) -> Option<String> {
     let man = crate::manifest::load_dir(root).ok()?;
     let spec = man.deps.get(alias)?;
-    let dep = crate::manifest::load_dir(&spec.path).ok()?;
-    Some(dep.lib_file(&spec.path))
+    let dir = crate::manifest::resolve_dep_dir(root, spec).ok()?;
+    let dep = crate::manifest::load_dir(&dir).ok()?;
+    Some(dep.lib_file(&dir))
 }
 
 /// `prefix` 对应的模块文件；`Lib` 锚点的空前缀就是库根文件本身。

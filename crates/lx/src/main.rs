@@ -14,6 +14,7 @@ mod docgen;
 mod docmd;
 mod dsl;
 mod fmt;
+mod gitdep;
 mod globals;
 mod lexer;
 mod lint;
@@ -42,13 +43,21 @@ use std::time::{Duration, Instant, SystemTime};
 
 /// 读入口文件同目录的 `lx.toml`，出错时把完整诊断文本作为 `Err` 返回。
 fn load_manifest_msg(path: &str) -> Result<manifest::PackageGraph, String> {
-    manifest::load_graph(path)
+    load_manifest_msg_locked(path, false)
+}
+
+fn load_manifest_msg_locked(path: &str, locked: bool) -> Result<manifest::PackageGraph, String> {
+    manifest::load_graph_with(path, locked)
         .map_err(|e| format!("error[{}]: {}\n  --> {}\n", e.code, e.msg, e.path))
 }
 
 /// 读入口文件同目录的 `lx.toml`。出错时打印并返回 `None`。
 fn load_manifest(path: &str) -> Option<manifest::PackageGraph> {
-    match load_manifest_msg(path) {
+    load_manifest_locked(path, false)
+}
+
+fn load_manifest_locked(path: &str, locked: bool) -> Option<manifest::PackageGraph> {
+    match load_manifest_msg_locked(path, locked) {
         Ok(m) => Some(m),
         Err(msg) => {
             eprint!("{msg}");
@@ -169,6 +178,8 @@ lx — Liuxing 编译器（流星）
   LX_GC_REUSE=0    关闭 GC 空闲链复用（调试用，让 ASan 能抓到悬垂读）；缺省启用
   LX_RUN_TIMEOUT   `lx run` 子程序的墙钟超时秒数（默认 300，0 为不限制，非法值告警并退回默认）
                    启动时还会清扫 /tmp 里上次异常退出遗留的 lx-* 临时程序
+  LX_GIT_CACHE_DIR   git 依赖缓存根目录（默认 $XDG_CACHE_HOME/lx/git 或 ~/.cache/lx/git）
+  LX_GIT             指定 git 可执行文件（默认 `git`；git 不在 PATH 时用）
 
 退出码：
   0  成功
@@ -1707,7 +1718,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         }
     };
     // 跨文件模块展开（见 `mod module`）：合并源码 + 来源映射
-    let man = match load_manifest(path) {
+    let man = match load_manifest_locked(path, locked) {
         Some(m) => m,
         None => return 2,
     };

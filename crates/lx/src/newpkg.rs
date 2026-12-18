@@ -84,11 +84,11 @@ pub fn run(args: &[String]) -> u8 {
 
     let toml = if lib {
         format!(
-            "[package]\nname = \"{pkg}\"\nversion = \"0.1.0\"\nkind = \"lib\"\n\n[deps]\n# 依赖写在这里：别名 = \"相对路径\"\n# 要求版本时写：别名 = {{ path = \"../其他包\", version = \"^0.1\" }}\n"
+            "[package]\nname = \"{pkg}\"\nversion = \"0.1.0\"\nkind = \"lib\"\n\n[deps]\n# 依赖写在这里：别名 = \"相对路径\"\n# 要求版本时写：别名 = {{ path = \"../其他包\", version = \"^0.1\" }}\n# git 仓库依赖：别名 = {{ git = \"https://…\", branch = \"main\" }}\n"
         )
     } else {
         format!(
-            "[package]\nname = \"{pkg}\"\nversion = \"0.1.0\"\nkind = \"bin\"\n\n[[bin]]\nname = \"{pkg}\"\npath = \"main.lx\"\n\n[deps]\n# 依赖写在这里：别名 = \"相对路径\"\n# 要求版本时写：别名 = {{ path = \"../其他包\", version = \"^0.1\" }}\n"
+            "[package]\nname = \"{pkg}\"\nversion = \"0.1.0\"\nkind = \"bin\"\n\n[[bin]]\nname = \"{pkg}\"\npath = \"main.lx\"\n\n[deps]\n# 依赖写在这里：别名 = \"相对路径\"\n# 要求版本时写：别名 = {{ path = \"../其他包\", version = \"^0.1\" }}\n# git 仓库依赖：别名 = {{ git = \"https://…\", branch = \"main\" }}\n"
         )
     };
     let src = if lib {
