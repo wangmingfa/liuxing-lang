@@ -163,14 +163,15 @@ fn tcp_recv_timeout() {
     assert_eq!(out, "timeout\n", "stderr: {err}");
 }
 
-fn http_server(port_slot: Arc<AtomicBool>) -> (u16, thread::JoinHandle<()>) {
+fn http_server(port_slot: Arc<AtomicBool>, stop: Arc<AtomicBool>) -> (u16, thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
     let h = thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        // 上限只防测试异常时线程悬挂；正常由 handled==4 或 stop 退出，避免并行负载下过早超时后端口被复用。
+        let deadline = Instant::now() + Duration::from_secs(120);
         let mut handled = 0;
-        while handled < 4 && Instant::now() < deadline {
+        while handled < 4 && !stop.load(Ordering::SeqCst) && Instant::now() < deadline {
             match listener.accept() {
                 Ok((mut c, _)) => {
                     handled += 1;
@@ -245,7 +246,8 @@ fn http_server(port_slot: Arc<AtomicBool>) -> (u16, thread::JoinHandle<()>) {
 #[test]
 fn http_get_post_framing_and_errors() {
     let ok = Arc::new(AtomicBool::new(false));
-    let (port, server) = http_server(ok.clone());
+    let stop = Arc::new(AtomicBool::new(false));
+    let (port, server) = http_server(ok.clone(), stop.clone());
     let base = format!("http://127.0.0.1:{port}");
     let script = format!(
         r#"use core::http::HttpResponse;
@@ -272,6 +274,7 @@ fn main() {{
 "#
     );
     let (out, err, rc) = run_script("http_client.lx", &script, &[]);
+    stop.store(true, Ordering::SeqCst);
     let _ = server.join();
     assert_eq!(rc, 0, "stderr: {err}");
     assert!(err.is_empty(), "不应有诊断：{err}");
@@ -295,7 +298,7 @@ fn async_main_fetches_via_spawn_blocking() {
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
     let server = thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while Instant::now() < deadline {
             match listener.accept() {
                 Ok((mut c, _)) => {
