@@ -40,10 +40,12 @@ ln -sfn "$PWD/extensions/vscode-lx" ~/.vscode/extensions/wmf.liuxing-lang-0.0.1
 
 - Zed：Tree-sitter 语法高亮（含 `xml`...`` XML DSL 模板：标签名/属性名/属性值/注释/实体按 XML 语义着色，`${…}` 插值按普通 lx 表达式着色）、括号匹配、自动缩进、代码大纲
 - VSCode：TextMate 语法高亮、括号/引号配对、注释与缩进规则、25 条 snippet（`fn`/`struct`/`match`/`iter`/`defer` 等）
-- 文件图标：`.lx` 与 `lx.toml` 用项目 logo（`assets/logo.png` 派生的两份小图标）
+- `lx.dsl.toml` 配置：Zed 语言 `lx DSL Config`（`path_suffixes=["lx.dsl.toml"]`，复用 tree-sitter-toml 语法与查询）/ VSCode 语言 `lx-dsl`（按文件名关联，专用 TOML 子集语法高亮）；两端都接入配置诊断与补全（节头 `dsl`/`dsl.node`、键名、`base`/`roots`、`render`/`text_render` 候选、`prefix` 占用），改配置联动刷新已打开 `.lx` 文档的 DSL 诊断。两端 `.lx` 也都注册了补全
+- 注意：Zed 扩展自带 `[grammars.toml]`（与已装 TOML 扩展同仓库同 rev `342d9be…`）；卸载本扩展时 Zed 会按 grammar 键移除 `toml`，若装过官方 TOML 扩展，重载/重装一次该扩展即可恢复
+- 文件图标：`.lx` 与 `lx.toml`、`lx.dsl.toml` 用项目 logo（`assets/logo.png` 派生的两份小图标）
   - Zed：扩展自带 `Liuxing Icons` 图标主题（`icon_themes/lx-icons.json`），在 `zed: icon theme selector` 里选它即可
   - VSCode：走 `contributes.languages[].icon`（`icons/lx-dark.png` / `icons/lx-light.png`），凡是"语言图标"生效的图标主题（含默认 Seti）都会用它
-- 两者共用 `lx lsp`：实时诊断、悬停签名、分层文档符号；改子模块时父文件诊断会连带刷新
+- 两者共用 `lx lsp`：实时诊断、悬停签名、分层文档符号、补全（`.lx` 与 `lx.dsl.toml`）；改子模块时父文件诊断会连带刷新，改 `lx.dsl.toml` 时打开着的 `.lx` 诊断也会刷新
 - 跳转定义（`lx lsp`）覆盖六类：**局部变量**（`let`、形参、`if x is P(n, ..)` 等模式绑定、模板 `…${x}…` 插值里的变量，从使用处跳回声明处；hover 显示 `名字: 类型`）、限定路径 `@shape::poly::name()`、`use` 后裸名 `fib(10)`、`use` 行上的每一段（模块段跳文件、末段跳符号）、依赖别名 `use libpkg::hi;`（按 `lx.toml [deps]` + 依赖自己的 `[lib] path` 定位）、**标准库** `core::json::Json` 与内建方法调用 `'a'.is_ascii()`（跳进仓库 `core/<模块>.lx` 源码）。包根 = 最近的 `lx.toml` 所在目录，`@`/`self::`/`super::` 相对它解析；`core` 是编译器保留的命名空间（LX0295 禁止用户定义），固定解析到标准库源码目录。标准库目录按编译期 `CARGO_MANIFEST_DIR` 推导（`<仓库根>/core`），`LX_CORE_DIR` 环境变量可覆盖；源码树不可达的安装版二进制上 core 跳转降级为「不跳」，其余功能不受影响。方法调用命中标准库多文件同名实现时返回全部位置，编辑器列清单
 
 LSP 服务器是编译器自带的 `lx lsp` 子命令（Rust，复用词法/语法/语义分析，不再依赖 Python）。`lib.rs` 启动时按 PATH 里的 `lx` → 仓库根 `lx.sh` 的顺序定位；两者都找不到时直接报错，不会静默不启动。
@@ -115,10 +117,11 @@ let total = (1
 
 | 改了什么 | 要做什么 |
 | --- | --- |
-| `languages/lx/*.scm`、`config.toml` | 不用构建，Zed 运行时读查询文件，重开窗口或 `zed: reload extensions` 即可 |
+| `languages/lx/*.scm`、`languages/lx-dsl/*.scm`、`config.toml` | 不用构建，Zed 运行时读查询文件，重开窗口或 `zed: reload extensions` 即可 |
+| `zed-lx/extension.toml` 新增/修改 `[grammars.*]` | 需要重跑 `extensions/build-zed-dev.sh`（编译 grammar wasm 并重装 dev extension） |
 | `crates/lx/src/lsp.rs`（`lx lsp`） | `cargo build` 或直接用 `lx.sh`（自动按需重建），再重启语言服务器 |
 | `zed-lx/src/lib.rs` | `cargo build --release --target wasm32-wasip2`，再复制 `extension.wasm` 到已安装目录 |
-| `vscode-lx/syntaxes/*.json`、`vscode-lx/language-configuration.json` | 不用构建，重载 VSCode 窗口即可 |
+| `vscode-lx/syntaxes/*.json`、`vscode-lx/language-configuration.json`、`vscode-lx/dsl-configuration.json`、`vscode-lx/package.json` | 不用构建，重载 VSCode 窗口即可 |
 | `vscode-lx/extension.js`、`vscode-lx/lsp-client.js` | 重启 VSCode 窗口，或执行 `Liuxing: 重启语言服务器` |
 | `tree-sitter-lx/grammar.js` | 跑 `tree-sitter-lx/build-wasm.sh`（内部先 `tree-sitter generate` 再编 wasm），再跑 `extensions/sync-dev-grammar.sh` 同步 grammar 镜像与 `rev` |
 | `tree-sitter-lx/test/corpus/*.txt` | `cd extensions/tree-sitter-lx && tree-sitter test`（改期望树用 `--update`） |
@@ -150,7 +153,7 @@ LSP 与编译器同仓库同测试：
 cargo test lsp::
 ```
 
-VSCode 扩展另有一个不依赖 VSCode 的协议冒烟测试，会真正启动 `lx.sh lsp`：
+VSCode 扩展另有一个不依赖 VSCode 的协议冒烟测试，会真正启动 `lx.sh lsp`（含 `lx.dsl.toml` 诊断/补全与扩展入口 stub）：
 
 ```bash
 node extensions/vscode-lx/test/smoke.js

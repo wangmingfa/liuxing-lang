@@ -582,7 +582,8 @@ xml`
 | `ui` 同步启用 | `ui` 转换器也做子标签返回类型检查（复用同一套 `check_child_ret`），既有 `ui_dsl` 回归不破 | 口径统一 |
 | 合成调用 span | `UiCtx::synth_span()` 给展开器合成的每次调用（`text(...)`、`Vec::new()`、`children` 调用等）分配彼此不同、也不与源码 span 相撞的 span | sema 命名实参归一表按调用点 `span.start` 索引，共用起点会让 lower 把外层实参错套到嵌套调用（表现为 `LX0251` 或 C 编译失败） |
 | 诊断与配置错误 | 配置解析/字段错误 `LX0366`，前缀重复/覆盖内置 `LX0360`，未注册前缀 `LX0361`（文案提示内置前缀与 `lx.dsl.toml`）；`lx check` 输出配置诊断块并计入错误数，`lx build`/`lx run` 有配置错时中止；单测覆盖 `DslConfig::parse` 的畸形 TOML 不 panic | `dslcfg::tests` 10 个；`crates/lx/tests/dsl_config.rs` 21 个（含大量反面用例） |
-| LSP | 配置文档诊断、补全（节头 `[[`、键名、`base`/`roots` 取值、`prefix` 内置+已占用、`render`/`text_render` 候选来自已打开 `.lx` 文档、`tag` 已登记值）；改配置联动重算同目录已打开 `.lx` 文档的诊断；`expanded_analysis` 加载配置 | `lsp::tests::config*` 3 个 |
+| LSP | 配置文档诊断、补全（节头 `[[`、键名、`base`/`roots` 取值、`prefix` 内置+已占用、`render`/`text_render` 候选来自已打开 `.lx` 文档、`tag` 已登记值）；改配置联动重算同目录已打开 `.lx` 文档的诊断；`expanded_analysis` 加载配置；`completionProvider.triggerCharacters=[":", "\"", "'", "=", "["]`，`CompletionItemKind` 按 LSP 标准值输出 | `lsp::tests::config*` 3 个；扩展接入见下 |
+| 编辑器扩展 | VSCode：`lx-dsl` 语言（按文件名 `lx.dsl.toml` 关联、`dsl-configuration.json`、专用 TextMate 语法）、同步两种语言、注册 `registerCompletionItemProvider`（triggerCharacters 同 LSP）；Zed：`languages/lx-dsl`（语言名 `lx DSL Config`、`path_suffixes=["lx.dsl.toml"]`、复用 `[grammars.toml]` tree-sitter-toml）、`lx-lsp` 增加该语言及 `language_ids`、图标 stem；两端 README/教程 §20.3/PROGRESS 同步；`node extensions/vscode-lx/test/smoke.js` 覆盖配置诊断/补全与入口胶水 | 扩展侧无法自动化启动编辑器 GUI；`lsp::tests` 40 个、smoke 全绿 |
 | 测试与文档 | `crates/lx/tests/dsl_config.rs`（21）、`dslcfg.rs` 单测（10）、LSP 单测（3）；示例 `examples/dsl/dsl_config/`，回归 `tests/core/dsl_config/`；教程 §5.13、附录 `LX0366`/更新 `LX0360–LX0365` 描述、`22.reference.md` 重生成 | 依赖配置的教程示例用 `no-run` 或 `toml` 围栏，避免 `lx check docs/*.md`（不走配置）误报 `LX0361` |
 
 ## 12. 风险

@@ -14,6 +14,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| VSCode/Zed 扩展接入 `lx.dsl.toml`：配置语言关联、诊断/补全（含 `.lx` 补全注册）、联动刷新 | wangmingfa | feat/dsl-config-editors | 12-18 | `extensions/vscode-lx/*`、`extensions/zed-lx/*`、`extensions/README.md`、`docs/tutorial/20.toolchain.md`、`crates/lx/src/lsp.rs` |
 
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）

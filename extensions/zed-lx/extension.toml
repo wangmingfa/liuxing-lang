@@ -6,7 +6,7 @@ description = "Liuxing language support (syntax highlighting, outline, go-to-def
 repository = "https://github.com/wangmingfa/liuxing-lang"
 authors = ["wmf"]
 
-languages = ["languages/lx"]
+languages = ["languages/lx", "languages/lx-dsl"]
 icon_themes = ["icon_themes/lx-icons.json"]
 capabilities = []
 
@@ -21,8 +21,16 @@ version = "0.7.0"
 repository = "https://github.com/wangmingfa/liuxing-lang"
 rev = "86b4a6ee6b8f444026f5c89fcdc683c59359ca93"
 
+# 配置语言复用 tree-sitter-toml（与 Zed 的 TOML 扩展同一仓库/rev），
+# 避免再维护一份 TOML 语法；语言名故意用小写开头，保证 Zed 匹配
+# `lx.dsl.toml` 时按最长候选命中并优先于 TOML 扩展的 `.toml`。
+[grammars.toml]
+repository = "https://github.com/tree-sitter/tree-sitter-toml"
+rev = "342d9be207c2dba869b9967124c679b5e6fd0ebe"
+
 [language_servers.lx-lsp]
 name = "Liuxing LSP"
-languages = ["Liuxing"]
+languages = ["Liuxing", "lx DSL Config"]
 
 [language_servers.lx-lsp.language_ids]
+"lx DSL Config" = "lx-dsl"

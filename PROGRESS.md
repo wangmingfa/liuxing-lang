@@ -206,7 +206,7 @@ git push origin v0.1.0
 
 ## 编辑器扩展（Zed / VSCode）
 
-`extensions/` 下有 Zed 与 VSCode 两套扩展，共用编译器内置的 `lx lsp`（诊断、悬停、跳转、大纲）。文件图标用项目 logo：`.lx` 在 Zed 里选 `Liuxing Icons` 图标主题即可，VSCode 走 `contributes.languages[].icon`（浅色/深色各一份），见 `assets/logo.png`。
+`extensions/` 下有 Zed 与 VSCode 两套扩展，共用编译器内置的 `lx lsp`（诊断、悬停、跳转、补全、大纲）。两者都接入了 `lx.dsl.toml`：独立配置语言（Zed 为 `lx DSL Config` 复用 tree-sitter-toml；VSCode 为 `lx-dsl` 按文件名关联并配专用 TextMate 语法）、配置诊断与补全（节头/键名/`base`/`roots`/`render`/`text_render`/`prefix`），改配置会联动刷新已打开 `.lx` 文档的 DSL 诊断。文件图标用项目 logo：`.lx` 与 `lx.dsl.toml` 在 Zed 里选 `Liuxing Icons` 图标主题即可，VSCode 走 `contributes.languages[].icon`（浅色/深色各一份），见 `assets/logo.png`。
 
 跳转分四类，都在 `lx lsp` 里实现：
 

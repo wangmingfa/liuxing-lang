@@ -396,6 +396,39 @@ const SK_ENUM: i64 = 24;
 const SK_ENUM_MEMBER: i64 = 22;
 const SK_INTERFACE: i64 = 11;
 
+/// `textDocument/completion` 的 CompletionItemKind（与上面的 SymbolKind 是两套值）。
+const CK_METHOD: i64 = 2;
+const CK_FUNCTION: i64 = 3;
+const CK_VARIABLE: i64 = 6;
+const CK_INTERFACE: i64 = 8;
+const CK_ENUM: i64 = 13;
+const CK_KEYWORD: i64 = 14;
+const CK_ENUM_MEMBER: i64 = 20;
+const CK_CONSTANT: i64 = 21;
+const CK_STRUCT: i64 = 22;
+
+/// 触发字符：`:` 用于 `.lx` 的限定名，其余用于 `lx.dsl.toml` 的节头/键值。
+const COMPLETION_TRIGGERS: &[&str] = &[":", "\"", "'", "=", "["];
+
+/// 只在配置文档里有意义的触发字符：`.lx` 里被这些字符触发时返回空列表，避免在
+/// 赋值/字符串里误弹关键字补全。
+const CONFIG_ONLY_TRIGGERS: &[&str] = &["\"", "'", "=", "["];
+
+/// SymbolKind → CompletionItemKind。
+fn completion_kind(sym_kind: i64) -> i64 {
+    match sym_kind {
+        SK_METHOD => CK_METHOD,
+        SK_FUNCTION => CK_FUNCTION,
+        SK_VARIABLE => CK_VARIABLE,
+        SK_CONSTANT => CK_CONSTANT,
+        SK_STRUCT => CK_STRUCT,
+        SK_ENUM => CK_ENUM,
+        SK_ENUM_MEMBER => CK_ENUM_MEMBER,
+        SK_INTERFACE => CK_INTERFACE,
+        _ => CK_KEYWORD,
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Symbol {
     pub name: String,
@@ -689,10 +722,10 @@ fn config_fn_candidates(server: &Server) -> Vec<(String, i64, String)> {
         }
         for sym in &doc.syms {
             match sym.kind {
-                SK_FUNCTION => out.push((sym.name.clone(), SK_FUNCTION, sym.detail.clone())),
+                SK_FUNCTION => out.push((sym.name.clone(), CK_FUNCTION, sym.detail.clone())),
                 SK_STRUCT => out.push((
                     format!("{}::new", sym.name),
-                    SK_METHOD,
+                    CK_METHOD,
                     format!("{}::new", sym.name),
                 )),
                 SK_METHOD => {
@@ -705,7 +738,7 @@ fn config_fn_candidates(server: &Server) -> Vec<(String, i64, String)> {
                     if let Some(t) = target {
                         out.push((
                             format!("{t}::{}", sym.name),
-                            SK_METHOD,
+                            CK_METHOD,
                             format!("{t}::{}", sym.name),
                         ));
                     }
@@ -750,17 +783,31 @@ fn config_completion_items(
         }
     }
 
-    // 节头补全：行首 `[[`
+    // 节头补全：行首 `[[`（只敲了一个 `[` 时先不弹，避免补出上一节的键名）
     if trimmed_start.starts_with("[[") {
-        push_cfg_item(&mut out, &mut seen, "", "dsl", 14, "注册一个 DSL 前缀");
+        let hprefix = trimmed_start
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .trim();
         push_cfg_item(
             &mut out,
             &mut seen,
-            "",
+            hprefix,
+            "dsl",
+            CK_KEYWORD,
+            "注册一个 DSL 前缀",
+        );
+        push_cfg_item(
+            &mut out,
+            &mut seen,
+            hprefix,
             "dsl.node",
-            14,
+            CK_KEYWORD,
             "给 XML 基座的 DSL 登记允许的标签",
         );
+        return out;
+    }
+    if trimmed_start.starts_with('[') || trimmed_start.starts_with('#') {
         return out;
     }
 
@@ -787,7 +834,7 @@ fn config_completion_items(
                     ("str", "纯字符串模板，不校验内容"),
                     ("xml", "XML 子集语法，按节点表校验标签"),
                 ] {
-                    push_cfg_item(&mut out, &mut seen, &vprefix, v, 14, d);
+                    push_cfg_item(&mut out, &mut seen, &vprefix, v, CK_KEYWORD, d);
                 }
             }
             "roots" => {
@@ -795,7 +842,7 @@ fn config_completion_items(
                     ("single", "正好一个根元素，产物 T"),
                     ("fragment", "零或多个根元素/文本，产物 Vec<T>"),
                 ] {
-                    push_cfg_item(&mut out, &mut seen, &vprefix, v, 14, d);
+                    push_cfg_item(&mut out, &mut seen, &vprefix, v, CK_KEYWORD, d);
                 }
             }
             "render" | "text_render" => {
@@ -806,7 +853,14 @@ fn config_completion_items(
             "prefix" => {
                 // 占用提示：内置前缀与已配置前缀都列出来，提醒不要重名
                 for p in crate::dslcfg::BUILTIN_PREFIXES {
-                    push_cfg_item(&mut out, &mut seen, &vprefix, p, 14, "内置前缀（不可覆盖）");
+                    push_cfg_item(
+                        &mut out,
+                        &mut seen,
+                        &vprefix,
+                        p,
+                        CK_KEYWORD,
+                        "内置前缀（不可覆盖）",
+                    );
                 }
                 let (cfg, _diags) = crate::dslcfg::DslConfig::parse(&doc.text);
                 for e in &cfg.entries {
@@ -815,7 +869,7 @@ fn config_completion_items(
                         &mut seen,
                         &vprefix,
                         &e.prefix,
-                        14,
+                        CK_KEYWORD,
                         "已在 lx.dsl.toml 里配置（不可重复）",
                     );
                 }
@@ -824,7 +878,14 @@ fn config_completion_items(
                 let (cfg, _diags) = crate::dslcfg::DslConfig::parse(&doc.text);
                 for e in &cfg.entries {
                     for n in &e.nodes {
-                        push_cfg_item(&mut out, &mut seen, &vprefix, &n.tag, 14, "已登记的标签");
+                        push_cfg_item(
+                            &mut out,
+                            &mut seen,
+                            &vprefix,
+                            &n.tag,
+                            CK_KEYWORD,
+                            "已登记的标签",
+                        );
                     }
                 }
             }
@@ -851,7 +912,7 @@ fn config_completion_items(
             "tag" => "XML 基座：允许的标签名",
             _ => "",
         };
-        push_cfg_item(&mut out, &mut seen, prefix, k, 14, detail);
+        push_cfg_item(&mut out, &mut seen, prefix, k, CK_KEYWORD, detail);
     }
     out
 }
@@ -1445,7 +1506,10 @@ impl Server {
                     ("documentSymbolProvider", Json::Bool(true)),
                     (
                         "completionProvider",
-                        Json::obj(vec![("triggerCharacters", Json::Arr(vec![Json::str(":")]))]),
+                        Json::obj(vec![(
+                            "triggerCharacters",
+                            Json::Arr(COMPLETION_TRIGGERS.iter().map(|t| Json::str(*t)).collect()),
+                        )]),
                     ),
                     ("referencesProvider", Json::Bool(true)),
                     ("renameProvider", Json::Bool(true)),
@@ -1851,9 +1915,15 @@ impl Server {
         let Some(doc) = self.docs.get(&uri) else {
             return Reply::ok(Json::Null);
         };
+        let trigger = params
+            .get("context")
+            .and_then(|c| c.get("triggerCharacter"))
+            .and_then(|c| c.as_str());
         let items = if is_config_uri(&uri) {
             let prefix = prefix_at(&doc.text, &doc.starts, line, col);
             config_completion_items(self, doc, line, col, &prefix)
+        } else if trigger.is_some_and(|t| CONFIG_ONLY_TRIGGERS.contains(&t)) {
+            Vec::new()
         } else {
             let prefix = prefix_at(&doc.text, &doc.starts, line, col);
             completion_items(doc, &prefix)
@@ -2033,9 +2103,10 @@ fn written_type_after(text: &str, from: usize) -> Option<String> {
 // 自动补全
 // ---------------------------------------------------------------------------
 
-/// 一条补全候选：`(标签, CompletionItemKind, 简述)`。
-/// kind 取 LSP 的标准值（14=关键字、5=字段、6=方法/函数、12=函数、22=结构体、
-/// 23=枚举、24=枚举成员、13=变量、8=常量、25=接口/trait）。
+/// 一条补全候选：`(标签, 简述)`。
+/// `textDocument/completion` 的 kind 用 LSP CompletionItemKind（14=关键字、3=函数、
+/// 2=方法、22=结构体、13=枚举、20=枚举成员、6=变量、21=常量、8=接口）；
+/// 文档大纲（SymbolKind）另用上面的 `SK_*` 值，两套不要混。
 ///
 /// 词表显式列出而非从词法器反射：Rust 没有枚举 variant 的运行时遍历，
 /// 单测 `completion_covers_all_keywords` 会从 lexer 的 keyword() 反查，
@@ -2083,47 +2154,47 @@ const COMPLETION_KEYWORDS: &[(&str, &str)] = &[
     ("blocking", "阻塞标注"),
 ];
 
-/// 内建类型与常用全局函数/常量。kind：类型用 8（类/接口近似），函数 12。
+/// 内建类型与常用全局函数/常量。kind：类型用 8（接口），函数 3，枚举成员 20。
 const COMPLETION_BUILTINS: &[(&str, i64, &str)] = &[
-    ("i8", 8, "8 位整数（v0 未完整支持）"),
-    ("i16", 8, "16 位整数（v0 未完整支持）"),
-    ("i32", 8, "32 位整数"),
-    ("i64", 8, "64 位整数"),
-    ("isize", 8, "指针宽整数（v0 未完整支持）"),
-    ("u8", 8, "8 位无符号（v0 未完整支持）"),
-    ("u16", 8, "16 位无符号（v0 未完整支持）"),
-    ("u32", 8, "32 位无符号"),
-    ("u64", 8, "64 位无符号"),
-    ("usize", 8, "指针宽无符号"),
-    ("f32", 8, "单精度浮点"),
-    ("f64", 8, "双精度浮点"),
-    ("bool", 8, "布尔"),
-    ("char", 8, "字符"),
-    ("str", 8, "字符串"),
-    ("Vec", 8, "向量"),
-    ("Map", 8, "映射"),
-    ("Set", 8, "集合"),
-    ("Option", 8, "可选值"),
-    ("Result", 8, "结果"),
-    ("Some", 24, "Option::Some"),
-    ("None", 24, "Option::None"),
-    ("Ok", 24, "Result::Ok"),
-    ("Err", 24, "Result::Err"),
-    ("print", 12, "打印"),
-    ("println", 12, "打印并换行"),
-    ("assert", 12, "断言"),
-    ("assert_eq", 12, "相等断言"),
-    ("panic", 12, "触发 panic"),
-    ("args", 12, "程序参数"),
-    ("yield_now", 12, "挂起一次"),
-    ("sleep", 12, "异步睡眠"),
-    ("with_timeout", 12, "超时组合子"),
-    ("race", 12, "竞速组合子"),
-    ("read_file", 12, "读文件"),
-    ("write_file", 12, "写文件"),
-    ("env", 12, "读环境变量"),
-    ("random", 12, "随机数"),
-    ("unix_ms", 12, "墙钟毫秒"),
+    ("i8", CK_INTERFACE, "8 位整数（v0 未完整支持）"),
+    ("i16", CK_INTERFACE, "16 位整数（v0 未完整支持）"),
+    ("i32", CK_INTERFACE, "32 位整数"),
+    ("i64", CK_INTERFACE, "64 位整数"),
+    ("isize", CK_INTERFACE, "指针宽整数（v0 未完整支持）"),
+    ("u8", CK_INTERFACE, "8 位无符号（v0 未完整支持）"),
+    ("u16", CK_INTERFACE, "16 位无符号（v0 未完整支持）"),
+    ("u32", CK_INTERFACE, "32 位无符号"),
+    ("u64", CK_INTERFACE, "64 位无符号"),
+    ("usize", CK_INTERFACE, "指针宽无符号"),
+    ("f32", CK_INTERFACE, "单精度浮点"),
+    ("f64", CK_INTERFACE, "双精度浮点"),
+    ("bool", CK_INTERFACE, "布尔"),
+    ("char", CK_INTERFACE, "字符"),
+    ("str", CK_INTERFACE, "字符串"),
+    ("Vec", CK_INTERFACE, "向量"),
+    ("Map", CK_INTERFACE, "映射"),
+    ("Set", CK_INTERFACE, "集合"),
+    ("Option", CK_INTERFACE, "可选值"),
+    ("Result", CK_INTERFACE, "结果"),
+    ("Some", CK_ENUM_MEMBER, "Option::Some"),
+    ("None", CK_ENUM_MEMBER, "Option::None"),
+    ("Ok", CK_ENUM_MEMBER, "Result::Ok"),
+    ("Err", CK_ENUM_MEMBER, "Result::Err"),
+    ("print", CK_FUNCTION, "打印"),
+    ("println", CK_FUNCTION, "打印并换行"),
+    ("assert", CK_FUNCTION, "断言"),
+    ("assert_eq", CK_FUNCTION, "相等断言"),
+    ("panic", CK_FUNCTION, "触发 panic"),
+    ("args", CK_FUNCTION, "程序参数"),
+    ("yield_now", CK_FUNCTION, "挂起一次"),
+    ("sleep", CK_FUNCTION, "异步睡眠"),
+    ("with_timeout", CK_FUNCTION, "超时组合子"),
+    ("race", CK_FUNCTION, "竞速组合子"),
+    ("read_file", CK_FUNCTION, "读文件"),
+    ("write_file", CK_FUNCTION, "写文件"),
+    ("env", CK_FUNCTION, "读环境变量"),
+    ("random", CK_FUNCTION, "随机数"),
+    ("unix_ms", CK_FUNCTION, "墙钟毫秒"),
 ];
 
 /// 光标处正在输入的前缀：取光标前一个标识符 token 的 span 到光标的文本。
@@ -2167,7 +2238,7 @@ fn completion_items(doc: &Doc, prefix: &str) -> Vec<Json> {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for (name, detail) in COMPLETION_KEYWORDS {
-        push(&mut out, &mut seen, prefix, name, 14, detail);
+        push(&mut out, &mut seen, prefix, name, CK_KEYWORD, detail);
     }
     for (name, kind, detail) in COMPLETION_BUILTINS {
         push(&mut out, &mut seen, prefix, name, *kind, detail);
@@ -2185,7 +2256,7 @@ fn completion_items(doc: &Doc, prefix: &str) -> Vec<Json> {
             } else {
                 out.push(Json::obj(vec![
                     ("label", Json::str(s.name.clone())),
-                    ("kind", Json::num(s.kind)),
+                    ("kind", Json::num(completion_kind(s.kind))),
                     ("detail", Json::str(s.detail.clone())),
                 ]));
             }
@@ -2783,11 +2854,13 @@ mod tests {
         let resp = rep.response.expect("应有 result");
         let caps = resp.get("capabilities").expect("capabilities");
         assert_eq!(caps.get("hoverProvider"), Some(&Json::Bool(true)));
+        let expected_triggers: Vec<Json> =
+            COMPLETION_TRIGGERS.iter().map(|t| Json::str(*t)).collect();
         assert_eq!(
             caps.get("completionProvider"),
             Some(&Json::obj(vec![(
                 "triggerCharacters",
-                Json::Arr(vec![Json::str(":")]),
+                Json::Arr(expected_triggers),
             )]))
         );
         assert_eq!(
@@ -4234,5 +4307,133 @@ mod tests {
             !codes.contains(&"LX0361".to_string()),
             "恢复配置后应清除 LX0361：{codes:?}"
         );
+    }
+
+    fn completion_kinds(rep: Reply) -> Vec<(String, i64)> {
+        let resp = rep.response.expect("completion 应有 result");
+        let Json::Arr(items) = resp.get("items").expect("items 应是数组") else {
+            panic!("items 应是数组");
+        };
+        items
+            .iter()
+            .map(|it| {
+                (
+                    it.get("label")
+                        .and_then(|l| l.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    it.get("kind").and_then(|k| k.as_i64()).unwrap_or(-1),
+                )
+            })
+            .collect()
+    }
+
+    fn completion_with_context(uri: &str, id: i64, line: u32, ch: u32, trigger: &str) -> Json {
+        let mut req = pos_at(uri, id, "textDocument/completion", line, ch);
+        if let Json::Obj(kv) = &mut req {
+            if let Some((_, params)) = kv.iter_mut().find(|(k, _)| k == "params") {
+                if let Json::Obj(pkv) = params {
+                    pkv.push((
+                        "context".to_string(),
+                        Json::obj(vec![
+                            ("triggerKind", Json::num(2)),
+                            ("triggerCharacter", Json::str(trigger)),
+                        ]),
+                    ));
+                }
+            }
+        }
+        req
+    }
+
+    #[test]
+    fn completion_kinds_follow_completion_item_kind() {
+        let mut srv = Server::new();
+        open_src(
+            &mut srv,
+            "struct Form { x: i64 }\nenum Color { Red, Blue }\nfn sql_parse(s: str): str { s }\n",
+        );
+        // 光标放在第 0 行 0 列（空前括号），取全部候选
+        let all = completion_kinds(srv.handle(&pos_request(43, "textDocument/completion", 0, 0)));
+        let kind = |name: &str| all.iter().find(|(l, _)| l == name).map(|(_, k)| *k);
+        assert_eq!(kind("Form"), Some(CK_STRUCT), "结构体应为 22：{all:?}");
+        assert_eq!(kind("Color"), Some(CK_ENUM), "枚举应为 13：{all:?}");
+        assert_eq!(kind("sql_parse"), Some(CK_FUNCTION), "函数应为 3：{all:?}");
+        assert_eq!(kind("fn"), Some(CK_KEYWORD), "关键字应为 14：{all:?}");
+        assert_eq!(kind("i32"), Some(CK_INTERFACE), "内建类型应为 8：{all:?}");
+        assert_eq!(
+            kind("println"),
+            Some(CK_FUNCTION),
+            "内建函数应为 3：{all:?}"
+        );
+
+        // 配置文档：键名与取值都用 CompletionItemKind（键名/取值 14，函数 3）
+        let cfg_uri = "file:///proj/lx.dsl.toml";
+        open_at_reply(
+            &mut srv,
+            cfg_uri,
+            1,
+            "[[dsl]]\nbase = \"\"\nrender = \"\"\n",
+        );
+        let kinds =
+            completion_kinds(srv.handle(&pos_at(cfg_uri, 44, "textDocument/completion", 1, 9)));
+        assert!(
+            kinds.contains(&("str".to_string(), CK_KEYWORD)),
+            "base 取值应为关键字 14：{kinds:?}"
+        );
+        let kinds =
+            completion_kinds(srv.handle(&pos_at(cfg_uri, 45, "textDocument/completion", 2, 11)));
+        assert!(
+            kinds.contains(&("sql_parse".to_string(), CK_FUNCTION)),
+            "render 候选应是函数 3：{kinds:?}"
+        );
+        let keys =
+            completion_kinds(srv.handle(&pos_at(cfg_uri, 46, "textDocument/completion", 1, 0)));
+        assert!(
+            keys.contains(&("base".to_string(), CK_KEYWORD)),
+            "键名应为关键字 14：{keys:?}"
+        );
+    }
+
+    #[test]
+    fn config_trigger_context_and_partial_headers() {
+        let mut srv = Server::new();
+        // `.lx` 文档：配置专用触发字符（引号/等号/[）不应弹关键字；冒号照常
+        open_src(&mut srv, "fn main() { let s = \"abc\" }");
+        let uri = "file:///t.lx";
+        let labels = completion_labels(srv.handle(&completion_with_context(uri, 50, 0, 14, "=")));
+        assert!(labels.is_empty(), "`=` 触发的 .lx 补全应为空：{labels:?}");
+        let labels = completion_labels(srv.handle(&completion_with_context(uri, 51, 0, 0, ":")));
+        assert!(!labels.is_empty(), "`:` 触发的 .lx 补全不应为空");
+
+        // 配置文档：只敲一个 `[` 不应补出上一节的键名；`[[` 才给节头
+        let cfg_uri = "file:///proj/lx.dsl.toml";
+        open_at_reply(&mut srv, cfg_uri, 1, "[[dsl]]\n[");
+        let labels =
+            completion_labels(srv.handle(&completion_with_context(cfg_uri, 52, 1, 1, "[")));
+        assert!(labels.is_empty(), "单 `[` 不应补键名：{labels:?}");
+        open_at_reply(&mut srv, cfg_uri, 2, "[[");
+        let labels =
+            completion_labels(srv.handle(&completion_with_context(cfg_uri, 53, 0, 2, "[")));
+        assert!(labels.contains(&"dsl".to_string()), "labels: {labels:?}");
+        assert!(
+            labels.contains(&"dsl.node".to_string()),
+            "labels: {labels:?}"
+        );
+        // 节头前缀过滤：`[[dsl.n` 只留 dsl.node
+        open_at_reply(&mut srv, cfg_uri, 3, "[[dsl.n");
+        let labels =
+            completion_labels(srv.handle(&pos_at(cfg_uri, 54, "textDocument/completion", 0, 7)));
+        assert_eq!(labels, vec!["dsl.node".to_string()], "labels: {labels:?}");
+
+        // 配置文档的 hover/definition/documentSymbol/references 安全返回空
+        let hover = srv.handle(&pos_at(cfg_uri, 55, "textDocument/hover", 0, 2));
+        assert_eq!(hover.response, Some(Json::Null));
+        let def = srv.handle(&pos_at(cfg_uri, 56, "textDocument/definition", 0, 2));
+        assert_eq!(def.response, Some(Json::Null));
+        let syms = srv.handle(&pos_at(cfg_uri, 57, "textDocument/documentSymbol", 0, 0));
+        assert_eq!(syms.response, Some(Json::Arr(Vec::new())));
+        let refs = srv.handle(&pos_at(cfg_uri, 58, "textDocument/references", 0, 2));
+        assert_eq!(refs.response, Some(Json::Arr(Vec::new())));
     }
 }

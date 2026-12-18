@@ -1,7 +1,7 @@
 {
   "name": "liuxing-lang",
   "displayName": "Liuxing (lx)",
-  "description": "Liuxing 语言支持：语法高亮、诊断、悬停、跳转与大纲（复用编译器内置 lx lsp）",
+  "description": "Liuxing 语言支持：语法高亮、诊断、悬停、跳转、补全与大纲（复用编译器内置 lx lsp）",
   "version": "0.0.1",
   "publisher": "wmf",
   "license": "MIT",
@@ -22,6 +22,7 @@
   "main": "./extension.js",
   "activationEvents": [
     "onLanguage:lx",
+    "onLanguage:lx-dsl",
     "onCommand:lx.restartLanguageServer"
   ],
   "contributes": {
@@ -40,6 +41,21 @@
           "light": "./icons/lx-light.png",
           "dark": "./icons/lx-dark.png"
         }
+      },
+      {
+        "id": "lx-dsl",
+        "aliases": [
+          "Liuxing DSL Config",
+          "lx.dsl.toml"
+        ],
+        "filenames": [
+          "lx.dsl.toml"
+        ],
+        "configuration": "./dsl-configuration.json",
+        "icon": {
+          "light": "./icons/lx-light.png",
+          "dark": "./icons/lx-dark.png"
+        }
       }
     ],
     "grammars": [
@@ -47,6 +63,11 @@
         "language": "lx",
         "scopeName": "source.lx",
         "path": "./syntaxes/lx.tmLanguage.json"
+      },
+      {
+        "language": "lx-dsl",
+        "scopeName": "source.lx-dsl",
+        "path": "./syntaxes/lx-dsl.tmLanguage.json"
       }
     ],
     "commands": [

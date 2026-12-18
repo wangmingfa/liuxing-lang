@@ -16,10 +16,19 @@ function loadJson(file) {
 function validateStaticFiles() {
   const packageJson = loadJson('package.json');
   const language = loadJson('language-configuration.json');
+  const dslLanguage = loadJson('dsl-configuration.json');
   const grammar = loadJson('syntaxes/lx.tmLanguage.json');
+  const dslGrammar = loadJson('syntaxes/lx-dsl.tmLanguage.json');
   assert.strictEqual(packageJson.main, './extension.js');
   assert.strictEqual(language.comments.lineComment, '//');
+  assert.strictEqual(dslLanguage.comments.lineComment, '#');
   assert.strictEqual(grammar.scopeName, 'source.lx');
+  assert.strictEqual(dslGrammar.scopeName, 'source.lx-dsl');
+  const dslEntry = (packageJson.contributes.languages || []).find((l) => l.id === 'lx-dsl');
+  assert(dslEntry, 'package.json 缺 lx-dsl 语言');
+  assert((dslEntry.filenames || []).includes('lx.dsl.toml'), 'lx-dsl 应按文件名关联 lx.dsl.toml');
+  assert.strictEqual(dslEntry.configuration, './dsl-configuration.json');
+  assert((packageJson.activationEvents || []).includes('onLanguage:lx-dsl'), '缺 onLanguage:lx-dsl 激活');
 
   let regexCount = 0;
   const walk = (node) => {
@@ -39,6 +48,8 @@ function validateStaticFiles() {
   };
   walk(grammar);
   assert(regexCount > 10, `TextMate 正则太少：${regexCount}`);
+  walk(dslGrammar);
+  assert(regexCount > 16, `含配置语法后正则应更多：${regexCount}`);
   validateSnippets(packageJson);
   console.log(`静态文件 OK（${regexCount} 条正则）`);
 }
@@ -142,8 +153,67 @@ async function testLsp() {
     const names = (symbols || []).map((symbol) => symbol.name);
     assert(names.includes('add') && names.includes('main'), `大纲缺失：${names.join(',')}`);
 
+    // 配置文档补全与诊断（同一服务器，URI 决定走配置分支）。
+    const cfgUri = 'file:///tmp/lx.dsl.toml';
+    let cfgDiagnostics = null;
+    const cfgClient = new LxLanguageClient({
+      command: path.join(repoRoot, 'lx.sh'),
+      args: ['lsp'],
+      cwd: repoRoot,
+      rootUri: 'file:///tmp',
+      timeout: 15000,
+      onDiagnostics: (params) => { if (params.uri === cfgUri) cfgDiagnostics = params; },
+      onError: (text) => { if (text) console.log(`[lx lsp] ${text}`); },
+    });
+    try {
+      const cfgInit = await cfgClient.start();
+      assert(Array.isArray(cfgInit.capabilities.completionProvider.triggerCharacters), '缺补全触发字符');
+      assert(cfgInit.capabilities.completionProvider.triggerCharacters.includes('"'));
+      cfgClient.notify('textDocument/didOpen', {
+        textDocument: { uri, languageId: 'lx', version: 1, text: source },
+      });
+      const cfgSource = '[[dsl]]\nbase = "\nrender = "\n';
+      cfgClient.notify('textDocument/didOpen', {
+        textDocument: { uri: cfgUri, languageId: 'lx-dsl', version: 1, text: cfgSource },
+      });
+      await waitFor(() => cfgDiagnostics !== null, 5000);
+      assert(Array.isArray(cfgDiagnostics.diagnostics));
+      const baseComp = await cfgClient.request('textDocument/completion', {
+        textDocument: { uri: cfgUri },
+        position: { line: 1, character: 9 },
+      });
+      const baseLabels = (baseComp.items || []).map((it) => it.label);
+      assert(baseLabels.includes('str') && baseLabels.includes('xml'), `base 补全缺失：${baseLabels}`);
+      const renderComp = await cfgClient.request('textDocument/completion', {
+        textDocument: { uri: cfgUri },
+        position: { line: 2, character: 11 },
+      });
+      const renderLabels = (renderComp.items || []).map((it) => it.label);
+      assert(renderLabels.includes('add'), `render 应出现已打开 .lx 的函数：${renderLabels}`);
+      const badClient = new LxLanguageClient({
+        command: path.join(repoRoot, 'lx.sh'),
+        args: ['lsp'],
+        cwd: repoRoot,
+        rootUri: 'file:///tmp',
+        timeout: 15000,
+      });
+      try {
+        await badClient.start();
+        let badDiag = null;
+        badClient.onDiagnostics = (params) => { if (params.uri === cfgUri) badDiag = params; };
+        badClient.notify('textDocument/didOpen', {
+          textDocument: { uri: cfgUri, languageId: 'lx-dsl', version: 1, text: '[[dsl]]\nbase = \"nope\"\n' },
+        });
+        await waitFor(() => badDiag !== null, 5000);
+        assert((badDiag.diagnostics || []).some((d) => d.code === 'LX0366'), '坏配置应有 LX0366 诊断');
+      } finally {
+        await badClient.stop();
+      }
+    } finally {
+      await cfgClient.stop();
+    }
     client.notify('textDocument/didClose', { textDocument: { uri } });
-    console.log('lx lsp OK（初始化/诊断/hover/definition/documentSymbol）');
+    console.log('lx lsp OK（初始化/诊断/hover/definition/documentSymbol/配置补全）');
   } finally {
     await client.stop();
   }
@@ -161,6 +231,14 @@ async function testExtensionGlue() {
     version: 1,
     getText: () => source,
   };
+  const cfgUriString = 'file:///tmp/lx.dsl.toml';
+  const cfgSource = '[[dsl]]\nbase = ""\nrender = ""\n';
+  const cfgDocument = {
+    uri: { toString: () => cfgUriString, fsPath: '/tmp/lx.dsl.toml' },
+    languageId: 'lx-dsl',
+    version: 1,
+    getText: () => cfgSource,
+  };
 
   const providers = {};
   const disposable = { dispose() {} };
@@ -175,9 +253,18 @@ async function testExtensionGlue() {
       Object.assign(this, { name, detail, kind, range: symbolRange, selectionRange, children: [] });
     }
   }
+  class CompletionItem {
+    constructor(label, kind) { Object.assign(this, { label, kind }); }
+  }
+  const CompletionItemKind = {
+    Text: 0, Method: 1, Function: 2, Constructor: 3, Field: 4, Variable: 5, Class: 6,
+    Interface: 7, Module: 8, Property: 9, Unit: 10, Value: 11, Enum: 12, Keyword: 13,
+    Snippet: 14, File: 16, Reference: 17, Struct: 18, Constant: 20, EnumMember: 19,
+    TypeParameter: 21,
+  };
 
   const stub = {
-    Range, Location, DocumentSymbol, Hover, MarkdownString,
+    Range, Location, DocumentSymbol, CompletionItem, CompletionItemKind, Hover, MarkdownString,
     Diagnostic: class { constructor(dRange, message, severity) { Object.assign(this, { range: dRange, message, severity }); } },
     DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2 },
     Uri: {
@@ -191,7 +278,7 @@ async function testExtensionGlue() {
     },
     workspace: {
       workspaceFolders: [],
-      textDocuments: [document],
+      textDocuments: [document, cfgDocument],
       getConfiguration: () => ({ get: (_key, fallback) => fallback }),
       onDidOpenTextDocument: () => disposable,
       onDidChangeTextDocument: () => disposable,
@@ -203,6 +290,11 @@ async function testExtensionGlue() {
       registerHoverProvider: (_selector, provider) => { providers.hover = provider; return disposable; },
       registerDefinitionProvider: (_selector, provider) => { providers.definition = provider; return disposable; },
       registerDocumentSymbolProvider: (_selector, provider) => { providers.symbol = provider; return disposable; },
+      registerCompletionItemProvider: (selector, provider) => {
+        providers.completion = provider;
+        providers.completionSelector = selector;
+        return disposable;
+      },
     },
   };
 
@@ -224,8 +316,19 @@ async function testExtensionGlue() {
   assert(providers.definition && providers.symbol, 'provider 注册不全');
   const hover = await providers.hover.provideHover(document, { line: 0, character: 4 });
   assert(hover && /main/.test(hover.contents.value), '扩展 hover provider 未接上');
+  assert(providers.completion, '补全 provider 未注册');
+  const selectorLanguages = (providers.completionSelector || []).map((s) => s.language);
+  assert(selectorLanguages.includes('lx') && selectorLanguages.includes('lx-dsl'), '补全选择器未覆盖两种语言');
+  // 等同步打开两份文档后再取配置补全
+  await new Promise((r) => setTimeout(r, 150));
+  const comp = await providers.completion.provideCompletionItems(cfgDocument, { line: 1, character: 9 });
+  const labels = comp.map((it) => it.label);
+  assert(labels.includes('str') && labels.includes('xml'), `扩展配置补全缺失：${labels}`);
+  const renderComp = await providers.completion.provideCompletionItems(cfgDocument, { line: 2, character: 11 });
+  const renderLabels = renderComp.map((it) => it.label);
+  assert(renderLabels.includes('main'), `扩展 render 补全应含 main：${renderLabels}`);
   await extension.deactivate();
-  console.log('扩展入口 OK（provider 注册与 hover 调用）');
+  console.log('扩展入口 OK（provider 注册、hover、配置补全）');
 }
 
 async function main() {

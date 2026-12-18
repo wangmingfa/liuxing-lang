@@ -6,8 +6,44 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 const { LxLanguageClient } = require('./lsp-client');
 
-const SELECTOR = { language: 'lx', scheme: '*' };
+// 扩展接管的两种语言：`.lx` 与 `lx.dsl.toml` 配置。
+const LX_LANGUAGE = 'lx';
+const DSL_CONFIG_LANGUAGE = 'lx-dsl';
+const LANGUAGES = new Set([LX_LANGUAGE, DSL_CONFIG_LANGUAGE]);
+const SELECTOR = [
+  { language: LX_LANGUAGE, scheme: '*' },
+  { language: DSL_CONFIG_LANGUAGE, scheme: '*' },
+];
+const COMPLETION_TRIGGERS = [':', '"', "'", '=', '['];
 const CONFIG_SECTION = 'lx.languageServer';
+
+// LSP CompletionItemKind → VSCode CompletionItemKind（两套枚举值不同，显式映射）。
+function toCompletionKind(kind) {
+  const map = {
+    1: vscode.CompletionItemKind.Text,
+    2: vscode.CompletionItemKind.Method,
+    3: vscode.CompletionItemKind.Function,
+    4: vscode.CompletionItemKind.Constructor,
+    5: vscode.CompletionItemKind.Field,
+    6: vscode.CompletionItemKind.Variable,
+    7: vscode.CompletionItemKind.Class,
+    8: vscode.CompletionItemKind.Interface,
+    9: vscode.CompletionItemKind.Module,
+    10: vscode.CompletionItemKind.Property,
+    11: vscode.CompletionItemKind.Unit,
+    12: vscode.CompletionItemKind.Value,
+    13: vscode.CompletionItemKind.Enum,
+    14: vscode.CompletionItemKind.Keyword,
+    15: vscode.CompletionItemKind.Snippet,
+    17: vscode.CompletionItemKind.File,
+    18: vscode.CompletionItemKind.Reference,
+    20: vscode.CompletionItemKind.EnumMember,
+    21: vscode.CompletionItemKind.Constant,
+    22: vscode.CompletionItemKind.Struct,
+    25: vscode.CompletionItemKind.TypeParameter,
+  };
+  return map[kind] !== undefined ? map[kind] : vscode.CompletionItemKind.Text;
+}
 
 let output;
 let diagnostics;
@@ -142,6 +178,10 @@ function ensureClient() {
   return starting;
 }
 
+function isLxDocument(document) {
+  return LANGUAGES.has(document.languageId);
+}
+
 function openDocument(document) {
   const key = document.uri.toString();
   if (synced.has(key)) return;
@@ -149,7 +189,7 @@ function openDocument(document) {
   client.notify('textDocument/didOpen', {
     textDocument: {
       uri: key,
-      languageId: 'lx',
+      languageId: document.languageId || LX_LANGUAGE,
       version: document.version,
       text: document.getText(),
     },
@@ -159,7 +199,7 @@ function openDocument(document) {
 function syncOpenDocuments() {
   if (!client) return;
   for (const document of vscode.workspace.textDocuments) {
-    if (document.languageId === 'lx') openDocument(document);
+    if (isLxDocument(document)) openDocument(document);
   }
 }
 
@@ -181,12 +221,12 @@ function activate(context) {
   context.subscriptions.push(vscode.commands.registerCommand('lx.restartLanguageServer', restart));
 
   context.subscriptions.push(vscode.workspace.onDidOpenTextDocument((document) => {
-    if (document.languageId !== 'lx') return;
+    if (!isLxDocument(document)) return;
     ensureClient().then((c) => { if (c) openDocument(document); });
   }));
 
   context.subscriptions.push(vscode.workspace.onDidChangeTextDocument((event) => {
-    if (event.document.languageId !== 'lx' || !client) return;
+    if (!isLxDocument(event.document) || !client) return;
     client.notify('textDocument/didChange', {
       textDocument: {
         uri: event.document.uri.toString(),
@@ -260,6 +300,27 @@ function activate(context) {
       return (result || []).map(toSymbol);
     },
   }));
+
+  context.subscriptions.push(vscode.languages.registerCompletionItemProvider(SELECTOR, {
+    async provideCompletionItems(document, position, _token, context) {
+      const c = await ensureClient();
+      if (!c) return undefined;
+      const reqContext = context && context.triggerCharacter
+        ? { triggerKind: 2, triggerCharacter: context.triggerCharacter }
+        : { triggerKind: 1 };
+      const result = await c.request('textDocument/completion', {
+        textDocument: { uri: document.uri.toString() },
+        position: { line: position.line, character: position.character },
+        context: reqContext,
+      });
+      const raw = Array.isArray(result) ? result : (result && result.items) || [];
+      return raw.map((entry) => {
+        const item = new vscode.CompletionItem(entry.label || '', toCompletionKind(entry.kind));
+        if (entry.detail) item.detail = entry.detail;
+        return item;
+      });
+    },
+  }, ...COMPLETION_TRIGGERS));
 
   ensureClient().then(syncOpenDocuments);
 }

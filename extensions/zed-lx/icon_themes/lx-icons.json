@@ -10,7 +10,8 @@
         "lx": "lx"
       },
       "file_stems": {
-        "lx.toml": "lx-manifest"
+        "lx.toml": "lx-manifest",
+        "lx.dsl.toml": "lx-manifest"
       },
       "file_icons": {
         "lx": { "path": "./icons/lx-dark.png" },
@@ -24,7 +25,8 @@
         "lx": "lx"
       },
       "file_stems": {
-        "lx.toml": "lx-manifest"
+        "lx.toml": "lx-manifest",
+        "lx.dsl.toml": "lx-manifest"
       },
       "file_icons": {
         "lx": { "path": "./icons/lx-light.png" },
