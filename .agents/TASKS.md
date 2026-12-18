@@ -14,7 +14,6 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| VSCode/Zed 扩展接入 `lx.dsl.toml`：配置语言关联、诊断/补全（含 `.lx` 补全注册）、联动刷新 | wangmingfa | feat/dsl-config-editors | 12-18 | `extensions/vscode-lx/*`、`extensions/zed-lx/*`、`extensions/README.md`、`docs/tutorial/20.toolchain.md`、`crates/lx/src/lsp.rs` |
 
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
@@ -87,6 +86,7 @@
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
+| P2 VSCode/Zed 扩展接入 `lx.dsl.toml`：LSP 补全触发字符扩为 `:`/`"`/`'`/`=`/`[`（配置专用字符在 `.lx` 下不弹）+ 补全 kind 改按 LSP CompletionItemKind 输出 + `[[` 节头前缀过滤；VSCode 新增语言 `lx-dsl`（按文件名 `lx.dsl.toml` 关联、`dsl-configuration.json`、专用 TOML 子集 TextMate 语法），扩展同步两种语言并注册 `registerCompletionItemProvider`；Zed 新增 `languages/lx-dsl`（`lx DSL Config`、`path_suffixes=["lx.dsl.toml"]`、复用 `[grammars.toml]` tree-sitter-toml 与查询）、`lx-lsp` 加语言与 `language_ids`、图标 stem；文档（教程 §20.3/§5.13、两份 README、PROGRESS、DSL 设计稿 §11.3）同步；LSP 40 项、smoke 配置诊断/补全与入口 stub 全过；六条门禁全绿（74 测试二进制，docs 65 文件/345 块） | wangmingfa | `feat/dsl-config-editors` | 12-18 | `4d1f61d` |
 | P2 三个小缺口（字符串迭代器惰性链 + `as` 比较提示 + 范围双绑定）：`chars()`/`lines()`/`split(sep)` 从急切 `Vec` 改惰性 `Iter`（codegen `iter_state_expr` 状态机 + sema 签名 + `is_iter_expr`，链接 `take`/`filter`/`map`/`count`/`collect`，materialize 用 `.collect()`；`core/str.lx` 影子 impl 删除——lx 写不出 Iter 句柄，内建优先）；`c as u32 < 128` 加括号提示 `LX0383`（parser `cast_hint`）；`for i, v in 0..n` 范围双绑定（去掉 `LX0241` 拒绝，`index_pat` 绑循环变量）；合 main 时修 lines 状态机尾段丢失 bug（return 条件误用更新后 `st`，`"a\nb"` 丢 `"b"`，改 `return _has`）+ `core/http.lx` 适配 `.collect()` + 删 `impl_str.lx` 覆盖实验 + 复活 `diff.lx` 对拍；回归 `str_core.lx`/`unicode_str.lx`/`vec_core.lx`/`generic_type_alias.lx`、示例与 SPEC §6.22/教程 05/PROGRESS 条目 39 同步；六条门禁全绿（74 测试二进制，docs 65 文件/345 块） | xiaobai | `fix/small-gaps` | 12-18 | `a53ee29`（含合并 `d16677f`） |
 
 | P3 网络 L2 async socket（`core::net::AsyncTcpStream` 最小集）：`connect`/`send`/`recv`/`quiesce` async 方法 + 同步幂等 `close`（未 quiesce 返回 Err，drop 兜底释放 fd）+ `local_port`/`is_closed`；运行时 fd waiter poller + waker 唤醒，内建 `net_async_connect`/`net_async_send_all`/`net_async_recv` 返回 `Future<Result<_, str>>`（POSIX+Windows 非阻塞实现，取消钩子注销等待项）；顺带修 E0406/E0407 借用后检查只看当前函数借用/访问、异步方法 poll 生成按 key 排序恢复逐字节确定性；examples/async/async_tcp_stream.lx、tests/core 与 net 集成测试；教程 19.9、SPEC v0.93、设计 v2 §6.3、22.reference 同步；六条门禁全绿（74 测试二进制，docs 65 文件/345 块） | doubao-agent | `feat/async-tcp-stream` | 12-18 | `8378479`（认领 `e3aeac3`） |
