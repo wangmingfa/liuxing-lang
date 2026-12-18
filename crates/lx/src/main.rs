@@ -204,6 +204,9 @@ lx — Liuxing 编译器（流星）
   LX_NO_CHECK_CACHE=1  关闭 .lx 检查结果缓存（等价于 --no-cache）
   LX_CHECK_CACHE_DIR  改缓存目录（默认 lx 二进制所在 target/ 下的 lx-check-cache/v1）
   LX_CHECK_CACHE_STATS=1  在 stderr 打一行 `check-cache: N hit, M miss`（调试用）
+  LX_NO_CODEGEN_CACHE=1 关闭 build/run 的 codegen 产物缓存（增量编译）
+  LX_CODEGEN_CACHE_DIR 改 codegen 缓存目录（默认 target 下的 lx-codegen-cache/v1）
+  LX_CODEGEN_CACHE_STATS=1 在 stderr 打一行 `codegen-cache: N hit, M miss`（调试用）
   LX_TEST_LIVE=0     关闭 `lx test` 终端实时进度，强制使用顺序输出（管道下始终关闭）
   LX_RT_CACHE_DIR    运行库 `.o` 缓存目录（默认系统临时目录下的 lx-rt-cache）
   CARGO_TARGET_DIR   指定 Rust 构建产物目录（默认由 CARGO_HOME/config.toml 决定）
@@ -619,6 +622,122 @@ impl CheckCache {
         }
         eprintln!(
             "check-cache: {} hit, {} miss",
+            self.hits.load(Ordering::Relaxed),
+            self.misses.load(Ordering::Relaxed)
+        );
+    }
+}
+
+/// `lx build` / `lx run` 的 codegen 产物缓存。默认放在 `$(current_exe)/../lx-codegen-cache/v1`
+/// （即 target 下，已被 .gitignore 覆盖），可用 `LX_CODEGEN_CACHE_DIR` 覆盖。
+/// 缓存 `generate_located` 的 C 代码产物——命中时跳过 lex+parse+sema+codegen，
+/// 直接用缓存的 C 代码走 cc+link。key 包含源内容 + deps + DSL 配置 + 二进制指纹 +
+/// 构建 flag；任一变化即 miss。`LX_NO_CODEGEN_CACHE=1` 关闭，`LX_CODEGEN_CACHE_STATS=1`
+/// 在 stderr 打一行 `codegen-cache: N hit, M miss`。
+struct CodegenCache {
+    dir: PathBuf,
+    enabled: bool,
+    binary_id: String,
+    hits: AtomicUsize,
+    misses: AtomicUsize,
+}
+
+impl CodegenCache {
+    fn new(enabled: bool) -> Self {
+        let dir = std::env::var("LX_CODEGEN_CACHE_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| {
+                std::env::current_exe()
+                    .ok()
+                    .and_then(|p| p.parent().and_then(|d| d.parent()).map(|d| d.to_path_buf()))
+                    .unwrap_or_else(|| PathBuf::from("target"))
+                    .join("lx-codegen-cache")
+                    .join("v1")
+            });
+        CodegenCache {
+            dir,
+            enabled,
+            binary_id: lx_binary_fingerprint(),
+            hits: AtomicUsize::new(0),
+            misses: AtomicUsize::new(0),
+        }
+    }
+
+    fn key(
+        &self,
+        src: &str,
+        deps: &[(String, String)],
+        dsl_cfg: &str,
+        opt: &str,
+        split: bool,
+        target: &str,
+    ) -> String {
+        let mut h = Fnv64::new();
+        h.feed_str("lx-codegen-cache-v1");
+        h.feed_str(&self.binary_id);
+        h.feed_str(src);
+        let mut deps = deps.to_vec();
+        deps.sort_by(|a, b| a.0.cmp(&b.0));
+        for (p, s) in &deps {
+            h.feed_str(p);
+            h.feed_str(s);
+        }
+        h.feed_str(dsl_cfg);
+        h.feed_str(opt);
+        h.feed(&[split as u8]);
+        h.feed_str(target);
+        format!("{:016x}", h.finish())
+    }
+
+    fn get(&self, key: &str) -> Option<String> {
+        if !self.enabled {
+            return None;
+        }
+        let data = std::fs::read(self.dir.join(format!("{key}.bin"))).ok()?;
+        if data.len() < 24 || &data[..8] != b"LXCGEN01" {
+            return None;
+        }
+        // key 完整校验（16 字节 hex 串），防文件名碰撞
+        if &data[8..24] != key.as_bytes() {
+            return None;
+        }
+        let c_len = u64::from_le_bytes(data[24..32].try_into().ok()?) as usize;
+        if data.len() != 32 + c_len {
+            return None;
+        }
+        let c_src = std::str::from_utf8(&data[32..]).ok()?.to_string();
+        self.hits.fetch_add(1, Ordering::Relaxed);
+        Some(c_src)
+    }
+
+    fn put(&self, key: &str, c_src: &str) {
+        if !self.enabled {
+            return;
+        }
+        self.misses.fetch_add(1, Ordering::Relaxed);
+        if std::fs::create_dir_all(&self.dir).is_err() {
+            return;
+        }
+        let mut buf = Vec::with_capacity(32 + c_src.len());
+        buf.extend_from_slice(b"LXCGEN01");
+        buf.extend_from_slice(key.as_bytes());
+        buf.extend_from_slice(&(c_src.len() as u64).to_le_bytes());
+        buf.extend_from_slice(c_src.as_bytes());
+        let tmp = self.dir.join(format!("{key}.{}.tmp", std::process::id()));
+        if std::fs::write(&tmp, &buf).is_err() {
+            return;
+        }
+        let dst = self.dir.join(format!("{key}.bin"));
+        let _ = std::fs::remove_file(&dst);
+        let _ = std::fs::rename(&tmp, &dst);
+    }
+
+    fn report(&self) {
+        if !cache_env_on("LX_CODEGEN_CACHE_STATS") {
+            return;
+        }
+        eprintln!(
+            "codegen-cache: {} hit, {} miss",
             self.hits.load(Ordering::Relaxed),
             self.misses.load(Ordering::Relaxed)
         );
@@ -1869,7 +1988,12 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         eprintln!("error[{}]: {}\n  --> {}", e.code, e.msg, e.path);
         return 2;
     }
-    let (src, sm) = match module::expand_file_with(&raw, path, &module::FsResolver, &man) {
+    // 增量编译：codegen 产物缓存。展开模块时用 RecordingResolver 记录所有读到的
+    // 文件（依赖内容进缓存键），命中时跳过 DSL scopes + lex + parse + sema + codegen。
+    let rec = RecordingResolver {
+        files: RefCell::new(Vec::new()),
+    };
+    let (src, sm) = match module::expand_file_with(&raw, path, &rec, &man) {
         Ok(v) => v,
         Err(e) => {
             let d = diagnostics::Diag::new(e.code, e.msg, e.span);
@@ -1877,79 +2001,96 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
             return 1;
         }
     };
-    let scopes = dslcfg::DslScopes::load(&module::FsResolver, &sm.file_paths());
-    if scopes.has_errors() {
-        for block in render_scopes_diags(&scopes) {
-            eprintln!("{}", block.trim_end());
+    let deps = rec.files.borrow().clone();
+    let dsl_cfg = dsl_config_key(&dslcfg::DslScopes::load(&rec, &sm.file_paths()));
+    let cg_cache = CodegenCache::new(!cache_env_on("LX_NO_CODEGEN_CACHE"));
+    let opt = cc_opt_level();
+    let target_str = target.as_deref().unwrap_or_default();
+    let cg_key = cg_cache.key(&src, &deps, &dsl_cfg, opt, split, target_str);
+    let c_src_cached = if !split { cg_cache.get(&cg_key) } else { None };
+    let c_src = if let Some(cached) = c_src_cached {
+        cached
+    } else {
+        let scopes = dslcfg::DslScopes::load(&rec, &sm.file_paths());
+        if scopes.has_errors() {
+            for block in render_scopes_diags(&scopes) {
+                eprintln!("{}", block.trim_end());
+            }
+            eprintln!("{} 个错误", scopes.error_count());
+            return 1;
         }
-        eprintln!("{} 个错误", scopes.error_count());
-        return 1;
-    }
-    let mut diags = Vec::new();
-    let tokens = lexer::lex(&src, &mut diags);
-    let mut program = parser::parse_program_with_scopes_and_prefixes(
-        &tokens,
-        &mut diags,
-        &scopes,
-        &sm,
-        man.prefixes.clone(),
-    );
-    program.pkg_deps = man.root_aliases();
-    program.pkg_prefixes = man.prefixes.clone();
-    if diagnostics::error_count(&diags) > 0 {
-        for d in &diags {
-            eprint!("{}", sm.render_terminal_block(d));
-        }
-        eprintln!("{} 个错误", diagnostics::error_count(&diags));
-        return 1;
-    }
-    // 构建路径：检查 + 归一命名实参/默认值（设计稿 P1=B），codegen 只看归一后的程序
-    let (program, sema_diags) = sema::check_and_lower(&program);
-    diags.extend(sema_diags);
-    // 丢弃豁免审计（设计稿 §7.3）
-    lint::audit_expanded(&mut diags, &sm);
-    // §6.7：告警照常打印，但不阻断代码生成
-    for d in diags.iter().filter(|d| d.is_warning()) {
-        eprint!("{}", sm.render_terminal_block(d));
-    }
-    if diagnostics::error_count(&diags) > 0 {
-        for d in diags.iter().filter(|d| !d.is_warning()) {
-            eprint!("{}", sm.render_terminal_block(d));
-        }
-        eprintln!("{} 个错误，未生成代码", diagnostics::error_count(&diags));
-        return 1;
-    }
-
-    if split {
-        let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
-        let loc = |off: usize| sm.locate(off);
-        return build_split(
-            &program,
-            path,
-            out.clone(),
-            emit_c,
-            run,
-            prog_args,
-            c_out.clone(),
+        let mut diags = Vec::new();
+        let tokens = lexer::lex(&src, &mut diags);
+        let mut program = parser::parse_program_with_scopes_and_prefixes(
+            &tokens,
+            &mut diags,
+            &scopes,
             &sm,
-            &cc,
-            target.as_deref(),
-            &loc,
+            man.prefixes.clone(),
         );
-    }
-
-    // §9.3：站点表需要把字节偏移还原成 文件:行
-    let (c_src, cg_diags) = codegen::generate_located(&program, &|off| sm.locate(off));
-    if !cg_diags.is_empty() {
-        for d in &cg_diags {
+        program.pkg_deps = man.root_aliases();
+        program.pkg_prefixes = man.prefixes.clone();
+        if diagnostics::error_count(&diags) > 0 {
+            for d in &diags {
+                eprint!("{}", sm.render_terminal_block(d));
+            }
+            eprintln!("{} 个错误", diagnostics::error_count(&diags));
+            return 1;
+        }
+        // 构建路径：检查 + 归一命名实参/默认值（设计稿 P1=B），codegen 只看归一后的程序
+        let (program, sema_diags) = sema::check_and_lower(&program);
+        diags.extend(sema_diags);
+        // 丢弃豁免审计（设计稿 §7.3）
+        lint::audit_expanded(&mut diags, &sm);
+        // §6.7：告警照常打印，但不阻断代码生成
+        for d in diags.iter().filter(|d| d.is_warning()) {
             eprint!("{}", sm.render_terminal_block(d));
         }
-        eprintln!(
-            "{} 个代码生成错误（超出 M3.4 覆盖范围，见 README「代码生成覆盖范围」）",
-            cg_diags.len()
-        );
-        return 1;
-    }
+        if diagnostics::error_count(&diags) > 0 {
+            for d in diags.iter().filter(|d| !d.is_warning()) {
+                eprint!("{}", sm.render_terminal_block(d));
+            }
+            eprintln!("{} 个错误，未生成代码", diagnostics::error_count(&diags));
+            return 1;
+        }
+
+        if split {
+            let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
+            let loc = |off: usize| sm.locate(off);
+            return build_split(
+                &program,
+                path,
+                out.clone(),
+                emit_c,
+                run,
+                prog_args,
+                c_out.clone(),
+                &sm,
+                &cc,
+                target.as_deref(),
+                &loc,
+            );
+        }
+
+        // §9.3：站点表需要把字节偏移还原成 文件:行
+        let (c_src, cg_diags) = codegen::generate_located(&program, &|off| sm.locate(off));
+        if !cg_diags.is_empty() {
+            for d in &cg_diags {
+                eprint!("{}", sm.render_terminal_block(d));
+            }
+            eprintln!(
+                "{} 个代码生成错误（超出 M3.4 覆盖范围，见 README「代码生成覆盖范围」）",
+                cg_diags.len()
+            );
+            return 1;
+        }
+        if !split {
+            cg_cache.put(&cg_key, &c_src);
+        }
+        c_src
+    };
+
+    cg_cache.report();
 
     // 产物路径
     let src_path = std::path::Path::new(path);
