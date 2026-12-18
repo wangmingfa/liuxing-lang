@@ -14,6 +14,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| DSL `ui` 属性形态与标签路径补全（`{expr}` 属性、无值布尔属性、属性 spread、标签 `::`/`@pkg`、P14=B 字段默认值/专属错误码按设计稿口径） | wangmingfa | feat/dsl-ui-forms | 12-18 | `crates/lx/src/dsl.rs`、`crates/lx/src/lexer.rs`/`parser.rs`（如需）、`crates/lx/tests/ui_dsl.rs`、`tests/core/ui_dsl.lx`、`examples/dsl/ui_dsl.lx`、`docs/design/流星语言DSL设计-v1.md` |
 
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
@@ -41,7 +42,6 @@
 | P3 | 增量编译（热编译）：`lx build` 每次全量跑 lexer→parser→sema→codegen，无缓存层；改一个函数重编整个文件。设计先行：模块级依赖图（改 A 不重编 B）、sema 结果缓存（类型推导不重复跑）、codegen 产物缓存（C 输出不变就不重发 cc）。bench 脚本 `examples/bench/bench.sh` 已就位，当前只能测冷编译（全量），热编译支持后可对比增量收益 | 大 | `crates/lx/src/main.rs`、`module.rs`、`sema.rs`、`codegen.rs` | 12-14 bench 需求新增；设计先行：模块依赖图怎么建（import 链）、sema 缓存粒度（函数级 vs 文件级）、codegen 缓存 key（源码 hash vs 产物 hash）；不阻塞现有功能，但能显著改善开发体验 |
 
 | P2 | `lx.dsl.toml` 配置驱动 DSL 的剩余边界：`base = "str"` 不支持多根/结构解析；验收锚点见设计稿 §11.3 | 中 | `crates/lx/src/dslcfg.rs`、`crates/lx/src/dsl.rs`、`crates/lx/src/lsp.rs`、`docs/design/流星语言DSL设计-v1.md` | 12-18 阶段 4 回写；12-18 多作用域已随 `fix/dsl-scope-pkg` 落地；12-18 TOML 值子集（数组/内联表/数字）与 `[[dsl.node]]` 逐标签属性白名单已落地（`9d50ee3`）；剩余 `base = "str"` 多根/结构解析；认领前先 grep `dslcfg`/`load_with`，逐项和 `lxui` 设计稿口径对齐 |
-| P2 | DSL 阶段 3 之后剩余（`ui` 属性形态补全）：`{expr}` 属性形态、无值布尔属性（`<toggle disabled/>`）、属性 spread、标签 `::` 路径与依赖包 `@pkg` 解析、P14=B struct 字段默认值（现靠 P14=C 常量）；lxui 专属错误码 `LX0346–0359`；空 `ui` 片段应允许返回空 `Vec` 还是报 `LX0365`；混合根返回类型由 sema 报 `LX0211` 保持现状；验收锚点见设计稿 §11.1「已知未做」 | 中 | `crates/lx/src/dsl.rs`、`crates/lx/src/sema.rs`、`crates/lx/src/lower.rs`、`docs/design/流星语言DSL设计-v1.md` | 12-18 阶段 3 回写（运行时逃生舱与 `LX0361` 已随 `feat/dsl-stage3-escape` 落地）；认领前先 grep `LX0365`/`expand_ui`，并和 lxui 设计稿 §9 P1–P14 的口径拍板对齐 |
 
 > 表中 xiaobai 12-12 提的三条：`async fn main`、`lx run` 吞信号已完成，unit 文案仍在 P2（原文保留）。
 > 其余候选来自 README「已知限制」逐条核对、本会话 `iter_mut` 的遗留（闭包 `&mut` 形参、逃逸收紧）、以及 CI/工具链现状。

@@ -1,6 +1,8 @@
 // DSL `ui` 前缀：`ui`...`` 编译期展开成 builder 调用（docs/design/流星语言DSL设计-v1.md 阶段 2）。
 // 标签映射：全小写/含 `-`/`_` → snake_case 自由函数；首字母大写 → `Type::new` 或 struct 字面量。
 // 属性按形参名绑定，缺失属性走形参默认值；子节点作构造参数（`children` / `content`）。
+// 也支持扩展形态：无值布尔属性（`outlined`）、`{expr}` 属性值、`...${expr}` 属性/子节点/
+// 根级 spread、`mod::fn` 与 `@` 包根标签路径。
 // 运行方式：lx run examples/dsl/ui_dsl.lx
 
 enum Tone {
@@ -32,6 +34,24 @@ fn cushion_row(gap~: i64 = 4, children~: Vec<Widget> = Vec::new()): Widget {
     Widget { tag: "row:" + to_string(gap), text: "", gap: gap, tone: Tone::Normal, kids: children }
 }
 
+fn badge(label~: str = "", outlined~: bool = false): Widget {
+    let style = if outlined { "outlined" } else { "solid" }
+    Widget { tag: "badge:" + style, text: label, gap: 0, tone: Tone::Normal, kids: Vec::new() }
+}
+
+struct Card {
+    title: str,
+    gap: i64,
+    outlined: bool
+}
+
+mod kit {
+    use super::Widget
+    pub fn chip(label~: str = ""): Widget {
+        Widget { tag: "chip", text: label, gap: 0, tone: Tone::Normal, kids: Vec::new() }
+    }
+}
+
 fn render(w: &Widget, depth: i64): str {
     let pad = "  ".repeat(depth)
     let mut out = pad + "[" + w.tag + "]"
@@ -61,4 +81,32 @@ fn main() {
     // 多根片段返回 Vec<Widget>
     let actions = ui`<button label="save"/><button label="discard"/>`
     println(to_string(actions.len()))
+
+    // 扩展属性形态：无值布尔属性、无引号 `{expr}` 属性值
+    let label = "new"
+    let gap: i64 = 4
+    let b = ui`<badge label={label} outlined/>`
+    println(render(&b[0], 0))
+
+    // struct 字面量目标：无引号 `{expr}` + 属性 rest spread（显式属性覆盖）
+    let base_card = Card { title: "base", gap: 8, outlined: false }
+    let card = ui`<Card title={label} outlined ...${base_card}/>`
+    println(card[0].title + ":" + to_string(card[0].gap) + ":" + to_string(card[0].outlined))
+
+    // 子节点 spread 与根级 spread：`...${expr}` 消耗一个 Vec<Widget>
+    let extra = ui`<text>more</text>`
+    let row = ui`<cushion-row gap={2}>...${actions}<text>end</text></cushion-row>`
+    println(to_string(row[0].kids.len()))
+    let flat = ui`...${extra}`
+    println(flat[0].text)
+
+    // 标签模块路径：`mod::fn` 与模块内 `@` 包根
+    let chip = ui`<kit::chip label="mod"/>`
+    println(render(&chip[0], 0))
+    print(ui_kit_local())
+}
+
+fn ui_kit_local(): str {
+    let c = ui`<@kit::chip label="root"/>`
+    c[0].tag + ":" + c[0].text + "\n"
 }

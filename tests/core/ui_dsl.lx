@@ -4,6 +4,8 @@
 // 缺属性走形参默认值 / `T?`、属性类型映射（i64/f64/bool/str/&str/枚举/回调）、
 // 文本子节点 → `content` 或 `text(...)`、元素子节点 → `Vec` 块、struct 字面量、
 // `Type::new` 构造、多根片段返回 `Vec<T>`、`ui` 作普通标识符仍可用。
+// 扩展形态：`{expr}` 属性值、无值布尔属性、`...${expr}` 属性/子节点/根级 spread、
+// `::` 模块路径与 `@` 包根标签、`&mut str` 绑定。
 
 enum Align {
     Start,
@@ -84,6 +86,32 @@ fn pos(a: i64, b: &str): i64 {
     a + b.len() as i64
 }
 
+fn bell(active~: bool? = Option::None): str {
+    match active {
+        Option::Some(v) => to_string(v),
+        Option::None => "none"
+    }
+}
+
+fn mut_button(label~: &mut str): W {
+    W { kind: "m:" + to_string(label.len() as i64), gap: 0, label: "", kids: Vec::new() }
+}
+
+fn root_row(label~: str = ""): W {
+    W { kind: "root:" + label, gap: 0, label: "", kids: Vec::new() }
+}
+
+mod ui_kit {
+    use super::W
+    pub fn row(label~: str = ""): W {
+        W { kind: "row:" + label, gap: 0, label: "", kids: Vec::new() }
+    }
+    pub fn local_at(): str {
+        let r = ui`<@root-row label="r"/>`
+        r[0].kind
+    }
+}
+
 fn main() {
     // 1. 命名形状 + 子节点作构造参数（`Vec::new()` + `push` 块）
     let es = ui`<column gap="8"><text>a</text><text>b</text></column>`
@@ -148,7 +176,46 @@ fn main() {
     let frag = ui`a${n}b`
     println(frag[0].label)
 
-    // 9. `ui` 作为普通标识符仍可用
+    // 9. 扩展属性形态：引号内 `{expr}`、无引号 `{expr}`/`${expr}`、无值布尔属性
+    let tag = "b"
+    let g: i64 = 6
+    let xt = true
+    let p1 = ui`<Panel title="p-{tag}" active/>`
+    println(p1[0].title + ":" + to_string(p1[0].active))
+    let p2 = ui`<Panel title={tag} gap={g} active=${xt}/>`
+    println(p2[0].title + ":" + to_string(p2[0].gap) + ":" + to_string(p2[0].active))
+    let tg = ui`<toggle flag/>`
+    println(tg[0])
+    let bl1 = ui`<bell active/>`
+    println(bl1[0])
+    let bl2 = ui`<bell/>`
+    println(bl2[0])
+    let mut sel = "abc"
+    let mb = ui`<mut-button label={sel}/>`
+    println(mb[0].kind)
+
+    // 10. 属性 spread（struct 字面量目标，显式属性覆盖 spread 字段）与子节点/根级 spread
+    let base = Panel { title: "base", gap: 1, active: false, ratio: 0.5 }
+    let p3 = ui`<Panel gap={9} ...${base}/>`
+    println(p3[0].title + ":" + to_string(p3[0].gap) + ":" + to_string(p3[0].active) + ":" + to_string(p3[0].ratio))
+    let kids1 = ui`<text>a</text><text>b</text>`
+    let cs = ui`<column><text>head</text>...${kids1}</column>`
+    println(to_string(cs[0].kids.len()) + ":" + cs[0].kids[0].label + ":" + cs[0].kids[2].label)
+    let kids2 = ui`<text>a</text><text>b</text>`
+    let passth = ui`...${kids2}`
+    println(to_string(passth.len()))
+    let kids3 = ui`<text>a</text><text>b</text>`
+    let mix = ui`...{kids3}<text>tail</text>`
+    println(to_string(mix.len()) + ":" + mix[2].label)
+
+    // 11. 标签模块路径：`mod::fn`、`@` 包根（模块内 `@row` 仍指包根）
+    let mr = ui`<ui_kit::row label="z"/>`
+    println(mr[0].kind)
+    let mr2 = ui`<@ui_kit::row label="y"/>`
+    println(mr2[0].kind)
+    println(ui_kit::local_at())
+
+    // 12. `ui` 作为普通标识符仍可用
     let ui = 41
     println(to_string(ui + 1))
 }

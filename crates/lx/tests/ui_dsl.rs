@@ -102,6 +102,19 @@ false
 0
 2
 a3b
+p-b:true
+b:6:true
+true/0
+true
+none
+m:3
+base:9:false:0.5
+3:head:b
+2
+3:tail
+row:z
+row:y
+root:r
 42
 ";
     assert_eq!(stdout, want, "ui DSL 用例输出不符");
@@ -358,4 +371,208 @@ fn xml_dsl_is_unaffected_by_ui() {
         "fn main() {\n    let a = xml`<a/>`\n    println(a.name)\n}\n",
     );
     assert_eq!(out, "a\n");
+}
+
+#[test]
+fn ui_dsl_typed_attr_forms_and_spread() {
+    let src = r#"struct W { kind: str, kids: Vec<W> }
+struct Panel { title: str, gap: i64, active: bool, ratio: f64 }
+fn text(content~: str = ""): W { W { kind: content, kids: Vec::new() } }
+fn column(gap~: i64 = 8, children~: Vec<W> = Vec::new()): W {
+    W { kind: "c:" + to_string(children.len()), kids: children }
+}
+fn bell(active~: bool? = Option::None): str {
+    match active {
+        Option::Some(v) => to_string(v),
+        Option::None => "none"
+    }
+}
+fn main() {
+    let t = "hi"
+    let n: i64 = 4
+    let p = Panel { title: "base", gap: 1, active: false, ratio: 0.5 }
+    // 引号内 `{expr}`、无引号 `{expr}`/`${expr}`、无值布尔属性（bool 与 Option<bool>）
+    let a = ui`<Panel title="x-{t}" gap={n} active/>`
+    println(a[0].title + ":" + to_string(a[0].gap) + ":" + to_string(a[0].active))
+    let b = ui`<bell active/>`
+    println(b[0])
+    // struct 字面量 rest spread：显式属性覆盖，缺字段走 spread
+    let c = ui`<Panel gap={9} ...${p}/>`
+    println(c[0].title + ":" + to_string(c[0].gap) + ":" + to_string(c[0].active) + ":" + to_string(c[0].ratio))
+    // 子节点 spread 与根级 spread（单 spread 根直接透传）
+    let k1: Vec<W> = ui`<text>a</text><text>b</text>`
+    let d = ui`<column><text>h</text>...${k1}</column>`
+    println(d[0].kind + ":" + d[0].kids[0].kind + ":" + d[0].kids[2].kind)
+    let k2: Vec<W> = ui`<text>a</text><text>b</text>`
+    let e: Vec<W> = ui`...{k2}`
+    println(to_string(e.len()))
+    let k3: Vec<W> = ui`<text>a</text><text>b</text>`
+    let f = ui`...${k3}<text>z</text>`
+    println(to_string(f.len()) + ":" + f[2].kind)
+}
+"#;
+    assert_eq!(
+        run_ok("typed-forms", src),
+        "x-hi:4:true\ntrue\nbase:9:false:0.5\nc:3:h:b\n2\n3:z\n"
+    );
+}
+
+#[test]
+fn ui_dsl_mut_str_binding() {
+    let src = r#"struct W { n: i64, kids: Vec<W> }
+fn edit(label~: &mut str, children~: Vec<W> = Vec::new()): W {
+    W { n: label.len() as i64, kids: children }
+}
+fn main() {
+    let mut s = "abcd"
+    let a = ui`<edit label={s}/>`
+    println(to_string(a[0].n))
+}
+"#;
+    assert_eq!(run_ok("mut-str", src), "4\n");
+}
+
+#[test]
+fn ui_dsl_typed_forms_errors() {
+    // 无值属性只能用于 bool / Option<bool>
+    let stderr = check_error(
+        "bare-int",
+        "struct P { gap: i64 }\nfn main() {\n    let a = ui`<P gap/>`\n}\n",
+        "LX0365",
+    );
+    assert!(stderr.contains("无值属性"), "stderr:\n{stderr}");
+    // 属性 spread 只能出现一次
+    check_error(
+        "spread-twice",
+        "struct P { t: str }\nfn main() {\n    let a = P { t: \"a\" }\n    let b = ui`<P t=\"b\" ...${a} ...${a}/>`\n}\n",
+        "LX0365",
+    );
+    // 只有 struct 字面量目标支持属性 spread
+    check_error(
+        "spread-fn",
+        "fn f(gap~: i64 = 1): i64 { gap }\nfn main() {\n    let a = ui`<f ...${1}/>`\n}\n",
+        "LX0365",
+    );
+    // spread 语法错误 / 空插值 / `{}` 空插值 → LX0362
+    check_error(
+        "spread-syntax",
+        "struct P { t: str }\nfn main() {\n    let a = P { t: \"a\" }\n    let b = ui`<P ...a/>`\n}\n",
+        "LX0362",
+    );
+    check_error(
+        "empty-brace",
+        "fn main() {\n    let a = ui`<p label=\"{}\"/>`\n}\n",
+        "LX0362",
+    );
+    check_error(
+        "empty-brace-unquoted",
+        "fn main() {\n    let a = ui`<p label={}/>`\n}\n",
+        "LX0362",
+    );
+    // 单冒号仍按命名空间报 LX0364；非法模块路径报 LX0362
+    check_error(
+        "single-colon",
+        "fn main() {\n    let a = ui`<a:b/>`\n}\n",
+        "LX0364",
+    );
+    check_error(
+        "bad-path",
+        "fn main() {\n    let a = ui`<a::/>`\n}\n",
+        "LX0362",
+    );
+    // 多个纯 spread 根且没有标签/文本锚定元素类型 → LX0365
+    check_error(
+        "multi-spread-root",
+        "fn text(c~: str = \"\"): str { c }\nfn main() {\n    let xs = ui`<text>a</text>`\n    let y = ui`...${xs}...${xs}`\n}\n",
+        "LX0365",
+    );
+}
+
+#[test]
+fn ui_dsl_tag_module_paths_and_dep_package() {
+    // 模块路径标签（`mod::fn` / `@` 包根）与 `use` 别名
+    let src = r#"struct W { tag: str }
+mod kit {
+    use super::W
+    pub fn row(label~: str = ""): W { W { tag: "row:" + label } }
+    pub fn in_mod(): str {
+        let a = ui`<@root_fn tag="a"/>`
+        a[0].tag
+    }
+    pub mod deep {
+        use super::super::W
+        pub fn col(): W { W { tag: "col" } }
+    }
+}
+use kit::row as r
+fn root_fn(tag~: str = ""): W { W { tag: "root:" + tag } }
+fn main() {
+    println(ui`<kit::row label="k"/>`[0].tag)
+    println(ui`<@kit::row label="g"/>`[0].tag)
+    println(ui`<kit::deep::col/>`[0].tag)
+    println(ui`<@kit::deep::col/>`[0].tag)
+    println(ui`<r label="u"/>`[0].tag)
+    println(kit::in_mod())
+}
+"#;
+    assert_eq!(
+        run_ok("module-paths", src),
+        "row:k\nrow:g\ncol\ncol\nrow:u\nroot:a\n"
+    );
+
+    // 依赖包：入口可以用 `kit::row` / `@kit::row`，依赖包内 `@row` 指自己的包根
+    let dir = std::env::temp_dir().join(format!("lx-ui-dsl-{}-dep", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("app")).unwrap();
+    std::fs::create_dir_all(dir.join("kit")).unwrap();
+    std::fs::write(
+        dir.join("app/lx.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[deps]\nkit = { path = \"../kit\", version = \"^0.1\" }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("kit/lx.toml"),
+        "[package]\nname = \"kit\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("kit/lib.lx"),
+        "pub struct Card { tag: str }\npub fn row(label~: str = \"\"): Card { Card { tag: \"row:\" + label } }\npub fn inner(): str {\n    let a = ui`<@row label=\"in\"/>`\n    a[0].tag\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("app/main.lx"),
+        "fn main() {\n    println(ui`<kit::row label=\"a\"/>`[0].tag)\n    println(ui`<@kit::row label=\"b\"/>`[0].tag)\n    println(ui`<kit::Card tag=\"c\"/>`[0].tag)\n    println(kit::inner())\n}\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(dir.join("app/main.lx"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(out.status.code(), Some(0), "stderr:\n{stderr}");
+    assert_eq!(stdout, "row:a\nrow:b\nc\nrow:in\n");
+}
+
+#[test]
+fn xml_stays_strict_about_ui_typed_forms() {
+    // 内建 `xml` 仍是严格 XML 子集：无值属性、无引号 `{expr}`、spread 都报 LX0362
+    check_error(
+        "xml-bare",
+        "fn main() {\n    let a = xml`<p label/>`\n}\n",
+        "LX0362",
+    );
+    check_error(
+        "xml-unquoted-brace",
+        "fn main() {\n    let a = xml`<p label={1}/>`\n}\n",
+        "LX0362",
+    );
+    check_error(
+        "xml-spread",
+        "fn main() {\n    let xs = Vec::new()\n    let a = xml`<p ...${xs}/>`\n}\n",
+        "LX0362",
+    );
 }

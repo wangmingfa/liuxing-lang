@@ -12,7 +12,7 @@
 use crate::diagnostics::{Diag, Span};
 use crate::lexer::{Tok, Token, lex, lex_at};
 use crate::module::{FsResolver, Resolver};
-use crate::parser::{parse_program, parse_program_with_scopes};
+use crate::parser::{parse_program, parse_program_with_scopes_and_prefixes};
 
 // ---------------------------------------------------------------------------
 // 极简 JSON（够协议用：null / bool / 数字(原样保留) / 字符串 / 数组 / 对象）
@@ -1004,7 +1004,8 @@ fn expanded_analysis(
     let scopes = crate::dslcfg::DslScopes::load(resolver, &sm.file_paths());
     let mut all = Vec::new();
     let toks = lex(&expanded, &mut all);
-    let mut prog = parse_program_with_scopes(&toks, &mut all, &scopes, &sm);
+    let mut prog =
+        parse_program_with_scopes_and_prefixes(&toks, &mut all, &scopes, &sm, man.prefixes.clone());
     prog.pkg_deps = man.root_aliases();
     prog.pkg_prefixes = man.prefixes.clone();
     // 编辑 core/<name>.lx 时按标准库口径检查，与 `lx check` 对齐（main.rs 里

@@ -50,7 +50,8 @@ pub fn expand_with_scopes(
 }
 
 fn expand_impl(prog: Program, diags: &mut Vec<Diag>, cfg: CfgLookup<'_>) -> Program {
-    let syms = collect_symbols(&prog.items);
+    let mut syms = collect_symbols(&prog.items);
+    syms.pkg_prefixes = prog.pkg_prefixes.clone();
     let mut prog = prog;
     let mut cx = Ctx {
         diags,
@@ -214,6 +215,7 @@ fn expand_one(e: Expr, cx: &mut Ctx) -> Expr {
                 i: 0,
                 cx_next: &mut cx.next,
                 prefix: "xml".to_string(),
+                typed: false,
             };
             match p.parse_doc() {
                 Ok(root) => p.expand_element(root, span),
@@ -255,6 +257,10 @@ enum Seg {
 struct ParsedAttr {
     name: String,
     value: Vec<Seg>,
+    /// 无值属性（`<toggle disabled/>`）：仅 `ui`/配置 XML 允许，展开期按 `bool` 绑成 `true`
+    bare: bool,
+    /// 属性 spread（`...${expr}` / `...{expr}`）：仅 struct 字面量目标支持
+    spread: Option<Expr>,
     /// 属性名在宿主源码里的区间（`ui` 映射诊断定位用）
     span: Span,
 }
@@ -262,6 +268,8 @@ struct ParsedAttr {
 enum Child {
     Element(Element),
     Text(Vec<Seg>),
+    /// 子节点 spread（`...${expr}` / `...{expr}`）：`children: Vec<T>` 里按序列展开
+    Spread(Expr),
 }
 
 struct Element {
@@ -281,10 +289,69 @@ struct XmlParser<'a, 'd> {
     cx_next: &'d mut usize,
     /// 当前字面量的前缀名（`xml` / `ui` / 配置自定义前缀），只用于诊断文案
     prefix: String,
+    /// `ui`/配置 XML 支持扩展形态（无值布尔属性、`{expr}`、spread、`::`/`@` 标签路径）；
+    /// 内建 `xml` 保持严格 XML 子集
+    typed: bool,
 }
 
 fn is_xml_ws(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\r')
+}
+
+fn has_single_colon(s: &str) -> bool {
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b':' {
+            if i + 1 < b.len() && b[i + 1] == b':' {
+                i += 2;
+            } else if i > 0 && b[i - 1] == b':' {
+                i += 1;
+            } else {
+                return true;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
+/// `ui`/配置 XML 标签名允许 `::` 模块路径与 `@` 包根前缀（如 `ui_kit::row` / `@row`）。
+fn validate_typed_tag(name: &str) -> Result<(), String> {
+    let parts: Vec<&str> = name.split("::").collect();
+    let bad =
+        || format!("标签名 `{name}` 不合法（模块路径用 `::`，路径段只允许字母、数字、`_`、`-`）");
+    if parts.iter().any(|p| p.is_empty()) {
+        return Err(bad());
+    }
+    for (i, p) in parts.iter().enumerate() {
+        let body = if i == 0 {
+            match p.strip_prefix('@') {
+                Some(rest) => rest,
+                None => *p,
+            }
+        } else {
+            *p
+        };
+        if body.is_empty() {
+            if i == 0 && *p == "@" && parts.len() > 1 {
+                continue;
+            }
+            return Err(bad());
+        }
+        let first = body.chars().next().unwrap();
+        if !(first.is_alphabetic() || first == '_') {
+            return Err(bad());
+        }
+        if !body
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
+        {
+            return Err(bad());
+        }
+    }
+    Ok(())
 }
 
 fn push_text(segs: &mut Vec<Seg>, buf: &mut String) {
@@ -334,7 +401,7 @@ impl<'a, 'd> XmlParser<'a, 'd> {
         let mut first = true;
         while let Some(c) = self.raw[end..].chars().next() {
             let ok = if first {
-                c.is_alphabetic() || c == '_'
+                c.is_alphabetic() || c == '_' || (self.typed && c == '@')
             } else {
                 c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ':')
             };
@@ -396,16 +463,22 @@ impl<'a, 'd> XmlParser<'a, 'd> {
         Some((ch, semi + 1))
     }
 
-    fn parse_interp(&mut self) -> Result<Expr, ()> {
-        let start = self.i; // at '$'
-        let expr_start = self.i + 2;
+    fn parse_interp_at(
+        &mut self,
+        start: usize,
+        expr_start: usize,
+        label: &str,
+    ) -> Result<Expr, ()> {
         let Some(end) = template_expr_end(self.raw, expr_start) else {
-            return self.err("LX0362", "插值 `${` 没有闭合", start, self.raw.len());
+            let msg = format!("插值 `{label}` 没有闭合");
+            return self.err("LX0362", msg, start, self.raw.len());
         };
         let fragment = &self.raw[expr_start..end];
         let trimmed = fragment.trim();
         if trimmed.is_empty() {
-            return self.err("LX0362", "插值 `${}` 不能为空", start, end + 1);
+            let shown = format!("{label}}}");
+            let msg = format!("插值 `{shown}` 不能为空");
+            return self.err("LX0362", msg, start, end + 1);
         }
         let lead = fragment.len() - fragment.trim_start().len();
         let abs = self.base + expr_start + lead;
@@ -416,6 +489,17 @@ impl<'a, 'd> XmlParser<'a, 'd> {
         };
         self.i = end + 1;
         Ok(expr)
+    }
+
+    fn parse_interp(&mut self) -> Result<Expr, ()> {
+        let start = self.i; // at '$'
+        self.parse_interp_at(start, start + 2, "${")
+    }
+
+    /// `ui`/配置 XML 的 `{expr}` 形态（当前位置在 `{`）
+    fn parse_brace_expr(&mut self) -> Result<Expr, ()> {
+        let start = self.i;
+        self.parse_interp_at(start, start + 1, "{")
     }
 
     fn parse_attr_value(
@@ -435,6 +519,12 @@ impl<'a, 'd> XmlParser<'a, 'd> {
             if c == '$' && self.starts("${") {
                 push_text(&mut segs, &mut buf);
                 let e = self.parse_interp()?;
+                segs.push(Seg::Expr(e));
+                continue;
+            }
+            if self.typed && c == '{' {
+                push_text(&mut segs, &mut buf);
+                let e = self.parse_brace_expr()?;
                 segs.push(Seg::Expr(e));
                 continue;
             }
@@ -471,6 +561,12 @@ impl<'a, 'd> XmlParser<'a, 'd> {
                 segs.push(Seg::Expr(e));
                 continue;
             }
+            if self.typed && c == '{' {
+                push_text(&mut segs, &mut buf);
+                let e = self.parse_brace_expr()?;
+                segs.push(Seg::Expr(e));
+                continue;
+            }
             if c == '\\' && self.starts("\\`") {
                 buf.push('`');
                 self.i += 2;
@@ -497,7 +593,7 @@ impl<'a, 'd> XmlParser<'a, 'd> {
             .into_iter()
             .filter_map(|c| match c {
                 Child::Element(e) => Some(e),
-                Child::Text(_) => None,
+                Child::Text(_) | Child::Spread(_) => None,
             })
             .collect();
         match elems.len() {
@@ -577,6 +673,16 @@ impl<'a, 'd> XmlParser<'a, 'd> {
                     (a + 2).min(self.raw.len()),
                 );
             }
+            if allow_text && self.typed && (self.starts("...${") || self.starts("...{")) {
+                self.i += 3;
+                let e = if self.starts("${") {
+                    self.parse_interp()?
+                } else {
+                    self.parse_brace_expr()?
+                };
+                out.push(Child::Spread(e));
+                continue;
+            }
             if self.peek() == Some('<') {
                 let el = self.parse_element(false)?;
                 if allow_text {
@@ -628,7 +734,15 @@ impl<'a, 'd> XmlParser<'a, 'd> {
                 (open_start + 1).min(self.raw.len()),
             );
         }
-        if name.contains(':') {
+        if self.typed {
+            if has_single_colon(&name) {
+                let msg = format!("不支持命名空间标签 `{name}`");
+                return self.err("LX0364", msg, open_start, self.i);
+            }
+            if let Err(reason) = validate_typed_tag(&name) {
+                return self.err("LX0362", reason, open_start, self.i);
+            }
+        } else if name.contains(':') {
             let msg = format!("不支持命名空间标签 `{name}`");
             return self.err("LX0364", msg, open_start, self.i);
         }
@@ -654,9 +768,43 @@ impl<'a, 'd> XmlParser<'a, 'd> {
                 }
                 _ => {}
             }
+            if self.typed && self.starts("...") && !self.starts("....") {
+                let spread_start = self.i;
+                self.i += 3;
+                self.skip_ws();
+                let expr = if self.starts("${") {
+                    self.parse_interp()?
+                } else if self.peek() == Some('{') {
+                    self.parse_brace_expr()?
+                } else {
+                    return self.err(
+                        "LX0362",
+                        "属性 spread 必须写成 `...${expr}` 或 `...{expr}`",
+                        spread_start,
+                        (spread_start + 3).min(self.raw.len()),
+                    );
+                };
+                attrs.push(ParsedAttr {
+                    name: String::new(),
+                    value: Vec::new(),
+                    bare: false,
+                    spread: Some(expr),
+                    span: self.span(spread_start, self.i),
+                });
+                continue;
+            }
             let attr_start = self.i;
             let aname = self.scan_name();
             if aname.is_empty() {
+                let msg = format!("标签 `<{name}>` 的属性名不合法");
+                return self.err(
+                    "LX0362",
+                    msg,
+                    attr_start,
+                    (attr_start + 1).min(self.raw.len()),
+                );
+            }
+            if aname.starts_with('@') {
                 let msg = format!("标签 `<{name}>` 的属性名不合法");
                 return self.err(
                     "LX0362",
@@ -672,13 +820,46 @@ impl<'a, 'd> XmlParser<'a, 'd> {
                 let msg = format!("不支持命名空间属性 `{aname}`");
                 return self.err("LX0364", msg, attr_start, self.i);
             }
+            let name_end = self.i;
             self.skip_ws();
             if self.peek() != Some('=') {
+                if self.typed {
+                    attrs.push(ParsedAttr {
+                        name: aname,
+                        value: Vec::new(),
+                        bare: true,
+                        spread: None,
+                        span: self.span(attr_start, name_end),
+                    });
+                    continue;
+                }
                 let msg = format!("属性 `{aname}` 缺少 `=`");
                 return self.err("LX0362", msg, attr_start, self.i);
             }
             self.i += 1;
             self.skip_ws();
+            if self.typed && self.peek() == Some('{') {
+                let e = self.parse_brace_expr()?;
+                attrs.push(ParsedAttr {
+                    name: aname,
+                    value: vec![Seg::Expr(e)],
+                    bare: false,
+                    spread: None,
+                    span: self.span(attr_start, self.i),
+                });
+                continue;
+            }
+            if self.typed && self.starts("${") {
+                let e = self.parse_interp()?;
+                attrs.push(ParsedAttr {
+                    name: aname,
+                    value: vec![Seg::Expr(e)],
+                    bare: false,
+                    spread: None,
+                    span: self.span(attr_start, self.i),
+                });
+                continue;
+            }
             let quote = match self.peek() {
                 Some(q @ ('"' | '\'')) => q,
                 _ => {
@@ -698,6 +879,8 @@ impl<'a, 'd> XmlParser<'a, 'd> {
             attrs.push(ParsedAttr {
                 name: aname,
                 value,
+                bare: false,
+                spread: None,
                 span: self.span(attr_start, self.i),
             });
         }
@@ -751,6 +934,21 @@ impl<'a, 'd> XmlParser<'a, 'd> {
                         .map(|p| self.i + p + 2)
                         .unwrap_or(self.raw.len());
                     return self.err("LX0364", "DSL 字面量不支持处理指令（`<?...?>`）", a, b);
+                }
+                if self.typed {
+                    let save = self.i;
+                    self.skip_ws();
+                    if self.starts("...${") || self.starts("...{") {
+                        self.i += 3;
+                        let e = if self.starts("${") {
+                            self.parse_interp()?
+                        } else {
+                            self.parse_brace_expr()?
+                        };
+                        children.push(Child::Spread(e));
+                        continue;
+                    }
+                    self.i = save;
                 }
                 if self.peek() == Some('<') {
                     let child = self.parse_element(preserve)?;
@@ -828,6 +1026,7 @@ impl<'a, 'd> XmlParser<'a, 'd> {
                         ));
                     }
                     Child::Text(segs) => items.push(text_item_expr(segs, span)),
+                    Child::Spread(_) => {}
                 }
             }
             vec_block(
@@ -988,7 +1187,21 @@ fn concat_parts(parts: Vec<Expr>, span: Span) -> Expr {
     acc
 }
 
+enum VecItem {
+    Value(Expr),
+    /// `...${expr}` 子/根 spread：`for v in expr { tmp.push(v) }`
+    Spread {
+        expr: Expr,
+        var: String,
+    },
+}
+
 fn vec_block(elem_ty: Type, items: Vec<Expr>, tmp: &str, span: Span) -> Expr {
+    let items = items.into_iter().map(VecItem::Value).collect();
+    vec_block_items(elem_ty, items, tmp, span)
+}
+
+fn vec_block_items(elem_ty: Type, items: Vec<VecItem>, tmp: &str, span: Span) -> Expr {
     // 合成节点的 span 不能与所在调用共用 `span.start`：sema 的命名实参归一表按
     // 调用点 `span.start` 索引，若内层 `Vec::new()` 与外部调用同起点，lower 会把
     // 外层的归一实参错套到 `Vec::new` 上。
@@ -1003,7 +1216,7 @@ fn vec_block(elem_ty: Type, items: Vec<Expr>, tmp: &str, span: Span) -> Expr {
         },
         span,
     });
-    for it in items {
+    let push_stmt = |arg: Expr| -> Stmt {
         let push = Expr::new(
             ExprKind::Call {
                 callee: Box::new(Expr::new(
@@ -1013,18 +1226,38 @@ fn vec_block(elem_ty: Type, items: Vec<Expr>, tmp: &str, span: Span) -> Expr {
                     },
                     inner,
                 )),
-                args: vec![it],
+                args: vec![arg],
                 labels: vec![None],
             },
             inner,
         );
-        stmts.push(Stmt {
+        Stmt {
             kind: StmtKind::Expr {
                 expr: push,
                 semi: true,
             },
             span,
-        });
+        }
+    };
+    for it in items {
+        match it {
+            VecItem::Value(it) => stmts.push(push_stmt(it)),
+            VecItem::Spread { expr, var } => {
+                let arg = path_expr(&[&var], inner);
+                let body = Block {
+                    stmts: vec![push_stmt(arg)],
+                };
+                stmts.push(Stmt {
+                    kind: StmtKind::For {
+                        pat: Pat::Binding(var, inner),
+                        index_pat: None,
+                        iter: expr,
+                        body,
+                    },
+                    span,
+                });
+            }
+        }
     }
     stmts.push(Stmt {
         kind: StmtKind::Expr {
@@ -1079,6 +1312,8 @@ struct Symbols {
     uses: HashMap<String, Vec<(String, Vec<String>)>>,
     /// 类型别名规范键（子标签返回类型检查时遇到别名跳过，交 sema 兜底）
     aliases: std::collections::HashSet<String>,
+    /// 依赖包前缀（与 sema 的 `pkg_prefixes` 同口径，用于 `@`/包根解析）
+    pkg_prefixes: Vec<String>,
 }
 
 fn key_join(mod_path: &[String], name: &str) -> String {
@@ -1207,7 +1442,18 @@ fn collect_symbols(items: &[Item]) -> Symbols {
     syms
 }
 
-/// 与 sema 的 `path_keys` 同口径（DSL 展开期没有 `pkg_prefixes`，`@` 指根）。
+fn pkg_root_len(syms: &Symbols, mod_path: &[String]) -> usize {
+    let mut best = 0;
+    for p in &syms.pkg_prefixes {
+        let n = p.split("::").count();
+        if n > best && n <= mod_path.len() && p.split("::").zip(mod_path).all(|(a, b)| a == b) {
+            best = n;
+        }
+    }
+    best
+}
+
+/// 与 sema 的 `path_keys` 同口径：`@` 指当前包的根（依赖包按 `pkg_prefixes` 包边界截断）。
 fn path_candidates(
     syms: &Symbols,
     mod_path: &[String],
@@ -1217,8 +1463,13 @@ fn path_candidates(
     let Some(head) = path.first() else {
         return Vec::new();
     };
+    let floor = pkg_root_len(syms, mod_path);
     match head.as_str() {
-        "@" => vec![path[1..].join("::")],
+        "@" => {
+            let mut v = mod_path[..floor].to_vec();
+            v.extend_from_slice(&path[1..]);
+            vec![v.join("::")]
+        }
         "self" => {
             let mut v = mod_path.to_vec();
             v.extend_from_slice(&path[1..]);
@@ -1228,17 +1479,22 @@ fn path_candidates(
             let n = path.iter().take_while(|s| s.as_str() == "super").count();
             let mut base = mod_path.to_vec();
             for _ in 0..n {
-                base.pop();
+                if base.len() > floor {
+                    base.pop();
+                }
             }
             base.extend_from_slice(&path[n..]);
             vec![base.join("::")]
         }
         _ => {
             let mut out = Vec::new();
-            for i in (0..=mod_path.len()).rev() {
+            for i in (floor..=mod_path.len()).rev() {
                 let mut v = mod_path[..i].to_vec();
                 v.extend_from_slice(path);
                 out.push(v.join("::"));
+            }
+            if floor > 0 && matches!(head.as_str(), "core" | "Result" | "Option") {
+                out.push(path.join("::"));
             }
             if path.len() == 1 {
                 out.extend(use_candidates(syms, mod_path, head, depth + 1));
@@ -1252,7 +1508,8 @@ fn use_candidates(syms: &Symbols, mod_path: &[String], name: &str, depth: usize)
     if depth > 8 {
         return Vec::new();
     }
-    for i in (0..=mod_path.len()).rev() {
+    let floor = pkg_root_len(syms, mod_path);
+    for i in (floor..=mod_path.len()).rev() {
         let mk = mod_path[..i].join("::");
         if let Some(list) = syms.uses.get(&mk) {
             for (bind, raw) in list {
@@ -1587,6 +1844,81 @@ fn const_for_ty(cx: &mut UiCtx, ty: &Type, owner_mod: &[String], span: Span) -> 
     }
 }
 
+fn is_bool_ty(t: &Type) -> bool {
+    matches!(t, Type::Path { path, args } if args.is_empty() && path.len() == 1 && path[0] == "bool")
+}
+
+/// `&mut str` 属性的纯文本绑定目标：`value="self.name"` → `&mut self.name`。
+fn binding_place_expr(segs: &[Seg], span: Span) -> Option<Expr> {
+    if segs.len() != 1 {
+        return None;
+    }
+    let Seg::Text(t) = &segs[0] else {
+        return None;
+    };
+    let t = t.trim();
+    if t.is_empty() {
+        return None;
+    }
+    let valid_ident = |s: &str| {
+        let mut chars = s.chars();
+        matches!(chars.next(), Some(c) if c.is_alphabetic() || c == '_')
+            && s.chars().all(|c| c.is_alphanumeric() || c == '_')
+    };
+    let mut parts = t.split('.');
+    let first = parts.next()?;
+    if !valid_ident(first) {
+        return None;
+    }
+    let mut e = path_expr(&[first], span);
+    for seg in parts {
+        if !valid_ident(seg) {
+            return None;
+        }
+        e = Expr::new(
+            ExprKind::Field {
+                base: Box::new(e),
+                name: seg.to_string(),
+            },
+            span,
+        );
+    }
+    Some(e)
+}
+
+/// 无值属性（`<toggle disabled/>`）按形参/字段类型绑定成 `true`（`Option<bool>` 包 `Some`）。
+fn convert_bare_bool(cx: &mut UiCtx, ty: &Option<Type>, attr: &str, span: Span) -> Expr {
+    let Some(ty) = ty else {
+        cx.err(
+            span,
+            format!("无值属性 `{attr}` 需要 `bool` 声明类型，但目标形参/字段缺少类型标注"),
+        );
+        return unit_expr(span);
+    };
+    let (inner, wrap_opt) = match option_inner(ty) {
+        Some(inner) => (inner, true),
+        None => (ty, false),
+    };
+    if is_bool_ty(inner) {
+        let e = Expr::new(ExprKind::Bool(true), span);
+        if wrap_opt {
+            let ispan = Span::new(span.end, span.end);
+            variant_call(&["Option", "Some"], vec![e], ispan)
+        } else {
+            e
+        }
+    } else {
+        cx.err(
+            span,
+            format!(
+                "无值属性 `{attr}` 只能用于 `bool`（或 `Option<bool>`）类型的形参/字段，实际是 `{}`",
+                ty.render()
+            ),
+        );
+        unit_expr(span)
+    }
+}
+
 /// 属性值 / 文本子节点按声明类型生成表达式（§5.4 第二步）。
 fn convert_value(
     cx: &mut UiCtx,
@@ -1606,7 +1938,11 @@ fn convert_value(
     }
     match ty {
         Type::Ref { mutable, inner } if is_str_ty(inner) => {
-            let base = segs_str_expr(segs, span);
+            let base = if *mutable {
+                binding_place_expr(segs, span).unwrap_or_else(|| segs_str_expr(segs, span))
+            } else {
+                segs_str_expr(segs, span)
+            };
             let op = if *mutable { UnOp::RefMut } else { UnOp::Ref };
             Expr::new(
                 ExprKind::Unary {
@@ -1836,16 +2172,37 @@ enum UiTarget {
     Error,
 }
 
+/// 标签名 → 路径段（`@ui_kit::row` → `["@", "ui_kit", "row"]`，与 lx 路径口径一致）。
+fn tag_segments(tag: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for (i, part) in tag.split("::").enumerate() {
+        if i == 0 {
+            if let Some(rest) = part.strip_prefix('@') {
+                out.push("@".to_string());
+                if !rest.is_empty() {
+                    out.push(rest.to_string());
+                }
+            } else {
+                out.push(part.to_string());
+            }
+        } else {
+            out.push(part.to_string());
+        }
+    }
+    out
+}
+
 impl UiCtx<'_> {
     fn resolve_tag(&mut self, tag: &str, span: Span) -> UiTarget {
-        if tag
+        let segs = tag_segments(tag);
+        let last = segs.last().cloned().unwrap_or_default();
+        if last
             .chars()
             .next()
             .map(|c| c.is_uppercase())
             .unwrap_or(false)
         {
-            let path = vec![tag.to_string()];
-            let Some(key) = resolve_type_key(self.syms, self.cur_mod, &path, 0) else {
+            let Some(key) = resolve_type_key(self.syms, self.cur_mod, &segs, 0) else {
                 self.err(
                     span,
                     format!("找不到类型 `{tag}`（`ui` 标签首字母大写时映射到同名类型的构造）"),
@@ -1870,13 +2227,17 @@ impl UiCtx<'_> {
             );
             UiTarget::Error
         } else {
-            let name = to_snake(&tag.replace('-', "_"));
-            if let Some((key, meta)) = resolve_fn_key(self.syms, self.cur_mod, &name) {
+            let mut fn_segs = segs;
+            if let Some(last) = fn_segs.last_mut() {
+                *last = to_snake(&last.replace('-', "_"));
+            }
+            if let Some((key, meta)) = resolve_fn_path(self.syms, self.cur_mod, &fn_segs) {
                 UiTarget::Fn {
                     path: rel_path(self.cur_mod, &key),
                     meta,
                 }
             } else {
+                let name = fn_segs.join("::");
                 self.err(
                     span,
                     format!("找不到函数 `{name}`（`ui` 标签 `{tag}` 映射到自由函数）"),
@@ -2192,7 +2553,16 @@ fn expand_ui_target(
                 .collect();
             let mut used = vec![false; fields.len()];
             let mut values: Vec<Option<Expr>> = vec![None; fields.len()];
+            let mut spread: Option<(Expr, Span)> = None;
             for a in attrs {
+                if let Some(expr) = a.spread {
+                    if spread.is_some() {
+                        cx.err(a.span, "属性 spread（`...`）只能出现一次");
+                    } else {
+                        spread = Some((expr, a.span));
+                    }
+                    continue;
+                }
                 if !check_attr_whitelist(cx, attr_whitelist, &tag_name, &a.name, a.span) {
                     continue;
                 }
@@ -2209,6 +2579,10 @@ fn expand_ui_target(
                     .ty
                     .clone()
                     .map(|t| rel_ty(cx, &t, &meta.owner_mod));
+                if a.bare {
+                    values[idx] = Some(convert_bare_bool(cx, &fty, &a.name, a.span));
+                    continue;
+                }
                 values[idx] = Some(convert_value(
                     cx,
                     &a.value,
@@ -2218,11 +2592,13 @@ fn expand_ui_target(
                     &a.name,
                 ));
             }
+            let has_rest = spread.is_some();
             let mut inits: Vec<FieldInit> = Vec::with_capacity(fields.len());
             for (i, p) in fields.iter().enumerate() {
                 let fty = p.ty.clone().map(|t| rel_ty(cx, &t, &meta.owner_mod));
                 let v = match values[i].take() {
                     Some(v) => v,
+                    None if has_rest => continue,
                     None => match fty
                         .as_ref()
                         .and_then(|t| const_for_ty(cx, t, &meta.owner_mod, tag_span))
@@ -2256,7 +2632,7 @@ fn expand_ui_target(
                 ExprKind::StructLit {
                     path: rel_path(cx.cur_mod, &ty_key),
                     fields: inits,
-                    rest: None,
+                    rest: spread.map(|(e, _)| Box::new(e)),
                 },
                 tag_span,
             )
@@ -2309,8 +2685,17 @@ fn expand_ui_call(
                 params.iter().position(|p| p.name == "children");
             let content_param: Option<usize> = params.iter().position(|p| p.name == "content");
             let mut content_expr: Option<Expr> = None;
+            let mut spread: Option<(Expr, Span)> = None;
 
             for a in attrs {
+                if let Some(expr) = a.spread {
+                    if spread.is_some() {
+                        cx.err(a.span, "属性 spread（`...`）只能出现一次");
+                    } else {
+                        spread = Some((expr, a.span));
+                    }
+                    continue;
+                }
                 if !check_attr_whitelist(cx, attr_whitelist, parent_tag, &a.name, a.span) {
                     continue;
                 }
@@ -2341,6 +2726,15 @@ fn expand_ui_call(
                     .ty
                     .clone()
                     .map(|t| rel_ty(cx, &t, &meta.owner_mod));
+                if a.bare {
+                    let v = convert_bare_bool(cx, &pty, &a.name, a.span);
+                    if Some(idx) == content_param {
+                        content_expr = Some(v);
+                    } else {
+                        values[idx] = Some(v);
+                    }
+                    continue;
+                }
                 let v = if Some(idx) == content_param {
                     None
                 } else {
@@ -2368,6 +2762,15 @@ fn expand_ui_call(
                     values[idx] = v;
                 }
             }
+            if let Some((_, sp)) = spread {
+                cx.err(
+                    sp,
+                    format!(
+                        "目标 `{}` 不支持属性 spread（只有 struct 字面量目标支持 `...${{base}}`）",
+                        path_simple(&path)
+                    ),
+                );
+            }
 
             // 子节点期望类型：`children: Vec<T>` 的元素类型 `T`
             let child_expect: Option<ChildExpect> = children_param.and_then(|cidx| {
@@ -2389,7 +2792,7 @@ fn expand_ui_call(
             });
 
             // 子节点处理
-            let mut child_items: Vec<Expr> = Vec::new();
+            let mut child_items: Vec<VecItem> = Vec::new();
             let mut text_segs: Vec<Vec<Seg>> = Vec::new();
             let mut had_elem_child = false;
             for c in children {
@@ -2400,7 +2803,12 @@ fn expand_ui_call(
                         if let (Some(exp), Some(rt)) = (&child_expect, &cty) {
                             check_child_ret(cx, cspan, &cname, rt, exp);
                         }
-                        child_items.push(expr);
+                        child_items.push(VecItem::Value(expr));
+                    }
+                    Child::Spread(e) => {
+                        had_elem_child = true;
+                        let var = cx.next_temp("i");
+                        child_items.push(VecItem::Spread { expr: e, var });
                     }
                     Child::Text(segs) => {
                         if content_param.is_some() {
@@ -2437,7 +2845,7 @@ fn expand_ui_call(
                             if let (Some(exp), Some(rt)) = (&child_expect, &tty) {
                                 check_child_ret(&mut tcx, txt_span, &text_fn, &rt, exp);
                             }
-                            child_items.push(texpr);
+                            child_items.push(VecItem::Value(texpr));
                         }
                     }
                 }
@@ -2498,7 +2906,7 @@ fn expand_ui_call(
                                 Some(vec_ty) if matches!(&vec_ty, Type::Path { path, args } if path.last().map(|s| s.as_str()) == Some("Vec") && args.len() == 1) =>
                                 {
                                     let tmp = cx.next_temp("c");
-                                    vec_block(vec_ty, child_items, &tmp, tag_span)
+                                    vec_block_items(vec_ty, child_items, &tmp, tag_span)
                                 }
                                 Some(vec_ty) => {
                                     cx.err(
@@ -2592,6 +3000,7 @@ fn expand_ui(raw: &str, base: usize, span: Span, cx: &mut Ctx) -> Expr {
         i: 0,
         cx_next: &mut cx.next,
         prefix: "ui".to_string(),
+        typed: true,
     };
     let roots = match parser.parse_ui_doc() {
         Ok(r) => r,
@@ -2614,12 +3023,20 @@ fn expand_ui(raw: &str, base: usize, span: Span, cx: &mut Ctx) -> Expr {
         prefix: "ui",
         cfg_nodes: None,
     };
-    let mut items: Vec<Expr> = Vec::with_capacity(roots.len());
+    let root_count = roots.len();
+    if root_count == 1 {
+        if let Child::Spread(e) = &roots[0] {
+            return e.clone();
+        }
+    }
+    let mut items: Vec<VecItem> = Vec::with_capacity(root_count);
     let mut elem_ty: Option<Type> = None;
     let elem_expect: Option<ChildExpect> = None;
+    let mut had_non_spread = false;
     for root in roots {
         match root {
             Child::Element(el) => {
+                had_non_spread = true;
                 let (expr, ty, name, tag_span) = expand_ui_element_full(&mut ucx, el, span);
                 if let (Some(exp), Some(rt)) = (&elem_expect, &ty) {
                     check_child_ret(&mut ucx, tag_span, &name, rt, exp);
@@ -2627,9 +3044,14 @@ fn expand_ui(raw: &str, base: usize, span: Span, cx: &mut Ctx) -> Expr {
                 if elem_ty.is_none() {
                     elem_ty = ty;
                 }
-                items.push(expr);
+                items.push(VecItem::Value(expr));
+            }
+            Child::Spread(e) => {
+                let var = ucx.next_temp("i");
+                items.push(VecItem::Spread { expr: e, var });
             }
             Child::Text(segs) => {
+                had_non_spread = true;
                 if elem_ty.is_none() {
                     if let Some((key, meta)) = resolve_fn_key(ucx.syms, ucx.cur_mod, "text") {
                         let _ = key;
@@ -2637,11 +3059,17 @@ fn expand_ui(raw: &str, base: usize, span: Span, cx: &mut Ctx) -> Expr {
                     }
                 }
                 let expr = expand_ui_text(&mut ucx, segs, span);
-                items.push(expr);
+                items.push(VecItem::Value(expr));
             }
         }
     }
     let Some(ty) = elem_ty else {
+        if !had_non_spread && root_count > 1 {
+            ucx.err(
+                span,
+                "`ui` 片段里有多个 spread 根节点时，至少还要有一个标签或文本根节点来确定 `Vec<T>` 的元素类型",
+            );
+        }
         return unit_expr(span);
     };
     let vec_ty = Type::Path {
@@ -2649,7 +3077,7 @@ fn expand_ui(raw: &str, base: usize, span: Span, cx: &mut Ctx) -> Expr {
         args: vec![ty],
     };
     let tmp = ucx.next_temp("v");
-    vec_block(vec_ty, items, &tmp, span)
+    vec_block_items(vec_ty, items, &tmp, span)
 }
 
 // ---------------------------------------------------------------------------
@@ -2700,6 +3128,7 @@ fn expand_cfg_xml(
         i: 0,
         cx_next: &mut cx.next,
         prefix: entry.prefix.clone(),
+        typed: false,
     };
     match entry.roots {
         Roots::Single => {
@@ -2750,29 +3179,51 @@ fn expand_cfg_xml(
                 prefix: &entry.prefix,
                 cfg_nodes: Some(&entry.nodes),
             };
-            let mut items: Vec<Expr> = Vec::with_capacity(roots.len());
+            let root_count = roots.len();
+            if root_count == 1 {
+                if let Child::Spread(e) = &roots[0] {
+                    return e.clone();
+                }
+            }
+            let mut items: Vec<VecItem> = Vec::with_capacity(root_count);
             let mut elem_ty: Option<Type> = None;
+            let mut had_non_spread = false;
             for root in roots {
                 match root {
                     Child::Element(el) => {
+                        had_non_spread = true;
                         let (expr, ty, _, _) = expand_ui_element_full(&mut ucx, el, span);
                         if elem_ty.is_none() {
                             elem_ty = ty;
                         }
-                        items.push(expr);
+                        items.push(VecItem::Value(expr));
+                    }
+                    Child::Spread(e) => {
+                        let var = ucx.next_temp("i");
+                        items.push(VecItem::Spread { expr: e, var });
                     }
                     Child::Text(segs) => {
+                        had_non_spread = true;
                         if elem_ty.is_none() {
                             let spec = entry.text_render.clone();
                             let resolved = resolve_render(&mut ucx, &spec, span);
                             elem_ty = target_ret_ty(&ucx, &resolved);
                         }
                         let expr = expand_ui_text(&mut ucx, segs, span);
-                        items.push(expr);
+                        items.push(VecItem::Value(expr));
                     }
                 }
             }
             let Some(ty) = elem_ty else {
+                if !had_non_spread && root_count > 1 {
+                    ucx.err(
+                        span,
+                        format!(
+                            "`{}` 片段里有多个 spread 根节点时，至少还要有一个标签或文本根节点来确定 `Vec<T>` 的元素类型",
+                            entry.prefix
+                        ),
+                    );
+                }
                 return unit_expr(span);
             };
             let vec_ty = Type::Path {
@@ -2780,7 +3231,7 @@ fn expand_cfg_xml(
                 args: vec![ty],
             };
             let tmp = ucx.next_temp("v");
-            vec_block(vec_ty, items, &tmp, span)
+            vec_block_items(vec_ty, items, &tmp, span)
         }
     }
 }

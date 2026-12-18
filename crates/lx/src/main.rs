@@ -1218,7 +1218,13 @@ fn check_file(
         // 配置错误的计数在下面汇总时单独合并。
     }
     let tokens = lexer::lex(&src, &mut diags);
-    let mut program = parser::parse_program_with_scopes(&tokens, &mut diags, &scopes, &sm);
+    let mut program = parser::parse_program_with_scopes_and_prefixes(
+        &tokens,
+        &mut diags,
+        &scopes,
+        &sm,
+        man.prefixes.clone(),
+    );
     program.pkg_deps = man.root_aliases();
     program.pkg_prefixes = man.prefixes.clone();
     // 语法有错就不再跑语义，避免级联噪声
@@ -1881,7 +1887,13 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
     }
     let mut diags = Vec::new();
     let tokens = lexer::lex(&src, &mut diags);
-    let mut program = parser::parse_program_with_scopes(&tokens, &mut diags, &scopes, &sm);
+    let mut program = parser::parse_program_with_scopes_and_prefixes(
+        &tokens,
+        &mut diags,
+        &scopes,
+        &sm,
+        man.prefixes.clone(),
+    );
     program.pkg_deps = man.root_aliases();
     program.pkg_prefixes = man.prefixes.clone();
     if diagnostics::error_count(&diags) > 0 {
@@ -3484,7 +3496,13 @@ fn prepare_file(
     let entry_dsl = scopes.config_at(path).clone();
     let mut diags = Vec::new();
     let tokens = lexer::lex(&src, &mut diags);
-    let mut program = parser::parse_program_with_scopes(&tokens, &mut diags, &scopes, &sm);
+    let mut program = parser::parse_program_with_scopes_and_prefixes(
+        &tokens,
+        &mut diags,
+        &scopes,
+        &sm,
+        man.prefixes.clone(),
+    );
     program.pkg_deps = man.root_aliases();
     program.pkg_prefixes = man.prefixes.clone();
     if diagnostics::error_count(&diags) > 0 {

@@ -27,6 +27,18 @@ pub fn parse_program_with_scopes(
     scopes: &DslScopes,
     map: &SourceMap,
 ) -> Program {
+    parse_program_with_scopes_and_prefixes(toks, diags, scopes, map, Vec::new())
+}
+
+/// 同 [`parse_program_with_scopes`]，并在 DSL 展开前带上依赖包前缀（`ui` 标签的
+/// `@` 包根/依赖包路径解析要按包边界截断）。
+pub fn parse_program_with_scopes_and_prefixes(
+    toks: &[Token],
+    diags: &mut Vec<Diag>,
+    scopes: &DslScopes,
+    map: &SourceMap,
+    pkg_prefixes: Vec<String>,
+) -> Program {
     let mut p = Parser {
         toks,
         pos: 0,
@@ -35,8 +47,9 @@ pub fn parse_program_with_scopes(
         stop_is_at: None,
         cast_hint: false,
     };
-    let p = crate::ast::lower_struct_methods(p.program());
-    let p = crate::ast::normalize_lifecycle_methods(p);
+    let mut p = crate::ast::lower_struct_methods(p.program());
+    p = crate::ast::normalize_lifecycle_methods(p);
+    p.pkg_prefixes = pkg_prefixes;
     let p = crate::dsl::expand_with_scopes(p, diags, scopes, map);
     crate::derive::expand(p, diags)
 }
