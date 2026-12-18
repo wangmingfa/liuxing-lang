@@ -145,7 +145,7 @@ lx — Liuxing 编译器（流星）
   lx <子命令> [参数...]
 
 子命令：
-  check <文件|目录>... [-j N] [--verbose] [--dump-ast] [--syntax-only] [--verify-output] [--no-cache]
+  check <文件|目录>... [-j N] [--verbose] [--dump-ast] [--syntax-only] [--verify-output] [--no-cache] [--stream]
         只做词法/语法/语义检查，不生成代码。
         文件可以是 .lx，也可以是 .md（抽取其中所有 ```lx 代码块逐块检查）
         给目录时递归查找其中的 .lx / .md / .markdown，跳过以 `.` 开头的隐藏项和符号链接
@@ -159,6 +159,8 @@ lx — Liuxing 编译器（流星）
                          块跑不通（编不过 / 运行非零退出）算失败；要演示 panic
                          就在围栏写 should-panic，那种块反过来要求非零退出
         --no-cache       关闭 .lx 检查结果缓存，本次全部重新检查
+        --stream         边检查边输出：每个文件查完立刻打印它的诊断，不等全部完成
+                         （输出按完成顺序，不再保证与串行逐字节一致；汇总仍在末尾）
   build [<文件.lx|包目录>] [-o <可执行>] [--emit-c] [--c <输出.c>] [--split] [--locked] [--bin <名字>] [--target <os-arch>]
         生成可执行文件，默认放在源文件同目录、与源文件同名（Windows 上补 .exe）
         给目录（含 lx.toml）或什么都不给时按该目录的 [[bin]] 选入口（只有一个直接用，多个要 --bin）
@@ -997,6 +999,7 @@ fn check(args: &[String]) -> u8 {
     let mut syntax_only = false;
     let mut verify = false;
     let mut no_cache = false;
+    let mut stream = false;
     let mut jobs: Option<usize> = None;
     let mut inputs: Vec<&String> = Vec::new();
     let mut i = 0;
@@ -1007,6 +1010,8 @@ fn check(args: &[String]) -> u8 {
             "--syntax-only" => syntax_only = true,
             "--verify-output" | "--verify" => verify = true,
             "--no-cache" => no_cache = true,
+            // 流式诊断：每检查完一个文件就立刻回放它的诊断，不等全部完成
+            "--stream" => stream = true,
             // 并行度：`-j 4` / `-j4` / `--jobs 4` / `--jobs=4`（与 `lx test` 同形）
             "-j" | "--jobs" => {
                 i += 1;
@@ -1096,6 +1101,9 @@ fn check(args: &[String]) -> u8 {
         lx_dirs.into_iter().zip(dir_graphs).collect();
 
     let mut results: Vec<Option<CheckBuf>> = (0..files.len()).map(|_| None).collect();
+    // --stream：记录哪些文件的诊断已在完成时即时回放，最后统一回放时跳过它们。
+    // 索引与 results 一致（都是 files 的下标）。
+    let mut streamed: Vec<bool> = vec![false; files.len()];
     let mut progress = CheckProgress::new(files.len(), started);
     if !lx_positions.is_empty() {
         let workers = budget.min(lx_positions.len());
@@ -1118,7 +1126,16 @@ fn check(args: &[String]) -> u8 {
                 )
             },
             |ev| match ev {
-                Some((_i, _buf)) => progress.advance(1),
+                Some((k, buf)) => {
+                    if stream {
+                        // 流式：先清掉进度行，立刻回放这个文件的诊断并标记，
+                        // 最后统一回放时跳过它。回调在主线程执行，不与 worker 抢输出。
+                        progress.finish();
+                        buf.emit(verbose);
+                        streamed[lx_positions[k]] = true;
+                    }
+                    progress.advance(1);
+                }
                 None => progress.advance(0),
             },
         );
@@ -1138,6 +1155,11 @@ fn check(args: &[String]) -> u8 {
                 &dsl_cache,
                 &cache,
             ));
+            if stream {
+                progress.finish();
+                results[idx].as_ref().unwrap().emit(verbose);
+                streamed[idx] = true;
+            }
             progress.advance(1);
         }
     }
@@ -1149,8 +1171,11 @@ fn check(args: &[String]) -> u8 {
     let mut md_seen = false;
     let (mut blocks_pass, mut blocks_skip, mut blocks_fail, mut blocks_mismatch) = (0, 0, 0, 0);
     let (mut warnings, mut errors) = (0, 0);
-    for buf in results.into_iter().flatten() {
-        buf.emit(verbose);
+    for (idx, buf) in results.into_iter().enumerate() {
+        let Some(buf) = buf else { continue };
+        if !streamed[idx] {
+            buf.emit(verbose);
+        }
         let frc = buf.rc();
         rc = rc.max(frc);
         if frc == 0 {

@@ -14,8 +14,8 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| `lx check --stream` 边检查边输出：复用 `parallel_map_live` 完成回调即时 emit，`streamed` 标记避免末尾重复回放；进度行清/绘交织；单 worker 流式与非流式逐字节一致；3 例回归 + USAGE/教程 20/22 + PROGRESS #48 | wangmingfa | feat/check-stream | 12-18 | `crates/lx/src/main.rs`、`crates/lx/tests/check_parallel.rs`、`docs/tutorial/20.toolchain.md`、`docs/tutorial/22.reference.md`、`PROGRESS.md` |
 | DSL `lx.dsl.toml` `base = "str"` 多根/结构解析补全（`roots = "fragment"` + `sep` 顶层切分、`${}`/转义感知、空段跳过与空片段 `LX0365`、配置校验 `LX0366`、LSP 键名/文案、文档与回归） | wangmingfa | feat/dsl-str-roots | 12-18 | `crates/lx/src/dslcfg.rs`、`crates/lx/src/dsl.rs`、`crates/lx/src/lsp.rs`、`crates/lx/tests/dsl_config.rs`、`tests/core/dsl_config/`、`examples/dsl/dsl_config/`、`docs/tutorial/05.strings.md`、`docs/tutorial/21.appendix.md`、`docs/design/流星语言DSL设计-v1.md`、`PROGRESS.md` |
-| lxui 阶段 3 交互骨架：`event.lx` 事件模型与 `InputState`（指针/按键/hover 链/focus/click 计数）、`response.lx` cpui `Response` 18 结果方法、`dispatch.lx` 命中测试与帧内派发（`on_*` 回调、稳定帧重建 P13）；示例与回归同步 | wangmingfa | feat/lxui-interaction | 12-18 | `packages/lxui/event.lx`、`packages/lxui/response.lx`、`packages/lxui/dispatch.lx`、`packages/lxui/widget.lx`、`packages/lxui/lib.lx`、`packages/lxui/examples/framework_demo/`、`crates/lx/tests/lxui.rs`、`docs/design/流星语言lxui设计-v1.md`、`PROGRESS.md` |
 
 
 
@@ -86,6 +86,7 @@
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
+| lxui 阶段 3 交互骨架：`event.lx` 事件模型与 `InputState`（指针/按键/hover 链/focus/click 计数）、`response.lx` cpui `Response` 18 结果方法、`dispatch.lx` 命中测试与帧内派发（`on_*` 回调、稳定帧重建 P13）；示例与回归同步 | wangmingfa | `feat/lxui-interaction` | 12-18 | `70314b3`（fast-forward 至 main `70314b3`） |
 | lxui 阶段 3 布局求解收尾：`PairLayout`（双栏按比例 + min/max 约束）、float/pin/scroll/baseline/breaks、`wrap_leaf` 与 `layout_widget_scaled`；示例 `examples/framework_demo` 追加 10 行输出校验，回归 `crates/lx/tests/lxui.rs`，设计稿 §4.2 / PROGRESS / lib.lx 同步 | wangmingfa | `feat/lxui-layout-completion` | 12-18 | `9bcf849`（合并见 main `1e7453b`） |
 | lxui 阶段 3 框架骨架第一批：`Style` 链式布局/外观配置、`Theme` 亮/暗色板、`Id` 稳定派生（FxHash 对齐 cpui）、`Content`/`Widget` 值树与 flex/stack/grid 布局求解（fit/grow/place、wrap/span、绝对定位 inset）；示例 `examples/framework_demo` 输出布局矩形/Id/像素校验，回归 `crates/lx/tests/lxui.rs` 新增 1 例，设计稿 §4.2 与 PROGRESS 同步 | wangmingfa | `feat/lxui-framework` | 12-18 | `8ab8583`（合并见 main `e569a48`） |
 | lxui 阶段 1 对拍基线：`packages/lxui/tools/parity/`（`scene.rs` 参考场景 / `check.py` ±1px 边界容差校验 / `parity.sh` 一键运行 / README），基线 19200 像素 249 差异（1.30%）、最大通道差 22、非边界差异 0；设计稿 §4.2/§10 与 PROGRESS 同步 | wangmingfa | `feat/lxui-parity` | 12-18 | `54cecfb`（合并见 main `54cecfb`） |

@@ -518,6 +518,8 @@ env.sh                非交互 shell 的工具链路径
 
 47. **LSP 诊断严重级与 CLI 对齐（`W` 前缀告警不再画红线）**：`lsp.rs` 的 `publish_diagnostics` 原先把所有诊断硬编码 `"severity": 1`（LSP 1=Error、2=Warning），而 CLI 按 `Diag::is_warning()`（`W` 前缀）显示黄色 `warning[W0121]` 且不计入错误数——同一条 `W0121` 在终端是 warning、在 Zed/VSCode 里却是红色错误波浪线（VSCode 扩展也按 2→Warning、其余→Error 映射）。改为按 `d.is_warning()` 发 2/1，与 CLI 共用同一判据；`lsp.rs` 新增 `warning_code_publishes_warning_severity`（`W0121` 断言 2），既有 `broken_code_reports_diagnostics` 仍断言 `LX` 错误为 1；教程 20.3 同步。CLI 行为不变。
 
+48. **`lx check --stream`：边检查边输出诊断**：默认 `check` 是「先攒后放」——每个文件的输出存 `CheckBuf`，全部查完再按命令行顺序统一回放（为了兑现「并行与串行逐字节一致」）。文件多时进度条在走、诊断要等最后才一起蹦。`--stream` 作为 opt-in：复用 `parallel_map_live` 的主线程完成回调，每查完一个文件就先清进度行、立刻 `buf.emit(verbose)`、再重绘进度；`.md` 串行循环同样即时输出。用一个与 `results` 同索引的 `streamed: Vec<bool>` 标记已即时输出的文件，最后统一回放时跳过它们，保证每条诊断只输出一次（既不丢也不重复），汇总与非零退出码语义不变。代价：`--stream` 下输出变成完成顺序，不再保证与 `-j 1` 逐字节一致（不带该 flag 时保证不变）。回归 `check_parallel.rs` 新增 3 例：单 worker 流式与非流式逐字节一致且各诊断恰好一次、并行流式诊断不重复且汇总在末尾一次、`.md` 混用不重复。USAGE、教程 20/22 同步。
+
 ## 语法要点（与实现一致）
 
 - 语句以换行分隔，`;` 可选；块值 = 最后一条不带 `;` 的表达式语句，因此函数末尾的 `counter()` 需要写 `counter();` 才是 `()`。

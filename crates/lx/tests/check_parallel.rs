@@ -372,3 +372,119 @@ fn directory_without_checkable_files_is_an_error() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn stream_single_job_is_byte_identical_to_non_stream() {
+    // -j 1 时完成顺序就是命令行顺序，流式与攒后回放应逐字节一致；
+    // 这同时验证「即时 emit 过的不再二次输出」——否则诊断会翻倍。
+    let dir = fixture(
+        "stream1",
+        &[
+            ("a_ok.lx", "fn main() { println(1) }\n"),
+            ("b_warn.lx", WARN),
+            ("c_bad.lx", BAD),
+            ("d_broken.lx", BROKEN),
+            ("e_ok.lx", "fn main() { println(2) }\n"),
+        ],
+    );
+    let files: Vec<String> = ["a_ok.lx", "b_warn.lx", "c_bad.lx", "d_broken.lx", "e_ok.lx"]
+        .iter()
+        .map(|f| dir.join(f).to_string_lossy().to_string())
+        .collect();
+
+    let mut plain = vec!["check", "--no-cache", "-j", "1"];
+    plain.extend(files.iter().map(|s| s.as_str()));
+    let mut streaming = vec!["check", "--no-cache", "--stream", "-j", "1"];
+    streaming.extend(files.iter().map(|s| s.as_str()));
+
+    let a = run(&plain, None);
+    let b = run(&streaming, None);
+    assert_eq!(a.status.code(), Some(1));
+    same(&a, &b);
+
+    // 诊断各出现一次（重复 emit 会让计数翻倍）
+    let err = String::from_utf8_lossy(&b.stderr);
+    assert_eq!(err.matches("W0111").count(), 1, "warning 重复：\n{err}");
+    assert_eq!(err.matches("LX0211").count(), 1, "error 重复：\n{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stream_parallel_emits_diagnostics_once_with_summary_last() {
+    let dir = fixture(
+        "streamp",
+        &[
+            ("a_ok.lx", "fn main() { println(1) }\n"),
+            ("b_warn.lx", WARN),
+            ("c_bad.lx", BAD),
+            ("d_ok.lx", "fn main() { println(2) }\n"),
+        ],
+    );
+    let files: Vec<String> = ["a_ok.lx", "b_warn.lx", "c_bad.lx", "d_ok.lx"]
+        .iter()
+        .map(|f| dir.join(f).to_string_lossy().to_string())
+        .collect();
+    let mut args = vec!["check", "--no-cache", "--stream", "-j", "4"];
+    args.extend(files.iter().map(|s| s.as_str()));
+    let out = run(&args, None);
+    assert_eq!(out.status.code(), Some(1));
+
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(err.matches("W0111").count(), 1, "warning 重复：\n{err}");
+    assert_eq!(err.matches("LX0211").count(), 1, "error 重复：\n{err}");
+    // 汇总只在 stdout 末尾出现一次
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        stdout.matches("Check Files").count(),
+        1,
+        "汇总重复：\n{stdout}"
+    );
+    assert!(
+        stdout.contains("Check Files  1 failed | 3 passed (4)"),
+        "{stdout}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stream_mixed_lx_and_markdown_does_not_duplicate() {
+    let dir = fixture(
+        "streammix",
+        &[
+            ("a.lx", "fn main() {}\n"),
+            (
+                "b.md",
+                "```lx\nfn main() {\n    println(1)   // 输出 1\n}\n```\n",
+            ),
+            ("c.lx", BAD),
+        ],
+    );
+    let a = dir.join("a.lx");
+    let b = dir.join("b.md");
+    let c = dir.join("c.lx");
+    let out = run(
+        &[
+            "check",
+            "--no-cache",
+            "--stream",
+            "-j",
+            "4",
+            "--verify-output",
+            a.to_str().unwrap(),
+            b.to_str().unwrap(),
+            c.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(err.matches("LX0211").count(), 1, "error 重复：\n{err}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(stdout.matches("Check Files").count(), 1, "{stdout}");
+    assert!(
+        stdout.contains("Check Files  1 failed | 2 passed (3)"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("Blocks  1 passed (1)"), "{stdout}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
