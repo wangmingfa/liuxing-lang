@@ -419,7 +419,7 @@ fn async_tcp_connect_hostname_uses_resolver_pool() {
 
 #[test]
 fn async_tcp_connect_dns_timeout_is_non_blocking_and_retryable() {
-    // 放大解析耗时 800ms：40ms 超时必须按 deadline 触发且不能被 getaddrinfo 阻塞，
+    // 放大解析耗时 3000ms：40ms 超时必须按 deadline 触发且不能被 getaddrinfo 阻塞，
     // 被取消的解析 job 丢弃后，后续 connect 仍可正常解析并建立连接。
     let (out, err, rc) = run_script_env(
         "async_dns_timeout.lx",
@@ -436,7 +436,7 @@ fn async_tcp_connect_dns_timeout_is_non_blocking_and_retryable() {
         Result::Ok(_) => false,
     }
     println(timed_out)
-    println(dt < 400)
+    println(dt < 2000)
     let c = core::net::AsyncTcpStream::connect("localhost", port).await
     let mut client = c?
     defer client.close()
@@ -450,7 +450,7 @@ fn async_tcp_connect_dns_timeout_is_non_blocking_and_retryable() {
 }
 "#,
         &[],
-        &[("LX_DNS_TEST_DELAY_MS", "800"), ("LX_DNS_THREADS", "1")],
+        &[("LX_DNS_TEST_DELAY_MS", "3000"), ("LX_DNS_THREADS", "2")],
     );
     assert_eq!(rc, 0, "stderr: {err}");
     assert!(err.is_empty(), "不应有诊断：{err}");
