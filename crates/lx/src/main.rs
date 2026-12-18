@@ -1417,7 +1417,23 @@ impl Drop for TempRunExe {
     }
 }
 
-/// 启动时清扫 `/tmp` 里上次异常退出遗留的 `lx-*` 临时可执行文件。
+/// 记一个本次调用产生的临时路径（文件或目录）进清扫清单。`sweep_stale_temp_exes`
+/// 只 stat 清单里记过的路径——不盲扫整个 TMPDIR（实测 11 万条目、盲扫是每次
+/// run 的固定税）。清单是追加式文本、一行一个绝对路径；写失败静默（清扫是卫生
+/// 不是功能）。并发 run 各追加各的，行级追加足够。
+fn note_temp_path(path: &std::path::Path) {
+    let manifest = std::env::temp_dir().join("lx-temp-manifest");
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(&manifest)
+    {
+        use std::io::Write;
+        let _ = writeln!(f, "{}", path.display());
+    }
+}
+
+/// 启动时清扫上次异常退出遗留的 `lx-*` 临时可执行文件。
 ///
 /// 判定只看年龄：超过 24 小时的一律删。正常一次 `lx run` 几秒到几分钟就结束，
 /// 退出时守卫也会删掉；能留到隔天的只可能是被 kill / 崩溃 / 死机那次的残留。
@@ -1425,10 +1441,8 @@ impl Drop for TempRunExe {
 /// 任何正常编译+运行的耗时，不会误伤正在跑的程序。全程只用标准库，静默失败。
 fn sweep_stale_temp_exes() {
     const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
-    // TMPDIR 常年攒着历次构建留下的临时文件（实测 11 万条目、1.8 万候选要 stat），
-    // 全扫是每次 `run` 的固定税——脏 TMPDIR 下实测多花 ~2s 系统时间。清扫本身是
-    // 锦上添花（陈旧临时 exe），按小时限频：marker 文件的 mtime 记上次清扫，
-    // 1 小时内不重扫；marker 读写失败一律照扫（清理语义优先，别因限频机制丢清理）。
+    // 清扫按小时限频：marker 文件的 mtime 记上次清扫，1 小时内不重扫——
+    // 清扫的是 >24h 陈旧残留，按小时足够。marker 读写失败一律照扫。
     const SWEEP_INTERVAL: Duration = Duration::from_secs(60 * 60);
     let now = SystemTime::now();
     let dir = std::env::temp_dir();
@@ -1442,34 +1456,67 @@ fn sweep_stale_temp_exes() {
             }
         }
     }
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return;
+    // 清单口径：只清 lx 自己产生的临时文件——每次 run/build 把临时路径记进
+    // `$TMPDIR/lx-temp-manifest`，清扫只 stat 清单条目（千级），不再全扫 TMPDIR。
+    // 清单不存在（首次部署在这套机制之前攒下的泄漏）：做一次全扫兜底清掉旧残留，
+    // 之后建清单、只扫清单。
+    let manifest = dir.join("lx-temp-manifest");
+    let paths: Vec<String> = match std::fs::read_to_string(&manifest) {
+        Ok(s) => s
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(|l| l.to_string())
+            .collect(),
+        Err(_) => {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                return;
+            };
+            let mut boot = Vec::new();
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let core = name.strip_suffix(".exe").unwrap_or(&name);
+                if !core.starts_with("lx-") {
+                    continue;
+                }
+                // 末段必须是 pid：`lx-<stem>-<pid>[.exe]`
+                let Some((_, pid)) = core.rsplit_once('-') else {
+                    continue;
+                };
+                if pid.is_empty() || !pid.bytes().all(|b| b.is_ascii_digit()) {
+                    continue;
+                }
+                boot.push(entry.path().display().to_string());
+            }
+            boot
+        }
     };
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let core = name.strip_suffix(".exe").unwrap_or(&name);
-        if !core.starts_with("lx-") {
-            continue;
-        }
-        // 末段必须是 pid：`lx-<stem>-<pid>[.exe]`
-        let Some((_, pid)) = core.rsplit_once('-') else {
-            continue;
-        };
-        if pid.is_empty() || !pid.bytes().all(|b| b.is_ascii_digit()) {
-            continue;
-        }
-        let Ok(meta) = entry.metadata() else {
+    let mut kept: Vec<String> = Vec::new();
+    for p in &paths {
+        let Ok(meta) = std::fs::metadata(p) else {
             continue;
         };
         let Ok(modified) = meta.modified() else {
+            kept.push(p.clone());
             continue;
         };
         if let Ok(age) = now.duration_since(modified) {
             if age >= MAX_AGE {
-                let _ = std::fs::remove_file(entry.path());
+                if meta.is_dir() {
+                    let _ = std::fs::remove_dir_all(p);
+                } else {
+                    let _ = std::fs::remove_file(p);
+                }
+                continue;
             }
         }
+        kept.push(p.clone());
     }
+    let mut out = String::new();
+    for p in &kept {
+        out.push_str(p);
+        out.push('\n');
+    }
+    let _ = std::fs::write(&manifest, out);
     let _ = std::fs::write(&marker, b"");
 }
 
@@ -1511,7 +1558,9 @@ fn build_split(
             None => src_path.with_extension("split"),
         }
     } else {
-        std::env::temp_dir().join(format!("lx-split-{stem}-{}", std::process::id()))
+        let d = std::env::temp_dir().join(format!("lx-split-{stem}-{}", std::process::id()));
+        note_temp_path(&d);
+        d
     };
     if let Err(e) = std::fs::create_dir_all(&dir) {
         eprintln!("error: 无法创建目录 `{}`: {e}", dir.display());
@@ -1621,7 +1670,10 @@ fn build_split(
     }
 
     let exe_path = if run {
-        std::env::temp_dir().join(temp_exe_file_name(&stem, std::process::id(), cfg!(windows)))
+        let p =
+            std::env::temp_dir().join(temp_exe_file_name(&stem, std::process::id(), cfg!(windows)));
+        note_temp_path(&p);
+        p
     } else {
         match &out {
             Some(p) => std::path::PathBuf::from(p),
@@ -1913,7 +1965,10 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
     let exe_path = if run {
         // Windows 下 CreateProcess 拒绝执行无扩展名的文件；build 分支已按
         // cfg!(windows) 补 .exe，run 的临时路径也要对齐，否则 run 必失败。
-        std::env::temp_dir().join(temp_exe_file_name(&stem, std::process::id(), cfg!(windows)))
+        let p =
+            std::env::temp_dir().join(temp_exe_file_name(&stem, std::process::id(), cfg!(windows)));
+        note_temp_path(&p);
+        p
     } else {
         match &out {
             Some(p) => std::path::PathBuf::from(p),
@@ -1942,6 +1997,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
     // 运行库经 csplit::externalize_runtime 拆成「头文件原型 + .c 定义」，程序 TU
     // include 头文件即可（切分模式的同一套拆分，保证符号可见）。
     let dir = std::env::temp_dir().join(format!("lx-build-{stem}-{}", std::process::id()));
+    note_temp_path(&dir);
     if let Err(e) = std::fs::create_dir_all(&dir) {
         eprintln!("error: 无法创建临时目录 `{}`: {e}", dir.display());
         return 1;
@@ -3564,6 +3620,7 @@ fn prepare_file(
         let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
         let pid = std::process::id();
         let c_path = std::env::temp_dir().join(format!("lx-test-{idx}-{stem}-{pid}.c"));
+        note_temp_path(&c_path);
         if let Err(e) = std::fs::write(&c_path, &c_src) {
             return failed(
                 format!("error: 写入临时文件 `{}` 失败: {e}\n", c_path.display()),
@@ -3575,6 +3632,7 @@ fn prepare_file(
             pid,
             cfg!(windows),
         ));
+        note_temp_path(&exe_path);
         let spec = current_build_spec(None);
         let status = std::process::Command::new(&spec.cc)
             // cflags 默认 = [-std=c99, <opt>, -pthread]，与旧行为逐字等价
@@ -3811,11 +3869,13 @@ fn run_doc_test(
     let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
     let pid = std::process::id();
     let c_path = std::env::temp_dir().join(format!("lx-doc-{idx}-{pid}.c"));
+    note_temp_path(&c_path);
     let exe_path = std::env::temp_dir().join(temp_exe_file_name(
         &format!("doc-{idx}"),
         pid,
         cfg!(windows),
     ));
+    note_temp_path(&exe_path);
     if let Err(e) = std::fs::write(&c_path, &c_src) {
         return TestResult {
             ok: false,
