@@ -13803,18 +13803,6 @@ impl Checker {
             }
             return Ty::Error;
         }
-        if sig.is_async {
-            self.err(
-                "LX0264",
-                format!(
-                    "trait `{decl_tr}` 的方法 `{name}` 不满足对象安全：异步方法不能用于 trait object"
-                ),
-            );
-            for a in args {
-                let _ = self.expr(a, None);
-            }
-            return Ty::Error;
-        }
         let self_kind = sig.params.iter().find_map(|p| p.self_kind);
         if !matches!(self_kind, Some(SelfKind::Ref) | Some(SelfKind::RefMut)) {
             self.err(
@@ -15782,16 +15770,6 @@ impl Checker {
                         "LX0264",
                         format!(
                             "trait `{tr}` 的方法 `{mname}` 不满足对象安全：泛型方法不能用于 trait object"
-                        ),
-                        sig.span,
-                    );
-                    ok = false;
-                }
-                if sig.is_async {
-                    self.err_at(
-                        "LX0264",
-                        format!(
-                            "trait `{tr}` 的方法 `{mname}` 不满足对象安全：异步方法不能用于 trait object"
                         ),
                         sig.span,
                     );

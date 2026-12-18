@@ -150,17 +150,20 @@ fn main() {}
 
 #[test]
 fn trait_async_method_object_safety() {
+    // 异步方法已允许用于 trait object；泛型方法仍不满足对象安全。
     let borrow = "\
 trait Fetcher { async fn fetch(&self): i64 }
 struct F { n: i64 }
 impl Fetcher for F { async fn fetch(&self): i64 { self.n } }
 fn main() { let f = F { n: 1 }; let d: &dyn Fetcher = &f }
 ";
-    let stderr = check_diag("dyn-borrow", borrow);
-    assert!(stderr.contains("LX0264"), "stderr：{stderr}");
+    let path = write_temp("dyn-borrow", borrow);
+    let out = run_lx(&["check", path.to_str().unwrap()]);
+    let _ = std::fs::remove_file(&path);
     assert!(
-        stderr.contains("异步方法不能用于 trait object"),
-        "stderr：{stderr}"
+        out.status.success(),
+        "stderr：{}",
+        String::from_utf8_lossy(&out.stderr)
     );
 
     let boxed = "\
@@ -169,10 +172,25 @@ struct F { n: i64 }
 impl Fetcher for F { async fn fetch(&self): i64 { self.n } }
 fn main() { let b: Box<dyn Fetcher> = Box::new(F { n: 1 }) }
 ";
-    let stderr = check_diag("dyn-box", boxed);
+    let path = write_temp("dyn-box", boxed);
+    let out = run_lx(&["check", path.to_str().unwrap()]);
+    let _ = std::fs::remove_file(&path);
+    assert!(
+        out.status.success(),
+        "stderr：{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let generic = "\
+trait Gen { fn tag<T>(&self, x: T): i64 }
+struct F { n: i64 }
+impl Gen for F { fn tag<T>(&self, x: T): i64 { self.n } }
+fn main() { let f = F { n: 1 }; let d: &dyn Gen = &f }
+";
+    let stderr = check_diag("dyn-generic", generic);
     assert!(stderr.contains("LX0264"), "stderr：{stderr}");
     assert!(
-        stderr.contains("异步方法不能用于 trait object"),
+        stderr.contains("泛型方法不能用于 trait object"),
         "stderr：{stderr}"
     );
 }

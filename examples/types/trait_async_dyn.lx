@@ -1,0 +1,102 @@
+// 演示带 `async fn` 的 trait 作为 trait object：
+// `&dyn Trait` / `&mut dyn Trait` / 拥有式 `dyn Trait` / `Box<dyn Trait>` 调用异步方法并 `.await`；
+// 含默认 async 方法、多实现类型、`yield_now()` 真挂起、trait 泛型与关联类型。
+// 运行：lx run examples/types/trait_async_dyn.lx
+
+trait Fetcher {
+    async fn fetch(&self, x: i64): i64
+    async fn twice(&self, x: i64): i64 {
+        let a = self.fetch(x).await
+        self.fetch(a).await
+    }
+}
+
+struct Inc { n: i64 }
+struct Double { n: i64 }
+
+impl Fetcher for Inc {
+    async fn fetch(&self, x: i64): i64 {
+        yield_now().await
+        x + self.n
+    }
+}
+
+impl Fetcher for Double {
+    async fn fetch(&self, x: i64): i64 { x * self.n }
+}
+
+async fn use_fetcher(f: &dyn Fetcher): i64 {
+    let a = f.fetch(3).await
+    let b = f.twice(2).await
+    a + b
+}
+
+trait Counter {
+    async fn bump(&mut self): i64
+}
+
+struct Tally { n: i64 }
+
+impl Counter for Tally {
+    async fn bump(&mut self): i64 {
+        yield_now().await
+        self.n = self.n + 1
+        self.n
+    }
+}
+
+trait Producer<T> {
+    async fn make(&self): T
+    async fn make_twice(&self): T {
+        let v: T = self.make().await
+        v
+    }
+}
+
+struct Num { n: i64 }
+
+impl Producer<i64> for Num {
+    async fn make(&self): i64 { self.n }
+}
+
+trait Loader {
+    type Out
+    async fn load(&self): Self::Out
+}
+
+struct Text { s: str }
+
+impl Loader for Text {
+    type Out = str
+    async fn load(&self): str { self.s }
+}
+
+async fn main() {
+    let inc = Inc { n: 5 }
+    let r1 = use_fetcher(&inc).await
+    println(r1)
+    let dbl = Double { n: 4 }
+    let r2 = use_fetcher(&dbl).await
+    println(r2)
+
+    let mut c = Tally { n: 0 }
+    let r3 = c.bump().await
+    println(r3)
+
+    let owned: dyn Fetcher = Inc { n: 1 }
+    let r4 = owned.fetch(10).await
+    println(r4)
+    let boxed: Box<dyn Fetcher> = Box::new(Double { n: 3 })
+    let r5 = boxed.fetch(2).await
+    println(r5)
+
+    let n = Num { n: 7 }
+    let prod: &dyn Producer<i64> = &n
+    let r6 = prod.make_twice().await
+    println(r6)
+
+    let t = Text { s: "hi" }
+    let loader: &dyn Loader<Out = str> = &t
+    let r7 = loader.load().await
+    println(r7)
+}

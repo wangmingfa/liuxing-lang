@@ -639,6 +639,9 @@ pub struct Codegen {
     async_method_assoc: HashMap<String, HashMap<String, CTy>>,
     /// 正在生成 poll 的异步方法（防递归）
     poll_gen_stack: HashSet<String>,
+    /// dyn trait object 异步方法 shim 定义：依赖 poll env typedef 与 poll 函数，
+    /// 延后到 poll 状态机之后发射（vtable 先用前置声明引用）
+    dyn_async_shims: Vec<String>,
     /// M7：状态机生成上下文（Some = 当前函数按 poll 状态机编译，let 提升
     /// 进 env 结构；None = 普通栈形态）
     sm: Option<SmCtx>,
@@ -1440,6 +1443,7 @@ fn generate_inner(
         async_method_subst: HashMap::new(),
         async_method_assoc: HashMap::new(),
         poll_gen_stack: HashSet::new(),
+        dyn_async_shims: Vec::new(),
         sm: None,
         poll_cache: BTreeMap::new(),
         timer_polls: Vec::new(),
@@ -2180,12 +2184,12 @@ impl Codegen {
                 .is_some_and(|v| v.iter().any(|x| x == want))
     }
 
-    /// 一个 dyn key 的方法表：`(方法名, 返回 CTy, 参数 CTy 列表, 接收者种类)`。
+    /// 一个 dyn key 的方法表：`(方法名, 返回 CTy, 参数 CTy 列表, 接收者种类, 是否 async)`。
     /// 用户 trait 按声明顺序；内建 trait object 用固定签名（`Display`/`Hash`/`Eq`/`Ord`）。
     fn dyn_sigs_for(
         &mut self,
         key: &str,
-    ) -> Vec<(String, Option<CTy>, Vec<CTy>, Option<SelfKind>)> {
+    ) -> Vec<(String, Option<CTy>, Vec<CTy>, Option<SelfKind>, bool)> {
         let (tr, bindings) = self.dyn_meta_of(key);
         match tr.as_str() {
             "Display" => vec![(
@@ -2193,18 +2197,21 @@ impl Codegen {
                 Some(CTy::Str),
                 Vec::new(),
                 Some(SelfKind::Ref),
+                false,
             )],
             "Hash" => vec![(
                 "hash".to_string(),
                 Some(CTy::U64),
                 vec![CTy::U64],
                 Some(SelfKind::Ref),
+                false,
             )],
             "Eq" => vec![(
                 "eq".to_string(),
                 Some(CTy::Bool),
                 vec![CTy::DynRef("Eq".to_string(), Vec::new(), false)],
                 Some(SelfKind::Ref),
+                false,
             )],
             "Ord" => {
                 let ord_ty = self
@@ -2216,6 +2223,7 @@ impl Codegen {
                     Some(ord_ty),
                     vec![CTy::DynRef("Ord".to_string(), Vec::new(), false)],
                     Some(SelfKind::Ref),
+                    false,
                 )]
             }
             _ => {
@@ -2253,7 +2261,7 @@ impl Codegen {
                     }
                     let ret = sig.ret.as_ref().and_then(|t| self.cty_of(t));
                     let self_kind = sig.params.iter().find_map(|p| p.self_kind);
-                    out.push((sig.name.clone(), ret, ps, self_kind));
+                    out.push((sig.name.clone(), ret, ps, self_kind, sig.is_async));
                 }
                 if let Some(s) = saved_subst {
                     self.subst = s;
@@ -4150,11 +4158,15 @@ impl Codegen {
             }
             let _ = writeln!(self.out, "    void (*drop)(void *, lx_cleanup_report *);");
             let mut parts = Vec::new();
-            for (mname, ret_c, params, _sk) in &sigs {
-                let ret = ret_c
-                    .as_ref()
-                    .map(|c| self.c_val(c))
-                    .unwrap_or_else(|| "void".into());
+            for (mname, ret_c, params, _sk, is_async) in &sigs {
+                let ret = if *is_async {
+                    "lx_future *".to_string()
+                } else {
+                    ret_c
+                        .as_ref()
+                        .map(|c| self.c_val(c))
+                        .unwrap_or_else(|| "void".into())
+                };
                 let mut ps = vec!["void *".to_string()];
                 for (i, c) in params.iter().enumerate() {
                     if let CTy::Array(e, _) = c {
@@ -4348,11 +4360,15 @@ impl Codegen {
         // inline 调用 helper（按 trait 方法声明顺序）
         for key in &order {
             let sigs = self.dyn_sigs_for(key);
-            for (mname, ret_c, params, _sk) in &sigs {
-                let ret = ret_c
-                    .as_ref()
-                    .map(|c| self.c_val(c))
-                    .unwrap_or_else(|| "void".into());
+            for (mname, ret_c, params, _sk, is_async) in &sigs {
+                let ret = if *is_async {
+                    "lx_future *".to_string()
+                } else {
+                    ret_c
+                        .as_ref()
+                        .map(|c| self.c_val(c))
+                        .unwrap_or_else(|| "void".into())
+                };
                 let mut ps = vec![format!("lx_dyn_{key} _d")];
                 let mut arg_names: Vec<String> = vec!["_d.data".to_string()];
                 for (i, c) in params.iter().enumerate() {
@@ -4492,6 +4508,19 @@ impl Codegen {
                             continue;
                         };
                         let shim = format!("lx_vt_shim_{key}_{m}_{}", sanitize(&sig.name));
+                        if sig.is_async {
+                            // async 槽返回擦除后的 lx_future *：shim 先声明（vtable
+                            // 静态初始化引用它），定义延后到 poll/env typedef 之后。
+                            let mut ps = vec!["void *_p".to_string()];
+                            for (idx, pt) in msig.params.iter().enumerate() {
+                                ps.push(Self::dyn_param_decl(pt, idx));
+                            }
+                            let _ =
+                                writeln!(self.out, "static lx_future *{shim}({});", ps.join(", "));
+                            let def = self.emit_dyn_async_shim(&shim, &cty, &msig, &sig.name);
+                            self.dyn_async_shims.push(def);
+                            continue;
+                        }
                         let ret = self.c_val(&msig.ret);
                         let cself = cty.c();
                         let mut ps = vec!["void *_p".to_string()];
@@ -4533,7 +4562,7 @@ impl Codegen {
                 if ancs_trait.is_empty() && sigs_meta.is_empty() {
                     let _ = writeln!(self.out, "    ._dummy = 0,");
                 }
-                for (mname, _, _, _) in &sigs_meta {
+                for (mname, _, _, _, _) in &sigs_meta {
                     let _ = writeln!(
                         self.out,
                         "    .{} = lx_vt_shim_{key}_{m}_{},",
@@ -4545,6 +4574,90 @@ impl Codegen {
             }
             self.out.push('\n');
         }
+    }
+
+    /// dyn trait object 的 async 方法 shim：按具体实现类型的状态机 env 布局
+    /// 构造 `lx_future`，返回类型擦除后的 `lx_future *`。定义延后到 poll
+    /// 状态机与 env typedef 之后发射。
+    fn emit_dyn_async_shim(
+        &mut self,
+        shim: &str,
+        cty: &CTy,
+        msig: &MethodSig,
+        mname: &str,
+    ) -> String {
+        let stem = format!("{}_{}", msig.sym, mname);
+        self.ensure_async_method_poll(&stem);
+        let p_slots = self
+            .poll_slots
+            .get(&stem)
+            .copied()
+            .or_else(|| self.poll_cache.get(&stem).map(|(_, n)| *n))
+            .unwrap_or(0);
+        let flags = self.poll_flags.get(&stem).cloned().unwrap_or_default();
+        let env_name = format!("lx_fe_{stem}");
+        let cself = cty.c();
+        let mut ps = vec!["void *_p".to_string()];
+        for (idx, pt) in msig.params.iter().enumerate() {
+            ps.push(Self::dyn_param_decl(pt, idx));
+        }
+        let mut body = String::new();
+        let _ = writeln!(body, "static lx_future *{shim}({}) {{", ps.join(", "));
+        let _ = writeln!(
+            body,
+            "    {env_name} *_e = ({env_name} *)lx_gc_alloc(sizeof({env_name}));"
+        );
+        body.push_str("    lx_gc_keep((void *)_e);\n");
+        match msig.self_kind {
+            SelfKind::Value => {
+                let _ = writeln!(body, "    _e->f_self = (*(({cself} *)_p));");
+            }
+            SelfKind::Ref => {
+                let _ = writeln!(body, "    _e->f_self = ((const {cself} *)_p);");
+            }
+            SelfKind::RefMut => {
+                let _ = writeln!(body, "    _e->f_self = (({cself} *)_p);");
+            }
+            SelfKind::Static => {}
+        }
+        let offset = match msig.self_kind {
+            SelfKind::Static => 0usize,
+            _ => 1usize,
+        };
+        for (i, pt) in msig.params.iter().enumerate() {
+            let slot = i + offset;
+            match pt {
+                CTy::Array(..) => {
+                    let _ = writeln!(body, "    memcpy(_e->f{slot}, p{i}, sizeof(_e->f{slot}));");
+                }
+                _ => {
+                    let _ = writeln!(body, "    _e->f{slot} = p{i};");
+                }
+            }
+        }
+        body.push_str("    _e->_state = 0;\n");
+        for k in 0..p_slots {
+            let _ = writeln!(body, "    _e->_p{k} = (void *)0;");
+        }
+        for fname in flags {
+            let _ = writeln!(body, "    _e->{fname} = 0;");
+        }
+        let ret_size = if msig.ret == CTy::Unit {
+            "sizeof(lx_future)".to_string()
+        } else {
+            format!("sizeof(lx_future) + sizeof({})", msig.ret.c())
+        };
+        let _ = writeln!(
+            body,
+            "    lx_future *_f = (lx_future *)lx_gc_alloc({ret_size});"
+        );
+        body.push_str("    lx_gc_keep((void *)_f);\n");
+        let _ = writeln!(body, "    _f->fn = &lx_{stem}_poll;");
+        body.push_str("    _f->env = (void *)_e;\n");
+        body.push_str("    _f->cancelled = 0;\n");
+        let _ = writeln!(body, "    _f->cancel = &lx_{stem}_cancel;");
+        body.push_str("    return _f;\n}\n");
+        body
     }
 
     /// 若 `main` 返回 `Result<_, str>`，返回 `(Err 变体 tag, C 返回类型)`；
@@ -11127,6 +11240,15 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             self.out.push_str(src);
         }
         self.poll_cache = polls;
+        // dyn trait object 的 async shim 依赖上面的 poll 函数与 env typedef，
+        // 在 poll 之后、函数体之前发射。
+        let shims = std::mem::take(&mut self.dyn_async_shims);
+        if !shims.is_empty() {
+            for s in shims {
+                self.out.push_str(&s);
+            }
+            self.out.push('\n');
+        }
         // C14：闭包 / 任务体 / trampoline 的定义按所属模块落段。整段编译时就地
         // 输出（原型已在上面，位置不影响 C 语义）；`--split` 下原型在头文件里是
         // 非 `static` 的，定义再带 `static` 就撞成
@@ -13104,6 +13226,19 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         };
         if let ExprKind::Field { base: rbase, name } = &callee.kind {
             let (b, bt) = self.expr(rbase);
+            if let Some(t) = bt.as_ref() {
+                if matches!(t, CTy::DynRef(..) | CTy::DynOwned(..)) {
+                    if let Some(r) = self.call_field_dyn(b, t, name.clone(), args, base.span) {
+                        return r;
+                    }
+                    self.err(
+                        "LX0251",
+                        format!("异步方法 `{name}` 的 dyn 接收者无法解析"),
+                        base.span,
+                    );
+                    return ("0".into(), None);
+                }
+            }
             let by_ref = matches!(&bt, Some(CTy::Ref(..)));
             let recv = bt.unwrap_or(CTy::I32).deref();
             let Some(ty) = recv.named().map(|s| s.to_string()) else {
@@ -17717,7 +17852,7 @@ static void __N___clear(__N__ *m) {
         let keys: Vec<String> = self.dyn_traits_used.iter().cloned().collect();
         for key in keys {
             let sigs = self.dyn_sigs_for(&key);
-            for (_name, ret, _ps, _sk) in sigs {
+            for (_name, ret, _ps, _sk, _is_async) in sigs {
                 if let Some(c) = ret {
                     let _ = self.c_val(&c);
                 }
@@ -20363,7 +20498,20 @@ static void __N___clear(__N__ *m) {
                     }
                 }
                 ExprKind::Field { base, name } => {
-                    let b = self.peek_ty(base)?.deref();
+                    let raw = self.peek_ty(base)?;
+                    if let CTy::DynRef(tr, bindings, _) | CTy::DynOwned(tr, bindings) = &raw {
+                        let (tr, bindings) = (tr.clone(), bindings.clone());
+                        if let Some((_, sig, _, ret)) =
+                            self.dyn_method_resolve(&tr, &bindings, &name)
+                        {
+                            return Some(if sig.is_async {
+                                CTy::Future(Box::new(ret))
+                            } else {
+                                ret
+                            });
+                        }
+                    }
+                    let b = raw.deref();
                     // 惰性入口：`v.iter()` 的结果是迭代器句柄。闭包块体尾巴写成
                     // `{ row.iter() }` 时靠这里定类型，否则被当成 `()`，`flat_map`
                     // 这类「闭包返回迭代器」的组合子会判成没返回 `Iter<U>`。
@@ -26108,50 +26256,193 @@ static void __N___clear(__N__ *m) {
         None
     }
 
-    fn call_field(
+    /// 解析 dyn trait object 上的方法：沿 trait 祖先链找到声明并替换关联类型 /
+    /// trait 泛型实参，返回 `(声明 trait, FnSig, 参数 CTy, 返回 CTy)`。
+    fn dyn_method_resolve(
         &mut self,
-        base: &Expr,
+        tr: &str,
+        bindings: &[(String, CTy)],
+        name: &str,
+    ) -> Option<(String, crate::ast::FnSig, Vec<CTy>, CTy)> {
+        let mut chain = vec![tr.to_string()];
+        if let Some(anc) = self.trait_ancestors.get(tr) {
+            for a in anc {
+                if !chain.contains(a) {
+                    chain.push(a.clone());
+                }
+            }
+        }
+        let mut decl: Option<String> = None;
+        let mut sig_ast: Option<crate::ast::FnSig> = None;
+        for t in &chain {
+            let base = self
+                .trait_base_of
+                .get(t)
+                .cloned()
+                .unwrap_or_else(|| t.clone());
+            if let Some(sig) = self
+                .trait_method_sigs
+                .get(&base)
+                .and_then(|v| v.iter().find(|s| s.name == name))
+                .cloned()
+            {
+                decl = Some(t.clone());
+                sig_ast = Some(sig);
+                break;
+            }
+        }
+        let decl = decl?;
+        let sig = sig_ast?;
+        let amap: HashMap<String, CTy> = bindings.iter().cloned().collect();
+        let saved_assoc = std::mem::replace(&mut self.assoc_cty, amap);
+        let extra = self
+            .trait_args_subst
+            .get(&decl)
+            .cloned()
+            .unwrap_or_default();
+        let saved_subst = if extra.is_empty() {
+            None
+        } else {
+            let mut m = self.subst.clone();
+            for (k, v) in &extra {
+                m.insert(k.clone(), v.clone());
+            }
+            Some(std::mem::replace(&mut self.subst, m))
+        };
+        let mut cparams: Vec<CTy> = Vec::new();
+        for p in &sig.params {
+            if p.self_kind.is_some() {
+                continue;
+            }
+            let pt =
+                p.ty.as_ref()
+                    .and_then(|t| self.cty_of(t))
+                    .unwrap_or(CTy::Unit);
+            cparams.push(pt);
+        }
+        let ret = sig
+            .ret
+            .as_ref()
+            .and_then(|t| self.cty_of(t))
+            .unwrap_or(CTy::Unit);
+        if let Some(s) = saved_subst {
+            self.subst = s;
+        }
+        self.assoc_cty = saved_assoc;
+        Some((decl, sig, cparams, ret))
+    }
+
+    fn call_field_dyn(
+        &mut self,
+        b: String,
+        bt: &CTy,
         name: String,
         args: &[Expr],
         span: Span,
     ) -> Option<(String, Option<CTy>)> {
-        let (b, bt) = self.expr(base);
-        let dyn_recv = match &bt {
-            Some(CTy::DynRef(tr, bindings, _)) | Some(CTy::DynOwned(tr, bindings)) => {
-                Some((tr.clone(), bindings.clone()))
+        let (tr, bindings) = match bt {
+            CTy::DynRef(tr, bindings, _) | CTy::DynOwned(tr, bindings) => {
+                (tr.clone(), bindings.clone())
             }
-            _ => None,
+            _ => return None,
         };
-        if let Some((tr, bindings)) = dyn_recv {
-            let key = self.dyn_register(&tr, &bindings);
-            if matches!(tr.as_str(), "Display" | "Hash" | "Eq" | "Ord") {
-                match (tr.as_str(), name.as_str()) {
-                    ("Display", "to_string") => {
-                        return Some((format!("lx_dyn_call_{key}_to_string({b})"), Some(CTy::Str)));
+        let key = self.dyn_register(&tr, &bindings);
+        if matches!(tr.as_str(), "Display" | "Hash" | "Eq" | "Ord") {
+            match (tr.as_str(), name.as_str()) {
+                ("Display", "to_string") => {
+                    return Some((format!("lx_dyn_call_{key}_to_string({b})"), Some(CTy::Str)));
+                }
+                ("Hash", "hash") => {
+                    if args.len() != 1 {
+                        self.err("LX0251", "`hash` 需要 1 个 seed 参数", span);
+                        return Some((b, Some(CTy::U64)));
                     }
-                    ("Hash", "hash") => {
+                    let (a, at) = self.expr_expect(&args[0], Some(CTy::U64));
+                    let a = self.coerce(&at, &CTy::U64, a);
+                    return Some((format!("lx_dyn_call_{key}_hash({b}, {a})"), Some(CTy::U64)));
+                }
+                ("Eq", "eq") => {
+                    if args.len() != 1 {
+                        self.err("LX0251", "`eq` 需要 1 个 `&dyn Eq` 参数", span);
+                        return Some((b, Some(CTy::Bool)));
+                    }
+                    let want = CTy::DynRef("Eq".to_string(), Vec::new(), false);
+                    let (a, at) = self.expr_expect(&args[0], Some(want.clone()));
+                    let a = self.coerce(&at, &want, a);
+                    return Some((format!("lx_dyn_call_{key}_eq({b}, {a})"), Some(CTy::Bool)));
+                }
+                ("Ord", "cmp") => {
+                    if args.len() != 1 {
+                        self.err("LX0251", "`cmp` 需要 1 个 `&dyn Ord` 参数", span);
+                        return Some((b, Some(CTy::I32)));
+                    }
+                    let want = CTy::DynRef("Ord".to_string(), Vec::new(), false);
+                    let (a, at) = self.expr_expect(&args[0], Some(want.clone()));
+                    let a = self.coerce(&at, &want, a);
+                    let ord_ty = self
+                        .qualified_type_name("Ordering")
+                        .map(CTy::Named)
+                        .unwrap_or(CTy::I32);
+                    return Some((format!("lx_dyn_call_{key}_cmp({b}, {a})"), Some(ord_ty)));
+                }
+                _ => {
+                    self.err("LX0251", format!("`&dyn {tr}` 上找不到方法 `{name}`"), span);
+                    return Some(("0".into(), Some(CTy::I32)));
+                }
+            }
+        }
+        let Some((decl, sig, cparams, ret)) = self.dyn_method_resolve(&tr, &bindings, &name) else {
+            let owner = match name.as_str() {
+                "to_string" if self.dyn_trait_is(&tr, "Display") => Some("Display"),
+                "hash" if self.dyn_trait_is(&tr, "Hash") => Some("Hash"),
+                "eq" if self.dyn_trait_is(&tr, "Eq") => Some("Eq"),
+                "cmp" if self.dyn_trait_is(&tr, "Ord") => Some("Ord"),
+                _ => None,
+            };
+            if let Some(owner) = owner {
+                let dkey = self.dyn_register(owner, &[]);
+                let recv_expr = if key == dkey {
+                    b.clone()
+                } else {
+                    self.dyn_upcasts.insert((key.clone(), dkey.clone()));
+                    format!("lx_dyn_upcast_{}_{}({})", key, dkey, b)
+                };
+                match owner {
+                    "Display" => {
+                        return Some((
+                            format!("lx_dyn_call_{dkey}_to_string({recv_expr})"),
+                            Some(CTy::Str),
+                        ));
+                    }
+                    "Hash" => {
                         if args.len() != 1 {
                             self.err("LX0251", "`hash` 需要 1 个 seed 参数", span);
-                            return Some((b, Some(CTy::U64)));
+                            return Some((recv_expr, Some(CTy::U64)));
                         }
                         let (a, at) = self.expr_expect(&args[0], Some(CTy::U64));
                         let a = self.coerce(&at, &CTy::U64, a);
-                        return Some((format!("lx_dyn_call_{key}_hash({b}, {a})"), Some(CTy::U64)));
+                        return Some((
+                            format!("lx_dyn_call_{dkey}_hash({recv_expr}, {a})"),
+                            Some(CTy::U64),
+                        ));
                     }
-                    ("Eq", "eq") => {
+                    "Eq" => {
                         if args.len() != 1 {
                             self.err("LX0251", "`eq` 需要 1 个 `&dyn Eq` 参数", span);
-                            return Some((b, Some(CTy::Bool)));
+                            return Some((recv_expr, Some(CTy::Bool)));
                         }
                         let want = CTy::DynRef("Eq".to_string(), Vec::new(), false);
                         let (a, at) = self.expr_expect(&args[0], Some(want.clone()));
                         let a = self.coerce(&at, &want, a);
-                        return Some((format!("lx_dyn_call_{key}_eq({b}, {a})"), Some(CTy::Bool)));
+                        return Some((
+                            format!("lx_dyn_call_{dkey}_eq({recv_expr}, {a})"),
+                            Some(CTy::Bool),
+                        ));
                     }
-                    ("Ord", "cmp") => {
+                    "Ord" => {
                         if args.len() != 1 {
                             self.err("LX0251", "`cmp` 需要 1 个 `&dyn Ord` 参数", span);
-                            return Some((b, Some(CTy::I32)));
+                            return Some((recv_expr, Some(CTy::I32)));
                         }
                         let want = CTy::DynRef("Ord".to_string(), Vec::new(), false);
                         let (a, at) = self.expr_expect(&args[0], Some(want.clone()));
@@ -26160,172 +26451,59 @@ static void __N___clear(__N__ *m) {
                             .qualified_type_name("Ordering")
                             .map(CTy::Named)
                             .unwrap_or(CTy::I32);
-                        return Some((format!("lx_dyn_call_{key}_cmp({b}, {a})"), Some(ord_ty)));
+                        return Some((
+                            format!("lx_dyn_call_{dkey}_cmp({recv_expr}, {a})"),
+                            Some(ord_ty),
+                        ));
                     }
-                    _ => {
-                        self.err("LX0251", format!("`&dyn {tr}` 上找不到方法 `{name}`"), span);
-                        return Some(("0".into(), Some(CTy::I32)));
-                    }
+                    _ => {}
                 }
             }
-            let mut chain = vec![tr.clone()];
-            if let Some(anc) = self.trait_ancestors.get(&tr) {
-                for a in anc {
-                    if !chain.contains(a) {
-                        chain.push(a.clone());
-                    }
-                }
+            self.err("LX0251", format!("`&dyn {tr}` 上找不到方法 `{name}`"), span);
+            return Some(("0".into(), Some(CTy::I32)));
+        };
+        let decl_key = if decl == tr {
+            key.clone()
+        } else {
+            self.dyn_ancestor_key(&decl, &bindings)
+        };
+        let recv_expr = if decl != tr {
+            self.dyn_upcasts.insert((key.clone(), decl_key.clone()));
+            format!("lx_dyn_upcast_{}_{}({})", key, decl_key, b)
+        } else {
+            b.clone()
+        };
+        let mut call_args: Vec<String> = vec![recv_expr];
+        for (a, want) in args.iter().zip(cparams.iter()) {
+            let (x, at) = self.expr_expect(a, Some(want.clone()));
+            call_args.push(self.coerce(&at, want, x));
+        }
+        let call = format!(
+            "lx_dyn_call_{}_{}({})",
+            decl_key,
+            sanitize(&name),
+            call_args.join(", ")
+        );
+        let out_ty = if sig.is_async {
+            CTy::Future(Box::new(ret))
+        } else {
+            ret
+        };
+        Some((call, Some(out_ty)))
+    }
+
+    fn call_field(
+        &mut self,
+        base: &Expr,
+        name: String,
+        args: &[Expr],
+        span: Span,
+    ) -> Option<(String, Option<CTy>)> {
+        let (b, bt) = self.expr(base);
+        if let Some(t) = bt.as_ref() {
+            if matches!(t, CTy::DynRef(..) | CTy::DynOwned(..)) {
+                return self.call_field_dyn(b, t, name, args, span);
             }
-            let mut decl: Option<String> = None;
-            let mut sig_ast: Option<crate::ast::FnSig> = None;
-            for t in &chain {
-                let base = self
-                    .trait_base_of
-                    .get(t)
-                    .cloned()
-                    .unwrap_or_else(|| t.clone());
-                if let Some(sig) = self
-                    .trait_method_sigs
-                    .get(&base)
-                    .and_then(|v| v.iter().find(|s| s.name == name))
-                    .cloned()
-                {
-                    decl = Some(t.clone());
-                    sig_ast = Some(sig);
-                    break;
-                }
-            }
-            let Some(decl) = decl else {
-                let owner = match name.as_str() {
-                    "to_string" if self.dyn_trait_is(&tr, "Display") => Some("Display"),
-                    "hash" if self.dyn_trait_is(&tr, "Hash") => Some("Hash"),
-                    "eq" if self.dyn_trait_is(&tr, "Eq") => Some("Eq"),
-                    "cmp" if self.dyn_trait_is(&tr, "Ord") => Some("Ord"),
-                    _ => None,
-                };
-                if let Some(owner) = owner {
-                    let dkey = self.dyn_register(owner, &[]);
-                    let recv_expr = if key == dkey {
-                        b.clone()
-                    } else {
-                        self.dyn_upcasts.insert((key.clone(), dkey.clone()));
-                        format!("lx_dyn_upcast_{}_{}({})", key, dkey, b)
-                    };
-                    match owner {
-                        "Display" => {
-                            return Some((
-                                format!("lx_dyn_call_{dkey}_to_string({recv_expr})"),
-                                Some(CTy::Str),
-                            ));
-                        }
-                        "Hash" => {
-                            if args.len() != 1 {
-                                self.err("LX0251", "`hash` 需要 1 个 seed 参数", span);
-                                return Some((recv_expr, Some(CTy::U64)));
-                            }
-                            let (a, at) = self.expr_expect(&args[0], Some(CTy::U64));
-                            let a = self.coerce(&at, &CTy::U64, a);
-                            return Some((
-                                format!("lx_dyn_call_{dkey}_hash({recv_expr}, {a})"),
-                                Some(CTy::U64),
-                            ));
-                        }
-                        "Eq" => {
-                            if args.len() != 1 {
-                                self.err("LX0251", "`eq` 需要 1 个 `&dyn Eq` 参数", span);
-                                return Some((recv_expr, Some(CTy::Bool)));
-                            }
-                            let want = CTy::DynRef("Eq".to_string(), Vec::new(), false);
-                            let (a, at) = self.expr_expect(&args[0], Some(want.clone()));
-                            let a = self.coerce(&at, &want, a);
-                            return Some((
-                                format!("lx_dyn_call_{dkey}_eq({recv_expr}, {a})"),
-                                Some(CTy::Bool),
-                            ));
-                        }
-                        "Ord" => {
-                            if args.len() != 1 {
-                                self.err("LX0251", "`cmp` 需要 1 个 `&dyn Ord` 参数", span);
-                                return Some((recv_expr, Some(CTy::I32)));
-                            }
-                            let want = CTy::DynRef("Ord".to_string(), Vec::new(), false);
-                            let (a, at) = self.expr_expect(&args[0], Some(want.clone()));
-                            let a = self.coerce(&at, &want, a);
-                            let ord_ty = self
-                                .qualified_type_name("Ordering")
-                                .map(CTy::Named)
-                                .unwrap_or(CTy::I32);
-                            return Some((
-                                format!("lx_dyn_call_{dkey}_cmp({recv_expr}, {a})"),
-                                Some(ord_ty),
-                            ));
-                        }
-                        _ => {}
-                    }
-                }
-                self.err("LX0251", format!("`&dyn {tr}` 上找不到方法 `{name}`"), span);
-                return Some(("0".into(), Some(CTy::I32)));
-            };
-            let sig = sig_ast.unwrap();
-            let decl_key = if decl == tr {
-                key.clone()
-            } else {
-                self.dyn_ancestor_key(&decl, &bindings)
-            };
-            let amap: HashMap<String, CTy> = bindings.iter().cloned().collect();
-            let saved_assoc = std::mem::replace(&mut self.assoc_cty, amap);
-            let extra = self
-                .trait_args_subst
-                .get(&decl)
-                .cloned()
-                .unwrap_or_default();
-            let saved_subst = if extra.is_empty() {
-                None
-            } else {
-                let mut m = self.subst.clone();
-                for (k, v) in &extra {
-                    m.insert(k.clone(), v.clone());
-                }
-                Some(std::mem::replace(&mut self.subst, m))
-            };
-            let mut cparams: Vec<CTy> = Vec::new();
-            for p in &sig.params {
-                if p.self_kind.is_some() {
-                    continue;
-                }
-                let pt =
-                    p.ty.as_ref()
-                        .and_then(|t| self.cty_of(t))
-                        .unwrap_or(CTy::Unit);
-                cparams.push(pt);
-            }
-            let ret = sig
-                .ret
-                .as_ref()
-                .and_then(|t| self.cty_of(t))
-                .unwrap_or(CTy::Unit);
-            if let Some(s) = saved_subst {
-                self.subst = s;
-            }
-            self.assoc_cty = saved_assoc;
-            let recv_expr = if decl != tr {
-                self.dyn_upcasts.insert((key.clone(), decl_key.clone()));
-                format!("lx_dyn_upcast_{}_{}({})", key, decl_key, b)
-            } else {
-                b.clone()
-            };
-            let mut call_args: Vec<String> = vec![recv_expr];
-            for (a, want) in args.iter().zip(cparams.iter()) {
-                let (x, at) = self.expr_expect(a, Some(want.clone()));
-                call_args.push(self.coerce(&at, want, x));
-            }
-            let call = format!(
-                "lx_dyn_call_{}_{}({})",
-                decl_key,
-                sanitize(&name),
-                call_args.join(", ")
-            );
-            return Some((call, Some(ret)));
         }
         let by_ref = matches!(&bt, Some(CTy::Ref(..)));
         let recv = bt.unwrap_or(CTy::I32).deref();

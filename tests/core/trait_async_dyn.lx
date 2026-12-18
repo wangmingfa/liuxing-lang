@@ -1,0 +1,200 @@
+// trait 异步方法支持 trait object 回归：
+// - `&dyn Trait` / `&mut dyn Trait` / 拥有式 `dyn Trait` / `Box<dyn Trait>` 调用 async 方法并 `.await`
+// - 多实现类型、同步/异步混用、默认 async 方法、`yield_now()` 真挂起
+// - trait 泛型参数、关联类型绑定、父 trait 向上强转
+// - 异步方法返回 `()`；blocking 方法在同步上下文经 trait object 调用
+
+trait Fetcher {
+    async fn fetch(&self, x: i64): i64
+    async fn twice(&self, x: i64): i64 {
+        let a = self.fetch(x).await
+        self.fetch(a).await
+    }
+    fn base(&self): i64
+}
+
+struct Inc { n: i64 }
+
+impl Fetcher for Inc {
+    async fn fetch(&self, x: i64): i64 {
+        yield_now().await
+        x + self.n
+    }
+    fn base(&self): i64 { self.n }
+}
+
+struct Inc2 { n: i64 }
+
+impl Fetcher for Inc2 {
+    async fn fetch(&self, x: i64): i64 {
+        x * self.n
+    }
+    fn base(&self): i64 { self.n }
+}
+
+async fn call_ref(f: &dyn Fetcher): i64 {
+    let a = f.fetch(3).await
+    let b = f.twice(2).await
+    a + b + f.base()
+}
+
+trait Counter {
+    async fn bump(&mut self): i64
+    fn get(&self): i64
+}
+
+struct C { n: i64 }
+
+impl Counter for C {
+    async fn bump(&mut self): i64 {
+        yield_now().await
+        self.n = self.n + 1
+        self.n
+    }
+    fn get(&self): i64 { self.n }
+}
+
+async fn call_mut(c: &mut dyn Counter): i64 {
+    let a = c.bump().await
+    let b = c.bump().await
+    a + b + c.get()
+}
+
+trait Producer<T> {
+    async fn make(&self): T
+    async fn make_twice(&self): T {
+        let v: T = self.make().await
+        v
+    }
+}
+
+struct P { n: i64 }
+
+impl Producer<i64> for P {
+    async fn make(&self): i64 { self.n }
+}
+
+struct P2 { s: str }
+
+impl Producer<str> for P2 {
+    async fn make(&self): str { self.s }
+}
+
+async fn use_prod(p: &dyn Producer<i64>): i64 {
+    let a = p.make().await
+    let b = p.make_twice().await
+    a + b
+}
+
+async fn use_prod_s(p: &dyn Producer<str>): str {
+    p.make_twice().await
+}
+
+trait Loader {
+    type Out
+    async fn load(&self): Self::Out
+    async fn twice(&self): Self::Out {
+        let a: Self::Out = self.load().await
+        a
+    }
+}
+
+struct L { v: i64 }
+
+impl Loader for L {
+    type Out = i64
+    async fn load(&self): i64 { self.v }
+}
+
+struct LS { s: str }
+
+impl Loader for LS {
+    type Out = str
+    async fn load(&self): str { self.s }
+}
+
+async fn use_loader(l: &dyn Loader<Out = i64>): i64 {
+    let a = l.load().await
+    let b = l.twice().await
+    a + b
+}
+
+async fn use_loader_s(l: &dyn Loader<Out = str>): str {
+    l.twice().await
+}
+
+trait Named {
+    fn name(&self): str
+    async fn greet(&self): str { `hi ${self.name()}` }
+}
+
+trait Worker: Named {
+    async fn work(&self, x: i64): i64
+    async fn ping(&self) { yield_now().await }
+    blocking fn blk(&self, x: i64): i64
+}
+
+struct W { k: i64 }
+
+impl Named for W {
+    fn name(&self): str { "w" }
+}
+
+impl Worker for W {
+    async fn work(&self, x: i64): i64 {
+        yield_now().await
+        x + self.k
+    }
+    blocking fn blk(&self, x: i64): i64 { x + self.k }
+}
+
+async fn use_worker(w: &dyn Worker): str {
+    let a = w.work(3).await
+    w.ping().await
+    let g = w.greet().await
+    `${w.name()}:${a}:${g}`
+}
+
+fn call_blocking(w: &dyn Worker): i64 {
+    w.blk(1)
+}
+
+async fn main() {
+    let i = Inc { n: 5 }
+    let r1 = call_ref(&i).await
+    println(r1)
+    let j = Inc2 { n: 4 }
+    let r2 = call_ref(&j).await
+    println(r2)
+
+    let mut c = C { n: 0 }
+    let r3 = call_mut(&mut c).await
+    println(r3)
+
+    let owned: dyn Fetcher = Inc { n: 1 }
+    let r4 = owned.fetch(10).await
+    println(r4)
+    let boxed: Box<dyn Fetcher> = Box::new(Inc2 { n: 3 })
+    let r5 = boxed.fetch(2).await
+    println(r5)
+
+    let p = P { n: 7 }
+    let r6 = use_prod(&p).await
+    println(r6)
+    let ps = P2 { s: "ok" }
+    let r7 = use_prod_s(&ps).await
+    println(r7)
+
+    let l = L { v: 9 }
+    let r8 = use_loader(&l).await
+    println(r8)
+    let ls = LS { s: "ls" }
+    let r9 = use_loader_s(&ls).await
+    println(r9)
+
+    let w = W { k: 4 }
+    let r10 = use_worker(&w).await
+    println(r10)
+    let r11 = call_blocking(&w)
+    println(r11)
+}

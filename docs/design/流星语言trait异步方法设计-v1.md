@@ -1,6 +1,6 @@
 # 流星语言 trait 方法 async / blocking 支持设计 v1
 
-> 状态：实现中；适用版本 v1.04。目标：trait 方法声明/impl/默认体支持 `async fn` 与 `blocking fn`，沿用既有 async 状态机与 blocking 调用约束，不引入动态派发的异步虚表。
+> 状态：已实现；适用版本 v1.04（async 方法的 trait object 支持已在 v1.06 由《流星语言 trait 异步对象设计 v1》放宽，本稿第 1/3/5/6 节相关边界以新稿为准）。目标：trait 方法声明/impl/默认体支持 `async fn` 与 `blocking fn`，沿用既有 async 状态机与 blocking 调用约束。
 
 ## 1. 语法与语义
 
@@ -14,7 +14,7 @@
   - 调用返回 Future，需 `.await`；在 async 上下文/状态机中按现有 async 方法单态化生成；
   - 支持泛型 trait 参数与关联类型在默认 async 方法体/返回类型中按实例替换（如 `trait Producer<T> { async fn make(&self): T; async fn make_twice(&self): T { ... } }`）；
   - 泛型约束 `C: Fetcher` 的静态分派可调用 async 方法（沿用既有方法调用类型检查与 Future 返回）；
-  - 带 async 方法的 trait 不满足对象安全：`&dyn` / `&mut dyn` / 拥有式 `dyn` / `Box<dyn>` 报 `LX0264`（异步虚表无法静态确定 Future 状态机）。
+  - ~~带 async 方法的 trait 不满足对象安全：`&dyn` / `&mut dyn` / 拥有式 `dyn` / `Box<dyn>` 报 `LX0264`~~（v1.06 起已放宽，见《流星语言 trait 异步对象设计 v1》）。
 - `blocking` trait 方法：
   - 是同步方法上的运行时策略标记，沿用既有 blocking 调用检查：async 上下文直接调用报 `E0520`；
   - 默认方法体、泛型约束分派、trait object 调用都按普通同步方法生成/派发（blocking 方法仍满足对象安全）。
@@ -45,7 +45,7 @@
   - 默认方法回落 MethodInfo 的 `is_async` / `is_blocking` 取 `dsig`；
   - 泛型约束方法调用（`__bound__`）MethodInfo 取 `sig.is_async` / `sig.is_blocking`；
   - trait object 方法调用（`__dyn__`）同样透传（async 已由对象安全拦截）。
-- 对象安全：`check_dyn_trait` 遇到 `sig.is_async` 报 `LX0264`（异步方法不能用于 trait object）；`dyn_method_call` 对 async 方法加同码防御性拦截。
+- 对象安全：`check_dyn_trait` / `dyn_method_call` 的 async 限制已在 v1.06 移除（见《流星语言 trait 异步对象设计 v1》）；泛型方法等其他对象安全约束保留。
 - 既有 async 方法调用检查（`user_method` / `check_fn`）复用 MethodInfo 的 `is_async` 返回 `Ty::Future`、`.await` 上下文校验与 `E0520` blocking 调用检查，无需新逻辑。
 
 ## 4. codegen
@@ -64,7 +64,7 @@
 - `LX0257`：impl 方法 `async` / `blocking` 修饰与 trait 声明不一致。
 - `LX0302`：trait 方法同时标 `async` 与 `blocking`。
 - `LX0301`：泛型 async trait 方法、泛型 impl 目标上的 async trait 方法、内建类型 async 方法（沿用既有 async v0 口径）。
-- `LX0264`：带 async 方法的 trait 作为 trait object（`&dyn` / `Box<dyn>` 等）。
+- ~~`LX0264`：带 async 方法的 trait 作为 trait object（`&dyn` / `Box<dyn>` 等）~~（v1.06 起不再报错，见《流星语言 trait 异步对象设计 v1》）。
 - `E0520`：async 上下文调用 blocking trait 方法（沿用既有 blocking 检查）。
 - `E0408`：嵌套位置 `.await` 等既有 async 约束保持生效。
 
@@ -84,6 +84,6 @@
   - impl 缺少/多写 `async` 或 `blocking` 修饰 → `LX0257`；
   - trait 方法同时 `async blocking` → `LX0302`；
   - trait 方法泛型 + async、泛型 impl 目标 async → `LX0301`；
-  - `&dyn` / `Box<dyn>` 带 async 方法的 trait → `LX0264`；
+  - ~~`&dyn` / `Box<dyn>` 带 async 方法的 trait → `LX0264`~~（v1.06 起改为正向支持，见新设计稿）；
   - async 上下文调用 blocking trait 方法 → `E0520`。
 - 文档：教程 12.4/12.5 增补；SPEC §4.3 第 14 条与诊断表、版本 v1.04；设计稿本文件；`22.reference.md` 重生成；PROGRESS/README/TASKS 同步。

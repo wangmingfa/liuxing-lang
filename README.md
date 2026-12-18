@@ -16,7 +16,7 @@ Liuxing 的设计借鉴了 Rust、MoonBit 等语言的优秀理念，也受益�
 - **所有权 + 借用检查**：Copy / Share / Move / Unique 四类复制语义，移动即所有权转移；借用冲突在编译期报错（LX0216/LX0217），支持字段级部分移动。
 - **自动 GC + 确定性清理**：闭包捕获环境、字符串缓冲、`Vec`/`Map`/`Set` 数据缓冲由非移动标记-清除 GC 自动回收（按堆字节预算自适应触发）；需要确定性的场景用 `defer` / `errdefer` 逆序清理。
 - **函数与闭包统一**：普通函数与闭包同一套类型与调用语法，捕获全自动，`fn` 可协变成 `fn mut`。
-- **trait + 泛型单态化**：trait 声明/实现/默认方法/继承/关联类型齐全（支持跨模块同名 trait、trait 泛型参数 `trait Convert<T>`、方法自身泛型参数 `fn m<U>(...)` 与方法 `async`/`blocking` 修饰，实参贯通 impl/约束/父 trait/trait object），`dyn Trait` 借用胖指针与拥有式 trait object（`dyn Trait`/`Box<dyn Trait>`，`Box::new` 装箱与 vtable 析构）；泛型在调用点单态化成具体 C 类型，运行时零开销。
+- **trait + 泛型单态化**：trait 声明/实现/默认方法/继承/关联类型齐全（支持跨模块同名 trait、trait 泛型参数 `trait Convert<T>`、方法自身泛型参数 `fn m<U>(...)` 与方法 `async`/`blocking` 修饰，实参贯通 impl/约束/父 trait/trait object），`dyn Trait` 借用胖指针与拥有式 trait object（`dyn Trait`/`Box<dyn Trait>`，`Box::new` 装箱与 vtable 析构），带 `async fn` 的 trait 也可作为 trait object 调用异步方法并 `.await`；泛型在调用点单态化成具体 C 类型，运行时零开销。
 - **错误处理三通道**：`Result`/`Option` + `?` 传播 + `catch`/`or` 兜底；静默丢弃 `Result`/`Option` 会告警。
 - **惰性迭代器链**：`v.iter().map(f).filter(g).take(3)` 一路链式接下去，句柄是小结构、可复制。
 - **模块系统 v2**：目录即模块树、`@` 包根、全路径符号键、跨模块重名、`use ... as`、`lx.toml [deps]` 本地路径 / git 仓库依赖 + `lx.lock` 锁定。
