@@ -1,0 +1,26 @@
+// 同步 HTTP 客户端离线自测：URL 校验与不支持协议的确定性错误路径。
+use core::http::get
+use core::http::post
+
+fn main() {
+    match get("https://example.com/") {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
+    match get("ftp://example.com/") {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
+    match get("http://127.0.0.1:0/") {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
+    match get("http:///path") {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
+    match post("https://example.com/", "text/plain", "hi") {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
+}

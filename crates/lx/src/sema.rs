@@ -5650,17 +5650,6 @@ impl Checker {
         }
     }
 
-    /// §6.8.9：`?` 产出的成功值要不要与返回类型兼容。
-    ///
-    /// `()` 是例外：`f()?;` 这种「只关心成功/失败、不关心成功值」的写法在返回
-    /// `Result<T, E>` 的函数里很常见（`T` 不是 `()` 也一样）。此时 `?` 产出的
-    /// `()` 只能被丢弃——真要拿它当值用，使用点会照常报类型不匹配。
-    fn try_value_compatible(&self, got: &Ty, want: &Ty) -> bool {
-        // 源码里的 `()` 类型解析成空元组，写出来的 `Ty::Unit` 也要算
-        let unit = matches!(got, Ty::Unit) || matches!(got, Ty::Tuple(v) if v.is_empty());
-        unit || self.compatible(got, want)
-    }
-
     fn expect(&mut self, got: &Ty, want: &Ty, what: &str) {
         if !self.compatible(got, want) {
             self.future_mismatch(got, want, what);
@@ -8515,15 +8504,6 @@ impl Checker {
                                         self.ret_ty.render()
                                     ),
                                 );
-                            } else if !self.try_value_compatible(&args[0], &ra[0]) {
-                                self.err(
-                                    "LX0211",
-                                    format!(
-                                        "`?` 的成功值类型 {} 与返回类型 {} 不一致",
-                                        args[0].render(),
-                                        ra[0].render()
-                                    ),
-                                );
                             } else if !self.compatible(&args[1], &ra[1]) {
                                 self.err(
                                     "LX0211",
@@ -8547,18 +8527,10 @@ impl Checker {
                     }
                     Ty::Named { name, args } if name == "Option" && args.len() == 1 => {
                         match &self.ret_ty {
-                            Ty::Named { name: rn, args: ra } if rn == "Option" && ra.len() == 1 => {
-                                if !self.try_value_compatible(&args[0], &ra[0]) {
-                                    self.err(
-                                        "LX0211",
-                                        format!(
-                                            "`?` 的成功值类型 {} 与返回类型 {} 不一致",
-                                            args[0].render(),
-                                            ra[0].render()
-                                        ),
-                                    );
-                                }
-                            }
+                            Ty::Named {
+                                name: rn,
+                                args: _ra,
+                            } if rn == "Option" && _ra.len() == 1 => {}
                             other => self.err(
                                 "LX0224",
                                 format!(
@@ -9397,6 +9369,70 @@ impl Checker {
                                 },
                                 Ty::Str,
                             ],
+                        }),
+                    };
+                }
+                // 同步 TCP 底层原语（core::net::TcpStream 包装）：句柄是 fd 整数，
+                // 关闭/超时/收发都返回 Result<_, str>；HTTP 协议层在 core/http.lx。
+                "net_connect_fd" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Str, Ty::Int(IntTy::I32)],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Int(IntTy::I64), Ty::Str],
+                        }),
+                    };
+                }
+                "net_send_fd" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![
+                            Ty::Int(IntTy::I64),
+                            Ty::Ref {
+                                mutable: false,
+                                inner: Box::new(Ty::Slice(Box::new(Ty::Int(IntTy::U8)))),
+                            },
+                        ],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Unit, Ty::Str],
+                        }),
+                    };
+                }
+                "net_recv_fd" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64), Ty::Int(IntTy::I64)],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![
+                                Ty::Named {
+                                    name: "Vec".into(),
+                                    args: vec![Ty::Int(IntTy::U8)],
+                                },
+                                Ty::Str,
+                            ],
+                        }),
+                    };
+                }
+                "net_shutdown_fd" | "net_close_fd" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64)],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Unit, Ty::Str],
+                        }),
+                    };
+                }
+                "net_set_timeout_fd" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64), Ty::Int(IntTy::I64)],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Unit, Ty::Str],
                         }),
                     };
                 }
@@ -15751,7 +15787,8 @@ impl Checker {
 
         fn walk(
             items: &[Item],
-            lower: &mut dyn FnMut(&Type) -> Option<String>,
+            mod_path: &mut Vec<String>,
+            lower: &dyn Fn(&[String], &Type) -> Option<String>,
             seen: &mut HashMap<String, usize>,
             user_drop: &mut HashSet<String>,
             must_close: &mut HashSet<String>,
@@ -15760,7 +15797,7 @@ impl Checker {
             for item in items {
                 match item {
                     Item::Impl(b) => {
-                        let Some(key) = lower(&b.target) else {
+                        let Some(key) = lower(mod_path, &b.target) else {
                             continue;
                         };
                         for m in &b.methods {
@@ -15853,7 +15890,9 @@ impl Checker {
                     }
                     Item::Mod(m) => {
                         if let Some(inner) = &m.items {
-                            walk(inner, lower, seen, user_drop, must_close, out);
+                            mod_path.push(m.name.clone());
+                            walk(inner, mod_path, lower, seen, user_drop, must_close, out);
+                            mod_path.pop();
                         }
                     }
                     _ => {}
@@ -15865,18 +15904,33 @@ impl Checker {
         {
             let structs = &self.structs;
             let enums = &self.enums;
-            let mut lower = |t: &Type| -> Option<String> {
+            let lower = |mp: &[String], t: &Type| -> Option<String> {
                 let gens = impl_target_generics(t);
                 let ty = match t {
-                    Type::Path { path, args } if args.is_empty() && path.len() == 1 => {
-                        let name = &path[0];
-                        if structs.contains_key(name) || enums.contains_key(name) {
-                            Some(Ty::Named {
-                                name: name.clone(),
-                                args: Vec::new(),
-                            })
+                    Type::Path { path, args } if args.is_empty() && !path.is_empty() => {
+                        if path.len() == 1 {
+                            let name = &path[0];
+                            let mut found = None;
+                            // 从当前模块向上找：core/net 里的 `impl TcpStream` 要落成
+                            // `core::net::TcpStream`，否则独立检查 core 文件时根副本
+                            // 与 core 副本会被算成同一类型的两次 drop（误报 E0202）。
+                            for i in (0..=mp.len()).rev() {
+                                let mut v = mp[..i].to_vec();
+                                v.push(name.clone());
+                                let k = v.join("::");
+                                if structs.contains_key(&k) || enums.contains_key(&k) {
+                                    found = Some(k);
+                                    break;
+                                }
+                            }
+                            found
                         } else {
-                            None
+                            let k = path.join("::");
+                            if structs.contains_key(&k) || enums.contains_key(&k) {
+                                Some(k)
+                            } else {
+                                None
+                            }
                         }
                     }
                     _ => {
@@ -15884,11 +15938,13 @@ impl Checker {
                         None
                     }
                 };
-                ty.and_then(|t| type_key(&t))
+                ty
             };
+            let mut mod_path: Vec<String> = Vec::new();
             walk(
                 &prog.items,
-                &mut lower,
+                &mut mod_path,
+                &lower,
                 &mut seen,
                 &mut user_drop,
                 &mut must_close,
@@ -18924,6 +18980,40 @@ fn f(r: Result<i32, str>): Result<i32, i32> {
 }
 "#;
         assert!(codes(src).contains(&"LX0211"), "{:?}", codes(src));
+    }
+
+    #[test]
+    fn result_question_allows_different_ok_type() {
+        // `?` 只搬运 Err：成功值类型可以与函数 Ok 类型不同（Rust 语义）。
+        let src = r#"
+fn get(): Result<i32, str> {
+    Result::Ok(3)
+}
+fn make(): Result<Vec<i32>, str> {
+    Result::Ok(Vec::new())
+}
+fn main(): Result<(), str> {
+    let _ = get()?
+    let v = make()?
+    println(v.len())
+    Result::Ok(())
+}
+"#;
+        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
+    }
+
+    #[test]
+    fn question_in_bare_main_still_rejected() {
+        let src = r#"
+fn get(): Result<i32, str> {
+    Result::Ok(3)
+}
+fn main() {
+    let _ = get()?
+    println("no")
+}
+"#;
+        assert!(codes(src).contains(&"LX0224"), "{:?}", codes(src));
     }
 
     #[test]

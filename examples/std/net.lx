@@ -1,0 +1,42 @@
+// 同步 TCP 客户端（core::net::TcpStream）：阻塞 connect / send / recv /
+// shutdown / set_timeout / close，失败统一返回 Result<_, str>。
+// 无参数运行只演示离线错误路径；带 host port 可连接真实服务：
+//   lx run examples/std/net.lx -- 127.0.0.1 8080
+use core::net::TcpStream
+
+fn run(host: str, port: i32): Result<(), str> {
+    let mut stream = TcpStream::connect(host, port)?
+    // 显式 close 幂等；defer 保证提前返回也会关闭，drop 只兜底释放 fd
+    defer stream.close()
+    stream.set_timeout(5000)?
+    let bytes = "hello\n".to_bytes()
+    stream.send(&bytes[..])?
+    println("sent " + to_string(bytes.len()) + " bytes")
+    let data = stream.recv(1024)?
+    if data.len() == 0 {
+        println("peer closed")
+    } else {
+        println("recv " + to_string(data.len()) + " bytes")
+    }
+    stream.shutdown()?
+    return Result::Ok(())
+}
+
+fn main() {
+    let a = args()
+    let mut host = "127.0.0.1"
+    let mut port: i32 = 0
+    if a.len() >= 2 {
+        host = a[0]
+        let parsed = a[1].to_i32()
+        match parsed {
+            Option::Some(v) => { port = v },
+            Option::None => {},
+        }
+    }
+    // 端口非法（含默认 0）时 connect 直接返回 Err，消息说明原因
+    match run(host, port) {
+        Result::Ok(_) => println("done"),
+        Result::Err(m) => println("error: " + m),
+    }
+}

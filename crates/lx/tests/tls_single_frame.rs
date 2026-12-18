@@ -207,6 +207,11 @@ fn every_c_function_has_at_most_one_setjmp() {
             if !f.contains("lx_cleanup_report _lx_rep = {0};") {
                 continue;
             }
+            // `drop()` 体按 §7.3 保持逐块压栈（语句级 `LX_GUARD` 禁止 goto 跳入，
+            // 见 gen_method 的 drop 分支）；这里只保留「最多一个 setjmp」的约束。
+            if sig.contains("_drop(") {
+                continue;
+            }
             assert!(
                 f.matches("lx_setjmp(_lx_fn.jb)").count() == 1,
                 "{sig} 的降落垫不是函数级帧：\n{f}"

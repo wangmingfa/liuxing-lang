@@ -106,6 +106,10 @@ pub struct BuildSpec {
 impl BuildSpec {
     /// 默认 spec：只为不破坏旧行为。opt 是 `cc_opt_level()` 的返回值。
     pub fn default_for(opt: &str, target: Target) -> BuildSpec {
+        let mut ldflags = vec!["-pthread".to_string(), "-lm".to_string()];
+        if target.os == "windows" {
+            ldflags.push("-lws2_32".to_string());
+        }
         BuildSpec {
             cc: std::env::var("CC").unwrap_or_else(|_| "cc".to_string()),
             cflags: vec![
@@ -113,7 +117,7 @@ impl BuildSpec {
                 opt.to_string(),
                 "-pthread".to_string(),
             ],
-            ldflags: vec!["-pthread".to_string(), "-lm".to_string()],
+            ldflags,
             sources: Vec::new(),
             target,
         }
@@ -157,6 +161,22 @@ impl BuildSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_windows_links_winsock() {
+        let win = BuildSpec::default_for("-O1", Target::parse("windows-x86_64"));
+        assert!(
+            win.ldflags.contains(&"-lws2_32".to_string()),
+            "{:?}",
+            win.ldflags
+        );
+        let mac = BuildSpec::default_for("-O1", Target::parse("macos-aarch64"));
+        assert!(
+            !mac.ldflags.contains(&"-lws2_32".to_string()),
+            "{:?}",
+            mac.ldflags
+        );
+    }
 
     #[test]
     fn target_alias_normalization() {

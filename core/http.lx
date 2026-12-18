@@ -1,0 +1,413 @@
+// 同步 HTTP/1.1 客户端（首批，基于 core::net::TcpStream）。
+//
+// 只支持 `http://`（`https://` 明确返回 Err("TLS 未支持")，后续批次再补 TLS）。
+// - GET / POST（Content-Length 或 chunked 请求体由 post/post_bytes 自动构造）
+// - 响应 body 支持 Content-Length、Transfer-Encoding: chunked、连接关闭定界
+// - 默认 I/O 超时 30s；响应头上限 64 KiB，响应体上限 64 MiB
+// - 不跟随 3xx 重定向，调用方自行检查 status / Location
+// - 发送 `Connection: close`，每个请求独立建连，语义简单可预期
+// 异步场景在 async 函数里用 spawn_blocking 包装同步调用（见教程并发章节）。
+
+/// HTTP 响应：状态码、原始头列表（保留大小写与次序）、响应体字节。
+pub struct HttpResponse {
+    pub status: i32,
+    pub headers: Vec<(str, str)>,
+    pub body: Vec<u8>,
+}
+
+impl HttpResponse {
+    /// 按名称查响应头（ASCII 大小写不敏感），返回第一个匹配的值。
+    fn header(&self, name: str): Option<str> {
+        let n = self.headers.len() as i64
+        let mut i: i64 = 0
+        while i < n {
+            let k = self.headers[i as usize].0
+            if k.ascii_case_eq(name) {
+                return Option::Some(self.headers[i as usize].1)
+            }
+            i = i + 1
+        }
+        return Option::None
+    }
+
+    /// 把响应体按 UTF-8 解码为字符串（非法字节替换为 U+FFFD）。
+    fn text(&self): str {
+        return bytes_to_str(&self.body[..])
+    }
+}
+
+const HTTP_MAX_HEAD: i64 = 65536
+const HTTP_MAX_BODY: i64 = 67108864
+const HTTP_DEFAULT_TIMEOUT_MS: i64 = 30000
+
+fn bytes_to_str(data: &[u8]): str {
+    let mut cs: Vec<char> = Vec::new()
+    let n = data.len() as i64
+    let mut i: i64 = 0
+    while i < n {
+        let b0 = data[i as usize] as u32
+        if b0 < 0x80 {
+            cs.push(b0 as char)
+            i = i + 1
+            continue
+        }
+        let mut len: i64 = 0
+        let mut mask: u32 = 0
+        if b0 >= 0xC2 && b0 <= 0xDF {
+            len = 2
+            mask = 0x1F
+        } else if b0 >= 0xE0 && b0 <= 0xEF {
+            len = 3
+            mask = 0x0F
+        } else if b0 >= 0xF0 && b0 <= 0xF4 {
+            len = 4
+            mask = 0x07
+        }
+        if len == 0 || i + len > n {
+            cs.push('\u{FFFD}')
+            i = i + 1
+            continue
+        }
+        let mut cp: u32 = b0 & mask
+        let mut ok = true
+        let mut k: i64 = 1
+        while k < len {
+            let cc = data[i as usize + k as usize] as u32
+            if (cc & 0xC0) != 0x80 {
+                ok = false
+                break
+            }
+            cp = (cp << 6) | (cc & 0x3F)
+            k = k + 1
+        }
+        let bad3 = len == 3 && (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF))
+        let bad4 = len == 4 && (cp < 0x10000 || cp > 0x10FFFF)
+        if !ok || bad3 || bad4 {
+            cs.push('\u{FFFD}')
+            i = i + 1
+            continue
+        }
+        cs.push(cp as char)
+        i = i + len
+    }
+    return str::from_chars(cs)
+}
+
+fn parse_port(s: str): Result<i32, str> {
+    let mut p: i32 = 0
+    match s.to_i32() {
+        Option::Some(v) => { p = v },
+        Option::None => { return Result::Err("HTTP: URL 端口非法") },
+    }
+    if p <= 0 || p > 65535 {
+        return Result::Err("HTTP: URL 端口必须在 1..65535")
+    }
+    return Result::Ok(p)
+}
+
+// 拆出 (host, Host 头原文, 路径, 端口)
+fn parse_url(url: str): Result<(str, str, str, i32), str> {
+    if url.starts_with("https://") {
+        return Result::Err("TLS 未支持")
+    }
+    let mut rest: str = ""
+    match url.strip_prefix("http://") {
+        Option::Some(r) => { rest = r },
+        Option::None => { return Result::Err("HTTP: 仅支持 http:// URL") },
+    }
+    if rest.len() == 0 {
+        return Result::Err("HTTP: URL 缺少主机")
+    }
+    let slash = rest.index_of("/")
+    let mut hostport = rest
+    let mut path = "/"
+    if slash >= 0 {
+        hostport = rest[0..slash]
+        path = rest[slash..]
+    } else {
+        let q = rest.index_of("?")
+        if q >= 0 {
+            hostport = rest[0..q]
+            path = "/" + rest[q..]
+        }
+    }
+    if hostport.len() == 0 {
+        return Result::Err("HTTP: URL 缺少主机")
+    }
+    let mut host = hostport
+    let mut port: i32 = 80
+    if hostport.starts_with("[") {
+        let close = hostport.index_of("]")
+        if close < 0 {
+            return Result::Err("HTTP: IPv6 地址缺少 ]")
+        }
+        host = hostport[1..close]
+        if close + 1 < hostport.len() as i64 {
+            let tail = hostport[(close + 1) as usize..]
+            if !tail.starts_with(":") {
+                return Result::Err("HTTP: 主机后只允许 :端口")
+            }
+            port = parse_port(tail[1..])?
+        }
+    } else {
+        let colon = hostport.rindex_of(":")
+        if colon >= 0 {
+            host = hostport[0..colon]
+            port = parse_port(hostport[(colon + 1) as usize..])?
+        }
+    }
+    if host.len() == 0 {
+        return Result::Err("HTTP: URL 缺少主机")
+    }
+    return Result::Ok((host, hostport, path, port))
+}
+
+// 在缓冲区中找响应头结束位置 (头文本结束, body 起点)；未找到返回 (-1, -1)
+fn find_header_end(buf: &Vec<u8>): (i64, i64) {
+    let n = buf.len() as i64
+    let mut i: i64 = 0
+    while i + 1 < n {
+        if buf[i as usize] == b'\r' && buf[i as usize + 1] == b'\n' {
+            if i + 3 < n && buf[i as usize + 2] == b'\r' && buf[i as usize + 3] == b'\n' {
+                return (i, i + 4)
+            }
+        }
+        if buf[i as usize] == b'\n' && buf[i as usize + 1] == b'\n' {
+            return (i, i + 2)
+        }
+        i = i + 1
+    }
+    return (-1, -1)
+}
+
+fn grow_buf(stream: &mut core::net::TcpStream, buf: &mut Vec<u8>): Result<i64, str> {
+    let chunk = stream.recv(8192)?
+    if chunk.len() == 0 {
+        return Result::Ok(0)
+    }
+    if (buf.len() + chunk.len()) as i64 > HTTP_MAX_BODY + HTTP_MAX_HEAD {
+        return Result::Err("HTTP: 响应超过 64 MiB 上限")
+    }
+    buf.extend(chunk)
+    return Result::Ok(1)
+}
+
+fn decode_chunked(raw: &[u8]): Result<Vec<u8>, str> {
+    let mut out: Vec<u8> = Vec::new()
+    let n = raw.len() as i64
+    let mut pos: i64 = 0
+    loop {
+        let mut line_end: i64 = -1
+        let mut i = pos
+        while i + 1 < n {
+            if raw[i as usize] == b'\r' && raw[i as usize + 1] == b'\n' {
+                line_end = i
+                break
+            }
+            i = i + 1
+        }
+        if line_end < 0 {
+            return Result::Err("HTTP: chunked 块长度行不完整")
+        }
+        let size_text = bytes_to_str(&raw[pos as usize..line_end as usize])
+        let mut hex = size_text
+        let semi = hex.index_of(";")
+        if semi >= 0 {
+            hex = hex[0..semi]
+        }
+        hex = hex.trim()
+        if hex.len() == 0 {
+            return Result::Err("HTTP: chunked 块长度为空")
+        }
+        let mut size: i64 = 0
+        let mut k: i64 = 0
+        while k < (hex.len() as i64) {
+            let b = hex[k as usize]
+            let mut d: i64 = -1
+            if b >= b'0' && b <= b'9' {
+                d = (b - b'0') as i64
+            } else if b >= b'a' && b <= b'f' {
+                d = (b - b'a') as i64 + 10
+            } else if b >= b'A' && b <= b'F' {
+                d = (b - b'A') as i64 + 10
+            }
+            if d < 0 {
+                return Result::Err("HTTP: chunked 块长度不是十六进制")
+            }
+            size = size * 16 + d
+            if size > HTTP_MAX_BODY {
+                return Result::Err("HTTP: chunked 块超过 64 MiB 上限")
+            }
+            k = k + 1
+        }
+        pos = line_end + 2
+        if size == 0 {
+            break
+        }
+        if pos + size + 2 > n {
+            return Result::Err("HTTP: chunked 数据不完整")
+        }
+        let mut j: i64 = 0
+        while j < size {
+            out.push(raw[(pos + j) as usize])
+            j = j + 1
+        }
+        pos = pos + size
+        if raw[pos as usize] != b'\r' || raw[pos as usize + 1] != b'\n' {
+            return Result::Err("HTTP: chunked 块后缺少 CRLF")
+        }
+        pos = pos + 2
+    }
+    return Result::Ok(out)
+}
+
+fn request(
+    method: str,
+    url: str,
+    content_type: str,
+    body: &[u8],
+    has_body: bool,
+): Result<HttpResponse, str> {
+    let parts = parse_url(url)?
+    let host = parts.0
+    let hostheader = parts.1
+    let path = parts.2
+    let port = parts.3
+    let mut stream = core::net::TcpStream::connect(host, port)?
+    defer stream.close()
+    stream.set_timeout(HTTP_DEFAULT_TIMEOUT_MS)?
+
+    let mut head = method + " " + path + " HTTP/1.1\r\nHost: " + hostheader + "\r\nConnection: close\r\n"
+    if has_body {
+        head = head + "Content-Type: " + content_type + "\r\nContent-Length: " + to_string(body.len() as i64) + "\r\n"
+    }
+    head = head + "\r\n"
+    let hb = head.to_bytes()
+    stream.send(&hb[..])?
+    if has_body && body.len() > 0 {
+        stream.send(body)?
+    }
+
+    let mut buf: Vec<u8> = Vec::new()
+    let mut he = find_header_end(&buf)
+    while he.0 < 0 {
+        let got = grow_buf(&mut stream, &mut buf)?
+        if got == 0 {
+            return Result::Err("HTTP: 连接在响应头结束前关闭")
+        }
+        he = find_header_end(&buf)
+        if he.0 < 0 && buf.len() as i64 > HTTP_MAX_HEAD {
+            return Result::Err("HTTP: 响应头超过 64 KiB 上限")
+        }
+    }
+    let head_str = bytes_to_str(&buf[0..he.0 as usize])
+    let lines = head_str.lines()
+    if lines.len() == 0 {
+        return Result::Err("HTTP: 响应为空")
+    }
+    let status_parts = lines[0].split_whitespace()
+    if status_parts.len() < 2 || !status_parts[0].starts_with("HTTP/") {
+        return Result::Err("HTTP: 响应状态行非法")
+    }
+    let mut status: i32 = 0
+    match status_parts[1].to_i32() {
+        Option::Some(v) => { status = v },
+        Option::None => { return Result::Err("HTTP: 响应状态码非法") },
+    }
+    let mut headers: Vec<(str, str)> = Vec::new()
+    let mut li: i64 = 1
+    while li < lines.len() as i64 {
+        let line = lines[li as usize]
+        let idx = line.index_of(":")
+        if idx > 0 {
+            let k = line[0..idx].trim()
+            let v = line[(idx + 1) as usize..].trim()
+            headers.push((k, v))
+        }
+        li = li + 1
+    }
+
+    let mut chunked = false
+    let mut clen: i64 = -1
+    let mut hi: i64 = 0
+    while hi < headers.len() as i64 {
+        let k = headers[hi as usize].0
+        let v = headers[hi as usize].1
+        if k.ascii_case_eq("transfer-encoding") && v.to_lower().contains("chunked") {
+            chunked = true
+        }
+        if k.ascii_case_eq("content-length") {
+            match v.trim().to_i64() {
+                Option::Some(n) => {
+                    if n < 0 {
+                        return Result::Err("HTTP: Content-Length 为负")
+                    }
+                    clen = n
+                }
+                Option::None => { return Result::Err("HTTP: Content-Length 非法") },
+            }
+        }
+        hi = hi + 1
+    }
+
+    let body_start = he.1 as usize
+    let mut body: Vec<u8> = Vec::new()
+    if chunked {
+        loop {
+            let got = grow_buf(&mut stream, &mut buf)?
+            if got == 0 {
+                break
+            }
+        }
+        body = decode_chunked(&buf[body_start..])?
+    } else if clen >= 0 {
+        if clen > HTTP_MAX_BODY {
+            return Result::Err("HTTP: 响应体超过 64 MiB 上限")
+        }
+        let need = he.1 + clen
+        while (buf.len() as i64) < need {
+            let got = grow_buf(&mut stream, &mut buf)?
+            if got == 0 {
+                break
+            }
+        }
+        if (buf.len() as i64) < need {
+            return Result::Err("HTTP: 响应体不完整")
+        }
+        let mut i: i64 = body_start as i64
+        while i < need {
+            body.push(buf[i as usize])
+            i = i + 1
+        }
+    } else {
+        loop {
+            let got = grow_buf(&mut stream, &mut buf)?
+            if got == 0 {
+                break
+            }
+        }
+        let mut i: i64 = body_start as i64
+        while i < (buf.len() as i64) {
+            body.push(buf[i as usize])
+            i = i + 1
+        }
+    }
+    return Result::Ok(HttpResponse { status: status, headers: headers, body: body })
+}
+
+/// 发送 HTTP GET 请求（`http://`）。
+pub fn get(url: str): Result<HttpResponse, str> {
+    let empty: Vec<u8> = Vec::new()
+    return request("GET", url, "", &empty[..], false)
+}
+
+/// 发送 HTTP POST 请求，body 为字节切片（自动设置 Content-Type / Content-Length）。
+pub fn post_bytes(url: str, content_type: str, body: &[u8]): Result<HttpResponse, str> {
+    return request("POST", url, content_type, body, true)
+}
+
+/// 发送 HTTP POST 请求，body 为字符串（按 UTF-8 字节发送）。
+pub fn post(url: str, content_type: str, body: str): Result<HttpResponse, str> {
+    let bytes = body.to_bytes()
+    return request("POST", url, content_type, &bytes[..], true)
+}

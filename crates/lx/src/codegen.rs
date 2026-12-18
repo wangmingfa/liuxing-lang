@@ -4150,6 +4150,27 @@ impl Codegen {
         }
     }
 
+    /// 若 `main` 返回 `Result<_, str>`，返回 `(Err 变体 tag, C 返回类型)`；
+    /// 入口据此把 `Err` 打印到 stderr 并以退出码 1 结束。
+    fn main_result_err_str(&mut self, ret: &CTy) -> Option<(usize, String)> {
+        let CTy::Named(name) = ret else { return None };
+        if self.inst_base.get(name).map(String::as_str) != Some("Result") {
+            return None;
+        }
+        let args = self.inst_args.get(name)?;
+        let err = args.get(1)?;
+        if *err != CTy::Str {
+            return None;
+        }
+        let def = self.enums.get(name)?;
+        let tag = def
+            .variants
+            .iter()
+            .position(|v| v.name == "Err")
+            .unwrap_or(1);
+        Some((tag, self.c_val(ret)))
+    }
+
     fn emit(&mut self, prog: &Program) {
         self.out.push_str(
             "/* 由 lx 生成（M4.4） */\n\
@@ -4171,12 +4192,21 @@ impl Codegen {
              #include <time.h>\n\
              #include <sys/wait.h>\n\
              #include <signal.h>\n\
+             /* 同步 socket / TCP 客户端（core::net）：POSIX 头；Windows 在下面用 winsock */\n\
+             #ifndef _WIN32\n\
+             #include <sys/types.h>\n\
+             #include <sys/socket.h>\n\
+             #include <sys/time.h>\n\
+             #include <netdb.h>\n\n\
+             #endif\n\
              /* 浮点方法 sqrt/pow/floor/ceil 走 libm；-lm 在链接期补 */\n\
              #include <math.h>\n\
              /* Windows：MinGW 没有 sysconf/_SC_NPROCESSORS_ONLN，核数改用 Win32 */\n\
              #ifdef _WIN32\n\
              #define WIN32_LEAN_AND_MEAN\n\
              #define NOMINMAX\n\
+             #include <winsock2.h>\n\
+             #include <ws2tcpip.h>\n\
              #include <windows.h>\n\
              #endif\n\n\
              typedef struct lx_closure { void *fn; void *env; } lx_closure;\n\
@@ -4986,6 +5016,305 @@ static void lx_proc_close(lx_proc_handle *h) {
 }
 "#,
             );
+        }
+        // 同步 socket / TCP 底层（core::net 的 TcpStream 包装）：
+        // 平台分支在 Rust 侧定，避开 csplit 拆散 #ifdef；错误消息统一走 GC 字符串。
+        if cfg!(windows) {
+            self.out.push_str(
+                r#"
+static lx_str lx_net_lit(const char *s) {
+    int64_t n = (int64_t)strlen(s);
+    char *p = lx_gc_new((size_t)n + 1);
+    if (!p) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+    memcpy(p, s, (size_t)n + 1);
+    return (lx_str){ p, n };
+}
+static lx_str lx_net_err_win(const char *what, int code) {
+    char buf[160];
+    int n = snprintf(buf, sizeof buf, "%s 失败 (WSA=%d)", what, code);
+    if (n < 0) n = 0;
+    if (n >= (int)sizeof buf) n = (int)sizeof buf - 1;
+    char *p = lx_gc_new((size_t)n + 1);
+    if (!p) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+    memcpy(p, buf, (size_t)n);
+    p[n] = '\0';
+    return (lx_str){ p, (int64_t)n };
+}
+static int32_t lx_net_wsa(void) {
+    static int ready = 0;
+    if (!ready) {
+        WSADATA w;
+        if (WSAStartup(MAKEWORD(2, 2), &w) != 0) return 1;
+        ready = 1;
+    }
+    return 0;
+}
+static int32_t lx_net_connect(lx_str host, int32_t port, int64_t *out_fd, lx_str *msg) {
+    if (lx_net_wsa() != 0) { *msg = lx_net_lit("connect: 网络初始化失败"); return 2; }
+    if (port <= 0 || port > 65535) { *msg = lx_net_lit("connect: 端口必须在 1..65535"); return 1; }
+    if (host.len <= 0) { *msg = lx_net_lit("connect: 主机为空"); return 1; }
+    char *h = (char *)malloc((size_t)host.len + 1);
+    if (!h) { *msg = lx_net_lit("connect: 内存不足"); return 3; }
+    if (host.len > 0) memcpy(h, host.data, (size_t)host.len);
+    h[host.len] = '\0';
+    char portbuf[16];
+    snprintf(portbuf, sizeof portbuf, "%d", (int)port);
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_protocol = IPPROTO_TCP;
+    struct addrinfo *res = NULL;
+    int gai = getaddrinfo(h, portbuf, &hints, &res);
+    free(h);
+    if (gai != 0) { *msg = lx_net_err_win("connect 地址解析", gai); return 2; }
+    int last = 0;
+    int64_t got = -1;
+    for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+        SOCKET s = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (s == INVALID_SOCKET) { last = WSAGetLastError(); continue; }
+        int rc = connect(s, ai->ai_addr, (int)ai->ai_addrlen);
+        if (rc == 0) { got = (int64_t)(uintptr_t)s; break; }
+        last = WSAGetLastError();
+        closesocket(s);
+    }
+    freeaddrinfo(res);
+    if (got < 0) { *msg = lx_net_err_win("connect", last ? last : WSAECONNREFUSED); return 2; }
+    *out_fd = got;
+    return 0;
+}
+static int32_t lx_net_send(int64_t fd, const char *data, int64_t len, lx_str *msg) {
+    if (lx_net_wsa() != 0) { *msg = lx_net_lit("send: 网络初始化失败"); return 2; }
+    if (fd < 0) { *msg = lx_net_lit("send: 无效句柄"); return 1; }
+    if (len < 0 || (len > 0 && !data)) { *msg = lx_net_lit("send: 参数非法"); return 1; }
+    int64_t off = 0;
+    while (off < len) {
+        int64_t chunk = len - off;
+        if (chunk > 1073741824) chunk = 1073741824;
+        int n = send((SOCKET)(uintptr_t)fd, data + off, (int)chunk, 0);
+        if (n == SOCKET_ERROR) {
+            int e = WSAGetLastError();
+            if (e == WSAEWOULDBLOCK || e == WSAETIMEDOUT) { *msg = lx_net_lit("timeout"); return 4; }
+            *msg = lx_net_err_win("send", e);
+            return 2;
+        }
+        if (n == 0) { *msg = lx_net_lit("send: 连接已关闭"); return 3; }
+        off += n;
+    }
+    return 0;
+}
+static int32_t lx_net_recv(int64_t fd, int64_t max, char **out, int64_t *outlen, lx_str *msg) {
+    *out = NULL; *outlen = 0;
+    if (lx_net_wsa() != 0) { *msg = lx_net_lit("recv: 网络初始化失败"); return 2; }
+    if (fd < 0) { *msg = lx_net_lit("recv: 无效句柄"); return 1; }
+    if (max < 0) { *msg = lx_net_lit("recv: max 不能为负"); return 1; }
+    if (max == 0) return 0;
+    if (max > 67108864) { *msg = lx_net_lit("recv: max 超过 64 MiB 上限"); return 1; }
+    char *buf = (char *)malloc((size_t)max);
+    if (!buf) { *msg = lx_net_lit("recv: 内存不足"); return 3; }
+    int n = recv((SOCKET)(uintptr_t)fd, buf, (int)max, 0);
+    if (n == SOCKET_ERROR) {
+        int e = WSAGetLastError();
+        free(buf);
+        if (e == WSAEWOULDBLOCK || e == WSAETIMEDOUT) { *msg = lx_net_lit("timeout"); return 4; }
+        *msg = lx_net_err_win("recv", e);
+        return 2;
+    }
+    if (n == 0) { free(buf); return 0; }
+    *out = buf; *outlen = (int64_t)n;
+    return 0;
+}
+static int32_t lx_net_shutdown(int64_t fd, lx_str *msg) {
+    if (fd < 0) { *msg = lx_net_lit("shutdown: 无效句柄"); return 1; }
+    if (shutdown((SOCKET)(uintptr_t)fd, SD_SEND) == SOCKET_ERROR) {
+        int e = WSAGetLastError();
+        if (e == WSAENOTCONN || e == WSAENOTSOCK) return 0;
+        *msg = lx_net_err_win("shutdown", e);
+        return 2;
+    }
+    return 0;
+}
+static int32_t lx_net_close(int64_t fd, lx_str *msg) {
+    if (fd < 0) return 0;
+    if (closesocket((SOCKET)(uintptr_t)fd) == SOCKET_ERROR) {
+        int e = WSAGetLastError();
+        if (e == WSAENOTSOCK) return 0;
+        *msg = lx_net_err_win("close", e);
+        return 2;
+    }
+    return 0;
+}
+static int32_t lx_net_set_timeout(int64_t fd, int64_t ms, lx_str *msg) {
+    if (fd < 0) { *msg = lx_net_lit("set_timeout: 无效句柄"); return 1; }
+    if (ms < 0) { *msg = lx_net_lit("set_timeout: 毫秒数不能为负"); return 1; }
+    DWORD tv = ms > 2147483647 ? 2147483647 : (DWORD)ms;
+    if (setsockopt((SOCKET)(uintptr_t)fd, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tv, (int)sizeof tv) != 0 ||
+        setsockopt((SOCKET)(uintptr_t)fd, SOL_SOCKET, SO_SNDTIMEO, (const char *)&tv, (int)sizeof tv) != 0) {
+        *msg = lx_net_err_win("set_timeout", WSAGetLastError());
+        return 2;
+    }
+    return 0;
+}
+"#,
+            );
+        } else {
+            let nosigpipe = if cfg!(target_os = "macos") {
+                "        { int _one = 1; setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &_one, (socklen_t)sizeof _one); }\n"
+            } else {
+                ""
+            };
+            let send_flags = if cfg!(target_os = "linux") {
+                "MSG_NOSIGNAL"
+            } else {
+                "0"
+            };
+            let code = r#"
+static lx_str lx_net_lit(const char *s) {
+    int64_t n = (int64_t)strlen(s);
+    char *p = lx_gc_new((size_t)n + 1);
+    if (!p) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+    memcpy(p, s, (size_t)n + 1);
+    return (lx_str){ p, n };
+}
+static lx_str lx_net_err(const char *what, int32_t e) {
+    const char *d = strerror((int)e);
+    if (!d) d = "unknown error";
+    int64_t wn = (int64_t)strlen(what);
+    int64_t dn = (int64_t)strlen(d);
+    char *p = lx_gc_new((size_t)(wn + 2 + dn) + 1);
+    if (!p) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+    memcpy(p, what, (size_t)wn);
+    p[wn] = ':'; p[wn + 1] = ' ';
+    memcpy(p + wn + 2, d, (size_t)dn);
+    p[wn + 2 + dn] = '\0';
+    return (lx_str){ p, wn + 2 + dn };
+}
+static lx_str lx_net_detail(const char *what, const char *d) {
+    if (!d) d = "unknown error";
+    int64_t wn = (int64_t)strlen(what);
+    int64_t dn = (int64_t)strlen(d);
+    char *p = lx_gc_new((size_t)(wn + 2 + dn) + 1);
+    if (!p) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+    memcpy(p, what, (size_t)wn);
+    p[wn] = ':'; p[wn + 1] = ' ';
+    memcpy(p + wn + 2, d, (size_t)dn);
+    p[wn + 2 + dn] = '\0';
+    return (lx_str){ p, wn + 2 + dn };
+}
+static int32_t lx_net_connect(lx_str host, int32_t port, int64_t *out_fd, lx_str *msg) {
+    if (port <= 0 || port > 65535) { *msg = lx_net_lit("connect: 端口必须在 1..65535"); return 1; }
+    if (host.len <= 0) { *msg = lx_net_lit("connect: 主机为空"); return 1; }
+    char *h = (char *)malloc((size_t)host.len + 1);
+    if (!h) { *msg = lx_net_lit("connect: 内存不足"); return 3; }
+    if (host.len > 0) memcpy(h, host.data, (size_t)host.len);
+    h[host.len] = '\0';
+    char portbuf[16];
+    snprintf(portbuf, sizeof portbuf, "%d", (int)port);
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_protocol = IPPROTO_TCP;
+    struct addrinfo *res = NULL;
+    int gai = getaddrinfo(h, portbuf, &hints, &res);
+    free(h);
+    if (gai != 0) { *msg = lx_net_detail("connect 地址解析", gai_strerror(gai)); return 2; }
+    int last = 0;
+    int64_t got = -1;
+    for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+        int fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (fd < 0) { last = errno; continue; }
+__NET_NOSIGPIPE__        int rc;
+        do { rc = connect(fd, ai->ai_addr, ai->ai_addrlen); } while (rc < 0 && errno == EINTR);
+        if (rc == 0) { got = (int64_t)fd; break; }
+        last = errno;
+        close(fd);
+    }
+    freeaddrinfo(res);
+    if (got < 0) { *msg = lx_net_err("connect", last ? last : ECONNREFUSED); return 2; }
+    *out_fd = got;
+    return 0;
+}
+static int32_t lx_net_send(int64_t fd, const char *data, int64_t len, lx_str *msg) {
+    if (fd < 0) { *msg = lx_net_lit("send: 无效句柄"); return 1; }
+    if (len < 0 || (len > 0 && !data)) { *msg = lx_net_lit("send: 参数非法"); return 1; }
+    int64_t off = 0;
+    while (off < len) {
+        int64_t chunk = len - off;
+        if (chunk > 1073741824) chunk = 1073741824;
+        ssize_t n = send((int)fd, data + off, (size_t)chunk, __NET_SEND_FLAGS__);
+        if (n < 0) {
+            int e = errno;
+            if (e == EINTR) continue;
+            if (e == EAGAIN || e == EWOULDBLOCK) { *msg = lx_net_lit("timeout"); return 4; }
+            *msg = lx_net_err("send", e);
+            return 2;
+        }
+        if (n == 0) { *msg = lx_net_lit("send: 连接已关闭"); return 3; }
+        off += (int64_t)n;
+    }
+    return 0;
+}
+static int32_t lx_net_recv(int64_t fd, int64_t max, char **out, int64_t *outlen, lx_str *msg) {
+    *out = NULL; *outlen = 0;
+    if (fd < 0) { *msg = lx_net_lit("recv: 无效句柄"); return 1; }
+    if (max < 0) { *msg = lx_net_lit("recv: max 不能为负"); return 1; }
+    if (max == 0) return 0;
+    if (max > 67108864) { *msg = lx_net_lit("recv: max 超过 64 MiB 上限"); return 1; }
+    char *buf = (char *)malloc((size_t)max);
+    if (!buf) { *msg = lx_net_lit("recv: 内存不足"); return 3; }
+    for (;;) {
+        ssize_t n = recv((int)fd, buf, (size_t)max, 0);
+        if (n < 0) {
+            int e = errno;
+            if (e == EINTR) continue;
+            free(buf);
+            if (e == EAGAIN || e == EWOULDBLOCK) { *msg = lx_net_lit("timeout"); return 4; }
+            *msg = lx_net_err("recv", e);
+            return 2;
+        }
+        if (n == 0) { free(buf); return 0; }
+        *out = buf; *outlen = (int64_t)n;
+        return 0;
+    }
+}
+static int32_t lx_net_shutdown(int64_t fd, lx_str *msg) {
+    if (fd < 0) { *msg = lx_net_lit("shutdown: 无效句柄"); return 1; }
+    if (shutdown((int)fd, SHUT_WR) != 0) {
+        int e = errno;
+        if (e == ENOTCONN) return 0;
+        *msg = lx_net_err("shutdown", e);
+        return 2;
+    }
+    return 0;
+}
+static int32_t lx_net_close(int64_t fd, lx_str *msg) {
+    if (fd < 0) return 0;
+    if (close((int)fd) != 0) {
+        int e = errno;
+        if (e == EINTR) return 0;
+        *msg = lx_net_err("close", e);
+        return 2;
+    }
+    return 0;
+}
+static int32_t lx_net_set_timeout(int64_t fd, int64_t ms, lx_str *msg) {
+    if (fd < 0) { *msg = lx_net_lit("set_timeout: 无效句柄"); return 1; }
+    if (ms < 0) { *msg = lx_net_lit("set_timeout: 毫秒数不能为负"); return 1; }
+    struct timeval tv;
+    tv.tv_sec = (time_t)(ms / 1000);
+    tv.tv_usec = (suseconds_t)((ms % 1000) * 1000);
+    if (setsockopt((int)fd, SOL_SOCKET, SO_RCVTIMEO, &tv, (socklen_t)sizeof tv) != 0 ||
+        setsockopt((int)fd, SOL_SOCKET, SO_SNDTIMEO, &tv, (socklen_t)sizeof tv) != 0) {
+        *msg = lx_net_err("set_timeout", errno);
+        return 2;
+    }
+    return 0;
+}
+"#
+            .replace("__NET_NOSIGPIPE__", nosigpipe)
+            .replace("__NET_SEND_FLAGS__", send_flags);
+            self.out.push_str(&code);
         }
         /* §9.4 归并 / §10.4 边界汇聚：不分配、O(1)、Panic 只搬引用 */
         self.out.push_str(
@@ -8242,6 +8571,8 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         if let Some(tests) = self.tests.clone() {
             self.out.push_str(&test_main(&tests));
         } else if self.fns.contains_key("main") {
+            let main_ret = self.fns["main"].ret.clone();
+            let main_err = self.main_result_err_str(&main_ret);
             if self.suspending_fns.contains("main") {
                 // `async fn main` 真挂起时只生成了 `lx_main_poll` 状态机，
                 // 没有普通函数体（`gen_fn` 直接返回空串），但原型和入口调用
@@ -8251,13 +8582,28 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 // （`lx_task_await_poll` 的约定），所以不会空转。
                 // 链接性跟原型一致：切分模式下 `lx_main` 是跨单元导出的（非 static）
                 let vis = self.vis();
-                self.out.push_str(&format!(
-                    "{vis}void lx_main(void) {{\n    lx_fe_main *e = (lx_fe_main *)lx_gc_alloc(sizeof(lx_fe_main));\n    lx_gc_keep((void *)e);\n    while (lx_main_poll((void *)e, (void *)0, (void *)0)) {{ }}\n}}\n"
-                ));
+                if main_ret == CTy::Unit {
+                    self.out.push_str(&format!(
+                        "{vis}void lx_main(void) {{\n    lx_fe_main *e = (lx_fe_main *)lx_gc_alloc(sizeof(lx_fe_main));\n    lx_gc_keep((void *)e);\n    while (lx_main_poll((void *)e, (void *)0, (void *)0)) {{ }}\n}}\n"
+                    ));
+                } else {
+                    // 非 unit 返回（如 `async fn main(): Result<(), str>`）：
+                    // poll 把结果写进 `_ret`，驱动函数要把它带回给入口。
+                    let retc = self.c_val(&main_ret);
+                    self.out.push_str(&format!(
+                        "{vis}{retc} lx_main(void) {{\n    lx_fe_main *e = (lx_fe_main *)lx_gc_alloc(sizeof(lx_fe_main));\n    lx_gc_keep((void *)e);\n    {retc} _rv;\n    memset(&_rv, 0, sizeof _rv);\n    while (lx_main_poll((void *)e, (void *)&_rv, (void *)0)) {{ }}\n    return _rv;\n}}\n"
+                    ));
+                }
             }
-            self.out.push_str(
-                "int main(int argc, char **argv) {\n    lx_args_capture(argc, argv);\n    lx_init_globals();\n    lx_main();\n    lx_cleanup_exit_hook();\n    lx_cleanup_spill_free();\n    lx_gc_report();\n    lx_gc_free_all();\n    return 0;\n}\n",
-            );
+            if let Some((err_tag, retc)) = main_err {
+                self.out.push_str(&format!(
+                    "int main(int argc, char **argv) {{\n    lx_args_capture(argc, argv);\n    lx_init_globals();\n    {retc} _lx_main_r = lx_main();\n    int _lx_rc = 0;\n    if (_lx_main_r.tag == {err_tag}) {{\n        lx_str _lx_err = _lx_main_r.u.Err.f0;\n        fprintf(stderr, \"error: %.*s\\n\", (int)_lx_err.len, _lx_err.data ? _lx_err.data : \"\");\n        _lx_rc = 1;\n    }}\n    lx_cleanup_exit_hook();\n    lx_cleanup_spill_free();\n    lx_gc_report();\n    lx_gc_free_all();\n    return _lx_rc;\n}}\n"
+                ));
+            } else {
+                self.out.push_str(
+                    "int main(int argc, char **argv) {\n    lx_args_capture(argc, argv);\n    lx_init_globals();\n    lx_main();\n    lx_cleanup_exit_hook();\n    lx_cleanup_spill_free();\n    lx_gc_report();\n    lx_gc_free_all();\n    return 0;\n}\n",
+                );
+            }
         } else {
             self.out.push_str("int main(void) { return 0; }\n");
         }
@@ -16380,6 +16726,17 @@ static void __N___clear(__N__ *m) {
                             .map(CTy::Named),
                         "read_line" => self.instantiate_enum("Option", &[CTy::Str]).map(CTy::Named),
                         "read_file_or_panic" => Some(CTy::Str),
+                        // 同步 TCP 底层原语（core::net 包装）：固定结果类型
+                        "net_connect_fd" => self
+                            .instantiate_enum("Result", &[CTy::I64, CTy::Str])
+                            .map(CTy::Named),
+                        "net_send_fd" | "net_shutdown_fd" | "net_close_fd"
+                        | "net_set_timeout_fd" => self
+                            .instantiate_enum("Result", &[CTy::Unit, CTy::Str])
+                            .map(CTy::Named),
+                        "net_recv_fd" => self
+                            .instantiate_enum("Result", &[CTy::Vec(Box::new(CTy::U8)), CTy::Str])
+                            .map(CTy::Named),
                         "check_cancelled" => Some(CTy::Bool),
                         // 系统接口：环境变量。`env(name)` → `Option<str>`，
                         // `set_env(name, value)` → bool
@@ -20979,6 +21336,134 @@ static void __N___clear(__N__ *m) {
                         "__extension__ ({{ lx_proc_handle *_p = {h}; lx_str _pm = (lx_str){{ NULL, 0 }}; \
                          int32_t _pc = lx_proc_kill(_p, &_pm); {rname} _pk_r; \
                          if (_pc == 0) {{ _pk_r.tag = 0; }} else {{ _pk_r.tag = 1; _pk_r.u.Err.f0 = _pm; }} _pk_r; }})"
+                    ),
+                    Some(CTy::Named(rname)),
+                )
+            }
+            // 同步 TCP 底层原语（core::net::TcpStream 包装）
+            "net_connect_fd" => {
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::I64, CTy::Str]) else {
+                    self.err("LX0250", "内建 `Result<i64, str>` 实例化失败", span);
+                    return ("0".to_string(), Some(CTy::Unit));
+                };
+                let (h, ht) = match args.first() {
+                    Some(a) => self.expr_expect(a, Some(CTy::Str)),
+                    None => ("((lx_str){ \"\", INT64_C(0) })".to_string(), Some(CTy::Str)),
+                };
+                let h = self.coerce(&ht, &CTy::Str, h);
+                let (p, pt) = match args.get(1) {
+                    Some(a) => self.expr_expect(a, Some(CTy::I32)),
+                    None => ("0".to_string(), Some(CTy::I32)),
+                };
+                let p = self.coerce(&pt, &CTy::I32, p);
+                (
+                    format!(
+                        "__extension__ ({{ lx_str _nh = {h}; int32_t _np = {p}; int64_t _nfd = -1; lx_str _nm = (lx_str){{ NULL, 0 }}; \
+                         int32_t _nc = lx_net_connect(_nh, _np, &_nfd, &_nm); {rname} _nr; \
+                         if (_nc == 0) {{ _nr.tag = 0; _nr.u.Ok.f0 = _nfd; }} \
+                         else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
+                    ),
+                    Some(CTy::Named(rname)),
+                )
+            }
+            "net_send_fd" => {
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::Unit, CTy::Str]) else {
+                    self.err("LX0250", "内建 `Result<(), str>` 实例化失败", span);
+                    return ("0".to_string(), Some(CTy::Unit));
+                };
+                let (f, ft) = match args.first() {
+                    Some(a) => self.expr_expect(a, Some(CTy::I64)),
+                    None => ("0".to_string(), Some(CTy::I64)),
+                };
+                let f = self.coerce(&ft, &CTy::I64, f);
+                let st = CTy::Slice(Box::new(CTy::U8));
+                let (d, dt) = match args.get(1) {
+                    Some(a) => self.expr_expect(a, Some(st.clone())),
+                    None => ("((lx_slice_u8){ NULL, 0 })".to_string(), Some(st.clone())),
+                };
+                let d = self.coerce(&dt, &st, d);
+                let sname = self.ensure_slice(&CTy::U8);
+                (
+                    format!(
+                        "__extension__ ({{ int64_t _nf = {f}; {sname} _nd = {d}; lx_str _nm = (lx_str){{ NULL, 0 }}; \
+                         int32_t _nc = lx_net_send(_nf, (const char *)_nd.data, _nd.len, &_nm); {rname} _nr; \
+                         if (_nc == 0) {{ _nr.tag = 0; }} else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
+                    ),
+                    Some(CTy::Named(rname)),
+                )
+            }
+            "net_recv_fd" => {
+                let Some(rname) =
+                    self.instantiate_enum("Result", &[CTy::Vec(Box::new(CTy::U8)), CTy::Str])
+                else {
+                    self.err("LX0250", "内建 `Result<Vec<u8>, str>` 实例化失败", span);
+                    return ("0".to_string(), Some(CTy::Unit));
+                };
+                let (f, ft) = match args.first() {
+                    Some(a) => self.expr_expect(a, Some(CTy::I64)),
+                    None => ("0".to_string(), Some(CTy::I64)),
+                };
+                let f = self.coerce(&ft, &CTy::I64, f);
+                let (m, mt) = match args.get(1) {
+                    Some(a) => self.expr_expect(a, Some(CTy::I64)),
+                    None => ("0".to_string(), Some(CTy::I64)),
+                };
+                let m = self.coerce(&mt, &CTy::I64, m);
+                let vname = self.ensure_vec(&CTy::U8);
+                (
+                    format!(
+                        "__extension__ ({{ int64_t _nf = {f}; int64_t _nmx = {m}; char *_nb = NULL; int64_t _nl = 0; \
+                         lx_str _nm = (lx_str){{ NULL, 0 }}; int32_t _nc = lx_net_recv(_nf, _nmx, &_nb, &_nl, &_nm); {rname} _nr; \
+                         if (_nc == 0) {{ _nr.tag = 0; _nr.u.Ok.f0 = (({vname}){{ (void *)_nb, _nl, _nl }}); }} \
+                         else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
+                    ),
+                    Some(CTy::Named(rname)),
+                )
+            }
+            "net_shutdown_fd" | "net_close_fd" => {
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::Unit, CTy::Str]) else {
+                    self.err("LX0250", "内建 `Result<(), str>` 实例化失败", span);
+                    return ("0".to_string(), Some(CTy::Unit));
+                };
+                let (f, ft) = match args.first() {
+                    Some(a) => self.expr_expect(a, Some(CTy::I64)),
+                    None => ("0".to_string(), Some(CTy::I64)),
+                };
+                let f = self.coerce(&ft, &CTy::I64, f);
+                let call = if name == "net_shutdown_fd" {
+                    "lx_net_shutdown"
+                } else {
+                    "lx_net_close"
+                };
+                (
+                    format!(
+                        "__extension__ ({{ int64_t _nf = {f}; lx_str _nm = (lx_str){{ NULL, 0 }}; \
+                         int32_t _nc = {call}(_nf, &_nm); {rname} _nr; \
+                         if (_nc == 0) {{ _nr.tag = 0; }} else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
+                    ),
+                    Some(CTy::Named(rname)),
+                )
+            }
+            "net_set_timeout_fd" => {
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::Unit, CTy::Str]) else {
+                    self.err("LX0250", "内建 `Result<(), str>` 实例化失败", span);
+                    return ("0".to_string(), Some(CTy::Unit));
+                };
+                let (f, ft) = match args.first() {
+                    Some(a) => self.expr_expect(a, Some(CTy::I64)),
+                    None => ("0".to_string(), Some(CTy::I64)),
+                };
+                let f = self.coerce(&ft, &CTy::I64, f);
+                let (m, mt) = match args.get(1) {
+                    Some(a) => self.expr_expect(a, Some(CTy::I64)),
+                    None => ("0".to_string(), Some(CTy::I64)),
+                };
+                let m = self.coerce(&mt, &CTy::I64, m);
+                (
+                    format!(
+                        "__extension__ ({{ int64_t _nf = {f}; int64_t _nms = {m}; lx_str _nm = (lx_str){{ NULL, 0 }}; \
+                         int32_t _nc = lx_net_set_timeout(_nf, _nms, &_nm); {rname} _nr; \
+                         if (_nc == 0) {{ _nr.tag = 0; }} else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
                     ),
                     Some(CTy::Named(rname)),
                 )

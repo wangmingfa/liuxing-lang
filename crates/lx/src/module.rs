@@ -216,6 +216,8 @@ pub const CORE_FILES: &[(&str, &str)] = &[
     ("ffi", include_str!("../../../core/ffi.lx")),
     ("json", include_str!("../../../core/json.lx")),
     ("xml", include_str!("../../../core/xml.lx")),
+    ("net", include_str!("../../../core/net.lx")),
+    ("http", include_str!("../../../core/http.lx")),
 ];
 
 /// 判断一个输入路径是否指向预置标准库源文件（`core/<name>.lx`，名字在 `CORE_FILES` 里）。
