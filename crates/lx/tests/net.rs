@@ -695,3 +695,123 @@ fn main() {{
          timeout ERR timeout\n"
     );
 }
+
+#[test]
+fn async_tcp_stream_roundtrip_and_two_phase_close() {
+    // 异步客户端走 runtime fd waiter poller：echo 服务端延迟回复，验证 recv 真等待；
+    // 未 quiesce 时 close 返回 Err，quiesce 后 close 幂等成功。
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = thread::spawn(move || {
+        let (mut c, _) = listener.accept().unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 64];
+        loop {
+            let n = c.read(&mut tmp).unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+            if buf.contains(&b'\n') {
+                break;
+            }
+        }
+        thread::sleep(Duration::from_millis(80));
+        let text = String::from_utf8_lossy(&buf).to_uppercase();
+        let _ = c.write_all(text.as_bytes());
+        let _ = c.flush();
+    });
+    let port_s = port.to_string();
+    let (out, err, rc) = run_script(
+        "async_tcp_echo.lx",
+        r#"async fn main(): Result<(), str> {
+    let port = args()[0].to_i32().unwrap_or(0)
+    let c = core::net::AsyncTcpStream::connect("127.0.0.1", port).await
+    let mut s = c?
+    let msg = "ping\n".to_bytes()
+    let sr = s.send(&msg[..]).await
+    sr?
+    let cr = s.recv(64).await
+    let got = cr?
+    let mut cs: Vec<char> = Vec::new()
+    let mut i: i64 = 0
+    while i < (got.len() as i64) {
+        cs.push(got[i as usize] as char)
+        i = i + 1
+    }
+    println("reply:" + str::from_chars(cs))
+    match s.close() {
+        Result::Ok(_) => println("early-ok?"),
+        Result::Err(_) => println("early-err"),
+    }
+    let q = s.quiesce().await
+    q?
+    let cl = s.close()
+    cl?
+    let cl2 = s.close()
+    cl2?
+    println("closed-idempotent")
+    println(s.is_closed())
+    Result::Ok(())
+}
+"#,
+        &[&port_s],
+    );
+    let _ = server.join();
+    assert_eq!(rc, 0, "stdout: {out}\nstderr: {err}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    assert_eq!(out, "reply:PING\n\nearly-err\nclosed-idempotent\ntrue\n");
+}
+
+#[test]
+fn async_tcp_stream_connect_refused_and_drop_releases() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let port_s = port.to_string();
+    let (out, err, rc) = run_script(
+        "async_tcp_refused.lx",
+        r#"async fn main(): Result<(), str> {
+    let port = args()[0].to_i32().unwrap_or(0)
+    let c = core::net::AsyncTcpStream::connect("127.0.0.1", port).await
+    match c {
+        Result::Ok(_) => println("unexpected"),
+        Result::Err(e) => {
+            if e.len() > 0 {
+                println("refused")
+            } else {
+                println("empty-err")
+            }
+        }
+    }
+    Result::Ok(())
+}
+"#,
+        &[&port_s],
+    );
+    assert_eq!(rc, 0, "stdout: {out}\nstderr: {err}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    assert_eq!(out, "refused\n");
+}
+
+#[test]
+fn core_async_tcp_stream_case_runs() {
+    let entry = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("tests/core/async_tcp_stream.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx");
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n");
+    assert_eq!(out.status.code(), Some(0), "stderr:\n{stderr}");
+    assert!(stderr.is_empty(), "不应有诊断：{stderr}");
+    assert_eq!(
+        stdout,
+        "server got:\n5\nclient got:\n1\nclient closed:\ntrue\n"
+    );
+}

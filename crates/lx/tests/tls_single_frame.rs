@@ -212,6 +212,15 @@ fn every_c_function_has_at_most_one_setjmp() {
             if sig.contains("_drop(") {
                 continue;
             }
+            // async 状态机 poll 使用任务运行时专用的函数级 `_lx_usm` 帧（入口唯一
+            // 一次 setjmp），展开分派由 `e->_state` 状态机管理，不套普通函数的
+            // `_lx_fn`/`_lx_st` 分派表；上面的 n <= 1 已保证它没有多余降落垫。
+            if sig.contains("_poll(")
+                && f.contains("lx_setjmp(_lx_usm.jb)")
+                && f.contains("switch (e->_state)")
+            {
+                continue;
+            }
             assert!(
                 f.matches("lx_setjmp(_lx_fn.jb)").count() == 1,
                 "{sig} 的降落垫不是函数级帧：\n{f}"

@@ -175,8 +175,16 @@ pub enum Ty {
 /// codegen 侧有一份同名名单（`compute_suspending`），
 /// 两边不一致时 LX0251 fail loud。
 pub(crate) fn is_suspend_origin(name: &str) -> bool {
-    matches!(name, "yield_now" | "sleep" | "with_timeout" | "race")
-        || name == HANDLE_AWAIT_ORIGIN
+    matches!(
+        name,
+        "yield_now"
+            | "sleep"
+            | "with_timeout"
+            | "race"
+            | "net_async_connect"
+            | "net_async_send_all"
+            | "net_async_recv"
+    ) || name == HANDLE_AWAIT_ORIGIN
         || name == METHOD_AWAIT_ORIGIN
 }
 
@@ -4148,6 +4156,10 @@ impl Checker {
             self.in_async += 1;
             self.cur_async_fn = Some(k.clone());
         }
+        // 借用/访问日志是全局池；E0406/E0407 后检查只能看当前函数新增的部分，
+        // 否则前面函数遗留的借用会被误算到本函数的挂起点上。
+        let borrow_base = self.borrows.len();
+        let access_base = self.accesses.len();
         let body_ty = if f.name == "drop" && impl_target.is_some() {
             self.in_drop_body += 1;
             let t = self.block(body, Some(&ret));
@@ -4162,12 +4174,13 @@ impl Checker {
             // §16.4 E0406/E0407：借用不得跨越挂起点。挂起点与借用都按全局
             // point 记账，body 检查完毕后借用的 end 已是最终值，这里做后检查。
             let awaits = std::mem::take(&mut self.await_points);
-            // 借用区间与 resolve_borrows 同一算法：按访问日志取最后一次使用
-            let access_log = self.accesses.clone();
+            // 借用区间与 resolve_borrows 同一算法：按访问日志取最后一次使用。
+            // 只看本函数新增的借用与访问（borrow_base/access_base 在函数体前记录）。
+            let access_log = &self.accesses[access_base..];
             for (p, span) in &awaits {
-                for b in self.borrows.iter() {
+                for b in self.borrows[borrow_base..].iter() {
                     let mut bend = b.start;
-                    for a in &access_log {
+                    for a in access_log {
                         if b.carriers.contains(&a.local) && a.point >= b.start {
                             bend = bend.max(a.point);
                         }
@@ -9422,6 +9435,50 @@ impl Checker {
                                 Ty::Str,
                             ],
                         }),
+                    };
+                }
+                // L2 异步 TCP 内建（core::net::AsyncTcpStream 包装）：返回
+                // Future<Result<_, str>>，由运行时 fd waiter poller 驱动。
+                "net_async_connect" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Str, Ty::Int(IntTy::I32)],
+                        ret: Box::new(Ty::Future(Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Int(IntTy::I64), Ty::Str],
+                        }))),
+                    };
+                }
+                "net_async_send_all" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![
+                            Ty::Int(IntTy::I64),
+                            Ty::Ref {
+                                mutable: false,
+                                inner: Box::new(Ty::Slice(Box::new(Ty::Int(IntTy::U8)))),
+                            },
+                        ],
+                        ret: Box::new(Ty::Future(Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Unit, Ty::Str],
+                        }))),
+                    };
+                }
+                "net_async_recv" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64), Ty::Int(IntTy::I64)],
+                        ret: Box::new(Ty::Future(Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![
+                                Ty::Named {
+                                    name: "Vec".into(),
+                                    args: vec![Ty::Int(IntTy::U8)],
+                                },
+                                Ty::Str,
+                            ],
+                        }))),
                     };
                 }
                 // 同步 TCP 底层原语（core::net::TcpStream 包装）：句柄是 fd 整数，

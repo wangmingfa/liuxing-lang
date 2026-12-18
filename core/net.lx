@@ -76,7 +76,9 @@ impl TcpStream {
         if self.closed {
             return
         }
-        let _ = net_close_fd(self.fd)
+        let fd = self.fd
+        self.fd = -1
+        let _ = net_close_fd(fd)
     }
 }
 
@@ -125,6 +127,73 @@ impl TcpListener {
     }
 
     // 兜底：未显式 close 时在 drop 里关闭 fd
+    fn drop() {
+        if self.closed {
+            return
+        }
+        let _ = net_close_fd(self.fd)
+    }
+}
+
+// L2 异步 TCP 流（设计 v2 §6）：connect / send / recv / quiesce 为 async，
+// close 为同步幂等收尾；正常流程 `conn.quiesce().await` 后 `defer conn.close()`。
+// 所有挂起操作由运行时 fd waiter poller 驱动，不阻塞 worker 线程。
+pub struct AsyncTcpStream {
+    fd: i64,
+    closed: bool,
+    quiesced: bool,
+}
+
+impl AsyncTcpStream {
+    // 异步连接 host:port；连接建立由运行时非阻塞 connect + 可写等待完成
+    async fn connect(host: str, port: i32): Result<AsyncTcpStream, str> {
+        let r = net_async_connect(host, port).await
+        let fd = r?
+        Result::Ok(AsyncTcpStream { fd: fd, closed: false, quiesced: false })
+    }
+
+    async fn send(&mut self, data: &[u8]): Result<(), str> {
+        let r = net_async_send_all(self.fd, data).await
+        r
+    }
+
+    // 最多读 max 字节；Ok(vec) 中空 Vec 表示对端已关闭（EOF）
+    async fn recv(&mut self, max: usize): Result<Vec<u8>, str> {
+        let r = net_async_recv(self.fd, max as i64).await
+        r
+    }
+
+    // 协议级异步收尾：当前最小集 send 已写完，这里做写方向半关闭并标记完成
+    // （async 方法体内不留分支块：状态机 poll 保持单个函数级降落垫）
+    async fn quiesce(&mut self): Result<(), str> {
+        let r = net_shutdown_fd(self.fd)
+        self.quiesced = true
+        r
+    }
+
+    // 同步幂等收尾：未完成 quiesce 返回 Err 且不关闭（drop 兜底释放 fd）
+    fn close(&mut self): Result<(), str> {
+        if self.closed {
+            return Result::Ok(())
+        }
+        if !self.quiesced {
+            return Result::Err("AsyncTcpStream: 未完成 quiesce")
+        }
+        let fd = self.fd
+        self.closed = true
+        self.fd = -1
+        net_close_fd(fd)
+    }
+
+    fn local_port(&self): Result<i32, str> {
+        net_local_port_fd(self.fd)
+    }
+
+    fn is_closed(&self): bool {
+        self.closed
+    }
+
+    // 兜底：未显式 close 时在 drop 里释放 fd（不做协议交互）
     fn drop() {
         if self.closed {
             return

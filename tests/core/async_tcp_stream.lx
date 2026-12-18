@@ -1,0 +1,51 @@
+// 演示 core::net::AsyncTcpStream：异步 connect / send / recv，quiesce 半关闭 +
+// 同步 close 两段收尾；本地回环连接由同进程 TcpListener 接受。
+// 运行：lx run examples/async/async_tcp_stream.lx
+// 预期输出：server got: / 5 / client got: / 1 / client closed: / true
+
+async fn main(): Result<(), str> {
+    let b = core::net::TcpListener::bind("127.0.0.1", 0)
+    let mut listener = b?
+    defer listener.close()
+    let lp = listener.local_port()
+    let port = lp?
+    let c = core::net::AsyncTcpStream::connect("127.0.0.1", port).await
+    let mut client = c?
+    defer client.close()
+    let a = listener.accept()
+    let mut server = a?
+    defer server.close()
+
+    let msg = "ping\n".to_bytes()
+    let sr = client.send(&msg[..]).await
+    sr?
+
+    let mut total: usize = 0
+    while total < 5 {
+        let chunk = server.recv(64)?
+        if chunk.len() == 0 {
+            break
+        }
+        total = total + chunk.len()
+    }
+    println("server got:")
+    println(total as i64)
+
+    let rep = "P".to_bytes()
+    server.send(&rep[..])?
+    server.shutdown()?
+
+    let cr = client.recv(64).await
+    let got = cr?
+    println("client got:")
+    println(got.len() as i64)
+
+    let q = client.quiesce().await
+    q?
+    let cl = client.close()
+    cl?
+    println("client closed:")
+    println(client.is_closed())
+
+    Result::Ok(())
+}
