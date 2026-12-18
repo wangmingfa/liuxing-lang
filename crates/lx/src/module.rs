@@ -25,6 +25,11 @@ pub trait Resolver {
     fn locate(&self, dir: &str, name: &str) -> Option<String>;
     /// 读取文件内容。
     fn read(&self, path: &str) -> Option<String>;
+    /// 列出 `dir` 及其子目录下的 `.lx` 文件（路径经 `paths::normalize`，已排序）。
+    /// 默认不支持枚举（内存映射/记录型解析器可不实现），返回空。
+    fn list_lx(&self, _dir: &str) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// 真实文件系统解析：`dir/name.lx`。目录只是命名空间，没有入口文件。
@@ -40,6 +45,45 @@ impl Resolver for FsResolver {
     }
     fn read(&self, path: &str) -> Option<String> {
         std::fs::read_to_string(path).ok()
+    }
+    fn list_lx(&self, dir: &str) -> Vec<String> {
+        // 递归但有界：跳过隐藏目录与构建产物，深度/文件数封顶，避免在大仓库根目录
+        // 或工作区根上补全时扫全盘。排序保证输出确定。
+        const MAX_DEPTH: usize = 12;
+        const MAX_FILES: usize = 512;
+        let mut out: Vec<String> = Vec::new();
+        let mut stack: Vec<(String, usize)> = vec![(crate::paths::normalize(dir), 0)];
+        while let Some((d, depth)) = stack.pop() {
+            if depth > MAX_DEPTH || out.len() >= MAX_FILES {
+                continue;
+            }
+            let Ok(rd) = std::fs::read_dir(&d) else {
+                continue;
+            };
+            let mut entries: Vec<std::path::PathBuf> =
+                rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
+            entries.sort();
+            for p in entries {
+                let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if name.is_empty() {
+                    continue;
+                }
+                if p.is_dir() {
+                    if name.starts_with('.') || name == "target" || name == "node_modules" {
+                        continue;
+                    }
+                    stack.push((crate::paths::normalize(&p.to_string_lossy()), depth + 1));
+                } else if name.ends_with(".lx") {
+                    out.push(crate::paths::normalize(&p.to_string_lossy()));
+                    if out.len() >= MAX_FILES {
+                        break;
+                    }
+                }
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
     }
 }
 

@@ -712,38 +712,87 @@ fn push_cfg_item(
     ]));
 }
 
-/// 当前 `.lx` 文档里可用的渲染函数候选：
+/// 从符号表收集可用的渲染函数候选：
 /// 自由函数 `fn_name`、关联函数 `Type::new`、`impl` 方法 `Type::method`。
-fn config_fn_candidates(server: &Server) -> Vec<(String, i64, String)> {
+fn push_fn_candidates(out: &mut Vec<(String, i64, String)>, syms: &[Symbol]) {
+    for sym in syms {
+        match sym.kind {
+            SK_FUNCTION => out.push((sym.name.clone(), CK_FUNCTION, sym.detail.clone())),
+            SK_STRUCT => out.push((
+                format!("{}::new", sym.name),
+                CK_METHOD,
+                format!("{}::new", sym.name),
+            )),
+            SK_METHOD => {
+                let target = sym
+                    .detail
+                    .lines()
+                    .next()
+                    .and_then(|l| l.strip_prefix("impl "))
+                    .map(|s| s.trim().to_string());
+                if let Some(t) = target {
+                    out.push((
+                        format!("{t}::{}", sym.name),
+                        CK_METHOD,
+                        format!("{t}::{}", sym.name),
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// `render`/`text_render` 的候选：已打开的 `.lx` 文档 + 配置目录（及工作区根）下
+/// 磁盘上 `.lx` 文件的顶层符号（经 resolver 读取，未保存缓冲区优先、已打开文档不重复扫）。
+fn config_fn_candidates(server: &Server, cfg_path: Option<&str>) -> Vec<(String, i64, String)> {
     let mut out: Vec<(String, i64, String)> = Vec::new();
+    let mut seen_docs: std::collections::HashSet<String> = std::collections::HashSet::new();
     for (uri, doc) in &server.docs {
         if is_config_uri(uri) {
             continue;
         }
-        for sym in &doc.syms {
-            match sym.kind {
-                SK_FUNCTION => out.push((sym.name.clone(), CK_FUNCTION, sym.detail.clone())),
-                SK_STRUCT => out.push((
-                    format!("{}::new", sym.name),
-                    CK_METHOD,
-                    format!("{}::new", sym.name),
-                )),
-                SK_METHOD => {
-                    let target = sym
-                        .detail
-                        .lines()
-                        .next()
-                        .and_then(|l| l.strip_prefix("impl "))
-                        .map(|s| s.trim().to_string());
-                    if let Some(t) = target {
-                        out.push((
-                            format!("{t}::{}", sym.name),
-                            CK_METHOD,
-                            format!("{t}::{}", sym.name),
-                        ));
-                    }
-                }
-                _ => {}
+        if let Some(p) = uri_to_path(uri) {
+            seen_docs.insert(crate::paths::normalize(&p));
+        }
+        push_fn_candidates(&mut out, &doc.syms);
+    }
+    // 磁盘上的 `.lx` 文件：先配置文档所在目录，再 initialize 通告的工作区根
+    let mut dirs: Vec<String> = Vec::new();
+    if let Some(p) = cfg_path {
+        let dir = crate::paths::parent(p);
+        if !dir.is_empty() && dir != "." {
+            dirs.push(dir);
+        }
+    }
+    if let Some(root) = &server.workspace_root {
+        if !dirs.iter().any(|d| d == root) {
+            dirs.push(root.clone());
+        }
+    }
+    let overlay = Overlay {
+        inner: server.resolver.as_ref(),
+        docs: &server.docs,
+    };
+    let mut scanned: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for dir in dirs {
+        if scanned.len() >= 512 {
+            break;
+        }
+        for path in overlay.list_lx(&dir) {
+            let norm = crate::paths::normalize(&path);
+            if !scanned.insert(norm.clone()) || seen_docs.contains(&norm) {
+                continue;
+            }
+            let Some(src) = overlay.read(&norm) else {
+                continue;
+            };
+            let mut diags = Vec::new();
+            let toks = lex(&src, &mut diags);
+            let syms = scan_symbols(&src, &toks);
+            push_fn_candidates(&mut out, &syms);
+            if scanned.len() >= 512 {
+                break;
             }
         }
     }
@@ -755,6 +804,7 @@ fn config_fn_candidates(server: &Server) -> Vec<(String, i64, String)> {
 /// 配置文档补全：节头、键名，以及 `base`/`roots`/`render`/`text_render`/`prefix` 的取值。
 fn config_completion_items(
     server: &Server,
+    cfg_path: Option<&str>,
     doc: &Doc,
     line: u32,
     col: u32,
@@ -846,7 +896,7 @@ fn config_completion_items(
                 }
             }
             "render" | "text_render" => {
-                for (name, kind, detail) in config_fn_candidates(server) {
+                for (name, kind, detail) in config_fn_candidates(server, cfg_path) {
                     push_cfg_item(&mut out, &mut seen, &vprefix, &name, kind, &detail);
                 }
             }
@@ -1023,6 +1073,26 @@ impl Resolver for Overlay<'_> {
             return Some(doc.text.clone());
         }
         self.inner.read(path)
+    }
+
+    fn list_lx(&self, dir: &str) -> Vec<String> {
+        let mut out = self.inner.list_lx(dir);
+        let prefix = format!("{}/", crate::paths::normalize(dir).trim_end_matches('/'));
+        for uri in self.docs.keys() {
+            if is_config_uri(uri) {
+                continue;
+            }
+            let Some(p) = uri_to_path(uri) else {
+                continue;
+            };
+            let norm = crate::paths::normalize(&p);
+            if norm.ends_with(".lx") && norm.starts_with(&prefix) {
+                out.push(norm);
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
     }
 }
 
@@ -1457,7 +1527,7 @@ impl Server {
         };
         let params = msg.get("params").cloned().unwrap_or(Json::Null);
         let mut reply = match method.as_str() {
-            "initialize" => self.on_initialize(),
+            "initialize" => self.on_initialize(&params),
             "initialized" | "textDocument/didSave" | "workspace/didChangeConfiguration" => {
                 Reply::none()
             }
@@ -1495,7 +1565,33 @@ impl Server {
         reply
     }
 
-    fn on_initialize(&self) -> Reply {
+    fn on_initialize(&mut self, params: &Json) -> Reply {
+        // 记录工作区根：配置补全的 `render`/`text_render` 候选除了已打开文档，
+        // 还会扫描工作区根与配置文件所在目录下的 `.lx`（rootUri 优先，兼容 rootPath）。
+        let root = params
+            .get("rootUri")
+            .and_then(|v| v.as_str())
+            .and_then(uri_to_path)
+            .or_else(|| {
+                params
+                    .get("rootPath")
+                    .and_then(|v| v.as_str())
+                    .map(crate::paths::normalize)
+            })
+            .or_else(|| {
+                params
+                    .get("workspaceFolders")
+                    .and_then(|v| match v {
+                        Json::Arr(a) => a.first(),
+                        _ => None,
+                    })
+                    .and_then(|f| f.get("uri"))
+                    .and_then(|v| v.as_str())
+                    .and_then(uri_to_path)
+            });
+        if let Some(r) = root {
+            self.workspace_root = Some(crate::paths::normalize(&r));
+        }
         Reply::ok(Json::obj(vec![
             (
                 "capabilities",
@@ -1921,7 +2017,8 @@ impl Server {
             .and_then(|c| c.as_str());
         let items = if is_config_uri(&uri) {
             let prefix = prefix_at(&doc.text, &doc.starts, line, col);
-            config_completion_items(self, doc, line, col, &prefix)
+            let cfg_path = uri_to_path(&uri);
+            config_completion_items(self, cfg_path.as_deref(), doc, line, col, &prefix)
         } else if trigger.is_some_and(|t| CONFIG_ONLY_TRIGGERS.contains(&t)) {
             Vec::new()
         } else {
@@ -3246,6 +3343,17 @@ mod tests {
         fn read(&self, path: &str) -> Option<String> {
             self.0.get(path).cloned()
         }
+        fn list_lx(&self, dir: &str) -> Vec<String> {
+            let prefix = format!("{}/", crate::paths::normalize(dir).trim_end_matches('/'));
+            let mut out: Vec<String> = self
+                .0
+                .keys()
+                .filter(|k| k.ends_with(".lx") && crate::paths::normalize(k).starts_with(&prefix))
+                .cloned()
+                .collect();
+            out.sort();
+            out
+        }
     }
 
     /// 模拟 didChange（full sync），返回本次产生的通知。
@@ -4264,6 +4372,141 @@ mod tests {
         let labels =
             completion_labels(srv.handle(&pos_at(cfg_uri, 5, "textDocument/completion", 1, 2)));
         assert!(labels.contains(&"prefix".to_string()), "labels: {labels:?}");
+    }
+
+    #[test]
+    fn config_fn_candidates_scan_package_dir_without_open_documents() {
+        // 只打开 lx.dsl.toml，不打开任何 .lx；候选来自同目录及其子目录的 .lx 文件。
+        let mut files = std::collections::HashMap::new();
+        files.insert(
+            "/proj/main.lx".to_string(),
+            "fn sql_parse(s: str): str { s }\nstruct Form { x: i64 }\nimpl Form { fn new(): Form { Form { x: 0 } } }\nfn main() {}\n"
+                .to_string(),
+        );
+        files.insert(
+            "/proj/sub/render.lx".to_string(),
+            "fn sub_render(s: str): str { s }\nimpl Form {\n    fn build(): Form { Form { x: 1 } }\n}\n"
+                .to_string(),
+        );
+        files.insert(
+            "/other/outside.lx".to_string(),
+            "fn outside_fn(s: str): str { s }\n".to_string(),
+        );
+        let mut srv = Server::with_resolver(Box::new(MemResolver(files)));
+        let cfg_uri = "file:///proj/lx.dsl.toml";
+        open_at_reply(
+            &mut srv,
+            cfg_uri,
+            1,
+            "[[dsl]]\nprefix = \"sql\"\nrender = \"\"\n",
+        );
+        let labels =
+            completion_labels(srv.handle(&pos_at(cfg_uri, 1, "textDocument/completion", 2, 11)));
+        assert!(
+            labels.contains(&"sql_parse".to_string()),
+            "同目录未打开的 main.lx 应提供候选：{labels:?}"
+        );
+        assert!(
+            labels.contains(&"Form::new".to_string()),
+            "同目录未打开的 main.lx 应提供 Form::new：{labels:?}"
+        );
+        assert!(
+            labels.contains(&"sub_render".to_string()),
+            "子目录 render.lx 应提供候选：{labels:?}"
+        );
+        assert!(
+            labels.contains(&"Form::build".to_string()),
+            "子目录 render.lx 应提供 impl 方法：{labels:?}"
+        );
+        assert!(
+            !labels.contains(&"outside_fn".to_string()),
+            "配置目录之外的 .lx 不应出现：{labels:?}"
+        );
+    }
+
+    #[test]
+    fn config_fn_candidates_include_workspace_root_from_initialize() {
+        // 配置在子目录、工作区根另有所在：initialize 的 rootUri 通告后也扫描工作区根的 .lx。
+        let mut files = std::collections::HashMap::new();
+        files.insert(
+            "/ws/cfg/lx.dsl.toml".to_string(),
+            "[[dsl]]\nprefix = \"sql\"\nrender = \"\"\n".to_string(),
+        );
+        files.insert(
+            "/ws/lib/widgets.lx".to_string(),
+            "fn ws_render(s: str): str { s }\n".to_string(),
+        );
+        let mut srv = Server::with_resolver(Box::new(MemResolver(files)));
+        let init = json_parse(
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"rootUri":"file:///ws"}}"#,
+        )
+        .unwrap();
+        let _ = srv.handle(&init);
+        let cfg_uri = "file:///ws/cfg/lx.dsl.toml";
+        open_at_reply(
+            &mut srv,
+            cfg_uri,
+            1,
+            "[[dsl]]\nprefix = \"sql\"\nrender = \"\"\n",
+        );
+        let labels =
+            completion_labels(srv.handle(&pos_at(cfg_uri, 2, "textDocument/completion", 2, 11)));
+        assert!(
+            labels.contains(&"ws_render".to_string()),
+            "工作区根的 lib/widgets.lx 应提供候选：{labels:?}"
+        );
+    }
+
+    #[test]
+    fn config_fn_candidates_scan_fs_under_config_dir() {
+        // FsResolver 真实目录：未打开的 .lx 被子目录扫描到；target/.git 目录跳过。
+        let root = std::env::temp_dir().join(format!("lx_lsp_dsl_scan_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::create_dir_all(root.join("target")).unwrap();
+        std::fs::write(
+            root.join("lx.dsl.toml"),
+            "[[dsl]]\nprefix = \"sql\"\nrender = \"\"\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("main.lx"), "fn fs_render(s: str): str { s }\n").unwrap();
+        std::fs::write(
+            root.join("sub/extra.lx"),
+            "fn fs_sub_render(s: str): str { s }\nimpl W {\n    fn make(): W { W { x: 0 } }\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("target/gen.lx"),
+            "fn target_fn(s: str): str { s }\n",
+        )
+        .unwrap();
+        let mut srv = Server::new();
+        let cfg_uri = path_to_uri(&root.join("lx.dsl.toml").to_string_lossy());
+        open_at_reply(
+            &mut srv,
+            &cfg_uri,
+            1,
+            "[[dsl]]\nprefix = \"sql\"\nrender = \"\"\n",
+        );
+        let labels =
+            completion_labels(srv.handle(&pos_at(&cfg_uri, 1, "textDocument/completion", 2, 11)));
+        assert!(
+            labels.contains(&"fs_render".to_string()),
+            "labels: {labels:?}"
+        );
+        assert!(
+            labels.contains(&"fs_sub_render".to_string()),
+            "子目录 .lx 应被扫描：{labels:?}"
+        );
+        assert!(
+            labels.contains(&"W::make".to_string()),
+            "子目录 impl 应被扫描：{labels:?}"
+        );
+        assert!(
+            !labels.contains(&"target_fn".to_string()),
+            "target/ 应跳过：{labels:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
