@@ -1,5 +1,6 @@
 # 配置驱动 DSL 示例（docs/tutorial/05.strings.md §5.12）：
 # `sql` 继承 str 基座，用 render 把拼好的字符串交给 sql_parse；
+# `stmts` 继承 str 基座 + roots = "fragment"，按 sep = ";" 切出多条语句再逐段 render；
 # `form` 继承 xml 基座，只允许下面登记的节点，文本子节点交给 text 渲染。
 
 [[dsl]]
@@ -24,3 +25,10 @@ render = "item_new"
 [[dsl.node]]
 tag = "Input"
 render = "input_new"
+
+[[dsl]]
+prefix = "stmts"
+base = "str"
+roots = "fragment"
+sep = ";"
+render = "sql_parse"

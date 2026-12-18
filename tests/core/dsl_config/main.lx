@@ -1,5 +1,6 @@
 // 配置驱动 DSL 回归用例（lx.dsl.toml）：
-// str 基座 + render、xml 基座 + 节点白名单 + 子标签返回类型、fragment 多根片段。
+// str 基座 + render、str 基座 fragment（sep 切分）、xml 基座 + 节点白名单 + 子标签返回类型、
+// xml fragment 多根片段。
 // 运行方式：lx run tests/core/dsl_config/main.lx
 
 struct Query {
@@ -62,6 +63,14 @@ fn main() {
     let base = "users"
     let q = sql`select id from ${base} limit 7`
     println(q.table + "/" + to_string(q.limit))
+
+    let qs = stmts`select id from ${base} limit 7; select name from users limit ${2}; `
+    println(to_string(qs.len()))
+    for item in qs {
+        println(item.table + "/" + to_string(item.limit))
+    }
+    let ts = tags`a, b \,, ${"c,d"}, `
+    println("[" + ts.join("|") + "]")
     println(plain`plain \` keep`)
     println("[" + plain`` + "]")
 

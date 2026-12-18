@@ -164,6 +164,54 @@ fn main() {
     );
 }
 
+const STR_FRAG_CFG: &str = r#"
+[[dsl]]
+prefix = "sql"
+base = "str"
+roots = "fragment"
+sep = ";"
+"#;
+
+const STR_FRAG_RENDER_CFG: &str = r#"
+[[dsl]]
+prefix = "sql"
+base = "str"
+roots = "fragment"
+sep = ";"
+render = "sql_parse"
+"#;
+
+#[test]
+fn str_fragment_splits_top_level_and_skips_empty_segments() {
+    let src = r#"
+fn main() {
+    let n = 1
+    let xs = sql`a${n}; b \; c ; ${"x;y"}; ; `
+    println(xs.len())
+    for x in xs { println("[" + x + "]") }
+}
+"#;
+    assert_eq!(
+        run_ok("str-frag", Some(STR_FRAG_CFG), src),
+        "3\n[a1]\n[b ; c]\n[x;y]\n"
+    );
+}
+
+#[test]
+fn str_fragment_render_runs_per_segment() {
+    let src = r#"
+fn sql_parse(s: str): str { "SQL(" + s + ")" }
+fn main() {
+    let xs = sql`select 1; select ${2}`
+    for x in xs { println(x) }
+}
+"#;
+    assert_eq!(
+        run_ok("str-frag-render", Some(STR_FRAG_RENDER_CFG), src),
+        "SQL(select 1)\nSQL(select 2)\n"
+    );
+}
+
 #[test]
 fn xml_base_expands_tags_through_node_table() {
     let src = r#"
@@ -444,9 +492,28 @@ fn config_missing_or_bad_fields() {
         "fn main() {}",
         "LX0366",
     );
-    check_error(
-        "cfg-str-roots",
+    check_ok(
+        "cfg-str-roots-single",
         Some("[[dsl]]\nprefix = \"sql\"\nbase = \"str\"\nroots = \"single\"\n"),
+        "fn main() {}",
+    );
+    check_error(
+        "cfg-str-frag-no-sep",
+        Some("[[dsl]]\nprefix = \"sql\"\nbase = \"str\"\nroots = \"fragment\"\n"),
+        "fn main() {}",
+        "LX0366",
+    );
+    check_error(
+        "cfg-str-sep-without-frag",
+        Some("[[dsl]]\nprefix = \"sql\"\nbase = \"str\"\nsep = \";\"\n"),
+        "fn main() {}",
+        "LX0366",
+    );
+    check_error(
+        "cfg-xml-sep",
+        Some(
+            "[[dsl]]\nprefix = \"f\"\nbase = \"xml\"\nsep = \";\"\n[[dsl.node]]\ntag = \"A\"\nrender = \"a\"\n",
+        ),
         "fn main() {}",
         "LX0366",
     );
@@ -630,6 +697,27 @@ fn str_base_negative_cases() {
         "str-expr-syntax",
         Some(STR_CFG),
         "fn main() {\n    let a = sql`x${1 +}`\n}\n",
+        "LX1009",
+    );
+    // fragment：切分后全空 → LX0365
+    check_error(
+        "str-frag-empty",
+        Some(STR_FRAG_CFG),
+        "fn main() {\n    let a = sql`  ;; ; `\n}\n",
+        "LX0365",
+    );
+    // fragment + render 不存在 → LX0365（解析阶段求元素类型）
+    check_error(
+        "str-frag-render-missing",
+        Some(STR_FRAG_RENDER_CFG),
+        "fn main() {\n    let a = sql`x; y`\n}\n",
+        "LX0365",
+    );
+    // fragment 插值错误仍是 LX1009
+    check_error(
+        "str-frag-bad-interp",
+        Some(STR_FRAG_CFG),
+        "fn main() {\n    let a = sql`x${ }; y`\n}\n",
         "LX1009",
     );
     // 未闭合字面量（词法错误）
@@ -1550,7 +1638,7 @@ fn dsl_config_example_runs() {
     let out = run_repo_fixture("examples/dsl/dsl_config/main.lx");
     assert_eq!(
         out,
-        "users/5\nform\n  item:name\n    input:user\n  item:note\n    text:hello\n"
+        "users/5\n2\nusers/5\nlogs/2\nform\n  item:name\n    input:user\n  item:note\n    text:hello\n"
     );
 }
 
@@ -1559,6 +1647,10 @@ fn dsl_config_regression_fixture_matches_expectation() {
     let out = run_repo_fixture("tests/core/dsl_config/main.lx");
     let want = "\
 users/7
+2
+users/7
+users/2
+[a|b ,|c,d]
 plain ` keep
 []
 form

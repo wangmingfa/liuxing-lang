@@ -889,8 +889,11 @@ fn config_completion_items(
             }
             "roots" => {
                 for (v, d) in [
-                    ("single", "正好一个根元素，产物 T"),
-                    ("fragment", "零或多个根元素/文本，产物 Vec<T>"),
+                    ("single", "正好一个根，产物 T"),
+                    (
+                        "fragment",
+                        "多个根（str 基座按 sep 切分；xml 按标签/文本），产物 Vec<T>",
+                    ),
                 ] {
                     push_cfg_item(&mut out, &mut seen, &vprefix, v, CK_KEYWORD, d);
                 }
@@ -956,8 +959,9 @@ fn config_completion_items(
         let detail = match *k {
             "prefix" => "DSL 前缀名（如 sql / form）",
             "base" => "基座语法：str 或 xml",
-            "roots" => "XML 基座根形态：single | fragment",
-            "render" => "str 基座：把拼好的字符串交给该函数（可选）",
+            "roots" => "根形态：single（单根，产物 T）| fragment（多根，产物 Vec<T>）",
+            "sep" => "str 基座 + fragment：顶层根分隔符（如 \";\"）",
+            "render" => "str 基座：把拼好的字符串交给该函数（可选；fragment 时逐段调用）",
             "text_render" => "XML 基座：文本子节点渲染函数（默认 text）",
             "tag" => "XML 基座：允许的标签名",
             "attrs" => "XML 基座：该标签允许的属性名白名单（字符串数组，可选）",

@@ -42,3 +42,16 @@ render = "input_new"
 [[dsl]]
 prefix = "plain"
 base = "str"
+
+[[dsl]]
+prefix = "stmts"
+base = "str"
+roots = "fragment"
+sep = ";"
+render = "sql_parse"
+
+[[dsl]]
+prefix = "tags"
+base = "str"
+roots = "fragment"
+sep = ","

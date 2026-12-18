@@ -193,6 +193,7 @@ pub(crate) fn template_parts(
     content_start: usize,
     span: Span,
     dedent: bool,
+    extra_escape: Option<&str>,
     diags: &mut Vec<Diag>,
 ) -> Option<Expr> {
     let plan = if dedent {
@@ -216,6 +217,13 @@ pub(crate) fn template_parts(
                     text.push(next);
                     i += 1 + next.len_utf8();
                     continue;
+                }
+                if let Some(extra) = extra_escape {
+                    if !extra.is_empty() && raw[i + 1..].starts_with(extra) {
+                        text.push_str(extra);
+                        i += 1 + extra.len();
+                        continue;
+                    }
                 }
             }
             text.push('\\');
@@ -2681,7 +2689,7 @@ impl Parser<'_, '_> {
         span: Span,
         dedent: bool,
     ) -> PResult<Expr> {
-        match template_parts(raw, content_start, span, dedent, self.diags) {
+        match template_parts(raw, content_start, span, dedent, None, self.diags) {
             Some(e) => Ok(e),
             None => Err(PErr { span }),
         }

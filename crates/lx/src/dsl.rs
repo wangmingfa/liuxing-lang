@@ -3084,8 +3084,76 @@ fn expand_ui(raw: &str, base: usize, span: Span, cx: &mut Ctx) -> Expr {
 // `lx.dsl.toml` 配置驱动的自定义 DSL
 // ---------------------------------------------------------------------------
 
+/// 把展开出的值包进 `render(spec)` 调用。
+fn str_render_call(spec: &str, expr: Expr, span: Span) -> Expr {
+    let callee: Vec<String> = spec.split("::").map(|s| s.to_string()).collect();
+    Expr::new(
+        ExprKind::Call {
+            callee: Box::new(Expr::new(ExprKind::Path(callee), span)),
+            args: vec![expr],
+            labels: vec![None],
+        },
+        span,
+    )
+}
+
+/// 按顶层分隔符 `sep` 切分 `roots = "fragment"` 的原文：跳过 `${...}` 内部与
+/// 反斜杠转义（`\` + `sep` 表示字面量 `sep`），返回去掉首尾空白后的非空段区间。
+fn split_str_fragments(raw: &str, sep: &str) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    let bytes = raw.as_bytes();
+    let push_seg = |out: &mut Vec<(usize, usize)>, a: usize, b: usize| {
+        let seg = &raw[a..b];
+        let trimmed = seg.trim();
+        if !trimmed.is_empty() {
+            let lead = seg.len() - seg.trim_start().len();
+            out.push((a + lead, a + lead + trimmed.len()));
+        }
+    };
+    let mut i = 0usize;
+    let mut seg_start = 0usize;
+    while i < raw.len() {
+        if bytes[i] == b'\\' {
+            if i + 1 < raw.len() {
+                let next = raw[i + 1..].chars().next().unwrap();
+                if matches!(next, '`' | '$' | '\\') {
+                    i += 1 + next.len_utf8();
+                    continue;
+                }
+                if raw[i + 1..].starts_with(sep) {
+                    i += 1 + sep.len();
+                    continue;
+                }
+                i += 1 + next.len_utf8();
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'$' && i + 1 < raw.len() && bytes[i + 1] == b'{' {
+            if let Some(end) = template_expr_end(raw, i + 2) {
+                i = end + 1;
+                continue;
+            }
+            // 未闭合的插值：留给 template_parts 报 LX1009，这里不再按 `sep` 切分
+            break;
+        }
+        if raw[i..].starts_with(sep) {
+            push_seg(&mut out, seg_start, i);
+            i += sep.len();
+            seg_start = i;
+            continue;
+        }
+        let (_, len) = raw[i..].chars().next().map(|c| (c, c.len_utf8())).unwrap();
+        i += len;
+    }
+    push_seg(&mut out, seg_start, raw.len());
+    out
+}
+
 /// `base = "str"`：字面量按普通模板语义拼成 `str`（不做内容校验），
 /// 配置了 `render` 时把拼好的字符串交给该函数。
+/// `roots = "fragment"` 时按 `sep` 切分顶层根，每段如上渲染后组装成 `Vec<T>`。
 fn expand_str_dsl(
     raw: &str,
     content_start: usize,
@@ -3093,21 +3161,84 @@ fn expand_str_dsl(
     entry: &DslEntry,
     cx: &mut Ctx,
 ) -> Expr {
-    let Some(expr) = template_parts(raw, content_start, span, false, cx.diags) else {
-        return unit_expr(span);
-    };
-    match &entry.render {
-        None => expr,
-        Some(spec) => {
-            let callee: Vec<String> = spec.split("::").map(|s| s.to_string()).collect();
-            Expr::new(
-                ExprKind::Call {
-                    callee: Box::new(Expr::new(ExprKind::Path(callee), span)),
-                    args: vec![expr],
-                    labels: vec![None],
+    match entry.roots {
+        Roots::Single => {
+            let Some(expr) = template_parts(raw, content_start, span, false, None, cx.diags) else {
+                return unit_expr(span);
+            };
+            match &entry.render {
+                None => expr,
+                Some(spec) => str_render_call(spec, expr, span),
+            }
+        }
+        Roots::Fragment => {
+            let Some(sep) = entry.sep.as_deref() else {
+                return unit_expr(span);
+            };
+            let segs = split_str_fragments(raw, sep);
+            if segs.is_empty() {
+                cx.diags.push(Diag::new(
+                    "LX0365",
+                    format!(
+                        "`{}` 片段为空：按 `sep` 切分后没有非空片段，无法确定 `Vec<T>` 的元素类型（至少写一个非空根片段）",
+                        entry.prefix
+                    ),
+                    span,
+                ));
+                return unit_expr(span);
+            }
+            let mut ucx = UiCtx {
+                syms: cx.syms,
+                cur_mod: &cx.mod_path,
+                diags: cx.diags,
+                next: &mut cx.next,
+                text_fn: &entry.text_render,
+                prefix: &entry.prefix,
+                cfg_nodes: None,
+            };
+            let elem_ty = match &entry.render {
+                None => Type::Path {
+                    path: vec!["str".to_string()],
+                    args: Vec::new(),
                 },
-                span,
-            )
+                Some(spec) => {
+                    let target = resolve_render(&mut ucx, spec, span);
+                    match target_ret_ty(&ucx, &target) {
+                        Some(t) => t,
+                        None => {
+                            if !matches!(target, UiTarget::Error) {
+                                ucx.err(
+                                    span,
+                                    format!(
+                                        "`render` 函数 `{spec}` 没有返回类型，无法确定 `Vec<T>` 的元素类型"
+                                    ),
+                                );
+                            }
+                            return unit_expr(span);
+                        }
+                    }
+                }
+            };
+            let mut items: Vec<VecItem> = Vec::with_capacity(segs.len());
+            for (a, b) in segs {
+                let part = &raw[a..b];
+                let Some(expr) =
+                    template_parts(part, content_start + a, span, false, Some(sep), ucx.diags)
+                else {
+                    return unit_expr(span);
+                };
+                let value = match &entry.render {
+                    None => expr,
+                    Some(spec) => str_render_call(spec, expr, span),
+                };
+                items.push(VecItem::Value(value));
+            }
+            let vec_ty = Type::Path {
+                path: vec!["Vec".to_string()],
+                args: vec![elem_ty],
+            };
+            let tmp = ucx.next_temp("v");
+            vec_block_items(vec_ty, items, &tmp, span)
         }
     }
 }

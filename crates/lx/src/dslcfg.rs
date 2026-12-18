@@ -43,7 +43,7 @@ pub const CONFIG_FILE: &str = "lx.dsl.toml";
 pub const BUILTIN_PREFIXES: &[&str] = &["xml", "ui"];
 
 /// 配置里 `[[dsl]]` 允许的键（LSP 补全用）。
-pub const KEY_DSL: &[&str] = &["prefix", "base", "roots", "render", "text_render"];
+pub const KEY_DSL: &[&str] = &["prefix", "base", "roots", "sep", "render", "text_render"];
 
 /// 配置里 `[[dsl.node]]` 允许的键（LSP 补全用）。
 pub const KEY_NODE: &[&str] = &["tag", "render", "attrs"];
@@ -91,6 +91,8 @@ pub struct DslEntry {
     pub prefix: String,
     pub base: DslBase,
     pub roots: Roots,
+    /// `base = "str"` 且 `roots = "fragment"` 时必填：顶层根分隔符。
+    pub sep: Option<String>,
     /// `base = "str"` 时可选：把拼好的字符串交给这个函数。
     pub render: Option<String>,
     /// `base = "xml"` 时文本子节点的渲染函数，默认 `text`。
@@ -180,18 +182,8 @@ impl DslConfig {
             let Some((base, _)) = base_v else {
                 continue;
             };
-            if base == DslBase::Str {
-                if let Some((_, sp)) = raw.roots {
-                    diags.push(Diag::new(
-                        "LX0366",
-                        "`base = \"str\"` 不支持 `roots`：str 基座不解析结构",
-                        sp,
-                    ));
-                    bad = true;
-                }
-            }
             let roots = match raw.roots {
-                Some((v, sp)) if base == DslBase::Xml => match v.as_str() {
+                Some((v, sp)) => match v.as_str() {
                     "single" => Roots::Single,
                     "fragment" => Roots::Fragment,
                     _ => {
@@ -204,7 +196,46 @@ impl DslConfig {
                         Roots::Single
                     }
                 },
-                _ => Roots::Single,
+                None => Roots::Single,
+            };
+
+            let sep = match &raw.sep {
+                Some((v, sp)) => {
+                    if base != DslBase::Str {
+                        diags.push(Diag::new(
+                            "LX0366",
+                            "`sep` 只用于 `base = \"str\"` 的 `roots = \"fragment\"`（XML 基座按标签解析根）",
+                            *sp,
+                        ));
+                        bad = true;
+                        None
+                    } else if v.is_empty() {
+                        diags.push(Diag::new("LX0366", "`sep` 不能为空", *sp));
+                        bad = true;
+                        None
+                    } else if roots != Roots::Fragment {
+                        diags.push(Diag::new(
+                            "LX0366",
+                            "`sep` 需要配合 `base = \"str\"` 的 `roots = \"fragment\"`：单根模式整段产出一个字符串",
+                            *sp,
+                        ));
+                        bad = true;
+                        None
+                    } else {
+                        Some(v.clone())
+                    }
+                }
+                None => {
+                    if base == DslBase::Str && roots == Roots::Fragment {
+                        diags.push(Diag::new(
+                            "LX0366",
+                            "`base = \"str\"` 的 `roots = \"fragment\"` 需要 `sep` 指定顶层根分隔符",
+                            header,
+                        ));
+                        bad = true;
+                    }
+                    None
+                }
             };
 
             let render = match raw.render {
@@ -395,6 +426,7 @@ impl DslConfig {
                 prefix: prefix_str,
                 base,
                 roots,
+                sep,
                 render,
                 text_render,
                 nodes,
@@ -661,6 +693,7 @@ struct RawDsl {
     prefix: Option<(String, Span)>,
     base: Option<(String, Span)>,
     roots: Option<(String, Span)>,
+    sep: Option<(String, Span)>,
     render: Option<(String, Span)>,
     text_render: Option<(String, Span)>,
     nodes: Vec<RawNode>,
@@ -860,7 +893,7 @@ fn scan(text: &str) -> (RawConfig, Vec<Diag>) {
         let cur = out.entries.last_mut().expect("section implies entry");
         if section == 1 {
             match key.as_str() {
-                "prefix" | "base" | "roots" | "render" | "text_render" => {
+                "prefix" | "base" | "roots" | "sep" | "render" | "text_render" => {
                     let s = match val.kind {
                         TomlKind::Str(s) => s,
                         other => {
@@ -877,6 +910,7 @@ fn scan(text: &str) -> (RawConfig, Vec<Diag>) {
                         "prefix" => &mut cur.prefix,
                         "base" => &mut cur.base,
                         "roots" => &mut cur.roots,
+                        "sep" => &mut cur.sep,
                         "render" => &mut cur.render,
                         "text_render" => &mut cur.text_render,
                         _ => unreachable!(),
@@ -895,7 +929,7 @@ fn scan(text: &str) -> (RawConfig, Vec<Diag>) {
                 _ => {
                     diags.push(Diag::new(
                         "LX0366",
-                        format!("`[[dsl]]` 里不支持的键 `{key}`（可用：prefix、base、roots、render、text_render）"),
+                        format!("`[[dsl]]` 里不支持的键 `{key}`（可用：prefix、base、roots、sep、render、text_render）"),
                         key_span,
                     ));
                     cur.has_errors = true;
@@ -1587,6 +1621,21 @@ render = 'item_new'
     }
 
     #[test]
+    fn str_fragment_with_sep_parses() {
+        let cfg = parse_ok("[[dsl]]\nprefix = \"sql\"\nbase = \"str\"\nroots = \"single\"\n");
+        assert_eq!(cfg.entry("sql").unwrap().roots, Roots::Single);
+        assert_eq!(cfg.entry("sql").unwrap().sep, None);
+
+        let cfg = parse_ok(
+            "[[dsl]]\nprefix = \"sql\"\nbase = \"str\"\nroots = \"fragment\"\nsep = \";\"\nrender = \"sql_parse\"\n",
+        );
+        let sql = cfg.entry("sql").unwrap();
+        assert_eq!(sql.roots, Roots::Fragment);
+        assert_eq!(sql.sep.as_deref(), Some(";"));
+        assert_eq!(sql.render.as_deref(), Some("sql_parse"));
+    }
+
+    #[test]
     fn bad_entry_does_not_drop_later_good_entry() {
         let (cfg, diags) = DslConfig::parse(
             "[[dsl]]\nprefix = \"bad\"\nbase = \"nope\"\n[[dsl]]\nprefix = \"sql\"\nbase = \"str\"\n",
@@ -1652,7 +1701,19 @@ render = 'item_new'
             "LX0366",
         );
         parse_err(
-            "[[dsl]]\nprefix = \"sql\"\nbase = \"str\"\nroots = \"single\"\n",
+            "[[dsl]]\nprefix = \"sql\"\nbase = \"str\"\nroots = \"fragment\"\n",
+            "LX0366", // fragment 必须给 sep
+        );
+        parse_err(
+            "[[dsl]]\nprefix = \"sql\"\nbase = \"str\"\nsep = \";\"\n",
+            "LX0366", // sep 必须配合 fragment
+        );
+        parse_err(
+            "[[dsl]]\nprefix = \"sql\"\nbase = \"str\"\nroots = \"fragment\"\nsep = \"\"\n",
+            "LX0366",
+        );
+        parse_err(
+            "[[dsl]]\nprefix = \"f\"\nbase = \"xml\"\nsep = \";\"\n[[dsl.node]]\ntag = \"A\"\nrender = \"a\"\n",
             "LX0366",
         );
         parse_err(

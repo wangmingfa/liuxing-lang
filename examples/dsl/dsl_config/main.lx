@@ -1,5 +1,6 @@
 // 配置驱动 DSL（lx.dsl.toml）示例：
 // - `sql`...`` 继承 str 基座，按模板语义拼成字符串后交给 render 函数 `sql_parse`；
+// - `stmts`...`` 在 str 基座上开 roots = "fragment"，按 sep 切成多条语句，产物是 Vec<Query>；
 // - `form`...`` 继承 xml 基座，标签必须在 lx.dsl.toml 的 [[dsl.node]] 里登记，
 //   子节点返回类型要与父节点 children 的元素类型一致。
 // 运行方式：lx run examples/dsl/dsl_config/main.lx
@@ -65,6 +66,12 @@ fn main() {
     let limit = 5
     let q = sql`select id from ${base} limit ${limit}`
     println(q.table + "/" + to_string(q.limit))
+
+    let qs = stmts`select id from ${base} limit ${limit}; select name from logs limit 2`
+    println(to_string(qs.len()))
+    for item in qs {
+        println(item.table + "/" + to_string(item.limit))
+    }
 
     let f = form`<Form>
       <FormItem label="name"><Input name="user"/></FormItem>
