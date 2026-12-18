@@ -2072,31 +2072,42 @@ impl Parser<'_, '_> {
             }
             Tok::Dyn => {
                 self.bump();
-                let path = self.path()?;
-                let mut args = Vec::new();
-                let mut bindings = Vec::new();
-                if self.eat(&Tok::Lt) {
-                    loop {
-                        if self.eat(&Tok::Gt) {
+                let mut parts = Vec::new();
+                loop {
+                    let path = self.path()?;
+                    let mut args = Vec::new();
+                    let mut bindings = Vec::new();
+                    if self.eat(&Tok::Lt) {
+                        loop {
+                            if self.eat(&Tok::Gt) {
+                                break;
+                            }
+                            // `Assoc = Ty` 是关联类型绑定；其余是 trait 泛型实参
+                            if matches!(self.tok(), Tok::Ident(_)) && *self.tok_at(1) == Tok::Eq {
+                                let name = self.ident("关联类型名")?;
+                                self.expect(Tok::Eq, "`=`")?;
+                                let ty = self.ty()?;
+                                bindings.push((name, ty));
+                            } else {
+                                args.push(self.ty()?);
+                            }
+                            if self.eat(&Tok::Comma) {
+                                continue;
+                            }
+                            self.expect(Tok::Gt, "`>`")?;
                             break;
                         }
-                        // `Assoc = Ty` 是关联类型绑定；其余是 trait 泛型实参
-                        if matches!(self.tok(), Tok::Ident(_)) && *self.tok_at(1) == Tok::Eq {
-                            let name = self.ident("关联类型名")?;
-                            self.expect(Tok::Eq, "`=`")?;
-                            let ty = self.ty()?;
-                            bindings.push((name, ty));
-                        } else {
-                            args.push(self.ty()?);
-                        }
-                        if self.eat(&Tok::Comma) {
-                            continue;
-                        }
-                        self.expect(Tok::Gt, "`>`")?;
+                    }
+                    parts.push(DynTrait {
+                        path,
+                        args,
+                        bindings,
+                    });
+                    if !self.eat(&Tok::Plus) {
                         break;
                     }
                 }
-                Ok(Type::Dyn(path, args, bindings))
+                Ok(Type::Dyn(parts))
             }
             // 类型位置也允许 `@`/`self::`/`super::` 路径：`let r: @shape::Rect`
             Tok::Ident(_) | Tok::At => {
@@ -2904,6 +2915,24 @@ impl Parser<'_, '_> {
             Tok::Ident(_) => {
                 let sp = self.span();
                 let path = self.path()?;
+                // 泛型路径特判：`RawBuf<f32>::zeroed(...)`。只在 `<...>` 后面紧跟
+                // `::` 时才成立；否则回退把 `<` 留给二元比较解析（`a < b`）。
+                if path.len() == 1 && self.at(&Tok::Lt) {
+                    let save_pos = self.pos;
+                    let save_diags = self.diags.len();
+                    if let Ok(args) = self.generic_args() {
+                        if !args.is_empty() && self.eat(&Tok::ColonColon) {
+                            let mut full = path;
+                            full.push(self.ident("路径段")?);
+                            while self.eat(&Tok::ColonColon) {
+                                full.push(self.ident("路径段")?);
+                            }
+                            return Ok(Expr::new(ExprKind::GenericPath { path: full, args }, sp));
+                        }
+                    }
+                    self.pos = save_pos;
+                    self.diags.truncate(save_diags);
+                }
                 if self.allow_struct && self.at(&Tok::LBrace) {
                     self.struct_lit(path)
                 } else {

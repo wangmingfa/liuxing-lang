@@ -1,6 +1,7 @@
 // HTTP/2 客户端离线校验自测：协议/方法/托管请求头错误路径不访问网络。
 use core::http2::get
 use core::http2::request
+use core::http2::close_all
 
 fn show(label: str, r: Result<core::http::HttpResponse, str>) {
     match r {
@@ -10,6 +11,8 @@ fn show(label: str, r: Result<core::http::HttpResponse, str>) {
 }
 
 async fn main(): Result<(), str> {
+    // 空连接池：close_all 关不掉任何连接
+    println("close_all " + to_string(close_all()))
     let r1 = get("ftp://example.com/").await
     show("scheme", r1)
     let hs: Vec<(str, str)> = Vec::new()

@@ -48,6 +48,7 @@ pub fn walk_ro(e: &Expr, on_expr: &mut impl FnMut(&Expr), on_stmt: &mut impl FnM
         | ExprKind::Byte(_)
         | ExprKind::Bool(_)
         | ExprKind::Path(_)
+        | ExprKind::GenericPath { .. }
         | ExprKind::SelfExpr
         | ExprKind::Dsl { .. } => {}
         ExprKind::Unary { expr, .. }
@@ -200,6 +201,7 @@ pub fn visit_expr_mut(e: &mut Expr, f: &mut impl FnMut(&mut Expr)) {
         | ExprKind::Byte(_)
         | ExprKind::Bool(_)
         | ExprKind::Path(_)
+        | ExprKind::GenericPath { .. }
         | ExprKind::SelfExpr
         | ExprKind::Dsl { .. } => {}
         ExprKind::Unary { expr, .. }
@@ -455,7 +457,17 @@ fn lower_ty(t: &mut Type, table: &mut HashMap<usize, Lowered>, let_types: &HashM
                 lower_ty(r, table, let_types);
             }
         }
-        Type::Dyn(_, _, _) | Type::Never => {}
+        Type::Dyn(parts) => {
+            for part in parts {
+                for a in &mut part.args {
+                    lower_ty(a, table, let_types);
+                }
+                for (_, bt) in &mut part.bindings {
+                    lower_ty(bt, table, let_types);
+                }
+            }
+        }
+        Type::Never => {}
     }
 }
 
@@ -570,6 +582,7 @@ fn lower_expr(e: &mut Expr, table: &mut HashMap<usize, Lowered>, let_types: &Has
         | ExprKind::Byte(_)
         | ExprKind::Bool(_)
         | ExprKind::Path(_)
+        | ExprKind::GenericPath { .. }
         | ExprKind::SelfExpr
         | ExprKind::Dsl { .. } => {}
         ExprKind::Unary { expr, .. }

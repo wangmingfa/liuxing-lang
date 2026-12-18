@@ -116,6 +116,17 @@ fn free_port() -> u16 {
 
 const H2_SERVER_PY: &str = r#"import socket, ssl, sys, struct, threading, time
 port = int(sys.argv[1]); cert = sys.argv[2]; key = sys.argv[3]; mode = sys.argv[4]; ready = sys.argv[5]
+stat_path = ready + '.stat'
+send_lock = threading.Lock()
+stat_lock = threading.Lock()
+stat = {'open': 0, 'max': 0, 'refused': 0}
+
+def write_stat():
+    with stat_lock:
+        try:
+            open(stat_path, 'w').write('open=%d max=%d refused=%d\n' % (stat['open'], stat['max'], stat['refused']))
+        except Exception:
+            pass
 
 def enc_int(v, prefix, first):
     maxv = (1 << prefix) - 1
@@ -152,7 +163,8 @@ def send_frame(s, typ, flags, sid, payload):
     l = len(payload)
     hdr = bytes([(l >> 16) & 255, (l >> 8) & 255, l & 255, typ, flags,
                  (sid >> 24) & 127, (sid >> 16) & 255, (sid >> 8) & 255, sid & 255])
-    s.sendall(hdr + payload)
+    with send_lock:
+        s.sendall(hdr + payload)
 
 def read_req_block(b):
     pos = 0; out = []
@@ -238,12 +250,46 @@ def handle_h2(s):
 def finish_body(st):
     return st.get('raw', b'')
 
+def delayed_resp(s, sid, payload):
+    time.sleep(0.08)
+    try:
+        send_resp(s, sid, 200, [], payload)
+    except Exception:
+        pass
+    with stat_lock:
+        stat['open'] -= 1
+    write_stat()
+
 def on_done(s, sid, st, streams, pending):
     if mode == 'noalpn':
         return
     method = st['headers'].get(':method', 'GET')
     path = st['headers'].get(':path', '/')
     body = st.get('raw', b'')
+    if mode == 'multi':
+        send_resp(s, sid, 200, [], b'multi:' + path.encode())
+        return
+    if mode == 'stale':
+        send_resp(s, sid, 200, [], b'stale:' + path.encode())
+        time.sleep(0.05)
+        try: s.close()
+        except Exception: pass
+        raise ConnectionAbortedError('stale')
+    if mode == 'maxstreams':
+        with stat_lock:
+            full = stat['open'] >= 1
+            if not full:
+                stat['open'] += 1
+                if stat['open'] > stat['max']:
+                    stat['max'] = stat['open']
+            else:
+                stat['refused'] += 1
+        write_stat()
+        if full:
+            send_frame(s, 3, 0, sid, struct.pack('>I', 7))
+            return
+        threading.Thread(target=delayed_resp, args=(s, sid, b'max:' + path.encode()), daemon=True).start()
+        return
     if mode == 'redirect':
         if path == '/r302':
             send_resp(s, sid, 302, [('location', '/hello')], b'')
@@ -320,10 +366,13 @@ def worker(raw):
         if preface is None or preface != b'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n':
             s.close(); return
         with lock:
-            if active >= 1:
+            if mode not in ('stale', 'multi') and active >= 1:
                 s.close(); return
             active += 1
-        send_frame(s, 4, 0, 0, b'')
+        if mode == 'maxstreams':
+            send_frame(s, 4, 0, 0, bytes([0, 3, 0, 0, 0, 1]))
+        else:
+            send_frame(s, 4, 0, 0, b'')
         handle_h2(s)
     except Exception as e:
         try: s.close()
@@ -618,6 +667,167 @@ async fn main(): Result<(), str> {{
     );
 }
 
+#[test]
+fn http2_respects_peer_max_concurrent_streams() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (srv, dir) = match start_h2_server("maxstreams") {
+        Some(v) => v,
+        None => {
+            eprintln!("跳过：python3 不可用");
+            return;
+        }
+    };
+    let ca = dir.join("ca.pem");
+    let ca_s = ca.to_str().unwrap();
+    let port = srv.port;
+    let script = format!(
+        r#"use core::http2::get
+async fn main(): Result<(), str> {{
+    task_group {{
+        let h1 = spawn get("https://localhost:{port}/m1").await
+        let h2 = spawn get("https://localhost:{port}/m2").await
+        let h3 = spawn get("https://localhost:{port}/m3").await
+        let h4 = spawn get("https://localhost:{port}/m4").await
+        let r1 = h1.await
+        let r2 = h2.await
+        let r3 = h3.await
+        let r4 = h4.await
+        match r1 {{
+            Result::Ok(ra) => println("m1 " + to_string(ra.status) + " " + ra.text()),
+            Result::Err(ea) => println("m1 ERR " + ea),
+        }}
+        match r2 {{
+            Result::Ok(rb) => println("m2 " + to_string(rb.status) + " " + rb.text()),
+            Result::Err(eb) => println("m2 ERR " + eb),
+        }}
+        match r3 {{
+            Result::Ok(rc) => println("m3 " + to_string(rc.status) + " " + rc.text()),
+            Result::Err(ec) => println("m3 ERR " + ec),
+        }}
+        match r4 {{
+            Result::Ok(rd) => println("m4 " + to_string(rd.status) + " " + rd.text()),
+            Result::Err(ed) => println("m4 ERR " + ed),
+        }}
+    }}
+    Result::Ok(())
+}}
+"#
+    );
+    let (out, err, rc) = run_script("maxstreams.lx", &script, &[("LX_TLS_CA_FILE", ca_s)]);
+    if rc != 0 && err.contains("TLS 依赖缺失") {
+        eprintln!("跳过：本机无 OpenSSL 运行时");
+        return;
+    }
+    assert_eq!(rc, 0, "stdout: {out}\nstderr: {err}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    assert_eq!(
+        out,
+        "m1 200 max:/m1\nm2 200 max:/m2\nm3 200 max:/m3\nm4 200 max:/m4\n"
+    );
+    // 服务器把超过 MAX_CONCURRENT_STREAMS=1 的流按 REFUSED_STREAM 拒掉；
+    // 客户端一次只开一个流，所以既不应被拒，也不应出现并发超过 1 的时刻。
+    let stat = std::fs::read_to_string(dir.join("ready.txt.stat")).unwrap_or_default();
+    assert!(
+        stat.contains("max=1") && stat.contains("refused=0"),
+        "并发上限未被遵守：{stat}"
+    );
+}
+
+#[test]
+fn http2_retries_stale_pooled_connection() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (srv, dir) = match start_h2_server("stale") {
+        Some(v) => v,
+        None => return,
+    };
+    let ca = dir.join("ca.pem");
+    let ca_s = ca.to_str().unwrap();
+    let port = srv.port;
+    let script = format!(
+        r#"use core::http2::get
+async fn main(): Result<(), str> {{
+    let a = get("https://localhost:{port}/one").await
+    match a {{
+        Result::Ok(ra) => println("one " + ra.text()),
+        Result::Err(ea) => println("one ERR " + ea),
+    }}
+    sleep(300).await
+    let b = get("https://localhost:{port}/two").await
+    match b {{
+        Result::Ok(rb) => println("two " + rb.text()),
+        Result::Err(eb) => println("two ERR " + eb),
+    }}
+    Result::Ok(())
+}}
+"#
+    );
+    let (out, err, rc) = run_script("stale.lx", &script, &[("LX_TLS_CA_FILE", ca_s)]);
+    if rc != 0 && err.contains("TLS 依赖缺失") {
+        eprintln!("跳过：本机无 OpenSSL 运行时");
+        return;
+    }
+    assert_eq!(rc, 0, "stdout: {out}\nstderr: {err}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    // 服务器每个连接只处理一个请求就关掉；第二个请求落在池里的陈旧连接上，
+    // 必须自动换新连接重试一次（GET 是幂等方法）。
+    assert_eq!(out, "one stale:/one\ntwo stale:/two\n");
+}
+
+#[test]
+fn http2_close_all_and_idle_eviction() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (srv, dir) = match start_h2_server("multi") {
+        Some(v) => v,
+        None => return,
+    };
+    let ca = dir.join("ca.pem");
+    let ca_s = ca.to_str().unwrap();
+    let port = srv.port;
+    let script = format!(
+        r#"use core::http2::get
+use core::http2::close_all
+async fn main(): Result<(), str> {{
+    let a = get("https://localhost:{port}/a").await
+    match a {{
+        Result::Ok(ra) => println("a " + ra.text()),
+        Result::Err(ea) => println("a ERR " + ea),
+    }}
+    println("closed " + to_string(close_all()) + " " + to_string(close_all()))
+    let b = get("https://localhost:{port}/b").await
+    match b {{
+        Result::Ok(rb) => println("b " + rb.text()),
+        Result::Err(eb) => println("b ERR " + eb),
+    }}
+    // 空闲淘汰：连接空闲超过 LX_H2_IDLE_MS 后在下一次请求时被回收，
+    // 所以这里 close_all 只关得掉 b 那条连接。
+    sleep(250).await
+    let c = get("https://localhost:{port}/c").await
+    match c {{
+        Result::Ok(rc) => println("c " + rc.text()),
+        Result::Err(ec) => println("c ERR " + ec),
+    }}
+    println("closed2 " + to_string(close_all()))
+    Result::Ok(())
+}}
+"#
+    );
+    let (out, err, rc) = run_script(
+        "close_all.lx",
+        &script,
+        &[("LX_TLS_CA_FILE", ca_s), ("LX_H2_IDLE_MS", "100")],
+    );
+    if rc != 0 && err.contains("TLS 依赖缺失") {
+        eprintln!("跳过：本机无 OpenSSL 运行时");
+        return;
+    }
+    assert_eq!(rc, 0, "stdout: {out}\nstderr: {err}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    assert_eq!(
+        out,
+        "a multi:/a\nclosed 1 0\nb multi:/b\nc multi:/c\nclosed2 1\n"
+    );
+}
+
 fn repo_root() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
@@ -637,7 +847,8 @@ fn core_http2_validation_case_runs() {
     assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
     assert_eq!(
         stdout,
-        "scheme err HTTP: 仅支持 http:// 或 https:// URL\n\
+        "close_all 0\n\
+         scheme err HTTP: 仅支持 http:// 或 https:// URL\n\
          method err HTTP/2: 请求方法非法\n\
          header err HTTP/2: 不允许自定义托管请求头 Host\n\
          redirect err HTTP/2: 重定向次数必须在 0..10\n"

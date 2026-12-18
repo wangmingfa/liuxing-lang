@@ -2807,3 +2807,87 @@ true
 ";
     assert_eq!(stdout, want, "f32 输出不符");
 }
+
+#[test]
+fn rawbuf_matches_expectation() {
+    let entry = repo_root().join("tests/core/rawbuf.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = "\
+0
+true
+true
+3
+1
+3
+3
+0
+4
+1.5
+3
+6
+2.5
+true
+true
+1
+true
+true
+2
+6
+7
+18
+3
+7
+9
+5
+5
+1
+1
+2
+7
+9
+0.5
+0.5
+6
+2
+2
+0.5
+true
+0.5
+0
+true
+true
+3
+6
+5
+12
+1
+0
+3
+3
+7
+455
+20000000000
+true
+x
+4
+3
+1.5
+4
+3
+2
+6048
+500
+";
+    assert_eq!(stdout, want, "rawbuf 输出不符");
+}

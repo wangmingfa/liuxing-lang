@@ -1,0 +1,40 @@
+// FFI 阶段 C：RawBuf<T> 借用映射示例（设计稿 §4.5）。
+//
+// 形参标 `#[ffi(borrow = ["参数名"])]` 的 RawBuf<T> 展开为 C 的
+// `T *data, int64_t len` 两个实参，不移动、不调 lx_gc_keep（数据在 malloc 堆，
+// 地址稳定且不被 GC 搬动）；C 只能读写 `[0, len)`，不得保存指针或改长度。
+// 切片 `&[T]`/`&mut [T]` 可用于 RawBuf 的 `as_slice()`/`as_mut_slice()`/`&b[a..b]`。
+// RawBuf 不可跨线程共享（不进 spawn/spawn_thread、不进 unsafe share），需要并行时
+// 每个线程各自持有自己的 RawBuf。
+//
+// 下面 extern 声明模拟 lxui 风格 C 内核（像素条带：只借像素缓冲原地绘制），
+// 实际跨 C 调用由 crates/lx/tests/rawbuf_ffi.rs 的适配层覆盖；本文件可运行部分
+// 只演示 lx 侧的 RawBuf 准备与读取。
+
+// lxui 风格：C 内核把 RGBA/浮点像素条带原地绘入 lx 提供的缓冲。
+// C 原型：void lxui_draw_strip(float *px, int64_t len, int32_t w, int32_t h);
+#[ffi(symbol = "lxui_draw_strip", borrow = ["px"])]
+extern fn lxui_draw_strip(px: &mut [f32], w: i32, h: i32): ();
+
+// lxui 风格：C 内核读取整块 RawBuf<f32>（例如合成/统计），不移动所有权。
+// C 原型：float lxui_average_pixels(float *data, int64_t len);
+#[ffi(symbol = "lxui_average_pixels", borrow = ["buf"])]
+extern fn lxui_average_pixels(buf: RawBuf<f32>): f32;
+
+fn main() {
+    let w = 4
+    let h = 2
+    let mut pixels = RawBuf<f32>::zeroed(w * h)
+    pixels.fill(0.25)
+    // 运行期可把切片视图交给 C 内核（适配层里按 &mut [f32] 借用）；
+    // 这里先演示 lx 侧准备与读取，C 调用形态见文档 23.2。
+    let strip = pixels.as_mut_slice()
+    for i in 0..strip.len() {
+        strip[i] = strip[i] + 0.5
+    }
+    println(pixels.len())
+    println(pixels[0])
+    println(pixels[7])
+    let total = pixels.as_slice()[0]
+    println(total)
+}

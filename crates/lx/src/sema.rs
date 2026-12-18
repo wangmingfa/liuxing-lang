@@ -169,6 +169,9 @@ pub enum Ty {
         /// trait 泛型实参（与 `trait_name` 里 `<...>` 对应）；非泛型 trait 为空
         trait_args: Vec<Ty>,
         bindings: Vec<(String, Ty)>,
+        /// 成员列表：单 trait 时 `[(trait_name, trait_args)]`；多 trait 交集时按规范化顺序
+        /// 保存每个成员 trait 键及其泛型实参（用于 AST 还原与诊断展示）。
+        parts: Vec<(String, Vec<Ty>)>,
     },
     Error,
 }
@@ -237,10 +240,12 @@ impl Ty {
             Ty::Dyn {
                 trait_args,
                 bindings,
+                parts,
                 ..
             } => {
                 trait_args.iter().any(|t| t.has_param())
                     || bindings.iter().any(|(_, t)| t.has_param())
+                    || parts.iter().any(|(_, ps)| ps.iter().any(|t| t.has_param()))
             }
             _ => false,
         }
@@ -422,6 +427,9 @@ enum FfiKind {
     OwnedPtr,
     /// 阶段 8：`borrow` 标注的 `Vec<T>`：展开为 `T *data, int64_t len`，不移动容器
     BorrowVec,
+    /// RawBuf 稿阶段 C：`borrow` 标注的 `RawBuf<T>`：展开为 `T *data, int64_t len`，
+    /// 不移动、不调 `lx_gc_keep`（malloc 地址稳定、非 GC 堆）
+    BorrowRawBuf,
     /// 阶段 9：`borrow` 标注的 `&[T]` / `&mut [T]`：展开为 `const T*`/`T* + int64_t len`
     BorrowSlice,
     /// 阶段 3：`extern fn` 形参位置写 `fn(...)`，按 C 函数指针传递（只接受裸函数名）
@@ -711,6 +719,8 @@ pub struct Checker {
     dyn_refs: Vec<(String, Vec<(String, Ty)>, Span)>,
     /// 对象安全校验过的 trait -> 是否通过（同一 trait 只诊断一次）
     dyn_trait_checked: HashMap<String, bool>,
+    /// 多 trait object 交集身份 -> 规范化成员 trait 键列表（`dyn A + B` -> `[A, B]`）。
+    dyn_join_members: HashMap<String, Vec<String>>,
     /// 当前 impl 块的关联类型绑定：关联类型名 -> 已降低的具体类型。`Self::Item` 按此回落。
     cur_assoc: HashMap<String, Ty>,
     /// 正在降低某条泛型约束下的 trait 方法签名时，`Self` 对应的泛型参数名。
@@ -877,23 +887,51 @@ fn ty_to_type(t: &Ty) -> Option<Type> {
             trait_name,
             trait_args,
             bindings,
-        } => Type::Dyn(
-            trait_name
-                .split('<')
-                .next()
-                .unwrap_or(trait_name)
-                .split("::")
-                .map(str::to_string)
-                .collect(),
-            trait_args
-                .iter()
-                .map(ty_to_type)
-                .collect::<Option<Vec<_>>>()?,
-            bindings
-                .iter()
-                .map(|(n, t)| Some((n.clone(), ty_to_type(t)?)))
-                .collect::<Option<Vec<_>>>()?,
-        ),
+            parts,
+        } => {
+            let mut ast_parts = Vec::new();
+            if parts.is_empty() {
+                ast_parts.push(DynTrait {
+                    path: trait_name
+                        .split('<')
+                        .next()
+                        .unwrap_or(trait_name)
+                        .split("::")
+                        .map(str::to_string)
+                        .collect(),
+                    args: trait_args
+                        .iter()
+                        .map(ty_to_type)
+                        .collect::<Option<Vec<_>>>()?,
+                    bindings: bindings
+                        .iter()
+                        .map(|(n, t)| Some((n.clone(), ty_to_type(t)?)))
+                        .collect::<Option<Vec<_>>>()?,
+                });
+            } else {
+                for (i, (mkey, margs)) in parts.iter().enumerate() {
+                    ast_parts.push(DynTrait {
+                        path: mkey
+                            .split('<')
+                            .next()
+                            .unwrap_or(mkey)
+                            .split("::")
+                            .map(str::to_string)
+                            .collect(),
+                        args: margs.iter().map(ty_to_type).collect::<Option<Vec<_>>>()?,
+                        bindings: if i == 0 {
+                            bindings
+                                .iter()
+                                .map(|(n, t)| Some((n.clone(), ty_to_type(t)?)))
+                                .collect::<Option<Vec<_>>>()?
+                        } else {
+                            Vec::new()
+                        },
+                    });
+                }
+            }
+            Type::Dyn(ast_parts)
+        }
         Ty::Array(inner, n) => Type::Array {
             elem: Box::new(ty_to_type(inner)?),
             len: Box::new(Expr::new(
@@ -1377,6 +1415,7 @@ impl Checker {
             trait_assoc_bounds: HashMap::new(),
             dyn_refs: Vec::new(),
             dyn_trait_checked: HashMap::new(),
+            dyn_join_members: HashMap::new(),
             cur_assoc: HashMap::new(),
             cur_self_param: None,
             trait_impls: HashMap::new(),
@@ -1425,6 +1464,7 @@ impl Checker {
         self.install_builtin_types();
         self.lower_aliases();
         self.signatures(prog);
+        self.check_rawbuf_unsafe_share();
         self.check_trait_assoc_bounds(prog);
         self.check_trait_supertrait_impls();
         self.check_ord_impls(prog);
@@ -4273,6 +4313,45 @@ impl Checker {
                         FfiKind::BorrowVec
                     }
                 }
+                Ty::Named { name, args } if name == "RawBuf" => {
+                    // RawBuf 稿阶段 C（§4.5 / LX0393）：只能以 `borrow` 借给 C，
+                    // 展开为 `T *data, int64_t len`；不支持 owned、按值或返回值。
+                    if is_owned {
+                        self.err_at(
+                            "LX0393",
+                            format!(
+                                "extern fn `{}` 的 `RawBuf<T>` 形参 `{}` 不能用 `owned`：RawBuf 只能 `borrow` 借给 C（展开为 `T *data, int64_t len`），所有权仍归 lx；要移交外部内存请用 `Ptr<T>`",
+                                f.name,
+                                type_name_hint(&f.params, i)
+                            ),
+                            f.span,
+                        );
+                        FfiKind::Value
+                    } else if !is_borrow {
+                        self.err_at(
+                            "LX0393",
+                            format!(
+                                "extern fn `{}` 的 `RawBuf<T>` 形参 `{}` 必须用 `#[ffi(borrow = [...])]` 标注借用契约（展开为 C 的 `T *data, int64_t len`，不移动、无需 `lx_gc_keep`）；或改用 `Vec<T>`/`Ptr<T>`",
+                                f.name,
+                                type_name_hint(&f.params, i)
+                            ),
+                            f.span,
+                        );
+                        FfiKind::Value
+                    } else if args.len() != 1 || !self.rawbuf_elem_ok(&args[0]) {
+                        self.err_at(
+                            "LX0393",
+                            format!(
+                                "extern fn `{}` 的 `RawBuf` 形参元素类型不能跨 FFI 借用：只支持标量数值、`bool` 与 `char`",
+                                f.name
+                            ),
+                            f.span,
+                        );
+                        FfiKind::Value
+                    } else {
+                        FfiKind::BorrowRawBuf
+                    }
+                }
                 Ty::Named { name, args } if args.is_empty() && self.ffi_scalar_struct_ok(name) => {
                     if is_borrow || is_owned {
                         self.err_at(
@@ -4297,7 +4376,11 @@ impl Checker {
                         );
                     }
                     let mut bad_param: Option<String> = None;
+                    let mut rawbuf_param: Option<String> = None;
                     for cp in cparams.iter() {
+                        if self.ty_contains_rawbuf(cp) && rawbuf_param.is_none() {
+                            rawbuf_param = Some(cp.render());
+                        }
                         if !self.ffi_cb_param_ok(cp, 1) && bad_param.is_none() {
                             bad_param = Some(cp.render());
                         }
@@ -4305,12 +4388,32 @@ impl Checker {
                     // FFI 阶段 13：回调返回位置允许 `Ptr<T>`（C 侧 `void *`，lx 按
                     // 不可复制不透明句柄返回），与回调形参的 Ptr 支持对齐。
                     let ret_ok = self.ffi_cb_ret_ok(cret, 0);
-                    if let Some(bad) = bad_param {
+                    let rawbuf_ret = !ret_ok && self.ty_contains_rawbuf(cret);
+                    if let Some(bad) = rawbuf_param {
+                        self.err_at(
+                            "LX0393",
+                            format!(
+                                "extern fn `{}` 的回调形参不支持 `RawBuf` 类型 `{bad}`：RawBuf 不能跨回调边界传递；回调内如需访问缓冲请在 lx 侧读取或改用 `Ptr<T>`/拷贝后的 `Vec<T>`",
+                                f.name
+                            ),
+                            f.span,
+                        );
+                    } else if let Some(bad) = bad_param {
                         self.err_at(
                             "LX0321",
                             format!(
                                 "extern fn `{}` 的回调形参不支持类型 `{bad}`（回调参数只支持标量、`str`/`&str`、`Ptr<T>`、纯标量 struct、`Vec<T>`/`&[T]` 容器与一层嵌套回调）",
                                 f.name
+                            ),
+                            f.span,
+                        );
+                    } else if rawbuf_ret {
+                        self.err_at(
+                            "LX0393",
+                            format!(
+                                "extern fn `{}` 的回调形参返回类型 `{}` 含 `RawBuf`，不能跨回调边界返回：C 没有对应所有权类型；请改为返回 `Ptr<T>` 或在 lx 侧拷贝",
+                                f.name,
+                                cret.render()
                             ),
                             f.span,
                         );
@@ -4328,15 +4431,27 @@ impl Checker {
                     FfiKind::Callback
                 }
                 _ => {
-                    self.err_at(
-                        "LX0321",
-                        format!(
-                            "extern fn `{}` 的形参类型 `{}` 不能直接跨 FFI 传递（v1 只支持标量、`str`/`&str`、`Ptr<T>`、纯标量 struct 与一层嵌套回调）",
-                            f.name,
-                            ty.render()
-                        ),
-                        f.span,
-                    );
+                    if self.ty_contains_rawbuf(ty) {
+                        self.err_at(
+                            "LX0393",
+                            format!(
+                                "extern fn `{}` 的形参类型 `{}` 含 `RawBuf`，不能按值跨 FFI 传递：`RawBuf<T>` 只能作具名形参并标 `#[ffi(borrow = [...])]`（展开为 `T *data, int64_t len`）",
+                                f.name,
+                                ty.render()
+                            ),
+                            f.span,
+                        );
+                    } else {
+                        self.err_at(
+                            "LX0321",
+                            format!(
+                                "extern fn `{}` 的形参类型 `{}` 不能直接跨 FFI 传递（v1 只支持标量、`str`/`&str`、`Ptr<T>`、纯标量 struct 与一层嵌套回调）",
+                                f.name,
+                                ty.render()
+                            ),
+                            f.span,
+                        );
+                    }
                     FfiKind::Value
                 }
             };
@@ -4363,6 +4478,17 @@ impl Checker {
             Ty::Tuple(v) if v.is_empty() => {}
             Ty::Ptr(_) => {}
             Ty::Named { name, args } if args.is_empty() && self.ffi_scalar_struct_ok(name) => {}
+            // RawBuf 稿阶段 C（LX0393）：C 没有对应所有权类型，禁止返回 RawBuf。
+            Ty::Named { name, .. } if name == "RawBuf" => {
+                self.err_at(
+                    "LX0393",
+                    format!(
+                        "extern fn `{}` 不能返回 `RawBuf<T>`：C 没有对应所有权类型；C 返回的外部内存请用 `Ptr<T>` + `defer`，或由 lx 侧用 `RawBuf::from_slice` 拷贝",
+                        f.name
+                    ),
+                    f.span,
+                );
+            }
             // FFI 阶段 4（P4 方案 A）：返回 `str` 按 C 的 NUL 终止 `const char*` 约定，
             // 进入 lx 后立即拷贝到托管堆；C 返回 NULL 时得到空串。
             Ty::Str => {}
@@ -4392,19 +4518,43 @@ impl Checker {
                 ret: cret,
             } => {
                 let mut bad_param: Option<String> = None;
+                let mut rawbuf_param: Option<String> = None;
                 for cp in cparams.iter() {
+                    if self.ty_contains_rawbuf(cp) && rawbuf_param.is_none() {
+                        rawbuf_param = Some(cp.render());
+                    }
                     if !self.ffi_cb_param_ok(cp, 0) && bad_param.is_none() {
                         bad_param = Some(cp.render());
                     }
                 }
                 // FFI 阶段 13：C 返回函数指针的返回位置同样允许 `Ptr<T>`。
                 let ret_ok = self.ffi_cb_ret_ok(cret, 0);
-                if let Some(bad) = bad_param {
+                let rawbuf_ret = !ret_ok && self.ty_contains_rawbuf(cret);
+                if let Some(bad) = rawbuf_param {
+                    self.err_at(
+                        "LX0393",
+                        format!(
+                            "extern fn `{}` 返回的函数指针不支持 `RawBuf` 参数类型 `{bad}`：RawBuf 不能跨回调/函数指针边界传递",
+                            f.name
+                        ),
+                        f.span,
+                    );
+                } else if let Some(bad) = bad_param {
                     self.err_at(
                         "LX0321",
                         format!(
                             "extern fn `{}` 返回的函数指针不支持参数类型 `{bad}`（只支持标量、`str`/`&str`、`Ptr<T>` 与纯标量 struct）",
                             f.name
+                        ),
+                        f.span,
+                    );
+                } else if rawbuf_ret {
+                    self.err_at(
+                        "LX0393",
+                        format!(
+                            "extern fn `{}` 返回的函数指针不支持含 `RawBuf` 的返回类型 `{}`：C 没有对应所有权类型",
+                            f.name,
+                            cret.render()
                         ),
                         f.span,
                     );
@@ -4429,15 +4579,29 @@ impl Checker {
                 ),
                 f.span,
             ),
-            _ => self.err_at(
-                "LX0321",
-                format!(
-                    "extern fn `{}` 的返回类型 `{}` 不能直接跨 FFI 传递（v1 只支持标量、`()`、`Ptr<T>`、`str`、`Vec<T>` 与纯标量 struct）",
-                    f.name,
-                    ret.render()
-                ),
-                f.span,
-            ),
+            _ => {
+                if self.ty_contains_rawbuf(ret) {
+                    self.err_at(
+                        "LX0393",
+                        format!(
+                            "extern fn `{}` 的返回类型 `{}` 含 `RawBuf`，不能跨 FFI 返回：C 没有对应所有权类型；请用 `Ptr<T>` + `defer` 或返回 `Vec<T>` 后拷贝",
+                            f.name,
+                            ret.render()
+                        ),
+                        f.span,
+                    );
+                } else {
+                    self.err_at(
+                        "LX0321",
+                        format!(
+                            "extern fn `{}` 的返回类型 `{}` 不能直接跨 FFI 传递（v1 只支持标量、`()`、`Ptr<T>`、`str`、`Vec<T>` 与纯标量 struct）",
+                            f.name,
+                            ret.render()
+                        ),
+                        f.span,
+                    );
+                }
+            }
         }
         // P13：同一 symbol 多处声明按签名去重，异签名报 LX0324
         let key = self.key_of(&f.name);
@@ -5065,6 +5229,9 @@ impl Checker {
     fn ty_has_drop(&self, t: &Ty) -> bool {
         match t {
             Ty::Named { name, args } => {
+                if name == "RawBuf" {
+                    return true;
+                }
                 if self.drop_infos.get(name).is_some_and(|d| d.needs_release) {
                     return true;
                 }
@@ -5125,7 +5292,13 @@ impl Checker {
             if !self.ty_has_drop(&l.ty) {
                 continue;
             }
-            hoisted.push((l.ty.render(), l.decl_span));
+            // 含 `RawBuf`：捕获点已报 LX0391 错误，不再叠 W0111 告警
+            let lty = l.ty.clone();
+            let lspan = l.decl_span;
+            if self.ty_contains_rawbuf(&lty) {
+                continue;
+            }
+            hoisted.push((lty.render(), lspan));
         }
         for (ty, span) in hoisted {
             self.diags.push(Diag::new(
@@ -5193,6 +5366,17 @@ impl Checker {
         }
         if captured && self.locals[idx].captured_span.is_none() {
             // §17.7：捕获即提升到托管堆，作用域退出不再有确定性析构（W0111）
+            let ty = self.locals[idx].ty.clone();
+            if self.ty_contains_rawbuf(&ty) {
+                // RawBuf 稿 §4.4（P4=A）：线性资源不得被闭包捕获提升到 GC 堆
+                self.err(
+                    "LX0391",
+                    format!(
+                        "含 `RawBuf` 的值 `{}` 不能被闭包捕获：闭包环境在 GC 堆上，作用域退出时不执行确定性释放；请改为 `.to_vec()` 交出管理权，或只捕获标量字段 / 显式 `.free()`",
+                        ty.render()
+                    ),
+                );
+            }
             self.locals[idx].captured_span = Some(self.cur_span);
         }
         self.locals[idx].ty.clone()
@@ -5535,6 +5719,439 @@ impl Checker {
         self.lower_ty_at(t, generics, span, 0)
     }
 
+    // ---- RawBuf 稿 §4：线性无托管数据块的类型检查辅助 ----
+
+    fn rawbuf_elem_ok(&self, t: &Ty) -> bool {
+        matches!(
+            t,
+            Ty::Int(_) | Ty::Float(FloatTy::F32) | Ty::Float(FloatTy::F64) | Ty::Bool | Ty::Char
+        )
+    }
+
+    /// RawBuf 稿 §4.4（P5=A）：`unsafe share struct/enum` 里不许含 `RawBuf`——
+    /// 跨线程共享不可变/可变别名会让确定性释放失去唯一所有者。
+    fn check_rawbuf_unsafe_share(&mut self) {
+        let keys: Vec<String> = self.unsafe_share.iter().cloned().collect();
+        for key in keys {
+            if let Some(info) = self.structs.get(&key).cloned() {
+                if info
+                    .fields
+                    .iter()
+                    .any(|(_, ft)| self.ty_contains_rawbuf(ft))
+                {
+                    self.err_at(
+                        "LX0391",
+                        "含 `RawBuf` 的类型不能声明为 `unsafe share`：跨线程共享会让确定性释放失去唯一所有者",
+                        info.span,
+                    );
+                }
+            }
+            if let Some(info) = self.enums.get(&key).cloned() {
+                let has = info.variants.iter().any(|(_, vf)| match vf {
+                    VarFields::Unit => false,
+                    VarFields::Tuple(ts) => ts.iter().any(|t| self.ty_contains_rawbuf(t)),
+                    VarFields::Struct(fs) => fs.iter().any(|(_, t)| self.ty_contains_rawbuf(t)),
+                });
+                if has {
+                    self.err_at(
+                        "LX0391",
+                        "含 `RawBuf` 的类型不能声明为 `unsafe share`：跨线程共享会让确定性释放失去唯一所有者",
+                        info.span,
+                    );
+                }
+            }
+        }
+    }
+
+    /// 递归判断类型是否含 `RawBuf`（用于 LX0391：禁止进 GC 容器 / 闭包捕获 / GC 装箱）
+    fn ty_contains_rawbuf(&self, t: &Ty) -> bool {
+        let mut seen = HashSet::new();
+        self.ty_contains_rawbuf_rec(t, &mut seen)
+    }
+
+    fn ty_contains_rawbuf_rec(&self, t: &Ty, seen: &mut HashSet<String>) -> bool {
+        match t {
+            Ty::Named { name, args } => {
+                if name == "RawBuf" {
+                    return true;
+                }
+                if args.iter().any(|a| self.ty_contains_rawbuf_rec(a, seen)) {
+                    return true;
+                }
+                let key = format!(
+                    "{}<{}>",
+                    name,
+                    args.iter()
+                        .map(|a| a.render())
+                        .collect::<Vec<_>>()
+                        .join(",")
+                );
+                if !seen.insert(key) {
+                    return false;
+                }
+                if let Some(info) = self.struct_of(name) {
+                    for (_, ft) in &info.fields {
+                        let f = substitute(&info.generics, args, ft);
+                        if self.ty_contains_rawbuf_rec(&f, seen) {
+                            return true;
+                        }
+                    }
+                }
+                if let Some(info) = self.enum_of(name) {
+                    for (_, vf) in &info.variants {
+                        let tys: Vec<&Ty> = match vf {
+                            VarFields::Unit => Vec::new(),
+                            VarFields::Tuple(ts) => ts.iter().collect(),
+                            VarFields::Struct(fs) => fs.iter().map(|(_, t)| t).collect(),
+                        };
+                        for ft in tys {
+                            let f = substitute(&info.generics, args, ft);
+                            if self.ty_contains_rawbuf_rec(&f, seen) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+                false
+            }
+            Ty::Array(inner, _) => self.ty_contains_rawbuf_rec(inner, seen),
+            Ty::Tuple(items) => items.iter().any(|a| self.ty_contains_rawbuf_rec(a, seen)),
+            Ty::Ref { inner, .. } | Ty::Slice(inner) => self.ty_contains_rawbuf_rec(inner, seen),
+            Ty::Fn { params, ret, .. } => {
+                params.iter().any(|p| self.ty_contains_rawbuf_rec(p, seen))
+                    || self.ty_contains_rawbuf_rec(ret, seen)
+            }
+            _ => false,
+        }
+    }
+
+    fn rawbuf_int_arg(&mut self, e: &Expr) -> Ty {
+        let t = self.expr(e, Some(&Ty::Int(IntTy::Usize)));
+        if !t.is_error() && !self.is_int(&t) {
+            self.err_at("LX0210", "`RawBuf` 的长度/偏移参数必须是整数", e.span);
+            return Ty::Error;
+        }
+        if !t.is_error()
+            && matches!(
+                t,
+                Ty::Int(IntTy::I8 | IntTy::I16 | IntTy::I32 | IntTy::I64 | IntTy::Isize)
+            )
+        {
+            // 有符号整数允许，运行时按负值 panic
+        }
+        t
+    }
+
+    /// `RawBuf<f32>::zeroed(4)` 这类关联函数调用
+    fn rawbuf_generic_call(
+        &mut self,
+        path: &[String],
+        ty_args: &[Type],
+        args: &[Expr],
+        span: Span,
+    ) -> Ty {
+        let ok_path = path.len() == 2 && path[0] == "RawBuf";
+        if !ok_path {
+            for a in args {
+                let _ = self.expr(a, None);
+            }
+            self.err_at(
+                "LX0250",
+                "泛型路径只支持内建 `RawBuf<T>::with_capacity / zeroed / filled / from_slice`",
+                span,
+            );
+            return Ty::Error;
+        }
+        let method = path[1].as_str();
+        if ty_args.len() != 1 {
+            for a in args {
+                let _ = self.expr(a, None);
+            }
+            self.err_at(
+                "LX0392",
+                "`RawBuf<T>` 需要正好 1 个类型实参（如 `RawBuf<f32>::zeroed(4)`）",
+                span,
+            );
+            return Ty::Error;
+        }
+        let gens = self.cur_generics.clone();
+        let elem = self.lower_ty_at(&ty_args[0], &gens, span, 0);
+        if elem.is_error() {
+            for a in args {
+                let _ = self.expr(a, None);
+            }
+            return Ty::Error;
+        }
+        if !self.rawbuf_elem_ok(&elem) {
+            for a in args {
+                let _ = self.expr(a, None);
+            }
+            self.err_at(
+                "LX0390",
+                format!(
+                    "`RawBuf<T>` 的元素类型必须是标量 Copy 类型\
+                     （i8/i16/i32/i64/isize、u8/u16/u32/u64/usize、f32/f64、bool、char），\
+                     实际是 {}",
+                    elem.render()
+                ),
+                span,
+            );
+            return Ty::Error;
+        }
+        let ret = Ty::Named {
+            name: "RawBuf".into(),
+            args: vec![elem.clone()],
+        };
+        match method {
+            "with_capacity" | "zeroed" => {
+                if args.len() != 1 {
+                    for a in args {
+                        let _ = self.expr(a, None);
+                    }
+                    self.err_at(
+                        "LX0210",
+                        format!("`RawBuf<{}>::{method}` 需要 1 个整数参数", elem.render()),
+                        span,
+                    );
+                    return ret;
+                }
+                let _ = self.rawbuf_int_arg(&args[0]);
+            }
+            "filled" => {
+                if args.len() != 2 {
+                    for a in args {
+                        let _ = self.expr(a, None);
+                    }
+                    self.err_at(
+                        "LX0210",
+                        format!(
+                            "`RawBuf<{}>::filled(len, value)` 需要 2 个参数",
+                            elem.render()
+                        ),
+                        span,
+                    );
+                    return ret;
+                }
+                let _ = self.rawbuf_int_arg(&args[0]);
+                let vt = self.expr(&args[1], Some(&elem));
+                self.eq_or_report(&vt, &elem, "`RawBuf::filled` 的填充值类型不匹配");
+            }
+            "from_slice" => {
+                if args.len() != 1 {
+                    for a in args {
+                        let _ = self.expr(a, None);
+                    }
+                    self.err_at(
+                        "LX0210",
+                        format!(
+                            "`RawBuf<{}>::from_slice(&[T])` 需要 1 个切片参数",
+                            elem.render()
+                        ),
+                        span,
+                    );
+                    return ret;
+                }
+                let want = Ty::Ref {
+                    mutable: false,
+                    inner: Box::new(Ty::Slice(Box::new(elem.clone()))),
+                };
+                let st = self.expr(&args[0], Some(&want));
+                self.eq_or_report(&st, &want, "`RawBuf::from_slice` 需要 `&[T]` 切片参数");
+            }
+            _ => {
+                for a in args {
+                    let _ = self.expr(a, None);
+                }
+                self.err_at(
+                    "LX0246",
+                    format!(
+                        "`RawBuf` 没有关联函数 `{method}`（可用：`with_capacity`、`zeroed`、`filled`、`from_slice`）"
+                    ),
+                    span,
+                );
+                return Ty::Error;
+            }
+        }
+        ret
+    }
+
+    fn rawbuf_read_access(&mut self, base: &Expr) {
+        if let Some((local, path)) = self.place_path(base) {
+            self.access(local, path, AccessKind::Read);
+        }
+    }
+
+    /// 对 `RawBuf` 做破坏性操作：写访问 + 开启可变借用（让与已有借用的冲突按 LX0216/LX0217 报出）
+    fn rawbuf_write_borrow(&mut self, base: &Expr) {
+        self.require_base_writable(base);
+        self.point += 1;
+        if let Some((local, path)) = self.place_path(base) {
+            self.access(local, path, AccessKind::Write);
+        }
+        self.point += 1;
+        let _ = self.borrow(base, true);
+    }
+
+    /// `RawBuf<T>` 的方法检查（RawBuf 稿 §4.3；不提供 `new`/迭代器/排序等）
+    fn rawbuf_method(&mut self, base: &Expr, name: &str, args: &[Expr], elem: &Ty) -> Ty {
+        let disp = format!("RawBuf<{}>", elem.render());
+        let check_arity = |this: &mut Self, n: usize| -> bool {
+            if args.len() != n {
+                for a in args {
+                    let _ = this.expr(a, None);
+                }
+                this.err(
+                    "LX0210",
+                    format!(
+                        "`{disp}::{name}` 需要 {n} 个参数，实际给了 {} 个",
+                        args.len()
+                    ),
+                );
+                return false;
+            }
+            true
+        };
+        match name {
+            "len" | "is_empty" | "capacity" => {
+                if !check_arity(self, 0) {
+                    return Ty::Error;
+                }
+                self.rawbuf_read_access(base);
+                match name {
+                    "len" => Ty::Int(IntTy::Usize),
+                    "capacity" => Ty::Int(IntTy::Usize),
+                    _ => Ty::Bool,
+                }
+            }
+            "clear" => {
+                if !check_arity(self, 0) {
+                    return Ty::Error;
+                }
+                self.rawbuf_write_borrow(base);
+                Ty::Unit
+            }
+            "free" => {
+                if !check_arity(self, 0) {
+                    return Ty::Error;
+                }
+                self.rawbuf_write_borrow(base);
+                Ty::Unit
+            }
+            "reserve" => {
+                if !check_arity(self, 1) {
+                    return Ty::Error;
+                }
+                self.rawbuf_write_borrow(base);
+                let _ = self.rawbuf_int_arg(&args[0]);
+                Ty::Unit
+            }
+            "push" | "fill" => {
+                if !check_arity(self, 1) {
+                    return Ty::Error;
+                }
+                self.rawbuf_write_borrow(base);
+                let vt = self.expr(&args[0], Some(elem));
+                self.eq_or_report(&vt, elem, &format!("`{disp}::{name}` 的元素类型不匹配"));
+                Ty::Unit
+            }
+            "pop" => {
+                if !check_arity(self, 0) {
+                    return Ty::Error;
+                }
+                self.rawbuf_write_borrow(base);
+                Ty::Named {
+                    name: "Option".into(),
+                    args: vec![elem.clone()],
+                }
+            }
+            "resize" => {
+                if !check_arity(self, 2) {
+                    return Ty::Error;
+                }
+                self.rawbuf_write_borrow(base);
+                let _ = self.rawbuf_int_arg(&args[0]);
+                let vt = self.expr(&args[1], Some(elem));
+                self.eq_or_report(&vt, elem, "`RawBuf::resize` 的填充值类型不匹配");
+                Ty::Unit
+            }
+            "copy_from_slice" => {
+                if !check_arity(self, 1) {
+                    return Ty::Error;
+                }
+                self.rawbuf_write_borrow(base);
+                let want = Ty::Ref {
+                    mutable: false,
+                    inner: Box::new(Ty::Slice(Box::new(elem.clone()))),
+                };
+                let st = self.expr(&args[0], Some(&want));
+                self.eq_or_report(&st, &want, "`RawBuf::copy_from_slice` 需要 `&[T]` 切片参数");
+                Ty::Unit
+            }
+            "copy_within" => {
+                if !check_arity(self, 3) {
+                    return Ty::Error;
+                }
+                self.rawbuf_write_borrow(base);
+                for a in args {
+                    let _ = self.rawbuf_int_arg(a);
+                }
+                Ty::Unit
+            }
+            "as_slice" => {
+                if !check_arity(self, 0) {
+                    return Ty::Error;
+                }
+                self.rawbuf_read_access(base);
+                // 直接借用（不走 borrow_escape）：`let s = b.as_slice()` 的借用区间
+                // 由载体 `s` 的最后一次使用决定，之后仍可继续写 `b`
+                let _ = self.borrow(base, false);
+                Ty::Ref {
+                    mutable: false,
+                    inner: Box::new(Ty::Slice(Box::new(elem.clone()))),
+                }
+            }
+            "as_mut_slice" => {
+                if !check_arity(self, 0) {
+                    return Ty::Error;
+                }
+                self.require_base_writable(base);
+                self.point += 1;
+                if let Some((local, path)) = self.place_path(base) {
+                    self.access(local, path, AccessKind::Write);
+                }
+                let _ = self.borrow(base, true);
+                Ty::Ref {
+                    mutable: true,
+                    inner: Box::new(Ty::Slice(Box::new(elem.clone()))),
+                }
+            }
+            "to_vec" => {
+                if !check_arity(self, 0) {
+                    return Ty::Error;
+                }
+                self.rawbuf_read_access(base);
+                Ty::Named {
+                    name: "Vec".into(),
+                    args: vec![elem.clone()],
+                }
+            }
+            _ => {
+                for a in args {
+                    let _ = self.expr(a, None);
+                }
+                self.err(
+                    "LX0246",
+                    format!(
+                        "`{disp}` 没有方法 `{name}`（可用：len/is_empty/capacity/clear/reserve/\
+                         resize/push/pop/free/fill/copy_from_slice/copy_within/as_slice/\
+                         as_mut_slice/to_vec；遍历用 `0..b.len()` 或 `b.as_slice()`）"
+                    ),
+                );
+                Ty::Error
+            }
+        }
+    }
+
     fn lower_ty_at(&mut self, t: &Type, generics: &[String], span: Span, depth: usize) -> Ty {
         match t {
             Type::Path { path, args } => {
@@ -5642,6 +6259,14 @@ impl Checker {
                         .filter(|s| s.as_str() != "@" && s.as_str() != "self")
                         .map(|s| s.as_str())
                         .collect();
+                    if shown.len() == 1 && shown[0] == "RawBuf" && !self.user_type_named("RawBuf") {
+                        self.err_at(
+                            "LX0392",
+                            "`RawBuf<T>` 需要正好 1 个类型实参（如 `RawBuf<f32>`）",
+                            span,
+                        );
+                        return Ty::Error;
+                    }
                     self.err_at("LX0207", format!("未知类型 `{}`", shown.join("::")), span);
                     return Ty::Error;
                 }
@@ -5732,9 +6357,50 @@ impl Checker {
                             );
                             return Ty::Error;
                         }
+                        if self.ty_contains_rawbuf(&inner) {
+                            self.err_at(
+                                "LX0391",
+                                "含 `RawBuf` 的类型不能装箱到 GC 堆（`Box<...>`）：`RawBuf` 需要确定性释放；请用本地值或 `.to_vec()`",
+                                span,
+                            );
+                            return Ty::Named {
+                                name: "Box".into(),
+                                args: vec![inner],
+                            };
+                        }
                         return Ty::Named {
                             name: "Box".into(),
                             args: vec![inner],
+                        };
+                    }
+                    // RawBuf 稿 §4.4（P4=A）：线性无托管数据块，元素限标量 Copy 白名单
+                    "RawBuf" => {
+                        if args.len() != 1 {
+                            self.err_at(
+                                "LX0392",
+                                "`RawBuf<T>` 需要正好 1 个类型实参（如 `RawBuf<f32>`）",
+                                span,
+                            );
+                            return Ty::Error;
+                        }
+                        let e = self.lower_ty_at(&args[0], generics, span, depth + 1);
+                        if e.is_error() {
+                            return Ty::Error;
+                        }
+                        if !self.rawbuf_elem_ok(&e) {
+                            self.err_at(
+                                "LX0390",
+                                format!(
+                                    "`RawBuf<T>` 的元素类型必须是标量 Copy 类型（i8/i16/i32/i64/isize、u8/u16/u32/u64/usize、f32/f64、bool、char），实际是 {}；不支持嵌套 `RawBuf<RawBuf<T>>`、`str`、引用、`Ptr<T>`、struct/enum",
+                                    e.render()
+                                ),
+                                span,
+                            );
+                            return Ty::Error;
+                        }
+                        return Ty::Named {
+                            name: "RawBuf".into(),
+                            args: vec![e],
                         };
                     }
                     "Vec" => {
@@ -5743,6 +6409,17 @@ impl Checker {
                             return Ty::Error;
                         }
                         let a = self.lower_ty_at(&args[0], generics, span, depth + 1);
+                        if self.ty_contains_rawbuf(&a) {
+                            self.err_at(
+                                "LX0391",
+                                "含 `RawBuf` 的类型不能放进 GC 容器 `Vec<T>`：容器回收时机不确定，不会执行确定性释放；请用 `.to_vec()` 拷贝或显式 `.free()`",
+                                span,
+                            );
+                            return Ty::Named {
+                                name: "Vec".into(),
+                                args: vec![a],
+                            };
+                        }
                         return Ty::Named {
                             name: "Vec".into(),
                             args: vec![a],
@@ -5754,6 +6431,17 @@ impl Checker {
                             return Ty::Error;
                         }
                         let a = self.lower_ty_at(&args[0], generics, span, depth + 1);
+                        if self.ty_contains_rawbuf(&a) {
+                            self.err_at(
+                                "LX0391",
+                                "含 `RawBuf` 的类型不能放进 GC 容器 `Iter<T>`",
+                                span,
+                            );
+                            return Ty::Named {
+                                name: "Iter".into(),
+                                args: vec![a],
+                            };
+                        }
                         return Ty::Named {
                             name: "Iter".into(),
                             args: vec![a],
@@ -5766,6 +6454,17 @@ impl Checker {
                         }
                         let k = self.lower_ty_at(&args[0], generics, span, depth + 1);
                         let v = self.lower_ty_at(&args[1], generics, span, depth + 1);
+                        if self.ty_contains_rawbuf(&k) || self.ty_contains_rawbuf(&v) {
+                            self.err_at(
+                                "LX0391",
+                                "含 `RawBuf` 的类型不能放进 GC 容器 `Map<K, V>`：请用 `.to_vec()` 拷贝或显式 `.free()`",
+                                span,
+                            );
+                            return Ty::Named {
+                                name: "Map".into(),
+                                args: vec![k, v],
+                            };
+                        }
                         self.check_map_key_ty(&k, span);
                         return Ty::Named {
                             name: "Map".into(),
@@ -5778,6 +6477,17 @@ impl Checker {
                             return Ty::Error;
                         }
                         let t = self.lower_ty_at(&args[0], generics, span, depth + 1);
+                        if self.ty_contains_rawbuf(&t) {
+                            self.err_at(
+                                "LX0391",
+                                "含 `RawBuf` 的类型不能放进 GC 容器 `Set<T>`",
+                                span,
+                            );
+                            return Ty::Named {
+                                name: "Set".into(),
+                                args: vec![t],
+                            };
+                        }
                         self.check_map_key_ty(&t, span);
                         return Ty::Named {
                             name: "Set".into(),
@@ -5871,9 +6581,8 @@ impl Checker {
             }
             Type::Ref { mutable, inner } => {
                 // `&dyn Trait` / `&mut dyn Trait`：借用胖指针（第一批 trait object）。
-                if let Type::Dyn(path, args_ast, bindings_ast) = inner.as_ref() {
-                    let d =
-                        self.lower_dyn_type(path, args_ast, bindings_ast, generics, span, depth);
+                if let Type::Dyn(parts) = inner.as_ref() {
+                    let d = self.lower_dyn_type(parts, generics, span, depth);
                     if matches!(d, Ty::Error) {
                         return Ty::Error;
                     }
@@ -5943,61 +6652,206 @@ impl Checker {
                         .unwrap_or(Ty::Unit),
                 ),
             },
-            Type::Dyn(path, args_ast, bindings_ast) => {
-                self.lower_dyn_type(path, args_ast, bindings_ast, generics, span, depth)
-            }
+            Type::Dyn(parts) => self.lower_dyn_type(parts, generics, span, depth),
             Type::Never => Ty::Never,
         }
     }
 
-    /// `dyn Trait` / `dyn Trait<Assoc = Ty>` 的共同降级：解析 trait 键、检查可见性、
-    /// 规范化关联类型绑定并登记到 `dyn_refs` 供对象安全检查。借用与拥有式共用。
+    /// `dyn Trait` / `dyn Trait<Assoc = Ty>` / `dyn A + B` 的共同降级：解析成员 trait 键、
+    /// 规范化交集成员与关联类型绑定，并登记到 `dyn_refs` 供对象安全检查。借用与拥有式共用。
     fn lower_dyn_type(
         &mut self,
-        path: &[String],
-        args_ast: &[Type],
-        bindings_ast: &[(String, Type)],
+        parts_ast: &[DynTrait],
         generics: &[String],
         span: Span,
         depth: usize,
     ) -> Ty {
-        if path.is_empty() {
+        if parts_ast.is_empty() {
             self.err_at("LX0263", "`dyn` 后缺少 trait 名", span);
             return Ty::Error;
         }
-        let tr = TraitRef {
-            path: path.to_vec(),
-            args: args_ast.to_vec(),
-        };
-        let name = match self.resolve_trait_ref(&tr, generics, span) {
-            Some(key) => key,
-            None => {
-                // 未知 trait（或实参个数错已报 LX0238）：沿用旧路径文本，
-                // 由 check_dyn_trait 负责报未知/对象安全诊断。
-                if args_ast.is_empty() {
-                    path.iter()
-                        .filter(|s| s.as_str() != "@" && s.as_str() != "self")
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join("::")
-                } else {
-                    tr.render()
-                }
-            }
-        };
+        let mut resolved: Vec<(String, Vec<Ty>)> = Vec::new();
         let mut provided = Vec::new();
-        for (bn, bt) in bindings_ast {
-            let bty = self.lower_ty_at(bt, generics, span, depth + 1);
-            provided.push((bn.clone(), bty));
+        for part in parts_ast {
+            if part.path.is_empty() {
+                self.err_at("LX0263", "`dyn` 后缺少 trait 名", span);
+                return Ty::Error;
+            }
+            let tr = TraitRef {
+                path: part.path.clone(),
+                args: part.args.clone(),
+            };
+            let name = match self.resolve_trait_ref(&tr, generics, span) {
+                Some(key) => key,
+                None => {
+                    // 未知 trait（或实参个数错已报 LX0238）：沿用旧路径文本，
+                    // 由 check_dyn_trait 负责报未知/对象安全诊断。
+                    if part.args.is_empty() {
+                        part.path
+                            .iter()
+                            .filter(|s| s.as_str() != "@" && s.as_str() != "self")
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join("::")
+                    } else {
+                        tr.render()
+                    }
+                }
+            };
+            let args = self.trait_inst_args.get(&name).cloned().unwrap_or_default();
+            resolved.push((name, args));
+            for (bn, bt) in &part.bindings {
+                let bty = self.lower_ty_at(bt, generics, span, depth + 1);
+                provided.push((bn.clone(), bty));
+            }
         }
-        let bindings = self.dyn_resolve_bindings(&name, provided, generics, span);
-        let trait_args = self.trait_inst_args.get(&name).cloned().unwrap_or_default();
-        self.dyn_refs.push((name.clone(), bindings.clone(), span));
+        let keys: Vec<String> = resolved.iter().map(|(k, _)| k.clone()).collect();
+        let canon = self.canonical_dyn_members(keys);
+        let (trait_name, trait_args, members) = if canon.len() <= 1 {
+            let key = canon
+                .first()
+                .cloned()
+                .unwrap_or_else(|| resolved[0].0.clone());
+            let args = resolved
+                .iter()
+                .find(|(k, _)| k == &key)
+                .map(|(_, a)| a.clone())
+                .unwrap_or_default();
+            (key.clone(), args.clone(), vec![(key, args)])
+        } else {
+            let synth = self.ensure_dyn_join(canon.clone(), span);
+            let members = canon
+                .iter()
+                .map(|m| {
+                    let args = resolved
+                        .iter()
+                        .find(|(k, _)| k == m)
+                        .map(|(_, a)| a.clone())
+                        .unwrap_or_default();
+                    (m.clone(), args)
+                })
+                .collect();
+            (synth, Vec::new(), members)
+        };
+        let bindings = self.dyn_resolve_bindings(&trait_name, provided, generics, span);
+        self.dyn_refs
+            .push((trait_name.clone(), bindings.clone(), span));
         Ty::Dyn {
-            trait_name: name,
+            trait_name,
             trait_args,
             bindings,
+            parts: members,
         }
+    }
+
+    /// 展示用 trait 名：多 trait 交集身份展示为 `A + B`。
+    fn dyn_display(&self, tr: &str) -> String {
+        match self.dyn_join_members.get(tr) {
+            Some(ms) => ms.join(" + "),
+            None => tr.to_string(),
+        }
+    }
+
+    /// 取多 trait 交集身份的成员列表；泛型替换产生的交集键可能尚未登记，
+    /// 按规范化拼接格式 `"A + B"` 兜底拆出成员。
+    fn dyn_members_of(&self, tr: &str) -> Option<Vec<String>> {
+        if let Some(ms) = self.dyn_join_members.get(tr) {
+            return Some(ms.clone());
+        }
+        split_dyn_join(tr)
+    }
+
+    /// `tr` 及其祖先链；多 trait 交集按成员并集兜底计算。
+    fn dyn_ancestors_of(&self, tr: &str) -> Vec<String> {
+        if let Some(v) = self.trait_ancestors.get(tr) {
+            return v.clone();
+        }
+        let Some(ms) = self.dyn_members_of(tr) else {
+            return Vec::new();
+        };
+        let mut union = Vec::new();
+        for m in ms {
+            if !union.contains(&m) {
+                union.push(m.clone());
+            }
+            if let Some(anc) = self.trait_ancestors.get(&m) {
+                for a in anc {
+                    if !union.contains(a) {
+                        union.push(a.clone());
+                    }
+                }
+            }
+        }
+        union
+    }
+
+    /// 多 trait object 的成员规范化：去重、排序、去掉被其他成员蕴含的冗余成员。
+    fn canonical_dyn_members(&self, keys: Vec<String>) -> Vec<String> {
+        let mut uniq = keys;
+        uniq.sort();
+        uniq.dedup();
+        if uniq.len() <= 1 {
+            return uniq;
+        }
+        let mut out: Vec<String> = Vec::new();
+        for m in &uniq {
+            if uniq.iter().any(|n| n != m && self.trait_implies(n, m)) {
+                continue;
+            }
+            out.push(m.clone());
+        }
+        if out.is_empty() { uniq } else { out }
+    }
+
+    /// 登记多 trait 交集身份及其祖先集合；关联类型重名报 `LX0264`。
+    fn ensure_dyn_join(&mut self, members: Vec<String>, span: Span) -> String {
+        let key = members.join(" + ");
+        if self.dyn_join_members.contains_key(&key) {
+            return key;
+        }
+        // 关联类型名不能在两个不同成员（及其祖先链）之间重名
+        let mut seen: HashMap<String, String> = HashMap::new();
+        let mut reported: HashSet<(String, String, String)> = HashSet::new();
+        for m in &members {
+            for (aname, decl_tr) in self.dyn_assoc_info(m) {
+                if let Some(prev) = seen.get(&aname) {
+                    if prev != &decl_tr {
+                        let mut pair = [prev.clone(), decl_tr.clone()];
+                        pair.sort();
+                        let sig = (aname.clone(), pair[0].clone(), pair[1].clone());
+                        if reported.insert(sig) {
+                            self.err_at(
+                                "LX0264",
+                                format!(
+                                    "多 trait object 的关联类型 `{aname}` 在 trait `{}` 与 `{}` 中重名，无法绑定",
+                                    pair[0], pair[1]
+                                ),
+                                span,
+                            );
+                        }
+                    }
+                } else {
+                    seen.insert(aname, decl_tr);
+                }
+            }
+        }
+        let mut union: Vec<String> = Vec::new();
+        for m in &members {
+            if !union.contains(m) {
+                union.push(m.clone());
+            }
+            if let Some(anc) = self.trait_ancestors.get(m).cloned() {
+                for a in anc {
+                    if !union.contains(&a) {
+                        union.push(a);
+                    }
+                }
+            }
+        }
+        self.dyn_join_members.insert(key.clone(), members.clone());
+        self.trait_ancestors.insert(key.clone(), union);
+        self.trait_supers.insert(key.clone(), members);
+        key
     }
 
     fn class(&self, t: &Ty) -> Class {
@@ -6038,6 +6892,10 @@ impl Checker {
                 if name == "Vec" {
                     return Class::Unique;
                 }
+                // `RawBuf<T>` 是唯一所有者的线性类型：不可 Copy，读后即 move
+                if name == "RawBuf" {
+                    return Class::Unique;
+                }
                 // 迭代器句柄只是 {状态指针, next 函数指针}，复制句柄等于共享游标
                 if name == "Iter" {
                     return Class::Copy;
@@ -6076,11 +6934,9 @@ impl Checker {
     /// `tr` 及其父 trait 的关联类型声明：`(关联类型名, 声明它的 trait)`，自身优先。
     fn dyn_assoc_info(&self, tr: &str) -> Vec<(String, String)> {
         let mut chain = vec![tr.to_string()];
-        if let Some(anc) = self.trait_ancestors.get(tr) {
-            for a in anc {
-                if !chain.contains(a) {
-                    chain.push(a.clone());
-                }
+        for a in self.dyn_ancestors_of(tr) {
+            if !chain.contains(&a) {
+                chain.push(a);
             }
         }
         let mut out: Vec<(String, String)> = Vec::new();
@@ -6105,13 +6961,14 @@ impl Checker {
         generics: &[String],
         span: Span,
     ) -> Vec<(String, Ty)> {
+        let shown = self.dyn_display(tr);
         let infos = self.dyn_assoc_info(tr);
         let mut map: HashMap<String, Ty> = HashMap::new();
         for (name, ty) in provided {
             if !infos.iter().any(|(n, _)| n == &name) {
                 self.err_at(
                     "LX0254",
-                    format!("`dyn {tr}` 绑定的关联类型 `{name}` 不存在"),
+                    format!("`dyn {shown}` 绑定的关联类型 `{name}` 不存在"),
                     span,
                 );
                 continue;
@@ -6119,7 +6976,7 @@ impl Checker {
             if map.contains_key(&name) {
                 self.err_at(
                     "LX0264",
-                    format!("`dyn {tr}` 重复绑定了关联类型 `{name}`"),
+                    format!("`dyn {shown}` 重复绑定了关联类型 `{name}`"),
                     span,
                 );
                 continue;
@@ -6144,7 +7001,7 @@ impl Checker {
                     self.err_at(
                         "LX0253",
                         format!(
-                            "`dyn {tr}` 缺少关联类型绑定 `{name}`：需要写 `dyn {tr}<{name} = …>`"
+                            "`dyn {shown}` 缺少关联类型绑定 `{name}`：需要写 `dyn {shown}<{name} = …>`"
                         ),
                         span,
                     );
@@ -6219,6 +7076,20 @@ impl Checker {
                 }
             }
         }
+        if let Some(members) = self.dyn_members_of(tr) {
+            for m in &members {
+                let infos = self.dyn_assoc_info(m);
+                let m_bind: Vec<(String, Ty)> = want_bindings
+                    .iter()
+                    .filter(|(n, _)| infos.iter().any(|(an, _)| an == n))
+                    .cloned()
+                    .collect();
+                if !self.dyn_inner_compatible(got, m, &m_bind) {
+                    return false;
+                }
+            }
+            return true;
+        }
         match got {
             Ty::Error => true,
             Ty::Dyn {
@@ -6226,19 +7097,15 @@ impl Checker {
                 bindings,
                 ..
             } => {
-                if trait_name == tr {
-                    return bindings.len() == want_bindings.len()
-                        && self.dyn_bindings_compatible(bindings, want_bindings)
-                        && self.dyn_bindings_compatible(want_bindings, bindings);
+                if !self.dyn_trait_satisfies(trait_name, tr) {
+                    return false;
                 }
-                let is_anc = self
-                    .trait_ancestors
-                    .get(trait_name)
-                    .is_some_and(|v| v.iter().any(|x| x == tr));
-                if is_anc {
-                    self.dyn_bindings_compatible(bindings, want_bindings)
+                if trait_name == tr {
+                    bindings.len() == want_bindings.len()
+                        && self.dyn_bindings_compatible(bindings, want_bindings)
+                        && self.dyn_bindings_compatible(want_bindings, bindings)
                 } else {
-                    false
+                    self.dyn_bindings_compatible(bindings, want_bindings)
                 }
             }
             // `&Box<T>` / `&mut Box<T>` 借用后按 `T` 参与 trait object 分派
@@ -6323,12 +7190,7 @@ impl Checker {
                     ..
                 },
             ) => {
-                let trait_ok = t1 == t2
-                    || self
-                        .trait_ancestors
-                        .get(t1)
-                        .is_some_and(|v| v.iter().any(|x| x == t2));
-                trait_ok
+                self.dyn_trait_satisfies(t1, t2)
                     && self.dyn_bindings_compatible(b1, b2)
                     && (t1 != t2 || self.dyn_bindings_compatible(b2, b1))
             }
@@ -9126,6 +9988,13 @@ impl Checker {
             ExprKind::Char(_) => Ty::Char,
             ExprKind::Byte(_) => Ty::Int(IntTy::U8),
             ExprKind::Bool(_) => Ty::Bool,
+            ExprKind::GenericPath { .. } => {
+                self.err(
+                    "LX0250",
+                    "泛型路径只能用作构造器调用的被调者（如 `RawBuf<f32>::zeroed(4)`）",
+                );
+                Ty::Error
+            }
             ExprKind::Path(p) => {
                 if self.is_null_path(p, e.span) {
                     match expected {
@@ -10387,6 +11256,14 @@ impl Checker {
                         }),
                     };
                 }
+                // §6.3：关闭 HTTP/2 连接池（0 参数，返回本次关闭的连接数）
+                "net_h2_close_all" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![],
+                        ret: Box::new(Ty::Int(IntTy::I32)),
+                    };
+                }
                 "net_send_fd" => {
                     return Ty::Fn {
                         is_mut: false,
@@ -10964,8 +11841,29 @@ impl Checker {
         // 归一表按调用点 span 索引；此处的 cur_span 就是这次 `Call` 表达式的区间
         // （`expr` 在进入 `expr_inner` 前已设好，callee 求值会改写它，先存下来）。
         let call_span = self.cur_span;
+        // `RawBuf<f32>::zeroed(4)` 这类泛型路径构造器
+        if let ExprKind::GenericPath {
+            path,
+            args: ty_args,
+        } = &callee.kind
+        {
+            return self.rawbuf_generic_call(path, ty_args, args, call_span);
+        }
         // 内建 `Vec::new()`：类型从上下文期望类型取
         if let ExprKind::Path(p) = &callee.kind {
+            if p.len() == 2 && p[0] == "RawBuf" && !self.user_type_named("RawBuf") {
+                for a in args {
+                    let _ = self.expr(a, None);
+                }
+                self.err(
+                    "LX0392",
+                    format!(
+                        "`RawBuf::{}` 需要泛型实参（如 `RawBuf<f32>::{}`）",
+                        p[1], p[1]
+                    ),
+                );
+                return Ty::Error;
+            }
             // 内建 `Box::new(x)`：拥有式堆盒；`Box<dyn Trait>` 由外层 coercion 复用盒指针
             if p.len() == 2 && p[0] == "Box" && p[1] == "new" && !self.user_type_named("Box") {
                 if args.len() != 1 {
@@ -11718,6 +12616,7 @@ impl Checker {
                                 | Some(FfiKind::BorrowPtr)
                                 | Some(FfiKind::BorrowVec)
                                 | Some(FfiKind::BorrowSlice)
+                                | Some(FfiKind::BorrowRawBuf)
                         )
                     });
                     let is_cb_param = ffi_callee
@@ -11790,13 +12689,21 @@ impl Checker {
                                             || matches!(cret.as_ref(), Ty::Named { name, args } if args.is_empty() && self.ffi_scalar_struct_ok(name)))
                             );
                         if !ok {
-                            self.err(
-                                "LX0331",
-                                format!(
-                                    "C 变参 `...` 额外实参只支持标量（整数/bool/char/f32/f64）、`Ptr<T>`、`str`/`&str`、纯标量 struct 与回调函数指针，这里得到 {}",
-                                    at.render()
-                                ),
-                            );
+                            if self.ty_contains_rawbuf(&at) {
+                                self.err(
+                                    "LX0393",
+                                    "`RawBuf<T>` 不能作为 C 变参的额外实参：C 变参无法表达 data+len 借用对；请声明为具名形参并标 `#[ffi(borrow = [...])]`"
+                                        .to_string(),
+                                );
+                            } else {
+                                self.err(
+                                    "LX0331",
+                                    format!(
+                                        "C 变参 `...` 额外实参只支持标量（整数/bool/char/f32/f64）、`Ptr<T>`、`str`/`&str`、纯标量 struct 与回调函数指针，这里得到 {}",
+                                        at.render()
+                                    ),
+                                );
+                            }
                         }
                     }
                 }
@@ -12003,11 +12910,27 @@ impl Checker {
         let Ty::Dyn { trait_name, .. } = p else {
             return;
         };
+        if let Some(members) = self.dyn_members_of(trait_name) {
+            for m in members {
+                self.infer_dyn_generic_one(&m, a, generics, out);
+            }
+            return;
+        }
+        self.infer_dyn_generic_one(trait_name, a, generics, out);
+    }
+
+    fn infer_dyn_generic_one(
+        &self,
+        trait_name: &str,
+        a: &Ty,
+        generics: &[String],
+        out: &mut HashMap<String, Ty>,
+    ) {
         let base = self
             .trait_base_of
             .get(trait_name)
             .cloned()
-            .unwrap_or_else(|| trait_name.clone());
+            .unwrap_or_else(|| trait_name.to_string());
         let tmpl_args = self
             .trait_inst_args
             .get(trait_name)
@@ -12025,8 +12948,26 @@ impl Checker {
             Ty::Dyn {
                 trait_name: atr,
                 trait_args: aargs,
+                parts,
                 ..
             } => {
+                // 交集源里找同名成员
+                if let Some(ms) = self.dyn_members_of(atr) {
+                    if let Some((_, margs)) = parts.iter().find(|(k, _)| {
+                        let kb = self
+                            .trait_base_of
+                            .get(k)
+                            .map(|s| s.as_str())
+                            .unwrap_or(k.as_str());
+                        kb == base
+                    }) {
+                        return self
+                            .unify_dyn_generic_args(trait_name, &tmpl_args, margs, generics, out);
+                    }
+                    if !ms.is_empty() {
+                        return;
+                    }
+                }
                 let abase = self
                     .trait_base_of
                     .get(atr)
@@ -12041,14 +12982,25 @@ impl Checker {
             _ => None,
         };
         if let Some(iargs) = actual_args {
-            for (ta, ia) in tmpl_args.iter().zip(iargs.iter()) {
-                if let Ty::Param(n) = ta {
-                    if generics.contains(n) {
-                        out.entry(n.clone()).or_insert_with(|| ia.clone());
-                    }
-                } else {
-                    unify(ta, ia, out);
+            self.unify_dyn_generic_args(trait_name, &tmpl_args, &iargs, generics, out);
+        }
+    }
+
+    fn unify_dyn_generic_args(
+        &self,
+        _trait_name: &str,
+        tmpl_args: &[Ty],
+        iargs: &[Ty],
+        generics: &[String],
+        out: &mut HashMap<String, Ty>,
+    ) {
+        for (ta, ia) in tmpl_args.iter().zip(iargs.iter()) {
+            if let Ty::Param(n) = ta {
+                if generics.contains(n) {
+                    out.entry(n.clone()).or_insert_with(|| ia.clone());
                 }
+            } else {
+                unify(ta, ia, out);
             }
         }
     }
@@ -12894,6 +13846,10 @@ impl Checker {
                     _ => {}
                 }
             }
+            if tname == "RawBuf" && targs.len() == 1 {
+                let elem = targs[0].clone();
+                return self.rawbuf_method(base, name, args, &elem);
+            }
             if tname == "Iter" && targs.len() == 1 {
                 let elem = targs[0].clone();
                 // 每次消费迭代器都算对它的一次使用：借用存续区间靠这个点往后推，
@@ -13707,6 +14663,7 @@ impl Checker {
                         trait_name: "Eq".to_string(),
                         trait_args: Vec::new(),
                         bindings: Vec::new(),
+                        parts: vec![("Eq".to_string(), Vec::new())],
                     }),
                 }],
                 vec![Some("other".to_string())],
@@ -13729,6 +14686,7 @@ impl Checker {
                             trait_name: "Ord".to_string(),
                             trait_args: Vec::new(),
                             bindings: Vec::new(),
+                            parts: vec![("Ord".to_string(), Vec::new())],
                         }),
                     }],
                     vec![Some("other".to_string())],
@@ -13774,6 +14732,7 @@ impl Checker {
     ) -> Ty {
         let recv_mut = matches!(recv, Ty::Ref { mutable: true, inner, .. } if matches!(**inner, Ty::Dyn { .. }))
             || matches!(recv, Ty::Dyn { .. });
+        let shown = self.dyn_display(tr);
         let is_builtin = matches!(tr, "Display" | "Eq" | "Hash" | "Ord");
         if is_builtin {
             if let Some(out) =
@@ -13798,11 +14757,9 @@ impl Checker {
             return Ty::Error;
         }
         let mut chain = vec![tr.to_string()];
-        if let Some(anc) = self.trait_ancestors.get(tr) {
-            for a in anc {
-                if !chain.contains(a) {
-                    chain.push(a.clone());
-                }
+        for a in self.dyn_ancestors_of(tr) {
+            if !chain.contains(&a) {
+                chain.push(a);
             }
         }
         let mut found: Vec<(String, FnSig)> = Vec::new();
@@ -13836,7 +14793,7 @@ impl Checker {
             self.err(
                 "LX0246",
                 format!(
-                    "`&dyn {tr}` 上不能调用方法 `{name}`：trait `{tr}` 及其父 trait 都未声明它"
+                    "`&dyn {shown}` 上不能调用方法 `{name}`：trait `{shown}` 及其父 trait 都未声明它"
                 ),
             );
             for a in args {
@@ -13849,7 +14806,7 @@ impl Checker {
             self.err(
                 "LX0262",
                 format!(
-                    "`&dyn {tr}` 调用方法 `{name}` 有歧义：{} 都声明了它",
+                    "`&dyn {shown}` 调用方法 `{name}` 有歧义：{} 都声明了它",
                     names.join("、")
                 ),
             );
@@ -13885,7 +14842,7 @@ impl Checker {
         if matches!(self_kind, Some(SelfKind::RefMut)) && !recv_mut {
             self.err(
                 "LX0204",
-                format!("`{decl_tr}::{name}` 需要 `&mut self`，只能通过 `&mut dyn {tr}` 调用（当前是不可变胖指针）"),
+                format!("`{decl_tr}::{name}` 需要 `&mut self`，只能通过 `&mut dyn {shown}` 调用（当前是不可变胖指针）"),
             );
         }
         let saved_self = self.cur_self_param.take();
@@ -15035,6 +15992,9 @@ impl Checker {
 
     /// 某个类型是否实现了指定 trait（内建 trait 按标量规则判定）。
     fn satisfies(&self, t: &Ty, tr: &str) -> bool {
+        if let Some(members) = self.dyn_members_of(tr) {
+            return members.iter().all(|m| self.satisfies(t, m));
+        }
         match tr {
             "Display" => match t {
                 Ty::Int(_) | Ty::Float(_) | Ty::Str | Ty::Char | Ty::Bool => true,
@@ -15472,11 +16432,18 @@ impl Checker {
     /// 当前上下文是否显式声明了 `n: tr`（严格版：没在表里就是没有）。
     /// trait 继承传递：声明父约束即拥有祖先约束（`trait B: A` → `T: B` 蕴含 `T: A`）。
     fn trait_implies(&self, have: &str, want: &str) -> bool {
-        have == want
-            || self
-                .trait_ancestors
-                .get(have)
-                .is_some_and(|v| v.iter().any(|x| x == want))
+        if let Some(members) = self.dyn_members_of(want) {
+            return members.iter().all(|m| self.trait_implies(have, m));
+        }
+        have == want || self.dyn_ancestors_of(have).iter().any(|x| x == want)
+    }
+
+    /// `have` 身份是否蕴含 `want` 身份（`want` 可以是多 trait 交集身份）。
+    fn dyn_trait_satisfies(&self, have: &str, want: &str) -> bool {
+        if let Some(members) = self.dyn_members_of(want) {
+            return members.iter().all(|m| self.dyn_trait_satisfies(have, m));
+        }
+        have == want || self.dyn_ancestors_of(have).iter().any(|x| x == want)
     }
 
     fn bound_declared(&self, n: &str, tr: &str) -> bool {
@@ -15504,6 +16471,9 @@ impl Checker {
 
     /// 任意类型是否实现 trait（用户 trait 含泛型实参模板与 trait 继承）。
     fn type_impls_trait(&self, t: &Ty, tr: &str) -> bool {
+        if let Some(members) = self.dyn_members_of(tr) {
+            return members.iter().all(|m| self.type_impls_trait(t, m));
+        }
         match t {
             Ty::Named { name, args } => {
                 if self.named_impls_trait(name, tr) {
@@ -15588,6 +16558,7 @@ impl Checker {
             Ty::Array(e, _) => (*e).clone(),
             Ty::Slice(e) => (*e).clone(),
             Ty::Named { name, args } if name == "Vec" && args.len() == 1 => args[0].clone(),
+            Ty::Named { name, args } if name == "RawBuf" && args.len() == 1 => args[0].clone(),
             // `m[k]`：键值容器的下标是**键**，取出来的是值类型
             Ty::Named { name, args } if name == "Map" && args.len() == 2 => args[1].clone(),
             // `s[i]` 取第 i 个**字节**（UTF-8 编码下的字节值），所以是 `u8` 不是 `char`：
@@ -15817,10 +16788,12 @@ impl Checker {
                 params.iter().any(|t| self.type_has_bad_self(t, tr))
                     || ret.as_ref().is_some_and(|r| self.type_has_bad_self(r, tr))
             }
-            Type::Dyn(_, args, bindings) => {
-                args.iter().any(|a| self.type_has_bad_self(a, tr))
-                    || bindings.iter().any(|(_, b)| self.type_has_bad_self(b, tr))
-            }
+            Type::Dyn(parts) => parts.iter().any(|p| {
+                p.args.iter().any(|a| self.type_has_bad_self(a, tr))
+                    || p.bindings
+                        .iter()
+                        .any(|(_, b)| self.type_has_bad_self(b, tr))
+            }),
             _ => false,
         }
     }
@@ -15828,6 +16801,17 @@ impl Checker {
     fn check_dyn_trait(&mut self, tr: &str, span: Span) -> bool {
         if let Some(ok) = self.dyn_trait_checked.get(tr) {
             return *ok;
+        }
+        if let Some(members) = self.dyn_members_of(tr) {
+            self.dyn_trait_checked.insert(tr.to_string(), false);
+            let mut ok = true;
+            for m in members {
+                if !self.check_dyn_trait(&m, span) {
+                    ok = false;
+                }
+            }
+            self.dyn_trait_checked.insert(tr.to_string(), ok);
+            return ok;
         }
         // 先占位防环（循环父 trait 已在 step 2 单独诊断）
         self.dyn_trait_checked.insert(tr.to_string(), false);
@@ -16744,6 +17728,39 @@ fn builtin_intoiterator_sig() -> FnSig {
 }
 
 /// 用参数类型模式匹配实参类型，推断泛型实参（只处理直接出现的位置）。
+/// 把多 trait 交集键 `"A + B"` 按顶层 `" + "` 拆成成员（跳过 `<...>` 内的 `+`）。
+fn split_dyn_join(tr: &str) -> Option<Vec<String>> {
+    let bytes = tr.as_bytes();
+    let mut depth = 0i32;
+    let mut start = 0usize;
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'<' => depth += 1,
+            b'>' => depth -= 1,
+            b'+' if depth == 0
+                && i >= 1
+                && bytes[i - 1] == b' '
+                && i + 1 < bytes.len()
+                && bytes[i + 1] == b' ' =>
+            {
+                out.push(tr[start..i - 1].to_string());
+                start = i + 2;
+                i += 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    if out.is_empty() {
+        None
+    } else {
+        out.push(tr[start..].to_string());
+        Some(out)
+    }
+}
+
 fn unify(pat: &Ty, act: &Ty, out: &mut HashMap<String, Ty>) {
     match (pat, act) {
         (Ty::Param(n), t) => {
@@ -16828,23 +17845,51 @@ fn ty_to_ast(t: &Ty) -> Option<Type> {
             trait_name,
             trait_args,
             bindings,
-        } => Type::Dyn(
-            trait_name
-                .split('<')
-                .next()
-                .unwrap_or(trait_name)
-                .split("::")
-                .map(str::to_string)
-                .collect(),
-            trait_args
-                .iter()
-                .map(ty_to_ast)
-                .collect::<Option<Vec<_>>>()?,
-            bindings
-                .iter()
-                .map(|(n, t)| Some((n.clone(), ty_to_ast(t)?)))
-                .collect::<Option<Vec<_>>>()?,
-        ),
+            parts,
+        } => {
+            let mut ast_parts = Vec::new();
+            if parts.is_empty() {
+                ast_parts.push(DynTrait {
+                    path: trait_name
+                        .split('<')
+                        .next()
+                        .unwrap_or(trait_name)
+                        .split("::")
+                        .map(str::to_string)
+                        .collect(),
+                    args: trait_args
+                        .iter()
+                        .map(ty_to_ast)
+                        .collect::<Option<Vec<_>>>()?,
+                    bindings: bindings
+                        .iter()
+                        .map(|(n, t)| Some((n.clone(), ty_to_ast(t)?)))
+                        .collect::<Option<Vec<_>>>()?,
+                });
+            } else {
+                for (i, (mkey, margs)) in parts.iter().enumerate() {
+                    ast_parts.push(DynTrait {
+                        path: mkey
+                            .split('<')
+                            .next()
+                            .unwrap_or(mkey)
+                            .split("::")
+                            .map(str::to_string)
+                            .collect(),
+                        args: margs.iter().map(ty_to_ast).collect::<Option<Vec<_>>>()?,
+                        bindings: if i == 0 {
+                            bindings
+                                .iter()
+                                .map(|(n, t)| Some((n.clone(), ty_to_ast(t)?)))
+                                .collect::<Option<Vec<_>>>()?
+                        } else {
+                            Vec::new()
+                        },
+                    });
+                }
+            }
+            Type::Dyn(ast_parts)
+        }
         Ty::Tuple(items) => Type::Tuple(items.iter().map(ty_to_ast).collect::<Option<Vec<_>>>()?),
         Ty::Fn {
             is_mut,
@@ -16900,12 +17945,18 @@ fn subst_ast_type(t: &Type, map: &HashMap<String, Type>) -> Type {
             params: params.iter().map(|t| subst_ast_type(t, map)).collect(),
             ret: ret.as_ref().map(|r| Box::new(subst_ast_type(r, map))),
         },
-        Type::Dyn(path, args, bindings) => Type::Dyn(
-            path.clone(),
-            args.iter().map(|a| subst_ast_type(a, map)).collect(),
-            bindings
+        Type::Dyn(parts) => Type::Dyn(
+            parts
                 .iter()
-                .map(|(n, t)| (n.clone(), subst_ast_type(t, map)))
+                .map(|p| DynTrait {
+                    path: p.path.clone(),
+                    args: p.args.iter().map(|a| subst_ast_type(a, map)).collect(),
+                    bindings: p
+                        .bindings
+                        .iter()
+                        .map(|(n, t)| (n.clone(), subst_ast_type(t, map)))
+                        .collect(),
+                })
                 .collect(),
         ),
         Type::Never => Type::Never,
@@ -17221,24 +18272,54 @@ fn substitute(generics: &[String], args: &[Ty], t: &Ty) -> Ty {
             trait_name,
             trait_args,
             bindings,
+            parts,
         } => {
             let new_args: Vec<Ty> = trait_args
                 .iter()
                 .map(|a| substitute(generics, args, a))
                 .collect();
-            let new_name = if new_args.is_empty() {
-                trait_name.clone()
+            let new_parts: Vec<(String, Vec<Ty>)> = parts
+                .iter()
+                .map(|(k, ps)| {
+                    let new_ps: Vec<Ty> =
+                        ps.iter().map(|a| substitute(generics, args, a)).collect();
+                    let new_k = if new_ps.is_empty() {
+                        k.clone()
+                    } else {
+                        let base = k.split('<').next().unwrap_or(k);
+                        format!(
+                            "{}<{}>",
+                            base,
+                            new_ps
+                                .iter()
+                                .map(|t| t.render())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    };
+                    (new_k, new_ps)
+                })
+                .collect();
+            let new_name = if new_parts.len() <= 1 {
+                if new_args.is_empty() {
+                    trait_name.clone()
+                } else {
+                    let base = trait_name.split('<').next().unwrap_or(trait_name);
+                    format!(
+                        "{}<{}>",
+                        base,
+                        new_args
+                            .iter()
+                            .map(|t| t.render())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                }
             } else {
-                let base = trait_name.split('<').next().unwrap_or(trait_name);
-                format!(
-                    "{}<{}>",
-                    base,
-                    new_args
-                        .iter()
-                        .map(|t| t.render())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )
+                let mut keys: Vec<String> = new_parts.iter().map(|(k, _)| k.clone()).collect();
+                keys.sort();
+                keys.dedup();
+                keys.join(" + ")
             };
             Ty::Dyn {
                 trait_name: new_name,
@@ -17247,6 +18328,7 @@ fn substitute(generics: &[String], args: &[Ty], t: &Ty) -> Ty {
                     .iter()
                     .map(|(n, b)| (n.clone(), substitute(generics, args, b)))
                     .collect(),
+                parts: new_parts,
             }
         }
         Ty::Array(e, n) => Ty::Array(Box::new(substitute(generics, args, e)), *n),
@@ -17338,6 +18420,9 @@ impl Checker {
     fn ty_needs_release(&self, t: &Ty, rel: &HashSet<String>) -> bool {
         match t {
             Ty::Named { name, args } => {
+                if name == "RawBuf" && args.len() == 1 {
+                    return true;
+                }
                 if rel.contains(name) {
                     return true;
                 }
@@ -17954,6 +19039,10 @@ impl Checker {
     }
 
     fn compute_named_share(&self, name: &str, args: &[Ty]) -> bool {
+        // RawBuf 稿 §4.4（P5=A）：唯一所有者的可释放资源，永不 share
+        if name == "RawBuf" {
+            return false;
+        }
         // 内建容器：按元素类型推导（§17.2「容器按元素类型推导」）
         match name {
             "Vec" | "Range" | "Iter" | "Set" => {
@@ -17968,11 +19057,16 @@ impl Checker {
             }
             _ => {}
         }
-        // unsafe share 显式声明：作者承担责任（§17.2 末条），不再看字段
+        // unsafe share 显式声明：作者承担责任（§17.2 末条），不再看字段。
+        // 但含 `RawBuf` 的类型不放行（RawBuf 稿 §4.4 P5=A：跨线程释放没有安全视图）。
         if self
             .unsafe_share
             .iter()
             .any(|k| k.ends_with(name) || k == name)
+            && !self.ty_contains_rawbuf(&Ty::Named {
+                name: name.to_string(),
+                args: args.to_vec(),
+            })
         {
             return true;
         }

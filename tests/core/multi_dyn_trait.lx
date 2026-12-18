@@ -1,0 +1,268 @@
+// 多 trait object `&dyn A + B` 回归：
+// - `&dyn A + B` / `&mut dyn A + B` / 拥有式 `dyn A + B` / `Box<dyn A + B>` / `Vec<dyn A + B>`
+// - 成员顺序与重复规范化、冗余成员消除（`&dyn Child + Parent` 退化为 `&dyn Child`）
+// - `&T` 强转、交集到成员/祖先向上强转、单 trait object 到交集、交集到交集子集
+// - 关联类型绑定、内建 trait 组合（Display/Eq/Ord/Hash/IntoIterator）、泛型 trait 成员与泛型推断
+// - async trait 方法在交集 trait object 上调用
+
+trait Named {
+    fn name(&self): str
+}
+
+trait Area {
+    fn area(&self): i64
+}
+
+trait Tag {
+    fn tag(&self): str
+}
+
+trait Shape: Named + Area {
+    fn kind(&self): str
+}
+
+trait Batch {
+    type Item;
+    fn first(&self): Self::Item;
+}
+
+trait Conv<T> {
+    fn conv(&self, x: T): T
+}
+
+trait Fetcher {
+    async fn fetch(&self, x: i64): i64
+}
+
+struct Circle { r: i64 }
+struct Rect { w: i64, h: i64 }
+struct Counter { n: i64 }
+struct List { v: Vec<i64> }
+
+impl Named for Circle {
+    fn name(&self): str { "circle" }
+}
+
+impl Area for Circle {
+    fn area(&self): i64 { self.r * self.r }
+}
+
+impl Shape for Circle {
+    fn kind(&self): str { "round" }
+}
+
+impl Tag for Circle {
+    fn tag(&self): str { "c" }
+}
+
+impl Batch for Circle {
+    type Item = i64;
+    fn first(&self): i64 { self.r }
+}
+
+impl Conv<i64> for Circle {
+    fn conv(&self, x: i64): i64 { x + self.r }
+}
+
+impl Display for Circle {
+    fn to_string(&self): str { "Circle" }
+}
+
+impl Eq for Circle {
+    fn eq(&self, other: &Circle): bool { self.r == other.r }
+}
+
+impl Ord for Circle {}
+
+impl Hash for Circle {
+    fn hash(&self, seed: u64): u64 { seed + self.r as u64 }
+}
+
+impl Fetcher for Circle {
+    async fn fetch(&self, x: i64): i64 {
+        yield_now().await
+        x + self.r
+    }
+}
+
+impl Named for Rect {
+    fn name(&self): str { "rect" }
+}
+
+impl Area for Rect {
+    fn area(&self): i64 { self.w * self.h }
+}
+
+impl Shape for Rect {
+    fn kind(&self): str { "box" }
+}
+
+impl Tag for Rect {
+    fn tag(&self): str { "r" }
+}
+
+impl Batch for Rect {
+    type Item = i64;
+    fn first(&self): i64 { self.w }
+}
+
+impl Named for Counter {
+    fn name(&self): str { "counter" }
+}
+
+impl Area for Counter {
+    fn area(&self): i64 { self.n }
+}
+
+impl Tag for Counter {
+    fn tag(&self): str { "k" }
+}
+
+impl Fetcher for Counter {
+    async fn fetch(&self, x: i64): i64 {
+        yield_now().await
+        x * self.n
+    }
+}
+
+impl Tag for List {
+    fn tag(&self): str { "list" }
+}
+
+impl IntoIterator for List {
+    type Item = i64
+    fn into_iter(&self): Iter<i64> {
+        self.v.iter()
+    }
+}
+
+fn describe(x: &dyn Named + Area): i64 {
+    println(x.name())
+    x.area()
+}
+
+fn show_named(x: &dyn Named): str {
+    x.name()
+}
+
+fn show_area(x: &dyn Area): i64 {
+    x.area()
+}
+
+fn use_shape(x: &dyn Shape): i64 {
+    println(x.kind())
+    describe(x)
+}
+
+fn sum_tagged(x: &dyn Tag + IntoIterator<Item = i64>): i64 {
+    println(x.tag())
+    let mut s: i64 = 0
+    for v in x {
+        s = s + v
+    }
+    s
+}
+
+fn batch_first(x: &dyn Batch<Item = i64> + Tag): i64 {
+    println(x.tag())
+    x.first()
+}
+
+fn conv_add(x: &dyn Conv<i64> + Named): i64 {
+    x.conv(10)
+}
+
+fn apply<T>(c: &dyn Conv<T> + Named, x: T): T {
+    c.conv(x)
+}
+
+async fn fetch_plus(f: &dyn Named + Fetcher, x: i64): i64 {
+    let v = f.fetch(x).await
+    v + 1
+}
+
+async fn main() {
+    let c = Circle { r: 3 }
+    let r = Rect { w: 4, h: 5 }
+
+    // 基础：借用 + 成员调用
+    println(describe(&c))
+    println(describe(&r))
+
+    // 交集 -> 成员/祖先单 trait object
+    let d: &dyn Named + Area = &c
+    println(show_named(d))
+    println(show_area(d))
+    let n: &dyn Named = d
+    println(n.name())
+    let a: &dyn Area = d
+    println(a.area())
+
+    // 成员顺序无关 + 重复成员去重
+    let d2: &dyn Area + Named = d
+    println(d2.name())
+    let d3: &dyn Named + Area + Named = d
+    println(d3.area())
+
+    // 单 trait object -> 交集（Child: Named + Area）
+    let s: &dyn Shape = &c
+    println(use_shape(s))
+
+    // 交集 -> 交集子集（Named + Area + Tag -> Named + Area）
+    let tri: &dyn Named + Area + Tag = &c
+    let pair: &dyn Named + Area = tri
+    println(describe(pair))
+    let only_tag: &dyn Tag = tri
+    println(only_tag.tag())
+
+    // 可变胖指针与拥有式 / Box / Vec
+    let mut k = Counter { n: 6 }
+    let m: &mut dyn Named + Area = &mut k
+    println(m.area())
+    let shared: &dyn Named + Area = m
+    println(shared.name())
+
+    let owned: dyn Named + Area = Circle { r: 2 }
+    println(owned.area())
+    let boxed: Box<dyn Named + Area> = Box::new(Rect { w: 2, h: 7 })
+    println(boxed.area())
+    let boxed_named: Box<dyn Named> = boxed
+    println(boxed_named.name())
+
+    let mut v: Vec<dyn Named + Area> = Vec::new()
+    v.push(Circle { r: 1 })
+    v.push(Rect { w: 3, h: 3 })
+    println(v[0].area() + v[1].area())
+    println(v[1].name())
+
+    // 关联类型绑定 + 内建 trait 组合
+    println(batch_first(&c))
+    let disp: &dyn Named + Display = &c
+    println(disp.to_string())
+    let c2 = Circle { r: 5 }
+    let e1: &dyn Named + Eq = &c
+    let e2: &dyn Named + Eq = &c2
+    println(e1 == e2)
+    let o1: &dyn Named + Ord = &c
+    let o2: &dyn Named + Ord = &c2
+    println(o1 < o2)
+    let h: &dyn Named + Hash = &c
+    println(h.hash(100))
+
+    // 泛型 trait 成员与泛型函数推断
+    println(conv_add(&c))
+    println(apply(&c, 20))
+
+    // IntoIterator + 自定义 trait 组合
+    let mut items: Vec<i64> = Vec::new()
+    items.push(2)
+    items.push(3)
+    items.push(5)
+    let list = List { v: items }
+    println(sum_tagged(&list))
+
+    // async 方法
+    let f: &dyn Named + Fetcher = &c
+    let got = fetch_plus(f, 4).await
+    println(got)
+}

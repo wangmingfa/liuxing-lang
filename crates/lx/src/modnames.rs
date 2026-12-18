@@ -261,12 +261,14 @@ impl Renamer {
                     self.subst_and_rewrite(r, bound, base);
                 }
             }
-            Type::Dyn(_, args, bs) => {
-                for a in args {
-                    self.subst_and_rewrite(a, bound, base);
-                }
-                for (_, bt) in bs {
-                    self.subst_and_rewrite(bt, bound, base);
+            Type::Dyn(parts) => {
+                for part in parts {
+                    for a in &mut part.args {
+                        self.subst_and_rewrite(a, bound, base);
+                    }
+                    for (_, bt) in &mut part.bindings {
+                        self.subst_and_rewrite(bt, bound, base);
+                    }
                 }
             }
             Type::Never => {}
@@ -726,13 +728,15 @@ impl Renamer {
                     self.rewrite_ty(r, base, gs);
                 }
             }
-            Type::Dyn(path, args, bindings) => {
-                self.rewrite_trait_path(path, base);
-                for a in args {
-                    self.rewrite_ty(a, base, gs);
-                }
-                for (_, bt) in bindings {
-                    self.rewrite_ty(bt, base, gs);
+            Type::Dyn(parts) => {
+                for part in parts {
+                    self.rewrite_trait_path(&mut part.path, base);
+                    for a in &mut part.args {
+                        self.rewrite_ty(a, base, gs);
+                    }
+                    for (_, bt) in &mut part.bindings {
+                        self.rewrite_ty(bt, base, gs);
+                    }
                 }
             }
             Type::Never => {}
@@ -894,6 +898,7 @@ impl Renamer {
             | ExprKind::Char(_)
             | ExprKind::Byte(_)
             | ExprKind::Bool(_)
+            | ExprKind::GenericPath { .. }
             | ExprKind::SelfExpr
             | ExprKind::Dsl { .. } => {}
             ExprKind::Path(p) => self.rewrite_value_path(p, base, scopes),

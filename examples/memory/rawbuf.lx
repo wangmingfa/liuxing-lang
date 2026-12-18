@@ -1,0 +1,80 @@
+// RawBuf<T> 无托管数据块（设计稿 §4）：GC 不管的连续定长缓冲。
+//
+// 演示：四种构造、长度/容量、push/pop/resize/fill/拷贝、切片与可变切片、
+// 手动 free 幂等、作为 struct 字段参与确定性析构。
+// 运行：lx run examples/memory/rawbuf.lx
+// 释放观测：LX_RAW_STATS=1 lx run examples/memory/rawbuf.lx（stderr 打印 allocs/frees/live）
+
+struct Canvas {
+    pixels: RawBuf<f32>,
+    width: i32,
+}
+
+fn scale(s: &mut [f32], k: f32) {
+    for i in 0..s.len() {
+        s[i] = s[i] * k
+    }
+}
+
+fn main() {
+    // 构造：with_capacity 只有容量、zeroed 清零、filled 填值、from_slice 拷贝
+    let mut b = RawBuf<f32>::with_capacity(4)
+    b.push(1.0)
+    b.push(2.0)
+    b.push(3.0)
+    println(b.len())
+    println(b.capacity())
+
+    let z = RawBuf<f32>::zeroed(3)
+    println(z[0])
+    let f = RawBuf<f32>::filled(2, 7.5)
+    println(f[1])
+    let arr = [10.0f32, 20.0f32]
+    let c = RawBuf<f32>::from_slice(&arr[..])
+    println(c[0])
+    println(c[1])
+
+    // 弹出、索引读写、切片借用
+    let last = b.pop()
+    println(last.is_some())
+    b[0] = 4.0
+    let s = &b[..]
+    println(s.len())
+    println(s[0])
+    println(b.is_empty())
+
+    // 可变切片把 buffer 交给普通切片函数改
+    let mut m = &mut b[0..2]
+    scale(m, 2.0)
+    println(b[0])
+    println(b[1])
+
+    // 拷贝、填充、扩容与收缩
+    let src = [9.0f32, 8.0f32]
+    b.copy_from_slice(&src[..])
+    b.fill(1.0)
+    b.resize(5, 2.0)
+    println(b.len())
+    println(b[4])
+    b.resize(1, 0.0)
+    println(b.len())
+
+    // 与托管 Vec 的互转：to_vec 拷出一份托管副本
+    let v = b.to_vec()
+    println(v.len())
+    println(v[0])
+
+    // clear 保留容量，free 幂等，free 后还能复用
+    b.clear()
+    println(b.capacity())
+    b.free()
+    b.free()
+    b.push(3.0)
+    println(b[0])
+    b.free()
+
+    // Office 式的热数据：struct 持有 RawBuf，离开作用域确定性释放
+    let cv = Canvas { pixels: RawBuf<f32>::zeroed(2), width: 2 }
+    println(cv.width)
+    println(cv.pixels.len())
+}

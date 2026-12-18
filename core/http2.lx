@@ -439,6 +439,13 @@ pub async fn request(
     r
 }
 
+/// 关闭 HTTP/2 连接池：空闲连接立即关闭，仍有活跃请求的连接等这些请求结束后关闭。
+/// 返回本次立即关闭的连接数（不含「等活跃请求结束再关」的连接）。
+/// 长驻进程退出前，或想强制丢弃旧连接（换凭据/换网络）时调用。
+pub fn close_all(): i32 {
+    net_h2_close_all()
+}
+
 /// 发送 HTTP/2 GET 请求（http:// 走 h2c prior knowledge，https:// 走 TLS ALPN h2；不跟随重定向）。
 pub async fn get(url: str): Result<core::http::HttpResponse, str> {
     let hs: Vec<(str, str)> = Vec::new()

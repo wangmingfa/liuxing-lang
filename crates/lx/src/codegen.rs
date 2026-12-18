@@ -116,6 +116,8 @@ enum CTy {
     Vec(Box<CTy>),
     /// 切片胖指针：`lx_slice_<elem>`
     Slice(Box<CTy>),
+    /// 线性无托管数据块：`lx_rawbuf_<elem>`（RawBuf 稿 §4，malloc 分配、确定性释放）
+    RawBuf(Box<CTy>),
     /// 哈希表句柄：`lx_map_<key>_<val>`（Set 复用同一句柄，值恒为 bool）
     Map(Box<CTy>, Box<CTy>),
     /// 元组：按元素类型单态化成 `lx_tup_<mangle...>`
@@ -195,6 +197,7 @@ impl CTy {
             CTy::Array(elem, _) => elem.c(),
             CTy::Closure { .. } => "lx_closure".into(),
             CTy::Vec(elem) => format!("lx_vec_{}", mangle_ty(elem)),
+            CTy::RawBuf(elem) => format!("lx_rawbuf_{}", mangle_ty(elem)),
             CTy::Slice(elem) => format!("lx_slice_{}", mangle_ty(elem)),
             CTy::Map(k, v) => format!("lx_map_{}_{}", mangle_ty(k), mangle_ty(v)),
             CTy::Tuple(items) => tuple_name(items),
@@ -306,6 +309,8 @@ enum ExternKind {
     OwnedPtr,
     /// 阶段 8：`borrow` 的 `Vec<T>`：展开为 `T *data, int64_t len` + 调用前 `lx_gc_keep(data)`
     BorrowVec,
+    /// RawBuf 稿阶段 C：`borrow` 的 `RawBuf<T>`：展开为 `T *data, int64_t len`，不调 `lx_gc_keep`
+    BorrowRawBuf,
     /// 阶段 9：`borrow` 的 `&[T]` / `&mut [T]`：`bool` 为 `true` 表示 `&mut [T]`（C 原型 `T*`），
     /// 否则是 `&[T]`（C 原型 `const T*`）；均展开为 `data + int64_t len`
     BorrowSlice(bool),
@@ -761,6 +766,8 @@ pub struct Codegen {
     trait_assoc_names: HashMap<String, Vec<String>>,
     /// dyn key -> (trait 名, 规范化关联绑定)；key 形如 `Trait__Item_i64`。
     dyn_meta: std::collections::BTreeMap<String, (String, Vec<(String, CTy)>)>,
+    /// 多 trait object 交集身份 -> 规范化成员 trait 键列表。
+    dyn_join_members: HashMap<String, Vec<String>>,
     /// 正在 lowering 哪个 dyn key 的 trait 方法签名（登记嵌套 dyn 依赖，决定 typedef 顺序）。
     cur_dyn_ctx: Option<String>,
     /// dyn key -> 其签名里引用到的其他 dyn key（typedef 拓扑依赖）。
@@ -795,6 +802,8 @@ pub struct Codegen {
     gc_id: usize,
     vec_order: Vec<CTy>,
     vecs: std::collections::HashSet<String>,
+    rawbuf_order: Vec<CTy>,
+    rawbufs: std::collections::HashSet<String>,
     slice_order: Vec<CTy>,
     slices: std::collections::HashSet<String>,
     /// B9.2b：惰性迭代器句柄 lx_iter_<T> 的注册表（typedef 顺序 + 句柄名 -> 元素类型）
@@ -876,6 +885,12 @@ pub struct Codegen {
     fn_frame: FnFrame,
     /// ③ §5.1：本函数里「defer 体里按值读」的源码名（进入函数体时的预扫描结果）
     unwind_byval: HashSet<String>,
+    /// 函数体顶层生成前暂存「函数骨架作用域」（形参）的析构项：
+    /// 并入函数体最外层块的清理序列，panic 展开与早退都随该层一起跑。
+    pending_body_drops: Vec<LocalDrop>,
+    /// `match` 分支绑定接管所有权的析构项：并入分支体块作用域的清理序列，
+    /// 正常退出与 Panic 展开都由该块的降落垫统一执行。
+    pending_arm_drops: Vec<LocalDrop>,
     /// ③ §5.1：本函数里任何位置取过地址（`&x` / `&mut x`）的源码名。
     /// 取过地址就不加 `volatile`：`volatile T *` 传不进 `T *` 形参，
     /// 强转丢掉限定符本身就是 C11 6.7.3p6 的未定义行为。
@@ -1100,6 +1115,7 @@ fn unwind_reads(e: &Expr, in_defer: bool, out: &mut UnwindReads) {
         ExprKind::SpawnThread { body }
         | ExprKind::Spawn { body }
         | ExprKind::SpawnBlocking { body } => unwind_reads(body, false, out),
+        ExprKind::GenericPath { .. } => {}
     }
 }
 
@@ -1450,6 +1466,8 @@ fn generate_inner(
     let prog = &flat_prog;
     let mut g = Codegen {
         unwind_byval: HashSet::new(),
+        pending_body_drops: Vec::new(),
+        pending_arm_drops: Vec::new(),
         unwind_addr: HashSet::new(),
         unwind_vol: RefCell::new(HashSet::new()),
         in_defer_body: false,
@@ -1518,6 +1536,7 @@ fn generate_inner(
         generic_method_trait_args: HashMap::new(),
         trait_assoc_names: HashMap::new(),
         dyn_meta: std::collections::BTreeMap::new(),
+        dyn_join_members: HashMap::new(),
         cur_dyn_ctx: None,
         dyn_deps: HashMap::new(),
         impl_traits_by_mangle: HashSet::new(),
@@ -1538,6 +1557,8 @@ fn generate_inner(
         gc_id: 0,
         vec_order: Vec::new(),
         vecs: std::collections::HashSet::new(),
+        rawbuf_order: Vec::new(),
+        rawbufs: std::collections::HashSet::new(),
         slice_order: Vec::new(),
         slices: std::collections::HashSet::new(),
         iter_order: Vec::new(),
@@ -1879,6 +1900,7 @@ fn mangle_ty(t: &CTy) -> String {
         CTy::Array(e, n) => format!("a{}_{}", n.unwrap_or(0), mangle_ty(e)),
         CTy::Closure { .. } => "fn".into(),
         CTy::Vec(e) => format!("vc{}", mangle_ty(e)),
+        CTy::RawBuf(e) => format!("rb{}", mangle_ty(e)),
         CTy::Slice(e) => format!("sl{}", mangle_ty(e)),
         CTy::Map(k, v) => format!("mp{}_{}", mangle_ty(k), mangle_ty(v)),
         CTy::Tuple(items) => format!(
@@ -1908,7 +1930,9 @@ fn tuple_depth(items: &[CTy]) -> usize {
         .iter()
         .map(|t| match t {
             CTy::Tuple(inner) => 1 + tuple_depth(inner),
-            CTy::Array(e, _) | CTy::Vec(e) | CTy::Slice(e) => tuple_depth(std::slice::from_ref(e)),
+            CTy::Array(e, _) | CTy::Vec(e) | CTy::RawBuf(e) | CTy::Slice(e) => {
+                tuple_depth(std::slice::from_ref(e))
+            }
             CTy::Map(k, v) => tuple_depth(&[(**k).clone(), (**v).clone()]),
             CTy::Ref(e, _) => tuple_depth(std::slice::from_ref(e)),
             _ => 0,
@@ -2127,6 +2151,91 @@ impl Codegen {
         Some(self.ensure_trait_inst(&base, cargs))
     }
 
+    /// 把 AST 的 `dyn` 成员列表降级成 `(trait 键, 规范化绑定)`；多成员时登记交集身份。
+    fn lower_dyn_parts(
+        &mut self,
+        parts: &[crate::ast::DynTrait],
+    ) -> Option<(String, Vec<(String, CTy)>)> {
+        let mut resolved: Vec<(String, Vec<(String, CTy)>)> = Vec::new();
+        let mut provided: Vec<(String, CTy)> = Vec::new();
+        for part in parts {
+            let tr = self.trait_key_of_ref(&part.path, &part.args)?;
+            for (bn, bt) in &part.bindings {
+                let c = self.cty_of(bt)?;
+                provided.push((bn.clone(), c));
+            }
+            resolved.push((tr, Vec::new()));
+        }
+        let keys: Vec<String> = resolved.iter().map(|(k, _)| k.clone()).collect();
+        let canon = self.canonical_dyn_members(keys);
+        let tr = if canon.len() <= 1 {
+            canon
+                .first()
+                .cloned()
+                .unwrap_or_else(|| resolved[0].0.clone())
+        } else {
+            self.ensure_dyn_join(canon)
+        };
+        let bindings = self.dyn_resolve_bindings(&tr, provided);
+        Some((tr, bindings))
+    }
+
+    fn canonical_dyn_members(&self, keys: Vec<String>) -> Vec<String> {
+        let mut uniq = keys;
+        uniq.sort();
+        uniq.dedup();
+        if uniq.len() <= 1 {
+            return uniq;
+        }
+        let mut out = Vec::new();
+        for m in &uniq {
+            if uniq.iter().any(|n| n != m && self.dyn_trait_is(n, m)) {
+                continue;
+            }
+            out.push(m.clone());
+        }
+        if out.is_empty() { uniq } else { out }
+    }
+
+    fn ensure_dyn_join(&mut self, members: Vec<String>) -> String {
+        let key = format!("__lx_dyn_join_{}_{}", members.len(), members.join("__"));
+        if self.dyn_join_members.contains_key(&key) {
+            return key;
+        }
+        let mut union: Vec<String> = Vec::new();
+        for m in &members {
+            if !union.contains(m) {
+                union.push(m.clone());
+            }
+            if let Some(anc) = self.trait_ancestors.get(m).cloned() {
+                for a in anc {
+                    if !union.contains(&a) {
+                        union.push(a);
+                    }
+                }
+            }
+        }
+        self.dyn_join_members.insert(key.clone(), members.clone());
+        self.trait_ancestors.insert(key.clone(), union);
+        self.trait_supers.insert(key.clone(), members);
+        key
+    }
+
+    fn dyn_display(&self, tr: &str) -> String {
+        match self.dyn_join_members.get(tr) {
+            Some(ms) => ms.join(" + "),
+            None => tr.to_string(),
+        }
+    }
+
+    /// `have` 身份是否蕴含 `want` 身份（`want` 可为多 trait 交集）。
+    fn dyn_trait_satisfies(&self, have: &str, want: &str) -> bool {
+        if let Some(ms) = self.dyn_join_members.get(want) {
+            return ms.iter().all(|m| self.dyn_trait_satisfies(have, m));
+        }
+        self.dyn_trait_is(have, want)
+    }
+
     /// 登记 dyn key 及其所有祖先 key；返回自身 key。
     fn dyn_register(&mut self, tr: &str, bindings: &[(String, CTy)]) -> String {
         let key = Self::dyn_key(tr, bindings);
@@ -2214,6 +2323,9 @@ impl Codegen {
 
     /// `tr` 是否就是 `want` 或是它的父 trait。
     fn dyn_trait_is(&self, tr: &str, want: &str) -> bool {
+        if let Some(ms) = self.dyn_join_members.get(want) {
+            return ms.iter().all(|m| self.dyn_trait_is(tr, m));
+        }
         tr == want
             || self
                 .trait_ancestors
@@ -2377,6 +2489,11 @@ impl Codegen {
                     }
                     return Some(CTy::Box(Box::new(inner)));
                 }
+                if name == "RawBuf" {
+                    let elem = self.cty_of(args.first()?)?;
+                    self.ensure_rawbuf(&elem);
+                    return Some(CTy::RawBuf(Box::new(elem)));
+                }
                 if name == "Vec" {
                     let elem = self.cty_of(args.first()?)?;
                     self.ensure_vec(&elem);
@@ -2438,28 +2555,16 @@ impl Codegen {
                 self.cty_of(inner)
             }
             Type::Ref { mutable, inner } => {
-                if let Type::Dyn(path, args_ast, bindings_ast) = inner.as_ref() {
-                    let tr = self.trait_key_of_ref(path, args_ast)?;
-                    let mut provided = Vec::new();
-                    for (bn, bt) in bindings_ast {
-                        let c = self.cty_of(bt)?;
-                        provided.push((bn.clone(), c));
-                    }
-                    let bindings = self.dyn_resolve_bindings(&tr, provided);
+                if let Type::Dyn(parts) = inner.as_ref() {
+                    let (tr, bindings) = self.lower_dyn_parts(parts)?;
                     let key = self.dyn_register(&tr, &bindings);
                     self.dyn_record_ctx(&key);
                     return Some(CTy::DynRef(tr, bindings, *mutable));
                 }
                 Some(CTy::Ref(Box::new(self.cty_of(inner)?), *mutable))
             }
-            Type::Dyn(path, args_ast, bindings_ast) => {
-                let tr = self.trait_key_of_ref(path, args_ast)?;
-                let mut provided = Vec::new();
-                for (bn, bt) in bindings_ast {
-                    let c = self.cty_of(bt)?;
-                    provided.push((bn.clone(), c));
-                }
-                let bindings = self.dyn_resolve_bindings(&tr, provided);
+            Type::Dyn(parts) => {
+                let (tr, bindings) = self.lower_dyn_parts(parts)?;
                 let key = self.dyn_register(&tr, &bindings);
                 self.dyn_record_ctx(&key);
                 Some(CTy::DynOwned(tr, bindings))
@@ -4095,6 +4200,8 @@ impl Codegen {
                 ExternKind::BorrowSlice(slice_mut)
             } else if matches!(ty, CTy::Vec(_)) && is_borrow {
                 ExternKind::BorrowVec
+            } else if matches!(ty, CTy::RawBuf(_)) && is_borrow {
+                ExternKind::BorrowRawBuf
             } else {
                 ExternKind::Value
             };
@@ -4475,10 +4582,8 @@ impl Codegen {
             }
         }
         for (child, parent) in self.dyn_upcasts.clone() {
-            let _ = writeln!(
-                self.out,
-                "static inline lx_dyn_{parent} lx_dyn_upcast_{child}_{parent}(lx_dyn_{child} _d) {{\n    lx_dyn_{parent} _r;\n    _r.data = _d.data;\n    _r.vt = _d.vt->super_{parent};\n    return _r;\n}}"
-            );
+            let helper = self.emit_dyn_upcast_helper(&child, &parent);
+            let _ = writeln!(self.out, "{helper}");
         }
         // 拥有式 trait object 析构 helper：按 vtable 的 drop 槽析构堆上具体值
         for key in &order {
@@ -4660,6 +4765,61 @@ impl Codegen {
             }
             self.out.push('\n');
         }
+    }
+
+    /// 生成 `lx_dyn_upcast_<child>_<parent>` inline helper。
+    /// 目标为普通 trait：从源 vtable 的 `super_<parent>` 取指针；
+    /// 目标为多 trait 交集：在 GC 堆上构造一份交集 vtable（只含 `super_*` 与 `drop`），
+    /// 从源 vtable 的对应槽位填入。
+    fn emit_dyn_upcast_helper(&self, child: &str, parent: &str) -> String {
+        let (ptr, pbind) = self.dyn_meta_of(parent);
+        if !self.dyn_join_members.contains_key(&ptr) {
+            return format!(
+                "static inline lx_dyn_{parent} lx_dyn_upcast_{child}_{parent}(lx_dyn_{child} _d) {{\n    lx_dyn_{parent} _r;\n    _r.data = _d.data;\n    _r.vt = _d.vt->super_{parent};\n    return _r;\n}}"
+            );
+        }
+        let (ctr, cbind) = self.dyn_meta_of(child);
+        let c_is_join = self.dyn_join_members.contains_key(&ctr);
+        let ancs = self.trait_ancestors.get(&ptr).cloned().unwrap_or_default();
+        let mut s = String::new();
+        let _ = writeln!(
+            s,
+            "static inline lx_dyn_{parent} lx_dyn_upcast_{child}_{parent}(lx_dyn_{child} _d) {{"
+        );
+        let _ = writeln!(
+            s,
+            "    lx_vtable_{parent} *_vt = (lx_vtable_{parent} *)lx_gc_alloc(sizeof(lx_vtable_{parent}));"
+        );
+        s.push_str("    lx_gc_keep((void *)_vt);\n");
+        for a in ancs {
+            let ak = self.dyn_ancestor_key(&a, &pbind);
+            let expr = if c_is_join {
+                let ck = self.dyn_ancestor_key(&a, &cbind);
+                if ck == ak {
+                    format!("_d.vt->super_{ak}")
+                } else {
+                    format!("(const lx_vtable_{ak} *)_d.vt->super_{ck}")
+                }
+            } else if ctr == a {
+                if child == ak {
+                    "_d.vt".to_string()
+                } else {
+                    format!("(const lx_vtable_{ak} *)_d.vt")
+                }
+            } else {
+                let ck = self.dyn_ancestor_key(&a, &cbind);
+                if ck == ak {
+                    format!("_d.vt->super_{ak}")
+                } else {
+                    format!("(const lx_vtable_{ak} *)_d.vt->super_{ck}")
+                }
+            };
+            let _ = writeln!(s, "    _vt->super_{ak} = {expr};");
+        }
+        s.push_str("    _vt->drop = _d.vt->drop;\n");
+        let _ = writeln!(s, "    lx_dyn_{parent} _r;");
+        s.push_str("    _r.data = _d.data;\n    _r.vt = _vt;\n    return _r;\n}");
+        s
     }
 
     /// 内建 `IntoIterator` 对具体容器/迭代器句柄的 vtable shim：生成一个
@@ -10657,6 +10817,8 @@ struct lx_h2_stream {
     int32_t end_recv;
     int32_t waiting_cont;
     int32_t pending_end;
+    int32_t reused;      /* 请求落在从连接池复用的连接上（陈旧连接重试只看这种流） */
+    int32_t sent_any;    /* 已把本流的帧装配进发送缓冲（保守估计「可能已上线」） */
     int32_t send_win;
     int64_t body_off;
     char *req_body;
@@ -10692,6 +10854,13 @@ struct lx_h2_conn {
     lx_str err;
     int64_t peer_max_frame;
     int64_t peer_initial_win;
+    /* 对端 SETTINGS_MAX_CONCURRENT_STREAMS；0 表示尚未收到该设置项（按不限处理） */
+    int64_t peer_max_streams;
+    int32_t peer_settings_seen; /* 已读到对端非 ACK 的 SETTINGS（初始设置项生效） */
+    int32_t ready_announced;    /* 已按 fd 唤醒等在容量上的任务 */
+    int32_t reused;      /* 该连接曾被连接池复用 */
+    int32_t closing;     /* close_all 之后不再接新流，空闲即关闭 */
+    int64_t idle_since;  /* 变为空闲（无活跃流）的时刻，0 表示非空闲 */
     int64_t conn_send_win;
     int64_t next_sid;
     lx_h2_buf wbuf;
@@ -10707,6 +10876,7 @@ struct lx_h2_conn {
 struct lx_anet_h2_env {
     int32_t st;
     int32_t have_result;
+    int32_t retried; /* 陈旧连接重试只做一次 */
     int64_t wid;
     int32_t wait_evt;
     lx_str host;
@@ -11122,7 +11292,37 @@ static void lx_h2_stream_detach(lx_h2_conn *c, lx_h2_stream *s) {
     s->next = NULL;
     s->in_list = 0;
     s->conn = NULL;
+    if (c->streams == NULL) c->idle_since = lx_now_ms();
     lx_h2_conn_release(c);
+}
+static int32_t lx_h2_active_streams(lx_h2_conn *c) {
+    int32_t n = 0;
+    lx_h2_stream *s = c->streams;
+    while (s) {
+        if (s->st == 0) n++;
+        s = s->next;
+    }
+    return n;
+}
+/* 还能不能在这条连接上开新流：死连接/正在收尾的连接不行，对端声明了
+   SETTINGS_MAX_CONCURRENT_STREAMS 时活跃流数不能超过它。 */
+static int32_t lx_h2_has_capacity(lx_h2_conn *c) {
+    if (!c || c->dead || c->closing) return 0;
+    /* 建连/握手/读初始 SETTINGS 期间只让「第一个流」推进这条连接：
+       否则并发请求会在不知道对端 SETTINGS_MAX_CONCURRENT_STREAMS 的情况下
+       抢先开流，被服务端按超限拒绝。 */
+    if (!c->peer_settings_seen && c->streams != NULL) return 0;
+    if (c->peer_max_streams > 0 && (int64_t)lx_h2_active_streams(c) >= c->peer_max_streams) return 0;
+    return 1;
+}
+/* 请求方法是否可安全重放（RFC 7231 §4.2.2 的幂等方法）。 */
+static int32_t lx_h2_idempotent_method(lx_str m) {
+    static const char *names[4] = { "GET", "HEAD", "OPTIONS", "TRACE" };
+    for (int32_t i = 0; i < 4; i++) {
+        int64_t l = (int64_t)strlen(names[i]);
+        if (m.len == l && memcmp(m.data, names[i], (size_t)l) == 0) return 1;
+    }
+    return 0;
 }
 static void lx_h2_stream_finish_ok(lx_h2_conn *c, lx_h2_stream *s) {
     if (s->st != 0) return;
@@ -11182,10 +11382,67 @@ static void lx_h2_conn_fail(lx_h2_conn *c, lx_str msg) {
     }
     if (c->refs <= 0) lx_h2_conn_destroy(c);
 }
+/* 空闲连接回收：默认空闲 60s 关闭，LX_H2_IDLE_MS 可覆盖（0 = 一空闲就关）；
+   close_all 标记为 closing 的连接一旦空闲也立即关闭。调用方须持有 lx_h2_mtx。 */
+static void lx_h2_pool_gc(void) {
+    static int64_t limit = -1;
+    if (limit < 0) {
+        limit = 60000;
+        const char *env = getenv("LX_H2_IDLE_MS");
+        if (env && *env) {
+            int64_t v = (int64_t)atoll(env);
+            if (v >= 0) limit = v;
+        }
+    }
+    int64_t now = lx_now_ms();
+    lx_h2_conn *c = lx_h2_pool;
+    while (c) {
+        lx_h2_conn *nx = c->pool_next;
+        if (!c->dead && c->streams == NULL
+            && (c->closing || (c->idle_since > 0 && now - c->idle_since >= limit))) {
+            lx_h2_conn_fail(c, lx_net_lit("HTTP/2: 空闲连接已关闭"));
+        }
+        c = nx;
+    }
+}
+/* 关闭连接池：空闲连接立即关闭并计数，仍有活跃流的连接标记 closing，
+   等这些流结束后由 lx_h2_pool_gc 关闭。返回本次关闭的连接数。 */
+static int32_t lx_h2_pool_close_all(void) {
+    int32_t n = 0;
+    pthread_mutex_lock(&lx_h2_mtx);
+    lx_h2_conn *c = lx_h2_pool;
+    while (c) {
+        lx_h2_conn *nx = c->pool_next;
+        c->closing = 1;
+        if (!c->dead && c->streams == NULL) {
+            lx_h2_conn_fail(c, lx_net_lit("HTTP/2: 连接池已关闭"));
+            n++;
+        }
+        c = nx;
+    }
+    pthread_mutex_unlock(&lx_h2_mtx);
+    return n;
+}
+/* 内建 net_h2_close_all()：core::http2::close_all 的运行时入口 */
+static int32_t lx_net_h2_close_all(void) {
+    return lx_h2_pool_close_all();
+}
+/* 连接还在 DNS/建连阶段（fd 尚未产生）时没有 fd 可等，退让一小会儿再查。 */
+static void lx_h2_yield_ms(int32_t ms) {
+#ifdef _WIN32
+    Sleep((DWORD)ms);
+#else
+    struct timespec ts;
+    ts.tv_sec = (time_t)(ms / 1000);
+    ts.tv_nsec = (long)(ms % 1000) * 1000000L;
+    nanosleep(&ts, NULL);
+#endif
+}
 static lx_h2_conn *lx_h2_get_conn(lx_anet_h2_env *e) {
     lx_h2_conn *c = lx_h2_pool;
     while (c) {
-        if (!c->dead && c->in_pool && c->tls == e->tls && c->port == e->port && c->host_len == e->host.len && memcmp(c->host, e->host.data, (size_t)e->host.len) == 0) {
+        if (!c->dead && !c->closing && c->in_pool && c->tls == e->tls && c->port == e->port && c->host_len == e->host.len && memcmp(c->host, e->host.data, (size_t)e->host.len) == 0) {
+            c->reused = 1;
             c->refs += 1;
             return c;
         }
@@ -11227,6 +11484,7 @@ static lx_h2_stream *lx_h2_stream_create(lx_h2_conn *c, lx_anet_h2_env *e) {
     lx_h2_stream *s = (lx_h2_stream *)calloc(1, sizeof(lx_h2_stream));
     if (!s) return NULL;
     s->conn = c;
+    s->reused = c->reused;
     s->send_win = (int32_t)c->peer_initial_win;
     s->method = lx_h2_dup_str(e->method, &s->method_len);
     s->path = lx_h2_dup_str(e->path, &s->path_len);
@@ -11372,6 +11630,7 @@ static void lx_h2_stream_send_body(lx_h2_conn *c, lx_h2_stream *s) {
         s->body_off += chunk;
         c->conn_send_win -= chunk;
         s->send_win -= (int32_t)chunk;
+        s->sent_any = 1;
         if (last) s->end_sent = 1;
     }
 }
@@ -11402,6 +11661,7 @@ static int lx_h2_stream_send_head(lx_h2_conn *c, lx_h2_stream *s, lx_str *msg) {
     }
     lx_h2_buf_free(&hb);
     s->headers_sent = 1;
+    s->sent_any = 1;
     if (s->req_body_len == 0) s->end_sent = 1;
     return 1;
 }
@@ -11435,12 +11695,16 @@ static int32_t lx_h2_process_frame(lx_h2_conn *c, uint8_t type, uint8_t flags, u
                         s->send_win = (int32_t)nw;
                         s = s->next;
                     }
+                } else if (id == 3) {
+                    /* MAX_CONCURRENT_STREAMS：此后在这条连接上开新流前先看空位 */
+                    c->peer_max_streams = (int64_t)val;
                 } else if (id == 5) {
                     if (val < 16384 || val > 16777215U) { *msg = lx_net_lit("HTTP/2: SETTINGS 最大帧长非法"); return 2; }
                     c->peer_max_frame = (int64_t)val;
                 }
             }
             if (!lx_h2_put_frame(c, 4, 0x1, 0, NULL, 0)) { *msg = lx_net_lit("HTTP/2: 内存不足"); return 2; }
+            c->peer_settings_seen = 1;
         }
         return 0;
     }
@@ -11654,6 +11918,11 @@ static int32_t lx_h2_drive_stream(lx_h2_stream *s, int64_t *wait_fd, int32_t *wa
         if (fr == 2) { lx_h2_conn_fail(c, *msg); return 2; }
         int32_t re = 1;
         int32_t rr = lx_h2_conn_read(c, &re, msg);
+        /* 初始 SETTINGS 已读入（并发上限等生效）：叫醒等在同一条连接上抢空位的任务 */
+        if (c->peer_settings_seen && !c->ready_announced) {
+            c->ready_announced = 1;
+            lx_fdw_wake_fd(c->fd);
+        }
         if (s->st == 1) return 0;
         if (s->st == 2) { *msg = s->err.len ? s->err : lx_net_lit("HTTP/2: 请求失败"); return 2; }
         if (rr == 2) return 2;
@@ -11731,6 +12000,8 @@ static int lx_anet_h2_poll(void *envv, void *ret, void *w) {
         }
         int64_t wait_fd = -1;
         int32_t wait_evt = 0;
+        int32_t again = 0;
+        int32_t spin_ms = 0;
         int32_t outcome = 1;
         int32_t err_tag = 0;
         lx_str err_msg = (lx_str){ NULL, 0 };
@@ -11745,8 +12016,44 @@ static int lx_anet_h2_poll(void *envv, void *ret, void *w) {
             err_msg = s->err.len ? s->err : lx_net_lit("HTTP/2: 请求失败");
         } else {
             if (!s) {
+                lx_h2_pool_gc();
                 lx_h2_conn *c = lx_h2_get_conn(e);
                 if (!c) { outcome = 2; err_msg = lx_net_lit("HTTP/2: 内存不足"); }
+                else if (!lx_h2_has_capacity(c)) {
+                    /* 对端 SETTINGS_MAX_CONCURRENT_STREAMS 已占满：先把这一轮到达的帧读掉
+                       （服务器可能刚提高上限，也可能发了 GOAWAY），再看有没有空位。
+                       仍没有就挂在这条连接上等某个流结束时按 fd 唤醒——不另开连接，
+                       否则服务端的并发上限就形同虚设。 */
+                    int32_t pump_ev = 0;
+                    if (c->state == LX_H2_READY) {
+                        lx_str pm = (lx_str){ NULL, 0 };
+                        int32_t pr = lx_h2_flush(c, &pump_ev, &pm);
+                        if (pr == 2) lx_h2_conn_fail(c, pm.len ? pm : lx_net_lit("HTTP/2: 发送失败"));
+                        if (!c->dead) {
+                            pm = (lx_str){ NULL, 0 };
+                            lx_h2_conn_read(c, &pump_ev, &pm);
+                        }
+                    }
+                    int32_t ok_now = lx_h2_has_capacity(c);
+                    int32_t dead_now = c->dead;
+                    int64_t cap_fd = c->fd;
+                    if (ok_now) {
+                        s = lx_h2_stream_create(c, e);
+                        if (!s) { outcome = 2; err_msg = lx_net_lit("HTTP/2: 内存不足"); }
+                        else e->stream = s;
+                    } else {
+                        lx_h2_conn_release(c);
+                        if (dead_now) {
+                            again = 1; /* 连接已死：不等待，直接换一条新连接 */
+                        } else if (cap_fd < 0) {
+                            spin_ms = 1; /* 还在建连、没有 fd 可等：让出 1ms 再看 */
+                        } else {
+                            wait_fd = cap_fd;
+                            wait_evt = pump_ev ? pump_ev : 1;
+                            outcome = 1;
+                        }
+                    }
+                }
                 else {
                     s = lx_h2_stream_create(c, e);
                     if (!s) { outcome = 2; err_msg = lx_net_lit("HTTP/2: 内存不足"); }
@@ -11773,10 +12080,22 @@ static int lx_anet_h2_poll(void *envv, void *ret, void *w) {
                 err_msg = s->err.len ? s->err : lx_net_lit("HTTP/2: 请求失败");
             }
         }
+        if (outcome == 2 && !e->retried && s && s->reused && !s->headers_done
+            && (!s->sent_any || lx_h2_idempotent_method(e->method))) {
+            /* 陈旧连接重试：从池里复用的空闲连接被对端关掉时，请求常常写进了黑洞，
+               一个响应字节都没收到。只对「没装配过任何帧」或幂等方法重放一次，
+               避免非幂等请求在服务器上被跑两遍。坏连接已由 conn_fail 移出连接池，
+               下一轮 lx_h2_get_conn 会新建连接。 */
+            e->retried = 1;
+            lx_h2_env_drop_stream(e, 0);
+            pthread_mutex_unlock(&lx_h2_mtx);
+            continue;
+        }
         if (outcome == 0 || outcome == 2) {
             if (e->stream) { lx_h2_stream_destroy(e->stream); e->stream = NULL; }
             e->st = 2;
             e->have_result = 1;
+            lx_h2_pool_gc();
             pthread_mutex_unlock(&lx_h2_mtx);
             if (r) {
                 if (outcome == 0 && got_ok) {
@@ -11794,6 +12113,8 @@ static int lx_anet_h2_poll(void *envv, void *ret, void *w) {
             return 0;
         }
         pthread_mutex_unlock(&lx_h2_mtx);
+        if (spin_ms) { lx_h2_yield_ms(spin_ms); continue; }
+        if (again) continue;
         if (wait_fd < 0) wait_fd = 0;
         if (wait_evt == 0) wait_evt = 1;
         if (!w) {
@@ -12101,6 +12422,11 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             }
             self.assoc_cty = saved_assoc;
         }
+        // RawBuf 的 `from_slice` / `to_vec` 需要对应的切片/Vec 句柄，先登记
+        for elem in self.rawbuf_order.clone() {
+            self.ensure_slice(&elem);
+            self.ensure_vec(&elem);
+        }
         // Vec 句柄只需要 void*，可以放在 struct 之前
         for elem in self.vec_order.clone() {
             let name = format!("lx_vec_{}", self.mangle(&elem));
@@ -12116,8 +12442,20 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 "typedef struct {name} {{ void *data; int64_t len; }} {name};\n"
             );
         }
+        // RawBuf 句柄：`T* data` 指向 64 字节对齐的 malloc 块，不进 GC 堆
+        for elem in self.rawbuf_order.clone() {
+            let name = format!("lx_rawbuf_{}", self.mangle(&elem));
+            let _ = writeln!(
+                self.out,
+                "typedef struct {name} {{ {} *data; int64_t len; int64_t cap; }} {name};\n",
+                elem.c()
+            );
+        }
         // Vec 的 pop 返回 Option<T>，先保证每个 Vec 元素类型的 Option 已实例化
         for elem in self.vec_order.clone() {
+            let _ = self.instantiate_enum("Option", &[elem]);
+        }
+        for elem in self.rawbuf_order.clone() {
             let _ = self.instantiate_enum("Option", &[elem]);
         }
         // 数组返回值包装结构体先按已知签名补齐：函数原型/闭包签名会用到它，而那些
@@ -12368,6 +12706,100 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 let _ = writeln!(self.out, "}}\n");
             }
         }
+
+        // ---- RawBuf 运行时（RawBuf 稿 §4.2/§4.3）：malloc + 64 字节对齐 + 确定性释放 ----
+        if !self.rawbuf_order.is_empty() {
+            let _ = writeln!(
+                self.out,
+                "static long long lx_rawbuf_allocs = 0, lx_rawbuf_frees = 0;\nstatic int lx_rawbuf_stats_on = -1;\nstatic pthread_once_t lx_rawbuf_stats_once = PTHREAD_ONCE_INIT;\nstatic void lx_rawbuf_stats_dump(void) {{\n    long long a = __atomic_load_n(&lx_rawbuf_allocs, __ATOMIC_RELAXED);\n    long long f = __atomic_load_n(&lx_rawbuf_frees, __ATOMIC_RELAXED);\n    fprintf(stderr, \"rawbuf: allocs=%lld frees=%lld live=%lld\\n\", a, f, a - f);\n}}\nstatic void lx_rawbuf_stats_do_init(void) {{\n    const char *e = getenv(\"LX_RAW_STATS\");\n    int on = (e && e[0]) ? 1 : 0;\n    if (on) atexit(lx_rawbuf_stats_dump);\n    __atomic_store_n(&lx_rawbuf_stats_on, on, __ATOMIC_RELEASE);\n}}\nstatic void lx_rawbuf_stats_init(void) {{\n    pthread_once(&lx_rawbuf_stats_once, lx_rawbuf_stats_do_init);\n}}\nstatic int lx_rawbuf_stats_check(void) {{\n    int v = __atomic_load_n(&lx_rawbuf_stats_on, __ATOMIC_RELAXED);\n    if (v < 0) {{ lx_rawbuf_stats_init(); v = __atomic_load_n(&lx_rawbuf_stats_on, __ATOMIC_ACQUIRE); }}\n    return v;\n}}"
+            );
+            let _ = writeln!(
+                self.out,
+                "static void *lx_rawbuf_alloc(size_t bytes, size_t align) {{\n    if (bytes == 0) return NULL;\n    if (lx_rawbuf_stats_check()) __atomic_fetch_add(&lx_rawbuf_allocs, 1, __ATOMIC_RELAXED);\n    if (bytes > SIZE_MAX - align - sizeof(void*)) {{ fprintf(stderr, \"panic: rawbuf size overflow\\n\"); exit(1); }}\n    void *base = malloc(bytes + align + sizeof(void*));\n    if (!base) {{ fprintf(stderr, \"panic: rawbuf out of memory\\n\"); exit(1); }}\n    uintptr_t p = (uintptr_t)base + sizeof(void*);\n    p = (p + align - 1) & ~(uintptr_t)(align - 1);\n    ((void **)p)[-1] = base;\n    return (void *)p;\n}}"
+            );
+            let _ = writeln!(
+                self.out,
+                "static void lx_rawbuf_free(void *p) {{\n    if (p) {{ if (lx_rawbuf_stats_check()) __atomic_fetch_add(&lx_rawbuf_frees, 1, __ATOMIC_RELAXED); void *base = ((void **)p)[-1]; free(base); }}\n}}"
+            );
+        }
+        for elem in self.rawbuf_order.clone() {
+            let name = format!("lx_rawbuf_{}", self.mangle(&elem));
+            let e = elem.c();
+            let sname = self.ensure_slice(&elem);
+            let vname = self.ensure_vec(&elem);
+            let _ = writeln!(
+                self.out,
+                "static {name} {name}_with_capacity(int64_t cap) {{\n    if (cap < 0) {{ fprintf(stderr, \"panic: rawbuf capacity negative\\n\"); exit(1); }}\n    if (cap == 0) {{ {name} b = {{NULL, 0, 0}}; return b; }}\n    if ((uint64_t)cap > (uint64_t)(SIZE_MAX / sizeof({e}))) {{ fprintf(stderr, \"panic: rawbuf size overflow\\n\"); exit(1); }}\n    void *p = lx_rawbuf_alloc((size_t)cap * sizeof({e}), 64);\n    {name} b; b.data = ({e} *)p; b.len = 0; b.cap = cap; return b;\n}}"
+            );
+            let _ = writeln!(
+                self.out,
+                "static {name} {name}_zeroed(int64_t len) {{\n    if (len < 0) {{ fprintf(stderr, \"panic: rawbuf length negative\\n\"); exit(1); }}\n    if (len == 0) {{ {name} b = {{NULL, 0, 0}}; return b; }}\n    if ((uint64_t)len > (uint64_t)(SIZE_MAX / sizeof({e}))) {{ fprintf(stderr, \"panic: rawbuf size overflow\\n\"); exit(1); }}\n    void *p = lx_rawbuf_alloc((size_t)len * sizeof({e}), 64);\n    memset(p, 0, (size_t)len * sizeof({e}));\n    {name} b; b.data = ({e} *)p; b.len = len; b.cap = len; return b;\n}}"
+            );
+            let _ = writeln!(
+                self.out,
+                "static {name} {name}_filled(int64_t len, {e} val) {{\n    if (len < 0) {{ fprintf(stderr, \"panic: rawbuf length negative\\n\"); exit(1); }}\n    if (len == 0) {{ {name} b = {{NULL, 0, 0}}; return b; }}\n    if ((uint64_t)len > (uint64_t)(SIZE_MAX / sizeof({e}))) {{ fprintf(stderr, \"panic: rawbuf size overflow\\n\"); exit(1); }}\n    void *p = lx_rawbuf_alloc((size_t)len * sizeof({e}), 64);\n    for (int64_t i = 0; i < len; i++) (({e} *)p)[i] = val;\n    {name} b; b.data = ({e} *)p; b.len = len; b.cap = len; return b;\n}}"
+            );
+            let _ = writeln!(
+                self.out,
+                "static {name} {name}_from_slice({sname} s) {{\n    if (s.len <= 0) {{ {name} b = {{NULL, 0, 0}}; return b; }}\n    if ((uint64_t)s.len > (uint64_t)(SIZE_MAX / sizeof({e}))) {{ fprintf(stderr, \"panic: rawbuf size overflow\\n\"); exit(1); }}\n    void *p = lx_rawbuf_alloc((size_t)s.len * sizeof({e}), 64);\n    if (s.data) memcpy(p, s.data, (size_t)s.len * sizeof({e}));\n    {name} b; b.data = ({e} *)p; b.len = s.len; b.cap = s.len; return b;\n}}"
+            );
+            let _ = writeln!(
+                self.out,
+                "static int64_t {name}_len(const {name} *b) {{ return b->len; }}"
+            );
+            let _ = writeln!(
+                self.out,
+                "static void {name}_check(const {name} *b, int64_t i) {{ if (i < 0 || i >= b->len) {{ fprintf(stderr, \"panic: rawbuf index out of bounds\\n\"); exit(1); }} }}"
+            );
+            let _ = writeln!(
+                self.out,
+                "static void {name}_reserve({name} *b, int64_t additional) {{\n    if (additional < 0) {{ fprintf(stderr, \"panic: rawbuf reserve negative\\n\"); exit(1); }}\n    if (b->len > INT64_MAX - additional) {{ fprintf(stderr, \"panic: rawbuf size overflow\\n\"); exit(1); }}\n    int64_t need = b->len + additional;\n    if (need <= b->cap) return;\n    int64_t nc = b->cap ? b->cap * 2 : 4;\n    while (nc < need) {{\n        if (nc > INT64_MAX / 2) {{ nc = need; break; }}\n        nc *= 2;\n    }}\n    if ((uint64_t)nc > (uint64_t)(SIZE_MAX / sizeof({e}))) {{ fprintf(stderr, \"panic: rawbuf size overflow\\n\"); exit(1); }}\n    void *np = lx_rawbuf_alloc((size_t)nc * sizeof({e}), 64);\n    if (b->data && b->len > 0) memcpy(np, b->data, (size_t)b->len * sizeof({e}));\n    if (b->data) lx_rawbuf_free(b->data);\n    b->data = ({e} *)np; b->cap = nc;\n}}"
+            );
+            let _ = writeln!(
+                self.out,
+                "static void {name}_push({name} *b, {e} x) {{ if (b->len == b->cap) {name}_reserve(b, 1); b->data[b->len++] = x; }}"
+            );
+            let _ = writeln!(
+                self.out,
+                "static void {name}_resize({name} *b, int64_t new_len, {e} val) {{\n    if (new_len < 0) {{ fprintf(stderr, \"panic: rawbuf resize negative\\n\"); exit(1); }}\n    if (new_len > b->cap) {name}_reserve(b, new_len - b->cap);\n    int64_t old = b->len;\n    if (new_len > old) {{ for (int64_t i = old; i < new_len; i++) b->data[i] = val; }}\n    b->len = new_len;\n}}"
+            );
+            let _ = writeln!(
+                self.out,
+                "static void {name}_free({name} *b) {{ if (b->data) {{ lx_rawbuf_free(b->data); b->data = NULL; }} b->len = 0; b->cap = 0; }}"
+            );
+            let _ = writeln!(
+                self.out,
+                "static void {name}_fill({name} *b, {e} x) {{ for (int64_t i = 0; i < b->len; i++) b->data[i] = x; }}"
+            );
+            let _ = writeln!(
+                self.out,
+                "static void {name}_copy_from_slice({name} *b, {sname} s) {{ if (s.len != b->len) {{ fprintf(stderr, \"panic: copy_from_slice length mismatch\\n\"); exit(1); }} if (b->len > 0) memcpy(b->data, s.data, (size_t)b->len * sizeof({e})); }}"
+            );
+            let _ = writeln!(
+                self.out,
+                "static void {name}_copy_within({name} *b, int64_t src, int64_t dst, int64_t n) {{\n    if (src < 0 || dst < 0 || n < 0 || src > b->len || dst > b->len || n > b->len - src || n > b->len - dst) {{ fprintf(stderr, \"panic: copy_within out of bounds\\n\"); exit(1); }}\n    if (n > 0) memmove(&b->data[dst], &b->data[src], (size_t)n * sizeof({e}));\n}}"
+            );
+            let _ = writeln!(
+                self.out,
+                "static {vname} {name}_to_vec(const {name} *b) {{\n    {vname} v = {vname}_new();\n    if (b->len > 0) {{\n        size_t bytes = (size_t)b->len * sizeof({e});\n        void *d;\n        if (LX_GC_ON) {{ d = lx_gc_alloc(bytes); if (b->data) memcpy(d, b->data, bytes); lx_gc_keep(d); }}\n        else {{ d = malloc(bytes); if (b->data) memcpy(d, b->data, bytes); }}\n        if (!d) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }}\n        v.data = d; v.len = b->len; v.cap = b->len;\n    }}\n    return v;\n}}"
+            );
+            if let Some(opt) = self.instantiate_enum("Option", &[elem.clone()]) {
+                let def = self.enums.get(&opt).cloned();
+                let some = def
+                    .as_ref()
+                    .and_then(|d| d.variants.iter().position(|v| v.name == "Some"))
+                    .unwrap_or(0);
+                let none = def
+                    .as_ref()
+                    .and_then(|d| d.variants.iter().position(|v| v.name == "None"))
+                    .unwrap_or(1);
+                let _ = writeln!(
+                    self.out,
+                    "static {opt} {name}_pop({name} *b) {{\n    {opt} r;\n    if (b->len == 0) {{ r.tag = {none}; return r; }}\n    b->len -= 1;\n    r.tag = {some}; r.u.Some.f0 = b->data[b->len]; return r;\n}}"
+                );
+            }
+        }
+
         // B8：哈希表句柄（Map 与 Set 共用，Set 的值恒为 bool）。放在 struct/enum
         // typedef 之后，值类型可以是指向已定义结构体的指针。
         for (k, v) in self.map_order.clone() {
@@ -13242,6 +13674,20 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         // 形参值槽映射先预设（块体生成期的 `check_defer_reads` 断言要查它）；
         // 块体生成完按 cases 是否非空回退——无单帧时退回栈槽名
         self.preset_param_slots(&param_info);
+        // 形参析构并入函数体最外层块：panic 展开在块清理里跑完再 rethrow，
+        // 早退（return/?）也随该块一起清理；留在函数尾会在 rethrow 之后被跳过。
+        self.pending_body_drops = self
+            .cleanups
+            .last_mut()
+            .map(std::mem::take)
+            .unwrap_or_default();
+        for ld in &mut self.pending_body_drops {
+            if ld.slot == format!("v_{}", ld.name)
+                && let Some(ve) = self.var_expr.get(&ld.name)
+            {
+                ld.slot = ve.clone();
+            }
+        }
         let mut fbody = String::new();
         fbody.push_str(&self.gen_block(body));
         let one_frame = !self.fn_frame.cases.is_empty();
@@ -15420,6 +15866,20 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         // 形参值槽映射先预设（块体生成期的断言要查），无单帧时回退
         self.preset_param_slots(&param_info);
         let mut fbody = String::new();
+        if m.name != "drop" {
+            self.pending_body_drops = self
+                .cleanups
+                .last_mut()
+                .map(std::mem::take)
+                .unwrap_or_default();
+            for ld in &mut self.pending_body_drops {
+                if ld.slot == format!("v_{}", ld.name)
+                    && let Some(ve) = self.var_expr.get(&ld.name)
+                {
+                    ld.slot = ve.clone();
+                }
+            }
+        }
         if m.name == "drop" {
             // §7.3：`drop()` 体的语句级保护边界（`LX_GUARD`）里不能有 `goto`
             // 跳进去，这一整段保持逐块压栈
@@ -16069,6 +16529,14 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let name = format!("lx_vec_{}", self.mangle(elem));
         if self.vecs.insert(name.clone()) {
             self.vec_order.push(elem.clone());
+        }
+        name
+    }
+
+    fn ensure_rawbuf(&mut self, elem: &CTy) -> String {
+        let name = format!("lx_rawbuf_{}", self.mangle(elem));
+        if self.rawbufs.insert(name.clone()) {
+            self.rawbuf_order.push(elem.clone());
         }
         name
     }
@@ -17222,9 +17690,8 @@ static void __N___clear(__N__ *m) {
             (Type::Ref { inner, .. }, a @ (CTy::DynRef(..) | CTy::DynOwned(..))) => {
                 self.unify_type(inner, a, generics, map);
             }
-            (Type::Dyn(path, targs, _), a) if !targs.is_empty() => {
+            (Type::Dyn(parts), a) if parts.iter().any(|p| !p.args.is_empty()) => {
                 // `&dyn Show<T>` 形参：从具体实参类型已实现的 `Show<...>` 实例反推 `T`。
-                let base = path.last().cloned().unwrap_or_default();
                 let mut inner = a;
                 loop {
                     match inner {
@@ -17232,26 +17699,48 @@ static void __N___clear(__N__ *m) {
                         _ => break,
                     }
                 }
-                if let Some(impl_args) = self
-                    .impl_trait_args_by_mangle
-                    .get(&(mangle_ty(inner), base.clone()))
-                {
-                    for (t, ca) in targs.iter().zip(impl_args.iter()) {
-                        self.unify_type(t, ca, generics, map);
+                for part in parts {
+                    if part.args.is_empty() {
+                        continue;
                     }
-                } else if let CTy::DynRef(dtr, _, _) | CTy::DynOwned(dtr, _) = inner {
-                    let dbase = self
-                        .trait_base_of
-                        .get(dtr)
-                        .cloned()
-                        .unwrap_or_else(|| dtr.clone());
-                    if dbase == base
-                        && let Some(params) = self.trait_generics.get(&base).cloned()
-                        && let Some(sub) = self.trait_args_subst.get(dtr)
+                    let base = part.path.last().cloned().unwrap_or_default();
+                    if let Some(impl_args) = self
+                        .impl_trait_args_by_mangle
+                        .get(&(mangle_ty(inner), base.clone()))
                     {
-                        for (t, p) in targs.iter().zip(params.iter()) {
-                            if let Some(ca) = sub.get(p) {
-                                self.unify_type(t, ca, generics, map);
+                        for (t, ca) in part.args.iter().zip(impl_args.iter()) {
+                            self.unify_type(t, ca, generics, map);
+                        }
+                        continue;
+                    }
+                    if let CTy::DynRef(dtr, _, _) | CTy::DynOwned(dtr, _) = inner {
+                        let (matched, sub) = if let Some(ms) = self.dyn_join_members.get(dtr) {
+                            let found = ms.iter().find(|m| {
+                                let mb = self.trait_base_of.get(*m).cloned().unwrap_or_else(|| {
+                                    m.split("__").next().unwrap_or(m).to_string()
+                                });
+                                mb == base
+                            });
+                            match found {
+                                Some(m) => (true, self.trait_args_subst.get(m).cloned()),
+                                None => (false, None),
+                            }
+                        } else {
+                            let dbase = self
+                                .trait_base_of
+                                .get(dtr)
+                                .cloned()
+                                .unwrap_or_else(|| dtr.clone());
+                            (dbase == base, self.trait_args_subst.get(dtr).cloned())
+                        };
+                        if matched
+                            && let Some(params) = self.trait_generics.get(&base).cloned()
+                            && let Some(sub) = sub
+                        {
+                            for (t, p) in part.args.iter().zip(params.iter()) {
+                                if let Some(ca) = sub.get(p) {
+                                    self.unify_type(t, ca, generics, map);
+                                }
                             }
                         }
                     }
@@ -18060,6 +18549,7 @@ static void __N___clear(__N__ *m) {
             }
             CTy::Array(elem, _) => self.cty_needs_release(elem, seen),
             CTy::Vec(elem) => self.cty_needs_release(elem, seen),
+            CTy::RawBuf(_) => true,
             // §17.4：句柄离开作用域要自动 join（等待而非取消）
             CTy::ThreadHandle(_) => true,
             // §17.3：任务句柄离开作用域要等待任务完成并归还组引用
@@ -18233,6 +18723,11 @@ static void __N___clear(__N__ *m) {
                         rep,
                     );
                 }
+            }
+            CTy::RawBuf(elem) => {
+                // RawBuf 稿 §4.4：作用域退出释放 malloc 块并清零字段（幂等，防双释放）
+                let name = format!("lx_rawbuf_{}", self.mangle(elem));
+                self.push_drop(out, ty, path, "release", format!("{name}_free(&({base}));"));
             }
             CTy::Vec(elem) => {
                 // §4.5：元素按逆插入序析构；push 追加到尾部，插入序即下标序
@@ -18710,8 +19205,29 @@ static void __N___clear(__N__ *m) {
                     ExprKind::Path(p)
                         if matches!(p.last().map(|s| s.as_str()), Some("print") | Some("println"))
                 );
-                for a in args {
-                    if is_print {
+                // `extern fn` 的 `borrow` 实参只读不移动（含 RawBuf 阶段 C）：
+                // 否则 RawBuf 等带确定性析构的局部量会被误记为已移出而漏释放
+                let ext_kinds: Option<Vec<ExternKind>> = match &callee.kind {
+                    ExprKind::Path(p) if p.len() == 1 => {
+                        self.externs.get(&p[0]).map(|e| e.kinds.clone())
+                    }
+                    _ => None,
+                };
+                for (idx, a) in args.iter().enumerate() {
+                    let borrowed = ext_kinds
+                        .as_ref()
+                        .and_then(|ks| ks.get(idx))
+                        .is_some_and(|k| {
+                            matches!(
+                                k,
+                                ExternKind::BorrowStr
+                                    | ExternKind::BorrowPtr
+                                    | ExternKind::BorrowVec
+                                    | ExternKind::BorrowRawBuf
+                                    | ExternKind::BorrowSlice(_)
+                            )
+                        });
+                    if is_print || borrowed {
                         self.mark_moves_in_expr_read(a);
                     } else {
                         self.mark_moves_in_expr(a);
@@ -18951,6 +19467,7 @@ static void __N___clear(__N__ *m) {
         match t {
             CTy::Named(n) => n.clone(),
             CTy::Vec(e) => format!("Vec<{}>", self.ty_label(e)),
+            CTy::RawBuf(e) => format!("RawBuf<{}>", self.ty_label(e)),
             CTy::Map(k, v) => format!("Map<{}, {}>", self.ty_label(k), self.ty_label(v)),
             CTy::Array(e, Some(n)) => format!("[{}; {n}]", self.ty_label(e)),
             CTy::Array(e, None) => format!("[{}]", self.ty_label(e)),
@@ -19169,7 +19686,9 @@ static void __N___clear(__N__ *m) {
         if matches!(t, CTy::Array(_, None)) {
             return false;
         }
-        if !self.unwind_byval.contains(name) {
+        // RawBuf（及其所在聚合量）走 TLS 帧值槽：释放走 libre 的字段指针，
+        // 必须保证 panic 展开后读到的是最后写入的值，不能留在普通栈/寄存器里。
+        if !self.unwind_byval.contains(name) && !self.cty_has_rawbuf(t) {
             return false;
         }
         if let Some(f) = self.fr_stack.last() {
@@ -19178,6 +19697,45 @@ static void __N___clear(__N__ *m) {
             assert!(!f.frameless, "§9 阶段 4：被裁成空帧的块要登记值槽 `{name}`");
         }
         !self.fr_stack.is_empty()
+    }
+
+    /// 类型（含 struct/enum 载荷）里是否含 `RawBuf`：这些局部量必须进帧值槽。
+    fn cty_has_rawbuf(&self, t: &CTy) -> bool {
+        self.cty_has_rawbuf_rec(t, &mut Vec::new())
+    }
+
+    fn cty_has_rawbuf_rec(&self, t: &CTy, seen: &mut Vec<String>) -> bool {
+        match t {
+            CTy::RawBuf(_) => true,
+            CTy::Array(e, _) => self.cty_has_rawbuf_rec(e, seen),
+            CTy::Tuple(ts) => ts.iter().any(|x| self.cty_has_rawbuf_rec(x, seen)),
+            CTy::Named(n) => {
+                if seen.iter().any(|x| x == n) {
+                    return false;
+                }
+                seen.push(n.clone());
+                if let Some(fs) = self.structs.get(n) {
+                    if fs.iter().any(|(_, ft)| self.cty_has_rawbuf_rec(ft, seen)) {
+                        return true;
+                    }
+                }
+                if let Some(def) = self.enums.get(n) {
+                    for v in &def.variants {
+                        if v.tuple.iter().any(|ft| self.cty_has_rawbuf_rec(ft, seen)) {
+                            return true;
+                        }
+                        if v.named
+                            .iter()
+                            .any(|(_, ft)| self.cty_has_rawbuf_rec(ft, seen))
+                        {
+                            return true;
+                        }
+                    }
+                }
+                false
+            }
+            _ => false,
+        }
     }
 
     /// ③ §9 阶段 1/2：登记并返回值槽的 C 表达式（`_fr{fid}->v_x`）；不进链时 None。
@@ -19189,6 +19747,10 @@ static void __N___clear(__N__ *m) {
                 let fkey = self.dyn_register(ftr, fbind);
                 if fkey == tkey {
                     return x;
+                }
+                if self.dyn_join_members.contains_key(ttr) {
+                    self.dyn_upcasts.insert((fkey.clone(), tkey.clone()));
+                    return format!("lx_dyn_upcast_{}_{}({})", fkey, tkey, x);
                 }
                 if self
                     .trait_ancestors
@@ -19237,6 +19799,10 @@ static void __N___clear(__N__ *m) {
                 let fkey = self.dyn_register(ftr, fbind);
                 if fkey == tkey {
                     return x;
+                }
+                if self.dyn_join_members.contains_key(ttr) {
+                    self.dyn_upcasts.insert((fkey.clone(), tkey.clone()));
+                    return format!("lx_dyn_upcast_{}_{}({})", fkey, tkey, x);
                 }
                 if self
                     .trait_ancestors
@@ -19319,6 +19885,22 @@ static void __N___clear(__N__ *m) {
                 self.methods.len(),
             );
             self.ensure_dyn_trait_sig_ctys();
+            // 内建 trait 的向上强转 helper（Display/Hash/Eq/Ord/IntoIterator）：
+            // 只要某个 dyn 身份蕴含它们，就登记强转对，避免展示/比较路径引用未发射的 helper。
+            let keys: Vec<String> = self.dyn_traits_used.iter().cloned().collect();
+            for key in keys {
+                let (tr, bindings) = self.dyn_meta_of(&key);
+                for want in ["Display", "Hash", "Eq", "Ord", "IntoIterator"] {
+                    if tr != want && self.dyn_trait_is(&tr, want) {
+                        let dkey = self.dyn_ancestor_key(want, &bindings);
+                        let db = self.dyn_bindings_for_trait(want, &bindings);
+                        let _ = self.dyn_register(want, &db);
+                        if dkey != key {
+                            self.dyn_upcasts.insert((key.clone(), dkey));
+                        }
+                    }
+                }
+            }
             let items: Vec<(String, CTy)> = self
                 .dyn_vtables
                 .iter()
@@ -19831,11 +20413,7 @@ static void __N___clear(__N__ *m) {
                 continue;
             }
             let slot = format!("v_{name}");
-            if !self.payload_ok_param(name, t)
-                || !self.unwind_byval.contains(name)
-                || self.unwind_addr.contains(name)
-                || self.var_cell.contains_key(name)
-            {
+            if !self.param_hoist_ok(name, t) {
                 continue;
             }
             self.var_expr.insert(name.clone(), format!("(*{slot})"));
@@ -19863,11 +20441,7 @@ static void __N___clear(__N__ *m) {
                 continue;
             }
             let slot = format!("v_{name}");
-            let hoist = one_frame
-                && self.payload_ok_param(name, t)
-                && self.unwind_byval.contains(name)
-                && !self.unwind_addr.contains(name)
-                && !self.var_cell.contains_key(name);
+            let hoist = one_frame && self.param_hoist_ok(name, t);
             if hoist {
                 // 映射已在 `preset_param_slots` 预设过（块体生成期的断言要查）。
                 // 指针本身要 `volatile`（同块帧值槽 `* volatile _fr{fid}`）：它是自动
@@ -19902,7 +20476,16 @@ static void __N___clear(__N__ *m) {
         if matches!(t, CTy::Array(_, None)) {
             return false;
         }
-        is_unwind_scalar(t)
+        // RawBuf（及其所在聚合量）走值槽：析构读字段指针，longjmp 后须是最后写入值
+        is_unwind_scalar(t) || self.cty_has_rawbuf(t)
+    }
+
+    /// 形参是否搬进 `_lx_fn` 值槽：常规标量按 byval，含 RawBuf 的一律搬。
+    fn param_hoist_ok(&self, name: &str, t: &CTy) -> bool {
+        self.payload_ok_param(name, t)
+            && (self.unwind_byval.contains(name) || self.cty_has_rawbuf(t))
+            && !self.unwind_addr.contains(name)
+            && !self.var_cell.contains_key(name)
     }
 
     /// ③ §9 阶段 5：收尾一个 C 函数体（`body` 是 `fn_frame_begin` 之后生成的
@@ -20015,7 +20598,10 @@ static void __N___clear(__N__ *m) {
         // ③ §9 阶段 4：空帧裁剪。判据只看块的语法形态（见 `block_needs_frame`），
         // 必须**在生成块体之前**定下来：块体里的 `return` / `break` / `continue` / `?`
         // 会在生成途中调 `restore_unwind_to`，它得知道本层到底压没压栈。
-        let frameless = !block_needs_frame(b);
+        let pending_body_drops = std::mem::take(&mut self.pending_body_drops);
+        let pending_arm_drops = std::mem::take(&mut self.pending_arm_drops);
+        let frameless =
+            !block_needs_frame(b) && pending_body_drops.is_empty() && pending_arm_drops.is_empty();
         // ③ §9 阶段 5：本层走不走「函数级单帧」。函数体默认走；被排除的生成区
         // （GNU 语句表达式内部：`goto` 不能跳进去）仍旧逐块压栈。
         let one_frame = self.fn_frame.single && self.fn_frame.region == 0;
@@ -20034,6 +20620,14 @@ static void __N___clear(__N__ *m) {
         let saved_var_cell = self.var_cell.clone();
         self.defers.push(Vec::new());
         self.cleanups.push(Vec::new());
+        if !pending_arm_drops.is_empty() || !pending_body_drops.is_empty() {
+            if let Some(sc) = self.cleanups.last_mut() {
+                // 分支绑定先于块体声明、形参最后：逆序释放时块体局部量先于绑定，
+                // 绑定先于形参。
+                sc.extend(pending_arm_drops);
+                sc.extend(pending_body_drops);
+            }
+        }
         self.block_flags.push(Vec::new());
         self.unwind_depth += 1;
         // ③ §9 阶段 1：值槽区先要一个块内唯一的占位符——字段是边生成边登记的
@@ -20435,6 +21029,12 @@ static void __N___clear(__N__ *m) {
         let saved_var_cell = self.var_cell.clone();
         self.defers.push(Vec::new());
         self.cleanups.push(Vec::new());
+        let pending_arm_drops = std::mem::take(&mut self.pending_arm_drops);
+        if !pending_arm_drops.is_empty() {
+            if let Some(sc) = self.cleanups.last_mut() {
+                sc.extend(pending_arm_drops);
+            }
+        }
         let var = format!("m_blk{}", self.block_id);
         self.block_id += 1;
         let ret = expected.clone();
@@ -22004,6 +22604,7 @@ static void __N___clear(__N__ *m) {
                         "net_local_port_fd" => self
                             .instantiate_enum("Result", &[CTy::I32, CTy::Str])
                             .map(CTy::Named),
+                        "net_h2_close_all" => Some(CTy::I32),
                         "net_send_fd"
                         | "net_shutdown_fd"
                         | "net_close_fd"
@@ -22975,6 +23576,48 @@ static void __N___clear(__N__ *m) {
         out
     }
 
+    /// 生成 `match` 分支体并取出绑定析构代码。
+    ///
+    /// 分支绑定把载荷从被匹配值搬到绑定变量后，绑定变量归本分支所有；它的析构
+    /// 必须和分支体局部量一样走块级清理（正常退出与 Panic 展开），不能只贴在
+    /// 分支体末尾——分支体内部的 Panic 会先跳到最内层清理标签并重抛，跳过标签
+    /// 之后的代码。所以有绑定时把分支体包成块（已是块则直接用），析构项暂存进
+    /// `pending_arm_drops`，由该块的清理序列统一发射；无绑定析构时保持原样。
+    fn gen_match_arm_and_drops(
+        &mut self,
+        arm: &MatchArm,
+        ret_ty: &Option<CTy>,
+        val: &str,
+        direct: bool,
+    ) -> (String, String) {
+        let arm_scope = self.cleanups.pop().unwrap_or_default();
+        if arm_scope.is_empty() {
+            let body = self.gen_match_arm_body(&arm.body, ret_ty, val, direct);
+            return (body, String::new());
+        }
+        self.pending_arm_drops = arm_scope;
+        let body = match &arm.body.kind {
+            ExprKind::Block(_) => self.gen_match_arm_body(&arm.body, ret_ty, val, direct),
+            _ => {
+                let synth = Expr {
+                    kind: ExprKind::Block(Block {
+                        stmts: vec![Stmt {
+                            kind: StmtKind::Expr {
+                                expr: arm.body.clone(),
+                                semi: false,
+                            },
+                            span: arm.body.span,
+                        }],
+                    }),
+                    span: arm.body.span,
+                };
+                self.gen_match_arm_body(&synth, ret_ty, val, direct)
+            }
+        };
+        debug_assert!(self.pending_arm_drops.is_empty());
+        (body, String::new())
+    }
+
     fn gen_match_inner(
         &mut self,
         e: &Expr,
@@ -23071,7 +23714,12 @@ static void __N___clear(__N__ *m) {
                                 self.bind_captured(&mut b, arm_indent, name, &t, "m_scrut");
                             if !captured {
                                 b.push_str(&self.decl_assign(arm_indent, &t, &slot, "m_scrut"));
-                                let _ = self.register_drop_local(name, &slot, &t);
+                                let slot_ref = self
+                                    .var_expr
+                                    .get(name)
+                                    .cloned()
+                                    .unwrap_or_else(|| slot.clone());
+                                let _ = self.register_drop_local(name, &slot_ref, &t);
                             }
                             // 整个被匹配值搬进绑定变量：place 侧不必再释放
                             if let Some((root, path)) = &own_root {
@@ -23082,10 +23730,8 @@ static void __N___clear(__N__ *m) {
                         _ => String::new(),
                     };
                     self.bind_owns = false;
-                    let body = self.gen_match_arm_body(&arm.body, &ret_ty, val_var, direct);
-                    let mut drops = String::new();
-                    self.append_cleanups_at(self.cleanups.len() - 1, &mut drops, arm_indent);
-                    self.cleanups.pop();
+                    let (body, mut drops) =
+                        self.gen_match_arm_and_drops(arm, &ret_ty, val_var, direct);
                     // `_` 不搬载荷：临时值这边的载荷仍由 `m_scrut` 释放
                     if matches!(arm.pat, Pat::Wild) && owns_tmp {
                         // 分支末尾根栈可能已还原，析构期间重新登记被匹配值
@@ -23157,10 +23803,8 @@ static void __N___clear(__N__ *m) {
                             self.mark_field_moved(root, full);
                         }
                     }
-                    let body = self.gen_match_arm_body(&arm.body, &ret_ty, val_var, direct);
-                    let mut drops = String::new();
-                    self.append_cleanups_at(self.cleanups.len() - 1, &mut drops, arm_indent);
-                    self.cleanups.pop();
+                    let (body, mut drops) =
+                        self.gen_match_arm_and_drops(arm, &ret_ty, val_var, direct);
                     if owns_tmp {
                         // 临时被匹配值：整体走枚举 glue，已搬进绑定变量的载荷用掩码
                         // 让位——用户析构与未绑定载荷的逆序释放都由 glue 负责
@@ -23757,7 +24401,12 @@ static void __N___clear(__N__ *m) {
                 // §7.2：`match` 分支的绑定是「把载荷移出来」，绑定变量接管所有权，
                 // 由分支作用域释放；`let` 解构仍是拷贝视图，不登记（避免与被解构者重复）
                 if self.bind_owns && !captured {
-                    let _ = self.register_drop_local(name, &slot, ty);
+                    let slot_ref = self
+                        .var_expr
+                        .get(name)
+                        .cloned()
+                        .unwrap_or_else(|| slot.clone());
+                    let _ = self.register_drop_local(name, &slot_ref, ty);
                 }
                 (Vec::new(), b)
             }
@@ -24194,7 +24843,12 @@ static void __N___clear(__N__ *m) {
                     if !captured {
                         binds.push_str(&self.decl_assign(indent, &dt, &slot, &code));
                         if self.bind_owns {
-                            let _ = self.register_drop_local(name, &slot, &dt);
+                            let slot_ref = self
+                                .var_expr
+                                .get(name)
+                                .cloned()
+                                .unwrap_or_else(|| slot.clone());
+                            let _ = self.register_drop_local(name, &slot_ref, &dt);
                         }
                     }
                     let _ = sp;
@@ -24209,7 +24863,12 @@ static void __N___clear(__N__ *m) {
                 if !captured {
                     binds.push_str(&self.decl_assign(indent, &bind_ty, &slot, &bind_value));
                     if self.bind_owns {
-                        let _ = self.register_drop_local(name, &slot, &bind_ty);
+                        let slot_ref = self
+                            .var_expr
+                            .get(name)
+                            .cloned()
+                            .unwrap_or_else(|| slot.clone());
+                        let _ = self.register_drop_local(name, &slot_ref, &bind_ty);
                     }
                 }
                 let (conds, inner) = self.bind_pat_at(pat, ty, value, indent, span);
@@ -25169,9 +25828,14 @@ static void __N___clear(__N__ *m) {
         let (data, n, et) = match bt {
             Some(CTy::Array(elem, Some(n))) => (format!("(void*)({b})"), n.to_string(), *elem),
             Some(CTy::Vec(elem)) => (format!("({b}).data"), format!("({b}).len"), *elem),
+            Some(CTy::RawBuf(elem)) => (format!("({b}).data"), format!("({b}).len"), *elem),
             Some(CTy::Slice(elem)) => (format!("({b}).data"), format!("({b}).len"), *elem),
             _ => {
-                self.err("LX0251", "代码生成只支持对数组或 Vec 取切片", e.span);
+                self.err(
+                    "LX0251",
+                    "代码生成只支持对数组、Vec 或 RawBuf 取切片",
+                    e.span,
+                );
                 ("NULL".into(), "0".into(), CTy::I32)
             }
         };
@@ -25382,6 +26046,17 @@ static void __N___clear(__N__ *m) {
                     format!(
                         "(*({{ {q}{vname} _v = ({b}); int64_t _i = (int64_t)({i}); {vname}_check(&_v, _i); &((({} *)_v.data)[_i]); }}))",
                         elem.c()
+                    ),
+                    Some(elem),
+                );
+            }
+            Some(CTy::RawBuf(elem)) => {
+                let elem = *elem;
+                let rname = self.ensure_rawbuf(&elem);
+                let q = if by_ref { "const " } else { "" };
+                return (
+                    format!(
+                        "(*({{ {q}{rname} _rb = ({b}); int64_t _i = (int64_t)({i}); {rname}_check(&_rb, _i); &(_rb.data[_i]); }}))"
                     ),
                     Some(elem),
                 );
@@ -26434,6 +27109,13 @@ static void __N___clear(__N__ *m) {
         span: Span,
         expected: Option<CTy>,
     ) -> (String, Option<CTy>) {
+        if let ExprKind::GenericPath {
+            path,
+            args: ty_args,
+        } = &callee.kind
+        {
+            return self.call_generic_path_builtin(path, ty_args, args, span);
+        }
         if let Some(r) = self.call_path_builtins(callee, args, span, expected.clone()) {
             return r;
         }
@@ -27269,6 +27951,11 @@ static void __N___clear(__N__ *m) {
                     Some(CTy::Unit),
                 )
             }
+            // §6.3：关闭 HTTP/2 连接池（空闲连接立即关闭，有活跃流的连接在其流结束后关闭）
+            "net_h2_close_all" => (
+                "((int32_t)lx_net_h2_close_all())".to_string(),
+                Some(CTy::I32),
+            ),
             // §9.3 读取接口：读的是**当前函数**的清理报告（跨函数调用各自一份，
             // 归并要等 §10 的 Task 边界），所以程序可在 main 里自检清理结果
             "cleanup_total" => (
@@ -28195,6 +28882,11 @@ static void __N___clear(__N__ *m) {
             }
         }
         if let Some(r) =
+            self.call_field_rawbuf(recv.clone(), name.clone(), args, span, b.clone(), by_ref)
+        {
+            return Some(r);
+        }
+        if let Some(r) =
             self.call_field_named_a(recv.clone(), name.clone(), args, span, b.clone(), by_ref)
         {
             return Some(r);
@@ -29064,6 +29756,226 @@ static void __N___clear(__N__ *m) {
             }
         }
         None
+    }
+
+    fn call_generic_path_builtin(
+        &mut self,
+        path: &[String],
+        ty_args: &[Type],
+        args: &[Expr],
+        span: Span,
+    ) -> (String, Option<CTy>) {
+        if path.len() != 2 || path[0] != "RawBuf" {
+            self.err(
+                "LX0250",
+                "代码生成只支持 `RawBuf<T>::with_capacity / zeroed / filled / from_slice`",
+                span,
+            );
+            for a in args {
+                let _ = self.expr(a);
+            }
+            return ("0".into(), None);
+        }
+        let Some(elem) = ty_args.first().and_then(|t| self.cty_of(t)) else {
+            self.err("LX0250", "无法解析 `RawBuf<T>` 的元素类型", span);
+            return ("0".into(), None);
+        };
+        let rname = self.ensure_rawbuf(&elem);
+        let ret = Some(CTy::RawBuf(Box::new(elem.clone())));
+        match path[1].as_str() {
+            "with_capacity" | "zeroed" => {
+                let Some(a) = args.first() else {
+                    self.err("LX0251", "`RawBuf` 构造器需要 1 个长度实参", span);
+                    return ("0".into(), ret);
+                };
+                let (n, nt) = self.expr_expect(a, Some(CTy::I64));
+                let n = self.coerce(&nt, &CTy::I64, n);
+                (format!("{rname}_{}((int64_t)({n}))", path[1]), ret)
+            }
+            "filled" => {
+                if args.len() != 2 {
+                    self.err("LX0251", "`RawBuf::filled` 需要 2 个实参", span);
+                    for a in args {
+                        let _ = self.expr(a);
+                    }
+                    return ("0".into(), ret);
+                }
+                let (n, nt) = self.expr_expect(&args[0], Some(CTy::I64));
+                let n = self.coerce(&nt, &CTy::I64, n);
+                let (v, vt) = self.expr_expect(&args[1], Some(elem.clone()));
+                let v = self.coerce(&vt, &elem, v);
+                (format!("{rname}_filled((int64_t)({n}), {v})"), ret)
+            }
+            "from_slice" => {
+                if args.len() != 1 {
+                    self.err("LX0251", "`RawBuf::from_slice` 需要 1 个切片实参", span);
+                    for a in args {
+                        let _ = self.expr(a);
+                    }
+                    return ("0".into(), ret);
+                }
+                let want = CTy::Slice(Box::new(elem.clone()));
+                let (s, st) = self.expr_expect(&args[0], Some(want.clone()));
+                let s = self.coerce(&st, &want, s);
+                (format!("{rname}_from_slice({s})"), ret)
+            }
+            other => {
+                self.err(
+                    "LX0250",
+                    format!("`RawBuf` 没有关联函数 `{other}`（可用：with_capacity/zeroed/filled/from_slice）"),
+                    span,
+                );
+                for a in args {
+                    let _ = self.expr(a);
+                }
+                ("0".into(), None)
+            }
+        }
+    }
+
+    fn call_field_rawbuf(
+        &mut self,
+        recv: CTy,
+        name: String,
+        args: &[Expr],
+        span: Span,
+        b: String,
+        by_ref: bool,
+    ) -> Option<(String, Option<CTy>)> {
+        let CTy::RawBuf(elem) = &recv else {
+            return None;
+        };
+        let elem = (**elem).clone();
+        let rname = self.ensure_rawbuf(&elem);
+        let recv_arg = if by_ref { b.clone() } else { format!("&{b}") };
+        let src = if by_ref { format!("*({b})") } else { b.clone() };
+        match name.as_str() {
+            "len" => Some((
+                format!("__extension__ ({{ {rname} _t = {src}; {rname}_len(&_t); }})"),
+                Some(CTy::I64),
+            )),
+            "is_empty" => Some((
+                format!("__extension__ ({{ {rname} _t = {src}; {rname}_len(&_t) == 0; }})"),
+                Some(CTy::Bool),
+            )),
+            "capacity" => Some((
+                format!("__extension__ ({{ {rname} _t = {src}; _t.cap; }})"),
+                Some(CTy::I64),
+            )),
+            "clear" => Some((
+                if by_ref {
+                    format!("(({b})->len = 0, (void)0)")
+                } else {
+                    format!("(({b}).len = 0, (void)0)")
+                },
+                Some(CTy::Unit),
+            )),
+            "free" => Some((format!("{rname}_free({recv_arg})"), Some(CTy::Unit))),
+            "reserve" => {
+                let Some(a) = args.first() else {
+                    self.err("LX0251", "`reserve` 需要 1 个参数", span);
+                    return Some(("0".into(), Some(CTy::Unit)));
+                };
+                let (n, nt) = self.expr_expect(a, Some(CTy::I64));
+                let n = self.coerce(&nt, &CTy::I64, n);
+                Some((
+                    format!("{rname}_reserve({recv_arg}, (int64_t)({n}))"),
+                    Some(CTy::Unit),
+                ))
+            }
+            "push" | "fill" => {
+                let Some(a) = args.first() else {
+                    self.err("LX0251", "`push`/`fill` 需要 1 个参数", span);
+                    return Some(("0".into(), Some(CTy::Unit)));
+                };
+                let (x, xt) = self.expr_expect(a, Some(elem.clone()));
+                let x = self.coerce(&xt, &elem, x);
+                Some((
+                    format!("{rname}_{}({recv_arg}, {x})", name.as_str()),
+                    Some(CTy::Unit),
+                ))
+            }
+            "pop" => {
+                if !args.is_empty() {
+                    self.err("LX0251", "`pop` 不接受参数", span);
+                }
+                let opt = self.instantiate_enum("Option", &[elem.clone()]);
+                Some((format!("{rname}_pop({recv_arg})"), opt.map(CTy::Named)))
+            }
+            "resize" => {
+                if args.len() != 2 {
+                    self.err("LX0251", "`resize` 需要 2 个参数", span);
+                    for a in args {
+                        let _ = self.expr(a);
+                    }
+                    return Some(("0".into(), Some(CTy::Unit)));
+                }
+                let (n, nt) = self.expr_expect(&args[0], Some(CTy::I64));
+                let n = self.coerce(&nt, &CTy::I64, n);
+                let (v, vt) = self.expr_expect(&args[1], Some(elem.clone()));
+                let v = self.coerce(&vt, &elem, v);
+                Some((
+                    format!("{rname}_resize({recv_arg}, (int64_t)({n}), {v})"),
+                    Some(CTy::Unit),
+                ))
+            }
+            "copy_from_slice" => {
+                let Some(a) = args.first() else {
+                    self.err("LX0251", "`copy_from_slice` 需要 1 个切片参数", span);
+                    return Some(("0".into(), Some(CTy::Unit)));
+                };
+                let want = CTy::Slice(Box::new(elem.clone()));
+                let (s, st) = self.expr_expect(a, Some(want.clone()));
+                let s = self.coerce(&st, &want, s);
+                Some((
+                    format!("{rname}_copy_from_slice({recv_arg}, {s})"),
+                    Some(CTy::Unit),
+                ))
+            }
+            "copy_within" => {
+                if args.len() != 3 {
+                    self.err("LX0251", "`copy_within` 需要 3 个参数", span);
+                    for a in args {
+                        let _ = self.expr(a);
+                    }
+                    return Some(("0".into(), Some(CTy::Unit)));
+                }
+                let mut vals = Vec::new();
+                for a in args {
+                    let (x, xt) = self.expr_expect(a, Some(CTy::I64));
+                    vals.push(self.coerce(&xt, &CTy::I64, x));
+                }
+                Some((
+                    format!(
+                        "{rname}_copy_within({recv_arg}, (int64_t)({}), (int64_t)({}), (int64_t)({}))",
+                        vals[0], vals[1], vals[2]
+                    ),
+                    Some(CTy::Unit),
+                ))
+            }
+            "as_slice" | "as_mut_slice" => {
+                if !args.is_empty() {
+                    self.err("LX0251", "`as_slice`/`as_mut_slice` 不接受参数", span);
+                }
+                let sname = self.ensure_slice(&elem);
+                Some((
+                    format!(
+                        "__extension__ ({{ {rname} _t = {src}; ({sname}){{ .data = _t.data, .len = _t.len }}; }})"
+                    ),
+                    Some(CTy::Slice(Box::new(elem))),
+                ))
+            }
+            "to_vec" => {
+                if !args.is_empty() {
+                    self.err("LX0251", "`to_vec` 不接受参数", span);
+                }
+                Some((
+                    format!("__extension__ ({{ {rname} _t = {src}; {rname}_to_vec(&_t); }})"),
+                    Some(CTy::Vec(Box::new(elem))),
+                ))
+            }
+            _ => None,
+        }
     }
 
     fn call_field_vec(
@@ -30846,6 +31758,17 @@ static void __N___clear(__N__ *m) {
                     cargs.push(format!("({} *){tmp}.data", elem.c()));
                     cargs.push(format!("{tmp}.len"));
                 }
+                ExternKind::BorrowRawBuf => {
+                    let CTy::RawBuf(elem) = &want else {
+                        unreachable!("BorrowRawBuf 只用于 RawBuf<T> 形参");
+                    };
+                    let tmp = format!("_ffi_rb{i}");
+                    decls.push(format!("{} {tmp} = {x};", want.c()));
+                    // RawBuf 数据在 malloc 堆、地址稳定且非 GC 对象：不需要 lx_gc_keep。
+                    // 空缓冲 data 为 NULL、len 为 0，C 侧按空视图处理。
+                    cargs.push(format!("({} *){tmp}.data", elem.c()));
+                    cargs.push(format!("{tmp}.len"));
+                }
                 ExternKind::BorrowSlice(_) => {
                     let CTy::Slice(elem) = &want else {
                         unreachable!("BorrowSlice 只用于 &[T]/&mut [T] 形参");
@@ -31466,6 +32389,14 @@ fn extern_c_decl(ext: &ExternSig) -> String {
             }
             ExternKind::BorrowVec => {
                 if let CTy::Vec(elem) = t {
+                    ps.push(format!("{} *a{i}", elem.c()));
+                    ps.push(format!("int64_t a{i}_len"));
+                } else {
+                    ps.push(format!("{} a{i}", t.c()));
+                }
+            }
+            ExternKind::BorrowRawBuf => {
+                if let CTy::RawBuf(elem) = t {
                     ps.push(format!("{} *a{i}", elem.c()));
                     ps.push(format!("int64_t a{i}_len"));
                 } else {
@@ -37192,15 +38123,23 @@ fn main() {{}}"
 
 /// 收集类型 AST 里 `&dyn Trait` / `&mut dyn Trait` 的 trait 名（typedef 依赖排序用）。
 fn collect_dyn_refs_type(t: &Type, out: &mut Vec<String>) {
+    fn collect_dyn_parts(parts: &[crate::ast::DynTrait], out: &mut Vec<String>) {
+        for part in parts {
+            if let Some(n) = part.path.last() {
+                out.push(n.clone());
+            }
+            for a in &part.args {
+                collect_dyn_refs_type(a, out);
+            }
+            for (_, b) in &part.bindings {
+                collect_dyn_refs_type(b, out);
+            }
+        }
+    }
     match t {
         Type::Ref { inner, .. } => {
-            if let Type::Dyn(path, args, _) = inner.as_ref() {
-                if let Some(n) = path.last() {
-                    out.push(n.clone());
-                }
-                for a in args {
-                    collect_dyn_refs_type(a, out);
-                }
+            if let Type::Dyn(parts) = inner.as_ref() {
+                collect_dyn_parts(parts, out);
             } else {
                 collect_dyn_refs_type(inner, out);
             }
@@ -37225,14 +38164,7 @@ fn collect_dyn_refs_type(t: &Type, out: &mut Vec<String>) {
                 collect_dyn_refs_type(r, out);
             }
         }
-        Type::Dyn(_, args, bindings) => {
-            for a in args {
-                collect_dyn_refs_type(a, out);
-            }
-            for (_, b) in bindings {
-                collect_dyn_refs_type(b, out);
-            }
-        }
+        Type::Dyn(parts) => collect_dyn_parts(parts, out),
         Type::Never => {}
     }
 }

@@ -595,6 +595,13 @@ pub enum ExprKind {
     Byte(u8),
     Bool(bool),
     Path(Path),
+    /// 表达式位置的泛型路径：`RawBuf<f32>::zeroed(...)`。
+    /// `path` 是方法段全路径（`["RawBuf", "zeroed"]`），`args` 是写在
+    /// 类型段上的泛型实参（`[f32]`）。只允许出现在调用被调者位置。
+    GenericPath {
+        path: Path,
+        args: Vec<Type>,
+    },
     SelfExpr,
     Unary {
         op: UnOp,
@@ -887,9 +894,17 @@ pub enum Type {
         params: Vec<Type>,
         ret: Option<Box<Type>>,
     },
-    /// `dyn Trait<Args...>` / `dyn Trait<Assoc = Ty, ...>`
-    Dyn(Path, Vec<Type>, Vec<(String, Type)>),
+    /// `dyn Trait<Args...>` / `dyn Trait<Assoc = Ty, ...>` / `dyn A + B`
+    Dyn(Vec<DynTrait>),
     Never,
+}
+
+/// `dyn` 类型里的一个成员：路径 + 泛型实参 + 关联类型绑定。
+#[derive(Debug, Clone)]
+pub struct DynTrait {
+    pub path: Path,
+    pub args: Vec<Type>,
+    pub bindings: Vec<(String, Type)>,
 }
 
 impl TraitRef {
@@ -975,18 +990,24 @@ impl Type {
                 }
                 s
             }
-            Type::Dyn(p, args, bindings) => {
-                let mut out = format!("dyn {}", p.join("::"));
-                if !args.is_empty() || !bindings.is_empty() {
-                    let mut parts: Vec<String> = args.iter().map(|a| a.render()).collect();
-                    parts.extend(
-                        bindings
-                            .iter()
-                            .map(|(n, t)| format!("{n} = {}", t.render())),
-                    );
-                    out.push('<');
-                    out.push_str(&parts.join(", "));
-                    out.push('>');
+            Type::Dyn(parts) => {
+                let mut out = String::from("dyn ");
+                for (i, part) in parts.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(" + ");
+                    }
+                    out.push_str(&part.path.join("::"));
+                    if !part.args.is_empty() || !part.bindings.is_empty() {
+                        let mut ps: Vec<String> = part.args.iter().map(|a| a.render()).collect();
+                        ps.extend(
+                            part.bindings
+                                .iter()
+                                .map(|(n, t)| format!("{n} = {}", t.render())),
+                        );
+                        out.push('<');
+                        out.push_str(&ps.join(", "));
+                        out.push('>');
+                    }
                 }
                 out
             }
@@ -1302,6 +1323,17 @@ fn dump_expr(d: &mut Dumper, depth: usize, e: &Expr) {
         ExprKind::Byte(b) => d.line(depth, format!("Byte {b}")),
         ExprKind::Bool(b) => d.line(depth, format!("Bool {b}")),
         ExprKind::Path(p) => d.line(depth, format!("Path {}", p.join("::"))),
+        ExprKind::GenericPath { path, args } => d.line(
+            depth,
+            format!(
+                "GenericPath {}<{}>",
+                path.join("::"),
+                args.iter()
+                    .map(|a| a.render())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        ),
         ExprKind::SelfExpr => d.line(depth, "Self"),
         ExprKind::Unary { op, expr } => {
             d.line(depth, format!("Unary {}", op.text()));
