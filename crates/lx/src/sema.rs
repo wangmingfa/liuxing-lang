@@ -4570,10 +4570,21 @@ impl Checker {
                     );
                 }
             }
+            // FFI 剩余边界（已拍板不放开）：切片是无法管理生命周期的借用视图，不把 C 缓冲
+            // 伪装成 lx 切片；C 返回数组一律走阶段 10 的 `Vec<T>` 视图 + 深拷贝。
+            Ty::Ref { inner, .. } if matches!(inner.as_ref(), Ty::Slice(_)) => self.err_at(
+                "LX0321",
+                format!(
+                    "extern fn `{}` 不能返回切片 `{}`：切片是无法管理生命周期的借用视图，不能把 C 缓冲伪装成 lx 切片；C 返回数组请改用 `Vec<T>`（按值视图 + 深拷贝），或返回 `Ptr<T>` + 长度访问器",
+                    f.name,
+                    ret.render()
+                ),
+                f.span,
+            ),
             Ty::Ref { .. } => self.err_at(
                 "LX0321",
                 format!(
-                    "extern fn `{}` 不能返回 `{}`：字符串返回值只支持 `str`（C 侧 `const char*`，NUL 终止），不能返回引用或切片",
+                    "extern fn `{}` 不能返回引用 `{}`：字符串返回请用 `str`（C 侧 `const char*`，NUL 终止，立即拷贝进托管堆），其它借用请用 `Ptr<T>` 不透明句柄",
                     f.name,
                     ret.render()
                 ),

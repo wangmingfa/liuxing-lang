@@ -512,6 +512,8 @@ env.sh                非交互 shell 的工具链路径
 
 44. **增量编译（codegen 产物缓存）**：`lx build`/`lx run` 的 codegen 产物（`generate_located` 的 C 代码）按源内容 + deps + DSL 配置 + 二进制指纹 + 构建 flag 缓存到 `target/lx-codegen-cache/v1/`（可用 `LX_CODEGEN_CACHE_DIR` 覆盖、`LX_NO_CODEGEN_CACHE=1` 关闭、`LX_CODEGEN_CACHE_STATS=1` 看命中统计）。命中时跳过 DSL scopes + lex + parse + sema + codegen，直接用缓存的 C 代码走 cc+link；miss 时走完整管线并 store。key 用 `RecordingResolver` 记录模块展开读到的所有文件（依赖内容进 key），DSL 配置用 `dsl_config_key` 进 key，`split` 模式不走缓存（`build_split` 调 `generate_split` 是不同 codegen 路径）。实测：首跑 miss（写缓存 ~1MB C 源码），二跑三跑 hit；缓存 C 源码与新鲜生成逐字节一致。运行库 `.o` 早已按内容缓存（`LX_RT_CACHE_DIR`），本条目补的是用户代码的 codegen 层——两层合起来，未改源时 `lx build` 只跑 cc（用户代码 .o）+ link。
 
+45. **FFI 剩余边界拍板（`Map`/`Set` 映射、切片返回收口为设计边界）**：这两项从《FFI 剩余边界-v1》§1「能力缺口」移入 §3「已拍板不放开」，不再是待排期缺口——**根因不是白名单遗漏**：`Map`/`Set` 的 C 侧没有可承诺的哈希表布局，lx 的 `lx_map_<k>_<v>` 是托管句柄（开放寻址 + 插入序账本 + 用户 `Hash`/`Eq` 回调），直接暴露等于锁死 GC 生命周期与内部实现，违背方案 C；统一绕行为「C 侧摊成键值数组 → lx 自行建表」。**C 返回切片**的 `lx_slice_T = { void *data; int64_t len; }` 不含 owner，指向 C 缓冲随时可悬垂且 lx 无生命周期标注能约束，深拷贝路线与阶段 10 的 `extern fn -> Vec<T>` 完全重复、零拷贝违背方案 C；统一绕行为「返回 `Vec<T>`（视图 + 深拷贝）或 `Ptr<T>` + 长度」。诊断同步：`sema.rs` 返回分支把切片 `&[T]`/`&mut [T]` 的 `LX0321` 从与 `&str` 混用的旧文案里拆出，分别给出各自绕行提示。教程 23.1/23.7、阶段 9/10/17 设计稿、FFI 总稿与 DESIGN 进展同步；无语义行为变更（三项仍报 `LX0321`），纯口径收口。
+
 ## 语法要点（与实现一致）
 
 - 语句以换行分隔，`;` 可选；块值 = 最后一条不带 `;` 的表达式语句，因此函数末尾的 `counter()` 需要写 `counter();` 才是 `()`。

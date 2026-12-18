@@ -15,6 +15,7 @@
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
 | DSL `lx.dsl.toml` `base = "str"` 多根/结构解析补全（`roots = "fragment"` + `sep` 顶层切分、`${}`/转义感知、空段跳过与空片段 `LX0365`、配置校验 `LX0366`、LSP 键名/文案、文档与回归） | wangmingfa | feat/dsl-str-roots | 12-18 | `crates/lx/src/dslcfg.rs`、`crates/lx/src/dsl.rs`、`crates/lx/src/lsp.rs`、`crates/lx/tests/dsl_config.rs`、`tests/core/dsl_config/`、`examples/dsl/dsl_config/`、`docs/tutorial/05.strings.md`、`docs/tutorial/21.appendix.md`、`docs/design/流星语言DSL设计-v1.md`、`PROGRESS.md` |
+| FFI 剩余边界收口：`Map`/`Set` 直接映射与 C 返回切片从《FFI 剩余边界-v1》§1 缺口移入 §3「已拍板不放开」（根因：C 无标准哈希表布局 / 借用视图生命周期不可表达；绕行：键值数组自行建表、`Vec<T>` 视图深拷贝或 `Ptr<T>` + 长度）；`sema.rs` 切片 `LX0321` 文案与 `&str` 拆开；教程 23.1/23.7、阶段 9/10/17 设计稿、FFI 总稿、DESIGN、PROGRESS 同步 | wangmingfa | docs/ffi-remaining-boundary | 12-18 | `crates/lx/src/sema.rs`、`docs/design/流星语言FFI剩余边界-v1.md`、`docs/tutorial/23.ffi.md`、`docs/design/流星语言FFI阶段9/10/17设计-v1.md`、`docs/design/流星语言FFI设计-v1.md`、`docs/design/DESIGN.md`、`PROGRESS.md` |
 
 
 
