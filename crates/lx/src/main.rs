@@ -1418,8 +1418,23 @@ impl Drop for TempRunExe {
 /// 任何正常编译+运行的耗时，不会误伤正在跑的程序。全程只用标准库，静默失败。
 fn sweep_stale_temp_exes() {
     const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+    // TMPDIR 常年攒着历次构建留下的临时文件（实测 11 万条目、1.8 万候选要 stat），
+    // 全扫是每次 `run` 的固定税——脏 TMPDIR 下实测多花 ~2s 系统时间。清扫本身是
+    // 锦上添花（陈旧临时 exe），按小时限频：marker 文件的 mtime 记上次清扫，
+    // 1 小时内不重扫；marker 读写失败一律照扫（清理语义优先，别因限频机制丢清理）。
+    const SWEEP_INTERVAL: Duration = Duration::from_secs(60 * 60);
     let now = SystemTime::now();
     let dir = std::env::temp_dir();
+    let marker = dir.join("lx-sweep-marker");
+    if let Ok(meta) = std::fs::metadata(&marker) {
+        if let Ok(modified) = meta.modified() {
+            if let Ok(age) = now.duration_since(modified) {
+                if age < SWEEP_INTERVAL {
+                    return;
+                }
+            }
+        }
+    }
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return;
     };
@@ -1448,6 +1463,7 @@ fn sweep_stale_temp_exes() {
             }
         }
     }
+    let _ = std::fs::write(&marker, b"");
 }
 
 /// C14：模块独立编译单元。`lx_rt` + `lx_prog.h` + 每个模块一个 `.c`，

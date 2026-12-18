@@ -508,6 +508,8 @@ env.sh                非交互 shell 的工具链路径
 
 40. **async 状态机 poll / 任务体接入函数级单帧（§9.7 补口）**：`gen_async_poll_key`（async fn 与 async 方法共用）与 `gen_spawn_taskified`（任务体）在生成 body 前建 `FnFrame`（`single=true`），体内循环/分支块经 `gen_stmt_block` → `gen_block_impl_ctx` 自动接入 `_lx_st` 分派（块入口赋号、块尾回退、`goto _lx_clean_{fid}` 与清理标签照旧；挂起点只在顶层语句——E0408 挡死块内 await，挂起出口 `_lx_st` 恒 0）；`_lx_usm` 的 else 分支按 cases 发 `switch (_lx_st)` 分派表（`errdefer` 标志同 §9.4 提到函数作用域），cases 空（体内无块需帧）整段不发、C 与旧形态逐字一致；占位符装配同 `fn_frame_finish`（`strip_st_placeholders` 删冗余 `_lx_st` 复位、`POP_FN_TOKEN` 换 `lx_unwind_top = _lx_usm.prev;`）。**坑**：`fn_frame_begin` 返回的是换下来的外层帧（cases 恒空），块生成期推进的是新帧——装配必须取 `self.fn_frame.cases` 而误读旧帧，会让「块发了 `_lx_st` 语句却没声明」直接编译报错（undeclared identifier）。收益：`main_poll` 2 → 1 个 `lx_setjmp`，poll 与同步函数形态统一。回归：`tls_single_frame.rs` 新增 `poll_functions_are_single_frame`（每个 poll ≤ 1 setjmp、状态机 poll 恰好入口 `_lx_usm` + `switch (e->_state)`、无块级 `lx_frame_enter`）；`unwind_single_frame.lx` 三档 `-O` 逐字节一致；async/net 套件全绿；TLS 设计稿 §9.7 落地记录。
 
+41. **`lx run` 慢的根因与修复（清扫限频）**：`run_cmd` 每次调用先 `sweep_stale_temp_exes()`——全扫 `TMPDIR`（实测 11.5 万条目，1.8 万 `lx-<stem>-<pid>` 候选各一次 `metadata` stat，脏 TMPDIR 下 run 多花 ~2.7s 系统时间；干净 TMPDIR 0.5s vs 脏 3.4s，禁用清扫归因实验坐实）。修复：marker 文件 `$TMPDIR/lx-sweep-marker` 的 mtime 记上次清扫，**1 小时内不重扫**（清扫的是 >24h 陈旧临时 exe，按小时限频足够）；marker 读写失败一律照扫。实测首扫 4.2s（写 marker）、之后 0.53s。教训：锦上添花的清理逻辑别放每次调用的必经路径上。
+
 ## 语法要点（与实现一致）
 
 - 语句以换行分隔，`;` 可选；块值 = 最后一条不带 `;` 的表达式语句，因此函数末尾的 `counter()` 需要写 `counter();` 才是 `()`。
