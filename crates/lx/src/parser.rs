@@ -1557,6 +1557,8 @@ impl Parser<'_, '_> {
                 continue;
             }
             let mspan = self.span();
+            let m_is_async = self.eat(&Tok::Async);
+            let m_is_blocking = self.eat(&Tok::Blocking);
             self.expect(Tok::Fn, "`fn`")?;
             let mname = self.ident("方法名")?;
             let mgenerics = self.generics()?;
@@ -1578,6 +1580,8 @@ impl Parser<'_, '_> {
                 span: mspan.merge(self.prev_span()),
                 name: mname,
                 generics: mgenerics,
+                is_async: m_is_async,
+                is_blocking: m_is_blocking,
                 params,
                 ret,
                 body,

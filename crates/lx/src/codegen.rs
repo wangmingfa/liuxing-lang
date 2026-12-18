@@ -632,6 +632,10 @@ pub struct Codegen {
     suspending_methods: std::collections::HashSet<String>,
     /// 异步方法声明表：poll 键 -> (impl 键, 方法 AST)，按需生成 poll 用
     async_method_decls: HashMap<String, (String, FnDecl)>,
+    /// trait 默认 async 方法体单态化时的 trait 泛型实参替换表（按 stem 索引）
+    async_method_subst: HashMap<String, HashMap<String, CTy>>,
+    /// trait 默认 async 方法体单态化时的关联类型绑定（按 stem 索引）
+    async_method_assoc: HashMap<String, HashMap<String, CTy>>,
     /// 正在生成 poll 的异步方法（防递归）
     poll_gen_stack: HashSet<String>,
     /// M7：状态机生成上下文（Some = 当前函数按 poll 状态机编译，let 提升
@@ -1432,6 +1436,8 @@ fn generate_inner(
         suspending_fns: std::collections::HashSet::new(),
         suspending_methods: std::collections::HashSet::new(),
         async_method_decls: HashMap::new(),
+        async_method_subst: HashMap::new(),
+        async_method_assoc: HashMap::new(),
         poll_gen_stack: HashSet::new(),
         sm: None,
         poll_cache: BTreeMap::new(),
@@ -2720,8 +2726,8 @@ impl Codegen {
                 let decl = FnDecl {
                     span: Span::default(),
                     is_pub: t.is_pub,
-                    is_async: false,
-                    is_blocking: false,
+                    is_async: m.is_async,
+                    is_blocking: m.is_blocking,
                     attrs: Vec::new(),
                     name: m.name.clone(),
                     generics: m.generics.clone(),
@@ -3227,17 +3233,31 @@ impl Codegen {
                                     self_kind,
                                     params,
                                     ret,
-                                    is_async: false,
+                                    is_async: ddecl.is_async,
                                 },
                             );
-                            self.fallback_methods.push((
-                                key.clone(),
-                                sym.clone(),
-                                self_cty.clone(),
-                                ddecl.clone(),
-                                assoc_map.clone(),
-                                impl_trait_subst.clone(),
-                            ));
+                            if ddecl.is_async {
+                                let stem = format!("{sym}_{dname}");
+                                self.async_method_decls
+                                    .entry(stem.clone())
+                                    .or_insert((key.clone(), ddecl.clone()));
+                                if !impl_trait_subst.is_empty() {
+                                    self.async_method_subst
+                                        .insert(stem.clone(), impl_trait_subst.clone());
+                                }
+                                if !assoc_map.is_empty() {
+                                    self.async_method_assoc.insert(stem, assoc_map.clone());
+                                }
+                            } else {
+                                self.fallback_methods.push((
+                                    key.clone(),
+                                    sym.clone(),
+                                    self_cty.clone(),
+                                    ddecl.clone(),
+                                    assoc_map.clone(),
+                                    impl_trait_subst.clone(),
+                                ));
+                            }
                         }
                     }
                 }
@@ -11217,7 +11237,21 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             );
             return;
         }
+        // trait 默认 async 方法体可能引用 trait 泛型参数 / 关联类型：
+        // 生成 poll 期间临时挂上该方法的替换表与绑定，结束后恢复。
+        let saved_subst = self.subst.clone();
+        let saved_assoc = self.assoc_cty.clone();
+        if let Some(extra) = self.async_method_subst.get(stem).cloned() {
+            for (k, v) in extra {
+                self.subst.insert(k, v);
+            }
+        }
+        if let Some(assoc) = self.async_method_assoc.get(stem).cloned() {
+            self.assoc_cty = assoc;
+        }
         let src = self.gen_async_poll_method(&m, stem, &key);
+        self.subst = saved_subst;
+        self.assoc_cty = saved_assoc;
         self.poll_gen_stack.remove(stem);
         let p_slots = self.poll_slots.get(stem).copied().unwrap_or(0);
         self.poll_cache.insert(stem.to_string(), (src, p_slots));

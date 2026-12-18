@@ -238,6 +238,8 @@ pub struct FnSig {
     pub name: String,
     /// 方法自身的类型参数（`fn m<U: Bound>(&self, x: U): U`）。
     pub generics: Vec<GenericParam>,
+    pub is_async: bool,
+    pub is_blocking: bool,
     pub params: Vec<Param>,
     pub ret: Option<Type>,
     /// trait 方法的默认实现体：`fn m(&self): T { … }` 有体，纯签名 `fn m(&self): T;` 为 `None`。

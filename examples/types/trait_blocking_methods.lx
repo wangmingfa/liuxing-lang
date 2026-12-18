@@ -1,0 +1,23 @@
+// trait 方法的 blocking 支持：`blocking fn` 声明/impl/默认体与分派
+//
+// 运行：lx run examples/types/trait_blocking_methods.lx
+// 预期输出：
+// 12
+// 30
+
+trait Worker {
+    blocking fn work(&self, x: i64): i64
+    blocking fn twice(&self, x: i64): i64 { self.work(x) + self.work(x) }
+}
+
+struct W { k: i64 }
+
+impl Worker for W {
+    blocking fn work(&self, x: i64): i64 { x * self.k }
+}
+
+fn main() {
+    let w = W { k: 3 }
+    println(w.work(4))
+    println(w.twice(5))
+}

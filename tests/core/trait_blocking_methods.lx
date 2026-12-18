@@ -1,0 +1,26 @@
+// trait 方法的 blocking 支持回归：
+// - `blocking fn` trait 声明 / impl / 默认体回落
+// - 泛型约束分派调用 blocking 方法
+// - trait object（blocking 方法仍满足对象安全）调用 blocking 方法
+
+trait Worker {
+    blocking fn work(&self, x: i64): i64
+    blocking fn twice(&self, x: i64): i64 { self.work(x) + self.work(x) }
+}
+
+struct W { k: i64 }
+
+impl Worker for W {
+    blocking fn work(&self, x: i64): i64 { x * self.k }
+}
+
+fn use_w<X: Worker>(w: &X, x: i64): i64 { w.work(x) }
+fn dyn_work(w: &dyn Worker, x: i64): i64 { w.work(x) }
+
+fn main() {
+    let w = W { k: 3 }
+    println(w.work(4))
+    println(w.twice(5))
+    println(use_w(&w, 6))
+    println(dyn_work(&w, 7))
+}

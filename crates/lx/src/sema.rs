@@ -2403,6 +2403,23 @@ impl Checker {
                 let _ = self.resolve_bounds(&t.generics, t.span);
                 let tgnames = generic_names(&t.generics);
                 for m in &t.methods {
+                    if m.is_async && m.is_blocking {
+                        self.err_at(
+                            "LX0302",
+                            format!(
+                                "`async fn {}` 不能同时标 `blocking`（§17.5：两者互斥）",
+                                m.name
+                            ),
+                            m.span,
+                        );
+                    }
+                    if m.is_async && !m.generics.is_empty() {
+                        self.err_at(
+                            "LX0301",
+                            format!("泛型 `async fn {}` 暂未实现（§16 v0）", m.name),
+                            m.span,
+                        );
+                    }
                     for g in &m.generics {
                         if tgnames.contains(&g.name) {
                             self.err_at(
@@ -2825,9 +2842,7 @@ impl Checker {
                     }
                     for m in &b.methods {
                         if m.is_async {
-                            let unsupported = if b.trait_path.is_some() {
-                                Some("trait impl 中的 async 方法")
-                            } else if !m.generics.is_empty() || !tgens.is_empty() {
+                            let unsupported = if !m.generics.is_empty() || !tgens.is_empty() {
                                 Some("泛型 impl / 泛型 async 方法")
                             } else if !matches!(target, Ty::Named { .. }) {
                                 Some("内建类型上的 async 方法")
@@ -2838,7 +2853,7 @@ impl Checker {
                                 self.err_at(
                                     "LX0301",
                                     format!(
-                                        "`async fn {}` 暂不支持{what}（§16 v0 仅支持非泛型用户类型固有 impl）",
+                                        "`async fn {}` 暂不支持{what}（§16 v0 仅支持非泛型用户类型 impl）",
                                         m.name
                                     ),
                                     m.span,
@@ -3000,8 +3015,8 @@ impl Checker {
                                         param_defaults,
                                         ret: dret,
                                         span: b.target_span(),
-                                        is_blocking: false,
-                                        is_async: false,
+                                        is_blocking: dsig.is_blocking,
+                                        is_async: dsig.is_async,
                                         from_core: false,
                                     },
                                 );
@@ -13710,6 +13725,18 @@ impl Checker {
             }
             return Ty::Error;
         }
+        if sig.is_async {
+            self.err(
+                "LX0264",
+                format!(
+                    "trait `{decl_tr}` 的方法 `{name}` 不满足对象安全：异步方法不能用于 trait object"
+                ),
+            );
+            for a in args {
+                let _ = self.expr(a, None);
+            }
+            return Ty::Error;
+        }
         let self_kind = sig.params.iter().find_map(|p| p.self_kind);
         if !matches!(self_kind, Some(SelfKind::Ref) | Some(SelfKind::RefMut)) {
             self.err(
@@ -13768,8 +13795,8 @@ impl Checker {
             param_defaults,
             ret,
             span: sig.span,
-            is_blocking: false,
-            is_async: false,
+            is_blocking: sig.is_blocking,
+            is_async: sig.is_async,
             from_core: false,
         };
         let key = format!("__dyn__{tr}");
@@ -15146,8 +15173,8 @@ impl Checker {
             param_defaults,
             ret,
             span: sig.span,
-            is_blocking: false,
-            is_async: false,
+            is_blocking: sig.is_blocking,
+            is_async: sig.is_async,
             from_core: false,
         };
         let key = format!("__bound__{param}__{decl_tr}__{name}");
@@ -15682,6 +15709,16 @@ impl Checker {
                     );
                     ok = false;
                 }
+                if sig.is_async {
+                    self.err_at(
+                        "LX0264",
+                        format!(
+                            "trait `{tr}` 的方法 `{mname}` 不满足对象安全：异步方法不能用于 trait object"
+                        ),
+                        sig.span,
+                    );
+                    ok = false;
+                }
                 let recv = sig.params.iter().find_map(|p| p.self_kind);
                 if !matches!(recv, Some(SelfKind::Ref) | Some(SelfKind::RefMut)) {
                     self.err_at(
@@ -15794,6 +15831,13 @@ impl Checker {
             .unwrap_or_default();
         let mut provided: HashSet<String> = HashSet::new();
         for (mname, tsig) in &sigs {
+            if tsig.is_async && !tgens.is_empty() && !b.methods.iter().any(|m| m.name == *mname) {
+                self.err_at(
+                    "LX0301",
+                    format!("泛型 impl 上的 async trait 方法 `{mname}` 暂不支持（§16 v0）"),
+                    tsig.span,
+                );
+            }
             for g in &tsig.generics {
                 if tgens.contains(&g.name) {
                     self.err_at(
@@ -15849,10 +15893,33 @@ impl Checker {
                 m.span,
             );
         };
-        if m.is_async || m.is_blocking {
+        if m.is_async != tsig.is_async {
             mismatch(
                 self,
-                "trait 方法声明不支持 `async` / `blocking` 标记".to_string(),
+                format!(
+                    "`async` 修饰不一致（trait 要求 {}，impl 写了 {}）",
+                    if tsig.is_async { "async" } else { "非 async" },
+                    if m.is_async { "async" } else { "非 async" }
+                ),
+            );
+            return;
+        }
+        if m.is_blocking != tsig.is_blocking {
+            mismatch(
+                self,
+                format!(
+                    "`blocking` 修饰不一致（trait 要求 {}，impl 写了 {}）",
+                    if tsig.is_blocking {
+                        "blocking"
+                    } else {
+                        "非 blocking"
+                    },
+                    if m.is_blocking {
+                        "blocking"
+                    } else {
+                        "非 blocking"
+                    }
+                ),
             );
             return;
         }

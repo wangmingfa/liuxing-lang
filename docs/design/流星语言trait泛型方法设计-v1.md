@@ -13,7 +13,7 @@
 - 调用方式沿用现有泛型函数/泛型方法：从实参推断方法类型参数，没有 turbofish 语法；约束在调用点检查，不满足报 `LX0249`，无法推断报 `LX0250`。
 - 默认方法体可带方法类型参数；impl 未提供时按具体目标类型单态化生成。
 - 边界：
-  - 不支持 trait 方法的 `async` / `blocking`（沿用既有约束）；
+  - trait 方法的 `async` / `blocking` 由后续设计稿《流星语言 trait 异步方法设计 v1》（v1.04）补齐，本稿不涉及；
   - 不支持 trait object 上的泛型方法分派：trait 只要声明了泛型方法，`&dyn Trait` / `&mut dyn Trait` / 拥有式 `dyn Trait` / `Box<dyn Trait>` 均按对象安全报 `LX0264`；普通泛型约束 `T: Trait` 与具体类型静态分派仍支持；
   - 不支持方法类型参数带默认类型、显式 turbofish、高阶类型参数。
 

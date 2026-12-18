@@ -1,0 +1,118 @@
+// trait 方法的 async / blocking 支持回归：
+// - trait 声明 `async fn`、impl 提供 async 方法、默认 async 方法体（await 调用其他方法）
+// - 同一 trait 的默认 async 方法在多个具体目标上分别单态化
+// - 泛型 trait + async 方法（trait 参数 T 在默认体类型标注中替换）
+// - 关联类型 `Self::Out` 与 async 默认方法
+// - async 默认方法调用同步默认方法
+// - `blocking fn` trait 声明/impl/默认体、泛型约束分派与 trait object 调用
+
+trait Fetcher {
+    async fn fetch(&self, x: i64): i64
+    async fn twice(&self, x: i64): i64 {
+        let a = self.fetch(x).await
+        self.fetch(a).await
+    }
+}
+
+struct Inc { n: i64 }
+
+impl Fetcher for Inc {
+    async fn fetch(&self, x: i64): i64 {
+        sleep(1).await
+        x + self.n
+    }
+}
+
+struct Inc2 { n: i64 }
+
+impl Fetcher for Inc2 {
+    async fn fetch(&self, x: i64): i64 {
+        x + self.n
+    }
+}
+
+fn make_fut<C: Fetcher>(c: &C) {
+    let f = c.fetch(1)
+}
+
+async fn use_one(f: &Inc): i64 {
+    f.twice(5).await
+}
+
+trait Producer<T> {
+    async fn make(&self): T
+    async fn make_twice(&self): T {
+        let v: T = self.make().await
+        v
+    }
+}
+
+struct P { n: i64 }
+
+impl Producer<i64> for P {
+    async fn make(&self): i64 { self.n }
+}
+
+trait Loader {
+    type Out
+    async fn load(&self): Self::Out
+    async fn twice(&self): Self::Out {
+        let a: Self::Out = self.load().await
+        a
+    }
+}
+
+struct L { v: i64 }
+
+impl Loader for L {
+    type Out = i64
+    async fn load(&self): i64 { self.v }
+}
+
+trait Mixed {
+    fn base(&self): i64
+    fn tag(&self): str { "m" }
+    async fn get(&self): i64 { self.base() + 1 }
+    async fn desc(&self): str { `${self.tag()}:${self.base()}` }
+}
+
+struct M { v: i64 }
+
+impl Mixed for M {
+    fn base(&self): i64 { self.v }
+}
+
+async fn main() {
+    let f = Inc { n: 2 }
+    let a = use_one(&f).await
+    println(a)
+    let b = f.fetch(1).await
+    println(b)
+    let c = f.twice(2).await
+    println(c)
+
+    let f2 = Inc2 { n: 10 }
+    make_fut(&f2)
+    let d = f2.fetch(1).await
+    println(d)
+    let e = f2.twice(1).await
+    println(e)
+
+    let p = P { n: 7 }
+    let p1 = p.make().await
+    println(p1)
+    let p2 = p.make_twice().await
+    println(p2)
+
+    let l = L { v: 8 }
+    let l1 = l.load().await
+    println(l1)
+    let l2 = l.twice().await
+    println(l2)
+
+    let m = M { v: 4 }
+    let m1 = m.get().await
+    println(m1)
+    let m2 = m.desc().await
+    println(m2)
+}

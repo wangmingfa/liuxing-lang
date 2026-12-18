@@ -1,0 +1,28 @@
+// trait 方法的 async / blocking 支持：`async fn` 与 `blocking fn`
+//
+// 运行：lx run examples/types/trait_async_methods.lx
+// 预期输出：
+// 9
+// 6
+
+trait Fetcher {
+    async fn fetch(&self, x: i64): i64
+    async fn twice(&self, x: i64): i64 {
+        let a = self.fetch(x).await
+        self.fetch(a).await
+    }
+}
+
+struct Inc { n: i64 }
+
+impl Fetcher for Inc {
+    async fn fetch(&self, x: i64): i64 { x + self.n }
+}
+
+async fn main() {
+    let f = Inc { n: 2 }
+    let a = f.twice(5).await
+    println(a)
+    let b = f.fetch(4).await
+    println(b)
+}

@@ -541,9 +541,17 @@ fn sig_fn(f: &FnDecl) -> String {
 }
 
 fn sig_fnsig(m: &FnSig) -> String {
+    let kw = if m.is_async {
+        "async "
+    } else if m.is_blocking {
+        "blocking "
+    } else {
+        ""
+    };
     format!(
-        "fn {}({}){}",
+        "{kw}fn {}{}({}){}",
         m.name,
+        generics_text(&m.generics),
         params_text(&m.params),
         ret_text(&m.ret)
     )
