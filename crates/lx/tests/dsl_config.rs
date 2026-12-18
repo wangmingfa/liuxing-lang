@@ -1572,3 +1572,152 @@ text:tail
 ";
     assert_eq!(out, want, "配置驱动 DSL 回归用例输出不符");
 }
+
+// ---------------------------------------------------------------------------
+// `[[dsl.node]]` 的 `attrs` 逐标签属性白名单与 TOML 值子集
+// ---------------------------------------------------------------------------
+
+fn attrs_cfg() -> &'static str {
+    r#"
+[[dsl]]
+prefix = "form"
+base = "xml"
+
+[[dsl.node]]
+tag = "Form"
+render = "form_new"
+attrs = ["children"]
+
+[[dsl.node]]
+tag = "Item"
+render = "item_new"
+attrs = [
+    "kind", # 注释
+    "data-id",
+]
+
+[[dsl.node]]
+tag = "Bare"
+render = "bare_new"
+attrs = []
+"#
+}
+
+const ATTRS_PRELUDE: &str = r#"
+struct Node { tag: str, kids: Vec<Node> }
+fn form_new(children~: Vec<Node> = Vec::new()): Node { Node { tag: "form", kids: children } }
+fn item_new(kind~: str = "", data_id~: str = "", extra~: str = ""): Node {
+    Node { tag: kind + "/" + data_id + "/" + extra, kids: Vec::new() }
+}
+fn bare_new(x~: str = ""): Node { Node { tag: "bare:" + x, kids: Vec::new() } }
+"#;
+
+#[test]
+fn xml_node_attrs_whitelist_allows_listed_normalized_and_empty() {
+    let src = format!(
+        "{ATTRS_PRELUDE}fn main() {{\n    let a = form`<Form><Item kind=\"k\" data-id=\"42\"/><Bare/></Form>`\n    println(a.kids[0].tag)\n    println(a.kids[1].tag)\n}}\n"
+    );
+    assert_eq!(
+        run_ok("attrs-allow", Some(attrs_cfg()), &src),
+        "k/42/\nbare:\n"
+    );
+    // 未配置 attrs 的节点按渲染函数形参校验（白名单缺省不限制）
+    let cfg = r#"
+[[dsl]]
+prefix = "form"
+base = "xml"
+[[dsl.node]]
+tag = "Form"
+render = "form_new"
+[[dsl.node]]
+tag = "Item"
+render = "item_new"
+"#;
+    let src = format!(
+        "{ATTRS_PRELUDE}fn main() {{\n    let a = form`<Form><Item extra=\"e\"/></Form>`\n    println(a.kids[0].tag)\n}}\n"
+    );
+    assert_eq!(run_ok("attrs-none", Some(cfg), &src), "//e\n");
+}
+
+#[test]
+fn xml_node_attrs_whitelist_rejects_unlisted_even_if_param_exists() {
+    // extra 是渲染函数的形参，但不在白名单里 → 仍报 LX0365
+    let src = format!(
+        "{ATTRS_PRELUDE}fn main() {{\n    let a = form`<Form><Item extra=\"e\"/></Form>`\n}}\n"
+    );
+    let stderr = check_error("attrs-reject", Some(attrs_cfg()), &src, "LX0365");
+    assert!(
+        stderr.contains("属性 `extra` 不在标签 `<Item>` 的属性白名单里"),
+        "缺白名单文案：\n{stderr}"
+    );
+    assert!(
+        stderr.contains("允许：kind、data-id"),
+        "缺允许列表：\n{stderr}"
+    );
+    // 空数组 attrs = []：任何属性都不允许
+    let src = format!(
+        "{ATTRS_PRELUDE}fn main() {{\n    let a = form`<Form><Bare x=\"1\"/></Form>`\n}}\n"
+    );
+    let stderr = check_error("attrs-empty-reject", Some(attrs_cfg()), &src, "LX0365");
+    assert!(
+        stderr.contains("该标签不允许任何属性"),
+        "缺空白名单文案：\n{stderr}"
+    );
+    // 白名单内的属性若渲染函数没有对应形参，仍按未知属性报 LX0365
+    let cfg = r#"
+[[dsl]]
+prefix = "form"
+base = "xml"
+[[dsl.node]]
+tag = "Form"
+render = "form_new"
+[[dsl.node]]
+tag = "NoParam"
+render = "no_param"
+attrs = ["missing"]
+"#;
+    check_error(
+        "attrs-listed-unknown-param",
+        Some(cfg),
+        "struct Node { tag: str, kids: Vec<Node> }\nfn form_new(children~: Vec<Node> = Vec::new()): Node { Node { tag: \"f\", kids: children } }\nfn no_param(): Node { Node { tag: \"n\", kids: Vec::new() } }\nfn main() {\n    let a = form`<Form><NoParam missing=\"x\"/></Form>`\n}\n",
+        "LX0365",
+    );
+}
+
+#[test]
+fn config_toml_value_subset_and_attrs_errors() {
+    // 非法 attrs 配置（非数组 / 元素非字符串 / 名字非法 / 归一后重复）→ LX0366
+    for (name, attrs) in [
+        ("cfg-attrs-not-array", "attrs = \"kind\""),
+        ("cfg-attrs-non-str-elem", "attrs = [\"kind\", 1]"),
+        ("cfg-attrs-bad-name", "attrs = [\"1bad\"]"),
+        ("cfg-attrs-dup-norm", "attrs = [\"a-b\", \"a_b\"]"),
+    ] {
+        let cfg = format!(
+            "[[dsl]]\nprefix = \"form\"\nbase = \"xml\"\n[[dsl.node]]\ntag = \"A\"\nrender = \"a\"\n{attrs}\n"
+        );
+        let stderr = check_error(name, Some(&cfg), "fn main() {}", "LX0366");
+        assert!(stderr.contains("lx.dsl.toml"), "stderr:\n{stderr}");
+    }
+    // TOML 值子集：数字/布尔/内联表被识别并给出类型不符诊断（不再是笼统的值必须为字符串）
+    let cfg = "[[dsl]]\nprefix = 1\nbase = \"str\"\n";
+    let stderr = check_error("cfg-int-prefix", Some(cfg), "fn main() {}", "LX0366");
+    assert!(
+        stderr.contains("必须是字符串（实际是整数）"),
+        "stderr:\n{stderr}"
+    );
+    let cfg = "[[dsl]]\nprefix = \"f\"\nbase = \"xml\"\n[[dsl.node]]\ntag = \"A\"\nrender = { tag = \"render\" }\n";
+    let stderr = check_error("cfg-inline-table", Some(cfg), "fn main() {}", "LX0366");
+    assert!(
+        stderr.contains("必须是字符串（实际是内联表）"),
+        "stderr:\n{stderr}"
+    );
+    // 内联表/数组值必须语法完整：尾逗号只允许出现在数组里，内联表尾逗号报 LX0366
+    let cfg = "[[dsl]]\nprefix = \"f\"\nbase = { a = 1, }\n";
+    check_error(
+        "cfg-inline-trailing-comma",
+        Some(cfg),
+        "fn main() {}",
+        "LX0366",
+    );
+}

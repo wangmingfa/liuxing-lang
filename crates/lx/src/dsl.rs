@@ -2115,13 +2115,53 @@ fn expand_ui_element_full(
 ) -> (Expr, Option<Type>, String, Span) {
     let name = el.name.clone();
     let tag_span = el.span;
+    let attr_whitelist = cx
+        .cfg_nodes
+        .and_then(|nodes| nodes.iter().find(|n| n.tag == name))
+        .and_then(|n| n.attrs.clone());
     let target = resolve_element_target(cx, &name, tag_span);
     let ty = target_ret_ty(cx, &target);
-    let expr = expand_ui_target(cx, target, el, span);
+    let expr = expand_ui_target(cx, target, el, span, attr_whitelist.as_deref());
     (expr, ty, name, tag_span)
 }
 
-fn expand_ui_target(cx: &mut UiCtx, target: UiTarget, el: Element, span: Span) -> Expr {
+/// 配置节点 `attrs` 白名单校验；未配置白名单（`None`）时全部放行。
+fn check_attr_whitelist(
+    cx: &mut UiCtx,
+    attr_whitelist: Option<&[String]>,
+    tag: &str,
+    attr_name: &str,
+    span: Span,
+) -> bool {
+    let Some(allowed) = attr_whitelist else {
+        return true;
+    };
+    let key = crate::dslcfg::attr_name_key(attr_name);
+    if allowed
+        .iter()
+        .any(|a| crate::dslcfg::attr_name_key(a) == key)
+    {
+        return true;
+    }
+    let listed = if allowed.is_empty() {
+        "该标签不允许任何属性".to_string()
+    } else {
+        format!("允许：{}", allowed.join("、"))
+    };
+    cx.err(
+        span,
+        format!("属性 `{attr_name}` 不在标签 `<{tag}>` 的属性白名单里（{listed}）"),
+    );
+    false
+}
+
+fn expand_ui_target(
+    cx: &mut UiCtx,
+    target: UiTarget,
+    el: Element,
+    span: Span,
+    attr_whitelist: Option<&[String]>,
+) -> Expr {
     let Element {
         name: tag_name,
         span: tag_span,
@@ -2153,6 +2193,9 @@ fn expand_ui_target(cx: &mut UiCtx, target: UiTarget, el: Element, span: Span) -
             let mut used = vec![false; fields.len()];
             let mut values: Vec<Option<Expr>> = vec![None; fields.len()];
             for a in attrs {
+                if !check_attr_whitelist(cx, attr_whitelist, &tag_name, &a.name, a.span) {
+                    continue;
+                }
                 let Some(idx) = match_param_idx(&fields, &a.name) else {
                     cx.err(a.span, format!("类型 `{}` 没有字段 `{}`", ty_key, a.name));
                     continue;
@@ -2218,13 +2261,29 @@ fn expand_ui_target(cx: &mut UiCtx, target: UiTarget, el: Element, span: Span) -
                 tag_span,
             )
         }
-        UiTarget::Fn { path, meta } => {
-            expand_ui_call(cx, &path, &meta, attrs, children, tag_span, &tag_name)
-        }
+        UiTarget::Fn { path, meta } => expand_ui_call(
+            cx,
+            &path,
+            &meta,
+            attrs,
+            children,
+            tag_span,
+            &tag_name,
+            attr_whitelist,
+        ),
         UiTarget::Ctor { ty_key, meta } => {
             let mut path = rel_path(cx.cur_mod, &ty_key);
             path.push("new".to_string());
-            expand_ui_call(cx, &path, &meta, attrs, children, tag_span, &tag_name)
+            expand_ui_call(
+                cx,
+                &path,
+                &meta,
+                attrs,
+                children,
+                tag_span,
+                &tag_name,
+                attr_whitelist,
+            )
         }
     }
 }
@@ -2237,6 +2296,7 @@ fn expand_ui_call(
     children: Vec<Child>,
     tag_span: Span,
     parent_tag: &str,
+    attr_whitelist: Option<&[String]>,
 ) -> Expr {
     let path = path.to_vec();
     {
@@ -2251,6 +2311,9 @@ fn expand_ui_call(
             let mut content_expr: Option<Expr> = None;
 
             for a in attrs {
+                if !check_attr_whitelist(cx, attr_whitelist, parent_tag, &a.name, a.span) {
+                    continue;
+                }
                 let Some(idx) = match_param_idx(params, &a.name) else {
                     cx.err(
                         a.span,
@@ -2654,8 +2717,12 @@ fn expand_cfg_xml(
                 prefix: &entry.prefix,
                 cfg_nodes: Some(&entry.nodes),
             };
+            let attr_whitelist = ucx
+                .cfg_nodes
+                .and_then(|nodes| nodes.iter().find(|n| n.tag == root.name))
+                .and_then(|n| n.attrs.clone());
             let target = resolve_element_target(&mut ucx, &root.name, root.span);
-            expand_ui_target(&mut ucx, target, root, span)
+            expand_ui_target(&mut ucx, target, root, span, attr_whitelist.as_deref())
         }
         Roots::Fragment => {
             let roots = match parser.parse_ui_doc() {

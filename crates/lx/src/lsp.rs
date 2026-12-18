@@ -960,6 +960,7 @@ fn config_completion_items(
             "render" => "str 基座：把拼好的字符串交给该函数（可选）",
             "text_render" => "XML 基座：文本子节点渲染函数（默认 text）",
             "tag" => "XML 基座：允许的标签名",
+            "attrs" => "XML 基座：该标签允许的属性名白名单（字符串数组，可选）",
             _ => "",
         };
         push_cfg_item(&mut out, &mut seen, prefix, k, CK_KEYWORD, detail);
@@ -4333,6 +4334,15 @@ mod tests {
         // 空文档 / 随机垃圾同样不 panic
         let rep = change_at(&mut srv, cfg_uri, 3, "[[[[\n= = =\n\"");
         assert_eq!(rep.notify.len(), 1);
+        // 扩展后的值子集与 attrs 配置错误仍稳定产出 LX0366（不 panic）
+        let rep = change_at(
+            &mut srv,
+            cfg_uri,
+            4,
+            "[[dsl]]\nprefix = \"form\"\nbase = \"xml\"\n[[dsl.node]]\ntag = \"A\"\nrender = \"a\"\nattrs = [\"1bad\", ]\n",
+        );
+        let codes = cfg_diag_codes(&rep.notify);
+        assert!(codes.contains(&"LX0366".to_string()), "codes: {codes:?}");
     }
 
     #[test]
@@ -4396,6 +4406,13 @@ mod tests {
         let labels =
             completion_labels(srv.handle(&pos_at(cfg_uri, 5, "textDocument/completion", 1, 2)));
         assert!(labels.contains(&"prefix".to_string()), "labels: {labels:?}");
+
+        // 6) `[[dsl.node]]` 节键名包含 `attrs`（属性白名单）
+        let cfg4 = "[[dsl]]\nprefix = \"form\"\nbase = \"xml\"\n[[dsl.node]]\ntag = \"A\"\nrender = \"sql_parse\"\nat\n";
+        open_at_reply(&mut srv, cfg_uri, 6, cfg4);
+        let labels =
+            completion_labels(srv.handle(&pos_at(cfg_uri, 7, "textDocument/completion", 6, 2)));
+        assert!(labels.contains(&"attrs".to_string()), "labels: {labels:?}");
     }
 
     #[test]

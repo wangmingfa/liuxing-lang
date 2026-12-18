@@ -17,14 +17,17 @@
 //! [[dsl.node]]
 //! tag = "Form"
 //! render = "Form_new"
+//! attrs = ["kind", "name"]  # 可选：逐标签允许的属性名白名单
 //! ```
 //!
 //! 本模块只做「读取 + 解析 + 校验」，不碰 AST（展开在 `dsl.rs`）。
 //! 错误码：`LX0366` 配置本身不合法（TOML 形状/字段/取值），`LX0360` 前缀重复
 //! （与内置 `xml`/`ui` 重名或配置里重复注册）。
 //!
-//! 解析器只支持 TOML 的这个子集：`#` 注释、`[[dsl]]` / `[[dsl.node]]` 数组表、
-//! `key = "value"`（双引号基本转义或单引号字面量）。不引入第三方 TOML 依赖。
+//! 解析器支持 TOML 的这个子集（不引入第三方依赖）：`#` 注释、`[[dsl]]` / `[[dsl.node]]`
+//! 数组表、`key = value`，值支持字符串（双引号基本转义或单引号字面量）、整数/浮点
+//! 数字、布尔、数组（可跨行）与内联表。字段按需校验类型：字符串键要求字符串，
+//! `attrs` 要求字符串数组。
 
 use std::collections::HashMap;
 
@@ -43,7 +46,7 @@ pub const BUILTIN_PREFIXES: &[&str] = &["xml", "ui"];
 pub const KEY_DSL: &[&str] = &["prefix", "base", "roots", "render", "text_render"];
 
 /// 配置里 `[[dsl.node]]` 允许的键（LSP 补全用）。
-pub const KEY_NODE: &[&str] = &["tag", "render"];
+pub const KEY_NODE: &[&str] = &["tag", "render", "attrs"];
 
 /// `base` 允许的取值（LSP 补全用）。
 pub const BASE_VALUES: &[&str] = &["str", "xml"];
@@ -71,11 +74,15 @@ pub enum Roots {
     Fragment,
 }
 
-/// 一个 `[[dsl.node]]`：标签名 → 渲染函数。
+/// 一个 `[[dsl.node]]`：标签名 → 渲染函数，可选属性白名单。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DslNode {
     pub tag: String,
     pub render: String,
+    /// 可选：`attrs = ["kind", "name"]`。`Some` 时该标签只允许这些属性（按 `-`/`_`
+    /// 归一后比较），未列出的属性即使渲染函数有形参也报 `LX0365`；`None` 时按
+    /// 渲染函数的形参校验。
+    pub attrs: Option<Vec<String>>,
 }
 
 /// 一个 `[[dsl]]`：前缀与它的基座配置。
@@ -326,9 +333,46 @@ impl DslConfig {
                         bad = true;
                         continue;
                     }
+                    let mut node_attrs: Option<Vec<String>> = None;
+                    if let Some(list) = &n.attrs {
+                        let mut names: Vec<String> = Vec::new();
+                        let mut attrs_ok = true;
+                        for (name, sp) in list {
+                            if let Some(why) = invalid_attr_name_reason(name) {
+                                diags.push(Diag::new(
+                                    "LX0366",
+                                    format!(
+                                        "标签 `{tag}` 的 `attrs` 里属性名 `{name}` 不合法：{why}"
+                                    ),
+                                    *sp,
+                                ));
+                                attrs_ok = false;
+                                continue;
+                            }
+                            if names
+                                .iter()
+                                .any(|x| attr_name_key(x) == attr_name_key(name))
+                            {
+                                diags.push(Diag::new(
+                                    "LX0366",
+                                    format!("标签 `{tag}` 的 `attrs` 里属性 `{name}` 重复登记"),
+                                    *sp,
+                                ));
+                                attrs_ok = false;
+                                continue;
+                            }
+                            names.push(name.clone());
+                        }
+                        if !attrs_ok {
+                            bad = true;
+                            continue;
+                        }
+                        node_attrs = Some(names);
+                    }
                     nodes.push(DslNode {
                         tag: tag.clone(),
                         render: render.clone(),
+                        attrs: node_attrs,
                     });
                 }
             }
@@ -359,6 +403,30 @@ impl DslConfig {
 
         (DslConfig { entries }, diags)
     }
+}
+
+/// 属性名归一键：XML 属性里的 `-` 与 lx 形参的 `_` 视为同一个名字。
+pub fn attr_name_key(s: &str) -> String {
+    s.replace('-', "_")
+}
+
+fn invalid_attr_name_reason(s: &str) -> Option<&'static str> {
+    if s.is_empty() {
+        return Some("属性名不能为空");
+    }
+    let norm = attr_name_key(s);
+    let mut chars = norm.chars();
+    let first = chars.next().unwrap();
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return Some("属性名必须以字母或下划线开头");
+    }
+    if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Some("属性名只能包含字母、数字、下划线和连字符");
+    }
+    if norm.contains("__") {
+        return Some("属性名不能包含连续下划线 `__`");
+    }
+    None
 }
 
 /// `prefix` 是否可用于 ``prefix`...` ``：必须是非保留的普通标识符。
@@ -604,10 +672,41 @@ struct RawNode {
     has_errors: bool,
     tag: Option<(String, Span)>,
     render: Option<(String, Span)>,
+    attrs: Option<Vec<(String, Span)>>,
 }
 
 struct RawConfig {
     entries: Vec<RawDsl>,
+}
+
+/// TOML 子集值（带源码定位）：字符串/整数/浮点/布尔/数组/内联表。
+#[derive(Debug, Clone, PartialEq)]
+struct TomlVal {
+    kind: TomlKind,
+    span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum TomlKind {
+    Str(String),
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Array(Vec<TomlVal>),
+    Table(Vec<(String, TomlVal)>),
+}
+
+impl TomlKind {
+    fn type_name(&self) -> &'static str {
+        match self {
+            TomlKind::Str(_) => "字符串",
+            TomlKind::Int(_) => "整数",
+            TomlKind::Float(_) => "浮点数字",
+            TomlKind::Bool(_) => "布尔值",
+            TomlKind::Array(_) => "数组",
+            TomlKind::Table(_) => "内联表",
+        }
+    }
 }
 
 /// 把配置文件正文切成 `[[dsl]]` / `[[dsl.node]]` 记录；语法问题报 `LX0366`。
@@ -644,8 +743,6 @@ fn scan(text: &str) -> (RawConfig, Vec<Diag>) {
             let line_start = pos;
             let line_end = line_end_at(bytes, pos);
             let line = &text[line_start..line_end];
-            let trimmed_end = line_end - line.trim_end().len();
-            let _ = trimmed_end;
             let header_raw = strip_trailing_comment(line);
             let header_raw = header_raw.trim();
             let header_span = Span::new(line_start, line_start + header_raw.len());
@@ -693,7 +790,7 @@ fn scan(text: &str) -> (RawConfig, Vec<Diag>) {
             let sp = Span::new(line_start, (line_start + 1).min(text.len()));
             diags.push(Diag::new(
                 "LX0366",
-                "配置行必须以 `键 = \"值\"` 或 `[[dsl]]` 的形式出现",
+                "配置行必须以 `键 = 值` 或 `[[dsl]]` 的形式出现",
                 sp,
             ));
             pos = skip_to_eol(bytes, pos);
@@ -717,7 +814,7 @@ fn scan(text: &str) -> (RawConfig, Vec<Diag>) {
         while pos < bytes.len() && (bytes[pos] == b' ' || bytes[pos] == b'\t') {
             pos += 1;
         }
-        let (val, val_span, consumed) = match parse_string(text, pos) {
+        let (val, consumed) = match parse_value(text, pos) {
             Ok(v) => v,
             Err((msg, sp)) => {
                 diags.push(Diag::new("LX0366", msg, sp));
@@ -735,6 +832,17 @@ fn scan(text: &str) -> (RawConfig, Vec<Diag>) {
                 format!("`{key}` 的值后面有多余内容"),
                 Span::new(pos, rest_end),
             ));
+            if section == 1 {
+                if let Some(cur) = out.entries.last_mut() {
+                    cur.has_errors = true;
+                }
+            } else if section == 2 {
+                if let Some(cur) = out.entries.last_mut() {
+                    if let Some(node) = cur.nodes.last_mut() {
+                        node.has_errors = true;
+                    }
+                }
+            }
         }
         pos = rest_end;
 
@@ -751,12 +859,39 @@ fn scan(text: &str) -> (RawConfig, Vec<Diag>) {
         }
         let cur = out.entries.last_mut().expect("section implies entry");
         if section == 1 {
-            let slot = match key.as_str() {
-                "prefix" => &mut cur.prefix,
-                "base" => &mut cur.base,
-                "roots" => &mut cur.roots,
-                "render" => &mut cur.render,
-                "text_render" => &mut cur.text_render,
+            match key.as_str() {
+                "prefix" | "base" | "roots" | "render" | "text_render" => {
+                    let s = match val.kind {
+                        TomlKind::Str(s) => s,
+                        other => {
+                            diags.push(Diag::new(
+                                "LX0366",
+                                format!("`{key}` 必须是字符串（实际是{}）", other.type_name()),
+                                val.span,
+                            ));
+                            cur.has_errors = true;
+                            continue;
+                        }
+                    };
+                    let slot = match key.as_str() {
+                        "prefix" => &mut cur.prefix,
+                        "base" => &mut cur.base,
+                        "roots" => &mut cur.roots,
+                        "render" => &mut cur.render,
+                        "text_render" => &mut cur.text_render,
+                        _ => unreachable!(),
+                    };
+                    if slot.is_some() {
+                        diags.push(Diag::new(
+                            "LX0366",
+                            format!("键 `{key}` 在同一个 `[[dsl]]` 里重复出现"),
+                            key_span,
+                        ));
+                        cur.has_errors = true;
+                        continue;
+                    }
+                    *slot = Some((s, val.span));
+                }
                 _ => {
                     diags.push(Diag::new(
                         "LX0366",
@@ -766,46 +901,423 @@ fn scan(text: &str) -> (RawConfig, Vec<Diag>) {
                     cur.has_errors = true;
                     continue;
                 }
-            };
-            if slot.is_some() {
-                diags.push(Diag::new(
-                    "LX0366",
-                    format!("键 `{key}` 在同一个 `[[dsl]]` 里重复出现"),
-                    key_span,
-                ));
-                cur.has_errors = true;
-                continue;
             }
-            *slot = Some((val, val_span));
         } else {
             let node = cur.nodes.last_mut().expect("section 2 implies node");
-            let slot = match key.as_str() {
-                "tag" => &mut node.tag,
-                "render" => &mut node.render,
+            match key.as_str() {
+                "tag" | "render" => {
+                    let s = match val.kind {
+                        TomlKind::Str(s) => s,
+                        other => {
+                            diags.push(Diag::new(
+                                "LX0366",
+                                format!("`{key}` 必须是字符串（实际是{}）", other.type_name()),
+                                val.span,
+                            ));
+                            node.has_errors = true;
+                            continue;
+                        }
+                    };
+                    let slot = match key.as_str() {
+                        "tag" => &mut node.tag,
+                        "render" => &mut node.render,
+                        _ => unreachable!(),
+                    };
+                    if slot.is_some() {
+                        diags.push(Diag::new(
+                            "LX0366",
+                            format!("键 `{key}` 在同一个 `[[dsl.node]]` 里重复出现"),
+                            key_span,
+                        ));
+                        node.has_errors = true;
+                        continue;
+                    }
+                    *slot = Some((s, val.span));
+                }
+                "attrs" => {
+                    if node.attrs.is_some() {
+                        diags.push(Diag::new(
+                            "LX0366",
+                            "键 `attrs` 在同一个 `[[dsl.node]]` 里重复出现",
+                            key_span,
+                        ));
+                        node.has_errors = true;
+                        continue;
+                    }
+                    let items = match val.kind {
+                        TomlKind::Array(items) => items,
+                        other => {
+                            diags.push(Diag::new(
+                                "LX0366",
+                                format!("`attrs` 必须是字符串数组（实际是{}）", other.type_name()),
+                                val.span,
+                            ));
+                            node.has_errors = true;
+                            continue;
+                        }
+                    };
+                    let mut names: Vec<(String, Span)> = Vec::new();
+                    let mut ok = true;
+                    for item in items {
+                        match item.kind {
+                            TomlKind::Str(s) => names.push((s, item.span)),
+                            other => {
+                                diags.push(Diag::new(
+                                    "LX0366",
+                                    format!(
+                                        "`attrs` 的元素必须是属性名字符串（实际是{}）",
+                                        other.type_name()
+                                    ),
+                                    item.span,
+                                ));
+                                ok = false;
+                            }
+                        }
+                    }
+                    if !ok {
+                        node.has_errors = true;
+                        continue;
+                    }
+                    node.attrs = Some(names);
+                }
                 _ => {
                     diags.push(Diag::new(
                         "LX0366",
-                        format!("`[[dsl.node]]` 里不支持的键 `{key}`（可用：tag、render）"),
+                        format!("`[[dsl.node]]` 里不支持的键 `{key}`（可用：tag、render、attrs）"),
                         key_span,
                     ));
                     node.has_errors = true;
                     continue;
                 }
-            };
-            if slot.is_some() {
-                diags.push(Diag::new(
-                    "LX0366",
-                    format!("键 `{key}` 在同一个 `[[dsl.node]]` 里重复出现"),
-                    key_span,
-                ));
-                node.has_errors = true;
-                continue;
             }
-            *slot = Some((val, val_span));
         }
     }
 
     (out, diags)
+}
+
+/// 跳过空白、换行与 `#` 注释（数组/内联表内部用）。
+fn skip_ws_comments(text: &str, mut i: usize) -> usize {
+    let bytes = text.as_bytes();
+    while i < bytes.len() {
+        match bytes[i] {
+            b' ' | b'\t' | b'\r' | b'\n' => i += 1,
+            b'#' => {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            _ => break,
+        }
+    }
+    i
+}
+
+fn value_error_span(bytes: &[u8], text_len: usize, start: usize) -> Span {
+    let end = line_end_at(bytes, start);
+    Span::new(start, end.max(start + 1).min(text_len))
+}
+
+fn parse_value(text: &str, start: usize) -> Result<(TomlVal, usize), (String, Span)> {
+    let bytes = text.as_bytes();
+    if start >= bytes.len() {
+        return Err(("`=` 后面缺少值".to_string(), Span::new(start, start)));
+    }
+    match bytes[start] {
+        b'"' | b'\'' => {
+            let (s, sp, end) = parse_string(text, start)?;
+            Ok((
+                TomlVal {
+                    kind: TomlKind::Str(s),
+                    span: sp,
+                },
+                end,
+            ))
+        }
+        b'[' => parse_array(text, start),
+        b'{' => parse_inline_table(text, start),
+        b't' | b'f' => {
+            if let Some((v, end)) = parse_bool(text, start) {
+                Ok((
+                    TomlVal {
+                        kind: TomlKind::Bool(v),
+                        span: Span::new(start, end),
+                    },
+                    end,
+                ))
+            } else {
+                Err((
+                    format!(
+                        "配置值必须是字符串、数字、布尔、数组或内联表（遇到 `{}`）",
+                        text[start..value_error_span(bytes, text.len(), start).end].trim()
+                    ),
+                    value_error_span(bytes, text.len(), start),
+                ))
+            }
+        }
+        b'+' | b'-' | b'0'..=b'9' => parse_number(text, start),
+        _ => Err((
+            format!(
+                "配置值必须是字符串、数字、布尔、数组或内联表（遇到 `{}`）",
+                text[start..value_error_span(bytes, text.len(), start).end].trim()
+            ),
+            value_error_span(bytes, text.len(), start),
+        )),
+    }
+}
+
+fn bool_boundary(bytes: &[u8], end: usize) -> bool {
+    end >= bytes.len()
+        || matches!(
+            bytes[end],
+            b' ' | b'\t' | b'\r' | b'\n' | b',' | b']' | b'}' | b'#'
+        )
+}
+
+fn parse_bool(text: &str, start: usize) -> Option<(bool, usize)> {
+    let bytes = text.as_bytes();
+    for (word, value) in [("true", true), ("false", false)] {
+        if text[start..].starts_with(word) {
+            let end = start + word.len();
+            if bool_boundary(bytes, end) {
+                return Some((value, end));
+            }
+        }
+    }
+    None
+}
+
+fn parse_number(text: &str, start: usize) -> Result<(TomlVal, usize), (String, Span)> {
+    let bytes = text.as_bytes();
+    let mut i = start;
+    if matches!(bytes[i], b'+' | b'-') {
+        i += 1;
+    }
+    let int_start = i;
+    while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
+        i += 1;
+    }
+    if i == int_start {
+        return Err((
+            "数字缺少数字部分".to_string(),
+            Span::new(start, (i + 1).min(text.len())),
+        ));
+    }
+    let mut is_float = false;
+    if i < bytes.len() && bytes[i] == b'.' {
+        is_float = true;
+        i += 1;
+        let frac_start = i;
+        while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
+            i += 1;
+        }
+        if i == frac_start {
+            return Err(("小数点后缺少数字".to_string(), Span::new(start, i)));
+        }
+    }
+    if i < bytes.len() && (bytes[i] == b'e' || bytes[i] == b'E') {
+        is_float = true;
+        i += 1;
+        if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
+            i += 1;
+        }
+        let exp_start = i;
+        while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
+            i += 1;
+        }
+        if i == exp_start {
+            return Err(("指数部分缺少数字".to_string(), Span::new(start, i)));
+        }
+    }
+    let span = Span::new(start, i);
+    for (offset, &b) in bytes[start..i].iter().enumerate() {
+        if b == b'_' {
+            let abs = start + offset;
+            if abs == start
+                || abs + 1 >= i
+                || !bytes[abs - 1].is_ascii_digit()
+                || !bytes[abs + 1].is_ascii_digit()
+            {
+                return Err((
+                    "数字里的下划线只能夹在数字之间".to_string(),
+                    Span::new(abs, abs + 1),
+                ));
+            }
+        }
+    }
+    let clean: String = text[start..i].chars().filter(|&c| c != '_').collect();
+    if is_float {
+        match clean.parse::<f64>() {
+            Ok(v) if v.is_finite() => Ok((
+                TomlVal {
+                    kind: TomlKind::Float(v),
+                    span,
+                },
+                i,
+            )),
+            _ => Err(("浮点数字不合法或超出范围".to_string(), span)),
+        }
+    } else {
+        match clean.parse::<i64>() {
+            Ok(v) => Ok((
+                TomlVal {
+                    kind: TomlKind::Int(v),
+                    span,
+                },
+                i,
+            )),
+            Err(_) => Err(("整数不合法或超出范围".to_string(), span)),
+        }
+    }
+}
+
+fn parse_array(text: &str, start: usize) -> Result<(TomlVal, usize), (String, Span)> {
+    let bytes = text.as_bytes();
+    let mut items: Vec<TomlVal> = Vec::new();
+    let mut i = skip_ws_comments(text, start + 1);
+    if i < bytes.len() && bytes[i] == b']' {
+        return Ok((
+            TomlVal {
+                kind: TomlKind::Array(items),
+                span: Span::new(start, i + 1),
+            },
+            i + 1,
+        ));
+    }
+    loop {
+        if i >= bytes.len() {
+            return Err((
+                "数组没有闭合（缺少 `]`）".to_string(),
+                Span::new(start, bytes.len()),
+            ));
+        }
+        let (item, next) = parse_value(text, i)?;
+        items.push(item);
+        i = skip_ws_comments(text, next);
+        if i >= bytes.len() {
+            return Err((
+                "数组没有闭合（缺少 `]`）".to_string(),
+                Span::new(start, bytes.len()),
+            ));
+        }
+        match bytes[i] {
+            b',' => {
+                i = skip_ws_comments(text, i + 1);
+                if i < bytes.len() && bytes[i] == b']' {
+                    return Ok((
+                        TomlVal {
+                            kind: TomlKind::Array(items),
+                            span: Span::new(start, i + 1),
+                        },
+                        i + 1,
+                    ));
+                }
+            }
+            b']' => {
+                return Ok((
+                    TomlVal {
+                        kind: TomlKind::Array(items),
+                        span: Span::new(start, i + 1),
+                    },
+                    i + 1,
+                ));
+            }
+            _ => {
+                return Err((
+                    "数组元素之间需要用 `,` 分隔".to_string(),
+                    Span::new(i, (i + 1).min(text.len())),
+                ));
+            }
+        }
+    }
+}
+
+fn parse_inline_table(text: &str, start: usize) -> Result<(TomlVal, usize), (String, Span)> {
+    let bytes = text.as_bytes();
+    let mut pairs: Vec<(String, TomlVal)> = Vec::new();
+    let mut i = skip_ws_comments(text, start + 1);
+    if i < bytes.len() && bytes[i] == b'}' {
+        return Ok((
+            TomlVal {
+                kind: TomlKind::Table(pairs),
+                span: Span::new(start, i + 1),
+            },
+            i + 1,
+        ));
+    }
+    loop {
+        if i >= bytes.len() {
+            return Err((
+                "内联表没有闭合（缺少 `}`）".to_string(),
+                Span::new(start, bytes.len()),
+            ));
+        }
+        let key_start = i;
+        let key = if bytes[i] == b'"' || bytes[i] == b'\'' {
+            let (k, _sp, end) = parse_string(text, i)?;
+            i = end;
+            k
+        } else {
+            while i < bytes.len() && is_bare_key_byte(bytes[i]) {
+                i += 1;
+            }
+            if i == key_start {
+                return Err((
+                    "内联表的键必须是裸键或字符串".to_string(),
+                    Span::new(key_start, (key_start + 1).min(text.len())),
+                ));
+            }
+            text[key_start..i].to_string()
+        };
+        let key_span = Span::new(key_start, i);
+        i = skip_ws_comments(text, i);
+        if i >= bytes.len() || bytes[i] != b'=' {
+            return Err((
+                format!("内联表键 `{key}` 后面缺少 `=`"),
+                Span::new(key_start, i.min(text.len())),
+            ));
+        }
+        i = skip_ws_comments(text, i + 1);
+        let (val, next) = parse_value(text, i)?;
+        if pairs.iter().any(|(k, _)| k == &key) {
+            return Err((format!("内联表里键 `{key}` 重复"), key_span));
+        }
+        pairs.push((key, val));
+        i = skip_ws_comments(text, next);
+        if i >= bytes.len() {
+            return Err((
+                "内联表没有闭合（缺少 `}`）".to_string(),
+                Span::new(start, bytes.len()),
+            ));
+        }
+        match bytes[i] {
+            b',' => {
+                let comma = i;
+                i = skip_ws_comments(text, i + 1);
+                if i < bytes.len() && bytes[i] == b'}' {
+                    return Err((
+                        "内联表不允许尾随逗号".to_string(),
+                        Span::new(comma, comma + 1),
+                    ));
+                }
+            }
+            b'}' => {
+                return Ok((
+                    TomlVal {
+                        kind: TomlKind::Table(pairs),
+                        span: Span::new(start, i + 1),
+                    },
+                    i + 1,
+                ));
+            }
+            _ => {
+                return Err((
+                    "内联表成员之间需要用 `,` 分隔".to_string(),
+                    Span::new(i, (i + 1).min(text.len())),
+                ));
+            }
+        }
+    }
 }
 
 fn is_bare_key_byte(b: u8) -> bool {
@@ -1014,11 +1526,13 @@ render = 'item_new'
             vec![
                 DslNode {
                     tag: "Form".to_string(),
-                    render: "form_new".to_string()
+                    render: "form_new".to_string(),
+                    attrs: None,
                 },
                 DslNode {
                     tag: "Item".to_string(),
-                    render: "item_new".to_string()
+                    render: "item_new".to_string(),
+                    attrs: None,
                 },
             ]
         );
@@ -1190,6 +1704,147 @@ render = 'item_new'
             "[[dsl]]\nprefix = \"f\"\nbase = \"xml\"\n[[dsl.node]]\ntag = \"A\"\nrender = \"a\"\n[[dsl.node]]\ntag = \"A\"\nrender = \"b\"\n",
             "LX0366",
         );
+    }
+
+    #[test]
+    fn attrs_whitelist_parses_and_validates() {
+        let cfg = parse_ok(
+            r#"
+[[dsl]]
+prefix = "form"
+base = "xml"
+
+[[dsl.node]]
+tag = "Button"
+render = "btn"
+attrs = [
+    "kind", # 行内注释
+    "data-id",
+]
+[[dsl.node]]
+tag = "Empty"
+render = "empty"
+attrs = []
+"#,
+        );
+        let form = cfg.entry("form").unwrap();
+        assert_eq!(
+            form.nodes[0].attrs.as_deref(),
+            Some(&["kind".to_string(), "data-id".to_string()][..])
+        );
+        assert_eq!(form.nodes[1].attrs.as_deref(), Some(&[][..]));
+
+        // 非法属性名
+        for bad in ["1x", "a b", "a__b", ""] {
+            let diags = parse_err(
+                &format!(
+                    "[[dsl]]\nprefix = \"f\"\nbase = \"xml\"\n[[dsl.node]]\ntag = \"A\"\nrender = \"a\"\nattrs = [\"{bad}\"]\n"
+                ),
+                "LX0366",
+            );
+            assert!(
+                diags.iter().any(|d| d.msg.contains("attrs")),
+                "{bad}: {diags:?}"
+            );
+        }
+        // 归一后重复
+        parse_err(
+            "[[dsl]]\nprefix = \"f\"\nbase = \"xml\"\n[[dsl.node]]\ntag = \"A\"\nrender = \"a\"\nattrs = [\"a-b\", \"a_b\"]\n",
+            "LX0366",
+        );
+        // 值不是字符串数组 / 元素不是字符串
+        parse_err(
+            "[[dsl]]\nprefix = \"f\"\nbase = \"xml\"\n[[dsl.node]]\ntag = \"A\"\nrender = \"a\"\nattrs = \"kind\"\n",
+            "LX0366",
+        );
+        parse_err(
+            "[[dsl]]\nprefix = \"f\"\nbase = \"xml\"\n[[dsl.node]]\ntag = \"A\"\nrender = \"a\"\nattrs = [\"kind\", 1]\n",
+            "LX0366",
+        );
+        // 重复键
+        parse_err(
+            "[[dsl]]\nprefix = \"f\"\nbase = \"xml\"\n[[dsl.node]]\ntag = \"A\"\nrender = \"a\"\nattrs = [\"kind\"]\nattrs = [\"name\"]\n",
+            "LX0366",
+        );
+        // 数组语法错误
+        parse_err(
+            "[[dsl]]\nprefix = \"f\"\nbase = \"xml\"\n[[dsl.node]]\ntag = \"A\"\nrender = \"a\"\nattrs = [\"kind\" \"name\"]\n",
+            "LX0366",
+        );
+        parse_err(
+            "[[dsl]]\nprefix = \"f\"\nbase = \"xml\"\n[[dsl.node]]\ntag = \"A\"\nrender = \"a\"\nattrs = [\"kind\"\n",
+            "LX0366",
+        );
+    }
+
+    #[test]
+    fn value_subset_numbers_bools_arrays_inline_tables() {
+        let src = r#"
+[[dsl]]
+prefix = "f"
+base = "xml"
+[[dsl.node]]
+tag = "A"
+render = "a"
+n = [1, -2, 3.5, 1e3, true, false, "s", { x = "y", n = 2 }, [1]]
+t = { tag = "render", nested = { a = 1 } }
+"#;
+        let (raw, diags) = scan(src);
+        // 复杂值（数组含内联表/浮点/布尔、内联表含嵌套表）都完整解析，只因键不受支持报错
+        assert_eq!(diags.len(), 2, "{diags:?}");
+        assert!(diags.iter().all(|x| x.code == "LX0366"));
+        assert!(diags.iter().any(|x| x.msg.contains("不支持的键 `n`")));
+        assert!(diags.iter().any(|x| x.msg.contains("不支持的键 `t`")));
+        let node = &raw.entries[0].nodes[0];
+        assert!(node.tag.is_some());
+        let cfg = DslConfig::parse(src).0;
+        assert!(cfg.is_empty());
+
+        // 通过类型不匹配的报错确认各 TOML 值都能被识别
+        for (val, ty) in [
+            ("1", "整数"),
+            ("-2", "整数"),
+            ("3.5", "浮点数字"),
+            ("1e3", "浮点数字"),
+            ("true", "布尔值"),
+            ("false", "布尔值"),
+            ("[]", "数组"),
+            ("[1, 2]", "数组"),
+            ("{}", "内联表"),
+            ("{ tag = \"render\" }", "内联表"),
+        ] {
+            let src = format!("[[dsl]]\nprefix = {val}\nbase = \"str\"\n");
+            let diags = parse_err(&src, "LX0366");
+            assert!(
+                diags
+                    .iter()
+                    .any(|x| x.msg.contains("必须是字符串") && x.msg.contains(ty)),
+                "val={val} want {ty}: {diags:?}"
+            );
+        }
+
+        // 多行数组 / 尾逗号 / 注释在数组内
+        let diags = parse_err(
+            "[[dsl]]\nprefix = [\n  1, # 注释\n  2,\n]\nbase = \"str\"\n",
+            "LX0366",
+        );
+        assert!(diags.iter().any(|x| x.msg.contains("数组")), "{diags:?}");
+
+        // 数字下划线、非法数字、布尔边界、内联表尾逗号
+        for bad in [
+            "[[dsl]]\nprefix = 1_\nbase = \"str\"\n",
+            "[[dsl]]\nprefix = 1__2\nbase = \"str\"\n",
+            "[[dsl]]\nprefix = 1.\nbase = \"str\"\n",
+            "[[dsl]]\nprefix = 1e\nbase = \"str\"\n",
+            "[[dsl]]\nprefix = 999999999999999999999\nbase = \"str\"\n",
+            "[[dsl]]\nprefix = 1_000\nbase = \"str\"\n",
+            "[[dsl]]\nprefix = truex\nbase = \"str\"\n",
+            "[[dsl]]\nprefix = { a = 1, }\nbase = \"str\"\n",
+            "[[dsl]]\nprefix = { a = 1, a = 2 }\nbase = \"str\"\n",
+            "[[dsl]]\nprefix = { a = 1\nbase = \"str\"\n",
+        ] {
+            parse_err(bad, "LX0366");
+        }
     }
 
     struct MapRes {

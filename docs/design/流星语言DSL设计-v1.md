@@ -429,7 +429,7 @@ let q = sql_parse(`select id from users where age > ${min}`)
 | --- | --- | --- |
 | A 编译器内置表 | 内建 `xml`/`ui`，随编译器发布 | ✅ 保留（内置前缀）；其它前缀不再需要改编译器 |
 | B 从源码收集 `#[dsl]` 声明 | 初版设想 | ❌ 已撤销：用户写不出 AST 类型（§7.0） |
-| C `lx.dsl.toml` 声明配置 | 显式、可跨包、与 `lx.toml` 同级 | ✅ **已落地**（§11.3）：`[[dsl]]` 定义 `prefix`/`base`/`roots`/`render`/`text_render`，`[[dsl.node]]` 定义 `tag`/`render`；支持 LSP 补全 |
+| C `lx.dsl.toml` 声明配置 | 显式、可跨包、与 `lx.toml` 同级 | ✅ **已落地**（§11.3）：`[[dsl]]` 定义 `prefix`/`base`/`roots`/`render`/`text_render`，`[[dsl.node]]` 定义 `tag`/`render` 与可选的属性白名单 `attrs`；TOML 值子集支持字符串/数字/布尔/数组/内联表；支持 LSP 补全 |
 
 **多包可见性与作用域**：`lx.dsl.toml` 按**每个源文件所在目录**独立解析（见 §11.3「多作用域」）：单文件模式下从源文件所在目录向上找第一个 `lx.dsl.toml`；包模式下先看源文件所在目录，再向上找到包根（`lx.toml` 所在目录）就停、只看包根同目录的 `lx.dsl.toml`。一次模块展开涉及的每个源文件（入口、同包子模块、依赖包文件）各用自己的目录作用域配置：入口包的配置不会越包泄漏给依赖包，依赖包自带 `lx.dsl.toml` 只作用于依赖包内，同包多模块的子目录配置优先于包根配置且兄弟目录互不串用；未命中任何配置的文件落到空配置（只有内置 `xml`/`ui`）。同一文件内前缀重复注册或覆盖内置前缀报 `LX0360`（取代原稿「全局唯一，内置表决定」的 P8 口径，见 §11.3）。`lx.dsl.toml` 由 `lx check`/`lx build`/`lx run`/`lx test`/LSP 自动加载，展开涉及的**所有**作用域配置（路径 + 原文）都进入检查缓存键，任一作用域配置出错都会输出诊断并中止构建。
 
@@ -466,8 +466,8 @@ xml`
 | `LX0362` | DSL 内容语法错误（标签未闭合、属性缺值等；`xml` 与配置 `base = "xml"` 共用） |
 | `LX0363` | 多根元素 / 无根元素（`xml` 与配置 `base = "xml"` 的 `single` 模式；`ui` 与 `fragment` 合法） |
 | `LX0364` | 不支持的 XML 特性（DOCTYPE / CDATA / 命名空间；`xml` 与配置 `base = "xml"` 共用） |
-| `LX0365` | `ui` / 配置 `xml` 基座展开失败：找不到对应符号、标签未在 `[[dsl.node]]` 登记、子标签返回类型与父 `children: Vec<T>` 不一致等 |
-| `LX0366` | `lx.dsl.toml` 配置不合法（TOML 形状/字段/取值错误，阶段 4 新增） |
+| `LX0365` | `ui` / 配置 `xml` 基座展开失败：找不到对应符号、标签未在 `[[dsl.node]]` 登记、属性不在该标签 `attrs` 白名单里、子标签返回类型与父 `children: Vec<T>` 不一致等 |
+| `LX0366` | `lx.dsl.toml` 配置不合法（TOML 形状/字段/取值错误，含值类型不符与 `attrs` 非法/重复，阶段 4 新增） |
 
 **「表达式后多余记号」不占新码（P15）**：它是 parser 缺陷（见 §12.1），实际实现复用了 `LX0336`（`6d39481`）。`LX1002` 的推荐保留为「语义位置未定时的兜底」，但已不再是本条的必要动作。
 
@@ -531,7 +531,7 @@ xml`
 | **1 内置元素树** | XML 解析器 + `core/xml.lx` 加 `XmlNode`/`XmlItem` + `xml`...`` → 数据树 + `content_start` 错误映射 + tree-sitter 规则（3 份同步） | 解析含属性/嵌套/插值/实体的样本；负向：未闭合标签报 `LX0362`；多根报 `LX0363` |
 | **2 UI 转换器（已完成）** | `ui`...`` + 标签映射规则（P3/P10/P14）+ 子节点作构造参数（MoonUI 教训 3） | 已满足：`<column gap="8"><text>a</text><text>b</text></column>` → `Vec::new()`+`push`+`column(gap = 8, children = kids)` 命名形状（外层再包 `Vec<T>` 片段块）；缺失符号/未知属性/非法属性值报 `LX0365`；缺属性不报错（走形参默认值 / `T?` 的 `None`）。回归 `tests/core/ui_dsl.lx` + `crates/lx/tests/ui_dsl.rs`，示例 `examples/dsl/ui_dsl.lx`，教程 §5.11；落地差异见 §11.1 |
 | **3 用户扩展（已完成）** | 运行时逃生舱（P13 路线 A）：文档化「新 DSL 直接调函数传字符串」；内建表按需扩 | 已满足：`sql_parse("…")` / `sql_parse(\`... ${min}\`)` 可跑通，语法错误由 `Result` 在运行期返回；`foo\`…\`` 未注册报 `LX0361`（提示改走运行时函数调用），定位映射回整段字面量；`xml`/`ui`/`d`/普通模板与 `xml`/`ui`/任意未注册前缀作普通标识符不回归。回归 `tests/core/runtime_dsl.lx` + `crates/lx/tests/runtime_dsl.rs`，示例 `examples/dsl/runtime_dsl.lx`，教程 §5.12；落地记录见 §11.2 |
-| **4 配置驱动（已完成）** | `lx.dsl.toml` 定义前缀、`base = "str"`/`"xml"`、`render`/`text_render`、`[[dsl.node]]` 节点白名单；子标签返回类型按父 `children: Vec<T>` 检查；依赖包/同包多模块各自携带 `lx.dsl.toml` 的多作用域；LSP 诊断与补全 | 已满足：`sql`...`` 拼字符串/交 `render`，`form`...`` 按 `[[dsl.node]]` 展开并校验未登记标签与子标签返回类型（不合格 `LX0365`）；配置错误 `LX0366`/前缀冲突 `LX0360`/未注册 `LX0361`；依赖包与子模块目录各自作用域不泄漏；回归 `crates/lx/tests/dsl_config.rs`（32）+ `dslcfg`/`lsp` 单测，示例 `examples/dsl/dsl_config/`、回归 `tests/core/dsl_config/`，教程 §5.13；落地记录见 §11.3 |
+| **4 配置驱动（已完成）** | `lx.dsl.toml` 定义前缀、`base = "str"`/`"xml"`、`render`/`text_render`、`[[dsl.node]]` 节点白名单（可选 `attrs` 逐标签属性白名单）；TOML 值子集（字符串/数字/布尔/数组/内联表）；子标签返回类型按父 `children: Vec<T>` 检查；依赖包/同包多模块各自携带 `lx.dsl.toml` 的多作用域；LSP 诊断与补全 | 已满足：`sql`...`` 拼字符串/交 `render`，`form`...`` 按 `[[dsl.node]]` 展开并校验未登记标签、`attrs` 白名单与子标签返回类型（不合格 `LX0365`）；配置错误 `LX0366`/前缀冲突 `LX0360`/未注册 `LX0361`；依赖包与子模块目录各自作用域不泄漏；回归 `crates/lx/tests/dsl_config.rs`（35）+ `dslcfg`/`lsp` 单测，示例 `examples/dsl/dsl_config/`、回归 `tests/core/dsl_config/`，教程 §5.13；落地记录见 §11.3 |
 | **5 可选** | 块形态 `xml { }`（parser 支持原样捕获） | 仅在 sigil 有明显痛点时才做 |
 
 ### 11.1 阶段 2 落地记录与差异决策
@@ -575,17 +575,18 @@ xml`
 
 | 项 | 落地做法 | 理由 / 备注 |
 | --- | --- | --- |
-| 配置文件与作用域 | `lx.dsl.toml` 用 `[[dsl]]` + `[[dsl.node]]` 声明；TOML 子集解析（`#` 注释、双引号转义/单引号字面量），不引第三方依赖；`find_config` 从源文件目录向上找，遇 `lx.toml` 停并只看包根同目录；`DslScopes` 对一次展开涉及的每个源文件（`SourceMap::file_paths`）各自按目录解析配置、按配置路径去重，`dsl.rs` 按 `SourceMap::origin(span.start)` 选作用域配置（入口包、同包子模块、依赖包互不泄漏） | 单文件与包模式作用域一致；`CheckCache` 键纳入所有作用域配置内容（`lx-check-cache-v2`，配置读取经 `RecordingResolver` 进 `deps`） |
+| 配置文件与作用域 | `lx.dsl.toml` 用 `[[dsl]]` + `[[dsl.node]]` 声明；TOML 子集解析（`#` 注释、双引号转义/单引号字面量、整数/浮点/布尔、可跨行且允许尾逗号的数组、无尾逗号的内联表），不引第三方依赖；`find_config` 从源文件目录向上找，遇 `lx.toml` 停并只看包根同目录；`DslScopes` 对一次展开涉及的每个源文件（`SourceMap::file_paths`）各自按目录解析配置、按配置路径去重，`dsl.rs` 按 `SourceMap::origin(span.start)` 选作用域配置（入口包、同包子模块、依赖包互不泄漏） | 单文件与包模式作用域一致；`CheckCache` 键纳入所有作用域配置内容（`lx-check-cache-v2`，配置读取经 `RecordingResolver` 进 `deps`） |
 | `base = "str"` | 复用 `parser::template_parts`：按普通模板语义拼字符串（`${}` 插值、`` \` ``/`\$`/`\\` 转义），不校验内容；可选 `render` 作为唯一实参包一层调用（`fn`/`mod::fn`/`Type::new`） | 与普通模板共用同一套插值与转义，`LX1009` 一致；`str` 基座写 `roots`/`text_render`/`[[dsl.node]]` 报 `LX0366` |
 | `base = "xml"` | 复用内建 XML 子集解析器（`LX0362/0363/0364` 口径不变），标签必须在 `[[dsl.node]]` 里登记，未登记报 `LX0365`；`roots = "single"` 单根产物 `T`，`roots = "fragment"` 多根/根级文本产物 `Vec<T>`（空片段 `LX0365`）；`text_render` 默认 `text` | 展开引擎复用 `ui` 的 `expand_ui_element_full`/`expand_ui_text`；`cfg_nodes` 模式按 tag 精确匹配渲染函数 |
 | 子标签类型检查 | 父 `render` 最后一个形参若是 `children~: Vec<T>`，子元素渲染函数（或 `text_render`）的返回类型必须等于 `T`，否则在子标签位置报 `LX0365`；别名/泛型/不可解析类型跳过交 sema `LX0211` 兜底 | 作者要求不加 `parent` 配置、由 `children: Vec<T>` 推出允许的子标签；文本子节点同口径（父无 `content` 形参时） |
 | `ui` 同步启用 | `ui` 转换器也做子标签返回类型检查（复用同一套 `check_child_ret`），既有 `ui_dsl` 回归不破 | 口径统一 |
 | 合成调用 span | `UiCtx::synth_span()` 给展开器合成的每次调用（`text(...)`、`Vec::new()`、`children` 调用等）分配彼此不同、也不与源码 span 相撞的 span | sema 命名实参归一表按调用点 `span.start` 索引，共用起点会让 lower 把外层实参错套到嵌套调用（表现为 `LX0251` 或 C 编译失败） |
 | 诊断与配置错误 | 配置解析/字段错误 `LX0366`，前缀重复/覆盖内置 `LX0360`，未注册前缀 `LX0361`（文案提示内置前缀与 `lx.dsl.toml`）；`lx check` 输出配置诊断块并计入错误数，`lx build`/`lx run` 有配置错时中止；单测覆盖 `DslConfig::parse` 的畸形 TOML 不 panic | `dslcfg::tests` 10 个；`crates/lx/tests/dsl_config.rs` 21 个（含大量反面用例） |
-| LSP | 配置文档诊断、补全（节头 `[[`、键名、`base`/`roots` 取值、`prefix` 内置+已占用、`render`/`text_render` 候选合并已打开 `.lx` 文档与配置目录/工作区根下磁盘 `.lx` 文件符号、`tag` 已登记值）；改配置联动重算同目录已打开 `.lx` 文档的诊断；`expanded_analysis` 加载配置；`completionProvider.triggerCharacters=[":", "\"", "'", "=", "["]`，`CompletionItemKind` 按 LSP 标准值输出 | `lsp::tests::config*` 7 个；扩展接入见下 |
+| LSP | 配置文档诊断、补全（节头 `[[`、键名、`base`/`roots` 取值、`prefix` 内置+已占用、`render`/`text_render` 候选合并已打开 `.lx` 文档与配置目录/工作区根下磁盘 `.lx` 文件符号、`tag` 已登记值）；改配置联动重算同目录已打开 `.lx` 文档的诊断；`expanded_analysis` 加载配置；`completionProvider.triggerCharacters=[":", "\"", "'", "=", "["]`，`CompletionItemKind` 按 LSP 标准值输出 | `lsp::tests::config*` 8 个；扩展接入见下 |
 | 编辑器扩展 | VSCode：`lx-dsl` 语言（按文件名 `lx.dsl.toml` 关联、`dsl-configuration.json`、专用 TextMate 语法）、同步两种语言、注册 `registerCompletionItemProvider`（triggerCharacters 同 LSP）；Zed：`languages/lx-dsl`（语言名 `lx DSL Config`、`path_suffixes=["lx.dsl.toml"]`、复用 `[grammars.toml]` tree-sitter-toml）、`lx-lsp` 增加该语言及 `language_ids`、图标 stem；两端 README/教程 §20.3/PROGRESS 同步；`node extensions/vscode-lx/test/smoke.js` 覆盖配置诊断/补全与入口胶水 | 扩展侧无法自动化启动编辑器 GUI；`lsp::tests` 40 个、smoke 全绿 |
 | 测试与文档 | `crates/lx/tests/dsl_config.rs`（21）、`dslcfg.rs` 单测（10）、LSP 单测（3）；示例 `examples/dsl/dsl_config/`，回归 `tests/core/dsl_config/`；教程 §5.13、附录 `LX0366`/更新 `LX0360–LX0365` 描述、`22.reference.md` 重生成 | 依赖配置的教程示例用 `no-run` 或 `toml` 围栏（文档目录本身无 `lx.dsl.toml`） |
 | `lx check` 文档模式配置 | `.md` 的块检查/输出校验与 `lx run <md>` 按 `.md` 所在目录加载 `lx.dsl.toml`（与 `.lx` 同一 `load_dsl_config`/向上查找规则）；配置诊断随检查输出并计入错误数、`rc=1`；`lx run <md>` 配置错直接中止；`lx test` 的 `///` 文档示例沿用 `.lx` 文件的配置 | `docmd` 的 `check_md`/`check_md_jobs`/`check_block`/`verify_block`/`exec_block`/`run_md` 均接收配置并走 `parse_program_with_dsl`；`crates/lx/tests/dsl_config.rs` 新增 6 例（md 正例/无配置 LX0361/配置错 LX0366/`run <md>`/`test` 文档示例） |
+| 属性白名单与 TOML 值子集 | `[[dsl.node]]` 新增可选 `attrs = ["kind", "data-id"]`（字符串数组）：`Some` 时该标签只允许列出的属性名（`-`/`_` 归一比较），白名单外即使渲染函数有形参也报 `LX0365`，`attrs = []` 不允许任何属性；`None` 时仍按渲染函数形参校验；非法属性名（空/首字符/字符集/`__`）与归一后重复登记报 `LX0366`。解析器改为通用 `TomlVal`（Str/Int/Float/Bool/Array/Inline 表），字段值做类型校验（如 `必须是字符串（实际是整数/内联表）`），数组支持跨行/注释/尾逗号，内联表不允许尾逗号；LSP 键名补全 `attrs` 说明同步 | 回归：`crates/lx/tests/dsl_config.rs` 新增 3 例（白名单正例/白名单外拒绝/空白名单与缺省口径、配置非法值类型与内联表语法），`dslcfg` 单测新增 2 例（`attrs` 校验、值子集各形态与语法错误）；教程 §5.13、附录 `LX0366`/`22.reference.md`、PROGRESS 同步 |
 | 多作用域（依赖包 / 多模块） | `DslScopes::load(resolver, files)` 为展开涉及的每个源文件按目录解析 `lx.dsl.toml`：依赖包文件从自己目录向上找到依赖包自己的配置（入口配置不越过包根），同包子目录配置优先于包根且不向兄弟目录继承；`lx check` 经 `RecordingResolver` 加载所有作用域配置、`render_scopes_diags` 输出并计入错误数、缓存键含全部配置；`lx build`/`lx run`/`lx test` 用多作用域展开（`lx test` 的 `///` 文档示例块用宿主 `.lx` 自己作用域的配置）；LSP `expanded_analysis` 经 `Overlay` 加载多作用域，配置变更时 `doc_uses_config` 联动用到该配置的已打开 `.lx` 文档（含子模块/依赖作用域） | 回归：`crates/lx/tests/dsl_config.rs` 新增 5 例（依赖包配置不泄漏、嵌套依赖包不继承入口作用域、依赖配置错误与缓存失效、同包子目录覆盖包根、`lx test` 依赖配置），`dslcfg` 单测 3 例，LSP 单测 2 例（子模块/依赖包配置联动）；教程 §5.13/§20.3 同步 |
 
 ## 12. 风险
