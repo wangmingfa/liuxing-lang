@@ -12,7 +12,7 @@
 use crate::diagnostics::{Diag, Span};
 use crate::lexer::{Tok, Token, lex, lex_at};
 use crate::module::{FsResolver, Resolver};
-use crate::parser::parse_program;
+use crate::parser::{parse_program, parse_program_with_dsl};
 
 // ---------------------------------------------------------------------------
 // 极简 JSON（够协议用：null / bool / 数字(原样保留) / 字符串 / 数组 / 对象）
@@ -630,6 +630,232 @@ fn collect_uses(items: &[crate::ast::Item], out: &mut Vec<Import>) {
     }
 }
 
+/// 是否为 `lx.dsl.toml` 配置文档。
+fn is_config_uri(uri: &str) -> bool {
+    let Some(path) = uri_to_path(uri) else {
+        return false;
+    };
+    path == crate::dslcfg::CONFIG_FILE
+        || path.ends_with(&format!("/{}", crate::dslcfg::CONFIG_FILE))
+        || path.ends_with(&format!("\\{}", crate::dslcfg::CONFIG_FILE))
+}
+
+/// 配置文档的分析：只有配置诊断（`LX0366`/`LX0360`），不做 `.lx` 词法/语义分析。
+fn config_analyze(src: &str) -> Doc {
+    let (_cfg, diags) = crate::dslcfg::DslConfig::parse(src);
+    Doc {
+        text: src.to_string(),
+        version: 0,
+        diags,
+        syms: Vec::new(),
+        idents: Vec::new(),
+        paths: Vec::new(),
+        imports: Vec::new(),
+        locals: crate::sema::LocalSyms::default(),
+        starts: line_starts(src),
+    }
+}
+
+/// 配置文档的诊断（`refresh` 用）。
+fn config_diags(src: &str) -> Vec<Diag> {
+    crate::dslcfg::DslConfig::parse(src).1
+}
+
+fn push_cfg_item(
+    out: &mut Vec<Json>,
+    seen: &mut std::collections::HashSet<String>,
+    prefix: &str,
+    label: &str,
+    kind: i64,
+    detail: &str,
+) {
+    if !label.starts_with(prefix) || label.is_empty() || !seen.insert(label.to_string()) {
+        return;
+    }
+    out.push(Json::obj(vec![
+        ("label", Json::str(label.to_string())),
+        ("kind", Json::num(kind)),
+        ("detail", Json::str(detail.to_string())),
+    ]));
+}
+
+/// 当前 `.lx` 文档里可用的渲染函数候选：
+/// 自由函数 `fn_name`、关联函数 `Type::new`、`impl` 方法 `Type::method`。
+fn config_fn_candidates(server: &Server) -> Vec<(String, i64, String)> {
+    let mut out: Vec<(String, i64, String)> = Vec::new();
+    for (uri, doc) in &server.docs {
+        if is_config_uri(uri) {
+            continue;
+        }
+        for sym in &doc.syms {
+            match sym.kind {
+                SK_FUNCTION => out.push((sym.name.clone(), SK_FUNCTION, sym.detail.clone())),
+                SK_STRUCT => out.push((
+                    format!("{}::new", sym.name),
+                    SK_METHOD,
+                    format!("{}::new", sym.name),
+                )),
+                SK_METHOD => {
+                    let target = sym
+                        .detail
+                        .lines()
+                        .next()
+                        .and_then(|l| l.strip_prefix("impl "))
+                        .map(|s| s.trim().to_string());
+                    if let Some(t) = target {
+                        out.push((
+                            format!("{t}::{}", sym.name),
+                            SK_METHOD,
+                            format!("{t}::{}", sym.name),
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out.dedup_by(|a, b| a.0 == b.0);
+    out
+}
+
+/// 配置文档补全：节头、键名，以及 `base`/`roots`/`render`/`text_render`/`prefix` 的取值。
+fn config_completion_items(
+    server: &Server,
+    doc: &Doc,
+    line: u32,
+    col: u32,
+    prefix: &str,
+) -> Vec<Json> {
+    let mut out: Vec<Json> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let off = byte_of_lsp(&doc.text, &doc.starts, line, col);
+    let li = (line as usize).min(doc.starts.len().saturating_sub(1));
+    let ls = doc.starts[li];
+    let before = &doc.text[ls..off.min(doc.text.len())];
+    let trimmed_start = before.trim_start();
+
+    // 当前节：之前最后一个 `[[...]]` 头
+    let mut section = "";
+    for l in doc.text[..ls.min(doc.text.len())].lines() {
+        let t = l.trim();
+        if t.starts_with("[[") {
+            section = if t.contains("dsl.node") {
+                "node"
+            } else if t.contains("]]") {
+                "dsl"
+            } else {
+                ""
+            };
+        }
+    }
+
+    // 节头补全：行首 `[[`
+    if trimmed_start.starts_with("[[") {
+        push_cfg_item(&mut out, &mut seen, "", "dsl", 14, "注册一个 DSL 前缀");
+        push_cfg_item(
+            &mut out,
+            &mut seen,
+            "",
+            "dsl.node",
+            14,
+            "给 XML 基座的 DSL 登记允许的标签",
+        );
+        return out;
+    }
+
+    // `key = value` 位置
+    if let Some(eq) = before.find('=') {
+        let key = before[..eq].trim().trim_start_matches("- ").trim();
+        let after_eq = &before[eq + 1..];
+        // 去掉空白和起始引号，取光标前正在输入的值（允许 `::` 路径）
+        let val = after_eq.trim_start();
+        let val = val.trim_start_matches(['"', '\'']);
+        let val = val.trim_start();
+        let mut vprefix = String::new();
+        for ch in val.chars().rev() {
+            if ch.is_alphanumeric() || ch == '_' || ch == ':' {
+                vprefix.push(ch);
+            } else {
+                break;
+            }
+        }
+        let vprefix: String = vprefix.chars().rev().collect();
+        match key {
+            "base" => {
+                for (v, d) in [
+                    ("str", "纯字符串模板，不校验内容"),
+                    ("xml", "XML 子集语法，按节点表校验标签"),
+                ] {
+                    push_cfg_item(&mut out, &mut seen, &vprefix, v, 14, d);
+                }
+            }
+            "roots" => {
+                for (v, d) in [
+                    ("single", "正好一个根元素，产物 T"),
+                    ("fragment", "零或多个根元素/文本，产物 Vec<T>"),
+                ] {
+                    push_cfg_item(&mut out, &mut seen, &vprefix, v, 14, d);
+                }
+            }
+            "render" | "text_render" => {
+                for (name, kind, detail) in config_fn_candidates(server) {
+                    push_cfg_item(&mut out, &mut seen, &vprefix, &name, kind, &detail);
+                }
+            }
+            "prefix" => {
+                // 占用提示：内置前缀与已配置前缀都列出来，提醒不要重名
+                for p in crate::dslcfg::BUILTIN_PREFIXES {
+                    push_cfg_item(&mut out, &mut seen, &vprefix, p, 14, "内置前缀（不可覆盖）");
+                }
+                let (cfg, _diags) = crate::dslcfg::DslConfig::parse(&doc.text);
+                for e in &cfg.entries {
+                    push_cfg_item(
+                        &mut out,
+                        &mut seen,
+                        &vprefix,
+                        &e.prefix,
+                        14,
+                        "已在 lx.dsl.toml 里配置（不可重复）",
+                    );
+                }
+            }
+            "tag" => {
+                let (cfg, _diags) = crate::dslcfg::DslConfig::parse(&doc.text);
+                for e in &cfg.entries {
+                    for n in &e.nodes {
+                        push_cfg_item(&mut out, &mut seen, &vprefix, &n.tag, 14, "已登记的标签");
+                    }
+                }
+            }
+            _ => {}
+        }
+        return out;
+    }
+
+    // 键名补全
+    let keys: &[&str] = if section == "node" {
+        crate::dslcfg::KEY_NODE
+    } else if section == "dsl" {
+        crate::dslcfg::KEY_DSL
+    } else {
+        &[]
+    };
+    for k in keys {
+        let detail = match *k {
+            "prefix" => "DSL 前缀名（如 sql / form）",
+            "base" => "基座语法：str 或 xml",
+            "roots" => "XML 基座根形态：single | fragment",
+            "render" => "str 基座：把拼好的字符串交给该函数（可选）",
+            "text_render" => "XML 基座：文本子节点渲染函数（默认 text）",
+            "tag" => "XML 基座：允许的标签名",
+            _ => "",
+        };
+        push_cfg_item(&mut out, &mut seen, prefix, k, 14, detail);
+    }
+    out
+}
+
 /// 用模块展开后的全文重做诊断，再经 SourceMap 还原到各原文件的局部 span；
 /// 只返回属于 `path` 的诊断——子模块的诊断归子模块，不混进当前文件。
 ///
@@ -652,6 +878,9 @@ fn expanded_analysis(
 ) -> (Vec<Diag>, crate::sema::LocalSyms) {
     // 编辑器里也按 `lx.toml` 的依赖解析，否则依赖引用的文件加载不进来
     let man = crate::manifest::load_graph(path).unwrap_or_default();
+    // `lx.dsl.toml` 经同一个 resolver（Overlay）读取，未保存的配置缓冲区优先
+    let dsl_dir = crate::paths::parent(path);
+    let loaded_dsl = crate::dslcfg::load_with(resolver, &dsl_dir);
     let (expanded, sm) = match crate::module::expand_file_with(src, path, resolver, &man) {
         Ok(v) => v,
         Err(e) => {
@@ -663,7 +892,7 @@ fn expanded_analysis(
     };
     let mut all = Vec::new();
     let toks = lex(&expanded, &mut all);
-    let mut prog = parse_program(&toks, &mut all);
+    let mut prog = parse_program_with_dsl(&toks, &mut all, &loaded_dsl.config);
     prog.pkg_deps = man.root_aliases();
     prog.pkg_prefixes = man.prefixes.clone();
     // 编辑 core/<name>.lx 时按标准库口径检查，与 `lx check` 对齐（main.rs 里
@@ -1233,6 +1462,60 @@ impl Server {
     }
 
     fn refresh(&mut self, uri: &str, text: String, version: i64) -> Vec<(String, Json)> {
+        if is_config_uri(uri) {
+            let mut doc = config_analyze(&text);
+            doc.version = version;
+            let mut notes = vec![(
+                "textDocument/publishDiagnostics".to_string(),
+                publish_diagnostics(uri, version, &doc),
+            )];
+            self.docs.insert(uri.to_string(), doc);
+            // 配置变更：重算依赖这份 `lx.dsl.toml` 的已打开 `.lx` 文档
+            let edited_path = uri_to_path(uri);
+            let overlay = Overlay {
+                inner: self.resolver.as_ref(),
+                docs: &self.docs,
+            };
+            let mut affected: Vec<String> = Vec::new();
+            for (other_uri, _other_doc) in &self.docs {
+                if other_uri == uri || is_config_uri(other_uri) {
+                    continue;
+                }
+                let Some(other_path) = uri_to_path(other_uri) else {
+                    continue;
+                };
+                let dir = crate::paths::parent(&other_path);
+                let loaded = crate::dslcfg::load_with(&overlay, &dir);
+                if edited_path.as_deref() == Some(loaded.path.as_str()) {
+                    affected.push(other_uri.clone());
+                }
+            }
+            for puri in affected {
+                let Some(ppath) = uri_to_path(&puri) else {
+                    continue;
+                };
+                let Some((ptext, pversion)) =
+                    self.docs.get(&puri).map(|d| (d.text.clone(), d.version))
+                else {
+                    continue;
+                };
+                let fresh = {
+                    let overlay = Overlay {
+                        inner: self.resolver.as_ref(),
+                        docs: &self.docs,
+                    };
+                    expanded_diags(&ptext, &ppath, &overlay)
+                };
+                if let Some(pdoc) = self.docs.get_mut(&puri) {
+                    if !diags_equal(&pdoc.diags, &fresh) {
+                        pdoc.diags = fresh;
+                        let json = publish_diagnostics(&puri, pversion, pdoc);
+                        notes.push(("textDocument/publishDiagnostics".to_string(), json));
+                    }
+                }
+            }
+            return notes;
+        }
         let mut doc = analyze(&text);
         doc.version = version;
         // 符号表/idents/paths 仍来自单文件分析（span 是原文坐标，跳转/悬停依赖它）。
@@ -1568,8 +1851,13 @@ impl Server {
         let Some(doc) = self.docs.get(&uri) else {
             return Reply::ok(Json::Null);
         };
-        let prefix = prefix_at(&doc.text, &doc.starts, line, col);
-        let items = completion_items(doc, &prefix);
+        let items = if is_config_uri(&uri) {
+            let prefix = prefix_at(&doc.text, &doc.starts, line, col);
+            config_completion_items(self, doc, line, col, &prefix)
+        } else {
+            let prefix = prefix_at(&doc.text, &doc.starts, line, col);
+            completion_items(doc, &prefix)
+        };
         // CompletionList：isIncomplete=false 表示已给全（本实现不做懒加载补全）。
         Reply::ok(Json::obj(vec![
             ("isIncomplete", Json::Bool(false)),
@@ -3762,5 +4050,189 @@ mod tests {
             .and_then(|n| n.as_i64())
             .unwrap_or(-1);
         assert_eq!(ch, attr_n as i64, "hover range 应落在插值内光标处的标识符");
+    }
+    fn open_at_reply(srv: &mut Server, uri: &str, version: i64, src: &str) -> Reply {
+        let params = Json::obj(vec![(
+            "textDocument",
+            Json::obj(vec![
+                ("uri", Json::str(uri)),
+                ("version", Json::num(version)),
+                ("text", Json::str(src)),
+            ]),
+        )]);
+        srv.handle(&Json::obj(vec![
+            ("jsonrpc", Json::str("2.0")),
+            ("method", Json::str("textDocument/didOpen")),
+            ("params", params),
+        ]))
+    }
+
+    fn change_at(srv: &mut Server, uri: &str, version: i64, src: &str) -> Reply {
+        let params = Json::obj(vec![
+            (
+                "textDocument",
+                Json::obj(vec![
+                    ("uri", Json::str(uri)),
+                    ("version", Json::num(version)),
+                ]),
+            ),
+            (
+                "contentChanges",
+                Json::Arr(vec![Json::obj(vec![("text", Json::str(src))])]),
+            ),
+        ]);
+        srv.handle(&Json::obj(vec![
+            ("jsonrpc", Json::str("2.0")),
+            ("method", Json::str("textDocument/didChange")),
+            ("params", params),
+        ]))
+    }
+
+    fn cfg_diag_codes(notify: &[(String, Json)]) -> Vec<String> {
+        let mut out = Vec::new();
+        for (_, params) in notify {
+            if let Some(Json::Arr(xs)) = params.get("diagnostics") {
+                for d in xs {
+                    if let Some(c) = d.get("code").and_then(|c| c.as_str()) {
+                        out.push(c.to_string());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn config_document_diagnostics_and_malformed_no_panic() {
+        let mut srv = Server::new();
+        let cfg_uri = "file:///proj/lx.dsl.toml";
+        // 覆盖内置前缀 + 未知 base
+        let rep = open_at_reply(
+            &mut srv,
+            cfg_uri,
+            1,
+            "[[dsl]]\nprefix = \"xml\"\nbase = \"nope\"\n",
+        );
+        let codes = cfg_diag_codes(&rep.notify);
+        assert!(codes.contains(&"LX0360".to_string()), "codes: {codes:?}");
+        assert!(codes.contains(&"LX0366".to_string()), "codes: {codes:?}");
+        // 畸形配置（未闭合字符串）不 panic，仍给出 LX0366
+        let rep = change_at(
+            &mut srv,
+            cfg_uri,
+            2,
+            "[[dsl]]\nprefix = \"sql\nbase = \"xml\"\n",
+        );
+        let codes = cfg_diag_codes(&rep.notify);
+        assert!(codes.contains(&"LX0366".to_string()), "codes: {codes:?}");
+        // 空文档 / 随机垃圾同样不 panic
+        let rep = change_at(&mut srv, cfg_uri, 3, "[[[[\n= = =\n\"");
+        assert_eq!(rep.notify.len(), 1);
+    }
+
+    #[test]
+    fn config_completion_keys_values_and_fn_candidates() {
+        let mut srv = Server::new();
+        // 打开一个 .lx 文档提供函数候选
+        open_src(
+            &mut srv,
+            "fn sql_parse(s: str): str { s }\nstruct Form { x: i64 }\nimpl Form { fn new(): Form { Form { x: 0 } } }\nfn main() {}\n",
+        );
+        let cfg_uri = "file:///proj/lx.dsl.toml";
+        let cfg =
+            "[[dsl]]\nprefix = \"sql\"\nbase = \"\"\n\n[[dsl.node]]\ntag = \"\"\nrender = \"\"\n";
+        open_at_reply(&mut srv, cfg_uri, 1, cfg);
+
+        // 1) `base = "` 行（第 2 行 0 基，列 9 在引号后）→ str / xml
+        let labels =
+            completion_labels(srv.handle(&pos_at(cfg_uri, 1, "textDocument/completion", 2, 9)));
+        assert!(labels.contains(&"str".to_string()), "labels: {labels:?}");
+        assert!(labels.contains(&"xml".to_string()), "labels: {labels:?}");
+
+        // 2) `render = ""` 行（第 6 行）→ 函数候选（普通函数 / Type::new / impl 方法）
+        let labels =
+            completion_labels(srv.handle(&pos_at(cfg_uri, 2, "textDocument/completion", 6, 11)));
+        assert!(
+            labels.contains(&"sql_parse".to_string()),
+            "labels: {labels:?}"
+        );
+        assert!(
+            labels.contains(&"Form::new".to_string()),
+            "labels: {labels:?}"
+        );
+
+        // 3) `prefix = ""` 行（第 1 行）→ 内置前缀与已配置前缀占用提示
+        open_at_reply(
+            &mut srv,
+            cfg_uri,
+            2,
+            "[[dsl]]\nprefix = \"sql\"\nbase = \"str\"\n",
+        );
+        let labels =
+            completion_labels(srv.handle(&pos_at(cfg_uri, 3, "textDocument/completion", 1, 10)));
+        assert!(labels.contains(&"xml".to_string()), "labels: {labels:?}");
+        assert!(labels.contains(&"ui".to_string()), "labels: {labels:?}");
+        assert!(labels.contains(&"sql".to_string()), "labels: {labels:?}");
+
+        // 4) 节头补全 `[[` → dsl / dsl.node
+        let cfg2 = "[[\n";
+        open_at_reply(&mut srv, cfg_uri, 3, cfg2);
+        let labels =
+            completion_labels(srv.handle(&pos_at(cfg_uri, 4, "textDocument/completion", 0, 2)));
+        assert!(labels.contains(&"dsl".to_string()), "labels: {labels:?}");
+        assert!(
+            labels.contains(&"dsl.node".to_string()),
+            "labels: {labels:?}"
+        );
+
+        // 5) 键名补全：`[[dsl]]` 节内空行
+        let cfg3 = "[[dsl]]\npr\n";
+        open_at_reply(&mut srv, cfg_uri, 4, cfg3);
+        let labels =
+            completion_labels(srv.handle(&pos_at(cfg_uri, 5, "textDocument/completion", 1, 2)));
+        assert!(labels.contains(&"prefix".to_string()), "labels: {labels:?}");
+    }
+
+    #[test]
+    fn config_change_refreshes_open_lx_document_diagnostics() {
+        let mut srv = Server::new();
+        let cfg_uri = "file:///lx.dsl.toml";
+        let lx_uri = "file:///t.lx";
+        open_at_reply(
+            &mut srv,
+            cfg_uri,
+            1,
+            "[[dsl]]\nprefix = \"sql\"\nbase = \"str\"\n",
+        );
+        let rep = open_at_reply(&mut srv, lx_uri, 1, "fn main() {\n    let a = sql`x`\n}\n");
+        let codes = cfg_diag_codes(&rep.notify);
+        assert!(
+            !codes.contains(&"LX0361".to_string()),
+            "配置注册了 sql，不应报未注册：{codes:?}"
+        );
+        // 把配置里的 sql 改成别的前缀 → sql 未注册，已打开的 .lx 诊断刷新
+        let rep = change_at(
+            &mut srv,
+            cfg_uri,
+            2,
+            "[[dsl]]\nprefix = \"sql2\"\nbase = \"str\"\n",
+        );
+        let codes = cfg_diag_codes(&rep.notify);
+        assert!(
+            codes.contains(&"LX0361".to_string()),
+            "改配置后应联动报 LX0361：{codes:?}"
+        );
+        // 再改回来 → 诊断清除
+        let rep = change_at(
+            &mut srv,
+            cfg_uri,
+            3,
+            "[[dsl]]\nprefix = \"sql\"\nbase = \"str\"\n",
+        );
+        let codes = cfg_diag_codes(&rep.notify);
+        assert!(
+            !codes.contains(&"LX0361".to_string()),
+            "恢复配置后应清除 LX0361：{codes:?}"
+        );
     }
 }

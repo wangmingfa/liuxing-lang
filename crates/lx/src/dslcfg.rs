@@ -1,0 +1,1094 @@
+//! `lx.dsl.toml`：配置驱动自定义 DSL（设计稿 `docs/design/流星语言DSL设计-v1.md` §7.4）。
+//!
+//! 一个 `lx.dsl.toml` 里用 `[[dsl]]` 注册前缀：
+//!
+//! ```toml
+//! [[dsl]]
+//! prefix = "sql"
+//! base = "str"
+//! render = "sql_parse"     # 可选
+//!
+//! [[dsl]]
+//! prefix = "form"
+//! base = "xml"
+//! roots = "single"         # single | fragment，默认 single
+//! text_render = "text"     # 默认 "text"
+//!
+//! [[dsl.node]]
+//! tag = "Form"
+//! render = "Form_new"
+//! ```
+//!
+//! 本模块只做「读取 + 解析 + 校验」，不碰 AST（展开在 `dsl.rs`）。
+//! 错误码：`LX0366` 配置本身不合法（TOML 形状/字段/取值），`LX0360` 前缀重复
+//! （与内置 `xml`/`ui` 重名或配置里重复注册）。
+//!
+//! 解析器只支持 TOML 的这个子集：`#` 注释、`[[dsl]]` / `[[dsl.node]]` 数组表、
+//! `key = "value"`（双引号基本转义或单引号字面量）。不引入第三方 TOML 依赖。
+
+use crate::diagnostics::{Diag, Span};
+use crate::lexer;
+use crate::module::Resolver;
+use crate::paths;
+
+/// 配置文件名。
+pub const CONFIG_FILE: &str = "lx.dsl.toml";
+
+/// 内置前缀（不可在配置里覆盖）。
+pub const BUILTIN_PREFIXES: &[&str] = &["xml", "ui"];
+
+/// 配置里 `[[dsl]]` 允许的键（LSP 补全用）。
+pub const KEY_DSL: &[&str] = &["prefix", "base", "roots", "render", "text_render"];
+
+/// 配置里 `[[dsl.node]]` 允许的键（LSP 补全用）。
+pub const KEY_NODE: &[&str] = &["tag", "render"];
+
+/// `base` 允许的取值（LSP 补全用）。
+pub const BASE_VALUES: &[&str] = &["str", "xml"];
+
+/// `roots` 允许的取值（LSP 补全用）。
+pub const ROOTS_VALUES: &[&str] = &["single", "fragment"];
+
+/// DSL 继承的基座语法。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DslBase {
+    /// 纯字符串：字面量按普通模板语义拼成 `str`，不校验内容。
+    #[default]
+    Str,
+    /// XML 子集：按编译器内建的 XML 语法解析，标签必须在 `[[dsl.node]]` 里登记。
+    Xml,
+}
+
+/// XML 基座允许的根形态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Roots {
+    /// 正好一个根元素，产物是单个 `T`。
+    #[default]
+    Single,
+    /// 零个或多个根元素/根级文本，产物是 `Vec<T>`。
+    Fragment,
+}
+
+/// 一个 `[[dsl.node]]`：标签名 → 渲染函数。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DslNode {
+    pub tag: String,
+    pub render: String,
+}
+
+/// 一个 `[[dsl]]`：前缀与它的基座配置。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DslEntry {
+    pub prefix: String,
+    pub base: DslBase,
+    pub roots: Roots,
+    /// `base = "str"` 时可选：把拼好的字符串交给这个函数。
+    pub render: Option<String>,
+    /// `base = "xml"` 时文本子节点的渲染函数，默认 `text`。
+    pub text_render: String,
+    /// `base = "xml"` 时允许的标签表。
+    pub nodes: Vec<DslNode>,
+}
+
+/// 解析后的 `lx.dsl.toml`。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DslConfig {
+    pub entries: Vec<DslEntry>,
+}
+
+impl DslConfig {
+    pub fn entry(&self, prefix: &str) -> Option<&DslEntry> {
+        self.entries.iter().find(|e| e.prefix == prefix)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// 解析配置文件正文。纯函数：不读写文件、不 panic，尽量收集全部诊断。
+    pub fn parse(text: &str) -> (DslConfig, Vec<Diag>) {
+        let (raws, mut diags) = scan(text);
+        let mut entries: Vec<DslEntry> = Vec::new();
+        let mut seen_prefix: Vec<String> = Vec::new();
+
+        for raw in raws.entries {
+            if raw.has_errors {
+                continue;
+            }
+            let header = raw.span;
+            let prefix = match raw.prefix {
+                Some((v, sp)) => (v, sp),
+                None => {
+                    diags.push(Diag::new("LX0366", "`[[dsl]]` 缺少 `prefix`", header));
+                    continue;
+                }
+            };
+            let (prefix_str, prefix_span) = prefix;
+            let mut bad = false;
+
+            // prefix 语法
+            if let Some(why) = invalid_prefix_reason(&prefix_str) {
+                diags.push(Diag::new(
+                    "LX0366",
+                    format!("DSL 前缀 `{prefix_str}` 不合法：{why}"),
+                    prefix_span,
+                ));
+                bad = true;
+            } else if BUILTIN_PREFIXES.contains(&prefix_str.as_str()) {
+                diags.push(Diag::new(
+                    "LX0360",
+                    format!("DSL 前缀 `{prefix_str}` 是内置前缀，不能在 lx.dsl.toml 里覆盖"),
+                    prefix_span,
+                ));
+                bad = true;
+            } else if seen_prefix.iter().any(|p| p == &prefix_str) {
+                diags.push(Diag::new(
+                    "LX0360",
+                    format!("DSL 前缀 `{prefix_str}` 在 lx.dsl.toml 里重复注册"),
+                    prefix_span,
+                ));
+                bad = true;
+            }
+
+            let base_v = match raw.base {
+                Some((v, sp)) => match v.as_str() {
+                    "str" => Some((DslBase::Str, sp)),
+                    "xml" => Some((DslBase::Xml, sp)),
+                    _ => {
+                        diags.push(Diag::new(
+                            "LX0366",
+                            format!("未知的 `base` 取值 `{v}`：目前只支持 `str` 与 `xml`"),
+                            sp,
+                        ));
+                        None
+                    }
+                },
+                None => {
+                    diags.push(Diag::new("LX0366", "`[[dsl]]` 缺少 `base`", header));
+                    None
+                }
+            };
+            let Some((base, _)) = base_v else {
+                continue;
+            };
+            if base == DslBase::Str {
+                if let Some((_, sp)) = raw.roots {
+                    diags.push(Diag::new(
+                        "LX0366",
+                        "`base = \"str\"` 不支持 `roots`：str 基座不解析结构",
+                        sp,
+                    ));
+                    bad = true;
+                }
+            }
+            let roots = match raw.roots {
+                Some((v, sp)) if base == DslBase::Xml => match v.as_str() {
+                    "single" => Roots::Single,
+                    "fragment" => Roots::Fragment,
+                    _ => {
+                        diags.push(Diag::new(
+                            "LX0366",
+                            format!("未知的 `roots` 取值 `{v}`：只支持 `single` 与 `fragment`"),
+                            sp,
+                        ));
+                        bad = true;
+                        Roots::Single
+                    }
+                },
+                _ => Roots::Single,
+            };
+
+            let render = match raw.render {
+                Some((v, sp)) => {
+                    if v.trim().is_empty() {
+                        diags.push(Diag::new("LX0366", "`render` 不能为空", sp));
+                        bad = true;
+                        None
+                    } else if base == DslBase::Xml {
+                        diags.push(Diag::new(
+                            "LX0366",
+                            "`base = \"xml\"` 不支持 DSL 级 `render`：请在 `[[dsl.node]]` 的 `render` 指定各标签的渲染函数",
+                            sp,
+                        ));
+                        bad = true;
+                        None
+                    } else if !valid_render_path(&v) {
+                        diags.push(Diag::new(
+                            "LX0366",
+                            format!(
+                                "`render` 取值 `{v}` 不是合法的函数名/路径（形如 `fn_name` 或 `mod::fn_name`）"
+                            ),
+                            sp,
+                        ));
+                        bad = true;
+                        None
+                    } else {
+                        Some(v)
+                    }
+                }
+                None => None,
+            };
+
+            let text_render = match raw.text_render {
+                Some((v, sp)) => {
+                    if v.trim().is_empty() {
+                        diags.push(Diag::new("LX0366", "`text_render` 不能为空", sp));
+                        bad = true;
+                        "text".to_string()
+                    } else if base == DslBase::Str {
+                        diags.push(Diag::new(
+                            "LX0366",
+                            "`base = \"str\"` 不支持 `text_render`：str 基座不解析标签",
+                            sp,
+                        ));
+                        bad = true;
+                        "text".to_string()
+                    } else if !valid_render_path(&v) {
+                        diags.push(Diag::new(
+                            "LX0366",
+                            format!(
+                                "`text_render` 取值 `{v}` 不是合法的函数名/路径（形如 `fn_name` 或 `mod::fn_name`）"
+                            ),
+                            sp,
+                        ));
+                        bad = true;
+                        "text".to_string()
+                    } else {
+                        v
+                    }
+                }
+                None => "text".to_string(),
+            };
+
+            let mut nodes: Vec<DslNode> = Vec::new();
+            if !raw.nodes.is_empty() && base == DslBase::Str {
+                for n in &raw.nodes {
+                    diags.push(Diag::new(
+                        "LX0366",
+                        "`base = \"str\"` 不支持 `[[dsl.node]]`：str 基座不校验标签",
+                        n.span,
+                    ));
+                }
+                bad = true;
+            } else {
+                for n in &raw.nodes {
+                    if n.has_errors {
+                        bad = true;
+                        continue;
+                    }
+                    let Some((tag, tag_sp)) = &n.tag else {
+                        diags.push(Diag::new("LX0366", "`[[dsl.node]]` 缺少 `tag`", n.span));
+                        bad = true;
+                        continue;
+                    };
+                    if tag.trim().is_empty() {
+                        diags.push(Diag::new("LX0366", "`tag` 不能为空", *tag_sp));
+                        bad = true;
+                        continue;
+                    }
+                    let Some((render, render_sp)) = &n.render else {
+                        diags.push(Diag::new(
+                            "LX0366",
+                            format!("`[[dsl.node]]`（tag = `{tag}`）缺少 `render`"),
+                            n.span,
+                        ));
+                        bad = true;
+                        continue;
+                    };
+                    if render.trim().is_empty() {
+                        diags.push(Diag::new(
+                            "LX0366",
+                            format!("`[[dsl.node]]`（tag = `{tag}`）的 `render` 不能为空"),
+                            *render_sp,
+                        ));
+                        bad = true;
+                        continue;
+                    }
+                    if !valid_render_path(render) {
+                        diags.push(Diag::new(
+                            "LX0366",
+                            format!(
+                                "标签 `{tag}` 的 `render` 取值 `{render}` 不是合法的函数名/路径（形如 `fn_name`、`Type::new`、`mod::fn_name`）"
+                            ),
+                            *render_sp,
+                        ));
+                        bad = true;
+                        continue;
+                    }
+                    if nodes.iter().any(|x| &x.tag == tag) {
+                        diags.push(Diag::new(
+                            "LX0366",
+                            format!("标签 `{tag}` 在同一 DSL 里重复登记"),
+                            *tag_sp,
+                        ));
+                        bad = true;
+                        continue;
+                    }
+                    nodes.push(DslNode {
+                        tag: tag.clone(),
+                        render: render.clone(),
+                    });
+                }
+            }
+            if base == DslBase::Xml && raw.nodes.is_empty() {
+                diags.push(Diag::new(
+                    "LX0366",
+                    format!(
+                        "`base = \"xml\"` 的 DSL `{prefix_str}` 必须用 `[[dsl.node]]` 登记允许的标签"
+                    ),
+                    header,
+                ));
+                bad = true;
+            }
+
+            if bad {
+                continue;
+            }
+            seen_prefix.push(prefix_str.clone());
+            entries.push(DslEntry {
+                prefix: prefix_str,
+                base,
+                roots,
+                render,
+                text_render,
+                nodes,
+            });
+        }
+
+        (DslConfig { entries }, diags)
+    }
+}
+
+/// `prefix` 是否可用于 ``prefix`...` ``：必须是非保留的普通标识符。
+/// 函数名/路径校验：`fn_name`、`Type::new`、`mod::fn_name`（段间 `::`）。
+fn valid_render_path(s: &str) -> bool {
+    let segs: Vec<&str> = s.split("::").collect();
+    if segs.is_empty() {
+        return false;
+    }
+    segs.iter().all(|seg| {
+        let mut chars = seg.chars();
+        matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && !seg.contains("__")
+    })
+}
+
+fn invalid_prefix_reason(s: &str) -> Option<&'static str> {
+    if s.is_empty() {
+        return Some("前缀不能为空");
+    }
+    let mut chars = s.chars();
+    let first = chars.next().unwrap();
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return Some("必须以字母或下划线开头");
+    }
+    if !s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Some("只能包含字母、数字和下划线");
+    }
+    if s == "_" {
+        return Some("`_` 是保留标识符");
+    }
+    if s == "d" {
+        return Some("`d` 是保留前缀（d 模板）");
+    }
+    if s.contains("__") {
+        return Some("不能包含连续下划线 `__`");
+    }
+    if lexer::keyword(s).is_some() {
+        return Some("不能是关键字");
+    }
+    None
+}
+
+/// 加载结果：配置 + 来源（供诊断渲染）+ 配置错误。
+#[derive(Debug, Clone, Default)]
+pub struct LoadedConfig {
+    pub config: DslConfig,
+    /// 配置文件路径；空串表示当前作用域没有 `lx.dsl.toml`。
+    pub path: String,
+    /// 配置文件原文。
+    pub source: String,
+    /// 解析/校验得到的配置诊断（`LX0366` / `LX0360`）。
+    pub diags: Vec<Diag>,
+}
+
+impl LoadedConfig {
+    pub fn has_errors(&self) -> bool {
+        !self.diags.is_empty()
+    }
+}
+
+/// 按入口文件所在目录加载配置（真实文件系统）。
+///
+/// 作用域：包根（`lx.toml` 所在目录）只用同目录的 `lx.dsl.toml`；单文件模式下从
+/// `dir` 向上逐级找第一个 `lx.dsl.toml`。没有则返回空配置（行为与未引入本特性前一致）。
+pub fn load_for(dir: &str) -> LoadedConfig {
+    load_with(&crate::module::FsResolver, dir)
+}
+
+/// 同 [`load_for`]，但经 [`Resolver`] 读取（LSP 用 `Overlay` 让未保存的缓冲区优先）。
+pub fn load_with(resolver: &dyn Resolver, dir: &str) -> LoadedConfig {
+    let Some(path) = find_config(resolver, dir) else {
+        return LoadedConfig::default();
+    };
+    let Some(text) = resolver.read(&path) else {
+        return LoadedConfig::default();
+    };
+    let (config, diags) = DslConfig::parse(&text);
+    LoadedConfig {
+        config,
+        path,
+        source: text,
+        diags,
+    }
+}
+
+/// 在 `dir` 处查找生效的 `lx.dsl.toml` 路径。
+pub fn find_config(resolver: &dyn Resolver, dir: &str) -> Option<String> {
+    if dir.is_empty() {
+        return None;
+    }
+    let mut cur = paths::normalize(dir);
+    loop {
+        let manifest = paths::join(&cur, "lx.toml");
+        let is_pkg = resolver.read(&manifest).is_some();
+        let cand = paths::join(&cur, CONFIG_FILE);
+        if resolver.read(&cand).is_some() {
+            return Some(cand);
+        }
+        if is_pkg {
+            return None;
+        }
+        let parent = paths::parent(&cur);
+        if parent == cur {
+            return None;
+        }
+        cur = parent;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// TOML 子集扫描
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Default)]
+struct RawDsl {
+    span: Span,
+    has_errors: bool,
+    prefix: Option<(String, Span)>,
+    base: Option<(String, Span)>,
+    roots: Option<(String, Span)>,
+    render: Option<(String, Span)>,
+    text_render: Option<(String, Span)>,
+    nodes: Vec<RawNode>,
+}
+
+#[derive(Debug, Default)]
+struct RawNode {
+    span: Span,
+    has_errors: bool,
+    tag: Option<(String, Span)>,
+    render: Option<(String, Span)>,
+}
+
+struct RawConfig {
+    entries: Vec<RawDsl>,
+}
+
+/// 把配置文件正文切成 `[[dsl]]` / `[[dsl.node]]` 记录；语法问题报 `LX0366`。
+fn scan(text: &str) -> (RawConfig, Vec<Diag>) {
+    let mut out = RawConfig {
+        entries: Vec::new(),
+    };
+    let mut diags: Vec<Diag> = Vec::new();
+    let bytes = text.as_bytes();
+    let mut pos = 0usize;
+    // 当前所处节：0 = 顶层（尚无节），1 = [[dsl]]，2 = [[dsl.node]]
+    let mut section = 0u8;
+
+    while pos < bytes.len() {
+        // 跳过空白与空行
+        while pos < bytes.len()
+            && (bytes[pos] == b' '
+                || bytes[pos] == b'\t'
+                || bytes[pos] == b'\r'
+                || bytes[pos] == b'\n')
+        {
+            pos += 1;
+        }
+        if pos >= bytes.len() {
+            break;
+        }
+        if bytes[pos] == b'#' {
+            while pos < bytes.len() && bytes[pos] != b'\n' {
+                pos += 1;
+            }
+            continue;
+        }
+        if bytes[pos] == b'[' {
+            let line_start = pos;
+            let line_end = line_end_at(bytes, pos);
+            let line = &text[line_start..line_end];
+            let trimmed_end = line_end - line.trim_end().len();
+            let _ = trimmed_end;
+            let header_raw = strip_trailing_comment(line);
+            let header_raw = header_raw.trim();
+            let header_span = Span::new(line_start, line_start + header_raw.len());
+            if header_raw == "[[dsl]]" {
+                out.entries.push(RawDsl {
+                    span: header_span,
+                    ..Default::default()
+                });
+                section = 1;
+            } else if header_raw == "[[dsl.node]]" {
+                let Some(cur) = out.entries.last_mut() else {
+                    diags.push(Diag::new(
+                        "LX0366",
+                        "`[[dsl.node]]` 必须写在某个 `[[dsl]]` 之后",
+                        header_span,
+                    ));
+                    section = 3;
+                    pos = skip_to_eol(bytes, pos);
+                    continue;
+                };
+                cur.nodes.push(RawNode {
+                    span: header_span,
+                    ..Default::default()
+                });
+                section = 2;
+            } else {
+                diags.push(Diag::new(
+                    "LX0366",
+                    format!("未知的配置节 `{header_raw}`：只支持 `[[dsl]]` 与 `[[dsl.node]]`"),
+                    header_span,
+                ));
+                section = 3; // 吞掉该节下的键值，避免刷屏
+            }
+            pos = skip_to_eol(bytes, pos);
+            continue;
+        }
+
+        // key = value
+        let line_start = pos;
+        let key_start = pos;
+        while pos < bytes.len() && is_bare_key_byte(bytes[pos]) {
+            pos += 1;
+        }
+        if pos == key_start {
+            let sp = Span::new(line_start, (line_start + 1).min(text.len()));
+            diags.push(Diag::new(
+                "LX0366",
+                "配置行必须以 `键 = \"值\"` 或 `[[dsl]]` 的形式出现",
+                sp,
+            ));
+            pos = skip_to_eol(bytes, pos);
+            continue;
+        }
+        let key = text[key_start..pos].to_string();
+        let key_span = Span::new(key_start, pos);
+        while pos < bytes.len() && (bytes[pos] == b' ' || bytes[pos] == b'\t') {
+            pos += 1;
+        }
+        if pos >= bytes.len() || bytes[pos] != b'=' {
+            diags.push(Diag::new(
+                "LX0366",
+                format!("`{key}` 后面缺少 `=`"),
+                Span::new(key_start, pos.min(text.len())),
+            ));
+            pos = skip_to_eol(bytes, pos);
+            continue;
+        }
+        pos += 1;
+        while pos < bytes.len() && (bytes[pos] == b' ' || bytes[pos] == b'\t') {
+            pos += 1;
+        }
+        let (val, val_span, consumed) = match parse_string(text, pos) {
+            Ok(v) => v,
+            Err((msg, sp)) => {
+                diags.push(Diag::new("LX0366", msg, sp));
+                pos = skip_to_eol(bytes, pos);
+                continue;
+            }
+        };
+        pos = consumed;
+        // 值后面只允许空白 / 注释 / 换行
+        let rest_end = skip_to_eol(bytes, pos);
+        let rest = text[pos..rest_end].trim();
+        if !rest.is_empty() && !rest.starts_with('#') {
+            diags.push(Diag::new(
+                "LX0366",
+                format!("`{key}` 的值后面有多余内容"),
+                Span::new(pos, rest_end),
+            ));
+        }
+        pos = rest_end;
+
+        if section == 0 {
+            diags.push(Diag::new(
+                "LX0366",
+                format!("键 `{key}` 必须写在 `[[dsl]]` 或 `[[dsl.node]]` 里"),
+                key_span,
+            ));
+            continue;
+        }
+        if section == 3 {
+            continue;
+        }
+        let cur = out.entries.last_mut().expect("section implies entry");
+        if section == 1 {
+            let slot = match key.as_str() {
+                "prefix" => &mut cur.prefix,
+                "base" => &mut cur.base,
+                "roots" => &mut cur.roots,
+                "render" => &mut cur.render,
+                "text_render" => &mut cur.text_render,
+                _ => {
+                    diags.push(Diag::new(
+                        "LX0366",
+                        format!("`[[dsl]]` 里不支持的键 `{key}`（可用：prefix、base、roots、render、text_render）"),
+                        key_span,
+                    ));
+                    cur.has_errors = true;
+                    continue;
+                }
+            };
+            if slot.is_some() {
+                diags.push(Diag::new(
+                    "LX0366",
+                    format!("键 `{key}` 在同一个 `[[dsl]]` 里重复出现"),
+                    key_span,
+                ));
+                cur.has_errors = true;
+                continue;
+            }
+            *slot = Some((val, val_span));
+        } else {
+            let node = cur.nodes.last_mut().expect("section 2 implies node");
+            let slot = match key.as_str() {
+                "tag" => &mut node.tag,
+                "render" => &mut node.render,
+                _ => {
+                    diags.push(Diag::new(
+                        "LX0366",
+                        format!("`[[dsl.node]]` 里不支持的键 `{key}`（可用：tag、render）"),
+                        key_span,
+                    ));
+                    node.has_errors = true;
+                    continue;
+                }
+            };
+            if slot.is_some() {
+                diags.push(Diag::new(
+                    "LX0366",
+                    format!("键 `{key}` 在同一个 `[[dsl.node]]` 里重复出现"),
+                    key_span,
+                ));
+                node.has_errors = true;
+                continue;
+            }
+            *slot = Some((val, val_span));
+        }
+    }
+
+    (out, diags)
+}
+
+fn is_bare_key_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
+fn line_end_at(bytes: &[u8], from: usize) -> usize {
+    let mut i = from;
+    while i < bytes.len() && bytes[i] != b'\n' {
+        i += 1;
+    }
+    i
+}
+
+fn skip_to_eol(bytes: &[u8], from: usize) -> usize {
+    let mut i = from;
+    while i < bytes.len() && bytes[i] != b'\n' {
+        i += 1;
+    }
+    if i < bytes.len() && bytes[i] == b'\n' {
+        i += 1;
+    }
+    i
+}
+
+fn strip_trailing_comment(line: &str) -> &str {
+    match line.find('#') {
+        Some(i) => &line[..i],
+        None => line,
+    }
+}
+
+/// 解析一个字符串字面量，返回 `(值, span, 结束位置)`。
+fn parse_string(text: &str, start: usize) -> Result<(String, Span, usize), (String, Span)> {
+    let bytes = text.as_bytes();
+    if start >= bytes.len() {
+        return Err(("`=` 后面缺少字符串值".to_string(), Span::new(start, start)));
+    }
+    let q = bytes[start];
+    if q != b'"' && q != b'\'' {
+        let end = line_end_at(bytes, start);
+        return Err((
+            "配置值必须是双引号或单引号字符串".to_string(),
+            Span::new(start, end.max(start + 1).min(text.len())),
+        ));
+    }
+    let mut out = String::new();
+    let mut i = start + 1;
+    if q == b'\'' {
+        while i < bytes.len() && bytes[i] != b'\'' && bytes[i] != b'\n' {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b'\'' {
+            return Err((
+                "单引号字符串没有闭合".to_string(),
+                Span::new(start, i.min(text.len())),
+            ));
+        }
+        out.push_str(&text[start + 1..i]);
+        return Ok((out, Span::new(start, i + 1), i + 1));
+    }
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                return Ok((out, Span::new(start, i + 1), i + 1));
+            }
+            b'\n' => {
+                return Err(("双引号字符串没有闭合".to_string(), Span::new(start, i)));
+            }
+            b'\\' => {
+                if i + 1 >= bytes.len() {
+                    return Err(("转义序列不完整".to_string(), Span::new(i, i + 1)));
+                }
+                let c = bytes[i + 1];
+                let decoded = match c {
+                    b'"' => '"',
+                    b'\\' => '\\',
+                    b'n' => '\n',
+                    b't' => '\t',
+                    b'r' => '\r',
+                    b'b' => '\x08',
+                    b'f' => '\x0c',
+                    b'u' => {
+                        if i + 6 > bytes.len() {
+                            return Err((
+                                "`\\u` 转义需要 4 位十六进制".to_string(),
+                                Span::new(i, bytes.len()),
+                            ));
+                        }
+                        let hex = &text[i + 2..i + 6];
+                        match u32::from_str_radix(hex, 16).ok().and_then(char::from_u32) {
+                            Some(ch) => {
+                                out.push(ch);
+                                i += 6;
+                                continue;
+                            }
+                            None => {
+                                return Err((
+                                    format!("非法的 `\\u` 转义 `{hex}`"),
+                                    Span::new(i, i + 6),
+                                ));
+                            }
+                        }
+                    }
+                    _ => {
+                        return Err((
+                            format!("不支持的转义序列 `\\{}`", c as char),
+                            Span::new(i, i + 2),
+                        ));
+                    }
+                };
+                out.push(decoded);
+                i += 2;
+            }
+            b => {
+                // 原样复制一个 UTF-8 字符
+                let ch_len = utf8_len(b);
+                let end = (i + ch_len).min(text.len());
+                out.push_str(&text[i..end]);
+                i = end;
+            }
+        }
+    }
+    Err((
+        "双引号字符串没有闭合".to_string(),
+        Span::new(start, bytes.len()),
+    ))
+}
+
+fn utf8_len(b: u8) -> usize {
+    if b < 0x80 {
+        1
+    } else if b >> 5 == 0b110 {
+        2
+    } else if b >> 4 == 0b1110 {
+        3
+    } else {
+        4
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_ok(text: &str) -> DslConfig {
+        let (cfg, diags) = DslConfig::parse(text);
+        assert!(diags.is_empty(), "不应有诊断：{diags:?}\ntext:\n{text}");
+        cfg
+    }
+
+    fn parse_err(text: &str, code: &str) -> Vec<Diag> {
+        let (_cfg, diags) = DslConfig::parse(text);
+        assert!(
+            diags.iter().any(|d| d.code == code),
+            "期望 {code}，实际 {diags:?}\ntext:\n{text}"
+        );
+        diags
+    }
+
+    #[test]
+    fn empty_and_comment_only() {
+        assert!(parse_ok("").is_empty());
+        assert!(parse_ok("# only comment\n   \n").is_empty());
+    }
+
+    #[test]
+    fn str_and_xml_entries_parse() {
+        let cfg = parse_ok(
+            r#"
+# 注释
+[[dsl]]
+prefix = "sql"
+base = "str"
+render = "sql_parse"
+
+[[dsl]]
+prefix = "form"
+base = "xml"
+roots = "fragment"
+text_render = "txt"
+
+[[dsl.node]]
+tag = "Form"
+render = "form_new"
+
+[[dsl.node]]
+tag = 'Item'
+render = 'item_new'
+"#,
+        );
+        assert_eq!(cfg.entries.len(), 2);
+        let sql = cfg.entry("sql").unwrap();
+        assert_eq!(sql.base, DslBase::Str);
+        assert_eq!(sql.render.as_deref(), Some("sql_parse"));
+        assert_eq!(sql.roots, Roots::Single);
+        assert_eq!(sql.text_render, "text");
+        assert!(sql.nodes.is_empty());
+        let form = cfg.entry("form").unwrap();
+        assert_eq!(form.base, DslBase::Xml);
+        assert_eq!(form.roots, Roots::Fragment);
+        assert_eq!(form.text_render, "txt");
+        assert_eq!(form.render, None);
+        assert_eq!(
+            form.nodes,
+            vec![
+                DslNode {
+                    tag: "Form".to_string(),
+                    render: "form_new".to_string()
+                },
+                DslNode {
+                    tag: "Item".to_string(),
+                    render: "item_new".to_string()
+                },
+            ]
+        );
+        assert!(cfg.entry("nope").is_none());
+    }
+
+    #[test]
+    fn inline_comments_and_escapes() {
+        let cfg = parse_ok("[[dsl]]\nprefix = \"sql\" # 行尾注释\nbase = \"str\"\n");
+        assert!(cfg.entry("sql").is_some());
+        // 双引号基本转义：`\n` 解开后不满足前缀标识符规则 → LX0366
+        let (_cfg, diags) = DslConfig::parse("[[dsl]]\nprefix = \"a\\nb\"\nbase = \"str\"\n");
+        assert!(diags.iter().any(|d| d.code == "LX0366"), "{diags:?}");
+        // 单引号字面量不处理转义
+        let (_cfg, diags) = DslConfig::parse("[[dsl]]\nprefix = 'a\\nb'\nbase = 'str'\n");
+        assert!(diags.iter().any(|d| d.code == "LX0366"), "{diags:?}");
+        // 合法转义落在值里但前缀仍是合法标识符
+        let cfg = parse_ok("[[dsl]]\nprefix = \"ok\"\nbase = \"str\"\n");
+        assert!(cfg.entry("ok").is_some());
+    }
+
+    #[test]
+    fn invalid_prefix_reasons() {
+        for (p, want) in [
+            ("fn", "关键字"),
+            ("a__b", "__"),
+            ("_", "保留标识符"),
+            ("d", "d"),
+            ("1a", "字母或下划线开头"),
+            ("a-b", "字母、数字和下划线"),
+            ("", "为空"),
+        ] {
+            let diags = parse_err(
+                &format!("[[dsl]]\nprefix = \"{p}\"\nbase = \"str\"\n"),
+                "LX0366",
+            );
+            assert!(
+                diags.iter().any(|d| d.msg.contains(want)),
+                "前缀 `{p}` 应提到 `{want}`：{diags:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn builtin_and_duplicate_prefix_lx0360() {
+        parse_err("[[dsl]]\nprefix = \"xml\"\nbase = \"str\"\n", "LX0360");
+        parse_err("[[dsl]]\nprefix = \"ui\"\nbase = \"str\"\n", "LX0360");
+        parse_err(
+            "[[dsl]]\nprefix = \"sql\"\nbase = \"str\"\n[[dsl]]\nprefix = \"sql\"\nbase = \"str\"\n",
+            "LX0360",
+        );
+    }
+
+    #[test]
+    fn bad_entry_does_not_drop_later_good_entry() {
+        let (cfg, diags) = DslConfig::parse(
+            "[[dsl]]\nprefix = \"bad\"\nbase = \"nope\"\n[[dsl]]\nprefix = \"sql\"\nbase = \"str\"\n",
+        );
+        assert!(diags.iter().any(|d| d.code == "LX0366"));
+        assert!(cfg.entry("bad").is_none());
+        assert!(cfg.entry("sql").is_some());
+    }
+
+    #[test]
+    fn malformed_toml_never_panics() {
+        for text in [
+            "[[",
+            "[[]]",
+            "[[dsl",
+            "[[dsl]]\n",
+            "[[dsl]]\n=",
+            "[[dsl]]\nprefix =",
+            "[[dsl]]\nprefix = \"",
+            "[[dsl]]\nprefix = \"a\\",
+            "[[dsl]]\nprefix = \"a\\q\"\n",
+            "[[dsl]]\nprefix = 1\n",
+            "[[dsl]]\nprefix = true\n",
+            "= \"x\"\n",
+            "\"k\" = \"v\"\n",
+            "[[dsl.node]]\n",
+            "[[dsl.node]]\ntag = \"A\"\nrender = \"a\"\n",
+            "[[unknown]]\nx = \"y\"\n",
+            "[[dsl]]\n\n\n\n[[dsl.node]]\n\n",
+            "\u{0}\u{1}\u{2}",
+            "[[dsl]]\nprefix = \"a\"\nprefix = \"b\"\nbase = \"str\"\n",
+        ] {
+            let (_cfg, _diags) = DslConfig::parse(text);
+        }
+    }
+
+    #[test]
+    fn toml_shape_errors_are_lx0366() {
+        parse_err("[[dsl]]\nprefix \"sql\"\nbase = \"str\"\n", "LX0366");
+        parse_err("[[dsl]]\nprefix = \"sql\" base = \"str\"\n", "LX0366");
+        parse_err("prefix = \"sql\"\n", "LX0366");
+        parse_err("[[meta]]\nx = \"y\"\n", "LX0366");
+        parse_err(
+            "[[dsl]]\nprefix = \"sql\"\nbase = \"str\"\nunknown = \"x\"\n",
+            "LX0366",
+        );
+        parse_err(
+            "[[dsl]]\nprefix = \"sql\"\nbase = \"str\"\nbase = \"str\"\n",
+            "LX0366",
+        );
+        parse_err("[[dsl]]\nprefix = 1\n", "LX0366");
+        parse_err("[[dsl]]\nprefix = \"sql\nbase = \"str\"\n", "LX0366");
+        parse_err("[[dsl.node]]\ntag = \"A\"\nrender = \"a\"\n", "LX0366");
+    }
+
+    #[test]
+    fn field_validation_errors() {
+        parse_err("[[dsl]]\nbase = \"str\"\n", "LX0366"); // 缺 prefix
+        parse_err("[[dsl]]\nprefix = \"sql\"\n", "LX0366"); // 缺 base
+        parse_err("[[dsl]]\nprefix = \"sql\"\nbase = \"json\"\n", "LX0366");
+        parse_err(
+            "[[dsl]]\nprefix = \"f\"\nbase = \"xml\"\nroots = \"many\"\n[[dsl.node]]\ntag = \"A\"\nrender = \"a\"\n",
+            "LX0366",
+        );
+        parse_err(
+            "[[dsl]]\nprefix = \"sql\"\nbase = \"str\"\nroots = \"single\"\n",
+            "LX0366",
+        );
+        parse_err(
+            "[[dsl]]\nprefix = \"sql\"\nbase = \"str\"\ntext_render = \"text\"\n",
+            "LX0366",
+        );
+        parse_err(
+            "[[dsl]]\nprefix = \"sql\"\nbase = \"str\"\n[[dsl.node]]\ntag = \"A\"\nrender = \"a\"\n",
+            "LX0366",
+        );
+        parse_err(
+            "[[dsl]]\nprefix = \"f\"\nbase = \"xml\"\nrender = \"x\"\n[[dsl.node]]\ntag = \"A\"\nrender = \"a\"\n",
+            "LX0366",
+        );
+        parse_err("[[dsl]]\nprefix = \"f\"\nbase = \"xml\"\n", "LX0366");
+        parse_err(
+            "[[dsl]]\nprefix = \"sql\"\nbase = \"str\"\nrender = \"\"\n",
+            "LX0366",
+        );
+        parse_err(
+            "[[dsl]]\nprefix = \"sql\"\nbase = \"str\"\nrender = \"a b\"\n",
+            "LX0366",
+        );
+        parse_err(
+            "[[dsl]]\nprefix = \"f\"\nbase = \"xml\"\ntext_render = \"a::\"\n[[dsl.node]]\ntag = \"A\"\nrender = \"a\"\n",
+            "LX0366",
+        );
+        parse_err(
+            "[[dsl]]\nprefix = \"f\"\nbase = \"xml\"\n[[dsl.node]]\nrender = \"a\"\n",
+            "LX0366",
+        );
+        parse_err(
+            "[[dsl]]\nprefix = \"f\"\nbase = \"xml\"\n[[dsl.node]]\ntag = \"\"\nrender = \"a\"\n",
+            "LX0366",
+        );
+        parse_err(
+            "[[dsl]]\nprefix = \"f\"\nbase = \"xml\"\n[[dsl.node]]\ntag = \"A\"\n",
+            "LX0366",
+        );
+        parse_err(
+            "[[dsl]]\nprefix = \"f\"\nbase = \"xml\"\n[[dsl.node]]\ntag = \"A\"\nrender = \"\"\n",
+            "LX0366",
+        );
+        parse_err(
+            "[[dsl]]\nprefix = \"f\"\nbase = \"xml\"\n[[dsl.node]]\ntag = \"A\"\nrender = \"1x\"\n",
+            "LX0366",
+        );
+        parse_err(
+            "[[dsl]]\nprefix = \"f\"\nbase = \"xml\"\n[[dsl.node]]\ntag = \"A\"\nrender = \"a\"\n[[dsl.node]]\ntag = \"A\"\nrender = \"b\"\n",
+            "LX0366",
+        );
+    }
+
+    #[test]
+    fn render_path_shapes_accepted() {
+        for spec in ["f", "mod::f", "a::b::f", "Type::new", "mod::Type::new"] {
+            let _cfg = parse_ok(&format!(
+                "[[dsl]]\nprefix = \"sql\"\nbase = \"str\"\nrender = \"{spec}\"\n"
+            ));
+        }
+        for spec in ["text", "mod::txt", "Type::new"] {
+            let _cfg = parse_ok(&format!(
+                "[[dsl]]\nprefix = \"f\"\nbase = \"xml\"\ntext_render = \"{spec}\"\n[[dsl.node]]\ntag = \"A\"\nrender = \"a\"\n"
+            ));
+        }
+    }
+}

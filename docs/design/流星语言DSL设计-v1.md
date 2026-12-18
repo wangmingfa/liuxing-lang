@@ -19,7 +19,7 @@
 
 5. **UI 场景走第二个前缀 `ui`...``，由内置转换器把标签映射成 builder 调用**（`<text>` → `text(...)`，子节点作为**构造参数**传入）。这条设计绕开了摘要 2 的死结（不需要类型信息），同时保住了 UI 写法的可读性。为什么必须「构造参数传子节点」而不能「链式包裹」——见 §1.4 MoonUI 的第三条实测教训。
 
-6. **「任意类型的 DSL」= 前缀表 + 编译器内展开器（§7 已重写）。** 语法层只差「一个标识符后紧跟反引号」这一种形态：`xml`、`ui`、`sql`、`css` 全是同一条 lexer 路径。**但初版设想的「用户写 `#[dsl]` 标注一个 lx 函数、返回 `Expr`」不成立**——`Expr`/`Span` 是 Rust 侧 AST 类型，lx 程序里不存在；且同一节又声明不做 CTFE，函数体没有执行时机。v1 改为：编译期能检查的 DSL 由编译器内建（`xml`/`ui`），用户的新 DSL 先用「运行时函数调用」形态（`sql_parse("原文")`），要进编译器才走内建表（P13）。
+6. **「任意类型的 DSL」= 前缀表 + 编译器内展开器（§7 已重写）。** 语法层只差「一个标识符后紧跟反引号」这一种形态：`xml`、`ui`、`sql`、`css` 全是同一条 lexer 路径。**但初版设想的「用户写 `#[dsl]` 标注一个 lx 函数、返回 `Expr`」不成立**——`Expr`/`Span` 是 Rust 侧 AST 类型，lx 程序里不存在；且同一节又声明不做 CTFE，函数体没有执行时机。v1 改为：编译期能检查的 DSL 由编译器内建（`xml`/`ui`）；用户的新 DSL 可以在 `lx.dsl.toml` 里声明前缀与基座（`str` 不校验内容，`xml` 走内建语法 + 节点白名单 + 渲染函数，见 §7.4 / §11.3），零配置的轻量场景仍可用「运行时函数调用」形态（`sql_parse("原文")`）。
 
 7. **lexer 侧有一个非平凡细节**：`d` 模板之所以能用单字节前缀判断（`lexer.rs:404`：`b'd' if self.peek_at(1) == Some(b'`')`），是因为 `d` 是单字母；多字母前缀（`xml`/`sql`）会先走 `ident` 分支（`lexer.rs:440`）读成完整标识符，**必须**在 ident 返回后检查「紧随反引号 + 名字在前缀表内」。这既是最小改动点，也恰好让前缀表成为天然的注册表。
 
@@ -423,15 +423,15 @@ let q = sql_parse(`select id from users where age > ${min}`)
 
 ### 7.4 前缀表在哪维护
 
-只有一条路（B 路线）：
+**已按配置驱动落地**（2026-12-18，见 §11.3）：前缀表 = 编译器内建的两条（`xml`、`ui`）+ `lx.dsl.toml` 里的 `[[dsl]]` 声明。`lx.dsl.toml` 只声明「前缀 → 基座语法（`str`/`xml`）+ 渲染函数映射」，展开器仍是编译器内建的（`str` 走模板拼接、`xml` 走内建 XML 子集解析 + 节点白名单），不执行用户写的 lx 代码、不引入插件 ABI，§7.2「不能在展开期执行任意 lx 函数」的边界不变。
 
 | 选项 | 说明 | 评价 |
 | --- | --- | --- |
-| A 编译器内置表 | 与 `derive` 同层，随编译器发布 | **唯一选项** |
+| A 编译器内置表 | 内建 `xml`/`ui`，随编译器发布 | ✅ 保留（内置前缀）；其它前缀不再需要改编译器 |
 | B 从源码收集 `#[dsl]` 声明 | 初版设想 | ❌ 已撤销：用户写不出 AST 类型（§7.0） |
-| C `lx.toml` 里列出 | 显式、可跨包 | ⚠️ 仅当将来做插件 ABI 才需要 |
+| C `lx.dsl.toml` 声明配置 | 显式、可跨包、与 `lx.toml` 同级 | ✅ **已落地**（§11.3）：`[[dsl]]` 定义 `prefix`/`base`/`roots`/`render`/`text_render`，`[[dsl.node]]` 定义 `tag`/`render`；支持 LSP 补全 |
 
-**多包可见性（P8）是个伪问题**：`module.rs` 先把 `mod NAME;` 展开成 inline 块、把所有依赖源码合进同一份 token 流再 `parse_program`（`module.rs:360-366` 的场景注释，以及 `expand_file_with` 的合并模型），所以前缀表是编译器全局的，与「哪个包声明了它」无关。原稿「同名 prefix 取最近声明」在扁平合并模型下无法实现——**P8 改为「全局唯一，内置表决定」**。
+**多包可见性与作用域**：`lx.dsl.toml` 按入口文件所在目录向上查找，遇到包根（`lx.toml` 所在目录）就停、只看同目录的 `lx.dsl.toml`；同一文件内前缀重复注册或覆盖内置前缀报 `LX0360`（取代原稿「全局唯一，内置表决定」的 P8 口径，见 §11.3）。`lx.dsl.toml` 由 `lx check`/`lx build`/`lx run`/LSP 自动加载，并进入检查缓存键。
 
 ## 8. 卫生性、错误映射与工具链
 
@@ -461,12 +461,13 @@ xml`
 
 | 码 | 含义 |
 | --- | --- |
-| `LX0360` | 同一前缀被重复注册 |
-| `LX0361` | 未注册的前缀（`foo`...`` 而 `foo` 不在表内；阶段 3 已落地，提示改走运行时函数调用） |
-| `LX0362` | DSL 内容语法错误（标签未闭合、属性缺值等） |
-| `LX0363` | 多根元素 / 无根元素（仅 `xml`；`ui` 片段合法） |
-| `LX0364` | 不支持的 XML 特性（DOCTYPE / CDATA / 命名空间） |
-| `LX0365` | `ui` 转换器找不到对应符号（`<text>` 没有名为 `text` 的函数） |
+| `LX0360` | 同一前缀被重复注册（阶段 4 起在 `lx.dsl.toml` 里命中：覆盖内置前缀或重复声明同一 `prefix`） |
+| `LX0361` | 未注册的前缀（`foo`...`` 不在内置 `xml`/`ui` 也不在 `lx.dsl.toml`；阶段 3 已落地，提示改走运行时函数调用或写配置） |
+| `LX0362` | DSL 内容语法错误（标签未闭合、属性缺值等；`xml` 与配置 `base = "xml"` 共用） |
+| `LX0363` | 多根元素 / 无根元素（`xml` 与配置 `base = "xml"` 的 `single` 模式；`ui` 与 `fragment` 合法） |
+| `LX0364` | 不支持的 XML 特性（DOCTYPE / CDATA / 命名空间；`xml` 与配置 `base = "xml"` 共用） |
+| `LX0365` | `ui` / 配置 `xml` 基座展开失败：找不到对应符号、标签未在 `[[dsl.node]]` 登记、子标签返回类型与父 `children: Vec<T>` 不一致等 |
+| `LX0366` | `lx.dsl.toml` 配置不合法（TOML 形状/字段/取值错误，阶段 4 新增） |
 
 **「表达式后多余记号」不占新码（P15）**：它是 parser 缺陷（见 §12.1），实际实现复用了 `LX0336`（`6d39481`）。`LX1002` 的推荐保留为「语义位置未定时的兜底」，但已不再是本条的必要动作。
 
@@ -498,7 +499,7 @@ xml`
 
 | # | 问题 | 选项 | 决定 | 直接约束 |
 | --- | --- | --- | --- | --- |
-| P1 | 宿主形态 | A sigil / B `xml { }` 块 / C `<>` 字面量 | **A sigil** | 复用 `lexer.rs:404` 的前缀+反引号通道；B 留阶段 4，C 不做（`<` 与比较/泛型冲突） |
+| P1 | 宿主形态 | A sigil / B `xml { }` 块 / C `<>` 字面量 | **A sigil** | 复用 `lexer.rs:404` 的前缀+反引号通道；B 留阶段 5，C 不做（`<` 与比较/泛型冲突） |
 | P2 | `xml` 展开产物 | A `XmlNode` 纯数据树 / B 直接 builder / C 双模 | **A** | 双模要看期望类型，sema 只读（§1.2），物理上做不到 |
 | P3 | `ui` 标签→目标映射 | A 小写=自由函数、大写=类型 / B 显式 schema / C 一律 `Tag::new` | **A 起步 + B 兜底** | `<menu-row>` 这类需要别名的走 schema；不走方法登记（MoonUI 教训 1） |
 | P4 | 多根 / 片段 | A 单根 / B 片段 / C 自动包 `<fragment>` | **按前缀分开：`xml`=A、`ui`=B** | `ui` 产物本就是 `Vec<Widget>`；`xml` 多根/无根报 `LX0363` |
@@ -530,7 +531,8 @@ xml`
 | **1 内置元素树** | XML 解析器 + `core/xml.lx` 加 `XmlNode`/`XmlItem` + `xml`...`` → 数据树 + `content_start` 错误映射 + tree-sitter 规则（3 份同步） | 解析含属性/嵌套/插值/实体的样本；负向：未闭合标签报 `LX0362`；多根报 `LX0363` |
 | **2 UI 转换器（已完成）** | `ui`...`` + 标签映射规则（P3/P10/P14）+ 子节点作构造参数（MoonUI 教训 3） | 已满足：`<column gap="8"><text>a</text><text>b</text></column>` → `Vec::new()`+`push`+`column(gap = 8, children = kids)` 命名形状（外层再包 `Vec<T>` 片段块）；缺失符号/未知属性/非法属性值报 `LX0365`；缺属性不报错（走形参默认值 / `T?` 的 `None`）。回归 `tests/core/ui_dsl.lx` + `crates/lx/tests/ui_dsl.rs`，示例 `examples/dsl/ui_dsl.lx`，教程 §5.11；落地差异见 §11.1 |
 | **3 用户扩展（已完成）** | 运行时逃生舱（P13 路线 A）：文档化「新 DSL 直接调函数传字符串」；内建表按需扩 | 已满足：`sql_parse("…")` / `sql_parse(\`... ${min}\`)` 可跑通，语法错误由 `Result` 在运行期返回；`foo\`…\`` 未注册报 `LX0361`（提示改走运行时函数调用），定位映射回整段字面量；`xml`/`ui`/`d`/普通模板与 `xml`/`ui`/任意未注册前缀作普通标识符不回归。回归 `tests/core/runtime_dsl.lx` + `crates/lx/tests/runtime_dsl.rs`，示例 `examples/dsl/runtime_dsl.lx`，教程 §5.12；落地记录见 §11.2 |
-| **4 可选** | 块形态 `xml { }`（parser 支持原样捕获） | 仅在 sigil 有明显痛点时才做 |
+| **4 配置驱动（已完成）** | `lx.dsl.toml` 定义前缀、`base = "str"`/`"xml"`、`render`/`text_render`、`[[dsl.node]]` 节点白名单；子标签返回类型按父 `children: Vec<T>` 检查；LSP 诊断与补全 | 已满足：`sql`...`` 拼字符串/交 `render`，`form`...`` 按 `[[dsl.node]]` 展开并校验未登记标签与子标签返回类型（不合格 `LX0365`）；配置错误 `LX0366`/前缀冲突 `LX0360`/未注册 `LX0361`；回归 `crates/lx/tests/dsl_config.rs`（21）+ `dslcfg`/`lsp` 单测，示例 `examples/dsl/dsl_config/`、回归 `tests/core/dsl_config/`，教程 §5.13；落地记录见 §11.3 |
+| **5 可选** | 块形态 `xml { }`（parser 支持原样捕获） | 仅在 sigil 有明显痛点时才做 |
 
 ### 11.1 阶段 2 落地记录与差异决策
 
@@ -566,6 +568,22 @@ xml`
 | 运行时逃生舱 | 不改编译器：新 DSL 写成普通函数收 `str` 原文在运行期解析；示例 `sql_parse` 支持 `Result<Query, str>` 成功/错误路径，调用侧用普通字符串/模板字符串/`d` 模板传原文 | 语法错误在运行期暴露（路线 A 的固有代价），由调用方按 `Result` 处理 |
 | 工具链 | LSP `template_inner_token_groups` 已按 `prefix.is_some()` 判反斜杠规则，fmt 把 `Tok::Template` 整段当 opaque 区间；tree-sitter `prefixed_template_string` 已是通用标识符+反引号，均无需改 | 未注册前缀的 LSP/fmt 行为与内建前缀一致 |
 | 测试与文档 | `tests/core/runtime_dsl.lx` + `crates/lx/tests/runtime_dsl.rs`（6 个）、`examples/dsl/runtime_dsl.lx`、教程 §5.12、附录 `LX0361`、`22.reference.md` 重生成；`parser.rs`/`parser_statement_sep.rs` 中依赖「未注册前缀是普通标识符」的旧用例改为数字/字符串后跟模板，`xml_dsl.lx` 注释同步 | 旧口径（见 §11.1 `LX0361` 行）已被替换 |
+
+### 11.3 阶段 4 落地记录：`lx.dsl.toml` 配置驱动 DSL
+
+按作者 2026-12-18 拍板落地（需求 6 条：专用配置文件 `lx.dsl.toml`、定义前缀、继承 `str`/`xml`、`str` 不校验、`xml` 内建语法校验、登记节点名与渲染函数），改动集中在 `crates/lx/src/dslcfg.rs`（新增）、`dsl.rs`、`parser.rs`、`main.rs`、`lsp.rs`：
+
+| 项 | 落地做法 | 理由 / 备注 |
+| --- | --- | --- |
+| 配置文件与作用域 | `lx.dsl.toml` 用 `[[dsl]]` + `[[dsl.node]]` 声明；TOML 子集解析（`#` 注释、双引号转义/单引号字面量），不引第三方依赖；`find_config` 从入口目录向上找，遇 `lx.toml` 停并只看包根同目录 | 单文件与包模式作用域一致；`CheckCache` 键纳入配置内容（`lx-check-cache-v2`） |
+| `base = "str"` | 复用 `parser::template_parts`：按普通模板语义拼字符串（`${}` 插值、`` \` ``/`\$`/`\\` 转义），不校验内容；可选 `render` 作为唯一实参包一层调用（`fn`/`mod::fn`/`Type::new`） | 与普通模板共用同一套插值与转义，`LX1009` 一致；`str` 基座写 `roots`/`text_render`/`[[dsl.node]]` 报 `LX0366` |
+| `base = "xml"` | 复用内建 XML 子集解析器（`LX0362/0363/0364` 口径不变），标签必须在 `[[dsl.node]]` 里登记，未登记报 `LX0365`；`roots = "single"` 单根产物 `T`，`roots = "fragment"` 多根/根级文本产物 `Vec<T>`（空片段 `LX0365`）；`text_render` 默认 `text` | 展开引擎复用 `ui` 的 `expand_ui_element_full`/`expand_ui_text`；`cfg_nodes` 模式按 tag 精确匹配渲染函数 |
+| 子标签类型检查 | 父 `render` 最后一个形参若是 `children~: Vec<T>`，子元素渲染函数（或 `text_render`）的返回类型必须等于 `T`，否则在子标签位置报 `LX0365`；别名/泛型/不可解析类型跳过交 sema `LX0211` 兜底 | 作者要求不加 `parent` 配置、由 `children: Vec<T>` 推出允许的子标签；文本子节点同口径（父无 `content` 形参时） |
+| `ui` 同步启用 | `ui` 转换器也做子标签返回类型检查（复用同一套 `check_child_ret`），既有 `ui_dsl` 回归不破 | 口径统一 |
+| 合成调用 span | `UiCtx::synth_span()` 给展开器合成的每次调用（`text(...)`、`Vec::new()`、`children` 调用等）分配彼此不同、也不与源码 span 相撞的 span | sema 命名实参归一表按调用点 `span.start` 索引，共用起点会让 lower 把外层实参错套到嵌套调用（表现为 `LX0251` 或 C 编译失败） |
+| 诊断与配置错误 | 配置解析/字段错误 `LX0366`，前缀重复/覆盖内置 `LX0360`，未注册前缀 `LX0361`（文案提示内置前缀与 `lx.dsl.toml`）；`lx check` 输出配置诊断块并计入错误数，`lx build`/`lx run` 有配置错时中止；单测覆盖 `DslConfig::parse` 的畸形 TOML 不 panic | `dslcfg::tests` 10 个；`crates/lx/tests/dsl_config.rs` 21 个（含大量反面用例） |
+| LSP | 配置文档诊断、补全（节头 `[[`、键名、`base`/`roots` 取值、`prefix` 内置+已占用、`render`/`text_render` 候选来自已打开 `.lx` 文档、`tag` 已登记值）；改配置联动重算同目录已打开 `.lx` 文档的诊断；`expanded_analysis` 加载配置 | `lsp::tests::config*` 3 个 |
+| 测试与文档 | `crates/lx/tests/dsl_config.rs`（21）、`dslcfg.rs` 单测（10）、LSP 单测（3）；示例 `examples/dsl/dsl_config/`，回归 `tests/core/dsl_config/`；教程 §5.13、附录 `LX0366`/更新 `LX0360–LX0365` 描述、`22.reference.md` 重生成 | 依赖配置的教程示例用 `no-run` 或 `toml` 围栏，避免 `lx check docs/*.md`（不走配置）误报 `LX0361` |
 
 ## 12. 风险
 
@@ -611,7 +629,7 @@ let q = xml`<a/>`;       → xml 是变量时编译通过，q = xml 的值，模
 - 本稿是该特性的「设计先行」产出，**不另立看板条目、不改动看板**——是否登记由作者决定。
 - 若登记，建议作为 P2 级（比 FFI 轻：不改 ABI、不动所有权、不动构建链），并把 §9「明确不借鉴」写进表下注记。
 - **§12.1 的 parser 静默吞记号缺陷已由 `6d39481` 修掉**（看板 P0 已归档）：前置 A 解除，DSL 可以直接从前置 B 开始。
-- **§10 的 P1–P15 已全部拍板（2026-12-16）**。前置 A（`6d39481`）、前置 B（`2d97cb6`）与阶段 0–3 均已完成：阶段 1（`xml` 元素树）、阶段 2（`ui` 转换器，`51b4c43`）、阶段 3（运行时逃生舱 + `LX0361`，见 §11.2）。仅剩阶段 4（可选块形态 `xml { }`）未排期，等 sigil 有明显痛点再做。
+- **§10 的 P1–P15 已全部拍板（2026-12-16）**。前置 A（`6d39481`）、前置 B（`2d97cb6`）与阶段 0–4 均已完成：阶段 1（`xml` 元素树）、阶段 2（`ui` 转换器，`51b4c43`）、阶段 3（运行时逃生舱 + `LX0361`，见 §11.2）、阶段 4（`lx.dsl.toml` 配置驱动，见 §11.3）。仅剩阶段 5（可选块形态 `xml { }`）未排期，等 sigil 有明显痛点再做。
 
 ## 附录 A：本轮取证来源
 

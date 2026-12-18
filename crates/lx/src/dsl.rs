@@ -22,17 +22,25 @@ use std::collections::HashMap;
 
 use crate::ast::*;
 use crate::diagnostics::{Diag, Span};
+use crate::dslcfg::{DslBase, DslConfig, DslEntry, DslNode, Roots};
 use crate::lexer::lex_at;
-use crate::parser::{parse_expr_tokens, template_expr_end};
+use crate::parser::{parse_expr_tokens, template_expr_end, template_parts};
 
-/// 全程序展开：把每个 `ExprKind::Dsl` 替换成对应前缀的展开产物。
+/// 全程序展开（无配置）：内置 `xml`/`ui` 可用，其它前缀报 `LX0361`。
 pub fn expand(prog: Program, diags: &mut Vec<Diag>) -> Program {
+    let cfg = DslConfig::default();
+    expand_with_cfg(prog, diags, &cfg)
+}
+
+/// 全程序展开，按 `lx.dsl.toml` 的配置分派自定义前缀。
+pub fn expand_with_cfg(prog: Program, diags: &mut Vec<Diag>, cfg: &DslConfig) -> Program {
     let syms = collect_symbols(&prog.items);
     let mut prog = prog;
     let mut cx = Ctx {
         diags,
         next: 0,
         syms: &syms,
+        cfg,
         mod_path: Vec::new(),
     };
     for item in &mut prog.items {
@@ -47,6 +55,8 @@ struct Ctx<'d, 's> {
     next: usize,
     /// 整份程序的声明符号表（`ui` 转换器用；xml 不用）
     syms: &'s Symbols,
+    /// `lx.dsl.toml` 解析结果（空配置 = 只有内置前缀）
+    cfg: &'s DslConfig,
     /// 当前正在展开的模块路径（`ui` 标签/类型的解析视角）
     mod_path: Vec<String>,
 }
@@ -165,7 +175,7 @@ fn expand_one(e: Expr, cx: &mut Ctx) -> Expr {
                 diags: cx.diags,
                 i: 0,
                 cx_next: &mut cx.next,
-                prefix: "xml",
+                prefix: "xml".to_string(),
             };
             match p.parse_doc() {
                 Ok(root) => p.expand_element(root, span),
@@ -174,14 +184,21 @@ fn expand_one(e: Expr, cx: &mut Ctx) -> Expr {
         }
         "ui" => expand_ui(&raw, content_start, span, cx),
         _ => {
-            cx.diags.push(Diag::new(
-                "LX0361",
-                format!(
-                    "未注册的 DSL 前缀 `{prefix}`；内置前缀目前只有 `xml` 与 `ui`（若想要运行时 DSL，请直接调用函数并传字符串）"
-                ),
-                span,
-            ));
-            unit_expr(span)
+            if let Some(entry) = cx.cfg.entry(&prefix) {
+                match entry.base {
+                    DslBase::Str => expand_str_dsl(&raw, content_start, span, entry, cx),
+                    DslBase::Xml => expand_cfg_xml(&raw, content_start, span, entry, cx),
+                }
+            } else {
+                cx.diags.push(Diag::new(
+                    "LX0361",
+                    format!(
+                        "未注册的 DSL 前缀 `{prefix}`；内置前缀目前只有 `xml` 与 `ui`，自定义前缀请在 `lx.dsl.toml` 里用 `[[dsl]]` + `prefix = \"{prefix}\"` 注册（若想要运行时 DSL，请直接调用函数并传字符串）"
+                    ),
+                    span,
+                ));
+                unit_expr(span)
+            }
         }
     }
 }
@@ -223,8 +240,8 @@ struct XmlParser<'a, 'd> {
     diags: &'d mut Vec<Diag>,
     i: usize,
     cx_next: &'d mut usize,
-    /// 当前字面量的前缀名（`xml` / `ui`），只用于诊断文案
-    prefix: &'static str,
+    /// 当前字面量的前缀名（`xml` / `ui` / 配置自定义前缀），只用于诊断文案
+    prefix: String,
 }
 
 fn is_xml_ws(c: char) -> bool {
@@ -448,16 +465,29 @@ impl<'a, 'd> XmlParser<'a, 'd> {
             1 => Ok(elems.remove(0)),
             0 => self.err(
                 "LX0363",
-                "xml 字面量必须正好包含一个根元素（实际没有根元素）",
+                format!(
+                    "{} 字面量必须正好包含一个根元素（实际没有根元素）",
+                    self.prefix
+                ),
                 0,
                 self.raw.len(),
             ),
-            n => self.err(
-                "LX0363",
-                format!("xml 字面量只能有一个根元素（实际有 {n} 个）；多根片段请用 `ui` 前缀"),
-                0,
-                self.raw.len(),
-            ),
+            n => {
+                let hint = if self.prefix == "xml" {
+                    "；多根片段请用 `ui` 前缀"
+                } else {
+                    "；多根片段请在 `lx.dsl.toml` 里把该前缀的 `roots` 设为 \"fragment\""
+                };
+                self.err(
+                    "LX0363",
+                    format!(
+                        "{} 字面量只能有一个根元素（实际有 {n} 个）{hint}",
+                        self.prefix
+                    ),
+                    0,
+                    self.raw.len(),
+                )
+            }
         }
     }
 
@@ -1008,6 +1038,8 @@ struct Symbols {
     methods: HashMap<(String, String), FnMeta>,
     /// 模块规范键 → `(绑定名, use 原始路径)`
     uses: HashMap<String, Vec<(String, Vec<String>)>>,
+    /// 类型别名规范键（子标签返回类型检查时遇到别名跳过，交 sema 兜底）
+    aliases: std::collections::HashSet<String>,
 }
 
 fn key_join(mod_path: &[String], name: &str) -> String {
@@ -1070,6 +1102,9 @@ fn collect_symbols(items: &[Item]) -> Symbols {
                             owner_mod: mod_path.clone(),
                         },
                     );
+                }
+                Item::TypeAlias(a) => {
+                    syms.aliases.insert(key_join(mod_path, &a.name));
                 }
                 Item::Mod(m) => {
                     mod_path.push(m.name.clone());
@@ -1193,7 +1228,16 @@ fn use_candidates(syms: &Symbols, mod_path: &[String], name: &str, depth: usize)
 
 fn resolve_fn_key(syms: &Symbols, mod_path: &[String], name: &str) -> Option<(String, FnMeta)> {
     let path = vec![name.to_string()];
-    for k in path_candidates(syms, mod_path, &path, 0) {
+    resolve_fn_path(syms, mod_path, &path)
+}
+
+/// 解析函数路径（`name` 或 `mod::name`），按当前模块 + `use` 视角。
+fn resolve_fn_path(
+    syms: &Symbols,
+    mod_path: &[String],
+    path: &[String],
+) -> Option<(String, FnMeta)> {
+    for k in path_candidates(syms, mod_path, path, 0) {
         if let Some(m) = syms.fns.get(&k) {
             return Some((k, m.clone()));
         }
@@ -1357,6 +1401,18 @@ struct UiCtx<'a> {
     cur_mod: &'a [String],
     diags: &'a mut Vec<Diag>,
     next: &'a mut usize,
+    /// 文本子节点映射到的函数（`ui` 为 `text`；配置 DSL 取 `text_render`）
+    text_fn: &'a str,
+    /// 当前 DSL 前缀（诊断文案用）
+    prefix: &'a str,
+    /// 配置 XML 基座的节点表；`None` 表示 `ui` 的自动标签映射
+    cfg_nodes: Option<&'a [DslNode]>,
+}
+
+/// 子标签返回类型的期望（来自父标签 `children: Vec<T>` 的元素类型 `T`）。
+struct ChildExpect {
+    ty: Type,
+    parent: String,
 }
 
 impl UiCtx<'_> {
@@ -1368,6 +1424,15 @@ impl UiCtx<'_> {
         let n = *self.next;
         *self.next += 1;
         format!("__dsl_{n}_{kind}")
+    }
+
+    /// 合成调用点的占位 span：必须与源码 span 以及其它合成调用互不相同，
+    /// 否则 sema 按 `span.start` 索引的命名实参归一表会互相覆盖（lower 错套实参）。
+    fn synth_span(&mut self) -> Span {
+        let n = *self.next;
+        *self.next += 1;
+        let p = usize::MAX / 2 + n;
+        Span::new(p, p)
     }
 }
 
@@ -1781,30 +1846,144 @@ impl UiCtx<'_> {
             }
         }
     }
+}
 
-    fn target_ty(&self, target: &UiTarget) -> Option<Type> {
-        match target {
-            UiTarget::Fn { meta, .. } => {
-                meta.ret.clone().map(|t| rel_ty(self, &t, &meta.owner_mod))
+/// 渲染目标产出的类型（返回类型 / 构造出来的类型），按当前模块视角。
+fn target_ret_ty(cx: &UiCtx, target: &UiTarget) -> Option<Type> {
+    match target {
+        UiTarget::Fn { meta, .. } => meta.ret.clone().map(|t| rel_ty(cx, &t, &meta.owner_mod)),
+        UiTarget::Ctor { ty_key, .. } | UiTarget::StructLit { ty_key, .. } => Some(Type::Path {
+            path: rel_path(cx.cur_mod, ty_key),
+            args: Vec::new(),
+        }),
+        UiTarget::Error => None,
+    }
+}
+
+/// 配置里 `render` / `text_render` 的取值解析：`fn`、`mod::fn`、`Type::new`。
+fn resolve_render(cx: &mut UiCtx, spec: &str, span: Span) -> UiTarget {
+    let segs: Vec<String> = spec.split("::").map(|s| s.to_string()).collect();
+    if segs.len() >= 2 && segs.last().map(|s| s.as_str()) == Some("new") {
+        let ty_path = &segs[..segs.len() - 1];
+        if let Some(key) = resolve_type_key(cx.syms, cx.cur_mod, ty_path, 0) {
+            if let Some(m) = cx.syms.methods.get(&(key.clone(), "new".to_string())) {
+                return UiTarget::Ctor {
+                    ty_key: key,
+                    meta: m.clone(),
+                };
             }
-            UiTarget::Ctor { ty_key, .. } => Some(Type::Path {
-                path: rel_path(self.cur_mod, ty_key),
-                args: Vec::new(),
-            }),
-            UiTarget::StructLit { ty_key, .. } => Some(Type::Path {
-                path: rel_path(self.cur_mod, ty_key),
-                args: Vec::new(),
-            }),
-            UiTarget::Error => None,
         }
+        cx.err(
+            span,
+            format!(
+                "找不到关联函数 `{spec}`（配置的 `render` 可以写 `fn`、`mod::fn` 或 `Type::new`）"
+            ),
+        );
+        return UiTarget::Error;
+    }
+    if let Some((key, meta)) = resolve_fn_path(cx.syms, cx.cur_mod, &segs) {
+        return UiTarget::Fn {
+            path: rel_path(cx.cur_mod, &key),
+            meta,
+        };
+    }
+    cx.err(
+        span,
+        format!("找不到函数 `{spec}`（配置的 `render`/`text_render` 必须指向当前可见的函数或 `Type::new`）"),
+    );
+    UiTarget::Error
+}
+
+/// 渲染目标解析：`ui` 走自动映射（标签名 → 函数/类型），配置 XML 走节点表白名单。
+fn resolve_element_target(cx: &mut UiCtx, tag: &str, span: Span) -> UiTarget {
+    if let Some(nodes) = cx.cfg_nodes {
+        let prefix = cx.prefix;
+        let Some(node) = nodes.iter().find(|n| n.tag == tag) else {
+            cx.err(
+                span,
+                format!(
+                    "标签 `<{tag}>` 不在 DSL `{prefix}` 的允许节点表中（请在 `lx.dsl.toml` 的 `[[dsl.node]]` 里登记 `tag` 与 `render`）"
+                ),
+            );
+            return UiTarget::Error;
+        };
+        let spec = node.render.clone();
+        return resolve_render(cx, &spec, span);
+    }
+    cx.resolve_tag(tag, span)
+}
+
+fn looks_like_type(cx: &UiCtx, t: &Type) -> bool {
+    match t {
+        Type::Path { path, args } => {
+            let base_ok = if path.len() == 1 && is_builtin_ty_name(&path[0]) {
+                true
+            } else {
+                let cands = path_candidates(cx.syms, cx.cur_mod, path, 0);
+                if cands.iter().any(|k| cx.syms.aliases.contains(k)) {
+                    return false;
+                }
+                resolve_type_key(cx.syms, cx.cur_mod, path, 0).is_some()
+            };
+            base_ok && args.iter().all(|a| looks_like_type(cx, a))
+        }
+        Type::Ref { inner, .. } | Type::Slice(inner) => looks_like_type(cx, inner),
+        Type::Tuple(ts) => ts.iter().all(|t| looks_like_type(cx, t)),
+        Type::Fn { params, ret, .. } => {
+            params.iter().all(|t| looks_like_type(cx, t))
+                && ret.as_ref().map_or(true, |r| looks_like_type(cx, r))
+        }
+        _ => false,
+    }
+}
+
+fn ty_eq(a: &Type, b: &Type) -> bool {
+    match (a, b) {
+        (Type::Path { path: pa, args: aa }, Type::Path { path: pb, args: ab }) => {
+            pa == pb && aa.len() == ab.len() && aa.iter().zip(ab).all(|(x, y)| ty_eq(x, y))
+        }
+        (
+            Type::Ref {
+                mutable: m1,
+                inner: i1,
+            },
+            Type::Ref {
+                mutable: m2,
+                inner: i2,
+            },
+        ) => m1 == m2 && ty_eq(i1, i2),
+        (Type::Slice(a), Type::Slice(b)) => ty_eq(a, b),
+        (Type::Tuple(a), Type::Tuple(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| ty_eq(x, y))
+        }
+        (Type::Never, Type::Never) => true,
+        _ => false,
+    }
+}
+
+/// 比较子标签返回类型与父 `children: Vec<T>` 的元素类型；类型别名/泛型等判不了时跳过。
+fn check_child_ret(cx: &mut UiCtx, span: Span, child_tag: &str, ret: &Type, exp: &ChildExpect) {
+    if !looks_like_type(cx, ret) || !looks_like_type(cx, &exp.ty) {
+        return;
+    }
+    if !ty_eq(ret, &exp.ty) {
+        cx.err(
+            span,
+            format!(
+                "`<{child_tag}>` 返回 `{}`，不能放进 `<{}>` 的 `children: Vec<{}>`",
+                ret.render(),
+                exp.parent,
+                exp.ty.render()
+            ),
+        );
     }
 }
 
 fn build_call(
-    _cx: &UiCtx,
+    cx: &mut UiCtx,
     callee: Vec<String>,
     args: Vec<(Option<String>, Expr)>,
-    span: Span,
+    _span: Span,
 ) -> Expr {
     let mut exprs = Vec::with_capacity(args.len());
     let mut labels = Vec::with_capacity(args.len());
@@ -1812,25 +1991,35 @@ fn build_call(
         labels.push(l);
         exprs.push(e);
     }
+    let call_span = cx.synth_span();
     Expr::new(
         ExprKind::Call {
-            callee: Box::new(path_expr_vec(callee, span)),
+            callee: Box::new(path_expr_vec(callee, call_span)),
             args: exprs,
             labels,
         },
-        span,
+        call_span,
     )
 }
 
 /// 生成 `text(content = …)`（文本节点在无 `content` 形参的标签里作子元素）
 fn expand_ui_text(cx: &mut UiCtx, segs: Vec<Seg>, span: Span) -> Expr {
-    let Some((key, meta)) = resolve_fn_key(cx.syms, cx.cur_mod, "text") else {
-        cx.err(
-            span,
-            "找不到函数 `text`（`ui` 文本子节点映射到 `text(content = …)`；请在作用域内定义 `text` 或给目标加上 `content` 形参）",
-        );
-        return unit_expr(span);
+    let text_fn = cx.text_fn.to_string();
+    let prefix = cx.prefix.to_string();
+    let resolved = resolve_render(cx, &text_fn, span);
+    let (key, meta) = match resolved {
+        UiTarget::Fn { path, meta } => (path.join("::"), meta),
+        UiTarget::Ctor { .. } => {
+            cx.err(
+                span,
+                format!("文本渲染 `{text_fn}` 必须是普通函数，不能是 `Type::new`"),
+            );
+            return unit_expr(span);
+        }
+        _ => return unit_expr(span),
     };
+    let _ = &prefix;
+    let _ = &text_fn;
     let callee = rel_path(cx.cur_mod, &key);
     let labelled = meta.params.iter().any(|p| p.label);
     let mut slot = meta.params.iter().position(|p| p.name == "content");
@@ -1838,7 +2027,10 @@ fn expand_ui_text(cx: &mut UiCtx, segs: Vec<Seg>, span: Span) -> Expr {
         slot = Some(0);
     }
     let Some(slot) = slot else {
-        cx.err(span, "函数 `text` 没有 `content` 形参，无法接收文本子节点");
+        cx.err(
+            span,
+            format!("函数 `{text_fn}` 没有 `content` 形参，无法接收文本子节点"),
+        );
         return build_call(cx, callee, Vec::new(), span);
     };
     if labelled {
@@ -1859,7 +2051,7 @@ fn expand_ui_text(cx: &mut UiCtx, segs: Vec<Seg>, span: Span) -> Expr {
         } else {
             cx.err(
                 span,
-                format!("函数 `text` 的位置形参 `{}` 没有属性可绑定（请给 `text` 的形参加 `~` 并使用默认值）", p.name),
+                format!("函数 `{text_fn}` 的位置形参 `{}` 没有属性可绑定（请给 `{text_fn}` 的形参加 `~` 并使用默认值）", p.name),
             );
             args.push((None, unit_expr(span)));
         }
@@ -1876,14 +2068,23 @@ fn match_param_idx(params: &[ParamInfo], attr_name: &str) -> Option<usize> {
     params.iter().position(|p| p.name == norm)
 }
 
-fn expand_ui_element(cx: &mut UiCtx, el: Element, span: Span) -> Expr {
-    let target = cx.resolve_tag(&el.name, el.span);
-    expand_ui_target(cx, target, el, span)
+/// 展开元素并返回（表达式, 渲染返回类型, 标签名, 标签 span）。
+fn expand_ui_element_full(
+    cx: &mut UiCtx,
+    el: Element,
+    span: Span,
+) -> (Expr, Option<Type>, String, Span) {
+    let name = el.name.clone();
+    let tag_span = el.span;
+    let target = resolve_element_target(cx, &name, tag_span);
+    let ty = target_ret_ty(cx, &target);
+    let expr = expand_ui_target(cx, target, el, span);
+    (expr, ty, name, tag_span)
 }
 
 fn expand_ui_target(cx: &mut UiCtx, target: UiTarget, el: Element, span: Span) -> Expr {
     let Element {
-        name: _,
+        name: tag_name,
         span: tag_span,
         attrs,
         children,
@@ -1894,7 +2095,7 @@ fn expand_ui_target(cx: &mut UiCtx, target: UiTarget, el: Element, span: Span) -
             // 目标已报错；仍尽量检查子节点里的嵌套标签，避免只报第一处
             for c in children {
                 if let Child::Element(ch) = c {
-                    let _ = expand_ui_element(cx, ch, span);
+                    let _ = expand_ui_element_full(cx, ch, span);
                 }
             }
             unit_expr(tag_span)
@@ -1978,11 +2179,13 @@ fn expand_ui_target(cx: &mut UiCtx, target: UiTarget, el: Element, span: Span) -
                 tag_span,
             )
         }
-        UiTarget::Fn { path, meta } => expand_ui_call(cx, &path, &meta, attrs, children, tag_span),
+        UiTarget::Fn { path, meta } => {
+            expand_ui_call(cx, &path, &meta, attrs, children, tag_span, &tag_name)
+        }
         UiTarget::Ctor { ty_key, meta } => {
             let mut path = rel_path(cx.cur_mod, &ty_key);
             path.push("new".to_string());
-            expand_ui_call(cx, &path, &meta, attrs, children, tag_span)
+            expand_ui_call(cx, &path, &meta, attrs, children, tag_span, &tag_name)
         }
     }
 }
@@ -1994,6 +2197,7 @@ fn expand_ui_call(
     attrs: Vec<ParsedAttr>,
     children: Vec<Child>,
     tag_span: Span,
+    parent_tag: &str,
 ) -> Expr {
     let path = path.to_vec();
     {
@@ -2063,6 +2267,25 @@ fn expand_ui_call(
                 }
             }
 
+            // 子节点期望类型：`children: Vec<T>` 的元素类型 `T`
+            let child_expect: Option<ChildExpect> = children_param.and_then(|cidx| {
+                let pty = params[cidx]
+                    .ty
+                    .clone()
+                    .map(|t| rel_ty(cx, &t, &meta.owner_mod))?;
+                match pty {
+                    Type::Path { ref path, ref args }
+                        if path.last().map(|s| s.as_str()) == Some("Vec") && args.len() == 1 =>
+                    {
+                        Some(ChildExpect {
+                            ty: args[0].clone(),
+                            parent: parent_tag.to_string(),
+                        })
+                    }
+                    _ => None,
+                }
+            });
+
             // 子节点处理
             let mut child_items: Vec<Expr> = Vec::new();
             let mut text_segs: Vec<Vec<Seg>> = Vec::new();
@@ -2071,7 +2294,11 @@ fn expand_ui_call(
                 match c {
                     Child::Element(ch) => {
                         had_elem_child = true;
-                        child_items.push(expand_ui_element(cx, ch, tag_span));
+                        let (expr, cty, cname, cspan) = expand_ui_element_full(cx, ch, tag_span);
+                        if let (Some(exp), Some(rt)) = (&child_expect, &cty) {
+                            check_child_ret(cx, cspan, &cname, rt, exp);
+                        }
+                        child_items.push(expr);
                     }
                     Child::Text(segs) => {
                         if content_param.is_some() {
@@ -2079,13 +2306,36 @@ fn expand_ui_call(
                         } else {
                             // 文本子节点作为 `text(...)` 子元素，保持顺序
                             let txt_span = tag_span;
+                            let text_fn = cx.text_fn.to_string();
+                            let prefix = cx.prefix.to_string();
+                            let cfg_nodes = cx.cfg_nodes;
                             let mut tcx = UiCtx {
                                 syms: cx.syms,
                                 cur_mod: cx.cur_mod,
                                 diags: cx.diags,
                                 next: cx.next,
+                                text_fn: &text_fn,
+                                prefix: &prefix,
+                                cfg_nodes,
                             };
-                            child_items.push(expand_ui_text(&mut tcx, segs, txt_span));
+                            let resolved = resolve_render(&mut tcx, &text_fn, txt_span);
+                            let tty = target_ret_ty(&tcx, &resolved);
+                            // 没有 `content` 形参的父元素：文本子节点按 `text_render` 展开成子元素，
+                            // 放进 `children`；有 `content` 的父元素在下方合并进 content，不走这里。
+                            let mut tcx = UiCtx {
+                                syms: cx.syms,
+                                cur_mod: cx.cur_mod,
+                                diags: cx.diags,
+                                next: cx.next,
+                                text_fn: &text_fn,
+                                prefix: &prefix,
+                                cfg_nodes,
+                            };
+                            let texpr = expand_ui_text(&mut tcx, segs, txt_span);
+                            if let (Some(exp), Some(rt)) = (&child_expect, &tty) {
+                                check_child_ret(&mut tcx, txt_span, &text_fn, &rt, exp);
+                            }
+                            child_items.push(texpr);
                         }
                     }
                 }
@@ -2239,7 +2489,7 @@ fn expand_ui(raw: &str, base: usize, span: Span, cx: &mut Ctx) -> Expr {
         diags: cx.diags,
         i: 0,
         cx_next: &mut cx.next,
-        prefix: "ui",
+        prefix: "ui".to_string(),
     };
     let roots = match parser.parse_ui_doc() {
         Ok(r) => r,
@@ -2258,26 +2508,20 @@ fn expand_ui(raw: &str, base: usize, span: Span, cx: &mut Ctx) -> Expr {
         cur_mod: &cx.mod_path,
         diags: cx.diags,
         next: &mut cx.next,
+        text_fn: "text",
+        prefix: "ui",
+        cfg_nodes: None,
     };
     let mut items: Vec<Expr> = Vec::with_capacity(roots.len());
     let mut elem_ty: Option<Type> = None;
+    let elem_expect: Option<ChildExpect> = None;
     for root in roots {
         match root {
             Child::Element(el) => {
-                let target = ucx.resolve_tag(&el.name, el.span);
-                let ty = match &target {
-                    UiTarget::Error => None,
-                    UiTarget::Fn { meta, .. } => {
-                        meta.ret.clone().map(|r| rel_ty(&ucx, &r, &meta.owner_mod))
-                    }
-                    UiTarget::Ctor { ty_key, .. } | UiTarget::StructLit { ty_key, .. } => {
-                        Some(Type::Path {
-                            path: rel_path(ucx.cur_mod, ty_key),
-                            args: Vec::new(),
-                        })
-                    }
-                };
-                let expr = expand_ui_target(&mut ucx, target, el, span);
+                let (expr, ty, name, tag_span) = expand_ui_element_full(&mut ucx, el, span);
+                if let (Some(exp), Some(rt)) = (&elem_expect, &ty) {
+                    check_child_ret(&mut ucx, tag_span, &name, rt, exp);
+                }
                 if elem_ty.is_none() {
                     elem_ty = ty;
                 }
@@ -2304,4 +2548,133 @@ fn expand_ui(raw: &str, base: usize, span: Span, cx: &mut Ctx) -> Expr {
     };
     let tmp = ucx.next_temp("v");
     vec_block(vec_ty, items, &tmp, span)
+}
+
+// ---------------------------------------------------------------------------
+// `lx.dsl.toml` 配置驱动的自定义 DSL
+// ---------------------------------------------------------------------------
+
+/// `base = "str"`：字面量按普通模板语义拼成 `str`（不做内容校验），
+/// 配置了 `render` 时把拼好的字符串交给该函数。
+fn expand_str_dsl(
+    raw: &str,
+    content_start: usize,
+    span: Span,
+    entry: &DslEntry,
+    cx: &mut Ctx,
+) -> Expr {
+    let Some(expr) = template_parts(raw, content_start, span, false, cx.diags) else {
+        return unit_expr(span);
+    };
+    match &entry.render {
+        None => expr,
+        Some(spec) => {
+            let callee: Vec<String> = spec.split("::").map(|s| s.to_string()).collect();
+            Expr::new(
+                ExprKind::Call {
+                    callee: Box::new(Expr::new(ExprKind::Path(callee), span)),
+                    args: vec![expr],
+                    labels: vec![None],
+                },
+                span,
+            )
+        }
+    }
+}
+
+/// `base = "xml"`：按内建 XML 子集解析，标签必须登记在 `[[dsl.node]]`，
+/// 渲染函数与子节点类型检查复用 `ui` 的展开引擎。
+fn expand_cfg_xml(
+    raw: &str,
+    content_start: usize,
+    span: Span,
+    entry: &DslEntry,
+    cx: &mut Ctx,
+) -> Expr {
+    let mut parser = XmlParser {
+        raw,
+        base: content_start,
+        diags: cx.diags,
+        i: 0,
+        cx_next: &mut cx.next,
+        prefix: entry.prefix.clone(),
+    };
+    match entry.roots {
+        Roots::Single => {
+            let root = match parser.parse_doc() {
+                Ok(r) => r,
+                Err(()) => return unit_expr(span),
+            };
+            drop(parser);
+            let mut ucx = UiCtx {
+                syms: cx.syms,
+                cur_mod: &cx.mod_path,
+                diags: cx.diags,
+                next: &mut cx.next,
+                text_fn: &entry.text_render,
+                prefix: &entry.prefix,
+                cfg_nodes: Some(&entry.nodes),
+            };
+            let target = resolve_element_target(&mut ucx, &root.name, root.span);
+            expand_ui_target(&mut ucx, target, root, span)
+        }
+        Roots::Fragment => {
+            let roots = match parser.parse_ui_doc() {
+                Ok(r) => r,
+                Err(()) => return unit_expr(span),
+            };
+            drop(parser);
+            if roots.is_empty() {
+                cx.diags.push(Diag::new(
+                    "LX0365",
+                    format!(
+                        "`{}` 片段为空：无法确定 `Vec<T>` 的元素类型（至少写一个标签或文本节点）",
+                        entry.prefix
+                    ),
+                    span,
+                ));
+                return unit_expr(span);
+            }
+            let mut ucx = UiCtx {
+                syms: cx.syms,
+                cur_mod: &cx.mod_path,
+                diags: cx.diags,
+                next: &mut cx.next,
+                text_fn: &entry.text_render,
+                prefix: &entry.prefix,
+                cfg_nodes: Some(&entry.nodes),
+            };
+            let mut items: Vec<Expr> = Vec::with_capacity(roots.len());
+            let mut elem_ty: Option<Type> = None;
+            for root in roots {
+                match root {
+                    Child::Element(el) => {
+                        let (expr, ty, _, _) = expand_ui_element_full(&mut ucx, el, span);
+                        if elem_ty.is_none() {
+                            elem_ty = ty;
+                        }
+                        items.push(expr);
+                    }
+                    Child::Text(segs) => {
+                        if elem_ty.is_none() {
+                            let spec = entry.text_render.clone();
+                            let resolved = resolve_render(&mut ucx, &spec, span);
+                            elem_ty = target_ret_ty(&ucx, &resolved);
+                        }
+                        let expr = expand_ui_text(&mut ucx, segs, span);
+                        items.push(expr);
+                    }
+                }
+            }
+            let Some(ty) = elem_ty else {
+                return unit_expr(span);
+            };
+            let vec_ty = Type::Path {
+                path: vec!["Vec".to_string()],
+                args: vec![ty],
+            };
+            let tmp = ucx.next_temp("v");
+            vec_block(vec_ty, items, &tmp, span)
+        }
+    }
 }

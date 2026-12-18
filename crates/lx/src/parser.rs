@@ -5,16 +5,30 @@
 
 use crate::ast::*;
 use crate::diagnostics::{Diag, Span};
+use crate::dslcfg::DslConfig;
 use crate::lexer::{Tok, Token, lex_at};
 
 pub fn parse_program(toks: &[Token], diags: &mut Vec<Diag>) -> Program {
-    let p = parse_program_no_derive(toks, diags);
+    parse_program_with_dsl(toks, diags, &DslConfig::default())
+}
+
+/// 带 `lx.dsl.toml` 配置解析并展开程序（`check`/`build`/`test`/LSP 用）。
+pub fn parse_program_with_dsl(toks: &[Token], diags: &mut Vec<Diag>, cfg: &DslConfig) -> Program {
+    let p = parse_program_no_derive_with_dsl(toks, diags, cfg);
     crate::derive::expand(p, diags)
 }
 
 /// 解析但不展开 `#[derive(...)]`；供 `derive::expand` 解析自己生成的合成 impl 源码，
-/// 避免递归展开。
+/// 避免递归展开（合成源码不含 DSL，用默认空配置）。
 pub(crate) fn parse_program_no_derive(toks: &[Token], diags: &mut Vec<Diag>) -> Program {
+    parse_program_no_derive_with_dsl(toks, diags, &DslConfig::default())
+}
+
+fn parse_program_no_derive_with_dsl(
+    toks: &[Token],
+    diags: &mut Vec<Diag>,
+    cfg: &DslConfig,
+) -> Program {
     let mut p = Parser {
         toks,
         pos: 0,
@@ -24,7 +38,7 @@ pub(crate) fn parse_program_no_derive(toks: &[Token], diags: &mut Vec<Diag>) -> 
     };
     let p = crate::ast::lower_struct_methods(p.program());
     let p = crate::ast::normalize_lifecycle_methods(p);
-    crate::dsl::expand(p, diags)
+    crate::dsl::expand_with_cfg(p, diags, cfg)
 }
 
 /// 解析单个表达式片段；模板字符串的 `${ ... }` 用这个入口。
@@ -128,6 +142,103 @@ fn skip_quoted(raw: &str, start: usize, quote: u8) -> Option<usize> {
         }
     }
     None
+}
+
+/// 把模板原文展开为 `"文本" + to_string(表达式) + ...`；`dedent` 为真时先按
+/// `DedentPlan` 跳过 `d` 模板需要去掉的缩进。失败时已写诊断，返回 `None`。
+/// 普通模板（parser）与 `base = "str"` 的自定义 DSL（dsl.rs）共用同一口径。
+pub(crate) fn template_parts(
+    raw: &str,
+    content_start: usize,
+    span: Span,
+    dedent: bool,
+    diags: &mut Vec<Diag>,
+) -> Option<Expr> {
+    let plan = if dedent {
+        Some(DedentPlan::new(raw))
+    } else {
+        None
+    };
+    let mut parts: Vec<Expr> = Vec::new();
+    let mut text = String::new();
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+    while i < raw.len() {
+        if let Some(n) = plan.as_ref().and_then(|p| p.skip_at(i)) {
+            i += n;
+            continue;
+        }
+        if bytes[i] == b'\\' {
+            if i + 1 < raw.len() {
+                let next = raw[i + 1..].chars().next().unwrap();
+                if matches!(next, '`' | '$' | '\\') {
+                    text.push(next);
+                    i += 1 + next.len_utf8();
+                    continue;
+                }
+            }
+            text.push('\\');
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'$' && i + 1 < raw.len() && bytes[i + 1] == b'{' {
+            if !text.is_empty() {
+                parts.push(Expr::new(ExprKind::Str(std::mem::take(&mut text)), span));
+            }
+            let expr_start = i + 2;
+            let Some(end) = template_expr_end(raw, expr_start) else {
+                diags.push(Diag::new("LX1009", "模板插值 `${` 没有闭合", span));
+                return None;
+            };
+            let fragment = &raw[expr_start..end];
+            let trimmed = fragment.trim();
+            if trimmed.is_empty() {
+                diags.push(Diag::new("LX1009", "模板插值不能为空", span));
+                return None;
+            }
+            let lead = fragment.len() - fragment.trim_start().len();
+            let toks = lex_at(trimmed, content_start + expr_start + lead, diags);
+            let Some(expr) = parse_expr_tokens(&toks, diags) else {
+                return None;
+            };
+            let call = Expr::new(
+                ExprKind::Call {
+                    callee: Box::new(Expr::new(
+                        ExprKind::Path(vec!["to_string".to_string()]),
+                        span,
+                    )),
+                    args: vec![expr],
+                    labels: vec![None],
+                },
+                span,
+            );
+            parts.push(call);
+            i = end + 1;
+            continue;
+        }
+        let (c, len) = raw[i..].chars().next().map(|c| (c, c.len_utf8())).unwrap();
+        text.push(c);
+        i += len;
+    }
+    if !text.is_empty() {
+        parts.push(Expr::new(ExprKind::Str(text), span));
+    }
+    let mut iter = parts.into_iter();
+    let Some(mut acc) = iter.next() else {
+        return Some(Expr::new(ExprKind::Str(String::new()), span));
+    };
+    for p in iter {
+        let s2 = acc.span.merge(p.span);
+        acc = Expr::new(
+            ExprKind::Binary {
+                op: BinOp::Add,
+                lhs: Box::new(acc),
+                rhs: Box::new(p),
+            },
+            s2,
+        );
+    }
+    Some(acc)
 }
 
 /// `d\`` 模板的编译期 dedent 计划：只记录需要从原文跳过的字节区间。
@@ -2487,85 +2598,10 @@ impl Parser<'_, '_> {
         span: Span,
         dedent: bool,
     ) -> PResult<Expr> {
-        let plan = if dedent {
-            Some(DedentPlan::new(raw))
-        } else {
-            None
-        };
-        let mut parts: Vec<Expr> = Vec::new();
-        let mut text = String::new();
-        let bytes = raw.as_bytes();
-        let mut i = 0usize;
-        while i < raw.len() {
-            if let Some(n) = plan.as_ref().and_then(|p| p.skip_at(i)) {
-                i += n;
-                continue;
-            }
-            if bytes[i] == b'\\' {
-                if i + 1 < raw.len() {
-                    let next = raw[i + 1..].chars().next().unwrap();
-                    if matches!(next, '`' | '$' | '\\') {
-                        text.push(next);
-                        i += 1 + next.len_utf8();
-                        continue;
-                    }
-                }
-                text.push('\\');
-                i += 1;
-                continue;
-            }
-            if bytes[i] == b'$' && i + 1 < raw.len() && bytes[i + 1] == b'{' {
-                if !text.is_empty() {
-                    parts.push(Expr::new(ExprKind::Str(std::mem::take(&mut text)), span));
-                }
-                let expr_start = i + 2;
-                let Some(end) = template_expr_end(raw, expr_start) else {
-                    self.diags
-                        .push(Diag::new("LX1009", "模板插值 `${` 没有闭合", span));
-                    return Err(PErr { span });
-                };
-                let fragment = &raw[expr_start..end];
-                let trimmed = fragment.trim();
-                if trimmed.is_empty() {
-                    self.diags
-                        .push(Diag::new("LX1009", "模板插值不能为空", span));
-                    return Err(PErr { span });
-                }
-                let lead = fragment.len() - fragment.trim_start().len();
-                let toks = lex_at(trimmed, content_start + expr_start + lead, self.diags);
-                let Some(expr) = parse_expr_tokens(&toks, self.diags) else {
-                    return Err(PErr { span });
-                };
-                let call = Expr::new(
-                    ExprKind::Call {
-                        callee: Box::new(Expr::new(
-                            ExprKind::Path(vec!["to_string".to_string()]),
-                            span,
-                        )),
-                        args: vec![expr],
-                        labels: vec![None],
-                    },
-                    span,
-                );
-                parts.push(call);
-                i = end + 1;
-                continue;
-            }
-            let (c, len) = raw[i..].chars().next().map(|c| (c, c.len_utf8())).unwrap();
-            text.push(c);
-            i += len;
+        match template_parts(raw, content_start, span, dedent, self.diags) {
+            Some(e) => Ok(e),
+            None => Err(PErr { span }),
         }
-        if !text.is_empty() {
-            parts.push(Expr::new(ExprKind::Str(text), span));
-        }
-        let mut iter = parts.into_iter();
-        let Some(mut acc) = iter.next() else {
-            return Ok(Expr::new(ExprKind::Str(String::new()), span));
-        };
-        for p in iter {
-            acc = self.bin(BinOp::Add, acc, p);
-        }
-        Ok(acc)
     }
 
     /// 把任务体表达式包成 0 参闭包体。`spawn { … }` / `spawn_blocking { … }`

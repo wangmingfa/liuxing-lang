@@ -13,6 +13,7 @@ mod diagnostics;
 mod docgen;
 mod docmd;
 mod dsl;
+mod dslcfg;
 mod fmt;
 mod gitdep;
 mod globals;
@@ -52,6 +53,34 @@ fn load_manifest_msg_locked(path: &str, locked: bool) -> Result<manifest::Packag
 }
 
 /// 读入口文件同目录的 `lx.toml`。出错时打印并返回 `None`。
+/// 入口文件所在目录（`lx.dsl.toml` 的作用域起点）。
+fn dsl_config_dir(path: &str) -> String {
+    paths::parent(path)
+}
+
+/// 加载入口文件的 `lx.dsl.toml`（单文件模式从入口目录向上找；包根只看同目录）。
+fn load_dsl_config(path: &str) -> dslcfg::LoadedConfig {
+    dslcfg::load_for(&dsl_config_dir(path))
+}
+
+/// 渲染配置诊断（`LX0366`/`LX0360`）：定位指向 `lx.dsl.toml` 本身。
+fn render_config_diags(loaded: &dslcfg::LoadedConfig) -> Vec<String> {
+    loaded
+        .diags
+        .iter()
+        .map(|d| diagnostics::render_terminal(&loaded.path, &loaded.source, d))
+        .collect()
+}
+
+/// 配置缓存键里的稳定文本：配置路径 + 原文（无配置为空串）。
+fn dsl_config_key(loaded: &dslcfg::LoadedConfig) -> String {
+    if loaded.path.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n{}", loaded.path, loaded.source)
+    }
+}
+
 fn load_manifest(path: &str) -> Option<manifest::PackageGraph> {
     load_manifest_locked(path, false)
 }
@@ -519,16 +548,18 @@ impl CheckCache {
         raw: &str,
         deps: &[(String, String)],
         graph: &str,
+        dsl_cfg: &str,
         dump: bool,
         syntax_only: bool,
         verify: bool,
     ) -> String {
         let mut h = Fnv64::new();
-        h.feed_str("lx-check-cache-v1");
+        h.feed_str("lx-check-cache-v2");
         h.feed_str(&self.binary_id);
         h.feed_str(path); // 诊断里带的路径文本
         h.feed_str(raw);
         h.feed_str(graph); // lx.toml 解析出的依赖图
+        h.feed_str(dsl_cfg); // lx.dsl.toml 的路径 + 原文
         h.feed(&[
             dump as u8,
             syntax_only as u8,
@@ -909,6 +940,12 @@ fn check(args: &[String]) -> u8 {
             .filter(|d| seen.insert(d.clone()))
             .collect()
     };
+    let dir_dsl: Vec<dslcfg::LoadedConfig> =
+        parallel_map(lx_dirs.len(), budget.min(lx_dirs.len()), |i| {
+            dslcfg::load_for(&lx_dirs[i])
+        });
+    let dsl_cache: HashMap<String, dslcfg::LoadedConfig> =
+        lx_dirs.iter().cloned().zip(dir_dsl).collect();
     let dir_graphs = parallel_map(lx_dirs.len(), budget.min(lx_dirs.len()), |i| {
         let d = &lx_dirs[i];
         let probe = paths::join(d, "lx.toml");
@@ -935,6 +972,7 @@ fn check(args: &[String]) -> u8 {
                     verify,
                     budget,
                     &man_cache,
+                    &dsl_cache,
                     &cache,
                 )
             },
@@ -956,6 +994,7 @@ fn check(args: &[String]) -> u8 {
                 verify,
                 budget,
                 &man_cache,
+                &dsl_cache,
                 &cache,
             ));
             progress.advance(1);
@@ -1077,6 +1116,7 @@ fn check_file(
     verify: bool,
     md_jobs: usize,
     man_cache: &HashMap<String, Result<manifest::PackageGraph, String>>,
+    dsl_cache: &HashMap<String, dslcfg::LoadedConfig>,
     cache: &CheckCache,
 ) -> CheckBuf {
     let mut buf = CheckBuf::default();
@@ -1117,6 +1157,11 @@ fn check_file(
             }
         },
     };
+    let loaded_dsl: std::borrow::Cow<dslcfg::LoadedConfig> = match dsl_cache.get(&dir) {
+        Some(c) => std::borrow::Cow::Borrowed(c),
+        None => std::borrow::Cow::Owned(load_dsl_config(path)),
+    };
+    let cfg_diags = render_config_diags(&loaded_dsl);
     // 先展开一次：既拿到后续检查用的源码，也顺便记录所有依赖文件用于缓存键。
     // 展开只读文件，远便宜于语义分析，未命中缓存也不会带来明显重复开销。
     let rec = RecordingResolver {
@@ -1129,6 +1174,7 @@ fn check_file(
         &raw,
         &deps,
         &format!("{:?}", man.as_ref()),
+        &dsl_config_key(&loaded_dsl),
         dump,
         syntax_only,
         verify,
@@ -1150,8 +1196,15 @@ fn check_file(
     };
 
     let mut diags = Vec::new();
+    if !cfg_diags.is_empty() {
+        for block in &cfg_diags {
+            buf.errln(block.trim_end());
+        }
+        // 配置本身有错：仍继续检查源码（前缀未注册会再报 LX0361，便于一次看全），
+        // 配置错误的计数在下面汇总时单独合并。
+    }
     let tokens = lexer::lex(&src, &mut diags);
-    let mut program = parser::parse_program(&tokens, &mut diags);
+    let mut program = parser::parse_program_with_dsl(&tokens, &mut diags, &loaded_dsl.config);
     program.pkg_deps = man.root_aliases();
     program.pkg_prefixes = man.prefixes.clone();
     // 语法有错就不再跑语义，避免级联噪声
@@ -1171,8 +1224,9 @@ fn check_file(
     }
 
     // §6.7：`W` 前缀告警只提示，不阻断构建
-    let errors = diagnostics::error_count(&diags);
-    let warnings = diags.len() - errors;
+    let cfg_errors = diagnostics::error_count(&loaded_dsl.diags);
+    let errors = diagnostics::error_count(&diags) + cfg_errors;
+    let warnings = diags.len() - diagnostics::error_count(&diags);
     buf.stats.errors = errors;
     buf.stats.warnings = warnings;
     if errors == 0 {
@@ -1735,9 +1789,17 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
             return 1;
         }
     };
+    let loaded_dsl = load_dsl_config(path);
+    if loaded_dsl.has_errors() {
+        for block in render_config_diags(&loaded_dsl) {
+            eprintln!("{}", block.trim_end());
+        }
+        eprintln!("{} 个错误", diagnostics::error_count(&loaded_dsl.diags));
+        return 1;
+    }
     let mut diags = Vec::new();
     let tokens = lexer::lex(&src, &mut diags);
-    let mut program = parser::parse_program(&tokens, &mut diags);
+    let mut program = parser::parse_program_with_dsl(&tokens, &mut diags, &loaded_dsl.config);
     program.pkg_deps = man.root_aliases();
     program.pkg_prefixes = man.prefixes.clone();
     if diagnostics::error_count(&diags) > 0 {
@@ -3317,9 +3379,18 @@ fn prepare_file(
                 );
             }
         };
+    let loaded_dsl = load_dsl_config(path);
+    if loaded_dsl.has_errors() {
+        let mut s = String::new();
+        for block in render_config_diags(&loaded_dsl) {
+            s.push_str(block.trim_end());
+            s.push('\n');
+        }
+        return failed(s, 1);
+    }
     let mut diags = Vec::new();
     let tokens = lexer::lex(&src, &mut diags);
-    let mut program = parser::parse_program(&tokens, &mut diags);
+    let mut program = parser::parse_program_with_dsl(&tokens, &mut diags, &loaded_dsl.config);
     program.pkg_deps = man.root_aliases();
     program.pkg_prefixes = man.prefixes.clone();
     if diagnostics::error_count(&diags) > 0 {

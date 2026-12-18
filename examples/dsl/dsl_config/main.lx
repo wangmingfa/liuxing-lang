@@ -1,0 +1,74 @@
+// 配置驱动 DSL（lx.dsl.toml）示例：
+// - `sql`...`` 继承 str 基座，按模板语义拼成字符串后交给 render 函数 `sql_parse`；
+// - `form`...`` 继承 xml 基座，标签必须在 lx.dsl.toml 的 [[dsl.node]] 里登记，
+//   子节点返回类型要与父节点 children 的元素类型一致。
+// 运行方式：lx run examples/dsl/dsl_config/main.lx
+
+struct Query {
+    table: str,
+    limit: i64
+}
+
+fn sql_parse(src: str): Query {
+    let text = src.trim()
+    let mut table = ""
+    let mut limit: i64 = 0
+    let body = match text.split_once(" from ") {
+        Option::Some(p) => p.1,
+        Option::None => ""
+    }
+    match body.split_once(" limit ") {
+        Option::Some(p) => {
+            table = p.0
+            let n = p.1.to_i64()
+            if n.is_some() {
+                limit = n.unwrap_or(0)
+            }
+        },
+        Option::None => {
+            table = body
+        }
+    }
+    Query { table: table, limit: limit }
+}
+
+struct Node {
+    tag: str,
+    kids: Vec<Node>
+}
+
+fn text(content~: str = ""): Node {
+    Node { tag: "text:" + content, kids: Vec::new() }
+}
+
+fn form_new(children~: Vec<Node> = Vec::new()): Node {
+    Node { tag: "form", kids: children }
+}
+
+fn item_new(label~: str = "", children~: Vec<Node> = Vec::new()): Node {
+    Node { tag: "item:" + label, kids: children }
+}
+
+fn input_new(name~: str = ""): Node {
+    Node { tag: "input:" + name, kids: Vec::new() }
+}
+
+fn dump(n: &Node, pad: str) {
+    println(pad + n.tag)
+    for k in n.kids {
+        dump(&k, pad + "  ")
+    }
+}
+
+fn main() {
+    let base = "users"
+    let limit = 5
+    let q = sql`select id from ${base} limit ${limit}`
+    println(q.table + "/" + to_string(q.limit))
+
+    let f = form`<Form>
+      <FormItem label="name"><Input name="user"/></FormItem>
+      <FormItem label="note">hello</FormItem>
+    </Form>`
+    dump(&f, "")
+}

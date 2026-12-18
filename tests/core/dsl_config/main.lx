@@ -1,0 +1,76 @@
+// 配置驱动 DSL 回归用例（lx.dsl.toml）：
+// str 基座 + render、xml 基座 + 节点白名单 + 子标签返回类型、fragment 多根片段。
+// 运行方式：lx run tests/core/dsl_config/main.lx
+
+struct Query {
+    table: str,
+    limit: i64
+}
+
+fn sql_parse(src: str): Query {
+    let text = src.trim()
+    let mut table = ""
+    let mut limit: i64 = 0
+    let body = match text.split_once(" from ") {
+        Option::Some(p) => p.1,
+        Option::None => ""
+    }
+    match body.split_once(" limit ") {
+        Option::Some(p) => {
+            table = p.0
+            let n = p.1.to_i64()
+            if n.is_some() {
+                limit = n.unwrap_or(0)
+            }
+        },
+        Option::None => {
+            table = body
+        }
+    }
+    Query { table: table, limit: limit }
+}
+
+struct Node {
+    tag: str,
+    kids: Vec<Node>
+}
+
+fn text(content~: str = ""): Node {
+    Node { tag: "text:" + content, kids: Vec::new() }
+}
+
+fn form_new(children~: Vec<Node> = Vec::new()): Node {
+    Node { tag: "form", kids: children }
+}
+
+fn item_new(label~: str = "", children~: Vec<Node> = Vec::new()): Node {
+    Node { tag: "item:" + label, kids: children }
+}
+
+fn input_new(name~: str = ""): Node {
+    Node { tag: "input:" + name, kids: Vec::new() }
+}
+
+fn dump(n: &Node, pad: str) {
+    println(pad + n.tag)
+    for k in n.kids {
+        dump(&k, pad + "  ")
+    }
+}
+
+fn main() {
+    let base = "users"
+    let q = sql`select id from ${base} limit 7`
+    println(q.table + "/" + to_string(q.limit))
+    println(plain`plain \` keep`)
+    println("[" + plain`` + "]")
+
+    let f = form`<Form><FormItem label="a"><Input name="x"/></FormItem>hi</Form>`
+    dump(&f, "")
+
+    let frags = frag`<Input name="p"/><Form/>tail`
+    println(to_string(frags.len()))
+    for n in frags {
+        println(n.tag)
+    }
+}

@@ -1,0 +1,26 @@
+# 配置驱动 DSL 示例（docs/tutorial/05.strings.md §5.12）：
+# `sql` 继承 str 基座，用 render 把拼好的字符串交给 sql_parse；
+# `form` 继承 xml 基座，只允许下面登记的节点，文本子节点交给 text 渲染。
+
+[[dsl]]
+prefix = "sql"
+base = "str"
+render = "sql_parse"
+
+[[dsl]]
+prefix = "form"
+base = "xml"
+roots = "single"
+text_render = "text"
+
+[[dsl.node]]
+tag = "Form"
+render = "form_new"
+
+[[dsl.node]]
+tag = "FormItem"
+render = "item_new"
+
+[[dsl.node]]
+tag = "Input"
+render = "input_new"
