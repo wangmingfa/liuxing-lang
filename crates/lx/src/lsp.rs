@@ -12,7 +12,7 @@
 use crate::diagnostics::{Diag, Span};
 use crate::lexer::{Tok, Token, lex, lex_at};
 use crate::module::{FsResolver, Resolver};
-use crate::parser::{parse_program, parse_program_with_dsl};
+use crate::parser::{parse_program, parse_program_with_scopes};
 
 // ---------------------------------------------------------------------------
 // 极简 JSON（够协议用：null / bool / 数字(原样保留) / 字符串 / 数组 / 对象）
@@ -989,9 +989,6 @@ fn expanded_analysis(
 ) -> (Vec<Diag>, crate::sema::LocalSyms) {
     // 编辑器里也按 `lx.toml` 的依赖解析，否则依赖引用的文件加载不进来
     let man = crate::manifest::load_graph(path).unwrap_or_default();
-    // `lx.dsl.toml` 经同一个 resolver（Overlay）读取，未保存的配置缓冲区优先
-    let dsl_dir = crate::paths::parent(path);
-    let loaded_dsl = crate::dslcfg::load_with(resolver, &dsl_dir);
     let (expanded, sm) = match crate::module::expand_file_with(src, path, resolver, &man) {
         Ok(v) => v,
         Err(e) => {
@@ -1001,9 +998,12 @@ fn expanded_analysis(
             );
         }
     };
+    // 多作用域 `lx.dsl.toml` 经同一个 resolver（Overlay）读取，未保存的配置缓冲区优先：
+    // 入口包、同包子模块、依赖包各自用自己目录作用域的配置。
+    let scopes = crate::dslcfg::DslScopes::load(resolver, &sm.file_paths());
     let mut all = Vec::new();
     let toks = lex(&expanded, &mut all);
-    let mut prog = parse_program_with_dsl(&toks, &mut all, &loaded_dsl.config);
+    let mut prog = parse_program_with_scopes(&toks, &mut all, &scopes, &sm);
     prog.pkg_deps = man.root_aliases();
     prog.pkg_prefixes = man.prefixes.clone();
     // 编辑 core/<name>.lx 时按标准库口径检查，与 `lx check` 对齐（main.rs 里
@@ -1093,6 +1093,29 @@ impl Resolver for Overlay<'_> {
         out.sort();
         out.dedup();
         out
+    }
+}
+
+/// 已打开的 `.lx` 文档（经模块展开）是否用到某份 `lx.dsl.toml`。
+///
+/// 多作用域下配置可能来自入口包、同包子模块或依赖包目录：先看入口文件自己的
+/// 作用域，失败或未命中再展开模块，检查展开涉及的所有源文件作用域配置。
+fn doc_uses_config(src: &str, path: &str, resolver: &dyn Resolver, cfg_path: &str) -> bool {
+    let dir = crate::paths::parent(path);
+    let entry = crate::dslcfg::load_with(resolver, &dir);
+    if entry.path == cfg_path {
+        return true;
+    }
+    let man = crate::manifest::load_graph(path).unwrap_or_default();
+    match crate::module::expand_file_with(src, path, resolver, &man) {
+        Ok((_, sm)) => {
+            let scopes = crate::dslcfg::DslScopes::load(resolver, &sm.file_paths());
+            scopes
+                .loaded()
+                .iter()
+                .any(|c| crate::paths::normalize(&c.path) == cfg_path)
+        }
+        Err(_) => false,
     }
 }
 
@@ -1637,16 +1660,17 @@ impl Server {
                 docs: &self.docs,
             };
             let mut affected: Vec<String> = Vec::new();
-            for (other_uri, _other_doc) in &self.docs {
+            let edited_norm = edited_path.as_deref().map(crate::paths::normalize);
+            for (other_uri, other_doc) in &self.docs {
                 if other_uri == uri || is_config_uri(other_uri) {
                     continue;
                 }
                 let Some(other_path) = uri_to_path(other_uri) else {
                     continue;
                 };
-                let dir = crate::paths::parent(&other_path);
-                let loaded = crate::dslcfg::load_with(&overlay, &dir);
-                if edited_path.as_deref() == Some(loaded.path.as_str()) {
+                if let Some(cfg_path) = edited_norm.as_deref()
+                    && doc_uses_config(&other_doc.text, &other_path, &overlay, cfg_path)
+                {
                     affected.push(other_uri.clone());
                 }
             }
@@ -4550,6 +4574,156 @@ mod tests {
             !codes.contains(&"LX0361".to_string()),
             "恢复配置后应清除 LX0361：{codes:?}"
         );
+    }
+
+    #[test]
+    fn config_change_refreshes_submodule_scoped_document() {
+        // 同包多模块：sub/tool.lx 用 sub/lx.dsl.toml 的 q；改 sub 配置要联动已打开的入口文档
+        let mut files = std::collections::HashMap::new();
+        files.insert(
+            "/pkg/lx.dsl.toml".to_string(),
+            "[[dsl]]\nprefix = \"sql\"\nbase = \"str\"\n".to_string(),
+        );
+        files.insert(
+            "/pkg/sub/lx.dsl.toml".to_string(),
+            "[[dsl]]\nprefix = \"q\"\nbase = \"str\"\n".to_string(),
+        );
+        files.insert(
+            "/pkg/sub/tool.lx".to_string(),
+            "pub fn ask(): str { q`select 1` }\n".to_string(),
+        );
+        let mut srv = Server::with_resolver(Box::new(MemResolver(files)));
+        let main_uri = "file:///pkg/main.lx";
+        let tool_uri = "file:///pkg/sub/tool.lx";
+        let main_src =
+            "use @sub::tool::ask;\nfn main() {\n    println(sql`root`)\n    println(ask())\n}\n";
+        let rep = open_at_reply(&mut srv, main_uri, 1, main_src);
+        let codes = codes_for(&rep.notify, main_uri).unwrap_or_default();
+        assert!(
+            !codes.contains(&"LX0361".to_string()),
+            "子模块按其目录配置展开，不应报 LX0361：{codes:?}"
+        );
+        let tool_src = "pub fn ask(): str { q`select 1` }\n";
+        let rep = open_at_reply(&mut srv, tool_uri, 1, tool_src);
+        let codes = codes_for(&rep.notify, tool_uri).unwrap_or_default();
+        assert!(
+            !codes.contains(&"LX0361".to_string()),
+            "子模块文档用 sub/lx.dsl.toml：{codes:?}"
+        );
+        let sub_cfg_uri = "file:///pkg/sub/lx.dsl.toml";
+        open_at_reply(
+            &mut srv,
+            sub_cfg_uri,
+            1,
+            "[[dsl]]\nprefix = \"q\"\nbase = \"str\"\n",
+        );
+        // 把 sub 配置的 q 改成 q2 → 已打开的 sub/tool.lx 应联动报 LX0361
+        let rep = change_at(
+            &mut srv,
+            sub_cfg_uri,
+            2,
+            "[[dsl]]\nprefix = \"q2\"\nbase = \"str\"\n",
+        );
+        let codes = codes_for(&rep.notify, tool_uri).unwrap_or_default();
+        assert!(
+            codes.contains(&"LX0361".to_string()),
+            "改子模块配置后应联动该子模块文档报 LX0361：{codes:?}"
+        );
+        // 改回 q → 诊断清除
+        let rep = change_at(
+            &mut srv,
+            sub_cfg_uri,
+            3,
+            "[[dsl]]\nprefix = \"q\"\nbase = \"str\"\n",
+        );
+        let codes = codes_for(&rep.notify, tool_uri).unwrap_or_default();
+        assert!(
+            !codes.contains(&"LX0361".to_string()),
+            "恢复子模块配置后应清除 LX0361：{codes:?}"
+        );
+    }
+
+    #[test]
+    fn dependency_config_scopes_diagnostics_and_refreshes_entry() {
+        // 真实目录：依赖包自带 lx.dsl.toml，入口与依赖各用各的配置；改依赖配置联动入口诊断
+        let root = std::env::temp_dir().join(format!("lx_lsp_dsl_dep_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let app = root.join("app");
+        let dep = root.join("dep");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::create_dir_all(&dep).unwrap();
+        std::fs::write(
+            app.join("lx.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[deps]\ndep = { path = \"../dep\", version = \"^0.1\" }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            app.join("lx.dsl.toml"),
+            "[[dsl]]\nprefix = \"sql\"\nbase = \"str\"\n",
+        )
+        .unwrap();
+        let main_src =
+            "use dep::render;\nfn main() {\n    println(sql`ok`)\n    println(render())\n}\n";
+        std::fs::write(app.join("main.lx"), main_src).unwrap();
+        std::fs::write(
+            dep.join("lx.toml"),
+            "[package]\nname = \"dep\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        let dep_cfg = "[[dsl]]\nprefix = \"tag\"\nbase = \"str\"\nrender = \"wrap\"\n";
+        std::fs::write(dep.join("lx.dsl.toml"), dep_cfg).unwrap();
+        std::fs::write(
+            dep.join("lib.lx"),
+            "fn wrap(s: str): str { \"[\" + s + \"]\" }\npub fn render(): str {\n    tag`hi`\n}\n",
+        )
+        .unwrap();
+
+        let mut srv = Server::new();
+        let main_uri = path_to_uri(&app.join("main.lx").to_string_lossy());
+        let rep = open_at_reply(&mut srv, &main_uri, 1, main_src);
+        let codes = codes_for(&rep.notify, &main_uri).unwrap_or_default();
+        assert!(
+            !codes.iter().any(|c| c == "LX0361" || c == "LX0362"),
+            "入口与依赖各自配置应展开成功：{codes:?}"
+        );
+        // 直接打开依赖文件同样用依赖包自己的配置
+        let dep_uri = path_to_uri(&dep.join("lib.lx").to_string_lossy());
+        let dep_src = std::fs::read_to_string(dep.join("lib.lx")).unwrap();
+        let rep = open_at_reply(&mut srv, &dep_uri, 1, &dep_src);
+        let codes = codes_for(&rep.notify, &dep_uri).unwrap_or_default();
+        assert!(
+            !codes.contains(&"LX0361".to_string()),
+            "依赖文件应使用依赖包配置：{codes:?}"
+        );
+        // 改依赖配置去掉 tag → 已打开的依赖文档联动报 LX0361
+        let cfg_uri = path_to_uri(&dep.join("lx.dsl.toml").to_string_lossy());
+        open_at_reply(&mut srv, &cfg_uri, 1, dep_cfg);
+        let rep = change_at(
+            &mut srv,
+            &cfg_uri,
+            2,
+            "[[dsl]]\nprefix = \"tag2\"\nbase = \"str\"\nrender = \"wrap\"\n",
+        );
+        let codes = codes_for(&rep.notify, &dep_uri).unwrap_or_default();
+        assert!(
+            codes.contains(&"LX0361".to_string()),
+            "改依赖包配置后依赖文档应联动报 LX0361：{codes:?}"
+        );
+        // 入口文档的 sql 仍按入口配置，不因依赖配置变化报错
+        let rep = open_at_reply(&mut srv, &main_uri, 2, main_src);
+        let codes = codes_for(&rep.notify, &main_uri).unwrap_or_default();
+        assert!(
+            !codes.contains(&"LX0361".to_string()),
+            "入口文档的 sql 应仍由入口配置生效：{codes:?}"
+        );
+        // 恢复配置后诊断清除
+        let rep = change_at(&mut srv, &cfg_uri, 3, dep_cfg);
+        let codes = codes_for(&rep.notify, &dep_uri).unwrap_or_default();
+        assert!(
+            !codes.contains(&"LX0361".to_string()),
+            "恢复依赖配置后应清除 LX0361：{codes:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn completion_kinds(rep: Reply) -> Vec<(String, i64)> {

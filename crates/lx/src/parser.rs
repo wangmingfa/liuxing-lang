@@ -5,8 +5,9 @@
 
 use crate::ast::*;
 use crate::diagnostics::{Diag, Span};
-use crate::dslcfg::DslConfig;
+use crate::dslcfg::{DslConfig, DslScopes};
 use crate::lexer::{Tok, Token, lex_at};
+use crate::module::SourceMap;
 
 pub fn parse_program(toks: &[Token], diags: &mut Vec<Diag>) -> Program {
     parse_program_with_dsl(toks, diags, &DslConfig::default())
@@ -15,6 +16,28 @@ pub fn parse_program(toks: &[Token], diags: &mut Vec<Diag>) -> Program {
 /// 带 `lx.dsl.toml` 配置解析并展开程序（`check`/`build`/`test`/LSP 用）。
 pub fn parse_program_with_dsl(toks: &[Token], diags: &mut Vec<Diag>, cfg: &DslConfig) -> Program {
     let p = parse_program_no_derive_with_dsl(toks, diags, cfg);
+    crate::derive::expand(p, diags)
+}
+
+/// 带多作用域 `lx.dsl.toml` 配置解析并展开程序：按 `map` 把每个 DSL 字面量还原到
+/// 所属源文件，再取该文件自己的配置（依赖包/同包多模块互不串用）。
+pub fn parse_program_with_scopes(
+    toks: &[Token],
+    diags: &mut Vec<Diag>,
+    scopes: &DslScopes,
+    map: &SourceMap,
+) -> Program {
+    let mut p = Parser {
+        toks,
+        pos: 0,
+        diags,
+        allow_struct: true,
+        stop_is_at: None,
+        cast_hint: false,
+    };
+    let p = crate::ast::lower_struct_methods(p.program());
+    let p = crate::ast::normalize_lifecycle_methods(p);
+    let p = crate::dsl::expand_with_scopes(p, diags, scopes, map);
     crate::derive::expand(p, diags)
 }
 

@@ -1255,6 +1255,276 @@ fn test_doc_examples_use_file_dsl_config() {
 }
 
 // ---------------------------------------------------------------------------
+// 多作用域：依赖包 / 同包多模块各自携带 `lx.dsl.toml`（设计稿 §7.4）
+// ---------------------------------------------------------------------------
+
+fn write_tree(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let root = tmp_dir(name);
+    for (rel, src) in files {
+        let path = root.join(rel);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(&path, src).unwrap();
+    }
+    root
+}
+
+fn run_lx(args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_lx"))
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+const APP_TOML: &str = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[deps]\nkit = { path = \"../kit\", version = \"^0.1\" }\n";
+const KIT_TOML: &str = "[package]\nname = \"kit\"\nversion = \"0.1.0\"\n";
+const TAG_CFG: &str = "[[dsl]]\nprefix = \"tag\"\nbase = \"str\"\nrender = \"wrap\"\n";
+const SUB_CFG: &str = "[[dsl]]\nprefix = \"q\"\nbase = \"str\"\n";
+
+fn dep_app_fixture(
+    name: &str,
+    app_cfg: Option<&str>,
+    kit_cfg: Option<&str>,
+    kit_lib: &str,
+    app_main: &str,
+) -> PathBuf {
+    let mut files: Vec<(&str, &str)> = vec![
+        ("app/lx.toml", APP_TOML),
+        ("app/main.lx", app_main),
+        ("kit/lx.toml", KIT_TOML),
+        ("kit/lib.lx", kit_lib),
+    ];
+    if let Some(c) = app_cfg {
+        files.push(("app/lx.dsl.toml", c));
+    }
+    if let Some(c) = kit_cfg {
+        files.push(("kit/lx.dsl.toml", c));
+    }
+    write_tree(name, &files)
+}
+
+#[test]
+fn dependency_package_uses_own_dsl_config_without_leaking() {
+    let app_main = "use kit::render;\nfn main() {\n    let a = sql`select ${1 + 1}`\n    println(a)\n    println(render())\n}\n";
+    let kit_lib = "fn wrap(s: str): str { \"[\" + s + \"]\" }\npub fn render(): str {\n    tag`hi ${1 + 1}`\n}\n";
+    let root = dep_app_fixture("dep-own", Some(STR_CFG), Some(TAG_CFG), kit_lib, app_main);
+    let main = root.join("app/main.lx");
+
+    let out = run_lx(&["check", &main.to_string_lossy()]);
+    assert!(
+        out.status.success(),
+        "入口与依赖包各自用自己目录的配置\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = run_lx(&["run", &main.to_string_lossy()]);
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert_eq!(stdout, "select 2\n[hi 2]\n");
+
+    // 入口包配置不泄漏给依赖包：依赖里写入口才有的 `sql` 报 LX0361（定位到 kit/lib.lx）
+    std::fs::write(
+        root.join("kit/lib.lx"),
+        "pub fn render(): str {\n    sql`select 1`\n}\n",
+    )
+    .unwrap();
+    let out = run_lx(&["check", &main.to_string_lossy()]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "依赖不应看到入口配置：\n{stderr}");
+    assert!(stderr.contains("error[LX0361]"), "stderr:\n{stderr}");
+    assert!(
+        stderr.contains("kit/lib.lx"),
+        "诊断应指向依赖文件：\n{stderr}"
+    );
+
+    // 依赖包配置不泄漏给入口包：入口写 `tag` 报 LX0361（定位到 app/main.lx）
+    std::fs::write(
+        root.join("kit/lib.lx"),
+        "fn wrap(s: str): str { \"[\" + s + \"]\" }\npub fn render(): str {\n    tag`hi`\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &main,
+        "use kit::render;\nfn main() {\n    let a = tag`x`\n    println(render())\n}\n",
+    )
+    .unwrap();
+    let out = run_lx(&["check", &main.to_string_lossy()]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "入口不应看到依赖配置：\n{stderr}");
+    assert!(stderr.contains("error[LX0361]"), "stderr:\n{stderr}");
+    assert!(
+        stderr.contains("app/main.lx"),
+        "诊断应指向入口文件：\n{stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn nested_dependency_config_does_not_inherit_entry_package_scope() {
+    // 依赖包嵌在入口包目录内但自带 `lx.toml`：入口包配置不能越过依赖包根
+    let root = write_tree(
+        "dep-nested",
+        &[
+            (
+                "app/lx.toml",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[deps]\nkit = { path = \"vendor/kit\", version = \"^0.1\" }\n",
+            ),
+            ("app/lx.dsl.toml", STR_CFG),
+            (
+                "app/main.lx",
+                "use kit::render;\nfn main() {\n    println(sql`ok`)\n    println(render())\n}\n",
+            ),
+            ("app/vendor/kit/lx.toml", KIT_TOML),
+            (
+                "app/vendor/kit/lib.lx",
+                "pub fn render(): str {\n    sql`x`\n}\n",
+            ),
+        ],
+    );
+    let main = root.join("app/main.lx");
+    let out = run_lx(&["check", &main.to_string_lossy()]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "依赖包应独立作用域：\n{stderr}");
+    assert!(stderr.contains("error[LX0361]"), "stderr:\n{stderr}");
+    assert!(stderr.contains("vendor/kit/lib.lx"), "stderr:\n{stderr}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn dependency_config_error_reported_and_invalidates_check_cache() {
+    let app_main = "use kit::render;\nfn main() {\n    println(render())\n}\n";
+    let kit_lib =
+        "fn wrap(s: str): str { \"[\" + s + \"]\" }\npub fn render(): str {\n    tag`hi`\n}\n";
+    let root = dep_app_fixture("dep-cfg-err", None, Some(TAG_CFG), kit_lib, app_main);
+    let main = root.join("app/main.lx");
+    let cfg = root.join("kit/lx.dsl.toml");
+
+    // 先成功一次，让检查结果进缓存
+    let out = run_lx(&["check", &main.to_string_lossy()]);
+    assert!(
+        out.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // 把依赖包的配置改坏：同一入口文件必须因缓存键覆盖依赖配置而重查并报 LX0366
+    std::fs::write(&cfg, "[[dsl]]\nprefix = \"tag\"\nbase = \"nope\"\n").unwrap();
+    let out = run_lx(&["check", &main.to_string_lossy()]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "依赖配置错误应失败：\n{stderr}");
+    assert!(stderr.contains("error[LX0366]"), "stderr:\n{stderr}");
+    assert!(
+        stderr.contains("kit/lx.dsl.toml") || stderr.contains("kit\\lx.dsl.toml"),
+        "诊断应指向依赖包的配置文件：\n{stderr}"
+    );
+
+    // run / build 同样中止并报 LX0366
+    for mode in ["run", "build"] {
+        let out = run_lx(&[mode, &main.to_string_lossy()]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{mode} stderr:\n{stderr}");
+        assert!(stderr.contains("error[LX0366]"), "{mode} stderr:\n{stderr}");
+    }
+
+    // 修好配置后同文件重新检查通过
+    std::fs::write(&cfg, TAG_CFG).unwrap();
+    let out = run_lx(&["check", &main.to_string_lossy()]);
+    assert!(
+        out.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn same_package_submodule_config_overrides_package_root() {
+    let root = write_tree(
+        "pkg-sub-cfg",
+        &[
+            (
+                "lx.toml",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+            ),
+            ("lx.dsl.toml", STR_CFG),
+            ("sub/lx.dsl.toml", SUB_CFG),
+            ("sub/tool.lx", "pub fn ask(): str { q`select 1` }\n"),
+            ("sub2/tool.lx", "pub fn ask2(): str { sql`select 2` }\n"),
+            (
+                "main.lx",
+                "use @sub::tool::ask;\nuse @sub2::tool::ask2;\nfn main() {\n    println(sql`root`)\n    println(ask())\n    println(ask2())\n}\n",
+            ),
+        ],
+    );
+    let main = root.join("main.lx");
+    let out = run_lx(&["run", &main.to_string_lossy()]);
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert_eq!(stdout, "root\nselect 1\nselect 2\n");
+
+    // 子目录配置覆盖包根配置，不合并：sub/tool.lx 不能用包根的 sql
+    std::fs::write(
+        root.join("sub/tool.lx"),
+        "pub fn ask(): str { sql`select 1` }\n",
+    )
+    .unwrap();
+    let out = run_lx(&["check", &main.to_string_lossy()]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "子目录配置应覆盖包根：\n{stderr}");
+    assert!(stderr.contains("error[LX0361]"), "stderr:\n{stderr}");
+    assert!(
+        stderr.contains("sub/tool.lx") || stderr.contains("sub\\tool.lx"),
+        "stderr:\n{stderr}"
+    );
+
+    // 子目录配置不泄漏给兄弟目录：sub2/tool.lx 仍按包根配置，不能用 q
+    std::fs::write(
+        root.join("sub/tool.lx"),
+        "pub fn ask(): str { q`select 1` }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("sub2/tool.lx"),
+        "pub fn ask2(): str { q`select 2` }\n",
+    )
+    .unwrap();
+    let out = run_lx(&["check", &main.to_string_lossy()]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "子目录配置不应泄漏：\n{stderr}");
+    assert!(stderr.contains("error[LX0361]"), "stderr:\n{stderr}");
+    assert!(
+        stderr.contains("sub2/tool.lx") || stderr.contains("sub2\\tool.lx"),
+        "stderr:\n{stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn lx_test_uses_dependency_package_config() {
+    let app_main = "use kit::render;\n#[test]\nfn t_scoped() {\n    assert_eq(render(), \"[hi 2]\")\n}\nfn main() {}\n";
+    let kit_lib = "fn wrap(s: str): str { \"[\" + s + \"]\" }\npub fn render(): str {\n    tag`hi ${1 + 1}`\n}\n";
+    let root = dep_app_fixture("dep-test-cfg", None, Some(TAG_CFG), kit_lib, app_main);
+    let main = root.join("app/main.lx");
+    let out = run_lx(&["test", &main.to_string_lossy()]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(stdout.contains("t_scoped ... ok"), "stdout:\n{stdout}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// ---------------------------------------------------------------------------
 // 仓库内示例 / 回归夹具
 // ---------------------------------------------------------------------------
 

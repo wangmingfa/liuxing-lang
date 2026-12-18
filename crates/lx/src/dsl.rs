@@ -22,8 +22,9 @@ use std::collections::HashMap;
 
 use crate::ast::*;
 use crate::diagnostics::{Diag, Span};
-use crate::dslcfg::{DslBase, DslConfig, DslEntry, DslNode, Roots};
+use crate::dslcfg::{DslBase, DslConfig, DslEntry, DslNode, DslScopes, Roots};
 use crate::lexer::lex_at;
+use crate::module::SourceMap;
 use crate::parser::{parse_expr_tokens, template_expr_end, template_parts};
 
 /// 全程序展开（无配置）：内置 `xml`/`ui` 可用，其它前缀报 `LX0361`。
@@ -34,6 +35,21 @@ pub fn expand(prog: Program, diags: &mut Vec<Diag>) -> Program {
 
 /// 全程序展开，按 `lx.dsl.toml` 的配置分派自定义前缀。
 pub fn expand_with_cfg(prog: Program, diags: &mut Vec<Diag>, cfg: &DslConfig) -> Program {
+    expand_impl(prog, diags, CfgLookup::Single(cfg))
+}
+
+/// 全程序展开，按多作用域配置分派：每个 DSL 字面量经 `map` 还原到所属源文件，
+/// 取该文件自己的 `lx.dsl.toml` 配置（依赖包/子模块互不串用）。
+pub fn expand_with_scopes(
+    prog: Program,
+    diags: &mut Vec<Diag>,
+    scopes: &DslScopes,
+    map: &SourceMap,
+) -> Program {
+    expand_impl(prog, diags, CfgLookup::Scoped { scopes, map })
+}
+
+fn expand_impl(prog: Program, diags: &mut Vec<Diag>, cfg: CfgLookup<'_>) -> Program {
     let syms = collect_symbols(&prog.items);
     let mut prog = prog;
     let mut cx = Ctx {
@@ -49,14 +65,36 @@ pub fn expand_with_cfg(prog: Program, diags: &mut Vec<Diag>, cfg: &DslConfig) ->
     prog
 }
 
+/// 配置查找方式：单配置（md 块/单文件入口/测试）或按合并源码偏移查多作用域配置。
+#[derive(Clone, Copy)]
+enum CfgLookup<'s> {
+    Single(&'s DslConfig),
+    Scoped {
+        scopes: &'s DslScopes,
+        map: &'s SourceMap,
+    },
+}
+
+impl<'s> CfgLookup<'s> {
+    fn at(&self, offset: usize) -> &'s DslConfig {
+        match self {
+            CfgLookup::Single(cfg) => cfg,
+            CfgLookup::Scoped { scopes, map } => {
+                let (path, _) = map.origin(offset);
+                scopes.config_at(path)
+            }
+        }
+    }
+}
+
 struct Ctx<'d, 's> {
     diags: &'d mut Vec<Diag>,
     /// 全程序唯一的临时名编号，避免展开产物彼此撞名
     next: usize,
     /// 整份程序的声明符号表（`ui` 转换器用；xml 不用）
     syms: &'s Symbols,
-    /// `lx.dsl.toml` 解析结果（空配置 = 只有内置前缀）
-    cfg: &'s DslConfig,
+    /// `lx.dsl.toml` 配置查找（单配置或按偏移多作用域）
+    cfg: CfgLookup<'s>,
     /// 当前正在展开的模块路径（`ui` 标签/类型的解析视角）
     mod_path: Vec<String>,
 }
@@ -184,7 +222,8 @@ fn expand_one(e: Expr, cx: &mut Ctx) -> Expr {
         }
         "ui" => expand_ui(&raw, content_start, span, cx),
         _ => {
-            if let Some(entry) = cx.cfg.entry(&prefix) {
+            let cfg = cx.cfg.at(span.start);
+            if let Some(entry) = cfg.entry(&prefix) {
                 match entry.base {
                     DslBase::Str => expand_str_dsl(&raw, content_start, span, entry, cx),
                     DslBase::Xml => expand_cfg_xml(&raw, content_start, span, entry, cx),

@@ -172,6 +172,22 @@ impl SourceMap {
         }
     }
 
+    /// 本次展开涉及的所有源文件路径（根文件在前，其余按首次出现去重）。
+    /// 供多作用域 DSL 配置按源文件目录解析 `lx.dsl.toml`。
+    pub fn file_paths(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let push = |p: &str, out: &mut Vec<String>| {
+            if !p.is_empty() && !out.iter().any(|x| x == p) {
+                out.push(p.to_string());
+            }
+        };
+        push(&self.root_path, &mut out);
+        for c in &self.chunks {
+            push(&c.path, &mut out);
+        }
+        out
+    }
+
     /// 把合并源码坐标下的诊断翻译回原文件并渲染（纯文本）。
     pub fn render(&self, d: &Diag) -> String {
         self.render_with(d, render)

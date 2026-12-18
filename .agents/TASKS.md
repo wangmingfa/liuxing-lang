@@ -14,6 +14,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| DSL 配置按依赖包/多模块作用域：每个包/模块目录可各自携带 `lx.dsl.toml`，依赖包内的 DSL 前缀用依赖包自己的配置，入口包配置不泄漏给依赖，同包多模块按模块目录解析；同步 LSP/缓存/诊断/文档与测试 | wangmingfa | `fix/dsl-scope-pkg` | 12-18 | `crates/lx/src/dslcfg.rs`、`module.rs`、`dsl.rs`、`parser.rs`、`main.rs`、`docmd.rs`、`lsp.rs`、`crates/lx/tests/dsl_config.rs`、`docs/tutorial/05.strings.md`、`docs/design/流星语言DSL设计-v1.md`、`PROGRESS.md` |
 
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
@@ -84,6 +85,8 @@
   的模板词法，也不要开 FFI 阶段 0 的构建配置改动**（会撞 `main.rs` 五处写死的 cc / link flag）。
 
 ## 已完成（保留最近 20 条，更早的删掉）
+
+| P3 `lx run` 提速（清扫限频）：`run_cmd` 每次调用全扫 TMPDIR（实测 11.5 万条目、1.8 万候选各一次 metadata stat，脏 TMPDIR 下 run 多花 ~2.7s 系统时间；干净 0.5s vs 脏 3.4s，禁用清扫归因实验坐实）；修复：marker 文件 `$TMPDIR/lx-sweep-marker` 的 mtime 记上次清扫、1 小时内不重扫，marker 读写失败照扫；实测首扫 4.2s、之后 0.53s；PROGRESS 条目 41 同步 | xiaobai | `fix/sweep-rate-limit` | 12-18 | `63932b6` |
 
 | P3 网络 L2 AsyncTcpListener：async bind/accept + 同步 local_port/close/is_closed/drop（无 quiesce）；新增内建 future net_async_accept 与非阻塞 accept（接受连接设非阻塞），取消/超时只摘 fd waiter 不关监听 fd 可继续 accept；新增示例/回归/net 集成 2 例、教程 19.9、设计 v2 §6.3、SPEC v0.99 同步；六条门禁全绿 | doubao-agent | `feat/async-tcp-listener` | 12-18 | `cbf2b7d` |
 | P2 trait 剩余缺口第二批：拥有式 `dyn Trait` 与 `Box<dyn Trait>`——`Box<T>` 堆盒与 `Box::new`（拒绝 `dyn`/嵌套 `Box`/引用/切片/数组/函数 LX0211、参数个数 LX0210）；裸 `dyn Trait` 与 `Box<dyn Trait>` 归一化为同一拥有式 trait object；`T`/`Box<T>` → 拥有式 `dyn` 装箱（复用盒指针或 GC 单元）、`dyn Child` → `dyn Parent` 向上强转、`&owning_dyn`/`&mut owning_dyn` 借出 `&dyn`/`&mut dyn`、`&Box<T>`/`&mut Box<T>` 按 `T` 分派；vtable 新增 `drop` 槽与 `lx_dyn_drop` helper，离开作用域按 vtable 析构堆上具体值（用户 `drop`/`close` 与字段析构，`Box<T>` 析构 `T`），GC 根扫描覆盖拥有式胖指针与盒指针；拥有式内建 trait object（Display/Eq/Ord/Hash）分派与 `println`/比较运算不移动实参；拥有式 dyn 禁止作全局（LX0372）；新增 `tests/core/dyn_owned.lx`、`crates/lx/tests/dyn_owned.rs`（7 例）、`examples/types/dyn_owned.lx`，设计稿《流星语言拥有式 trait object 设计 v1》、教程 12.5、SPEC v0.98、`22.reference.md`、PROGRESS/README 同步；六条门禁全绿（76 测试二进制，docs 67 文件/348 块） | trae-agent | `feat/owning-dyn-box` | 12-18 | 实现见本分支 |

@@ -26,6 +26,8 @@
 //! 解析器只支持 TOML 的这个子集：`#` 注释、`[[dsl]]` / `[[dsl.node]]` 数组表、
 //! `key = "value"`（双引号基本转义或单引号字面量）。不引入第三方 TOML 依赖。
 
+use std::collections::HashMap;
+
 use crate::diagnostics::{Diag, Span};
 use crate::lexer;
 use crate::module::Resolver;
@@ -441,6 +443,118 @@ pub fn load_with(resolver: &dyn Resolver, dir: &str) -> LoadedConfig {
         path,
         source: text,
         diags,
+    }
+}
+
+/// 多作用域配置：一次展开涉及的每个源文件按自己所在目录解析 `lx.dsl.toml`。
+///
+/// 作用域规则（设计稿 §7.4）：
+/// - 包内文件先看本目录的 `lx.dsl.toml`，再向上找到包根（`lx.toml` 所在目录）同目录的配置；
+///   遇到包根就停，所以入口包的配置不会泄漏给依赖包；
+/// - 依赖包文件从自己的目录向上找，只会命中依赖包自己的 `lx.dsl.toml`（或子目录覆盖）；
+/// - 同一包的多模块按模块所在目录解析，子目录配置优先于包根配置；
+/// - 找不到配置的文件落到空配置（只有内置 `xml`/`ui`）。
+///
+/// 用同一个 [`Resolver`] 读取（LSP 的 `Overlay` 让未保存的配置缓冲优先）；
+/// 同一份配置文件被多个目录复用时按配置路径去重，诊断与缓存键只记一次。
+#[derive(Debug, Clone, Default)]
+pub struct DslScopes {
+    /// 去重后的非空配置（按首次加载顺序）
+    configs: Vec<LoadedConfig>,
+    /// 归一化配置文件路径 → `configs` 下标
+    by_path: HashMap<String, usize>,
+    /// 归一化源文件目录 → 配置下标（`None` 表示该目录作用域没有配置）
+    by_dir: HashMap<String, Option<usize>>,
+    /// 归一化源文件路径 → 配置下标（`None` 表示空配置）
+    by_file: HashMap<String, Option<usize>>,
+    /// 未登记文件 / 无配置时的空配置
+    empty: LoadedConfig,
+}
+
+impl DslScopes {
+    /// 为 `files` 里的每个源文件解析各自的 `lx.dsl.toml`。
+    ///
+    /// 虚拟路径（`@core/...`）和空路径跳过；`files` 通常取 `SourceMap::file_paths()`。
+    pub fn load(resolver: &dyn Resolver, files: &[String]) -> DslScopes {
+        let mut scope = DslScopes::default();
+        for file in files {
+            let norm = paths::normalize(file);
+            if norm.is_empty() || norm == "@core" || norm.starts_with("@core/") {
+                continue;
+            }
+            if scope.by_file.contains_key(&norm) {
+                continue;
+            }
+            let dir = paths::parent(&norm);
+            let idx = match scope.by_dir.get(&dir) {
+                Some(v) => *v,
+                None => {
+                    let loaded = load_with(resolver, &dir);
+                    let idx = if loaded.path.is_empty() {
+                        None
+                    } else {
+                        let key = paths::normalize(&loaded.path);
+                        match scope.by_path.get(&key) {
+                            Some(&i) => Some(i),
+                            None => {
+                                scope.configs.push(loaded);
+                                let i = scope.configs.len() - 1;
+                                scope.by_path.insert(key, i);
+                                Some(i)
+                            }
+                        }
+                    };
+                    scope.by_dir.insert(dir, idx);
+                    idx
+                }
+            };
+            scope.by_file.insert(norm, idx);
+        }
+        scope
+    }
+
+    /// 某个源文件路径（合并源码坐标经 `SourceMap::origin` 还原后的路径）生效的配置。
+    /// 未登记或该文件作用域没有配置时返回空配置（不会回退到别的包/文件的配置）。
+    pub fn config_at(&self, file_path: &str) -> &DslConfig {
+        let norm = paths::normalize(file_path);
+        match self.by_file.get(&norm).copied().flatten() {
+            Some(i) => &self.configs[i].config,
+            None => &self.empty.config,
+        }
+    }
+
+    /// 实际加载到的非空配置（已按配置文件路径去重），供诊断渲染与缓存键使用。
+    pub fn loaded(&self) -> &[LoadedConfig] {
+        &self.configs
+    }
+
+    pub fn has_errors(&self) -> bool {
+        self.configs.iter().any(|c| c.has_errors())
+    }
+
+    pub fn error_count(&self) -> usize {
+        self.configs
+            .iter()
+            .map(|c| crate::diagnostics::error_count(&c.diags))
+            .sum()
+    }
+
+    /// 配置缓存键：所有配置（路径 + 原文）按路径排序拼接，顺序与文件遍历无关。
+    pub fn cache_key(&self) -> String {
+        let mut parts: Vec<(&str, &str)> = self
+            .configs
+            .iter()
+            .map(|c| (c.path.as_str(), c.source.as_str()))
+            .collect();
+        parts.sort();
+        let mut out = String::new();
+        for (p, src) in parts {
+            out.push_str(p);
+            out.push('\n');
+            out.push_str(src);
+            out.push('\n');
+        }
+        out
     }
 }
 
@@ -1076,6 +1190,149 @@ render = 'item_new'
             "[[dsl]]\nprefix = \"f\"\nbase = \"xml\"\n[[dsl.node]]\ntag = \"A\"\nrender = \"a\"\n[[dsl.node]]\ntag = \"A\"\nrender = \"b\"\n",
             "LX0366",
         );
+    }
+
+    struct MapRes {
+        files: HashMap<String, String>,
+    }
+
+    impl MapRes {
+        fn new(pairs: &[(&str, &str)]) -> MapRes {
+            MapRes {
+                files: pairs
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+            }
+        }
+    }
+
+    impl Resolver for MapRes {
+        fn locate(&self, dir: &str, name: &str) -> Option<String> {
+            let cand = paths::join(dir, &format!("{name}.lx"));
+            if self.files.contains_key(&cand) {
+                Some(cand)
+            } else {
+                None
+            }
+        }
+        fn read(&self, path: &str) -> Option<String> {
+            self.files.get(path).cloned()
+        }
+    }
+
+    #[test]
+    fn scopes_resolve_per_file_directory_and_dedup() {
+        let res = MapRes::new(&[
+            ("/app/lx.toml", "[package]\nname = \"a\"\n"),
+            (
+                "/app/lx.dsl.toml",
+                "[[dsl]]\nprefix = \"sql\"\nbase = \"str\"\n",
+            ),
+            (
+                "/app/sub/lx.dsl.toml",
+                "[[dsl]]\nprefix = \"q\"\nbase = \"str\"\n",
+            ),
+            ("/app/vendor/kit/lx.toml", "[package]\nname = \"k\"\n"),
+            (
+                "/app/vendor/kit/lx.dsl.toml",
+                "[[dsl]]\nprefix = \"tag\"\nbase = \"str\"\n",
+            ),
+        ]);
+        let files: Vec<String> = vec![
+            "/app/main.lx".into(),
+            "/app/sub/tool.lx".into(),
+            "/app/vendor/kit/lib.lx".into(),
+            "/app/vendor/kit/extra.lx".into(),
+            "@core/str.lx".into(),
+            "".into(),
+        ];
+        let scopes = DslScopes::load(&res, &files);
+        assert!(scopes.config_at("/app/main.lx").entry("sql").is_some());
+        assert!(scopes.config_at("/app/main.lx").entry("q").is_none());
+        assert!(scopes.config_at("/app/sub/tool.lx").entry("q").is_some());
+        assert!(scopes.config_at("/app/sub/tool.lx").entry("sql").is_none());
+        assert!(
+            scopes
+                .config_at("/app/vendor/kit/lib.lx")
+                .entry("tag")
+                .is_some()
+        );
+        // 入口包配置不越过依赖包根泄漏
+        assert!(
+            scopes
+                .config_at("/app/vendor/kit/lib.lx")
+                .entry("sql")
+                .is_none()
+        );
+        // 同一依赖包两个文件共用一份配置，按配置路径去重
+        assert_eq!(scopes.loaded().len(), 3);
+        // 未登记文件 / 虚拟路径不给任何配置
+        assert!(scopes.config_at("/elsewhere/x.lx").is_empty());
+        assert!(scopes.config_at("@core/str.lx").is_empty());
+        assert!(!scopes.has_errors());
+        assert_eq!(scopes.error_count(), 0);
+        assert!(!scopes.cache_key().is_empty());
+    }
+
+    #[test]
+    fn scopes_submodule_override_and_no_inherit() {
+        let res = MapRes::new(&[
+            ("/pkg/lx.toml", "[package]\nname = \"p\"\n"),
+            (
+                "/pkg/lx.dsl.toml",
+                "[[dsl]]\nprefix = \"sql\"\nbase = \"str\"\n",
+            ),
+            (
+                "/pkg/sub/lx.dsl.toml",
+                "[[dsl]]\nprefix = \"q\"\nbase = \"str\"\n",
+            ),
+        ]);
+        let scopes = DslScopes::load(
+            &res,
+            &["/pkg/main.lx".to_string(), "/pkg/sub/tool.lx".to_string()],
+        );
+        assert!(scopes.config_at("/pkg/main.lx").entry("sql").is_some());
+        assert!(scopes.config_at("/pkg/sub/tool.lx").entry("q").is_some());
+        assert!(scopes.config_at("/pkg/sub/tool.lx").entry("sql").is_none());
+        assert_eq!(scopes.loaded().len(), 2);
+    }
+
+    #[test]
+    fn scopes_cache_key_stable_and_sorted_and_errors_counted() {
+        let cfg_a = "[[dsl]]\nprefix = \"sql\"\nbase = \"str\"\n";
+        let cfg_b = "[[dsl]]\nprefix = \"q\"\nbase = \"str\"\n";
+        let res = MapRes::new(&[
+            ("/a/lx.dsl.toml", cfg_a),
+            ("/b/lx.dsl.toml", cfg_b),
+            (
+                "/bad/lx.dsl.toml",
+                "[[dsl]]\nprefix = \"x\"\nbase = \"nope\"\n",
+            ),
+        ]);
+        // 文件顺序不同，缓存键应一致（按配置路径排序）
+        let k1 = DslScopes::load(&res, &["/a/x.lx".to_string(), "/b/y.lx".to_string()]).cache_key();
+        let k2 = DslScopes::load(&res, &["/b/y.lx".to_string(), "/a/x.lx".to_string()]).cache_key();
+        assert_eq!(k1, k2);
+        // 配置内容变化 → 缓存键变化
+        let res2 = MapRes::new(&[
+            (
+                "/a/lx.dsl.toml",
+                "[[dsl]]\nprefix = \"z\"\nbase = \"str\"\n",
+            ),
+            ("/b/lx.dsl.toml", cfg_b),
+        ]);
+        let k3 =
+            DslScopes::load(&res2, &["/a/x.lx".to_string(), "/b/y.lx".to_string()]).cache_key();
+        assert_ne!(k1, k3);
+        // 无配置时缓存键为空串
+        let empty = DslScopes::load(&MapRes::new(&[]), &["/none/x.lx".to_string()]);
+        assert_eq!(empty.cache_key(), "");
+        assert!(empty.loaded().is_empty());
+        // 多作用域配置错误都计数
+        let bad = DslScopes::load(&res, &["/a/x.lx".to_string(), "/bad/y.lx".to_string()]);
+        assert!(bad.has_errors());
+        assert_eq!(bad.error_count(), 1);
     }
 
     #[test]

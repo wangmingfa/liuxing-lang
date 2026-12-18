@@ -72,13 +72,18 @@ pub(crate) fn render_config_diags(loaded: &dslcfg::LoadedConfig) -> Vec<String> 
         .collect()
 }
 
-/// 配置缓存键里的稳定文本：配置路径 + 原文（无配置为空串）。
-fn dsl_config_key(loaded: &dslcfg::LoadedConfig) -> String {
-    if loaded.path.is_empty() {
-        String::new()
-    } else {
-        format!("{}\n{}", loaded.path, loaded.source)
+/// 渲染多作用域配置诊断（每条定位到各自的 `lx.dsl.toml`）。
+pub(crate) fn render_scopes_diags(scopes: &dslcfg::DslScopes) -> Vec<String> {
+    let mut out = Vec::new();
+    for loaded in scopes.loaded() {
+        out.extend(render_config_diags(loaded));
     }
+    out
+}
+
+/// 配置缓存键里的稳定文本：所有作用域配置的路径 + 原文（按路径排序；无配置为空串）。
+fn dsl_config_key(scopes: &dslcfg::DslScopes) -> String {
+    scopes.cache_key()
 }
 
 fn load_manifest(path: &str) -> Option<manifest::PackageGraph> {
@@ -1164,24 +1169,26 @@ fn check_file(
             }
         },
     };
-    let loaded_dsl: std::borrow::Cow<dslcfg::LoadedConfig> = match dsl_cache.get(&dir) {
-        Some(c) => std::borrow::Cow::Borrowed(c),
-        None => std::borrow::Cow::Owned(load_dsl_config(path)),
-    };
-    let cfg_diags = render_config_diags(&loaded_dsl);
-    // 先展开一次：既拿到后续检查用的源码，也顺便记录所有依赖文件用于缓存键。
-    // 展开只读文件，远便宜于语义分析，未命中缓存也不会带来明显重复开销。
+    // 先展开一次：既拿到后续检查用的源码，也顺便记录所有依赖文件（含各作用域
+    // 的 `lx.dsl.toml`）用于缓存键。展开只读文件，远便宜于语义分析。
     let rec = RecordingResolver {
         files: RefCell::new(Vec::new()),
     };
     let expanded = module::expand_file_with(&raw, path, &rec, &man);
+    // 多作用域配置：按展开涉及的每个源文件目录各自解析 `lx.dsl.toml`
+    // （入口包、同包子模块、依赖包各自生效，互不泄漏）；配置读取也走 rec 进缓存键。
+    let scopes = match &expanded {
+        Ok((_, sm)) => dslcfg::DslScopes::load(&rec, &sm.file_paths()),
+        Err(_) => dslcfg::DslScopes::load(&rec, &[path.to_string()]),
+    };
+    let cfg_diags = render_scopes_diags(&scopes);
     let deps = rec.files.borrow().clone();
     let key = cache.key(
         path,
         &raw,
         &deps,
         &format!("{:?}", man.as_ref()),
-        &dsl_config_key(&loaded_dsl),
+        &dsl_config_key(&scopes),
         dump,
         syntax_only,
         verify,
@@ -1211,7 +1218,7 @@ fn check_file(
         // 配置错误的计数在下面汇总时单独合并。
     }
     let tokens = lexer::lex(&src, &mut diags);
-    let mut program = parser::parse_program_with_dsl(&tokens, &mut diags, &loaded_dsl.config);
+    let mut program = parser::parse_program_with_scopes(&tokens, &mut diags, &scopes, &sm);
     program.pkg_deps = man.root_aliases();
     program.pkg_prefixes = man.prefixes.clone();
     // 语法有错就不再跑语义，避免级联噪声
@@ -1231,7 +1238,7 @@ fn check_file(
     }
 
     // §6.7：`W` 前缀告警只提示，不阻断构建
-    let cfg_errors = diagnostics::error_count(&loaded_dsl.diags);
+    let cfg_errors = scopes.error_count();
     let errors = diagnostics::error_count(&diags) + cfg_errors;
     let warnings = diags.len() - diagnostics::error_count(&diags);
     buf.stats.errors = errors;
@@ -1812,17 +1819,17 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
             return 1;
         }
     };
-    let loaded_dsl = load_dsl_config(path);
-    if loaded_dsl.has_errors() {
-        for block in render_config_diags(&loaded_dsl) {
+    let scopes = dslcfg::DslScopes::load(&module::FsResolver, &sm.file_paths());
+    if scopes.has_errors() {
+        for block in render_scopes_diags(&scopes) {
             eprintln!("{}", block.trim_end());
         }
-        eprintln!("{} 个错误", diagnostics::error_count(&loaded_dsl.diags));
+        eprintln!("{} 个错误", scopes.error_count());
         return 1;
     }
     let mut diags = Vec::new();
     let tokens = lexer::lex(&src, &mut diags);
-    let mut program = parser::parse_program_with_dsl(&tokens, &mut diags, &loaded_dsl.config);
+    let mut program = parser::parse_program_with_scopes(&tokens, &mut diags, &scopes, &sm);
     program.pkg_deps = man.root_aliases();
     program.pkg_prefixes = man.prefixes.clone();
     if diagnostics::error_count(&diags) > 0 {
@@ -3408,18 +3415,20 @@ fn prepare_file(
                 );
             }
         };
-    let loaded_dsl = load_dsl_config(path);
-    if loaded_dsl.has_errors() {
+    let scopes = dslcfg::DslScopes::load(&module::FsResolver, &sm.file_paths());
+    if scopes.has_errors() {
         let mut s = String::new();
-        for block in render_config_diags(&loaded_dsl) {
+        for block in render_scopes_diags(&scopes) {
             s.push_str(block.trim_end());
             s.push('\n');
         }
         return failed(s, 1);
     }
+    // 文档示例块属于宿主 `.lx` 文件本身，用该文件作用域的配置（不跨依赖合并）。
+    let entry_dsl = scopes.config_at(path).clone();
     let mut diags = Vec::new();
     let tokens = lexer::lex(&src, &mut diags);
-    let mut program = parser::parse_program_with_dsl(&tokens, &mut diags, &loaded_dsl.config);
+    let mut program = parser::parse_program_with_scopes(&tokens, &mut diags, &scopes, &sm);
     program.pkg_deps = man.root_aliases();
     program.pkg_prefixes = man.prefixes.clone();
     if diagnostics::error_count(&diags) > 0 {
@@ -3611,7 +3620,7 @@ fn prepare_file(
         exe,
         tests: selected,
         docs,
-        dsl: loaded_dsl.config.clone(),
+        dsl: entry_dsl,
         snaps,
         snap_path,
         stderr: warn,
