@@ -516,6 +516,8 @@ env.sh                非交互 shell 的工具链路径
 
 46. **`lx run` / `lx build` 接受包目录位置参数**：`lx run packages/lxui/examples/png_demo` 不再报 `Is a directory (os error 21)`。根因在参数入口：`run_cmd` 把位置参数一律当源文件交给 `build()` 直接 `read_to_string`，目录没被识别。把 `pick_entry_bin` 泛化成 `pick_entry_bin_in(dir, want)`（复用 `manifest::load_dir` + `select_bin`，`Bin.path` 已拼好包目录），两个子命令的位置参数若是目录就先按该目录 `lx.toml` 的 `[[bin]]` 解析成入口文件，再走原有清单/依赖/缓存链路；产物名用 bin 名（`-o` 仍优先）。解析放在参数循环之后，`lx run dir --bin x` 与 `lx run --bin x dir` 都生效；`--bin` 配源文件路径仍按旧规则拒绝。无 `lx.toml` 或无 `[[bin]]` 的目录给明确诊断（退出码 2），不再抛底层 IO 错。回归：`args_cli.rs` 新增 4 例（单入口 + 程序参数、多入口两种 `--bin` 位置、无清单目录诊断、`build` 产物按 bin 名命名）；教程 02/20/22/24 与 USAGE 同步。
 
+47. **LSP 诊断严重级与 CLI 对齐（`W` 前缀告警不再画红线）**：`lsp.rs` 的 `publish_diagnostics` 原先把所有诊断硬编码 `"severity": 1`（LSP 1=Error、2=Warning），而 CLI 按 `Diag::is_warning()`（`W` 前缀）显示黄色 `warning[W0121]` 且不计入错误数——同一条 `W0121` 在终端是 warning、在 Zed/VSCode 里却是红色错误波浪线（VSCode 扩展也按 2→Warning、其余→Error 映射）。改为按 `d.is_warning()` 发 2/1，与 CLI 共用同一判据；`lsp.rs` 新增 `warning_code_publishes_warning_severity`（`W0121` 断言 2），既有 `broken_code_reports_diagnostics` 仍断言 `LX` 错误为 1；教程 20.3 同步。CLI 行为不变。
+
 ## 语法要点（与实现一致）
 
 - 语句以换行分隔，`;` 可选；块值 = 最后一条不带 `;` 的表达式语句，因此函数末尾的 `counter()` 需要写 `counter();` 才是 `()`。

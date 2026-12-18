@@ -2836,7 +2836,12 @@ fn publish_diagnostics(uri: &str, version: i64, doc: &Doc) -> Json {
                         ),
                     ]),
                 ),
-                ("severity", Json::num(1i64)),
+                // LSP: 1=Error, 2=Warning；与 CLI 的 `Diag::is_warning()`（`W` 前缀）同口径，
+                // 否则 `W0121` 这类告警在终端是黄色、在编辑器里却是红色错误波浪线。
+                (
+                    "severity",
+                    Json::num(if d.is_warning() { 2i64 } else { 1i64 }),
+                ),
                 ("code", Json::str(d.code)),
                 ("source", Json::str("lx")),
                 ("message", Json::str(d.msg.clone())),
@@ -3272,6 +3277,29 @@ mod tests {
                 .starts_with("LX")
         );
         assert_eq!(xs[0].get("severity").and_then(|v| v.as_i64()), Some(1));
+    }
+
+    #[test]
+    fn warning_code_publishes_warning_severity() {
+        let mut srv = Server::new();
+        let src = "fn maybe(): Option<i32> {\n    Option::Some(2)\n}\nfn main() {\n    maybe()\n    println(\"ok\")\n}\n";
+        let notify = open_src(&mut srv, src);
+        let (_, params) = &notify[0];
+        let xs = match params.get("diagnostics").expect("diagnostics") {
+            Json::Arr(xs) => xs.clone(),
+            other => panic!("{other:?}"),
+        };
+        let w = xs
+            .iter()
+            .find(|d| {
+                d.get("code")
+                    .and_then(|c| c.as_str())
+                    .is_some_and(|c| c == "W0121")
+            })
+            .expect("应报 W0121");
+        // CLI 把 W0121 当告警；LSP 必须发 Warning(2) 而不是 Error(1)，
+        // 否则编辑器画红色波浪线，与终端的黄色 warning 不一致。
+        assert_eq!(w.get("severity").and_then(|v| v.as_i64()), Some(2));
     }
 
     fn open_uri_src(srv: &mut Server, uri: &str, src: &str) -> Vec<(String, Json)> {
