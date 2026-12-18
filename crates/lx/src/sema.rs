@@ -9384,6 +9384,36 @@ impl Checker {
                         }),
                     };
                 }
+                "net_listen_fd" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Str, Ty::Int(IntTy::I32)],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Int(IntTy::I64), Ty::Str],
+                        }),
+                    };
+                }
+                "net_accept_fd" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64)],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Int(IntTy::I64), Ty::Str],
+                        }),
+                    };
+                }
+                "net_local_port_fd" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64)],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Int(IntTy::I32), Ty::Str],
+                        }),
+                    };
+                }
                 "net_send_fd" => {
                     return Ty::Fn {
                         is_mut: false,

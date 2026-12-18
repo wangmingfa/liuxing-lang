@@ -1,10 +1,11 @@
 // 同步 HTTP/1.1 客户端（core::http）：GET / POST，仅支持 http://；
 // https:// 明确返回 Err("TLS 未支持")。响应体支持 Content-Length、chunked
-// 与连接关闭定界，不跟随 3xx。
+// 与连接关闭定界，默认不跟随 3xx；HttpRequest 可定制方法/请求头/超时/重定向。
 // 无参数运行演示离线校验路径；带 URL 可发真实请求：
 //   lx run examples/std/http.lx -- http://127.0.0.1:8080/hello
 use core::http::get
 use core::http::post
+use core::http::HttpRequest
 
 fn fetch(url: str) {
     match get(url) {
@@ -33,5 +34,14 @@ fn main() {
     match post("https://example.com/", "text/plain", "hello") {
         Result::Ok(_) => println("ok?"),
         Result::Err(m) => println("post error: " + m),
+    }
+    let mut req = HttpRequest::get("http://127.0.0.1:8080/hello")
+    match req.set_header("Bad Name", "v") {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println("header error: " + m),
+    }
+    match req.set_timeout_ms(-1) {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println("timeout error: " + m),
     }
 }

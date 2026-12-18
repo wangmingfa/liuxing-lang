@@ -8,4 +8,12 @@ fn main() {
         Result::Ok(_) => println("ok?"),
         Result::Err(m) => println(m),
     }
+    match core::net::TcpListener::bind("127.0.0.1", -1) {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
+    match core::net::TcpListener::bind("", 0) {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
 }

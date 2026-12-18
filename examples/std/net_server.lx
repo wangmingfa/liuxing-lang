@@ -1,0 +1,40 @@
+// 同步 TCP 服务端（core::net::TcpListener）：bind / local_port / accept /
+// close。无参数运行只绑定临时端口并读出实际端口后关闭，离线可跑：
+//   lx run examples/std/net_server.lx
+// 带端口参数运行会监听该端口、accept 一个连接并把收到的字节原样回显：
+//   lx run examples/std/net_server.lx -- 8080
+use core::net::TcpListener
+
+fn serve(port: i32): Result<(), str> {
+    let mut listener = TcpListener::bind("127.0.0.1", port)?
+    defer listener.close()
+    let actual = listener.local_port()?
+    println("listening " + to_string(actual))
+    if port == 0 {
+        return Result::Ok(())
+    }
+    let mut conn = listener.accept()?
+    defer conn.close()
+    let data = conn.recv(4096)?
+    if data.len() > 0 {
+        conn.send(&data[..])?
+        conn.shutdown()?
+    }
+    return Result::Ok(())
+}
+
+fn main() {
+    let a = args()
+    let mut port: i32 = 0
+    if a.len() >= 1 {
+        let parsed = a[0].to_i32()
+        match parsed {
+            Option::Some(v) => { port = v },
+            Option::None => {},
+        }
+    }
+    match serve(port) {
+        Result::Ok(_) => println("done"),
+        Result::Err(m) => println("error: " + m),
+    }
+}

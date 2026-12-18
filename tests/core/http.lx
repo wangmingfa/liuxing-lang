@@ -1,6 +1,7 @@
 // 同步 HTTP 客户端离线自测：URL 校验与不支持协议的确定性错误路径。
 use core::http::get
 use core::http::post
+use core::http::HttpRequest
 
 fn main() {
     match get("https://example.com/") {
@@ -20,6 +21,31 @@ fn main() {
         Result::Err(m) => println(m),
     }
     match post("https://example.com/", "text/plain", "hi") {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
+    let mut req = HttpRequest::get("http://127.0.0.1/")
+    match req.set_header("Bad Name", "v") {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
+    match req.set_header("X-Test", "a\nb") {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
+    match req.set_header("Host", "evil") {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
+    match req.set_timeout_ms(-1) {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
+    match req.set_follow_redirects(11) {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
+    match req.set_method("BAD METHOD") {
         Result::Ok(_) => println("ok?"),
         Result::Err(m) => println(m),
     }

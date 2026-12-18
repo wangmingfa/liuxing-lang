@@ -261,13 +261,156 @@ fn decode_chunked(raw: &[u8]): Result<Vec<u8>, str> {
     return Result::Ok(out)
 }
 
-fn request(
+fn is_redirect(status: i32): bool {
+    if status == 301 || status == 302 || status == 303 || status == 307 || status == 308 {
+        return true
+    }
+    return false
+}
+
+fn valid_method(method: str): bool {
+    if method.len() == 0 {
+        return false
+    }
+    let n = method.len() as i64
+    let mut i: i64 = 0
+    while i < n {
+        let b = method[i as usize]
+        let alpha = (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z')
+        let digit = b >= b'0' && b <= b'9'
+        let sym = b == b'!' || b == b'#' || b == b'$' || b == b'%' || b == b'&' || b == b'\'' || b == b'*' || b == b'+' || b == b'-' || b == b'.' || b == b'^' || b == b'_' || b == b'`' || b == b'|' || b == b'~'
+        if !alpha && !digit && !sym {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn valid_header_name(name: str): bool {
+    if name.len() == 0 {
+        return false
+    }
+    let n = name.len() as i64
+    let mut i: i64 = 0
+    while i < n {
+        let b = name[i as usize]
+        let alpha = (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z')
+        let digit = b >= b'0' && b <= b'9'
+        let sym = b == b'!' || b == b'#' || b == b'$' || b == b'%' || b == b'&' || b == b'\'' || b == b'*' || b == b'+' || b == b'-' || b == b'.' || b == b'^' || b == b'_' || b == b'`' || b == b'|' || b == b'~'
+        if !alpha && !digit && !sym {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn has_crlf(s: str): bool {
+    if s.index_of("\r") >= 0 {
+        return true
+    }
+    if s.index_of("\n") >= 0 {
+        return true
+    }
+    return false
+}
+
+fn find_byte_from(s: str, ch: u8, from: i64): i64 {
+    let n = s.len() as i64
+    let mut i = from
+    while i < n {
+        if s[i as usize] == ch {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+fn origin_of(url: str): str {
+    let mut start: i64 = 0
+    let sch = url.index_of("://")
+    if sch >= 0 {
+        start = sch + 3
+    }
+    let mut end = url.len() as i64
+    let slash = find_byte_from(url, b'/', start)
+    if slash >= 0 && slash < end {
+        end = slash
+    }
+    let q = find_byte_from(url, b'?', start)
+    if q >= 0 && q < end {
+        end = q
+    }
+    let hash = find_byte_from(url, b'#', start)
+    if hash >= 0 && hash < end {
+        end = hash
+    }
+    return url[0..end]
+}
+
+// 解析 3xx Location：支持绝对 URL、//host/...、/绝对路径、?查询、相对当前目录路径。
+fn resolve_location(base: str, location: str): Result<str, str> {
+    let loc = location.trim()
+    if loc.len() == 0 {
+        return Result::Err("HTTP: 重定向 Location 为空")
+    }
+    if loc.starts_with("http://") || loc.starts_with("https://") {
+        return Result::Ok(loc)
+    }
+    if loc.starts_with("//") {
+        return Result::Ok("http:" + loc)
+    }
+    let origin = origin_of(base)
+    if loc.starts_with("/") {
+        return Result::Ok(origin + loc)
+    }
+    // 取出当前路径部分（去掉 query / fragment）
+    let mut start: i64 = 0
+    let sch = base.index_of("://")
+    if sch >= 0 {
+        start = sch + 3
+    }
+    let slash = find_byte_from(base, b'/', start)
+    let mut path = "/"
+    if slash >= 0 {
+        path = base[slash as usize..]
+    }
+    let q = path.index_of("?")
+    if q >= 0 {
+        path = path[0..q]
+    }
+    let hash = path.index_of("#")
+    if hash >= 0 {
+        path = path[0..hash]
+    }
+    if loc.starts_with("?") {
+        return Result::Ok(origin + path + loc)
+    }
+    let last = path.rindex_of("/")
+    let mut dir = "/"
+    if last >= 0 {
+        dir = path[0..(last + 1) as usize]
+    }
+    return Result::Ok(origin + dir + loc)
+}
+
+fn send_once(
     method: str,
     url: str,
+    headers: &Vec<(str, str)>,
     content_type: str,
     body: &[u8],
     has_body: bool,
+    timeout_ms: i64,
 ): Result<HttpResponse, str> {
+    if !valid_method(method) {
+        return Result::Err("HTTP: 请求方法非法")
+    }
+    if has_crlf(url) {
+        return Result::Err("HTTP: URL 包含非法换行")
+    }
     let parts = parse_url(url)?
     let host = parts.0
     let hostheader = parts.1
@@ -275,11 +418,27 @@ fn request(
     let port = parts.3
     let mut stream = core::net::TcpStream::connect(host, port)?
     defer stream.close()
-    stream.set_timeout(HTTP_DEFAULT_TIMEOUT_MS)?
+    if timeout_ms > 0 {
+        stream.set_timeout(timeout_ms)?
+    }
 
     let mut head = method + " " + path + " HTTP/1.1\r\nHost: " + hostheader + "\r\nConnection: close\r\n"
+    let mut has_ct = false
+    let mut hi: i64 = 0
+    while hi < headers.len() as i64 {
+        let k = headers[hi as usize].0
+        let v = headers[hi as usize].1
+        head = head + k + ": " + v + "\r\n"
+        if k.ascii_case_eq("content-type") {
+            has_ct = true
+        }
+        hi = hi + 1
+    }
     if has_body {
-        head = head + "Content-Type: " + content_type + "\r\nContent-Length: " + to_string(body.len() as i64) + "\r\n"
+        if !has_ct && content_type.len() > 0 {
+            head = head + "Content-Type: " + content_type + "\r\n"
+        }
+        head = head + "Content-Length: " + to_string(body.len() as i64) + "\r\n"
     }
     head = head + "\r\n"
     let hb = head.to_bytes()
@@ -314,7 +473,7 @@ fn request(
         Option::Some(v) => { status = v },
         Option::None => { return Result::Err("HTTP: 响应状态码非法") },
     }
-    let mut headers: Vec<(str, str)> = Vec::new()
+    let mut headers_out: Vec<(str, str)> = Vec::new()
     let mut li: i64 = 1
     while li < lines.len() as i64 {
         let line = lines[li as usize]
@@ -322,17 +481,17 @@ fn request(
         if idx > 0 {
             let k = line[0..idx].trim()
             let v = line[(idx + 1) as usize..].trim()
-            headers.push((k, v))
+            headers_out.push((k, v))
         }
         li = li + 1
     }
 
     let mut chunked = false
     let mut clen: i64 = -1
-    let mut hi: i64 = 0
-    while hi < headers.len() as i64 {
-        let k = headers[hi as usize].0
-        let v = headers[hi as usize].1
+    let mut ri: i64 = 0
+    while ri < headers_out.len() as i64 {
+        let k = headers_out[ri as usize].0
+        let v = headers_out[ri as usize].1
         if k.ascii_case_eq("transfer-encoding") && v.to_lower().contains("chunked") {
             chunked = true
         }
@@ -347,11 +506,11 @@ fn request(
                 Option::None => { return Result::Err("HTTP: Content-Length 非法") },
             }
         }
-        hi = hi + 1
+        ri = ri + 1
     }
 
     let body_start = he.1 as usize
-    let mut body: Vec<u8> = Vec::new()
+    let mut body_out: Vec<u8> = Vec::new()
     if chunked {
         loop {
             let got = grow_buf(&mut stream, &mut buf)?
@@ -359,7 +518,7 @@ fn request(
                 break
             }
         }
-        body = decode_chunked(&buf[body_start..])?
+        body_out = decode_chunked(&buf[body_start..])?
     } else if clen >= 0 {
         if clen > HTTP_MAX_BODY {
             return Result::Err("HTTP: 响应体超过 64 MiB 上限")
@@ -376,7 +535,7 @@ fn request(
         }
         let mut i: i64 = body_start as i64
         while i < need {
-            body.push(buf[i as usize])
+            body_out.push(buf[i as usize])
             i = i + 1
         }
     } else {
@@ -388,26 +547,165 @@ fn request(
         }
         let mut i: i64 = body_start as i64
         while i < (buf.len() as i64) {
-            body.push(buf[i as usize])
+            body_out.push(buf[i as usize])
             i = i + 1
         }
     }
-    return Result::Ok(HttpResponse { status: status, headers: headers, body: body })
+    return Result::Ok(HttpResponse { status: status, headers: headers_out, body: body_out })
+}
+
+/// HTTP 请求配置：方法、URL、自定义头、请求体、超时与重定向策略。
+/// 由 `HttpRequest::new` 或 `HttpRequest::get` / `HttpRequest::post` 创建，
+/// `set_*` 修改配置，`send()` 发送并返回 `HttpResponse`。
+pub struct HttpRequest {
+    method: str,
+    url: str,
+    headers: Vec<(str, str)>,
+    content_type: str,
+    body: Vec<u8>,
+    has_body: bool,
+    timeout_ms: i64,
+    max_redirects: i64,
+}
+
+impl HttpRequest {
+    fn new(method: str, url: str): HttpRequest {
+        return HttpRequest {
+            method: method,
+            url: url,
+            headers: Vec::new(),
+            content_type: "",
+            body: Vec::new(),
+            has_body: false,
+            timeout_ms: HTTP_DEFAULT_TIMEOUT_MS,
+            max_redirects: 0,
+        }
+    }
+
+    fn get(url: str): HttpRequest {
+        let req = HttpRequest { method: "GET", url: url, headers: Vec::new(), content_type: "", body: Vec::new(), has_body: false, timeout_ms: HTTP_DEFAULT_TIMEOUT_MS, max_redirects: 0 }
+        return req
+    }
+
+    fn post(url: str): HttpRequest {
+        let req = HttpRequest { method: "POST", url: url, headers: Vec::new(), content_type: "", body: Vec::new(), has_body: false, timeout_ms: HTTP_DEFAULT_TIMEOUT_MS, max_redirects: 0 }
+        return req
+    }
+
+    fn set_method(&mut self, method: str): Result<(), str> {
+        if !valid_method(method) {
+            return Result::Err("HTTP: 请求方法非法")
+        }
+        self.method = method
+        return Result::Ok(())
+    }
+
+    fn set_header(&mut self, name: str, value: str): Result<(), str> {
+        if !valid_header_name(name) {
+            return Result::Err("HTTP: 请求头名称非法")
+        }
+        if has_crlf(value) {
+            return Result::Err("HTTP: 请求头值包含非法换行")
+        }
+        if name.ascii_case_eq("host") || name.ascii_case_eq("connection") || name.ascii_case_eq("content-length") || name.ascii_case_eq("transfer-encoding") {
+            return Result::Err("HTTP: 不允许自定义托管请求头 " + name)
+        }
+        self.headers.push((name, value))
+        return Result::Ok(())
+    }
+
+    fn set_timeout_ms(&mut self, ms: i64): Result<(), str> {
+        if ms < 0 {
+            return Result::Err("HTTP: 超时不能为负")
+        }
+        self.timeout_ms = ms
+        return Result::Ok(())
+    }
+
+    fn set_follow_redirects(&mut self, max: i64): Result<(), str> {
+        if max < 0 || max > 10 {
+            return Result::Err("HTTP: 重定向次数必须在 0..10")
+        }
+        self.max_redirects = max
+        return Result::Ok(())
+    }
+
+    fn set_body(&mut self, content_type: str, body: &[u8]) {
+        let mut buf_copy: Vec<u8> = Vec::new()
+        let n = body.len() as i64
+        let mut i: i64 = 0
+        while i < n {
+            buf_copy.push(body[i as usize])
+            i = i + 1
+        }
+        self.body = buf_copy
+        self.content_type = content_type
+        self.has_body = true
+    }
+
+    fn set_body_str(&mut self, content_type: str, body: str) {
+        let bytes = body.to_bytes()
+        self.set_body(content_type, &bytes[..])
+    }
+
+    fn send(&self): Result<HttpResponse, str> {
+        let mut method = self.method
+        let mut url = self.url
+        let mut has_body = self.has_body
+        let mut resp = send_once(method, url, &self.headers, self.content_type, &self.body[..], has_body, self.timeout_ms)?
+        let mut redirects: i64 = 0
+        loop {
+            if self.max_redirects == 0 || !is_redirect(resp.status) {
+                return Result::Ok(resp)
+            }
+            let mut location = ""
+            let mut has_loc = false
+            match resp.header("Location") {
+                Option::Some(v) => {
+                    location = v
+                    has_loc = true
+                }
+                Option::None => {},
+            }
+            if !has_loc {
+                return Result::Err("HTTP: 重定向响应缺少 Location")
+            }
+            if redirects >= self.max_redirects {
+                return Result::Err("HTTP: 重定向次数超过上限")
+            }
+            let next_url = resolve_location(url, location)?
+            if resp.status == 303 {
+                method = "GET"
+                has_body = false
+            } else if resp.status == 301 || resp.status == 302 {
+                if method != "GET" && method != "HEAD" {
+                    method = "GET"
+                    has_body = false
+                }
+            }
+            url = next_url
+            redirects = redirects + 1
+            resp = send_once(method, url, &self.headers, self.content_type, &self.body[..], has_body, self.timeout_ms)?
+        }
+    }
 }
 
 /// 发送 HTTP GET 请求（`http://`）。
 pub fn get(url: str): Result<HttpResponse, str> {
-    let empty: Vec<u8> = Vec::new()
-    return request("GET", url, "", &empty[..], false)
+    let req = HttpRequest { method: "GET", url: url, headers: Vec::new(), content_type: "", body: Vec::new(), has_body: false, timeout_ms: HTTP_DEFAULT_TIMEOUT_MS, max_redirects: 0 }
+    return req.send()
 }
 
 /// 发送 HTTP POST 请求，body 为字节切片（自动设置 Content-Type / Content-Length）。
 pub fn post_bytes(url: str, content_type: str, body: &[u8]): Result<HttpResponse, str> {
-    return request("POST", url, content_type, body, true)
+    let mut req = HttpRequest { method: "POST", url: url, headers: Vec::new(), content_type: "", body: Vec::new(), has_body: false, timeout_ms: HTTP_DEFAULT_TIMEOUT_MS, max_redirects: 0 }
+    req.set_body(content_type, body)
+    return req.send()
 }
 
 /// 发送 HTTP POST 请求，body 为字符串（按 UTF-8 字节发送）。
 pub fn post(url: str, content_type: str, body: str): Result<HttpResponse, str> {
-    let bytes = body.to_bytes()
-    return request("POST", url, content_type, &bytes[..], true)
+    let mut req = HttpRequest { method: "POST", url: url, headers: Vec::new(), content_type: "", body: Vec::new(), has_body: false, timeout_ms: HTTP_DEFAULT_TIMEOUT_MS, max_redirects: 0 }
+    req.set_body_str(content_type, body)
+    return req.send()
 }

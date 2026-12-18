@@ -5155,6 +5155,75 @@ static int32_t lx_net_set_timeout(int64_t fd, int64_t ms, lx_str *msg) {
     }
     return 0;
 }
+static int32_t lx_net_listen(lx_str host, int32_t port, int64_t *out_fd, lx_str *msg) {
+    if (lx_net_wsa() != 0) { *msg = lx_net_lit("listen: 网络初始化失败"); return 2; }
+    if (port < 0 || port > 65535) { *msg = lx_net_lit("listen: 端口必须在 0..65535"); return 1; }
+    if (host.len <= 0) { *msg = lx_net_lit("listen: 主机为空"); return 1; }
+    char *h = (char *)malloc((size_t)host.len + 1);
+    if (!h) { *msg = lx_net_lit("listen: 内存不足"); return 3; }
+    if (host.len > 0) memcpy(h, host.data, (size_t)host.len);
+    h[host.len] = '\0';
+    char portbuf[16];
+    snprintf(portbuf, sizeof portbuf, "%d", (int)port);
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_protocol = IPPROTO_TCP;
+    hints.ai_flags = AI_PASSIVE;
+    struct addrinfo *res = NULL;
+    int gai = getaddrinfo(h, portbuf, &hints, &res);
+    free(h);
+    if (gai != 0) { *msg = lx_net_err_win("listen 地址解析", gai); return 2; }
+    int last = 0;
+    int64_t got = -1;
+    for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+        SOCKET s = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (s == INVALID_SOCKET) { last = WSAGetLastError(); continue; }
+        int r = bind(s, ai->ai_addr, (int)ai->ai_addrlen);
+        if (r == 0) { r = listen(s, SOMAXCONN); }
+        if (r == 0) { got = (int64_t)(uintptr_t)s; break; }
+        last = WSAGetLastError();
+        closesocket(s);
+    }
+    freeaddrinfo(res);
+    if (got < 0) { *msg = lx_net_err_win("listen", last ? last : WSAEADDRINUSE); return 2; }
+    *out_fd = got;
+    return 0;
+}
+static int32_t lx_net_accept(int64_t fd, int64_t *out_fd, lx_str *msg) {
+    if (lx_net_wsa() != 0) { *msg = lx_net_lit("accept: 网络初始化失败"); return 2; }
+    if (fd < 0) { *msg = lx_net_lit("accept: 无效句柄"); return 1; }
+    for (;;) {
+        SOCKET c = accept((SOCKET)(uintptr_t)fd, NULL, NULL);
+        if (c != INVALID_SOCKET) { *out_fd = (int64_t)(uintptr_t)c; return 0; }
+        int e = WSAGetLastError();
+        if (e == WSAEINTR) continue;
+        *msg = lx_net_err_win("accept", e);
+        return 2;
+    }
+}
+static int32_t lx_net_local_port(int64_t fd, int32_t *out_port, lx_str *msg) {
+    if (lx_net_wsa() != 0) { *msg = lx_net_lit("local_port: 网络初始化失败"); return 2; }
+    if (fd < 0) { *msg = lx_net_lit("local_port: 无效句柄"); return 1; }
+    struct sockaddr_storage ss;
+    int len = (int)sizeof ss;
+    memset(&ss, 0, sizeof ss);
+    if (getsockname((SOCKET)(uintptr_t)fd, (struct sockaddr *)&ss, &len) != 0) {
+        *msg = lx_net_err_win("local_port", WSAGetLastError());
+        return 2;
+    }
+    if (ss.ss_family == AF_INET) {
+        *out_port = (int32_t)ntohs(((struct sockaddr_in *)&ss)->sin_port);
+        return 0;
+    }
+    if (ss.ss_family == AF_INET6) {
+        *out_port = (int32_t)ntohs(((struct sockaddr_in6 *)&ss)->sin6_port);
+        return 0;
+    }
+    *msg = lx_net_lit("local_port: 不支持的地址族");
+    return 1;
+}
 "#,
             );
         } else {
@@ -5310,6 +5379,73 @@ static int32_t lx_net_set_timeout(int64_t fd, int64_t ms, lx_str *msg) {
         return 2;
     }
     return 0;
+}
+static int32_t lx_net_listen(lx_str host, int32_t port, int64_t *out_fd, lx_str *msg) {
+    if (port < 0 || port > 65535) { *msg = lx_net_lit("listen: 端口必须在 0..65535"); return 1; }
+    if (host.len <= 0) { *msg = lx_net_lit("listen: 主机为空"); return 1; }
+    char *h = (char *)malloc((size_t)host.len + 1);
+    if (!h) { *msg = lx_net_lit("listen: 内存不足"); return 3; }
+    if (host.len > 0) memcpy(h, host.data, (size_t)host.len);
+    h[host.len] = '\0';
+    char portbuf[16];
+    snprintf(portbuf, sizeof portbuf, "%d", (int)port);
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_protocol = IPPROTO_TCP;
+    hints.ai_flags = AI_PASSIVE;
+    struct addrinfo *res = NULL;
+    int gai = getaddrinfo(h, portbuf, &hints, &res);
+    free(h);
+    if (gai != 0) { *msg = lx_net_detail("listen 地址解析", gai_strerror(gai)); return 2; }
+    int last = 0;
+    int64_t got = -1;
+    for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+        int s = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (s < 0) { last = errno; continue; }
+        { int _one = 1; (void)setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &_one, (socklen_t)sizeof _one); }
+        int r = bind(s, ai->ai_addr, ai->ai_addrlen);
+        if (r == 0) { r = listen(s, 128); }
+        if (r == 0) { got = (int64_t)s; break; }
+        last = errno;
+        close(s);
+    }
+    freeaddrinfo(res);
+    if (got < 0) { *msg = lx_net_err("listen", last ? last : EADDRINUSE); return 2; }
+    *out_fd = got;
+    return 0;
+}
+static int32_t lx_net_accept(int64_t fd, int64_t *out_fd, lx_str *msg) {
+    if (fd < 0) { *msg = lx_net_lit("accept: 无效句柄"); return 1; }
+    for (;;) {
+        int c = accept((int)fd, NULL, NULL);
+        if (c >= 0) { *out_fd = (int64_t)c; return 0; }
+        int e = errno;
+        if (e == EINTR) continue;
+        *msg = lx_net_err("accept", e);
+        return 2;
+    }
+}
+static int32_t lx_net_local_port(int64_t fd, int32_t *out_port, lx_str *msg) {
+    if (fd < 0) { *msg = lx_net_lit("local_port: 无效句柄"); return 1; }
+    struct sockaddr_storage ss;
+    socklen_t len = (socklen_t)sizeof ss;
+    memset(&ss, 0, sizeof ss);
+    if (getsockname((int)fd, (struct sockaddr *)&ss, &len) != 0) {
+        *msg = lx_net_err("local_port", errno);
+        return 2;
+    }
+    if (ss.ss_family == AF_INET) {
+        *out_port = (int32_t)ntohs(((struct sockaddr_in *)&ss)->sin_port);
+        return 0;
+    }
+    if (ss.ss_family == AF_INET6) {
+        *out_port = (int32_t)ntohs(((struct sockaddr_in6 *)&ss)->sin6_port);
+        return 0;
+    }
+    *msg = lx_net_lit("local_port: 不支持的地址族");
+    return 1;
 }
 "#
             .replace("__NET_NOSIGPIPE__", nosigpipe)
@@ -16727,8 +16863,11 @@ static void __N___clear(__N__ *m) {
                         "read_line" => self.instantiate_enum("Option", &[CTy::Str]).map(CTy::Named),
                         "read_file_or_panic" => Some(CTy::Str),
                         // 同步 TCP 底层原语（core::net 包装）：固定结果类型
-                        "net_connect_fd" => self
+                        "net_connect_fd" | "net_listen_fd" | "net_accept_fd" => self
                             .instantiate_enum("Result", &[CTy::I64, CTy::Str])
+                            .map(CTy::Named),
+                        "net_local_port_fd" => self
+                            .instantiate_enum("Result", &[CTy::I32, CTy::Str])
                             .map(CTy::Named),
                         "net_send_fd" | "net_shutdown_fd" | "net_close_fd"
                         | "net_set_timeout_fd" => self
@@ -21361,6 +21500,71 @@ static void __N___clear(__N__ *m) {
                         "__extension__ ({{ lx_str _nh = {h}; int32_t _np = {p}; int64_t _nfd = -1; lx_str _nm = (lx_str){{ NULL, 0 }}; \
                          int32_t _nc = lx_net_connect(_nh, _np, &_nfd, &_nm); {rname} _nr; \
                          if (_nc == 0) {{ _nr.tag = 0; _nr.u.Ok.f0 = _nfd; }} \
+                         else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
+                    ),
+                    Some(CTy::Named(rname)),
+                )
+            }
+            "net_listen_fd" => {
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::I64, CTy::Str]) else {
+                    self.err("LX0250", "内建 `Result<i64, str>` 实例化失败", span);
+                    return ("0".to_string(), Some(CTy::Unit));
+                };
+                let (h, ht) = match args.first() {
+                    Some(a) => self.expr_expect(a, Some(CTy::Str)),
+                    None => ("((lx_str){ \"\", INT64_C(0) })".to_string(), Some(CTy::Str)),
+                };
+                let h = self.coerce(&ht, &CTy::Str, h);
+                let (p, pt) = match args.get(1) {
+                    Some(a) => self.expr_expect(a, Some(CTy::I32)),
+                    None => ("0".to_string(), Some(CTy::I32)),
+                };
+                let p = self.coerce(&pt, &CTy::I32, p);
+                (
+                    format!(
+                        "__extension__ ({{ lx_str _nh = {h}; int32_t _np = {p}; int64_t _nfd = -1; lx_str _nm = (lx_str){{ NULL, 0 }}; \
+                         int32_t _nc = lx_net_listen(_nh, _np, &_nfd, &_nm); {rname} _nr; \
+                         if (_nc == 0) {{ _nr.tag = 0; _nr.u.Ok.f0 = _nfd; }} \
+                         else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
+                    ),
+                    Some(CTy::Named(rname)),
+                )
+            }
+            "net_accept_fd" => {
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::I64, CTy::Str]) else {
+                    self.err("LX0250", "内建 `Result<i64, str>` 实例化失败", span);
+                    return ("0".to_string(), Some(CTy::Unit));
+                };
+                let (f, ft) = match args.first() {
+                    Some(a) => self.expr_expect(a, Some(CTy::I64)),
+                    None => ("0".to_string(), Some(CTy::I64)),
+                };
+                let f = self.coerce(&ft, &CTy::I64, f);
+                (
+                    format!(
+                        "__extension__ ({{ int64_t _nf = {f}; int64_t _nfd = -1; lx_str _nm = (lx_str){{ NULL, 0 }}; \
+                         int32_t _nc = lx_net_accept(_nf, &_nfd, &_nm); {rname} _nr; \
+                         if (_nc == 0) {{ _nr.tag = 0; _nr.u.Ok.f0 = _nfd; }} \
+                         else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
+                    ),
+                    Some(CTy::Named(rname)),
+                )
+            }
+            "net_local_port_fd" => {
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::I32, CTy::Str]) else {
+                    self.err("LX0250", "内建 `Result<i32, str>` 实例化失败", span);
+                    return ("0".to_string(), Some(CTy::Unit));
+                };
+                let (f, ft) = match args.first() {
+                    Some(a) => self.expr_expect(a, Some(CTy::I64)),
+                    None => ("0".to_string(), Some(CTy::I64)),
+                };
+                let f = self.coerce(&ft, &CTy::I64, f);
+                (
+                    format!(
+                        "__extension__ ({{ int64_t _nf = {f}; int32_t _npt = 0; lx_str _nm = (lx_str){{ NULL, 0 }}; \
+                         int32_t _nc = lx_net_local_port(_nf, &_npt, &_nm); {rname} _nr; \
+                         if (_nc == 0) {{ _nr.tag = 0; _nr.u.Ok.f0 = _npt; }} \
                          else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
                     ),
                     Some(CTy::Named(rname)),

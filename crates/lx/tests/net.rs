@@ -368,7 +368,7 @@ fn core_net_offline_errors() {
     assert!(err.is_empty(), "不应有诊断：{err}");
     assert_eq!(
         out,
-        "connect: 端口必须在 1..65535\nconnect: 端口必须在 1..65535\n"
+        "connect: 端口必须在 1..65535\nconnect: 端口必须在 1..65535\nlisten: 端口必须在 0..65535\nlisten: 主机为空\n"
     );
 }
 
@@ -381,7 +381,7 @@ fn core_http_offline_errors() {
     assert!(err.is_empty(), "不应有诊断：{err}");
     assert_eq!(
         out,
-        "TLS 未支持\nHTTP: 仅支持 http:// URL\nHTTP: URL 端口必须在 1..65535\nHTTP: URL 缺少主机\nTLS 未支持\n"
+        "TLS 未支持\nHTTP: 仅支持 http:// URL\nHTTP: URL 端口必须在 1..65535\nHTTP: URL 缺少主机\nTLS 未支持\nHTTP: 请求头名称非法\nHTTP: 请求头值包含非法换行\nHTTP: 不允许自定义托管请求头 Host\nHTTP: 超时不能为负\nHTTP: 重定向次数必须在 0..10\nHTTP: 请求方法非法\n"
     );
 }
 
@@ -403,4 +403,295 @@ fn main(): Result<(), str> {
     assert_eq!(rc, 0, "stderr: {err}");
     assert!(err.contains("W0101"), "stderr: {err}");
     assert!(err.contains("core::net::TcpStream"), "stderr: {err}");
+}
+
+#[test]
+fn tcp_listener_accept_roundtrip_and_local_port() {
+    // 先在 lx 里绑定临时端口并读取 local_port，再由 Rust 客户端连上完成收发。
+    let probe = write_script(
+        "tcp_listener_port.lx",
+        r#"fn main(): Result<(), str> {
+    let mut l = core::net::TcpListener::bind("127.0.0.1", 0)?
+    defer l.close()
+    let p = l.local_port()?
+    if p > 0 {
+        println("positive")
+    }
+    println(p)
+    Result::Ok(())
+}
+"#,
+    );
+    let (out, err, rc) = lx(&["run", probe.to_str().unwrap()]);
+    assert_eq!(rc, 0, "stderr: {err}");
+    assert!(err.is_empty(), "不应有告警/错误：{err}");
+    let mut lines = out.lines();
+    assert_eq!(lines.next(), Some("positive"));
+    let port: u16 = lines.next().expect("端口行").parse().expect("端口数字");
+
+    // 用同端口启动服务端脚本，等它 accept 后回显客户端发来的内容。
+    let script = write_script(
+        "tcp_listener_echo.lx",
+        r#"fn main(): Result<(), str> {
+    let port = args()[0].to_i32().unwrap_or(0)
+    let mut l = core::net::TcpListener::bind("127.0.0.1", port)?
+    defer l.close()
+    println("ready")
+    let mut c = l.accept()?
+    defer c.close()
+    let data = c.recv(64)?
+    c.send(&data[..])?
+    c.shutdown()?
+    println(c.local_port()? > 0)
+    Result::Ok(())
+}
+"#,
+    );
+    let port_s = port.to_string();
+    let child = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .args(["run", script.to_str().unwrap(), "--", &port_s])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("启动 lx 服务端");
+    let mut stream = None;
+    for _ in 0..500 {
+        if let Ok(s) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+            stream = Some(s);
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let mut stream = stream.expect("连上 lx 监听端口");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    stream.write_all(b"hello\n").unwrap();
+    stream.flush().unwrap();
+    let mut back = Vec::new();
+    stream.read_to_end(&mut back).unwrap();
+    assert_eq!(back, b"hello\n");
+    let out = child.wait_with_output().expect("等待 lx 服务端");
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert_eq!(out.status.code(), Some(0), "stderr: {stderr}");
+    assert!(stderr.is_empty(), "不应有告警/错误：{stderr}");
+    assert_eq!(stdout, "ready\ntrue\n");
+}
+
+#[test]
+fn tcp_listener_missing_close_warns_w0101() {
+    let p = write_script(
+        "tcp_listener_must_close.lx",
+        r#"use core::net::TcpListener
+
+fn main(): Result<(), str> {
+    let l = TcpListener::bind("127.0.0.1", 0)?
+    println(l.local_port()? > 0)
+    Result::Ok(())
+}
+"#,
+    );
+    let (_out, err, rc) = lx(&["check", p.to_str().unwrap()]);
+    assert_eq!(rc, 0, "stderr: {err}");
+    assert!(err.contains("W0101"), "stderr: {err}");
+    assert!(err.contains("TcpListener"), "stderr: {err}");
+}
+
+#[test]
+fn http_request_builder_headers_redirects_and_timeout() {
+    // 脚本化 HTTP 服务端：按路径返回固定响应，处理 12 个请求。
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut handled = 0;
+        while handled < 14 && Instant::now() < deadline {
+            match listener.accept() {
+                Ok((mut c, _)) => {
+                    handled += 1;
+                    c.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+                    let mut data = Vec::new();
+                    let mut tmp = [0u8; 1024];
+                    while !data.windows(4).any(|w| w == b"\r\n\r\n") {
+                        let n = match c.read(&mut tmp) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => n,
+                        };
+                        data.extend_from_slice(&tmp[..n]);
+                    }
+                    let head_end = data
+                        .windows(4)
+                        .position(|w| w == b"\r\n\r\n")
+                        .map(|i| i + 4)
+                        .unwrap_or(data.len());
+                    let head = String::from_utf8_lossy(&data[..head_end]).to_string();
+                    let mut lines = head.lines();
+                    let first = lines.next().unwrap_or("");
+                    let parts: Vec<&str> = first.split_whitespace().collect();
+                    let method = parts.first().copied().unwrap_or("");
+                    let path = parts.get(1).copied().unwrap_or("/");
+                    let mut content_length = 0usize;
+                    let mut x_custom = String::new();
+                    for l in lines {
+                        if let Some((k, v)) = l.split_once(':') {
+                            if k.trim().eq_ignore_ascii_case("content-length") {
+                                content_length = v.trim().parse().unwrap_or(0);
+                            }
+                            if k.trim().eq_ignore_ascii_case("x-custom") {
+                                x_custom = v.trim().to_string();
+                            }
+                        }
+                    }
+                    let mut body = data[head_end..].to_vec();
+                    while body.len() < content_length {
+                        let n = match c.read(&mut tmp) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => n,
+                        };
+                        body.extend_from_slice(&tmp[..n]);
+                    }
+                    let body_s = String::from_utf8_lossy(&body).to_string();
+                    let resp: Vec<u8> = match path {
+                        "/custom" => {
+                            let payload = format!("{method} {body_s} {x_custom}");
+                            format!(
+                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
+                                payload.len(),
+                                payload
+                            )
+                            .into_bytes()
+                        }
+                        "/start" => b"HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\n\r\n".to_vec(),
+                        "/final" => b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nfinal".to_vec(),
+                        "/post-start" => b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n".to_vec(),
+                        "/next" => {
+                            let payload = format!("POST:{body_s}");
+                            format!(
+                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
+                                payload.len(),
+                                payload
+                            )
+                            .into_bytes()
+                        }
+                        "/see-other" => b"HTTP/1.1 303 See Other\r\nLocation: /final\r\nContent-Length: 0\r\n\r\n".to_vec(),
+                        "/dir/start" => b"HTTP/1.1 302 Found\r\nLocation: next\r\nContent-Length: 0\r\n\r\n".to_vec(),
+                        "/dir/next" => b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nrel".to_vec(),
+                        "/loop" => b"HTTP/1.1 302 Found\r\nLocation: /loop\r\nContent-Length: 0\r\n\r\n".to_vec(),
+                        "/missing" => b"HTTP/1.1 302 Found\r\nContent-Length: 0\r\n\r\n".to_vec(),
+                        "/slow" => {
+                            thread::sleep(Duration::from_millis(400));
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nslow".to_vec()
+                        }
+                        _ => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec(),
+                    };
+                    let _ = c.write_all(&resp);
+                    let _ = c.flush();
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    let base = format!("http://127.0.0.1:{port}");
+    let script = format!(
+        r#"use core::http::HttpRequest;
+use core::http::HttpResponse;
+
+fn show(label: str, r: Result<HttpResponse, str>) {{
+    match r {{
+        Result::Ok(res) => println(`${{label}} ${{res.status}} ${{res.text()}}`),
+        Result::Err(e) => println(`${{label}} ERR ${{e}}`),
+    }}
+}}
+
+fn main() {{
+    let mut req = HttpRequest::new("PUT", "{base}/custom")
+    match req.set_header("X-Custom", "AbC") {{
+        Result::Ok(_) => {{}},
+        Result::Err(e) => println(e),
+    }}
+    req.set_body_str("text/plain", "xyz")
+    show("custom", req.send())
+
+    let mut redir = HttpRequest::get("{base}/start")
+    let _ = redir.set_follow_redirects(3)
+    show("redirect", redir.send())
+
+    let mut post307 = HttpRequest::post("{base}/post-start")
+    post307.set_body_str("text/plain", "xx")
+    let _ = post307.set_follow_redirects(3)
+    show("307", post307.send())
+
+    let mut post303 = HttpRequest::post("{base}/see-other")
+    post303.set_body_str("text/plain", "yy")
+    let _ = post303.set_follow_redirects(2)
+    show("303", post303.send())
+
+    let mut rel = HttpRequest::get("{base}/dir/start")
+    let _ = rel.set_follow_redirects(2)
+    show("rel", rel.send())
+
+    let mut loop_req = HttpRequest::get("{base}/loop")
+    let _ = loop_req.set_follow_redirects(2)
+    show("loop", loop_req.send())
+
+    let mut missing = HttpRequest::get("{base}/missing")
+    let _ = missing.set_follow_redirects(1)
+    show("missing", missing.send())
+
+    let mut badh = HttpRequest::get("{base}/custom")
+    match badh.set_header("Bad Name", "v") {{
+        Result::Ok(_) => println("badhdr ok?"),
+        Result::Err(e) => println(`badhdr ERR ${{e}}`),
+    }}
+    let mut badv = HttpRequest::get("{base}/custom")
+    match badv.set_header("X-Test", "a\nb") {{
+        Result::Ok(_) => println("badval ok?"),
+        Result::Err(e) => println(`badval ERR ${{e}}`),
+    }}
+    let mut hosth = HttpRequest::get("{base}/custom")
+    match hosth.set_header("Host", "evil") {{
+        Result::Ok(_) => println("host ok?"),
+        Result::Err(e) => println(`host ERR ${{e}}`),
+    }}
+    let mut neg = HttpRequest::get("{base}/custom")
+    match neg.set_timeout_ms(-1) {{
+        Result::Ok(_) => println("neg ok?"),
+        Result::Err(e) => println(`neg ERR ${{e}}`),
+    }}
+    let mut many = HttpRequest::get("{base}/custom")
+    match many.set_follow_redirects(11) {{
+        Result::Ok(_) => println("redir ok?"),
+        Result::Err(e) => println(`redir ERR ${{e}}`),
+    }}
+    let mut slow = HttpRequest::get("{base}/slow")
+    let _ = slow.set_timeout_ms(100)
+    show("timeout", slow.send())
+}}
+"#
+    );
+    let (out, err, rc) = run_script("http_builder.lx", &script, &[]);
+    let _ = server.join();
+    assert_eq!(rc, 0, "stderr: {err}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    assert_eq!(
+        out,
+        "custom 200 PUT xyz AbC\n\
+         redirect 200 final\n\
+         307 200 POST:xx\n\
+         303 200 final\n\
+         rel 200 rel\n\
+         loop ERR HTTP: 重定向次数超过上限\n\
+         missing ERR HTTP: 重定向响应缺少 Location\n\
+         badhdr ERR HTTP: 请求头名称非法\n\
+         badval ERR HTTP: 请求头值包含非法换行\n\
+         host ERR HTTP: 不允许自定义托管请求头 Host\n\
+         neg ERR HTTP: 超时不能为负\n\
+         redir ERR HTTP: 重定向次数必须在 0..10\n\
+         timeout ERR timeout\n"
+    );
 }
