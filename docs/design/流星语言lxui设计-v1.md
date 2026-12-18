@@ -158,8 +158,9 @@ frame = "packages/frame"   # 测试 harness（对上游 `cpui-test`）
 | `raster.lx` | L1 | 抗锯齿光栅：`fill_rect`、`fill_rounded_rect`、`fill_circle`、`stroke_line`、`fill_path`（非零环绕扫描线） |
 | `png.lx` | L1 | RGBA8 PNG 编码（CRC32 / Adler32 / stored DEFLATE），纯 lx |
 | `examples/png_demo/` | 示例 | 离屏绘制 160×120 帧 → `encode` → PNG；仅示例用本地 `[[ffi]]` C shim 写二进制文件 |
+| `tools/parity/` | 验收 | 与 cpui-render 同图对拍：`scene.rs` 参考场景、`check.py` ±1px 边界容差校验、`parity.sh` 一键运行 |
 
-阶段 1 的几何/颜色/位图/合成/抗锯齿光栅/路径填充/离屏 PNG 已可跑通，端到端回归见 `crates/lx/tests/lxui.rs`；与 cpui-render 同图逐像素对拍、文本（阶段 2）、`lxpf` 平台层（阶段 0/6）与框架/widget 尚未落地。包自身保持纯 lx，平台 FFI 等后续按 P9 的合并包分层再引入。
+阶段 1 的几何/颜色/位图/合成/抗锯齿光栅/路径填充/离屏 PNG 已可跑通，端到端回归见 `crates/lx/tests/lxui.rs`。**对拍基线（2026-12-18）**：`packages/lxui/tools/parity/parity.sh` 用 cpui-render 画同一张 `png_demo` 160×120 帧并比较，19200 像素中 249 个差异（1.30%）、最大通道差 22、非边界像素 0 差异；差异全部落在圆角矩形、圆、圆头线段、三角形路径的抗锯齿边缘，矩形/半透明叠加/合成块及所有内部像素逐字节一致。文本（阶段 2）、`lxpf` 平台层（阶段 0/6）与框架/widget 尚未落地。包自身保持纯 lx，平台 FFI 等后续按 P9 的合并包分层再引入。
 
 ### 4.3 帧模型映射
 
@@ -429,7 +430,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 1. **API 覆盖清单**：从 `lib.rs` 的 108 个导出类型 + 165 个 `Ui` 方法 + 93 个 `Style` 方法生成 checklist（脚本可复用 `tools/` 的取值方式），逐项标「已移植 / 已改写 / 不做 + 理由」。**A 档验收 = 清单里没有未标注项**。
 2. **示例移植**：`hello` `gallery` `catalog` `list` `canvas` `icons` `theme` `windows` `overlay` `i18n` 十个逐个跑通（10 个里 `i18n` 依赖 P12）。
 3. **测试移植**：72 个集成测试 + `cpui-test` 的 element 断言与 snapshot 机制；`tests/zero_alloc.rs` 归 C 档验收（P1=C：稳定帧零分配必须达标）。
-4. **视觉对拍**：同分辨率同 DPI 同主题截图，逐图 diff（±1px 容差），先做 B 档基线集（文本排版、表格、日历、色彩选择器）。
+4. **视觉对拍**：同分辨率同 DPI 同主题截图，逐图 diff（±1px 容差），先做 B 档基线集（文本排版、表格、日历、色彩选择器）。阶段 1 的离屏对拍入口已落地：`packages/lxui/tools/parity/`（口径：参考帧 3×3 纯色非边界像素逐字节一致，边界差异 ≤2% 且最大通道差 ≤32）。
 5. **性能读数**：移植 `tools/cpui-bench`，输出与 cpui 官方数字并排列在文档里，**如实标注差距**，不许只挑好看的项；P1=C 下五项指标均为验收项。
 6. **门禁**：本仓库规矩照走——worktree 分支 → 只改 `docs/design/` → AGENTS.md 六条门禁 → 合 main → 拆 worktree。本稿不含 `lx` 围栏，`lx check docs/**/*.md --verify-output` 会跳过；后续若把示例改成 `lx` 围栏，必须同步保证可编可跑。
 
