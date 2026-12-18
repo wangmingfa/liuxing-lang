@@ -14,8 +14,6 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| P3 网络 L2 异步 HTTP 客户端 `core::http_async`：抽出 `core/http.lx` 共用解析/构造逻辑，新增基于 `AsyncTcpStream` 的 `get`/`post`/`post_bytes`/`request`（返回 `core::http::HttpResponse`，仅 `http://`，`https://` 返回 Err TLS 未支持，Connection: close，with_timeout 由调用方组合）；补示例/回归/net 集成测试与文档 | doubao-agent | feat/http-async | 12-18 | `core/http.lx`、`core/http_async.lx`、`crates/lx/tests/net.rs`、`examples/async/`、`tests/core/`、`docs/` |
-| `lx.dsl.toml` TOML 值子集扩展（数组/内联表/数字）与 `[[dsl.node]]` 逐标签属性白名单 | wangmingfa | `feat/dsl-config-boundaries` | 12-18 | `crates/lx/src/dslcfg.rs`、`dsl.rs`、`lsp.rs`、`crates/lx/tests/dsl_config.rs`、`docs/tutorial/05.strings.md`、`docs/design/流星语言DSL设计-v1.md`、`PROGRESS.md` |
 
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
@@ -33,7 +31,7 @@
 **规模口径**：小 ≈ 半天内、只动一两个函数；中 ≈ 一天、跨 sema+codegen；大 ≈ 要多轮 + 设计稿。
 | 优先级 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- | --- |
-| P3 | 网络 L2 async socket 剩余缺口（`AsyncTcpStream` 最小集、取消联动与 `quiesce`、异步 DNS resolver 线程池、`AsyncTcpListener` 已落地）：异步 HTTP 客户端（`core::http_async`）、多路复用、TLS 未支持 | 中 | `core/http.lx`、`core/http_async.lx`、`crates/lx/src/codegen.rs`、`docs/design/流星语言系统接口分层设计-v2.md` | 12-18 按实现回写；验收沿用设计 v2 §6.2/§6.3（超时 `Err("timeout")`、取消不是错误、多路复用/TLS 分别认领） |
+| P3 | 网络 L2 async socket 剩余缺口（`AsyncTcpStream` 最小集、取消联动与 `quiesce`、异步 DNS resolver 线程池、`AsyncTcpListener`、异步 HTTP 客户端 `core::http_async` 已落地）：多路复用、TLS 未支持 | 中 | `core/net.lx`、`core/http_async.lx`、`crates/lx/src/codegen.rs`、`docs/design/流星语言系统接口分层设计-v2.md` | 12-18 按实现回写；验收沿用设计 v2 §6.2/§6.3（超时 `Err("timeout")`、取消不是错误、多路复用/TLS 分别认领） |
 | P2 | trait 能力剩余缺口（第 1–4 步与前两批 dyn Trait 已完成，第三批 `dyn Trait` 内建操作符/`Ord::cmp` 已完成；跨模块同名 trait 消歧已随 `feat/trait-module-scope` 落地；拥有式 `dyn Trait` / `Box<dyn Trait>` 已随 `feat/owning-dyn-box` 落地）：trait 泛型参数、`IntoIterator` trait object、`&dyn A + B` 多 trait object 仍属后续阶段；P3 级设计先行 | 大 | `crates/lx/src/sema.rs`、`codegen.rs`、`docs/design/SPEC-CORE.md` | 12-17 更新：第三批落地 `&dyn Eq`/`&dyn Ord` 操作符与 `Ord::cmp`（`298f9ee`）；12-18 拆出并落地跨模块同名 trait 消歧（见《流星语言 trait 模块作用域设计 v1》）；12-18 拆出并落地拥有式 trait object（见《流星语言拥有式 trait object 设计 v1》），剩余为上述大项 |
 | P3 | 去掉 `match` 的 `__extension__ ({ … })`：MSVC / `-pedantic-errors` 会拒 | 大 | parser/sema/codegen | 要引 MIR 或临时变量提升；和「类型转换表」一起做才划算 |
 | P3 | FFI v1 剩余边界：`Ptr` 解引用/算术/下标已拍板维持禁止（方案 C：C 适配层访问器，不引入 `unsafe`，`LX0326`/`LX0327` 不变）、`Vec<T>`、切片 `&[T]`/`&mut [T]` 借用映射与 C 返回 `Vec<T>` 已落地（阶段 8/9/10；返回按值视图结构体并深拷贝，形参/返回元素均限标量/Ptr/纯标量 struct；切片返回、`Map`/`Set`、深层嵌套与 struct 非 `Ptr` 字段仍 `LX0321`）、C 返回函数指针的返回位置 `fn mut(...)` 与 C 返回函数指针经 `ffi_cb_keep` 长期保活为 `FfiCallback` 句柄已落地（阶段 11，无需单独裸指针包装 API）；`blocking fn` 作 C 回调与 `ffi_cb_keep` 保活已落地（阶段 12）；回调与 C 返回函数指针的返回位置支持 `Ptr<T>` 已落地（阶段 13）；C 变参额外实参 `Ptr<T>`/`str`/`&str` 已落地（阶段 14，字符串按临时 NUL 拷贝调用后释放，结构体/容器/函数指针仍 LX0331）；纯标量 struct 字段包含 `Ptr<T>` 已落地（阶段 15）；`async fn` 作 C 回调与保活已落地（阶段 16，适配器同步驱动 Future 至完成）；闭包长期保活池固定 64 槽，已支持 `ffi_cb_userdata` userdata 令牌透传（阶段 7）（释放后 C 侧不得再调用旧指针） | 中大 | `crates/lx/src/sema.rs`、`codegen.rs`、`docs/design/流星语言FFI阶段23设计-v1.md` | 12-16 阶段 19 归档改写剩余缺口：阶段 0–20 已落地（阶段 6 保活池、阶段 7 userdata 令牌、阶段 8 `Vec<T>` borrow、阶段 9 切片 borrow 展开指针 + len 并 GC 保活缓冲、阶段 10 C 返回 `Vec<T>` 视图深拷贝、阶段 11 C 返回 `fn mut` 与 C 函数指针经 `ffi_cb_keep` 保活、阶段 12 `blocking fn` 作 C 回调与保活、阶段 13 回调/C 函数指针返回 `Ptr<T>`、阶段 14 变参额外实参 `Ptr`/`str`（阶段 18 放开纯标量 struct、阶段 19 放开函数指针）、阶段 15 struct `Ptr` 字段、阶段 16 async 回调、阶段 17 容器元素 `str` 与一层嵌套 `Vec<U>`、阶段 18 变参纯标量 struct、阶段 19 变参函数指针、阶段 20 嵌套回调形参、阶段 21 回调容器形参 `Vec<T>`/`&[T]`、阶段 22 回调/C 函数指针返回 `str`、阶段 23 嵌套纯标量 struct 字段，见已完成表）；直接传给 extern 的闭包仍走静态槽限同步调用，长期保存用保活池；剩余 `Map`/`Set` 映射、切片返回与上述既定边界动前先出设计稿；剩余缺口/影响/绕行集中清单见 `docs/design/流星语言FFI剩余边界-v1.md` |
@@ -42,7 +40,7 @@
 | P3 | 属性测试（QuickCheck）：`check(prop, count, seed)` 自动生成输入、`report` 找反例，需 `Arbitrary`/`Shrink`/`Debug` 生成器体系 | 大 | `core/`（新 `quickcheck` 模块）、`sema.rs`/`codegen.rs` | 12-13 MoonBit 测试机制对比新增；设计先行，生成器 + 收缩 + 反例报告 |
 | P3 | 增量编译（热编译）：`lx build` 每次全量跑 lexer→parser→sema→codegen，无缓存层；改一个函数重编整个文件。设计先行：模块级依赖图（改 A 不重编 B）、sema 结果缓存（类型推导不重复跑）、codegen 产物缓存（C 输出不变就不重发 cc）。bench 脚本 `examples/bench/bench.sh` 已就位，当前只能测冷编译（全量），热编译支持后可对比增量收益 | 大 | `crates/lx/src/main.rs`、`module.rs`、`sema.rs`、`codegen.rs` | 12-14 bench 需求新增；设计先行：模块依赖图怎么建（import 链）、sema 缓存粒度（函数级 vs 文件级）、codegen 缓存 key（源码 hash vs 产物 hash）；不阻塞现有功能，但能显著改善开发体验 |
 
-| P2 | `lx.dsl.toml` 配置驱动 DSL 的剩余边界：`base = "str"` 不支持多根/结构解析；验收锚点见设计稿 §11.3 | 中 | `crates/lx/src/dslcfg.rs`、`crates/lx/src/dsl.rs`、`crates/lx/src/lsp.rs`、`docs/design/流星语言DSL设计-v1.md` | 12-18 阶段 4 回写；12-18 多作用域已随 `fix/dsl-scope-pkg` 落地；12-18 TOML 值子集（数组/内联表/数字）与 `[[dsl.node]]` 逐标签属性白名单已认领（见进行中）；认领前先 grep `dslcfg`/`load_with`，逐项和 `lxui` 设计稿口径对齐 |
+| P2 | `lx.dsl.toml` 配置驱动 DSL 的剩余边界：`base = "str"` 不支持多根/结构解析；验收锚点见设计稿 §11.3 | 中 | `crates/lx/src/dslcfg.rs`、`crates/lx/src/dsl.rs`、`crates/lx/src/lsp.rs`、`docs/design/流星语言DSL设计-v1.md` | 12-18 阶段 4 回写；12-18 多作用域已随 `fix/dsl-scope-pkg` 落地；12-18 TOML 值子集（数组/内联表/数字）与 `[[dsl.node]]` 逐标签属性白名单已落地（`9d50ee3`）；剩余 `base = "str"` 多根/结构解析；认领前先 grep `dslcfg`/`load_with`，逐项和 `lxui` 设计稿口径对齐 |
 | P2 | DSL 阶段 3 之后剩余（`ui` 属性形态补全）：`{expr}` 属性形态、无值布尔属性（`<toggle disabled/>`）、属性 spread、标签 `::` 路径与依赖包 `@pkg` 解析、P14=B struct 字段默认值（现靠 P14=C 常量）；lxui 专属错误码 `LX0346–0359`；空 `ui` 片段应允许返回空 `Vec` 还是报 `LX0365`；混合根返回类型由 sema 报 `LX0211` 保持现状；验收锚点见设计稿 §11.1「已知未做」 | 中 | `crates/lx/src/dsl.rs`、`crates/lx/src/sema.rs`、`crates/lx/src/lower.rs`、`docs/design/流星语言DSL设计-v1.md` | 12-18 阶段 3 回写（运行时逃生舱与 `LX0361` 已随 `feat/dsl-stage3-escape` 落地）；认领前先 grep `LX0365`/`expand_ui`，并和 lxui 设计稿 §9 P1–P14 的口径拍板对齐 |
 
 > 表中 xiaobai 12-12 提的三条：`async fn main`、`lx run` 吞信号已完成，unit 文案仍在 P2（原文保留）。
@@ -87,6 +85,11 @@
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
+<<<<<<< HEAD
+| `lx.dsl.toml` TOML 值子集（字符串/整数/浮点/布尔/跨行尾逗号数组/内联表）与 `[[dsl.node]]` 逐标签属性白名单：`dslcfg` 自写 `TomlVal` 解析器并对字段做类型校验（`必须是字符串（实际是整数/内联表）`）；`DslNode.attrs: Option<Vec<String>>`（`-`/`_` 归一比较，空数组不允许属性，缺省按函数形参），非法/重复属性名 `LX0366`；`dsl.rs` 配置 XML 展开前检查白名单，白名单外属性即使渲染函数有形参也报 `LX0365`；LSP 键名补全 `attrs` 说明；`dsl_config` 集成测试 +3（白名单正反例、值类型与内联表错误）、`dslcfg` 单测 +2、LSP 配置单测补充；教程 §5.13、附录 `LX0365`/`LX0366`、DSL 设计稿 §11.3、PROGRESS 同步并重生成 `22.reference.md`；六条门禁全绿（76 测试二进制，docs 67 文件/348 块） | wangmingfa | `feat/dsl-config-boundaries` | 12-18 | `9d50ee3` / 合并 `1f82476` |
+=======
+| P3 网络 L2 异步 HTTP 客户端 `core::http_async`：`core/http.lx` 共享解析/构造辅助提升为 `pub`（`build_request_head`/`parse_response_head`/`response_framing`/`parse_url`/`decode_chunked` 等），基于 `AsyncTcpStream` 提供 `get`/`post`/`post_bytes`/`request`（返回 `core::http::HttpResponse`，仅 `http://`、`https://` 报 TLS 未支持、`Connection: close`、chunked/`Content-Length`/EOF 定界、重定向 0..10 且 `with_timeout` 由调用方包住含重定向）；`AsyncTcpStream` 新增 `recv_until`/`recv_body`，运行时新增 `net_async_recv_until`/`exact`/`all`/`body` 内建 future；示例 `examples/async/async_http.lx`、回归 `tests/core/async_http.lx`、net 集成用例、教程 19.9、设计 v2 §6.3、SPEC v1.00 同步；六条门禁全绿 | doubao-agent | `feat/http-async` | 12-18 | `7936299` |
+>>>>>>> feat/http-async
 | DSL 配置按依赖包/多模块作用域：`DslScopes` 按展开涉及的每个源文件目录解析 `lx.dsl.toml`（遇 `lx.toml` 包根停，依赖包不继承入口配置，同包子目录覆盖包根、兄弟目录互不串用，配置路径+原文进缓存键），`SourceMap::file_paths` + `expand_with_scopes`/`parse_program_with_scopes` 按 span 源文件选作用域；`lx check`/`build`/`run`/`test` 全走多作用域，配置错误诊断并中止（`lx test` 文档示例用宿主文件作用域）；LSP `expanded_analysis` 多作用域 + 配置变更按 `doc_uses_config` 联动已打开文档、诊断只归属当前文件；`dsl_config` 5 例 + `dslcfg` 单测 3 例 + LSP 单测 2 例；教程 §5.13/§20.3、DSL 设计稿 §7.4/§11.3、PROGRESS 同步；六条门禁全绿（76 测试二进制，docs 67 文件/348 块） | wangmingfa | `fix/dsl-scope-pkg` | 12-18 | `06be9e1` / 合并 `d365e6e` |
 
 | P3 `lx run` 提速（清扫限频）：`run_cmd` 每次调用全扫 TMPDIR（实测 11.5 万条目、1.8 万候选各一次 metadata stat，脏 TMPDIR 下 run 多花 ~2.7s 系统时间；干净 0.5s vs 脏 3.4s，禁用清扫归因实验坐实）；修复：marker 文件 `$TMPDIR/lx-sweep-marker` 的 mtime 记上次清扫、1 小时内不重扫，marker 读写失败照扫；实测首扫 4.2s、之后 0.53s；PROGRESS 条目 41 同步 | xiaobai | `fix/sweep-rate-limit` | 12-18 | `63932b6` |
