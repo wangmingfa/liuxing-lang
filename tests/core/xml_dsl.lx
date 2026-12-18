@@ -52,7 +52,7 @@ fn main() {
     let outer = xml`<outer>${inner.name}</outer>`
     dump(&outer, "")
 
-    // 7. xml 作为普通标识符仍可用；`foo` 不在前缀表不是 DSL
+    // 7. xml 作为普通标识符仍可用（不紧跟反引号时）；普通模板与 d 模板不回归
     let xml = 41
     println(xml + 1)
     let plain = `p${n}q`

@@ -1,0 +1,361 @@
+//! DSL `ui` 前缀（`docs/design/流星语言DSL设计-v1.md` 阶段 2）：
+//! `ui`...`` 编译期展开为 builder 调用（子节点作构造参数）。
+//!
+//! 用例本体在 `tests/core/ui_dsl.lx`，走 `lx run`（用户日常路径）；
+//! 本文件断言运行输出、负向错误码（`LX0365` 与源码定位）、跨模块解析、
+//! 嵌套位置、`--emit-c` 产物（展开发生在 sema 之前），以及 `xml` 不回归。
+
+use std::path::PathBuf;
+use std::process::Command;
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+}
+
+fn tmp_file(name: &str, src: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("lx-ui-dsl-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("main.lx");
+    std::fs::write(&path, src).unwrap();
+    path
+}
+
+fn check_error(name: &str, src: &str, code: &str) -> String {
+    let file = tmp_file(name, src);
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("check")
+        .arg(&file)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        !out.status.success(),
+        "应当报 {code} 却通过了\nsource:\n{src}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains(&format!("error[{code}]")),
+        "期望 {code}\nsource:\n{src}\nstderr:\n{stderr}"
+    );
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    stderr
+}
+
+fn run_ok(name: &str, src: &str) -> String {
+    let file = tmp_file(name, src);
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&file)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    stdout
+}
+
+#[test]
+fn ui_dsl_matches_expectation() {
+    let entry = repo_root().join("tests/core/ui_dsl.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    let want = "\
+column
+8
+2
+a
+b
+8
+1
+button:c:2:7
+button:e:2:7
+v=3
+true/1.5
+false/0
+7
+none
+1:2
+2
+5
+1
+t
+2
+true
+0.5
+[]
+0
+false
+0
+2
+a3b
+42
+";
+    assert_eq!(stdout, want, "ui DSL 用例输出不符");
+}
+
+#[test]
+fn ui_dsl_errors_have_codes_and_positions() {
+    // 未知标签（小写 → 自由函数、大写 → 类型）→ LX0365
+    check_error(
+        "missing-fn",
+        "fn main() {\n    let a = ui`<missing/>`\n}\n",
+        "LX0365",
+    );
+    check_error(
+        "missing-type",
+        "fn main() {\n    let a = ui`<Missing/>`\n}\n",
+        "LX0365",
+    );
+    // 未知属性 / 重复属性
+    check_error(
+        "unknown-attr",
+        "fn column(gap~: i64 = 8): i64 { gap }\nfn main() {\n    let a = ui`<column nope=\"1\"/>`\n}\n",
+        "LX0365",
+    );
+    check_error(
+        "dup-attr",
+        "fn column(gap~: i64 = 8): i64 { gap }\nfn main() {\n    let a = ui`<column gap=\"1\" gap=\"2\"/>`\n}\n",
+        "LX0365",
+    );
+    // 属性字面量类型不合法
+    check_error(
+        "bad-int",
+        "fn column(gap~: i64 = 8): i64 { gap }\nfn main() {\n    let a = ui`<column gap=\"abc\"/>`\n}\n",
+        "LX0365",
+    );
+    check_error(
+        "bad-float",
+        "fn f(r~: f64 = 0.0): f64 { r }\nfn main() {\n    let a = ui`<f r=\"x\"/>`\n}\n",
+        "LX0365",
+    );
+    check_error(
+        "bad-bool",
+        "fn f(b~: bool = false): bool { b }\nfn main() {\n    let a = ui`<f b=\"yes\"/>`\n}\n",
+        "LX0365",
+    );
+    // 枚举非变体 / 带载荷变体
+    check_error(
+        "bad-enum",
+        "enum Align { Start, Center }\nfn f(a~: Align = Align::Start): i64 { 0 }\nfn main() {\n    let a = ui`<f a=\"bogus\"/>`\n}\n",
+        "LX0365",
+    );
+    check_error(
+        "payload-enum",
+        "enum E { One(i64) }\nfn f(a~: E = E::One(1)): i64 { 0 }\nfn main() {\n    let a = ui`<f a=\"one\"/>`\n}\n",
+        "LX0365",
+    );
+    // 缺属性：带 `~` 的函数走默认值（不报错），位置形参缺属性报 LX0365
+    let stderr = check_error(
+        "pos-missing",
+        "fn pos(a: i64, b: i64): i64 { a + b }\nfn main() {\n    let a = ui`<pos a=\"1\"/>`\n}\n",
+        "LX0365",
+    );
+    assert!(
+        stderr.contains("main.lx:3:"),
+        "错误行没有映射回宿主源码：\n{stderr}"
+    );
+    // 没有 children 形参却给了元素子节点
+    check_error(
+        "no-children",
+        "fn box(gap~: i64 = 1): i64 { gap }\nfn text(c~: str = \"\"): i64 { 0 }\nfn main() {\n    let a = ui`<box><text>x</text></box>`\n}\n",
+        "LX0365",
+    );
+    // 多个元素子节点但目标没有 children 形参（含空子元素）
+    check_error(
+        "no-children-empty",
+        "fn box(gap~: i64 = 1): i64 { gap }\nfn main() {\n    let a = ui`<box><box/></box>`\n}\n",
+        "LX0365",
+    );
+    // 未知属性的位置映射到宿主源码列
+    let stderr = check_error(
+        "position",
+        "fn column(gap~: i64 = 8): i64 { gap }\nfn main() {\n    let a = ui`<column\n  nope=\"1\"/>`\n}\n",
+        "LX0365",
+    );
+    assert!(
+        stderr.contains("main.lx:4:"),
+        "错误行没有映射回宿主源码：\n{stderr}"
+    );
+}
+
+#[test]
+fn ui_dsl_diagnostics_collect_multiple_errors() {
+    // 一个片段里多处错误都要报出来，而不是只报第一处
+    let file = tmp_file(
+        "multi",
+        "fn column(gap~: i64 = 8): i64 { gap }\nfn main() {\n    let a = ui`<missing/><column nope=\"1\"/><column gap=\"x\"/>`\n    let b = ui`<column gap=\"abc\"/>`\n}\n",
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("check")
+        .arg(&file)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    let count = stderr.matches("error[LX0365]").count();
+    assert!(count >= 4, "期望至少 4 个 LX0365，实际 {count}:\n{stderr}");
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn ui_dsl_resolves_through_modules_and_use() {
+    let src = r#"mod ui_kit {
+    pub enum Align { Start, Center, End }
+    pub struct W { tag: str }
+    pub fn text(content~: str = ""): W { W { tag: content } }
+    pub fn row(gap~: i64 = 8, align~: Align = Align::Start, children~: Vec<W> = Vec::new()): W {
+        let mut c = 0
+        for _k in children { c = c + 1 }
+        W { tag: "row:" + to_string(gap) + ":" + to_string(c) }
+    }
+    pub fn local_page() {
+        let ws = ui`<row gap="4" align="center"><text>hi</text></row>`
+        println(ws[0].tag)
+    }
+}
+use ui_kit::W
+use ui_kit::row
+use ui_kit::text
+fn badge(label~: &str, active~: bool = false, width~: f64 = 0.0): str {
+    to_string(label.len() as i64) + ":" + to_string(active) + ":" + to_string(width)
+}
+fn main() {
+    ui_kit::local_page()
+    let ws = ui`<row gap="4"><text>yo</text></row>`
+    println(ws[0].tag)
+    let b = ui`<badge label="ok" active="true" width="200"/>`
+    println(b[0])
+    let w: W = ws[0]
+    println(w.tag)
+}
+"#;
+    assert_eq!(
+        run_ok("modules", src),
+        "row:4:1\nrow:4:1\n2:true:200\nrow:4:1\n"
+    );
+}
+
+#[test]
+fn ui_dsl_expands_before_sema_in_nested_positions() {
+    let src = r#"struct W { tag: str, kids: Vec<W> }
+fn text(content~: str = ""): W { W { tag: content, kids: Vec::new() } }
+fn column(gap~: i64 = 8, children~: Vec<W> = Vec::new()): W {
+    W { tag: "c" + to_string(gap) + ":" + to_string(children.len()), kids: children }
+}
+fn tag_of(v: &Vec<W>): str { v[0].tag }
+fn main() {
+    // 函数实参、match 臂、条件表达式、闭包体里都能展开
+    let mut v: Vec<W> = Vec::new()
+    v.push(ui`<column gap="3"><text>a</text></column>`[0])
+    let s: Vec<W> = if true { ui`<text>yes</text>` } else { ui`<text>no</text>` }
+    let ready = v.len() > 0
+    let w: Vec<W> = match ready { true => ui`<text>w</text>`, false => ui`<text>z</text>` }
+    let f = () => { tag_of(&ui`<text>d</text>`) }
+    println(v[0].tag)
+    println(tag_of(&s))
+    println(w[0].tag)
+    println(f())
+}
+"#;
+    assert_eq!(run_ok("nested", src), "c3:1\nyes\nw\nd\n");
+}
+
+#[test]
+fn ui_dsl_accepts_struct_literal_targets() {
+    // 没有 `new` 的 struct：整类型标签退化成 struct 字面量，缺字段按声明补常量；
+    // 无法补常量的字段（如用户类型）报 LX0365
+    let src = r#"struct Panel {
+    title: str,
+    gap: i64,
+    active: bool,
+    ratio: f64,
+    list: Vec<i64>,
+}
+fn main() {
+    let a = ui`<Panel title="t" gap="2" active="true" ratio="0.5"/>`
+    println("[" + a[0].title + "]")
+    println(to_string(a[0].gap))
+    println(to_string(a[0].active))
+    println(to_string(a[0].ratio))
+    let b = ui`<Panel/>`
+    println("[" + b[0].title + "]")
+    println(to_string(b[0].gap))
+    println(to_string(b[0].active))
+    println(to_string(b[0].ratio))
+    println(to_string(b[0].list.len()))
+}
+"#;
+    assert_eq!(
+        run_ok("struct-lit", src),
+        "[t]\n2\ntrue\n0.5\n[]\n0\nfalse\n0\n0\n"
+    );
+    check_error(
+        "struct-missing-field",
+        "struct S { t: str }\nstruct Panel { p: S }\nfn main() {\n    let a = ui`<Panel/>`\n}\n",
+        "LX0365",
+    );
+    check_error(
+        "struct-children",
+        "struct S { t: str }\nstruct Panel { p: str }\nfn main() {\n    let a = ui`<Panel><S t=\"x\"/></Panel>`\n}\n",
+        "LX0365",
+    );
+}
+
+#[test]
+fn ui_dsl_emits_calls_not_placeholder() {
+    let entry = repo_root().join("tests/core/ui_dsl.lx");
+    let c_path = std::env::temp_dir().join(format!("lx-ui-dsl-{}.c", std::process::id()));
+    let _ = std::fs::remove_file(&c_path);
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("build")
+        .arg(&entry)
+        .arg("--emit-c")
+        .arg("--c")
+        .arg(&c_path)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let c = std::fs::read_to_string(&c_path).expect("读不到 --emit-c 产物");
+    let _ = std::fs::remove_file(&c_path);
+    // 展开后的 builder 调用进了产物（`ui` 占位不再残留）
+    assert!(
+        c.contains("lx_column") && c.contains("lx_text") && c.contains("lx_button"),
+        "缺少展开后的调用：{c}"
+    );
+    assert!(!c.contains("dsl_placeholder"), "产物里残留了 DSL 占位：{c}");
+}
+
+#[test]
+fn xml_dsl_is_unaffected_by_ui() {
+    // `xml` 仍要求单根，多根报 LX0363；`ui` 才接受片段
+    check_error(
+        "xml-multi",
+        "fn main() {\n    let a = xml`<a/><b/>`\n}\n",
+        "LX0363",
+    );
+    let out = run_ok(
+        "xml-ok",
+        "fn main() {\n    let a = xml`<a/>`\n    println(a.name)\n}\n",
+    );
+    assert_eq!(out, "a\n");
+}

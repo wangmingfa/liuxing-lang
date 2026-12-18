@@ -75,6 +75,9 @@ enum CTy {
     Tuple(Vec<CTy>),
     /// §17.4 spawn_thread 的句柄：`lx_thread_handle *`，内参是结果类型
     ThreadHandle(Box<CTy>),
+    /// 子进程句柄：`lx_proc_handle *`（malloc 的纯 C 结构，不进 GC 堆）。
+    /// 离开作用域由 drop glue 调 `lx_proc_close`：未 wait 就 kill+回收。
+    ProcHandle,
     /// §17.3 spawn 的句柄：`lx_task_handle *`（malloc 的纯 C 结构，不进 GC 堆；
     /// 工作池任务可被 work stealing 搬移），内参是结果类型
     TaskHandle(Box<CTy>),
@@ -143,6 +146,7 @@ impl CTy {
             CTy::Map(k, v) => format!("lx_map_{}_{}", mangle_ty(k), mangle_ty(v)),
             CTy::Tuple(items) => tuple_name(items),
             CTy::ThreadHandle(_) => "lx_thread_handle *".into(),
+            CTy::ProcHandle => "lx_proc_handle *".into(),
             CTy::TaskHandle(_) => "lx_task_handle *".into(),
             CTy::Future(_) => "lx_future *".into(),
             CTy::DynRef(tr, bs, _) => format!("lx_dyn_{}", dyn_key_of(tr, bs)),
@@ -1731,6 +1735,8 @@ fn dyn_key_of(tr: &str, bindings: &[(String, CTy)]) -> String {
 
 fn mangle_ty(t: &CTy) -> String {
     match t {
+        // 子进程句柄不进容器/泛型 mangle（用户代码写不出这个类型名）
+        CTy::ProcHandle => "prochandle".into(),
         CTy::I8 => "i8".into(),
         CTy::I16 => "i16".into(),
         CTy::I32 => "i32".into(),
@@ -1999,7 +2005,18 @@ impl Codegen {
                 vec![CTy::DynRef("Eq".to_string(), Vec::new(), false)],
                 Some(SelfKind::Ref),
             )],
-            "Ord" => Vec::new(),
+            "Ord" => {
+                let ord_ty = self
+                    .qualified_type_name("Ordering")
+                    .map(CTy::Named)
+                    .unwrap_or(CTy::I32);
+                vec![(
+                    "cmp".to_string(),
+                    Some(ord_ty),
+                    vec![CTy::DynRef("Ord".to_string(), Vec::new(), false)],
+                    Some(SelfKind::Ref),
+                )]
+            }
             _ => {
                 let sigs = self.trait_method_sigs.get(&tr).cloned().unwrap_or_default();
                 let amap: HashMap<String, CTy> = bindings.iter().cloned().collect();
@@ -2088,6 +2105,9 @@ impl Codegen {
                     let elem = self.cty_of(args.first()?)?;
                     self.ensure_vec(&elem);
                     return Some(CTy::Vec(Box::new(elem)));
+                }
+                if name == "ProcHandle" {
+                    return Some(CTy::ProcHandle);
                 }
                 if name == "Iter" && args.len() == 1 {
                     let elem = self.cty_of(args.first()?)?;
@@ -3849,6 +3869,89 @@ impl Codegen {
     }
 
     /// 内建 `Eq` vtable shim 的具体类型比较表达式。
+    /// 内建 `Ord` vtable shim 的三态比较表达式（结果为 int：负/零/正）。
+    fn dyn_builtin_ord_cmp_expr(&self, cty: &CTy, p: &str, o: &str) -> String {
+        match cty {
+            CTy::I8
+            | CTy::I16
+            | CTy::I32
+            | CTy::I64
+            | CTy::Isize
+            | CTy::U8
+            | CTy::U16
+            | CTy::U32
+            | CTy::U64
+            | CTy::Usize
+            | CTy::Bool
+            | CTy::Char => {
+                let c = cty.c();
+                let a = format!("(*((const {c} *){p}))");
+                let b = format!("(*((const {c} *){o}))");
+                format!("({a} < {b} ? -1 : ({a} > {b} ? 1 : 0))")
+            }
+            CTy::F64 => {
+                let a = format!("(*((const double *){p}))");
+                let b = format!("(*((const double *){o}))");
+                format!("({a} < {b} ? -1 : ({a} > {b} ? 1 : 0))")
+            }
+            CTy::Str => format!("lx_str_cmp((*((const lx_str *){p})), (*((const lx_str *){o})))"),
+            CTy::Named(n) => {
+                if self.ord_types.contains(n) {
+                    format!("lx_ord_{n}((const {n} *)({p}), (const {n} *)({o}))")
+                } else if let Some(sig) = self.methods.get(&(n.clone(), "cmp".to_string())) {
+                    let a = if matches!(sig.self_kind, SelfKind::Value) {
+                        format!("(*((const {n} *)({p})))")
+                    } else {
+                        format!("((const {n} *)({p}))")
+                    };
+                    let b = format!("((const {n} *)({o}))");
+                    let ord_name = self
+                        .qualified_type_name("Ordering")
+                        .unwrap_or_else(|| "Ordering".to_string());
+                    let ord_c = CTy::Named(ord_name).c();
+                    let call = format!("{}({}, {})", sig.sym, a, b);
+                    let ord_def = self
+                        .qualified_type_name("Ordering")
+                        .and_then(|n| self.enums.get(&n).cloned());
+                    if let Some(def) = ord_def {
+                        let tag = |v: &str| def.variants.iter().position(|x| x.name == v);
+                        if let (Some(less), Some(equal), Some(greater)) =
+                            (tag("Less"), tag("Equal"), tag("Greater"))
+                        {
+                            let _ = equal;
+                            return format!(
+                                "__extension__ ({{ {ord_c} _o = {call}; _o.tag == {less} ? -1 : (_o.tag == {greater} ? 1 : 0); }})"
+                            );
+                        }
+                    }
+                    "0".to_string()
+                } else {
+                    "0".to_string()
+                }
+            }
+            _ => "0".to_string(),
+        }
+    }
+
+    /// 把三态 int 表达式折成 `Ordering` 枚举值。
+    fn ordering_from_cmp_expr(&self, cmp: &str) -> String {
+        let Some(ord_name) = self.qualified_type_name("Ordering") else {
+            return "0".to_string();
+        };
+        let Some(def) = self.enums.get(&ord_name) else {
+            return "0".to_string();
+        };
+        let tag = |v: &str| def.variants.iter().position(|x| x.name == v);
+        let (Some(less), Some(equal), Some(greater)) = (tag("Less"), tag("Equal"), tag("Greater"))
+        else {
+            return "0".to_string();
+        };
+        let ord_c = CTy::Named(ord_name).c();
+        format!(
+            "__extension__ ({{ int _c = ({cmp}); ({ord_c}){{ .tag = _c < 0 ? {less} : (_c > 0 ? {greater} : {equal}) }}; }})"
+        )
+    }
+
     fn dyn_builtin_eq_expr(&self, cty: &CTy, p: &str, o: &str) -> String {
         match cty {
             CTy::I8
@@ -3970,6 +4073,19 @@ impl Codegen {
                                 "static bool lx_vt_shim_{key}_{m}_eq(void *_p, lx_dyn_Eq _o) {{\n    if (_o.vt != &lx_vt_{key}_{m}) return false;\n    return {expr};\n}}"
                             );
                         }
+                        "Ord" => {
+                            let cmp = self.dyn_builtin_ord_cmp_expr(&cty, "_p", "_o.data");
+                            let res = self.ordering_from_cmp_expr(&cmp);
+                            let ret_c = self
+                                .qualified_type_name("Ordering")
+                                .map(|n| CTy::Named(n).c())
+                                .unwrap_or_else(|| "int".to_string());
+                            let _ = writeln!(
+                                self.out,
+                                "static {ret_c} lx_vt_shim_{key}_{m}_cmp(void *_p, lx_dyn_Ord _o) {{\n    if (_o.vt != &lx_vt_{key}_{m}) lx_panic_raise({});\n    return {res};\n}}",
+                                lx_str_lit("dyn Ord: 不能比较不同的具体类型")
+                            );
+                        }
                         _ => {}
                     }
                 } else {
@@ -4053,6 +4169,8 @@ impl Codegen {
              #include <pthread.h>\n\
              #include <unistd.h>\n\
              #include <time.h>\n\
+             #include <sys/wait.h>\n\
+             #include <signal.h>\n\
              /* 浮点方法 sqrt/pow/floor/ceil 走 libm；-lm 在链接期补 */\n\
              #include <math.h>\n\
              /* Windows：MinGW 没有 sysconf/_SC_NPROCESSORS_ONLN，核数改用 Win32 */\n\
@@ -4695,6 +4813,180 @@ static int32_t lx_io_read_line(lx_str *out, lx_str *msg) {
 
 "#,
         );
+        // 子进程管理（OS 进程，与 spawn/spawn_thread 的任务/线程区分）：
+        // fork/execvp 启动、waitpid 收退出码、可选 stdout 管道捕获。
+        // v1 仅 POSIX（Windows 的 CreateProcess 留待后续）；句柄是 malloc 的
+        // 纯 C 结构（不进 GC 堆），离开作用域由 drop glue 调 lx_proc_close：
+        // 未 wait 就 kill+回收，已 wait 只释放缓冲——不留僵尸进程。
+        // 平台分支在 Rust 侧定：csplit 的 externalize_runtime 按行拆头文件/
+        // .c，#ifdef/#else 会被拆散（#ifdef 行进头文件、#else 后的定义进 .c），
+        // 两边都编译得到重定义，所以不在 C 文本里做条件编译。
+        if cfg!(windows) {
+            self.out.push_str(
+                r#"
+/* v1 仅 POSIX：Windows 上 spawn 直接以错误码 9 回绝（句柄类型在
+   codegen 侧仍是 lx_proc_handle *，这里给最小定义让链接形态一致） */
+typedef struct lx_proc_handle { int pid; int cap; char *buf; int64_t len; int waited; } lx_proc_handle;
+static int32_t lx_proc_spawn(lx_str cmd, lx_str *args, int64_t nargs, int32_t cap, lx_proc_handle **out, lx_str *msg) {
+    (void)cmd; (void)args; (void)nargs; (void)cap;
+    *msg = (lx_str){ "spawn_process: 此平台暂不支持子进程（v1 仅 POSIX）", 44 };
+    return 9;
+}
+static void lx_proc_close(lx_proc_handle *h) { (void)h; }
+"#,
+            );
+        } else {
+            self.out.push_str(
+                r#"
+typedef struct lx_proc_handle {
+    int pid;
+    int cap;            /* stdout 管道读端（-1 = 未捕获） */
+    char *buf;          /* 捕获时收集 stdout 的缓冲（malloc） */
+    int64_t len;
+    int waited;
+} lx_proc_handle;
+
+/* argv = cmd + args + NULL；execvp 走 PATH 查找。失败以 3=内存 / 5=fork 失败
+   返回，消息经 msg 回给调用方（exec 失败在子进程里 _exit(127)，父进程
+   waitpid 拿到 127——与 shell 同口径）。 */
+static int32_t lx_proc_spawn(lx_str cmd, lx_str *args, int64_t nargs, int32_t cap, lx_proc_handle **out, lx_str *msg) {
+    int fds[2] = { -1, -1 };
+    if (cap) {
+        if (pipe(fds) != 0) {
+            *msg = (lx_str){ "spawn_process: 无法创建管道", 23 };
+            return 3;
+        }
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        if (cap) { close(fds[0]); close(fds[1]); }
+        *msg = (lx_str){ "spawn_process: fork 失败", 18 };
+        return 5;
+    }
+    if (pid == 0) {
+        /* 子进程：stdout 接管道，stdin/stderr 继承；execvp 失败 _exit(127) */
+        if (cap) {
+            dup2(fds[1], STDOUT_FILENO);
+            close(fds[0]); close(fds[1]);
+        }
+        char **av = (char **)malloc((size_t)(nargs + 2) * sizeof(char *));
+        if (!av) { _exit(127); }
+        av[0] = (char *)malloc(cmd.len + 1);
+        if (!av[0]) { _exit(127); }
+        if (cmd.len > 0) memcpy(av[0], cmd.data, cmd.len);
+        av[0][cmd.len] = '\0';
+        for (int64_t i = 0; i < nargs; i += 1) {
+            av[i + 1] = (char *)malloc(args[i].len + 1);
+            if (!av[i + 1]) { _exit(127); }
+            if (args[i].len > 0) memcpy(av[i + 1], args[i].data, args[i].len);
+            av[i + 1][args[i].len] = '\0';
+        }
+        av[nargs + 1] = NULL;
+        execvp((char *)av[0], av);
+        _exit(127); /* execvp 只在失败时返回 */
+    }
+    /* 父进程 */
+    if (cap) { close(fds[1]); }
+    lx_proc_handle *h = (lx_proc_handle *)malloc(sizeof(lx_proc_handle));
+    if (!h) {
+        if (cap) close(fds[0]);
+        *msg = (lx_str){ "spawn_process: 句柄分配失败", 24 };
+        return 3;
+    }
+    h->pid = pid;
+    h->cap = cap ? fds[0] : -1;
+    h->buf = NULL;
+    h->len = 0;
+    h->waited = 0;
+    *out = h;
+    return 0;
+}
+
+/* 收管道剩余输出（读到 EOF：子进程退出或关闭写端）。 */
+static void lx_proc_drain(lx_proc_handle *h) {
+    if (!h || h->cap < 0 || h->waited) { return; }
+    int64_t cap = 65536, len = 0;
+    char *buf = (char *)malloc((size_t)cap);
+    if (!buf) { close(h->cap); h->cap = -1; return; }
+    for (;;) {
+        ssize_t n = read(h->cap, buf + len, (size_t)(cap - len));
+        if (n < 0) { if (errno == EINTR) { continue; } break; }
+        if (n == 0) { break; }
+        len += n;
+        if (len == cap) {
+            char *grown = (char *)malloc((size_t)cap * 2);
+            if (!grown) { break; }
+            memcpy(grown, buf, (size_t)len);
+            free(buf);  /* 缓冲是 malloc 的，直接 free 后换大缓冲 */
+            buf = grown; cap *= 2;
+        }
+    }
+    close(h->cap);
+    h->cap = -1;
+    free(h->buf);
+    h->buf = buf;
+    h->len = len;
+}
+
+/* 等待退出码。capture 时先收管道（否则 64K 写满后子进程会阻塞在 write 上）。 */
+static int32_t lx_proc_wait(lx_proc_handle *h, int32_t *code, lx_str *msg) {
+    if (!h) { *msg = (lx_str){ "proc_wait: 句柄为空", 14 }; return 3; }
+    if (h->waited) { *msg = (lx_str){ "proc_wait: 进程已等待过", 17 }; return 4; }
+    lx_proc_drain(h);
+    int st = 0;
+    if (waitpid(h->pid, &st, 0) < 0) {
+        *msg = (lx_str){ "proc_wait: waitpid 失败", 19 };
+        return 3;
+    }
+    h->waited = 1;
+    if (WIFEXITED(st)) { *code = WEXITSTATUS(st); return 0; }
+    if (WIFSIGNALED(st)) { *code = 128 + WTERMSIG(st); return 0; }
+    *code = -1;
+    return 0;
+}
+
+/* stdout 捕获：(缓冲, 长度)。缓冲 malloc，调用方包成 Vec<u8> 后由容器
+   drop glue 释放——Vec<u8> 元素无托管指针，数据区不进 GC 堆。 */
+static int32_t lx_proc_output(lx_proc_handle *h, char **buf, int64_t *len, lx_str *msg) {
+    if (!h) { *msg = (lx_str){ "proc_output: 句柄为空", 15 }; return 3; }
+    if (h->waited) { *msg = (lx_str){ "proc_output: 进程已等待过", 19 }; return 4; }
+    lx_proc_drain(h);
+    int st = 0;
+    if (waitpid(h->pid, &st, 0) < 0) {
+        *msg = (lx_str){ "proc_output: waitpid 失败", 20 };
+        return 3;
+    }
+    h->waited = 1;
+    *buf = h->buf; *len = h->len;
+    h->buf = NULL; h->len = 0;
+    return 0;
+}
+
+static int32_t lx_proc_kill(lx_proc_handle *h, lx_str *msg) {
+    if (!h) { *msg = (lx_str){ "proc_kill: 句柄为空", 14 }; return 3; }
+    if (h->waited) { *msg = (lx_str){ "proc_kill: 进程已退出", 14 }; return 4; }
+    if (kill(h->pid, SIGKILL) != 0) {
+        *msg = (lx_str){ "proc_kill: kill 失败", 16 };
+        return 3;
+    }
+    return 0;
+}
+
+/* drop glue：未 wait 就 kill+回收（不留僵尸），已 wait 只释放缓冲。 */
+static void lx_proc_close(lx_proc_handle *h) {
+    if (!h) { return; }
+    if (!h->waited) {
+        kill(h->pid, SIGKILL);
+        int st = 0;
+        waitpid(h->pid, &st, 0); /* 回收；失败也别留句柄 */
+    }
+    if (h->cap >= 0) { close(h->cap); }
+    free(h->buf);
+    free(h);
+}
+"#,
+            );
+        }
         /* §9.4 归并 / §10.4 边界汇聚：不分配、O(1)、Panic 只搬引用 */
         self.out.push_str(
             r#"
@@ -9927,11 +10219,19 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         s.push_str("    lx_cleanup_report _lx_rep = {0};\n");
         let self_recv = match sig.self_kind {
             SelfKind::Value => Some(self_cty.clone()),
+            SelfKind::Ref => Some(CTy::Ref(Box::new(self_cty.clone()), false)),
+            SelfKind::RefMut => Some(CTy::Ref(Box::new(self_cty.clone()), true)),
             SelfKind::Static => None,
-            _ => Some(CTy::Ref(Box::new(self_cty.clone()), true)),
         };
         if let Some(t) = self_recv {
-            self.env.insert("self".into(), t);
+            self.env.insert("self".into(), t.clone());
+            if self.captured_now.contains("self") {
+                self.cell_id += 1;
+                let cell = format!("_cell_self_{}", self.cell_id);
+                self.var_expr.insert("self".into(), format!("(*{cell})"));
+                self.var_cell.insert("self".into(), cell.clone());
+                self.alloc_cell(&mut s, &t, "self", &cell, "v_self");
+            }
         }
         // ③ §9 阶段 5 收口：方法形参声明段推迟到函数级帧装配时发射（口径同
         // `gen_fn_named`：单帧启用走值槽，否则带 `volatile` 的栈槽）
@@ -12405,6 +12705,8 @@ static void __N___clear(__N__ *m) {
             // §17.3：任务句柄离开作用域要等待任务完成并归还组引用
             //（句柄本体是 malloc 的纯 C 结构，不需要 GC 根）
             CTy::TaskHandle(_) => true,
+            // 子进程句柄：离开作用域 kill+回收（不留僵尸），已 wait 只释放
+            CTy::ProcHandle => true,
             CTy::Map(k, v) => self.cty_needs_release(k, seen) || self.cty_needs_release(v, seen),
             CTy::Tuple(items) => items.iter().any(|i| self.cty_needs_release(i, seen)),
             _ => false,
@@ -12465,6 +12767,11 @@ static void __N___clear(__N__ *m) {
             CTy::ThreadHandle(_) => {
                 let text = format!("lx_thread_ensure_join({});", self.unwind_read(base));
                 self.push_drop(out, ty, path, "release", text);
+            }
+            // 子进程句柄：未 wait 就 kill+回收（不留僵尸），已 wait 只释放
+            CTy::ProcHandle => {
+                let text = format!("lx_proc_close({});", self.unwind_read(base));
+                self.push_drop(out, ty, path, "close", text);
             }
             // §17.3：任务句柄离开作用域 = 等待任务完成 + 归还组引用
             //（块退出 drain 已兜底，这里是句柄先于块结束离开作用域的情形）
@@ -13520,7 +13827,7 @@ static void __N___clear(__N__ *m) {
             "Display" => vec!["to_string".to_string()],
             "Hash" => vec!["hash".to_string()],
             "Eq" => vec!["eq".to_string()],
-            "Ord" => Vec::new(),
+            "Ord" => vec!["cmp".to_string()],
             _ => self
                 .trait_method_sigs
                 .get(&tr)
@@ -16053,6 +16360,24 @@ static void __N___clear(__N__ *m) {
                             self.instantiate_enum("Result", &[t, CTy::Str])
                                 .map(CTy::Named)
                         }
+                        // 子进程：spawn_process → Result<ProcHandle, str>；句柄方法由
+                        // call_field 的 ProcHandle 分支产出，不走这里
+                        "spawn_process" => self
+                            .instantiate_enum("Result", &[CTy::ProcHandle, CTy::Str])
+                            .map(CTy::Named),
+                        // argv 构造：vec_of("a", "b", …) → Vec<str>
+                        "vec_of" => Some(CTy::Vec(Box::new(CTy::Str))),
+                        // 子进程：句柄消费与便利入口
+                        "spawn_process_or_panic" => Some(CTy::ProcHandle),
+                        "proc_wait" => self
+                            .instantiate_enum("Result", &[CTy::I32, CTy::Str])
+                            .map(CTy::Named),
+                        "proc_output" => self
+                            .instantiate_enum("Result", &[CTy::Vec(Box::new(CTy::U8)), CTy::Str])
+                            .map(CTy::Named),
+                        "proc_kill" => self
+                            .instantiate_enum("Result", &[CTy::Unit, CTy::Str])
+                            .map(CTy::Named),
                         "read_line" => self.instantiate_enum("Option", &[CTy::Str]).map(CTy::Named),
                         "read_file_or_panic" => Some(CTy::Str),
                         "check_cancelled" => Some(CTy::Bool),
@@ -16208,6 +16533,13 @@ static void __N___clear(__N__ *m) {
                 }
             }
             ExprKind::Path(_) => {}
+            ExprKind::SelfExpr => {
+                if !bound.iter().any(|b| b == "self")
+                    && (!self.capture_scan || self.capture_depth > 0)
+                {
+                    out.push("self".to_string());
+                }
+            }
             ExprKind::Closure { params, body, .. } => {
                 let saved = bound.clone();
                 if self.capture_scan {
@@ -16524,6 +16856,8 @@ static void __N___clear(__N__ *m) {
 
     fn captured_in_block(&mut self, params: &[Param], body: &Block) -> HashSet<String> {
         let mut locals: Vec<String> = params.iter().filter_map(|p| p.name.clone()).collect();
+        // 方法接收者也可被闭包捕获；free_vars 只在闭包体内收集 `self`。
+        locals.push("self".to_string());
         self.collect_let_names_block(body, &mut locals);
         let saved = self.capture_scan;
         let saved_depth = self.capture_depth;
@@ -18507,7 +18841,20 @@ static void __N___clear(__N__ *m) {
             ExprKind::Bool(b) => (b.to_string(), Some(CTy::Bool)),
             ExprKind::Path(p) if p.len() == 1 || p.len() == 2 => self.gen_path_expr(e, expected),
             ExprKind::Block(b) => self.gen_block_value(b, expected.cloned(), e.span),
-            ExprKind::SelfExpr => ("v_self".to_string(), self.env.get("self").cloned()),
+            ExprKind::SelfExpr => {
+                if let Some((x, t)) = self.cap_map.get("self") {
+                    (x.clone(), Some(t.clone()))
+                } else if let Some(t) = self.env.get("self").cloned() {
+                    let x = self
+                        .var_expr
+                        .get("self")
+                        .cloned()
+                        .unwrap_or_else(|| "v_self".to_string());
+                    (x, Some(t))
+                } else {
+                    ("v_self".to_string(), None)
+                }
+            }
             ExprKind::Group(inner) => self.expr(inner),
             ExprKind::Unary { .. } => self.gen_unary_expr(e, expected),
             ExprKind::Binary { .. } => self.gen_binary_expr(e),
@@ -18798,6 +19145,74 @@ static void __N___clear(__N__ *m) {
         };
         let (l, lt) = self.expr_expect(lhs, want.clone());
         let (r, rt) = self.expr_expect(rhs, want);
+        // trait object 的比较运算：`==`/`!=` 走 `Eq::eq`，`<`/`<=`/`>`/`>=` 走 `Ord::cmp`。
+        if let (Some(CTy::DynRef(ltr, lbind, _)), Some(CTy::DynRef(rtr, rbind, _))) = (&lt, &rt) {
+            let lkey = self.dyn_register(ltr, lbind);
+            let rkey = self.dyn_register(rtr, rbind);
+            if lkey == rkey && matches!(op, BinOp::Eq | BinOp::Ne) && self.dyn_trait_is(ltr, "Eq") {
+                let eq_key = self.dyn_register("Eq", &[]);
+                let (lu, ru) = if lkey == eq_key {
+                    (l.clone(), r.clone())
+                } else {
+                    self.dyn_upcasts.insert((lkey.clone(), eq_key.clone()));
+                    self.dyn_upcasts.insert((rkey.clone(), eq_key.clone()));
+                    (
+                        format!("lx_dyn_upcast_{}_{}({l})", lkey, eq_key),
+                        format!("lx_dyn_upcast_{}_{}({r})", rkey, eq_key),
+                    )
+                };
+                let call = format!("lx_dyn_call_{eq_key}_eq({lu}, {ru})");
+                let expr = if matches!(op, BinOp::Ne) {
+                    format!("(!{call})")
+                } else {
+                    call
+                };
+                return (expr, Some(CTy::Bool));
+            }
+            if lkey == rkey
+                && matches!(
+                    op,
+                    BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne
+                )
+                && self.dyn_trait_is(ltr, "Ord")
+            {
+                let ord_key = self.dyn_register("Ord", &[]);
+                let (lu, ru) = if lkey == ord_key {
+                    (l.clone(), r.clone())
+                } else {
+                    self.dyn_upcasts.insert((lkey.clone(), ord_key.clone()));
+                    self.dyn_upcasts.insert((rkey.clone(), ord_key.clone()));
+                    (
+                        format!("lx_dyn_upcast_{}_{}({l})", lkey, ord_key),
+                        format!("lx_dyn_upcast_{}_{}({r})", rkey, ord_key),
+                    )
+                };
+                let call = format!("lx_dyn_call_{ord_key}_cmp({lu}, {ru})");
+                let ord_name = self
+                    .qualified_type_name("Ordering")
+                    .unwrap_or_else(|| "Ordering".to_string());
+                let ord_c = CTy::Named(ord_name.clone()).c();
+                let tags = self.enums.get(&ord_name).map(|def| {
+                    let tag = |v: &str| def.variants.iter().position(|x| x.name == v);
+                    (tag("Less"), tag("Equal"), tag("Greater"))
+                });
+                if let Some((Some(less), Some(equal), Some(greater))) = tags {
+                    let pred = match op {
+                        BinOp::Lt => format!("_o.tag == {less}"),
+                        BinOp::Le => format!("_o.tag != {greater}"),
+                        BinOp::Gt => format!("_o.tag == {greater}"),
+                        BinOp::Ge => format!("_o.tag != {less}"),
+                        BinOp::Eq => format!("_o.tag == {equal}"),
+                        BinOp::Ne => format!("_o.tag != {equal}"),
+                        _ => "false".to_string(),
+                    };
+                    return (
+                        format!("__extension__ ({{ {ord_c} _o = {call}; ({pred}); }})"),
+                        Some(CTy::Bool),
+                    );
+                }
+            }
+        }
         // `impl Ord for P {}`：`a < b` 落成三次态比较。C 不能直接比结构体，
         // 而操作数可能是临时值（调用返回值、下标访问），先落到临时变量再取地址。
         if let (Some(CTy::Named(n)), Some(rt)) = (&lt, &rt) {
@@ -20481,6 +20896,144 @@ static void __N___clear(__N__ *m) {
                 let t = t.unwrap_or(CTy::I32);
                 (self.to_string_expr(a, x, t), Some(CTy::Str))
             }
+            // 子进程便利入口：失败直接 panic（与 read_file_or_panic 同口径）
+            "spawn_process_or_panic" => {
+                if args.len() != 3 {
+                    self.err(
+                        "LX0210",
+                        "`spawn_process_or_panic` 需要 3 个实参（cmd、args、capture）",
+                        span,
+                    );
+                    for a in args {
+                        let _ = self.expr(a);
+                    }
+                    return ("0".to_string(), Some(CTy::Unit));
+                }
+                let (a, _) = self.expr(&args[0]);
+                let vname = self.ensure_vec(&CTy::Str);
+                let (av, _) = self.expr(&args[1]);
+                let (c, ct) = self.expr(&args[2]);
+                let c = self.coerce(&ct, &CTy::Bool, c);
+                (
+                    format!(
+                        "__extension__ ({{ lx_str _sp_p = {a}; {vname} _sp_v = {av}; lx_str _sp_m = (lx_str){{ NULL, 0 }}; lx_proc_handle *_sp_h = NULL; \
+                         int32_t _sp_c = lx_proc_spawn(_sp_p, (lx_str *)_sp_v.data, _sp_v.len, ({c}) ? 1 : 0, &_sp_h, &_sp_m); \
+                         if (_sp_c != 0) {{ lx_panic_raise(_sp_m); }} _sp_h; }})"
+                    ),
+                    Some(CTy::ProcHandle),
+                )
+            }
+            // 句柄消费：proc_wait / proc_output / proc_kill（按值收句柄）
+            "proc_wait" => {
+                let (h, _) = match args.first() {
+                    Some(a) => self.expr(a),
+                    None => ("NULL".to_string(), None),
+                };
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::I32, CTy::Str]) else {
+                    self.err("LX0250", "内建 `Result<i32, str>` 实例化失败", span);
+                    return ("0".to_string(), Some(CTy::Unit));
+                };
+                (
+                    format!(
+                        "__extension__ ({{ lx_proc_handle *_p = {h}; int32_t _pr = 0; lx_str _pm = (lx_str){{ NULL, 0 }}; \
+                         int32_t _pc = lx_proc_wait(_p, &_pr, &_pm); {rname} _pr_r; \
+                         if (_pc == 0) {{ _pr_r.tag = 0; _pr_r.u.Ok.f0 = _pr; }} \
+                         else {{ _pr_r.tag = 1; _pr_r.u.Err.f0 = _pm; }} _pr_r; }})"
+                    ),
+                    Some(CTy::Named(rname)),
+                )
+            }
+            "proc_output" => {
+                let vname = self.ensure_vec(&CTy::U8);
+                let (h, _) = match args.first() {
+                    Some(a) => self.expr(a),
+                    None => ("NULL".to_string(), None),
+                };
+                let Some(rname) =
+                    self.instantiate_enum("Result", &[CTy::Vec(Box::new(CTy::U8)), CTy::Str])
+                else {
+                    self.err("LX0250", "内建 `Result<Vec<u8>, str>` 实例化失败", span);
+                    return ("0".to_string(), Some(CTy::Unit));
+                };
+                (
+                    format!(
+                        "__extension__ ({{ lx_proc_handle *_p = {h}; char *_po = NULL; int64_t _pol = 0; lx_str _pm = (lx_str){{ NULL, 0 }}; \
+                         int32_t _pc = lx_proc_output(_p, &_po, &_pol, &_pm); {rname} _po_r; \
+                         if (_pc == 0) {{ _po_r.tag = 0; _po_r.u.Ok.f0 = (({vname}){{ (void *)_po, _pol, _pol }}); }} \
+                         else {{ _po_r.tag = 1; _po_r.u.Err.f0 = _pm; }} _po_r; }})"
+                    ),
+                    Some(CTy::Named(rname)),
+                )
+            }
+            "proc_kill" => {
+                let (h, _) = match args.first() {
+                    Some(a) => self.expr(a),
+                    None => ("NULL".to_string(), None),
+                };
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::Unit, CTy::Str]) else {
+                    self.err("LX0250", "内建 `Result<(), str>` 实例化失败", span);
+                    return ("0".to_string(), Some(CTy::Unit));
+                };
+                (
+                    format!(
+                        "__extension__ ({{ lx_proc_handle *_p = {h}; lx_str _pm = (lx_str){{ NULL, 0 }}; \
+                         int32_t _pc = lx_proc_kill(_p, &_pm); {rname} _pk_r; \
+                         if (_pc == 0) {{ _pk_r.tag = 0; }} else {{ _pk_r.tag = 1; _pk_r.u.Err.f0 = _pm; }} _pk_r; }})"
+                    ),
+                    Some(CTy::Named(rname)),
+                )
+            }
+            // argv 构造：vec_of("a", "b", …) → Vec<str>（任意个 str 实参）
+            "vec_of" => {
+                let vname = self.ensure_vec(&CTy::Str);
+                let mut parts: Vec<String> = Vec::new();
+                for a in args {
+                    let (x, _) = self.expr(a);
+                    parts.push(x);
+                }
+                let arr = parts.join(", ");
+                let n = parts.len();
+                (
+                    format!(
+                        "(({vname}){{ (lx_str []){{ {arr} }}, {n}, {n}}})",
+                        vname = vname
+                    ),
+                    Some(CTy::Vec(Box::new(CTy::Str))),
+                )
+            }
+            // 子进程管理：spawn_process(cmd, args, capture) → Result<ProcHandle, str>
+            "spawn_process" => {
+                if args.len() != 3 {
+                    self.err(
+                        "LX0210",
+                        "`spawn_process` 需要 3 个实参（cmd、args、capture）",
+                        span,
+                    );
+                    for a in args {
+                        let _ = self.expr(a);
+                    }
+                    return ("0".to_string(), Some(CTy::Unit));
+                }
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::ProcHandle, CTy::Str])
+                else {
+                    self.err("LX0250", "内建 `Result<ProcHandle, str>` 实例化失败", span);
+                    return ("0".to_string(), Some(CTy::Unit));
+                };
+                let (a, _) = self.expr(&args[0]);
+                let vname = self.ensure_vec(&CTy::Str);
+                let (av, _) = self.expr(&args[1]);
+                let (c, ct) = self.expr(&args[2]);
+                let c = self.coerce(&ct, &CTy::Bool, c);
+                (
+                    format!(
+                        "__extension__ ({{ lx_str _sp_p = {a}; {vname} _sp_v = {av}; lx_str _sp_m = (lx_str){{ NULL, 0 }}; lx_proc_handle *_sp_h = NULL; \
+                         int32_t _sp_c = lx_proc_spawn(_sp_p, (lx_str *)_sp_v.data, _sp_v.len, ({c}) ? 1 : 0, &_sp_h, &_sp_m); {rname} _sp_r; \
+                         if (_sp_c == 0) {{ _sp_r.tag = 0; _sp_r.u.Ok.f0 = _sp_h; }} \
+                         else {{ _sp_r.tag = 1; _sp_r.u.Err.f0 = _sp_m; }} _sp_r; }})"
+                    ),
+                    Some(CTy::Named(rname)),
+                )
+            }
             // §17.x：一次性文件读写。打开→读/写→关闭都在这一次调用里完成，
             // 失败以 `Result::Err(<消息>)` 回给调用方（消息可直接打印）
             "read_file" => {
@@ -21287,6 +21840,20 @@ static void __N___clear(__N__ *m) {
                         let a = self.coerce(&at, &want, a);
                         return Some((format!("lx_dyn_call_{key}_eq({b}, {a})"), Some(CTy::Bool)));
                     }
+                    ("Ord", "cmp") => {
+                        if args.len() != 1 {
+                            self.err("LX0251", "`cmp` 需要 1 个 `&dyn Ord` 参数", span);
+                            return Some((b, Some(CTy::I32)));
+                        }
+                        let want = CTy::DynRef("Ord".to_string(), Vec::new(), false);
+                        let (a, at) = self.expr_expect(&args[0], Some(want.clone()));
+                        let a = self.coerce(&at, &want, a);
+                        let ord_ty = self
+                            .qualified_type_name("Ordering")
+                            .map(CTy::Named)
+                            .unwrap_or(CTy::I32);
+                        return Some((format!("lx_dyn_call_{key}_cmp({b}, {a})"), Some(ord_ty)));
+                    }
                     _ => {
                         self.err("LX0251", format!("`&dyn {tr}` 上找不到方法 `{name}`"), span);
                         return Some(("0".into(), Some(CTy::I32)));
@@ -21320,6 +21887,7 @@ static void __N___clear(__N__ *m) {
                     "to_string" if self.dyn_trait_is(&tr, "Display") => Some("Display"),
                     "hash" if self.dyn_trait_is(&tr, "Hash") => Some("Hash"),
                     "eq" if self.dyn_trait_is(&tr, "Eq") => Some("Eq"),
+                    "cmp" if self.dyn_trait_is(&tr, "Ord") => Some("Ord"),
                     _ => None,
                 };
                 if let Some(owner) = owner {
@@ -21360,6 +21928,23 @@ static void __N___clear(__N__ *m) {
                             return Some((
                                 format!("lx_dyn_call_{dkey}_eq({recv_expr}, {a})"),
                                 Some(CTy::Bool),
+                            ));
+                        }
+                        "Ord" => {
+                            if args.len() != 1 {
+                                self.err("LX0251", "`cmp` 需要 1 个 `&dyn Ord` 参数", span);
+                                return Some((recv_expr, Some(CTy::I32)));
+                            }
+                            let want = CTy::DynRef("Ord".to_string(), Vec::new(), false);
+                            let (a, at) = self.expr_expect(&args[0], Some(want.clone()));
+                            let a = self.coerce(&at, &want, a);
+                            let ord_ty = self
+                                .qualified_type_name("Ordering")
+                                .map(CTy::Named)
+                                .unwrap_or(CTy::I32);
+                            return Some((
+                                format!("lx_dyn_call_{dkey}_cmp({recv_expr}, {a})"),
+                                Some(ord_ty),
                             ));
                         }
                         _ => {}

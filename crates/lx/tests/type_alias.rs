@@ -114,9 +114,11 @@ fn alias_body_resolves_types_in_defining_module() {
 
 #[test]
 fn non_fn_alias_target_is_rejected_with_lx0298() {
-    let stderr = check_diag("nonfn", "type N = i32\nfn main() {}\n");
+    // `type N = i32`（非泛型别名到标量路径）已随泛型类型别名放宽为合法；
+    // 引用/切片等不成别名目标的形态仍拒（LX0298）。
+    let stderr = check_diag("nonfn", "type N = &i32\nfn main() {}\n");
     assert!(
-        stderr.contains("LX0298") && stderr.contains("只支持函数类型"),
+        stderr.contains("LX0298") && stderr.contains("函数类型"),
         "stderr：{stderr}"
     );
 }

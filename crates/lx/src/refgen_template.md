@@ -66,6 +66,7 @@ fn log(msg: str) { println(msg) }
 async fn work() { ... }          // 异步函数
 blocking fn io() { ... }         // 阻塞函数（async 里须走 spawn_blocking）
 type EventCb = fn(i32): bool     // 函数类型别名（类型位置直接展开成 fn(...)）
+type Text[T] = Widget[T]   // 泛型名义类型别名（实参替换进目标，Text<str> = Widget<str>）
 
 struct Point { x: f64, y: f64 }
 copy struct Pair { a: i32, b: i32 }
@@ -152,7 +153,7 @@ Set<T>          集合
 & T / &mut T    只读 / 可变借用
 fn(T): R        函数/闭包类型
 fn mut(...): R  会修改捕获环境的闭包类型
-type Cb = fn(T): R   函数类型别名（只支持函数类型；不挂方法/不能 impl）
+type Cb = fn(T): R   函数类型别名；泛型名义别名 `type Name[T] = Target[T]`（不挂方法/不能 impl/不能直接构造）
 Type<T>         泛型实例
 Option<T> / Result<T, E>
 T?              Option<T> 的后缀糖（str? = Option<str>；&T? = &Option<T>）

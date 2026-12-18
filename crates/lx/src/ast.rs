@@ -271,7 +271,10 @@ pub struct TypeAliasDecl {
     pub span: Span,
     pub is_pub: bool,
     pub name: String,
-    /// 目前解析期就限定为 `Type::Fn`（函数类型）
+    /// 泛型参数（`type Text[T] = Widget[T]`）；空 = 非泛型别名
+    pub generics: Vec<GenericParam>,
+    /// 函数类型别名（`type Cb = fn(i32): void`，无泛型）或名义类型别名
+    ///（`type Text[T] = Widget[T]`，带泛型、RHS 是类型路径）
     pub ty: Type,
 }
 
@@ -1067,12 +1070,18 @@ fn dump_item(d: &mut Dumper, depth: usize, item: &Item) {
             dump_expr(d, depth + 1, &c.value);
         }
         Item::TypeAlias(t) => {
+            let gens: Vec<String> = t.generics.iter().map(|g| g.name.clone()).collect();
             d.line(
                 depth,
                 format!(
-                    "TypeAlias {}{} = {}",
+                    "TypeAlias {}{} = {}{}",
                     if t.is_pub { "pub " } else { "" },
                     t.name,
+                    if gens.is_empty() {
+                        String::new()
+                    } else {
+                        format!("<{}>", gens.join(","))
+                    },
                     t.ty.render()
                 ),
             );

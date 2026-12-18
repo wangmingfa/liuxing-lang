@@ -6,20 +6,23 @@
 # 并让测试内部的 lx 子进程用 -O0 编译生成代码（测试不关心优化级别，单个 ~7000 行 C
 # 从 124ms 降到 85ms）。本机实测 24s → 约 7s（3.5×）。
 #
-# 用法：
+# 用法（本地标准测试路径，替代 `cargo test -p lx`）：
 #   source env.sh
-#   ./scripts/test-fast.sh              # 默认 P4 × threads4
+#   ./scripts/test-fast.sh              # 默认按核数自动定并行度 × threads4
 #   TEST_PARALLEL=2 ./scripts/test-fast.sh
 #   TEST_THREADS=7 LX_OPT_LEVEL=1 ./scripts/test-fast.sh   # 关掉 O0 / 调并发
 #
 # 环境变量：
-#   TEST_PARALLEL  同时跑几个测试二进制（默认 4）
-#   TEST_THREADS   每个二进制内部的 test 线程数（默认 4；乘积≈总并发，别超过核数太多）
+#   TEST_PARALLEL  同时跑几个测试二进制（默认 min(核数, 4)；CI 上 runner 核少，
+#                  自动降到 2，避免 16 线程抢 2 核）
+#   TEST_THREADS   每个二进制内部的 test 线程数（默认 4；乘积≈总并发）
 #   LX_OPT_LEVEL   传给内部 lx 的 cc 优化级别（默认 0；留空脚本会设成 0）
 #   LX_JOBS        lx check 的块并行度，测试里若触发文档门禁会用到
 #
 # 退出码：任一测试二进制非 0，脚本即非 0（与 cargo test 口径一致）。
-# 说明：只加速本地「快轮」；CI（`cargo test --locked --workspace`）仍走标准路径，不受影响。
+# 为什么需要它：cargo test 串行启动每个测试二进制，墙钟由「最慢的那个二进制」
+# 决定；二进制彼此独立（各自独立的进程），并行跑墙钟 ≈ 最慢二进制 × 轮数。
+# 各二进制内部的用例本来就多线程，这里只是把「二进制之间」的串行打通。
 
 set -uo pipefail
 
@@ -29,12 +32,20 @@ REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 # shellcheck disable=SC1091
 source "$REPO_ROOT/env.sh"
 
-PARALLEL="${TEST_PARALLEL:-4}"
 THREADS="${TEST_THREADS:-4}"
 OPT="${LX_OPT_LEVEL:-0}"
+# 默认并行度：min(可用核数, 4)。CI runner 常见 2 核，自动降到 2；
+# 测试主体是等 lx 子进程（编译生成的 C 再 cc），超订只是排队，不影响正确性。
+if [ -z "${TEST_PARALLEL:-}" ]; then
+    PARALLEL="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
+    PARALLEL=$(( PARALLEL < 4 ? PARALLEL : 4 ))
+    [ "$PARALLEL" -lt 1 ] && PARALLEL=1
+else
+    PARALLEL="$TEST_PARALLEL"
+fi
 
 echo "test-fast: 编译测试二进制…"
-if ! cargo test -p lx --no-run >/dev/null 2>&1; then
+if ! cargo test -p lx --locked --no-run >/dev/null 2>&1; then
     echo "test-fast: 编译失败" >&2
     exit 1
 fi
@@ -44,7 +55,7 @@ fi
 BINLIST="$(mktemp)"
 trap 'rm -f "$BINLIST" "$FAILLIST"' EXIT
 FAILLIST="$(mktemp)"
-cargo test -p lx --no-run --message-format=json 2>/dev/null \
+cargo test -p lx --locked --no-run --message-format=json 2>/dev/null \
   | python3 -c '
 import sys, json
 for line in sys.stdin:

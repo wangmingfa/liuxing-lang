@@ -1,0 +1,3 @@
+fn main() {
+    let h = spawn_process_or_panic("sleep", vec_of("30"), false)
+}

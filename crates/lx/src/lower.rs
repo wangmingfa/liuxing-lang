@@ -684,14 +684,15 @@ fn lower_expr(e: &mut Expr, table: &mut HashMap<usize, Lowered>, let_types: &Has
             labels,
         } => {
             lower_expr(callee, table, let_types);
-            for a in args.iter_mut() {
-                lower_expr(a, table, let_types);
-            }
+            // 先查本调用点是否有归一结果，再遍历实参：`Lowered::Args` 会用 sema
+            // 产出的新实参表替换 `args`（其中是原实参/注入默认值的克隆，span 不变）。
+            // 若先遍历旧 args 再遍历新 args，嵌套调用点的表项会在第一次被摘掉，
+            // 第二次克隆体就永远配不上——嵌套的命名调用会漏归一。
             match table.remove(&key) {
                 Some(Lowered::Args(new_args)) => {
                     *args = new_args;
                     *labels = vec![None; args.len()];
-                    // 补进来的默认值里也可能有需要归一的调用，接着往下改
+                    // 实参与补进来的默认值里也可能有需要归一的调用，只遍历这一次
                     for a in args.iter_mut() {
                         lower_expr(a, table, let_types);
                     }
@@ -701,7 +702,11 @@ fn lower_expr(e: &mut Expr, table: &mut HashMap<usize, Lowered>, let_types: &Has
                     // 实参表归一好，这里不再向下遍历（遍历会撞上同一个 key）。
                     *e = *block;
                 }
-                None => {}
+                None => {
+                    for a in args.iter_mut() {
+                        lower_expr(a, table, let_types);
+                    }
+                }
             }
         }
     }

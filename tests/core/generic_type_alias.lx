@@ -1,0 +1,43 @@
+// 泛型类型别名 `type Name<T> = Target<T>`：纯书写别名（只用于类型位置）。
+// 别名名不进方法表、不作 impl 目标、不能直接构造结构体字面量（写目标类型）。
+struct Widget<T> {
+    data: Vec<T>,
+}
+
+type Text<T> = Widget<T>
+
+// 非泛型别名到全实例化类型
+type Numbers = Vec<i32>
+
+// 别名嵌套别名：Inner 的目标是 Widget，Outer 的目标是 Inner
+type Inner<T> = Widget<T>
+type Outer<T> = Inner<T>
+
+fn make_i32s(): Vec<i32> {
+    let mut v: Vec<i32> = Vec::new()
+    v.push(1)
+    v.push(2)
+    v
+}
+
+fn make_strs(): Vec<str> {
+    let mut v: Vec<str> = Vec::new()
+    v.push("a")
+    v.push("b")
+    v
+}
+
+fn main() {
+    // 别名标注 + 目标类型字面量构造
+    let w: Text<i32> = Widget { data: make_i32s() }
+    println(w.data.len())
+    // 别名实参替换：Text<str> 的目标是 Widget<str>
+    let s: Text<str> = Widget { data: make_strs() }
+    println(s.data.len())
+    // 非泛型别名
+    let n: Numbers = make_i32s()
+    println(n.len())
+    // 嵌套别名
+    let o: Outer<str> = Widget { data: make_strs() }
+    println(o.data.len())
+}

@@ -185,4 +185,26 @@ fn main() {
     println(b.v)
     let def: &dyn Defaulted = &b
     println(default_value(def))
+    let mo2: &dyn Ord = &m2
+    println(mo.cmp(mo2).is_eq())
+    println(mo < mo2)
+    println(mo <= mo2)
+    println(mo > mo2)
+    println(mo2 >= mo)
+    let mo3: &dyn Ord = &m3
+    println(mo < mo3)
+    println(me1 == me2)
+    println(me1 == me3)
+    println(me1 != me3)
+    let n1: i64 = 4
+    let n2: i64 = 4
+    let no1: &dyn Ord = &n1
+    let no2: &dyn Ord = &n2
+    println(no1.cmp(no2).is_eq())
+    println(no1 <= no2)
+    let st1: str = "a"
+    let st2: str = "b"
+    let so1: &dyn Ord = &st1
+    let so2: &dyn Ord = &st2
+    println(so1 < so2)
 }

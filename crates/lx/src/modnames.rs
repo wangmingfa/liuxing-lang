@@ -39,8 +39,8 @@ pub struct Renamer {
     enums: HashSet<String>,
     /// 函数类型别名的全路径键（只用于类型位置的书写替换）
     aliases: HashSet<String>,
-    /// 别名键 -> (原始目标类型, 定义所在模块)
-    alias_defs: HashMap<String, (Type, Vec<String>)>,
+    /// 别名键 -> (原始目标类型, 泛型参数名, 定义所在模块)
+    alias_defs: HashMap<String, (Type, Vec<String>, Vec<String>)>,
     /// 别名键 -> 已展开并改写好的函数类型
     alias_bodies: HashMap<String, Type>,
     /// 正在展开的别名栈（防环；sema 已先报 LX0299，这里只防栈溢出）
@@ -161,8 +161,9 @@ impl Renamer {
         for it in items {
             match it {
                 Item::TypeAlias(t) => {
+                    let gens: Vec<String> = t.generics.iter().map(|g| g.name.clone()).collect();
                     self.alias_defs
-                        .insert(key(base, &t.name), (t.ty.clone(), base.clone()));
+                        .insert(key(base, &t.name), (t.ty.clone(), gens, base.clone()));
                 }
                 Item::Mod(m) => {
                     if let Some(inner) = &m.items {
@@ -176,12 +177,16 @@ impl Renamer {
         }
     }
 
-    /// 懒展开一个别名：递归处理体内别名引用并改写类型名，结果缓存。
+    /// 懒展开一个别名（非泛型）：递归处理体内别名引用并改写类型名，结果缓存。
     fn alias_body(&mut self, k: &str) -> Option<Type> {
         if let Some(t) = self.alias_bodies.get(k) {
             return Some(t.clone());
         }
-        let (raw, base) = self.alias_defs.get(k)?.clone();
+        let (raw, gens, base) = self.alias_defs.get(k)?.clone();
+        if !gens.is_empty() {
+            // 泛型别名按使用点实参展开（alias_body_generic），不预展开
+            return None;
+        }
         if !self.alias_active.insert(k.to_string()) {
             return None;
         }
@@ -190,6 +195,73 @@ impl Renamer {
         self.alias_active.remove(k);
         self.alias_bodies.insert(k.to_string(), t.clone());
         Some(t)
+    }
+
+    /// 泛型别名的使用点展开：args 与参数名一一对应时替换成目标类型。
+    /// 实参个数不符返回 None——sema 已报 LX0238，codegen 侧跳过展开。
+    fn alias_body_generic(&mut self, k: &str, args: &[Type], base: &[String]) -> Option<Type> {
+        let (raw, gens, def_base) = self.alias_defs.get(k)?.clone();
+        if args.len() != gens.len() {
+            return None;
+        }
+        // 先把实参自身改写掉（别名嵌套别名、模块名唯一化）
+        let mut bound = Vec::new();
+        for (g, a) in gens.iter().zip(args) {
+            let mut at = a.clone();
+            self.rewrite_ty(&mut at, base, &HashSet::new());
+            bound.push((g.clone(), at));
+        }
+        let mut t = raw;
+        self.subst_and_rewrite(&mut t, &bound, &def_base);
+        Some(t)
+    }
+
+    /// 替换参数引用（单段裸名）并继续改写：目标类型路径唯一化、嵌套别名
+    /// 展开都在这一步完成。
+    fn subst_and_rewrite(&mut self, t: &mut Type, bound: &[(String, Type)], base: &[String]) {
+        let gs: HashSet<String> = bound.iter().map(|(g, _)| g.clone()).collect();
+        self.rewrite_ty(t, base, &gs);
+        match t {
+            Type::Path { path, args } => {
+                if path.len() == 1 && args.is_empty() {
+                    if let Some((_, rep)) = bound.iter().find(|(g, _)| g == &path[0]) {
+                        let mut new = rep.clone();
+                        self.rewrite_ty(&mut new, base, &gs);
+                        *t = new;
+                        return;
+                    }
+                }
+                for a in args.iter_mut() {
+                    self.subst_and_rewrite(a, bound, base);
+                }
+            }
+            Type::Ref { inner, .. } => self.subst_and_rewrite(inner, bound, base),
+            Type::Array { elem, .. } => self.subst_and_rewrite(elem, bound, base),
+            Type::Slice(inner) => self.subst_and_rewrite(inner, bound, base),
+            Type::Tuple(ts) => {
+                for x in ts {
+                    self.subst_and_rewrite(x, bound, base);
+                }
+            }
+            Type::Fn {
+                is_mut: _,
+                params,
+                ret,
+            } => {
+                for p in params {
+                    self.subst_and_rewrite(p, bound, base);
+                }
+                if let Some(r) = ret {
+                    self.subst_and_rewrite(r, bound, base);
+                }
+            }
+            Type::Dyn(_, bs) => {
+                for (_, bt) in bs {
+                    self.subst_and_rewrite(bt, bound, base);
+                }
+            }
+            Type::Never => {}
+        }
     }
 
     fn resolve_const_strs(&mut self) {
@@ -487,15 +559,18 @@ impl Renamer {
         // 函数类型别名是纯书写别名：在类型位置直接替换成展开后的 `fn(...)`，
         // 后续 codegen 不必感知别名（与 sema 的展开保持同一口径）。
         if let Type::Path { path, args } = t {
-            if args.is_empty() {
-                let protected = path.len() == 1 && (gs.contains(&path[0]) || is_builtin(&path[0]));
-                if !protected {
-                    if let Some(k) = self.resolve(base, path) {
-                        if self.aliases.contains(&k) {
+            let protected = path.len() == 1 && (gs.contains(&path[0]) || is_builtin(&path[0]));
+            if !protected {
+                if let Some(k) = self.resolve(base, path) {
+                    if self.aliases.contains(&k) {
+                        if args.is_empty() {
                             if let Some(body) = self.alias_body(&k) {
                                 *t = body;
                                 return;
                             }
+                        } else if let Some(body) = self.alias_body_generic(&k, args, base) {
+                            *t = body;
+                            return;
                         }
                     }
                 }

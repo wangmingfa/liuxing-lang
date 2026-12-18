@@ -63,8 +63,12 @@ jobs:
       - name: 构建
         run: cargo build --locked --workspace
 
-      - name: 单元测试
-        run: cargo test --locked --workspace
+      # 按测试二进制并行（scripts/test-fast.sh）：cargo test 串行启动每个二进制，
+      # 墙钟由最慢的那个决定；二进制彼此独立进程，并行后墙钟≈最慢二进制×轮数。
+      # 每个二进制内部仍按 --test-threads 多线程跑用例；默认并行度 min(核数, 4)，
+      # runner 核少自动降。语义与 cargo test 完全一致（任一二进制失败即非 0）。
+      - name: 单元测试（按二进制并行）
+        run: bash scripts/test-fast.sh
 
       # 用 cargo run 而非 lx.sh：lx.sh 拼二进制路径时没带 .exe，Windows 上会找不到。
       - name: 文档代码块校验

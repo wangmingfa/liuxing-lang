@@ -172,3 +172,29 @@ fn labels_through_fn_value_are_rejected() {
         "LX0345",
     );
 }
+
+#[test]
+fn nested_named_calls_in_block_args_are_lowered() {
+    // 回归：调用点实参本身是块表达式、块内又有命名调用（且外层带默认值）时，
+    // lower 曾先遍历旧实参再遍历归一后的新实参，表项在第一次就被摘掉，
+    // 克隆体里的内层调用漏归一（codegen 少传默认实参）。
+    let src = "\
+enum Tone { Normal, Danger }
+struct W { n: i64 }
+fn button(label~: str = \"\", tone~: Tone = Tone::Normal): W { W { n: label.len() as i64 } }
+fn outer(a~: i64 = 0, kids~: Vec<W> = Vec::new()): W { W { n: a + kids.len() as i64 } }
+fn main() {
+    let p = outer(a = 4, kids = { let mut k: Vec<W> = Vec::new(); k.push(button(label = \"ok\")); k })
+    println(to_string(p.n))
+}
+";
+    let file = tmp_file("nested-block", src);
+    let out = lx().arg("run").arg(&file).output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert_eq!(stdout, "5\n");
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

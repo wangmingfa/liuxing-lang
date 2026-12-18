@@ -201,3 +201,14 @@ struct lx_vtable_Shape {
 - 子 vtable 的 `super_<ancestor_key>` 按子绑定过滤到祖先关联类型得到；`&mut dyn Trait<Item = i64>` 与 `&dyn Trait<Item = i64>` 共享同一 vtable 实例。
 - 新增 dyn key 的嵌套依赖边（`dyn_deps`）：trait 方法签名里的 `&dyn Other<...>` 先于本 trait vtable 结构体 typedef 输出。
 - 发射顺序：vtable 静态实例先做前置声明，解决 `Eq` shim 引用 `lx_vt_Eq_<Type>` 的自引用顺序；`collect` 把 trait 元数据收集挪到函数签名收集之前，使函数参数里的默认绑定在首次 `cty_of` 时即可解析。
+
+
+## 7. 第三批：内建 trait object 操作符与方法收口（v0.88）
+
+第三批只补齐内建 trait object 已经在语义上代表“可比较”的运行时能力，不改变对象内存布局与 vtable 结构：
+
+- `&dyn Eq`：`==` / `!=` 落成 `Eq::eq` 调用；跨具体类型返回 `false`（与显式 `e.eq(other)` 一致）。用户 trait 继承 `Eq` 时，操作符与 `eq` 先把接收者向上强转到 `Eq` vtable 再比较。
+- `&dyn Ord`：新增 vtable 方法 `cmp(&self, other: &dyn Ord): Ordering`（vtable typedef 增加 `cmp` 槽，shim 调具体类型的三态比较）；`<` / `<=` / `>` / `>=` 落成 `cmp` 后按 `Ordering` 枚举标签判断；`Ord` 不自动蕴含 `Eq`，`&dyn Ord` 的 `==`/`!=` 仍须先转成 `&dyn Eq`（或让用户 trait 同时继承 `Eq`）。用户 trait 继承 `Ord` 时同样先向上强转到 `Ord` vtable。
+- `Ord::cmp` 只比较同一具体类型（`other.vt` 必须与接收者槽位一致）；跨具体类型无法给出有意义的偏序，运行时 panic（消息含 `dyn Ord`），与 `Eq` 跨类型返回 `false` 的口径区分。
+- 具体类型比较表达式：整数/`bool`/`char`/`f64` 用内建三态比较，`str` 走 `lx_str_cmp`，结构体/枚举走 `impl Ord` 生成的 `lx_ord_<T>`（仅有 `cmp` 方法时回退调用该方法）。
+- trait 继承内建 `Eq`/`Ord` 的 `&dyn Child` 方法调用与操作符均通过现有 `lx_dyn_upcast_<child>_<Eq|Ord>` 向上强转，不引入新的 vtable 槽或诊断码。

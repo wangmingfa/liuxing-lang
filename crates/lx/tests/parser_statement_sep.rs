@@ -47,13 +47,15 @@ fn assert_lx0336(name: &str, src: &str) {
 fn trailing_tokens_are_rejected() {
     assert_lx0336("let-extra", "fn main() { let s = 1 2 3; println(s) }\n");
     assert_lx0336("expr-extra", "fn main() {\n    1 2 3\n}\n");
+    // 标识符紧跟反引号是 DSL 前缀（未注册报 LX0361，见 runtime_dsl.rs），
+    // 语句分隔校验改由非前缀记号触发：数字/字符串后跟模板字面量。
     assert_lx0336(
-        "var-template",
-        "fn main() {\n    let foo = 1\n    let q = foo`<a/>`;\n    println(q)\n}\n",
+        "literal-template",
+        "fn main() {\n    let q = 1 `a`;\n    println(q)\n}\n",
     );
     assert_lx0336(
         "double-template",
-        "fn main() {\n    let x = 1\n    let q = x`a``b`;\n    println(q)\n}\n",
+        "fn main() {\n    let x = \"a\" `b``c`;\n    println(x)\n}\n",
     );
 }
 

@@ -1,0 +1,100 @@
+// DSL 阶段 3 运行时逃生舱（docs/design/流星语言DSL设计-v1.md §7.0）：
+// 新 DSL 写成普通函数调用并传原文字符串（`sql_parse("...")`），不需要新机制。
+// 覆盖：模板字符串/普通字符串/d 模板传参、成功与失败路径；
+//       普通模板、d 模板、`xml`/`ui` 作普通标识符、`let foo = 1` 不回归。
+
+struct Query {
+    fields: Vec<str>,
+    table: str,
+    limit: i64
+}
+
+fn sql_parse(src: str): Result<Query, str> {
+    let text = src.trim()
+    let body = text.strip_prefix("select ")
+    if body.is_none() {
+        return Result::Err("sql error: expect `select`")
+    }
+    let rest = body.unwrap_or("")
+    let mut fields_text = ""
+    let mut tail = ""
+    match rest.split_once(" from ") {
+        Option::Some(p) => {
+            fields_text = p.0
+            tail = p.1
+        },
+        Option::None => {
+            return Result::Err("sql error: missing `from`")
+        }
+    }
+    let ws = tail.split_whitespace()
+    if ws.len() == 0 {
+        return Result::Err("sql error: missing table")
+    }
+    let table = ws[0]
+    let mut limit: i64 = 0
+    match tail.split_once(" limit ") {
+        Option::Some(p) => {
+            let parsed = p.1.trim().to_i64()
+            if parsed.is_none() {
+                return Result::Err("sql error: bad limit")
+            }
+            limit = parsed.unwrap_or(0)
+        },
+        Option::None => {}
+    }
+    let mut fields: Vec<str> = Vec::new()
+    for f in fields_text.split(",") {
+        let piece = f.trim()
+        if piece == "from" {
+            continue
+        }
+        fields.push(piece)
+    }
+    if fields.len() == 0 || fields[0] == "" {
+        return Result::Err("sql error: empty fields")
+    }
+    Result::Ok(Query { fields: fields, table: table, limit: limit })
+}
+
+fn show(res: Result<Query, str>) {
+    match res {
+        Result::Ok(q) => {
+            println("table=" + q.table)
+            println("fields=" + q.fields.join(","))
+            println("limit=" + to_string(q.limit))
+        },
+        Result::Err(e) => println(e)
+    }
+}
+
+fn main() {
+    // 1. 模板字符串传参
+    let min = 30
+    let sql = `select id, name from users where age > ${min} limit 5`
+    show(sql_parse(sql))
+
+    // 2. 普通字符串传参
+    show(sql_parse("select id from users"))
+
+    // 3. 语法错误在运行期返回 Result
+    show(sql_parse("delete from users"))
+    show(sql_parse("select id from users limit x"))
+    show(sql_parse("select from users"))
+
+    // 4. d 模板同样产出普通 str，可传给运行时解析器
+    let dedent_sql = d`
+      select id from logs limit 2
+    `
+    show(sql_parse(dedent_sql))
+
+    // 5. 普通模板不回归（含插值与转义）
+    let x = 7
+    println(`plain ${x} \${not}`)
+
+    // 6. 内置前缀名作普通标识符仍可用；任意未注册前缀作变量名也不受影响
+    let xml = 41
+    let ui = 1
+    let foo = 2
+    println(xml + ui + foo)
+}

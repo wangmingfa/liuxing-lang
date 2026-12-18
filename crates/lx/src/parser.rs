@@ -650,14 +650,21 @@ impl Parser<'_, '_> {
         let start = self.span();
         self.bump(); // 上下文关键字 `type`
         let name = self.ident("类型别名")?;
+        // 泛型参数：带了泛型就是名义类型别名（`type Text[T] = Widget[T]`），
+        // 纯书写别名——别名名不进方法表、不作 impl 目标、不支持限定构造
+        // （`Text::new` 不会静默命中 `Widget::new`，见 sema 的登记口径）。
+        let generics = self.generics()?;
         self.expect(Tok::Eq, "`=`")?;
         let ty = self.ty()?;
         self.eat(&Tok::Semi);
         let span = start.merge(self.prev_span());
-        if !matches!(ty, Type::Fn { .. }) {
+        // RHS 两种合法形态：函数类型（`type Cb = fn(i32): void`）或类型路径
+        //（`type Numbers = Vec<i32>` 全实例化、`type Text<T> = Widget<T>` 带参数）。
+        // 引用/切片/元组等不成 alias 目标（它们没有可唯一化的名字）。
+        if !matches!(ty, Type::Fn { .. } | Type::Path { .. }) {
             let d = Diag::new(
                 "LX0298",
-                "`type` 别名目前只支持函数类型（`fn(...)`）：结构体/枚举等带方法的类型别名暂不开放",
+                "`type` 别名的右侧必须是函数类型（`fn(...)`）或类型路径（`Vec<i32>` / `Widget<T>`）：引用、切片等不成别名目标",
                 span,
             );
             self.diags.push(d);
@@ -667,6 +674,7 @@ impl Parser<'_, '_> {
             span,
             is_pub,
             name,
+            generics,
             ty,
         })
     }
@@ -3740,12 +3748,35 @@ mod tests {
             "fn main() { let s = 1 2 3; println(s) }",
             "fn main() {\n    let s = 1 2 3\n    println(s)\n}",
             "fn main() {\n    1 2 3\n}",
-            "fn main() {\n    let foo = 1\n    let q = foo`<a/>`;\n    println(q)\n}",
-            "fn main() {\n    let x = 1\n    let q = x`a``b`;\n    println(q)\n}",
+            "fn main() {\n    let q = 1 `a`;\n    println(q)\n}",
+            "fn main() {\n    let q = \"a\" `b``c`;\n    println(q)\n}",
             "fn main() {\n    let c = true\n    if c { println(1) } println(2)\n}",
         ] {
             let got = parse_codes(src);
             assert!(got.contains(&"LX0336"), "{src}\n实际：{got:?}");
+        }
+    }
+
+    #[test]
+    fn unregistered_dsl_prefix_reports_lx0361() {
+        // 未知前缀在词法层也按 DSL sigil 收下，由 `dsl::expand` 报 `LX0361`。
+        for src in [
+            "fn main() {\n    let q = foo`<a/>`;\n    println(q)\n}",
+            "fn main() {\n    let x = 1\n    let q = x`a ${x} b`;\n    println(q)\n}",
+            "fn main() {\n    let q = `p${bar`z`}q`;\n    println(q)\n}",
+        ] {
+            let got = parse_codes(src);
+            assert!(got.contains(&"LX0361"), "{src}\n实际：{got:?}");
+        }
+        // 内建前缀与普通模板、`d` 模板不报 LX0361
+        for src in [
+            "fn main() {\n    let q = xml`<a/>`;\n    println(q.name)\n}",
+            "fn main() {\n    let q = `a ${1}`;\n    println(q)\n}",
+            "fn main() {\n    let q = d`a`;\n    println(q)\n}",
+            "fn main() {\n    let foo = 1\n    let q = foo `a`;\n    println(foo)\n    println(q)\n}",
+        ] {
+            let got = parse_codes(src);
+            assert!(!got.contains(&"LX0361"), "{src}\n实际：{got:?}");
         }
     }
 

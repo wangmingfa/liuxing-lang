@@ -1,0 +1,154 @@
+// DSL `ui` 前缀（docs/design/流星语言DSL设计-v1.md 阶段 2）：
+// `ui`...`` 编译期展开为 builder 调用（目标按标签名映射，属性按形参名绑定，
+// 子节点作构造参数）。覆盖：标签大小写/连字符映射、按 `~` 选命名/位置形状、
+// 缺属性走形参默认值 / `T?`、属性类型映射（i64/f64/bool/str/&str/枚举/回调）、
+// 文本子节点 → `content` 或 `text(...)`、元素子节点 → `Vec` 块、struct 字面量、
+// `Type::new` 构造、多根片段返回 `Vec<T>`、`ui` 作普通标识符仍可用。
+
+enum Align {
+    Start,
+    Center,
+    End
+}
+
+struct W {
+    kind: str,
+    gap: i64,
+    label: str,
+    kids: Vec<W>
+}
+
+struct Panel {
+    title: str,
+    gap: i64,
+    active: bool,
+    ratio: f64
+}
+
+struct Counter {
+    n: i64
+}
+
+impl Counter {
+    fn new(step~: i64 = 1): Counter {
+        Counter { n: step }
+    }
+}
+
+fn tick(): i64 {
+    7
+}
+
+fn column(gap~: i64 = 8, children~: Vec<W> = Vec::new()): W {
+    W { kind: "column", gap: gap, label: "", kids: children }
+}
+
+fn text(content~: str = ""): W {
+    W { kind: "text", gap: 0, label: content, kids: Vec::new() }
+}
+
+fn button(label~: &str, align~: Align = Align::Start, on_click~: fn(): i64 = tick): W {
+    let a = match align {
+        Align::Start => "s",
+        Align::Center => "c",
+        Align::End => "e"
+    }
+    W {
+        kind: "button:" + a + ":" + to_string(label.len() as i64) + ":" + to_string(on_click()),
+        gap: 0,
+        label: "",
+        kids: Vec::new()
+    }
+}
+
+fn toggle(flag~: bool = false, ratio~: f64 = 0.0): str {
+    to_string(flag) + "/" + to_string(ratio)
+}
+
+fn opt(gap~: i64? = Option::None): str {
+    match gap {
+        Option::Some(v) => to_string(v),
+        Option::None => "none"
+    }
+}
+
+fn flex_row(cols~: i64 = 2, children~: Vec<W> = Vec::new()): str {
+    let mut n = 0
+    for _c in children {
+        n = n + 1
+    }
+    to_string(cols) + ":" + to_string(n)
+}
+
+fn pos(a: i64, b: &str): i64 {
+    a + b.len() as i64
+}
+
+fn main() {
+    // 1. 命名形状 + 子节点作构造参数（`Vec::new()` + `push` 块）
+    let es = ui`<column gap="8"><text>a</text><text>b</text></column>`
+    let w = es[0]
+    println(w.kind)
+    println(to_string(w.gap))
+    println(to_string(w.kids.len()))
+    println(w.kids[0].label)
+    println(w.kids[1].label)
+
+    // 2. 缺属性走形参默认值；`&str` 属性补引用；枚举大小写不敏感；回调 `${expr}`
+    let d = ui`<column><text>only</text></column>`
+    println(to_string(d[0].gap))
+    println(to_string(d[0].kids.len()))
+    let b = ui`<button label="ok" align="center"/>`
+    println(b[0].kind)
+    let b2 = ui`<button label="no" align="end" on_click="${tick}"/>`
+    println(b2[0].kind)
+
+    // 3. 文本插值与多段合并；文本属性与文本子节点同走 content
+    let n = 3
+    let t = ui`<text>v=${n}</text>`
+    println(t[0].label)
+
+    // 4. f64/bool 属性映射；Option<T> 属性包 Some，缺属性不写实参走 None
+    let s1 = ui`<toggle flag="true" ratio="1.5"/>`
+    println(s1[0])
+    let s2 = ui`<toggle/>`
+    println(s2[0])
+    let o1 = ui`<opt gap="7"/>`
+    println(o1[0])
+    let o2 = ui`<opt/>`
+    println(o2[0])
+
+    // 5. 连字符标签 → snake_case 自由函数；无 content 形参时文本子节点生成 text(...)
+    let r = ui`<flex-row cols="1"><text>a</text><text>b</text></flex-row>`
+    println(r[0])
+
+    // 6. 位置形状（目标没有 `~`）：按声明顺序发位置实参
+    let p = ui`<pos a="1" b="z"/>`
+    println(to_string(p[0]))
+
+    // 7. 首字母大写 → 类型构造：有 `new` 用 `Type::new`，否则 struct 字面量（缺字段补常量）
+    let c = ui`<Counter step="5"/>`
+    println(to_string(c[0].n))
+    let c2 = ui`<Counter/>`
+    println(to_string(c2[0].n))
+    let pn = ui`<Panel title="t" gap="2" active="true" ratio="0.5"/>`
+    println(pn[0].title)
+    println(to_string(pn[0].gap))
+    println(to_string(pn[0].active))
+    println(to_string(pn[0].ratio))
+    let pd = ui`<Panel/>`
+    println("[" + pd[0].title + "]")
+    println(to_string(pd[0].gap))
+    println(to_string(pd[0].active))
+    println(to_string(pd[0].ratio))
+
+    // 8. 多根片段与根级文本：返回 `Vec<T>`
+    let multi = ui`<text>x</text><text>y</text>`
+    println(to_string(multi.len()))
+    let frag = ui`a${n}b`
+    println(frag[0].label)
+
+    // 9. `ui` 作为普通标识符仍可用
+    let ui = 41
+    println(to_string(ui + 1))
+}

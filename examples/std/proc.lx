@@ -1,0 +1,32 @@
+// 子进程内建：`spawn_process` / `spawn_process_or_panic` 启动 OS 进程，
+// `proc_wait` 取退出码、`proc_output` 捕获 stdout、`proc_kill` 强杀。
+// 句柄（ProcHandle）是编译期内建类型：离开作用域自动 kill+回收，不留僵尸。
+// v1 仅 POSIX；exec 失败（命令不存在）以退出码 127 回给调用方（与 shell 同口径）。
+fn main() {
+    // 便利入口：spawn_process_or_panic 直接给句柄
+    let h = spawn_process_or_panic("sh", vec_of("-c", "echo hello lx"), true)
+    match proc_output(h) {
+        Result::Ok(o) => println(o.len()),
+        Result::Err(m) => println(m),
+    }
+    // Result 形态：spawn_process 失败（fork/管道失败）走 Err
+    match spawn_process("sh", vec_of("-c", "exit 42"), false) {
+        Result::Ok(h) => match proc_wait(h) {
+            Result::Ok(c) => println(c),
+            Result::Err(m) => println(m),
+        },
+        Result::Err(m) => println(m),
+    }
+    // 命令不存在：execvp 失败 → 子进程 _exit(127)
+    let h2 = spawn_process_or_panic("no_such_cmd_xyz", vec_of(), false)
+    match proc_wait(h2) {
+        Result::Ok(c) => println(c),
+        Result::Err(m) => println(m),
+    }
+    // kill：未 wait 的长命进程强杀（离开作用域时回收）
+    let h3 = spawn_process_or_panic("sleep", vec_of("30"), false)
+    match proc_kill(h3) {
+        Result::Ok(_) => println("killed"),
+        Result::Err(m) => println(m),
+    }
+}

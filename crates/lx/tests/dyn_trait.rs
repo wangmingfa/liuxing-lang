@@ -64,6 +64,18 @@ false
 3
 7
 7
+true
+false
+true
+false
+true
+true
+true
+false
+true
+true
+true
+true
 ";
 
 #[test]
@@ -346,4 +358,63 @@ fn assoc_binding_object_safety_and_builtin_binding_rejected() {
         "fn f(x: &dyn Display<Item = i64>) {}\nfn main() {}\n",
     );
     assert!(builtin.contains("LX0254"), "stderr：{builtin}");
+}
+
+#[test]
+fn eq_and_ord_trait_object_operators_and_cmp() {
+    let src = "\
+struct S { x: i64 }
+impl Eq for S { fn eq(&self, o: &S): bool { self.x == o.x } }
+impl Ord for S {}
+trait T: Eq { fn tag(&self): str }
+impl T for S { fn tag(&self): str { \"t\" } }
+fn main() {
+    let a = S { x: 1 }
+    let b = S { x: 2 }
+    let c = S { x: 1 }
+    let x: &dyn Eq = &a
+    let y: &dyn Eq = &b
+    let z: &dyn Eq = &c
+    println(x == z)
+    println(x == y)
+    println(x != y)
+    let p: &dyn Ord = &a
+    let q: &dyn Ord = &b
+    println(p.cmp(p).is_eq())
+    println(p.cmp(q).is_lt())
+    println(p < q)
+    println(p <= p)
+    println(q > p)
+    println(p >= q)
+    let t1: &dyn T = &a
+    let t2: &dyn T = &c
+    println(t1 == t2)
+    println(t1.eq(t2))
+}
+";
+    let out = run_source("eq_ord_ops", src);
+    assert_eq!(
+        out,
+        "true\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\n"
+    );
+}
+
+#[test]
+fn ord_trait_object_cmp_cross_type_panics() {
+    let src = "\
+fn main() {
+    let n: i64 = 3
+    let s: str = \"x\"
+    let a: &dyn Ord = &n
+    let b: &dyn Ord = &s
+    let r = a.cmp(b)
+    println(r.is_eq())
+}
+";
+    let path = write_temp("ord_cross", src);
+    let out = run_lx(&["run", path.to_str().unwrap()]);
+    let _ = std::fs::remove_file(&path);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "stdout:\n{stderr}");
+    assert!(stderr.contains("dyn Ord"), "stderr：{stderr}");
 }

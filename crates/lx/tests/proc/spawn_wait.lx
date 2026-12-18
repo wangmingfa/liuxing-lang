@@ -1,0 +1,7 @@
+fn main() {
+    let h = spawn_process_or_panic("sh", vec_of("-c", "exit 42"), false)
+    match proc_wait(h) {
+        Result::Ok(c) => println(c),
+        Result::Err(m) => println(m),
+    }
+}

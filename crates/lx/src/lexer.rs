@@ -20,9 +20,12 @@ pub enum Tok {
     Str(String),
     /// 反引号模板或多行三引号字符串；保留原始内容，交由 parser 解析插值。
     ///
-    /// `prefix` 是 DSL sigil 的前缀名（`xml`、`ui`）：`Some("xml")` 表示这是
-    /// `xml`...`` 而非普通模板。DSL 字面量**不做** lx 反斜杠转义（XML 里 `\`
-    /// 是普通字符），只认 `\`` 一个逃生序列；parser 见到前缀走 `dsl::expand`。
+    /// `prefix` 是 DSL sigil 的前缀名（紧贴反引号前、不是关键字的标识符）：
+    /// `Some("xml")` 表示这是 `xml`...`` 而非普通模板。DSL 字面量**不做** lx
+    /// 反斜杠转义（XML 里 `\` 是普通字符），只认 `\`` 一个逃生序列；parser
+    /// 见到前缀走 `dsl::expand`。内建前缀 `xml`（数据树）、`ui`（builder 调用）；
+    /// 其它前缀也按 DSL sigil 收下（同样不做普通模板转义），由 `dsl::expand`
+    /// 报 `LX0361`（未注册；运行时 DSL 请直接调用函数并传字符串）。
     Template {
         raw: String,
         content_start: usize,
@@ -485,11 +488,13 @@ impl Lexer<'_, '_> {
                 span,
             ));
         }
-        // DSL sigil：标识符后**直接**跟反引号且名字在内置前缀表内
-        // （`xml`…``）。多字母前缀只能在这一层识别——单字节特例 `d` 在前面
-        // 已单独处理。不在表内的标识符按普通标识符处理（`x`…`` 仍是
-        // 标识符 + 模板字面量，由 parser 的语句分隔校验拦多余记号）。
-        if self.peek() == Some(b'`') && is_dsl_prefix(text) {
+        // DSL sigil：标识符后**直接**跟反引号（`xml`…``、`ui`…``，以及任意
+        // 未注册前缀 `foo`…``）一律收成一个带前缀的模板记号，交给 parser 产出
+        // `ExprKind::Dsl`，再由 `dsl::expand` 区分内建前缀 / 未注册前缀
+        // （`LX0361`）。单字节特例 `d` 在前面已单独处理；关键字（`if` 等）、
+        // `_` 和中间有空格的标识符都不算前缀，仍走普通标识符 + 模板字面量。
+        let is_ident = text != "_" && keyword(text).is_none();
+        if self.peek() == Some(b'`') && is_ident {
             let prefix = text.to_string();
             self.template_lit(start, false, Some(prefix));
             return;
@@ -1037,12 +1042,6 @@ impl Lexer<'_, '_> {
     }
 }
 
-/// 编译器内建 DSL 前缀表（`docs/design/流星语言DSL设计-v1.md` §7.1）。
-/// 未入表的名字后跟反引号不走 DSL 路径（阶段 3 才考虑报 `LX0361`）。
-fn is_dsl_prefix(name: &str) -> bool {
-    matches!(name, "xml")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1110,6 +1109,44 @@ mod tests {
             )),
             "应保留三引号内的换行：{toks:?}"
         );
+    }
+
+    #[test]
+    fn lexes_dsl_prefixes_including_unknown() {
+        // 内建前缀与未注册前缀都收成带前缀的模板；`d` 仍是 dedent（无前缀）；
+        // 空格隔开、关键字、`_` 不算前缀。
+        let (toks, diags) = lex_all("xml`<a/>` ui`<X/>` foo`a ${x}` d`\n  y`");
+        assert!(diags.is_empty(), "{diags:?}");
+        let tmpl: Vec<(&str, Option<&str>, bool)> = toks
+            .iter()
+            .filter_map(|t| match &t.tok {
+                Tok::Template {
+                    prefix,
+                    dedent,
+                    raw,
+                    ..
+                } => Some((raw.as_str(), prefix.as_deref(), *dedent)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            tmpl,
+            vec![
+                ("<a/>", Some("xml"), false),
+                ("<X/>", Some("ui"), false),
+                ("a ${x}", Some("foo"), false),
+                ("\n  y", None, true),
+            ]
+        );
+
+        let (toks, diags) = lex_all("foo `a` _`b` if`c`");
+        assert!(diags.is_empty(), "{diags:?}");
+        assert!(matches!(&toks[0].tok, Tok::Ident(s) if s == "foo"));
+        assert!(matches!(&toks[1].tok, Tok::Template { prefix: None, .. }));
+        assert_eq!(toks[2].tok, Tok::Underscore);
+        assert!(matches!(&toks[3].tok, Tok::Template { prefix: None, .. }));
+        assert_eq!(toks[4].tok, Tok::If);
+        assert!(matches!(&toks[5].tok, Tok::Template { prefix: None, .. }));
     }
 
     #[test]

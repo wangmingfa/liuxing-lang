@@ -1,0 +1,84 @@
+// 运行时逃生舱（docs/design/流星语言DSL设计-v1.md 阶段 3 / §7.0 路线 A）：
+// 新的 DSL 不需要编译器改动——写成普通函数接收原文字符串，在运行时解析。
+// 传原文可以用普通字符串、模板字符串或 d 模板；`foo`...`` 这类未注册前缀报 LX0361。
+// 运行方式：lx run examples/dsl/runtime_dsl.lx
+
+struct Query {
+    fields: Vec<str>,
+    table: str,
+    limit: i64
+}
+
+fn sql_parse(src: str): Result<Query, str> {
+    let text = src.trim()
+    let body = text.strip_prefix("select ")
+    if body.is_none() {
+        return Result::Err("sql error: expect `select`")
+    }
+    let rest = body.unwrap_or("")
+    let mut fields_text = ""
+    let mut tail = ""
+    match rest.split_once(" from ") {
+        Option::Some(p) => {
+            fields_text = p.0
+            tail = p.1
+        },
+        Option::None => {
+            return Result::Err("sql error: missing `from`")
+        }
+    }
+    let ws = tail.split_whitespace()
+    if ws.len() == 0 {
+        return Result::Err("sql error: missing table")
+    }
+    let table = ws[0]
+    let mut limit: i64 = 0
+    match tail.split_once(" limit ") {
+        Option::Some(p) => {
+            let parsed = p.1.trim().to_i64()
+            if parsed.is_none() {
+                return Result::Err("sql error: bad limit")
+            }
+            limit = parsed.unwrap_or(0)
+        },
+        Option::None => {}
+    }
+    let mut fields: Vec<str> = Vec::new()
+    for f in fields_text.split(",") {
+        let piece = f.trim()
+        if piece == "from" {
+            continue
+        }
+        fields.push(piece)
+    }
+    if fields.len() == 0 || fields[0] == "" {
+        return Result::Err("sql error: empty fields")
+    }
+    Result::Ok(Query { fields: fields, table: table, limit: limit })
+}
+
+fn show(res: Result<Query, str>) {
+    match res {
+        Result::Ok(q) => {
+            println("table=" + q.table)
+            println("fields=" + q.fields.join(","))
+            println("limit=" + to_string(q.limit))
+        },
+        Result::Err(e) => println(e)
+    }
+}
+
+fn main() {
+    // 1. 模板字符串传参：`${...}` 在编译期拼成普通 str，再交给运行时函数解析
+    let min = 30
+    let sql = `select id, name from users where age > ${min} limit 5`
+    show(sql_parse(sql))
+
+    // 2. 普通字符串同样可用（不插值时不需要模板）
+    show(sql_parse("select id from users"))
+
+    // 3. 语法错误在运行期以 Result 返回，由调用方处理
+    show(sql_parse("delete from users"))
+    show(sql_parse("select id from users limit x"))
+    show(sql_parse("select from users"))
+}

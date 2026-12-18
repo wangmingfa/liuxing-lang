@@ -444,6 +444,8 @@ struct AliasInfo {
     /// 定义所在模块：展开体内未限定类型名时按定义处模块解析（调用点可能在别的模块）
     module: Vec<String>,
     span: Span,
+    /// 泛型参数名（`type Text[T] = Widget[T]`）；空 = 非泛型（函数类型别名）
+    generics: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -1755,6 +1757,7 @@ impl Checker {
                             ty: t.ty.clone(),
                             module: self.mod_path.clone(),
                             span: t.span,
+                            generics: t.generics.iter().map(|g| g.name.clone()).collect(),
                         },
                     );
                     self.alias_order.push(key);
@@ -2103,6 +2106,27 @@ impl Checker {
                     let tgens: Vec<String> = impl_block_generics(b);
                     let saved_bounds =
                         std::mem::replace(&mut self.cur_bounds, generic_bounds(&b.generics));
+                    // 别名不能作 impl 目标：别名是透明书写简写，若放过，`impl Text`
+                    // 的方法会静默登记到目标类型上（MoonUI 记录的坑），且别名名没有
+                    // 自己的方法表。要给目标类型加方法请直接 `impl Widget`。
+                    if let Type::Path { path, .. } = &b.target {
+                        let alias_hit = if path.len() == 1 {
+                            self.name_keys(&path[0])
+                                .into_iter()
+                                .any(|k| self.type_aliases.contains_key(&k))
+                        } else {
+                            self.path_keys(path)
+                                .into_iter()
+                                .any(|k| self.type_aliases.contains_key(&k))
+                        };
+                        if alias_hit {
+                            self.err_at(
+                                "LX0251",
+                                "`impl` 不能挂在类型别名上：别名只是类型位置的书写简写，不支持定义方法（要加方法请直接 impl 目标类型）",
+                                b.target_span(),
+                            );
+                        }
+                    }
                     let target = self.lower_ty(&b.target, &tgens, b.target_span());
                     if matches!(target, Ty::Fn { .. }) {
                         self.err_at(
@@ -4351,6 +4375,22 @@ impl Checker {
         self.fns.get(name).cloned()
     }
 
+    /// 调用点被调者的 `FnInfo`：裸名（含 `use` 导入与当前模块）、多段路径
+    /// （`m::f`、`self::f`、`@pkg::f`）。本地变量遮蔽时不返回自由函数。
+    fn callee_fn_info(&self, callee: &Expr) -> Option<FnInfo> {
+        match &callee.kind {
+            ExprKind::Path(p) if p.len() == 1 => {
+                if self.lookup_local(&p[0]).is_some() {
+                    None
+                } else {
+                    self.fn_of(&p[0]).cloned()
+                }
+            }
+            ExprKind::Path(p) => self.resolve_path(p).and_then(|k| self.fns.get(&k).cloned()),
+            _ => None,
+        }
+    }
+
     fn lookup_local(&self, name: &str) -> Option<usize> {
         for s in self.scopes.iter().rev() {
             if let Some(i) = s.get(name) {
@@ -4699,20 +4739,31 @@ impl Checker {
                 .get(&key)
                 .map(|a| a.span)
                 .unwrap_or_default();
-            let _ = self.resolve_alias_ty(&key, span);
+            let _ = self.resolve_alias_ty(&key, &[], &[], span);
         }
     }
 
     /// 把别名键展开成 `Ty`（按定义所在模块解析体内类型名，并缓存结果）。
-    fn resolve_alias_ty(&mut self, key: &str, span: Span) -> Ty {
-        if let Some(t) = self.alias_tys.get(key) {
-            return t.clone();
+    /// `args` 为调用点给的类型实参（泛型名义别名）；非泛型别名必须为空。
+    /// `outer_generics` 是使用处的泛型参数名——嵌套别名的实参里出现外层
+    /// 参数（`Outer<T> = Text<T>` 的 `Text<T>`）时按它解析成 `Ty::Param`。
+    fn resolve_alias_ty(
+        &mut self,
+        key: &str,
+        args: &[Type],
+        outer_generics: &[String],
+        span: Span,
+    ) -> Ty {
+        if args.is_empty() {
+            if let Some(t) = self.alias_tys.get(key) {
+                return t.clone();
+            }
         }
         if self.alias_active.iter().any(|k| k == key) {
             let leaf = key.rsplit("::").next().unwrap_or(key);
             self.err_at(
                 "LX0299",
-                format!("类型别名 `{leaf}` 循环引用：函数类型别名不能直接或间接地引用自己"),
+                format!("类型别名 `{leaf}` 循环引用：别名不能直接或间接地引用自己"),
                 span,
             );
             return Ty::Error;
@@ -4720,24 +4771,73 @@ impl Checker {
         let Some(info) = self.type_aliases.get(key).cloned() else {
             return Ty::Error;
         };
+        if !args.is_empty() && args.len() != info.generics.len() {
+            let leaf = key.rsplit("::").next().unwrap_or(key);
+            self.err_at(
+                "LX0238",
+                format!(
+                    "泛型类型别名 `{leaf}` 需要 {} 个类型实参，实际给了 {}",
+                    info.generics.len(),
+                    args.len()
+                ),
+                span,
+            );
+            return Ty::Error;
+        }
         self.alias_active.push(key.to_string());
         let saved = std::mem::replace(&mut self.mod_path, info.module);
-        let ty = self.lower_ty_at(&info.ty, &[], span, 0);
+        // 无实参调用（`lower_aliases` 校验路径）：泛型参数按占位 Param
+        // 降低——别名体里的 `T` 解析成 Ty::Param 而不是「未知类型」。
+        let ty = self.lower_ty_at(&info.ty, &info.generics, span, 0);
         self.mod_path = saved;
         self.alias_active.pop();
-        self.alias_tys.insert(key.to_string(), ty.clone());
-        ty
+        if args.is_empty() {
+            if !info.generics.is_empty() {
+                // 泛型别名的无实参形态只用于声明校验，不缓存（缓存键含实参）
+                return ty;
+            }
+            self.alias_tys.insert(key.to_string(), ty.clone());
+            return ty;
+        }
+        // 泛型别名：把调用点实参替换进目标类型（别名是透明的）
+        let mut bound = std::collections::HashMap::new();
+        for (g, a) in info.generics.iter().zip(args) {
+            let at = self.lower_ty_at(a, outer_generics, span, 0);
+            bound.insert(g.clone(), at);
+        }
+        subst_ty(&ty, &bound)
     }
 
-    /// 别名的类型实参必须为空（v0 不支持泛型类型别名）。
+    /// 别名的类型实参个数校验（泛型名义别名按参数个数；函数类型别名不接受实参）。
     fn alias_args_check(&mut self, key: &str, args: &[Type], span: Span) -> bool {
-        if args.is_empty() {
+        let Some(info) = self.type_aliases.get(key) else {
+            return true;
+        };
+        if info.generics.is_empty() {
+            if args.is_empty() {
+                return true;
+            }
+            let leaf = key.rsplit("::").next().unwrap_or(key);
+            self.err_at(
+                "LX0238",
+                format!(
+                    "`{leaf}` 是函数类型别名，不接受类型实参（泛型别名请写成 `type Name[T] = …`）"
+                ),
+                span,
+            );
+            return false;
+        }
+        if args.len() == info.generics.len() {
             return true;
         }
         let leaf = key.rsplit("::").next().unwrap_or(key);
         self.err_at(
             "LX0238",
-            format!("`{leaf}` 是函数类型别名，不接受类型实参（v0 不支持泛型类型别名）"),
+            format!(
+                "泛型类型别名 `{leaf}` 需要 {} 个类型实参，实际给了 {}",
+                info.generics.len(),
+                args.len()
+            ),
             span,
         );
         false
@@ -4884,7 +4984,7 @@ impl Checker {
                             if !self.alias_args_check(&key, args, span) {
                                 return Ty::Error;
                             }
-                            return self.resolve_alias_ty(&key, span);
+                            return self.resolve_alias_ty(&key, args, generics, span);
                         }
                         if !self.require_visible(&key, span, "类型") {
                             return Ty::Error;
@@ -5060,7 +5160,7 @@ impl Checker {
                         if !self.alias_args_check(&key, args, span) {
                             return Ty::Error;
                         }
-                        return self.resolve_alias_ty(&key, span);
+                        return self.resolve_alias_ty(&key, args, generics, span);
                     }
                     return Ty::Named {
                         name: key,
@@ -9198,6 +9298,108 @@ impl Checker {
                         ret: Box::new(Ty::Str),
                     };
                 }
+                // 子进程管理（OS 进程，与 spawn/spawn_thread 的任务/线程区分）：
+                // spawn_process(cmd, args, capture)；句柄类型 ProcHandle
+                // （编译期内建名义类型，用户不可命名），方法 wait/output/kill/close
+                // 子进程便利入口：失败直接 panic（消息就是 Err 的文本）
+                "spawn_process_or_panic" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![
+                            Ty::Str,
+                            Ty::Named {
+                                name: "Vec".into(),
+                                args: vec![Ty::Str],
+                            },
+                            Ty::Bool,
+                        ],
+                        ret: Box::new(Ty::Named {
+                            name: "ProcHandle".into(),
+                            args: vec![],
+                        }),
+                    };
+                }
+                // 句柄消费：wait → 退出码、output → stdout、kill → ()
+                "proc_wait" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Named {
+                            name: "ProcHandle".into(),
+                            args: vec![],
+                        }],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Int(IntTy::I32), Ty::Str],
+                        }),
+                    };
+                }
+                "proc_output" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Named {
+                            name: "ProcHandle".into(),
+                            args: vec![],
+                        }],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![
+                                Ty::Named {
+                                    name: "Vec".into(),
+                                    args: vec![Ty::Int(IntTy::U8)],
+                                },
+                                Ty::Str,
+                            ],
+                        }),
+                    };
+                }
+                "proc_kill" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Named {
+                            name: "ProcHandle".into(),
+                            args: vec![],
+                        }],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Unit, Ty::Str],
+                        }),
+                    };
+                }
+                // argv 构造：vec_of("a", "b", …) → Vec<str>（参数个数任意，
+                // 实参类型由调用点分支逐参校验为 str）
+                "vec_of" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Param("T".into())],
+                        ret: Box::new(Ty::Named {
+                            name: "Vec".into(),
+                            args: vec![Ty::Str],
+                        }),
+                    };
+                }
+                "spawn_process" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![
+                            Ty::Str,
+                            Ty::Named {
+                                name: "Vec".into(),
+                                args: vec![Ty::Str],
+                            },
+                            Ty::Bool,
+                        ],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![
+                                Ty::Named {
+                                    name: "ProcHandle".into(),
+                                    args: vec![],
+                                },
+                                Ty::Str,
+                            ],
+                        }),
+                    };
+                }
                 "assert" => {
                     return Ty::Fn {
                         is_mut: false,
@@ -9869,6 +10071,11 @@ impl Checker {
             ExprKind::Path(p) if p.len() == 1 => Some(p[0].clone()),
             _ => None,
         };
+        let callee_fn = self.callee_fn_info(callee);
+        let callee_display: String = match &callee.kind {
+            ExprKind::Path(p) => p.join("::"),
+            _ => String::new(),
+        };
         if callee_name.as_deref() == Some("len") {
             self.err("LX0260", "不支持 `len(x)` 语法，请改用 `x.len()`");
             for a in args {
@@ -10140,8 +10347,8 @@ impl Checker {
                 // §17.5：blocking fn 的调用点上下文检查——drop 内报 E0214，
                 // async 上下文报 E0520（§16 接线后生效；任务体豁免，见
                 // task_body_depth）
-                if let Some(name) = &callee_name
-                    && let Some(info) = self.unshadowed_fn(name)
+                if let Some(name) = callee_fn.as_ref().map(|_| callee_display.as_str())
+                    && let Some(info) = callee_fn.as_ref()
                 {
                     if info.is_blocking && self.in_drop_body > 0 {
                         self.err(
@@ -10181,7 +10388,7 @@ impl Checker {
                     return Ty::Str;
                 }
                 let is_builtin = match callee_name.as_deref() {
-                    Some("print") | Some("println") => true,
+                    Some("print") | Some("println") | Some("vec_of") => true,
                     None => true,
                     _ => false,
                 };
@@ -10201,6 +10408,23 @@ impl Checker {
                     let bt = self.expr(&args[1], Some(&at));
                     self.eq_or_report(&bt, &at, "`assert_eq` 两个实参类型不同");
                     return (*ret).clone();
+                }
+                // 内建 vec_of("a", "b", …)：任意个 str 实参 → Vec<str>（给
+                // spawn_process 这类 argv 构造用；数组字面量不能按值转 Vec）
+                if is_builtin && matches!(callee_name.as_deref(), Some("vec_of")) {
+                    for a in args {
+                        let at = self.read_arg(a);
+                        if !at.is_error() && at != Ty::Str {
+                            self.err(
+                                "LX0211",
+                                format!("参数类型不匹配：期望 str，实际 {}", at.render()),
+                            );
+                        }
+                    }
+                    return Ty::Named {
+                        name: "Vec".into(),
+                        args: vec![Ty::Str],
+                    };
                 }
                 if is_builtin && params.len() == 1 && params[0] == Ty::Param("T".into()) {
                     // 内建 print/println：参数个数任意；只读实参，不移动
@@ -10236,7 +10460,7 @@ impl Checker {
                 let mut owned_args: Vec<Expr> = args.to_vec();
                 let mut pre: Vec<Option<Ty>> = Vec::new();
                 let has_label = labels.iter().any(|l| l.is_some());
-                let target_info = callee_name.as_deref().and_then(|n| self.unshadowed_fn(n));
+                let target_info = callee_fn.clone();
                 if is_variadic && has_label {
                     self.err(
                         "LX0344",
@@ -10248,10 +10472,15 @@ impl Checker {
                     return (*ret).clone();
                 }
                 if !is_variadic
-                    && let Some(info) = target_info
+                    && let Some(info) = target_info.as_ref()
                     && info.param_names.len() == params.len()
                 {
-                    let target = format!("函数 `{}`", callee_name.as_deref().unwrap_or_default());
+                    let shown = if callee_display.is_empty() {
+                        "<anonymous>"
+                    } else {
+                        callee_display.as_str()
+                    };
+                    let target = format!("函数 `{shown}`");
                     match self.normalize_call(
                         CallMeta {
                             names: &info.param_names,
@@ -10284,7 +10513,8 @@ impl Checker {
                     }
                 } else if has_label {
                     // §4 / P5=B：标签不进函数类型，经函数值调用时无从校验
-                    let what = if callee_name.is_some() {
+                    let what = if target_info.is_some() || matches!(callee.kind, ExprKind::Path(_))
+                    {
                         "函数值"
                     } else {
                         "非函数名的被调用者"
@@ -10429,11 +10659,11 @@ impl Checker {
                 }
                 // §16.2：调用 async fn 只构造匿名 Future，不执行函数体。
                 // 直接递归报 E0402（状态机会包含自身，大小无限）。
-                if let Some(name) = &callee_name
-                    && let Some(info) = self.unshadowed_fn(name)
+                if let Some(info) = callee_fn.as_ref()
                     && info.is_async
                 {
-                    if self.cur_async_fn.as_deref() == Some(name.as_str()) {
+                    let name = callee_display.as_str();
+                    if self.cur_async_fn.as_deref() == Some(name) {
                         self.err(
                             "E0402",
                             format!(
@@ -10449,11 +10679,9 @@ impl Checker {
                     return ret;
                 }
                 // 泛型函数：从实参推断类型实参，检查 trait 约束
-                if let Some(name) = &callee_name {
-                    if let Some(info) = self.unshadowed_fn(name) {
-                        if !info.generics.is_empty() {
-                            return self.check_generic_call(&info, &params, &actual, callee);
-                        }
+                if let Some(info) = callee_fn.as_ref() {
+                    if !info.generics.is_empty() {
+                        return self.check_generic_call(info, &params, &actual, callee);
                     }
                 }
                 if is_mut {
@@ -10699,6 +10927,18 @@ impl Checker {
                 self.err("LX0210", "`cancel` 不需要参数");
             }
             return Ty::Unit;
+        }
+        // 子进程：spawn_process(cmd, args, capture) → Result<ProcHandle, str>；
+        // spawn_process_or_panic 便利入口（直接给句柄）；wait/output/kill 是
+        // 自由内建（按值收句柄——句柄不 Copy，用完即消费）
+        if let Ty::Named { name: tyname, .. } = &deref
+            && tyname == "ProcHandle"
+        {
+            self.err(
+                "LX0287",
+                "`ProcHandle` 没有方法；取值用 `proc_wait` / `proc_output`，结束用 `proc_kill`",
+            );
+            return Ty::Error;
         }
         if let Ty::Named {
             name: tyname,
@@ -12248,6 +12488,28 @@ impl Checker {
                 }],
                 vec![Some("other".to_string())],
             ),
+            ("Ord", "cmp") => {
+                let ord_ty = self
+                    .enums
+                    .keys()
+                    .find(|k| k.as_str() == "Ordering" || k.ends_with("::Ordering"))
+                    .cloned()
+                    .unwrap_or_else(|| "Ordering".to_string());
+                (
+                    Ty::Named {
+                        name: ord_ty,
+                        args: Vec::new(),
+                    },
+                    vec![Ty::Ref {
+                        mutable: false,
+                        inner: Box::new(Ty::Dyn {
+                            trait_name: "Ord".to_string(),
+                            bindings: Vec::new(),
+                        }),
+                    }],
+                    vec![Some("other".to_string())],
+                )
+            }
             _ => return None,
         };
         let n = params.len();
@@ -12297,6 +12559,7 @@ impl Checker {
                 "Display" => "`to_string()`",
                 "Hash" => "`hash(seed)`",
                 "Eq" => "`eq(other)`",
+                "Ord" => "`cmp(other)`",
                 _ => "",
             };
             self.err(
@@ -12334,6 +12597,7 @@ impl Checker {
                 "to_string" if self.trait_implies(tr, "Display") => Some("Display"),
                 "hash" if self.trait_implies(tr, "Hash") => Some("Hash"),
                 "eq" if self.trait_implies(tr, "Eq") => Some("Eq"),
+                "cmp" if self.trait_implies(tr, "Ord") => Some("Ord"),
                 _ => None,
             };
             if let Some(owner) = builder {
@@ -12825,6 +13089,24 @@ impl Checker {
 
         // 结构体变量
         if variant.is_none() {
+            // 别名不能直接构造（v1 别名只用于类型位置）：给出专门文案，
+            // 别让别名名落进「未知类型」误导人
+            let alias_key = if path.len() == 1 {
+                self.name_keys(&path[0])
+                    .into_iter()
+                    .find(|k| self.type_aliases.contains_key(k))
+            } else {
+                self.path_keys(path)
+                    .into_iter()
+                    .find(|k| self.type_aliases.contains_key(k))
+            };
+            if alias_key.is_some() {
+                self.err(
+                    "LX0381",
+                    "类型别名不能直接构造结构体字面量：别名只用于类型位置，请写目标类型（`type Text<T> = Widget<T>` 的目标是 `Widget`）",
+                );
+                return Ty::Error;
+            }
             let Some(key) = self.struct_key_of(&name) else {
                 self.err("LX0207", format!("未知类型 `{name}`"));
                 return Ty::Error;
@@ -13517,6 +13799,9 @@ impl Checker {
                 Ty::Int(_) | Ty::Float(_) | Ty::Char | Ty::Bool | Ty::Str => true,
                 Ty::Named { name, .. } => self.named_impls_trait(name, "Ord"),
                 Ty::Dyn { trait_name, .. } => self.trait_implies(trait_name, "Ord"),
+                Ty::Ref { inner, .. } if matches!(**inner, Ty::Dyn { .. }) => {
+                    self.satisfies(inner, "Ord")
+                }
                 // 泛型参数必须自己声明 `: Ord` 才算——这里不能沿用 param_has_bound
                 // 的「不在表里就当满足」，否则 `impl Vec<T> { a < b }` 会被静默放过
                 Ty::Param(n) => self.bound_declared(n, "Ord"),

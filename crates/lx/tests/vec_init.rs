@@ -70,6 +70,9 @@ true
 13
 4
 0
+4
+6
+8
 ";
 
 #[test]
@@ -184,4 +187,38 @@ fn split_matches_whole_for_vec_init() {
     assert_eq!(run.status.code(), plain.status.code());
     assert_eq!(run_out, plain_out, "切分产物与整段构建输出不一致");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn from_fn_closure_in_impl_method_captures_self() {
+    let src = "\
+struct Acc { base: i32 }
+
+impl Acc {
+    fn make(&self): Vec<i32> {
+        Vec::from_fn(3, (i: usize): i32 => self.base + i as i32)
+    }
+
+    fn take(self): Vec<i32> {
+        Vec::from_fn(2, (i: usize): i32 => self.base + i as i32)
+    }
+}
+
+fn main() {
+    let acc = Acc { base: 4 }
+    let a = acc.make()
+    println(a[0])
+    println(a[2])
+    let b = (Acc { base: 7 }).take()
+    println(b[1])
+}
+";
+    let p = write_temp("self-capture", src);
+    let out = run_lx(&["run", p.to_str().unwrap()]);
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n");
+    let _ = std::fs::remove_file(&p);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert_eq!(stdout, "4\n6\n8\n", "stderr:\n{stderr}");
+    assert!(!stderr.contains("warning:"), "stderr:\n{stderr}");
 }

@@ -74,4 +74,26 @@ fn main() {
     let refs = Vec::from_fn(3, twice)
     println(refs[2])
     println(Vec::from_fn(0, (i: usize): i32 => i as i32).len())
+
+    // 7) from_fn：impl 方法里的闭包捕获 self（&self 与按值 self）
+    let acc = Acc { base: 4 }
+    let by_ref = acc.make()
+    println(by_ref[0])
+    println(by_ref[2])
+    let by_val = (Acc { base: 7 }).take()
+    println(by_val[1])
+}
+
+struct Acc {
+    base: i32
+}
+
+impl Acc {
+    fn make(&self): Vec<i32> {
+        Vec::from_fn(3, (i: usize): i32 => self.base + i as i32)
+    }
+
+    fn take(self): Vec<i32> {
+        Vec::from_fn(2, (i: usize): i32 => self.base + i as i32)
+    }
 }

@@ -1,0 +1,64 @@
+// DSL `ui` 前缀：`ui`...`` 编译期展开成 builder 调用（docs/design/流星语言DSL设计-v1.md 阶段 2）。
+// 标签映射：全小写/含 `-`/`_` → snake_case 自由函数；首字母大写 → `Type::new` 或 struct 字面量。
+// 属性按形参名绑定，缺失属性走形参默认值；子节点作构造参数（`children` / `content`）。
+// 运行方式：lx run examples/dsl/ui_dsl.lx
+
+enum Tone {
+    Normal,
+    Danger
+}
+
+struct Widget {
+    tag: str,
+    text: str,
+    gap: i64,
+    tone: Tone,
+    kids: Vec<Widget>
+}
+
+fn column(gap~: i64 = 8, children~: Vec<Widget> = Vec::new()): Widget {
+    Widget { tag: "column", text: "", gap: gap, tone: Tone::Normal, kids: children }
+}
+
+fn text(content~: str = ""): Widget {
+    Widget { tag: "text", text: content, gap: 0, tone: Tone::Normal, kids: Vec::new() }
+}
+
+fn button(label~: str = "", tone~: Tone = Tone::Normal): Widget {
+    Widget { tag: "button", text: label, gap: 0, tone: tone, kids: Vec::new() }
+}
+
+fn cushion_row(gap~: i64 = 4, children~: Vec<Widget> = Vec::new()): Widget {
+    Widget { tag: "row:" + to_string(gap), text: "", gap: gap, tone: Tone::Normal, kids: children }
+}
+
+fn render(w: &Widget, depth: i64): str {
+    let pad = "  ".repeat(depth)
+    let mut out = pad + "[" + w.tag + "]"
+    if w.text.len() > 0 {
+        out = out + " " + w.text
+    }
+    if w.kids.len() > 0 {
+        out = out + "\n"
+        for k in w.kids {
+            out = out + render(&k, depth + 1)
+        }
+    }
+    return out + "\n"
+}
+
+fn main() {
+    let title = "hello"
+    let page = ui`<column gap="12">
+      <text>${title}</text>
+      <cushion-row>
+        <button label="ok" tone="danger"/>
+        <button label="cancel"/>
+      </cushion-row>
+    </column>`
+    print(render(&page[0], 0))
+
+    // 多根片段返回 Vec<Widget>
+    let actions = ui`<button label="save"/><button label="discard"/>`
+    println(to_string(actions.len()))
+}
