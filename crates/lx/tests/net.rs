@@ -981,6 +981,101 @@ fn main() {
 }
 
 #[test]
+fn core_async_tcp_listener_case_runs() {
+    let entry = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("tests/core/async_tcp_listener.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx");
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n");
+    assert_eq!(out.status.code(), Some(0), "stderr:\n{stderr}");
+    assert!(stderr.is_empty(), "不应有诊断：{stderr}");
+    assert_eq!(
+        stdout,
+        "server got:\n5\nclient got:\n4\nlistener closed before:\nfalse\nlistener closed after:\ntrue\n"
+    );
+}
+
+#[test]
+fn async_tcp_listener_accept_timeout_keeps_listener_and_retries() {
+    // with_timeout 取消 AsyncTcpListener::accept 只摘 fd waiter，不关闭监听 fd；
+    // 之后可以继续 accept；关闭后 local_port/accept 返回 Err，close 幂等。
+    let (out, err, rc) = run_script(
+        "async_tcp_listener_cancel.lx",
+        r#"fn clientOnce(port: i32): Result<i64, str> {
+    let c = core::net::TcpStream::connect("127.0.0.1", port)
+    let mut s = c?
+    let msg = "z".to_bytes()
+    let sr = s.send(&msg[..])
+    sr?
+    let cl = s.close()
+    cl?
+    Result::Ok(1)
+}
+
+fn startClient(port: i32): JoinHandle<Result<i64, str>> {
+    spawn_thread { clientOnce(port) }
+}
+
+async fn main(): Result<(), str> {
+    let bad = core::net::AsyncTcpListener::bind("127.0.0.1", 70000).await
+    let bad_ok = match bad { Result::Ok(_) => false, Result::Err(_) => true }
+    println(bad_ok)
+
+    let b = core::net::AsyncTcpListener::bind("127.0.0.1", 0).await
+    let mut listener = b?
+    defer listener.close()
+    let lp = listener.local_port()
+    let port = lp?
+
+    let r = with_timeout(deadline_in(40), listener.accept()).await
+    let timed_out = match r { Result::Ok(_) => false, Result::Err(_) => true }
+    println(timed_out)
+    println(pending_timers())
+    println(listener.is_closed())
+
+    let h = startClient(port)
+    let a = listener.accept().await
+    let mut s = a?
+    defer s.close()
+    let rr = s.recv(16).await
+    let got = rr?
+    println(got.len() as i64)
+    let q = s.quiesce().await
+    q?
+    let cl = s.close()
+    cl?
+    let res = h.await
+    let n = res?
+    println(n)
+
+    let cl2 = listener.close()
+    cl2?
+    let cl3 = listener.close()
+    cl3?
+    println(listener.is_closed())
+    let lp2 = listener.local_port()
+    let lp2_err = match lp2 { Result::Ok(_) => false, Result::Err(_) => true }
+    println(lp2_err)
+    let a2 = listener.accept().await
+    let a2_err = match a2 { Result::Ok(_) => false, Result::Err(_) => true }
+    println(a2_err)
+    Result::Ok(())
+}
+"#,
+        &[],
+    );
+    assert_eq!(rc, 0, "stdout: {out}\nstderr: {err}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    assert_eq!(out, "true\ntrue\n0\nfalse\n1\n1\ntrue\ntrue\ntrue\n");
+}
+
+#[test]
 fn core_async_tcp_stream_case_runs() {
     let entry = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")

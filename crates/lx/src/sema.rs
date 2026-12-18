@@ -184,6 +184,7 @@ pub(crate) fn is_suspend_origin(name: &str) -> bool {
             | "net_async_connect"
             | "net_async_send_all"
             | "net_async_recv"
+            | "net_async_accept"
     ) || name == HANDLE_AWAIT_ORIGIN
         || name == METHOD_AWAIT_ORIGIN
 }
@@ -9712,6 +9713,16 @@ impl Checker {
                                 },
                                 Ty::Str,
                             ],
+                        }))),
+                    };
+                }
+                "net_async_accept" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64)],
+                        ret: Box::new(Ty::Future(Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Int(IntTy::I64), Ty::Str],
                         }))),
                     };
                 }

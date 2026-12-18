@@ -35,6 +35,7 @@ fn is_suspend_origin(name: &str) -> bool {
             | "net_async_connect"
             | "net_async_send_all"
             | "net_async_recv"
+            | "net_async_accept"
     ) || name == HANDLE_AWAIT_ORIGIN
         || name == METHOD_AWAIT_ORIGIN
 }
@@ -7982,9 +7983,9 @@ int lx_check_cancelled(void) {
 
 
 /* ===== L2 异步 TCP 内建运行时 =====
-   三个内建 future：net_async_connect / net_async_send_all / net_async_recv。
-   每个 fd 等待项注册到全局 poller 线程，等待就绪由 waker 唤醒任务；
-   取消通过 lx_future_cancel 钩子注销等待项，不泄漏 waker 引用。 */
+   四个内建 future：net_async_connect / net_async_send_all / net_async_recv /
+   net_async_accept。每个 fd 等待项注册到全局 poller 线程，等待就绪由 waker
+   唤醒任务；取消通过 lx_future_cancel 钩子注销等待项，不泄漏 waker 引用。 */
 typedef struct lx_fdw_ent {
     int64_t id;
     int64_t fd;
@@ -8969,6 +8970,121 @@ static int lx_anet_recv_poll(void *envv, void *ret, void *w) {
         if (rc == 2) {
             e->st = 2; e->have_result = 1;
             lx_anet_res_vec *r = (lx_anet_res_vec *)ret;
+            if (r) { r->tag = 1; r->u.Err.f0 = msg; }
+            return 0;
+        }
+        if (!w) { lx_fdw_block(e->fd, 1); continue; }
+        e->st = 1;
+        e->wid = lx_fdw_register(e->fd, 1, w);
+        return 1;
+    }
+}
+/* 非阻塞 accept：0 得到连接（已设非阻塞），1 暂无连接，2 错误。
+   监听 fd 首次调用时切成非阻塞；accept 失败的取消/超时不关闭监听 fd。 */
+static int32_t lx_anet_accept_once(int64_t fd, int64_t *out_fd, lx_str *msg) {
+    *out_fd = -1;
+    if (fd < 0) { *msg = lx_net_lit("accept: 无效句柄"); return 2; }
+#ifdef _WIN32
+    if (lx_net_wsa() != 0) { *msg = lx_net_lit("accept: 网络初始化失败"); return 2; }
+    u_long nb = 1;
+    if (ioctlsocket((SOCKET)(uintptr_t)fd, FIONBIO, &nb) != 0) {
+        *msg = lx_net_err_win("accept", WSAGetLastError());
+        return 2;
+    }
+    for (;;) {
+        SOCKET c = accept((SOCKET)(uintptr_t)fd, NULL, NULL);
+        if (c != INVALID_SOCKET) {
+            u_long cnb = 1;
+            if (ioctlsocket(c, FIONBIO, &cnb) != 0) {
+                *msg = lx_net_err_win("accept", WSAGetLastError());
+                closesocket(c);
+                return 2;
+            }
+            *out_fd = (int64_t)(uintptr_t)c;
+            return 0;
+        }
+        int e = WSAGetLastError();
+        if (e == WSAEINTR) continue;
+        if (e == WSAEWOULDBLOCK) return 1;
+        *msg = lx_net_err_win("accept", e);
+        return 2;
+    }
+#else
+    int fl = fcntl((int)fd, F_GETFL, 0);
+    if (fl < 0) { *msg = lx_net_err("accept", errno); return 2; }
+    if (!(fl & O_NONBLOCK) && fcntl((int)fd, F_SETFL, fl | O_NONBLOCK) != 0) {
+        *msg = lx_net_err("accept", errno);
+        return 2;
+    }
+    for (;;) {
+        int c = accept((int)fd, NULL, NULL);
+        if (c >= 0) {
+            int cfl = fcntl(c, F_GETFL, 0);
+            if (cfl < 0 || fcntl(c, F_SETFL, cfl | O_NONBLOCK) != 0) {
+                *msg = lx_net_err("accept", errno);
+                close(c);
+                return 2;
+            }
+            *out_fd = (int64_t)c;
+            return 0;
+        }
+        int e = errno;
+        if (e == EINTR) continue;
+        if (e == EAGAIN || e == EWOULDBLOCK) return 1;
+        *msg = lx_net_err("accept", e);
+        return 2;
+    }
+#endif
+}
+typedef struct lx_anet_accept_env {
+    int64_t fd;
+    int64_t wid;
+    int32_t st; /* 0=尝试 accept, 1=等待可读, 2=完成/取消 */
+    int32_t have_result;
+} lx_anet_accept_env;
+static void lx_anet_accept_cancel(void *envv) {
+    lx_anet_accept_env *e = (lx_anet_accept_env *)envv;
+    if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
+    /* 监听 socket 不因 accept 取消而关闭：只摘 waiter，fd 仍归 AsyncTcpListener */
+    if (e->st != 2) { e->st = 2; e->have_result = 0; }
+}
+static int lx_anet_accept_poll(void *envv, void *ret, void *w) {
+    lx_anet_accept_env *e = (lx_anet_accept_env *)envv;
+    if (e->st == 2) {
+        if (!e->have_result) {
+            lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+            e->have_result = 1;
+        }
+        return 0;
+    }
+    if (lx_check_cancelled()) {
+        if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
+        e->st = 2; e->have_result = 1;
+        lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+        return 0;
+    }
+    for (;;) {
+        if (e->st == 1) {
+            if (e->wid) {
+                if (!lx_fdw_consume(e->wid)) return 1;
+                e->wid = 0;
+            }
+            e->st = 0;
+        }
+        int64_t cfd = -1;
+        lx_str msg = (lx_str){ NULL, 0 };
+        int32_t rc = lx_anet_accept_once(e->fd, &cfd, &msg);
+        if (rc == 0) {
+            e->st = 2; e->have_result = 1;
+            lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
+            if (r) { r->tag = 0; r->u.Ok.f0 = cfd; }
+            return 0;
+        }
+        if (rc == 2) {
+            e->st = 2; e->have_result = 1;
+            lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
             if (r) { r->tag = 1; r->u.Err.f0 = msg; }
             return 0;
         }
@@ -11491,7 +11607,8 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
     }
 
     /// L2 异步 TCP 内建 future 构造：net_async_connect / net_async_send_all /
-    /// net_async_recv。env 存参数与等待状态，结果槽内联在 future 之后。
+    /// net_async_recv / net_async_accept。env 存参数与等待状态，结果槽内联在
+    /// future 之后。
     fn async_net_future_expr(
         &mut self,
         name: &str,
@@ -11593,6 +11710,30 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 );
                 (code, Some(CTy::Future(Box::new(CTy::Named(rname)))))
             }
+            "net_async_accept" => {
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::I64, CTy::Str]) else {
+                    self.err("LX0250", "内建 `Result<i64, str>` 实例化失败", span);
+                    return ("0".into(), None);
+                };
+                let (f, ft) = match args.first() {
+                    Some(a) => self.expr_expect(a, Some(CTy::I64)),
+                    None => ("0".to_string(), Some(CTy::I64)),
+                };
+                let f = self.coerce(&ft, &CTy::I64, f);
+                let id = self.block_id;
+                self.block_id += 1;
+                let code = format!(
+                    "__extension__ ({{ int64_t _afd{id} = {f}; \
+                     lx_anet_accept_env *_ae{id} = (lx_anet_accept_env *)lx_gc_alloc(sizeof(lx_anet_accept_env)); \
+                     lx_gc_keep((void *)_ae{id}); _ae{id}->fd = _afd{id}; \
+                     _ae{id}->wid = 0; _ae{id}->st = 0; _ae{id}->have_result = 0; \
+                     lx_future *_af{id} = (lx_future *)lx_gc_alloc(sizeof(lx_future) + sizeof({rname})); \
+                     lx_gc_keep((void *)_af{id}); _af{id}->fn = &lx_anet_accept_poll; \
+                     _af{id}->env = (void *)_ae{id}; _af{id}->cancelled = 0; \
+                     _af{id}->cancel = &lx_anet_accept_cancel; _af{id}; }})"
+                );
+                (code, Some(CTy::Future(Box::new(CTy::Named(rname)))))
+            }
             _ => ("0".into(), None),
         }
     }
@@ -11683,7 +11824,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         }
         if matches!(
             name.as_str(),
-            "net_async_connect" | "net_async_send_all" | "net_async_recv"
+            "net_async_connect" | "net_async_send_all" | "net_async_recv" | "net_async_accept"
         ) {
             return self.async_net_future_expr(&name, args, base.span);
         }
@@ -18715,6 +18856,9 @@ static void __N___clear(__N__ *m) {
                         "net_async_recv" => self
                             .instantiate_enum("Result", &[CTy::Vec(Box::new(CTy::U8)), CTy::Str])
                             .map(|n| CTy::Future(Box::new(CTy::Named(n)))),
+                        "net_async_accept" => self
+                            .instantiate_enum("Result", &[CTy::I64, CTy::Str])
+                            .map(|n| CTy::Future(Box::new(CTy::Named(n)))),
                         "check_cancelled" => Some(CTy::Bool),
                         // 系统接口：环境变量。`env(name)` → `Option<str>`，
                         // `set_env(name, value)` → bool
@@ -23356,7 +23500,7 @@ static void __N___clear(__N__ *m) {
                 )
             }
             // L2 异步 TCP 内建 future（core::net::AsyncTcpStream 包装）
-            "net_async_connect" | "net_async_send_all" | "net_async_recv" => {
+            "net_async_connect" | "net_async_send_all" | "net_async_recv" | "net_async_accept" => {
                 return self.async_net_future_expr(&name, args, span);
             }
             // 同步 TCP 底层原语（core::net::TcpStream 包装）

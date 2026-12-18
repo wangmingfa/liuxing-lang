@@ -1,0 +1,59 @@
+// 演示 core::net::AsyncTcpListener：异步 bind / accept，接受连接得到 AsyncTcpStream
+// 后在两个任务间完成收发与两段收尾；本地回环客户端由同步 TcpStream 线程发起。
+// 运行：lx run examples/async/async_tcp_listener.lx
+// 预期输出：server got: / 5 / client got: / 4 / listener closed before: / false /
+// listener closed after: / true
+
+fn clientOnce(port: i32): Result<i64, str> {
+    let c = core::net::TcpStream::connect("127.0.0.1", port)
+    let mut s = c?
+    let msg = "ping\n".to_bytes()
+    let sr = s.send(&msg[..])
+    sr?
+    let rr = s.recv(64)
+    let got = rr?
+    let cl = s.close()
+    cl?
+    Result::Ok(got.len() as i64)
+}
+
+fn startClient(port: i32): JoinHandle<Result<i64, str>> {
+    spawn_thread { clientOnce(port) }
+}
+
+async fn main(): Result<(), str> {
+    let b = core::net::AsyncTcpListener::bind("127.0.0.1", 0).await
+    let mut listener = b?
+    defer listener.close()
+    let lp = listener.local_port()
+    let port = lp?
+
+    let h = startClient(port)
+    let a = listener.accept().await
+    let mut server = a?
+    defer server.close()
+
+    let cr = server.recv(64).await
+    let got = cr?
+    println("server got:")
+    println(got.len() as i64)
+    let rep = "PONG".to_bytes()
+    let sr = server.send(&rep[..]).await
+    sr?
+    let q = server.quiesce().await
+    q?
+    let cl = server.close()
+    cl?
+
+    let res = h.await
+    let n = res?
+    println("client got:")
+    println(n)
+    println("listener closed before:")
+    println(listener.is_closed())
+    let cl2 = listener.close()
+    cl2?
+    println("listener closed after:")
+    println(listener.is_closed())
+    Result::Ok(())
+}

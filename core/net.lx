@@ -1,10 +1,12 @@
-// 同步 TCP 网络接口（后续批次：TcpListener 服务端 + 地址查询）。
+// TCP 网络接口：同步 TcpStream/TcpListener + L2 异步 AsyncTcpStream/AsyncTcpListener。
 //
-// 只提供阻塞语义：TcpStream（connect / send / recv / shutdown / close / set_timeout）
+// 同步接口提供阻塞语义：TcpStream（connect / send / recv / shutdown / close / set_timeout）
 // 与 TcpListener（bind / accept / local_port / close）。
 // 底层 fd 由编译器内建 `net_*_fd` 操作，跨 POSIX 与 Windows Winsock；
-// 两者都实现 `close()`（幂等、可失败）与 `drop()`（兜底关闭），
-// 忘记 close 会触发 W0101 告警（见资源规范 §6）。异步侧在后续批次提供。
+// 都实现 `close()`（幂等、可失败）与 `drop()`（兜底关闭），
+// 忘记 close 会触发 W0101 告警（见资源规范 §6）。
+// 异步接口由运行时 fd waiter poller 驱动，不阻塞 worker 线程；监听 socket 的
+// `accept` 可被 with_timeout/取消打断且不关闭监听 fd。
 
 pub struct TcpStream {
     fd: i64,
@@ -127,6 +129,65 @@ impl TcpListener {
     }
 
     // 兜底：未显式 close 时在 drop 里关闭 fd
+    fn drop() {
+        if self.closed {
+            return
+        }
+        let _ = net_close_fd(self.fd)
+    }
+}
+
+// L2 异步 TCP 监听器（设计 v2 §6）：bind / accept 为 async，local_port /
+// close / is_closed / drop 为同步。监听 socket 无应用层缓冲，不提供 quiesce；
+// accept 取消/超时只注销等待项，不关闭监听 fd，之后仍可继续 accept。
+pub struct AsyncTcpListener {
+    fd: i64,
+    closed: bool,
+}
+
+impl AsyncTcpListener {
+    // 绑定 host:port 并监听；port 为 0 时由系统分配临时端口。
+    // 地址解析沿用同步 bind 路径（IP 字面量无 DNS 延迟）。
+    async fn bind(host: str, port: i32): Result<AsyncTcpListener, str> {
+        let r = net_listen_fd(host, port)
+        let fd = r?
+        Result::Ok(AsyncTcpListener { fd: fd, closed: false })
+    }
+
+    // 异步等待一个新连接；返回的 AsyncTcpStream 需要 quiesce + close（或 defer close）。
+    async fn accept(&mut self): Result<AsyncTcpStream, str> {
+        if self.closed {
+            return Result::Err("AsyncTcpListener: 已关闭")
+        }
+        let r = net_async_accept(self.fd).await
+        let fd = r?
+        Result::Ok(AsyncTcpStream { fd: fd, closed: false, quiesced: false })
+    }
+
+    // 实际绑定的本地端口（bind 传 0 后读取临时端口）
+    fn local_port(&self): Result<i32, str> {
+        if self.closed {
+            return Result::Err("AsyncTcpListener: 已关闭")
+        }
+        net_local_port_fd(self.fd)
+    }
+
+    // 幂等关闭：已关闭直接 Ok；成功后标记 closed，drop 不再重复关闭
+    fn close(&mut self): Result<(), str> {
+        if self.closed {
+            return Result::Ok(())
+        }
+        let fd = self.fd
+        self.closed = true
+        self.fd = -1
+        net_close_fd(fd)
+    }
+
+    fn is_closed(&self): bool {
+        self.closed
+    }
+
+    // 兜底：未显式 close 时在 drop 里释放 fd
     fn drop() {
         if self.closed {
             return
