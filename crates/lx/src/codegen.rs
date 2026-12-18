@@ -8103,20 +8103,69 @@ typedef struct lx_anet_res_vec {
     int32_t tag;
     union { struct { lx_anet_vec_u8 f0; } Ok; struct { lx_str f0; } Err; } u;
 } lx_anet_res_vec;
-/* 非阻塞 connect 启动：0 完成，1 进行中，2 失败。 */
-static int32_t lx_anet_connect_start(lx_str host, int32_t port, int64_t *out_fd, lx_str *msg) {
-    *out_fd = -1;
-#ifdef _WIN32
-    if (lx_net_wsa() != 0) { *msg = lx_net_lit("connect: 网络初始化失败"); return 2; }
-#endif
-    if (port <= 0 || port > 65535) { *msg = lx_net_lit("connect: 端口必须在 1..65535"); return 2; }
-    if (host.len <= 0) { *msg = lx_net_lit("connect: 主机为空"); return 2; }
-    char *h = (char *)malloc((size_t)host.len + 1);
-    if (!h) { *msg = lx_net_lit("connect: 内存不足"); return 2; }
-    memcpy(h, host.data, (size_t)host.len);
-    h[host.len] = '\0';
+/* ===== 异步 DNS：固定 resolver 线程池 =====
+   getaddrinfo 是阻塞 API，放进固定大小线程池避免卡住 poll/任务线程；
+   job 用 malloc 管理（worker 线程不碰 GC 堆），结果由 poll 线程取走后释放。
+   取消时 detach：若查询未完成只标 abandoned，worker 完成后自行释放；
+   已完成的 job 由 detach 立即释放。 */
+typedef struct lx_dns_addr {
+    struct sockaddr_storage ss;
+    int32_t len;
+    int32_t family;
+    int32_t socktype;
+    int32_t protocol;
+} lx_dns_addr;
+typedef struct lx_dns_job {
+    struct lx_dns_job *next;
+    char *host;
     char portbuf[16];
-    snprintf(portbuf, sizeof portbuf, "%d", (int)port);
+    int32_t gai;
+    int32_t oom;
+    int32_t naddrs;
+    lx_dns_addr *addrs;
+    int32_t done;
+    int32_t abandoned;
+    int32_t has_waker;
+    void *waker;
+} lx_dns_job;
+static pthread_mutex_t lx_dns_mtx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t lx_dns_cv = PTHREAD_COND_INITIALIZER;
+static lx_dns_job *lx_dns_head;
+static lx_dns_job *lx_dns_tail;
+static int lx_dns_started;
+static int32_t lx_dns_threads = 4;
+static int32_t lx_dns_workers = 0;
+
+static char *lx_dns_cstr(lx_str host) {
+    char *h = (char *)malloc((size_t)host.len + 1);
+    if (!h) return NULL;
+    if (host.len > 0) memcpy(h, host.data, (size_t)host.len);
+    h[host.len] = '\0';
+    return h;
+}
+static int32_t lx_dns_copy_addrs(struct addrinfo *res, lx_dns_addr **out, int32_t *out_n, int32_t *oom) {
+    *out = NULL; *out_n = 0; *oom = 0;
+    int32_t n = 0;
+    for (struct addrinfo *ai = res; ai; ai = ai->ai_next) n += 1;
+    if (n <= 0) return 1;
+    lx_dns_addr *arr = (lx_dns_addr *)calloc((size_t)n, sizeof(lx_dns_addr));
+    if (!arr) { *oom = 1; return 0; }
+    int32_t i = 0;
+    for (struct addrinfo *ai = res; ai && i < n; ai = ai->ai_next) {
+        if (ai->ai_addrlen > sizeof(struct sockaddr_storage)) continue;
+        memcpy(&arr[i].ss, ai->ai_addr, (size_t)ai->ai_addrlen);
+        arr[i].len = (int32_t)ai->ai_addrlen;
+        arr[i].family = (int32_t)ai->ai_family;
+        arr[i].socktype = (int32_t)ai->ai_socktype;
+        arr[i].protocol = (int32_t)ai->ai_protocol;
+        i += 1;
+    }
+    *out = arr; *out_n = i;
+    return 1;
+}
+/* 同步解析（无 waker 路径 / 线程池创建失败回退）：0 成功，1 解析错误，2 内存不足 */
+static int32_t lx_dns_resolve_cstr(const char *h, const char *portbuf, lx_dns_addr **out, int32_t *out_n, int32_t *gai_out, int32_t *oom) {
+    *out = NULL; *out_n = 0; *gai_out = 0; *oom = 0;
     struct addrinfo hints;
     memset(&hints, 0, sizeof hints);
     hints.ai_family = AF_UNSPEC;
@@ -8124,48 +8173,219 @@ static int32_t lx_anet_connect_start(lx_str host, int32_t port, int64_t *out_fd,
     hints.ai_protocol = IPPROTO_TCP;
     struct addrinfo *res = NULL;
     int gai = getaddrinfo(h, portbuf, &hints, &res);
+    if (gai != 0) { *gai_out = gai; return 1; }
+    int32_t ok = lx_dns_copy_addrs(res, out, out_n, oom);
+    freeaddrinfo(res);
+    return ok ? 0 : 2;
+}
+/* IP 字面量快路径：带 AI_NUMERICHOST 的 getaddrinfo 不发 DNS。0=字面量，1=非字面量，2=内存不足 */
+static int32_t lx_dns_literal(lx_str host, int32_t port, lx_dns_addr **out, int32_t *out_n) {
+    char *h = lx_dns_cstr(host);
+    if (!h) return 2;
+    char portbuf[16];
+    snprintf(portbuf, sizeof portbuf, "%d", (int)port);
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_protocol = IPPROTO_TCP;
+    hints.ai_flags = AI_NUMERICHOST;
+    struct addrinfo *res = NULL;
+    int gai = getaddrinfo(h, portbuf, &hints, &res);
     free(h);
-#ifdef _WIN32
-    if (gai != 0) { *msg = lx_net_err_win("connect 地址解析", gai); return 2; }
-#else
-    if (gai != 0) { *msg = lx_net_detail("connect 地址解析", gai_strerror(gai)); return 2; }
-#endif
+    if (gai != 0) return 1;
+    int32_t oom = 0;
+    int32_t ok = lx_dns_copy_addrs(res, out, out_n, &oom);
+    freeaddrinfo(res);
+    if (!ok && oom) return 2;
+    if (!ok || *out_n <= 0) return 1;
+    return 0;
+}
+static void *lx_dns_worker(void *arg) {
+    (void)arg;
+    for (;;) {
+        pthread_mutex_lock(&lx_dns_mtx);
+        while (!lx_dns_head) pthread_cond_wait(&lx_dns_cv, &lx_dns_mtx);
+        lx_dns_job *job = lx_dns_head;
+        lx_dns_head = job->next;
+        if (!lx_dns_head) lx_dns_tail = NULL;
+        int skip = job->abandoned;
+        pthread_mutex_unlock(&lx_dns_mtx);
+        if (skip) {
+            free(job->host);
+            free(job);
+            continue;
+        }
+        /* 测试钩子：放大解析耗时，确定性验证异步等待/超时/取消（不改变正常路径）。 */
+        const char *td = getenv("LX_DNS_TEST_DELAY_MS");
+        if (td && *td) {
+            int dms = atoi(td);
+            if (dms > 0 && dms <= 60000) lx_sleep_blocking(dms);
+        }
+        lx_dns_addr *addrs = NULL;
+        int32_t naddrs = 0;
+        int32_t gai = 0, oom = 0;
+        int32_t rr = lx_dns_resolve_cstr(job->host, job->portbuf, &addrs, &naddrs, &gai, &oom);
+        free(job->host);
+        job->host = NULL;
+        if (rr == 2) { oom = 1; addrs = NULL; naddrs = 0; }
+        void *w = NULL;
+        int abandoned = 0;
+        pthread_mutex_lock(&lx_dns_mtx);
+        job->gai = gai;
+        job->oom = oom;
+        job->addrs = addrs;
+        job->naddrs = naddrs;
+        job->done = 1;
+        if (job->has_waker) { w = job->waker; job->has_waker = 0; job->waker = NULL; }
+        abandoned = job->abandoned;
+        pthread_cond_broadcast(&lx_dns_cv);
+        pthread_mutex_unlock(&lx_dns_mtx);
+        if (w) { lx_waker_wake(w); lx_task_handle_timer_unref(w); }
+        if (abandoned) {
+            free(job->addrs);
+            free(job);
+        }
+    }
+    return NULL;
+}
+/* 调用方持有 lx_dns_mtx；创建固定数量 worker（默认 4，LX_DNS_THREADS 1..32 可调）。 */
+static void lx_dns_pool_init_locked(void) {
+    lx_dns_started = 1;
+    const char *env = getenv("LX_DNS_THREADS");
+    if (env && *env) {
+        char *end = NULL;
+        long v = strtol(env, &end, 10);
+        if (end && *end == '\0' && v >= 1 && v <= 32) lx_dns_threads = (int32_t)v;
+    }
+    lx_dns_workers = 0;
+    for (int32_t i = 0; i < lx_dns_threads; i++) {
+        pthread_t th;
+        if (pthread_create(&th, (const pthread_attr_t *)0, lx_dns_worker, (void *)0) == 0) {
+            pthread_detach(th);
+            lx_dns_workers += 1;
+        }
+    }
+}
+/* 提交异步解析：返回 job；NULL 表示线程池不可用或内存不足（调用方回退同步解析）。 */
+static lx_dns_job *lx_dns_submit(lx_str host, int32_t port) {
+    char *h = lx_dns_cstr(host);
+    if (!h) return NULL;
+    lx_dns_job *job = (lx_dns_job *)calloc(1, sizeof(lx_dns_job));
+    if (!job) { free(h); return NULL; }
+    job->host = h;
+    snprintf(job->portbuf, sizeof job->portbuf, "%d", (int)port);
+    pthread_mutex_lock(&lx_dns_mtx);
+    if (!lx_dns_started) lx_dns_pool_init_locked();
+    if (lx_dns_workers <= 0) {
+        pthread_mutex_unlock(&lx_dns_mtx);
+        free(h);
+        free(job);
+        return NULL;
+    }
+    job->next = NULL;
+    if (lx_dns_tail) lx_dns_tail->next = job; else lx_dns_head = job;
+    lx_dns_tail = job;
+    pthread_cond_broadcast(&lx_dns_cv);
+    pthread_mutex_unlock(&lx_dns_mtx);
+    return job;
+}
+static int lx_dns_job_attach(lx_dns_job *job, void *w) {
+    if (!job) return 0;
+    if (w) lx_task_handle_timer_ref(w);
+    int attached = 0;
+    int used = 0;
+    pthread_mutex_lock(&lx_dns_mtx);
+    if (!job->done) {
+        if (w && !job->has_waker) { job->waker = w; job->has_waker = 1; used = 1; }
+        attached = 1;
+    }
+    pthread_mutex_unlock(&lx_dns_mtx);
+    if (w && !used) lx_task_handle_timer_unref(w);
+    return attached ? 1 : 0;
+}
+static void lx_dns_job_wait(lx_dns_job *job) {
+    if (!job) return;
+    pthread_mutex_lock(&lx_dns_mtx);
+    while (!job->done) pthread_cond_wait(&lx_dns_cv, &lx_dns_mtx);
+    pthread_mutex_unlock(&lx_dns_mtx);
+}
+/* 取走结果并归还 job 所有权：调用方负责 free(*out_addrs) 与 free(job)。
+   job 已完成时返回 1；未完成返回 0（不修改 out）。 */
+static int lx_dns_job_take(lx_dns_job *job, lx_dns_addr **out_addrs, int32_t *out_n, int32_t *out_gai, int32_t *out_oom) {
+    if (!job) return 0;
+    pthread_mutex_lock(&lx_dns_mtx);
+    if (!job->done) { pthread_mutex_unlock(&lx_dns_mtx); return 0; }
+    *out_addrs = job->addrs;
+    *out_n = job->naddrs;
+    *out_gai = job->gai;
+    *out_oom = job->oom;
+    job->addrs = NULL;
+    pthread_mutex_unlock(&lx_dns_mtx);
+    return 1;
+}
+/* 取消时从 env 摘除 job：未完成只标 abandoned，worker 完成时释放；
+   已完成则由这里释放。waker 引用同步归还。 */
+static void lx_dns_job_detach(lx_dns_job *job) {
+    if (!job) return;
+    void *w = NULL;
+    int free_now = 0;
+    pthread_mutex_lock(&lx_dns_mtx);
+    if (!job->done) {
+        job->abandoned = 1;
+        if (job->has_waker) { w = job->waker; job->has_waker = 0; job->waker = NULL; }
+    } else {
+        free_now = 1;
+    }
+    pthread_mutex_unlock(&lx_dns_mtx);
+    if (w) lx_task_handle_timer_unref(w);
+    if (free_now) { free(job->addrs); free(job->host); free(job); }
+}
+/* 用已解析的候选地址启动非阻塞 connect：0 完成，1 进行中，2 失败。
+   start 是本次尝试的起始下标；*next_idx 输出下一个候选下标（失败后可继续试）。 */
+static int32_t lx_anet_connect_begin(lx_dns_addr *addrs, int32_t naddrs, int32_t start, int32_t *next_idx, int64_t *out_fd, lx_str *msg) {
+    *out_fd = -1;
+    *next_idx = start;
     int64_t got = -1;
     int last = 0;
     int pending = 0;
-    for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+    for (int32_t i = start; i < naddrs; i++) {
+        lx_dns_addr *a = &addrs[i];
+        struct sockaddr *sa = (struct sockaddr *)&a->ss;
 #ifdef _WIN32
-        SOCKET s = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        SOCKET s = socket(a->family, a->socktype, a->protocol);
         if (s == INVALID_SOCKET) { last = WSAGetLastError(); continue; }
         u_long nb = 1;
         if (ioctlsocket(s, FIONBIO, &nb) != 0) { last = WSAGetLastError(); closesocket(s); continue; }
-        int r = connect(s, ai->ai_addr, (int)ai->ai_addrlen);
-        if (r == 0) { got = (int64_t)(uintptr_t)s; break; }
+        int r = connect(s, sa, (int)a->len);
+        if (r == 0) { got = (int64_t)(uintptr_t)s; *next_idx = i + 1; break; }
         last = WSAGetLastError();
         if (last == WSAEWOULDBLOCK || last == WSAEINPROGRESS) {
             got = (int64_t)(uintptr_t)s;
             pending = 1;
+            *next_idx = i + 1;
             break;
         }
         closesocket(s);
 #else
-        int s = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        int s = socket(a->family, a->socktype, a->protocol);
         if (s < 0) { last = errno; continue; }
         int fl = fcntl(s, F_GETFL, 0);
         if (fl < 0 || fcntl(s, F_SETFL, fl | O_NONBLOCK) != 0) { last = errno; close(s); continue; }
-        int r = connect(s, ai->ai_addr, ai->ai_addrlen);
-        if (r == 0) { got = (int64_t)s; break; }
+        int r = connect(s, sa, (socklen_t)a->len);
+        if (r == 0) { got = (int64_t)s; *next_idx = i + 1; break; }
         last = errno;
         if (last == EINPROGRESS) {
             got = (int64_t)s;
             pending = 1;
+            *next_idx = i + 1;
             break;
         }
         close(s);
 #endif
     }
-    freeaddrinfo(res);
     if (got < 0) {
+        *next_idx = naddrs;
 #ifdef _WIN32
         *msg = lx_net_err_win("connect", last ? last : WSAECONNREFUSED);
 #else
@@ -8282,12 +8502,18 @@ typedef struct lx_anet_connect_env {
     int32_t port;
     int64_t fd;
     int64_t wid;
-    int32_t st;
+    int32_t st; /* 0=待解析, 1=等待可写, 2=完成/取消, 3=异步解析中, 4=有地址待 connect */
     int32_t have_result;
+    lx_dns_job *dns_job;
+    lx_dns_addr *addrs;
+    int32_t naddrs;
+    int32_t next_idx;
 } lx_anet_connect_env;
 static void lx_anet_connect_cancel(void *envv) {
     lx_anet_connect_env *e = (lx_anet_connect_env *)envv;
     if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
+    if (e->dns_job) { lx_dns_job_detach(e->dns_job); e->dns_job = NULL; }
+    if (e->addrs) { free(e->addrs); e->addrs = NULL; e->naddrs = 0; }
     if (e->st == 1 && e->fd >= 0) {
         lx_str m = (lx_str){ NULL, 0 };
         lx_net_close(e->fd, &m);
@@ -8307,6 +8533,8 @@ static int lx_anet_connect_poll(void *envv, void *ret, void *w) {
     }
     if (lx_check_cancelled()) {
         if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
+        if (e->dns_job) { lx_dns_job_detach(e->dns_job); e->dns_job = NULL; }
+        if (e->addrs) { free(e->addrs); e->addrs = NULL; e->naddrs = 0; }
         if (e->st == 1 && e->fd >= 0) {
             lx_str m = (lx_str){ NULL, 0 };
             lx_net_close(e->fd, &m);
@@ -8318,63 +8546,231 @@ static int lx_anet_connect_poll(void *envv, void *ret, void *w) {
         if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
         return 0;
     }
-    if (e->st == 0) {
-        int64_t fd = -1;
-        lx_str msg = (lx_str){ NULL, 0 };
-        int32_t rc = lx_anet_connect_start(e->host, e->port, &fd, &msg);
-        if (rc == 0) {
-            e->st = 2; e->have_result = 1;
+    for (;;) {
+        if (e->st == 0) {
             lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
-            if (r) { r->tag = 0; r->u.Ok.f0 = fd; }
-            return 0;
+#ifdef _WIN32
+            if (lx_net_wsa() != 0) {
+                e->st = 2; e->have_result = 1;
+                if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("connect: 网络初始化失败"); }
+                return 0;
+            }
+#endif
+            if (e->port <= 0 || e->port > 65535) {
+                e->st = 2; e->have_result = 1;
+                if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("connect: 端口必须在 1..65535"); }
+                return 0;
+            }
+            if (e->host.len <= 0) {
+                e->st = 2; e->have_result = 1;
+                if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("connect: 主机为空"); }
+                return 0;
+            }
+            lx_dns_addr *addrs = NULL;
+            int32_t naddrs = 0;
+            int32_t lit = lx_dns_literal(e->host, e->port, &addrs, &naddrs);
+            if (lit == 2) {
+                e->st = 2; e->have_result = 1;
+                if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("connect 地址解析: 内存不足"); }
+                return 0;
+            }
+            if (lit == 0) {
+                e->addrs = addrs;
+                e->naddrs = naddrs;
+                e->next_idx = 0;
+                e->st = 4;
+                continue;
+            }
+            if (!w) {
+                char *h = lx_dns_cstr(e->host);
+                if (!h) {
+                    e->st = 2; e->have_result = 1;
+                    if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("connect 地址解析: 内存不足"); }
+                    return 0;
+                }
+                char portbuf[16];
+                snprintf(portbuf, sizeof portbuf, "%d", (int)e->port);
+                int32_t gai = 0, oom = 0;
+                int32_t rr = lx_dns_resolve_cstr(h, portbuf, &addrs, &naddrs, &gai, &oom);
+                free(h);
+                if (rr == 2 || oom) {
+                    e->st = 2; e->have_result = 1;
+                    if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("connect 地址解析: 内存不足"); }
+                    return 0;
+                }
+                if (rr != 0) {
+                    e->st = 2; e->have_result = 1;
+                    lx_str msg;
+#ifdef _WIN32
+                    msg = lx_net_err_win("connect 地址解析", gai);
+#else
+                    msg = lx_net_detail("connect 地址解析", gai_strerror(gai));
+#endif
+                    if (r) { r->tag = 1; r->u.Err.f0 = msg; }
+                    return 0;
+                }
+                e->addrs = addrs;
+                e->naddrs = naddrs;
+                e->next_idx = 0;
+                e->st = 4;
+                continue;
+            }
+            lx_dns_job *job = lx_dns_submit(e->host, e->port);
+            if (job) {
+                e->dns_job = job;
+                e->st = 3;
+                if (lx_dns_job_attach(job, w)) return 1;
+                continue;
+            }
+            /* 线程池不可用：回退为同步解析，结果语义不变 */
+            char *h = lx_dns_cstr(e->host);
+            if (!h) {
+                e->st = 2; e->have_result = 1;
+                if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("connect 地址解析: 内存不足"); }
+                return 0;
+            }
+            char portbuf[16];
+            snprintf(portbuf, sizeof portbuf, "%d", (int)e->port);
+            int32_t gai = 0, oom = 0;
+            int32_t rr = lx_dns_resolve_cstr(h, portbuf, &addrs, &naddrs, &gai, &oom);
+            free(h);
+            if (rr == 2 || oom) {
+                e->st = 2; e->have_result = 1;
+                if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("connect 地址解析: 内存不足"); }
+                return 0;
+            }
+            if (rr != 0) {
+                e->st = 2; e->have_result = 1;
+                lx_str msg;
+#ifdef _WIN32
+                msg = lx_net_err_win("connect 地址解析", gai);
+#else
+                msg = lx_net_detail("connect 地址解析", gai_strerror(gai));
+#endif
+                if (r) { r->tag = 1; r->u.Err.f0 = msg; }
+                return 0;
+            }
+            e->addrs = addrs;
+            e->naddrs = naddrs;
+            e->next_idx = 0;
+            e->st = 4;
+            continue;
         }
-        if (rc != 1) {
+        if (e->st == 3) {
+            lx_dns_job *job = e->dns_job;
+            lx_dns_addr *addrs = NULL;
+            int32_t naddrs = 0, gai = 0, oom = 0;
+            if (!job) {
+                e->st = 2; e->have_result = 1;
+                lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
+                if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("connect 地址解析: 内部状态错误"); }
+                return 0;
+            }
+            if (!lx_dns_job_take(job, &addrs, &naddrs, &gai, &oom)) {
+                if (w) {
+                    if (lx_dns_job_attach(job, w)) return 1;
+                } else {
+                    lx_dns_job_wait(job);
+                }
+                continue;
+            }
+            e->dns_job = NULL;
+            free(job);
+            if (oom) {
+                e->st = 2; e->have_result = 1;
+                lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
+                if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("connect 地址解析: 内存不足"); }
+                return 0;
+            }
+            if (gai != 0) {
+                e->st = 2; e->have_result = 1;
+                lx_str msg;
+#ifdef _WIN32
+                msg = lx_net_err_win("connect 地址解析", gai);
+#else
+                msg = lx_net_detail("connect 地址解析", gai_strerror(gai));
+#endif
+                lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
+                if (r) { r->tag = 1; r->u.Err.f0 = msg; }
+                return 0;
+            }
+            e->addrs = addrs;
+            e->naddrs = naddrs;
+            e->next_idx = 0;
+            e->st = 4;
+            continue;
+        }
+        if (e->st == 4) {
+            int64_t fd = -1;
+            int32_t next = e->next_idx;
+            lx_str msg = (lx_str){ NULL, 0 };
+            int32_t rc = lx_anet_connect_begin(e->addrs, e->naddrs, e->next_idx, &next, &fd, &msg);
+            e->next_idx = next;
+            if (rc == 0) {
+                free(e->addrs); e->addrs = NULL; e->naddrs = 0;
+                e->st = 2; e->have_result = 1;
+                lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
+                if (r) { r->tag = 0; r->u.Ok.f0 = fd; }
+                return 0;
+            }
+            if (rc != 1) {
+                free(e->addrs); e->addrs = NULL; e->naddrs = 0;
+                e->st = 2; e->have_result = 1;
+                lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
+                if (r) { r->tag = 1; r->u.Err.f0 = msg; }
+                return 0;
+            }
+            e->fd = fd;
+            if (!w) {
+                lx_fdw_block(fd, 2);
+                lx_str m2 = (lx_str){ NULL, 0 };
+                int32_t rc2 = lx_anet_connect_finish(fd, &m2);
+                if (rc2 == 0) {
+                    free(e->addrs); e->addrs = NULL; e->naddrs = 0;
+                    e->st = 2; e->have_result = 1;
+                    lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
+                    if (r) { r->tag = 0; r->u.Ok.f0 = fd; }
+                    return 0;
+                }
+                lx_str cm = (lx_str){ NULL, 0 };
+                lx_net_close(fd, &cm);
+                e->fd = -1;
+                if (e->next_idx < e->naddrs) { e->st = 4; continue; }
+                free(e->addrs); e->addrs = NULL; e->naddrs = 0;
+                e->st = 2; e->have_result = 1;
+                lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
+                if (r) { r->tag = 1; r->u.Err.f0 = m2; }
+                return 0;
+            }
+            e->wid = lx_fdw_register(fd, 2, w);
+            e->st = 1;
+            return 1;
+        }
+        if (e->st == 1) {
+            if (e->wid) {
+                if (!lx_fdw_consume(e->wid)) return 1;
+                e->wid = 0;
+            }
+            lx_str msg = (lx_str){ NULL, 0 };
+            int32_t rc = lx_anet_connect_finish(e->fd, &msg);
+            if (rc == 0) {
+                free(e->addrs); e->addrs = NULL; e->naddrs = 0;
+                e->st = 2; e->have_result = 1;
+                lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
+                if (r) { r->tag = 0; r->u.Ok.f0 = e->fd; }
+                return 0;
+            }
+            lx_str cm = (lx_str){ NULL, 0 };
+            if (e->fd >= 0) { lx_net_close(e->fd, &cm); e->fd = -1; }
+            if (e->next_idx < e->naddrs) { e->st = 4; continue; }
+            free(e->addrs); e->addrs = NULL; e->naddrs = 0;
             e->st = 2; e->have_result = 1;
             lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
             if (r) { r->tag = 1; r->u.Err.f0 = msg; }
             return 0;
         }
-        e->fd = fd;
-        if (!w) {
-            lx_fdw_block(fd, 2);
-            lx_str m2 = (lx_str){ NULL, 0 };
-            int32_t rc2 = lx_anet_connect_finish(fd, &m2);
-            if (rc2 == 0) {
-                e->st = 2; e->have_result = 1;
-                lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
-                if (r) { r->tag = 0; r->u.Ok.f0 = fd; }
-            } else {
-                lx_str cm = (lx_str){ NULL, 0 };
-                lx_net_close(fd, &cm);
-                e->fd = -1;
-                e->st = 2; e->have_result = 1;
-                lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
-                if (r) { r->tag = 1; r->u.Err.f0 = m2; }
-            }
-            return 0;
-        }
-        e->wid = lx_fdw_register(fd, 2, w);
-        e->st = 1;
-        return 1;
-    }
-    if (e->wid) {
-        if (!lx_fdw_consume(e->wid)) return 1;
-        e->wid = 0;
-    }
-    lx_str msg = (lx_str){ NULL, 0 };
-    int32_t rc = lx_anet_connect_finish(e->fd, &msg);
-    if (rc == 0) {
-        e->st = 2; e->have_result = 1;
-        lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
-        if (r) { r->tag = 0; r->u.Ok.f0 = e->fd; }
         return 0;
     }
-    lx_str cm = (lx_str){ NULL, 0 };
-    if (e->fd >= 0) { lx_net_close(e->fd, &cm); e->fd = -1; }
-    e->st = 2; e->have_result = 1;
-    lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
-    if (r) { r->tag = 1; r->u.Err.f0 = msg; }
-    return 0;
 }
 typedef struct lx_anet_send_env {
     int64_t fd;
@@ -11010,6 +11406,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                      lx_anet_connect_env *_ae{id} = (lx_anet_connect_env *)lx_gc_alloc(sizeof(lx_anet_connect_env)); \
                      lx_gc_keep((void *)_ae{id}); _ae{id}->host = _ah{id}; _ae{id}->port = _ap{id}; \
                      _ae{id}->fd = -1; _ae{id}->wid = 0; _ae{id}->st = 0; _ae{id}->have_result = 0; \
+                     _ae{id}->dns_job = (lx_dns_job *)0; _ae{id}->addrs = (lx_dns_addr *)0; _ae{id}->naddrs = 0; _ae{id}->next_idx = 0; \
                      lx_future *_af{id} = (lx_future *)lx_gc_alloc(sizeof(lx_future) + sizeof({rname})); \
                      lx_gc_keep((void *)_af{id}); _af{id}->fn = &lx_anet_connect_poll; \
                      _af{id}->env = (void *)_ae{id}; _af{id}->cancelled = 0; \

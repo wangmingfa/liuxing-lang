@@ -359,6 +359,104 @@ fn async_main_result_err_prints_stderr_and_exits_1() {
     assert!(err.contains("error: async boom"), "stderr: {err}");
 }
 
+fn run_script_env(
+    name: &str,
+    src: &str,
+    args: &[&str],
+    envs: &[(&str, &str)],
+) -> (String, String, i32) {
+    let p = write_script(name, src);
+    let mut argv = vec!["run", p.to_str().unwrap(), "--"];
+    argv.extend_from_slice(args);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lx"));
+    cmd.args(&argv);
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().expect("启动 lx");
+    (
+        String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+        out.status.code().unwrap_or(-1),
+    )
+}
+
+#[test]
+fn async_tcp_connect_hostname_uses_resolver_pool() {
+    // 非 IP 字面量走异步 resolver 线程池；localhost 可能先返回 ::1 再返回 127.0.0.1，
+    // 服务端只监听 IPv4 时由候选地址回退完成连接。
+    let (out, err, rc) = run_script_env(
+        "async_dns_hostname.lx",
+        r#"async fn main(): Result<(), str> {
+    let b = core::net::TcpListener::bind("127.0.0.1", 0)
+    let mut listener = b?
+    defer listener.close()
+    let port = listener.local_port()?
+    let c = core::net::AsyncTcpStream::connect("localhost", port).await
+    let mut client = c?
+    defer client.close()
+    let a = listener.accept()
+    let mut server = a?
+    defer server.close()
+    let msg = "ok\n".to_bytes()
+    let sr = client.send(&msg[..]).await
+    sr?
+    let got = server.recv(16)?
+    println(got.len() as i64)
+    let q = client.quiesce().await
+    q?
+    client.close()?
+    Result::Ok(())
+}
+"#,
+        &[],
+        &[("LX_DNS_THREADS", "2")],
+    );
+    assert_eq!(rc, 0, "stderr: {err}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    assert_eq!(out, "3\n");
+}
+
+#[test]
+fn async_tcp_connect_dns_timeout_is_non_blocking_and_retryable() {
+    // 放大解析耗时 200ms：40ms 超时必须按 deadline 触发且不能被 getaddrinfo 阻塞，
+    // 被取消的解析 job 丢弃后，后续 connect 仍可正常解析并建立连接。
+    let (out, err, rc) = run_script_env(
+        "async_dns_timeout.lx",
+        r#"async fn main(): Result<(), str> {
+    let b = core::net::TcpListener::bind("127.0.0.1", 0)
+    let mut listener = b?
+    defer listener.close()
+    let port = listener.local_port()?
+    let t0 = monotonic_ms()
+    let r = with_timeout(deadline_in(40), core::net::AsyncTcpStream::connect("localhost", port)).await
+    let dt = monotonic_ms() - t0
+    let timed_out = match r {
+        Result::Err(_) => true,
+        Result::Ok(_) => false,
+    }
+    println(timed_out)
+    println(dt < 150)
+    let c = core::net::AsyncTcpStream::connect("localhost", port).await
+    let mut client = c?
+    defer client.close()
+    let a = listener.accept()
+    let mut server = a?
+    defer server.close()
+    let q = client.quiesce().await
+    q?
+    client.close()?
+    Result::Ok(())
+}
+"#,
+        &[],
+        &[("LX_DNS_TEST_DELAY_MS", "200"), ("LX_DNS_THREADS", "1")],
+    );
+    assert_eq!(rc, 0, "stderr: {err}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    assert_eq!(out, "true\ntrue\n");
+}
+
 /// `tests/core/net.lx`：离线确定性错误路径（端口校验）。
 #[test]
 fn core_net_offline_errors() {
