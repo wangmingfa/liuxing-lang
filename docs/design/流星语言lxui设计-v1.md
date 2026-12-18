@@ -157,16 +157,16 @@ frame = "packages/frame"   # 测试 harness（对上游 `cpui-test`）
 | `path.lx` | L1 | `Path` 与 `PathOp`（MoveTo/LineTo/QuadTo/CubicTo/Close）、矩形/圆角矩形/圆/椭圆 |
 | `raster.lx` | L1 | 抗锯齿光栅：`fill_rect`、`fill_rounded_rect`、`fill_circle`、`stroke_line`、`fill_path`（非零环绕扫描线） |
 | `png.lx` | L1 | RGBA8 PNG 编码（CRC32 / Adler32 / stored DEFLATE），纯 lx |
-| `style.lx` | L2 | `Style` 链式布局/外观配置（`Sizing`/`Direction`/`Align`/`BorderStyle`/`Edges`/`Corners`/`Shadow`/`Border`/`Gradient`/`Inset` 与 `dup`、`gaps`/`main_gap`/`grid_cols`/`grid`/`item`/`focus_ring`/`dimmed`） |
+| `style.lx` | L2 | `Style` 链式布局/外观配置（`Sizing`/`Direction`/`Align`/`BorderStyle`/`Edges`/`Corners`/`Shadow`/`Border`/`Gradient`/`Inset`、布局类型 `Place`/`Side`/`Pin`/`PairLayout` 与 `dup`、`gaps`/`main_gap`/`grid_cols`/`grid`/`item`/`focus_ring`/`dimmed`） |
 | `theme.lx` | L2 | `Theme` 亮/暗色板与尺寸（`light`/`dark`/`is_dark`/`with_accent`/`with_font_size`） |
 | `id.lx` | L2 | `Id` 稳定节点标识（`root`/`from_raw`/`with_u64`/`with_i64`/`with_u32`/`with_usize`/`with_str`/`eq`/`child`，FxHash 对齐 cpui） |
-| `widget.lx` | L2 | `Content`（Box/Text/Rule/Check/Radio/Switch/Drawing/Image/Custom）与 `Widget` 值树（构造器 + `child`/`key`/`measure`） |
-| `layout.lx` | L2 | `LayoutTree` 与 flex/stack/grid 布局求解（fit/grow/place、wrap/span、绝对定位 inset、`layout_widget` 入口） |
+| `widget.lx` | L2 | `Content`（Box/Text/Rule/Check/Radio/Switch/Drawing/Image/Custom）与 `Widget` 值树（构造器 + `child`/`key`/`measure`/`float`/`pin`/`pinned`/`line_break`/`pair_list`/`pair_row`/`wrap_leaf`/`baseline`/`scroll`/`scroll_both`/`pan`/`yields`） |
+| `layout.lx` | L2 | `LayoutTree` 与 flex/stack/grid 布局求解（fit/grow/place、wrap/span、绝对定位 inset、双栏列表、float/pin、滚动偏移与按块平移、基线对齐、`breaks` 行首换行、可收缩文本叶、`float_room`、`layout_widget`/`layout_widget_scaled` 入口） |
 | `examples/png_demo/` | 示例 | 离屏绘制 160×120 帧 → `encode` → PNG；仅示例用本地 `[[ffi]]` C shim 写二进制文件 |
-| `examples/framework_demo/` | 示例 | `Theme`/`Style`/`Id`/`Widget` 值树 + 布局求解 → 校验矩形/像素并输出 |
+| `examples/framework_demo/` | 示例 | `Theme`/`Style`/`Id`/`Widget` 值树 + 布局求解（含双栏/浮层/角标/滚动/基线/换行/收缩叶）→ 校验矩形/像素并输出 |
 | `tools/parity/` | 验收 | 与 cpui-render 同图对拍：`scene.rs` 参考场景、`check.py` ±1px 边界容差校验、`parity.sh` 一键运行 |
 
-阶段 1 的几何/颜色/位图/合成/抗锯齿光栅/路径填充/离屏 PNG 已可跑通，端到端回归见 `crates/lx/tests/lxui.rs`。**对拍基线（2026-12-18）**：`packages/lxui/tools/parity/parity.sh` 用 cpui-render 画同一张 `png_demo` 160×120 帧并比较，19200 像素中 249 个差异（1.30%）、最大通道差 22、非边界像素 0 差异；差异全部落在圆角矩形、圆、圆头线段、三角形路径的抗锯齿边缘，矩形/半透明叠加/合成块及所有内部像素逐字节一致。**框架骨架第一批（2026-12-18）**：`style.lx`/`theme.lx`/`id.lx`/`widget.lx`/`layout.lx` 落地，覆盖 `Style` 链式配置、`Theme` 亮/暗色板、`Id` 稳定派生、`Content`/`Widget` 值树与 flex/stack/grid 布局求解（fit/grow/place、wrap/span、绝对定位 inset），演示与集成回归见 `examples/framework_demo/` 与 `crates/lx/tests/lxui.rs`。尚未做：布局的 float/pin/scroll/PairLayout（阶段 3 后续）、文本栈（阶段 2）、`lxpf` 平台层（阶段 0/6）与 108 widget 全量（阶段 5）。包自身保持纯 lx，平台 FFI 等后续按 P9 的合并包分层再引入。
+阶段 1 的几何/颜色/位图/合成/抗锯齿光栅/路径填充/离屏 PNG 已可跑通，端到端回归见 `crates/lx/tests/lxui.rs`。**对拍基线（2026-12-18）**：`packages/lxui/tools/parity/parity.sh` 用 cpui-render 画同一张 `png_demo` 160×120 帧并比较，19200 像素中 249 个差异（1.30%）、最大通道差 22、非边界像素 0 差异；差异全部落在圆角矩形、圆、圆头线段、三角形路径的抗锯齿边缘，矩形/半透明叠加/合成块及所有内部像素逐字节一致。**框架骨架第一批（2026-12-18）**：`style.lx`/`theme.lx`/`id.lx`/`widget.lx`/`layout.lx` 落地，覆盖 `Style` 链式配置、`Theme` 亮/暗色板、`Id` 稳定派生、`Content`/`Widget` 值树与 flex/stack/grid 布局求解（fit/grow/place、wrap/span、绝对定位 inset），演示与集成回归见 `examples/framework_demo/` 与 `crates/lx/tests/lxui.rs`。**布局求解收尾（2026-12-18，阶段 3 第二批）**：在 `style.lx`/`widget.lx`/`layout.lx` 补齐 `PairLayout` 双栏（按比例分栏 + min/max 约束回退堆叠）、浮层 `Place`（Below/Anchored/At/Center/Fill/Edge 与 `float_room`）、`Pin` 角标、滚动偏移与按块平移（`layout_widget_scaled`）、基线对齐、`breaks` 行首换行与 `wrap_leaf` 可收缩文本叶；`examples/framework_demo/` 与 `crates/lx/tests/lxui.rs` 覆盖输出对齐。尚未做：文本栈（阶段 2）、`lxpf` 平台层（阶段 0/6）与 108 widget 全量（阶段 5）。包自身保持纯 lx，平台 FFI 等后续按 P9 的合并包分层再引入。
 
 ### 4.3 帧模型映射
 

@@ -557,6 +557,7 @@ env.sh                非交互 shell 的工具链路径
 
 - **lxui 阶段 1 对拍基线（`packages/lxui/tools/parity/`）**：与 cpui-render 同图逐像素对拍落地。`scene.rs` 用 cpui-render 原样重画 `png_demo` 的 160×120 场景（矩形、半透明叠加、圆角矩形、圆、圆头线段、三角形路径、半透明合成块），`check.py` 按 ±1px 边界容差校验（尺寸一致、参考帧 3×3 纯色非边界像素逐字节一致、边界差异 ≤2% 且最大通道差 ≤32），`parity.sh` 一键跑 lxui 示例 + 参考渲染 + 比较。基线：19200 像素中 249 差异（1.30%）、最大通道差 22、非边界差异 0；差异仅在四处抗锯齿边缘，内部与纯色/半透明/合成块逐字节一致。设计稿 §4.2 文件表与 §10 验收口径同步。
 - **lxui 阶段 3 框架骨架第一批（`packages/lxui/`）**：新增 `style.lx`（`Style` 链式布局/外观配置、`Sizing`/`Direction`/`Align`/`BorderStyle`/`Edges`/`Corners`/`Shadow`/`Border`/`Gradient`/`Inset` 与 `dup`/`gaps`/`main_gap`/`grid_cols`/`grid`/`item`/`focus_ring`/`dimmed`）、`theme.lx`（`Theme` 亮/暗色板与尺寸）、`id.lx`（`Id` 稳定派生，FxHash 对齐 cpui）、`widget.lx`（`Content`/`Widget` 值树）、`layout.lx`（`LayoutTree` 与 flex/stack/grid 求解：fit/grow/place、wrap/span、绝对定位 inset、`layout_widget`）。示例 `examples/framework_demo` 输出布局矩形/Id/像素校验，回归 `crates/lx/tests/lxui.rs` 新增 1 例。尚未做：布局 float/pin/scroll/PairLayout、文本栈、平台层与 108 widget 全量。设计稿 §4.2 文件表同步。
+- **lxui 阶段 3 布局求解收尾（`packages/lxui/`）**：在 `style.lx` 增加 `Place`/`Side`/`Pin`/`PairLayout`，在 `widget.lx` 增加 `float`/`pin`/`pinned`/`line_break`/`pair_list`/`pair_row`/`wrap_leaf`/`baseline`/`scroll`/`scroll_both`/`pan`/`yields`，在 `layout.lx` 对齐 cpui 补齐双栏列表（共享标签列宽、按比例分栏与 min/max 回退堆叠）、浮层定位（Below/Anchored/At/Center/Fill/Edge + `float_room`）、`Pin` 角标、滚动偏移与按块平移（`layout_widget_scaled`）、基线对齐、`breaks` 行首换行与可收缩文本叶。`examples/framework_demo` 追加 10 行布局输出校验，`crates/lx/tests/lxui.rs` 断言同步；设计稿 §4.2 与 `packages/lxui/lib.lx` 文档同步。尚未做：文本栈、平台层与 108 widget 全量。
 
 ## 下一步
 

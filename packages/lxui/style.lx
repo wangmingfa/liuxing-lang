@@ -5,6 +5,7 @@
 // `Style` 含枚举与 `Option`（Move 类型）因此不是 copy struct，需要复制时调用 `dup()`。
 
 use @color::Color
+use @geom::Rect
 use @theme::Theme
 
 /// 尺寸规则。
@@ -74,6 +75,100 @@ impl Align {
             Align::Baseline => Align::Baseline,
             Align::Around => Align::Around,
             Align::Evenly => Align::Evenly,
+        }
+    }
+}
+
+/// 矩形的一侧（浮层相对锚点/窗口的方位，对应 cpui `Side`）。
+pub enum Side {
+    /// 上方。
+    Top,
+    /// 右侧。
+    Right,
+    /// 下方。
+    Bottom,
+    /// 左侧。
+    Left,
+}
+
+impl Side {
+    fn dup(&self): Side {
+        return match self {
+            Side::Top => Side::Top,
+            Side::Right => Side::Right,
+            Side::Bottom => Side::Bottom,
+            Side::Left => Side::Left,
+        }
+    }
+}
+
+/// 浮层位置（对应 cpui `Place`）：浮层不占父节点流内空间。
+pub enum Place {
+    /// 锚点矩形下方 4px、左对齐；下方没地方时翻到上方。
+    Below(Rect),
+    /// 锚点某侧，沿边按 `align`（Start/Center/End）对齐；该侧没地方时翻到对面。
+    Anchored { anchor: Rect, side: Side, align: Align },
+    /// 窗口绝对坐标 `(x, y)`；放不下时向左上翻转。
+    At(f32, f32),
+    /// 窗口居中。
+    Center,
+    /// 填满窗口。
+    Fill,
+    /// 贴窗口某边（无间隙，从窗口顶端/左端开始）。
+    Edge(Side),
+}
+
+impl Place {
+    fn dup(&self): Place {
+        return match self {
+            Place::Below(anchor) => Place::Below(anchor),
+            Place::Anchored { anchor, side, align } => Place::Anchored {
+                anchor: anchor,
+                side: side.dup(),
+                align: align.dup(),
+            },
+            Place::At(x, y) => Place::At(x, y),
+            Place::Center => Place::Center,
+            Place::Fill => Place::Fill,
+            Place::Edge(side) => Place::Edge(side.dup()),
+        }
+    }
+}
+
+/// 固定角标（对应 cpui `Pin`）：不占流内空间且不随父滚动。
+pub enum Pin {
+    /// 距父节点右边 `right`、顶边 `top`。
+    Right { right: f32, top: f32 },
+    /// 距父节点左边 `left`、底边 `bottom`。
+    Bottom { left: f32, bottom: f32 },
+}
+
+impl Pin {
+    fn dup(&self): Pin {
+        return match self {
+            Pin::Right { right, top } => Pin::Right { right: right, top: top },
+            Pin::Bottom { left, bottom } => Pin::Bottom { left: left, bottom: bottom },
+        }
+    }
+}
+
+/// 双栏布局模式（对应 cpui `PairLayout`）：`List` 让整列两子行共享标签列宽，
+/// `Row` 表示已由列表定好宽度的单行（自身不再分配）。
+pub enum PairLayout {
+    /// 普通节点。
+    None,
+    /// 两子行列表；`stacked` 为真时标签/值上下堆叠，否则按比例分栏并在放不下时堆叠。
+    List { stacked: bool },
+    /// 列表中的一行（宽度已由父列表定好）。
+    Row,
+}
+
+impl PairLayout {
+    fn dup(&self): PairLayout {
+        return match self {
+            PairLayout::None => PairLayout::None,
+            PairLayout::List { stacked } => PairLayout::List { stacked: stacked },
+            PairLayout::Row => PairLayout::Row,
         }
     }
 }

@@ -1,7 +1,7 @@
 //! lxui —— 用 lx + `ui` DSL 复刻 cpui 的框架包。
 //!
 //! 初期与编译器同仓库放在 `packages/lxui/`，是普通 lx 库包（不内嵌进 `core`）。
-//! 当前已落地两批：
+//! 当前已落地三批：
 //!
 //! 渲染核心（对应设计稿 L1 `lxr`，按 P9 合并进 `lxui` 包）：
 //! - `lxui::geom`：`Point` / `Size` / `Rect`
@@ -17,6 +17,14 @@
 //! - `lxui::id`：`Id` 稳定节点标识（FxHash 派生）
 //! - `lxui::widget`：`Content` / `Widget` 值树
 //! - `lxui::layout`：`LayoutTree` 与 flex/stack/grid 布局求解
+//!
+//! 框架骨架（设计稿阶段 3 第二批，布局求解收尾）：
+//! - `lxui::style`：新增 `Place`/`Side`/`Pin`/`PairLayout` 布局类型
+//! - `lxui::widget`：新增 `float`/`pin`/`pinned`/`line_break`/`pair_list`/`pair_row`/
+//!   `wrap_leaf`/`baseline`/`scroll`/`scroll_both`/`pan`/`yields` 构建方法
+//! - `lxui::layout`：补齐双栏列表（按比例 + min/max 约束）、浮层定位（Below/Anchored/At/
+//!   Center/Fill/Edge + `float_room`）、`Pin`、滚动偏移与按块平移、基线对齐、`breaks`
+//!   行首换行、可收缩文本叶，并提供 `layout_widget_scaled` 高 DPI 求解入口
 //!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 

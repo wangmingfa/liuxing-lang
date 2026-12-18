@@ -128,6 +128,16 @@ fn framework_demo_layouts_and_prints_expected_rects() {
             "grid_span=5,19,92,10",
             "grid_wrap=101,19,44,10",
             "overlay=126,46,20,10",
+            "pairs=10,10,12,50,64,246",
+            "pairs_stacked=120,28,60,16,120",
+            "below=10,44,80,30,60",
+            "float=340,260,160,130,200,100,0,80",
+            "pin=186,14,14,96",
+            "scroll=-30,-8,50,42",
+            "scroll_scaled=-15,7",
+            "breaks=48,52,18,100",
+            "baseline=20,0,5",
+            "wrap_leaf=80,50",
         ],
         "stdout 不符合预期\nstderr:\n{stderr}"
     );

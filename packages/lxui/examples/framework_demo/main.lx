@@ -1,5 +1,7 @@
-// lxui 框架骨架第一批演示：Style 链式配置、Theme 亮/暗色板、Id 稳定派生、
-// Widget 值树与 flex/stack/grid 布局求解（含绝对定位 inset），并把布局结果画进 Bitmap。
+// lxui 框架骨架演示：Style 链式配置、Theme 亮/暗色板、Id 稳定派生、
+// Widget 值树与 flex/stack/grid 布局求解（含绝对定位 inset），布局收尾能力
+// （PairLayout 双栏、float/pin、scroll、baseline、breaks、wrap_leaf）与高 DPI 缩放，
+// 并把布局结果画进 Bitmap。
 //
 // 运行方式（在仓库根目录）：
 //   ./target/debug/lx run packages/lxui/examples/framework_demo/main.lx
@@ -8,8 +10,13 @@ use lxui::bitmap::Bitmap
 use lxui::color::Color
 use lxui::geom::Rect
 use lxui::id::Id
+use lxui::layout::float_room
 use lxui::layout::layout_widget
+use lxui::layout::layout_widget_scaled
 use lxui::raster::fill_rect
+use lxui::style::Pin
+use lxui::style::Place
+use lxui::style::Side
 use lxui::style::Sizing
 use lxui::style::Style
 use lxui::theme::Theme
@@ -139,4 +146,107 @@ fn main() {
     println(`grid_span=${g3.x as i32},${g3.y as i32},${g3.width as i32},${g3.height as i32}`)
     println(`grid_wrap=${g4.x as i32},${g4.y as i32},${g4.width as i32},${g4.height as i32}`)
     println(`overlay=${ov.x as i32},${ov.y as i32},${ov.width as i32},${ov.height as i32}`)
+
+    // ---- 第三棵树：布局求解收尾能力 ----
+    // PairLayout：非堆叠列表共享标签列（标签 50、值 246），窄宽度触发上下堆叠。
+    let p_l1 = Widget::boxed(Style::default().w(50.0f32).h(12.0f32).bg(light.muted))
+    let p_v1 = Widget::boxed(Style::default().w(80.0f32).h(12.0f32).bg(light.surface))
+    let p_l2 = Widget::boxed(Style::default().w(30.0f32).h(12.0f32).bg(light.muted))
+    let p_v2 = Widget::boxed(Style::default().w(100.0f32).h(12.0f32).bg(light.surface))
+    let p_row1 = Widget::container(Style::row().gap(4.0f32), Vec::new()).child(p_l1).child(p_v1).pair_row()
+    let p_row2 = Widget::container(Style::row().gap(4.0f32), Vec::new()).child(p_l2).child(p_v2).pair_row()
+    let p_list = Widget::container(Style::column().w(300.0f32).gap(4.0f32), Vec::new()).child(p_row1).child(p_row2).pair_list(false)
+    let p_root = Widget::container(Style::column().p(10.0f32), Vec::new()).child(p_list)
+    let pt = layout_widget(&p_root, 400.0f32, 300.0f32)
+    let pr1 = pt.rect_of(2)
+    let pl1 = pt.rect_of(3)
+    let pv1 = pt.rect_of(4)
+    let pv2 = pt.rect_of(7)
+    println(`pairs=${pr1.x as i32},${pr1.y as i32},${pr1.height as i32},${pl1.width as i32},${pv1.x as i32},${pv2.width as i32}`)
+    let s_l = Widget::boxed(Style::default().w(60.0f32).h(12.0f32).bg(light.muted))
+    let s_v = Widget::boxed(Style::default().w(80.0f32).h(12.0f32).bg(light.surface))
+    let s_row = Widget::container(Style::column().gap(4.0f32), Vec::new()).child(s_l).child(s_v).pair_row()
+    let s_list = Widget::container(Style::column().w(120.0f32).gap(4.0f32), Vec::new()).child(s_row).pair_list(false)
+    let sroot = Widget::container(Style::column(), Vec::new()).child(s_list)
+    let st = layout_widget(&sroot, 400.0f32, 300.0f32)
+    let sr = st.rect_of(2)
+    let sl = st.rect_of(3)
+    let sv = st.rect_of(4)
+    println(`pairs_stacked=${sr.width as i32},${sr.height as i32},${sl.width as i32},${sv.y as i32},${sv.width as i32}`)
+
+    // 浮层：Below 锚点、float_room、At 翻转、Center、Fill、Edge。
+    let anchor = Rect::new(10.0f32, 20.0f32, 50.0f32, 20.0f32)
+    let below = Widget::boxed(Style::default().w(80.0f32).h(30.0f32).bg(light.surface)).float(Place::Below(anchor))
+    let froot = Widget::container(Style::row().w_fill().h_fill().justify_start().items_start(), Vec::new()).child(below)
+    let ft = layout_widget(&froot, 200.0f32, 100.0f32)
+    let br = ft.rect_of(1)
+    let room = float_room(&Place::Below(anchor), &Rect::new(0.0f32, 0.0f32, 200.0f32, 100.0f32))
+    println(`below=${br.x as i32},${br.y as i32},${br.width as i32},${br.height as i32},${room as i32}`)
+    let at = Widget::boxed(Style::default().w(40.0f32).h(20.0f32)).float(Place::At(380.0f32, 280.0f32))
+    let atroot = Widget::container(Style::row(), Vec::new()).child(at)
+    let atr = layout_widget(&atroot, 400.0f32, 300.0f32).rect_of(1)
+    let cen = Widget::boxed(Style::default().w(80.0f32).h(40.0f32)).float(Place::Center)
+    let cenroot = Widget::container(Style::row(), Vec::new()).child(cen)
+    let cenr = layout_widget(&cenroot, 400.0f32, 300.0f32).rect_of(1)
+    let fillw = Widget::boxed(Style::default().w(40.0f32).h(20.0f32)).float(Place::Fill)
+    let fillroot = Widget::container(Style::row(), Vec::new()).child(fillw)
+    let fillr = layout_widget(&fillroot, 200.0f32, 100.0f32).rect_of(1)
+    let edge = Widget::boxed(Style::default().w(40.0f32).h(20.0f32)).float(Place::Edge(Side::Bottom))
+    let edgeroot = Widget::container(Style::row(), Vec::new()).child(edge)
+    let edger = layout_widget(&edgeroot, 200.0f32, 100.0f32).rect_of(1)
+    println(`float=${atr.x as i32},${atr.y as i32},${cenr.x as i32},${cenr.y as i32},${fillr.width as i32},${fillr.height as i32},${edger.x as i32},${edger.y as i32}`)
+
+    // Pin：右上与左下角标固定，不占流内空间。
+    let pin_r = Widget::pinned(Style::default(), 20.0f32, 10.0f32, Pin::Right { right: 4.0f32, top: 4.0f32 })
+    let pin_b = Widget::pinned(Style::default(), 20.0f32, 10.0f32, Pin::Bottom { left: 4.0f32, bottom: 4.0f32 })
+    let pbox = Widget::container(Style::default().w(200.0f32).h(100.0f32), Vec::new()).child(pin_r).child(pin_b)
+    let pinroot = Widget::container(Style::column().p(10.0f32), Vec::new()).child(pbox)
+    let pint = layout_widget(&pinroot, 300.0f32, 200.0f32)
+    let prr = pint.rect_of(2)
+    let pbr = pint.rect_of(3)
+    println(`pin=${prr.x as i32},${prr.y as i32},${pbr.x as i32},${pbr.y as i32}`)
+
+    // 滚动偏移与内容 extent，以及 scale=2 时按块平移后的逻辑坐标。
+    let sc1 = Widget::boxed(Style::default().w(50.0f32).h(20.0f32))
+    let sc2 = Widget::boxed(Style::default().w(50.0f32).h(20.0f32))
+    let sc = Widget::container(Style::column().w(100.0f32).h(100.0f32).gap(2.0f32), Vec::new()).child(sc1).child(sc2).scroll(0, 30)
+    let sct = layout_widget(&sc, 100.0f32, 100.0f32)
+    let s1r = sct.rect_of(1)
+    let s2r = sct.rect_of(2)
+    println(`scroll=${s1r.y as i32},${s2r.y as i32},${sct.nodes[0].extent_w as i32},${sct.nodes[0].extent_h as i32}`)
+    let sst = layout_widget_scaled(&sc, 100.0f32, 100.0f32, 2.0f32)
+    let ss1 = sst.rect_of(1)
+    let ss2 = sst.rect_of(2)
+    println(`scroll_scaled=${ss1.y as i32},${ss2.y as i32}`)
+
+    // breaks：换行行首断开，第二行获得整行宽度。
+    let br1 = Widget::boxed(Style::default().w(40.0f32).h(10.0f32))
+    let brg = Widget::boxed(Style::default().w_fill().h(10.0f32))
+    let brl = Widget::line_break()
+    let brn = Widget::boxed(Style::default().w_fill().h(10.0f32))
+    let brrow = Widget::container(Style::row().flex_wrap().w(100.0f32).gap(8.0f32).justify_start().items_start(), Vec::new()).child(br1).child(brg).child(brl).child(brn)
+    let brt = layout_widget(&brrow, 100.0f32, 100.0f32)
+    let bg = brt.rect_of(2)
+    let bn = brt.rect_of(4)
+    println(`breaks=${bg.x as i32},${bg.width as i32},${bn.y as i32},${bn.width as i32}`)
+
+    // baseline：首基线对齐（20 高基线 15 与 12 高基线 10），行高 20。
+    let bt1 = Widget::boxed(Style::default().w(30.0f32).h(20.0f32)).baseline(15.0f32)
+    let bt2 = Widget::boxed(Style::default().w(20.0f32).h(12.0f32)).baseline(10.0f32)
+    let brow = Widget::container(Style::row().items_baseline().gap(4.0f32), Vec::new()).child(bt1).child(bt2)
+    let broot = Widget::container(Style::column(), Vec::new()).child(brow)
+    let bt = layout_widget(&broot, 100.0f32, 50.0f32)
+    let btr = bt.rect_of(1)
+    let b1r = bt.rect_of(2)
+    let b2r = bt.rect_of(3)
+    println(`baseline=${btr.height as i32},${b1r.y as i32},${b2r.y as i32}`)
+
+    // wrap_leaf：文本叶从内容宽 300 收缩到列宽 100，但不低于最小内容宽 50。
+    let wrow = Widget::container(Style::row().w(100.0f32), Vec::new()).child(
+        Widget::boxed(Style::default().w(80.0f32).h(10.0f32)),
+    ).child(Widget::drawing(Style::default(), 300.0f32, 20.0f32).wrap_leaf(50.0f32))
+    let wt = layout_widget(&wrow, 100.0f32, 50.0f32)
+    let w2 = wt.rect_of(2)
+    println(`wrap_leaf=${w2.x as i32},${w2.width as i32}`)
+
 }

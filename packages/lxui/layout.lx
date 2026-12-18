@@ -1,15 +1,20 @@
 // 弹性布局求解（对齐 cpui `layout.rs`）：自底向上收紧内容尺寸、自顶向下分配空间、最后定位。
 //
 // 布局树按先序遍历展平到 `Vec<LayoutNode>`；求解分 `fit`/`grow`/`place` 三步。
-// 本批覆盖 Row/Column/Stack、Fixed/Fit/Grow/Percent、padding/margin/gap、主/交叉轴对齐、
+// 覆盖 Row/Column/Stack、Fixed/Fit/Grow/Percent、padding/margin/gap、主/交叉轴对齐、
 // 换行与网格（columns/column_min/col_span）、绝对定位与 inset、aspect_ratio、min/max 夹取、
-// layout_priority 收缩；浮层/滚动/固定角标（float/pin/scroll）留待后续阶段。
+// layout_priority 收缩，以及 PairLayout 双栏列表、浮层（float）、固定角标（pin）、
+// 滚动偏移（scroll，按块平移保持精度）、基线对齐与 `breaks` 行首换行控制。
 
 use @geom::Rect
 use @id::Id
 use @style::Align
 use @style::Direction
 use @style::Inset
+use @style::PairLayout
+use @style::Pin
+use @style::Place
+use @style::Side
 use @style::Sizing
 use @style::Style
 use @widget::Widget
@@ -32,6 +37,9 @@ const ALIGN_BASELINE: i32 = 5
 const ALIGN_AROUND: i32 = 6
 const ALIGN_EVENLY: i32 = 7
 
+const FLOAT_GAP: f32 = 4.0f32
+const SCROLL_BLOCK: i32 = 65536
+
 /// 布局节点：先序展平的树节点，求解完成后带绝对坐标 `rect`。
 pub struct LayoutNode {
     pub style: Style,
@@ -49,6 +57,28 @@ pub struct LayoutNode {
     pub shrink: bool,
     pub frozen: bool,
     pub baseline: f32,
+    /// 浮层位置：不占父流内空间。
+    pub float_place: Option<Place>,
+    /// 固定角标：不占流内空间且不随父滚动。
+    pub pin: Option<Pin>,
+    /// 双栏布局模式。
+    pub pairs: PairLayout,
+    /// 换行行首断开标记。
+    pub breaks: bool,
+    /// 空间不足时允许比内容窄。
+    pub yields: bool,
+    /// 滚动偏移（物理像素）。
+    pub scroll_x: i32,
+    pub scroll_y: i32,
+    /// 交叉方向也可滚动。
+    pub both_axes: bool,
+    /// 表格式横向平移标记。
+    pub pans: bool,
+    /// 绘制左上角（未滚动坐标）与整物理像素平移。
+    pub drawn_x: f32,
+    pub drawn_y: f32,
+    pub shift_x: i32,
+    pub shift_y: i32,
 }
 
 /// 布局树：从 `Widget` 值树构建，求解后逐节点保存矩形与稳定 `Id`。
@@ -223,6 +253,170 @@ fn grow_align_code(st: &Style, cst: &Style, stacked: bool, axis: i32): i32 {
     return opt_align_code(&cst.align_self, align_code(&st.cross))
 }
 
+fn place_dup(opt: &Option<Place>): Option<Place> {
+    return match opt {
+        Option::Some(p) => Option::Some(p.dup()),
+        Option::None => Option::None,
+    }
+}
+
+fn pin_dup(opt: &Option<Pin>): Option<Pin> {
+    return match opt {
+        Option::Some(p) => Option::Some(p.dup()),
+        Option::None => Option::None,
+    }
+}
+
+fn pin_origin(pin: &Pin, parent_x: f32, parent_y: f32, parent_w: f32, parent_h: f32, w: f32, h: f32): (f32, f32) {
+    return match pin {
+        Pin::Right { right, top } => (parent_x + parent_w - right - w, parent_y + top),
+        Pin::Bottom { left, bottom } => (parent_x + left, parent_y + parent_h - bottom - h),
+    }
+}
+
+fn beside_along(align: &Align, from: f32, len: f32, size: f32): f32 {
+    return match align {
+        Align::Center => from + (len - size) / 2.0f32,
+        Align::End => from + len - size,
+        _ => from,
+    }
+}
+
+fn beside_across(start: f32, end: f32, size: f32, low: f32, high: f32, before: bool): f32 {
+    let room_ahead = start - low
+    let room_behind = high - end
+    let needed = size + 2.0f32 * FLOAT_GAP
+    let mut ahead = false
+    if room_ahead >= needed && room_behind >= needed {
+        ahead = before
+    } else if room_ahead >= needed {
+        ahead = true
+    } else if room_behind >= needed {
+        ahead = false
+    } else {
+        ahead = room_ahead > room_behind
+    }
+    if ahead {
+        return start - FLOAT_GAP - size
+    }
+    return end + FLOAT_GAP
+}
+
+fn beside(anchor: &Rect, side: &Side, align: &Align, w: f32, h: f32, window: &Rect): (f32, f32) {
+    let mut is_top_or_bottom = false
+    match side {
+        Side::Top => { is_top_or_bottom = true }
+        Side::Bottom => { is_top_or_bottom = true }
+        _ => {}
+    }
+    if is_top_or_bottom {
+        let mut before = false
+        match side {
+            Side::Top => { before = true }
+            _ => {}
+        }
+        let y = beside_across(anchor.y, anchor.bottom(), h, window.y, window.bottom(), before)
+        let x = beside_along(align, anchor.x, anchor.width, w)
+        return (x, y)
+    }
+    let mut before = false
+    match side {
+        Side::Left => { before = true }
+        _ => {}
+    }
+    let x = beside_across(anchor.x, anchor.right(), w, window.x, window.right(), before)
+    let y = beside_along(align, anchor.y, anchor.height, h)
+    return (x, y)
+}
+
+fn float_origin(place: &Place, rect: &Rect, dx: f32, dy: f32, window: &Rect): (f32, f32) {
+    let w = rect.width
+    let h = rect.height
+    let mut x = 0.0f32
+    let mut y = 0.0f32
+    match place {
+        Place::Fill => {
+            return (window.x + dx, window.y + dy)
+        }
+        Place::Edge(side) => {
+            x = window.x
+            y = window.y
+            match side {
+                Side::Right => { x = window.x + window.width - w }
+                Side::Bottom => { y = window.y + window.height - h }
+                _ => {}
+            }
+            return (x + dx, y + dy)
+        }
+        Place::At(px, py) => {
+            if px + w > window.x + window.width - FLOAT_GAP && px - w >= window.x + FLOAT_GAP {
+                x = px - w
+            } else {
+                x = px
+            }
+            if py + h > window.y + window.height - FLOAT_GAP && py - h >= window.y + FLOAT_GAP {
+                y = py - h
+            } else {
+                y = py
+            }
+        }
+        Place::Center => {
+            x = window.x + (window.width - w) / 2.0f32
+            y = window.y + (window.height - h) / 2.0f32
+        }
+        Place::Below(anchor) => {
+            let o = beside(&anchor, &Side::Bottom, &Align::Start, w, h, window)
+            x = o.0
+            y = o.1
+        }
+        Place::Anchored { anchor, side, align } => {
+            let o = beside(&anchor, &side, &align, w, h, window)
+            x = o.0
+            y = o.1
+        }
+    }
+    let cx = x.min(window.x + window.width - FLOAT_GAP - w).max(window.x + FLOAT_GAP)
+    let cy = y.min(window.y + window.height - FLOAT_GAP - h).max(window.y + FLOAT_GAP)
+    return (cx + dx, cy + dy)
+}
+
+/// 浮层在 `place` 上可占的尺寸：锚点上下较宽的一侧；不指侧时取整个窗口高度。
+pub fn float_room(place: &Place, window: &Rect): f32 {
+    let mut has_side = false
+    let mut anchor_x = 0.0f32
+    let mut anchor_y = 0.0f32
+    let mut anchor_bottom = 0.0f32
+    match place {
+        Place::Below(anchor) => {
+            has_side = true
+            anchor_x = anchor.x
+            anchor_y = anchor.y
+            anchor_bottom = anchor.bottom()
+        }
+        Place::Anchored { anchor, side, align } => {
+            let mut vertical = false
+            match side {
+                Side::Top => { vertical = true }
+                Side::Bottom => { vertical = true }
+                _ => {}
+            }
+            if vertical {
+                has_side = true
+                anchor_x = anchor.x
+                anchor_y = anchor.y
+                anchor_bottom = anchor.bottom()
+            }
+        }
+        _ => {}
+    }
+    if !has_side {
+        return window.height
+    }
+    let above = anchor_y - window.y
+    let below = window.bottom() - anchor_bottom
+    return above.max(below)
+}
+
 impl LayoutTree {
     /// 从值树构建布局树：先序展平，`Id` 由父 id + 显式 key 或兄弟位置派生。
     fn build(root: &Widget): LayoutTree {
@@ -246,10 +440,23 @@ impl LayoutTree {
             extent_h: 0.0f32,
             line: 0,
             min_w: 0.0f32,
-            min_content: 0.0f32,
-            shrink: false,
+            min_content: w.min_content,
+            shrink: w.shrink_leaf,
             frozen: false,
-            baseline: -1.0f32,
+            baseline: w.baseline,
+            float_place: place_dup(&w.float_place),
+            pin: pin_dup(&w.pin),
+            pairs: w.pairs.dup(),
+            breaks: w.breaks,
+            yields: w.yields,
+            scroll_x: w.scroll_x,
+            scroll_y: w.scroll_y,
+            both_axes: w.both_axes,
+            pans: w.pans,
+            drawn_x: 0.0f32,
+            drawn_y: 0.0f32,
+            shift_x: 0,
+            shift_y: 0,
         })
         let n = w.children.len()
         let mut k: usize = 0
@@ -290,6 +497,11 @@ impl LayoutTree {
 
     /// 以窗口 `width`×`height` 求解整棵树（根节点强制取该尺寸并应用自身 padding）。
     fn layout(&mut self, width: f32, height: f32) {
+        self.layout_scaled(width, height, 1.0f32)
+    }
+
+    /// 按整物理像素 `scale` 求解（滚动偏移按块拆分，见 `scrolled`）。
+    fn layout_scaled(&mut self, width: f32, height: f32, scale: f32) {
         if self.nodes.len() == 0 {
             return
         }
@@ -300,7 +512,76 @@ impl LayoutTree {
         self.grow(AXIS_X)
         self.fit(AXIS_Y)
         self.grow(AXIS_Y)
-        self.place()
+        self.place(scale)
+    }
+
+    /// 不占父流内空间：浮层、固定角标或绝对定位。
+    fn detached(&self, i: u32): bool {
+        let n = &self.nodes[i as usize]
+        let mut has_float = false
+        match &n.float_place {
+            Option::Some(p) => { has_float = true }
+            Option::None => {}
+        }
+        if has_float {
+            return true
+        }
+        let mut has_pin = false
+        match &n.pin {
+            Option::Some(p) => { has_pin = true }
+            Option::None => {}
+        }
+        if has_pin {
+            return true
+        }
+        return n.style.absolute
+    }
+
+    fn has_float(&self, i: u32): bool {
+        let n = &self.nodes[i as usize]
+        return match &n.float_place {
+            Option::Some(p) => true,
+            Option::None => false,
+        }
+    }
+
+    fn float_of(&self, i: u32): Place {
+        let n = &self.nodes[i as usize]
+        return match &n.float_place {
+            Option::Some(p) => p.dup(),
+            Option::None => Place::Fill,
+        }
+    }
+
+    fn has_pin(&self, i: u32): bool {
+        let n = &self.nodes[i as usize]
+        return match &n.pin {
+            Option::Some(p) => true,
+            Option::None => false,
+        }
+    }
+
+    fn pin_of(&self, i: u32): Pin {
+        let n = &self.nodes[i as usize]
+        return match &n.pin {
+            Option::Some(p) => p.dup(),
+            Option::None => Pin::Right { right: 0.0f32, top: 0.0f32 },
+        }
+    }
+
+    /// 双栏模式编码：0=None，1=List 非堆叠，2=List 堆叠，3=Row。
+    fn pair_code(&self, i: u32): i32 {
+        return match &self.nodes[i as usize].pairs {
+            PairLayout::None => 0,
+            PairLayout::List { stacked } => {
+                if stacked {
+                    2
+                } else {
+                    1
+                }
+            }
+            PairLayout::Row => 3,
+        }
     }
 
     fn set_axis(&mut self, idx: u32, axis: i32, v: f32) {
@@ -333,7 +614,7 @@ impl LayoutTree {
         let mut first: i32 = -1
         while k < m {
             let ch = self.nodes[n as usize].children[k]
-            if !self.nodes[ch as usize].style.absolute {
+            if !self.detached(ch) {
                 first = ch as i32
                 break
             }
@@ -353,7 +634,7 @@ impl LayoutTree {
             k = 0
             while k < m {
                 let ch = self.nodes[n as usize].children[k]
-                if !self.nodes[ch as usize].style.absolute {
+                if !self.detached(ch) {
                     used += self.outer_of(ch, AXIS_Y)
                     count += 1
                 }
@@ -408,7 +689,7 @@ impl LayoutTree {
             while k < m {
                 let ch = self.nodes[i].children[k]
                 let cst = self.nodes[ch as usize].style.dup()
-                if cst.absolute {
+                if self.detached(ch) {
                     k = k + 1
                     continue
                 }
@@ -449,7 +730,7 @@ impl LayoutTree {
                 } else {
                     min_inner = content
                 }
-            } else if along && st.clip && max_axis >= INF {
+            } else if (along || self.nodes[i].both_axes) && st.clip && max_axis >= INF {
                 inner = 0.0f32
                 min_inner = 0.0f32
             } else if wraps && axis == AXIS_X && st.columns > 0 {
@@ -471,6 +752,17 @@ impl LayoutTree {
             } else {
                 inner = max.max(above + below)
                 min_inner = min_max
+            }
+            let mut inner_val = inner
+            if axis == AXIS_X && self.pair_code(i as u32) == 1 {
+                let pw = self.pair_widths(i)
+                inner_val = pw.0 + pw.4 + pw.1
+            }
+            let mut min_inner_val = min_inner
+            let mut shrink_val = shrink
+            if self.nodes[i].yields {
+                min_inner_val = 0.0f32
+                shrink_val = true
             }
             let scode = sizing_code(&st, axis)
             let mut ratio = 0.0f32
@@ -498,16 +790,118 @@ impl LayoutTree {
                     fixed_v = sizing_value(&st, AXIS_Y) * ratio
                 }
             }
-            let target = if has_fixed { fixed_v } else { inner + pad }
+            let target = if has_fixed { fixed_v } else { inner_val + pad }
             let size = clamp_style(&st, axis, target)
             self.set_axis(i as u32, axis, size)
             if axis == AXIS_X {
-                let min_target = if has_fixed { fixed_v } else { min_inner + pad }
+                let min_target = if has_fixed { fixed_v } else { min_inner_val + pad }
                 self.nodes[i].min_w = clamp_style(&st, axis, min_target)
                 let node_shrink = self.nodes[i].shrink
-                self.nodes[i].shrink = !has_fixed && (shrink || (count == 0 && node_shrink) || (wraps && count > 0))
+                self.nodes[i].shrink = !has_fixed && (shrink_val || (count == 0 && node_shrink) || (wraps && count > 0))
             }
             idx = idx - 1
+        }
+    }
+
+    /// 统计双栏列表中标签/值两列的最大宽度、最小宽度与最大行间距。
+    fn pair_widths(&self, list: usize): (f32, f32, f32, f32, f32) {
+        let mut label = 0.0f32
+        let mut value = 0.0f32
+        let mut label_min = 0.0f32
+        let mut value_min = 0.0f32
+        let mut gap = 0.0f32
+        let m = self.nodes[list].children.len()
+        let mut k: usize = 0
+        while k < m {
+            let row = self.nodes[list].children[k]
+            if !self.detached(row) {
+                let rm = self.nodes[row as usize].children.len()
+                let mut li: i32 = -1
+                let mut vi: i32 = -1
+                let mut p: usize = 0
+                while p < rm {
+                    let c = self.nodes[row as usize].children[p]
+                    if !self.detached(c) {
+                        if li < 0 {
+                            li = c as i32
+                        } else if vi < 0 {
+                            vi = c as i32
+                        }
+                    }
+                    p = p + 1
+                }
+                if li >= 0 && vi >= 0 {
+                    let l = li as u32
+                    let v = vi as u32
+                    label = label.max(self.nodes[l as usize].rect.width)
+                    value = value.max(self.nodes[v as usize].rect.width)
+                    label_min = label_min.max(self.nodes[l as usize].min_w)
+                    value_min = value_min.max(self.nodes[v as usize].min_w)
+                    let g = self.nodes[row as usize].style.gaps()
+                    gap = gap.max(g.0)
+                }
+            }
+            k = k + 1
+        }
+        return (label, value, label_min, value_min, gap)
+    }
+
+    /// 双栏列表：共用标签列宽，按 `min/max` 与比例约束决定分栏或上下堆叠。
+    fn size_pairs(&mut self, list: usize, inner: f32, stacked: bool) {
+        let mut has_cols = false
+        let mut col_label = 0.0f32
+        let mut col_value = 0.0f32
+        if !stacked {
+            let w = self.pair_widths(list)
+            let available = inner - w.4
+            let label = w.0.min(available * 0.5f32).min(available - w.3)
+            if label >= w.2 {
+                has_cols = true
+                col_label = label
+                col_value = available - label
+            }
+        }
+        let direction = if has_cols { Direction::Row } else { Direction::Column }
+        let cross = if has_cols { Align::Baseline } else { Align::Start }
+        let m = self.nodes[list].children.len()
+        let mut k: usize = 0
+        while k < m {
+            let row = self.nodes[list].children[k]
+            if !self.detached(row) {
+                self.nodes[row as usize].rect.width = inner
+                self.nodes[row as usize].style.direction = direction.dup()
+                self.nodes[row as usize].style.cross = cross.dup()
+                let rm = self.nodes[row as usize].children.len()
+                let mut li: i32 = -1
+                let mut vi: i32 = -1
+                let mut p: usize = 0
+                while p < rm {
+                    let c = self.nodes[row as usize].children[p]
+                    if !self.detached(c) {
+                        if li < 0 {
+                            li = c as i32
+                        } else if vi < 0 {
+                            vi = c as i32
+                        }
+                    }
+                    p = p + 1
+                }
+                if li >= 0 && vi >= 0 {
+                    let l = li as u32
+                    let v = vi as u32
+                    let mut label_w = inner
+                    let mut value_w = inner
+                    if has_cols {
+                        label_w = col_label
+                        value_w = col_value
+                    } else {
+                        label_w = self.nodes[l as usize].rect.width.min(inner)
+                    }
+                    self.nodes[l as usize].rect.width = label_w
+                    self.nodes[v as usize].rect.width = value_w
+                }
+            }
+            k = k + 1
         }
     }
 
@@ -529,6 +923,18 @@ impl LayoutTree {
                 pad = st.padding.top + st.padding.bottom
             }
             let inner = (get_size(&self.nodes[i].rect, axis) - pad).max(0.0f32)
+            if axis == AXIS_X {
+                let pc = self.pair_code(i as u32)
+                if pc == 1 || pc == 2 {
+                    self.size_pairs(i, inner, pc == 2)
+                    i = i + 1
+                    continue
+                }
+                if pc == 3 {
+                    i = i + 1
+                    continue
+                }
+            }
             let along = main_axis(&st.direction) == axis
             let gap = st.main_gap()
             let wraps = st.wrap && dir_is_row(&st.direction)
@@ -538,13 +944,36 @@ impl LayoutTree {
             let mut fixed = 0.0f32
             let mut weight = 0.0f32
             let mut count: u32 = 0
+            let window = get_size(&self.nodes[0].rect, axis)
             let mut k: usize = 0
             while k < m {
                 let ch = self.nodes[i].children[k]
                 let cst = self.nodes[ch as usize].style.dup()
+                if self.has_pin(ch) {
+                    k = k + 1
+                    continue
+                }
                 if cst.absolute {
                     let sz = self.absolute_size_of(ch, axis, parent_len)
                     let v = clamp_style(&cst, axis, sz)
+                    self.set_axis(ch, axis, v)
+                    k = k + 1
+                    continue
+                }
+                if self.has_float(ch) {
+                    let place = self.float_of(ch)
+                    let mut size = get_size(&self.nodes[ch as usize].rect, axis)
+                    let mut is_fill = false
+                    match &place {
+                        Place::Fill => { is_fill = true }
+                        _ => {}
+                    }
+                    if is_fill {
+                        size = window
+                    } else if axis == AXIS_X && self.nodes[ch as usize].shrink {
+                        size = size.min(window - 2.0f32 * FLOAT_GAP).max(self.nodes[ch as usize].min_w)
+                    }
+                    let v = clamp_style(&cst, axis, size)
                     self.set_axis(ch, axis, v)
                     k = k + 1
                     continue
@@ -611,7 +1040,7 @@ impl LayoutTree {
         let st = self.nodes[ch as usize].style.dup()
         let scode = sizing_code(&st, axis)
         let sval = sizing_value(&st, axis)
-        let ok = scode == SIZING_GROW && sval > 0.0f32 && !self.nodes[ch as usize].frozen && !st.absolute
+        let ok = scode == SIZING_GROW && sval > 0.0f32 && !self.nodes[ch as usize].frozen && !self.detached(ch)
         if ok {
             return (true, sval)
         }
@@ -689,7 +1118,7 @@ impl LayoutTree {
         let mut k: usize = 0
         while k < m {
             let ch = self.nodes[i].children[k]
-            if !self.nodes[ch as usize].style.absolute {
+            if !self.detached(ch) {
                 used += self.outer_of(ch, AXIS_X)
             }
             k = k + 1
@@ -704,7 +1133,7 @@ impl LayoutTree {
                 let ch = self.nodes[i].children[k]
                 let cst = self.nodes[ch as usize].style.dup()
                 let priority = cst.layout_priority
-                if self.nodes[ch as usize].shrink && sizing_code(&cst, AXIS_X) == SIZING_FIT && !cst.absolute && priority > done {
+                if self.nodes[ch as usize].shrink && sizing_code(&cst, AXIS_X) == SIZING_FIT && !self.detached(ch) && priority > done {
                     let room = (self.nodes[ch as usize].rect.width - self.nodes[ch as usize].min_w).max(0.0f32)
                     if priority < level {
                         level = priority
@@ -725,7 +1154,7 @@ impl LayoutTree {
                 while k < m {
                     let ch = self.nodes[i].children[k]
                     let cst = self.nodes[ch as usize].style.dup()
-                    if self.nodes[ch as usize].shrink && sizing_code(&cst, AXIS_X) == SIZING_FIT && !cst.absolute && cst.layout_priority == level {
+                    if self.nodes[ch as usize].shrink && sizing_code(&cst, AXIS_X) == SIZING_FIT && !self.detached(ch) && cst.layout_priority == level {
                         let room = (self.nodes[ch as usize].rect.width - self.nodes[ch as usize].min_w).max(0.0f32)
                         self.nodes[ch as usize].rect.width -= room * fac
                     }
@@ -758,7 +1187,7 @@ impl LayoutTree {
             while k < m {
                 let ch = self.nodes[i].children[k]
                 let cst = self.nodes[ch as usize].style.dup()
-                if !cst.absolute {
+                if !self.detached(ch) {
                     let mut span = cst.col_span
                     if span < 1 {
                         span = 1
@@ -789,7 +1218,18 @@ impl LayoutTree {
         while k < m {
             let ch = self.nodes[i].children[k]
             let cst = self.nodes[ch as usize].style.dup()
-            if cst.absolute {
+            if self.nodes[ch as usize].breaks {
+                if start_pos >= 0 {
+                    self.share_line(i, start_pos as usize, k, inner - used, weight)
+                }
+                start_pos = -1
+                used = 0.0f32
+                weight = 0.0f32
+                line += 1
+                k = k + 1
+                continue
+            }
+            if self.detached(ch) {
                 k = k + 1
                 continue
             }
@@ -833,7 +1273,7 @@ impl LayoutTree {
         while p < end_pos {
             let ch = self.nodes[i].children[p]
             let cst = self.nodes[ch as usize].style.dup()
-            if !cst.absolute && sizing_code(&cst, AXIS_X) == SIZING_GROW {
+            if !self.detached(ch) && sizing_code(&cst, AXIS_X) == SIZING_GROW {
                 let gw = sizing_value(&cst, AXIS_X)
                 let cur = self.nodes[ch as usize].rect.width
                 let v = clamp_style(&cst, AXIS_X, cur + free * gw / weight)
@@ -855,7 +1295,7 @@ impl LayoutTree {
             while p < end_pos {
                 let ch = self.nodes[i].children[p]
                 let cst = self.nodes[ch as usize].style.dup()
-                if !cst.absolute {
+                if !self.detached(ch) {
                     let hcode = sizing_code(&cst, AXIS_Y)
                     let mut stretched = false
                     if hcode == SIZING_GROW {
@@ -889,7 +1329,7 @@ impl LayoutTree {
         let mut p = start_pos
         while p < m {
             let ch = self.nodes[i].children[p]
-            if !self.nodes[ch as usize].style.absolute {
+            if !self.detached(ch) {
                 let cline = self.nodes[ch as usize].line
                 if !line_set {
                     line_set = true
@@ -967,14 +1407,58 @@ impl LayoutTree {
         return (x, y)
     }
 
+    /// 未滚动坐标下的矩形（左上角取 `drawn`，宽高取节点尺寸）。
+    fn unscrolled(&self, i: usize): Rect {
+        return Rect::new(
+            self.nodes[i].drawn_x,
+            self.nodes[i].drawn_y,
+            self.nodes[i].rect.width,
+            self.nodes[i].rect.height,
+        )
+    }
+
+    /// 节点 `i` 子节点的滚动：按整块平移量 `(bx, by)` 拆出，余下作为平移 `(sx, sy)`。
+    fn scrolled(&self, i: usize, shift_x: i32, shift_y: i32): (i32, i32, i32, i32) {
+        let x = self.nodes[i].scroll_x
+        let y = self.nodes[i].scroll_y
+        let rx = x % SCROLL_BLOCK
+        let remx = if rx < 0 { rx + SCROLL_BLOCK } else { rx }
+        let bx = x - remx
+        let ry = y % SCROLL_BLOCK
+        let remy = if ry < 0 { ry + SCROLL_BLOCK } else { ry }
+        let by = y - remy
+        return (bx, by, shift_x - (x - bx), shift_y - (y - by))
+    }
+
+    /// 把 `child` 放到未滚动坐标 `at`，再平移整物理像素 `shift`（按 `scale` 折算回逻辑像素）。
+    fn put(&mut self, child: u32, at_x: f32, at_y: f32, shift_x: i32, shift_y: i32, scale: f32) {
+        let n = child as usize
+        self.nodes[n].drawn_x = at_x
+        self.nodes[n].drawn_y = at_y
+        self.nodes[n].shift_x = shift_x
+        self.nodes[n].shift_y = shift_y
+        self.nodes[n].rect.x = at_x + (shift_x as f32) / scale
+        self.nodes[n].rect.y = at_y + (shift_y as f32) / scale
+    }
+
     /// 放置节点：先序遍历，父节点先定位，再定位其子节点。
-    fn place(&mut self) {
+    fn place(&mut self, scale: f32) {
         if self.nodes.len() == 0 {
             return
         }
-        self.nodes[0].rect.x = 0.0f32
-        self.nodes[0].rect.y = 0.0f32
         let n = self.nodes.len()
+        let mut j: usize = 0
+        while j < n {
+            self.nodes[j].drawn_x = 0.0f32
+            self.nodes[j].drawn_y = 0.0f32
+            self.nodes[j].shift_x = 0
+            self.nodes[j].shift_y = 0
+            j = j + 1
+        }
+        let root_x = self.nodes[0].rect.x
+        let root_y = self.nodes[0].rect.y
+        self.nodes[0].drawn_x = root_x
+        self.nodes[0].drawn_y = root_y
         let mut i: usize = 0
         while i < n {
             let m = self.nodes[i].children.len()
@@ -985,25 +1469,47 @@ impl LayoutTree {
             let st = self.nodes[i].style.dup()
             let wraps = st.wrap && dir_is_row(&st.direction)
             if wraps {
-                self.place_lines(i)
+                self.place_lines(i, scale)
                 i = i + 1
                 continue
             }
-            let rect = self.nodes[i].rect
+            let rect = self.unscrolled(i)
+            let shift_x = self.nodes[i].shift_x
+            let shift_y = self.nodes[i].shift_y
             let inner_x = rect.x + st.padding.left
             let inner_y = rect.y + st.padding.top
             let inner_w = (rect.width - st.padding.left - st.padding.right).max(0.0f32)
             let inner_h = (rect.height - st.padding.top - st.padding.bottom).max(0.0f32)
             let main = main_axis(&st.direction)
+            let window = self.nodes[0].rect
             if main < 0 {
                 let mut k: usize = 0
                 while k < m {
                     let ch = self.nodes[i].children[k]
                     let cst = self.nodes[ch as usize].style.dup()
-                    if cst.absolute {
+                    let mut at_x = 0.0f32
+                    let mut at_y = 0.0f32
+                    let mut moved_x = shift_x
+                    let mut moved_y = shift_y
+                    if self.has_float(ch) {
+                        let pl = self.float_of(ch)
+                        let fr = self.nodes[ch as usize].rect
+                        let at = float_origin(&pl, &fr, cst.offset.0, cst.offset.1, &window)
+                        at_x = at.0
+                        at_y = at.1
+                        moved_x = 0
+                        moved_y = 0
+                    } else if self.has_pin(ch) {
+                        let pn = self.pin_of(ch)
+                        let cw = self.nodes[ch as usize].rect.width
+                        let chh = self.nodes[ch as usize].rect.height
+                        let at = pin_origin(&pn, rect.x, rect.y, rect.width, rect.height, cw, chh)
+                        at_x = at.0
+                        at_y = at.1
+                    } else if cst.absolute {
                         let o = self.absolute_origin_of(ch, rect.x, rect.y, rect.width, rect.height)
-                        self.nodes[ch as usize].rect.x = o.0
-                        self.nodes[ch as usize].rect.y = o.1
+                        at_x = o.0
+                        at_y = o.1
                     } else {
                         let across = opt_align_code(&cst.justify_self, align_code(&st.main))
                         let down = opt_align_code(&cst.align_self, align_code(&st.cross))
@@ -1011,11 +1517,10 @@ impl LayoutTree {
                         let free_y = (inner_h - self.outer_of(ch, AXIS_Y)).max(0.0f32)
                         let dx = cst.offset.0
                         let dy = cst.offset.1
-                        let ax = inner_x + cst.margin.left + offset_code(across, free_x, 1) + dx
-                        let ay = inner_y + cst.margin.top + offset_code(down, free_y, 1) + dy
-                        self.nodes[ch as usize].rect.x = ax
-                        self.nodes[ch as usize].rect.y = ay
+                        at_x = inner_x + cst.margin.left + offset_code(across, free_x, 1) + dx
+                        at_y = inner_y + cst.margin.top + offset_code(down, free_y, 1) + dy
                     }
+                    self.put(ch, at_x, at_y, moved_x, moved_y, scale)
                     k = k + 1
                 }
                 i = i + 1
@@ -1038,7 +1543,7 @@ impl LayoutTree {
             let mut k: usize = 0
             while k < m {
                 let ch = self.nodes[i].children[k]
-                if !self.nodes[ch as usize].style.absolute {
+                if !self.detached(ch) {
                     used += self.outer_of(ch, main)
                     widest = widest.max(self.outer_of(ch, cross))
                     count += 1
@@ -1050,7 +1555,21 @@ impl LayoutTree {
             }
             let free = (main_len - used).max(0.0f32)
             let extra = spread_code(align_code(&st.main), free, count)
-            let mut cursor = main_start + offset_code(align_code(&st.main), free, count)
+            let sc = self.scrolled(i, shift_x, shift_y)
+            let bx = sc.0
+            let by = sc.1
+            let sx = sc.2
+            let sy = sc.3
+            let bxf = (bx as f32) / scale
+            let byf = (by as f32) / scale
+            let mut main_blocks = by
+            let mut cross_blocks = bx
+            if main == AXIS_X {
+                main_blocks = bx
+                cross_blocks = by
+            }
+            let mut cursor = main_start + offset_code(align_code(&st.main), free, count) - (main_blocks as f32) / scale
+            let cstart = cross_start - (cross_blocks as f32) / scale
             if count > 0 {
                 if main == AXIS_X {
                     self.nodes[i].extent_w = used
@@ -1066,7 +1585,7 @@ impl LayoutTree {
                 while k < m {
                     let ch = self.nodes[i].children[k]
                     let cst = self.nodes[ch as usize].style.dup()
-                    if !cst.absolute && cross_align_code(&st, &cst) == ALIGN_BASELINE {
+                    if !self.detached(ch) && cross_align_code(&st, &cst) == ALIGN_BASELINE {
                         let bl = self.baseline_of(ch) + cst.margin.top
                         lowest = lowest.max(bl)
                     }
@@ -1077,10 +1596,25 @@ impl LayoutTree {
             while k < m {
                 let ch = self.nodes[i].children[k]
                 let cst = self.nodes[ch as usize].style.dup()
+                if self.has_float(ch) {
+                    let pl = self.float_of(ch)
+                    let at = float_origin(&pl, &self.nodes[ch as usize].rect, cst.offset.0, cst.offset.1, &window)
+                    self.put(ch, at.0, at.1, 0, 0, scale)
+                    k = k + 1
+                    continue
+                }
+                if self.has_pin(ch) {
+                    let pn = self.pin_of(ch)
+                    let cw = self.nodes[ch as usize].rect.width
+                    let chh = self.nodes[ch as usize].rect.height
+                    let at = pin_origin(&pn, rect.x, rect.y, rect.width, rect.height, cw, chh)
+                    self.put(ch, at.0, at.1, shift_x, shift_y, scale)
+                    k = k + 1
+                    continue
+                }
                 if cst.absolute {
                     let o = self.absolute_origin_of(ch, rect.x, rect.y, rect.width, rect.height)
-                    self.nodes[ch as usize].rect.x = o.0
-                    self.nodes[ch as usize].rect.y = o.1
+                    self.put(ch, o.0 - bxf, o.1 - byf, sx, sy, scale)
                     k = k + 1
                     continue
                 }
@@ -1090,20 +1624,23 @@ impl LayoutTree {
                 let align = cross_align_code(&st, &cst)
                 let mut at_cross = 0.0f32
                 if align == ALIGN_BASELINE && main == AXIS_X {
-                    at_cross = cross_start + lowest - self.baseline_of(ch)
+                    at_cross = cstart + lowest - self.baseline_of(ch)
                 } else {
                     let free_c = (cross_len - self.outer_of(ch, cross)).max(0.0f32)
-                    at_cross = cross_start + mc.0 + offset_code(align, free_c, 1)
+                    at_cross = cstart + mc.0 + offset_code(align, free_c, 1)
                 }
                 let dx = cst.offset.0
                 let dy = cst.offset.1
+                let mut at_x = 0.0f32
+                let mut at_y = 0.0f32
                 if main == AXIS_X {
-                    self.nodes[ch as usize].rect.x = cursor + mm.0 + dx
-                    self.nodes[ch as usize].rect.y = at_cross + dy
+                    at_x = cursor + mm.0 + dx
+                    at_y = at_cross + dy
                 } else {
-                    self.nodes[ch as usize].rect.x = at_cross + dx
-                    self.nodes[ch as usize].rect.y = cursor + mm.0 + dy
+                    at_x = at_cross + dx
+                    at_y = cursor + mm.0 + dy
                 }
+                self.put(ch, at_x, at_y, sx, sy, scale)
                 cursor += mm.0 + size + mm.1 + st.main_gap() + extra
                 k = k + 1
             }
@@ -1111,15 +1648,23 @@ impl LayoutTree {
         }
     }
 
-    fn place_lines(&mut self, i: usize) {
+    fn place_lines(&mut self, i: usize, scale: f32) {
         let st = self.nodes[i].style.dup()
-        let rect = self.nodes[i].rect
-        let x0 = rect.x + st.padding.left
+        let rect = self.unscrolled(i)
+        let shift_x = self.nodes[i].shift_x
+        let shift_y = self.nodes[i].shift_y
+        let sc = self.scrolled(i, shift_x, shift_y)
+        let bx = (sc.0 as f32) / scale
+        let by = (sc.1 as f32) / scale
+        let sx = sc.2
+        let sy = sc.3
+        let x0 = rect.x + st.padding.left - bx
         let inner = (rect.width - st.padding.left - st.padding.right).max(0.0f32)
+        let window = self.nodes[0].rect
         let g = st.gaps()
         let gap_x = g.0
         let gap_y = g.1
-        let top = rect.y + st.padding.top
+        let top = rect.y + st.padding.top - by
         let mut y = top
         let mut widest = 0.0f32
         let m = self.nodes[i].children.len()
@@ -1137,20 +1682,42 @@ impl LayoutTree {
             while p < end_pos {
                 let ch = self.nodes[i].children[p]
                 let cst = self.nodes[ch as usize].style.dup()
-                if cst.absolute {
+                let mut at_x = 0.0f32
+                let mut at_y = 0.0f32
+                let mut moved_x = sx
+                let mut moved_y = sy
+                if self.has_float(ch) {
+                    let pl = self.float_of(ch)
+                    let fr = self.nodes[ch as usize].rect
+                    let at = float_origin(&pl, &fr, cst.offset.0, cst.offset.1, &window)
+                    at_x = at.0
+                    at_y = at.1
+                    moved_x = 0
+                    moved_y = 0
+                } else if self.has_pin(ch) {
+                    let pn = self.pin_of(ch)
+                    let cw = self.nodes[ch as usize].rect.width
+                    let chh = self.nodes[ch as usize].rect.height
+                    let at = pin_origin(&pn, rect.x, rect.y, rect.width, rect.height, cw, chh)
+                    at_x = at.0
+                    at_y = at.1
+                    moved_x = shift_x
+                    moved_y = shift_y
+                } else if cst.absolute {
                     let o = self.absolute_origin_of(ch, rect.x, rect.y, rect.width, rect.height)
-                    self.nodes[ch as usize].rect.x = o.0
-                    self.nodes[ch as usize].rect.y = o.1
+                    at_x = o.0 - bx
+                    at_y = o.1 - by
                 } else {
                     let align = cross_align_code(&st, &cst)
                     let free_c = (height - self.outer_of(ch, AXIS_Y)).max(0.0f32)
                     let down = offset_code(align, free_c, 1) + cst.margin.top
                     let dx = cst.offset.0
                     let dy = cst.offset.1
-                    self.nodes[ch as usize].rect.x = x + cst.margin.left + dx
-                    self.nodes[ch as usize].rect.y = y + down + dy
+                    at_x = x + cst.margin.left + dx
+                    at_y = y + down + dy
                     x += self.outer_of(ch, AXIS_X) + gap_x + extra
                 }
+                self.put(ch, at_x, at_y, moved_x, moved_y, scale)
                 p = p + 1
             }
             widest = widest.max(width)
@@ -1166,5 +1733,12 @@ impl LayoutTree {
 pub fn layout_widget(root: &Widget, width: f32, height: f32): LayoutTree {
     let mut tree = LayoutTree::build(root)
     tree.layout(width, height)
+    return tree
+}
+
+/// 按整物理像素 `scale` 求解布局（滚动偏移按块拆分，用于高 DPI 下保持滚动内容精度）。
+pub fn layout_widget_scaled(root: &Widget, width: f32, height: f32, scale: f32): LayoutTree {
+    let mut tree = LayoutTree::build(root)
+    tree.layout_scaled(width, height, scale)
     return tree
 }

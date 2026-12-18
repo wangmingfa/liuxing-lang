@@ -2,6 +2,9 @@
 // 帧由 `Vec<Widget>` 描述，节点持有样式、内容与子节点，不依赖回调闭包。
 
 use @color::Color
+use @style::PairLayout
+use @style::Pin
+use @style::Place
 use @style::Style
 
 /// 节点内容：封闭枚举，覆盖 cpui `Content` 的主要形态（文本指标等由上层测量提供）。
@@ -52,6 +55,29 @@ pub struct Widget {
     pub key: Option<u64>,
     /// 覆盖内容固有尺寸（文本测量结果或显式占位）。
     pub measured: Option<(f32, f32)>,
+    /// 浮层位置：设置后不占父节点流内空间。
+    pub float_place: Option<Place>,
+    /// 固定角标：不占流内空间且不随父滚动。
+    pub pin: Option<Pin>,
+    /// 双栏布局模式。
+    pub pairs: PairLayout,
+    /// 换行行首断开标记（本身也应 absolute）。
+    pub breaks: bool,
+    /// 可收缩叶节点标记（对应 cpui `wrap_leaf`）。
+    pub shrink_leaf: bool,
+    /// 可收缩内容的最小宽度（最宽不可断单元）。
+    pub min_content: f32,
+    /// 内容顶到首基线距离；负值表示无文本（用底边）。
+    pub baseline: f32,
+    /// 滚动偏移（物理像素）。
+    pub scroll_x: i32,
+    pub scroll_y: i32,
+    /// 交叉方向也可滚动：内容尺寸不撑大自身。
+    pub both_axes: bool,
+    /// 表格式横向平移标记（滚动/裁剪语义由上层使用）。
+    pub pans: bool,
+    /// 空间不足时允许比内容窄。
+    pub yields: bool,
 }
 
 impl Widget {
@@ -63,6 +89,18 @@ impl Widget {
             children: children,
             key: Option::None,
             measured: Option::None,
+            float_place: Option::None,
+            pin: Option::None,
+            pairs: PairLayout::None,
+            breaks: false,
+            shrink_leaf: false,
+            min_content: 0.0f32,
+            baseline: -1.0f32,
+            scroll_x: 0,
+            scroll_y: 0,
+            both_axes: false,
+            pans: false,
+            yields: false,
         }
     }
 
@@ -159,6 +197,93 @@ impl Widget {
             Content::Custom { key: key, revision: revision, width: width, height: height },
             Vec::new(),
         )
+    }
+
+    /// 换行行首断开标记（空节点，自动绝对定位）。
+    fn line_break(): Widget {
+        let mut w = Widget::new(Style::default().absolute(), Content::Box, Vec::new())
+        w.breaks = true
+        return w
+    }
+
+    /// 固定角标节点：固定尺寸 + 角标锚定（对应 cpui `pinned`）。
+    fn pinned(style: Style, width: f32, height: f32, pin: Pin): Widget {
+        let mut w = Widget::boxed(style.w(width).h(height))
+        w.pin = Option::Some(pin)
+        return w
+    }
+
+    /// 设为浮层，按 `place` 相对窗口/锚点定位。
+    fn float(self, place: Place): Widget {
+        let mut w = self
+        w.float_place = Option::Some(place)
+        return w
+    }
+
+    /// 设为固定角标。
+    fn pin(self, pin: Pin): Widget {
+        let mut w = self
+        w.pin = Option::Some(pin)
+        return w
+    }
+
+    /// 设为双栏列表（`stacked` 为真时标签/值上下堆叠）。
+    fn pair_list(self, stacked: bool): Widget {
+        let mut w = self
+        w.pairs = PairLayout::List { stacked: stacked }
+        return w
+    }
+
+    /// 标记为双栏列表中的一行（宽度由父列表统一分配）。
+    fn pair_row(self): Widget {
+        let mut w = self
+        w.pairs = PairLayout::Row
+        return w
+    }
+
+    /// 空间不足时允许比内容窄（`min_content` 为最小内容宽度）。
+    fn wrap_leaf(self, min_content: f32): Widget {
+        let mut w = self
+        w.shrink_leaf = true
+        w.min_content = min_content
+        return w
+    }
+
+    /// 设置内容首基线距离。
+    fn baseline(self, baseline: f32): Widget {
+        let mut w = self
+        w.baseline = baseline
+        return w
+    }
+
+    /// 设置滚动偏移（物理像素）。
+    fn scroll(self, x: i32, y: i32): Widget {
+        let mut w = self
+        w.scroll_x = x
+        w.scroll_y = y
+        return w
+    }
+
+    /// 两轴都可滚动（内容两方向都不撑大自身）。
+    fn scroll_both(self, both: bool): Widget {
+        let mut w = self
+        w.both_axes = both
+        return w
+    }
+
+    /// 表格式横向平移标记。
+    fn pan(self): Widget {
+        let mut w = self
+        w.pans = true
+        w.yields = true
+        return w
+    }
+
+    /// 空间不足时允许比内容窄。
+    fn yields(self): Widget {
+        let mut w = self
+        w.yields = true
+        return w
     }
 
     /// 追加一个子节点。
