@@ -15,7 +15,6 @@
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
 | DSL `lx.dsl.toml` `base = "str"` 多根/结构解析补全（`roots = "fragment"` + `sep` 顶层切分、`${}`/转义感知、空段跳过与空片段 `LX0365`、配置校验 `LX0366`、LSP 键名/文案、文档与回归） | wangmingfa | feat/dsl-str-roots | 12-18 | `crates/lx/src/dslcfg.rs`、`crates/lx/src/dsl.rs`、`crates/lx/src/lsp.rs`、`crates/lx/tests/dsl_config.rs`、`tests/core/dsl_config/`、`examples/dsl/dsl_config/`、`docs/tutorial/05.strings.md`、`docs/tutorial/21.appendix.md`、`docs/design/流星语言DSL设计-v1.md`、`PROGRESS.md` |
-| lxui 阶段 1 对拍基线：与 cpui-render 同图（png_demo 场景）逐像素比较、±1px 边界容差校验脚本与结果入稿 | wangmingfa | feat/lxui-parity | 12-18 | `packages/lxui/tools/parity/**`、`docs/design/流星语言lxui设计-v1.md`、`PROGRESS.md` |
 
 
 
@@ -86,6 +85,7 @@
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
+| lxui 阶段 1 对拍基线：`packages/lxui/tools/parity/`（`scene.rs` 参考场景 / `check.py` ±1px 边界容差校验 / `parity.sh` 一键运行 / README），基线 19200 像素 249 差异（1.30%）、最大通道差 22、非边界差异 0；设计稿 §4.2/§10 与 PROGRESS 同步 | wangmingfa | `feat/lxui-parity` | 12-18 | `54cecfb`（合并见 main `54cecfb`） |
 | lxui 初始落地：仓库内 `packages/lxui` 普通 lx 包 + 渲染核心首批（几何/颜色/位图/RGBA 合成/抗锯齿光栅/路径填充/PNG 编码与离屏示例）；设计稿 §4.2 记首批文件布局，回归 `crates/lx/tests/lxui.rs` | wangmingfa | `feat/lxui-render-core` | 12-18 | `4386411`（合并见 main `b28ec8c`） |
 | P3 RawBuf<T> 阶段 C：FFI `borrow` 展开为 `T *data, int64_t len`（不移动、不 `lx_gc_keep`）、`&[T]`/`&mut [T]` 切片借用、`LX0393` 全部 FFI 越界诊断、`borrow` 实参 move 分析修复漏释放、`LX_RAW_STATS` 线程安全原子计数；线程/共享口径 `is_share=false`（进 `spawn`/`spawn_thread` 报 `LX0391`+`E0502`/`E0503`，`unsafe share` 报 `LX0391`）；`crates/lx/tests/rawbuf_ffi.rs`（7 例）、`examples/ffi/ffi_rawbuf_borrow.lx`（lxui 风格）、教程 23.2、附录 `LX0393`、SPEC v1.13、PROGRESS/设计稿阶段 C 同步 | wangmingfa | `feat/rawbuf-stage-c` | 12-18 | `21de5c0`（合并见 main `8a8b405`） |
 
