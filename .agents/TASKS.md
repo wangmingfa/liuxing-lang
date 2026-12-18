@@ -14,7 +14,6 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| lxui 初始落地：仓库内 `packages/lxui` 普通 lx 包 + 渲染核心首批（几何/颜色/位图/RGBA 合成/抗锯齿光栅/路径填充/PNG 编码与离屏示例） | wangmingfa | feat/lxui-render-core | 12-18 | `packages/lxui/**`、`crates/lx/tests/lxui.rs`、`docs/design/流星语言lxui设计-v1.md`、`PROGRESS.md` |
 | DSL `lx.dsl.toml` `base = "str"` 多根/结构解析补全（`roots = "fragment"` + `sep` 顶层切分、`${}`/转义感知、空段跳过与空片段 `LX0365`、配置校验 `LX0366`、LSP 键名/文案、文档与回归） | wangmingfa | feat/dsl-str-roots | 12-18 | `crates/lx/src/dslcfg.rs`、`crates/lx/src/dsl.rs`、`crates/lx/src/lsp.rs`、`crates/lx/tests/dsl_config.rs`、`tests/core/dsl_config/`、`examples/dsl/dsl_config/`、`docs/tutorial/05.strings.md`、`docs/tutorial/21.appendix.md`、`docs/design/流星语言DSL设计-v1.md`、`PROGRESS.md` |
 
 
@@ -86,6 +85,7 @@
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
+| lxui 初始落地：仓库内 `packages/lxui` 普通 lx 包 + 渲染核心首批（几何/颜色/位图/RGBA 合成/抗锯齿光栅/路径填充/PNG 编码与离屏示例）；设计稿 §4.2 记首批文件布局，回归 `crates/lx/tests/lxui.rs` | wangmingfa | `feat/lxui-render-core` | 12-18 | `4386411`（合并见 main `b28ec8c`） |
 | P3 RawBuf<T> 阶段 C：FFI `borrow` 展开为 `T *data, int64_t len`（不移动、不 `lx_gc_keep`）、`&[T]`/`&mut [T]` 切片借用、`LX0393` 全部 FFI 越界诊断、`borrow` 实参 move 分析修复漏释放、`LX_RAW_STATS` 线程安全原子计数；线程/共享口径 `is_share=false`（进 `spawn`/`spawn_thread` 报 `LX0391`+`E0502`/`E0503`，`unsafe share` 报 `LX0391`）；`crates/lx/tests/rawbuf_ffi.rs`（7 例）、`examples/ffi/ffi_rawbuf_borrow.lx`（lxui 风格）、教程 23.2、附录 `LX0393`、SPEC v1.13、PROGRESS/设计稿阶段 C 同步 | wangmingfa | `feat/rawbuf-stage-c` | 12-18 | `21de5c0`（合并见 main `8a8b405`） |
 
 | P2 trait 剩余缺口第八批：`&dyn A + B` 多 trait object——语法 `&dyn A + B` / `&mut dyn A + B` / 拥有式 `dyn A + B` / `Box<dyn A + B>` / `Vec<dyn A + B>`，成员排序去重与蕴含成员自动省略；每个成员对象安全（`LX0264`）、跨成员关联类型重名 `LX0264`；`&T` 强转、交集到成员/祖先、单 trait object 到交集、交集之间按蕴含转换；方法沿成员解析，跨成员同名歧义 `LX0262`；内建 trait 可作成员（`Display`/`Eq`/`Ord`/`Hash`/`IntoIterator`）；泛型 trait 成员与实参推断、async trait 方法可用；交集 vtable 复用 `{data, vt}` 胖指针布局（只含 `super_*` 与 `drop`），动态源到交集目标强转在 GC 堆构造交集 vtable；新增 `tests/core/multi_dyn_trait.lx`、`crates/lx/tests/multi_dyn_trait.rs`（11 例）、`examples/types/multi_dyn_trait.lx`，设计稿《流星语言多 trait object 设计 v1》、教程 12.5、SPEC v1.12、PROGRESS/README 同步 | trae-agent | `feat/trait-multi-dyn` | 12-18 | `112f0eb`（合并见 main） |
