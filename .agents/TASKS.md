@@ -5,7 +5,7 @@
 
 **硬规则见 [`AGENTS.md`](../AGENTS.md) 的「任务认领：别做别人已经在做的事」，这里只放清单和格式。**
 
-**当前 main**：`ec19d09`（12-18 核对；本机副本、无 remote。LSP 告警严重级对齐已并入。`lx run`/`lx build` 包目录入口已并入。FFI 剩余边界收口（Map/Set 映射、切片返回归入已拍板不放开）已并入。三个小缺口（字符串迭代器惰性链 / as 比较提示 / 范围双绑定）已并入，DSL 阶段 0–4 全部完成）ng-lang` 在 `main`（`5a5d60e`），`git status --short` 0 行。
+**当前 main**：`2d9d150`（12-18 核对；本机副本、无 remote。`lx check --stream` 边查边输出已并入。LSP 告警严重级对齐已并入。`lx run`/`lx build` 包目录入口已并入。FFI 剩余边界收口（Map/Set 映射、切片返回归入已拍板不放开）已并入。三个小缺口（字符串迭代器惰性链 / as 比较提示 / 范围双绑定）已并入，DSL 阶段 0–4 全部完成）ng-lang` 在 `main`（`5a5d60e`），`git status --short` 0 行。
 - 12-16 10:20 曾按「已并入 main / 无独有提交 / 无 worktree 占用」清理远端僵尸分支；`origin/wb/impl-key-impl` 已于 10:50 随 Impl 键实施归档删除。
 - 活着的 worktree：`-doubao`（`a2aa33a`）、`-docdrain`（`736f1d9`，已合并待清）、`-docverify`（`e02c762`，已合并待清）、`-mapfor`（`wb/map-for`）、`-match-short`（`wb/match-short`）、`-numpromo`（`wb/num-promo`）、`-struct-update`（`wb/struct-update`）、`-tuttrim`（`wb/tutorial-trim`）、`-unicode`（`wb/unicode-str`）。这些分支都已并入 main，worktree 只是还停在旧提交，可随时删。
 - 门禁基线（`e02c762`）：`cargo test -p lx` 946 passed / 48 套件 / 0 failed；docs `--verify-output` 0 失败、`reference --check` 一致、`lx fmt` / `cargo fmt` 干净、clippy 净增 0。
@@ -14,7 +14,6 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| `lx check --stream` 边检查边输出：复用 `parallel_map_live` 完成回调即时 emit，`streamed` 标记避免末尾重复回放；进度行清/绘交织；单 worker 流式与非流式逐字节一致；3 例回归 + USAGE/教程 20/22 + PROGRESS #48 | wangmingfa | feat/check-stream | 12-18 | `crates/lx/src/main.rs`、`crates/lx/tests/check_parallel.rs`、`docs/tutorial/20.toolchain.md`、`docs/tutorial/22.reference.md`、`PROGRESS.md` |
 | DSL `lx.dsl.toml` `base = "str"` 多根/结构解析补全（`roots = "fragment"` + `sep` 顶层切分、`${}`/转义感知、空段跳过与空片段 `LX0365`、配置校验 `LX0366`、LSP 键名/文案、文档与回归） | wangmingfa | feat/dsl-str-roots | 12-18 | `crates/lx/src/dslcfg.rs`、`crates/lx/src/dsl.rs`、`crates/lx/src/lsp.rs`、`crates/lx/tests/dsl_config.rs`、`tests/core/dsl_config/`、`examples/dsl/dsl_config/`、`docs/tutorial/05.strings.md`、`docs/tutorial/21.appendix.md`、`docs/design/流星语言DSL设计-v1.md`、`PROGRESS.md` |
 
 
@@ -165,6 +164,7 @@
 | FFI 阶段 1+2（阶段 0 见下）：`extern fn` 无函数体 + `#[ffi(...)]` 属性解析/校验（LX0319/0320/0321/0322/0324/0325；`FfiVal::{Str,List}`）；标量/纯标量 struct/Ptr<T>/字符串 `char*+len` ABI 与符号去重声明；`FfiInfo` 契约 + borrow 不移动/owned Ptr 走 Move（LX0201）；`Ptr<T>` 不可解引用/算术/下标（LX0326/0327）、可 `==`/`!=`；P15 阻塞期停世（`lx_gc_blocking_enter` 标 waiter、exit 先解除，codegen 每次 extern 调用自动包 enter/exit，实参先落临时量并 keep）；`core/ffi.lx` `FfiError` + 内建 `last_error()`（各平台 errno）；`main.rs` 读入口上级 `lx.toml` 的 `[[ffi]]` 源、编译缓存对象并链接（普通与 `--split`）；新增 `crates/lx/tests/ffi.rs` 17 例、`examples/ffi_abs.lx`、教程 23 章并更新索引/参考手册/DESIGN §13.1 §24.7 与 FFI 设计稿进度。阶段 3（回调/函数指针/线程注册）仍待设计 | loomy | `feat/ffi` | 12-16 | `94da8f5` |
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| `lx check --stream` 边检查边输出：复用 `parallel_map_live` 完成回调即时 emit（`streamed` 标记避免末尾重复回放，进度行清/绘交织）；单 worker 流式与非流式逐字节一致、各诊断恰好一次；3 例回归（单 worker / 并行 / .md 混用）；USAGE、教程 20/22、PROGRESS #48 同步；六条门禁全绿 | wangmingfa | feat/check-stream | 12-18 | `25b9a83` |
 | LSP 诊断严重级与 CLI 对齐：`publish_diagnostics` 原先把所有诊断硬编码 severity 1（Error），导致终端黄色 `warning[W0121]` 在 Zed/VSCode 里画红色波浪线；改为按 `Diag::is_warning()`（`W` 前缀）发 2（Warning）、其余发 1，`lsp.rs` 新增 W0121=2 回归且保留 LX 错误=1 断言，教程 20.3 与 PROGRESS #47 同步；六条门禁全绿 | wangmingfa | fix/lsp-warning-severity | 12-18 | `ec19d09` |
 | `lx run` / `lx build` 接受带 `lx.toml` 的包目录位置参数：`pick_entry_bin` 泛化为 `pick_entry_bin_in(dir, want)`，目录按该包 `[[bin]]` 解析入口（产物名随 bin、`-o` 优先）；`--bin` 目录前后均生效、配源文件仍拒绝；无清单/无入口给明确诊断而非 EISDIR；`args_cli.rs` 新增 4 例，教程 02/20/22/24、USAGE、PROGRESS #46 同步；六条门禁全绿，原命令 `lx run packages/lxui/examples/png_demo` 退出码 0 | wangmingfa | feat/pkg-dir-entry | 12-18 | `927fdda` |
 | fix(ci) 异步 `AsyncTcpListener::accept` 超时取消后偶发 `accept: Bad file descriptor`：根因是 codegen 对 `?` 漏记源 Result/Option 已移出导致载荷二次析构（MustClose fd 二次 close 误关复用 fd）；`mark_moves_in_expr` 补 `ExprKind::Try` 并在 `gen_try_expr` 早退清理前先标移出，新增 `tests/core/try_move.lx` + `crates/lx/tests/try_move.rs` 断言 Result Ok/Err 与 Option 各只析构一次，教程 15.6 同步；并发 24 轮 flaky 用例全过，六条门禁全绿（92 二进制） | doubao-agent | `fix/async-accept-timeout-flake` | 12-18 | `f58e79c` |
