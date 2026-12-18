@@ -960,10 +960,25 @@ impl Parser<'_, '_> {
         let name = self.ident("函数名")?;
         let generics = self.generics()?;
         let (params, is_variadic) = self.params(is_extern)?;
+        // 友好提示：lx 返回类型用 `:`（`fn f(): i32`），不是 Rust 式的 `->`。
+        // `->` 被词法切成 `-` + `>`，不拦的话错误会落在函数体的 `{` 上
+        // （「期望`{`，实际是`-`」），看不出是返回类型写错了。拦下后吃掉
+        // `->` 和误写的返回类型，让函数体照常解析，只出一条专门诊断。
+        let mut hinted_ret: Option<Type> = None;
+        if self.at(&Tok::Minus) && matches!(self.tok_at(1), Tok::Gt) {
+            self.diags.push(Diag::new(
+                "LX0382",
+                "返回类型用 `:` 写（`fn f(): i32`），不是 `->`",
+                self.span(),
+            ));
+            self.bump();
+            self.bump();
+            hinted_ret = Some(self.ty()?);
+        }
         let ret = if self.eat(&Tok::Colon) {
             Some(self.ty()?)
         } else {
-            None
+            hinted_ret
         };
         // `separators()` 会把 `;` 当普通分隔符吃掉，所以分号必须在这里先探测，
         // 否则合法的 `extern fn f(): i32;` 会被误判成缺分号。
@@ -3754,6 +3769,29 @@ mod tests {
         ] {
             let got = parse_codes(src);
             assert!(got.contains(&"LX0336"), "{src}\n实际：{got:?}");
+        }
+    }
+
+    #[test]
+    fn rust_style_arrow_return_reports_lx0382() {
+        // lx 返回类型用 `:`；误写 Rust 式 `->` 时给专门诊断，不级联到函数体
+        for src in [
+            "fn f(x: i32) -> i32 { x }",
+            "fn take(w: Pair<i32>) -> i32 { w.a }",
+            "struct S<T> { v: T }\nfn g(s: S<i32>) -> i32 { s.v }",
+        ] {
+            let got = parse_codes(src);
+            assert!(got.contains(&"LX0382"), "{src}\n实际：{got:?}");
+            assert!(!got.contains(&"LX1002"), "{src} 不应级联：{got:?}");
+        }
+        // 正常冒号形态不受影响
+        for src in [
+            "fn f(x: i32): i32 { x }",
+            "fn g() { }",
+            "extern fn h(x: i32): i32;",
+        ] {
+            let got = parse_codes(src);
+            assert!(!got.contains(&"LX0382"), "{src}\n实际：{got:?}");
         }
     }
 
