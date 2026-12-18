@@ -217,6 +217,11 @@ static BUILTIN_GLOBALS: &[BuiltinRow] = &[
         doc: "在当前任务里检查取消状态。",
     },
     BuiltinRow {
+        name: "alloc_count",
+        sig: "alloc_count(): i64",
+        doc: "累计分配次数（需 `LX_ALLOC_STATS=1` 开启计数；未开启返回 -1；稳定帧零分配验收用）。",
+    },
+    BuiltinRow {
         name: "pending_timers",
         sig: "pending_timers(): usize",
         doc: "运行时尚未触发的定时器数（调试用）。",

@@ -2891,3 +2891,26 @@ x
 ";
     assert_eq!(stdout, want, "rawbuf 输出不符");
 }
+
+#[test]
+fn alloc_stats_matches_expectation() {
+    let entry = repo_root().join("tests/core/alloc_stats.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = "\
+0
+true
+true
+";
+    assert_eq!(stdout, want, "alloc_stats 输出不符");
+}

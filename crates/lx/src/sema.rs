@@ -11481,6 +11481,15 @@ impl Checker {
                         ret: Box::new(Ty::Bool),
                     };
                 }
+                // f32/RawBuf 设计 P8=B：分配计数观测——需 LX_ALLOC_STATS=1 开启，
+                // 未开启返回 -1。
+                "alloc_count" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![],
+                        ret: Box::new(Ty::Int(IntTy::I64)),
+                    };
+                }
                 // §17.20：计时器观测（调试用）——当前已注册、尚未触发或取消的计时器数。
                 "pending_timers" => {
                     return Ty::Fn {

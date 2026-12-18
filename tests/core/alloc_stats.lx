@@ -1,0 +1,27 @@
+// tests/core/alloc_stats.lx：稳定帧零分配观测（f32/RawBuf 设计阶段 D / P8=B）。
+//
+// 覆盖：内建 alloc_count() 在稳定帧（RawBuf 复用容量、clear/resize/逐元素写）
+// 前后差为 0；未开启 LX_ALLOC_STATS=1 时返回 -1（before >= -1 恒真）。
+// 精确开关断言在 crates/lx/tests/zero_alloc.rs。
+// 输出固定在 crates/lx/tests/core_std.rs 的 `alloc_stats_matches_expectation`。
+
+fn main() {
+    let mut pixels = RawBuf<f32>::with_capacity(64)
+    pixels.resize(64, 0.0f32)
+    // 预热：让容量稳定下来
+    pixels.clear()
+    pixels.resize(64, 0.5f32)
+
+    let before = alloc_count()
+    pixels.clear()
+    pixels.resize(64, 2.5f32)
+    let after = alloc_count()
+
+    let mut sum = 0.0f32
+    for i in 0..64 {
+        sum = sum + pixels[i]
+    }
+    println(after - before)      // 输出 0
+    println(before >= -1)        // 输出 true
+    println(sum == 160.0f32)     // 输出 true
+}

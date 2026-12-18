@@ -14,6 +14,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| 稳定帧零分配观测开关：`LX_ALLOC_STATS=1` 开启运行期分配计数与内建 `alloc_count(): i64`（`lx_gc_alloc`/`lx_rawbuf_alloc`/运行库 `malloc/calloc/realloc` 旁路计数，默认关闭不计数、热路径无原子计数；未开启返回 -1）；稳定帧 0 分配回归、示例、教程与 `22.reference.md` 同步 | wangmingfa | feat/alloc-stats | 12-18 | `crates/lx/src/codegen.rs`、`crates/lx/src/sema.rs`、`crates/lx/src/main.rs`、`crates/lx/src/refgen.rs`、`crates/lx/tests/zero_alloc.rs`、`examples/memory/alloc_stats.lx`、`tests/core/alloc_stats.lx`、`docs/tutorial/17.resources.md`、`docs/tutorial/18.runtime.md`、`docs/design/流星语言f32与无托管数据块设计-v1.md`、`docs/design/SPEC-CORE.md`、`PROGRESS.md` |
 | DSL `lx.dsl.toml` `base = "str"` 多根/结构解析补全（`roots = "fragment"` + `sep` 顶层切分、`${}`/转义感知、空段跳过与空片段 `LX0365`、配置校验 `LX0366`、LSP 键名/文案、文档与回归） | wangmingfa | feat/dsl-str-roots | 12-18 | `crates/lx/src/dslcfg.rs`、`crates/lx/src/dsl.rs`、`crates/lx/src/lsp.rs`、`crates/lx/tests/dsl_config.rs`、`tests/core/dsl_config/`、`examples/dsl/dsl_config/`、`docs/tutorial/05.strings.md`、`docs/tutorial/21.appendix.md`、`docs/design/流星语言DSL设计-v1.md`、`PROGRESS.md` |
 
 

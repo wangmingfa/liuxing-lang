@@ -5049,6 +5049,43 @@ impl Codegen {
              #include <ws2tcpip.h>\n\
              #include <windows.h>\n\
              #endif\n\n\
+             /* 稳定帧零分配观测（f32/RawBuf 设计 P8=B）：LX_ALLOC_STATS=1 时对运行期\n\
+                分配计数；默认关闭，热路径只多一次惰性开关判断，不做原子计数。\n\
+                lx_gc_alloc/lx_rawbuf_alloc 在入口计数并用 lx_alloc_real_* 取底层内存，\n\
+                避免与下面的 malloc 宏重复计数；其它运行库 malloc/calloc/realloc 经\n\
+                宏走带计数的包装。alloc_count() 在未开启时返回 -1。 */\n\
+             static long long lx_alloc_stats_total = 0;\n\
+             static int lx_alloc_stats_on = -1;\n\
+             static pthread_once_t lx_alloc_stats_once = PTHREAD_ONCE_INIT;\n\
+             static void lx_alloc_stats_do_init(void) {\n\
+                 const char *e = getenv(\"LX_ALLOC_STATS\");\n\
+                 int on = (e && strcmp(e, \"1\") == 0) ? 1 : 0;\n\
+                 __atomic_store_n(&lx_alloc_stats_on, on, __ATOMIC_RELEASE);\n\
+             }\n\
+             static int lx_alloc_stats_check(void) {\n\
+                 int v = __atomic_load_n(&lx_alloc_stats_on, __ATOMIC_RELAXED);\n\
+                 if (v < 0) {\n\
+                     pthread_once(&lx_alloc_stats_once, lx_alloc_stats_do_init);\n\
+                     v = __atomic_load_n(&lx_alloc_stats_on, __ATOMIC_ACQUIRE);\n\
+                 }\n\
+                 return v;\n\
+             }\n\
+             static void lx_alloc_note(void) {\n\
+                 if (lx_alloc_stats_check()) __atomic_fetch_add(&lx_alloc_stats_total, 1, __ATOMIC_RELAXED);\n\
+             }\n\
+             static void *(*lx_alloc_real_malloc)(size_t) = malloc;\n\
+             static void *(*lx_alloc_real_calloc)(size_t, size_t) = calloc;\n\
+             static void *(*lx_alloc_real_realloc)(void *, size_t) = realloc;\n\
+             static void *lx_alloc_malloc(size_t n) { lx_alloc_note(); return lx_alloc_real_malloc(n); }\n\
+             static void *lx_alloc_calloc(size_t n, size_t sz) { lx_alloc_note(); return lx_alloc_real_calloc(n, sz); }\n\
+             static void *lx_alloc_realloc(void *p, size_t n) { lx_alloc_note(); return lx_alloc_real_realloc(p, n); }\n\
+             #define malloc(sz) lx_alloc_malloc(sz)\n\
+             #define calloc(n, sz) lx_alloc_calloc((n), (sz))\n\
+             #define realloc(p, sz) lx_alloc_realloc((p), (sz))\n\
+             static long long lx_alloc_count(void) {\n\
+                 if (!lx_alloc_stats_check()) return -1;\n\
+                 return __atomic_load_n(&lx_alloc_stats_total, __ATOMIC_RELAXED);\n\
+             }\n\
              typedef struct lx_closure { void *fn; void *env; } lx_closure;\n\
              typedef struct lx_str { const char *data; int64_t len; } lx_str;\n\
              /* §9 清理报告：定长、不分配、槽位满后只计数 */\n\
@@ -7031,6 +7068,7 @@ static void *lx_gc_finish(lx_gc_hdr *h) {
 }
 
 static void *lx_gc_alloc(size_t size) {
+    lx_alloc_note();
     lx_gc_tls_init();
     /* 一律向上取到 16 的倍数：标记位借用最低位，尺寸必须保证低位为空
        （lx_gc_new(17) 这类奇数字节数请求不取整就会串位）；16 也是
@@ -7117,7 +7155,7 @@ static void *lx_gc_alloc(size_t size) {
             lx_gc_unlock();
             return r;
         }
-        h = (lx_gc_hdr *)malloc(total);
+        h = (lx_gc_hdr *)lx_alloc_real_malloc(total);
         if (!h && LX_GC_ON && !lx_gc_t.blocking && !oom_retry) {
             oom_retry = 1;
             lx_gc_unlock();
@@ -12715,7 +12753,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             );
             let _ = writeln!(
                 self.out,
-                "static void *lx_rawbuf_alloc(size_t bytes, size_t align) {{\n    if (bytes == 0) return NULL;\n    if (lx_rawbuf_stats_check()) __atomic_fetch_add(&lx_rawbuf_allocs, 1, __ATOMIC_RELAXED);\n    if (bytes > SIZE_MAX - align - sizeof(void*)) {{ fprintf(stderr, \"panic: rawbuf size overflow\\n\"); exit(1); }}\n    void *base = malloc(bytes + align + sizeof(void*));\n    if (!base) {{ fprintf(stderr, \"panic: rawbuf out of memory\\n\"); exit(1); }}\n    uintptr_t p = (uintptr_t)base + sizeof(void*);\n    p = (p + align - 1) & ~(uintptr_t)(align - 1);\n    ((void **)p)[-1] = base;\n    return (void *)p;\n}}"
+                "static void *lx_rawbuf_alloc(size_t bytes, size_t align) {{\n    if (bytes == 0) return NULL;\n    lx_alloc_note();\n    if (lx_rawbuf_stats_check()) __atomic_fetch_add(&lx_rawbuf_allocs, 1, __ATOMIC_RELAXED);\n    if (bytes > SIZE_MAX - align - sizeof(void*)) {{ fprintf(stderr, \"panic: rawbuf size overflow\\n\"); exit(1); }}\n    void *base = lx_alloc_real_malloc(bytes + align + sizeof(void*));\n    if (!base) {{ fprintf(stderr, \"panic: rawbuf out of memory\\n\"); exit(1); }}\n    uintptr_t p = (uintptr_t)base + sizeof(void*);\n    p = (p + align - 1) & ~(uintptr_t)(align - 1);\n    ((void **)p)[-1] = base;\n    return (void *)p;\n}}"
             );
             let _ = writeln!(
                 self.out,
@@ -27300,6 +27338,16 @@ static void __N___clear(__N__ *m) {
             }
             // §17.20：计时器观测（调试）——已注册、尚未触发或取消的计时器数
             "pending_timers" => ("lx_timer_pending()".into(), Some(CTy::I64)),
+            // 稳定帧零分配观测（P8=B）：LX_ALLOC_STATS=1 时的累计分配次数，未开启 -1
+            "alloc_count" => {
+                if !args.is_empty() {
+                    self.err("LX0210", "`alloc_count` 不接受参数", span);
+                    for a in args {
+                        let _ = self.expr(a);
+                    }
+                }
+                ("lx_alloc_count()".into(), Some(CTy::I64))
+            }
             // §17.5：池归属观测（调试）——当前线程是否是阻塞池 worker
             "on_blocking_pool" => ("lx_on_blocking_pool()".into(), Some(CTy::Bool)),
             "to_string" => {

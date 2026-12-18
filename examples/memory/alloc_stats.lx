@@ -1,0 +1,43 @@
+// examples/memory/alloc_stats.lx：稳定帧零分配观测（f32/RawBuf 设计阶段 D / P8=B）。
+//
+// 运行：LX_ALLOC_STATS=1 lx run examples/memory/alloc_stats.lx
+// 不设环境变量时 alloc_count() 返回 -1，程序只提示未开启。
+//
+// 演示：
+//   1) 稳定帧：RawBuf<f32> 预热后 clear/resize 复用容量并逐元素更新，
+//      帧前后 alloc_count() 差为 0；
+//   2) 分配帧：新申请 RawBuf 与拼接字符串各 +1。
+
+fn main() {
+    let enabled = alloc_count() >= 0
+    let mut pixels = RawBuf<f32>::with_capacity(256)
+    pixels.resize(256, 0.0f32)
+    // 预热一帧：容量稳定后复用不再分配
+    pixels.clear()
+    pixels.resize(256, 0.25f32)
+
+    let before = alloc_count()
+    pixels.clear()
+    pixels.resize(256, 0.5f32)
+    let mut i = 0
+    while i < 256 {
+        pixels[i] = pixels[i] + 0.5f32
+        i = i + 1
+    }
+    let after = alloc_count()
+    println(`enabled=${enabled}`)
+    println(`stable_frame_delta=${after - before}`)
+
+    if enabled {
+        let b2 = alloc_count()
+        let extra = RawBuf<f32>::with_capacity(16)
+        let c2 = alloc_count()
+        let label = "alloc" + "-demo"
+        let d2 = alloc_count()
+        println(`rawbuf_alloc_delta=${c2 - b2}`)
+        println(`string_alloc_delta=${d2 - c2}`)
+        println(`extra_cap=${extra.capacity()}`)
+        println(`label_len=${label.len()}`)
+    }
+    println(`pixel=${pixels[0] > 0.9f32}`)
+}
