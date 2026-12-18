@@ -1,0 +1,579 @@
+// HTTP/2 多路复用客户端集成测试：同一 TLS ALPN h2 连接上并发复用、响应帧交错、
+// HPACK/Huffman 解码、顺序请求连接复用、POST 大 body 流控、h2c 明文、ALPN 不匹配错误。
+use std::net::TcpListener;
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
+use std::thread;
+use std::time::{Duration, Instant};
+
+const CA_PEM: &str = r#"-----BEGIN CERTIFICATE-----
+MIIDCzCCAfOgAwIBAgIUM/YV6n0xB/Ds6oX6TwvMK0LpYA0wDQYJKoZIhvcNAQEL
+BQAwFTETMBEGA1UEAwwKbHgtdGVzdC1jYTAeFw0yNjEyMTgxMDI5MjBaFw0zNjEy
+MTUxMDI5MjBaMBUxEzARBgNVBAMMCmx4LXRlc3QtY2EwggEiMA0GCSqGSIb3DQEB
+AQUAA4IBDwAwggEKAoIBAQCoPQTgIzhFBiFMvQwl9mAGJ1ZmoRApI1eowky6M6gS
+DRRDwgL279wnZK6q55tMLbATcUktdpAzxZBIiz9DYUWNRl0n0pRXH1BKcmfHq4AK
+6wyWXI1VWA/EMTQKxWQShgcIwg8LGo76QA+lZXKbJ0MZuuaxKhgCMbm9b85mhUi5
+zpzlT7r9Gn3QI6XiHCSmviUDq1Mf7VsOKm0BE4M4QjujJQO6GRXpLW77YJ8Llyya
+OrEEoH1SmLXSjmXldnNBYGYuyhVq/pX/rhzT5iLctDo/kEVbSKNJ+7fLSw9IVPYa
+06XIWAyNZm5fn4WECe9Oe2dsWyk5b3Fl2MB5F+QNW7+7AgMBAAGjUzBRMB0GA1Ud
+DgQWBBTGcYKuZ4XiO0jO6lEMD4W34lmb+DAfBgNVHSMEGDAWgBTGcYKuZ4XiO0jO
+6lEMD4W34lmb+DAPBgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3DQEBCwUAA4IBAQAC
+x/H3u0j1gp9aH9iE6WKmRkaVt2HhJHkTMbBIVCV5j/yXCpZA9RkV0iiyJp9Lmost
+hmMzhuuN63yHuq8rvhWOIN9BbwnjhS5ugbUhsw8FALOsDSQfHGk9NXXIOxyx3r2x
+Bk8GLKlAj6jKG/Fwd4qZDZ4kO0HORa+zVH2WUy6S6eEeXsvzf59ECCj8HRd7pvuo
+mL6IROPYXvF/WambjO3J84LGXIRmVi9i3/OIvR37LM5d0U1XVvhWp2KT6OMxWMRp
+Jtul0fcRrMuvF01vfbLzM77viOdmx+U8SbSb2sSnTtUDZwyxRWfoSoL6QrUukpN/
+MJBXpc4plK9/giEGcC6P
+-----END CERTIFICATE-----
+"#;
+const SRV_CERT_PEM: &str = r#"-----BEGIN CERTIFICATE-----
+MIIDFTCCAf2gAwIBAgIUDAaXC87tv98NOdGDhRQaeIegQ5IwDQYJKoZIhvcNAQEL
+BQAwFTETMBEGA1UEAwwKbHgtdGVzdC1jYTAeFw0yNjEyMTgxMDI5MjBaFw0zNjEy
+MTUxMDI5MjBaMBQxEjAQBgNVBAMMCWxvY2FsaG9zdDCCASIwDQYJKoZIhvcNAQEB
+BQADggEPADCCAQoCggEBALkksyWhDLG+FA0sgCbMx0io7Jv32RFO/UHAMJ+HVYKb
+kq5Xv5s4vu3/nOU43wt/7taD4hemqVOC2m2vbsKJ9SvKrT9sdH6WAvkHXnEEzlNf
+ThU3oPkQI0QUew64ihSZ+m8vEHC4ShxG+jwpHoJSHIEgSNv2IuKszm69RofOxT7z
+k2V6NzpBrJHEZc+ekJ9eqvppm6P4HLzcOuBGHNqgfOOd83yLJ9O1CpR4AAgq0XqB
+zFvkMMk8VFOHzI41oSdCBYQEicIbnLcxoWxmj4dx7ZULwW6lz2kQ8XzUPJxUUFgs
+Dro1QlFp9/IOITu8jayrcS5JPCHgKrkNsg9H6l5BVaMCAwEAAaNeMFwwGgYDVR0R
+BBMwEYIJbG9jYWxob3N0hwR/AAABMB0GA1UdDgQWBBQ8eip+IaxCr34iQEFjhgTt
+QBQ91DAfBgNVHSMEGDAWgBTGcYKuZ4XiO0jO6lEMD4W34lmb+DANBgkqhkiG9w0B
+AQsFAAOCAQEAd8nbY/znyuLvxDgLWc5vt01f3ZfJxksAqFoWSI8r9e+yKxvZphQ7
+8GVeUVbLokgfNsCpImW9ICBdKZ6US7NT3fZRg0zvQ4Q45j3XQMfv0eqjQUzUHLpR
+eHxO7mpHV4rtc/vMXY0APRLxzDgLkAU90foEGCt78tSzsYLVejAAPUPxBC66kmmx
+eHdrO9xa9tf8j1JMYfiS2sZ4hnhdIXmqGtwwlvq0lhvRqbGLdWhQ+PcOSp6gLHaf
+6Emn4QTrzzLswewdVcinNS7uShkPbY3bUrQilXPWdOys1eXfHu9GFeH7Xii/A8cv
+x9ECwJ65KjjGmLgFT6uYSdZ8KRT/Q316wA==
+-----END CERTIFICATE-----
+"#;
+const SRV_KEY_PEM: &str = r#"-----BEGIN PRIVATE KEY-----
+MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQC5JLMloQyxvhQN
+LIAmzMdIqOyb99kRTv1BwDCfh1WCm5KuV7+bOL7t/5zlON8Lf+7Wg+IXpqlTgtpt
+r27CifUryq0/bHR+lgL5B15xBM5TX04VN6D5ECNEFHsOuIoUmfpvLxBwuEocRvo8
+KR6CUhyBIEjb9iLirM5uvUaHzsU+85Nlejc6QayRxGXPnpCfXqr6aZuj+By83Drg
+RhzaoHzjnfN8iyfTtQqUeAAIKtF6gcxb5DDJPFRTh8yONaEnQgWEBInCG5y3MaFs
+Zo+Hce2VC8Fupc9pEPF81DycVFBYLA66NUJRaffyDiE7vI2sq3EuSTwh4Cq5DbIP
+R+peQVWjAgMBAAECggEAG9VhG1SZYHVHdW2NvIeHpCxFGfOKThhWaZaXmLwTRmXW
+CODHPPIsfgIyF6HTolpy0QwVpuGWzie7Z8b6e0ObOKCpKAJJhyhNPRv2/j2vOQh4
+aCcrS5Y5/wenMmDa3VsCs8lbCt8hwRuIjhfObuAiSeVNHshjmTlKdYp9+nfC3oIk
+8rtyFqC8GvQJgQKpXFKzN0Gp3PSc5Y7ym/GyXDIs10VOjeqqp9rAag8gp1kiU94+
+PuIiBBSwkrmbAj1p4IGmrfFvrxeFuBYIN5broBiRD5rAG6fSA7Otc/RO6NyokCGe
+gxL2fI/Q/HABVRixxZlO8Jo6hyIWlButN3kIhb7KwQKBgQDz2DfUSL1iZgpW7q3G
+6qwz2yBlHzzfozhfVANz8ZjRXxq23EwQtV7hFHCwCkpexT8iE6Zwwr2goov9SFOr
+FcjccJ2HhwMxi1TrLA3gxGb2Yz8sdcXYuJLidZW61YUibqK9EEbUJo0973SOn4r/
+qtY2Vl5e3ROpMmxjuZ2h5PeMwQKBgQDCX2Aq/+Pc8gBUuG2qsfr1JGHAQ/6n86tq
+FPNJOs+ze59eRLpJu7uHXpmbC4Ku1U8VC0mj2p3qszn+l64R0gjRKLSktBFrysg+
+AryOhCiLIC/5r4n7CoGj71UxoHgf2QhE+pwqcQJWC8WvbERKxJNIifaa+d+FK+PT
+4nmT3rSnYwKBgBxjmexfI51nH+ELHLRB8hZ/doAPaPjoedGvaE+BWzdVCTks4LY5
+R3iQ9qWoLQxnjngbLY+HPKiNBBtS5lrOyHnRqqVytI56GELg+CSo+QvKdjpo48Xd
+h0xSQEJmRX/CvbOhR32/l0YUsM9CB97INvRQjeAhgP573l6l55JHpAKBAoGBAJx5
+mXqkS7T34QpS+n47D7O/mS3lzyE4CZu5x+0A+mocMDz8iReImTwuDOyDRK4orKRd
+VOgiu5RQunRZeVmBQ3XWFi6tg4TKV4+MNm1ouRbfT5/rD+JYH+twZZ4w9+NznbOi
+KIwGNAI/MeK5/vRN8d+oqS0z0RxtK9jMbmF7HOXPAoGBAKL0mc6pe1EZXloNQG4T
+RTVGiqXgQUSLGPsluy10c64nujgWS1x6HhLoXerGBuiZ7RroBHHmVlNNzKH6TN72
+qog3oLlbFaPz71H7O0jX9vskueV8lkf+u4aL+0J2F40lJa+XhQmI35J07KvuzVMP
+7NUL1ut41Vo9SOGI8bwXxfee
+-----END PRIVATE KEY-----
+"#;
+
+fn lx_env(args: &[&str], envs: &[(&str, &str)]) -> (String, String, i32) {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lx"));
+    cmd.args(args);
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().expect("启动 lx");
+    (
+        String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+        out.status.code().unwrap_or(-1),
+    )
+}
+
+fn run_script(name: &str, src: &str, envs: &[(&str, &str)]) -> (String, String, i32) {
+    let p = std::env::temp_dir().join(format!("lx-h2-{}-{name}", std::process::id()));
+    std::fs::write(&p, src).unwrap();
+    let args = vec!["run", p.to_str().unwrap()];
+    lx_env(&args, envs)
+}
+
+struct H2Server {
+    port: u16,
+    child: Child,
+}
+
+impl Drop for H2Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn free_port() -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    l.local_addr().unwrap().port()
+}
+
+const H2_SERVER_PY: &str = r#"import socket, ssl, sys, struct, threading, time
+port = int(sys.argv[1]); cert = sys.argv[2]; key = sys.argv[3]; mode = sys.argv[4]; ready = sys.argv[5]
+
+def enc_int(v, prefix, first):
+    maxv = (1 << prefix) - 1
+    if v < maxv:
+        return bytes([first | v])
+    out = bytearray([first | maxv]); v -= maxv
+    while v >= 128:
+        out.append((v & 127) | 128); v >>= 7
+    out.append(v); return bytes(out)
+
+def enc_str(b):
+    return enc_int(len(b), 7, 0) + b
+
+def hdr_block(status, hs):
+    out = bytearray()
+    if status == 200:
+        out.append(0x88)
+    else:
+        out += b'\x00' + enc_str(b':status') + enc_str(str(status).encode())
+    for k, v in hs:
+        out += b'\x00' + enc_str(k.encode()) + enc_str(v.encode())
+    return bytes(out)
+
+def recv_exact(s, n):
+    buf = b''
+    while len(buf) < n:
+        d = s.recv(n - len(buf))
+        if not d:
+            return None
+        buf += d
+    return buf
+
+def send_frame(s, typ, flags, sid, payload):
+    l = len(payload)
+    hdr = bytes([(l >> 16) & 255, (l >> 8) & 255, l & 255, typ, flags,
+                 (sid >> 24) & 127, (sid >> 16) & 255, (sid >> 8) & 255, sid & 255])
+    s.sendall(hdr + payload)
+
+def read_req_block(b):
+    pos = 0; out = []
+    while pos < len(b):
+        first = b[pos]; pos += 1
+        if first != 0:
+            raise Exception('unexpected hpack byte %d' % first)
+        def rd():
+            nonlocal pos
+            h = b[pos]; pos += 1
+            ln = h & 127
+            if ln >= 127:
+                raise Exception('too long')
+            if h & 128:
+                raise Exception('huff request')
+            v = b[pos:pos+ln].decode(); pos += ln
+            return v
+        n = rd(); v = rd(); out.append((n, v))
+    return out
+
+def send_resp(s, sid, status, headers, body):
+    hb = hdr_block(status, headers + [('content-length', str(len(body)))])
+    if len(body) == 0:
+        send_frame(s, 1, 0x4 | 0x1, sid, hb)
+        return
+    send_frame(s, 1, 0x4, sid, hb)
+    off = 0
+    while off < len(body):
+        chunk = body[off:off+16384]
+        off += len(chunk)
+        send_frame(s, 0, 0x1 if off >= len(body) else 0, sid, chunk)
+
+def handle_h2(s):
+    streams = {}
+    pending = []
+    while True:
+        hdr = recv_exact(s, 9)
+        if hdr is None:
+            return
+        flen = (hdr[0] << 16) | (hdr[1] << 8) | hdr[2]
+        typ = hdr[3]; flags = hdr[4]
+        sid = ((hdr[5] & 127) << 24) | (hdr[6] << 16) | (hdr[7] << 8) | hdr[8]
+        payload = recv_exact(s, flen) if flen else b''
+        if payload is None:
+            return
+        if typ == 4:
+            if not (flags & 1):
+                send_frame(s, 4, 1, 0, b'')
+        elif typ == 6:
+            if not (flags & 1):
+                send_frame(s, 6, 1, 0, payload)
+        elif typ == 8:
+            pass
+        elif typ == 3:
+            streams.pop(sid, None)
+        elif typ == 1:
+            st = {'headers': {}, 'body': b'', 'end': False}
+            streams[sid] = st
+            for k, v in read_req_block(payload):
+                st['headers'][k] = v
+            if flags & 1:
+                st['end'] = True
+                on_done(s, sid, st, streams, pending)
+        elif typ == 9:
+            pass
+        elif typ == 0:
+            if flen > 0:
+                inc = struct.pack('>I', flen)
+                send_frame(s, 8, 0, 0, inc)
+                send_frame(s, 8, 0, sid, inc)
+            st = streams.get(sid)
+            if st is not None:
+                pad = 0; off = 0
+                if flags & 8:
+                    pad = payload[0]; off = 1
+                if st.get('raw') is None:
+                    st['raw'] = b''
+                st['raw'] += payload[off:len(payload)-pad if pad else len(payload)]
+                if flags & 1:
+                    st['end'] = True
+                    on_done(s, sid, st, streams, pending)
+
+def finish_body(st):
+    return st.get('raw', b'')
+
+def on_done(s, sid, st, streams, pending):
+    if mode == 'noalpn':
+        return
+    method = st['headers'].get(':method', 'GET')
+    path = st['headers'].get(':path', '/')
+    body = st.get('raw', b'')
+    if mode == 'echo' or mode == 'h2c':
+        if len(body) > 0:
+            resp = method.encode() + b' ' + path.encode() + b' ' + body
+        else:
+            resp = b'echo-ok:' + path.encode()
+        send_resp(s, sid, 200, [], resp)
+        return
+    if path in ('/seq1', '/seq2'):
+        send_resp(s, sid, 200, [], b'seq:' + path.encode())
+        return
+    pending.append((sid, path, method, body))
+    if len(pending) < 3:
+        return
+    by_path = {p: (i, m, b) for (i, p, m, b) in pending}
+    send_headers_only(s, by_path['/slow'][0], 200, [('content-length', '13')])
+    send_frame(s, 0, 0, by_path['/slow'][0], b'slow-part-')
+    send_resp(s, by_path['/fast'][0], 200, [], b'fast')
+    sid_slow = by_path['/slow'][0]
+    send_frame(s, 0, 1, sid_slow, b'end')
+    sid_huff = by_path['/huff'][0]
+    huff_block = bytes.fromhex('884085f2b4f6cb2f889ed965a4752c7ebf5c816f')
+    send_frame(s, 1, 0x4, sid_huff, huff_block)
+    send_frame(s, 0, 1, sid_huff, b'hello')
+    pending.clear()
+
+def send_headers_only(s, sid, status, headers):
+    hb = hdr_block(status, headers)
+    send_frame(s, 1, 0x4, sid, hb)
+
+active = 0
+lock = threading.Lock()
+
+def worker(raw):
+    global active
+    s = raw
+    if mode != 'h2c':
+        try:
+            raw.settimeout(3)
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.load_cert_chain(cert, key)
+            if mode == 'noalpn':
+                ctx.set_alpn_protocols(['http/1.1'])
+            else:
+                ctx.set_alpn_protocols(['h2'])
+            s = ctx.wrap_socket(raw, server_side=True)
+        except Exception:
+            try: raw.close()
+            except Exception: pass
+            return
+    try:
+        s.settimeout(10)
+        if mode == 'noalpn':
+            time.sleep(0.5)
+            s.close()
+            return
+        preface = recv_exact(s, 24)
+        if preface is None or preface != b'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n':
+            s.close(); return
+        with lock:
+            if active >= 1:
+                s.close(); return
+            active += 1
+        send_frame(s, 4, 0, 0, b'')
+        handle_h2(s)
+    except Exception as e:
+        try: s.close()
+        except Exception: pass
+
+lst = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+lst.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+lst.bind(('127.0.0.1', port))
+lst.listen(16)
+open(ready, 'w').write('ready')
+while True:
+    c, _ = lst.accept()
+    threading.Thread(target=worker, args=(c,), daemon=True).start()
+"#;
+
+static SERIAL: Mutex<()> = Mutex::new(());
+
+fn setup_certs(dir: &std::path::Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("ca.pem"), CA_PEM).unwrap();
+    std::fs::write(dir.join("srv.pem"), SRV_CERT_PEM).unwrap();
+    std::fs::write(dir.join("srv.key"), SRV_KEY_PEM).unwrap();
+}
+
+fn start_h2_server(mode: &str) -> Option<(H2Server, std::path::PathBuf)> {
+    let dir = std::env::temp_dir().join(format!("lx-h2-srv-{}-{mode}", std::process::id()));
+    setup_certs(&dir);
+    let script = dir.join("h2_server.py");
+    std::fs::write(&script, H2_SERVER_PY).unwrap();
+    let port = free_port();
+    let ready = dir.join("ready.txt");
+    let _ = std::fs::remove_file(&ready);
+    let child = match Command::new("python3")
+        .arg(&script)
+        .arg(port.to_string())
+        .arg(dir.join("srv.pem"))
+        .arg(dir.join("srv.key"))
+        .arg(mode)
+        .arg(&ready)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(_) => return None,
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if ready.exists() {
+            return Some((H2Server { port, child }, dir));
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let mut srv = H2Server { port, child };
+    let _ = srv.child.kill();
+    None
+}
+
+#[test]
+fn http2_multiplex_and_reuse_over_tls() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (srv, dir) = match start_h2_server("mux") {
+        Some(v) => v,
+        None => {
+            eprintln!("跳过：python3 不可用");
+            return;
+        }
+    };
+    let ca = dir.join("ca.pem");
+    let ca_s = ca.to_str().unwrap();
+    let port = srv.port;
+    let script = format!(
+        r#"use core::http2::get
+async fn main(): Result<(), str> {{
+    task_group {{
+        let h1 = spawn get("https://localhost:{port}/slow").await
+        let h2 = spawn get("https://localhost:{port}/fast").await
+        let h3 = spawn get("https://localhost:{port}/huff").await
+        let r1 = h1.await
+        let r2 = h2.await
+        let r3 = h3.await
+        match r1 {{
+            Result::Ok(ra) => println("slow " + to_string(ra.status) + " " + ra.text()),
+            Result::Err(ea) => println("slow ERR " + ea),
+        }}
+        match r2 {{
+            Result::Ok(rb) => println("fast " + to_string(rb.status) + " " + rb.text()),
+            Result::Err(eb) => println("fast ERR " + eb),
+        }}
+        match r3 {{
+            Result::Ok(rc) => {{
+                let mut hv = ""
+                let mut i = 0
+                while i < rc.headers.len() as i64 {{
+                    if rc.headers[i as usize].0.ascii_case_eq("x-huff") {{
+                        hv = rc.headers[i as usize].1
+                    }}
+                    i = i + 1
+                }}
+                println("huff " + to_string(rc.status) + " " + to_string(rc.body.len()) + " " + hv + " " + rc.text())
+            }},
+            Result::Err(ec) => println("huff ERR " + ec),
+        }}
+    }}
+    let s1 = get("https://localhost:{port}/seq1").await
+    match s1 {{
+        Result::Ok(rs1) => println("seq1 " + rs1.text()),
+        Result::Err(es1) => println("seq1 ERR " + es1),
+    }}
+    let s2 = get("https://localhost:{port}/seq2").await
+    match s2 {{
+        Result::Ok(rs2) => println("seq2 " + rs2.text()),
+        Result::Err(es2) => println("seq2 ERR " + es2),
+    }}
+    Result::Ok(())
+}}
+"#
+    );
+    let (out, err, rc) = run_script("mux.lx", &script, &[("LX_TLS_CA_FILE", ca_s)]);
+    if rc != 0 && err.contains("TLS 依赖缺失") {
+        eprintln!("跳过：本机无 OpenSSL 运行时");
+        return;
+    }
+    assert_eq!(rc, 0, "stdout: {out}\nstderr: {err}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    assert_eq!(
+        out,
+        "slow 200 slow-part-end\n\
+         fast 200 fast\n\
+         huff 200 5 huffman-ok hello\n\
+         seq1 seq:/seq1\n\
+         seq2 seq:/seq2\n"
+    );
+}
+
+#[test]
+fn http2_post_large_body_flow_control() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (srv, dir) = match start_h2_server("echo") {
+        Some(v) => v,
+        None => return,
+    };
+    let ca = dir.join("ca.pem");
+    let ca_s = ca.to_str().unwrap();
+    let port = srv.port;
+    let script = format!(
+        r#"use core::http2::post_bytes
+use core::http2::get
+async fn main(): Result<(), str> {{
+    let g0 = get("https://localhost:{port}/get").await
+    let g = g0?
+    println("get " + to_string(g.status) + " " + g.text())
+    let mut big: Vec<u8> = Vec::new()
+    let mut i: i64 = 0
+    while i < 70000 {{
+        big.push(b'a')
+        i = i + 1
+    }}
+    let p0 = post_bytes("https://localhost:{port}/big", "application/octet-stream", &big[..]).await
+    let p = p0?
+    println("big " + to_string(p.status) + " " + to_string(p.body.len()))
+    Result::Ok(())
+}}
+"#
+    );
+    let (out, err, rc) = run_script("echo.lx", &script, &[("LX_TLS_CA_FILE", ca_s)]);
+    if rc != 0 && err.contains("TLS 依赖缺失") {
+        return;
+    }
+    assert_eq!(rc, 0, "stdout: {out}\nstderr: {err}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    assert_eq!(out, "get 200 echo-ok:/get\nbig 200 70010\n");
+}
+
+#[test]
+fn http2_h2c_plaintext_prior_knowledge() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (srv, _dir) = match start_h2_server("h2c") {
+        Some(v) => v,
+        None => return,
+    };
+    let port = srv.port;
+    let script = format!(
+        r#"use core::http2::get
+async fn main(): Result<(), str> {{
+    let r0 = get("http://127.0.0.1:{port}/plain").await
+    let r = r0?
+    println(to_string(r.status) + " " + r.text())
+    Result::Ok(())
+}}
+"#
+    );
+    let (out, err, rc) = run_script("h2c.lx", &script, &[]);
+    assert_eq!(rc, 0, "stdout: {out}\nstderr: {err}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    assert_eq!(out, "200 echo-ok:/plain\n");
+}
+
+#[test]
+fn http2_alpn_mismatch_reports_error() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (srv, dir) = match start_h2_server("noalpn") {
+        Some(v) => v,
+        None => return,
+    };
+    let ca = dir.join("ca.pem");
+    let ca_s = ca.to_str().unwrap();
+    let port = srv.port;
+    let script = format!(
+        r#"use core::http2::get
+async fn main() {{
+    let r = get("https://localhost:{port}/").await
+    match r {{
+        Result::Ok(_) => println("ok?"),
+        Result::Err(e) => println("ERR " + e),
+    }}
+}}
+"#
+    );
+    let (out, err, rc) = run_script("noalpn.lx", &script, &[("LX_TLS_CA_FILE", ca_s)]);
+    if rc != 0 && err.contains("TLS 依赖缺失") {
+        return;
+    }
+    assert_eq!(rc, 0, "stdout: {out}\nstderr: {err}");
+    assert_eq!(out, "ERR HTTP/2: 服务器未通过 ALPN 协商 h2\n");
+}
+
+fn repo_root() -> std::path::PathBuf {
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+}
+
+#[test]
+fn core_http2_validation_case_runs() {
+    let entry = repo_root().join("tests/core/http2.lx");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert_eq!(
+        stdout,
+        "scheme err HTTP: 仅支持 http:// 或 https:// URL\n\
+         method err HTTP/2: 请求方法非法\n\
+         header err HTTP/2: 不允许自定义托管请求头 Host\n"
+    );
+}
+
+#[test]
+fn example_http2_offline_runs() {
+    let entry = repo_root().join("examples/async/http2.lx");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert_eq!(
+        stdout,
+        "scheme: ERR HTTP: 仅支持 http:// 或 https:// URL\n\
+         method: ERR HTTP/2: 请求方法非法\n\
+         header: ERR HTTP/2: 不允许自定义托管请求头 Host\n"
+    );
+}

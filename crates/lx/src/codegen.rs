@@ -41,6 +41,7 @@ fn is_suspend_origin(name: &str) -> bool {
             | "net_async_recv_exact"
             | "net_async_recv_all"
             | "net_async_recv_body"
+            | "net_async_h2_request"
     ) || name == HANDLE_AWAIT_ORIGIN
         || name == METHOD_AWAIT_ORIGIN
 }
@@ -8951,6 +8952,9 @@ static int32_t lx_anet_connect_begin(lx_dns_addr *addrs, int32_t naddrs, int32_t
 #else
         int s = socket(a->family, a->socktype, a->protocol);
         if (s < 0) { last = errno; continue; }
+#ifdef SO_NOSIGPIPE
+        { int _one = 1; setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &_one, (socklen_t)sizeof _one); }
+#endif
         int fl = fcntl(s, F_GETFL, 0);
         if (fl < 0 || fcntl(s, F_SETFL, fl | O_NONBLOCK) != 0) { last = errno; close(s); continue; }
         int r = connect(s, sa, (socklen_t)a->len);
@@ -9813,6 +9817,8 @@ typedef int (*lx_tls_fn_ssl_get_error)(const void *, int);
 typedef long (*lx_tls_fn_ssl_get_verify_result)(const void *);
 typedef void *(*lx_tls_fn_ssl_get0_param)(void *);
 typedef int (*lx_tls_fn_ssl_set1_host)(void *, const char *);
+typedef int (*lx_tls_fn_ssl_set_alpn_protos)(void *, const unsigned char *, unsigned int);
+typedef void (*lx_tls_fn_ssl_get0_alpn_selected)(const void *, const unsigned char **, unsigned int *);
 typedef int (*lx_tls_fn_x509_param_set1_ip)(void *, const char *);
 typedef unsigned long (*lx_tls_fn_err_get_error)(void);
 typedef void (*lx_tls_fn_err_clear_error)(void);
@@ -9838,6 +9844,8 @@ typedef struct lx_tls_api {
     lx_tls_fn_ssl_get_verify_result SSL_get_verify_result;
     lx_tls_fn_ssl_get0_param SSL_get0_param;
     lx_tls_fn_ssl_set1_host SSL_set1_host;
+    lx_tls_fn_ssl_set_alpn_protos SSL_set_alpn_protos;
+    lx_tls_fn_ssl_get0_alpn_selected SSL_get0_alpn_selected;
     lx_tls_fn_x509_param_set1_ip X509_VERIFY_PARAM_set1_ip_asc;
     lx_tls_fn_err_get_error ERR_get_error;
     lx_tls_fn_err_clear_error ERR_clear_error;
@@ -9852,6 +9860,7 @@ typedef struct lx_tls_sess {
     int64_t fd;
     int32_t handshaken;
     int32_t shut;
+    int32_t want_h2;
 } lx_tls_sess;
 static lx_tls_api lx_tls;
 static pthread_mutex_t lx_tls_mtx = PTHREAD_MUTEX_INITIALIZER;
@@ -9983,6 +9992,8 @@ static int lx_tls_resolve_all(void *sslh, void *cryh) {
     LX_TLS_TAKE(SSL_get_verify_result, "SSL_get_verify_result");
     LX_TLS_TAKE(SSL_get0_param, "SSL_get0_param");
     LX_TLS_TAKE(SSL_set1_host, "SSL_set1_host");
+    LX_TLS_TAKE(SSL_set_alpn_protos, "SSL_set_alpn_protos");
+    LX_TLS_TAKE(SSL_get0_alpn_selected, "SSL_get0_alpn_selected");
     LX_TLS_TAKE(X509_VERIFY_PARAM_set1_ip_asc, "X509_VERIFY_PARAM_set1_ip_asc");
     LX_TLS_TAKE(ERR_get_error, "ERR_get_error");
     LX_TLS_TAKE(ERR_clear_error, "ERR_clear_error");
@@ -10074,7 +10085,7 @@ static lx_tls_sess *lx_tls_sess_of(int64_t handle) {
     if (handle == 0) return NULL;
     return (lx_tls_sess *)(uintptr_t)handle;
 }
-static int64_t lx_tls_session_open(int64_t fd, lx_str host, lx_str *msg) {
+static int64_t lx_tls_session_open_ex(int64_t fd, lx_str host, int32_t want_h2, lx_str *msg) {
     if (fd < 0) { *msg = lx_net_lit("tls: 无效连接句柄"); return 0; }
     if (host.len <= 0) { *msg = lx_net_lit("tls: 主机名为空"); return 0; }
     if (!lx_tls_ensure()) {
@@ -10119,6 +10130,15 @@ static int64_t lx_tls_session_open(int64_t fd, lx_str host, lx_str *msg) {
         *msg = lx_net_lit("tls: 绑定连接失败");
         return 0;
     }
+    if (want_h2) {
+        static const unsigned char alpn_h2[3] = { 2, 'h', '2' };
+        if (lx_tls.SSL_set_alpn_protos(ssl, alpn_h2, 3) != 0) {
+            lx_tls.SSL_free(ssl);
+            free(hc);
+            *msg = lx_net_lit("HTTP/2: 无法设置 ALPN h2");
+            return 0;
+        }
+    }
     lx_tls_sess *s = (lx_tls_sess *)malloc(sizeof(lx_tls_sess));
     if (!s) {
         lx_tls.SSL_free(ssl);
@@ -10130,9 +10150,13 @@ static int64_t lx_tls_session_open(int64_t fd, lx_str host, lx_str *msg) {
     s->fd = fd;
     s->handshaken = 0;
     s->shut = 0;
+    s->want_h2 = want_h2;
     lx_tls.ERR_clear_error();
     free(hc);
     return (int64_t)(uintptr_t)s;
+}
+static int64_t lx_tls_session_open(int64_t fd, lx_str host, lx_str *msg) {
+    return lx_tls_session_open_ex(fd, host, 0, msg);
 }
 static void lx_tls_session_free(int64_t handle) {
     lx_tls_sess *s = lx_tls_sess_of(handle);
@@ -10146,7 +10170,19 @@ static int32_t lx_tls_handshake_step(int64_t handle, int32_t *out_evt, lx_str *m
     if (!s || !s->ssl) { *msg = lx_net_lit("tls: 无效会话"); return 2; }
     lx_tls.ERR_clear_error();
     int rc = lx_tls.SSL_connect(s->ssl);
-    if (rc == 1) { s->handshaken = 1; return 0; }
+    if (rc == 1) {
+        if (s->want_h2) {
+            const unsigned char *sel = NULL;
+            unsigned int sl = 0;
+            lx_tls.SSL_get0_alpn_selected(s->ssl, &sel, &sl);
+            if (!(sl == 2 && sel && sel[0] == 'h' && sel[1] == '2')) {
+                *msg = lx_net_lit("HTTP/2: 服务器未通过 ALPN 协商 h2");
+                return 2;
+            }
+        }
+        s->handshaken = 1;
+        return 0;
+    }
     int err = lx_tls.SSL_get_error(s->ssl, rc);
     if (err == 2) { *out_evt = 1; return 1; }
     if (err == 3) { *out_evt = 2; return 1; }
@@ -10355,6 +10391,1213 @@ static int lx_anet_tls_poll(void *envv, void *ret, void *w) {
         if (!w) { lx_fdw_block(e->fd, evt); continue; }
         e->st = 1;
         e->wid = lx_fdw_register(e->fd, evt, w);
+        return 1;
+    }
+}
+"#,
+        );
+        // HTTP/2 客户端内建运行时（依赖上方 TLS/异步网络运行时）
+        self.out.push_str(r#"
+/* ===== HTTP/2 客户端内建运行时（TLS ALPN h2 / h2c prior knowledge） =====
+   连接池按 (tls, host, port) 复用，同一连接上的请求以 stream id 多路复用。
+   支持：HPACK 解码（含 Huffman）、HEADERS/CONTINUATION 重组、DATA 流控、
+   SETTINGS/PING/WINDOW_UPDATE/RST_STREAM/GOAWAY、取消时发 RST_STREAM。
+   语言侧封装在 core/http2.lx。 */
+typedef struct lx_h2_buf { char *p; int64_t n, cap; } lx_h2_buf;
+static int lx_h2_buf_reserve(lx_h2_buf *b, int64_t extra) {
+    if (b->n + extra <= b->cap) return 1;
+    int64_t nc = b->cap ? b->cap * 2 : 256;
+    while (nc < b->n + extra) nc *= 2;
+    char *np = (char *)realloc(b->p, (size_t)nc);
+    if (!np) return 0;
+    b->p = np; b->cap = nc;
+    return 1;
+}
+static int lx_h2_buf_add(lx_h2_buf *b, const void *data, int64_t len) {
+    if (len < 0) return 0;
+    if (len == 0) return 1;
+    if (!lx_h2_buf_reserve(b, len)) return 0;
+    memcpy(b->p + b->n, data, (size_t)len);
+    b->n += len;
+    return 1;
+}
+static int lx_h2_buf_addc(lx_h2_buf *b, char c) { return lx_h2_buf_add(b, &c, 1); }
+static int lx_h2_buf_adds(lx_h2_buf *b, const char *s) { return lx_h2_buf_add(b, s, (int64_t)strlen(s)); }
+static void lx_h2_buf_free(lx_h2_buf *b) { free(b->p); b->p = NULL; b->n = 0; b->cap = 0; }
+static int64_t lx_h2_min64(int64_t a, int64_t b) { return a < b ? a : b; }
+
+/* RFC 7541 静态表（1..61） */
+static const char *const lx_h2_st_names[61] = {
+    ":authority", ":method", ":method", ":path", ":path", ":scheme", ":scheme", ":status",
+    ":status", ":status", ":status", ":status", ":status", ":status", "accept-charset",
+    "accept-encoding", "accept-language", "accept-ranges", "accept", "access-control-allow-origin",
+    "age", "allow", "authorization", "cache-control", "content-disposition", "content-encoding",
+    "content-language", "content-length", "content-location", "content-range", "content-type",
+    "cookie", "date", "etag", "expect", "expires", "from", "host", "if-match",
+    "if-modified-since", "if-none-match", "if-range", "if-unmodified-since", "last-modified", "link", "location",
+    "max-forwards", "proxy-authenticate", "proxy-authorization", "range", "referer", "refresh",
+    "retry-after", "server", "set-cookie", "strict-transport-security", "transfer-encoding", "user-agent",
+    "vary", "via", "www-authenticate"
+};
+static const char *const lx_h2_st_vals[61] = {
+    "", "GET", "POST", "/", "/index.html", "http", "https", "200",
+    "204", "206", "304", "400", "404", "500", "accept-charset",
+    "gzip, deflate", "accept-language", "accept-ranges", "accept", "access-control-allow-origin",
+    "age", "allow", "authorization", "cache-control", "content-disposition", "content-encoding",
+    "content-language", "content-length", "content-location", "content-range", "content-type",
+    "cookie", "date", "etag", "expect", "expires", "from", "host", "if-match",
+    "if-modified-since", "if-none-match", "if-range", "if-unmodified-since", "last-modified", "link", "location",
+    "max-forwards", "proxy-authenticate", "proxy-authorization", "range", "referer", "refresh",
+    "retry-after", "server", "set-cookie", "strict-transport-security", "transfer-encoding", "user-agent",
+    "vary", "via", "www-authenticate"
+};
+typedef struct lx_h2_tbl_ent { char *name; int64_t nlen; char *val; int64_t vlen; } lx_h2_tbl_ent;
+typedef struct lx_h2_stream lx_h2_stream;
+typedef struct lx_h2_conn lx_h2_conn;
+typedef struct lx_anet_h2_env lx_anet_h2_env;
+enum { LX_H2_NEW = 0, LX_H2_CONNECTING = 1, LX_H2_TLS = 2, LX_H2_READY = 3, LX_H2_DEAD = 4 };
+struct lx_h2_stream {
+    lx_h2_conn *conn;
+    lx_h2_stream *next;
+    int32_t id;
+    int32_t in_list;
+    int32_t st; /* 0 活跃 1 成功 2 失败/取消 */
+    int32_t headers_sent;
+    int32_t headers_done;
+    int32_t have_status;
+    int32_t end_sent;
+    int32_t end_recv;
+    int32_t waiting_cont;
+    int32_t pending_end;
+    int32_t send_win;
+    int64_t body_off;
+    char *req_body;
+    int64_t req_body_len;
+    char *method;
+    int64_t method_len;
+    char *path;
+    int64_t path_len;
+    char *authority;
+    int64_t authority_len;
+    char *headers_blob;
+    int64_t headers_len;
+    lx_h2_buf hblock;
+    lx_h2_buf resp;
+    lx_str err;
+};
+struct lx_h2_conn {
+    lx_h2_conn *pool_next;
+    lx_h2_stream *streams;
+    int32_t state;
+    int32_t in_pool;
+    int32_t refs;
+    int32_t dead;
+    int64_t fd;
+    int64_t tls_sess;
+    int32_t tls;
+    int32_t port;
+    char *host;
+    int64_t host_len;
+    lx_dns_addr *addrs;
+    int32_t naddrs;
+    int32_t next_idx;
+    lx_str err;
+    int64_t peer_max_frame;
+    int64_t peer_initial_win;
+    int64_t conn_send_win;
+    int64_t next_sid;
+    lx_h2_buf wbuf;
+    int64_t woff;
+    lx_h2_buf rbuf;
+    int64_t roff;
+    lx_h2_tbl_ent *dyn;
+    int32_t dyn_len;
+    int32_t dyn_cap;
+    int64_t dyn_size;
+    int64_t dyn_max;
+};
+struct lx_anet_h2_env {
+    int32_t st;
+    int32_t have_result;
+    int64_t wid;
+    int32_t wait_evt;
+    lx_str host;
+    int32_t port;
+    int32_t tls;
+    lx_str authority;
+    lx_str method;
+    lx_str path;
+    lx_str headers;
+    const unsigned char *body_data;
+    int64_t body_len;
+    lx_h2_stream *stream;
+};
+static pthread_mutex_t lx_h2_mtx = PTHREAD_MUTEX_INITIALIZER;
+static lx_h2_conn *lx_h2_pool = NULL;
+
+/* ---- HPACK Huffman 解码表（RFC 7541 附录 B，规范霍夫曼） ---- */
+static const uint32_t lx_h2_huff_first_code[31] = {
+    0, 0, 0, 0, 0, 0, 20, 92, 248, 0, 1016, 2042, 4090, 8184, 16380, 32764,
+    0, 0, 0, 524272, 1048550, 2097116, 4194258, 8388568, 16777194, 33554412, 67108832, 134217694, 268435426, 0, 1073741820,
+};
+static const int16_t lx_h2_huff_first_sym[31] = {
+    0, 0, 0, 0, 0, 0, 10, 36, 68, 0, 74, 79, 82, 84, 90, 92,
+    0, 0, 0, 95, 98, 106, 119, 145, 174, 186, 190, 205, 224, 0, 253,
+};
+static const uint8_t lx_h2_huff_count[31] = {
+    0, 0, 0, 0, 0, 10, 26, 32, 6, 0, 5, 3, 2, 6, 2, 3,
+    0, 0, 0, 3, 8, 13, 26, 29, 12, 4, 15, 19, 29, 0, 4,
+};
+static const uint16_t lx_h2_huff_syms[257] = {
+    48, 49, 50, 97, 99, 101, 105, 111, 115, 116, 32, 37, 45, 46, 47, 51,
+    52, 53, 54, 55, 56, 57, 61, 65, 95, 98, 100, 102, 103, 104, 108, 109,
+    110, 112, 114, 117, 58, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76,
+    77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 89, 106, 107, 113, 118,
+    119, 120, 121, 122, 38, 42, 44, 59, 88, 90, 33, 34, 40, 41, 63, 39,
+    43, 124, 35, 62, 0, 36, 64, 91, 93, 126, 94, 125, 60, 96, 123, 92,
+    195, 208, 128, 130, 131, 162, 184, 194, 224, 226, 153, 161, 167, 172, 176, 177,
+    179, 209, 216, 217, 227, 229, 230, 129, 132, 133, 134, 136, 146, 154, 156, 160,
+    163, 164, 169, 170, 173, 178, 181, 185, 186, 187, 189, 190, 196, 198, 228, 232,
+    233, 1, 135, 137, 138, 139, 140, 141, 143, 147, 149, 150, 151, 152, 155, 157,
+    158, 165, 166, 168, 174, 175, 180, 182, 183, 188, 191, 197, 231, 239, 9, 142,
+    144, 145, 148, 159, 171, 206, 215, 225, 236, 237, 199, 207, 234, 235, 192, 193,
+    200, 201, 202, 205, 210, 213, 218, 219, 238, 240, 242, 243, 255, 203, 204, 211,
+    212, 214, 221, 222, 223, 241, 244, 245, 246, 247, 248, 250, 251, 252, 253, 254,
+    2, 3, 4, 5, 6, 7, 8, 11, 12, 14, 15, 16, 17, 18, 19, 20,
+    21, 23, 24, 25, 26, 27, 28, 29, 30, 31, 127, 220, 249, 10, 13, 22,
+    256,
+};
+static int lx_h2_huff_decode(const unsigned char *in, int64_t len, char **out, int64_t *outlen) {
+    lx_h2_buf b = { NULL, 0, 0 };
+    uint64_t acc = 0;
+    int32_t nbits = 0;
+    int64_t i = 0;
+    for (; i < len; i++) {
+        int32_t bit = 7;
+        for (; bit >= 0; bit--) {
+            acc = (acc << 1) | (uint64_t)((in[i] >> bit) & 1);
+            nbits++;
+            if (nbits >= 5) {
+                int32_t l = 5;
+                for (; l <= 30 && l <= nbits; l++) {
+                    if (lx_h2_huff_count[l] == 0) continue;
+                    uint64_t code = (acc >> (nbits - l)) & ((1ULL << l) - 1);
+                    if (code >= (uint64_t)lx_h2_huff_first_code[l] && code - (uint64_t)lx_h2_huff_first_code[l] < (uint64_t)lx_h2_huff_count[l]) {
+                        uint16_t sym = lx_h2_huff_syms[lx_h2_huff_first_sym[l] + (int32_t)(code - (uint64_t)lx_h2_huff_first_code[l])];
+                        if (sym == 256) { lx_h2_buf_free(&b); return 0; }
+                        if (!lx_h2_buf_addc(&b, (char)(sym & 0xFF))) { lx_h2_buf_free(&b); return 0; }
+                        nbits -= l;
+                        acc = (nbits == 0) ? 0 : (acc & ((1ULL << nbits) - 1));
+                        break;
+                    }
+                }
+            }
+            if (nbits > 30) { lx_h2_buf_free(&b); return 0; }
+        }
+    }
+    if (nbits > 7) { lx_h2_buf_free(&b); return 0; }
+    if (nbits > 0) {
+        uint64_t want = (1ULL << nbits) - 1;
+        if (acc != want) { lx_h2_buf_free(&b); return 0; }
+    }
+    *out = b.p;
+    *outlen = b.n;
+    return 1;
+}
+static int lx_h2_hpack_int(const unsigned char *buf, int64_t len, int64_t *pos, int32_t prefix, uint64_t *out) {
+    if (*pos >= len) return 0;
+    uint64_t mask = (1ULL << prefix) - 1;
+    uint64_t val = (uint64_t)(unsigned char)buf[*pos] & mask;
+    (*pos)++;
+    if (val < mask) { *out = val; return 1; }
+    int32_t shift = 0;
+    for (;;) {
+        if (*pos >= len || shift > 56) return 0;
+        unsigned char c = (unsigned char)buf[*pos];
+        (*pos)++;
+        val += (uint64_t)(c & 0x7F) << shift;
+        shift += 7;
+        if (!(c & 0x80)) break;
+    }
+    *out = val;
+    return 1;
+}
+static int lx_h2_hpack_string(const unsigned char *buf, int64_t len, int64_t *pos, char **out, int64_t *outlen) {
+    if (*pos >= len) return 0;
+    int32_t huff = (buf[*pos] & 0x80) ? 1 : 0;
+    uint64_t sl = 0;
+    if (!lx_h2_hpack_int(buf, len, pos, 7, &sl)) return 0;
+    if (sl > (uint64_t)(len - *pos)) return 0;
+    const unsigned char *src = (const unsigned char *)buf + *pos;
+    *pos += (int64_t)sl;
+    if (huff) {
+        char *dec = NULL; int64_t dlen = 0;
+        if (!lx_h2_huff_decode(src, (int64_t)sl, &dec, &dlen)) return 0;
+        *out = dec; *outlen = dlen;
+        return 1;
+    }
+    char *cp = (char *)malloc((size_t)sl + 1);
+    if (!cp) return 0;
+    if (sl > 0) memcpy(cp, src, (size_t)sl);
+    cp[sl] = '\0';
+    *out = cp; *outlen = (int64_t)sl;
+    return 1;
+}
+static void lx_h2_dyn_clear(lx_h2_conn *c) {
+    int32_t i = 0;
+    for (; i < c->dyn_len; i++) { free(c->dyn[i].name); free(c->dyn[i].val); }
+    c->dyn_len = 0; c->dyn_size = 0;
+}
+static void lx_h2_dyn_add(lx_h2_conn *c, const char *name, int64_t nlen, const char *val, int64_t vlen) {
+    int64_t ent_size = nlen + vlen + 32;
+    while (c->dyn_len > 0) {
+        int64_t total = 0;
+        int32_t i = 0;
+        for (; i < c->dyn_len; i++) total += c->dyn[i].nlen + c->dyn[i].vlen + 32;
+        if (total + ent_size <= c->dyn_max) break;
+        free(c->dyn[0].name); free(c->dyn[0].val);
+        int32_t j = 1;
+        for (; j < c->dyn_len; j++) c->dyn[j - 1] = c->dyn[j];
+        c->dyn_len -= 1;
+    }
+    if (ent_size > c->dyn_max) { c->dyn_len = 0; c->dyn_size = 0; return; }
+    if (c->dyn_len >= c->dyn_cap) {
+        int32_t nc = c->dyn_cap ? c->dyn_cap * 2 : 16;
+        lx_h2_tbl_ent *nd = (lx_h2_tbl_ent *)realloc(c->dyn, (size_t)nc * sizeof(lx_h2_tbl_ent));
+        if (!nd) return;
+        c->dyn = nd; c->dyn_cap = nc;
+    }
+    char *nn = (char *)malloc((size_t)nlen + 1);
+    char *nv = (char *)malloc((size_t)vlen + 1);
+    if (!nn || !nv) { free(nn); free(nv); return; }
+    if (nlen > 0) memcpy(nn, name, (size_t)nlen);
+    nn[nlen] = '\0';
+    if (vlen > 0) memcpy(nv, val, (size_t)vlen);
+    nv[vlen] = '\0';
+    lx_h2_tbl_ent *e = &c->dyn[c->dyn_len];
+    e->name = nn; e->nlen = nlen; e->val = nv; e->vlen = vlen;
+    c->dyn_len += 1;
+    int64_t total = 0;
+    int32_t i = 0;
+    for (; i < c->dyn_len; i++) total += c->dyn[i].nlen + c->dyn[i].vlen + 32;
+    c->dyn_size = total;
+}
+static int lx_h2_tbl_get(lx_h2_conn *c, uint64_t idx, char **name, int64_t *nlen, char **val, int64_t *vlen) {
+    if (idx == 0) return 0;
+    const char *sn = NULL; int64_t snl = 0;
+    const char *sv = NULL; int64_t svl = 0;
+    if (idx <= 61) {
+        sn = lx_h2_st_names[idx - 1]; snl = (int64_t)strlen(sn);
+        sv = lx_h2_st_vals[idx - 1]; svl = (int64_t)strlen(sv);
+    } else {
+        uint64_t di = idx - 62;
+        if (di >= (uint64_t)c->dyn_len) return 0;
+        lx_h2_tbl_ent *e = &c->dyn[c->dyn_len - 1 - (int32_t)di];
+        sn = e->name; snl = e->nlen; sv = e->val; svl = e->vlen;
+    }
+    char *cn = (char *)malloc((size_t)snl + 1);
+    char *cv = (char *)malloc((size_t)svl + 1);
+    if (!cn || !cv) { free(cn); free(cv); return 0; }
+    if (snl > 0) memcpy(cn, sn, (size_t)snl);
+    cn[snl] = '\0';
+    if (svl > 0) memcpy(cv, sv, (size_t)svl);
+    cv[svl] = '\0';
+    *name = cn; *nlen = snl; *val = cv; *vlen = svl;
+    return 1;
+}
+/* ---- HPACK 编码（请求侧只用“无索引字面量”，不维护发送端动态表） ---- */
+static int lx_h2_enc_int(lx_h2_buf *b, uint64_t val, int32_t prefix, uint8_t first) {
+    uint64_t max = (1ULL << prefix) - 1;
+    if (val < max) return lx_h2_buf_addc(b, (char)(first | (uint8_t)val));
+    if (!lx_h2_buf_addc(b, (char)(first | (uint8_t)max))) return 0;
+    val -= max;
+    while (val >= 128) {
+        if (!lx_h2_buf_addc(b, (char)((val & 0x7F) | 0x80))) return 0;
+        val >>= 7;
+    }
+    return lx_h2_buf_addc(b, (char)(val & 0x7F));
+}
+static int lx_h2_enc_str(lx_h2_buf *b, const char *s, int64_t len) {
+    if (!lx_h2_enc_int(b, (uint64_t)len, 7, 0)) return 0;
+    return lx_h2_buf_add(b, s, len);
+}
+static int lx_h2_enc_hdr(lx_h2_buf *b, const char *name, int64_t nlen, const char *val, int64_t vlen) {
+    if (!lx_h2_buf_addc(b, 0)) return 0;
+    if (!lx_h2_enc_str(b, name, nlen)) return 0;
+    return lx_h2_enc_str(b, val, vlen);
+}
+static int lx_h2_is_forbidden_req_hdr(const char *n, int64_t len) {
+    static const char *const bad[] = { "connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade" };
+    int32_t i = 0;
+    for (; i < (int32_t)(sizeof bad / sizeof bad[0]); i++) {
+        if (len == (int64_t)strlen(bad[i]) && memcmp(bad[i], n, (size_t)len) == 0) return 1;
+    }
+    if (len == 2 && memcmp(n, "te", 2) == 0) return 1;
+    return 0;
+}
+static int lx_h2_encode_request(lx_h2_conn *c, lx_h2_stream *s, lx_h2_buf *b, lx_str *msg) {
+    if (!lx_h2_enc_hdr(b, ":method", 7, s->method, s->method_len)) { *msg = lx_net_lit("HTTP/2: 内存不足"); return 0; }
+    if (!lx_h2_enc_hdr(b, ":scheme", 7, c->tls ? "https" : "http", c->tls ? 5 : 4)) { *msg = lx_net_lit("HTTP/2: 内存不足"); return 0; }
+    if (!lx_h2_enc_hdr(b, ":authority", 10, s->authority, s->authority_len)) { *msg = lx_net_lit("HTTP/2: 内存不足"); return 0; }
+    if (!lx_h2_enc_hdr(b, ":path", 5, s->path, s->path_len)) { *msg = lx_net_lit("HTTP/2: 内存不足"); return 0; }
+    int64_t pos = 0;
+    char nbuf[256];
+    while (pos < s->headers_len) {
+        int64_t nl_start = pos;
+        while (pos < s->headers_len && s->headers_blob[pos] != '\n') pos++;
+        if (pos >= s->headers_len) { *msg = lx_net_lit("HTTP/2: 请求头编码非法"); return 0; }
+        int64_t nl_len = pos - nl_start;
+        pos++;
+        int64_t vl_start = pos;
+        while (pos < s->headers_len && s->headers_blob[pos] != '\n') pos++;
+        if (pos >= s->headers_len) { *msg = lx_net_lit("HTTP/2: 请求头编码非法"); return 0; }
+        int64_t vl_len = pos - vl_start;
+        pos++;
+        if (nl_len <= 0 || nl_len >= (int64_t)sizeof nbuf) { *msg = lx_net_lit("HTTP/2: 请求头名称非法"); return 0; }
+        int64_t i = 0;
+        for (; i < nl_len; i++) {
+            char ch = s->headers_blob[nl_start + i];
+            if (ch >= 'A' && ch <= 'Z') ch = (char)(ch - 'A' + 'a');
+            if (ch == '\r' || ch == ':' || ch == ' ' || ch == '\t') { *msg = lx_net_lit("HTTP/2: 请求头名称非法"); return 0; }
+            nbuf[i] = ch;
+        }
+        nbuf[nl_len] = '\0';
+        if (lx_h2_is_forbidden_req_hdr(nbuf, nl_len)) { *msg = lx_net_lit("HTTP/2: 不允许使用 HTTP/1 连接专有请求头"); return 0; }
+        i = 0;
+        for (; i < vl_len; i++) {
+            char ch = s->headers_blob[vl_start + i];
+            if (ch == '\r') { *msg = lx_net_lit("HTTP/2: 请求头值非法"); return 0; }
+        }
+        if (!lx_h2_enc_hdr(b, nbuf, nl_len, s->headers_blob + vl_start, vl_len)) { *msg = lx_net_lit("HTTP/2: 内存不足"); return 0; }
+    }
+    return 1;
+}
+static int lx_h2_put_frame(lx_h2_conn *c, uint8_t type, uint8_t flags, uint32_t sid, const char *payload, int64_t len) {
+    unsigned char hdr[9];
+    uint32_t l = (uint32_t)len;
+    hdr[0] = (unsigned char)((l >> 16) & 0xFF);
+    hdr[1] = (unsigned char)((l >> 8) & 0xFF);
+    hdr[2] = (unsigned char)(l & 0xFF);
+    hdr[3] = type;
+    hdr[4] = flags;
+    hdr[5] = (unsigned char)((sid >> 24) & 0x7F);
+    hdr[6] = (unsigned char)((sid >> 16) & 0xFF);
+    hdr[7] = (unsigned char)((sid >> 8) & 0xFF);
+    hdr[8] = (unsigned char)(sid & 0xFF);
+    if (!lx_h2_buf_add(&c->wbuf, hdr, 9)) return 0;
+    if (len > 0 && !lx_h2_buf_add(&c->wbuf, payload, len)) return 0;
+    return 1;
+}
+
+/* ---- 响应头块解码 ---- */
+static void lx_h2_dyn_trim(lx_h2_conn *c) {
+    for (;;) {
+        int64_t total = 0;
+        int32_t i = 0;
+        for (; i < c->dyn_len; i++) total += c->dyn[i].nlen + c->dyn[i].vlen + 32;
+        c->dyn_size = total;
+        if (c->dyn_len == 0 || total <= c->dyn_max) break;
+        free(c->dyn[0].name); free(c->dyn[0].val);
+        int32_t j = 1;
+        for (; j < c->dyn_len; j++) c->dyn[j - 1] = c->dyn[j];
+        c->dyn_len -= 1;
+    }
+}
+static int lx_h2_stream_process_hdr(lx_h2_stream *s, const char *name, int64_t nlen, const char *val, int64_t vlen, lx_str *msg) {
+    if (s->headers_done) return 1; /* trailers：忽略 */
+    if (nlen > 0 && name[0] == ':') {
+        if (nlen == 7 && memcmp(name, ":status", 7) == 0) {
+            if (vlen != 3 || val[0] < '0' || val[0] > '9' || val[1] < '0' || val[1] > '9' || val[2] < '0' || val[2] > '9') {
+                *msg = lx_net_lit("HTTP/2: 响应 :status 非法");
+                return 0;
+            }
+            if (!lx_h2_buf_adds(&s->resp, "HTTP/2 ") || !lx_h2_buf_add(&s->resp, val, 3) || !lx_h2_buf_adds(&s->resp, "\r\n")) {
+                *msg = lx_net_lit("HTTP/2: 内存不足");
+                return 0;
+            }
+            s->have_status = 1;
+        }
+        return 1;
+    }
+    int64_t i = 0;
+    for (; i < nlen; i++) {
+        if (name[i] >= 'A' && name[i] <= 'Z') {
+            *msg = lx_net_lit("HTTP/2: 响应头名称必须小写");
+            return 0;
+        }
+    }
+    if (!lx_h2_buf_add(&s->resp, name, nlen) || !lx_h2_buf_adds(&s->resp, ": ") || !lx_h2_buf_add(&s->resp, val, vlen) || !lx_h2_buf_adds(&s->resp, "\r\n")) {
+        *msg = lx_net_lit("HTTP/2: 内存不足");
+        return 0;
+    }
+    if (s->resp.n > 1048576) {
+        *msg = lx_net_lit("HTTP/2: 响应头超过上限");
+        return 0;
+    }
+    return 1;
+}
+static int lx_h2_decode_hblock(lx_h2_conn *c, lx_h2_stream *s, lx_str *msg) {
+    const unsigned char *buf = (const unsigned char *)s->hblock.p;
+    int64_t len = s->hblock.n;
+    int64_t pos = 0;
+    while (pos < len) {
+        unsigned char b = buf[pos];
+        char *name = NULL; int64_t nlen = 0;
+        char *val = NULL; int64_t vlen = 0;
+        if (b & 0x80) {
+            uint64_t idx = 0;
+            if (!lx_h2_hpack_int(buf, len, &pos, 7, &idx)) { *msg = lx_net_lit("HTTP/2: HPACK 索引头损坏"); return 0; }
+            if (!lx_h2_tbl_get(c, idx, &name, &nlen, &val, &vlen)) { *msg = lx_net_lit("HTTP/2: HPACK 索引越界"); return 0; }
+            if (!lx_h2_stream_process_hdr(s, name, nlen, val, vlen, msg)) { free(name); free(val); return 0; }
+            free(name); free(val);
+        } else if (0x40 == (b & 0xC0)) {
+            uint64_t idx = 0;
+            if (!lx_h2_hpack_int(buf, len, &pos, 6, &idx)) { *msg = lx_net_lit("HTTP/2: HPACK 字面量头损坏"); return 0; }
+            if (idx != 0) {
+                char *dummy_v = NULL; int64_t dummy_vl = 0;
+                if (!lx_h2_tbl_get(c, idx, &name, &nlen, &dummy_v, &dummy_vl)) { *msg = lx_net_lit("HTTP/2: HPACK 索引越界"); return 0; }
+                free(dummy_v);
+            } else if (!lx_h2_hpack_string(buf, len, &pos, &name, &nlen)) {
+                *msg = lx_net_lit("HTTP/2: HPACK 头名称损坏"); return 0;
+            }
+            if (!lx_h2_hpack_string(buf, len, &pos, &val, &vlen)) { free(name); *msg = lx_net_lit("HTTP/2: HPACK 头值损坏"); return 0; }
+            lx_h2_dyn_add(c, name, nlen, val, vlen);
+            lx_h2_dyn_trim(c);
+            if (!lx_h2_stream_process_hdr(s, name, nlen, val, vlen, msg)) { free(name); free(val); return 0; }
+            free(name); free(val);
+        } else if (0x20 == (b & 0xE0)) {
+            uint64_t ns = 0;
+            if (!lx_h2_hpack_int(buf, len, &pos, 5, &ns)) { *msg = lx_net_lit("HTTP/2: HPACK 动态表更新损坏"); return 0; }
+            if (ns > 4096) { *msg = lx_net_lit("HTTP/2: HPACK 动态表超过上限"); return 0; }
+            c->dyn_max = (int64_t)ns;
+            lx_h2_dyn_trim(c);
+        } else if (0x00 == (b & 0xF0) || 0x10 == (b & 0xF0)) {
+            uint64_t idx = 0;
+            if (!lx_h2_hpack_int(buf, len, &pos, 4, &idx)) { *msg = lx_net_lit("HTTP/2: HPACK 字面量头损坏"); return 0; }
+            if (idx != 0) {
+                char *dummy_v = NULL; int64_t dummy_vl = 0;
+                if (!lx_h2_tbl_get(c, idx, &name, &nlen, &dummy_v, &dummy_vl)) { *msg = lx_net_lit("HTTP/2: HPACK 索引越界"); return 0; }
+                free(dummy_v);
+            } else if (!lx_h2_hpack_string(buf, len, &pos, &name, &nlen)) {
+                *msg = lx_net_lit("HTTP/2: HPACK 头名称损坏"); return 0;
+            }
+            if (!lx_h2_hpack_string(buf, len, &pos, &val, &vlen)) { free(name); *msg = lx_net_lit("HTTP/2: HPACK 头值损坏"); return 0; }
+            if (!lx_h2_stream_process_hdr(s, name, nlen, val, vlen, msg)) { free(name); free(val); return 0; }
+            free(name); free(val);
+        } else {
+            *msg = lx_net_lit("HTTP/2: HPACK 头块非法");
+            return 0;
+        }
+    }
+    if (!s->headers_done) {
+        if (!s->have_status) { *msg = lx_net_lit("HTTP/2: 响应缺少 :status"); return 0; }
+        if (!lx_h2_buf_adds(&s->resp, "\r\n")) { *msg = lx_net_lit("HTTP/2: 内存不足"); return 0; }
+        s->headers_done = 1;
+    }
+    s->hblock.n = 0;
+    return 1;
+}
+/* ---- 连接/流生命周期 ---- */
+static void lx_h2_conn_destroy(lx_h2_conn *c) {
+    int32_t i = 0;
+    for (; i < c->dyn_len; i++) { free(c->dyn[i].name); free(c->dyn[i].val); }
+    free(c->dyn);
+    free(c->host);
+    free(c->addrs);
+    free(c->wbuf.p);
+    free(c->rbuf.p);
+    free(c);
+}
+static void lx_h2_conn_release(lx_h2_conn *c) {
+    if (!c) return;
+    c->refs -= 1;
+    if (c->refs <= 0) lx_h2_conn_destroy(c);
+}
+static void lx_h2_stream_destroy(lx_h2_stream *s) {
+    if (!s) return;
+    free(s->req_body);
+    free(s->method);
+    free(s->path);
+    free(s->authority);
+    free(s->headers_blob);
+    free(s->hblock.p);
+    free(s->resp.p);
+    free(s);
+}
+static void lx_h2_stream_detach(lx_h2_conn *c, lx_h2_stream *s) {
+    if (!s->in_list || !c) return;
+    lx_h2_stream **pp = &c->streams;
+    while (*pp) {
+        if (*pp == s) { *pp = s->next; break; }
+        pp = &(*pp)->next;
+    }
+    s->next = NULL;
+    s->in_list = 0;
+    s->conn = NULL;
+    lx_h2_conn_release(c);
+}
+static void lx_h2_stream_finish_ok(lx_h2_conn *c, lx_h2_stream *s) {
+    if (s->st != 0) return;
+    if (!s->headers_done) {
+        s->st = 2;
+        s->err = lx_net_lit("HTTP/2: 响应不完整");
+    } else {
+        s->st = 1;
+    }
+    lx_h2_stream_detach(c, s);
+}
+static void lx_h2_stream_fail(lx_h2_conn *c, lx_h2_stream *s, lx_str msg) {
+    if (s->st != 0) return;
+    s->st = 2;
+    s->err = msg;
+    lx_h2_stream_detach(c, s);
+}
+static void lx_h2_conn_fail(lx_h2_conn *c, lx_str msg) {
+    if (!c || c->dead) return;
+    c->dead = 1;
+    c->state = LX_H2_DEAD;
+    c->err = msg;
+    if (c->tls_sess) { lx_tls_session_free(c->tls_sess); c->tls_sess = 0; }
+    if (c->fd >= 0) {
+        lx_str tmp = (lx_str){ NULL, 0 };
+        lx_net_close(c->fd, &tmp);
+        c->fd = -1;
+    }
+    if (c->in_pool) {
+        lx_h2_conn **pp = &lx_h2_pool;
+        while (*pp) {
+            if (*pp == c) { *pp = c->pool_next; break; }
+            pp = &(*pp)->pool_next;
+        }
+        c->pool_next = NULL;
+        c->in_pool = 0;
+        c->refs -= 1;
+    }
+    lx_h2_stream *s = c->streams;
+    c->streams = NULL;
+    if (c->refs <= 0) { lx_h2_conn_destroy(c); return; }
+    while (s) {
+        lx_h2_stream *nx = s->next;
+        s->next = NULL;
+        s->in_list = 0;
+        s->conn = NULL;
+        if (s->st == 0) { s->st = 2; s->err = msg; }
+        c->refs -= 1;
+        if (c->refs <= 0) { lx_h2_conn_destroy(c); return; }
+        s = nx;
+    }
+    if (c->refs <= 0) lx_h2_conn_destroy(c);
+}
+static lx_h2_conn *lx_h2_get_conn(lx_anet_h2_env *e) {
+    lx_h2_conn *c = lx_h2_pool;
+    while (c) {
+        if (!c->dead && c->in_pool && c->tls == e->tls && c->port == e->port && c->host_len == e->host.len && memcmp(c->host, e->host.data, (size_t)e->host.len) == 0) {
+            c->refs += 1;
+            return c;
+        }
+        c = c->pool_next;
+    }
+    char *hc = (char *)malloc((size_t)e->host.len + 1);
+    if (!hc) return NULL;
+    if (e->host.len > 0) memcpy(hc, e->host.data, (size_t)e->host.len);
+    hc[e->host.len] = '\0';
+    c = (lx_h2_conn *)calloc(1, sizeof(lx_h2_conn));
+    if (!c) { free(hc); return NULL; }
+    c->host = hc;
+    c->host_len = e->host.len;
+    c->port = e->port;
+    c->tls = e->tls;
+    c->fd = -1;
+    c->state = LX_H2_NEW;
+    c->peer_max_frame = 16384;
+    c->peer_initial_win = 65535;
+    c->conn_send_win = 65535;
+    c->next_sid = 1;
+    c->dyn_max = 4096;
+    c->refs = 1; /* 连接池持有 */
+    c->in_pool = 1;
+    c->pool_next = lx_h2_pool;
+    lx_h2_pool = c;
+    c->refs += 1; /* 本次流持有 */
+    return c;
+}
+static char *lx_h2_dup_str(lx_str s, int64_t *outlen) {
+    char *p = (char *)malloc((size_t)s.len + 1);
+    if (!p) return NULL;
+    if (s.len > 0) memcpy(p, s.data, (size_t)s.len);
+    p[s.len] = '\0';
+    *outlen = s.len;
+    return p;
+}
+static lx_h2_stream *lx_h2_stream_create(lx_h2_conn *c, lx_anet_h2_env *e) {
+    lx_h2_stream *s = (lx_h2_stream *)calloc(1, sizeof(lx_h2_stream));
+    if (!s) return NULL;
+    s->conn = c;
+    s->send_win = (int32_t)c->peer_initial_win;
+    s->method = lx_h2_dup_str(e->method, &s->method_len);
+    s->path = lx_h2_dup_str(e->path, &s->path_len);
+    s->authority = lx_h2_dup_str(e->authority, &s->authority_len);
+    s->headers_blob = lx_h2_dup_str(e->headers, &s->headers_len);
+    s->req_body_len = e->body_len;
+    if (e->body_len > 0) {
+        s->req_body = (char *)malloc((size_t)e->body_len);
+        if (s->req_body) memcpy(s->req_body, e->body_data, (size_t)e->body_len);
+    }
+    if (!s->method || !s->path || !s->authority || !s->headers_blob || (e->body_len > 0 && !s->req_body)) {
+        lx_h2_stream_destroy(s);
+        lx_h2_conn_release(c);
+        return NULL;
+    }
+    s->next = c->streams;
+    c->streams = s;
+    s->in_list = 1;
+    return s;
+}
+static void lx_h2_conn_init_ready(lx_h2_conn *c) {
+    lx_h2_buf_adds(&c->wbuf, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
+    static const unsigned char set_enable_push[6] = { 0, 2, 0, 0, 0, 0 };
+    lx_h2_put_frame(c, 4, 0, 0, (const char *)set_enable_push, 6);
+}
+static int32_t lx_h2_conn_step(lx_h2_conn *c, int32_t *evt, lx_str *msg) {
+    (void)evt;
+    if (c->state == LX_H2_DEAD) { *msg = c->err.len ? c->err : lx_net_lit("HTTP/2: 连接已关闭"); return 2; }
+    if (c->state == LX_H2_READY) return 0;
+    if (c->host_len <= 0) { *msg = lx_net_lit("HTTP/2: 主机名为空"); return 2; }
+    if (c->port <= 0 || c->port > 65535) { *msg = lx_net_lit("HTTP/2: 端口必须在 1..65535"); return 2; }
+    if (!c->addrs) {
+        lx_dns_addr *addrs = NULL; int32_t n = 0;
+        lx_str hs = (lx_str){ c->host, c->host_len };
+        int32_t lit = lx_dns_literal(hs, c->port, &addrs, &n);
+        if (lit == 2) { *msg = lx_net_lit("HTTP/2: 内存不足"); return 2; }
+        if (lit == 1) {
+            char *h = lx_dns_cstr(hs);
+            if (!h) { *msg = lx_net_lit("HTTP/2: 内存不足"); return 2; }
+            char portbuf[16];
+            snprintf(portbuf, sizeof portbuf, "%d", (int)c->port);
+            int32_t gai = 0, oom = 0;
+            int32_t rr = lx_dns_resolve_cstr(h, portbuf, &addrs, &n, &gai, &oom);
+            free(h);
+            if (rr != 0 || oom || n <= 0) { *msg = lx_net_lit("HTTP/2: 域名解析失败"); return 2; }
+        }
+        c->addrs = addrs; c->naddrs = n; c->next_idx = 0;
+        if (n <= 0) { *msg = lx_net_lit("HTTP/2: 域名解析失败"); return 2; }
+    }
+    /* 建连与 TLS 握手在 lx_h2_mtx 保护下阻塞推进：多路复用共享同一连接的
+       多个任务不会并发重入握手，也不会在 connect 完成前提前 SSL_connect。 */
+    if (c->state == LX_H2_NEW || c->state == LX_H2_CONNECTING) {
+        for (;;) {
+            if (c->fd < 0) {
+                int64_t fd = -1; int32_t ni = 0; lx_str m = (lx_str){ NULL, 0 };
+                int32_t rc = lx_anet_connect_begin(c->addrs, c->naddrs, c->next_idx, &ni, &fd, &m);
+                c->next_idx = ni;
+                c->fd = fd;
+                if (rc == 2) { *msg = m.len ? m : lx_net_lit("HTTP/2: 连接失败"); return 2; }
+                c->state = LX_H2_CONNECTING;
+            }
+            if (c->state == LX_H2_CONNECTING) {
+                lx_fdw_block(c->fd, 2);
+                lx_str m = (lx_str){ NULL, 0 };
+                if (lx_anet_connect_finish(c->fd, &m) != 0) {
+                    lx_str tmp = (lx_str){ NULL, 0 };
+                    lx_net_close(c->fd, &tmp);
+                    c->fd = -1;
+                    if (c->next_idx < c->naddrs) continue;
+                    *msg = m.len ? m : lx_net_lit("HTTP/2: 连接失败");
+                    return 2;
+                }
+            }
+            break;
+        }
+        if (c->tls) {
+            lx_str hs = (lx_str){ c->host, c->host_len };
+            lx_str m2 = (lx_str){ NULL, 0 };
+            int64_t sess = lx_tls_session_open_ex(c->fd, hs, 1, &m2);
+            if (!sess) { *msg = m2.len ? m2 : lx_net_lit("TLS 初始化失败"); return 2; }
+            c->tls_sess = sess;
+            c->state = LX_H2_TLS;
+        } else {
+            c->state = LX_H2_READY;
+            lx_h2_conn_init_ready(c);
+            return 0;
+        }
+    }
+    if (c->state == LX_H2_TLS) {
+        for (;;) {
+            int32_t ev = 0; lx_str m = (lx_str){ NULL, 0 };
+            int32_t rc = lx_tls_handshake_step(c->tls_sess, &ev, &m);
+            if (rc == 2) { *msg = m.len ? m : lx_net_lit("TLS 握手失败"); return 2; }
+            if (rc == 1) { lx_fdw_block(c->fd, ev ? ev : 1); continue; }
+            break;
+        }
+        c->state = LX_H2_READY;
+        lx_h2_conn_init_ready(c);
+        return 0;
+    }
+    return 0;
+}
+static int32_t lx_h2_flush(lx_h2_conn *c, int32_t *evt, lx_str *msg) {
+    while (c->woff < c->wbuf.n) {
+        int64_t n = 0; int32_t ev = 0; lx_str m = (lx_str){ NULL, 0 };
+        int32_t rc = lx_anet_send_once(c->fd, c->tls_sess, c->wbuf.p + c->woff, c->wbuf.n - c->woff, &n, &ev, &m);
+        if (rc == 0) { c->woff += n; continue; }
+        if (rc == 1) { *evt = ev ? ev : 2; return 1; }
+        *msg = m.len ? m : lx_net_lit("HTTP/2: 发送失败");
+        return 2;
+    }
+    c->wbuf.n = 0;
+    c->woff = 0;
+    return 0;
+}
+static lx_h2_stream *lx_h2_find_stream(lx_h2_conn *c, uint32_t sid) {
+    lx_h2_stream *s = c->streams;
+    while (s) {
+        if (s->id == (int32_t)sid) return s;
+        s = s->next;
+    }
+    return NULL;
+}
+static int lx_h2_send_window_update(lx_h2_conn *c, uint32_t sid, uint32_t inc) {
+    unsigned char p[4];
+    p[0] = (unsigned char)((inc >> 24) & 0x7F);
+    p[1] = (unsigned char)((inc >> 16) & 0xFF);
+    p[2] = (unsigned char)((inc >> 8) & 0xFF);
+    p[3] = (unsigned char)(inc & 0xFF);
+    return lx_h2_put_frame(c, 8, 0, sid, (const char *)p, 4);
+}
+static void lx_h2_stream_send_body(lx_h2_conn *c, lx_h2_stream *s) {
+    if (s->end_sent) return;
+    while (s->body_off < s->req_body_len) {
+        if (c->conn_send_win <= 0 || s->send_win <= 0) return;
+        int64_t chunk = s->req_body_len - s->body_off;
+        chunk = lx_h2_min64(chunk, c->peer_max_frame);
+        chunk = lx_h2_min64(chunk, c->conn_send_win);
+        chunk = lx_h2_min64(chunk, (int64_t)s->send_win);
+        if (chunk <= 0) return;
+        int last = (s->body_off + chunk >= s->req_body_len);
+        if (!lx_h2_put_frame(c, 0, last ? 0x1 : 0, (uint32_t)s->id, s->req_body + s->body_off, chunk)) return;
+        s->body_off += chunk;
+        c->conn_send_win -= chunk;
+        s->send_win -= (int32_t)chunk;
+        if (last) s->end_sent = 1;
+    }
+}
+static int lx_h2_stream_send_head(lx_h2_conn *c, lx_h2_stream *s, lx_str *msg) {
+    if (s->headers_sent) return 1;
+    if (s->path_len <= 0 || s->path[0] != '/') { *msg = lx_net_lit("HTTP/2: :path 必须以 / 开头"); return 0; }
+    lx_h2_buf hb = { NULL, 0, 0 };
+    if (!lx_h2_encode_request(c, s, &hb, msg)) { lx_h2_buf_free(&hb); return 0; }
+    s->id = (int32_t)c->next_sid;
+    c->next_sid += 2;
+    int64_t maxf = c->peer_max_frame > 0 ? c->peer_max_frame : 16384;
+    int64_t off = 0;
+    int first = 1;
+    while (off < hb.n) {
+        int64_t chunk = lx_h2_min64(maxf, hb.n - off);
+        int last = (off + chunk >= hb.n);
+        uint8_t flags = 0;
+        if (last) flags |= 0x4;
+        if (first && s->req_body_len == 0) flags |= 0x1;
+        uint8_t type = first ? 1 : 9;
+        if (!lx_h2_put_frame(c, type, flags, (uint32_t)s->id, hb.p + off, chunk)) {
+            lx_h2_buf_free(&hb);
+            *msg = lx_net_lit("HTTP/2: 内存不足");
+            return 0;
+        }
+        off += chunk;
+        first = 0;
+    }
+    lx_h2_buf_free(&hb);
+    s->headers_sent = 1;
+    if (s->req_body_len == 0) s->end_sent = 1;
+    return 1;
+}
+static void lx_h2_stream_proto_fail(lx_h2_conn *c, lx_h2_stream *s, lx_str msg) {
+    if (s->st != 0) return;
+    if (s->headers_sent && s->id > 0) {
+        unsigned char p[4] = { 0, 0, 0, 1 };
+        lx_h2_put_frame(c, 3, 0, (uint32_t)s->id, (const char *)p, 4);
+    }
+    lx_h2_stream_fail(c, s, msg);
+}
+static int32_t lx_h2_process_frame(lx_h2_conn *c, uint8_t type, uint8_t flags, uint32_t sid, const char *payload, int64_t flen, lx_str *msg) {
+    const unsigned char *p = (const unsigned char *)payload;
+    if (type == 4) { /* SETTINGS */
+        if (sid != 0) { *msg = lx_net_lit("HTTP/2: SETTINGS 帧 stream 必须为 0"); return 2; }
+        if (flen % 6 != 0) { *msg = lx_net_lit("HTTP/2: SETTINGS 帧长度非法"); return 2; }
+        if (!(flags & 0x1)) {
+            int64_t i = 0;
+            for (; i < flen; i += 6) {
+                uint16_t id = (uint16_t)((p[i] << 8) | p[i + 1]);
+                uint32_t val = ((uint32_t)p[i + 2] << 24) | ((uint32_t)p[i + 3] << 16) | ((uint32_t)p[i + 4] << 8) | (uint32_t)p[i + 5];
+                if (id == 4) {
+                    if (val > 0x7FFFFFFFU) { *msg = lx_net_lit("HTTP/2: SETTINGS 初始窗口非法"); return 2; }
+                    int64_t delta = (int64_t)val - c->peer_initial_win;
+                    c->peer_initial_win = (int64_t)val;
+                    lx_h2_stream *s = c->streams;
+                    while (s) {
+                        int64_t nw = (int64_t)s->send_win + delta;
+                        if (nw > 0x7FFFFFFFLL) nw = 0x7FFFFFFFLL;
+                        if (nw < -0x7FFFFFFFLL) nw = -0x7FFFFFFFLL;
+                        s->send_win = (int32_t)nw;
+                        s = s->next;
+                    }
+                } else if (id == 5) {
+                    if (val < 16384 || val > 16777215U) { *msg = lx_net_lit("HTTP/2: SETTINGS 最大帧长非法"); return 2; }
+                    c->peer_max_frame = (int64_t)val;
+                }
+            }
+            if (!lx_h2_put_frame(c, 4, 0x1, 0, NULL, 0)) { *msg = lx_net_lit("HTTP/2: 内存不足"); return 2; }
+        }
+        return 0;
+    }
+    if (type == 6) { /* PING */
+        if (flen != 8 || sid != 0) { *msg = lx_net_lit("HTTP/2: PING 帧非法"); return 2; }
+        if (!(flags & 0x1)) {
+            if (!lx_h2_put_frame(c, 6, 0x1, 0, payload, 8)) { *msg = lx_net_lit("HTTP/2: 内存不足"); return 2; }
+        }
+        return 0;
+    }
+    if (type == 8) { /* WINDOW_UPDATE */
+        if (flen != 4) { *msg = lx_net_lit("HTTP/2: WINDOW_UPDATE 帧长度非法"); return 2; }
+        uint32_t inc = (((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3]) & 0x7FFFFFFFU;
+        if (inc == 0) { *msg = lx_net_lit("HTTP/2: WINDOW_UPDATE 增量不能为 0"); return 2; }
+        if (sid == 0) {
+            c->conn_send_win += (int64_t)inc;
+            if (c->conn_send_win > 0x7FFFFFFFLL) c->conn_send_win = 0x7FFFFFFFLL;
+        } else {
+            lx_h2_stream *s = lx_h2_find_stream(c, sid);
+            if (s) {
+                int64_t nw = (int64_t)s->send_win + (int64_t)inc;
+                if (nw > 0x7FFFFFFFLL) nw = 0x7FFFFFFFLL;
+                s->send_win = (int32_t)nw;
+            }
+        }
+        return 0;
+    }
+    if (type == 3) { /* RST_STREAM */
+        if (flen != 4 || sid == 0) { *msg = lx_net_lit("HTTP/2: RST_STREAM 帧非法"); return 2; }
+        lx_h2_stream *s = lx_h2_find_stream(c, sid);
+        if (s) lx_h2_stream_fail(c, s, lx_net_lit("HTTP/2: 流被对端重置"));
+        return 0;
+    }
+    if (type == 7) { /* GOAWAY */
+        *msg = lx_net_lit("HTTP/2: 连接收到 GOAWAY");
+        return 2;
+    }
+    if (type == 5) { /* PUSH_PROMISE（客户端已禁用推送） */
+        *msg = lx_net_lit("HTTP/2: 服务器不应发送 PUSH_PROMISE");
+        return 2;
+    }
+    if (type == 2 || type == 10 || type == 11) return 0; /* PRIORITY / ALTSVC / ORIGIN：忽略 */
+    if (type == 0) { /* DATA */
+        if (sid == 0) { *msg = lx_net_lit("HTTP/2: DATA 帧 stream 不能为 0"); return 2; }
+        if (flen > 0) lx_h2_send_window_update(c, 0, (uint32_t)flen);
+        lx_h2_stream *s = lx_h2_find_stream(c, sid);
+        if (!s || s->st != 0) return 0;
+        if (flen > 0) lx_h2_send_window_update(c, sid, (uint32_t)flen);
+        int64_t off = 0, pad = 0;
+        if (flags & 0x8) {
+            if (flen < 1) { lx_h2_stream_proto_fail(c, s, lx_net_lit("HTTP/2: DATA 填充非法")); return 0; }
+            pad = (int64_t)p[0];
+            off = 1;
+        }
+        if (pad > flen - off) { lx_h2_stream_proto_fail(c, s, lx_net_lit("HTTP/2: DATA 填充超过帧长")); return 0; }
+        int64_t dlen = flen - off - pad;
+        if (!s->headers_done) {
+            lx_h2_stream_proto_fail(c, s, lx_net_lit("HTTP/2: 响应顺序非法"));
+            return 0;
+        }
+        if (dlen > 0) {
+            if (s->resp.n + dlen > 68157440) {
+                lx_h2_stream_proto_fail(c, s, lx_net_lit("HTTP/2: 响应体超过 64 MiB 上限"));
+                return 0;
+            }
+            if (!lx_h2_buf_add(&s->resp, payload + off, dlen)) {
+                lx_h2_stream_fail(c, s, lx_net_lit("HTTP/2: 内存不足"));
+                return 0;
+            }
+        }
+        if (flags & 0x1) {
+            s->end_recv = 1;
+            lx_h2_stream_finish_ok(c, s);
+        }
+        return 0;
+    }
+    if (type == 1) { /* HEADERS */
+        if (sid == 0) { *msg = lx_net_lit("HTTP/2: HEADERS 帧 stream 不能为 0"); return 2; }
+        lx_h2_stream *s = lx_h2_find_stream(c, sid);
+        if (!s || s->st != 0) return 0;
+        if (s->waiting_cont) { lx_h2_stream_proto_fail(c, s, lx_net_lit("HTTP/2: HEADERS 与 CONTINUATION 交错")); return 0; }
+        int64_t off = 0, pad = 0;
+        if (flags & 0x8) {
+            if (flen < 1) { lx_h2_stream_proto_fail(c, s, lx_net_lit("HTTP/2: HEADERS 填充非法")); return 0; }
+            pad = (int64_t)p[0];
+            off = 1;
+        }
+        if (flags & 0x20) {
+            if (flen < off + 5) { lx_h2_stream_proto_fail(c, s, lx_net_lit("HTTP/2: HEADERS 优先级字段非法")); return 0; }
+            off += 5;
+        }
+        if (pad > flen - off) { lx_h2_stream_proto_fail(c, s, lx_net_lit("HTTP/2: HEADERS 填充超过帧长")); return 0; }
+        s->hblock.n = 0;
+        if (!lx_h2_buf_add(&s->hblock, payload + off, flen - off - pad)) {
+            lx_h2_stream_fail(c, s, lx_net_lit("HTTP/2: 内存不足"));
+            return 0;
+        }
+        s->pending_end = (flags & 0x1) ? 1 : 0;
+        if (flags & 0x4) {
+            lx_str dm = (lx_str){ NULL, 0 };
+            if (!lx_h2_decode_hblock(c, s, &dm)) {
+                lx_h2_stream_proto_fail(c, s, dm.len ? dm : lx_net_lit("HTTP/2: 响应头解码失败"));
+                return 0;
+            }
+            if (s->st == 0 && s->pending_end) {
+                s->end_recv = 1;
+                lx_h2_stream_finish_ok(c, s);
+            }
+        } else {
+            s->waiting_cont = 1;
+        }
+        return 0;
+    }
+    if (type == 9) { /* CONTINUATION */
+        if (sid == 0) { *msg = lx_net_lit("HTTP/2: CONTINUATION 帧 stream 不能为 0"); return 2; }
+        lx_h2_stream *s = lx_h2_find_stream(c, sid);
+        if (!s || s->st != 0) return 0;
+        if (!s->waiting_cont) { lx_h2_stream_proto_fail(c, s, lx_net_lit("HTTP/2: 意外的 CONTINUATION")); return 0; }
+        if (!lx_h2_buf_add(&s->hblock, payload, flen)) {
+            lx_h2_stream_fail(c, s, lx_net_lit("HTTP/2: 内存不足"));
+            return 0;
+        }
+        if (flags & 0x4) {
+            s->waiting_cont = 0;
+            lx_str dm = (lx_str){ NULL, 0 };
+            if (!lx_h2_decode_hblock(c, s, &dm)) {
+                lx_h2_stream_proto_fail(c, s, dm.len ? dm : lx_net_lit("HTTP/2: 响应头解码失败"));
+                return 0;
+            }
+            if (s->st == 0 && s->pending_end) {
+                s->end_recv = 1;
+                lx_h2_stream_finish_ok(c, s);
+            }
+        }
+        return 0;
+    }
+    return 0; /* 未知帧类型忽略 */
+}
+static int32_t lx_h2_parse_buffered(lx_h2_conn *c, lx_str *msg) {
+    while (c->rbuf.n - c->roff >= 9) {
+        const unsigned char *h = (const unsigned char *)c->rbuf.p + c->roff;
+        int64_t flen = ((int64_t)h[0] << 16) | ((int64_t)h[1] << 8) | (int64_t)h[2];
+        uint8_t type = h[3];
+        uint8_t flags = h[4];
+        uint32_t sid = ((uint32_t)(h[5] & 0x7F) << 24) | ((uint32_t)h[6] << 16) | ((uint32_t)h[7] << 8) | (uint32_t)h[8];
+        if (flen > 16384) { *msg = lx_net_lit("HTTP/2: 帧超过最大长度"); return 2; }
+        if (c->rbuf.n - c->roff < 9 + flen) break;
+        int32_t pr = lx_h2_process_frame(c, type, flags, sid, c->rbuf.p + c->roff + 9, flen, msg);
+        c->roff += 9 + flen;
+        if (pr == 2) return 2;
+    }
+    if (c->roff == c->rbuf.n) {
+        c->rbuf.n = 0;
+        c->roff = 0;
+    } else if (c->roff > 0) {
+        memmove(c->rbuf.p, c->rbuf.p + c->roff, (size_t)(c->rbuf.n - c->roff));
+        c->rbuf.n -= c->roff;
+        c->roff = 0;
+    }
+    return 0;
+}
+static int32_t lx_h2_conn_read(lx_h2_conn *c, int32_t *evt, lx_str *msg) {
+    int32_t loops = 0;
+    for (;;) {
+        int32_t pr = lx_h2_parse_buffered(c, msg);
+        if (pr == 2) { lx_h2_conn_fail(c, *msg); return 2; }
+        if (loops >= 64) { *evt = 1; return 1; }
+        char *chunk = NULL; int64_t clen = 0; int32_t ev = 0; lx_str m = (lx_str){ NULL, 0 };
+        int32_t rc = lx_anet_recv_once(c->fd, c->tls_sess, 65536, &chunk, &clen, &ev, &m);
+        if (rc == 2) {
+            free(chunk);
+            *msg = m.len ? m : lx_net_lit("HTTP/2: 接收失败");
+            lx_h2_conn_fail(c, *msg);
+            return 2;
+        }
+        if (rc == 1) { *evt = ev ? ev : 1; return 1; }
+        if (clen == 0) {
+            free(chunk);
+            *msg = lx_net_lit("HTTP/2: 连接提前关闭");
+            lx_h2_conn_fail(c, *msg);
+            return 2;
+        }
+        int ok = lx_h2_buf_add(&c->rbuf, chunk, clen);
+        free(chunk);
+        if (!ok) {
+            *msg = lx_net_lit("HTTP/2: 内存不足");
+            lx_h2_conn_fail(c, *msg);
+            return 2;
+        }
+        loops++;
+    }
+}
+static int32_t lx_h2_drive_stream(lx_h2_stream *s, int64_t *wait_fd, int32_t *wait_evt, lx_str *msg) {
+    lx_h2_conn *c = s->conn;
+    int32_t ev = 0;
+    int32_t cr = lx_h2_conn_step(c, &ev, msg);
+    if (cr == 2) { lx_h2_conn_fail(c, *msg); return 2; }
+    if (cr == 1) { *wait_fd = c->fd; *wait_evt = ev ? ev : 2; return 1; }
+    if (!s->headers_sent) {
+        if (!lx_h2_stream_send_head(c, s, msg)) {
+            lx_h2_stream_fail(c, s, *msg);
+            return 2;
+        }
+    }
+    lx_h2_stream_send_body(c, s);
+    int32_t fe = 0;
+    int32_t fr = lx_h2_flush(c, &fe, msg);
+    if (fr == 2) { lx_h2_conn_fail(c, *msg); return 2; }
+    int32_t re = 1;
+    int32_t rr = lx_h2_conn_read(c, &re, msg);
+    if (s->st == 1) return 0;
+    if (s->st == 2) { *msg = s->err.len ? s->err : lx_net_lit("HTTP/2: 请求失败"); return 2; }
+    if (rr == 2) return 2;
+    int32_t evs = 0;
+    if (fr == 1) evs |= (fe ? fe : 2);
+    if (rr == 1) evs |= (re ? re : 1);
+    if (evs == 0) evs = 1;
+    *wait_fd = c->fd;
+    *wait_evt = evs;
+    return 1;
+}
+/* 调用方须持有 lx_h2_mtx */
+static void lx_h2_env_drop_stream(lx_anet_h2_env *e, int send_rst) {
+    lx_h2_stream *s = e->stream;
+    if (!s) return;
+    if (s->in_list && s->conn) {
+        lx_h2_conn *c = s->conn;
+        if (send_rst && s->headers_sent && s->id > 0 && !s->end_sent) {
+            unsigned char p[4] = { 0, 0, 0, 8 };
+            if (lx_h2_put_frame(c, 3, 0, (uint32_t)s->id, (const char *)p, 4)) {
+                int32_t ev = 0; lx_str m = (lx_str){ NULL, 0 };
+                int32_t fr = lx_h2_flush(c, &ev, &m);
+                if (fr == 2) lx_h2_conn_fail(c, m.len ? m : lx_net_lit("HTTP/2: 发送失败"));
+            }
+        }
+        if (s->in_list) lx_h2_stream_detach(c, s);
+        s->st = 2;
+        s->err = lx_net_lit("cancelled");
+    }
+    lx_h2_stream_destroy(s);
+    e->stream = NULL;
+}
+static void lx_anet_h2_cancel(void *envv) {
+    lx_anet_h2_env *e = (lx_anet_h2_env *)envv;
+    if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
+    pthread_mutex_lock(&lx_h2_mtx);
+    lx_h2_env_drop_stream(e, 1);
+    pthread_mutex_unlock(&lx_h2_mtx);
+    if (e->st != 2) { e->st = 2; e->have_result = 0; }
+}
+static int lx_anet_h2_poll(void *envv, void *ret, void *w) {
+    lx_anet_h2_env *e = (lx_anet_h2_env *)envv;
+    lx_anet_res_vec *r = (lx_anet_res_vec *)ret;
+    if (e->st == 2) {
+        if (!e->have_result) {
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+            e->have_result = 1;
+        }
+        return 0;
+    }
+    if (lx_check_cancelled()) {
+        if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
+        pthread_mutex_lock(&lx_h2_mtx);
+        lx_h2_env_drop_stream(e, 1);
+        pthread_mutex_unlock(&lx_h2_mtx);
+        e->st = 2; e->have_result = 1;
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+        return 0;
+    }
+    for (;;) {
+        if (e->st == 1) {
+            if (e->wid) {
+                if (!lx_fdw_consume(e->wid)) return 1;
+                e->wid = 0;
+            }
+            e->st = 0;
+        }
+        int64_t wait_fd = -1;
+        int32_t wait_evt = 0;
+        int32_t outcome = 1;
+        int32_t err_tag = 0;
+        lx_str err_msg = (lx_str){ NULL, 0 };
+        int32_t got_ok = 0;
+        lx_anet_vec_u8 ok_val = { NULL, 0, 0 };
+        pthread_mutex_lock(&lx_h2_mtx);
+        lx_h2_stream *s = e->stream;
+        if (s && s->st == 1) {
+            outcome = 0;
+        } else if (s && s->st == 2) {
+            outcome = 2;
+            err_msg = s->err.len ? s->err : lx_net_lit("HTTP/2: 请求失败");
+        } else {
+            if (!s) {
+                lx_h2_conn *c = lx_h2_get_conn(e);
+                if (!c) { outcome = 2; err_msg = lx_net_lit("HTTP/2: 内存不足"); }
+                else {
+                    s = lx_h2_stream_create(c, e);
+                    if (!s) { outcome = 2; err_msg = lx_net_lit("HTTP/2: 内存不足"); }
+                    else e->stream = s;
+                }
+            }
+            if (s && outcome == 1) {
+                int32_t dr = lx_h2_drive_stream(s, &wait_fd, &wait_evt, &err_msg);
+                if (dr == 0) outcome = 0;
+                else if (dr == 2) { outcome = 2; if (!err_msg.len) err_msg = s->err.len ? s->err : lx_net_lit("HTTP/2: 请求失败"); }
+                else outcome = 1;
+            }
+        }
+        if (outcome == 0 && s) {
+            if (s->st == 1) {
+                got_ok = 1;
+                ok_val.data = s->resp.p;
+                ok_val.len = s->resp.n;
+                ok_val.cap = s->resp.cap;
+                s->resp.p = NULL; s->resp.n = 0; s->resp.cap = 0;
+            } else {
+                outcome = 2;
+                err_tag = 1;
+                err_msg = s->err.len ? s->err : lx_net_lit("HTTP/2: 请求失败");
+            }
+        }
+        if (outcome == 0 || outcome == 2) {
+            if (e->stream) { lx_h2_stream_destroy(e->stream); e->stream = NULL; }
+            e->st = 2;
+            e->have_result = 1;
+            pthread_mutex_unlock(&lx_h2_mtx);
+            if (r) {
+                if (outcome == 0 && got_ok) {
+                    r->tag = 0;
+                    r->u.Ok.f0.data = ok_val.data;
+                    r->u.Ok.f0.len = ok_val.len;
+                    r->u.Ok.f0.cap = ok_val.cap;
+                } else {
+                    r->tag = 1;
+                    r->u.Err.f0 = err_msg.len ? err_msg : lx_net_lit("HTTP/2: 请求失败");
+                }
+            } else {
+                free(ok_val.data);
+            }
+            return 0;
+        }
+        pthread_mutex_unlock(&lx_h2_mtx);
+        if (wait_fd < 0) wait_fd = 0;
+        if (wait_evt == 0) wait_evt = 1;
+        if (!w) {
+            lx_fdw_block(wait_fd, wait_evt);
+            continue;
+        }
+        e->st = 1;
+        e->wait_evt = wait_evt;
+        e->wid = lx_fdw_register(wait_fd, wait_evt, w);
         return 1;
     }
 }
@@ -13212,6 +14455,50 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 );
                 (code, Some(CTy::Future(Box::new(CTy::Named(rname)))))
             }
+            "net_async_h2_request" => {
+                self.ensure_vec(&CTy::U8);
+                let Some(rname) =
+                    self.instantiate_enum("Result", &[CTy::Vec(Box::new(CTy::U8)), CTy::Str])
+                else {
+                    self.err("LX0250", "内建 `Result<Vec<u8>, str>` 实例化失败", span);
+                    return ("0".into(), None);
+                };
+                let sarg = |this: &mut Self, idx: usize, ty: CTy, def: &str| -> String {
+                    let (v, vt) = match args.get(idx) {
+                        Some(a) => this.expr_expect(a, Some(ty.clone())),
+                        None => (def.to_string(), Some(ty.clone())),
+                    };
+                    this.coerce(&vt, &ty, v)
+                };
+                let h = sarg(self, 0, CTy::Str, "((lx_str){ \"\", INT64_C(0) })");
+                let p = sarg(self, 1, CTy::I32, "0");
+                let tl = sarg(self, 2, CTy::Bool, "false");
+                let au = sarg(self, 3, CTy::Str, "((lx_str){ \"\", INT64_C(0) })");
+                let me = sarg(self, 4, CTy::Str, "((lx_str){ \"GET\", INT64_C(3) })");
+                let pa = sarg(self, 5, CTy::Str, "((lx_str){ \"/\", INT64_C(1) })");
+                let hd = sarg(self, 6, CTy::Str, "((lx_str){ \"\", INT64_C(0) })");
+                let st = CTy::Slice(Box::new(CTy::U8));
+                let bd = sarg(self, 7, st, "((lx_slice_u8){ NULL, 0 })");
+                let id = self.block_id;
+                self.block_id += 1;
+                let code = format!(
+                    "__extension__ ({{ lx_str _ah{id} = {h}; int32_t _ap{id} = {p}; bool _atl{id} = {tl}; \
+                     lx_str _aau{id} = {au}; lx_str _am{id} = {me}; lx_str _apa{id} = {pa}; \
+                     lx_str _ahd{id} = {hd}; lx_slice_u8 _abd{id} = {bd}; \
+                     lx_anet_h2_env *_ae{id} = (lx_anet_h2_env *)lx_gc_alloc(sizeof(lx_anet_h2_env)); \
+                     lx_gc_keep((void *)_ae{id}); _ae{id}->st = 0; _ae{id}->have_result = 0; _ae{id}->wid = 0; \
+                     _ae{id}->wait_evt = 0; _ae{id}->host = _ah{id}; _ae{id}->port = _ap{id}; \
+                     _ae{id}->tls = _atl{id} ? 1 : 0; _ae{id}->authority = _aau{id}; _ae{id}->method = _am{id}; \
+                     _ae{id}->path = _apa{id}; _ae{id}->headers = _ahd{id}; \
+                     _ae{id}->body_data = (const unsigned char *)_abd{id}.data; _ae{id}->body_len = _abd{id}.len; \
+                     _ae{id}->stream = (lx_h2_stream *)0; \
+                     lx_future *_af{id} = (lx_future *)lx_gc_alloc(sizeof(lx_future) + sizeof({rname})); \
+                     lx_gc_keep((void *)_af{id}); _af{id}->fn = &lx_anet_h2_poll; \
+                     _af{id}->env = (void *)_ae{id}; _af{id}->cancelled = 0; \
+                     _af{id}->cancel = &lx_anet_h2_cancel; _af{id}; }})"
+                );
+                (code, Some(CTy::Future(Box::new(CTy::Named(rname)))))
+            }
             _ => ("0".into(), None),
         }
     }
@@ -13324,6 +14611,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 | "net_async_recv_exact"
                 | "net_async_recv_all"
                 | "net_async_recv_body"
+                | "net_async_h2_request"
         ) {
             return self.async_net_future_expr(&name, args, base.span);
         }
@@ -20439,7 +21727,8 @@ static void __N___clear(__N__ *m) {
                         "net_async_recv_until"
                         | "net_async_recv_exact"
                         | "net_async_recv_all"
-                        | "net_async_recv_body" => self
+                        | "net_async_recv_body"
+                        | "net_async_h2_request" => self
                             .instantiate_enum("Result", &[CTy::Vec(Box::new(CTy::U8)), CTy::Str])
                             .map(|n| CTy::Future(Box::new(CTy::Named(n)))),
                         "check_cancelled" => Some(CTy::Bool),
@@ -25103,7 +26392,8 @@ static void __N___clear(__N__ *m) {
             | "net_async_recv_until"
             | "net_async_recv_exact"
             | "net_async_recv_all"
-            | "net_async_recv_body" => {
+            | "net_async_recv_body"
+            | "net_async_h2_request" => {
                 return self.async_net_future_expr(&name, args, span);
             }
             // 同步 TCP 底层原语（core::net::TcpStream 包装）

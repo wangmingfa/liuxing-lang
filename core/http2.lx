@@ -1,0 +1,146 @@
+// core::http2 —— HTTP/2 多路复用客户端（TLS ALPN h2 / h2c prior knowledge）。
+//
+// 与 core::http / core::http_async 共享 HttpResponse 结构、URL 解析与响应头解析：
+// - 连接按 (scheme, host, port) 在进程内连接池复用；同一连接上的并发请求以
+//   HTTP/2 stream id 多路复用（先发完请求 A 不必等响应，B 可同时在同一连接上收发）；
+// - TLS 连接通过 ALPN 协商 h2，服务器未协商 h2 时返回 `HTTP/2: 服务器未通过 ALPN 协商 h2`；
+//   支持 `h2c`（明文 prior knowledge，`http://` URL，默认端口 80）；
+// - 响应体上限 64 MiB，响应头上限 1 MiB；不自动跟随 3xx 重定向（调用方自行判断 Location）；
+// - 自定义请求头禁止 Host/Connection/Keep-Alive/Proxy-Connection/Transfer-Encoding/Upgrade/TE；
+// - 注意事项：使用 with_timeout 包住单个请求时，超时取消会向服务器发送 RST_STREAM，
+//   同一连接上的其它并发流不受影响；OpenSSL 缺失时同 https/TLS 一样 panic 并提示安装方式。
+// 用法：
+//   use core::http2::get;
+//   let r = get("https://127.0.0.1:8443/path").await?;
+
+fn copy_bytes(data: &[u8]): Vec<u8> {
+    let mut out: Vec<u8> = Vec::new()
+    let mut i: i64 = 0
+    while i < data.len() as i64 {
+        out.push(data[i as usize])
+        i = i + 1
+    }
+    out
+}
+
+fn build_headers(headers: &Vec<(str, str)>, content_type: str, has_body: bool, body_len: i64): Result<str, str> {
+    let mut blob = ""
+    let mut has_ct = false
+    let mut hi: i64 = 0
+    while hi < headers.len() as i64 {
+        let k = headers[hi as usize].0
+        let v = headers[hi as usize].1
+        if k.ascii_case_eq("host") || k.ascii_case_eq("connection") || k.ascii_case_eq("content-length") || k.ascii_case_eq("transfer-encoding") || k.ascii_case_eq("keep-alive") || k.ascii_case_eq("upgrade") || k.ascii_case_eq("proxy-connection") || k.ascii_case_eq("te") {
+            return Result::Err("HTTP/2: 不允许自定义托管请求头 " + k)
+        }
+        if !core::http::valid_header_name(k) || core::http::has_crlf(v) {
+            return Result::Err("HTTP/2: 请求头非法")
+        }
+        if k.ascii_case_eq("content-type") {
+            has_ct = true
+        }
+        blob = blob + k + "\n" + v + "\n"
+        hi = hi + 1
+    }
+    if has_body {
+        if !has_ct && content_type.len() > 0 {
+            if core::http::has_crlf(content_type) {
+                return Result::Err("HTTP/2: Content-Type 非法")
+            }
+            blob = blob + "content-type\n" + content_type + "\n"
+        }
+        blob = blob + "content-length\n" + to_string(body_len) + "\n"
+    }
+    return Result::Ok(blob)
+}
+
+fn parse_raw(raw: Vec<u8>): Result<core::http::HttpResponse, str> {
+    let he = core::http::find_header_end(&raw)
+    if he.0 < 0 {
+        return Result::Err("HTTP/2: 响应头不完整")
+    }
+    let parsed = core::http::parse_response_head(&raw[0..he.0 as usize])?
+    let status = parsed.0
+    let headers_out = parsed.1
+    let mut body: Vec<u8> = Vec::new()
+    let mut i = he.1
+    let n = raw.len() as i64
+    while i < n {
+        body.push(raw[i as usize])
+        i = i + 1
+    }
+    return Result::Ok(core::http::HttpResponse { status: status, headers: headers_out, body: body })
+}
+
+async fn send_h2(
+    method: str,
+    url: str,
+    headers: &Vec<(str, str)>,
+    content_type: str,
+    body: &[u8],
+    has_body: bool,
+): Result<core::http::HttpResponse, str> {
+    let p = core::http::parse_url_tls(url)?
+    let host = p.0
+    let authority = p.1
+    let path0 = p.2
+    let port = p.3
+    let tls = p.4
+    let mut path = path0
+    if path.len() == 0 {
+        path = "/"
+    }
+    if !core::http::valid_method(method) {
+        return Result::Err("HTTP/2: 请求方法非法")
+    }
+    if path.index_of(" ") >= 0 || core::http::has_crlf(path) || core::http::has_crlf(host) || core::http::has_crlf(authority) {
+        return Result::Err("HTTP/2: 请求目标非法")
+    }
+    let blob = build_headers(headers, content_type, has_body, body.len() as i64)?
+    let raw0 = net_async_h2_request(host, port, tls, authority, method, path, blob, body).await
+    let raw = raw0?
+    let resp0 = parse_raw(raw)
+    let resp = resp0?
+    return Result::Ok(resp)
+}
+
+/// 通用 HTTP/2 请求（不跟随 3xx 重定向，返回首个响应）。
+/// headers 为自定义头；content_type/body/has_body 语义同 core::http::HttpRequest::set_body。
+pub async fn request(
+    method: str,
+    url: str,
+    headers: &Vec<(str, str)>,
+    content_type: str,
+    body: &[u8],
+    has_body: bool,
+): Result<core::http::HttpResponse, str> {
+    let mut payload: Vec<u8> = Vec::new()
+    if has_body {
+        payload = copy_bytes(body)
+    }
+    let r = send_h2(method, url, headers, content_type, &payload[..], has_body).await
+    r
+}
+
+/// 发送 HTTP/2 GET 请求（http:// 走 h2c prior knowledge，https:// 走 TLS ALPN h2；不跟随重定向）。
+pub async fn get(url: str): Result<core::http::HttpResponse, str> {
+    let hs: Vec<(str, str)> = Vec::new()
+    let body: Vec<u8> = Vec::new()
+    let r = request("GET", url, &hs, "", &body[..], false).await
+    r
+}
+
+/// 发送 HTTP/2 POST 请求，body 为字节切片（自动设置 Content-Type / Content-Length；不跟随重定向）。
+pub async fn post_bytes(url: str, content_type: str, body: &[u8]): Result<core::http::HttpResponse, str> {
+    let hs: Vec<(str, str)> = Vec::new()
+    let r = request("POST", url, &hs, content_type, body, true).await
+    r
+}
+
+/// 发送 HTTP/2 POST 请求，body 为字符串（按 UTF-8 字节发送；不跟随重定向）。
+pub async fn post(url: str, content_type: str, body: str): Result<core::http::HttpResponse, str> {
+    let hs: Vec<(str, str)> = Vec::new()
+    let bytes = body.to_bytes()
+    let r = request("POST", url, &hs, content_type, &bytes[..], true).await
+    r
+}

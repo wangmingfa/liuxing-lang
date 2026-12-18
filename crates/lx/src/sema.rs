@@ -192,6 +192,7 @@ pub(crate) fn is_suspend_origin(name: &str) -> bool {
             | "net_async_recv_all"
             | "net_async_recv_body"
             | "net_async_tls_connect"
+            | "net_async_h2_request"
     ) || name == HANDLE_AWAIT_ORIGIN
         || name == METHOD_AWAIT_ORIGIN
 }
@@ -10268,6 +10269,34 @@ impl Checker {
                             },
                             Ty::Int(IntTy::I64),
                             Ty::Int(IntTy::I64),
+                        ],
+                        ret: Box::new(Ty::Future(Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![
+                                Ty::Named {
+                                    name: "Vec".into(),
+                                    args: vec![Ty::Int(IntTy::U8)],
+                                },
+                                Ty::Str,
+                            ],
+                        }))),
+                    };
+                }
+                "net_async_h2_request" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![
+                            Ty::Str,
+                            Ty::Int(IntTy::I32),
+                            Ty::Bool,
+                            Ty::Str,
+                            Ty::Str,
+                            Ty::Str,
+                            Ty::Str,
+                            Ty::Ref {
+                                mutable: false,
+                                inner: Box::new(Ty::Slice(Box::new(Ty::Int(IntTy::U8)))),
+                            },
                         ],
                         ret: Box::new(Ty::Future(Box::new(Ty::Named {
                             name: "Result".into(),

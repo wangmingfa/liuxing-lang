@@ -1,0 +1,24 @@
+// HTTP/2 客户端离线校验自测：协议/方法/托管请求头错误路径不访问网络。
+use core::http2::get
+use core::http2::request
+
+fn show(label: str, r: Result<core::http::HttpResponse, str>) {
+    match r {
+        Result::Ok(res) => println(`${label} ok ${res.status}`),
+        Result::Err(e) => println(`${label} err ${e}`),
+    }
+}
+
+async fn main(): Result<(), str> {
+    let r1 = get("ftp://example.com/").await
+    show("scheme", r1)
+    let hs: Vec<(str, str)> = Vec::new()
+    let empty: Vec<u8> = Vec::new()
+    let r2 = request("BAD METHOD", "http://127.0.0.1:1/", &hs, "", &empty[..], false).await
+    show("method", r2)
+    let mut bad: Vec<(str, str)> = Vec::new()
+    bad.push(("Host", "example.com"))
+    let r3 = request("GET", "http://127.0.0.1:1/", &bad, "", &empty[..], false).await
+    show("header", r3)
+    Result::Ok(())
+}

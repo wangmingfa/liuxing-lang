@@ -1,0 +1,40 @@
+// 演示 core::http2 HTTP/2 多路复用客户端：
+// - 无参数时只做离线校验演示（URL 协议、请求方法、托管请求头）；
+// - 带 URL 参数时发真实 HTTP/2 请求（https 走 TLS ALPN h2，缺失 OpenSSL 会 panic 并提示安装）：
+//   lx run examples/async/http2.lx -- https://example.com/
+use core::http2::get
+use core::http2::request
+
+fn show(label: str, r: Result<core::http::HttpResponse, str>) {
+    match r {
+        Result::Ok(res) => println(`${label}: ${res.status} ${res.body.len()}`),
+        Result::Err(e) => println(`${label}: ERR ${e}`),
+    }
+}
+
+async fn try_real(url: str): Result<(), str> {
+    if url.len() == 0 {
+        return Result::Ok(())
+    }
+    let r = get(url).await
+    show("http2", r)
+    Result::Ok(())
+}
+
+async fn main(): Result<(), str> {
+    let a = args()
+    let url = if a.len() > 0 { a[0] } else { "" }
+    let one = try_real(url).await
+    one?
+    let r1 = get("ftp://example.com/").await
+    show("scheme", r1)
+    let hs: Vec<(str, str)> = Vec::new()
+    let empty: Vec<u8> = Vec::new()
+    let r2 = request("BAD METHOD", "http://127.0.0.1:1/", &hs, "", &empty[..], false).await
+    show("method", r2)
+    let mut bad: Vec<(str, str)> = Vec::new()
+    bad.push(("Host", "example.com"))
+    let r3 = request("GET", "http://127.0.0.1:1/", &bad, "", &empty[..], false).await
+    show("header", r3)
+    Result::Ok(())
+}
