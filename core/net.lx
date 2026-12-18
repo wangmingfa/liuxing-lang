@@ -163,11 +163,24 @@ impl AsyncTcpStream {
         r
     }
 
-    // 协议级异步收尾：当前最小集 send 已写完，这里做写方向半关闭并标记完成
-    // （async 方法体内不留分支块：状态机 poll 保持单个函数级降落垫）
+    // 协议级异步收尾：写方向半关闭并标记完成；显式状态短路——
+    // 已 closed 返回 Err 且不改状态；已 quiesced 返回 Ok 且不再打 syscall；
+    // shutdown 失败不置 quiesced（可重试）。async 方法体保持单函数级降落垫。
     async fn quiesce(&mut self): Result<(), str> {
-        let r = net_shutdown_fd(self.fd)
-        self.quiesced = true
+        let r: Result<(), str> = if self.closed {
+            Result::Err("AsyncTcpStream: 已关闭")
+        } else if self.quiesced {
+            Result::Ok(())
+        } else {
+            let x = net_shutdown_fd(self.fd)
+            match x {
+                Result::Ok(_) => {
+                    self.quiesced = true
+                    Result::Ok(())
+                }
+                Result::Err(e) => Result::Err(e),
+            }
+        }
         r
     }
 

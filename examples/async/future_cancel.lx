@@ -4,7 +4,7 @@
 // 取消幂等：`lx_future_cancel` 的 cancelled 位只置一次，sleep 的 st == 2
 // 短路；再 poll 一次也立即 Ready，不注册新计时器。
 //
-// 预期输出：0 / 0 / 0 / true / true
+// 预期输出：0 / 0 / 0 / 0 / 0 / true / true
 
 async fn raceLoser(): i64 {
     race(sleep(5), sleep(300)).await
@@ -26,6 +26,29 @@ async fn nap(ms: i64): i64 {
     1
 }
 
+// 取消联动：被取消的异步函数是状态机 future，取消钩子继续向下取消它
+// 当前挂在 `_p0` 里的 sleep 内层 future（不让计时器残留到点才响）。
+async fn timed(ms: i64, val: i64): i64 {
+    sleep(ms).await
+    val
+}
+
+async fn nestedTimeout(): i64 {
+    let r = with_timeout(deadline_in(20), timed(400, 7)).await
+    let expired = match r {
+        Result::Ok(_) => false,
+        Result::Err(_) => true,
+    }
+    let n = pending_timers()
+    if expired { n } else { n + 1000 }
+}
+
+async fn nestedRace(): i64 {
+    let v = race(timed(300, 7), timed(5, 8)).await
+    let n = pending_timers()
+    if v == 8 { n } else { n + 1000 }
+}
+
 fn groupCancel(): i64 {
     task_group {
         let slow = spawn nap(3000).await
@@ -42,6 +65,10 @@ fn main() {
         println(a.await)
         let b = spawn timeoutLoser().await
         println(b.await)
+        let c = spawn nestedTimeout().await
+        println(c.await)
+        let d = spawn nestedRace().await
+        println(d.await)
     }
     println(groupCancel())
     println(pending_timers() == 0)   // 全部收尾后一个不剩

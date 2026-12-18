@@ -747,12 +747,22 @@ fn async_tcp_stream_roundtrip_and_two_phase_close() {
     }
     let q = s.quiesce().await
     q?
+    let q2 = s.quiesce().await
+    match q2 {
+        Result::Ok(_) => println("quiesce-idempotent"),
+        Result::Err(_) => println("quiesce-twice-err?"),
+    }
     let cl = s.close()
     cl?
     let cl2 = s.close()
     cl2?
     println("closed-idempotent")
     println(s.is_closed())
+    let q3 = s.quiesce().await
+    match q3 {
+        Result::Ok(_) => println("after-close-ok?"),
+        Result::Err(_) => println("after-close-err"),
+    }
     Result::Ok(())
 }
 "#,
@@ -761,7 +771,10 @@ fn async_tcp_stream_roundtrip_and_two_phase_close() {
     let _ = server.join();
     assert_eq!(rc, 0, "stdout: {out}\nstderr: {err}");
     assert!(err.is_empty(), "不应有诊断：{err}");
-    assert_eq!(out, "reply:PING\n\nearly-err\nclosed-idempotent\ntrue\n");
+    assert_eq!(
+        out,
+        "reply:PING\n\nearly-err\nquiesce-idempotent\nclosed-idempotent\ntrue\nafter-close-err\n"
+    );
 }
 
 #[test]
@@ -796,6 +809,61 @@ fn async_tcp_stream_connect_refused_and_drop_releases() {
 }
 
 #[test]
+fn async_tcp_recv_timeout_cancels_state_machine() {
+    // with_timeout 超时要向下取消 AsyncTcpStream::recv 状态机 future 当前挂起
+    // 的内层 net_async_recv（注销 fd waiter），之后 quiesce/close 正常收尾。
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = thread::spawn(move || {
+        let (mut c, _) = listener.accept().unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut tmp = [0u8; 16];
+        let _ = c.read(&mut tmp);
+        thread::sleep(Duration::from_millis(250));
+    });
+    let port_s = port.to_string();
+    let (out, err, rc) = run_script(
+        "async_tcp_recv_timeout.lx",
+        r#"async fn recvTimeout(): Result<i64, str> {
+    let port = args()[0].to_i32().unwrap_or(0)
+    let c = core::net::AsyncTcpStream::connect("127.0.0.1", port).await
+    let mut s = c?
+    let r = with_timeout(deadline_in(40), s.recv(64)).await
+    let timed_out = match r {
+        Result::Ok(_) => false,
+        Result::Err(_) => true,
+    }
+    let n = pending_timers()
+    let q = s.quiesce().await
+    q?
+    let cl = s.close()
+    cl?
+    if timed_out && n == 0 {
+        Result::Ok(1)
+    } else {
+        Result::Ok(0)
+    }
+}
+fn main() {
+    task_group {
+        let h = spawn recvTimeout().await
+        let r: Result<i64, str> = h.await
+        match r {
+            Result::Ok(v) => println(v),
+            Result::Err(e) => println(e),
+        }
+    }
+}
+"#,
+        &[&port_s],
+    );
+    let _ = server.join();
+    assert_eq!(rc, 0, "stdout: {out}\nstderr: {err}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    assert_eq!(out, "1\n");
+}
+
+#[test]
 fn core_async_tcp_stream_case_runs() {
     let entry = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
@@ -812,6 +880,6 @@ fn core_async_tcp_stream_case_runs() {
     assert!(stderr.is_empty(), "不应有诊断：{stderr}");
     assert_eq!(
         stdout,
-        "server got:\n5\nclient got:\n1\nclient closed:\ntrue\n"
+        "server got:\n5\nclient got:\n1\nquiesce twice ok:\ntrue\nclient closed:\ntrue\nquiesce after close:\nerr\n"
     );
 }

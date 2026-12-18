@@ -1,7 +1,8 @@
 // 演示 core::net::AsyncTcpStream：异步 connect / send / recv，quiesce 半关闭 +
 // 同步 close 两段收尾；本地回环连接由同进程 TcpListener 接受。
 // 运行：lx run examples/async/async_tcp_stream.lx
-// 预期输出：server got: / 5 / client got: / 1 / client closed: / true
+// 预期输出：server got: / 5 / client got: / 1 / quiesce twice ok: / true /
+// client closed: / true / quiesce after close: / err
 
 async fn main(): Result<(), str> {
     let b = core::net::TcpListener::bind("127.0.0.1", 0)
@@ -42,10 +43,24 @@ async fn main(): Result<(), str> {
 
     let q = client.quiesce().await
     q?
+    let q2 = client.quiesce().await
+    let twice_ok = match q2 {
+        Result::Ok(_) => true,
+        Result::Err(_) => false,
+    }
+    println("quiesce twice ok:")
+    println(twice_ok)
     let cl = client.close()
     cl?
     println("client closed:")
     println(client.is_closed())
+    let q3 = client.quiesce().await
+    let after_close = match q3 {
+        Result::Ok(_) => "ok",
+        Result::Err(_) => "err",
+    }
+    println("quiesce after close:")
+    println(after_close)
 
     Result::Ok(())
 }

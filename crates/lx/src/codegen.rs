@@ -7181,6 +7181,28 @@ static int lx_task_await_poll(lx_task_handle *h, void *w) {
     return 1;
 }
 
+/* 取消联动：状态机 future 被取消时，把当前任务在句柄等待链上的登记摘掉。
+   只摘 waiter、不取消子任务本身（保持 §19.8「取消不向下穿透 task_group」
+   的边界；子任务仍按原生命周期跑完）。按 waker 精确摘链，避免一次取消扫掉
+   其它等待方。 */
+static void lx_task_await_cancel(lx_task_handle *h, void *w) {
+    lx_hwait **pp;
+    if (!h || !w) return;
+    pthread_mutex_lock(&h->mtx);
+    pp = &h->waiters;
+    while (*pp) {
+        lx_hwait *n = *pp;
+        if (n->waker == w) {
+            *pp = n->next;
+            pthread_mutex_unlock(&h->mtx);
+            free(n);
+            return;
+        }
+        pp = &n->next;
+    }
+    pthread_mutex_unlock(&h->mtx);
+}
+
 /* M10：任务完成统一出口——done 置位、叫醒 condvar 等待者（同步 await 与
    release 兜底），再摘链唤醒挂起等待者。唤醒放到锁外做，避免「句柄锁 →
    等待方句柄锁」的嵌套。 */
@@ -9296,6 +9318,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 self.out,
                 "static int lx_{name}_poll(void *_envv, void *_ret, void *_w);"
             );
+            let _ = writeln!(self.out, "static void lx_{name}_cancel(void *_envv);");
         }
         if !polls.is_empty() {
             self.out.push('\n');
@@ -10231,6 +10254,30 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         );
         s.push_str("    return 0;\n");
         s.push_str("}\n\n");
+        // 状态机 future 的取消钩子：取消时向下取消当前挂起在 `_pK` 槽里的
+        // 内层 future（sleep 计时器 / net fd waiter / 嵌套状态机递归生效）；
+        // 句柄槽只摘当前任务的等待登记，不取消子任务（§19.8 v0 边界）。
+        let _ = writeln!(s, "static void lx_{key}_cancel(void *_envv) {{");
+        let _ = writeln!(s, "    {env_name} *e = ({env_name} *)_envv;");
+        if sm.p_slots == 0 {
+            s.push_str("    (void)e;\n");
+        } else {
+            for k in 0..sm.p_slots {
+                let is_handle = sm
+                    .fields
+                    .iter()
+                    .any(|(n, t)| n == &format!("_p{k}") && matches!(t, CTy::TaskHandle(_)));
+                if is_handle {
+                    let _ = writeln!(
+                        s,
+                        "    if (e->_p{k}) lx_task_await_cancel(e->_p{k}, (void *)lx_task_cur);"
+                    );
+                } else {
+                    let _ = writeln!(s, "    lx_future_cancel(e->_p{k});");
+                }
+            }
+        }
+        s.push_str("}\n\n");
         self.env = saved_env;
         self.ret = saved_ret;
         self.fn_ret = saved_fn_ret;
@@ -11118,7 +11165,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             format!("sizeof(lx_future) + sizeof({})", ret.c())
         };
         let code = format!(
-            "__extension__ ({{\n    {env_name} *_e = ({env_name} *)lx_gc_alloc(sizeof({env_name}));\n    lx_gc_keep((void *)_e);\n{inits}    _e->_state = 0;\n{p_nulls}{flag_nulls}    lx_future *_f = (lx_future *)lx_gc_alloc({ret_size_c});\n    lx_gc_keep((void *)_f);\n    _f->fn = &lx_{name}_poll;\n    _f->env = (void *)_e;\n    _f->cancelled = 0;\n    _f->cancel = (void (*)(void *))0;\n    _f;\n}})"
+            "__extension__ ({{\n    {env_name} *_e = ({env_name} *)lx_gc_alloc(sizeof({env_name}));\n    lx_gc_keep((void *)_e);\n{inits}    _e->_state = 0;\n{p_nulls}{flag_nulls}    lx_future *_f = (lx_future *)lx_gc_alloc({ret_size_c});\n    lx_gc_keep((void *)_f);\n    _f->fn = &lx_{name}_poll;\n    _f->env = (void *)_e;\n    _f->cancelled = 0;\n    _f->cancel = &lx_{name}_cancel;\n    _f;\n}})"
         );
         (code, Some(CTy::Future(Box::new(ret))))
     }
@@ -13185,7 +13232,7 @@ static void __N___clear(__N__ *m) {
             format!("sizeof(lx_future) + sizeof({})", ret.c())
         };
         let code = format!(
-            "__extension__ ({{\n    {env_name} *_e = ({env_name} *)lx_gc_alloc(sizeof({env_name}));\n    lx_gc_keep((void *)_e);\n{inits}    _e->_state = 0;\n{p_nulls}{flag_nulls}    lx_future *_f = (lx_future *)lx_gc_alloc({ret_size_c});\n    lx_gc_keep((void *)_f);\n    _f->fn = &lx_{stem}_poll;\n    _f->env = (void *)_e;\n    _f->cancelled = 0;\n    _f->cancel = (void (*)(void *))0;\n    _f;\n}})"
+            "__extension__ ({{\n    {env_name} *_e = ({env_name} *)lx_gc_alloc(sizeof({env_name}));\n    lx_gc_keep((void *)_e);\n{inits}    _e->_state = 0;\n{p_nulls}{flag_nulls}    lx_future *_f = (lx_future *)lx_gc_alloc({ret_size_c});\n    lx_gc_keep((void *)_f);\n    _f->fn = &lx_{stem}_poll;\n    _f->env = (void *)_e;\n    _f->cancelled = 0;\n    _f->cancel = &lx_{stem}_cancel;\n    _f;\n}})"
         );
         (code, Some(CTy::Future(Box::new(ret))))
     }
@@ -13230,7 +13277,7 @@ static void __N___clear(__N__ *m) {
             format!("sizeof(lx_future) + sizeof({})", ret.c())
         };
         let code = format!(
-            "__extension__ ({{\n    {env_name} *_e = ({env_name} *)lx_gc_alloc(sizeof({env_name}));\n    lx_gc_keep((void *)_e);\n{inits}    _e->_state = 0;\n{p_nulls}{flag_nulls}    lx_future *_f = (lx_future *)lx_gc_alloc({ret_size_c});\n    lx_gc_keep((void *)_f);\n    _f->fn = &lx_{stem}_poll;\n    _f->env = (void *)_e;\n    _f->cancelled = 0;\n    _f->cancel = (void (*)(void *))0;\n    _f;\n}})"
+            "__extension__ ({{\n    {env_name} *_e = ({env_name} *)lx_gc_alloc(sizeof({env_name}));\n    lx_gc_keep((void *)_e);\n{inits}    _e->_state = 0;\n{p_nulls}{flag_nulls}    lx_future *_f = (lx_future *)lx_gc_alloc({ret_size_c});\n    lx_gc_keep((void *)_f);\n    _f->fn = &lx_{stem}_poll;\n    _f->env = (void *)_e;\n    _f->cancelled = 0;\n    _f->cancel = &lx_{stem}_cancel;\n    _f;\n}})"
         );
         (code, Some(CTy::Future(Box::new(ret))))
     }
@@ -30345,6 +30392,71 @@ fn main() {
         );
         // 阻塞任务体编译成可挂起的 poll 形态（不是同步 trampoline）
         assert!(c.contains("int _pr;"), "阻塞任务体没有编译成挂起可恢复形态");
+    }
+
+    #[test]
+    fn state_machine_future_cancel_propagates_to_suspended_slot() {
+        // §16.7：with_timeout/race 取消异步函数 future 时，状态机取消钩子要
+        // 继续取消当前挂在 `_pK` 里的内层 future（sleep 计时器 / net waiter）。
+        let (c, d) = gen_c(
+            "async fn slow(): i64 {
+    sleep(10).await
+    1
+}
+fn main() {
+    task_group {
+        let h = spawn slow().await
+        let v: i64 = h.await
+        println(v)
+    }
+}",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("static void lx_slow_cancel(void *_envv);"),
+            "缺少状态机取消钩子前置声明"
+        );
+        assert!(
+            c.contains("static void lx_slow_cancel(void *_envv) {")
+                && c.contains("lx_future_cancel(e->_p0);"),
+            "取消钩子没有向下取消 _pK 槽里的内层 future"
+        );
+        assert!(
+            c.contains("_f->cancel = &lx_slow_cancel;"),
+            "异步函数 future 构造点没有挂上状态机取消钩子"
+        );
+    }
+
+    #[test]
+    fn state_machine_future_cancel_unregisters_handle_waiter() {
+        // 句柄 await 边界的 `_pK` 是 TaskHandle：取消钩子只摘当前任务的等待
+        // 登记（不取消子任务，保持 §19.8 v0 边界）。
+        let (c, d) = gen_c(
+            "blocking fn rd(n: i64): i64 { n }
+async fn w(): i64 {
+    let b = spawn_blocking { rd(1) }
+    let v: i64 = b.await
+    v
+}
+fn main() {
+    task_group {
+        let h = spawn w().await
+        let vv: i64 = h.await
+        println(vv)
+    }
+}",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("static void lx_w_cancel(void *_envv) {")
+                && c.contains("if (e->_p0) lx_task_await_cancel(e->_p0, (void *)lx_task_cur);"),
+            "句柄等待槽的取消钩子没有摘 waiter"
+        );
+        assert!(
+            c.contains("static void lx_task_await_cancel(lx_task_handle *h, void *w) {")
+                && c.contains("n->waker == w"),
+            "运行时缺少按 waker 摘链的取消辅助"
+        );
     }
 
     #[test]
