@@ -1,0 +1,81 @@
+// 稳定节点标识（对齐 cpui `Id`）：从父 id 与位置/显式 key 派生，跨帧稳定。
+
+/// 节点标识：64 位整数，复制语义。
+pub copy struct Id {
+    pub raw: u64,
+}
+
+/// FxHash 乘法常数。
+const FX_K: u64 = 5871781006564002453  // 0x517cc1b727220a95
+
+impl Id {
+    /// 根节点标识。
+    fn root(): Id {
+        return Id { raw: 11400714819323198485u64 }  // 0x9e37 79b9 7f4a 7c15
+    }
+
+    /// 直接用原始 64 位值构造。
+    fn from_raw(raw: u64): Id {
+        return Id { raw: raw }
+    }
+
+    /// 以 u64 为 key 派生子标识（cpui `Id::with` + `FxHasher::write_u64`）。
+    fn with_u64(&self, key: u64): Id {
+        let rotated = (self.raw << 5) | (self.raw >> 59)
+        let next = (rotated ^ key) * FX_K
+        return Id { raw: next }
+    }
+
+    /// 以 i64 为 key 派生（补码位型视为 u64）。
+    fn with_i64(&self, key: i64): Id {
+        return self.with_u64(key as u64)
+    }
+
+    /// 以 u32 为 key 派生。
+    fn with_u32(&self, key: u32): Id {
+        return self.with_u64(key as u64)
+    }
+
+    /// 以 usize 为 key 派生。
+    fn with_usize(&self, key: usize): Id {
+        return self.with_u64(key as u64)
+    }
+
+    /// 以 UTF-8 字节串为 key 派生（对齐 Rust `str` 的 Hash：字节分块 + 0xFF 终止）。
+    fn with_str(&self, key: str): Id {
+        let bytes = key.to_bytes()
+        let mut state = self.raw
+        let mut i: usize = 0
+        let n = bytes.len()
+        while i + 8 <= n {
+            let mut chunk: u64 = 0
+            let mut k: usize = 0
+            while k < 8 {
+                chunk = chunk | ((bytes[i + k] as u64) << (k * 8))
+                k = k + 1
+            }
+            state = ((state << 5) | (state >> 59)) ^ chunk
+            state = state * FX_K
+            i = i + 8
+        }
+        while i < n {
+            state = ((state << 5) | (state >> 59)) ^ (bytes[i] as u64)
+            state = state * FX_K
+            i = i + 1
+        }
+        // str 的 Hash 以 write_str 结尾写 0xFF 终止字节
+        state = ((state << 5) | (state >> 59)) ^ 255u64
+        state = state * FX_K
+        return Id { raw: state }
+    }
+
+    /// 相等比较。
+    fn eq(&self, other: &Id): bool {
+        return self.raw == other.raw
+    }
+
+    /// 树遍历：按子节点顺序组合「父 id + 子索引」。
+    fn child(&self, index: usize): Id {
+        return self.with_usize(index)
+    }
+}

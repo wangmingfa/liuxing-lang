@@ -552,6 +552,7 @@ env.sh                非交互 shell 的工具链路径
 - **lxui 渲染核心首批（`packages/lxui/`，设计稿《流星语言 lxui 设计 v1》阶段 1 起步）**：按 P9=A 以单包普通 lx 包落库（不塞 `core/`，后续可整目录独立成仓）；含 `geom`/`color`/`bitmap`（预乘 RGBA8、source-over、合成、`changed_rect`）/`path`/`raster`（抗锯齿矩形、圆角矩形、圆、圆头线、非零环绕路径填充）/`png`（纯 lx RGBA8 编码：CRC32/Adler32/stored DEFLATE）；示例 `examples/png_demo` 离屏渲染 160×120 帧并写 PNG（示例用本地 `[[ffi]]` C shim 写二进制文件，库本身保持纯 lx），回归 `crates/lx/tests/lxui.rs`。尚未做：文本栈、平台层、框架/widget。
 
 - **lxui 阶段 1 对拍基线（`packages/lxui/tools/parity/`）**：与 cpui-render 同图逐像素对拍落地。`scene.rs` 用 cpui-render 原样重画 `png_demo` 的 160×120 场景（矩形、半透明叠加、圆角矩形、圆、圆头线段、三角形路径、半透明合成块），`check.py` 按 ±1px 边界容差校验（尺寸一致、参考帧 3×3 纯色非边界像素逐字节一致、边界差异 ≤2% 且最大通道差 ≤32），`parity.sh` 一键跑 lxui 示例 + 参考渲染 + 比较。基线：19200 像素中 249 差异（1.30%）、最大通道差 22、非边界差异 0；差异仅在四处抗锯齿边缘，内部与纯色/半透明/合成块逐字节一致。设计稿 §4.2 文件表与 §10 验收口径同步。
+- **lxui 阶段 3 框架骨架第一批（`packages/lxui/`）**：新增 `style.lx`（`Style` 链式布局/外观配置、`Sizing`/`Direction`/`Align`/`BorderStyle`/`Edges`/`Corners`/`Shadow`/`Border`/`Gradient`/`Inset` 与 `dup`/`gaps`/`main_gap`/`grid_cols`/`grid`/`item`/`focus_ring`/`dimmed`）、`theme.lx`（`Theme` 亮/暗色板与尺寸）、`id.lx`（`Id` 稳定派生，FxHash 对齐 cpui）、`widget.lx`（`Content`/`Widget` 值树）、`layout.lx`（`LayoutTree` 与 flex/stack/grid 求解：fit/grow/place、wrap/span、绝对定位 inset、`layout_widget`）。示例 `examples/framework_demo` 输出布局矩形/Id/像素校验，回归 `crates/lx/tests/lxui.rs` 新增 1 例。尚未做：布局 float/pin/scroll/PairLayout、文本栈、平台层与 108 widget 全量。设计稿 §4.2 文件表同步。
 
 ## 下一步
 

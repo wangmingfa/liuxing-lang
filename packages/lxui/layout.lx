@@ -1,0 +1,1170 @@
+// 弹性布局求解（对齐 cpui `layout.rs`）：自底向上收紧内容尺寸、自顶向下分配空间、最后定位。
+//
+// 布局树按先序遍历展平到 `Vec<LayoutNode>`；求解分 `fit`/`grow`/`place` 三步。
+// 本批覆盖 Row/Column/Stack、Fixed/Fit/Grow/Percent、padding/margin/gap、主/交叉轴对齐、
+// 换行与网格（columns/column_min/col_span）、绝对定位与 inset、aspect_ratio、min/max 夹取、
+// layout_priority 收缩；浮层/滚动/固定角标（float/pin/scroll）留待后续阶段。
+
+use @geom::Rect
+use @id::Id
+use @style::Align
+use @style::Direction
+use @style::Inset
+use @style::Sizing
+use @style::Style
+use @widget::Widget
+
+const AXIS_X: i32 = 0
+const AXIS_Y: i32 = 1
+const INF: f32 = 1e30f32
+
+const SIZING_FIT: i32 = 0
+const SIZING_GROW: i32 = 1
+const SIZING_FIXED: i32 = 2
+const SIZING_PERCENT: i32 = 3
+
+const ALIGN_START: i32 = 0
+const ALIGN_CENTER: i32 = 1
+const ALIGN_END: i32 = 2
+const ALIGN_BETWEEN: i32 = 3
+const ALIGN_STRETCH: i32 = 4
+const ALIGN_BASELINE: i32 = 5
+const ALIGN_AROUND: i32 = 6
+const ALIGN_EVENLY: i32 = 7
+
+/// 布局节点：先序展平的树节点，求解完成后带绝对坐标 `rect`。
+pub struct LayoutNode {
+    pub style: Style,
+    pub content_w: f32,
+    pub content_h: f32,
+    pub parent: u32,
+    pub children: Vec<u32>,
+    pub id: Id,
+    pub rect: Rect,
+    pub extent_w: f32,
+    pub extent_h: f32,
+    pub line: u32,
+    pub min_w: f32,
+    pub min_content: f32,
+    pub shrink: bool,
+    pub frozen: bool,
+    pub baseline: f32,
+}
+
+/// 布局树：从 `Widget` 值树构建，求解后逐节点保存矩形与稳定 `Id`。
+pub struct LayoutTree {
+    pub nodes: Vec<LayoutNode>,
+}
+
+fn finite_f32(v: f32): bool {
+    return v == v && v <= 3.0e38f32 && v >= -3.0e38f32
+}
+
+fn align_code(a: &Align): i32 {
+    return match a {
+        Align::Start => ALIGN_START,
+        Align::Center => ALIGN_CENTER,
+        Align::End => ALIGN_END,
+        Align::Between => ALIGN_BETWEEN,
+        Align::Stretch => ALIGN_STRETCH,
+        Align::Baseline => ALIGN_BASELINE,
+        Align::Around => ALIGN_AROUND,
+        Align::Evenly => ALIGN_EVENLY,
+    }
+}
+
+fn opt_align_code(opt: &Option<Align>, fallback: i32): i32 {
+    return match opt {
+        Option::Some(a) => align_code(&a),
+        Option::None => fallback,
+    }
+}
+
+fn dir_is_row(d: &Direction): bool {
+    return match d {
+        Direction::Row => true,
+        _ => false,
+    }
+}
+
+fn dir_is_column(d: &Direction): bool {
+    return match d {
+        Direction::Column => true,
+        _ => false,
+    }
+}
+
+fn dir_is_stack(d: &Direction): bool {
+    return match d {
+        Direction::Stack => true,
+        _ => false,
+    }
+}
+
+fn main_axis(d: &Direction): i32 {
+    return match d {
+        Direction::Row => AXIS_X,
+        Direction::Column => AXIS_Y,
+        Direction::Stack => -1,
+    }
+}
+
+fn sizing_code(st: &Style, axis: i32): i32 {
+    let s = if axis == AXIS_X { &st.width } else { &st.height }
+    return match s {
+        Sizing::Fit => SIZING_FIT,
+        Sizing::Grow(_) => SIZING_GROW,
+        Sizing::Fixed(_) => SIZING_FIXED,
+        Sizing::Percent(_) => SIZING_PERCENT,
+    }
+}
+
+fn sizing_value(st: &Style, axis: i32): f32 {
+    let s = if axis == AXIS_X { &st.width } else { &st.height }
+    return match s {
+        Sizing::Grow(w) => w,
+        Sizing::Fixed(v) => v,
+        Sizing::Percent(p) => p,
+        Sizing::Fit => 0.0f32,
+    }
+}
+
+fn limits_of(st: &Style, axis: i32): (f32, f32) {
+    if axis == AXIS_X {
+        return (st.min_width, st.max_width)
+    }
+    return (st.min_height, st.max_height)
+}
+
+fn clamp_style(st: &Style, axis: i32, v: f32): f32 {
+    let lim = limits_of(st, axis)
+    let x = if finite_f32(v) { v } else { 0.0f32 }
+    return x.min(lim.1).max(lim.0)
+}
+
+fn get_size(rect: &Rect, axis: i32): f32 {
+    if axis == AXIS_X {
+        return rect.width
+    }
+    return rect.height
+}
+
+fn margins_of(st: &Style, axis: i32): (f32, f32) {
+    if axis == AXIS_X {
+        return (st.margin.left, st.margin.right)
+    }
+    return (st.margin.top, st.margin.bottom)
+}
+
+fn inset_info(inset: &Inset, axis: i32): (bool, f32, bool, f32) {
+    let near = if axis == AXIS_X { &inset.left } else { &inset.top }
+    let far = if axis == AXIS_X { &inset.right } else { &inset.bottom }
+    let mut has_near = false
+    let mut near_v = 0.0f32
+    let mut has_far = false
+    let mut far_v = 0.0f32
+    match near {
+        Option::Some(v) => {
+            has_near = true
+            near_v = v
+        }
+        Option::None => {}
+    }
+    match far {
+        Option::Some(v) => {
+            has_far = true
+            far_v = v
+        }
+        Option::None => {}
+    }
+    return (has_near, near_v, has_far, far_v)
+}
+
+fn offset_code(code: i32, free: f32, count: u32): f32 {
+    if code == ALIGN_CENTER {
+        return free / 2.0f32
+    }
+    if code == ALIGN_END {
+        return free
+    }
+    if code == ALIGN_AROUND {
+        let n = if count > 0 { count } else { 1 }
+        return free / (2 * n) as f32
+    }
+    if code == ALIGN_EVENLY {
+        return free / (count + 1) as f32
+    }
+    return 0.0f32
+}
+
+fn spread_code(code: i32, free: f32, count: u32): f32 {
+    if code == ALIGN_BETWEEN && count > 1 {
+        return free / (count - 1) as f32
+    }
+    if code == ALIGN_AROUND && count > 0 {
+        return free / count as f32
+    }
+    if code == ALIGN_EVENLY {
+        return free / (count + 1) as f32
+    }
+    return 0.0f32
+}
+
+/// 子节点交叉轴对齐：`align_self` 优先，否则父节点 `cross`。
+fn cross_align_code(st: &Style, cst: &Style): i32 {
+    return opt_align_code(&cst.align_self, align_code(&st.cross))
+}
+
+/// 增长阶段的对齐：Stack 的水平轴读 `justify_self`/`main`，其余读 `align_self`/`cross`。
+fn grow_align_code(st: &Style, cst: &Style, stacked: bool, axis: i32): i32 {
+    if stacked && axis == AXIS_X {
+        return opt_align_code(&cst.justify_self, align_code(&st.main))
+    }
+    return opt_align_code(&cst.align_self, align_code(&st.cross))
+}
+
+impl LayoutTree {
+    /// 从值树构建布局树：先序展平，`Id` 由父 id + 显式 key 或兄弟位置派生。
+    fn build(root: &Widget): LayoutTree {
+        let mut t = LayoutTree { nodes: Vec::new() }
+        t.add_widget(root, 0xFFFFFFFFu32, Id::root())
+        return t
+    }
+
+    fn add_widget(&mut self, w: &Widget, parent: u32, id: Id): u32 {
+        let idx = self.nodes.len() as u32
+        let sz = w.content_size()
+        self.nodes.push(LayoutNode {
+            style: w.style.dup(),
+            content_w: sz.0,
+            content_h: sz.1,
+            parent: parent,
+            children: Vec::new(),
+            id: id,
+            rect: Rect::new(0.0f32, 0.0f32, 0.0f32, 0.0f32),
+            extent_w: 0.0f32,
+            extent_h: 0.0f32,
+            line: 0,
+            min_w: 0.0f32,
+            min_content: 0.0f32,
+            shrink: false,
+            frozen: false,
+            baseline: -1.0f32,
+        })
+        let n = w.children.len()
+        let mut k: usize = 0
+        while k < n {
+            let child = &w.children[k]
+            let child_id = match &child.key {
+                Option::Some(key) => id.with_u64(key),
+                Option::None => id.with_usize(k),
+            }
+            let ci = self.add_widget(child, idx, child_id)
+            self.nodes[idx as usize].children.push(ci)
+            k = k + 1
+        }
+        return idx
+    }
+
+    /// 节点总数。
+    fn len(&self): usize {
+        return self.nodes.len()
+    }
+
+    /// 指定节点的矩形。
+    fn rect_of(&self, index: usize): Rect {
+        return self.nodes[index].rect
+    }
+
+    /// 按稳定 `Id` 查找节点下标，找不到返回 -1。
+    fn find_id(&self, id: &Id): i32 {
+        let mut i: usize = 0
+        while i < self.nodes.len() {
+            if self.nodes[i].id.eq(id) {
+                return i as i32
+            }
+            i = i + 1
+        }
+        return -1
+    }
+
+    /// 以窗口 `width`×`height` 求解整棵树（根节点强制取该尺寸并应用自身 padding）。
+    fn layout(&mut self, width: f32, height: f32) {
+        if self.nodes.len() == 0 {
+            return
+        }
+        self.nodes[0].style.width = Sizing::Fixed(width)
+        self.nodes[0].style.height = Sizing::Fixed(height)
+        self.nodes[0].rect = Rect::new(0.0f32, 0.0f32, 0.0f32, 0.0f32)
+        self.fit(AXIS_X)
+        self.grow(AXIS_X)
+        self.fit(AXIS_Y)
+        self.grow(AXIS_Y)
+        self.place()
+    }
+
+    fn set_axis(&mut self, idx: u32, axis: i32, v: f32) {
+        if axis == AXIS_X {
+            self.nodes[idx as usize].rect.width = v
+        } else {
+            self.nodes[idx as usize].rect.height = v
+        }
+    }
+
+    fn outer_of(&self, idx: u32, axis: i32): f32 {
+        let st = self.nodes[idx as usize].style.dup()
+        let m = margins_of(&st, axis)
+        return get_size(&self.nodes[idx as usize].rect, axis) + m.0 + m.1
+    }
+
+    /// 节点到其首个基线的距离；纯文本为空或无基线时取下边界。
+    fn baseline_of(&self, n: u32): f32 {
+        let st = self.nodes[n as usize].style.dup()
+        let top = st.padding.top
+        let m = self.nodes[n as usize].children.len()
+        if m == 0 {
+            let b = self.nodes[n as usize].baseline
+            if b >= 0.0f32 {
+                return top + b
+            }
+            return self.nodes[n as usize].rect.height
+        }
+        let mut k: usize = 0
+        let mut first: i32 = -1
+        while k < m {
+            let ch = self.nodes[n as usize].children[k]
+            if !self.nodes[ch as usize].style.absolute {
+                first = ch as i32
+                break
+            }
+            k = k + 1
+        }
+        let wraps = st.wrap && dir_is_row(&st.direction)
+        if first < 0 || wraps {
+            return self.nodes[n as usize].rect.height
+        }
+        let c = first as u32
+        let cst = self.nodes[c as usize].style.dup()
+        let inner = (self.nodes[n as usize].rect.height - top - st.padding.bottom).max(0.0f32)
+        let mut down = 0.0f32
+        if dir_is_column(&st.direction) {
+            let mut used = 0.0f32
+            let mut count: u32 = 0
+            k = 0
+            while k < m {
+                let ch = self.nodes[n as usize].children[k]
+                if !self.nodes[ch as usize].style.absolute {
+                    used += self.outer_of(ch, AXIS_Y)
+                    count += 1
+                }
+                k = k + 1
+            }
+            if count > 0 {
+                used += st.main_gap() * ((count - 1) as f32)
+            }
+            down = offset_code(align_code(&st.main), (inner - used).max(0.0f32), count) + cst.margin.top
+        } else {
+            let align = cross_align_code(&st, &cst)
+            let free = (inner - self.outer_of(c, AXIS_Y)).max(0.0f32)
+            down = offset_code(align, free, 1) + cst.margin.top
+        }
+        return top + down + self.baseline_of(c)
+    }
+
+    /// 自底向上：内容尺寸 → 受 min/max/aspect_ratio 夹取的节点尺寸。
+    fn fit(&mut self, axis: i32) {
+        let mut idx: i64 = self.nodes.len() as i64 - 1
+        while idx >= 0 {
+            let i = idx as usize
+            let st = self.nodes[i].style.dup()
+            let mut pad = 0.0f32
+            if axis == AXIS_X {
+                pad = st.padding.left + st.padding.right
+            } else {
+                pad = st.padding.top + st.padding.bottom
+            }
+            let mut content = self.nodes[i].content_h
+            if axis == AXIS_X {
+                content = self.nodes[i].content_w
+            }
+            let along = main_axis(&st.direction) == axis
+            let wraps = st.wrap && dir_is_row(&st.direction)
+            let by_baseline = axis == AXIS_Y && dir_is_row(&st.direction) && !wraps
+            let g = st.gaps()
+            let gap_y = g.1
+            let mut above = 0.0f32
+            let mut below = 0.0f32
+            let mut sum = 0.0f32
+            let mut max = 0.0f32
+            let mut count: u32 = 0
+            let mut min_sum = 0.0f32
+            let mut min_max = 0.0f32
+            let mut shrink = false
+            let mut lines = 0.0f32
+            let mut line_max = 0.0f32
+            let mut cur_line: u32 = 0
+            let m = self.nodes[i].children.len()
+            let mut k: usize = 0
+            while k < m {
+                let ch = self.nodes[i].children[k]
+                let cst = self.nodes[ch as usize].style.dup()
+                if cst.absolute {
+                    k = k + 1
+                    continue
+                }
+                let size = self.outer_of(ch, axis)
+                let cline = self.nodes[ch as usize].line
+                if cline != cur_line {
+                    lines += line_max + gap_y
+                    cur_line = cline
+                    line_max = 0.0f32
+                }
+                line_max = line_max.max(size)
+                if by_baseline && cross_align_code(&st, &cst) == ALIGN_BASELINE {
+                    let baseline = self.baseline_of(ch) + cst.margin.top
+                    above = above.max(baseline)
+                    below = below.max(size - baseline)
+                }
+                sum = sum + size
+                max = max.max(size)
+                count += 1
+                let cm = margins_of(&cst, AXIS_X)
+                let min_w = self.nodes[ch as usize].min_w + cm.0 + cm.1
+                min_sum += min_w
+                min_max = min_max.max(min_w)
+                shrink = shrink || self.nodes[ch as usize].shrink
+                k = k + 1
+            }
+            let mut gaps = 0.0f32
+            if count > 0 {
+                gaps = st.main_gap() * ((count - 1) as f32)
+            }
+            let mut inner = 0.0f32
+            let mut min_inner = 0.0f32
+            let max_axis = limits_of(&st, axis).1
+            if count == 0 {
+                inner = content
+                if self.nodes[i].shrink {
+                    min_inner = self.nodes[i].min_content
+                } else {
+                    min_inner = content
+                }
+            } else if along && st.clip && max_axis >= INF {
+                inner = 0.0f32
+                min_inner = 0.0f32
+            } else if wraps && axis == AXIS_X && st.columns > 0 {
+                let cols = st.columns as f32
+                inner = max * cols + st.main_gap() * (cols - 1.0f32)
+                min_inner = min_max
+            } else if wraps && axis == AXIS_X && st.column_min > 0.0f32 {
+                inner = st.column_min * (count as f32) + gaps
+                min_inner = min_max
+            } else if wraps && axis == AXIS_X {
+                inner = sum + gaps
+                min_inner = min_max
+            } else if wraps {
+                inner = lines + line_max
+                min_inner = 0.0f32
+            } else if along {
+                inner = sum + gaps
+                min_inner = min_sum + gaps
+            } else {
+                inner = max.max(above + below)
+                min_inner = min_max
+            }
+            let scode = sizing_code(&st, axis)
+            let mut ratio = 0.0f32
+            if scode == SIZING_FIT {
+                match &st.aspect_ratio {
+                    Option::Some(r) => {
+                        if r > 0.0f32 {
+                            ratio = r
+                        }
+                    }
+                    Option::None => {}
+                }
+            }
+            let mut has_fixed = false
+            let mut fixed_v = 0.0f32
+            if scode == SIZING_FIXED {
+                has_fixed = true
+                fixed_v = sizing_value(&st, axis)
+            } else if ratio > 0.0f32 {
+                if axis == AXIS_Y {
+                    has_fixed = true
+                    fixed_v = self.nodes[i].rect.width / ratio
+                } else if sizing_code(&st, AXIS_Y) == SIZING_FIXED {
+                    has_fixed = true
+                    fixed_v = sizing_value(&st, AXIS_Y) * ratio
+                }
+            }
+            let target = if has_fixed { fixed_v } else { inner + pad }
+            let size = clamp_style(&st, axis, target)
+            self.set_axis(i as u32, axis, size)
+            if axis == AXIS_X {
+                let min_target = if has_fixed { fixed_v } else { min_inner + pad }
+                self.nodes[i].min_w = clamp_style(&st, axis, min_target)
+                let node_shrink = self.nodes[i].shrink
+                self.nodes[i].shrink = !has_fixed && (shrink || (count == 0 && node_shrink) || (wraps && count > 0))
+            }
+            idx = idx - 1
+        }
+    }
+
+    /// 自顶向下：Percent 取比例、Grow 按权重分配剩余空间、Stretch 撑满交叉轴。
+    fn grow(&mut self, axis: i32) {
+        let n = self.nodes.len()
+        let mut i: usize = 0
+        while i < n {
+            let m = self.nodes[i].children.len()
+            if m == 0 {
+                i = i + 1
+                continue
+            }
+            let st = self.nodes[i].style.dup()
+            let mut pad = 0.0f32
+            if axis == AXIS_X {
+                pad = st.padding.left + st.padding.right
+            } else {
+                pad = st.padding.top + st.padding.bottom
+            }
+            let inner = (get_size(&self.nodes[i].rect, axis) - pad).max(0.0f32)
+            let along = main_axis(&st.direction) == axis
+            let gap = st.main_gap()
+            let wraps = st.wrap && dir_is_row(&st.direction)
+            let stacked = dir_is_stack(&st.direction)
+            let parent_shrink = self.nodes[i].shrink
+            let parent_len = get_size(&self.nodes[i].rect, axis)
+            let mut fixed = 0.0f32
+            let mut weight = 0.0f32
+            let mut count: u32 = 0
+            let mut k: usize = 0
+            while k < m {
+                let ch = self.nodes[i].children[k]
+                let cst = self.nodes[ch as usize].style.dup()
+                if cst.absolute {
+                    let sz = self.absolute_size_of(ch, axis, parent_len)
+                    let v = clamp_style(&cst, axis, sz)
+                    self.set_axis(ch, axis, v)
+                    k = k + 1
+                    continue
+                }
+                let scode = sizing_code(&cst, axis)
+                let sval = sizing_value(&cst, axis)
+                self.nodes[ch as usize].frozen = false
+                let shrinks = axis == AXIS_X && self.nodes[ch as usize].shrink
+                let cm = margins_of(&cst, axis)
+                let room = inner - cm.0 - cm.1
+                if scode == SIZING_PERCENT {
+                    let v = clamp_style(&cst, axis, inner * sval)
+                    self.set_axis(ch, axis, v)
+                } else if scode == SIZING_GROW && !along && !wraps {
+                    let v = clamp_style(&cst, axis, room)
+                    self.set_axis(ch, axis, v)
+                } else if scode == SIZING_FIT && !along && !wraps && grow_align_code(&st, &cst, stacked, axis) == ALIGN_STRETCH {
+                    let v = clamp_style(&cst, axis, room)
+                    self.set_axis(ch, axis, v)
+                } else if scode == SIZING_GROW && along && sval > 0.0f32 {
+                    weight += sval
+                } else if scode == SIZING_FIT && !along && shrinks {
+                    let cur = get_size(&self.nodes[ch as usize].rect, axis)
+                    let minw = self.nodes[ch as usize].min_w
+                    let v = cur.min(room).max(minw)
+                    self.set_axis(ch, axis, v)
+                }
+                fixed += cm.0 + cm.1
+                let is_grower = scode == SIZING_GROW && along && sval > 0.0f32
+                if !is_grower {
+                    fixed += get_size(&self.nodes[ch as usize].rect, axis)
+                }
+                count += 1
+                k = k + 1
+            }
+            if wraps {
+                if axis == AXIS_X {
+                    self.break_lines(i, inner)
+                } else {
+                    self.stretch_lines(i)
+                }
+                i = i + 1
+                continue
+            }
+            if !along {
+                i = i + 1
+                continue
+            }
+            let mut gaps = 0.0f32
+            if count > 0 {
+                gaps = gap * ((count - 1) as f32)
+            }
+            if weight > 0.0f32 {
+                self.share(i, axis, inner - fixed - gaps, weight)
+            }
+            if axis == AXIS_X && !st.clip {
+                self.shrink_overflow(i, inner - gaps)
+            }
+            i = i + 1
+        }
+    }
+
+    fn grower_of(&self, ch: u32, axis: i32): (bool, f32) {
+        let st = self.nodes[ch as usize].style.dup()
+        let scode = sizing_code(&st, axis)
+        let sval = sizing_value(&st, axis)
+        let ok = scode == SIZING_GROW && sval > 0.0f32 && !self.nodes[ch as usize].frozen && !st.absolute
+        if ok {
+            return (true, sval)
+        }
+        return (false, 0.0f32)
+    }
+
+    fn bounded_size(&self, ch: u32, axis: i32, target: f32): f32 {
+        let st = self.nodes[ch as usize].style.dup()
+        let mut floor = get_size(&self.nodes[ch as usize].rect, axis)
+        if axis == AXIS_X && self.nodes[ch as usize].shrink {
+            floor = self.nodes[ch as usize].min_w
+        }
+        let hi = limits_of(&st, axis).1
+        return target.min(hi).max(floor)
+    }
+
+    /// 按权重把 `avail` 分给子节点；超出 min/max 的冻结并按剩余权重重算。
+    fn share(&mut self, i: usize, axis: i32, mut avail: f32, mut weight: f32) {
+        let m = self.nodes[i].children.len()
+        while weight > 0.0f32 {
+            let share = avail / weight
+            let mut excess = 0.0f32
+            let mut k: usize = 0
+            while k < m {
+                let ch = self.nodes[i].children[k]
+                let g = self.grower_of(ch, axis)
+                if g.0 {
+                    let target = share * g.1
+                    excess += self.bounded_size(ch, axis, target) - target
+                }
+                k = k + 1
+            }
+            if excess == 0.0f32 || !finite_f32(excess) {
+                break
+            }
+            k = 0
+            while k < m {
+                let ch = self.nodes[i].children[k]
+                let g = self.grower_of(ch, axis)
+                if g.0 {
+                    let target = share * g.1
+                    let size = self.bounded_size(ch, axis, target)
+                    let violation = size - target
+                    if (excess > 0.0f32 && violation > 0.0f32) || (excess < 0.0f32 && violation < 0.0f32) {
+                        self.nodes[ch as usize].frozen = true
+                        self.set_axis(ch, axis, size)
+                        avail -= size
+                        weight -= g.1
+                    }
+                }
+                k = k + 1
+            }
+        }
+        if weight <= 0.0f32 {
+            return
+        }
+        let share = avail.max(0.0f32) / weight
+        let mut k: usize = 0
+        while k < m {
+            let ch = self.nodes[i].children[k]
+            let g = self.grower_of(ch, axis)
+            if g.0 {
+                let cst = self.nodes[ch as usize].style.dup()
+                let v = clamp_style(&cst, axis, share * g.1)
+                self.set_axis(ch, axis, v)
+            }
+            k = k + 1
+        }
+    }
+
+    /// 宽度溢出时按 `layout_priority` 从低到高收缩可收缩内容。
+    fn shrink_overflow(&mut self, i: usize, avail: f32) {
+        let m = self.nodes[i].children.len()
+        let mut used = 0.0f32
+        let mut k: usize = 0
+        while k < m {
+            let ch = self.nodes[i].children[k]
+            if !self.nodes[ch as usize].style.absolute {
+                used += self.outer_of(ch, AXIS_X)
+            }
+            k = k + 1
+        }
+        let mut over = used - avail
+        let mut done = -INF
+        while over > 0.0f32 {
+            let mut level = INF
+            let mut slack = 0.0f32
+            k = 0
+            while k < m {
+                let ch = self.nodes[i].children[k]
+                let cst = self.nodes[ch as usize].style.dup()
+                let priority = cst.layout_priority
+                if self.nodes[ch as usize].shrink && sizing_code(&cst, AXIS_X) == SIZING_FIT && !cst.absolute && priority > done {
+                    let room = (self.nodes[ch as usize].rect.width - self.nodes[ch as usize].min_w).max(0.0f32)
+                    if priority < level {
+                        level = priority
+                        slack = room
+                    } else if priority == level {
+                        slack += room
+                    }
+                }
+                k = k + 1
+            }
+            if level >= INF {
+                return
+            }
+            done = level
+            if slack > 0.0f32 {
+                let fac = (over / slack).min(1.0f32)
+                k = 0
+                while k < m {
+                    let ch = self.nodes[i].children[k]
+                    let cst = self.nodes[ch as usize].style.dup()
+                    if self.nodes[ch as usize].shrink && sizing_code(&cst, AXIS_X) == SIZING_FIT && !cst.absolute && cst.layout_priority == level {
+                        let room = (self.nodes[ch as usize].rect.width - self.nodes[ch as usize].min_w).max(0.0f32)
+                        self.nodes[ch as usize].rect.width -= room * fac
+                    }
+                    k = k + 1
+                }
+                over -= slack * fac
+            }
+        }
+    }
+
+    /// 换行：网格按等宽列排布；流式换行按行分组并分配行内剩余空间。
+    fn break_lines(&mut self, i: usize, inner: f32) {
+        let st = self.nodes[i].style.dup()
+        let g = st.gaps()
+        let gap = g.0
+        let m = self.nodes[i].children.len()
+        if st.column_min > 0.0f32 || st.columns > 0 {
+            let mut columns = st.columns
+            if columns == 0 {
+                let raw = ((inner + gap) / (st.column_min + gap)).floor()
+                columns = (raw as i64) as u32
+                if columns < 1 {
+                    columns = 1
+                }
+            }
+            let width = ((inner - gap * ((columns - 1) as f32)) / (columns as f32)).max(0.0f32)
+            let mut col: u32 = 0
+            let mut line: u32 = 0
+            let mut k: usize = 0
+            while k < m {
+                let ch = self.nodes[i].children[k]
+                let cst = self.nodes[ch as usize].style.dup()
+                if !cst.absolute {
+                    let mut span = cst.col_span
+                    if span < 1 {
+                        span = 1
+                    }
+                    if span > columns {
+                        span = columns
+                    }
+                    if col + span > columns {
+                        col = 0
+                        line += 1
+                    }
+                    let spanned = width * (span as f32) + gap * ((span - 1) as f32)
+                    let cm = margins_of(&cst, AXIS_X)
+                    let w = clamp_style(&cst, AXIS_X, spanned - cm.0 - cm.1)
+                    self.nodes[ch as usize].rect.width = w
+                    self.nodes[ch as usize].line = line
+                    col += span
+                }
+                k = k + 1
+            }
+            return
+        }
+        let mut start_pos: i64 = -1
+        let mut used = 0.0f32
+        let mut weight = 0.0f32
+        let mut line: u32 = 0
+        let mut k: usize = 0
+        while k < m {
+            let ch = self.nodes[i].children[k]
+            let cst = self.nodes[ch as usize].style.dup()
+            if cst.absolute {
+                k = k + 1
+                continue
+            }
+            let cm = margins_of(&cst, AXIS_X)
+            if self.nodes[ch as usize].shrink {
+                let cur = self.nodes[ch as usize].rect.width
+                let minw = self.nodes[ch as usize].min_w
+                let v = cur.min(inner - cm.0 - cm.1).max(minw)
+                self.nodes[ch as usize].rect.width = v
+            }
+            let w = self.nodes[ch as usize].rect.width + cm.0 + cm.1
+            if start_pos >= 0 && used + gap + w > inner + 0.5f32 {
+                self.share_line(i, start_pos as usize, k, inner - used, weight)
+                start_pos = -1
+                used = 0.0f32
+                weight = 0.0f32
+                line += 1
+            }
+            self.nodes[ch as usize].line = line
+            if sizing_code(&cst, AXIS_X) == SIZING_GROW {
+                weight += sizing_value(&cst, AXIS_X)
+            }
+            if start_pos < 0 {
+                used += w
+                start_pos = k as i64
+            } else {
+                used += gap + w
+            }
+            k = k + 1
+        }
+        if start_pos >= 0 {
+            self.share_line(i, start_pos as usize, m, inner - used, weight)
+        }
+    }
+
+    fn share_line(&mut self, i: usize, start_pos: usize, end_pos: usize, free: f32, weight: f32) {
+        if weight <= 0.0f32 || free <= 0.0f32 {
+            return
+        }
+        let mut p = start_pos
+        while p < end_pos {
+            let ch = self.nodes[i].children[p]
+            let cst = self.nodes[ch as usize].style.dup()
+            if !cst.absolute && sizing_code(&cst, AXIS_X) == SIZING_GROW {
+                let gw = sizing_value(&cst, AXIS_X)
+                let cur = self.nodes[ch as usize].rect.width
+                let v = clamp_style(&cst, AXIS_X, cur + free * gw / weight)
+                self.nodes[ch as usize].rect.width = v
+            }
+            p = p + 1
+        }
+    }
+
+    fn stretch_lines(&mut self, i: usize) {
+        let st = self.nodes[i].style.dup()
+        let m = self.nodes[i].children.len()
+        let mut start_pos: usize = 0
+        while start_pos < m {
+            let r = self.line_from(i, start_pos)
+            let end_pos = r.0
+            let height = r.2
+            let mut p = start_pos
+            while p < end_pos {
+                let ch = self.nodes[i].children[p]
+                let cst = self.nodes[ch as usize].style.dup()
+                if !cst.absolute {
+                    let hcode = sizing_code(&cst, AXIS_Y)
+                    let mut stretched = false
+                    if hcode == SIZING_GROW {
+                        stretched = true
+                    } else if hcode == SIZING_FIT && cross_align_code(&st, &cst) == ALIGN_STRETCH {
+                        stretched = true
+                    }
+                    if stretched {
+                        let cm = margins_of(&cst, AXIS_Y)
+                        let v = clamp_style(&cst, AXIS_Y, height - cm.0 - cm.1)
+                        self.nodes[ch as usize].rect.height = v
+                    }
+                }
+                p = p + 1
+            }
+            start_pos = end_pos
+        }
+    }
+
+    /// 量取从 `start_pos` 开始的同一行：返回下一行起点、行宽（含间距）、行高与子节点数。
+    fn line_from(&self, i: usize, start_pos: usize): (usize, f32, f32, u32) {
+        let st = self.nodes[i].style.dup()
+        let g = st.gaps()
+        let gap = g.0
+        let m = self.nodes[i].children.len()
+        let mut width = 0.0f32
+        let mut height = 0.0f32
+        let mut count: u32 = 0
+        let mut line_set = false
+        let mut line: u32 = 0
+        let mut p = start_pos
+        while p < m {
+            let ch = self.nodes[i].children[p]
+            if !self.nodes[ch as usize].style.absolute {
+                let cline = self.nodes[ch as usize].line
+                if !line_set {
+                    line_set = true
+                    line = cline
+                } else if cline != line {
+                    break
+                } else {
+                    width += gap
+                }
+                width += self.outer_of(ch, AXIS_X)
+                height = height.max(self.outer_of(ch, AXIS_Y))
+                count += 1
+            }
+            p = p + 1
+        }
+        return (p, width, height, count)
+    }
+
+    fn absolute_size_of(&self, ch: u32, axis: i32, len: f32): f32 {
+        let st = self.nodes[ch as usize].style.dup()
+        let cm = margins_of(&st, axis)
+        let ins = inset_info(&st.inset, axis)
+        let mut between = len - cm.0 - cm.1
+        if ins.0 {
+            between -= ins.1
+        }
+        if ins.2 {
+            between -= ins.3
+        }
+        let size = get_size(&self.nodes[ch as usize].rect, axis)
+        let scode = sizing_code(&st, axis)
+        if scode == SIZING_PERCENT {
+            return len * sizing_value(&st, axis)
+        }
+        if scode == SIZING_GROW {
+            return between
+        }
+        if scode == SIZING_FIT && ins.0 && ins.2 {
+            return between
+        }
+        if scode == SIZING_FIT && axis == AXIS_X && self.nodes[ch as usize].shrink {
+            return size.min(between).max(self.nodes[ch as usize].min_w)
+        }
+        return size
+    }
+
+    fn absolute_start_of(&self, ch: u32, axis: i32, start: f32, len: f32): f32 {
+        let st = self.nodes[ch as usize].style.dup()
+        let cm = margins_of(&st, axis)
+        let ins = inset_info(&st.inset, axis)
+        let mut align_code_v = ALIGN_START
+        let mut shift = st.offset.0
+        if axis == AXIS_X {
+            align_code_v = opt_align_code(&st.justify_self, ALIGN_START)
+        } else {
+            align_code_v = opt_align_code(&st.align_self, ALIGN_START)
+            shift = st.offset.1
+        }
+        let size = get_size(&self.nodes[ch as usize].rect, axis)
+        let mut at = 0.0f32
+        if ins.0 {
+            at = start + ins.1 + cm.0
+        } else if ins.2 {
+            at = start + len - ins.3 - cm.1 - size
+        } else {
+            let free = (len - size - cm.0 - cm.1).max(0.0f32)
+            at = start + cm.0 + offset_code(align_code_v, free, 1)
+        }
+        return at + shift
+    }
+
+    fn absolute_origin_of(&self, ch: u32, parent_x: f32, parent_y: f32, parent_w: f32, parent_h: f32): (f32, f32) {
+        let x = self.absolute_start_of(ch, AXIS_X, parent_x, parent_w)
+        let y = self.absolute_start_of(ch, AXIS_Y, parent_y, parent_h)
+        return (x, y)
+    }
+
+    /// 放置节点：先序遍历，父节点先定位，再定位其子节点。
+    fn place(&mut self) {
+        if self.nodes.len() == 0 {
+            return
+        }
+        self.nodes[0].rect.x = 0.0f32
+        self.nodes[0].rect.y = 0.0f32
+        let n = self.nodes.len()
+        let mut i: usize = 0
+        while i < n {
+            let m = self.nodes[i].children.len()
+            if m == 0 {
+                i = i + 1
+                continue
+            }
+            let st = self.nodes[i].style.dup()
+            let wraps = st.wrap && dir_is_row(&st.direction)
+            if wraps {
+                self.place_lines(i)
+                i = i + 1
+                continue
+            }
+            let rect = self.nodes[i].rect
+            let inner_x = rect.x + st.padding.left
+            let inner_y = rect.y + st.padding.top
+            let inner_w = (rect.width - st.padding.left - st.padding.right).max(0.0f32)
+            let inner_h = (rect.height - st.padding.top - st.padding.bottom).max(0.0f32)
+            let main = main_axis(&st.direction)
+            if main < 0 {
+                let mut k: usize = 0
+                while k < m {
+                    let ch = self.nodes[i].children[k]
+                    let cst = self.nodes[ch as usize].style.dup()
+                    if cst.absolute {
+                        let o = self.absolute_origin_of(ch, rect.x, rect.y, rect.width, rect.height)
+                        self.nodes[ch as usize].rect.x = o.0
+                        self.nodes[ch as usize].rect.y = o.1
+                    } else {
+                        let across = opt_align_code(&cst.justify_self, align_code(&st.main))
+                        let down = opt_align_code(&cst.align_self, align_code(&st.cross))
+                        let free_x = (inner_w - self.outer_of(ch, AXIS_X)).max(0.0f32)
+                        let free_y = (inner_h - self.outer_of(ch, AXIS_Y)).max(0.0f32)
+                        let dx = cst.offset.0
+                        let dy = cst.offset.1
+                        let ax = inner_x + cst.margin.left + offset_code(across, free_x, 1) + dx
+                        let ay = inner_y + cst.margin.top + offset_code(down, free_y, 1) + dy
+                        self.nodes[ch as usize].rect.x = ax
+                        self.nodes[ch as usize].rect.y = ay
+                    }
+                    k = k + 1
+                }
+                i = i + 1
+                continue
+            }
+            let cross = if main == AXIS_X { AXIS_Y } else { AXIS_X }
+            let mut main_start = inner_y
+            let mut main_len = inner_h
+            let mut cross_start = inner_x
+            let mut cross_len = inner_w
+            if main == AXIS_X {
+                main_start = inner_x
+                main_len = inner_w
+                cross_start = inner_y
+                cross_len = inner_h
+            }
+            let mut used = 0.0f32
+            let mut widest = 0.0f32
+            let mut count: u32 = 0
+            let mut k: usize = 0
+            while k < m {
+                let ch = self.nodes[i].children[k]
+                if !self.nodes[ch as usize].style.absolute {
+                    used += self.outer_of(ch, main)
+                    widest = widest.max(self.outer_of(ch, cross))
+                    count += 1
+                }
+                k = k + 1
+            }
+            if count > 0 {
+                used += st.main_gap() * ((count - 1) as f32)
+            }
+            let free = (main_len - used).max(0.0f32)
+            let extra = spread_code(align_code(&st.main), free, count)
+            let mut cursor = main_start + offset_code(align_code(&st.main), free, count)
+            if count > 0 {
+                if main == AXIS_X {
+                    self.nodes[i].extent_w = used
+                    self.nodes[i].extent_h = widest
+                } else {
+                    self.nodes[i].extent_w = widest
+                    self.nodes[i].extent_h = used
+                }
+            }
+            let mut lowest = 0.0f32
+            if main == AXIS_X {
+                k = 0
+                while k < m {
+                    let ch = self.nodes[i].children[k]
+                    let cst = self.nodes[ch as usize].style.dup()
+                    if !cst.absolute && cross_align_code(&st, &cst) == ALIGN_BASELINE {
+                        let bl = self.baseline_of(ch) + cst.margin.top
+                        lowest = lowest.max(bl)
+                    }
+                    k = k + 1
+                }
+            }
+            k = 0
+            while k < m {
+                let ch = self.nodes[i].children[k]
+                let cst = self.nodes[ch as usize].style.dup()
+                if cst.absolute {
+                    let o = self.absolute_origin_of(ch, rect.x, rect.y, rect.width, rect.height)
+                    self.nodes[ch as usize].rect.x = o.0
+                    self.nodes[ch as usize].rect.y = o.1
+                    k = k + 1
+                    continue
+                }
+                let mm = margins_of(&cst, main)
+                let mc = margins_of(&cst, cross)
+                let size = get_size(&self.nodes[ch as usize].rect, main)
+                let align = cross_align_code(&st, &cst)
+                let mut at_cross = 0.0f32
+                if align == ALIGN_BASELINE && main == AXIS_X {
+                    at_cross = cross_start + lowest - self.baseline_of(ch)
+                } else {
+                    let free_c = (cross_len - self.outer_of(ch, cross)).max(0.0f32)
+                    at_cross = cross_start + mc.0 + offset_code(align, free_c, 1)
+                }
+                let dx = cst.offset.0
+                let dy = cst.offset.1
+                if main == AXIS_X {
+                    self.nodes[ch as usize].rect.x = cursor + mm.0 + dx
+                    self.nodes[ch as usize].rect.y = at_cross + dy
+                } else {
+                    self.nodes[ch as usize].rect.x = at_cross + dx
+                    self.nodes[ch as usize].rect.y = cursor + mm.0 + dy
+                }
+                cursor += mm.0 + size + mm.1 + st.main_gap() + extra
+                k = k + 1
+            }
+            i = i + 1
+        }
+    }
+
+    fn place_lines(&mut self, i: usize) {
+        let st = self.nodes[i].style.dup()
+        let rect = self.nodes[i].rect
+        let x0 = rect.x + st.padding.left
+        let inner = (rect.width - st.padding.left - st.padding.right).max(0.0f32)
+        let g = st.gaps()
+        let gap_x = g.0
+        let gap_y = g.1
+        let top = rect.y + st.padding.top
+        let mut y = top
+        let mut widest = 0.0f32
+        let m = self.nodes[i].children.len()
+        let mut start_pos: usize = 0
+        while start_pos < m {
+            let r = self.line_from(i, start_pos)
+            let end_pos = r.0
+            let width = r.1
+            let height = r.2
+            let count = r.3
+            let free = (inner - width).max(0.0f32)
+            let extra = spread_code(align_code(&st.main), free, count)
+            let mut x = x0 + offset_code(align_code(&st.main), free, count)
+            let mut p = start_pos
+            while p < end_pos {
+                let ch = self.nodes[i].children[p]
+                let cst = self.nodes[ch as usize].style.dup()
+                if cst.absolute {
+                    let o = self.absolute_origin_of(ch, rect.x, rect.y, rect.width, rect.height)
+                    self.nodes[ch as usize].rect.x = o.0
+                    self.nodes[ch as usize].rect.y = o.1
+                } else {
+                    let align = cross_align_code(&st, &cst)
+                    let free_c = (height - self.outer_of(ch, AXIS_Y)).max(0.0f32)
+                    let down = offset_code(align, free_c, 1) + cst.margin.top
+                    let dx = cst.offset.0
+                    let dy = cst.offset.1
+                    self.nodes[ch as usize].rect.x = x + cst.margin.left + dx
+                    self.nodes[ch as usize].rect.y = y + down + dy
+                    x += self.outer_of(ch, AXIS_X) + gap_x + extra
+                }
+                p = p + 1
+            }
+            widest = widest.max(width)
+            y += height + gap_y
+            start_pos = end_pos
+        }
+        self.nodes[i].extent_w = widest
+        self.nodes[i].extent_h = (y - gap_y - top).max(0.0f32)
+    }
+}
+
+/// 从值树构建并求解布局（窗口尺寸 `width`×`height`）。
+pub fn layout_widget(root: &Widget, width: f32, height: f32): LayoutTree {
+    let mut tree = LayoutTree::build(root)
+    tree.layout(width, height)
+    return tree
+}

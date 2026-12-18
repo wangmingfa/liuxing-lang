@@ -1,0 +1,1111 @@
+// 样式：节点布局与外观字段（对应 cpui `Style`），按值链式配置。
+//
+// lx 没有 trait/泛型重载：长度类参数（cpui 的 `impl Length` / `impl Into<Sizing>`）
+// 这里统一收 `f32` 像素值，枚举形态另用 `*_sizing` / `*_fill` / `*_percent` 等显式方法；
+// `Style` 含枚举与 `Option`（Move 类型）因此不是 copy struct，需要复制时调用 `dup()`。
+
+use @color::Color
+use @theme::Theme
+
+/// 尺寸规则。
+pub enum Sizing {
+    /// 贴合内容。
+    Fit,
+    /// 贴合内容后按权重分配剩余空间。
+    Grow(f32),
+    /// 固定像素尺寸。
+    Fixed(f32),
+    /// 父内容区尺寸的比例（0..1）。
+    Percent(f32),
+}
+
+impl Sizing {
+    /// 复制一份（Style 非 copy，布局求解需要按值取用）。
+    fn dup(&self): Sizing {
+        return match self {
+            Sizing::Fit => Sizing::Fit,
+            Sizing::Grow(w) => Sizing::Grow(w),
+            Sizing::Fixed(v) => Sizing::Fixed(v),
+            Sizing::Percent(p) => Sizing::Percent(p),
+        }
+    }
+}
+
+/// 弹性布局方向。
+pub enum Direction {
+    /// 从左到右。
+    Row,
+    /// 从上到下。
+    Column,
+    /// 子节点叠放。
+    Stack,
+}
+
+impl Direction {
+    fn dup(&self): Direction {
+        return match self {
+            Direction::Row => Direction::Row,
+            Direction::Column => Direction::Column,
+            Direction::Stack => Direction::Stack,
+        }
+    }
+}
+
+/// 沿主轴或交叉轴的对齐方式。
+pub enum Align {
+    Start,
+    Center,
+    End,
+    Between,
+    Stretch,
+    Baseline,
+    Around,
+    Evenly,
+}
+
+impl Align {
+    fn dup(&self): Align {
+        return match self {
+            Align::Start => Align::Start,
+            Align::Center => Align::Center,
+            Align::End => Align::End,
+            Align::Between => Align::Between,
+            Align::Stretch => Align::Stretch,
+            Align::Baseline => Align::Baseline,
+            Align::Around => Align::Around,
+            Align::Evenly => Align::Evenly,
+        }
+    }
+}
+
+/// 边框线型。
+pub enum BorderStyle {
+    Solid,
+    Dashed,
+    Dotted,
+}
+
+impl BorderStyle {
+    fn dup(&self): BorderStyle {
+        return match self {
+            BorderStyle::Solid => BorderStyle::Solid,
+            BorderStyle::Dashed => BorderStyle::Dashed,
+            BorderStyle::Dotted => BorderStyle::Dotted,
+        }
+    }
+}
+
+/// 四边距离（像素）。
+pub copy struct Edges {
+    pub left: f32,
+    pub right: f32,
+    pub top: f32,
+    pub bottom: f32,
+}
+
+impl Edges {
+    /// 四边同值。
+    fn all(v: f32): Edges {
+        return Edges { left: v, right: v, top: v, bottom: v }
+    }
+
+    /// 水平与垂直两值。
+    fn xy(x: f32, y: f32): Edges {
+        return Edges { left: x, right: x, top: y, bottom: y }
+    }
+}
+
+/// 绝对定位节点相对父节点四边的距离；未设置的边为 None。
+pub struct Inset {
+    pub left: Option<f32>,
+    pub right: Option<f32>,
+    pub top: Option<f32>,
+    pub bottom: Option<f32>,
+}
+
+impl Inset {
+    fn none(): Inset {
+        return Inset {
+            left: Option::None,
+            right: Option::None,
+            top: Option::None,
+            bottom: Option::None,
+        }
+    }
+
+    fn dup(&self): Inset {
+        let l: Option<f32> = match &self.left {
+            Option::Some(v) => Option::Some(v)
+            Option::None => Option::None
+        }
+        let r: Option<f32> = match &self.right {
+            Option::Some(v) => Option::Some(v)
+            Option::None => Option::None
+        }
+        let t: Option<f32> = match &self.top {
+            Option::Some(v) => Option::Some(v)
+            Option::None => Option::None
+        }
+        let b: Option<f32> = match &self.bottom {
+            Option::Some(v) => Option::Some(v)
+            Option::None => Option::None
+        }
+        return Inset { left: l, right: r, top: t, bottom: b }
+    }
+}
+
+/// 四角圆角半径。
+pub copy struct Corners {
+    pub top_left: f32,
+    pub top_right: f32,
+    pub bottom_right: f32,
+    pub bottom_left: f32,
+}
+
+impl Corners {
+    /// 四角同半径。
+    fn all(radius: f32): Corners {
+        return Corners {
+            top_left: radius,
+            top_right: radius,
+            bottom_right: radius,
+            bottom_left: radius,
+        }
+    }
+}
+
+/// 外阴影（模糊半径、向下偏移、颜色）。
+pub copy struct Shadow {
+    pub blur: f32,
+    pub offset: f32,
+    pub color: Color,
+}
+
+/// 单个盒阴影（可配置水平/垂直偏移与扩散）。
+pub copy struct BoxShadow {
+    pub blur: f32,
+    pub offset_x: f32,
+    pub offset_y: f32,
+    pub spread: f32,
+    pub color: Color,
+}
+
+impl BoxShadow {
+    fn new(blur: f32, color: Color): BoxShadow {
+        return BoxShadow {
+            blur: blur,
+            offset_x: 0.0f32,
+            offset_y: 0.0f32,
+            spread: 0.0f32,
+            color: color,
+        }
+    }
+
+    fn offset(self, x: f32, y: f32): BoxShadow {
+        return BoxShadow {
+            blur: self.blur,
+            offset_x: x,
+            offset_y: y,
+            spread: self.spread,
+            color: self.color,
+        }
+    }
+
+    fn spread(self, distance: f32): BoxShadow {
+        return BoxShadow {
+            blur: self.blur,
+            offset_x: self.offset_x,
+            offset_y: self.offset_y,
+            spread: distance,
+            color: self.color,
+        }
+    }
+}
+
+/// 边框宽度与颜色。
+pub copy struct Border {
+    pub width: f32,
+    pub color: Color,
+}
+
+/// 背景渐变：线性（`kind = 0`，角度制）或径向（`kind = 1`），可选中间色与三个位置点。
+pub copy struct Gradient {
+    pub kind: i32,
+    pub angle: f32,
+    pub from: Color,
+    pub via: Color,
+    pub to: Color,
+    pub has_via: bool,
+    pub from_at: f32,
+    pub via_at: f32,
+    pub to_at: f32,
+}
+
+impl Gradient {
+    /// 线性渐变，`angle` 为顺时针度数（0 朝上，90 左到右，180 上到下）。
+    fn linear(angle: f32, from: Color, to: Color): Gradient {
+        return Gradient {
+            kind: 0,
+            angle: angle,
+            from: from,
+            via: from,
+            to: to,
+            has_via: false,
+            from_at: 0.0f32,
+            via_at: 0.5f32,
+            to_at: 1.0f32,
+        }
+    }
+
+    /// 径向渐变（中心到角）。
+    fn radial(from: Color, to: Color): Gradient {
+        return Gradient {
+            kind: 1,
+            angle: 0.0f32,
+            from: from,
+            via: from,
+            to: to,
+            has_via: false,
+            from_at: 0.0f32,
+            via_at: 0.5f32,
+            to_at: 1.0f32,
+        }
+    }
+
+    fn via(self, color: Color): Gradient {
+        return Gradient {
+            kind: self.kind,
+            angle: self.angle,
+            from: self.from,
+            via: color,
+            to: self.to,
+            has_via: true,
+            from_at: self.from_at,
+            via_at: self.via_at,
+            to_at: self.to_at,
+        }
+    }
+
+    fn from_at(self, at: f32): Gradient {
+        return Gradient {
+            kind: self.kind,
+            angle: self.angle,
+            from: self.from,
+            via: self.via,
+            to: self.to,
+            has_via: self.has_via,
+            from_at: at,
+            via_at: self.via_at,
+            to_at: self.to_at,
+        }
+    }
+
+    fn via_at(self, at: f32): Gradient {
+        return Gradient {
+            kind: self.kind,
+            angle: self.angle,
+            from: self.from,
+            via: self.via,
+            to: self.to,
+            has_via: self.has_via,
+            from_at: self.from_at,
+            via_at: at,
+            to_at: self.to_at,
+        }
+    }
+
+    fn to_at(self, at: f32): Gradient {
+        return Gradient {
+            kind: self.kind,
+            angle: self.angle,
+            from: self.from,
+            via: self.via,
+            to: self.to,
+            has_via: self.has_via,
+            from_at: self.from_at,
+            via_at: self.via_at,
+            to_at: at,
+        }
+    }
+}
+
+fn dup_color(c: &Color): Color {
+    return Color::rgba(c.r, c.g, c.b, c.a)
+}
+
+/// 节点样式：布局 + 外观字段，方法名与 cpui `Style` 对齐。
+pub struct Style {
+    pub direction: Direction,
+    pub width: Sizing,
+    pub height: Sizing,
+    pub min_width: f32,
+    pub max_width: f32,
+    pub min_height: f32,
+    pub max_height: f32,
+    pub padding: Edges,
+    pub gap: f32,
+    pub main: Align,
+    pub cross: Align,
+    pub background: Option<Color>,
+    pub gradient: Option<Gradient>,
+    pub radius: Corners,
+    pub border: Option<Border>,
+    pub border_style: BorderStyle,
+    pub clip: bool,
+    pub shadow: Option<Shadow>,
+    pub shadow_offset_x: f32,
+    pub shadow_spread: f32,
+    pub ring: Option<Border>,
+    pub opacity: f32,
+    pub wrap: bool,
+    pub column_min: f32,
+    pub align_self: Option<Align>,
+    pub justify_self: Option<Align>,
+    pub aspect_ratio: Option<f32>,
+    pub gap_x: Option<f32>,
+    pub gap_y: Option<f32>,
+    pub layout_priority: f32,
+    pub columns: u32,
+    pub col_span: u32,
+    pub offset: (f32, f32),
+    pub margin: Edges,
+    pub absolute: bool,
+    pub inset: Inset,
+}
+
+impl Style {
+    /// 默认样式：竖排、贴内容、左上对齐。
+    fn default(): Style {
+        return Style {
+            direction: Direction::Column,
+            width: Sizing::Fit,
+            height: Sizing::Fit,
+            min_width: 0.0f32,
+            max_width: 1e30f32,
+            min_height: 0.0f32,
+            max_height: 1e30f32,
+            padding: Edges { left: 0.0f32, right: 0.0f32, top: 0.0f32, bottom: 0.0f32 },
+            gap: 0.0f32,
+            main: Align::Start,
+            cross: Align::Start,
+            background: Option::None,
+            gradient: Option::None,
+            radius: Corners::all(0.0f32),
+            border: Option::None,
+            border_style: BorderStyle::Solid,
+            clip: false,
+            shadow: Option::None,
+            shadow_offset_x: 0.0f32,
+            shadow_spread: 0.0f32,
+            ring: Option::None,
+            opacity: 1.0f32,
+            wrap: false,
+            column_min: 0.0f32,
+            align_self: Option::None,
+            justify_self: Option::None,
+            aspect_ratio: Option::None,
+            gap_x: Option::None,
+            gap_y: Option::None,
+            layout_priority: 0.0f32,
+            columns: 0,
+            col_span: 1,
+            offset: (0.0f32, 0.0f32),
+            margin: Edges { left: 0.0f32, right: 0.0f32, top: 0.0f32, bottom: 0.0f32 },
+            absolute: false,
+            inset: Inset::none(),
+        }
+    }
+
+    /// 复制样式（lx 无 Clone trait；需要独立副本时调用）。
+    fn dup(&self): Style {
+        let bg: Option<Color> = match &self.background {
+            Option::Some(c) => Option::Some(c)
+            Option::None => Option::None
+        }
+        let grad: Option<Gradient> = match &self.gradient {
+            Option::Some(g) => Option::Some(g)
+            Option::None => Option::None
+        }
+        let border: Option<Border> = match &self.border {
+            Option::Some(b) => Option::Some(b)
+            Option::None => Option::None
+        }
+        let shadow: Option<Shadow> = match &self.shadow {
+            Option::Some(s) => Option::Some(s)
+            Option::None => Option::None
+        }
+        let ring: Option<Border> = match &self.ring {
+            Option::Some(r) => Option::Some(r)
+            Option::None => Option::None
+        }
+        let align_self: Option<Align> = match &self.align_self {
+            Option::Some(a) => Option::Some(a.dup())
+            Option::None => Option::None
+        }
+        let justify_self: Option<Align> = match &self.justify_self {
+            Option::Some(a) => Option::Some(a.dup())
+            Option::None => Option::None
+        }
+        let aspect_ratio: Option<f32> = match &self.aspect_ratio {
+            Option::Some(v) => Option::Some(v)
+            Option::None => Option::None
+        }
+        let gap_x: Option<f32> = match &self.gap_x {
+            Option::Some(v) => Option::Some(v)
+            Option::None => Option::None
+        }
+        let gap_y: Option<f32> = match &self.gap_y {
+            Option::Some(v) => Option::Some(v)
+            Option::None => Option::None
+        }
+        return Style {
+            direction: self.direction.dup(),
+            width: self.width.dup(),
+            height: self.height.dup(),
+            min_width: self.min_width,
+            max_width: self.max_width,
+            min_height: self.min_height,
+            max_height: self.max_height,
+            padding: self.padding,
+            gap: self.gap,
+            main: self.main.dup(),
+            cross: self.cross.dup(),
+            background: bg,
+            gradient: grad,
+            radius: self.radius,
+            border: border,
+            border_style: self.border_style.dup(),
+            clip: self.clip,
+            shadow: shadow,
+            shadow_offset_x: self.shadow_offset_x,
+            shadow_spread: self.shadow_spread,
+            ring: ring,
+            opacity: self.opacity,
+            wrap: self.wrap,
+            column_min: self.column_min,
+            align_self: align_self,
+            justify_self: justify_self,
+            aspect_ratio: aspect_ratio,
+            gap_x: gap_x,
+            gap_y: gap_y,
+            layout_priority: self.layout_priority,
+            columns: self.columns,
+            col_span: self.col_span,
+            offset: self.offset,
+            margin: self.margin,
+            absolute: self.absolute,
+            inset: self.inset.dup(),
+        }
+    }
+
+    /// 横排容器，子节点纵向居中。
+    fn row(): Style {
+        let mut s = Style::default()
+        s.direction = Direction::Row
+        s.cross = Align::Center
+        return s
+    }
+
+    /// 叠放容器，默认左上对齐。
+    fn stack(): Style {
+        let mut s = Style::default()
+        s.direction = Direction::Stack
+        return s
+    }
+
+    /// 竖排容器，左上对齐。
+    fn column(): Style {
+        return Style::default()
+    }
+
+    /// 水平/垂直间距（`gap_x`/`gap_y` 覆盖通用 `gap`）。
+    fn gaps(&self): (f32, f32) {
+        let gx = match &self.gap_x {
+            Option::Some(v) => v,
+            Option::None => self.gap,
+        }
+        let gy = match &self.gap_y {
+            Option::Some(v) => v,
+            Option::None => self.gap,
+        }
+        return (gx, gy)
+    }
+
+    /// 沿主布局方向的间距（Stack 为 0）。
+    fn main_gap(&self): f32 {
+        let g = self.gaps()
+        return match &self.direction {
+            Direction::Row => g.0,
+            Direction::Column => g.1,
+            Direction::Stack => 0.0f32,
+        }
+    }
+
+    /// 固定列数的网格（撑满宽度、按行填充）。
+    fn grid_cols(columns: u32): Style {
+        let mut s = Style::row()
+        s.cross = Align::Start
+        s.width = Sizing::Grow(1.0f32)
+        s.wrap = true
+        s.columns = if columns < 1 { 1 } else { columns }
+        return s
+    }
+
+    /// 按最小列宽自动分列的网格（撑满宽度）。
+    fn grid(column_min: f32): Style {
+        let mut s = Style::row()
+        s.cross = Align::Start
+        s.width = Sizing::Grow(1.0f32)
+        s.wrap = true
+        s.column_min = if column_min < 1.0f32 { 1.0f32 } else { column_min }
+        return s
+    }
+
+    fn w(self, width: f32): Style {
+        let mut s = self
+        s.width = Sizing::Fixed(width)
+        return s
+    }
+
+    fn h(self, height: f32): Style {
+        let mut s = self
+        s.height = Sizing::Fixed(height)
+        return s
+    }
+
+    fn size(self, width: f32, height: f32): Style {
+        return self.w(width).h(height)
+    }
+
+    fn w_sizing(self, width: Sizing): Style {
+        let mut s = self
+        s.width = width
+        return s
+    }
+
+    fn h_sizing(self, height: Sizing): Style {
+        let mut s = self
+        s.height = height
+        return s
+    }
+
+    fn w_fill(self): Style {
+        return self.w_sizing(Sizing::Grow(1.0f32))
+    }
+
+    fn h_fill(self): Style {
+        return self.h_sizing(Sizing::Grow(1.0f32))
+    }
+
+    fn fill(self): Style {
+        return self.w_fill().h_fill()
+    }
+
+    fn min_w(self, size: f32): Style {
+        let mut s = self
+        s.min_width = size
+        return s
+    }
+
+    fn max_w(self, size: f32): Style {
+        let mut s = self
+        s.max_width = size
+        return s
+    }
+
+    fn min_h(self, size: f32): Style {
+        let mut s = self
+        s.min_height = size
+        return s
+    }
+
+    fn max_h(self, size: f32): Style {
+        let mut s = self
+        s.max_height = size
+        return s
+    }
+
+    fn p(self, padding: f32): Style {
+        let mut s = self
+        s.padding = Edges::all(padding)
+        return s
+    }
+
+    fn px(self, padding: f32): Style {
+        let mut s = self
+        s.padding.left = padding
+        s.padding.right = padding
+        return s
+    }
+
+    fn py(self, padding: f32): Style {
+        let mut s = self
+        s.padding.top = padding
+        s.padding.bottom = padding
+        return s
+    }
+
+    fn pt(self, padding: f32): Style {
+        let mut s = self
+        s.padding.top = padding
+        return s
+    }
+
+    fn pr(self, padding: f32): Style {
+        let mut s = self
+        s.padding.right = padding
+        return s
+    }
+
+    fn pb(self, padding: f32): Style {
+        let mut s = self
+        s.padding.bottom = padding
+        return s
+    }
+
+    fn pl(self, padding: f32): Style {
+        let mut s = self
+        s.padding.left = padding
+        return s
+    }
+
+    /// 一次性设置四边内边距（`Edges` 形态）。
+    fn padding(self, padding: Edges): Style {
+        let mut s = self
+        s.padding = padding
+        return s
+    }
+
+    fn margin(self, margin: Edges): Style {
+        let mut s = self
+        s.margin = margin
+        return s
+    }
+
+    fn m(self, margin: f32): Style {
+        let mut s = self
+        s.margin = Edges::all(margin)
+        return s
+    }
+
+    fn mx(self, margin: f32): Style {
+        let mut s = self
+        s.margin.left = margin
+        s.margin.right = margin
+        return s
+    }
+
+    fn my(self, margin: f32): Style {
+        let mut s = self
+        s.margin.top = margin
+        s.margin.bottom = margin
+        return s
+    }
+
+    fn mt(self, margin: f32): Style {
+        let mut s = self
+        s.margin.top = margin
+        return s
+    }
+
+    fn mr(self, margin: f32): Style {
+        let mut s = self
+        s.margin.right = margin
+        return s
+    }
+
+    fn mb(self, margin: f32): Style {
+        let mut s = self
+        s.margin.bottom = margin
+        return s
+    }
+
+    fn ml(self, margin: f32): Style {
+        let mut s = self
+        s.margin.left = margin
+        return s
+    }
+
+    fn absolute(self): Style {
+        let mut s = self
+        s.absolute = true
+        return s
+    }
+
+    fn top(self, distance: f32): Style {
+        let mut s = self
+        s.inset.top = Option::Some(distance)
+        return s
+    }
+
+    fn right(self, distance: f32): Style {
+        let mut s = self
+        s.inset.right = Option::Some(distance)
+        return s
+    }
+
+    fn bottom(self, distance: f32): Style {
+        let mut s = self
+        s.inset.bottom = Option::Some(distance)
+        return s
+    }
+
+    fn left(self, distance: f32): Style {
+        let mut s = self
+        s.inset.left = Option::Some(distance)
+        return s
+    }
+
+    fn inset(self, distance: f32): Style {
+        return self.left(distance).right(distance).top(distance).bottom(distance)
+    }
+
+    fn inset_x(self, distance: f32): Style {
+        return self.left(distance).right(distance)
+    }
+
+    fn inset_y(self, distance: f32): Style {
+        return self.top(distance).bottom(distance)
+    }
+
+    fn gap(self, gap: f32): Style {
+        let mut s = self
+        s.gap = gap
+        return s
+    }
+
+    fn justify_start(self): Style {
+        let mut s = self
+        s.main = Align::Start
+        return s
+    }
+
+    fn justify_center(self): Style {
+        let mut s = self
+        s.main = Align::Center
+        return s
+    }
+
+    fn justify_end(self): Style {
+        let mut s = self
+        s.main = Align::End
+        return s
+    }
+
+    fn justify_between(self): Style {
+        let mut s = self
+        s.main = Align::Between
+        return s
+    }
+
+    fn justify_around(self): Style {
+        let mut s = self
+        s.main = Align::Around
+        return s
+    }
+
+    fn justify_evenly(self): Style {
+        let mut s = self
+        s.main = Align::Evenly
+        return s
+    }
+
+    fn items_baseline(self): Style {
+        let mut s = self
+        s.cross = Align::Baseline
+        return s
+    }
+
+    fn self_start(self): Style {
+        let mut s = self
+        s.align_self = Option::Some(Align::Start)
+        return s
+    }
+
+    fn self_center(self): Style {
+        let mut s = self
+        s.align_self = Option::Some(Align::Center)
+        return s
+    }
+
+    fn self_end(self): Style {
+        let mut s = self
+        s.align_self = Option::Some(Align::End)
+        return s
+    }
+
+    fn self_stretch(self): Style {
+        let mut s = self
+        s.align_self = Option::Some(Align::Stretch)
+        return s
+    }
+
+    fn justify_self_start(self): Style {
+        let mut s = self
+        s.justify_self = Option::Some(Align::Start)
+        return s
+    }
+
+    fn justify_self_center(self): Style {
+        let mut s = self
+        s.justify_self = Option::Some(Align::Center)
+        return s
+    }
+
+    fn justify_self_end(self): Style {
+        let mut s = self
+        s.justify_self = Option::Some(Align::End)
+        return s
+    }
+
+    fn gap_x(self, gap: f32): Style {
+        let mut s = self
+        s.gap_x = Option::Some(gap)
+        return s
+    }
+
+    fn gap_y(self, gap: f32): Style {
+        let mut s = self
+        s.gap_y = Option::Some(gap)
+        return s
+    }
+
+    fn layout_priority(self, priority: f32): Style {
+        let mut s = self
+        s.layout_priority = priority
+        return s
+    }
+
+    fn col_span(self, columns: u32): Style {
+        let mut s = self
+        s.col_span = columns
+        return s
+    }
+
+    /// 绘制偏移（不占布局空间）。
+    fn offset(self, x: f32, y: f32): Style {
+        let mut s = self
+        s.offset = (x, y)
+        return s
+    }
+
+    fn aspect_ratio(self, ratio: f32): Style {
+        let mut s = self
+        s.aspect_ratio = Option::Some(ratio)
+        return s
+    }
+
+    fn items_start(self): Style {
+        let mut s = self
+        s.cross = Align::Start
+        return s
+    }
+
+    fn items_center(self): Style {
+        let mut s = self
+        s.cross = Align::Center
+        return s
+    }
+
+    fn items_end(self): Style {
+        let mut s = self
+        s.cross = Align::End
+        return s
+    }
+
+    fn items_stretch(self): Style {
+        let mut s = self
+        s.cross = Align::Stretch
+        return s
+    }
+
+    /// 两轴都居中。
+    fn center(self): Style {
+        return self.justify_center().items_center()
+    }
+
+    fn flex_row(self): Style {
+        let mut s = self
+        s.direction = Direction::Row
+        return s
+    }
+
+    fn flex_col(self): Style {
+        let mut s = self
+        s.direction = Direction::Column
+        return s
+    }
+
+    fn flex_wrap(self): Style {
+        let mut s = self
+        s.wrap = true
+        return s
+    }
+
+    fn bg(self, color: Color): Style {
+        let mut s = self
+        s.background = Option::Some(color)
+        return s
+    }
+
+    fn bg_gradient(self, gradient: Gradient): Style {
+        let mut s = self
+        s.gradient = Option::Some(gradient)
+        return s
+    }
+
+    fn rounded(self, radius: f32): Style {
+        let mut s = self
+        s.radius = Corners::all(radius)
+        return s
+    }
+
+    fn rounded_t(self, radius: f32): Style {
+        let mut s = self
+        s.radius.top_left = radius
+        s.radius.top_right = radius
+        return s
+    }
+
+    fn rounded_r(self, radius: f32): Style {
+        let mut s = self
+        s.radius.top_right = radius
+        s.radius.bottom_right = radius
+        return s
+    }
+
+    fn rounded_b(self, radius: f32): Style {
+        let mut s = self
+        s.radius.bottom_left = radius
+        s.radius.bottom_right = radius
+        return s
+    }
+
+    fn rounded_l(self, radius: f32): Style {
+        let mut s = self
+        s.radius.top_left = radius
+        s.radius.bottom_left = radius
+        return s
+    }
+
+    fn rounded_tl(self, radius: f32): Style {
+        let mut s = self
+        s.radius.top_left = radius
+        return s
+    }
+
+    fn rounded_tr(self, radius: f32): Style {
+        let mut s = self
+        s.radius.top_right = radius
+        return s
+    }
+
+    fn rounded_br(self, radius: f32): Style {
+        let mut s = self
+        s.radius.bottom_right = radius
+        return s
+    }
+
+    fn rounded_bl(self, radius: f32): Style {
+        let mut s = self
+        s.radius.bottom_left = radius
+        return s
+    }
+
+    fn border(self, width: f32, color: Color): Style {
+        let mut s = self
+        s.border = Option::Some(Border { width: width, color: color })
+        return s
+    }
+
+    fn border_dashed(self): Style {
+        let mut s = self
+        s.border_style = BorderStyle::Dashed
+        return s
+    }
+
+    fn border_dotted(self): Style {
+        let mut s = self
+        s.border_style = BorderStyle::Dotted
+        return s
+    }
+
+    fn border_solid(self): Style {
+        let mut s = self
+        s.border_style = BorderStyle::Solid
+        return s
+    }
+
+    fn overflow_hidden(self): Style {
+        let mut s = self
+        s.clip = true
+        return s
+    }
+
+    fn shadow(self, blur: f32, offset: f32, color: Color): Style {
+        let mut s = self
+        s.shadow = Option::Some(Shadow { blur: blur, offset: offset, color: color })
+        return s
+    }
+
+    fn box_shadow(self, shadow: BoxShadow): Style {
+        let mut s = self
+        s.shadow = Option::Some(Shadow {
+            blur: shadow.blur,
+            offset: shadow.offset_y,
+            color: shadow.color,
+        })
+        s.shadow_offset_x = shadow.offset_x
+        s.shadow_spread = shadow.spread
+        return s
+    }
+
+    fn ring(self, width: f32, color: Color): Style {
+        let mut s = self
+        s.ring = Option::Some(Border { width: width, color: color })
+        return s
+    }
+
+    fn opacity(self, opacity: f32): Style {
+        let mut s = self
+        s.opacity = opacity
+        return s
+    }
+
+    /// 条件为真时应用变换 `f`。
+    fn when(self, condition: bool, f: fn(Style): Style): Style {
+        if condition {
+            return f(self)
+        }
+        return self
+    }
+
+    /// `value` 存在时应用变换 `f`。
+    fn when_some<T>(self, value: Option<T>, f: fn(Style, T): Style): Style {
+        return match value {
+            Option::Some(v) => f(self, v),
+            Option::None => self,
+        }
+    }
+
+    /// 焦点环：`t`（0..1）为渐入强度，环宽 3px、颜色按强度缩放 alpha。
+    fn focus_ring(self, theme: &Theme, t: f32): Style {
+        if t <= 0.0f32 {
+            return self
+        }
+        return self.ring(3.0f32, theme.ring.alpha(theme.ring.a * t))
+    }
+
+    /// 列表/菜单项样式（对齐 cpui `Style::item`：行排、撑满宽度、`row_height` 最小高度）。
+    fn item(theme: &Theme, lit: f32): Style {
+        return Style::row().w_fill().min_h(theme.row_height).gap(8.0f32).px(8.0f32).rounded(theme.radius_sm).bg(theme.muted.alpha(lit))
+    }
+
+    /// 禁用态降透明度。
+    fn dimmed(self, theme: &Theme, disabled: bool): Style {
+        if disabled {
+            return self.opacity(theme.disabled_opacity)
+        }
+        return self
+    }
+}

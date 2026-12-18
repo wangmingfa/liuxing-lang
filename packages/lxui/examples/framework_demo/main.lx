@@ -1,0 +1,142 @@
+// lxui 框架骨架第一批演示：Style 链式配置、Theme 亮/暗色板、Id 稳定派生、
+// Widget 值树与 flex/stack/grid 布局求解（含绝对定位 inset），并把布局结果画进 Bitmap。
+//
+// 运行方式（在仓库根目录）：
+//   ./target/debug/lx run packages/lxui/examples/framework_demo/main.lx
+
+use lxui::bitmap::Bitmap
+use lxui::color::Color
+use lxui::geom::Rect
+use lxui::id::Id
+use lxui::layout::layout_widget
+use lxui::raster::fill_rect
+use lxui::style::Sizing
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+
+fn main() {
+    // ---- Theme：亮/暗两套色板与尺寸 ----
+    let light = Theme::light()
+    let dark = Theme::dark()
+    assert(!light.is_dark())
+    assert(dark.is_dark())
+    let a = light.accent.to_rgba8()
+    println(`accent=${a.0 as i32},${a.1 as i32},${a.2 as i32}`)
+    let da = dark.accent.to_rgba8()
+    println(`dark_accent=${da.0 as i32},${da.1 as i32},${da.2 as i32}`)
+    let ring_ok = light.ring.a > 0.27f32 && light.ring.a < 0.29f32
+    assert(ring_ok)
+    let custom = light.with_accent(Color::hex(0xff0000)).with_font_size(28.0f32)
+    let cr8 = custom.accent.to_rgba8()
+    let h_size = custom.font_size_heading as i32
+    let t_size = custom.font_size_title as i32
+    println(`theme_custom=${cr8.0 as i32},${h_size},${t_size}`)
+
+    // ---- Style 链式与主题辅助 ----
+    let item = Style::item(&light, 1.0f32)
+    let g = item.gaps()
+    assert(g.0 == 8.0f32 && g.1 == 8.0f32)
+    assert(item.min_height == light.row_height)
+    let focused = Style::row().focus_ring(&light, 0.5f32)
+    match &focused.ring {
+        Option::Some(r) => {
+            assert(r.width == 3.0f32)
+            let ring_alpha_ok = r.color.a > 0.13f32 && r.color.a < 0.15f32
+            assert(ring_alpha_ok)
+        }
+        Option::None => assert(false)
+    }
+    let dim = Style::row().dimmed(&light, true)
+    assert(dim.opacity == 0.5f32)
+    let grow = Style::row().w_sizing(Sizing::Grow(2.0f32))
+    match &grow.width {
+        Sizing::Grow(w) => assert(w == 2.0f32),
+        _ => assert(false)
+    }
+    println("style_ok=true")
+
+    // ---- Id：稳定派生 ----
+    let root_id = Id::root()
+    let a_id = root_id.with_str("panel")
+    let b_id = root_id.with_str("panel")
+    let c_id = root_id.with_str("other")
+    assert(a_id.eq(&b_id))
+    assert(!a_id.eq(&c_id))
+    assert(root_id.raw == 11400714819323198485u64)
+    assert(root_id.with_u64(7).raw != root_id.with_u64(8).raw)
+    println(`id_root=${root_id.raw}`)
+
+    // ---- 主树：根列容器 200×120 ----
+    let h1 = Widget::drawing(Style::default().h(10.0f32).bg(light.accent), 20.0f32, 10.0f32)
+    let h2 = Widget::boxed(Style::default().w_fill().h(10.0f32).bg(light.muted)).key(42u64)
+    let h3 = Widget::image(Style::default().h(10.0f32).bg(light.secondary), 30.0f32, 10.0f32, "icon")
+    let header = Widget::container(Style::row().w_fill().h(20.0f32).gap(4.0f32), Vec::new()).child(h1).child(h2).child(h3)
+    let body_left = Widget::boxed(Style::default().w_fill().h_fill().bg(light.surface))
+    let body_right = Widget::boxed(Style::default().w_fill().h_fill().bg(light.muted))
+    let body = Widget::container(Style::row().w_fill().h_fill().gap(4.0f32), Vec::new()).child(body_left).child(body_right)
+    let root = Widget::container(Style::column().p(8.0f32).gap(6.0f32).bg(light.background), Vec::new()).child(header).child(body)
+
+    let tree = layout_widget(&root, 200.0f32, 120.0f32)
+    assert(tree.len() == 8)
+    let r_root = tree.rect_of(0)
+    let r_header = tree.rect_of(1)
+    let r_h1 = tree.rect_of(2)
+    let r_h2 = tree.rect_of(3)
+    let r_h3 = tree.rect_of(4)
+    let r_body = tree.rect_of(5)
+    let r_left = tree.rect_of(6)
+    let r_right = tree.rect_of(7)
+    println(`root=${r_root.width as i32}x${r_root.height as i32}`)
+    println(`header=${r_header.x as i32},${r_header.y as i32},${r_header.width as i32},${r_header.height as i32}`)
+    println(`h1=${r_h1.x as i32},${r_h1.y as i32},${r_h1.width as i32},${r_h1.height as i32}`)
+    println(`h2=${r_h2.x as i32},${r_h2.y as i32},${r_h2.width as i32},${r_h2.height as i32}`)
+    println(`h3=${r_h3.x as i32},${r_h3.y as i32},${r_h3.width as i32},${r_h3.height as i32}`)
+    println(`body=${r_body.x as i32},${r_body.y as i32},${r_body.width as i32},${r_body.height as i32}`)
+    println(`left=${r_left.x as i32},${r_left.y as i32},${r_left.width as i32},${r_left.height as i32}`)
+    println(`right=${r_right.x as i32},${r_right.y as i32},${r_right.width as i32},${r_right.height as i32}`)
+
+    // 稳定 Id：根 → body（位置 1）→ right（位置 1）以及 header 的显式 key=42
+    let body_id = root_id.with_usize(1)
+    let right_id = body_id.with_usize(1)
+    let h2_id = root_id.with_usize(0).with_u64(42u64)
+    assert(tree.find_id(&root_id) == 0)
+    assert(tree.find_id(&body_id) == 5)
+    assert(tree.find_id(&right_id) == 7)
+    assert(tree.find_id(&h2_id) == 3)
+    println("ids_found=true")
+
+    // 把布局结果画进 Bitmap，验证框架 → 光栅衔接
+    let mut frame = Bitmap::filled(200, 120, light.background)
+    fill_rect(&mut frame, &r_h1, light.accent)
+    fill_rect(&mut frame, &r_h2, light.muted)
+    fill_rect(&mut frame, &r_h3, light.secondary)
+    fill_rect(&mut frame, &r_left, light.surface)
+    fill_rect(&mut frame, &r_right, light.muted)
+    let pa = frame.get_raw(10, 15)
+    assert(pa.0 == 37 && pa.1 == 99 && pa.2 == 235 && pa.3 == 255)
+    let pr = frame.get_raw(150, 50)
+    assert(pr.0 == 244 && pr.1 == 244 && pr.2 == 245 && pr.3 == 255)
+    let pb = frame.get_raw(0, 0)
+    assert(pb.0 == 255 && pb.1 == 255 && pb.2 == 255 && pb.3 == 255)
+    println("render_ok=true")
+
+    // ---- 第二棵树：三列网格 + col_span + 绝对定位 inset ----
+    let c1 = Widget::boxed(Style::default().h(10.0f32).bg(light.accent))
+    let c2 = Widget::boxed(Style::default().h(10.0f32).bg(light.muted))
+    let c3 = Widget::boxed(Style::default().h(10.0f32).bg(light.secondary).col_span(2u32))
+    let c4 = Widget::boxed(Style::default().h(10.0f32).bg(light.border))
+    let grid = Widget::container(Style::grid_cols(3u32).w_fill().gap(4.0f32), Vec::new()).child(c1).child(c2).child(c3).child(c4)
+    let overlay = Widget::boxed(Style::default().absolute().right(4.0f32).bottom(4.0f32).w(20.0f32).h(10.0f32).bg(light.danger))
+    let grid_root = Widget::container(Style::column().p(5.0f32).gap(4.0f32), Vec::new()).child(grid).child(overlay)
+    let gt = layout_widget(&grid_root, 150.0f32, 60.0f32)
+    assert(gt.len() == 7)
+    let g1 = gt.rect_of(2)
+    let g3 = gt.rect_of(4)
+    let g4 = gt.rect_of(5)
+    let ov = gt.rect_of(6)
+    println(`grid=${g1.x as i32},${g1.y as i32},${g1.width as i32},${g1.height as i32}`)
+    println(`grid_span=${g3.x as i32},${g3.y as i32},${g3.width as i32},${g3.height as i32}`)
+    println(`grid_wrap=${g4.x as i32},${g4.y as i32},${g4.width as i32},${g4.height as i32}`)
+    println(`overlay=${ov.x as i32},${ov.y as i32},${ov.width as i32},${ov.height as i32}`)
+}

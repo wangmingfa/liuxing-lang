@@ -51,6 +51,30 @@ impl Color {
         }
     }
 
+    /// 由 0xRRGGBB 构造不透明色（对齐 cpui `Color::hex`）。
+    fn hex(hex: u32): Color {
+        let r = ((hex >> 16) & 0xFF) as u8
+        let g = ((hex >> 8) & 0xFF) as u8
+        let b = (hex & 0xFF) as u8
+        return Color::from_u8(r, g, b, 255)
+    }
+
+    /// 替换 alpha（对齐 cpui `Color::alpha`）。
+    fn alpha(&self, a: f32): Color {
+        return Color::rgba(self.r, self.g, self.b, a)
+    }
+
+    /// 与另一颜色按 `t`（0..1）线性混合。
+    fn mix(&self, other: &Color, t: f32): Color {
+        let k = clamp01(t)
+        return Color::rgba(
+            self.r + (other.r - self.r) * k,
+            self.g + (other.g - self.g) * k,
+            self.b + (other.b - self.b) * k,
+            self.a + (other.a - self.a) * k,
+        )
+    }
+
     /// 全透明。
     fn transparent(): Color {
         Color { r: 0.0f32, g: 0.0f32, b: 0.0f32, a: 0.0f32 }

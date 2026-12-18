@@ -15,6 +15,7 @@
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
 | DSL `lx.dsl.toml` `base = "str"` 多根/结构解析补全（`roots = "fragment"` + `sep` 顶层切分、`${}`/转义感知、空段跳过与空片段 `LX0365`、配置校验 `LX0366`、LSP 键名/文案、文档与回归） | wangmingfa | feat/dsl-str-roots | 12-18 | `crates/lx/src/dslcfg.rs`、`crates/lx/src/dsl.rs`、`crates/lx/src/lsp.rs`、`crates/lx/tests/dsl_config.rs`、`tests/core/dsl_config/`、`examples/dsl/dsl_config/`、`docs/tutorial/05.strings.md`、`docs/tutorial/21.appendix.md`、`docs/design/流星语言DSL设计-v1.md`、`PROGRESS.md` |
+| lxui 阶段 3 框架骨架第一批：`Style`（布局/外观字段与链式方法）、`Theme` 基础色板、`Id` 稳定标识、`Content`/`Widget` 值树与 flex/stack/grid 布局求解；示例 + 集成回归 | wangmingfa | feat/lxui-framework | 12-18 | `packages/lxui/style.lx`、`theme.lx`、`id.lx`、`widget.lx`、`layout.lx`、`examples/framework_demo/`、`crates/lx/tests/lxui.rs`、`docs/design/流星语言lxui设计-v1.md`、`PROGRESS.md` |
 
 
 

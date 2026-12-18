@@ -1,4 +1,4 @@
-//! `packages/lxui` 渲染核心首批端到端回归：几何/颜色/位图/光栅/路径/PNG 编码。
+//! `packages/lxui` 端到端回归：渲染核心（几何/颜色/位图/光栅/路径/PNG 编码）与框架骨架（Style/Theme/Id/Widget/布局求解）。
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -82,6 +82,55 @@ fn png_demo_renders_and_encodes_valid_png() {
     }
     assert_eq!(pos, png.len());
     assert_eq!(tags, vec!["IHDR", "IDAT", "IEND"]);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn framework_demo_layouts_and_prints_expected_rects() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("lx-lxui-framework-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/framework_demo/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "framework demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec![
+            "accent=37,99,235",
+            "dark_accent=59,130,246",
+            "theme_custom=255,36,48",
+            "style_ok=true",
+            "id_root=11400714819323198485",
+            "root=200x120",
+            "header=8,8,184,20",
+            "h1=8,13,20,10",
+            "h2=32,13,126,10",
+            "h3=162,13,30,10",
+            "body=8,34,184,78",
+            "left=8,34,90,78",
+            "right=102,34,90,78",
+            "ids_found=true",
+            "render_ok=true",
+            "grid=5,5,44,10",
+            "grid_span=5,19,92,10",
+            "grid_wrap=101,19,44,10",
+            "overlay=126,46,20,10",
+        ],
+        "stdout 不符合预期\nstderr:\n{stderr}"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

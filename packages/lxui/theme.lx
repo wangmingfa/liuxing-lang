@@ -1,0 +1,174 @@
+// 主题令牌（对齐 cpui `Theme`）：亮/暗两套配色与尺寸表。
+
+use @color::Color
+
+/// 设计令牌：色彩 + 字号 + 圆角/控件尺寸 + 间距/动画。
+pub copy struct Theme {
+    pub background: Color,
+    pub foreground: Color,
+    pub surface: Color,
+    pub muted: Color,
+    pub muted_foreground: Color,
+    pub border: Color,
+    pub border_strong: Color,
+    pub accent: Color,
+    pub accent_hover: Color,
+    pub accent_active: Color,
+    pub accent_foreground: Color,
+    pub switch_thumb_off: Color,
+    pub secondary: Color,
+    pub secondary_foreground: Color,
+    pub danger: Color,
+    pub danger_hover: Color,
+    pub danger_active: Color,
+    pub danger_foreground: Color,
+    pub success: Color,
+    pub success_foreground: Color,
+    pub warning: Color,
+    pub warning_foreground: Color,
+    pub ring: Color,
+    pub shadow: Color,
+    pub scrim: Color,
+    pub tooltip: Color,
+    pub tooltip_foreground: Color,
+    pub selection: Color,
+    pub font_size: f32,
+    pub font_size_sm: f32,
+    pub font_size_heading: f32,
+    pub font_size_title: f32,
+    pub text_scale: f32,
+    pub radius_sm: f32,
+    pub radius: f32,
+    pub radius_lg: f32,
+    pub control_height_sm: f32,
+    pub control_height: f32,
+    pub control_height_lg: f32,
+    pub row_height: f32,
+    pub spacing: f32,
+    pub motion: f32,
+    pub disabled_opacity: f32,
+}
+
+impl Theme {
+    /// 亮色主题（zinc 灰阶；字号按 cpui 的跨平台口径取 14/12/18/24）。
+    fn light(): Theme {
+        return Theme {
+            background: Color::hex(0xffffff),
+            foreground: Color::hex(0x18181b),
+            surface: Color::hex(0xffffff),
+            muted: Color::hex(0xf4f4f5),
+            muted_foreground: Color::hex(0x6d6d76),
+            border: Color::hex(0xe4e4e7),
+            border_strong: Color::hex(0xc4c4cc),
+            accent: Color::hex(0x2563eb),
+            accent_hover: Color::hex(0x1d4ed8),
+            accent_active: Color::hex(0x1e40af),
+            accent_foreground: Color::hex(0xffffff),
+            switch_thumb_off: Color::hex(0xffffff),
+            secondary: Color::hex(0xe9e9eb),
+            secondary_foreground: Color::hex(0x18181b),
+            danger: Color::hex(0xdc2626),
+            danger_hover: Color::hex(0xb91c1c),
+            danger_active: Color::hex(0x991b1b),
+            danger_foreground: Color::hex(0xffffff),
+            success: Color::hex(0x16a34a),
+            success_foreground: Color::hex(0x052e16),
+            warning: Color::hex(0xd97706),
+            warning_foreground: Color::hex(0x451a03),
+            ring: Color::hex(0x2563eb).alpha(0.28f32),
+            shadow: Color::hex(0x000000).alpha(0.07f32),
+            scrim: Color::hex(0x000000).alpha(0.32f32),
+            tooltip: Color::hex(0x18181b),
+            tooltip_foreground: Color::hex(0xfafafa),
+            selection: Color::hex(0x2563eb).alpha(0.22f32),
+            font_size: 14.0f32,
+            font_size_sm: 12.0f32,
+            font_size_heading: 18.0f32,
+            font_size_title: 24.0f32,
+            text_scale: 1.0f32,
+            radius_sm: 4.0f32,
+            radius: 6.0f32,
+            radius_lg: 10.0f32,
+            control_height_sm: 24.0f32,
+            control_height: 32.0f32,
+            control_height_lg: 40.0f32,
+            row_height: 28.0f32,
+            spacing: 8.0f32,
+            motion: 0.12f32,
+            disabled_opacity: 0.5f32,
+        }
+    }
+
+    /// 暗色主题。
+    fn dark(): Theme {
+        return Theme {
+            background: Color::hex(0x18181b),
+            foreground: Color::hex(0xf4f4f5),
+            surface: Color::hex(0x1f1f23),
+            muted: Color::hex(0x27272a),
+            muted_foreground: Color::hex(0xa1a1aa),
+            border: Color::hex(0x2e2e33),
+            border_strong: Color::hex(0x46464e),
+            accent: Color::hex(0x3b82f6),
+            accent_hover: Color::hex(0x5b95f7),
+            accent_active: Color::hex(0x2563eb),
+            accent_foreground: Color::hex(0x000000),
+            switch_thumb_off: Color::hex(0xffffff),
+            secondary: Color::hex(0x333337),
+            secondary_foreground: Color::hex(0xf4f4f5),
+            danger: Color::hex(0xef4444),
+            danger_hover: Color::hex(0xf26363),
+            danger_active: Color::hex(0xdc2626),
+            danger_foreground: Color::hex(0x000000),
+            success: Color::hex(0x22c55e),
+            success_foreground: Color::hex(0x052e16),
+            warning: Color::hex(0xf59e0b),
+            warning_foreground: Color::hex(0x451a03),
+            ring: Color::hex(0x3b82f6).alpha(0.4f32),
+            shadow: Color::hex(0x000000).alpha(0.35f32),
+            scrim: Color::hex(0x000000).alpha(0.6f32),
+            tooltip: Color::hex(0xf4f4f5),
+            tooltip_foreground: Color::hex(0x18181b),
+            selection: Color::hex(0x3b82f6).alpha(0.38f32),
+            font_size: 14.0f32,
+            font_size_sm: 12.0f32,
+            font_size_heading: 18.0f32,
+            font_size_title: 24.0f32,
+            text_scale: 1.0f32,
+            radius_sm: 4.0f32,
+            radius: 6.0f32,
+            radius_lg: 10.0f32,
+            control_height_sm: 24.0f32,
+            control_height: 32.0f32,
+            control_height_lg: 40.0f32,
+            row_height: 28.0f32,
+            spacing: 8.0f32,
+            motion: 0.12f32,
+            disabled_opacity: 0.5f32,
+        }
+    }
+
+    /// 背景亮度低于 0.5 视为暗色主题。
+    fn is_dark(&self): bool {
+        let lum = 0.2126f32 * self.background.r + 0.7152f32 * self.background.g + 0.0722f32 * self.background.b
+        return lum < 0.5f32
+    }
+
+    /// 替换主题强调色。
+    fn with_accent(self, color: Color): Theme {
+        let mut t = self
+        t.accent = color
+        return t
+    }
+
+    /// 统一设置正文字号（其余字号按同比例缩放）。
+    fn with_font_size(self, size: f32): Theme {
+        let k = size / self.font_size
+        let mut t = self
+        t.font_size = size
+        t.font_size_sm = self.font_size_sm * k
+        t.font_size_heading = self.font_size_heading * k
+        t.font_size_title = self.font_size_title * k
+        return t
+    }
+}

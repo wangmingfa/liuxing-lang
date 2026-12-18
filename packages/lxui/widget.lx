@@ -1,0 +1,207 @@
+// 值树节点（对齐 cpui `element.rs` 的 `Content` 与框架的 `Widget` 组合）：
+// 帧由 `Vec<Widget>` 描述，节点持有样式、内容与子节点，不依赖回调闭包。
+
+use @color::Color
+use @style::Style
+
+/// 节点内容：封闭枚举，覆盖 cpui `Content` 的主要形态（文本指标等由上层测量提供）。
+pub enum Content {
+    /// 空盒（容器或占位）。
+    Box,
+    /// 单行/多行文本；`width`/`height` 为上层文本引擎测得的尺寸（阶段 2 前可显式给出）。
+    Text { text: str, size: f32, color: Color, wrap: bool, line_clamp: u32 },
+    /// 分隔线。
+    Rule { color: Color, thickness: f32 },
+    /// 复选标记。
+    Check { checked: bool, mixed: bool, hover: f32 },
+    /// 单选按钮。
+    Radio { on: bool, hover: f32 },
+    /// 开关。
+    Switch { on: bool, hover: f32, press: f32, thumb: f32 },
+    /// 自绘内容占位：命令缓冲在阶段 1 光栅层之上另行接入，这里只带尺寸与修订号。
+    Drawing { width: f32, height: f32, revision: u64 },
+    /// 位图图像占位：尺寸与来源标识。
+    Image { width: f32, height: f32, src: str },
+    /// 第三方自定义控件逃生舱：key + 修订号 + 固有尺寸。
+    Custom { key: u64, revision: u64, width: f32, height: f32 },
+}
+
+impl Content {
+    /// 内容固有尺寸（未经过文本引擎测量的文本按 0 计）。
+    fn intrinsic_size(&self): (f32, f32) {
+        return match self {
+            Content::Box => (0.0f32, 0.0f32),
+            Content::Text { text, size, color, wrap, line_clamp } => (0.0f32, 0.0f32),
+            Content::Rule { color, thickness } => (0.0f32, thickness),
+            Content::Check { checked, mixed, hover } => (0.0f32, 0.0f32),
+            Content::Radio { on, hover } => (0.0f32, 0.0f32),
+            Content::Switch { on, hover, press, thumb } => (0.0f32, 0.0f32),
+            Content::Drawing { width, height, revision } => (width, height),
+            Content::Image { width, height, src } => (width, height),
+            Content::Custom { key, revision, width, height } => (width, height),
+        }
+    }
+}
+
+/// 界面节点：样式 + 内容 + 子节点（按值树组织，父节点拥有 `Vec<Widget>`）。
+pub struct Widget {
+    pub style: Style,
+    pub content: Content,
+    pub children: Vec<Widget>,
+    /// 显式稳定 key（为空时布局按兄弟位置派生 `Id`）。
+    pub key: Option<u64>,
+    /// 覆盖内容固有尺寸（文本测量结果或显式占位）。
+    pub measured: Option<(f32, f32)>,
+}
+
+impl Widget {
+    /// 组合完整节点。
+    fn new(style: Style, content: Content, children: Vec<Widget>): Widget {
+        return Widget {
+            style: style,
+            content: content,
+            children: children,
+            key: Option::None,
+            measured: Option::None,
+        }
+    }
+
+    /// 空盒节点。
+    fn boxed(style: Style): Widget {
+        return Widget::new(style, Content::Box, Vec::new())
+    }
+
+    /// 带子节点的容器盒。
+    fn container(style: Style, children: Vec<Widget>): Widget {
+        return Widget::new(style, Content::Box, children)
+    }
+
+    /// 文本节点（尺寸默认为 0，需调用 `measure` 或阶段 2 文本栈补全）。
+    fn text(style: Style, content: str, size: f32, color: Color): Widget {
+        return Widget::new(
+            style,
+            Content::Text {
+            text: content,
+            size: size,
+            color: color,
+            wrap: false,
+            line_clamp: 0,
+        },
+        Vec::new(),
+    )
+    }
+
+    /// 可换行文本节点。
+    fn text_wrap(style: Style, content: str, size: f32, color: Color, line_clamp: u32): Widget {
+        return Widget::new(
+            style,
+            Content::Text {
+            text: content,
+            size: size,
+            color: color,
+            wrap: true,
+            line_clamp: line_clamp,
+        },
+        Vec::new(),
+    )
+    }
+
+    /// 分隔线节点。
+    fn rule(style: Style, color: Color, thickness: f32): Widget {
+        return Widget::new(style, Content::Rule { color: color, thickness: thickness }, Vec::new())
+    }
+
+    /// 复选节点。
+    fn check(style: Style, checked: bool): Widget {
+        return Widget::new(
+            style,
+            Content::Check { checked: checked, mixed: false, hover: 0.0f32 },
+            Vec::new(),
+        )
+    }
+
+    /// 单选节点。
+    fn radio(style: Style, on: bool): Widget {
+        return Widget::new(style, Content::Radio { on: on, hover: 0.0f32 }, Vec::new())
+    }
+
+    /// 开关节点。
+    fn switch(style: Style, on: bool): Widget {
+        return Widget::new(
+            style,
+            Content::Switch { on: on, hover: 0.0f32, press: 0.0f32, thumb: 0.0f32 },
+            Vec::new(),
+        )
+    }
+
+    /// 自绘占位节点。
+    fn drawing(style: Style, width: f32, height: f32): Widget {
+        return Widget::new(
+            style,
+            Content::Drawing { width: width, height: height, revision: 0 },
+            Vec::new(),
+        )
+    }
+
+    /// 图像占位节点。
+    fn image(style: Style, width: f32, height: f32, src: str): Widget {
+        return Widget::new(
+            style,
+            Content::Image { width: width, height: height, src: src },
+            Vec::new(),
+        )
+    }
+
+    /// 自定义控件占位节点。
+    fn custom(style: Style, key: u64, revision: u64, width: f32, height: f32): Widget {
+        return Widget::new(
+            style,
+            Content::Custom { key: key, revision: revision, width: width, height: height },
+            Vec::new(),
+        )
+    }
+
+    /// 追加一个子节点。
+    fn child(self, child: Widget): Widget {
+        let mut w = self
+        w.children.push(child)
+        return w
+    }
+
+    /// 批量追加子节点。
+    fn children(self, kids: Vec<Widget>): Widget {
+        let mut w = self
+        let mut i: usize = 0
+        while i < kids.len() {
+            w.children.push(kids[i])
+            i = i + 1
+        }
+        return w
+    }
+
+    /// 设置显式稳定 key。
+    fn key(self, key: u64): Widget {
+        let mut w = self
+        w.key = Option::Some(key)
+        return w
+    }
+
+    /// 设置内容固有尺寸（文本测量结果或容量占位）。
+    fn measure(self, width: f32, height: f32): Widget {
+        let mut w = self
+        w.measured = Option::Some((width, height))
+        return w
+    }
+
+    /// 内容固有尺寸：优先用 `measured`，否则由内容类型给出。
+    fn content_size(&self): (f32, f32) {
+        let m: Option<(f32, f32)> = match &self.measured {
+            Option::Some(v) => Option::Some(v),
+            Option::None => Option::None
+        }
+        return match m {
+            Option::Some(v) => v,
+            Option::None => self.content.intrinsic_size(),
+        }
+    }
+}

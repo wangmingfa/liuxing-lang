@@ -1,14 +1,22 @@
 //! lxui —— 用 lx + `ui` DSL 复刻 cpui 的框架包。
 //!
 //! 初期与编译器同仓库放在 `packages/lxui/`，是普通 lx 库包（不内嵌进 `core`）。
-//! 当前已落地的第一批是渲染核心（对应设计稿 L1 `lxr`，按 P9 合并进 `lxui` 包）：
+//! 当前已落地两批：
 //!
+//! 渲染核心（对应设计稿 L1 `lxr`，按 P9 合并进 `lxui` 包）：
 //! - `lxui::geom`：`Point` / `Size` / `Rect`
 //! - `lxui::color`：直线 alpha 的 `Color`
 //! - `lxui::bitmap`：预乘 RGBA8 `Bitmap`、像素混合、合成与 damage 差分
 //! - `lxui::path`：路径命令与矩形/圆角矩形/圆构造
 //! - `lxui::raster`：抗锯齿矩形、圆角矩形、圆、线段与路径填充
 //! - `lxui::png`：纯 lx PNG 编码（stored deflate）
+//!
+//! 框架骨架（设计稿阶段 3 第一批）：
+//! - `lxui::style`：`Style` 链式布局/外观配置与 `Sizing`/`Direction`/`Align` 等
+//! - `lxui::theme`：`Theme` 亮/暗色板与尺寸
+//! - `lxui::id`：`Id` 稳定节点标识（FxHash 派生）
+//! - `lxui::widget`：`Content` / `Widget` 值树
+//! - `lxui::layout`：`LayoutTree` 与 flex/stack/grid 布局求解
 //!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
