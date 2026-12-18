@@ -14,6 +14,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| lxui 初始落地：仓库内 `packages/lxui` 普通 lx 包 + 渲染核心首批（几何/颜色/位图/RGBA 合成/抗锯齿光栅/路径填充/PNG 编码与离屏示例） | wangmingfa | feat/lxui-render-core | 12-18 | `packages/lxui/**`、`crates/lx/tests/lxui.rs`、`docs/design/流星语言lxui设计-v1.md`、`PROGRESS.md` |
 | DSL `lx.dsl.toml` `base = "str"` 多根/结构解析补全（`roots = "fragment"` + `sep` 顶层切分、`${}`/转义感知、空段跳过与空片段 `LX0365`、配置校验 `LX0366`、LSP 键名/文案、文档与回归） | wangmingfa | feat/dsl-str-roots | 12-18 | `crates/lx/src/dslcfg.rs`、`crates/lx/src/dsl.rs`、`crates/lx/src/lsp.rs`、`crates/lx/tests/dsl_config.rs`、`tests/core/dsl_config/`、`examples/dsl/dsl_config/`、`docs/tutorial/05.strings.md`、`docs/tutorial/21.appendix.md`、`docs/design/流星语言DSL设计-v1.md`、`PROGRESS.md` |
 
 

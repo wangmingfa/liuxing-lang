@@ -1,0 +1,13 @@
+[package]
+name = "lxui_png_demo"
+version = "0.1.0"
+
+[[bin]]
+name = "png_demo"
+path = "main.lx"
+
+[deps]
+lxui = { path = "../.." }
+
+[[ffi]]
+source = "ffi/write.c"

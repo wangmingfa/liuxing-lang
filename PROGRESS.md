@@ -549,6 +549,8 @@ env.sh                非交互 shell 的工具链路径
 
 - **稳定帧零分配观测（《流星语言 f32 与无托管数据块设计 v1》阶段 D 语言/运行库侧，P8=B）**：`LX_ALLOC_STATS=1` 开启运行期分配计数（未开启/其它值关闭，默认仅惰性开关判断、无原子累加）；`lx_gc_alloc` 每次逻辑分配、`lx_rawbuf_alloc` 每次实际分配、运行库内部 `malloc`/`calloc`/`realloc`（宏旁路）均计数，`lx_gc_alloc`/`lx_rawbuf_alloc` 底层取内存不重复计数；内建 `alloc_count(): i64`（未开启返回 `-1`，开启时原子计数可跨线程观察）；稳定帧 `RawBuf` 复用容量前后差 0。示例 `examples/memory/alloc_stats.lx`，回归 `tests/core/alloc_stats.lx` + `crates/lx/tests/zero_alloc.rs`（6 例），教程 §18.7.2、附录/`22.reference.md` 与环境变量表同步；lxui 侧 bench/C 内核/池化/事件循环待 lxui 仓库。
 
+- **lxui 渲染核心首批（`packages/lxui/`，设计稿《流星语言 lxui 设计 v1》阶段 1 起步）**：按 P9=A 以单包普通 lx 包落库（不塞 `core/`，后续可整目录独立成仓）；含 `geom`/`color`/`bitmap`（预乘 RGBA8、source-over、合成、`changed_rect`）/`path`/`raster`（抗锯齿矩形、圆角矩形、圆、圆头线、非零环绕路径填充）/`png`（纯 lx RGBA8 编码：CRC32/Adler32/stored DEFLATE）；示例 `examples/png_demo` 离屏渲染 160×120 帧并写 PNG（示例用本地 `[[ffi]]` C shim 写二进制文件，库本身保持纯 lx），回归 `crates/lx/tests/lxui.rs`。尚未做：与 cpui-render 同图对拍、文本栈、平台层、框架/widget。
+
 ## 下一步
 
 1. C11.6（性能向，可选）：分代假设的测量验证、GC 安全点、移动/压缩；GC 的分配—回收—阈值—上限—阻塞点链路已齐（C11.1–C11.5）。

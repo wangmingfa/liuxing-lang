@@ -146,6 +146,21 @@ frame = "packages/frame"   # 测试 harness（对上游 `cpui-test`）
 
 **依赖是单层的**（依赖自己的 `lx.toml` 不读，README 限制 17），所以 `lxui` 不能依赖 `lxr` 又让 `lxr` 依赖 `lxpf`——**L0/L1/L2 要么并成两个包，要么由入口包统一拼合**，这是排期时要落地的一条硬约束（P9）。
 
+**首批落地（2026-12-18）**：按 P9=A 合并成**一个**普通 lx 包，初期先放在本仓库 `packages/lxui/`（独立 lx 包，自带头 `lx.toml`，不塞进编译器内嵌的 `core/`；后续若要独立仓库整目录搬走即可）。当前文件布局：
+
+| 文件 | 层 | 内容 |
+| --- | --- | --- |
+| `lx.toml` / `lib.lx` | 包 | 包名 `lxui`，版本 `0.1.0` |
+| `geom.lx` | L1 | `Point` / `Size` / `Rect`（copy struct）与区间运算 |
+| `color.lx` | L1 | `Color`（f32 直线 alpha）与预乘换算 |
+| `bitmap.lx` | L1 | `Bitmap`（预乘 RGBA8 `Vec<u8>`）、像素读写、source-over、`composite`、`changed_rect` |
+| `path.lx` | L1 | `Path` 与 `PathOp`（MoveTo/LineTo/QuadTo/CubicTo/Close）、矩形/圆角矩形/圆/椭圆 |
+| `raster.lx` | L1 | 抗锯齿光栅：`fill_rect`、`fill_rounded_rect`、`fill_circle`、`stroke_line`、`fill_path`（非零环绕扫描线） |
+| `png.lx` | L1 | RGBA8 PNG 编码（CRC32 / Adler32 / stored DEFLATE），纯 lx |
+| `examples/png_demo/` | 示例 | 离屏绘制 160×120 帧 → `encode` → PNG；仅示例用本地 `[[ffi]]` C shim 写二进制文件 |
+
+阶段 1 的几何/颜色/位图/合成/抗锯齿光栅/路径填充/离屏 PNG 已可跑通，端到端回归见 `crates/lx/tests/lxui.rs`；与 cpui-render 同图逐像素对拍、文本（阶段 2）、`lxpf` 平台层（阶段 0/6）与框架/widget 尚未落地。包自身保持纯 lx，平台 FFI 等后续按 P9 的合并包分层再引入。
+
 ### 4.3 帧模型映射
 
 | cpui 概念 | 形态（Rust） | lx 复刻形态 | 说明 |

@@ -1,0 +1,207 @@
+// PNG 编码：RGBA8（非隔行、filter 0），DEFLATE stored 块（无压缩但完全合法）。
+// 位图内部是预乘 RGBA8，写 PNG 前转回直线 alpha。
+
+use @bitmap::Bitmap
+
+fn push_u32_be(out: &mut Vec<u8>, v: u32) {
+    out.push(((v >> 24) & 0xFFu32) as u8)
+    out.push(((v >> 16) & 0xFFu32) as u8)
+    out.push(((v >> 8) & 0xFFu32) as u8)
+    out.push((v & 0xFFu32) as u8)
+}
+
+fn make_crc_table(): Vec<u32> {
+    let mut table: Vec<u32> = Vec::new()
+    let mut n = 0
+    while n < 256 {
+        let mut c: u32 = n as u32
+        let mut k = 0
+        while k < 8 {
+            if (c & 1u32) != 0u32 {
+                c = 0xEDB88320u32 ^ (c >> 1u32)
+            } else {
+                c = c >> 1u32
+            }
+            k = k + 1
+        }
+        table.push(c)
+        n = n + 1
+    }
+    return table
+}
+
+fn crc_update(mut c: u32, bytes: &[u8], table: &Vec<u32>): u32 {
+    let mut i = 0
+    let n = bytes.len() as i32
+    while i < n {
+        let idx = ((c ^ (bytes[i] as u32)) & 0xFFu32) as usize
+        c = table[idx] ^ (c >> 8u32)
+        i = i + 1
+    }
+    return c
+}
+
+fn adler32(bytes: &[u8]): u32 {
+    let mut s1: u32 = 1u32
+    let mut s2: u32 = 0u32
+    let mut i = 0
+    let n = bytes.len() as i32
+    while i < n {
+        s1 = (s1 + (bytes[i] as u32)) % 65521u32
+        s2 = (s2 + s1) % 65521u32
+        i = i + 1
+    }
+    return (s2 << 16u32) | s1
+}
+
+fn push_chunk(out: &mut Vec<u8>, tag: str, data: &[u8], table: &Vec<u32>) {
+    let dl = data.len() as u32
+    out.push(((dl >> 24) & 0xFFu32) as u8)
+    out.push(((dl >> 16) & 0xFFu32) as u8)
+    out.push(((dl >> 8) & 0xFFu32) as u8)
+    out.push((dl & 0xFFu32) as u8)
+    let tb = tag.to_bytes()
+    let mut i = 0
+    let nt = tb.len() as i32
+    while i < nt {
+        out.push(tb[i as usize])
+        i = i + 1
+    }
+    i = 0
+    let nd = data.len() as i32
+    while i < nd {
+        out.push(data[i as usize])
+        i = i + 1
+    }
+    let mut c: u32 = 0xFFFFFFFFu32
+    c = crc_update(c, &tb[..], table)
+    c = crc_update(c, data, table)
+    let crc = c ^ 0xFFFFFFFFu32
+    out.push(((crc >> 24) & 0xFFu32) as u8)
+    out.push(((crc >> 16) & 0xFFu32) as u8)
+    out.push(((crc >> 8) & 0xFFu32) as u8)
+    out.push((crc & 0xFFu32) as u8)
+}
+
+fn unpremul_u8(c: u8, a: i32): u8 {
+    if a == 0 {
+        return 0 as u8
+    }
+    if a == 255 {
+        return c
+    }
+    let v = ((c as i32) * 255 + a / 2) / a
+    if v < 0 {
+        return 0 as u8
+    }
+    if v > 255 {
+        return 255 as u8
+    }
+    return v as u8
+}
+
+/// 只取 RGBA8 扫描线（每行前面加 filter 字节 0），供 zlib stored 块打包。
+fn make_raw_scanlines(bitmap: &Bitmap): Vec<u8> {
+    let mut raw: Vec<u8> = Vec::new()
+    let w = bitmap.width
+    let h = bitmap.height
+    let mut y = 0
+    while y < h {
+        raw.push(0 as u8)
+        let mut x = 0
+        while x < w {
+            let i = (((y as i64) * (w as i64) + (x as i64)) * 4) as usize
+            let a = bitmap.pixels[i + 3] as i32
+            if a == 0 {
+                raw.push(0 as u8)
+                raw.push(0 as u8)
+                raw.push(0 as u8)
+                raw.push(0 as u8)
+            } else {
+                raw.push(unpremul_u8(bitmap.pixels[i], a))
+                raw.push(unpremul_u8(bitmap.pixels[i + 1], a))
+                raw.push(unpremul_u8(bitmap.pixels[i + 2], a))
+                raw.push(a as u8)
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    return raw
+}
+
+/// 把 RGBA8 扫描线包成 zlib 流（stored DEFLATE 块，最多 65535 字节一块）。
+fn zlib_stored(raw: &[u8]): Vec<u8> {
+    let mut out: Vec<u8> = Vec::new()
+    out.push(0x78 as u8)
+    out.push(0x01 as u8)
+    let total = raw.len() as i64
+    if total == 0 {
+        out.push(0x01 as u8)
+        out.push(0 as u8)
+        out.push(0 as u8)
+        out.push(0xFF as u8)
+        out.push(0xFF as u8)
+    } else {
+        let mut pos: i64 = 0
+        while pos < total {
+            let remain = total - pos
+            let chunk_len: i64 = if remain > 65535 { 65535 } else { remain }
+            let is_final = pos + chunk_len >= total
+            if is_final {
+                out.push(1 as u8)
+            } else {
+                out.push(0 as u8)
+            }
+            out.push((chunk_len & 0xFF) as u8)
+            out.push(((chunk_len >> 8) & 0xFF) as u8)
+            let nlen: i64 = 65535 - chunk_len
+            out.push((nlen & 0xFF) as u8)
+            out.push(((nlen >> 8) & 0xFF) as u8)
+            let mut k: i64 = 0
+            while k < chunk_len {
+                out.push(raw[(pos + k) as usize])
+                k = k + 1
+            }
+            pos = pos + chunk_len
+        }
+    }
+    let ad = adler32(raw)
+    out.push(((ad >> 24) & 0xFFu32) as u8)
+    out.push(((ad >> 16) & 0xFFu32) as u8)
+    out.push(((ad >> 8) & 0xFFu32) as u8)
+    out.push((ad & 0xFFu32) as u8)
+    return out
+}
+
+/// 把位图编码成 PNG 字节流（8 位 RGBA，非隔行）。
+pub fn encode(bitmap: &Bitmap): Vec<u8> {
+    let table = make_crc_table()
+    let mut out: Vec<u8> = Vec::new()
+    out.push(0x89 as u8)
+    out.push(0x50 as u8)
+    out.push(0x4E as u8)
+    out.push(0x47 as u8)
+    out.push(0x0D as u8)
+    out.push(0x0A as u8)
+    out.push(0x1A as u8)
+    out.push(0x0A as u8)
+
+    let mut ihdr: Vec<u8> = Vec::new()
+    push_u32_be(&mut ihdr, bitmap.width as u32)
+    push_u32_be(&mut ihdr, bitmap.height as u32)
+    ihdr.push(8 as u8)
+    ihdr.push(6 as u8)
+    ihdr.push(0 as u8)
+    ihdr.push(0 as u8)
+    ihdr.push(0 as u8)
+    push_chunk(&mut out, "IHDR", &ihdr[..], &table)
+
+    let raw = make_raw_scanlines(bitmap)
+    let idat = zlib_stored(&raw[..])
+    push_chunk(&mut out, "IDAT", &idat[..], &table)
+
+    let empty: Vec<u8> = Vec::new()
+    push_chunk(&mut out, "IEND", &empty[..], &table)
+    return out
+}

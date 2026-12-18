@@ -1,0 +1,105 @@
+// 路径：记录 MoveTo/LineTo/QuadTo/CubicTo/Close 命令，光栅化在 raster 里做。
+
+use @geom::Rect
+
+/// 路径命令。
+pub enum PathOp {
+    MoveTo(f32, f32),
+    LineTo(f32, f32),
+    QuadTo(f32, f32, f32, f32),
+    CubicTo(f32, f32, f32, f32, f32, f32),
+    Close,
+}
+
+/// 路径构造器：按命令顺序记录，`fill` 时按非零环绕填充。
+pub struct Path {
+    pub ops: Vec<PathOp>,
+}
+
+impl Path {
+    /// 空路径。
+    fn new(): Path {
+        Path { ops: Vec::new() }
+    }
+
+    /// 开始新子路径并移动到 `(x, y)`。
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.ops.push(PathOp::MoveTo(x, y))
+    }
+
+    /// 直线到 `(x, y)`。
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.ops.push(PathOp::LineTo(x, y))
+    }
+
+    /// 二次贝塞尔：控制点 `(cx, cy)` 到 `(x, y)`。
+    fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
+        self.ops.push(PathOp::QuadTo(cx, cy, x, y))
+    }
+
+    /// 三次贝塞尔：两个控制点到 `(x, y)`。
+    fn cubic_to(&mut self, c1x: f32, c1y: f32, c2x: f32, c2y: f32, x: f32, y: f32) {
+        self.ops.push(PathOp::CubicTo(c1x, c1y, c2x, c2y, x, y))
+    }
+
+    /// 闭合当前子路径。
+    fn close(&mut self) {
+        self.ops.push(PathOp::Close)
+    }
+
+    /// 追加矩形子路径。
+    fn rect(&mut self, rect: &Rect) {
+        self.move_to(rect.x, rect.y)
+        self.line_to(rect.right(), rect.y)
+        self.line_to(rect.right(), rect.bottom())
+        self.line_to(rect.x, rect.bottom())
+        self.close()
+    }
+
+    /// 追加圆角矩形子路径（四角用三次贝塞尔近似）。
+    fn rounded_rect(&mut self, rect: &Rect, radius: f32) {
+        let max_r = if rect.width < rect.height { rect.width } else { rect.height } / 2.0f32
+        let mut r = radius
+        if r < 0.0f32 { r = 0.0f32 }
+        if r > max_r { r = max_r }
+        if r <= 0.0f32 {
+            self.rect(rect)
+            return
+        }
+        let k = 0.55228475f32 * r
+        let l = rect.x
+        let t = rect.y
+        let rr = rect.right()
+        let b = rect.bottom()
+        self.move_to(l + r, t)
+        self.line_to(rr - r, t)
+        self.cubic_to(rr - r + k, t, rr, t + r - k, rr, t + r)
+        self.line_to(rr, b - r)
+        self.cubic_to(rr, b - r + k, rr - r + k, b, rr - r, b)
+        self.line_to(l + r, b)
+        self.cubic_to(l + r - k, b, l, b - r + k, l, b - r)
+        self.line_to(l, t + r)
+        self.cubic_to(l, t + r - k, l + r - k, t, l + r, t)
+        self.close()
+    }
+
+    /// 追加圆子路径（四段三次贝塞尔近似）。
+    fn circle(&mut self, cx: f32, cy: f32, radius: f32) {
+        self.ellipse(cx, cy, radius, radius)
+    }
+
+    /// 追加椭圆子路径（四段三次贝塞尔近似）。
+    fn ellipse(&mut self, cx: f32, cy: f32, rx: f32, ry: f32) {
+        if rx <= 0.0f32 || ry <= 0.0f32 {
+            return
+        }
+        let kx = 0.55228475f32 * rx
+        let ky = 0.55228475f32 * ry
+        self.move_to(cx + rx, cy)
+        self.cubic_to(cx + rx, cy + ky, cx + kx, cy + ry, cx, cy + ry)
+        self.cubic_to(cx - kx, cy + ry, cx - rx, cy + ky, cx - rx, cy)
+        self.cubic_to(cx - rx, cy - ky, cx - kx, cy - ry, cx, cy - ry)
+        self.cubic_to(cx + kx, cy - ry, cx + rx, cy - ky, cx + rx, cy)
+        self.close()
+    }
+}

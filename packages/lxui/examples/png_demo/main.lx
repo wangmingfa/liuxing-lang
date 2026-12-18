@@ -1,0 +1,87 @@
+// lxui 渲染核心首批演示：几何、颜色、位图、抗锯齿光栅、路径填充、PNG 编码。
+//
+// 运行方式（在仓库根目录）：
+//   ./target/debug/lx run packages/lxui/examples/png_demo/main.lx
+//
+// 输出 cwd 下的 `lxui_render.png`，并打印稳定摘要。
+
+use lxui::bitmap::Bitmap
+use lxui::color::Color
+use lxui::geom::Point
+use lxui::geom::Rect
+use lxui::path::Path
+use lxui::raster::fill_rect;
+use lxui::raster::fill_rounded_rect;
+use lxui::raster::fill_circle;
+use lxui::raster::stroke_line;
+use lxui::raster::fill_path;
+use lxui::png::encode;
+
+#[ffi(symbol = "lxui_write_bytes", borrow = ["path", "data"])]
+extern fn lxui_write_bytes(path: str, data: &[u8]): i32;
+
+fn raw_is(bmp: &Bitmap, x: i32, y: i32, r: u8, g: u8, b: u8, a: u8): bool {
+    let raw = bmp.get_raw(x, y)
+    return raw.0 == r && raw.1 == g && raw.2 == b && raw.3 == a
+}
+
+fn main() {
+    let mut frame = Bitmap::filled(160, 120, Color::from_u8(24, 24, 32, 255))
+
+    // 整数对齐的纯色矩形
+    fill_rect(&mut frame, &Rect::new(8.0, 8.0, 40.0, 24.0), Color::from_u8(200, 40, 60, 255))
+    assert(raw_is(&frame, 8, 8, 200, 40, 60, 255))
+    assert(raw_is(&frame, 7, 8, 24, 24, 32, 255))
+
+    // 半透明矩形叠在不透明底上（source-over）
+    fill_rect(&mut frame, &Rect::new(80.0, 8.0, 40.0, 24.0), Color::from_u8(255, 255, 255, 128))
+    assert(raw_is(&frame, 80, 8, 140, 140, 144, 255))
+
+    // 透明底上的半透明填充保留预乘 alpha
+    let mut glass = Bitmap::new(4, 4)
+    fill_rect(&mut glass, &Rect::new(0.0, 0.0, 4.0, 4.0), Color::from_u8(255, 255, 255, 128))
+    assert(raw_is(&glass, 1, 1, 128, 128, 128, 128))
+
+    // 圆角矩形、圆、线、路径
+    fill_rounded_rect(&mut frame, &Rect::new(8.0, 44.0, 64.0, 32.0), 10.0, Color::from_u8(60, 160, 240, 255))
+    assert(raw_is(&frame, 40, 60, 60, 160, 240, 255))
+
+    fill_circle(&mut frame, &Point::new(116.0, 60.0), 18.0, Color::from_u8(70, 200, 120, 255))
+    assert(raw_is(&frame, 116, 60, 70, 200, 120, 255))
+
+    stroke_line(&mut frame, &Point::new(8.0, 94.0), &Point::new(152.0, 94.0), 4.0, Color::from_u8(240, 220, 90, 255))
+
+    let mut tri = Path::new()
+    tri.move_to(112.0, 84.0)
+    tri.line_to(148.0, 112.0)
+    tri.line_to(76.0, 112.0)
+    tri.close()
+    fill_path(&mut frame, &tri, Color::from_u8(190, 110, 230, 255))
+    assert(raw_is(&frame, 112, 104, 190, 110, 230, 255))
+
+    // 合成：半透明小图叠到右侧
+    let badge = Bitmap::filled(12, 12, Color::from_u8(255, 220, 0, 255))
+    frame.composite(&badge, 140, 4, 0.5)
+
+    // damage 差分
+    let mut a = Bitmap::filled(8, 8, Color::black())
+    let b = Bitmap::filled(8, 8, Color::black())
+    a.set_pixel(1, 2, Color::from_u8(255, 0, 0, 255))
+    let diff = b.changed_rect(&a)
+    match diff {
+        Option::Some(r) => {
+            println(`diff=${r.x as i32},${r.y as i32},${r.width as i32},${r.height as i32}`)
+        }
+        Option::None => println("diff=none")
+    }
+
+    println(`lxui=${lxui::version()}`)
+    println(`frame=${frame.width}x${frame.height}`)
+    let png_bytes = encode(&frame)
+    let sig_ok = png_bytes.len() > 8 && png_bytes[0] == (0x89 as u8) && png_bytes[1] == (0x50 as u8) && png_bytes[2] == (0x4E as u8) && png_bytes[3] == (0x47 as u8)
+    assert(sig_ok)
+    let rc = lxui_write_bytes("lxui_render.png", &png_bytes[..])
+    assert(rc == 0)
+    println(`png_bytes=${png_bytes.len()}`)
+    println("png_written=lxui_render.png")
+}

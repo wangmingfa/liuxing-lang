@@ -1,0 +1,84 @@
+// 颜色：直线 alpha 的 RGBA 浮点色（0..1），与渲染器内部预乘 RGBA8 互转。
+
+fn clamp01(v: f32): f32 {
+    if v < 0.0f32 {
+        return 0.0f32
+    }
+    if v > 1.0f32 {
+        return 1.0f32
+    }
+    return v
+}
+
+fn to_u8(v: f32): u8 {
+    let t = clamp01(v) * 255.0f32 + 0.5f32
+    let n = t as i32
+    if n < 0 {
+        return 0 as u8
+    }
+    if n > 255 {
+        return 255 as u8
+    }
+    return n as u8
+}
+
+/// 直线 alpha 颜色：`r`/`g`/`b`/`a` 均在 0..1。
+pub copy struct Color {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+}
+
+impl Color {
+    /// 构造颜色（分量可越界，使用时按 0..1 夹取）。
+    fn rgba(r: f32, g: f32, b: f32, a: f32): Color {
+        Color { r: clamp01(r), g: clamp01(g), b: clamp01(b), a: clamp01(a) }
+    }
+
+    /// 不透明颜色。
+    fn rgb(r: f32, g: f32, b: f32): Color {
+        Color::rgba(r, g, b, 1.0f32)
+    }
+
+    /// 从 8 位通道构造。
+    fn from_u8(r: u8, g: u8, b: u8, a: u8): Color {
+        Color {
+            r: (r as f32) / 255.0f32,
+            g: (g as f32) / 255.0f32,
+            b: (b as f32) / 255.0f32,
+            a: (a as f32) / 255.0f32,
+        }
+    }
+
+    /// 全透明。
+    fn transparent(): Color {
+        Color { r: 0.0f32, g: 0.0f32, b: 0.0f32, a: 0.0f32 }
+    }
+
+    /// 不透明黑。
+    fn black(): Color {
+        Color::rgb(0.0f32, 0.0f32, 0.0f32)
+    }
+
+    /// 不透明白。
+    fn white(): Color {
+        Color::rgb(1.0f32, 1.0f32, 1.0f32)
+    }
+
+    /// 换 alpha。
+    fn with_alpha(&self, a: f32): Color {
+        Color::rgba(self.r, self.g, self.b, a)
+    }
+
+    /// 转为 8 位直线 alpha 通道。
+    fn to_rgba8(&self): (u8, u8, u8, u8) {
+        (to_u8(self.r), to_u8(self.g), to_u8(self.b), to_u8(self.a))
+    }
+
+    /// 预乘分量（`c * a`，浮点 0..1）。
+    fn premultiplied(&self): (f32, f32, f32, f32) {
+        let a = clamp01(self.a)
+        (clamp01(self.r) * a, clamp01(self.g) * a, clamp01(self.b) * a, a)
+    }
+}

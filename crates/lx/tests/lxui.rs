@@ -1,0 +1,87 @@
+//! `packages/lxui` 渲染核心首批端到端回归：几何/颜色/位图/光栅/路径/PNG 编码。
+
+use std::path::PathBuf;
+use std::process::Command;
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf()
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut c = 0xFFFF_FFFFu32;
+    for &b in bytes {
+        c ^= b as u32;
+        for _ in 0..8 {
+            if c & 1 != 0 {
+                c = 0xEDB8_8320 ^ (c >> 1);
+            } else {
+                c >>= 1;
+            }
+        }
+    }
+    c ^ 0xFFFF_FFFF
+}
+
+#[test]
+fn png_demo_renders_and_encodes_valid_png() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("lx-lxui-demo-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/png_demo/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "lxui demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec![
+            "diff=1,2,1,1",
+            "lxui=0.1.0",
+            "frame=160x120",
+            "png_bytes=76993",
+            "png_written=lxui_render.png",
+        ],
+        "stdout 不符合预期\nstderr:\n{stderr}"
+    );
+
+    let png = std::fs::read(dir.join("lxui_render.png")).unwrap();
+    assert_eq!(png.len(), 76993);
+    assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+    let mut pos = 8usize;
+    let mut tags = Vec::new();
+    while pos < png.len() {
+        let len = u32::from_be_bytes(png[pos..pos + 4].try_into().unwrap()) as usize;
+        let tag = &png[pos + 4..pos + 8];
+        let data = &png[pos + 8..pos + 8 + len];
+        let crc = u32::from_be_bytes(png[pos + 8 + len..pos + 12 + len].try_into().unwrap());
+        assert_eq!(crc32(&png[pos + 4..pos + 8 + len]), crc, "chunk CRC 错误");
+        if tag == b"IHDR" {
+            assert_eq!(data.len(), 13);
+            assert_eq!(u32::from_be_bytes(data[0..4].try_into().unwrap()), 160);
+            assert_eq!(u32::from_be_bytes(data[4..8].try_into().unwrap()), 120);
+            assert_eq!(data[8], 8, "位深");
+            assert_eq!(data[9], 6, "RGBA");
+        }
+        tags.push(String::from_utf8_lossy(tag).into_owned());
+        pos += 12 + len;
+    }
+    assert_eq!(pos, png.len());
+    assert_eq!(tags, vec!["IHDR", "IDAT", "IEND"]);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

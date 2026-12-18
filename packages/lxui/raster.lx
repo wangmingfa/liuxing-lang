@@ -1,0 +1,434 @@
+// 抗锯齿光栅化：矩形、圆角矩形、圆、线段与路径（非零环绕扫描线，4× 纵向采样）。
+
+use @bitmap::Bitmap
+use @color::Color
+use @geom::Point
+use @geom::Rect
+use @path::Path
+use @path::PathOp
+
+struct Edge {
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+}
+
+struct Crossing {
+    x: f32,
+    dir: i32,
+}
+
+fn clamp01(v: f32): f32 {
+    if v < 0.0f32 {
+        return 0.0f32
+    }
+    if v > 1.0f32 {
+        return 1.0f32
+    }
+    return v
+}
+
+fn imin(a: i32, b: i32): i32 {
+    if a < b { return a }
+    return b
+}
+
+fn imax(a: i32, b: i32): i32 {
+    if a > b { return a }
+    return b
+}
+
+fn clamp_step(n: i32, lo: i32, hi: i32): i32 {
+    if n < lo { return lo }
+    if n > hi { return hi }
+    return n
+}
+
+/// 抗锯齿填充矩形（精确覆盖面积）。
+pub fn fill_rect(bmp: &mut Bitmap, rect: &Rect, color: Color) {
+    if rect.is_empty() {
+        return
+    }
+    let bw = bmp.width
+    let bh = bmp.height
+    let x0 = imax(0, rect.x.floor() as i32)
+    let y0 = imax(0, rect.y.floor() as i32)
+    let x1 = imin(bw, rect.right().ceil() as i32)
+    let y1 = imin(bh, rect.bottom().ceil() as i32)
+    let mut y = y0
+    while y < y1 {
+        let fy0 = rect.y
+        let fy1 = rect.bottom()
+        let py0 = y as f32
+        let py1 = py0 + 1.0f32
+        let cy = (imin_f(fy1, py1) - imax_f(fy0, py0))
+        if cy > 0.0f32 {
+            let mut x = x0
+            while x < x1 {
+                let px0 = x as f32
+                let px1 = px0 + 1.0f32
+                let cx = imin_f(rect.right(), px1) - imax_f(rect.x, px0)
+                if cx > 0.0f32 {
+                    let cov = clamp01(cx) * clamp01(cy)
+                    if cov > 0.0f32 {
+                        bmp.blend_pixel(x, y, color, cov)
+                    }
+                }
+                x = x + 1
+            }
+        }
+        y = y + 1
+    }
+}
+
+fn imin_f(a: f32, b: f32): f32 {
+    if a < b { return a }
+    return b
+}
+
+fn imax_f(a: f32, b: f32): f32 {
+    if a > b { return a }
+    return b
+}
+
+/// 抗锯齿填充圆角矩形（SDF 近似覆盖）。
+pub fn fill_rounded_rect(bmp: &mut Bitmap, rect: &Rect, radius: f32, color: Color) {
+    if rect.is_empty() {
+        return
+    }
+    let max_r = (if rect.width < rect.height { rect.width } else { rect.height }) / 2.0f32
+    let mut r = radius
+    if r < 0.0f32 { r = 0.0f32 }
+    if r > max_r { r = max_r }
+    if r <= 0.0f32 {
+        fill_rect(bmp, rect, color)
+        return
+    }
+    let bw = bmp.width
+    let bh = bmp.height
+    let hx = rect.width / 2.0f32
+    let hy = rect.height / 2.0f32
+    let cx = rect.x + hx
+    let cy = rect.y + hy
+    let x0 = imax(0, rect.x.floor() as i32)
+    let y0 = imax(0, rect.y.floor() as i32)
+    let x1 = imin(bw, rect.right().ceil() as i32)
+    let y1 = imin(bh, rect.bottom().ceil() as i32)
+    let mut y = y0
+    while y < y1 {
+        let py = y as f32 + 0.5f32
+        let mut x = x0
+        while x < x1 {
+            let px = x as f32 + 0.5f32
+            let qx = (px - cx).abs() - (hx - r)
+            let qy = (py - cy).abs() - (hy - r)
+            let ax = if qx > 0.0f32 { qx } else { 0.0f32 }
+            let ay = if qy > 0.0f32 { qy } else { 0.0f32 }
+            let outside = (ax * ax + ay * ay).sqrt()
+            let m = if qx > qy { qx } else { qy }
+            let inside = if m < 0.0f32 { m } else { 0.0f32 }
+            let sd = outside + inside - r
+            let cov = clamp01(0.5f32 - sd)
+            if cov > 0.0f32 {
+                bmp.blend_pixel(x, y, color, cov)
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+}
+
+/// 抗锯齿填充圆（SDF 近似覆盖）。
+pub fn fill_circle(bmp: &mut Bitmap, center: &Point, radius: f32, color: Color) {
+    if radius <= 0.0f32 {
+        return
+    }
+    let bw = bmp.width
+    let bh = bmp.height
+    let x0 = imax(0, (center.x - radius).floor() as i32)
+    let y0 = imax(0, (center.y - radius).floor() as i32)
+    let x1 = imin(bw, (center.x + radius).ceil() as i32 + 1)
+    let y1 = imin(bh, (center.y + radius).ceil() as i32 + 1)
+    let mut y = y0
+    while y < y1 {
+        let py = y as f32 + 0.5f32
+        let dy = py - center.y
+        let mut x = x0
+        while x < x1 {
+            let px = x as f32 + 0.5f32
+            let dx = px - center.x
+            let sd = (dx * dx + dy * dy).sqrt() - radius
+            let cov = clamp01(0.5f32 - sd)
+            if cov > 0.0f32 {
+                bmp.blend_pixel(x, y, color, cov)
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+}
+
+/// 抗锯齿圆头线段。
+pub fn stroke_line(bmp: &mut Bitmap, a: &Point, b: &Point, width: f32, color: Color) {
+    if width <= 0.0f32 {
+        return
+    }
+    let bw = bmp.width
+    let bh = bmp.height
+    let half = width / 2.0f32
+    let min_x = if a.x < b.x { a.x } else { b.x }
+    let max_x = if a.x > b.x { a.x } else { b.x }
+    let min_y = if a.y < b.y { a.y } else { b.y }
+    let max_y = if a.y > b.y { a.y } else { b.y }
+    let x0 = imax(0, (min_x - half).floor() as i32)
+    let y0 = imax(0, (min_y - half).floor() as i32)
+    let x1 = imin(bw, (max_x + half).ceil() as i32 + 1)
+    let y1 = imin(bh, (max_y + half).ceil() as i32 + 1)
+    let vx = b.x - a.x
+    let vy = b.y - a.y
+    let len2 = vx * vx + vy * vy
+    let mut y = y0
+    while y < y1 {
+        let py = y as f32 + 0.5f32
+        let mut x = x0
+        while x < x1 {
+            let px = x as f32 + 0.5f32
+            let mut t = 0.0f32
+            if len2 > 0.0f32 {
+                t = ((px - a.x) * vx + (py - a.y) * vy) / len2
+                if t < 0.0f32 { t = 0.0f32 }
+                if t > 1.0f32 { t = 1.0f32 }
+            }
+            let nx = a.x + vx * t
+            let ny = a.y + vy * t
+            let dx = px - nx
+            let dy = py - ny
+            let dist = (dx * dx + dy * dy).sqrt()
+            let cov = clamp01(half + 0.5f32 - dist)
+            if cov > 0.0f32 {
+                bmp.blend_pixel(x, y, color, cov)
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+}
+
+fn flatten_path(path: &Path): Vec<Edge> {
+    let mut edges: Vec<Edge> = Vec::new()
+    let mut cur_x = 0.0f32
+    let mut cur_y = 0.0f32
+    let mut start_x = 0.0f32
+    let mut start_y = 0.0f32
+    let mut has_cur = false
+    let ops = &path.ops
+    let mut i = 0
+    let n_ops = ops.len() as i32
+    while i < n_ops {
+        match &ops[i] {
+            PathOp::MoveTo(mx, my) => {
+                if has_cur && (cur_x != start_x || cur_y != start_y) {
+                    edges.push(Edge { x0: cur_x, y0: cur_y, x1: start_x, y1: start_y })
+                }
+                cur_x = mx
+                cur_y = my
+                start_x = mx
+                start_y = my
+                has_cur = true
+            }
+            PathOp::LineTo(lx, ly) => {
+                if !has_cur {
+                    cur_x = lx
+                    cur_y = ly
+                    start_x = lx
+                    start_y = ly
+                    has_cur = true
+                } else {
+                    edges.push(Edge { x0: cur_x, y0: cur_y, x1: lx, y1: ly })
+                    cur_x = lx
+                    cur_y = ly
+                }
+            }
+            PathOp::QuadTo(cx, cy, qx, qy) => {
+                if has_cur {
+                    let px0 = cur_x
+                    let py0 = cur_y
+                    let d = (cx - px0).abs() + (cy - py0).abs() + (qx - cx).abs() + (qy - cy).abs()
+                    let segs = clamp_step((d / 3.0f32).ceil() as i32, 4, 64)
+                    let mut prev_x = px0
+                    let mut prev_y = py0
+                    let mut k = 1
+                    while k <= segs {
+                        let t = k as f32 / segs as f32
+                        let inv = 1.0f32 - t
+                        let nx = inv * inv * px0 + 2.0f32 * inv * t * cx + t * t * qx
+                        let ny = inv * inv * py0 + 2.0f32 * inv * t * cy + t * t * qy
+                        edges.push(Edge { x0: prev_x, y0: prev_y, x1: nx, y1: ny })
+                        prev_x = nx
+                        prev_y = ny
+                        k = k + 1
+                    }
+                    cur_x = qx
+                    cur_y = qy
+                }
+            }
+            PathOp::CubicTo(c1x, c1y, c2x, c2y, ex, ey) => {
+                if has_cur {
+                    let px0 = cur_x
+                    let py0 = cur_y
+                    let d = (c1x - px0).abs() + (c1y - py0).abs() + (c2x - c1x).abs() + (c2y - c1y).abs() + (ex - c2x).abs() + (ey - c2y).abs()
+                    let segs = clamp_step((d / 4.0f32).ceil() as i32, 6, 128)
+                    let mut prev_x = px0
+                    let mut prev_y = py0
+                    let mut k = 1
+                    while k <= segs {
+                        let t = k as f32 / segs as f32
+                        let inv = 1.0f32 - t
+                        let w0 = inv * inv * inv
+                        let w1 = 3.0f32 * inv * inv * t
+                        let w2 = 3.0f32 * inv * t * t
+                        let w3 = t * t * t
+                        let nx = w0 * px0 + w1 * c1x + w2 * c2x + w3 * ex
+                        let ny = w0 * py0 + w1 * c1y + w2 * c2y + w3 * ey
+                        edges.push(Edge { x0: prev_x, y0: prev_y, x1: nx, y1: ny })
+                        prev_x = nx
+                        prev_y = ny
+                        k = k + 1
+                    }
+                    cur_x = ex
+                    cur_y = ey
+                }
+            }
+            PathOp::Close => {
+                if has_cur && (cur_x != start_x || cur_y != start_y) {
+                    edges.push(Edge { x0: cur_x, y0: cur_y, x1: start_x, y1: start_y })
+                    cur_x = start_x
+                    cur_y = start_y
+                }
+            }
+        }
+        i = i + 1
+    }
+    if has_cur && (cur_x != start_x || cur_y != start_y) {
+        edges.push(Edge { x0: cur_x, y0: cur_y, x1: start_x, y1: start_y })
+    }
+    return edges
+}
+
+fn add_span(cov: &mut [f32], row_base: i64, width: i32, xa: f32, xb: f32, weight: f32) {
+    let mut x0 = xa
+    let mut x1 = xb
+    if x0 < 0.0f32 { x0 = 0.0f32 }
+    let wf = width as f32
+    if x1 > wf { x1 = wf }
+    if x1 <= x0 {
+        return
+    }
+    let p0 = x0.floor() as i32
+    let p1 = x1.ceil() as i32
+    let mut px = p0
+    while px < p1 {
+        if px >= 0 && px < width {
+            let l = if x0 > px as f32 { x0 } else { px as f32 }
+            let r = if x1 < (px + 1) as f32 { x1 } else { (px + 1) as f32 }
+            let cover = r - l
+            if cover > 0.0f32 {
+                let idx = (row_base + px as i64) as usize
+                cov[idx] = cov[idx] + cover * weight
+            }
+        }
+        px = px + 1
+    }
+}
+
+/// 抗锯齿填充路径（非零环绕；4 条纵向子扫描线，横向按精确覆盖累加）。
+pub fn fill_path(bmp: &mut Bitmap, path: &Path, color: Color) {
+    let edges = flatten_path(path)
+    if edges.len() == 0 {
+        return
+    }
+    let mut min_x = edges[0].x0
+    let mut max_x = edges[0].x0
+    let mut min_y = edges[0].y0
+    let mut max_y = edges[0].y0
+    let mut i = 0
+    let n_edges = edges.len() as i32
+    while i < n_edges {
+        let e = &edges[i]
+        if e.x0 < min_x { min_x = e.x0 }
+        if e.x0 > max_x { max_x = e.x0 }
+        if e.y0 < min_y { min_y = e.y0 }
+        if e.y0 > max_y { max_y = e.y0 }
+        if e.x1 < min_x { min_x = e.x1 }
+        if e.x1 > max_x { max_x = e.x1 }
+        if e.y1 < min_y { min_y = e.y1 }
+        if e.y1 > max_y { max_y = e.y1 }
+        i = i + 1
+    }
+    let bw = bmp.width
+    let bh = bmp.height
+    let x0 = imax(0, min_x.floor() as i32)
+    let y0 = imax(0, min_y.floor() as i32)
+    let x1 = imin(bw, max_x.ceil() as i32 + 1)
+    let y1 = imin(bh, max_y.ceil() as i32 + 1)
+    if x1 <= x0 || y1 <= y0 {
+        return
+    }
+    let total = ((bw as i64) * (bh as i64)) as usize
+    let mut cov = RawBuf<f32>::zeroed(total)
+    let weight = 0.25f32
+    let mut py = y0
+    while py < y1 {
+        let mut s = 0
+        while s < 4 {
+            let sy = py as f32 + (s as f32 + 0.5f32) / 4.0f32
+            let mut xs: Vec<Crossing> = Vec::new()
+            let mut ei = 0
+            let n_edges = edges.len() as i32
+            while ei < n_edges {
+                let e = &edges[ei]
+                let hit = (e.y0 <= sy && e.y1 > sy) || (e.y1 <= sy && e.y0 > sy)
+                if hit {
+                    let t = (sy - e.y0) / (e.y1 - e.y0)
+                    let x = e.x0 + (e.x1 - e.x0) * t
+                    let dir = if e.y1 > e.y0 { 1 } else { -1 }
+                    xs.push(Crossing { x: x, dir: dir })
+                }
+                ei = ei + 1
+            }
+            let n_xs = xs.len() as i32
+            if n_xs >= 2 {
+                xs.sort_by((a, b) => a.x < b.x)
+                let row_base = (py as i64) * (bw as i64)
+                let mut ci = 0
+                let mut winding = 0
+                while ci < n_xs {
+                    let x_cur = xs[ci].x
+                    winding = winding + xs[ci].dir
+                    ci = ci + 1
+                    if winding != 0 && ci < n_xs {
+                        add_span(&mut cov[..], row_base, bw, x_cur, xs[ci].x, weight)
+                    }
+                }
+            }
+            s = s + 1
+        }
+        py = py + 1
+    }
+    let mut y = y0
+    while y < y1 {
+        let mut x = x0
+        while x < x1 {
+            let idx = ((y as i64) * (bw as i64) + (x as i64)) as usize
+            let c = cov[idx]
+            if c > 0.0f32 {
+                let cc = if c > 1.0f32 { 1.0f32 } else { c }
+                bmp.blend_pixel(x, y, color, cc)
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    cov.free()
+}
