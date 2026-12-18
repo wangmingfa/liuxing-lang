@@ -30,11 +30,13 @@ async fn main(): Result<(), str> {
     show("scheme", r1)
     let hs: Vec<(str, str)> = Vec::new()
     let empty: Vec<u8> = Vec::new()
-    let r2 = request("BAD METHOD", "http://127.0.0.1:1/", &hs, "", &empty[..], false).await
+    let r2 = request("BAD METHOD", "http://127.0.0.1:1/", &hs, "", &empty[..], false, 0).await
     show("method", r2)
     let mut bad: Vec<(str, str)> = Vec::new()
     bad.push(("Host", "example.com"))
-    let r3 = request("GET", "http://127.0.0.1:1/", &bad, "", &empty[..], false).await
+    let r3 = request("GET", "http://127.0.0.1:1/", &bad, "", &empty[..], false, 0).await
     show("header", r3)
+    let r4 = request("GET", "http://127.0.0.1:1/", &hs, "", &empty[..], false, 11).await
+    show("redirect", r4)
     Result::Ok(())
 }

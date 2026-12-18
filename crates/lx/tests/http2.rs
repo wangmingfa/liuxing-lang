@@ -244,6 +244,23 @@ def on_done(s, sid, st, streams, pending):
     method = st['headers'].get(':method', 'GET')
     path = st['headers'].get(':path', '/')
     body = st.get('raw', b'')
+    if mode == 'redirect':
+        if path == '/r302':
+            send_resp(s, sid, 302, [('location', '/hello')], b'')
+        elif path == '/r303':
+            send_resp(s, sid, 303, [('location', '/hello')], b'')
+        elif path == '/r307':
+            send_resp(s, sid, 307, [('location', '/hello')], b'')
+        elif path == '/rabs':
+            send_resp(s, sid, 302, [('location', 'https://localhost:%d/hello' % port)], b'')
+        elif path == '/loop':
+            send_resp(s, sid, 302, [('location', '/loop')], b'')
+        else:
+            resp = method.encode() + b' ' + path.encode()
+            if len(body) > 0:
+                resp += b' ' + body
+            send_resp(s, sid, 200, [], resp)
+        return
     if mode == 'echo' or mode == 'h2c':
         if len(body) > 0:
             resp = method.encode() + b' ' + path.encode() + b' ' + body
@@ -534,6 +551,73 @@ async fn main() {{
     assert_eq!(out, "ERR HTTP/2: 服务器未通过 ALPN 协商 h2\n");
 }
 
+#[test]
+fn http2_redirect_following() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (srv, dir) = match start_h2_server("redirect") {
+        Some(v) => v,
+        None => {
+            eprintln!("跳过：python3 不可用");
+            return;
+        }
+    };
+    let ca = dir.join("ca.pem");
+    let ca_s = ca.to_str().unwrap();
+    let port = srv.port;
+    let script = format!(
+        r#"use core::http2::get
+use core::http2::request
+
+fn show(label: str, r: Result<core::http::HttpResponse, str>) {{
+    match r {{
+        Result::Ok(res) => println(label + " " + to_string(res.status) + " " + res.text()),
+        Result::Err(e) => println(label + " ERR " + e),
+    }}
+}}
+
+async fn main(): Result<(), str> {{
+    let hs: Vec<(str, str)> = Vec::new()
+    let bytes = "payload".to_bytes()
+    let a = request("POST", "https://localhost:{port}/r302", &hs, "text/plain", &bytes[..], true, 3).await
+    show("r302", a)
+    let b = request("POST", "https://localhost:{port}/r303", &hs, "text/plain", &bytes[..], true, 3).await
+    show("r303", b)
+    let c = request("POST", "https://localhost:{port}/r307", &hs, "text/plain", &bytes[..], true, 3).await
+    show("r307", c)
+    let d = request("GET", "https://localhost:{port}/rabs", &hs, "", &bytes[..], false, 3).await
+    show("rabs", d)
+    let e = request("GET", "https://localhost:{port}/loop", &hs, "", &bytes[..], false, 2).await
+    show("loop", e)
+    let f = request("GET", "https://localhost:{port}/r302", &hs, "", &bytes[..], false, 0).await
+    show("nofollow", f)
+    let g = get("https://localhost:{port}/r302").await
+    show("get", g)
+    let h = request("GET", "https://localhost:{port}/r302", &hs, "", &bytes[..], false, 11).await
+    show("bad", h)
+    Result::Ok(())
+}}
+"#
+    );
+    let (out, err, rc) = run_script("redirect.lx", &script, &[("LX_TLS_CA_FILE", ca_s)]);
+    if rc != 0 && err.contains("TLS 依赖缺失") {
+        eprintln!("跳过：本机无 OpenSSL 运行时");
+        return;
+    }
+    assert_eq!(rc, 0, "stdout: {out}\nstderr: {err}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    assert_eq!(
+        out,
+        "r302 200 GET /hello\n\
+         r303 200 GET /hello\n\
+         r307 200 POST /hello payload\n\
+         rabs 200 GET /hello\n\
+         loop ERR HTTP/2: 重定向次数超过上限\n\
+         nofollow 302 \n\
+         get 302 \n\
+         bad ERR HTTP/2: 重定向次数必须在 0..10\n"
+    );
+}
+
 fn repo_root() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
@@ -555,7 +639,8 @@ fn core_http2_validation_case_runs() {
         stdout,
         "scheme err HTTP: 仅支持 http:// 或 https:// URL\n\
          method err HTTP/2: 请求方法非法\n\
-         header err HTTP/2: 不允许自定义托管请求头 Host\n"
+         header err HTTP/2: 不允许自定义托管请求头 Host\n\
+         redirect err HTTP/2: 重定向次数必须在 0..10\n"
     );
 }
 
@@ -574,6 +659,7 @@ fn example_http2_offline_runs() {
         stdout,
         "scheme: ERR HTTP: 仅支持 http:// 或 https:// URL\n\
          method: ERR HTTP/2: 请求方法非法\n\
-         header: ERR HTTP/2: 不允许自定义托管请求头 Host\n"
+         header: ERR HTTP/2: 不允许自定义托管请求头 Host\n\
+         redirect: ERR HTTP/2: 重定向次数必须在 0..10\n"
     );
 }
