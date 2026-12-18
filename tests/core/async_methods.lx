@@ -1,0 +1,45 @@
+// 演示 impl 内 `async fn`：静态关联方法、`&self` / `&mut self` 接收者、
+// 异步方法互调，以及在 `spawn` 任务体里 await 异步方法。
+// 运行：lx run examples/async/async_methods.lx（预期输出 15 / 30 / 14）
+
+struct Counter { n: i32 }
+
+impl Counter {
+    async fn make(n: i32): Counter {
+        yield_now().await
+        Counter { n: n }
+    }
+
+    async fn value(&self): i32 {
+        yield_now().await
+        self.n
+    }
+
+    async fn add(&mut self, d: i32) {
+        yield_now().await
+        self.n = self.n + d
+    }
+
+    async fn doubled(&self): i32 {
+        let v = self.value().await
+        v * 2
+    }
+}
+
+async fn main(): Result<(), str> {
+    let mut c = Counter::make(10).await
+    c.add(5).await
+    let v = c.value().await
+    println(v)
+    let d = c.doubled().await
+    println(d)
+    task_group {
+        let h = spawn {
+            let q = Counter { n: 7 }
+            q.doubled().await
+        }
+        let x = h.await
+        println(x)
+    }
+    Result::Ok(())
+}

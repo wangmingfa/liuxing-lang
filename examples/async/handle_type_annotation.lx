@@ -1,0 +1,16 @@
+// 演示 `TaskHandle<T>` 与 `JoinHandle<T>` 可作类型标注（含容器元素类型）。
+// 运行：lx run examples/async/handle_type_annotation.lx（预期输出 0 / 42 / 20）
+
+fn twice(n: i32): i32 { n * 2 }
+
+fn main(): Result<(), str> {
+    let a: TaskHandle<i32> = spawn_blocking twice(21)
+    let b: JoinHandle<i32> = spawn_thread { twice(10) }
+    let handles: Vec<TaskHandle<i32>> = Vec::new()
+    println(handles.len())
+    let x = a.await
+    let y = b.await
+    println(x)
+    println(y)
+    Result::Ok(())
+}

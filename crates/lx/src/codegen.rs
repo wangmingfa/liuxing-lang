@@ -22,10 +22,13 @@ use crate::diagnostics::{Diag, Span};
 /// M10：句柄 `.await` 的伪挂起源标记（不是合法标识符，不会和函数名撞）。
 /// 只用来把「顶层语句位置 await 了句柄」这件事带进传染不动点。
 const HANDLE_AWAIT_ORIGIN: &str = "lx@handle-await";
+const METHOD_AWAIT_ORIGIN: &str = "lx@method-await";
 
 /// M8：内建挂起源名单（与 sema、手册一致）。
 fn is_suspend_origin(name: &str) -> bool {
-    matches!(name, "yield_now" | "sleep" | "with_timeout" | "race") || name == HANDLE_AWAIT_ORIGIN
+    matches!(name, "yield_now" | "sleep" | "with_timeout" | "race")
+        || name == HANDLE_AWAIT_ORIGIN
+        || name == METHOD_AWAIT_ORIGIN
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -283,10 +286,11 @@ fn collect_suspend_edges(e: &Expr, out: &mut Vec<String>) {
     match &e.kind {
         ExprKind::Await { base } => {
             if let ExprKind::Call { callee, .. } = &base.kind {
-                if let ExprKind::Path(p) = &callee.kind {
-                    if p.len() == 1 {
-                        out.push(p[0].clone());
-                    }
+                match &callee.kind {
+                    ExprKind::Path(p) if p.len() == 1 => out.push(p[0].clone()),
+                    ExprKind::Path(p) if p.len() == 2 => out.push(METHOD_AWAIT_ORIGIN.to_string()),
+                    ExprKind::Field { .. } => out.push(METHOD_AWAIT_ORIGIN.to_string()),
+                    _ => {}
                 }
             }
             collect_suspend_edges(base, out);
@@ -459,6 +463,8 @@ struct MethodSig {
     self_kind: SelfKind,
     params: Vec<CTy>,
     ret: CTy,
+    /// async 方法：调用产出 Future，本方法体按状态机 poll 形态生成
+    is_async: bool,
 }
 
 /// 能写 `impl` 的内建类型。窄整数（`i8`/`i16`/`u8`/`u16`）各有独立的 `CTy`，
@@ -601,6 +607,12 @@ pub struct Codegen {
     /// M7：真挂起 async fn 名单——await 链可达 `yield_now` 的 fn，按 poll
     /// 状态机形态编译（`lx_{name}_poll`）；其余 async fn 保持 M6 形态
     suspending_fns: std::collections::HashSet<String>,
+    /// async 方法（key 为 poll 键 `{sym}_{name}`），统一按状态机形态编译
+    suspending_methods: std::collections::HashSet<String>,
+    /// 异步方法声明表：poll 键 -> (impl 键, 方法 AST)，按需生成 poll 用
+    async_method_decls: HashMap<String, (String, FnDecl)>,
+    /// 正在生成 poll 的异步方法（防递归）
+    poll_gen_stack: HashSet<String>,
     /// M7：状态机生成上下文（Some = 当前函数按 poll 状态机编译，let 提升
     /// 进 env 结构；None = 普通栈形态）
     sm: Option<SmCtx>,
@@ -1371,6 +1383,9 @@ fn generate_inner(
         ffi_keep_cb_seq: 0,
         async_fns: std::collections::HashSet::new(),
         suspending_fns: std::collections::HashSet::new(),
+        suspending_methods: std::collections::HashSet::new(),
+        async_method_decls: HashMap::new(),
+        poll_gen_stack: HashSet::new(),
         sm: None,
         poll_cache: BTreeMap::new(),
         timer_polls: Vec::new(),
@@ -2109,6 +2124,14 @@ impl Codegen {
                 if name == "ProcHandle" {
                     return Some(CTy::ProcHandle);
                 }
+                if name == "TaskHandle" && args.len() == 1 {
+                    let inner = self.cty_of(args.first()?)?;
+                    return Some(CTy::TaskHandle(Box::new(inner)));
+                }
+                if name == "JoinHandle" && args.len() == 1 {
+                    let inner = self.cty_of(args.first()?)?;
+                    return Some(CTy::ThreadHandle(Box::new(inner)));
+                }
                 if name == "Iter" && args.len() == 1 {
                     let elem = self.cty_of(args.first()?)?;
                     return Some(CTy::Named(self.ensure_iter(&elem)));
@@ -2845,6 +2868,7 @@ impl Codegen {
                             self_kind,
                             params,
                             ret,
+                            is_async: m.is_async,
                         },
                     );
                 }
@@ -2905,6 +2929,7 @@ impl Codegen {
                                     self_kind,
                                     params,
                                     ret,
+                                    is_async: false,
                                 },
                             );
                             self.fallback_methods.push((
@@ -2946,6 +2971,7 @@ impl Codegen {
                         self_kind: SelfKind::Ref,
                         params: vec![CTy::Ref(Box::new(CTy::Named(n.clone())), false)],
                         ret: CTy::Named(ord_name.clone()),
+                        is_async: false,
                     },
                 );
             }
@@ -8520,6 +8546,9 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         method_keys.sort();
         for (ty, m) in method_keys {
             let sig = self.methods[&(ty.clone(), m.clone())].clone();
+            if sig.is_async {
+                continue;
+            }
             let retc = self.c_val(&sig.ret);
             let sig = &sig;
             let _ = writeln!(
@@ -9289,6 +9318,23 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             }
         }
         self.suspending_fns = susp;
+        // 先登记全部异步方法声明：poll 按需生成（互相调用时也能按依赖顺序落地）
+        for item in &prog.items {
+            let Item::Impl(b) = item else { continue };
+            let Some((key, sym, _)) = self.impl_target_parts(&b.target) else {
+                continue;
+            };
+            for m in &b.methods {
+                let Some(sig) = self.methods.get(&(key.clone(), m.name.clone())) else {
+                    continue;
+                };
+                if sig.is_async && sig.decl == m.span.start {
+                    let stem = format!("{}_{}", sym, m.name);
+                    self.async_method_decls
+                        .insert(stem, (key.clone(), m.clone()));
+                }
+            }
+        }
         // 预生成全部 poll 形态：调用点构造 env 时要查 p 槽数与 typedef
         //（前向引用：调用点可能先于被调 fn 生成）
         let names: Vec<String> = prog
@@ -9314,6 +9360,33 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             let p_slots = self.poll_slots[&name];
             self.poll_cache.insert(name, (src, p_slots));
         }
+        // 异步方法：全部确保生成（按需递归触发）
+        let stems: Vec<String> = self.async_method_decls.keys().cloned().collect();
+        for stem in stems {
+            self.ensure_async_method_poll(&stem);
+        }
+    }
+
+    fn ensure_async_method_poll(&mut self, stem: &str) {
+        if self.poll_cache.contains_key(stem) {
+            return;
+        }
+        let Some((key, m)) = self.async_method_decls.get(stem).cloned() else {
+            return;
+        };
+        if !self.poll_gen_stack.insert(stem.to_string()) {
+            self.err(
+                "LX0251",
+                format!("异步方法 `{stem}` 存在循环依赖（状态机无限）"),
+                m.span,
+            );
+            return;
+        }
+        let src = self.gen_async_poll_method(&m, stem, &key);
+        self.poll_gen_stack.remove(stem);
+        let p_slots = self.poll_slots.get(stem).copied().unwrap_or(0);
+        self.poll_cache.insert(stem.to_string(), (src, p_slots));
+        self.suspending_methods.insert(stem.to_string());
     }
 
     /// await 的内层是否真挂起（`yield_now` 内建或 suspending async fn 调用）
@@ -9324,10 +9397,19 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             return true;
         }
         if let ExprKind::Call { callee, .. } = &base.kind {
-            if let ExprKind::Path(p) = &callee.kind {
-                if p.len() == 1 {
+            match &callee.kind {
+                ExprKind::Path(p) if p.len() == 1 => {
                     return is_suspend_origin(&p[0]) || self.suspending_fns.contains(&p[0]);
                 }
+                ExprKind::Path(p) if p.len() == 2 => {
+                    if self.methods.contains_key(&(p[0].clone(), p[1].clone())) {
+                        return true;
+                    }
+                }
+                // 异步方法调用 / 返回句柄的方法调用：`.await` 都按挂起源处理；
+                // 任务体预判阶段拿不到局部变量类型，因此这里按语法形态保守判定。
+                ExprKind::Field { .. } => return true,
+                _ => {}
             }
         }
         false
@@ -9349,15 +9431,42 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
     /// 内层引用槽 + 提升局部量；语句级挂起点切成 `switch(e->_state)` 的
     /// case（fallthrough 顺序执行）。普通 C 函数 `lx_{name}` 不再生成。
     fn gen_async_poll(&mut self, f: &FnDecl) -> String {
+        let sig = self.fns[&f.name].clone();
+        let pnames: Vec<Option<String>> = f.params.iter().map(|p| p.name.clone()).collect();
+        self.gen_async_poll_key(f, &f.name, sig.ret, &sig.params, pnames, None)
+    }
+
+    fn gen_async_poll_method(&mut self, m: &FnDecl, stem: &str, key: &str) -> String {
+        let sig = self.methods[&(key.to_string(), m.name.clone())].clone();
+        let recv = match sig.self_kind {
+            SelfKind::Static => None,
+            sk => Some((sk, CTy::Named(sig.self_ty.clone()))),
+        };
+        let pnames: Vec<Option<String>> = m
+            .params
+            .iter()
+            .filter(|p| p.self_kind.is_none())
+            .map(|p| p.name.clone())
+            .collect();
+        self.gen_async_poll_key(m, stem, sig.ret, &sig.params, pnames, recv)
+    }
+
+    fn gen_async_poll_key(
+        &mut self,
+        f: &FnDecl,
+        key: &str,
+        ret: CTy,
+        params: &[CTy],
+        param_names: Vec<Option<String>>,
+        self_recv: Option<(SelfKind, CTy)>,
+    ) -> String {
         // `extern fn` 没有函数体（FFI 稿 v1.2）：poll 桩需要体，无体直接返回空。
         // 变量名避开下面 `let mut body = String::new()`。
         let Some(fbody) = &f.body else {
             return String::new();
         };
-        let sig = self.fns[&f.name].clone();
-        let ret = sig.ret.clone();
-        let env_name = format!("lx_fe_{}", f.name);
-        let poll_name = format!("lx_{}_poll", f.name);
+        let env_name = format!("lx_fe_{key}");
+        let poll_name = format!("lx_{key}_poll");
         let saved_env = std::mem::take(&mut self.env);
         let saved_ret = self.ret.clone();
         let saved_fn_ret = self.fn_ret.clone();
@@ -9402,12 +9511,27 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             fields: Vec::new(),
             p_slots: 0,
         };
-        // 参数打包进 env：f0..fn
-        for (i, t) in sig.params.iter().enumerate() {
-            sm.fields.push((format!("f{i}"), t.clone()));
-            if let Some(name) = &f.params[i].name {
+        // 接收者打包进 env：f_self（方法） + 参数 f0..fn（静态方法从 f0 起）
+        let offset = if let Some((sk, self_cty)) = &self_recv {
+            let t = match sk {
+                SelfKind::Value => self_cty.clone(),
+                SelfKind::Ref => CTy::Ref(Box::new(self_cty.clone()), false),
+                SelfKind::RefMut => CTy::Ref(Box::new(self_cty.clone()), true),
+                SelfKind::Static => self_cty.clone(),
+            };
+            sm.fields.push(("f_self".into(), t.clone()));
+            self.env.insert("self".into(), t.clone());
+            self.var_expr.insert("self".into(), "(e->f_self)".into());
+            1usize
+        } else {
+            0usize
+        };
+        for (i, t) in params.iter().enumerate() {
+            let slot = i + offset;
+            sm.fields.push((format!("f{slot}"), t.clone()));
+            if let Some(name) = param_names.get(i).and_then(|n| n.as_ref()) {
                 self.env.insert(name.clone(), t.clone());
-                self.var_expr.insert(name.clone(), format!("(e->f{i})"));
+                self.var_expr.insert(name.clone(), format!("(e->f{slot})"));
             }
         }
         sm.fields.push(("_state".into(), CTy::I32));
@@ -9422,17 +9546,17 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             is_error: false,
         }]);
         let mut body = String::new();
-        self.gen_sm_block(fbody, ret.clone(), &f.name, &mut body);
+        self.gen_sm_block(fbody, ret.clone(), key, &mut body);
         // gen_sm_block 只管语句与 case 切换，最后一个 case 由调用方关闭
         body.push_str(
             "    }
 ",
         );
         let sm = self.sm.take().expect("sm 上下文在 gen_sm_block 后仍在");
-        self.poll_slots.insert(f.name.clone(), sm.p_slots);
+        self.poll_slots.insert(key.to_string(), sm.p_slots);
         // §5.1：poll 函数名 -> 它自己那批「已初始化」标志字段，构造端要清槽
         self.poll_flags
-            .insert(f.name.clone(), std::mem::take(&mut self.sm_flags));
+            .insert(key.to_string(), std::mem::take(&mut self.sm_flags));
         // Ready 尾在 gen_sm_block 里已写（含 return 0）——这里组装完整函数
         let mut td = String::new();
         let _ = writeln!(td, "typedef struct {} {{", env_name);
@@ -10148,6 +10272,35 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             self.err("LX0251", "挂起 await 的内层必须是 async fn 调用", base.span);
             return ("0".into(), None);
         };
+        if let ExprKind::Field { base: rbase, name } = &callee.kind {
+            let (b, bt) = self.expr(rbase);
+            let by_ref = matches!(&bt, Some(CTy::Ref(..)));
+            let recv = bt.unwrap_or(CTy::I32).deref();
+            let Some(ty) = recv.named().map(|s| s.to_string()) else {
+                self.err(
+                    "LX0251",
+                    format!("异步方法 `{name}` 的接收者类型无法落到代码生成"),
+                    base.span,
+                );
+                return ("0".into(), None);
+            };
+            let prefix = if self.methods.contains_key(&(ty.clone(), name.clone())) {
+                ty.clone()
+            } else {
+                self.instantiate_generic_method(&ty, name, args, base.span)
+                    .unwrap_or_else(|| ty.clone())
+            };
+            let Some(sig) = self.methods.get(&(prefix, name.clone())).cloned() else {
+                self.err(
+                    "LX0251",
+                    format!("找不到异步方法 `{ty}::{name}` 的签名"),
+                    base.span,
+                );
+                return ("0".into(), None);
+            };
+            return self
+                .emit_async_method_future(&sig, &recv, name, rbase, &b, by_ref, args, base.span);
+        }
         let ExprKind::Path(p) = &callee.kind else {
             self.err(
                 "LX0251",
@@ -10156,6 +10309,20 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             );
             return ("0".into(), None);
         };
+        if p.len() == 2 {
+            if let Some(sig) = self.methods.get(&(p[0].clone(), p[1].clone())).cloned()
+                && sig.is_async
+                && matches!(sig.self_kind, SelfKind::Static)
+            {
+                return self.emit_async_assoc_future(&sig, &p[1], args, base.span);
+            }
+            self.err(
+                "LX0251",
+                "挂起 await 的内层必须是具名 async fn 调用",
+                base.span,
+            );
+            return ("0".into(), None);
+        }
         if p.len() != 1 {
             self.err(
                 "LX0251",
@@ -10655,6 +10822,9 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             return String::new();
         };
         let sig = self.methods[&(key.to_string(), m.name.clone())].clone();
+        if sig.is_async {
+            return String::new();
+        }
         let saved_fn_ret = self.fn_ret.clone();
         let saved_defers = std::mem::take(&mut self.defers);
         let saved_cleanups = std::mem::take(&mut self.cleanups);
@@ -12130,6 +12300,7 @@ static void __N___clear(__N__ *m) {
                     self_kind,
                     params,
                     ret,
+                    is_async: f.is_async,
                 },
             );
             let saved_unit = std::mem::replace(&mut self.cur_unit, "*inst".to_string());
@@ -12214,6 +12385,128 @@ static void __N___clear(__N__ *m) {
 
     /// 生成一次用户方法调用（内建容器与具名类型共用）
     #[allow(clippy::too_many_arguments)]
+    /// 异步方法 / 静态关联 async 方法的 Future 构造：env 打包接收者（如有）+
+    /// 实参 + `_state` + `_pK`，future 指向 `lx_{stem}_poll`。
+    fn emit_async_method_future(
+        &mut self,
+        sig: &MethodSig,
+        recv_ty: &CTy,
+        name: &str,
+        base: &Expr,
+        b: &str,
+        by_ref: bool,
+        args: &[Expr],
+        span: Span,
+    ) -> (String, Option<CTy>) {
+        let stem = format!("{}_{}", sig.sym, name);
+        self.ensure_async_method_poll(&stem);
+        let Some((_, p_slots)) = self.poll_cache.get(&stem).cloned() else {
+            self.err(
+                "LX0251",
+                format!("异步方法 `{name}` 没有 poll 形态（代码生成不一致）"),
+                span,
+            );
+            return ("0".into(), Some(CTy::Future(Box::new(sig.ret.clone()))));
+        };
+        let tyname = recv_ty.c();
+        let self_val = match sig.self_kind {
+            SelfKind::Static => None,
+            SelfKind::Value => {
+                if let Some((root, path)) = place_root(base) {
+                    self.mark_field_moved(&root, path);
+                }
+                Some(b.to_string())
+            }
+            _ => {
+                let v = if by_ref {
+                    b.to_string()
+                } else if is_place_expr(base) {
+                    format!("&{b}")
+                } else {
+                    format!("&(({tyname}[]){{ {b} }})[0]")
+                };
+                Some(v)
+            }
+        };
+        let env_name = format!("lx_fe_{stem}");
+        let ret = sig.ret.clone();
+        let mut inits = String::new();
+        let offset = if let Some(v) = self_val {
+            let _ = writeln!(inits, "    _e->f_self = {v};");
+            1usize
+        } else {
+            0usize
+        };
+        for (i, a) in args.iter().enumerate() {
+            let want = sig.params.get(i).cloned().unwrap_or(CTy::I32);
+            let (x, at) = self.expr_expect(a, Some(want.clone()));
+            let x = self.closure_arg(a, x, &at, &want);
+            let _ = writeln!(inits, "    _e->f{} = {x};", i + offset);
+        }
+        let mut p_nulls = String::new();
+        for k in 0..p_slots {
+            let _ = writeln!(p_nulls, "    _e->_p{k} = (void *)0;");
+        }
+        let mut flag_nulls = String::new();
+        for fname in self.poll_flags.get(&stem).cloned().unwrap_or_default() {
+            let _ = writeln!(flag_nulls, "    _e->{fname} = 0;");
+        }
+        let ret_size_c = if ret == CTy::Unit {
+            "sizeof(lx_future)".to_string()
+        } else {
+            format!("sizeof(lx_future) + sizeof({})", ret.c())
+        };
+        let code = format!(
+            "__extension__ ({{\n    {env_name} *_e = ({env_name} *)lx_gc_alloc(sizeof({env_name}));\n    lx_gc_keep((void *)_e);\n{inits}    _e->_state = 0;\n{p_nulls}{flag_nulls}    lx_future *_f = (lx_future *)lx_gc_alloc({ret_size_c});\n    lx_gc_keep((void *)_f);\n    _f->fn = &lx_{stem}_poll;\n    _f->env = (void *)_e;\n    _f->cancelled = 0;\n    _f->cancel = (void (*)(void *))0;\n    _f;\n}})"
+        );
+        (code, Some(CTy::Future(Box::new(ret))))
+    }
+
+    fn emit_async_assoc_future(
+        &mut self,
+        sig: &MethodSig,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> (String, Option<CTy>) {
+        let stem = format!("{}_{}", sig.sym, name);
+        self.ensure_async_method_poll(&stem);
+        let Some((_, p_slots)) = self.poll_cache.get(&stem).cloned() else {
+            self.err(
+                "LX0251",
+                format!("异步关联函数 `{name}` 没有 poll 形态（代码生成不一致）"),
+                span,
+            );
+            return ("0".into(), Some(CTy::Future(Box::new(sig.ret.clone()))));
+        };
+        let env_name = format!("lx_fe_{stem}");
+        let ret = sig.ret.clone();
+        let mut inits = String::new();
+        for (i, a) in args.iter().enumerate() {
+            let want = sig.params.get(i).cloned().unwrap_or(CTy::I32);
+            let (x, at) = self.expr_expect(a, Some(want.clone()));
+            let x = self.closure_arg(a, x, &at, &want);
+            let _ = writeln!(inits, "    _e->f{i} = {x};");
+        }
+        let mut p_nulls = String::new();
+        for k in 0..p_slots {
+            let _ = writeln!(p_nulls, "    _e->_p{k} = (void *)0;");
+        }
+        let mut flag_nulls = String::new();
+        for fname in self.poll_flags.get(&stem).cloned().unwrap_or_default() {
+            let _ = writeln!(flag_nulls, "    _e->{fname} = 0;");
+        }
+        let ret_size_c = if ret == CTy::Unit {
+            "sizeof(lx_future)".to_string()
+        } else {
+            format!("sizeof(lx_future) + sizeof({})", ret.c())
+        };
+        let code = format!(
+            "__extension__ ({{\n    {env_name} *_e = ({env_name} *)lx_gc_alloc(sizeof({env_name}));\n    lx_gc_keep((void *)_e);\n{inits}    _e->_state = 0;\n{p_nulls}{flag_nulls}    lx_future *_f = (lx_future *)lx_gc_alloc({ret_size_c});\n    lx_gc_keep((void *)_f);\n    _f->fn = &lx_{stem}_poll;\n    _f->env = (void *)_e;\n    _f->cancelled = 0;\n    _f->cancel = (void (*)(void *))0;\n    _f;\n}})"
+        );
+        (code, Some(CTy::Future(Box::new(ret))))
+    }
+
     fn emit_method_call(
         &mut self,
         prefix: &str,
@@ -16646,6 +16939,7 @@ static void __N___clear(__N__ *m) {
             ExprKind::Char(_) => Some(CTy::Char),
             ExprKind::Byte(_) => Some(CTy::U8),
             ExprKind::Bool(_) => Some(CTy::Bool),
+            ExprKind::SelfExpr => self.env.get("self").cloned(),
             ExprKind::Path(p) if p.len() == 1 => {
                 let n = &p[0];
                 if n == "null" && !self.fns.contains_key(n) && !self.externs.contains_key(n) {
@@ -16779,6 +17073,9 @@ static void __N___clear(__N__ *m) {
                 ExprKind::Path(p) if p.len() == 2 => {
                     if let Some(sig) = self.methods.get(&(p[0].clone(), p[1].clone())).cloned() {
                         if matches!(sig.self_kind, SelfKind::Static) {
+                            if sig.is_async {
+                                return Some(CTy::Future(Box::new(sig.ret)));
+                            }
                             return Some(sig.ret);
                         }
                     }
@@ -16963,9 +17260,13 @@ static void __N___clear(__N__ *m) {
                         Some(n) => n.to_string(),
                         None => builtin_impl_key_cty(&b)?.to_string(),
                     };
-                    self.methods
-                        .get(&(key, name.clone()))
-                        .map(|m| m.ret.clone())
+                    self.methods.get(&(key, name.clone())).map(|m| {
+                        if m.is_async {
+                            CTy::Future(Box::new(m.ret.clone()))
+                        } else {
+                            m.ret.clone()
+                        }
+                    })
                 }
                 _ => None,
             },
@@ -22367,6 +22668,9 @@ static void __N___clear(__N__ *m) {
             if p.len() == 2 {
                 if let Some(sig) = self.methods.get(&(p[0].clone(), p[1].clone())).cloned() {
                     if matches!(sig.self_kind, SelfKind::Static) {
+                        if sig.is_async {
+                            return Some(self.emit_async_assoc_future(&sig, &p[1], args, span));
+                        }
                         return Some(self.emit_assoc(&p[0], &p[1], args, span));
                     }
                 }
@@ -22802,6 +23106,11 @@ static void __N___clear(__N__ *m) {
                     .unwrap_or_else(|| ty.clone())
             };
             if let Some(sig) = self.methods.get(&(prefix.clone(), name.clone())).cloned() {
+                if sig.is_async {
+                    return Some(self.emit_async_method_future(
+                        &sig, &recv, &name, base, &b, by_ref, args, span,
+                    ));
+                }
                 let out =
                     self.emit_method_call(&prefix, &name, &sig, &recv, base, &b, by_ref, args);
                 return Some((out, Some(sig.ret)));

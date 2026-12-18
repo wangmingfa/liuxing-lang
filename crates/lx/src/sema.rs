@@ -175,12 +175,16 @@ pub enum Ty {
 /// codegen 侧有一份同名名单（`compute_suspending`），
 /// 两边不一致时 LX0251 fail loud。
 pub(crate) fn is_suspend_origin(name: &str) -> bool {
-    matches!(name, "yield_now" | "sleep" | "with_timeout" | "race") || name == HANDLE_AWAIT_ORIGIN
+    matches!(name, "yield_now" | "sleep" | "with_timeout" | "race")
+        || name == HANDLE_AWAIT_ORIGIN
+        || name == METHOD_AWAIT_ORIGIN
 }
 
 /// M10：句柄 `.await` 的伪挂起源标记（与 codegen 侧同名常量一致；不是合法
 /// 标识符，不会和函数名撞）。只在「顶层语句位置 await 了句柄」时进 await 边。
 pub(crate) const HANDLE_AWAIT_ORIGIN: &str = "lx@handle-await";
+/// 异步方法调用 `.await` 的伪挂起源标记（异步方法统一按状态机形态编译）
+pub(crate) const METHOD_AWAIT_ORIGIN: &str = "lx@method-await";
 
 impl Default for Ty {
     fn default() -> Ty {
@@ -410,6 +414,8 @@ struct MethodInfo {
     span: Span,
     /// `blocking fn`（§17.5）：drop 内调用报 E0214
     is_blocking: bool,
+    /// `async fn` 方法：返回 `Future<ret>`
+    is_async: bool,
     /// 来自编译器预置的 `core` 模块（§6.19）：用户 impl 可以同名覆盖它
     from_core: bool,
 }
@@ -1385,10 +1391,15 @@ impl Checker {
                 continue;
             }
             if !site.stmt_site || site.nested {
+                let what = if callee == METHOD_AWAIT_ORIGIN {
+                    "异步方法调用".to_string()
+                } else {
+                    format!("`{callee}`")
+                };
                 self.err_at(
                     "E0408",
                     format!(
-                        "内层 `{callee}` 会真挂起，`.await` 不能出现在嵌套位置（表达式中间，或 if/while/for/loop/match 与 `let` 绑定的 `task_group` 块内）：先 `let x = {callee}().await` 提到语句位置（语句位置的 `task_group` 组体顶层是允许位置）"
+                        "内层 {what} 会真挂起，`.await` 不能出现在嵌套位置（表达式中间，或 if/while/for/loop/match 与 `let` 绑定的 `task_group` 块内）：先 `let x = ...await` 提到语句位置（语句位置的 `task_group` 组体顶层是允许位置）"
                     ),
                     site.span,
                 );
@@ -2257,6 +2268,27 @@ impl Checker {
                         }
                     }
                     for m in &b.methods {
+                        if m.is_async {
+                            let unsupported = if b.trait_path.is_some() {
+                                Some("trait impl 中的 async 方法")
+                            } else if !m.generics.is_empty() || !tgens.is_empty() {
+                                Some("泛型 impl / 泛型 async 方法")
+                            } else if !matches!(target, Ty::Named { .. }) {
+                                Some("内建类型上的 async 方法")
+                            } else {
+                                None
+                            };
+                            if let Some(what) = unsupported {
+                                self.err_at(
+                                    "LX0301",
+                                    format!(
+                                        "`async fn {}` 暂不支持{what}（§16 v0 仅支持非泛型用户类型固有 impl）",
+                                        m.name
+                                    ),
+                                    m.span,
+                                );
+                            }
+                        }
                         let own_generics = generic_names(&m.generics);
                         let mut generics = own_generics.clone();
                         for g in &tgens {
@@ -2332,6 +2364,7 @@ impl Checker {
                                     ret,
                                     span: m.span,
                                     is_blocking: m.is_blocking,
+                                    is_async: m.is_async,
                                     from_core,
                                 },
                             );
@@ -2398,6 +2431,7 @@ impl Checker {
                                         ret: dret,
                                         span: b.target_span(),
                                         is_blocking: false,
+                                        is_async: false,
                                         from_core: false,
                                     },
                                 );
@@ -2574,6 +2608,7 @@ impl Checker {
                                     },
                                     span: at,
                                     is_blocking: false,
+                                    is_async: false,
                                     from_core: true,
                                 },
                             );
@@ -3942,14 +3977,6 @@ impl Checker {
                 f.span,
             );
         }
-        if f.is_async && impl_target.is_some() {
-            // v0 只有顶层 async fn 落地（M6）；方法的状态机捕获 self 暂不开放
-            self.err_at(
-                "LX0301",
-                format!("`async fn {}` 方法暂未实现（§16 v0 只有顶层函数）", f.name),
-                f.span,
-            );
-        }
         if f.is_async && !f.generics.is_empty() {
             self.err_at(
                 "LX0301",
@@ -4109,9 +4136,17 @@ impl Checker {
         }
         let saved_async = self.cur_async_fn.take();
         let saved_awaits = std::mem::take(&mut self.await_points);
-        if f.is_async && impl_target.is_none() && f.generics.is_empty() {
+        let async_key = if f.is_async && f.generics.is_empty() {
+            Some(match &impl_target {
+                Some(t) => format!("method@{}@{}", t.render(), f.name),
+                None => f.name.clone(),
+            })
+        } else {
+            None
+        };
+        if let Some(k) = &async_key {
             self.in_async += 1;
-            self.cur_async_fn = Some(f.name.clone());
+            self.cur_async_fn = Some(k.clone());
         }
         let body_ty = if f.name == "drop" && impl_target.is_some() {
             self.in_drop_body += 1;
@@ -4121,7 +4156,7 @@ impl Checker {
         } else {
             self.block(body, Some(&ret))
         };
-        if f.is_async && impl_target.is_none() && f.generics.is_empty() {
+        if async_key.is_some() {
             self.in_async -= 1;
             self.cur_async_fn = None;
             // §16.4 E0406/E0407：借用不得跨越挂起点。挂起点与借用都按全局
@@ -5119,6 +5154,19 @@ impl Checker {
                         self.check_map_key_ty(&t, span);
                         return Ty::Named {
                             name: "Set".into(),
+                            args: vec![t],
+                        };
+                    }
+                    // 任务句柄（§17.3 / §17.4）：spawn / spawn_blocking / spawn_thread
+                    // 返回的句柄类型，允许在类型标注位置书写（结果类型为 T）。
+                    "TaskHandle" | "JoinHandle" => {
+                        if args.len() != 1 {
+                            self.err_at("LX0238", format!("`{name}<T>` 需要 1 个类型实参"), span);
+                            return Ty::Error;
+                        }
+                        let t = self.lower_ty_at(&args[0], generics, span, depth + 1);
+                        return Ty::Named {
+                            name: name.clone(),
                             args: vec![t],
                         };
                     }
@@ -9005,6 +9053,10 @@ impl Checker {
                             let callee = match &base.kind {
                                 ExprKind::Call { callee, .. } => match &callee.kind {
                                     ExprKind::Path(p) if p.len() == 1 => Some(p[0].clone()),
+                                    ExprKind::Path(p) if p.len() == 2 => {
+                                        Some(METHOD_AWAIT_ORIGIN.to_string())
+                                    }
+                                    ExprKind::Field { .. } => Some(METHOD_AWAIT_ORIGIN.to_string()),
                                     _ => None,
                                 },
                                 _ => None,
@@ -12592,6 +12644,7 @@ impl Checker {
             ret,
             span: call_span,
             is_blocking: false,
+            is_async: false,
             from_core: false,
         };
         let key = format!("__dyn_builtin__{owner}");
@@ -12757,6 +12810,7 @@ impl Checker {
             ret,
             span: sig.span,
             is_blocking: false,
+            is_async: false,
             from_core: false,
         };
         let key = format!("__dyn__{tr}");
@@ -12777,6 +12831,11 @@ impl Checker {
         deref: &Ty,
     ) -> Ty {
         let mut m = self.methods[&(key.to_string(), name.to_string())].clone();
+        let out_ret = if m.is_async {
+            Ty::Future(Box::new(m.ret.clone()))
+        } else {
+            m.ret.clone()
+        };
         // §17.5：blocking 方法同码检查（E0214 / E0520 框架）
         if m.is_blocking && self.in_drop_body > 0 {
             self.err(
@@ -12800,7 +12859,7 @@ impl Checker {
             for a in args {
                 let _ = self.expr(a, None);
             }
-            return m.ret.clone();
+            return out_ret.clone();
         }
         if !m.target_generics.is_empty() {
             let margs = ty_args(&deref, &key);
@@ -12815,6 +12874,12 @@ impl Checker {
                 self.check_target_bounds(&m, &margs);
             }
         }
+        // 泛型 impl 替换后的返回类型（异步方法仅限非泛型 impl，这里不影响 async 口径）
+        let out_ret = if m.is_async {
+            Ty::Future(Box::new(m.ret.clone()))
+        } else {
+            m.ret.clone()
+        };
         match m.self_kind {
             Some(SelfKind::RefMut) => {
                 let _ = self.borrow(base, true);
@@ -12873,7 +12938,7 @@ impl Checker {
                     for a in args {
                         let _ = self.expr(a, None);
                     }
-                    return m.ret.clone();
+                    return out_ret.clone();
                 }
                 NormOutcome::Done {
                     args: normalized,
@@ -12899,7 +12964,7 @@ impl Checker {
             for a in args {
                 let _ = self.expr(a, None);
             }
-            return m.ret.clone();
+            return out_ret.clone();
         }
         if m.own_generics.is_empty() {
             for (i, (a, p)) in args.iter().zip(m.params.iter()).enumerate() {
@@ -12910,7 +12975,7 @@ impl Checker {
                 self.unit_arg_error(&at, p, Some(a));
                 self.eq_or_report(&at, p, "参数类型不匹配");
             }
-            return m.ret.clone();
+            return out_ret.clone();
         }
         // 方法自身的 `U`：从实参推断，检查 bound，再替换签名
         let mut actual = Vec::new();
@@ -12938,7 +13003,12 @@ impl Checker {
             is_extern: false,
             ffi: None,
         };
-        self.check_generic_call(&info, &m.params, &actual, base)
+        let r = self.check_generic_call(&info, &m.params, &actual, base);
+        if m.is_async {
+            Ty::Future(Box::new(r))
+        } else {
+            r
+        }
     }
 
     /// `impl<T: Ord> Vec<T>` 的调用点约束校验：把接收者/目标的实参代进
@@ -12983,6 +13053,11 @@ impl Checker {
         callee: &Expr,
     ) -> Ty {
         let call_span = self.cur_span;
+        let out_ret = if m.is_async {
+            Ty::Future(Box::new(m.ret.clone()))
+        } else {
+            m.ret.clone()
+        };
         // 命名实参 + 默认值归一（与自由函数、方法同一套规则）
         let mut owned_args: Vec<Expr> = args.to_vec();
         let mut pre: Vec<Option<Ty>> = Vec::new();
@@ -13006,7 +13081,7 @@ impl Checker {
                     for a in args {
                         let _ = self.expr(a, None);
                     }
-                    return m.ret.clone();
+                    return out_ret.clone();
                 }
                 NormOutcome::Done {
                     args: normalized,
@@ -13032,7 +13107,7 @@ impl Checker {
             for a in args {
                 let _ = self.expr(a, None);
             }
-            return m.ret.clone();
+            return out_ret.clone();
         }
         let mut map: HashMap<String, Ty> = HashMap::new();
         let mut actual = Vec::new();
@@ -13109,7 +13184,11 @@ impl Checker {
                 self.unit_arg_error(a, p, None);
                 self.eq_or_report(a, p, "参数类型不匹配");
             }
-            return ret;
+            return if m.is_async {
+                Ty::Future(Box::new(ret))
+            } else {
+                ret
+            };
         }
         let info = FnInfo {
             generics: m.own_generics.clone(),
@@ -13125,7 +13204,12 @@ impl Checker {
             is_extern: false,
             ffi: None,
         };
-        self.check_generic_call(&info, &params, &actual, callee)
+        let r = self.check_generic_call(&info, &params, &actual, callee);
+        if m.is_async {
+            Ty::Future(Box::new(r))
+        } else {
+            r
+        }
     }
 
     fn struct_lit(
@@ -14103,6 +14187,7 @@ impl Checker {
             ret,
             span: sig.span,
             is_blocking: false,
+            is_async: false,
             from_core: false,
         };
         let key = format!("__bound__{param}__{decl_tr}__{name}");
@@ -19790,19 +19875,20 @@ fn main() { println(0) }
     }
 
     #[test]
-    fn e0407_has_no_trigger_surface_while_methods_rejected() {
-        // E0407（self 字段借用跨挂起点）的实现挂在借用后检查里，但其唯一
-        // 触发面是 async 方法——v0 方法仍被 LX0301 挡住，因此诊断不可达。
-        // 这里锁定「方法被拒」的现状，异步方法开放时 E0407 自动生效。
+    fn e0407_self_field_borrow_crossing_await_in_async_method() {
         let src = r#"
 struct W { v: i32 }
 impl W {
-    async fn work(): i32 { self.v }
+    async fn work(&self): i32 {
+        let r = &self.v
+        let tick = yield_now().await
+        *r + tick
+    }
 }
 fn main() { println(0) }
 "#;
         let got = codes(src);
-        assert!(got.contains(&"LX0301"), "{got:?}");
+        assert!(got.contains(&"E0407"), "{got:?}");
     }
 
     #[test]
@@ -19822,14 +19908,48 @@ fn main() { println(0) }
     }
 
     #[test]
-    fn async_method_still_rejected() {
-        // M6 只落地顶层 async fn；方法（状态机要捕获 self）仍按未实现挡住
-        let c = codes(
-            "struct S { v: i32 }\n\
-             impl S { async fn tick(): i32 { self.v } }\n\
-             fn main() { println(1) }",
-        );
-        assert_eq!(c, vec!["LX0301"]);
+    fn async_method_accepted_on_inherent_non_generic_impl() {
+        let src = r#"
+struct S { v: i32 }
+impl S {
+    async fn tick(&self): i32 {
+        yield_now().await
+        self.v
+    }
+}
+fn main() { println(1) }
+"#;
+        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
+    }
+
+    #[test]
+    fn async_method_rejected_on_generic_impl() {
+        let src = r#"
+struct S<T> { v: T }
+impl S<T> {
+    async fn tick(self): i32 { 1 }
+}
+fn main() { println(1) }
+"#;
+        let got = codes(src);
+        assert!(got.contains(&"LX0301"), "{got:?}");
+    }
+
+    #[test]
+    fn task_handle_type_annotation_and_arity() {
+        let ok = r#"
+fn work(n: i32): i32 { n }
+fn main() {
+    let h: TaskHandle<i32> = spawn_blocking work(21)
+    let j: JoinHandle<i32> = spawn_thread { work(21) }
+    let a = h.await
+    let b = j.await
+    println(a + b)
+}
+"#;
+        assert!(diags_of(ok).is_empty(), "{:?}", codes(ok));
+        let bad = "fn main() { let h: TaskHandle = spawn_blocking 1 }";
+        assert!(codes(bad).contains(&"LX0238"), "{:?}", codes(bad));
     }
 
     // ---- M7（§16.3 真挂起）：yield_now 内建 / E0408 / E0409 -------------
