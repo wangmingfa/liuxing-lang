@@ -1,0 +1,38 @@
+// 演示跨模块同名 trait：不同模块各自声明 `trait Show`，
+// 方法签名、`impl`、泛型约束与 `&dyn` 都按模块路径互不串台。
+// 运行：lx run examples/types/trait_module.lx
+
+mod shapes {
+    pub trait Show {
+        fn show(&self): str
+    }
+    pub struct Circle { r: f64 }
+    impl Show for Circle {
+        fn show(&self): str { "circle" }
+    }
+    pub fn print_shape(s: &dyn Show) {
+        println(s.show())
+    }
+}
+
+mod scores {
+    pub trait Show {
+        fn show(&self): i64
+    }
+    pub struct Score { n: i64 }
+    impl Show for Score {
+        fn show(&self): i64 { self.n * 10 }
+    }
+    pub fn print_score(s: &dyn Show) {
+        println(s.show())
+    }
+}
+
+fn main() {
+    let c = shapes::Circle { r: 1.0 }
+    let s = scores::Score { n: 4 }
+    println(c.show())
+    println(s.show())
+    shapes::print_shape(&c)
+    scores::print_score(&s)
+}

@@ -577,6 +577,9 @@ pub struct Checker {
     force_std: bool,
     /// `use @a::b::f [as g];` 绑定的名字 -> 绝对路径
     use_bindings: HashMap<String, Vec<String>>,
+    /// 每个模块作用域的 `use` 绑定：模块前缀（包根为 ""）→ 绑定名 → 绝对键。
+    /// 在 `declare` 之后预收集，让签名阶段（impl / 约束 / `dyn`）也能按 `use` 解析。
+    module_uses: HashMap<String, HashMap<String, String>>,
     /// 标了 `pub` 的项的全路径键（跨模块可见；没标只在本模块及子模块可见）
     pub_keys: std::collections::HashSet<String>,
     /// 已登记的 FFI 符号：符号名 -> (形参 ABI 列表, 形参类型, 返回类型, 是否变参, 声明位置, lx 函数键)。
@@ -661,7 +664,7 @@ pub struct Checker {
     /// trait 关联类型的默认绑定：trait 名 -> 关联类型名 -> 默认类型。impl 省略该绑定时回落。
     trait_assoc_defaults: HashMap<String, HashMap<String, Type>>,
     /// trait 关联类型的界限：trait 名 -> 关联类型名 -> 界限路径列表。impl 绑定时校验。
-    trait_assoc_bounds: HashMap<String, HashMap<String, Vec<Path>>>,
+    trait_assoc_bounds: HashMap<String, HashMap<String, Vec<String>>>,
     /// 代码里出现的 `&dyn Trait` / `&mut dyn Trait`（trait 名，span），签名后统一校验 trait 存在与对象安全。
     dyn_refs: Vec<(String, Vec<(String, Ty)>, Span)>,
     /// 对象安全校验过的 trait -> 是否通过（同一 trait 只诊断一次）
@@ -1266,6 +1269,7 @@ impl Checker {
             mod_path: Vec::new(),
             force_std: false,
             use_bindings: HashMap::new(),
+            module_uses: HashMap::new(),
             pub_keys: std::collections::HashSet::new(),
             pkg_deps: prog.pkg_deps.clone(),
             pkg_prefixes: prog.pkg_prefixes.clone(),
@@ -1348,6 +1352,7 @@ impl Checker {
     /// 检查流水线：声明 → 内建类型 → 签名 → 析构分析 → 函数体 → 借用后置判定
     fn run(&mut self, prog: &Program) {
         self.declare(prog);
+        self.collect_module_uses(prog);
         self.install_builtin_types();
         self.lower_aliases();
         self.signatures(prog);
@@ -1563,19 +1568,75 @@ impl Checker {
 
     /// 裸名字的候选键：模块链 + `use` 绑定
     fn name_keys(&self, name: &str) -> Vec<String> {
+        let floor = self.pkg_root_len();
         let mut out = Vec::new();
-        for i in (self.pkg_root_len()..=self.mod_path.len()).rev() {
+        for i in (floor..=self.mod_path.len()).rev() {
             let mut v = self.mod_path[..i].to_vec();
             v.push(name.to_string());
             out.push(v.join("::"));
         }
-        if let Some(p) = self.use_bindings.get(name) {
-            out.push(p.join("::"));
+        // 模块作用域的 `use` 绑定（由内向外）
+        for i in (floor..=self.mod_path.len()).rev() {
+            let mk = self.mod_path[..i].join("::");
+            if let Some(m) = self.module_uses.get(&mk) {
+                if let Some(k) = m.get(name) {
+                    if !out.contains(k) {
+                        out.push(k.clone());
+                    }
+                }
+            }
         }
-        if self.pkg_root_len() > 0 && matches!(name, "Result" | "Option") {
+        if let Some(p) = self.use_bindings.get(name) {
+            let k = p.join("::");
+            if !out.contains(&k) {
+                out.push(k);
+            }
+        }
+        if floor > 0 && matches!(name, "Result" | "Option") {
             out.push(name.to_string());
         }
         out
+    }
+
+    /// 预收集所有模块作用域的 `use` 绑定（`declare` 之后、`signatures` 之前）。
+    fn collect_module_uses(&mut self, prog: &Program) {
+        for item in &prog.items {
+            match item {
+                Item::Use(u) => {
+                    let Some(last) = u.path.last().cloned() else {
+                        continue;
+                    };
+                    let bind = u.alias.clone().unwrap_or(last);
+                    let resolved = self.resolve_path(&u.path).or_else(|| {
+                        self.path_keys(&u.path)
+                            .into_iter()
+                            .find(|k| self.type_aliases.contains_key(k))
+                    });
+                    if let Some(k) = resolved {
+                        let mk = self.mod_path.join("::");
+                        self.module_uses
+                            .entry(mk)
+                            .or_default()
+                            .insert(bind.clone(), k.clone());
+                        let segs: Vec<String> = k.split("::").map(|s| s.to_string()).collect();
+                        self.const_inits.use_bindings.insert(bind, segs);
+                    }
+                }
+                Item::Mod(m) => {
+                    if let Some(inner) = &m.items {
+                        let dummy = Program {
+                            items: inner.clone(),
+                            pkg_deps: Vec::new(),
+                            pkg_prefixes: Vec::new(),
+                        };
+                        self.mod_path.push(m.name.clone());
+                        self.collect_module_uses(&dummy);
+                        self.mod_path.pop();
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
     fn struct_of(&self, name: &str) -> Option<&StructInfo> {
@@ -1694,6 +1755,40 @@ impl Checker {
                 || self.enums.contains_key(k)
                 || self.traits.contains_key(k)
         })
+    }
+
+    /// 源码里的 trait 路径 → 已登记 trait 键（内建 trait 为裸名，用户 trait 为模块全路径键）。
+    fn resolve_trait_path(&self, path: &[String]) -> Option<String> {
+        let keys = if path.len() == 1 {
+            self.name_keys(&path[0])
+        } else {
+            self.path_keys(path)
+        };
+        keys.into_iter().find(|k| self.traits.contains_key(k))
+    }
+
+    /// 泛型参数约束的 trait 路径按当前模块上下文解析成 trait 键（未解析到的保留路径文本，
+    /// 交由后续约束检查/调用点报错）。
+    fn resolve_bounds(&self, g: &[GenericParam]) -> Vec<(String, Vec<String>)> {
+        g.iter()
+            .map(|p| {
+                (
+                    p.name.clone(),
+                    p.bounds
+                        .iter()
+                        .map(|b| {
+                            self.resolve_trait_path(b).unwrap_or_else(|| {
+                                b.iter()
+                                    .filter(|s| s.as_str() != "@" && s.as_str() != "self")
+                                    .cloned()
+                                    .collect::<Vec<_>>()
+                                    .join("::")
+                            })
+                        })
+                        .collect(),
+                )
+            })
+            .collect()
     }
 
     // ---- 第一遍：名字 ---------------------------------------------------
@@ -1815,6 +1910,20 @@ impl Checker {
                     }
                     let _ = self.globals.insert(key, (Ty::Error, g.is_mut));
                 }
+                Item::Trait(t) => {
+                    let key = self.key_of(&t.name);
+                    if t.is_pub {
+                        self.pub_keys.insert(key.clone());
+                    }
+                    let builtin = matches!(
+                        t.name.as_str(),
+                        "Display" | "Eq" | "Hash" | "Ord" | "IntoIterator"
+                    );
+                    if self.traits.contains_key(&key) && !builtin {
+                        self.err_at("LX0231", format!("trait `{}` 重复定义", t.name), t.span);
+                    }
+                    self.traits.entry(key).or_default();
+                }
                 Item::Mod(m) => {
                     let dummy = Program {
                         items: m.items.clone().unwrap_or_default(),
@@ -1833,12 +1942,13 @@ impl Checker {
     // ---- 第二遍：签名 ---------------------------------------------------
 
     fn register_trait_shell(&mut self, t: &crate::ast::TraitDecl) {
+        let key = self.key_of(&t.name);
         self.traits.insert(
-            t.name.clone(),
+            key.clone(),
             t.methods.iter().map(|m| m.name.clone()).collect(),
         );
         self.trait_method_sigs.insert(
-            t.name.clone(),
+            key.clone(),
             t.methods
                 .iter()
                 .map(|m| (m.name.clone(), m.clone()))
@@ -1850,9 +1960,9 @@ impl Checker {
                 defaults.insert(m.name.clone(), m.clone());
             }
         }
-        self.trait_defaults.insert(t.name.clone(), defaults);
+        self.trait_defaults.insert(key.clone(), defaults);
         self.trait_assocs.insert(
-            t.name.clone(),
+            key.clone(),
             t.assocs.iter().map(|a| a.name.clone()).collect(),
         );
         let mut assoc_defaults = HashMap::new();
@@ -1862,46 +1972,59 @@ impl Checker {
             }
         }
         self.trait_assoc_defaults
-            .insert(t.name.clone(), assoc_defaults);
+            .insert(key.clone(), assoc_defaults);
         let mut assoc_bounds = HashMap::new();
         for a in &t.assocs {
             if !a.bounds.is_empty() {
-                assoc_bounds.insert(a.name.clone(), a.bounds.clone());
+                let resolved: Vec<String> = a
+                    .bounds
+                    .iter()
+                    .map(|bd| {
+                        self.resolve_trait_path(bd)
+                            .unwrap_or_else(|| bd.last().cloned().unwrap_or_default())
+                    })
+                    .collect();
+                assoc_bounds.insert(a.name.clone(), resolved);
             }
         }
-        self.trait_assoc_bounds.insert(t.name.clone(), assoc_bounds);
-        self.trait_supers.entry(t.name.clone()).or_default();
-        self.trait_ancestors.entry(t.name.clone()).or_default();
+        self.trait_assoc_bounds.insert(key.clone(), assoc_bounds);
+        self.trait_supers.entry(key.clone()).or_default();
+        self.trait_ancestors.entry(key).or_default();
     }
 
     /// 解析 `trait B: A + C` 的直接父接口：父 trait 必须已声明（或为内建），
     /// 重名去重并保留源序；父链展开在 `compute_trait_ancestors` 里统一做。
     fn resolve_trait_supers(&mut self, t: &crate::ast::TraitDecl) {
+        let key = self.key_of(&t.name);
         let mut supers: Vec<String> = Vec::new();
         for p in &t.supers {
-            let Some(name) = p.last().cloned() else {
-                continue;
-            };
-            if !self.traits.contains_key(&name) {
+            let Some(name) = self.resolve_trait_path(p) else {
+                let shown: String = p
+                    .iter()
+                    .filter(|s| s.as_str() != "@" && s.as_str() != "self")
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("::");
                 self.err_at(
                     "LX0249",
-                    format!("trait `{}` 继承的父 trait `{name}` 未定义", t.name),
+                    format!("trait `{}` 继承的父 trait `{shown}` 未定义", t.name),
                     t.span,
                 );
                 continue;
-            }
+            };
             if !supers.contains(&name) {
                 supers.push(name);
             }
         }
-        self.trait_supers.insert(t.name.clone(), supers);
+        self.trait_supers.insert(key, supers);
     }
 
     fn compute_trait_ancestors(&mut self, t: &crate::ast::TraitDecl) {
+        let key = self.key_of(&t.name);
         let mut out: Vec<String> = Vec::new();
-        let mut visiting: Vec<String> = vec![t.name.clone()];
+        let mut visiting: Vec<String> = vec![key.clone()];
         let mut cycle = false;
-        self.collect_trait_ancestors(&t.name, &mut visiting, &mut out, &mut cycle);
+        self.collect_trait_ancestors(&key, &mut visiting, &mut out, &mut cycle);
         if cycle {
             self.err_at(
                 "LX0259",
@@ -1909,7 +2032,7 @@ impl Checker {
                 t.span,
             );
         }
-        self.trait_ancestors.insert(t.name.clone(), out);
+        self.trait_ancestors.insert(key, out);
     }
 
     fn collect_trait_ancestors(
@@ -2074,8 +2197,8 @@ impl Checker {
                 }
                 Item::Fn(f) => {
                     let generics = generic_names(&f.generics);
-                    let saved_bounds =
-                        std::mem::replace(&mut self.cur_bounds, generic_bounds(&f.generics));
+                    let fbounds = self.resolve_bounds(&f.generics);
+                    let saved_bounds = std::mem::replace(&mut self.cur_bounds, fbounds.clone());
                     let mut params = Vec::new();
                     for p in &f.params {
                         match &p.ty {
@@ -2107,7 +2230,7 @@ impl Checker {
                         self.key_of(&f.name),
                         FnInfo {
                             generics,
-                            bounds: generic_bounds(&f.generics),
+                            bounds: fbounds,
                             params,
                             param_names,
                             param_labels,
@@ -2123,8 +2246,8 @@ impl Checker {
                 }
                 Item::Impl(b) => {
                     let tgens: Vec<String> = impl_block_generics(b);
-                    let saved_bounds =
-                        std::mem::replace(&mut self.cur_bounds, generic_bounds(&b.generics));
+                    let ibounds = self.resolve_bounds(&b.generics);
+                    let saved_bounds = std::mem::replace(&mut self.cur_bounds, ibounds);
                     // 别名不能作 impl 目标：别名是透明书写简写，若放过，`impl Text`
                     // 的方法会静默登记到目标类型上（MoonUI 记录的坑），且别名名没有
                     // 自己的方法表。要给目标类型加方法请直接 `impl Widget`。
@@ -2158,7 +2281,18 @@ impl Checker {
                     // 用指纹键分家，泛型声明 / open-args 保持裸名（回落通道）
                     let key = impl_key(&target);
                     // 关联类型绑定：降低成具体类型，`Self::Item` 方法签名按此回落。
-                    let tr_name = b.trait_path.as_ref().and_then(|p| p.last()).cloned();
+                    let tr_key = b
+                        .trait_path
+                        .as_ref()
+                        .and_then(|p| self.resolve_trait_path(p));
+                    let tr_written = b.trait_path.as_ref().map(|p| {
+                        p.iter()
+                            .filter(|s| s.as_str() != "@" && s.as_str() != "self")
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join("::")
+                    });
+                    let tr_name = tr_key.clone();
                     let expected = tr_name
                         .as_ref()
                         .and_then(|n| self.trait_assocs.get(n))
@@ -2221,10 +2355,9 @@ impl Checker {
                     let saved_assoc = std::mem::replace(&mut self.cur_assoc, assoc_map.clone());
                     // 用户声明 trait 的 impl 完整性 / 签名校验（内建 trait 各有专门检查，
                     // 如 Hash→LX0314、Ord 空体检查，不走这里）。
-                    if let Some(tr) = &b.trait_path {
-                        let tr_name = tr.last().cloned().unwrap_or_default();
-                        if self.trait_method_sigs.contains_key(&tr_name) {
-                            self.check_trait_impl_sig(b, &tr_name, &tgens);
+                    if let Some(tr_name) = &tr_key {
+                        if self.trait_method_sigs.contains_key(tr_name) {
+                            self.check_trait_impl_sig(b, tr_name, &tgens);
                             self.trait_impl_assocs
                                 .insert((impl_k.clone(), tr_name.clone()), assoc_map.clone());
                             if !tgens.is_empty() {
@@ -2234,7 +2367,7 @@ impl Checker {
                         }
                     }
                     // impl 头上的约束：trait 名必须可用（内建界限或已声明的 trait）
-                    for (g, bs) in generic_bounds(&b.generics) {
+                    for (g, bs) in self.resolve_bounds(&b.generics) {
                         for tr in &bs {
                             if !self.traits.contains_key(tr.as_str())
                                 && !matches!(
@@ -2250,29 +2383,36 @@ impl Checker {
                             }
                         }
                     }
-                    if let (Some(tr), Some(k)) = (&b.trait_path, &key) {
-                        let tr_name = tr.last().cloned().unwrap_or_default();
+                    if let (Some(_tr), Some(k)) = (&b.trait_path, &key) {
                         // trait 必须已声明（内建的 Display/Eq/IntoIterator 始终可用）
-                        if !self.traits.contains_key(&tr_name) {
+                        if let Some(tr_name) = &tr_key {
+                            if self.is_visible(tr_name) {
+                                self.trait_impls
+                                    .entry(k.clone())
+                                    .or_default()
+                                    .push(tr_name.clone());
+                                if self.trait_method_sigs.contains_key(tr_name) {
+                                    self.trait_impl_sites.push((
+                                        k.clone(),
+                                        tr_name.clone(),
+                                        b.span,
+                                    ));
+                                }
+                                // `impl Hash` 的方法签名有硬要求（设计稿 §4.1）：
+                                // 键的哈希是表的正确性前提，签名不对当场报 LX0314。
+                                if tr_name == "Hash" {
+                                    self.check_hash_impl_sig(b);
+                                }
+                            } else {
+                                self.require_visible(tr_name, b.target_span(), " trait");
+                            }
+                        } else {
+                            let shown = tr_written.clone().unwrap_or_default();
                             self.err_at(
                                 "LX0249",
-                                format!("未定义的 trait `{tr_name}`"),
+                                format!("未定义的 trait `{shown}`"),
                                 b.target_span(),
                             );
-                        } else {
-                            self.trait_impls
-                                .entry(k.clone())
-                                .or_default()
-                                .push(tr_name.clone());
-                            if self.trait_method_sigs.contains_key(&tr_name) {
-                                self.trait_impl_sites
-                                    .push((k.clone(), tr_name.clone(), b.span));
-                            }
-                            // `impl Hash` 的方法签名有硬要求（设计稿 §4.1）：
-                            // 键的哈希是表的正确性前提，签名不对当场报 LX0314。
-                            if tr_name == "Hash" {
-                                self.check_hash_impl_sig(b);
-                            }
                         }
                     }
                     for m in &b.methods {
@@ -2362,8 +2502,8 @@ impl Checker {
                                 MethodInfo {
                                     own_generics: own_generics.clone(),
                                     target_generics: tgens.clone(),
-                                    bounds: generic_bounds(&m.generics),
-                                    target_bounds: generic_bounds(&b.generics),
+                                    bounds: self.resolve_bounds(&m.generics),
+                                    target_bounds: self.resolve_bounds(&b.generics),
                                     self_kind,
                                     params,
                                     param_names,
@@ -2380,11 +2520,10 @@ impl Checker {
                     }
                     // trait 默认方法回落：impl 没写的带体默认方法，按默认体登记到本类型上。
                     // 纯签名（无体）的方法仍按现行宽松口径，不强制 impl 必须提供。
-                    if let (Some(tr), Some(k)) = (&b.trait_path, &key) {
-                        let tr_name = tr.last().cloned().unwrap_or_default();
+                    if let (Some(tr_name), Some(k)) = (&tr_key, &key) {
                         let defaults: Vec<(String, FnSig)> = self
                             .trait_defaults
-                            .get(&tr_name)
+                            .get(tr_name)
                             .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
                             .unwrap_or_default();
                         {
@@ -2430,7 +2569,7 @@ impl Checker {
                                         own_generics: Vec::new(),
                                         target_generics: tgens.clone(),
                                         bounds: Vec::new(),
-                                        target_bounds: generic_bounds(&b.generics),
+                                        target_bounds: self.resolve_bounds(&b.generics),
                                         self_kind: dself,
                                         params: fparams,
                                         param_names,
@@ -2528,7 +2667,7 @@ impl Checker {
                     let is_ord = b
                         .trait_path
                         .as_ref()
-                        .and_then(|p| p.last())
+                        .and_then(|p| self.resolve_trait_path(p))
                         .is_some_and(|s| s == "Ord");
                     if !is_ord {
                         continue;
@@ -2651,7 +2790,7 @@ impl Checker {
                     let is_eq = b.derived
                         && b.trait_path
                             .as_ref()
-                            .and_then(|p| p.last())
+                            .and_then(|p| self.resolve_trait_path(p))
                             .is_some_and(|s| s == "Eq");
                     if !is_eq {
                         continue;
@@ -2727,7 +2866,7 @@ impl Checker {
                     let is_hash = b.derived
                         && b.trait_path
                             .as_ref()
-                            .and_then(|p| p.last())
+                            .and_then(|p| self.resolve_trait_path(p))
                             .is_some_and(|s| s == "Hash");
                     if !is_hash {
                         continue;
@@ -2983,19 +3122,22 @@ impl Checker {
                 Item::Fn(f) => self.check_fn(f, None, &[], &[]),
                 Item::Impl(b) => {
                     let tgens = impl_block_generics(b);
-                    let tbounds = generic_bounds(&b.generics);
+                    let tbounds = self.resolve_bounds(&b.generics);
                     let saved_bounds = std::mem::replace(&mut self.cur_bounds, tbounds.clone());
                     let target = self.lower_ty(&b.target, &tgens, b.target_span());
                     let derived_eq = b.derived
                         && b.trait_path
                             .as_ref()
-                            .and_then(|p| p.last())
+                            .and_then(|p| self.resolve_trait_path(p))
                             .is_some_and(|s| s == "Eq");
                     let saved = self.in_derived_eq_body;
                     if derived_eq {
                         self.in_derived_eq_body = true;
                     }
-                    let tr_name = b.trait_path.as_ref().and_then(|p| p.last()).cloned();
+                    let tr_name = b
+                        .trait_path
+                        .as_ref()
+                        .and_then(|p| self.resolve_trait_path(p));
                     let expected = tr_name
                         .as_ref()
                         .and_then(|n| self.trait_assocs.get(n))
@@ -4022,10 +4164,9 @@ impl Checker {
         // 方法体里既能看见自己 `fn f<U: …>` 的约束，也能看见 impl 头上的
         // `impl<T: Ord> Vec<T>`——后者决定方法体里能不能对 `T` 做大小比较；
         // 返回类型里的 `T::Item` 投影也需要约束表，所以在降级签名前就换好。
-        let saved_bounds = std::mem::replace(
-            &mut self.cur_bounds,
-            merge_bounds(generic_bounds(&f.generics), extra_bounds),
-        );
+        let fbounds = self.resolve_bounds(&f.generics);
+        let saved_bounds =
+            std::mem::replace(&mut self.cur_bounds, merge_bounds(fbounds, extra_bounds));
         let ret = f
             .ret
             .as_ref()
@@ -5258,9 +5399,24 @@ impl Checker {
             Type::Ref { mutable, inner } => {
                 // `&dyn Trait` / `&mut dyn Trait`：借用胖指针（第一批 trait object）。
                 if let Type::Dyn(path, bindings_ast) = inner.as_ref() {
-                    let Some(name) = path.last().cloned() else {
+                    if path.is_empty() {
                         self.err_at("LX0263", "`dyn` 后缺少 trait 名", span);
                         return Ty::Error;
+                    }
+                    let name = match self.resolve_trait_path(path) {
+                        Some(key) => {
+                            if !self.is_visible(&key) {
+                                self.require_visible(&key, span, " trait");
+                                return Ty::Error;
+                            }
+                            key
+                        }
+                        None => path
+                            .iter()
+                            .filter(|s| s.as_str() != "@" && s.as_str() != "self")
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join("::"),
                     };
                     let mut provided = Vec::new();
                     for (bn, bt) in bindings_ast {
@@ -14473,13 +14629,14 @@ impl Checker {
                 let Item::Impl(pb) = item else {
                     continue;
                 };
-                if pb
+                let Some(pkey) = pb
                     .trait_path
                     .as_ref()
-                    .and_then(|p| p.last())
-                    .map(|s| s.as_str())
-                    != Some(anc.as_str())
-                {
+                    .and_then(|p| self.resolve_trait_path(p))
+                else {
+                    continue;
+                };
+                if pkey != anc {
                     continue;
                 }
                 let ptgens = impl_block_generics(pb);
@@ -14519,13 +14676,14 @@ impl Checker {
     fn validate_trait_assoc_bounds(&mut self, t: &crate::ast::TraitDecl) {
         for a in &t.assocs {
             for bd in &a.bounds {
-                let Some(name) = bd.last() else { continue };
-                if !self.traits.contains_key(name.as_str())
-                    && !matches!(
-                        name.as_str(),
-                        "Display" | "Eq" | "Ord" | "IntoIterator" | "Copy" | "Hash"
-                    )
-                {
+                let Some(shown) = bd.last() else { continue };
+                if self.resolve_trait_path(bd).is_none() && shown != "Copy" {
+                    let name = bd
+                        .iter()
+                        .filter(|s| s.as_str() != "@" && s.as_str() != "self")
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join("::");
                     self.err_at(
                         "LX0249",
                         format!(
@@ -14557,7 +14715,11 @@ impl Checker {
                     self.mod_path.pop();
                 }
                 Item::Impl(b) => {
-                    let Some(tr) = b.trait_path.as_ref().and_then(|p| p.last()).cloned() else {
+                    let Some(tr) = b
+                        .trait_path
+                        .as_ref()
+                        .and_then(|p| self.resolve_trait_path(p))
+                    else {
                         continue;
                     };
                     let Some(bounds_map) = self.trait_assoc_bounds.get(&tr).cloned() else {
@@ -14567,8 +14729,8 @@ impl Checker {
                         continue;
                     }
                     let tgens = impl_block_generics(b);
-                    let saved_bounds =
-                        std::mem::replace(&mut self.cur_bounds, generic_bounds(&b.generics));
+                    let ibounds = self.resolve_bounds(&b.generics);
+                    let saved_bounds = std::mem::replace(&mut self.cur_bounds, ibounds);
                     let mut checked: HashSet<String> = HashSet::new();
                     for ab in &b.assocs {
                         let Some(bounds) = bounds_map.get(&ab.name) else {
@@ -14747,11 +14909,10 @@ impl Checker {
         trait_name: &str,
         assoc: &str,
         ty: &Ty,
-        bounds: &[Path],
+        bounds: &[String],
         span: Span,
     ) {
-        for bd in bounds {
-            let Some(bound) = bd.last() else { continue };
+        for bound in bounds {
             if !self.satisfies(ty, bound) {
                 self.err_at(
                     "LX0255",
@@ -15415,21 +15576,6 @@ fn builtin_traits() -> HashMap<String, Vec<String>> {
     m.insert("Ord".to_string(), Vec::new());
     m.insert("IntoIterator".to_string(), vec!["into_iter".to_string()]);
     m
-}
-
-/// 泛型参数名 -> 声明的 trait 约束（多段路径取最后一段）。
-fn generic_bounds(g: &[GenericParam]) -> Vec<(String, Vec<String>)> {
-    g.iter()
-        .map(|p| {
-            (
-                p.name.clone(),
-                p.bounds
-                    .iter()
-                    .filter_map(|b| b.last().cloned())
-                    .collect::<Vec<_>>(),
-            )
-        })
-        .collect()
 }
 
 /// 用参数类型模式匹配实参类型，推断泛型实参（只处理直接出现的位置）。

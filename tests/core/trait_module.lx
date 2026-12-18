@@ -1,0 +1,117 @@
+// 跨模块同名 trait：每个模块各自声明/实现同名 trait，互不串台。
+// 覆盖：不同方法签名、use 绑定、泛型约束、dyn trait object、继承、关联类型。
+
+mod alpha {
+    pub trait Show {
+        fn show(&self): str
+        fn tag(&self): str { "alpha" }
+    }
+    pub struct A { v: i64 }
+    impl Show for A {
+        fn show(&self): str { "A" }
+    }
+    pub fn via_dyn(x: &dyn Show): str { x.show() + ":" + x.tag() }
+}
+
+mod beta {
+    pub trait Show {
+        fn show(&self): i64
+    }
+    pub struct B { v: i64 }
+    impl Show for B {
+        fn show(&self): i64 { self.v + 10 }
+    }
+    pub fn via_dyn(x: &dyn Show): i64 { x.show() }
+}
+
+mod gamma {
+    use alpha::Show;
+    pub struct G { v: i64 }
+    impl Show for G {
+        fn show(&self): str { "G" }
+    }
+}
+
+mod parent {
+    pub trait Named { fn name(&self): str }
+    pub trait Show: Named {
+        fn show(&self): str { self.name() + "!" }
+    }
+    pub struct P { v: i64 }
+    impl Named for P { fn name(&self): str { "P" } }
+    impl Show for P {}
+}
+
+mod other {
+    pub trait Named { fn name(&self): i64 }
+    pub trait Show: Named {
+        fn show(&self): i64 { self.name() * 2 }
+    }
+    pub struct Q { v: i64 }
+    impl Named for Q { fn name(&self): i64 { self.v } }
+    impl Show for Q {}
+}
+
+mod seq_a {
+    pub trait Seq {
+        type Item;
+        fn first(&self): Self::Item
+    }
+    pub struct SA { v: i64 }
+    impl Seq for SA {
+        type Item = i64;
+        fn first(&self): i64 { self.v }
+    }
+}
+
+mod seq_b {
+    pub trait Seq {
+        type Item;
+        fn first(&self): Self::Item
+    }
+    pub struct SB { s: str }
+    impl Seq for SB {
+        type Item = str;
+        fn first(&self): str { self.s }
+    }
+}
+
+fn take_alpha<T: alpha::Show>(x: &T): str { x.show() }
+fn take_beta<T: beta::Show>(x: &T): i64 { x.show() }
+
+fn main() {
+    let a = alpha::A { v: 1 }
+    let b = beta::B { v: 2 }
+    let g = gamma::G { v: 3 }
+    println(a.show())
+    println(b.show())
+    println(g.show())
+    println(take_alpha(&a))
+    println(take_alpha(&g))
+    println(take_beta(&b))
+    let da: &dyn alpha::Show = &a
+    let db: &dyn beta::Show = &b
+    println(da.show())
+    println(da.tag())
+    println(db.show())
+    println(alpha::via_dyn(&a))
+    println(beta::via_dyn(&b))
+
+    let p = parent::P { v: 1 }
+    let q = other::Q { v: 4 }
+    println(p.show())
+    println(q.show())
+    let dp: &dyn parent::Show = &p
+    let dq: &dyn other::Show = &q
+    println(dp.show())
+    println(dq.show())
+
+    let sa = seq_a::SA { v: 7 }
+    let sb = seq_b::SB { s: "hi" }
+    println(sa.first())
+    println(sb.first())
+    let dsa: &dyn seq_a::Seq<Item = i64> = &sa
+    let dsb: &dyn seq_b::Seq<Item = str> = &sb
+    println(dsa.first())
+    println(dsb.first())
+}
