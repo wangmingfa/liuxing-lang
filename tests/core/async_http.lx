@@ -1,8 +1,8 @@
 // 演示 core::http_async 异步 HTTP/1.1 客户端：get / post / request（自动跟随 302）
-// 与 https:// 未支持错误；本地回环 HTTP 服务由同进程同步 TcpListener 线程提供。
+// 与 URL 校验错误；本地回环 HTTP 服务由同进程同步 TcpListener 线程提供。
 // 运行：lx run examples/async/async_http.lx
 // 预期输出：hello: 200 AbC hello world / post: 200 none POST:abc /
-// redirect: 200 none hello world / https: ERR TLS 未支持
+// redirect: 200 none hello world / https: ERR HTTP: URL 缺少主机
 
 use core::http::HttpResponse;
 use core::http_async::get;
@@ -68,7 +68,7 @@ async fn main(): Result<(), str> {
     let empty: Vec<u8> = Vec::new()
     let r3 = request("GET", base + "/redirect", &hs, "", &empty[..], false, 3).await
     show("redirect", r3)
-    let r4 = get("https://example.com/").await
+    let r4 = get("https://").await
     show("https", r4)
 
     let res = h.await

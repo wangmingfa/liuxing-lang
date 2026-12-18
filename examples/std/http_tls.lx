@@ -1,0 +1,30 @@
+// 演示 HTTPS/TLS URL 解析（core::http::parse_url_tls）与系统 OpenSSL 依赖行为：
+// https 默认端口 443；带 URL 参数时发真实请求（需系统已安装 OpenSSL，缺失会 panic 并提示安装）：
+//   lx run examples/std/http_tls.lx -- https://example.com/
+// 无参数时只做离线解析演示，不访问网络。
+use core::http::parse_url_tls
+use core::http::get
+
+fn describe(u: str) {
+    match parse_url_tls(u) {
+        Result::Ok(p) => println(`url=${u} host=${p.0} port=${p.3} path=${p.2} tls=${p.4}`),
+        Result::Err(e) => println(`url=${u} error: ${e}`),
+    }
+}
+
+fn main() {
+    let a = args()
+    if a.len() > 0 {
+        let url = a[0]
+        match get(url) {
+            Result::Ok(resp) => println("status=" + to_string(resp.status) + " body_len=" + to_string(resp.body.len())),
+            Result::Err(m) => println("error: " + m),
+        }
+        return
+    }
+    describe("https://example.com/path")
+    describe("https://example.com:8443/path")
+    describe("http://example.com/")
+    describe("ftp://example.com/")
+    describe("https://")
+}

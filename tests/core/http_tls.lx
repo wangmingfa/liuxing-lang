@@ -1,0 +1,18 @@
+// TLS/URL 解析离线自测：parse_url_tls 对 http/https/非法协议/缺主机的确定性结果。
+use core::http::parse_url_tls
+
+fn show(u: str) {
+    match parse_url_tls(u) {
+        Result::Ok(p) => println(`ok ${p.0}|${p.1}|${p.2}|${p.3}|${p.4}`),
+        Result::Err(e) => println("err " + e),
+    }
+}
+
+fn main() {
+    show("https://example.com/a?b=1")
+    show("https://example.com:8443/x")
+    show("http://example.com/")
+    show("http://127.0.0.1:8080/")
+    show("ftp://x")
+    show("https://")
+}

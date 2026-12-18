@@ -282,7 +282,7 @@ fn main() {{
     show("chunked", get("{base}/chunked"))
     show("close", get("{base}/close"))
     show("post", post("{base}/echo", "text/plain", "abc"))
-    show("https", get("https://example.com/"))
+    show("https", get("https://"))
     show("bad", get("ftp://x"))
 }}
 "#
@@ -298,8 +298,8 @@ fn main() {{
          chunked 200 none Hello world\n\
          close 404 none no length\n\
          post 200 none POST:abc\n\
-         https ERR TLS 未支持\n\
-         bad ERR HTTP: 仅支持 http:// URL\n"
+         https ERR HTTP: URL 缺少主机\n\
+         bad ERR HTTP: 仅支持 http:// 或 https:// URL\n"
     );
     assert!(ok.load(Ordering::SeqCst));
 }
@@ -497,7 +497,7 @@ fn core_http_offline_errors() {
     assert!(err.is_empty(), "不应有诊断：{err}");
     assert_eq!(
         out,
-        "TLS 未支持\nHTTP: 仅支持 http:// URL\nHTTP: URL 端口必须在 1..65535\nHTTP: URL 缺少主机\nTLS 未支持\nHTTP: 请求头名称非法\nHTTP: 请求头值包含非法换行\nHTTP: 不允许自定义托管请求头 Host\nHTTP: 超时不能为负\nHTTP: 重定向次数必须在 0..10\nHTTP: 请求方法非法\n"
+        "HTTP: URL 缺少主机\nHTTP: 仅支持 http:// 或 https:// URL\nHTTP: URL 端口必须在 1..65535\nHTTP: URL 缺少主机\nHTTP: URL 缺少主机\nHTTP: 请求头名称非法\nHTTP: 请求头值包含非法换行\nHTTP: 不允许自定义托管请求头 Host\nHTTP: 超时不能为负\nHTTP: 重定向次数必须在 0..10\nHTTP: 请求方法非法\n"
     );
 }
 
@@ -1403,6 +1403,6 @@ fn core_async_http_case_runs() {
     assert!(stderr.is_empty(), "不应有诊断：{stderr}");
     assert_eq!(
         stdout,
-        "hello: 200 AbC hello world\npost: 200 none POST:abc\nredirect: 200 none hello world\nhttps: ERR TLS 未支持\n"
+        "hello: 200 AbC hello world\npost: 200 none POST:abc\nredirect: 200 none hello world\nhttps: ERR HTTP: URL 缺少主机\n"
     );
 }

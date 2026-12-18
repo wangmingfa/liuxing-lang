@@ -14,6 +14,8 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| P3 TLS 客户端（系统 OpenSSL 动态加载）：运行时 dlopen/LoadLibrary libssl/libcrypto（1.1/3.x），缺失依赖 panic 并给出各平台安装方式；同步/异步 HTTPS 客户端（TLS 1.2/1.3、SNI、证书链与主机名校验），core::http / core::http_async 接入 https://；补 TLS 本地集成测试与文档 | doubao-agent | feat/tls-openssl | 12-18 | `crates/lx/src/codegen.rs`、`core/http.lx`、`core/http_async.lx`、`crates/lx/tests/net.rs`、`docs/design/流星语言系统接口分层设计-v2.md`、`docs/tutorial/17.resources.md`、`docs/tutorial/19.concurrency.md`、`docs/design/SPEC-CORE.md`、`.agents/TASKS.md` |
+| DSL `lx.dsl.toml` `base = "str"` 多根/结构解析补全（`roots = "fragment"` + `sep` 顶层切分、`${}`/转义感知、空段跳过与空片段 `LX0365`、配置校验 `LX0366`、LSP 键名/文案、文档与回归） | wangmingfa | feat/dsl-str-roots | 12-18 | `crates/lx/src/dslcfg.rs`、`crates/lx/src/dsl.rs`、`crates/lx/src/lsp.rs`、`crates/lx/tests/dsl_config.rs`、`tests/core/dsl_config/`、`examples/dsl/dsl_config/`、`docs/tutorial/05.strings.md`、`docs/tutorial/21.appendix.md`、`docs/design/流星语言DSL设计-v1.md`、`PROGRESS.md` |
 
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）

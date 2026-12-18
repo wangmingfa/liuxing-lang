@@ -1,5 +1,5 @@
-// 同步 HTTP/1.1 客户端（core::http）：GET / POST，仅支持 http://；
-// https:// 明确返回 Err("TLS 未支持")。响应体支持 Content-Length、chunked
+// 同步 HTTP/1.1 客户端（core::http）：GET / POST，支持 http:// 与 https://
+//（https 经系统 OpenSSL 动态加载，缺失依赖会 panic 并提示安装）。响应体支持 Content-Length、chunked
 // 与连接关闭定界，默认不跟随 3xx；HttpRequest 可定制方法/请求头/超时/重定向。
 // 无参数运行演示离线校验路径；带 URL 可发真实请求：
 //   lx run examples/std/http.lx -- http://127.0.0.1:8080/hello
@@ -27,11 +27,11 @@ fn main() {
         fetch(a[0])
         return
     }
-    // 离线演示：https 未支持、非 http:// URL 被拒、端口非法
-    fetch("https://example.com/")
+    // 离线演示：URL 缺少主机、非 http(s) URL 被拒、端口非法
+    fetch("https://")
     fetch("ftp://example.com/")
     fetch("http://127.0.0.1:0/")
-    match post("https://example.com/", "text/plain", "hello") {
+    match post("https://", "text/plain", "hello") {
         Result::Ok(_) => println("ok?"),
         Result::Err(m) => println("post error: " + m),
     }

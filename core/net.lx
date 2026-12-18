@@ -10,6 +10,7 @@
 
 pub struct TcpStream {
     fd: i64,
+    tls: i64,
     closed: bool,
 }
 
@@ -17,7 +18,33 @@ impl TcpStream {
     // 连接 host:port；支持域名解析（失败返回 Err，消息含原因）
     fn connect(host: str, port: i32): Result<TcpStream, str> {
         let fd = net_connect_fd(host, port)?
-        Result::Ok(TcpStream { fd: fd, closed: false })
+        Result::Ok(TcpStream { fd: fd, tls: 0, closed: false })
+    }
+
+    // 连接并立即完成 TLS 握手（TLS 1.2/1.3、SNI、证书链与主机名校验）
+    fn connect_tls(host: str, port: i32): Result<TcpStream, str> {
+        let mut s = TcpStream::connect(host, port)?
+        let r = s.start_tls(host)
+        if r.is_err() {
+            let e = r.err().unwrap_or("TLS 握手失败")
+            let _ = s.close()
+            return Result::Err(e)
+        }
+        Result::Ok(TcpStream { fd: s.fd, tls: s.tls, closed: s.closed })
+    }
+
+    // 在已连接（或已 accept）的流上升级 TLS；失败保持原流可继续使用
+    fn start_tls(&mut self, host: str): Result<(), str> {
+        if self.closed {
+            return Result::Err("TcpStream: 已关闭")
+        }
+        if self.tls != 0 {
+            return Result::Err("TcpStream: 已启用 TLS")
+        }
+        let r = net_tls_start_fd(self.fd, host)
+        let h = r?
+        self.tls = h
+        Result::Ok(())
     }
 
     // 本地端口（已连接的客户端或服务端 accept 的连接）
@@ -33,6 +60,9 @@ impl TcpStream {
         if self.closed {
             return Result::Err("TcpStream: 已关闭")
         }
+        if self.tls != 0 {
+            return net_tls_send_fd(self.tls, data)
+        }
         net_send_fd(self.fd, data)
     }
 
@@ -40,6 +70,9 @@ impl TcpStream {
     fn recv(&mut self, max: usize): Result<Vec<u8>, str> {
         if self.closed {
             return Result::Err("TcpStream: 已关闭")
+        }
+        if self.tls != 0 {
+            return net_tls_recv_fd(self.tls, max as i64)
         }
         net_recv_fd(self.fd, max as i64)
     }
@@ -49,6 +82,7 @@ impl TcpStream {
         if self.closed {
             return Result::Err("TcpStream: 已关闭")
         }
+        let _ = net_tls_shutdown_fd(self.tls)
         net_shutdown_fd(self.fd)
     }
 
@@ -66,6 +100,8 @@ impl TcpStream {
             return Result::Ok(())
         }
         self.closed = true
+        let _ = net_tls_close_fd(self.tls)
+        self.tls = 0
         net_close_fd(self.fd)
     }
 
@@ -78,6 +114,8 @@ impl TcpStream {
         if self.closed {
             return
         }
+        let _ = net_tls_close_fd(self.tls)
+        self.tls = 0
         let fd = self.fd
         self.fd = -1
         let _ = net_close_fd(fd)
@@ -103,7 +141,7 @@ impl TcpListener {
             return Result::Err("TcpListener: 已关闭")
         }
         let fd = net_accept_fd(self.fd)?
-        let s = TcpStream { fd: fd, closed: false }
+        let s = TcpStream { fd: fd, tls: 0, closed: false }
         Result::Ok(s)
     }
 
@@ -161,7 +199,7 @@ impl AsyncTcpListener {
         }
         let r = net_async_accept(self.fd).await
         let fd = r?
-        Result::Ok(AsyncTcpStream { fd: fd, closed: false, quiesced: false })
+        Result::Ok(AsyncTcpStream { fd: fd, tls: 0, closed: false, quiesced: false })
     }
 
     // 实际绑定的本地端口（bind 传 0 后读取临时端口）
@@ -201,6 +239,7 @@ impl AsyncTcpListener {
 // 所有挂起操作由运行时 fd waiter poller 驱动，不阻塞 worker 线程。
 pub struct AsyncTcpStream {
     fd: i64,
+    tls: i64,
     closed: bool,
     quiesced: bool,
 }
@@ -210,23 +249,58 @@ impl AsyncTcpStream {
     async fn connect(host: str, port: i32): Result<AsyncTcpStream, str> {
         let r = net_async_connect(host, port).await
         let fd = r?
-        Result::Ok(AsyncTcpStream { fd: fd, closed: false, quiesced: false })
+        Result::Ok(AsyncTcpStream { fd: fd, tls: 0, closed: false, quiesced: false })
+    }
+
+    // 异步连接并完成 TLS 握手（TLS 1.2/1.3、SNI、证书链与主机名校验）
+    async fn connect_tls(host: str, port: i32): Result<AsyncTcpStream, str> {
+        let r = net_async_connect(host, port).await
+        let fd = r?
+        let tr = net_async_tls_connect(fd, host, true).await
+        let h: i64 = match tr {
+            Result::Ok(v) => v,
+            Result::Err(e) => {
+                let _ = net_close_fd(fd)
+                return Result::Err(e)
+            },
+        }
+        Result::Ok(AsyncTcpStream { fd: fd, tls: h, closed: false, quiesced: false })
+    }
+
+    // 在已连接的异步流上升级 TLS
+    async fn start_tls(&mut self, host: str): Result<(), str> {
+        let r = self.start_tls_if(host, true).await
+        r
+    }
+
+    // 按开关决定是否升级 TLS（enable=false 直接 Ok，供 HTTP 层复用）
+    async fn start_tls_if(&mut self, host: str, enable: bool): Result<(), str> {
+        if self.closed {
+            return Result::Err("AsyncTcpStream: 已关闭")
+        }
+        if self.tls != 0 {
+            return Result::Err("AsyncTcpStream: 已启用 TLS")
+        }
+        let r = net_async_tls_connect(self.fd, host, enable).await
+        let h = r?
+        self.tls = h
+        Result::Ok(())
     }
 
     async fn send(&mut self, data: &[u8]): Result<(), str> {
-        let r = net_async_send_all(self.fd, data).await
+        let r = net_async_send_all(self.fd, self.tls, data).await
         r
     }
 
     // 最多读 max 字节；Ok(vec) 中空 Vec 表示对端已关闭（EOF）
     async fn recv(&mut self, max: usize): Result<Vec<u8>, str> {
-        let r = net_async_recv(self.fd, max as i64).await
+        let r = net_async_recv(self.fd, self.tls, max as i64).await
         r
     }
 
     // 读到包含 needle 为止（返回值含 needle 及可能多读到的后续字节）；上限 max 字节
     async fn recv_until(&mut self, needle: str, max: i64): Result<Vec<u8>, str> {
-        let r = net_async_recv_until(self.fd, needle, max).await
+        let r = net_async_recv_until(self.fd, self.tls, needle, max).await
         r
     }
 
@@ -234,7 +308,7 @@ impl AsyncTcpStream {
     // content_length >= 0 读满该长度即返回（提前 EOF 时返回已读部分，由调用方判错）；
     // content_length < 0 读到 EOF，总字节超过 max 返回 Err。
     async fn recv_body(&mut self, prefix: &[u8], content_length: i64, max: i64): Result<Vec<u8>, str> {
-        let r = net_async_recv_body(self.fd, prefix, content_length, max).await
+        let r = net_async_recv_body(self.fd, self.tls, prefix, content_length, max).await
         r
     }
 
@@ -242,21 +316,21 @@ impl AsyncTcpStream {
     // 已 closed 返回 Err 且不改状态；已 quiesced 返回 Ok 且不再打 syscall；
     // shutdown 失败不置 quiesced（可重试）。async 方法体保持单函数级降落垫。
     async fn quiesce(&mut self): Result<(), str> {
-        let r: Result<(), str> = if self.closed {
-            Result::Err("AsyncTcpStream: 已关闭")
-        } else if self.quiesced {
-            Result::Ok(())
-        } else {
-            let x = net_shutdown_fd(self.fd)
-            match x {
-                Result::Ok(_) => {
-                    self.quiesced = true
-                    Result::Ok(())
-                }
-                Result::Err(e) => Result::Err(e),
-            }
+        if self.closed {
+            return Result::Err("AsyncTcpStream: 已关闭")
         }
-        r
+        if self.quiesced {
+            return Result::Ok(())
+        }
+        let _ = net_tls_shutdown_fd(self.tls)
+        let x = net_shutdown_fd(self.fd)
+        match x {
+            Result::Ok(_) => {
+                self.quiesced = true
+                Result::Ok(())
+            }
+            Result::Err(e) => Result::Err(e),
+        }
     }
 
     // 同步幂等收尾：未完成 quiesce 返回 Err 且不关闭（drop 兜底释放 fd）
@@ -270,6 +344,8 @@ impl AsyncTcpStream {
         let fd = self.fd
         self.closed = true
         self.fd = -1
+        let _ = net_tls_close_fd(self.tls)
+        self.tls = 0
         net_close_fd(fd)
     }
 
@@ -286,6 +362,8 @@ impl AsyncTcpStream {
         if self.closed {
             return
         }
+        let _ = net_tls_close_fd(self.tls)
+        self.tls = 0
         let _ = net_close_fd(self.fd)
     }
 }

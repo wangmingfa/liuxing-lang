@@ -1,6 +1,6 @@
 // 同步 HTTP/1.1 客户端（首批，基于 core::net::TcpStream）。
 //
-// 只支持 `http://`（`https://` 明确返回 Err("TLS 未支持")，后续批次再补 TLS）。
+// 支持 `http://` 与 `https://`（TLS 由系统 OpenSSL 动态加载驱动）。
 // - GET / POST（Content-Length 或 chunked 请求体由 post/post_bytes 自动构造）
 // - 响应 body 支持 Content-Length、Transfer-Encoding: chunked、连接关闭定界
 // - 默认 I/O 超时 30s；响应头上限 64 KiB，响应体上限 64 MiB
@@ -106,14 +106,16 @@ fn parse_port(s: str): Result<i32, str> {
 }
 
 // 拆出 (host, Host 头原文, 路径, 端口)
-pub fn parse_url(url: str): Result<(str, str, str, i32), str> {
-    if url.starts_with("https://") {
-        return Result::Err("TLS 未支持")
-    }
+pub fn parse_url_tls(url: str): Result<(str, str, str, i32, bool), str> {
     let mut rest: str = ""
-    match url.strip_prefix("http://") {
-        Option::Some(r) => { rest = r },
-        Option::None => { return Result::Err("HTTP: 仅支持 http:// URL") },
+    let mut tls = false
+    if url.starts_with("https://") {
+        rest = url[8..]
+        tls = true
+    } else if url.starts_with("http://") {
+        rest = url[7..]
+    } else {
+        return Result::Err("HTTP: 仅支持 http:// 或 https:// URL")
     }
     if rest.len() == 0 {
         return Result::Err("HTTP: URL 缺少主机")
@@ -136,6 +138,9 @@ pub fn parse_url(url: str): Result<(str, str, str, i32), str> {
     }
     let mut host = hostport
     let mut port: i32 = 80
+    if tls {
+        port = 443
+    }
     if hostport.starts_with("[") {
         let close = hostport.index_of("]")
         if close < 0 {
@@ -159,7 +164,12 @@ pub fn parse_url(url: str): Result<(str, str, str, i32), str> {
     if host.len() == 0 {
         return Result::Err("HTTP: URL 缺少主机")
     }
-    return Result::Ok((host, hostport, path, port))
+    return Result::Ok((host, hostport, path, port, tls))
+}
+
+pub fn parse_url(url: str): Result<(str, str, str, i32), str> {
+    let p = parse_url_tls(url)?
+    return Result::Ok((p.0, p.1, p.2, p.3))
 }
 
 // 在缓冲区中找响应头结束位置 (头文本结束, body 起点)；未找到返回 (-1, -1)
@@ -513,7 +523,7 @@ fn send_once(
     has_body: bool,
     timeout_ms: i64,
 ): Result<HttpResponse, str> {
-    let parts = parse_url(url)?
+    let parts = parse_url_tls(url)?
     let host = parts.0
     let port = parts.3
     let head = build_request_head(method, url, headers, content_type, body.len() as i64, has_body)?
@@ -521,6 +531,9 @@ fn send_once(
     defer stream.close()
     if timeout_ms > 0 {
         stream.set_timeout(timeout_ms)?
+    }
+    if parts.4 {
+        stream.start_tls(host)?
     }
 
     let hb = head.to_bytes()

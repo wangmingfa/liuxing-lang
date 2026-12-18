@@ -110,6 +110,9 @@ impl BuildSpec {
         if target.os == "windows" {
             ldflags.push("-lws2_32".to_string());
         }
+        if target.os == "linux" {
+            ldflags.push("-ldl".to_string());
+        }
         BuildSpec {
             cc: std::env::var("CC").unwrap_or_else(|_| "cc".to_string()),
             cflags: vec![

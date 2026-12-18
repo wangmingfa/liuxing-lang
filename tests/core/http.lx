@@ -4,7 +4,7 @@ use core::http::post
 use core::http::HttpRequest
 
 fn main() {
-    match get("https://example.com/") {
+    match get("https://") {
         Result::Ok(_) => println("ok?"),
         Result::Err(m) => println(m),
     }
@@ -20,7 +20,7 @@ fn main() {
         Result::Ok(_) => println("ok?"),
         Result::Err(m) => println(m),
     }
-    match post("https://example.com/", "text/plain", "hi") {
+    match post("https://", "text/plain", "hi") {
         Result::Ok(_) => println("ok?"),
         Result::Err(m) => println(m),
     }

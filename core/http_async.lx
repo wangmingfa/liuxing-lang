@@ -1,6 +1,6 @@
 // core::http_async —— 基于 core::net::AsyncTcpStream 的异步 HTTP/1.1 客户端。
 // 与 core::http 共用 URL/请求头构造、响应头解析、chunked 解码与重定向地址解析；
-// 仅支持 http://（https:// 返回 Err("TLS 未支持")），固定 Connection: close，
+// 支持 http:// 与 https://（TLS 由系统 OpenSSL 动态加载驱动），固定 Connection: close，
 // 超时由调用方用 with_timeout 包住整个请求（含重定向重试）。
 // 用法：
 //   use core::http_async::get;
@@ -43,13 +43,15 @@ async fn send_once_async(
     body: &[u8],
     has_body: bool,
 ): Result<core::http::HttpResponse, str> {
-    let parts = core::http::parse_url(url)?
+    let parts = core::http::parse_url_tls(url)?
     let host = parts.0
     let port = parts.3
     let head = core::http::build_request_head(method, url, headers, content_type, body.len() as i64, has_body)?
     let c = core::net::AsyncTcpStream::connect(host, port).await
     let mut stream = c?
     defer stream.close()
+    let tr = stream.start_tls_if(host, parts.4).await
+    tr?
 
     let hb = head.to_bytes()
     let sr = stream.send(&hb[..]).await
