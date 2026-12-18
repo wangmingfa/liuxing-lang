@@ -6,9 +6,22 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::process::Command;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
+
+// macOS 允许 SO_REUSEADDR 下复用刚释放的端口；测试并行时竞态会让请求落到别的测试服务端。
+// 用进程内递增的非临时端口段分配测试监听器（失败则顺延），避免随机端口复用碰撞。
+static NEXT_TEST_PORT: AtomicU16 = AtomicU16::new(20000);
+
+fn bind_test_listener() -> TcpListener {
+    loop {
+        let port = NEXT_TEST_PORT.fetch_add(1, Ordering::SeqCst);
+        if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)) {
+            return listener;
+        }
+    }
+}
 
 fn lx(args: &[&str]) -> (String, String, i32) {
     let out = Command::new(env!("CARGO_BIN_EXE_lx"))
@@ -36,7 +49,7 @@ fn run_script(name: &str, src: &str, args: &[&str]) -> (String, String, i32) {
 }
 
 fn echo_server() -> (u16, thread::JoinHandle<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = bind_test_listener();
     let port = listener.local_addr().unwrap().port();
     let h = thread::spawn(move || {
         let (mut c, _) = listener.accept().unwrap();
@@ -109,7 +122,7 @@ fn tcp_echo_roundtrip_and_close() {
 fn tcp_connect_refused_propagates_through_main() {
     // 先占一个端口再释放，保证连接被拒；验证 `let _ = connect(...)?` 可在 main 使用，
     // 且 `main(): Result<(), str>` 的 Err 打印到 stderr 并返回退出码 1。
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = bind_test_listener();
     let port = listener.local_addr().unwrap().port();
     drop(listener);
     let port_s = port.to_string();
@@ -134,7 +147,7 @@ fn tcp_connect_refused_propagates_through_main() {
 
 #[test]
 fn tcp_recv_timeout() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = bind_test_listener();
     let port = listener.local_addr().unwrap().port();
     let server = thread::spawn(move || {
         let (c, _) = listener.accept().unwrap();
@@ -164,7 +177,7 @@ fn tcp_recv_timeout() {
 }
 
 fn http_server(port_slot: Arc<AtomicBool>, stop: Arc<AtomicBool>) -> (u16, thread::JoinHandle<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = bind_test_listener();
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
     let h = thread::spawn(move || {
@@ -174,6 +187,7 @@ fn http_server(port_slot: Arc<AtomicBool>, stop: Arc<AtomicBool>) -> (u16, threa
         while handled < 4 && !stop.load(Ordering::SeqCst) && Instant::now() < deadline {
             match listener.accept() {
                 Ok((mut c, _)) => {
+                    c.set_nonblocking(false).unwrap();
                     handled += 1;
                     c.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
                     let mut data = Vec::new();
@@ -294,7 +308,7 @@ fn main() {{
 fn async_main_fetches_via_spawn_blocking() {
     // 单请求服务器：复用 http_server 但只要求一个连接时直接用其四请求循环会阻塞到 deadline；
     // 这里定制一个只处理 /hello 的监听器。
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = bind_test_listener();
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
     let server = thread::spawn(move || {
@@ -302,6 +316,7 @@ fn async_main_fetches_via_spawn_blocking() {
         while Instant::now() < deadline {
             match listener.accept() {
                 Ok((mut c, _)) => {
+                    c.set_nonblocking(false).unwrap();
                     c.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
                     let mut data = Vec::new();
                     let mut tmp = [0u8; 1024];
@@ -602,7 +617,7 @@ fn main(): Result<(), str> {
 #[test]
 fn http_request_builder_headers_redirects_and_timeout() {
     // 脚本化 HTTP 服务端：按路径返回固定响应，处理 12 个请求。
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = bind_test_listener();
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
     let server = thread::spawn(move || {
@@ -611,6 +626,7 @@ fn http_request_builder_headers_redirects_and_timeout() {
         while handled < 14 && Instant::now() < deadline {
             match listener.accept() {
                 Ok((mut c, _)) => {
+                    c.set_nonblocking(false).unwrap();
                     handled += 1;
                     c.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
                     let mut data = Vec::new();
@@ -801,7 +817,7 @@ fn main() {{
 fn async_tcp_stream_roundtrip_and_two_phase_close() {
     // 异步客户端走 runtime fd waiter poller：echo 服务端延迟回复，验证 recv 真等待；
     // 未 quiesce 时 close 返回 Err，quiesce 后 close 幂等成功。
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = bind_test_listener();
     let port = listener.local_addr().unwrap().port();
     let server = thread::spawn(move || {
         let (mut c, _) = listener.accept().unwrap();
@@ -880,7 +896,7 @@ fn async_tcp_stream_roundtrip_and_two_phase_close() {
 
 #[test]
 fn async_tcp_stream_connect_refused_and_drop_releases() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = bind_test_listener();
     let port = listener.local_addr().unwrap().port();
     drop(listener);
     let port_s = port.to_string();
@@ -913,7 +929,7 @@ fn async_tcp_stream_connect_refused_and_drop_releases() {
 fn async_tcp_recv_timeout_cancels_state_machine() {
     // with_timeout 超时要向下取消 AsyncTcpStream::recv 状态机 future 当前挂起
     // 的内层 net_async_recv（注销 fd waiter），之后 quiesce/close 正常收尾。
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = bind_test_listener();
     let port = listener.local_addr().unwrap().port();
     let server = thread::spawn(move || {
         let (mut c, _) = listener.accept().unwrap();
