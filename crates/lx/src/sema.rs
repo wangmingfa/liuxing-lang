@@ -1225,7 +1225,7 @@ fn collect_global_lets(
     }
 }
 
-/// 全局变量不能是借用 / 切片 / Future / 空类型（以及含这些元素的数组/元组）。
+/// 全局变量不能是借用 / 切片 / Future / 空类型 / 拥有式 trait object（以及含这些元素的数组/元组）。
 fn global_ty_invalid(t: &Ty) -> bool {
     match t {
         Ty::Unit | Ty::Never | Ty::Ref { .. } | Ty::Slice(_) | Ty::Future(_) | Ty::Dyn { .. } => {
@@ -1684,6 +1684,16 @@ impl Checker {
         self.keys_for(name)
             .into_iter()
             .find_map(|k| self.globals.get(&k))
+    }
+
+    /// 当前作用域是否已声明同名用户类型（struct/enum/type alias）。
+    /// 用于内建类型名（如 `Box`）与用户既有声明共存：用户类型优先。
+    fn user_type_named(&self, name: &str) -> bool {
+        self.keys_for(name).iter().any(|k| {
+            self.structs.contains_key(k)
+                || self.enums.contains_key(k)
+                || self.type_aliases.contains_key(k)
+        })
     }
 
     /// 名字可能已经是全路径键（`a::b`），也可能只是裸名字
@@ -2612,7 +2622,7 @@ impl Checker {
                                 self.err_at(
                                     "LX0372",
                                     format!(
-                                        "全局变量 `{}` 的类型不能是 {}（借用 / 切片 / 空类型 / Future 不能作为静态全局存储）",
+                                        "全局变量 `{}` 的类型不能是 {}（借用 / 切片 / 空类型 / Future / 拥有式 trait object 不能作为静态全局存储）",
                                         g.name,
                                         ty.render()
                                     ),
@@ -5217,6 +5227,7 @@ impl Checker {
                 if let Some(k) = IntTy::from_name(&name) {
                     return Ty::Int(k);
                 }
+                let user_box = name == "Box" && self.user_type_named("Box");
                 match name.as_str() {
                     // FFI 稿 P8：`Ptr<T>` 复用泛型路径，parser 零改动；T 只作标记，
                     // 允许 `Ptr<()>`（纯地址）。缺实参/多实参报 LX0325。
@@ -5264,6 +5275,46 @@ impl Checker {
                     "bool" => return Ty::Bool,
                     "char" => return Ty::Char,
                     "str" => return Ty::Str,
+                    "Box" if !user_box => {
+                        if args.len() != 1 {
+                            self.err_at("LX0238", "`Box<T>` 需要 1 个类型实参", span);
+                            return Ty::Error;
+                        }
+                        let inner = self.lower_ty_at(&args[0], generics, span, depth + 1);
+                        if inner.is_error() {
+                            return Ty::Error;
+                        }
+                        // `Box<dyn Trait>` 与拥有式 `dyn Trait` 同型。
+                        if matches!(inner, Ty::Dyn { .. }) {
+                            return inner;
+                        }
+                        if matches!(&inner, Ty::Named { name, .. } if name == "Box") {
+                            self.err_at(
+                                "LX0211",
+                                "`Box<T>` 暂不支持嵌套装箱（`Box<Box<...>>`）",
+                                span,
+                            );
+                            return Ty::Error;
+                        }
+                        if matches!(
+                            &inner,
+                            Ty::Ref { .. } | Ty::Slice(_) | Ty::Array(..) | Ty::Fn { .. }
+                        ) {
+                            self.err_at(
+                                "LX0211",
+                                format!(
+                                    "`Box<T>` 的类型实参不能是借用/切片/数组/函数类型（实际 {}）",
+                                    inner.render()
+                                ),
+                                span,
+                            );
+                            return Ty::Error;
+                        }
+                        return Ty::Named {
+                            name: "Box".into(),
+                            args: vec![inner],
+                        };
+                    }
                     "Vec" => {
                         if args.len() != 1 {
                             self.err_at("LX0238", "`Vec<T>` 需要 1 个类型实参", span);
@@ -5399,38 +5450,13 @@ impl Checker {
             Type::Ref { mutable, inner } => {
                 // `&dyn Trait` / `&mut dyn Trait`：借用胖指针（第一批 trait object）。
                 if let Type::Dyn(path, bindings_ast) = inner.as_ref() {
-                    if path.is_empty() {
-                        self.err_at("LX0263", "`dyn` 后缺少 trait 名", span);
+                    let d = self.lower_dyn_type(path, bindings_ast, generics, span, depth);
+                    if matches!(d, Ty::Error) {
                         return Ty::Error;
                     }
-                    let name = match self.resolve_trait_path(path) {
-                        Some(key) => {
-                            if !self.is_visible(&key) {
-                                self.require_visible(&key, span, " trait");
-                                return Ty::Error;
-                            }
-                            key
-                        }
-                        None => path
-                            .iter()
-                            .filter(|s| s.as_str() != "@" && s.as_str() != "self")
-                            .cloned()
-                            .collect::<Vec<_>>()
-                            .join("::"),
-                    };
-                    let mut provided = Vec::new();
-                    for (bn, bt) in bindings_ast {
-                        let bty = self.lower_ty_at(bt, generics, span, depth + 1);
-                        provided.push((bn.clone(), bty));
-                    }
-                    let bindings = self.dyn_resolve_bindings(&name, provided, generics, span);
-                    self.dyn_refs.push((name.clone(), bindings.clone(), span));
                     return Ty::Ref {
                         mutable: *mutable,
-                        inner: Box::new(Ty::Dyn {
-                            trait_name: name,
-                            bindings,
-                        }),
+                        inner: Box::new(d),
                     };
                 }
                 // §5.2：`&mut` 不是可存储的引用。它只在「形参 / `let` 局部别名」
@@ -5494,15 +5520,52 @@ impl Checker {
                         .unwrap_or(Ty::Unit),
                 ),
             },
-            Type::Dyn(_, _) => {
-                self.err_at(
-                    "LX0225",
-                    "`dyn Trait` 只能写成借用形式 `&dyn Trait` 或 `&mut dyn Trait`（暂不支持拥有式 trait object）",
-                    span,
-                );
-                Ty::Error
+            Type::Dyn(path, bindings_ast) => {
+                self.lower_dyn_type(path, bindings_ast, generics, span, depth)
             }
             Type::Never => Ty::Never,
+        }
+    }
+
+    /// `dyn Trait` / `dyn Trait<Assoc = Ty>` 的共同降级：解析 trait 键、检查可见性、
+    /// 规范化关联类型绑定并登记到 `dyn_refs` 供对象安全检查。借用与拥有式共用。
+    fn lower_dyn_type(
+        &mut self,
+        path: &[String],
+        bindings_ast: &[(String, Type)],
+        generics: &[String],
+        span: Span,
+        depth: usize,
+    ) -> Ty {
+        if path.is_empty() {
+            self.err_at("LX0263", "`dyn` 后缺少 trait 名", span);
+            return Ty::Error;
+        }
+        let name = match self.resolve_trait_path(path) {
+            Some(key) => {
+                if !self.is_visible(&key) {
+                    self.require_visible(&key, span, " trait");
+                    return Ty::Error;
+                }
+                key
+            }
+            None => path
+                .iter()
+                .filter(|s| s.as_str() != "@" && s.as_str() != "self")
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("::"),
+        };
+        let mut provided = Vec::new();
+        for (bn, bt) in bindings_ast {
+            let bty = self.lower_ty_at(bt, generics, span, depth + 1);
+            provided.push((bn.clone(), bty));
+        }
+        let bindings = self.dyn_resolve_bindings(&name, provided, generics, span);
+        self.dyn_refs.push((name.clone(), bindings.clone(), span));
+        Ty::Dyn {
+            trait_name: name,
+            bindings,
         }
     }
 
@@ -5715,6 +5778,10 @@ impl Checker {
                     false
                 }
             }
+            // `&Box<T>` / `&mut Box<T>` 借用后按 `T` 参与 trait object 分派
+            Ty::Named { name, args } if name == "Box" && args.len() == 1 => {
+                self.dyn_inner_compatible(&args[0], tr, want_bindings)
+            }
             other => {
                 if !want_bindings.is_empty() {
                     let infos = self.dyn_assoc_info(tr);
@@ -5798,6 +5865,26 @@ impl Checker {
                 trait_ok
                     && self.dyn_bindings_compatible(b1, b2)
                     && (t1 != t2 || self.dyn_bindings_compatible(b2, b1))
+            }
+            // 拥有式 trait object 装箱：`Box<T>` → `dyn Trait`（复用盒指针）
+            (
+                Ty::Named { name, args },
+                Ty::Dyn {
+                    trait_name,
+                    bindings,
+                },
+            ) if name == "Box" && args.len() == 1 => {
+                self.dyn_inner_compatible(&args[0], trait_name, bindings)
+            }
+            // 具体值 `T` → 拥有式 `dyn Trait`（隐式装箱；引用不自动装箱）
+            (
+                got,
+                Ty::Dyn {
+                    trait_name,
+                    bindings,
+                },
+            ) if !matches!(got, Ty::Ref { .. } | Ty::Dyn { .. } | Ty::Error) => {
+                self.dyn_inner_compatible(got, trait_name, bindings)
             }
             // Ptr 的 T 只是标记；允许 `Ptr<()>` ↔ `Ptr<T>` 互传（类型擦除/还原场景）
             (Ty::Ptr(i1), Ty::Ptr(i2)) => {
@@ -10197,6 +10284,49 @@ impl Checker {
         let call_span = self.cur_span;
         // 内建 `Vec::new()`：类型从上下文期望类型取
         if let ExprKind::Path(p) = &callee.kind {
+            // 内建 `Box::new(x)`：拥有式堆盒；`Box<dyn Trait>` 由外层 coercion 复用盒指针
+            if p.len() == 2 && p[0] == "Box" && p[1] == "new" && !self.user_type_named("Box") {
+                if args.len() != 1 {
+                    self.err("LX0210", "`Box::new` 需要 1 个参数");
+                    for a in args {
+                        let _ = self.expr(a, None);
+                    }
+                    return Ty::Error;
+                }
+                let arg_expected = match expected {
+                    Some(Ty::Named { name, args: ts }) if name == "Box" && ts.len() == 1 => {
+                        Some(&ts[0])
+                    }
+                    _ => None,
+                };
+                let got = self.expr(&args[0], arg_expected);
+                if got.is_error() {
+                    return Ty::Error;
+                }
+                if matches!(&got, Ty::Dyn { .. })
+                    || matches!(&got, Ty::Named { name, .. } if name == "Box")
+                {
+                    self.err(
+                        "LX0211",
+                        "`Box::new` 的参数必须是具体类型（不能重复装箱 trait object 或嵌套 `Box`）",
+                    );
+                    return Ty::Error;
+                }
+                if matches!(
+                    &got,
+                    Ty::Ref { .. } | Ty::Slice(_) | Ty::Array(..) | Ty::Fn { .. }
+                ) {
+                    self.err(
+                        "LX0211",
+                        "`Box::new` 暂不支持装箱引用、切片、数组或函数类型",
+                    );
+                    return Ty::Error;
+                }
+                return Ty::Named {
+                    name: "Box".into(),
+                    args: vec![got],
+                };
+            }
             if p.len() == 2 && p[0] == "Vec" && p[1] == "new" {
                 if !args.is_empty() {
                     self.err("LX0210", "`Vec::new` 不接受参数");
@@ -12879,7 +13009,8 @@ impl Checker {
         base: &Expr,
         deref: &Ty,
     ) -> Ty {
-        let recv_mut = matches!(recv, Ty::Ref { mutable: true, inner, .. } if matches!(**inner, Ty::Dyn { .. }));
+        let recv_mut = matches!(recv, Ty::Ref { mutable: true, inner, .. } if matches!(**inner, Ty::Dyn { .. }))
+            || matches!(recv, Ty::Dyn { .. });
         let is_builtin = matches!(tr, "Display" | "Eq" | "Hash" | "Ord");
         if is_builtin {
             if let Some(out) =

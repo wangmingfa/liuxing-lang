@@ -1,0 +1,198 @@
+// 拥有式 trait object（`dyn Trait` / `Box<dyn Trait>`）与 `Box<T>` 端到端回归：
+// - `Box::new` 装箱、`Box<dyn Trait>`/`dyn Trait` 等价、具体值隐式装箱
+// - 拥有式 trait object 的 `&self`/`&mut self` 方法调用、借用回 `&dyn Trait`
+// - `dyn Child` 向上强转 `dyn Parent`、关联类型绑定 `dyn Batch<Item = i64>`
+// - 内建 trait object（Display/Eq/Ord/Hash）的拥有式形式与 `println`
+// - `Box<T>` / 拥有式 trait object 的确定性析构（用户 `drop` 调用一次）
+// - 结构体字段、`Vec<dyn Trait>` 容器与函数参数/返回值
+
+trait Named {
+    fn name(&self): str
+}
+
+trait Shape: Named {
+    fn area(&self): f64
+}
+
+trait Counter {
+    fn inc(&mut self)
+    fn get(&self): i64
+}
+
+trait Batch {
+    type Item
+    fn first(&self): Self::Item
+    fn add(&mut self, x: Self::Item)
+}
+
+struct Circle { r: f64 }
+struct Rect { w: f64, h: f64 }
+struct Tally { n: i64 }
+struct Boxed { v: i64 }
+struct Leaf { tag: str }
+struct Holder { s: dyn Shape }
+struct BoxHolder { leaf: Box<Leaf> }
+
+impl Named for Circle {
+    fn name(&self): str { "circle" }
+}
+
+impl Shape for Circle {
+    fn area(&self): f64 { self.r * self.r }
+}
+
+impl Named for Rect {
+    fn name(&self): str { "rect" }
+}
+
+impl Shape for Rect {
+    fn area(&self): f64 { self.w * self.h }
+}
+
+impl Leaf {
+    fn drop() { println(`drop leaf ${self.tag}`) }
+}
+
+impl Named for Leaf {
+    fn name(&self): str { self.tag }
+}
+
+impl Display for Leaf {
+    fn to_string(&self): str { `leaf(${self.tag})` }
+}
+
+impl Tally {
+    fn drop() { println(`drop tally ${self.n}`) }
+}
+
+impl Counter for Tally {
+    fn inc(&mut self) { self.n = self.n + 1 }
+    fn get(&self): i64 { self.n }
+}
+
+impl Display for Tally {
+    fn to_string(&self): str { `Tally(${self.n})` }
+}
+
+impl Hash for Tally {
+    fn hash(&self, seed: u64): u64 { seed + self.n as u64 }
+}
+
+impl Eq for Tally {
+    fn eq(&self, other: &Tally): bool { self.n == other.n }
+}
+
+impl Ord for Tally {}
+
+impl Batch for Boxed {
+    type Item = i64
+    fn first(&self): i64 { self.v }
+    fn add(&mut self, x: i64) { self.v = self.v + x }
+}
+
+fn show(s: &dyn Shape) {
+    println(s.name())
+    println(s.area())
+}
+
+fn bump(c: &mut dyn Counter) {
+    c.inc()
+}
+
+fn area_of(s: dyn Shape): f64 {
+    s.area()
+}
+
+fn greet(n: dyn Named): str {
+    n.name()
+}
+
+fn make_shape(r: f64): dyn Shape {
+    Box::new(Circle { r: r })
+}
+
+fn basics() {
+    let a: Box<dyn Shape> = Box::new(Circle { r: 2.0 })
+    let b: dyn Shape = Box::new(Rect { w: 3.0, h: 4.0 })
+    let c: dyn Shape = Circle { r: 1.0 }
+    let boxed: Box<Circle> = Box::new(Circle { r: 5.0 })
+    let d: dyn Shape = boxed
+    println(a.name())
+    println(a.area())
+    println(b.name())
+    println(b.area())
+    println(c.area())
+    println(d.area())
+    let e: Box<dyn Shape> = d
+    println(e.area())
+    show(&a)
+    let parent: &dyn Named = &b
+    println(parent.name())
+    let up: dyn Named = make_shape(3.0)
+    println(up.name())
+    println(greet(make_shape(4.0)))
+    let mut t = Tally { n: 0 }
+    t.inc()
+    bump(&mut t)
+    println(t.get())
+    let mut od: dyn Counter = Tally { n: 10 }
+    od.inc()
+    bump(&mut od)
+    println(od.get())
+    let mut bt: dyn Batch<Item = i64> = Boxed { v: 4 }
+    bt.add(5)
+    println(bt.first())
+}
+
+fn builtin_owned() {
+    let dd: dyn Display = Tally { n: 3 }
+    let ddr: &dyn Display = &dd
+    println(ddr)
+    println(dd)
+    let e1: dyn Eq = Tally { n: 1 }
+    let e2: dyn Eq = Tally { n: 1 }
+    let e3: dyn Eq = Tally { n: 2 }
+    println(e1 == e2)
+    println(e1 == e3)
+    let o1: dyn Ord = Tally { n: 1 }
+    let o2: dyn Ord = Tally { n: 2 }
+    println(o1 < o2)
+    println(o2 <= o1)
+    println(o1.cmp(&o2).is_lt())
+    let hh: dyn Hash = Tally { n: 4 }
+    println(hh.hash(10))
+}
+
+fn leaves() {
+    let boxed: Box<Leaf> = Box::new(Leaf { tag: "box" })
+    let moved: dyn Named = boxed
+    println(moved.name())
+    let h = BoxHolder { leaf: Box::new(Leaf { tag: "field" }) }
+    let lf: dyn Named = h.leaf
+    println(lf.name())
+    let pd: dyn Display = Leaf { tag: "print" }
+    println(pd)
+    let direct: dyn Named = Leaf { tag: "direct" }
+    println(area_of(Box::new(Rect { w: 1.0, h: 2.0 })))
+    println(direct.name())
+}
+
+fn containers() {
+    let h = Holder { s: Circle { r: 4.0 } }
+    println(h.s.area())
+    let mut v: Vec<dyn Shape> = Vec::new()
+    v.push(Circle { r: 1.0 })
+    v.push(Box::new(Rect { w: 2.0, h: 3.0 }))
+    let mut total = 0.0
+    for s in v {
+        total = total + s.area()
+    }
+    println(total)
+}
+
+fn main() {
+    basics()
+    builtin_owned()
+    leaves()
+    containers()
+}

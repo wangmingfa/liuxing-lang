@@ -98,6 +98,11 @@ enum CTy {
     Future(Box<CTy>),
     /// `&dyn Trait<...>` / `&mut dyn Trait<...>` 借用胖指针（值传递的结构体 `lx_dyn_<key>`）
     DynRef(String, Vec<(String, CTy)>, bool),
+    /// 拥有式 trait object：`dyn Trait<...>`（`Box<dyn Trait>` 同型）。
+    /// C 表示与借用胖指针相同 `lx_dyn_<key>`，但拥有 `data` 并在析构时调 vtable drop。
+    DynOwned(String, Vec<(String, CTy)>),
+    /// 拥有式单值堆盒 `Box<T>`（T 为具体类型）：C 表示 `T *`（GC 堆对象）
+    Box(Box<CTy>),
 }
 
 /// C11：GC 作用域标记的清理条目。它借 defer 机制在每条出口上还原根栈，
@@ -161,6 +166,8 @@ impl CTy {
             CTy::TaskHandle(_) => "lx_task_handle *".into(),
             CTy::Future(_) => "lx_future *".into(),
             CTy::DynRef(tr, bs, _) => format!("lx_dyn_{}", dyn_key_of(tr, bs)),
+            CTy::DynOwned(tr, bs) => format!("lx_dyn_{}", dyn_key_of(tr, bs)),
+            CTy::Box(inner) => format!("{} *", inner.c()),
         }
     }
 
@@ -217,6 +224,7 @@ impl CTy {
         match self {
             CTy::Ref(inner, _) => (**inner).clone(),
             CTy::DynRef(tr, bs, _) => CTy::Named(format!("__dyn_{}", dyn_key_of(tr, bs))),
+            CTy::DynOwned(tr, bs) => CTy::Named(format!("__dyn_{}", dyn_key_of(tr, bs))),
             other => other.clone(),
         }
     }
@@ -1794,6 +1802,8 @@ fn mangle_ty(t: &CTy) -> String {
         CTy::TaskHandle(_) => "tk".into(),
         CTy::Future(_) => "fu".into(),
         CTy::DynRef(tr, bs, _) => format!("dy{}", dyn_key_of(tr, bs)),
+        CTy::DynOwned(tr, bs) => format!("dyno{}", dyn_key_of(tr, bs)),
+        CTy::Box(inner) => format!("bx{}", mangle_ty(inner)),
     }
 }
 
@@ -2124,6 +2134,18 @@ impl Codegen {
                     });
                     return Some(CTy::Ptr(Box::new(inner)));
                 }
+                let user_box = self.structs.contains_key("Box")
+                    || self.enums.contains_key("Box")
+                    || self.generic_structs.contains_key("Box")
+                    || self.generic_enums.contains_key("Box");
+                if name == "Box" && args.len() == 1 && !user_box {
+                    let inner = self.cty_of(&args[0])?;
+                    // `Box<dyn Trait>` 与拥有式 `dyn Trait` 同型
+                    if matches!(inner, CTy::DynOwned(..)) {
+                        return Some(inner);
+                    }
+                    return Some(CTy::Box(Box::new(inner)));
+                }
                 if name == "Vec" {
                     let elem = self.cty_of(args.first()?)?;
                     self.ensure_vec(&elem);
@@ -2199,7 +2221,18 @@ impl Codegen {
                 }
                 Some(CTy::Ref(Box::new(self.cty_of(inner)?), *mutable))
             }
-            Type::Dyn(_, _) => None,
+            Type::Dyn(path, bindings_ast) => {
+                let tr = path.last().cloned()?;
+                let mut provided = Vec::new();
+                for (bn, bt) in bindings_ast {
+                    let c = self.cty_of(bt)?;
+                    provided.push((bn.clone(), c));
+                }
+                let bindings = self.dyn_resolve_bindings(&tr, provided);
+                let key = self.dyn_register(&tr, &bindings);
+                self.dyn_record_ctx(&key);
+                Some(CTy::DynOwned(tr, bindings))
+            }
             Type::Slice(inner) => {
                 let elem = self.cty_of(inner)?;
                 self.ensure_slice(&elem);
@@ -3836,6 +3869,7 @@ impl Codegen {
             for a in &ancs {
                 let _ = writeln!(self.out, "    const lx_vtable_{a} *super_{a};");
             }
+            let _ = writeln!(self.out, "    void (*drop)(void *, lx_cleanup_report *);");
             let mut parts = Vec::new();
             for (mname, ret_c, params, _sk) in &sigs {
                 let ret = ret_c
@@ -4066,6 +4100,46 @@ impl Codegen {
                 "static inline lx_dyn_{parent} lx_dyn_upcast_{child}_{parent}(lx_dyn_{child} _d) {{\n    lx_dyn_{parent} _r;\n    _r.data = _d.data;\n    _r.vt = _d.vt->super_{parent};\n    return _r;\n}}"
             );
         }
+        // 拥有式 trait object 析构 helper：按 vtable 的 drop 槽析构堆上具体值
+        for key in &order {
+            let _ = writeln!(
+                self.out,
+                "static inline void lx_dyn_drop_{key}(lx_dyn_{key} *_d, lx_cleanup_report *_r) {{\n    if (_d->vt) _d->vt->drop(_d->data, _r);\n}}"
+            );
+        }
+        // 每个具体类型一份 vtable drop shim（按 mangle 去重）
+        let mut drop_helpers: BTreeMap<String, CTy> = BTreeMap::new();
+        for cty in self.dyn_vtable_cty.values() {
+            let m = mangle_ty(cty);
+            drop_helpers.entry(m).or_insert_with(|| cty.clone());
+        }
+        let saved_site = self.site_span.get();
+        for (m, cty) in &drop_helpers {
+            if let CTy::Named(n) = cty {
+                self.site_span.set(self.type_site_span(n));
+            } else {
+                self.site_span.set(0);
+            }
+            let mut lines = Vec::new();
+            let base = format!("(*(({} *)_p))", cty.c());
+            self.emit_drop_of(&mut lines, &base, "", cty, &[], "_r");
+            let body: String = lines
+                .iter()
+                .map(|l| format!("    {}\n", Self::guard_call("(*_r)", l.site, &l.text)))
+                .collect();
+            if body.is_empty() {
+                let _ = writeln!(
+                    self.out,
+                    "static void lx_vt_drop_{m}(void *_p, lx_cleanup_report *_r) {{\n    (void)_p;\n    (void)_r;\n}}"
+                );
+            } else {
+                let _ = writeln!(
+                    self.out,
+                    "static void lx_vt_drop_{m}(void *_p, lx_cleanup_report *_r) {{\n{body}}}"
+                );
+            }
+        }
+        self.site_span.set(saved_site);
         // 按 trait 拓扑序输出 vtable：父 vtable 先定义，子 vtable 可直接取地址
         let pairs: Vec<(String, String)> = self.dyn_vtables.iter().cloned().collect();
         for key in &order {
@@ -4167,6 +4241,7 @@ impl Codegen {
                     let ak = self.dyn_ancestor_key(a, &bindings);
                     let _ = writeln!(self.out, "    .super_{ak} = &lx_vt_{ak}_{m},");
                 }
+                let _ = writeln!(self.out, "    .drop = lx_vt_drop_{m},");
                 if ancs_trait.is_empty() && sigs_meta.is_empty() {
                     let _ = writeln!(self.out, "    ._dummy = 0,");
                 }
@@ -9643,7 +9718,6 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             );
         }
         self.out.push('\n');
-        self.emit_dyn_tables();
 
         // drop glue（§8.3）：先给全部需要的类型发原型，再发定义，互相引用无需排序
         let glue_types: Vec<String> = self
@@ -9704,6 +9778,8 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 "static void lx_drop_{n}({n} m, lx_cleanup_report *r);"
             );
         }
+        // dyn vtable drop shim 可能调用上面的 lx_drop_* 原型，故排在原型之后
+        self.emit_dyn_tables();
         for e in &vec_drops {
             let g = self.vec_drop_helper(e);
             self.out.push_str(&g);
@@ -14254,7 +14330,7 @@ static void __N___clear(__N__ *m) {
             }
             // 句柄的 task.env 指向闭包环境，必须登记成根（GC 扫描才能保住环境）
             CTy::ThreadHandle(_) => true,
-            CTy::DynRef(..) => true,
+            CTy::DynRef(..) | CTy::DynOwned(..) | CTy::Box(_) => true,
             CTy::Ref(inner, _) | CTy::Slice(inner) | CTy::Vec(inner) | CTy::Array(inner, _) => {
                 self.holds_ptr(inner, seen)
             }
@@ -14312,7 +14388,9 @@ static void __N___clear(__N__ *m) {
             | CTy::Ref(..)
             | CTy::ThreadHandle(_)
             | CTy::Future(_)
-            | CTy::DynRef(..) => true,
+            | CTy::DynRef(..)
+            | CTy::DynOwned(..)
+            | CTy::Box(_) => true,
             CTy::Array(e, _) => self.root_scan(e, seen),
             CTy::Tuple(ts) => ts.iter().any(|x| self.root_scan(x, seen)),
             CTy::Named(n) => {
@@ -14780,6 +14858,8 @@ static void __N___clear(__N__ *m) {
             CTy::ProcHandle => true,
             CTy::Map(k, v) => self.cty_needs_release(k, seen) || self.cty_needs_release(v, seen),
             CTy::Tuple(items) => items.iter().any(|i| self.cty_needs_release(i, seen)),
+            CTy::DynOwned(..) => true,
+            CTy::Box(inner) => self.cty_needs_release(inner, seen),
             _ => false,
         }
     }
@@ -14958,6 +15038,17 @@ static void __N___clear(__N__ *m) {
                     "release",
                     format!("lx_drop_lx_map_{mk}_{mv}({base}, {rep});"),
                 );
+            }
+            CTy::DynOwned(tr, bs) => {
+                let key = dyn_key_of(tr, bs);
+                let text = format!("lx_dyn_drop_{key}(&{base}, {rep});");
+                self.push_drop(out, ty, path, "release", text);
+            }
+            CTy::Box(inner) => {
+                if self.needs_release(inner) {
+                    let inner = (**inner).clone();
+                    self.emit_drop_of(out, &format!("(*{base})"), path, &inner, &[], rep);
+                }
             }
             _ => {}
         }
@@ -15352,6 +15443,15 @@ static void __N___clear(__N__ *m) {
         }
     }
 
+    /// 按值读的表达式：顶层位置表达式不记移出，只继续处理内部可能消费值的子表达式。
+    fn mark_moves_in_expr_read(&mut self, e: &Expr) {
+        match &e.kind {
+            ExprKind::Path(_) | ExprKind::Field { .. } => {}
+            ExprKind::Group(x) => self.mark_moves_in_expr_read(x),
+            _ => self.mark_moves_in_expr(e),
+        }
+    }
+
     /// 值位置的表达式里，若把某个局部量（或它的字段）整体搬走，就记为已移出（§7.2）。
     /// 保守方向：宁可少 drop 一次，也不重复 drop。
     fn mark_moves_in_expr(&mut self, e: &Expr) {
@@ -15368,16 +15468,39 @@ static void __N___clear(__N__ *m) {
             ExprKind::Unary { expr, .. } => self.mark_moves_in_expr(expr),
             ExprKind::Group(x) => self.mark_moves_in_expr(x),
             ExprKind::Cast { expr, .. } => self.mark_moves_in_expr(expr),
-            ExprKind::Binary { lhs, rhs, .. } => {
-                self.mark_moves_in_expr(lhs);
-                self.mark_moves_in_expr(rhs);
+            ExprKind::Binary { op, lhs, rhs, .. } => {
+                let consumes = matches!(
+                    op,
+                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
+                );
+                if consumes {
+                    self.mark_moves_in_expr(lhs);
+                    self.mark_moves_in_expr(rhs);
+                } else {
+                    // 比较/逻辑运算的操作数按值读（生成代码先落临时量再取址），
+                    // 不消费原变量，不能记移出，否则拥有式 trait object / 带 drop
+                    // 的结构体参与 `==`/`<` 后会漏掉析构
+                    self.mark_moves_in_expr_read(lhs);
+                    self.mark_moves_in_expr_read(rhs);
+                }
             }
             ExprKind::Call { callee, args, .. } => {
                 if !matches!(callee.kind, ExprKind::Field { .. }) {
                     self.mark_moves_in_expr(callee);
                 }
+                // `print`/`println` 只读实参，不按值消费：顶层位置表达式不能记移出，
+                // 否则 `let d: dyn Display = ...; println(d)` 会把 d 的析构跳过
+                let is_print = matches!(
+                    &callee.kind,
+                    ExprKind::Path(p)
+                        if matches!(p.last().map(|s| s.as_str()), Some("print") | Some("println"))
+                );
                 for a in args {
-                    self.mark_moves_in_expr(a);
+                    if is_print {
+                        self.mark_moves_in_expr_read(a);
+                    } else {
+                        self.mark_moves_in_expr(a);
+                    }
                 }
             }
             ExprKind::StructLit { fields, rest, .. } => {
@@ -15847,7 +15970,7 @@ static void __N___clear(__N__ *m) {
     fn coerce(&mut self, from: &Option<CTy>, to: &CTy, x: String) -> String {
         if let CTy::DynRef(ttr, tbind, _) = to {
             let tkey = self.dyn_register(ttr, tbind);
-            if let Some(CTy::DynRef(ftr, fbind, _)) = from {
+            if let Some(CTy::DynRef(ftr, fbind, _) | CTy::DynOwned(ftr, fbind)) = from {
                 let fkey = self.dyn_register(ftr, fbind);
                 if fkey == tkey {
                     return x;
@@ -15863,6 +15986,15 @@ static void __N___clear(__N__ *m) {
                 }
             }
             if let Some(CTy::Ref(inner, _)) = from {
+                if let CTy::Box(bi) = &**inner {
+                    let bi = (**bi).clone();
+                    self.ensure_dyn_pair(&tkey, &bi);
+                    let vt = format!("lx_vt_{}_{}", tkey, mangle_ty(&bi));
+                    return format!(
+                        "((lx_dyn_{}){{ .data = (void *)(*({})), .vt = &{} }})",
+                        tkey, x, vt
+                    );
+                }
                 self.ensure_dyn_pair(&tkey, inner);
                 let vt = format!("lx_vt_{}_{}", tkey, mangle_ty(inner));
                 return format!(
@@ -15870,6 +16002,48 @@ static void __N___clear(__N__ *m) {
                     tkey, x, vt
                 );
             }
+        }
+        if let CTy::DynOwned(ttr, tbind) = to {
+            let tkey = self.dyn_register(ttr, tbind);
+            if let Some(CTy::DynOwned(ftr, fbind)) = from {
+                let fkey = self.dyn_register(ftr, fbind);
+                if fkey == tkey {
+                    return x;
+                }
+                if self
+                    .trait_ancestors
+                    .get(ftr)
+                    .is_some_and(|v| v.iter().any(|a| a == ttr))
+                    && tkey == self.dyn_ancestor_key(ttr, fbind)
+                {
+                    self.dyn_upcasts.insert((fkey.clone(), tkey.clone()));
+                    return format!("lx_dyn_upcast_{}_{}({})", fkey, tkey, x);
+                }
+                return x;
+            }
+            if let Some(CTy::Box(inner)) = from {
+                let inner = (**inner).clone();
+                self.ensure_dyn_pair(&tkey, &inner);
+                let vt = format!("lx_vt_{}_{}", tkey, mangle_ty(&inner));
+                return format!(
+                    "((lx_dyn_{}){{ .data = (void *)({}), .vt = &{} }})",
+                    tkey, x, vt
+                );
+            }
+            if let Some(ft) = from {
+                let ft = ft.clone();
+                if matches!(ft, CTy::Ref(..) | CTy::DynRef(..) | CTy::Unit) {
+                    return x;
+                }
+                self.ensure_dyn_pair(&tkey, &ft);
+                let cty = ft.c();
+                let vt = format!("lx_vt_{}_{}", tkey, mangle_ty(&ft));
+                return format!(
+                    "__extension__ ({{ {cty} *_bx = ({cty}*)lx_gc_new(sizeof({cty})); *_bx = ({x}); (lx_dyn_{}){{ .data = (void *)_bx, .vt = &{} }}; }})",
+                    tkey, vt
+                );
+            }
+            return x;
         }
         coerce_basic(from, to, x)
     }
@@ -21266,6 +21440,12 @@ static void __N___clear(__N__ *m) {
             {
                 (x, t)
             }
+            UnOp::Ref | UnOp::RefMut if matches!(t, Some(CTy::DynOwned(..))) => {
+                let Some(CTy::DynOwned(tr, bs)) = t else {
+                    unreachable!()
+                };
+                (x, Some(CTy::DynRef(tr, bs, *op == UnOp::RefMut)))
+            }
             UnOp::Ref | UnOp::RefMut => {
                 let inner = t.unwrap_or(CTy::I32);
                 // 顶层标量常量没有存储位置（按值内联成裸字面量），`&CONST` 走
@@ -21311,7 +21491,11 @@ static void __N___clear(__N__ *m) {
         let (l, lt) = self.expr_expect(lhs, want.clone());
         let (r, rt) = self.expr_expect(rhs, want);
         // trait object 的比较运算：`==`/`!=` 走 `Eq::eq`，`<`/`<=`/`>`/`>=` 走 `Ord::cmp`。
-        if let (Some(CTy::DynRef(ltr, lbind, _)), Some(CTy::DynRef(rtr, rbind, _))) = (&lt, &rt) {
+        if let (
+            Some(CTy::DynRef(ltr, lbind, _) | CTy::DynOwned(ltr, lbind)),
+            Some(CTy::DynRef(rtr, rbind, _) | CTy::DynOwned(rtr, rbind)),
+        ) = (&lt, &rt)
+        {
             let lkey = self.dyn_register(ltr, lbind);
             let rkey = self.dyn_register(rtr, rbind);
             if lkey == rkey && matches!(op, BinOp::Eq | BinOp::Ne) && self.dyn_trait_is(ltr, "Eq") {
@@ -23963,6 +24147,36 @@ static void __N___clear(__N__ *m) {
                 );
                 return Some(("0".into(), Some(CTy::I32)));
             }
+            let user_box = self.structs.contains_key("Box")
+                || self.enums.contains_key("Box")
+                || self.generic_structs.contains_key("Box")
+                || self.generic_enums.contains_key("Box");
+            if p.len() == 2 && p[0] == "Box" && p[1] == "new" && !user_box {
+                if args.len() != 1 {
+                    self.err("LX0251", "`Box::new` 需要 1 个参数", span);
+                    return Some(("0".into(), Some(CTy::I32)));
+                }
+                let want = match &expected {
+                    Some(CTy::Box(inner)) => Some((**inner).clone()),
+                    _ => None,
+                };
+                let (x, xt) = self.expr_expect(&args[0], want);
+                let Some(inner) = xt else {
+                    return Some((x, Some(CTy::I32)));
+                };
+                if matches!(inner, CTy::DynOwned(..) | CTy::Box(_)) {
+                    self.err("LX0211", "`Box::new` 的参数必须是具体类型", span);
+                    return Some((x, Some(CTy::I32)));
+                }
+                let id = self.block_id;
+                self.block_id += 1;
+                let tmp = format!("_bx{id}");
+                let c = inner.c();
+                let code = format!(
+                    "__extension__ ({{ {c} *{tmp} = ({c}*)lx_gc_new(sizeof({c})); *{tmp} = ({x}); {tmp}; }})"
+                );
+                return Some((code, Some(CTy::Box(Box::new(inner)))));
+            }
             if p.len() == 2 && (p[0] == "Map" || p[0] == "Set") && p[1] == "new" {
                 if !args.is_empty() {
                     self.err("LX0251", format!("`{}::new` 不接受参数", p[0]), span);
@@ -24200,9 +24414,13 @@ static void __N___clear(__N__ *m) {
         span: Span,
     ) -> Option<(String, Option<CTy>)> {
         let (b, bt) = self.expr(base);
-        if let Some(CTy::DynRef(tr, bindings, _)) = &bt {
-            let tr = tr.clone();
-            let bindings = bindings.clone();
+        let dyn_recv = match &bt {
+            Some(CTy::DynRef(tr, bindings, _)) | Some(CTy::DynOwned(tr, bindings)) => {
+                Some((tr.clone(), bindings.clone()))
+            }
+            _ => None,
+        };
+        if let Some((tr, bindings)) = dyn_recv {
             let key = self.dyn_register(&tr, &bindings);
             if matches!(tr.as_str(), "Display" | "Hash" | "Eq" | "Ord") {
                 match (tr.as_str(), name.as_str()) {
@@ -27204,7 +27422,7 @@ static void __N___clear(__N__ *m) {
             CTy::Named(n) => self
                 .methods
                 .contains_key(&(n.clone(), "to_string".to_string())),
-            CTy::DynRef(tr, _, _) => self.dyn_trait_is(tr, "Display"),
+            CTy::DynRef(tr, _, _) | CTy::DynOwned(tr, _) => self.dyn_trait_is(tr, "Display"),
             _ => false,
         }
     }
@@ -27239,7 +27457,7 @@ static void __N___clear(__N__ *m) {
                 }
             }
             CTy::Tuple(_) => format!("{}_to_string({x})", t.c()),
-            CTy::DynRef(tr, bs, _) => {
+            CTy::DynRef(tr, bs, _) | CTy::DynOwned(tr, bs) => {
                 if tr == "Display" {
                     format!("lx_dyn_call_Display_to_string({x})")
                 } else if self.dyn_trait_is(tr, "Display") {
@@ -27300,7 +27518,7 @@ static void __N___clear(__N__ *m) {
             CTy::F64 => format!("lx_str_from_f64({x})"),
             CTy::Char => format!("lx_str_from_cp({x})"),
             CTy::Tuple(_) => format!("{}_to_string({x})", t.c()),
-            CTy::DynRef(tr, bs, _) => {
+            CTy::DynRef(tr, bs, _) | CTy::DynOwned(tr, bs) => {
                 let key = self.dyn_register(&tr, &bs);
                 if tr == "Display" {
                     format!("lx_dyn_call_Display_to_string({x})")
@@ -27365,7 +27583,7 @@ static void __N___clear(__N__ *m) {
                 value = (format!("lx_str_from_cp({})", value.0), CTy::Str);
             }
             // `&dyn Display` / 继承 Display 的 trait object 走对应 vtable 调用
-            if let CTy::DynRef(tr, bs, _) = &value.1 {
+            if let CTy::DynRef(tr, bs, _) | CTy::DynOwned(tr, bs) = &value.1 {
                 let tr = tr.clone();
                 let bs = bs.clone();
                 if self.dyn_trait_is(&tr, "Display") {

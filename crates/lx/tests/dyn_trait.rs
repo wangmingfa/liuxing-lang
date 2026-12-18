@@ -4,7 +4,7 @@
 //! - `&dyn Trait` / `&mut dyn Trait` 参数、变量、结构体字段、返回值与数组式分发
 //! - trait 继承向上强转（`&dyn Child -> &dyn Parent`）与默认方法回落
 //! - 泛型 impl 单态化生成 vtable（`impl<T: Shape> Shape for Wrap<T>`）
-//! - 负向：裸 `dyn Trait`（LX0225）、未知/内建 trait（LX0263）、对象安全（LX0264）、
+//! - 负向：裸 `dyn Trait` 未实现 trait 的强转（LX0211）、未知/内建 trait（LX0263）、对象安全（LX0264）、
 //!   不可变胖指针调 `&mut self`（LX0204）、trait 上不存在的方法（LX0246）、
 //!   未实现 trait 的类型不能强转（LX0211）
 
@@ -100,11 +100,11 @@ fn dyn_trait_split_matches_expectation() {
 }
 
 #[test]
-fn bare_dyn_rejected() {
+fn bare_dyn_requires_trait_impl() {
+    // 裸 `dyn Trait` 现在表示拥有式 trait object；具体值必须实现该 trait 才能装箱
     let src = "trait Shape { fn area(&self): f64 }\nfn main() { let x: dyn Shape = 1 }\n";
     let stderr = check_diag("bare", src);
-    assert!(stderr.contains("LX0225"), "stderr：{stderr}");
-    assert!(stderr.contains("&dyn"), "stderr：{stderr}");
+    assert!(stderr.contains("LX0211"), "stderr：{stderr}");
 }
 
 #[test]
