@@ -8649,6 +8649,28 @@ static int lx_fdw_consume(int64_t id) {
     if (w) lx_task_handle_timer_unref(w);
     return 1;
 }
+/* 状态被别的线程改变时，按 fd 唤醒该 fd 上所有等待项：同一条 h2 连接上的
+   多个请求共享一个 fd，A 线程读到的帧可能就让 B 线程的流完成了；B 若只等
+   fd 可读就再没有事件（连接空转），必须由状态变更方主动唤醒。 */
+static void lx_fdw_wake_fd(int64_t fd) {
+    void *wakers[16];
+    int wc = 0;
+    pthread_mutex_lock(&lx_fdw_mtx);
+    for (lx_fdw_ent *e = lx_fdw_head; e; e = e->next) {
+        if (e->fd != fd || e->ready) continue;
+        if (e->waker) {
+            if (wc >= 16) continue;  /* 容量不足就留给 poller，保持 waker 与 ready 一致 */
+            wakers[wc++] = e->waker;
+            e->waker = NULL;
+        }
+        e->ready = 1;
+    }
+    pthread_mutex_unlock(&lx_fdw_mtx);
+    for (int i = 0; i < wc; i++) {
+        lx_waker_wake(wakers[i]);
+        lx_task_handle_timer_unref(wakers[i]);
+    }
+}
 static void lx_fdw_block(int64_t fd, int32_t events) {
 #ifdef _WIN32
     WSAPOLLFD pfd;
@@ -10945,24 +10967,30 @@ static void lx_h2_stream_finish_ok(lx_h2_conn *c, lx_h2_stream *s) {
         s->st = 1;
     }
     lx_h2_stream_detach(c, s);
+    lx_fdw_wake_fd(c->fd);
 }
 static void lx_h2_stream_fail(lx_h2_conn *c, lx_h2_stream *s, lx_str msg) {
     if (s->st != 0) return;
     s->st = 2;
     s->err = msg;
     lx_h2_stream_detach(c, s);
+    lx_fdw_wake_fd(c->fd);
 }
 static void lx_h2_conn_fail(lx_h2_conn *c, lx_str msg) {
     if (!c || c->dead) return;
     c->dead = 1;
     c->state = LX_H2_DEAD;
     c->err = msg;
+    int64_t dying_fd = c->fd;
     if (c->tls_sess) { lx_tls_session_free(c->tls_sess); c->tls_sess = 0; }
     if (c->fd >= 0) {
         lx_str tmp = (lx_str){ NULL, 0 };
         lx_net_close(c->fd, &tmp);
         c->fd = -1;
     }
+    /* fd 已关闭：等它的请求再也收不到事件，这里主动唤醒（关 fd 之前记下号，
+       避免 fd 复用后误唤醒别的连接） */
+    if (dying_fd >= 0) lx_fdw_wake_fd(dying_fd);
     if (c->in_pool) {
         lx_h2_conn **pp = &lx_h2_pool;
         while (*pp) {
@@ -11445,27 +11473,38 @@ static int32_t lx_h2_drive_stream(lx_h2_stream *s, int64_t *wait_fd, int32_t *wa
     int32_t cr = lx_h2_conn_step(c, &ev, msg);
     if (cr == 2) { lx_h2_conn_fail(c, *msg); return 2; }
     if (cr == 1) { *wait_fd = c->fd; *wait_evt = ev ? ev : 2; return 1; }
-    if (!s->headers_sent) {
-        if (!lx_h2_stream_send_head(c, s, msg)) {
-            lx_h2_stream_fail(c, s, *msg);
-            return 2;
+    /* 一轮 = 发头 + 发体 + flush + 读。读到 WINDOW_UPDATE 后发送窗口可能刚解锁，
+       本轮如果再挂起就永远等不到可读事件（对端在等 body），所以有空档就再转一圈。 */
+    for (int32_t round = 0; round < 8; round++) {
+        if (!s->headers_sent) {
+            if (!lx_h2_stream_send_head(c, s, msg)) {
+                lx_h2_stream_fail(c, s, *msg);
+                return 2;
+            }
         }
+        lx_h2_stream_send_body(c, s);
+        int32_t fe = 0;
+        int32_t fr = lx_h2_flush(c, &fe, msg);
+        if (fr == 2) { lx_h2_conn_fail(c, *msg); return 2; }
+        int32_t re = 1;
+        int32_t rr = lx_h2_conn_read(c, &re, msg);
+        if (s->st == 1) return 0;
+        if (s->st == 2) { *msg = s->err.len ? s->err : lx_net_lit("HTTP/2: 请求失败"); return 2; }
+        if (rr == 2) return 2;
+        if (fr == 0 && !s->end_sent && s->body_off < s->req_body_len
+            && c->conn_send_win > 0 && s->send_win > 0) {
+            continue;
+        }
+        int32_t evs = 0;
+        if (fr == 1) evs |= (fe ? fe : 2);
+        if (rr == 1) evs |= (re ? re : 1);
+        if (evs == 0) evs = 1;
+        *wait_fd = c->fd;
+        *wait_evt = evs;
+        return 1;
     }
-    lx_h2_stream_send_body(c, s);
-    int32_t fe = 0;
-    int32_t fr = lx_h2_flush(c, &fe, msg);
-    if (fr == 2) { lx_h2_conn_fail(c, *msg); return 2; }
-    int32_t re = 1;
-    int32_t rr = lx_h2_conn_read(c, &re, msg);
-    if (s->st == 1) return 0;
-    if (s->st == 2) { *msg = s->err.len ? s->err : lx_net_lit("HTTP/2: 请求失败"); return 2; }
-    if (rr == 2) return 2;
-    int32_t evs = 0;
-    if (fr == 1) evs |= (fe ? fe : 2);
-    if (rr == 1) evs |= (re ? re : 1);
-    if (evs == 0) evs = 1;
     *wait_fd = c->fd;
-    *wait_evt = evs;
+    *wait_evt = 1;
     return 1;
 }
 /* 调用方须持有 lx_h2_mtx */
