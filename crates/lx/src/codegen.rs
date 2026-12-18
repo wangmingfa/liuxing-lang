@@ -19587,6 +19587,10 @@ static void __N___clear(__N__ *m) {
             ExprKind::Unary { expr, .. } => self.mark_moves_in_expr(expr),
             ExprKind::Group(x) => self.mark_moves_in_expr(x),
             ExprKind::Cast { expr, .. } => self.mark_moves_in_expr(expr),
+            // `x?` 成功时把 `x`（Result/Option）的载荷按值搬出来，源局部量不再拥有它：
+            // 必须记为已移出，否则作用域退出时源副本的 drop 会再析构一次载荷（带
+            // fd 的 MustClose 句柄会被 close 两次，误关掉刚复用的 fd 号）
+            ExprKind::Try(x) => self.mark_moves_in_expr(x),
             ExprKind::Binary { op, lhs, rhs, .. } => {
                 let consumes = matches!(
                     op,
@@ -26281,6 +26285,10 @@ static void __N___clear(__N__ *m) {
         let ExprKind::Try(inner) = &e.kind else {
             return ("0".into(), None);
         };
+        // `x?` 无论走 Ok 还是 Err 分支，都把 `x` 的载荷按值搬进临时量/返回值，
+        // 源局部量不再拥有它；必须**在生成早退清理之前**记为已移出，否则
+        // `append_cleanups` 生成的 Err 早退分支仍会 drop 源副本，err 载荷被析构两次
+        self.mark_moves_in_expr(inner);
         let (x, xt) = self.expr(inner);
         let Some(CTy::Named(oname)) = xt.clone() else {
             self.err("LX0250", "`?` 的操作数不是 Option 或 Result", e.span);

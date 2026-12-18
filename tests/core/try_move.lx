@@ -1,0 +1,60 @@
+// `?` 消耗源 Result/Option 的所有权：载荷搬出后源局部量的 drop 不能再次析构它。
+// 回归护栏：曾经 `let r = mk(); let t = r?` 会让带资源（fd / 用户 drop）的载荷
+// 被析构两次——第二次误关刚被复用的 fd 号，表现为并发下 accept 偶发 EBADF。
+
+struct Token {
+    id: i32,
+}
+
+impl Token {
+    fn drop() {
+        println("drop " + to_string(self.id))
+    }
+}
+
+fn mk_ok(): Result<Token, str> {
+    Result::Ok(Token { id: 1 })
+}
+
+fn take_ok(): Result<(), str> {
+    let r = mk_ok()
+    let t = r?
+    println("got " + to_string(t.id))
+    Result::Ok(())
+}
+
+fn mk_err(): Result<i32, Token> {
+    Result::Err(Token { id: 2 })
+}
+
+fn take_err(): Result<i32, Token> {
+    let r = mk_err()
+    let v = r?
+    Result::Ok(v + 1)
+}
+
+fn mk_some(): Option<Token> {
+    Option::Some(Token { id: 3 })
+}
+
+fn take_some(): Option<i32> {
+    let o = mk_some()
+    let t = o?
+    println("got " + to_string(t.id))
+    Option::Some(t.id)
+}
+
+fn main() {
+    match take_ok() {
+        Result::Ok(_) => println("ok"),
+        Result::Err(m) => println("err " + m),
+    }
+    match take_err() {
+        Result::Ok(v) => println(v),
+        Result::Err(e) => println("err " + to_string(e.id)),
+    }
+    match take_some() {
+        Option::Some(v) => println(v),
+        Option::None => println(-1),
+    }
+}
