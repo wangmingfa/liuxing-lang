@@ -20,7 +20,7 @@ fn main() {
     println(e.last().unwrap_or(-1))
     println(e.index_of(1))
 
-    let s: Vec<str> = "a,b,c".split(",")
+    let s: Vec<str> = "a,b,c".split(",").collect()
     println(s.first().unwrap_or("?"))
     println(s.contains("b"))
     println(s.position((x) => x == "c"))

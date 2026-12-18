@@ -1,0 +1,5 @@
+fn main() {
+    let c = 5
+    let n = (c as u32) < 128
+    println(n)
+}

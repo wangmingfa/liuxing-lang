@@ -1,0 +1,11 @@
+fn main() {
+    let mut n = 0
+    for c in "abc".chars() {
+        n = n + 1
+    }
+    println(n)
+    let v = "abc".chars().collect()
+    println(v.len())
+    let u = "流星✨a".chars().take(2).count()
+    println(u)
+}

@@ -1,0 +1,17 @@
+fn main() {
+    let s = "a,b,,c"
+    for part in s.split(",") {
+        println(part.len())
+    }
+    let n = 0
+    for c in "abc" {
+        n = n + 1
+    }
+    println(n)
+    let u = "流星✨a".chars().take(2).count()
+    println(u)
+    let parts = "x,y,z".split(",").collect()
+    println(parts.len())
+    let first = "a\nb\nc".lines().next()
+    println(first.unwrap_or(""))
+}

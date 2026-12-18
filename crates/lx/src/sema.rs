@@ -6344,15 +6344,6 @@ impl Checker {
                 Ty::Error
             }
         };
-        // `for i, v in xs` 的双绑定要 2 个值，范围只产生 1 个——报形状不匹配。
-        if let Some(_ip) = index_pat {
-            if matches!(&it, Ty::Named { name, args } if name == "Range" && args.len() == 1) {
-                self.err(
-                    "LX0241",
-                    "`for i, v in` 双绑定要 2 个值，范围迭代对象只产生 1 个",
-                );
-            }
-        }
         self.scope_locals.push(self.locals.len());
         self.scopes.push(HashMap::new());
         // 元素类型自带可变引用（`Iter<&mut T>` 或 `Iter<(K, &mut V)>`）时，
@@ -10082,12 +10073,21 @@ impl Checker {
                     }
                     return Ty::Str;
                 }
+                // `chars()` 产出的元素按 C 口径是 `u32`（码点），与 `char` 位模式相同：
+                // 两种都收，免得调用点先 collect 再过一道转换。
                 let want = Ty::Named {
                     name: "Vec".into(),
                     args: vec![Ty::Char],
                 };
                 let got = self.expr(&args[0], Some(&want));
-                self.eq_or_report(&got, &want, "`str::from_chars` 需要一个 `Vec<char>`");
+                let ok = matches!(&got, Ty::Named { name, args } if name == "Vec" && args.len() == 1 && (args[0] == Ty::Char || args[0] == Ty::Int(IntTy::U32)));
+                if !ok {
+                    self.eq_or_report(
+                        &got,
+                        &want,
+                        "`str::from_chars` 需要一个 `Vec<char>`（或 `chars()` 产出的 `Vec<u32>`）",
+                    );
+                }
                 return Ty::Str;
             }
             if p.len() == 2 && p[0] == "Map" && p[1] == "new" {
@@ -11513,8 +11513,8 @@ impl Checker {
                         self.access(local, path, AccessKind::Read);
                     }
                     return Ty::Named {
-                        name: "Vec".into(),
-                        args: vec![Ty::Int(IntTy::U32)],
+                        name: "Iter".into(),
+                        args: vec![Ty::Char],
                     };
                 }
                 // S2：按行切分（`\n` 分隔，行尾 `\r` 去掉；末行换行不产生空行）
@@ -11529,7 +11529,7 @@ impl Checker {
                         self.access(local, path, AccessKind::Read);
                     }
                     return Ty::Named {
-                        name: "Vec".into(),
+                        name: "Iter".into(),
                         args: vec![Ty::Str],
                     };
                 }
@@ -11546,7 +11546,7 @@ impl Checker {
                         self.eq_or_report(&at, &Ty::Str, "`split` 的分隔符必须是 str");
                     }
                     return Ty::Named {
-                        name: "Vec".into(),
+                        name: "Iter".into(),
                         args: vec![Ty::Str],
                     };
                 }
@@ -19398,17 +19398,7 @@ fn main() {
 
     #[test]
     fn str_parse_and_split_typecheck_clean() {
-        let src = "fn main() {\n\
-            println(\"42\".to_i32().unwrap_or(0))\n\
-            println(\"-42\".to_i64().unwrap_or(0))\n\
-            println(\"4.5\".to_f64().unwrap_or(0.0))\n\
-            let cs = \"流星\".chars()\n\
-            println(cs.len())\n\
-            let ls = \"a\\nb\".lines()\n\
-            println(ls.len())\n\
-            let ps = \"a,b\".split(\",\")\n\
-            println(ps.len())\n\
-        }";
+        let src = "fn main() { println(\"42\".to_i32().unwrap_or(0)); let cs = \"流星\".chars(); println(cs.collect().len()); let ls = \"a\\nb\".lines(); println(ls.collect().len()); let ps = \"a,b\".split(\",\"); println(ps.collect().len()); }";
         assert!(diags_of(src).is_empty(), "{:?}", codes(src));
     }
 

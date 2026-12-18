@@ -35,6 +35,7 @@ fn parse_program_no_derive_with_dsl(
         diags,
         allow_struct: true,
         stop_is_at: None,
+        cast_hint: false,
     };
     let p = crate::ast::lower_struct_methods(p.program());
     let p = crate::ast::normalize_lifecycle_methods(p);
@@ -49,6 +50,7 @@ pub fn parse_expr_tokens(toks: &[Token], diags: &mut Vec<Diag>) -> Option<Expr> 
         diags,
         allow_struct: true,
         stop_is_at: None,
+        cast_hint: false,
     };
     let e = match p.expr() {
         Ok(e) => e,
@@ -70,6 +72,9 @@ struct Parser<'t, 'd> {
     allow_struct: bool,
     /// 只在 `if` 条件顶层停下的 `is` 下标（供 `if x is pat { ... }` 绑定作用域）。
     stop_is_at: Option<usize>,
+    /// `cast_expr` 解析 `as` 后的类型时为 true：`x as u32 < 128` 的 `<` 是比较符
+    /// 不是泛型实参（`u32 < 128` 当泛型实参会报看不懂的「需要一个类型」）。
+    cast_hint: bool,
 }
 
 /// 找到模板插值 `${ ... }` 的匹配 `}`，跳过字符串/字符/嵌套模板。
@@ -2043,6 +2048,29 @@ impl Parser<'_, '_> {
 
     fn generic_args(&mut self) -> PResult<Vec<Type>> {
         let mut args = Vec::new();
+        // cast 上下文（`x as u32 < 128`）：`<` 后跟字面量说明这是比较运算符，
+        // 不是泛型实参——报专门诊断并把 `<` 留给二元层当比较解析（语义正确、
+        // 只出一条诊断）。
+        if self.cast_hint
+            && self.at(&Tok::Lt)
+            && matches!(
+                self.tok_at(1),
+                Tok::Int { .. }
+                    | Tok::Float(_)
+                    | Tok::True
+                    | Tok::False
+                    | Tok::Str(_)
+                    | Tok::Char(_)
+                    | Tok::Minus
+            )
+        {
+            self.diags.push(Diag::new(
+                "LX0383",
+                "比较运算符紧跟 `as` 转换：请给转换加括号（`(x as u32) < 128`）",
+                self.span(),
+            ));
+            return Ok(args);
+        }
         if !self.eat(&Tok::Lt) {
             return Ok(args);
         }
@@ -2371,7 +2399,9 @@ impl Parser<'_, '_> {
         let mut e = self.unary_expr()?;
         while self.at(&Tok::As) {
             self.bump();
+            self.cast_hint = true;
             let ty = self.ty()?;
+            self.cast_hint = false;
             let start = e.span;
             e = self.node(
                 ExprKind::Cast {
@@ -3805,6 +3835,29 @@ mod tests {
         ] {
             let got = parse_codes(src);
             assert!(got.contains(&"LX0336"), "{src}\n实际：{got:?}");
+        }
+    }
+
+    #[test]
+    fn as_followed_by_comparison_reports_lx0383() {
+        // `x as u32 < 128`：`<` 后跟字面量说明是比较符，报专门诊断并按
+        // `(x as u32) < 128` 语义继续解析（只出一条诊断）
+        for src in [
+            "fn f(x: i32) { let y = x as u32 < 128 }",
+            "fn g(x: i32) { let y = x as i64 < -1 }",
+        ] {
+            let got = parse_codes(src);
+            assert!(got.contains(&"LX0383"), "{src}\n实际：{got:?}");
+            assert!(!got.contains(&"LX1006"), "{src} 不应级联：{got:?}");
+        }
+        // 正常泛型 cast 与加括号形态不受影响
+        for src in [
+            "fn f(x: i32) { let y = x as i32 }",
+            "fn g(x: i32) { let y = (x as u32) < 128 }",
+            "fn h(x: i32) { let y = x as Vec<i32> }",
+        ] {
+            let got = parse_codes(src);
+            assert!(!got.contains(&"LX0383"), "{src}\n实际：{got:?}");
         }
     }
 

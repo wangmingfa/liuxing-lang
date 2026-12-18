@@ -1,0 +1,4 @@
+fn main() {
+    let v = vec_of(1)
+    let w = v as Vec<i32>
+}

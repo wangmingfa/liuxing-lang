@@ -9,17 +9,17 @@ fn main() {
     println("".to_i32().unwrap_or(-1))
     println("9223372036854775808".to_i64().unwrap_or(0))
 
-    let cs = "流星A".chars()
+    let cs = "流星A".chars().collect()
     println(cs.len())
     for c in cs { println(c) }
 
-    let ls = "a\r\nb\n\nc".lines()
+    let ls = "a\r\nb\n\nc".lines().collect()
     println(ls.len())
     for l in ls { println(l) }
 
-    let ps = "a,b,,c".split(",")
+    let ps = "a,b,,c".split(",").collect()
     println(ps.len())
     for p in ps { println(p) }
 
-    println("a,b".split(",").len())
+    println("a,b".split(",").collect().len())
 }

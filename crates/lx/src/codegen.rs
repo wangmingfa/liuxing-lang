@@ -11842,9 +11842,10 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 ExprKind::Field { base, name } => match name.as_str() {
                     // `iter()` / `iter_mut()` 无形参，这里只认方法名
                     // （接收者是否 Vec 交给语义层判）
-                    "iter" | "iter_mut" | "keys" | "values" | "pairs" | "values_mut" => {
-                        args.is_empty()
-                    }
+                    "iter" | "iter_mut" | "keys" | "values" | "pairs" | "values_mut" | "chars"
+                    | "lines" => args.is_empty(),
+                    // split 带 1 个分隔符实参
+                    "split" => args.len() == 1,
                     "map" | "filter" | "take" | "skip" | "enumerate" | "zip" | "chain"
                     | "step_by" | "flat_map" | "rev" => self.is_iter_expr(base),
                     _ => false,
@@ -17225,15 +17226,8 @@ static void __N___clear(__N__ *m) {
             self.var_cell = saved_var_cell;
             return s;
         }
-        // 范围只产生一个值，双绑定在语义阶段已报错（LX0241），这里兜一道。
-        if index_pat.is_some() {
-            self.err(
-                "LX0251",
-                "代码生成暂不支持范围上的 `for i, v in` 双绑定",
-                st.span,
-            );
-            return s;
-        }
+        // 范围双绑定（`for i, v in 0..n`）：i 是循环计数器、v 是元素——
+        // 范围只产出一个值，元素就是计数器本身，两个都绑到循环变量。
         let (lo, hi, inclusive) = match &iter.kind {
             ExprKind::Range { lo, hi, inclusive } => (lo, hi, inclusive),
             _ => {
@@ -17324,6 +17318,13 @@ static void __N___clear(__N__ *m) {
             cond,
             loop_var
         );
+        // 双绑定：下标绑循环计数器（元素绑定已由循环变量承担）
+        if let Some(ip) = index_pat {
+            let ind = format!("{}    ", self.indent());
+            if !self.bind_for_pat(&mut s, ip, &CTy::I64, &loop_var, &ind, st.span) {
+                return s;
+            }
+        }
         if captured {
             let indent = format!("{}    ", self.indent());
             self.bind_captured(&mut s, &indent, &name, &it, &loop_var);
@@ -24112,38 +24113,56 @@ static void __N___clear(__N__ *m) {
                         Some(CTy::Named(cname)),
                     ));
                 }
-                // S2：UTF-8 解码成码点，`char` 只有 1 字节所以落成 `Vec<u32>`
+                // S2：UTF-8 解码成码点。惰性 `Iter<char>`——链可接组合子
+                //（`s.chars().filter(…).take(3)`），materialize 用 `.collect()`
                 "chars" => {
-                    let vname = self.ensure_vec(&CTy::U32);
-                    return Some((
-                        format!(
-                            "__extension__ ({{ {vname} _v = {vname}_new(); lx_str _s = {arg}; \
-                             int64_t _i = 0; while (_i < _s.len) {{ int64_t _n = 0; \
-                             int64_t _cp = lx_utf8_decode(_s, _i, &_n); \
-                             {vname}_push(&_v, (uint32_t)_cp); _i += _n; }} _v; }})"
-                        ),
-                        Some(CTy::Vec(Box::new(CTy::U32))),
-                    ));
+                    self.block_id += 1;
+                    let id = self.block_id;
+                    let pre = format!("lx_str _s0 = {arg};");
+                    let inits = format!("_sp{id}->src = _s0; _sp{id}->i = 0;");
+                    let body = format!(
+                        "if (s->i >= s->src.len) {{ return false; }} \
+                         int64_t _n = 0; uint32_t _cp = lx_utf8_decode(s->src, s->i, &_n); \
+                         *out = _cp; s->i += _n; return true;"
+                    );
+                    let e = self.iter_state_expr(
+                        id,
+                        "lx_str src; int64_t i",
+                        &pre,
+                        &inits,
+                        &CTy::Char,
+                        &body,
+                    );
+                    return Some((e, Some(CTy::Named(self.ensure_iter(&CTy::Char)))));
                 }
-                // S2：按行切分。行尾 `\r` 去掉；末尾换行不额外产出空行
+                // S2：按行切分。惰性 `Iter<str>`；行尾 `\r` 去掉，末尾换行不产空行
                 "lines" => {
-                    let vname = self.ensure_vec(&CTy::Str);
-                    return Some((
-                        format!(
-                            "__extension__ ({{ {vname} _v = {vname}_new(); lx_str _s = {arg}; \
-                             int64_t _i = 0; int64_t _st = 0; \
-                             while (_i <= _s.len) {{ \
-                             if (_i == _s.len || _s.data[_i] == '\\n') {{ \
-                             int64_t _en = _i; \
-                             if (_en > _st && _s.data[_en - 1] == '\\r') _en -= 1; \
-                             if (_i < _s.len || _en > _st) {{ \
-                             {vname}_push(&_v, (lx_str){{ _s.data + _st, _en - _st }}); }} \
-                             _st = _i + 1; }} _i += 1; }} _v; }})"
-                        ),
-                        Some(CTy::Vec(Box::new(CTy::Str))),
-                    ));
+                    self.block_id += 1;
+                    let id = self.block_id;
+                    let pre = format!("lx_str _s0 = {arg};");
+                    let inits = format!("_sp{id}->src = _s0; _sp{id}->i = 0; _sp{id}->st = 0;");
+                    let body = format!(
+                        "if (s->i > s->src.len) {{ return false; }} \
+                         int64_t _i = s->i; \
+                         while (_i < s->src.len && s->src.data[_i] != '\\n') {{ _i += 1; }} \
+                         int64_t _en = _i; \
+                         if (_en > s->st && s->src.data[_en - 1] == '\\r') {{ _en -= 1; }} \
+                         bool _has = (_i < s->src.len || _en > s->st); \
+                         if (_has) {{ *out = (lx_str){{ s->src.data + s->st, _en - s->st }}; }} \
+                         s->st = _i + 1; s->i = _i + 1; \
+                         return _has;"
+                    );
+                    let e = self.iter_state_expr(
+                        id,
+                        "lx_str src; int64_t i; int64_t st",
+                        &pre,
+                        &inits,
+                        &CTy::Str,
+                        &body,
+                    );
+                    return Some((e, Some(CTy::Named(self.ensure_iter(&CTy::Str)))));
                 }
-                // S2：按子串切分。空分隔符整串原样返回，避免死循环
+                // S2：按子串切分。惰性 `Iter<str>`；空分隔符整串一段
                 "split" => {
                     if args.len() != 1 {
                         self.err("LX0251", "`split` 需要 1 个分隔符参数", span);
@@ -24151,20 +24170,40 @@ static void __N___clear(__N__ *m) {
                     }
                     let (sep, st) = self.expr_expect(&args[0], Some(CTy::Str));
                     let sep = self.coerce(&st, &CTy::Str, sep);
-                    let vname = self.ensure_vec(&CTy::Str);
-                    return Some((
-                        format!(
-                            "__extension__ ({{ {vname} _v = {vname}_new(); lx_str _s = {arg}; \
-                             lx_str _sep = {sep}; if (_sep.len == 0) {{ \
-                             {vname}_push(&_v, _s); }} else {{ int64_t _i = 0; \
-                             while (_i <= _s.len) {{ lx_str _r = (lx_str){{ _s.data + _i, _s.len - _i }}; \
-                             int64_t _j = lx_str_index_of(_r, _sep); \
-                             if (_j < 0) {{ {vname}_push(&_v, _r); break; }} \
-                             {vname}_push(&_v, (lx_str){{ _s.data + _i, _j }}); \
-                             _i += _j + _sep.len; }} }} _v; }})"
-                        ),
-                        Some(CTy::Vec(Box::new(CTy::Str))),
-                    ));
+                    self.block_id += 1;
+                    let id = self.block_id;
+                    let pre = format!("lx_str _s0 = {arg}; lx_str _sep0 = {sep};");
+                    let inits = format!(
+                        "_sp{id}->src = _s0; _sp{id}->sep = _sep0; _sp{id}->st = 0; _sp{id}->i = 0;"
+                    );
+                    let body = format!(
+                        "if (s->sep.len == 0) {{ \
+                         if (s->st == 3) {{ return false; }} \
+                         if (s->st == 0) {{ *out = (lx_str){{ s->src.data, 0 }}; \
+                         s->st = (s->src.len == 0) ? 2 : 1; return true; }} \
+                         if (s->st == 1) {{ \
+                         if (s->i >= s->src.len) {{ s->st = 2; }} else {{ \
+                         int64_t _n = 0; uint32_t _cp = lx_utf8_decode(s->src, s->i, &_n); \
+                         *out = (lx_str){{ s->src.data + s->i, _n }}; s->i += _n; return true; }} }} \
+                         if (s->st == 2) {{ *out = (lx_str){{ s->src.data + s->src.len, 0 }}; \
+                         s->st = 3; return true; }} \
+                         if (s->st > s->src.len) {{ return false; }} }} \
+                         if (s->st > s->src.len) {{ return false; }} \
+                         lx_str _r = (lx_str){{ s->src.data + s->st, s->src.len - s->st }}; \
+                         int64_t _j = lx_str_index_of(_r, s->sep); \
+                         if (_j < 0) {{ *out = _r; s->st = s->src.len + 1; return true; }} \
+                         *out = (lx_str){{ s->src.data + s->st, _j }}; \
+                         s->st += _j + s->sep.len; return true;"
+                    );
+                    let e = self.iter_state_expr(
+                        id,
+                        "lx_str src; lx_str sep; int64_t st; int64_t i",
+                        &pre,
+                        &inits,
+                        &CTy::Str,
+                        &body,
+                    );
+                    return Some((e, Some(CTy::Named(self.ensure_iter(&CTy::Str)))));
                 }
                 _ => {}
             }
@@ -31537,24 +31576,20 @@ fn main() {
     }
 
     #[test]
-    fn str_split_methods_emit_vec_builders() {
+    fn str_split_methods_emit_lazy_iter_handles() {
+        // chars/lines/split 产惰性 Iter 句柄（状态机 + next），Vec 语义靠 collect
         let (c, d) = gen_c(
             "fn main() {\n\
-                 let cs = \"流星\".chars()\n\
-                 println(cs.len())\n\
-                 let ls = \"a\\nb\".lines()\n\
-                 println(ls.len())\n\
-                 let ps = \"a,b\".split(\",\")\n\
-                 println(ps.len())\n\
-                 println(\"a,b\".split(\",\").len())\n\
-             }",
+                for c in \"流星\".chars() { println(c) }\n\
+                let v = \"a,b\".split(\",\").collect()\n\
+                println(v.len())\n\
+            }",
         );
-        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(d.is_empty(), "诊断：{d:?}");
         assert!(c.contains("static int64_t lx_utf8_decode("), "{c}");
-        assert!(c.contains("lx_vec_u32_push("), "{c}");
-        assert!(c.contains("lx_vec_s_push("), "{c}");
-        // 临时向量取长度：先落 _t 再取地址，不能对右值取地址
-        assert!(c.contains("lx_vec_s _t ="), "{c}");
+        assert!(c.contains("lx_iter_c"), "{c}");
+        assert!(c.contains("lx_iter_s"), "{c}");
+        assert!(c.contains("_nx(void *p"), "{c}");
     }
 
     // ---- 内建类型 impl（`impl str { … }`）----

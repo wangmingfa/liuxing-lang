@@ -32,7 +32,7 @@ fn main() {
     println(s[0] as u32)
 
     // 5. 按码点遍历用 chars()
-    let cs = s.chars()
+    let cs = s.chars().collect()
     println(cs.len())
     println(cs[0])
     println(cs[2] as u32)

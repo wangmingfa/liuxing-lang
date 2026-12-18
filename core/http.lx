@@ -460,7 +460,7 @@ fn send_once(
         }
     }
     let head_str = bytes_to_str(&buf[0..he.0 as usize])
-    let lines = head_str.lines()
+    let lines = head_str.lines().collect()
     if lines.len() == 0 {
         return Result::Err("HTTP: 响应为空")
     }

@@ -90,6 +90,10 @@ false
 星
 ✨
 a
+2
+3
+3
+x
 ABC
 abc 中文
 ";

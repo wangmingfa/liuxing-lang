@@ -1,11 +1,12 @@
 // 影子 std 对拍：内置实现（编译器 codegen 里的 C 代码）vs lx 实现。
 // 每个用例两边都跑一遍，长度和逐元素内容都必须一致；全部通过打 `shadow-std: OK`。
+// 内置侧 chars/lines/split 现在是惰性 Iter，比较前先 `.collect()` 成 Vec。
 use @shadow_str::chars as shadow_chars
 use @shadow_str::lines as shadow_lines
 use @shadow_str::split as shadow_split
 
 fn check_chars(s: str, tag: str): i64 {
-    let a = s.chars()
+    let a = s.chars().collect()
     let b = shadow_chars(s)
     if a.len() != b.len() {
         println(`chars 长度不一致 ${tag}：内置 ${a.len()}，影子 ${b.len()}`)
@@ -21,7 +22,7 @@ fn check_chars(s: str, tag: str): i64 {
 }
 
 fn check_lines(s: str, tag: str): i64 {
-    let a = s.lines()
+    let a = s.lines().collect()
     let b = shadow_lines(s)
     if a.len() != b.len() {
         println(`lines 长度不一致 ${tag}：内置 ${a.len()}，影子 ${b.len()}`)
@@ -37,7 +38,7 @@ fn check_lines(s: str, tag: str): i64 {
 }
 
 fn check_split(s: str, sep: str, tag: str): i64 {
-    let a = s.split(sep)
+    let a = s.split(sep).collect()
     let b = shadow_split(s, sep)
     if a.len() != b.len() {
         println(`split 段数不一致 ${tag}：内置 ${a.len()}，影子 ${b.len()}`)

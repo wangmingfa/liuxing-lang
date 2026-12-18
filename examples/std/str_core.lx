@@ -42,25 +42,25 @@ fn main() {
     show("ab".repeat(-2))
 
     // lines 边界：末尾换行不产空行、CRLF 去 \r、空串 0 段
-    let l1 = "a\r\nb\n\nc".lines()
+    let l1 = "a\r\nb\n\nc".lines().collect()
     println(l1.len())
-    println("".lines().len())
-    let l3 = "\n".lines()
+    println("".lines().collect().len())
+    let l3 = "\n".lines().collect()
     println(l3.len())
     println(l3[0].len())
-    println("a\n".lines().len())
+    println("a\n".lines().collect().len())
 
     // split 边界：保留空段；空分隔符按码点边界切（首尾各一个空段）
-    let s1 = "a,b,,c".split(",")
+    let s1 = "a,b,,c".split(",").collect()
     println(s1.len())
-    let s2 = "".split(",")
+    let s2 = "".split(",").collect()
     println(s2.len())
     println(s2[0].len())
-    let s3 = "a".split("")
+    let s3 = "a".split("").collect()
     println(s3.len())
     println(s3.join("|"))
-    println("".split("").len())
-    println("中文".split("").len())
+    println("".split("").collect().len())
+    println("中文".split("").collect().len())
 
     // split_whitespace：忽略连续空白、首尾不产空段
     let ws = "  a  b\t c \n".split_whitespace()
@@ -95,7 +95,7 @@ fn main() {
     println("abc".ascii_case_eq("ab"))
 
     // chars：按码点切（UTF-8 解码，坏字节落 U+FFFD）
-    let cs = "流星✨a".chars()
+    let cs = "流星✨a".chars().collect()
     println(cs.len())
     println(cs[0])
     println(cs[1])

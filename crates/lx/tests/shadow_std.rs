@@ -1,5 +1,8 @@
 //! 影子 std 对拍：用 lx 写的 `tests/shadow_std/shadow_str.lx` 与编译器内置实现
 //! 跑同一批输入，逐元素比较。这里是全链路回归（lx 源码 → C → cc → 运行）。
+//!
+//! 曾经还有 `impl_str.lx` 验证「`impl str` 同名覆盖内置 `chars()`」——`chars()`
+//! 改惰性 `Iter` 后 lx 写不出 Iter 句柄，覆盖通道对该方法永久关闭，该实验已删除。
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -31,30 +34,4 @@ fn shadow_std_matches_builtin() {
         stdout.contains("shadow-std: OK"),
         "内置实现与 lx 影子实现不一致\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
-}
-
-/// `impl str` 同名覆盖内置 `chars()`：验证标准库可以完全用 lx 写。
-#[test]
-fn impl_str_overrides_builtin_chars() {
-    let entry = repo_root().join("tests/shadow_std/impl_str.lx");
-    assert!(entry.exists(), "找不到 impl 影子入口：{}", entry.display());
-
-    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
-        .arg("run")
-        .arg(&entry)
-        .output()
-        .expect("启动 lx 失败");
-
-    // Windows 的 println 输出 CRLF，比较前统一成 LF
-    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
-    let want = "0\n\
-                3 a b c\n\
-                3 流 星 A\n\
-                1 é\n\
-                3 日 本 語\n\
-                1 🎉\n\
-                impl-std: OK\n";
-    assert_eq!(stdout, want, "stderr:\n{stderr}");
 }

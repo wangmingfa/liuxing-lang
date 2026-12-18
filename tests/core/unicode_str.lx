@@ -41,7 +41,7 @@ fn main() {
     println("abc"[1])
 
     // 7. chars() 返回 Vec<char>：元素是字符本身，不是码点数字
-    let cs = "中文✨".chars()
+    let cs = "中文✨".chars().collect()
     println(cs.len())
     println(cs[0])
     println(cs[1])
@@ -56,7 +56,7 @@ fn main() {
 
     // 9. str::from_chars 做 UTF-8 编码，与 chars() 互为逆运算
     println(str::from_chars(cs) == "中文✨")
-    println(str::from_chars("abc".chars()))
+    println(str::from_chars("abc".chars().collect()))
 
     // 10. 非法码点（代理区）落成 U+FFFD，而不是产出坏字节
     let mut bad: Vec<char> = Vec::new()

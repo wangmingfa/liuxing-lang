@@ -1,0 +1,15 @@
+fn main() {
+    for i, v in 0..5 {
+        println(i)
+        println(v)
+    }
+    let mut s = 0
+    for i, v in 0..3 {
+        s = s + v
+    }
+    println(s)
+    let v2 = 0
+    for _i, v in v2..4 {
+        println(v)
+    }
+}

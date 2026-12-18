@@ -719,7 +719,7 @@ typedef struct lx_str { const char *data; int64_t len; } lx_str;
 6. `str` 拼接、模板与 `to_string` 生成的缓冲自 C11.2 起由运行时回收（拼接结果走 `lx_str_concat`、模板走 `to_string` 拼接链），不再只分配不释放。
 7. 反引号模板 `` `文本${expr}文本` `` 保留原始文本，支持 `${expr}` 插值；模板内的 `\`` 与 `\${` 分别转义反引号和插值起始符。插值由 parser 展开为 `文本 + to_string(expr) + ...`，因此复用 `str` 拼接与 `Display`。
 8. `d\`...\`` 为编译期 dedent 模板：parser 去掉开头换行、结尾换行/末尾纯空白行，并按非空行的公共前导空白前缀删除缩进；空行不参与计算，行首 `${` 时该行可见缩进视为 0，表达式源码内部行忽略。纯字面量折叠为常量 C 字符串，插值表达式结果不参与 dedent。普通反引号模板不带 `d` 时保留原始空白。
-9. `s[lo..hi]` / `s[..hi]` / `s[lo..]` / `s[lo..=hi]` 生成 `lx_str_slice`，按**字节**下标并检查 `0 <= lo <= hi <= len`；越界 panic。切片不复制数据，输出时用 `%.*s` 按 `len` 截断。`&s[lo..hi]` 的 `&str` 形式也归约为同一个 `str` 切片值。`s[i]` 生成 `lx_str_at`，返回第 `i` 个字节的 **`u8`**（不是字符），越界 panic；`str` 不可按字节写入。要按字符取用 `s.chars()[i]`。
+9. `s[lo..hi]` / `s[..hi]` / `s[lo..]` / `s[lo..=hi]` 生成 `lx_str_slice`，按**字节**下标并检查 `0 <= lo <= hi <= len`；越界 panic。切片不复制数据，输出时用 `%.*s` 按 `len` 截断。`&s[lo..hi]` 的 `&str` 形式也归约为同一个 `str` 切片值。`s[i]` 生成 `lx_str_at`，返回第 `i` 个字节的 **`u8`**（不是字符），越界 panic；`str` 不可按字节写入。要按字符取用 `s.chars().collect()[i]`（`chars()` 是惰性迭代器，先 materialize 再下标）。
 
 ## 6.14 循环与类型推断的补充口径（M4.7）
 
@@ -792,7 +792,7 @@ typedef struct lx_str { const char *data; int64_t len; } lx_str;
 
 1. 「严格整串」口径：解析允许一个前导 `+`/`-`，但必须消费到串尾；不 trim 空白、不忽略尾随字符、空串失败。这是与 `strtod`/`atoi` 的刻意差别。
 2. `i64` 解析手写十进制并做双重溢出检查（`UINT64_MAX` 与 `INT64_MAX + 1`），负数按 `0 - acc` 位模式转换，因此 `"-9223372036854775808"` 能正确解析；`i32` 复用 `i64` 结果再收窄。
-3. `chars()` 的元素就是 `char`（32 位码点）。坏字节（孤立续字节、截断序列）与代理区码点（U+D800..=U+DFFF）一律按 U+FFFD 替换，不做最长编码校验；`char` 因此始终是合法标量值。`len_chars()` 与 `chars().len()` 同口径。
+3. `chars()` 返回惰性 `Iter<char>`（元素是 32 位码点；坏字节（孤立续字节、截断序列）与代理区码点（U+D800..=U+DFFF）一律按 U+FFFD 替换，不做最长编码校验；`char` 因此始终是合法标量值）。`lines()` / `split(sep)` 同样返回 `Iter<str>`——三个都能直接接迭代器组合子（`s.chars().filter(f).take(3)`、`s.split(",").count()`），materialize 用 `.collect()`（`chars().collect(): Vec<char>`）。`len_chars()` 是 O(1) 字节计数，与 `chars().collect().len()` 同口径。
 4. `lines()` 的末尾换行不产生额外空行（`"a\n"` → 1 段），`split` 相反会保留空段（`",a,"` → 3 段）；`split("")` 按码点边界切、首尾各补一个空段（对齐 Rust：`"abc"` → `["", "a", "b", "c", ""]`，`""` → `["", ""]`），`splitn(n, "")` 同样按码点切、剩下的整段进最后一段。
 5. 所有结果都是 `Vec`：`for` 只能遍历变量，所以 `for c in s.chars()` 需先 `let cs = s.chars()`；`.len()`/`.is_empty()` 允许直接链在方法调用结果上，代码生成先把句柄落进局部变量（不能对右值取地址）。
 
@@ -889,7 +889,9 @@ let n = { let t = read(path)?; parse(t)? } catch { 0 }
 | `char` | 32 位 Unicode 标量值（C 侧 `uint32_t`），`char as u32` 即码点；`u8 as char` 无损升，`char as u8` 报 `LX0235` |
 | `b'x'` | 字节字面量，类型 `u8`（`'x'` 仍是 `char`） |
 | `s[i]` | 第 `i` 个 UTF-8 **字节**，类型 `u8` |
-| `s.chars()` | `Vec<char>`，按码点切；坏字节与代理区码点替换成 U+FFFD |
+| `s.chars()` | `Iter<char>`，按码点惰性切；materialize 用 `.collect()` 得 `Vec<char>`；坏字节与代理区码点替换成 U+FFFD |
+| `s.lines()` | `Iter<str>`，按 `\n` 切、行尾 `\r` 去掉，末尾换行不产空行（`"a\n"` → 1 段）；materialize 用 `.collect()` |
+| `s.split(sep)` | `Iter<str>`，从左到右非重叠切、保留空段、空分隔符按码点边界切（首尾各补空段）；materialize 用 `.collect()` |
 | `s.len_chars()` | 码点个数（`s.len()` 仍是字节数） |
 | `s.to_bytes()` | `Vec<u8>` |
 | `str::from_chars(v)` | 把 `Vec<char>` 按 UTF-8 编码拼回 `str` |

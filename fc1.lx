@@ -1,0 +1,5 @@
+fn main() {
+    let cs = "abc".chars().collect()
+    println(cs.len())
+    println(str::from_chars(cs) == "abc")
+}
