@@ -18,6 +18,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| 构建系统教程独立成章（`24.build.md`）：完整 `lx.toml` 配置示例与字段解释、构建/依赖/锁定/缓存/FFI 构建配置收口，02/20/23 改为指针与同步 | wangmingfa | docs/build-system-chapter | 12-18 | `docs/tutorial/24.build.md`、`00.index.md`、`02.syntax.md`、`20.toolchain.md`、`23.ffi.md`、`PROGRESS.md` |
 
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
