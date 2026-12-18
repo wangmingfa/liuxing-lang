@@ -1095,3 +1095,246 @@ fn core_async_tcp_stream_case_runs() {
         "server got:\n5\nclient got:\n1\nquiesce twice ok:\ntrue\nclient closed:\ntrue\nquiesce after close:\nerr\n"
     );
 }
+
+fn async_http_server(stop: Arc<AtomicBool>) -> (u16, thread::JoinHandle<()>) {
+    let listener = bind_test_listener();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let h = thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !stop.load(Ordering::SeqCst) && Instant::now() < deadline {
+            match listener.accept() {
+                Ok((mut c, _)) => {
+                    c.set_nonblocking(false).unwrap();
+                    c.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                    let mut data = Vec::new();
+                    let mut tmp = [0u8; 1024];
+                    while !data.windows(4).any(|w| w == b"\r\n\r\n") {
+                        let n = match c.read(&mut tmp) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => n,
+                        };
+                        data.extend_from_slice(&tmp[..n]);
+                    }
+                    let head_end = data
+                        .windows(4)
+                        .position(|w| w == b"\r\n\r\n")
+                        .map(|i| i + 4)
+                        .unwrap_or(data.len());
+                    let head = String::from_utf8_lossy(&data[..head_end]).to_string();
+                    let mut lines = head.lines();
+                    let first = lines.next().unwrap_or("");
+                    let parts: Vec<&str> = first.split_whitespace().collect();
+                    let method = parts.first().copied().unwrap_or("");
+                    let path = parts.get(1).copied().unwrap_or("/");
+                    let mut content_length = 0usize;
+                    for l in lines {
+                        if let Some((k, v)) = l.split_once(':') {
+                            if k.trim().eq_ignore_ascii_case("content-length") {
+                                content_length = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                    let mut body = data[head_end..].to_vec();
+                    while body.len() < content_length {
+                        let n = match c.read(&mut tmp) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => n,
+                        };
+                        body.extend_from_slice(&tmp[..n]);
+                    }
+                    let body = &body[..body.len().min(content_length)];
+                    match path {
+                        "/slow" => {
+                            thread::sleep(Duration::from_millis(250));
+                            let _ =
+                                c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nslow");
+                        }
+                        "/slowbody" => {
+                            let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n");
+                            let _ = c.flush();
+                            thread::sleep(Duration::from_millis(250));
+                            let _ = c.write_all(b"late!");
+                        }
+                        "/redirect" => {
+                            let _ = c.write_all(
+                                b"HTTP/1.1 302 Found\r\nLocation: /hello\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            );
+                        }
+                        "/r303" => {
+                            let _ = c.write_all(
+                                b"HTTP/1.1 303 See Other\r\nLocation: /echo\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            );
+                        }
+                        "/r307" => {
+                            let _ = c.write_all(
+                                b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /echo\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            );
+                        }
+                        "/loop" => {
+                            let _ = c.write_all(
+                                b"HTTP/1.1 302 Found\r\nLocation: /loop\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            );
+                        }
+                        "/noloc" => {
+                            let _ = c.write_all(
+                                b"HTTP/1.1 302 Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            );
+                        }
+                        "/hello" => {
+                            let _ = c.write_all(
+                                b"HTTP/1.1 200 OK\r\nX-Test: AbC\r\nContent-Length: 11\r\nConnection: close\r\n\r\nhello world",
+                            );
+                        }
+                        "/chunked" => {
+                            let _ = c.write_all(
+                                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nHello\r\n6\r\n world\r\n0\r\n\r\n",
+                            );
+                        }
+                        "/close" => {
+                            let _ = c.write_all(
+                                b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\nno length",
+                            );
+                        }
+                        "/echo" => {
+                            let mut payload = format!("{}:", method).into_bytes();
+                            payload.extend_from_slice(body);
+                            let mut r = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                payload.len()
+                            )
+                            .into_bytes();
+                            r.extend_from_slice(&payload);
+                            let _ = c.write_all(&r);
+                        }
+                        _ => {
+                            let _ = c.write_all(
+                                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            );
+                        }
+                    }
+                    let _ = c.flush();
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(3));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    (port, h)
+}
+
+#[test]
+fn async_http_client_get_post_redirect_and_timeout() {
+    let stop = Arc::new(AtomicBool::new(false));
+    let (port, server) = async_http_server(stop.clone());
+    let port_s = port.to_string();
+    let script = r#"use core::http::HttpResponse;
+use core::http_async::get;
+use core::http_async::post;
+use core::http_async::post_bytes;
+use core::http_async::request;
+
+fn show(label: str, r: Result<HttpResponse, str>) {
+    match r {
+        Result::Ok(res) => {
+            println(`${label} ${res.status} ${res.header("x-test").unwrap_or("none")} ${res.text()}`)
+        }
+        Result::Err(e) => println(`${label} ERR ${e}`),
+    }
+}
+
+async fn main(): Result<(), str> {
+    let base = "http://127.0.0.1:" + args()[0]
+    let r_hello = get(base + "/hello").await
+    show("hello", r_hello)
+    let r_chunked = get(base + "/chunked").await
+    show("chunked", r_chunked)
+    let r_close = get(base + "/close").await
+    show("close", r_close)
+    let r_post = post(base + "/echo", "text/plain", "abc").await
+    show("post", r_post)
+    let bb = "xyz".to_bytes()
+    let r_postb = post_bytes(base + "/echo", "application/octet-stream", &bb[..]).await
+    show("postb", r_postb)
+    let hs: Vec<(str, str)> = Vec::new()
+    let empty: Vec<u8> = Vec::new()
+    let r_redirect = request("GET", base + "/redirect", &hs, "", &empty[..], false, 3).await
+    show("redirect", r_redirect)
+    let r_loop = request("GET", base + "/loop", &hs, "", &empty[..], false, 2).await
+    show("loop", r_loop)
+    let r_noloc = request("GET", base + "/noloc", &hs, "", &empty[..], false, 2).await
+    show("noloc", r_noloc)
+    let pbody = "abc".to_bytes()
+    let r_303 = request("POST", base + "/r303", &hs, "text/plain", &pbody[..], true, 1).await
+    show("r303", r_303)
+    let r_307 = request("POST", base + "/r307", &hs, "text/plain", &pbody[..], true, 1).await
+    show("r307", r_307)
+
+    let t0 = monotonic_ms()
+    let tr = with_timeout(deadline_in(40), get(base + "/slow")).await
+    let timed_out = match tr {
+        Result::Err(_) => true,
+        Result::Ok(_) => false,
+    }
+    let dt = monotonic_ms() - t0
+    println(`timeout ${timed_out} ${dt < 1000} ${pending_timers()}`)
+
+    let t1 = monotonic_ms()
+    let tr2 = with_timeout(deadline_in(40), get(base + "/slowbody")).await
+    let timed_out2 = match tr2 {
+        Result::Err(_) => true,
+        Result::Ok(_) => false,
+    }
+    let dt2 = monotonic_ms() - t1
+    println(`timeout_body ${timed_out2} ${dt2 < 1000} ${pending_timers()}`)
+
+    let r_after = get(base + "/hello").await
+    show("after", r_after)
+    Result::Ok(())
+}
+"#;
+    let (out, err, rc) = run_script("async_http_client.lx", script, &[&port_s]);
+    stop.store(true, Ordering::SeqCst);
+    let _ = server.join();
+    assert_eq!(rc, 0, "stdout: {out}\nstderr: {err}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    assert_eq!(
+        out,
+        "hello 200 AbC hello world\n\
+         chunked 200 none Hello world\n\
+         close 404 none no length\n\
+         post 200 none POST:abc\n\
+         postb 200 none POST:xyz\n\
+         redirect 200 AbC hello world\n\
+         loop ERR HTTP: 重定向次数超过上限\n\
+         noloc ERR HTTP: 重定向响应缺少 Location\n\
+         r303 200 none GET:\n\
+         r307 200 none POST:abc\n\
+         timeout true true 0\n\
+         timeout_body true true 0\n\
+         after 200 AbC hello world\n"
+    );
+}
+
+#[test]
+fn core_async_http_case_runs() {
+    let entry = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("tests/core/async_http.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx");
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n");
+    assert_eq!(out.status.code(), Some(0), "stderr:\n{stderr}");
+    assert!(stderr.is_empty(), "不应有诊断：{stderr}");
+    assert_eq!(
+        stdout,
+        "hello: 200 AbC hello world\npost: 200 none POST:abc\nredirect: 200 none hello world\nhttps: ERR TLS 未支持\n"
+    );
+}

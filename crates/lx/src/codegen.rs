@@ -36,6 +36,10 @@ fn is_suspend_origin(name: &str) -> bool {
             | "net_async_send_all"
             | "net_async_recv"
             | "net_async_accept"
+            | "net_async_recv_until"
+            | "net_async_recv_exact"
+            | "net_async_recv_all"
+            | "net_async_recv_body"
     ) || name == HANDLE_AWAIT_ORIGIN
         || name == METHOD_AWAIT_ORIGIN
 }
@@ -7983,8 +7987,9 @@ int lx_check_cancelled(void) {
 
 
 /* ===== L2 异步 TCP 内建运行时 =====
-   四个内建 future：net_async_connect / net_async_send_all / net_async_recv /
-   net_async_accept。每个 fd 等待项注册到全局 poller 线程，等待就绪由 waker
+   内建 future：net_async_connect / net_async_send_all / net_async_recv /
+   net_async_accept / net_async_recv_until / net_async_recv_exact /
+   net_async_recv_all / net_async_recv_body。每个 fd 等待项注册到全局 poller 线程，等待就绪由 waker
    唤醒任务；取消通过 lx_future_cancel 钩子注销等待项，不泄漏 waker 引用。 */
 typedef struct lx_fdw_ent {
     int64_t id;
@@ -9092,6 +9097,180 @@ static int lx_anet_accept_poll(void *envv, void *ret, void *w) {
         e->st = 1;
         e->wid = lx_fdw_register(e->fd, 1, w);
         return 1;
+    }
+}
+/* 通用异步读取 future：until(读到分隔串/EOF/上限)、exact(读满 n 字节/EOF)、
+   all(读到 EOF/上限)。内部循环跑在 poll 里，用户侧只需一次 await；
+   每次非阻塞 recv 拿到的块追加到 malloc 缓冲，完成后交给 Result<Vec<u8>, str>。 */
+typedef struct lx_anet_read_env {
+    int64_t fd;
+    int32_t mode; /* 0=until, 1=exact, 2=all */
+    int64_t want; /* until/all 上限；exact 目标字节数；body: >=0 目标长度，<0 读到 EOF */
+    int64_t limit; /* body EOF 模式总字节上限 */
+    lx_str needle;
+    char *buf;
+    int64_t len;
+    int64_t cap;
+    int64_t wid;
+    int32_t st; /* 0=可读尝试, 1=等待可读, 2=完成/取消 */
+    int32_t have_result;
+} lx_anet_read_env;
+static int lx_anet_read_append(lx_anet_read_env *e, const char *data, int64_t n) {
+    if (n <= 0) return 1;
+    if (e->len + n > e->cap) {
+        int64_t nc = e->cap > 0 ? e->cap : 64;
+        while (nc < e->len + n) nc *= 2;
+        char *grown = (char *)malloc((size_t)nc);
+        if (!grown) return 0;
+        if (e->len > 0) memcpy(grown, e->buf, (size_t)e->len);
+        free(e->buf);
+        e->buf = grown;
+        e->cap = nc;
+    }
+    memcpy(e->buf + e->len, data, (size_t)n);
+    e->len += n;
+    return 1;
+}
+static int lx_anet_read_prefix(lx_anet_read_env *e, const char *data, int64_t len) {
+    e->buf = NULL; e->len = 0; e->cap = 0;
+    if (len <= 0) return 1;
+    return lx_anet_read_append(e, data, len);
+}
+static int lx_anet_read_has_needle(const char *buf, int64_t len, lx_str needle) {
+    if (needle.len <= 0 || len < needle.len) return 0;
+    int64_t last = len - needle.len;
+    for (int64_t i = 0; i <= last; i++) {
+        if (buf[i] == needle.data[0] && memcmp(buf + i, needle.data, (size_t)needle.len) == 0) return 1;
+    }
+    return 0;
+}
+static void lx_anet_read_fail(lx_anet_read_env *e, void *ret, lx_str msg) {
+    free(e->buf);
+    e->buf = NULL; e->len = 0; e->cap = 0;
+    e->st = 2; e->have_result = 1;
+    lx_anet_res_vec *r = (lx_anet_res_vec *)ret;
+    if (r) { r->tag = 1; r->u.Err.f0 = msg; }
+}
+static void lx_anet_read_ok(lx_anet_read_env *e, void *ret) {
+    lx_anet_res_vec *r = (lx_anet_res_vec *)ret;
+    if (r) {
+        r->tag = 0;
+        r->u.Ok.f0.data = e->buf;
+        r->u.Ok.f0.len = e->len;
+        r->u.Ok.f0.cap = e->cap;
+    }
+    e->buf = NULL; e->len = 0; e->cap = 0;
+    e->st = 2; e->have_result = 1;
+}
+static void lx_anet_read_cancel(void *envv) {
+    lx_anet_read_env *e = (lx_anet_read_env *)envv;
+    if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
+    free(e->buf);
+    e->buf = NULL; e->len = 0; e->cap = 0;
+    if (e->st != 2) { e->st = 2; e->have_result = 0; }
+}
+static int lx_anet_read_poll(void *envv, void *ret, void *w) {
+    lx_anet_read_env *e = (lx_anet_read_env *)envv;
+    if (e->st == 2) {
+        if (!e->have_result) {
+            lx_anet_res_vec *r = (lx_anet_res_vec *)ret;
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+            e->have_result = 1;
+        }
+        return 0;
+    }
+    if (lx_check_cancelled()) {
+        if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
+        lx_anet_read_fail(e, ret, lx_net_lit("cancelled"));
+        return 0;
+    }
+    if (e->fd < 0) {
+        lx_anet_read_fail(e, ret, lx_net_lit("recv: 无效句柄"));
+        return 0;
+    }
+    for (;;) {
+        if (e->st == 1) {
+            if (e->wid) {
+                if (!lx_fdw_consume(e->wid)) return 1;
+                e->wid = 0;
+            }
+            e->st = 0;
+        }
+        int64_t chunk = 8192;
+        if (e->mode == 3) {
+            if (e->want >= 0) {
+                int64_t rem = e->want - e->len;
+                if (rem <= 0) { lx_anet_read_ok(e, ret); return 0; }
+                if (rem < chunk) chunk = rem;
+            } else {
+                if (e->limit < 0) { lx_anet_read_fail(e, ret, lx_net_lit("recv_body: 上限不能为负")); return 0; }
+                if (e->len > e->limit) { lx_anet_read_fail(e, ret, lx_net_lit("recv_body: 超过上限")); return 0; }
+                if (e->len >= e->limit) chunk = 1;
+                else {
+                    int64_t rem = e->limit - e->len;
+                    if (rem < chunk) chunk = rem;
+                }
+            }
+        } else if (e->mode == 1) {
+            if (e->want < 0) { lx_anet_read_fail(e, ret, lx_net_lit("recv_exact: 长度不能为负")); return 0; }
+            int64_t rem = e->want - e->len;
+            if (rem <= 0) { lx_anet_read_ok(e, ret); return 0; }
+            if (rem < chunk) chunk = rem;
+        } else if (e->mode == 2) {
+            if (e->want < 0) { lx_anet_read_fail(e, ret, lx_net_lit("recv_all: 上限不能为负")); return 0; }
+            if (e->len >= e->want) chunk = 1; /* 到上限后再读 1 字节判断 EOF */
+            else {
+                int64_t rem = e->want - e->len;
+                if (rem < chunk) chunk = rem;
+            }
+        } else {
+            if (e->needle.len <= 0) { lx_anet_read_fail(e, ret, lx_net_lit("recv_until: 分隔符为空")); return 0; }
+            if (e->want < 0) { lx_anet_read_fail(e, ret, lx_net_lit("recv_until: 上限不能为负")); return 0; }
+            if (e->len > e->want) { lx_anet_read_fail(e, ret, lx_net_lit("recv_until: 超过上限")); return 0; }
+            int64_t rem = e->want - e->len + 1;
+            if (rem < chunk) chunk = rem;
+        }
+        char *tmp = NULL;
+        int64_t n = 0;
+        lx_str msg = (lx_str){ NULL, 0 };
+        int32_t rc = lx_anet_recv_once(e->fd, chunk, &tmp, &n, &msg);
+        if (rc == 1) {
+            if (!w) { lx_fdw_block(e->fd, 1); continue; }
+            e->st = 1;
+            e->wid = lx_fdw_register(e->fd, 1, w);
+            return 1;
+        }
+        if (rc == 2) { free(tmp); lx_anet_read_fail(e, ret, msg); return 0; }
+        if (n <= 0) {
+            /* EOF：exact 返回已读部分（核心层负责报“响应体不完整”），其它模式返回已读全部 */
+            free(tmp);
+            lx_anet_read_ok(e, ret);
+            return 0;
+        }
+        if (e->mode == 2 && e->len + n > e->want) {
+            free(tmp); lx_anet_read_fail(e, ret, lx_net_lit("recv_all: 超过上限")); return 0;
+        }
+        if (e->mode == 0 && e->len + n > e->want) {
+            free(tmp); lx_anet_read_fail(e, ret, lx_net_lit("recv_until: 超过上限")); return 0;
+        }
+        if (!lx_anet_read_append(e, tmp, n)) {
+            free(tmp); lx_anet_read_fail(e, ret, lx_net_lit("recv: 内存不足")); return 0;
+        }
+        free(tmp);
+        if (e->mode == 3) {
+            if (e->want >= 0) {
+                if (e->len >= e->want) {
+                    e->len = e->want;
+                    lx_anet_read_ok(e, ret); return 0;
+                }
+            } else if (e->len > e->limit) {
+                lx_anet_read_fail(e, ret, lx_net_lit("recv_body: 超过上限")); return 0;
+            }
+        }
+        if (e->mode == 1 && e->len >= e->want) { lx_anet_read_ok(e, ret); return 0; }
+        if (e->mode == 0 && lx_anet_read_has_needle(e->buf, e->len, e->needle)) {
+            lx_anet_read_ok(e, ret); return 0;
+        }
     }
 }
 
@@ -11734,6 +11913,126 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 );
                 (code, Some(CTy::Future(Box::new(CTy::Named(rname)))))
             }
+            "net_async_recv_until" => {
+                self.ensure_vec(&CTy::U8);
+                let Some(rname) =
+                    self.instantiate_enum("Result", &[CTy::Vec(Box::new(CTy::U8)), CTy::Str])
+                else {
+                    self.err("LX0250", "内建 `Result<Vec<u8>, str>` 实例化失败", span);
+                    return ("0".into(), None);
+                };
+                let (f, ft) = match args.first() {
+                    Some(a) => self.expr_expect(a, Some(CTy::I64)),
+                    None => ("0".to_string(), Some(CTy::I64)),
+                };
+                let f = self.coerce(&ft, &CTy::I64, f);
+                let (nd, ndt) = match args.get(1) {
+                    Some(a) => self.expr_expect(a, Some(CTy::Str)),
+                    None => ("((lx_str){ \"\", INT64_C(0) })".to_string(), Some(CTy::Str)),
+                };
+                let nd = self.coerce(&ndt, &CTy::Str, nd);
+                let (mx, mxt) = match args.get(2) {
+                    Some(a) => self.expr_expect(a, Some(CTy::I64)),
+                    None => ("0".to_string(), Some(CTy::I64)),
+                };
+                let mx = self.coerce(&mxt, &CTy::I64, mx);
+                let id = self.block_id;
+                self.block_id += 1;
+                let code = format!(
+                    "__extension__ ({{ int64_t _afd{id} = {f}; lx_str _and{id} = {nd}; int64_t _amx{id} = {mx}; \
+                     lx_anet_read_env *_ae{id} = (lx_anet_read_env *)lx_gc_alloc(sizeof(lx_anet_read_env)); \
+                     lx_gc_keep((void *)_ae{id}); _ae{id}->fd = _afd{id}; _ae{id}->mode = 0; \
+                     _ae{id}->want = _amx{id}; _ae{id}->needle = _and{id}; _ae{id}->buf = (char *)0; \
+                     _ae{id}->len = 0; _ae{id}->cap = 0; _ae{id}->wid = 0; _ae{id}->st = 0; _ae{id}->have_result = 0; \
+                     lx_future *_af{id} = (lx_future *)lx_gc_alloc(sizeof(lx_future) + sizeof({rname})); \
+                     lx_gc_keep((void *)_af{id}); _af{id}->fn = &lx_anet_read_poll; \
+                     _af{id}->env = (void *)_ae{id}; _af{id}->cancelled = 0; \
+                     _af{id}->cancel = &lx_anet_read_cancel; _af{id}; }})"
+                );
+                (code, Some(CTy::Future(Box::new(CTy::Named(rname)))))
+            }
+            "net_async_recv_exact" | "net_async_recv_all" => {
+                self.ensure_vec(&CTy::U8);
+                let Some(rname) =
+                    self.instantiate_enum("Result", &[CTy::Vec(Box::new(CTy::U8)), CTy::Str])
+                else {
+                    self.err("LX0250", "内建 `Result<Vec<u8>, str>` 实例化失败", span);
+                    return ("0".into(), None);
+                };
+                let (f, ft) = match args.first() {
+                    Some(a) => self.expr_expect(a, Some(CTy::I64)),
+                    None => ("0".to_string(), Some(CTy::I64)),
+                };
+                let f = self.coerce(&ft, &CTy::I64, f);
+                let (w, wt) = match args.get(1) {
+                    Some(a) => self.expr_expect(a, Some(CTy::I64)),
+                    None => ("0".to_string(), Some(CTy::I64)),
+                };
+                let w = self.coerce(&wt, &CTy::I64, w);
+                let mode = if name == "net_async_recv_exact" { 1 } else { 2 };
+                let id = self.block_id;
+                self.block_id += 1;
+                let code = format!(
+                    "__extension__ ({{ int64_t _afd{id} = {f}; int64_t _amx{id} = {w}; \
+                     lx_anet_read_env *_ae{id} = (lx_anet_read_env *)lx_gc_alloc(sizeof(lx_anet_read_env)); \
+                     lx_gc_keep((void *)_ae{id}); _ae{id}->fd = _afd{id}; _ae{id}->mode = {mode}; \
+                     _ae{id}->want = _amx{id}; _ae{id}->needle = (lx_str){{ NULL, 0 }}; _ae{id}->buf = (char *)0; \
+                     _ae{id}->len = 0; _ae{id}->cap = 0; _ae{id}->wid = 0; _ae{id}->st = 0; _ae{id}->have_result = 0; \
+                     lx_future *_af{id} = (lx_future *)lx_gc_alloc(sizeof(lx_future) + sizeof({rname})); \
+                     lx_gc_keep((void *)_af{id}); _af{id}->fn = &lx_anet_read_poll; \
+                     _af{id}->env = (void *)_ae{id}; _af{id}->cancelled = 0; \
+                     _af{id}->cancel = &lx_anet_read_cancel; _af{id}; }})"
+                );
+                (code, Some(CTy::Future(Box::new(CTy::Named(rname)))))
+            }
+            "net_async_recv_body" => {
+                self.ensure_vec(&CTy::U8);
+                let Some(rname) =
+                    self.instantiate_enum("Result", &[CTy::Vec(Box::new(CTy::U8)), CTy::Str])
+                else {
+                    self.err("LX0250", "内建 `Result<Vec<u8>, str>` 实例化失败", span);
+                    return ("0".into(), None);
+                };
+                let (f, ft) = match args.first() {
+                    Some(a) => self.expr_expect(a, Some(CTy::I64)),
+                    None => ("0".to_string(), Some(CTy::I64)),
+                };
+                let f = self.coerce(&ft, &CTy::I64, f);
+                let st = CTy::Slice(Box::new(CTy::U8));
+                let (pr, prt) = match args.get(1) {
+                    Some(a) => self.expr_expect(a, Some(st.clone())),
+                    None => ("((lx_slice_u8){ NULL, 0 })".to_string(), Some(st.clone())),
+                };
+                let pr = self.coerce(&prt, &st, pr);
+                let sname = self.ensure_slice(&CTy::U8);
+                let (cl, clt) = match args.get(2) {
+                    Some(a) => self.expr_expect(a, Some(CTy::I64)),
+                    None => ("0".to_string(), Some(CTy::I64)),
+                };
+                let cl = self.coerce(&clt, &CTy::I64, cl);
+                let (mx, mxt) = match args.get(3) {
+                    Some(a) => self.expr_expect(a, Some(CTy::I64)),
+                    None => ("0".to_string(), Some(CTy::I64)),
+                };
+                let mx = self.coerce(&mxt, &CTy::I64, mx);
+                let id = self.block_id;
+                self.block_id += 1;
+                let code = format!(
+                    "__extension__ ({{ int64_t _afd{id} = {f}; {sname} _apr{id} = {pr}; \
+                     int64_t _acl{id} = {cl}; int64_t _amx{id} = {mx}; \
+                     lx_anet_read_env *_ae{id} = (lx_anet_read_env *)lx_gc_alloc(sizeof(lx_anet_read_env)); \
+                     lx_gc_keep((void *)_ae{id}); _ae{id}->fd = _afd{id}; _ae{id}->mode = 3; \
+                     _ae{id}->want = _acl{id}; _ae{id}->limit = _amx{id}; \
+                     _ae{id}->needle = (lx_str){{ NULL, 0 }}; \
+                     _ae{id}->wid = 0; _ae{id}->st = 0; _ae{id}->have_result = 0; \
+                     lx_anet_read_prefix(_ae{id}, (const char *)_apr{id}.data, _apr{id}.len); \
+                     lx_future *_af{id} = (lx_future *)lx_gc_alloc(sizeof(lx_future) + sizeof({rname})); \
+                     lx_gc_keep((void *)_af{id}); _af{id}->fn = &lx_anet_read_poll; \
+                     _af{id}->env = (void *)_ae{id}; _af{id}->cancelled = 0; \
+                     _af{id}->cancel = &lx_anet_read_cancel; _af{id}; }})"
+                );
+                (code, Some(CTy::Future(Box::new(CTy::Named(rname)))))
+            }
             _ => ("0".into(), None),
         }
     }
@@ -11824,7 +12123,14 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         }
         if matches!(
             name.as_str(),
-            "net_async_connect" | "net_async_send_all" | "net_async_recv" | "net_async_accept"
+            "net_async_connect"
+                | "net_async_send_all"
+                | "net_async_recv"
+                | "net_async_accept"
+                | "net_async_recv_until"
+                | "net_async_recv_exact"
+                | "net_async_recv_all"
+                | "net_async_recv_body"
         ) {
             return self.async_net_future_expr(&name, args, base.span);
         }
@@ -18859,6 +19165,12 @@ static void __N___clear(__N__ *m) {
                         "net_async_accept" => self
                             .instantiate_enum("Result", &[CTy::I64, CTy::Str])
                             .map(|n| CTy::Future(Box::new(CTy::Named(n)))),
+                        "net_async_recv_until"
+                        | "net_async_recv_exact"
+                        | "net_async_recv_all"
+                        | "net_async_recv_body" => self
+                            .instantiate_enum("Result", &[CTy::Vec(Box::new(CTy::U8)), CTy::Str])
+                            .map(|n| CTy::Future(Box::new(CTy::Named(n)))),
                         "check_cancelled" => Some(CTy::Bool),
                         // 系统接口：环境变量。`env(name)` → `Option<str>`，
                         // `set_env(name, value)` → bool
@@ -23500,7 +23812,14 @@ static void __N___clear(__N__ *m) {
                 )
             }
             // L2 异步 TCP 内建 future（core::net::AsyncTcpStream 包装）
-            "net_async_connect" | "net_async_send_all" | "net_async_recv" | "net_async_accept" => {
+            "net_async_connect"
+            | "net_async_send_all"
+            | "net_async_recv"
+            | "net_async_accept"
+            | "net_async_recv_until"
+            | "net_async_recv_exact"
+            | "net_async_recv_all"
+            | "net_async_recv_body" => {
                 return self.async_net_future_expr(&name, args, span);
             }
             // 同步 TCP 底层原语（core::net::TcpStream 包装）

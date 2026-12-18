@@ -14,6 +14,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| P3 网络 L2 异步 HTTP 客户端 `core::http_async`：抽出 `core/http.lx` 共用解析/构造逻辑，新增基于 `AsyncTcpStream` 的 `get`/`post`/`post_bytes`/`request`（返回 `core::http::HttpResponse`，仅 `http://`，`https://` 返回 Err TLS 未支持，Connection: close，with_timeout 由调用方组合）；补示例/回归/net 集成测试与文档 | doubao-agent | feat/http-async | 12-18 | `core/http.lx`、`core/http_async.lx`、`crates/lx/tests/net.rs`、`examples/async/`、`tests/core/`、`docs/` |
 
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）

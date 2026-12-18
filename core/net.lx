@@ -224,6 +224,20 @@ impl AsyncTcpStream {
         r
     }
 
+    // 读到包含 needle 为止（返回值含 needle 及可能多读到的后续字节）；上限 max 字节
+    async fn recv_until(&mut self, needle: str, max: i64): Result<Vec<u8>, str> {
+        let r = net_async_recv_until(self.fd, needle, max).await
+        r
+    }
+
+    // 按消息体定界读取并拼接 prefix（此前已读入的响应头之后多余字节）：
+    // content_length >= 0 读满该长度即返回（提前 EOF 时返回已读部分，由调用方判错）；
+    // content_length < 0 读到 EOF，总字节超过 max 返回 Err。
+    async fn recv_body(&mut self, prefix: &[u8], content_length: i64, max: i64): Result<Vec<u8>, str> {
+        let r = net_async_recv_body(self.fd, prefix, content_length, max).await
+        r
+    }
+
     // 协议级异步收尾：写方向半关闭并标记完成；显式状态短路——
     // 已 closed 返回 Err 且不改状态；已 quiesced 返回 Ok 且不再打 syscall；
     // shutdown 失败不置 quiesced（可重试）。async 方法体保持单函数级降落垫。

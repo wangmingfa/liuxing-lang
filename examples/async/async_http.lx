@@ -1,0 +1,77 @@
+// 演示 core::http_async 异步 HTTP/1.1 客户端：get / post / request（自动跟随 302）
+// 与 https:// 未支持错误；本地回环 HTTP 服务由同进程同步 TcpListener 线程提供。
+// 运行：lx run examples/async/async_http.lx
+// 预期输出：hello: 200 AbC hello world / post: 200 none POST:abc /
+// redirect: 200 none hello world / https: ERR TLS 未支持
+
+use core::http::HttpResponse;
+use core::http_async::get;
+use core::http_async::post;
+use core::http_async::request;
+
+fn serve(mut l: core::net::TcpListener): Result<i64, str> {
+    defer l.close()
+    let mut i: i64 = 0
+    while i < 4 {
+        let a = l.accept()
+        let mut c = a?
+        let _ = c.recv(4096)
+        let st = c.set_timeout(50)
+        let _ = st
+        let _ = c.recv(128)
+        let mut resp = "HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\nhello world"
+        if i == 0 {
+            resp = "HTTP/1.1 200 OK\r\nX-Test: AbC\r\nContent-Length: 11\r\nConnection: close\r\n\r\nhello world"
+        } else if i == 1 {
+            resp = "HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nPOST:abc"
+        } else if i == 2 {
+            resp = "HTTP/1.1 302 Found\r\nLocation: /hello\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        }
+        let bytes = resp.to_bytes()
+        let sr = c.send(&bytes[..])
+        sr?
+        let cl = c.close()
+        cl?
+        i = i + 1
+    }
+    let cl = l.close()
+    cl?
+    Result::Ok(1)
+}
+
+fn startServer(l: core::net::TcpListener): JoinHandle<Result<i64, str>> {
+    spawn_thread { serve(l) }
+}
+
+fn show(label: str, r: Result<HttpResponse, str>) {
+    match r {
+        Result::Ok(res) => {
+            println(`${label}: ${res.status} ${res.header("x-test").unwrap_or("none")} ${res.text()}`)
+        },
+        Result::Err(e) => println(`${label}: ERR ${e}`),
+    }
+}
+
+async fn main(): Result<(), str> {
+    let b = core::net::TcpListener::bind("127.0.0.1", 0)
+    let listener = b?
+    let lp = listener.local_port()
+    let port = lp?
+    let h = startServer(listener)
+    let base = `http://127.0.0.1:${port}`
+
+    let r1 = get(base + "/hello").await
+    show("hello", r1)
+    let r2 = post(base + "/echo", "text/plain", "abc").await
+    show("post", r2)
+    let hs: Vec<(str, str)> = Vec::new()
+    let empty: Vec<u8> = Vec::new()
+    let r3 = request("GET", base + "/redirect", &hs, "", &empty[..], false, 3).await
+    show("redirect", r3)
+    let r4 = get("https://example.com/").await
+    show("https", r4)
+
+    let res = h.await
+    let _ = res?
+    Result::Ok(())
+}

@@ -36,9 +36,9 @@ impl HttpResponse {
     }
 }
 
-const HTTP_MAX_HEAD: i64 = 65536
-const HTTP_MAX_BODY: i64 = 67108864
-const HTTP_DEFAULT_TIMEOUT_MS: i64 = 30000
+pub const HTTP_MAX_HEAD: i64 = 65536
+pub const HTTP_MAX_BODY: i64 = 67108864
+pub const HTTP_DEFAULT_TIMEOUT_MS: i64 = 30000
 
 fn bytes_to_str(data: &[u8]): str {
     let mut cs: Vec<char> = Vec::new()
@@ -106,7 +106,7 @@ fn parse_port(s: str): Result<i32, str> {
 }
 
 // 拆出 (host, Host 头原文, 路径, 端口)
-fn parse_url(url: str): Result<(str, str, str, i32), str> {
+pub fn parse_url(url: str): Result<(str, str, str, i32), str> {
     if url.starts_with("https://") {
         return Result::Err("TLS 未支持")
     }
@@ -163,7 +163,7 @@ fn parse_url(url: str): Result<(str, str, str, i32), str> {
 }
 
 // 在缓冲区中找响应头结束位置 (头文本结束, body 起点)；未找到返回 (-1, -1)
-fn find_header_end(buf: &Vec<u8>): (i64, i64) {
+pub fn find_header_end(buf: &Vec<u8>): (i64, i64) {
     let n = buf.len() as i64
     let mut i: i64 = 0
     while i + 1 < n {
@@ -192,7 +192,7 @@ fn grow_buf(stream: &mut core::net::TcpStream, buf: &mut Vec<u8>): Result<i64, s
     return Result::Ok(1)
 }
 
-fn decode_chunked(raw: &[u8]): Result<Vec<u8>, str> {
+pub fn decode_chunked(raw: &[u8]): Result<Vec<u8>, str> {
     let mut out: Vec<u8> = Vec::new()
     let n = raw.len() as i64
     let mut pos: i64 = 0
@@ -261,14 +261,14 @@ fn decode_chunked(raw: &[u8]): Result<Vec<u8>, str> {
     return Result::Ok(out)
 }
 
-fn is_redirect(status: i32): bool {
+pub fn is_redirect(status: i32): bool {
     if status == 301 || status == 302 || status == 303 || status == 307 || status == 308 {
         return true
     }
     return false
 }
 
-fn valid_method(method: str): bool {
+pub fn valid_method(method: str): bool {
     if method.len() == 0 {
         return false
     }
@@ -287,7 +287,7 @@ fn valid_method(method: str): bool {
     return true
 }
 
-fn valid_header_name(name: str): bool {
+pub fn valid_header_name(name: str): bool {
     if name.len() == 0 {
         return false
     }
@@ -306,7 +306,7 @@ fn valid_header_name(name: str): bool {
     return true
 }
 
-fn has_crlf(s: str): bool {
+pub fn has_crlf(s: str): bool {
     if s.index_of("\r") >= 0 {
         return true
     }
@@ -351,7 +351,7 @@ fn origin_of(url: str): str {
 }
 
 // 解析 3xx Location：支持绝对 URL、//host/...、/绝对路径、?查询、相对当前目录路径。
-fn resolve_location(base: str, location: str): Result<str, str> {
+pub fn resolve_location(base: str, location: str): Result<str, str> {
     let loc = location.trim()
     if loc.len() == 0 {
         return Result::Err("HTTP: 重定向 Location 为空")
@@ -396,15 +396,16 @@ fn resolve_location(base: str, location: str): Result<str, str> {
     return Result::Ok(origin + dir + loc)
 }
 
-fn send_once(
+// 构造请求头文本（含首行、Host、Connection: close、自定义头、Content-Type/Length）。
+// 同步 core::http 与异步 core::http_async 共用；校验方法/URL/自定义头合法性。
+pub fn build_request_head(
     method: str,
     url: str,
     headers: &Vec<(str, str)>,
     content_type: str,
-    body: &[u8],
+    body_len: i64,
     has_body: bool,
-    timeout_ms: i64,
-): Result<HttpResponse, str> {
+): Result<str, str> {
     if !valid_method(method) {
         return Result::Err("HTTP: 请求方法非法")
     }
@@ -412,22 +413,23 @@ fn send_once(
         return Result::Err("HTTP: URL 包含非法换行")
     }
     let parts = parse_url(url)?
-    let host = parts.0
     let hostheader = parts.1
     let path = parts.2
-    let port = parts.3
-    let mut stream = core::net::TcpStream::connect(host, port)?
-    defer stream.close()
-    if timeout_ms > 0 {
-        stream.set_timeout(timeout_ms)?
-    }
-
     let mut head = method + " " + path + " HTTP/1.1\r\nHost: " + hostheader + "\r\nConnection: close\r\n"
     let mut has_ct = false
     let mut hi: i64 = 0
     while hi < headers.len() as i64 {
         let k = headers[hi as usize].0
         let v = headers[hi as usize].1
+        if !valid_header_name(k) {
+            return Result::Err("HTTP: 请求头名称非法")
+        }
+        if has_crlf(v) {
+            return Result::Err("HTTP: 请求头值包含非法换行")
+        }
+        if k.ascii_case_eq("host") || k.ascii_case_eq("connection") || k.ascii_case_eq("content-length") || k.ascii_case_eq("transfer-encoding") {
+            return Result::Err("HTTP: 不允许自定义托管请求头 " + k)
+        }
         head = head + k + ": " + v + "\r\n"
         if k.ascii_case_eq("content-type") {
             has_ct = true
@@ -438,28 +440,15 @@ fn send_once(
         if !has_ct && content_type.len() > 0 {
             head = head + "Content-Type: " + content_type + "\r\n"
         }
-        head = head + "Content-Length: " + to_string(body.len() as i64) + "\r\n"
+        head = head + "Content-Length: " + to_string(body_len) + "\r\n"
     }
     head = head + "\r\n"
-    let hb = head.to_bytes()
-    stream.send(&hb[..])?
-    if has_body && body.len() > 0 {
-        stream.send(body)?
-    }
+    return Result::Ok(head)
+}
 
-    let mut buf: Vec<u8> = Vec::new()
-    let mut he = find_header_end(&buf)
-    while he.0 < 0 {
-        let got = grow_buf(&mut stream, &mut buf)?
-        if got == 0 {
-            return Result::Err("HTTP: 连接在响应头结束前关闭")
-        }
-        he = find_header_end(&buf)
-        if he.0 < 0 && buf.len() as i64 > HTTP_MAX_HEAD {
-            return Result::Err("HTTP: 响应头超过 64 KiB 上限")
-        }
-    }
-    let head_str = bytes_to_str(&buf[0..he.0 as usize])
+// 解析响应头文本（不含结尾空行）：返回 (状态码, 头列表)。
+pub fn parse_response_head(head_bytes: &[u8]): Result<(i32, Vec<(str, str)>), str> {
+    let head_str = bytes_to_str(head_bytes)
     let lines = head_str.lines().collect()
     if lines.len() == 0 {
         return Result::Err("HTTP: 响应为空")
@@ -485,13 +474,17 @@ fn send_once(
         }
         li = li + 1
     }
+    return Result::Ok((status, headers_out))
+}
 
+// 从响应头提取消息体定界：返回 (chunked, content_length)；无 Content-Length 为 -1。
+pub fn response_framing(headers: &Vec<(str, str)>): Result<(bool, i64), str> {
     let mut chunked = false
     let mut clen: i64 = -1
     let mut ri: i64 = 0
-    while ri < headers_out.len() as i64 {
-        let k = headers_out[ri as usize].0
-        let v = headers_out[ri as usize].1
+    while ri < headers.len() as i64 {
+        let k = headers[ri as usize].0
+        let v = headers[ri as usize].1
         if k.ascii_case_eq("transfer-encoding") && v.to_lower().contains("chunked") {
             chunked = true
         }
@@ -508,6 +501,52 @@ fn send_once(
         }
         ri = ri + 1
     }
+    return Result::Ok((chunked, clen))
+}
+
+fn send_once(
+    method: str,
+    url: str,
+    headers: &Vec<(str, str)>,
+    content_type: str,
+    body: &[u8],
+    has_body: bool,
+    timeout_ms: i64,
+): Result<HttpResponse, str> {
+    let parts = parse_url(url)?
+    let host = parts.0
+    let port = parts.3
+    let head = build_request_head(method, url, headers, content_type, body.len() as i64, has_body)?
+    let mut stream = core::net::TcpStream::connect(host, port)?
+    defer stream.close()
+    if timeout_ms > 0 {
+        stream.set_timeout(timeout_ms)?
+    }
+
+    let hb = head.to_bytes()
+    stream.send(&hb[..])?
+    if has_body && body.len() > 0 {
+        stream.send(body)?
+    }
+
+    let mut buf: Vec<u8> = Vec::new()
+    let mut he = find_header_end(&buf)
+    while he.0 < 0 {
+        let got = grow_buf(&mut stream, &mut buf)?
+        if got == 0 {
+            return Result::Err("HTTP: 连接在响应头结束前关闭")
+        }
+        he = find_header_end(&buf)
+        if he.0 < 0 && buf.len() as i64 > HTTP_MAX_HEAD {
+            return Result::Err("HTTP: 响应头超过 64 KiB 上限")
+        }
+    }
+    let parsed = parse_response_head(&buf[0..he.0 as usize])?
+    let status = parsed.0
+    let headers_out = parsed.1
+    let framing = response_framing(&headers_out)?
+    let chunked = framing.0
+    let clen = framing.1
 
     let body_start = he.1 as usize
     let mut body_out: Vec<u8> = Vec::new()

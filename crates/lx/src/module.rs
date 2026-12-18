@@ -278,6 +278,7 @@ pub const CORE_FILES: &[(&str, &str)] = &[
     ("xml", include_str!("../../../core/xml.lx")),
     ("net", include_str!("../../../core/net.lx")),
     ("http", include_str!("../../../core/http.lx")),
+    ("http_async", include_str!("../../../core/http_async.lx")),
 ];
 
 /// 判断一个输入路径是否指向预置标准库源文件（`core/<name>.lx`，名字在 `CORE_FILES` 里）。

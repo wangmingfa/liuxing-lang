@@ -185,6 +185,10 @@ pub(crate) fn is_suspend_origin(name: &str) -> bool {
             | "net_async_send_all"
             | "net_async_recv"
             | "net_async_accept"
+            | "net_async_recv_until"
+            | "net_async_recv_exact"
+            | "net_async_recv_all"
+            | "net_async_recv_body"
     ) || name == HANDLE_AWAIT_ORIGIN
         || name == METHOD_AWAIT_ORIGIN
 }
@@ -9723,6 +9727,62 @@ impl Checker {
                         ret: Box::new(Ty::Future(Box::new(Ty::Named {
                             name: "Result".into(),
                             args: vec![Ty::Int(IntTy::I64), Ty::Str],
+                        }))),
+                    };
+                }
+                "net_async_recv_until" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64), Ty::Str, Ty::Int(IntTy::I64)],
+                        ret: Box::new(Ty::Future(Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![
+                                Ty::Named {
+                                    name: "Vec".into(),
+                                    args: vec![Ty::Int(IntTy::U8)],
+                                },
+                                Ty::Str,
+                            ],
+                        }))),
+                    };
+                }
+                "net_async_recv_exact" | "net_async_recv_all" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64), Ty::Int(IntTy::I64)],
+                        ret: Box::new(Ty::Future(Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![
+                                Ty::Named {
+                                    name: "Vec".into(),
+                                    args: vec![Ty::Int(IntTy::U8)],
+                                },
+                                Ty::Str,
+                            ],
+                        }))),
+                    };
+                }
+                "net_async_recv_body" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![
+                            Ty::Int(IntTy::I64),
+                            Ty::Ref {
+                                mutable: false,
+                                inner: Box::new(Ty::Slice(Box::new(Ty::Int(IntTy::U8)))),
+                            },
+                            Ty::Int(IntTy::I64),
+                            Ty::Int(IntTy::I64),
+                        ],
+                        ret: Box::new(Ty::Future(Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![
+                                Ty::Named {
+                                    name: "Vec".into(),
+                                    args: vec![Ty::Int(IntTy::U8)],
+                                },
+                                Ty::Str,
+                            ],
                         }))),
                     };
                 }
