@@ -1,0 +1,167 @@
+// trait 方法自身的泛型参数回归：
+// - trait 声明/impl 方法泛型（`fn id<U>(&self, x: U): U`），impl 可改参数名
+// - 默认泛型方法回落（具体目标与泛型 impl 目标各一例）
+// - 泛型约束分派 `T: Mapper` 调用泛型方法；方法泛型参数带约束 `U: Display`
+// - 方法泛型 bounds 引用 trait 泛型参数（`U: Convert<T>`）
+// - 泛型 trait + 方法泛型参数组合（`fn pair<U>(&self, x: U): Pair<T, U>`）
+// - 泛型 impl 覆盖/继承泛型方法、多个方法泛型参数、模块内泛型 trait 方法
+
+struct Pair<A, B> { first: A, second: B }
+
+trait Mapper {
+    fn id<U>(&self, x: U): U
+    fn tag<U: Display>(&self, x: U): str { `${x}` }
+    fn twice_tag<U: Display>(&self, x: U): str { `${self.tag(x)}!` }
+}
+
+struct A { p: str }
+
+impl Mapper for A {
+    fn id<U>(&self, x: U): U { x }
+    fn tag<U: Display>(&self, x: U): str { `${self.p}:${x}` }
+}
+
+struct B {}
+
+impl Mapper for B {
+    fn id<U>(&self, x: U): U { x }
+}
+
+fn map_id<T: Mapper>(t: &T, x: i64): i64 { t.id(x) }
+fn map_tag<T: Mapper>(t: &T, x: i64): str { t.tag(x) }
+
+trait Rename {
+    fn same<U>(&self, x: U): U
+}
+
+struct R {}
+
+impl Rename for R {
+    fn same<V>(&self, x: V): V { x }
+}
+
+trait Convert<T> {
+    fn convert(&self, x: T): T
+}
+
+struct Inc { n: i64 }
+
+impl Convert<i64> for Inc {
+    fn convert(&self, x: i64): i64 { x + self.n }
+}
+
+trait Apply<T> {
+    fn apply<U: Convert<T>>(&self, u: &U): T
+    fn twice<U: Convert<T>>(&self, u: &U): T { self.apply(u) }
+}
+
+struct S { base: i64 }
+
+impl Apply<i64> for S {
+    fn apply<U: Convert<i64>>(&self, u: &U): i64 { u.convert(self.base) }
+}
+
+fn use_apply<A2: Apply<i64>, U2: Convert<i64>>(a: &A2, u: &U2): i64 { a.twice(u) }
+
+trait Maker<T> {
+    fn get(&self): T
+    fn pair<U>(&self, x: U): Pair<T, U> {
+        Pair { first: self.get(), second: x }
+    }
+    fn label<U: Display>(&self, x: U): str { `${self.get()}:${x}` }
+}
+
+struct N { n: i64 }
+
+impl Maker<i64> for N {
+    fn get(&self): i64 { self.n }
+}
+
+struct Wrap<V> { v: V }
+
+impl<V> Maker<V> for Wrap<V> {
+    fn get(&self): V { self.v }
+    fn pair<U>(&self, x: U): Pair<V, U> {
+        Pair { first: self.v, second: x }
+    }
+}
+
+struct Wrap2<V> { v: V }
+
+impl<V> Maker<V> for Wrap2<V> {
+    fn get(&self): V { self.v }
+}
+
+fn use_maker<M: Maker<i64>>(m: &M): Pair<i64, str> { m.pair("m") }
+fn use_label<M: Maker<i64>>(m: &M, x: i64): str { m.label(x) }
+
+trait Multi {
+    fn pick<A2, B2>(&self, a: A2, b: B2): B2
+}
+
+struct Picker {}
+
+impl Multi for Picker {
+    fn pick<A2, B2>(&self, a: A2, b: B2): B2 { b }
+}
+
+mod util {
+    pub trait Scale<T> {
+        fn scale<U: Display>(&self, x: U): str
+    }
+
+    pub struct K { p: str }
+
+    impl Scale<i64> for K {
+        fn scale<U: Display>(&self, x: U): str { `${self.p}:${x}` }
+    }
+
+    pub fn run<S: Scale<i64>>(s: &S, x: i64): str { s.scale(x) }
+}
+
+fn main() {
+    let a = A { p: "a" }
+    let b = B {}
+    println(a.id(5 as i64))
+    println(a.tag(6 as i64))
+    println(map_id(&a, 7 as i64))
+    println(map_tag(&b, 8 as i64))
+    println(b.twice_tag(9 as i64))
+
+    let r = R {}
+    println(r.same("ok"))
+
+    let s = S { base: 10 }
+    let inc = Inc { n: 2 }
+    println(s.apply(&inc))
+    println(s.twice(&inc))
+    println(use_apply(&s, &inc))
+
+    let n = N { n: 4 }
+    let pn = n.pair(5 as i64)
+    println(pn.first)
+    println(pn.second)
+    println(n.label("hi"))
+    let pm = use_maker(&n)
+    println(pm.first)
+    println(pm.second)
+    println(use_label(&n, 3 as i64))
+
+    let w: Wrap<i64> = Wrap { v: 9 as i64 }
+    let pw = w.pair("w")
+    println(pw.first)
+    println(pw.second)
+    println(w.label("ww"))
+
+    let w2: Wrap2<i64> = Wrap2 { v: 12 as i64 }
+    let p2 = w2.pair("d")
+    println(p2.first)
+    println(p2.second)
+    println(w2.label(13 as i64))
+
+    let picker = Picker {}
+    println(picker.pick(1 as i64, "b"))
+
+    let k = util::K { p: "k" }
+    println(util::run(&k, 11 as i64))
+}

@@ -261,7 +261,10 @@ impl Renamer {
                     self.subst_and_rewrite(r, bound, base);
                 }
             }
-            Type::Dyn(_, bs) => {
+            Type::Dyn(_, args, bs) => {
+                for a in args {
+                    self.subst_and_rewrite(a, bound, base);
+                }
                 for (_, bt) in bs {
                     self.subst_and_rewrite(bt, bound, base);
                 }
@@ -464,6 +467,13 @@ impl Renamer {
         }
     }
 
+    fn rewrite_trait_ref(&mut self, tr: &mut TraitRef, base: &[String], gs: &HashSet<String>) {
+        self.rewrite_trait_path(&mut tr.path, base);
+        for a in &mut tr.args {
+            self.rewrite_ty(a, base, gs);
+        }
+    }
+
     // ---- 改写 -----------------------------------------------------------
 
     fn rewrite_items(&mut self, items: &[Item], base: &mut Vec<String>, out: &mut Vec<Item>) {
@@ -507,11 +517,11 @@ impl Renamer {
                     }
                     for g in &mut b.generics {
                         for bd in &mut g.bounds {
-                            self.rewrite_trait_path(bd, base);
+                            self.rewrite_trait_ref(bd, base, &gs);
                         }
                     }
                     if let Some(tp) = &mut b.trait_path {
-                        self.rewrite_trait_path(tp, base);
+                        self.rewrite_trait_ref(tp, base, &gs);
                     }
                     self.rewrite_ty(&mut b.target, base, &gs);
                     for ab in &mut b.assocs {
@@ -544,19 +554,25 @@ impl Renamer {
                     let mut t = t.clone();
                     let key = key(base, &t.name);
                     t.name = unique_name(&key);
+                    let gs = self.generics_of(&t.generics);
+                    for g in &mut t.generics {
+                        for bd in &mut g.bounds {
+                            self.rewrite_trait_ref(bd, base, &gs);
+                        }
+                    }
                     for p in &mut t.supers {
-                        self.rewrite_trait_path(p, base);
+                        self.rewrite_trait_ref(p, base, &gs);
                     }
                     for a in &mut t.assocs {
                         for bd in &mut a.bounds {
-                            self.rewrite_trait_path(bd, base);
+                            self.rewrite_trait_ref(bd, base, &gs);
                         }
                         if let Some(d) = &mut a.default {
-                            self.rewrite_ty(d, base, &HashSet::new());
+                            self.rewrite_ty(d, base, &gs);
                         }
                     }
                     for m in &mut t.methods {
-                        self.rewrite_fnsig(m, base);
+                        self.rewrite_fnsig(m, base, &gs);
                     }
                     out.push(Item::Trait(t));
                 }
@@ -573,7 +589,7 @@ impl Renamer {
         let gs = self.generics_of(&s.generics);
         for g in &mut s.generics {
             for bd in &mut g.bounds {
-                self.rewrite_trait_path(bd, base);
+                self.rewrite_trait_ref(bd, base, &gs);
             }
         }
         for f in &mut s.fields {
@@ -585,7 +601,7 @@ impl Renamer {
         let gs = self.generics_of(&e.generics);
         for g in &mut e.generics {
             for bd in &mut g.bounds {
-                self.rewrite_trait_path(bd, base);
+                self.rewrite_trait_ref(bd, base, &gs);
             }
         }
         for v in &mut e.variants {
@@ -608,7 +624,7 @@ impl Renamer {
     fn rewrite_fn(&mut self, f: &mut FnDecl, base: &[String], gs: &HashSet<String>) {
         for g in &mut f.generics {
             for bd in &mut g.bounds {
-                self.rewrite_trait_path(bd, base);
+                self.rewrite_trait_ref(bd, base, gs);
             }
         }
         for p in &mut f.params {
@@ -630,8 +646,14 @@ impl Renamer {
         }
     }
 
-    fn rewrite_fnsig(&mut self, m: &mut FnSig, base: &[String]) {
-        let gs = HashSet::new();
+    fn rewrite_fnsig(&mut self, m: &mut FnSig, base: &[String], trait_gs: &HashSet<String>) {
+        let mut gs = trait_gs.clone();
+        gs.extend(self.generics_of(&m.generics));
+        for g in &mut m.generics {
+            for bd in &mut g.bounds {
+                self.rewrite_trait_ref(bd, base, &gs);
+            }
+        }
         for p in &mut m.params {
             if let Some(t) = &mut p.ty {
                 self.rewrite_ty(t, base, &gs);
@@ -640,7 +662,7 @@ impl Renamer {
         if let Some(r) = &mut m.ret {
             self.rewrite_ty(r, base, &gs);
         }
-        let mut scopes = vec![HashSet::new()];
+        let mut scopes = vec![gs];
         for p in &m.params {
             if let Some(n) = &p.name {
                 scopes[0].insert(n.clone());
@@ -704,8 +726,11 @@ impl Renamer {
                     self.rewrite_ty(r, base, gs);
                 }
             }
-            Type::Dyn(path, bindings) => {
+            Type::Dyn(path, args, bindings) => {
                 self.rewrite_trait_path(path, base);
+                for a in args {
+                    self.rewrite_ty(a, base, gs);
+                }
                 for (_, bt) in bindings {
                     self.rewrite_ty(bt, base, gs);
                 }

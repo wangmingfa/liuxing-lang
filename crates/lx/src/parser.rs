@@ -843,9 +843,9 @@ impl Parser<'_, '_> {
             let name = self.ident("泛型参数名")?;
             let mut bounds = Vec::new();
             if self.eat(&Tok::Colon) {
-                bounds.push(self.path()?);
+                bounds.push(self.trait_ref()?);
                 while self.eat(&Tok::Plus) {
-                    bounds.push(self.path()?);
+                    bounds.push(self.trait_ref()?);
                 }
             }
             out.push(GenericParam { name, bounds });
@@ -856,6 +856,13 @@ impl Parser<'_, '_> {
             break;
         }
         Ok(out)
+    }
+
+    /// trait 引用：`Path` 或 `Path<Arg, ...>`（泛型约束/父 trait/关联类型界限共用）。
+    fn trait_ref(&mut self) -> PResult<TraitRef> {
+        let path = self.path()?;
+        let args = self.generic_args()?;
+        Ok(TraitRef { path, args })
     }
 
     /// 类型前的属性只允许 `#[derive(...)]`；测试属性等标在 struct/enum 上报 LX0281。
@@ -1493,11 +1500,12 @@ impl Parser<'_, '_> {
         let start = self.span();
         self.expect(Tok::Trait, "`trait`")?;
         let name = self.ident("trait 名")?;
+        let generics = self.generics()?;
         self.separators();
         let mut supers = Vec::new();
         if self.eat(&Tok::Colon) {
             loop {
-                supers.push(self.path()?);
+                supers.push(self.trait_ref()?);
                 self.separators();
                 if !self.eat(&Tok::Plus) {
                     break;
@@ -1522,9 +1530,9 @@ impl Parser<'_, '_> {
                 let name = self.ident("关联类型名")?;
                 let mut bounds = Vec::new();
                 if self.eat(&Tok::Colon) {
-                    bounds.push(self.path()?);
+                    bounds.push(self.trait_ref()?);
                     while self.eat(&Tok::Plus) {
-                        bounds.push(self.path()?);
+                        bounds.push(self.trait_ref()?);
                     }
                 }
                 let default = if self.eat(&Tok::Eq) {
@@ -1543,6 +1551,7 @@ impl Parser<'_, '_> {
             let mspan = self.span();
             self.expect(Tok::Fn, "`fn`")?;
             let mname = self.ident("方法名")?;
+            let mgenerics = self.generics()?;
             let (params, _) = self.params(false)?;
             let ret = if self.eat(&Tok::Colon) {
                 Some(self.ty()?)
@@ -1560,6 +1569,7 @@ impl Parser<'_, '_> {
             methods.push(FnSig {
                 span: mspan.merge(self.prev_span()),
                 name: mname,
+                generics: mgenerics,
                 params,
                 ret,
                 body,
@@ -1569,6 +1579,7 @@ impl Parser<'_, '_> {
             span: start.merge(self.prev_span()),
             is_pub,
             name,
+            generics,
             supers,
             methods,
             assocs,
@@ -1584,11 +1595,11 @@ impl Parser<'_, '_> {
         let first = self.ty()?;
         let (target, trait_path) = if self.eat(&Tok::For) {
             let trait_path = match first {
-                Type::Path { path, args } if args.is_empty() => Some(path),
+                Type::Path { path, args } => Some(TraitRef { path, args }),
                 _ => {
                     self.diags.push(Diag::new(
                         "LX1011",
-                        "`impl Trait for Type` 里 `for` 前面必须是 trait 名",
+                        "`impl Trait for Type` 里 `for` 前面必须是 trait 名（可带泛型实参）",
                         self.prev_span(),
                     ));
                     None
@@ -2050,16 +2061,22 @@ impl Parser<'_, '_> {
             Tok::Dyn => {
                 self.bump();
                 let path = self.path()?;
+                let mut args = Vec::new();
                 let mut bindings = Vec::new();
                 if self.eat(&Tok::Lt) {
                     loop {
                         if self.eat(&Tok::Gt) {
                             break;
                         }
-                        let name = self.ident("关联类型名")?;
-                        self.expect(Tok::Eq, "`=`")?;
-                        let ty = self.ty()?;
-                        bindings.push((name, ty));
+                        // `Assoc = Ty` 是关联类型绑定；其余是 trait 泛型实参
+                        if matches!(self.tok(), Tok::Ident(_)) && *self.tok_at(1) == Tok::Eq {
+                            let name = self.ident("关联类型名")?;
+                            self.expect(Tok::Eq, "`=`")?;
+                            let ty = self.ty()?;
+                            bindings.push((name, ty));
+                        } else {
+                            args.push(self.ty()?);
+                        }
                         if self.eat(&Tok::Comma) {
                             continue;
                         }
@@ -2067,7 +2084,7 @@ impl Parser<'_, '_> {
                         break;
                     }
                 }
-                Ok(Type::Dyn(path, bindings))
+                Ok(Type::Dyn(path, args, bindings))
             }
             // 类型位置也允许 `@`/`self::`/`super::` 路径：`let r: @shape::Rect`
             Tok::Ident(_) | Tok::At => {

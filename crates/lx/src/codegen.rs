@@ -665,7 +665,14 @@ pub struct Codegen {
     /// 回落方法的发射清单：(impl 键, C 符号, 接收者类型, 合成声明, 本 impl 的关联类型绑定)，
     /// 供函数体段统一生成。绑定随条目携带：回落体延后发射时 `assoc_cty` 已恢复，
     /// 发射体方法前要按这条绑定重新挂回，`Self::Item` 投影才能回落。
-    fallback_methods: Vec<(String, String, CTy, FnDecl, HashMap<String, CTy>)>,
+    fallback_methods: Vec<(
+        String,
+        String,
+        CTy,
+        FnDecl,
+        HashMap<String, CTy>,
+        HashMap<String, CTy>,
+    )>,
     inst_base: HashMap<String, String>,
     inst_args: HashMap<String, Vec<CTy>>,
     enum_order: Vec<String>,
@@ -692,6 +699,22 @@ pub struct Codegen {
     trait_assoc_defaults: HashMap<String, HashMap<String, Type>>,
     /// 用户 trait 声明的方法签名（按声明顺序），`dyn Trait` 的 vtable 布局来源。
     trait_method_sigs: HashMap<String, Vec<crate::ast::FnSig>>,
+    /// trait 基名 -> 声明的泛型参数名（`trait Convert<T>`）。
+    trait_generics: HashMap<String, Vec<String>>,
+    /// trait 基名 -> 父 trait 模板（`trait Child<U>: Parent<U>`）。
+    trait_super_refs: HashMap<String, Vec<TraitRef>>,
+    /// 实例化 trait 键（`Convert__i64`）-> 基名。
+    trait_base_of: HashMap<String, String>,
+    /// 实例化 trait 键 -> trait 泛型参数名 -> 实参 CTy。
+    trait_args_subst: HashMap<String, HashMap<String, CTy>>,
+    /// 已实例化的 trait 键。
+    trait_insts: HashSet<String>,
+    /// 实例化 trait 的关联类型默认绑定：`(实例键, 关联名) -> CTy`。
+    trait_assoc_default_inst: HashMap<(String, String), CTy>,
+    /// 具体 impl 的 trait 泛型替换表：`(impl 键, 方法名) -> { trait 参数 -> CTy }`。
+    fallback_trait_subst: HashMap<(String, String), HashMap<String, CTy>>,
+    /// 泛型 impl 的 trait 默认方法参数模板：`(目标键, 方法名) -> [(trait 参数, 实参 AST)]`。
+    generic_method_trait_args: HashMap<(String, String), Vec<(String, Type)>>,
     /// 用户 trait 自己声明的关联类型名（按声明顺序），用于 `dyn Trait<...>` 绑定解析。
     trait_assoc_names: HashMap<String, Vec<String>>,
     /// dyn key -> (trait 名, 规范化关联绑定)；key 形如 `Trait__Item_i64`。
@@ -702,6 +725,9 @@ pub struct Codegen {
     dyn_deps: HashMap<String, Vec<String>>,
     /// 具体类型实现了哪些 trait：`(mangle_ty(CTy), trait 名)`；供 `&T -> &dyn Trait` 找 vtable。
     impl_traits_by_mangle: HashSet<(String, String)>,
+    /// 具体类型实现的泛型 trait 实参：`(目标 mangle, trait 基名) -> 实参 CTy`。
+    /// 泛型函数调用推断 `&dyn Trait<T>` 形参里的 `T` 时按它反推。
+    impl_trait_args_by_mangle: HashMap<(String, String), Vec<CTy>>,
     /// 泛型 impl 目标基名（`impl<T> Trait for Wrap<T>` 的 `Wrap`）-> trait 名。
     generic_impl_traits: HashMap<String, Vec<String>>,
     /// 代码里出现过的 dyn key，typedef 段按此输出去重。
@@ -1436,11 +1462,20 @@ fn generate_inner(
         assoc_cty: HashMap::new(),
         trait_assoc_defaults: HashMap::new(),
         trait_method_sigs: HashMap::new(),
+        trait_generics: HashMap::new(),
+        trait_super_refs: HashMap::new(),
+        trait_base_of: HashMap::new(),
+        trait_args_subst: HashMap::new(),
+        trait_insts: HashSet::new(),
+        trait_assoc_default_inst: HashMap::new(),
+        fallback_trait_subst: HashMap::new(),
+        generic_method_trait_args: HashMap::new(),
         trait_assoc_names: HashMap::new(),
         dyn_meta: std::collections::BTreeMap::new(),
         cur_dyn_ctx: None,
         dyn_deps: HashMap::new(),
         impl_traits_by_mangle: HashSet::new(),
+        impl_trait_args_by_mangle: HashMap::new(),
         generic_impl_traits: HashMap::new(),
         dyn_traits_used: std::collections::BTreeSet::new(),
         dyn_vtables: std::collections::BTreeSet::new(),
@@ -1936,6 +1971,114 @@ impl Codegen {
         Self::dyn_key(anc, &self.dyn_bindings_for_trait(anc, bindings))
     }
 
+    /// 规范化 trait 泛型实例键：无实参保持基名（C 符号兼容），
+    /// 有实参生成合法 C 标识符 `Base__<mangle(arg)>__...`。
+    fn trait_inst_key(&self, base: &str, args: &[CTy]) -> String {
+        if args.is_empty() {
+            base.to_string()
+        } else {
+            let parts: Vec<String> = args.iter().map(mangle_ty).collect();
+            format!("{}__{}", base, parts.join("__"))
+        }
+    }
+
+    /// 在临时合并 `extra` 替换表的上下文里降级 AST 类型。
+    fn cty_of_with_subst(&mut self, t: &Type, extra: &HashMap<String, CTy>) -> Option<CTy> {
+        let saved = self.subst.clone();
+        for (k, v) in extra {
+            self.subst.insert(k.clone(), v.clone());
+        }
+        let r = self.cty_of(t);
+        self.subst = saved;
+        r
+    }
+
+    /// 实例化 trait 键：登记参数替换、关联类型名/默认值、父 trait 与祖先链。
+    fn ensure_trait_inst(&mut self, base: &str, args: Vec<CTy>) -> String {
+        if args.is_empty() {
+            return base.to_string();
+        }
+        let key = self.trait_inst_key(base, &args);
+        if self.trait_insts.contains(&key) {
+            return key;
+        }
+        self.trait_insts.insert(key.clone());
+        self.trait_base_of.insert(key.clone(), base.to_string());
+        let params = self.trait_generics.get(base).cloned().unwrap_or_default();
+        let mut subst = HashMap::new();
+        for (p, a) in params.iter().zip(args.iter()) {
+            subst.insert(p.clone(), a.clone());
+        }
+        if let Some(names) = self.trait_assoc_names.get(base).cloned() {
+            self.trait_assoc_names.insert(key.clone(), names);
+        }
+        let raw_defs = self
+            .trait_assoc_defaults
+            .get(base)
+            .cloned()
+            .unwrap_or_default();
+        for (an, d) in raw_defs {
+            if let Some(c) = self.cty_of_with_subst(&d, &subst) {
+                self.trait_assoc_default_inst.insert((key.clone(), an), c);
+            }
+        }
+        let raw_supers = self.trait_super_refs.get(base).cloned().unwrap_or_default();
+        let mut sup_keys = Vec::new();
+        let mut ancestors = Vec::new();
+        for sr in raw_supers {
+            let mut sargs = Vec::new();
+            let mut ok = true;
+            for a in &sr.args {
+                match self.cty_of_with_subst(a, &subst) {
+                    Some(c) => sargs.push(c),
+                    None => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if !ok {
+                continue;
+            }
+            let sbase = sr.path.last().cloned().unwrap_or_default();
+            let pk = if sargs.is_empty() {
+                sbase
+            } else {
+                self.ensure_trait_inst(&sbase, sargs)
+            };
+            if !sup_keys.contains(&pk) {
+                sup_keys.push(pk.clone());
+            }
+            if !ancestors.contains(&pk) {
+                ancestors.push(pk.clone());
+            }
+            if let Some(anc) = self.trait_ancestors.get(&pk).cloned() {
+                for a in anc {
+                    if !ancestors.contains(&a) {
+                        ancestors.push(a);
+                    }
+                }
+            }
+        }
+        self.trait_supers.insert(key.clone(), sup_keys);
+        self.trait_ancestors.insert(key.clone(), ancestors);
+        self.trait_args_subst.insert(key.clone(), subst);
+        key
+    }
+
+    /// AST trait 引用（路径 + 泛型实参）解析成代码生成 trait 键（基名或实例键）。
+    fn trait_key_of_ref(&mut self, path: &[String], args: &[Type]) -> Option<String> {
+        let base = path.last().cloned()?;
+        if args.is_empty() {
+            return Some(base);
+        }
+        let mut cargs = Vec::new();
+        for a in args {
+            cargs.push(self.cty_of(a)?);
+        }
+        Some(self.ensure_trait_inst(&base, cargs))
+    }
+
     /// 登记 dyn key 及其所有祖先 key；返回自身 key。
     fn dyn_register(&mut self, tr: &str, bindings: &[(String, CTy)]) -> String {
         let key = Self::dyn_key(tr, bindings);
@@ -1992,13 +2135,26 @@ impl Codegen {
             if map.contains_key(&name) {
                 continue;
             }
+            if let Some(c) = self
+                .trait_assoc_default_inst
+                .get(&(decl_tr.clone(), name.clone()))
+                .cloned()
+            {
+                map.insert(name, c);
+                continue;
+            }
             let def = self
                 .trait_assoc_defaults
                 .get(&decl_tr)
                 .and_then(|m| m.get(&name))
                 .cloned();
             if let Some(dt) = def {
-                if let Some(c) = self.cty_of(&dt) {
+                let extra = self
+                    .trait_args_subst
+                    .get(&decl_tr)
+                    .cloned()
+                    .unwrap_or_default();
+                if let Some(c) = self.cty_of_with_subst(&dt, &extra) {
                     map.insert(name, c);
                 }
             }
@@ -2056,10 +2212,25 @@ impl Codegen {
                 )]
             }
             _ => {
-                let sigs = self.trait_method_sigs.get(&tr).cloned().unwrap_or_default();
+                let base = self.trait_base_of.get(&tr).cloned().unwrap_or(tr.clone());
+                let sigs = self
+                    .trait_method_sigs
+                    .get(&base)
+                    .cloned()
+                    .unwrap_or_default();
                 let amap: HashMap<String, CTy> = bindings.iter().cloned().collect();
                 let saved_assoc = std::mem::replace(&mut self.assoc_cty, amap);
                 let saved_ctx = self.cur_dyn_ctx.replace(key.to_string());
+                let extra = self.trait_args_subst.get(&tr).cloned().unwrap_or_default();
+                let saved_subst = if extra.is_empty() {
+                    None
+                } else {
+                    let mut m = self.subst.clone();
+                    for (k, v) in &extra {
+                        m.insert(k.clone(), v.clone());
+                    }
+                    Some(std::mem::replace(&mut self.subst, m))
+                };
                 let mut out = Vec::new();
                 for sig in &sigs {
                     let mut ps = Vec::new();
@@ -2076,6 +2247,9 @@ impl Codegen {
                     let ret = sig.ret.as_ref().and_then(|t| self.cty_of(t));
                     let self_kind = sig.params.iter().find_map(|p| p.self_kind);
                     out.push((sig.name.clone(), ret, ps, self_kind));
+                }
+                if let Some(s) = saved_subst {
+                    self.subst = s;
                 }
                 self.cur_dyn_ctx = saved_ctx;
                 self.assoc_cty = saved_assoc;
@@ -2212,8 +2386,8 @@ impl Codegen {
                 self.cty_of(inner)
             }
             Type::Ref { mutable, inner } => {
-                if let Type::Dyn(path, bindings_ast) = inner.as_ref() {
-                    let tr = path.last().cloned()?;
+                if let Type::Dyn(path, args_ast, bindings_ast) = inner.as_ref() {
+                    let tr = self.trait_key_of_ref(path, args_ast)?;
                     let mut provided = Vec::new();
                     for (bn, bt) in bindings_ast {
                         let c = self.cty_of(bt)?;
@@ -2226,8 +2400,8 @@ impl Codegen {
                 }
                 Some(CTy::Ref(Box::new(self.cty_of(inner)?), *mutable))
             }
-            Type::Dyn(path, bindings_ast) => {
-                let tr = path.last().cloned()?;
+            Type::Dyn(path, args_ast, bindings_ast) => {
+                let tr = self.trait_key_of_ref(path, args_ast)?;
                 let mut provided = Vec::new();
                 for (bn, bt) in bindings_ast {
                     let c = self.cty_of(bt)?;
@@ -2550,7 +2724,7 @@ impl Codegen {
                     is_blocking: false,
                     attrs: Vec::new(),
                     name: m.name.clone(),
-                    generics: Vec::new(),
+                    generics: m.generics.clone(),
                     params: m.params.clone(),
                     ret: m.ret.clone(),
                     is_extern: false,
@@ -2562,6 +2736,12 @@ impl Codegen {
             self.trait_defaults.insert(t.name.clone(), defaults);
             self.trait_method_sigs
                 .insert(t.name.clone(), t.methods.clone());
+            self.trait_generics.insert(
+                t.name.clone(),
+                t.generics.iter().map(|g| g.name.clone()).collect(),
+            );
+            self.trait_super_refs
+                .insert(t.name.clone(), t.supers.clone());
             self.trait_assoc_names.insert(
                 t.name.clone(),
                 t.assocs.iter().map(|a| a.name.clone()).collect(),
@@ -2574,16 +2754,15 @@ impl Codegen {
             }
             self.trait_assoc_defaults
                 .insert(t.name.clone(), assoc_defaults);
-            let supers: Vec<String> =
-                t.supers
-                    .iter()
-                    .filter_map(|p| p.last().cloned())
-                    .fold(Vec::new(), |mut acc, n| {
-                        if !acc.contains(&n) {
-                            acc.push(n);
-                        }
-                        acc
-                    });
+            let supers: Vec<String> = t.supers.iter().filter_map(|p| p.path.last().cloned()).fold(
+                Vec::new(),
+                |mut acc, n| {
+                    if !acc.contains(&n) {
+                        acc.push(n);
+                    }
+                    acc
+                },
+            );
             self.trait_supers.insert(t.name.clone(), supers);
         }
         let trait_names: Vec<String> = self.trait_supers.keys().cloned().collect();
@@ -2611,11 +2790,21 @@ impl Codegen {
 
         for item in &prog.items {
             let Item::Impl(b) = item else { continue };
-            let impl_tr_name = b.trait_path.as_ref().and_then(|p| p.last()).cloned();
+            let impl_tr_name = b.trait_path.as_ref().and_then(|p| p.path.last()).cloned();
             if let Some(tr) = &impl_tr_name {
                 if let Some(cty) = self.cty_of(&b.target) {
                     self.impl_traits_by_mangle
                         .insert((mangle_ty(&cty), tr.clone()));
+                    if let Some(tref) = &b.trait_path {
+                        if !tref.args.is_empty() {
+                            let args: Option<Vec<CTy>> =
+                                tref.args.iter().map(|a| self.cty_of(a)).collect();
+                            if let Some(args) = args {
+                                self.impl_trait_args_by_mangle
+                                    .insert((mangle_ty(&cty), tr.clone()), args);
+                            }
+                        }
+                    }
                 } else if let Type::Path { path, .. } = &b.target {
                     if let Some(base) = path.last() {
                         self.generic_impl_traits
@@ -2658,7 +2847,7 @@ impl Codegen {
                         if pb
                             .trait_path
                             .as_ref()
-                            .and_then(|p| p.last())
+                            .and_then(|p| p.path.last())
                             .map(|s| s.as_str())
                             != Some(anc.as_str())
                         {
@@ -2690,11 +2879,23 @@ impl Codegen {
                     assoc_map.insert(ab.name.clone(), c);
                 }
             }
+            // trait 泛型参数到实参 CTy 的替换表（`impl Convert<i64> for Num`）。
+            let mut impl_trait_subst: HashMap<String, CTy> = HashMap::new();
+            if let Some(tr) = &b.trait_path {
+                let base = tr.path.last().cloned().unwrap_or_default();
+                if let Some(params) = self.trait_generics.get(&base).cloned() {
+                    for (p, a) in params.iter().zip(tr.args.iter()) {
+                        if let Some(c) = self.cty_of(a) {
+                            impl_trait_subst.insert(p.clone(), c);
+                        }
+                    }
+                }
+            }
             // trait 上有默认绑定时，impl 省略的关联类型回落默认类型。
             let assoc_defs: Vec<(String, Type)> = b
                 .trait_path
                 .as_ref()
-                .and_then(|p| p.last())
+                .and_then(|p| p.path.last())
                 .and_then(|tr| self.trait_assoc_defaults.get(tr))
                 .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
                 .unwrap_or_default();
@@ -2702,7 +2903,7 @@ impl Codegen {
                 if assoc_map.contains_key(name) {
                     continue;
                 }
-                if let Some(c) = self.cty_of(d) {
+                if let Some(c) = self.cty_of_with_subst(d, &impl_trait_subst) {
                     assoc_map.insert(name.clone(), c);
                 }
             }
@@ -2723,7 +2924,7 @@ impl Codegen {
                         if pb
                             .trait_path
                             .as_ref()
-                            .and_then(|p| p.last())
+                            .and_then(|p| p.path.last())
                             .map(|s| s.as_str())
                             != Some(anc.as_str())
                         {
@@ -2761,7 +2962,7 @@ impl Codegen {
             // `impl Ord for P {}` 是空体标记：先登记，函数体等 typedef 齐了统一生成
             if b.trait_path
                 .as_ref()
-                .and_then(|p| p.last())
+                .and_then(|p| p.path.last())
                 .is_some_and(|s| s == "Ord")
             {
                 if let Type::Path { path, args } = &b.target {
@@ -2799,7 +3000,10 @@ impl Codegen {
                             .map(|g| {
                                 (
                                     g.name.clone(),
-                                    g.bounds.iter().filter_map(|p| p.last().cloned()).collect(),
+                                    g.bounds
+                                        .iter()
+                                        .filter_map(|p| p.path.last().cloned())
+                                        .collect(),
                                 )
                             })
                             .collect();
@@ -2815,7 +3019,7 @@ impl Codegen {
                     // generic_methods，走与提供方法一致的单态化发射路径；否则调用点查不到
                     // 方法签名，会落到「代码生成只支持直接函数调用」（LX0250）。
                     if let Some(tr_path) = &b.trait_path {
-                        let tr_name = tr_path.last().cloned().unwrap_or_default();
+                        let tr_name = tr_path.path.last().cloned().unwrap_or_default();
                         if let Some(defaults) = self.trait_defaults.get(&tr_name) {
                             let provided: HashSet<&str> =
                                 b.methods.iter().map(|m| m.name.as_str()).collect();
@@ -2826,6 +3030,19 @@ impl Codegen {
                                         .contains_key(&(key.clone(), dname.clone()))
                                 {
                                     continue;
+                                }
+                                let tparams = self
+                                    .trait_generics
+                                    .get(&tr_name)
+                                    .cloned()
+                                    .unwrap_or_default();
+                                let pairs: Vec<(String, Type)> = tparams
+                                    .into_iter()
+                                    .zip(tr_path.args.iter().cloned())
+                                    .collect();
+                                if !pairs.is_empty() {
+                                    self.generic_method_trait_args
+                                        .insert((key.clone(), dname.clone()), pairs);
                                 }
                                 self.generic_methods.insert(
                                     (key.clone(), dname.clone()),
@@ -2921,7 +3138,7 @@ impl Codegen {
             }
             // trait 默认方法回落：impl 未提供、且 trait 带默认体的方法，合成一份本类型方法。
             if let Some(tr_path) = &b.trait_path {
-                let tr_name = tr_path.last().cloned().unwrap_or_default();
+                let tr_name = tr_path.path.last().cloned().unwrap_or_default();
                 let defaults: Vec<(String, FnDecl)> = self
                     .trait_defaults
                     .get(&tr_name)
@@ -2936,6 +3153,37 @@ impl Codegen {
                         {
                             continue;
                         }
+                        if !ddecl.generics.is_empty() {
+                            // 带方法泛型参数的默认体：与具体类型提供的泛型方法同走
+                            // generic_methods_plain，调用点推断出方法实参后单态化。
+                            if self
+                                .generic_methods_plain
+                                .contains_key(&(key.clone(), dname.clone()))
+                            {
+                                continue;
+                            }
+                            self.generic_methods_plain.insert(
+                                (key.clone(), dname.clone()),
+                                (self_cty.clone(), ddecl.clone()),
+                            );
+                            if let Some(tr_path) = &b.trait_path {
+                                let tr_name = tr_path.path.last().cloned().unwrap_or_default();
+                                let tparams = self
+                                    .trait_generics
+                                    .get(&tr_name)
+                                    .cloned()
+                                    .unwrap_or_default();
+                                let pairs: Vec<(String, Type)> = tparams
+                                    .into_iter()
+                                    .zip(tr_path.args.iter().cloned())
+                                    .collect();
+                                if !pairs.is_empty() {
+                                    self.generic_method_trait_args
+                                        .insert((key.clone(), dname.clone()), pairs);
+                                }
+                            }
+                            continue;
+                        }
                         let self_kind = ddecl
                             .params
                             .iter()
@@ -2947,7 +3195,11 @@ impl Codegen {
                             if p.self_kind.is_some() {
                                 continue;
                             }
-                            match p.ty.as_ref().and_then(|t| self.cty_of(t)) {
+                            match p
+                                .ty
+                                .as_ref()
+                                .and_then(|t| self.cty_of_with_subst(t, &impl_trait_subst))
+                            {
                                 Some(t) => params.push(t),
                                 None => {
                                     ok = false;
@@ -2956,7 +3208,7 @@ impl Codegen {
                             }
                         }
                         let ret = match &ddecl.ret {
-                            Some(t) => match self.cty_of(t) {
+                            Some(t) => match self.cty_of_with_subst(t, &impl_trait_subst) {
                                 Some(c) => c,
                                 None => {
                                     ok = false;
@@ -2984,6 +3236,7 @@ impl Codegen {
                                 self_cty.clone(),
                                 ddecl.clone(),
                                 assoc_map.clone(),
+                                impl_trait_subst.clone(),
                             ));
                         }
                     }
@@ -4203,7 +4456,16 @@ impl Codegen {
                     }
                 } else {
                     // 每个 trait 方法生成薄 shim
-                    let trait_sigs = self.trait_method_sigs.get(&tr).cloned().unwrap_or_default();
+                    let base_tr = self
+                        .trait_base_of
+                        .get(&tr)
+                        .cloned()
+                        .unwrap_or_else(|| tr.clone());
+                    let trait_sigs = self
+                        .trait_method_sigs
+                        .get(&base_tr)
+                        .cloned()
+                        .unwrap_or_default();
                     for sig in &trait_sigs {
                         let Some(msig) = self.ensure_cty_trait_method(&cty, &sig.name) else {
                             continue;
@@ -9650,14 +9912,26 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             }
         }
         // trait 默认方法回落体：按合成声明逐个生成本类型的方法体。
-        for (key, sym, self_cty, m, assoc) in std::mem::take(&mut self.fallback_methods) {
+        for (key, sym, self_cty, m, assoc, tsubst) in std::mem::take(&mut self.fallback_methods) {
             if self.split {
                 let _ = writeln!(bodies, "/*@u {}*/", unit_key(&key));
             }
             self.cur_unit = unit_key(&key).to_string();
             // 回落体里的 `Self::Item` 投影按本 impl 绑定回落；发射前挂回关联类型映射。
             let saved_assoc = std::mem::replace(&mut self.assoc_cty, assoc);
+            let saved_subst = if tsubst.is_empty() {
+                None
+            } else {
+                let mut m2 = self.subst.clone();
+                for (k, v) in &tsubst {
+                    m2.insert(k.clone(), v.clone());
+                }
+                Some(std::mem::replace(&mut self.subst, m2))
+            };
             bodies.push_str(&self.gen_method(&key, &sym, &self_cty, &m));
+            if let Some(s) = saved_subst {
+                self.subst = s;
+            }
             self.assoc_cty = saved_assoc;
         }
         // Vec 句柄只需要 void*，可以放在 struct 之前
@@ -13990,16 +14264,10 @@ static void __N___clear(__N__ *m) {
             } else {
                 ty.to_string()
             };
-            return self.instantiate_with_own(
-                ty,
-                &sym_base,
-                &self_ty,
-                &self_cty,
-                &f,
-                HashMap::new(),
-                args,
-                span,
-            );
+            let mut map = HashMap::new();
+            self.apply_trait_arg_pairs(ty, name, &mut map);
+            return self
+                .instantiate_with_own(ty, &sym_base, &self_ty, &self_cty, &f, map, args, span);
         };
         // Impl 键设计 v1 §5.2：先查具体实例指纹键（`impl Pair<i32>` 的专属方法体），
         // 未命中回落裸名键（`impl<T> Pair<T>` 的泛型方法体）。具体实例的 gens 已置空，
@@ -14007,11 +14275,32 @@ static void __N___clear(__N__ *m) {
         let (tgens, f) = self
             .generic_methods
             .get(&(ty.to_string(), name.to_string()))
-            .or_else(|| self.generic_methods.get(&(base, name.to_string())))?
+            .or_else(|| self.generic_methods.get(&(base.clone(), name.to_string())))?
             .clone();
         let iargs = self.inst_args.get(ty).cloned().unwrap_or_default();
-        let map: HashMap<String, CTy> = tgens.iter().cloned().zip(iargs).collect();
+        let mut map: HashMap<String, CTy> = tgens.iter().cloned().zip(iargs).collect();
+        self.apply_trait_arg_pairs(&base, name, &mut map);
         self.instantiate_with_own(ty, ty, ty, &CTy::Named(ty.to_string()), &f, map, args, span)
+    }
+
+    /// 把 trait 泛型实参（`generic_method_trait_args[(key, name)]` 里的 AST）
+    /// 按当前 `map` 解析成 CTy 并入 `map`，供方法自身泛型参数推断前使用。
+    fn apply_trait_arg_pairs(&mut self, key: &str, name: &str, map: &mut HashMap<String, CTy>) {
+        let Some(pairs) = self
+            .generic_method_trait_args
+            .get(&(key.to_string(), name.to_string()))
+            .cloned()
+        else {
+            return;
+        };
+        for (pname, arg_ast) in pairs {
+            let saved = std::mem::replace(&mut self.subst, map.clone());
+            let c = self.cty_of(&arg_ast);
+            self.subst = saved;
+            if let Some(c) = c {
+                map.insert(pname, c);
+            }
+        }
     }
 
     /// 方法自带泛型参数时的公共尾巴：先从实参推断 `f.generics` 的具体类型，
@@ -14143,12 +14432,27 @@ static void __N___clear(__N__ *m) {
         {
             return;
         }
-        let saved_subst = std::mem::replace(&mut self.subst, map);
         let base_key = self
             .inst_base
             .get(prefix)
             .cloned()
             .unwrap_or_else(|| prefix.to_string());
+        let mut map = map;
+        if let Some(pairs) = self
+            .generic_method_trait_args
+            .get(&(base_key.clone(), f.name.clone()))
+            .cloned()
+        {
+            for (pname, arg_ast) in pairs {
+                let saved = std::mem::replace(&mut self.subst, map.clone());
+                let c = self.cty_of(&arg_ast);
+                self.subst = saved;
+                if let Some(c) = c {
+                    map.insert(pname, c);
+                }
+            }
+        }
+        let saved_subst = std::mem::replace(&mut self.subst, map);
         let mut proj_map: HashMap<(String, String), CTy> = HashMap::new();
         if let Some(bounds) = self.generic_impl_bounds.get(&base_key).cloned() {
             for (g, trs) in bounds {
@@ -14596,6 +14900,44 @@ static void __N___clear(__N__ *m) {
             (Type::Ref { inner, .. }, CTy::Ref(ai, _)) => {
                 self.unify_type(inner, ai, generics, map);
             }
+            (Type::Ref { inner, .. }, a @ (CTy::DynRef(..) | CTy::DynOwned(..))) => {
+                self.unify_type(inner, a, generics, map);
+            }
+            (Type::Dyn(path, targs, _), a) if !targs.is_empty() => {
+                // `&dyn Show<T>` 形参：从具体实参类型已实现的 `Show<...>` 实例反推 `T`。
+                let base = path.last().cloned().unwrap_or_default();
+                let mut inner = a;
+                loop {
+                    match inner {
+                        CTy::Ref(x, _) | CTy::Box(x) => inner = x,
+                        _ => break,
+                    }
+                }
+                if let Some(impl_args) = self
+                    .impl_trait_args_by_mangle
+                    .get(&(mangle_ty(inner), base.clone()))
+                {
+                    for (t, ca) in targs.iter().zip(impl_args.iter()) {
+                        self.unify_type(t, ca, generics, map);
+                    }
+                } else if let CTy::DynRef(dtr, _, _) | CTy::DynOwned(dtr, _) = inner {
+                    let dbase = self
+                        .trait_base_of
+                        .get(dtr)
+                        .cloned()
+                        .unwrap_or_else(|| dtr.clone());
+                    if dbase == base
+                        && let Some(params) = self.trait_generics.get(&base).cloned()
+                        && let Some(sub) = self.trait_args_subst.get(dtr)
+                    {
+                        for (t, p) in targs.iter().zip(params.iter()) {
+                            if let Some(ca) = sub.get(p) {
+                                self.unify_type(t, ca, generics, map);
+                            }
+                        }
+                    }
+                }
+            }
             (Type::Array { elem, .. }, CTy::Array(e, _)) => {
                 self.unify_type(elem, e, generics, map);
             }
@@ -14739,7 +15081,7 @@ static void __N___clear(__N__ *m) {
                 continue;
             };
             for b in &g.bounds {
-                if let Some(tr) = b.last() {
+                if let Some(tr) = b.path.last() {
                     self.collect_bound_projections(&g.name, &concrete, tr, &mut proj_map);
                 }
             }
@@ -15575,19 +15917,23 @@ static void __N___clear(__N__ *m) {
             }
             CTy::Vec(elem) => {
                 // §4.5：元素按逆插入序析构；push 追加到尾部，插入序即下标序
-                let name = format!("lx_drop_vec_{}", self.mangle(elem));
-                self.push_drop(out, ty, path, "release", format!("{name}({base}, {rep});"));
+                if self.needs_release(elem) {
+                    let name = format!("lx_drop_vec_{}", self.mangle(elem));
+                    self.push_drop(out, ty, path, "release", format!("{name}({base}, {rep});"));
+                }
             }
             CTy::Map(k, v) => {
-                let mk = self.mangle(k);
-                let mv = self.mangle(v);
-                self.push_drop(
-                    out,
-                    ty,
-                    path,
-                    "release",
-                    format!("lx_drop_lx_map_{mk}_{mv}({base}, {rep});"),
-                );
+                if self.needs_release(k) || self.needs_release(v) {
+                    let mk = self.mangle(k);
+                    let mv = self.mangle(v);
+                    self.push_drop(
+                        out,
+                        ty,
+                        path,
+                        "release",
+                        format!("lx_drop_lx_map_{mk}_{mv}({base}, {rep});"),
+                    );
+                }
             }
             CTy::DynOwned(tr, bs) => {
                 let key = dyn_key_of(tr, bs);
@@ -25043,9 +25389,14 @@ static void __N___clear(__N__ *m) {
             let mut decl: Option<String> = None;
             let mut sig_ast: Option<crate::ast::FnSig> = None;
             for t in &chain {
+                let base = self
+                    .trait_base_of
+                    .get(t)
+                    .cloned()
+                    .unwrap_or_else(|| t.clone());
                 if let Some(sig) = self
                     .trait_method_sigs
-                    .get(t)
+                    .get(&base)
                     .and_then(|v| v.iter().find(|s| s.name == name))
                     .cloned()
                 {
@@ -25133,6 +25484,20 @@ static void __N___clear(__N__ *m) {
             };
             let amap: HashMap<String, CTy> = bindings.iter().cloned().collect();
             let saved_assoc = std::mem::replace(&mut self.assoc_cty, amap);
+            let extra = self
+                .trait_args_subst
+                .get(&decl)
+                .cloned()
+                .unwrap_or_default();
+            let saved_subst = if extra.is_empty() {
+                None
+            } else {
+                let mut m = self.subst.clone();
+                for (k, v) in &extra {
+                    m.insert(k.clone(), v.clone());
+                }
+                Some(std::mem::replace(&mut self.subst, m))
+            };
             let mut cparams: Vec<CTy> = Vec::new();
             for p in &sig.params {
                 if p.self_kind.is_some() {
@@ -25149,6 +25514,9 @@ static void __N___clear(__N__ *m) {
                 .as_ref()
                 .and_then(|t| self.cty_of(t))
                 .unwrap_or(CTy::Unit);
+            if let Some(s) = saved_subst {
+                self.subst = s;
+            }
             self.assoc_cty = saved_assoc;
             let recv_expr = if decl != tr {
                 self.dyn_upcasts.insert((key.clone(), decl_key.clone()));
@@ -34171,9 +34539,12 @@ fn main() {{}}"
 fn collect_dyn_refs_type(t: &Type, out: &mut Vec<String>) {
     match t {
         Type::Ref { inner, .. } => {
-            if let Type::Dyn(path, _) = inner.as_ref() {
+            if let Type::Dyn(path, args, _) = inner.as_ref() {
                 if let Some(n) = path.last() {
                     out.push(n.clone());
+                }
+                for a in args {
+                    collect_dyn_refs_type(a, out);
                 }
             } else {
                 collect_dyn_refs_type(inner, out);
@@ -34199,6 +34570,14 @@ fn collect_dyn_refs_type(t: &Type, out: &mut Vec<String>) {
                 collect_dyn_refs_type(r, out);
             }
         }
-        Type::Dyn(_, _) | Type::Never => {}
+        Type::Dyn(_, args, bindings) => {
+            for a in args {
+                collect_dyn_refs_type(a, out);
+            }
+            for (_, b) in bindings {
+                collect_dyn_refs_type(b, out);
+            }
+        }
+        Type::Never => {}
     }
 }

@@ -1,0 +1,41 @@
+// trait 方法自身的泛型参数：`fn id<U>(&self, x: U): U`、默认泛型方法、泛型约束分派
+//
+// 运行：lx run examples/types/trait_method_generics.lx
+// 预期输出：
+// 5
+// a:6
+// 7
+// 8
+// 9!
+
+trait Mapper {
+    fn id<U>(&self, x: U): U
+    fn tag<U: Display>(&self, x: U): str { `${x}` }
+    fn twice_tag<U: Display>(&self, x: U): str { `${self.tag(x)}!` }
+}
+
+struct A { p: str }
+
+impl Mapper for A {
+    fn id<U>(&self, x: U): U { x }
+    fn tag<U: Display>(&self, x: U): str { `${self.p}:${x}` }
+}
+
+struct B {}
+
+impl Mapper for B {
+    fn id<U>(&self, x: U): U { x }
+}
+
+fn map_id<T: Mapper>(t: &T, x: i64): i64 { t.id(x) }
+fn map_tag<T: Mapper>(t: &T, x: i64): str { t.tag(x) }
+
+fn main() {
+    let a = A { p: "a" }
+    let b = B {}
+    println(a.id(5 as i64))
+    println(a.tag(6 as i64))
+    println(map_id(&a, 7 as i64))
+    println(map_tag(&b, 8 as i64))
+    println(b.twice_tag(9 as i64))
+}

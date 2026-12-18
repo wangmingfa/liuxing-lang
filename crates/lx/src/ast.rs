@@ -115,7 +115,7 @@ impl Attr {
 #[derive(Debug, Clone)]
 pub struct GenericParam {
     pub name: String,
-    pub bounds: Vec<Path>,
+    pub bounds: Vec<TraitRef>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,13 +193,21 @@ pub enum VariantFields {
     Struct(Vec<FieldDecl>),
 }
 
+/// trait 引用：路径 + 可选泛型实参（`Convert<i64>`、`a::Convert<U>`）。
+/// 泛型约束、父 trait、`impl Trait<...> for T` 与 `dyn Trait<...>` 共用。
+#[derive(Debug, Clone)]
+pub struct TraitRef {
+    pub path: Path,
+    pub args: Vec<Type>,
+}
+
 #[derive(Debug, Clone)]
 pub struct AssocDecl {
     pub name: String,
     /// trait 上的默认绑定（`type Item = u32;`）；impl 省略该绑定时回落默认类型。
     pub default: Option<Type>,
     /// 关联类型界限（`type Item: Copy;`）；impl 绑定时校验具体类型满足这些界限。
-    pub bounds: Vec<Path>,
+    pub bounds: Vec<TraitRef>,
 }
 
 #[derive(Debug, Clone)]
@@ -214,8 +222,10 @@ pub struct TraitDecl {
     pub span: Span,
     pub is_pub: bool,
     pub name: String,
+    /// trait 自身的泛型参数（`trait Convert<T>`）；空 = 非泛型 trait
+    pub generics: Vec<GenericParam>,
     /// 父 trait：`trait B: A + C` 里的 `[A, C]`（直接父接口，按源序）
-    pub supers: Vec<Path>,
+    pub supers: Vec<TraitRef>,
     pub methods: Vec<FnSig>,
     /// trait 声明的关联类型：`type Item;` 或 `type Item = u32;`。
     pub assocs: Vec<AssocDecl>,
@@ -226,6 +236,8 @@ pub struct FnSig {
     /// trait 方法声明的源码位置（签名校验 / 缺失方法诊断用）
     pub span: Span,
     pub name: String,
+    /// 方法自身的类型参数（`fn m<U: Bound>(&self, x: U): U`）。
+    pub generics: Vec<GenericParam>,
     pub params: Vec<Param>,
     pub ret: Option<Type>,
     /// trait 方法的默认实现体：`fn m(&self): T { … }` 有体，纯签名 `fn m(&self): T;` 为 `None`。
@@ -240,7 +252,7 @@ pub struct ImplBlock {
     /// `impl<T: Ord> Vec<T>` 声明的泛型参数（含界限）；空表示沿用目标里的裸名作参数
     pub generics: Vec<GenericParam>,
     pub target: Type,
-    pub trait_path: Option<Path>,
+    pub trait_path: Option<TraitRef>,
     pub methods: Vec<FnDecl>,
     /// 由 `#[derive(...)]` 展开出来的合成 impl（`lx doc` 不展示，且 sema 对派生
     /// 出来的 Eq 做字段类型预检）
@@ -867,9 +879,26 @@ pub enum Type {
         params: Vec<Type>,
         ret: Option<Box<Type>>,
     },
-    /// `dyn Trait` / `dyn Trait<Assoc = Ty, ...>`
-    Dyn(Path, Vec<(String, Type)>),
+    /// `dyn Trait<Args...>` / `dyn Trait<Assoc = Ty, ...>`
+    Dyn(Path, Vec<Type>, Vec<(String, Type)>),
     Never,
+}
+
+impl TraitRef {
+    pub fn render(&self) -> String {
+        let mut s = self.path.join("::");
+        if !self.args.is_empty() {
+            s.push('<');
+            for (i, a) in self.args.iter().enumerate() {
+                if i > 0 {
+                    s.push_str(", ");
+                }
+                s.push_str(&a.render());
+            }
+            s.push('>');
+        }
+        s
+    }
 }
 
 impl Type {
@@ -938,13 +967,15 @@ impl Type {
                 }
                 s
             }
-            Type::Dyn(p, bindings) => {
+            Type::Dyn(p, args, bindings) => {
                 let mut out = format!("dyn {}", p.join("::"));
-                if !bindings.is_empty() {
-                    let parts: Vec<String> = bindings
-                        .iter()
-                        .map(|(n, t)| format!("{n} = {}", t.render()))
-                        .collect();
+                if !args.is_empty() || !bindings.is_empty() {
+                    let mut parts: Vec<String> = args.iter().map(|a| a.render()).collect();
+                    parts.extend(
+                        bindings
+                            .iter()
+                            .map(|(n, t)| format!("{n} = {}", t.render())),
+                    );
                     out.push('<');
                     out.push_str(&parts.join(", "));
                     out.push('>');
@@ -1041,7 +1072,7 @@ fn dump_item(d: &mut Dumper, depth: usize, item: &Item) {
         }
         Item::Impl(i) => {
             let head = match &i.trait_path {
-                Some(p) => format!("Impl {} for {}", p.join("::"), i.target.render()),
+                Some(p) => format!("Impl {} for {}", p.render(), i.target.render()),
                 None => format!("Impl {}", i.target.render()),
             };
             d.line(depth, head);
