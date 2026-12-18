@@ -179,7 +179,7 @@ struct lx_vtable_Shape {
 - `Display`：vtable 槽 `lx_str (*to_string)(void *)`，shim 按具体类型走 `display_of`（标量/`str`/`char`/`bool`/元组/用户 `impl Display`）；`println`、模板插值与 `.to_string()` 对 `&dyn Display` 可用。继承 `Display` 的用户 trait object 也可调用 `to_string()`（向上强转到 `Display` vtable 槽）。
 - `Hash`：`u64 (*hash)(void *, u64)`，标量/`str`/用户 `impl Hash` 与直接 `.hash(seed)` 同口径；用户 trait 继承 `Hash` 时也可调用。
 - `Eq`：`bool (*eq)(void *, lx_dyn_Eq)`；`d.eq(other)` 的参数类型是 `&dyn Eq`。shim 先比 `other.vt` 是否指向同具体类型的 Eq vtable——不同具体类型返回 `false`，相同类型再调用具体类型的 `impl Eq`（只有 `impl Ord` 时走 `lx_ord_* == 0`）。
-- `Ord`：无方法 marker，仅允许构造 `&dyn Ord` 空 vtable（`_dummy`）；`IntoIterator` 仍不支持 trait object（`LX0263`）。
+- `Ord`：无方法 marker，仅允许构造 `&dyn Ord` 空 vtable（`_dummy`）；~~`IntoIterator` 仍不支持 trait object（`LX0263`）~~（v1.09 起已支持，见《流星语言 IntoIterator trait object 设计 v1》）。
 
 内建 trait 不是用户 `TraitDecl`，codegen 不为它们收集 `trait_method_sigs`，由 `dyn_sigs_for` 按固定签名合成方法表。
 

@@ -1,0 +1,143 @@
+// 内建 IntoIterator 协议与 trait object 回归：
+// - 用户类型 `impl IntoIterator`：`for x in f` / `for x in &f` / `f.into_iter()`
+// - `&dyn IntoIterator<Item = i32>` 来自用户类型、Vec、数组、切片、Iter 句柄
+// - `for x in dyn` 与显式 `it.into_iter()`；`&mut dyn`、拥有式 `dyn`、`Box<dyn>`
+// - 子 trait `Source: IntoIterator` 的 trait object 迭代与向上强转
+// - 泛型 impl `impl<T> IntoIterator for Wrap<T>`；多实现类型
+
+struct Foo { v: Vec<i32> }
+
+impl IntoIterator for Foo {
+    type Item = i32
+    fn into_iter(&self): Iter<i32> {
+        self.v.iter()
+    }
+}
+
+struct Pair { v: Vec<i32> }
+
+impl IntoIterator for Pair {
+    type Item = i32
+    fn into_iter(&self): Iter<i32> {
+        self.v.iter()
+    }
+}
+
+trait Source: IntoIterator {
+    fn tag(&self): str
+}
+
+impl Source for Foo {
+    fn tag(&self): str { "foo" }
+}
+
+struct Wrap<T> { v: Vec<T> }
+
+impl<T> IntoIterator for Wrap<T> {
+    type Item = T
+    fn into_iter(&self): Iter<T> {
+        self.v.iter()
+    }
+}
+
+fn sum_ref(it: &dyn IntoIterator<Item = i32>): i32 {
+    let mut s = 0
+    for x in it {
+        s = s + x
+    }
+    s
+}
+
+fn sum_mut(it: &mut dyn IntoIterator<Item = i32>): i32 {
+    let mut s = 0
+    for x in it {
+        s = s + x
+    }
+    s
+}
+
+fn sum_method(it: &dyn IntoIterator<Item = i32>): i32 {
+    let mut s = 0
+    let h = it.into_iter()
+    for x in h {
+        s = s + x
+    }
+    s
+}
+
+fn sum_source(s: &dyn Source<Item = i32>): i32 {
+    let mut acc = 0
+    for x in s {
+        acc = acc + x
+    }
+    acc
+}
+
+fn make_foo(a: i32, b: i32): Foo {
+    let mut v: Vec<i32> = Vec::new()
+    v.push(a)
+    v.push(b)
+    Foo { v: v }
+}
+
+fn main() {
+    let mut f = make_foo(1, 2)
+    f.v.push(3)
+    println(sum_ref(&f))
+    println(sum_method(&f))
+    println(sum_mut(&mut f))
+    let mut a = 0
+    for x in f {
+        a = a + x
+    }
+    println(a)
+    let mut b = 0
+    for x in &f {
+        b = b + x
+    }
+    println(b)
+    println(sum_source(&f))
+    println(f.tag())
+
+    let p = make_foo(10, 20)
+    println(sum_ref(&p))
+
+    let mut v: Vec<i32> = Vec::new()
+    v.push(4)
+    v.push(5)
+    v.push(6)
+    println(sum_ref(&v))
+    println(sum_method(&v))
+
+    let arr = [7, 8, 9]
+    println(sum_ref(&arr))
+
+    let sl: &[i32] = &arr[0..2]
+    println(sum_ref(sl))
+
+    let h = v.iter()
+    println(sum_ref(&h))
+
+    let owned: dyn IntoIterator<Item = i32> = make_foo(2, 4)
+    let mut c = 0
+    for x in owned {
+        c = c + x
+    }
+    println(c)
+
+    let boxed: Box<dyn IntoIterator<Item = i32>> = Box::new(make_foo(1, 1))
+    let mut d = 0
+    for x in boxed {
+        d = d + x
+    }
+    println(d)
+
+    let mut w: Wrap<i32> = Wrap { v: Vec::new() }
+    w.v.push(5)
+    w.v.push(6)
+    let mut e = 0
+    for x in w {
+        e = e + x
+    }
+    println(e)
+}

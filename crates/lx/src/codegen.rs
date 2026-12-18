@@ -24,6 +24,34 @@ use crate::diagnostics::{Diag, Span};
 const HANDLE_AWAIT_ORIGIN: &str = "lx@handle-await";
 const METHOD_AWAIT_ORIGIN: &str = "lx@method-await";
 
+/// 内建 `IntoIterator` 的协议签名：`type Item; fn into_iter(&self): Iter<Self::Item>`。
+fn builtin_intoiterator_sig() -> crate::ast::FnSig {
+    crate::ast::FnSig {
+        span: Span::default(),
+        name: "into_iter".to_string(),
+        generics: Vec::new(),
+        is_async: false,
+        is_blocking: false,
+        params: vec![crate::ast::Param {
+            name: Some("self".to_string()),
+            self_kind: Some(SelfKind::Ref),
+            is_mut: false,
+            ty: None,
+            span: Span::default(),
+            label: false,
+            default: None,
+        }],
+        ret: Some(crate::ast::Type::Path {
+            path: vec!["Iter".to_string()],
+            args: vec![crate::ast::Type::Path {
+                path: vec!["Self".to_string(), "Item".to_string()],
+                args: Vec::new(),
+            }],
+        }),
+        body: None,
+    }
+}
+
 /// M8：内建挂起源名单（与 sema、手册一致）。
 fn is_suspend_origin(name: &str) -> bool {
     matches!(
@@ -2728,6 +2756,15 @@ impl Codegen {
         self.check_field_cycles(prog);
         self.collect_consts(prog);
 
+        // 内建 `IntoIterator` 的 trait 元数据：`type Item; fn into_iter(&self): Iter<Self::Item>`。
+        // 与 sema 同步，供 dyn trait object（`&dyn IntoIterator<Item = T>`）与 impl 校验使用。
+        self.trait_method_sigs
+            .insert("IntoIterator".to_string(), vec![builtin_intoiterator_sig()]);
+        self.trait_assoc_names
+            .insert("IntoIterator".to_string(), vec!["Item".to_string()]);
+        self.trait_supers
+            .insert("IntoIterator".to_string(), Vec::new());
+
         for item in &prog.items {
             let Item::Trait(t) = item else { continue };
             let mut defaults = HashMap::new();
@@ -4492,7 +4529,8 @@ impl Codegen {
                         }
                         _ => {}
                     }
-                } else {
+                } else if !(tr == "IntoIterator" && self.emit_builtin_intoiter_shim(&key, &m, &cty))
+                {
                     // 每个 trait 方法生成薄 shim
                     let base_tr = self
                         .trait_base_of
@@ -4575,6 +4613,87 @@ impl Codegen {
             }
             self.out.push('\n');
         }
+    }
+
+    /// 内建 `IntoIterator` 对具体容器/迭代器句柄的 vtable shim：生成一个
+    /// `lx_iter_<T>` 句柄。用户类型（有 impl IntoIterator）返回 `false`，
+    /// 走通用 shim 调它的 `into_iter` 方法。
+    fn emit_builtin_intoiter_shim(&mut self, key: &str, m: &str, cty: &CTy) -> bool {
+        let elem = match cty {
+            CTy::Vec(e) | CTy::Slice(e) => (**e).clone(),
+            CTy::Array(e, Some(_)) => (**e).clone(),
+            CTy::Named(n) if self.iter_elem.contains_key(n) => self.iter_elem[n].clone(),
+            _ => return false,
+        };
+        let hname = self.ensure_iter(&elem);
+        let e = elem.c();
+        let base = format!("lx_ii_{key}_{m}");
+        let st = format!("{base}_st");
+        let nx = format!("{base}_nx");
+        match cty {
+            CTy::Vec(_) => {
+                let vty = cty.c();
+                let _ = writeln!(self.out, "typedef struct {{ {vty} src; int64_t i; }} {st};");
+                let _ = writeln!(
+                    self.out,
+                    "static bool {nx}(void *p, {e} *out) {{ {st} *s = ({st} *)p; \
+                     if (s->i >= s->src.len) return false; \
+                     *out = (({e} *)s->src.data)[s->i]; s->i += 1; return true; }}"
+                );
+                let _ = writeln!(
+                    self.out,
+                    "static {hname} lx_vt_shim_{key}_{m}_into_iter(void *_p) {{ \
+                     {st} *s = ({st} *)lx_gc_alloc(sizeof({st})); lx_gc_keep((void *)s); \
+                     s->src = *((const {vty} *)_p); s->i = 0; \
+                     {hname} _r = {{ (void *)s, &{nx} }}; return _r; }}"
+                );
+            }
+            CTy::Slice(_) => {
+                let sty = cty.c();
+                let _ = writeln!(self.out, "typedef struct {{ {sty} src; int64_t i; }} {st};");
+                let _ = writeln!(
+                    self.out,
+                    "static bool {nx}(void *p, {e} *out) {{ {st} *s = ({st} *)p; \
+                     if (s->i >= s->src.len) return false; \
+                     *out = (({e} *)s->src.data)[s->i]; s->i += 1; return true; }}"
+                );
+                let _ = writeln!(
+                    self.out,
+                    "static {hname} lx_vt_shim_{key}_{m}_into_iter(void *_p) {{ \
+                     {st} *s = ({st} *)lx_gc_alloc(sizeof({st})); lx_gc_keep((void *)s); \
+                     s->src = *((const {sty} *)_p); s->i = 0; \
+                     {hname} _r = {{ (void *)s, &{nx} }}; return _r; }}"
+                );
+            }
+            CTy::Array(_, Some(n)) => {
+                let _ = writeln!(
+                    self.out,
+                    "typedef struct {{ const {e} *data; int64_t i; }} {st};"
+                );
+                let _ = writeln!(
+                    self.out,
+                    "static bool {nx}(void *p, {e} *out) {{ {st} *s = ({st} *)p; \
+                     if (s->i >= {n}) return false; \
+                     *out = s->data[s->i]; s->i += 1; return true; }}"
+                );
+                let _ = writeln!(
+                    self.out,
+                    "static {hname} lx_vt_shim_{key}_{m}_into_iter(void *_p) {{ \
+                     {st} *s = ({st} *)lx_gc_alloc(sizeof({st})); lx_gc_keep((void *)s); \
+                     s->data = (const {e} *)_p; s->i = 0; \
+                     {hname} _r = {{ (void *)s, &{nx} }}; return _r; }}"
+                );
+            }
+            CTy::Named(_) => {
+                let _ = writeln!(
+                    self.out,
+                    "static {hname} lx_vt_shim_{key}_{m}_into_iter(void *_p) {{ \
+                     return *((const {hname} *)_p); }}"
+                );
+            }
+            _ => return false,
+        }
+        true
     }
 
     /// dyn trait object 的 async 方法 shim：按具体实现类型的状态机 env 布局
@@ -12017,6 +12136,17 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             }
         }
 
+        // 迭代器句柄 typedef 必须先于 dyn vtable typedef 发射：trait 方法签名里
+        // 可以出现 `Iter<T>`（如 `IntoIterator::into_iter` 返回 `Iter<Self::Item>`）。
+        for elem in self.iter_order.clone() {
+            let name = format!("lx_iter_{}", self.mangle(&elem));
+            let _ = writeln!(
+                self.out,
+                "typedef struct {{ void *st; bool (*nx)(void *, {} *out); }} {name};\n",
+                elem.c()
+            );
+        }
+
         self.emit_dyn_typedefs();
         self.emit_global_decls();
 
@@ -12128,15 +12258,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             }
         }
 
-        // B9.2b：迭代器句柄的 next 形参要用元素类型指针，故排在上面那批 typedef 之后
-        for elem in self.iter_order.clone() {
-            let name = format!("lx_iter_{}", self.mangle(&elem));
-            let _ = writeln!(
-                self.out,
-                "typedef struct {{ void *st; bool (*nx)(void *, {} *out); }} {name};\n",
-                elem.c()
-            );
-        }
+        // B9.2b：迭代器句柄 typedef 已在 dyn typedef 之前发射（trait 签名可用 `Iter<T>`）。
         let _ = writeln!(self.out, "");
 
         for elem in self.vec_order.clone() {
@@ -19041,6 +19163,19 @@ static void __N___clear(__N__ *m) {
                     tkey, x, vt
                 );
             }
+            // `&[T]` 在 C 侧按值就是胖指针结构体 `lx_slice_T`（不是 `Ref` 指针）；
+            // 强转成 `&dyn` 时把这份句柄拷进 GC 临时对象，`data` 指向它。
+            if let Some(CTy::Slice(_)) = from {
+                let ft = from.clone().unwrap();
+                self.ensure_dyn_pair(&tkey, &ft);
+                let cty = ft.c();
+                let vt = format!("lx_vt_{}_{}", tkey, mangle_ty(&ft));
+                return format!(
+                    "__extension__ ({{ {cty} *_bx = ({cty} *)lx_gc_alloc(sizeof({cty})); \
+                     lx_gc_keep((void *)_bx); *_bx = ({x}); \
+                     (lx_dyn_{tkey}){{ .data = (void *)_bx, .vt = &{vt} }}; }})"
+                );
+            }
         }
         if let CTy::DynOwned(ttr, tbind) = to {
             let tkey = self.dyn_register(ttr, tbind);
@@ -20798,6 +20933,102 @@ static void __N___clear(__N__ *m) {
         s
     }
 
+    /// 该 `for` 迭代对象是否需要经 `IntoIterator::into_iter` 取得句柄：
+    /// dyn trait object（`dyn IntoIterator` 及其子 trait）或用户类型实现了
+    /// `IntoIterator`（有 `into_iter` 方法）。
+    fn for_into_iterator(&mut self, iter: &Expr) -> bool {
+        let Some(mut t) = self.peek_ty(iter) else {
+            return false;
+        };
+        loop {
+            match t {
+                CTy::DynRef(tr, _, _) | CTy::DynOwned(tr, _) => {
+                    return self.dyn_trait_is(&tr, "IntoIterator");
+                }
+                CTy::Ref(inner, _) => t = *inner,
+                CTy::Named(n) => {
+                    if self.iter_elem.contains_key(&n) {
+                        return false;
+                    }
+                    if self
+                        .methods
+                        .contains_key(&(n.clone(), "into_iter".to_string()))
+                    {
+                        return true;
+                    }
+                    if self
+                        .generic_methods
+                        .contains_key(&(n.clone(), "into_iter".to_string()))
+                    {
+                        return true;
+                    }
+                    return self.inst_base.get(&n).is_some_and(|b| {
+                        self.generic_methods
+                            .contains_key(&(b.clone(), "into_iter".to_string()))
+                    });
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    /// 把已求值的 `Iter<T>` 句柄绑定成循环局部并逐次 next；返回 false 表示
+    /// 绑定模式失败（错误已登记）。
+    #[allow(clippy::too_many_arguments)]
+    fn gen_for_iter_handle(
+        &mut self,
+        s: &mut String,
+        hn: &str,
+        b: &str,
+        elem: &CTy,
+        pat: &Pat,
+        index_pat: &Option<Pat>,
+        body: &Block,
+        span: Span,
+    ) -> bool {
+        self.block_id += 1;
+        let id = self.block_id;
+        let h = format!("__h{id}");
+        let e = elem.c();
+        let _ = writeln!(s, "{}{hn} {h} = {b};", self.indent());
+        // 迭代器本身不带序号，双绑定要另开一个计数器。
+        let idx = format!("__i{id}");
+        if index_pat.is_some() {
+            let _ = writeln!(s, "{}int64_t {idx} = 0;", self.indent());
+        }
+        let _ = writeln!(s, "{}for (;;) {{", self.indent());
+        let _ = writeln!(
+            s,
+            "{}    {e} __x{id}; if (!{h}.nx({h}.st, &__x{id})) break;",
+            self.indent()
+        );
+        let saved_env = self.env.clone();
+        let saved_var_expr = self.var_expr.clone();
+        let saved_var_cell = self.var_cell.clone();
+        let init = format!("__x{id}");
+        let indent = format!("{}    ", self.indent());
+        // 先绑下标（读到的是本轮序号），再推进计数器。
+        if let Some(ip) = index_pat {
+            if !self.bind_for_pat(s, ip, &CTy::I64, &idx, &indent, span) {
+                return false;
+            }
+            let _ = writeln!(s, "{indent}{idx} += 1;");
+        }
+        if !self.bind_for_pat(s, pat, elem, &init, &indent, span) {
+            return false;
+        }
+        self.depth += 1;
+        let (lb, brk_id) = self.gen_loop_body(body);
+        s.push_str(&lb);
+        self.depth -= 1;
+        let _ = writeln!(s, "{}}}", self.indent());
+        let _ = writeln!(s, "{}lx_brk_{}: ;", self.indent(), brk_id);
+        self.env = saved_env;
+        self.var_expr = saved_var_expr;
+        self.var_cell = saved_var_cell;
+        true
+    }
+
     fn gen_stmt_for(&mut self, st: &Stmt) -> String {
         let StmtKind::For {
             pat,
@@ -20898,46 +21129,7 @@ static void __N___clear(__N__ *m) {
                 }
             };
             let elem = self.iter_elem[&hn].clone();
-            self.block_id += 1;
-            let id = self.block_id;
-            let h = format!("__h{id}");
-            let e = elem.c();
-            let _ = writeln!(s, "{}{hn} {h} = {b};", self.indent());
-            // 迭代器本身不带序号，双绑定要另开一个计数器。
-            let idx = format!("__i{id}");
-            if index_pat.is_some() {
-                let _ = writeln!(s, "{}int64_t {idx} = 0;", self.indent());
-            }
-            let _ = writeln!(s, "{}for (;;) {{", self.indent());
-            let _ = writeln!(
-                s,
-                "{}    {e} __x{id}; if (!{h}.nx({h}.st, &__x{id})) break;",
-                self.indent()
-            );
-            let saved_env = self.env.clone();
-            let saved_var_expr = self.var_expr.clone();
-            let saved_var_cell = self.var_cell.clone();
-            let init = format!("__x{id}");
-            let indent = format!("{}    ", self.indent());
-            // 先绑下标（读到的是本轮序号），再推进计数器。
-            if let Some(ip) = index_pat {
-                if !self.bind_for_pat(&mut s, ip, &CTy::I64, &idx, &indent, st.span) {
-                    return s;
-                }
-                let _ = writeln!(s, "{indent}{idx} += 1;");
-            }
-            if !self.bind_for_pat(&mut s, pat, &elem, &init, &indent, st.span) {
-                return s;
-            }
-            self.depth += 1;
-            let (lb, brk_id) = self.gen_loop_body(body);
-            s.push_str(&lb);
-            self.depth -= 1;
-            let _ = writeln!(s, "{}}}", self.indent());
-            let _ = writeln!(s, "{}lx_brk_{}: ;", self.indent(), brk_id);
-            self.env = saved_env;
-            self.var_expr = saved_var_expr;
-            self.var_cell = saved_var_cell;
+            let _ = self.gen_for_iter_handle(&mut s, &hn, &b, &elem, pat, index_pat, body, st.span);
             return s;
         }
         // `for x in Vec / 切片`：按索引遍历，元素拷出后绑定。
@@ -21006,6 +21198,23 @@ static void __N___clear(__N__ *m) {
             self.var_expr = saved_var_expr;
             self.var_cell = saved_var_cell;
             return s;
+        }
+        // `for x in &dyn IntoIterator<Item = T>` 或具体实现了 IntoIterator 的类型：
+        // 调它的 `into_iter(&self)` 拿到 `Iter<T>` 句柄，再走上面的迭代器循环路径。
+        if self.for_into_iterator(iter) {
+            if let Some((b, bt)) = self.call_field(iter, "into_iter".to_string(), &[], st.span) {
+                let hn = match &bt {
+                    Some(CTy::Named(n)) if self.iter_elem.contains_key(n) => n.clone(),
+                    _ => {
+                        self.err("LX0251", "`into_iter` 未返回迭代器句柄", st.span);
+                        return s;
+                    }
+                };
+                let elem = self.iter_elem[&hn].clone();
+                let _ =
+                    self.gen_for_iter_handle(&mut s, &hn, &b, &elem, pat, index_pat, body, st.span);
+                return s;
+            }
         }
         // 范围双绑定（`for i, v in 0..n`）：i 是循环计数器、v 是元素——
         // 范围只产出一个值，元素就是计数器本身，两个都绑到循环变量。

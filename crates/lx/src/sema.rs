@@ -1313,7 +1313,7 @@ fn fill_global_types(items: &mut [crate::ast::Item], types: &HashMap<usize, Type
 
 impl Checker {
     fn new(prog: &Program) -> Checker {
-        Checker {
+        let mut c = Checker {
             diags: Vec::new(),
             lowered: HashMap::new(),
             fn_value_generics: HashMap::new(),
@@ -1406,7 +1406,16 @@ impl Checker {
             last_block_no_ft: false,
             last_block_exits_fn: false,
             loop_exit: Vec::new(),
-        }
+        };
+        // 内建 `IntoIterator` 的 trait 协议（与 Display/Eq/Hash/Ord 的固定方法不同，
+        // 它带关联类型 `Item`，且允许作为 trait object：`&dyn IntoIterator<Item = T>`）。
+        let mut ii_sigs = HashMap::new();
+        ii_sigs.insert("into_iter".to_string(), builtin_intoiterator_sig());
+        c.trait_method_sigs
+            .insert("IntoIterator".to_string(), ii_sigs);
+        c.trait_assocs
+            .insert("IntoIterator".to_string(), vec!["Item".to_string()]);
+        c
     }
 
     /// 检查流水线：声明 → 内建类型 → 签名 → 析构分析 → 函数体 → 借用后置判定
@@ -7116,11 +7125,41 @@ impl Checker {
             Ty::Named { name, args } if name == "Iter" && args.len() == 1 => Some(args[0].clone()),
             Ty::Array(e, _) => Some((**e).clone()),
             Ty::Slice(e) => Some((**e).clone()),
+            Ty::Dyn {
+                trait_name,
+                bindings,
+                ..
+            } => {
+                if self.trait_implies(trait_name, "IntoIterator") {
+                    bindings
+                        .iter()
+                        .find(|(n, _)| n == "Item")
+                        .map(|(_, ty)| ty.clone())
+                } else {
+                    None
+                }
+            }
             Ty::Ref { inner, .. } => match &**inner {
                 Ty::Slice(e) => Some((**e).clone()),
                 Ty::Array(e, _) => Some((**e).clone()),
+                Ty::Dyn { .. } => self.iter_elem(inner),
+                Ty::Named { .. } if self.type_impls_trait(inner, "IntoIterator") => {
+                    self.iter_elem(inner)
+                }
                 _ => None,
             },
+            Ty::Named { .. } if self.type_impls_trait(t, "IntoIterator") => {
+                let elem = self.resolve_projections(Ty::Projection {
+                    param: Box::new(t.clone()),
+                    trait_name: "IntoIterator".to_string(),
+                    assoc: "Item".to_string(),
+                });
+                if matches!(elem, Ty::Projection { .. }) {
+                    None
+                } else {
+                    Some(elem)
+                }
+            }
             _ => None,
         }
     }
@@ -15044,7 +15083,11 @@ impl Checker {
                 Ty::Named { name, .. } if name == "Vec" || name == "Range" || name == "Iter" => {
                     true
                 }
-                Ty::Named { name, .. } => self.named_impls_trait(name, "IntoIterator"),
+                Ty::Named { .. } => self.type_impls_trait(t, "IntoIterator"),
+                Ty::Dyn { trait_name, .. } => self.trait_implies(trait_name, "IntoIterator"),
+                Ty::Ref { inner, .. } if matches!(**inner, Ty::Dyn { .. }) => {
+                    self.satisfies(inner, "IntoIterator")
+                }
                 Ty::Param(n) => self.param_has_bound(n, "IntoIterator"),
                 Ty::Error => true,
                 _ => false,
@@ -15289,6 +15332,13 @@ impl Checker {
                 assoc,
             } => {
                 let param = self.resolve_projections(*param);
+                // 内建容器/迭代器句柄的 `IntoIterator::Item` 就是元素类型
+                if trait_name == "IntoIterator"
+                    && assoc == "Item"
+                    && let Some(elem) = builtin_intoiter_item(&param)
+                {
+                    return self.resolve_projections(elem);
+                }
                 if !matches!(param, Ty::Param(_))
                     && let Some(key) = impl_key(&param)
                 {
@@ -15776,7 +15826,7 @@ impl Checker {
                 self.err_at(
                     "LX0263",
                     format!(
-                        "`&dyn {tr}`：内建 trait `{tr}` 暂不支持 trait object（支持 `Display`/`Eq`/`Hash`/`Ord`）"
+                        "`&dyn {tr}`：内建 trait `{tr}` 暂不支持 trait object（支持 `Display`/`Eq`/`Hash`/`Ord`/`IntoIterator`）"
                     ),
                     span,
                 );
@@ -16634,6 +16684,47 @@ fn builtin_traits() -> HashMap<String, Vec<String>> {
     m.insert("Ord".to_string(), Vec::new());
     m.insert("IntoIterator".to_string(), vec!["into_iter".to_string()]);
     m
+}
+
+/// 内建 `IntoIterator` 的协议签名：`type Item; fn into_iter(&self): Iter<Self::Item>`。
+fn builtin_intoiter_item(t: &Ty) -> Option<Ty> {
+    match t {
+        Ty::Array(e, _) | Ty::Slice(e) => Some((**e).clone()),
+        Ty::Named { name, args }
+            if (name == "Vec" || name == "Range" || name == "Iter") && args.len() == 1 =>
+        {
+            Some(args[0].clone())
+        }
+        Ty::Ref { inner, .. } => builtin_intoiter_item(inner),
+        _ => None,
+    }
+}
+
+fn builtin_intoiterator_sig() -> FnSig {
+    FnSig {
+        span: Span::default(),
+        name: "into_iter".to_string(),
+        generics: Vec::new(),
+        is_async: false,
+        is_blocking: false,
+        params: vec![Param {
+            name: Some("self".to_string()),
+            self_kind: Some(SelfKind::Ref),
+            is_mut: false,
+            ty: None,
+            span: Span::default(),
+            label: false,
+            default: None,
+        }],
+        ret: Some(Type::Path {
+            path: vec!["Iter".to_string()],
+            args: vec![Type::Path {
+                path: vec!["Self".to_string(), "Item".to_string()],
+                args: Vec::new(),
+            }],
+        }),
+        body: None,
+    }
 }
 
 /// 用参数类型模式匹配实参类型，推断泛型实参（只处理直接出现的位置）。

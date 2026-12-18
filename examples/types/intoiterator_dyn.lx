@@ -1,0 +1,73 @@
+// 演示内建 IntoIterator 协议与 trait object：
+// 用户类型实现 `type Item` + `into_iter(&self)` 后可 `for x in f` / `for x in &f`；
+// `&dyn IntoIterator<Item = i32>` / `&mut dyn` / 拥有式 `dyn` / `Box<dyn>` 支持
+// 用户类型、Vec、数组、切片与 Iter 句柄，`for x in dyn` 与 `dyn.into_iter()` 均可迭代。
+// 运行：lx run examples/types/intoiterator_dyn.lx
+
+struct Bag { v: Vec<i32> }
+
+impl IntoIterator for Bag {
+    type Item = i32
+    fn into_iter(&self): Iter<i32> {
+        self.v.iter()
+    }
+}
+
+struct Pair { v: Vec<i32> }
+
+impl IntoIterator for Pair {
+    type Item = i32
+    fn into_iter(&self): Iter<i32> {
+        self.v.iter()
+    }
+}
+
+fn sum(it: &dyn IntoIterator<Item = i32>): i32 {
+    let mut s = 0
+    for x in it {
+        s = s + x
+    }
+    s
+}
+
+fn sum_explicit(it: &dyn IntoIterator<Item = i32>): i32 {
+    let mut s = 0
+    let h = it.into_iter()
+    for x in h {
+        s = s + x
+    }
+    s
+}
+
+async fn main() {
+    let mut bag = Bag { v: Vec::new() }
+    bag.v.push(1)
+    bag.v.push(2)
+    bag.v.push(3)
+    let mut direct = 0
+    for x in &bag {
+        direct = direct + x
+    }
+    println(direct)
+    println(sum(&bag))
+    println(sum_explicit(&bag))
+
+    let mut pv: Vec<i32> = Vec::new()
+    pv.push(4)
+    pv.push(6)
+    let pair = Pair { v: pv }
+    println(sum(&pair))
+
+    let arr = [10, 20, 30]
+    println(sum(&arr))
+
+    let mut v: Vec<i32> = Vec::new()
+    v.push(7)
+    v.push(8)
+    let owned: dyn IntoIterator<Item = i32> = v
+    let mut total = 0
+    for x in owned {
+        total = total + x
+    }
+    println(total)
+}
