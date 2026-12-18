@@ -95,3 +95,110 @@ fn args_rejects_arguments() {
         "没有报 arity：{stderr}"
     );
 }
+
+/// 造一个临时包目录；`toml = None` 表示故意不放清单。
+fn temp_pkg_dir(name: &str, toml: Option<&str>, files: &[(&str, &str)]) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("lx-pkgdir-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    if let Some(toml) = toml {
+        std::fs::write(dir.join("lx.toml"), toml).unwrap();
+    }
+    for (rel, src) in files {
+        let p = dir.join(rel);
+        if let Some(parent) = p.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(p, src).unwrap();
+    }
+    dir
+}
+
+fn pkg_toml(bins: &[(&str, &str)]) -> String {
+    let mut s = String::from("[package]\nname = \"pkgdir_test\"\nversion = \"0.1.0\"\n");
+    for (name, path) in bins {
+        s.push_str(&format!(
+            "\n[[bin]]\nname = \"{name}\"\npath = \"{path}\"\n"
+        ));
+    }
+    s
+}
+
+#[test]
+fn run_package_dir_resolves_bin_and_forwards_args() {
+    let dir = temp_pkg_dir(
+        "single",
+        Some(&pkg_toml(&[("hi", "main.lx")])),
+        &[(
+            "main.lx",
+            "fn main() {\n    println(\"hi\")\n    println(args().join(\"-\"))\n}\n",
+        )],
+    );
+    let out = run_lx(&["run", dir.to_str().unwrap(), "--", "a", "b"]);
+    let _ = std::fs::remove_dir_all(&dir);
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert_eq!(stdout, "hi\na-b\n", "stderr:\n{stderr}");
+}
+
+#[test]
+fn run_package_dir_multi_bin_requires_selection() {
+    let dir = temp_pkg_dir(
+        "multi",
+        Some(&pkg_toml(&[("tool", "tool.lx"), ("bench", "bench.lx")])),
+        &[
+            ("tool.lx", "fn main() { println(\"tool\") }\n"),
+            ("bench.lx", "fn main() { println(\"bench\") }\n"),
+        ],
+    );
+    let out = run_lx(&["run", dir.to_str().unwrap()]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "stderr:\n{stderr}");
+    assert!(stderr.contains("--bin"), "没提示 --bin：{stderr}");
+
+    let out = run_lx(&["run", dir.to_str().unwrap(), "--bin", "bench"]);
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert_eq!(stdout, "bench\n", "stderr:\n{stderr}");
+
+    // 选项前置同样生效（解析完参数再解析目录）
+    let out = run_lx(&["run", "--bin", "tool", dir.to_str().unwrap()]);
+    let _ = std::fs::remove_dir_all(&dir);
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert_eq!(stdout, "tool\n", "stderr:\n{stderr}");
+}
+
+#[test]
+fn run_dir_without_manifest_explains_bin() {
+    let dir = temp_pkg_dir("nomanifest", None, &[("main.lx", "fn main() {}\n")]);
+    let out = run_lx(&["run", dir.to_str().unwrap()]);
+    let _ = std::fs::remove_dir_all(&dir);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "stderr:\n{stderr}");
+    assert!(
+        (stderr.contains("没有 `lx.toml`") || stderr.contains("没有 `[[bin]]`"))
+            && !stderr.contains("Is a directory"),
+        "诊断不对：{stderr}"
+    );
+}
+
+#[test]
+fn build_package_dir_uses_bin_name_for_output() {
+    let dir = temp_pkg_dir(
+        "build",
+        Some(&pkg_toml(&[("built", "main.lx")])),
+        &[("main.lx", "fn main() { println(\"built\") }\n")],
+    );
+    let out = run_lx(&["build", dir.to_str().unwrap()]);
+    let artifact = dir.join(if cfg!(windows) { "built.exe" } else { "built" });
+    let exists = artifact.exists();
+    let _ = std::fs::remove_dir_all(&dir);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(exists, "产物没按 [[bin]] 的 name 命名：{stdout}{stderr}");
+}

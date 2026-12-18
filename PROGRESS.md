@@ -514,6 +514,8 @@ env.sh                非交互 shell 的工具链路径
 
 45. **FFI 剩余边界拍板（`Map`/`Set` 映射、切片返回收口为设计边界）**：这两项从《FFI 剩余边界-v1》§1「能力缺口」移入 §3「已拍板不放开」，不再是待排期缺口——**根因不是白名单遗漏**：`Map`/`Set` 的 C 侧没有可承诺的哈希表布局，lx 的 `lx_map_<k>_<v>` 是托管句柄（开放寻址 + 插入序账本 + 用户 `Hash`/`Eq` 回调），直接暴露等于锁死 GC 生命周期与内部实现，违背方案 C；统一绕行为「C 侧摊成键值数组 → lx 自行建表」。**C 返回切片**的 `lx_slice_T = { void *data; int64_t len; }` 不含 owner，指向 C 缓冲随时可悬垂且 lx 无生命周期标注能约束，深拷贝路线与阶段 10 的 `extern fn -> Vec<T>` 完全重复、零拷贝违背方案 C；统一绕行为「返回 `Vec<T>`（视图 + 深拷贝）或 `Ptr<T>` + 长度」。诊断同步：`sema.rs` 返回分支把切片 `&[T]`/`&mut [T]` 的 `LX0321` 从与 `&str` 混用的旧文案里拆出，分别给出各自绕行提示。教程 23.1/23.7、阶段 9/10/17 设计稿、FFI 总稿与 DESIGN 进展同步；无语义行为变更（三项仍报 `LX0321`），纯口径收口。
 
+46. **`lx run` / `lx build` 接受包目录位置参数**：`lx run packages/lxui/examples/png_demo` 不再报 `Is a directory (os error 21)`。根因在参数入口：`run_cmd` 把位置参数一律当源文件交给 `build()` 直接 `read_to_string`，目录没被识别。把 `pick_entry_bin` 泛化成 `pick_entry_bin_in(dir, want)`（复用 `manifest::load_dir` + `select_bin`，`Bin.path` 已拼好包目录），两个子命令的位置参数若是目录就先按该目录 `lx.toml` 的 `[[bin]]` 解析成入口文件，再走原有清单/依赖/缓存链路；产物名用 bin 名（`-o` 仍优先）。解析放在参数循环之后，`lx run dir --bin x` 与 `lx run --bin x dir` 都生效；`--bin` 配源文件路径仍按旧规则拒绝。无 `lx.toml` 或无 `[[bin]]` 的目录给明确诊断（退出码 2），不再抛底层 IO 错。回归：`args_cli.rs` 新增 4 例（单入口 + 程序参数、多入口两种 `--bin` 位置、无清单目录诊断、`build` 产物按 bin 名命名）；教程 02/20/22/24 与 USAGE 同步。
+
 ## 语法要点（与实现一致）
 
 - 语句以换行分隔，`;` 可选；块值 = 最后一条不带 `;` 的表达式语句，因此函数末尾的 `counter()` 需要写 `counter();` 才是 `()`。

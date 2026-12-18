@@ -101,18 +101,31 @@ fn load_manifest_locked(path: &str, locked: bool) -> Option<manifest::PackageGra
 }
 
 /// `build`/`run` 不给文件时：按当前目录 `lx.toml` 的 `[[bin]]` 挑入口。
-///
-/// 返回 `(入口源文件, [[bin]] 的 name)`。
 fn pick_entry_bin(want: Option<&str>) -> Result<(String, String), String> {
-    let m = match manifest::load_dir(".") {
+    pick_entry_bin_in(".", want)
+}
+
+/// 从指定包目录的 `lx.toml` 挑 `[[bin]]` 入口。
+///
+/// 返回 `(入口源文件, [[bin]] 的 name)`；`Bin.path` 已按清单目录拼好，
+/// 所以目录参数可以原样交给后续的清单/依赖加载链路。
+fn pick_entry_bin_in(dir: &str, want: Option<&str>) -> Result<(String, String), String> {
+    let m = match manifest::load_dir(dir) {
         Ok(m) => m,
         Err(e) => return Err(format!("[{}] {}: {}", e.code, e.path, e.msg)),
     };
     if m.bins.is_empty() {
-        return Err(
-            "当前没有给源文件，而目录下的 `lx.toml` 里也没有 `[[bin]]`；给一个文件路径，或在清单里写 `[[bin]]`"
-                .to_string(),
-        );
+        return Err(if dir == "." {
+            "当前没有给源文件，而目录下的 `lx.toml` 里也没有 `[[bin]]`；给一个文件路径，或在清单里写 `[[bin]]`".to_string()
+        } else if !std::path::Path::new(&crate::paths::join(dir, "lx.toml")).exists() {
+            format!(
+                "目录 `{dir}` 下没有 `lx.toml`；给一个源文件路径，或用 `lx new <目录>` 生成包骨架"
+            )
+        } else {
+            format!(
+                "目录 `{dir}` 下的 `lx.toml` 里没有 `[[bin]]`；给一个源文件路径，或在清单里写 `[[bin]]`"
+            )
+        });
     }
     m.select_bin(want).map(|b| (b.path.clone(), b.name.clone()))
 }
@@ -146,9 +159,9 @@ lx — Liuxing 编译器（流星）
                          块跑不通（编不过 / 运行非零退出）算失败；要演示 panic
                          就在围栏写 should-panic，那种块反过来要求非零退出
         --no-cache       关闭 .lx 检查结果缓存，本次全部重新检查
-  build [<文件.lx>] [-o <可执行>] [--emit-c] [--c <输出.c>] [--split] [--locked] [--bin <名字>] [--target <os-arch>]
+  build [<文件.lx|包目录>] [-o <可执行>] [--emit-c] [--c <输出.c>] [--split] [--locked] [--bin <名字>] [--target <os-arch>]
         生成可执行文件，默认放在源文件同目录、与源文件同名（Windows 上补 .exe）
-        不给文件时按当前目录 lx.toml 的 [[bin]] 选入口（只有一个直接用，多个要 --bin）
+        给目录（含 lx.toml）或什么都不给时按该目录的 [[bin]] 选入口（只有一个直接用，多个要 --bin）
         -o <名字>          指定可执行文件名或路径（别名 --out）
         --emit-c          只生成 C99 源码（默认 <同名>.c），不编译（别名 --emit）
         --c <路径>        同 --emit-c 并指定输出路径（与 --split 同用时是输出目录）
@@ -158,11 +171,12 @@ lx — Liuxing 编译器（流星）
         --locked         只校验 lx.lock、不自动更新（对不上报 LX0293）
         --bin <名字>      选 [[bin]] 里的哪个入口；产物名用 [[bin]] 的 name
         --target <os-arch> FFI 目标（如 macos-aarch64/linux-x86_64）；优先于 LX_TARGET
-  run   [<文件>...] [--split] [--bin <名字>]
+  run   [<文件|包目录>...] [--split] [--bin <名字>]
         生成 C99 → 调用 cc 编译到临时目录 → 运行 → 清理，透传程序退出码
         --split          按模块分别编译成 .o 再链接
         .md 文件只运行含顶层 fn main 的代码块，其余跳过
-        --bin <名字>      不给文件时按 lx.toml 的 [[bin]] 选入口（同 build）
+        给目录（含 lx.toml）时按该目录的 [[bin]] 选入口，多个入口要 --bin
+        --bin <名字>      不给位置时按当前目录 lx.toml 的 [[bin]] 选入口（同 build）
   new   <目录> [--lib] [--name <包名>]
         生成最小包骨架：lx.toml（含 name/version/kind + [[bin]]）+ main.lx（--lib 则 lib.lx）
   fmt   <文件.lx>... [--check] [--stdout]
@@ -1880,6 +1894,9 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
     let mut bin: Option<String> = None; // 选 [[bin]] 里的哪个入口
     let mut target: Option<String> = None; // --target：FFI 目标三元组（优先于 LX_TARGET）
     let mut file: Option<&String> = None;
+    // 目录入口解析出的产物名（[[bin]] 的 name）；解析放到参数循环之后，
+    // 这样 `--bin` 写在目录后面也能生效。
+    let mut auto_out: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -1935,19 +1952,33 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         }
         i += 1;
     }
-    // 不给文件时按 lx.toml 的 [[bin]] 挑入口；产物名也跟着 [[bin]] 的 name
-    let (path_owned, auto_out) = match file {
+    // 位置参数给目录时按该目录的 lx.toml 挑 [[bin]]；不给位置时按当前目录挑。
+    // 产物名也跟着 [[bin]] 的 name（显式 -o 优先）。
+    let path_owned = match file {
+        Some(p) if std::path::Path::new(p).is_dir() => {
+            let want = bin.take();
+            match pick_entry_bin_in(p, want.as_deref()) {
+                Ok((entry, name)) => {
+                    auto_out = Some(bin_out_path(&entry, &name));
+                    entry
+                }
+                Err(msg) => {
+                    eprintln!("error: {msg}");
+                    return 2;
+                }
+            }
+        }
         Some(p) => {
             if bin.is_some() {
                 eprintln!("error: `--bin` 只能在不给源文件时用；给了文件就以文件为准");
                 return 2;
             }
-            (p.clone(), None)
+            p.clone()
         }
         None => match pick_entry_bin(bin.as_deref()) {
             Ok((p, name)) => {
-                let o = bin_out_path(&p, &name);
-                (p, Some(o))
+                auto_out = Some(bin_out_path(&p, &name));
+                p
             }
             Err(msg) => {
                 eprintln!("error: {msg}");
@@ -2320,6 +2351,26 @@ fn run_cmd(args: &[String]) -> u8 {
             _ => files.push(args[i].clone()),
         }
         i += 1;
+    }
+    // 目录入口按该目录的 lx.toml 挑 [[bin]]，再走下面按文件运行的统一路径。
+    // 放到参数循环之后解析，`lx run dir --bin x` 这种选项后置的写法才生效。
+    if !files.is_empty() {
+        let mut resolved = Vec::with_capacity(files.len());
+        for p in &files {
+            if std::path::Path::new(p).is_dir() {
+                let want = bin.take();
+                match pick_entry_bin_in(p, want.as_deref()) {
+                    Ok((entry, _)) => resolved.push(entry),
+                    Err(msg) => {
+                        eprintln!("error: {msg}");
+                        return 2;
+                    }
+                }
+            } else {
+                resolved.push(p.clone());
+            }
+        }
+        files = resolved;
     }
     if files.is_empty() {
         match pick_entry_bin(bin.as_deref()) {
