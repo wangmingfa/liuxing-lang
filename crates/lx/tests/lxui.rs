@@ -242,6 +242,49 @@ fn widget_demo_layout_group_constructors_print_expected_styles() {
 }
 
 #[test]
+fn text_widget_demo_display_group_constructors_print_expected_contents() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("lx-lxui-text-widgets-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/text_widget_demo/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "text widget demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    // 阶段 5 第二批文本与展示组 12 个构造函数（text/image 已存在保留）：
+    // 内容类型与关键参数逐行断言。
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec![
+            "heading_text=Hello",
+            "title_text=Title",
+            "icon_src=save",
+            "avatar_src=me.png",
+            "badge_text=New",
+            "alert_text=Disk full",
+            "kbd_text=Ctrl+C",
+            "skeleton_w=Fixed Fixed",
+            "spinner_size=Fixed",
+            "progress_thick=140",
+            "empty_text=No items",
+        ],
+        "stdout 不符合预期\nstderr:\n{stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn framework_demo_layouts_and_prints_expected_rects() {
     let root = repo_root();
     let dir = std::env::temp_dir().join(format!("lx-lxui-framework-{}", std::process::id()));

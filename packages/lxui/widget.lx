@@ -594,4 +594,79 @@ impl Widget {
         let style = Style::default().w(w).h(h)
         return Widget::new(style, Content::Box, Vec::new())
     }
+
+    // ---- 阶段 5 第二批：文本与展示组 widget 构造函数（14 标签，`text`/`image` 已存在保留）----
+
+    /// 标题文本（`heading`），比正文大的字号。
+    fn heading(content: str, size: f32, color: Color): Widget {
+        let style = Style::default().w_fill()
+        return Widget::new(style, Content::Text { text: content, size: size, color: color, wrap: true, line_clamp: 0 }, Vec::new())
+    }
+
+    /// 大标题文本（`title`），最大字号。
+    fn title(content: str, size: f32, color: Color): Widget {
+        let style = Style::default().w_fill()
+        return Widget::new(style, Content::Text { text: content, size: size, color: color, wrap: true, line_clamp: 0 }, Vec::new())
+    }
+
+    /// 图标占位（`icon`），`src` 为字形名或图像路径。
+    fn icon(src: str, size: f32): Widget {
+        let style = Style::default().w(size).h(size)
+        return Widget::new(style, Content::Image { width: size, height: size, src: src }, Vec::new())
+    }
+
+    /// 头像（`avatar`），圆形裁剪。
+    fn avatar(src: str, size: f32): Widget {
+        let style = Style::default().w(size).h(size).rounded(size / 2.0f32)
+        return Widget::new(style, Content::Image { width: size, height: size, src: src }, Vec::new())
+    }
+
+    /// 徽标（`badge`），小号文本标签。
+    fn badge(content: str, color: Color): Widget {
+        let style = Style::default().bg(color).rounded(999.0f32)
+        return Widget::new(style, Content::Text { text: content, size: 12.0f32, color: Color::white(), wrap: false, line_clamp: 0 }, Vec::new())
+    }
+
+    /// 警告条（`alert`），`level` 为 "info"/"warning"/"error"。
+    fn alert(content: str, level: str): Widget {
+        let bg = match level {
+            "warning" => Color::rgba(0.85f32, 0.55f32, 0.02f32, 1.0f32),
+            "error" => Color::rgba(0.86f32, 0.15f32, 0.15f32, 1.0f32),
+            _ => Color::rgba(0.15f32, 0.45f32, 0.9f32, 1.0f32),
+        }
+        let style = Style::default().bg(bg).p(10.0f32).rounded(6.0f32)
+        return Widget::new(style, Content::Text { text: content, size: 14.0f32, color: Color::white(), wrap: true, line_clamp: 0 }, Vec::new())
+    }
+
+    /// 键帽（`kbd`），小号等宽风格文本。
+    fn kbd(key: str): Widget {
+        let style = Style::default().bg(Color::rgba(0.92f32, 0.92f32, 0.94f32, 1.0f32)).rounded(4.0f32).p(2.0f32)
+        return Widget::new(style, Content::Text { text: key, size: 12.0f32, color: Color::rgba(0.2f32, 0.2f32, 0.22f32, 1.0f32), wrap: false, line_clamp: 0 }, Vec::new())
+    }
+
+    /// 骨架屏占位（`skeleton`），尺寸由上层测量。
+    fn skeleton(w: f32, h: f32): Widget {
+        let style = Style::default().w(w).h(h).bg(Color::rgba(0.94f32, 0.94f32, 0.95f32, 1.0f32)).rounded(4.0f32)
+        return Widget::new(style, Content::Drawing { width: w, height: h, revision: 0 }, Vec::new())
+    }
+
+    /// 加载指示器（`spinner`），尺寸由上层测量；动画帧由平台层驱动。
+    fn spinner(size: f32): Widget {
+        let style = Style::default().w(size).h(size)
+        return Widget::new(style, Content::Drawing { width: size, height: size, revision: 0 }, Vec::new())
+    }
+
+    /// 进度条（`progress`），`value`/`max` 决定填充比例。
+    fn progress(value: f32, max: f32, w: f32): Widget {
+        let ratio = if max > 0.0f32 { value / max } else { 0.0f32 }
+        let filled = w * ratio
+        let style = Style::default().w(w).h(8.0f32).bg(Color::rgba(0.92f32, 0.92f32, 0.94f32, 1.0f32)).rounded(4.0f32)
+        return Widget::new(style, Content::Rule { color: Color::rgba(0.15f32, 0.45f32, 0.9f32, 1.0f32), thickness: filled }, Vec::new())
+    }
+
+    /// 空状态（`empty`），弱化色文本。
+    fn empty(content: str): Widget {
+        let style = Style::default().w_fill()
+        return Widget::new(style, Content::Text { text: content, size: 14.0f32, color: Color::rgba(0.42f32, 0.42f32, 0.46f32, 1.0f32), wrap: true, line_clamp: 0 }, Vec::new())
+    }
 }

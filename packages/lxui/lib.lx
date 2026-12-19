@@ -53,6 +53,15 @@
 //!   `resizable`/`available_width`/`segmented`/`steps`/`breadcrumb` 为简化实现（容器类 +
 //!   特定 Style 配置），后续按 cpui 语义细化。
 //!
+//! 文本与展示组 widget 构造函数（设计稿阶段 5 第二批）：
+//! - `lxui::widget`：文本与展示组 14 标签中的 12 个新增构造函数（`text`/`image`
+//!   已存在保留）：`heading`/`title`/`icon`/`avatar`/`badge`/`alert`/`kbd`/
+//!   `skeleton`/`spinner`/`progress`/`empty`；差异在 Content（Text/Image/Drawing/
+//!   Rule）与 Style（`w_fill()`/`rounded()`/`bg()`/`p()`）。`alert` 按 level
+//!   （"info"/"warning"/"error"）映射背景色；`progress` 按 value/max 比例生成
+//!   Rule 厚度。`rich-text` 依赖行排版（阶段 2 剩余），本轮不实现。
+//!   `icon`/`avatar` 为图像占位（src 为字形名或路径），渲染由平台层接入。
+//!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。

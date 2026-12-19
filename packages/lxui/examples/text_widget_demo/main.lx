@@ -1,0 +1,63 @@
+// lxui 文本与展示组 widget 构造函数演示（设计稿阶段 5 第二批）。
+// 运行方式（仓库根目录）：./target/debug/lx run packages/lxui/examples/text_widget_demo/main.lx
+// 输出为纯 ASCII：每例打印内容类型与关键参数，便于逐行断言。
+
+use lxui::color::Color
+use lxui::style::Sizing
+use lxui::widget::Content
+use lxui::widget::Widget
+
+fn sizing_name(s: Sizing): str {
+    match s {
+        Sizing::Fit => "Fit",
+        Sizing::Grow(_) => "Grow",
+        Sizing::Fixed(_) => "Fixed",
+        Sizing::Percent(_) => "Percent",
+    }
+}
+
+fn text_of(c: &Content): str {
+    match c {
+        Content::Text { text, .. } => text,
+        _ => "(non-text)",
+    }
+}
+
+fn src_of(c: &Content): str {
+    match c {
+        Content::Image { src, .. } => src,
+        _ => "(non-image)",
+    }
+}
+
+fn thick_of(c: &Content): f32 {
+    match c {
+        Content::Rule { thickness, .. } => thickness,
+        _ => -1.0f32,
+    }
+}
+
+fn main() {
+    let h = Widget::heading("Hello", 18.0f32, Color::black())
+    println(`heading_text=${text_of(&h.content)}`)
+    let t = Widget::title("Title", 24.0f32, Color::black())
+    println(`title_text=${text_of(&t.content)}`)
+    let ic = Widget::icon("save", 20.0f32)
+    println(`icon_src=${src_of(&ic.content)}`)
+    let av = Widget::avatar("me.png", 40.0f32)
+    println(`avatar_src=${src_of(&av.content)}`)
+    let b = Widget::badge("New", Color::rgba(0.15f32, 0.45f32, 0.9f32, 1.0f32))
+    println(`badge_text=${text_of(&b.content)}`)
+    let a = Widget::alert("Disk full", "error")
+    println(`alert_text=${text_of(&a.content)}`)
+    let k = Widget::kbd("Ctrl+C")
+    println(`kbd_text=${text_of(&k.content)}`)
+    let sk = Widget::skeleton(120.0f32, 16.0f32)
+    println(`skeleton_w=${sizing_name(sk.style.width)} ${sizing_name(sk.style.height)}`)
+    let sp = Widget::spinner(24.0f32)
+    println(`spinner_size=${sizing_name(sp.style.width)}`)
+    let p = Widget::progress(70.0f32, 100.0f32, 200.0f32)
+    println(`progress_thick=${thick_of(&p.content)}`)
+    let e = Widget::empty("No items")
+    println(`empty_text=${text_of(&e.content)}`)
+}

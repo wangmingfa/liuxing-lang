@@ -425,6 +425,17 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - 示例 `packages/lxui/examples/widget_demo/`（全 ASCII：direction/gap/wrap/columns/both_axes）；回归 `crates/lx/tests/lxui.rs::widget_demo_layout_group_constructors_print_expected_styles`（17 行断言）。
 - 后续：阶段 5 剩余五组（文本 14 / 输入 25 / 浮层 17 / 数据 8 / 自绘 3）按六组顺序推进；阶段 4 DSL 内置映射待命名参数 + 默认值落地。
 
+### 7.4 阶段 5 第二批落地：文本与展示组 widget 构造函数（2026-12-19）
+
+`packages/lxui/widget.lx` 新增文本与展示组 14 标签中的 12 个构造函数（`text`/`image` 已存在保留），按 §5.1 分组顺序、§5.2 属性→实参规则设计：
+
+- **文本类**（Content::Text）：`heading`/`title`（大字号、`w_fill` + `wrap`）/ `badge`（小号 + `bg` + 圆角）/ `alert`（按 level "info"/"warning"/"error" 映射背景色）/ `kbd`（键帽风格）/ `empty`（弱化色）。
+- **图像类**（Content::Image）：`icon`（字形名或路径占位）/ `avatar`（圆形裁剪 `rounded(size/2)`）。
+- **占位类**（Content::Drawing / Rule）：`skeleton`/`spinner`（尺寸占位，动画帧由平台层驱动）/ `progress`（按 value/max 比例生成 Rule 厚度）。
+- `rich-text` 依赖行排版（阶段 2 剩余），本轮不实现。
+- 示例 `packages/lxui/examples/text_widget_demo/`（全 ASCII：内容类型与关键参数）；回归 `crates/lx/tests/lxui.rs::text_widget_demo_display_group_constructors_print_expected_contents`（11 行断言）。
+- 后续：阶段 5 剩余四组（输入 25 / 浮层 17 / 数据 8 / 自绘 3）；阶段 4 DSL 内置映射待命名参数 + 默认值落地。
+
 ## 8. 明确不做（省得下次重复讨论）
 
 | 不做 | 理由 |
