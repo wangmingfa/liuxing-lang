@@ -5,7 +5,7 @@
 
 **硬规则见 [`AGENTS.md`](../AGENTS.md) 的「任务认领：别做别人已经在做的事」，这里只放清单和格式。**
 
-**当前 main**：`2d9d150`（12-18 核对；本机副本、无 remote。`lx check --stream` 边查边输出已并入。LSP 告警严重级对齐已并入。`lx run`/`lx build` 包目录入口已并入。FFI 剩余边界收口（Map/Set 映射、切片返回归入已拍板不放开）已并入。三个小缺口（字符串迭代器惰性链 / as 比较提示 / 范围双绑定）已并入，DSL 阶段 0–4 全部完成）ng-lang` 在 `main`（`5a5d60e`），`git status --short` 0 行。
+**当前 main**：`ce68ae2`（12-19 核对；本地与 `origin/main` 一致，`git status --short` 0 行。DSL `base = "str"` fragment 已并入，具体见下）。
 - 12-16 10:20 曾按「已并入 main / 无独有提交 / 无 worktree 占用」清理远端僵尸分支；`origin/wb/impl-key-impl` 已于 10:50 随 Impl 键实施归档删除。
 - 活着的 worktree：`-doubao`（`a2aa33a`）、`-docdrain`（`736f1d9`，已合并待清）、`-docverify`（`e02c762`，已合并待清）、`-mapfor`（`wb/map-for`）、`-match-short`（`wb/match-short`）、`-numpromo`（`wb/num-promo`）、`-struct-update`（`wb/struct-update`）、`-tuttrim`（`wb/tutorial-trim`）、`-unicode`（`wb/unicode-str`）。这些分支都已并入 main，worktree 只是还停在旧提交，可随时删。
 - 门禁基线（`e02c762`）：`cargo test -p lx` 946 passed / 48 套件 / 0 failed；docs `--verify-output` 0 失败、`reference --check` 一致、`lx fmt` / `cargo fmt` 干净、clippy 净增 0。
@@ -14,7 +14,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| DSL `lx.dsl.toml` `base = "str"` 多根/结构解析补全（`roots = "fragment"` + `sep` 顶层切分、`${}`/转义感知、空段跳过与空片段 `LX0365`、配置校验 `LX0366`、LSP 键名/文案、文档与回归） | wangmingfa | feat/dsl-str-roots | 12-18 | `crates/lx/src/dslcfg.rs`、`crates/lx/src/dsl.rs`、`crates/lx/src/lsp.rs`、`crates/lx/tests/dsl_config.rs`、`tests/core/dsl_config/`、`examples/dsl/dsl_config/`、`docs/tutorial/05.strings.md`、`docs/tutorial/21.appendix.md`、`docs/design/流星语言DSL设计-v1.md`、`PROGRESS.md` |
+| DSL `ui` 专属错误码拆分（按 lxui 稿 §5.10 编号拆出 `LX0346` 未知属性 / `LX0347` 枚举值 / `LX0348` 未知 `on_*` / `LX0349` 子节点·`children` 类型 / `LX0351` 属性值形态 / `LX0352` `&mut str` 绑定位置；`LX0350`/`LX0353` 留给 lxui 运行时、`LX0354` 不占用，其余仍 `LX0365`） | doubao | feat/dsl-ui-codes | 12-19 | `crates/lx/src/dsl.rs`、`crates/lx/tests/ui_dsl.rs`、`crates/lx/tests/dsl_config.rs`、`docs/design/流星语言DSL设计-v1.md` §8.2.1/§11、`docs/design/流星语言lxui设计-v1.md` §5.10、`docs/tutorial/05.strings.md`、`docs/tutorial/21.appendix.md`、`PROGRESS.md` |
 
 
 
@@ -41,7 +41,7 @@
 | P3 | 属性测试（QuickCheck）：`check(prop, count, seed)` 自动生成输入、`report` 找反例，需 `Arbitrary`/`Shrink`/`Debug` 生成器体系 | 大 | `core/`（新 `quickcheck` 模块）、`sema.rs`/`codegen.rs` | 12-13 MoonBit 测试机制对比新增；设计先行，生成器 + 收缩 + 反例报告 |
 | P3 | 增量编译（热编译）：`lx build` 每次全量跑 lexer→parser→sema→codegen，无缓存层；改一个函数重编整个文件。设计先行：模块级依赖图（改 A 不重编 B）、sema 结果缓存（类型推导不重复跑）、codegen 产物缓存（C 输出不变就不重发 cc）。bench 脚本 `examples/bench/bench.sh` 已就位，当前只能测冷编译（全量），热编译支持后可对比增量收益 | 大 | `crates/lx/src/main.rs`、`module.rs`、`sema.rs`、`codegen.rs` | 12-14 bench 需求新增；设计先行：模块依赖图怎么建（import 链）、sema 缓存粒度（函数级 vs 文件级）、codegen 缓存 key（源码 hash vs 产物 hash）；不阻塞现有功能，但能显著改善开发体验 |
 
-| P2 | DSL `ui` 剩余边界（阶段 2 扩展形态已落地）：lxui 设计稿 `LX0346–LX0359` 专属错误码尚未拆分（当前统一 `LX0365`/`LX0362`）；P14=B struct 字段默认值依赖语言层默认值（当前仍 P14=C 常量兜底）；Fn/Ctor 目标属性 spread 不支持；空 `ui` 片段仍报 `LX0365`、混合根/返回类型不一致交 sema `LX0211`；验收锚点见 `docs/design/流星语言DSL设计-v1.md` §11.1/§11.4 | 中 | `crates/lx/src/dsl.rs`、`crates/lx/src/sema.rs`、`docs/design/流星语言DSL设计-v1.md`、`docs/tutorial/05.strings.md`、`docs/tutorial/21.appendix.md` | 12-18 按 `feat/dsl-ui-forms` 回写剩余缺口；拆专属码前先与设计稿 §8.2 对齐编号，P14=B 需语言层默认字段设计先行；认领前先 grep `LX0365`/`convert_bare_bool`/`convert_struct` |
+| P2 | DSL `ui` 剩余边界（阶段 2 扩展形态与 `LX0346`–`LX0352` 专属码已落地）：P14=B struct 字段默认值依赖语言层默认值（当前仍 P14=C 常量兜底）；Fn/Ctor 目标属性 spread 不支持；空 `ui` 片段仍报 `LX0365`、混合根/返回类型不一致交 sema `LX0211`；验收锚点见 `docs/design/流星语言DSL设计-v1.md` §11.1/§11.4 | 中 | `crates/lx/src/dsl.rs`、`crates/lx/src/sema.rs`、`docs/design/流星语言DSL设计-v1.md`、`docs/tutorial/05.strings.md`、`docs/tutorial/21.appendix.md` | 12-19 专属码已由 `feat/dsl-ui-codes` 拆出（§8.2.1），剩 P14=B 需语言层默认字段设计先行；认领前先 grep `convert_struct`/`spread` |
 
 > 表中 xiaobai 12-12 提的三条：`async fn main`、`lx run` 吞信号已完成，unit 文案仍在 P2（原文保留）。
 > 其余候选来自 README「已知限制」逐条核对、本会话 `iter_mut` 的遗留（闭包 `&mut` 形参、逃逸收紧）、以及 CI/工具链现状。
@@ -85,6 +85,8 @@
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
+| DSL `ui` 专属错误码拆分：`LX0346`–`LX0352`（未知属性/枚举值/`on_*`/子节点·`children` 类型/属性值形态/`&mut str` 绑定位置），`err_at` 分码；`ui_dsl.rs` 新增 `ui_dsl_dedicated_codes`，既有断言与 `dsl_config.rs` 37 例改码；设计稿 §8.2.1、lxui 稿 §5.10、教程、附录、参考手册、PROGRESS 49 | doubao | `feat/dsl-ui-codes` | 12-19 |
+| DSL `lx.dsl.toml` `base = "str"` 多根：`roots = "fragment"` + `sep` 顶层切分（跳过 `${}` 与转义、去空白/丢空段）、逐段 `render` 产 `Vec<T>`、`sep` 校验 `LX0366`、LSP 文案 | wangmingfa | 已并入 main | 12-18 |
 | lxui 阶段 3 交互骨架：`event.lx` 事件模型与 `InputState`（指针/按键/hover 链/focus/click 计数）、`response.lx` cpui `Response` 18 结果方法、`dispatch.lx` 命中测试与帧内派发（`on_*` 回调、稳定帧重建 P13）；示例与回归同步 | wangmingfa | `feat/lxui-interaction` | 12-18 | `70314b3`（fast-forward 至 main `70314b3`） |
 | lxui 阶段 3 布局求解收尾：`PairLayout`（双栏按比例 + min/max 约束）、float/pin/scroll/baseline/breaks、`wrap_leaf` 与 `layout_widget_scaled`；示例 `examples/framework_demo` 追加 10 行输出校验，回归 `crates/lx/tests/lxui.rs`，设计稿 §4.2 / PROGRESS / lib.lx 同步 | wangmingfa | `feat/lxui-layout-completion` | 12-18 | `9bcf849`（合并见 main `1e7453b`） |
 | lxui 阶段 3 框架骨架第一批：`Style` 链式布局/外观配置、`Theme` 亮/暗色板、`Id` 稳定派生（FxHash 对齐 cpui）、`Content`/`Widget` 值树与 flex/stack/grid 布局求解（fit/grow/place、wrap/span、绝对定位 inset）；示例 `examples/framework_demo` 输出布局矩形/Id/像素校验，回归 `crates/lx/tests/lxui.rs` 新增 1 例，设计稿 §4.2 与 PROGRESS 同步 | wangmingfa | `feat/lxui-framework` | 12-18 | `8ab8583`（合并见 main `e569a48`） |

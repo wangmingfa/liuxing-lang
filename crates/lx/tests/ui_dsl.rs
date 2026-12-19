@@ -2,7 +2,7 @@
 //! `ui`...`` 编译期展开为 builder 调用（子节点作构造参数）。
 //!
 //! 用例本体在 `tests/core/ui_dsl.lx`，走 `lx run`（用户日常路径）；
-//! 本文件断言运行输出、负向错误码（`LX0365` 与源码定位）、跨模块解析、
+//! 本文件断言运行输出、负向错误码（`LX0346`–`LX0352` / `LX0365` 与源码定位）、跨模块解析、
 //! 嵌套位置、`--emit-c` 产物（展开发生在 sema 之前），以及 `xml` 不回归。
 
 use std::path::PathBuf;
@@ -137,7 +137,7 @@ fn ui_dsl_errors_have_codes_and_positions() {
     check_error(
         "unknown-attr",
         "fn column(gap~: i64 = 8): i64 { gap }\nfn main() {\n    let a = ui`<column nope=\"1\"/>`\n}\n",
-        "LX0365",
+        "LX0346",
     );
     check_error(
         "dup-attr",
@@ -148,28 +148,28 @@ fn ui_dsl_errors_have_codes_and_positions() {
     check_error(
         "bad-int",
         "fn column(gap~: i64 = 8): i64 { gap }\nfn main() {\n    let a = ui`<column gap=\"abc\"/>`\n}\n",
-        "LX0365",
+        "LX0351",
     );
     check_error(
         "bad-float",
         "fn f(r~: f64 = 0.0): f64 { r }\nfn main() {\n    let a = ui`<f r=\"x\"/>`\n}\n",
-        "LX0365",
+        "LX0351",
     );
     check_error(
         "bad-bool",
         "fn f(b~: bool = false): bool { b }\nfn main() {\n    let a = ui`<f b=\"yes\"/>`\n}\n",
-        "LX0365",
+        "LX0351",
     );
     // 枚举非变体 / 带载荷变体
     check_error(
         "bad-enum",
         "enum Align { Start, Center }\nfn f(a~: Align = Align::Start): i64 { 0 }\nfn main() {\n    let a = ui`<f a=\"bogus\"/>`\n}\n",
-        "LX0365",
+        "LX0347",
     );
     check_error(
         "payload-enum",
         "enum E { One(i64) }\nfn f(a~: E = E::One(1)): i64 { 0 }\nfn main() {\n    let a = ui`<f a=\"one\"/>`\n}\n",
-        "LX0365",
+        "LX0347",
     );
     // 缺属性：带 `~` 的函数走默认值（不报错），位置形参缺属性报 LX0365
     let stderr = check_error(
@@ -197,7 +197,7 @@ fn ui_dsl_errors_have_codes_and_positions() {
     let stderr = check_error(
         "position",
         "fn column(gap~: i64 = 8): i64 { gap }\nfn main() {\n    let a = ui`<column\n  nope=\"1\"/>`\n}\n",
-        "LX0365",
+        "LX0346",
     );
     assert!(
         stderr.contains("main.lx:4:"),
@@ -219,8 +219,18 @@ fn ui_dsl_diagnostics_collect_multiple_errors() {
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success());
-    let count = stderr.matches("error[LX0365]").count();
-    assert!(count >= 4, "期望至少 4 个 LX0365，实际 {count}:\n{stderr}");
+    // 未知标签仍报 LX0365；未知属性 LX0346；两处属性值非法 LX0351
+    for code in ["LX0365", "LX0346", "LX0351"] {
+        assert!(
+            stderr.contains(&format!("error[{code}]")),
+            "缺少 {code}:\n{stderr}"
+        );
+    }
+    let count = stderr.matches("error[LX03").count();
+    assert!(
+        count >= 4,
+        "期望至少 4 条 DSL 诊断，实际 {count}:\n{stderr}"
+    );
     if let Some(dir) = file.parent() {
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -433,12 +443,47 @@ fn main() {
 }
 
 #[test]
+fn ui_dsl_dedicated_codes() {
+    // 未知 `on_*` 事件属性 → LX0348；普通未知属性仍 LX0346
+    let stderr = check_error(
+        "unknown-on",
+        "struct W { tag: str }\nfn text(c~: str = \"\"): W { W { tag: c } }\nfn main() {\n    let a = ui`<text on_click={1}/>`\n}\n",
+        "LX0348",
+    );
+    assert!(stderr.contains("on_click"), "stderr:\n{stderr}");
+    check_error(
+        "unknown-field",
+        "struct P { gap: i64 }\nfn main() {\n    let a = ui`<P nope=\"1\"/>`\n}\n",
+        "LX0346",
+    );
+    // `&mut str` 属性值必须是变量或字段路径，字面量文本 → LX0352
+    let stderr = check_error(
+        "mut-str-literal",
+        "struct W { n: i64 }\nfn edit(label~: &mut str): W { W { n: label.len() as i64 } }\nfn main() {\n    let a = ui`<edit label=\"hi there\"/>`\n}\n",
+        "LX0352",
+    );
+    assert!(stderr.contains("&mut str"), "stderr:\n{stderr}");
+    // 子节点返回类型与父 `children: Vec<T>` 的元素类型不一致 → LX0349
+    check_error(
+        "child-type",
+        "struct A { t: str }\nstruct B { t: str }\nfn text(c~: str = \"\"): A { A { t: c } }\nfn column(children~: Vec<B> = Vec::new()): B { B { t: \"c\" } }\nfn main() {\n    let a = ui`<column><text>x</text></column>`\n}\n",
+        "LX0349",
+    );
+    // `children` 形参不是 `Vec<T>` → LX0349
+    check_error(
+        "children-not-vec",
+        "struct B { t: str }\nfn text(c~: str = \"\"): B { B { t: c } }\nfn column(children~: i64 = 0): B { B { t: \"c\" } }\nfn main() {\n    let a = ui`<column><text>x</text></column>`\n}\n",
+        "LX0349",
+    );
+}
+
+#[test]
 fn ui_dsl_typed_forms_errors() {
     // 无值属性只能用于 bool / Option<bool>
     let stderr = check_error(
         "bare-int",
         "struct P { gap: i64 }\nfn main() {\n    let a = ui`<P gap/>`\n}\n",
-        "LX0365",
+        "LX0351",
     );
     assert!(stderr.contains("无值属性"), "stderr:\n{stderr}");
     // 属性 spread 只能出现一次
