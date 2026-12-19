@@ -2196,7 +2196,6 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
 
     // 只生成 C：--emit-c / --c（剥掉切分标记，产物与旧版逐字节一致）
     if emit_c {
-        let marker = "/*@runtime-end*/";
         let text = c_src.replace("\n/*@runtime-end*/\n", "");
         let c_path = c_out
             .clone()
@@ -2649,7 +2648,7 @@ fn compile_runtime_cached(
 /// `extern` 声明与 `LX_SITE_COUNT`（sizeof 口径）不变，链接照旧。
 /// 返回 `(去掉站点表的运行库正文, 站点表定义文本)`。
 fn extract_sites_table(body: &str) -> (String, String) {
-    let mut lines: Vec<&str> = body.lines().collect();
+    let lines: Vec<&str> = body.lines().collect();
     for (i, l) in lines.iter().enumerate() {
         let t = l.trim_start();
         if t.starts_with("const lx_site lx_sites[]") || t.starts_with("lx_site lx_sites[]") {
