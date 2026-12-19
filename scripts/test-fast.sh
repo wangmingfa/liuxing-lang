@@ -58,6 +58,12 @@ FAILLIST="$(mktemp)"
 cargo test -p lx --locked --no-run --message-format=json 2>/dev/null \
   | python3 -c '
 import sys, json
+# Windows 上 stdout 是文本模式，print 会把 \n 翻成 \r\n，路径末尾多一个 CR 就 `-f` 不到、
+# 也执行不了（`xargs` 同样吃到 CR）。钉死 LF。
+try:
+    sys.stdout.reconfigure(newline="\n")
+except Exception:
+    pass
 for line in sys.stdin:
     try:
         d = json.loads(line)
@@ -68,7 +74,7 @@ for line in sys.stdin:
         # （`D:\\a\\b` → `D:ab`，GitHub Actions windows runner 上 92/92 全灭）。
         # 统一换成正斜杠：MSYS bash / CreateProcess 都接受 `D:/a/...`，且 xargs 不再改写路径。
         print(d["executable"].replace("\\", "/"))
-' > "$BINLIST"
+' | tr -d '\r' > "$BINLIST"
 
 N="$(wc -l < "$BINLIST" | tr -d ' ')"
 if [ "$N" -eq 0 ]; then
@@ -80,6 +86,7 @@ echo "test-fast: $N 个测试二进制，并行度 ${PARALLEL}×${THREADS}，LX_
 # 预检：路径解析坏了（例如反斜杠被吃掉）时直接报清楚的错，而不是 92 个二进制「全失败」。
 MISSING=""
 while IFS= read -r bin; do
+    bin="${bin%$'\r'}"   # 兜底：清单里若混进 CRLF，这里去掉
     [ -f "$bin" ] || MISSING="$MISSING$bin"$'\n'
 done < "$BINLIST"
 if [ -n "$MISSING" ]; then
