@@ -970,4 +970,18 @@ impl Widget {
         let style = Style::column()
         return Widget::new(style, Content::Box, children)
     }
+
+    // ---- 阶段 5 第六批：自定义绘制组 widget 构造函数（3 标签）----
+
+    /// 画布（`canvas`），自由绘制区域，尺寸占位。
+    fn canvas(w: f32, h: f32): Widget {
+        let style = Style::default().w(w).h(h)
+        return Widget::new(style, Content::Drawing { width: w, height: h, revision: 0 }, Vec::new())
+    }
+
+    /// 绘制器（`painter`），绘制上下文，尺寸占位。
+    fn painter(w: f32, h: f32): Widget {
+        let style = Style::default().w(w).h(h)
+        return Widget::new(style, Content::Drawing { width: w, height: h, revision: 0 }, Vec::new())
+    }
 }

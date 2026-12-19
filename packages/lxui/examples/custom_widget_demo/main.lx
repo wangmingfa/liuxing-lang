@@ -1,0 +1,33 @@
+// lxui 自定义绘制组 widget 构造函数演示（设计稿阶段 5 第六批）。
+// 运行方式（仓库根目录）：./target/debug/lx run packages/lxui/examples/custom_widget_demo/main.lx
+// 输出为纯 ASCII：每例打印内容类型与关键参数，便于逐行断言。
+
+use lxui::style::Sizing
+use lxui::style::Style
+use lxui::widget::Content
+use lxui::widget::Widget
+
+fn sizing_name(s: Sizing): str {
+    match s {
+        Sizing::Fit => "Fit",
+        Sizing::Grow(_) => "Grow",
+        Sizing::Fixed(_) => "Fixed",
+        Sizing::Percent(_) => "Percent",
+    }
+}
+
+fn custom_key(c: &Content): u64 {
+    match c {
+        Content::Custom { key, .. } => key,
+        _ => 0,
+    }
+}
+
+fn main() {
+    let c = Widget::canvas(200.0f32, 150.0f32)
+    println(`canvas_w=${sizing_name(c.style.width)} canvas_h=${sizing_name(c.style.height)}`)
+    let p = Widget::painter(120.0f32, 80.0f32)
+    println(`painter_w=${sizing_name(p.style.width)} painter_h=${sizing_name(p.style.height)}`)
+    let cu = Widget::custom(Style::default(), 42, 1, 100.0f32, 50.0f32)
+    println(`custom_key=${custom_key(&cu.content)}`)
+}

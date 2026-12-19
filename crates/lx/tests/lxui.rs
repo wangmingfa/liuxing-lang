@@ -427,6 +427,40 @@ fn data_widget_demo_data_group_constructors_print_expected_contents() {
 }
 
 #[test]
+fn custom_widget_demo_self_draw_group_constructors_print_expected_contents() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("lx-lxui-custom-widgets-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/custom_widget_demo/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "custom widget demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    // 阶段 5 第六批自定义绘制组：canvas/painter 新增，custom 已存在保留。
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec![
+            "canvas_w=Fixed canvas_h=Fixed",
+            "painter_w=Fixed painter_h=Fixed",
+            "custom_key=42",
+        ],
+        "stdout 不符合预期\nstderr:\n{stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn framework_demo_layouts_and_prints_expected_rects() {
     let root = repo_root();
     let dir = std::env::temp_dir().join(format!("lx-lxui-framework-{}", std::process::id()));

@@ -91,6 +91,11 @@
 //!   `keyed_list` 按 key 复用子节点（key 由上层 Id 派生）；`tree`/`tree_item` 为
 //!   嵌套容器，层级由 children 表达。
 //!
+//! 自定义绘制组 widget 构造函数（设计稿阶段 5 第六批）：
+//! - `lxui::widget`：自定义绘制组 3 标签中的 2 个新增构造函数（`custom` 已存在保留，
+//!   带 Style 参数）：`canvas`/`painter`（Content::Drawing 尺寸占位）。`custom` 为
+//!   第三方自定义控件逃生舱（Content::Custom：key + revision + 固有尺寸）。
+//!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。

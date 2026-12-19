@@ -469,6 +469,15 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - 示例 `packages/lxui/examples/data_widget_demo/`（全 ASCII：子节点数与方向）；回归 `crates/lx/tests/lxui.rs::data_widget_demo_data_group_constructors_print_expected_contents`（8 行断言）。
 - 后续：阶段 5 剩余一组（自绘 3）；阶段 4 DSL 内置映射待命名参数 + 默认值落地。
 
+### 7.8 阶段 5 第六批落地：自定义绘制组 widget 构造函数（2026-12-19）
+
+`packages/lxui/widget.lx` 新增自定义绘制组 3 标签中的 2 个构造函数（`custom` 已存在保留，带 Style 参数），按 §5.1 分组顺序、§5.2 属性→实参规则设计：
+
+- **画布/绘制器**（Content::Drawing 尺寸占位）：`canvas`/`painter`（`w`/`h` 固定尺寸）。
+- `custom` 为第三方自定义控件逃生舱（Content::Custom：key + revision + 固有尺寸），已存在。
+- 示例 `packages/lxui/examples/custom_widget_demo/`（全 ASCII：内容类型与关键参数）；回归 `crates/lx/tests/lxui.rs::custom_widget_demo_self_draw_group_constructors_print_expected_contents`（3 行断言）。
+- 后续：阶段 5 六组全部落地（布局 17 / 文本与展示 14 / 输入与控件 25 / 浮层与菜单 17 / 数据 8 / 自定义绘制 3）；阶段 4 DSL 内置映射待命名参数 + 默认值落地。
+
 ## 8. 明确不做（省得下次重复讨论）
 
 | 不做 | 理由 |
