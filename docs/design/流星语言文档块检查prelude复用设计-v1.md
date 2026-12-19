@@ -4,7 +4,9 @@
 > 与条目 51（文档块 core 分层子集 + 缺名回退全量，`check docs` 15.1 s → 3.3 s）。
 > 本稿只定**「prelude 只 sema 一次、块级复用」**的契约、改造清单、验证口径与落地顺序；
 > 不改语言语义，不改 `.lx` 的编译路径（`module::expand_file_with` + `inject_core`）。
-> 落地前需作者就 §9 的四个开放问题拍板。
+> §9-Q1（`sema` 暴露 `pub(crate) PreludeEnv` + `check_after`）已拍板通过，
+> 并附加三条硬约束（`new` = `thaw(EMPTY)`、`PreludeEnv` 只有 `build` 构造器、口径冻进 env，见 §5.1）；
+> §9 其余三条待定。
 
 ## 0. 一句话
 
@@ -102,11 +104,33 @@ pub(crate) struct PreludeEnv {
     fns: HashMap<String, FnInfo>,
     methods: HashMap<(String, String), MethodInfo>,
     // ……
+    /// 建基线时的检查口径（`check_std` 为 true）。块一律继承，避免口径混用。
+    force_std: bool,
+}
+
+impl PreludeEnv {
+    /// 唯一构造器：在内部跑完整 `Checker::new` + `run`，断言诊断为空后冻结。
+    /// 不给 `Default` / `new`，从根上堵掉「半成品基线」。
+    pub(crate) fn build(prog: &Program) -> Option<PreludeEnv> {
+        let mut c = Checker::new(prog);
+        c.run(prog);
+        let diags = dedup_diags(c.diags);
+        if !diags.is_empty() {
+            return None; // 调用方打告警并退回分层子集路径
+        }
+        Some(c.freeze())
+    }
 }
 
 impl Checker {
     /// 一次检查跑完后的「可复用成果」：把全局表搬出去，程序态丢掉。
     fn freeze(mut self) -> PreludeEnv { /* mem::take 各表 */ }
+
+    /// 唯一初始化路径：空基线 = 今天 `new` 的初值。
+    /// 这样 `thaw` 漏初始化字段时，`.lx` 路径（走 `new`）也会一起炸，不会静默漂移。
+    fn new(prog: &Program) -> Checker {
+        Checker::thaw(&PreludeEnv::EMPTY, prog)
+    }
 
     /// 用冻结基线开一份新 Checker：clone 表 + 复位程序态（§5.2）。
     fn thaw(env: &PreludeEnv, prog: &Program) -> Checker { /* … */ }
@@ -114,6 +138,7 @@ impl Checker {
 
 /// 在已完成检查的 prelude 之上，检查一个新程序（这里是 md 的一个块）。
 /// 语义等价于 `check(&concat(prog, prelude))`，只是不重跑 prelude。
+/// 前置条件：`prelude` 由 `PreludeEnv::build` 产出；同一个 `Checker` 不可连查两份程序。
 pub fn check_after(prelude: &PreludeEnv, prog: &Program) -> Vec<Diag> {
     let mut c = Checker::thaw(prelude, prog);
     c.run_layered(prog);       // 见 §5.3
@@ -122,7 +147,12 @@ pub fn check_after(prelude: &PreludeEnv, prog: &Program) -> Vec<Diag> {
 ```
 
 对外只暴露 `PreludeEnv`、`check_after`、以及 `docmd` 侧的一个构造函数；
-`Checker` 的字段仍全私有，不新增 `pub` 字段。
+`Checker` 的字段仍全私有，不新增 `pub` 字段。三条硬约束：
+
+1. **单一初始化源**：`Checker::new(prog)` 必须实现为 `thaw(&PreludeEnv::EMPTY, prog)`，
+   不允许第二份字段初始化代码（93 个字段，漂移必然发生）。
+2. **单一构造源**：`PreludeEnv` 只能经 `build` 得到，字段私有、没有 `Default`。
+3. **口径随 env 冻结**：`force_std` 是 env 字段，`thaw` 继承；禁止「std 口径的 env + 默认口径的块」。
 
 ### 5.2 字段三态（93 个字段的归类）
 
@@ -137,6 +167,7 @@ pub fn check_after(prelude: &PreludeEnv, prog: &Program) -> Vec<Diag> {
   `trait_defaults` `trait_assocs` `trait_assoc_defaults` `trait_assoc_bounds` `trait_impls`
 - 派生数据（复用它们不只省时间，更避免重复诊断）：`drop_infos` `dyn_trait_checked`
   `dyn_join_members` `unsafe_share` `share_cache`
+- 检查口径：`force_std`（随 env 冻结，`thaw` 继承；见 §5.1 约束 3）
 - 跨程序语义、必须**继承而不是清空**的一项：`suspend_edges`（异步传染图）。
   块里 `fn main` 调 prelude 的 `async fn` 时，传染判定要看 prelude 的边——
   基线携带这些边，块在副本上追加自己的边，`suspend_analysis` 在并集上做不动点。
@@ -146,7 +177,7 @@ pub fn check_after(prelude: &PreludeEnv, prog: &Program) -> Vec<Diag> {
 - 诊断与产物：`diags` `lowered` `fn_value_generics` `inferred_let_types` `inferred_global_types` `local_syms`
 - 作用域与局部量：`locals` `scopes` `scope_locals` `self_ty` `ret_ty` `frames` `cur_span` `neg_lit` `in_loop`
   `break_stack` `point` `fn_end` `accesses` `borrows` `carriers` `pending_borrows` `pending_captures`
-- 上下文栈：`cur_assoc` `cur_self_param` `cur_bounds` `cur_generics` `mod_path` `force_std`
+- 上下文栈：`cur_assoc` `cur_self_param` `cur_bounds` `cur_generics` `mod_path`
   `in_defer` `try_count` `in_drop_body` `in_async` `awaits_seen` `in_derived_eq_body` `cur_async_fn`
   `task_body_depth` `await_points` `await_sites` `await_stmt_site` `group_stmt_root`
   `task_kind_stack` `nest_depth` `task_group_depth` `last_block_no_ft` `last_block_exits_fn` `loop_exit`
@@ -274,6 +305,24 @@ fn attempt_block(b, path, syntax_only, cfg, src) -> Attempt {
 - `mentions_core_name` 的缺名回退只留在路径 2；
 - `--verify-output` 的 `exec_block` 不改（它本来就要单独编译执行，和 check 是两件事）。
 
+**块数阈值**（必须做，否则单块 md 会变慢）：
+
+建基线的固定成本是 ~140 ms（全量 core 的一次前端），而单块走分层子集只要 ~30 ms。
+两模式的单篇成本 ≈ `140 + 1×块数` vs `30 × 块数`（ms），**拐点在 5 块上下**。
+所以按「这篇 md 的可检查块数」决策，而不是按全局开关：
+
+```rust
+const PRELUDE_REUSE_MIN_BLOCKS: usize = 8; // 留出余量：8 块时 146 ms vs 240 ms
+
+let n = blocks.iter().filter(|b| !b.is_skip()).count();
+let mode = if n < PRELUDE_REUSE_MIN_BLOCKS { Mode::Subset } else { Mode::Reuse };
+```
+
+- `lx check docs`（510 块 / 75 文件，每文件平均 6.8 块）：单文件仍可能低于阈值，但基线是**进程级**
+  且 `docmd` 先按文件切 job，所以阈值应取「**整批**可检查块数」而非「单文件块数」——
+  一次 `check docs` 510 块必然走 reuse；`lx check 单篇.md`（1–3 块）走子集，不变慢。
+- 阈值与 §7 的 `--stream` / `-j 1` 组合都要覆盖：`-j 1` 不影响判定（判定在分派前）。
+
 ### 5.6 span 与 `lint::audit`
 
 `lint::audit(diags, src, path)` 现在收到的是「块 + prelude」的拼接文本，只按 `span` 找行；
@@ -343,13 +392,15 @@ LX_SEMA_PROFILE=1 lx check docs --no-cache               # 全量：阶段累计
 | prelude 诊断被吞 | core 真坏了却看不到 | §5.4 的空断言 + 告警 | 同上 |
 | fork 成本超预期（> 2 ms/块） | 收益打折 | S0 的量表 + S2 实测 | 转方案 B 或回退 |
 | span 偏移错位 | 诊断行号指错 | 对拍（逐字节）即暴露 | 同上 |
+| 块数阈值失效（单篇 md 走 reuse） | 单块 md 从 30 ms 退到 140 ms | S3 计时（1/3/8/64 块各测） | 阈值下沉到 `docmd` 常量 |
 
 开关优先级（从高到低）：`LX_DOC_FULL_PRELUDE=1` → `LX_DOC_PRELUDE_REUSE=0` → 默认 reuse。
 
 ## 9. 需要拍板的开放问题
 
-1. **是否允许 `sema` 暴露 `pub(crate) PreludeEnv` + `check_after`？**
-   我建议只暴露这两个名字（字段全私有），不改 `Checker` 的可见性，也不改现有 `check` 的签名。
+1. ~~**是否允许 `sema` 暴露 `pub(crate) PreludeEnv` + `check_after`？**~~ —— **已拍板：接受**，
+   附三条硬约束（§5.1：`new` = `thaw(EMPTY)`、只有 `build` 构造器、口径冻进 env）。
+   补记：`crates/lx` 是纯 bin crate（无 `lib.rs`），`pub(crate)` 不构成对外 API，无 semver 影响。
 2. **基线用全量 core（6203 行）还是基础层子集（1644 行）？**
    我建议**全量**：一次性 140 ms，换「块一律全量语义」，让条目 51 的分层子集退化成纯兜底，
    等价性验证简单一个量级。代价是 fork 的表更大（`json`/`http` 的类型与方法）。
