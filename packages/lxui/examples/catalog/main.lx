@@ -1,0 +1,73 @@
+// lxui catalog 示例（设计稿阶段 5 验收 §10.2）：组件目录——用六组 widget
+// 构造函数搭分类目录（布局/文本/输入/浮层/数据/自绘各一类），layout 求解后
+// 打印节点数与根矩形。
+// 运行方式（仓库根目录）：./target/debug/lx run packages/lxui/examples/catalog/main.lx
+// 输出为纯 ASCII，便于逐行断言。
+
+use lxui::color::Color
+use lxui::layout::layout_widget
+use lxui::style::Style
+use lxui::widget::Widget
+
+fn main() {
+    // 布局组目录
+    let mut layout_kids: Vec<Widget> = Vec::new()
+    layout_kids.push(Widget::row(8.0f32, 0.0f32, vec_empty()))
+    layout_kids.push(Widget::column(8.0f32, 0.0f32, vec_empty()))
+    layout_kids.push(Widget::card(8.0f32, 8.0f32, vec_empty()))
+    let layout_cat = Widget::card(8.0f32, 8.0f32, layout_kids)
+
+    // 文本与展示组目录
+    let mut text_kids: Vec<Widget> = Vec::new()
+    text_kids.push(Widget::heading("Heading", 18.0f32, Color::black()))
+    text_kids.push(Widget::badge("Badge", Color::rgba(0.15f32, 0.45f32, 0.9f32, 1.0f32)))
+    text_kids.push(Widget::empty("Empty"))
+    let text_cat = Widget::card(8.0f32, 8.0f32, text_kids)
+
+    // 输入与控件组目录
+    let mut input_kids: Vec<Widget> = Vec::new()
+    input_kids.push(Widget::button("Save", "primary"))
+    input_kids.push(Widget::toggle(true, "Toggle"))
+    input_kids.push(Widget::text_input("Input"))
+    input_kids.push(Widget::select("Select"))
+    let input_cat = Widget::card(8.0f32, 8.0f32, input_kids)
+
+    // 浮层与菜单组目录
+    let mut overlay_kids: Vec<Widget> = Vec::new()
+    overlay_kids.push(Widget::dialog("Dialog", vec_empty()))
+    overlay_kids.push(Widget::menu(vec_empty()))
+    overlay_kids.push(Widget::toast("Toast"))
+    let overlay_cat = Widget::card(8.0f32, 8.0f32, overlay_kids)
+
+    // 数据组目录
+    let mut data_kids: Vec<Widget> = Vec::new()
+    data_kids.push(Widget::list(vec_empty()))
+    data_kids.push(Widget::table(vec_empty()))
+    data_kids.push(Widget::tree(vec_empty()))
+    let data_cat = Widget::card(8.0f32, 8.0f32, data_kids)
+
+    // 自绘组目录
+    let mut draw_kids: Vec<Widget> = Vec::new()
+    draw_kids.push(Widget::canvas(100.0f32, 80.0f32))
+    draw_kids.push(Widget::painter(80.0f32, 60.0f32))
+    draw_kids.push(Widget::custom(Style::default(), 1, 0, 60.0f32, 40.0f32))
+    let draw_cat = Widget::card(8.0f32, 8.0f32, draw_kids)
+
+    let mut root_kids: Vec<Widget> = Vec::new()
+    root_kids.push(layout_cat)
+    root_kids.push(text_cat)
+    root_kids.push(input_cat)
+    root_kids.push(overlay_cat)
+    root_kids.push(data_cat)
+    root_kids.push(draw_cat)
+    let root = Widget::column(8.0f32, 12.0f32, root_kids)
+    let tree = layout_widget(&root, 320.0f32, 480.0f32)
+    println(`catalog_nodes=${tree.len()}`)
+    let r = tree.rect_of(0)
+    println(`root=${r.width as i32}x${r.height as i32}`)
+}
+
+fn vec_empty(): Vec<Widget> {
+    let mut v: Vec<Widget> = Vec::new()
+    return v
+}

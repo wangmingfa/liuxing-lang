@@ -522,6 +522,36 @@ fn hello_demo_minimal_ui_layouts_and_prints_expected_rects() {
 }
 
 #[test]
+fn catalog_demo_component_catalog_layouts_and_prints_expected_rects() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("lx-lxui-catalog-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/catalog/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "catalog demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    // catalog 组件目录：六组各一类，layout 求解后打印节点数与根矩形。
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec!["catalog_nodes=26", "root=320x480",],
+        "stdout 不符合预期\nstderr:\n{stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn framework_demo_layouts_and_prints_expected_rects() {
     let root = repo_root();
     let dir = std::env::temp_dir().join(format!("lx-lxui-framework-{}", std::process::id()));

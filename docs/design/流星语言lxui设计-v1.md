@@ -493,6 +493,14 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - 示例 `packages/lxui/examples/hello/`（全 ASCII：节点数与根矩形）；回归 `crates/lx/tests/lxui.rs::hello_demo_minimal_ui_layouts_and_prints_expected_rects`（2 行断言：3 节点、根 320x200）。
 - 后续：§10.2 其余八个示例（catalog/list/canvas/icons/theme/windows/overlay/i18n）逐个移植；阶段 0 FFI 地基待落地。
 
+### 7.11 阶段 5 验收：catalog 示例（2026-12-19）
+
+按 §10.2「示例移植」建 catalog 示例 `packages/lxui/examples/catalog/`：组件目录——用六组 widget 构造函数搭分类目录（布局/文本/输入/浮层/数据/自绘各一类），`layout_widget` 求解后打印节点数与根矩形。
+
+- 踩坑：`section` 构造函数未实现（§5.1 导航行标签未落地），改用 `Widget::card` 作分类容器。
+- 示例 `packages/lxui/examples/catalog/`（全 ASCII：节点数与根矩形）；回归 `crates/lx/tests/lxui.rs::catalog_demo_component_catalog_layouts_and_prints_expected_rects`（2 行断言：26 节点、根 320x480）。
+- 后续：§10.2 其余七个示例（list/canvas/icons/theme/windows/overlay/i18n）逐个移植；阶段 0 FFI 地基待落地。
+
 ## 8. 明确不做（省得下次重复讨论）
 
 | 不做 | 理由 |
