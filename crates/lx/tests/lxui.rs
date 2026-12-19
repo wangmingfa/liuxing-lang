@@ -195,6 +195,53 @@ fn bidi_demo_matches_unicode_official_anchors() {
 }
 
 #[test]
+fn widget_demo_layout_group_constructors_print_expected_styles() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("lx-lxui-widgets-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/widget_demo/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "widget demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    // 阶段 5 布局组 16 个构造函数 + separator/spacer：direction/gap/wrap/columns/both_axes 逐行断言。
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec![
+            "row_dir=Row row_gap=8 row_wrap=false row_cols=0 row_both=false",
+            "column_dir=Column column_gap=8 column_wrap=false column_cols=0 column_both=false",
+            "flow_dir=Row flow_gap=8 flow_wrap=true flow_cols=0 flow_both=false",
+            "grid_dir=Row grid_gap=8 grid_wrap=true grid_cols=3 grid_both=false",
+            "grid_cols_dir=Row grid_cols_gap=0 grid_cols_wrap=true grid_cols_cols=3 grid_cols_both=false",
+            "stack_dir=Stack stack_gap=0 stack_wrap=false stack_cols=0 stack_both=false",
+            "card_dir=Column card_gap=8 card_wrap=false card_cols=0 card_both=false",
+            "scroll_dir=Column scroll_gap=0 scroll_wrap=false scroll_cols=0 scroll_both=true",
+            "overlay_dir=Column overlay_gap=0 overlay_wrap=false overlay_cols=0 overlay_both=false",
+            "resizable_dir=Column resizable_gap=0 resizable_wrap=false resizable_cols=0 resizable_both=false",
+            "available_width_dir=Column available_width_gap=0 available_width_wrap=false available_width_cols=0 available_width_both=false",
+            "segmented_dir=Row segmented_gap=0 segmented_wrap=false segmented_cols=0 segmented_both=false",
+            "steps_dir=Column steps_gap=0 steps_wrap=false steps_cols=0 steps_both=false",
+            "breadcrumb_dir=Row breadcrumb_gap=0 breadcrumb_wrap=false breadcrumb_cols=0 breadcrumb_both=false",
+            "sep_ok",
+            "spacer_w=Fixed spacer_h=Fixed",
+        ],
+        "stdout 不符合预期\nstderr:\n{stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn framework_demo_layouts_and_prints_expected_rects() {
     let root = repo_root();
     let dir = std::env::temp_dir().join(format!("lx-lxui-framework-{}", std::process::id()));

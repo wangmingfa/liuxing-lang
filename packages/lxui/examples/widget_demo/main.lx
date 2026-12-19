@@ -1,0 +1,58 @@
+// lxui 布局组 widget 构造函数演示（设计稿阶段 5 第一批）。
+// 运行方式（仓库根目录）：./target/debug/lx run packages/lxui/examples/widget_demo/main.lx
+// 输出为纯 ASCII：每例打印 direction/gap/wrap/columns/both_axes，便于逐行断言。
+
+use lxui::style::Direction
+use lxui::style::Sizing
+use lxui::widget::Widget
+
+fn dir_name(d: Direction): str {
+    match d {
+        Direction::Row => "Row",
+        Direction::Column => "Column",
+        Direction::Stack => "Stack",
+    }
+}
+
+fn sizing_name(s: Sizing): str {
+    match s {
+        Sizing::Fit => "Fit",
+        Sizing::Grow(_) => "Grow",
+        Sizing::Fixed(_) => "Fixed",
+        Sizing::Percent(_) => "Percent",
+    }
+}
+
+fn show(label: str, w: Widget) {
+    let s = w.style
+    println(`${label}_dir=${dir_name(s.direction)} ${label}_gap=${s.gap} ${label}_wrap=${s.wrap} ${label}_cols=${s.columns} ${label}_both=${w.both_axes}`)
+}
+
+fn kids(): Vec<Widget> {
+    let mut v: Vec<Widget> = Vec::new()
+    v.push(Widget::spacer(10.0f32, 10.0f32))
+    v.push(Widget::spacer(10.0f32, 10.0f32))
+    return v
+}
+
+fn main() {
+    show("row", Widget::row(8.0f32, 16.0f32, kids()))
+    show("column", Widget::column(8.0f32, 16.0f32, kids()))
+    show("flow", Widget::flow(8.0f32, 16.0f32, kids()))
+    show("grid", Widget::grid(8.0f32, 16.0f32, 3, kids()))
+    show("grid_cols", Widget::grid_cols(3, kids()))
+    show("stack", Widget::stack(kids()))
+    show("card", Widget::card(8.0f32, 16.0f32, kids()))
+    show("scroll", Widget::scroll(kids()))
+    show("overlay", Widget::overlay(kids()))
+    show("resizable", Widget::resizable(kids()))
+    show("available_width", Widget::available_width(kids()))
+    show("segmented", Widget::segmented(kids()))
+    show("steps", Widget::steps(kids()))
+    show("breadcrumb", Widget::breadcrumb(kids()))
+    // separator / spacer 无 children，单独验证
+    let sep = Widget::separator()
+    println(`sep_ok`)
+    let sp = Widget::spacer(40.0f32, 20.0f32)
+    println(`spacer_w=${sizing_name(sp.style.width)} spacer_h=${sizing_name(sp.style.height)}`)
+}

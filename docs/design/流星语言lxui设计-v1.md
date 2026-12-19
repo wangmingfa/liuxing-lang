@@ -412,6 +412,19 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - 示例 `packages/lxui/examples/bidi_demo/`（全 ASCII 输出）；回归 `crates/lx/tests/lxui.rs::bidi_demo_matches_unicode_official_anchors`。
 - 后续：阶段 2 剩余的字形 shaping（FFI HarfBuzz）、行排版仍未做；本批解决「混合方向文本按视觉顺序摆放」。
 
+### 7.3 阶段 5 第一批落地：布局组 widget 构造函数（2026-12-19）
+
+`packages/lxui/widget.lx` 新增布局组 17 标签中的 16 个构造函数（`container` 已存在保留），按 §5.1 布局组顺序、§5.2 属性→实参规则、§5.3 子节点展开设计：
+
+- **容器类**（带 `gap`/`p`/`children`，或 `cols`/`children`）：`row`（`Style::row()`）/ `column`（`Style::column()`）/ `flow`（`Style::row().flex_wrap()`）/ `grid`（`Style::grid_cols(cols)`）/ `grid_cols`（`Style::grid_cols(cols)`）/ `stack`（`Style::stack()`）/ `card`（column + `rounded` + `shadow`）。
+- **滚动/浮层/特殊容器**（带 `children`）：`scroll`（column + `scroll_both(true)`）/ `overlay`（column + `absolute()`）/ `resizable` / `available_width`（column + `w_fill()`）/ `segmented`（row）/ `steps`（column）/ `breadcrumb`（row）。
+- **特殊类**：`separator`（`Content::Rule`）/ `spacer(w, h)`（`Content::Box` + `w`/`h`）。
+- 形参表按 DSL 稿 §5.4 命名规则；命名参数 + 默认值由阶段 4 DSL 展开器承担（`column(gap = 8, p = 16, children = __c0)`），构造函数本身用位置参数。
+- `scroll` 容器构造函数与阶段 3 的 `scroll_to`（设偏移）链式方法区分（lx 不支持重载）。
+- `resizable`/`available_width`/`segmented`/`steps`/`breadcrumb` 为简化实现（容器类 + 特定 Style 配置），后续按 cpui 语义细化。
+- 示例 `packages/lxui/examples/widget_demo/`（全 ASCII：direction/gap/wrap/columns/both_axes）；回归 `crates/lx/tests/lxui.rs::widget_demo_layout_group_constructors_print_expected_styles`（17 行断言）。
+- 后续：阶段 5 剩余五组（文本 14 / 输入 25 / 浮层 17 / 数据 8 / 自绘 3）按六组顺序推进；阶段 4 DSL 内置映射待命名参数 + 默认值落地。
+
 ## 8. 明确不做（省得下次重复讨论）
 
 | 不做 | 理由 |
