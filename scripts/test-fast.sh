@@ -64,7 +64,10 @@ for line in sys.stdin:
     except ValueError:
         continue
     if d.get("executable") and d.get("profile", {}).get("test"):
-        print(d["executable"])
+        # Windows 上 cargo 给的是 `D:\\a\\...\\x.exe`；反斜杠会被后面的 xargs 当转义符吃掉
+        # （`D:\\a\\b` → `D:ab`，GitHub Actions windows runner 上 92/92 全灭）。
+        # 统一换成正斜杠：MSYS bash / CreateProcess 都接受 `D:/a/...`，且 xargs 不再改写路径。
+        print(d["executable"].replace("\\", "/"))
 ' > "$BINLIST"
 
 N="$(wc -l < "$BINLIST" | tr -d ' ')"
@@ -73,6 +76,17 @@ if [ "$N" -eq 0 ]; then
     exit 1
 fi
 echo "test-fast: $N 个测试二进制，并行度 ${PARALLEL}×${THREADS}，LX_OPT_LEVEL=$OPT"
+
+# 预检：路径解析坏了（例如反斜杠被吃掉）时直接报清楚的错，而不是 92 个二进制「全失败」。
+MISSING=""
+while IFS= read -r bin; do
+    [ -f "$bin" ] || MISSING="$MISSING$bin"$'\n'
+done < "$BINLIST"
+if [ -n "$MISSING" ]; then
+    echo "test-fast: 以下测试二进制不存在（cargo 输出路径解析失败？）" >&2
+    printf '%s' "$MISSING" >&2
+    exit 1
+fi
 
 # 每个 worker 跑一个二进制：把失败二进制路径写进 FAILLIST 供汇总。
 # 用 sh -c 传参，避免把含空格路径拆开。

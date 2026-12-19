@@ -12,7 +12,7 @@
 
 ## 进行中
 
-（当前无进行中任务——上一条 `feat/dsl-str-roots` 已完成并入 main，见已完成表。）
+| CI windows job 修复：`scripts/test-fast.sh` 的 `xargs -I{}` 把 cargo 输出的 `D:\a\...` 反斜杠当转义吃掉（路径变 `D:aliuxing...`，windows runner 92/92 全灭） | doubao | fix/ci-windows-testfast | 12-19 | `scripts/test-fast.sh` |
 
 
 
