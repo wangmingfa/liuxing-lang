@@ -313,7 +313,8 @@ impl Widget {
     }
 
     /// 设置滚动偏移（物理像素）。
-    fn scroll(self, x: i32, y: i32): Widget {
+    /// 设置滚动偏移（物理像素）。链式方法，与 `scroll` 容器构造函数区分。
+    fn scroll_to(self, x: i32, y: i32): Widget {
         let mut w = self
         w.scroll_x = x
         w.scroll_y = y
@@ -494,5 +495,103 @@ impl Widget {
             Option::Some(v) => v,
             Option::None => self.content.intrinsic_size(),
         }
+    }
+
+    // ---- 阶段 5 布局组 widget 构造函数（17 标签，`container` 已存在保留）----
+
+    /// 水平排列容器（`row`）。
+    fn row(gap: f32, p: f32, children: Vec<Widget>): Widget {
+        let style = Style::row().gap(gap).p(p)
+        return Widget::new(style, Content::Box, children)
+    }
+
+    /// 垂直排列容器（`column`）。
+    fn column(gap: f32, p: f32, children: Vec<Widget>): Widget {
+        let style = Style::column().gap(gap).p(p)
+        return Widget::new(style, Content::Box, children)
+    }
+
+    /// 自动换行流式容器（`flow`）。
+    fn flow(gap: f32, p: f32, children: Vec<Widget>): Widget {
+        let style = Style::row().flex_wrap().gap(gap).p(p)
+        return Widget::new(style, Content::Box, children)
+    }
+
+    /// 网格容器（`grid`），`cols` 为列数。
+    fn grid(gap: f32, p: f32, cols: u32, children: Vec<Widget>): Widget {
+        let style = Style::grid_cols(cols).gap(gap).p(p)
+        return Widget::new(style, Content::Box, children)
+    }
+
+    /// 网格列数容器（`grid-cols`）。
+    fn grid_cols(cols: u32, children: Vec<Widget>): Widget {
+        let style = Style::grid_cols(cols)
+        return Widget::new(style, Content::Box, children)
+    }
+
+    /// 层叠容器（`stack`），子节点重叠。
+    fn stack(children: Vec<Widget>): Widget {
+        let style = Style::stack()
+        return Widget::new(style, Content::Box, children)
+    }
+
+    /// 卡片容器（`card`），带圆角与阴影。
+    fn card(gap: f32, p: f32, children: Vec<Widget>): Widget {
+        let style = Style::column().gap(gap).p(p).rounded(8.0f32).shadow(12.0f32, 2.0f32, Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.12f32))
+        return Widget::new(style, Content::Box, children)
+    }
+
+    /// 可滚动容器（`scroll`），两轴都可滚动。
+    fn scroll(children: Vec<Widget>): Widget {
+        let style = Style::column()
+        return Widget::new(style, Content::Box, children).scroll_both(true)
+    }
+
+    /// 浮层容器（`overlay`），绝对定位覆盖父节点。
+    fn overlay(children: Vec<Widget>): Widget {
+        let style = Style::column().absolute()
+        return Widget::new(style, Content::Box, children)
+    }
+
+    /// 可调整大小容器（`resizable`），简化实现：垂直容器，调整由上层处理。
+    fn resizable(children: Vec<Widget>): Widget {
+        let style = Style::column()
+        return Widget::new(style, Content::Box, children)
+    }
+
+    /// 可用宽度容器（`available-width`），宽度填满父节点供子节点测量。
+    fn available_width(children: Vec<Widget>): Widget {
+        let style = Style::column().w_fill()
+        return Widget::new(style, Content::Box, children)
+    }
+
+    /// 分段容器（`segmented`），水平排列子节点。
+    fn segmented(children: Vec<Widget>): Widget {
+        let style = Style::row()
+        return Widget::new(style, Content::Box, children)
+    }
+
+    /// 步骤容器（`steps`），垂直排列子节点。
+    fn steps(children: Vec<Widget>): Widget {
+        let style = Style::column()
+        return Widget::new(style, Content::Box, children)
+    }
+
+    /// 面包屑容器（`breadcrumb`），水平排列子节点。
+    fn breadcrumb(children: Vec<Widget>): Widget {
+        let style = Style::row()
+        return Widget::new(style, Content::Box, children)
+    }
+
+    /// 分隔线（`separator`）。
+    fn separator(): Widget {
+        let style = Style::default()
+        return Widget::new(style, Content::Rule { color: Color::black(), thickness: 1.0f32 }, Vec::new())
+    }
+
+    /// 占位盒（`spacer`），固定尺寸。
+    fn spacer(w: f32, h: f32): Widget {
+        let style = Style::default().w(w).h(h)
+        return Widget::new(style, Content::Box, Vec::new())
     }
 }

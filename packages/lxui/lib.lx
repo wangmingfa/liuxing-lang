@@ -43,6 +43,16 @@
 //!   base_level 由调用方显式传入，auto 方向 / ES-ET-CS 细分 / 深层嵌套 isolate 与
 //!   多层嵌套括号为边界，对拍锚点取自 Unicode 官方 BidiCharacterTest.txt
 //!
+//! 布局组 widget 构造函数（设计稿阶段 5 第一批）：
+//! - `lxui::widget`：布局组 17 标签中的 16 个新增构造函数（`container` 已存在保留）：
+//!   `row`/`column`/`flow`/`grid`/`grid_cols`/`stack`/`card`/`scroll`/`overlay`/
+//!   `resizable`/`available_width`/`segmented`/`steps`/`breadcrumb`/`separator`/`spacer`；
+//!   容器类带 `gap`/`p`/`children`（或 `cols`），特殊类带特定属性；形参表按 DSL 稿 §5.4
+//!   命名规则（全小写 → 自由函数，`kebab-case` → `snake_case`），命名参数 + 默认值
+//!   由阶段 4 DSL 展开器承担。`scroll` 容器构造函数与 `scroll_to` 链式方法区分。
+//!   `resizable`/`available_width`/`segmented`/`steps`/`breadcrumb` 为简化实现（容器类 +
+//!   特定 Style 配置），后续按 cpui 语义细化。
+//!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。

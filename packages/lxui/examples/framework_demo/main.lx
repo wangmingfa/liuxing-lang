@@ -282,7 +282,7 @@ fn main() {
     // 滚动偏移与内容 extent，以及 scale=2 时按块平移后的逻辑坐标。
     let sc1 = Widget::boxed(Style::default().w(50.0f32).h(20.0f32))
     let sc2 = Widget::boxed(Style::default().w(50.0f32).h(20.0f32))
-    let sc = Widget::container(Style::column().w(100.0f32).h(100.0f32).gap(2.0f32), Vec::new()).child(sc1).child(sc2).scroll(0, 30)
+    let sc = Widget::container(Style::column().w(100.0f32).h(100.0f32).gap(2.0f32), Vec::new()).child(sc1).child(sc2).scroll_to(0, 30)
     let sct = layout_widget(&sc, 100.0f32, 100.0f32)
     let s1r = sct.rect_of(1)
     let s2r = sct.rect_of(2)
