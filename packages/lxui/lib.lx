@@ -101,6 +101,10 @@
 //!   数据/自绘），`layout_widget` 求解后打印节点数与根矩形。验收锚点：27 节点、
 //!   根 320x480。
 //!
+//! hello 示例（设计稿阶段 5 验收 §10.2）：
+//! - `examples/hello/`：最小 UI 树——column 根 + heading + text，`layout_widget`
+//!   求解后打印节点数与根矩形。验收锚点：3 节点、根 320x200。
+//!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。

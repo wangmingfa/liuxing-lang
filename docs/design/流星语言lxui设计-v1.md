@@ -486,6 +486,13 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - 示例 `packages/lxui/examples/gallery/`（全 ASCII：节点数与根矩形）；回归 `crates/lx/tests/lxui.rs::gallery_demo_six_groups_widgets_layout_and_prints_expected_rects`（2 行断言：27 节点、根 320x480）。
 - 后续：§10.2 其余九个示例（hello/catalog/list/canvas/icons/theme/windows/overlay/i18n）逐个移植；阶段 0 FFI 地基待落地。
 
+### 7.10 阶段 5 验收：hello 示例（2026-12-19）
+
+按 §10.2「示例移植」建 hello 示例 `packages/lxui/examples/hello/`：最小 UI 树——column 根 + heading + text，`layout_widget` 求解后打印节点数与根矩形。
+
+- 示例 `packages/lxui/examples/hello/`（全 ASCII：节点数与根矩形）；回归 `crates/lx/tests/lxui.rs::hello_demo_minimal_ui_layouts_and_prints_expected_rects`（2 行断言：3 节点、根 320x200）。
+- 后续：§10.2 其余八个示例（catalog/list/canvas/icons/theme/windows/overlay/i18n）逐个移植；阶段 0 FFI 地基待落地。
+
 ## 8. 明确不做（省得下次重复讨论）
 
 | 不做 | 理由 |
