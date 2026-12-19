@@ -74,6 +74,15 @@
 //!   （toggle_group/radio_group/tabs/collapsible/accordion/form/field）带 children。
 //!   `checkbox` 复用 Check 变体；`form`/`field` 为简化容器（column + gap）。
 //!
+//! 浮层与菜单组 widget 构造函数（设计稿阶段 5 第四批）：
+//! - `lxui::widget`：浮层与菜单组 17 标签构造函数：`popover`/`dialog`/`alert_dialog`/
+//!   `sheet`/`drawer`/`dropdown_menu`/`context_menu`/`menu_bar`/`menu`/`menu_item`/
+//!   `submenu`/`menu_label`/`menu_separator`/`toast`/`tooltip`/`hover_card`/`floating_panel`。
+//!   浮层类（popover/dialog/alert_dialog/sheet/drawer/dropdown_menu/context_menu/
+//!   menu/hover_card/floating_panel）为带阴影背景的容器（Content::Box + children）；
+//!   菜单项（menu_item/submenu/menu_label）为 label 文本（Content::Text）；menu_separator
+//!   为 Rule；toast/tooltip 为文本提示。`menu_bar` 为水平容器。
+//!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。

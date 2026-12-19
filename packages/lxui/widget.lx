@@ -816,4 +816,108 @@ impl Widget {
         let style = Style::column().gap(4.0f32)
         return Widget::new(style, Content::Box, children)
     }
+
+    // ---- 阶段 5 第四批：浮层与菜单组 widget 构造函数（17 标签）----
+
+    /// 弹出气泡（`popover`），容器。
+    fn popover(children: Vec<Widget>): Widget {
+        let style = Style::column().bg(Color::rgba(1.0f32, 1.0f32, 1.0f32, 1.0f32)).rounded(8.0f32).shadow(12.0f32, 2.0f32, Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.16f32))
+        return Widget::new(style, Content::Box, children)
+    }
+
+    /// 对话框（`dialog`），标题 + children。
+    fn dialog(title: str, children: Vec<Widget>): Widget {
+        let style = Style::column().bg(Color::rgba(1.0f32, 1.0f32, 1.0f32, 1.0f32)).rounded(10.0f32).shadow(20.0f32, 4.0f32, Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.2f32)).p(20.0f32)
+        return Widget::new(style, Content::Box, children)
+    }
+
+    /// 警告对话框（`alert-dialog`），标题 + children。
+    fn alert_dialog(title: str, children: Vec<Widget>): Widget {
+        let style = Style::column().bg(Color::rgba(1.0f32, 1.0f32, 1.0f32, 1.0f32)).rounded(10.0f32).shadow(20.0f32, 4.0f32, Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.2f32)).p(20.0f32)
+        return Widget::new(style, Content::Box, children)
+    }
+
+    /// 底部抽屉（`sheet`），容器。
+    fn sheet(children: Vec<Widget>): Widget {
+        let style = Style::column().bg(Color::rgba(1.0f32, 1.0f32, 1.0f32, 1.0f32)).rounded(12.0f32).shadow(20.0f32, -4.0f32, Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.2f32))
+        return Widget::new(style, Content::Box, children)
+    }
+
+    /// 侧边抽屉（`drawer`），容器。
+    fn drawer(children: Vec<Widget>): Widget {
+        let style = Style::column().bg(Color::rgba(1.0f32, 1.0f32, 1.0f32, 1.0f32)).rounded(8.0f32).shadow(16.0f32, 0.0f32, Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.16f32))
+        return Widget::new(style, Content::Box, children)
+    }
+
+    /// 下拉菜单（`dropdown-menu`），容器。
+    fn dropdown_menu(children: Vec<Widget>): Widget {
+        let style = Style::column().bg(Color::rgba(1.0f32, 1.0f32, 1.0f32, 1.0f32)).rounded(8.0f32).shadow(12.0f32, 2.0f32, Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.16f32)).p(4.0f32)
+        return Widget::new(style, Content::Box, children)
+    }
+
+    /// 右键菜单（`context-menu`），容器。
+    fn context_menu(children: Vec<Widget>): Widget {
+        let style = Style::column().bg(Color::rgba(1.0f32, 1.0f32, 1.0f32, 1.0f32)).rounded(8.0f32).shadow(12.0f32, 2.0f32, Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.16f32)).p(4.0f32)
+        return Widget::new(style, Content::Box, children)
+    }
+
+    /// 菜单栏（`menu-bar`），水平容器。
+    fn menu_bar(children: Vec<Widget>): Widget {
+        let style = Style::row()
+        return Widget::new(style, Content::Box, children)
+    }
+
+    /// 菜单（`menu`），垂直容器。
+    fn menu(children: Vec<Widget>): Widget {
+        let style = Style::column().bg(Color::rgba(1.0f32, 1.0f32, 1.0f32, 1.0f32)).rounded(8.0f32).shadow(12.0f32, 2.0f32, Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.16f32)).p(4.0f32)
+        return Widget::new(style, Content::Box, children)
+    }
+
+    /// 菜单项（`menu-item`），label 文本。
+    fn menu_item(label: str): Widget {
+        let style = Style::default().h(32.0f32)
+        return Widget::new(style, Content::Text { text: label, size: 14.0f32, color: Color::rgba(0.15f32, 0.15f32, 0.18f32, 1.0f32), wrap: false, line_clamp: 0 }, Vec::new())
+    }
+
+    /// 子菜单（`submenu`），label 文本。
+    fn submenu(label: str): Widget {
+        let style = Style::default().h(32.0f32)
+        return Widget::new(style, Content::Text { text: label, size: 14.0f32, color: Color::rgba(0.15f32, 0.15f32, 0.18f32, 1.0f32), wrap: false, line_clamp: 0 }, Vec::new())
+    }
+
+    /// 菜单标签（`menu-label`），label 文本。
+    fn menu_label(label: str): Widget {
+        let style = Style::default().h(28.0f32)
+        return Widget::new(style, Content::Text { text: label, size: 12.0f32, color: Color::rgba(0.45f32, 0.45f32, 0.48f32, 1.0f32), wrap: false, line_clamp: 0 }, Vec::new())
+    }
+
+    /// 菜单分隔线（`menu-separator`）。
+    fn menu_separator(): Widget {
+        let style = Style::default()
+        return Widget::new(style, Content::Rule { color: Color::rgba(0.92f32, 0.92f32, 0.94f32, 1.0f32), thickness: 1.0f32 }, Vec::new())
+    }
+
+    /// 轻提示（`toast`），message 文本。
+    fn toast(message: str): Widget {
+        let style = Style::default().bg(Color::rgba(0.2f32, 0.2f32, 0.22f32, 1.0f32)).rounded(8.0f32).p(10.0f32)
+        return Widget::new(style, Content::Text { text: message, size: 14.0f32, color: Color::rgba(1.0f32, 1.0f32, 1.0f32, 1.0f32), wrap: true, line_clamp: 0 }, Vec::new())
+    }
+
+    /// 提示气泡（`tooltip`），content 文本。
+    fn tooltip(content: str): Widget {
+        let style = Style::default().bg(Color::rgba(0.15f32, 0.15f32, 0.18f32, 1.0f32)).rounded(6.0f32).p(6.0f32)
+        return Widget::new(style, Content::Text { text: content, size: 12.0f32, color: Color::rgba(1.0f32, 1.0f32, 1.0f32, 1.0f32), wrap: false, line_clamp: 0 }, Vec::new())
+    }
+
+    /// 悬停卡片（`hover-card`），container 容器。
+    fn hover_card(children: Vec<Widget>): Widget {
+        let style = Style::column().bg(Color::rgba(1.0f32, 1.0f32, 1.0f32, 1.0f32)).rounded(8.0f32).shadow(12.0f32, 2.0f32, Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.16f32)).p(12.0f32)
+        return Widget::new(style, Content::Box, children)
+    }
+
+    /// 浮动面板（`floating-panel`），容器。
+    fn floating_panel(children: Vec<Widget>): Widget {
+        let style = Style::column().bg(Color::rgba(1.0f32, 1.0f32, 1.0f32, 1.0f32)).rounded(8.0f32).shadow(12.0f32, 2.0f32, Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.16f32))
+        return Widget::new(style, Content::Box, children)
+    }
 }

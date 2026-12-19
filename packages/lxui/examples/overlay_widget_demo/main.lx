@@ -1,0 +1,68 @@
+// lxui 浮层与菜单组 widget 构造函数演示（设计稿阶段 5 第四批）。
+// 运行方式（仓库根目录）：./target/debug/lx run packages/lxui/examples/overlay_widget_demo/main.lx
+// 输出为纯 ASCII：每例打印内容类型与关键参数，便于逐行断言。
+
+use lxui::color::Color
+use lxui::style::Sizing
+use lxui::widget::Content
+use lxui::widget::Widget
+
+fn text_of(c: &Content): str {
+    match c {
+        Content::Text { text, .. } => text,
+        _ => "(non-text)",
+    }
+}
+
+fn sizing_name(s: Sizing): str {
+    match s {
+        Sizing::Fit => "Fit",
+        Sizing::Grow(_) => "Grow",
+        Sizing::Fixed(_) => "Fixed",
+        Sizing::Percent(_) => "Percent",
+    }
+}
+
+fn kids(): Vec<Widget> {
+    let mut v: Vec<Widget> = Vec::new()
+    v.push(Widget::spacer(10.0f32, 10.0f32))
+    return v
+}
+
+fn main() {
+    let po = Widget::popover(kids())
+    println(`popover_children=${po.children.len()}`)
+    let dlg = Widget::dialog("Confirm", kids())
+    println(`dialog_children=${dlg.children.len()}`)
+    let ad = Widget::alert_dialog("Warn", kids())
+    println(`alert_dialog_children=${ad.children.len()}`)
+    let sh = Widget::sheet(kids())
+    println(`sheet_children=${sh.children.len()}`)
+    let dr = Widget::drawer(kids())
+    println(`drawer_children=${dr.children.len()}`)
+    let dm = Widget::dropdown_menu(kids())
+    println(`dropdown_menu_children=${dm.children.len()}`)
+    let cm = Widget::context_menu(kids())
+    println(`context_menu_children=${cm.children.len()}`)
+    let mb = Widget::menu_bar(kids())
+    println(`menu_bar_children=${mb.children.len()}`)
+    let m = Widget::menu(kids())
+    println(`menu_children=${m.children.len()}`)
+    let mi = Widget::menu_item("Open")
+    println(`menu_item=${text_of(&mi.content)}`)
+    let sm = Widget::submenu("More")
+    println(`submenu=${text_of(&sm.content)}`)
+    let ml = Widget::menu_label("File")
+    println(`menu_label=${text_of(&ml.content)}`)
+    let ms = Widget::menu_separator()
+    println(`menu_separator_ok`)
+    let t = Widget::toast("Saved")
+    println(`toast=${text_of(&t.content)}`)
+    let tt = Widget::tooltip("Click here")
+    println(`tooltip=${text_of(&tt.content)}`)
+    let hc = Widget::hover_card(kids())
+    println(`hover_card_children=${hc.children.len()}`)
+    let fp = Widget::floating_panel(kids())
+    println(`floating_panel_children=${fp.children.len()}`)
+    // 占位：验证 shadow 字段存在
+}

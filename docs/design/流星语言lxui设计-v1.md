@@ -448,6 +448,18 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - 示例 `packages/lxui/examples/input_widget_demo/`（全 ASCII：内容类型与关键参数）；回归 `crates/lx/tests/lxui.rs::input_widget_demo_control_group_constructors_print_expected_contents`（23 行断言）。
 - 后续：阶段 5 剩余三组（浮层 17 / 数据 8 / 自绘 3）；阶段 4 DSL 内置映射待命名参数 + 默认值落地。
 
+### 7.6 阶段 5 第四批落地：浮层与菜单组 widget 构造函数（2026-12-19）
+
+`packages/lxui/widget.lx` 新增浮层与菜单组 17 标签构造函数，按 §5.1 分组顺序、§5.2 属性→实参规则设计：
+
+- **浮层类**（Content::Box + children，带阴影背景）：`popover`/`dialog`/`alert_dialog`/`sheet`/`drawer`/`dropdown_menu`/`context_menu`/`menu`/`hover_card`/`floating_panel`。
+- **菜单项类**（Content::Text）：`menu_item`/`submenu`/`menu_label`（label 文本）。
+- **分隔线**（Content::Rule）：`menu_separator`。
+- **文本提示**（Content::Text）：`toast`（深色背景）/ `tooltip`（深色小号）。
+- **水平容器**（Content::Box + children）：`menu_bar`。
+- 示例 `packages/lxui/examples/overlay_widget_demo/`（全 ASCII：内容类型与关键参数）；回归 `crates/lx/tests/lxui.rs::overlay_widget_demo_menu_group_constructors_print_expected_contents`（17 行断言）。
+- 后续：阶段 5 剩余两组（数据 8 / 自绘 3）；阶段 4 DSL 内置映射待命名参数 + 默认值落地。
+
 ## 8. 明确不做（省得下次重复讨论）
 
 | 不做 | 理由 |

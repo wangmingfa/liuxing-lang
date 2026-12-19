@@ -340,6 +340,54 @@ fn input_widget_demo_control_group_constructors_print_expected_contents() {
 }
 
 #[test]
+fn overlay_widget_demo_menu_group_constructors_print_expected_contents() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("lx-lxui-overlay-widgets-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/overlay_widget_demo/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "overlay widget demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    // 阶段 5 第四批浮层与菜单组 17 个构造函数：内容类型与关键参数逐行断言。
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec![
+            "popover_children=1",
+            "dialog_children=1",
+            "alert_dialog_children=1",
+            "sheet_children=1",
+            "drawer_children=1",
+            "dropdown_menu_children=1",
+            "context_menu_children=1",
+            "menu_bar_children=1",
+            "menu_children=1",
+            "menu_item=Open",
+            "submenu=More",
+            "menu_label=File",
+            "menu_separator_ok",
+            "toast=Saved",
+            "tooltip=Click here",
+            "hover_card_children=1",
+            "floating_panel_children=1",
+        ],
+        "stdout 不符合预期\nstderr:\n{stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn framework_demo_layouts_and_prints_expected_rects() {
     let root = repo_root();
     let dir = std::env::temp_dir().join(format!("lx-lxui-framework-{}", std::process::id()));
