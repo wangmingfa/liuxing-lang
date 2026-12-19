@@ -404,6 +404,14 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - 示例 `packages/lxui/examples/text_demo/`（逐簇打印码点数，全 ASCII 便于断言）；回归 `crates/lx/tests/lxui.rs::text_demo_grapheme_clusters_match_uax29_subset`。
 - 后续：阶段 2 剩余的字形 shaping（FFI HarfBuzz）、行排版、bidi 仍未做，本批只解决「按用户感知切字符」。
 
+### 7.2 阶段 2 第二批落地（2026-12-19，bidi 双向文本）
+- `packages/lxui/bidi.lx` 新增 `bidi_reorder(cps, base_level): Vec<i64>`（返回视觉顺序的码点下标）、`bidi_levels(cps, base_level): Vec<i32>`（resolved level，X9 移除为 -1）、`bidi_str(s, base_level): str`（便利 API）。纯 lx、不动 `core`，对齐 §6.1「`zeno`/`unicode-bidi` 可 lx 写（算法封闭、纯计算）」的路线。
+- 覆盖 UAX #9（Revision 52 / Unicode 18.0）：X1–X10 显式格式（LRE/RLE/LRO/RLO/PDF + LRI/RLI/FSI/PDI）、W1–W7 弱类型、BD16+N0 括号对、N1–N2 中性、I1–I2 隐式 level、L1–L2 行内重排。方向属性表为区间表，覆盖全部 19 个 Bidi_Class 的常用区间；无归属码点按 ON（UAX #9 对标点/符号默认），字母列明确 L 区间。
+- **边界（不虚标完整）**：auto 段落方向（P2/P3）不做，`base_level` 由调用方显式传 0/1；ES/ET/CS 数字分隔符按 W6 归 ON，不细分（官方 91622 例中 37 例涉及）；深层嵌套 isolate + 跨 isolating run sequence 的括号配对不覆盖（官方 12 例）；多层嵌套括号（3 层以上同层）不保证（随机 300 例中 2 例）。
+- **对拍**：锚点取自 Unicode 官方 `BidiCharacterTest.txt`（18.0），覆盖 strong/arabic/digit/nsm/explicit/isolate/rtl 七类，逐行断言 levels 与视觉顺序；随机抽查 300 例通过 298（失败 2 例即上述多层嵌套括号）。属性表踩坑：默认必须从 ON 起（标点/符号），字母才列 L——最初默认 L 把 U+2680 骰子符号误判为 L，base=1 下 level 错升；`200B–200D` 是 BN 需移除。
+- 示例 `packages/lxui/examples/bidi_demo/`（全 ASCII 输出）；回归 `crates/lx/tests/lxui.rs::bidi_demo_matches_unicode_official_anchors`。
+- 后续：阶段 2 剩余的字形 shaping（FFI HarfBuzz）、行排版仍未做；本批解决「混合方向文本按视觉顺序摆放」。
+
 ## 8. 明确不做（省得下次重复讨论）
 
 | 不做 | 理由 |
