@@ -1243,6 +1243,16 @@ pub fn check_std_with_locals(prog: &Program) -> (Vec<Diag>, LocalSyms) {
     (dedup_diags(c.diags), c.local_syms)
 }
 
+/// S0 插桩开关：`LX_SEMA_PROFILE=1` 时逐阶段往 stderr 打印耗时与表规模。
+fn profiling_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("LX_SEMA_PROFILE")
+            .map(|v| v == "1" || v == "true")
+            .unwrap_or(false)
+    })
+}
+
 /// 同一诊断可能从签名登记与函数体检查两遍降低类型时各报一次（如返回类型
 /// `Option<&mut T>` 的 LX0303）；按 (code, msg, span) 去重，保持首次出现顺序。
 fn dedup_diags(diags: Vec<Diag>) -> Vec<Diag> {
@@ -1459,24 +1469,95 @@ impl Checker {
 
     /// 检查流水线：声明 → 内建类型 → 签名 → 析构分析 → 函数体 → 借用后置判定
     fn run(&mut self, prog: &Program) {
+        // S0 插桩（LX_SEMA_PROFILE=1）：逐阶段计时 + 表规模，零开销时可整体删掉
+        let prof = profiling_enabled();
+        let t_all = std::time::Instant::now();
+        let mut t_lap = t_all;
+        macro_rules! lap {
+            ($name:literal) => {
+                if prof {
+                    let now = std::time::Instant::now();
+                    eprintln!(
+                        "[sema] {:<24} {:>8.2} ms",
+                        $name,
+                        (now - t_lap).as_secs_f64() * 1e3
+                    );
+                    t_lap = now;
+                }
+            };
+        }
         self.declare(prog);
+        lap!("declare");
         self.collect_module_uses(prog);
+        lap!("collect_module_uses");
         self.install_builtin_types();
+        lap!("install_builtin_types");
         self.lower_aliases();
+        lap!("lower_aliases");
         self.signatures(prog);
+        lap!("signatures");
         self.check_rawbuf_unsafe_share();
+        lap!("check_rawbuf_unsafe_share");
         self.check_trait_assoc_bounds(prog);
+        lap!("check_trait_assoc_bounds");
         self.check_trait_supertrait_impls();
+        lap!("check_trait_supertrait_impls");
         self.check_ord_impls(prog);
+        lap!("check_ord_impls");
         self.check_derive_eq_impls(prog);
+        lap!("check_derive_eq_impls");
         self.check_derive_hash_impls(prog);
+        lap!("check_derive_hash_impls");
         self.drop_analysis(prog);
+        lap!("drop_analysis");
         self.infer_globals(prog);
+        lap!("infer_globals");
         self.bodies(prog);
+        lap!("bodies");
         self.check_dyn_traits();
+        lap!("check_dyn_traits");
         self.check_consts(prog);
+        lap!("check_consts");
         self.resolve_borrows();
+        lap!("resolve_borrows");
         self.suspend_analysis();
+        lap!("suspend_analysis");
+        let _ = t_lap; // 最后一跳之后不再读，避免 unused_assignments
+        if prof {
+            eprintln!(
+                "[sema] {:<24} {:>8.2} ms  (items={})",
+                "TOTAL",
+                t_all.elapsed().as_secs_f64() * 1e3,
+                prog.items.len()
+            );
+            self.profile_shape();
+        }
+    }
+
+    /// S0 插桩：打印全局表规模，用于估算 `PreludeEnv` 的 fork（克隆）成本。
+    fn profile_shape(&self) {
+        let rows: [(&str, usize); 18] = [
+            ("fns", self.fns.len()),
+            ("methods", self.methods.len()),
+            ("structs", self.structs.len()),
+            ("enums", self.enums.len()),
+            ("extern_types", self.extern_types.len()),
+            ("type_aliases", self.type_aliases.len()),
+            ("consts", self.consts.len()),
+            ("globals", self.globals.len()),
+            ("traits", self.traits.len()),
+            ("trait_impls", self.trait_impls.len()),
+            ("trait_impl_sites", self.trait_impl_sites.len()),
+            ("trait_defaults", self.trait_defaults.len()),
+            ("trait_assocs", self.trait_assocs.len()),
+            ("drop_infos", self.drop_infos.len()),
+            ("module_uses", self.module_uses.len()),
+            ("use_bindings", self.use_bindings.len()),
+            ("pub_keys", self.pub_keys.len()),
+            ("suspend_edges", self.suspend_edges.len()),
+        ];
+        let s: Vec<String> = rows.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        eprintln!("[sema] tables: {}", s.join(" "));
     }
 
     /// M7（§16.3 真挂起）：传染分析 + E0408/E0409 后检查。

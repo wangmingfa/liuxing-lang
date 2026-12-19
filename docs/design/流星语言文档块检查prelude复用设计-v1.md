@@ -43,6 +43,38 @@ diags.extend(sema::check(&program));                // Checker::new + run，18 �
 `Checker` 是**单结构体、93 个字段**（`crates/lx/src/sema.rs:594`），
 `run` 是 18 个阶段的固定序列（`sema.rs:1461`，逐阶段归类见附录 A）。
 
+### 1.1 S0 插桩实测（2026-12-19，`LX_SEMA_PROFILE=1`）
+
+单块 md、release、`--no-cache`，`run()` 的 18 个阶段逐项计时：
+
+| 阶段 | 全量 prelude（6203 行） | 基础层（1644 行） | 占比 |
+| --- | ---: | ---: | --- |
+| `declare` | 7.96 ms | 1.87 ms | 6% |
+| `collect_module_uses` | 6.64 ms | 1.50 ms | 5% |
+| `signatures` | 9.56 ms | 1.72 ms | 7% |
+| `check_trait_assoc_bounds` | 8.37 ms | 1.28 ms | 6% |
+| `check_ord_impls` | 7.27 ms | 1.18 ms | 5% |
+| `check_derive_eq_impls` | 7.91 ms | 1.19 ms | 6% |
+| `check_derive_hash_impls` | 6.14 ms | 1.19 ms | 5% |
+| `check_consts` | 7.22 ms | 1.43 ms | 5% |
+| `resolve_borrows` | 4.77 ms | 0.30 ms | 4% |
+| **`bodies`** | **66.52 ms** | **7.19 ms** | **50%** |
+| 其余 8 个阶段合计 | 0.40 ms | 0.14 ms | ~0% |
+| **TOTAL** | **132.76 ms** | **19.04 ms** | 100% |
+
+表规模（全量 prelude 检查完，`prog.items = 2`：一个 `mod core` + 块本身）：
+`fns=116` `methods=198` `structs=14` `enums=6` `traits=5` `pub_keys=68` `drop_infos=14`
+`trait_assocs=1` `consts=3`，合计约 **420 项**（fork 的克隆规模就这么多）。
+
+**S0 结论：GO。**
+
+- 可省掉的成本 = `bodies`(50%) + 全表后置扫描(31%) + `declare`/`collect_module_uses`/`signatures`(18%) ≈ **99%**；
+  门槛「bodies + 后置 ≥ 50%」实际是 **81%**。
+- 表只有 420 项、且值多为 `HashMap<String, …>` 小结构，`clone` 预估 < 0.5 ms/块，可忽略。
+- 复用之后单块成本 ≈ 块自身的 lex/parse（< 0.2 ms）+ fork + 块自身 sema，落 **1 ms 量级**，
+  与 §0 的 3.3 s → 0.4–0.6 s 一致。
+- 插桩本身零开销：关闭时 `check docs` 仍是 3.7 s 量级（与 3.4 s 同一噪声区间）。
+
 ## 2. 目标 / 非目标
 
 **目标**
@@ -349,7 +381,7 @@ let mode = if n < PRELUDE_REUSE_MIN_BLOCKS { Mode::Subset } else { Mode::Reuse }
 
 ## 7. 分阶段落地
 
-**S0（先做，1 小时）：插桩量化，决定要不要继续**
+**S0（已完成，2026-12-19）：插桩量化，决定要不要继续**
 
 在 `run` 的每个阶段前后加计时（`LX_SEMA_PROFILE=1` 时向 stderr 输出一行），跑：
 
@@ -364,6 +396,9 @@ LX_SEMA_PROFILE=1 lx check docs --no-cache               # 全量：阶段累计
 
 **门槛**：若 `bodies` + 各后置阶段合计 < 50% 的单块成本（说明省不下来），放弃 A、只做 C；
 否则继续。
+
+**实测结论（2026-12-19）**：`bodies` 50% + 后置全表扫描 31% = 81%，远超门槛；表规模 420 项。
+结论 **GO**，进入 S1。数据见 §1.1。
 
 **S1（1–2 天）：分相 + `since` 记账，`.lx` 路径零行为变化**
 
