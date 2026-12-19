@@ -96,6 +96,11 @@
 //!   带 Style 参数）：`canvas`/`painter`（Content::Drawing 尺寸占位）。`custom` 为
 //!   第三方自定义控件逃生舱（Content::Custom：key + revision + 固有尺寸）。
 //!
+//! gallery 示例（设计稿阶段 5 验收 §10.2）：
+//! - `examples/gallery/`：用六组 widget 构造函数搭真实 UI 树（布局/文本/输入/浮层/
+//!   数据/自绘），`layout_widget` 求解后打印节点数与根矩形。验收锚点：27 节点、
+//!   根 320x480。
+//!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。
