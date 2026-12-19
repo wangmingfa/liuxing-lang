@@ -1,0 +1,58 @@
+// lxui list 示例（设计稿阶段 5 验收 §10.2）：列表示例——用数据组 widget
+// 构造函数搭列表/树/表格，layout 求解后打印节点数与根矩形。
+// 运行方式（仓库根目录）：./target/debug/lx run packages/lxui/examples/list/main.lx
+// 输出为纯 ASCII，便于逐行断言。
+
+use lxui::color::Color
+use lxui::layout::layout_widget
+use lxui::style::Style
+use lxui::widget::Widget
+
+fn main() {
+    // 列表：list + 多个 text 行
+    let mut row1: Vec<Widget> = Vec::new()
+    row1.push(Widget::text(Style::default(), "Row One", 14.0f32, Color::black()))
+    let mut row2: Vec<Widget> = Vec::new()
+    row2.push(Widget::text(Style::default(), "Row Two", 14.0f32, Color::black()))
+    let mut row3: Vec<Widget> = Vec::new()
+    row3.push(Widget::text(Style::default(), "Row Three", 14.0f32, Color::black()))
+    let mut list_kids: Vec<Widget> = Vec::new()
+    list_kids.push(Widget::list(row1))
+    list_kids.push(Widget::list(row2))
+    list_kids.push(Widget::list(row3))
+    let list_w = Widget::scroll(list_kids)
+
+    // 树：tree + tree_item 嵌套
+    let mut leaf1: Vec<Widget> = Vec::new()
+    leaf1.push(Widget::text(Style::default(), "leaf a", 12.0f32, Color::rgba(0.3f32, 0.3f32, 0.35f32, 1.0f32)))
+    let mut item1: Vec<Widget> = Vec::new()
+    item1.push(Widget::tree_item(leaf1))
+    let mut leaf2: Vec<Widget> = Vec::new()
+    leaf2.push(Widget::text(Style::default(), "leaf b", 12.0f32, Color::rgba(0.3f32, 0.3f32, 0.35f32, 1.0f32)))
+    let mut item2: Vec<Widget> = Vec::new()
+    item2.push(Widget::tree_item(leaf2))
+    let mut tree_kids: Vec<Widget> = Vec::new()
+    tree_kids.push(Widget::tree(item1))
+    tree_kids.push(Widget::tree(item2))
+    let tree_w = Widget::card(8.0f32, 8.0f32, tree_kids)
+
+    // 表格：table + table_column
+    let mut col1: Vec<Widget> = Vec::new()
+    col1.push(Widget::text(Style::default(), "Name", 12.0f32, Color::rgba(0.45f32, 0.45f32, 0.48f32, 1.0f32)))
+    let mut col2: Vec<Widget> = Vec::new()
+    col2.push(Widget::text(Style::default(), "Value", 12.0f32, Color::rgba(0.45f32, 0.45f32, 0.48f32, 1.0f32)))
+    let mut table_kids: Vec<Widget> = Vec::new()
+    table_kids.push(Widget::table_column(col1))
+    table_kids.push(Widget::table_column(col2))
+    let table_w = Widget::table(table_kids)
+
+    let mut root_kids: Vec<Widget> = Vec::new()
+    root_kids.push(list_w)
+    root_kids.push(tree_w)
+    root_kids.push(table_w)
+    let root = Widget::column(8.0f32, 12.0f32, root_kids)
+    let tree = layout_widget(&root, 320.0f32, 480.0f32)
+    println(`list_nodes=${tree.len()}`)
+    let r = tree.rect_of(0)
+    println(`root=${r.width as i32}x${r.height as i32}`)
+}
