@@ -1,0 +1,41 @@
+// lxui windows 示例（设计稿阶段 5 验收 §10.2）：窗口示例——用浮层类 widget
+// 构造函数搭对话框/抽屉/底部表单，layout 求解后打印节点数与根矩形。
+// 运行方式（仓库根目录）：./target/debug/lx run packages/lxui/examples/windows/main.lx
+// 输出为纯 ASCII，便于逐行断言。
+
+use lxui::layout::layout_widget
+use lxui::widget::Widget
+
+fn main() {
+    // 对话框
+    let mut dialog_kids: Vec<Widget> = Vec::new()
+    dialog_kids.push(Widget::button("OK", "primary"))
+    let dialog_w = Widget::dialog("Confirm", dialog_kids)
+
+    // 警告对话框
+    let mut alert_kids: Vec<Widget> = Vec::new()
+    alert_kids.push(Widget::button("Dismiss", "default"))
+    let alert_w = Widget::alert_dialog("Warning", alert_kids)
+
+    // 底部表单
+    let mut sheet_kids: Vec<Widget> = Vec::new()
+    sheet_kids.push(Widget::button("Cancel", "default"))
+    sheet_kids.push(Widget::button("Save", "primary"))
+    let sheet_w = Widget::sheet(sheet_kids)
+
+    // 抽屉
+    let mut drawer_kids: Vec<Widget> = Vec::new()
+    drawer_kids.push(Widget::button("Menu Item", "default"))
+    let drawer_w = Widget::drawer(drawer_kids)
+
+    let mut root_kids: Vec<Widget> = Vec::new()
+    root_kids.push(dialog_w)
+    root_kids.push(alert_w)
+    root_kids.push(sheet_w)
+    root_kids.push(drawer_w)
+    let root = Widget::column(8.0f32, 12.0f32, root_kids)
+    let tree = layout_widget(&root, 320.0f32, 240.0f32)
+    println(`windows_nodes=${tree.len()}`)
+    let r = tree.rect_of(0)
+    println(`root=${r.width as i32}x${r.height as i32}`)
+}

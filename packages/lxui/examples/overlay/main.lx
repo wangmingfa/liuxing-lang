@@ -1,0 +1,32 @@
+// lxui overlay 示例（设计稿阶段 5 验收 §10.2）：浮层示例——用浮层类 widget
+// 构造函数搭气泡/提示/悬停卡，layout 求解后打印节点数与根矩形。
+// 运行方式（仓库根目录）：./target/debug/lx run packages/lxui/examples/overlay/main.lx
+// 输出为纯 ASCII，便于逐行断言。
+
+use lxui::layout::layout_widget
+use lxui::widget::Widget
+
+fn main() {
+    // 气泡（popover）
+    let mut popover_kids: Vec<Widget> = Vec::new()
+    popover_kids.push(Widget::button("Action", "primary"))
+    let popover_w = Widget::popover(popover_kids)
+
+    // 提示（tooltip）
+    let tooltip_w = Widget::tooltip("Hover for info")
+
+    // 悬停卡（hover_card）
+    let mut hover_kids: Vec<Widget> = Vec::new()
+    hover_kids.push(Widget::button("Details", "default"))
+    let hover_w = Widget::hover_card(hover_kids)
+
+    let mut root_kids: Vec<Widget> = Vec::new()
+    root_kids.push(popover_w)
+    root_kids.push(tooltip_w)
+    root_kids.push(hover_w)
+    let root = Widget::column(8.0f32, 12.0f32, root_kids)
+    let tree = layout_widget(&root, 320.0f32, 160.0f32)
+    println(`overlay_nodes=${tree.len()}`)
+    let r = tree.rect_of(0)
+    println(`root=${r.width as i32}x${r.height as i32}`)
+}

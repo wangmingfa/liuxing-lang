@@ -516,6 +516,31 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - 示例 `packages/lxui/examples/canvas/`（全 ASCII：节点数与根矩形）；回归 `crates/lx/tests/lxui.rs::canvas_demo_self_draw_layouts_and_prints_expected_rects`（2 行断言：5 节点、根 320x480）。
 - 后续：§10.2 其余五个示例（icons/theme/windows/overlay/i18n）逐个移植；阶段 0 FFI 地基待落地。
 
+### 7.14 阶段 5 验收：icons 示例（2026-12-19）
+
+按 §10.2「示例移植」建 icons 示例 `packages/lxui/examples/icons/`：图标示例——用图标相关 widget 构造函数搭图标网格（icon/avatar/badge），`layout_widget` 求解后打印节点数与根矩形。
+
+- 示例 `packages/lxui/examples/icons/`（全 ASCII：节点数与根矩形）；回归 `crates/lx/tests/lxui.rs::icons_demo_icon_grid_layouts_and_prints_expected_rects`（2 行断言：9 节点、根 320x120）。
+
+### 7.15 阶段 5 验收：theme 示例（2026-12-19）
+
+按 §10.2「示例移植」建 theme 示例 `packages/lxui/examples/theme/`：主题示例——用带颜色的 widget 构造函数搭亮/暗色板布局（heading/button/badge/card），`layout_widget` 求解后打印节点数与根矩形。
+
+- 示例 `packages/lxui/examples/theme/`（全 ASCII：节点数与根矩形）；回归 `crates/lx/tests/lxui.rs::theme_demo_light_dark_layouts_and_prints_expected_rects`（2 行断言：9 节点、根 320x200）。
+
+### 7.16 阶段 5 验收：windows 示例（2026-12-19）
+
+按 §10.2「示例移植」建 windows 示例 `packages/lxui/examples/windows/`：窗口示例——用浮层类 widget 构造函数搭对话框/抽屉/底部表单（dialog/alert_dialog/sheet/drawer），`layout_widget` 求解后打印节点数与根矩形。
+
+- 示例 `packages/lxui/examples/windows/`（全 ASCII：节点数与根矩形）；回归 `crates/lx/tests/lxui.rs::windows_demo_dialogs_layouts_and_prints_expected_rects`（2 行断言：10 节点、根 320x240）。
+
+### 7.17 阶段 5 验收：overlay 示例（2026-12-19）
+
+按 §10.2「示例移植」建 overlay 示例 `packages/lxui/examples/overlay/`：浮层示例——用浮层类 widget 构造函数搭气泡/提示/悬停卡（popover/tooltip/hover_card），`layout_widget` 求解后打印节点数与根矩形。
+
+- 示例 `packages/lxui/examples/overlay/`（全 ASCII：节点数与根矩形）；回归 `crates/lx/tests/lxui.rs::overlay_demo_floating_layouts_and_prints_expected_rects`（2 行断言：6 节点、根 320x160）。
+- 后续：§10.2 仅剩 i18n 示例（依赖 P12 CLDR 复数规则子集，待落地）；阶段 0 FFI 地基待落地。
+
 ## 8. 明确不做（省得下次重复讨论）
 
 | 不做 | 理由 |
