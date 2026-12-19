@@ -396,9 +396,32 @@ fn core_declared_names() -> &'static std::collections::HashSet<String> {
     })
 }
 
-/// 把预置标准库挂到模块树根下（`mod core { mod str { … } }`），
-/// SourceMap 里记成 `@core/str.lx`，诊断能指回仓库里的源文件。
-fn inject_core(loaded: &mut BTreeMap<String, LoadedFile>) -> Result<(), ModuleError> {
+/// 只展开预置标准库：返回 [`expand_file_with`] 拼在用户程序前面那段 `mod core { … }`
+/// 的**同构文本**（含 `// # @core/x.lx` 来源注释）。
+///
+/// `crate::prelude` 用它建基线——这样基线里的 core 与拼接路径逐字相同（记号数、
+/// 行号都对得上），`--verbose` 的「N 个记号」两条路径才能报同一个数。
+pub fn expand_core_only() -> (String, SourceMap) {
+    let mut loaded: BTreeMap<String, LoadedFile> = BTreeMap::new();
+    inject_core(&mut loaded).expect("内嵌 core 不含用户模块，注入不会撞保留名");
+    let mut out = String::new();
+    let mut chunks: Vec<Chunk> = Vec::new();
+    out.push_str(&format!("mod {CORE_ROOT} {{\n"));
+    emit(&[CORE_ROOT.to_string()], &loaded, &mut out, &mut chunks);
+    out.push_str("\n}\n");
+    (
+        out,
+        SourceMap {
+            chunks,
+            root_path: String::new(),
+            root_src: String::new(),
+        },
+    )
+}
+
+/// `core` 是标准库保留的命名空间：用户模块树里出现 `core` / `core::…` 直接报 LX0295。
+/// 注入与不注入 core 两条路径都要查——不注入时没有 [`inject_core`] 的键冲突兜底。
+fn reject_core_names(loaded: &BTreeMap<String, LoadedFile>) -> Result<(), ModuleError> {
     if let Some(k) = loaded
         .keys()
         .find(|k| k.as_str() == CORE_ROOT || k.starts_with("core::"))
@@ -412,6 +435,13 @@ fn inject_core(loaded: &mut BTreeMap<String, LoadedFile>) -> Result<(), ModuleEr
             Span::new(0, 0),
         ));
     }
+    Ok(())
+}
+
+/// 把预置标准库挂到模块树根下（`mod core { mod str { … } }`），
+/// SourceMap 里记成 `@core/str.lx`，诊断能指回仓库里的源文件。
+fn inject_core(loaded: &mut BTreeMap<String, LoadedFile>) -> Result<(), ModuleError> {
+    reject_core_names(loaded)?;
     // 模块树要靠祖先锚点串起来：`emit` 从根往下走，没有 `core` 这个 key
     // 就找不到 `core::str`，整块标准库会静默消失。
     loaded.insert(
@@ -465,6 +495,32 @@ pub fn expand_file_with_extra(
     graph: &PackageGraph,
     extras: &[ExtraPart],
 ) -> Result<(String, SourceMap), ModuleError> {
+    expand_file_with_opts(src, path, res, graph, extras, true)
+}
+
+/// 不注入预置标准库的展开：调用方已持有一份冻结的 `sema::PreludeEnv` 基线
+/// （见 `crate::prelude`），程序里只剩用户自己的模块，core 的全局项由基线提供。
+///
+/// 语义上等价于 [`expand_file_with`] 展开后再砍掉末尾的 `mod core { … }`：
+/// `core` 保留名（LX0295）照样报，用户的 `impl str` 覆盖 core 方法的优先级也由
+/// 基线「core 先注册」保证。差异只有 `SourceMap` 里不再有 `@core/*.lx` 条目。
+pub fn expand_file_without_core(
+    src: &str,
+    path: &str,
+    res: &dyn Resolver,
+    graph: &PackageGraph,
+) -> Result<(String, SourceMap), ModuleError> {
+    expand_file_with_opts(src, path, res, graph, &[], false)
+}
+
+fn expand_file_with_opts(
+    src: &str,
+    path: &str,
+    res: &dyn Resolver,
+    graph: &PackageGraph,
+    extras: &[ExtraPart],
+    with_core: bool,
+) -> Result<(String, SourceMap), ModuleError> {
     let dir = parent_dir(path);
     let mut loaded: BTreeMap<String, LoadedFile> = BTreeMap::new();
     let pkg = Pkg {
@@ -495,13 +551,17 @@ pub fn expand_file_with_extra(
             )?;
         }
     }
-    inject_core(&mut loaded)?;
+    if with_core {
+        inject_core(&mut loaded)?;
+    } else {
+        reject_core_names(&loaded)?;
+    }
 
     let mut out = String::new();
     let mut chunks: Vec<Chunk> = Vec::new();
     // 预置标准库排在用户程序之前：注册顺序决定优先级，后注册的同名方法覆盖先注册的，
     // 所以 core 必须先落地，用户写同名 `impl str` 才能接管（§6.19）。
-    if loaded.contains_key(CORE_ROOT) {
+    if with_core && loaded.contains_key(CORE_ROOT) {
         out.push_str(&format!("mod {CORE_ROOT} {{\n"));
         emit(&[CORE_ROOT.to_string()], &loaded, &mut out, &mut chunks);
         out.push_str("\n}\n");

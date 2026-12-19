@@ -28,6 +28,7 @@ mod module;
 mod newpkg;
 mod parser;
 mod paths;
+mod prelude;
 mod refgen;
 mod sema;
 mod semver;
@@ -562,8 +563,9 @@ impl CheckCache {
         CheckCache {
             dir,
             enabled,
-            // 内嵌 core 源码、sema 规则都随二进制变化；重建二进制必须让旧缓存整体失效。
-            binary_id: lx_binary_fingerprint(),
+            // 失效判据是「前端规则 + 内嵌 core」而不是整份 exe：改 `main.rs` 重建
+            // 二进制不再打穿全部缓存（见 `compiler_fingerprint`）。
+            binary_id: compiler_fingerprint(),
             hits: AtomicUsize::new(0),
             misses: AtomicUsize::new(0),
         }
@@ -676,7 +678,7 @@ impl CodegenCache {
         CodegenCache {
             dir,
             enabled,
-            binary_id: lx_binary_fingerprint(),
+            binary_id: compiler_fingerprint(),
             hits: AtomicUsize::new(0),
             misses: AtomicUsize::new(0),
         }
@@ -763,18 +765,35 @@ impl CodegenCache {
     }
 }
 
-fn lx_binary_fingerprint() -> String {
+/// 结果缓存口径版本：**改 `main.rs` 里影响缓存内容的逻辑（诊断文案/过滤/汇总）时 +1**。
+///
+/// 为什么需要手工版本：指纹故意不含 `main.rs`（见 [`compiler_fingerprint`]），
+/// CLI 管道变了但前端没变时缓存不该整体失效；反过来只改 `main.rs` 的文案/口径
+/// 指纹看不出来，只能靠这个常量。
+const CACHE_RULES_VERSION: &str = "1";
+
+/// `lx check` / `lx build` 结果缓存的失效判据（两处缓存共用）。
+///
+/// 组成：包版本 + [`CACHE_RULES_VERSION`] + `build.rs` 算的前端源码哈希
+/// （`src/` 下除 `main.rs`）+ 内嵌 core 源码内容哈希（跟着 `include_str!` 走）。
+///
+/// 刻意**不含** exe 路径与整份 exe 字节：检查结论只取决于前端与 core，改 `main.rs`、
+/// 换 worktree 重建二进制都不该让 508 条缓存整体失效（debug 冷检查 55 s 白跑）。
+/// 保险阀：`LX_CHECK_CACHE_STRICT=1` 退回「整份 exe 字节」口径（怀疑缓存串味时用）。
+fn compiler_fingerprint() -> String {
     let mut h = Fnv64::new();
     h.feed_str(env!("CARGO_PKG_VERSION"));
-    if let Ok(exe) = std::env::current_exe() {
+    h.feed_str(CACHE_RULES_VERSION);
+    h.feed_str(env!("LX_FRONTEND_HASH"));
+    // core 是 include_str! 进二进制的：内容变了二进制必然重建，这里按内容哈希
+    // 让缓存跟着失效（CRLF 归一由 core_prelude 负责，跨平台一致）。
+    h.feed_str(&module::core_prelude());
+    if cache_env_on("LX_CHECK_CACHE_STRICT")
+        && let Ok(exe) = std::env::current_exe()
+    {
         h.feed_str(&exe.to_string_lossy());
-        match std::fs::read(&exe) {
-            Ok(bytes) => h.feed(&bytes),
-            Err(_) => {
-                if let Ok(md) = std::fs::metadata(&exe) {
-                    h.feed(format!("{:?}:{:?}", md.len(), md.modified()).as_bytes());
-                }
-            }
+        if let Ok(bytes) = std::fs::read(&exe) {
+            h.feed(&bytes);
         }
     }
     format!("{:016x}", h.finish())
@@ -1075,17 +1094,23 @@ fn check(args: &[String]) -> u8 {
         .map(|(idx, _)| idx)
         .collect();
 
-    // 文档块 prelude 复用：基线只建一次（≈140 ms），按本次要查的 md 块总数决定
-    // 摊不摊得平（< 8 块走原来的分层子集路径；`--syntax-only` 不做 sema 用不上）。
-    if !syntax_only && is_md.iter().any(|m| *m) {
-        let total: usize = files
+    // prelude 复用（设计稿《文档块检查prelude复用设计》与 `.lx` 推广）：基线只建一次
+    // （≈140 ms），按本次要查的单元总数（md 块 + `.lx` 文件）决定摊不摊得平——少于
+    // 阈值走原来的「整段 core 拼进程序」路径；`--syntax-only` 不做 sema 用不上。
+    if !syntax_only {
+        let md_blocks: usize = files
             .iter()
             .zip(is_md.iter())
             .filter(|(_, md)| **md)
             .filter_map(|(p, _)| std::fs::read_to_string(p).ok())
             .map(|s| docmd::count_checkable_blocks(&s))
             .sum();
-        docmd::configure_prelude_reuse(total);
+        // core 自身的源文件（`lx check core/*.lx`）要按标准库口径检查，不参与复用
+        let lx_files = lx_positions
+            .iter()
+            .filter(|&&i| !module::is_core_source_path(&files[i]))
+            .count();
+        prelude::configure(md_blocks + lx_files);
     }
 
     // 增量缓存：未变化的 .lx 文件直接回放上次诊断；`.md` 仍需逐块检查。
@@ -1369,7 +1394,19 @@ fn check_file(
     let rec = RecordingResolver {
         files: RefCell::new(Vec::new()),
     };
-    let expanded = module::expand_file_with(&raw, path, &rec, &man);
+    // prelude 复用（`.lx` 推广）：基线已冻结时不再把 6203 行 core 拼进本文件——
+    // 展开跳过 `inject_core`，sema 在基线上 clone 只查本文件新增项。
+    // 例外：`--dump-ast` 打印的是整个 program（含 core），`core/*.lx` 要按标准库口径检查。
+    let core_src = module::is_core_source_path(path);
+    let env = if dump || syntax_only || core_src {
+        None
+    } else {
+        prelude::baseline()
+    };
+    let expanded = match env {
+        Some(_) => module::expand_file_without_core(&raw, path, &rec, &man),
+        None => module::expand_file_with(&raw, path, &rec, &man),
+    };
     // 多作用域配置：按展开涉及的每个源文件目录各自解析 `lx.dsl.toml`
     // （入口包、同包子模块、依赖包各自生效，互不泄漏）；配置读取也走 rec 进缓存键。
     let scopes = match &expanded {
@@ -1425,8 +1462,11 @@ fn check_file(
     program.pkg_prefixes = man.prefixes.clone();
     // 语法有错就不再跑语义，避免级联噪声
     if !syntax_only && diags.is_empty() {
-        let sema_diags = if module::is_core_source_path(path) {
+        let sema_diags = if core_src {
             sema::check_std(&program)
+        } else if let Some(env) = env {
+            // 基线里的 core 全局表就是「整段 core 拼进去再查」的结果，只查本文件新增项
+            sema::check_after(env, &program)
         } else {
             sema::check(&program)
         };
@@ -1456,11 +1496,16 @@ fn check_file(
         } else {
             String::new()
         };
+        // 复用路径下 `tokens` 只含本文件：把 core 的记号数加回来，输出与拼接路径一致
+        let token_count = tokens.len()
+            + if env.is_some() {
+                prelude::core_token_count()
+            } else {
+                0
+            };
         buf.voutln(format!(
             "{}: {stage}检查通过（{} 个记号{}）",
-            path,
-            tokens.len(),
-            tail
+            path, token_count, tail
         ));
         if dump {
             buf.out(ast::dump_program(&program));
