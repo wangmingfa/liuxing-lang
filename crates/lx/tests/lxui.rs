@@ -148,6 +148,53 @@ fn text_demo_grapheme_clusters_match_uax29_subset() {
 }
 
 #[test]
+fn bidi_demo_matches_unicode_official_anchors() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("lx-lxui-bidi-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/bidi_demo/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "bidi demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    // 锚点取自 Unicode 官方 BidiCharacterTest.txt（18.0）：strong/arabic/digit/nsm/
+    // explicit/isolate/rtl 各例的 resolved levels 与视觉顺序，逐行断言。
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec![
+            "strong_lv=[0 0 0 0 0 ]",
+            "strong_order=[0 1 2 3 4 ]",
+            "arabic_lv=[0 0 0 0 0 0 0 0 0 1 1 1 0 0 1 1 1 ]",
+            "arabic_order=[0 1 2 3 4 5 6 7 8 11 10 9 12 13 16 15 14 ]",
+            "digit_lv=[0 0 0 0 ]",
+            "digit_order=[0 1 2 3 ]",
+            "nsm_lv=[2 2 2 2 2 ]",
+            "nsm_order=[0 1 2 3 4 ]",
+            "explicit_lv=[x 2 x 4 x 2 6 2 x 4 x 2 x ]",
+            "explicit_order=[1 3 5 6 7 9 11 ]",
+            "isolate_lv=[1 1 x 1 1 ]",
+            "isolate_order=[4 3 1 0 ]",
+            "rtl_lv=[2 2 2 1 1 2 2 2 1 1 1 1 1 1 1 1 1 ]",
+            "rtl_order=[16 15 14 13 12 11 10 9 8 5 6 7 4 3 0 1 2 ]",
+            "str_ltr=abc",
+        ],
+        "stdout 不符合官方锚点\nstderr:\n{stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn framework_demo_layouts_and_prints_expected_rects() {
     let root = repo_root();
     let dir = std::env::temp_dir().join(format!("lx-lxui-framework-{}", std::process::id()));

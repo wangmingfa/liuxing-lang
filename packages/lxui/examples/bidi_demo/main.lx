@@ -1,0 +1,118 @@
+// lxui 双向文本（UAX #9）重排演示（设计稿阶段 2 文本栈第二批）。
+// 运行方式（仓库根目录）：./target/debug/lx run packages/lxui/examples/bidi_demo/main.lx
+// 输出为纯 ASCII：每例打印 resolved levels 与视觉顺序下标，锚点取自 Unicode 官方
+// BidiCharacterTest.txt（18.0），便于逐行断言。
+
+use lxui::bidi::bidi_reorder
+use lxui::bidi::bidi_levels
+use lxui::bidi::bidi_str
+
+fn show(label: str, cps: &Vec<u32>, base: i32) {
+    let lv = bidi_levels(cps, base)
+    let ord = bidi_reorder(cps, base)
+    let mut ls = ""
+    let mut i: usize = 0
+    while i < lv.len() {
+        if lv[i] < 0 { ls = ls + "x " } else { ls = ls + `${lv[i]} ` }
+        i = i + 1
+    }
+    let mut os = ""
+    i = 0
+    while i < ord.len() {
+        os = os + `${ord[i]} `
+        i = i + 1
+    }
+    println(`${label}_lv=[${ls}]`)
+    println(`${label}_order=[${os}]`)
+}
+
+fn main() {
+    // strong
+    let mut c_strong: Vec<u32> = Vec::new()
+    c_strong.push(0x61)
+    c_strong.push(0x62)
+    c_strong.push(0x63)
+    c_strong.push(0x28)
+    c_strong.push(0x29)
+    show("strong", &c_strong, 0)
+    // arabic
+    let mut c_arabic: Vec<u32> = Vec::new()
+    c_arabic.push(0x61)
+    c_arabic.push(0x62)
+    c_arabic.push(0x63)
+    c_arabic.push(0x20)
+    c_arabic.push(0x28)
+    c_arabic.push(0x64)
+    c_arabic.push(0x65)
+    c_arabic.push(0x66)
+    c_arabic.push(0x20)
+    c_arabic.push(0x627)
+    c_arabic.push(0x628)
+    c_arabic.push(0x62c)
+    c_arabic.push(0x29)
+    c_arabic.push(0x20)
+    c_arabic.push(0x5d0)
+    c_arabic.push(0x5d1)
+    c_arabic.push(0x5d2)
+    show("arabic", &c_arabic, 0)
+    // digit
+    let mut c_digit: Vec<u32> = Vec::new()
+    c_digit.push(0x61)
+    c_digit.push(0x28)
+    c_digit.push(0x31)
+    c_digit.push(0x29)
+    show("digit", &c_digit, 0)
+    // nsm
+    let mut c_nsm: Vec<u32> = Vec::new()
+    c_nsm.push(0x61)
+    c_nsm.push(0x28)
+    c_nsm.push(0x62)
+    c_nsm.push(0x29)
+    c_nsm.push(0x331)
+    show("nsm", &c_nsm, 1)
+    // explicit
+    let mut c_explicit: Vec<u32> = Vec::new()
+    c_explicit.push(0x202d)
+    c_explicit.push(0x661)
+    c_explicit.push(0x202b)
+    c_explicit.push(0x662)
+    c_explicit.push(0x202c)
+    c_explicit.push(0x2068)
+    c_explicit.push(0x663)
+    c_explicit.push(0x2069)
+    c_explicit.push(0x202b)
+    c_explicit.push(0x664)
+    c_explicit.push(0x202c)
+    c_explicit.push(0x665)
+    c_explicit.push(0x202c)
+    show("explicit", &c_explicit, 0)
+    // isolate
+    let mut c_isolate: Vec<u32> = Vec::new()
+    c_isolate.push(0x5d0)
+    c_isolate.push(0x2066)
+    c_isolate.push(0x2060)
+    c_isolate.push(0x2069)
+    c_isolate.push(0x5d1)
+    show("isolate", &c_isolate, 0)
+    // rtl
+    let mut c_rtl: Vec<u32> = Vec::new()
+    c_rtl.push(0x61)
+    c_rtl.push(0x62)
+    c_rtl.push(0x63)
+    c_rtl.push(0x20)
+    c_rtl.push(0x28)
+    c_rtl.push(0x64)
+    c_rtl.push(0x65)
+    c_rtl.push(0x66)
+    c_rtl.push(0x20)
+    c_rtl.push(0x627)
+    c_rtl.push(0x628)
+    c_rtl.push(0x62c)
+    c_rtl.push(0x29)
+    c_rtl.push(0x20)
+    c_rtl.push(0x5d0)
+    c_rtl.push(0x5d1)
+    c_rtl.push(0x5d2)
+    show("rtl", &c_rtl, 1)
+    println(`str_ltr=${bidi_str("abc", 0)}`)
+}

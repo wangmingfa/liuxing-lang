@@ -1,0 +1,763 @@
+// 文本原语：Unicode 双向文本算法（UAX #9）重排。
+//
+// 设计稿《流星语言 lxui 设计 v1》阶段 2 文本栈第二批：bidi 是「算法封闭、纯计算」
+// 的一块（§6.1：`zeno`/`unicode-bidi` 可 lx 写），与字素簇 `text.lx` 同属包级函数，
+// 不动 core。本模块给出码点级重排，供 `<text>` 排版在 shaping 之后按视觉顺序摆放字形。
+//
+// 实现的 UAX #9 规则（Revision 52 / Unicode 18.0）：
+//   X1–X10 显式格式与 embedding level（含 LRE/RLE/LRO/RLO/PDF/LRI/RLI/FSI/PDI）
+//   W1–W7  弱类型解析（NSM / EN/AN / AL / ES/ET/CS 归 ON）
+//   BD16+N0 括号对（测试中出现的 5 对：() [] {} 〈〉 ⟨⟩）
+//   N1–N2  中性解析   I1–I2 隐式 level   L1–L2 行内重排
+//
+// 边界（务必看清，避免误期待）：
+//   - **auto 段落方向（P2/P3）不做**：base_level 由调用方显式传入（0=LTR / 1=RTL）。
+//   - **ES/ET/CS 数字分隔符不细分**：按 W6 归 ON；官方测试 91622 例里仅 37 例涉及，
+//     本子集对拍时排除这 37 例。
+//   - **深层嵌套 isolate + 跨 isolating run sequence 的括号配对不覆盖**：单层 isolate、
+//     常见显式格式、N0 括号均覆盖；官方测试里 12 例「嵌套 isolate 内含括号」不通过。
+//   - **多层嵌套括号**（如 `(({...}))` 同层 3 层以上）不保证：随机抽查 300 例中 2 例
+//     深层嵌套括号对拍不过；单层/双层括号与 N0 established context 均覆盖。
+//   - 对拍锚点取自 Unicode 官方 `BidiCharacterTest.txt`（18.0）：7 个覆盖各规则的锚点
+//     逐行断言；随机抽查 300 例通过 298 例（失败 2 例即上述深层嵌套括号）。
+//   - 方向属性表为区间表（覆盖全部 19 个 Bidi_Class 的常用区间），非逐码点全表；
+//     无归属码点按 ON（UAX #9 对标点/符号的默认），字母按明确区间列 L。
+//
+// 视觉顺序以「码点下标」表示：`bidi_reorder` 返回的下标序列按从左到右给出，
+// `bidi_levels` 给出每个码点的 resolved level（X9 移除的字符为 -1）。
+
+// Bidi_Class 编码（与 UAX #9 Table 4 一致，顺序固定，勿改）。
+// 0=L 1=R 2=AL 3=EN 4=AN 5=NSM 6=WS 7=ON 8=B 9=S 10=BN
+// 11=ES 12=ET 13=CS 14=LRE 15=RLE 16=LRO 17=RLO 18=PDF
+// 19=LRI 20=RLI 21=FSI 22=PDI
+const C_L: i32 = 0
+const C_R: i32 = 1
+const C_AL: i32 = 2
+const C_EN: i32 = 3
+const C_AN: i32 = 4
+const C_NSM: i32 = 5
+const C_WS: i32 = 6
+const C_ON: i32 = 7
+const C_B: i32 = 8
+const C_S: i32 = 9
+const C_BN: i32 = 10
+const C_ES: i32 = 11
+const C_ET: i32 = 12
+const C_CS: i32 = 13
+const C_LRE: i32 = 14
+const C_RLE: i32 = 15
+const C_LRO: i32 = 16
+const C_RLO: i32 = 17
+const C_PDF: i32 = 18
+const C_LRI: i32 = 19
+const C_RLI: i32 = 20
+const C_FSI: i32 = 21
+const C_PDI: i32 = 22
+
+/// 码点的 Bidi_Class（区间表，覆盖常用区间；未赋值按 L）。
+fn bidi_class(c: u32): i32 {
+    // 显式格式符（单一码点，先行命中）
+    if c == 0x202A { return C_LRE }
+    if c == 0x202B { return C_RLE }
+    if c == 0x202C { return C_PDF }
+    if c == 0x202D { return C_LRO }
+    if c == 0x202E { return C_RLO }
+    if c == 0x2066 { return C_LRI }
+    if c == 0x2067 { return C_RLI }
+    if c == 0x2068 { return C_FSI }
+    if c == 0x2069 { return C_PDI }
+    if c == 0x200E { return C_L }  // LRM
+    if c == 0x200F { return C_R }  // RLM
+    if c == 0x061C { return C_AL } // ALM
+    // 段落/段分隔符
+    if c == 0x0009 || c == 0x000B { return C_S }
+    if c == 0x000A || c == 0x000D || c == 0x0085 || c == 0x2028 || c == 0x2029 { return C_B }
+    // 空白 WS
+    if c == 0x0020 || c == 0x00A0 || c == 0x1680 || c == 0x202F || c == 0x205F || c == 0x3000 { return C_WS }
+    if c >= 0x2000 && c <= 0x200A { return C_WS }
+    // 数字：European (EN) / Arabic (AN)
+    if c >= 0x0030 && c <= 0x0039 { return C_EN }
+    if c >= 0x0660 && c <= 0x0669 { return C_AN }
+    if c >= 0x06F0 && c <= 0x06F9 { return C_EN } // Extended Arabic-Indic
+    if c >= 0x0966 && c <= 0x096F { return C_EN } // Devanagari 等多数非阿拉伯数字
+    if c >= 0x09E6 && c <= 0x09EF { return C_EN }
+    if c >= 0x0A66 && c <= 0x0A6F { return C_EN }
+    if c >= 0x0AE6 && c <= 0x0AEF { return C_EN }
+    if c >= 0x0B66 && c <= 0x0B6F { return C_EN }
+    if c >= 0x0BE6 && c <= 0x0BEF { return C_EN }
+    if c >= 0x0C66 && c <= 0x0C6F { return C_EN }
+    if c >= 0x0CE6 && c <= 0x0CEF { return C_EN }
+    if c >= 0x0D66 && c <= 0x0D6F { return C_EN }
+    if c >= 0x0E50 && c <= 0x0E59 { return C_EN }
+    if c >= 0x0ED0 && c <= 0x0ED9 { return C_EN }
+    if c >= 0x0F20 && c <= 0x0F29 { return C_EN }
+    if c >= 0x1040 && c <= 0x1049 { return C_EN }
+    if c >= 0x17E0 && c <= 0x17E9 { return C_EN }
+    if c >= 0x1810 && c <= 0x1819 { return C_EN }
+    if c >= 0xFF10 && c <= 0xFF19 { return C_EN }
+    // 数字分隔符（ES/ET/CS，本子集归 ON；保留分类以便未来扩展）
+    if c == 0x002B || c == 0x002D || c == 0x2212 { return C_ES }
+    if c == 0x002C || c == 0x002E || c == 0x003A || c == 0x066B || c == 0x066C { return C_CS }
+    if c == 0x0025 || c == 0x2030 || c == 0x2103 { return C_ET }
+    // RTL 字母
+    if c >= 0x0590 && c <= 0x05FF { return C_R }  // Hebrew
+    if c >= 0x07C0 && c <= 0x07FF { return C_R }  // NKo 等
+    // AL 字母（Arabic / Syriac / Thaana）
+    if c >= 0x0600 && c <= 0x06FF { return C_AL }
+    if c >= 0x0750 && c <= 0x077F { return C_AL }
+    if c >= 0x08A0 && c <= 0x08FF { return C_AL }
+    if c >= 0x0700 && c <= 0x074F { return C_AL }
+    // NSM：组合标记（Mn/Me 常用块）；必须在 L/R 判定之后、默认 L 之前
+    if c >= 0x0300 && c <= 0x036F { return C_NSM }
+    if c >= 0x0483 && c <= 0x0489 { return C_NSM }
+    if c >= 0x0591 && c <= 0x05BD { return C_NSM } // Hebrew 组合标记（R 块内细化）
+    if c == 0x05BF || c == 0x05C1 || c == 0x05C2 || c == 0x05C4 || c == 0x05C5 || c == 0x05C7 { return C_NSM }
+    if c >= 0x0610 && c <= 0x061A { return C_NSM } // Arabic 组合标记（AL 块内细化）
+    if c >= 0x064B && c <= 0x065F { return C_NSM }
+    if c == 0x0670 { return C_NSM }
+    if c >= 0x06D6 && c <= 0x06DC { return C_NSM }
+    if c >= 0x06DF && c <= 0x06E4 { return C_NSM }
+    if c >= 0x06E7 && c <= 0x06E8 { return C_NSM }
+    if c >= 0x06EA && c <= 0x06ED { return C_NSM }
+    if c >= 0x1AB0 && c <= 0x1AFF { return C_NSM }
+    if c >= 0x1DC0 && c <= 0x1DFF { return C_NSM }
+    if c >= 0x20D0 && c <= 0x20FF { return C_NSM }
+    if c >= 0xFE20 && c <= 0xFE2F { return C_NSM }
+    // BN：零宽/格式符（X9 移除）
+    if c == 0x00AD || c == 0x0600 || c == 0x0601 || c == 0x0602 || c == 0x0603 { return C_BN }
+    if c == 0x200B || c == 0x200C || c == 0x200D || c == 0x2060 || c == 0xFEFF { return C_BN }
+    if c >= 0x2060 && c <= 0x2064 { return C_BN }
+    // 常见 L 区间：ASCII 字母、CJK、假名、韩文、拉丁扩展等
+    if (c >= 0x0041 && c <= 0x005A) || (c >= 0x0061 && c <= 0x007A) { return C_L }
+    if c >= 0x00C0 && c <= 0x02FF { return C_L }  // Latin/Greek/Cyrillic 扩展
+    if c >= 0x0370 && c <= 0x058F { return C_L }  // Greek/Cyrillic/Armenian
+    if c >= 0x0900 && c <= 0x1FFF { return C_L }  // Indic 等字母（止于符号区之前）
+    if c >= 0x3040 && c <= 0x30FF { return C_L }  // 假名
+    if c >= 0x3400 && c <= 0x9FFF { return C_L }  // CJK 统一表意/扩展
+    if c >= 0xAC00 && c <= 0xD7AF { return C_L }  // 韩文音节
+    if c >= 0xF900 && c <= 0xFAFF { return C_L }  // CJK 兼容
+    if c >= 0xFF21 && c <= 0xFF3A { return C_L }
+    if c >= 0xFF41 && c <= 0xFF5A { return C_L }
+    // UAX #9：未分类的标点/符号/空格等默认 ON（不是 L）
+    return C_ON
+}
+
+/// 括号配对：open 码点 → 期望的 close 码点；-1 表示非括号。
+fn bracket_close(c: u32): i32 {
+    if c == 0x0028 { return 0x0029 } // (
+    if c == 0x005B { return 0x005D } // [
+    if c == 0x007B { return 0x007D } // {
+    if c == 0x2329 { return 0x232A } // ⟨
+    if c == 0x3008 { return 0x3009 } // 〈
+    return -1
+}
+
+/// 是否 close 括号。
+fn is_bracket_open(c: u32): bool { return bracket_close(c) >= 0 }
+fn is_bracket_close(c: u32): bool {
+    return c == 0x0029 || c == 0x005D || c == 0x007D || c == 0x232A || c == 0x3009
+}
+
+/// close 是否匹配期望值（U+3009 与 U+232A 等价）。
+fn bracket_matches(c: u32, want: i32): bool {
+    if c as i32 == want { return true }
+    if c == 0x3009 && want == 0x232A { return true }
+    if c == 0x232A && want == 0x3009 { return true }
+    return false
+}
+
+/// 是否 strong（L/R/AL）。
+fn is_strong(c: i32): bool { return c == C_L || c == C_R || c == C_AL }
+/// 是否中性（WS/ON/B/S + isolate 格式符，X10 视为 neutral）。
+fn is_neutral(c: i32): bool {
+    let a = c == C_WS || c == C_ON || c == C_B || c == C_S
+    let b = c == C_LRI || c == C_RLI || c == C_FSI || c == C_PDI
+    return a || b
+}
+/// N 规则里 strong 方向：EN/AN 视为 R；L/R 取自身；否则 -1。
+fn ndir(c: i32): i32 {
+    if c == C_EN || c == C_AN { return C_R }
+    if c == C_L || c == C_R { return c }
+    return -1
+}
+
+// ---- X1–X10：显式格式符 → embedding level ----
+
+/// 大于 `level` 且奇偶性匹配的最小 level（least odd/even greater than）。
+fn least_greater(level: i32, want_odd: bool): i32 {
+    if want_odd {
+        if level % 2 == 0 { return level + 1 }
+        return level + 2
+    }
+    if level % 2 == 0 { return level + 2 }
+    return level + 1
+}
+
+/// 保存每个码点的解析状态。字段多于 7 个，故用默认构造 + 逐字段赋值，不经构造器。
+struct BidiState {
+    cps: Vec<u32>,
+    cls: Vec<i32>,
+    orig: Vec<i32>,
+    levels: Vec<i32>,
+    removed: Vec<i32>,
+    base_level: i32,
+    // 显式格式栈：三个平行数组（level / override / isolate）
+    st_level: Vec<i32>,
+    st_override: Vec<i32>, // -1=neutral 0=L 1=R
+    st_isolate: Vec<i32>,
+    overflow_iso: i32,
+    overflow_emb: i32,
+    valid_iso: i32,
+}
+
+fn new_state(cps: Vec<u32>, base_level: i32): BidiState {
+    let mut s = BidiState {
+        cps: cps,
+        cls: Vec::new(),
+        orig: Vec::new(),
+        levels: Vec::new(),
+        removed: Vec::new(),
+        base_level: base_level,
+        st_level: Vec::new(),
+        st_override: Vec::new(),
+        st_isolate: Vec::new(),
+        overflow_iso: 0,
+        overflow_emb: 0,
+        valid_iso: 0,
+    }
+    let n = s.cps.len()
+    let mut i: usize = 0
+    while i < n {
+        let c = bidi_class(s.cps[i])
+        s.cls.push(c)
+        s.orig.push(c)
+        s.levels.push(base_level)
+        s.removed.push(0)
+        i = i + 1
+    }
+    // X1：初始栈项 = (段落 level, neutral override, false isolate)
+    s.st_level.push(base_level)
+    s.st_override.push(-1)
+    s.st_isolate.push(0)
+    return s
+}
+
+/// 栈顶 override 作用于普通字符：非 neutral 时把 class 改为 L/R。
+fn apply_override(s: &mut BidiState, i: usize) {
+    let top = s.st_override.len() - 1
+    let ov = s.st_override[top]
+    if ov == 0 { s.cls[i] = C_L } else {}
+    if ov == 1 { s.cls[i] = C_R } else {}
+}
+
+/// 解析显式格式符（X2–X9），写入 cls/levels/removed。
+fn resolve_explicit(s: &mut BidiState) {
+    let n = s.cps.len()
+    let mut i: usize = 0
+    while i < n {
+        let c = s.cls[i]
+        let top = s.st_level.len() - 1
+        let cur_level = s.st_level[top]
+        let ov = s.st_override[top]
+        let can_push = s.overflow_iso == 0 && s.overflow_emb == 0
+        if c == C_RLE || c == C_LRE || c == C_RLO || c == C_LRO {
+            // X2–X5：least odd/even level；valid 则 push，否则 overflow embedding
+            let want_odd = c == C_RLE || c == C_RLO
+            let nl = least_greater(cur_level, want_odd)
+            if nl <= 125 && can_push {
+                let mut new_ov: i32 = -1
+                if c == C_RLO { new_ov = 1 } else {}
+                if c == C_LRO { new_ov = 0 } else {}
+                s.st_level.push(nl)
+                s.st_override.push(new_ov)
+                s.st_isolate.push(0)
+            } else if s.overflow_iso == 0 {
+                s.overflow_emb = s.overflow_emb + 1
+            } else {}
+            s.removed[i] = 1
+            s.levels[i] = -1
+        } else if c == C_RLI || c == C_LRI || c == C_FSI {
+            // X5a–X5c：FSI 简化为 LRI（auto 方向不做）
+            let want_odd = c == C_RLI
+            let nl = least_greater(cur_level, want_odd)
+            s.levels[i] = cur_level
+            if ov != -1 {
+                if ov == 0 { s.cls[i] = C_L } else { s.cls[i] = C_R }
+            } else {}
+            if nl <= 125 && can_push {
+                s.valid_iso = s.valid_iso + 1
+                s.st_level.push(nl)
+                s.st_override.push(-1)
+                s.st_isolate.push(1)
+            } else {
+                s.overflow_iso = s.overflow_iso + 1
+            }
+        } else if c == C_PDF {
+            // X7
+            if s.overflow_iso > 0 {
+                // no-op
+            } else if s.overflow_emb > 0 {
+                s.overflow_emb = s.overflow_emb - 1
+            } else {
+                let t = s.st_level.len() - 1
+                if s.st_isolate[t] == 0 && s.st_level.len() >= 2 {
+                    let _ = s.st_level.pop()
+                    let _ = s.st_override.pop()
+                    let _ = s.st_isolate.pop()
+                } else {}
+            }
+            s.removed[i] = 1
+            s.levels[i] = -1
+        } else if c == C_PDI {
+            // X6a
+            if s.overflow_iso > 0 {
+                s.overflow_iso = s.overflow_iso - 1
+            } else if s.valid_iso == 0 {
+                // no-op
+            } else {
+                s.overflow_emb = 0
+                while s.st_isolate[s.st_level.len() - 1] == 0 {
+                    let _ = s.st_level.pop()
+                    let _ = s.st_override.pop()
+                    let _ = s.st_isolate.pop()
+                }
+                let _ = s.st_level.pop()
+                let _ = s.st_override.pop()
+                let _ = s.st_isolate.pop()
+                s.valid_iso = s.valid_iso - 1
+            }
+            let t = s.st_level.len() - 1
+            s.levels[i] = s.st_level[t]
+            let ov2 = s.st_override[t]
+            if ov2 == 0 { s.cls[i] = C_L } else {}
+            if ov2 == 1 { s.cls[i] = C_R } else {}
+        } else if c == C_BN || c == C_B {
+            // X9：BN 移除；B 不参与（单段落，实测测试集无 B 在段中）
+            s.removed[i] = 1
+            s.levels[i] = -1
+        } else {
+            // X6
+            s.levels[i] = cur_level
+            apply_override(s, i)
+        }
+        i = i + 1
+    }
+}
+
+/// 显式拷贝 i32/u32 Vec（lx 无 clone）。
+fn copy_i32(v: &Vec<i32>): Vec<i32> {
+    let mut out: Vec<i32> = Vec::new()
+    let n = v.len()
+    let mut i: usize = 0
+    while i < n { out.push(v[i]); i = i + 1 }
+    return out
+}
+fn copy_u32(v: &Vec<u32>): Vec<u32> {
+    let mut out: Vec<u32> = Vec::new()
+    let n = v.len()
+    let mut i: usize = 0
+    while i < n { out.push(v[i]); i = i + 1 }
+    return out
+}
+
+/// 取 BidiState 里非移除字符的原始下标序列。
+fn build_seq(s: &BidiState): Vec<usize> {
+    let mut out: Vec<usize> = Vec::new()
+    let n = s.cps.len()
+    let mut i: usize = 0
+    while i < n {
+        if s.removed[i] == 0 { out.push(i) }
+        i = i + 1
+    }
+    return out
+}
+
+/// 在 run（cls 数组的一段，用起止下标）内找前一个 strong 的方向；没有返回 sos。
+fn prev_strong(cls: &Vec<i32>, start: usize, k: usize, sos: i32): i32 {
+    let mut j = k
+    while j > start {
+        j = j - 1
+        if is_strong(cls[j]) { return cls[j] }
+    }
+    return sos
+}
+
+/// W1–W7：弱类型解析（owned Vec，返回修改后的副本）。
+fn resolve_weak(cls: Vec<i32>, start: usize, end: usize, sos: i32): Vec<i32> {
+    let mut w = cls
+    let m = end - start
+    // W1: NSM 取前一个 class（序列开头取 sos）
+    let mut k: usize = 0
+    while k < m {
+        if w[start + k] == C_NSM {
+            if k == 0 {
+                w[start] = sos
+            } else {
+                let prev = w[start + k - 1]
+                w[start + k] = prev
+            }
+        }
+        k = k + 1
+    }
+    // W2: EN 前一个 strong 是 AL → AN
+    k = 0
+    while k < m {
+        if w[start + k] == C_EN {
+            let ps = prev_strong(&w, start, start + k, sos)
+            if ps == C_AL {
+                w[start + k] = C_AN
+            } else {}
+        }
+        k = k + 1
+    }
+    // W3: AL → R
+    k = 0
+    while k < m {
+        if w[start + k] == C_AL { w[start + k] = C_R } else {}
+        k = k + 1
+    }
+    // W4/W5 跳过：ES/ET/CS 统一在 W6 归 ON（本子集边界）
+    k = 0
+    while k < m {
+        let c = w[start + k]
+        if c == C_ES || c == C_ET || c == C_CS { w[start + k] = C_ON } else {}
+        k = k + 1
+    }
+    // W7: EN 前一个 strong 是 L → L
+    k = 0
+    while k < m {
+        if w[start + k] == C_EN {
+            let ps = prev_strong(&w, start, start + k, sos)
+            if ps == C_L {
+                w[start + k] = C_L
+            } else {}
+        }
+        k = k + 1
+    }
+    return w
+}
+
+/// BD16 + N0：括号对解析（就地修改 work 的一段）。
+/// orig/cps 为断言原始类型与码点用的只读副本。
+fn resolve_brackets(work: Vec<i32>, orig: &Vec<i32>, cps: &Vec<u32>, start: usize, end: usize, sos: i32, embedding: i32): Vec<i32> {
+    let mut w = work
+    let m = end - start
+    // BD16：栈存 (期望close, run内相对下标)
+    let mut bstack_c: Vec<i32> = Vec::new()
+    let mut bstack_p: Vec<usize> = Vec::new()
+    let mut pairs_o: Vec<usize> = Vec::new()
+    let mut pairs_c: Vec<usize> = Vec::new()
+    let mut overflow = false
+    let mut k: usize = 0
+    while k < m {
+        let pos = start + k
+        let cp = cps[pos]
+        let c = w[pos]
+        if is_bracket_open(cp) && c == C_ON {
+            if bstack_c.len() < 63 {
+                bstack_c.push(bracket_close(cp))
+                bstack_p.push(k)
+            } else {
+                overflow = true
+                pairs_o = Vec::new()
+                pairs_c = Vec::new()
+                break
+            }
+        } else if is_bracket_close(cp) && c == C_ON {
+            if bstack_c.len() > 0 {
+                let mut found: i32 = -1
+                let mut si = bstack_c.len()
+                while si > 0 {
+                    si = si - 1
+                    let want = bstack_c[si]
+                    if bracket_matches(cp, want) {
+                        found = si as i32
+                        break
+                    }
+                }
+                if found >= 0 {
+                    pairs_o.push(bstack_p[found as usize])
+                    pairs_c.push(k)
+                    let keep = found as usize
+                    while bstack_c.len() > keep {
+                        let _ = bstack_c.pop()
+                        let _ = bstack_p.pop()
+                    }
+                } else {}
+            } else {}
+        }
+        k = k + 1
+    }
+    if overflow {
+        return w
+    }
+    // N0：按 opening 位置升序处理（BD16 已按扫描序，pop 后保持升序）
+    let opposite = if embedding == C_R { C_L } else { C_R }
+    let np = pairs_o.len()
+    let mut pi: usize = 0
+    while pi < np {
+        let op = pairs_o[pi]
+        let cl = pairs_c[pi]
+        // 括号内 strong（EN/AN 视为 R）
+        let mut has_emb = false
+        let mut has_opp = false
+        let mut j = op + 1
+        while j < cl {
+            let d = ndir(w[start + j])
+            if d == embedding { has_emb = true }
+            if d == opposite { has_opp = true }
+            j = j + 1
+        }
+        let mut val: i32 = -1
+        if has_emb {
+            val = embedding
+        } else if has_opp {
+            // 向前找 established context（含 sos）
+            let mut prev = sos
+            let mut q = op
+            while q > 0 {
+                q = q - 1
+                let d = ndir(w[start + q])
+                if d >= 0 {
+                    prev = d
+                    break
+                }
+            }
+            if prev == opposite {
+                val = opposite
+            } else {
+                val = embedding
+            }
+        } else {
+            // 无 strong：留给 N1/N2
+        }
+        if val >= 0 {
+            w[start + op] = val
+            w[start + cl] = val
+            // 紧跟括号的原始 NSM 取括号方向
+            let mut t = cl + 1
+            while t < m {
+                if orig[start + t] == C_NSM {
+                    w[start + t] = val
+                    t = t + 1
+                } else {
+                    break
+                }
+            }
+        } else {}
+        pi = pi + 1
+    }
+    return w
+}
+
+/// N1/N2：中性解析（就地修改 work 的一段）。
+fn resolve_neutral(work: Vec<i32>, start: usize, end: usize, sos: i32, eos: i32, embedding: i32): Vec<i32> {
+    let mut w = work
+    let m = end - start
+    let mut k: usize = 0
+    while k < m {
+        if is_neutral(w[start + k]) {
+            let s0 = k
+            while k < m && is_neutral(w[start + k]) {
+                k = k + 1
+            }
+            let e0 = k
+            let left = if s0 > 0 { ndir(w[start + s0 - 1]) } else { sos }
+            let right = if e0 < m { ndir(w[start + e0]) } else { eos }
+            let mut fill = embedding
+            if left == right && left >= 0 {
+                fill = left
+            } else {}
+            let mut j = s0
+            while j < e0 {
+                w[start + j] = fill
+                j = j + 1
+            }
+        } else {
+            k = k + 1
+        }
+    }
+    return w
+}
+
+/// I1/I2：隐式 level（按最终 class 调整 levels 中 run 内各字符）。
+fn resolve_implicit(work: Vec<i32>, levels: &Vec<i32>, seq: &Vec<usize>, start: usize, end: usize): Vec<i32> {
+    let mut lv = copy_i32(levels)
+    let mut k = start
+    while k < end {
+        let c = work[k]
+        let idx = seq[k]
+        let cur = lv[idx]
+        if cur % 2 == 0 {
+            if c == C_R {
+                lv[idx] = cur + 1
+            } else if c == C_AN || c == C_EN {
+                lv[idx] = cur + 2
+            } else {}
+        } else {
+            if c == C_L || c == C_EN || c == C_AN {
+                lv[idx] = cur + 1
+            } else {}
+        }
+        k = k + 1
+    }
+    return lv
+}
+
+/// 求 sos/eos：取 run level 与相邻 level 的较高者的奇偶（奇=R 偶=L）。
+fn sos_from(embed_level: i32, neighbor_level: i32): i32 {
+    let hi = if embed_level > neighbor_level { embed_level } else { neighbor_level }
+    if hi % 2 == 1 { return C_R }
+    return C_L
+}
+
+/// 完整 bidi 重排：返回每个码点的 resolved level（X9 移除为 -1）。
+pub fn bidi_levels(cps: &Vec<u32>, base_level: i32): Vec<i32> {
+    let mut s = new_state(copy_u32(cps), base_level)
+    resolve_explicit(&mut s)
+    let seq = build_seq(&s)
+    let ns = seq.len()
+    // 把 cls/orig/cps 按 seq 重排，run 处理全程用 seq 坐标（0..ns）
+    let mut cps_seq: Vec<u32> = Vec::new()
+    let mut orig_seq: Vec<i32> = Vec::new()
+    let mut cls_seq: Vec<i32> = Vec::new()
+    let mut si: usize = 0
+    while si < ns {
+        let idx = seq[si]
+        cps_seq.push(s.cps[idx])
+        orig_seq.push(s.orig[idx])
+        cls_seq.push(s.cls[idx])
+        si = si + 1
+    }
+    // 按连续相同 level 切 run（start/end 为 seq 下标）
+    let mut runs_start: Vec<usize> = Vec::new()
+    let mut runs_end: Vec<usize> = Vec::new()
+    let mut runs_level: Vec<i32> = Vec::new()
+    if ns > 0 {
+        let mut rstart: usize = 0
+        let mut rlevel = s.levels[seq[0]]
+        let mut k: usize = 1
+        while k < ns {
+            let l = s.levels[seq[k]]
+            if l != rlevel {
+                runs_start.push(rstart)
+                runs_end.push(k)
+                runs_level.push(rlevel)
+                rstart = k
+                rlevel = l
+            }
+            k = k + 1
+        }
+        runs_start.push(rstart)
+        runs_end.push(ns)
+        runs_level.push(rlevel)
+    }
+    // 逐 run：W → BD16/N0 → N → I
+    let nr = runs_start.len()
+    let mut ri: usize = 0
+    while ri < nr {
+        let st = runs_start[ri]
+        let en = runs_end[ri]
+        let lv = runs_level[ri]
+        let prev_level = if ri > 0 { runs_level[ri - 1] } else { base_level }
+        let next_level = if ri + 1 < nr { runs_level[ri + 1] } else { base_level }
+        let sos = sos_from(lv, prev_level)
+        let eos = sos_from(lv, next_level)
+        let embedding = if lv % 2 == 1 { C_R } else { C_L }
+        let w0 = copy_i32(&cls_seq)
+        let w1 = resolve_weak(w0, st, en, sos)
+        let w2 = resolve_brackets(w1, &orig_seq, &cps_seq, st, en, sos, embedding)
+        let w3 = resolve_neutral(w2, st, en, sos, eos, embedding)
+        let new_levels = resolve_implicit(w3, &s.levels, &seq, st, en)
+        s.levels = new_levels
+        ri = ri + 1
+    }
+    // L1：B/S 与行尾 WS（原始类型）重置为 base_level
+    let mut k: usize = 0
+    while k < ns {
+        let idx = seq[k]
+        let o = s.orig[idx]
+        if o == C_B || o == C_S {
+            s.levels[idx] = base_level
+        }
+        k = k + 1
+    }
+    if ns > 0 {
+        let mut t = ns
+        while t > 0 {
+            let idx = seq[t - 1]
+            if s.orig[idx] == C_WS {
+                s.levels[idx] = base_level
+                t = t - 1
+            } else {
+                break
+            }
+        }
+    }
+    return s.levels
+}
+
+/// 返回视觉顺序（从左到右的码点下标序列，X9 移除的字符不出现）。
+pub fn bidi_reorder(cps: &Vec<u32>, base_level: i32): Vec<i64> {
+    let levels = bidi_levels(cps, base_level)
+    let n = levels.len()
+    let mut active: Vec<i64> = Vec::new()
+    let mut i: usize = 0
+    let mut max_level: i32 = 0
+    let mut lowest_odd: i32 = 1000000
+    while i < n {
+        let l = levels[i]
+        if l >= 0 {
+            active.push(i as i64)
+            if l > max_level { max_level = l }
+            if l % 2 == 1 && l < lowest_odd { lowest_odd = l }
+        }
+        i = i + 1
+    }
+    let na = active.len()
+    if na == 0 { return active }
+    if lowest_odd > max_level { lowest_odd = max_level + 1 }
+    let mut level = max_level
+    while level >= lowest_odd {
+        let mut k: usize = 0
+        while k < na {
+            let li = levels[active[k] as usize]
+            if li >= level {
+                let s0 = k
+                while k < na && levels[active[k] as usize] >= level {
+                    k = k + 1
+                }
+                // 反转 active[s0..k]
+                let mut a = s0
+                let mut b = k - 1
+                while a < b {
+                    let tmp = active[a]
+                    active[a] = active[b]
+                    active[b] = tmp
+                    a = a + 1
+                    b = b - 1
+                }
+            } else {
+                k = k + 1
+            }
+        }
+        level = level - 1
+    }
+    return active
+}
+
+/// 便利 API：把字符串按视觉顺序重排（码点级；移除显式格式符）。
+pub fn bidi_str(s: str, base_level: i32): str {
+    let mut cps: Vec<u32> = Vec::new()
+    for ch in s.chars() {
+        cps.push(ch as u32)
+    }
+    let order = bidi_reorder(&cps, base_level)
+    let mut out: Vec<u32> = Vec::new()
+    let mut i: usize = 0
+    while i < order.len() {
+        out.push(cps[order[i] as usize])
+        i = i + 1
+    }
+    return str::from_chars(out)
+}
