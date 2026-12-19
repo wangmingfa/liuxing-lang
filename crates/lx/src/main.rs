@@ -158,7 +158,7 @@ lx — Liuxing 编译器（流星）
         --verify-output  仅对 .md：把每块真正跑一遍，核对行尾的 `// 输出` 注释
                          块跑不通（编不过 / 运行非零退出）算失败；要演示 panic
                          就在围栏写 should-panic，那种块反过来要求非零退出
-        --no-cache       关闭 .lx 检查结果缓存，本次全部重新检查
+        --no-cache       关闭检查结果缓存（.lx 源文件与 .md 代码块），本次全部重新检查
         --stream         边检查边输出：每个文件查完立刻打印它的诊断，不等全部完成
                          （输出按完成顺序，不再保证与串行逐字节一致；汇总仍在末尾）
   build [<文件.lx|包目录>] [-o <可执行>] [--emit-c] [--c <输出.c>] [--split] [--locked] [--bin <名字>] [--target <os-arch>]
@@ -217,7 +217,7 @@ lx — Liuxing 编译器（流星）
   LX_TARGET          FFI 目标（os / os-arch，别名 darwin→macos、win32→windows）；低于 --target
   LX_OPT_LEVEL       生成 C 的 cc 优化级别 0/1/2/3/s（默认 1；白名单，乱填回退 1）
   LX_JOBS            多文件检查/文档块/测试并行度（默认 CPU 核数；1 = 串行）
-  LX_NO_CHECK_CACHE=1  关闭 .lx 检查结果缓存（等价于 --no-cache）
+  LX_NO_CHECK_CACHE=1  关闭检查结果缓存（.lx 与 .md，等价于 --no-cache）
   LX_CHECK_CACHE_DIR  改缓存目录（默认 lx 二进制所在 target/ 下的 lx-check-cache/v1）
   LX_CHECK_CACHE_STATS=1  在 stderr 打一行 `check-cache: N hit, M miss`（调试用）
   LX_NO_CODEGEN_CACHE=1 关闭 build/run 的 codegen 产物缓存（增量编译）
@@ -579,6 +579,7 @@ impl CheckCache {
         dump: bool,
         syntax_only: bool,
         verify: bool,
+        extra: &str,
     ) -> String {
         let mut h = Fnv64::new();
         h.feed_str("lx-check-cache-v2");
@@ -587,6 +588,7 @@ impl CheckCache {
         h.feed_str(raw);
         h.feed_str(graph); // lx.toml 解析出的依赖图
         h.feed_str(dsl_cfg); // lx.dsl.toml 的路径 + 原文
+        h.feed_str(extra); // 各入口自己的补充项（文档块放 CC：--verify-output 会用它编译示例）
         h.feed(&[
             dump as u8,
             syntax_only as u8,
@@ -1302,7 +1304,28 @@ fn check_file(
             Some(c) => std::borrow::Cow::Borrowed(c),
             None => std::borrow::Cow::Owned(load_dsl_config(path)),
         };
-        return docmd::check_md_jobs(path, &raw, syntax_only, verify, md_jobs, &loaded_dsl);
+        // 文档块也走结果缓存：一次 `check docs/*.md` 的 358 个块每个都要把 6.2k 行 core
+        // 前端重跑一遍（sema 占九成），没改动时纯属重复劳动。键要覆盖路径（诊断里的文本）、
+        // 文档原文、生效的 `lx.dsl.toml`、选项、二进制指纹（`cache.key` 内已含），以及
+        // `--verify-output` 编译示例用的 `CC`——换编译器/换 cc 的结果不能互相顶替。
+        let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
+        let key = cache.key(
+            path,
+            &raw,
+            &[],
+            "",
+            &format!("{}\u{1}{}", loaded_dsl.path, loaded_dsl.source),
+            dump,
+            syntax_only,
+            verify,
+            &cc,
+        );
+        if let Some(hit) = cache.get(&key) {
+            return hit;
+        }
+        let buf = docmd::check_md_jobs(path, &raw, syntax_only, verify, md_jobs, &loaded_dsl);
+        cache.put(&key, &buf);
+        return buf;
     }
 
     // 跨文件模块：先把 `mod NAME;` 展开成 inline 块，后续各阶段无需感知多文件。
@@ -1351,6 +1374,7 @@ fn check_file(
         dump,
         syntax_only,
         verify,
+        "",
     );
     if let Some(hit) = cache.get(&key) {
         return hit;
