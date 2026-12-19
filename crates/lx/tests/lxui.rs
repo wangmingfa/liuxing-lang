@@ -484,10 +484,7 @@ fn gallery_demo_six_groups_widgets_layout_and_prints_expected_rects() {
     // layout 求解后打印节点数与根矩形。
     assert_eq!(
         stdout.lines().collect::<Vec<_>>(),
-        vec![
-            "gallery_nodes=27",
-            "root=320x480",
-        ],
+        vec!["gallery_nodes=27", "root=320x480",],
         "stdout 不符合预期\nstderr:\n{stderr}"
     );
 
