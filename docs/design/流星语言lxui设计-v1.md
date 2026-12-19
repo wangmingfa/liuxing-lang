@@ -460,6 +460,15 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - 示例 `packages/lxui/examples/overlay_widget_demo/`（全 ASCII：内容类型与关键参数）；回归 `crates/lx/tests/lxui.rs::overlay_widget_demo_menu_group_constructors_print_expected_contents`（17 行断言）。
 - 后续：阶段 5 剩余两组（数据 8 / 自绘 3）；阶段 4 DSL 内置映射待命名参数 + 默认值落地。
 
+### 7.7 阶段 5 第五批落地：数据组 widget 构造函数（2026-12-19）
+
+`packages/lxui/widget.lx` 新增数据组 8 标签构造函数，按 §5.1 分组顺序、§5.2 属性→实参规则设计：
+
+- **容器类**（Content::Box + children）：`list`/`keyed_list`/`table`/`table_column`/`tree`/`tree_item`/`description_list`（垂直容器，`Style::column()`）/ `pagination`（水平容器，`Style::row()`）。
+- `keyed_list` 按 key 复用子节点（key 由上层 Id 派生）；`tree`/`tree_item` 为嵌套容器，层级由 children 表达。
+- 示例 `packages/lxui/examples/data_widget_demo/`（全 ASCII：子节点数与方向）；回归 `crates/lx/tests/lxui.rs::data_widget_demo_data_group_constructors_print_expected_contents`（8 行断言）。
+- 后续：阶段 5 剩余一组（自绘 3）；阶段 4 DSL 内置映射待命名参数 + 默认值落地。
+
 ## 8. 明确不做（省得下次重复讨论）
 
 | 不做 | 理由 |

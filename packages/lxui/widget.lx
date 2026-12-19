@@ -920,4 +920,54 @@ impl Widget {
         let style = Style::column().bg(Color::rgba(1.0f32, 1.0f32, 1.0f32, 1.0f32)).rounded(8.0f32).shadow(12.0f32, 2.0f32, Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.16f32))
         return Widget::new(style, Content::Box, children)
     }
+
+    // ---- 阶段 5 第五批：数据组 widget 构造函数（8 标签）----
+
+    /// 列表（`list`），垂直容器。
+    fn list(children: Vec<Widget>): Widget {
+        let style = Style::column()
+        return Widget::new(style, Content::Box, children)
+    }
+
+    /// 键值列表（`keyed-list`），垂直容器（按 key 复用子节点）。
+    fn keyed_list(children: Vec<Widget>): Widget {
+        let style = Style::column()
+        return Widget::new(style, Content::Box, children)
+    }
+
+    /// 表格（`table`），容器。
+    fn table(children: Vec<Widget>): Widget {
+        let style = Style::column()
+        return Widget::new(style, Content::Box, children)
+    }
+
+    /// 表格列（`table-column`），容器。
+    fn table_column(children: Vec<Widget>): Widget {
+        let style = Style::column()
+        return Widget::new(style, Content::Box, children)
+    }
+
+    /// 树（`tree`），垂直容器。
+    fn tree(children: Vec<Widget>): Widget {
+        let style = Style::column()
+        return Widget::new(style, Content::Box, children)
+    }
+
+    /// 树节点（`tree-item`），垂直容器。
+    fn tree_item(children: Vec<Widget>): Widget {
+        let style = Style::column()
+        return Widget::new(style, Content::Box, children)
+    }
+
+    /// 分页（`pagination`），水平容器。
+    fn pagination(children: Vec<Widget>): Widget {
+        let style = Style::row()
+        return Widget::new(style, Content::Box, children)
+    }
+
+    /// 描述列表（`description-list`），垂直容器。
+    fn description_list(children: Vec<Widget>): Widget {
+        let style = Style::column()
+        return Widget::new(style, Content::Box, children)
+    }
 }

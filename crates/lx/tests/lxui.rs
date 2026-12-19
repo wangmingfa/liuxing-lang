@@ -388,6 +388,45 @@ fn overlay_widget_demo_menu_group_constructors_print_expected_contents() {
 }
 
 #[test]
+fn data_widget_demo_data_group_constructors_print_expected_contents() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("lx-lxui-data-widgets-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/data_widget_demo/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "data widget demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    // 阶段 5 第五批数据组 8 个构造函数：子节点数与方向逐行断言。
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec![
+            "list_children=2 list_dir=Column",
+            "keyed_list_children=2",
+            "table_children=2",
+            "table_column_children=2",
+            "tree_children=2",
+            "tree_item_children=2",
+            "pagination_children=2 pagination_dir=Row",
+            "description_list_children=2",
+        ],
+        "stdout 不符合预期\nstderr:\n{stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn framework_demo_layouts_and_prints_expected_rects() {
     let root = repo_root();
     let dir = std::env::temp_dir().join(format!("lx-lxui-framework-{}", std::process::id()));

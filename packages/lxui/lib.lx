@@ -83,6 +83,14 @@
 //!   菜单项（menu_item/submenu/menu_label）为 label 文本（Content::Text）；menu_separator
 //!   为 Rule；toast/tooltip 为文本提示。`menu_bar` 为水平容器。
 //!
+//! 数据组 widget 构造函数（设计稿阶段 5 第五批）：
+//! - `lxui::widget`：数据组 8 标签构造函数：`list`/`keyed_list`/`table`/`table_column`/
+//!   `tree`/`tree_item`/`pagination`/`description_list`。均为容器类（Content::Box +
+//!   children）：list/keyed_list/table/table_column/tree/tree_item/description_list 为
+//!   垂直容器（`Style::column()`），pagination 为水平容器（`Style::row()`）。
+//!   `keyed_list` 按 key 复用子节点（key 由上层 Id 派生）；`tree`/`tree_item` 为
+//!   嵌套容器，层级由 children 表达。
+//!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。

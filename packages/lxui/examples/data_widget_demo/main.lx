@@ -1,0 +1,40 @@
+// lxui 数据组 widget 构造函数演示（设计稿阶段 5 第五批）。
+// 运行方式（仓库根目录）：./target/debug/lx run packages/lxui/examples/data_widget_demo/main.lx
+// 输出为纯 ASCII：每例打印子节点数与方向，便于逐行断言。
+
+use lxui::style::Direction
+use lxui::widget::Widget
+
+fn dir_name(d: Direction): str {
+    match d {
+        Direction::Row => "Row",
+        Direction::Column => "Column",
+        Direction::Stack => "Stack",
+    }
+}
+
+fn kids(): Vec<Widget> {
+    let mut v: Vec<Widget> = Vec::new()
+    v.push(Widget::spacer(10.0f32, 10.0f32))
+    v.push(Widget::spacer(10.0f32, 10.0f32))
+    return v
+}
+
+fn main() {
+    let l = Widget::list(kids())
+    println(`list_children=${l.children.len()} list_dir=${dir_name(l.style.direction)}`)
+    let kl = Widget::keyed_list(kids())
+    println(`keyed_list_children=${kl.children.len()}`)
+    let t = Widget::table(kids())
+    println(`table_children=${t.children.len()}`)
+    let tc = Widget::table_column(kids())
+    println(`table_column_children=${tc.children.len()}`)
+    let tr = Widget::tree(kids())
+    println(`tree_children=${tr.children.len()}`)
+    let ti = Widget::tree_item(kids())
+    println(`tree_item_children=${ti.children.len()}`)
+    let p = Widget::pagination(kids())
+    println(`pagination_children=${p.children.len()} pagination_dir=${dir_name(p.style.direction)}`)
+    let dl = Widget::description_list(kids())
+    println(`description_list_children=${dl.children.len()}`)
+}
