@@ -1075,6 +1075,19 @@ fn check(args: &[String]) -> u8 {
         .map(|(idx, _)| idx)
         .collect();
 
+    // 文档块 prelude 复用：基线只建一次（≈140 ms），按本次要查的 md 块总数决定
+    // 摊不摊得平（< 8 块走原来的分层子集路径；`--syntax-only` 不做 sema 用不上）。
+    if !syntax_only && is_md.iter().any(|m| *m) {
+        let total: usize = files
+            .iter()
+            .zip(is_md.iter())
+            .filter(|(_, md)| **md)
+            .filter_map(|(p, _)| std::fs::read_to_string(p).ok())
+            .map(|s| docmd::count_checkable_blocks(&s))
+            .sum();
+        docmd::configure_prelude_reuse(total);
+    }
+
     // 增量缓存：未变化的 .lx 文件直接回放上次诊断；`.md` 仍需逐块检查。
     let cache = CheckCache::new(!no_cache && !cache_env_on("LX_NO_CHECK_CACHE"));
 

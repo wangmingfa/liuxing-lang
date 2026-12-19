@@ -559,7 +559,7 @@ struct Borr {
     scope: usize,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Frame {
     base_depth: usize,
     /// (局部变量下标, 是否被可变使用)
@@ -568,6 +568,7 @@ struct Frame {
 
 /// 循环上下文：只有 `loop` 表达式（`is_value`）能接收带值的 `break`，
 /// `ty` 累积首个（或期望的）break 值类型，供后续分支一致性检查。
+#[derive(Clone)]
 struct BreakTarget {
     is_value: bool,
     ty: Option<Ty>,
@@ -591,6 +592,7 @@ pub struct LocalSyms {
     pub refs: Vec<(Span, usize)>,
 }
 
+#[derive(Clone)]
 pub struct Checker {
     diags: Vec<Diag>,
     /// 命名实参归一的结果：调用点 span.start -> 按声明顺序排好、已补默认值的实参。
@@ -805,6 +807,14 @@ pub struct Checker {
     /// 这条路径的移动会在循环之后被看见（`break` 走的是循环外），所以必须单独记到
     /// 循环这一层，循环语句收尾时并进合并。
     loop_exit: Vec<Vec<Vec<Vec<String>>>>,
+    /// 冻结基线里已经检查过的类型键（`structs` ∪ `enums`）：`thaw` 出来的分层检查
+    /// 用它把 prelude 项从后置阶段里跳过去（普通 `new` 为空 → 全部照查）。
+    base_keys: std::collections::HashSet<String>,
+    /// 基线 `trait_impl_sites` 的条数：`check_trait_supertrait_impls` 只看这条之后的。
+    base_trait_impl_sites: usize,
+    /// M7 挂起传染分析的冻结结果（判为 suspending 的函数名）。基线检查完留下，
+    /// 分层检查时作不动点种子；普通 `new` 为空，行为不变。
+    suspending: std::collections::HashSet<String>,
 }
 
 /// 从 AST 形参表抽出（名字, 是否标签, 默认值）三元组，供命名实参匹配与默认值注入。
@@ -1253,6 +1263,51 @@ fn profiling_enabled() -> bool {
     })
 }
 
+/// 文档块检查复用的 prelude 基线：一份已整体检查完、诊断清空的 `Checker`
+/// （全部全局表都在，字段私有）。只能经 [`PreludeEnv::build`] 构造——半成品基线
+/// 会让块检查静默出错。
+pub(crate) struct PreludeEnv {
+    /// 基线本身。`Mutex` 只为让 `&PreludeEnv` 能跨线程共享（`Checker` 里有两个
+    /// `RefCell` 缓存不是 `Sync`）；锁只包住一次 clone。
+    base: std::sync::Mutex<Checker>,
+}
+
+impl PreludeEnv {
+    /// 在内部跑完整 `Checker::new` + `run`；出现非告警诊断（core 自身不干净）返回
+    /// `None`，调用方打告警并退回不依赖基线的路径。
+    pub(crate) fn build(prog: &Program) -> Option<PreludeEnv> {
+        let mut c = Checker::new(prog);
+        c.run(prog);
+        let diags = std::mem::take(&mut c.diags);
+        if diags.iter().any(|d| !d.is_warning()) {
+            return None;
+        }
+        // 冻结前记下「基线键集」：分层检查时后置阶段据此跳过 prelude 项。
+        c.base_keys = c.structs.keys().cloned().collect();
+        c.base_trait_impl_sites = c.trait_impl_sites.len();
+        Some(PreludeEnv {
+            base: std::sync::Mutex::new(c),
+        })
+    }
+}
+
+/// 出厂默认基线：`Checker::new` = `thaw(空基线)`（见 [`Checker::thaw`]）。
+fn empty_env() -> &'static PreludeEnv {
+    static E: std::sync::OnceLock<PreludeEnv> = std::sync::OnceLock::new();
+    E.get_or_init(|| PreludeEnv {
+        base: std::sync::Mutex::new(Checker::empty()),
+    })
+}
+
+/// 在已完成检查的 prelude 基线之上检查一个新程序（md 的一个块）。
+/// 语义等价于 `check(&concat(prog, prelude))`：prelude 的全局表已冻结在基线里，
+/// 块只查自己新增的项。前置条件：`prelude` 由 [`PreludeEnv::build`] 产出。
+pub(crate) fn check_after(prelude: &PreludeEnv, prog: &Program) -> Vec<Diag> {
+    let mut c = Checker::thaw(prelude, prog);
+    c.run(prog);
+    dedup_diags(std::mem::take(&mut c.diags))
+}
+
 /// 同一诊断可能从签名登记与函数体检查两遍降低类型时各报一次（如返回类型
 /// `Option<&mut T>` 的 LX0303）；按 (code, msg, span) 去重，保持首次出现顺序。
 fn dedup_diags(diags: Vec<Diag>) -> Vec<Diag> {
@@ -1360,7 +1415,10 @@ fn fill_global_types(items: &mut [crate::ast::Item], types: &HashMap<usize, Type
 }
 
 impl Checker {
-    fn new(prog: &Program) -> Checker {
+    /// 出厂默认的 `Checker`：全局表全空，只有内建 trait 种子。
+    /// 这是全部字段初值的**唯一**来源；`reset_program_state` 的程序态字段清单
+    /// 必须与这里一致（漏一项 = 分层检查时带着基线残留状态跑块）。
+    fn empty() -> Checker {
         let mut c = Checker {
             diags: Vec::new(),
             lowered: HashMap::new(),
@@ -1372,8 +1430,8 @@ impl Checker {
             use_bindings: HashMap::new(),
             module_uses: HashMap::new(),
             pub_keys: std::collections::HashSet::new(),
-            pkg_deps: prog.pkg_deps.clone(),
-            pkg_prefixes: prog.pkg_prefixes.clone(),
+            pkg_deps: Vec::new(),
+            pkg_prefixes: Vec::new(),
             fns: HashMap::new(),
             methods: HashMap::new(),
             structs: HashMap::new(),
@@ -1455,6 +1513,9 @@ impl Checker {
             last_block_no_ft: false,
             last_block_exits_fn: false,
             loop_exit: Vec::new(),
+            base_keys: std::collections::HashSet::new(),
+            base_trait_impl_sites: 0,
+            suspending: std::collections::HashSet::new(),
         };
         // 内建 `IntoIterator` 的 trait 协议（与 Display/Eq/Hash/Ord 的固定方法不同，
         // 它带关联类型 `Item`，且允许作为 trait object：`&dyn IntoIterator<Item = T>`）。
@@ -1465,6 +1526,85 @@ impl Checker {
         c.trait_assocs
             .insert("IntoIterator".to_string(), vec!["Item".to_string()]);
         c
+    }
+
+    /// 唯一初始化路径：空基线 = 出厂默认（`thaw` 负责复位全部程序态）。
+    /// 这样 `reset_program_state` 漏字段时 `.lx` 路径也会一起炸，不会静默漂移。
+    fn new(prog: &Program) -> Checker {
+        Checker::thaw(empty_env(), prog)
+    }
+
+    /// 用冻结基线开一份新 Checker：clone 全部全局表，再复位「每程序检查态」。
+    fn thaw(env: &PreludeEnv, prog: &Program) -> Checker {
+        let base = env.base.lock().unwrap_or_else(|e| e.into_inner());
+        let mut c = base.clone();
+        c.reset_program_state(prog);
+        c
+    }
+
+    /// 复位每程序检查态：`Checker::empty()` 里这些字段的初值是什么，这里就写什么。
+    /// 全局表（`fns`/`structs`/`traits`/…）与派生缓存（`drop_infos`/`dyn_trait_checked`/
+    /// `share_cache`/`suspending`/`force_std`）保留基线的值，不在这里动。
+    fn reset_program_state(&mut self, prog: &Program) {
+        // 内建 `Option`/`Result`/`Timeout` 是「用户同名定义优先」的软内建
+        // （SPEC §11：declare 先跑、install_builtin_types 只补缺）。基线里它们
+        // 已经装好；先摘掉，块自己重定义时才不会撞 LX0231，不重定义则由
+        // install_builtin_types 原样装回。
+        for k in ["Option", "Result", "Timeout"] {
+            self.enums.remove(k);
+        }
+        self.diags = Vec::new();
+        self.lowered = HashMap::new();
+        self.fn_value_generics = HashMap::new();
+        self.inferred_let_types = HashMap::new();
+        self.inferred_global_types = HashMap::new();
+        self.mod_path = Vec::new();
+        self.pkg_deps = prog.pkg_deps.clone();
+        self.pkg_prefixes = prog.pkg_prefixes.clone();
+        self.locals = Vec::new();
+        self.local_syms = LocalSyms::default();
+        self.scopes = vec![HashMap::new()];
+        self.scope_locals = vec![0];
+        self.self_ty = None;
+        self.ret_ty = Ty::Unit;
+        self.frames = Vec::new();
+        self.cur_span = Span::default();
+        self.neg_lit = false;
+        self.in_loop = false;
+        self.break_stack = Vec::new();
+        self.point = 0;
+        self.fn_end = 0;
+        self.accesses = Vec::new();
+        self.borrows = Vec::new();
+        self.carriers = HashMap::new();
+        self.pending_borrows = Vec::new();
+        self.pending_captures = Vec::new();
+        self.alias_active = Vec::new();
+        self.dyn_refs = Vec::new();
+        self.cur_assoc = HashMap::new();
+        self.cur_self_param = None;
+        self.cur_bounds = Vec::new();
+        self.cur_generics = Vec::new();
+        self.in_defer = 0;
+        self.try_count = 0;
+        self.in_drop_body = 0;
+        self.in_async = 0;
+        self.awaits_seen = 0;
+        self.in_derived_eq_body = false;
+        self.cur_async_fn = None;
+        self.task_body_depth = 0;
+        self.await_points = Vec::new();
+        self.suspend_edges = HashMap::new();
+        self.await_sites = Vec::new();
+        self.await_stmt_site = false;
+        self.group_stmt_root = false;
+        self.task_kind_stack = Vec::new();
+        self.nest_depth = 0;
+        self.share_visiting.borrow_mut().clear();
+        self.task_group_depth = 0;
+        self.last_block_no_ft = false;
+        self.last_block_exits_fn = false;
+        self.loop_exit = Vec::new();
     }
 
     /// 检查流水线：声明 → 内建类型 → 签名 → 析构分析 → 函数体 → 借用后置判定
@@ -1567,8 +1707,9 @@ impl Checker {
     /// E0408/E0409 必须等到全图确定后统一判定——与 E0406/E0407 后检查同模式。
     fn suspend_analysis(&mut self) {
         let edges = std::mem::take(&mut self.suspend_edges);
-        // 不动点：yield_now 直接挂起；await 过 suspending fn 的 fn 跟着挂起
-        let mut susp: std::collections::HashSet<String> = std::collections::HashSet::new();
+        // 不动点：yield_now 直接挂起；await 过 suspending fn 的 fn 跟着挂起。
+        // 分层检查：种子里带基线已判定的 suspending 集合（基线边已闭包）。
+        let mut susp: std::collections::HashSet<String> = std::mem::take(&mut self.suspending);
         loop {
             let mut changed = false;
             for (caller, callees) in &edges {
@@ -1619,6 +1760,8 @@ impl Checker {
                 );
             }
         }
+        // 留下冻结结果：`PreludeEnv::build` 之后它随基线克隆进每个块
+        self.suspending = susp;
     }
 }
 
@@ -5823,7 +5966,13 @@ impl Checker {
     /// RawBuf 稿 §4.4（P5=A）：`unsafe share struct/enum` 里不许含 `RawBuf`——
     /// 跨线程共享不可变/可变别名会让确定性释放失去唯一所有者。
     fn check_rawbuf_unsafe_share(&mut self) {
-        let keys: Vec<String> = self.unsafe_share.iter().cloned().collect();
+        // 分层检查：基线类型（`base_keys`）在基线阶段已校验过，跳过
+        let keys: Vec<String> = self
+            .unsafe_share
+            .iter()
+            .filter(|k| !self.base_keys.contains(*k))
+            .cloned()
+            .collect();
         for key in keys {
             if let Some(info) = self.structs.get(&key).cloned() {
                 if info
@@ -17079,7 +17228,10 @@ impl Checker {
     /// 子 trait 的 impl 必须同时提供每个父 trait 的 impl（签名登记完后统一校验，
     /// 这样父 impl 写在子 impl 之后也能通过）。
     fn check_trait_supertrait_impls(&mut self) {
-        let sites = self.trait_impl_sites.clone();
+        // 分层检查：`trait_impl_sites` 按追加顺序，基线段（前 base_trait_impl_sites 条）
+        // 在基线阶段已校验过，只查本程序新增的尾部。
+        let from = self.base_trait_impl_sites.min(self.trait_impl_sites.len());
+        let sites = self.trait_impl_sites[from..].to_vec();
         for (key, tr, span) in sites {
             let supers = self.trait_supers.get(&tr).cloned().unwrap_or_default();
             for sup in supers {
@@ -18768,11 +18920,18 @@ impl Checker {
         // NeedsRelease 的不动点：种子是用户定义 drop 的类型，沿字段包含关系向上传播。
         // 用不动点而不是递归，是为了让互递归的类型（`struct A { b: B }` / `struct B { a: A }`）
         // 也能收敛，不会无限展开。
+        // 分层检查：基线的 `drop_infos` 已是闭包结果，needs_release 作种子；
+        // 基线类型（`base_keys`）不重算也不覆盖（`drop_infos` 随基线克隆）。
         let mut rel: HashSet<String> = user_drop.clone();
+        for (name, d) in self.drop_infos.iter() {
+            if d.needs_release {
+                rel.insert(name.clone());
+            }
+        }
         loop {
             let mut changed = false;
             for (name, info) in self.structs.iter() {
-                if rel.contains(name) {
+                if rel.contains(name) || self.base_keys.contains(name) {
                     continue;
                 }
                 if info
@@ -18790,6 +18949,9 @@ impl Checker {
         }
 
         for (name, info) in self.structs.iter() {
+            if self.base_keys.contains(name) {
+                continue;
+            }
             let kind = if user_drop.contains(name) {
                 DropKind::User
             } else if rel.contains(name) {

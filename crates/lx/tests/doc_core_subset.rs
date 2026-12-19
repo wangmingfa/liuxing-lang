@@ -136,21 +136,33 @@ fn main() {
 ";
 
 fn fixture(name: &str) -> PathBuf {
+    fixture_named(name, DOC)
+}
+
+fn fixture_named(name: &str, doc: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("lx-docsubset-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("probe.md"), DOC).unwrap();
+    std::fs::write(dir.join("probe.md"), doc).unwrap();
     dir
 }
 
 fn check(dir: &PathBuf, full_prelude: bool) -> Output {
+    check_mode(dir, full_prelude, false)
+}
+
+fn check_mode(dir: &PathBuf, full_prelude: bool, reuse: bool) -> Output {
     let mut c = Command::new(env!("CARGO_BIN_EXE_lx"));
     c.current_dir(dir)
         .args(["check", "--no-cache", "--verbose", "probe.md"])
         .env_remove("LX_DOC_FULL_PRELUDE")
+        .env_remove("LX_DOC_PRELUDE_REUSE")
         .env("LX_CHECK_CACHE_DIR", dir.join(".cache"));
     if full_prelude {
         c.env("LX_DOC_FULL_PRELUDE", "1");
+    }
+    if reuse {
+        c.env("LX_DOC_PRELUDE_REUSE", "1");
     }
     c.output().expect("启动 lx 失败")
 }
@@ -176,6 +188,92 @@ fn fast_path_matches_full_prelude_byte_for_byte() {
         String::from_utf8_lossy(&fast.stderr),
         String::from_utf8_lossy(&full.stderr),
         "快路径与全量 prelude 的 stderr 不一致"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// prelude 复用路径（基线只 sema 一次，块 clone 后 `check_after`）必须与拼接全量
+/// prelude 的结论逐字节一致，覆盖基础块、`json` 块、跨块「依赖上文」、`should-fail`。
+#[test]
+fn reuse_path_matches_full_prelude_byte_for_byte() {
+    let dir = fixture("reuse-parity");
+    let reuse = check_mode(&dir, false, true);
+    let full = check(&dir, true);
+    assert_eq!(reuse.status.code(), full.status.code());
+    assert_eq!(
+        String::from_utf8_lossy(&reuse.stdout),
+        String::from_utf8_lossy(&full.stdout),
+        "复用路径与全量 prelude 的诊断不一致"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&reuse.stderr),
+        String::from_utf8_lossy(&full.stderr),
+        "复用路径与全量 prelude 的 stderr 不一致"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 复用路径的两条边界：块内重定义软内建 `enum Option<T>`（用户定义优先，不能撞
+/// LX0231）；块自带 `mod core { … }` 时必须回退旧拼接路径。两者都要与全量一致。
+#[test]
+fn reuse_handles_soft_builtin_and_mod_core_block() {
+    const EDGE: &str = "\
+# 复用边界
+
+```lx
+fn main() {
+    let s = \"abc\"
+    println(s.len())
+}
+```
+
+```lx
+enum Option<T> {
+    None,
+    Some(T),
+}
+
+fn main() {
+    let a: Option<i32> = Option::Some(3)
+    match a {
+        Option::Some(x) => println(x),
+        Option::None => println(0),
+    }
+}
+```
+
+```lx
+mod core { pub fn twice(x: i32): i32 { x + x } }
+
+fn main() {
+    println(core::twice(4))
+}
+```
+
+```lx should-fail
+fn main() {
+    let x: i32 = \"a\"
+}
+```
+";
+    let dir = fixture_named("reuse-edge", EDGE);
+    let reuse = check_mode(&dir, false, true);
+    let full = check(&dir, true);
+    assert_eq!(reuse.status.code(), full.status.code());
+    assert_eq!(
+        String::from_utf8_lossy(&reuse.stdout),
+        String::from_utf8_lossy(&full.stdout),
+        "复用路径的边界块结论与全量不一致"
+    );
+    let s = String::from_utf8_lossy(&reuse.stdout).to_string();
+    assert!(
+        reuse.status.success(),
+        "复用路径把边界块判错了：\n{s}\n{}",
+        String::from_utf8_lossy(&reuse.stderr)
+    );
+    assert!(
+        s.contains("4 通过"),
+        "四个块都该真被检查（含 should-fail）：\n{s}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

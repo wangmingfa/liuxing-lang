@@ -400,20 +400,20 @@ LX_SEMA_PROFILE=1 lx check docs --no-cache               # 全量：阶段累计
 **实测结论（2026-12-19）**：`bodies` 50% + 后置全表扫描 31% = 81%，远超门槛；表规模 420 项。
 结论 **GO**，进入 S1。数据见 §1.1。
 
-**S1（1–2 天）：分相 + `since` 记账，`.lx` 路径零行为变化**
+**S1（已完成）：分相 + `since` 记账，`.lx` 路径零行为变化**（实际落地未拆 `run` 分相、未用 `since`，改按基线键集过滤，见 §10）
 
 - `run` 拆 `run_declare_signatures` / `run_bodies_and_post`（`run` 仍是两者的顺序调用）；
 - `declare` 记录 `since`；§5.3 表里的阶段加过滤；
 - 加 `assert_tables_delta`（debug）；
 - 门禁：`cargo test -p lx` 与 `check docs`（两模式对拍）必须与 S0 完全一致。
 
-**S2（1 天）：`PreludeEnv` + `docmd` 新入口**
+**S2（已完成）：`PreludeEnv` + `docmd` 新入口**
 
 - `freeze` / `thaw` / `check_after`；
 - `docmd::prelude_env()` + 回退链 + `LX_DOC_PRELUDE_REUSE` 开关；
 - 单文件、多文件、`--stream`、`-j 1` 四种组合各跑一遍对拍。
 
-**S3（半天）：压测与文档**
+**S3（已完成）：压测与文档**
 
 - 冷/热缓存计时、`--verify-output` 计时、CI 观察两轮；
 - `PROGRESS` 新增条目、教程 §20 补一段（`LX_DOC_PRELUDE_REUSE`）、看板归档。
@@ -478,3 +478,19 @@ LX_SEMA_PROFILE=1 lx check docs --no-cache               # 全量：阶段累计
 | 50 | `.md` 结果进 `CheckCache`；CI 文档门禁改 release | 不变。缓存键里已含二进制指纹，本稿落地后旧缓存自然失效 |
 | 51 | 块只拼基础层 core + 缺名回退全量 | 变成**兜底路径**（`reuse` 关闭或基线构建失败时）；`CORE_BASE`/`CORE_JSON`/`CORE_NET` 表和闭包测试保留 |
 | 本稿 | prelude 前端只跑一次、块级 fork | 主路径；`LX_DOC_FULL_PRELUDE=1` 仍是对拍与逃生 |
+
+## 10. 实施记录（2026-12-19，已落地）
+
+按 S1–S3 实际实现与 §5 草本设计的差异：
+
+| 项 | 草本设计 | 实际落地 |
+| --- | --- | --- |
+| `PreludeEnv` 形态 | 把各表 `mem::take` 进 env 的独立字段 | `Mutex<Checker>` 包住整份基线 `Checker`（`Checker` 含 `RefCell` 非 `Sync`，`Mutex` 让 `Arc<PreludeEnv>` 可跨检查线程共享）；`thaw` 时锁内 `clone` |
+| `freeze` / `new` | `new = thaw(&EMPTY, prog)` | `Checker::empty()` 保留唯一 93 字段字面量初始化；`new = thaw(empty_env(), prog)`；`empty_env()` 是 `OnceLock` 空基线，仅承载默认表与 `force_std=false` |
+| 基线只读断言 | `assert_tables_delta` 逐表核对 | 未加：每块从基线 clone，块的新键只进副本、随副本丢弃（天然隔离）；`check docs` 85 个 md / 516 块三模式对拍逐字节一致 |
+| 过滤依据 | `declare` 记 `since` 集合 | 不需要：`check_trait_assoc_bounds`/`check_ord_impls`/`check_derive_*`/`check_consts`/`infer_globals` 本来只按 `prog` 迭代。实际改了 4 处：① `check_rawbuf_unsafe_share` 跳过 `base_keys`（基线 structs∪enums 键）；② `check_trait_supertrait_impls` 只取 `trait_impl_sites[base_trait_impl_sites..]`；③ `drop_analysis` 用基线 `drop_infos` 中 needs_release 的键作 rel 种子、不动点与插入跳过 `base_keys`；④ `suspend_analysis` 用 `suspending: HashSet<String>` 保存基线闭包结果并回写，代替「继承 `suspend_edges` 在并集上再求不动点」 |
+| 软内建类型 | 未单列 | `reset_program_state` 先摘掉根级 `Option`/`Result`/`Timeout`：它们是「用户同名定义优先」的软内建，基线里已装好；块重定义 `enum Option<T>` 时不再撞 `LX0231`，不重定义则由 `install_builtin_types` 原样装回（对拍暴露过，已修） |
+| 小批量阈值 | §5.5 块数阈值（8） | `docmd::configure_prelude_reuse(total)` 由 `main.rs check()` 汇总本次待查 md 的 `count_checkable_blocks` 后调用；<8 块走原分层子集路径。`LX_DOC_FULL_PRELUDE=1` > `LX_DOC_PRELUDE_REUSE=1/0` > 阈值默认 |
+| `mod core` 块 | 未提 | 复用路径检测到块源码含 `mod core` 直接回退旧拼接路径（块会与基线 `core::*` 键撞名，极罕见） |
+
+实测（release、`--no-cache`）：`check docs` 3.3 s → **0.77–0.87 s**（全量拼接路径 17–19 s）；块级 sema `LX_SEMA_PROFILE=1` 0.31–0.43 ms（基线搭建 136–141 ms 一次）。对拍：仓库全部 85 个 md / 516 块在「复用 / 分层子集 / `LX_DOC_FULL_PRELUDE=1`」三模式下 `--verbose` stdout/stderr/退出码逐字节一致；`-j 1`、`--stream` 组合一致；含语法错误、`should-fail`、`mod core`、重定义 `enum Option<T>` 的边界夹具一致。测试：`crates/lx/tests/doc_core_subset.rs` 新增 `reuse_path_matches_full_prelude_byte_for_byte` 与 `reuse_handles_soft_builtin_and_mod_core_block`（共 5 例全绿）。

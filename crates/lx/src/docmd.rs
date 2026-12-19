@@ -301,6 +301,83 @@ enum Attempt {
     Escalate,
 }
 
+// ---- prelude 复用（设计稿《流星语言文档块检查prelude复用设计-v1》）----------------
+//
+// 进程内 prelude（全量 `mod core { … }`）只 lex/parse/sema 一次，得到冻结基线
+// `sema::PreludeEnv`；每块在基线上 clone 一份 `Checker` 只查块自己。基线构建约
+// 140 ms，按「本次 `check` 要查的 md 块总数」决定是否启用：少于阈值（单篇小 md）
+// 走原来的分层子集路径，别为了 1 个块白付 140 ms。
+
+/// 启用复用的最小 md 块数：8 块时复用 ≈146 ms，分层子集 ≈240 ms。
+const PRELUDE_REUSE_MIN_BLOCKS: usize = 8;
+
+static REUSE_ELIGIBLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 由 `check` 在开始检查前设置：本次要检查的 md 块总数够不够摊平基线成本。
+pub fn configure_prelude_reuse(total_md_blocks: usize) {
+    REUSE_ELIGIBLE.store(
+        total_md_blocks >= PRELUDE_REUSE_MIN_BLOCKS,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+/// 统计一份 md 里「真会被检查」的 lx 块数（`no-run` 与混合形状的块不算）。
+pub fn count_checkable_blocks(src: &str) -> usize {
+    extract(src)
+        .iter()
+        .filter(|b| b.is_lx() && !b.has_flag("no-run") && shape(b) != Shape::Mixed)
+        .count()
+}
+
+/// 逃生开关 `LX_DOC_FULL_PRELUDE=1`：逐块拼全量 prelude（优化前行为，对拍/排障用）。
+fn full_prelude_requested() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(
+        || matches!(std::env::var("LX_DOC_FULL_PRELUDE"), Ok(v) if !v.is_empty() && v != "0"),
+    )
+}
+
+/// prelude 复用是否启用：`LX_DOC_PRELUDE_REUSE=1/0` 显式强制，否则看块数阈值。
+fn reuse_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(
+        || match std::env::var("LX_DOC_PRELUDE_REUSE").ok().as_deref() {
+            Some("1") | Some("true") => true,
+            Some("0") | Some("false") => false,
+            _ => REUSE_ELIGIBLE.load(std::sync::atomic::Ordering::Relaxed),
+        },
+    )
+}
+
+/// 全量 prelude 的冻结基线（进程级一次）。core 自身前端/检查有诊断时返回 `None`
+/// 并告警一次，调用方退回不依赖基线的路径——绝不静默吞掉 core 的问题。
+fn prelude_env() -> Option<&'static std::sync::Arc<sema::PreludeEnv>> {
+    static ENV: std::sync::OnceLock<Option<std::sync::Arc<sema::PreludeEnv>>> =
+        std::sync::OnceLock::new();
+    ENV.get_or_init(|| {
+        let text = crate::module::core_prelude();
+        let mut diags = Vec::new();
+        let tokens = lexer::lex(&text, &mut diags);
+        let prog =
+            parser::parse_program_with_dsl(&tokens, &mut diags, &dslcfg::DslConfig::default());
+        if !diags.is_empty() {
+            eprintln!(
+                "warning: 预置标准库 prelude 自身前端报错（{}），文档块退回分层子集路径",
+                diags[0].code
+            );
+            return None;
+        }
+        match sema::PreludeEnv::build(&prog) {
+            Some(env) => Some(std::sync::Arc::new(env)),
+            None => {
+                eprintln!("warning: 预置标准库 prelude 自身检查未通过，文档块退回分层子集路径");
+                None
+            }
+        }
+    })
+    .as_ref()
+}
+
 fn check_block(b: &Block, path: &str, syntax_only: bool, cfg: &dslcfg::DslConfig) -> Verdict {
     // 项定义和语句混在一起时，两种包装方式都不成立（lx 不支持嵌套 fn），只能跳过
     if shape(b) == Shape::Mixed {
@@ -308,6 +385,17 @@ fn check_block(b: &Block, path: &str, syntax_only: bool, cfg: &dslcfg::DslConfig
     }
 
     let src = unit_source(b);
+    // 1) prelude 复用：主路径（`--syntax-only` 用不上 sema；两个逃生开关优先）
+    //    `mod core` 的块会与基线键撞名，极罕见，交回旧路径保证结论一致。
+    if !syntax_only
+        && !full_prelude_requested()
+        && reuse_enabled()
+        && !src.contains("mod core")
+        && let Some(env) = prelude_env()
+    {
+        return attempt_block_reuse(b, path, cfg, &src, env);
+    }
+    // 2) 原路径：分层子集快路径 + 缺名回退全量（条目 51）
     let first = attempt_block(b, path, syntax_only, cfg, &src, false);
     match first {
         Attempt::Done(v) => v,
@@ -316,6 +404,57 @@ fn check_block(b: &Block, path: &str, syntax_only: bool, cfg: &dslcfg::DslConfig
             Attempt::Done(v) => v,
             Attempt::Escalate => unreachable!("全量 prelude 不会要求再升级"),
         },
+    }
+}
+
+/// 在冻结的 prelude 基线上检查一个块：块源码不拼 prelude，只 lex/parse 块自己。
+/// 判定口径与「块 + 全量 prelude 拼接」路径（`LX_DOC_FULL_PRELUDE=1`）逐字一致。
+fn attempt_block_reuse(
+    b: &Block,
+    path: &str,
+    cfg: &dslcfg::DslConfig,
+    src: &str,
+    env: &sema::PreludeEnv,
+) -> Verdict {
+    let want_fail = b.has_flag("should-fail");
+
+    let mut diags = Vec::new();
+    let tokens = lexer::lex(src, &mut diags);
+    let program = parser::parse_program_with_dsl(&tokens, &mut diags, cfg);
+    let mut warned = tolerate_warnings(b, &mut diags);
+
+    if !diags.is_empty() {
+        // 词法/语法错误与 prelude 无关
+        return if want_fail {
+            Verdict::Pass(format!("如期报错（{}）", diags[0].code))
+        } else {
+            Verdict::Fail(render(path, src, &diags))
+        };
+    }
+
+    diags.extend(sema::check_after(env, &program));
+    // 丢弃豁免审计（设计稿 §7.3）：文档块里的行内标记同样生效
+    crate::lint::audit(&mut diags, src, path);
+    warned.extend(tolerate_warnings(b, &mut diags));
+
+    if !diags.is_empty() {
+        if want_fail {
+            Verdict::Pass(format!("如期报错（{}）", diags[0].code))
+        } else if diags.iter().any(|d| DEP_CODES.contains(&d.code)) {
+            // 出现“未定义名字/类型/trait”通常是引用了上文块里定义的东西，属于正常的跨块依赖
+            Verdict::Skip(format!("依赖上文定义的名字（{}）", diags[0].code))
+        } else {
+            Verdict::Fail(render(path, src, &diags))
+        }
+    } else if want_fail {
+        Verdict::Fail(vec![format!(
+            "error: {} 标记为 should-fail，但检查通过了",
+            path
+        )])
+    } else if warned.is_empty() {
+        Verdict::Pass("通过".to_string())
+    } else {
+        Verdict::Pass(format!("如期告警（{}）", warned.join("、")))
     }
 }
 
@@ -329,8 +468,7 @@ fn attempt_block(
     full: bool,
 ) -> Attempt {
     // 逃生开关：怀疑快路径误判时 `LX_DOC_FULL_PRELUDE=1` 全量跑，行为和优化前一致
-    let use_full =
-        full || matches!(std::env::var("LX_DOC_FULL_PRELUDE"), Ok(v) if !v.is_empty() && v != "0");
+    let use_full = full || full_prelude_requested();
     // core 追加在末尾：signatures 阶段会先注册全部 impl，顺序无关；
     // 放在后面不会打乱 `unit_source` 里为了对齐行号加的前导空行。
     let prelude = if use_full {
