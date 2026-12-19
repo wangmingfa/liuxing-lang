@@ -1,0 +1,79 @@
+// lxui 输入与控件组 widget 构造函数演示（设计稿阶段 5 第三批）。
+// 运行方式（仓库根目录）：./target/debug/lx run packages/lxui/examples/input_widget_demo/main.lx
+// 输出为纯 ASCII：每例打印内容类型与关键参数，便于逐行断言。
+
+use lxui::color::Color
+use lxui::style::Sizing
+use lxui::widget::Content
+use lxui::widget::Widget
+
+fn text_of(c: &Content): str {
+    match c {
+        Content::Text { text, .. } => text,
+        _ => "(non-text)",
+    }
+}
+
+fn sizing_name(s: Sizing): str {
+    match s {
+        Sizing::Fit => "Fit",
+        Sizing::Grow(_) => "Grow",
+        Sizing::Fixed(_) => "Fixed",
+        Sizing::Percent(_) => "Percent",
+    }
+}
+
+fn kids(): Vec<Widget> {
+    let mut v: Vec<Widget> = Vec::new()
+    v.push(Widget::spacer(10.0f32, 10.0f32))
+    return v
+}
+
+fn main() {
+    let b = Widget::button("Save", "primary")
+    println(`button_label=${text_of(&b.content)}`)
+    let tg = Widget::toggle(true, "On")
+    println(`toggle_label=${text_of(&tg.content)}`)
+    let tgg = Widget::toggle_group(kids())
+    println(`toggle_group_children=${tgg.children.len()}`)
+    let cb = Widget::checkbox(true)
+    println(`checkbox_ok`)
+    let rg = Widget::radio_group(kids())
+    println(`radio_group_children=${rg.children.len()}`)
+    let sl = Widget::slider(50.0f32, 100.0f32, 200.0f32)
+    println(`slider_w=${sizing_name(sl.style.width)}`)
+    let rsl = Widget::range_slider(10.0f32, 90.0f32, 200.0f32)
+    println(`range_slider_w=${sizing_name(rsl.style.width)}`)
+    let cp = Widget::color_picker(120.0f32, 32.0f32)
+    println(`color_picker_w=${sizing_name(cp.style.width)}`)
+    let ni = Widget::number_input("0")
+    println(`number_input=${text_of(&ni.content)}`)
+    let ti = Widget::text_input("name")
+    println(`text_input=${text_of(&ti.content)}`)
+    let ta = Widget::textarea("body", 80.0f32)
+    println(`textarea=${text_of(&ta.content)}`)
+    let se = Widget::select("opt")
+    println(`select=${text_of(&se.content)}`)
+    let cb2 = Widget::combobox("pick")
+    println(`combobox=${text_of(&cb2.content)}`)
+    let dp = Widget::date_picker(120.0f32, 32.0f32)
+    println(`date_picker_w=${sizing_name(dp.style.width)}`)
+    let drp = Widget::date_range_picker(160.0f32, 32.0f32)
+    println(`date_range_picker_w=${sizing_name(drp.style.width)}`)
+    let cal = Widget::calendar(240.0f32, 200.0f32)
+    println(`calendar_w=${sizing_name(cal.style.width)}`)
+    let ti2 = Widget::time_input("12:00")
+    println(`time_input=${text_of(&ti2.content)}`)
+    let tabs = Widget::tabs(kids())
+    println(`tabs_children=${tabs.children.len()}`)
+    let si = Widget::sidebar_item("Home")
+    println(`sidebar_item=${text_of(&si.content)}`)
+    let col = Widget::collapsible(kids())
+    println(`collapsible_children=${col.children.len()}`)
+    let acc = Widget::accordion(kids())
+    println(`accordion_children=${acc.children.len()}`)
+    let f = Widget::form(kids())
+    println(`form_children=${f.children.len()}`)
+    let fld = Widget::field("Name", kids())
+    println(`field_children=${fld.children.len()}`)
+}

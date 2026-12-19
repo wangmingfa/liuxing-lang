@@ -62,6 +62,18 @@
 //!   Rule 厚度。`rich-text` 依赖行排版（阶段 2 剩余），本轮不实现。
 //!   `icon`/`avatar` 为图像占位（src 为字形名或路径），渲染由平台层接入。
 //!
+//! 输入与控件组 widget 构造函数（设计稿阶段 5 第三批）：
+//! - `lxui::widget`：输入与控件组 25 标签中的 23 个新增构造函数（`check`/`radio`/
+//!   `switch` 已存在保留）：`button`/`toggle`/`toggle_group`/`checkbox`/`radio_group`/
+//!   `slider`/`range_slider`/`color_picker`/`number_input`/`text_input`/`textarea`/
+//!   `select`/`combobox`/`date_picker`/`date_range_picker`/`calendar`/`time_input`/
+//!   `tabs`/`sidebar_item`/`collapsible`/`accordion`/`form`/`field`。差异在 Content
+//!   （Text/Check/Drawing/Box）与 Style（`bg()`/`rounded()`/`h()`/`row()`/`column()`/
+//!   `gap()`）。`button` 按 variant（primary/secondary/danger）映射背景色与前景色；
+//!   input 类用 Text 占位（placeholder）、日期/颜色/滑块用 Drawing 占位；容器类
+//!   （toggle_group/radio_group/tabs/collapsible/accordion/form/field）带 children。
+//!   `checkbox` 复用 Check 变体；`form`/`field` 为简化容器（column + gap）。
+//!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。

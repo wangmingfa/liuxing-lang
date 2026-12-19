@@ -436,6 +436,18 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - 示例 `packages/lxui/examples/text_widget_demo/`（全 ASCII：内容类型与关键参数）；回归 `crates/lx/tests/lxui.rs::text_widget_demo_display_group_constructors_print_expected_contents`（11 行断言）。
 - 后续：阶段 5 剩余四组（输入 25 / 浮层 17 / 数据 8 / 自绘 3）；阶段 4 DSL 内置映射待命名参数 + 默认值落地。
 
+### 7.5 阶段 5 第三批落地：输入与控件组 widget 构造函数（2026-12-19）
+
+`packages/lxui/widget.lx` 新增输入与控件组 25 标签中的 23 个构造函数（`check`/`radio`/`switch` 已存在保留），按 §5.1 分组顺序、§5.2 属性→实参规则设计：
+
+- **按钮/切换**（Content::Text）：`button`（按 variant "primary"/"secondary"/"danger" 映射背景色与前景色）/ `toggle`（on/off 样式）。
+- **选择类**（Content::Text 占位）：`checkbox`（复用 Check 变体）/ `radio_group`（容器）/ `select`/`combobox`/`number_input`/`text_input`/`textarea`/`time_input`（placeholder 文本）。
+- **滑块/颜色/日期**（Content::Drawing 占位）：`slider`/`range_slider`/`color_picker`/`date_picker`/`date_range_picker`/`calendar`。
+- **容器类**（Content::Box + children）：`toggle_group`/`tabs`/`collapsible`/`accordion`/`form`/`field`/`sidebar_item`（label 文本）。
+- 踩坑：`Style::row()`/`column()` 是关联函数非实例方法（`Style::default().row()` 报 LX0246，须 `Style::row()`）。
+- 示例 `packages/lxui/examples/input_widget_demo/`（全 ASCII：内容类型与关键参数）；回归 `crates/lx/tests/lxui.rs::input_widget_demo_control_group_constructors_print_expected_contents`（23 行断言）。
+- 后续：阶段 5 剩余三组（浮层 17 / 数据 8 / 自绘 3）；阶段 4 DSL 内置映射待命名参数 + 默认值落地。
+
 ## 8. 明确不做（省得下次重复讨论）
 
 | 不做 | 理由 |

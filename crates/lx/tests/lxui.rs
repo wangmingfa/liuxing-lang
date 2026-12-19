@@ -285,6 +285,61 @@ fn text_widget_demo_display_group_constructors_print_expected_contents() {
 }
 
 #[test]
+fn input_widget_demo_control_group_constructors_print_expected_contents() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("lx-lxui-input-widgets-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/input_widget_demo/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "input widget demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    // 阶段 5 第三批输入与控件组 23 个构造函数（check/radio/switch 已存在保留）：
+    // 内容类型与关键参数逐行断言。
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec![
+            "button_label=Save",
+            "toggle_label=On",
+            "toggle_group_children=1",
+            "checkbox_ok",
+            "radio_group_children=1",
+            "slider_w=Fixed",
+            "range_slider_w=Fixed",
+            "color_picker_w=Fixed",
+            "number_input=0",
+            "text_input=name",
+            "textarea=body",
+            "select=opt",
+            "combobox=pick",
+            "date_picker_w=Fixed",
+            "date_range_picker_w=Fixed",
+            "calendar_w=Fixed",
+            "time_input=12:00",
+            "tabs_children=1",
+            "sidebar_item=Home",
+            "collapsible_children=1",
+            "accordion_children=1",
+            "form_children=1",
+            "field_children=1",
+        ],
+        "stdout 不符合预期\nstderr:\n{stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn framework_demo_layouts_and_prints_expected_rects() {
     let root = repo_root();
     let dir = std::env::temp_dir().join(format!("lx-lxui-framework-{}", std::process::id()));
