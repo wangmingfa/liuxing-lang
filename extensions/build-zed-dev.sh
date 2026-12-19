@@ -23,12 +23,15 @@ fi
 
 echo
 echo "== 2/3 编译 zed-lx wasm =="
+# 产物目录以 cargo 实际配置为准：CARGO_TARGET_DIR 或 cargo config 的 build.target-dir
+# 都可能改写默认的 zed-lx/target
+TARGET_DIR=$(cd "$EXT_DIR/zed-lx" && cargo metadata --format-version 1 --no-deps | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
 ( cd "$EXT_DIR/zed-lx" && cargo build --release --target wasm32-wasip2 )
-WASM="$EXT_DIR/zed-lx/target/wasm32-wasip2/release/lx.wasm"
+WASM="$TARGET_DIR/wasm32-wasip2/release/lx.wasm"
 if [ -f "$WASM" ]; then
     echo "产物：$WASM"
 else
-    echo "编译没产出 wasm，检查上面的 cargo 输出" >&2
+    echo "编译没产出 wasm（未找到 $WASM），检查上面的 cargo 输出" >&2
     exit 1
 fi
 
