@@ -22,8 +22,11 @@ jobs:
   test:
     name: 测试 (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # 正常 1~2 分钟；设 15 分钟上限，防止 GC 压测在单个 runner 上挂死拖满默认 360 分钟
-    timeout-minutes: 15
+    # 防挂死：设上限，避免 GC 压测在单个 runner 上挂死拖满默认 360 分钟。
+    # 上限按 OS 分档：同一份 92 个测试二进制，macos 约 7 分钟、linux 约 7.5 分钟，
+    # 而 Windows 上每个二进制都要现起 MinGW gcc，进程创建被 Defender 实时扫描拖慢，
+    # 实测 14 分钟仍跑不完（job 被 15 分钟上限掐掉，日志只剩 The operation was canceled）。
+    timeout-minutes: ${{ matrix.timeout }}
     defaults:
       run:
         shell: bash
@@ -33,13 +36,17 @@ jobs:
         include:
           - os: ubuntu-latest
             cc: cc
+            timeout: 15
           - os: macos-15-intel
             cc: cc
+            timeout: 20
           - os: macos-latest
             cc: cc
+            timeout: 20
           # Windows runner 自带 MinGW gcc（C:\mingw64\bin 在 PATH），但无 `cc` 别名。
           - os: windows-latest
             cc: gcc
+            timeout: 45
     env:
       CC: ${{ matrix.cc }}
     steps:
