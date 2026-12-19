@@ -1,0 +1,10 @@
+[package]
+name = "lxui_list"
+version = "0.1.0"
+
+[[bin]]
+name = "list"
+path = "main.lx"
+
+[deps]
+lxui = { path = "../.." }

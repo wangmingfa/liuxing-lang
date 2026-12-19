@@ -501,6 +501,14 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - 示例 `packages/lxui/examples/catalog/`（全 ASCII：节点数与根矩形）；回归 `crates/lx/tests/lxui.rs::catalog_demo_component_catalog_layouts_and_prints_expected_rects`（2 行断言：26 节点、根 320x480）。
 - 后续：§10.2 其余七个示例（list/canvas/icons/theme/windows/overlay/i18n）逐个移植；阶段 0 FFI 地基待落地。
 
+### 7.12 阶段 5 验收：list 示例（2026-12-19）
+
+按 §10.2「示例移植」建 list 示例 `packages/lxui/examples/list/`：列表示例——用数据组 widget 构造函数搭列表/树/表格，`layout_widget` 求解后打印节点数与根矩形。
+
+- 踩坑：`leaf` 向量被 move 两次（lx 值语义），须每个 item 用独立 leaf。
+- 示例 `packages/lxui/examples/list/`（全 ASCII：节点数与根矩形）；回归 `crates/lx/tests/lxui.rs::list_demo_data_list_layouts_and_prints_expected_rects`（2 行断言：20 节点、根 320x480）。
+- 后续：§10.2 其余六个示例（canvas/icons/theme/windows/overlay/i18n）逐个移植；阶段 0 FFI 地基待落地。
+
 ## 8. 明确不做（省得下次重复讨论）
 
 | 不做 | 理由 |
