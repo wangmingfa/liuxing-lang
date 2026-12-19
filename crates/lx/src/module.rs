@@ -310,16 +310,90 @@ fn lf(src: &str) -> std::borrow::Cow<'_, str> {
 /// `core` 是标准库保留的命名空间
 const CORE_ROOT: &str = "core";
 
+/// 文档块检查的「基础层」：str/vec 的算法层 + 它们依赖的 ord/char，以及 map/set/ffi。
+/// 1644 行（全量的 26%），仓库文档里 343/358 个块只用这一层就够。
+///
+/// **必须闭包**：`core/vec.lx` 的 `sort_by_cmp` 签名里写着 `core::ord::Ordering`，
+/// 少一个模块 prelude 自身就会报 LX0207，而 `docmd` 把这类码当「依赖上文块」降级成跳过——
+/// 漏拼不会红，只会静默少查。所以这里只放闭包内的模块，越界由 `docmd` 的兜底重查接住；
+/// `tests/doc_core_subset.rs` 会扫 core 源码里的 `core::x::` 引用，断言基础层闭包不变。
+pub const CORE_BASE: &[&str] = &["str", "vec", "ord", "char", "map", "set", "ffi"];
+
+/// 序列化层：只有 `json` 章节的示例用到（`core/json.lx` 1974 行，占全量 32%）。
+pub const CORE_JSON: &[&str] = &["json", "xml"];
+
+/// 网络层：只有 net/http 章节的示例用到（合计 2556 行，占全量 41%）。
+pub const CORE_NET: &[&str] = &["net", "http", "http_async", "http2"];
+
 /// 预置标准库的 inline 形式：`mod core { mod str { … } … }`。
 /// `lx check <file.md>` 这种直接走 lexer/parser/sema 的入口拿它拼在源码后面，
 /// 才能与真实编译环境一致（否则文档里用到 core 方法的示例会被判成「没有方法」）。
 pub fn core_prelude() -> String {
+    build_core_prelude(None)
+}
+
+/// 只拼基础层（`CORE_BASE`）的 prelude：文档块检查的快路径。
+/// 漏掉的名字由 `docmd::check_block` 用全量 prelude 兜底重查，结论以全量为准。
+pub fn core_prelude_base() -> String {
+    build_core_prelude(Some(CORE_BASE))
+}
+
+fn build_core_prelude(only: Option<&[&str]>) -> String {
     let mut out = String::from("\nmod core {\n");
     for (name, src) in CORE_FILES {
+        if let Some(list) = only {
+            if !list.contains(name) {
+                continue;
+            }
+        }
         out.push_str(&format!("mod {name} {{\n{}\n}}\n", lf(src)));
     }
     out.push_str("}\n");
     out
+}
+
+/// core 里声明过的名字：模块名、类型名、trait 名、函数/方法名（`fn`/`struct`/`enum`/
+/// `trait`/`mod` 后面那个标识符）。
+///
+/// 用途是分辨「文档块依赖上文块」和「快路径少拼了 core 模块」：两者都报
+/// LX0206/LX0207/LX0249，但后者的缺失名字一定在这张表里，前者一定不在
+/// （除非名字碰巧同形，那最多多一次全量重查，结论不变）。
+pub fn is_core_declared(name: &str) -> bool {
+    core_declared_names().contains(name)
+}
+
+fn core_declared_names() -> &'static std::collections::HashSet<String> {
+    use std::sync::OnceLock;
+    static NAMES: OnceLock<std::collections::HashSet<String>> = OnceLock::new();
+    NAMES.get_or_init(|| {
+        let mut set = std::collections::HashSet::new();
+        for (name, _) in CORE_FILES {
+            set.insert((*name).to_string());
+        }
+        let full = core_prelude();
+        let mut diags = Vec::new();
+        let toks = crate::lexer::lex(&full, &mut diags);
+        let mut want = false;
+        for t in toks {
+            let is_decl_kw = matches!(
+                t.tok,
+                crate::lexer::Tok::Fn
+                    | crate::lexer::Tok::Struct
+                    | crate::lexer::Tok::Enum
+                    | crate::lexer::Tok::Trait
+                    | crate::lexer::Tok::Mod
+            );
+            match &t.tok {
+                _ if is_decl_kw => want = true,
+                crate::lexer::Tok::Ident(s) if want => {
+                    set.insert(s.clone());
+                    want = false;
+                }
+                _ => want = false,
+            }
+        }
+        set
+    })
 }
 
 /// 把预置标准库挂到模块树根下（`mod core { mod str { … } }`），
