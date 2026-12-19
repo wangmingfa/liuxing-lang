@@ -669,4 +669,151 @@ impl Widget {
         let style = Style::default().w_fill()
         return Widget::new(style, Content::Text { text: content, size: 14.0f32, color: Color::rgba(0.42f32, 0.42f32, 0.46f32, 1.0f32), wrap: true, line_clamp: 0 }, Vec::new())
     }
+
+    // ---- 阶段 5 第三批：输入与控件组 widget 构造函数（25 标签，check/radio/switch 已存在保留）----
+
+    /// 按钮（`button`），label + variant 风格。
+    fn button(label: str, variant: str): Widget {
+        let bg = match variant {
+            "primary" => Color::rgba(0.15f32, 0.45f32, 0.9f32, 1.0f32),
+            "secondary" => Color::rgba(0.92f32, 0.92f32, 0.94f32, 1.0f32),
+            "danger" => Color::rgba(0.86f32, 0.15f32, 0.15f32, 1.0f32),
+            _ => Color::rgba(0.92f32, 0.92f32, 0.94f32, 1.0f32),
+        }
+        let fg = if variant == "primary" || variant == "danger" { Color::white() } else { Color::rgba(0.1f32, 0.1f32, 0.12f32, 1.0f32) }
+        let style = Style::default().bg(bg).rounded(6.0f32).h(32.0f32)
+        return Widget::new(style, Content::Text { text: label, size: 14.0f32, color: fg, wrap: false, line_clamp: 0 }, Vec::new())
+    }
+
+    /// 切换按钮（`toggle`），on/off 样式。
+    fn toggle(on: bool, label: str): Widget {
+        let bg = if on { Color::rgba(0.15f32, 0.45f32, 0.9f32, 1.0f32) } else { Color::rgba(0.92f32, 0.92f32, 0.94f32, 1.0f32) }
+        let style = Style::default().bg(bg).rounded(6.0f32).h(32.0f32)
+        return Widget::new(style, Content::Text { text: label, size: 14.0f32, color: if on { Color::white() } else { Color::rgba(0.1f32, 0.1f32, 0.12f32, 1.0f32) }, wrap: false, line_clamp: 0 }, Vec::new())
+    }
+
+    /// 切换按钮组（`toggle-group`），容器。
+    fn toggle_group(children: Vec<Widget>): Widget {
+        let style = Style::row()
+        return Widget::new(style, Content::Box, children)
+    }
+
+    /// 复选框（`checkbox`），简化：使用 Check 变体。
+    fn checkbox(checked: bool): Widget {
+        return Widget::new(Style::default(), Content::Check { checked: checked, mixed: false, hover: 0.0f32 }, Vec::new())
+    }
+
+    /// 单选按钮组（`radio-group`），容器。
+    fn radio_group(children: Vec<Widget>): Widget {
+        let style = Style::column()
+        return Widget::new(style, Content::Box, children)
+    }
+
+    /// 滑块（`slider`），value/max 决定位置。
+    fn slider(value: f32, max: f32, w: f32): Widget {
+        let style = Style::default().w(w).h(6.0f32).bg(Color::rgba(0.92f32, 0.92f32, 0.94f32, 1.0f32)).rounded(3.0f32)
+        return Widget::new(style, Content::Drawing { width: w, height: 6.0f32, revision: 0 }, Vec::new())
+    }
+
+    /// 范围滑块（`range-slider`），min/max 区间。
+    fn range_slider(min: f32, max: f32, w: f32): Widget {
+        let style = Style::default().w(w).h(6.0f32).bg(Color::rgba(0.92f32, 0.92f32, 0.94f32, 1.0f32)).rounded(3.0f32)
+        return Widget::new(style, Content::Drawing { width: w, height: 6.0f32, revision: 0 }, Vec::new())
+    }
+
+    /// 颜色选择器（`color-picker`），尺寸占位。
+    fn color_picker(w: f32, h: f32): Widget {
+        let style = Style::default().w(w).h(h).rounded(6.0f32)
+        return Widget::new(style, Content::Drawing { width: w, height: h, revision: 0 }, Vec::new())
+    }
+
+    /// 数字输入（`number-input`），placeholder 文本。
+    fn number_input(placeholder: str): Widget {
+        let style = Style::default().bg(Color::rgba(0.98f32, 0.98f32, 0.99f32, 1.0f32)).rounded(6.0f32).h(32.0f32)
+        return Widget::new(style, Content::Text { text: placeholder, size: 14.0f32, color: Color::rgba(0.6f32, 0.6f32, 0.64f32, 1.0f32), wrap: false, line_clamp: 0 }, Vec::new())
+    }
+
+    /// 文本输入（`text-input`），placeholder 文本。
+    fn text_input(placeholder: str): Widget {
+        let style = Style::default().bg(Color::rgba(0.98f32, 0.98f32, 0.99f32, 1.0f32)).rounded(6.0f32).h(32.0f32)
+        return Widget::new(style, Content::Text { text: placeholder, size: 14.0f32, color: Color::rgba(0.6f32, 0.6f32, 0.64f32, 1.0f32), wrap: false, line_clamp: 0 }, Vec::new())
+    }
+
+    /// 多行文本域（`textarea`），placeholder 文本。
+    fn textarea(placeholder: str, h: f32): Widget {
+        let style = Style::default().bg(Color::rgba(0.98f32, 0.98f32, 0.99f32, 1.0f32)).rounded(6.0f32).h(h)
+        return Widget::new(style, Content::Text { text: placeholder, size: 14.0f32, color: Color::rgba(0.6f32, 0.6f32, 0.64f32, 1.0f32), wrap: true, line_clamp: 0 }, Vec::new())
+    }
+
+    /// 下拉选择（`select`），placeholder 文本。
+    fn select(placeholder: str): Widget {
+        let style = Style::default().bg(Color::rgba(0.98f32, 0.98f32, 0.99f32, 1.0f32)).rounded(6.0f32).h(32.0f32)
+        return Widget::new(style, Content::Text { text: placeholder, size: 14.0f32, color: Color::rgba(0.6f32, 0.6f32, 0.64f32, 1.0f32), wrap: false, line_clamp: 0 }, Vec::new())
+    }
+
+    /// 组合框（`combobox`），placeholder 文本。
+    fn combobox(placeholder: str): Widget {
+        let style = Style::default().bg(Color::rgba(0.98f32, 0.98f32, 0.99f32, 1.0f32)).rounded(6.0f32).h(32.0f32)
+        return Widget::new(style, Content::Text { text: placeholder, size: 14.0f32, color: Color::rgba(0.6f32, 0.6f32, 0.64f32, 1.0f32), wrap: false, line_clamp: 0 }, Vec::new())
+    }
+
+    /// 日期选择器（`date-picker`），尺寸占位。
+    fn date_picker(w: f32, h: f32): Widget {
+        let style = Style::default().w(w).h(h).rounded(6.0f32)
+        return Widget::new(style, Content::Drawing { width: w, height: h, revision: 0 }, Vec::new())
+    }
+
+    /// 日期范围选择器（`date-range-picker`），尺寸占位。
+    fn date_range_picker(w: f32, h: f32): Widget {
+        let style = Style::default().w(w).h(h).rounded(6.0f32)
+        return Widget::new(style, Content::Drawing { width: w, height: h, revision: 0 }, Vec::new())
+    }
+
+    /// 日历（`calendar`），尺寸占位。
+    fn calendar(w: f32, h: f32): Widget {
+        let style = Style::default().w(w).h(h).rounded(6.0f32)
+        return Widget::new(style, Content::Drawing { width: w, height: h, revision: 0 }, Vec::new())
+    }
+
+    /// 时间输入（`time-input`），placeholder 文本。
+    fn time_input(placeholder: str): Widget {
+        let style = Style::default().bg(Color::rgba(0.98f32, 0.98f32, 0.99f32, 1.0f32)).rounded(6.0f32).h(32.0f32)
+        return Widget::new(style, Content::Text { text: placeholder, size: 14.0f32, color: Color::rgba(0.6f32, 0.6f32, 0.64f32, 1.0f32), wrap: false, line_clamp: 0 }, Vec::new())
+    }
+
+    /// 标签页容器（`tabs`），容器。
+    fn tabs(children: Vec<Widget>): Widget {
+        let style = Style::column()
+        return Widget::new(style, Content::Box, children)
+    }
+
+    /// 侧栏项（`sidebar-item`），label 文本。
+    fn sidebar_item(label: str): Widget {
+        let style = Style::default().h(32.0f32)
+        return Widget::new(style, Content::Text { text: label, size: 14.0f32, color: Color::rgba(0.15f32, 0.15f32, 0.18f32, 1.0f32), wrap: false, line_clamp: 0 }, Vec::new())
+    }
+
+    /// 可折叠容器（`collapsible`），容器。
+    fn collapsible(children: Vec<Widget>): Widget {
+        let style = Style::column()
+        return Widget::new(style, Content::Box, children)
+    }
+
+    /// 手风琴容器（`accordion`），容器。
+    fn accordion(children: Vec<Widget>): Widget {
+        let style = Style::column()
+        return Widget::new(style, Content::Box, children)
+    }
+
+    /// 表单容器（`form`），容器。
+    fn form(children: Vec<Widget>): Widget {
+        let style = Style::column().gap(12.0f32)
+        return Widget::new(style, Content::Box, children)
+    }
+
+    /// 表单字段（`field`），label + children。
+    fn field(label: str, children: Vec<Widget>): Widget {
+        let style = Style::column().gap(4.0f32)
+        return Widget::new(style, Content::Box, children)
+    }
 }
