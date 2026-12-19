@@ -1,0 +1,77 @@
+// lxui gallery 示例（设计稿阶段 5 验收 §10.2）：用六组 widget 构造函数搭一个
+// 真实 UI 树（布局/文本/输入/浮层/数据/自绘），layout 求解后打印节点数与关键矩形。
+// 运行方式（仓库根目录）：./target/debug/lx run packages/lxui/examples/gallery/main.lx
+// 输出为纯 ASCII，便于逐行断言。
+
+use lxui::color::Color
+use lxui::layout::layout_widget
+use lxui::style::Style
+use lxui::widget::Widget
+
+fn main() {
+    // 布局组：column 根 + row 头 + card 内容 + scroll
+    let mut header_kids: Vec<Widget> = Vec::new()
+    header_kids.push(Widget::heading("Gallery", 18.0f32, Color::black()))
+    header_kids.push(Widget::badge("v0.1", Color::rgba(0.15f32, 0.45f32, 0.9f32, 1.0f32)))
+    let header = Widget::row(8.0f32, 12.0f32, header_kids)
+
+    let mut content_kids: Vec<Widget> = Vec::new()
+    // 文本与展示组
+    content_kids.push(Widget::title("Dashboard", 24.0f32, Color::black()))
+    content_kids.push(Widget::empty("No items yet"))
+    // 输入与控件组
+    content_kids.push(Widget::button("Save", "primary"))
+    content_kids.push(Widget::toggle(true, "Auto"))
+    content_kids.push(Widget::text_input("name"))
+    content_kids.push(Widget::select("opt"))
+    content_kids.push(Widget::slider(50.0f32, 100.0f32, 200.0f32))
+    let content = Widget::card(8.0f32, 16.0f32, content_kids)
+
+    let mut tree_kids: Vec<Widget> = Vec::new()
+    let mut tree_item_kids: Vec<Widget> = Vec::new()
+    tree_item_kids.push(Widget::text(Style::default(), "root", 14.0f32, Color::black()))
+    let mut tree_kids: Vec<Widget> = Vec::new()
+    tree_kids.push(Widget::tree_item(tree_item_kids))
+    tree_kids
+    let mut table_kids: Vec<Widget> = Vec::new()
+    let mut tc_kids: Vec<Widget> = Vec::new()
+    tc_kids.push(Widget::text(Style::default(), "col", 14.0f32, Color::black()))
+    table_kids.push(Widget::table_column(tc_kids))
+    let mut list_kids: Vec<Widget> = Vec::new()
+    list_kids.push(Widget::table(table_kids))
+    let mut side_kids: Vec<Widget> = Vec::new()
+    side_kids.push(Widget::list(list_kids))
+    let side = Widget::scroll(side_kids)
+
+    // 浮层与菜单组
+    let mut dialog_kids: Vec<Widget> = Vec::new()
+    dialog_kids.push(Widget::button("OK", "primary"))
+    let dialog_w = Widget::dialog("Confirm", dialog_kids)
+    let mut menu_kids: Vec<Widget> = Vec::new()
+    menu_kids.push(Widget::menu_item("Open"))
+    menu_kids.push(Widget::menu_separator())
+    menu_kids.push(Widget::menu_item("Close"))
+    let menu_w = Widget::menu(menu_kids)
+    let toast_w = Widget::toast("Saved")
+
+    // 自绘组
+    let canvas_w = Widget::canvas(200.0f32, 150.0f32)
+    let painter_w = Widget::painter(120.0f32, 80.0f32)
+    let custom_w = Widget::custom(Style::default(), 42, 1, 100.0f32, 50.0f32)
+
+    let mut root_kids: Vec<Widget> = Vec::new()
+    root_kids.push(header)
+    root_kids.push(content)
+    root_kids.push(side)
+    root_kids.push(dialog_w)
+    root_kids.push(menu_w)
+    root_kids.push(toast_w)
+    root_kids.push(canvas_w)
+    root_kids.push(painter_w)
+    root_kids.push(custom_w)
+    let root = Widget::column(8.0f32, 12.0f32, root_kids)
+    let tree = layout_widget(&root, 320.0f32, 480.0f32)
+    println(`gallery_nodes=${tree.len()}`)
+    let r = tree.rect_of(0)
+    println(`root=${r.width as i32}x${r.height as i32}`)
+}

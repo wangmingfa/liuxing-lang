@@ -478,6 +478,14 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - 示例 `packages/lxui/examples/custom_widget_demo/`（全 ASCII：内容类型与关键参数）；回归 `crates/lx/tests/lxui.rs::custom_widget_demo_self_draw_group_constructors_print_expected_contents`（3 行断言）。
 - 后续：阶段 5 六组全部落地（布局 17 / 文本与展示 14 / 输入与控件 25 / 浮层与菜单 17 / 数据 8 / 自定义绘制 3）；阶段 4 DSL 内置映射待命名参数 + 默认值落地。
 
+### 7.9 阶段 5 验收：gallery 示例（2026-12-19）
+
+按 §10.2「示例移植」建 gallery 示例 `packages/lxui/examples/gallery/`：用六组 widget 构造函数搭真实 UI 树（布局 column/row/card/scroll、文本 heading/title/badge/empty、输入 button/toggle/text_input/select/slider、浮层 dialog/menu/toast、数据 list/table/tree、自绘 canvas/painter/custom），`layout_widget` 求解后打印节点数与根矩形。
+
+- 踩坑：lx 无 `vec!` 宏，须 `Vec::new()` + `push`；`Widget::text` 需 4 参（带 Style）。
+- 示例 `packages/lxui/examples/gallery/`（全 ASCII：节点数与根矩形）；回归 `crates/lx/tests/lxui.rs::gallery_demo_six_groups_widgets_layout_and_prints_expected_rects`（2 行断言：27 节点、根 320x480）。
+- 后续：§10.2 其余九个示例（hello/catalog/list/canvas/icons/theme/windows/overlay/i18n）逐个移植；阶段 0 FFI 地基待落地。
+
 ## 8. 明确不做（省得下次重复讨论）
 
 | 不做 | 理由 |

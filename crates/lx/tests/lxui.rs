@@ -461,6 +461,40 @@ fn custom_widget_demo_self_draw_group_constructors_print_expected_contents() {
 }
 
 #[test]
+fn gallery_demo_six_groups_widgets_layout_and_prints_expected_rects() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("lx-lxui-gallery-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/gallery/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "gallery demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    // gallery 用六组 widget 构造函数搭 UI 树（布局/文本/输入/浮层/数据/自绘），
+    // layout 求解后打印节点数与根矩形。
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec![
+            "gallery_nodes=27",
+            "root=320x480",
+        ],
+        "stdout 不符合预期\nstderr:\n{stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn framework_demo_layouts_and_prints_expected_rects() {
     let root = repo_root();
     let dir = std::env::temp_dir().join(format!("lx-lxui-framework-{}", std::process::id()));
