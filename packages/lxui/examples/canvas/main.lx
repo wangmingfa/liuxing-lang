@@ -1,0 +1,34 @@
+// lxui canvas 示例（设计稿阶段 5 验收 §10.2）：画布示例——用自绘组 widget
+// 构造函数搭绘制区域（canvas/painter/custom），layout 求解后打印节点数与根矩形。
+// 运行方式（仓库根目录）：./target/debug/lx run packages/lxui/examples/canvas/main.lx
+// 输出为纯 ASCII，便于逐行断言。
+
+use lxui::color::Color
+use lxui::layout::layout_widget
+use lxui::style::Style
+use lxui::widget::Widget
+
+fn main() {
+    // 画布：canvas 区域
+    let canvas_w = Widget::canvas(200.0f32, 150.0f32)
+
+    // 绘制器：painter 上下文
+    let painter_w = Widget::painter(120.0f32, 80.0f32)
+
+    // 自定义控件：custom 逃生舱
+    let custom_w = Widget::custom(Style::default(), 42, 1, 100.0f32, 50.0f32)
+
+    // 标题
+    let title_w = Widget::heading("Canvas Demo", 18.0f32, Color::black())
+
+    let mut root_kids: Vec<Widget> = Vec::new()
+    root_kids.push(title_w)
+    root_kids.push(canvas_w)
+    root_kids.push(painter_w)
+    root_kids.push(custom_w)
+    let root = Widget::column(8.0f32, 12.0f32, root_kids)
+    let tree = layout_widget(&root, 320.0f32, 480.0f32)
+    println(`canvas_nodes=${tree.len()}`)
+    let r = tree.rect_of(0)
+    println(`root=${r.width as i32}x${r.height as i32}`)
+}

@@ -582,6 +582,36 @@ fn list_demo_data_list_layouts_and_prints_expected_rects() {
 }
 
 #[test]
+fn canvas_demo_self_draw_layouts_and_prints_expected_rects() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("lx-lxui-canvas-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/canvas/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "canvas demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    // canvas 画布示例：canvas/painter/custom，layout 求解后打印节点数与根矩形。
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec!["canvas_nodes=5", "root=320x480",],
+        "stdout 不符合预期\nstderr:\n{stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn framework_demo_layouts_and_prints_expected_rects() {
     let root = repo_root();
     let dir = std::env::temp_dir().join(format!("lx-lxui-framework-{}", std::process::id()));

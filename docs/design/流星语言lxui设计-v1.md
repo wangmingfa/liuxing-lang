@@ -509,6 +509,13 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - 示例 `packages/lxui/examples/list/`（全 ASCII：节点数与根矩形）；回归 `crates/lx/tests/lxui.rs::list_demo_data_list_layouts_and_prints_expected_rects`（2 行断言：20 节点、根 320x480）。
 - 后续：§10.2 其余六个示例（canvas/icons/theme/windows/overlay/i18n）逐个移植；阶段 0 FFI 地基待落地。
 
+### 7.13 阶段 5 验收：canvas 示例（2026-12-19）
+
+按 §10.2「示例移植」建 canvas 示例 `packages/lxui/examples/canvas/`：画布示例——用自绘组 widget 构造函数搭绘制区域（canvas/painter/custom），`layout_widget` 求解后打印节点数与根矩形。
+
+- 示例 `packages/lxui/examples/canvas/`（全 ASCII：节点数与根矩形）；回归 `crates/lx/tests/lxui.rs::canvas_demo_self_draw_layouts_and_prints_expected_rects`（2 行断言：5 节点、根 320x480）。
+- 后续：§10.2 其余五个示例（icons/theme/windows/overlay/i18n）逐个移植；阶段 0 FFI 地基待落地。
+
 ## 8. 明确不做（省得下次重复讨论）
 
 | 不做 | 理由 |

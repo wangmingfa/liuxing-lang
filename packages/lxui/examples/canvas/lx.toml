@@ -1,0 +1,10 @@
+[package]
+name = "lxui_canvas"
+version = "0.1.0"
+
+[[bin]]
+name = "canvas"
+path = "main.lx"
+
+[deps]
+lxui = { path = "../.." }

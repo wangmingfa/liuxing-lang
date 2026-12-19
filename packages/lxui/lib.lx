@@ -114,6 +114,11 @@
 //! - `examples/list/`：列表示例——用数据组 widget 构造函数搭列表/树/表格，
 //!   `layout_widget` 求解后打印节点数与根矩形。验收锚点：20 节点、根 320x480。
 //!
+//! canvas 示例（设计稿阶段 5 验收 §10.2）：
+//! - `examples/canvas/`：画布示例——用自绘组 widget 构造函数搭绘制区域（canvas/
+//!   painter/custom），`layout_widget` 求解后打印节点数与根矩形。验收锚点：
+//!   5 节点、根 320x480。
+//!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。
