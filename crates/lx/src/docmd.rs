@@ -291,6 +291,16 @@ fn unknown_flag_error(b: &Block, path: &str) -> Option<Vec<String>> {
     )])
 }
 
+/// 「未定义名字/类型/trait」这三个码既可能是引用了上文块定义的东西，也可能是
+/// 快路径的 prelude 少拼了 core 模块；后者由 `module::is_core_declared` 分辨。
+const DEP_CODES: [&str; 3] = ["LX0206", "LX0207", "LX0249"];
+
+/// 一次块检查的结果。`Escalate` 表示基础层 prelude 不够，要换全量 prelude 重查。
+enum Attempt {
+    Done(Verdict),
+    Escalate,
+}
+
 fn check_block(b: &Block, path: &str, syntax_only: bool, cfg: &dslcfg::DslConfig) -> Verdict {
     // 项定义和语句混在一起时，两种包装方式都不成立（lx 不支持嵌套 fn），只能跳过
     if shape(b) == Shape::Mixed {
@@ -298,65 +308,116 @@ fn check_block(b: &Block, path: &str, syntax_only: bool, cfg: &dslcfg::DslConfig
     }
 
     let src = unit_source(b);
+    let first = attempt_block(b, path, syntax_only, cfg, &src, false);
+    match first {
+        Attempt::Done(v) => v,
+        // 基础层漏拼了块用到的模块：用全量 prelude 重查，结论以全量为准
+        Attempt::Escalate => match attempt_block(b, path, syntax_only, cfg, &src, true) {
+            Attempt::Done(v) => v,
+            Attempt::Escalate => unreachable!("全量 prelude 不会要求再升级"),
+        },
+    }
+}
+
+/// 用一份 prelude 检查一个块。`full` 为真时拼全量 core，否则只拼 `CORE_BASE`。
+fn attempt_block(
+    b: &Block,
+    path: &str,
+    syntax_only: bool,
+    cfg: &dslcfg::DslConfig,
+    src: &str,
+    full: bool,
+) -> Attempt {
+    // 逃生开关：怀疑快路径误判时 `LX_DOC_FULL_PRELUDE=1` 全量跑，行为和优化前一致
+    let use_full =
+        full || matches!(std::env::var("LX_DOC_FULL_PRELUDE"), Ok(v) if !v.is_empty() && v != "0");
+    // core 追加在末尾：signatures 阶段会先注册全部 impl，顺序无关；
+    // 放在后面不会打乱 `unit_source` 里为了对齐行号加的前导空行。
+    let prelude = if use_full {
+        crate::module::core_prelude()
+    } else {
+        crate::module::core_prelude_base()
+    };
+    let text = format!("{src}{prelude}");
+
     let want_fail = b.has_flag("should-fail");
 
-    // core 追加在末尾：signatures 阶段会先注册全部 impl，
-    // 顺序无关；放在后面不会打乱 `unit_source` 里为了对齐行号加的前导空行。
-    let full = format!("{src}{}", crate::module::core_prelude());
-
     let mut diags = Vec::new();
-    let tokens = lexer::lex(&full, &mut diags);
+    let tokens = lexer::lex(&text, &mut diags);
     let program = parser::parse_program_with_dsl(&tokens, &mut diags, cfg);
     let mut warned = tolerate_warnings(b, &mut diags);
 
     if !diags.is_empty() {
-        return if want_fail {
+        // 词法/语法错误与 prelude 内容无关，不必升级重查
+        return Attempt::Done(if want_fail {
             Verdict::Pass(format!("如期报错（{}）", diags[0].code))
         } else {
-            Verdict::Fail(render(path, &src, &diags))
-        };
+            Verdict::Fail(render(path, src, &diags))
+        });
     }
 
     if syntax_only {
-        return if want_fail {
+        return Attempt::Done(if want_fail {
             Verdict::Fail(vec![format!(
                 "error: {} 标记为 should-fail，但词法+语法检查通过了",
                 path
             )])
         } else {
             Verdict::Pass("词法与语法通过".to_string())
-        };
+        });
     }
 
     diags.extend(sema::check(&program));
     // 丢弃豁免审计（设计稿 §7.3）：文档块里的行内标记同样生效
-    crate::lint::audit(&mut diags, &full, path);
+    crate::lint::audit(&mut diags, &text, path);
     warned.extend(tolerate_warnings(b, &mut diags));
 
-    if !diags.is_empty() {
-        if want_fail {
-            return Verdict::Pass(format!("如期报错（{}）", diags[0].code));
-        }
-        // 出现“未定义名字/类型/trait”通常是引用了上文块里定义的东西，属于正常的跨块依赖
-        const DEP_CODES: [&str; 3] = ["LX0206", "LX0207", "LX0249"];
-        if diags.iter().any(|d| DEP_CODES.contains(&d.code)) {
-            return Verdict::Skip(format!("依赖上文定义的名字（{}）", diags[0].code));
-        }
-        return Verdict::Fail(render(path, &src, &diags));
+    // 快路径下：缺失的名字 core 里明明有 → 是我们少拼了模块，不是跨块依赖
+    if !use_full && mentions_core_name(&diags) {
+        return Attempt::Escalate;
     }
 
-    if want_fail {
-        return Verdict::Fail(vec![format!(
+    Attempt::Done(if !diags.is_empty() {
+        if want_fail {
+            Verdict::Pass(format!("如期报错（{}）", diags[0].code))
+        } else if diags.iter().any(|d| DEP_CODES.contains(&d.code)) {
+            // 出现“未定义名字/类型/trait”通常是引用了上文块里定义的东西，属于正常的跨块依赖
+            Verdict::Skip(format!("依赖上文定义的名字（{}）", diags[0].code))
+        } else {
+            Verdict::Fail(render(path, src, &diags))
+        }
+    } else if want_fail {
+        Verdict::Fail(vec![format!(
             "error: {} 标记为 should-fail，但检查通过了",
             path
-        )]);
-    }
-
-    if warned.is_empty() {
+        )])
+    } else if warned.is_empty() {
         Verdict::Pass("通过".to_string())
     } else {
         Verdict::Pass(format!("如期告警（{}）", warned.join("、")))
+    })
+}
+
+/// 诊断里的缺失名字是否有 core 声明过的。
+///
+/// 诊断文案把名字裹在反引号里（`未定义的名字 \`foo\`` / `未知类型 \`core::json::Json\``），
+/// 逐个反引号段取出来按 `::` 切开比对；命中就说明 prelude 少了模块。
+fn mentions_core_name(diags: &[diagnostics::Diag]) -> bool {
+    for d in diags {
+        if !DEP_CODES.contains(&d.code) {
+            continue;
+        }
+        let mut rest = d.msg.as_str();
+        while let Some(i) = rest.find('`') {
+            let tail = &rest[i + 1..];
+            let Some(j) = tail.find('`') else { break };
+            if tail[..j].split("::").any(crate::module::is_core_declared) {
+                return true;
+            }
+            rest = &tail[j + 1..];
+        }
     }
+    false
 }
 
 /// `lx check <file.md>`：逐块检查；`verify` 时额外执行并核对行尾的 `// 输出` 注释。
