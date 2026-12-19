@@ -1,0 +1,239 @@
+// 文本原语：Unicode 扩展字素簇（extended grapheme cluster）分割。
+//
+// 设计稿《流星语言 lxui 设计 v1》阶段 2 文本栈第一批：字素簇是「文本正确性的最小刚需」
+// （§6.1）。core 的 `chars()`/`len_chars()` 是码点级（见《Unicode 字符串设计 v1》§4.6：
+// 字形簇当时不做、走第三方库），本模块就是 lxui 侧的「第三方库」——包级函数，不动 core。
+//
+// 算法按 UAX #29 扩展字素簇规则的子集实现：
+//   GB3  CR × LF          GB4  (Control|CR|LF) ÷     GB5  ÷ (Control|CR|LF)
+//   GB6  L × (L|V|LV|LVT) GB7  (LV|V) × (V|T)        GB8  (LVT|T) × T
+//   GB9  × (Extend|ZWJ)   GB9a × SpacingMark         GB9b Prepend ×
+//   GB11 \p{ExtPict} Extend* ZWJ × \p{ExtPict}       GB12/13 RI × RI（偶数配对）
+// 旧规则 GB10(ExtendnumLet) 在 2022 版 UAX #29 已移除，本子集不含。
+//
+// 边界（务必看清，避免误期待）：属性表是**子集**，不是完整 UAX #29 的 ~1400 条区间。
+//   - Extend：覆盖常用组合标记块（0300–036F、1AB0–1AFF、1DC0–1DFF、20D0–20FF、
+//     FE20–FE2F、FE00–FE0F 变体选择符、E0100–E01EF 等）与 emoji 修饰子（1F3FB–1F3FF）。
+//   - Extended_Pictographic：覆盖主流 emoji 块（1F000–1FAFF、2600–27BF 及若干杂项）。
+//   - SpacingMark / Prepend：只覆盖少量常见码点（天城文等），非穷尽。
+//   - 不处理 GB9c（Indic conjunct break，2023 新增）、不处理 Emoji 标签序列细拆分。
+// 若将来要完整合规，应换正式属性表 + 生成器，而不是继续手扩区间。
+
+/// 码点是否 CR（GB3/GB4/GB5）。
+fn is_cr(c: u32): bool {
+    return c == 0x000D
+}
+
+/// 码点是否 LF（GB3/GB4/GB5）。
+fn is_lf(c: u32): bool {
+    return c == 0x000A
+}
+
+/// 码点是否 Control（GB4/GB5）：UAX #29 的 `Control` 近似为 Cc + Cf + Zl/Zp + 未赋值控制区。
+/// 这里覆盖 ASCII 控制符、DEL、C1、以及常见格式符与分隔符。
+fn is_control(c: u32): bool {
+    if c <= 0x001F { return true }
+    if c >= 0x007F && c <= 0x009F { return true }
+    if c == 0x00AD { return true } // SOFT HYPHEN
+    if c == 0x061C { return true } // ARABIC LETTER MARK
+    // 注意排除 U+200D（ZWJ）：它的 GCB 属性是 ZWJ 而非 Control，GB5 不能把它当控制符断开，
+    // 否则 emoji ZWJ 序列（GB11）会被拆散。
+    if c >= 0x200B && c <= 0x200C { return true } // ZWSP, ZWNJ
+    if c >= 0x200E && c <= 0x200F { return true } // LRE, RLM
+    if c >= 0x2028 && c <= 0x202E { return true } // Zl/Zp + LRE..RLO
+    if c >= 0x2060 && c <= 0x206F { return true } // 词处理器格式符
+    if c == 0xFEFF { return true } // BOM / ZWNBSP
+    if c >= 0xFFF9 && c <= 0xFFFB { return true } // 互操作格式符
+    return false
+}
+
+/// 码点是否 Extend（GB9）：组合标记 + 变体选择符 + emoji 修饰子 + ZWJ（ZWJ 单列，见 is_zwj）。
+fn is_extend(c: u32): bool {
+    if c >= 0x0300 && c <= 0x036F { return true } // Combining Diacritical Marks
+    if c >= 0x0483 && c <= 0x0489 { return true } // Cyrillic combining
+    if c >= 0x0591 && c <= 0x05BD { return true } // Hebrew points
+    if c >= 0x05BF && c <= 0x05C7 { return true }
+    if c >= 0x0610 && c <= 0x061A { return true } // Arabic marks
+    if c >= 0x064B && c <= 0x065F { return true }
+    if c >= 0x0670 && c <= 0x0670 { return true }
+    if c >= 0x06D6 && c <= 0x06ED { return true }
+    if c >= 0x0711 && c <= 0x0711 { return true }
+    if c >= 0x0730 && c <= 0x074A { return true }
+    if c >= 0x07A6 && c <= 0x07B0 { return true }
+    if c >= 0x07EB && c <= 0x07F3 { return true }
+    if c >= 0x0816 && c <= 0x082D { return true }
+    if c >= 0x0859 && c <= 0x085B { return true }
+    if c >= 0x08E3 && c <= 0x0902 { return true }
+    if c >= 0x093A && c <= 0x093C { return true } // Devanagari marks
+    if c >= 0x0941 && c <= 0x0948 { return true }
+    if c >= 0x094D && c <= 0x094D { return true }
+    if c >= 0x0951 && c <= 0x0957 { return true }
+    if c >= 0x1AB0 && c <= 0x1AFF { return true } // Combining Diacritical Marks Extended
+    if c >= 0x1DC0 && c <= 0x1DFF { return true } // Combining Diacritical Marks Supplement
+    if c >= 0x20D0 && c <= 0x20FF { return true } // Combining Marks for Symbols
+    if c >= 0xFE00 && c <= 0xFE0F { return true } // Variation Selectors 1-16
+    if c >= 0xFE20 && c <= 0xFE2F { return true } // Combining Half Marks
+    if c >= 0xE0100 && c <= 0xE01EF { return true } // Variation Selectors 17-256
+    if c >= 0x1F3FB && c <= 0x1F3FF { return true } // emoji 肤色修饰子
+    return false
+}
+
+/// 码点是否 ZWJ（U+200D，GB9/GB11）。
+fn is_zwj(c: u32): bool {
+    return c == 0x200D
+}
+
+/// 码点是否 SpacingMark（GB9a）。子集：天城文/孟加拉等常见间距标记。
+fn is_spacing_mark(c: u32): bool {
+    if c == 0x0903 { return true } // DEVANAGARI SIGN VISARGA
+    if c == 0x093B { return true }
+    if c == 0x093E && c <= 0x0940 { return true }
+    if c >= 0x0949 && c <= 0x094C { return true }
+    if c >= 0x09BE && c <= 0x09C0 { return true } // Bengali
+    if c == 0x09C7 || c == 0x09C8 { return true }
+    if c >= 0x0BBE && c <= 0x0BC2 { return true } // Tamil
+    if c >= 0x0E33 && c <= 0x0E3A { return true } // Thai
+    return false
+}
+
+/// 码点是否 Prepend（GB9b）。子集：少数常见的 preposed 格式符。
+fn is_prepend(c: u32): bool {
+    if c >= 0x0600 && c <= 0x0605 { return true } // Arabic number signs
+    if c == 0x06DD { return true }
+    if c == 0x070F { return true } // Syriac abbreviation mark
+    if c == 0x08E2 { return true }
+    if c == 0x110BD { return true } // Kaithi number sign
+    return false
+}
+
+/// 码点是否 Regional Indicator（GB12/13），U+1F1E6..U+1F1FF。
+fn is_ri(c: u32): bool {
+    return c >= 0x1F1E6 && c <= 0x1F1FF
+}
+
+/// 码点是否 Extended_Pictographic（GB11）。子集：主流 emoji 块。
+fn is_extended_pictographic(c: u32): bool {
+    if c >= 0x1F000 && c <= 0x1FAFF { return true } // 表情/符号/旗帜主体
+    if c >= 0x2600 && c <= 0x27BF { return true } // 杂项符号与装饰符
+    if c >= 0x2190 && c <= 0x21FF { return true } // 箭头（emoji 子集）
+    if c >= 0x2B00 && c <= 0x2BFF { return true } // 杂项符号与箭头
+    if c == 0x00A9 || c == 0x00AE || c == 0x203C || c == 0x2049 { return true }
+    if c == 0x2122 || c == 0x2139 || c == 0x3030 || c == 0x303D { return true }
+    if c == 0x3297 || c == 0x3299 { return true }
+    if c >= 0x2300 && c <= 0x23FF { return true } // 杂项技术
+    return false
+}
+
+/// 韩文音节类型（GB6-8）：0=None 1=L 2=V 3=T 4=LV 5=LVT。
+fn hangul_class(c: u32): i32 {
+    if c >= 0x1100 && c <= 0x115F { return 1 } // L
+    if c >= 0xA960 && c <= 0xA97C { return 1 } // L (extended)
+    if c >= 0x1160 && c <= 0x11A7 { return 2 } // V
+    if c >= 0xD7B0 && c <= 0xD7C6 { return 2 } // V (extended)
+    if c >= 0x11A8 && c <= 0x11FF { return 3 } // T
+    if c >= 0xD7CB && c <= 0xD7FB { return 3 } // T (extended)
+    if c >= 0xAC00 && c <= 0xD7A3 {
+        let s = (c - 0xAC00) % 28
+        if s == 0 { return 4 } // LV
+        return 5 // LVT
+    }
+    return 0
+}
+
+/// 判断码点序列在位置 `i`（`i >= 1`）之前是否应断开字素簇。
+/// `cps` 是码点数组，`i` 是当前码点下标（考察 `cps[i-1]` 与 `cps[i]` 之间）。
+fn should_break(cps: Vec<u32>, i: i64): bool {
+    let a = cps[i - 1]
+    let b = cps[i]
+
+    // GB3: CR × LF
+    if is_cr(a) && is_lf(b) { return false }
+    // GB4: (Control|CR|LF) ÷
+    if is_control(a) || is_cr(a) || is_lf(a) { return true }
+    // GB5: ÷ (Control|CR|LF)
+    if is_control(b) || is_cr(b) || is_lf(b) { return true }
+
+    // GB6: L × (L | V | LV | LVT)
+    let ca = hangul_class(a)
+    let cb = hangul_class(b)
+    if ca == 1 && (cb == 1 || cb == 2 || cb == 4 || cb == 5) { return false }
+    // GB7: (LV | V) × (V | T)
+    if (ca == 4 || ca == 2) && (cb == 2 || cb == 3) { return false }
+    // GB8: (LVT | T) × T
+    if (ca == 5 || ca == 3) && cb == 3 { return false }
+
+    // GB9: × (Extend | ZWJ)
+    if is_extend(b) || is_zwj(b) { return false }
+    // GB9a: × SpacingMark
+    if is_spacing_mark(b) { return false }
+    // GB9b: Prepend ×
+    if is_prepend(a) { return false }
+
+    // GB11: \p{ExtPict} Extend* ZWJ × \p{ExtPict}
+    if is_zwj(a) && is_extended_pictographic(b) {
+        // 从 ZWJ 往前跳过 Extend，看是否以 Extended_Pictographic 起头
+        let mut j = i - 2
+        while j >= 0 && is_extend(cps[j]) {
+            j = j - 1
+        }
+        if j >= 0 && is_extended_pictographic(cps[j]) { return false }
+    }
+
+    // GB12/GB13: RI × RI，但前面连续的 RI 个数须为偶数（从头数到 a 这一段）
+    if is_ri(a) && is_ri(b) {
+        let mut n = 0
+        let mut j = i - 1
+        while j >= 0 && is_ri(cps[j]) {
+            n = n + 1
+            j = j - 1
+        }
+        if n % 2 == 1 { return false }
+    }
+
+    return true
+}
+
+/// 一个码点按 UTF-8 编码占的字节数（用于把码点下标换回字节偏移）。
+fn char_bytes(c: u32): i64 {
+    if c < 0x80 { return 1 }
+    if c < 0x800 { return 2 }
+    if c < 0x10000 { return 3 }
+    return 4
+}
+
+/// 把字符串按 Unicode 扩展字素簇切分，返回每簇的字符串（保序、不丢字符）。
+///
+/// 空串返回空 `Vec`。不合法 UTF-8 字节按 U+FFFD 解码（与 core `chars()` 一致），
+/// 因此坏字节各自成簇。属性表是 UAX #29 子集，详见文件头注释。
+pub fn graphemes(s: str): Vec<str> {
+    let mut cps: Vec<u32> = Vec::new()
+    let mut offs: Vec<i64> = Vec::new()
+    let mut off: i64 = 0
+    for c in s.chars() {
+        let cp = c as u32
+        cps.push(cp)
+        offs.push(off)
+        off = off + char_bytes(cp)
+    }
+    let mut out: Vec<str> = Vec::new()
+    let n = cps.len() as i64
+    if n == 0 {
+        return out
+    }
+    let mut start: i64 = 0
+    let mut i: i64 = 1
+    while i < n {
+        if should_break(cps, i) {
+            out.push(s[offs[start]..offs[i]])
+            start = i
+        }
+        i = i + 1
+    }
+    out.push(s[offs[start]..off])
+    return out
+}
+
+/// 字素簇个数（用户感知的「字符数」）。等价于 `graphemes(s).len()`。
+pub fn grapheme_count(s: str): usize {
+    return graphemes(s).len()
+}

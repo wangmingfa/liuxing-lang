@@ -87,6 +87,67 @@ fn png_demo_renders_and_encodes_valid_png() {
 }
 
 #[test]
+fn text_demo_grapheme_clusters_match_uax29_subset() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("lx-lxui-text-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/text_demo/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "text demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    // 每簇打印码点数：验证切分边界（combiner/emoji ZWJ/RI/Hangul/CRLF 等），
+    // 输出全 ASCII，避免把控制字符/组合符塞进断言。
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec![
+            "lxui=0.1.0",
+            "ascii=[1][1][1]",
+            "ascii_n=3",
+            "combining=[2][1]",
+            "combining_n=2",
+            "crlf=[1][2][1]",
+            "crlf_n=3",
+            "emoji_skin=[1][2][1]",
+            "emoji_skin_n=3",
+            "zwj_family=[5]",
+            "zwj_family_n=1",
+            "flags=[2][2]",
+            "flags_n=2",
+            "hangul=[2]",
+            "hangul_n=1",
+            "empty=",
+            "empty_n=0",
+            "prepend=[2]",
+            "prepend_n=1",
+            "zwj_extend=[4]",
+            "zwj_extend_n=1",
+            "ri_odd=[2][1]",
+            "ri_odd_n=2",
+            "multi_extend=[3]",
+            "multi_extend_n=1",
+            "double_crlf=[2][2]",
+            "double_crlf_n=2",
+            "count_abc=3",
+            "count_family=1",
+        ],
+        "stdout 不符合预期\nstderr:\n{stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn framework_demo_layouts_and_prints_expected_rects() {
     let root = repo_root();
     let dir = std::env::temp_dir().join(format!("lx-lxui-framework-{}", std::process::id()));

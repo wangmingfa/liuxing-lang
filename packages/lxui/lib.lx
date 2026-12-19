@@ -34,6 +34,11 @@
 //!   （`on_*` 一次性回调、Tab 焦点循环、滚轮冒泡）与 `run_stable` 稳定帧重建（P13=A）
 //! - `lxui::widget`：新增 `focusable`/`closable` 与 16 个 `on_*` 回调构建方法
 //!
+//! 文本栈（设计稿阶段 2 第一批）：
+//! - `lxui::text`：`graphemes` / `grapheme_count`，按 UAX #29 扩展字素簇子集切分
+//!   （CRLF / 组合音标 / emoji 修饰子与 ZWJ 序列 / 区域指示符 / 韩文音节）；
+//!   属性表为子集，边界见模块注释，不动 core 的码点级口径
+//!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。

@@ -394,6 +394,14 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 
 **关键路径**是阶段 0（FFI）与阶段 2（文本）；**工作量墙**是阶段 5。P1=C 已拍板，排期按完整 0–8 推进；做完 0–4 得到可用 UI DSL 前端仍可作为一个里程碑。
 
+### 7.1 阶段 2 第一批落地（2026-12-19，字素簇）
+- `packages/lxui/text.lx` 新增 `graphemes(str): Vec<str>` 与 `grapheme_count(str): usize`，按 UAX #29 扩展字素簇规则子集切分，纯 lx、不动 `core`。这与《Unicode 字符串设计 v1》§4.6 不冲突：core 保持码点级口径（`chars()`/`len_chars()`），字形簇由 lxui 包这一「第三方库」提供。
+- 覆盖规则：GB3（CR×LF）、GB4/5（Control/CR/LF 断）、GB6–8（韩文 L/V/T）、GB9（×Extend/ZWJ）、GB9a（×SpacingMark）、GB9b（Prepend×）、GB11（ExtPict Extend* ZWJ × ExtPict）、GB12/13（RI 偶数配对）。旧 GB10（ExtendnumLet）在 UAX #29 2022 版已移除，不含。
+- **属性表是子集，非完整 ~1400 条**：Extend 覆盖常见组合标记块 + 变体选择符 + emoji 修饰子；ExtPict 覆盖主流 emoji 块；SpacingMark/Prepend 仅少量常见码点。不处理 GB9c（Indic conjunct break）、不处理 emoji 标签序列细拆。要完整合规应换正式属性表 + 生成器，不靠手扩区间。
+- 踩坑：`is_control` 最初把 U+200D（ZWJ）纳入 `200B..200F`，GB5 直接断开导致 emoji ZWJ 序列被拆成单码点；ZWJ 的 GCB 属性是 `ZWJ` 非 `Control`，已排除。回归锚点：`zwj_family=[5]`（👨‍👩‍👧 五码点一簇）、`zwj_extend=[4]`（ExtPict+Extend+ZWJ+ExtPict 一簇）。
+- 示例 `packages/lxui/examples/text_demo/`（逐簇打印码点数，全 ASCII 便于断言）；回归 `crates/lx/tests/lxui.rs::text_demo_grapheme_clusters_match_uax29_subset`。
+- 后续：阶段 2 剩余的字形 shaping（FFI HarfBuzz）、行排版、bidi 仍未做，本批只解决「按用户感知切字符」。
+
 ## 8. 明确不做（省得下次重复讨论）
 
 | 不做 | 理由 |

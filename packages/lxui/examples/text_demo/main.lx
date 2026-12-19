@@ -1,0 +1,53 @@
+// lxui 字素簇分割演示（设计稿阶段 2 文本栈第一批）。
+// 运行方式（仓库根目录）：./target/debug/lx run packages/lxui/examples/text_demo/main.lx
+
+use lxui::text::graphemes
+use lxui::text::grapheme_count
+
+// 每簇打印其码点数（如 crlf=[1][2][1]），输出全 ASCII、便于逐行断言。
+fn show(label: str, s: str) {
+    let gs = graphemes(s)
+    let mut parts = ""
+    for g in gs {
+        parts = parts + "[" + `${g.len_chars()}` + "]"
+    }
+    println(`${label}=${parts}`)
+    println(`${label}_n=${gs.len()}`)
+}
+
+fn main() {
+    println(`lxui=${lxui::version()}`)
+
+    // ASCII：一字节一簇
+    show("ascii", "abc")
+
+    // 组合音标：e + U+0301 是一个簇，不是两个码点
+    show("combining", "e\u{0301}x")
+
+    // CRLF：GB3 不让 CR/LF 分开
+    show("crlf", "a\r\nb")
+
+    // emoji 肤色修饰子：GB9 后缀吸附
+    show("emoji_skin", "A\u{1F44D}\u{1F3FD}B")
+
+    // ZWJ 序列：👨‍👩‍👧 是一个簇（GB11）
+    show("zwj_family", "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}")
+
+    // 区域指示符：两个一组（GB12/13）
+    show("flags", "\u{1F1E8}\u{1F1F3}\u{1F1E9}\u{1F1EA}")
+
+    // 韩文音节：precomposed + 组合 Jamo 组成一个簇（GB6-8）
+    show("hangul", "\u{AC00}\u{11A8}")
+
+    // 边界：空串、Prepend、GB11 中夹 Extend、奇数 RI、多 Extend 叠加、双 CRLF
+    show("empty", "")
+    show("prepend", "\u{0600}\u{0661}")
+    show("zwj_extend", "\u{1F468}\u{1F3FD}\u{200D}\u{1F469}")
+    show("ri_odd", "\u{1F1E8}\u{1F1F3}\u{1F1E9}")
+    show("multi_extend", "a\u{0301}\u{0302}")
+    show("double_crlf", "\r\n\r\n")
+
+    // count 辅助
+    println(`count_abc=${grapheme_count("abc")}`)
+    println(`count_family=${grapheme_count("\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}")}`)
+}
