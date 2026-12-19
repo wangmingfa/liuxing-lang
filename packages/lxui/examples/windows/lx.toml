@@ -1,0 +1,10 @@
+[package]
+name = "lxui_windows"
+version = "0.1.0"
+
+[[bin]]
+name = "windows"
+path = "main.lx"
+
+[deps]
+lxui = { path = "../.." }

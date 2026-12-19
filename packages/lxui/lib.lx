@@ -119,6 +119,26 @@
 //!   painter/custom），`layout_widget` 求解后打印节点数与根矩形。验收锚点：
 //!   5 节点、根 320x480。
 //!
+//! icons 示例（设计稿阶段 5 验收 §10.2）：
+//! - `examples/icons/`：图标示例——用图标相关 widget 构造函数搭图标网格
+//!   （icon/avatar/badge），`layout_widget` 求解后打印节点数与根矩形。
+//!   验收锚点：9 节点、根 320x120。
+//!
+//! theme 示例（设计稿阶段 5 验收 §10.2）：
+//! - `examples/theme/`：主题示例——用带颜色的 widget 构造函数搭亮/暗色板
+//!   布局（heading/button/badge/card），`layout_widget` 求解后打印节点数与根
+//!   矩形。验收锚点：9 节点、根 320x200。
+//!
+//! windows 示例（设计稿阶段 5 验收 §10.2）：
+//! - `examples/windows/`：窗口示例——用浮层类 widget 构造函数搭对话框/抽屉/
+//!   底部表单（dialog/alert_dialog/sheet/drawer），`layout_widget` 求解后
+//!   打印节点数与根矩形。验收锚点：10 节点、根 320x240。
+//!
+//! overlay 示例（设计稿阶段 5 验收 §10.2）：
+//! - `examples/overlay/`：浮层示例——用浮层类 widget 构造函数搭气泡/提示/悬停卡
+//!   （popover/tooltip/hover_card），`layout_widget` 求解后打印节点数与根矩形。
+//!   验收锚点：6 节点、根 320x160。
+//!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。

@@ -1,0 +1,10 @@
+[package]
+name = "lxui_icons"
+version = "0.1.0"
+
+[[bin]]
+name = "icons"
+path = "main.lx"
+
+[deps]
+lxui = { path = "../.." }
