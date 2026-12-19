@@ -8,11 +8,11 @@
 **当前 main**：`206d2c6`（12-19 核对；lxui 阶段 2 bidi 双向文本重排已并入；DSL `ui` 专属错误码 `LX0346`–`LX0352` 已并入；有 remote。`lx check --stream` 边查边输出、LSP 告警严重级对齐、`lx run`/`lx build` 包目录入口、FFI 剩余边界收口、三个小缺口（字符串迭代器惰性链 / as 比较提示 / 范围双绑定）均已并入，DSL 阶段 0–4 全部完成；lxui 阶段 1 渲染核心 + 对拍基线、阶段 3 框架骨架/布局/交互骨架、阶段 2 第一批字素簇与第二批 bidi 已并入）。`git status --short` 0 行。
 - 12-16 10:20 曾按「已并入 main / 无独有提交 / 无 worktree 占用」清理远端僵尸分支；`origin/wb/impl-key-impl` 已于 10:50 随 Impl 键实施归档删除。
 - 活着的 worktree：`-doubao`（`a2aa33a`）、`-docdrain`（`736f1d9`，已合并待清）、`-docverify`（`e02c762`，已合并待清）、`-mapfor`（`wb/map-for`）、`-match-short`（`wb/match-short`）、`-numpromo`（`wb/num-promo`）、`-struct-update`（`wb/struct-update`）、`-tuttrim`（`wb/tutorial-trim`）、`-unicode`（`wb/unicode-str`）。这些分支都已并入 main，worktree 只是还停在旧提交，可随时删。
-- 门禁基线（`dfd82a8`，2026-12-19 本机 macOS）：`cargo test -p lx` = 92 套件 / 1433 passed / 9 failed，**这 9 个是环境性失败**：`tls` 2（`https_sync_get_post_and_verification`、`https_async_get_roundtrip`）+ `http2` 7，均为本机 TLS/localhost 用例 SIGABRT，`main` 基线（`ce68ae2`）同样失败，不是代码问题；其余套件全绿。docs `--verify-output` 74 文件 / 358 块通过、`reference --check` 一致、`lx fmt`（examples/core/packages）与 `cargo fmt` 干净。CI 侧 windows job 因 `scripts/test-fast.sh` 的 `xargs` 吃掉路径反斜杠（92/92 全灭），待 `fix(ci)` 认领。
+- 门禁基线（`dfd82a8`，2026-12-19 本机 macOS）：`cargo test -p lx` = 92 套件 / 1433 passed / 9 failed，**这 9 个是环境性失败**：`tls` 2（`https_sync_get_post_and_verification`、`https_async_get_roundtrip`）+ `http2` 7，均为本机 TLS/localhost 用例 SIGABRT，`main` 基线（`ce68ae2`）同样失败，不是代码问题；其余套件全绿。docs `--verify-output` 74 文件 / 358 块通过、`reference --check` 一致、`lx fmt`（examples/core/packages）与 `cargo fmt` 干净。CI 侧 windows job 因 `scripts/test-fast.sh` 的 `xargs` 吃掉路径反斜杠（92/92 全灭），已由 `fix/ci-windows-testfast` 修复（`xargs` 把 `D:\a\...` 的反斜杠当转义吃掉，改成正斜杠 + 跑前 `-f` 预检）。
 
 ## 进行中
 
-| CI windows job 修复：`scripts/test-fast.sh` 的 `xargs -I{}` 把 cargo 输出的 `D:\a\...` 反斜杠当转义吃掉（路径变 `D:aliuxing...`，windows runner 92/92 全灭） | doubao | fix/ci-windows-testfast | 12-19 | `scripts/test-fast.sh` |
+（当前无进行中任务。）
 
 
 
@@ -83,6 +83,7 @@
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
+| CI windows job：`test-fast.sh` 的 `xargs -I{}` 把 cargo 输出的 `D:\a\...` 反斜杠当转义吃掉（92/92 全灭）——Python 侧统一换正斜杠、跑前 `-f` 预检二进制存在；本机 `D:\a\...` 假 JSON 走同管线验证，windows 侧等 CI 复跑 | doubao | `fix/ci-windows-testfast` | 12-19 |
 | lxui 阶段 2 第二批 bidi：`bidi.lx` 新增 `bidi_reorder`/`bidi_levels`/`bidi_str`，纯 lx 实现 UAX #9（X1–X10 显式格式 + W1–W7 + BD16/N0 括号 + N1/N2 + I1/I2 + L1/L2），属性表区间化不碰 core；边界 auto 方向/ES-ET-CS/深层嵌套 isolate/多层嵌套括号不做；对拍官方 BidiCharacterTest.txt 7 类锚点 + 随机 300 例过 298；踩坑默认 class 须从 ON 起（曾误判 U+2680）、200B–200D 属 BN、`&mut struct` Vec 字段先写后跨循环读触发借用误判；示例 `examples/bidi_demo`、回归 `crates/lx/tests/lxui.rs` +1；设计稿 §7.2 / PROGRESS / lib.lx 同步 | wangmingfa | `feat/lxui-bidi` | 12-19 | `206d2c6`（merge 至 main `206d2c6`） |
 | lxui 阶段 2 第一批字素簇：`text.lx` 新增 `graphemes`/`grapheme_count`，纯 lx 按 UAX #29 扩展字素簇子集切分（GB3/4/5、GB6–8、GB9/9a/9b、GB11 emoji ZWJ、GB12/13 RI），属性表为子集不碰 core；踩坑 `is_control` 误纳 U+200D(ZWJ) 致 emoji 序列被 GB5 拆散、已排除；示例 `examples/text_demo`（逐簇码点数）、回归 `crates/lx/tests/lxui.rs` +1；设计稿 §7.1 / PROGRESS / lib.lx 同步 | wangmingfa | `feat/lxui-grapheme` | 12-19 | `e5309b1`（fast-forward 至 main `e5309b1`） |
 | DSL `ui` 专属错误码拆分：`LX0346`–`LX0352`（未知属性/枚举值/`on_*`/子节点·`children` 类型/属性值形态/`&mut str` 绑定位置），`err_at` 分码；`ui_dsl.rs` 新增 `ui_dsl_dedicated_codes`，既有断言与 `dsl_config.rs` 37 例改码；设计稿 §8.2.1、lxui 稿 §5.10、教程、附录、参考手册、PROGRESS 49 | doubao | `feat/dsl-ui-codes` | 12-19 |
