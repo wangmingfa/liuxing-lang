@@ -359,9 +359,14 @@ fn main() {
     let a = form`<Form><Bad/><FormItem nope="1"/><Missing/></Form>`
 }
 "#;
+    // 未登记标签/找不到符号仍 LX0365；未知属性 LX0346；三处都要报出来
     let stderr = check_error("xml-multi-errs", Some(FORM_CFG), src, "LX0365");
-    let n = stderr.matches("error[LX0365]").count();
-    assert!(n >= 3, "期望至少 3 个 LX0365，实际 {n}:\n{stderr}");
+    assert!(
+        stderr.contains("error[LX0346]"),
+        "未知属性应报 LX0346:\n{stderr}"
+    );
+    let n = stderr.matches("error[LX03").count();
+    assert!(n >= 3, "期望至少 3 条 DSL 诊断，实际 {n}:\n{stderr}");
 }
 
 #[test]
@@ -883,7 +888,7 @@ fn xml_base_node_table_and_attr_errors() {
         "node-unknown-attr",
         Some(FORM_CFG),
         &format!("{FORM_PRELUDE}fn main() {{\n    let a = form`<FormItem nope=\"1\"/>`\n}}\n"),
-        "LX0365",
+        "LX0346",
     );
     // 重复属性
     check_error(
@@ -914,7 +919,7 @@ render = "num"
         "node-bad-int-attr",
         Some(cfg),
         "struct Node { tag: str, kids: Vec<Node> }\nfn form_new(children~: Vec<Node> = Vec::new()): Node { Node { tag: \"f\", kids: children } }\nfn num(n~: i64 = 1): Node { Node { tag: \"n\", kids: Vec::new() } }\nfn main() {\n    let a = form`<Form><Num n=\"abc\"/></Form>`\n}\n",
-        "LX0365",
+        "LX0351",
     );
     // 位置形参缺属性
     check_error(
@@ -973,7 +978,7 @@ render = "num"
 }
 
 #[test]
-fn child_return_type_mismatch_reports_lx0365_at_child_tag() {
+fn child_return_type_mismatch_reports_lx0349_at_child_tag() {
     let cfg = r#"
 [[dsl]]
 prefix = "form"
@@ -996,7 +1001,7 @@ fn main() {
 </Form>`
 }
 "#;
-    let stderr = check_error("child-mismatch", Some(cfg), src, "LX0365");
+    let stderr = check_error("child-mismatch", Some(cfg), src, "LX0349");
     assert!(
         stderr.contains("`<FormItem>` 返回 `Other`，不能放进 `<Form>` 的 `children: Vec<Node>`"),
         "文案不对：\n{stderr}"
@@ -1027,7 +1032,7 @@ fn main() {
     let a = form`<Form>hello<Item/></Form>`
 }
 "#;
-    check_error("child-text-mismatch", Some(cfg2), src2, "LX0365");
+    check_error("child-text-mismatch", Some(cfg2), src2, "LX0349");
     // 子标签返回 Option<T> 也不算匹配（包装类型不同）
     let cfg3 = r#"
 [[dsl]]
@@ -1048,7 +1053,7 @@ fn main() {
     let a = form`<Form><Item/></Form>`
 }
 "#;
-    check_error("child-option-mismatch", Some(cfg3), src3, "LX0365");
+    check_error("child-option-mismatch", Some(cfg3), src3, "LX0349");
     // 返回类型一致时通过
     let ok = r#"
 struct Node { tag: str, kids: Vec<Node> }
@@ -1755,7 +1760,7 @@ fn xml_node_attrs_whitelist_rejects_unlisted_even_if_param_exists() {
         stderr.contains("该标签不允许任何属性"),
         "缺空白名单文案：\n{stderr}"
     );
-    // 白名单内的属性若渲染函数没有对应形参，仍按未知属性报 LX0365
+    // 白名单内的属性若渲染函数没有对应形参，仍按未知属性报 LX0346
     let cfg = r#"
 [[dsl]]
 prefix = "form"
@@ -1772,7 +1777,7 @@ attrs = ["missing"]
         "attrs-listed-unknown-param",
         Some(cfg),
         "struct Node { tag: str, kids: Vec<Node> }\nfn form_new(children~: Vec<Node> = Vec::new()): Node { Node { tag: \"f\", kids: children } }\nfn no_param(): Node { Node { tag: \"n\", kids: Vec::new() } }\nfn main() {\n    let a = form`<Form><NoParam missing=\"x\"/></Form>`\n}\n",
-        "LX0365",
+        "LX0346",
     );
 }
 

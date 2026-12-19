@@ -1716,6 +1716,11 @@ impl UiCtx<'_> {
         self.diags.push(Diag::new("LX0365", msg, span));
     }
 
+    /// 带 `ui` 专属码的诊断（`LX0346`–`LX0352`，口径见设计稿 §8.3）。
+    fn err_at(&mut self, code: &'static str, span: Span, msg: impl Into<String>) {
+        self.diags.push(Diag::new(code, msg, span));
+    }
+
     fn next_temp(&mut self, kind: &str) -> String {
         let n = *self.next;
         *self.next += 1;
@@ -1895,7 +1900,8 @@ fn binding_place_expr(segs: &[Seg], span: Span) -> Option<Expr> {
 /// 无值属性（`<toggle disabled/>`）按形参/字段类型绑定成 `true`（`Option<bool>` 包 `Some`）。
 fn convert_bare_bool(cx: &mut UiCtx, ty: &Option<Type>, attr: &str, span: Span) -> Expr {
     let Some(ty) = ty else {
-        cx.err(
+        cx.err_at(
+            "LX0351",
             span,
             format!("无值属性 `{attr}` 需要 `bool` 声明类型，但目标形参/字段缺少类型标注"),
         );
@@ -1914,7 +1920,8 @@ fn convert_bare_bool(cx: &mut UiCtx, ty: &Option<Type>, attr: &str, span: Span) 
             e
         }
     } else {
-        cx.err(
+        cx.err_at(
+            "LX0351",
             span,
             format!(
                 "无值属性 `{attr}` 只能用于 `bool`（或 `Option<bool>`）类型的形参/字段，实际是 `{}`",
@@ -1945,7 +1952,19 @@ fn convert_value(
     match ty {
         Type::Ref { mutable, inner } if is_str_ty(inner) => {
             let base = if *mutable {
-                binding_place_expr(segs, span).unwrap_or_else(|| segs_str_expr(segs, span))
+                match binding_place_expr(segs, span).or_else(|| single_expr(segs)) {
+                    Some(e) => e,
+                    None => {
+                        cx.err_at(
+                            "LX0352",
+                            span,
+                            format!(
+                                "属性 `{attr}` 绑定到 `&mut str`，值必须是变量或字段路径（写 `{attr}={{s}}` / `{attr}=\"s\"`），不能是字面量文本"
+                            ),
+                        );
+                        return unit_expr(span);
+                    }
+                }
             } else {
                 segs_str_expr(segs, span)
             };
@@ -1978,7 +1997,8 @@ fn convert_value(
             if valid {
                 return path_expr(&[t], span);
             }
-            cx.err(
+            cx.err_at(
+                "LX0351",
                 span,
                 format!(
                     "属性 `{attr}` 的值 `{t}` 不是合法的回调函数名（请用 `${{expr}}` 写闭包/函数）"
@@ -1997,7 +2017,8 @@ fn convert_value(
                     match s {
                         Seg::Text(t) => text.push_str(t),
                         Seg::Expr(_) => {
-                            cx.err(
+                            cx.err_at(
+                                "LX0351",
                                 span,
                                 format!("属性 `{attr}` 期望整数（`{name}`），不能和文本拼接；请只写整数或 `${{expr}}`"),
                             );
@@ -2015,7 +2036,8 @@ fn convert_value(
                         span,
                     );
                 }
-                cx.err(
+                cx.err_at(
+                    "LX0351",
                     span,
                     format!("属性 `{attr}` 的值 `{t}` 不是整数（期望 `{name}`）"),
                 );
@@ -2030,7 +2052,8 @@ fn convert_value(
                     match s {
                         Seg::Text(t) => text.push_str(t),
                         Seg::Expr(_) => {
-                            cx.err(
+                            cx.err_at(
+                                "LX0351",
                                 span,
                                 format!("属性 `{attr}` 期望浮点（`{name}`），不能和文本拼接"),
                             );
@@ -2047,7 +2070,8 @@ fn convert_value(
                     };
                     return Expr::new(ExprKind::Float { raw, suffix: None }, span);
                 }
-                cx.err(
+                cx.err_at(
+                    "LX0351",
                     span,
                     format!("属性 `{attr}` 的值 `{t}` 不是浮点数（期望 `{name}`）"),
                 );
@@ -2068,7 +2092,8 @@ fn convert_value(
                     "true" => true,
                     "false" => false,
                     _ => {
-                        cx.err(
+                        cx.err_at(
+                            "LX0351",
                             span,
                             format!("属性 `{attr}` 的值 `{t}` 不是 `true`/`false`（期望 `bool`）"),
                         );
@@ -2084,7 +2109,8 @@ fn convert_value(
                 if let Some(e) = single_expr(segs) {
                     return e;
                 }
-                cx.err(
+                cx.err_at(
+                    "LX0351",
                     span,
                     format!("属性 `{attr}` 的类型 `{name}` 只能用 `${{expr}}` 传值"),
                 );
@@ -2114,7 +2140,8 @@ fn convert_value(
                         .collect();
                     if vn == norm {
                         if !*is_unit {
-                            cx.err(
+                            cx.err_at(
+                                "LX0347",
                                 span,
                                 format!(
                                     "枚举 `{}` 的变体 `{vname}` 带载荷，属性 `{attr}` 请用 `${{expr}}` 构造",
@@ -2128,7 +2155,8 @@ fn convert_value(
                         return Expr::new(ExprKind::Path(epath), span);
                     }
                 }
-                cx.err(
+                cx.err_at(
+                    "LX0347",
                     span,
                     format!(
                         "属性 `{attr}` 的值 `{}` 不是枚举 `{}` 的变体",
@@ -2142,7 +2170,8 @@ fn convert_value(
             if let Some(e) = single_expr(segs) {
                 return e;
             }
-            cx.err(
+            cx.err_at(
+                "LX0351",
                 span,
                 format!(
                     "属性 `{attr}` 的类型 `{}` 无法从字面量映射（请用 `${{expr}}`）",
@@ -2155,7 +2184,8 @@ fn convert_value(
             if let Some(e) = single_expr(segs) {
                 return e;
             }
-            cx.err(
+            cx.err_at(
+                "LX0351",
                 span,
                 format!(
                     "属性 `{attr}` 的类型 `{}` 无法从字面量映射（请用 `${{expr}}`）",
@@ -2373,7 +2403,8 @@ fn check_child_ret(cx: &mut UiCtx, span: Span, child_tag: &str, ret: &Type, exp:
         return;
     }
     if !ty_eq(ret, &exp.ty) {
-        cx.err(
+        cx.err_at(
+            "LX0349",
             span,
             format!(
                 "`<{child_tag}>` 返回 `{}`，不能放进 `<{}>` 的 `children: Vec<{}>`",
@@ -2573,7 +2604,22 @@ fn expand_ui_target(
                     continue;
                 }
                 let Some(idx) = match_param_idx(&fields, &a.name) else {
-                    cx.err(a.span, format!("类型 `{}` 没有字段 `{}`", ty_key, a.name));
+                    if a.name.starts_with("on_") {
+                        cx.err_at(
+                            "LX0348",
+                            a.span,
+                            format!(
+                                "类型 `{}` 没有事件字段 `{}`（未知的 `on_*` 事件属性）",
+                                ty_key, a.name
+                            ),
+                        );
+                    } else {
+                        cx.err_at(
+                            "LX0346",
+                            a.span,
+                            format!("类型 `{}` 没有字段 `{}`（未知属性）", ty_key, a.name),
+                        );
+                    }
                     continue;
                 };
                 if used[idx] {
@@ -2706,14 +2752,27 @@ fn expand_ui_call(
                     continue;
                 }
                 let Some(idx) = match_param_idx(params, &a.name) else {
-                    cx.err(
-                        a.span,
-                        format!(
-                            "目标 `{}` 没有名为 `{}` 的形参（未知属性）",
-                            path_simple(&path),
-                            a.name
-                        ),
-                    );
+                    if a.name.starts_with("on_") {
+                        cx.err_at(
+                            "LX0348",
+                            a.span,
+                            format!(
+                                "目标 `{}` 没有名为 `{}` 的事件形参（未知的 `on_*` 事件属性）",
+                                path_simple(&path),
+                                a.name
+                            ),
+                        );
+                    } else {
+                        cx.err_at(
+                            "LX0346",
+                            a.span,
+                            format!(
+                                "目标 `{}` 没有名为 `{}` 的形参（未知属性）",
+                                path_simple(&path),
+                                a.name
+                            ),
+                        );
+                    }
                     continue;
                 };
                 if attr_present[idx] {
@@ -2915,7 +2974,8 @@ fn expand_ui_call(
                                     vec_block_items(vec_ty, child_items, &tmp, tag_span)
                                 }
                                 Some(vec_ty) => {
-                                    cx.err(
+                                    cx.err_at(
+                                        "LX0349",
                                         tag_span,
                                         format!(
                                             "目标 `{}` 的 `children` 形参类型必须是 `Vec<T>`，实际是 `{}`",
@@ -2926,7 +2986,8 @@ fn expand_ui_call(
                                     vec_new(tag_span)
                                 }
                                 None => {
-                                    cx.err(
+                                    cx.err_at(
+                                        "LX0349",
                                         tag_span,
                                         format!(
                                             "目标 `{}` 的 `children` 形参缺少类型标注，无法构造 Vec",
