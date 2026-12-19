@@ -136,3 +136,107 @@ fn syntax_only_and_full_check_have_separate_cache_entries() {
     assert_eq!(stats(&check(&cache, &["--syntax-only"], &refs)), (1, 0));
     assert_eq!(stats(&check(&cache, &[], &refs)), (1, 0));
 }
+
+// ---- 文档（.md）代码块：一次 `check docs/*.md` 的每个块都要重跑一遍 core 前端，
+// 没改动时不该重做；键要覆盖文档原文、生效的 lx.dsl.toml 与选项。----
+
+const MD_OK: &str = "# 标题\n\n```lx\nlet a = 1 + 1\nprintln(a)   // 输出 2\n```\n";
+const MD_BAD: &str = "# 标题\n\n```lx\nlet x: i32 = \"s\"\n```\n";
+
+#[test]
+fn markdown_blocks_hit_cache_and_match_no_cache_output() {
+    let dir = fixture("md", &[("t.md", MD_OK)]);
+    let cache = dir.join("cache");
+    let md = dir.join("t.md");
+    let refs = [&md];
+
+    let no_cache = check(&cache, &["--no-cache"], &refs);
+    let first = check(&cache, &[], &refs);
+    let second = check(&cache, &[], &refs);
+
+    assert_eq!(no_cache.status.code(), Some(0));
+    assert_eq!(stats(&first), (0, 1));
+    assert_eq!(stats(&second), (1, 0), "同一份文档重查必须命中");
+    assert_eq!(no_cache.stdout, second.stdout);
+    assert_eq!(
+        stderr_without_stats(&no_cache),
+        stderr_without_stats(&second)
+    );
+    // 回放的汇总行必须还是文档口径（Blocks），不能退化成普通文件口径。
+    let stdout = String::from_utf8_lossy(&second.stdout);
+    assert!(stdout.contains("Blocks  1 passed"), "stdout = {stdout}");
+}
+
+#[test]
+fn markdown_failures_are_cached_with_same_exit_code() {
+    let dir = fixture("md-bad", &[("t.md", MD_BAD)]);
+    let cache = dir.join("cache");
+    let md = dir.join("t.md");
+    let refs = [&md];
+
+    let first = check(&cache, &[], &refs);
+    let second = check(&cache, &[], &refs);
+
+    assert_eq!(first.status.code(), Some(1));
+    assert_eq!(stats(&first), (0, 1));
+    assert_eq!(stats(&second), (1, 0));
+    assert_eq!(second.status.code(), Some(1), "命中缓存也要保持失败退出码");
+    assert_eq!(
+        stderr_without_stats(&first),
+        stderr_without_stats(&second),
+        "回放的诊断必须与首查一致"
+    );
+}
+
+#[test]
+fn markdown_cache_key_covers_dsl_config() {
+    let dir = fixture(
+        "md-dsl",
+        &[
+            ("t.md", "```lx\nlet e = ui { }\n```\n"),
+            ("lx.dsl.toml", "[[dsl]]\nprefix = \"ui\"\n"),
+        ],
+    );
+    let cache = dir.join("cache");
+    let md = dir.join("t.md");
+    let refs = [&md];
+
+    let first = check(&cache, &[], &refs);
+    assert_eq!(stats(&first), (0, 1));
+    assert_eq!(check(&cache, &[], &refs).stdout, first.stdout);
+
+    // 配置改坏：同一份文档必须因键变化重查，并报配置诊断（LX0366）。
+    std::fs::write(dir.join("lx.dsl.toml"), "[[dsl]]\nprefix = \"\"\n").unwrap();
+    let after = check(&cache, &[], &refs);
+    assert_eq!(stats(&after), (0, 1), "配置变了必须 miss");
+    assert_ne!(after.status.code(), Some(0));
+}
+
+#[test]
+fn markdown_verify_output_is_cached_and_keeps_output_checks() {
+    let dir = fixture(
+        "md-verify",
+        &[(
+            "t.md",
+            "```lx\nfn main() {\n    println(\"hi\")   // 输出 hi\n}\n```\n",
+        )],
+    );
+    let cache = dir.join("cache");
+    let md = dir.join("t.md");
+    let refs = [&md];
+
+    let first = check(&cache, &["--verify-output"], &refs);
+    let second = check(&cache, &["--verify-output"], &refs);
+
+    assert_eq!(
+        first.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    assert_eq!(stats(&first), (0, 1));
+    assert_eq!(stats(&second), (1, 0), "--verify-output 结果也要能命中");
+    assert_eq!(first.stdout, second.stdout);
+    // 不带 --verify-output 是另一把键：不能拿「只检查」的结果冒充「执行过」。
+    assert_eq!(stats(&check(&cache, &[], &refs)), (0, 1));
+}

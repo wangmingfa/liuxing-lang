@@ -36,17 +36,17 @@ jobs:
         include:
           - os: ubuntu-latest
             cc: cc
-            timeout: 15
+            timeout: 20
           - os: macos-15-intel
             cc: cc
-            timeout: 20
+            timeout: 25
           - os: macos-latest
             cc: cc
-            timeout: 20
+            timeout: 25
           # Windows runner 自带 MinGW gcc（C:\mingw64\bin 在 PATH），但无 `cc` 别名。
           - os: windows-latest
             cc: gcc
-            timeout: 45
+            timeout: 55
     env:
       CC: ${{ matrix.cc }}
     steps:
@@ -70,6 +70,12 @@ jobs:
       - name: 构建
         run: cargo build --locked --workspace
 
+      # 文档/示例门禁单独用 release 版编译器：debug 的 lexer/parser/sema 慢 3 倍，
+      # 文档代码块校验（74 个 md、358 个块、每个块都重跑一遍 core 前端 + 起一次 cc）
+      # 实测从 169 s 降到 50 s。debug 构建仍要给 scripts/test-fast.sh 编测试二进制用。
+      - name: 构建 release（供文档/示例门禁）
+        run: cargo build --release --locked -p lx
+
       # 按测试二进制并行（scripts/test-fast.sh）：cargo test 串行启动每个二进制，
       # 墙钟由最慢的那个决定；二进制彼此独立进程，并行后墙钟≈最慢二进制×轮数。
       # 每个二进制内部仍按 --test-threads 多线程跑用例；默认并行度 min(核数, 4)，
@@ -80,16 +86,16 @@ jobs:
       # 用 cargo run 而非 lx.sh：lx.sh 拼二进制路径时没带 .exe，Windows 上会找不到。
       - name: 文档代码块校验
         # --verify-output 真的执行并核对 `// 输出` 注释。
-        run: cargo run --locked --quiet -p lx -- check docs/tutorial/*.md docs/design/*.md --verify-output
+        run: cargo run --release --locked --quiet -p lx -- check docs/tutorial/*.md docs/design/*.md --verify-output
 
       - name: 参考手册与源码一致
         # core 方法或内建表改了却没重跑生成器就变红。
-        run: cargo run --locked --quiet -p lx -- reference --check
+        run: cargo run --release --locked --quiet -p lx -- reference --check
 
       - name: 示例冒烟（覆盖 run → cc → 执行）
         run: |
-          cargo run --locked --quiet -p lx -- run examples/basics/hello.lx
-          cargo run --locked --quiet -p lx -- run examples/std/iter_lazy.lx
+          cargo run --release --locked --quiet -p lx -- run examples/basics/hello.lx
+          cargo run --release --locked --quiet -p lx -- run examples/std/iter_lazy.lx
 
       - name: 丢弃豁免审计（行内 ok-to-drop）
         # 审计违规（W0123–W0126）阻断：原因非法、判据文件写豁免、豁免成片出现、
