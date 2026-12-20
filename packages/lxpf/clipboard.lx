@@ -1,0 +1,15 @@
+// 剪贴板（L0）——extern 声明 + C shim 骨架。
+
+/// 读剪贴板：返回字符串（C 侧 malloc，调用方 free；null=空/失败）。
+/// TODO(macos): NSPasteboard stringForType
+/// TODO(linux): gtk_clipboard_get_text
+/// TODO(windows): GetClipboardData CF_TEXT
+#[ffi(symbol = "lxpf_clipboard_read")]
+pub extern fn clipboard_read(): str;
+
+/// 写剪贴板：返回 0 成功。
+/// TODO(macos): NSPasteboard setString
+/// TODO(linux): gtk_clipboard_set_text
+/// TODO(windows): SetClipboardData
+#[ffi(symbol = "lxpf_clipboard_write", borrow = ["text"])]
+pub extern fn clipboard_write(text: str): i32;

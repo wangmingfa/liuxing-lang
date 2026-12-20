@@ -1,0 +1,12 @@
+// lxpf 平台原语（设计稿 §6 / L0 薄层）——FFI 声明 + C shim。
+//
+// 四类原语：拿 surface（窗口）、收事件、送帧（呈现）、解码字形/度量（字体引擎）。
+// 外加：剪贴板、文件对话框、无障碍树注册。
+//
+// 本包是骨架：extern 声明 + C shim 骨架（函数签名 + TODO），不实调平台 API。
+// 后续按平台逐类填实现（macOS Cocoa/CoreText、Linux GTK/Cairo、Windows Win32/DirectWrite）。
+//
+// 所有权：C 侧分配的句柄用 Ptr<()> 传给 lx，平台资源生命周期由平台管理。
+// 返回值视图（字符串）按 FFI 阶段 10 口径：C 返回 {data, len}，编译器立即深拷贝。
+//
+// 模块按路径自动加载：use lxpf::window::window_create 等。

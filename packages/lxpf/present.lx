@@ -1,0 +1,16 @@
+// 呈现（L0 送帧）——extern 声明 + C shim 骨架。
+
+/// 送一帧 RGBA8 像素到窗口。stride = width * 4。返回 0 成功，-1 未实现。
+/// data 借用：调用期间 GC 保活像素缓冲。
+/// TODO(macos): NSBitmapImageRep + CALayer contents
+/// TODO(linux): cairo_image_surface_create_for_data
+/// TODO(windows): StretchDIBits
+#[ffi(symbol = "lxpf_present_frame", borrow = ["window", "data"])]
+pub extern fn present_frame(window: Ptr<()>, data: Ptr<u8>, width: i32, height: i32, stride: i32): i32;
+
+/// 清除窗口到纯色（r/g/b 各 0-255）。返回 0 成功。
+/// TODO(macos): NSColor + fillRect
+/// TODO(linux): cairo_set_source_rgb + cairo_paint
+/// TODO(windows): FillRect + HBRUSH
+#[ffi(symbol = "lxpf_clear_frame", borrow = ["window"])]
+pub extern fn clear_frame(window: Ptr<()>, r: i32, g: i32, b: i32): i32;
