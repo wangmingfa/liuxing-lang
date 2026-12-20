@@ -952,3 +952,94 @@ fn framework_demo_layouts_and_prints_expected_rects() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 阶段 2 shaping（§7.21）：HarfBuzz FFI 对真实字体做字形 shaping。
+/// 依赖 macOS 系统字体 Geneva + 本机 brew 的 libharfbuzz；缺任一项则跳过（CI 非 mac
+/// 或没装 brew 时不应红）。有依赖时断言结构性事实，不断言字体私有的 gid/宽度数值。
+#[test]
+fn shaping_demo_harfbuzz_glyphs_and_ligatures() {
+    let root = repo_root();
+    let font = "/System/Library/Fonts/Geneva.ttf";
+    if !std::path::Path::new(font).exists() {
+        eprintln!("跳过：本机无 Geneva.ttf（shaping demo 需要真实字体）");
+        return;
+    }
+
+    let dir = std::env::temp_dir().join(format!("lx-lxui-shaping-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/shaping_demo/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if !out.status.success() {
+        let all = format!("{stdout}\n{stderr}");
+        if all.contains("harfbuzz")
+            || all.contains("ld:")
+            || all.contains("undefined")
+            || all.contains("cannot find")
+        {
+            eprintln!(
+                "跳过：本机无 libharfbuzz 或头文件（shaping demo 需 brew install harfbuzz）\n{all}"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        panic!("shaping demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}");
+    }
+
+    let lines: Vec<&str> = stdout.lines().collect();
+    let field = |label: &str, key: &str| -> String {
+        let line = lines
+            .iter()
+            .find(|l| l.starts_with(&format!("s={label} ")) && l.contains(key));
+        let line = match line {
+            Some(v) => *v,
+            None => panic!("缺行 s={label} ... {key}\n{stdout}"),
+        };
+        let tok = line
+            .split_whitespace()
+            .find(|t| t.starts_with(&format!("{key}=")));
+        match tok {
+            Some(v) => v.split_once('=').unwrap().1.to_string(),
+            None => panic!("缺字段 {key} @ {line}"),
+        }
+    };
+
+    let fi_chars: usize = field("fi", "chars").parse().unwrap();
+    let fi_glyphs: usize = field("fi", "glyphs").parse().unwrap();
+    assert_eq!(fi_chars, 2);
+    assert!(
+        fi_glyphs >= 1 && fi_glyphs < fi_chars,
+        "fi 应合字: chars={fi_chars} glyphs={fi_glyphs}\n{stdout}"
+    );
+    assert_eq!(field("fi", "lig"), "true");
+    assert_eq!(field("fi", "nonneg"), "true");
+    assert_eq!(field("fi", "cluster_ok"), "true");
+
+    let off_chars: usize = field("office", "chars").parse().unwrap();
+    let off_glyphs: usize = field("office", "glyphs").parse().unwrap();
+    assert_eq!(off_chars, 6);
+    assert!(
+        off_glyphs < off_chars,
+        "office 应合字: chars={off_chars} glyphs={off_glyphs}\n{stdout}"
+    );
+    assert_eq!(field("office", "lig"), "true");
+
+    assert_eq!(field("hello", "chars"), "5");
+    assert_eq!(field("hello", "glyphs"), "5");
+    assert_eq!(field("hello", "lig"), "false");
+    let hello_w: i64 = field("hello", "width").parse().unwrap();
+    assert!(hello_w > 0, "hello 宽度应 > 0: {hello_w}\n{stdout}");
+    assert_eq!(field("hello", "nonneg"), "true");
+
+    assert_eq!(field("missing", "glyphs"), "0");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

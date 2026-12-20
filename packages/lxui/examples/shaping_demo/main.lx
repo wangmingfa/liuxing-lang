@@ -1,0 +1,45 @@
+// lxui shaping 示例（设计稿 §7.21）：经 HarfBuzz FFI 对真实字体做字形 shaping。
+//
+// 用 macOS 系统字体 Geneva.ttf 对几个拉丁串 shaping，打印结构性事实（不打印字体
+// 私有的 gid，避免跨字体版本输出漂移）：
+//   - 码点数 / 字形数 / 是否合字 / x_advance 总和 / advance 全非负 / cluster 单调。
+// "fi" 与 "office" 在 Geneva 的 GSUB 里有 fi/ffi 合字，字形数会少于码点数。
+
+use lxui::shaping::GlyphInfo;
+use lxui::shaping::shape_ltr;
+use lxui::shaping::shaped_width;
+use lxui::shaping::glyph_count;
+use lxui::shaping::all_advances_nonnegative;
+
+fn cluster_monotonic(g: &Vec<GlyphInfo>): bool {
+    if g.len() < 2 {
+        return true
+    }
+    for i in 1..g.len() {
+        if g[i].cluster < g[i - 1].cluster {
+            return false
+        }
+    }
+    return true
+}
+
+fn report(label: str, text: str, font: str) {
+    let g = shape_ltr(text, font)
+    let chars = text.len_chars()
+    let n = glyph_count(&g)
+    println(`s=${label} chars=${chars} glyphs=${n}`)
+    // 简单 ASCII 无重排：字形数 < 码点数 ⇒ 发生了合字（fi/ffi）。
+    println(`s=${label} lig=${n < chars}`)
+    println(`s=${label} width=${shaped_width(&g)} nonneg=${all_advances_nonnegative(&g)}`)
+    println(`s=${label} cluster_ok=${cluster_monotonic(&g)}`)
+}
+
+fn main() {
+    let font = "/System/Library/Fonts/Geneva.ttf"
+    report("fi", "fi", font)
+    report("office", "office", font)
+    report("hello", "hello", font)
+    // 空串/缺字体：shim 返回空视图，验证降级路径（打印字形数 0）。
+    let missing = shape_ltr("fi", "/no/such/font.ttf")
+    println(`s=missing glyphs=${glyph_count(&missing)}`)
+}

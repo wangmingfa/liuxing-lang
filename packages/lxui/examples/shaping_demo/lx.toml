@@ -1,0 +1,24 @@
+[package]
+name = "lxui_shaping_demo"
+version = "0.1.0"
+
+[[bin]]
+name = "shaping_demo"
+path = "main.lx"
+
+[deps]
+lxui = { path = "../.." }
+
+[[ffi]]
+source = "ffi/shape.c"
+
+# HarfBuzz 经 brew 装在 /usr/local（x86_64）/ /opt/homebrew（arm64）。
+# 头在 <harfbuzz/hb.h>，链接 -lharfbuzz。只在 macOS 注入；CI 其它平台不跑本 demo
+# （回归测试探测字体/库缺失即跳过），故不配置，避免无库环境链接失败。
+[ffi.build.target."cfg(os=macos, arch=x86_64)"]
+cflags = ["-I/usr/local/include"]
+ldflags = ["-L/usr/local/lib", "-lharfbuzz"]
+
+[ffi.build.target."cfg(os=macos, arch=aarch64)"]
+cflags = ["-I/opt/homebrew/include"]
+ldflags = ["-L/opt/homebrew/lib", "-lharfbuzz"]

@@ -1,0 +1,138 @@
+// 字形 shaping：HarfBuzz FFI 薄封装 + 纯 lx 的 shaped-run 数据结构。
+//
+// 设计稿《流星语言 lxui 设计 v1》阶段 2 文本栈第四批（§7.21）：按 P2=A，OpenType
+// shaping 一律 FFI 绑 HarfBuzz，自研列为不做项（§6.1/§8）。本模块只做两件事：
+//   ① 声明一个 extern 函数，把 (text, font_path) 交给 C shim，shim 调 hb_shape 后
+//     按值返回 {const void *data; int64_t len;} 视图，编译器立即深拷贝成托管 Vec；
+//   ② 在 lx 侧提供纯标量的 GlyphInfo 与一堆纯计算便利函数（宽度/cluster/合字判定），
+//      这些函数不碰 FFI，可独立测试，也是后续接行排版像素宽度的度量来源。
+//
+// 边界（务必看清）：
+//   - 字体文件由 C shim 用 fopen 读取（hb_blob_create 只读 + free）；找不到字体或
+//     hb 链接失败时，调用方负责降级——库本身不假设任何字体路径存在。
+//   - 方向 direction 用 UAX #9 的 level 口径：0 = LTR，1 = RTL（与 bidi.lx 一致）。
+//   - 字形 ID 是字体私有的（GSUB 后的 gid），不是 Unicode 码点；cluster 是输入字节
+//     在 UTF-8 里的下标，合字时多个码点会映射到同一个 cluster。
+//   - 外部 C 源与 -lharfbuzz 由**示例的 lx.toml [[ffi]]** 提供，本包 lx.toml 保持
+//     纯 lx 无 FFI 依赖；只有 use lxui::shaping 并调用 shape() 的程序才需要链接。
+//
+// 依赖：HarfBuzz（hb_shape）经 C shim；本文件不内联任何 GSUB/GPOS 实现。
+
+/// 单个字形的 shaping 结果。纯标量 struct，可作 C 返回 Vec<GlyphInfo> 的元素
+/// （FFI 阶段 10 + 阶段 15：视图 {data,len} 立即深拷贝进托管 Vec）。
+/// 字段对齐 hb_glyph_info_t / hb_glyph_position_t 的核心子集。
+pub struct GlyphInfo {
+    /// 字形 ID（字体私有，GSUB 替换后的结果），不是 Unicode 码点。
+    codepoint: u32,
+    /// 该字形对应输入 UTF-8 的字节下标；合字/重排时多个字形可能共享 cluster。
+    cluster: u32,
+    /// 水平推进（26.6 定点，字体 units）。
+    x_advance: i32,
+    /// 垂直推进（竖排字体用；横排通常为 0）。
+    y_advance: i32,
+    /// 水平偏移（26.6 定点）。
+    x_offset: i32,
+    /// 垂直偏移（26.6 定点）。
+    y_offset: i32,
+}
+
+/// C shim：用 font_path 指向的字体对 text 做 HarfBuzz shaping。
+/// C 原型（str 用 borrow 展开为 char* + len）：
+///   lx_ffi_vec_view lxui_hb_shape(const char *text, int64_t text_len,
+///                                 const char *font_path, int64_t font_path_len,
+///                                 int32_t direction);
+/// 返回按值视图，编译器深拷贝成 Vec<GlyphInfo>；失败时 shim 返回空视图。
+#[ffi(symbol = "lxui_hb_shape", borrow = ["text", "font_path"])]
+extern fn lxui_hb_shape(text: str, font_path: str, direction: i32): Vec<GlyphInfo>;
+
+/// 对 text 做字形 shaping。direction 取 0=LTR / 1=RTL（与 bidi.lx level 一致）。
+/// 字体文件不存在或 HarfBuzz 未链接时返回空 Vec（调用方据此降级）。
+pub fn shape(text: str, font_path: str, direction: i32): Vec<GlyphInfo> {
+    return lxui_hb_shape(text, font_path, direction)
+}
+
+/// 水平排版默认入口（direction=0）。
+pub fn shape_ltr(text: str, font_path: str): Vec<GlyphInfo> {
+    return lxui_hb_shape(text, font_path, 0)
+}
+
+/// 竖直/从右到左排版入口（direction=1）。
+pub fn shape_rtl(text: str, font_path: str): Vec<GlyphInfo> {
+    return lxui_hb_shape(text, font_path, 1)
+}
+
+/// 所有字形 x_advance 之和（字体 units，26.6 定点）。这就是一段 shaped text 的像素
+/// 宽度前身：接真实 DPI 时除以 64 再乘字号/upem 即可，行排版可换用此度量。
+pub fn shaped_width(glyphs: &Vec<GlyphInfo>): i64 {
+    let mut total: i64 = 0
+    for i in 0..glyphs.len() {
+        total = total + glyphs[i].x_advance as i64
+    }
+    return total
+}
+
+/// 字形数（= glyph run 长度）。
+pub fn glyph_count(glyphs: &Vec<GlyphInfo>): usize {
+    return glyphs.len()
+}
+
+/// 第 i 个字形的 cluster（输入字节下标）。
+pub fn cluster_of(glyphs: &Vec<GlyphInfo>, i: usize): u32 {
+    if i >= glyphs.len() {
+        return 0
+    }
+    return glyphs[i].cluster
+}
+
+/// 是否存在合字：相邻字形的 cluster 有跳号（后一个 - 前一个 > 1，说明有码点被
+/// 合并进前一个字形）或共享（相等，重排/组合标记场景）。这是 GSUB ligature 的
+/// 可观测信号，无需知道字体私有 gid 的具体值。
+/// 注意：整段合成单个字形时（如 "fi" → 1 个 gid）没有相邻对可判，调用方需用
+/// `glyphs.len() < 输入码点数` 补充——示例 demo 即如此。
+pub fn has_ligature(glyphs: &Vec<GlyphInfo>): bool {
+    if glyphs.len() < 2 {
+        return false
+    }
+    for i in 1..glyphs.len() {
+        let a = glyphs[i - 1].cluster as i64
+        let b = glyphs[i].cluster as i64
+        if b == a || b > a + 1 {
+            return true
+        }
+    }
+    return false
+}
+
+/// 合字数量：相邻字形 cluster 跳号或共享的次数。
+pub fn ligature_count(glyphs: &Vec<GlyphInfo>): usize {
+    if glyphs.len() < 2 {
+        return 0
+    }
+    let mut n: usize = 0
+    for i in 1..glyphs.len() {
+        let a = glyphs[i - 1].cluster as i64
+        let b = glyphs[i].cluster as i64
+        if b == a || b > a + 1 {
+            n = n + 1
+        }
+    }
+    return n
+}
+
+/// 所有字形是否都在输入范围内推进（x_advance >= 0）；衬线/连字字体偶有负推进。
+pub fn all_advances_nonnegative(glyphs: &Vec<GlyphInfo>): bool {
+    for i in 0..glyphs.len() {
+        if glyphs[i].x_advance < 0 {
+            return false
+        }
+    }
+    return true
+}
+
+/// 第一个字形的 gid（字体私有）。空 run 返回 0。
+pub fn first_glyph(glyphs: &Vec<GlyphInfo>): u32 {
+    if glyphs.len() == 0 {
+        return 0
+    }
+    return glyphs[0].codepoint
+}

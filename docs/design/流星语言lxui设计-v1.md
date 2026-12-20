@@ -577,6 +577,16 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - 示例 `packages/lxui/examples/linebreak_demo/`（全 ASCII：类归属 / 规则真值 / 断行数 / 装箱 / 富文本断行 / DSL 标签）；回归 `crates/lx/tests/lxui.rs::linebreak_demo_uax14_rules_and_rich_text_wrap`（29 行断言）。
 - 后续：阶段 0 FFI 地基、无障碍（P11）、字形 shaping（FFI HarfBuzz，阶段 2 最后一块）仍未落地。
 
+### 7.21 阶段 2 第四批落地：字形 shaping（FFI HarfBuzz，2026-12-20）
+- `packages/lxui/shaping.lx` 新增 HarfBuzz FFI 薄封装 + 纯 lx 的 shaped-run 数据结构，按 P2=A（§6.1/§9）走 FFI，**不自研 OpenType shaping**（§8 明确不做）。这是阶段 2 文本栈最后一块；至此字素簇（§7.1）/ bidi（§7.2）/ 行排版（§7.20）/ shaping 四块齐。
+- **FFI 边界**：一个 extern 声明 `lxui_hb_shape(text, font_path, direction) -> Vec<GlyphInfo>`；`str` 形参按 `borrow` 契约展开成 `(const char*, int64_t)`（教程 23.2）；C 侧按值返回 `{const void *data; int64_t len;}` 视图，编译器立即深拷贝成托管 `Vec`（FFI 阶段 10），再按阶段 15 的纯标量 struct 布局逐元素拷贝。`GlyphInfo { codepoint, cluster, x_advance, y_advance, x_offset, y_offset }` 全 32 位字段，对齐 `hb_glyph_info_t`/`hb_glyph_position_t` 核心子集。
+- **构建配置**：示例 `lx.toml` 的 `[[ffi]]` 配 C 源 + `cflags`/`ldflags`（`-lharfbuzz` + brew 头文件路径），按 `cfg(os=macos, arch=…)` 分层。**不需要改 `main.rs`**：阶段 0 的 `build_spec_for` + `[[ffi]]` 合并基建（§6.3 规划）早已落地；设计稿 §6.3「main.rs 五处写死」是旧基线描述，已被实现覆盖。库包 `lxui/lx.toml` 保持纯 lx 无 FFI 依赖，只有 `use lxui::shaping` 并调用 `shape()` 的程序才需要链接 HarfBuzz。
+- **C shim**（`examples/shaping_demo/ffi/shape.c`）：`fopen` 读字体 → `hb_blob_create`(READONLY + free) → `hb_face_create`/`hb_font_create` → `hb_buffer_add_utf8` → `hb_shape` → 摊平 glyph info/position 进静态缓冲，返回视图。字体缺失/分配失败返回空视图，lx 侧降级为 0 字形。单线程假设写进 shim 注释（UI 线程 shaping）。
+- **纯 lx 便利层**（不碰 FFI，可独立测）：`shaped_width`（x_advance 之和，26.6 定点，是行排版像素宽度的度量来源）、`glyph_count`/`cluster_of`/`has_ligature`/`ligature_count`（cluster 跳号或共享 = GSUB 合字的可观测信号，无需知道字体私有 gid；整段合成单字形时无相邻对可判，用 `glyph_len < 码点数` 补充）、`all_advances_nonnegative`/`first_glyph`。`shape_ltr`/`shape_rtl` 用 UAX #9 level 口径（0/1，与 bidi.lx 一致）。
+- **边界（不虚标完整）**：只做 shaping 的「绑引擎 + 取结果」，不内联任何 GSUB/GPOS 表解析；字形 ID 是字体私有值，示例只断言结构性事实不合数字；脚本固定 LATIN、语言固定 en（多样式 span / 多 script / 字体大小与 DPI 换算留后续）；静态缓冲上限 4096 字形（UI 文本够用，超出截断）；示例字体路径写死 macOS Arial，非 mac 或缺 brew 时回归测试跳过。
+- 示例 `packages/lxui/examples/shaping_demo/`（用 Arial.ttf 对 fi/office/hello shaping + 缺字体降级，打印 chars/glyphs/合字/宽度/cluster 单调）；回归 `crates/lx/tests/lxui.rs::shaping_demo_harfbuzz_glyphs_and_ligatures`（探测字体与库，缺则跳过，有则断言合字与宽度结构）。
+- 后续：阶段 0 FFI 地基的完整交付（target 选择器 CLI、交叉编译前缀）与无障碍（P11）仍未落地；本批只把 shaping 的 FFI 通路打通并接上文本栈。
+
 ## 8. 明确不做（省得下次重复讨论）
 
 | 不做 | 理由 |
