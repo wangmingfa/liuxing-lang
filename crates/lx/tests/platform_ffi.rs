@@ -5,26 +5,39 @@ use std::process::Command;
 #[test]
 fn platform_ffi_macos_impl() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent().unwrap().parent().unwrap();
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
     let dir = std::env::temp_dir().join(format!("lx-lxpf-macos-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
 
     let demo = root.join("packages/lxpf/examples/platform_demo/main.lx");
     let out = Command::new(env!("CARGO_BIN_EXE_lx"))
-        .arg("run").arg(&demo).current_dir(&dir).output().unwrap();
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(out.status.success(), "demo 失败\nstdout:\n{stdout}\nstderr:\n{}",
-        String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "demo 失败\nstdout:\n{stdout}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 
     let lines: Vec<&str> = stdout.lines().collect();
     let field = |label: &str, key: &str| -> String {
         let prefix = format!("s={label} ");
         let key_eq = format!("{key}=");
-        let line = lines.iter()
+        let line = lines
+            .iter()
             .find(|l| l.starts_with(&prefix) && l.contains(&key_eq))
             .unwrap_or_else(|| panic!("缺行 s={label} ... {key}\n{stdout}"));
-        let tok = line.split_whitespace().find(|t| t.starts_with(&key_eq))
+        let tok = line
+            .split_whitespace()
+            .find(|t| t.starts_with(&key_eq))
             .unwrap_or_else(|| panic!("缺字段 {key} @ {line}"));
         tok.split_once('=').unwrap().1.to_string()
     };
