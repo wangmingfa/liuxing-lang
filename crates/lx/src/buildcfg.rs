@@ -24,6 +24,19 @@ pub struct Target {
 }
 
 impl Target {
+    /// 宿主平台（`std::env::consts::OS` / `ARCH`），归一化后。
+    pub fn host() -> Target {
+        Target {
+            os: std::env::consts::OS.to_ascii_lowercase(),
+            arch: std::env::consts::ARCH.to_ascii_lowercase(),
+        }
+    }
+
+    /// 是否与宿主不同（交叉编译场景）。
+    pub fn differs_from_host(&self) -> bool {
+        *self != Target::host()
+    }
+
     /// 解析 target 字符串（`os` 或 `os-arch`）。OS 别名归一化。
     pub fn parse(s: &str) -> Target {
         let mut it = s.splitn(2, '-');
@@ -101,6 +114,8 @@ pub struct BuildSpec {
     pub ldflags: Vec<String>,
     pub sources: Vec<String>,
     pub target: Target,
+    /// `--sysroot`（交叉编译的目标根）；None 表示不传给 cc。
+    pub sysroot: Option<String>,
 }
 
 impl BuildSpec {
@@ -123,7 +138,43 @@ impl BuildSpec {
             ldflags,
             sources: Vec::new(),
             target,
+            sysroot: None,
         }
+    }
+
+    /// `--cc <编译器>`：覆盖 `CC` 环境变量（交叉编译器前缀入口，如 `aarch64-linux-gnu-gcc`）。
+    pub fn with_cc(mut self, cc: String) -> Self {
+        self.cc = cc;
+        self
+    }
+
+    /// `--sysroot <路径>`：追加 `--sysroot=<路径>` 进 cflags（GCC/clang 都认），
+    /// 记在字段里供 `lx target` 汇报。缓存键已含 cflags，sysroot 自动进键。
+    pub fn with_sysroot(mut self, sysroot: Option<String>) -> Self {
+        if let Some(s) = &sysroot {
+            self.cflags.push(format!("--sysroot={s}"));
+        }
+        self.sysroot = sysroot;
+        self
+    }
+
+    /// 交叉编译提示文案（§6.5：不做二进制自动探测，只留入口）。纯函数便于测试：
+    /// 仅当「目标与宿主不同」且「cc 仍是默认值」时返回文案，否则 None。
+    pub fn cross_hint_text(target: &Target, cc_is_default: bool) -> Option<String> {
+        if !target.differs_from_host() || !cc_is_default {
+            return None;
+        }
+        Some(format!(
+            "提示：目标 {} 与宿主 {} 不同，交叉编译需要交叉工具链：--cc <编译器>（如 aarch64-linux-gnu-gcc）或 CC 环境变量指定，--sysroot <路径> 指定 sysroot；本工具链不做自动探测。",
+            target.triple(),
+            Target::host().triple()
+        ))
+    }
+
+    /// 交叉编译提示：目标与宿主不同且 cc 仍是默认宿主编译器（没给 `--cc`、
+    /// 没设 `CC`）时返回一行提示文案，否则 None——用户已显式指定工具链，不再打扰。
+    pub fn cross_toolchain_hint(&self) -> Option<String> {
+        Self::cross_hint_text(&self.target, self.cc == "cc")
     }
 
     /// 把 [[ffi]] 条目合并进 spec：base flag 直接追加，per-target 命中的再追加。
@@ -238,5 +289,50 @@ mod tests {
         assert_eq!(a.cache_key(src), b.cache_key(src));
         a.cflags.push("-DDEBUG".to_string());
         assert_ne!(a.cache_key(src), b.cache_key(src));
+    }
+
+    #[test]
+    fn sysroot_enters_cflags_and_cache_key() {
+        let plain = BuildSpec::default_for("-O1", Target::parse("linux-x86_64"));
+        assert!(!plain.cflags.iter().any(|f| f.starts_with("--sysroot=")));
+        let with = BuildSpec::default_for("-O1", Target::parse("linux-x86_64"))
+            .with_sysroot(Some("/opt/cross".to_string()));
+        assert!(
+            with.cflags.iter().any(|f| f == "--sysroot=/opt/cross"),
+            "{:?}",
+            with.cflags
+        );
+        assert_eq!(with.sysroot.as_deref(), Some("/opt/cross"));
+        let src = Path::new("/nonexistent/ffi.c");
+        assert_ne!(plain.cache_key(src), with.cache_key(src));
+    }
+
+    #[test]
+    fn cc_override_replaces_compiler() {
+        let spec = BuildSpec::default_for("-O1", Target::parse("macos-aarch64"))
+            .with_cc("aarch64-linux-gnu-gcc".to_string());
+        assert_eq!(spec.cc, "aarch64-linux-gnu-gcc");
+    }
+
+    #[test]
+    fn cross_hint_text_pure_rules() {
+        // 目标 == 宿主：无提示。
+        assert!(BuildSpec::cross_hint_text(&Target::host(), true).is_none());
+        // 目标 != 宿主但显式指定了交叉编译器：无提示（用户已负责）。
+        assert!(BuildSpec::cross_hint_text(&Target::parse("linux-x86_64"), false).is_none());
+        // 目标 != 宿主且 cc 是默认值：给提示（文案含目标三元组）。
+        let hint = BuildSpec::cross_hint_text(&Target::parse("linux-x86_64"), true)
+            .expect("交叉目标 + 默认 cc 应有提示");
+        assert!(hint.contains("linux-x86_64"), "{hint}");
+        assert!(hint.contains("--sysroot"), "{hint}");
+        assert!(hint.contains("aarch64-linux-gnu-gcc"), "{hint}");
+    }
+
+    #[test]
+    fn host_differs_when_os_or_arch_changes() {
+        let host = Target::host();
+        assert!(!host.differs_from_host());
+        assert!(Target::parse("linux-x86_64").differs_from_host());
+        assert!(Target::parse("macos-aarch64").differs_from_host());
     }
 }
