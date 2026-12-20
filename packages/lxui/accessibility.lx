@@ -1,0 +1,203 @@
+// lxui 无障碍语义层 —— 设计稿 §5.6 / P11=A（阶段 7 排期，纯 lx 语义树先行）。
+//
+// cpui 用 accesskit + accesskit_winit 做平台无障碍树（AT-SPI / UIA / NSAccessibility），
+// FFI 三套，量大后置。本模块先做纯 lx 语义层：从 Widget 值树导出一棵扁平 A11yNode 树，
+// 角色从 Content 变体推断（或 Widget 上的显式 a11y_role 覆盖），标签从文本内容取，
+// 状态从 focusable / checked / on 推断。FFI 绑平台 API 时消费这棵树即可。
+//
+// 边界（明确不做）：平台 API 绑定（AT-SPI / UIA / NSAccessibility）、屏幕阅读器冒烟、
+// 实时焦点跟踪（focused 状态是静态推断，非运行时事件）、ARIA live region、
+// 键盘导航树（只导出语义，不导出导航顺序）。
+
+use @widget::Widget
+use @widget::Content
+
+// ---- 角色常量（对齐 ARIA role 口径）----
+
+/// 装饰性元素：导出时跳过（无障碍树里不出现）。
+pub const ROLE_NONE: u32 = 255
+
+/// 静态文本。
+pub const ROLE_TEXT: u32 = 0
+
+/// 按钮（可点击的文本/图标）。
+pub const ROLE_BUTTON: u32 = 1
+
+/// 复选框。
+pub const ROLE_CHECKBOX: u32 = 2
+
+/// 单选按钮。
+pub const ROLE_RADIO: u32 = 3
+
+/// 开关（toggle）。
+pub const ROLE_SWITCH: u32 = 4
+
+/// 图像。
+pub const ROLE_IMAGE: u32 = 5
+
+/// 自绘图形（canvas / drawing）。
+pub const ROLE_GRAPHIC: u32 = 6
+
+/// 容器（有子节点的 Box）。
+pub const ROLE_CONTAINER: u32 = 7
+
+/// 分组（语义分组，如 toggle-group / radio-group）。
+pub const ROLE_GROUP: u32 = 8
+
+/// 链接。
+pub const ROLE_LINK: u32 = 9
+
+/// 自定义控件。
+pub const ROLE_CUSTOM: u32 = 10
+
+/// 页头。
+pub const ROLE_HEADING: u32 = 11
+
+// ---- 状态 ----
+
+/// 无障碍状态（从 Widget 现有字段推断，不维护独立状态机）。
+pub struct A11yState {
+    /// 可聚焦（Tab 可达）。
+    pub focusable: bool,
+    /// 选中/勾选（Check.checked / Switch.on / Radio.on）。
+    pub checked: bool,
+    /// 禁用（当前 Widget 无 disable 字段，留 false）。
+    pub disabled: bool,
+    /// 展开（当前 Widget 无 expanded 字段，留 false）。
+    pub expanded: bool,
+    /// 隐藏（当前 Widget 无 hidden 字段，留 false）。
+    pub hidden: bool,
+}
+
+impl A11yState {
+    fn empty(): A11yState {
+        return A11yState {
+            focusable: false,
+            checked: false,
+            disabled: false,
+            expanded: false,
+            hidden: false,
+        }
+    }
+}
+
+// ---- 无障碍节点（扁平树）----
+
+/// 一个无障碍语义节点。children 是索引（指向同一 Vec 中的后续节点）。
+pub struct A11yNode {
+    pub role: u32,
+    pub label: str,
+    pub description: str,
+    pub states: A11yState,
+    pub children: Vec<usize>,
+}
+
+impl A11yNode {
+    fn leaf(role: u32, label: str, states: A11yState): A11yNode {
+        return A11yNode {
+            role: role,
+            label: label,
+            description: "",
+            states: states,
+            children: Vec::new(),
+        }
+    }
+}
+
+// ---- 角色推断 ----
+
+/// 从 Content 推断无障碍角色；显式 a11y_role 优先。
+fn infer_role(content: &Content, explicit: &Option<u32>): u32 {
+    match explicit {
+        Option::Some(r) => r,
+        Option::None => match content {
+            Content::Box => ROLE_NONE,
+            Content::Text { .. } => ROLE_TEXT,
+            Content::Rule { .. } => ROLE_NONE,
+            Content::Check { .. } => ROLE_CHECKBOX,
+            Content::Radio { .. } => ROLE_RADIO,
+            Content::Switch { .. } => ROLE_SWITCH,
+            Content::Drawing { .. } => ROLE_GRAPHIC,
+            Content::Image { .. } => ROLE_IMAGE,
+            Content::Custom { .. } => ROLE_CUSTOM,
+        },
+    }
+}
+
+/// 从 Content 取可读标签（文本内容）。
+fn label_of(content: &Content): str {
+    return match content {
+        Content::Text { text, .. } => text,
+        _ => "",
+    }
+}
+
+/// 从 Widget 推断状态。
+fn state_of(w: &Widget): A11yState {
+    let mut s = A11yState::empty()
+    s.focusable = w.focusable
+    s.checked = match w.content {
+        Content::Check { checked, .. } => checked,
+        Content::Switch { on, .. } => on,
+        Content::Radio { on, .. } => on,
+        _ => false,
+    }
+    return s
+}
+
+// ---- 导出 ----
+
+/// 从 Widget 值树导出扁平无障碍语义树。
+/// 返回 Vec<A11yNode>，children 存索引（指向同一 Vec 的后续节点）。
+/// 装饰性节点（ROLE_NONE）被跳过，不出现在树里。
+pub fn extract_accessibility(widget: &Widget): Vec<A11yNode> {
+    return extract_rec(widget, 0)
+}
+
+/// 递归导出：返回当前子树的扁平节点列表，children 索引在拼接后回填。
+/// child_base 是子树在最终 Vec 中的起始偏移（用于修正子节点内部索引）。
+fn extract_rec(w: &Widget, child_base: usize): Vec<A11yNode> {
+    let role = infer_role(&w.content, &w.a11y_role)
+    // Box 有子节点 → Container（不是装饰性）
+    let role = if role == ROLE_NONE && !w.children.is_empty() {
+        ROLE_CONTAINER
+    } else {
+        role
+    }
+    // 装饰性节点（无子节点）：跳过自身
+    if role == ROLE_NONE && w.children.is_empty() {
+        return Vec::new()
+    }
+    if role == ROLE_NONE {
+        // 装饰性容器：只递归子节点，不入树
+        let mut result: Vec<A11yNode> = Vec::new()
+        let n = w.children.len()
+        for i in 0..n {
+            let child_nodes = extract_rec(&w.children[i], result.len())
+            let cnt = child_nodes.len()
+            for j in 0..cnt {
+                result.push(child_nodes[j])
+            }
+        }
+        return result
+    }
+    let label = label_of(&w.content)
+    let states = state_of(w)
+    let mut my_node = A11yNode::leaf(role, label, states)
+    // 递归子节点，追加到 result 后回填 children 索引
+    let mut result: Vec<A11yNode> = Vec::new()
+    result.push(my_node)
+    let my_idx = 0
+    let n = w.children.len()
+    for i in 0..n {
+        let child_start = result.len()
+        let child_nodes = extract_rec(&w.children[i], child_base + child_start)
+        let cnt = child_nodes.len()
+        for j in 0..cnt {
+            result.push(child_nodes[j])
+        }
+        // 只记录直接子节点的首节点索引（非全部后代）
+        result[my_idx].children.push(child_base + child_start)
+    }
+    return result
+}

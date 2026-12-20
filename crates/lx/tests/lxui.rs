@@ -1043,3 +1043,80 @@ fn shaping_demo_harfbuzz_glyphs_and_ligatures() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// P11 无障碍语义层：Widget 值树 → extract_accessibility → 扁平 A11yNode 树。
+/// 验证角色推断、显式覆盖、标签提取、状态推断、装饰性跳过、嵌套索引。
+#[test]
+fn accessibility_demo_role_inference_and_tree() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("lx-lxui-a11y-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/accessibility_demo/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "accessibility demo 失败\nstdout:\n{stdout}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let lines: Vec<&str> = stdout.lines().collect();
+    let field = |label: &str, key: &str| -> String {
+        let line = lines
+            .iter()
+            .find(|l| l.starts_with(&format!("s={label} ")) && l.contains(key));
+        let line = match line {
+            Some(v) => *v,
+            None => panic!("缺行 s={label} ... {key}\n{stdout}"),
+        };
+        let tok = line
+            .split_whitespace()
+            .find(|t| t.starts_with(&format!("{key}=")));
+        match tok {
+            Some(v) => v.split_once('=').unwrap().1.to_string(),
+            None => panic!("缺字段 {key} @ {line}"),
+        }
+    };
+
+    // 文本 → ROLE_TEXT(0)
+    assert_eq!(field("text", "nodes"), "1");
+    assert_eq!(field("text", "role"), "0");
+    assert_eq!(field("text", "label"), "Hello");
+
+    // 按钮 → ROLE_BUTTON(1)（显式覆盖）
+    assert_eq!(field("button", "role"), "1");
+    assert_eq!(field("button", "label"), "Save");
+
+    // 复选框 → ROLE_CHECKBOX(2)，checked=true
+    assert_eq!(field("checkbox", "role"), "2");
+    assert_eq!(field("checkbox", "checked"), "true");
+
+    // 开关 → ROLE_SWITCH(4)，on=true
+    assert_eq!(field("switch", "role"), "4");
+    assert_eq!(field("switch", "checked"), "true");
+
+    // 容器 → ROLE_CONTAINER(7)，2 节点，1 直接子节点
+    assert_eq!(field("container", "nodes"), "2");
+    assert_eq!(field("container", "role"), "7");
+    assert_eq!(field("container", "children"), "1");
+
+    // 装饰性 Rule 被跳过：0 节点
+    assert_eq!(field("rule", "nodes"), "0");
+
+    // 嵌套：4 节点，根 2 直接子节点，内层 1 直接子节点
+    assert_eq!(field("nested", "nodes"), "4");
+    assert_eq!(field("nested", "root_children"), "2");
+    assert_eq!(field("nested", "inner_children"), "1");
+
+    // focusable 状态
+    assert_eq!(field("focusable", "focusable"), "true");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

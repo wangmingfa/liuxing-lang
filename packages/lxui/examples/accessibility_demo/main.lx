@@ -1,0 +1,69 @@
+// 无障碍语义层冒烟：Widget 值树 → extract_accessibility → 扁平 A11yNode 树。
+// 覆盖：角色推断（Content 变体）、显式角色覆盖、标签提取、状态推断、跳过装饰性节点。
+// 每行输出 s=<label> key=value，由 crates/lx/tests/lxui.rs 验证。
+
+use lxui::widget::Widget
+use lxui::widget::Content
+use lxui::style::Style
+use lxui::color::Color
+use lxui::accessibility::extract_accessibility
+use lxui::accessibility::ROLE_TEXT
+use lxui::accessibility::ROLE_BUTTON
+use lxui::accessibility::ROLE_CHECKBOX
+use lxui::accessibility::ROLE_SWITCH
+use lxui::accessibility::ROLE_CONTAINER
+
+fn main() {
+    // 1. 文本节点 → ROLE_TEXT，label = 文本内容
+    let w = Widget::text(Style::default(), "Hello", 14.0f32, Color::black())
+    let tree = extract_accessibility(&w)
+    println(`s=text nodes=${tree.len()} role=${tree[0].role} label=${tree[0].label}`)
+
+    // 2. 按钮（Content::Text + 显式 ROLE_BUTTON）
+    let btn = Widget::text(Style::default(), "Save", 14.0f32, Color::black()).with_a11y_role(ROLE_BUTTON)
+    let tree = extract_accessibility(&btn)
+    println(`s=button nodes=${tree.len()} role=${tree[0].role} label=${tree[0].label}`)
+
+    // 3. 复选框 → ROLE_CHECKBOX，checked 状态
+    let chk = Widget::new(Style::default(), Content::Check { checked: true, mixed: false, hover: 0.0f32 }, Vec::new())
+    let tree = extract_accessibility(&chk)
+    println(`s=checkbox nodes=${tree.len()} role=${tree[0].role} checked=${tree[0].states.checked}`)
+
+    // 4. 开关 → ROLE_SWITCH，on 状态
+    let sw = Widget::new(Style::default(), Content::Switch { on: true, hover: 0.0f32, press: 0.0f32, thumb: 0.5f32 }, Vec::new())
+    let tree = extract_accessibility(&sw)
+    println(`s=switch nodes=${tree.len()} role=${tree[0].role} checked=${tree[0].states.checked}`)
+
+    // 5. 容器：Box + 子节点 → ROLE_CONTAINER，子节点入 children
+    let child = Widget::text(Style::default(), "child", 12.0f32, Color::black())
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(child)
+    let container = Widget::new(Style::column(), Content::Box, kids)
+    let tree = extract_accessibility(&container)
+    println(`s=container nodes=${tree.len()} role=${tree[0].role} children=${tree[0].children.len()}`)
+
+    // 6. 装饰性节点（Rule）被跳过
+    let rule = Widget::new(Style::default(), Content::Rule { color: Color::black(), thickness: 1.0f32 }, Vec::new())
+    let tree = extract_accessibility(&rule)
+    println(`s=rule nodes=${tree.len()}`)
+
+    // 7. 嵌套树：容器 → 子容器 → 文本，验证扁平索引
+    let inner_text = Widget::text(Style::default(), "inner", 12.0f32, Color::black())
+    let mut inner_kids: Vec<Widget> = Vec::new()
+    inner_kids.push(inner_text)
+    let inner_box = Widget::new(Style::column(), Content::Box, inner_kids)
+    let outer_text = Widget::text(Style::default(), "outer", 14.0f32, Color::black())
+    let mut outer_kids: Vec<Widget> = Vec::new()
+    outer_kids.push(inner_box)
+    outer_kids.push(outer_text)
+    let outer = Widget::new(Style::column(), Content::Box, outer_kids)
+    let tree = extract_accessibility(&outer)
+    println(`s=nested nodes=${tree.len()} root_children=${tree[0].children.len()} inner_children=${tree[1].children.len()}`)
+
+    // 8. focusable 状态
+    let mut fbtn = Widget::new(Style::default(), Content::Text { text: "Focus", size: 14.0f32, color: Color::black(), wrap: false, line_clamp: 0 }, Vec::new())
+    fbtn.focusable = true
+    fbtn.a11y_role = Option::Some(ROLE_BUTTON)
+    let tree = extract_accessibility(&fbtn)
+    println(`s=focusable focusable=${tree[0].states.focusable}`)
+}
