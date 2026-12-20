@@ -53,8 +53,9 @@ fi
 # 从 cargo 的结构化输出精确取「带 test profile 的可执行文件」——比 glob 探测可靠，
 # 且不会把 cargo build 的编译器副本 lx-<hash> 误当成测试二进制。
 BINLIST="$(mktemp)"
-trap 'rm -f "$BINLIST" "$FAILLIST"' EXIT
 FAILLIST="$(mktemp)"
+LOGDIR="$(mktemp -d)"
+trap 'rm -rf "$LOGDIR"; rm -f "$BINLIST" "$FAILLIST"' EXIT
 cargo test -p lx --locked --no-run --message-format=json 2>/dev/null \
   | python3 -c '
 import sys, json
@@ -95,16 +96,21 @@ if [ -n "$MISSING" ]; then
     exit 1
 fi
 
-# 每个 worker 跑一个二进制：把失败二进制路径写进 FAILLIST 供汇总。
+# 每个 worker 跑一个二进制：把失败二进制路径写进 FAILLIST 供汇总；
+# 输出落到各自的日志文件，失败时在汇总里打印尾部（否则只剩二进制名，无法定位用例）。
 # 用 sh -c 传参，避免把含空格路径拆开。
 cat "$BINLIST" | xargs -P "$PARALLEL" -I{} sh -c \
-  'LX_OPT_LEVEL="$2" "$1" --test-threads="$3" >/dev/null 2>&1 || echo "$1" >> "$4"' \
-  _ {} "$OPT" "$THREADS" "$FAILLIST"
+  'log="$5/$(basename "$1").log"; LX_OPT_LEVEL="$2" "$1" --test-threads="$3" >"$log" 2>&1 || echo "$1" >> "$4"' \
+  _ {} "$OPT" "$THREADS" "$FAILLIST" "$LOGDIR"
 
 FAILED="$(sort -u "$FAILLIST" | wc -l | tr -d ' ')"
 if [ "$FAILED" -ne 0 ]; then
     echo "test-fast: $FAILED 个测试二进制失败：" >&2
-    sort -u "$FAILLIST" >&2
+    while IFS= read -r bin; do
+        echo "=== $bin ===" >&2
+        tail -n 120 "$LOGDIR/$(basename "$bin").log" >&2 2>/dev/null || true
+        echo "$bin" >&2
+    done < <(sort -u "$FAILLIST")
     exit 1
 fi
 echo "test-fast: $N 个二进制全部通过"
