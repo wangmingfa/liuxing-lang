@@ -98,6 +98,52 @@ fn array_value_lowers_to_wrapper_struct() {
         c.contains("memcpy(v_c, ") && !c.contains("v_c = make") && !c.contains("v_c = lx_make"),
         "数组整体赋值没有走 memcpy：{c}"
     );
+    // 数组值借包装 struct 右值的 `.a` 交出：GCC 在 `-O1` 起会弄丢「以数组为值」
+    // 的 GNU 语句表达式（clang 正常），所以不能退回 `({ W _ar = x; _ar.a; })`
+    assert!(
+        c.contains("(lx_make(1)).a"),
+        "调用点没有走包装 struct 右值 `.a`：{c}"
+    );
+}
+
+/// `?` 与 `task_group` 交出数组值：同样走包装 struct 右值 `.a`，运行期结果正确。
+/// 调了整个 codegen 的数组收尾路径（GCC ubuntu CI 上才会暴露数组值语句表达式问题）。
+#[test]
+fn array_value_try_and_task_group() {
+    let dir = std::env::temp_dir().join(format!("lx-arrayval-tg-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("try_tg.lx");
+    std::fs::write(
+        &path,
+        "fn pick(x: Option<[i32; 3]>): Option<[i32; 3]> {\n\
+             let v = x?\n\
+             Option::Some(v)\n\
+         }\n\
+         fn main() {\n\
+             let a = pick(Option::Some([1, 2, 3]))\n\
+             match a {\n\
+                 Option::Some(v) => println(v[1]),\n\
+                 Option::None => println(0),\n\
+             }\n\
+             let b = task_group {\n\
+                 [4, 5, 6]\n\
+             }\n\
+             println(b[2])\n\
+         }\n",
+    )
+    .unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&path)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert_eq!(stdout, "2\n6\n");
 }
 
 /// 数组整体是纯数据：拷贝后改原数组不影响副本（值语义）。

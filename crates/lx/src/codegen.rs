@@ -16371,17 +16371,37 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         }
     }
 
-    /// 把包装结构体值解包成数组表达式：`(__extension__ ({ T _ar = <x>; _ar.a; }))`。
-    /// 结果在 C 里是数组左值——可 `memcpy`、可下标、可退化成指针，与普通的
+    /// 把包装结构体值解包成数组表达式：`(<x>).a`。
+    /// 结果在 C 里是数组——可 `memcpy`、可下标、可退化成指针，与普通的
     /// 数组表达式（复合字面量）同形，所以调用点以下的生成逻辑不用再分叉。
+    ///
+    /// 不能写成 `(__extension__ ({ W _ar = <x>; _ar.a; }))`（以数组为值的 GNU
+    /// 语句表达式）：clang 上正常，GCC 在 `-O1` 及以上会给出全 0 / 垃圾值（CI
+    /// ubuntu 的 `tests/core/array_value.lx` 因此两例失败；gcc 11.4 复现：`-O0`
+    /// 对、`-O1`/`-O2` 错）。结构体右值的数组成员在 clang 与 GCC 各优化级别都
+    /// 稳定（C99 DR 481：退化为指向临时量的指针，临时量活到完整表达式结束）。
     fn arr_unwrap(&mut self, t: &CTy, x: String) -> String {
-        let Some(name) = self.ensure_retarr(t) else {
+        let Some(_) = self.ensure_retarr(t) else {
             return x;
+        };
+        format!("({x}).a")
+    }
+
+    /// 语句表达式交出数组值的收尾：把数组 `local` 装进包装结构体 `_rw{id}` 再
+    /// 交出去（结构体值的语句表达式在两编译器各优化级别都可靠，理由同
+    /// `arr_unwrap`）。返回 `true` 表示调用方闭合表达式后要套 `(<expr>).a`
+    /// 取回数组；`false` 表示不是定长数组类型，按原样收尾。
+    fn arr_yield_tail(&mut self, out: &mut String, indent: &str, t: &CTy, local: &str) -> bool {
+        let Some(name) = self.ensure_retarr(t) else {
+            return false;
         };
         let id = self.block_id;
         self.block_id += 1;
-        let tmp = format!("_ar{id}");
-        format!("(__extension__ ({{ {name} {tmp} = {x}; {tmp}.a; }}))")
+        let rw = format!("_rw{id}");
+        let _ = writeln!(out, "{indent}{name} {rw};");
+        let _ = writeln!(out, "{indent}memcpy({rw}.a, {local}, sizeof {rw}.a);");
+        let _ = writeln!(out, "{indent}{rw};");
+        true
     }
 
     /// 数组值落进具名 C 数组：字面量用花括号初始化（GCC 要求常量初始化器），
@@ -17041,15 +17061,19 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             call.push_str(&self.coerce(&at, want, x));
         }
         call.push_str("))");
+        let is_arr = matches!(&*ret, CTy::Array(..));
         let body = if *ret == CTy::Unit {
             format!("{call}; (void)0;")
-        } else if matches!(&*ret, CTy::Array(..)) {
+        } else if is_arr {
+            // 数组值交给语句表达式外层的 `.a`（见 `arr_unwrap`：数组值的
+            // 语句表达式在 GCC `-O1` 起失效），表达式本身以包装结构体为值
             let rn = retarr_name(&ret).unwrap_or_default();
-            format!("{rn} _cr{id} = {call}; _cr{id}.a;")
+            format!("{rn} _cr{id} = {call}; _cr{id};")
         } else {
             format!("{call};")
         };
         let out = format!("__extension__ ({{ lx_closure {fc} = {fv}; {body} }})");
+        let out = if is_arr { format!("({out}).a") } else { out };
         (out, Some(*ret))
     }
 
@@ -21413,10 +21437,19 @@ static void __N___clear(__N__ *m) {
         self.var_expr = saved_var_expr;
         self.var_cell = saved_var_cell;
         let _ = writeln!(out, "{inner}}}");
+        let mut arr_wrapped = false;
         if !unit {
-            let _ = writeln!(out, "{inner}_v{fid};");
+            if arr.is_some() {
+                // 数组值装进包装结构体交出、表达式外 `.a` 取回（见 `arr_unwrap`）
+                arr_wrapped = self.arr_yield_tail(&mut out, &inner, &vt, &format!("_v{fid}"));
+            } else {
+                let _ = writeln!(out, "{inner}_v{fid};");
+            }
         }
         out.push_str(&format!("{ind}}})"));
+        if arr_wrapped {
+            out = format!("({out}).a");
+        }
         (out, Some(vt))
     }
 
@@ -21503,11 +21536,24 @@ static void __N___clear(__N__ *m) {
         self.finish_defer_scope(&mut code, None, None);
         self.depth -= 1;
         // 块尾有清理（defer / 局部量释放）时，尾表达式的赋值不是语句表达式的最后一句，
-        // 必须再补一次 `var;` 把值交出去（否则整个块降为 void）
+        // 必须再补一次 `var;` 把值交出去（否则整个块降为 void）。
+        // 数组值交由包装结构体交出、表达式外 `.a` 取回（见 `arr_unwrap`）。
+        let mut arr_wrapped = false;
         if ret.is_some() || tail_var {
-            let _ = writeln!(code, "    {};", var);
+            let yield_ty = ret.clone().or_else(|| val_ty.clone());
+            match &yield_ty {
+                Some(t @ CTy::Array(..)) => {
+                    arr_wrapped = self.arr_yield_tail(&mut code, "    ", t, &var);
+                }
+                _ => {
+                    let _ = writeln!(code, "    {};", var);
+                }
+            }
         }
         code.push_str("})");
+        if arr_wrapped {
+            code = format!("({code}).a");
+        }
         self.env = saved_env;
         self.var_expr = saved_var_expr;
         self.var_cell = saved_var_cell;
@@ -23735,8 +23781,15 @@ static void __N___clear(__N__ *m) {
         self.loop_cleanups.pop();
         self.loop_unwind.pop();
         self.ret = saved_ret;
-        let _ = writeln!(code, "    {var};");
+        // 数组值走包装结构体交出 + 表达式外 `.a`（见 `arr_unwrap`）
+        let arr_wrapped = self.arr_yield_tail(&mut code, "    ", &want, &var);
+        if !arr_wrapped {
+            let _ = writeln!(code, "    {var};");
+        }
         code.push_str("})");
+        if arr_wrapped {
+            code = format!("({code}).a");
+        }
         (code, Some(want))
     }
 
@@ -23885,8 +23938,15 @@ static void __N___clear(__N__ *m) {
             }
         }
         self.ret = saved_ret;
-        let _ = writeln!(code, "    {};", var);
+        // 数组值走包装结构体交出 + 表达式外 `.a`（见 `arr_unwrap`）
+        let arr_wrapped = self.arr_yield_tail(&mut code, "    ", &want, &var);
+        if !arr_wrapped {
+            let _ = writeln!(code, "    {};", var);
+        }
         code.push_str("})");
+        if arr_wrapped {
+            code = format!("({code}).a");
+        }
         (code, Some(want))
     }
 
@@ -24269,7 +24329,12 @@ static void __N___clear(__N__ *m) {
         }
         let _ = writeln!(code, "    }}");
         if !direct {
+            // 数组值走包装结构体交出 + 表达式外 `.a`（见 `arr_unwrap`）
+            let mut arr_wrapped = false;
             match &ret_ty {
+                Some(t @ CTy::Array(..)) => {
+                    arr_wrapped = self.arr_yield_tail(&mut code, "    ", t, "m_val");
+                }
                 Some(_) => {
                     let _ = writeln!(code, "    m_val;");
                 }
@@ -24278,6 +24343,9 @@ static void __N___clear(__N__ *m) {
                 }
             }
             code.push_str("})");
+            if arr_wrapped {
+                code = format!("({code}).a");
+            }
         }
         self.env = saved_env;
         self.var_expr = saved_var_expr;
@@ -24503,7 +24571,12 @@ static void __N___clear(__N__ *m) {
         }
         let _ = writeln!(code, "    {}: ;", end_label);
         if !direct {
+            // 数组值走包装结构体交出 + 表达式外 `.a`（见 `arr_unwrap`）
+            let mut arr_wrapped = false;
             match &ret_ty {
+                Some(t @ CTy::Array(..)) => {
+                    arr_wrapped = self.arr_yield_tail(&mut code, "    ", t, "m_val");
+                }
                 Some(_) => {
                     let _ = writeln!(code, "    m_val;");
                 }
@@ -24512,6 +24585,9 @@ static void __N___clear(__N__ *m) {
                 }
             }
             code.push_str("})");
+            if arr_wrapped {
+                code = format!("({code}).a");
+            }
         }
         self.env = saved_env;
         self.var_expr = saved_var_expr;
@@ -26359,10 +26435,25 @@ static void __N___clear(__N__ *m) {
             } else {
                 format!("{dsp} LX_RETHROW_IF_PANICKING(); return (({rname}){{ .tag = {rnone} }});")
             };
+            // 数组载荷不能直接作语句表达式的值（GCC `-O1` 起失效，见 `arr_unwrap`），
+            // 装进包装结构体交出、表达式外 `.a` 取回
+            let mut arr_tail = String::new();
+            let arr_wrapped =
+                elem != CTy::Unit && self.arr_yield_tail(&mut arr_tail, "    ", &elem, &val);
+            let tail = if arr_wrapped {
+                arr_tail
+            } else {
+                format!("{val}; ")
+            };
+            let out = format!(
+                "__extension__ ({{ {oname} {tmp} = {x}; if ({tmp}.tag != {some}) {{ {fail} }} {tail}}})"
+            );
             return (
-                format!(
-                    "__extension__ ({{ {oname} {tmp} = {x}; if ({tmp}.tag != {some}) {{ {fail} }} {val}; }})"
-                ),
+                if arr_wrapped {
+                    format!("({out}).a")
+                } else {
+                    out
+                },
                 Some(elem),
             );
         }
@@ -26426,10 +26517,25 @@ static void __N___clear(__N__ *m) {
             } else {
                 format!("{dsp} LX_RETHROW_IF_PANICKING(); return {ret_tmp};")
             };
+            // 数组载荷不能直接作语句表达式的值（GCC `-O1` 起失效，见 `arr_unwrap`），
+            // 装进包装结构体交出、表达式外 `.a` 取回
+            let mut arr_tail = String::new();
+            let arr_wrapped =
+                elem != CTy::Unit && self.arr_yield_tail(&mut arr_tail, "    ", &elem, &val);
+            let tail = if arr_wrapped {
+                arr_tail
+            } else {
+                format!("{val}; ")
+            };
+            let out = format!(
+                "__extension__ ({{ {oname} {tmp} = {x}; if ({tmp}.tag != {ok}) {{ {fail} }} {tail}}})"
+            );
             return (
-                format!(
-                    "__extension__ ({{ {oname} {tmp} = {x}; if ({tmp}.tag != {ok}) {{ {fail} }} {val}; }})"
-                ),
+                if arr_wrapped {
+                    format!("({out}).a")
+                } else {
+                    out
+                },
                 Some(elem),
             );
         }
@@ -27157,6 +27263,11 @@ static void __N___clear(__N__ *m) {
             .or_else(|| want.clone())
             .filter(|t| *t != CTy::Unit);
         match &vty {
+            Some(t @ CTy::Array(..)) => {
+                // 数组不能整体赋值：声明 C 数组再 memcpy（字面量走花括号初始化）
+                let ok = self.emit_arr_local(&mut code, "    ", t, &tvar, &bx);
+                debug_assert!(ok);
+            }
             Some(t) => {
                 let _ = writeln!(code, "    {} {tvar} = {bx};", t.c());
             }
@@ -27172,10 +27283,19 @@ static void __N___clear(__N__ *m) {
             "    {}",
             Self::guard_call("_lx_rep", site, &format!("lx_task_group_end({gname});"))
         );
-        if has_val && vty.is_some() {
-            let _ = writeln!(code, "    {tvar};");
+        // 数组值走包装结构体交出 + 表达式外 `.a`（见 `arr_unwrap`）
+        let mut arr_wrapped = false;
+        if has_val {
+            if let Some(t @ CTy::Array(..)) = &vty {
+                arr_wrapped = self.arr_yield_tail(&mut code, "    ", t, &tvar);
+            } else if vty.is_some() {
+                let _ = writeln!(code, "    {tvar};");
+            }
         }
         code.push_str("})");
+        if arr_wrapped {
+            code = format!("({code}).a");
+        }
         (code, vty)
     }
 
@@ -27188,9 +27308,10 @@ static void __N___clear(__N__ *m) {
             Some(CTy::ThreadHandle(inner)) => {
                 let code = if *inner == CTy::Unit {
                     format!("((void)lx_thread_wait({bc}))")
-                } else if let Some(rn) = retarr_name(inner.as_ref()) {
+                } else if let Some(rn) = self.ensure_retarr(inner.as_ref()) {
+                    // 数组值由包装结构体交出、外层 `.a` 取回（见 `arr_unwrap`）
                     format!(
-                        "__extension__ ({{ void *_r{0} = lx_thread_wait({bc}); {rn} _v{0}; memcpy(&_v{0}, _r{0}, sizeof(_v{0})); _v{0}.a; }})",
+                        "(__extension__ ({{ void *_r{0} = lx_thread_wait({bc}); {rn} _v{0}; memcpy(&_v{0}, _r{0}, sizeof(_v{0})); _v{0}; }})).a",
                         self.block_id
                     )
                 } else {
@@ -27208,9 +27329,10 @@ static void __N___clear(__N__ *m) {
             Some(CTy::TaskHandle(inner)) => {
                 let code = if *inner == CTy::Unit {
                     format!("((void)lx_task_wait({bc}))")
-                } else if let Some(rn) = retarr_name(inner.as_ref()) {
+                } else if let Some(rn) = self.ensure_retarr(inner.as_ref()) {
+                    // 数组值由包装结构体交出、外层 `.a` 取回（见 `arr_unwrap`）
                     format!(
-                        "__extension__ ({{ void *_r{0} = lx_task_wait({bc}); {rn} _v{0}; memcpy(&_v{0}, _r{0}, sizeof(_v{0})); _v{0}.a; }})",
+                        "(__extension__ ({{ void *_r{0} = lx_task_wait({bc}); {rn} _v{0}; memcpy(&_v{0}, _r{0}, sizeof(_v{0})); _v{0}; }})).a",
                         self.block_id
                     )
                 } else {
@@ -27247,9 +27369,10 @@ static void __N___clear(__N__ *m) {
                     format!(
                         "__extension__ ({{ lx_future *_fa{id} = {bc}; _fa{id}->fn(_fa{id}->env, {ret_ptr}, (void *)0); (void)0; }})"
                     )
-                } else if let Some(rn) = retarr_name(inner.as_ref()) {
+                } else if let Some(rn) = self.ensure_retarr(inner.as_ref()) {
+                    // 数组值由包装结构体交出、外层 `.a` 取回（见 `arr_unwrap`）
                     format!(
-                        "__extension__ ({{ lx_future *_fa{id} = {bc}; {rn} _fr{id}; _fa{id}->fn(_fa{id}->env, {ret_ptr}, (void *)0); memcpy(&_fr{id}, (char *)_fa{id} + sizeof(lx_future), sizeof(_fr{id})); _fr{id}.a; }})"
+                        "(__extension__ ({{ lx_future *_fa{id} = {bc}; {rn} _fr{id}; _fa{id}->fn(_fa{id}->env, {ret_ptr}, (void *)0); memcpy(&_fr{id}, (char *)_fa{id} + sizeof(lx_future), sizeof(_fr{id})); _fr{id}; }})).a"
                     )
                 } else {
                     let retc = inner.c();
