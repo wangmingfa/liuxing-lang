@@ -46,6 +46,11 @@
 //!   `wrap_text` / `wrap_to_string`，按 UAX #14 断点规则子集 + 贪心装箱（宽度单位=
 //!   字素簇，不测像素，像素宽度待 shaping）；122 个高一致类对对齐官方 LineBreakTest.txt。
 //!   `Widget::rich_text` 依赖它预断行（§5.1 第 84 个标签），属性表为区间子集，边界见注释
+//! - `lxui::shaping`：字形 shaping（阶段 2 第四批，P2=A）——`GlyphInfo` 纯标量 struct +
+//!   `shape`/`shape_ltr`/`shape_rtl` 经 HarfBuzz FFI 取字形（GSUB/GPOS 不自研），
+//!   `shaped_width`/`has_ligature`/`ligature_count`/`cluster_of` 等纯 lx 便利层。
+//!   extern 与 `-lharfbuzz` 由调用方 `lx.toml [[ffi]]` 提供，本包保持纯 lx；
+//!   字形 ID 是字体私有值，只断言结构性事实，缺字体/缺库降级为 0 字形。
 //!
 //! 布局组 widget 构造函数（设计稿阶段 5 第一批）：
 //! - `lxui::widget`：布局组 17 标签中的 16 个新增构造函数（`container` 已存在保留）：
@@ -162,6 +167,9 @@
 //!   多根 spread / layout 求解，验收锚点：12 节点、根 320x200。
 //! - `examples/linebreak_demo/`：阶段 2 行排版（UAX #14）——类归属 / 规则真值 /
 //!   断行数 / 贪心装箱 / 富文本预断行 / DSL `<rich-text>` 标签。
+//! - `examples/shaping_demo/`：阶段 2 字形 shaping（HarfBuzz FFI）——用 Arial.ttf 对
+//!   fi/office/hello shaping，打印 chars/glyphs/合字/宽度/cluster 单调 + 缺字体降级；
+//!   按 macOS 字体 + brew 库探测，缺则回归跳过。
 //!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
