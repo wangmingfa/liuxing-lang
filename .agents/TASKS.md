@@ -12,7 +12,9 @@
 
 ## 进行中
 
-（当前无进行中任务。）
+| 任务 | owner | 分支 | 开始 | 涉及文件 |
+| --- | --- | --- | --- | --- |
+| P0 Linux 数组值语义失效（CI ubuntu 恒红）：`tests/array_value.rs` 两例在 gcc 上失败（`array_value_matches_expectation` 垃圾值、`array_value_copies_on_assign` 不是拷贝语义）；根因已定位：数组值经 GNU 语句表达式交出（`__extension__ ({ W _ar = x; _ar.a; })`）在 clang 正常、GCC ≥1 优化级失效（云主机 gcc 11.4 `-O1` 实测全 0，`-O0` 正常），改结构体值语句表达式 + `.a` | doubao | `fix/ci-linux-array-value` | 12-20 | `crates/lx/src/codegen.rs`、`crates/lx/tests/array_value.rs` |
 
 
 
@@ -31,7 +33,6 @@
 **规模口径**：小 ≈ 半天内、只动一两个函数；中 ≈ 一天、跨 sema+codegen；大 ≈ 要多轮 + 设计稿。
 | 优先级 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- | --- |
-| P0 | Linux 数组值语义失效（CI ubuntu 恒红）：`crates/lx/tests/array_value.rs` 两例失败——`array_value_matches_expectation` 打印出未初始化的垃圾值（`0/935294592/-97172880/…`）、`array_value_copies_on_assign` 报「数组赋值不是拷贝语义」（左 `0` 右 `1`）；macOS 三套全绿 | 中 | `crates/lx/src/codegen.rs`（数组值/初始化与拷贝的 C 发射）、`crates/lx/tests/array_value.rs` | 12-19 发现：`7ff65e1` 与 `76ec5df` 两轮 CI 的 ubuntu 失败项完全相同，属既有缺陷不是本轮引入；取证据用 `gh run download <run> -n diag-ubuntu-latest -R wangmingfa/liuxing-lang` 里的 `test.log`；怀疑数组按值传递/赋值在 gcc 下少了初始化或栈帧复用（clang 可能也中，先在本机 `CC=gcc` 复现再定位） |
 | P3 | 网络剩余缺口（L2 async socket、取消联动与 `quiesce`、异步 DNS resolver、`AsyncTcpListener`、`core::http_async`、事件驱动 poller、TLS 客户端、HTTP/2 多路复用与连接池、HTTP/1.1 keep-alive 与连接池、socket 选项（`TcpStream::set_nodelay`/`set_keepalive`/`peer_port`、`TcpListener::set_timeout`、`AsyncTcpStream::set_nodelay`/`peer_port`）均已落地，见已完成）：TLS 服务端/mTLS 未支持；`core::net` 只有 TCP（无 UDP/Unix socket） | 中 | `core/net.lx`、`core/http_async.lx`、`crates/lx/src/codegen.rs`、`docs/design/流星语言系统接口分层设计-v2.md` | 12-18 按实现回写；验收沿用设计 v2 §6.2/§6.3（超时 `Err("timeout")`、取消不是错误；下一项建议 UDP/Unix socket 或 TLS 服务端，先出设计稿） |
 | P3 | 去掉 `match` 的 `__extension__ ({ … })`：MSVC / `-pedantic-errors` 会拒 | 大 | parser/sema/codegen | 要引 MIR 或临时变量提升；和「类型转换表」一起做才划算 |
 | P3 | FFI v1 剩余边界：`Ptr` 解引用/算术/下标已拍板维持禁止（方案 C：C 适配层访问器，不引入 `unsafe`，`LX0326`/`LX0327` 不变）、`Vec<T>`、切片 `&[T]`/`&mut [T]` 借用映射与 C 返回 `Vec<T>` 已落地（阶段 8/9/10；返回按值视图结构体并深拷贝，形参/返回元素均限标量/Ptr/纯标量 struct；深层嵌套与 struct 非 `Ptr` 字段仍 `LX0321`；切片返回与 `Map`/`Set` 映射已拍板不放开，见 §3）、C 返回函数指针的返回位置 `fn mut(...)` 与 C 返回函数指针经 `ffi_cb_keep` 长期保活为 `FfiCallback` 句柄已落地（阶段 11，无需单独裸指针包装 API）；`blocking fn` 作 C 回调与 `ffi_cb_keep` 保活已落地（阶段 12）；回调与 C 返回函数指针的返回位置支持 `Ptr<T>` 已落地（阶段 13）；C 变参额外实参 `Ptr<T>`/`str`/`&str` 已落地（阶段 14，字符串按临时 NUL 拷贝调用后释放，结构体/容器/函数指针仍 LX0331）；纯标量 struct 字段包含 `Ptr<T>` 已落地（阶段 15）；`async fn` 作 C 回调与保活已落地（阶段 16，适配器同步驱动 Future 至完成）；闭包长期保活池固定 64 槽，已支持 `ffi_cb_userdata` userdata 令牌透传（阶段 7）（释放后 C 侧不得再调用旧指针） | 中大 | `crates/lx/src/sema.rs`、`codegen.rs`、`docs/design/流星语言FFI阶段23设计-v1.md` | 12-16 阶段 19 归档改写剩余缺口：阶段 0–20 已落地（阶段 6 保活池、阶段 7 userdata 令牌、阶段 8 `Vec<T>` borrow、阶段 9 切片 borrow 展开指针 + len 并 GC 保活缓冲、阶段 10 C 返回 `Vec<T>` 视图深拷贝、阶段 11 C 返回 `fn mut` 与 C 函数指针经 `ffi_cb_keep` 保活、阶段 12 `blocking fn` 作 C 回调与保活、阶段 13 回调/C 函数指针返回 `Ptr<T>`、阶段 14 变参额外实参 `Ptr`/`str`（阶段 18 放开纯标量 struct、阶段 19 放开函数指针）、阶段 15 struct `Ptr` 字段、阶段 16 async 回调、阶段 17 容器元素 `str` 与一层嵌套 `Vec<U>`、阶段 18 变参纯标量 struct、阶段 19 变参函数指针、阶段 20 嵌套回调形参、阶段 21 回调容器形参 `Vec<T>`/`&[T]`、阶段 22 回调/C 函数指针返回 `str`、阶段 23 嵌套纯标量 struct 字段，见已完成表）；直接传给 extern 的闭包仍走静态槽限同步调用，长期保存用保活池；`Map`/`Set` 映射与切片返回已于 12-18 拍板不放开（见剩余边界稿 §3），不再排期；剩余缺口/影响/绕行集中清单见 `docs/design/流星语言FFI剩余边界-v1.md` |
