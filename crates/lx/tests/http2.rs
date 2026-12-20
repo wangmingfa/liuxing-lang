@@ -108,7 +108,6 @@ impl Drop for H2Server {
     }
 }
 
-
 const H2_SERVER_PY: &str = r#"import socket, ssl, sys, struct, threading, time
 cert = sys.argv[1]; key = sys.argv[2]; mode = sys.argv[3]; ready = sys.argv[4]
 stat_path = ready + '.stat'
