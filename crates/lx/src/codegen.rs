@@ -5028,10 +5028,10 @@ impl Codegen {
              #include <pthread.h>\n\
              #include <unistd.h>\n\
              #include <time.h>\n\
-             #include <sys/wait.h>\n\
              #include <signal.h>\n\
              /* 同步 socket / TCP 客户端（core::net）：POSIX 头；Windows 在下面用 winsock */\n\
              #ifndef _WIN32\n\
+             #include <sys/wait.h>\n\
              #include <sys/types.h>\n\
              #include <sys/socket.h>\n\
              #include <sys/time.h>\n\

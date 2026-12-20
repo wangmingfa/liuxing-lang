@@ -314,16 +314,35 @@ mod tests {
         assert_eq!(spec.cc, "aarch64-linux-gnu-gcc");
     }
 
+    /// 与宿主不同的目标（OS 与 arch 都翻转），用于宿主无关的交叉测试：
+    /// CI 覆盖 linux-x86_64 / macos-aarch64 / macos-x86_64 / windows-x86_64，
+    /// 不能写死某个 target 字符串当作「一定不是宿主」。
+    fn other_target() -> Target {
+        let host = Target::host();
+        Target {
+            os: if host.os == "linux" {
+                "macos".to_string()
+            } else {
+                "linux".to_string()
+            },
+            arch: if host.arch == "x86_64" {
+                "aarch64".to_string()
+            } else {
+                "x86_64".to_string()
+            },
+        }
+    }
+
     #[test]
     fn cross_hint_text_pure_rules() {
         // 目标 == 宿主：无提示。
         assert!(BuildSpec::cross_hint_text(&Target::host(), true).is_none());
         // 目标 != 宿主但显式指定了交叉编译器：无提示（用户已负责）。
-        assert!(BuildSpec::cross_hint_text(&Target::parse("linux-x86_64"), false).is_none());
+        let other = other_target();
+        assert!(BuildSpec::cross_hint_text(&other, false).is_none());
         // 目标 != 宿主且 cc 是默认值：给提示（文案含目标三元组）。
-        let hint = BuildSpec::cross_hint_text(&Target::parse("linux-x86_64"), true)
-            .expect("交叉目标 + 默认 cc 应有提示");
-        assert!(hint.contains("linux-x86_64"), "{hint}");
+        let hint = BuildSpec::cross_hint_text(&other, true).expect("交叉目标 + 默认 cc 应有提示");
+        assert!(hint.contains(&other.triple()), "{hint}");
         assert!(hint.contains("--sysroot"), "{hint}");
         assert!(hint.contains("aarch64-linux-gnu-gcc"), "{hint}");
     }
@@ -332,7 +351,23 @@ mod tests {
     fn host_differs_when_os_or_arch_changes() {
         let host = Target::host();
         assert!(!host.differs_from_host());
-        assert!(Target::parse("linux-x86_64").differs_from_host());
-        assert!(Target::parse("macos-aarch64").differs_from_host());
+        let other_os = Target {
+            os: if host.os == "linux" {
+                "macos".to_string()
+            } else {
+                "linux".to_string()
+            },
+            arch: host.arch.clone(),
+        };
+        assert!(other_os.differs_from_host());
+        let other_arch = Target {
+            os: host.os.clone(),
+            arch: if host.arch == "x86_64" {
+                "aarch64".to_string()
+            } else {
+                "x86_64".to_string()
+            },
+        };
+        assert!(other_arch.differs_from_host());
     }
 }
