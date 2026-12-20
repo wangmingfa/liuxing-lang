@@ -181,8 +181,9 @@ fn tls_missing_dependency_panics_with_install_hint() {
     let stop_srv = stop.clone();
     let server = thread::spawn(move || {
         listener.set_nonblocking(true).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while Instant::now() < deadline && !stop_srv.load(Ordering::SeqCst) {
+        // 不设墙钟上限：并行跑测试时 `lx run` 里的 cc 编译可能超过 10 秒，
+        // 桩服务器提前退出会让客户端拿到 connect refused 而非预期的 TLS 依赖缺失 panic。
+        while !stop_srv.load(Ordering::SeqCst) {
             match listener.accept() {
                 Ok((_c, _)) => return,
                 Err(_) => thread::sleep(Duration::from_millis(10)),
