@@ -9288,6 +9288,11 @@ static int32_t lx_dns_copy_addrs(struct addrinfo *res, lx_dns_addr **out, int32_
 /* 同步解析（无 waker 路径 / 线程池创建失败回退）：0 成功，1 解析错误，2 内存不足 */
 static int32_t lx_dns_resolve_cstr(const char *h, const char *portbuf, lx_dns_addr **out, int32_t *out_n, int32_t *gai_out, int32_t *oom) {
     *out = NULL; *out_n = 0; *gai_out = 0; *oom = 0;
+#ifdef _WIN32
+    /* Windows 的 getaddrinfo 依赖 WSAStartup；异步 HTTP/2 等路径可能在第一次
+       建 socket 之前解析域名，必须先初始化 Winsock。 */
+    if (lx_net_wsa() != 0) { return 1; }
+#endif
     struct addrinfo hints;
     memset(&hints, 0, sizeof hints);
     hints.ai_family = AF_UNSPEC;
@@ -9302,6 +9307,9 @@ static int32_t lx_dns_resolve_cstr(const char *h, const char *portbuf, lx_dns_ad
 }
 /* IP 字面量快路径：带 AI_NUMERICHOST 的 getaddrinfo 不发 DNS。0=字面量，1=非字面量，2=内存不足 */
 static int32_t lx_dns_literal(lx_str host, int32_t port, lx_dns_addr **out, int32_t *out_n) {
+#ifdef _WIN32
+    if (lx_net_wsa() != 0) return 1;
+#endif
     char *h = lx_dns_cstr(host);
     if (!h) return 2;
     char portbuf[16];

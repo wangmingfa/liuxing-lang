@@ -4105,11 +4105,13 @@ fn prepare_file(
         note_temp_path(&exe_path);
         let spec = current_build_spec(None);
         let status = std::process::Command::new(&spec.cc)
-            // cflags 默认 = [-std=c99, <opt>, -pthread]，与旧行为逐字等价
+            // cflags 默认 = [-std=c99, <opt>, -pthread]，与旧行为逐字等价；
+            // ldflags 必须排在源文件后，Windows 要靠 -lws2_32 解析运行库 Winsock 符号。
             .args(&spec.cflags)
             .arg("-o")
             .arg(&exe_path)
             .arg(&c_path)
+            .args(&spec.ldflags)
             .status();
         match status {
             Ok(s) if s.success() => {}
@@ -4358,11 +4360,13 @@ fn run_doc_test(
     }
     let spec = current_build_spec(None);
     let compiled = std::process::Command::new(&spec.cc)
-        // cflags 默认 = [-std=c99, <opt>, -pthread]，与 `#[test]` 那条路等价
+        // cflags 默认 = [-std=c99, <opt>, -pthread]，与 `#[test]` 那条路等价；
+        // ldflags 排在源文件后（Windows 需要 -lws2_32，Linux 需要 -lm/-ldl）。
         .args(&spec.cflags)
         .arg("-o")
         .arg(&exe_path)
         .arg(&c_path)
+        .args(&spec.ldflags)
         .output();
     let _ = std::fs::remove_file(&c_path);
     match compiled {

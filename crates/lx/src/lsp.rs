@@ -2410,7 +2410,10 @@ fn uri_to_path(uri: &str) -> Option<String> {
 }
 
 /// `/a/b.lx` → `file:///a/b.lx`；Windows `C:/x` → `file:///C:/x`。
+/// 先 normalize：调用方可能传 `C:\x` 或 `C:/x`，统一成同一种 URI 形式，
+/// 否则 Overlay::read 用规范化路径生成的 URI 找不到按原始路径打开的文档。
 fn path_to_uri(path: &str) -> String {
+    let path = crate::paths::normalize(path);
     if path.starts_with('/') {
         format!("file://{path}")
     } else {

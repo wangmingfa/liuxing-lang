@@ -1,5 +1,7 @@
 // 子进程管理集成测试：spawn / 退出码 / stdout 捕获 / kill / 作用域回收。
 // 全部走真实 `lx build` + 运行（与文件 IO 同一条集成测试口径）。
+// v1 仅 POSIX 实现，Windows 上 spawn_process 直接返回不支持错误；测试仅在 Unix 跑。
+#![cfg(unix)]
 #![allow(non_snake_case)]
 
 use std::process::Command;

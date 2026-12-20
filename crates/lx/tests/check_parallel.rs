@@ -290,11 +290,13 @@ fn directory_argument_recursively_collects_checkable_files_sorted() {
         String::from_utf8_lossy(&verb.stderr)
     );
     let vout = String::from_utf8_lossy(&verb.stdout);
-    let a = vout.find("a.lx").expect(&vout);
-    let b = vout.find("b.lx").expect(&vout);
-    let doc = vout.find("deep/doc.md").expect(&vout);
-    let x = vout.find("x.markdown").expect(&vout);
-    let z = vout.find("sub/z.lx").expect(&vout);
+    // Windows 输出路径含 `\`，统一成 `/` 再按相对路径片段查找（仅测试断言用）。
+    let vnorm = vout.replace('\\', "/");
+    let a = vnorm.find("a.lx").expect(&vout);
+    let b = vnorm.find("b.lx").expect(&vout);
+    let doc = vnorm.find("deep/doc.md").expect(&vout);
+    let x = vnorm.find("x.markdown").expect(&vout);
+    let z = vnorm.find("sub/z.lx").expect(&vout);
     assert!(
         a < b && b < doc && doc < x && x < z,
         "目录展开后应按路径排序：\n{vout}"
@@ -338,10 +340,11 @@ fn directory_and_file_arguments_preserve_cli_order() {
         "stdout:\n{stdout}\nstderr:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let pf = stdout.find("first.lx").expect(&stdout);
-    let pa = stdout.find("pkg/a.lx").expect(&stdout);
-    let pb = stdout.find("pkg/b.lx").expect(&stdout);
-    let pl = stdout.find("last.lx").expect(&stdout);
+    let snorm = stdout.replace('\\', "/");
+    let pf = snorm.find("first.lx").expect(&stdout);
+    let pa = snorm.find("pkg/a.lx").expect(&stdout);
+    let pb = snorm.find("pkg/b.lx").expect(&stdout);
+    let pl = snorm.find("last.lx").expect(&stdout);
     assert!(
         pf < pa && pa < pb && pb < pl,
         "混合参数顺序不对：\n{stdout}"
