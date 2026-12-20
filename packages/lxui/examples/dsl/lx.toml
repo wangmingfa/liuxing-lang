@@ -1,0 +1,10 @@
+[package]
+name = "lxui_dsl"
+version = "0.1.0"
+
+[[bin]]
+name = "dsl"
+path = "main.lx"
+
+[deps]
+lxui = { path = "../.." }

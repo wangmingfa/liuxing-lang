@@ -780,6 +780,53 @@ fn i18n_demo_locale_plural_message_table_and_layouts() {
 }
 
 #[test]
+fn dsl_demo_declarative_tags_bindings_and_layouts() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("lx-lxui-dsl-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/dsl/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "dsl demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec![
+            "[5]",
+            "  [0] Profile",
+            "  [2]",
+            "    [0] Hello, Alice",
+            "    [0] Admin",
+            "  [2]",
+            "    [0] Save",
+            "    [0] Cancel",
+            "  [0]",
+            "  [2]",
+            "    [0]",
+            "    [0]",
+            "page_roots=1",
+            "list_children=2",
+            "spread_roots=2",
+            "nodes=12",
+            "root=320x200",
+        ],
+        "stdout 不符合预期\nstderr:\n{stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn framework_demo_layouts_and_prints_expected_rects() {
     let root = repo_root();
     let dir = std::env::temp_dir().join(format!("lx-lxui-framework-{}", std::process::id()));

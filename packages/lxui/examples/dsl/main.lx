@@ -1,0 +1,77 @@
+// lxui `ui` DSL 验收示例（设计稿 §5.2 / §7.19）：用 HTML 风格标签声明界面，
+// 编译期展开成对 lxui::dsl 自由函数的调用，再转发到 Widget::xxx 关联函数。
+// 覆盖：布局/文本/输入/浮层/数据/自绘六组、属性默认值、纯文本子节点、${expr}
+// 插值、多根片段 spread；最后 layout_widget 求解打印根矩形。
+// 运行方式（仓库根目录）：./target/debug/lx run packages/lxui/examples/dsl/main.lx
+
+use lxui::dsl::column
+use lxui::dsl::row
+use lxui::dsl::card
+use lxui::dsl::grid
+use lxui::dsl::heading
+use lxui::dsl::text
+use lxui::dsl::badge
+use lxui::dsl::button
+use lxui::dsl::checkbox
+use lxui::dsl::separator
+use lxui::dsl::list
+use lxui::dsl::canvas
+use lxui::layout::layout_widget
+use lxui::widget::Content
+use lxui::widget::Widget
+
+fn text_of(c: &Content): str {
+    return match c {
+        Content::Text { text, .. } => text,
+        _ => "",
+    }
+}
+
+fn walk(w: &Widget, depth: i64): str {
+    let pad = "  ".repeat(depth)
+    let mut out = pad + "[" + to_string(w.children.len()) + "]"
+    let t = text_of(&w.content)
+    if t.len() > 0 {
+        out = out + " " + t
+    }
+    out = out + "\n"
+    for c in w.children {
+        out = out + walk(&c, depth + 1)
+    }
+    return out
+}
+
+fn main() {
+    let name = "Alice"
+    // 声明式页面：card 容器 + 标题 + 插值文本 + 按钮行 + 分隔线 + 网格。
+    let page = ui`<card gap="10" p="8">
+      <heading size="20">Profile</heading>
+      <row gap="4">
+        <text>Hello, ${name}</text>
+        <badge>Admin</badge>
+      </row>
+      <row gap="6">
+        <button label="Save" variant="primary"/>
+        <button label="Cancel"/>
+      </row>
+      <separator/>
+      <grid cols="2" gap="4">
+        <checkbox checked/>
+        <canvas w="40" h="20"/>
+      </grid>
+    </card>`
+    print(walk(&page[0], 0))
+    println(`page_roots=${page.len()}`)
+
+    // 多根片段 + spread：把两个 button 拼进 list 容器。
+    let actions = ui`<button label="A"/><button label="B"/>`
+    let list = ui`<list>...${actions}</list>`
+    println(`list_children=${list[0].children.len()}`)
+    println(`spread_roots=${actions.len()}`)
+
+    // layout 求解：声明式搭出的树同样能进入布局管线。
+    let tree = layout_widget(&page[0], 320.0f32, 200.0f32)
+    let r = tree.rect_of(0)
+    println(`nodes=${tree.len()}`)
+    println(`root=${r.width as i32}x${r.height as i32}`)
+}

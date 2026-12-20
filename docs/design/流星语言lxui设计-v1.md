@@ -557,6 +557,16 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - 示例 `packages/lxui/examples/i18n/`（全 ASCII：语言解析 / 复数类别 / 消息插值 / 节点数与根矩形）；回归 `crates/lx/tests/lxui.rs::i18n_demo_locale_plural_message_table_and_layouts`（22 行断言：5 节点、根 320x160）。
 - 后续：§10.2 十个示例全部跑通；阶段 0 FFI 地基、无障碍（P11）、shaping 与行排版（阶段 2）仍未落地。
 
+### 7.19 DSL 标签绑定层：`packages/lxui/dsl.lx`（2026-12-20）
+
+阶段 5 的 78 个构造函数都是 `impl Widget` 里的**关联函数**（`Widget::column` 等），而 `ui` 前缀的标签按 DSL 稿 §5.4 只映射到**自由函数**（全小写 → 同名自由函数，kebab-case → snake_case）。为让 §5.2 规划的 `<column gap="8"><text>a</text></column>` 写法真正可用，新增 `packages/lxui/dsl.lx`：为 §5.1 的 84 个标签中的 83 个提供同名 `pub` 自由函数，逐个转发到 `Widget::xxx` 关联函数（`rich-text` 依赖行排版，仍不提供）。
+
+- **签名口径**：每个函数形参带 `~` 默认值，缺属性走默认值（DSL 稿前置 B）；容器类末位 `children~: Vec<Widget> = Vec::new()` 承接元素子节点，文本类 `content~: str` 承接纯文本子节点；数值/布尔属性按形参声明类型字面量映射（如 `gap="12"` → f32、`checked` → true）。
+- **用法**：lx 无 glob import，用户逐个 `use lxui::dsl::column` 等（一个 `use` 一个成员），再写 `ui\`<column …>\``；标签解析走 lx 的 `use` 候选，不 use 则报 `LX0365`。
+- **踩坑**：包装函数必须 `pub`（否则跨模块 `use` 报 `LX0277`）；`dsl::*` glob 与 `use a, b` 多成员语法 lx 均不支持（`LX1001`/`LX0336`）；路径标签 `<lxui::column>` / `<dsl::column>` / `<@column>` 在依赖包上下文解析不到，须显式 `use` 到当前模块。
+- 示例 `packages/lxui/examples/dsl/`（全 ASCII：六组标签 / 属性默认值 / 纯文本子节点 / `${expr}` 插值 / 多根 spread / layout 求解，12 节点、根 320x200）；回归 `crates/lx/tests/lxui.rs::dsl_demo_declarative_tags_bindings_and_layouts`（17 行断言）。
+- 后续：阶段 0 FFI 地基、无障碍（P11）、shaping 与行排版（阶段 2，含 `rich-text`）仍未落地。
+
 ## 8. 明确不做（省得下次重复讨论）
 
 | 不做 | 理由 |
