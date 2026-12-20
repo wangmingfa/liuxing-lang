@@ -1291,7 +1291,7 @@ struct FnMeta {
 
 #[derive(Clone)]
 struct StructMeta {
-    fields: Vec<(String, Type)>,
+    fields: Vec<(String, Type, Option<Box<Expr>>)>,
     owner_mod: Vec<String>,
 }
 
@@ -1358,7 +1358,7 @@ fn collect_symbols(items: &[Item]) -> Symbols {
                             fields: s
                                 .fields
                                 .iter()
-                                .map(|x| (x.name.clone(), x.ty.clone()))
+                                .map(|x| (x.name.clone(), x.ty.clone(), x.default.clone()))
                                 .collect(),
                             owner_mod: mod_path.clone(),
                         },
@@ -2581,7 +2581,7 @@ fn expand_ui_target(
             let fields: Vec<ParamInfo> = meta
                 .fields
                 .iter()
-                .map(|(n, t)| ParamInfo {
+                .map(|(n, t, _)| ParamInfo {
                     name: n.clone(),
                     label: false,
                     has_default: false,
@@ -2651,22 +2651,29 @@ fn expand_ui_target(
                 let v = match values[i].take() {
                     Some(v) => v,
                     None if has_rest => continue,
-                    None => match fty
-                        .as_ref()
-                        .and_then(|t| const_for_ty(cx, t, &meta.owner_mod, tag_span))
-                    {
-                        Some(v) => v,
-                        None => {
-                            cx.err(
-                                tag_span,
-                                format!(
-                                    "类型 `{}` 的字段 `{}` 缺少属性，且该字段类型无法按声明补常量（P14=B 字段默认值未落地）",
-                                    ty_key, p.name
-                                ),
-                            );
-                            unit_expr(tag_span)
+                    None => {
+                        // P14=B：优先用字段声明的默认值；无默认值时回退常量兜底（P14=C）。
+                        let default_expr = meta.fields[i].2.clone();
+                        match default_expr {
+                            Some(d) => *d,
+                            None => match fty
+                                .as_ref()
+                                .and_then(|t| const_for_ty(cx, t, &meta.owner_mod, tag_span))
+                            {
+                                Some(v) => v,
+                                None => {
+                                    cx.err(
+                                        tag_span,
+                                        format!(
+                                            "类型 `{}` 的字段 `{}` 缺少属性，且该字段类型无法按声明补常量（P14=B 字段默认值未落地）",
+                                            ty_key, p.name
+                                        ),
+                                    );
+                                    unit_expr(tag_span)
+                                }
+                            },
                         }
-                    },
+                    }
                 };
                 inits.push(FieldInit {
                     name: p.name.clone(),

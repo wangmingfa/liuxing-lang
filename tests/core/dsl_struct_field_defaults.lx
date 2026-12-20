@@ -1,0 +1,28 @@
+// P14=B DSL `ui` 侧：struct 字面量目标缺字段时走字段默认值而非常量兜底。
+// `field~: T = default` 声明默认值；`ui`<Tag/>` 缺该字段时用默认值。
+
+struct Style {
+    color~: str = "black",
+    size~: i64 = 14,
+    bold~: bool = false,
+}
+
+fn main() {
+    // 全部缺省：三个字段都走默认值
+    let a = ui`<Style/>`
+    println(a[0].color)   // "black"
+    println(to_string(a[0].size))   // 14
+    println(to_string(a[0].bold))   // false
+
+    // 部分缺省：color 显式，size/bold 走默认
+    let b = ui`<Style color="red"/>`
+    println(b[0].color)   // "red"
+    println(to_string(b[0].size))   // 14
+    println(to_string(b[0].bold))   // false
+
+    // 全显式：不走默认值
+    let c = ui`<Style color="blue" size="20" bold="true"/>`
+    println(c[0].color)   // "blue"
+    println(to_string(c[0].size))   // 20
+    println(to_string(c[0].bold))   // true
+}

@@ -1,0 +1,38 @@
+// P14=B：struct 字段默认值。`field~: T = default_expr` 声明默认值；
+// struct 字面量缺该字段时注入默认值，而非报 LX0212。
+
+struct Config {
+    name~: str = "default",
+    count~: i64 = 42,
+    enabled~: bool = true,
+}
+
+struct NoDefault {
+    x: i64,
+    y~: i64 = 10,
+}
+
+fn main() {
+    // 全部缺省：三个字段都走默认值
+    let a = Config {}
+    println(a.name)    // "default"
+    println(a.count)  // 42
+    println(a.enabled) // true
+
+    // 部分缺省：name 显式，count/enabled 走默认
+    let b = Config { name: "custom" }
+    println(b.name)    // "custom"
+    println(b.count)   // 42
+    println(b.enabled)  // true
+
+    // 全显式：不走默认值
+    let c = Config { name: "x", count: 99, enabled: false }
+    println(c.name)    // "x"
+    println(c.count)   // 99
+    println(c.enabled)  // false
+
+    // 缺无默认值的字段仍报 LX0212
+    let d = NoDefault { x: 1 }  // y 走默认值 10
+    println(d.x)  // 1
+    println(d.y)  // 10
+}

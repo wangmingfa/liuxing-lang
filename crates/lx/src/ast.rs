@@ -164,6 +164,10 @@ pub struct FieldDecl {
     pub is_pub: bool,
     pub name: String,
     pub ty: Type,
+    /// `field~: T` 命名字段标签（同函数形参 `~`），用于 DSL `ui` 按名匹配。
+    pub label: bool,
+    /// `field~: T = default_expr` 字段默认值；struct 字面量缺该字段时注入。
+    pub default: Option<Box<Expr>>,
 }
 
 #[derive(Debug, Clone)]
