@@ -30,7 +30,7 @@ cargo run -p lx -- check examples/basics/scalars.lx --dump-ast
 
 二进制产物默认在 `$CARGO_TARGET_DIR/debug/lx`（env.sh 已设为仓库 `target/`）；要用就直接 `cargo run -p lx -- …`。想换 target 目录就在 source 前 `export CARGO_TARGET_DIR=…`。
 
-**测试（按二进制并行，本地与 CI 同一条路径）**：`./scripts/test-fast.sh`。`cargo test` 串行启动每个测试二进制（79 个，本机约 1:22），墙钟由「最慢的那个二进制」决定，而二进制彼此是独立进程、互不依赖——并行跑之后墙钟 ≈ 最慢二进制 × 轮数，本机实测 **1:35 → 54s（约 1.8×；测量时机器有负载，空载更高）**。脚本先把二进制编好（`--locked`），再并行启动（默认 `min(核数, 4)` 个二进制 × 每个 4 线程，CI runner 核少自动降到 2），并让测试内的 `lx` 用 `-O0` 编译生成代码（测试不关心优化级别，单个 ~7000 行 C 从 124ms 降到 85ms）。用 `TEST_PARALLEL` / `TEST_THREADS` 调并发、`LX_OPT_LEVEL=1` 关掉 O0；退出码与 `cargo test` 一致（任一二进制失败即非 0），语义与 `cargo test --locked --workspace` 完全等价（workspace 只有 `crates/lx`）。
+**测试（按二进制并行，本地与 CI 同一条路径）**：`./scripts/test-fast.sh`。`cargo test` 串行启动每个测试二进制（79 个，本机约 1:22），墙钟由「最慢的那个二进制」决定，而二进制彼此是独立进程、互不依赖——并行跑之后墙钟 ≈ 最慢二进制 × 轮数，本机实测 **1:35 → 54s（约 1.8×；测量时机器有负载，空载更高）**。脚本先把二进制编好（`--locked`），再并行启动（默认 `min(核数, 4)` 个二进制 × 每个 4 线程，CI runner 核少自动降到 2），并让测试内的 `lx` 用 `-O0` 编译生成代码（测试不关心优化级别，单个 ~7000 行 C 从 124ms 降到 85ms）。用 `TEST_PARALLEL` / `TEST_THREADS` 调并发、`LX_OPT_LEVEL=1` 关掉 O0；退出码与 `cargo test` 一致（任一二进制失败即非 0），语义与 `cargo test --locked --workspace` 完全等价（workspace 只有 `crates/lx`）。脚本为每个二进制统计墙钟：跑完即打印 `test-fast: [  12.3s] rc=0 <name>`，结束后按耗时降序汇总全部二进制，并给出运行墙钟、二进制耗时合计与并行度（`test-fast: 94 个二进制（0 失败），运行墙钟 …s，二进制耗时合计 …s，并行度 …×`）——CI 上用来定位最慢/卡住的套件。
 
 **运行库缓存编译**：`build`/`run` 把生成 C 里的运行库（GC/字符串/panic，几千行）按「运行库全文 + cc + flags + target」缓存成 `.o`（默认 `temp_dir/lx-rt-cache`，`LX_RT_CACHE_DIR` 可覆盖），程序部分每次现编再链接；站点表（§9.3）随程序走，运行库文本因此跨程序稳定，重复构建不再重编运行库（实测 ffi 套件 user CPU 28.1s → 25.0s，约 -11%；标准 `cargo test` 墙钟受套件内并行掩盖，收益在 CPU 与快轮口径）。`--split` 同一套缓存；`--emit-c` 产物除 `LX_SITE_COUNT` 改字面计数（跨编译单元需要）外逐字节不变。
 

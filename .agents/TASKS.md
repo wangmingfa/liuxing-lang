@@ -14,6 +14,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| P2 `test-fast.sh` 耗时统计（每个二进制跑完即打印墙钟、结束后按耗时降序汇总 + 运行墙钟/合计/并行度），用于排查 CI 十几二十分钟的瓶颈 | doubao | `chore/test-fast-timing` | 12-20 | `scripts/test-fast.sh`、`PROGRESS.md` |
 
 
 

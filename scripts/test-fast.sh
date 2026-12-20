@@ -23,6 +23,10 @@
 # 为什么需要它：cargo test 串行启动每个测试二进制，墙钟由「最慢的那个二进制」
 # 决定；二进制彼此独立（各自独立的进程），并行跑墙钟 ≈ 最慢二进制 × 轮数。
 # 各二进制内部的用例本来就多线程，这里只是把「二进制之间」的串行打通。
+#
+# 耗时统计（每个二进制跑完即打印一行，结束后按耗时降序汇总全部二进制 + 运行墙钟 +
+# 二进制耗时合计 + 并行度）：CI 上看哪个二进制最慢/卡住，也方便本地对比回归。
+# 即使 job 超时被掐掉，已完成二进制的耗时行仍会留在日志里。
 
 set -uo pipefail
 
@@ -53,9 +57,8 @@ fi
 # 从 cargo 的结构化输出精确取「带 test profile 的可执行文件」——比 glob 探测可靠，
 # 且不会把 cargo build 的编译器副本 lx-<hash> 误当成测试二进制。
 BINLIST="$(mktemp)"
-FAILLIST="$(mktemp)"
 LOGDIR="$(mktemp -d)"
-trap 'rm -rf "$LOGDIR"; rm -f "$BINLIST" "$FAILLIST"' EXIT
+trap 'rm -rf "$LOGDIR"; rm -f "$BINLIST"' EXIT
 cargo test -p lx --locked --no-run --message-format=json 2>/dev/null \
   | python3 -c '
 import sys, json
@@ -96,21 +99,69 @@ if [ -n "$MISSING" ]; then
     exit 1
 fi
 
-# 每个 worker 跑一个二进制：把失败二进制路径写进 FAILLIST 供汇总；
-# 输出落到各自的日志文件，失败时在汇总里打印尾部（否则只剩二进制名，无法定位用例）。
-# 用 sh -c 传参，避免把含空格路径拆开。
-cat "$BINLIST" | xargs -P "$PARALLEL" -I{} sh -c \
-  'log="$5/$(basename "$1").log"; LX_OPT_LEVEL="$2" "$1" --test-threads="$3" >"$log" 2>&1 || echo "$1" >> "$4"' \
-  _ {} "$OPT" "$THREADS" "$FAILLIST" "$LOGDIR"
+# 每个 worker 跑一个二进制（Python 包装：跨平台量墙钟、传 -O0 环境变量、写单独的
+# 耗时/失败/日志文件，避免多进程并发追加同一个文件在 Windows 上抢锁）：
+#   <name>.log   测试输出（失败时打印尾部）
+#   <name>.time  「墙钟秒\t退出码」一行，供最终汇总
+#   <name>.fail  存在即该二进制失败，内容为可执行文件路径
+cat > "$LOGDIR/worker.py" <<'PY'
+import os, subprocess, sys, time
 
-FAILED="$(sort -u "$FAILLIST" | wc -l | tr -d ' ')"
+bin_path, opt, threads, log_dir = sys.argv[1:5]
+name = os.path.basename(bin_path.replace("\\", "/"))
+env = dict(os.environ)
+env["LX_OPT_LEVEL"] = opt
+start = time.time()
+with open(os.path.join(log_dir, name + ".log"), "wb") as log:
+    rc = subprocess.call([bin_path, "--test-threads=" + threads],
+                         stdout=log, stderr=subprocess.STDOUT, env=env)
+elapsed = time.time() - start
+with open(os.path.join(log_dir, name + ".time"), "w", encoding="utf-8", newline="\n") as f:
+    f.write(f"{elapsed:.2f}\t{rc}\n")
+if rc != 0:
+    with open(os.path.join(log_dir, name + ".fail"), "w", encoding="utf-8", newline="\n") as f:
+        f.write(bin_path + "\n")
+print(f"test-fast: [{elapsed:6.1f}s] rc={rc} {name}", flush=True)
+PY
+
+# 运行阶段墙钟起点（编译不计入）。
+RUN_START="$(python3 -c 'import time; print(time.time())' | tr -d '\r')"
+cat "$BINLIST" | xargs -P "$PARALLEL" -I{} python3 "$LOGDIR/worker.py" {} "$OPT" "$THREADS" "$LOGDIR"
+
+# 耗时汇总：按墙钟降序打印全部二进制，附运行墙钟 / 二进制耗时合计 / 并行度。
+python3 - "$LOGDIR" "$RUN_START" "$PARALLEL" "$THREADS" "$OPT" <<'PY'
+import glob, os, sys, time
+
+log_dir, start, parallel, threads, opt = sys.argv[1:6]
+rows = []
+for p in glob.glob(os.path.join(log_dir, "*.time")):
+    name = os.path.basename(p)[:-5]
+    try:
+        sec_s, rc_s = open(p, encoding="utf-8").read().strip().split("\t")[:2]
+        rows.append((float(sec_s), int(rc_s), name))
+    except Exception:
+        continue
+rows.sort(key=lambda r: (-r[0], r[2]))
+wall = time.time() - float(start)
+total = sum(r[0] for r in rows)
+failed = sum(1 for r in rows if r[1] != 0)
+print(f"test-fast: 耗时统计（并行度 {parallel}×{threads}，LX_OPT_LEVEL={opt}，按耗时降序）：")
+for sec, rc, name in rows:
+    print(f"  {sec:7.2f}s  {'ok  ' if rc == 0 else 'FAIL'}  {name}")
+speedup = total / wall if wall > 0 else 0.0
+print(f"test-fast: {len(rows)} 个二进制（{failed} 失败），运行墙钟 {wall:.1f}s，"
+      f"二进制耗时合计 {total:.1f}s，并行度 {speedup:.2f}×")
+PY
+
+FAILED="$(ls "$LOGDIR"/*.fail 2>/dev/null | wc -l | tr -d ' ')"
 if [ "$FAILED" -ne 0 ]; then
     echo "test-fast: $FAILED 个测试二进制失败：" >&2
-    while IFS= read -r bin; do
+    for f in $(ls "$LOGDIR"/*.fail 2>/dev/null | sort); do
+        bin="$(cat "$f")"
         echo "=== $bin ===" >&2
-        tail -n 120 "$LOGDIR/$(basename "$bin").log" >&2 2>/dev/null || true
+        tail -n 120 "$LOGDIR/$(basename "$f" .fail).log" >&2 2>/dev/null || true
         echo "$bin" >&2
-    done < <(sort -u "$FAILLIST")
+    done
     exit 1
 fi
 echo "test-fast: $N 个二进制全部通过"
