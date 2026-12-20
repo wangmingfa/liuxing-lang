@@ -467,6 +467,8 @@ struct MethodInfo {
 struct StructInfo {
     generics: Vec<String>,
     fields: Vec<(String, Ty)>,
+    /// 与 `fields` 平行：字段默认值（P14=B），struct 字面量缺该字段时注入。
+    field_defaults: Vec<Option<Box<Expr>>>,
     is_copy: bool,
     span: Span,
 }
@@ -2744,6 +2746,7 @@ impl Checker {
                 Item::Struct(s) => {
                     let generics = generic_names(&s.generics);
                     let mut fields = Vec::new();
+                    let mut field_defaults = Vec::new();
                     for f in &s.fields {
                         let ty = self.lower_ty_stored(
                             &f.ty,
@@ -2764,6 +2767,7 @@ impl Checker {
                             );
                         }
                         fields.push((f.name.clone(), ty));
+                        field_defaults.push(f.default.clone());
                     }
                     if s.is_copy {
                         for (n, t) in &fields {
@@ -2786,6 +2790,7 @@ impl Checker {
                         StructInfo {
                             generics,
                             fields,
+                            field_defaults,
                             is_copy: s.is_copy,
                             span: s.span,
                         },
@@ -15742,12 +15747,42 @@ impl Checker {
                 let want = substitute(&info.generics, &args, &info.fields[*i].1);
                 self.eq_or_report(g, &want, "字段初值类型不匹配");
             }
+            // P14=B：缺字段但有默认值时注入默认值表达式（泛型实参已解析，可做替换）。
+            // 注入的默认值也走类型检查，与显式提供的字段同一口径。
+            // 有注入时把完整字段列表存入 self.lowered，供 lower 阶段替换 AST。
+            let mut injected_fields: Option<Vec<FieldInit>> = None;
             if rest.is_none() {
+                let mut complete: Vec<FieldInit> = fields
+                    .iter()
+                    .map(|f| FieldInit {
+                        name: f.name.clone(),
+                        value: f.value.clone(),
+                    })
+                    .collect();
                 for (i, (n, _)) in info.fields.iter().enumerate() {
-                    if !used[i] {
+                    if used[i] {
+                        continue;
+                    }
+                    if let Some(d) = info.field_defaults.get(i).and_then(|d| d.clone()) {
+                        let want = substitute(&info.generics, &args, &info.fields[i].1);
+                        let g = self.expr(&d, Some(&want));
+                        self.eq_or_report(&g, &want, "字段默认值类型不匹配");
+                        got.push((i, g));
+                        complete.push(FieldInit {
+                            name: n.clone(),
+                            value: Some(*d),
+                        });
+                    } else {
                         self.err("LX0212", format!("构造 `{name}` 缺少字段 `{n}`"));
                     }
                 }
+                if complete.len() > fields.len() {
+                    injected_fields = Some(complete);
+                }
+            }
+            if let Some(complete) = injected_fields {
+                self.lowered
+                    .insert(self.cur_span.start, crate::lower::Lowered::Fields(complete));
             }
             return Ty::Named { name, args };
         }

@@ -1381,6 +1381,8 @@ impl Parser<'_, '_> {
                     is_pub: false,
                     name: fs.len().to_string(),
                     ty,
+                    label: false,
+                    default: None,
                 });
                 if self.eat(&Tok::Comma) {
                     continue;
@@ -1412,9 +1414,30 @@ impl Parser<'_, '_> {
     fn field_decl(&mut self) -> PResult<FieldDecl> {
         let is_pub = self.eat(&Tok::Pub);
         let name = self.ident("字段名")?;
+        // `field~`：命名字段标签（同函数形参 `~`），用于 DSL `ui` 按名匹配。
+        let label = self.eat(&Tok::Tilde);
         self.expect(Tok::Colon, "`:`")?;
         let ty = self.ty()?;
-        Ok(FieldDecl { is_pub, name, ty })
+        // `field~: T = default_expr`：字段默认值，struct 字面量缺该字段时注入。
+        let default = if self.eat(&Tok::Eq) {
+            if !label {
+                self.diags.push(Diag::new(
+                    "LX0343",
+                    "只有命名字段（`field~: T`）才能带默认值；请写成 `field~: T = 默认值`",
+                    self.span(),
+                ));
+            }
+            Some(Box::new(self.expr()?))
+        } else {
+            None
+        };
+        Ok(FieldDecl {
+            is_pub,
+            name,
+            ty,
+            label,
+            default,
+        })
     }
 
     fn enum_decl(

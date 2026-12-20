@@ -11,13 +11,15 @@ use std::collections::HashMap;
 
 use crate::ast::*;
 
-/// 一个调用点的归一结果。
+/// 一个调用点或结构体字面量的归一结果。
 #[derive(Debug, Clone)]
 pub enum Lowered {
     /// 只换实参表：标签已按声明顺序排好，缺省实参已补齐。
     Args(Vec<Expr>),
     /// 默认值引用了前参：整个调用点换成「先 `let` 承接前参、再调用」的合成块。
     Block(Box<Expr>),
+    /// struct 字面量：缺字段已从默认值补齐，替换 `fields`。
+    Fields(Vec<FieldInit>),
 }
 
 /// 按 sema 给出的归一表改写整棵程序的调用点。
@@ -669,9 +671,30 @@ fn lower_expr(e: &mut Expr, table: &mut HashMap<usize, Lowered>, let_types: &Has
         | ExprKind::Spawn { body }
         | ExprKind::SpawnBlocking { body } => lower_expr(body, table, let_types),
         ExprKind::StructLit { fields, rest, .. } => {
-            for f in fields {
-                if let Some(v) = &mut f.value {
-                    lower_expr(v, table, let_types);
+            // P14=B：sema 已把缺字段从默认值补齐，替换 fields。
+            match table.remove(&key) {
+                Some(Lowered::Fields(new_fields)) => {
+                    *fields = new_fields;
+                    for f in fields.iter_mut() {
+                        if let Some(v) = &mut f.value {
+                            lower_expr(v, table, let_types);
+                        }
+                    }
+                }
+                Some(Lowered::Args(_)) | Some(Lowered::Block(_)) => {
+                    // 不应出现在 struct 字面量上；按原字段遍历兜底。
+                    for f in fields.iter_mut() {
+                        if let Some(v) = &mut f.value {
+                            lower_expr(v, table, let_types);
+                        }
+                    }
+                }
+                None => {
+                    for f in fields.iter_mut() {
+                        if let Some(v) = &mut f.value {
+                            lower_expr(v, table, let_types);
+                        }
+                    }
                 }
             }
             if let Some(r) = rest {
@@ -714,6 +737,12 @@ fn lower_expr(e: &mut Expr, table: &mut HashMap<usize, Lowered>, let_types: &Has
                     // 整点换成「先求值前参、再调用」的合成块。sema 已经把块里的
                     // 实参表归一好，这里不再向下遍历（遍历会撞上同一个 key）。
                     *e = *block;
+                }
+                Some(Lowered::Fields(_)) => {
+                    // 不应出现在调用点上；按原实参遍历兜底。
+                    for a in args.iter_mut() {
+                        lower_expr(a, table, let_types);
+                    }
                 }
                 None => {
                     for a in args.iter_mut() {
