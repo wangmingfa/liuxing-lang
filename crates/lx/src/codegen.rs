@@ -5908,6 +5908,18 @@ static lx_str lx_net_lit(const char *s) {
     memcpy(p, s, (size_t)n + 1);
     return (lx_str){ p, n };
 }
+static lx_str lx_net_detail(const char *what, const char *d) {
+    if (!d) d = "unknown error";
+    int64_t wn = (int64_t)strlen(what);
+    int64_t dn = (int64_t)strlen(d);
+    char *p = lx_gc_new((size_t)(wn + 2 + dn) + 1);
+    if (!p) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+    memcpy(p, what, (size_t)wn);
+    p[wn] = ':'; p[wn + 1] = ' ';
+    memcpy(p + wn + 2, d, (size_t)dn);
+    p[wn + 2 + dn] = '\0';
+    return (lx_str){ p, wn + 2 + dn };
+}
 static lx_str lx_net_err_win(const char *what, int code) {
     char buf[160];
     int n = snprintf(buf, sizeof buf, "%s 失败 (WSA=%d)", what, code);
