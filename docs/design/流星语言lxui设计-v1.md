@@ -565,7 +565,17 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **用法**：lx 无 glob import，用户逐个 `use lxui::dsl::column` 等（一个 `use` 一个成员），再写 `ui\`<column …>\``；标签解析走 lx 的 `use` 候选，不 use 则报 `LX0365`。
 - **踩坑**：包装函数必须 `pub`（否则跨模块 `use` 报 `LX0277`）；`dsl::*` glob 与 `use a, b` 多成员语法 lx 均不支持（`LX1001`/`LX0336`）；路径标签 `<lxui::column>` / `<dsl::column>` / `<@column>` 在依赖包上下文解析不到，须显式 `use` 到当前模块。
 - 示例 `packages/lxui/examples/dsl/`（全 ASCII：六组标签 / 属性默认值 / 纯文本子节点 / `${expr}` 插值 / 多根 spread / layout 求解，12 节点、根 320x200）；回归 `crates/lx/tests/lxui.rs::dsl_demo_declarative_tags_bindings_and_layouts`（17 行断言）。
-- 后续：阶段 0 FFI 地基、无障碍（P11）、shaping 与行排版（阶段 2，含 `rich-text`）仍未落地。
+- 后续：阶段 0 FFI 地基、无障碍（P11）、shaping（阶段 2）仍未落地；行排版与 `rich-text` 已由 §7.20 补齐。
+
+### 7.20 阶段 2 第三批落地：行排版 + `rich-text`（2026-12-20）
+- `packages/lxui/linebreak.lx` 新增 UAX #14 行断行规则子集（`line_break_class`/`break_between`/`line_breaks`/`line_break_count`）与贪心装箱（`wrap_text`/`wrap_to_string`），纯 lx、不动 core。与 `text.lx`（UAX #29 字素簇）、`bidi.lx`（UAX #9）同属阶段 2 文本栈的包级函数。
+- **规则子集**：LB4/5 强制断行、LB6 断行符前不断、LB7/9 WJ/CM 前不断、LB8 ZWSP 后断、LB12 GL 两侧不断、LB13 闭标点/NS 前不断、LB14 开括号后不断、LB18 空格后断（连续空格仅末位断）、LB15/XX×AL、LB19 QU 前不断、LB21 HY/BA/IN 前不断、LB23/25 字母数字与句读搭配不断、LB30 字母数字×OP、LB31 其余可断（含 CJK `ID ÷ ID`）。
+- **宽度单位**：每字素簇 1（不测像素）。真实像素宽度依赖 shaping + 字体度量（阶段 2 剩余 FFI HarfBuzz）；接真实宽度时替换 `grapheme_width` 度量来源即可，断点规则与装箱算法不变。
+- **对拍**：从 Unicode 官方 `LineBreakTest.txt`（18.0）导出 122 个高一致性类对真值（每类对 ≥95% 一致），`break_between` 全部对齐（122/122）；混合类对（如 `ID×ID` 259 断/60 不断）属未覆盖规则，见文件头边界。
+- **边界（不虚标完整）**：属性表为区间子集非官方全表；不处理 LB12a 的 SP 例外、LB15/16/17 的 SP* 链、LB26/27 韩文音节细拆、LB32–35 的 Indic/Khmer/Thai 细节；不测像素宽度。
+- `rich-text`（§5.1 第 84 个标签）随本批落地：`Widget::rich_text(content, size, color, max_chars)` 调用 `wrap_to_string` 预断行，结果以 `\n` 存入 `Content::Text`（不新增枚举变体，避免动既有测试）；`dsl.lx` 补 `rich_text` 自由函数，**84 标签至此全齐**。多样式 span 与像素宽度依赖 shaping，本轮先落断行能力。
+- 示例 `packages/lxui/examples/linebreak_demo/`（全 ASCII：类归属 / 规则真值 / 断行数 / 装箱 / 富文本断行 / DSL 标签）；回归 `crates/lx/tests/lxui.rs::linebreak_demo_uax14_rules_and_rich_text_wrap`（29 行断言）。
+- 后续：阶段 0 FFI 地基、无障碍（P11）、字形 shaping（FFI HarfBuzz，阶段 2 最后一块）仍未落地。
 
 ## 8. 明确不做（省得下次重复讨论）
 

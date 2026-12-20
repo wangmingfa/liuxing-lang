@@ -827,6 +827,66 @@ fn dsl_demo_declarative_tags_bindings_and_layouts() {
 }
 
 #[test]
+fn linebreak_demo_uax14_rules_and_rich_text_wrap() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("lx-lxui-linebreak-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/linebreak_demo/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "linebreak demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    // 类归属 + 规则真值（已对拍官方 LineBreakTest 高一致锚点）+ 断行数 + 装箱 + 富文本。
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec![
+            "lxui=0.1.0",
+            "cls_A=17",
+            "cls_space=4",
+            "cls_dot=12",
+            "cls_9=21",
+            "cls_han=19",
+            "cls_lf=2",
+            "cls_comb=23",
+            "r_AL_AL=false",
+            "r_AL_SP=false",
+            "r_SP_AL=true",
+            "r_ID_ID=true",
+            "r_NU_NS=false",
+            "breaks_hi_there=1",
+            "breaks_han=3",
+            "breaks_nospace=0",
+            "first_break_off=3",
+            "wrap_words_n=2",
+            "wrap_words_0_chars=6",
+            "wrap_words_1_chars=5",
+            "wrap_nospace_n=2",
+            "wrap_nospace_0_chars=3",
+            "wrap_nospace_1_chars=3",
+            "wrap_han_n=2",
+            "wrap_han_0_chars=2",
+            "wrap_han_1_chars=2",
+            "rich_text_nl=12",
+            "rich_text_has_nl=true",
+            "dsl_rich_has_nl=true",
+        ],
+        "stdout 不符合预期\nstderr:\n{stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn framework_demo_layouts_and_prints_expected_rects() {
     let root = repo_root();
     let dir = std::env::temp_dir().join(format!("lx-lxui-framework-{}", std::process::id()));

@@ -107,7 +107,12 @@ pub fn breadcrumb(children~: Vec<Widget> = Vec::new()): Widget {
     return Widget::breadcrumb(children)
 }
 
-// ---- 文本与展示组（14 标签，rich-text 不实现）----
+// ---- 文本与展示组（14 标签，rich-text 已随阶段 2 第三批落地）----
+
+/// 富文本（`rich-text`）：按 UAX #14 断行，`max_chars` 为每行字素簇上限。
+pub fn rich_text(content~: str = "", size~: f32 = 14.0f32, max_chars~: usize = 40): Widget {
+    return Widget::rich_text(content, size, Color::black(), max_chars)
+}
 
 /// 正文文本。
 pub fn text(content~: str = "", size~: f32 = 14.0f32): Widget {

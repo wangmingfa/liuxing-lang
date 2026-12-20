@@ -4,6 +4,7 @@
 // 回调按值 move 出即调（见 `event.lx` 的 `take`/`call`），值树每帧重建，天然符合即时模式（设计稿 §5.4）。
 
 use @color::Color
+use @linebreak::wrap_to_string
 use @style::PairLayout
 use @style::Pin
 use @style::Place
@@ -983,5 +984,16 @@ impl Widget {
     fn painter(w: f32, h: f32): Widget {
         let style = Style::default().w(w).h(h)
         return Widget::new(style, Content::Drawing { width: w, height: h, revision: 0 }, Vec::new())
+    }
+
+    // ---- 阶段 2 第三批：富文本（依赖行排版，补齐 §5.1 第 84 个标签）----
+
+    /// 富文本（`rich-text`）：按 UAX #14 断点规则与给定宽度预断行（字素簇单位），
+    /// 断行结果以 `\n` 存入文本节点；`max_chars` 为每行字素簇上限。
+    /// 真正的多样式 span 与像素宽度依赖 shaping（阶段 2 剩余 FFI），本轮先落断行能力。
+    fn rich_text(content: str, size: f32, color: Color, max_chars: usize): Widget {
+        let wrapped = wrap_to_string(content, max_chars)
+        let style = Style::default().w_fill()
+        return Widget::new(style, Content::Text { text: wrapped, size: size, color: color, wrap: true, line_clamp: 0 }, Vec::new())
     }
 }

@@ -1,0 +1,273 @@
+// 文本原语：Unicode 行断行（UAX #14）规则子集 + 贪心装箱。
+//
+// 设计稿《流星语言 lxui 设计 v1》阶段 2 文本栈第三批：行排版。与字素簇 `text.lx`
+// （UAX #29）、bidi `bidi.lx`（UAX #9）同属包级函数，不动 core。本模块回答两件事：
+//   1. 两个相邻字素簇之间「能不能断行」（UAX #14 pair rules 子集）；
+//   2. 给定宽度上限，把一段文本切成若干行（贪心 + 最近合法断点回退）。
+//
+// 宽度单位（务必看清，避免误期待）：本模块用**字素簇数**作宽度单位（每簇 1），不测像素。
+// 真实像素宽度依赖字形 shaping + 字体度量（阶段 2 剩余 FFI HarfBuzz），尚未落地。
+// 因此 `wrap_text` 的 `max_width` 是「每行最多几个字素簇」，不是像素；等宽/CJK 场景
+// 一簇即一字，语义直观。要接真实宽度时，替换 `char_width`/`grapheme_width` 的度量来源即可，
+// 断点规则与装箱算法不变。
+//
+// 实现的 UAX #14 规则（Revision 43 子集，返回 true=可断）：
+//   LB4/LB5  (BK|CR|LF|NL) ÷       强制断行符后断
+//   LB6      × (BK|CR|LF|NL)       断行符前不断
+//   LB7      × WJ / LB9 × CM       词连接符、组合标记（含 ZWJ）前不断
+//   LB8      ZWSP ÷                零宽空格后断
+//   LB12     GL × / × GL           胶合符（NBSP）两侧不断
+//   LB13     × (CL|CP|EX|IS|SY|NS) 闭括号/标点/非起始标点前不断
+//   LB14     OP ×                  开括号后不断
+//   LB15     QU/XX × AL/XX         引号后、未知类后接字母不断
+//   LB18     SP ÷（连续空格仅末位断；空格前同样不断）
+//   LB19     × QU                  引号前不断
+//   LB21     × (BA|HY) / LB22 × IN 连字符、不可分符前不断
+//   LB23     (AL|HL|NU) × (AL|HL|NU)  字母/数字之间不断
+//   LB25     NU × (NS|IS) / (NS|IS) × NU  数字与句读固定搭配不断
+//   LB30     (AL|HL|NU) × OP       字母数字与开括号间不断
+//   LB31     ÷ 其它                其余可断（含 CJK 表意字符 ID ÷ ID）
+//
+// 边界（不虚标完整）：属性表是**区间子集**（常用块），非官方全表；不处理 LB12a 的 SP 例外、
+// LB15/16/17（QU/OP 后接空格、CL×NS、B2×B2）、LB26/27 韩文音节细拆、LB28/29 的 HL 特例、
+// LB32–LB35 的 Indic/Khmer/Thai 细节。要完整合规应换正式 LineBreakTest.txt 属性表 + 生成器。
+
+use @text::graphemes
+
+// Line_Break 类编码（UAX #14 Table 1 子集，顺序固定，勿改）。
+const LB_BK: i32 = 0
+const LB_CR: i32 = 1
+const LB_LF: i32 = 2
+const LB_NL: i32 = 3
+const LB_SP: i32 = 4
+const LB_WJ: i32 = 5
+const LB_ZWSP: i32 = 6
+const LB_GL: i32 = 7
+const LB_CL: i32 = 8
+const LB_CP: i32 = 9
+const LB_OP: i32 = 10
+const LB_QU: i32 = 11
+const LB_NS: i32 = 12
+const LB_EX: i32 = 13
+const LB_IS: i32 = 14
+const LB_HY: i32 = 15
+const LB_BA: i32 = 16
+const LB_AL: i32 = 17
+const LB_HL: i32 = 18
+const LB_ID: i32 = 19
+const LB_IN: i32 = 20
+const LB_NU: i32 = 21
+const LB_SY: i32 = 22
+const LB_CM: i32 = 23
+const LB_XX: i32 = 24
+
+/// 码点的 Line_Break 类（区间表子集）。
+pub fn line_break_class(c: u32): i32 {
+    // 强制断行
+    if c == 0x000D { return LB_CR }
+    if c == 0x000A { return LB_LF }
+    if c == 0x000B || c == 0x000C { return LB_BK }
+    if c == 0x0085 || c == 0x2028 || c == 0x2029 { return LB_NL }
+    // 空格类
+    if c == 0x0020 || c == 0x0009 { return LB_SP }
+    if c == 0x1680 || c == 0x202F || c == 0x205F || c == 0x3000 { return LB_SP }
+    if c >= 0x2000 && c <= 0x200A { return LB_SP }
+    // 连接 / 零宽 / 胶合
+    if c == 0x2060 { return LB_WJ }
+    if c == 0x200B { return LB_ZWSP }
+    if c == 0x00A0 { return LB_GL }
+    // 组合标记（与 text.lx 的 Extend 区间对齐）+ ZWJ
+    if c == 0x200D { return LB_CM }
+    if c >= 0x0300 && c <= 0x036F { return LB_CM }
+    if c >= 0x0483 && c <= 0x0489 { return LB_CM }
+    if c >= 0x0591 && c <= 0x05BD { return LB_CM }
+    if c >= 0x0610 && c <= 0x061A { return LB_CM }
+    if c >= 0x064B && c <= 0x065F { return LB_CM }
+    if c >= 0x1AB0 && c <= 0x1AFF { return LB_CM }
+    if c >= 0x1DC0 && c <= 0x1DFF { return LB_CM }
+    if c >= 0x20D0 && c <= 0x20FF { return LB_CM }
+    if c >= 0xFE00 && c <= 0xFE0F { return LB_CM }
+    if c >= 0xFE20 && c <= 0xFE2F { return LB_CM }
+    if c >= 0xE0100 && c <= 0xE01EF { return LB_CM }
+    if c >= 0x1F3FB && c <= 0x1F3FF { return LB_CM }
+    // 开括号
+    if c == 0x0028 || c == 0x005B || c == 0x007B { return LB_OP }
+    if c == 0x300C || c == 0x300E || c == 0xFF08 || c == 0xFF3B || c == 0xFF5B { return LB_OP }
+    // 闭括号
+    if c == 0x0029 || c == 0x005D || c == 0x007D { return LB_CL }
+    if c == 0x300D || c == 0x300F || c == 0xFF09 || c == 0xFF3D || c == 0xFF5D { return LB_CL }
+    // 引号
+    if c == 0x0022 || c == 0x0027 { return LB_QU }
+    if c >= 0x2018 && c <= 0x201D { return LB_QU }
+    // 非起始标点（逗号句号冒号分号）
+    if c == 0x002C || c == 0x002E || c == 0x003A || c == 0x003B { return LB_NS }
+    if c == 0x3001 || c == 0x3002 || c == 0xFF0C || c == 0xFF0E { return LB_NS }
+    // 感叹/疑问
+    if c == 0x0021 || c == 0x003F || c == 0xFF01 || c == 0xFF1F { return LB_EX }
+    // 中缀分隔符
+    if c == 0x002F || c == 0xFF0F { return LB_IS }
+    // 连字符 / 断行后
+    if c == 0x002D || c == 0x2010 { return LB_HY }
+    if c == 0x00AD { return LB_BA }
+    // 数字
+    if c >= 0x0030 && c <= 0x0039 { return LB_NU }
+    if c >= 0xFF10 && c <= 0xFF19 { return LB_NU }
+    if c >= 0x0660 && c <= 0x0669 { return LB_NU }
+    // 希伯来字母
+    if c >= 0x05D0 && c <= 0x05EA { return LB_HL }
+    // 表意文字 / 假名 / 韩文音节
+    if c >= 0x4E00 && c <= 0x9FFF { return LB_ID }
+    if c >= 0x3400 && c <= 0x4DBF { return LB_ID }
+    if c >= 0x3040 && c <= 0x30FF { return LB_ID }
+    if c >= 0xAC00 && c <= 0xD7A3 { return LB_ID }
+    // 拉丁 / 希腊 / 西里尔 / 阿拉伯字母
+    if c >= 0x0041 && c <= 0x005A { return LB_AL }
+    if c >= 0x0061 && c <= 0x007A { return LB_AL }
+    if c >= 0x00C0 && c <= 0x02AF { return LB_AL }
+    if c >= 0x0370 && c <= 0x03FF { return LB_AL }
+    if c >= 0x0400 && c <= 0x04FF { return LB_AL }
+    if c >= 0x0620 && c <= 0x064A { return LB_AL }
+    // 常见符号（允许在其后断）
+    if c == 0x002B || c == 0x003D || c == 0x0024 || c == 0x007C || c == 0x007E { return LB_SY }
+    if c == 0x003C || c == 0x003E { return LB_SY }
+    return LB_XX
+}
+
+/// 两个 Line_Break 类之间是否可断（true=在 b 之前断）。
+pub fn break_between(a: i32, b: i32): bool {
+    // LB4 / LB5：断行符后强制断
+    if a == LB_BK || a == LB_CR || a == LB_LF || a == LB_NL { return true }
+    // LB6：断行符前不断
+    if b == LB_BK || b == LB_CR || b == LB_LF || b == LB_NL { return false }
+    // LB8：ZWSP 后断（优先于 LB9 的 × CM，官方 pair table 中 ZWSP 行除 SP/GL/断行符外为 AL）
+    if a == LB_ZWSP {
+        if b == LB_SP || b == LB_GL || b == LB_BK || b == LB_CR || b == LB_LF || b == LB_NL { return false }
+        return true
+    }
+    // LB7 × WJ / LB9 × CM
+    if b == LB_WJ || b == LB_CM { return false }
+    // LB12：GL 两侧不断
+    if a == LB_GL || b == LB_GL { return false }
+    // 空格/ZWSP 前不断（官方 pair table 中 SP、ZWSP 列除强制断行/GL 外几乎全为 ×）。
+    if b == LB_SP || b == LB_ZWSP { return false }
+    // LB14：开括号后不断
+    if a == LB_OP { return false }
+    // LB18：空格后断（连续空格/ZWSP 仅末位断；CL/CP/EX/IS/NS 前不断，SY 前可断）
+    if a == LB_SP {
+        if b == LB_SP || b == LB_ZWSP || b == LB_CL || b == LB_CP || b == LB_EX || b == LB_IS || b == LB_NS { return false }
+        return true
+    }
+    // LB13：闭括号/标点前不断（含 NS；官方 pair table 中 NS 列普遍为 ×）
+    if b == LB_CL || b == LB_CP || b == LB_EX || b == LB_IS || b == LB_SY || b == LB_NS { return false }
+    // LB21 × BA / × HY（连字符）/ LB22 × IN
+    if b == LB_BA || b == LB_HY || b == LB_IN { return false }
+    // LB15 / XX 默认：引号/字母/未知类后接字母或未知类不断（官方 pair table QU/AL/XX × AL/XX）
+    if (a == LB_QU || a == LB_AL || a == LB_XX) && (b == LB_AL || b == LB_XX) { return false }
+    // LB23：字母/数字之间不断
+    if (a == LB_AL || a == LB_HL || a == LB_NU) && (b == LB_AL || b == LB_HL || b == LB_NU) { return false }
+    // LB25：数字与句读固定搭配不断
+    if a == LB_NU && (b == LB_NS || b == LB_IS) { return false }
+    if (a == LB_NS || a == LB_IS) && b == LB_NU { return false }
+    // LB30：字母数字与开括号间不断
+    if b == LB_OP && (a == LB_AL || a == LB_HL || a == LB_NU) { return false }
+    // LB19：引号前不断
+    if b == LB_QU { return false }
+    // LB31：其余可断
+    return true
+}
+
+/// 一个字素簇的 Line_Break 类（取簇首码点；空簇按 XX）。
+fn class_of(g: str): i32 {
+    let mut cls = LB_XX
+    for c in g.chars() {
+        cls = line_break_class(c as u32)
+        break
+    }
+    return cls
+}
+
+/// 一个字素簇的宽度单位（本模块恒 1；像素宽度待 shaping 阶段接入）。
+fn grapheme_width(_g: str): usize {
+    return 1
+}
+
+/// 返回所有合法断行位置（字节偏移，位于字素簇边界；不含首尾）。
+pub fn line_breaks(s: str): Vec<i64> {
+    let gs = graphemes(s)
+    let mut out: Vec<i64> = Vec::new()
+    let mut off: i64 = 0
+    let mut i: usize = 0
+    while i + 1 < gs.len() {
+        off = off + (gs[i].len() as i64)
+        if break_between(class_of(gs[i]), class_of(gs[i + 1])) {
+            out.push(off)
+        }
+        i = i + 1
+    }
+    return out
+}
+
+/// 合法断点个数。
+pub fn line_break_count(s: str): usize {
+    return line_breaks(s).len()
+}
+
+/// 按最大宽度（字素簇数）贪心装箱，返回若干行；每行优先在最近合法断点处切分。
+/// 宽度不足一行时整串成一行；单个字素簇超过宽度时仍独占一行（不硬拆字素簇）。
+pub fn wrap_text(s: str, max_width: usize): Vec<str> {
+    let gs = graphemes(s)
+    let mut out: Vec<str> = Vec::new()
+    if gs.len() == 0 {
+        return out
+    }
+    let mut classes: Vec<i32> = Vec::new()
+    let mut widths: Vec<usize> = Vec::new()
+    let mut i: usize = 0
+    while i < gs.len() {
+        classes.push(class_of(gs[i]))
+        widths.push(grapheme_width(gs[i]))
+        i = i + 1
+    }
+    let mut start: usize = 0
+    while start < gs.len() {
+        let mut used: usize = 0
+        let mut end: usize = start
+        let mut last_break: usize = start
+        while end < gs.len() {
+            if used + widths[end] > max_width && end > start {
+                break
+            }
+            used = used + widths[end]
+            end = end + 1
+            if end < gs.len() && break_between(classes[end - 1], classes[end]) {
+                last_break = end
+            }
+        }
+        // 整段装下（end 到达末尾）时不回退；仅因超宽提前 break 才回退到最近合法断点。
+        let cut = if end < gs.len() && last_break > start { last_break } else { end }
+        let mut line = ""
+        let mut k: usize = start
+        while k < cut {
+            line = line + gs[k]
+            k = k + 1
+        }
+        out.push(line)
+        start = cut
+    }
+    return out
+}
+
+/// 断行后用 `\n` 连接成单串（供富文本 Content 复用）。
+pub fn wrap_to_string(s: str, max_width: usize): str {
+    let lines = wrap_text(s, max_width)
+    let mut out = ""
+    let mut i: usize = 0
+    while i < lines.len() {
+        if i > 0 {
+            out = out + "\n"
+        }
+        out = out + lines[i]
+        i = i + 1
+    }
+    return out
+}

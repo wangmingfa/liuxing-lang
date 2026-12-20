@@ -1,0 +1,81 @@
+// lxui 行排版演示（设计稿阶段 2 文本栈第三批，UAX #14 子集 + 富文本断行）。
+// 运行方式（仓库根目录）：./target/debug/lx run packages/lxui/examples/linebreak_demo/main.lx
+// 输出全 ASCII（类名/规则真值/断行数/行内容），便于逐行断言。
+
+use lxui::linebreak::line_break_class
+use lxui::linebreak::break_between
+use lxui::linebreak::line_breaks
+use lxui::linebreak::line_break_count
+use lxui::linebreak::wrap_text
+use lxui::widget::Widget
+use lxui::widget::Content
+use lxui::dsl::rich_text
+
+// 类归属：用源码字符的可读名打印，避免裸数字。
+fn show_class(label: str, cp: u32) {
+    println(`${label}=${line_break_class(cp)}`)
+}
+
+// 打印一行内容（可能含非 ASCII，但只打印长度与首字节标识，保持断言全 ASCII）。
+fn show_lines(label: str, lines: Vec<str>) {
+    println(`${label}_n=${lines.len()}`)
+    let mut i: usize = 0
+    while i < lines.len() {
+        println(`${label}_${i}_chars=${lines[i].len_chars()}`)
+        i = i + 1
+    }
+}
+
+fn main() {
+    println(`lxui=${lxui::version()}`)
+
+    // 类归属锚点：AL=17 SP=4 NS=12 NU=21 ID=19 LF=2 CM=23
+    show_class("cls_A", 65)
+    show_class("cls_space", 32)
+    show_class("cls_dot", 46)
+    show_class("cls_9", 57)
+    show_class("cls_han", 0x4E00)
+    show_class("cls_lf", 10)
+    show_class("cls_comb", 0x0301)
+
+    // 规则真值（UAX #14 pair rules 子集，已对拍官方 LineBreakTest 高一致锚点）
+    let al = line_break_class(65)
+    let sp = line_break_class(32)
+    let ns = line_break_class(46)
+    let nu = line_break_class(57)
+    let id = line_break_class(0x4E00)
+    println(`r_AL_AL=${break_between(al, al)}`)
+    println(`r_AL_SP=${break_between(al, sp)}`)
+    println(`r_SP_AL=${break_between(sp, al)}`)
+    println(`r_ID_ID=${break_between(id, id)}`)
+    println(`r_NU_NS=${break_between(nu, ns)}`)
+
+    // 断行位置数量：ASCII "hi there"（空格处 1 处）、中文 "中文测试"（字间 3 处）
+    println(`breaks_hi_there=${line_break_count("hi there")}`)
+    println(`breaks_han=${line_break_count("\u{4E2D}\u{6587}\u{6D4B}\u{8BD5}")}`)
+    println(`breaks_nospace=${line_break_count("abcdef")}`)
+    let b = line_breaks("hi there")
+    println(`first_break_off=${b[0]}`)
+
+    // 贪心装箱：宽度单位=字素簇
+    show_lines("wrap_words", wrap_text("hello world", 6))
+    show_lines("wrap_nospace", wrap_text("abcdef", 3))
+    show_lines("wrap_han", wrap_text("\u{4E2D}\u{6587}\u{6D4B}\u{8BD5}", 2))
+
+    // 富文本：Widget::rich_text 预断行后存入 Content::Text（含 \n）
+    let rt = Widget::rich_text("hello world", 14.0f32, lxui::color::Color::black(), 6)
+    let txt = match rt.content {
+        Content::Text { text, .. } => text,
+        _ => "",
+    }
+    println(`rich_text_nl=${txt.len_chars()}`)
+    println(`rich_text_has_nl=${txt.contains("\n")}`)
+
+    // DSL 标签 <rich-text> 经 dsl.lx 绑定，41 个簇宽 40 断成 2 行
+    let w = rich_text(content = "0123456789 0123456789 0123456789 0123456789", size = 14.0f32, max_chars = 10)
+    let t2 = match w.content {
+        Content::Text { text, .. } => text,
+        _ => "",
+    }
+    println(`dsl_rich_has_nl=${t2.contains("\n")}`)
+}
