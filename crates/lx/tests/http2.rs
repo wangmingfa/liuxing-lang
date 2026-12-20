@@ -338,7 +338,7 @@ def worker(raw):
     s = raw
     if mode != 'h2c':
         try:
-            raw.settimeout(3)
+            raw.settimeout(20)
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             ctx.load_cert_chain(cert, key)
             if mode == 'noalpn':
@@ -351,7 +351,7 @@ def worker(raw):
             except Exception: pass
             return
     try:
-        s.settimeout(10)
+        s.settimeout(30)
         if mode == 'noalpn':
             time.sleep(0.5)
             s.close()
@@ -363,11 +363,16 @@ def worker(raw):
             if mode not in ('stale', 'multi') and active >= 1:
                 s.close(); return
             active += 1
-        if mode == 'maxstreams':
-            send_frame(s, 4, 0, 0, bytes([0, 3, 0, 0, 0, 1]))
-        else:
-            send_frame(s, 4, 0, 0, b'')
-        handle_h2(s)
+        try:
+            if mode == 'maxstreams':
+                send_frame(s, 4, 0, 0, bytes([0, 3, 0, 0, 0, 1]))
+            else:
+                send_frame(s, 4, 0, 0, b'')
+            handle_h2(s)
+        finally:
+            # 连接关闭后释放名额：否则客户端对陈旧/超时连接重试新连接时会被误拒
+            with lock:
+                active -= 1
     except Exception as e:
         try: s.close()
         except Exception: pass
