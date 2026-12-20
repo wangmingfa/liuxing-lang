@@ -2,7 +2,7 @@
 // 依赖缺失 panic 提示，以及异步 https 客户端；无 OpenSSL 或 Python 的环境按需跳过。
 #![allow(non_snake_case)]
 
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpListener;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -227,18 +227,13 @@ impl Drop for TlsServer {
     }
 }
 
-fn free_port() -> u16 {
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
-    l.local_addr().unwrap().port()
-}
-
 fn start_tls_server(dir: &std::path::Path, cert: &str, key: &str) -> Option<TlsServer> {
     let script = dir.join("tls_server.py");
     if !script.exists() {
         std::fs::write(
             &script,
             r#"import http.server, ssl, sys
-port = int(sys.argv[1]); cert = sys.argv[2]; key = sys.argv[3]
+cert = sys.argv[1]; key = sys.argv[2]; ready = sys.argv[3]
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         body = b"hello-tls"
@@ -257,19 +252,27 @@ class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 ctx.load_cert_chain(cert, key)
-srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), H)
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+port = srv.server_address[1]
 srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+# 让内核挑空闲端口再回写，避免 free_port 释放后到 python bind 前被别的测试抢走
+open(ready, "w").write(str(port))
 srv.serve_forever()
 "#,
         )
         .unwrap();
     }
-    let port = free_port();
-    let child = match Command::new("python3")
+    let stem = std::path::Path::new(cert)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("srv");
+    let ready = dir.join(format!("{stem}.ready"));
+    let _ = std::fs::remove_file(&ready);
+    let mut child = match Command::new("python3")
         .arg(&script)
-        .arg(port.to_string())
         .arg(cert)
         .arg(key)
+        .arg(&ready)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -279,17 +282,17 @@ srv.serve_forever()
     };
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
-        if TcpStream::connect_timeout(
-            &format!("127.0.0.1:{port}").parse().unwrap(),
-            Duration::from_millis(100),
-        )
-        .is_ok()
-        {
-            return Some(TlsServer { port, child });
+        if let Ok(s) = std::fs::read_to_string(&ready) {
+            if let Ok(port) = s.trim().parse::<u16>() {
+                return Some(TlsServer { port, child });
+            }
         }
-        thread::sleep(Duration::from_millis(30));
+        if let Ok(Some(_)) = child.try_wait() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
     }
-    let mut srv = TlsServer { port, child };
+    let mut srv = TlsServer { port: 0, child };
     let _ = srv.child.kill();
     None
 }

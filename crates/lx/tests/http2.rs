@@ -1,6 +1,5 @@
 // HTTP/2 多路复用客户端集成测试：同一 TLS ALPN h2 连接上并发复用、响应帧交错、
 // HPACK/Huffman 解码、顺序请求连接复用、POST 大 body 流控、h2c 明文、ALPN 不匹配错误。
-use std::net::TcpListener;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::thread;
@@ -109,13 +108,9 @@ impl Drop for H2Server {
     }
 }
 
-fn free_port() -> u16 {
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
-    l.local_addr().unwrap().port()
-}
 
 const H2_SERVER_PY: &str = r#"import socket, ssl, sys, struct, threading, time
-port = int(sys.argv[1]); cert = sys.argv[2]; key = sys.argv[3]; mode = sys.argv[4]; ready = sys.argv[5]
+cert = sys.argv[1]; key = sys.argv[2]; mode = sys.argv[3]; ready = sys.argv[4]
 stat_path = ready + '.stat'
 send_lock = threading.Lock()
 stat_lock = threading.Lock()
@@ -380,9 +375,10 @@ def worker(raw):
 
 lst = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 lst.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-lst.bind(('127.0.0.1', port))
+lst.bind(('127.0.0.1', 0))
+port = lst.getsockname()[1]
 lst.listen(16)
-open(ready, 'w').write('ready')
+open(ready, 'w').write(str(port))
 while True:
     c, _ = lst.accept()
     threading.Thread(target=worker, args=(c,), daemon=True).start()
@@ -402,12 +398,10 @@ fn start_h2_server(mode: &str) -> Option<(H2Server, std::path::PathBuf)> {
     setup_certs(&dir);
     let script = dir.join("h2_server.py");
     std::fs::write(&script, H2_SERVER_PY).unwrap();
-    let port = free_port();
     let ready = dir.join("ready.txt");
     let _ = std::fs::remove_file(&ready);
-    let child = match Command::new("python3")
+    let mut child = match Command::new("python3")
         .arg(&script)
-        .arg(port.to_string())
         .arg(dir.join("srv.pem"))
         .arg(dir.join("srv.key"))
         .arg(mode)
@@ -421,12 +415,17 @@ fn start_h2_server(mode: &str) -> Option<(H2Server, std::path::PathBuf)> {
     };
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
-        if ready.exists() {
-            return Some((H2Server { port, child }, dir));
+        if let Ok(s) = std::fs::read_to_string(&ready) {
+            if let Ok(port) = s.trim().parse::<u16>() {
+                return Some((H2Server { port, child }, dir));
+            }
+        }
+        if let Ok(Some(_)) = child.try_wait() {
+            break;
         }
         thread::sleep(Duration::from_millis(20));
     }
-    let mut srv = H2Server { port, child };
+    let mut srv = H2Server { port: 0, child };
     let _ = srv.child.kill();
     None
 }
