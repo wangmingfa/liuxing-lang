@@ -246,15 +246,15 @@ def finish_body(st):
 
 def delayed_resp(s, sid, payload):
     time.sleep(0.08)
-    # 响应发送与 open 计数递减原子化：否则客户端收到 END_STREAM 后立即发下一流，
-    # 而 delayed_resp 线程还没减 open，会被误判超限（Windows 上曾因此偶发失败）。
+    # 先释放并发名额再发响应：客户端收到 END_STREAM 后会立即复用连接发下一流，
+    # 若等 send_resp 之后再减 open，新流会被误判超限（Windows 上曾偶发失败）。
     with stat_lock:
-        try:
-            send_resp(s, sid, 200, [], payload)
-        except Exception:
-            pass
         stat['open'] -= 1
     write_stat()
+    try:
+        send_resp(s, sid, 200, [], payload)
+    except Exception:
+        pass
 
 def on_done(s, sid, st, streams, pending):
     if mode == 'noalpn':
