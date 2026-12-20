@@ -1,0 +1,22 @@
+[package]
+name = "lxpf"
+version = "0.1.0"
+kind = "lib"
+
+[lib]
+path = "lib.lx"
+
+[[ffi]]
+source = "ffi/platform.c"
+cflags = ["-std=c99"]
+ldflags = []
+
+[ffi.build.target."cfg(os=macos)"]
+ldflags = ["-framework", "Cocoa", "-framework", "ApplicationServices", "-framework", "CoreText"]
+
+[ffi.build.target."cfg(os=linux)"]
+cflags = ["$(pkg-config --cflags cairo 2>/dev/null || echo)"]
+ldflags = ["$(pkg-config --libs cairo 2>/dev/null || echo)", "-lX11"]
+
+[ffi.build.target."cfg(os=windows)"]
+ldflags = ["user32.lib", "gdi32.lib"]

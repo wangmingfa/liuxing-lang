@@ -1,0 +1,31 @@
+// 无障碍（L0）——extern 声明 + C shim 骨架。
+
+/// 无障碍节点（lx 侧，含 str/Vec，不跨 FFI）。
+pub struct A11yNode {
+    pub role: u32,
+    pub label: str,
+    pub states: u32,
+    pub children: Vec<i32>,
+}
+
+/// 无障碍 FFI 节点（纯标量 struct，跨 FFI 可传）。
+/// children 不在此 struct 中——后续按平台 API 口径单独传（Vec 借用展开）。
+pub struct A11yNodeFfi {
+    pub role: u32,
+    pub states: u32,
+}
+
+/// 注册无障碍树。返回 0 成功，-1 未实现。
+/// nodes 按值传入（C 侧拷贝成 PlatformA11yNode 数组）。
+/// TODO(macos): NSAccessibility protocol
+/// TODO(linux): AT-SPI
+/// TODO(windows): UIA
+#[ffi(symbol = "lxpf_a11y_register", borrow = ["nodes"])]
+pub extern fn a11y_register(nodes: Vec<A11yNodeFfi>, count: i64): i32;
+
+/// 设置焦点节点索引。返回 0 成功。
+/// TODO(macos): NSAccessibility setFocusedUIElement
+/// TODO(linux): AT-SPI
+/// TODO(windows): UIA set_focus
+#[ffi(symbol = "lxpf_a11y_focus")]
+pub extern fn a11y_focus(index: i32): i32;

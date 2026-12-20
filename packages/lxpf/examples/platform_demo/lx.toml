@@ -1,0 +1,16 @@
+[package]
+name = "lxpf_platform_demo"
+version = "0.1.0"
+
+[[bin]]
+name = "platform"
+path = "main.lx"
+
+[deps]
+lxpf = { path = "../.." }
+
+[[ffi]]
+source = "../../ffi/platform.c"
+
+[ffi.build.target."cfg(os=macos)"]
+ldflags = ["-framework", "Cocoa", "-framework", "ApplicationServices", "-framework", "CoreText"]

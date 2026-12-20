@@ -601,6 +601,17 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - 示例 `packages/lxui/examples/accessibility_demo/`（文本/按钮/复选框/开关/容器/装饰跳过/嵌套/focusable）；回归 `crates/lx/tests/lxui.rs::accessibility_demo_role_inference_and_tree`。
 - 踩坑：lx 无 `assert_eq!` 宏（demo 只用 println，由 Rust 测试验证）；lx `match` 分支不能 `return`（改纯表达式）；lx 不支持 `if let`（改 match）；lx `mut self` 参数不可用（改 `self` + `let mut w`）；lx 不能从 `&Vec` 迭代也不能从借用 move（改索引遍历 `for i in 0..n` + `&w.children[i]`）；lx `&mut Vec` 传函数后不能再调方法（改返回值模式 `extract_rec` 返回 `Vec<A11yNode>`）；`Vec::new()` 需类型标注；`*r` 解引用不适用于非引用（match `&Option<u32>` 得 `r: &u32` 但 lx `*` 只作用于引用，改 match 直接取值）；children 只存直接子节点首节点索引（非全部后代）；`Content::Box` 有子节点 → `ROLE_CONTAINER`（非装饰跳过）。
 
+### 7.23 平台 FFI 骨架（`lxpf` 包，L0 薄层接口面）
+
+按用户拍板「全平台层骨架」落地——只写 FFI 声明 + C shim 骨架（函数签名 + TODO 注释），不实调平台 API。新增 `packages/lxpf/` 包（L0 平台原语，对上游 `cpui-desktop` / `cpui-notify`）。
+
+- **包结构**：`lx.toml`（`[[ffi]]` source = `ffi/platform.c`，按 cfg(os) 分层 ldflags：macOS `-framework Cocoa/ApplicationServices/CoreText`、Linux `pkg-config cairo + -lX11`、Windows `user32.lib/gdi32.lib`）；`lib.lx`（模块说明）；`window.lx`/`input.lx`/`present.lx`/`font.lx`/`clipboard.lx`/`dialog.lx`/`a11y.lx`（七类 extern 声明）；`ffi/platform.c`（C shim 骨架）；`examples/platform_demo/`（冒烟 demo + lx.toml `[[ffi]]` 指向 `../../ffi/platform.c`）。
+- **四类原语**（L0 薄层）：① 拿 surface（`window_create`/`window_destroy`/`window_width`/`window_height`，返回 `Ptr<()>` 不透明句柄）；② 收事件（`poll_event`/`event_key`/`event_mouse_x`/`event_mouse_y`，返回事件类型码/键码/坐标）；③ 送帧（`present_frame`/`clear_frame`，RGBA8 像素 `Ptr<u8>` 借用）；④ 解码字形/度量（`font_load`/`font_destroy`/`font_text_width`/`font_text_height`/`font_glyph_count`/`font_glyph_info`，`GlyphInfo` 纯标量 struct）。
+- **外围三类**：剪贴板（`clipboard_read`/`clipboard_write`）、文件对话框（`file_dialog_open`/`file_dialog_save`）、无障碍（`a11y_register`/`a11y_focus`，`A11yNodeFfi` 纯标量 struct）。
+- **C shim 骨架**：每个函数体 `(void)param; return NULL/0/-1;` + `TODO(macos/linux/windows)` 注释标明平台实现落点。`PlatformWindow`/`PlatformFont`/`PlatformGlyphInfo`/`PlatformA11yNode` C 侧 struct 定义。
+- **踩坑**：lx 跨文件模块按路径自动加载（不需要 `pub mod`）；lx 返回类型用 `:` 非 `->`；lx FFI 字符串形参用 `str` 非 `&str`（`borrow = ["name"]` 标注借用契约）；`Ptr<T>`/`Vec<T>` 形参需 `#[ffi(borrow = [...])]`；`extern fn` 需 `pub` 才能跨模块访问；`*u8` 不可用（改 `Ptr<u8>`）；`A11yNode` 含 `str`/`Vec` 不能跨 FFI 借用（改 `A11yNodeFfi` 纯标量 struct）；demo `lx.toml` 的 `[[ffi]] source` 相对 demo 目录（需 `../../ffi/platform.c`）；`nodes.len()` 返回 `usize` 需 `as i64` 转 `i64`。
+- 示例 `packages/lxpf/examples/platform_demo/`（七类原语各调一遍，打印返回值）；回归 `crates/lx/tests/platform_ffi.rs::platform_ffi_skeleton_link_and_call`（验证 FFI 通路可编译可链接可调用，骨架返回 null/0/-1）。
+
 ## 8. 明确不做（省得下次重复讨论）
 
 | 不做 | 理由 |

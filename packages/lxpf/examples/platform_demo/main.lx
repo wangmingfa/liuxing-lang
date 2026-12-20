@@ -1,0 +1,78 @@
+// 平台 FFI 骨架冒烟：验证 extern 声明 + C shim 链接通路。
+// 骨架阶段：所有函数返回 null/0/-1（未实现），demo 只验证 FFI 通路可编译可链接可调用。
+
+use lxpf::window::window_create
+use lxpf::window::window_destroy
+use lxpf::window::window_width
+use lxpf::window::window_height
+use lxpf::input::poll_event
+use lxpf::input::event_key
+use lxpf::input::event_mouse_x
+use lxpf::input::event_mouse_y
+use lxpf::input::EVENT_NONE
+use lxpf::present::present_frame
+use lxpf::present::clear_frame
+use lxpf::font::font_load
+use lxpf::font::font_destroy
+use lxpf::font::font_text_width
+use lxpf::font::font_text_height
+use lxpf::font::font_glyph_count
+use lxpf::font::font_glyph_info
+use lxpf::font::GlyphInfo
+use lxpf::clipboard::clipboard_read
+use lxpf::clipboard::clipboard_write
+use lxpf::dialog::file_dialog_open
+use lxpf::dialog::file_dialog_save
+use lxpf::a11y::a11y_register
+use lxpf::a11y::a11y_focus
+use lxpf::a11y::A11yNodeFfi
+
+fn main() {
+    // 1. 窗口：create 返回 null（骨架未实现），但通路可调用
+    let w = window_create("hello", 320, 480)
+    println(`s=window w=${w == null}`)
+    // width/height 返回 0（骨架）
+    println(`s=window width=${window_width(w)} height=${window_height(w)}`)
+    // destroy 返回 -1（未实现）
+    println(`s=window destroy=${window_destroy(w)}`)
+
+    // 2. 事件：poll 返回 EVENT_NONE（骨架）
+    let ev = poll_event(w)
+    println(`s=input event=${ev} is_none=${ev == EVENT_NONE}`)
+    println(`s=input key=${event_key(w)} mx=${event_mouse_x(w)} my=${event_mouse_y(w)}`)
+
+    // 3. 呈现：clear/present 返回 -1（未实现）
+    println(`s=present clear=${clear_frame(w, 0, 0, 0)}`)
+    // present_frame 需要像素缓冲——空缓冲传 null
+    println(`s=present present=${present_frame(w, null, 0, 0, 0)}`)
+
+    // 4. 字体：load 返回 null（骨架）
+    let font = font_load("/System/Library/Fonts/Supplemental/Arial.ttf")
+    println(`s=font font=${font == null}`)
+    println(`s=font width=${font_text_width(font, "Hello")} height=${font_text_height(font, "Hello")}`)
+    let gc = font_glyph_count(font, "Hello")
+    println(`s=font glyphs=${gc}`)
+    if gc > 0 {
+        let g = font_glyph_info(font, "Hello", 0)
+        println(`s=font glyph0_codepoint=${g.codepoint} advance=${g.x_advance}`)
+    }
+    println(`s=font destroy=${font_destroy(font)}`)
+
+    // 5. 剪贴板：read 返回空串，write 返回 -1
+    let clip = clipboard_read()
+    println(`s=clipboard read="${clip}"`)
+    println(`s=clipboard write=${clipboard_write("test")}`)
+
+    // 6. 文件对话框：返回空串（骨架）
+    println(`s=dialog open="${file_dialog_open()}"`)
+    println(`s=dialog save="${file_dialog_save()}"`)
+
+    // 7. 无障碍：register 返回 -1，focus 返回 -1
+    let mut nodes: Vec<A11yNodeFfi> = Vec::new()
+    nodes.push(A11yNodeFfi {
+        role: 7,
+        states: 0,
+    })
+    println(`s=a11y register=${a11y_register(nodes, nodes.len() as i64)}`)
+    println(`s=a11y focus=${a11y_focus(0)}`)
+}
