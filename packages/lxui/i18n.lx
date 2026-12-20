@@ -1,0 +1,234 @@
+// lxui i18n —— 设计稿 §9 P12=A 口径：简化消息表 + CLDR 复数规则子集。
+//
+// cpui 用 fluent-* + unic-langid 做完整 Fluent（P12=B，要搬 fluent-syntax 解析器）；
+// 本模块取简化口径：
+//   - 语言标签只解析主语言子标签与 region（BCP 47 的 language / region 两级，
+//     script / variant / extension 不解析，按空处理）；
+//   - 消息表是 `Map<str, str>`，key 为 "<locale>|<key>"（复数另有 ".<category>" 后缀）；
+//   - 插值只做 `{name}` 占位符的逐 key 替换，不支持 Fluent 的 select / 富文本 / 函数；
+//   - 复数规则是 CLDR Unicode TR35 的常用子集（6 类 Zero/One/Two/Few/Many/Other），
+//     覆盖 zh/ja/ko/th/vi/id/ms（仅 other）、en 及多数日耳曼/罗曼语（1 = one）、
+//     fr（0/1 = one）、ru/uk/be、pl、cs/sk、ar，其余语言走 other。
+//
+// 边界（明确不做）：script 子标签、语言回退链（只做 精确 → 主语言 → fallback → 裸 key）、
+// 负数按绝对值取模（CLDR 用 n 的绝对值，本模块照做）、n 为浮点/大数未定义、
+// 插值 value 里再含 `{...}` 占位符不再递归（pairs 遍历顺序为哈希桶序）。
+// 表条目为 GC 句柄，按值传参即移交（`Map` 是 Unique），调用方传 `&Map` 借用。
+
+/// BCP 47 语言标签的主语言子标签（小写归一）；空标签返回空串。
+pub fn language_of(tag: str): str {
+    return match tag.split_once("-") {
+        Option::Some(p) => p.0.to_lower(),
+        Option::None => tag.to_lower(),
+    }
+}
+
+/// BCP 47 语言标签的 region 子标签（两位，大写归一）；没有则返回空串。
+/// 只扫描首段之后的两位 ASCII 段，script（四位）与超长段跳过。
+pub fn region_of(tag: str): str {
+    let parts = tag.splitn(16, "-")
+    let mut i: usize = 1
+    while i < parts.len() {
+        let p = parts[i]
+        if p.len() == 2 {
+            return p.to_upper()
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+/// 复数类别（CLDR 六类）。
+pub enum PluralCategory {
+    Zero,
+    One,
+    Two,
+    Few,
+    Many,
+    Other,
+}
+
+/// 按 locale 与数量取 CLDR 复数类别。
+/// 数量取绝对值（CLDR 用 n 的绝对值部分）；小数/大数未定义。
+pub fn plural_category(locale: str, n: i64): PluralCategory {
+    let lang = language_of(locale)
+    let m: i64 = if n < 0 { 0 - n } else { n }
+    let m10: i64 = m % 10
+    let m100: i64 = m % 100
+    // 这些语言所有数量都是 other（CLDR: 无复数变化）。
+    if lang == "zh" || lang == "ja" || lang == "ko" || lang == "th" || lang == "vi" || lang == "id" || lang == "ms" {
+        return PluralCategory::Other
+    }
+    // 阿拉伯语：0 → zero；1 → one；2 → two；3..10 → few；11..99 → many；其余 other。
+    if lang == "ar" {
+        if m == 0 {
+            return PluralCategory::Zero
+        }
+        if m == 1 {
+            return PluralCategory::One
+        }
+        if m == 2 {
+            return PluralCategory::Two
+        }
+        if m100 >= 3 && m100 <= 10 {
+            return PluralCategory::Few
+        }
+        if m100 >= 11 && m100 <= 99 {
+            return PluralCategory::Many
+        }
+        return PluralCategory::Other
+    }
+    // 俄语 / 乌克兰语 / 白俄罗斯语：1/21/31… 且非 11 → one；2..4/22..24… 且非 12..14 → few；其余 many。
+    if lang == "ru" || lang == "uk" || lang == "be" {
+        if m10 == 1 && m100 != 11 {
+            return PluralCategory::One
+        }
+        if m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) {
+            return PluralCategory::Few
+        }
+        return PluralCategory::Many
+    }
+    // 波兰语：1 → one；2..4 且非 12..14 → few；其余 many。
+    if lang == "pl" {
+        if m == 1 {
+            return PluralCategory::One
+        }
+        if m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) {
+            return PluralCategory::Few
+        }
+        return PluralCategory::Many
+    }
+    // 捷克语 / 斯洛伐克语：1 → one；2..4 → few；其余 other。
+    if lang == "cs" || lang == "sk" {
+        if m == 1 {
+            return PluralCategory::One
+        }
+        if m >= 2 && m <= 4 {
+            return PluralCategory::Few
+        }
+        return PluralCategory::Other
+    }
+    // 法语：0 与 1 → one；其余 other（CLDR 的 0..2 界）。
+    if lang == "fr" {
+        if m < 2 {
+            return PluralCategory::One
+        }
+        return PluralCategory::Other
+    }
+    // 英语及多数日耳曼/罗曼语：1 → one；其余 other。
+    if m == 1 {
+        return PluralCategory::One
+    }
+    return PluralCategory::Other
+}
+
+/// 复数类别的英文键名（用于消息表后缀与调试输出）。
+pub fn plural_name(cat: PluralCategory): str {
+    return match cat {
+        PluralCategory::Zero => "zero",
+        PluralCategory::One => "one",
+        PluralCategory::Two => "two",
+        PluralCategory::Few => "few",
+        PluralCategory::Many => "many",
+        PluralCategory::Other => "other",
+    }
+}
+
+/// locale + 数量 → 复数类别键名（t/plural 消息的便捷入口）。
+pub fn plural_key(locale: str, n: i64): str {
+    return plural_name(plural_category(locale, n))
+}
+
+/// 把文本里的 `{name}` 占位符按 args 逐 key 替换。
+/// args 用 `&Map` 借用，调用方保留表；value 里再含占位符不再递归。
+pub fn interpolate(text: str, args: &Map<str, str>): str {
+    let mut out = text
+    for p in args.pairs() {
+        let token = "{" + p.0 + "}"
+        out = out.replace(token, p.1)
+    }
+    return out
+}
+
+/// 消息表：条目 key 为 "<locale>|<key>"，复数条目为 "<locale>|<key>.<category>"。
+pub struct Catalog {
+    entries: Map<str, str>,
+    fallback: str,
+}
+
+impl Catalog {
+    /// 建表，`fallback` 为找不到 locale 时的兜底语言（如 "en"）。
+    fn new(fallback: str): Catalog {
+        return Catalog { entries: Map::new(), fallback: fallback }
+    }
+
+    /// 加一条普通消息。
+    fn add(&mut self, locale: str, key: str, text: str) {
+        let _ = self.entries.insert(locale + "|" + key, text)
+    }
+
+    /// 加一条复数消息（cat 为 "zero"/"one"/"two"/"few"/"many"/"other"）。
+    fn add_plural(&mut self, locale: str, key: str, cat: str, text: str) {
+        let _ = self.entries.insert(locale + "|" + key + "." + cat, text)
+    }
+
+    /// 该 locale 下是否有 key 的精确条目（不含回退）。
+    fn has(&self, locale: str, key: str): bool {
+        return self.entries.contains_key(locale + "|" + key)
+    }
+
+    /// 查表：精确 locale → 主语言 → fallback → 裸 key → 原样返回 key。
+    fn lookup(&self, locale: str, key: str): str {
+        let exact = self.entries.get_or(locale + "|" + key, "")
+        if exact != "" {
+            return exact
+        }
+        let lang = language_of(locale)
+        if lang != locale {
+            let by_lang = self.entries.get_or(lang + "|" + key, "")
+            if by_lang != "" {
+                return by_lang
+            }
+        }
+        let by_fallback = self.entries.get_or(self.fallback + "|" + key, "")
+        if by_fallback != "" {
+            return by_fallback
+        }
+        let bare = self.entries.get_or(key, "")
+        if bare != "" {
+            return bare
+        }
+        return key
+    }
+
+    /// 取消息并插值（`t!` 等价）。
+    fn t(&self, locale: str, key: str, args: &Map<str, str>): str {
+        return interpolate(self.lookup(locale, key), args)
+    }
+
+    /// 取复数消息并插值：先查 key.<cat>，退 key.other，再退 key 本身。
+    fn tn(&self, locale: str, key: str, n: i64, args: &Map<str, str>): str {
+        let cat = plural_key(locale, n)
+        let cat_key = key + "." + cat
+        let text = self.lookup(locale, cat_key)
+        if text != cat_key {
+            return interpolate(text, args)
+        }
+        let other_key = key + ".other"
+        let other = self.lookup(locale, other_key)
+        if other != other_key {
+            return interpolate(other, args)
+        }
+        return interpolate(self.lookup(locale, key), args)
+    }
+}
+
+/// `t!` 的模块级别名：取消息并插值。
+pub fn t(catalog: &Catalog, locale: str, key: str, args: &Map<str, str>): str {
+    return catalog.t(locale, key, args)
+}
+
+/// 复数 `t!` 的模块级别名：按 locale + 数量取复数消息并插值。
+pub fn tn(catalog: &Catalog, locale: str, key: str, n: i64, args: &Map<str, str>): str {
+    return catalog.tn(locale, key, n, args)
+}

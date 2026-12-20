@@ -1,0 +1,78 @@
+// lxui i18n 示例（设计稿阶段 5 验收 §10.2）：i18n 示例——用 P12=A 口径的
+// 消息表 + CLDR 复数子集翻译文本，搭 widget 树后 layout 求解打印节点数与根矩形。
+// 运行方式（仓库根目录）：./target/debug/lx run packages/lxui/examples/i18n/main.lx
+// 输出为纯 ASCII，便于逐行断言。
+
+use lxui::color::Color
+use lxui::i18n::Catalog
+use lxui::i18n::language_of
+use lxui::i18n::plural_key
+use lxui::i18n::region_of
+use lxui::i18n::t
+use lxui::i18n::tn
+use lxui::layout::layout_widget
+use lxui::style::Style
+use lxui::widget::Widget
+
+fn main() {
+    // 语言标签解析（BCP 47 language / region 两级）。
+    println(`lang(en-US)=${language_of("en-US")}/region=${region_of("en-US")}`)
+    println(`lang(zh-Hans-CN)=${language_of("zh-Hans-CN")}/region=${region_of("zh-Hans-CN")}`)
+    println(`lang(fr)=${language_of("fr")}/region=${region_of("fr")}`)
+
+    // CLDR 复数类别子集：各语言同一数量的类别不同。
+    println(`plural(en,1)=${plural_key("en-US", 1)} plural(en,2)=${plural_key("en-US", 2)}`)
+    println(`plural(zh,1)=${plural_key("zh-CN", 1)} plural(zh,2)=${plural_key("zh-CN", 2)}`)
+    println(`plural(fr,0)=${plural_key("fr", 0)} plural(fr,1)=${plural_key("fr", 1)} plural(fr,2)=${plural_key("fr", 2)}`)
+    println(`plural(ru,1)=${plural_key("ru", 1)} plural(ru,3)=${plural_key("ru", 3)} plural(ru,11)=${plural_key("ru", 11)}`)
+    println(`plural(pl,1)=${plural_key("pl", 1)} plural(pl,3)=${plural_key("pl", 3)} plural(pl,5)=${plural_key("pl", 5)}`)
+    println(`plural(cs,1)=${plural_key("cs", 1)} plural(cs,3)=${plural_key("cs", 3)} plural(cs,5)=${plural_key("cs", 5)}`)
+    println(`plural(ar,0)=${plural_key("ar", 0)} plural(ar,1)=${plural_key("ar", 1)} plural(ar,2)=${plural_key("ar", 2)} plural(ar,3)=${plural_key("ar", 3)} plural(ar,11)=${plural_key("ar", 11)} plural(ar,100)=${plural_key("ar", 100)}`)
+
+    // 消息表：英文 + 俄文 + 阿拉伯文；fallback 为 en。
+    let mut catalog = Catalog::new("en")
+    catalog.add("en", "greeting", "Hello, {name}!")
+    catalog.add("en", "items.one", "{n} item")
+    catalog.add("en", "items.other", "{n} items")
+    catalog.add("ru", "greeting", "Privet, {name}!")
+    catalog.add("ru", "items.one", "{n} element")
+    catalog.add("ru", "items.few", "{n} elementa")
+    catalog.add("ru", "items.many", "{n} elementov")
+    catalog.add("ar", "items.zero", "no items")
+    catalog.add("ar", "items.one", "one item")
+    catalog.add("ar", "items.two", "two items")
+    catalog.add("ar", "items.few", "{n} items")
+    catalog.add("ar", "items.many", "{n} items")
+    catalog.add("ar", "items.other", "{n} items")
+
+    // 插值参数表（借用传参，调用后仍可用）。
+    let mut args: Map<str, str> = Map::new()
+    args.insert("name", "Alice")
+    args.insert("n", "3")
+
+    // t 插值 + locale 回退（zh-CN 没建 greeting，退主语言 zh 再退 fallback en）。
+    println(`t(en-US,greeting)=${t(&catalog, "en-US", "greeting", &args)}`)
+    println(`t(ru,greeting)=${t(&catalog, "ru", "greeting", &args)}`)
+    println(`t(zh-CN,greeting)=${t(&catalog, "zh-CN", "greeting", &args)}`)
+    println(`t(missing-key)=${t(&catalog, "en", "no.such.key", &args)}`)
+
+    // tn 复数插值：同一数量在不同语言取不同类别。
+    println(`tn(en,3)=${tn(&catalog, "en", "items", 3, &args)}`)
+    println(`tn(ru,1)=${tn(&catalog, "ru", "items", 1, &args)}`)
+    println(`tn(ru,3)=${tn(&catalog, "ru", "items", 3, &args)}`)
+    println(`tn(ru,11)=${tn(&catalog, "ru", "items", 11, &args)}`)
+    println(`tn(ar,0)=${tn(&catalog, "ar", "items", 0, &args)}`)
+    println(`tn(ar,2)=${tn(&catalog, "ar", "items", 2, &args)}`)
+
+    // 用翻译文本搭 widget 树：heading + 三条翻译后的 text。
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(Widget::heading(t(&catalog, "en", "greeting", &args), 18.0f32, Color::black()))
+    kids.push(Widget::text(Style::default(), tn(&catalog, "en", "items", 3, &args), 14.0f32, Color::black()))
+    kids.push(Widget::text(Style::default(), tn(&catalog, "ru", "items", 3, &args), 14.0f32, Color::black()))
+    kids.push(Widget::text(Style::default(), tn(&catalog, "ar", "items", 0, &args), 14.0f32, Color::black()))
+    let root = Widget::column(8.0f32, 8.0f32, kids)
+    let tree = layout_widget(&root, 320.0f32, 160.0f32)
+    println(`i18n_nodes=${tree.len()}`)
+    let r = tree.rect_of(0)
+    println(`root=${r.width as i32}x${r.height as i32}`)
+}
