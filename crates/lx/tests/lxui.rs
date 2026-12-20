@@ -728,6 +728,58 @@ fn overlay_demo_floating_layouts_and_prints_expected_rects() {
 }
 
 #[test]
+fn i18n_demo_locale_plural_message_table_and_layouts() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("lx-lxui-i18n-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/i18n/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "i18n demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec![
+            "lang(en-US)=en/region=US",
+            "lang(zh-Hans-CN)=zh/region=CN",
+            "lang(fr)=fr/region=",
+            "plural(en,1)=one plural(en,2)=other",
+            "plural(zh,1)=other plural(zh,2)=other",
+            "plural(fr,0)=one plural(fr,1)=one plural(fr,2)=other",
+            "plural(ru,1)=one plural(ru,3)=few plural(ru,11)=many",
+            "plural(pl,1)=one plural(pl,3)=few plural(pl,5)=many",
+            "plural(cs,1)=one plural(cs,3)=few plural(cs,5)=other",
+            "plural(ar,0)=zero plural(ar,1)=one plural(ar,2)=two plural(ar,3)=few plural(ar,11)=many plural(ar,100)=other",
+            "t(en-US,greeting)=Hello, Alice!",
+            "t(ru,greeting)=Privet, Alice!",
+            "t(zh-CN,greeting)=Hello, Alice!",
+            "t(missing-key)=no.such.key",
+            "tn(en,3)=3 items",
+            "tn(ru,1)=3 element",
+            "tn(ru,3)=3 elementa",
+            "tn(ru,11)=3 elementov",
+            "tn(ar,0)=no items",
+            "tn(ar,2)=two items",
+            "i18n_nodes=5",
+            "root=320x160",
+        ],
+        "stdout 不符合预期\nstderr:\n{stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn framework_demo_layouts_and_prints_expected_rects() {
     let root = repo_root();
     let dir = std::env::temp_dir().join(format!("lx-lxui-framework-{}", std::process::id()));

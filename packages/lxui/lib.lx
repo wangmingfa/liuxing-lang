@@ -139,6 +139,15 @@
 //!   （popover/tooltip/hover_card），`layout_widget` 求解后打印节点数与根矩形。
 //!   验收锚点：6 节点、根 320x160。
 //!
+//! i18n 模块与示例（设计稿 §9 P12=A + 阶段 5 验收 §7.18）：
+//! - `lxui::i18n`：`language_of` / `region_of`（BCP 47 language/region 两级）、
+//!   `PluralCategory` / `plural_category` / `plural_name` / `plural_key`（CLDR 复数
+//!   六类子集，覆盖 zh/ja/ko/th/vi/id/ms、en 系、fr、ru/uk/be、pl、cs/sk、ar）、
+//!   `Catalog`（消息表 + `{name}` 插值 + locale 回退，`t` / `tn` 入口）；纯 lx，
+//!   不做 Fluent 完整语法、script 子标签与递归插值。
+//! - `examples/i18n/`：语言解析 / 复数类别 / 消息插值 / 翻译文本 widget 树，
+//!   `layout_widget` 求解后打印节点数与根矩形。验收锚点：5 节点、根 320x160。
+//!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。

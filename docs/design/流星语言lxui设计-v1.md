@@ -541,6 +541,22 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - 示例 `packages/lxui/examples/overlay/`（全 ASCII：节点数与根矩形）；回归 `crates/lx/tests/lxui.rs::overlay_demo_floating_layouts_and_prints_expected_rects`（2 行断言：6 节点、根 320x160）。
 - 后续：§10.2 仅剩 i18n 示例（依赖 P12 CLDR 复数规则子集，待落地）；阶段 0 FFI 地基待落地。
 
+### 7.18 阶段 5 验收：i18n 示例 + i18n 模块落地（2026-12-20）
+
+按 §9 P12=A（简化表 + 复数子集）新增 `packages/lxui/i18n.lx`（纯 lx，不动 core），并按 §10.2 建 i18n 示例 `packages/lxui/examples/i18n/`。这是 §10.2 十个示例的最后一个，至此十个示例全部跑通。
+
+模块 API（对齐 cpui 的 `t!` 等价，取简化口径）：
+
+- **语言标签**：`language_of(tag)` / `region_of(tag)`——BCP 47 只解析 language / region 两级，script / variant / extension 不解析。
+- **复数规则**：`PluralCategory`（CLDR 六类 Zero/One/Two/Few/Many/Other）、`plural_category(locale, n)`、`plural_name(cat)`、`plural_key(locale, n)`。子集覆盖 zh/ja/ko/th/vi/id/ms（恒 other）、en 及多数日耳曼/罗曼语（1=one）、fr（0/1=one）、ru/uk/be、pl、cs/sk、ar（六类齐全）；其余语言走 other。数量取绝对值（CLDR），小数/大数未定义。
+- **消息表 + 插值**：`Catalog`（`Map<str, str>`，key 为 `<locale>|<key>`，复数后缀 `.<category>`）——`new` / `add` / `add_plural` / `has` / `lookup`（精确 → 主语言 → fallback → 裸 key → 原样 key）/ `t` / `tn`；`interpolate(text, &Map)` 做 `{name}` 逐 key 替换；模块级 `t`/`tn` 别名。
+- **边界**：不做 Fluent 完整语法（P12=B）、script 子标签、递归插值、复数浮点与大数。
+
+踩坑：`match` 分支是表达式（`return match … { … }`），分支里不能写 `return`；`str::split` 返回惰性 `Iter<str>`（无 `len`/下标），要 `split_once` 或 `splitn`；`Map::insert` 返回 bool，作语句要 `let _ =` 接住。
+
+- 示例 `packages/lxui/examples/i18n/`（全 ASCII：语言解析 / 复数类别 / 消息插值 / 节点数与根矩形）；回归 `crates/lx/tests/lxui.rs::i18n_demo_locale_plural_message_table_and_layouts`（22 行断言：5 节点、根 320x160）。
+- 后续：§10.2 十个示例全部跑通；阶段 0 FFI 地基、无障碍（P11）、shaping 与行排版（阶段 2）仍未落地。
+
 ## 8. 明确不做（省得下次重复讨论）
 
 | 不做 | 理由 |
@@ -581,7 +597,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 ## 10. 验收与对拍方案
 
 1. **API 覆盖清单**：从 `lib.rs` 的 108 个导出类型 + 165 个 `Ui` 方法 + 93 个 `Style` 方法生成 checklist（脚本可复用 `tools/` 的取值方式），逐项标「已移植 / 已改写 / 不做 + 理由」。**A 档验收 = 清单里没有未标注项**。
-2. **示例移植**：`hello` `gallery` `catalog` `list` `canvas` `icons` `theme` `windows` `overlay` `i18n` 十个逐个跑通（10 个里 `i18n` 依赖 P12）。
+2. **示例移植**：`hello` `gallery` `catalog` `list` `canvas` `icons` `theme` `windows` `overlay` `i18n` 十个逐个跑通（10 个里 `i18n` 依赖 P12，已于 2026-12-20 按 P12=A 落地，见 §7.18）。
 3. **测试移植**：72 个集成测试 + `cpui-test` 的 element 断言与 snapshot 机制；`tests/zero_alloc.rs` 归 C 档验收（P1=C：稳定帧零分配必须达标）。
 4. **视觉对拍**：同分辨率同 DPI 同主题截图，逐图 diff（±1px 容差），先做 B 档基线集（文本排版、表格、日历、色彩选择器）。阶段 1 的离屏对拍入口已落地：`packages/lxui/tools/parity/`（口径：参考帧 3×3 纯色非边界像素逐字节一致，边界差异 ≤2% 且最大通道差 ≤32）。
 5. **性能读数**：移植 `tools/cpui-bench`，输出与 cpui 官方数字并排列在文档里，**如实标注差距**，不许只挑好看的项；P1=C 下五项指标均为验收项。
