@@ -18,14 +18,17 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # 必过门禁：编译器、文档示例、tree-sitter 语料。
+  # 必过门禁①：四平台单元/集成测试。全部测试一个不少，只是两处提速：
+  #   1) 用 release 版 lx + 测试二进制：release 的 lexer/parser/sema 比 debug 快数倍
+  #      （本地实测 debug→release：ffi 89s→25s、core_std 79s→13s；CI debug 下这两个
+  #      最重套件分别要 163s / 169s），debug 构建步骤随之删掉；
+  #   2) 按测试二进制耗时贪心分片（TEST_SHARDS/TEST_SHARD），每个 OS 拆到 2-3 个
+  #      并行 runner，各片并集恰好覆盖全部套件（scripts/test-fast.sh 内 LPT 分配）。
+  # 单个二进制超过 TEST_TIMEOUT=300s 即判失败并杀进程树（Windows 回环网络测试
+  # 在 lx 失败时会挂死在 accept/join，之前能把 55 分钟 job 上限耗满）。
   test:
-    name: 测试 (${{ matrix.os }})
+    name: 测试 (${{ matrix.os }} 分片 ${{ matrix.shard }}/${{ matrix.shards }})
     runs-on: ${{ matrix.os }}
-    # 防挂死：设上限，避免 GC 压测在单个 runner 上挂死拖满默认 360 分钟。
-    # 上限按 OS 分档：同一份 92 个测试二进制，macos 约 7 分钟、linux 约 7.5 分钟，
-    # 而 Windows 上每个二进制都要现起 MinGW gcc，进程创建被 Defender 实时扫描拖慢，
-    # 实测 14 分钟仍跑不完（job 被 15 分钟上限掐掉，日志只剩 The operation was canceled）。
     timeout-minutes: ${{ matrix.timeout }}
     defaults:
       run:
@@ -34,19 +37,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            cc: cc
-            timeout: 20
-          - os: macos-15-intel
-            cc: cc
-            timeout: 25
-          - os: macos-latest
-            cc: cc
-            timeout: 25
+          - { os: ubuntu-latest, cc: cc, timeout: 20, shards: 3, shard: 1 }
+          - { os: ubuntu-latest, cc: cc, timeout: 20, shards: 3, shard: 2 }
+          - { os: ubuntu-latest, cc: cc, timeout: 20, shards: 3, shard: 3 }
+          - { os: macos-15-intel, cc: cc, timeout: 25, shards: 3, shard: 1 }
+          - { os: macos-15-intel, cc: cc, timeout: 25, shards: 3, shard: 2 }
+          - { os: macos-15-intel, cc: cc, timeout: 25, shards: 3, shard: 3 }
+          - { os: macos-latest, cc: cc, timeout: 25, shards: 2, shard: 1 }
+          - { os: macos-latest, cc: cc, timeout: 25, shards: 2, shard: 2 }
           # Windows runner 自带 MinGW gcc（C:\mingw64\bin 在 PATH），但无 `cc` 别名。
-          - os: windows-latest
-            cc: gcc
-            timeout: 55
+          - { os: windows-latest, cc: gcc, timeout: 30, shards: 2, shard: 1 }
+          - { os: windows-latest, cc: gcc, timeout: 30, shards: 2, shard: 2 }
     env:
       CC: ${{ matrix.cc }}
     steps:
@@ -67,21 +68,67 @@ jobs:
       - name: 确认 C 编译器
         run: ${{ matrix.cc }} --version
 
-      - name: 构建
-        run: cargo build --locked --workspace
+      # 按测试二进制并行 + 分片（scripts/test-fast.sh）：cargo test 串行启动每个二进制，
+      # 二进制彼此独立；脚本先用 cargo test --release --no-run 一次性编好 release 版 lx
+      # 与测试二进制，再按权重均衡把本片套件并行跑完（每二进制内部仍 --test-threads 多线程）。
+      # 语义与 cargo test 完全一致：各片并集 = 全部套件，任一二进制失败/超时即非 0。
+      - name: 单元测试（release 编译器，按二进制并行 + 分片）
+        env:
+          TEST_PROFILE: release
+          TEST_SHARDS: ${{ matrix.shards }}
+          TEST_SHARD: ${{ matrix.shard }}
+          TEST_TIMEOUT: 300
+          TEST_LOG_DIR: test-fast-logs
+        run: bash scripts/test-fast.sh
 
-      # 文档/示例门禁单独用 release 版编译器：debug 的 lexer/parser/sema 慢 3 倍，
-      # 文档代码块校验（74 个 md、358 个块、每个块都重跑一遍 core 前端 + 起一次 cc）
-      # 实测从 169 s 降到 50 s。debug 构建仍要给 scripts/test-fast.sh 编测试二进制用。
+      - name: 上传失败诊断
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag-test-${{ matrix.os }}-s${{ matrix.shard }}
+          path: test-fast-logs
+          retention-days: 7
+
+  # 必过门禁②：文档示例、参考手册、示例冒烟、丢弃豁免审计。从单元测试 job 拆出来
+  # 并行跑（不再等单元测试跑完），每 OS 独立跑一份保持原有平台覆盖不变。
+  # 文档门禁走 release 版编译器（debug 的 lexer/parser/sema 慢 3 倍，50s→169s 的差别）。
+  checks:
+    name: 文档与门禁 (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ matrix.timeout }}
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, cc: cc, timeout: 15 }
+          - { os: macos-15-intel, cc: cc, timeout: 20 }
+          - { os: macos-latest, cc: cc, timeout: 20 }
+          - { os: windows-latest, cc: gcc, timeout: 25 }
+    env:
+      CC: ${{ matrix.cc }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: 安装 Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 缓存 cargo 产物
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: 确认 C 编译器
+        run: ${{ matrix.cc }} --version
+
       - name: 构建 release（供文档/示例门禁）
         run: cargo build --release --locked -p lx
-
-      # 按测试二进制并行（scripts/test-fast.sh）：cargo test 串行启动每个二进制，
-      # 墙钟由最慢的那个决定；二进制彼此独立进程，并行后墙钟≈最慢二进制×轮数。
-      # 每个二进制内部仍按 --test-threads 多线程跑用例；默认并行度 min(核数, 4)，
-      # runner 核少自动降。语义与 cargo test 完全一致（任一二进制失败即非 0）。
-      - name: 单元测试（按二进制并行）
-        run: bash scripts/test-fast.sh
 
       # 用 cargo run 而非 lx.sh：lx.sh 拼二进制路径时没带 .exe，Windows 上会找不到。
       - name: 文档代码块校验
@@ -101,31 +148,30 @@ jobs:
         # 审计违规（W0123–W0126）阻断：原因非法、判据文件写豁免、豁免成片出现、
         # no-channel 缺同文件上报调用。W0121 本身仍只告警（存量清零后再转门禁）。
         run: |
-          out=$(cargo run --locked --quiet -p lx -- check core/*.lx $(find examples -name "*.lx" | sort) 2>&1 || true)
+          out=$(cargo run --release --locked --quiet -p lx -- check core/*.lx $(find examples -name "*.lx" | sort) 2>&1 || true)
           if echo "$out" | grep -qE 'W012[3-6]'; then
             echo "$out" | grep -E 'W012[3-6]'
             echo "::error::丢弃豁免审计违规"
             exit 1
           fi
 
-      # 私有仓库的 job 日志要 admin 才拉得到；失败时把「生成结果 + 测试输出」
-      # 传成 artifact，任何人都能用 artifacts API 下载排查。
+      # 失败诊断只收集 reference 生成结果与工作区状态：单元测试已经在 test job 跑过
+      # 并把日志作为 artifact 上传，这里不再重跑整轮 cargo test（串行跑一遍要十几分钟，
+      # 且会把失败 job 的墙钟白白拉长）。仓库公开后 job 日志本身也可直接查看。
       - name: 失败诊断（收集产物）
         if: failure()
         run: |
-          cargo run --locked --quiet -p lx -- reference -o gen.reference.md || true
-          cargo test --locked --workspace > test.log 2>&1 || true
+          cargo run --release --locked --quiet -p lx -- reference -o gen.reference.md || true
           git status --porcelain > status.txt || true
-          ls -l gen.reference.md test.log status.txt || true
+          ls -l gen.reference.md status.txt || true
 
       - name: 上传失败诊断
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: diag-${{ matrix.os }}
+          name: diag-checks-${{ matrix.os }}
           path: |
             gen.reference.md
-            test.log
             status.txt
           retention-days: 7
 

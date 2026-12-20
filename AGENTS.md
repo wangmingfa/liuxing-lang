@@ -81,7 +81,7 @@
   ```sh
   cd "$REPO-<suffix>"                              # 你的 worktree，先把门禁跑完
   source env.sh
-  ./scripts/test-fast.sh                          # 单元 + 集成测试（快轮：并行跑，CI 仍跑标准 cargo test）
+  ./scripts/test-fast.sh                          # 单元 + 集成测试（快轮：并行跑；CI 跑同一脚本的 release + 分片模式）
   ./target/debug/lx check docs/tutorial/*.md docs/design/*.md --verify-output
   ./target/debug/lx reference --check
   ./target/debug/lx fmt --check core/*.lx $(find examples -name "*.lx" | sort) tests/core/*.lx
@@ -129,7 +129,7 @@
 六条命令，缺一条都不算绿：
 
 ```sh
-./scripts/test-fast.sh                                        # 单元 + 集成测试（快轮；标准版 cargo test -p lx 由 CI 跑）
+./scripts/test-fast.sh                                        # 单元 + 集成测试（快轮；CI 跑同一脚本的 release + 分片模式）
 ./target/debug/lx check docs/tutorial/*.md docs/design/*.md --verify-output    # 文档代码块与行尾输出注释（教程 + 设计稿）
 ./target/debug/lx reference --check                          # 22 章 Reference 与 core/sema 源码一致（改了 API 要重跑生成器）
 ./target/debug/lx fmt --check core/*.lx $(find examples -name "*.lx" | sort) tests/core/*.lx
@@ -144,10 +144,13 @@ cargo fmt --check
 **新 worktree 首轮**再加 ≈12s 编译（`cargo build -p lx` 3.9s + 48 个测试二进制 8.4s）。
 
 **本地门禁与 CI 的分工**：本地六条第 1 条用快轮脚本，为的是多 agent 并行开发时不互相拖慢；
-它与标准 `cargo test -p lx` 三个差别——只跑 `-p lx`（不含 workspace 其它 crate）、测试内 `lx`
+它与 `cargo test -p lx` 三个差别——只跑 `-p lx`（不含 workspace 其它 crate）、测试内 `lx`
 用 `-O0`、套件并行启动——但**用例集合和断言完全一致**，退出码口径也一致（任一失败即非 0）。
-权威的**标准路径在 GitHub CI**：`cargo test --locked --workspace` 四平台 + `LX_OPT_LEVEL` 默认 O1，
-CI 绿才算真绿。所以本地快轮红了一定要修，本地绿了也别忘 CI 才是最终裁判。
+权威的**标准路径在 GitHub CI**：四平台各跑 `scripts/test-fast.sh`（`TEST_PROFILE=release` 用
+release 版 lx/测试二进制，按套件耗时 `TEST_SHARDS/TEST_SHARD` 分片到多个并行 runner，各片
+并集覆盖全部套件；单套件 `TEST_TIMEOUT=300` 超时判失败；`LX_OPT_LEVEL=0`），外加独立
+`checks` job 跑文档/参考手册/示例冒烟/丢弃审计。CI 绿才算真绿。所以本地快轮红了一定要修，
+本地绿了也别忘 CI 才是最终裁判。
 
 > `lx check` 的多文件检查与 `--verify-output` 文档块并行度：默认 CPU 核数，环境变量 `LX_JOBS=N`
 > 可覆盖（1 = 串行），`lx check -j N` 显式值优先。`.lx` 按文件并行（worker = min(budget, .lx 文件数)），
