@@ -42,6 +42,10 @@
 //!   算法重排（X1–X10 显式格式 + W1–W7 + BD16/N0 括号 + N1/N2 + I1/I2 + L1/L2）；
 //!   base_level 由调用方显式传入，auto 方向 / ES-ET-CS 细分 / 深层嵌套 isolate 与
 //!   多层嵌套括号为边界，对拍锚点取自 Unicode 官方 BidiCharacterTest.txt
+//! - `lxui::linebreak`：`line_break_class` / `break_between` / `line_breaks` /
+//!   `wrap_text` / `wrap_to_string`，按 UAX #14 断点规则子集 + 贪心装箱（宽度单位=
+//!   字素簇，不测像素，像素宽度待 shaping）；122 个高一致类对对齐官方 LineBreakTest.txt。
+//!   `Widget::rich_text` 依赖它预断行（§5.1 第 84 个标签），属性表为区间子集，边界见注释
 //!
 //! 布局组 widget 构造函数（设计稿阶段 5 第一批）：
 //! - `lxui::widget`：布局组 17 标签中的 16 个新增构造函数（`container` 已存在保留）：
@@ -149,13 +153,15 @@
 //!   `layout_widget` 求解后打印节点数与根矩形。验收锚点：5 节点、根 320x160。
 //!
 //! DSL 标签绑定层（设计稿 §5.2 / §7.19）：
-//! - `lxui::dsl`：为 §5.1 的 84 个标签中的 83 个提供同名 `pub` 自由函数（`rich-text`
-//!   依赖行排版，不提供），逐个转发到 `Widget::xxx` 关联函数。`ui` 标签只映射到自由
+//! - `lxui::dsl`：为 §5.1 的 84 个标签全部提供同名 `pub` 自由函数，逐个转发到
+//!   `Widget::xxx` 关联函数（`rich-text` 随阶段 2 行排版补齐）。`ui` 标签只映射到自由
 //!   函数，故需这一层把关联函数暴露成标签可用的入口；形参带 `~` 默认值，容器类
 //!   末位 `children~: Vec<Widget>` 承接子节点，文本类 `content~` 承接纯文本子节点。
 //!   lx 无 glob import，用户逐个 `use lxui::dsl::column` 等再写 `ui` 标签。
 //! - `examples/dsl/`：六组标签 / 属性默认值 / 纯文本子节点 / `${expr}` 插值 /
 //!   多根 spread / layout 求解，验收锚点：12 节点、根 320x200。
+//! - `examples/linebreak_demo/`：阶段 2 行排版（UAX #14）——类归属 / 规则真值 /
+//!   断行数 / 贪心装箱 / 富文本预断行 / DSL `<rich-text>` 标签。
 //!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
