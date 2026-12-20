@@ -1942,13 +1942,15 @@ fn build_split(
         }
     }
     let mut link = std::process::Command::new(&link_spec.cc);
-    // ldflags 默认 = [-pthread, -lm]：libm 供 sqrt/pow/floor/ceil 的符号，
-    // macOS 是空操作、Linux/MinGW 缺它会 undefined reference。
-    link.args(&link_spec.ldflags);
     link.arg("-o").arg(&exe_path);
     for o in &objs {
         link.arg(o);
     }
+    // ldflags 默认 = [-pthread, -lm]：libm 供 sqrt/pow/floor/ceil 的符号，
+    // macOS 是空操作、Linux/MinGW 缺它会 undefined reference。
+    // 必须排在对象文件之后：Ubuntu 的 ld 默认 --as-needed，放在前面时还没出现
+    // 未定义符号，-lm 会被丢弃，链接期报 floorf/ceilf/sqrtf undefined reference。
+    link.args(&link_spec.ldflags);
     match link.status() {
         Ok(s) if s.success() => {}
         Ok(s) => {
@@ -2368,12 +2370,12 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
     objs.extend(ffi_objs);
 
     let mut link = std::process::Command::new(&spec.cc);
-    // ldflags 默认 = [-pthread, -lm]：与旧口径一致（libm 供 sqrt/pow 等符号）
-    link.args(&spec.ldflags);
     link.arg("-o").arg(&exe_path);
     for o in &objs {
         link.arg(o);
     }
+    // ldflags 必须排在对象文件之后（见上：Linux 默认 --as-needed 会丢弃前置的 -lm）
+    link.args(&spec.ldflags);
     match link.status() {
         Ok(s) if s.success() => {}
         Ok(s) => {
