@@ -585,7 +585,21 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **纯 lx 便利层**（不碰 FFI，可独立测）：`shaped_width`（x_advance 之和，26.6 定点，是行排版像素宽度的度量来源）、`glyph_count`/`cluster_of`/`has_ligature`/`ligature_count`（cluster 跳号或共享 = GSUB 合字的可观测信号，无需知道字体私有 gid；整段合成单字形时无相邻对可判，用 `glyph_len < 码点数` 补充）、`all_advances_nonnegative`/`first_glyph`。`shape_ltr`/`shape_rtl` 用 UAX #9 level 口径（0/1，与 bidi.lx 一致）。
 - **边界（不虚标完整）**：只做 shaping 的「绑引擎 + 取结果」，不内联任何 GSUB/GPOS 表解析；字形 ID 是字体私有值，示例只断言结构性事实不合数字；脚本固定 LATIN、语言固定 en（多样式 span / 多 script / 字体大小与 DPI 换算留后续）；静态缓冲上限 4096 字形（UI 文本够用，超出截断）；示例字体路径写死 macOS Arial，非 mac 或缺 brew 时回归测试跳过。
 - 示例 `packages/lxui/examples/shaping_demo/`（用 Arial.ttf 对 fi/office/hello shaping + 缺字体降级，打印 chars/glyphs/合字/宽度/cluster 单调）；回归 `crates/lx/tests/lxui.rs::shaping_demo_harfbuzz_glyphs_and_ligatures`（探测字体与库，缺则跳过，有则断言合字与宽度结构）。
-- 后续：阶段 0 FFI 地基的完整交付（target 选择器 CLI、交叉编译前缀）与无障碍（P11）仍未落地；本批只把 shaping 的 FFI 通路打通并接上文本栈。
+- 后续：阶段 0 FFI 地基的完整交付（target 选择器 CLI、交叉编译前缀）仍未落地；本批只把 shaping 的 FFI 通路打通并接上文本栈。
+
+### 7.22 阶段 2 第五批：P11 无障碍语义层（纯 lx 先行，FFI 后置）
+
+按 P11=A（阶段 7 排期，但纯 lx 语义树先行，同 shaping 模式）落地无障碍语义层——从 Widget 值树导出扁平 A11yNode 树，FFI 绑 AT-SPI / UIA / NSAccessibility 后置。
+
+- **模块**（`packages/lxui/accessibility.lx`）：`A11yRole` 常量（`ROLE_TEXT`/`ROLE_BUTTON`/`ROLE_CHECKBOX`/`ROLE_RADIO`/`ROLE_SWITCH`/`ROLE_IMAGE`/`ROLE_GRAPHIC`/`ROLE_CONTAINER`/`ROLE_GROUP`/`ROLE_LINK`/`ROLE_CUSTOM`/`ROLE_HEADING`/`ROLE_NONE`）；`A11yState`（focusable/checked/disabled/expanded/hidden，从 Widget 现有字段推断）；`A11yNode`（role/label/description/states/children，扁平树，children 存索引）；`extract_accessibility(widget: &Widget) -> Vec<A11yNode>` 主入口。
+- **角色推断**：从 `Content` 变体推断（Text→Text, Check→Checkbox, Radio→Radio, Switch→Switch, Image→Image, Drawing→Graphic, Box 有子节点→Container, Box 无子节点→None, Rule→None 装饰跳过, Custom→Custom）；`Widget::with_a11y_role(role)` 显式覆盖（按钮/toggle 等 Content::Text 需显式角色）。
+- **标签提取**：`Content::Text { text }` → label；其余 → 空串。
+- **状态推断**：`focusable`（Widget.focusable）、`checked`（Check.checked / Switch.on / Radio.on）。
+- **装饰性跳过**：`ROLE_NONE` 且无子节点 → 跳过（不入树）；`ROLE_NONE` 有子节点 → 只递归子节点（装饰性容器不入树但子节点保留）。
+- **Widget 改动**：`Widget` 加 `a11y_role: Option<u32>` 字段（默认 None），`Widget::new` 补 `a11y_role: Option::None`，`with_a11y_role` 链式 setter（`self` + `let mut w = self` 模式，同 `scroll_to`）。
+- **边界（明确不做）**：平台 API 绑定（AT-SPI / UIA / NSAccessibility）、屏幕阅读器冒烟、实时焦点跟踪（focused 是静态推断非运行时事件）、ARIA live region、键盘导航树（只导出语义不导出导航顺序）。
+- 示例 `packages/lxui/examples/accessibility_demo/`（文本/按钮/复选框/开关/容器/装饰跳过/嵌套/focusable）；回归 `crates/lx/tests/lxui.rs::accessibility_demo_role_inference_and_tree`。
+- 踩坑：lx 无 `assert_eq!` 宏（demo 只用 println，由 Rust 测试验证）；lx `match` 分支不能 `return`（改纯表达式）；lx 不支持 `if let`（改 match）；lx `mut self` 参数不可用（改 `self` + `let mut w`）；lx 不能从 `&Vec` 迭代也不能从借用 move（改索引遍历 `for i in 0..n` + `&w.children[i]`）；lx `&mut Vec` 传函数后不能再调方法（改返回值模式 `extract_rec` 返回 `Vec<A11yNode>`）；`Vec::new()` 需类型标注；`*r` 解引用不适用于非引用（match `&Option<u32>` 得 `r: &u32` 但 lx `*` 只作用于引用，改 match 直接取值）；children 只存直接子节点首节点索引（非全部后代）；`Content::Box` 有子节点 → `ROLE_CONTAINER`（非装饰跳过）。
 
 ## 8. 明确不做（省得下次重复讨论）
 
@@ -619,7 +633,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 | P8 | 文本子节点语义 | A 纯文本子节点即内容实参 / B 必须显式 `text="..."` | **A** | **A** | A 与 HTML 直觉一致；B 让 `<button>Add</button>` 写不顺 |
 | P9 | 包结构（单层依赖限制） | 结构：A 合并成 2 包 / B 先解依赖传递 / C 入口包统一拼合 | 结构 **A**（`lxpf+lxr+lxui` 合成一个 lib 包） | **A**（合并为 2 包，框架本体 lib 包名 `lxui`） | B 要动 `manifest.rs`/`module.rs`，是包管理条目范围，别为复刻先动。包名已定：框架本体与项目同名 `lxui`（对上游 `cpui`），2026-12-16 拍定，不再单独保留 `cpui` 包名 |
 | P10 | 是否把「命名参数 + 默认值 + 集合字面量」列为复刻硬前置 | A 是 / B 先做位置式展开回退 | **A** | **A**（命名参数、默认值已落地；集合初始化字面量待做） | B 会让 DSL 稿 §12 的「表驱动默认值」复活（上一版已撤销） |
-| P11 | 无障碍排期 | A 阶段 7 / B 提前到阶段 5 / C 划出范围 | **A** | **A** | B 会让每加一个 widget 都要维护一棵语义树，工作量翻倍 |
+| P11 | 无障碍排期 | A 阶段 7 / B 提前到阶段 5 / C 划出范围 | **A** | **A**（纯 lx 语义树已落地，FFI 后置） | B 会让每加一个 widget 都要维护一棵语义树，工作量翻倍 |
 | P12 | i18n 口径 | A 简化表 + 复数子集 / B 完整 Fluent / C v1 不做 | **A** | **A** | B 要搬 fluent-syntax 解析器，纯自研量大 |
 | P13 | 帧内重建到稳定的实现 | A 框架内循环重跑 build（带上限）/ B 单趟 + 下一帧生效 | **A**（对齐 cpui「不会晚一帧」） | **A** | A 要求事件派发与状态读取可重入，回调不能改外部世界两次 |
 | P14 | 复刻代码放哪 / 是否登记看板 | A 本稿只设计，先不动 TASKS / B 按阶段拆条目登记 | **A**（要登记时按看板规矩走查重 + worktree） | **A** | 这条与阶段 5 的墙有关：登记前先确认档期，否则占坑不做会挡别人 |

@@ -51,6 +51,12 @@
 //!   `shaped_width`/`has_ligature`/`ligature_count`/`cluster_of` 等纯 lx 便利层。
 //!   extern 与 `-lharfbuzz` 由调用方 `lx.toml [[ffi]]` 提供，本包保持纯 lx；
 //!   字形 ID 是字体私有值，只断言结构性事实，缺字体/缺库降级为 0 字形。
+//! - `lxui::accessibility`：无障碍语义层（设计稿 P11=A，阶段 7 排期，纯 lx 先行）——
+//!   `A11yRole` 常量（Text/Button/Checkbox/Radio/Switch/Image/Graphic/Container/Group/
+//!   Link/Custom/Heading）、`A11yState`（focusable/checked/disabled/expanded/hidden）、
+//!   `A11yNode`（扁平树，children 存索引）、`extract_accessibility` 从 Widget 值树导出
+//!   语义树，角色从 Content 推断或 `Widget::with_a11y_role` 显式覆盖，标签从文本内容取。
+//!   FFI 绑 AT-SPI / UIA / NSAccessibility 后置。
 //!
 //! 布局组 widget 构造函数（设计稿阶段 5 第一批）：
 //! - `lxui::widget`：布局组 17 标签中的 16 个新增构造函数（`container` 已存在保留）：
