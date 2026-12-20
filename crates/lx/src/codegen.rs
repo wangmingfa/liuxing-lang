@@ -1426,6 +1426,7 @@ fn test_main(tests: &[String]) -> String {
         let _ = writeln!(s, "        puts(\"{}\");", esc(t));
     }
     s.push_str("        return 0;\n    }\n");
+    s.push_str("    lx_runtime_init();\n");
     s.push_str("    lx_init_globals();\n");
     s.push_str(
         "    if (argc > 1) {\n        if (!lx_test_dispatch(argv[1])) {\n            fprintf(stderr, \"error: 未知测试 `%s`\\n\", argv[1]);\n            return 2;\n        }\n        lx_gc_report();\n        return 0;\n    }\n",
@@ -8303,6 +8304,14 @@ static int64_t lx_deadline_in(int64_t ms) {
     return lx_now_ms() + (ms > 0 ? ms : 0);
 }
 
+/* 进程级初始化：Linux 上向已关闭 socket 写入默认触发 SIGPIPE 杀进程；
+   TLS（SSL_write）等路径无法逐次传 MSG_NOSIGNAL，统一在入口忽略该信号。 */
+static void lx_runtime_init(void) {
+#ifndef _WIN32
+    signal(SIGPIPE, SIG_IGN);
+#endif
+}
+
 /* 命令行参数：`int main(argc, argv)` 一进来就把用户参数记下（跳过 argv[0] 程序名），
    `args()` 再按需包成 `Vec<str>`。不复制字符串——argv 活到进程退出，`lx_str` 直接
    指向它；因此 `args()` 里只有 Vec 增长会分配，和 `lines()`/`split()` 一个量级。 */
@@ -13614,11 +13623,11 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             }
             if let Some((err_tag, retc)) = main_err {
                 self.out.push_str(&format!(
-                    "int main(int argc, char **argv) {{\n    lx_args_capture(argc, argv);\n    lx_init_globals();\n    {retc} _lx_main_r = lx_main();\n    int _lx_rc = 0;\n    if (_lx_main_r.tag == {err_tag}) {{\n        lx_str _lx_err = _lx_main_r.u.Err.f0;\n        fprintf(stderr, \"error: %.*s\\n\", (int)_lx_err.len, _lx_err.data ? _lx_err.data : \"\");\n        _lx_rc = 1;\n    }}\n    lx_cleanup_exit_hook();\n    lx_cleanup_spill_free();\n    lx_gc_report();\n    lx_gc_free_all();\n    return _lx_rc;\n}}\n"
+                    "int main(int argc, char **argv) {{\n    lx_runtime_init();\n    lx_args_capture(argc, argv);\n    lx_init_globals();\n    {retc} _lx_main_r = lx_main();\n    int _lx_rc = 0;\n    if (_lx_main_r.tag == {err_tag}) {{\n        lx_str _lx_err = _lx_main_r.u.Err.f0;\n        fprintf(stderr, \"error: %.*s\\n\", (int)_lx_err.len, _lx_err.data ? _lx_err.data : \"\");\n        _lx_rc = 1;\n    }}\n    lx_cleanup_exit_hook();\n    lx_cleanup_spill_free();\n    lx_gc_report();\n    lx_gc_free_all();\n    return _lx_rc;\n}}\n"
                 ));
             } else {
                 self.out.push_str(
-                    "int main(int argc, char **argv) {\n    lx_args_capture(argc, argv);\n    lx_init_globals();\n    lx_main();\n    lx_cleanup_exit_hook();\n    lx_cleanup_spill_free();\n    lx_gc_report();\n    lx_gc_free_all();\n    return 0;\n}\n",
+                    "int main(int argc, char **argv) {\n    lx_runtime_init();\n    lx_args_capture(argc, argv);\n    lx_init_globals();\n    lx_main();\n    lx_cleanup_exit_hook();\n    lx_cleanup_spill_free();\n    lx_gc_report();\n    lx_gc_free_all();\n    return 0;\n}\n",
                 );
             }
         } else {
@@ -38592,8 +38601,21 @@ fn main() {{}}"
         assert!(c.contains("    lx_cleanup_spill(&_lx_rep);\n"), "{c}");
         assert!(
             c.contains(
-                "int main(int argc, char **argv) {\n    lx_args_capture(argc, argv);\n    lx_init_globals();\n    lx_main();\n    lx_cleanup_exit_hook();\n    lx_cleanup_spill_free();\n"
+                "int main(int argc, char **argv) {\n    lx_runtime_init();\n    lx_args_capture(argc, argv);\n    lx_init_globals();\n    lx_main();\n    lx_cleanup_exit_hook();\n    lx_cleanup_spill_free();\n"
             ),
+            "{c}"
+        );
+    }
+
+    #[test]
+    fn posix_sigpipe_ignored_at_startup() {
+        // Linux 上写已关闭的 socket 默认触发 SIGPIPE（exit 141）；TLS 等路径
+        // 不能逐次传 MSG_NOSIGNAL，入口统一忽略。
+        let (c, d) = gen_c("fn main() { }");
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("signal(SIGPIPE, SIG_IGN);"), "{c}");
+        assert!(
+            c.contains("int main(int argc, char **argv) {\n    lx_runtime_init();\n"),
             "{c}"
         );
     }
