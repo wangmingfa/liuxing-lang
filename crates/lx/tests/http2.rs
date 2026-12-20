@@ -792,7 +792,10 @@ async fn main(): Result<(), str> {{
         Result::Ok(ra) => println("a " + ra.text()),
         Result::Err(ea) => println("a ERR " + ea),
     }}
-    println("closed " + to_string(close_all()) + " " + to_string(close_all()))
+    // 两次 close_all 显式按顺序求值，不依赖 C 函数实参求值顺序（GCC 从右到左）
+    let c1 = close_all()
+    let c2 = close_all()
+    println("closed " + to_string(c1) + " " + to_string(c2))
     let b = get("https://localhost:{port}/b").await
     match b {{
         Result::Ok(rb) => println("b " + rb.text()),
