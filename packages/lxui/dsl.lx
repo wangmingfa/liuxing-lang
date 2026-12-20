@@ -1,0 +1,448 @@
+// lxui 的 `ui` DSL 标签绑定层：把设计稿 §5.1 的 84 个标签暴露成 snake_case
+// 自由函数，`ui` 前缀的标签在编译期映射到这些函数（全小写 → 同名自由函数，
+// kebab-case → snake_case），再由它们转发到 `Widget::xxx` 关联函数。
+//
+// 为什么需要这一层：`ui` 标签只映射到**自由函数**，而 lxui 的构造函数在
+// `impl Widget` 里是关联函数（`Widget::column` 等），标签不能直接指向它们。
+// 本模块逐个提供同名自由函数，形参带 `~` 默认值，缺属性走默认值；容器类的
+// `children~: Vec<Widget>` 承接元素子节点，文本类的 `content~` 承接纯文本子节点。
+//
+// 用法（lx 无 glob import，逐个 use 需要的标签）：
+//   use lxui::dsl::column
+//   use lxui::dsl::text
+//   let page = ui`<column gap="12"><text>hi</text></column>`
+//
+// 边界：`rich-text` 依赖行排版（阶段 2 剩余），本层不提供；其余 83 个标签齐备。
+// 设计口径见 docs/design/流星语言lxui设计-v1.md §5.2、§7.19。
+
+use @color::Color
+use @style::Style
+use @widget::Widget
+
+// ---- 布局组（17 标签）----
+
+/// 水平排列容器。
+pub fn row(gap~: f32 = 8.0f32, p~: f32 = 8.0f32, children~: Vec<Widget> = Vec::new()): Widget {
+    return Widget::row(gap, p, children)
+}
+
+/// 垂直排列容器。
+pub fn column(gap~: f32 = 8.0f32, p~: f32 = 8.0f32, children~: Vec<Widget> = Vec::new()): Widget {
+    return Widget::column(gap, p, children)
+}
+
+/// 自动换行流式容器。
+pub fn flow(gap~: f32 = 8.0f32, p~: f32 = 8.0f32, children~: Vec<Widget> = Vec::new()): Widget {
+    return Widget::flow(gap, p, children)
+}
+
+/// 网格容器，`cols` 为列数。
+pub fn grid(gap~: f32 = 8.0f32, p~: f32 = 8.0f32, cols~: u32 = 2, children~: Vec<Widget> = Vec::new()): Widget {
+    return Widget::grid(gap, p, cols, children)
+}
+
+/// 网格列数容器。
+pub fn grid_cols(cols~: u32 = 2, children~: Vec<Widget> = Vec::new()): Widget {
+    return Widget::grid_cols(cols, children)
+}
+
+/// 层叠容器。
+pub fn stack(children~: Vec<Widget> = Vec::new()): Widget {
+    return Widget::stack(children)
+}
+
+/// 通用容器盒。
+pub fn container(gap~: f32 = 0.0f32, children~: Vec<Widget> = Vec::new()): Widget {
+    let style = Style::default().gap(gap)
+    return Widget::container(style, children)
+}
+
+/// 卡片容器。
+pub fn card(gap~: f32 = 8.0f32, p~: f32 = 8.0f32, children~: Vec<Widget> = Vec::new()): Widget {
+    return Widget::card(gap, p, children)
+}
+
+/// 可调整大小容器。
+pub fn resizable(children~: Vec<Widget> = Vec::new()): Widget {
+    return Widget::resizable(children)
+}
+
+/// 可滚动容器。
+pub fn scroll(children~: Vec<Widget> = Vec::new()): Widget {
+    return Widget::scroll(children)
+}
+
+/// 浮层容器。
+pub fn overlay(children~: Vec<Widget> = Vec::new()): Widget {
+    return Widget::overlay(children)
+}
+
+/// 分隔线。
+pub fn separator(): Widget {
+    return Widget::separator()
+}
+
+/// 占位盒。
+pub fn spacer(w~: f32 = 8.0f32, h~: f32 = 8.0f32): Widget {
+    return Widget::spacer(w, h)
+}
+
+/// 可用宽度容器。
+pub fn available_width(children~: Vec<Widget> = Vec::new()): Widget {
+    return Widget::available_width(children)
+}
+
+/// 分段容器。
+pub fn segmented(children~: Vec<Widget> = Vec::new()): Widget {
+    return Widget::segmented(children)
+}
+
+/// 步骤容器。
+pub fn steps(children~: Vec<Widget> = Vec::new()): Widget {
+    return Widget::steps(children)
+}
+
+/// 面包屑容器。
+pub fn breadcrumb(children~: Vec<Widget> = Vec::new()): Widget {
+    return Widget::breadcrumb(children)
+}
+
+// ---- 文本与展示组（14 标签，rich-text 不实现）----
+
+/// 正文文本。
+pub fn text(content~: str = "", size~: f32 = 14.0f32): Widget {
+    return Widget::text(Style::default(), content, size, Color::black())
+}
+
+/// 标题文本。
+pub fn heading(content~: str = "", size~: f32 = 18.0f32): Widget {
+    return Widget::heading(content, size, Color::black())
+}
+
+/// 大标题文本。
+pub fn title(content~: str = "", size~: f32 = 22.0f32): Widget {
+    return Widget::title(content, size, Color::black())
+}
+
+/// 图标占位。
+pub fn icon(src~: str = "", size~: f32 = 24.0f32): Widget {
+    return Widget::icon(src, size)
+}
+
+/// 图像占位。
+pub fn image(src~: str = "", w~: f32 = 32.0f32, h~: f32 = 32.0f32): Widget {
+    return Widget::image(Style::default(), w, h, src)
+}
+
+/// 头像。
+pub fn avatar(src~: str = "", size~: f32 = 32.0f32): Widget {
+    return Widget::avatar(src, size)
+}
+
+/// 徽标。
+pub fn badge(content~: str = ""): Widget {
+    return Widget::badge(content, Color::black())
+}
+
+/// 警告条，`level` 为 "info"/"warning"/"error"。
+pub fn alert(content~: str = "", level~: str = "info"): Widget {
+    return Widget::alert(content, level)
+}
+
+/// 键帽。
+pub fn kbd(key~: str = ""): Widget {
+    return Widget::kbd(key)
+}
+
+/// 骨架屏占位。
+pub fn skeleton(w~: f32 = 40.0f32, h~: f32 = 16.0f32): Widget {
+    return Widget::skeleton(w, h)
+}
+
+/// 加载指示器。
+pub fn spinner(size~: f32 = 24.0f32): Widget {
+    return Widget::spinner(size)
+}
+
+/// 进度条。
+pub fn progress(value~: f32 = 0.0f32, max~: f32 = 100.0f32, w~: f32 = 120.0f32): Widget {
+    return Widget::progress(value, max, w)
+}
+
+/// 空状态。
+pub fn empty(content~: str = ""): Widget {
+    return Widget::empty(content)
+}
+
+// ---- 输入与控件组（25 标签）----
+
+/// 按钮。
+pub fn button(label~: str = "", variant~: str = "primary"): Widget {
+    return Widget::button(label, variant)
+}
+
+/// 切换按钮。
+pub fn toggle(on~: bool = false, label~: str = ""): Widget {
+    return Widget::toggle(on, label)
+}
+
+/// 切换按钮组。
+pub fn toggle_group(children~: Vec<Widget> = Vec::new()): Widget {
+    return Widget::toggle_group(children)
+}
+
+/// 复选框。
+pub fn checkbox(checked~: bool = false): Widget {
+    return Widget::checkbox(checked)
+}
+
+/// 单选按钮。
+pub fn radio(on~: bool = false): Widget {
+    return Widget::radio(Style::default(), on)
+}
+
+/// 单选按钮组。
+pub fn radio_group(children~: Vec<Widget> = Vec::new()): Widget {
+    return Widget::radio_group(children)
+}
+
+/// 开关。
+pub fn switch(on~: bool = false): Widget {
+    return Widget::switch(Style::default(), on)
+}
+
+/// 滑块。
+pub fn slider(value~: f32 = 0.0f32, max~: f32 = 100.0f32, w~: f32 = 120.0f32): Widget {
+    return Widget::slider(value, max, w)
+}
+
+/// 范围滑块。
+pub fn range_slider(min~: f32 = 0.0f32, max~: f32 = 100.0f32, w~: f32 = 120.0f32): Widget {
+    return Widget::range_slider(min, max, w)
+}
+
+/// 颜色选择器。
+pub fn color_picker(w~: f32 = 32.0f32, h~: f32 = 32.0f32): Widget {
+    return Widget::color_picker(w, h)
+}
+
+/// 数字输入。
+pub fn number_input(placeholder~: str = ""): Widget {
+    return Widget::number_input(placeholder)
+}
+
+/// 文本输入。
+pub fn text_input(placeholder~: str = ""): Widget {
+    return Widget::text_input(placeholder)
+}
+
+/// 多行文本域。
+pub fn textarea(placeholder~: str = "", h~: f32 = 80.0f32): Widget {
+    return Widget::textarea(placeholder, h)
+}
+
+/// 下拉选择。
+pub fn select(placeholder~: str = ""): Widget {
+    return Widget::select(placeholder)
+}
+
+/// 组合框。
+pub fn combobox(placeholder~: str = ""): Widget {
+    return Widget::combobox(placeholder)
+}
+
+/// 日期选择器。
+pub fn date_picker(w~: f32 = 120.0f32, h~: f32 = 32.0f32): Widget {
+    return Widget::date_picker(w, h)
+}
+
+/// 日期范围选择器。
+pub fn date_range_picker(w~: f32 = 200.0f32, h~: f32 = 32.0f32): Widget {
+    return Widget::date_range_picker(w, h)
+}
+
+/// 日历。
+pub fn calendar(w~: f32 = 240.0f32, h~: f32 = 240.0f32): Widget {
+    return Widget::calendar(w, h)
+}
+
+/// 时间输入。
+pub fn time_input(placeholder~: str = ""): Widget {
+    return Widget::time_input(placeholder)
+}
+
+/// 标签页容器。
+pub fn tabs(children~: Vec<Widget> = Vec::new()): Widget {
+    return Widget::tabs(children)
+}
+
+/// 侧栏项。
+pub fn sidebar_item(label~: str = ""): Widget {
+    return Widget::sidebar_item(label)
+}
+
+/// 可折叠容器。
+pub fn collapsible(children~: Vec<Widget> = Vec::new()): Widget {
+    return Widget::collapsible(children)
+}
+
+/// 手风琴容器。
+pub fn accordion(children~: Vec<Widget> = Vec::new()): Widget {
+    return Widget::accordion(children)
+}
+
+/// 表单容器。
+pub fn form(children~: Vec<Widget> = Vec::new()): Widget {
+    return Widget::form(children)
+}
+
+/// 表单字段。
+pub fn field(label~: str = "", children~: Vec<Widget> = Vec::new()): Widget {
+    return Widget::field(label, children)
+}
+
+// ---- 数据组（8 标签）----
+
+/// 列表。
+pub fn list(children~: Vec<Widget> = Vec::new()): Widget {
+    return Widget::list(children)
+}
+
+/// 键值列表。
+pub fn keyed_list(children~: Vec<Widget> = Vec::new()): Widget {
+    return Widget::keyed_list(children)
+}
+
+/// 表格。
+pub fn table(children~: Vec<Widget> = Vec::new()): Widget {
+    return Widget::table(children)
+}
+
+/// 表格列。
+pub fn table_column(children~: Vec<Widget> = Vec::new()): Widget {
+    return Widget::table_column(children)
+}
+
+/// 树。
+pub fn tree(children~: Vec<Widget> = Vec::new()): Widget {
+    return Widget::tree(children)
+}
+
+/// 树节点。
+pub fn tree_item(children~: Vec<Widget> = Vec::new()): Widget {
+    return Widget::tree_item(children)
+}
+
+/// 分页。
+pub fn pagination(children~: Vec<Widget> = Vec::new()): Widget {
+    return Widget::pagination(children)
+}
+
+/// 描述列表。
+pub fn description_list(children~: Vec<Widget> = Vec::new()): Widget {
+    return Widget::description_list(children)
+}
+
+// ---- 浮层与菜单组（17 标签）----
+
+/// 弹出气泡。
+pub fn popover(children~: Vec<Widget> = Vec::new()): Widget {
+    return Widget::popover(children)
+}
+
+/// 对话框。
+pub fn dialog(title~: str = "", children~: Vec<Widget> = Vec::new()): Widget {
+    return Widget::dialog(title, children)
+}
+
+/// 警告对话框。
+pub fn alert_dialog(title~: str = "", children~: Vec<Widget> = Vec::new()): Widget {
+    return Widget::alert_dialog(title, children)
+}
+
+/// 底部抽屉。
+pub fn sheet(children~: Vec<Widget> = Vec::new()): Widget {
+    return Widget::sheet(children)
+}
+
+/// 侧边抽屉。
+pub fn drawer(children~: Vec<Widget> = Vec::new()): Widget {
+    return Widget::drawer(children)
+}
+
+/// 下拉菜单。
+pub fn dropdown_menu(children~: Vec<Widget> = Vec::new()): Widget {
+    return Widget::dropdown_menu(children)
+}
+
+/// 右键菜单。
+pub fn context_menu(children~: Vec<Widget> = Vec::new()): Widget {
+    return Widget::context_menu(children)
+}
+
+/// 菜单栏。
+pub fn menu_bar(children~: Vec<Widget> = Vec::new()): Widget {
+    return Widget::menu_bar(children)
+}
+
+/// 菜单。
+pub fn menu(children~: Vec<Widget> = Vec::new()): Widget {
+    return Widget::menu(children)
+}
+
+/// 菜单项。
+pub fn menu_item(label~: str = ""): Widget {
+    return Widget::menu_item(label)
+}
+
+/// 子菜单。
+pub fn submenu(label~: str = ""): Widget {
+    return Widget::submenu(label)
+}
+
+/// 菜单标签。
+pub fn menu_label(label~: str = ""): Widget {
+    return Widget::menu_label(label)
+}
+
+/// 菜单分隔线。
+pub fn menu_separator(): Widget {
+    return Widget::menu_separator()
+}
+
+/// 轻提示。
+pub fn toast(message~: str = ""): Widget {
+    return Widget::toast(message)
+}
+
+/// 提示气泡。
+pub fn tooltip(content~: str = ""): Widget {
+    return Widget::tooltip(content)
+}
+
+/// 悬停卡片。
+pub fn hover_card(children~: Vec<Widget> = Vec::new()): Widget {
+    return Widget::hover_card(children)
+}
+
+/// 浮动面板。
+pub fn floating_panel(children~: Vec<Widget> = Vec::new()): Widget {
+    return Widget::floating_panel(children)
+}
+
+// ---- 自绘组（3 标签）----
+
+/// 画布。
+pub fn canvas(w~: f32 = 200.0f32, h~: f32 = 120.0f32): Widget {
+    return Widget::canvas(w, h)
+}
+
+/// 绘制器。
+pub fn painter(w~: f32 = 200.0f32, h~: f32 = 120.0f32): Widget {
+    return Widget::painter(w, h)
+}
+
+/// 自定义控件逃生舱。
+pub fn custom(key~: u64 = 0, revision~: u64 = 0, w~: f32 = 32.0f32, h~: f32 = 32.0f32): Widget {
+    return Widget::custom(Style::default(), key, revision, w, h)
+}
