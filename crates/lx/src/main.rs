@@ -162,7 +162,7 @@ lx — Liuxing 编译器（流星）
         --no-cache       关闭检查结果缓存（.lx 源文件与 .md 代码块），本次全部重新检查
         --stream         边检查边输出：每个文件查完立刻打印它的诊断，不等全部完成
                          （输出按完成顺序，不再保证与串行逐字节一致；汇总仍在末尾）
-  build [<文件.lx|包目录>] [-o <可执行>] [--emit-c] [--c <输出.c>] [--split] [--locked] [--bin <名字>] [--target <os-arch>]
+  build [<文件.lx|包目录>] [-o <可执行>] [--emit-c] [--c <输出.c>] [--split] [--locked] [--bin <名字>] [--target <os-arch>] [--sysroot <路径>] [--cc <编译器>]
         生成可执行文件，默认放在源文件同目录、与源文件同名（Windows 上补 .exe）
         给目录（含 lx.toml）或什么都不给时按该目录的 [[bin]] 选入口（只有一个直接用，多个要 --bin）
         -o <名字>          指定可执行文件名或路径（别名 --out）
@@ -174,12 +174,18 @@ lx — Liuxing 编译器（流星）
         --locked         只校验 lx.lock、不自动更新（对不上报 LX0293）
         --bin <名字>      选 [[bin]] 里的哪个入口；产物名用 [[bin]] 的 name
         --target <os-arch> FFI 目标（如 macos-aarch64/linux-x86_64）；优先于 LX_TARGET
-  run   [<文件|包目录>...] [--split] [--bin <名字>]
+        --sysroot <路径> 交叉编译的目标 sysroot（GCC/clang 的 --sysroot=<路径>）
+        --cc <编译器>     覆盖 CC 环境变量（交叉编译器前缀，如 aarch64-linux-gnu-gcc）
+  run   [<文件|包目录>...] [--split] [--bin <名字>] [--target <os-arch>] [--sysroot <路径>] [--cc <编译器>]
         生成 C99 → 调用 cc 编译到临时目录 → 运行 → 清理，透传程序退出码
         --split          按模块分别编译成 .o 再链接
         .md 文件只运行含顶层 fn main 的代码块，其余跳过
         给目录（含 lx.toml）时按该目录的 [[bin]] 选入口，多个入口要 --bin
         --bin <名字>      不给位置时按当前目录 lx.toml 的 [[bin]] 选入口（同 build）
+        --target/--sysroot/--cc  同 build（run 也走完整构建）
+  target [--target <os-arch>] [--cc <编译器>] [--sysroot <路径>]
+        查看生效的 FFI 目标（os/arch/triple）与构建参数（cc/sysroot）；
+        交叉编译前先跑一遍确认配置。优先级同 build：--target > LX_TARGET > 宿主探测
   new   <目录> [--lib] [--name <包名>]
         生成最小包骨架：lx.toml（含 name/version/kind + [[bin]]）+ main.lx（--lib 则 lib.lx）
   fmt   <文件.lx>... [--check] [--stdout]
@@ -214,7 +220,7 @@ lx — Liuxing 编译器（流星）
 
 
 环境变量：
-  CC                 指定 C 编译器（默认 cc，macOS 上即 clang）
+  CC                 指定 C 编译器（默认 cc，macOS 上即 clang）；build/run 的 --cc 可覆盖
   LX_TARGET          FFI 目标（os / os-arch，别名 darwin→macos、win32→windows）；低于 --target
   LX_OPT_LEVEL       生成 C 的 cc 优化级别 0/1/2/3/s（默认 1；白名单，乱填回退 1）
   LX_JOBS            多文件检查/文档块/测试并行度（默认 CPU 核数；1 = 串行）
@@ -293,6 +299,7 @@ fn dispatch(args: &[String]) -> ExitCode {
         Some("check") => ExitCode::from(check(&args[1..])),
         Some("build") => ExitCode::from(build(&args[1..], false, &[])),
         Some("run") => ExitCode::from(run_cmd(&args[1..])),
+        Some("target") => ExitCode::from(target_cmd(&args[1..])),
         Some("fmt") => ExitCode::from(fmt_cmd(&args[1..])),
         Some("test") => ExitCode::from(test_cmd(&args[1..])),
         Some("new") => ExitCode::from(newpkg::run(&args[1..])),
@@ -1780,6 +1787,8 @@ fn build_split(
     sm: &module::SourceMap,
     cc: &str,
     target: Option<&str>,
+    cc_override: Option<&str>,
+    sysroot: Option<&str>,
     loc: &dyn Fn(usize) -> (String, usize),
 ) -> u8 {
     let (files, diags) = codegen::generate_split(prog, None, loc);
@@ -1796,6 +1805,8 @@ fn build_split(
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "out".to_string());
+    // 产物名按目标平台判 .exe（交叉编译 windows 目标时不再按宿主误判）。
+    let tgt = buildcfg::Target::resolve(target);
 
     // 只吐 C 时：`--c <目录>` 指定目录，否则源码旁 `<stem>.split/`
     // 直接编译时：一律用临时目录，源码树里不留垃圾
@@ -1866,7 +1877,10 @@ fn build_split(
     // 逐单元编译，再链接。运行库 lx_rt.c 走缓存编译（与单文件路径同一套键），
     // 内容不变时不再重编那几千行。
     let mut objs: Vec<std::path::PathBuf> = Vec::new();
-    let spec = build_spec_for(Some(path), target);
+    let spec = build_spec_for(Some(path), target, cc_override, sysroot);
+    if let Some(hint) = spec.cross_toolchain_hint() {
+        eprintln!("{hint}");
+    }
     for (name, _) in &writes {
         if !name.ends_with(".c") {
             continue;
@@ -1917,6 +1931,7 @@ fn build_split(
     }
 
     let exe_path = if run {
+        // 临时可执行文件在本机执行，后缀按宿主判（交叉目标只影响编译参数）。
         let p =
             std::env::temp_dir().join(temp_exe_file_name(&stem, std::process::id(), cfg!(windows)));
         note_temp_path(&p);
@@ -1926,14 +1941,14 @@ fn build_split(
             Some(p) => std::path::PathBuf::from(p),
             None => {
                 let mut p = src_path.with_extension("");
-                if cfg!(windows) {
+                if tgt.os == "windows" {
                     p = p.with_extension("exe");
                 }
                 p
             }
         }
     };
-    let link_spec = build_spec_for(Some(path), target);
+    let link_spec = build_spec_for(Some(path), target, cc_override, sysroot);
     match compile_ffi_sources(&link_spec) {
         Ok(v) => objs.extend(v),
         Err(e) => {
@@ -2002,6 +2017,8 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
     let mut locked = false; // C16：只校验 lx.lock，不自动更新
     let mut bin: Option<String> = None; // 选 [[bin]] 里的哪个入口
     let mut target: Option<String> = None; // --target：FFI 目标三元组（优先于 LX_TARGET）
+    let mut sysroot: Option<String> = None; // --sysroot：交叉编译 sysroot
+    let mut cc_flag: Option<String> = None; // --cc：覆盖 CC 环境变量（交叉编译器前缀）
     let mut file: Option<&String> = None;
     // 目录入口解析出的产物名（[[bin]] 的 name）；解析放到参数循环之后，
     // 这样 `--bin` 写在目录后面也能生效。
@@ -2049,6 +2066,23 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
                     Some(p) => target = Some(p.clone()),
                     None => {
                         eprintln!("error: `--target` 需要一个目标（如 macos-aarch64）");
+                        return 2;
+                    }
+                }
+            }
+            "--sysroot" | "--cc" => {
+                let flag = args[i].as_str();
+                i += 1;
+                match args.get(i) {
+                    Some(p) => {
+                        if flag == "--sysroot" {
+                            sysroot = Some(p.clone());
+                        } else {
+                            cc_flag = Some(p.clone());
+                        }
+                    }
+                    None => {
+                        eprintln!("error: `{flag}` 需要一个值（如 `--sysroot /opt/cross`）");
                         return 2;
                     }
                 }
@@ -2209,6 +2243,8 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
                 &sm,
                 &cc,
                 target.as_deref(),
+                cc_flag.as_deref(),
+                sysroot.as_deref(),
                 &loc,
             );
         }
@@ -2240,6 +2276,8 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "out".to_string());
     let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
+    // 产物名按目标平台判 .exe（交叉编译 windows 目标时不再按宿主误判）。
+    let tgt = buildcfg::Target::resolve(target.as_deref());
 
     // 只生成 C：--emit-c / --c（剥掉切分标记，产物与旧版逐字节一致）
     if emit_c {
@@ -2256,8 +2294,8 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
     }
 
     let exe_path = if run {
-        // Windows 下 CreateProcess 拒绝执行无扩展名的文件；build 分支已按
-        // cfg!(windows) 补 .exe，run 的临时路径也要对齐，否则 run 必失败。
+        // Windows 下 CreateProcess 拒绝执行无扩展名的文件；临时可执行在本机执行，
+        // 后缀按宿主判（交叉目标只影响编译参数）。
         let p =
             std::env::temp_dir().join(temp_exe_file_name(&stem, std::process::id(), cfg!(windows)));
         note_temp_path(&p);
@@ -2267,7 +2305,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
             Some(p) => std::path::PathBuf::from(p),
             None => {
                 let mut p = src_path.with_extension("");
-                if cfg!(windows) {
+                if tgt.os == "windows" {
                     p = p.with_extension("exe");
                 }
                 p
@@ -2275,7 +2313,15 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         }
     };
 
-    let spec = build_spec_for(Some(path), target.as_deref());
+    let spec = build_spec_for(
+        Some(path),
+        target.as_deref(),
+        cc_flag.as_deref(),
+        sysroot.as_deref(),
+    );
+    if let Some(hint) = spec.cross_toolchain_hint() {
+        eprintln!("{hint}");
+    }
     let ffi_objs = match compile_ffi_sources(&spec) {
         Ok(v) => v,
         Err(e) => {
@@ -2409,6 +2455,9 @@ fn run_cmd(args: &[String]) -> u8 {
     let mut files: Vec<String> = Vec::new();
     let mut split = false;
     let mut bin: Option<String> = None;
+    let mut target: Option<String> = None; // --target：转发给 build（run 也构建）
+    let mut sysroot: Option<String> = None; // --sysroot
+    let mut cc: Option<String> = None; // --cc
     // `--` 之后的一切都属于被运行的程序（原样透传，含 `-` 开头的），
     // 之前的部分才是 `run` 自己的源文件与选项——`lx run x.lx a b` 里 a/b
     // 会被当成第二个源文件，所以程序参数必须写在 `--` 后面。
@@ -2421,6 +2470,25 @@ fn run_cmd(args: &[String]) -> u8 {
                 break;
             }
             "--split" => split = true,
+            "--target" | "--sysroot" | "--cc" => {
+                let flag = args[i].as_str();
+                i += 1;
+                match args.get(i) {
+                    Some(p) => {
+                        if flag == "--target" {
+                            target = Some(p.clone());
+                        } else if flag == "--sysroot" {
+                            sysroot = Some(p.clone());
+                        } else {
+                            cc = Some(p.clone());
+                        }
+                    }
+                    None => {
+                        eprintln!("error: `{flag}` 需要一个值");
+                        return 2;
+                    }
+                }
+            }
             "--bin" => {
                 i += 1;
                 match args.get(i) {
@@ -2509,13 +2577,13 @@ fn run_cmd(args: &[String]) -> u8 {
                 }
             }
         } else if split {
-            rc = rc.max(build(
-                &[path.clone(), "--split".to_string()],
-                true,
-                &prog_args,
-            ));
+            let mut bargs: Vec<String> = vec![path.clone(), "--split".to_string()];
+            forward_build_flags(&mut bargs, &target, &sysroot, &cc);
+            rc = rc.max(build(&bargs, true, &prog_args));
         } else {
-            rc = rc.max(build(std::slice::from_ref(path), true, &prog_args));
+            let mut bargs: Vec<String> = vec![path.clone()];
+            forward_build_flags(&mut bargs, &target, &sysroot, &cc);
+            rc = rc.max(build(&bargs, true, &prog_args));
         }
     }
     rc
@@ -2556,10 +2624,93 @@ fn current_build_spec(cli_target: Option<&str>) -> BuildSpec {
     BuildSpec::default_for(cc_opt_level(), Target::resolve(cli_target))
 }
 
+/// 把 `run` 侧解析出的构建 flag 追加到传给 `build` 的参数列表。
+fn forward_build_flags(
+    args: &mut Vec<String>,
+    target: &Option<String>,
+    sysroot: &Option<String>,
+    cc: &Option<String>,
+) {
+    if let Some(t) = target {
+        args.push("--target".to_string());
+        args.push(t.clone());
+    }
+    if let Some(s) = sysroot {
+        args.push("--sysroot".to_string());
+        args.push(s.clone());
+    }
+    if let Some(c) = cc {
+        args.push("--cc".to_string());
+        args.push(c.clone());
+    }
+}
+
+/// `lx target`：查看生效的 FFI 目标与构建参数（交叉编译前先确认配置）。
+/// 接受 --target / --cc / --sysroot，与 build/run 同一套优先级（flag > CC > 默认）。
+fn target_cmd(args: &[String]) -> u8 {
+    let mut target: Option<String> = None;
+    let mut cc: Option<String> = None;
+    let mut sysroot: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--target" | "--cc" | "--sysroot" => {
+                let flag = args[i].as_str();
+                i += 1;
+                match args.get(i) {
+                    Some(p) => {
+                        if flag == "--target" {
+                            target = Some(p.clone());
+                        } else if flag == "--sysroot" {
+                            sysroot = Some(p.clone());
+                        } else {
+                            cc = Some(p.clone());
+                        }
+                    }
+                    None => {
+                        eprintln!("error: `{flag}` 需要一个值");
+                        return 2;
+                    }
+                }
+            }
+            other if other.starts_with('-') => {
+                eprintln!("error: 未知选项 `{other}`");
+                return 2;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let t = buildcfg::Target::resolve(target.as_deref());
+    let eff_cc = cc
+        .or_else(|| std::env::var("CC").ok())
+        .unwrap_or_else(|| "cc".to_string());
+    println!("os: {}", t.os);
+    println!("arch: {}", t.arch);
+    println!("triple: {}", t.triple());
+    println!("cc: {}", eff_cc);
+    match &sysroot {
+        Some(s) => println!("sysroot: {s}"),
+        None => println!("sysroot: (none)"),
+    }
+    0
+}
+
 /// FFI 阶段 1：把入口文件所在包 `lx.toml` 的 `[[ffi]]` 配置（外部 C 源与
 /// per-target flags）合并进构建参数；没有清单时等价于 [`current_build_spec`]。
-fn build_spec_for(entry: Option<&str>, cli_target: Option<&str>) -> BuildSpec {
+fn build_spec_for(
+    entry: Option<&str>,
+    cli_target: Option<&str>,
+    cc_override: Option<&str>,
+    sysroot: Option<&str>,
+) -> BuildSpec {
     let mut spec = current_build_spec(cli_target);
+    if let Some(cc) = cc_override {
+        spec = spec.with_cc(cc.to_string());
+    }
+    if sysroot.is_some() {
+        spec = spec.with_sysroot(sysroot.map(|s| s.to_string()));
+    }
     if let Some(entry) = entry {
         let dir = paths::parent(entry);
         if let Ok(m) = manifest::load_dir(&dir) {
