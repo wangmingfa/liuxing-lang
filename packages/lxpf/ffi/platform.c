@@ -299,7 +299,7 @@ void* lxpf_font_load(const char* path, int64_t path_len) {
     CTFontRef font = CTFontCreateWithFontDescriptor(desc, 12.0, NULL);
     return (void*)font;
 #else
-    (void)path; (void)len;
+    (void)path; (void)path_len;
     return NULL;
 #endif
 }

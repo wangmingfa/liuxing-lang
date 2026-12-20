@@ -1,4 +1,6 @@
 // lxpf macOS 实现回归：验证窗口/事件/呈现/字体/剪贴板/无障碍真实调用。
+// 当前只有 macOS 实现（其他平台是 stub），测试仅在 macOS 上跑。
+#![cfg(target_os = "macos")]
 
 use std::process::Command;
 
