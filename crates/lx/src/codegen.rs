@@ -1002,6 +1002,9 @@ pub struct Codegen {
     /// 按引用注入，不再整批留在公共头。
     split_key_helper_chunks: Vec<(Vec<String>, String)>,
     split_map_runtime_chunks: Vec<(Vec<String>, String)>,
+    /// 第十二批：切分模式下 JSON 模式匹配辅助（`lx_json_pat_obj_get/only`）
+    /// 按引用注入，只在真正引用它们的单元里出现。
+    split_json_pat_chunks: Vec<(Vec<String>, String)>,
     /// 切分模式下每个 suspending 函数/方法对应的 exported 启动器参数列表
     /// （顺序与 `async_start` 实参一致），调用点用它生成参数临时量并按序求值。
     async_starter_params: HashMap<String, Vec<CTy>>,
@@ -1744,6 +1747,7 @@ fn generate_inner(
         split_slice_helper_chunks: Vec::new(),
         split_key_helper_chunks: Vec::new(),
         split_map_runtime_chunks: Vec::new(),
+        split_json_pat_chunks: Vec::new(),
         async_starter_params: HashMap::new(),
         cur_unit: String::new(),
         lambda_units: Vec::new(),
@@ -1799,6 +1803,7 @@ fn generate_inner(
         slice_helper_chunks: std::mem::take(&mut g.split_slice_helper_chunks),
         key_helper_chunks: std::mem::take(&mut g.split_key_helper_chunks),
         map_runtime_chunks: std::mem::take(&mut g.split_map_runtime_chunks),
+        json_pat_chunks: std::mem::take(&mut g.split_json_pat_chunks),
     }
 }
 
@@ -1951,6 +1956,7 @@ pub fn generate_split(
         slice_helper_chunks,
         key_helper_chunks,
         map_runtime_chunks,
+        json_pat_chunks,
     } = generate_inner(prog, tests, true, loc);
     let (rt, rest) = match text.find("/*@runtime-end*/") {
         Some(i) => (&text[..i], &text[i + "/*@runtime-end*/".len()..]),
@@ -1989,7 +1995,8 @@ pub fn generate_split(
         .replace("/*__LX_VEC_HELPERS__*/", "")
         .replace("/*__LX_SLICE_HELPERS__*/", "")
         .replace("/*__LX_KEY_HELPERS__*/", "")
-        .replace("/*__LX_MAP_RUNTIME__*/", "");
+        .replace("/*__LX_MAP_RUNTIME__*/", "")
+        .replace("/*__LX_JSON_PAT_HELPERS__*/", "");
     // 公共头保留文本（如 iter/rawbuf typedef 等）与注入的原型、类型/全局/
     // glue/dyn chunk 做固定点解析：头里用到的类型、全局、drop glue、dyn 声明/
     // 表与被调用原型都留在公共头，其余随所属单元。
@@ -2017,6 +2024,7 @@ pub fn generate_split(
             &slice_helper_chunks[..],
             &key_helper_chunks[..],
             &map_runtime_chunks[..],
+            &json_pat_chunks[..],
         ],
         &std::collections::HashSet::new(),
     );
@@ -2039,7 +2047,8 @@ pub fn generate_split(
         .replace("/*__LX_VEC_HELPERS__*/", &header_groups[13])
         .replace("/*__LX_SLICE_HELPERS__*/", &header_groups[14])
         .replace("/*__LX_KEY_HELPERS__*/", &header_groups[15])
-        .replace("/*__LX_MAP_RUNTIME__*/", &header_groups[16]);
+        .replace("/*__LX_MAP_RUNTIME__*/", &header_groups[16])
+        .replace("/*__LX_JSON_PAT_HELPERS__*/", &header_groups[17]);
     let mut units: Vec<(String, String)> = prog.units.into_iter().collect();
     // 单元私有 static 辅助函数（闭包 / 任务体 / trampoline）的原型：插在
     // `#include "lx_prog.h"` 之后、函数体之前，只影响所属单元。
@@ -2097,6 +2106,7 @@ pub fn generate_split(
                     &slice_helper_chunks[..],
                     &key_helper_chunks[..],
                     &map_runtime_chunks[..],
+                    &json_pat_chunks[..],
                 ],
                 &header_emitted,
             );
@@ -2117,6 +2127,7 @@ pub fn generate_split(
             let slice_helper_decls = &unit_groups[14];
             let key_helper_decls = &unit_groups[15];
             let map_runtime_decls = &unit_groups[16];
+            let json_pat_decls = &unit_groups[17];
             let mut src = String::from("#include \"lx_prog.h\"\n\n");
             // 注入顺序：dyn 胖指针 typedef → 类型 → 用户原型 → 全局声明 →
             // glue 原型 → vtable 结构体/调用 helper → dyn 表/shim → async shim
@@ -2188,6 +2199,10 @@ pub fn generate_split(
             }
             if !map_runtime_decls.is_empty() {
                 src.push_str(map_runtime_decls);
+                src.push('\n');
+            }
+            if !json_pat_decls.is_empty() {
+                src.push_str(json_pat_decls);
                 src.push('\n');
             }
             if !glue_def_decls.is_empty() {
@@ -2267,6 +2282,8 @@ pub struct SplitOut {
     /// 第十一批：Map/Set 键 helper 与哈希表运行时 chunk。
     pub key_helper_chunks: Vec<(Vec<String>, String)>,
     pub map_runtime_chunks: Vec<(Vec<String>, String)>,
+    /// 第十二批：JSON 模式匹配辅助 chunk。
+    pub json_pat_chunks: Vec<(Vec<String>, String)>,
 }
 
 impl SplitOut {
@@ -16315,11 +16332,24 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                     let json_c = "core__json__Json";
                     let vec_c = v.tuple[0].c();
                     let pair_c = (**pair).c();
+                    let mut chunk = String::new();
                     let _ = writeln!(
-                        self.out,
+                        chunk,
                         "static inline const {json_c} *lx_json_pat_obj_get(const {json_c} *v, lx_str key) {{\n    {vec_c} items = v->u.{vname}.f0;\n    for (int64_t i = items.len - 1; i >= 0; i -= 1) {{\n        const {pair_c} *p = ((const {pair_c} *)items.data) + i;\n        if (lx_str_eq(p->f0, key)) {{\n            return &p->f1;\n        }}\n    }}\n    return NULL;\n}}\nstatic inline bool lx_json_pat_obj_only(const {json_c} *v, const lx_str *keys, int64_t n) {{\n    {vec_c} items = v->u.{vname}.f0;\n    for (int64_t i = 0; i < items.len; i += 1) {{\n        const {pair_c} *p = ((const {pair_c} *)items.data) + i;\n        bool found = false;\n        for (int64_t k = 0; k < n; k += 1) {{\n            if (lx_str_eq(p->f0, keys[k])) {{ found = true; break; }}\n        }}\n        if (!found) return false;\n    }}\n    return true;\n}}\n",
                         vname = v.name
                     );
+                    if self.split {
+                        self.out.push_str("/*__LX_JSON_PAT_HELPERS__*/\n");
+                        self.split_json_pat_chunks.push((
+                            vec![
+                                "lx_json_pat_obj_get".to_string(),
+                                "lx_json_pat_obj_only".to_string(),
+                            ],
+                            chunk,
+                        ));
+                    } else {
+                        self.out.push_str(&chunk);
+                    }
                 }
             }
         }

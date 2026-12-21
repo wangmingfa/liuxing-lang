@@ -1284,3 +1284,90 @@ fn split_map_runtime_change_stays_out_of_public_header() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn split_json_pat_helper_stays_out_of_public_header() {
+    let dir = temp_root("split-json");
+    let p = dir.join("proj");
+    std::fs::create_dir_all(&p).expect("建工程目录失败");
+    let main = p.join("main.lx");
+    std::fs::write(
+        &main,
+        "fn main() {\n    println(@a::check())\n    println(@b::fb(2))\n}\n",
+    )
+    .expect("写 main.lx 失败");
+    let a = p.join("a.lx");
+    std::fs::write(
+        &a,
+        "use core::json::Json\npub fn check(): i32 {\n    let j: Json = { \"user\": \"lx\", \"age\": 1 }\n    match &j {\n        { \"user\": \"lx\", .. } => 1,\n        _ => 0,\n    }\n}\n",
+    )
+    .expect("写 a.lx 失败");
+    std::fs::write(p.join("b.lx"), "pub fn fb(n: i32): i32 {\n    n + 10\n}\n")
+        .expect("写 b.lx 失败");
+    let exe = dir.join(exe_name());
+
+    let mut b1 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b1.arg("build")
+        .arg("--split")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe);
+    with_build_env(&mut b1, &dir);
+    b1.env("LX_CODEGEN_CACHE_STATS", "1");
+    let out1 = run_ok(&mut b1, "json 工程首次 split build");
+    assert_eq!(codegen_stats(&out1.stderr), (0, 1));
+    assert_eq!(run_exe(&exe), "1\n12\n");
+
+    // 只改 A：Json 对象模式匹配的 key 从 user 改成 name；公共头与 B/core 单元都应命中。
+    std::fs::write(
+        &a,
+        "use core::json::Json\npub fn check(): i32 {\n    let j: Json = { \"name\": \"lx\", \"age\": 1 }\n    match &j {\n        { \"name\": \"lx\", .. } => 1,\n        _ => 0,\n    }\n}\n",
+    )
+    .expect("改 a.lx 修改 JSON 匹配 key 失败");
+    let mut b2 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b2.arg("build")
+        .arg("--split")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe);
+    with_build_env(&mut b2, &dir);
+    b2.env("LX_CODEGEN_CACHE_STATS", "1");
+    let out2 = run_ok(&mut b2, "修改 JSON 匹配 key 后 split build");
+    assert_eq!(codegen_stats(&out2.stderr), (0, 1));
+    assert_eq!(
+        stats(&out2.stderr).1,
+        2,
+        "只改 A 内 JSON 模式匹配应仅重编 A + 链接，不应改动公共头"
+    );
+    assert_eq!(run_exe(&exe), "1\n12\n");
+
+    let cdir = dir.join("split-c");
+    let mut e = Command::new(env!("CARGO_BIN_EXE_lx"));
+    e.arg("build")
+        .arg("--split")
+        .arg("--emit-c")
+        .arg("--c")
+        .arg(&cdir)
+        .arg(&main);
+    with_build_env(&mut e, &dir);
+    run_ok(&mut e, "emit-c 检查 json_pat chunk");
+    let hdr = std::fs::read_to_string(cdir.join("lx_prog.h")).expect("读 lx_prog.h 失败");
+    assert!(
+        !hdr.contains("lx_json_pat_obj_") && !hdr.contains("core__json__Json"),
+        "公共头不应含 JSON 模式匹配辅助及被其引用的 Json 类型"
+    );
+    let ua = std::fs::read_to_string(cdir.join("u_a.c")).expect("读 u_a.c 失败");
+    assert!(
+        ua.contains("static inline const core__json__Json *lx_json_pat_obj_get(")
+            && ua.contains("static inline bool lx_json_pat_obj_only(")
+            && ua.contains("typedef struct core__json__Json {"),
+        "A 单元应注入 JSON 模式匹配辅助及依赖的 Json 类型"
+    );
+    let ub = std::fs::read_to_string(cdir.join("u_b.c")).expect("读 u_b.c 失败");
+    assert!(
+        !ub.contains("lx_json_pat_obj_") && !ub.contains("core__json__Json"),
+        "未引用 JSON 模式匹配的 B 单元不应注入辅助或 Json 类型"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
