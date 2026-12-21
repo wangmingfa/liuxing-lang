@@ -15,7 +15,6 @@
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
 
-| lxui 表单与容器控件细化第七批（SidebarItem/Field/Dialog/AlertDialog 真实绘制） | wangmingfa | `feat/lxui-form` | 12-21 | `packages/lxui/widget.lx`、`packages/lxui/paint.lx`、`packages/lxui/accessibility.lx`、`packages/lxui/frame/assertions.lx`、`packages/lxui/examples/*`、`crates/lx/tests/lxui.rs`、`packages/lxui/lib.lx`、`docs/design/流星语言lxui设计-v1.md`、`PROGRESS.md` |
 
 
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
@@ -84,6 +83,7 @@
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
+| lxui 表单与容器控件细化第七批：SidebarItem/Field/Dialog/AlertDialog Content 变体 + paint 真实绘制 + 无障碍角色 + frame kind + demo/回归 | wangmingfa | `feat/lxui-form` | 2026-12-21 | `839c3b5` |
 | 增量编译第三批（`--split` 接入 `CodegenCache`）：`CodegenCache` 新增 `key.split` 整份 `SplitFiles` 缓存（magic `LXCGEN02`，`rt_header`/`rt_source`/`prog_header` + 全部单元内容），`get_split`/`put_split` 走临时文件+rename 并校验尾长；`build()` 在展开模块后先查缓存，命中直接走抽出的 `build_split_files`（`--emit-c` 也命中），未命中才跑全量前端并在 `generate_split` 成功后写回；未改源码热构建跳过前端且零 cc，改 A 后前端重跑但对象/链接仍仅 2 miss；`incremental_build.rs` 新增 1 例（共 6 例），设计稿/教程 24.3-24.4/PROGRESS 61 同步；验证 100 测试二进制全绿、docs 79 文件/361 块、reference/双 fmt/AIGC 全过 | doubao-agent | `feat/incremental-split-cache` | 12-21 | `5828671` |
 | 增量编译第二批（收窄 `--split` 公共头失效面）：`csplit::split_program` 不再自动汇总各单元函数原型进公共头，新增 `defined_prototype_pairs`，`generate_split` 按 ASCII 标识符引用把原型注入公共头/对应单元顶部；split 下 async 生成导出启动器 `lx_async_start_<key>`、env typedef/poll/cancel 单元私有，普通调用/方法/关联函数/dyn shim/FFI 同步适配器/async main 统一走 starter；新增 `suspending_fn_decls` + `ensure_async_fn_poll` 修复跨模块 async 预生成顺序 LX0251；迭代器状态 typedef/static `_nx` 与 `with_timeout`/`race` 站点 poll 落所属单元；`incremental_build.rs` 新增 2 例（共 5 例）、codegen/csplit 单测与设计稿/教程 24.3-24.4/PROGRESS 60 同步；验证 100 测试二进制全绿、docs 79 文件/361 块、reference/双 fmt/AIGC 全过。残余边界：用户类型/drop glue/全局声明/共享 `*inst` 泛型实例仍在公共头 | doubao-agent | `feat/incremental-header` | 12-21 | `44613ae` |
 | TLS 服务端阶段 2a：服务端 ALPN 选择（`TlsServerConfig::set_alpn`，配置期校验空列表/空协议/超 255 字节，`SSL_CTX_set_alpn_select_cb` 按服务端顺序选择，未配置/客户端无 ALPN 返回 NOACK 继续握手）与对端证书主题/ALPN 查询（`TcpStream`/`AsyncTcpStream` 的 `tls_peer_subject()`/`tls_alpn_selected()`）；新增内建 `net_tls_ctx_add_alpn`/`net_tls_peer_subject`/`net_tls_alpn_selected` 与 OpenSSL 动态符号；新内建 codegen 处理抽成独立方法避免扩大 `call_inner` 栈帧（修复 debug 下 lxui framework demo 编译栈溢出）；新增 `tls_server_alpn_and_peer_subject` 集成测试、扩展离线回归与同步/异步示例，教程 17.16.6/19.9、SPEC v1.20、设计 v2 §6.3、TLS 设计 v1 与 22.reference 同步；`test-fast.sh` 100 二进制全绿，docs 79 文件/361 passed/155 skipped；边界：HTTPS 服务端（阶段 2b）另立设计稿 | doubao-agent | `feat/tls-alpn` | 2026-12-21 | `cc7fc67` |
@@ -103,21 +103,6 @@
 | P3 网络 Unix domain socket：`UnixStream`/`UnixListener`/`AsyncUnixStream`/`AsyncUnixListener`（POSIX AF_UNIX 完整、Windows stub，路径校验/不自动 unlink/不删路径，异步 connect EINPROGRESS + SO_ERROR，accept 取消只摘 waiter）；内建 `net_unix_connect_fd`/`net_unix_listen_fd`/`net_unix_accept_fd` 与 `net_async_unix_connect`/`net_async_unix_accept`；测试/示例/教程 17.16.5、19.9、设计稿与 SPEC v1.18 同步；六条门禁全绿（97 测试二进制，docs 77 文件/360 块） | doubao-agent | `feat/net-udp-unix` | 2026-12-21 | `f364586` |
 | lxui 阶段 3 第六批：文本排版接入绘制（UAX#14 像素断行 + bidi 重排 + 文本对齐） | wangmingfa | `feat/lxui-textlayout` | 2026-12-21 | `162b3bb` |
 | lxui 阶段 8 第一批：测试 harness `lxui::frame`（element 断言 + 位图快照） | wangmingfa | `feat/lxui-frame` | 2026-12-21 | `517447e` |
-| lxui 文本绘制（内置 8×8 点阵字体）：新增 `font.lx`（ASCII 0x20–0x7E 点阵字形表 + `glyph_rows`/`glyph_pixel`/`text_width`/`text_height`/`grapheme_advance`），`paint.lx` 的 `paint_text` 改画真实字形（缩放、换行、折行、line_clamp、非 ASCII 回退占位块）；示例 `examples/font_demo/` 与回归同步 | wangmingfa | `feat/lxui-font` | 12-21 | `e8a3884` |
-| lxui 绘制通道（paint pass）：`paint.lx` 把 `Widget` 值树按 `LayoutTree` 绝对矩形画进 `Bitmap`（背景/圆角/渐变/边框/焦点环/阴影/裁剪/透明度/缩放 + Content 形状：Rule/Check/Radio/Switch/Image/Text 占位，Check/Radio/Switch 主题色，`paint_widget`/`render_widget`）；示例 `examples/paint_demo/` 与回归同步 | wangmingfa | `feat/lxui-paint` | 12-21 | `4cf9d03` |
-| P0 fix(ci) 红灯清零：①`codegen.rs` 生成的运行库头把 `#include <sys/wait.h>` 移入 `#ifndef _WIN32`（MinGW 无此头，Windows 所有生成程序与文档校验此前全灭）；②`codegen.rs` 的 Windows 网络运行时补 `lx_net_detail`（TLS 运行时同步/异步共用，Windows 分支此前只定义了 `lx_net_lit`/`lx_net_err_win`）；③`buildcfg.rs` 两个单测去掉「`linux-x86_64`/`macos-aarch64` 一定不是宿主」的写死假设，改为按宿主动态选 OS/arch 不同的目标；④`build_target.rs` 的 run 端到端测试不再拿空目录当宿主 `--sysroot`（GCC 15 会丢系统头），改测 `--target` 成功路径 + 假 `--cc` 验证 `--sysroot/--cc` 被接受，交叉提示/显式 cc 静默测试也改用与宿主不同的目标（避免 ubuntu 上假通过）；⑤lxpf macOS 实现合并后 CI 余红：`platform.c` 的 `lxpf_font_load` 非 Apple 分支误写 `(void)len` 改为 `path_len`，`platform_ffi.rs` 加 `#![cfg(target_os = "macos")]`（其他平台是 stub）并 `cargo fmt` 过代码质量 job；⑥Windows 余红：`lx test` 编译测试/文档示例补 `.args(&spec.ldflags)`（此前缺 `-lws2_32` 导致一批 suite 链接失败），Windows DNS 解析前调 `lx_net_wsa()`（异步 h2 在建 socket 前解析域名未初始化 Winsock），`proc.rs` 加 `#![cfg(unix)]`（v1 仅 POSIX），LSP `path_to_uri` 先 normalize 路径（Windows `\` 与 `/` 生成 URI 不一致导致 Overlay 找不到已打开配置），`check_parallel.rs` 断言前把 `\` 归一到 `/`；⑦`http2.rs` 测试服务器 delayed_resp 改为先递减 `open` 名额再发响应（避免客户端收到 END_STREAM 立刻发下一流时被误判超限的 Windows 竞态，且不在持有 stat_lock 时做 socket 发送）。验证：本机 buildcfg 9/9、build_target 7/7、platform_ffi 1/1、platform.c 两分支 `-fsyntax-only` 通过、`test-fast.sh` 95 二进制仅既有 tls 2 + http2 7 环境性失败、docs 76 文件/510 块（358 通过/152 跳过）、reference、双 fmt、AIGC 全过；CI run 50613572015（head `8c77925`）全部 17 个 job 绿（ubuntu/macos-15-intel/macos-latest/windows-latest 测试分片 + 四平台文档门禁 + 代码质量/Tree-sitter/ASan） | doubao | `fix/ci-red` | 12-20 | `8c77925`（分支已反合 main） |
-| P2 CI 提速（保持全部测试）：`scripts/test-fast.sh` 增 `TEST_PROFILE=release`（release lx/测试二进制，本地实测 ffi 89→25s、core_std 79→13s）、`TEST_SHARDS/TEST_SHARD`（按套件历史耗时 LPT 均衡分片，并集=全集、每二进制只跑一片）、`TEST_TIMEOUT`（超时杀进程树记 rc=124，防 Windows 网络测试挂死）、`TEST_LOG_DIR`（失败日志留存）；`ci.yml` 的 test 按 OS 分片（ubuntu/intel 3、macos-latest 2、windows 2）走 release + 300s 超时并删单独 debug/release 构建步，文档/参考手册/示例冒烟/丢弃审计拆成独立 checks job 与 test 并行，失败诊断不再重跑整轮 cargo test。验证：分片并集 95/95 无重无漏（2 片 49+46）；本地 release 两片全量跑完（仅既有 tls 2 + http2 7 环境性失败，墙钟 74.1/92.6s，合计 637.7s vs debug 1098s）；超时假二进制验证 rc=124；docs 76/358、reference、双 fmt、AIGC 全过；CI run `50602951342`（057fa89）：ubuntu 三分片 3m13/3m38/2m57（运行墙钟 104.6/127.4/95.9s）、intel 三分片 5m27/4m38/4m45（86.3/84.2/59.8s）、macos-latest 分片 2m20/3m13（56.9/88.3s）、Windows 分片 8m25/8m55（net/net_options 各 300s 超时按预期 rc=124，不再拖满 55 分钟）；文档与门禁 checks job 1m43–2m43 并行完成；剩余红均为 main 既有回归（ubuntu build_target/buildcfg、macos-latest buildcfg、Windows 多数套件 rc=101） | doubao | `perf/ci-test-speed` | 12-20 | `8649a00` |
-
-
-
-
-
-
-
-
-
-
-
 
 ## 怎么用（30 秒版）
 
