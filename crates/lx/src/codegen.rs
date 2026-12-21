@@ -4919,9 +4919,7 @@ impl Codegen {
     fn emit_dyn_forward(&mut self) {
         let order = self.dyn_trait_typedef_order();
         if self.split {
-            if !order.is_empty() {
-                self.out.push_str("/*__LX_DYN_FORWARD__*/\n");
-            }
+            self.out.push_str("/*__LX_DYN_FORWARD__*/\n");
             for key in order {
                 let mut chunk = String::new();
                 let _ = writeln!(chunk, "typedef struct lx_vtable_{key} lx_vtable_{key};");
@@ -4960,9 +4958,7 @@ impl Codegen {
     fn emit_dyn_typedefs(&mut self) {
         let order = self.dyn_trait_typedef_order();
         if self.split {
-            if !order.is_empty() {
-                self.out.push_str("/*__LX_DYN_TYPEDEFS__*/\n");
-            }
+            self.out.push_str("/*__LX_DYN_TYPEDEFS__*/\n");
         }
         for key in order {
             let (tr, bindings) = self.dyn_meta_of(&key);
@@ -5579,9 +5575,7 @@ impl Codegen {
             }
         }
         if split {
-            if !chunks.is_empty() {
-                self.out.push_str("/*__LX_DYN_TABLES__*/\n");
-            }
+            self.out.push_str("/*__LX_DYN_TABLES__*/\n");
             self.split_dyn_chunks.extend(chunks);
         } else {
             self.out.push_str(&plain);
@@ -16246,7 +16240,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.emit_vec_slice_typedefs();
         // RawBuf 句柄：`T* data` 指向 64 字节对齐的 malloc 块，不进 GC 堆
         // 第九批：split 下 typedef 按元素类型拆 chunk，公共头留占位符。
-        if !self.rawbuf_order.is_empty() && self.split {
+        if self.split {
             self.out.push_str("/*__LX_RAWBUF_TYPEDEFS__*/\n");
         }
         for elem in self.rawbuf_order.clone() {
@@ -16352,7 +16346,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         // 迭代器句柄 typedef 必须先于 dyn vtable typedef 发射：trait 方法签名里
         // 可以出现 `Iter<T>`（如 `IntoIterator::into_iter` 返回 `Iter<Self::Item>`）。
         // 第九批：split 下按元素类型拆 chunk，公共头留占位符。
-        if !self.iter_order.is_empty() && self.split {
+        if self.split {
             self.out.push_str("/*__LX_ITER_TYPEDEFS__*/\n");
         }
         for elem in self.iter_order.clone() {
@@ -16373,6 +16367,10 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
 
         // JSON 模式匹配辅助：按 key 从后往前找（重复键取最后一次出现）。
         // 只在程序加载了 core::json::Json 时发射，避免没用到 JSON 的程序引不到类型。
+        // 切分模式下占位符无条件发射，公共头行结构不随是否加载 Json 变化。
+        if self.split {
+            self.out.push_str("/*__LX_JSON_PAT_HELPERS__*/\n");
+        }
         if let Some(def) = self.enums.get("core__json__Json").cloned() {
             if let Some(v) = def.variants.iter().find(|v| v.name == "Object") {
                 if let Some(CTy::Vec(pair)) = v.tuple.first() {
@@ -16386,7 +16384,6 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                         vname = v.name
                     );
                     if self.split {
-                        self.out.push_str("/*__LX_JSON_PAT_HELPERS__*/\n");
                         self.split_json_pat_chunks.push((
                             vec![
                                 "lx_json_pat_obj_get".to_string(),
@@ -16831,18 +16828,16 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         // dyn trait object 的 async shim 依赖上面的 poll 函数与 env typedef，
         // 在 poll 之后、函数体之前发射。
         let shims = std::mem::take(&mut self.dyn_async_shims);
-        if !shims.is_empty() {
-            if self.split {
-                self.out.push_str("/*__LX_DYN_ASYNC__*/\n");
-                for (sym, s) in shims {
-                    self.split_dyn_async_chunks.push((vec![sym], s));
-                }
-            } else {
-                for (_, s) in shims {
-                    self.out.push_str(&s);
-                }
-                self.out.push('\n');
+        if self.split {
+            self.out.push_str("/*__LX_DYN_ASYNC__*/\n");
+            for (sym, s) in shims {
+                self.split_dyn_async_chunks.push((vec![sym], s));
             }
+        } else if !shims.is_empty() {
+            for (_, s) in shims {
+                self.out.push_str(&s);
+            }
+            self.out.push('\n');
         }
         // C14：闭包 / 任务体 / trampoline 的定义按所属模块落段。整段编译时就地
         // 输出（原型已在上面，位置不影响 C 语义）；`--split` 下原型在头文件里是
@@ -16968,7 +16963,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
     /// 定义统一在 bodies 段（切分模式落 `*entry` 单元）；这里只发声明，供各 TU 使用。
     /// 第十批：Vec/slice 句柄 typedef 的发射（split 下按元素类型拆 chunk）。
     fn emit_vec_slice_typedefs(&mut self) {
-        if !self.vec_order.is_empty() && self.split {
+        if self.split {
             self.out.push_str("/*__LX_VEC_TYPEDEFS__*/\n");
         }
         for elem in self.vec_order.clone() {
@@ -16982,7 +16977,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 self.out.push_str(&line);
             }
         }
-        if !self.slice_order.is_empty() && self.split {
+        if self.split {
             self.out.push_str("/*__LX_SLICE_TYPEDEFS__*/\n");
         }
         for elem in self.slice_order.clone() {
@@ -16999,7 +16994,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
     /// 第十批：Vec 运行时 helper（new/len/check/push/pop）按元素类型拆 chunk。
     fn emit_vec_helpers(&mut self) {
         let _ = writeln!(self.out, "");
-        if !self.vec_order.is_empty() && self.split {
+        if self.split {
             self.out.push_str("/*__LX_VEC_HELPERS__*/\n");
         }
         for elem in self.vec_order.clone() {
@@ -17077,7 +17072,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
 
     /// 第十批：slice 运行时 helper（range/len/check/fill/swap）按元素类型拆 chunk。
     fn emit_slice_helpers(&mut self) {
-        if !self.slice_order.is_empty() && self.split {
+        if self.split {
             self.out.push_str("/*__LX_SLICE_HELPERS__*/\n");
         }
         for elem in self.slice_order.clone() {
@@ -17132,7 +17127,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
     /// 第九批：`RawBuf<T>` 运行时与每元素 helper 的发射（split 下拆 chunk）。
     /// 单独成函数，避免把大量字符串/局部量塞进 `emit` 的 1MB 工作线程栈帧。
     fn emit_rawbuf_runtime_helpers(&mut self) {
-        if !self.rawbuf_order.is_empty() && self.split {
+        if self.split {
             self.out.push_str("/*__LX_RAWBUF_HELPERS__*/\n");
         }
         if !self.rawbuf_order.is_empty() {
