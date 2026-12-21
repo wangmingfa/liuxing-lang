@@ -404,6 +404,11 @@
 //!   Cover 居中裁剪、None 原始尺寸居中），最近邻采样与圆角裁剪不变。
 //! - `examples/paint_demo/` X 段追加 `image_fit=...` 逐像素断言。
 //!
+//! 绘制通道细化第十六批（设计稿 §7.46）：
+//! - `lxui::png::decode`：校验 chunk CRC；支持 16-bit 通道（大端样本四舍五入降到 8 位）、
+//!   tRNS 透明（灰度/RGB 色键、调色板 alpha）与 Adam7 隔行（7 pass 独立反滤波后散回）。
+//! - `examples/paint_demo/` 新增四张 PNG fixture 与 `png_decode2=...` 逐像素断言。
+//!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。

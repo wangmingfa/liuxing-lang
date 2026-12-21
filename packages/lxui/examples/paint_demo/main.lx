@@ -645,6 +645,10 @@ fn main() {
     let rgba_path = if argv.len() > 0 { argv[0] } else { "packages/lxui/examples/paint_demo/fixture_rgba.png" }
     let gray_path = if argv.len() > 1 { argv[1] } else { "packages/lxui/examples/paint_demo/fixture_gray.png" }
     let pal_path = if argv.len() > 2 { argv[2] } else { "packages/lxui/examples/paint_demo/fixture_palette.png" }
+    let rgba16_path = if argv.len() > 3 { argv[3] } else { "packages/lxui/examples/paint_demo/fixture_rgba16.png" }
+    let tp_path = if argv.len() > 4 { argv[4] } else { "packages/lxui/examples/paint_demo/fixture_trns_palette.png" }
+    let tr_path = if argv.len() > 5 { argv[5] } else { "packages/lxui/examples/paint_demo/fixture_trns_rgb.png" }
+    let ad_path = if argv.len() > 6 { argv[6] } else { "packages/lxui/examples/paint_demo/fixture_adam7.png" }
     let rgba_bytes = read_file_or_panic(rgba_path).to_bytes()
     let rgba_img = decode(&rgba_bytes[..]).expect("decode rgba")
     let gray_bytes = read_file_or_panic(gray_path).to_bytes()
@@ -665,6 +669,38 @@ fn main() {
     assert_eq(px(&rt_img, 1, 1), "0,0,0,0")
     let bad = decode(&[0u8, 1u8, 2u8][..])
     assert_eq(bad.is_none(), true)
+    let mut bad_crc = encode(&rt_bmp)
+    bad_crc[29] = 0u8
+    let bad_crc_img = decode(&bad_crc[..])
+    assert_eq(bad_crc_img.is_none(), true)
+    let rgba16_bytes = read_file_or_panic(rgba16_path).to_bytes()
+    let rgba16_img = decode(&rgba16_bytes[..]).expect("decode rgba16")
+    assert_eq(px(&rgba16_img, 0, 0), "18,86,154,255")
+    assert_eq(px(&rgba16_img, 1, 0), "254,128,1,255")
+    assert_eq(px(&rgba16_img, 0, 1), "255,0,128,255")
+    assert_eq(px(&rgba16_img, 1, 1), "0,0,0,0")
+    let tp_bytes = read_file_or_panic(tp_path).to_bytes()
+    let tp_img = decode(&tp_bytes[..]).expect("decode trns palette")
+    assert_eq(px(&tp_img, 0, 0), "255,0,0,128")
+    assert_eq(px(&tp_img, 1, 0), "0,0,0,0")
+    assert_eq(px(&tp_img, 0, 1), "0,0,0,0")
+    assert_eq(px(&tp_img, 1, 1), "255,0,0,128")
+    let tr_bytes = read_file_or_panic(tr_path).to_bytes()
+    let tr_img = decode(&tr_bytes[..]).expect("decode trns rgb")
+    assert_eq(px(&tr_img, 0, 0), "0,0,0,0")
+    assert_eq(px(&tr_img, 1, 0), "40,50,60,255")
+    assert_eq(px(&tr_img, 0, 1), "10,20,31,255")
+    assert_eq(px(&tr_img, 1, 1), "255,255,255,255")
+    let ad_bytes = read_file_or_panic(ad_path).to_bytes()
+    let ad_img = decode(&ad_bytes[..]).expect("decode adam7")
+    assert_eq(ad_img.width, 8)
+    assert_eq(ad_img.height, 8)
+    assert_eq(px(&ad_img, 0, 0), "0,0,0,255")
+    assert_eq(px(&ad_img, 4, 0), "120,0,40,255")
+    assert_eq(px(&ad_img, 0, 4), "0,120,40,255")
+    assert_eq(px(&ad_img, 1, 1), "30,30,20,255")
+    assert_eq(px(&ad_img, 3, 5), "90,150,80,255")
+    assert_eq(px(&ad_img, 7, 7), "210,210,140,255")
     let im_w = Widget::image(Style::default(), 20.0f32, 20.0f32, rgba_path)
     let im_root = Widget::container(Style::default().p(10.0f32).bg(white), one(im_w))
     let im_bmp = render_widget(&im_root, 40.0f32, 40.0f32, white, &theme, 1.0f32)
@@ -704,4 +740,5 @@ fn main() {
     println(`png_decode=${rgba_img.width},${rgba_img.height}|${px(&rgba_img, 0, 0)}|${px(&rgba_img, 1, 1)}|${px(&rgba_img, 0, 2)}|${px(&rgba_img, 1, 4)}|${px(&rgba_img, 3, 2)}|${px(&gray_img, 0, 0)}|${px(&gray_img, 1, 1)}|${px(&pal_img, 0, 0)}|${px(&pal_img, 1, 0)}`)
     println(`image_paint=${px(&im_bmp, 12, 12)}|${px(&im_bmp, 17, 12)}|${px(&im_bmp, 12, 17)}|${px(&av_bmp, 10, 10)}|${px(&av_bmp, 25, 25)}|${px(&fb_bmp, 15, 11)}`)
     println(`image_fit=${px(&ct_bmp, 10, 12)}|${px(&ct_bmp, 12, 12)}|${px(&ct_bmp, 28, 12)}|${px(&cv_bmp, 12, 11)}|${px(&cv_bmp, 12, 26)}|${px(&nt_bmp, 18, 19)}|${px(&nt_bmp, 19, 19)}|${px(&nt_bmp, 20, 19)}|${px(&nt_bmp, 19, 20)}|${px(&nt_bmp, 20, 20)}`)
+    println(`png_decode2=${px(&rgba16_img, 0, 0)}|${px(&rgba16_img, 1, 0)}|${px(&rgba16_img, 0, 1)}|${px(&rgba16_img, 1, 1)}|${px(&tp_img, 0, 0)}|${px(&tp_img, 1, 0)}|${px(&tr_img, 0, 0)}|${px(&tr_img, 1, 0)}|${px(&tr_img, 0, 1)}|${px(&ad_img, 0, 0)}|${px(&ad_img, 4, 0)}|${px(&ad_img, 0, 4)}|${px(&ad_img, 1, 1)}|${px(&ad_img, 3, 5)}|${px(&ad_img, 7, 7)}|${bad_crc_img.is_none()}`)
 }

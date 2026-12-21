@@ -1,5 +1,6 @@
-// PNG 编码：RGBA8（非隔行、filter 0），DEFLATE stored 块（无压缩但完全合法）。
-// 位图内部是预乘 RGBA8，写 PNG 前转回直线 alpha。
+// PNG 编解码：编码输出 RGBA8（非隔行、filter 0）、DEFLATE stored 块（无压缩但完全合法）；
+// 解码支持 8/16 位、非隔行与 Adam7 隔行、灰度/RGB/调色板/灰度+alpha/RGBA、tRNS 透明，
+// 校验 chunk CRC 与 zlib Adler-32。位图内部是预乘 RGBA8，写 PNG 前转回直线 alpha。
 
 use @bitmap::Bitmap
 
@@ -623,22 +624,23 @@ fn paeth(a: i32, b: i32, c: i32): i32 {
     return c
 }
 
-fn unfilter_rows(raw: &mut Vec<u8>, width: i32, height: i32, channels: usize): bool {
-    let row_bytes = (width as usize) * channels
+fn unfilter_pass(raw: &mut Vec<u8>, start: usize, width: i32, height: i32, bpp: usize): bool {
+    let row_bytes = (width as usize) * bpp
     let stride = row_bytes + 1
     let mut y: usize = 0
     while y < height as usize {
-        let f = raw[y * stride]
-        let rs = y * stride + 1
+        let base = start + y * stride
+        let f = raw[base]
+        if f > 4 {
+            return false
+        }
+        let rs = base + 1
         let mut i: usize = 0
         while i < row_bytes {
             let x = raw[rs + i] as i32
-            let a = if i >= channels { raw[rs + i - channels] as i32 } else { 0 }
-            let b = if y > 0 { raw[(y - 1) * stride + 1 + i] as i32 } else { 0 }
-            let c = if y > 0 && i >= channels { raw[(y - 1) * stride + 1 + i - channels] as i32 } else { 0 }
-            if f > 4 {
-                return false
-            }
+            let a = if i >= bpp { raw[rs + i - bpp] as i32 } else { 0 }
+            let b = if y > 0 { raw[base - stride + 1 + i] as i32 } else { 0 }
+            let c = if y > 0 && i >= bpp { raw[base - stride + 1 + i - bpp] as i32 } else { 0 }
             let v = match f {
                 0 => x,
                 1 => x + a,
@@ -658,8 +660,210 @@ fn be32(data: &[u8], off: usize): u32 {
     return ((data[off] as u32) << 24) | ((data[off + 1] as u32) << 16) | ((data[off + 2] as u32) << 8) | (data[off + 3] as u32)
 }
 
-/// 解码 PNG 字节流为预乘 RGBA8 位图（8 位、非隔行；支持灰度/RGB/调色板/灰度+alpha/RGBA）。
-/// 校验签名、IHDR 合法性与 zlib Adler-32；不校验 chunk CRC。
+fn crc_range(mut c: u32, data: &[u8], start: usize, end: usize, table: &Vec<u32>): u32 {
+    let mut i = start
+    while i < end {
+        let idx = ((c ^ (data[i] as u32)) & 0xFFu32) as usize
+        c = table[idx] ^ (c >> 8u32)
+        i = i + 1
+    }
+    return c
+}
+
+fn sample_at(raw: &[u8], off: usize, bps: usize): i32 {
+    if bps == 2 {
+        return ((raw[off] as i32) << 8) | (raw[off + 1] as i32)
+    }
+    return raw[off] as i32
+}
+
+fn to8(v: i32, bps: usize): i32 {
+    if bps == 2 {
+        return (v * 255 + 32767) / 65535
+    }
+    return v
+}
+
+fn trns_key(trns: &[u8], off: usize): i32 {
+    return ((trns[off] as i32) << 8) | (trns[off + 1] as i32)
+}
+
+fn read_pixel(raw: &[u8], p: usize, color_type: i32, bps: usize, palette: &[u8], trns: &[u8]): (i32, i32, i32, i32) {
+    if color_type == 0 {
+        let v = sample_at(raw, p, bps)
+        let mut a = 255
+        if trns.len() >= 2 && v == trns_key(trns, 0) {
+            a = 0
+        }
+        let g = to8(v, bps)
+        return (g, g, g, a)
+    }
+    if color_type == 2 {
+        let rv = sample_at(raw, p, bps)
+        let gv = sample_at(raw, p + bps, bps)
+        let bv = sample_at(raw, p + bps * 2usize, bps)
+        let mut a = 255
+        if trns.len() >= 6 && rv == trns_key(trns, 0) && gv == trns_key(trns, 2) && bv == trns_key(trns, 4) {
+            a = 0
+        }
+        return (to8(rv, bps), to8(gv, bps), to8(bv, bps), a)
+    }
+    if color_type == 3 {
+        let idx = raw[p] as usize
+        let pi = idx * 3usize
+        if pi + 2usize >= palette.len() {
+            return (0, 0, 0, -1)
+        }
+        let mut a = 255
+        if idx < trns.len() {
+            a = trns[idx] as i32
+        }
+        return (palette[pi] as i32, palette[pi + 1] as i32, palette[pi + 2] as i32, a)
+    }
+    if color_type == 4 {
+        let gv = sample_at(raw, p, bps)
+        let av = sample_at(raw, p + bps, bps)
+        let g = to8(gv, bps)
+        return (g, g, g, to8(av, bps))
+    }
+    let rv = sample_at(raw, p, bps)
+    let gv = sample_at(raw, p + bps, bps)
+    let bv = sample_at(raw, p + bps * 2usize, bps)
+    let av = sample_at(raw, p + bps * 3usize, bps)
+    return (to8(rv, bps), to8(gv, bps), to8(bv, bps), to8(av, bps))
+}
+
+fn put_pixel(bmp: &mut Bitmap, x: i32, y: i32, r: i32, g: i32, b: i32, a: i32) {
+    let au = a as u32
+    let pr = (((r as u32) * au + 127u32) / 255u32) as u8
+    let pg = (((g as u32) * au + 127u32) / 255u32) as u8
+    let pb = (((b as u32) * au + 127u32) / 255u32) as u8
+    bmp.set_raw(x, y, pr, pg, pb, a as u8)
+}
+
+fn pass_x0(p: i32): i32 {
+    return match p {
+        1 => 4,
+        3 => 2,
+        5 => 1,
+        _ => 0,
+    }
+}
+
+fn pass_y0(p: i32): i32 {
+    return match p {
+        2 => 4,
+        4 => 2,
+        6 => 1,
+        _ => 0,
+    }
+}
+
+fn pass_dx(p: i32): i32 {
+    return match p {
+        0 => 8,
+        1 => 8,
+        2 => 4,
+        3 => 4,
+        4 => 2,
+        5 => 2,
+        _ => 1,
+    }
+}
+
+fn pass_dy(p: i32): i32 {
+    return match p {
+        0 => 8,
+        1 => 8,
+        2 => 8,
+        3 => 4,
+        4 => 4,
+        5 => 2,
+        _ => 2,
+    }
+}
+
+fn pass_dim(total: i32, start: i32, step: i32): i32 {
+    if total <= start {
+        return 0
+    }
+    return (total - start + step - 1) / step
+}
+
+fn interlaced_expected(width: i32, height: i32, bpp: usize): usize {
+    let mut total: usize = 0
+    let mut p = 0
+    while p < 7 {
+        let pw = pass_dim(width, pass_x0(p), pass_dx(p))
+        let ph = pass_dim(height, pass_y0(p), pass_dy(p))
+        if pw > 0 && ph > 0 {
+            total = total + (ph as usize) * ((pw as usize) * bpp + 1)
+        }
+        p = p + 1
+    }
+    return total
+}
+
+fn decode_plain(raw: &Vec<u8>, width: i32, height: i32, color_type: i32, bps: usize, bpp: usize, palette: &Vec<u8>, trns: &Vec<u8>): Option<Bitmap> {
+    let mut bmp = Bitmap::new(width, height)
+    let stride = (width as usize) * bpp + 1
+    let mut y: i32 = 0
+    while y < height {
+        let rs = (y as usize) * stride + 1
+        let mut x: i32 = 0
+        while x < width {
+            let p = rs + (x as usize) * bpp
+            let (r, g, b, a) = read_pixel(&raw[..], p, color_type, bps, &palette[..], &trns[..])
+            if a < 0 {
+                return Option::None
+            }
+            put_pixel(&mut bmp, x, y, r, g, b, a)
+            x = x + 1
+        }
+        y = y + 1
+    }
+    return Option::Some(bmp)
+}
+
+fn decode_adam7(raw: &mut Vec<u8>, width: i32, height: i32, color_type: i32, bps: usize, bpp: usize, palette: &Vec<u8>, trns: &Vec<u8>): Option<Bitmap> {
+    let mut bmp = Bitmap::new(width, height)
+    let mut offset: usize = 0
+    let mut pass = 0
+    while pass < 7 {
+        let pw = pass_dim(width, pass_x0(pass), pass_dx(pass))
+        let ph = pass_dim(height, pass_y0(pass), pass_dy(pass))
+        if pw > 0 && ph > 0 {
+            if !unfilter_pass(&mut * raw, offset, pw, ph, bpp) {
+                return Option::None
+            }
+            let pstride = (pw as usize) * bpp + 1
+            let mut py: i32 = 0
+            while py < ph {
+                let rs = offset + (py as usize) * pstride + 1
+                let mut px: i32 = 0
+                while px < pw {
+                    let p = rs + (px as usize) * bpp
+                    let (r, g, b, a) = read_pixel(&raw[..], p, color_type, bps, &palette[..], &trns[..])
+                    if a < 0 {
+                        return Option::None
+                    }
+                    let dx = pass_x0(pass) + px * pass_dx(pass)
+                    let dy = pass_y0(pass) + py * pass_dy(pass)
+                    put_pixel(&mut bmp, dx, dy, r, g, b, a)
+                    px = px + 1
+                }
+                py = py + 1
+            }
+            offset = offset + (ph as usize) * pstride
+        }
+        pass = pass + 1
+    }
+    return Option::Some(bmp)
+}
+
+/// 解码 PNG 字节流为预乘 RGBA8 位图：支持 8/16 位深度、非隔行与 Adam7 隔行，
+/// 颜色类型 0/2/3/4/6，tRNS 透明（灰度/RGB 色键、调色板 alpha）。
+/// 校验签名、chunk CRC 与 zlib Adler-32；16 位样本按四舍五入降到 8 位。
 pub fn decode(data: &[u8]): Option<Bitmap> {
     if data.len() < 8 {
         return Option::None
@@ -670,6 +874,7 @@ pub fn decode(data: &[u8]): Option<Bitmap> {
     if data[4] != 0x0Du8 || data[5] != 0x0Au8 || data[6] != 0x1Au8 || data[7] != 0x0Au8 {
         return Option::None
     }
+    let table = make_crc_table()
     let mut pos: usize = 8
     let mut width: i32 = 0
     let mut height: i32 = 0
@@ -678,6 +883,7 @@ pub fn decode(data: &[u8]): Option<Bitmap> {
     let mut interlace: i32 = 0
     let mut idat: Vec<u8> = Vec::new()
     let mut palette: Vec<u8> = Vec::new()
+    let mut trns: Vec<u8> = Vec::new()
     let mut seen_ihdr = false
     let mut seen_iend = false
     while pos + 8 <= data.len() && !seen_iend {
@@ -685,6 +891,11 @@ pub fn decode(data: &[u8]): Option<Bitmap> {
         let tag = be32(data, pos + 4)
         let dstart = pos + 8
         if len > data.len() || dstart + len + 4 > data.len() {
+            return Option::None
+        }
+        let mut c: u32 = 0xFFFFFFFFu32
+        c = crc_range(c, data, pos + 4, dstart + len, &table)
+        if (c ^ 0xFFFFFFFFu32) != be32(data, dstart + len) {
             return Option::None
         }
         if tag == 0x49484452u32 {
@@ -703,6 +914,12 @@ pub fn decode(data: &[u8]): Option<Bitmap> {
                 palette.push(data[dstart + i])
                 i = i + 1
             }
+        } else if tag == 0x74524E53u32 {
+            let mut i: usize = 0
+            while i < len {
+                trns.push(data[dstart + i])
+                i = i + 1
+            }
         } else if tag == 0x49444154u32 {
             let mut i: usize = 0
             while i < len {
@@ -714,7 +931,10 @@ pub fn decode(data: &[u8]): Option<Bitmap> {
         }
         pos = dstart + len + 4
     }
-    if !seen_ihdr || width <= 0 || height <= 0 || bit_depth != 8 || interlace != 0 {
+    if !seen_ihdr || width <= 0 || height <= 0 || interlace < 0 || interlace > 1 {
+        return Option::None
+    }
+    if bit_depth != 8 && bit_depth != 16 {
         return Option::None
     }
     let channels: usize = match color_type {
@@ -728,11 +948,16 @@ pub fn decode(data: &[u8]): Option<Bitmap> {
     if channels == 0 {
         return Option::None
     }
-    if color_type == 3 && palette.len() < 3 {
+    if color_type == 3 && (bit_depth != 8 || palette.len() < 3) {
         return Option::None
     }
-    let row_bytes = (width as usize) * channels
-    let expected = (height as usize) * (row_bytes + 1)
+    let bps: usize = (bit_depth / 8) as usize
+    let bpp = channels * bps
+    let expected = if interlace == 1 {
+        interlaced_expected(width, height, bpp)
+    } else {
+        (height as usize) * ((width as usize) * bpp + 1)
+    }
     if expected > 64usize * 1024usize * 1024usize {
         return Option::None
     }
@@ -740,58 +965,11 @@ pub fn decode(data: &[u8]): Option<Bitmap> {
     if raw.len() < expected {
         return Option::None
     }
-    if !unfilter_rows(&mut raw, width, height, channels) {
+    if interlace == 1 {
+        return decode_adam7(&mut raw, width, height, color_type, bps, bpp, &palette, &trns)
+    }
+    if !unfilter_pass(&mut raw, 0, width, height, bpp) {
         return Option::None
     }
-    let mut bmp = Bitmap::new(width, height)
-    let stride = row_bytes + 1
-    let mut y: i32 = 0
-    while y < height {
-        let rs = (y as usize) * stride + 1
-        let mut x: i32 = 0
-        while x < width {
-            let p = rs + (x as usize) * channels
-            let mut r: i32 = 0
-            let mut g: i32 = 0
-            let mut b: i32 = 0
-            let mut a: i32 = 255
-            if color_type == 0 {
-                let v = raw[p] as i32
-                r = v
-                g = v
-                b = v
-            } else if color_type == 2 {
-                r = raw[p] as i32
-                g = raw[p + 1] as i32
-                b = raw[p + 2] as i32
-            } else if color_type == 3 {
-                let idx = (raw[p] as usize) * 3
-                if idx + 2 >= palette.len() {
-                    return Option::None
-                }
-                r = palette[idx] as i32
-                g = palette[idx + 1] as i32
-                b = palette[idx + 2] as i32
-            } else if color_type == 4 {
-                let v = raw[p] as i32
-                r = v
-                g = v
-                b = v
-                a = raw[p + 1] as i32
-            } else {
-                r = raw[p] as i32
-                g = raw[p + 1] as i32
-                b = raw[p + 2] as i32
-                a = raw[p + 3] as i32
-            }
-            let au = a as u32
-            let pr = (((r as u32) * au + 127u32) / 255u32) as u8
-            let pg = (((g as u32) * au + 127u32) / 255u32) as u8
-            let pb = (((b as u32) * au + 127u32) / 255u32) as u8
-            bmp.set_raw(x, y, pr, pg, pb, a as u8)
-            x = x + 1
-        }
-        y = y + 1
-    }
-    return Option::Some(bmp)
+    return decode_plain(&raw, width, height, color_type, bps, bpp, &palette, &trns)
 }

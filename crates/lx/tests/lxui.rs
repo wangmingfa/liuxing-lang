@@ -1217,6 +1217,10 @@ fn paint_demo_renders_boxes_gradients_controls_clip_opacity_scale_scroll() {
         .arg(root.join("packages/lxui/examples/paint_demo/fixture_rgba.png"))
         .arg(root.join("packages/lxui/examples/paint_demo/fixture_gray.png"))
         .arg(root.join("packages/lxui/examples/paint_demo/fixture_palette.png"))
+        .arg(root.join("packages/lxui/examples/paint_demo/fixture_rgba16.png"))
+        .arg(root.join("packages/lxui/examples/paint_demo/fixture_trns_palette.png"))
+        .arg(root.join("packages/lxui/examples/paint_demo/fixture_trns_rgb.png"))
+        .arg(root.join("packages/lxui/examples/paint_demo/fixture_adam7.png"))
         .current_dir(&dir)
         .output()
         .expect("启动 lx 失败");
@@ -1302,6 +1306,7 @@ fn paint_demo_renders_boxes_gradients_controls_clip_opacity_scale_scroll() {
             "png_decode=4,5|10,20,30,255|0,255,0,255|128,64,32,128|255,255,255,255|0,0,0,0|0,0,0,255|64,64,64,255|255,0,0,255|0,255,0,255",
             "image_paint=10,20,30,255|40,50,60,255|255,0,0,255|255,255,255,255|10,11,12,255|244,244,245,255",
             "image_fit=255,255,255,255|10,20,30,255|255,255,255,255|10,20,30,255|1,2,3,255|255,255,255,255|0,0,0,255|255,255,255,255|128,128,128,255|64,64,64,255",
+            "png_decode2=18,86,154,255|254,128,1,255|255,0,128,255|0,0,0,0|255,0,0,128|0,0,0,0|0,0,0,0|40,50,60,255|10,20,31,255|0,0,0,255|120,0,40,255|0,120,40,255|30,30,20,255|90,150,80,255|210,210,140,255|true",
         ],
         "stdout 不符合预期\nstderr:\n{stderr}"
     );
