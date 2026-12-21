@@ -1,0 +1,667 @@
+// TLS 服务端与 mTLS 集成测试：同步/异步监听器、双向证书、配置错误、超时取消。
+// 复用系统 OpenSSL 动态加载运行时；无 OpenSSL 环境按现有 TLS 测试口径跳过。
+#![allow(non_snake_case)]
+
+use std::process::Command;
+
+const CA_PEM: &str = r#"-----BEGIN CERTIFICATE-----
+MIIDCzCCAfOgAwIBAgIUM/YV6n0xB/Ds6oX6TwvMK0LpYA0wDQYJKoZIhvcNAQEL
+BQAwFTETMBEGA1UEAwwKbHgtdGVzdC1jYTAeFw0yNjEyMTgxMDI5MjBaFw0zNjEy
+MTUxMDI5MjBaMBUxEzARBgNVBAMMCmx4LXRlc3QtY2EwggEiMA0GCSqGSIb3DQEB
+AQUAA4IBDwAwggEKAoIBAQCoPQTgIzhFBiFMvQwl9mAGJ1ZmoRApI1eowky6M6gS
+DRRDwgL279wnZK6q55tMLbATcUktdpAzxZBIiz9DYUWNRl0n0pRXH1BKcmfHq4AK
+6wyWXI1VWA/EMTQKxWQShgcIwg8LGo76QA+lZXKbJ0MZuuaxKhgCMbm9b85mhUi5
+zpzlT7r9Gn3QI6XiHCSmviUDq1Mf7VsOKm0BE4M4QjujJQO6GRXpLW77YJ8Llyya
+OrEEoH1SmLXSjmXldnNBYGYuyhVq/pX/rhzT5iLctDo/kEVbSKNJ+7fLSw9IVPYa
+06XIWAyNZm5fn4WECe9Oe2dsWyk5b3Fl2MB5F+QNW7+7AgMBAAGjUzBRMB0GA1Ud
+DgQWBBTGcYKuZ4XiO0jO6lEMD4W34lmb+DAfBgNVHSMEGDAWgBTGcYKuZ4XiO0jO
+6lEMD4W34lmb+DAPBgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3DQEBCwUAA4IBAQAC
+x/H3u0j1gp9aH9iE6WKmRkaVt2HhJHkTMbBIVCV5j/yXCpZA9RkV0iiyJp9Lmost
+hmMzhuuN63yHuq8rvhWOIN9BbwnjhS5ugbUhsw8FALOsDSQfHGk9NXXIOxyx3r2x
+Bk8GLKlAj6jKG/Fwd4qZDZ4kO0HORa+zVH2WUy6S6eEeXsvzf59ECCj8HRd7pvuo
+mL6IROPYXvF/WambjO3J84LGXIRmVi9i3/OIvR37LM5d0U1XVvhWp2KT6OMxWMRp
+Jtul0fcRrMuvF01vfbLzM77viOdmx+U8SbSb2sSnTtUDZwyxRWfoSoL6QrUukpN/
+MJBXpc4plK9/giEGcC6P
+-----END CERTIFICATE-----
+"#;
+const SRV_CERT_PEM: &str = r#"-----BEGIN CERTIFICATE-----
+MIIDFTCCAf2gAwIBAgIUDAaXC87tv98NOdGDhRQaeIegQ5IwDQYJKoZIhvcNAQEL
+BQAwFTETMBEGA1UEAwwKbHgtdGVzdC1jYTAeFw0yNjEyMTgxMDI5MjBaFw0zNjEy
+MTUxMDI5MjBaMBQxEjAQBgNVBAMMCWxvY2FsaG9zdDCCASIwDQYJKoZIhvcNAQEB
+BQADggEPADCCAQoCggEBALkksyWhDLG+FA0sgCbMx0io7Jv32RFO/UHAMJ+HVYKb
+kq5Xv5s4vu3/nOU43wt/7taD4hemqVOC2m2vbsKJ9SvKrT9sdH6WAvkHXnEEzlNf
+ThU3oPkQI0QUew64ihSZ+m8vEHC4ShxG+jwpHoJSHIEgSNv2IuKszm69RofOxT7z
+k2V6NzpBrJHEZc+ekJ9eqvppm6P4HLzcOuBGHNqgfOOd83yLJ9O1CpR4AAgq0XqB
+zFvkMMk8VFOHzI41oSdCBYQEicIbnLcxoWxmj4dx7ZULwW6lz2kQ8XzUPJxUUFgs
+Dro1QlFp9/IOITu8jayrcS5JPCHgKrkNsg9H6l5BVaMCAwEAAaNeMFwwGgYDVR0R
+BBMwEYIJbG9jYWxob3N0hwR/AAABMB0GA1UdDgQWBBQ8eip+IaxCr34iQEFjhgTt
+QBQ91DAfBgNVHSMEGDAWgBTGcYKuZ4XiO0jO6lEMD4W34lmb+DANBgkqhkiG9w0B
+AQsFAAOCAQEAd8nbY/znyuLvxDgLWc5vt01f3ZfJxksAqFoWSI8r9e+yKxvZphQ7
+8GVeUVbLokgfNsCpImW9ICBdKZ6US7NT3fZRg0zvQ4Q45j3XQMfv0eqjQUzUHLpR
+eHxO7mpHV4rtc/vMXY0APRLxzDgLkAU90foEGCt78tSzsYLVejAAPUPxBC66kmmx
+eHdrO9xa9tf8j1JMYfiS2sZ4hnhdIXmqGtwwlvq0lhvRqbGLdWhQ+PcOSp6gLHaf
+6Emn4QTrzzLswewdVcinNS7uShkPbY3bUrQilXPWdOys1eXfHu9GFeH7Xii/A8cv
+x9ECwJ65KjjGmLgFT6uYSdZ8KRT/Q316wA==
+-----END CERTIFICATE-----
+"#;
+const SRV_KEY_PEM: &str = r#"-----BEGIN PRIVATE KEY-----
+MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQC5JLMloQyxvhQN
+LIAmzMdIqOyb99kRTv1BwDCfh1WCm5KuV7+bOL7t/5zlON8Lf+7Wg+IXpqlTgtpt
+r27CifUryq0/bHR+lgL5B15xBM5TX04VN6D5ECNEFHsOuIoUmfpvLxBwuEocRvo8
+KR6CUhyBIEjb9iLirM5uvUaHzsU+85Nlejc6QayRxGXPnpCfXqr6aZuj+By83Drg
+RhzaoHzjnfN8iyfTtQqUeAAIKtF6gcxb5DDJPFRTh8yONaEnQgWEBInCG5y3MaFs
+Zo+Hce2VC8Fupc9pEPF81DycVFBYLA66NUJRaffyDiE7vI2sq3EuSTwh4Cq5DbIP
+R+peQVWjAgMBAAECggEAG9VhG1SZYHVHdW2NvIeHpCxFGfOKThhWaZaXmLwTRmXW
+CODHPPIsfgIyF6HTolpy0QwVpuGWzie7Z8b6e0ObOKCpKAJJhyhNPRv2/j2vOQh4
+aCcrS5Y5/wenMmDa3VsCs8lbCt8hwRuIjhfObuAiSeVNHshjmTlKdYp9+nfC3oIk
+8rtyFqC8GvQJgQKpXFKzN0Gp3PSc5Y7ym/GyXDIs10VOjeqqp9rAag8gp1kiU94+
+PuIiBBSwkrmbAj1p4IGmrfFvrxeFuBYIN5broBiRD5rAG6fSA7Otc/RO6NyokCGe
+gxL2fI/Q/HABVRixxZlO8Jo6hyIWlButN3kIhb7KwQKBgQDz2DfUSL1iZgpW7q3G
+6qwz2yBlHzzfozhfVANz8ZjRXxq23EwQtV7hFHCwCkpexT8iE6Zwwr2goov9SFOr
+FcjccJ2HhwMxi1TrLA3gxGb2Yz8sdcXYuJLidZW61YUibqK9EEbUJo0973SOn4r/
+qtY2Vl5e3ROpMmxjuZ2h5PeMwQKBgQDCX2Aq/+Pc8gBUuG2qsfr1JGHAQ/6n86tq
+FPNJOs+ze59eRLpJu7uHXpmbC4Ku1U8VC0mj2p3qszn+l64R0gjRKLSktBFrysg+
+AryOhCiLIC/5r4n7CoGj71UxoHgf2QhE+pwqcQJWC8WvbERKxJNIifaa+d+FK+PT
+4nmT3rSnYwKBgBxjmexfI51nH+ELHLRB8hZ/doAPaPjoedGvaE+BWzdVCTks4LY5
+R3iQ9qWoLQxnjngbLY+HPKiNBBtS5lrOyHnRqqVytI56GELg+CSo+QvKdjpo48Xd
+h0xSQEJmRX/CvbOhR32/l0YUsM9CB97INvRQjeAhgP573l6l55JHpAKBAoGBAJx5
+mXqkS7T34QpS+n47D7O/mS3lzyE4CZu5x+0A+mocMDz8iReImTwuDOyDRK4orKRd
+VOgiu5RQunRZeVmBQ3XWFi6tg4TKV4+MNm1ouRbfT5/rD+JYH+twZZ4w9+NznbOi
+KIwGNAI/MeK5/vRN8d+oqS0z0RxtK9jMbmF7HOXPAoGBAKL0mc6pe1EZXloNQG4T
+RTVGiqXgQUSLGPsluy10c64nujgWS1x6HhLoXerGBuiZ7RroBHHmVlNNzKH6TN72
+qog3oLlbFaPz71H7O0jX9vskueV8lkf+u4aL+0J2F40lJa+XhQmI35J07KvuzVMP
+7NUL1ut41Vo9SOGI8bwXxfee
+-----END PRIVATE KEY-----
+"#;
+const BAD_CERT_PEM: &str = r#"-----BEGIN CERTIFICATE-----
+MIIDETCCAfmgAwIBAgIUDAaXC87tv98NOdGDhRQaeIegQ5MwDQYJKoZIhvcNAQEL
+BQAwFTETMBEGA1UEAwwKbHgtdGVzdC1jYTAeFw0yNjEyMTgxMDI5MjBaFw0zNjEy
+MTUxMDI5MjBaMBUxEzARBgNVBAMMCm90aGVyLnRlc3QwggEiMA0GCSqGSIb3DQEB
+AQUAA4IBDwAwggEKAoIBAQCjnyg5tfzwr8PsuDltvODIm7KVULuOPNn79faCfS1z
+6BD3nB1Ve3z586h0OceeCGXaL35YI5XZJDWAwaMGBTd5Ij8Fpv8EEO+lk+ru8dpK
+JsGrg+yY3kD6QzM8dbhIK6B48mns6c5oVm7RgM9ExHPYumD6fcgqZXcPauSuGV6O
+/UsooTqQyh+xUzj7a/ey3RKMT/iJEYH5pwaFpQTIZpsQvX/4gNZvpKKyJulmvSq+
+CNLu7/bMg+BDSUPrLaLZNWM8scyRjG1/tZUKh8/Rm774AOwwuluOFJpnnQJ9rgci
+kxxc3meDyLPnkeyUS2kshywvpdI79U/EWba+vYYca0HTAgMBAAGjWTBXMBUGA1Ud
+EQQOMAyCCm90aGVyLnRlc3QwHQYDVR0OBBYEFOcjp2xvE/0xjXxvR2DRJ0qFWg/6
+MB8GA1UdIwQYMBaAFMZxgq5nheI7SM7qUQwPhbfiWZv4MA0GCSqGSIb3DQEBCwUA
+A4IBAQAOMaY73Z7vLpQ3Qc7pHaYiWijVol7u1AAx3OlHiSzu/AL4T70Qw1qd2vn0
+lj7PurXjMWZ6s1XL6SBkCJ/tKD8i+q/eR5pNQI0IPa4eOHUsEWWRdsdF5hoSQBPI
+d3+3jx7O+CMcqtUXg56RRRRWx3CGOZmznD9oq7qgR9SVTdFSicVjz1godK2aNn0O
+jqnrra6xUJiyzZ4rlCrSPCHO1iyKO9CxpJE7GpOW0waH8XPPWLuXxHj2C7wB4wB4
+lh3ycBuZ+/+pYZ48P0sbSyOQuY6o+VM3AJCt2gPM2/7YlcGgVnWeoxtU/fPumDJy
+JelXVluK3C/N6gJGZEgDsSGBau5z
+-----END CERTIFICATE-----
+"#;
+const BAD_KEY_PEM: &str = r#"-----BEGIN PRIVATE KEY-----
+MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQCjnyg5tfzwr8Ps
+uDltvODIm7KVULuOPNn79faCfS1z6BD3nB1Ve3z586h0OceeCGXaL35YI5XZJDWA
+waMGBTd5Ij8Fpv8EEO+lk+ru8dpKJsGrg+yY3kD6QzM8dbhIK6B48mns6c5oVm7R
+gM9ExHPYumD6fcgqZXcPauSuGV6O/UsooTqQyh+xUzj7a/ey3RKMT/iJEYH5pwaF
+pQTIZpsQvX/4gNZvpKKyJulmvSq+CNLu7/bMg+BDSUPrLaLZNWM8scyRjG1/tZUK
+h8/Rm774AOwwuluOFJpnnQJ9rgcikxxc3meDyLPnkeyUS2kshywvpdI79U/EWba+
+vYYca0HTAgMBAAECggEAB+tYIxLv3yZisT5paSpPJuaCSj/SFBxV4KATAlXUsVt2
+FsXzlYOYlPB6IsX5J2j4pQrPbqyqQAxEmqrEnTH7cV1692cRyLyZHMaABHioPBaM
+ISUNeoinVHWUMUTxWmziI3h4MANQ/jPQwUsevRFVGhRLRVR5L7QhgxmFX/fSX9FG
+zJBRtvd0P2CbSiId/ulp3cCamVRnZ2QD/Rq7O9F6zXQsU4ObzPYXg0nCigw6kvCv
+mcGVIYECLOHCqpOanrjPO9Ml8jT3dOxTvq3wFurGvJ5pWtHoNXALhs4PTebigjlH
+YuEENoMLkj0C4DOo1/KgfdtZWWiRAnhS8hpaNnWbAQKBgQDZpyTl54Yy0cwT+tw3
+sH5RXjnWpTjlhRyWNmDk0foliquH/8e3e6LX9wWJzcqytnOCsbV6A13+cJMSwQZ1
+7utc5S3b7h19VR4D+uNIP+ZGwrKR5lEuXx30cx6jUKLtuESCuKV7r+73BMNr9Sla
+30PC36VfZzm7FviY3xwW44KxYQKBgQDAcwebat2nPMFcTpJSfRdY+ZbpPVlb6Cis
+Q79qpvOC2Hkg/tyv2v8ryjNN24xn9Jio0aHhlK1+kDcJG3FUHLIjqu9MNhVhpe20
++Y4H/AJ9vryZdwUt4cmyo1Yr2ZPxnkyIhOA3urrmv+UCn0BRKIEJElrnT0Bjr4gQ
+cR6qO9QbswKBgBVNJHFTvXCP09dIv/C7V0GDZUm6ldzwsCGLZORAIKk37x26TMOK
+WB+mz2XzPBlNffSWi9pLJhHW1q4JMiasoWBQFbLmlQBFKlDdZw0VI+Zc+7kHv344
+VOgttBvrsmZtmFbq11dJmquWTcHtFoUMQMd7t+WkZqQG1YGwpEEhNxNBAoGAI+JO
+/M/EXLabZ1bPOcpRXCnN1de2nciALP7E5mIS7cbnbxuWksPG6KdfQZk6aPfWr0PH
+Z4SNhRfm6y/OxdxD6xqoXBGJkxeZZzFRJnP7Eu9Jw2PJ93AuZ7zFCJAdYeQeaSY9
+mKacywHk9cQz/e4LgWGGybKhUvUb7dTp3twhBLkCgYAyBqGpsO0GqJ/A+dutUb6P
+Bh+srUXmzn18ekb4BtD8/er7CfmY27uZ8WQjlUcSZLO67P6WIG9iaM4mPqPiu9OI
+nORrbiMAD+JL9x97HYVIKmJ/ytzVjg9GeibBPj3PNFS/04mglsnom3kYdm/SojF7
+f3u0e19ECKfl3rl0o3hmwA==
+-----END PRIVATE KEY-----
+"#;
+
+const ROGUE_CERT_PEM: &str = r#"-----BEGIN CERTIFICATE-----
+MIICqjCCAZICCQD6p2JTWSVZ5jANBgkqhkiG9w0BAQsFADAXMRUwEwYDVQQDDAxy
+b2d1ZS1jbGllbnQwHhcNMjYxMjIxMDQwNTU4WhcNMzYxMjE4MDQwNTU4WjAXMRUw
+EwYDVQQDDAxyb2d1ZS1jbGllbnQwggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEK
+AoIBAQC2PesT0+BsCoO9UD7UolwVCZINTXjnMsYVrHKm1gLJXj9Nk/jS9pMwMN0K
+fwjqFZz6o5WGdIDnSie6/+4fDXlxLbYC61oBmA/rOOaB5OoztXBY19fbvObYFE9h
+g5fibekS7L/u8XLcrPXUCK4aHkpsvlm8yFtGC59dMWDc4VHxjre8BrGscs5GL2Im
+0bSBXzrrqipBrjvcipyqAEveVlWp2IpUUnCGSuBuJ5Oc8C6anzBadGU5uWHNj/sX
+FNYWCmOE9c+hgm/ixBqG2BKJz3vcgh6l2vLrng4itDTYXiK4gD4dBUSPd3+tN+DV
+gB+5UkAip8yAr+2TJa9cvVTwaAA9AgMBAAEwDQYJKoZIhvcNAQELBQADggEBAHr1
+rFbdSK0fLQbEcfZpleOLeVg8lhI7K3fWga5e44yHvHdCwNoUo+mQg9FYLKU39U3e
+co9dHt3BEHbo9h0RJpeWINgeVabvZDLuGXC0nqWRbI5agaI0vbSlZeIznyQLRsA6
+aK23ak7fd7FrfjFE/zyl0T8EdlXN0o/NPMP2ia9JEUmEmecBjB8ALIE1QFBUaAdE
+4wbSU58+H6gZrsyH1AQfWazsvODiWDUVrR00+r+7B8vaYmqUYzgByOvh/n4RzkCB
+erXbPW6IhKb8Xz5wvoxsPKjOFbbjRG7aRIQkzYU5y8u/2kKMf0tyukwkjkWsjg+d
+bN+pkbBH3i54MC+V5vQ=
+-----END CERTIFICATE-----
+"#;
+const ROGUE_KEY_PEM: &str = r#"-----BEGIN PRIVATE KEY-----
+MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQC2PesT0+BsCoO9
+UD7UolwVCZINTXjnMsYVrHKm1gLJXj9Nk/jS9pMwMN0KfwjqFZz6o5WGdIDnSie6
+/+4fDXlxLbYC61oBmA/rOOaB5OoztXBY19fbvObYFE9hg5fibekS7L/u8XLcrPXU
+CK4aHkpsvlm8yFtGC59dMWDc4VHxjre8BrGscs5GL2Im0bSBXzrrqipBrjvcipyq
+AEveVlWp2IpUUnCGSuBuJ5Oc8C6anzBadGU5uWHNj/sXFNYWCmOE9c+hgm/ixBqG
+2BKJz3vcgh6l2vLrng4itDTYXiK4gD4dBUSPd3+tN+DVgB+5UkAip8yAr+2TJa9c
+vVTwaAA9AgMBAAECggEAJwOOZcpACyEdHtQk/0Razi4kVDC3p1cZTN6EFO9P3WgN
+yT/aTt92lyR+zZZwhBxoZMfMZOJgDiOz6baMdZ1e2Dne8zULKbgyADtILZqiALvg
+90QN8/62tJ90dv3C8DhzYxfH5xFNc6ybW+8XxoOhjzIY5+9EivRGA59kiyS5dCqq
+5n/YmtvnslF3utZEi3YjvhB62jz749L353WQPu0e56JHL5+acv/rDL7gt5LV8++1
+qOIONq0B5bpAov7Id4TdBW03J3PonSBV8XkoUKD1KfHEjerHnVBVnHv77c0FJvCY
+svcmWL0H2o+50dV56TLFI3Lnc32M0Lu8dkLgB6H4gQKBgQDfV7JHHoIBz8YRcd6l
+IsKmWksFzFaLrW194s3HoxKnmtSEy+tmfqZWH4n8v2XLIqvEkwOnwIdXHHg/ueqv
+QeUQTf8W4xjB5Irw4BPb+LhbupMAjISQjtpX72DHvfTHOZYidCpXhF3eNnCw0gUJ
+VaH3uYAjx3Z8IuM5dFaUtY2BLQKBgQDQ47bIJY+Iuh8fp4UeAiAUeRAngr0QZuVv
+v7B/HQ8+Art+noDD/QQ5f7yeTUEnwGVlkHyd7g+eQckea5cOqieBOjUT9vU6gnUZ
+/9OLTtT3knZQ3ebxRKS2S4c9MQUhLijYs9enc+uHak4Yl81ZDNvZgPv105c5opw2
+TNfD3rVFUQKBgBsIBi/NZXbKqvJZkdTyzBROQV5GSQNGzkW6OaW7+voGJ0qbU7Zo
+BcHOt2i70ZowbBGyqXKYPskwTO2Jlvn3Q74hcopWmhx9iMN2m3C4Pbf8cOZUG4dT
+guG5u0DxoLqsIZux654EC0hl1mXQRYPHtX7CGNw7u/9ySYYeqov9HU9RAoGBAMju
+QaPEfYzHe6i3OxTidnk6+o8G81YTpB8aBGxBR6geeLwTO0lK2AV3GbgsF8BlESPh
+F/3SQLO6E/tvAp7YjaeAlg3eP4VId9vKeXJHIhQCjky7JqptnQK9JBl4Tbbc7+2D
+EK3Ck4xudTCy1JQUCmXt7G9KWOzXvet9fw6p6zQBAoGBAK6A2AgP6VrrqfHMwcwa
+bvt+dt1dfaYt1RLecEKvHmahbfhGsKNZ3co5HfxC6a66lJ+I/UdSyODROwLkRjuA
+TydQo8o7HfacIh8m/yeuFX5+i6ie1Y9wrs9G2rE2aOuJqHaeJdmcfACV64uANqGC
+6TxKc9kUmDOe2A9dOJsaLYHt
+-----END PRIVATE KEY-----
+"#;
+
+fn lx_env(args: &[&str], envs: &[(&str, &str)]) -> (String, String, i32) {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lx"));
+    cmd.args(args);
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().expect("启动 lx");
+    (
+        String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+        out.status.code().unwrap_or(-1),
+    )
+}
+
+fn lx_path(p: &std::path::Path) -> String {
+    p.to_string_lossy().replace('\\', "/")
+}
+
+fn setup_certs(dir: &std::path::Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("ca.pem"), CA_PEM).unwrap();
+    std::fs::write(dir.join("srv.pem"), SRV_CERT_PEM).unwrap();
+    std::fs::write(dir.join("srv.key"), SRV_KEY_PEM).unwrap();
+    std::fs::write(dir.join("bad.pem"), BAD_CERT_PEM).unwrap();
+    std::fs::write(dir.join("bad.key"), BAD_KEY_PEM).unwrap();
+    std::fs::write(dir.join("rogue.pem"), ROGUE_CERT_PEM).unwrap();
+    std::fs::write(dir.join("rogue.key"), ROGUE_KEY_PEM).unwrap();
+}
+
+fn run_script(
+    dir: &std::path::Path,
+    name: &str,
+    src: &str,
+    envs: &[(&str, &str)],
+) -> Option<(String, String, i32)> {
+    let p = dir.join(name);
+    std::fs::write(&p, src).unwrap();
+    let args = vec!["run", p.to_str().unwrap()];
+    let (out, err, rc) = lx_env(&args, envs);
+    if rc != 0 && err.contains("TLS 依赖缺失") {
+        eprintln!(
+            "跳过：本机无 OpenSSL 运行时（{}）",
+            err.lines().next().unwrap_or("")
+        );
+        return None;
+    }
+    Some((out, err, rc))
+}
+
+fn free_port() -> u16 {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    l.local_addr().unwrap().port()
+}
+
+#[test]
+fn tls_server_sync_roundtrip_and_listener_close() {
+    let dir = std::env::temp_dir().join(format!("lx-tls-srv-sync-{}", std::process::id()));
+    setup_certs(&dir);
+    let ca = lx_path(&dir.join("ca.pem"));
+    let cert = lx_path(&dir.join("srv.pem"));
+    let key = lx_path(&dir.join("srv.key"));
+    let script = format!(
+        r#"use core::net::TcpStream
+use core::net::TlsListener
+use core::net::TlsServerConfig
+
+fn clientFn(port: i32): Result<i64, str> {{
+    let r = TcpStream::connect_tls("localhost", port)
+    let mut c = r?
+    defer c.close()
+    let msg = "ping".to_bytes()
+    c.send(&msg[..])?
+    let rr = c.recv(64)
+    let got = rr?
+    Result::Ok(got.len() as i64)
+}}
+
+fn main(): Result<(), str> {{
+    let cfg = TlsServerConfig::new("{cert}", "{key}")?
+    let mut listener = TlsListener::bind(&cfg, "127.0.0.1", 0)?
+    defer listener.close()
+    let pr = listener.local_port()
+    let port = pr?
+    let t = spawn_thread {{ clientFn(port) }}
+    let ar = listener.accept()
+    let mut conn = ar?
+    defer conn.close()
+    let cl = listener.close()
+    cl?
+    let cr = conn.recv(64)
+    let req = cr?
+    println("server " + to_string(req.len() as i64))
+    let pong = "pong".to_bytes()
+    let sr = conn.send(&pong[..])
+    sr?
+    let tr = t.await
+    let n = tr?
+    println("client " + to_string(n))
+    Result::Ok(())
+}}
+"#
+    );
+    let Some((out, err, rc)) = run_script(&dir, "sync.lx", &script, &[("LX_TLS_CA_FILE", &ca)])
+    else {
+        return;
+    };
+    assert_eq!(rc, 0, "stdout: {out}\nstderr: {err}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    assert_eq!(out, "server 4\nclient 4\n");
+}
+
+#[test]
+fn tls_server_config_errors_and_closed_listener() {
+    let dir = std::env::temp_dir().join(format!("lx-tls-srv-cfg-{}", std::process::id()));
+    setup_certs(&dir);
+    let cert = lx_path(&dir.join("srv.pem"));
+    let key = lx_path(&dir.join("srv.key"));
+    let bad_key = lx_path(&dir.join("bad.key"));
+    let missing_cert = lx_path(&dir.join("nope.pem"));
+    let missing_key = lx_path(&dir.join("nope.key"));
+    let missing_ca = lx_path(&dir.join("nope-ca.pem"));
+    let script = format!(
+        r#"use core::net::TlsClientAuth
+use core::net::TlsListener
+use core::net::TlsServerConfig
+
+fn main(): Result<(), str> {{
+    let c0 = TlsServerConfig::new("{missing_cert}", "{key}")?
+    match TlsListener::bind(&c0, "127.0.0.1", 0) {{
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println("cert " + to_string(m.starts_with("TLS 服务端证书加载失败"))),
+    }}
+    let c1 = TlsServerConfig::new("{cert}", "{missing_key}")?
+    match TlsListener::bind(&c1, "127.0.0.1", 0) {{
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println("key " + to_string(m.starts_with("TLS 服务端私钥加载失败"))),
+    }}
+    let c2 = TlsServerConfig::new("{cert}", "{bad_key}")?
+    match TlsListener::bind(&c2, "127.0.0.1", 0) {{
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }}
+    let mut c3 = TlsServerConfig::new("{cert}", "{key}")?
+    let _ = c3.set_client_auth(TlsClientAuth::Required, "{missing_ca}")?
+    match TlsListener::bind(&c3, "127.0.0.1", 0) {{
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println("ca " + to_string(m.starts_with("TLS 服务端 CA 加载失败"))),
+    }}
+    let cfg = TlsServerConfig::new("{cert}", "{key}")?
+    let mut l = TlsListener::bind(&cfg, "127.0.0.1", 0)?
+    let pr = l.local_port()
+    let port = pr?
+    println("port_ok " + to_string(port > 0))
+    l.close()?
+    l.close()?
+    println("closed " + to_string(l.is_closed()))
+    match l.accept() {{
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }}
+    match l.local_port() {{
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }}
+    match l.set_timeout(10) {{
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }}
+    Result::Ok(())
+}}
+"#
+    );
+    let Some((out, err, rc)) = run_script(&dir, "cfg.lx", &script, &[]) else {
+        return;
+    };
+    assert_eq!(rc, 0, "stdout: {out}\nstderr: {err}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    assert_eq!(
+        out,
+        "cert true\n\
+         key true\n\
+         TLS 服务端私钥与证书不匹配\n\
+         ca true\n\
+         port_ok true\n\
+         closed true\n\
+         TlsListener: 已关闭\n\
+         TlsListener: 已关闭\n\
+         TlsListener: 已关闭\n"
+    );
+}
+
+#[test]
+fn tls_server_mtls_required_and_optional() {
+    let dir = std::env::temp_dir().join(format!("lx-tls-srv-mtls-{}", std::process::id()));
+    setup_certs(&dir);
+    let ca = lx_path(&dir.join("ca.pem"));
+    let cert = lx_path(&dir.join("srv.pem"));
+    let key = lx_path(&dir.join("srv.key"));
+    let rogue_cert = lx_path(&dir.join("rogue.pem"));
+    let rogue_key = lx_path(&dir.join("rogue.key"));
+    let script = format!(
+        r#"use core::net::TcpStream
+use core::net::TlsClientAuth
+use core::net::TlsClientConfig
+use core::net::TlsListener
+use core::net::TlsServerConfig
+
+fn clientNoCert(port: i32): Result<i64, str> {{
+    let r = TcpStream::connect_tls("localhost", port)
+    let mut c = r?
+    defer c.close()
+    let msg = "hello".to_bytes()
+    c.send(&msg[..])?
+    let rr = c.recv(64)
+    let got = rr?
+    Result::Ok(got.len() as i64)
+}}
+
+fn clientWith(port: i32, cert_file: str, key_file: str): Result<i64, str> {{
+    let ccfg = TlsClientConfig::new(cert_file, key_file)?
+    let r = TcpStream::connect_tls_with("localhost", port, &ccfg)
+    let mut c = r?
+    defer c.close()
+    let msg = "hello".to_bytes()
+    c.send(&msg[..])?
+    let rr = c.recv(64)
+    let got = rr?
+    Result::Ok(got.len() as i64)
+}}
+
+fn startNoCert(port: i32): JoinHandle<Result<i64, str>> {{
+    spawn_thread {{ clientNoCert(port) }}
+}}
+
+fn startWith(port: i32, cert_file: str, key_file: str): JoinHandle<Result<i64, str>> {{
+    spawn_thread {{ clientWith(port, cert_file, key_file) }}
+}}
+
+fn main(): Result<(), str> {{
+    let mut scfg = TlsServerConfig::new("{cert}", "{key}")?
+    let _ = scfg.set_client_auth(TlsClientAuth::Required, "{ca}")?
+    let mut listener = TlsListener::bind(&scfg, "127.0.0.1", 0)?
+    defer listener.close()
+    let pr = listener.local_port()
+    let port = pr?
+
+    let t1 = startNoCert(port)
+    let a1 = listener.accept()
+    match a1 {{
+        Result::Ok(c) => {{
+            let mut cc = c
+            let _ = cc.close()
+            println("no cert server ok?")
+        }},
+        Result::Err(m) => println("no cert server " + m),
+    }}
+    let r1 = t1.await
+    match r1 {{
+        Result::Ok(_) => println("no cert client ok?"),
+        Result::Err(_) => println("no cert client err"),
+    }}
+
+    let t2 = startWith(port, "{rogue_cert}", "{rogue_key}")
+    let a2 = listener.accept()
+    match a2 {{
+        Result::Ok(c) => {{
+            let mut cc = c
+            let _ = cc.close()
+            println("bad server ok?")
+        }},
+        Result::Err(m) => println("bad server " + to_string(m.starts_with("TLS 客户端证书校验失败"))),
+    }}
+    let r2 = t2.await
+    println("bad client " + to_string(r2.is_err()))
+
+    let t3 = startWith(port, "{cert}", "{key}")
+    let a3 = listener.accept()
+    let mut conn = a3?
+    defer conn.close()
+    let cr = conn.recv(64)
+    let req = cr?
+    println("valid server " + to_string(req.len() as i64))
+    let pong = "pong".to_bytes()
+    let sr = conn.send(&pong[..])
+    sr?
+    let r3 = t3.await
+    let n3 = r3?
+    println("valid client " + to_string(n3))
+
+    let mut ocfg = TlsServerConfig::new("{cert}", "{key}")?
+    let _ = ocfg.set_client_auth(TlsClientAuth::Optional, "{ca}")?
+    let mut olistener = TlsListener::bind(&ocfg, "127.0.0.1", 0)?
+    defer olistener.close()
+    let opr = olistener.local_port()
+    let oport = opr?
+    let t4 = startNoCert(oport)
+    let oa = olistener.accept()
+    let mut oc = oa?
+    defer oc.close()
+    let ocr = oc.recv(64)
+    let oreq = ocr?
+    println("optional server " + to_string(oreq.len() as i64))
+    let okbody = "ok".to_bytes()
+    let osr = oc.send(&okbody[..])
+    osr?
+    let r4 = t4.await
+    let n4 = r4?
+    println("optional client " + to_string(n4))
+    Result::Ok(())
+}}
+"#
+    );
+    let Some((out, err, rc)) = run_script(&dir, "mtls.lx", &script, &[("LX_TLS_CA_FILE", &ca)])
+    else {
+        return;
+    };
+    assert_eq!(rc, 0, "stdout: {out}\nstderr: {err}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    assert_eq!(
+        out,
+        "no cert server TLS 客户端未提供证书\n\
+         no cert client err\n\
+         bad server true\n\
+         bad client true\n\
+         valid server 5\n\
+         valid client 4\n\
+         optional server 5\n\
+         optional client 2\n"
+    );
+}
+
+#[test]
+fn tls_server_async_roundtrip_cancel_and_mtls_client() {
+    let dir = std::env::temp_dir().join(format!("lx-tls-srv-async-{}", std::process::id()));
+    setup_certs(&dir);
+    let ca = lx_path(&dir.join("ca.pem"));
+    let cert = lx_path(&dir.join("srv.pem"));
+    let key = lx_path(&dir.join("srv.key"));
+    let port2 = free_port();
+    let port3 = free_port();
+
+    let script = format!(
+        r#"use core::net::TcpStream
+use core::net::TlsClientAuth
+use core::net::TlsClientConfig
+use core::net::TlsServerConfig
+use core::net::TlsListener
+use core::net::AsyncTcpStream
+use core::net::AsyncTlsListener
+
+fn rawClient(port: i32): Result<i64, str> {{
+    let r = TcpStream::connect("127.0.0.1", port)
+    let mut c = r?
+    let rr = c.recv(64)
+    let got = rr?
+    let _ = c.close()
+    Result::Ok(got.len() as i64)
+}}
+
+fn tlsClient(port: i32, cert_file: str, key_file: str): Result<i64, str> {{
+    let ccfg = TlsClientConfig::new(cert_file, key_file)?
+    let r = TcpStream::connect_tls_with("localhost", port, &ccfg)
+    let mut c = r?
+    let msg = "ping".to_bytes()
+    let sr = c.send(&msg[..])
+    sr?
+    let rr = c.recv(64)
+    let got = rr?
+    let _ = c.close()
+    Result::Ok(got.len() as i64)
+}}
+
+fn syncServer(port: i32, cert_file: str, key_file: str): Result<i64, str> {{
+    let cfg = TlsServerConfig::new(cert_file, key_file)?
+    let mut listener = TlsListener::bind(&cfg, "127.0.0.1", port)?
+    defer listener.close()
+    let ar = listener.accept()
+    let mut conn = ar?
+    defer conn.close()
+    let rr = conn.recv(64)
+    let data = rr?
+    let pong = "pong".to_bytes()
+    let sr = conn.send(&pong[..])
+    sr?
+    Result::Ok(data.len() as i64)
+}}
+
+fn startRaw(port: i32): JoinHandle<Result<i64, str>> {{
+    spawn_thread {{ rawClient(port) }}
+}}
+
+fn startTls(port: i32, cert_file: str, key_file: str): JoinHandle<Result<i64, str>> {{
+    spawn_thread {{ tlsClient(port, cert_file, key_file) }}
+}}
+
+fn startServer(port: i32, cert_file: str, key_file: str): JoinHandle<Result<i64, str>> {{
+    spawn_thread {{ syncServer(port, cert_file, key_file) }}
+}}
+
+async fn main(): Result<(), str> {{
+    let mut cfg = TlsServerConfig::new("{cert}", "{key}")?
+    let _ = cfg.set_client_auth(TlsClientAuth::Required, "{ca}")?
+    let br = AsyncTlsListener::bind(&cfg, "127.0.0.1", 0).await
+    let mut listener = br?
+    defer listener.close()
+    let pr = listener.local_port()
+    let port = pr?
+
+    let raw = startRaw(port)
+    let tr = with_timeout(deadline_in(80), listener.accept()).await
+    let timed_out = match tr {{
+        Result::Err(_) => true,
+        Result::Ok(_) => false,
+    }}
+    println("timeout " + to_string(timed_out))
+    let rawres = raw.await
+    let rn = rawres?
+    println("raw closed " + to_string(rn))
+
+    let t = startTls(port, "{cert}", "{key}")
+    let ar = listener.accept().await
+    let mut conn = ar?
+    defer conn.close()
+    let rr = conn.recv(64).await
+    let req = rr?
+    println("async server " + to_string(req.len() as i64))
+    let pong = "pong".to_bytes()
+    let sr = conn.send(&pong[..]).await
+    sr?
+    let tres = t.await
+    let n = tres?
+    println("async client " + to_string(n))
+
+    let ccfg = TlsClientConfig::new("{cert}", "{key}")?
+    let st2 = startServer({port2}, "{cert}", "{key}")
+    sleep(100).await
+    let cr2 = AsyncTcpStream::connect_tls_with("localhost", {port2}, &ccfg).await
+    let mut ac2 = cr2?
+    defer ac2.close()
+    let msg2 = "ping".to_bytes()
+    let asr2 = ac2.send(&msg2[..]).await
+    asr2?
+    let arr2 = ac2.recv(64).await
+    let agot2 = arr2?
+    println("aconnect " + to_string(agot2.len() as i64))
+    let q2 = ac2.quiesce().await
+    q2?
+    let cl2 = ac2.close()
+    cl2?
+    let sr2 = st2.await
+    let sn2 = sr2?
+    println("sync server2 " + to_string(sn2))
+
+    let st3 = startServer({port3}, "{cert}", "{key}")
+    sleep(100).await
+    let cr3 = AsyncTcpStream::connect("127.0.0.1", {port3}).await
+    let mut ac3 = cr3?
+    defer ac3.close()
+    let tsr3 = ac3.start_tls_with("localhost", &ccfg).await
+    tsr3?
+    let asr3 = ac3.send(&msg2[..]).await
+    asr3?
+    let arr3 = ac3.recv(64).await
+    let agot3 = arr3?
+    println("astart " + to_string(agot3.len() as i64))
+    let q3 = ac3.quiesce().await
+    q3?
+    let cl3 = ac3.close()
+    cl3?
+    let sr3 = st3.await
+    let sn3 = sr3?
+    println("sync server3 " + to_string(sn3))
+    Result::Ok(())
+}}
+"#
+    );
+    let Some((out, err, rc)) = run_script(&dir, "async.lx", &script, &[("LX_TLS_CA_FILE", &ca)])
+    else {
+        return;
+    };
+    assert_eq!(rc, 0, "stdout: {out}\nstderr: {err}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    assert_eq!(
+        out,
+        "timeout true\n\
+         raw closed 0\n\
+         async server 4\n\
+         async client 4\n\
+         aconnect 4\n\
+         sync server2 4\n\
+         astart 4\n\
+         sync server3 4\n"
+    );
+}

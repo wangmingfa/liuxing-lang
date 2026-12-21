@@ -195,6 +195,8 @@ pub(crate) fn is_suspend_origin(name: &str) -> bool {
             | "net_async_recv_all"
             | "net_async_recv_body"
             | "net_async_tls_connect"
+            | "net_async_tls_connect_with"
+            | "net_async_tls_accept_fd"
             | "net_async_h2_request"
             | "net_async_udp_bind"
             | "net_async_udp_connect"
@@ -11327,6 +11329,26 @@ impl Checker {
                         }))),
                     };
                 }
+                "net_async_tls_connect_with" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64), Ty::Str, Ty::Bool, Ty::Str, Ty::Str],
+                        ret: Box::new(Ty::Future(Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Int(IntTy::I64), Ty::Str],
+                        }))),
+                    };
+                }
+                "net_async_tls_accept_fd" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64), Ty::Int(IntTy::I64)],
+                        ret: Box::new(Ty::Future(Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Int(IntTy::I64), Ty::Str],
+                        }))),
+                    };
+                }
                 "net_async_send_all" => {
                     return Ty::Fn {
                         is_mut: false,
@@ -11827,6 +11849,50 @@ impl Checker {
                     return Ty::Fn {
                         is_mut: false,
                         params: vec![Ty::Int(IntTy::I64), Ty::Str],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Int(IntTy::I64), Ty::Str],
+                        }),
+                    };
+                }
+                "net_tls_start_fd_with" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64), Ty::Str, Ty::Str, Ty::Str],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Int(IntTy::I64), Ty::Str],
+                        }),
+                    };
+                }
+                "net_tls_ctx_new" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Str, Ty::Str, Ty::Int(IntTy::I64), Ty::Str],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Int(IntTy::I64), Ty::Str],
+                        }),
+                    };
+                }
+                "net_tls_ctx_close" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64)],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Unit, Ty::Str],
+                        }),
+                    };
+                }
+                "net_tls_accept_fd" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![
+                            Ty::Int(IntTy::I64),
+                            Ty::Int(IntTy::I64),
+                            Ty::Int(IntTy::I64),
+                        ],
                         ret: Box::new(Ty::Named {
                             name: "Result".into(),
                             args: vec![Ty::Int(IntTy::I64), Ty::Str],

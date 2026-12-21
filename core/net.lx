@@ -31,7 +31,27 @@ impl TcpStream {
             let _ = s.close()
             return Result::Err(e)
         }
-        Result::Ok(TcpStream { fd: s.fd, tls: s.tls, closed: s.closed })
+        let pair = s.into_pooled()
+        let fd = pair.0
+        let tls = pair.1
+        Result::Ok(TcpStream { fd: fd, tls: tls, closed: false })
+    }
+
+    // 连接并立即完成 mTLS 客户端握手（出示 client 配置里的证书与私钥）
+    fn connect_tls_with(host: str, port: i32, config: &TlsClientConfig): Result<TcpStream, str> {
+        let mut s = TcpStream::connect(host, port)?
+        let r = net_tls_start_fd_with(s.fd, host, config.cert_file, config.key_file)
+        if r.is_err() {
+            let e = r.err().unwrap_or("TLS 握手失败")
+            let _ = s.close()
+            return Result::Err(e)
+        }
+        let h = r.ok().unwrap_or(0)
+        s.tls = h
+        let pair = s.into_pooled()
+        let fd = pair.0
+        let tls = pair.1
+        Result::Ok(TcpStream { fd: fd, tls: tls, closed: false })
     }
 
     // 空占位流（已关闭、无 fd；仅用于先声明后赋值的场景）
@@ -63,6 +83,20 @@ impl TcpStream {
             return Result::Err("TcpStream: 已启用 TLS")
         }
         let r = net_tls_start_fd(self.fd, host)
+        let h = r?
+        self.tls = h
+        Result::Ok(())
+    }
+
+    // 在已连接流上升级 mTLS；失败保持原流可继续使用
+    fn start_tls_with(&mut self, host: str, config: &TlsClientConfig): Result<(), str> {
+        if self.closed {
+            return Result::Err("TcpStream: 已关闭")
+        }
+        if self.tls != 0 {
+            return Result::Err("TcpStream: 已启用 TLS")
+        }
+        let r = net_tls_start_fd_with(self.fd, host, config.cert_file, config.key_file)
         let h = r?
         self.tls = h
         Result::Ok(())
@@ -329,6 +363,21 @@ impl AsyncTcpStream {
         Result::Ok(AsyncTcpStream { fd: fd, tls: h, closed: false, quiesced: false })
     }
 
+    // 异步连接并完成 mTLS 客户端握手（出示 client 配置里的证书与私钥）
+    async fn connect_tls_with(host: str, port: i32, config: &TlsClientConfig): Result<AsyncTcpStream, str> {
+        let r = net_async_connect(host, port).await
+        let fd = r?
+        let tr = net_async_tls_connect_with(fd, host, true, config.cert_file, config.key_file).await
+        let h: i64 = match tr {
+            Result::Ok(v) => v,
+            Result::Err(e) => {
+                let _ = net_close_fd(fd)
+                return Result::Err(e)
+            },
+        }
+        Result::Ok(AsyncTcpStream { fd: fd, tls: h, closed: false, quiesced: false })
+    }
+
     // 在已连接的异步流上升级 TLS
     async fn start_tls(&mut self, host: str): Result<(), str> {
         let r = self.start_tls_if(host, true).await
@@ -344,6 +393,20 @@ impl AsyncTcpStream {
             return Result::Err("AsyncTcpStream: 已启用 TLS")
         }
         let r = net_async_tls_connect(self.fd, host, enable).await
+        let h = r?
+        self.tls = h
+        Result::Ok(())
+    }
+
+    // 在已连接的异步流上升级 mTLS
+    async fn start_tls_with(&mut self, host: str, config: &TlsClientConfig): Result<(), str> {
+        if self.closed {
+            return Result::Err("AsyncTcpStream: 已关闭")
+        }
+        if self.tls != 0 {
+            return Result::Err("AsyncTcpStream: 已启用 TLS")
+        }
+        let r = net_async_tls_connect_with(self.fd, host, true, config.cert_file, config.key_file).await
         let h = r?
         self.tls = h
         Result::Ok(())
@@ -933,6 +996,245 @@ impl AsyncUnixListener {
         if self.closed {
             return
         }
+        let fd = self.fd
+        self.fd = -1
+        let _ = net_close_fd(fd)
+    }
+}
+
+// ===== TLS 服务端与 mTLS（阶段 1）=====
+
+// 服务端校验客户端证书的模式
+pub enum TlsClientAuth {
+    None,
+    Optional,
+    Required
+}
+
+impl TlsClientAuth {
+    // 运行时内建使用的编码：0=None、1=Optional、2=Required
+    fn code(&self): i64 {
+        match *self {
+            TlsClientAuth::None => 0,
+            TlsClientAuth::Optional => 1,
+            TlsClientAuth::Required => 2,
+        }
+    }
+}
+
+// 服务端 TLS 配置（纯数据值对象；文件存在性与内容在 bind 时校验）
+pub struct TlsServerConfig {
+    cert_file: str,
+    key_file: str,
+    client_auth: TlsClientAuth,
+    ca_file: str,
+}
+
+impl TlsServerConfig {
+    fn new(cert_file: str, key_file: str): Result<TlsServerConfig, str> {
+        if cert_file.len() <= 0 {
+            return Result::Err("TLS 服务端证书路径为空")
+        }
+        if key_file.len() <= 0 {
+            return Result::Err("TLS 服务端私钥路径为空")
+        }
+        Result::Ok(TlsServerConfig {
+            cert_file: cert_file,
+            key_file: key_file,
+            client_auth: TlsClientAuth::None,
+            ca_file: "",
+        })
+    }
+
+    // 设置客户端证书校验模式；mode 非 None 时 ca_file 必填（单个 PEM 文件）
+    fn set_client_auth(&mut self, mode: TlsClientAuth, ca_file: str): Result<(), str> {
+        let code = mode.code()
+        if code != 0 && ca_file.len() <= 0 {
+            return Result::Err("TLS 服务端 CA 路径为空")
+        }
+        self.client_auth = mode
+        self.ca_file = ca_file
+        Result::Ok(())
+    }
+}
+
+// mTLS 客户端配置（纯数据值对象）
+pub struct TlsClientConfig {
+    cert_file: str,
+    key_file: str,
+}
+
+impl TlsClientConfig {
+    fn new(cert_file: str, key_file: str): Result<TlsClientConfig, str> {
+        if cert_file.len() <= 0 {
+            return Result::Err("TLS 客户端证书路径为空")
+        }
+        if key_file.len() <= 0 {
+            return Result::Err("TLS 客户端私钥路径为空")
+        }
+        Result::Ok(TlsClientConfig { cert_file: cert_file, key_file: key_file })
+    }
+}
+
+// 同步 TLS 服务端监听器：accept 内完成 TCP 接受与 TLS 握手
+pub struct TlsListener {
+    fd: i64,
+    ctx: i64,
+    closed: bool,
+    timeout_ms: i64,
+}
+
+impl TlsListener {
+    fn bind(config: &TlsServerConfig, host: str, port: i32): Result<TlsListener, str> {
+        let auth = config.client_auth.code()
+        let cr = net_tls_ctx_new(config.cert_file, config.key_file, auth, config.ca_file)
+        let ctx = cr?
+        let fr = net_listen_fd(host, port)
+        let fd: i64 = match fr {
+            Result::Ok(v) => v,
+            Result::Err(e) => {
+                let _ = net_tls_ctx_close(ctx)
+                return Result::Err(e)
+            },
+        }
+        Result::Ok(TlsListener { fd: fd, ctx: ctx, closed: false, timeout_ms: 0 })
+    }
+
+    // 阻塞等待一个连接并完成 TLS 握手；失败时关闭本次连接，监听器保持可用
+    fn accept(&mut self): Result<TcpStream, str> {
+        if self.closed {
+            return Result::Err("TlsListener: 已关闭")
+        }
+        let fd = net_accept_fd(self.fd)?
+        let tr = net_tls_accept_fd(self.ctx, fd, self.timeout_ms)
+        let h: i64 = match tr {
+            Result::Ok(v) => v,
+            Result::Err(e) => {
+                let _ = net_close_fd(fd)
+                return Result::Err(e)
+            },
+        }
+        Result::Ok(TcpStream { fd: fd, tls: h, closed: false })
+    }
+
+    fn local_port(&self): Result<i32, str> {
+        if self.closed {
+            return Result::Err("TlsListener: 已关闭")
+        }
+        net_local_port_fd(self.fd)
+    }
+
+    // 同时约束 accept 等待与新接受连接的握手超时（毫秒；0 表示不设超时）
+    fn set_timeout(&mut self, ms: i64): Result<(), str> {
+        if self.closed {
+            return Result::Err("TlsListener: 已关闭")
+        }
+        let r = net_set_timeout_fd(self.fd, ms)
+        let _ = r?
+        self.timeout_ms = ms
+        Result::Ok(())
+    }
+
+    // 幂等关闭监听 fd 与服务端 SSL_CTX；不关闭已接受连接
+    fn close(&mut self): Result<(), str> {
+        if self.closed {
+            return Result::Ok(())
+        }
+        self.closed = true
+        let fd = self.fd
+        let ctx = self.ctx
+        self.fd = -1
+        self.ctx = 0
+        let _ = net_tls_ctx_close(ctx)
+        net_close_fd(fd)
+    }
+
+    fn is_closed(&self): bool {
+        self.closed
+    }
+
+    fn drop() {
+        if self.closed {
+            return
+        }
+        let _ = net_tls_ctx_close(self.ctx)
+        self.ctx = 0
+        let fd = self.fd
+        self.fd = -1
+        let _ = net_close_fd(fd)
+    }
+}
+
+// 异步 TLS 服务端监听器：accept 内完成非阻塞 TLS 握手；取消/超时只清理本次连接
+pub struct AsyncTlsListener {
+    fd: i64,
+    ctx: i64,
+    closed: bool,
+}
+
+impl AsyncTlsListener {
+    async fn bind(config: &TlsServerConfig, host: str, port: i32): Result<AsyncTlsListener, str> {
+        let auth = config.client_auth.code()
+        let cr = net_tls_ctx_new(config.cert_file, config.key_file, auth, config.ca_file)
+        let ctx = cr?
+        let fr = net_listen_fd(host, port)
+        let fd: i64 = match fr {
+            Result::Ok(v) => v,
+            Result::Err(e) => {
+                let _ = net_tls_ctx_close(ctx)
+                return Result::Err(e)
+            },
+        }
+        Result::Ok(AsyncTlsListener { fd: fd, ctx: ctx, closed: false })
+    }
+
+    async fn accept(&mut self): Result<AsyncTcpStream, str> {
+        if self.closed {
+            return Result::Err("AsyncTlsListener: 已关闭")
+        }
+        let ar = net_async_accept(self.fd).await
+        let fd = ar?
+        let tr = net_async_tls_accept_fd(fd, self.ctx).await
+        let h: i64 = match tr {
+            Result::Ok(v) => v,
+            Result::Err(e) => {
+                // 握手 future 在失败/取消时已释放本次已接受 fd 与会话
+                return Result::Err(e)
+            },
+        }
+        Result::Ok(AsyncTcpStream { fd: fd, tls: h, closed: false, quiesced: false })
+    }
+
+    fn local_port(&self): Result<i32, str> {
+        if self.closed {
+            return Result::Err("AsyncTlsListener: 已关闭")
+        }
+        net_local_port_fd(self.fd)
+    }
+
+    fn close(&mut self): Result<(), str> {
+        if self.closed {
+            return Result::Ok(())
+        }
+        let fd = self.fd
+        let ctx = self.ctx
+        self.closed = true
+        self.fd = -1
+        self.ctx = 0
+        let _ = net_tls_ctx_close(ctx)
+        net_close_fd(fd)
+    }
+
+    fn is_closed(&self): bool {
+        self.closed
+    }
+
+    fn drop() {
+        if self.closed {
+            return
+        }
+        let _ = net_tls_ctx_close(self.ctx)
+        self.ctx = 0
         let fd = self.fd
         self.fd = -1
         let _ = net_close_fd(fd)

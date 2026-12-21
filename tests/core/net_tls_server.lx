@@ -1,0 +1,48 @@
+// TLS 服务端与 mTLS 离线自测：配置空路径、CA 校验模式、bind 加载失败等不触网路径。
+use core::net::TlsClientAuth
+use core::net::TlsClientConfig
+use core::net::TlsListener
+use core::net::TlsServerConfig
+
+fn main() {
+    match TlsServerConfig::new("", "k") {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
+    match TlsServerConfig::new("c", "") {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
+    let r = TlsServerConfig::new("c", "k")
+    let mut cfg: TlsServerConfig = match r {
+        Result::Ok(v) => v,
+        Result::Err(m) => {
+            println(m)
+            return
+        },
+    }
+    match cfg.set_client_auth(TlsClientAuth::Required, "") {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
+    match cfg.set_client_auth(TlsClientAuth::Optional, "") {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
+    match cfg.set_client_auth(TlsClientAuth::None, "") {
+        Result::Ok(_) => println("auth none ok"),
+        Result::Err(m) => println(m),
+    }
+    match TlsListener::bind(&cfg, "127.0.0.1", 0) {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println("bind err " + to_string(m.starts_with("TLS 服务端证书加载失败"))),
+    }
+    match TlsClientConfig::new("", "k") {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
+    match TlsClientConfig::new("c", "") {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
+}
