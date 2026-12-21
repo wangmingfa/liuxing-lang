@@ -300,22 +300,32 @@ pub(crate) fn template_parts(
     if !text.is_empty() {
         parts.push(Expr::new(ExprKind::Str(text), span));
     }
-    let mut iter = parts.into_iter();
-    let Some(mut acc) = iter.next() else {
+    if parts.is_empty() {
         return Some(Expr::new(ExprKind::Str(String::new()), span));
-    };
-    for p in iter {
-        let s2 = acc.span.merge(p.span);
-        acc = Expr::new(
-            ExprKind::Binary {
-                op: BinOp::Add,
-                lhs: Box::new(acc),
-                rhs: Box::new(p),
-            },
-            s2,
-        );
     }
-    Some(acc)
+    // 模板 `${...}` 展开成 `"文本" + to_string(...) + ...`。不能按左结合
+    // 逐个套 `Binary(Add)`：20+ 处插值会叠出 40+ 层 AST，sema lowering 与
+    // codegen 的递归遍历在 1MB CLI 工作线程栈上会栈溢出。这里构造成平衡树，
+    // 叶子顺序不变（求值仍是左到右，字符串拼接语义不变），深度只有 O(log n)。
+    Some(build_concat_tree(parts))
+}
+
+fn build_concat_tree(mut parts: Vec<Expr>) -> Expr {
+    if parts.len() == 1 {
+        return parts.pop().unwrap();
+    }
+    let right = parts.split_off(parts.len() / 2);
+    let lhs = build_concat_tree(parts);
+    let rhs = build_concat_tree(right);
+    let span = lhs.span.merge(rhs.span);
+    Expr::new(
+        ExprKind::Binary {
+            op: BinOp::Add,
+            lhs: Box::new(lhs),
+            rhs: Box::new(rhs),
+        },
+        span,
+    )
 }
 
 /// `d\`` 模板的编译期 dedent 计划：只记录需要从原文跳过的字节区间。

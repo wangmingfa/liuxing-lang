@@ -1,0 +1,12 @@
+// 单个模板字符串 30 处插值：模板展开必须构造成平衡树，避免 sema lowering /
+// codegen 递归遍历在 1MB 工作线程栈上溢出；同时校验插值按从左到右求值。
+fn one(n: i32): str {
+    print(`${n},`)
+    return `[${n}]`
+}
+
+fn main() {
+    let s = `${one(1)}${one(2)}${one(3)}${one(4)}${one(5)}${one(6)}${one(7)}${one(8)}${one(9)}${one(10)}${one(11)}${one(12)}${one(13)}${one(14)}${one(15)}${one(16)}${one(17)}${one(18)}${one(19)}${one(20)}${one(21)}${one(22)}${one(23)}${one(24)}${one(25)}${one(26)}${one(27)}${one(28)}${one(29)}${one(30)}`
+    println("")
+    println(s)
+}
