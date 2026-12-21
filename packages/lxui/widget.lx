@@ -22,6 +22,8 @@ pub copy enum ImageFit {
     None,
     /// 按图像原始像素尺寸（乘绘制倍率）从矩形左上角平铺重复，超出矩形裁剪。
     Tile,
+    /// 同 `Tile`，但相邻平铺块按镜像翻转重复。
+    TileMirror,
 }
 
 /// 图像采样模式（缩放时的像素插值方式）。
@@ -493,6 +495,10 @@ impl Widget {
                 ax = 0.0f32
                 ay = 0.0f32
             }
+            ImageFit::TileMirror => {
+                ax = 0.0f32
+                ay = 0.0f32
+            }
             _ => {}
         }
         return Widget::new(
@@ -508,6 +514,10 @@ impl Widget {
         let mut ay = 0.5f32
         match fit {
             ImageFit::Tile => {
+                ax = 0.0f32
+                ay = 0.0f32
+            }
+            ImageFit::TileMirror => {
                 ax = 0.0f32
                 ay = 0.0f32
             }

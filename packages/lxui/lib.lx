@@ -476,6 +476,10 @@
 //!   新增 `Widget::image_aligned`；Contain/Cover/None/Tile 均按对齐偏移，Tile 默认仍左上角。
 //! - `examples/paint_demo/` X 段追加 `image_align=...` 断言。
 //!
+//! 绘制通道细化第三十批（设计稿 §7.60）：
+//! - `ImageFit` 新增 `TileMirror`：相邻平铺块按奇偶列/行镜像翻转（`u = 1 - u` / `v = 1 - v`），
+//!   默认对齐仍左上角；`examples/paint_demo/` X 段追加 `image_tilemirror=...` 断言。
+//!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。

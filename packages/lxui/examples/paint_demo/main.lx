@@ -1022,6 +1022,16 @@ fn main() {
     assert_eq(px(&cv1_bmp, 10, 10), "255,0,0,255")
     assert_eq(px(&ta_bmp, 10, 10), "70,80,90,255")
     assert_eq(px(&ta_bmp, 12, 10), "10,20,30,255")
+    // 平铺镜像重复
+    let tm_w = Widget::image_fit(Style::default(), 20.0f32, 20.0f32, rgba_path, ImageFit::TileMirror)
+    let tm_root = Widget::container(Style::default().p(10.0f32).bg(white), one(tm_w))
+    let tm_bmp = render_widget(&tm_root, 40.0f32, 40.0f32, white, &theme, 1.0f32)
+    assert_eq(px(&tm_bmp, 10, 10), "10,20,30,255")
+    assert_eq(px(&tm_bmp, 14, 10), "100,110,120,255")
+    assert_eq(px(&tm_bmp, 15, 10), "70,80,90,255")
+    assert_eq(px(&tm_bmp, 18, 10), "10,20,30,255")
+    assert_eq(px(&tm_bmp, 10, 15), "0,0,0,255")
+    assert_eq(px(&tm_bmp, 10, 16), "1,2,3,255")
     println(`png_decode=${rgba_img.width},${rgba_img.height}|${px(&rgba_img, 0, 0)}|${px(&rgba_img, 1, 1)}|${px(&rgba_img, 0, 2)}|${px(&rgba_img, 1, 4)}|${px(&rgba_img, 3, 2)}|${px(&gray_img, 0, 0)}|${px(&gray_img, 1, 1)}|${px(&pal_img, 0, 0)}|${px(&pal_img, 1, 0)}`)
     println(`image_paint=${px(&im_bmp, 12, 12)}|${px(&im_bmp, 17, 12)}|${px(&im_bmp, 12, 17)}|${px(&av_bmp, 10, 10)}|${px(&av_bmp, 25, 25)}|${px(&fb_bmp, 15, 11)}`)
     println(`image_fit=${px(&ct_bmp, 10, 12)}|${px(&ct_bmp, 12, 12)}|${px(&ct_bmp, 28, 12)}|${px(&cv_bmp, 12, 11)}|${px(&cv_bmp, 12, 26)}|${px(&nt_bmp, 18, 19)}|${px(&nt_bmp, 19, 19)}|${px(&nt_bmp, 20, 19)}|${px(&nt_bmp, 19, 20)}|${px(&nt_bmp, 20, 20)}`)
@@ -1037,5 +1047,6 @@ fn main() {
     println(`image_lanczos=${px(&lz_bmp, 20, 20)}|${px(&lq_bmp, 20, 20)}|${px(&lp_bmp, 20, 20)}`)
     println(`image_tile=${px(&tl_bmp, 10, 10)}|${px(&tl_bmp, 14, 10)}|${px(&tl_bmp, 11, 10)}|${px(&tl_bmp, 10, 15)}|${px(&tl_bmp, 10, 16)}|${px(&tl_bmp, 13, 14)}|${px(&tl_bmp, 29, 29)}|${px(&tl_bmp, 9, 10)}|${px(&tl_bmp, 30, 10)}`)
     println(`image_align=${px(&ca_bmp, 10, 12)}|${px(&ca_bmp, 26, 12)}|${px(&cv0_bmp, 10, 10)}|${px(&cv1_bmp, 10, 10)}|${px(&ta_bmp, 10, 10)}|${px(&ta_bmp, 12, 10)}`)
+    println(`image_tilemirror=${px(&tm_bmp, 10, 10)}|${px(&tm_bmp, 14, 10)}|${px(&tm_bmp, 15, 10)}|${px(&tm_bmp, 18, 10)}|${px(&tm_bmp, 10, 15)}|${px(&tm_bmp, 10, 16)}`)
     println(`png_decode3b=${px(&g1_img, 1, 0)}|${px(&g1_img, 3, 0)}|${px(&g1_img, 7, 0)}|${px(&g1_img, 1, 1)}|${px(&g1_img, 2, 2)}|${px(&g1_img, 4, 3)}|${px(&g1_img, 5, 5)}|${px(&g1_img, 0, 7)}|${px(&g1_img, 7, 7)}`)
 }

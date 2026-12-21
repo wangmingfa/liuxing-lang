@@ -1151,9 +1151,17 @@ fn paint_decoded_image(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, img: &B
         ImageFit::Tile => {
             dest = *rect
         }
+        ImageFit::TileMirror => {
+            dest = *rect
+        }
     }
     let tiled = match fit {
         ImageFit::Tile => true,
+        ImageFit::TileMirror => true,
+        _ => false,
+    }
+    let mirrored = match fit {
+        ImageFit::TileMirror => true,
         _ => false,
     }
     let lx = rect.x.max(dest.x)
@@ -1180,6 +1188,14 @@ fn paint_decoded_image(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, img: &B
                     let tv = (py - dest.y) / (ih * scale) + ay
                     u = tu - tu.floor()
                     v = tv - tv.floor()
+                    if mirrored {
+                        if (tu.floor() as i32) % 2 != 0 {
+                            u = 1.0f32 - u
+                        }
+                        if (tv.floor() as i32) % 2 != 0 {
+                            v = 1.0f32 - v
+                        }
+                    }
                 }
                 let c = match sampling {
                     ImageScale::Nearest => {
