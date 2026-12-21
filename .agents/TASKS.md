@@ -14,7 +14,6 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| lxui 输入控件细化第二批：`Progress`/`Spinner`/`Skeleton` Content 变体 + paint 真实绘制（进度条/点环/骨架微光）+ 无障碍角色 + frame kind + demo/回归 + 文档 | wangmingfa | `feat/lxui-progress` | 2026-12-21 | `packages/lxui/widget.lx`、`paint.lx`、`accessibility.lx`、`frame/assertions.lx`、`examples/paint_demo/main.lx`、`examples/text_widget_demo/main.lx`、`crates/lx/tests/lxui.rs`、设计稿、`PROGRESS.md` |
 
 
 
@@ -84,6 +83,7 @@
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
+| lxui 输入控件细化第二批：Progress/Spinner/Skeleton Content 变体 + paint 真实绘制 + 无障碍角色 + frame kind + demo/回归 | wangmingfa | `feat/lxui-progress` | 2026-12-21 | `456de1c` |
 | lxui 输入控件细化第一批：Slider/RangeSlider Content 变体 + paint 真实绘制 + 无障碍角色 + frame kind + demo/回归 | wangmingfa | `feat/lxui-slider` | 2026-12-21 | `c4e8e82` |
 | lxpf 平台字体光栅化：`font_rasterize` CoreText → 8-bit alpha 位图 + demo/回归 | wangmingfa | `feat/lxpf-raster` | 2026-12-21 | `a821995` |
 | 去掉 `match` 的 `__extension__ ({ … })`：任意子表达式位置统一降为普通语句块 + `_mv{id}` 块级临时量（`Codegen.hoist` 提升缓冲由 `gen_stmt` 前置；`&&`/`||` 右操作数、`while` 条件、else-if、守卫/臂体、块值尾表达式、闭包、catch、defer、async 状态机挂起点、spawn 任务体各自 `hoist_scope` 隔离，defer 体内联块保持退出时求值）；数组返回值走临时数组 + `emit_val_assign`；带守卫 if 链改用块内 `_md{id}` 标志收敛分支，去掉 `m_end_*` goto 避免 defer 双份内联撞标签；嵌套 match 取号改为先自增 `block_id` 修掉 JSON derive/lxui dispatch 回归。新增 `tests/core/match_hoist.lx` + `crates/lx/tests/match_hoist.rs`（运行输出 + `--emit-c` 断言 match 块不在 `__extension__` 内、纯 match 函数零 `__extension__`/无 `m_end_`），更新 codegen 单测期望；TLS 设计 §9.4/§9.6/§9.8、PROGRESS、SPEC-CORE 同步。验证：`test-fast.sh` 98 个测试二进制全绿、docs 77 文件/360 块（154 跳过）、reference、双 fmt、AIGC 全过 | doubao-agent | `feat/match-hoist` | 12-21 | `0d62762` |
@@ -103,7 +103,6 @@
 | 清理 `cargo build -p lx` 两条旧警告：`main.rs` `emit_c` 分支删除未使用的 `let marker = "/*@runtime-end*/"`（替换用字面量已内联）；`extract_sites_table` 的 `lines` 去掉多余 `mut`；编译警告 0 条，六条门禁全过（测试快轮仅既有 tls 2 + http2 7 环境性失败） | doubao | `fix/main-warnings` | 12-19 | 见本分支（已合 main） |
 | 文档块检查 prelude 复用（条目 53）：`sema` 新增 `pub(crate) PreludeEnv`（`Mutex<Checker>` 冻结基线）+ `check_after`（clone 基线 + 复位每程序态 + `run`），`Checker::new = thaw(empty_env(), prog)`；后置阶段按基线键集过滤（`check_rawbuf_unsafe_share`/`check_trait_supertrait_impls`/`drop_analysis`/`suspend_analysis` 存 `suspending`）；`reset_program_state` 摘软内建 `Option`/`Result`/`Timeout`（块重定义不撞 LX0231）；`docmd` `prelude_env()` 进程级一次 + `attempt_block_reuse` + 块数阈值 8（`main.rs` 汇总 `count_checkable_blocks` 调 `configure_prelude_reuse`），`mod core` 块与基线失败回退分层子集；开关 `LX_DOC_FULL_PRELUDE=1` > `LX_DOC_PRELUDE_REUSE=1/0` > 阈值。实测 `check docs --no-cache` 3.3→0.77–0.87 s、块级 sema 136→0.3–0.4 ms；85 md/516 块复用/子集/全量三模式 `--verbose` 逐字节一致，`-j 1`/`--stream` 与边界夹具一致；`tests/doc_core_subset.rs` +2 例（共 5 例）；设计稿 §10、PROGRESS 条目 53、教程 §20 同步 | doubao | `perf/prelude-reuse` | 12-19 | 实现见 `perf/prelude-reuse`（已合 main） |
 | lxui 阶段 5 验收 icons/theme/windows/overlay 示例（一次性做）：`examples/icons/` 图标网格（icon/avatar/badge，9 节点、根 320x120）、`examples/theme/` 亮暗色板（heading/button/badge/card，9 节点、根 320x200）、`examples/windows/` 对话框/抽屉/底部表单（dialog/alert_dialog/sheet/drawer，10 节点、根 320x240）、`examples/overlay/` 气泡/提示/悬停卡（popover/tooltip/hover_card，6 节点、根 320x160）；各示例回归 `crates/lx/tests/lxui.rs` +1（共 +4）；设计稿 §7.14–§7.17 / PROGRESS / lib.lx 同步；i18n 示例依赖 P12 待落地（12-20 已落地，见下条） | wangmingfa | `feat/lxui-examples-rest` | 12-19 | `8c2eeaa`（merge 至 main `8c2eeaa`） |
-| lxui i18n 模块 + 阶段 5 验收 i18n 示例（§10.2 最后一个，十个示例全部跑通）：`packages/lxui/i18n.lx` 纯 lx 实现 P12=A——`language_of`/`region_of`（BCP 47 language/region 两级）、`PluralCategory`/`plural_category`/`plural_name`/`plural_key`（CLDR 复数六类子集，覆盖 zh/ja/ko/th/vi/id/ms、en 系、fr、ru/uk/be、pl、cs/sk、ar）、`Catalog`（消息表 + `{name}` 插值 + locale 回退链 + `t`/`tn`）与模块级 `t`/`tn` 别名；`examples/i18n/` 展示语言解析/复数/插值/翻译文本 widget 树（5 节点、根 320x160）；踩坑 `match` 分支是表达式、`str::split` 惰性 `Iter`、`Map::insert` 返 bool；回归 `crates/lx/tests/lxui.rs` +1（22 行断言，累计 21 例）；设计稿 §7.18 / §10.2 / PROGRESS / lib.lx 同步；不做 Fluent 完整语法、script 子标签、递归插值 | wangmingfa | `feat/lxui-i18n` | 12-20 | 见本分支（待合 main） |
 
 
 
