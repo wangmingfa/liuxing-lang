@@ -1012,6 +1012,10 @@ pub struct Codegen {
     split_ffi_vec_copy_chunks: Vec<(Vec<String>, String)>,
     /// 第十四批：切分模式下 FFI extern C 声明按符号拆 chunk，按引用注入。
     split_ffi_extern_chunks: Vec<(Vec<String>, String)>,
+    /// 第十六批：FFI 回调调用点静态槽、cfn trampoline 与保活回调适配器按引用注入。
+    split_ffi_cb_slot_chunks: Vec<(Vec<String>, String)>,
+    split_cfn_tramp_chunks: Vec<(Vec<String>, String)>,
+    split_ffi_keep_cb_chunks: Vec<(Vec<String>, String)>,
     /// 切分模式下每个 suspending 函数/方法对应的 exported 启动器参数列表
     /// （顺序与 `async_start` 实参一致），调用点用它生成参数临时量并按序求值。
     async_starter_params: HashMap<String, Vec<CTy>>,
@@ -1758,6 +1762,9 @@ fn generate_inner(
         split_ffi_vec_view_chunks: Vec::new(),
         split_ffi_vec_copy_chunks: Vec::new(),
         split_ffi_extern_chunks: Vec::new(),
+        split_ffi_cb_slot_chunks: Vec::new(),
+        split_cfn_tramp_chunks: Vec::new(),
+        split_ffi_keep_cb_chunks: Vec::new(),
         async_starter_params: HashMap::new(),
         cur_unit: String::new(),
         lambda_units: Vec::new(),
@@ -1817,6 +1824,9 @@ fn generate_inner(
         ffi_vec_view_chunks: std::mem::take(&mut g.split_ffi_vec_view_chunks),
         ffi_vec_copy_chunks: std::mem::take(&mut g.split_ffi_vec_copy_chunks),
         ffi_extern_chunks: std::mem::take(&mut g.split_ffi_extern_chunks),
+        ffi_cb_slot_chunks: std::mem::take(&mut g.split_ffi_cb_slot_chunks),
+        cfn_tramp_chunks: std::mem::take(&mut g.split_cfn_tramp_chunks),
+        ffi_keep_cb_chunks: std::mem::take(&mut g.split_ffi_keep_cb_chunks),
     }
 }
 
@@ -1973,6 +1983,9 @@ pub fn generate_split(
         ffi_vec_view_chunks,
         ffi_vec_copy_chunks,
         ffi_extern_chunks,
+        ffi_cb_slot_chunks,
+        cfn_tramp_chunks,
+        ffi_keep_cb_chunks,
     } = generate_inner(prog, tests, true, loc);
     let (rt, rest) = match text.find("/*@runtime-end*/") {
         Some(i) => (&text[..i], &text[i + "/*@runtime-end*/".len()..]),
@@ -2015,7 +2028,10 @@ pub fn generate_split(
         .replace("/*__LX_JSON_PAT_HELPERS__*/", "")
         .replace("/*__LX_FFI_VEC_VIEW__*/", "")
         .replace("/*__LX_FFI_VEC_COPIES__*/", "")
-        .replace("/*__LX_FFI_EXTERNS__*/", "");
+        .replace("/*__LX_FFI_EXTERNS__*/", "")
+        .replace("/*__LX_FFI_CB_SLOTS__*/", "")
+        .replace("/*__LX_CFN_TRAMPS__*/", "")
+        .replace("/*__LX_FFI_KEEP_CBS__*/", "");
     // 公共头保留文本（如 iter/rawbuf typedef 等）与注入的原型、类型/全局/
     // glue/dyn chunk 做固定点解析：头里用到的类型、全局、drop glue、dyn 声明/
     // 表与被调用原型都留在公共头，其余随所属单元。
@@ -2047,6 +2063,9 @@ pub fn generate_split(
             &ffi_vec_view_chunks[..],
             &ffi_vec_copy_chunks[..],
             &ffi_extern_chunks[..],
+            &ffi_cb_slot_chunks[..],
+            &cfn_tramp_chunks[..],
+            &ffi_keep_cb_chunks[..],
         ],
         &std::collections::HashSet::new(),
     );
@@ -2073,7 +2092,10 @@ pub fn generate_split(
         .replace("/*__LX_JSON_PAT_HELPERS__*/", &header_groups[17])
         .replace("/*__LX_FFI_VEC_VIEW__*/", &header_groups[18])
         .replace("/*__LX_FFI_VEC_COPIES__*/", &header_groups[19])
-        .replace("/*__LX_FFI_EXTERNS__*/", &header_groups[20]);
+        .replace("/*__LX_FFI_EXTERNS__*/", &header_groups[20])
+        .replace("/*__LX_FFI_CB_SLOTS__*/", &header_groups[21])
+        .replace("/*__LX_CFN_TRAMPS__*/", &header_groups[22])
+        .replace("/*__LX_FFI_KEEP_CBS__*/", &header_groups[23]);
     let mut units: Vec<(String, String)> = prog.units.into_iter().collect();
     // 单元私有 static 辅助函数（闭包 / 任务体 / trampoline）的原型：插在
     // `#include "lx_prog.h"` 之后、函数体之前，只影响所属单元。
@@ -2135,6 +2157,9 @@ pub fn generate_split(
                     &ffi_vec_view_chunks[..],
                     &ffi_vec_copy_chunks[..],
                     &ffi_extern_chunks[..],
+                    &ffi_cb_slot_chunks[..],
+                    &cfn_tramp_chunks[..],
+                    &ffi_keep_cb_chunks[..],
                 ],
                 &header_emitted,
             );
@@ -2159,6 +2184,9 @@ pub fn generate_split(
             let ffi_vec_view_decls = &unit_groups[18];
             let ffi_vec_copy_decls = &unit_groups[19];
             let ffi_extern_decls = &unit_groups[20];
+            let ffi_cb_slot_decls = &unit_groups[21];
+            let cfn_tramp_decls = &unit_groups[22];
+            let ffi_keep_cb_decls = &unit_groups[23];
             let mut src = String::from("#include \"lx_prog.h\"\n\n");
             // 注入顺序：dyn 胖指针 typedef → 类型 → 用户原型 → 全局声明 →
             // glue 原型 → vtable 结构体/调用 helper → dyn 表/shim → async shim
@@ -2194,6 +2222,10 @@ pub fn generate_split(
             }
             if !ffi_extern_decls.is_empty() {
                 src.push_str(ffi_extern_decls);
+                src.push('\n');
+            }
+            if !ffi_cb_slot_decls.is_empty() {
+                src.push_str(ffi_cb_slot_decls);
                 src.push('\n');
             }
             if !decls.is_empty() {
@@ -2246,6 +2278,14 @@ pub fn generate_split(
             }
             if !ffi_vec_copy_decls.is_empty() {
                 src.push_str(ffi_vec_copy_decls);
+                src.push('\n');
+            }
+            if !cfn_tramp_decls.is_empty() {
+                src.push_str(cfn_tramp_decls);
+                src.push('\n');
+            }
+            if !ffi_keep_cb_decls.is_empty() {
+                src.push_str(ffi_keep_cb_decls);
                 src.push('\n');
             }
             if !glue_def_decls.is_empty() {
@@ -2332,6 +2372,10 @@ pub struct SplitOut {
     pub ffi_vec_copy_chunks: Vec<(Vec<String>, String)>,
     /// 第十四批：FFI extern C 声明 chunk（标识符为 C 符号名）。
     pub ffi_extern_chunks: Vec<(Vec<String>, String)>,
+    /// 第十六批：FFI 回调槽、cfn trampoline 与保活回调适配器 chunk。
+    pub ffi_cb_slot_chunks: Vec<(Vec<String>, String)>,
+    pub cfn_tramp_chunks: Vec<(Vec<String>, String)>,
+    pub ffi_keep_cb_chunks: Vec<(Vec<String>, String)>,
 }
 
 impl SplitOut {
@@ -5849,6 +5893,63 @@ impl Codegen {
             .position(|v| v.name == "Err")
             .unwrap_or(1);
         Some((tag, self.c_val(ret)))
+    }
+
+    fn emit_ffi_callback_sections(&mut self) {
+        // FFI 阶段 4：闭包/方法值作 C 回调的调用点环境槽（每个调用点一份）
+        if self.split {
+            self.out.push_str("/*__LX_FFI_CB_SLOTS__*/\n");
+            for slot in self.ffi_cb_slots.clone() {
+                self.split_ffi_cb_slot_chunks
+                    .push((vec![slot.clone()], format!("static lx_closure {slot};\n")));
+            }
+        } else {
+            for s in self.ffi_cb_slots.clone() {
+                let _ = writeln!(self.out, "static lx_closure {s};");
+            }
+        }
+        if self.split {
+            self.out.push_str("/*__LX_CFN_TRAMPS__*/\n");
+            for (name, sig, body) in self.lambdas.clone() {
+                if !name.starts_with("lx_cfn_tramp_") {
+                    continue;
+                }
+                let tail = if sig.starts_with("void ") {
+                    ""
+                } else {
+                    "    lx_unreachable_end();\n"
+                };
+                let def = format!("static {sig} {{\n{body}{tail}}}\n");
+                self.split_cfn_tramp_chunks.push((vec![name], def));
+            }
+        } else {
+            // FFI 阶段 20：保活回调适配器可能引用嵌套回调 trampoline；trampoline 定义在
+            // lambdas 段，先给保持回调段补原型声明。
+            for (name, sig, _) in self.lambdas.clone() {
+                if name.starts_with("lx_cfn_tramp_") {
+                    let _ = writeln!(self.out, "{}{sig};", self.vis());
+                }
+            }
+        }
+        // FFI 阶段 6：保活回调池的每签名适配函数族（每槽一个 C ABI 入口）
+        if self.split {
+            self.out.push_str("/*__LX_FFI_KEEP_CBS__*/\n");
+            for (want, sig) in self.ffi_keep_cb_sigs.clone() {
+                let code = self.emit_ffi_keep_cb_sig(&want, &sig);
+                self.split_ffi_keep_cb_chunks.push((
+                    vec![
+                        format!("lx_ffi_keep_cb_save_{sig}"),
+                        format!("lx_ffi_keep_cb_adapters_{sig}"),
+                    ],
+                    code,
+                ));
+            }
+        } else {
+            for (want, sig) in self.ffi_keep_cb_sigs.clone() {
+                let code = self.emit_ffi_keep_cb_sig(&want, &sig);
+                self.out.push_str(&code);
+            }
+        }
     }
 
     fn emit(&mut self, prog: &Program) {
@@ -16783,38 +16884,25 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         for t in self.closure_types.clone() {
             self.out.push_str(&t);
         }
-        // FFI 阶段 4：闭包/方法值作 C 回调的调用点环境槽（每个调用点一份）
-        for s in self.ffi_cb_slots.clone() {
-            let _ = writeln!(self.out, "static lx_closure {s};");
-        }
-        // FFI 阶段 20：保活回调适配器可能引用嵌套回调 trampoline；trampoline 定义在
-        // lambdas 段，先给保持回调段补原型声明。
-        for (name, sig, _) in self.lambdas.clone() {
-            if name.starts_with("lx_cfn_tramp_") {
-                let _ = writeln!(self.out, "{}{sig};", self.vis());
-            }
-        }
-        // FFI 阶段 6：保活回调池的每签名适配函数族（每槽一个 C ABI 入口）
-        for (want, sig) in self.ffi_keep_cb_sigs.clone() {
-            let code = self.emit_ffi_keep_cb_sig(&want, &sig);
-            self.out.push_str(&code);
-        }
+        self.emit_ffi_callback_sections();
         // M7：poll 状态机函数——先于 lambdas 输出（任务体 lambda 会引用
         // suspending fn 的 poll 符号；poll 自身只引用 closure_types 的 typedef
         // 与运行时区的 lx_yieldnow_poll——以及 M6 trampoline，后者定义在
         // lambdas 段，因此在 poll 前先 emit lambdas 的前置声明）
-        for (name, sig, _) in self.lambdas.clone() {
+        for (_name, sig, _) in self.lambdas.clone() {
             // sig 不含 static（如 `int lx_x(...)`），链接性由 vis() 给出。
             // 切分模式下普通闭包/任务体辅助函数是该单元私有的 static 函数，
             // 原型随定义落在所属单元顶部，不发进公共头文件——否则 A 模块
             // 增删一个闭包就会改动 lx_prog.h，导致所有模块的 .o 缓存失效
             // （C14 增量编译）。cfn tramp 由 FFI 回调表跨单元共享，仍留头文件。
-            if self.split && !name.starts_with("lx_cfn_tramp_") {
+            if self.split {
                 continue;
             }
             let _ = writeln!(self.out, "{}{sig};", self.vis());
         }
-        if !self.lambdas.is_empty() {
+        if self.split || !self.lambdas.is_empty() {
+            // 切分模式下 lambda 原型不进公共头，但保留固定空行，避免增删回调/
+            // 闭包时公共头行数变化牵动全部单元。
             self.out.push('\n');
         }
         // M8：`with_timeout` / `race` 的站点级 poll 就是在生成下面的状态机体时
@@ -16884,7 +16972,11 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             } else {
                 "    lx_unreachable_end();\n"
             };
-            let private_helper = self.split && !name.starts_with("lx_cfn_tramp_");
+            if self.split && name.starts_with("lx_cfn_tramp_") {
+                // 第十六批：cfn trampoline 定义已随 chunk 按引用注入，不再落单个单元。
+                continue;
+            }
+            let private_helper = self.split;
             let linkage = if private_helper {
                 "static "
             } else {

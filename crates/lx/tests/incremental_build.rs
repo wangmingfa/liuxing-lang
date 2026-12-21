@@ -1693,3 +1693,118 @@ fn split_public_header_layout_ignores_dyn_feature_presence() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn split_ffi_callback_helpers_stay_out_of_public_header() {
+    // 第十六批：FFI 回调调用点静态槽、cfn trampoline 与保活回调适配器按引用
+    // 注入使用方单元；删掉 A 的全部回调用法后公共头不变，只重编 A 与链接。
+    let dir = temp_root("split-fficb");
+    let p = dir.join("proj");
+    std::fs::create_dir_all(p.join("ffi")).expect("建工程目录失败");
+    std::fs::write(
+        p.join("lx.toml"),
+        "[package]\nname = \"split_fficb\"\n\n[[bin]]\nname = \"app\"\npath = \"main.lx\"\n\n[[ffi]]\nsource = \"ffi/adapter.c\"\n",
+    )
+    .expect("写 lx.toml 失败");
+    std::fs::write(
+        p.join("ffi/adapter.c"),
+        "#include <stdint.h>\ntypedef int32_t (*Cb)(int32_t);\nint32_t s16_call(Cb cb, int32_t x) { return cb(x); }\nstatic int32_t s16_inc(int32_t x) { return x + 1; }\nint32_t s16_run_nested(int32_t (*cb)(Cb, int32_t), int32_t x) { return cb(s16_inc, x); }\n",
+    )
+    .expect("写 adapter.c 失败");
+    let main = p.join("main.lx");
+    std::fs::write(
+        &main,
+        "use @a::fa\nuse @b::fb\n\nfn main() {\n    println(fa())\n    println(fb(2))\n}\n",
+    )
+    .expect("写 main.lx 失败");
+    let a = p.join("a.lx");
+    let a_cb = "#[ffi(symbol = \"s16_call\")]\nextern fn call_cb(cb: fn(i32): i32, x: i32): i32;\n#[ffi(symbol = \"s16_run_nested\")]\nextern fn run_nested(cb: fn(fn(i32): i32, i32): i32, x: i32): i32;\nfn apply(f: fn(i32): i32, x: i32): i32 {\n    f(x) + 1\n}\npub fn fa(): i64 {\n    let base = 10\n    let a = call_cb((x: i32) => x + base, 5)\n    let h: FfiCallback<fn(i32): i32> = ffi_cb_keep((x: i32) => x + base)\n    ffi_cb_release(h)\n    let b = run_nested(apply, 5)\n    (a + b) as i64\n}\n";
+    let a_plain = "pub fn fa(): i64 {\n    9\n}\n";
+    std::fs::write(&a, a_cb).expect("写 a.lx 失败");
+    std::fs::write(p.join("b.lx"), "pub fn fb(n: i32): i32 {\n    n + 10\n}\n")
+        .expect("写 b.lx 失败");
+    let exe = dir.join(exe_name());
+
+    let cdir1 = dir.join("split-c1");
+    let mut e1 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    e1.arg("build")
+        .arg("--split")
+        .arg("--emit-c")
+        .arg("--c")
+        .arg(&cdir1)
+        .arg(&main);
+    with_build_env(&mut e1, &dir);
+    run_ok(&mut e1, "FFI 回调工程初始 emit-c");
+    let hdr1 = std::fs::read_to_string(cdir1.join("lx_prog.h")).expect("读初始 lx_prog.h 失败");
+    assert!(
+        !hdr1.contains("/*__LX_")
+            && !hdr1.contains("lx_ffi_cb_slot_")
+            && !hdr1.contains("lx_cfn_tramp_")
+            && !hdr1.contains("lx_ffi_keep_cb_"),
+        "公共头不应含 FFI 回调槽/trampoline/保活适配器或占位符残留"
+    );
+    let ua1 = std::fs::read_to_string(cdir1.join("u_a.c")).expect("读初始 u_a.c 失败");
+    assert!(
+        ua1.contains("static lx_closure lx_ffi_cb_slot_1;")
+            && ua1.contains("lx_cfn_tramp_")
+            && ua1.contains("lx_ffi_keep_cb_save_s1(")
+            && ua1.contains("lx_ffi_keep_cb_adapters_s1["),
+        "A 单元应注入调用点槽、cfn trampoline 与保活适配器"
+    );
+    let ub1 = std::fs::read_to_string(cdir1.join("u_b.c")).expect("读初始 u_b.c 失败");
+    assert!(
+        !ub1.contains("lx_ffi_cb_slot_")
+            && !ub1.contains("lx_cfn_tramp_")
+            && !ub1.contains("lx_ffi_keep_cb_"),
+        "B 单元不应注入 FFI 回调辅助"
+    );
+
+    let mut b1 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b1.arg("build")
+        .arg("--split")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe);
+    with_build_env(&mut b1, &dir);
+    let out1 = run_ok(&mut b1, "FFI 回调工程首次 split build");
+    assert!(stats(&out1.stderr).1 >= 2);
+    assert_eq!(run_exe(&exe), "22\n12\n");
+
+    std::fs::write(&a, a_plain).expect("改 a.lx 失败");
+    let mut b2 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b2.arg("build")
+        .arg("--split")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe);
+    with_build_env(&mut b2, &dir);
+    let out2 = run_ok(&mut b2, "删掉 FFI 回调后 split build");
+    assert_eq!(
+        stats(&out2.stderr).1,
+        2,
+        "删除 A 的 FFI 回调用法应仅重编 A + 链接，公共头不变"
+    );
+    assert_eq!(run_exe(&exe), "9\n12\n");
+
+    let cdir2 = dir.join("split-c2");
+    let mut e2 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    e2.arg("build")
+        .arg("--split")
+        .arg("--emit-c")
+        .arg("--c")
+        .arg(&cdir2)
+        .arg(&main);
+    with_build_env(&mut e2, &dir);
+    run_ok(&mut e2, "删掉 FFI 回调后 emit-c");
+    let hdr2 = std::fs::read_to_string(cdir2.join("lx_prog.h")).expect("读修改后 lx_prog.h 失败");
+    assert_eq!(hdr1, hdr2, "FFI 回调用法有无不应改变公共头文本");
+    let ua2 = std::fs::read_to_string(cdir2.join("u_a.c")).expect("读修改后 u_a.c 失败");
+    assert!(
+        !ua2.contains("lx_ffi_cb_slot_")
+            && !ua2.contains("lx_cfn_tramp_")
+            && !ua2.contains("lx_ffi_keep_cb_"),
+        "删除后 A 单元不应再注入 FFI 回调辅助"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
