@@ -72,6 +72,7 @@ fn is_suspend_origin(name: &str) -> bool {
             | "net_async_recv_all"
             | "net_async_recv_body"
             | "net_async_h2_request"
+            | "net_async_h2_request_unix"
             | "net_async_udp_bind"
             | "net_async_udp_connect"
             | "net_async_udp_send"
@@ -14656,6 +14657,8 @@ struct lx_h2_conn {
     int32_t port;
     char *host;
     int64_t host_len;
+    char *unix_path;
+    int64_t unix_path_len;
     lx_dns_addr *addrs;
     int32_t naddrs;
     int32_t next_idx;
@@ -14688,6 +14691,7 @@ struct lx_anet_h2_env {
     int64_t wid;
     int32_t wait_evt;
     lx_str host;
+    lx_str unix_path;
     int32_t port;
     int32_t tls;
     lx_str authority;
@@ -15069,6 +15073,7 @@ static void lx_h2_conn_destroy(lx_h2_conn *c) {
     for (; i < c->dyn_len; i++) { free(c->dyn[i].name); free(c->dyn[i].val); }
     free(c->dyn);
     free(c->host);
+    free(c->unix_path);
     free(c->addrs);
     free(c->wbuf.p);
     free(c->rbuf.p);
@@ -15249,7 +15254,10 @@ static void lx_h2_yield_ms(int32_t ms) {
 static lx_h2_conn *lx_h2_get_conn(lx_anet_h2_env *e) {
     lx_h2_conn *c = lx_h2_pool;
     while (c) {
-        if (!c->dead && !c->closing && c->in_pool && c->tls == e->tls && c->port == e->port && c->host_len == e->host.len && memcmp(c->host, e->host.data, (size_t)e->host.len) == 0) {
+        if (!c->dead && !c->closing && c->in_pool && c->tls == e->tls && c->port == e->port
+            && c->unix_path_len == e->unix_path.len
+            && (c->unix_path_len == 0 || memcmp(c->unix_path, e->unix_path.data, (size_t)e->unix_path.len) == 0)
+            && c->host_len == e->host.len && memcmp(c->host, e->host.data, (size_t)e->host.len) == 0) {
             c->reused = 1;
             c->refs += 1;
             return c;
@@ -15264,6 +15272,13 @@ static lx_h2_conn *lx_h2_get_conn(lx_anet_h2_env *e) {
     if (!c) { free(hc); return NULL; }
     c->host = hc;
     c->host_len = e->host.len;
+    if (e->unix_path.len > 0) {
+        c->unix_path = (char *)malloc((size_t)e->unix_path.len + 1);
+        if (!c->unix_path) { free(hc); free(c); return NULL; }
+        memcpy(c->unix_path, e->unix_path.data, (size_t)e->unix_path.len);
+        c->unix_path[e->unix_path.len] = '\0';
+        c->unix_path_len = e->unix_path.len;
+    }
     c->port = e->port;
     c->tls = e->tls;
     c->fd = -1;
@@ -15345,7 +15360,21 @@ static int32_t lx_h2_conn_step(lx_h2_conn *c, int32_t *evt, lx_str *msg) {
     /* 建连与 TLS 握手在 lx_h2_mtx 保护下阻塞推进：多路复用共享同一连接的
        多个任务不会并发重入握手，也不会在 connect 完成前提前 SSL_connect。 */
     if (c->state == LX_H2_NEW || c->state == LX_H2_CONNECTING) {
-        for (;;) {
+        if (c->unix_path_len > 0) {
+            if (c->fd < 0) {
+                int64_t fd = -1;
+                lx_str um = (lx_str){ NULL, 0 };
+                lx_str up = (lx_str){ c->unix_path, c->unix_path_len };
+                int32_t ur = lx_net_unix_connect(up, &fd, &um);
+                if (ur != 0) { *msg = um.len ? um : lx_net_lit("HTTP/2: 连接失败"); return 2; }
+#ifndef _WIN32
+                { int fl = fcntl((int)fd, F_GETFL, 0); if (fl >= 0) fcntl((int)fd, F_SETFL, fl | O_NONBLOCK); }
+#endif
+                c->fd = fd;
+            }
+            c->state = LX_H2_CONNECTING;
+        }
+        while (c->unix_path_len <= 0) {
             if (c->fd < 0) {
                 int64_t fd = -1; int32_t ni = 0; lx_str m = (lx_str){ NULL, 0 };
                 int32_t rc = lx_anet_connect_begin(c->addrs, c->naddrs, c->next_idx, &ni, &fd, &m);
@@ -19777,7 +19806,8 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 );
                 (code, Some(CTy::Future(Box::new(CTy::Named(rname)))))
             }
-            "net_async_h2_request" => {
+            "net_async_h2_request" | "net_async_h2_request_unix" => {
+                let unix = name == "net_async_h2_request_unix";
                 self.ensure_vec(&CTy::U8);
                 let Some(rname) =
                     self.instantiate_enum("Result", &[CTy::Vec(Box::new(CTy::U8)), CTy::Str])
@@ -19792,24 +19822,35 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                     };
                     this.coerce(&vt, &ty, v)
                 };
-                let h = sarg(self, 0, CTy::Str, "((lx_str){ \"\", INT64_C(0) })");
-                let p = sarg(self, 1, CTy::I32, "0");
-                let tl = sarg(self, 2, CTy::Bool, "false");
-                let au = sarg(self, 3, CTy::Str, "((lx_str){ \"\", INT64_C(0) })");
-                let me = sarg(self, 4, CTy::Str, "((lx_str){ \"GET\", INT64_C(3) })");
-                let pa = sarg(self, 5, CTy::Str, "((lx_str){ \"/\", INT64_C(1) })");
-                let hd = sarg(self, 6, CTy::Str, "((lx_str){ \"\", INT64_C(0) })");
+                let base = if unix { 1 } else { 0 };
+                let uph = if unix {
+                    sarg(self, 0, CTy::Str, "((lx_str){ \"\", INT64_C(0) })")
+                } else {
+                    "((lx_str){ \"\", INT64_C(0) })".to_string()
+                };
+                let h = sarg(self, base, CTy::Str, "((lx_str){ \"\", INT64_C(0) })");
+                let p = sarg(self, base + 1, CTy::I32, "0");
+                let tl = sarg(self, base + 2, CTy::Bool, "false");
+                let au = sarg(self, base + 3, CTy::Str, "((lx_str){ \"\", INT64_C(0) })");
+                let me = sarg(
+                    self,
+                    base + 4,
+                    CTy::Str,
+                    "((lx_str){ \"GET\", INT64_C(3) })",
+                );
+                let pa = sarg(self, base + 5, CTy::Str, "((lx_str){ \"/\", INT64_C(1) })");
+                let hd = sarg(self, base + 6, CTy::Str, "((lx_str){ \"\", INT64_C(0) })");
                 let st = CTy::Slice(Box::new(CTy::U8));
-                let bd = sarg(self, 7, st, "((lx_slice_u8){ NULL, 0 })");
+                let bd = sarg(self, base + 7, st, "((lx_slice_u8){ NULL, 0 })");
                 let id = self.block_id;
                 self.block_id += 1;
                 let code = format!(
-                    "__extension__ ({{ lx_str _ah{id} = {h}; int32_t _ap{id} = {p}; bool _atl{id} = {tl}; \
+                    "__extension__ ({{ lx_str _aup{id} = {uph}; lx_str _ah{id} = {h}; int32_t _ap{id} = {p}; bool _atl{id} = {tl}; \
                      lx_str _aau{id} = {au}; lx_str _am{id} = {me}; lx_str _apa{id} = {pa}; \
                      lx_str _ahd{id} = {hd}; lx_slice_u8 _abd{id} = {bd}; \
                      lx_anet_h2_env *_ae{id} = (lx_anet_h2_env *)lx_gc_alloc(sizeof(lx_anet_h2_env)); \
                      lx_gc_keep((void *)_ae{id}); _ae{id}->st = 0; _ae{id}->have_result = 0; _ae{id}->wid = 0; \
-                     _ae{id}->wait_evt = 0; _ae{id}->host = _ah{id}; _ae{id}->port = _ap{id}; \
+                     _ae{id}->wait_evt = 0; _ae{id}->unix_path = _aup{id}; _ae{id}->host = _ah{id}; _ae{id}->port = _ap{id}; \
                      _ae{id}->tls = _atl{id} ? 1 : 0; _ae{id}->authority = _aau{id}; _ae{id}->method = _am{id}; \
                      _ae{id}->path = _apa{id}; _ae{id}->headers = _ahd{id}; \
                      _ae{id}->body_data = (const unsigned char *)_abd{id}.data; _ae{id}->body_len = _abd{id}.len; \
@@ -19984,6 +20025,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 | "net_async_recv_all"
                 | "net_async_recv_body"
                 | "net_async_h2_request"
+                | "net_async_h2_request_unix"
                 | "net_async_udp_bind"
                 | "net_async_udp_connect"
                 | "net_async_udp_send"
@@ -27635,7 +27677,8 @@ static void __N___clear(__N__ *m) {
                         | "net_async_recv_exact"
                         | "net_async_recv_all"
                         | "net_async_recv_body"
-                        | "net_async_h2_request" => self
+                        | "net_async_h2_request"
+                        | "net_async_h2_request_unix" => self
                             .instantiate_enum("Result", &[CTy::Vec(Box::new(CTy::U8)), CTy::Str])
                             .map(|n| CTy::Future(Box::new(CTy::Named(n)))),
                         "net_async_udp_bind" | "net_async_udp_connect" => self
@@ -32628,6 +32671,7 @@ static void __N___clear(__N__ *m) {
             | "net_async_recv_all"
             | "net_async_recv_body"
             | "net_async_h2_request"
+            | "net_async_h2_request_unix"
             | "net_async_udp_bind"
             | "net_async_udp_connect"
             | "net_async_udp_send"

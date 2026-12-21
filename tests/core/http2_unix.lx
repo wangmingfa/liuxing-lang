@@ -1,0 +1,49 @@
+// HTTP/2 over Unix domain socket 离线自测：路径与参数校验在连接前返回，不创建 socket 文件。
+// 真实 h2c / TLS ALPN h2、重定向与连接池隔离由 crates/lx/tests/http2.rs 覆盖。
+use core::http2::get_unix
+use core::http2::post_bytes_unix
+use core::http2::post_unix
+use core::http2::request_unix
+
+async fn main(): Result<(), str> {
+    let r1 = get_unix("", "http://localhost/").await
+    match r1 {
+        Result::Ok(_) => println("get ok?"),
+        Result::Err(m1) => println("get " + m1),
+    }
+    let r2 = post_unix("", "http://localhost/", "text/plain", "x").await
+    match r2 {
+        Result::Ok(_) => println("post ok?"),
+        Result::Err(m2) => println("post " + m2),
+    }
+    let body: Vec<u8> = Vec::new()
+    let r3 = post_bytes_unix("", "http://localhost/", "text/plain", &body[..]).await
+    match r3 {
+        Result::Ok(_) => println("post_bytes ok?"),
+        Result::Err(m3) => println("post_bytes " + m3),
+    }
+    let hs: Vec<(str, str)> = Vec::new()
+    let ar = request_unix("/tmp/lx-http2-unix-offline.sock", "GET", "http://localhost/", &hs, "", &body[..], false, 11).await
+    match ar {
+        Result::Ok(_) => println("redirects ok?"),
+        Result::Err(m4) => println("redirects " + m4),
+    }
+    let r5 = get_unix("/tmp/lx-http2-unix-offline.sock", "ftp://example.com/").await
+    match r5 {
+        Result::Ok(_) => println("scheme ok?"),
+        Result::Err(m5) => println("scheme " + m5),
+    }
+    let mr = request_unix("/tmp/lx-http2-unix-offline.sock", "BAD METHOD", "http://localhost/", &hs, "", &body[..], false, 0).await
+    match mr {
+        Result::Ok(_) => println("method ok?"),
+        Result::Err(m6) => println("method " + m6),
+    }
+    let mut bad: Vec<(str, str)> = Vec::new()
+    bad.push(("Host", "example.com"))
+    let hr = request_unix("/tmp/lx-http2-unix-offline.sock", "GET", "http://localhost/", &bad, "", &body[..], false, 0).await
+    match hr {
+        Result::Ok(_) => println("header ok?"),
+        Result::Err(m7) => println("header " + m7),
+    }
+    Result::Ok(())
+}

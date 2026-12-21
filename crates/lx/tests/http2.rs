@@ -110,6 +110,7 @@ impl Drop for H2Server {
 
 const H2_SERVER_PY: &str = r#"import socket, ssl, sys, struct, threading, time
 cert = sys.argv[1]; key = sys.argv[2]; mode = sys.argv[3]; ready = sys.argv[4]
+sock_path = sys.argv[5] if len(sys.argv) > 5 else ''
 stat_path = ready + '.stat'
 send_lock = threading.Lock()
 stat_lock = threading.Lock()
@@ -310,6 +311,14 @@ def on_done(s, sid, st, streams, pending):
             resp = b'echo-ok:' + path.encode()
         send_resp(s, sid, 200, [], resp)
         return
+    if mode in ('unixecho', 'unixecho_plain'):
+        tag = sock_path.rsplit('/', 1)[-1].encode()
+        if len(body) > 0:
+            resp = b'unix:' + tag + b':' + method.encode() + b' ' + path.encode() + b' ' + body
+        else:
+            resp = b'unix:' + tag + b':' + path.encode()
+        send_resp(s, sid, 200, [], resp)
+        return
     if path in ('/seq1', '/seq2'):
         send_resp(s, sid, 200, [], b'seq:' + path.encode())
         return
@@ -338,7 +347,7 @@ lock = threading.Lock()
 def worker(raw):
     global active
     s = raw
-    if mode != 'h2c':
+    if mode not in ('h2c', 'unixecho_plain'):
         try:
             raw.settimeout(20)
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -379,12 +388,23 @@ def worker(raw):
         try: s.close()
         except Exception: pass
 
-lst = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-lst.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-lst.bind(('127.0.0.1', 0))
-port = lst.getsockname()[1]
-lst.listen(16)
-open(ready, 'w').write(str(port))
+if sock_path:
+    try:
+        import os
+        os.unlink(sock_path)
+    except Exception:
+        pass
+    lst = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    lst.bind(sock_path)
+    lst.listen(16)
+    open(ready, 'w').write('unix')
+else:
+    lst = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    lst.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    lst.bind(('127.0.0.1', 0))
+    port = lst.getsockname()[1]
+    lst.listen(16)
+    open(ready, 'w').write(str(port))
 while True:
     c, _ = lst.accept()
     threading.Thread(target=worker, args=(c,), daemon=True).start()
@@ -399,29 +419,35 @@ fn setup_certs(dir: &std::path::Path) {
     std::fs::write(dir.join("srv.key"), SRV_KEY_PEM).unwrap();
 }
 
-fn start_h2_server(mode: &str) -> Option<(H2Server, std::path::PathBuf)> {
+fn start_h2_server_common(
+    mode: &str,
+    sock: Option<&str>,
+) -> Option<(H2Server, std::path::PathBuf)> {
     let dir = std::env::temp_dir().join(format!("lx-h2-srv-{}-{mode}", std::process::id()));
     setup_certs(&dir);
     let script = dir.join("h2_server.py");
     std::fs::write(&script, H2_SERVER_PY).unwrap();
     let ready = dir.join("ready.txt");
     let _ = std::fs::remove_file(&ready);
-    let mut child = match Command::new("python3")
-        .arg(&script)
+    let mut cmd = Command::new("python3");
+    cmd.arg(&script)
         .arg(dir.join("srv.pem"))
         .arg(dir.join("srv.key"))
         .arg(mode)
-        .arg(&ready)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    {
+        .arg(&ready);
+    if let Some(sp) = sock {
+        cmd.arg(sp);
+    }
+    let mut child = match cmd.stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
         Ok(c) => c,
         Err(_) => return None,
     };
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
         if let Ok(s) = std::fs::read_to_string(&ready) {
+            if sock.is_some() && !s.trim().is_empty() {
+                return Some((H2Server { port: 0, child }, dir));
+            }
             if let Ok(port) = s.trim().parse::<u16>() {
                 return Some((H2Server { port, child }, dir));
             }
@@ -434,6 +460,18 @@ fn start_h2_server(mode: &str) -> Option<(H2Server, std::path::PathBuf)> {
     let mut srv = H2Server { port: 0, child };
     let _ = srv.child.kill();
     None
+}
+
+fn start_h2_server(mode: &str) -> Option<(H2Server, std::path::PathBuf)> {
+    start_h2_server_common(mode, None)
+}
+
+fn start_h2_server_unix(mode: &str) -> Option<(H2Server, std::path::PathBuf, String)> {
+    let sock = format!("/tmp/lx-h2u-{}-{}.sock", std::process::id(), mode);
+    let _ = std::fs::remove_file(&sock);
+    let (srv, dir) = start_h2_server_common(mode, Some(&sock))?;
+    // Python 在绑定/监听完成后才写 ready，避免客户端早于服务端 connect。
+    Some((srv, dir, sock))
 }
 
 #[test]
@@ -880,5 +918,187 @@ fn example_http2_offline_runs() {
          method: ERR HTTP/2: 请求方法非法\n\
          header: ERR HTTP/2: 不允许自定义托管请求头 Host\n\
          redirect: ERR HTTP/2: 重定向次数必须在 0..10\n"
+    );
+}
+
+#[test]
+fn http2_over_unix_plain_reuse_and_pool_isolation() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (_srv_a, _dir_a, sock_a) = match start_h2_server_unix("unixecho_plain") {
+        Some(v) => v,
+        None => {
+            eprintln!("跳过：python3 不可用");
+            return;
+        }
+    };
+    let (_srv_b, _dir_b, sock_b) = match start_h2_server_unix("unixecho_plain") {
+        Some(v) => v,
+        None => return,
+    };
+    let tag_a = sock_a.rsplit('/').next().unwrap().to_string();
+    let tag_b = sock_b.rsplit('/').next().unwrap().to_string();
+    let script = format!(
+        r#"use core::http2::get_unix
+use core::http2::post_unix
+use core::http2::post_bytes_unix
+use core::http2::request_unix
+
+async fn main(): Result<(), str> {{
+    // 同一 socket 连续两次请求走连接池复用（服务端 echo 模式同一时刻只接受一条连接，若未复用会失败）
+    let r10 = get_unix("{sock_a}", "http://localhost/one").await
+    let r1 = r10?
+    println("1:" + r1.text())
+    let r20 = post_unix("{sock_a}", "http://localhost/two", "text/plain", "abc").await
+    let r2 = r20?
+    println("2:" + r2.text())
+    // 不同 socket 路径必须隔离连接池（同 host/URL 也必须连到各自的 socket）
+    let r30 = get_unix("{sock_b}", "http://localhost/one").await
+    let r3 = r30?
+    println("3:" + r3.text())
+    let r40 = get_unix("{sock_a}", "http://localhost/one").await
+    let r4 = r40?
+    println("4:" + r4.text())
+    let hs: Vec<(str, str)> = Vec::new()
+    let body = "xyz".to_bytes()
+    let r50 = request_unix("{sock_b}", "POST", "http://localhost/up", &hs, "text/plain", &body[..], true, 0).await
+    let r5 = r50?
+    println("5:" + r5.text())
+    // 空路径与非法重定向次数在发起连接前就报错
+    let r70 = get_unix("", "http://localhost/x").await
+    match r70 {{
+        Result::Ok(_) => println("bad"),
+        Result::Err(e1) => println("6:" + e1),
+    }}
+    let r6 = request_unix("{sock_a}", "GET", "http://localhost/x", &hs, "", &body[..], false, 11).await
+    match r6 {{
+        Result::Ok(_) => println("bad"),
+        Result::Err(e2) => println("7:" + e2),
+    }}
+    Result::Ok(())
+}}
+"#
+    );
+    let (out, err, rc) = run_script("h2-unix-plain.lx", &script, &[]);
+    assert_eq!(rc, 0, "stdout: {out}\nstderr: {err}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    assert_eq!(
+        out,
+        format!(
+            "1:unix:{tag_a}:/one\n2:unix:{tag_a}:POST /two abc\n3:unix:{tag_b}:/one\n4:unix:{tag_a}:/one\n5:unix:{tag_b}:POST /up xyz\n6:HTTP/2: Unix socket 路径不能为空\n7:HTTP/2: 重定向次数必须在 0..10\n"
+        )
+    );
+}
+
+#[test]
+fn http2_over_unix_tls_alpn_and_redirect() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (srv, dir, sock) = match start_h2_server_unix("unixecho") {
+        Some(v) => v,
+        None => return,
+    };
+    let ca = dir.join("ca.pem");
+    let ca_s = ca.to_str().unwrap();
+    let tag = sock.rsplit('/').next().unwrap().to_string();
+    let script = format!(
+        r#"use core::http2::get_unix
+use core::http2::post_bytes_unix
+async fn main(): Result<(), str> {{
+    let r0 = get_unix("{sock}", "https://localhost/tls").await
+    let r = r0?
+    println("1:" + to_string(r.status) + " " + r.text())
+    let body = "hi".to_bytes()
+    let r20 = post_bytes_unix("{sock}", "https://localhost/b", "text/plain", &body[..]).await
+    let r2 = r20?
+    println("2:" + r2.text())
+    Result::Ok(())
+}}
+"#
+    );
+    let (out, err, rc) = run_script("h2-unix-tls.lx", &script, &[("LX_TLS_CA_FILE", ca_s)]);
+    if rc != 0 && err.contains("TLS 依赖缺失") {
+        return;
+    }
+    assert_eq!(rc, 0, "stdout: {out}\nstderr: {err}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    assert_eq!(
+        out,
+        format!("1:200 unix:{tag}:/tls\n2:unix:{tag}:POST /b hi\n")
+    );
+    drop(srv);
+
+    let (srv2, dir2, sock2) = match start_h2_server_unix("redirect") {
+        Some(v) => v,
+        None => return,
+    };
+    let ca2 = dir2.join("ca.pem");
+    let ca2_s = ca2.to_str().unwrap();
+    let script2 = format!(
+        r#"use core::http2::get_unix
+use core::http2::request_unix
+async fn main(): Result<(), str> {{
+    let hs: Vec<(str, str)> = Vec::new()
+    let body: Vec<u8> = Vec::new()
+    // max_redirects=0：不跟随，返回首个 302
+    let r00 = request_unix("{sock2}", "GET", "https://localhost/r302", &hs, "", &body[..], false, 0).await
+    let r0 = r00?
+    println("0:" + to_string(r0.status))
+    // max_redirects>0：继续在同一 socket 上跟随 Location
+    let r10 = request_unix("{sock2}", "GET", "https://localhost/r302", &hs, "", &body[..], false, 1).await
+    let r1 = r10?
+    println("1:" + to_string(r1.status) + " " + r1.text())
+    let r20 = get_unix("{sock2}", "https://localhost/r302").await
+    let r2 = r20?
+    println("2:" + to_string(r2.status))
+    Result::Ok(())
+}}
+"#
+    );
+    let (out2, err2, rc2) = run_script(
+        "h2-unix-redirect.lx",
+        &script2,
+        &[("LX_TLS_CA_FILE", ca2_s)],
+    );
+    drop(srv2);
+    if rc2 != 0 && err2.contains("TLS 依赖缺失") {
+        return;
+    }
+    assert_eq!(rc2, 0, "stdout: {out2}\nstderr: {err2}");
+    assert!(err2.is_empty(), "不应有诊断：{err2}");
+    assert_eq!(out2, "0:302\n1:200 GET /hello\n2:302\n");
+}
+
+#[test]
+fn core_http2_unix_offline_runs() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let entry = repo_root().join("tests/core/http2_unix.lx");
+    let (out, err, rc) = lx_env(&["run", entry.to_str().unwrap()], &[]);
+    assert_eq!(rc, 0, "stdout: {out}\nstderr: {err}");
+    assert!(err.is_empty(), "stderr: {err}");
+    assert_eq!(
+        out,
+        "get HTTP/2: Unix socket 路径不能为空\n\
+         post HTTP/2: Unix socket 路径不能为空\n\
+         post_bytes HTTP/2: Unix socket 路径不能为空\n\
+         redirects HTTP/2: 重定向次数必须在 0..10\n\
+         scheme HTTP: 仅支持 http:// 或 https:// URL\n\
+         method HTTP/2: 请求方法非法\n\
+         header HTTP/2: 不允许自定义托管请求头 Host\n"
+    );
+}
+
+#[test]
+fn example_http2_unix_offline_runs() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let root = repo_root();
+    let example = root.join("examples/async/async_http2_unix.lx");
+    let (out, err, rc) = lx_env(&["run", example.to_str().unwrap()], &[]);
+    assert_eq!(rc, 0, "stdout: {out}\nstderr: {err}");
+    assert!(err.is_empty(), "stderr: {err}");
+    assert_eq!(
+        out,
+        "get path: HTTP/2: Unix socket 路径不能为空\n\
+         post path: HTTP/2: Unix socket 路径不能为空\n\
+         redirects: HTTP/2: 重定向次数必须在 0..10\n\
+         scheme: HTTP: 仅支持 http:// 或 https:// URL\n"
     );
 }

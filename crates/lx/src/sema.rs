@@ -198,6 +198,7 @@ pub(crate) fn is_suspend_origin(name: &str) -> bool {
             | "net_async_tls_connect_with"
             | "net_async_tls_accept_fd"
             | "net_async_h2_request"
+            | "net_async_h2_request_unix"
             | "net_async_udp_bind"
             | "net_async_udp_connect"
             | "net_async_udp_send"
@@ -11641,6 +11642,35 @@ impl Checker {
                     return Ty::Fn {
                         is_mut: false,
                         params: vec![
+                            Ty::Str,
+                            Ty::Int(IntTy::I32),
+                            Ty::Bool,
+                            Ty::Str,
+                            Ty::Str,
+                            Ty::Str,
+                            Ty::Str,
+                            Ty::Ref {
+                                mutable: false,
+                                inner: Box::new(Ty::Slice(Box::new(Ty::Int(IntTy::U8)))),
+                            },
+                        ],
+                        ret: Box::new(Ty::Future(Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![
+                                Ty::Named {
+                                    name: "Vec".into(),
+                                    args: vec![Ty::Int(IntTy::U8)],
+                                },
+                                Ty::Str,
+                            ],
+                        }))),
+                    };
+                }
+                "net_async_h2_request_unix" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![
+                            Ty::Str,
                             Ty::Str,
                             Ty::Int(IntTy::I32),
                             Ty::Bool,
