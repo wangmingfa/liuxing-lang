@@ -938,3 +938,116 @@ fn split_dyn_table_change_stays_out_of_public_header() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn split_rawbuf_iter_change_stays_out_of_public_header() {
+    let dir = temp_root("split-rawbuf");
+    let p = dir.join("proj");
+    std::fs::create_dir_all(&p).expect("建工程目录失败");
+    let main = p.join("main.lx");
+    std::fs::write(
+        &main,
+        "fn main() {\n    println(@a::iter_sum())\n    println(@a::raw_len())\n    println(@b::fb(2))\n}\n",
+    )
+    .expect("写 main.lx 失败");
+    let a = p.join("a.lx");
+    std::fs::write(
+        &a,
+        "pub struct Item { pub v: i32 }\npub fn keep_f32(s: &[f32]): usize {\n    let mut v: Vec<f32> = Vec::new()\n    v.push(1.0)\n    let _ = v.pop()\n    s.len()\n}\npub fn keep_items(): usize {\n    let mut v: Vec<Item> = Vec::new()\n    v.push(Item { v: 0 })\n    v.len()\n}\npub fn iter_sum(): i32 {\n    let mut items: Vec<Item> = Vec::new()\n    items.push(Item { v: 2 })\n    items.push(Item { v: 4 })\n    let mut total = 0\n    for x in items.iter() { total = total + x.v }\n    total\n}\npub fn raw_len(): usize {\n    let mut b = RawBuf<f32>::with_capacity(2)\n    b.push(1.5)\n    b.push(2.5)\n    b.len()\n}\n",
+    )
+    .expect("写 a.lx 失败");
+    std::fs::write(p.join("b.lx"), "pub fn fb(n: i32): i32 {\n    n + 10\n}\n")
+        .expect("写 b.lx 失败");
+    let exe = dir.join(exe_name());
+
+    let mut b1 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b1.arg("build")
+        .arg("--split")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe);
+    with_build_env(&mut b1, &dir);
+    b1.env("LX_CODEGEN_CACHE_STATS", "1");
+    let out1 = run_ok(&mut b1, "rawbuf/iter 工程首次 split build");
+    assert_eq!(codegen_stats(&out1.stderr), (0, 1));
+    assert_eq!(run_exe(&exe), "6\n2\n12\n");
+
+    // 只改 A：迭代元素从自定义 Item 换成 i64（`lx_iter_a__Item` 消失、
+    // `lx_iter_i64` 出现），RawBuf 元素从 f32 换成 i64（对应 typedef 与
+    // 运行时 helper 整组替换）。`keep_items` 保留 Vec<Item> 使用，且 f32/i64
+    // 的 Vec/slice helper 本就在公共头里，所以公共头保留文本不变；保持行数
+    // 不变；但局部变量类型变化会让集中放在 `*entry` 的 `lx_sites[]` 类型列
+    // 变化，因此允许 `*entry` 合法重编（共 3 miss：A、`*entry`、链接），B 与
+    // 其余单元和公共头仍命中。这些定义现在按引用注入 A 单元。
+    std::fs::write(
+        &a,
+        "pub struct Item { pub v: i32 }\npub fn keep_f32(s: &[f32]): usize {\n    let mut v: Vec<f32> = Vec::new()\n    v.push(1.0)\n    let _ = v.pop()\n    s.len()\n}\npub fn keep_items(): usize {\n    let mut v: Vec<Item> = Vec::new()\n    v.push(Item { v: 0 })\n    v.len()\n}\npub fn iter_sum(): i32 {\n    let mut items: Vec<i64> = Vec::new()\n    items.push(2)\n    items.push(6)\n    let mut total: i64 = 0\n    for x in items.iter() { total = total + x }\n    total as i32\n}\npub fn raw_len(): usize {\n    let mut b = RawBuf<i64>::with_capacity(2)\n    b.push(3)\n    b.push(4)\n    b.len()\n}\n",
+    )
+    .expect("改 a.lx 修改 iter 元素与 RawBuf 类型失败");
+    let mut b2 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b2.arg("build")
+        .arg("--split")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe);
+    with_build_env(&mut b2, &dir);
+    b2.env("LX_CODEGEN_CACHE_STATS", "1");
+    let out2 = run_ok(&mut b2, "修改 iter/rawbuf 类型后 split build");
+    assert_eq!(codegen_stats(&out2.stderr), (0, 1));
+    assert_eq!(
+        stats(&out2.stderr).1,
+        3,
+        "只改 A 内 iter/rawbuf 应仅重编 A + 全局站点表所在 *entry + 链接，不应改动公共头"
+    );
+    assert_eq!(run_exe(&exe), "8\n2\n12\n");
+
+    let cdir = dir.join("split-c");
+    let mut e = Command::new(env!("CARGO_BIN_EXE_lx"));
+    e.arg("build")
+        .arg("--split")
+        .arg("--emit-c")
+        .arg("--c")
+        .arg(&cdir)
+        .arg(&main);
+    with_build_env(&mut e, &dir);
+    run_ok(&mut e, "emit-c 检查 rawbuf/iter chunk");
+    let hdr = std::fs::read_to_string(cdir.join("lx_prog.h")).expect("读 lx_prog.h 失败");
+    assert!(
+        !hdr.contains("lx_rawbuf_f32") && !hdr.contains("lx_rawbuf_i64"),
+        "公共头不应含只在 A 内实例化的 RawBuf typedef/helper"
+    );
+    assert!(
+        !hdr.contains("lx_rawbuf_alloc") && !hdr.contains("lx_rawbuf_free"),
+        "公共头不应含 RawBuf 运行时 alloc/free 与统计代码"
+    );
+    assert!(
+        !hdr.contains("lx_iter_a__Item") && !hdr.contains("typedef struct { void *st; bool (*nx)"),
+        "公共头不应含只在 A 内使用的迭代器句柄 typedef"
+    );
+    let ua = std::fs::read_to_string(cdir.join("u_a.c")).expect("读 u_a.c 失败");
+    assert!(
+        ua.contains("typedef struct lx_rawbuf_i64")
+            && ua.contains("static void lx_rawbuf_i64_push(")
+            && ua.contains("static int64_t lx_rawbuf_i64_len("),
+        "A 单元应注入 RawBuf<i64> typedef 与 helper"
+    );
+    assert!(
+        ua.contains("static void *lx_rawbuf_alloc(") && ua.contains("static void lx_rawbuf_free("),
+        "A 单元应通过 helper 引用带出 RawBuf 运行时 chunk"
+    );
+    assert!(
+        ua.contains("} lx_iter_i64;"),
+        "A 单元应注入迭代器句柄 typedef"
+    );
+    assert!(
+        !ua.contains("lx_rawbuf_f32") && !ua.contains("lx_iter_a__Item"),
+        "修改后旧 iter/rawbuf 定义不应残留"
+    );
+    let ub = std::fs::read_to_string(cdir.join("u_b.c")).expect("读 u_b.c 失败");
+    assert!(
+        !ub.contains("lx_rawbuf_") && !ub.contains("lx_iter_"),
+        "未引用 A 的 B 单元不应注入 RawBuf/迭代器定义"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -987,6 +987,12 @@ pub struct Codegen {
     split_dyn_typedef_chunks: Vec<(Vec<String>, String)>,
     split_dyn_chunks: Vec<(Vec<String>, String)>,
     split_dyn_async_chunks: Vec<(Vec<String>, String)>,
+    /// 第九批：切分模式下 `RawBuf<T>` 句柄 typedef、运行时 helper 与 `Iter<T>`
+    /// 句柄 typedef 也按引用注入——公共头留占位符，不再把所有元素类型实例化的
+    /// 定义整段保留在公共头里。
+    split_rawbuf_typedef_chunks: Vec<(Vec<String>, String)>,
+    split_rawbuf_helper_chunks: Vec<(Vec<String>, String)>,
+    split_iter_chunks: Vec<(Vec<String>, String)>,
     /// 切分模式下每个 suspending 函数/方法对应的 exported 启动器参数列表
     /// （顺序与 `async_start` 实参一致），调用点用它生成参数临时量并按序求值。
     async_starter_params: HashMap<String, Vec<CTy>>,
@@ -1720,6 +1726,9 @@ fn generate_inner(
         split_dyn_typedef_chunks: Vec::new(),
         split_dyn_chunks: Vec::new(),
         split_dyn_async_chunks: Vec::new(),
+        split_rawbuf_typedef_chunks: Vec::new(),
+        split_rawbuf_helper_chunks: Vec::new(),
+        split_iter_chunks: Vec::new(),
         async_starter_params: HashMap::new(),
         cur_unit: String::new(),
         lambda_units: Vec::new(),
@@ -1766,6 +1775,9 @@ fn generate_inner(
         dyn_typedef_chunks: std::mem::take(&mut g.split_dyn_typedef_chunks),
         dyn_chunks: std::mem::take(&mut g.split_dyn_chunks),
         dyn_async_chunks: std::mem::take(&mut g.split_dyn_async_chunks),
+        rawbuf_typedef_chunks: std::mem::take(&mut g.split_rawbuf_typedef_chunks),
+        rawbuf_helper_chunks: std::mem::take(&mut g.split_rawbuf_helper_chunks),
+        iter_chunks: std::mem::take(&mut g.split_iter_chunks),
     }
 }
 
@@ -1909,6 +1921,9 @@ pub fn generate_split(
         dyn_typedef_chunks,
         dyn_chunks,
         dyn_async_chunks,
+        rawbuf_typedef_chunks,
+        rawbuf_helper_chunks,
+        iter_chunks,
     } = generate_inner(prog, tests, true, loc);
     let (rt, rest) = match text.find("/*@runtime-end*/") {
         Some(i) => (&text[..i], &text[i + "/*@runtime-end*/".len()..]),
@@ -1938,7 +1953,10 @@ pub fn generate_split(
         .replace("/*__LX_GLUE_PROTO_DECLS__*/", "")
         .replace("/*__LX_DYN_TABLES__*/", "")
         .replace("/*__LX_DYN_ASYNC__*/", "")
-        .replace("/*__LX_GLUE_DEF_DECLS__*/", "");
+        .replace("/*__LX_GLUE_DEF_DECLS__*/", "")
+        .replace("/*__LX_RAWBUF_TYPEDEFS__*/", "")
+        .replace("/*__LX_ITER_TYPEDEFS__*/", "")
+        .replace("/*__LX_RAWBUF_HELPERS__*/", "");
     // 公共头保留文本（如 iter/rawbuf typedef 等）与注入的原型、类型/全局/
     // glue/dyn chunk 做固定点解析：头里用到的类型、全局、drop glue、dyn 声明/
     // 表与被调用原型都留在公共头，其余随所属单元。
@@ -1957,6 +1975,9 @@ pub fn generate_split(
             &dyn_typedef_chunks[..],
             &dyn_chunks[..],
             &dyn_async_chunks[..],
+            &rawbuf_typedef_chunks[..],
+            &iter_chunks[..],
+            &rawbuf_helper_chunks[..],
         ],
         &std::collections::HashSet::new(),
     );
@@ -1970,7 +1991,10 @@ pub fn generate_split(
         .replace("/*__LX_GLUE_PROTO_DECLS__*/", &header_groups[2])
         .replace("/*__LX_DYN_TABLES__*/", &header_groups[6])
         .replace("/*__LX_DYN_ASYNC__*/", &header_groups[7])
-        .replace("/*__LX_GLUE_DEF_DECLS__*/", &header_groups[3]);
+        .replace("/*__LX_GLUE_DEF_DECLS__*/", &header_groups[3])
+        .replace("/*__LX_RAWBUF_TYPEDEFS__*/", &header_groups[8])
+        .replace("/*__LX_ITER_TYPEDEFS__*/", &header_groups[9])
+        .replace("/*__LX_RAWBUF_HELPERS__*/", &header_groups[10]);
     let mut units: Vec<(String, String)> = prog.units.into_iter().collect();
     // 单元私有 static 辅助函数（闭包 / 任务体 / trampoline）的原型：插在
     // `#include "lx_prog.h"` 之后、函数体之前，只影响所属单元。
@@ -2019,6 +2043,9 @@ pub fn generate_split(
                     &dyn_typedef_chunks[..],
                     &dyn_chunks[..],
                     &dyn_async_chunks[..],
+                    &rawbuf_typedef_chunks[..],
+                    &iter_chunks[..],
+                    &rawbuf_helper_chunks[..],
                 ],
                 &header_emitted,
             );
@@ -2030,6 +2057,9 @@ pub fn generate_split(
             let dyn_typedef_decls = &unit_groups[5];
             let dyn_table_decls = &unit_groups[6];
             let dyn_async_decls = &unit_groups[7];
+            let rawbuf_typedef_decls = &unit_groups[8];
+            let iter_typedef_decls = &unit_groups[9];
+            let rawbuf_helper_decls = &unit_groups[10];
             let mut src = String::from("#include \"lx_prog.h\"\n\n");
             // 注入顺序：dyn 胖指针 typedef → 类型 → 用户原型 → 全局声明 →
             // glue 原型 → vtable 结构体/调用 helper → dyn 表/shim → async shim
@@ -2039,8 +2069,16 @@ pub fn generate_split(
                 src.push_str(dyn_forward_decls);
                 src.push('\n');
             }
+            if !rawbuf_typedef_decls.is_empty() {
+                src.push_str(rawbuf_typedef_decls);
+                src.push('\n');
+            }
             if !type_decls.is_empty() {
                 src.push_str(type_decls);
+                src.push('\n');
+            }
+            if !iter_typedef_decls.is_empty() {
+                src.push_str(iter_typedef_decls);
                 src.push('\n');
             }
             if !decls.is_empty() {
@@ -2065,6 +2103,10 @@ pub fn generate_split(
             }
             if !dyn_async_decls.is_empty() {
                 src.push_str(dyn_async_decls);
+                src.push('\n');
+            }
+            if !rawbuf_helper_decls.is_empty() {
+                src.push_str(rawbuf_helper_decls);
                 src.push('\n');
             }
             if !glue_def_decls.is_empty() {
@@ -2132,6 +2174,10 @@ pub struct SplitOut {
     pub dyn_typedef_chunks: Vec<(Vec<String>, String)>,
     pub dyn_chunks: Vec<(Vec<String>, String)>,
     pub dyn_async_chunks: Vec<(Vec<String>, String)>,
+    /// 第九批：`RawBuf<T>` typedef / 运行时 helper 与 `Iter<T>` typedef chunk。
+    pub rawbuf_typedef_chunks: Vec<(Vec<String>, String)>,
+    pub rawbuf_helper_chunks: Vec<(Vec<String>, String)>,
+    pub iter_chunks: Vec<(Vec<String>, String)>,
 }
 
 impl SplitOut {
@@ -16058,13 +16104,21 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             );
         }
         // RawBuf 句柄：`T* data` 指向 64 字节对齐的 malloc 块，不进 GC 堆
+        // 第九批：split 下 typedef 按元素类型拆 chunk，公共头留占位符。
+        if !self.rawbuf_order.is_empty() && self.split {
+            self.out.push_str("/*__LX_RAWBUF_TYPEDEFS__*/\n");
+        }
         for elem in self.rawbuf_order.clone() {
             let name = format!("lx_rawbuf_{}", self.mangle(&elem));
-            let _ = writeln!(
-                self.out,
-                "typedef struct {name} {{ {} *data; int64_t len; int64_t cap; }} {name};\n",
+            let line = format!(
+                "typedef struct {name} {{ {} *data; int64_t len; int64_t cap; }} {name};\n\n",
                 elem.c()
             );
+            if self.split {
+                self.split_rawbuf_typedef_chunks.push((vec![name], line));
+            } else {
+                self.out.push_str(&line);
+            }
         }
         // Vec 的 pop 返回 Option<T>，先保证每个 Vec 元素类型的 Option 已实例化
         for elem in self.vec_order.clone() {
@@ -16156,13 +16210,21 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
 
         // 迭代器句柄 typedef 必须先于 dyn vtable typedef 发射：trait 方法签名里
         // 可以出现 `Iter<T>`（如 `IntoIterator::into_iter` 返回 `Iter<Self::Item>`）。
+        // 第九批：split 下按元素类型拆 chunk，公共头留占位符。
+        if !self.iter_order.is_empty() && self.split {
+            self.out.push_str("/*__LX_ITER_TYPEDEFS__*/\n");
+        }
         for elem in self.iter_order.clone() {
             let name = format!("lx_iter_{}", self.mangle(&elem));
-            let _ = writeln!(
-                self.out,
-                "typedef struct {{ void *st; bool (*nx)(void *, {} *out); }} {name};\n",
+            let line = format!(
+                "typedef struct {{ void *st; bool (*nx)(void *, {} *out); }} {name};\n\n",
                 elem.c()
             );
+            if self.split {
+                self.split_iter_chunks.push((vec![name], line));
+            } else {
+                self.out.push_str(&line);
+            }
         }
 
         self.emit_dyn_typedefs();
@@ -16341,97 +16403,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         }
 
         // ---- RawBuf 运行时（RawBuf 稿 §4.2/§4.3）：malloc + 64 字节对齐 + 确定性释放 ----
-        if !self.rawbuf_order.is_empty() {
-            let _ = writeln!(
-                self.out,
-                "static long long lx_rawbuf_allocs = 0, lx_rawbuf_frees = 0;\nstatic int lx_rawbuf_stats_on = -1;\nstatic pthread_once_t lx_rawbuf_stats_once = PTHREAD_ONCE_INIT;\nstatic void lx_rawbuf_stats_dump(void) {{\n    long long a = __atomic_load_n(&lx_rawbuf_allocs, __ATOMIC_RELAXED);\n    long long f = __atomic_load_n(&lx_rawbuf_frees, __ATOMIC_RELAXED);\n    fprintf(stderr, \"rawbuf: allocs=%lld frees=%lld live=%lld\\n\", a, f, a - f);\n}}\nstatic void lx_rawbuf_stats_do_init(void) {{\n    const char *e = getenv(\"LX_RAW_STATS\");\n    int on = (e && e[0]) ? 1 : 0;\n    if (on) atexit(lx_rawbuf_stats_dump);\n    __atomic_store_n(&lx_rawbuf_stats_on, on, __ATOMIC_RELEASE);\n}}\nstatic void lx_rawbuf_stats_init(void) {{\n    pthread_once(&lx_rawbuf_stats_once, lx_rawbuf_stats_do_init);\n}}\nstatic int lx_rawbuf_stats_check(void) {{\n    int v = __atomic_load_n(&lx_rawbuf_stats_on, __ATOMIC_RELAXED);\n    if (v < 0) {{ lx_rawbuf_stats_init(); v = __atomic_load_n(&lx_rawbuf_stats_on, __ATOMIC_ACQUIRE); }}\n    return v;\n}}"
-            );
-            let _ = writeln!(
-                self.out,
-                "static void *lx_rawbuf_alloc(size_t bytes, size_t align) {{\n    if (bytes == 0) return NULL;\n    lx_alloc_note();\n    if (lx_rawbuf_stats_check()) __atomic_fetch_add(&lx_rawbuf_allocs, 1, __ATOMIC_RELAXED);\n    if (bytes > SIZE_MAX - align - sizeof(void*)) {{ fprintf(stderr, \"panic: rawbuf size overflow\\n\"); exit(1); }}\n    void *base = lx_alloc_real_malloc(bytes + align + sizeof(void*));\n    if (!base) {{ fprintf(stderr, \"panic: rawbuf out of memory\\n\"); exit(1); }}\n    uintptr_t p = (uintptr_t)base + sizeof(void*);\n    p = (p + align - 1) & ~(uintptr_t)(align - 1);\n    ((void **)p)[-1] = base;\n    return (void *)p;\n}}"
-            );
-            let _ = writeln!(
-                self.out,
-                "static void lx_rawbuf_free(void *p) {{\n    if (p) {{ if (lx_rawbuf_stats_check()) __atomic_fetch_add(&lx_rawbuf_frees, 1, __ATOMIC_RELAXED); void *base = ((void **)p)[-1]; free(base); }}\n}}"
-            );
-        }
-        for elem in self.rawbuf_order.clone() {
-            let name = format!("lx_rawbuf_{}", self.mangle(&elem));
-            let e = elem.c();
-            let sname = self.ensure_slice(&elem);
-            let vname = self.ensure_vec(&elem);
-            let _ = writeln!(
-                self.out,
-                "static {name} {name}_with_capacity(int64_t cap) {{\n    if (cap < 0) {{ fprintf(stderr, \"panic: rawbuf capacity negative\\n\"); exit(1); }}\n    if (cap == 0) {{ {name} b = {{NULL, 0, 0}}; return b; }}\n    if ((uint64_t)cap > (uint64_t)(SIZE_MAX / sizeof({e}))) {{ fprintf(stderr, \"panic: rawbuf size overflow\\n\"); exit(1); }}\n    void *p = lx_rawbuf_alloc((size_t)cap * sizeof({e}), 64);\n    {name} b; b.data = ({e} *)p; b.len = 0; b.cap = cap; return b;\n}}"
-            );
-            let _ = writeln!(
-                self.out,
-                "static {name} {name}_zeroed(int64_t len) {{\n    if (len < 0) {{ fprintf(stderr, \"panic: rawbuf length negative\\n\"); exit(1); }}\n    if (len == 0) {{ {name} b = {{NULL, 0, 0}}; return b; }}\n    if ((uint64_t)len > (uint64_t)(SIZE_MAX / sizeof({e}))) {{ fprintf(stderr, \"panic: rawbuf size overflow\\n\"); exit(1); }}\n    void *p = lx_rawbuf_alloc((size_t)len * sizeof({e}), 64);\n    memset(p, 0, (size_t)len * sizeof({e}));\n    {name} b; b.data = ({e} *)p; b.len = len; b.cap = len; return b;\n}}"
-            );
-            let _ = writeln!(
-                self.out,
-                "static {name} {name}_filled(int64_t len, {e} val) {{\n    if (len < 0) {{ fprintf(stderr, \"panic: rawbuf length negative\\n\"); exit(1); }}\n    if (len == 0) {{ {name} b = {{NULL, 0, 0}}; return b; }}\n    if ((uint64_t)len > (uint64_t)(SIZE_MAX / sizeof({e}))) {{ fprintf(stderr, \"panic: rawbuf size overflow\\n\"); exit(1); }}\n    void *p = lx_rawbuf_alloc((size_t)len * sizeof({e}), 64);\n    for (int64_t i = 0; i < len; i++) (({e} *)p)[i] = val;\n    {name} b; b.data = ({e} *)p; b.len = len; b.cap = len; return b;\n}}"
-            );
-            let _ = writeln!(
-                self.out,
-                "static {name} {name}_from_slice({sname} s) {{\n    if (s.len <= 0) {{ {name} b = {{NULL, 0, 0}}; return b; }}\n    if ((uint64_t)s.len > (uint64_t)(SIZE_MAX / sizeof({e}))) {{ fprintf(stderr, \"panic: rawbuf size overflow\\n\"); exit(1); }}\n    void *p = lx_rawbuf_alloc((size_t)s.len * sizeof({e}), 64);\n    if (s.data) memcpy(p, s.data, (size_t)s.len * sizeof({e}));\n    {name} b; b.data = ({e} *)p; b.len = s.len; b.cap = s.len; return b;\n}}"
-            );
-            let _ = writeln!(
-                self.out,
-                "static int64_t {name}_len(const {name} *b) {{ return b->len; }}"
-            );
-            let _ = writeln!(
-                self.out,
-                "static void {name}_check(const {name} *b, int64_t i) {{ if (i < 0 || i >= b->len) {{ fprintf(stderr, \"panic: rawbuf index out of bounds\\n\"); exit(1); }} }}"
-            );
-            let _ = writeln!(
-                self.out,
-                "static void {name}_reserve({name} *b, int64_t additional) {{\n    if (additional < 0) {{ fprintf(stderr, \"panic: rawbuf reserve negative\\n\"); exit(1); }}\n    if (b->len > INT64_MAX - additional) {{ fprintf(stderr, \"panic: rawbuf size overflow\\n\"); exit(1); }}\n    int64_t need = b->len + additional;\n    if (need <= b->cap) return;\n    int64_t nc = b->cap ? b->cap * 2 : 4;\n    while (nc < need) {{\n        if (nc > INT64_MAX / 2) {{ nc = need; break; }}\n        nc *= 2;\n    }}\n    if ((uint64_t)nc > (uint64_t)(SIZE_MAX / sizeof({e}))) {{ fprintf(stderr, \"panic: rawbuf size overflow\\n\"); exit(1); }}\n    void *np = lx_rawbuf_alloc((size_t)nc * sizeof({e}), 64);\n    if (b->data && b->len > 0) memcpy(np, b->data, (size_t)b->len * sizeof({e}));\n    if (b->data) lx_rawbuf_free(b->data);\n    b->data = ({e} *)np; b->cap = nc;\n}}"
-            );
-            let _ = writeln!(
-                self.out,
-                "static void {name}_push({name} *b, {e} x) {{ if (b->len == b->cap) {name}_reserve(b, 1); b->data[b->len++] = x; }}"
-            );
-            let _ = writeln!(
-                self.out,
-                "static void {name}_resize({name} *b, int64_t new_len, {e} val) {{\n    if (new_len < 0) {{ fprintf(stderr, \"panic: rawbuf resize negative\\n\"); exit(1); }}\n    if (new_len > b->cap) {name}_reserve(b, new_len - b->cap);\n    int64_t old = b->len;\n    if (new_len > old) {{ for (int64_t i = old; i < new_len; i++) b->data[i] = val; }}\n    b->len = new_len;\n}}"
-            );
-            let _ = writeln!(
-                self.out,
-                "static void {name}_free({name} *b) {{ if (b->data) {{ lx_rawbuf_free(b->data); b->data = NULL; }} b->len = 0; b->cap = 0; }}"
-            );
-            let _ = writeln!(
-                self.out,
-                "static void {name}_fill({name} *b, {e} x) {{ for (int64_t i = 0; i < b->len; i++) b->data[i] = x; }}"
-            );
-            let _ = writeln!(
-                self.out,
-                "static void {name}_copy_from_slice({name} *b, {sname} s) {{ if (s.len != b->len) {{ fprintf(stderr, \"panic: copy_from_slice length mismatch\\n\"); exit(1); }} if (b->len > 0) memcpy(b->data, s.data, (size_t)b->len * sizeof({e})); }}"
-            );
-            let _ = writeln!(
-                self.out,
-                "static void {name}_copy_within({name} *b, int64_t src, int64_t dst, int64_t n) {{\n    if (src < 0 || dst < 0 || n < 0 || src > b->len || dst > b->len || n > b->len - src || n > b->len - dst) {{ fprintf(stderr, \"panic: copy_within out of bounds\\n\"); exit(1); }}\n    if (n > 0) memmove(&b->data[dst], &b->data[src], (size_t)n * sizeof({e}));\n}}"
-            );
-            let _ = writeln!(
-                self.out,
-                "static {vname} {name}_to_vec(const {name} *b) {{\n    {vname} v = {vname}_new();\n    if (b->len > 0) {{\n        size_t bytes = (size_t)b->len * sizeof({e});\n        void *d;\n        if (LX_GC_ON) {{ d = lx_gc_alloc(bytes); if (b->data) memcpy(d, b->data, bytes); lx_gc_keep(d); }}\n        else {{ d = malloc(bytes); if (b->data) memcpy(d, b->data, bytes); }}\n        if (!d) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }}\n        v.data = d; v.len = b->len; v.cap = b->len;\n    }}\n    return v;\n}}"
-            );
-            if let Some(opt) = self.instantiate_enum("Option", &[elem.clone()]) {
-                let def = self.enums.get(&opt).cloned();
-                let some = def
-                    .as_ref()
-                    .and_then(|d| d.variants.iter().position(|v| v.name == "Some"))
-                    .unwrap_or(0);
-                let none = def
-                    .as_ref()
-                    .and_then(|d| d.variants.iter().position(|v| v.name == "None"))
-                    .unwrap_or(1);
-                let _ = writeln!(
-                    self.out,
-                    "static {opt} {name}_pop({name} *b) {{\n    {opt} r;\n    if (b->len == 0) {{ r.tag = {none}; return r; }}\n    b->len -= 1;\n    r.tag = {some}; r.u.Some.f0 = b->data[b->len]; return r;\n}}"
-                );
-            }
-        }
+        self.emit_rawbuf_runtime_helpers();
 
         // B8：哈希表句柄（Map 与 Set 共用，Set 的值恒为 bool）。放在 struct/enum
         // typedef 之后，值类型可以是指向已定义结构体的指针。
@@ -16866,6 +16838,138 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
 
     /// 全局存储槽的 typedef、跨单元 extern 声明、accessor 与 `lx_init_globals` 原型。
     /// 定义统一在 bodies 段（切分模式落 `*entry` 单元）；这里只发声明，供各 TU 使用。
+    /// 第九批：`RawBuf<T>` 运行时与每元素 helper 的发射（split 下拆 chunk）。
+    /// 单独成函数，避免把大量字符串/局部量塞进 `emit` 的 1MB 工作线程栈帧。
+    fn emit_rawbuf_runtime_helpers(&mut self) {
+        if !self.rawbuf_order.is_empty() && self.split {
+            self.out.push_str("/*__LX_RAWBUF_HELPERS__*/\n");
+        }
+        if !self.rawbuf_order.is_empty() {
+            let mut rt_buf = String::new();
+            let _ = writeln!(
+                rt_buf,
+                "static long long lx_rawbuf_allocs = 0, lx_rawbuf_frees = 0;\nstatic int lx_rawbuf_stats_on = -1;\nstatic pthread_once_t lx_rawbuf_stats_once = PTHREAD_ONCE_INIT;\nstatic void lx_rawbuf_stats_dump(void) {{\n    long long a = __atomic_load_n(&lx_rawbuf_allocs, __ATOMIC_RELAXED);\n    long long f = __atomic_load_n(&lx_rawbuf_frees, __ATOMIC_RELAXED);\n    fprintf(stderr, \"rawbuf: allocs=%lld frees=%lld live=%lld\\n\", a, f, a - f);\n}}\nstatic void lx_rawbuf_stats_do_init(void) {{\n    const char *e = getenv(\"LX_RAW_STATS\");\n    int on = (e && e[0]) ? 1 : 0;\n    if (on) atexit(lx_rawbuf_stats_dump);\n    __atomic_store_n(&lx_rawbuf_stats_on, on, __ATOMIC_RELEASE);\n}}\nstatic void lx_rawbuf_stats_init(void) {{\n    pthread_once(&lx_rawbuf_stats_once, lx_rawbuf_stats_do_init);\n}}\nstatic int lx_rawbuf_stats_check(void) {{\n    int v = __atomic_load_n(&lx_rawbuf_stats_on, __ATOMIC_RELAXED);\n    if (v < 0) {{ lx_rawbuf_stats_init(); v = __atomic_load_n(&lx_rawbuf_stats_on, __ATOMIC_ACQUIRE); }}\n    return v;\n}}"
+            );
+            let _ = writeln!(
+                rt_buf,
+                "static void *lx_rawbuf_alloc(size_t bytes, size_t align) {{\n    if (bytes == 0) return NULL;\n    lx_alloc_note();\n    if (lx_rawbuf_stats_check()) __atomic_fetch_add(&lx_rawbuf_allocs, 1, __ATOMIC_RELAXED);\n    if (bytes > SIZE_MAX - align - sizeof(void*)) {{ fprintf(stderr, \"panic: rawbuf size overflow\\n\"); exit(1); }}\n    void *base = lx_alloc_real_malloc(bytes + align + sizeof(void*));\n    if (!base) {{ fprintf(stderr, \"panic: rawbuf out of memory\\n\"); exit(1); }}\n    uintptr_t p = (uintptr_t)base + sizeof(void*);\n    p = (p + align - 1) & ~(uintptr_t)(align - 1);\n    ((void **)p)[-1] = base;\n    return (void *)p;\n}}"
+            );
+            let _ = writeln!(
+                rt_buf,
+                "static void lx_rawbuf_free(void *p) {{\n    if (p) {{ if (lx_rawbuf_stats_check()) __atomic_fetch_add(&lx_rawbuf_frees, 1, __ATOMIC_RELAXED); void *base = ((void **)p)[-1]; free(base); }}\n}}"
+            );
+            if self.split {
+                self.split_rawbuf_helper_chunks.push((
+                    vec!["lx_rawbuf_alloc".into(), "lx_rawbuf_free".into()],
+                    rt_buf,
+                ));
+            } else {
+                self.out.push_str(&rt_buf);
+            }
+        }
+
+        for elem in self.rawbuf_order.clone() {
+            let mut rb_buf = String::new();
+            let name = format!("lx_rawbuf_{}", self.mangle(&elem));
+            let e = elem.c();
+            let sname = self.ensure_slice(&elem);
+            let vname = self.ensure_vec(&elem);
+            let _ = writeln!(
+                rb_buf,
+                "static {name} {name}_with_capacity(int64_t cap) {{\n    if (cap < 0) {{ fprintf(stderr, \"panic: rawbuf capacity negative\\n\"); exit(1); }}\n    if (cap == 0) {{ {name} b = {{NULL, 0, 0}}; return b; }}\n    if ((uint64_t)cap > (uint64_t)(SIZE_MAX / sizeof({e}))) {{ fprintf(stderr, \"panic: rawbuf size overflow\\n\"); exit(1); }}\n    void *p = lx_rawbuf_alloc((size_t)cap * sizeof({e}), 64);\n    {name} b; b.data = ({e} *)p; b.len = 0; b.cap = cap; return b;\n}}"
+            );
+            let _ = writeln!(
+                rb_buf,
+                "static {name} {name}_zeroed(int64_t len) {{\n    if (len < 0) {{ fprintf(stderr, \"panic: rawbuf length negative\\n\"); exit(1); }}\n    if (len == 0) {{ {name} b = {{NULL, 0, 0}}; return b; }}\n    if ((uint64_t)len > (uint64_t)(SIZE_MAX / sizeof({e}))) {{ fprintf(stderr, \"panic: rawbuf size overflow\\n\"); exit(1); }}\n    void *p = lx_rawbuf_alloc((size_t)len * sizeof({e}), 64);\n    memset(p, 0, (size_t)len * sizeof({e}));\n    {name} b; b.data = ({e} *)p; b.len = len; b.cap = len; return b;\n}}"
+            );
+            let _ = writeln!(
+                rb_buf,
+                "static {name} {name}_filled(int64_t len, {e} val) {{\n    if (len < 0) {{ fprintf(stderr, \"panic: rawbuf length negative\\n\"); exit(1); }}\n    if (len == 0) {{ {name} b = {{NULL, 0, 0}}; return b; }}\n    if ((uint64_t)len > (uint64_t)(SIZE_MAX / sizeof({e}))) {{ fprintf(stderr, \"panic: rawbuf size overflow\\n\"); exit(1); }}\n    void *p = lx_rawbuf_alloc((size_t)len * sizeof({e}), 64);\n    for (int64_t i = 0; i < len; i++) (({e} *)p)[i] = val;\n    {name} b; b.data = ({e} *)p; b.len = len; b.cap = len; return b;\n}}"
+            );
+            let _ = writeln!(
+                rb_buf,
+                "static {name} {name}_from_slice({sname} s) {{\n    if (s.len <= 0) {{ {name} b = {{NULL, 0, 0}}; return b; }}\n    if ((uint64_t)s.len > (uint64_t)(SIZE_MAX / sizeof({e}))) {{ fprintf(stderr, \"panic: rawbuf size overflow\\n\"); exit(1); }}\n    void *p = lx_rawbuf_alloc((size_t)s.len * sizeof({e}), 64);\n    if (s.data) memcpy(p, s.data, (size_t)s.len * sizeof({e}));\n    {name} b; b.data = ({e} *)p; b.len = s.len; b.cap = s.len; return b;\n}}"
+            );
+            let _ = writeln!(
+                rb_buf,
+                "static int64_t {name}_len(const {name} *b) {{ return b->len; }}"
+            );
+            let _ = writeln!(
+                rb_buf,
+                "static void {name}_check(const {name} *b, int64_t i) {{ if (i < 0 || i >= b->len) {{ fprintf(stderr, \"panic: rawbuf index out of bounds\\n\"); exit(1); }} }}"
+            );
+            let _ = writeln!(
+                rb_buf,
+                "static void {name}_reserve({name} *b, int64_t additional) {{\n    if (additional < 0) {{ fprintf(stderr, \"panic: rawbuf reserve negative\\n\"); exit(1); }}\n    if (b->len > INT64_MAX - additional) {{ fprintf(stderr, \"panic: rawbuf size overflow\\n\"); exit(1); }}\n    int64_t need = b->len + additional;\n    if (need <= b->cap) return;\n    int64_t nc = b->cap ? b->cap * 2 : 4;\n    while (nc < need) {{\n        if (nc > INT64_MAX / 2) {{ nc = need; break; }}\n        nc *= 2;\n    }}\n    if ((uint64_t)nc > (uint64_t)(SIZE_MAX / sizeof({e}))) {{ fprintf(stderr, \"panic: rawbuf size overflow\\n\"); exit(1); }}\n    void *np = lx_rawbuf_alloc((size_t)nc * sizeof({e}), 64);\n    if (b->data && b->len > 0) memcpy(np, b->data, (size_t)b->len * sizeof({e}));\n    if (b->data) lx_rawbuf_free(b->data);\n    b->data = ({e} *)np; b->cap = nc;\n}}"
+            );
+            let _ = writeln!(
+                rb_buf,
+                "static void {name}_push({name} *b, {e} x) {{ if (b->len == b->cap) {name}_reserve(b, 1); b->data[b->len++] = x; }}"
+            );
+            let _ = writeln!(
+                rb_buf,
+                "static void {name}_resize({name} *b, int64_t new_len, {e} val) {{\n    if (new_len < 0) {{ fprintf(stderr, \"panic: rawbuf resize negative\\n\"); exit(1); }}\n    if (new_len > b->cap) {name}_reserve(b, new_len - b->cap);\n    int64_t old = b->len;\n    if (new_len > old) {{ for (int64_t i = old; i < new_len; i++) b->data[i] = val; }}\n    b->len = new_len;\n}}"
+            );
+            let _ = writeln!(
+                rb_buf,
+                "static void {name}_free({name} *b) {{ if (b->data) {{ lx_rawbuf_free(b->data); b->data = NULL; }} b->len = 0; b->cap = 0; }}"
+            );
+            let _ = writeln!(
+                rb_buf,
+                "static void {name}_fill({name} *b, {e} x) {{ for (int64_t i = 0; i < b->len; i++) b->data[i] = x; }}"
+            );
+            let _ = writeln!(
+                rb_buf,
+                "static void {name}_copy_from_slice({name} *b, {sname} s) {{ if (s.len != b->len) {{ fprintf(stderr, \"panic: copy_from_slice length mismatch\\n\"); exit(1); }} if (b->len > 0) memcpy(b->data, s.data, (size_t)b->len * sizeof({e})); }}"
+            );
+            let _ = writeln!(
+                rb_buf,
+                "static void {name}_copy_within({name} *b, int64_t src, int64_t dst, int64_t n) {{\n    if (src < 0 || dst < 0 || n < 0 || src > b->len || dst > b->len || n > b->len - src || n > b->len - dst) {{ fprintf(stderr, \"panic: copy_within out of bounds\\n\"); exit(1); }}\n    if (n > 0) memmove(&b->data[dst], &b->data[src], (size_t)n * sizeof({e}));\n}}"
+            );
+            let _ = writeln!(
+                rb_buf,
+                "static {vname} {name}_to_vec(const {name} *b) {{\n    {vname} v = {vname}_new();\n    if (b->len > 0) {{\n        size_t bytes = (size_t)b->len * sizeof({e});\n        void *d;\n        if (LX_GC_ON) {{ d = lx_gc_alloc(bytes); if (b->data) memcpy(d, b->data, bytes); lx_gc_keep(d); }}\n        else {{ d = malloc(bytes); if (b->data) memcpy(d, b->data, bytes); }}\n        if (!d) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }}\n        v.data = d; v.len = b->len; v.cap = b->len;\n    }}\n    return v;\n}}"
+            );
+            if let Some(opt) = self.instantiate_enum("Option", &[elem.clone()]) {
+                let def = self.enums.get(&opt).cloned();
+                let some = def
+                    .as_ref()
+                    .and_then(|d| d.variants.iter().position(|v| v.name == "Some"))
+                    .unwrap_or(0);
+                let none = def
+                    .as_ref()
+                    .and_then(|d| d.variants.iter().position(|v| v.name == "None"))
+                    .unwrap_or(1);
+                let _ = writeln!(
+                    rb_buf,
+                    "static {opt} {name}_pop({name} *b) {{\n    {opt} r;\n    if (b->len == 0) {{ r.tag = {none}; return r; }}\n    b->len -= 1;\n    r.tag = {some}; r.u.Some.f0 = b->data[b->len]; return r;\n}}"
+                );
+            }
+            if self.split {
+                let idents = vec![
+                    format!("{name}_with_capacity"),
+                    format!("{name}_zeroed"),
+                    format!("{name}_filled"),
+                    format!("{name}_from_slice"),
+                    format!("{name}_len"),
+                    format!("{name}_check"),
+                    format!("{name}_reserve"),
+                    format!("{name}_push"),
+                    format!("{name}_resize"),
+                    format!("{name}_free"),
+                    format!("{name}_fill"),
+                    format!("{name}_copy_from_slice"),
+                    format!("{name}_copy_within"),
+                    format!("{name}_to_vec"),
+                    format!("{name}_pop"),
+                ];
+                self.split_rawbuf_helper_chunks.push((idents, rb_buf));
+            } else {
+                self.out.push_str(&rb_buf);
+            }
+        }
+    }
+
     fn emit_global_decls(&mut self) {
         let vis = self.vis();
         if self.split {
