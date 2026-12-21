@@ -1,4 +1,4 @@
-// PNG 编解码：编码输出 RGBA8（非隔行、逐行自适应滤波 0-4）、DEFLATE dynamic/fixed Huffman + 哈希链 LZ77；
+// PNG 编解码：编码输出 RGBA8（非隔行、逐行自适应滤波 0-4）、DEFLATE dynamic/fixed Huffman + 哈希链 LZ77（lazy matching）；
 // 解码支持 1/2/4/8/16 位（灰度与调色板支持 1/2/4 位打包样本）、非隔行与 Adam7 隔行、
 // 灰度/RGB/调色板/灰度+alpha/RGBA、tRNS 透明，校验 chunk CRC 与 zlib Adler-32。
 // 位图内部是预乘 RGBA8，写 PNG 前转回直线 alpha。
@@ -378,7 +378,40 @@ struct ClSym {
     nbits: u32,
 }
 
-/// 哈希链 LZ77（4 字节哈希、每链最多 8 候选、窗口 32768、匹配 3–258）。
+/// 在 pos 处沿哈希链找最长匹配，返回 `len * 65536 + dist`（无匹配 len=0）。
+fn find_match(raw: &[u8], pos: i32, head: &Vec<u32>, prev: &Vec<u32>, n: i32): i64 {
+    let mut best_len = 0
+    let mut best_dist = 0
+    if pos + 2 < n {
+        let h = hash3(raw, pos)
+        let mut cur = head[h]
+        let mut depth = 0
+        while cur != 0u32 && depth < 8 {
+            let cand = (cur - 1u32) as i32
+            let dist = pos - cand
+            if dist > 32768 {
+                cur = 0u32
+            } else {
+                let remain = n - pos
+                let maxl = if remain < 258 { remain } else { 258 }
+                let mut l = 0
+                while l < maxl && raw[(cand + l) as usize] == raw[(pos + l) as usize] {
+                    l = l + 1
+                }
+                if l > best_len {
+                    best_len = l
+                    best_dist = dist
+                }
+                cur = prev[cand as usize]
+                depth = depth + 1
+            }
+        }
+    }
+    return (best_len as i64) * 65536i64 + (best_dist as i64)
+}
+
+/// 哈希链 LZ77 带 lazy matching（4 字节哈希、每链最多 8 候选、窗口 32768、匹配 3–258）：
+/// 当前位置找到匹配后先看下一位置是否有更长匹配，有则当前位置发字面量、把匹配让给下一位置。
 fn tokenize(raw: &[u8]): Vec<Token> {
     let n = raw.len() as i32
     let mut head: Vec<u32> = Vec::new()
@@ -396,46 +429,38 @@ fn tokenize(raw: &[u8]): Vec<Token> {
     let mut toks: Vec<Token> = Vec::new()
     let mut pos = 0
     while pos < n {
-        let mut best_len = 0
-        let mut best_dist = 0
-        if pos + 2 < n {
-            let h = hash3(raw, pos)
-            let mut cur = head[h]
-            let mut depth = 0
-            while cur != 0u32 && depth < 8 {
-                let cand = (cur - 1u32) as i32
-                let dist = pos - cand
-                if dist > 32768 {
-                    cur = 0u32
-                } else {
-                    let remain = n - pos
-                    let maxl = if remain < 258 { remain } else { 258 }
-                    let mut l = 0
-                    while l < maxl && raw[(cand + l) as usize] == raw[(pos + l) as usize] {
-                        l = l + 1
-                    }
-                    if l > best_len {
-                        best_len = l
-                        best_dist = dist
-                    }
-                    cur = prev[cand as usize]
-                    depth = depth + 1
-                }
-            }
-        }
+        let m = find_match(raw, pos, &head, &prev, n)
+        let best_len = (m >> 16i64) as i32
+        let best_dist = (m & 65535i64) as i32
         if best_len >= 3 {
-            toks.push(Token { lit: -1, len: best_len, dist: best_dist })
-            let mut k = 0
-            while k < best_len {
-                let p2 = pos + k
-                if p2 + 2 < n {
-                    let h2 = hash3(raw, p2)
-                    prev[p2 as usize] = head[h2]
-                    head[h2] = (p2 + 1) as u32
+            let h0 = hash3(raw, pos)
+            prev[pos as usize] = head[h0]
+            head[h0] = (pos + 1) as u32
+            let mut use_match = true
+            if pos + 1 < n {
+                let m2 = find_match(raw, pos + 1, &head, &prev, n)
+                let len2 = (m2 >> 16i64) as i32
+                if len2 > best_len {
+                    use_match = false
                 }
-                k = k + 1
             }
-            pos = pos + best_len
+            if use_match {
+                toks.push(Token { lit: -1, len: best_len, dist: best_dist })
+                let mut k = 1
+                while k < best_len {
+                    let p2 = pos + k
+                    if p2 + 2 < n {
+                        let h2 = hash3(raw, p2)
+                        prev[p2 as usize] = head[h2]
+                        head[h2] = (p2 + 1) as u32
+                    }
+                    k = k + 1
+                }
+                pos = pos + best_len
+            } else {
+                toks.push(Token { lit: raw[pos as usize] as i32, len: 0, dist: 0 })
+                pos = pos + 1
+            }
         } else {
             toks.push(Token { lit: raw[pos as usize] as i32, len: 0, dist: 0 })
             if pos + 2 < n {
