@@ -722,3 +722,101 @@ fn split_type_def_change_stays_out_of_public_header() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn split_drop_glue_change_stays_out_of_public_header() {
+    let dir = temp_root("split-glue");
+    let p = dir.join("proj");
+    std::fs::create_dir_all(&p).expect("建工程目录失败");
+    let main = p.join("main.lx");
+    std::fs::write(
+        &main,
+        "use @a::count\nuse @b::fb\n\nfn main() {\n    println(count())\n    println(fb(2))\n}\n",
+    )
+    .expect("写 main.lx 失败");
+    let a = p.join("a.lx");
+    std::fs::write(
+        &a,
+        "pub struct Bag { pub tag: str }\n\nimpl Bag {\n    fn drop() {\n        println(\"drop\")\n    }\n}\n\npub fn count(): usize {\n    let b = Bag { tag: \"abc\" }\n    b.tag.len()\n}\n",
+    )
+    .expect("写 a.lx 失败");
+    std::fs::write(p.join("b.lx"), "pub fn fb(n: i32): i32 {\n    n + 10\n}\n")
+        .expect("写 b.lx 失败");
+    let exe = dir.join(exe_name());
+
+    let mut b1 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b1.arg("build")
+        .arg("--split")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe);
+    with_build_env(&mut b1, &dir);
+    b1.env("LX_CODEGEN_CACHE_STATS", "1");
+    let out1 = run_ok(&mut b1, "drop glue 工程首次 split build");
+    assert_eq!(codegen_stats(&out1.stderr), (0, 1));
+    assert_eq!(run_exe(&exe), "drop\n3\n12\n");
+
+    // 只改 A 内带用户 drop 的 struct（增加字段并改 drop 输出）：typedef 与
+    // drop glue 都按引用注入 A 单元，公共头不变，其余单元与链接缓存全命中。
+    std::fs::write(
+        &a,
+        "pub struct Bag { pub tag: str, pub extra: str }\n\nimpl Bag {\n    fn drop() {\n        println(\"drop2\")\n    }\n}\n\npub fn count(): usize {\n    let b = Bag { tag: \"abcd\", extra: \"xy\" }\n    b.tag.len() + b.extra.len()\n}\n",
+    )
+    .expect("改 a.lx 修改带 drop 的 struct 失败");
+    let mut b2 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b2.arg("build")
+        .arg("--split")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe);
+    with_build_env(&mut b2, &dir);
+    b2.env("LX_CODEGEN_CACHE_STATS", "1");
+    let out2 = run_ok(&mut b2, "修改带 drop 的 struct 后 split build");
+    assert_eq!(codegen_stats(&out2.stderr), (0, 1));
+    assert_eq!(
+        stats(&out2.stderr).1,
+        2,
+        "只改 A 内带 drop 的 struct 应仅重编 A + 链接，不应改动公共头"
+    );
+    assert_eq!(run_exe(&exe), "drop2\n6\n12\n");
+
+    let cdir = dir.join("split-c");
+    let mut e = Command::new(env!("CARGO_BIN_EXE_lx"));
+    e.arg("build")
+        .arg("--split")
+        .arg("--emit-c")
+        .arg("--c")
+        .arg(&cdir)
+        .arg(&main);
+    with_build_env(&mut e, &dir);
+    run_ok(&mut e, "emit-c 检查 drop glue chunk");
+    let hdr = std::fs::read_to_string(cdir.join("lx_prog.h")).expect("读 lx_prog.h 失败");
+    assert!(
+        !hdr.contains("a__Bag"),
+        "公共头不应含只在 A 内使用的 struct"
+    );
+    assert!(
+        !hdr.contains("lx_drop_a__Bag"),
+        "公共头不应含 A 的 drop glue 原型/定义"
+    );
+    let ua = std::fs::read_to_string(cdir.join("u_a.c")).expect("读 u_a.c 失败");
+    assert!(
+        ua.contains("typedef struct a__Bag"),
+        "A 单元应注入 Bag 定义"
+    );
+    assert!(
+        ua.contains("static void lx_drop_a__Bag_skip"),
+        "A 单元应注入 drop glue 定义"
+    );
+    assert!(
+        ua.contains("a__Bag_drop("),
+        "glue 调用的用户 drop 原型应由固定点解析带进 A 单元"
+    );
+    let ub = std::fs::read_to_string(cdir.join("u_b.c")).expect("读 u_b.c 失败");
+    assert!(
+        !ub.contains("a__Bag"),
+        "未引用 A 的 B 单元不应注入其类型/glue"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

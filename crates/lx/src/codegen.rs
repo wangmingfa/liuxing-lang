@@ -971,6 +971,10 @@ pub struct Codegen {
     /// 按引用注入的 chunk：(关联标识符, C 定义文本)。公共头留占位符，由
     /// `generate_split` 按头文件与各单元引用（含 chunk 间传递依赖）注入。
     split_type_chunks: Vec<(Vec<String>, String)>,
+    /// 第七批：切分模式下 drop glue（struct/enum/vec/map 的 static 原型与定义）
+    /// 按引用注入的 chunk；同一函数的原型 chunk 排在定义 chunk 之前，注入后
+    /// 仍是「全部原型先于全部定义」，互相引用无需排序。
+    split_glue_chunks: Vec<(Vec<String>, String)>,
     /// 切分模式下每个 suspending 函数/方法对应的 exported 启动器参数列表
     /// （顺序与 `async_start` 实参一致），调用点用它生成参数临时量并按序求值。
     async_starter_params: HashMap<String, Vec<CTy>>,
@@ -1698,6 +1702,7 @@ fn generate_inner(
         split_user_protos: Vec::new(),
         split_header_chunks: Vec::new(),
         split_type_chunks: Vec::new(),
+        split_glue_chunks: Vec::new(),
         async_starter_params: HashMap::new(),
         cur_unit: String::new(),
         lambda_units: Vec::new(),
@@ -1738,6 +1743,7 @@ fn generate_inner(
         user_protos: std::mem::take(&mut g.split_user_protos),
         header_chunks: std::mem::take(&mut g.split_header_chunks),
         type_chunks: std::mem::take(&mut g.split_type_chunks),
+        glue_chunks: std::mem::take(&mut g.split_glue_chunks),
     }
 }
 
@@ -1763,22 +1769,61 @@ fn ident_refs(text: &str) -> std::collections::HashSet<&str> {
     set
 }
 
-/// 切分模式 chunk 依赖闭包：从初始引用集合出发，把文本中出现的关联标识符
-/// 继续并入，直到没有新 chunk 被选中。类型 typedef 与全局声明共用，
-/// 让「结构体字段引用另一类型」「全局类型引用用户 struct」都能带齐依赖。
-fn chunk_closure(
-    initial: &std::collections::HashSet<&str>,
+fn push_split_chunk(
+    split: bool,
+    out: &mut String,
+    chunks: &mut Vec<(Vec<String>, String)>,
+    g: String,
+    idents: Vec<String>,
+) {
+    if split {
+        chunks.push((idents, g));
+    } else {
+        out.push_str(&g);
+    }
+}
+
+/// 切分模式声明解析（固定点）：从基准文本的标识符集合出发，同时维护
+/// 「用户函数原型」与「各 chunk 组」的选中状态——原型签名引入的类型会拉入
+/// 类型 chunk，drop glue 定义引入的用户析构函数会拉入对应用户原型，直到
+/// 不再有新增引用。`skip_idents` 是公共头已注入 chunk 的标识符集合（单元
+/// 侧跳过，避免重定义与重复展开）。返回 (用户原型文本, 各组选中文本, 选中
+/// chunk 的标识符并集)。
+fn resolve_split_parts(
+    base_text: &str,
+    all_protos: &[(String, String)],
     groups: &[&[(Vec<String>, String)]],
-) -> std::collections::HashSet<String> {
-    let mut needed: std::collections::HashSet<String> =
-        initial.iter().map(|s| (*s).to_string()).collect();
+    skip_idents: &std::collections::HashSet<String>,
+) -> (String, Vec<String>, std::collections::HashSet<String>) {
+    let mut ids: std::collections::HashSet<String> = ident_refs(base_text)
+        .into_iter()
+        .map(|s| s.to_string())
+        .collect();
+    let mut proto_sel = vec![false; all_protos.len()];
+    let mut chunk_sel: Vec<Vec<bool>> = groups.iter().map(|g| vec![false; g.len()]).collect();
     loop {
         let mut changed = false;
-        for group in groups {
-            for (idents, text) in *group {
-                if idents.iter().any(|id| needed.contains(id)) {
+        for (pi, (sym, decl)) in all_protos.iter().enumerate() {
+            if !proto_sel[pi] && ids.contains(sym.as_str()) {
+                proto_sel[pi] = true;
+                changed = true;
+                for r in ident_refs(decl) {
+                    if ids.insert(r.to_string()) {
+                        changed = true;
+                    }
+                }
+            }
+        }
+        for (gi, group) in groups.iter().enumerate() {
+            for (ci, (idents, text)) in group.iter().enumerate() {
+                if chunk_sel[gi][ci] || idents.iter().any(|id| skip_idents.contains(id)) {
+                    continue;
+                }
+                if idents.iter().any(|id| ids.contains(id)) {
+                    chunk_sel[gi][ci] = true;
+                    changed = true;
                     for r in ident_refs(text) {
-                        if needed.insert(r.to_string()) {
+                        if ids.insert(r.to_string()) {
                             changed = true;
                         }
                     }
@@ -1789,21 +1834,28 @@ fn chunk_closure(
             break;
         }
     }
-    needed
-}
-
-/// 按 chunk 原始顺序收集闭包里选中的文本。
-fn chunks_text(
-    needed: &std::collections::HashSet<String>,
-    chunks: &[(Vec<String>, String)],
-) -> String {
-    let mut out = String::new();
-    for (idents, text) in chunks {
-        if idents.iter().any(|id| needed.contains(id)) {
-            out.push_str(text);
+    let mut protos_text = String::new();
+    for (pi, (_, decl)) in all_protos.iter().enumerate() {
+        if proto_sel[pi] {
+            protos_text.push_str(decl);
+            protos_text.push('\n');
         }
     }
-    out
+    let mut group_texts = Vec::new();
+    let mut emitted_ids = std::collections::HashSet::new();
+    for (gi, group) in groups.iter().enumerate() {
+        let mut text = String::new();
+        for (ci, (idents, chunk)) in group.iter().enumerate() {
+            if chunk_sel[gi][ci] {
+                text.push_str(chunk);
+                for id in idents {
+                    emitted_ids.insert(id.clone());
+                }
+            }
+        }
+        group_texts.push(text);
+    }
+    (protos_text, group_texts, emitted_ids)
 }
 
 /// C14：切分模式的产物——一个运行库 + 一个程序头 + 每个模块一个 `.c`。
@@ -1829,6 +1881,7 @@ pub fn generate_split(
         user_protos,
         header_chunks,
         type_chunks,
+        glue_chunks,
     } = generate_inner(prog, tests, true, loc);
     let (rt, rest) = match text.find("/*@runtime-end*/") {
         Some(i) => (&text[..i], &text[i + "/*@runtime-end*/".len()..]),
@@ -1852,29 +1905,23 @@ pub fn generate_split(
         .header
         .replace("/*__LX_USER_PROTOS__*/", "")
         .replace("/*__LX_TYPE_DEFS__*/", "")
-        .replace("/*__LX_GLOBAL_DECLS__*/", "");
-    let header_ids = ident_refs(&header_without_marker);
-    let mut header_protos = String::new();
-    for (sym, decl) in &all_protos {
-        if header_ids.contains(sym.as_str()) {
-            header_protos.push_str(decl);
-            header_protos.push('\n');
-        }
-    }
-    // 公共头注入的用户函数原型签名里引用的类型也要算进头文件引用集合。
-    let mut header_scan = header_without_marker;
-    header_scan.push_str(&header_protos);
-    let header_chunk_ids = ident_refs(&header_scan);
-    // 第六批：类型 typedef 与第五批全局声明共用依赖闭包——公共头保留的
-    // dyn vtable / iter / drop glue 等引用到的类型才留在公共头，其余随所属单元。
-    let header_needed = chunk_closure(&header_chunk_ids, &[&type_chunks[..], &header_chunks[..]]);
-    let header_type_text = chunks_text(&header_needed, &type_chunks);
-    let header_chunk_text = chunks_text(&header_needed, &header_chunks);
+        .replace("/*__LX_GLOBAL_DECLS__*/", "")
+        .replace("/*__LX_GLUE_DECLS__*/", "");
+    // 公共头保留文本（含 dyn vtable / drop shim 等）与注入的原型、类型/全局/
+    // glue chunk 做固定点解析：头里用到的类型、全局、drop glue 与被 glue 调用
+    // 的用户析构原型都留在公共头，其余随所属单元。
+    let (header_protos, header_groups, header_emitted) = resolve_split_parts(
+        &header_without_marker,
+        &all_protos,
+        &[&type_chunks[..], &header_chunks[..], &glue_chunks[..]],
+        &std::collections::HashSet::new(),
+    );
     prog.header = prog
         .header
         .replace("/*__LX_USER_PROTOS__*/", &header_protos)
-        .replace("/*__LX_TYPE_DEFS__*/", &header_type_text)
-        .replace("/*__LX_GLOBAL_DECLS__*/", &header_chunk_text);
+        .replace("/*__LX_TYPE_DEFS__*/", &header_groups[0])
+        .replace("/*__LX_GLOBAL_DECLS__*/", &header_groups[1])
+        .replace("/*__LX_GLUE_DECLS__*/", &header_groups[2]);
     let mut units: Vec<(String, String)> = prog.units.into_iter().collect();
     // 单元私有 static 辅助函数（闭包 / 任务体 / trampoline）的原型：插在
     // `#include "lx_prog.h"` 之后、函数体之前，只影响所属单元。
@@ -1901,10 +1948,8 @@ pub fn generate_split(
     let units: Vec<(String, String)> = units
         .into_iter()
         .map(|(k, body)| {
-            let mut decls = String::new();
-            let mut seen: Vec<&str> = Vec::new();
             // 扫描顺序覆盖 typedef / static 原型 / 函数体 + 单元追加定义；
-            // 按符号名查表，只注入本单元实际引用到的用户函数原型。
+            // 与公共头共用固定点解析，已进公共头的 chunk 跳过（头里已可见）。
             let mut scan = String::new();
             if let Some(tds) = unit_typedefs.get(&k) {
                 scan.push_str(tds);
@@ -1913,31 +1958,19 @@ pub fn generate_split(
                 scan.push_str(ps);
             }
             scan.push_str(&body);
-            {
-                let ids = ident_refs(&scan);
-                for (sym, decl) in &all_protos {
-                    if ids.contains(sym.as_str()) && !seen.contains(&sym.as_str()) {
-                        seen.push(sym.as_str());
-                        decls.push_str(decl);
-                        decls.push('\n');
-                    }
-                }
-            }
-            // 注入本单元的用户函数原型也可能只用类型名（签名里出现、函数体不再引用），
-            // 必须把原型签名并入扫描文本，否则该类型的 chunk 不会被选中。
-            scan.push_str(&decls);
-            let ids = ident_refs(&scan);
-            let needed = chunk_closure(&ids, &[&type_chunks[..], &header_chunks[..]]);
-            // 已放进公共头的 chunk 每个 TU 经 `#include "lx_prog.h"` 已可见，
-            // 单元里不能再注入一遍（会重定义）。
-            let unit_needed: std::collections::HashSet<String> =
-                needed.difference(&header_needed).cloned().collect();
-            let type_decls = chunks_text(&unit_needed, &type_chunks);
-            let chunk_decls = chunks_text(&unit_needed, &header_chunks);
+            let (decls, unit_groups, _) = resolve_split_parts(
+                &scan,
+                &all_protos,
+                &[&type_chunks[..], &header_chunks[..], &glue_chunks[..]],
+                &header_emitted,
+            );
+            let type_decls = &unit_groups[0];
+            let chunk_decls = &unit_groups[1];
+            let glue_decls = &unit_groups[2];
             let mut src = String::from("#include \"lx_prog.h\"\n\n");
-            // 类型定义必须先于引用它的原型与全局声明。
+            // 类型定义必须先于引用它的原型、全局声明与 drop glue。
             if !type_decls.is_empty() {
-                src.push_str(&type_decls);
+                src.push_str(type_decls);
                 src.push('\n');
             }
             if !decls.is_empty() {
@@ -1945,7 +1978,11 @@ pub fn generate_split(
                 src.push('\n');
             }
             if !chunk_decls.is_empty() {
-                src.push_str(&chunk_decls);
+                src.push_str(chunk_decls);
+                src.push('\n');
+            }
+            if !glue_decls.is_empty() {
+                src.push_str(glue_decls);
                 src.push('\n');
             }
             if let Some(tds) = unit_typedefs.get(&k) {
@@ -2001,6 +2038,8 @@ pub struct SplitOut {
     pub header_chunks: Vec<(Vec<String>, String)>,
     /// 切分模式下移出公共头的用户类型 typedef（关联标识符列表 + 定义文本）。
     pub type_chunks: Vec<(Vec<String>, String)>,
+    /// 切分模式下移出公共头的 drop glue 原型/定义 chunk（关联标识符 + 文本）。
+    pub glue_chunks: Vec<(Vec<String>, String)>,
 }
 
 impl SplitOut {
@@ -4818,6 +4857,142 @@ impl Codegen {
 
     /// `dyn Trait` 的 inline 调用/强转 helper 与 shim/vtable 静态实例。
     /// 位置在方法原型之后、函数体之前：shim 可以拿到所有方法原型。
+    /// drop glue（§8.3）：先给全部需要的类型发原型，再发定义，互相引用无需排序。
+    /// 独立成函数，避免把这些局部量堆进 `emit` 的栈帧（1MB 工作线程栈对
+    /// 深层表达式 codegen 余量很紧）。
+    fn emit_drop_glue_section(&mut self) {
+        let glue_types: Vec<String> = self
+            .struct_order
+            .clone()
+            .into_iter()
+            .filter(|t| self.glue_needed(t))
+            .collect();
+        let enum_glue_types: Vec<String> = self
+            .enum_order
+            .clone()
+            .into_iter()
+            .filter(|t| self.enum_glue_needed(t))
+            .collect();
+        let vec_drops: Vec<CTy> = self
+            .vec_order
+            .clone()
+            .into_iter()
+            .filter(|e| self.needs_release(e))
+            .collect();
+        let map_drops: Vec<(CTy, CTy)> = self
+            .map_order
+            .clone()
+            .into_iter()
+            .filter(|(k, v)| self.needs_release(k) || self.needs_release(v))
+            .collect();
+        // 第七批：split 下 drop glue 也按引用注入（每个函数的原型与定义各一条
+        // chunk，原型全部排在定义之前），公共头留占位符；只在用到的头文件/单元
+        // 里出现，避免普通用户带托管字段的 struct 仅因 glue 变化就牵动整份头。
+        if self.split {
+            self.out.push_str("/*__LX_GLUE_DECLS__*/\n");
+        }
+        for t in &glue_types {
+            let mut chunk = String::new();
+            let _ = writeln!(
+                chunk,
+                "static void lx_drop_{t}_skip({t} *p, lx_cleanup_report *r, uint64_t _skip);"
+            );
+            let _ = writeln!(
+                chunk,
+                "static void lx_drop_{t}({t} *p, lx_cleanup_report *r);"
+            );
+            push_split_chunk(
+                self.split,
+                &mut self.out,
+                &mut self.split_glue_chunks,
+                chunk,
+                vec![format!("lx_drop_{t}"), format!("lx_drop_{t}_skip")],
+            );
+        }
+        for t in &enum_glue_types {
+            let mut chunk = String::new();
+            let _ = writeln!(
+                chunk,
+                "static void lx_drop_{t}_skip({t} *p, lx_cleanup_report *r, uint64_t _skip);"
+            );
+            let _ = writeln!(
+                chunk,
+                "static void lx_drop_{t}({t} *p, lx_cleanup_report *r);"
+            );
+            push_split_chunk(
+                self.split,
+                &mut self.out,
+                &mut self.split_glue_chunks,
+                chunk,
+                vec![format!("lx_drop_{t}"), format!("lx_drop_{t}_skip")],
+            );
+        }
+        for e in &vec_drops {
+            let m = self.mangle(e);
+            push_split_chunk(
+                self.split,
+                &mut self.out,
+                &mut self.split_glue_chunks,
+                format!("static void lx_drop_vec_{m}(lx_vec_{m} v, lx_cleanup_report *r);\n"),
+                vec![format!("lx_drop_vec_{m}")],
+            );
+        }
+        for (k, v) in &map_drops {
+            let n = format!("lx_map_{}_{}", self.mangle(k), self.mangle(v));
+            push_split_chunk(
+                self.split,
+                &mut self.out,
+                &mut self.split_glue_chunks,
+                format!("static void lx_drop_{n}({n} m, lx_cleanup_report *r);\n"),
+                vec![format!("lx_drop_{n}")],
+            );
+        }
+        // dyn vtable drop shim 可能调用上面的 lx_drop_* 原型，故排在原型之后
+        self.emit_dyn_tables();
+        for e in &vec_drops {
+            let m = self.mangle(e);
+            let g = self.vec_drop_helper(e);
+            push_split_chunk(
+                self.split,
+                &mut self.out,
+                &mut self.split_glue_chunks,
+                g,
+                vec![format!("lx_drop_vec_{m}")],
+            );
+        }
+        for (k, v) in &map_drops {
+            let n = format!("lx_map_{}_{}", self.mangle(k), self.mangle(v));
+            let g = self.map_drop_helper(k, v);
+            push_split_chunk(
+                self.split,
+                &mut self.out,
+                &mut self.split_glue_chunks,
+                g,
+                vec![format!("lx_drop_{n}")],
+            );
+        }
+        for t in &glue_types {
+            let g = self.emit_drop_glue(t);
+            push_split_chunk(
+                self.split,
+                &mut self.out,
+                &mut self.split_glue_chunks,
+                g,
+                vec![format!("lx_drop_{t}"), format!("lx_drop_{t}_skip")],
+            );
+        }
+        for t in &enum_glue_types {
+            let g = self.emit_enum_drop_glue(t);
+            push_split_chunk(
+                self.split,
+                &mut self.out,
+                &mut self.split_glue_chunks,
+                g,
+                vec![format!("lx_drop_{t}"), format!("lx_drop_{t}_skip")],
+            );
+        }
+    }
+
     fn emit_dyn_tables(&mut self) {
         let order = self.dyn_trait_typedef_order();
         for (key, m) in self.dyn_vtables.clone() {
@@ -15794,83 +15969,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         }
         self.out.push('\n');
 
-        // drop glue（§8.3）：先给全部需要的类型发原型，再发定义，互相引用无需排序
-        let glue_types: Vec<String> = self
-            .struct_order
-            .clone()
-            .into_iter()
-            .filter(|t| self.glue_needed(t))
-            .collect();
-        let enum_glue_types: Vec<String> = self
-            .enum_order
-            .clone()
-            .into_iter()
-            .filter(|t| self.enum_glue_needed(t))
-            .collect();
-        let vec_drops: Vec<CTy> = self
-            .vec_order
-            .clone()
-            .into_iter()
-            .filter(|e| self.needs_release(e))
-            .collect();
-        let map_drops: Vec<(CTy, CTy)> = self
-            .map_order
-            .clone()
-            .into_iter()
-            .filter(|(k, v)| self.needs_release(k) || self.needs_release(v))
-            .collect();
-        for t in &glue_types {
-            let _ = writeln!(
-                self.out,
-                "static void lx_drop_{t}_skip({t} *p, lx_cleanup_report *r, uint64_t _skip);"
-            );
-            let _ = writeln!(
-                self.out,
-                "static void lx_drop_{t}({t} *p, lx_cleanup_report *r);"
-            );
-        }
-        for t in &enum_glue_types {
-            let _ = writeln!(
-                self.out,
-                "static void lx_drop_{t}_skip({t} *p, lx_cleanup_report *r, uint64_t _skip);"
-            );
-            let _ = writeln!(
-                self.out,
-                "static void lx_drop_{t}({t} *p, lx_cleanup_report *r);"
-            );
-        }
-        for e in &vec_drops {
-            let m = self.mangle(e);
-            let _ = writeln!(
-                self.out,
-                "static void lx_drop_vec_{m}(lx_vec_{m} v, lx_cleanup_report *r);"
-            );
-        }
-        for (k, v) in &map_drops {
-            let n = format!("lx_map_{}_{}", self.mangle(k), self.mangle(v));
-            let _ = writeln!(
-                self.out,
-                "static void lx_drop_{n}({n} m, lx_cleanup_report *r);"
-            );
-        }
-        // dyn vtable drop shim 可能调用上面的 lx_drop_* 原型，故排在原型之后
-        self.emit_dyn_tables();
-        for e in &vec_drops {
-            let g = self.vec_drop_helper(e);
-            self.out.push_str(&g);
-        }
-        for (k, v) in &map_drops {
-            let g = self.map_drop_helper(k, v);
-            self.out.push_str(&g);
-        }
-        for t in &glue_types {
-            let g = self.emit_drop_glue(t);
-            self.out.push_str(&g);
-        }
-        for t in &enum_glue_types {
-            let g = self.emit_enum_drop_glue(t);
-            self.out.push_str(&g);
-        }
+        self.emit_drop_glue_section();
         self.out.push('\n');
 
         for t in self.closure_types.clone() {
