@@ -15,7 +15,6 @@
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
 
-| lxui 数据组控件细化第八批（List/KeyedList/Table/TableColumn/Tree/TreeItem/Pagination/DescriptionList 真实绘制） | wangmingfa | `feat/lxui-data` | 12-21 | `packages/lxui/widget.lx`、`packages/lxui/paint.lx`、`packages/lxui/accessibility.lx`、`packages/lxui/frame/assertions.lx`、`packages/lxui/examples/*`、`crates/lx/tests/lxui.rs`、`packages/lxui/lib.lx`、`docs/design/流星语言lxui设计-v1.md`、`PROGRESS.md` |
 
 
 
@@ -85,6 +84,7 @@
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
+| lxui 数据组控件细化第八批：List/KeyedList/Table/TableColumn/Tree/TreeItem/Pagination/DescriptionList Content 变体 + paint 真实绘制 + 无障碍角色 + frame kind + demo/回归 | wangmingfa | `feat/lxui-data` | 2026-12-21 | `5be9807` |
 | HTTPS 服务端设计 v1 实现：`core::http_server` 新增 `HttpListener`/`HttpsListener`/`HttpServerConn`/`HttpServerRequest`/`HttpServerResponse`，拉取式异步 HTTP/1.1 明文+HTTPS 服务端（keep-alive、Content-Length/chunked、ALPN 仅 `http/1.1`、mTLS 对端证书查询、托管响应头；因 LX0215 采用 `quiesce().await` + 同步 `close()` 两段式）；`TlsServerConfig::alpn_protocols`、`core::http::bytes_to_str` 公开；示例 `examples/async/http_server.lx`/`https_server.lx`、离线回归 `tests/core/http_server.lx`、集成测试 `crates/lx/tests/http_server.rs`；教程 17.16.7/19.9、SPEC v1.21、设计 v2 §6.3、设计稿 v1 与 22.reference 同步；边界：不支持流水线请求与 HTTP/2 服务端 | doubao-agent | `feat/http-server` | 2026-12-21 | `5b9b058` |
 
 | 增量编译第五批（全局变量声明按引用注入）：split 下 `emit_global_decls` 把每个全局的 gslot typedef/extern/accessor 原型包成 `header_chunks`（关联标识符 + 文本），公共头留 `/*__LX_GLOBAL_DECLS__*/` 与稳定 `lx_init_globals` 原型，`generate_split` 按单元/头文件文本引用注入 chunk；A 新增全局仅 3 miss（A + `*entry` + 链接），公共头不含 gslot/访问器；`incremental_build.rs` 新增 1 例（共 8 例），设计稿/教程 24.3/PROGRESS 63 同步；验证 100 测试二进制全绿、docs 79 文件/361 块、reference/双 fmt/AIGC 全过 | doubao-agent | `feat/incremental-globals` | 12-21 | `406406c` |
