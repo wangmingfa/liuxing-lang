@@ -5974,6 +5974,7 @@ impl Codegen {
              #include <signal.h>\n\
              /* 同步 socket / TCP 客户端（core::net）：POSIX 头；Windows 在下面用 winsock */\n\
              #ifndef _WIN32\n\
+             #include <stddef.h>\n\
              #include <sys/wait.h>\n\
              #include <sys/types.h>\n\
              #include <sys/socket.h>\n\
@@ -8110,26 +8111,46 @@ static int32_t lx_net_udp_recv_from(int64_t fd, int64_t max, char **out, int64_t
         return 0;
     }
 }
-/* Unix domain socket（POSIX）：路径校验 + AF_UNIX/SOCK_STREAM；bind 不自动 unlink */
-static int32_t lx_net_unix_path(lx_str path, struct sockaddr_un *su, lx_str *msg) {
+/* Unix domain socket（POSIX）：路径校验 + AF_UNIX/SOCK_STREAM；bind 不自动 unlink。
+   路径以 '@' 或 '\0' 开头表示抽象命名空间（仅 Linux；其余 POSIX 明确报不支持）。 */
+static int32_t lx_net_unix_path(lx_str path, struct sockaddr_un *su, socklen_t *out_len, lx_str *msg) {
     if (path.len <= 0) { *msg = lx_net_lit("UnixSocket: 路径不能为空"); return 1; }
+    int32_t abstract = (path.data[0] == '@' || path.data[0] == '\0') ? 1 : 0;
+    if (abstract) {
+        if (path.len <= 1) { *msg = lx_net_lit("UnixSocket: 抽象名称不能为空"); return 1; }
+        if (path.len - 1 >= (int64_t)sizeof(su->sun_path)) { *msg = lx_net_lit("UnixSocket: 路径过长"); return 1; }
+#ifndef __linux__
+        (void)out_len;
+        *msg = lx_net_lit("UnixSocket: 当前平台不支持抽象命名空间");
+        return 1;
+#else
+        memset(su, 0, sizeof *su);
+        su->sun_family = AF_UNIX;
+        su->sun_path[0] = '\0';
+        memcpy(su->sun_path + 1, path.data + 1, (size_t)(path.len - 1));
+        *out_len = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1 + (size_t)(path.len - 1));
+        return 0;
+#endif
+    }
     if (path.len >= (int64_t)sizeof(su->sun_path)) { *msg = lx_net_lit("UnixSocket: 路径过长"); return 1; }
     memset(su, 0, sizeof *su);
     su->sun_family = AF_UNIX;
     memcpy(su->sun_path, path.data, (size_t)path.len);
     su->sun_path[path.len] = '\0';
+    *out_len = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + (size_t)path.len + 1);
     return 0;
 }
 static int32_t lx_net_unix_connect(lx_str path, int64_t *out_fd, lx_str *msg) {
     *out_fd = -1;
     struct sockaddr_un su;
-    if (lx_net_unix_path(path, &su, msg) != 0) return 1;
+    socklen_t sulen = 0;
+    if (lx_net_unix_path(path, &su, &sulen, msg) != 0) return 1;
     int s = socket(AF_UNIX, SOCK_STREAM, 0);
     if (s < 0) { *msg = lx_net_err("UnixSocket connect", errno); return 2; }
 #ifdef SO_NOSIGPIPE
     { int _one = 1; setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &_one, (socklen_t)sizeof _one); }
 #endif
-    if (connect(s, (struct sockaddr *)&su, (socklen_t)sizeof su) != 0) {
+    if (connect(s, (struct sockaddr *)&su, sulen) != 0) {
         int e = errno;
         close(s);
         *msg = lx_net_err("UnixSocket connect", e);
@@ -8141,13 +8162,14 @@ static int32_t lx_net_unix_connect(lx_str path, int64_t *out_fd, lx_str *msg) {
 static int32_t lx_net_unix_listen(lx_str path, int64_t *out_fd, lx_str *msg) {
     *out_fd = -1;
     struct sockaddr_un su;
-    if (lx_net_unix_path(path, &su, msg) != 0) return 1;
+    socklen_t sulen = 0;
+    if (lx_net_unix_path(path, &su, &sulen, msg) != 0) return 1;
     int s = socket(AF_UNIX, SOCK_STREAM, 0);
     if (s < 0) { *msg = lx_net_err("UnixSocket listen", errno); return 2; }
 #ifdef SO_NOSIGPIPE
     { int _one = 1; setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &_one, (socklen_t)sizeof _one); }
 #endif
-    if (bind(s, (struct sockaddr *)&su, (socklen_t)sizeof su) != 0) {
+    if (bind(s, (struct sockaddr *)&su, sulen) != 0) {
         int e = errno;
         close(s);
         *msg = lx_net_err("UnixSocket bind", e);
@@ -8188,11 +8210,12 @@ static int32_t lx_net_unix_dgram_open(int32_t nonblock, int64_t *out_fd, lx_str 
 static int32_t lx_net_unix_dgram_bind(lx_str path, int32_t nonblock, int64_t *out_fd, lx_str *msg) {
     *out_fd = -1;
     struct sockaddr_un su;
-    if (lx_net_unix_path(path, &su, msg) != 0) return 1;
+    socklen_t sulen = 0;
+    if (lx_net_unix_path(path, &su, &sulen, msg) != 0) return 1;
     int64_t fd = -1;
     int32_t rc = lx_net_unix_dgram_open(nonblock, &fd, msg);
     if (rc != 0) return rc;
-    if (bind((int)fd, (struct sockaddr *)&su, (socklen_t)sizeof su) != 0) {
+    if (bind((int)fd, (struct sockaddr *)&su, sulen) != 0) {
         int e = errno;
         close((int)fd);
         *msg = lx_net_err("UnixSocket bind", e);
@@ -8204,11 +8227,12 @@ static int32_t lx_net_unix_dgram_bind(lx_str path, int32_t nonblock, int64_t *ou
 static int32_t lx_net_unix_dgram_connect(lx_str path, int32_t nonblock, int64_t *out_fd, lx_str *msg) {
     *out_fd = -1;
     struct sockaddr_un su;
-    if (lx_net_unix_path(path, &su, msg) != 0) return 1;
+    socklen_t sulen = 0;
+    if (lx_net_unix_path(path, &su, &sulen, msg) != 0) return 1;
     int64_t fd = -1;
     int32_t rc = lx_net_unix_dgram_open(nonblock, &fd, msg);
     if (rc != 0) return rc;
-    if (connect((int)fd, (struct sockaddr *)&su, (socklen_t)sizeof su) != 0) {
+    if (connect((int)fd, (struct sockaddr *)&su, sulen) != 0) {
         int e = errno;
         close((int)fd);
         *msg = lx_net_err("UnixSocket connect", e);
@@ -8241,10 +8265,11 @@ static int32_t lx_net_unix_dgram_send_to(int64_t fd, const char *data, int64_t l
     if (fd < 0) { *msg = lx_net_lit("UnixDatagram: 无效句柄"); return 1; }
     if (len < 0 || (len > 0 && !data)) { *msg = lx_net_lit("UnixDatagram: 参数非法"); return 1; }
     struct sockaddr_un su;
-    if (lx_net_unix_path(path, &su, msg) != 0) return 1;
+    socklen_t sulen = 0;
+    if (lx_net_unix_path(path, &su, &sulen, msg) != 0) return 1;
     const char *p = data ? data : "";
     for (;;) {
-        ssize_t n = sendto((int)fd, p, (size_t)len, 0, (struct sockaddr *)&su, (socklen_t)sizeof su);
+        ssize_t n = sendto((int)fd, p, (size_t)len, 0, (struct sockaddr *)&su, sulen);
         if (n < 0) {
             int e = errno;
             if (e == EINTR) continue;
@@ -8286,12 +8311,24 @@ static int32_t lx_net_unix_dgram_recv_core(int64_t fd, int64_t max, int32_t with
             return 2;
         }
         if (with_from) {
-            size_t off = (size_t)((char *)&from.sun_path - (char *)&from);
+            size_t off = (size_t)offsetof(struct sockaddr_un, sun_path);
             if (from.sun_family == AF_UNIX && (size_t)fromlen > off) {
                 size_t avail = (size_t)fromlen - off;
-                size_t plen = 0;
-                while (plen < avail && from.sun_path[plen] != '\0') plen++;
-                if (plen > 0) *out_path = lx_net_strdup(from.sun_path, (int64_t)plen);
+                if (avail > sizeof(from.sun_path)) avail = sizeof(from.sun_path);
+#ifdef __linux__
+                if (avail > 0 && from.sun_path[0] == '\0') {
+                    size_t nlen = avail > 1 ? avail - 1 : 0;
+                    char pb[sizeof(from.sun_path) + 1];
+                    pb[0] = '@';
+                    if (nlen > 0) memcpy(pb + 1, from.sun_path + 1, nlen);
+                    *out_path = lx_net_strdup(pb, (int64_t)(nlen + 1));
+                } else
+#endif
+                {
+                    size_t plen = 0;
+                    while (plen < avail && from.sun_path[plen] != '\0') plen++;
+                    if (plen > 0) *out_path = lx_net_strdup(from.sun_path, (int64_t)plen);
+                }
             }
         }
         if (n > 0) {
@@ -12037,16 +12074,9 @@ static int32_t lx_anet_unix_connect_begin(lx_str path, int64_t *out_fd, lx_str *
     *msg = lx_net_lit("UnixSocket: 当前平台不支持");
     return 2;
 #else
-    if (path.len <= 0) { *msg = lx_net_lit("UnixSocket: 路径不能为空"); return 2; }
-    if (path.len >= (int64_t)sizeof(((struct sockaddr_un *)0)->sun_path)) {
-        *msg = lx_net_lit("UnixSocket: 路径过长");
-        return 2;
-    }
     struct sockaddr_un su;
-    memset(&su, 0, sizeof su);
-    su.sun_family = AF_UNIX;
-    memcpy(su.sun_path, path.data, (size_t)path.len);
-    su.sun_path[path.len] = '\0';
+    socklen_t sulen = 0;
+    if (lx_net_unix_path(path, &su, &sulen, msg) != 0) return 2;
     int s = socket(AF_UNIX, SOCK_STREAM, 0);
     if (s < 0) { *msg = lx_net_err("UnixSocket connect", errno); return 2; }
 #ifdef SO_NOSIGPIPE
@@ -12059,7 +12089,7 @@ static int32_t lx_anet_unix_connect_begin(lx_str path, int64_t *out_fd, lx_str *
         *msg = lx_net_err("UnixSocket connect", e);
         return 2;
     }
-    if (connect(s, (struct sockaddr *)&su, (socklen_t)sizeof su) == 0) {
+    if (connect(s, (struct sockaddr *)&su, sulen) == 0) {
         *out_fd = (int64_t)s;
         return 0;
     }
@@ -12306,20 +12336,13 @@ static int lx_anet_unix_dgram_send_to_poll(void *envv, void *ret, void *w) {
     return 0;
 #else
     struct sockaddr_un su;
-    if (e->path.len <= 0) {
+    socklen_t sulen = 0;
+    lx_str pm = (lx_str){ NULL, 0 };
+    if (lx_net_unix_path(e->path, &su, &sulen, &pm) != 0) {
         e->st = 2; e->have_result = 1;
-        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 路径不能为空"); }
+        if (r) { r->tag = 1; r->u.Err.f0 = pm; }
         return 0;
     }
-    if (e->path.len >= (int64_t)sizeof(su.sun_path)) {
-        e->st = 2; e->have_result = 1;
-        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 路径过长"); }
-        return 0;
-    }
-    memset(&su, 0, sizeof su);
-    su.sun_family = AF_UNIX;
-    memcpy(su.sun_path, e->path.data, (size_t)e->path.len);
-    su.sun_path[e->path.len] = '\0';
     for (;;) {
         if (e->st == 1) {
             if (e->wid) {
@@ -12329,7 +12352,7 @@ static int lx_anet_unix_dgram_send_to_poll(void *envv, void *ret, void *w) {
             e->st = 0;
         }
         const char *p = e->data ? e->data : "";
-        ssize_t n = sendto((int)e->fd, p, (size_t)e->len, 0, (struct sockaddr *)&su, (socklen_t)sizeof su);
+        ssize_t n = sendto((int)e->fd, p, (size_t)e->len, 0, (struct sockaddr *)&su, sulen);
         if (n < 0) {
             int err = errno;
             if (err == EINTR) continue;
@@ -12455,12 +12478,24 @@ static int lx_anet_unix_dgram_recv_poll(void *envv, void *ret, void *w) {
         free(tmp);
         lx_str peer = (lx_str){ NULL, 0 };
         if (e->with_from) {
-            size_t off = (size_t)((char *)&from.sun_path - (char *)&from);
+            size_t off = (size_t)offsetof(struct sockaddr_un, sun_path);
             if (from.sun_family == AF_UNIX && (size_t)fromlen > off) {
                 size_t avail = (size_t)fromlen - off;
-                size_t plen = 0;
-                while (plen < avail && from.sun_path[plen] != '\0') plen++;
-                if (plen > 0) peer = lx_net_strdup(from.sun_path, (int64_t)plen);
+                if (avail > sizeof(from.sun_path)) avail = sizeof(from.sun_path);
+#ifdef __linux__
+                if (avail > 0 && from.sun_path[0] == '\0') {
+                    size_t nlen = avail > 1 ? avail - 1 : 0;
+                    char pb[sizeof(from.sun_path) + 1];
+                    pb[0] = '@';
+                    if (nlen > 0) memcpy(pb + 1, from.sun_path + 1, nlen);
+                    peer = lx_net_strdup(pb, (int64_t)(nlen + 1));
+                } else
+#endif
+                {
+                    size_t plen = 0;
+                    while (plen < avail && from.sun_path[plen] != '\0') plen++;
+                    if (plen > 0) peer = lx_net_strdup(from.sun_path, (int64_t)plen);
+                }
             }
         }
         e->st = 2; e->have_result = 1;

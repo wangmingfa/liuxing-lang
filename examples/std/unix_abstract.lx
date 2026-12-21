@@ -1,0 +1,26 @@
+// Unix socket 抽象命名空间（Linux `@name`）：
+// 同一进程内绑定、连接并收发一个数据报；不产生文件系统 socket 文件。
+// 运行：lx run examples/std/unix_abstract.lx
+// 非 Linux POSIX 返回 Err("UnixSocket: 当前平台不支持抽象命名空间")；
+// Windows 上 Unix socket 统一返回 Err("UnixSocket: 当前平台不支持")。
+use core::net::UnixDatagram
+
+fn roundtrip(): Result<bool, str> {
+    let path = "@lx_unix_abstract_demo"
+    let mut server = UnixDatagram::bind(path)?
+    let mut client = UnixDatagram::connect(path)?
+    let msg = "ping".to_bytes()
+    client.send(&msg[..])?
+    let (data, peer) = server.recv_from(64)?
+    let ok = data.len() as i64 == 4 && peer == path
+    let _ = client.close()
+    let _ = server.close()
+    Result::Ok(ok)
+}
+
+fn main() {
+    match roundtrip() {
+        Result::Ok(peer_ok) => println("recv 4 peer " + to_string(peer_ok)),
+        Result::Err(e) => println("abstract unavailable: " + e),
+    }
+}

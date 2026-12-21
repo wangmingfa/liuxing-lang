@@ -987,7 +987,9 @@ impl AsyncUdpSocket {
 // UnixStream connect/send/recv/shutdown/set_timeout/close；
 // UnixListener bind/accept/set_timeout/close。
 // 路径生命周期：bind 不自动删除已存在路径，close/drop 也不删除 socket 文件；
-// Windows 上全部方法返回 Err("UnixSocket: 当前平台不支持")。
+// Linux 上路径以 '@'（或 '\0'）开头表示抽象命名空间（无文件系统项），其余 POSIX 返回
+// Err("UnixSocket: 当前平台不支持抽象命名空间")；Windows 上全部方法返回
+// Err("UnixSocket: 当前平台不支持")。
 pub struct UnixStream {
     fd: i64,
     tls: i64,
@@ -1494,6 +1496,7 @@ impl AsyncUnixListener {
 // L1 同步 Unix domain datagram socket：
 // bind/connect/unbound/send/send_to/recv/recv_from/set_timeout/close；
 // 路径生命周期与 UnixStream 一致（bind 不自动 unlink，close/drop 不删路径）；
+// Linux 抽象命名空间路径语法同为 '@name'（recv_from 返回 '@name'）；
 // Windows 上统一返回 Err("UnixSocket: 当前平台不支持")。
 pub struct UnixDatagram {
     fd: i64,

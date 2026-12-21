@@ -1,0 +1,74 @@
+// Unix socket 抽象命名空间离线回归：空名/超长名校验（不创建 socket）。
+// 真实 Linux 回环由 crates/lx/tests/net_udp_unix.rs 覆盖；非 Linux 有效名称返回平台不支持。
+use core::net::AsyncUnixDatagram
+use core::net::AsyncUnixListener
+use core::net::AsyncUnixStream
+use core::net::UnixDatagram
+use core::net::UnixListener
+use core::net::UnixStream
+
+async fn main(): Result<(), str> {
+    match UnixDatagram::bind("@") {
+        Result::Err(m1) => println("dgram_bind_empty " + m1),
+        Result::Ok(_) => println("unexpected"),
+    }
+    match UnixDatagram::connect("@") {
+        Result::Err(m2) => println("dgram_connect_empty " + m2),
+        Result::Ok(_) => println("unexpected"),
+    }
+    match UnixStream::connect("@") {
+        Result::Err(m3) => println("stream_connect_empty " + m3),
+        Result::Ok(_) => println("unexpected"),
+    }
+    match UnixListener::bind("@") {
+        Result::Err(m4) => println("listener_bind_empty " + m4),
+        Result::Ok(_) => println("unexpected"),
+    }
+    let long = "@yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+    match UnixDatagram::bind(long) {
+        Result::Err(m5) => println("dgram_bind_long " + m5),
+        Result::Ok(_) => println("unexpected"),
+    }
+    match UnixStream::connect(long) {
+        Result::Err(m6) => println("stream_connect_long " + m6),
+        Result::Ok(_) => println("unexpected"),
+    }
+    let ur = UnixDatagram::unbound()
+    let mut u = ur?
+    let msg = "x".to_bytes()
+    match u.send_to(&msg[..], "@") {
+        Result::Err(m7) => println("send_to_empty " + m7),
+        Result::Ok(_) => println("unexpected"),
+    }
+    let _ = u.close()
+
+    let a1 = AsyncUnixDatagram::bind("@").await
+    match a1 {
+        Result::Err(m8) => println("a_dgram_bind_empty " + m8),
+        Result::Ok(_) => println("unexpected"),
+    }
+    let a2 = AsyncUnixStream::connect("@").await
+    match a2 {
+        Result::Err(m9) => println("a_stream_connect_empty " + m9),
+        Result::Ok(_) => println("unexpected"),
+    }
+    let a3 = AsyncUnixListener::bind("@").await
+    match a3 {
+        Result::Err(m10) => println("a_listener_bind_empty " + m10),
+        Result::Ok(_) => println("unexpected"),
+    }
+    let a4 = AsyncUnixDatagram::bind(long).await
+    match a4 {
+        Result::Err(m11) => println("a_dgram_bind_long " + m11),
+        Result::Ok(_) => println("unexpected"),
+    }
+    let au = AsyncUnixDatagram::unbound()
+    let mut aud = au?
+    let a5 = aud.send_to(&msg[..], "@").await
+    match a5 {
+        Result::Err(m12) => println("a_send_to_empty " + m12),
+        Result::Ok(_) => println("unexpected"),
+    }
+    let _ = aud.close()
+    Result::Ok(())
+}

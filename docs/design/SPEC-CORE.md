@@ -1,5 +1,7 @@
 # Liuxing 核心语言规范：语法与类型系统
 
+v1.27（落地 Unix socket 抽象命名空间：Linux 路径以 `@name` 开头（或首字节 `\0`）映射为 `sockaddr_un` 抽象地址，无文件系统项；`@` 空名返回 `UnixSocket: 抽象名称不能为空`，名称长度上限 `sizeof(sun_path)-1` 超限返回 `UnixSocket: 路径过长`；非 Linux POSIX 有效抽象路径返回 `UnixSocket: 当前平台不支持抽象命名空间`，Windows 保持 `UnixSocket: 当前平台不支持`；`lx_net_unix_path` 统一产出精确 `addrlen`，同步/异步 UnixStream/UnixListener/UnixDatagram 与 TLS/HTTP/HTTP2 over Unix 共用；`recv_from`/`AsyncUnixDatagram::recv_from` 抽象 peer 统一返回 `@name`；新增离线回归 `tests/core/net_unix_abstract.lx`、Linux 回环与非 Linux 不支持集成测试、示例 `examples/std/unix_abstract.lx`，教程 17.16.12、设计稿阶段 7、系统接口分层 v2 §6.3 与 22.reference 同步）
+
 v1.26（落地 HTTP/2 over Unix socket：`core::http2` 新增 `request_unix`/`get_unix`/`post_bytes_unix`/`post_unix`，复用现有 HTTP/2 多路复用与连接池，支持 `http://`（h2c prior knowledge）与 `https://`（TLS ALPN h2）over Unix socket；内建 `net_async_h2_request_unix` 与 C 运行时 `lx_h2_conn` 连接池按 Unix socket 路径 + host + port + tls 隔离，空路径返回 `HTTP/2: Unix socket 路径不能为空`，重定向沿用同一 socket；示例 `examples/async/async_http2_unix.lx`、离线回归 `tests/core/http2_unix.lx`、集成测试 `crates/lx/tests/http2.rs`、教程 17.16.11/19.9 与 22.reference 同步）
 
 v1.25（落地 HTTP over Unix socket：`core::http::HttpRequest` 新增 `set_unix_socket`/`clear_unix_socket` 与 `get_unix`/`post_unix`/`post_bytes_unix`，`core::http_async` 新增 `request_unix`/`get_unix`/`post_unix`/`post_bytes_unix`；支持 `http://` 与 `https://` over Unix socket（host 用于 Host 头与 TLS SNI/校验），连接池按 socket 路径与 host 隔离，重定向沿用同一 socket；本阶段覆盖 HTTP/1.1 同步/异步客户端，HTTP/2 over Unix 留后续）。

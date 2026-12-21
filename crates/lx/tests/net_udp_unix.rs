@@ -1008,6 +1008,313 @@ a_closed_send_to AsyncUnixDatagram: 已关闭
     assert_eq!(stdout, want);
 }
 
+/// Unix socket 抽象命名空间离线回归：`tests/core/net_unix_abstract.lx`。
+#[cfg(unix)]
+#[test]
+fn unix_abstract_offline_validation() {
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(format!(
+            "{}/../../tests/core/net_unix_abstract.lx",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .output()
+        .expect("启动 lx");
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(stderr.is_empty(), "不应有诊断：{stderr}");
+    let want = "\
+dgram_bind_empty UnixSocket: 抽象名称不能为空
+dgram_connect_empty UnixSocket: 抽象名称不能为空
+stream_connect_empty UnixSocket: 抽象名称不能为空
+listener_bind_empty UnixSocket: 抽象名称不能为空
+dgram_bind_long UnixSocket: 路径过长
+stream_connect_long UnixSocket: 路径过长
+send_to_empty UnixSocket: 抽象名称不能为空
+a_dgram_bind_empty UnixSocket: 抽象名称不能为空
+a_stream_connect_empty UnixSocket: 抽象名称不能为空
+a_listener_bind_empty UnixSocket: 抽象名称不能为空
+a_dgram_bind_long UnixSocket: 路径过长
+a_send_to_empty UnixSocket: 抽象名称不能为空
+";
+    assert_eq!(stdout, want);
+}
+
+/// 非 Linux POSIX：有效 `@name` 在同步/异步 Unix 接口统一返回明确不支持错误。
+#[cfg(all(unix, not(target_os = "linux")))]
+#[test]
+fn unix_abstract_unsupported_on_non_linux() {
+    let src = r#"use core::net::AsyncUnixDatagram
+use core::net::AsyncUnixListener
+use core::net::AsyncUnixStream
+use core::net::UnixDatagram
+use core::net::UnixListener
+use core::net::UnixStream
+
+async fn main(): Result<(), str> {
+    match UnixDatagram::bind("@lx-abs-demo") {
+        Result::Err(m1) => println("dgram_bind " + m1),
+        Result::Ok(_) => println("unexpected"),
+    }
+    match UnixDatagram::connect("@lx-abs-demo") {
+        Result::Err(m2) => println("dgram_connect " + m2),
+        Result::Ok(_) => println("unexpected"),
+    }
+    match UnixStream::connect("@lx-abs-demo") {
+        Result::Err(m3) => println("stream_connect " + m3),
+        Result::Ok(_) => println("unexpected"),
+    }
+    match UnixListener::bind("@lx-abs-demo") {
+        Result::Err(m4) => println("listener_bind " + m4),
+        Result::Ok(_) => println("unexpected"),
+    }
+    let ur = UnixDatagram::unbound()
+    let mut u = ur?
+    let msg = "x".to_bytes()
+    match u.send_to(&msg[..], "@lx-abs-demo") {
+        Result::Err(m5) => println("send_to " + m5),
+        Result::Ok(_) => println("unexpected"),
+    }
+    let _ = u.close()
+    let a1 = AsyncUnixDatagram::bind("@lx-abs-demo").await
+    match a1 {
+        Result::Err(m6) => println("a_dgram_bind " + m6),
+        Result::Ok(_) => println("unexpected"),
+    }
+    let a2 = AsyncUnixDatagram::connect("@lx-abs-demo").await
+    match a2 {
+        Result::Err(m7) => println("a_dgram_connect " + m7),
+        Result::Ok(_) => println("unexpected"),
+    }
+    let a3 = AsyncUnixStream::connect("@lx-abs-demo").await
+    match a3 {
+        Result::Err(m8) => println("a_stream_connect " + m8),
+        Result::Ok(_) => println("unexpected"),
+    }
+    let a4 = AsyncUnixListener::bind("@lx-abs-demo").await
+    match a4 {
+        Result::Err(m9) => println("a_listener_bind " + m9),
+        Result::Ok(_) => println("unexpected"),
+    }
+    let au = AsyncUnixDatagram::unbound()
+    let mut aud = au?
+    let a5 = aud.send_to(&msg[..], "@lx-abs-demo").await
+    match a5 {
+        Result::Err(m10) => println("a_send_to " + m10),
+        Result::Ok(_) => println("unexpected"),
+    }
+    let _ = aud.close()
+    Result::Ok(())
+}
+"#;
+    let (out, err, rc) = run_script("unix_abstract_unsupported.lx", src, &[]);
+    assert_eq!(rc, 0, "stderr: {err}\nstdout: {out}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    let want = "\
+dgram_bind UnixSocket: 当前平台不支持抽象命名空间
+dgram_connect UnixSocket: 当前平台不支持抽象命名空间
+stream_connect UnixSocket: 当前平台不支持抽象命名空间
+listener_bind UnixSocket: 当前平台不支持抽象命名空间
+send_to UnixSocket: 当前平台不支持抽象命名空间
+a_dgram_bind UnixSocket: 当前平台不支持抽象命名空间
+a_dgram_connect UnixSocket: 当前平台不支持抽象命名空间
+a_stream_connect UnixSocket: 当前平台不支持抽象命名空间
+a_listener_bind UnixSocket: 当前平台不支持抽象命名空间
+a_send_to UnixSocket: 当前平台不支持抽象命名空间
+";
+    assert_eq!(out, want);
+}
+
+/// Linux 抽象命名空间真实回环：同步/异步 stream、listener 与 datagram。
+#[cfg(target_os = "linux")]
+#[test]
+fn unix_abstract_namespace_roundtrip() {
+    let pid = std::process::id().to_string();
+    let src = LINUX_ABSTRACT_SRC.replace("__PID__", &pid);
+    let (out, err, rc) = run_script("unix_abstract_linux.lx", &src, &[]);
+    assert_eq!(rc, 0, "stderr: {err}\nstdout: {out}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    let want = "\
+dup_bind true true
+stream_recv 4
+async_connect_recv 5
+async_listener_recv 4
+dgram_recv 5 true
+dgram_connected_recv 5
+a_dgram_recv 5 true
+a_dgram_connected_recv 5
+";
+    assert_eq!(out, want);
+}
+
+#[cfg(target_os = "linux")]
+const LINUX_ABSTRACT_SRC: &str = r#"use core::net::AsyncUnixDatagram
+use core::net::AsyncUnixListener
+use core::net::AsyncUnixStream
+use core::net::UnixDatagram
+use core::net::UnixListener
+use core::net::UnixStream
+
+fn startClient(path: str): JoinHandle<Result<i64, str>> {
+    spawn_thread {
+        clientOnce(path)
+    }
+}
+
+fn clientOnce(path: str): Result<i64, str> {
+    let cr = UnixStream::connect(path)
+    let mut c = cr?
+    let msg = "ping".to_bytes()
+    let sr = c.send(&msg[..])
+    sr?
+    let cl = c.close()
+    cl?
+    Result::Ok(4)
+}
+
+async fn main(): Result<(), str> {
+    let spath = "@lx-abs-stream-__PID__"
+    let spath2 = "@lx-abs-a-stream-__PID__"
+    let spath3 = "@lx-abs-a-listener-__PID__"
+    let dsrv = "@lx-abs-dgram-__PID__-srv"
+    let dcli = "@lx-abs-dgram-__PID__-cli"
+
+    let lr = UnixListener::bind(spath)
+    let mut listener = lr?
+    let dup = UnixListener::bind(spath)
+    match dup {
+        Result::Ok(_) => println("dup_bind false"),
+        Result::Err(m1) => println("dup_bind true " + to_string(m1.len() as i64 > 0)),
+    }
+    let t = startClient(spath)
+    let ar = listener.accept()
+    let mut conn = ar?
+    let rr = conn.recv(64)
+    let got = rr?
+    println("stream_recv " + to_string(got.len() as i64))
+    let cc = conn.close()
+    cc?
+    let lc = listener.close()
+    lc?
+    let jr = t.await
+    let _ = jr?
+
+    let l2r = UnixListener::bind(spath2)
+    let mut l2 = l2r?
+    let acr = AsyncUnixStream::connect(spath2).await
+    let mut acli = acr?
+    let aar = l2.accept()
+    let mut srv2 = aar?
+    let msg2 = "async".to_bytes()
+    let asr = acli.send(&msg2[..]).await
+    asr?
+    let r2 = srv2.recv(64)
+    let got2 = r2?
+    println("async_connect_recv " + to_string(got2.len() as i64))
+    let q1 = acli.quiesce().await
+    q1?
+    let c1 = acli.close()
+    c1?
+    let c2 = srv2.close()
+    c2?
+    let c3 = l2.close()
+    c3?
+
+    let alr = AsyncUnixListener::bind(spath3).await
+    let mut alistener = alr?
+    let t2 = startClient(spath3)
+    let aacc = alistener.accept().await
+    let mut aconn = aacc?
+    let arr = aconn.recv(64).await
+    let got3 = arr?
+    println("async_listener_recv " + to_string(got3.len() as i64))
+    let q2 = aconn.quiesce().await
+    q2?
+    let c4 = aconn.close()
+    c4?
+    let c5 = alistener.close()
+    c5?
+    let jr2 = t2.await
+    let _ = jr2?
+
+    let sbr = UnixDatagram::bind(dsrv)
+    let mut server = sbr?
+    let cbr = UnixDatagram::bind(dcli)
+    let mut client = cbr?
+    let msg3 = "hello".to_bytes()
+    let s1 = client.send_to(&msg3[..], dsrv)
+    s1?
+    let r3 = server.recv_from(64)
+    let (d3, peer3) = r3?
+    println("dgram_recv " + to_string(d3.len() as i64) + " " + to_string(peer3 == dcli))
+    let conr = UnixDatagram::connect(dsrv)
+    let mut conn_d = conr?
+    let s2 = conn_d.send(&msg3[..])
+    s2?
+    let r4 = server.recv_from(64)
+    let (d4, _) = r4?
+    println("dgram_connected_recv " + to_string(d4.len() as i64))
+    let c6 = client.close()
+    c6?
+    let c7 = conn_d.close()
+    c7?
+    let c8 = server.close()
+    c8?
+
+    let ad = "@lx-abs-a-dgram-__PID__"
+    let ad2 = "@lx-abs-a-dgram-__PID__-cli"
+    let abr = AsyncUnixDatagram::bind(ad).await
+    let mut aserver = abr?
+    let abr2 = AsyncUnixDatagram::bind(ad2).await
+    let mut aclient = abr2?
+    let msg4 = "world".to_bytes()
+    let as1 = aclient.send_to(&msg4[..], ad).await
+    as1?
+    let ar4 = aserver.recv_from(64).await
+    let (d5, peer5) = ar4?
+    println("a_dgram_recv " + to_string(d5.len() as i64) + " " + to_string(peer5 == ad2))
+    let acon = AsyncUnixDatagram::connect(ad).await
+    let mut aconn_d = acon?
+    let as2 = aconn_d.send(&msg4[..]).await
+    as2?
+    let ar5 = aserver.recv_from(64).await
+    let (d6, _) = ar5?
+    println("a_dgram_connected_recv " + to_string(d6.len() as i64))
+    let c9 = aclient.close()
+    c9?
+    let c10 = aconn_d.close()
+    c10?
+    let c11 = aserver.close()
+    c11?
+    Result::Ok(())
+}
+"#;
+
+/// 示例离线运行：Linux 走真实回环，其余 POSIX 输出明确不支持并正常退出。
+#[cfg(unix)]
+#[test]
+fn unix_abstract_example_runs() {
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(format!(
+            "{}/../../examples/std/unix_abstract.lx",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .output()
+        .expect("启动 lx");
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(stderr.is_empty(), "不应有诊断：{stderr}");
+    let want = if cfg!(target_os = "linux") {
+        "recv 4 peer true\n"
+    } else {
+        "abstract unavailable: UnixSocket: 当前平台不支持抽象命名空间\n"
+    };
+    assert_eq!(stdout, want);
+}
+
 /// UDP 广播与组播选项离线回归：`tests/core/net_udp_options.lx`。
 /// IPv4 回环加入/退出允许在无组播接口的平台上返回 Err（只断言不崩溃），
 /// 其余参数校验、关闭后拒绝与异步包装输出逐行断言。

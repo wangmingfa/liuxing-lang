@@ -1,6 +1,6 @@
 # 流星语言网络 UDP 与 Unix domain socket 设计 v1
 
-> 状态：v1 已确认（2026-12-21）；阶段 1（`UdpSocket` / `AsyncUdpSocket`）、阶段 2（`UnixStream` / `UnixListener` / `AsyncUnixStream` / `AsyncUnixListener`）、阶段 3（`UnixDatagram` / `AsyncUnixDatagram`）、阶段 4（TLS over Unix socket）、阶段 5（HTTP over Unix socket）与阶段 6（HTTP/2 over Unix socket）均已落地。承接《流星语言系统接口分层设计 v2》§6.2/§6.3，
+> 状态：v1 已确认（2026-12-21）；阶段 1（`UdpSocket` / `AsyncUdpSocket`）、阶段 2（`UnixStream` / `UnixListener` / `AsyncUnixStream` / `AsyncUnixListener`）、阶段 3（`UnixDatagram` / `AsyncUnixDatagram`）、阶段 4（TLS over Unix socket）、阶段 5（HTTP over Unix socket）、阶段 6（HTTP/2 over Unix socket）与阶段 7（Linux 抽象命名空间 `@name`）均已落地。承接《流星语言系统接口分层设计 v2》§6.2/§6.3，
 > 补全 `core::net` 传输层剩余缺口：UDP（数据报）与 Unix domain socket（本机流式 IPC）。
 > 本稿先定 API 边界与取舍，§9 的待确认项经作者拍板后再落地代码与文档。
 
@@ -30,13 +30,14 @@ socket 选项小项。仍缺：
 - 阶段 4：TLS over Unix socket（`UnixStream`/`AsyncUnixStream` 的 TLS/mTLS 升级，新增 `UnixTlsListener`/`AsyncUnixTlsListener`）；
 - 阶段 5：HTTP over Unix socket（同步/异步 HTTP/1.1 客户端显式指定 Unix socket 路径，支持普通 HTTP 与 HTTPS over Unix、连接池与重定向）；
 - 阶段 6：HTTP/2 over Unix socket（`core::http2` 多路复用客户端显式指定 Unix socket 路径，h2c prior knowledge 与 TLS ALPN h2、连接池按 socket 路径隔离、重定向沿用同一 socket）；
+- 阶段 7：Unix socket 抽象命名空间（Linux `@name`，解析层同时接受首字节 `\0`；同步/异步 Unix stream/listener/datagram 与 TLS/HTTP/HTTP2 over Unix 全部复用同一路径解析；非 Linux POSIX 明确返回不支持错误）；
 - 对应运行时内建、codegen 返回类型、教程、回归测试与示例。
 
 **明确不做（留待后续）：**
 
 - UDP 组播（`IP_ADD_MEMBERSHIP` / IPv6 multicast）与广播开关（`SO_BROADCAST`）已由后续《流星语言 UDP 组播与广播设计 v1》落地；`SO_REUSEADDR`/`SO_REUSEPORT` 可配仍留后续；
 - UDP 的 `quiesce` 概念（数据报由内核立即排队发送，无应用层缓冲/半关闭）；
-- Unix socket 抽象命名空间（Linux `@name` / `\0` 前缀）、传递 fd/凭据（`SCM_RIGHTS`/`SCM_CREDENTIALS`）（`SOCK_DGRAM` 版 Unix 数据报已在阶段 3 落地）；
+- 传递 fd/凭据（`SCM_RIGHTS`/`SCM_CREDENTIALS`）（`SOCK_DGRAM` 版 Unix 数据报已在阶段 3 落地）；
 - Unix socket 在 Windows 的 `AF_UNIX` 首版实现（见 §3.4）；
 - 新增 `SocketAddr` 通用地址类型（见 §3.2，首版返回元组）。
 
@@ -434,6 +435,28 @@ impl core::http2 {
 - 连接池按 socket 路径 + host + port + tls 隔离，重定向沿用同一 socket；`close()`/`close_all()` 与空闲回收行为不变；
 - 连接失败/路径不存在/Windows 平台不支持时透传 `UnixSocket:` 错误；TLS 依赖缺失沿用现有 panic 提示。
 
+### 4.9 Unix socket 抽象命名空间（阶段 7，Linux）
+
+Linux 抽象命名空间没有文件系统路径，使用 `sockaddr_un.sun_path` 首字节 `\0` 加名称字节。
+公开 API 统一用字符串前缀 `@` 表示：`UnixListener::bind("@name")`、`UnixStream::connect("@name")`、
+`UnixDatagram::bind/connect/send_to("@name")` 以及异步版本、TLS/HTTP/HTTP2 over Unix 的 socket 路径
+参数都直接写 `@name`。运行时解析规则：
+
+- `path[0] == '@'`（或原始字符串首字节为 `\0`）：`sun_path[0] = '\0'`，其后拷贝 `path[1..]`，
+  `addrlen = offsetof(struct sockaddr_un, sun_path) + 1 + (path.len - 1)`；
+- 普通文件系统路径保持 `sun_path[0..] = path`，`addrlen = offsetof + path.len + 1`；
+- `@` 后为空返回 `Err("UnixSocket: 抽象名称不能为空")`；名称长度上限为 `sizeof(sun_path) - 1`
+  （Linux 107 字节），超限返回 `Err("UnixSocket: 路径过长")`；
+- 非 Linux POSIX（macOS 等）对有效抽象路径返回 `Err("UnixSocket: 当前平台不支持抽象命名空间")`；
+  空名/超长仍先按上述规则校验；Windows 继续按 §3.4 统一返回 `Err("UnixSocket: 当前平台不支持")`；
+- 抽象 socket 不创建文件系统项，`close`/`drop` 无需清理；重复 `bind` 返回系统 `EADDRINUSE` 对应错误；
+- `recv_from` / `AsyncUnixDatagram::recv_from` 收到的抽象对端路径统一以 `@name` 返回（未命名/未绑定仍为空串）。
+
+验证：`tests/core/net_unix_abstract.lx`（空名/超长离线断言）、`crates/lx/tests/net_udp_unix.rs`
+的 `unix_abstract_namespace_roundtrip`（Linux 同步/异步 stream、listener、datagram 真实回环与 peer
+回传）、`unix_abstract_unsupported_on_non_linux`（macOS 等明确不支持错误）与
+`examples/std/unix_abstract.lx`。
+
 ## 5. 运行时与 codegen 实现方案
 
 ### 5.1 新增内建（`core::net` 包装）
@@ -489,7 +512,9 @@ impl core::http2 {
   - UDP 收发超时：复用 `accept` 的做法，`SO_RCVTIMEO`/`SO_SNDTIMEO` 后 `poll` 预等待，超时统一
     `Err("timeout")`；同步 `recvfrom` 用 65535 临时缓冲判定截断（§3.3）；
   - Unix：`struct sockaddr_un`，检查路径长度（`sizeof(sun_path)` 含结尾 NUL，太长的报
-    `UnixSocket: 路径过长`），`SOCK_STREAM`；`bind` 不设置 `unlink` 语义；
+    `UnixSocket: 路径过长`），`SOCK_STREAM`；`bind` 不设置 `unlink` 语义；路径解析统一走
+    `lx_net_unix_path(path, &su, &sulen, msg)`，同时产出精确 `addrlen` 并处理 Linux `@name`
+    抽象命名空间（§4.9），同步 `bind`/`connect`/`sendto` 与异步 connect / send_to 共用；
   - Windows：UDP 走 Winsock 同名 API（`sendto`/`recvfrom`、`WSASocket` 兼容），超时用
     `select` 预等待 + `WSAETIMEDOUT`/`WSAEWOULDBLOCK` 映射；Unix 系列统一走平台 stub
     返回 `"UnixSocket: 当前平台不支持"`（§3.4）。
@@ -665,7 +690,9 @@ async fn main(): Result<(), str> {
   8. 异步 Unix datagram：`bind.await` + `send_to.await`/`recv_from.await`、`with_timeout` 取消后
      仍可继续收包、`connect.await` + `send.await`、未 connect/关闭后拒绝、重复 bind；
   9. Windows：Unix 系列（含 datagram 构造）返回 `Err("UnixSocket: 当前平台不支持")`
-     （`#[cfg(windows)]` 分支断言）。
+     （`#[cfg(windows)]` 分支断言）；
+  10. Linux 抽象命名空间（阶段 7）：同步/异步 stream/listener/datagram 的 `@name` 真实回环、
+      抽象 peer 路径以 `@name` 返回、重复 bind 报错、空名/超长离线断言、非 Linux 明确不支持错误。
 - **TLS over Unix socket（阶段 4）**：`crates/lx/tests/tls_server.rs` 新增同步 TLS/mTLS 回环
   （对端主题、ALPN、重复升级、监听器关闭/路径保留）、异步监听器与 `AsyncUnixStream` 的
   `connect_tls`/`start_tls`/`connect_tls_with`/`start_tls_with`、取消超时与离线路径校验
@@ -680,6 +707,9 @@ async fn main(): Result<(), str> {
 - **HTTP/2 over Unix socket（阶段 6）**：`crates/lx/tests/http2.rs` 的 Python HTTP/2 测试服务端增加 AF_UNIX 模式，
   覆盖 h2c、TLS ALPN h2、连接池复用与按 socket 路径隔离、`max_redirects` 跟随与不跟随；离线回归
   `tests/core/http2_unix.lx`；示例 `examples/async/async_http2_unix.lx`。
+- **阶段 7 抽象命名空间**：`tests/core/net_unix_abstract.lx`（空名/超长逐行断言）、
+  `crates/lx/tests/net_udp_unix.rs` 的 `unix_abstract_namespace_roundtrip`（Linux 回环）、
+  `unix_abstract_unsupported_on_non_linux`（macOS 等平台不支持错误）与 `examples/std/unix_abstract.lx`。
 - **回归** `tests/core/net_udp_unix.lx`：UDP 本地回环与参数错误离线断言（跨平台可跑）；
   Unix 只断言不存在路径/超长路径/空路径报错，真实回环放 Rust 集成测试按平台执行。
   `tests/core/net_unix_dgram.lx`：Unix datagram 空路径/超长路径/未 connect/关闭后拒绝/
@@ -709,6 +739,10 @@ async fn main(): Result<(), str> {
   重定向 / HTTPS over Unix + 测试 + 示例 + 文档同步；六条门禁全绿。
 - **阶段 6（HTTP/2 over Unix socket）**：`net_async_h2_request_unix` + C 运行时连接池按 Unix socket 路径隔离 +
   `core::http2::request_unix`/`get_unix`/`post_bytes_unix`/`post_unix` + h2c/TLS ALPN/重定向 + 测试 + 示例 + 文档同步；六条门禁全绿。
+- **阶段 7（Unix socket 抽象命名空间）**：`lx_net_unix_path` 统一产出精确 `addrlen` 并解析 Linux
+  `@name`/首字节 `\0`；同步/异步 codegen 与 `lx_anet_unix_connect_begin`、`lx_anet_unix_dgram_send_to_poll`、
+  同步/异步 `recv_from` 对端路径统一；`tests/core/net_unix_abstract.lx` + Linux/非 Linux 集成测试 +
+  示例 + 教程/设计/SPEC/22.reference；六条门禁全绿。
 - 各阶段独立提交并合 main；验收沿用设计 v2 §6.2/§6.3：错误一律 `Result`、超时 `Err("timeout")`、
   取消 `Err("cancelled")` 且不关句柄、`close` 幂等、`MustClose`（W0101）生效、
   异步等待不阻塞 worker 线程。
