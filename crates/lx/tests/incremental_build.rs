@@ -404,3 +404,88 @@ fn split_iterator_and_timer_polls_stay_out_of_public_header() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn codegen_stats(stderr: &[u8]) -> (usize, usize) {
+    let text = String::from_utf8_lossy(stderr);
+    let line = text
+        .lines()
+        .find(|l| l.starts_with("codegen-cache: "))
+        .unwrap_or_else(|| panic!("stderr 里没有 codegen-cache 统计行：\n{text}"));
+    let body = line.trim_start_matches("codegen-cache: ");
+    let (hits, misses) = body
+        .split_once(", ")
+        .unwrap_or_else(|| panic!("统计行格式不对：{line}"));
+    let hits = hits
+        .strip_suffix(" hit")
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("hit 数解析失败：{line}"));
+    let misses = misses
+        .strip_suffix(" miss")
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("miss 数解析失败：{line}"));
+    (hits, misses)
+}
+
+#[test]
+fn split_reuses_codegen_cache_and_invalidates_on_edit() {
+    let dir = temp_root("split-codegen-cache");
+    write_split_project(&dir);
+    let src = dir.join("proj").join("main.lx");
+    let exe = dir.join(exe_name());
+
+    // 首次构建：前端 + codegen 运行一次，产物写入 `.split` 缓存。
+    let mut b1 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b1.arg("build").arg("--split").arg(&src).arg("-o").arg(&exe);
+    with_build_env(&mut b1, &dir);
+    b1.env("LX_CODEGEN_CACHE_STATS", "1");
+    let out1 = run_ok(&mut b1, "首次 split build");
+    assert_eq!(codegen_stats(&out1.stderr), (0, 1));
+    assert_eq!(run_exe(&exe), "2\n12\n");
+
+    // 未改源码：整份 split 产物命中，跳过前端；对象与链接也全命中（零 cc）。
+    let mut b2 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b2.arg("build").arg("--split").arg(&src).arg("-o").arg(&exe);
+    with_build_env(&mut b2, &dir);
+    b2.env("LX_CODEGEN_CACHE_STATS", "1");
+    let out2 = run_ok(&mut b2, "热 split build");
+    assert_eq!(codegen_stats(&out2.stderr), (1, 0));
+    assert_eq!(
+        stats(&out2.stderr).1,
+        0,
+        "热 split build 不应重编对象或链接"
+    );
+    assert_eq!(run_exe(&exe), "2\n12\n");
+
+    // `--split --emit-c` 也走同一份缓存：命中时直接写出切分文件。
+    let cdir = dir.join("cached-split");
+    let mut e1 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    e1.arg("build")
+        .arg("--split")
+        .arg("--emit-c")
+        .arg("--c")
+        .arg(&cdir)
+        .arg(&src);
+    with_build_env(&mut e1, &dir);
+    e1.env("LX_CODEGEN_CACHE_STATS", "1");
+    let out_e1 = run_ok(&mut e1, "split emit-c 命中 codegen 缓存");
+    assert_eq!(codegen_stats(&out_e1.stderr), (1, 0));
+    assert!(cdir.join("lx_prog.h").is_file());
+    assert!(cdir.join("u_a.c").is_file());
+
+    // 改 A：整份 split 缓存失效，重新跑前端+codegen，只重编 A 单元并链接。
+    std::fs::write(
+        dir.join("proj").join("a.lx"),
+        "pub fn fa(n: i32): i32 {\n    n + 5\n}\n",
+    )
+    .expect("改 a.lx 失败");
+    let mut b3 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b3.arg("build").arg("--split").arg(&src).arg("-o").arg(&exe);
+    with_build_env(&mut b3, &dir);
+    b3.env("LX_CODEGEN_CACHE_STATS", "1");
+    let out3 = run_ok(&mut b3, "改 A 后 split build");
+    assert_eq!(codegen_stats(&out3.stderr), (0, 1));
+    assert_eq!(stats(&out3.stderr).1, 2, "改 A 应只重编 A 单元并重新链接");
+    assert_eq!(run_exe(&exe), "6\n12\n");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

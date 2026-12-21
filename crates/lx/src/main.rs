@@ -763,6 +763,72 @@ impl CodegenCache {
         let _ = std::fs::rename(&tmp, &dst);
     }
 
+    /// 增量第三批：`--split` 的整份切分产物缓存（`SplitFiles` 四段 + 全部单元）。
+    /// 未改源码时命中它即可跳过 lex/parse/sema/codegen，直接写 C 文件并走对象/链接缓存。
+    fn get_split(&self, key: &str) -> Option<codegen::SplitFiles> {
+        if !self.enabled {
+            return None;
+        }
+        let data = std::fs::read(self.dir.join(format!("{key}.split"))).ok()?;
+        if data.len() < 24 || &data[..8] != b"LXCGEN02" {
+            return None;
+        }
+        if &data[8..24] != key.as_bytes() {
+            return None;
+        }
+        let mut pos = 24;
+        let rt_header = get_cache_str(&data, &mut pos)?;
+        let rt_source = get_cache_str(&data, &mut pos)?;
+        let prog_header = get_cache_str(&data, &mut pos)?;
+        let count = get_cache_u64(&data, &mut pos)? as usize;
+        let mut units = Vec::new();
+        for _ in 0..count {
+            let name = get_cache_str(&data, &mut pos)?;
+            let src = get_cache_str(&data, &mut pos)?;
+            units.push((name, src));
+        }
+        if pos != data.len() {
+            return None;
+        }
+        self.hits.fetch_add(1, Ordering::Relaxed);
+        Some(codegen::SplitFiles {
+            rt_header,
+            rt_source,
+            prog_header,
+            units,
+        })
+    }
+
+    fn put_split(&self, key: &str, files: &codegen::SplitFiles) {
+        if !self.enabled {
+            return;
+        }
+        self.misses.fetch_add(1, Ordering::Relaxed);
+        if std::fs::create_dir_all(&self.dir).is_err() {
+            return;
+        }
+        let mut buf = Vec::new();
+        buf.extend_from_slice(b"LXCGEN02");
+        buf.extend_from_slice(key.as_bytes());
+        put_cache_str(&mut buf, &files.rt_header);
+        put_cache_str(&mut buf, &files.rt_source);
+        put_cache_str(&mut buf, &files.prog_header);
+        put_cache_u64(&mut buf, files.units.len() as u64);
+        for (name, src) in &files.units {
+            put_cache_str(&mut buf, name);
+            put_cache_str(&mut buf, src);
+        }
+        let tmp = self
+            .dir
+            .join(format!("{key}.{}.split.tmp", std::process::id()));
+        if std::fs::write(&tmp, &buf).is_err() {
+            return;
+        }
+        let dst = self.dir.join(format!("{key}.split"));
+        let _ = std::fs::remove_file(&dst);
+        let _ = std::fs::rename(&tmp, &dst);
+    }
+
     fn report(&self) {
         if !cache_env_on("LX_CODEGEN_CACHE_STATS") {
             return;
@@ -2065,30 +2131,18 @@ fn sweep_stale_temp_exes() {
 
 /// C14：模块独立编译单元。`lx_rt` + `lx_prog.h` + 每个模块一个 `.c`，
 /// 逐个 `-c` 出 `.o` 再链接。
-fn build_split(
-    prog: &ast::Program,
+fn build_split_files(
+    files: codegen::SplitFiles,
     path: &str,
     out: Option<String>,
     emit_c: bool,
     run: bool,
     prog_args: &[String],
     c_out: Option<String>,
-    sm: &module::SourceMap,
-    _cc: &str,
     target: Option<&str>,
     cc_override: Option<&str>,
     sysroot: Option<&str>,
-    loc: &dyn Fn(usize) -> (String, usize),
 ) -> u8 {
-    let (files, diags) = codegen::generate_split(prog, None, loc);
-    if !diags.is_empty() {
-        for d in &diags {
-            eprint!("{}", sm.render_terminal_block(d));
-        }
-        eprintln!("{} 个代码生成错误，未生成代码", diags.len());
-        return 1;
-    }
-
     let src_path = std::path::Path::new(path);
     let stem = src_path
         .file_stem()
@@ -2474,6 +2528,25 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
     let opt = cc_opt_level();
     let target_str = target.as_deref().unwrap_or_default();
     let cg_key = cg_cache.key(&src, &deps, &dsl_cfg, opt, split, target_str);
+    // 增量第三批：`--split` 也接入 codegen 产物缓存。命中时整份 SplitFiles 已缓存，
+    // 直接进入写 C 文件 + 对象/链接缓存阶段，不再重跑 lex/parse/sema/codegen。
+    if split {
+        if let Some(files) = cg_cache.get_split(&cg_key) {
+            cg_cache.report();
+            return build_split_files(
+                files,
+                path,
+                out.clone(),
+                emit_c,
+                run,
+                prog_args,
+                c_out.clone(),
+                target.as_deref(),
+                cc_flag.as_deref(),
+                sysroot.as_deref(),
+            );
+        }
+    }
     let c_src_cached = if !split { cg_cache.get(&cg_key) } else { None };
     let c_src = if let Some(cached) = c_src_cached {
         cached
@@ -2522,22 +2595,28 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         }
 
         if split {
-            let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
             let loc = |off: usize| sm.locate(off);
-            return build_split(
-                &program,
+            let (files, split_diags) = codegen::generate_split(&program, None, &loc);
+            if !split_diags.is_empty() {
+                for d in &split_diags {
+                    eprint!("{}", sm.render_terminal_block(d));
+                }
+                eprintln!("{} 个代码生成错误，未生成代码", split_diags.len());
+                return 1;
+            }
+            cg_cache.put_split(&cg_key, &files);
+            cg_cache.report();
+            return build_split_files(
+                files,
                 path,
                 out.clone(),
                 emit_c,
                 run,
                 prog_args,
                 c_out.clone(),
-                &sm,
-                &cc,
                 target.as_deref(),
                 cc_flag.as_deref(),
                 sysroot.as_deref(),
-                &loc,
             );
         }
 
