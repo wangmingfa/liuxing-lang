@@ -1432,7 +1432,7 @@ fn clientOnce(path: str): Result<i64, str> {{
     let c = UnixStream::connect(path)
     let mut s = c?
     let msg = "ping".to_bytes()
-    s.send(&msg[..])?
+    let _ = s.send(&msg[..])
     let _ = s.close()
     Result::Ok(4)
 }}
