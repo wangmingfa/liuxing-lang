@@ -2222,8 +2222,6 @@ fn build_split_files(
     // 未改动的模块直接复用 `.o`，改 A 模块只重编 A 的单元；链接产物也按对象键
     // 缓存，未改源码时整个构建不再调用 cc。
     let cache = BuildCache::new();
-    let mut objs: Vec<std::path::PathBuf> = Vec::new();
-    let mut obj_keys: Vec<String> = Vec::new();
     let spec = build_spec_for(Some(path), target, cc_override, sysroot);
     if let Some(hint) = spec.cross_toolchain_hint() {
         eprintln!("{hint}");
@@ -2235,23 +2233,29 @@ fn build_split_files(
         "-Wno-unused-variable",
         "-Wno-unused-const-variable",
     ];
+    // 第四批：各单元 `.c` 互相独立，并行 `cc -c` 压低 split 冷编译开销（运行库
+    // 与程序单元同时编译）；结果按 writes 顺序回收，错误输出与顺序仍确定。
+    enum SplitJob<'a> {
+        Runtime(&'a str),
+        Unit {
+            src: std::path::PathBuf,
+            key: String,
+        },
+    }
+    enum SplitJobErr {
+        Runtime(String),
+        Unit {
+            src: std::path::PathBuf,
+            err: BuildStepError,
+        },
+    }
+    let mut jobs: Vec<SplitJob> = Vec::new();
     for (name, _) in &writes {
         if !name.ends_with(".c") {
             continue;
         }
         if name == "lx_rt.c" {
-            let rt_src = dir.join(name);
-            match compile_runtime_cached(&rt_src, &spec) {
-                Ok((o, key)) => {
-                    objs.push(o);
-                    obj_keys.push(format!("rt-{key:016x}"));
-                }
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    eprintln!("       中间产物保留在 `{}`", dir.display());
-                    return 1;
-                }
-            }
+            jobs.push(SplitJob::Runtime(name));
             continue;
         }
         let src = dir.join(name);
@@ -2262,26 +2266,76 @@ fn build_split_files(
             &spec,
             &unit_extra,
         );
-        let fallback = src.with_extension("o");
-        match cache.compile_object(&key, &src, &unit_extra, &spec, &fallback) {
-            Ok(obj) => {
-                objs.push(obj);
+        jobs.push(SplitJob::Unit { src, key });
+    }
+    let extra: &[&str] = &unit_extra;
+    let results: Vec<Result<(std::path::PathBuf, String), SplitJobErr>> =
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = jobs
+                .iter()
+                .map(|job| {
+                    let cache = &cache;
+                    let spec = &spec;
+                    let dir = &dir;
+                    scope.spawn(move || match job {
+                        SplitJob::Runtime(name) => {
+                            let rt_src = dir.join(*name);
+                            match compile_runtime_cached(&rt_src, spec) {
+                                Ok((o, key)) => Ok((o, format!("rt-{key:016x}"))),
+                                Err(e) => Err(SplitJobErr::Runtime(e)),
+                            }
+                        }
+                        SplitJob::Unit { src, key } => {
+                            let fallback = src.with_extension("o");
+                            match cache.compile_object(key, src, extra, spec, &fallback) {
+                                Ok(obj) => Ok((obj, key.clone())),
+                                Err(err) => Err(SplitJobErr::Unit {
+                                    src: src.clone(),
+                                    err,
+                                }),
+                            }
+                        }
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| {
+                    h.join().unwrap_or_else(|_| {
+                        Err(SplitJobErr::Runtime("编译线程异常退出".to_string()))
+                    })
+                })
+                .collect()
+        });
+    let mut objs: Vec<std::path::PathBuf> = Vec::new();
+    let mut obj_keys: Vec<String> = Vec::new();
+    for r in results {
+        match r {
+            Ok((o, key)) => {
+                objs.push(o);
                 obj_keys.push(key);
             }
-            Err(BuildStepError::CompilerFailed(code)) => {
-                eprintln!(
-                    "error: `{}` 编译 `{}` 失败（退出码 {:?}）",
-                    spec.cc,
-                    src.display(),
-                    code
-                );
+            Err(SplitJobErr::Runtime(e)) => {
+                eprintln!("error: {e}");
                 eprintln!("       中间产物保留在 `{}`", dir.display());
                 return 1;
             }
-            Err(BuildStepError::SpawnFailed(e)) => {
-                eprintln!("error: 无法执行 `{}`: {e}", spec.cc);
-                return 1;
-            }
+            Err(SplitJobErr::Unit { src, err }) => match err {
+                BuildStepError::CompilerFailed(code) => {
+                    eprintln!(
+                        "error: `{}` 编译 `{}` 失败（退出码 {:?}）",
+                        spec.cc,
+                        src.display(),
+                        code
+                    );
+                    eprintln!("       中间产物保留在 `{}`", dir.display());
+                    return 1;
+                }
+                BuildStepError::SpawnFailed(e) => {
+                    eprintln!("error: 无法执行 `{}`: {e}", spec.cc);
+                    return 1;
+                }
+            },
         }
     }
 
@@ -2523,6 +2577,19 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         }
     };
     let deps = rec.files.borrow().clone();
+    // 增量第四批：多文件项目（根文件 + 至少一个用户模块/依赖，不含内嵌 @core 分片）
+    // 的 `build`/`run` 默认自动切分，让模块级 `.o` 复用开箱可用；`--emit-c` 保持
+    // 默认单文件输出（要切分仍显式 `--split`），`LX_NO_AUTO_SPLIT=1` 可强制关闭。
+    let user_file_count = sm
+        .file_paths()
+        .iter()
+        .filter(|p| !p.starts_with("@core"))
+        .count();
+    let auto_split = !split && !emit_c && user_file_count > 1 && !cache_env_on("LX_NO_AUTO_SPLIT");
+    if auto_split && !run {
+        eprintln!("{path}: 多文件项目，自动启用 --split（设 LX_NO_AUTO_SPLIT=1 可关闭）");
+    }
+    let split = split || auto_split;
     let dsl_cfg = dsl_config_key(&dslcfg::DslScopes::load(&rec, &sm.file_paths()));
     let cg_cache = CodegenCache::new(!cache_env_on("LX_NO_CODEGEN_CACHE"));
     let opt = cc_opt_level();

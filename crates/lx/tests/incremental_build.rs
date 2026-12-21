@@ -489,3 +489,63 @@ fn split_reuses_codegen_cache_and_invalidates_on_edit() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn multi_file_build_auto_splits_and_opts_out() {
+    let dir = temp_root("auto-split");
+    write_split_project(&dir);
+    let src = dir.join("proj").join("main.lx");
+    let exe = dir.join(exe_name());
+    let stdout = |o: &Output| String::from_utf8_lossy(&o.stdout).replace("\r\n", "\n");
+    let stderr = |o: &Output| String::from_utf8_lossy(&o.stderr).replace("\r\n", "\n");
+
+    // 多文件项目不加 --split 也自动切分（默认开箱获得模块级 .o 复用）。
+    let mut b1 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b1.arg("build").arg(&src).arg("-o").arg(&exe);
+    with_build_env(&mut b1, &dir);
+    b1.env("LX_CODEGEN_CACHE_STATS", "1");
+    let out1 = run_ok(&mut b1, "多文件首次自动切分 build");
+    assert!(
+        stdout(&out1).contains("已切出"),
+        "应自动切分：{}",
+        stdout(&out1)
+    );
+    assert!(stderr(&out1).contains("自动启用 --split"));
+    assert_eq!(run_exe(&exe), "2\n12\n");
+
+    // 改 A 模块：自动切分下只重编 A 单元并重新链接（2 miss），前端整份重跑。
+    std::fs::write(
+        dir.join("proj").join("a.lx"),
+        "pub fn fa(n: i32): i32 {\n    n + 5\n}\n",
+    )
+    .expect("改 a.lx 失败");
+    let mut b2 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b2.arg("build").arg(&src).arg("-o").arg(&exe);
+    with_build_env(&mut b2, &dir);
+    b2.env("LX_CODEGEN_CACHE_STATS", "1");
+    let out2 = run_ok(&mut b2, "改 A 后自动切分 build");
+    assert_eq!(codegen_stats(&out2.stderr), (0, 1));
+    assert_eq!(stats(&out2.stderr).1, 2, "改 A 应只重编 A 单元 + 链接");
+    assert_eq!(run_exe(&exe), "6\n12\n");
+
+    // 未改源码：codegen 整份切分缓存与对象/链接缓存全命中（零 cc、跳过前端）。
+    let mut b3 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b3.arg("build").arg(&src).arg("-o").arg(&exe);
+    with_build_env(&mut b3, &dir);
+    b3.env("LX_CODEGEN_CACHE_STATS", "1");
+    let out3 = run_ok(&mut b3, "自动切分热 build");
+    assert_eq!(codegen_stats(&out3.stderr), (1, 0));
+    assert_eq!(stats(&out3.stderr).1, 0);
+
+    // 环境变量可强制回单文件构建。
+    let mut off = Command::new(env!("CARGO_BIN_EXE_lx"));
+    off.arg("build").arg(&src).arg("-o").arg(&exe);
+    with_build_env(&mut off, &dir);
+    off.env("LX_NO_AUTO_SPLIT", "1");
+    let out_off = run_ok(&mut off, "LX_NO_AUTO_SPLIT build");
+    assert!(!stdout(&out_off).contains("已切出"), "关闭后不应切分");
+    assert!(stdout(&out_off).contains("已生成可执行文件"));
+    assert_eq!(run_exe(&exe), "6\n12\n");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
