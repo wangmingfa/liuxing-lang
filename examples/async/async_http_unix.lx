@@ -1,0 +1,56 @@
+// 演示 core::http_async 的异步 HTTP over Unix domain socket：
+// request_unix / get_unix / post_unix / post_bytes_unix（HTTP/1.1，支持重定向与异步连接池）。
+// 无参数运行只演示离线校验（路径与重定向次数校验，离线可跑）：
+//   lx run examples/async/async_http_unix.lx
+// 带 socket 路径运行会通过该 Unix socket 发送一次异步 GET（URL 默认 http://localhost/hello）：
+//   lx run examples/async/async_http_unix.lx -- /tmp/server.sock
+//   lx run examples/async/async_http_unix.lx -- /tmp/server.sock http://localhost/hello
+// URL 使用 https:// 时会在 Unix socket 上完成异步 TLS 握手（host 用于 SNI 与证书校验）。
+use core::http::HttpResponse
+use core::http_async::get_unix
+use core::http_async::post_unix
+use core::http_async::request_unix
+
+async fn runOnline(sock: str, url: str): Result<(), str> {
+    let ar = get_unix(sock, url).await
+    match ar {
+        Result::Ok(r) => println("status=" + to_string(r.status) + " body=" + r.text()),
+        Result::Err(e) => println("error: " + e),
+    }
+    Result::Ok(())
+}
+
+async fn runOffline(): Result<(), str> {
+    let er = get_unix("", "http://localhost/").await
+    match er {
+        Result::Ok(_) => println("get ok?"),
+        Result::Err(m1) => println("get path: " + m1),
+    }
+    let pr = post_unix("", "http://localhost/", "text/plain", "x").await
+    match pr {
+        Result::Ok(_) => println("post ok?"),
+        Result::Err(m2) => println("post path: " + m2),
+    }
+    let hs: Vec<(str, str)> = Vec::new()
+    let bd: Vec<u8> = Vec::new()
+    let rr = request_unix("/tmp/lx-http-unix-demo.sock", "GET", "http://localhost/", &hs, "", &bd[..], false, 11).await
+    match rr {
+        Result::Ok(_) => println("redirects ok?"),
+        Result::Err(m3) => println("redirects: " + m3),
+    }
+    Result::Ok(())
+}
+
+async fn main() {
+    let a = args()
+    let mut sock = ""
+    let mut url = "http://localhost/hello"
+    if a.len() >= 1 {
+        sock = a[0]
+        if a.len() >= 2 {
+            url = a[1]
+        }
+    }
+    let fut = if sock.len() > 0 { runOnline(sock, url) } else { runOffline() }
+    let _ = fut.await
+}

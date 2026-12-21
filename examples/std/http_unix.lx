@@ -1,0 +1,45 @@
+// 演示 core::http 的 HTTP over Unix domain socket：
+// HttpRequest::set_unix_socket / clear_unix_socket 与便捷函数 get_unix / post_unix / post_bytes_unix。
+// 无参数运行只演示离线校验（路径与 URL 参数校验，离线可跑）：
+//   lx run examples/std/http_unix.lx
+// 带 socket 路径运行会通过该 Unix socket 发送一次 GET（URL 默认 http://localhost/hello）：
+//   lx run examples/std/http_unix.lx -- /tmp/server.sock
+//   lx run examples/std/http_unix.lx -- /tmp/server.sock http://localhost/hello
+// URL 使用 https:// 时会先在 Unix socket 上完成 TLS 握手（host 用于 SNI 与证书校验）。
+use core::http::HttpRequest
+use core::http::get_unix
+use core::http::post_unix
+
+fn main() {
+    let a = args()
+    if a.len() >= 1 {
+        let mut url = "http://localhost/hello"
+        if a.len() >= 2 {
+            url = a[1]
+        }
+        match get_unix(a[0], url) {
+            Result::Ok(r) => println("status=" + to_string(r.status) + " body=" + r.text()),
+            Result::Err(e) => println("error: " + e),
+        }
+        return
+    }
+    match get_unix("", "http://localhost/") {
+        Result::Ok(_) => println("empty ok?"),
+        Result::Err(m1) => println("empty path: " + m1),
+    }
+    match post_unix("", "http://localhost/", "text/plain", "x") {
+        Result::Ok(_) => println("post ok?"),
+        Result::Err(m2) => println("post path: " + m2),
+    }
+    let mut req = HttpRequest::get("http://localhost/")
+    match req.set_unix_socket("") {
+        Result::Ok(_) => println("set ok?"),
+        Result::Err(m3) => println("set path: " + m3),
+    }
+    req.clear_unix_socket()
+    println("cleared")
+    match get_unix("/tmp/lx-http-unix-demo.sock", "ftp://localhost/") {
+        Result::Ok(_) => println("bad url ok?"),
+        Result::Err(m4) => println("bad url: " + m4),
+    }
+}

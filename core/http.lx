@@ -196,8 +196,117 @@ pub fn find_header_end(buf: &Vec<u8>): (i64, i64) {
     return (-1, -1)
 }
 
-fn grow_buf(stream: &mut core::net::TcpStream, buf: &mut Vec<u8>): Result<i64, str> {
-    let chunk = stream.recv(8192)?
+// HTTP 客户端内部连接包装：统一 TCP 与 Unix domain socket（fd + 可选 TLS 句柄），
+// 所有收发都走 net_*_fd / net_tls_*_fd 内建，避免两套传输分支重复响应读写逻辑。
+struct HttpConn {
+    fd: i64,
+    tls: i64,
+    closed: bool,
+}
+
+impl HttpConn {
+    fn none(): HttpConn {
+        return HttpConn { fd: -1, tls: 0, closed: true }
+    }
+
+    fn from_pooled(fd: i64, tls: i64): HttpConn {
+        return HttpConn { fd: fd, tls: tls, closed: false }
+    }
+
+    fn connect_tcp(host: str, port: i32): Result<HttpConn, str> {
+        let fd = net_connect_fd(host, port)?
+        Result::Ok(HttpConn { fd: fd, tls: 0, closed: false })
+    }
+
+    fn connect_unix(path: str): Result<HttpConn, str> {
+        let fd = net_unix_connect_fd(path)?
+        Result::Ok(HttpConn { fd: fd, tls: 0, closed: false })
+    }
+
+    fn set_timeout(&mut self, ms: i64): Result<(), str> {
+        if self.closed {
+            return Result::Err("HTTP: 连接已关闭")
+        }
+        net_set_timeout_fd(self.fd, ms)
+    }
+
+    fn start_tls(&mut self, host: str): Result<(), str> {
+        if self.closed {
+            return Result::Err("HTTP: 连接已关闭")
+        }
+        if self.tls != 0 {
+            return Result::Err("HTTP: 已启用 TLS")
+        }
+        let r = net_tls_start_fd(self.fd, host)
+        let h = r?
+        self.tls = h
+        Result::Ok(())
+    }
+
+    fn send(&mut self, data: &[u8]): Result<(), str> {
+        if self.closed {
+            return Result::Err("HTTP: 连接已关闭")
+        }
+        if self.tls != 0 {
+            return net_tls_send_fd(self.tls, data)
+        }
+        net_send_fd(self.fd, data)
+    }
+
+    fn recv(&mut self, max: usize): Result<Vec<u8>, str> {
+        if self.closed {
+            return Result::Err("HTTP: 连接已关闭")
+        }
+        if self.tls != 0 {
+            return net_tls_recv_fd(self.tls, max as i64)
+        }
+        net_recv_fd(self.fd, max as i64)
+    }
+
+    fn into_pooled(&mut self): (i64, i64) {
+        let fd = self.fd
+        let tls = self.tls
+        self.fd = -1
+        self.tls = 0
+        self.closed = true
+        return (fd, tls)
+    }
+
+    fn close(&mut self): Result<(), str> {
+        if self.closed {
+            return Result::Ok(())
+        }
+        self.closed = true
+        let _ = net_tls_close_fd(self.tls)
+        self.tls = 0
+        net_close_fd(self.fd)
+    }
+
+    fn drop() {
+        if self.closed {
+            return
+        }
+        self.closed = true
+        let _ = net_tls_close_fd(self.tls)
+        self.tls = 0
+        let fd = self.fd
+        self.fd = -1
+        let _ = net_close_fd(fd)
+    }
+}
+
+fn grow_buf(fd: i64, tls: i64, closed: bool, buf: &mut Vec<u8>): Result<i64, str> {
+    if closed {
+        return Result::Err("HTTP: 连接已关闭")
+    }
+    let mut chunk: Vec<u8> = Vec::new()
+    if tls != 0 {
+        let r = net_tls_recv_fd(tls, 8192)
+        chunk = r?
+    } else {
+        let r = net_recv_fd(fd, 8192)
+        chunk = r?
+    }
     if chunk.len() == 0 {
         return Result::Ok(0)
     }
@@ -661,6 +770,7 @@ fn send_attempt(
     has_body: bool,
     timeout_ms: i64,
     allow_pool: bool,
+    unix_path: str,
     st: &mut ExchangeState,
 ): Result<HttpResponse, str> {
     st.reused = false
@@ -674,19 +784,32 @@ fn send_attempt(
     if tls_on {
         tls_i = 1
     }
+    let mut pool_host = host
+    let mut pool_port = port
+    if unix_path.len() > 0 {
+        // Unix socket 连接池与 TCP 隔离：键里带上路径（\u{1} 不会出现在 host 中）
+        pool_host = "\u{1}" + unix_path + "\u{1}" + host
+        pool_port = 0
+    }
     let mut ph: i64 = 0
     if allow_pool {
-        ph = net_http_pool_take(0, tls_i, host, port as i64)
+        ph = net_http_pool_take(0, tls_i, pool_host, pool_port as i64)
     }
-    let mut stream = core::net::TcpStream::none()
+    let mut stream = HttpConn::none()
     if ph != 0 {
         let pfd = net_http_pool_fd(ph)
         let ptls = net_http_pool_tls(ph)
         net_http_pool_untrack(ph)
         st.reused = true
-        stream = core::net::TcpStream::from_pooled(pfd, ptls)
+        stream = HttpConn::from_pooled(pfd, ptls)
+    } else if unix_path.len() > 0 {
+        let cr = HttpConn::connect_unix(unix_path)
+        match cr {
+            Result::Ok(v) => { stream = v },
+            Result::Err(e) => { return Result::Err(e) },
+        }
     } else {
-        let cr = core::net::TcpStream::connect(host, port)
+        let cr = HttpConn::connect_tcp(host, port)
         match cr {
             Result::Ok(v) => { stream = v },
             Result::Err(e) => { return Result::Err(e) },
@@ -717,7 +840,7 @@ fn send_attempt(
     let mut buf: Vec<u8> = Vec::new()
     let mut he = find_header_end(&buf)
     while he.0 < 0 {
-        let got = grow_buf(&mut stream, &mut buf)?
+        let got = grow_buf(stream.fd, stream.tls, stream.closed, &mut buf)?
         if got == 0 {
             return Result::Err("HTTP: 连接在响应头结束前关闭")
         }
@@ -748,7 +871,7 @@ fn send_attempt(
         // chunked：读到终止块（含 trailer）为止；keep-alive 下不能等 EOF
         let mut end: i64 = chunked_end(&buf[body_start as usize..])
         while end == -1 {
-            let got = grow_buf(&mut stream, &mut buf)?
+            let got = grow_buf(stream.fd, stream.tls, stream.closed, &mut buf)?
             if got == 0 {
                 break
             }
@@ -765,7 +888,7 @@ fn send_attempt(
         }
         let need = he.1 + clen
         while (buf.len() as i64) < need {
-            let got = grow_buf(&mut stream, &mut buf)?
+            let got = grow_buf(stream.fd, stream.tls, stream.closed, &mut buf)?
             if got == 0 {
                 break
             }
@@ -783,7 +906,7 @@ fn send_attempt(
         // 无定界（读到 EOF 定界）：连接不可复用
         reusable = false
         loop {
-            let got = grow_buf(&mut stream, &mut buf)?
+            let got = grow_buf(stream.fd, stream.tls, stream.closed, &mut buf)?
             if got == 0 {
                 break
             }
@@ -799,7 +922,7 @@ fn send_attempt(
         let pp = stream.into_pooled()
         let pfd = pp.0
         let ptls = pp.1
-        let stored = net_http_pool_put(0, tls_i, host, port as i64, pfd, ptls)
+        let stored = net_http_pool_put(0, tls_i, pool_host, pool_port as i64, pfd, ptls)
         if stored == 0 {
             let _ = net_tls_close_fd(ptls)
             let _ = net_close_fd(pfd)
@@ -818,15 +941,16 @@ fn send_once(
     body: &[u8],
     has_body: bool,
     timeout_ms: i64,
+    unix_path: str,
 ): Result<HttpResponse, str> {
     let mut st = ExchangeState { reused: false, head_ok: false }
-    let r = send_attempt(method, url, headers, content_type, body, has_body, timeout_ms, true, &mut st)
+    let r = send_attempt(method, url, headers, content_type, body, has_body, timeout_ms, true, unix_path, &mut st)
     match r {
         Result::Ok(resp) => { return Result::Ok(resp) },
         Result::Err(e) => {
             if st.reused && !st.head_ok && is_idempotent_method(method) {
                 let mut st2 = ExchangeState { reused: false, head_ok: false }
-                return send_attempt(method, url, headers, content_type, body, has_body, timeout_ms, false, &mut st2)
+                return send_attempt(method, url, headers, content_type, body, has_body, timeout_ms, false, unix_path, &mut st2)
             }
             return Result::Err(e)
         },
@@ -845,6 +969,7 @@ pub struct HttpRequest {
     has_body: bool,
     timeout_ms: i64,
     max_redirects: i64,
+    unix_socket: str,
 }
 
 impl HttpRequest {
@@ -858,16 +983,17 @@ impl HttpRequest {
             has_body: false,
             timeout_ms: HTTP_DEFAULT_TIMEOUT_MS,
             max_redirects: 0,
+            unix_socket: "",
         }
     }
 
     fn get(url: str): HttpRequest {
-        let req = HttpRequest { method: "GET", url: url, headers: Vec::new(), content_type: "", body: Vec::new(), has_body: false, timeout_ms: HTTP_DEFAULT_TIMEOUT_MS, max_redirects: 0 }
+        let req = HttpRequest { method: "GET", url: url, headers: Vec::new(), content_type: "", body: Vec::new(), has_body: false, timeout_ms: HTTP_DEFAULT_TIMEOUT_MS, max_redirects: 0, unix_socket: "" }
         return req
     }
 
     fn post(url: str): HttpRequest {
-        let req = HttpRequest { method: "POST", url: url, headers: Vec::new(), content_type: "", body: Vec::new(), has_body: false, timeout_ms: HTTP_DEFAULT_TIMEOUT_MS, max_redirects: 0 }
+        let req = HttpRequest { method: "POST", url: url, headers: Vec::new(), content_type: "", body: Vec::new(), has_body: false, timeout_ms: HTTP_DEFAULT_TIMEOUT_MS, max_redirects: 0, unix_socket: "" }
         return req
     }
 
@@ -909,6 +1035,21 @@ impl HttpRequest {
         return Result::Ok(())
     }
 
+    // 指定通过 Unix domain socket 路径连接（忽略 URL 的 host/port 作为连接地址，
+    // host 仍用于 Host 头与 https:// 的 TLS SNI/证书校验）；空路径报错。
+    fn set_unix_socket(&mut self, path: str): Result<(), str> {
+        if path.len() == 0 {
+            return Result::Err("HTTP: Unix socket 路径不能为空")
+        }
+        self.unix_socket = path
+        return Result::Ok(())
+    }
+
+    // 清除 Unix socket 配置，恢复按 URL host/port 走 TCP 连接。
+    fn clear_unix_socket(&mut self) {
+        self.unix_socket = ""
+    }
+
     fn set_body(&mut self, content_type: str, body: &[u8]) {
         let mut buf_copy: Vec<u8> = Vec::new()
         let n = body.len() as i64
@@ -931,7 +1072,7 @@ impl HttpRequest {
         let mut method = self.method
         let mut url = self.url
         let mut has_body = self.has_body
-        let mut resp = send_once(method, url, &self.headers, self.content_type, &self.body[..], has_body, self.timeout_ms)?
+        let mut resp = send_once(method, url, &self.headers, self.content_type, &self.body[..], has_body, self.timeout_ms, self.unix_socket)?
         let mut redirects: i64 = 0
         loop {
             if self.max_redirects == 0 || !is_redirect(resp.status) {
@@ -964,27 +1105,50 @@ impl HttpRequest {
             }
             url = next_url
             redirects = redirects + 1
-            resp = send_once(method, url, &self.headers, self.content_type, &self.body[..], has_body, self.timeout_ms)?
+            resp = send_once(method, url, &self.headers, self.content_type, &self.body[..], has_body, self.timeout_ms, self.unix_socket)?
         }
     }
 }
 
 /// 发送 HTTP GET 请求（`http://`）。
 pub fn get(url: str): Result<HttpResponse, str> {
-    let req = HttpRequest { method: "GET", url: url, headers: Vec::new(), content_type: "", body: Vec::new(), has_body: false, timeout_ms: HTTP_DEFAULT_TIMEOUT_MS, max_redirects: 0 }
+    let req = HttpRequest { method: "GET", url: url, headers: Vec::new(), content_type: "", body: Vec::new(), has_body: false, timeout_ms: HTTP_DEFAULT_TIMEOUT_MS, max_redirects: 0, unix_socket: "" }
     return req.send()
 }
 
 /// 发送 HTTP POST 请求，body 为字节切片（自动设置 Content-Type / Content-Length）。
 pub fn post_bytes(url: str, content_type: str, body: &[u8]): Result<HttpResponse, str> {
-    let mut req = HttpRequest { method: "POST", url: url, headers: Vec::new(), content_type: "", body: Vec::new(), has_body: false, timeout_ms: HTTP_DEFAULT_TIMEOUT_MS, max_redirects: 0 }
+    let mut req = HttpRequest { method: "POST", url: url, headers: Vec::new(), content_type: "", body: Vec::new(), has_body: false, timeout_ms: HTTP_DEFAULT_TIMEOUT_MS, max_redirects: 0, unix_socket: "" }
     req.set_body(content_type, body)
     return req.send()
 }
 
 /// 发送 HTTP POST 请求，body 为字符串（按 UTF-8 字节发送）。
 pub fn post(url: str, content_type: str, body: str): Result<HttpResponse, str> {
-    let mut req = HttpRequest { method: "POST", url: url, headers: Vec::new(), content_type: "", body: Vec::new(), has_body: false, timeout_ms: HTTP_DEFAULT_TIMEOUT_MS, max_redirects: 0 }
+    let mut req = HttpRequest { method: "POST", url: url, headers: Vec::new(), content_type: "", body: Vec::new(), has_body: false, timeout_ms: HTTP_DEFAULT_TIMEOUT_MS, max_redirects: 0, unix_socket: "" }
+    req.set_body_str(content_type, body)
+    return req.send()
+}
+
+/// 通过 Unix domain socket 发送 HTTP GET 请求（普通 http:// 或 https://）。
+pub fn get_unix(socket_path: str, url: str): Result<core::http::HttpResponse, str> {
+    let mut req: core::http::HttpRequest = core::http::HttpRequest::get(url)
+    req.set_unix_socket(socket_path)?
+    return req.send()
+}
+
+/// 通过 Unix domain socket 发送 HTTP POST 请求，body 为字节切片。
+pub fn post_bytes_unix(socket_path: str, url: str, content_type: str, body: &[u8]): Result<core::http::HttpResponse, str> {
+    let mut req: core::http::HttpRequest = core::http::HttpRequest::post(url)
+    req.set_unix_socket(socket_path)?
+    req.set_body(content_type, body)
+    return req.send()
+}
+
+/// 通过 Unix domain socket 发送 HTTP POST 请求，body 为字符串（按 UTF-8 字节发送）。
+pub fn post_unix(socket_path: str, url: str, content_type: str, body: str): Result<core::http::HttpResponse, str> {
+    let mut req: core::http::HttpRequest = core::http::HttpRequest::post(url)
+    req.set_unix_socket(socket_path)?
     req.set_body_str(content_type, body)
     return req.send()
 }

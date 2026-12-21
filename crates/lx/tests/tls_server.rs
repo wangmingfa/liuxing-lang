@@ -1337,3 +1337,105 @@ fn tls_unix_offline_path_validation() {
          async mtls UnixSocket: 路径不能为空\n"
     );
 }
+
+#[test]
+fn http_client_tls_over_unix_sync_and_async() {
+    let dir = std::env::temp_dir().join(format!("lx-tls-http-unix-{}", std::process::id()));
+    setup_certs(&dir);
+    let ca = lx_path(&dir.join("ca.pem"));
+    let cert = lx_path(&dir.join("srv.pem"));
+    let key = lx_path(&dir.join("srv.key"));
+    let ps = format!("/tmp/lx-http-tls-unix-sync-{}.sock", std::process::id());
+    let pa = format!("/tmp/lx-http-tls-unix-async-{}.sock", std::process::id());
+    let _ = std::fs::remove_file(&ps);
+    let _ = std::fs::remove_file(&pa);
+
+    let server = r#"fn serveOne(mut l: UnixTlsListener, resp: str): Result<i64, str> {
+    defer l.close()
+    let mut c = l.accept()?
+    defer c.close()
+    let req = c.recv(4096)?
+    let rb = resp.to_bytes()
+    c.send(&rb[..])?
+    Result::Ok(req.len() as i64)
+}
+
+fn startServer(l: UnixTlsListener, resp: str): JoinHandle<Result<i64, str>> {
+    spawn_thread { serveOne(l, resp) }
+}
+"#;
+
+    let script_sync = format!(
+        r#"use core::http::get_unix
+use core::net::TlsServerConfig
+use core::net::UnixTlsListener
+
+{server}
+fn main(): Result<(), str> {{
+    let cfg = TlsServerConfig::new("{cert}", "{key}")?
+    let listener = UnixTlsListener::bind(&cfg, "{sock}")?
+    let resp = "HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nsecure!!"
+    let t = startServer(listener, resp)
+    let r = get_unix("{sock}", "https://localhost/hello")?
+    println("status=" + to_string(r.status) + " body=" + r.text())
+    let sr = t.await
+    sr?
+    Result::Ok(())
+}}
+"#,
+        server = server,
+        cert = cert,
+        key = key,
+        sock = ps
+    );
+    let Some((out, err, rc)) = run_script(
+        &dir,
+        "http_tls_sync.lx",
+        &script_sync,
+        &[("LX_TLS_CA_FILE", &ca)],
+    ) else {
+        return;
+    };
+    assert_eq!(rc, 0, "stdout: {out}\nstderr: {err}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    assert_eq!(out, "status=200 body=secure!!\n");
+    let _ = std::fs::remove_file(&ps);
+
+    let script_async = format!(
+        r#"use core::http::HttpResponse
+use core::http_async::get_unix
+use core::net::TlsServerConfig
+use core::net::UnixTlsListener
+
+{server}
+async fn main(): Result<(), str> {{
+    let cfg = TlsServerConfig::new("{cert}", "{key}")?
+    let listener = UnixTlsListener::bind(&cfg, "{sock}")?
+    let resp = "HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nsecure!!"
+    let t = startServer(listener, resp)
+    let ar = get_unix("{sock}", "https://localhost/hello").await
+    let r: HttpResponse = ar?
+    println("status=" + to_string(r.status) + " body=" + r.text())
+    let sr = t.await
+    sr?
+    Result::Ok(())
+}}
+"#,
+        server = server,
+        cert = cert,
+        key = key,
+        sock = pa
+    );
+    let Some((out, err, rc)) = run_script(
+        &dir,
+        "http_tls_async.lx",
+        &script_async,
+        &[("LX_TLS_CA_FILE", &ca)],
+    ) else {
+        return;
+    };
+    assert_eq!(rc, 0, "stdout: {out}\nstderr: {err}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    assert_eq!(out, "status=200 body=secure!!\n");
+    let _ = std::fs::remove_file(&pa);
+}

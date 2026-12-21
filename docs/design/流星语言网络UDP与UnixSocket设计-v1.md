@@ -1,6 +1,6 @@
 # 流星语言网络 UDP 与 Unix domain socket 设计 v1
 
-> 状态：v1 已确认（2026-12-21）；阶段 1（`UdpSocket` / `AsyncUdpSocket`）、阶段 2（`UnixStream` / `UnixListener` / `AsyncUnixStream` / `AsyncUnixListener`）、阶段 3（`UnixDatagram` / `AsyncUnixDatagram`）与阶段 4（TLS over Unix socket）均已落地。承接《流星语言系统接口分层设计 v2》§6.2/§6.3，
+> 状态：v1 已确认（2026-12-21）；阶段 1（`UdpSocket` / `AsyncUdpSocket`）、阶段 2（`UnixStream` / `UnixListener` / `AsyncUnixStream` / `AsyncUnixListener`）、阶段 3（`UnixDatagram` / `AsyncUnixDatagram`）、阶段 4（TLS over Unix socket）与阶段 5（HTTP over Unix socket）均已落地。承接《流星语言系统接口分层设计 v2》§6.2/§6.3，
 > 补全 `core::net` 传输层剩余缺口：UDP（数据报）与 Unix domain socket（本机流式 IPC）。
 > 本稿先定 API 边界与取舍，§9 的待确认项经作者拍板后再落地代码与文档。
 
@@ -28,6 +28,7 @@ socket 选项小项。仍缺：
 - 同步 `UnixStream` / `UnixListener` + 异步 `AsyncUnixStream` / `AsyncUnixListener`；
 - 阶段 3：同步 `UnixDatagram` + 异步 `AsyncUnixDatagram`（`bind`/`connect`/`unbound`/`send`/`send_to`/`recv`/`recv_from`/`close`）；
 - 阶段 4：TLS over Unix socket（`UnixStream`/`AsyncUnixStream` 的 TLS/mTLS 升级，新增 `UnixTlsListener`/`AsyncUnixTlsListener`）；
+- 阶段 5：HTTP over Unix socket（同步/异步 HTTP/1.1 客户端显式指定 Unix socket 路径，支持普通 HTTP 与 HTTPS over Unix、连接池与重定向）；
 - 对应运行时内建、codegen 返回类型、教程、回归测试与示例。
 
 **明确不做（留待后续）：**
@@ -36,7 +37,7 @@ socket 选项小项。仍缺：
 - UDP 的 `quiesce` 概念（数据报由内核立即排队发送，无应用层缓冲/半关闭）；
 - Unix socket 抽象命名空间（Linux `@name` / `\0` 前缀）、传递 fd/凭据（`SCM_RIGHTS`/`SCM_CREDENTIALS`）（`SOCK_DGRAM` 版 Unix 数据报已在阶段 3 落地）；
 - Unix socket 在 Windows 的 `AF_UNIX` 首版实现（见 §3.4）；
-- HTTP over Unix socket（TLS over Unix socket 已在阶段 4 落地；HTTP 可按需组合）；
+- HTTP/2 over Unix socket（HTTP/1.1 同步/异步客户端已在阶段 5 落地；HTTP/2 客户端仍走 TCP/TLS）；
 - 新增 `SocketAddr` 通用地址类型（见 §3.2，首版返回元组）。
 
 ## 3. 关键取舍
@@ -364,6 +365,51 @@ impl AsyncUnixTlsListener {
   已接受连接。`AsyncUnixStream` 仍走 `quiesce().await` 后同步 `close()` 两段收尾。
 - Windows 上仍按 Unix socket 平台不支持路径处理（TLS over AF_UNIX 属 Windows AF_UNIX 后续项）。
 
+### 4.7 HTTP over Unix socket（阶段 5）
+
+不新增传输类型，也不新增 codegen 内建：`core::http` 与 `core::http_async` 在内部用统一的
+连接包装（`HttpConn` / `AsyncHttpStream`，持有 `fd`、可选 `tls` 句柄与关闭标记）统一
+TCP 与 Unix domain socket，收发复用现有 `net_*_fd` / `net_tls_*_fd` / `net_async_*` 内建。
+配置为显式 Unix socket 路径（不是 URL scheme）：URL 仍按 `http://host/path` 或
+`https://host/path` 解析，host 用于 `Host` 头与 `https://` 的 TLS SNI/证书校验，
+连接地址改用 Unix socket 路径（语义同 curl `--unix-socket`）。
+
+```text
+impl core::http::HttpRequest {
+    fn set_unix_socket(&mut self, path: str): Result<(), str>
+    fn clear_unix_socket(&mut self)
+}
+impl core::http {
+    fn get_unix(socket_path: str, url: str): Result<HttpResponse, str>
+    fn post_bytes_unix(socket_path: str, url: str, content_type: str, body: &[u8]): Result<HttpResponse, str>
+    fn post_unix(socket_path: str, url: str, content_type: str, body: str): Result<HttpResponse, str>
+}
+impl core::http_async {
+    async fn request_unix(socket_path: str, method: str, url: str, headers: &Vec<(str, str)>, content_type: str, body: &[u8], has_body: bool, max_redirects: i64): Result<core::http::HttpResponse, str>
+    async fn get_unix(socket_path: str, url: str): Result<core::http::HttpResponse, str>
+    async fn post_bytes_unix(socket_path: str, url: str, content_type: str, body: &[u8]): Result<core::http::HttpResponse, str>
+    async fn post_unix(socket_path: str, url: str, content_type: str, body: str): Result<core::http::HttpResponse, str>
+}
+```
+
+语义边界：
+
+- 空 socket 路径在发起连接前返回 `HTTP: Unix socket 路径不能为空`；`set_unix_socket("")`
+  同样报错，需要清除配置用 `clear_unix_socket()`；URL 校验、重定向次数（0..10）与
+  `request` / `set_follow_redirects` 同口径（校验发生在连接前）。
+- 普通 `http://` 走 `UnixStream::connect` / `AsyncUnixStream::connect`；`https://` 走
+  `UnixStream::connect_tls(path, host)` / `AsyncUnixStream::connect_tls(path, host)`，
+  TLS 依赖检测、SNI、证书链与主机名校验沿用现有 HTTP/TLS 口径；连接失败、路径不存在或
+  Windows 平台不支持时透传 `UnixSocket:` 错误。
+- 连接池（同步 kind 0、异步 kind 1）键在 Unix 模式下使用「`\u{1}` + socket 路径 +
+  `\u{1}` + URL host」且端口置 0，与 TCP 池及其他 socket 路径隔离；默认 keep-alive、
+  `LX_HTTP_IDLE_MS` 空闲回收与 `close_all()` 行为不变。
+- 重定向沿用同一 Unix socket 路径（与 sync `HttpRequest` 配置一致），新一跳的 URL host
+  重新用于 `Host` 头与 `https://` TLS SNI；303 与 301/302 非 GET/HEAD 改 GET 清 body、
+  307/308 保留方法与 body 的规则同现有 HTTP 客户端。
+- 本阶段覆盖同步/异步 HTTP/1.1 客户端；HTTP/2 多路复用客户端暂不提供 `request_unix`，
+  继续作为后续项；Windows 随 AF_UNIX 平台边界一起返回不支持。
+
 ## 5. 运行时与 codegen 实现方案
 
 ### 5.1 新增内建（`core::net` 包装）
@@ -601,6 +647,12 @@ async fn main(): Result<(), str> {
   `connect_tls`/`start_tls`/`connect_tls_with`/`start_tls_with`、取消超时与离线路径校验
   `tests/core/tls_unix.lx`；示例 `examples/std/unix_tls.lx`、`examples/async/async_unix_tls.lx`；
   复用现有 `net_tls_*` / `net_async_tls_*` 内建，不新增 codegen 内建。
+- **HTTP over Unix socket（阶段 5）**：`crates/lx/tests/http_unix.rs` 用 Rust `UnixListener`
+  启动两个同 host URL 的测试服务端，覆盖同步/异步 GET、POST、302 重定向、连接池复用（每路径
+  1 条连接）与按 socket 路径隔离；`crates/lx/tests/tls_server.rs` 增加同步/异步
+  `https://localhost` over Unix（`UnixTlsListener` + `http::get_unix` / `http_async::get_unix`）；
+  离线回归 `tests/core/http_unix.lx`；示例 `examples/std/http_unix.lx`、
+  `examples/async/async_http_unix.lx`。
 - **回归** `tests/core/net_udp_unix.lx`：UDP 本地回环与参数错误离线断言（跨平台可跑）；
   Unix 只断言不存在路径/超长路径/空路径报错，真实回环放 Rust 集成测试按平台执行。
   `tests/core/net_unix_dgram.lx`：Unix datagram 空路径/超长路径/未 connect/关闭后拒绝/
@@ -625,6 +677,9 @@ async fn main(): Result<(), str> {
   测试 7–9 + 示例 + 文档同步；六条门禁全绿。
 - **阶段 4（TLS over Unix socket）**：`UnixStream`/`AsyncUnixStream` TLS/mTLS 升级 +
   `UnixTlsListener`/`AsyncUnixTlsListener` + 测试 + 示例 + 文档同步；六条门禁全绿。
+- **阶段 5（HTTP over Unix socket）**：`core::http` / `core::http_async` Unix socket 传输
+  （`set_unix_socket`/`clear_unix_socket`、`request_unix` 及 `*_unix` 便捷函数）+ 连接池 /
+  重定向 / HTTPS over Unix + 测试 + 示例 + 文档同步；六条门禁全绿。
 - 两阶段各独立提交并合 main；验收沿用设计 v2 §6.2/§6.3：错误一律 `Result`、超时 `Err("timeout")`、
   取消 `Err("cancelled")` 且不关句柄、`close` 幂等、`MustClose`（W0101）生效、
   异步等待不阻塞 worker 线程。
