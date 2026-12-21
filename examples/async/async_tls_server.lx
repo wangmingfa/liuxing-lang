@@ -1,5 +1,5 @@
-// 演示 core::net::AsyncTlsListener 异步 TLS 服务端与 mTLS 配置（async bind/accept 在
-// 同一 future 内完成 TCP accept 与非阻塞 TLS 握手；取消/超时只清理本次连接）。
+// 演示 core::net::AsyncTlsListener 异步 TLS 服务端、mTLS、服务端 ALPN 与对端信息查询
+// （async bind/accept 在同一 future 内完成 TCP accept 与非阻塞 TLS 握手；取消/超时只清理本次连接）。
 // 无参数运行只演示配置校验（离线可跑）：
 //   lx run examples/async/async_tls_server.lx
 // 带证书参数运行会监听临时端口、接受一个 TLS 连接并回显收到的数据后退出：
@@ -47,6 +47,18 @@ fn offline() {
         },
         Result::Err(m) => println(m),
     }
+    let mut protos: Vec<str> = Vec::new()
+    protos.push("")
+    match TlsServerConfig::new("server.crt", "server.key") {
+        Result::Ok(c) => {
+            let mut cfg = c
+            match cfg.set_alpn(protos) {
+                Result::Ok(_) => println("ok?"),
+                Result::Err(m) => println(m),
+            }
+        },
+        Result::Err(m) => println(m),
+    }
     match TlsClientConfig::new("", "") {
         Result::Ok(_) => println("ok?"),
         Result::Err(m) => println(m),
@@ -62,6 +74,9 @@ async fn serve(cert: str, key: str, ca: str): Result<(), str> {
     if ca.len() > 0 {
         cfg.set_client_auth(TlsClientAuth::Required, ca)?
     }
+    let mut protos: Vec<str> = Vec::new()
+    protos.push("http/1.1")
+    cfg.set_alpn(protos)?
     let br = AsyncTlsListener::bind(&cfg, "127.0.0.1", 0).await
     let mut listener = br?
     defer listener.close()
@@ -74,6 +89,11 @@ async fn serve(cert: str, key: str, ca: str): Result<(), str> {
     let rr = conn.recv(64).await
     let req = rr?
     println("server got " + to_string(req.len() as i64) + " bytes")
+    println("alpn selected '" + conn.tls_alpn_selected() + "'")
+    if ca.len() > 0 {
+        let sub = conn.tls_peer_subject()?
+        println("peer subject " + sub)
+    }
     let pong = "pong".to_bytes()
     let sr = conn.send(&pong[..]).await
     sr?

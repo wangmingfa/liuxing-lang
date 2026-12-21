@@ -41,6 +41,24 @@ fn main() {
         Result::Ok(_) => println("ok?"),
         Result::Err(m) => println(m),
     }
+    let empty: Vec<str> = Vec::new()
+    match cfg.set_alpn(empty) {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
+    let mut bad: Vec<str> = Vec::new()
+    bad.push("")
+    match cfg.set_alpn(bad) {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
+    let mut protos: Vec<str> = Vec::new()
+    protos.push("h2")
+    protos.push("http/1.1")
+    match cfg.set_alpn(protos) {
+        Result::Ok(_) => println("alpn ok"),
+        Result::Err(m) => println(m),
+    }
     match TlsClientConfig::new("c", "") {
         Result::Ok(_) => println("ok?"),
         Result::Err(m) => println(m),

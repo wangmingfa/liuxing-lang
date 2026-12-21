@@ -11977,6 +11977,13 @@ typedef int (*lx_tls_fn_ssl_set1_host)(void *, const char *);
 typedef int (*lx_tls_fn_ssl_set_alpn_protos)(void *, const unsigned char *, unsigned int);
 typedef void (*lx_tls_fn_ssl_get0_alpn_selected)(const void *, const unsigned char **, unsigned int *);
 typedef int (*lx_tls_fn_x509_param_set1_ip)(void *, const char *);
+typedef int (*lx_tls_fn_alpn_select_cb)(void *, const unsigned char **, unsigned char *, const unsigned char *, unsigned int, void *);
+typedef void (*lx_tls_fn_ctx_set_alpn_select_cb)(void *, lx_tls_fn_alpn_select_cb, void *);
+typedef void *(*lx_tls_fn_ssl_get_peer_cert)(const void *);
+typedef void *(*lx_tls_fn_x509_get_subject_name)(const void *);
+typedef char *(*lx_tls_fn_x509_name_oneline)(const void *, char *, int);
+typedef void (*lx_tls_fn_x509_free)(void *);
+typedef void (*lx_tls_fn_crypto_free)(void *, const char *, int);
 typedef unsigned long (*lx_tls_fn_err_get_error)(void);
 typedef unsigned long (*lx_tls_fn_err_peek_error)(void);
 typedef void (*lx_tls_fn_err_clear_error)(void);
@@ -12012,6 +12019,12 @@ typedef struct lx_tls_api {
     lx_tls_fn_ssl_set1_host SSL_set1_host;
     lx_tls_fn_ssl_set_alpn_protos SSL_set_alpn_protos;
     lx_tls_fn_ssl_get0_alpn_selected SSL_get0_alpn_selected;
+    lx_tls_fn_ctx_set_alpn_select_cb SSL_CTX_set_alpn_select_cb;
+    lx_tls_fn_ssl_get_peer_cert SSL_get1_peer_certificate;
+    lx_tls_fn_x509_get_subject_name X509_get_subject_name;
+    lx_tls_fn_x509_name_oneline X509_NAME_oneline;
+    lx_tls_fn_x509_free X509_free;
+    lx_tls_fn_crypto_free CRYPTO_free;
     lx_tls_fn_x509_param_set1_ip X509_VERIFY_PARAM_set1_ip_asc;
     lx_tls_fn_err_get_error ERR_get_error;
     lx_tls_fn_err_peek_error ERR_peek_error;
@@ -12033,6 +12046,8 @@ typedef struct lx_tls_sess {
 typedef struct lx_tls_sctx {
     void *ctx;
     int32_t client_auth;
+    unsigned char *alpn;
+    unsigned int alpn_len;
 } lx_tls_sctx;
 static lx_tls_api lx_tls;
 static pthread_mutex_t lx_tls_mtx = PTHREAD_MUTEX_INITIALIZER;
@@ -12143,7 +12158,17 @@ static int lx_tls_take_sym(void *sslh, void *cryh, const char *name, void *dst, 
     memcpy(dst, &p, n);
     return 1;
 }
+static int lx_tls_take_sym2(void *sslh, void *cryh, const char *n1, const char *n2, void *dst, size_t n) {
+    void *p = lx_tls_sym_one(sslh, n1);
+    if (!p) p = lx_tls_sym_one(cryh, n1);
+    if (!p) p = lx_tls_sym_one(sslh, n2);
+    if (!p) p = lx_tls_sym_one(cryh, n2);
+    if (!p) return 0;
+    memcpy(dst, &p, n);
+    return 1;
+}
 #define LX_TLS_TAKE(field, name) if (!lx_tls_take_sym(sslh, cryh, name, &lx_tls.field, sizeof lx_tls.field)) return 0
+#define LX_TLS_TAKE2(field, name1, name2) if (!lx_tls_take_sym2(sslh, cryh, name1, name2, &lx_tls.field, sizeof lx_tls.field)) return 0
 static int lx_tls_resolve_all(void *sslh, void *cryh) {
     LX_TLS_TAKE(TLS_client_method, "TLS_client_method");
     LX_TLS_TAKE(TLS_server_method, "TLS_server_method");
@@ -12174,6 +12199,12 @@ static int lx_tls_resolve_all(void *sslh, void *cryh) {
     LX_TLS_TAKE(SSL_set1_host, "SSL_set1_host");
     LX_TLS_TAKE(SSL_set_alpn_protos, "SSL_set_alpn_protos");
     LX_TLS_TAKE(SSL_get0_alpn_selected, "SSL_get0_alpn_selected");
+    LX_TLS_TAKE(SSL_CTX_set_alpn_select_cb, "SSL_CTX_set_alpn_select_cb");
+    LX_TLS_TAKE2(SSL_get1_peer_certificate, "SSL_get1_peer_certificate", "SSL_get_peer_certificate");
+    LX_TLS_TAKE(X509_get_subject_name, "X509_get_subject_name");
+    LX_TLS_TAKE(X509_NAME_oneline, "X509_NAME_oneline");
+    LX_TLS_TAKE(X509_free, "X509_free");
+    LX_TLS_TAKE(CRYPTO_free, "CRYPTO_free");
     LX_TLS_TAKE(X509_VERIFY_PARAM_set1_ip_asc, "X509_VERIFY_PARAM_set1_ip_asc");
     LX_TLS_TAKE(ERR_get_error, "ERR_get_error");
     LX_TLS_TAKE(ERR_peek_error, "ERR_peek_error");
@@ -12392,6 +12423,50 @@ static lx_tls_sctx *lx_tls_sctx_of(int64_t handle) {
     if (handle == 0) return NULL;
     return (lx_tls_sctx *)(uintptr_t)handle;
 }
+/* 服务端 ALPN 选择回调：按服务端配置顺序挑第一个客户端也支持的协议；
+   无交集返回 SSL_TLSEXT_ERR_NOACK(3)，不做 fatal alert。 */
+static int lx_tls_alpn_select_cb(void *ssl, const unsigned char **out, unsigned char *outlen,
+                                 const unsigned char *in, unsigned int inlen, void *arg) {
+    (void)ssl;
+    lx_tls_sctx *c = (lx_tls_sctx *)arg;
+    if (!c || !c->alpn || c->alpn_len == 0 || !in || inlen == 0) return 3;
+    const unsigned char *sp = c->alpn;
+    const unsigned char *se = c->alpn + c->alpn_len;
+    while (sp < se) {
+        unsigned int sl = *sp++;
+        if (sp + sl > se) break;
+        const unsigned char *cp = in;
+        const unsigned char *ce = in + inlen;
+        while (cp < ce) {
+            unsigned int cl = *cp++;
+            if (cp + cl > ce) break;
+            if (cl == sl && memcmp(cp, sp, sl) == 0) {
+                *out = sp;
+                *outlen = (unsigned char)sl;
+                return 0;
+            }
+            cp += cl;
+        }
+        sp += sl;
+    }
+    return 3;
+}
+static int32_t lx_tls_sctx_add_alpn(int64_t handle, lx_str proto, lx_str *msg) {
+    lx_tls_sctx *c = lx_tls_sctx_of(handle);
+    if (!c || !c->ctx) { *msg = lx_net_lit("tls: 无效服务端配置"); return 2; }
+    if (proto.len <= 0) { *msg = lx_net_lit("TLS ALPN 协议不能为空"); return 2; }
+    if (proto.len > 255) { *msg = lx_net_lit("TLS ALPN 协议过长"); return 2; }
+    unsigned int old = c->alpn_len;
+    if (old > 65535u - 1u - (unsigned int)proto.len) { *msg = lx_net_lit("TLS ALPN 协议列表过长"); return 2; }
+    unsigned char *nb = (unsigned char *)realloc(c->alpn, (size_t)old + 1 + (size_t)proto.len);
+    if (!nb) { *msg = lx_net_lit("tls: 内存不足"); return 2; }
+    nb[old] = (unsigned char)proto.len;
+    if (proto.data && proto.len > 0) memcpy(nb + old + 1, proto.data, (size_t)proto.len);
+    c->alpn = nb;
+    c->alpn_len = old + 1 + (unsigned int)proto.len;
+    if (old == 0) lx_tls.SSL_CTX_set_alpn_select_cb(c->ctx, lx_tls_alpn_select_cb, c);
+    return 0;
+}
 static int64_t lx_tls_sctx_new(lx_str cert, lx_str key, int32_t client_auth, lx_str ca, lx_str *msg) {
     if (cert.len <= 0) { *msg = lx_net_lit("TLS 服务端证书路径为空"); return 0; }
     if (key.len <= 0) { *msg = lx_net_lit("TLS 服务端私钥路径为空"); return 0; }
@@ -12454,6 +12529,8 @@ static int64_t lx_tls_sctx_new(lx_str cert, lx_str key, int32_t client_auth, lx_
     }
     c->ctx = ctx;
     c->client_auth = client_auth;
+    c->alpn = NULL;
+    c->alpn_len = 0;
     lx_tls.ERR_clear_error();
     free(cc); free(kc); free(ac);
     return (int64_t)(uintptr_t)c;
@@ -12463,6 +12540,7 @@ static int32_t lx_tls_sctx_close(int64_t handle, lx_str *msg) {
     lx_tls_sctx *c = lx_tls_sctx_of(handle);
     if (!c) return 0;
     if (c->ctx) lx_tls.SSL_CTX_free(c->ctx);
+    free(c->alpn);
     free(c);
     return 0;
 }
@@ -12649,6 +12727,40 @@ static int32_t lx_tls_read_block(int64_t handle, int64_t max, char **out, int64_
         if (rc == 2) return 2;
         lx_fdw_block(s->fd, evt);
     }
+}
+static int32_t lx_tls_peer_subject(int64_t handle, lx_str *out, lx_str *msg) {
+    *out = (lx_str){ NULL, 0 };
+    lx_tls_sess *s = lx_tls_sess_of(handle);
+    if (!s || !s->ssl) { *msg = lx_net_lit("tls: 无效会话"); return 2; }
+    if (!s->handshaken) { *msg = lx_net_lit("TLS 握手尚未完成"); return 2; }
+    void *cert = lx_tls.SSL_get1_peer_certificate(s->ssl);
+    if (!cert) { *msg = lx_net_lit("TLS 对端未提供证书"); return 2; }
+    void *name = lx_tls.X509_get_subject_name(cert);
+    if (!name) {
+        lx_tls.X509_free(cert);
+        *msg = lx_net_lit("TLS 对端证书主题读取失败");
+        return 2;
+    }
+    char *line = lx_tls.X509_NAME_oneline(name, NULL, 0);
+    if (!line) {
+        lx_tls.X509_free(cert);
+        *msg = lx_net_lit("TLS 对端证书主题读取失败");
+        return 2;
+    }
+    lx_str res = lx_net_strdup(line, (int64_t)strlen(line));
+    lx_tls.CRYPTO_free(line, "lx", 0);
+    lx_tls.X509_free(cert);
+    *out = res;
+    return 0;
+}
+static lx_str lx_tls_alpn_selected(int64_t handle) {
+    lx_tls_sess *s = lx_tls_sess_of(handle);
+    if (!s || !s->ssl || !s->handshaken) return lx_net_lit("");
+    const unsigned char *sel = NULL;
+    unsigned int sl = 0;
+    lx_tls.SSL_get0_alpn_selected(s->ssl, &sel, &sl);
+    if (!sel || sl == 0) return lx_net_lit("");
+    return lx_net_strdup((const char *)sel, (int64_t)sl);
 }
 static int32_t lx_tls_shutdown(int64_t handle, lx_str *msg) {
     (void)msg;
@@ -25579,6 +25691,13 @@ static void __N___clear(__N__ *m) {
                         | "net_tls_accept_fd" => self
                             .instantiate_enum("Result", &[CTy::I64, CTy::Str])
                             .map(CTy::Named),
+                        "net_tls_ctx_add_alpn" => self
+                            .instantiate_enum("Result", &[CTy::Unit, CTy::Str])
+                            .map(CTy::Named),
+                        "net_tls_peer_subject" => self
+                            .instantiate_enum("Result", &[CTy::Str, CTy::Str])
+                            .map(CTy::Named),
+                        "net_tls_alpn_selected" => Some(CTy::Str),
                         "net_local_port_fd" | "net_peer_port_fd" => self
                             .instantiate_enum("Result", &[CTy::I32, CTy::Str])
                             .map(CTy::Named),
@@ -31073,6 +31192,9 @@ static void __N___clear(__N__ *m) {
                     Some(CTy::Named(rname)),
                 )
             }
+            "net_tls_ctx_add_alpn" => return self.gen_tls_ctx_add_alpn_builtin(args, span),
+            "net_tls_peer_subject" => return self.gen_tls_peer_subject_builtin(args, span),
+            "net_tls_alpn_selected" => return self.gen_tls_alpn_selected_builtin(args, span),
             "net_tls_ctx_close" => {
                 let Some(rname) = self.instantiate_enum("Result", &[CTy::Unit, CTy::Str]) else {
                     self.err("LX0250", "内建 `Result<(), str>` 实例化失败", span);
@@ -31735,6 +31857,64 @@ static void __N___clear(__N__ *m) {
             }
             _ => return self.call_user_fn(name.clone(), callee, args, span),
         }
+    }
+    fn gen_tls_ctx_add_alpn_builtin(&mut self, args: &[Expr], span: Span) -> (String, Option<CTy>) {
+        let Some(rname) = self.instantiate_enum("Result", &[CTy::Unit, CTy::Str]) else {
+            self.err("LX0250", "内建 `Result<(), str>` 实例化失败", span);
+            return ("0".to_string(), Some(CTy::Unit));
+        };
+        let (c, ct) = match args.first() {
+            Some(a) => self.expr_expect(a, Some(CTy::I64)),
+            None => ("0".to_string(), Some(CTy::I64)),
+        };
+        let c = self.coerce(&ct, &CTy::I64, c);
+        let (p, pt) = match args.get(1) {
+            Some(a) => self.expr_expect(a, Some(CTy::Str)),
+            None => ("((lx_str){ \"\", INT64_C(0) })".to_string(), Some(CTy::Str)),
+        };
+        let p = self.coerce(&pt, &CTy::Str, p);
+        (
+            format!(
+                "__extension__ ({{ int64_t _nc = {c}; lx_str _np = {p}; lx_str _nm = (lx_str){{ NULL, 0 }}; \
+                 int32_t _nr0 = lx_tls_sctx_add_alpn(_nc, _np, &_nm); {rname} _nr; \
+                 if (_nr0 == 0) {{ _nr.tag = 0; }} else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
+            ),
+            Some(CTy::Named(rname)),
+        )
+    }
+    fn gen_tls_peer_subject_builtin(&mut self, args: &[Expr], span: Span) -> (String, Option<CTy>) {
+        let Some(rname) = self.instantiate_enum("Result", &[CTy::Str, CTy::Str]) else {
+            self.err("LX0250", "内建 `Result<str, str>` 实例化失败", span);
+            return ("0".to_string(), Some(CTy::Unit));
+        };
+        let (h, ht) = match args.first() {
+            Some(a) => self.expr_expect(a, Some(CTy::I64)),
+            None => ("0".to_string(), Some(CTy::I64)),
+        };
+        let h = self.coerce(&ht, &CTy::I64, h);
+        (
+            format!(
+                "__extension__ ({{ int64_t _nth = {h}; lx_str _nout = (lx_str){{ NULL, 0 }}; lx_str _nm = (lx_str){{ NULL, 0 }}; \
+                 int32_t _nr0 = lx_tls_peer_subject(_nth, &_nout, &_nm); {rname} _nr; \
+                 if (_nr0 == 0) {{ _nr.tag = 0; _nr.u.Ok.f0 = _nout; }} else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
+            ),
+            Some(CTy::Named(rname)),
+        )
+    }
+    fn gen_tls_alpn_selected_builtin(
+        &mut self,
+        args: &[Expr],
+        _span: Span,
+    ) -> (String, Option<CTy>) {
+        let (h, ht) = match args.first() {
+            Some(a) => self.expr_expect(a, Some(CTy::I64)),
+            None => ("0".to_string(), Some(CTy::I64)),
+        };
+        let h = self.coerce(&ht, &CTy::I64, h);
+        (
+            format!("lx_tls_alpn_selected((int64_t){h})"),
+            Some(CTy::Str),
+        )
     }
     fn call_user_fn(
         &mut self,

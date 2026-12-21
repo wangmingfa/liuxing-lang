@@ -11875,6 +11875,33 @@ impl Checker {
                         }),
                     };
                 }
+                "net_tls_ctx_add_alpn" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64), Ty::Str],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Unit, Ty::Str],
+                        }),
+                    };
+                }
+                "net_tls_peer_subject" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64)],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Str, Ty::Str],
+                        }),
+                    };
+                }
+                "net_tls_alpn_selected" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64)],
+                        ret: Box::new(Ty::Str),
+                    };
+                }
                 "net_tls_ctx_close" => {
                     return Ty::Fn {
                         is_mut: false,

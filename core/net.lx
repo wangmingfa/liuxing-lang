@@ -102,6 +102,25 @@ impl TcpStream {
         Result::Ok(())
     }
 
+    // 查询 TLS 对端证书主题（X509_NAME_oneline 形式，如 /CN=localhost）
+    fn tls_peer_subject(&self): Result<str, str> {
+        if self.closed {
+            return Result::Err("TcpStream: 已关闭")
+        }
+        if self.tls == 0 {
+            return Result::Err("TcpStream: 未启用 TLS")
+        }
+        net_tls_peer_subject(self.tls)
+    }
+
+    // 查询本次 TLS 握手协商选中的 ALPN 协议（未选中返回空串）
+    fn tls_alpn_selected(&self): str {
+        if self.closed || self.tls == 0 {
+            return ""
+        }
+        net_tls_alpn_selected(self.tls)
+    }
+
     // 本地端口（已连接的客户端或服务端 accept 的连接）
     fn local_port(&self): Result<i32, str> {
         if self.closed {
@@ -410,6 +429,25 @@ impl AsyncTcpStream {
         let h = r?
         self.tls = h
         Result::Ok(())
+    }
+
+    // 查询 TLS 对端证书主题（X509_NAME_oneline 形式，如 /CN=localhost）
+    fn tls_peer_subject(&self): Result<str, str> {
+        if self.closed {
+            return Result::Err("AsyncTcpStream: 已关闭")
+        }
+        if self.tls == 0 {
+            return Result::Err("AsyncTcpStream: 未启用 TLS")
+        }
+        net_tls_peer_subject(self.tls)
+    }
+
+    // 查询本次 TLS 握手协商选中的 ALPN 协议（未选中返回空串）
+    fn tls_alpn_selected(&self): str {
+        if self.closed || self.tls == 0 {
+            return ""
+        }
+        net_tls_alpn_selected(self.tls)
     }
 
     // 空占位流（已关闭、无 fd；仅用于先声明后赋值的场景）
@@ -1028,6 +1066,7 @@ pub struct TlsServerConfig {
     key_file: str,
     client_auth: TlsClientAuth,
     ca_file: str,
+    alpn: Vec<str>,
 }
 
 impl TlsServerConfig {
@@ -1038,11 +1077,13 @@ impl TlsServerConfig {
         if key_file.len() <= 0 {
             return Result::Err("TLS 服务端私钥路径为空")
         }
+        let protos: Vec<str> = Vec::new()
         Result::Ok(TlsServerConfig {
             cert_file: cert_file,
             key_file: key_file,
             client_auth: TlsClientAuth::None,
             ca_file: "",
+            alpn: protos,
         })
     }
 
@@ -1056,6 +1097,48 @@ impl TlsServerConfig {
         self.ca_file = ca_file
         Result::Ok(())
     }
+
+    // 设置服务端 ALPN 协议列表（按给定顺序优先选择；空列表/空协议/超过 255 字节报错）
+    fn set_alpn(&mut self, protocols: Vec<str>): Result<(), str> {
+        let n = protocols.len()
+        if n == 0 {
+            return Result::Err("TLS ALPN 协议列表为空")
+        }
+        let mut i: usize = 0
+        while i < n {
+            let p = protocols[i]
+            let l = p.len()
+            if l <= 0 {
+                return Result::Err("TLS ALPN 协议不能为空")
+            }
+            if l > 255 {
+                return Result::Err("TLS ALPN 协议过长")
+            }
+            i = i + 1
+        }
+        self.alpn = protocols
+        Result::Ok(())
+    }
+}
+
+// 由服务端配置创建 SSL_CTX（并逐项登记 ALPN）；失败时清理已创建的 ctx
+fn tlsServerCtxCreate(config: &TlsServerConfig): Result<i64, str> {
+    let auth = config.client_auth.code()
+    let cr = net_tls_ctx_new(config.cert_file, config.key_file, auth, config.ca_file)
+    let ctx = cr?
+    let n = config.alpn.len()
+    let mut i: usize = 0
+    while i < n {
+        let p = config.alpn[i]
+        let ar = net_tls_ctx_add_alpn(ctx, p)
+        if ar.is_err() {
+            let e = ar.err().unwrap_or("TLS ALPN 配置失败")
+            let _ = net_tls_ctx_close(ctx)
+            return Result::Err(e)
+        }
+        i = i + 1
+    }
+    Result::Ok(ctx)
 }
 
 // mTLS 客户端配置（纯数据值对象）
@@ -1086,9 +1169,7 @@ pub struct TlsListener {
 
 impl TlsListener {
     fn bind(config: &TlsServerConfig, host: str, port: i32): Result<TlsListener, str> {
-        let auth = config.client_auth.code()
-        let cr = net_tls_ctx_new(config.cert_file, config.key_file, auth, config.ca_file)
-        let ctx = cr?
+        let ctx = tlsServerCtxCreate(config)?
         let fr = net_listen_fd(host, port)
         let fd: i64 = match fr {
             Result::Ok(v) => v,
@@ -1174,9 +1255,7 @@ pub struct AsyncTlsListener {
 
 impl AsyncTlsListener {
     async fn bind(config: &TlsServerConfig, host: str, port: i32): Result<AsyncTlsListener, str> {
-        let auth = config.client_auth.code()
-        let cr = net_tls_ctx_new(config.cert_file, config.key_file, auth, config.ca_file)
-        let ctx = cr?
+        let ctx = tlsServerCtxCreate(config)?
         let fr = net_listen_fd(host, port)
         let fd: i64 = match fr {
             Result::Ok(v) => v,

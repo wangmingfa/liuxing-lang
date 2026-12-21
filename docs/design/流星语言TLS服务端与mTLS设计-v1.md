@@ -1,8 +1,9 @@
 # 流星语言 TLS 服务端与 mTLS 设计 v1
 
-> 状态：阶段 1 已落地（2026-12-21）。承接《流星语言系统接口分层设计 v2》§6.3，
-> 补全 `core::net` 的 TLS 服务端与双向认证（mTLS）缺口；§8 五项待确认项均已按推荐方案确认。
-> 阶段 2（服务端 ALPN 选择、对端证书/ALPN 查询、HTTPS 服务端）尚未开始。
+> 状态：阶段 1、阶段 2a 已落地（2026-12-21）。承接《流星语言系统接口分层设计 v2》§6.3，
+> 补全 `core::net` 的 TLS 服务端、双向认证（mTLS）、服务端 ALPN 选择与对端证书/ALPN 查询；
+> §8 五项待确认项均已按推荐方案确认。阶段 2b（基于 `AsyncTlsListener` 的 HTTPS 服务端）
+> 按原约定另立设计稿。
 
 ## 0. 结论摘要
 
@@ -27,9 +28,10 @@
    lx 客户端与 lx 服务端直接互测，不依赖外部 `openssl s_client`。
 6. **TLS 运行时仍按需动态加载系统 OpenSSL**，不引入编译期头文件；在现有 `lx_tls_api`
    上追加服务端与双向认证需要的符号。依赖缺失沿用现有 panic 提示与安装说明。
-7. **分两阶段落地**：阶段 1 完成上述配置、同步/异步监听器、mTLS 双向、测试/示例/文档；
-   阶段 2 再做服务端 ALPN 选择、对端证书主题/ALPN 查询，以及基于 `AsyncTlsListener`
-   的 HTTPS 服务端。TLS over Unix socket、STARTTLS 不在本稿范围。
+7. **分阶段落地**：阶段 1 完成上述配置、同步/异步监听器、mTLS 双向、测试/示例/文档；
+   阶段 2a 完成服务端 ALPN 选择（`TlsServerConfig::set_alpn`）与对端证书主题/ALPN 查询
+   （`tls_peer_subject`/`tls_alpn_selected`，同步与异步流同接口）；阶段 2b 的 HTTPS 服务端
+   另立设计稿。TLS over Unix socket、STARTTLS 不在本稿范围。
 
 ## 1. 背景与现状
 
@@ -68,11 +70,14 @@
 - 运行时新增服务端 `SSL_CTX` 创建与校验、`SSL_accept` 握手步进、双向证书装载；
 - 集成测试、离线回归、同步/异步示例、教程 17.16 / 19.9、SPEC-CORE、参考手册同步。
 
-**阶段 2（后续）：**
+**阶段 2a（已落地）：**
 
 - `TlsServerConfig::set_alpn(protocols)`：服务端按自身优先级选择 ALPN（为 HTTPS HTTP/2 预留）；
-- 对端证书主题与 ALPN 查询：`TcpStream::tls_peer_subject()` / `tls_alpn_selected()` 及异步对应；
-- 基于 `AsyncTlsListener` 的 HTTPS 服务端与请求解析（独立设计稿）。
+- 对端证书主题与 ALPN 查询：`TcpStream::tls_peer_subject()` / `tls_alpn_selected()` 及异步对应。
+
+**阶段 2b（后续，另立设计稿）：**
+
+- 基于 `AsyncTlsListener` 的 HTTPS 服务端与请求解析。
 
 **明确不做（留待后续或不做）：**
 
@@ -504,14 +509,25 @@ typedef struct lx_tls_sctx {
 **门禁：** 六条门禁全绿；新增测试在无 OpenSSL 环境按现有 TLS 测试跳过口径处理；Windows
 侧仅依赖动态库符号，本机 macOS 验证，Windows CI 覆盖。
 
-### 阶段 2：ALPN 服务端选择、对端信息与 HTTPS 服务端
+### 阶段 2a：ALPN 服务端选择与对端信息（已落地）
 
-- `TlsServerConfig::set_alpn(protocols: Vec<str>)`：服务端按配置顺序选择 ALPN，使用
-  `SSL_CTX_set_alpn_select_cb` 回调；未配置时不选 ALPN（客户端可用 HTTP/1.1 回落）；
-- `TcpStream` / `AsyncTcpStream` 增加 `tls_peer_subject() -> Result<str, str>` 与
-  `tls_alpn_selected() -> str`（需要新增 `SSL_get_peer_certificate`/`X509_NAME_oneline` 或等价符号）；
-- 基于 `AsyncTlsListener` 的 HTTPS 服务端：解析 HTTP/1.1 请求、按需协商 `h2`，另立设计稿；
-- 教程与示例扩展到 mTLS + ALPN 组合，参考手册同步。
+- `TlsServerConfig::set_alpn(protocols: Vec<str>)`：空列表返回 `Err("TLS ALPN 协议列表为空")`、
+  空协议返回 `Err("TLS ALPN 协议不能为空")`、单协议超 255 字节返回 `Err("TLS ALPN 协议过长")`；
+  校验通过后保存并在 `bind` 时逐项登记到 `SSL_CTX_set_alpn_select_cb` 回调，服务端按配置顺序
+  选第一个客户端也支持的协议；未配置或客户端未提供 ALPN 时不选 ALPN（非 fatal，连接继续）；
+- `TcpStream` / `AsyncTcpStream` 增加 `tls_peer_subject() -> Result<str, str>`（`X509_NAME_oneline`
+  形式，如 `/CN=localhost`；未握手/无证书/已关闭/未启用 TLS 返回固定中文 `Err`）与
+  `tls_alpn_selected() -> str`（未选中、已关闭或未启用 TLS 返回空串）；运行时新增
+  `net_tls_ctx_add_alpn` / `net_tls_peer_subject` / `net_tls_alpn_selected`，并动态解析
+  `SSL_CTX_set_alpn_select_cb`、`SSL_get1_peer_certificate`（回退 `SSL_get_peer_certificate`）、
+  `X509_get_subject_name`、`X509_NAME_oneline`、`X509_free`、`CRYPTO_free`；
+- 同步/异步示例、离线回归、集成测试（ALPN 校验错误、双向证书主题查询、HTTP/2 客户端协商 h2、
+  异步流查询、非 TLS 流报错）与教程/SPEC/参考手册同步。
+
+### 阶段 2b：HTTPS 服务端（另立设计稿）
+
+- 基于 `AsyncTlsListener`：解析 HTTP/1.1 请求、按需协商 `h2`；
+- 教程与示例扩展到 HTTPS 服务，参考手册同步。
 
 ## 8. 已确认项（全部按推荐方案落地）
 

@@ -665,3 +665,287 @@ async fn main(): Result<(), str> {{
          sync server3 4\n"
     );
 }
+
+#[test]
+fn tls_server_alpn_and_peer_subject() {
+    let dir = std::env::temp_dir().join(format!("lx-tls-srv-alpn-{}", std::process::id()));
+    setup_certs(&dir);
+    let ca = lx_path(&dir.join("ca.pem"));
+    let cert = lx_path(&dir.join("srv.pem"));
+    let key = lx_path(&dir.join("srv.key"));
+    let port2 = free_port();
+    let port3 = free_port();
+
+    let script = format!(
+        r#"use core::net::TcpStream
+use core::net::TcpListener
+use core::net::TlsClientAuth
+use core::net::TlsClientConfig
+use core::net::TlsServerConfig
+use core::net::TlsListener
+use core::net::AsyncTcpStream
+use core::net::AsyncTlsListener
+use core::http2::get
+
+fn queryClient(port: i32, cert_file: str, key_file: str): Result<str, str> {{
+    let ccfg = TlsClientConfig::new(cert_file, key_file)?
+    let cr = TcpStream::connect_tls_with("localhost", port, &ccfg)
+    let mut c = cr?
+    defer c.close()
+    let sub = c.tls_peer_subject()?
+    let al = c.tls_alpn_selected()
+    let msg = "ping".to_bytes()
+    let sr = c.send(&msg[..])
+    sr?
+    let rr = c.recv(64)
+    let got = rr?
+    Result::Ok(to_string(got.len() as i64) + "|" + to_string(sub == "/CN=localhost") + "|" + to_string(al == ""))
+}}
+
+fn queryServer(port: i32, cert_file: str, key_file: str): Result<str, str> {{
+    let mut cfg = TlsServerConfig::new(cert_file, key_file)?
+    let mut ps: Vec<str> = Vec::new()
+    ps.push("h2")
+    ps.push("http/1.1")
+    let ar0 = cfg.set_alpn(ps)
+    ar0?
+    let mut l = TlsListener::bind(&cfg, "127.0.0.1", port)?
+    defer l.close()
+    let ar = l.accept()
+    let mut c = ar?
+    defer c.close()
+    let sub = c.tls_peer_subject()?
+    let al = c.tls_alpn_selected()
+    let rr = c.recv(64)
+    let req = rr?
+    let pong = "pong".to_bytes()
+    let sr = c.send(&pong[..])
+    sr?
+    Result::Ok(to_string(req.len() as i64) + "|" + to_string(sub == "/CN=localhost") + "|" + to_string(al == ""))
+}}
+
+fn startQueryClient(port: i32, cert_file: str, key_file: str): JoinHandle<Result<str, str>> {{
+    spawn_thread {{ queryClient(port, cert_file, key_file) }}
+}}
+
+fn startQueryServer(port: i32, cert_file: str, key_file: str): JoinHandle<Result<str, str>> {{
+    spawn_thread {{ queryServer(port, cert_file, key_file) }}
+}}
+
+fn h2Server(port: i32, cert_file: str, key_file: str): Result<str, str> {{
+    let mut cfg = TlsServerConfig::new(cert_file, key_file)?
+    let mut ps: Vec<str> = Vec::new()
+    ps.push("http/1.1")
+    ps.push("h2")
+    let ar0 = cfg.set_alpn(ps)
+    ar0?
+    let mut l = TlsListener::bind(&cfg, "127.0.0.1", port)?
+    defer l.close()
+    let ar = l.accept()
+    let mut c = ar?
+    defer c.close()
+    let al = c.tls_alpn_selected()
+    let sr = c.tls_peer_subject()
+    let submsg = match sr {{
+        Result::Ok(_) => "ok?",
+        Result::Err(eh) => eh,
+    }}
+    Result::Ok(to_string(al == "h2") + "|" + submsg)
+}}
+
+fn startH2Server(port: i32, cert_file: str, key_file: str): JoinHandle<Result<str, str>> {{
+    spawn_thread {{ h2Server(port, cert_file, key_file) }}
+}}
+
+fn echoServer(port: i32, cert_file: str, key_file: str): Result<i64, str> {{
+    let cfg = TlsServerConfig::new(cert_file, key_file)?
+    let mut l = TlsListener::bind(&cfg, "127.0.0.1", port)?
+    defer l.close()
+    let ar = l.accept()
+    let mut c = ar?
+    defer c.close()
+    let rr = c.recv(64)
+    let req = rr?
+    let pong = "pong".to_bytes()
+    let sr = c.send(&pong[..])
+    sr?
+    Result::Ok(req.len() as i64)
+}}
+
+fn startEchoServer(port: i32, cert_file: str, key_file: str): JoinHandle<Result<i64, str>> {{
+    spawn_thread {{ echoServer(port, cert_file, key_file) }}
+}}
+
+fn plainClient(port: i32): Result<i64, str> {{
+    let cr = TcpStream::connect("127.0.0.1", port)
+    let mut c = cr?
+    let _ = c.close()
+    Result::Ok(1)
+}}
+
+fn startPlain(port: i32): JoinHandle<Result<i64, str>> {{
+    spawn_thread {{ plainClient(port) }}
+}}
+
+async fn main(): Result<(), str> {{
+    let mut cfg = TlsServerConfig::new("{cert}", "{key}")?
+    let empty: Vec<str> = Vec::new()
+    let e0 = cfg.set_alpn(empty)
+    match e0 {{
+        Result::Ok(_) => println("empty alpn ok?"),
+        Result::Err(em1) => println("empty alpn " + em1),
+    }}
+    let mut bad: Vec<str> = Vec::new()
+    bad.push("")
+    let e1 = cfg.set_alpn(bad)
+    match e1 {{
+        Result::Ok(_) => println("bad alpn ok?"),
+        Result::Err(em2) => println("bad alpn " + em2),
+    }}
+    let mut long = ""
+    let mut li: i64 = 0
+    while li < 256 {{
+        long = long + "a"
+        li = li + 1
+    }}
+    let mut badlong: Vec<str> = Vec::new()
+    badlong.push(long)
+    let e2 = cfg.set_alpn(badlong)
+    match e2 {{
+        Result::Ok(_) => println("long alpn ok?"),
+        Result::Err(em3) => println("long alpn " + em3),
+    }}
+
+    // 同步：客户端未提供 ALPN（普通 TLS 客户端），服务端不选 ALPN；双向查询证书主题
+    let mut scfg = TlsServerConfig::new("{cert}", "{key}")?
+    let _ = scfg.set_client_auth(TlsClientAuth::Optional, "{ca}")?
+    let mut ps: Vec<str> = Vec::new()
+    ps.push("h2")
+    ps.push("http/1.1")
+    let sr0 = scfg.set_alpn(ps)
+    sr0?
+    let mut sl = TlsListener::bind(&scfg, "127.0.0.1", 0)?
+    defer sl.close()
+    let spr = sl.local_port()
+    let port = spr?
+    let tc = startQueryClient(port, "{cert}", "{key}")
+    let sa = sl.accept()
+    let mut sconn = sa?
+    defer sconn.close()
+    let ssub = sconn.tls_peer_subject()?
+    let sal = sconn.tls_alpn_selected()
+    let srr = sconn.recv(64)
+    let sreq = srr?
+    let spong = "pong".to_bytes()
+    let ssr = sconn.send(&spong[..])
+    ssr?
+    println("sync server " + to_string(sreq.len() as i64) + "|" + to_string(ssub == "/CN=localhost") + "|" + to_string(sal == ""))
+    let cr = tc.await
+    let cs = cr?
+    println("sync client " + cs)
+
+    // HTTP/2 客户端（TLS ALPN 只提供 h2）：服务端选中 h2，并能查到对端证书主题
+    let th = startH2Server({port2}, "{cert}", "{key}")
+    sleep(150).await
+    let hf = with_timeout(deadline_in(3000), get("https://localhost:{port2}/")).await
+    let _ = hf
+    let hr = th.await
+    let hs = hr?
+    println("h2 server " + hs)
+
+    // 异步客户端查询对端信息：连接同步服务端
+    let te = startEchoServer({port3}, "{cert}", "{key}")
+    sleep(100).await
+    let accfg = TlsClientConfig::new("{cert}", "{key}")?
+    let acr = AsyncTcpStream::connect_tls_with("localhost", {port3}, &accfg).await
+    let mut ac = acr?
+    defer ac.close()
+    let acsub = ac.tls_peer_subject()?
+    let acal = ac.tls_alpn_selected()
+    let amsg = "ping".to_bytes()
+    let asr = ac.send(&amsg[..]).await
+    asr?
+    let arr = ac.recv(64).await
+    let agot = arr?
+    let qa = ac.quiesce().await
+    qa?
+    let ca = ac.close()
+    ca?
+    println("async client " + to_string(agot.len() as i64) + "|" + to_string(acsub == "/CN=localhost") + "|" + to_string(acal == ""))
+    let er = te.await
+    let en = er?
+    println("async client sync server " + to_string(en))
+
+    // 异步服务端查询对端信息：mTLS 可选，客户端出示证书
+    let mut ascfg = TlsServerConfig::new("{cert}", "{key}")?
+    let _ = ascfg.set_client_auth(TlsClientAuth::Optional, "{ca}")?
+    let mut aps: Vec<str> = Vec::new()
+    aps.push("h2")
+    let asr0 = ascfg.set_alpn(aps)
+    asr0?
+    let abr = AsyncTlsListener::bind(&ascfg, "127.0.0.1", 0).await
+    let mut al = abr?
+    defer al.close()
+    let apr = al.local_port()
+    let ap = apr?
+    let tcl = startQueryClient(ap, "{cert}", "{key}")
+    let acpt = al.accept().await
+    let mut asc = acpt?
+    defer asc.close()
+    let asub = asc.tls_peer_subject()?
+    let aal = asc.tls_alpn_selected()
+    println("async server " + to_string(asub == "/CN=localhost") + "|" + to_string(aal == ""))
+    let aq = asc.quiesce().await
+    aq?
+    let acl = asc.close()
+    acl?
+    let aclres = tcl.await
+    match aclres {{
+        Result::Ok(_) => println("async server client done"),
+        Result::Err(em4) => println("async server client err " + em4),
+    }}
+
+    // 非 TLS 的 TcpStream：查询报错，ALPN 为空串
+    let plr = TcpListener::bind("127.0.0.1", 0)
+    let mut pl = plr?
+    defer pl.close()
+    let ppr = pl.local_port()
+    let pp = ppr?
+    let tp = startPlain(pp)
+    let pa = pl.accept()
+    let mut pc = pa?
+    defer pc.close()
+    let psub = pc.tls_peer_subject()
+    match psub {{
+        Result::Ok(_) => println("plain subject ok?"),
+        Result::Err(em5) => println("plain subject " + em5),
+    }}
+    println("plain alpn " + to_string(pc.tls_alpn_selected() == ""))
+    let tr = tp.await
+    let _ = tr?
+    Result::Ok(())
+}}
+"#
+    );
+    let Some((out, err, rc)) = run_script(&dir, "alpn.lx", &script, &[("LX_TLS_CA_FILE", &ca)])
+    else {
+        return;
+    };
+    assert_eq!(rc, 0, "stdout: {out}\nstderr: {err}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    assert_eq!(
+        out,
+        "empty alpn TLS ALPN 协议列表为空\n\
+         bad alpn TLS ALPN 协议不能为空\n\
+         long alpn TLS ALPN 协议过长\n\
+         sync server 4|true|true\n\
+         sync client 4|true|true\n\
+         h2 server true|TLS 对端未提供证书\n\
+         async client 4|true|true\n\
+         async client sync server 4\n\
+         async server true|true\n\
+         async server client done\n\
+         plain subject TcpStream: 未启用 TLS\n\
+         plain alpn true\n"
+    );
+}

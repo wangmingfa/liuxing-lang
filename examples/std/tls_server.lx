@@ -1,5 +1,6 @@
-// 演示 core::net 的同步 TLS 服务端与 mTLS 配置（TlsListener / TlsServerConfig /
-// TlsClientAuth / TlsClientConfig）：使用系统 OpenSSL 动态加载运行时。
+// 演示 core::net 的同步 TLS 服务端、mTLS、服务端 ALPN 与对端信息查询
+// （TlsListener / TlsServerConfig / TlsClientAuth / TlsClientConfig）：
+// 使用系统 OpenSSL 动态加载运行时。
 // 无参数运行只演示配置校验（离线可跑）：
 //   lx run examples/std/tls_server.lx
 // 带证书参数运行会监听临时端口、接受一个 TLS 连接并回显收到的数据后退出：
@@ -37,6 +38,9 @@ fn serve(cert: str, key: str, ca: str): Result<(), str> {
     if ca.len() > 0 {
         cfg.set_client_auth(TlsClientAuth::Required, ca)?
     }
+    let mut protos: Vec<str> = Vec::new()
+    protos.push("http/1.1")
+    cfg.set_alpn(protos)?
     let mut listener = TlsListener::bind(&cfg, "127.0.0.1", 0)?
     defer listener.close()
     let port = listener.local_port()?
@@ -46,6 +50,11 @@ fn serve(cert: str, key: str, ca: str): Result<(), str> {
     defer conn.close()
     let req = conn.recv(64)?
     println("server got " + to_string(req.len() as i64) + " bytes")
+    println("alpn selected '" + conn.tls_alpn_selected() + "'")
+    if ca.len() > 0 {
+        let sub = conn.tls_peer_subject()?
+        println("peer subject " + sub)
+    }
     let pong = "pong".to_bytes()
     conn.send(&pong[..])?
     let res = t.await
@@ -74,6 +83,18 @@ fn main() {
         Result::Ok(c) => {
             let mut cfg = c
             match cfg.set_client_auth(TlsClientAuth::Required, "") {
+                Result::Ok(_) => println("ok?"),
+                Result::Err(m) => println(m),
+            }
+        },
+        Result::Err(m) => println(m),
+    }
+    let mut protos: Vec<str> = Vec::new()
+    protos.push("")
+    match TlsServerConfig::new("server.crt", "server.key") {
+        Result::Ok(c) => {
+            let mut cfg = c
+            match cfg.set_alpn(protos) {
                 Result::Ok(_) => println("ok?"),
                 Result::Err(m) => println(m),
             }
