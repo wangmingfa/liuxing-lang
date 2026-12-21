@@ -1,7 +1,7 @@
-// 窗口（L0 拿 surface）——extern 声明 + C shim 骨架。
+// 窗口（L0 拿 surface）——extern 声明 + C shim（macOS NSWindow 已实现，其余平台 stub）。
 
 /// 创建窗口：返回不透明句柄（Ptr<()>），失败返回 null。
-/// TODO(macos): NSApplication + NSWindow + NSView
+/// macOS：NSApplication + NSWindow（titled）+ makeKeyAndOrderFront。
 /// TODO(linux): gtk_window_new + gtk_widget_show
 /// TODO(windows): CreateWindowEx + ShowWindow
 #[ffi(symbol = "lxpf_window_create", borrow = ["title"])]

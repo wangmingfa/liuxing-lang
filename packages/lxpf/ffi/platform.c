@@ -283,20 +283,67 @@ int32_t lxpf_clear_frame(void* window, int32_t r, int32_t g, int32_t b) {
 
 /* ========== 字体 ========== */
 
+#ifdef __APPLE__
+/* 用 UTF-8 字节 + 长度建 CFString（不依赖 NUL 终止）。 */
+static CFStringRef lxpf_cfstr(const char* text, int64_t len) {
+    if (!text) return NULL;
+    if (len < 0) len = (int64_t)strlen(text);
+    return CFStringCreateWithBytes(NULL, (const UInt8*)text, (CFIndex)len,
+                                   kCFStringEncodingUTF8, false);
+}
+
+/* 用已加载的 CTFont 建一行（attributes 带 kCTFontAttributeName）。
+ * outStr 非空时把 CFString 交给调用方释放；否则内部释放。 */
+static CTLineRef lxpf_make_line(void* font, const char* text, int64_t len,
+                               CFStringRef* outStr) {
+    if (outStr) *outStr = NULL;
+    CFStringRef str = lxpf_cfstr(text, len);
+    if (!str) return NULL;
+    CFMutableDictionaryRef attrs = CFDictionaryCreateMutable(
+        NULL, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    if (!attrs) { CFRelease(str); return NULL; }
+    if (font) CFDictionarySetValue(attrs, kCTFontAttributeName, (CTFontRef)font);
+    CFAttributedStringRef attrStr = CFAttributedStringCreate(NULL, str, attrs);
+    CFRelease(attrs);
+    if (!attrStr) { CFRelease(str); return NULL; }
+    CTLineRef line = CTLineCreateWithAttributedString(attrStr);
+    CFRelease(attrStr);
+    if (outStr) *outStr = str; else CFRelease(str);
+    return line;
+}
+
+/* 从 UTF-8 字节偏移解码一个 Unicode 码点（非法序列回退首字节）。 */
+static uint32_t lxpf_utf8_decode(const unsigned char* s, int64_t len, int64_t off) {
+    if (!s || off < 0 || off >= len) return 0;
+    unsigned char c = s[off];
+    if (c < 0x80) return (uint32_t)c;
+    if ((c & 0xE0) == 0xC0 && off + 1 < len)
+        return ((uint32_t)(c & 0x1F) << 6) | (uint32_t)(s[off + 1] & 0x3F);
+    if ((c & 0xF0) == 0xE0 && off + 2 < len)
+        return ((uint32_t)(c & 0x0F) << 12) | ((uint32_t)(s[off + 1] & 0x3F) << 6) |
+               (uint32_t)(s[off + 2] & 0x3F);
+    if ((c & 0xF8) == 0xF0 && off + 3 < len)
+        return ((uint32_t)(c & 0x07) << 18) | ((uint32_t)(s[off + 1] & 0x3F) << 12) |
+               ((uint32_t)(s[off + 2] & 0x3F) << 6) | (uint32_t)(s[off + 3] & 0x3F);
+    return (uint32_t)c;
+}
+#endif /* __APPLE__ */
+
 void* lxpf_font_load(const char* path, int64_t path_len) {
 #ifdef __APPLE__
-    (void)path_len;
-    if (!path) return NULL;
-    CFStringRef pathStr = CFStringCreateWithCString(NULL, path, kCFStringEncodingUTF8);
+    if (!path || path_len <= 0) return NULL;
+    CFStringRef pathStr = lxpf_cfstr(path, path_len);
     if (!pathStr) return NULL;
     CFURLRef url = CFURLCreateWithFileSystemPath(NULL, pathStr, kCFURLPOSIXPathStyle, 0);
     CFRelease(pathStr);
     if (!url) return NULL;
     CFArrayRef descs = CTFontManagerCreateFontDescriptorsFromURL(url);
     CFRelease(url);
-    if (!descs || CFArrayGetCount(descs) == 0) return NULL;
+    if (!descs) return NULL;
+    if (CFArrayGetCount(descs) == 0) { CFRelease(descs); return NULL; }
     CTFontDescriptorRef desc = (CTFontDescriptorRef)CFArrayGetValueAtIndex(descs, 0);
     CTFontRef font = CTFontCreateWithFontDescriptor(desc, 12.0, NULL);
+    CFRelease(descs);
     return (void*)font;
 #else
     (void)path; (void)path_len;
@@ -316,18 +363,14 @@ int32_t lxpf_font_destroy(void* font) {
 
 int32_t lxpf_font_text_width(void* font, const char* text, int64_t len) {
 #ifdef __APPLE__
-    (void)len;
     if (!font || !text) return 0;
-    CFStringRef str = CFStringCreateWithCString(NULL, text, kCFStringEncodingUTF8);
-    if (!str) return 0;
-    CTLineRef line = CTLineCreateWithAttributedString(
-        CFAttributedStringCreate(NULL, str, NULL));
-    CFRelease(str);
+    CTLineRef line = lxpf_make_line(font, text, len, NULL);
     if (!line) return 0;
     CGFloat ascent, descent, leading;
     CGFloat width = CTLineGetTypographicBounds(line, &ascent, &descent, &leading);
     CFRelease(line);
-    return (int32_t)(width * 64);
+    if (width < 0) width = 0;
+    return (int32_t)(width * 64.0 + 0.5);
 #else
     (void)font; (void)text; (void)len;
     return 0;
@@ -336,18 +379,15 @@ int32_t lxpf_font_text_width(void* font, const char* text, int64_t len) {
 
 int32_t lxpf_font_text_height(void* font, const char* text, int64_t len) {
 #ifdef __APPLE__
-    (void)len;
     if (!font || !text) return 0;
-    CFStringRef str = CFStringCreateWithCString(NULL, text, kCFStringEncodingUTF8);
-    if (!str) return 0;
-    CTLineRef line = CTLineCreateWithAttributedString(
-        CFAttributedStringCreate(NULL, str, NULL));
-    CFRelease(str);
+    CTLineRef line = lxpf_make_line(font, text, len, NULL);
     if (!line) return 0;
     CGFloat ascent, descent, leading;
     CTLineGetTypographicBounds(line, &ascent, &descent, &leading);
     CFRelease(line);
-    return (int32_t)((ascent + descent) * 64);
+    CGFloat h = ascent + descent;
+    if (h < 0) h = 0;
+    return (int32_t)(h * 64.0 + 0.5);
 #else
     (void)font; (void)text; (void)len;
     return 0;
@@ -356,11 +396,12 @@ int32_t lxpf_font_text_height(void* font, const char* text, int64_t len) {
 
 int64_t lxpf_font_glyph_count(void* font, const char* text, int64_t len) {
 #ifdef __APPLE__
-    (void)font; (void)len;
+    (void)font;
     if (!text) return 0;
+    if (len < 0) len = (int64_t)strlen(text);
     int64_t count = 0;
-    for (int64_t i = 0; text[i]; i++) {
-        if ((text[i] & 0xC0) != 0x80) count++;
+    for (int64_t i = 0; i < len; i++) {
+        if ((((unsigned char)text[i]) & 0xC0) != 0x80) count++;
     }
     return count;
 #else
@@ -369,18 +410,64 @@ int64_t lxpf_font_glyph_count(void* font, const char* text, int64_t len) {
 #endif
 }
 
-void lxpf_font_glyph_info(void* font, int64_t index,
-                          PlatformGlyphInfo* out) {
-    if (!out) return;
-    out->codepoint = 0;
-    out->x_advance = 0;
-    out->y_advance = 0;
-    out->x_offset = 0;
-    out->y_offset = 0;
-    out->cluster = 0;
+/* 按值返回第 index 个字形信息（与 lx 生成 C 的 ABI 一致：
+ * lxpf__font__GlyphInfo lxpf_font_glyph_info(void*, const char*, int64_t, int64_t)）。
+ * codepoint = 该字形起始字符的 Unicode 码点；cluster = 输入 UTF-8 字节偏移；
+ * x_advance = 26.6 定点像素推进。 */
+PlatformGlyphInfo lxpf_font_glyph_info(void* font, const char* text, int64_t len,
+                                       int64_t index) {
+    PlatformGlyphInfo out;
+    memset(&out, 0, sizeof(out));
+#ifdef __APPLE__
+    if (!font || !text || index < 0) return out;
+    if (len < 0) len = (int64_t)strlen(text);
+    CFStringRef str = NULL;
+    CTLineRef line = lxpf_make_line(font, text, len, &str);
+    if (!line) { if (str) CFRelease(str); return out; }
+    CFArrayRef runs = CTLineGetGlyphRuns(line);
+    CFIndex runCount = runs ? CFArrayGetCount(runs) : 0;
+    int64_t flat = 0;
+    for (CFIndex r = 0; r < runCount && flat <= index; r++) {
+        CTRunRef run = (CTRunRef)CFArrayGetValueAtIndex(runs, r);
+        CFIndex gcount = CTRunGetGlyphCount(run);
+        if (index < flat + gcount) {
+            CFIndex local = (CFIndex)(index - flat);
+            CGSize adv = CGSizeMake(0, 0);
+            CFIndex utf16idx = 0;
+            CTRunGetAdvances(run, CFRangeMake(local, 1), &adv);
+            CTRunGetStringIndices(run, CFRangeMake(local, 1), &utf16idx);
+            CFIndex utf16len = str ? CFStringGetLength(str) : 0;
+            if (utf16idx < 0) utf16idx = 0;
+            if (utf16idx > utf16len) utf16idx = utf16len;
+            CFIndex used = 0;
+            if (str) {
+                CFStringGetBytes(str, CFRangeMake(0, utf16idx), kCFStringEncodingUTF8,
+                                 0, false, NULL, 0, &used);
+            }
+            out.codepoint = lxpf_utf8_decode((const unsigned char*)text, len, (int64_t)used);
+            out.cluster = (uint32_t)used;
+            out.x_advance = (int32_t)(adv.width * 64.0 + (adv.width >= 0 ? 0.5 : -0.5));
+            out.y_advance = (int32_t)(adv.height * 64.0);
+            out.x_offset = 0;
+            out.y_offset = 0;
+            break;
+        }
+        flat += gcount;
+    }
+    CFRelease(line);
+    if (str) CFRelease(str);
+#else
+    (void)font; (void)text; (void)len; (void)index;
+#endif
+    return out;
 }
 
 /* ========== 剪贴板 ========== */
+
+#ifdef __APPLE__
+/* 静态缓冲：lx 侧 lx_ffi_str_cstr 会立刻深拷贝，调用方不 free（下次读覆盖）。 */
+static char g_clip_buf[4096];
+#endif
 
 const char* lxpf_clipboard_read(void) {
 #ifdef __APPLE__
@@ -389,19 +476,19 @@ const char* lxpf_clipboard_read(void) {
     id pasteboard = ((id(*)(Class, SEL))objc_msgSend)(pbClass, sel_general);
     Class strClass = objc_getClass("NSString");
     SEL sel_strUTF8 = sel_registerName("stringWithUTF8String:");
-    id typeStr = ((id(*)(Class, SEL, const char*))objc_msgSend)(strClass, sel_strUTF8, "NSStringPboardType");
+    id typeStr = ((id(*)(Class, SEL, const char*))objc_msgSend)(
+        strClass, sel_strUTF8, "public.utf8-plain-text");
     SEL sel_stringForType = sel_registerName("stringForType:");
     id str = ((id(*)(id, SEL, id))objc_msgSend)(pasteboard, sel_stringForType, typeStr);
     if (!str) return NULL;
     SEL sel_utf8 = sel_registerName("UTF8String");
     const char* result = ((const char*(*)(id, SEL))objc_msgSend)(str, sel_utf8);
-    if (result) {
-        size_t len = strlen(result) + 1;
-        char* copy = (char*)malloc(len);
-        memcpy(copy, result, len);
-        return copy;
-    }
-    return NULL;
+    if (!result) return NULL;
+    size_t len = strlen(result);
+    if (len >= sizeof(g_clip_buf)) len = sizeof(g_clip_buf) - 1;
+    memcpy(g_clip_buf, result, len);
+    g_clip_buf[len] = 0;
+    return g_clip_buf;
 #else
     return NULL;
 #endif
@@ -409,27 +496,49 @@ const char* lxpf_clipboard_read(void) {
 
 int32_t lxpf_clipboard_write(const char* text, int64_t text_len) {
 #ifdef __APPLE__
-    if (!text) return -1;
+    if (!text || text_len < 0) return -1;
     Class pbClass = objc_getClass("NSPasteboard");
     SEL sel_general = sel_registerName("generalPasteboard");
     id pasteboard = ((id(*)(Class, SEL))objc_msgSend)(pbClass, sel_general);
     SEL sel_clear = sel_registerName("clearContents");
     ((id(*)(id, SEL))objc_msgSend)(pasteboard, sel_clear);
     Class strClass = objc_getClass("NSString");
+    SEL sel_alloc = sel_registerName("alloc");
+    id str = ((id(*)(Class, SEL))objc_msgSend)(strClass, sel_alloc);
+    SEL sel_init = sel_registerName("initWithBytes:length:encoding:");
+    str = ((id(*)(id, SEL, const void*, NSUInteger, NSUInteger))objc_msgSend)(
+        str, sel_init, (const void*)text, (NSUInteger)text_len, (NSUInteger)4);
+    if (!str) return -1;
     SEL sel_strUTF8 = sel_registerName("stringWithUTF8String:");
-    id str = ((id(*)(Class, SEL, const char*))objc_msgSend)(strClass, sel_strUTF8, text);
-    id typeStr = ((id(*)(Class, SEL, const char*))objc_msgSend)(strClass, sel_strUTF8, "NSStringPboardType");
+    id typeStr = ((id(*)(Class, SEL, const char*))objc_msgSend)(
+        strClass, sel_strUTF8, "public.utf8-plain-text");
     SEL sel_setForType = sel_registerName("setString:forType:");
-    ((BOOL(*)(id, SEL, id, id))objc_msgSend)(
+    BOOL ok = ((BOOL(*)(id, SEL, id, id))objc_msgSend)(
         pasteboard, sel_setForType, str, typeStr);
-    return 0;
+    SEL sel_release = sel_registerName("release");
+    ((void(*)(id, SEL))objc_msgSend)(str, sel_release);
+    return ok ? 0 : -1;
 #else
-    (void)text;
+    (void)text; (void)text_len;
     return -1;
 #endif
 }
 
 /* ========== 文件对话框 ========== */
+
+#ifdef __APPLE__
+/* 静态路径缓冲（lx 侧立即深拷贝，调用方不 free）。 */
+static char g_dialog_buf[4096];
+
+static const char* lxpf_store_path(const char* path) {
+    if (!path) return NULL;
+    size_t len = strlen(path);
+    if (len >= sizeof(g_dialog_buf)) len = sizeof(g_dialog_buf) - 1;
+    memcpy(g_dialog_buf, path, len);
+    g_dialog_buf[len] = 0;
+    return g_dialog_buf;
+}
+#endif
 
 const char* lxpf_file_dialog_open(void) {
 #ifdef __APPLE__
@@ -445,10 +554,7 @@ const char* lxpf_file_dialog_open(void) {
     SEL sel_fileRep = sel_registerName("fileSystemRepresentation");
     const char* path = ((const char*(*)(id, SEL))objc_msgSend)(url, sel_fileRep);
     if (!path) return NULL;
-    size_t len = strlen(path) + 1;
-    char* copy = (char*)malloc(len);
-    memcpy(copy, path, len);
-    return copy;
+    return lxpf_store_path(path);
 #else
     return NULL;
 #endif
@@ -468,10 +574,7 @@ const char* lxpf_file_dialog_save(void) {
     SEL sel_fileRep = sel_registerName("fileSystemRepresentation");
     const char* path = ((const char*(*)(id, SEL))objc_msgSend)(url, sel_fileRep);
     if (!path) return NULL;
-    size_t len = strlen(path) + 1;
-    char* copy = (char*)malloc(len);
-    memcpy(copy, path, len);
-    return copy;
+    return lxpf_store_path(path);
 #else
     return NULL;
 #endif
@@ -484,19 +587,29 @@ typedef struct PlatformA11yNode {
     uint32_t states;
 } PlatformA11yNode;
 
-int32_t lxpf_a11y_register(const PlatformA11yNode* nodes, int64_t count) {
+#define LXPF_A11Y_MAX 256
 #ifdef __APPLE__
-    (void)nodes; (void)count;
+static PlatformA11yNode g_a11y_nodes[LXPF_A11Y_MAX];
+static int64_t g_a11y_count = 0;
+#endif
+
+/* 与 lx 生成 C 的 ABI 一致：(nodes.data, nodes.len, count)。 */
+int32_t lxpf_a11y_register(const PlatformA11yNode* nodes, int64_t len, int64_t count) {
+#ifdef __APPLE__
+    if (count < 0 || count > len || count > LXPF_A11Y_MAX) return -1;
+    if (count > 0 && !nodes) return -1;
+    for (int64_t i = 0; i < count; i++) g_a11y_nodes[i] = nodes[i];
+    g_a11y_count = count;
     return 0;
 #else
-    (void)nodes; (void)count;
+    (void)nodes; (void)len; (void)count;
     return -1;
 #endif
 }
 
 int32_t lxpf_a11y_focus(int32_t index) {
 #ifdef __APPLE__
-    (void)index;
+    if (index < 0 || (int64_t)index >= g_a11y_count) return -1;
     return 0;
 #else
     (void)index;

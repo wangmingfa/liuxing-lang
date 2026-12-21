@@ -1,28 +1,28 @@
-// 字体引擎（L0 解码字形/度量）——extern 声明 + C shim 骨架。
+// 字体引擎（L0 解码字形/度量）——extern 声明 + C shim（macOS CoreText 已实现，其余平台 stub）。
 
 /// 字体句柄（不透明，平台管理生命周期）。
 extern type Font;
 
 /// 加载字体文件：返回不透明句柄，失败返回 null。
-/// TODO(macos): CTFontManagerCreateFontDescriptorsFromURL
+/// macOS：CTFontManagerCreateFontDescriptorsFromURL + CTFontCreateWithFontDescriptor（12pt 基准）。
 /// TODO(linux): FT_New_Face (FreeType)
 /// TODO(windows): DWriteCreateFactory + CreateFontFileReference
 #[ffi(symbol = "lxpf_font_load", borrow = ["path"])]
 pub extern fn font_load(path: str): Ptr<Font>;
 
-/// 销毁字体句柄。返回 0 成功。
+/// 销毁字体句柄（macOS CFRelease CTFont）。返回 0 成功。
 #[ffi(symbol = "lxpf_font_destroy", borrow = ["font"])]
 pub extern fn font_destroy(font: Ptr<Font>): i32;
 
-/// 测量文本宽度（26.6 定点像素）。
+/// 测量文本宽度（26.6 定点像素，用已加载字体；未加载字体/空文本返回 0）。
 #[ffi(symbol = "lxpf_font_text_width", borrow = ["font", "text"])]
 pub extern fn font_text_width(font: Ptr<Font>, text: str): i32;
 
-/// 测量文本高度（26.6 定点像素）。
+/// 测量文本高度（26.6 定点像素，ascent+descent，用已加载字体）。
 #[ffi(symbol = "lxpf_font_text_height", borrow = ["font", "text"])]
 pub extern fn font_text_height(font: Ptr<Font>, text: str): i32;
 
-/// 取字形数量（按文本码点数）。
+/// 取字形数量（按文本 UTF-8 码点数，非字体 GSUB 后字形数）。
 #[ffi(symbol = "lxpf_font_glyph_count", borrow = ["font", "text"])]
 pub extern fn font_glyph_count(font: Ptr<Font>, text: str): i64;
 
@@ -36,7 +36,10 @@ pub struct GlyphInfo {
     pub cluster: u32,
 }
 
-/// 取第 index 个字形信息。C 侧填静态缓冲，调用后编译器立即深拷贝。
-/// 调用前先 font_glyph_count 获取数量。
+/// 取第 index 个字形信息（按值返回，ABI 与生成 C 的 struct 返回一致）。
+/// 调用前先 font_glyph_count 获取数量；越界返回全 0。
+/// 字段口径：codepoint = 该字形起始字符的 Unicode 码点；cluster = 输入 UTF-8 字节偏移；
+/// x_advance = 26.6 定点像素推进；y_advance = 26.6 定点像素（横排通常 0）；
+/// x_offset/y_offset 预留 0（简单横排无定位偏移）。
 #[ffi(symbol = "lxpf_font_glyph_info", borrow = ["font", "text"])]
 pub extern fn font_glyph_info(font: Ptr<Font>, text: str, index: i64): GlyphInfo;

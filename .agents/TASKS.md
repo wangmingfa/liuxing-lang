@@ -14,6 +14,11 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+<<<<<<< HEAD
+=======
+| lxpf macOS 真实现收尾：修复字体 `font_glyph_info` ABI 与度量改用已加载字体、剪贴板 UTI 往返、无障碍注册/焦点状态、demo 与回归同步 | wangmingfa | `feat/lxpf-macos` | 2026-12-21 | `packages/lxpf/ffi/platform.c`、`font.lx`、`clipboard.lx`、`a11y.lx`、`lib.lx`、`examples/platform_demo/main.lx`、`crates/lx/tests/platform_ffi.rs`、设计稿、`PROGRESS.md` |
+| 网络剩余缺口：`core::net` 补 UDP（`UdpSocket`）与 Unix domain socket（`UnixStream`/`UnixListener` 及异步版），同步 + 异步双口径，含设计稿、运行时内建、集成测试与文档 | doubao-agent | feat/net-udp-unix | 12-21 | `docs/design/流星语言网络UDP与UnixSocket设计-v1.md`、`core/net.lx`、`crates/lx/src/codegen.rs`、`crates/lx/tests/net_udp_unix.rs`、`tests/core/net_udp_unix.lx`、`docs/tutorial/17.resources.md`、`docs/tutorial/19.concurrency.md`、`docs/design/流星语言系统接口分层设计-v2.md` |
+>>>>>>> feat/lxpf-macos
 
 
 

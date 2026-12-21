@@ -1,4 +1,4 @@
-// 无障碍（L0）——extern 声明 + C shim 骨架。
+// 无障碍（L0）——extern 声明 + C shim（macOS 注册表 + 焦点索引校验，平台 API 绑定后置）。
 
 /// 无障碍节点（lx 侧，含 str/Vec，不跨 FFI）。
 pub struct A11yNode {
@@ -15,16 +15,16 @@ pub struct A11yNodeFfi {
     pub states: u32,
 }
 
-/// 注册无障碍树。返回 0 成功，-1 未实现。
-/// nodes 按值传入（C 侧拷贝成 PlatformA11yNode 数组）。
-/// TODO(macos): NSAccessibility protocol
+/// 注册无障碍树。返回 0 成功，-1 失败（count 越界/超过 256 节点/未实现平台）。
+/// nodes 按值传入（C 侧拷贝成 PlatformA11yNode 数组；macOS 存静态注册表，最多 256 节点）。
+/// TODO(macos): NSAccessibility protocol 绑定后置
 /// TODO(linux): AT-SPI
 /// TODO(windows): UIA
 #[ffi(symbol = "lxpf_a11y_register", borrow = ["nodes"])]
 pub extern fn a11y_register(nodes: Vec<A11yNodeFfi>, count: i64): i32;
 
-/// 设置焦点节点索引。返回 0 成功。
-/// TODO(macos): NSAccessibility setFocusedUIElement
+/// 设置焦点节点索引。返回 0 成功，-1 越界或未实现平台（macOS 校验 0 <= index < 已注册数量）。
+/// TODO(macos): NSAccessibility setFocusedUIElement 绑定后置
 /// TODO(linux): AT-SPI
 /// TODO(windows): UIA set_focus
 #[ffi(symbol = "lxpf_a11y_focus")]

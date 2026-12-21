@@ -65,12 +65,34 @@ fn platform_ffi_macos_impl() {
     assert!(h > 0, "font height 应 > 0: {h}");
     assert_eq!(field("font", "glyphs"), "5");
 
-    // 剪贴板：write=0
-    assert_eq!(field("clipboard", "write"), "0");
+    // 字形信息：H(72) 在 cluster 0、o(111) 在 cluster 4，推进 > 0；销毁返回 0
+    let g0: Vec<i32> = field("font", "g0")
+        .split(',')
+        .map(|t| t.parse().unwrap())
+        .collect();
+    assert_eq!(g0.len(), 3, "g0 应为 codepoint,advance,cluster: {g0:?}");
+    assert_eq!(g0[0], 72);
+    assert!(g0[1] > 0, "g0 advance 应 > 0: {g0:?}");
+    assert_eq!(g0[2], 0);
+    let g4: Vec<i32> = field("font", "g4")
+        .split(',')
+        .map(|t| t.parse().unwrap())
+        .collect();
+    assert_eq!(g4.len(), 3, "g4 应为 codepoint,advance,cluster: {g4:?}");
+    assert_eq!(g4[0], 111);
+    assert!(g4[1] > 0, "g4 advance 应 > 0: {g4:?}");
+    assert_eq!(g4[2], 4);
+    assert_eq!(field("font", "destroy"), "0");
 
-    // 无障碍：register=0 focus=0
+    // 剪贴板：写入后读回一致
+    assert_eq!(field("clipboard", "write"), "0");
+    assert_eq!(field("clipboard", "read"), "\"lxpf-clip\"");
+    assert_eq!(field("clipboard", "match"), "true");
+
+    // 无障碍：register=0，有效焦点 0，越界 -1
     assert_eq!(field("a11y", "register"), "0");
     assert_eq!(field("a11y", "focus"), "0");
+    assert_eq!(field("a11y", "invalid"), "-1");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

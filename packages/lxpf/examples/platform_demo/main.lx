@@ -1,5 +1,4 @@
-// 平台 FFI macOS 实现冒烟：验证已通部分（窗口/事件/呈现/字体度量）。
-// font_glyph_info + font_destroy 崩溃——跳过；剪贴板/无障碍待修。
+// 平台 FFI macOS 实现冒烟：窗口/事件/呈现/字体度量与字形/剪贴板往返/无障碍注册与焦点。
 
 use lxpf::window::window_create
 use lxpf::window::window_destroy
@@ -16,6 +15,8 @@ use lxpf::font::font_load
 use lxpf::font::font_text_width
 use lxpf::font::font_text_height
 use lxpf::font::font_glyph_count
+use lxpf::font::font_glyph_info
+use lxpf::font::font_destroy
 use lxpf::clipboard::clipboard_read
 use lxpf::clipboard::clipboard_write
 use lxpf::a11y::a11y_register
@@ -38,21 +39,29 @@ fn main() {
     println(`s=present clear=${clear_frame(w, 0, 0, 0)}`)
     println(`s=present present=${present_frame(w, null, 2, 2, 8)}`)
 
-    // 4. 字体度量（跳过 glyph_info + destroy）
+    // 4. 字体度量 + 字形信息 + 销毁
     let font = font_load("/System/Library/Fonts/Supplemental/Arial.ttf")
     println(`s=font font=${font == null}`)
     println(`s=font width=${font_text_width(font, "Hello")} height=${font_text_height(font, "Hello")}`)
     let gc = font_glyph_count(font, "Hello")
     println(`s=font glyphs=${gc}`)
+    let g0 = font_glyph_info(font, "Hello", 0)
+    let g4 = font_glyph_info(font, "Hello", 4)
+    println(`s=font g0=${g0.codepoint},${g0.x_advance},${g0.cluster}`)
+    println(`s=font g4=${g4.codepoint},${g4.x_advance},${g4.cluster}`)
+    println(`s=font destroy=${font_destroy(font)}`)
 
-    // 5. 剪贴板
+    // 5. 剪贴板往返
+    println(`s=clipboard write=${clipboard_write("lxpf-clip")}`)
     let clip = clipboard_read()
     println(`s=clipboard read="${clip}"`)
-    println(`s=clipboard write=${clipboard_write("test")}`)
+    println(`s=clipboard match=${clip == "lxpf-clip"}`)
 
-    // 6. 无障碍
+    // 6. 无障碍：注册 2 节点，焦点索引校验
     let mut nodes: Vec<A11yNodeFfi> = Vec::new()
     nodes.push(A11yNodeFfi { role: 7, states: 0 })
+    nodes.push(A11yNodeFfi { role: 3, states: 1 })
     println(`s=a11y register=${a11y_register(nodes, nodes.len() as i64)}`)
     println(`s=a11y focus=${a11y_focus(0)}`)
+    println(`s=a11y invalid=${a11y_focus(5)}`)
 }

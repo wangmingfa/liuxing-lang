@@ -1,14 +1,15 @@
-// 剪贴板（L0）——extern 声明 + C shim 骨架。
+// 剪贴板（L0）——extern 声明 + C shim（macOS NSPasteboard 已实现，其余平台 stub）。
 
-/// 读剪贴板：返回字符串（C 侧 malloc，调用方 free；null=空/失败）。
-/// TODO(macos): NSPasteboard stringForType
+/// 读剪贴板：返回字符串（null=空/失败）。macOS 用 public.utf8-plain-text；
+/// C 侧静态缓冲（4096 字节，超长截断），lx 侧立即深拷贝，调用方不 free。
+/// TODO(macos): 已实现 NSPasteboard stringForType
 /// TODO(linux): gtk_clipboard_get_text
 /// TODO(windows): GetClipboardData CF_TEXT
 #[ffi(symbol = "lxpf_clipboard_read")]
 pub extern fn clipboard_read(): str;
 
-/// 写剪贴板：返回 0 成功。
-/// TODO(macos): NSPasteboard setString
+/// 写剪贴板：返回 0 成功（macOS 按 UTF-8 字节写 public.utf8-plain-text）。
+/// TODO(macos): 已实现 NSPasteboard setString:forType:
 /// TODO(linux): gtk_clipboard_set_text
 /// TODO(windows): SetClipboardData
 #[ffi(symbol = "lxpf_clipboard_write", borrow = ["text"])]

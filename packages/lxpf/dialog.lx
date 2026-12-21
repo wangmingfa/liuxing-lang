@@ -1,15 +1,15 @@
-// 文件对话框（L0）——extern 声明 + C shim 骨架。
+// 文件对话框（L0）——extern 声明 + C shim（macOS NSOpenPanel/NSSavePanel 已实现，其余平台 stub）。
 
 /// 打开文件对话框：返回选中文件路径（取消返回空串）。
-/// C 侧 malloc，调用方 free。
-/// TODO(macos): NSOpenPanel runModal
+/// macOS 用 NSOpenPanel runModal；C 侧 4096 字节静态缓冲（lx 立即深拷贝，不 free）。
+/// TODO(macos): 已实现 NSOpenPanel runModal
 /// TODO(linux): GtkFileChooserNative
 /// TODO(windows): GetOpenFileName
 #[ffi(symbol = "lxpf_file_dialog_open")]
 pub extern fn file_dialog_open(): str;
 
-/// 保存文件对话框。
-/// TODO(macos): NSSavePanel runModal
+/// 保存文件对话框（macOS NSSavePanel runModal，返回静态缓冲路径）。
+/// TODO(macos): 已实现 NSSavePanel runModal
 /// TODO(linux): GtkFileChooserNative
 /// TODO(windows): GetSaveFileName
 #[ffi(symbol = "lxpf_file_dialog_save")]

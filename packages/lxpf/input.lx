@@ -1,4 +1,4 @@
-// 事件（L0 收事件）——extern 声明 + C shim 骨架。
+// 事件（L0 收事件）——extern 声明 + C shim（macOS NSEvent 轮询已实现，其余平台 stub）。
 
 /// 事件类型码。
 pub const EVENT_NONE: i32 = 0
@@ -8,7 +8,7 @@ pub const EVENT_MOUSE: i32 = 3
 pub const EVENT_FOCUS: i32 = 4
 
 /// 轮询下一事件：返回事件类型码（EVENT_*），无事件返回 EVENT_NONE。
-/// TODO(macos): NSEvent nextEventMatchingMask
+/// macOS：NSEvent nextEventMatchingMask:untilDate:inMode:dequeue:
 /// TODO(linux): g_main_context_iteration
 /// TODO(windows): PeekMessage + TranslateMessage
 #[ffi(symbol = "lxpf_poll_event", borrow = ["window"])]
