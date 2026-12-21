@@ -211,6 +211,8 @@ pub(crate) fn is_suspend_origin(name: &str) -> bool {
             | "net_async_unix_dgram_send_to"
             | "net_async_unix_dgram_recv"
             | "net_async_unix_dgram_recv_from"
+            | "net_async_unix_recv_cred"
+            | "net_async_unix_dgram_recv_cred"
     ) || name == HANDLE_AWAIT_ORIGIN
         || name == METHOD_AWAIT_ORIGIN
 }
@@ -11485,6 +11487,53 @@ impl Checker {
                                         args: vec![Ty::Int(IntTy::U8)],
                                     },
                                     Ty::Str,
+                                ]),
+                                Ty::Str,
+                            ],
+                        }))),
+                    };
+                }
+                "net_async_unix_recv_cred" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64), Ty::Int(IntTy::I64)],
+                        ret: Box::new(Ty::Future(Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![
+                                Ty::Tuple(vec![
+                                    Ty::Named {
+                                        name: "Vec".into(),
+                                        args: vec![Ty::Int(IntTy::U8)],
+                                    },
+                                    Ty::Int(IntTy::I32),
+                                    Ty::Int(IntTy::I64),
+                                    Ty::Int(IntTy::I64),
+                                ]),
+                                Ty::Str,
+                            ],
+                        }))),
+                    };
+                }
+                "net_async_unix_dgram_recv_cred" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![
+                            Ty::Int(IntTy::I64),
+                            Ty::Int(IntTy::I64),
+                            Ty::Int(IntTy::I32),
+                        ],
+                        ret: Box::new(Ty::Future(Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![
+                                Ty::Tuple(vec![
+                                    Ty::Named {
+                                        name: "Vec".into(),
+                                        args: vec![Ty::Int(IntTy::U8)],
+                                    },
+                                    Ty::Str,
+                                    Ty::Int(IntTy::I32),
+                                    Ty::Int(IntTy::I64),
+                                    Ty::Int(IntTy::I64),
                                 ]),
                                 Ty::Str,
                             ],

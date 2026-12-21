@@ -1399,6 +1399,11 @@ closed_passcred UnixDatagram: 已关闭
 closed_recv UnixDatagram: 已关闭
 closed_recv_from UnixDatagram: 已关闭
 a_closed_peer AsyncUnixDatagram: 已关闭
+a_closed_passcred AsyncUnixDatagram: 已关闭
+a_closed_recv AsyncUnixDatagram: 已关闭
+a_closed_recv_from AsyncUnixDatagram: 已关闭
+a_unconnect AsyncUnixDatagram: 未 connect
+a_zero UnixDatagram: max 必须大于 0
 ";
     assert_eq!(stdout, want);
 }
@@ -1423,7 +1428,8 @@ fn unix_credentials_non_linux_unsupported() {
     let uid = id_number("-u");
     let gid = id_number("-g");
     let src = format!(
-        r#"use core::net::AsyncUnixStream
+        r#"use core::net::AsyncUnixDatagram
+use core::net::AsyncUnixStream
 use core::net::UnixDatagram
 use core::net::UnixListener
 use core::net::UnixStream
@@ -1479,6 +1485,15 @@ async fn main(): Result<(), str> {{
     let apcr = acli.peer_credentials()
     let apc = apcr?
     println("async_peer pid=" + to_string(apc.pid as i64) + " uid=" + to_string(apc.uid) + " gid=" + to_string(apc.gid))
+    match acli.set_passcred(true) {{
+        Result::Err(e7) => println("async_set_passcred " + e7),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    let acr2 = acli.recv_with_credentials(16).await
+    match acr2 {{
+        Result::Err(e8) => println("async_recv_cred " + e8),
+        Result::Ok(_) => println("unexpected"),
+    }}
     let q = acli.quiesce().await
     q?
     let _ = acli.close()
@@ -1502,6 +1517,28 @@ async fn main(): Result<(), str> {{
         Result::Ok(_) => println("unexpected"),
     }}
     let _ = ds.close()
+    let ao = AsyncUnixDatagram::unbound()
+    let mut ad = ao?
+    match ad.set_passcred(true) {{
+        Result::Err(e9) => println("adgram_passcred " + e9),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    let afr = ad.recv_from_with_credentials(16).await
+    match afr {{
+        Result::Err(e10) => println("adgram_recv_cred " + e10),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    let aur = ad.recv_with_credentials(16).await
+    match aur {{
+        Result::Err(e11) => println("adgram_unconnect " + e11),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    let aor = ad.recv_from_with_credentials(0).await
+    match aor {{
+        Result::Err(e12) => println("adgram_zero " + e12),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    let _ = ad.close()
     Result::Ok(())
 }}
 "#
@@ -1519,9 +1556,15 @@ set_passcred UnixSocket: 当前平台不支持 SCM_CREDENTIALS
 recv_cred UnixSocket: 当前平台不支持 SCM_CREDENTIALS
 closed_peer UnixStream: 已关闭
 async_peer pid=0 uid={uid} gid={gid}
+async_set_passcred UnixSocket: 当前平台不支持 SCM_CREDENTIALS
+async_recv_cred UnixSocket: 当前平台不支持 SCM_CREDENTIALS
 dgram_unconnect UnixDatagram: 未 connect
 dgram_passcred UnixSocket: 当前平台不支持 SCM_CREDENTIALS
 dgram_recv_cred UnixSocket: 当前平台不支持 SCM_CREDENTIALS
+adgram_passcred UnixSocket: 当前平台不支持 SCM_CREDENTIALS
+adgram_recv_cred UnixSocket: 当前平台不支持 SCM_CREDENTIALS
+adgram_unconnect AsyncUnixDatagram: 未 connect
+adgram_zero UnixDatagram: max 必须大于 0
 "
     );
     assert_eq!(out, want);
@@ -1550,6 +1593,140 @@ dgram_conn_zero UnixDatagram: max 必须大于 0
     );
     assert_eq!(out, want);
 }
+
+/// Linux 异步 Unix socket 凭据回环：AsyncUnixStream/AsyncUnixDatagram 的
+/// set_passcred + recv_with_credentials/recv_from_with_credentials，含 with_timeout
+/// 取消不消费数据、stream EOF 零凭据、未启用 SO_PASSCRED 缺凭据错误。
+#[cfg(target_os = "linux")]
+#[test]
+fn unix_async_credentials_linux_roundtrip() {
+    let uid = id_number("-u");
+    let gid = id_number("-g");
+    let src = LINUX_ASYNC_CRED_SRC.replace("__PID__", &std::process::id().to_string());
+    let (out, err, rc) = run_script("async_unix_creds_linux.lx", &src, &[]);
+    assert_eq!(rc, 0, "stderr: {err}\nstdout: {out}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    let want = format!(
+        "\
+stream_flags pass_ok=true timeout=true
+stream_recv len=4 same_uid=true same_gid=true same_pid=true pid_pos=true uid={uid} gid={gid}
+stream_eof len=0 zeros=true
+dgram_flags pass_ok=true timeout=true
+dgram_recv len=5 peer_ok=true same_uid=true same_gid=true same_pid=true pid_pos=true uid={uid} gid={gid}
+dgram_conn_zero UnixDatagram: max 必须大于 0
+dgram_no_cred UnixSocket: 未收到凭据
+"
+    );
+    assert_eq!(out, want);
+}
+
+#[cfg(target_os = "linux")]
+const LINUX_ASYNC_CRED_SRC: &str = r#"use core::net::AsyncUnixDatagram
+use core::net::AsyncUnixListener
+use core::net::AsyncUnixStream
+use core::net::UnixStream
+
+fn clientOnce(path: str): Result<i64, str> {
+    let mut s = UnixStream::connect(path)?
+    let gr = s.recv(8)
+    let g = gr?
+    let msg = "ping".to_bytes()
+    s.send(&msg[..])?
+    let _ = s.close()
+    Result::Ok(g.len() as i64)
+}
+
+fn startClient(path: str): JoinHandle<Result<i64, str>> {
+    spawn_thread { clientOnce(path) }
+}
+
+async fn main(): Result<(), str> {
+    let spath = "@lx-async-cred-stream-__PID__"
+    let b = AsyncUnixListener::bind(spath).await
+    let mut listener = b?
+    let t = startClient(spath)
+    let ar = listener.accept().await
+    let mut conn = ar?
+    let pcr = conn.peer_credentials()
+    let pc = pcr?
+    let sp = conn.set_passcred(true)
+    let pass_ok = match sp {
+        Result::Ok(_) => true,
+        Result::Err(_) => false,
+    }
+    let tr = with_timeout(deadline_in(80), conn.recv_with_credentials(64)).await
+    let timeout_ok = match tr {
+        Result::Err(_) => true,
+        Result::Ok(_) => false,
+    }
+    println("stream_flags pass_ok=" + to_string(pass_ok) + " timeout=" + to_string(timeout_ok))
+    let go = "go".to_bytes()
+    let sr = conn.send(&go[..]).await
+    sr?
+    let rr = conn.recv_with_credentials(64).await
+    let pair = rr?
+    let rc = pair.1
+    println("stream_recv len=" + to_string(pair.0.len() as i64) + " same_uid=" + to_string(rc.uid == pc.uid) + " same_gid=" + to_string(rc.gid == pc.gid) + " same_pid=" + to_string(rc.pid == pc.pid) + " pid_pos=" + to_string(rc.pid > 0) + " uid=" + to_string(rc.uid) + " gid=" + to_string(rc.gid))
+    let er = conn.recv_with_credentials(64).await
+    let ep = er?
+    let ec = ep.1
+    println("stream_eof len=" + to_string(ep.0.len() as i64) + " zeros=" + to_string(ec.pid == 0 && ec.uid == 0 && ec.gid == 0))
+    let q = conn.quiesce().await
+    q?
+    let _ = conn.close()
+    let _ = listener.close()
+    let jr = t.await
+    let _ = jr?
+
+    let dpath = "@lx-async-cred-dgram-__PID__-srv"
+    let cpath = "@lx-async-cred-dgram-__PID__-cli"
+    let sb = AsyncUnixDatagram::bind(dpath).await
+    let mut server = sb?
+    let cb = AsyncUnixDatagram::bind(cpath).await
+    let mut client = cb?
+    let ssp = server.set_passcred(true)
+    let dpass_ok = match ssp {
+        Result::Ok(_) => true,
+        Result::Err(_) => false,
+    }
+    let tr2 = with_timeout(deadline_in(80), server.recv_from_with_credentials(64)).await
+    let dtimeout_ok = match tr2 {
+        Result::Err(_) => true,
+        Result::Ok(_) => false,
+    }
+    println("dgram_flags pass_ok=" + to_string(dpass_ok) + " timeout=" + to_string(dtimeout_ok))
+    let msg = "hello".to_bytes()
+    let sr2 = client.send_to(&msg[..], dpath).await
+    sr2?
+    let fr = server.recv_from_with_credentials(64).await
+    let dt = fr?
+    let dc = dt.2
+    println("dgram_recv len=" + to_string(dt.0.len() as i64) + " peer_ok=" + to_string(dt.1 == cpath) + " same_uid=" + to_string(dc.uid == pc.uid) + " same_gid=" + to_string(dc.gid == pc.gid) + " same_pid=" + to_string(dc.pid == pc.pid) + " pid_pos=" + to_string(dc.pid > 0) + " uid=" + to_string(dc.uid) + " gid=" + to_string(dc.gid))
+    let co = AsyncUnixDatagram::connect(dpath).await
+    let mut conn_d = co?
+    let cz = conn_d.recv_with_credentials(0).await
+    match cz {
+        Result::Err(e1) => println("dgram_conn_zero " + e1),
+        Result::Ok(_) => println("unexpected"),
+    }
+    let _ = conn_d.close()
+    let npath = "@lx-async-cred-dgram-__PID__-nopass"
+    let nb = AsyncUnixDatagram::bind(npath).await
+    let mut nserver = nb?
+    let raw = "x".to_bytes()
+    let nsr = client.send_to(&raw[..], npath).await
+    nsr?
+    let nr = nserver.recv_from_with_credentials(64).await
+    match nr {
+        Result::Err(e2) => println("dgram_no_cred " + e2),
+        Result::Ok(_) => println("unexpected"),
+    }
+    let _ = nserver.close()
+    let _ = client.close()
+    let _ = server.close()
+    Result::Ok(())
+}
+"#;
 
 #[cfg(target_os = "linux")]
 const LINUX_CRED_SRC: &str = r#"use core::net::UnixDatagram
@@ -1633,6 +1810,46 @@ fn main(): Result<(), str> {
     Result::Ok(())
 }
 "#;
+
+/// 异步凭据示例离线运行：Linux 走真实异步回环，其余 POSIX 输出 SCM_CREDENTIALS 不支持。
+#[cfg(unix)]
+#[test]
+fn unix_async_credentials_example_runs() {
+    let cleanup = || {
+        for p in [
+            "/tmp/lx_async_unix_cred_demo.sock",
+            "/tmp/lx_async_unix_cred_dgram_demo.sock",
+            "/tmp/lx_async_unix_cred_dgram_client.sock",
+        ] {
+            let _ = std::fs::remove_file(p);
+        }
+    };
+    cleanup();
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(format!(
+            "{}/../../examples/async/async_unix_credentials.lx",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .output()
+        .expect("启动 lx");
+    cleanup();
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    let want = if cfg!(target_os = "linux") {
+        "\
+client peer pid_positive=true
+stream len=4 same_uid=true same_gid=true same_pid=true pid_positive=true
+dgram len=5 peer_ok=true cred_matches_stream=true
+"
+    } else {
+        "credentials unavailable: UnixSocket: 当前平台不支持 SCM_CREDENTIALS\n"
+    };
+    // 非 Linux 路径不应输出诊断；Linux 路径同理。
+    assert!(stderr.is_empty(), "不应有诊断：{stderr}");
+    assert_eq!(stdout, want);
+}
 
 /// 示例离线运行：Linux 走真实凭据回环，其余 POSIX 输出 SCM_CREDENTIALS 不支持。
 #[cfg(unix)]

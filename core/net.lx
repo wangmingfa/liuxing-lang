@@ -1162,6 +1162,9 @@ impl UnixStream {
         if self.closed {
             return Result::Err("UnixStream: 已关闭")
         }
+        if self.tls != 0 {
+            return Result::Err("UnixStream: TLS 流不支持 recv_with_credentials")
+        }
         let t = net_unix_recv_cred_fd(self.fd, max as i64)?
         let cred = PeerCredentials { pid: t.1, uid: t.2, gid: t.3 }
         Result::Ok((t.0, cred))
@@ -1437,6 +1440,29 @@ impl AsyncUnixStream {
         }
         let r = net_async_recv(self.fd, self.tls, max as i64).await
         r
+    }
+
+    // 开启/关闭接收 SCM_CREDENTIALS（仅 Linux；非 Linux 返回平台不支持 SCM_CREDENTIALS）
+    fn set_passcred(&mut self, enabled: bool): Result<(), str> {
+        if self.closed {
+            return Result::Err("AsyncUnixStream: 已关闭")
+        }
+        let v: i32 = if enabled { 1 } else { 0 }
+        net_unix_set_passcred_fd(self.fd, v)
+    }
+
+    // 异步接收数据并附带内核 SCM_CREDENTIALS（需先 set_passcred(true)；EOF 返回空数据 + 零凭据）
+    async fn recv_with_credentials(&mut self, max: usize): Result<(Vec<u8>, PeerCredentials), str> {
+        if self.closed {
+            return Result::Err("AsyncUnixStream: 已关闭")
+        }
+        if self.tls != 0 {
+            return Result::Err("AsyncUnixStream: TLS 流不支持 recv_with_credentials")
+        }
+        let r = net_async_unix_recv_cred(self.fd, max as i64).await
+        let t = r?
+        let cred = PeerCredentials { pid: t.1, uid: t.2, gid: t.3 }
+        Result::Ok((t.0, cred))
     }
 
     // 查询对端凭据：Linux 返回 pid/uid/gid；macOS 等 BSD 仅 uid/gid（pid=0）
@@ -1756,6 +1782,40 @@ impl AsyncUnixDatagram {
         }
         let r = net_async_unix_dgram_recv_from(self.fd, max as i64).await
         r
+    }
+
+    // 开启/关闭接收 SCM_CREDENTIALS（仅 Linux；非 Linux 返回平台不支持 SCM_CREDENTIALS）
+    fn set_passcred(&mut self, enabled: bool): Result<(), str> {
+        if self.closed {
+            return Result::Err("AsyncUnixDatagram: 已关闭")
+        }
+        let v: i32 = if enabled { 1 } else { 0 }
+        net_unix_set_passcred_fd(self.fd, v)
+    }
+
+    // 异步读取已 connect 对端的数据报并附带 SCM_CREDENTIALS（需先 set_passcred(true)）
+    async fn recv_with_credentials(&mut self, max: usize): Result<(Vec<u8>, PeerCredentials), str> {
+        if self.closed {
+            return Result::Err("AsyncUnixDatagram: 已关闭")
+        }
+        if !self.connected {
+            return Result::Err("AsyncUnixDatagram: 未 connect")
+        }
+        let r = net_async_unix_dgram_recv_cred(self.fd, max as i64, 0).await
+        let t = r?
+        let cred = PeerCredentials { pid: t.2, uid: t.3, gid: t.4 }
+        Result::Ok((t.0, cred))
+    }
+
+    // 异步读取任意来源的数据报、来源路径与 SCM_CREDENTIALS（需先 set_passcred(true)）
+    async fn recv_from_with_credentials(&mut self, max: usize): Result<(Vec<u8>, str, PeerCredentials), str> {
+        if self.closed {
+            return Result::Err("AsyncUnixDatagram: 已关闭")
+        }
+        let r = net_async_unix_dgram_recv_cred(self.fd, max as i64, 1).await
+        let t = r?
+        let cred = PeerCredentials { pid: t.2, uid: t.3, gid: t.4 }
+        Result::Ok((t.0, t.1, cred))
     }
 
     fn close(&mut self): Result<(), str> {

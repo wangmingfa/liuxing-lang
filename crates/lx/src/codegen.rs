@@ -85,6 +85,8 @@ fn is_suspend_origin(name: &str) -> bool {
             | "net_async_unix_dgram_send_to"
             | "net_async_unix_dgram_recv"
             | "net_async_unix_dgram_recv_from"
+            | "net_async_unix_recv_cred"
+            | "net_async_unix_dgram_recv_cred"
     ) || name == HANDLE_AWAIT_ORIGIN
         || name == METHOD_AWAIT_ORIGIN
 }
@@ -11399,6 +11401,20 @@ typedef struct lx_anet_res_tup2 {
         struct { lx_str f0; } Err;
     } u;
 } lx_anet_res_tup2;
+typedef struct lx_anet_res_vec_cred {
+    int32_t tag;
+    union {
+        struct { struct { lx_anet_vec_u8 f0; int32_t f1; int64_t f2; int64_t f3; } f0; } Ok;
+        struct { lx_str f0; } Err;
+    } u;
+} lx_anet_res_vec_cred;
+typedef struct lx_anet_res_tup2_cred {
+    int32_t tag;
+    union {
+        struct { struct { lx_anet_vec_u8 f0; lx_str f1; int32_t f2; int64_t f3; int64_t f4; } f0; } Ok;
+        struct { lx_str f0; } Err;
+    } u;
+} lx_anet_res_tup2_cred;
 /* ===== 异步 DNS：固定 resolver 线程池 =====
    getaddrinfo 是阻塞 API，放进固定大小线程池避免卡住 poll/任务线程；
    job 用 malloc 管理（worker 线程不碰 GC 堆），结果由 poll 线程取走后释放。
@@ -12800,6 +12816,343 @@ static int lx_anet_unix_dgram_recv_poll(void *envv, void *ret, void *w) {
                 r->tag = 0;
                 r->u.Ok.f0 = (lx_anet_vec_u8){ buf, n, n };
             }
+        }
+        return 0;
+    }
+#endif
+}
+/* ===== L2 异步 Unix socket 消息凭据（Linux SO_PASSCRED + SCM_CREDENTIALS） ===== */
+static void lx_anet_cred_stream_fill_err(void *ret, lx_str msg) {
+    lx_anet_res_vec_cred *r = (lx_anet_res_vec_cred *)ret;
+    if (r) { r->tag = 1; r->u.Err.f0 = msg; }
+}
+static void lx_anet_cred_dgram_fill_err(void *ret, lx_str msg) {
+    lx_anet_res_tup2_cred *r = (lx_anet_res_tup2_cred *)ret;
+    if (r) { r->tag = 1; r->u.Err.f0 = msg; }
+}
+static int32_t lx_anet_msghdr_ucred(struct msghdr *mh, int32_t *out_pid, int64_t *out_uid, int64_t *out_gid) {
+#ifdef __linux__
+    struct cmsghdr *cm;
+    for (cm = CMSG_FIRSTHDR(mh); cm != NULL; cm = CMSG_NXTHDR(mh, cm)) {
+        if (cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SCM_CREDENTIALS &&
+            cm->cmsg_len >= CMSG_LEN(sizeof(struct ucred))) {
+            struct ucred cr;
+            memcpy(&cr, CMSG_DATA(cm), sizeof cr);
+            *out_pid = (int32_t)cr.pid;
+            *out_uid = (int64_t)cr.uid;
+            *out_gid = (int64_t)cr.gid;
+            return 1;
+        }
+    }
+#else
+    (void)mh; (void)out_pid; (void)out_uid; (void)out_gid;
+#endif
+    return 0;
+}
+typedef struct lx_anet_unix_recv_cred_env {
+    int64_t fd;
+    int64_t max;
+    int64_t wid;
+    int32_t st;
+    int32_t have_result;
+} lx_anet_unix_recv_cred_env;
+static void lx_anet_unix_recv_cred_cancel(void *envv) {
+    lx_anet_unix_recv_cred_env *e = (lx_anet_unix_recv_cred_env *)envv;
+    if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
+    if (e->st != 2) { e->st = 2; e->have_result = 0; }
+}
+static int lx_anet_unix_recv_cred_poll(void *envv, void *ret, void *w) {
+    lx_anet_unix_recv_cred_env *e = (lx_anet_unix_recv_cred_env *)envv;
+    if (e->st == 2) {
+        if (!e->have_result) {
+            lx_anet_cred_stream_fill_err(ret, lx_net_lit("cancelled"));
+            e->have_result = 1;
+        }
+        return 0;
+    }
+    if (lx_check_cancelled()) {
+        if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
+        e->st = 2; e->have_result = 1;
+        lx_anet_cred_stream_fill_err(ret, lx_net_lit("cancelled"));
+        return 0;
+    }
+    if (e->fd < 0) {
+        e->st = 2; e->have_result = 1;
+        lx_anet_cred_stream_fill_err(ret, lx_net_lit("UnixSocket: 无效句柄"));
+        return 0;
+    }
+    if (e->max <= 0) {
+        e->st = 2; e->have_result = 1;
+        lx_anet_cred_stream_fill_err(ret, lx_net_lit("UnixSocket: max 必须大于 0"));
+        return 0;
+    }
+    if (e->max > 67108864) {
+        e->st = 2; e->have_result = 1;
+        lx_anet_cred_stream_fill_err(ret, lx_net_lit("UnixSocket: max 超过 64 MiB 上限"));
+        return 0;
+    }
+#ifdef _WIN32
+    e->st = 2; e->have_result = 1;
+    lx_anet_cred_stream_fill_err(ret, lx_net_lit("UnixSocket: 当前平台不支持"));
+    return 0;
+#elif !defined(__linux__)
+    e->st = 2; e->have_result = 1;
+    lx_anet_cred_stream_fill_err(ret, lx_net_lit("UnixSocket: 当前平台不支持 SCM_CREDENTIALS"));
+    return 0;
+#else
+    for (;;) {
+        if (e->st == 1) {
+            if (e->wid) {
+                if (!lx_fdw_consume(e->wid)) return 1;
+                e->wid = 0;
+            }
+            e->st = 0;
+        }
+        char *buf = (char *)malloc((size_t)e->max);
+        if (!buf) {
+            e->st = 2; e->have_result = 1;
+            lx_anet_cred_stream_fill_err(ret, lx_net_lit("UnixSocket: 内存不足"));
+            return 0;
+        }
+        ssize_t n;
+        struct msghdr mh;
+        for (;;) {
+            struct iovec iov;
+            iov.iov_base = buf;
+            iov.iov_len = (size_t)e->max;
+            char ctrl[CMSG_SPACE(sizeof(struct ucred))];
+            memset(ctrl, 0, sizeof ctrl);
+            memset(&mh, 0, sizeof mh);
+            mh.msg_iov = &iov;
+            mh.msg_iovlen = 1;
+            mh.msg_control = ctrl;
+            mh.msg_controllen = sizeof ctrl;
+            n = recvmsg((int)e->fd, &mh, MSG_DONTWAIT);
+            if (n < 0 && errno == EINTR) continue;
+            break;
+        }
+        if (n < 0) {
+            int err = errno;
+            free(buf);
+            if (err == EAGAIN || err == EWOULDBLOCK) {
+                if (!w) { lx_fdw_block(e->fd, 1); continue; }
+                e->wid = lx_fdw_register(e->fd, 1, w);
+                e->st = 1;
+                return 1;
+            }
+            e->st = 2; e->have_result = 1;
+            lx_anet_cred_stream_fill_err(ret, lx_net_err("UnixSocket recv_with_credentials", err));
+            return 0;
+        }
+        if (n == 0) {
+            free(buf);
+            e->st = 2; e->have_result = 1;
+            lx_anet_res_vec_cred *r = (lx_anet_res_vec_cred *)ret;
+            if (r) {
+                r->tag = 0;
+                r->u.Ok.f0.f0 = (lx_anet_vec_u8){ NULL, 0, 0 };
+                r->u.Ok.f0.f1 = 0;
+                r->u.Ok.f0.f2 = 0;
+                r->u.Ok.f0.f3 = 0;
+            }
+            return 0;
+        }
+        if (mh.msg_flags & MSG_CTRUNC) {
+            free(buf);
+            e->st = 2; e->have_result = 1;
+            lx_anet_cred_stream_fill_err(ret, lx_net_lit("UnixSocket: 凭据控制消息被截断"));
+            return 0;
+        }
+        int32_t pid = 0;
+        int64_t uid = 0;
+        int64_t gid = 0;
+        if (!lx_anet_msghdr_ucred(&mh, &pid, &uid, &gid)) {
+            free(buf);
+            e->st = 2; e->have_result = 1;
+            lx_anet_cred_stream_fill_err(ret, lx_net_lit("UnixSocket: 未收到凭据"));
+            return 0;
+        }
+        e->st = 2; e->have_result = 1;
+        lx_anet_res_vec_cred *r = (lx_anet_res_vec_cred *)ret;
+        if (r) {
+            r->tag = 0;
+            r->u.Ok.f0.f0 = (lx_anet_vec_u8){ buf, (int64_t)n, (int64_t)n };
+            r->u.Ok.f0.f1 = pid;
+            r->u.Ok.f0.f2 = uid;
+            r->u.Ok.f0.f3 = gid;
+        } else {
+            free(buf);
+        }
+        return 0;
+    }
+#endif
+}
+typedef struct lx_anet_unix_dgram_recv_cred_env {
+    int64_t fd;
+    int64_t max;
+    int64_t wid;
+    int32_t with_from;
+    int32_t st;
+    int32_t have_result;
+} lx_anet_unix_dgram_recv_cred_env;
+static void lx_anet_unix_dgram_recv_cred_cancel(void *envv) {
+    lx_anet_unix_dgram_recv_cred_env *e = (lx_anet_unix_dgram_recv_cred_env *)envv;
+    if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
+    if (e->st != 2) { e->st = 2; e->have_result = 0; }
+}
+static int lx_anet_unix_dgram_recv_cred_poll(void *envv, void *ret, void *w) {
+    lx_anet_unix_dgram_recv_cred_env *e = (lx_anet_unix_dgram_recv_cred_env *)envv;
+    if (e->st == 2) {
+        if (!e->have_result) {
+            lx_anet_cred_dgram_fill_err(ret, lx_net_lit("cancelled"));
+            e->have_result = 1;
+        }
+        return 0;
+    }
+    if (lx_check_cancelled()) {
+        if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
+        e->st = 2; e->have_result = 1;
+        lx_anet_cred_dgram_fill_err(ret, lx_net_lit("cancelled"));
+        return 0;
+    }
+    if (e->fd < 0) {
+        e->st = 2; e->have_result = 1;
+        lx_anet_cred_dgram_fill_err(ret, lx_net_lit("UnixDatagram: 无效句柄"));
+        return 0;
+    }
+    if (e->max <= 0) {
+        e->st = 2; e->have_result = 1;
+        lx_anet_cred_dgram_fill_err(ret, lx_net_lit("UnixDatagram: max 必须大于 0"));
+        return 0;
+    }
+#ifdef _WIN32
+    e->st = 2; e->have_result = 1;
+    lx_anet_cred_dgram_fill_err(ret, lx_net_lit("UnixSocket: 当前平台不支持"));
+    return 0;
+#elif !defined(__linux__)
+    e->st = 2; e->have_result = 1;
+    lx_anet_cred_dgram_fill_err(ret, lx_net_lit("UnixSocket: 当前平台不支持 SCM_CREDENTIALS"));
+    return 0;
+#else
+    if (e->max < 0 || (uint64_t)e->max > (uint64_t)((size_t)-1) - 1) {
+        e->st = 2; e->have_result = 1;
+        lx_anet_cred_dgram_fill_err(ret, lx_net_lit("UnixDatagram: 内存不足"));
+        return 0;
+    }
+    for (;;) {
+        if (e->st == 1) {
+            if (e->wid) {
+                if (!lx_fdw_consume(e->wid)) return 1;
+                e->wid = 0;
+            }
+            e->st = 0;
+        }
+        char *tmp = (char *)malloc((size_t)e->max + 1);
+        if (!tmp) {
+            e->st = 2; e->have_result = 1;
+            lx_anet_cred_dgram_fill_err(ret, lx_net_lit("UnixDatagram: 内存不足"));
+            return 0;
+        }
+        ssize_t n;
+        struct sockaddr_un from;
+        socklen_t fromlen = (socklen_t)sizeof from;
+        struct msghdr mh;
+        for (;;) {
+            memset(&from, 0, sizeof from);
+            fromlen = (socklen_t)sizeof from;
+            struct iovec iov;
+            iov.iov_base = tmp;
+            iov.iov_len = (size_t)e->max + 1;
+            char ctrl[CMSG_SPACE(sizeof(struct ucred))];
+            memset(ctrl, 0, sizeof ctrl);
+            memset(&mh, 0, sizeof mh);
+            mh.msg_iov = &iov;
+            mh.msg_iovlen = 1;
+            mh.msg_control = ctrl;
+            mh.msg_controllen = sizeof ctrl;
+            mh.msg_name = e->with_from ? (void *)&from : NULL;
+            mh.msg_namelen = e->with_from ? fromlen : 0;
+            n = recvmsg((int)e->fd, &mh, MSG_DONTWAIT);
+            if (n < 0 && errno == EINTR) continue;
+            break;
+        }
+        if (n < 0) {
+            int err = errno;
+            free(tmp);
+            if (err == EAGAIN || err == EWOULDBLOCK) {
+                if (!w) { lx_fdw_block(e->fd, 1); continue; }
+                e->wid = lx_fdw_register(e->fd, 1, w);
+                e->st = 1;
+                return 1;
+            }
+            e->st = 2; e->have_result = 1;
+            lx_anet_cred_dgram_fill_err(ret, lx_net_err("UnixDatagram recv_with_credentials", err));
+            return 0;
+        }
+        if (n > e->max) {
+            free(tmp);
+            e->st = 2; e->have_result = 1;
+            lx_anet_cred_dgram_fill_err(ret, lx_net_lit("UnixDatagram: 数据报超过 max 字节"));
+            return 0;
+        }
+        if (mh.msg_flags & MSG_CTRUNC) {
+            free(tmp);
+            e->st = 2; e->have_result = 1;
+            lx_anet_cred_dgram_fill_err(ret, lx_net_lit("UnixSocket: 凭据控制消息被截断"));
+            return 0;
+        }
+        int32_t pid = 0;
+        int64_t uid = 0;
+        int64_t gid = 0;
+        if (!lx_anet_msghdr_ucred(&mh, &pid, &uid, &gid)) {
+            free(tmp);
+            e->st = 2; e->have_result = 1;
+            lx_anet_cred_dgram_fill_err(ret, lx_net_lit("UnixSocket: 未收到凭据"));
+            return 0;
+        }
+        char *buf = NULL;
+        if (n > 0) {
+            buf = (char *)malloc((size_t)n);
+            if (!buf) {
+                free(tmp);
+                e->st = 2; e->have_result = 1;
+                lx_anet_cred_dgram_fill_err(ret, lx_net_lit("UnixDatagram: 内存不足"));
+                return 0;
+            }
+            memcpy(buf, tmp, (size_t)n);
+        }
+        free(tmp);
+        lx_str peer = (lx_str){ NULL, 0 };
+        if (e->with_from) {
+            fromlen = mh.msg_namelen;
+            size_t off = (size_t)offsetof(struct sockaddr_un, sun_path);
+            if (from.sun_family == AF_UNIX && (size_t)fromlen > off) {
+                size_t avail = (size_t)fromlen - off;
+                if (avail > sizeof(from.sun_path)) avail = sizeof(from.sun_path);
+                if (avail > 0 && from.sun_path[0] == '\0') {
+                    size_t nlen = avail > 1 ? avail - 1 : 0;
+                    char pb[sizeof(from.sun_path) + 1];
+                    pb[0] = '@';
+                    if (nlen > 0) memcpy(pb + 1, from.sun_path + 1, nlen);
+                    peer = lx_net_strdup(pb, (int64_t)(nlen + 1));
+                } else {
+                    size_t plen = 0;
+                    while (plen < avail && from.sun_path[plen] != '\0') plen++;
+                    if (plen > 0) peer = lx_net_strdup(from.sun_path, (int64_t)plen);
+                }
+            }
+        }
+        e->st = 2; e->have_result = 1;
+        lx_anet_res_tup2_cred *r = (lx_anet_res_tup2_cred *)ret;
+        if (r) {
+            r->tag = 0;
+            r->u.Ok.f0.f0 = (lx_anet_vec_u8){ buf, (int64_t)n, (int64_t)n };
+            r->u.Ok.f0.f1 = peer;
+            r->u.Ok.f0.f2 = pid;
+            r->u.Ok.f0.f3 = uid;
+            r->u.Ok.f0.f4 = gid;
+        } else {
+            free(buf);
         }
         return 0;
     }
@@ -19639,7 +19992,9 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             "net_async_unix_dgram_send"
             | "net_async_unix_dgram_send_to"
             | "net_async_unix_dgram_recv"
-            | "net_async_unix_dgram_recv_from" => {
+            | "net_async_unix_dgram_recv_from"
+            | "net_async_unix_recv_cred"
+            | "net_async_unix_dgram_recv_cred" => {
                 return self.gen_net_unix_dgram_async_builtin(name, args, span);
             }
             "net_async_connect" => {
@@ -20461,6 +20816,8 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 | "net_async_unix_dgram_send_to"
                 | "net_async_unix_dgram_recv"
                 | "net_async_unix_dgram_recv_from"
+                | "net_async_unix_recv_cred"
+                | "net_async_unix_dgram_recv_cred"
         ) {
             return self.async_net_future_expr(&name, args, base.span);
         }
@@ -28161,6 +28518,25 @@ static void __N___clear(__N__ *m) {
                             self.instantiate_enum("Result", &[CTy::Tuple(tup), CTy::Str])
                                 .map(|n| CTy::Future(Box::new(CTy::Named(n))))
                         }
+                        "net_async_unix_recv_cred" => {
+                            let tup =
+                                vec![CTy::Vec(Box::new(CTy::U8)), CTy::I32, CTy::I64, CTy::I64];
+                            self.ensure_tuple(&tup);
+                            self.instantiate_enum("Result", &[CTy::Tuple(tup), CTy::Str])
+                                .map(|n| CTy::Future(Box::new(CTy::Named(n))))
+                        }
+                        "net_async_unix_dgram_recv_cred" => {
+                            let tup = vec![
+                                CTy::Vec(Box::new(CTy::U8)),
+                                CTy::Str,
+                                CTy::I32,
+                                CTy::I64,
+                                CTy::I64,
+                            ];
+                            self.ensure_tuple(&tup);
+                            self.instantiate_enum("Result", &[CTy::Tuple(tup), CTy::Str])
+                                .map(|n| CTy::Future(Box::new(CTy::Named(n))))
+                        }
                         "check_cancelled" => Some(CTy::Bool),
                         // 系统接口：环境变量。`env(name)` → `Option<str>`，
                         // `set_env(name, value)` → bool
@@ -33136,7 +33512,9 @@ static void __N___clear(__N__ *m) {
             | "net_async_unix_dgram_send"
             | "net_async_unix_dgram_send_to"
             | "net_async_unix_dgram_recv"
-            | "net_async_unix_dgram_recv_from" => {
+            | "net_async_unix_dgram_recv_from"
+            | "net_async_unix_recv_cred"
+            | "net_async_unix_dgram_recv_cred" => {
                 return self.async_net_future_expr(&name, args, span);
             }
             // 同步 TCP 底层原语（core::net::TcpStream 包装）
@@ -34668,6 +35046,91 @@ static void __N___clear(__N__ *m) {
                      _af{id}->env = (void *)_ae{id}; _af{id}->cancelled = 0; \
                      _af{id}->cancel = &lx_anet_unix_dgram_recv_cancel; _af{id}; }})",
                     wf = if with_from { 1 } else { 0 }
+                );
+                (code, Some(CTy::Future(Box::new(CTy::Named(rname)))))
+            }
+            "net_async_unix_recv_cred" => {
+                let tup = vec![CTy::Vec(Box::new(CTy::U8)), CTy::I32, CTy::I64, CTy::I64];
+                self.ensure_vec(&CTy::U8);
+                self.ensure_tuple(&tup);
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::Tuple(tup), CTy::Str])
+                else {
+                    self.err(
+                        "LX0250",
+                        "内建 AsyncUnixStream 凭据读取结果类型实例化失败",
+                        span,
+                    );
+                    return ("0".into(), None);
+                };
+                let (f, ft) = match args.first() {
+                    Some(a) => self.expr_expect(a, Some(CTy::I64)),
+                    None => ("0".to_string(), Some(CTy::I64)),
+                };
+                let f = self.coerce(&ft, &CTy::I64, f);
+                let (m, mt) = match args.get(1) {
+                    Some(a) => self.expr_expect(a, Some(CTy::I64)),
+                    None => ("0".to_string(), Some(CTy::I64)),
+                };
+                let m = self.coerce(&mt, &CTy::I64, m);
+                let id = self.block_id;
+                self.block_id += 1;
+                let code = format!(
+                    "__extension__ ({{ int64_t _afd{id} = {f}; int64_t _amx{id} = {m}; \
+                     lx_anet_unix_recv_cred_env *_ae{id} = (lx_anet_unix_recv_cred_env *)lx_gc_alloc(sizeof(lx_anet_unix_recv_cred_env)); \
+                     lx_gc_keep((void *)_ae{id}); _ae{id}->fd = _afd{id}; _ae{id}->max = _amx{id}; \
+                     _ae{id}->wid = 0; _ae{id}->st = 0; _ae{id}->have_result = 0; \
+                     lx_future *_af{id} = (lx_future *)lx_gc_alloc(sizeof(lx_future) + sizeof({rname})); \
+                     lx_gc_keep((void *)_af{id}); _af{id}->fn = &lx_anet_unix_recv_cred_poll; \
+                     _af{id}->env = (void *)_ae{id}; _af{id}->cancelled = 0; \
+                     _af{id}->cancel = &lx_anet_unix_recv_cred_cancel; _af{id}; }})"
+                );
+                (code, Some(CTy::Future(Box::new(CTy::Named(rname)))))
+            }
+            "net_async_unix_dgram_recv_cred" => {
+                let tup = vec![
+                    CTy::Vec(Box::new(CTy::U8)),
+                    CTy::Str,
+                    CTy::I32,
+                    CTy::I64,
+                    CTy::I64,
+                ];
+                self.ensure_vec(&CTy::U8);
+                self.ensure_tuple(&tup);
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::Tuple(tup), CTy::Str])
+                else {
+                    self.err(
+                        "LX0250",
+                        "内建 AsyncUnixDatagram 凭据读取结果类型实例化失败",
+                        span,
+                    );
+                    return ("0".into(), None);
+                };
+                let (f, ft) = match args.first() {
+                    Some(a) => self.expr_expect(a, Some(CTy::I64)),
+                    None => ("0".to_string(), Some(CTy::I64)),
+                };
+                let f = self.coerce(&ft, &CTy::I64, f);
+                let (m, mt) = match args.get(1) {
+                    Some(a) => self.expr_expect(a, Some(CTy::I64)),
+                    None => ("0".to_string(), Some(CTy::I64)),
+                };
+                let m = self.coerce(&mt, &CTy::I64, m);
+                let (wf, wft) = match args.get(2) {
+                    Some(a) => self.expr_expect(a, Some(CTy::I32)),
+                    None => ("0".to_string(), Some(CTy::I32)),
+                };
+                let wf = self.coerce(&wft, &CTy::I32, wf);
+                let id = self.block_id;
+                self.block_id += 1;
+                let code = format!(
+                    "__extension__ ({{ int64_t _afd{id} = {f}; int64_t _amx{id} = {m}; int32_t _awf{id} = {wf}; \
+                     lx_anet_unix_dgram_recv_cred_env *_ae{id} = (lx_anet_unix_dgram_recv_cred_env *)lx_gc_alloc(sizeof(lx_anet_unix_dgram_recv_cred_env)); \
+                     lx_gc_keep((void *)_ae{id}); _ae{id}->fd = _afd{id}; _ae{id}->max = _amx{id}; \
+                     _ae{id}->wid = 0; _ae{id}->with_from = _awf{id}; _ae{id}->st = 0; _ae{id}->have_result = 0; \
+                     lx_future *_af{id} = (lx_future *)lx_gc_alloc(sizeof(lx_future) + sizeof({rname})); \
+                     lx_gc_keep((void *)_af{id}); _af{id}->fn = &lx_anet_unix_dgram_recv_cred_poll; \
+                     _af{id}->env = (void *)_ae{id}; _af{id}->cancelled = 0; \
+                     _af{id}->cancel = &lx_anet_unix_dgram_recv_cred_cancel; _af{id}; }})"
                 );
                 (code, Some(CTy::Future(Box::new(CTy::Named(rname)))))
             }
